@@ -178,7 +178,7 @@ def main():
         # 2. 呼叫琴音，用嘴说
         cable = next(d["id"] for d in call("audio.devices")["devices"] if d["id"].startswith("CABLE Output"))
         call("settings.update", {"patch": {"audioDeviceId": cable}})
-        call("runtime.start")
+        call("hearing.load")
         speech = os.path.join(WORK, "speech.wav")
         make_speech(speech)
         asr_before = sum(1 for r in ledger() if r.get("kind") == "asr")

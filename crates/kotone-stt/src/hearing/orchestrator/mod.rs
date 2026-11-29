@@ -16,17 +16,17 @@ use std::time::Duration;
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::assistant::{AssistantHandler, AssistantRequest, SessionPurpose};
-use crate::audio::{AudioBackend, AudioHandle};
-use crate::automation::AutomationScheduler;
-use crate::inject::{CancelToken, FocusBackend, Injector, TargetWindow};
-use crate::input_lock::InputLock;
-use crate::interaction::{EndTrigger, InteractionPolicy, PostFinalize};
-use crate::postprocess::ProcessingCancelToken;
-use crate::profile::{self, GameProfile};
-use crate::send_to_game::{GameChat, SendToGame};
-use crate::settings::Settings;
-use crate::stt::{EngineRegistry, SessionConfig, SttEvent, SttSession};
+use crate::hearing::audio::{AudioBackend, AudioHandle};
+use crate::hearing::interaction::{EndTrigger, InteractionPolicy, PostFinalize};
+use crate::hearing::stt::{EngineRegistry, SessionConfig, SttEvent, SttSession};
+use kotone_core::assistant::{AssistantHandler, AssistantRequest, SessionPurpose};
+use kotone_core::automation::AutomationScheduler;
+use kotone_core::inject::{CancelToken, FocusBackend, Injector, TargetWindow};
+use kotone_core::input_lock::InputLock;
+use kotone_core::postprocess::ProcessingCancelToken;
+use kotone_core::profile::{self, GameProfile};
+use kotone_core::send_to_game::{GameChat, SendToGame};
+use kotone_core::settings::Settings;
 
 mod after_hearing;
 mod assistant_input;
@@ -83,6 +83,14 @@ pub enum OrchestratorState {
     Error,
 }
 
+/// “听”没就绪（本地模型没加载 / 正在卸下、在线识别没 Key）时拒绝的原因都以这句开头（ADR 056）。
+pub const NOT_READY_PREFIX: &str = "语音识别还没准备好";
+/// 拒绝开始会话的原因。
+pub const NOT_READY_BEGIN: &str = "语音识别还没准备好，不能开始新会话";
+/// 同上：拒绝提交她的请求、发送听写的原因。
+pub const NOT_READY_ASSISTANT: &str = "语音识别还没准备好，不能提交助手请求";
+pub const NOT_READY_SEND: &str = "语音识别还没准备好，不能发送";
+
 const VAD_FALLBACK_WARNING: &str = "自动静音检测暂时不可用；本次录音请再按一次热键结束并发送";
 
 /// Rust → UI 事件出口（生产实现发 Tauri 事件，测试用 Vec 收集）
@@ -125,19 +133,20 @@ pub struct Orchestrator {
     /// 自动 / 按住说话：这一下按下开始了哪一次会话（代际）、什么时候按下的。松开时对上了才算这一次的松开。
     key_press: Mutex<Option<(u64, std::time::Instant)>>,
     /// 这一轮语音输入是照键上的方式开始的（ADR 054）：一直听逐句续录时照它，不回到 `interactionMode`。
-    resume_preset: Mutex<Option<crate::interaction::InteractionMode>>,
+    resume_preset: Mutex<Option<crate::hearing::interaction::InteractionMode>>,
     /// 热键队列代际独立于逐句会话代际；Esc / 重注册同步废弃旧票据。
     hotkey_epoch: AtomicU64,
     settings: Arc<RwLock<Settings>>,
     /// 配置仓库（桌面壳注入）：热键类动作（切换文字处理开关/流程）经它原子写盘并
     /// 更新共享内存快照。None = 未注入（CLI/测试），此类动作直接忽略并记日志。
-    settings_repository: Option<Arc<crate::settings::SettingsRepository>>,
-    /// 桌面运行时成功预热时的 STT 配置快照。设置页在 Running 期间
-    /// 仍可编辑下次启动的引擎/模型/参数，但本轮会话必须继续使用
-    /// 已预热配置。None 用于 CLI/测试，保持原有「现场读设置」语义。
-    runtime_stt_settings: RwLock<Option<Settings>>,
-    /// 桌面停止前同步关闭入口；CLI 默认开放。必须在 op 临界区再次核验。
-    runtime_inputs_enabled: AtomicBool,
+    settings_repository: Option<Arc<kotone_core::settings::SettingsRepository>>,
+    /// 本地模型加载时的 STT 配置快照（[`Self::lock_session_settings`]）。设置页在加载以后
+    /// 仍可编辑下次加载的引擎/模型/参数，但会话必须继续使用已预热配置。
+    /// None（在线识别、CLI、测试）：现场读设置。
+    session_settings: RwLock<Option<Settings>>,
+    /// “听”就绪没有（ADR 056：[`crate::hearing::Hearing::ready`]，接上 `Hearing` 时装好）。没装（CLI/测试）= 一直就绪。
+    /// 开始会话、确认发送时在 op 临界区里问它：卸下的第一步就让它变假，排着队的开始 / 发送不能再入场。
+    ready_probe: RwLock<Option<crate::hearing::ReadyProbe>>,
     engines: Arc<EngineRegistry>,
     /// 语音输入（“听到以后”，插件实现；没接 = 听写听到的字没有去处）
     after_hearing: Option<Arc<dyn AfterHearing>>,
@@ -169,10 +178,10 @@ pub struct Orchestrator {
     pub history_dir: Option<std::path::PathBuf>,
     /// 松手宽限期（测试可调小；0 = 旧行为：松手即停）
     pub release_grace: Duration,
-    secrets: Option<std::sync::Arc<dyn crate::connection::SecretStore>>,
+    secrets: Option<std::sync::Arc<dyn kotone_core::connection::SecretStore>>,
     /// VAD 工厂（ADR-007，B3 静音判停；None = 未接入——VAD 策略下 begin 报清晰错误）。
     /// 构造后注入（壳/CLI 按 feature 与模型就绪情况接线）
-    pub vad_factory: Option<crate::vad::VadFactory>,
+    pub vad_factory: Option<crate::hearing::vad::VadFactory>,
 }
 
 impl Orchestrator {
@@ -216,8 +225,8 @@ impl Orchestrator {
             hotkey_epoch: AtomicU64::new(0),
             settings,
             settings_repository: None,
-            runtime_stt_settings: RwLock::new(None),
-            runtime_inputs_enabled: AtomicBool::new(true),
+            session_settings: RwLock::new(None),
+            ready_probe: RwLock::new(None),
             engines,
             after_hearing: None,
             assistant: None,
@@ -247,7 +256,7 @@ impl Orchestrator {
         self
     }
 
-    pub fn with_secrets(mut self, store: Arc<dyn crate::connection::SecretStore>) -> Self {
+    pub fn with_secrets(mut self, store: Arc<dyn kotone_core::connection::SecretStore>) -> Self {
         self.secrets = Some(store);
         self
     }
@@ -281,7 +290,7 @@ impl Orchestrator {
     /// 并同步更新共享内存快照（设置页与运行时读同一个 Arc）。
     pub fn with_settings_repository(
         mut self,
-        repo: Arc<crate::settings::SettingsRepository>,
+        repo: Arc<kotone_core::settings::SettingsRepository>,
     ) -> Self {
         self.settings_repository = Some(repo);
         self
@@ -329,16 +338,23 @@ impl Orchestrator {
         Ok(guard)
     }
 
-    /// 桌面壳在 warmup 成功后锁定本轮运行时的 STT 配置。
-    pub fn activate_runtime_settings(&self, settings: Settings) {
-        *self.runtime_stt_settings.write().unwrap() = Some(settings);
-        self.runtime_inputs_enabled.store(true, Ordering::SeqCst);
+    /// 本地模型 warmup 成功后锁定会话用的 STT 配置（`Hearing` 加载时调）。
+    pub fn lock_session_settings(&self, settings: Settings) {
+        *self.session_settings.write().unwrap() = Some(settings);
     }
 
-    /// 桌面停止的第一个同步动作；阻止已经排队的 begin/发送在 cancel 后重新入场。
-    pub fn suspend_runtime_inputs(&self) {
-        self.runtime_inputs_enabled.store(false, Ordering::SeqCst);
-        self.invalidate_hotkey_inputs();
+    /// 装上“听”的就绪判断（`Hearing::attach_sessions` 调；None = 一直就绪）。
+    pub fn set_ready_probe(&self, probe: Option<crate::hearing::ReadyProbe>) {
+        *self.ready_probe.write().unwrap() = probe;
+    }
+
+    /// “听”就绪没有（呼叫、追问、语音提问、语音输入开始会话和发送前都问它，ADR 056）。
+    pub fn hearing_ready(&self) -> bool {
+        self.ready_probe
+            .read()
+            .unwrap()
+            .as_ref()
+            .map_or(true, |probe| probe())
     }
 
     pub fn hotkey_input_ticket(&self) -> u64 {
@@ -354,10 +370,10 @@ impl Orchestrator {
         ticket.map_or(true, |ticket| ticket == self.hotkey_input_ticket())
     }
 
-    /// 桌面壳停止运行时后解除快照并保持入口关闭；CLI/测试默认一直开放。
-    pub fn deactivate_runtime_settings(&self) {
-        self.suspend_runtime_inputs();
-        *self.runtime_stt_settings.write().unwrap() = None;
+    /// 卸下本地模型（或换成在线识别）以后解除快照：之后现场读设置；排着队的热键票据作废。
+    pub fn unlock_session_settings(&self) {
+        self.invalidate_hotkey_inputs();
+        *self.session_settings.write().unwrap() = None;
     }
 
     // ---------- 内部 ----------
@@ -393,7 +409,7 @@ impl Orchestrator {
             Some(json!({ "message": message, "text": text })),
         );
         self.on_session_ended(
-            crate::history::HistoryOutcome::Error,
+            kotone_core::history::HistoryOutcome::Error,
             Some(message.to_string()),
         );
         self.schedule_idle(gen);

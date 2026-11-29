@@ -498,7 +498,7 @@ impl ToolService {
                     "startedAtUnixMs": self.started_at_unix_ms,
                     "uptimeMs": self.started.elapsed().as_millis() as u64,
                     "app": self.host.app_info(),
-                    "runtime": self.host.runtime_status(),
+                    "hearing": self.host.hearing_status(),
                     "events": {"headSeq": self.events.head(), "retained": self.events.len()},
                     "agentRequests": {"pending": pending, "retained": self.requests.len()},
                 }))
@@ -511,17 +511,17 @@ impl ToolService {
                     Ok(json!({"status": "quitting", "instanceId": service.instance_id}))
                 })
             }
-            catalog::TOOL_RUNTIME_STATUS => {
+            catalog::TOOL_HEARING_STATUS => {
                 let _: NoArgs = parse_args(arguments)?;
-                Self::value(self.host.runtime_status())
+                Self::value(self.host.hearing_status())
             }
-            catalog::TOOL_RUNTIME_START | catalog::TOOL_RUNTIME_STOP => {
+            catalog::TOOL_HEARING_LOAD | catalog::TOOL_HEARING_UNLOAD => {
                 let _: NoArgs = parse_args(arguments)?;
                 let started = Instant::now();
-                let future = if tool == catalog::TOOL_RUNTIME_START {
-                    self.host.runtime_start()
+                let future = if tool == catalog::TOOL_HEARING_LOAD {
+                    self.host.hearing_load()
                 } else {
-                    self.host.runtime_stop()
+                    self.host.hearing_unload()
                 };
                 let status = self.run_host(ctx, future, tool, timeout_ms)?;
                 let mut phases = BTreeMap::new();

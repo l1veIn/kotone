@@ -1,11 +1,11 @@
 //! sherpa I/O 运行时：只注册流式 / 非流式两个循环，按模型 `recipe` 打开。
 //!
 //! 旧的家族引擎 id（X-ASR / SenseVoice / FunASR-Nano）仍可通过
-//! [`kotone_core::stt::canonical_stt_engine`] 映射到这里。
+//! [`kotone_core::stt_ids::canonical_stt_engine`] 映射到这里。
 
 use tokio::sync::mpsc;
 
-use kotone_core::stt::{EngineCapabilities, SessionConfig, SttEngine, SttEvent, SttSession};
+use crate::hearing::stt::{EngineCapabilities, SessionConfig, SttEngine, SttEvent, SttSession};
 
 use crate::model::{recipe_of, ModelRecipe, SHERPA_OFFLINE_ENGINE_ID, SHERPA_STREAMING_ENGINE_ID};
 use crate::offline_sherpa::{OfflineEngine, OfflineSpec};
@@ -82,6 +82,10 @@ impl SttEngine for SherpaStreamingEngine {
 
     fn is_ready(&self) -> bool {
         self.0.is_ready()
+    }
+
+    fn ready_with(&self, settings: &kotone_core::settings::Settings) -> bool {
+        self.0.ready_with(settings)
     }
 
     fn warmup(&self, cfg: &SessionConfig) -> Result<(), String> {
@@ -165,6 +169,10 @@ impl SttEngine for SherpaOfflineEngine {
 
     fn is_ready(&self) -> bool {
         self.0.is_ready()
+    }
+
+    fn ready_with(&self, settings: &kotone_core::settings::Settings) -> bool {
+        self.0.ready_with(settings)
     }
 
     fn warmup(&self, cfg: &SessionConfig) -> Result<(), String> {
@@ -328,7 +336,7 @@ mod tests {
             .start_session(&cfg, tx)
             .expect("创建带热词的 X-ASR stream 失败");
         if let Ok(wav) = std::env::var("KOTONE_TEST_HOTWORD_WAV") {
-            let pcm = kotone_core::eval::read_wav(std::path::Path::new(&wav))
+            let pcm = kotone_core::wav::read_wav(std::path::Path::new(&wav))
                 .expect("读取 KOTONE_TEST_HOTWORD_WAV 失败");
             for chunk in pcm.chunks(800) {
                 session.push_audio(chunk).expect("推送测试音频失败");

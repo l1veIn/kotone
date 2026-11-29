@@ -64,7 +64,7 @@ async function openChat(page: Page, options: { empty?: boolean } = {}) {
     };
     let browserState: Record<string, unknown> = { open: false, url: null, title: null, site: null, loading: false, handover: null, media: null, busy: false, tabs: [], activeTab: null };
     const extensions: { id: string; name: string; enabled: boolean; path: string }[] = [];
-    const runtime = { phase: "running", restartNeeded: false, engineId: "fixture", engineName: "测试引擎", modelId: "fixture", interactionMode: "dictation", stage: null, asrLocal: false, error: null };
+    const runtime = { ready: true, phase: "unloaded", restartNeeded: false, engineId: "fixture", engineName: "测试引擎", modelId: "fixture", interactionMode: "dictation", stage: null, asrLocal: false, error: null };
     const bridge = {
       calls: [] as Call[],
       process: [] as unknown[],
@@ -106,7 +106,7 @@ async function openChat(page: Page, options: { empty?: boolean } = {}) {
         case "agent_subagent_stop": case "agent_subagent_continue": case "agent_subagent_answer": return null;
         case "usage_conversation": return null;
         case "automation_runs": return { running: 0, pending: 0, maxRunning: 2, runs: [] };
-        case "get_runtime_status": return structuredClone(runtime);
+        case "hearing_status": return structuredClone(runtime);
         case "list_connections": return [{ id: "test-ai", displayName: "测试连接", provider: "test", kind: "remote", baseUrl: "https://example.invalid", model: "test", hasApiKey: true }];
         case "list_connection_presets": return [];
         case "get_startup_options": return { onboarding: "never" };

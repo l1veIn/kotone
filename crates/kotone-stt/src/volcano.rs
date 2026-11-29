@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use tungstenite::client::IntoClientRequest;
 use tungstenite::Message;
 
-use kotone_core::stt::{
+use crate::hearing::stt::{
     EngineCapabilities, SessionConfig, SttEngine, SttEvent, SttSession, Transcript,
 };
 
@@ -77,7 +77,11 @@ impl SttEngine for VolcanoAsrEngine {
     }
 
     fn is_ready(&self) -> bool {
-        let mut cfg = kotone_core::settings::load()
+        self.ready_with(&kotone_core::settings::load())
+    }
+
+    fn ready_with(&self, settings: &kotone_core::settings::Settings) -> bool {
+        let mut cfg = settings
             .model_configs
             .get(VOLCANO_ASR_STT_ID)
             .and_then(|cfg| cfg.as_object())

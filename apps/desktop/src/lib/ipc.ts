@@ -9,7 +9,7 @@ import type {
   PipelineConfig,
   PostProcessingTestResult,
   Settings,
-  RuntimeStatus,
+  HearingStatus,
   StartupOptions,
   ModelsDirInfo,
   ModelsDirMigration,
@@ -423,21 +423,22 @@ export async function cancelHotkeyCapture(): Promise<void> {
   return invoke<void>("cancel_hotkey_capture");
 }
 
-export async function getRuntimeStatus(): Promise<RuntimeStatus> {
-  if (!isTauri) return browserMock.getRuntimeStatus();
-  return invoke<RuntimeStatus>("get_runtime_status");
+/** “听”的全量状态（ADR 056：就绪 + 本地模型相位 + restartNeeded + 当前引擎/模型/模式） */
+export async function getHearingStatus(): Promise<HearingStatus> {
+  if (!isTauri) return browserMock.getHearingStatus();
+  return invoke<HearingStatus>("hearing_status");
 }
 
-/** 启动：warmup 引擎 → 注册热键 → 显示悬浮窗；Running+restartNeeded 时等价重启 */
-export async function startRuntime(): Promise<RuntimeStatus> {
-  if (!isTauri) return browserMock.startRuntime();
-  return invoke<RuntimeStatus>("start_runtime");
+/** 加载本地模型（进度经 kotone://hearing 推送）；加载着且 restartNeeded 时重新加载。在线识别没有这一步：就绪直接返回，没 Key 报原因 */
+export async function loadHearing(): Promise<HearingStatus> {
+  if (!isTauri) return browserMock.loadHearing();
+  return invoke<HearingStatus>("hearing_load");
 }
 
-/** 停止：取消会话 → 注销热键 → 隐藏悬浮窗 → 卸载引擎；Stopped 幂等 */
-export async function stopRuntime(): Promise<RuntimeStatus> {
-  if (!isTauri) return browserMock.stopRuntime();
-  return invoke<RuntimeStatus>("stop_runtime");
+/** 卸下本地模型：取消会话 → 释放模型内存；没加载时幂等 */
+export async function unloadHearing(): Promise<HearingStatus> {
+  if (!isTauri) return browserMock.unloadHearing();
+  return invoke<HearingStatus>("hearing_unload");
 }
 
 export async function getModelsDir(): Promise<ModelsDirInfo> {

@@ -149,8 +149,8 @@ ask 把一句话交给你跑一轮，每次花一次 AI 调用，只能在保存
 一次只改相关的几项；一次问一两个问题（玩什么游戏、用什么热键、要不要语音播报……），\
 不要一口气列出所有设置。不认识的设置不要猜字段名。需要别的服务商的 Key 时用 connections.request_key（聊天里弹出只给玩家看的输入框，Key 不经过你），\
 不要让玩家把 Key 发在聊天里。你的权限规则只能由玩家自己在「琴音 → 权限」里修改。\n\
-- 改完设置看结果里的 effects：需要重启语音识别或重启 Kotone 才生效时，一定告诉玩家，\
-并问要不要现在重启（语音识别用 runtime.start，Kotone 用 app.restart）；不要不问就重启。\n\
+- 改完设置看结果里的 effects：需要重新加载本地识别或重启 Kotone 才生效时，一定告诉玩家，\
+并问要不要现在做（本地识别用 hearing.load，Kotone 用 app.restart）；不要不问就做。\n\
 - 不要声称做成了没有做的事；工具失败时如实说明原因。\n\
 - 画面每次都不一样、事先写不了程序的事（找背包里的东西、答题、点开某个界面），一边看一边做：\
 game.look 看画面（截图上的文字带编号，清单里有编号、文字和位置），再用 game.act 操作（坐标是截图里的像素，\
@@ -362,7 +362,7 @@ const CAPABILITIES: &[(&str, &str, &[&str])] = &[
             "web.search",
             "web.fetch",
             "usage.summary",
-            "runtime.status",
+            "hearing.status",
             "diagnostics.export",
         ],
     ),

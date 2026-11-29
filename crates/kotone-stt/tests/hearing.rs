@@ -1,26 +1,27 @@
-//! Orchestrator 全链路状态迁移集成测试：mock audio / mock inject / vec emitter。
+//! 识别会话（编排器，地基·听）全链路状态迁移集成测试：mock audio / mock inject / vec emitter。
+//! 原来是 kotone-core 的 tests/orchestrator.rs，编排器搬进 kotone-stt 时跟着搬过来（ADR 056）。
 //!
 //! 注意：必须放 tests/（集成测试）而非 src 内 #[cfg(test)] 单元测试——
-//! kotone-core 的 dev-dependency kotone-stt 反向依赖 kotone-core；
-//! 单元测试会把 kotone-core 源码重编译为独立 test crate，
-//! 与 kotone-stt 链接的 kotone-core rlib 是两个编译单元，
-//! EngineRegistry 等类型互不兼容（E0308）。集成测试与 kotone-stt
+//! dev-dependency 语音输入插件反向依赖 kotone-stt；
+//! 单元测试会把 kotone-stt 源码重编译为独立 test crate，
+//! 与插件链接的 kotone-stt rlib 是两个编译单元，
+//! EngineRegistry 等类型互不兼容（E0308）。集成测试与插件
 //! 链接同一个 rlib，类型一致。
 
 #![allow(clippy::field_reassign_with_default)] // 测试用例按场景逐项改写 Settings 更易读
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use kotone_core::audio::{AudioBackend, AudioHandle};
 use kotone_core::inject::{CancelToken, FocusBackend, InjectError, Injector, TargetWindow};
-use kotone_core::orchestrator::{Emitter, Orchestrator, OrchestratorState};
 use kotone_core::postprocess::{PipelineStepConfig, StepFailurePolicy};
 use kotone_core::profile::GameProfile;
 use kotone_core::settings::Settings;
-use kotone_core::stt::EngineRegistry;
 use kotone_plugin_voice_input::VoiceInputExt;
+use kotone_stt::hearing::audio::{AudioBackend, AudioHandle};
+use kotone_stt::hearing::orchestrator::{Emitter, Orchestrator, OrchestratorState};
+use kotone_stt::hearing::stt::EngineRegistry;
 // 语音输入的热键是插件登记的命令，经“听一句”转给插件（ADR 040 D1）
 use kotone_core::hotkey_commands::Edge;
 use tokio::sync::mpsc;
@@ -201,15 +202,15 @@ struct StubFinalEngine {
     final_text: &'static str,
 }
 
-impl kotone_core::stt::SttEngine for StubFinalEngine {
+impl kotone_stt::hearing::stt::SttEngine for StubFinalEngine {
     fn id(&self) -> &'static str {
         "stub-final"
     }
     fn display_name(&self) -> &str {
         "Stub 固定文本引擎"
     }
-    fn capabilities(&self) -> kotone_core::stt::EngineCapabilities {
-        kotone_core::stt::EngineCapabilities {
+    fn capabilities(&self) -> kotone_stt::hearing::stt::EngineCapabilities {
+        kotone_stt::hearing::stt::EngineCapabilities {
             streaming: true,
             hotwords: false,
             gpu: false,
@@ -222,9 +223,9 @@ impl kotone_core::stt::SttEngine for StubFinalEngine {
     }
     fn start_session(
         &self,
-        _cfg: &kotone_core::stt::SessionConfig,
-        _events: mpsc::UnboundedSender<kotone_core::stt::SttEvent>,
-    ) -> Result<Box<dyn kotone_core::stt::SttSession>, String> {
+        _cfg: &kotone_stt::hearing::stt::SessionConfig,
+        _events: mpsc::UnboundedSender<kotone_stt::hearing::stt::SttEvent>,
+    ) -> Result<Box<dyn kotone_stt::hearing::stt::SttSession>, String> {
         Ok(Box::new(StubFinalSession {
             final_text: self.final_text,
             cancelled: false,
@@ -237,18 +238,18 @@ struct StubFinalSession {
     cancelled: bool,
 }
 
-impl kotone_core::stt::SttSession for StubFinalSession {
+impl kotone_stt::hearing::stt::SttSession for StubFinalSession {
     fn push_audio(&mut self, _pcm: &[f32]) -> Result<(), String> {
         if self.cancelled {
             return Err("会话已取消".into());
         }
         Ok(())
     }
-    fn finalize(self: Box<Self>) -> Result<kotone_core::stt::Transcript, String> {
+    fn finalize(self: Box<Self>) -> Result<kotone_stt::hearing::stt::Transcript, String> {
         if self.cancelled {
             return Err("会话已取消".into());
         }
-        Ok(kotone_core::stt::Transcript {
+        Ok(kotone_stt::hearing::stt::Transcript {
             text: self.final_text.into(),
             latency_ms: 1,
         })
@@ -261,15 +262,15 @@ impl kotone_core::stt::SttSession for StubFinalSession {
 /// 恒未就绪的占位引擎：模拟「引擎未就绪」路径（不能再用 sherpa 占位——
 /// CLI 默认 feature 带 sherpa 后，workspace 构建下 sherpa 在真机是就绪的）
 struct NeverReadyEngine;
-impl kotone_core::stt::SttEngine for NeverReadyEngine {
+impl kotone_stt::hearing::stt::SttEngine for NeverReadyEngine {
     fn id(&self) -> &'static str {
         "never-ready"
     }
     fn display_name(&self) -> &str {
         "恒未就绪占位引擎"
     }
-    fn capabilities(&self) -> kotone_core::stt::EngineCapabilities {
-        kotone_core::stt::EngineCapabilities {
+    fn capabilities(&self) -> kotone_stt::hearing::stt::EngineCapabilities {
+        kotone_stt::hearing::stt::EngineCapabilities {
             streaming: false,
             hotwords: false,
             gpu: false,
@@ -282,9 +283,9 @@ impl kotone_core::stt::SttEngine for NeverReadyEngine {
     }
     fn start_session(
         &self,
-        _cfg: &kotone_core::stt::SessionConfig,
-        _events: mpsc::UnboundedSender<kotone_core::stt::SttEvent>,
-    ) -> Result<Box<dyn kotone_core::stt::SttSession>, String> {
+        _cfg: &kotone_stt::hearing::stt::SessionConfig,
+        _events: mpsc::UnboundedSender<kotone_stt::hearing::stt::SttEvent>,
+    ) -> Result<Box<dyn kotone_stt::hearing::stt::SttSession>, String> {
         unreachable!("恒未就绪引擎不会 start_session")
     }
 }
@@ -988,7 +989,7 @@ async fn hotkey_hold_release_waits_grace_before_sending() {
 /// 按一下开始的交互模式只认按下，松开不算；不认识的命令什么都不做。
 #[tokio::test]
 async fn the_talk_command_follows_the_interaction_mode() {
-    use kotone_core::interaction::InteractionMode;
+    use kotone_stt::hearing::interaction::InteractionMode;
     let (orch, _emitter, sent) = make_orchestrator(true);
     assert_eq!(orch.hearing_owner(), Some("voice-input"));
     orch.settings().write().unwrap().interaction_mode = Some(InteractionMode::PushToTalk);
@@ -1370,7 +1371,7 @@ async fn eval_recording_written_on_finalize() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     orch.end().await.unwrap();
 
-    let sessions = kotone_core::eval::list_sessions_at(dir.path()).unwrap();
+    let sessions = kotone_stt::hearing::eval::list_sessions_at(dir.path()).unwrap();
     assert_eq!(sessions.len(), 1, "finalize 成功应录档一次");
     let s = &sessions[0];
     assert_eq!(s.engine_id, "mock-stream");
@@ -1384,7 +1385,7 @@ async fn eval_recording_written_on_finalize() {
     assert_eq!(s.human_label, None);
     assert!(dir.path().join(format!("{}.wav", s.session_id)).exists());
     let pcm =
-        kotone_core::eval::read_wav(&dir.path().join(format!("{}.wav", s.session_id))).unwrap();
+        kotone_core::wav::read_wav(&dir.path().join(format!("{}.wav", s.session_id))).unwrap();
     assert_eq!(
         pcm.len() as u64,
         s.audio_ms * 16,
@@ -1403,7 +1404,7 @@ async fn eval_recording_discarded_on_cancel() {
     orch.cancel().await;
 
     assert!(
-        kotone_core::eval::list_sessions_at(dir.path())
+        kotone_stt::hearing::eval::list_sessions_at(dir.path())
             .unwrap()
             .is_empty(),
         "取消的会话不应录档"
@@ -1423,7 +1424,7 @@ async fn eval_recording_off_writes_nothing() {
     tokio::time::sleep(Duration::from_millis(60)).await;
     orch.end().await.unwrap();
     assert!(
-        kotone_core::eval::list_sessions_at(dir.path())
+        kotone_stt::hearing::eval::list_sessions_at(dir.path())
             .unwrap()
             .is_empty(),
         "evalRecording 关闭时不应录档"
@@ -1455,7 +1456,7 @@ impl ScriptVad {
     }
 }
 
-impl kotone_core::vad::Vad for ScriptVad {
+impl kotone_stt::hearing::vad::Vad for ScriptVad {
     fn push_frame(&mut self, _frame: &[f32]) -> Result<bool, String> {
         let v = self.script.get(self.idx).copied().unwrap_or(false);
         self.idx += 1;
@@ -1468,7 +1469,7 @@ impl kotone_core::vad::Vad for ScriptVad {
 
 struct FailingVad;
 
-impl kotone_core::vad::Vad for FailingVad {
+impl kotone_stt::hearing::vad::Vad for FailingVad {
     fn push_frame(&mut self, _frame: &[f32]) -> Result<bool, String> {
         Err("native VAD inference failed".to_string())
     }
@@ -1480,14 +1481,17 @@ impl kotone_core::vad::Vad for FailingVad {
 fn make_one_shot_orchestrator(
     vad: ScriptVad,
 ) -> (Arc<Orchestrator>, Arc<VecEmitter>, Arc<Mutex<Vec<String>>>) {
-    make_vad_mode_orchestrator(vad, kotone_core::interaction::InteractionMode::OneShot)
+    make_vad_mode_orchestrator(
+        vad,
+        kotone_stt::hearing::interaction::InteractionMode::OneShot,
+    )
 }
 
 /// VAD 判停模式通用测试架（one-shot / solo）：指定预设 + 快阈值（210ms）+ 脚本 VAD。
 /// 脚本 VAD 只喂第一个会话；判停/停止后的再次 begin 拿到恒静音 VAD（不再判停）。
 fn make_vad_mode_orchestrator(
     vad: ScriptVad,
-    mode: kotone_core::interaction::InteractionMode,
+    mode: kotone_stt::hearing::interaction::InteractionMode,
 ) -> (Arc<Orchestrator>, Arc<VecEmitter>, Arc<Mutex<Vec<String>>>) {
     make_vad_mode_orchestrator_in(vad, mode, None, false)
 }
@@ -1497,7 +1501,7 @@ fn make_vad_mode_orchestrator(
 /// 验证 solo 停止与历史落账、音频裁剪的交互。
 fn make_vad_mode_orchestrator_in(
     vad: ScriptVad,
-    mode: kotone_core::interaction::InteractionMode,
+    mode: kotone_stt::hearing::interaction::InteractionMode,
     history_dir: Option<std::path::PathBuf>,
     include_audio: bool,
 ) -> (Arc<Orchestrator>, Arc<VecEmitter>, Arc<Mutex<Vec<String>>>) {
@@ -1544,7 +1548,7 @@ fn make_vad_mode_orchestrator_in(
                 .unwrap()
                 .take()
                 .unwrap_or_else(ScriptVad::all_silence),
-        ) as Box<dyn kotone_core::vad::Vad>)
+        ) as Box<dyn kotone_stt::hearing::vad::Vad>)
     }));
     (orch.into_arc(), emitter, sent)
 }
@@ -1619,7 +1623,7 @@ async fn one_shot_hotkey_force_end_when_vad_never_stops() {
 async fn one_shot_without_vad_factory_falls_back_to_manual_stop() {
     let (orch, emitter, sent) = make_orchestrator(true);
     orch.settings().write().unwrap().interaction_mode =
-        Some(kotone_core::interaction::InteractionMode::OneShot);
+        Some(kotone_stt::hearing::interaction::InteractionMode::OneShot);
     // vad_factory 保持 None（未接入）
 
     orch.on_hotkey_toggle().await;
@@ -1657,7 +1661,7 @@ async fn one_shot_vad_init_failure_falls_back_and_records_code() {
         orch.vad_factory = Some(Arc::new(|_| Err("native VAD init failed".to_string())));
     });
     orch.settings().write().unwrap().interaction_mode =
-        Some(kotone_core::interaction::InteractionMode::OneShot);
+        Some(kotone_stt::hearing::interaction::InteractionMode::OneShot);
 
     orch.on_hotkey_toggle().await;
     assert_eq!(orch.state(), OrchestratorState::Listening);
@@ -1689,11 +1693,11 @@ async fn solo_vad_inference_failure_falls_back_without_startup_race() {
     ));
     let (orch, emitter) = make_orchestrator_tuned(true, injector, focus, |orch| {
         orch.vad_factory = Some(Arc::new(|_| {
-            Ok(Box::new(FailingVad) as Box<dyn kotone_core::vad::Vad>)
+            Ok(Box::new(FailingVad) as Box<dyn kotone_stt::hearing::vad::Vad>)
         }));
     });
     orch.settings().write().unwrap().interaction_mode =
-        Some(kotone_core::interaction::InteractionMode::Solo);
+        Some(kotone_stt::hearing::interaction::InteractionMode::Solo);
 
     orch.on_hotkey_toggle().await;
     for _ in 0..50 {
@@ -1743,7 +1747,7 @@ async fn solo_vad_inference_failure_falls_back_without_startup_race() {
 async fn solo_without_vad_factory_manual_stop_sends_and_does_not_resume() {
     let (orch, _emitter, sent) = make_orchestrator(true);
     orch.settings().write().unwrap().interaction_mode =
-        Some(kotone_core::interaction::InteractionMode::Solo);
+        Some(kotone_stt::hearing::interaction::InteractionMode::Solo);
 
     orch.on_hotkey_toggle().await;
     assert_eq!(orch.state(), OrchestratorState::Listening);
@@ -1837,29 +1841,41 @@ async fn session_duration_limit_aborts_and_reports_visible_error() {
     }));
 }
 
+/// 编排器问“听”就绪没有（ADR 056：桌面端由 `Hearing` 装上；这里用一个开关模拟本地模型加载 / 卸下）。
+fn ready_switch(orch: &Orchestrator, ready: bool) -> Arc<AtomicBool> {
+    let flag = Arc::new(AtomicBool::new(ready));
+    let probe = flag.clone();
+    orch.set_ready_probe(Some(Arc::new(move || probe.load(Ordering::SeqCst))));
+    flag
+}
+
 #[tokio::test]
-async fn running_runtime_keeps_started_engine_settings_until_deactivated() {
+async fn loaded_model_keeps_its_engine_settings_until_unloaded() {
     let (orch, _emitter, _sent) = make_orchestrator(false);
+    let ready = ready_switch(&orch, true);
     let started_settings = orch.settings().read().unwrap().clone();
-    orch.activate_runtime_settings(started_settings);
-    // 模拟 Running 期间在设置页选中了尚未就绪的新引擎。
+    orch.lock_session_settings(started_settings);
+    // 模拟加载以后在设置页选中了尚未就绪的新引擎。
     orch.settings().write().unwrap().stt_engine = "never-ready".into();
 
     orch.begin()
         .await
-        .expect("本轮运行时应继续使用启动快照里的 mock-stream");
+        .expect("本地模型加载期间应继续使用加载时快照里的 mock-stream");
     assert_eq!(orch.state(), OrchestratorState::Listening);
     orch.cancel().await;
 
-    orch.deactivate_runtime_settings();
-    assert!(orch.begin().await.unwrap_err().contains("运行时已停止"));
-    // 模拟下一次启动，重新锁定当前设置。停止本身不再退化为 CLI 的开放入口。
+    // 卸下：不再就绪，解除快照
+    ready.store(false, Ordering::SeqCst);
+    orch.unlock_session_settings();
+    assert!(orch.begin().await.unwrap_err().contains("还没准备好"));
+    // 模拟下一次加载，重新锁定当前设置。卸下本身不退化为 CLI 的开放入口。
     let next_settings = orch.settings().read().unwrap().clone();
-    orch.activate_runtime_settings(next_settings);
+    orch.lock_session_settings(next_settings);
+    ready.store(true, Ordering::SeqCst);
     let error = orch
         .begin()
         .await
-        .expect_err("重新启动后应使用当前设置的 never-ready");
+        .expect_err("重新加载后应使用当前设置的 never-ready");
     assert!(error.contains("未就绪"));
     orch.cancel().await;
 }
@@ -1867,15 +1883,15 @@ async fn running_runtime_keeps_started_engine_settings_until_deactivated() {
 /// 第一帧音频即失败的引擎：验证 pump 错误不会静默退出并把状态留在 Listening。
 struct PushFailEngine;
 
-impl kotone_core::stt::SttEngine for PushFailEngine {
+impl kotone_stt::hearing::stt::SttEngine for PushFailEngine {
     fn id(&self) -> &'static str {
         "push-fail"
     }
     fn display_name(&self) -> &str {
         "Push 失败测试引擎"
     }
-    fn capabilities(&self) -> kotone_core::stt::EngineCapabilities {
-        kotone_core::stt::EngineCapabilities {
+    fn capabilities(&self) -> kotone_stt::hearing::stt::EngineCapabilities {
+        kotone_stt::hearing::stt::EngineCapabilities {
             streaming: true,
             hotwords: false,
             gpu: false,
@@ -1888,20 +1904,20 @@ impl kotone_core::stt::SttEngine for PushFailEngine {
     }
     fn start_session(
         &self,
-        _cfg: &kotone_core::stt::SessionConfig,
-        _events: mpsc::UnboundedSender<kotone_core::stt::SttEvent>,
-    ) -> Result<Box<dyn kotone_core::stt::SttSession>, String> {
+        _cfg: &kotone_stt::hearing::stt::SessionConfig,
+        _events: mpsc::UnboundedSender<kotone_stt::hearing::stt::SttEvent>,
+    ) -> Result<Box<dyn kotone_stt::hearing::stt::SttSession>, String> {
         Ok(Box::new(PushFailSession))
     }
 }
 
 struct PushFailSession;
 
-impl kotone_core::stt::SttSession for PushFailSession {
+impl kotone_stt::hearing::stt::SttSession for PushFailSession {
     fn push_audio(&mut self, _pcm: &[f32]) -> Result<(), String> {
         Err("测试推流故障".into())
     }
-    fn finalize(self: Box<Self>) -> Result<kotone_core::stt::Transcript, String> {
+    fn finalize(self: Box<Self>) -> Result<kotone_stt::hearing::stt::Transcript, String> {
         unreachable!("push_audio 失败后不应 finalize")
     }
     fn cancel(&mut self) {}
@@ -1979,7 +1995,7 @@ impl Injector for GateInjector {
 async fn solo_send_returns_to_listening() {
     let (orch, emitter, sent) = make_vad_mode_orchestrator(
         ScriptVad::speech_then_silence(30),
-        kotone_core::interaction::InteractionMode::Solo,
+        kotone_stt::hearing::interaction::InteractionMode::Solo,
     );
 
     orch.on_hotkey_toggle().await; // A2：点按开始持续收音
@@ -2046,7 +2062,7 @@ async fn solo_send_returns_to_listening() {
 async fn solo_toggle_stops_without_sending() {
     let (orch, emitter, sent) = make_vad_mode_orchestrator(
         ScriptVad::all_silence(),
-        kotone_core::interaction::InteractionMode::Solo,
+        kotone_stt::hearing::interaction::InteractionMode::Solo,
     );
 
     orch.on_hotkey_toggle().await;
@@ -2077,7 +2093,7 @@ async fn solo_history_audio_is_trimmed_to_speech() {
     // 之后全静音。MockAudioBackend 持续喂采样，若不加裁剪整段都进 wav。
     let (orch, _emitter, sent) = make_vad_mode_orchestrator_in(
         ScriptVad::speech_then_silence(30),
-        kotone_core::interaction::InteractionMode::Solo,
+        kotone_stt::hearing::interaction::InteractionMode::Solo,
         Some(dir.path().to_path_buf()),
         true, // includeAudio
     );
@@ -2108,7 +2124,7 @@ async fn solo_history_audio_is_trimmed_to_speech() {
         .path()
         .join("audio")
         .join(r.audio_file.as_deref().unwrap());
-    let samples = kotone_core::eval::read_wav(&wav_path).unwrap();
+    let samples = kotone_core::wav::read_wav(&wav_path).unwrap();
     // 语音 30 帧 = 14400 采样：段首不再被裁（≥14400——前导缓冲覆盖 VAD
     // 判定延迟，第一个字保留；此段从流首开始，前导取到 0 无静音代价），
     // 段尾只加 150ms 尾随缓冲 + VAD 判停判定延迟约 1 帧（≤ 14400+2400+480，
@@ -2119,7 +2135,7 @@ async fn solo_history_audio_is_trimmed_to_speech() {
         samples.len()
     );
     // 记录音频时长与 wav 一致（已按裁剪后重算）
-    let expect_ms = samples.len() * 1000 / kotone_core::eval::SAMPLE_RATE as usize;
+    let expect_ms = samples.len() * 1000 / kotone_core::wav::SAMPLE_RATE as usize;
     assert_eq!(
         r.audio_ms, expect_ms as u64,
         "audio_ms 应反映裁剪后实际语音时长"
@@ -2136,7 +2152,7 @@ async fn vad_speech_seen_records_cancelled_without_partial() {
     // 但 80ms 内累计采样远小于 mock-stream partial 阈值（Windows ~156ms）
     let (orch, _emitter, _sent) = make_vad_mode_orchestrator_in(
         ScriptVad::speech_then_silence(2),
-        kotone_core::interaction::InteractionMode::Solo,
+        kotone_stt::hearing::interaction::InteractionMode::Solo,
         Some(dir.path().to_path_buf()),
         false,
     );
@@ -2158,7 +2174,7 @@ async fn solo_stop_does_not_leave_empty_cancelled_record() {
     let dir = tempfile::tempdir().unwrap();
     let (orch, _emitter, sent) = make_vad_mode_orchestrator_in(
         ScriptVad::speech_then_silence(30),
-        kotone_core::interaction::InteractionMode::Solo,
+        kotone_stt::hearing::interaction::InteractionMode::Solo,
         Some(dir.path().to_path_buf()),
         false,
     );
@@ -2587,9 +2603,11 @@ async fn timeout_cancels_worker_and_cancel_does_not_allow_overlapping_new_sessio
 }
 
 #[tokio::test]
-async fn suspended_runtime_rejects_queued_hotkey_and_direct_send() {
+async fn hearing_not_ready_rejects_queued_hotkey_and_direct_send() {
     let (orch, _, sent) = make_orchestrator(false);
-    orch.suspend_runtime_inputs();
+    // 卸下的第一步：不再就绪、排着队的热键票据作废
+    let ready = ready_switch(&orch, false);
+    orch.invalidate_hotkey_inputs();
     orch.on_hotkey_hold(true).await;
     orch.on_hotkey_toggle().await;
     assert_eq!(orch.state(), OrchestratorState::Idle);
@@ -2597,18 +2615,20 @@ async fn suspended_runtime_rejects_queued_hotkey_and_direct_send() {
         .confirm_send()
         .await
         .unwrap_err()
-        .contains("运行时已停止"));
+        .contains("还没准备好"));
     let settings = orch.settings().read().unwrap().clone();
-    orch.activate_runtime_settings(settings);
+    orch.lock_session_settings(settings);
+    ready.store(true, Ordering::SeqCst);
     orch.begin().await.unwrap();
     tokio::time::sleep(Duration::from_millis(60)).await;
     orch.end().await.unwrap();
-    orch.suspend_runtime_inputs();
+    ready.store(false, Ordering::SeqCst);
+    orch.invalidate_hotkey_inputs();
     assert!(orch
         .confirm_send()
         .await
         .unwrap_err()
-        .contains("运行时已停止"));
+        .contains("还没准备好"));
     assert!(sent.lock().unwrap().is_empty());
     orch.cancel().await;
 }
@@ -3317,7 +3337,7 @@ async fn history_include_audio_works_when_eval_recording_is_off() {
     let wav = dir.path().join("audio").join(&audio_file);
     assert!(wav.exists(), "history/audio/ 下应有独立 wav");
     assert!(
-        !kotone_core::eval::read_wav(&wav).unwrap().is_empty(),
+        !kotone_core::wav::read_wav(&wav).unwrap().is_empty(),
         "历史音频应包含本次会话 PCM"
     );
 }
@@ -3411,7 +3431,7 @@ impl AudioBackend for WavPacedBackend {
         let (level_tx, level_rx) = mpsc::unbounded_channel::<f32>();
         let pcm = self.pcm.clone();
         tokio::spawn(async move {
-            for chunk in pcm.chunks(kotone_core::audio::CHUNK_SAMPLES) {
+            for chunk in pcm.chunks(kotone_stt::hearing::audio::CHUNK_SAMPLES) {
                 if pcm_tx.send(chunk.to_vec()).is_err() {
                     return;
                 }
@@ -3436,8 +3456,8 @@ impl AudioBackend for WavPacedBackend {
 async fn hold_release_right_after_speech_keeps_sentence_tail() {
     let wav = std::env::var("KOTONE_TEST_WAV").expect("KOTONE_TEST_WAV 未设置");
     let expected = std::env::var("KOTONE_TEST_EXPECTED").expect("KOTONE_TEST_EXPECTED 未设置");
-    let pcm = kotone_core::eval::read_wav(std::path::Path::new(&wav)).expect("读取测试 wav 失败");
-    let audio_ms = pcm.len() as u64 * 1000 / kotone_core::eval::SAMPLE_RATE as u64;
+    let pcm = kotone_core::wav::read_wav(std::path::Path::new(&wav)).expect("读取测试 wav 失败");
+    let audio_ms = pcm.len() as u64 * 1000 / kotone_core::wav::SAMPLE_RATE as u64;
 
     let sent = Arc::new(Mutex::new(Vec::new()));
     let injector: Arc<dyn Injector> = Arc::new(RecordingInjector { sent: sent.clone() });
@@ -3553,7 +3573,7 @@ fn wake_builder(vad: fn() -> ScriptVad) -> WakeFixture {
     );
     // 语音输入是对讲机：唤醒会话不看它，说完就提交。
     builder.settings().write().unwrap().interaction_mode =
-        Some(kotone_core::interaction::InteractionMode::PushToTalk);
+        Some(kotone_stt::hearing::interaction::InteractionMode::PushToTalk);
     builder.settings().write().unwrap().vad_silence_ms = 210;
     builder.vad_factory = Some(Arc::new(move |_| Ok(Box::new(vad()))));
     (builder.into_arc(), requests, emitter, dir)
@@ -3774,7 +3794,7 @@ async fn auto_talk_key_tap_is_one_shot() {
 #[tokio::test]
 async fn a_talk_key_with_its_own_way_ignores_the_global_mode() {
     use kotone_core::hotkey_options::VoiceKeyMode;
-    use kotone_core::interaction::InteractionMode;
+    use kotone_stt::hearing::interaction::InteractionMode;
     let (orch, _emitter, _sent) = make_orchestrator(true);
     orch.settings().write().unwrap().interaction_mode = Some(InteractionMode::PushToTalk);
     orch.on_talk_key(VoiceKeyMode::Dictation, true, None, 300)

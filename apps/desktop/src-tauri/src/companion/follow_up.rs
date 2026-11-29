@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use kotone_core::assistant::CallMode;
 use kotone_core::log;
-use kotone_core::orchestrator::OrchestratorState;
+use kotone_stt::hearing::orchestrator::OrchestratorState;
 use tauri::{AppHandle, Manager};
 
 use crate::SharedState;

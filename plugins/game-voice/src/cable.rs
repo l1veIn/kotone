@@ -37,7 +37,7 @@ pub fn find_cable(outputs: &[String], inputs: &[String]) -> CableDevices {
 
 /// 检测 VB-CABLE（按 cpal 的设备名）。
 pub fn detect() -> CableDevices {
-    let names = |list: Vec<kotone_core::audio::AudioDevice>| -> Vec<String> {
+    let names = |list: Vec<kotone_platform_windows::audio::AudioDevice>| -> Vec<String> {
         list.into_iter()
             .filter(|d| d.id != "default")
             .map(|d| d.name)

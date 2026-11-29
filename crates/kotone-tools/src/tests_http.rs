@@ -51,7 +51,7 @@ impl Harness {
             app_version: "0.0.0-test".into(),
             observer: desktop.clone(),
             capturer: desktop.clone(),
-            asr_phase: Arc::new(|| "stopped".to_string()),
+            local_model_phase: Arc::new(|| "unloaded".to_string()),
             limits,
             clock: clock.clone(),
             ocr_backends: Vec::new(),
@@ -392,7 +392,7 @@ async fn full_flow_matches_advertised_schemas_with_asr_stopped() {
     let status = h.client.status().await.unwrap();
     let status = status.result.unwrap();
     validate_schema(&crate::catalog::status_schema(), &status, "status").unwrap();
-    assert_eq!(status["asr"]["runtimePhase"], "stopped");
+    assert_eq!(status["asr"]["localModelPhase"], "unloaded");
     assert_eq!(status["asr"]["requiredForTools"], false);
     let token = h.descriptor().token;
     let raw = serde_json::to_string(&status).unwrap();
@@ -980,7 +980,7 @@ async fn publish_refuses_to_replace_a_live_foreign_instance() {
         app_version: "test".into(),
         observer: desktop.clone(),
         capturer: desktop,
-        asr_phase: Arc::new(|| "running".into()),
+        local_model_phase: Arc::new(|| "loaded".into()),
         limits: ServiceLimits::default(),
         clock: Arc::new(crate::artifacts::SystemClock),
         ocr_backends: Vec::new(),
@@ -999,7 +999,7 @@ async fn publish_refuses_to_replace_a_live_foreign_instance() {
         app_version: "test".into(),
         observer: desktop.clone(),
         capturer: desktop,
-        asr_phase: Arc::new(|| "running".into()),
+        local_model_phase: Arc::new(|| "loaded".into()),
         limits: ServiceLimits::default(),
         clock: Arc::new(crate::artifacts::SystemClock),
         ocr_backends: Vec::new(),
@@ -1030,7 +1030,7 @@ async fn windows_host_writes_private_descriptor_and_client_verifies_it() {
         app_version: "test".into(),
         observer: desktop.clone(),
         capturer: desktop,
-        asr_phase: Arc::new(|| "stopped".into()),
+        local_model_phase: Arc::new(|| "unloaded".into()),
         limits: ServiceLimits::default(),
         clock: Arc::new(crate::artifacts::SystemClock),
         ocr_backends: Vec::new(),

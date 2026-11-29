@@ -127,7 +127,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | 工具 | 参数 | 结果要点 |
 | --- | --- | --- |
 | `system.capabilities` | 可选 `protocolVersion` | 与 `GET /v1/capabilities` 相同 |
-| `system.status` | 无 | `asr.runtimePhase`（stopped/starting/running/stopping）、`asr.requiredForTools=false`、产物计数；不含凭证 |
+| `system.status` | 无 | `asr.localModelPhase`（本地识别模型的加载相位：unloaded/loading/loaded/unloading；在线识别没有加载这一步，一直是 unloaded）、`asr.requiredForTools=false`、产物计数；不含凭证 |
 | `window.list` | 可选 `processName`（可执行文件名，大小写不敏感精确匹配）、`titleContains`、`includeUntitled`（默认 false）、`limit` | `windows[]`、`matched`、`truncated` |
 | `window.active` | 无 | `window`，或 `window=null` + `reason="NO_FOREGROUND_WINDOW"` |
 | `screen.capture` | `windowId`、可选 `ttlMs` | 捕获产物元数据 + `window` + `evictedArtifactIds` |
@@ -142,7 +142,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `chat.track.reset` | `session`、`reason`（`new-match` / `reconnect` / `roi-changed` / `window-changed` / `manual`） | `previousGeneration`、`generation`、`cleared{messages,events,frames}`、新 `cursor`（§9） |
 | `app.status` | 无 | 实例、版本、PID、运行时长、`app{host,launch,assistantRoute,kotoneHome}`、ASR 运行时状态、事件头、待处理请求数（§10） |
 | `app.quit` | 无 | 先返回响应，再关闭服务、删除描述文件并退出（等同托盘“退出”） |
-| `runtime.status` / `runtime.start` / `runtime.stop` | 无 | ASR 运行时 `phase`、`restartNeeded`、引擎与模型；start 预热模型可能需数秒，给足 `timeoutMs` |
+| `hearing.status` / `hearing.load` / `hearing.unload` | 无 | 地基·听（ADR 056）：`ready`（现在能听：在线识别有 Key / 本地模型加载了）、本地模型的 `phase`（unloaded / loading / loaded / unloading）、`restartNeeded`、引擎与模型；load 把本地模型载进内存，可能需数秒，给足 `timeoutMs`；在线识别没有加载，load 就绪时直接返回、没 Key 报原因，unload 拒绝。热键一直登记着，不受加载影响 |
 | `event.read` | 可选 `cursor` 或 `from`（`oldest`/`latest`）、`types`、`limit`、`waitMs` | `events[]{seq,id,type,atUnixMs,data}`、新 `cursor`、`hasMore`、`headSeq`、`oldestSeq`、`closed`（§10） |
 | `agent.requests` | 可选 `status`、`limit` | `requests[]`（新的在前）、`matched`、`truncated` |
 | `agent.request.claim` | `requestId`、`consumer`（1-64 字符） | `request`、`newlyClaimed`（同一领取者重复调用为 false） |
@@ -283,21 +283,21 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | --- | --- | --- |
 | `settings.get` | 无 | 与设置页相同的完整设置（camelCase）；连接条目不含 API key |
 | `settings.describe` | `query?`（关键词） | `fields[]`：每个用户可改的设置的点分路径、中文名、在设置页的位置、含义、可选值和生效方式（`immediate` / `restart-voice` / `restart-app` / `next-launch`）；`dedicated[]`：要用专用工具改、或不能由 Agent 改的设置。说明表与真实设置由测试保证一一对应 |
-| `settings.update` | `patch`（部分设置，深合并） | `settings`（更新后）、`runtime`（含 `restartNeeded`）、`effects`（`changed` 改动的路径、`restartVoice`、`restartApp`、`nextLaunch`、给用户的 `summary`）。立即生效：热键（运行时运行中重注册）、助手去向与提醒方式、悬浮窗、音效等；换引擎/模型使 `restartNeeded=true`。`connections` 与 `models.dir` 不接受（用下面的专用工具）；热键改成和别的热键、Esc、游戏配置的聊天键一样的键不接受（先用 `hotkeys.conflicts` 查）；`hotkeys.bindings` 里写的 `confirmed`（绑热键时玩家的确认）不算、会被去掉：调要问的工具的热键要玩家在「设置 → 热键」确认一次才生效；`toolService.*` 下次启动生效。完成首次引导：`{"ui": {"firstRunCompleted": true}}` |
+| `settings.update` | `patch`（部分设置，深合并） | `settings`（更新后）、`hearing`（“听”的状态，同 `hearing.status`，含 `restartNeeded`）、`effects`（`changed` 改动的路径、`restartVoice`、`restartApp`、`nextLaunch`、给用户的 `summary`）。立即生效：热键（改了就重新登记，不管“听”就绪没有）、助手去向与提醒方式、悬浮窗、音效等；本地识别加载着时换引擎/模型使 `restartNeeded=true`（重新加载才生效；在线识别下一句就用新设置）。`connections` 与 `models.dir` 不接受（用下面的专用工具）；热键改成和别的热键、Esc、游戏配置的聊天键一样的键不接受（先用 `hotkeys.conflicts` 查）；`hotkeys.bindings` 里写的 `confirmed`（绑热键时玩家的确认）不算、会被去掉：调要问的工具的热键要玩家在「设置 → 热键」确认一次才生效；`toolService.*` 下次启动生效。完成首次引导：`{"ui": {"firstRunCompleted": true}}` |
 | `audio.devices` | 无 | `devices[]`（标出默认与虚拟声卡）、`selected`；选择用 `settings.update {"audioDeviceId": …}` |
 | `stt.engines` | 无 | `engines[]`（可用性）、`current` |
 | `models.list` | 可选 `category`（`asr` 缺省 / `ocr` / `tts` / `search`） | `models[]`（本地/在线、大小、是否已下载、配置项、API key 页面）、`dir{dir,isDefault}`、`active`、`downloading`。`asr` 的返回与加入类别前相同（`active{engine,modelId}`）；`ocr` / `tts` 多 `category`，条目另含 `ready`/`state`/`reason`、`active`、`recommended`、`languages`、`dataEgress`（`selected-image` = 每次识别上传截图）、`files[]`，`active{modelId}` |
 | `models.download` | `id`、可选 `category` | 受理即返回 `status=started`；进度 `model.download.progress`（至多每秒一次），结果 `model.download.finished` / `model.download.failed`（取消时 `cancelled=true`；OCR / TTS 的事件带 `category`）。镜像优先、断点续传、逐文件 SHA-256、先查磁盘空间；全应用（三个类别）同时只有一个下载 |
 | `models.download.cancel` | 无 | `requested`（是否有下载在进行）；保留临时文件以便续传 |
 | `models.delete` | `id`、可选 `category` | `wasActive`（删的是活动模型时回退默认；TTS 删除 Kokoro 时改回系统语音） |
-| `models.activate` | `modelId`；`asr` 还需 `engineId`；可选 `category` | `asr`：运行时状态（运行中会 `restartNeeded`，`runtime.start` 重启生效）。`ocr`：读游戏聊天（`companion.read_chat`、开口时的截图）所用模型（`ocr.recognize` 仍须显式指定后端）；`tts`：播报引擎；`search`：琴音 `web.search` / `web.fetch` 用的联网搜索（`deepseek-search` / `off`）。本地模型须先下载，在线模型可先选后配；返回 `{category, activeModelId}` |
+| `models.activate` | `modelId`；`asr` 还需 `engineId`；可选 `category` | `asr`：“听”的状态（本地模型加载着会 `restartNeeded`，`hearing.load` 重新加载生效）。`ocr`：读游戏聊天（`companion.read_chat`、开口时的截图）所用模型（`ocr.recognize` 仍须显式指定后端）；`tts`：播报引擎；`search`：琴音 `web.search` / `web.fetch` 用的联网搜索（`deepseek-search` / `off`）。本地模型须先下载，在线模型可先选后配；返回 `{category, activeModelId}` |
 | `models.dir.set` | `dir`（空 = 默认 `~/.kotone/models`） | `dir`、`moved[]`、`failed[]`；运行时运行中或下载中拒绝。选目录前先问用户 |
 | `models.install_guide` | `id`、可选 `category` | 自动下载失败时的手动安装指引（OCR 包在设置页「导入」时仍逐文件校验） |
 
 在线模型的配置项（例如 DeepSeek OCR 绑定的 API 连接）用 `settings.update {"modelConfigs": {"<模型 id>": {"connection": "<连接 id>"}}}` 写入；密钥只在凭据管理器，用 `connections.upsert` 写。
 | `speech.status` | 可选 `check`（声音服务商的模型 ID，如 `minimax-tts`：用现在的设置试一下这一家） | 她的声音：`engine`（现在用的：`modelId`、`auto`、`displayName`、`billing` 怎么计费、`online`、`ready`/`reason`、`keySource`（`own` 声音设置里填的 / `connection {id, name}` 同一家 API 连接的 Key / `speechRecognition` / `notNeeded` / `none`）、`region`（`cn` / `intl`）、`rate` 能不能调语速）；`providers[]`（每一家在线声音，同样的字段，加 `description`、`apiKeyUrl`、`defaultModel`、`defaultVoice`）；当前引擎的 `voices[]`（编号为 `提供方/声音`，如 `system/…`、`kokoro/zf_001`、`deepseek/stella`、`minimax/female-shaonv`、`dashscope/Cherry`、`siliconflow/FunAudioLLM/CosyVoice2-0.5B:claire`；MiniMax 有 Key 时在线列出，含复刻的声音）、`voicesError`、`package`（Kokoro 语音包）；给了 `check` 时多 `check {ok, message}`（只用不花钱的接口：MiniMax 列声音、百炼 / 硅基流动 / DeepSeek 列模型；火山和自定义接口合成一个字）。不返回 Key。默认“自动”跟着她用的模型走：她的 API 连接是 DeepSeek / MiniMax / 阿里云百炼、那家有 Key 时用那家的声音，否则系统语音（`settings.update {"assistant": {"ttsModelId": ""}}` 回到自动）。语音引擎用 `models.activate {"category": "tts"}` 明确选择（`deepseek-tts` / `minimax-tts` / `dashscope-tts` / `siliconflow-tts` / `volcano-tts` / `openai-compat-tts`（自定义 OpenAI 兼容接口，模型和声音要自己填）/ `system-speech` / `kokoro-zh`）；声音、模型写 `settings.update {"modelConfigs": {"<ID>": {"voice": …, "model": …}}}`；Key 不经过工具：DeepSeek、MiniMax、百炼的声音自动用同一家 API 连接的 Key（用 `connections.request_key` 请玩家加），其余在声音设置里填 |
 | `speech.model.download` | 无 | `status=started`（或已安装时 `installed`）；结果 `speech.model.download.finished` / `failed`；与模型下载共用唯一名额 |
-| `wake.status` | 无 | 语音唤醒：`state`（`off` / `waitingRuntime` 语音识别没在运行 / `modelMissing` / `listening` / `error`，出错带 `message`）、`modelReady`、`downloading`、`detections`（本次启动以来唤醒次数）。开关与唤醒词等写 `settings.update {"assistant": {"wake": {…}}}`（见 `settings.describe "唤醒"`）；只在语音识别运行时监听，开启后麦克风常开（本机检测） |
+| `wake.status` | 无 | 语音唤醒：`state`（`off` / `waitingRuntime` “听”没就绪：本地识别还没加载、在线识别没填 Key / `modelMissing` / `listening` / `error`，出错带 `message`）、`modelReady`、`downloading`、`detections`（本次启动以来唤醒次数）。开关与唤醒词等写 `settings.update {"assistant": {"wake": {…}}}`（见 `settings.describe "唤醒"`）；只在“听”就绪时监听，开启后麦克风常开（本机检测） |
 | `wake.model.download` | 无 | 下载唤醒模型（官方整包约 33 MB，只保留约 5.5 MB；逐文件 SHA-256），完成或失败才返回（给足 `timeoutMs`）；进度 `wake.model.progress`（至多每秒一次）；返回同 `wake.status` |
 | `connections.presets` | 无 | 内置在线连接预设 |
 | `connections.list` | 无 | `connections[]{id,displayName,kind,provider,baseUrl,model,hasApiKey}`——**API key 只写不读** |
@@ -326,7 +326,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `postprocess.processors` | 无 | 已注册的文字处理模块与配置 schema |
 | `postprocess.test` | `text`、可选 `pipeline` | 逐步输入输出与耗时；不发送、不记录 |
 
-典型的首次引导（替代引导页）：`models.list` → 问用户模型放哪（`models.dir.set`）→ `models.download` 并等 `model.download.finished` → `models.activate` → `audio.devices` 选麦克风 → `hotkeys.conflicts` 后用 `settings.update` 设热键与交互模式 → `profiles.list` 选游戏 → 需要在线能力时 `connections.presets` / `connections.upsert`（向用户要 key）→ `input.check`、`elevation.status`（游戏以管理员运行时 `elevation.restart`）→ `runtime.start` → `settings.update {"ui": {"firstRunCompleted": true}}`。
+典型的首次引导（替代引导页）：`models.list` → 问用户模型放哪（`models.dir.set`）→ `models.download` 并等 `model.download.finished` → `models.activate` → `audio.devices` 选麦克风 → `hotkeys.conflicts` 后用 `settings.update` 设热键与交互模式 → `profiles.list` 选游戏 → 需要在线能力时 `connections.presets` / `connections.upsert`（向用户要 key）→ `input.check`、`elevation.status`（游戏以管理员运行时 `elevation.restart`）→ `hearing.load`（本地识别）→ `settings.update {"ui": {"firstRunCompleted": true}}`。
 
 **窗口引用**：`windowId` 是不透明字符串，只在发放它的实例内有效，绑定窗口句柄 + PID + 进程创建时间（`identityBinding` 说明强度；无权查询创建时间时退化为 `handle+pid`）。每次捕获前重新校验；同一窗口多次列举得到同一 ID。窗口元数据含标题、类名、可执行文件名（不含目录）、PID、前台/可见/最小化/DWM 隐藏标记、客户区与所在显示器的**屏幕物理像素**矩形、DPI 与 `scale = dpi / 96`。
 
@@ -469,7 +469,7 @@ Agent 从“打开 exe”开始就能驱动 Kotone，并能收到用户通过 Ko
 | 类型 | 何时 | `data` 要点 |
 | --- | --- | --- |
 | `app.started` / `app.stopping` | 服务启动 / 关闭 | `instanceId`（started 另有 `pid`） |
-| `runtime.phase` | ASR 运行时状态变化 | 与 `runtime.status` 相同 |
+| `hearing.status` | “听”的状态变化（就绪、本地模型加载 / 卸下、换模型） | 与工具 `hearing.status` 相同 |
 | `user.request` | 用户经 Kotone 发给 Agent 的请求 | 完整请求（见下） |
 | `agent.request.claimed` / `agent.request.expired` | 请求被领取 / 过期 | `requestId`（claimed 另有 `consumer`） |
 | `agent.reply.delivered` / `agent.reply.failed` | 回复交付完成 / 失败 | `deliveryId`、`requestId`、`text`、`receipt` 或 `code/message`、`deliverMs` |

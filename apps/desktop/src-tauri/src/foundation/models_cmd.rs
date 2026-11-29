@@ -1,6 +1,7 @@
 //! 模型命令：列表、下载、启用、删除、模型目录与迁移。
 
-use super::{runtime, speech_models};
+use super::hearing as runtime;
+use super::speech_models;
 use crate::companion::assistant;
 use crate::*;
 
@@ -40,7 +41,7 @@ pub(crate) async fn download_model(
     let case_id = format!(
         "model-download-{}-{}",
         id,
-        kotone_core::eval::new_session_id()
+        kotone_core::clock::new_session_id()
     );
     record_process_event(
         &app,
@@ -180,7 +181,7 @@ pub struct ModelsDirMigration {
 /// 切换模型存储目录：先把旧目录内容移动到新目录（跨卷回退复制），
 /// 迁移完成后才写配置——迁移失败过半也不丢配置一致性（failed 条目需重新下载）。
 /// 传空字符串 = 恢复默认 ~/.kotone/models。
-/// 运行时 Running 期间拒绝迁移：模型文件被引擎占用（Windows 文件锁），
+/// 本地模型加载着（或正在加载 / 卸下）时拒绝迁移：模型文件被引擎占用（Windows 文件锁），
 /// 迁移必然失败且产生困惑的 failed 列表（P2-⑧）。
 #[tauri::command]
 pub(crate) fn set_models_dir(
@@ -188,16 +189,15 @@ pub(crate) fn set_models_dir(
     state: tauri::State<SharedState>,
     dir: String,
 ) -> Result<ModelsDirMigration, String> {
-    let runtime_manager = app.state::<RuntimeManager>();
-    let _configuration = runtime_manager.configuration_guard();
+    let hearing = app.state::<runtime::HearingManager>();
+    let _configuration = hearing.configuration_guard();
     // 只有本地识别会占用模型文件（Windows 文件锁）；在线识别一直就绪，不影响迁移。
-    let local_running = runtime_manager.phase() != RuntimePhase::Stopped
-        && runtime_manager
-            .status(&state.settings.read().unwrap(), &state.engines, None)
-            .asr_local;
+    let local_running = hearing.hearing.phase()
+        != kotone_stt::hearing::local_model::LocalModelPhase::Unloaded
+        && !runtime::asr_is_remote(&state.settings.read().unwrap());
     if local_running {
         return Err(
-            "本地语音识别正在运行，请先停止再迁移模型目录（「语音输入」页或托盘「停止本地语音识别」）"
+            "本地语音识别正在运行，请先停止再迁移模型目录（「语音输入」页或托盘「卸下本地识别」）"
                 .into(),
         );
     }

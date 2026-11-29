@@ -37,28 +37,27 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use tauri::{AppHandle, Emitter as TauriEventEmitter, Manager};
 
+use foundation::hearing::HearingManager;
 use foundation::hotkey::{HotkeyManager, HotkeyStatus, InputEnvironmentCheck};
-use foundation::runtime::{RuntimeManager, RuntimeStatus};
-use kotone_core::audio::AudioDevice;
 use kotone_core::connection::{Connection, ConnectionResolver, SecretStore};
 use kotone_core::inject::{FocusBackend, Injector};
-use kotone_core::interaction::effective_hotkey_mode;
-use kotone_core::orchestrator::{Emitter, Orchestrator, OrchestratorState};
 use kotone_core::profile::{
     self, format_hotwords_export, GameProfile, HotwordMergeReport, ProfileDeleteOutcome,
 };
-use kotone_core::runtime::RuntimePhase;
 use kotone_core::settings::{
     self, OverlayConfig, OverlayPosition, OverlayStyle, OverlayVisibility, Settings,
     SettingsRepository,
 };
-use kotone_core::stt::{EngineInfo, EngineRegistry};
 use kotone_core::{log, process_log};
 use kotone_platform_windows::inject::{WinFocusBackend, WindowsInjector};
 use kotone_platform_windows::{
     audio as platform_audio, autostart, elevation, fullscreen, playback,
 };
 use kotone_plugin_voice_input::VoiceInputExt;
+use kotone_stt::hearing::audio::AudioDevice;
+use kotone_stt::hearing::interaction::effective_hotkey_mode;
+use kotone_stt::hearing::orchestrator::{Emitter, Orchestrator, OrchestratorState};
+use kotone_stt::hearing::stt::{EngineInfo, EngineRegistry};
 use kotone_stt::model;
 
 /// 全局共享状态：settings 双端共享，orchestrator 是唯一业务状态所有者
@@ -235,9 +234,9 @@ pub fn run() {
             let providers = crate::foundation::game_chat::providers(app.handle());
             let game_chat = Arc::new(game_chat.with_providers(providers));
             // 语音唤醒（ADR 017）：唤醒后的那次会话改用唤醒线程转来的音频，其余照常开麦克风。
-            let wake_runtime = foundation::wake::WakeRuntime::default();
-            let audio_backend: Arc<dyn kotone_core::audio::AudioBackend> =
-                Arc::new(foundation::wake::WakeAudioBackend {
+            let wake_runtime = foundation::hearing::wake::WakeRuntime::default();
+            let audio_backend: Arc<dyn kotone_stt::hearing::audio::AudioBackend> =
+                Arc::new(foundation::hearing::wake::WakeAudioBackend {
                     inner: Arc::new(platform_audio::CpalBackend),
                     handoff: wake_runtime.handoff(),
                 });
@@ -246,7 +245,7 @@ pub fn run() {
             app.manage(bubble::BubbleRuntime::default());
             app.manage(companion::speech_screen::SpeechScreen::default());
             app.manage(foundation::computer_use::ComputerUse::default());
-            app.manage(foundation::voice_listen::VoiceListen::default());
+            app.manage(foundation::hearing::app_audio::VoiceListen::default());
             app.manage(companion::key_request::KeyRequests::default());
             app.manage(ui_open::UiOpenReplies::default());
             app.manage(companion::browser::BrowserRuntime::default());
@@ -255,6 +254,14 @@ pub fn run() {
             let assistant_runtime =
                 companion::assistant::initialize(app.handle(), settings.clone());
 
+            // 地基·听（ADR 056）：麦克风、识别引擎注册表、识别会话；呼叫、唤醒、追问、同传都只问它就绪没有。
+            // 就绪缓存在热键钩子读的那个原子量上：钩子、入场票据、编排器、呼叫、唤醒是同一份。
+            let hearing = Arc::new(kotone_stt::hearing::Hearing::with_ready_cell(
+                settings.clone(),
+                engines.clone(),
+                audio_backend.clone(),
+                kotone_core::hotkey_options::hearing_ready_cell(),
+            ));
             #[allow(unused_mut)] // vad-silero feature 关闭时无可变接线
             let mut orchestrator = Orchestrator::new(
                 settings.clone(),
@@ -288,7 +295,7 @@ pub fn run() {
                 orchestrator.vad_factory = Some(kotone_stt::vad::silero_factory());
             }
             let orchestrator = orchestrator.into_arc();
-            orchestrator.suspend_runtime_inputs();
+            hearing.attach_sessions(orchestrator.clone());
 
             app.manage(SharedState {
                 settings: settings.clone(),
@@ -302,7 +309,7 @@ pub fn run() {
                 game_chat,
             });
             app.manage(HotkeyManager::new(app.handle(), orchestrator.clone()));
-            app.manage(RuntimeManager::new());
+            app.manage(HearingManager::new(hearing));
             app.manage(ResourceMonitor(Mutex::new(sysinfo::System::new())));
             app.manage(overlay::OverlayManager::default());
             app.manage(assistant_runtime);
@@ -372,18 +379,32 @@ pub fn run() {
                 let app_hotkeys = settings.read().unwrap().clone();
                 manager.apply_app_hotkeys(&app_hotkeys);
             }
-            // 语音识别还没就绪：按语音输入热键 / 呼叫键只提示怎么启动，键照常传给游戏（D8）。
-            foundation::runtime::refresh_hints(app.handle());
+            // “听”就绪没有（钩子读的那一份）、托盘、唤醒先对齐一次（ADR 056：在线识别有 Key 打开就就绪）。
+            foundation::hearing::snapshot_and_emit(app.handle(), None);
+            // 热键一直登记着（ADR 056）：要听的键在“听”没就绪时由钩子放行，按了只提示怎么启动（D8）。
+            {
+                let manager = app.state::<HotkeyManager>();
+                let hearing_manager = app.state::<HearingManager>();
+                let _configuration = hearing_manager.configuration_guard();
+                let current = settings.read().unwrap().clone();
+                if let Err(e) = manager.register_with_settings(
+                    app.handle(),
+                    &current.hotkey.key,
+                    effective_hotkey_mode(&current),
+                    &current,
+                ) {
+                    log::log(&format!("startup hotkey register failed: {e}"));
+                }
+            }
             tray::refresh(app.handle());
 
-            // 语音识别运行时（core runtime 状态机）默认 Stopped。ADR 028：在线识别打开就能用，
-            // 直接 start；本地识别只有开了「打开时自动启动」（ui.autoStart）才自动启动
-            // （warmup → 注册热键 → 显示悬浮窗，进度经 kotone://runtime 推送）。
-            if foundation::runtime::should_start_on_launch(&settings.read().unwrap()) {
+            // 本地模型默认不加载，只有开了「打开 Kotone 时加载」（ui.autoStart）才在启动时加载
+            // （模型进内存，进度经 kotone://hearing 推送）。在线识别没有这一步。
+            if foundation::hearing::should_load_on_launch(&settings.read().unwrap()) {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Err(e) = foundation::runtime::start(&handle).await {
-                        log::log(&format!("auto-start failed: {e}"));
+                    if let Err(e) = foundation::hearing::load(&handle).await {
+                        log::log(&format!("auto-load failed: {e}"));
                     }
                 });
             }
@@ -463,9 +484,9 @@ pub fn run() {
             get_model_install_guide,
             open_model_dest_dir,
             set_active_model,
-            get_runtime_status,
-            start_runtime,
-            stop_runtime,
+            foundation::hearing::commands::hearing_status,
+            foundation::hearing::commands::hearing_load,
+            foundation::hearing::commands::hearing_unload,
             get_models_dir,
             set_models_dir,
             delete_model,
@@ -498,7 +519,7 @@ pub fn run() {
             companion::assistant::finish_danmaku,
             foundation::speech_models::get_speech_model_status,
             foundation::speech_models::download_speech_model,
-            foundation::wake::wake_status,
+            foundation::hearing::wake::wake_status,
             bubble::bubble_snapshot,
             bubble::bubble_preview,
             floating::floating_current,
@@ -508,7 +529,7 @@ pub fn run() {
             floating::floating_close,
             floating::floating_drag,
             floating::floating_reposition,
-            foundation::wake::wake_download_model,
+            foundation::hearing::wake::wake_download_model,
             foundation::speech_models::cancel_speech_model_download,
             automation::automation_runs,
             automation::automation_saved_list,
@@ -614,9 +635,9 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 exits::tool_service::shutdown(app);
                 automation::shutdown(app);
-                foundation::voice_listen::stop_all(app);
+                foundation::hearing::app_audio::stop_all(app);
                 companion::assistant::shutdown(app);
-                foundation::wake::shutdown(app);
+                foundation::hearing::wake::shutdown(app);
             }
         });
 }

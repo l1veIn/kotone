@@ -16,11 +16,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::foundation::{runtime, wake};
+use crate::foundation::hearing::{self, wake};
 
 use kotone_core::assistant::CallMode;
 use kotone_core::log;
-use kotone_core::orchestrator::OrchestratorState;
+use kotone_stt::hearing::orchestrator::OrchestratorState;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::SharedState;
@@ -101,11 +101,8 @@ pub fn start_for(app: &AppHandle, continuous: bool) -> bool {
     if !continuous || idle_seconds(app) == 0 {
         return false;
     }
-    // 语音识别没在运行（本地识别没启动）：听不了，不接通（呼叫键那一下会提示怎么启动）
-    let recognizing = app
-        .try_state::<runtime::RuntimeManager>()
-        .is_some_and(|rt| rt.phase() == kotone_core::runtime::RuntimePhase::Running);
-    if !recognizing {
+    // “听”没就绪（本地识别没加载、在线识别没 Key）：听不了，不接通（呼叫键那一下会提示怎么启动）
+    if !hearing::ready(app) {
         return false;
     }
     touch();

@@ -44,7 +44,7 @@ static STATE: Mutex<Warmed> = Mutex::new(Warmed {
 });
 
 fn phrases() -> impl Iterator<Item = &'static str> {
-    crate::foundation::wake::ACKS
+    crate::foundation::hearing::wake::ACKS
         .iter()
         .chain(WAITING.iter())
         .copied()
@@ -182,7 +182,10 @@ mod tests {
     #[test]
     fn the_phrases_are_short_and_never_promise_a_result() {
         assert!(phrases().any(|t| t == HANDOFF), "交给后台那句也预先合成");
-        for &text in crate::foundation::wake::ACKS.iter().chain(WAITING.iter()) {
+        for &text in crate::foundation::hearing::wake::ACKS
+            .iter()
+            .chain(WAITING.iter())
+        {
             assert!(text.chars().count() <= 4, "{text}");
             for promise in ["好了", "找到", "没问题", "可以"] {
                 assert!(!text.contains(promise), "{text}");

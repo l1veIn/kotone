@@ -1,9 +1,9 @@
 //! A page-owned microphone session. Only its caller receives the transcript.
 
 use super::*;
-use crate::cancel::CancellationToken;
+use kotone_core::cancel::CancellationToken;
 
-pub(in crate::orchestrator) struct VoiceTrial {
+pub(in crate::hearing::orchestrator) struct VoiceTrial {
     id: String,
     stop: Option<oneshot::Sender<()>>,
     result: Option<oneshot::Receiver<Result<String, String>>>,
@@ -12,11 +12,11 @@ pub(in crate::orchestrator) struct VoiceTrial {
 }
 
 impl VoiceTrial {
-    pub(in crate::orchestrator) fn running(&self) -> bool {
+    pub(in crate::hearing::orchestrator) fn running(&self) -> bool {
         !self.task.is_finished()
     }
 
-    pub(in crate::orchestrator) fn cancel(&self) {
+    pub(in crate::hearing::orchestrator) fn cancel(&self) {
         self.cancel.cancel();
     }
 }
@@ -24,7 +24,7 @@ impl VoiceTrial {
 impl Orchestrator {
     pub async fn begin_voice_trial(&self) -> Result<String, String> {
         let _op = self.op.lock().await;
-        if !self.runtime_inputs_enabled.load(Ordering::SeqCst) {
+        if !self.hearing_ready() {
             return Err("请先启动语音识别".into());
         }
         let settings = self.settings.read().unwrap().clone();

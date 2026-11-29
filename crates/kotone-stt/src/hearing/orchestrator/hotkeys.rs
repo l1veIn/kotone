@@ -1,7 +1,7 @@
 use super::capture::SessionOrigin;
 use super::*;
-use crate::hotkey_options::{auto_release_ends, VoiceKeyMode};
-use crate::interaction::InteractionMode;
+use crate::hearing::interaction::InteractionMode;
+use kotone_core::hotkey_options::{auto_release_ends, VoiceKeyMode};
 
 impl Orchestrator {
     /// 说话键带了自己的方式（ADR 054：热键表那一条的 `mode`，或第一条跟着的全局方式）：按下 / 松开各来一次。
@@ -116,9 +116,9 @@ impl Orchestrator {
         match purpose {
             SessionPurpose::Dictation => InteractionPolicy::from_settings(settings),
             // 她的会话由呼叫开始（说一句就走 / 录音笔，见 `begin_admitted_with`），不跟着任何热键设置
-            SessionPurpose::Assistant => {
-                InteractionPolicy::from_preset(crate::interaction::InteractionMode::OneShot)
-            }
+            SessionPurpose::Assistant => InteractionPolicy::from_preset(
+                crate::hearing::interaction::InteractionMode::OneShot,
+            ),
         }
     }
 

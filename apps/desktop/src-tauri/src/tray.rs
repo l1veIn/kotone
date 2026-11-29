@@ -1,8 +1,8 @@
 //! 系统托盘：左键唤起主窗口；右键菜单（ADR 028）：
-//! 打开主页面 ·〔启动 / 停止本地语音识别〕· 停下 · 退出。
+//! 打开主页面 ·〔加载 / 卸下本地识别〕· 停下 · 退出。
 //!
-//! 「启动 / 停止本地语音识别」只在用本地识别时出现（在线识别打开就能用，没有“启动”），
-//! 文案随相位变。runtime.rs 每次推送状态（snapshot_and_emit）都调用 [`sync`]：
+//! 「加载 / 卸下本地识别」只在用本地识别时出现（在线识别打开就能用，没有“加载”，ADR 056），
+//! 文案随本地模型的相位变。`foundation/hearing` 每次推送状态（snapshot_and_emit）都调用 [`sync`]：
 //! 本地 / 在线切换时重建菜单，相位变化时只改文案。
 
 use std::sync::Mutex;
@@ -21,13 +21,13 @@ pub struct TrayState {
     toggle_item: Mutex<Option<MenuItem<tauri::Wry>>>,
 }
 
-/// 「启动 / 停止本地语音识别」的文案与是否可点。
+/// 「加载 / 卸下本地识别」的文案与是否可点（ADR 056）。
 fn toggle_label(phase: &str) -> (&'static str, bool) {
     match phase {
-        "running" => ("停止本地语音识别", true),
-        "starting" => ("本地语音识别准备中…", false),
-        "stopping" => ("正在停止本地语音识别…", false),
-        _ => ("启动本地语音识别", true),
+        "loaded" => ("卸下本地识别", true),
+        "loading" => ("正在加载本地识别…", false),
+        "unloading" => ("正在卸下本地识别…", false),
+        _ => ("加载本地识别", true),
     }
 }
 
@@ -58,9 +58,9 @@ fn build_menu(
     Ok((menu, toggle))
 }
 
-/// 跟着运行时状态更新托盘菜单：本地 / 在线切换时重建，相位变化时改文案。
+/// 跟着“听”的状态更新托盘菜单：本地 / 在线切换时重建，相位变化时改文案。
 /// 菜单操作会切到主线程同步执行：调用时不能持有任何锁（主线程也可能正在推送状态）。
-pub fn sync(app: &AppHandle, status: &crate::foundation::runtime::RuntimeStatus) {
+pub fn sync(app: &AppHandle, status: &kotone_stt::hearing::HearingStatus) {
     let Some(tray_state) = app.try_state::<TrayState>() else {
         return;
     };
@@ -129,18 +129,16 @@ pub fn setup_tray(app: &AppHandle<tauri::Wry>) -> tauri::Result<()> {
                 crate::foundation::stop::stop_everything(app, "托盘「停下」");
             }
             "toggle-local-asr" => {
-                // 按当前相位异步启动/停止（避免阻塞菜单事件循环）；
-                // 文案更新统一走 runtime 状态推送（snapshot_and_emit）
-                let running = app
-                    .try_state::<crate::foundation::runtime::RuntimeManager>()
-                    .map(|rt| rt.phase() == kotone_core::runtime::RuntimePhase::Running)
-                    .unwrap_or(false);
+                // 按当前相位异步加载 / 卸下（避免阻塞菜单事件循环）；
+                // 文案更新统一走“听”的状态推送（snapshot_and_emit）
+                let loaded = crate::foundation::hearing::phase(app)
+                    == kotone_stt::hearing::local_model::LocalModelPhase::Loaded;
                 let handle = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    let result = if running {
-                        crate::foundation::runtime::stop(&handle).await
+                    let result = if loaded {
+                        crate::foundation::hearing::unload(&handle).await
                     } else {
-                        crate::foundation::runtime::start(&handle).await
+                        crate::foundation::hearing::load(&handle).await
                     };
                     if let Err(e) = result {
                         kotone_core::log::log(&format!("tray toggle local asr failed: {e}"));
@@ -160,19 +158,11 @@ pub fn setup_tray(app: &AppHandle<tauri::Wry>) -> tauri::Result<()> {
     Ok(())
 }
 
-/// 按当前识别方式补上 / 去掉「本地语音识别」一项（setup 末尾调用；之后跟着状态推送走）。
+/// 按当前识别方式补上 / 去掉「本地识别」一项（setup 末尾调用；之后跟着状态推送走）。
 pub fn refresh(app: &AppHandle) {
-    let (Some(state), Some(rt)) = (
-        app.try_state::<crate::SharedState>(),
-        app.try_state::<crate::foundation::runtime::RuntimeManager>(),
-    ) else {
-        return;
-    };
-    let status = {
-        let settings = state.settings.read().unwrap();
-        rt.status(&settings, &state.engines, None)
-    };
-    sync(app, &status);
+    if let Some(status) = crate::foundation::hearing::current_status(app, None) {
+        sync(app, &status);
+    }
 }
 
 /// 显示并聚焦指定窗口（窗口初始 invisible，由托盘/热键唤起）。
@@ -194,9 +184,9 @@ mod tests {
 
     #[test]
     fn local_recognition_item_follows_phase() {
-        assert_eq!(toggle_label("stopped"), ("启动本地语音识别", true));
-        assert_eq!(toggle_label("running"), ("停止本地语音识别", true));
-        assert!(!toggle_label("starting").1);
-        assert!(!toggle_label("stopping").1);
+        assert_eq!(toggle_label("unloaded"), ("加载本地识别", true));
+        assert_eq!(toggle_label("loaded"), ("卸下本地识别", true));
+        assert!(!toggle_label("loading").1);
+        assert!(!toggle_label("unloading").1);
     }
 }

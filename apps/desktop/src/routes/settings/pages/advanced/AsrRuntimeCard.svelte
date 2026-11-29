@@ -6,7 +6,7 @@
    * 本地识别才有 未启动 / 准备中 / 已启动 / 出问题了。换回在线识别时这些收起，启动热键和自动启动的值保留。
    * 换模型、下载在下面的“模型切换”；“按新设置重新启动”在页面最上面的提示条里。
    */
-  import { startRuntime, stopRuntime, type ModelInfo } from "$lib/ipc";
+  import { loadHearing, unloadHearing, type ModelInfo } from "$lib/ipc";
   import { LOCAL_ASR_LABELS } from "$lib/ipc/contracts";
   import { asrStore, runtimeStore } from "$lib/stores/runtime";
   import { errText, patchSettings, settingsStore, toast } from "$lib/stores/ui";
@@ -65,13 +65,13 @@
       </div>
       <div class="flex shrink-0 items-center gap-2">
         {#if asrState === "online-error"}
-          <Button size="sm" variant="outline" disabled={acting} data-testid="asr-retry" onclick={() => void run(startRuntime)}>{m.voice_action_retry()}</Button>
+          <Button size="sm" variant="outline" disabled={acting} data-testid="asr-retry" onclick={() => void run(loadHearing)}>{m.voice_action_retry()}</Button>
         {:else if asrState === "local-stopped" || asrState === "local-error"}
-          <Button size="sm" disabled={acting || localMissing} data-testid="asr-start" onclick={() => void run(startRuntime, m.voice_asr_started())}>{asrState === "local-error" ? m.voice_action_retry() : m.voice_asr_start()}</Button>
+          <Button size="sm" disabled={acting || localMissing} data-testid="asr-start" onclick={() => void run(loadHearing, m.voice_asr_started())}>{asrState === "local-error" ? m.voice_action_retry() : m.voice_asr_start()}</Button>
         {:else if asrState === "local-starting"}
           <Button size="sm" variant="outline" disabled data-testid="asr-start">{m.voice_asr_starting()}</Button>
         {:else if asrState === "local-running"}
-          <Button size="sm" variant="outline" disabled={acting} data-testid="asr-stop" onclick={() => void run(stopRuntime, m.voice_asr_stopped())}>{m.voice_asr_stop()}</Button>
+          <Button size="sm" variant="outline" disabled={acting} data-testid="asr-stop" onclick={() => void run(unloadHearing, m.voice_asr_stopped())}>{m.voice_asr_stop()}</Button>
         {/if}
       </div>
     </div>

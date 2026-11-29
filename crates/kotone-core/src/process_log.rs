@@ -72,7 +72,7 @@ impl ProcessEvent {
             schema_version: SCHEMA_VERSION,
             case_id: case_id.into(),
             activity: activity.into(),
-            timestamp: crate::eval::utc_now_iso_millis(),
+            timestamp: crate::clock::utc_now_iso_millis(),
             app_session_id: app_session_id().to_string(),
             event_index: EVENT_INDEX.fetch_add(1, Ordering::Relaxed),
             context: EventContext::default(),
@@ -91,7 +91,7 @@ pub fn events_path() -> PathBuf {
 
 pub fn app_session_id() -> &'static str {
     APP_SESSION_ID
-        .get_or_init(|| format!("app-{}", crate::eval::new_session_id()))
+        .get_or_init(|| format!("app-{}", crate::clock::new_session_id()))
         .as_str()
 }
 

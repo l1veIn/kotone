@@ -1,7 +1,7 @@
 //! 语音输入插件（ADR 038 D4）：听写“听到以后”的事——识别出的文字、文字处理、预览、往游戏里打字、
 //! 识别记录、聊天频道。
 //!
-//! 语音识别只有一份，在本体（ADR 038 D3 第 7 条）：本体的“听一句”（`kotone_core::orchestrator`，热键、录音、
+//! 语音识别只有一份，在本体（ADR 038 D3 第 7 条）：本体的“听一句”（`kotone_stt::hearing::orchestrator`，热键、录音、
 //! 识别、状态机）在几个时刻调这里的 [`VoiceInput`]（实现 [`AfterHearing`]，口子的说明见那个 trait）。
 //! 宿主用 [`VoiceInputExt::with_processors`] 接上；关掉插件时宿主不登记语音输入热键，听写就不会开始。
 //!
@@ -25,11 +25,11 @@ use kotone_core::assistant::SessionPurpose;
 use kotone_core::hotkey::HotkeyMode;
 use kotone_core::hotkey_commands::Edge;
 use kotone_core::inject::TargetWindow;
-use kotone_core::orchestrator::{
-    AfterHearing, BoxFuture, Orchestrator, OrchestratorState, PendingText, RecordDraft,
-};
 use kotone_core::postprocess::ProcessorRegistry;
 use kotone_core::settings::Settings;
+use kotone_stt::hearing::orchestrator::{
+    AfterHearing, BoxFuture, Orchestrator, OrchestratorState, PendingText, RecordDraft,
+};
 
 pub mod hotkeys;
 pub mod plugin;
@@ -113,7 +113,7 @@ impl AfterHearing for VoiceInput {
                         let settings = orch.settings().read().unwrap();
                         let talk = kotone_core::hotkey_bindings::CMD_TALK;
                         (
-                            kotone_core::interaction::effective_hotkey_mode(&settings),
+                            kotone_stt::hearing::interaction::effective_hotkey_mode(&settings),
                             settings.binding_mode(talk, nth).or_else(|| {
                                 (nth >= 2)
                                     .then(|| settings.global_voice_mode(talk))
@@ -178,7 +178,7 @@ impl AfterHearing for VoiceInput {
     fn heard_audio_ms(&self) -> Option<u64> {
         self.state().history.as_ref().map(|draft| {
             let draft = draft.lock().unwrap();
-            draft.audio_samples * 1000 / kotone_core::eval::SAMPLE_RATE as u64
+            draft.audio_samples * 1000 / kotone_core::wav::SAMPLE_RATE as u64
         })
     }
 

@@ -1,7 +1,7 @@
 //! 语音输入的热键：聊天频道切换、文字处理开关 / 切换流程（宿主登记、宿主调；本体不调）。
 
-use kotone_core::orchestrator::Orchestrator;
 use kotone_core::profile::{self, GameProfile};
+use kotone_stt::hearing::orchestrator::Orchestrator;
 use serde_json::json;
 
 use crate::VoiceInput;

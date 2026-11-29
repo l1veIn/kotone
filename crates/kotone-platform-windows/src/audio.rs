@@ -1,6 +1,6 @@
 //! 音频采集生产实现：cpal（docs/development.md §5.1）
 //!
-//! 端口（AudioBackend trait / AudioHandle / AudioDevice）在 kotone-core；
+//! 端口（AudioBackend trait / AudioHandle / AudioDevice）在地基的“听”（`kotone_stt::hearing::audio`，ADR 056）；
 //! 本模块是 cpal 生产实现。采集线程内部完成：
 //!   设备打开（默认/指定）→ 原生格式转 f32 → 混成 mono → 线性重采样到 16kHz
 //!   → 每 800 采样（50ms）一个 chunk 推入 pcm 通道；停止时再排出不足 50ms 的尾块。
@@ -8,9 +8,9 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use tokio::sync::mpsc;
 
-use kotone_core::audio::{
-    AudioBackend, AudioDevice, AudioHandle, CHUNK_SAMPLES, TARGET_SAMPLE_RATE,
-};
+/// [`list_devices`] 列出来的设备（id、名字）。
+pub use kotone_stt::hearing::audio::AudioDevice;
+use kotone_stt::hearing::audio::{AudioBackend, AudioHandle, CHUNK_SAMPLES, TARGET_SAMPLE_RATE};
 
 use crate::default_order;
 use crate::virtual_cable::{self, InputChoice};

@@ -6,11 +6,9 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use kotone_core::log;
 use kotone_core::profile::{self, GameProfile};
-use kotone_core::runtime::RuntimePhase;
 use kotone_core::settings::OverlayVisibility;
 use kotone_platform_windows::{elevation, fullscreen, inject as platform_inject};
 
-use super::runtime::RuntimeManager;
 use crate::{hide_window, show_window_no_focus, SharedState};
 
 /// 游戏兼容状态：提权链路 + 当前激活 profile 是否处于独占全屏。
@@ -192,9 +190,7 @@ pub(crate) fn start_fullscreen_monitor(app: AppHandle) {
                 warned = false;
                 let should_restore = state.settings.read().unwrap().overlay.visibility
                     == OverlayVisibility::Always
-                    && app
-                        .try_state::<RuntimeManager>()
-                        .is_some_and(|runtime| runtime.phase() == RuntimePhase::Running);
+                    && super::hearing::ready_cached();
                 if should_restore {
                     if let Some(win) = app.get_webview_window("overlay") {
                         show_window_no_focus(&win);

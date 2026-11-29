@@ -557,7 +557,7 @@ fn foreground_capture_exact_pixels_full_chain_and_no_gdi_leak() {
             app_version: "test".into(),
             observer: Arc::new(WindowsWindowObserver),
             capturer: Arc::new(GdiForegroundCapturer),
-            asr_phase: Arc::new(|| "stopped".into()),
+            local_model_phase: Arc::new(|| "unloaded".into()),
             limits: kotone_tools::ServiceLimits::default(),
             clock: Arc::new(kotone_tools::artifacts::SystemClock),
             ocr_backends: Vec::new(),

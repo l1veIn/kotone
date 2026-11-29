@@ -18,14 +18,16 @@ impl Orchestrator {
             if !self.input_ticket_is_current(input_ticket) {
                 return Ok(());
             }
+            // 先问“听”就绪没有（读缓存的那一份，很便宜），再拿状态锁
+            let ready = self.hearing_ready();
             let mut inner = self.inner.lock().unwrap();
             if expected_gen.is_some_and(|gen| inner.gen != gen) {
                 return Ok(());
             }
             let gen = inner.gen;
             let preview = if inner.purpose == SessionPurpose::Assistant {
-                if !self.runtime_inputs_enabled.load(Ordering::SeqCst) {
-                    return Err("运行时已停止，不能提交助手请求".into());
+                if !ready {
+                    return Err(super::NOT_READY_ASSISTANT.into());
                 }
                 if inner.state != OrchestratorState::Preview {
                     return Err("当前没有待确认的助手请求".into());
@@ -106,7 +108,7 @@ impl Orchestrator {
             "session_aborted",
             json!({ "outcome": "error", "errorCode": error_code }),
         );
-        self.on_session_ended(crate::history::HistoryOutcome::Cancelled, None);
+        self.on_session_ended(kotone_core::history::HistoryOutcome::Cancelled, None);
         self.schedule_idle(gen);
     }
 
@@ -162,6 +164,6 @@ impl Orchestrator {
         self.emit_state(OrchestratorState::Idle, None);
         self.emit_process("session_cancelled", json!({ "outcome": "cancelled" }));
         // error 已落账过的草稿跳过（Error 后的 Esc 是清理动作，不双记 cancelled）
-        self.on_session_ended(crate::history::HistoryOutcome::Cancelled, None);
+        self.on_session_ended(kotone_core::history::HistoryOutcome::Cancelled, None);
     }
 }

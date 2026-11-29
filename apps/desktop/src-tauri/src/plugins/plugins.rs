@@ -10,8 +10,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use crate::companion::{agent, assistant};
+use crate::foundation::hearing::app_audio as voice_listen;
 use crate::foundation::{
-    attention, computer_use, game_chat, model_catalog, ocr_engines, settings_cmd, voice_listen,
+    attention, computer_use, game_chat, model_catalog, ocr_engines, settings_cmd,
 };
 use crate::plugins::game_library::games;
 

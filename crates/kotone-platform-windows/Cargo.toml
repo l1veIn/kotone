@@ -7,6 +7,8 @@ rust-version = "1.77.2"
 
 [dependencies]
 kotone-core.workspace = true
+# 麦克风端口（AudioBackend）在“听”里（ADR 056）：这里是它的 cpal 实现
+kotone-stt.workspace = true
 tokio.workspace = true
 # 已安装游戏检测（games.rs）：结果序列化、读 Epic / Riot 的 JSON 清单
 serde.workspace = true

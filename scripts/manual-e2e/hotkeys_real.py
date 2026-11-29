@@ -11,14 +11,14 @@ SAFETY — this script PRESSES KEYS and once lets Kotone TYPE into a test window
   * Refuses to start if a game process (voice_turn_real.GAMES, Steam included) is running or the foreground is not a
     terminal / the test window (SAFE_FOREGROUND below). Before every key press the test window is brought to front
     (fg.ps1) and checked; while waiting for Kotone the foreground is watched: anything else in front →
-    `runtime.stop` (nothing gets typed) and the script exits. Clean-up releases held F-keys only when no game is in
+    `hearing.unload` (nothing gets typed) and the script exits. Clean-up releases held F-keys only when no game is in
     front.
   * Isolated: KOTONE_HOME, the WebView2 profile and the test window live under target/hotkeys-real/; the exe is a
     copy of target/debug/kotone.exe in target/hotkeys-real/bin/. ~/.kotone is not read; at the end the script checks
     that ~/.kotone/config.json did not change. No microphone: speech recognition is the built-in `mock-stream`
     engine (fixed text “对面打野在下路”) recording VB-CABLE's “CABLE Output” (silence). No AI key, no credentials.
     Her input tools (game_chat.send, game.act, automation.run) are denied.
-  * Clean-up (always): runtime.stop, app.quit, close the test window.
+  * Clean-up (always): hearing.unload, app.quit, close the test window.
 ========================================================================================================================
 
 How keys reach Kotone: the default hotkey backend is the low-level hook, which ignores injected input by design. The
@@ -50,7 +50,7 @@ Checks (PASS / FAIL / SKIP lines, total at the end):
      (`set_hotkey`), the old field (`settings.update resendLastHotkey`) and a whole-table replacement
      (`settings.update hotkeys.bindings`); 频道切换 → Ctrl+Escape is refused with the Esc reason; the config file still
      has F19 / F20 and 重发 is still registered at F19;
-  7. speech recognition not running (`runtime.stop`): talk / 频道切换 / 重发 are no longer registered, their passive
+  7. speech recognition not running (`hearing.unload`): talk / 频道切换 / 重发 are no longer registered, their passive
      hints are armed on the low-level hook (kotone.log “llhook passive hint hint:record …”), and F21 / F20 now reach
      the test window and start nothing (not swallowed). The hint itself (bubble / floating window) needs a REAL press —
      the low-level hook ignores injected keys — so it is a SKIP line and part of the checklist printed at the end;
@@ -211,7 +211,7 @@ def focus(where):
 
 def emergency_stop(why):
     """Something else came to front: stop voice input (cancels the sentence) before anything gets typed."""
-    call_raw("runtime.stop", timeout_ms=5000)
+    call_raw("hearing.unload", timeout_ms=5000)
     raise SystemExit(f"STOP: {why} - stopped Kotone's voice input so nothing gets typed.")
 
 
@@ -637,11 +637,11 @@ def main():
                              "not recording a real microphone")
         if cable != CABLE_OUTPUT:
             call("settings.update", {"patch": {"audioDeviceId": cable}})
-        rt = call("runtime.start", timeout_ms=30_000)
-        if rt.get("phase") != "running":
-            rt = wait_until(lambda: (lambda s: s if s.get("phase") == "running" else None)(call("runtime.status")),
-                            60, 1) or call("runtime.status")
-        if rt.get("phase") != "running":
+        rt = call("hearing.load", timeout_ms=30_000)
+        if rt.get("phase") != "loaded":
+            rt = wait_until(lambda: (lambda s: s if s.get("ready") else None)(call("hearing.status")),
+                            60, 1) or call("hearing.status")
+        if rt.get("phase") != "loaded":
             raise SystemExit(f"speech recognition (mock-stream) did not start: {rt}")
 
         window = subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
@@ -773,8 +773,8 @@ def main():
         # 7. speech recognition not running: hint only, keys go through
         print("\n== 7. speech recognition stopped ==")
         log0 = size(LOG)
-        call("runtime.stop", timeout_ms=10_000)
-        stopped = wait_until(lambda: (lambda s: s if s.get("phase") != "running" else None)(call("runtime.status")),
+        call("hearing.unload", timeout_ms=10_000)
+        stopped = wait_until(lambda: (lambda s: s if s.get("phase") != "loaded" else None)(call("hearing.status")),
                              20, 0.5)
         st = wait_until(lambda: (lambda s: s if registered_at(s, CMD_TALK) is None else None)(status()), 10) or status()
         check("7: stopped; 说话 / 频道切换 / 重发 no longer registered",
@@ -794,7 +794,7 @@ def main():
         print("\n== clean-up ==")
         release_held()
         if app is not None:
-            call_raw("runtime.stop", timeout_ms=10_000)
+            call_raw("hearing.unload", timeout_ms=10_000)
             print("app.quit:", call_raw("app.quit", timeout_ms=5000).get("ok"))
             try:
                 app.wait(20)

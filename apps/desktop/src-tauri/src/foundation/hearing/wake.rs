@@ -16,9 +16,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kotone_core::assistant::{WakeAck, WakeConfig};
-use kotone_core::audio::{AudioBackend, AudioHandle};
 use kotone_core::log;
-use kotone_core::orchestrator::OrchestratorState;
+use kotone_stt::hearing::audio::{AudioBackend, AudioHandle};
+use kotone_stt::hearing::orchestrator::OrchestratorState;
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -264,14 +264,14 @@ pub fn status(app: &AppHandle) -> WakeStatus {
     }
 }
 
+/// “听”就绪没有（ADR 056：唤醒、通话只问它；以前是“运行时 Running”）。
 fn voice_running(app: &AppHandle) -> bool {
-    app.try_state::<super::runtime::RuntimeManager>()
-        .is_some_and(|rt| rt.phase() == kotone_core::runtime::RuntimePhase::Running)
+    super::ready(app)
 }
 
-/// 按设置与语音运行时状态启停唤醒监听。设置保存、语音识别启停后调用；幂等。
+/// 按设置与“听”的就绪启停唤醒监听。设置保存、“听”的状态推送后调用；幂等。
 pub fn sync(app: &AppHandle) {
-    // 通话中语音识别停了（本地识别被停掉）：听不了，挂断（挂断时会再进来一次）
+    // 通话中“听”不就绪了（本地识别被卸下）：听不了，挂断（挂断时会再进来一次）
     if crate::companion::call::active() && !voice_running(app) {
         crate::companion::call::end(app, "语音识别停了");
         return;
@@ -739,9 +739,9 @@ const CALL_AFTER_SPEECH: Duration = Duration::from_millis(300);
 #[cfg(feature = "engine-sherpa")]
 /// 通话里的“耳朵”：silero 判开口，留着开口前的一小段。
 struct CallEars {
-    vad: Option<Box<dyn kotone_core::vad::Vad>>,
+    vad: Option<Box<dyn kotone_stt::hearing::vad::Vad>>,
     vad_error: bool,
-    splitter: kotone_core::vad::FrameSplitter,
+    splitter: kotone_stt::hearing::vad::FrameSplitter,
     ring: VecDeque<Vec<f32>>,
     voiced_ms: u32,
     echo: bool,
@@ -755,7 +755,7 @@ impl CallEars {
         Self {
             vad: None,
             vad_error: false,
-            splitter: kotone_core::vad::FrameSplitter::new(),
+            splitter: kotone_stt::hearing::vad::FrameSplitter::new(),
             ring: VecDeque::with_capacity(CALL_PRE_ROLL_CHUNKS + 1),
             voiced_ms: 0,
             echo,
@@ -767,7 +767,7 @@ impl CallEars {
         if let Some(vad) = self.vad.as_mut() {
             vad.reset();
         }
-        self.splitter = kotone_core::vad::FrameSplitter::new();
+        self.splitter = kotone_stt::hearing::vad::FrameSplitter::new();
         self.ring.clear();
         self.voiced_ms = 0;
     }
@@ -824,7 +824,7 @@ impl CallEars {
         }
         self.ring.push_back(chunk);
         self.voiced_ms = if voiced {
-            self.voiced_ms + (kotone_core::audio::CHUNK_SAMPLES as u32 * 1000 / 16_000)
+            self.voiced_ms + (kotone_stt::hearing::audio::CHUNK_SAMPLES as u32 * 1000 / 16_000)
         } else {
             0
         };
@@ -861,7 +861,7 @@ fn begin_session(
     let prefilled = prefill.len();
     // 先垫一小段静音：流式识别第一个字更稳（话头紧贴开头时会把“我”认成“或”）
     for _ in 0..LEAD_SILENCE_CHUNKS {
-        let _ = tx.try_send(vec![0.0; kotone_core::audio::CHUNK_SAMPLES]);
+        let _ = tx.try_send(vec![0.0; kotone_stt::hearing::audio::CHUNK_SAMPLES]);
     }
     for chunk in prefill {
         let _ = tx.try_send(chunk);

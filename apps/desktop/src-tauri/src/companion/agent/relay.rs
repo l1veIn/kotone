@@ -32,9 +32,9 @@ pub(super) fn main_is_quiet(app: &AppHandle) -> bool {
     }
     matches!(
         app.state::<crate::SharedState>().orchestrator.state(),
-        kotone_core::orchestrator::OrchestratorState::Idle
-            | kotone_core::orchestrator::OrchestratorState::Success
-            | kotone_core::orchestrator::OrchestratorState::Error
+        kotone_stt::hearing::orchestrator::OrchestratorState::Idle
+            | kotone_stt::hearing::orchestrator::OrchestratorState::Success
+            | kotone_stt::hearing::orchestrator::OrchestratorState::Error
     )
 }
 

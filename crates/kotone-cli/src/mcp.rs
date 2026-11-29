@@ -89,7 +89,7 @@ fn static_tools() -> Vec<Value> {
         }),
         json!({
             "name": "kotone_events",
-            "description": "读取 Kotone 发给 Agent 的事件（user.request、agent.*、runtime.phase、app.*），可长轮询。保存返回的 cursor 下次传入；游标失效会报错而不是跳过事件。",
+            "description": "读取 Kotone 发给 Agent 的事件（user.request、agent.*、hearing.status、app.*），可长轮询。保存返回的 cursor 下次传入；游标失效会报错而不是跳过事件。",
             "inputSchema": object_schema(json!({
                 "cursor": {"type": "string"},
                 "from": {"enum": ["oldest", "latest"]},

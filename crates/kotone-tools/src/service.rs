@@ -56,8 +56,8 @@ pub use app::EventReadArgs;
 #[path = "service_resources.rs"]
 mod resources;
 
-/// 读取 ASR 运行时相位（stopped/starting/running/stopping）。工具服务不依赖它。
-pub type AsrPhaseProvider = Arc<dyn Fn() -> String + Send + Sync>;
+/// 读取本地识别模型的加载相位（unloaded/loading/loaded/unloading，ADR 056）。工具服务不依赖它。
+pub type LocalModelPhaseProvider = Arc<dyn Fn() -> String + Send + Sync>;
 
 /// 构造服务所需的依赖。
 pub struct ServiceDeps {
@@ -65,7 +65,7 @@ pub struct ServiceDeps {
     pub app_version: String,
     pub observer: Arc<dyn WindowObserver>,
     pub capturer: Arc<dyn WindowCapturer>,
-    pub asr_phase: AsrPhaseProvider,
+    pub local_model_phase: LocalModelPhaseProvider,
     pub limits: ServiceLimits,
     pub clock: Arc<dyn Clock>,
     /// OCR 后端（M2）：本地与在线可插拔，按 ID 选择，互不降级。可为空。
@@ -182,7 +182,7 @@ pub struct ToolService {
     app_version: String,
     observer: Arc<dyn WindowObserver>,
     capturer: Arc<dyn WindowCapturer>,
-    asr_phase: AsrPhaseProvider,
+    local_model_phase: LocalModelPhaseProvider,
     limits: ServiceLimits,
     store: ArtifactStore,
     windows: WindowRefs,
@@ -635,7 +635,7 @@ impl ToolService {
             app_version: deps.app_version,
             observer: deps.observer,
             capturer: deps.capturer,
-            asr_phase: deps.asr_phase,
+            local_model_phase: deps.local_model_phase,
             calls: Arc::new(Semaphore::new(deps.limits.max_concurrent_calls.max(1))),
             local_lane: Arc::new(Semaphore::new(deps.limits.local_ocr_concurrency.max(1))),
             online_lane: Arc::new(Semaphore::new(deps.limits.online_ocr_concurrency.max(1))),
@@ -875,9 +875,9 @@ impl ToolService {
 
     pub fn status(&self) -> Value {
         let capture = self.capture_info();
-        let phase = (self.asr_phase)();
+        let phase = (self.local_model_phase)();
         let phase = match phase.as_str() {
-            "stopped" | "starting" | "running" | "stopping" => phase,
+            "unloaded" | "loading" | "loaded" | "unloading" => phase,
             _ => "unknown".to_string(),
         };
         json!({
@@ -891,7 +891,7 @@ impl ToolService {
                 "startedAtUnixMs": self.started_at_unix_ms,
                 "uptimeMs": self.started.elapsed().as_millis() as u64,
             },
-            "asr": {"runtimePhase": phase, "requiredForTools": false},
+            "asr": {"localModelPhase": phase, "requiredForTools": false},
             "capture": {"method": capture.method, "available": capture.available},
             "artifacts": self.store.stats(),
             "ocrResults": self.ocr_results.len(),
@@ -1353,9 +1353,9 @@ impl ToolService {
             }
             catalog::TOOL_APP_STATUS
             | catalog::TOOL_APP_QUIT
-            | catalog::TOOL_RUNTIME_STATUS
-            | catalog::TOOL_RUNTIME_START
-            | catalog::TOOL_RUNTIME_STOP
+            | catalog::TOOL_HEARING_STATUS
+            | catalog::TOOL_HEARING_LOAD
+            | catalog::TOOL_HEARING_UNLOAD
             | catalog::TOOL_AGENT_REQUESTS
             | catalog::TOOL_AGENT_REQUEST_CLAIM
             | catalog::TOOL_AGENT_REPLY

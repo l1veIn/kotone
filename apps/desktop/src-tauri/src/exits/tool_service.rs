@@ -20,7 +20,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::companion::assistant;
-use crate::foundation::{ocr_engines, runtime};
+use crate::foundation::{hearing, ocr_engines};
 use crate::plugins::{plugin_apps, plugins};
 
 use serde_json::{json, Value};
@@ -33,8 +33,6 @@ use kotone_platform_windows::window_tools::{GdiForegroundCapturer, WindowsWindow
 use kotone_tools::artifacts::SystemClock;
 use kotone_tools::host::{AppHost, HostFuture, HostInvokeFuture, ReplyOutput};
 use kotone_tools::{discovery, RunningToolService, ServiceDeps, ServiceLimits, ToolService};
-
-use crate::foundation::runtime::RuntimeManager;
 
 #[derive(Default)]
 struct Slot {
@@ -61,10 +59,10 @@ pub fn start(app: &AppHandle, enabled: bool) {
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             observer: Arc::new(WindowsWindowObserver),
             capturer: Arc::new(GdiForegroundCapturer),
-            asr_phase: Arc::new(move || {
+            local_model_phase: Arc::new(move || {
                 phase_app
-                    .try_state::<RuntimeManager>()
-                    .map(|runtime| runtime.phase().as_str().to_string())
+                    .try_state::<hearing::HearingManager>()
+                    .map(|manager| manager.hearing.phase().as_str().to_string())
                     .unwrap_or_else(|| "unknown".into())
             }),
             limits: ServiceLimits::default(),
@@ -166,35 +164,31 @@ impl AppHost for DesktopHost {
         })
     }
 
-    fn runtime_status(&self) -> Value {
-        let (Some(state), Some(rt)) = (
-            self.app.try_state::<crate::SharedState>(),
-            self.app.try_state::<RuntimeManager>(),
-        ) else {
-            return json!({"phase": "unknown"});
-        };
-        let settings = state.settings.read().unwrap();
-        serde_json::to_value(rt.status(&settings, &state.engines, None)).unwrap_or(Value::Null)
+    fn hearing_status(&self) -> Value {
+        match hearing::current_status(&self.app, None) {
+            Some(status) => serde_json::to_value(status).unwrap_or(Value::Null),
+            None => json!({"phase": "unknown"}),
+        }
     }
 
-    fn runtime_start(&self) -> HostFuture<'_, Value> {
+    fn hearing_load(&self) -> HostFuture<'_, Value> {
         Box::pin(async move {
-            let status = runtime::start(&self.app).await?;
+            let status = hearing::load(&self.app).await?;
             serde_json::to_value(status).map_err(|e| e.to_string())
         })
     }
 
-    fn runtime_stop(&self) -> HostFuture<'_, Value> {
+    fn hearing_unload(&self) -> HostFuture<'_, Value> {
         Box::pin(async move {
-            // ADR 028：在线识别没有“启动 / 停止”，停了玩家在界面上也找不到地方再打开。
+            // 在线识别没有“加载 / 卸下”（ADR 056），卸了玩家在界面上也找不到地方再打开。
             let remote = self
                 .app
                 .try_state::<crate::SharedState>()
-                .is_some_and(|state| runtime::asr_is_remote(&state.settings.read().unwrap()));
+                .is_some_and(|state| hearing::asr_is_remote(&state.settings.read().unwrap()));
             if remote {
-                return Err("现在用的是在线语音识别，打开就能用，不需要停止".into());
+                return Err(hearing::ONLINE_HAS_NO_LOAD.into());
             }
-            let status = runtime::stop(&self.app).await?;
+            let status = hearing::unload(&self.app).await?;
             serde_json::to_value(status).map_err(|e| e.to_string())
         })
     }

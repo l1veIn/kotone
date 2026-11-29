@@ -105,7 +105,7 @@ async fn start(
         app_version: "0.0.0-cli-m2".into(),
         observer: desktop.clone(),
         capturer: desktop,
-        asr_phase: Arc::new(|| "stopped".into()),
+        local_model_phase: Arc::new(|| "unloaded".into()),
         limits: ServiceLimits::default(),
         clock: Arc::new(SystemClock),
         ocr_backends: backends,

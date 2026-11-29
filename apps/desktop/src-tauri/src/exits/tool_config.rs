@@ -12,9 +12,9 @@
 use std::time::{Duration, Instant};
 
 use crate::companion::{agent, assistant, companion, roles};
+use crate::foundation::hearing::{self, wake};
 use crate::foundation::{
-    computer_use, game_chat, hotkey_table_cmd, model_catalog, runtime, speech_cmd, speech_models,
-    usage, wake,
+    computer_use, game_chat, hotkey_table_cmd, model_catalog, speech_cmd, speech_models, usage,
 };
 use crate::plugins::game_library::{game_tools, games, recap};
 use crate::plugins::plugins;
@@ -299,11 +299,11 @@ fn settings_changed(app: &AppHandle) {
     let _ = app.emit("kotone://settings-changed", settings_snapshot(app));
 }
 
-fn runtime_snapshot(app: &AppHandle) -> Value {
-    let state = app.state::<SharedState>();
-    let rt = app.state::<runtime::RuntimeManager>();
-    let settings = state.settings.read().unwrap();
-    serde_json::to_value(rt.status(&settings, &state.engines, None)).unwrap_or(Value::Null)
+/// “听”的状态（`settings.update`、`models.activate` 的结果里带着）。
+fn hearing_snapshot(app: &AppHandle) -> Value {
+    hearing::current_status(app, None)
+        .and_then(|status| serde_json::to_value(status).ok())
+        .unwrap_or(Value::Null)
 }
 
 /// 设置页命令的校验错误（反序列化 / 取值不合法）归为参数错误，其余是执行失败。
@@ -402,12 +402,12 @@ pub async fn invoke_until(
                 crate::update_settings(app.clone(), app.state(), patch).map_err(settings_error)?;
             settings_changed(app);
             let after = serde_json::to_value(&updated).unwrap_or(Value::Null);
-            let runtime = runtime_snapshot(app);
+            let hearing = hearing_snapshot(app);
             let effects = kotone_core::settings_guide::effects(
                 kotone_core::settings_guide::changed_paths(&before, &after),
-                runtime["restartNeeded"] == true,
+                hearing["restartNeeded"] == true,
             );
-            Ok(json!({"settings": updated, "runtime": runtime, "effects": effects}))
+            Ok(json!({"settings": updated, "hearing": hearing, "effects": effects}))
         }
         c::TOOL_AUDIO_DEVICES => {
             let _: NoArgs = parse(tool, args)?;
@@ -556,7 +556,7 @@ pub async fn invoke_until(
             })?;
             crate::set_active_model(app.clone(), app.state(), engine_id, model_id)?;
             settings_changed(app);
-            Ok(runtime_snapshot(app))
+            Ok(hearing_snapshot(app))
         }
         c::TOOL_MODELS_DIR_SET => {
             let DirArgs { dir } = parse(tool, args)?;
@@ -626,13 +626,14 @@ pub async fn invoke_until(
                 api_key,
             } = parse(tool, args)?;
             let api_key = api_key.filter(|key| !key.trim().is_empty());
-            crate::upsert_connection(app.state(), connection, api_key).map_err(settings_error)?;
+            crate::upsert_connection(app.clone(), app.state(), connection, api_key)
+                .map_err(settings_error)?;
             settings_changed(app);
             Ok(json!({"connections": crate::list_connections(app.state())?}))
         }
         c::TOOL_CONNECTIONS_DELETE => {
             let IdArgs { id } = parse(tool, args)?;
-            crate::delete_connection(app.state(), id)?;
+            crate::delete_connection(app.clone(), app.state(), id)?;
             settings_changed(app);
             Ok(json!({"connections": crate::list_connections(app.state())?}))
         }

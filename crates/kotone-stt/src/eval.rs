@@ -1,8 +1,8 @@
 //! 评测目标解析：模型清单在 STT 层，core 仅接收明确的引擎、模型及配置。
 
-use kotone_core::eval::EvalTarget;
+use crate::hearing::eval::EvalTarget;
+use crate::hearing::stt::SessionConfig;
 use kotone_core::settings::Settings;
-use kotone_core::stt::SessionConfig;
 
 use crate::model::{self, ModelRecipe, SHERPA_MODELS};
 

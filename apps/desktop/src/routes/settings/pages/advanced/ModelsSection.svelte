@@ -20,7 +20,7 @@
     getModelInstallGuide,
     isDownloadCancelled,
     isTauri,
-    startRuntime,
+    loadHearing,
     updateSettings,
     type DownloadProgress,
     type EngineInfo,
@@ -287,7 +287,7 @@
         ((next.engineOptions[engineId] ??= {}) as Record<string, unknown>).model = modelId;
         return next;
       });
-      if ($runtimeStore?.phase === "running") {
+      if ($runtimeStore?.ready) {
         toastWarn(m.system_models_activated_restart());
       } else {
         toast(true, m.system_models_activated());
@@ -372,7 +372,7 @@
     <p class="m-0 flex-1 text-xs text-warning">
       {m.system_models_restart_needed()}
     </p>
-    <Button size="sm" variant="outline" class="h-7" onclick={() => void startRuntime().then(() => toast(true, m.system_models_restarted())).catch((e) => toast(false, errText(e)))}>{m.system_models_restart_button()}</Button>
+    <Button size="sm" variant="outline" class="h-7" onclick={() => void loadHearing().then(() => toast(true, m.system_models_restarted())).catch((e) => toast(false, errText(e)))}>{m.system_models_restart_button()}</Button>
   </div>
 {/if}
 

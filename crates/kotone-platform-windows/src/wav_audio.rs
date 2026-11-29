@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use tokio::sync::mpsc;
 
-use kotone_core::audio::{AudioBackend, AudioHandle, CHUNK_SAMPLES, TARGET_SAMPLE_RATE};
+use kotone_stt::hearing::audio::{AudioBackend, AudioHandle, CHUNK_SAMPLES, TARGET_SAMPLE_RATE};
 
 /// wav 文件直灌后端：`start` 把文件内容按 50ms chunk 节奏推入 PCM/RMS 通道，
 /// 喂完关闭通道（orchestrator 的 pump 见 None 收尾）。`device_id` 参数忽略。
@@ -32,14 +32,14 @@ impl WavFileBackend {
 
     /// 文件音频时长（毫秒），供调用方计算会话等待时间
     pub fn audio_ms(&self) -> Result<u64, String> {
-        let pcm = kotone_core::eval::read_wav(&self.path)?;
+        let pcm = kotone_core::wav::read_wav(&self.path)?;
         Ok(pcm.len() as u64 * 1000 / TARGET_SAMPLE_RATE as u64)
     }
 }
 
 impl AudioBackend for WavFileBackend {
     fn start(&self, _device_id: &str) -> Result<AudioHandle, String> {
-        let pcm = kotone_core::eval::read_wav(&self.path)?;
+        let pcm = kotone_core::wav::read_wav(&self.path)?;
         let (pcm_tx, pcm_rx) = mpsc::unbounded_channel::<Vec<f32>>();
         let (level_tx, level_rx) = mpsc::unbounded_channel::<f32>();
         let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
@@ -88,7 +88,7 @@ mod tests {
         let pcm: Vec<f32> = (0..samples)
             .map(|i| (i as f32 / samples as f32) - 0.5)
             .collect();
-        kotone_core::eval::write_wav(&path, &pcm).unwrap();
+        kotone_core::wav::write_wav(&path, &pcm).unwrap();
         path
     }
 

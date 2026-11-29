@@ -39,6 +39,7 @@
   $effect(() => {
     value;
     $runtimeStore?.phase;
+    $runtimeStore?.ready;
     void refreshStatus();
   });
 

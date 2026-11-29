@@ -28,7 +28,7 @@ mod imp {
 
     use sherpa_onnx::{VadModelConfig, VoiceActivityDetector};
 
-    use kotone_core::vad::{Vad, VadFactory};
+    use crate::hearing::vad::{Vad, VadFactory};
 
     use super::silero_params;
 
@@ -99,7 +99,7 @@ pub const fn compiled() -> bool {
 #[cfg(all(test, feature = "vad-silero"))]
 mod tests {
     use super::*;
-    use kotone_core::vad::Vad;
+    use crate::hearing::vad::Vad;
 
     /// 静音帧不会误判为语音（模型缺失的机器上跳过）
     #[test]

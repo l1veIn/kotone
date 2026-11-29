@@ -1,6 +1,6 @@
 //! 事件总线：Kotone 主动通知 Agent 的反向通道（`GET /v1/events`、`event.read`）。
 //!
-//! - 事件类型化（`user.request`、`runtime.phase`、`agent.reply.delivered` …），序号单调递增；
+//! - 事件类型化（`user.request`、`hearing.status`、`agent.reply.delivered` …），序号单调递增；
 //! - 有界保留（数量上限），读取方用游标续读；游标绑定实例随机数——服务重启后旧游标
 //!   返回 `EVENT_CURSOR_STALE`，被容量回收的位置返回 `EVENT_CURSOR_EXPIRED`，绝不静默跳过；
 //! - 读取不改变总线状态，多个消费者互不影响（至少一次送达，按事件 ID 去重）；
@@ -280,7 +280,7 @@ mod tests {
         for kind in [
             "app.started",
             "user.request",
-            "runtime.phase",
+            "hearing.status",
             "user.request",
         ] {
             bus.publish(kind, json!({}), 1);
@@ -289,7 +289,7 @@ mod tests {
         let all = bus.read_after(bus.resolve(None, ReadFrom::Oldest).unwrap(), 10, &[]);
         assert_eq!(
             kinds(&all),
-            vec!["user.request", "runtime.phase", "user.request"]
+            vec!["user.request", "hearing.status", "user.request"]
         );
         assert_eq!(all["oldestSeq"], 2);
         let only = bus.read_after(1, 10, &["user.*".into()]);

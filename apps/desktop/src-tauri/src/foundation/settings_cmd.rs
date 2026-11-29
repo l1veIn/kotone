@@ -1,6 +1,6 @@
 //! 设置命令：读取 / 更新设置（含热键重新注册）、麦克风、语音识别引擎与选项。
 
-use super::runtime;
+use super::hearing as runtime;
 use crate::companion::{fillers, roles};
 use crate::*;
 
@@ -102,11 +102,8 @@ fn apply_update(
     patch: serde_json::Value,
     confirmation: Option<Confirmation<'_>>,
 ) -> Result<Settings, String> {
-    let runtime_manager = app.try_state::<RuntimeManager>();
-    let configuration_guard = runtime_manager.as_ref().map(|rt| rt.configuration_guard());
-    let running = runtime_manager
-        .as_ref()
-        .is_some_and(|rt| rt.phase() == RuntimePhase::Running);
+    let hearing_manager = app.try_state::<runtime::HearingManager>();
+    let configuration_guard = hearing_manager.as_ref().map(|m| m.configuration_guard());
     let manager = app.try_state::<HotkeyManager>();
     if patch.get("connections").is_some() {
         return Err("连接请使用专用接口保存，不能写入通用设置".into());
@@ -170,15 +167,16 @@ fn apply_update(
             {
                 overlay::prepare_enable(&app);
             }
-            if running && hotkey_registration_changed(&previous, next) {
+            // 热键一直登记着（ADR 056）：改了就重新登记，和“听”就绪没有无关
+            if hotkey_registration_changed(&previous, next) {
                 input_configuration = Some(state.orchestrator.try_input_configuration_guard()?);
-                input_pause = runtime_manager.as_ref().map(|rt| rt.pause_inputs());
+                input_pause = hearing_manager.as_ref().map(|m| m.pause_inputs());
                 state.orchestrator.invalidate_hotkey_inputs();
             }
             Ok(())
         },
         |old, next| {
-            if running && hotkey_registration_changed(old, next) {
+            if hotkey_registration_changed(old, next) {
                 if let Some(manager) = manager.as_ref() {
                     manager.register_with_settings(
                         &app,
@@ -188,7 +186,6 @@ fn apply_update(
                     )?;
                 }
             }
-            // 应用级热键不受 running 限制：runtime 停止时也必须能一键启动
             if app_hotkey_changed(old, next) {
                 if let Some(manager) = manager.as_ref() {
                     manager.apply_app_hotkeys(next);
@@ -197,7 +194,7 @@ fn apply_update(
             Ok(())
         },
         |old, next| {
-            if running && hotkey_registration_changed(old, next) {
+            if hotkey_registration_changed(old, next) {
                 if let Some(manager) = manager.as_ref() {
                     manager.register_with_settings(
                         &app,
@@ -218,10 +215,6 @@ fn apply_update(
     drop(input_configuration);
     drop(input_pause);
     drop(configuration_guard);
-    // 语音识别没准备好时盯着的提示键（语音输入热键 / 呼叫键）跟着设置走
-    if hotkey_registration_changed(&old, &updated) || app_hotkey_changed(&old, &updated) {
-        runtime::refresh_hints(&app);
-    }
     if hotkey_registration_changed(&old, &updated) {
         use tauri::Emitter as _;
         let _ = app.emit(
@@ -347,7 +340,7 @@ pub(crate) fn set_stt_engine(
     if state.engines.get(&id).is_none() {
         return Err(format!("未注册的 STT 引擎: {id}"));
     }
-    let canonical = kotone_core::stt::canonical_stt_engine(&id).to_string();
+    let canonical = kotone_core::stt_ids::canonical_stt_engine(&id).to_string();
     state.settings_repository.update(|next| {
         next.stt_engine = canonical;
         Ok(())

@@ -374,7 +374,7 @@ pub fn write_audio_in(dir: &Path, session_id: &str, pcm: &[f32]) -> Option<Strin
     let adir = audio_dir(dir);
     std::fs::create_dir_all(&adir).ok()?;
     let name = format!("{session_id}.wav");
-    crate::eval::write_wav(&adir.join(&name), pcm).ok()?;
+    crate::wav::write_wav(&adir.join(&name), pcm).ok()?;
     Some(name)
 }
 
@@ -643,10 +643,10 @@ mod tests {
     #[test]
     fn write_audio_writes_history_wav_without_eval_dir() {
         let dir = tempfile::tempdir().unwrap();
-        let pcm = vec![0.25f32; crate::eval::SAMPLE_RATE as usize];
+        let pcm = vec![0.25f32; crate::wav::SAMPLE_RATE as usize];
         let name = write_audio_in(dir.path(), "s1", &pcm);
         assert_eq!(name.as_deref(), Some("s1.wav"));
-        let written = crate::eval::read_wav(&audio_dir(dir.path()).join("s1.wav")).unwrap();
+        let written = crate::wav::read_wav(&audio_dir(dir.path()).join("s1.wav")).unwrap();
         assert_eq!(written.len(), pcm.len());
         assert!(write_audio_in(dir.path(), "../escape", &pcm).is_none());
     }

@@ -27,9 +27,9 @@ use std::sync::{Arc, Mutex, Weak};
 
 use kotone_core::history::HistoryPlace;
 use kotone_core::inject::TargetWindow;
-use kotone_core::orchestrator::Orchestrator;
 use kotone_core::send_to_game::ChatOutcome;
 use kotone_plugin_api::{Host, Push, PushCard};
+use kotone_stt::hearing::orchestrator::Orchestrator;
 use serde_json::{json, Map, Value};
 
 /// 清单 `[[pushes]]` 的 id。

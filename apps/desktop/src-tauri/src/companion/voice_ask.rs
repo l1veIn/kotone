@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use kotone_core::log;
-use kotone_core::orchestrator::OrchestratorState;
+use kotone_stt::hearing::orchestrator::OrchestratorState;
 use tauri::{AppHandle, Manager};
 use tokio::sync::oneshot;
 

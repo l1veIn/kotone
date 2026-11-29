@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use tokio::sync::mpsc;
 
-use kotone_core::stt::{
+use crate::hearing::stt::{
     EngineCapabilities, SessionConfig, SttEngine, SttEvent, SttSession, Transcript,
 };
 

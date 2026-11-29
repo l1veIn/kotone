@@ -33,7 +33,7 @@
   import { pendingPrompt } from "../../../../lib/agentChat/pendingPrompt";
   import DeepSeekKeyForm from "../../../../lib/components/DeepSeekKeyForm.svelte";
   import type { DeepSeekSetupResult } from "../../../../lib/deepseekSetup";
-  import { startRuntime } from "../../../../lib/ipc";
+  import { loadHearing } from "../../../../lib/ipc";
   import { LOCAL_ASR_LABELS } from "../../../../lib/ipc/contracts";
   import { untrack } from "svelte";
   import { asrStore } from "../../../../lib/stores/runtime";
@@ -89,7 +89,7 @@
   async function startLocal() {
     if (startingAsr) return;
     startingAsr = true;
-    try { await startRuntime(); }
+    try { await loadHearing(); }
     catch (error) { toast(false, m.chat_local_asr_start_failed({ error: errText(error) })); }
     finally { startingAsr = false; }
   }

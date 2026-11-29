@@ -83,7 +83,7 @@ fn listen_model(app: &AppHandle) -> Result<kotone_stt::listen::ListenModel, Stri
     let mut model = kotone_stt::listen::listen_model(&settings, &shared.engines)?;
     if !model.local {
         // 和呼叫 / 语音输入同一份填法（kotone-core）
-        kotone_core::stt::add_remote_connection(
+        kotone_stt::hearing::stt::add_remote_connection(
             &settings,
             &model.engine_id,
             &mut model.config,
@@ -110,21 +110,22 @@ pub fn start(app: &AppHandle, owner: &str, arguments: &Value) -> Result<Value, S
     start_listener(app, owner, app_name, trees, model)
 }
 
-/// 本地语音识别没启动就先启动（和聊天页的呼叫按钮一样：玩家要用识别了）。在识别线程里调（会等）。
+/// 本地模型没加载就先加载（和聊天页的呼叫按钮一样：玩家要用识别了，ADR 056）。在识别线程里调（会等）。
 #[cfg(feature = "vad-silero")]
 fn ensure_local_running(app: &AppHandle) -> Result<(), String> {
-    use kotone_core::runtime::RuntimePhase;
-    let phase = || app.state::<super::runtime::RuntimeManager>().phase();
-    if phase() == RuntimePhase::Stopped {
-        kotone_core::log::log("listen: 本地语音识别没启动，先启动");
-        tauri::async_runtime::block_on(super::runtime::start(app))?;
+    use kotone_stt::hearing::local_model::LocalModelPhase;
+    if super::phase(app) == LocalModelPhase::Unloaded && !super::ready(app) {
+        kotone_core::log::log("listen: 本地模型没加载，先加载");
+        tauri::async_runtime::block_on(super::load(app))?;
     }
     for _ in 0..150 {
-        match phase() {
-            RuntimePhase::Running => return Ok(()),
-            RuntimePhase::Stopped => break,
-            _ => std::thread::sleep(std::time::Duration::from_millis(200)),
+        if super::ready(app) {
+            return Ok(());
         }
+        if super::phase(app) == LocalModelPhase::Unloaded {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
     }
     Err("本地语音识别没启动起来".into())
 }

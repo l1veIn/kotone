@@ -12,7 +12,7 @@ B. Local SenseVoice player (models.dir = target/interp-asr-real/models-sv, a cop
        (private bytes of kotone.exe before / after);
    (d) a call (the chat page's call button, clicked through the WebView2 DevTools port) while 同传 decodes the
        teammate's sentence: both results come, one copy in memory; prints vad→text of the call alone vs. during 同传;
-   (c) after “停止本地语音识别” (runtime.stop) 同传 stops too (nothing heard afterwards, memory back, not listening)
+   (c) after “停止本地语音识别” (hearing.unload) 同传 stops too (nothing heard afterwards, memory back, not listening)
        and its background conversation gets a note.
 Before the fix (2026-11-25, commit 62557aaf) the four checks failed — that was the reproduction; after the fix
 (ADR 039 实施记录“同传用本体的识别”) they pass.
@@ -369,7 +369,7 @@ def phase_online():
     try:
         setup_connections(asr_deepseek=True)
         call("models.activate", {"category": "asr", "engineId": "deepseek-asr", "modelId": "deepseek-asr"})
-        status = wait_until(lambda: (lambda s: s if s.get("phase") == "running" else None)(call("runtime.status")), 30)
+        status = wait_until(lambda: (lambda s: s if s.get("ready") else None)(call("hearing.status")), 30)
         info(f"runtime: {json.dumps({k: (status or {}).get(k) for k in ('phase', 'engineId', 'modelId', 'asrLocal')})}")
         info(f"models dir: {sorted(os.listdir(MODELS_EMPTY))} (SenseVoice on disk: "
              f"{os.path.isdir(os.path.join(MODELS_EMPTY, SENSEVOICE_DIR))})")
@@ -413,10 +413,10 @@ def phase_local():
         cable = next(d["id"] for d in call("audio.devices")["devices"] if str(d["id"]).startswith("CABLE Output"))
         call("settings.update", {"patch": {"audioDeviceId": cable}})
         call("models.activate", {"category": "asr", "engineId": "sherpa-offline", "modelId": SENSEVOICE})
-        if call("runtime.status").get("phase") != "stopped":
-            call("runtime.stop")
+        if call("hearing.status").get("phase") != "unloaded":
+            call("hearing.unload")
         idle = settled_mb(pid)
-        call("runtime.start", timeout_ms=30_000)
+        call("hearing.load", timeout_ms=30_000)
         wait_until(lambda: "runtime warmup ok: sherpa-offline" in log_text(), 60, "SenseVoice warmup")
         core = settled_mb(pid)
         info(f"private bytes: idle {idle:.0f} MB → after 启动本地语音识别 {core:.0f} MB (+{core - idle:.0f})")
@@ -461,8 +461,8 @@ def phase_local():
         time.sleep(5)
 
         # (c) 停止本地语音识别.
-        call("runtime.stop", timeout_ms=30_000)
-        wait_until(lambda: call("runtime.status").get("phase") == "stopped", 30, "runtime stopped")
+        call("hearing.unload", timeout_ms=30_000)
+        wait_until(lambda: call("hearing.status").get("phase") == "unloaded", 30, "local model unloaded")
         stopped = settled_mb(pid)
         listening = invoke("plugin_call", {"plugin": "interpreter", "tool": "interpreter.status", "arguments": {}})
         listening = ((listening.get("ok") or {}).get("content") or {}).get("listening")

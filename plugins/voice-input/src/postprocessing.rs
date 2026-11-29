@@ -1,11 +1,11 @@
 //! 文字处理（屏蔽词、润色、翻译的流程）和可交付文字的唯一出口（预览或发送）。
 
-use kotone_core::interaction::PostFinalize;
-use kotone_core::orchestrator::{
-    Orchestrator, OrchestratorState, PendingText, ReadyText, RecognizedText,
-};
 use kotone_core::postprocess::{
     PostProcessPipeline, ProcessErrorKind, ProcessingCancelToken, ProcessingContext,
+};
+use kotone_stt::hearing::interaction::PostFinalize;
+use kotone_stt::hearing::orchestrator::{
+    Orchestrator, OrchestratorState, PendingText, ReadyText, RecognizedText,
 };
 use serde_json::json;
 

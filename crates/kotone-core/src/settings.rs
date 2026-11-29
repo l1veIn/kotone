@@ -59,7 +59,7 @@ pub struct Settings {
     /// 由 load_from 合并默认值自动迁移）。显式 null = 自定义兼容路径，
     /// 由 hotkey.mode + autoSend 旧字段推导（见 InteractionPolicy::from_settings）
     #[serde(default)]
-    pub interaction_mode: Option<crate::interaction::InteractionMode>,
+    pub interaction_mode: Option<crate::hotkey_options::InteractionMode>,
     /// VAD 静音判停阈值（ms，ADR-007；one-shot 模式生效，默认 700，
     /// 使用时 clamp 到 vad::SILENCE_MS_RANGE）
     #[serde(default = "default_vad_silence_ms")]
@@ -716,7 +716,7 @@ impl Default for Settings {
             active_profile_id: Some("lol".into()),
             language: "zh".into(),
             eval_recording: false,
-            interaction_mode: Some(crate::interaction::InteractionMode::PushToTalk),
+            interaction_mode: Some(crate::hotkey_options::InteractionMode::PushToTalk),
             vad_silence_ms: default_vad_silence_ms(),
             run_as_admin_on_start: true,
             channel_cycle_hotkey: default_channel_cycle_hotkey(),
@@ -789,9 +789,9 @@ impl Settings {
     /// 引擎专有项 + 当前活动模型的 configSchema 值。
     /// 旧家族 id 与新 I/O 引擎 id 的 engineOptions 会合并；活动模型 id 写入 `model`。
     pub fn session_options(&self, engine_id: &str) -> serde_json::Value {
-        let canonical = crate::stt::canonical_stt_engine(engine_id);
+        let canonical = crate::stt_ids::canonical_stt_engine(engine_id);
         let mut opts = serde_json::json!({});
-        for key in crate::stt::stt_engine_option_keys(engine_id)
+        for key in crate::stt_ids::stt_engine_option_keys(engine_id)
             .iter()
             .copied()
             .chain(std::iter::once(engine_id))
@@ -871,8 +871,11 @@ impl crate::connection::ConnectionResolver for SettingsConnectionResolver {
     }
 }
 
+/// 默认静音判停阈值（ms）：`vadSilenceMs` 的缺省值（识别里的 `kotone_stt::hearing::vad::DEFAULT_SILENCE_MS` 照它）。
+pub const DEFAULT_VAD_SILENCE_MS: u32 = 700;
+
 fn default_vad_silence_ms() -> u32 {
-    crate::vad::DEFAULT_SILENCE_MS
+    DEFAULT_VAD_SILENCE_MS
 }
 
 /// 频道切换热键默认值：新装不带（ADR 040 D4）。旧版本的默认 Shift+CapsLock 只在迁移老配置时用
@@ -2216,7 +2219,7 @@ mod tests {
         let s = load_from(&path);
         assert_eq!(
             s.interaction_mode,
-            Some(crate::interaction::InteractionMode::PushToTalk)
+            Some(crate::hotkey_options::InteractionMode::PushToTalk)
         );
         std::fs::write(&path, r#"{"interactionMode": null}"#).unwrap();
         let s = load_from(&path);

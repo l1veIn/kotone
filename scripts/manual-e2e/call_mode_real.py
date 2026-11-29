@@ -121,7 +121,7 @@ def main():
                 timeout_ms=30_000)
         cable = next(d["id"] for d in vt.call("audio.devices")["devices"] if d["id"].startswith("CABLE Output"))
         vt.call("settings.update", {"patch": {"audioDeviceId": cable}})
-        vt.call("runtime.start")
+        vt.call("hearing.load")
         vt.ui('await page.reload(); await page.waitForTimeout(2000);'
               'await page.getByTestId("sidebar-new-chat").evaluate((el) => el.click()); await page.waitForTimeout(1000);')
         wait_log(0, r"fillers: \d+/\d+ ready", 60)

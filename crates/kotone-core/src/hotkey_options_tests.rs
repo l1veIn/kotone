@@ -383,12 +383,12 @@ fn first_key_follows_the_pages_and_later_keys_keep_their_own_way() {
         .unwrap();
     assert_eq!(
         settings.interaction_mode,
-        Some(crate::interaction::InteractionMode::PushToTalk),
+        Some(crate::hotkey_options::InteractionMode::PushToTalk),
         "全局不动"
     );
     assert_eq!(settings.binding_mode(CMD_TALK, 1), Some(VoiceKeyMode::Auto));
     assert_eq!(
-        crate::interaction::effective_hotkey_mode(&settings),
+        crate::hotkey_options::effective_hotkey_mode(&settings),
         HotkeyMode::Hold,
         "自动要松开那一下"
     );
@@ -401,7 +401,7 @@ fn first_key_follows_the_pages_and_later_keys_keep_their_own_way() {
 
     // 语音输入页又选了录音笔（这次修改没动热键表）：第一个键上的“自动”去掉，那边选的就是它
     let previous = settings.clone();
-    settings.interaction_mode = Some(crate::interaction::InteractionMode::Dictation);
+    settings.interaction_mode = Some(crate::hotkey_options::InteractionMode::Dictation);
     settings.reconcile_hotkeys(&previous);
     assert_eq!(settings.binding_mode(CMD_TALK, 1), None);
     assert_eq!(
@@ -501,4 +501,63 @@ fn nth_ids_roundtrip() {
     // 不是数字、是 1 的后缀不拆
     assert_eq!(split_nth("custom.a~b"), ("custom.a~b", 1));
     assert_eq!(split_nth("x~1"), ("x~1", 1));
+}
+
+// ---- 交互模式预设、effective_hotkey_mode（原来在 interaction.rs，ADR 056 搬过来） ----
+
+mod interaction_mode {
+    use crate::hotkey::HotkeyMode;
+    use crate::hotkey_options::{effective_hotkey_mode, InteractionMode};
+    use crate::settings::Settings;
+
+    fn settings_with(mode: HotkeyMode, auto_send: bool) -> Settings {
+        let mut s = Settings::default();
+        s.hotkey.mode = mode;
+        s.auto_send = auto_send;
+        s.interaction_mode = None;
+        s
+    }
+
+    #[test]
+    fn preset_serde_kebab_case() {
+        let j = serde_json::to_string(&InteractionMode::PushToTalk).unwrap();
+        assert_eq!(j, "\"push-to-talk\"");
+        let m: InteractionMode = serde_json::from_str("\"dictation\"").unwrap();
+        assert_eq!(m, InteractionMode::Dictation);
+        let m: InteractionMode = serde_json::from_str("\"solo\"").unwrap();
+        assert_eq!(m, InteractionMode::Solo);
+        assert_eq!(serde_json::to_string(&m).unwrap(), "\"solo\"");
+    }
+
+    #[test]
+    fn effective_mode_falls_back_to_legacy_hotkey_mode() {
+        // interactionMode 缺省：回落 hotkey.mode 旧字段，行为不变
+        let s = settings_with(HotkeyMode::Hold, false);
+        assert_eq!(effective_hotkey_mode(&s), HotkeyMode::Hold);
+        let s = settings_with(HotkeyMode::Toggle, false);
+        assert_eq!(effective_hotkey_mode(&s), HotkeyMode::Toggle);
+    }
+
+    #[test]
+    fn effective_mode_push_to_talk_is_hold() {
+        // 预设优先生效：即使 hotkey.mode 旧字段是 toggle（默认值），
+        // 对讲机也必须按 hold 匹配，否则松开不发 HoldReleased → 卡死 Listening
+        let mut s = settings_with(HotkeyMode::Toggle, false);
+        s.interaction_mode = Some(InteractionMode::PushToTalk);
+        assert_eq!(effective_hotkey_mode(&s), HotkeyMode::Hold);
+    }
+
+    #[test]
+    fn effective_mode_dictation_one_shot_solo_are_toggle() {
+        // 即使 hotkey.mode 旧字段是 hold，录音笔 / 说一句就走 / 独奏必须按 toggle 匹配
+        for mode in [
+            InteractionMode::Dictation,
+            InteractionMode::OneShot,
+            InteractionMode::Solo,
+        ] {
+            let mut s = settings_with(HotkeyMode::Hold, false);
+            s.interaction_mode = Some(mode);
+            assert_eq!(effective_hotkey_mode(&s), HotkeyMode::Toggle);
+        }
+    }
 }

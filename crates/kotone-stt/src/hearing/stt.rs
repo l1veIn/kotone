@@ -11,6 +11,9 @@
 
 use tokio::sync::mpsc;
 
+// 旧 id 的别名、engineOptions 键：设置也要用，留在 core（ADR 056）。
+pub use kotone_core::stt_ids::{canonical_stt_engine, stt_engine_option_keys};
+
 /// 引擎静态能力声明，UI 据此展示可用功能与提示
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EngineCapabilities {
@@ -43,7 +46,7 @@ pub struct SessionConfig {
     /// 热词命中加分（X-ASR 等引擎 recognizer 级配置；默认 3.5，
     /// 真源在 settings::default_hotwords_score）。越高热词越易命中，
     /// 也越容易把背景噪声识别成热词。
-    #[serde(default = "crate::settings::default_hotwords_score")]
+    #[serde(default = "kotone_core::settings::default_hotwords_score")]
     pub hotwords_score: f32,
     /// 引擎专有配置项（如推理线程数 threads、provider）
     #[serde(default)]
@@ -55,7 +58,7 @@ impl Default for SessionConfig {
         Self {
             language: "zh".into(),
             hotwords: Vec::new(),
-            hotwords_score: crate::settings::default_hotwords_score(),
+            hotwords_score: kotone_core::settings::default_hotwords_score(),
             options: serde_json::Value::Null,
         }
     }
@@ -84,6 +87,12 @@ pub trait SttEngine: Send + Sync {
     fn capabilities(&self) -> EngineCapabilities;
     /// 模型是否已下载/可用
     fn is_ready(&self) -> bool;
+    /// 同 [`Self::is_ready`]，但照给定的设置（宿主内存里那一份）判断，不读 `config.json`：“听”的就绪在设置、
+    /// 连接、凭据变化时用它算一次（ADR 056，`Hearing::refresh_ready`），开会话前也用它查。在线识别看连接和 Key
+    /// （Key 在凭据库里的照样去凭据库查），本地引擎看模型文件齐不齐。默认就是 `is_ready()`。
+    fn ready_with(&self, _settings: &kotone_core::settings::Settings) -> bool {
+        self.is_ready()
+    }
     /// 预热（运行时「启动」调用）：把模型加载进内存 / 做完备性检查。
     /// 必须使用与后续会话相同的配置，否则共享 recognizer 会在预热时
     /// 锁死默认语言、线程数或热词参数。无驻留状态的引擎可保持默认空实现。
@@ -157,30 +166,6 @@ impl Default for EngineRegistry {
     }
 }
 
-/// 旧配置里的 sherpa 家族 id → 运行时 I/O 引擎。
-pub fn canonical_stt_engine(id: &str) -> &str {
-    match id {
-        "sherpa-onnx-x-asr-zh-en" => "sherpa-streaming",
-        "sherpa-onnx-sensevoice" | "sherpa-onnx-funasr-nano" => "sherpa-offline",
-        id => id,
-    }
-}
-
-/// 合并 session options 时要读的 engineOptions 键：旧家族 id 在前，I/O id 在后。
-pub fn stt_engine_option_keys(id: &str) -> &'static [&'static str] {
-    match id {
-        "sherpa-onnx-x-asr-zh-en" | "sherpa-streaming" => {
-            &["sherpa-onnx-x-asr-zh-en", "sherpa-streaming"]
-        }
-        "sherpa-onnx-sensevoice" => &["sherpa-onnx-sensevoice", "sherpa-offline"],
-        "sherpa-onnx-funasr-nano" => &["sherpa-onnx-funasr-nano", "sherpa-offline"],
-        "sherpa-offline" => &["sherpa-offline"],
-        "volcano-asr" => &["online-asr", "volcano-asr"],
-        "iflytek-asr" => &["online-asr", "iflytek-asr"],
-        _ => &[],
-    }
-}
-
 /// 与 `kotone_stt::model::DEEPSEEK_ASR_STT_ID` 相同（core 不依赖 stt）。
 const DEEPSEEK_ASR_ENGINE_ID: &str = "deepseek-asr";
 
@@ -189,10 +174,10 @@ const DEEPSEEK_ASR_ENGINE_ID: &str = "deepseek-asr";
 /// `connectionId`、引擎也不是 DeepSeek，什么都不填。只有这一份：呼叫 / 语音输入（`Orchestrator`）和
 /// 同传（`kotone_stt::listen`，经桌面端 `voice_listen.rs`）都调它。`secrets` 按连接 id 取密钥（凭据库）。
 pub fn add_remote_connection(
-    settings: &crate::settings::Settings,
+    settings: &kotone_core::settings::Settings,
     engine_id: &str,
     cfg: &mut SessionConfig,
-    secrets: Option<&dyn crate::connection::SecretStore>,
+    secrets: Option<&dyn kotone_core::connection::SecretStore>,
 ) {
     // 模型配置里的 Key（火山 Access Token、讯飞 APISecret）在凭据库里，不在配置里（ADR 048）
     if let Some(store) = secrets {
@@ -202,7 +187,7 @@ pub fn add_remote_connection(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        crate::model_secrets::fill(&mut cfg.options, [engine_id, model.as_str()], store);
+        kotone_core::model_secrets::fill(&mut cfg.options, [engine_id, model.as_str()], store);
     }
     let configured = cfg
         .options
@@ -243,7 +228,7 @@ mod tests {
 
     struct OneKey;
 
-    impl crate::connection::SecretStore for OneKey {
+    impl kotone_core::connection::SecretStore for OneKey {
         fn get(&self, connection_id: &str) -> Result<Option<String>, String> {
             Ok((connection_id == "ds").then(|| "sk-test".to_string()))
         }
@@ -255,8 +240,8 @@ mod tests {
         }
     }
 
-    fn connection(id: &str, provider: &str) -> crate::connection::Connection {
-        crate::connection::Connection {
+    fn connection(id: &str, provider: &str) -> kotone_core::connection::Connection {
+        kotone_core::connection::Connection {
             id: id.into(),
             display_name: id.into(),
             kind: Default::default(),
@@ -268,7 +253,7 @@ mod tests {
 
     #[test]
     fn remote_connection_is_filled_in_once_for_everyone() {
-        let settings = crate::settings::Settings {
+        let settings = kotone_core::settings::Settings {
             connections: vec![connection("other", "custom"), connection("ds", "deepseek")],
             ..Default::default()
         };
@@ -294,23 +279,5 @@ mod tests {
         let mut c = cfg();
         add_remote_connection(&settings, "sherpa-offline", &mut c, Some(&OneKey));
         assert_eq!(c.options, serde_json::json!({}));
-    }
-
-    #[test]
-    fn family_ids_map_to_io_runtimes() {
-        assert_eq!(
-            canonical_stt_engine("sherpa-onnx-x-asr-zh-en"),
-            "sherpa-streaming"
-        );
-        assert_eq!(
-            canonical_stt_engine("sherpa-onnx-sensevoice"),
-            "sherpa-offline"
-        );
-        assert_eq!(
-            canonical_stt_engine("sherpa-onnx-funasr-nano"),
-            "sherpa-offline"
-        );
-        assert_eq!(canonical_stt_engine("sherpa-streaming"), "sherpa-streaming");
-        assert_eq!(canonical_stt_engine("mock-stream"), "mock-stream");
     }
 }

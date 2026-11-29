@@ -4,7 +4,6 @@
 //! 不得依赖 cpal / windows / tauri / 任何 STT 引擎 SDK（见 docs/adr/001）。
 //!
 //! 模块即端口边界：
-//! - `audio`：AudioBackend 端口 + AudioHandle/AudioDevice
 //! - `inject`：Injector/FocusBackend/SendOps 端口 + 发送时序编排（send_sequence）
 //! - `send_to_game` / `input_lock`：发到游戏的唯一入口（ADR 041）和一把输入锁（实例由宿主建）
 //! - `hotkey`：HotkeySource 端口 + 键名解析/匹配状态机（纯逻辑）
@@ -12,18 +11,18 @@
 //! - `hotkey_commands`：命令（能绑热键的一件事，本体的和插件 `[[commands]]` 的同一个结构，ADR 040 D1）
 //! - `hotkey_table`：全部热键、Esc 和游戏配置里的键列成一张表，冲突只在这里查（ADR 040 D6）
 //! - `postprocess`：TextProcessor/ProcessorFactory 端口 + 注册表 + 有序 pipeline runner
-//! - `stt`：SttEngine/SttSession 端口 + EngineRegistry 容器（引擎实例由 kotone-stt 注入）
-//! - `orchestrator`：唯一状态所有者（状态机）
 //! - `tools`：外部工具服务的窗口观察/捕获/实例发现端口（实现由平台层注入）
-//! - `settings`/`profile`/`eval`/`log`：配置 schema 与存储（唯一写入口）、游戏 profile、评测、文件日志
+//! - `settings`/`profile`/`log`：配置 schema 与存储（唯一写入口）、游戏 profile、文件日志
+//! - `clock`/`wav`/`stt_ids`：时间和 id、wav 编解码、识别引擎 id 的别名（设置和识别记录也用）
+//!
+//! 听（麦克风端口、识别端口和注册表、VAD、编排器、评测、本地模型加载）在 `kotone-stt::hearing`（ADR 056）。
 
 pub mod agent;
 pub mod assistant;
-pub mod audio;
 pub mod automation;
 pub mod cancel;
+pub mod clock;
 pub mod connection;
-pub mod eval;
 pub mod games;
 pub mod history;
 pub mod hotkey;
@@ -34,23 +33,20 @@ pub mod hotkey_options;
 pub mod hotkey_table;
 pub mod inject;
 pub mod input_lock;
-pub mod interaction;
 pub mod log;
 pub mod model_catalog;
 pub mod model_secrets;
 pub mod ocr;
-pub mod orchestrator;
 pub mod postprocess;
 pub mod process_log;
 pub mod profile;
 pub mod reminders;
-pub mod runtime;
 pub mod send_to_game;
 pub mod settings;
 pub mod settings_guide;
 pub mod speech;
-pub mod stt;
+pub mod stt_ids;
 pub mod tools;
 pub mod usage;
-pub mod vad;
 pub mod voice_vendor;
+pub mod wav;

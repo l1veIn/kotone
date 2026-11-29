@@ -2,9 +2,9 @@ use super::*;
 
 /// 每会话一份 VAD（B3 静音判停，ADR-007）：模型实例、30ms 切帧、判停状态机。
 pub(super) struct VadStop {
-    pub(super) vad: Box<dyn crate::vad::Vad>,
-    pub(super) splitter: crate::vad::FrameSplitter,
-    pub(super) tracker: crate::vad::SilenceStopTracker,
+    pub(super) vad: Box<dyn crate::hearing::vad::Vad>,
+    pub(super) splitter: crate::hearing::vad::FrameSplitter,
+    pub(super) tracker: crate::hearing::vad::SilenceStopTracker,
 }
 
 /// VAD 推理失败的上报状态，pump 与 begin 共享。
@@ -23,7 +23,7 @@ pub(super) struct CapturePump {
     pub(super) session: Box<dyn SttSession>,
     pub(super) stop_rx: oneshot::Receiver<()>,
     pub(super) session_tx: oneshot::Sender<Box<dyn SttSession>>,
-    pub(super) pcm_rx: crate::audio::AudioReceiver<Vec<f32>>,
+    pub(super) pcm_rx: crate::hearing::audio::AudioReceiver<Vec<f32>>,
     pub(super) stt_rx: mpsc::UnboundedReceiver<SttEvent>,
     pub(super) audio_err_rx: Option<mpsc::UnboundedReceiver<String>>,
     pub(super) vad: Option<VadStop>,
@@ -163,7 +163,7 @@ impl CapturePump {
         else {
             return false;
         };
-        let mut decision = crate::vad::StopDecision::Continue;
+        let mut decision = crate::hearing::vad::StopDecision::Continue;
         let mut failed = None;
         for frame in splitter.push(c) {
             match vad.push_frame(&frame) {
@@ -174,16 +174,16 @@ impl CapturePump {
                         for observer in &self.observers {
                             observer.on_speech_frame(
                                 self.vad_frame_pos,
-                                self.vad_frame_pos + crate::vad::VAD_FRAME_SAMPLES,
+                                self.vad_frame_pos + crate::hearing::vad::VAD_FRAME_SAMPLES,
                             );
                         }
                     }
                     decision = tracker.push(speech);
                     // 自动的键还按着：说完了、一直没开口都不算（松开时由热键决定，ADR 054）
                     if self.key_held.load(Ordering::SeqCst) {
-                        decision = crate::vad::StopDecision::Continue;
+                        decision = crate::hearing::vad::StopDecision::Continue;
                     }
-                    if decision != crate::vad::StopDecision::Continue {
+                    if decision != crate::hearing::vad::StopDecision::Continue {
                         break;
                     }
                 }
@@ -192,10 +192,10 @@ impl CapturePump {
                     break;
                 }
             }
-            self.vad_frame_pos += crate::vad::VAD_FRAME_SAMPLES;
+            self.vad_frame_pos += crate::hearing::vad::VAD_FRAME_SAMPLES;
         }
         if let Some(e) = failed {
-            crate::log::log(&format!(
+            kotone_core::log::log(&format!(
                 "VAD 推理失败，本次会话禁用静音判停（热键仍可结束）: {e}"
             ));
             self.vad_degrade.inference_status.store(1, Ordering::SeqCst);
@@ -215,7 +215,7 @@ impl CapturePump {
             }
             self.vad = None;
             false
-        } else if decision == crate::vad::StopDecision::NoSpeech {
+        } else if decision == crate::hearing::vad::StopDecision::NoSpeech {
             // 唤醒后一直没开口：安静取消，不转写、不提交
             self.emitter.emit(
                 "kotone://vad-no-speech",
@@ -228,7 +228,7 @@ impl CapturePump {
                 });
             }
             true
-        } else if decision == crate::vad::StopDecision::Stop {
+        } else if decision == crate::hearing::vad::StopDecision::Stop {
             self.emitter.emit(
                 "kotone://vad-stop",
                 json!({ "elapsedMs": tracker.elapsed_ms() }),
@@ -301,7 +301,7 @@ impl CapturePump {
 }
 
 /// 评测录档：录下全部 PCM 和每个 partial 的时间线；不看 VAD 段落。
-impl CaptureObserver for crate::eval::SessionRecorder {
+impl CaptureObserver for crate::hearing::eval::SessionRecorder {
     fn on_pcm(&self, chunk: &[f32]) {
         self.push_pcm(chunk);
     }
@@ -324,7 +324,7 @@ async fn next_audio_error(rx: &mut Option<mpsc::UnboundedReceiver<String>>) -> O
 /// RMS 电平 → kotone://level（驱动波形，~50ms 一条）
 pub(super) fn spawn_level_forwarder(
     emitter: Arc<dyn Emitter>,
-    level_rx: crate::audio::AudioReceiver<f32>,
+    level_rx: crate::hearing::audio::AudioReceiver<f32>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut level_rx = level_rx;

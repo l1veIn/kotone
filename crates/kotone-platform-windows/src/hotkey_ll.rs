@@ -412,8 +412,9 @@ impl LlHookSource {
         Ok(())
     }
 
-    /// 设置 / 清除一个被动具名热键：命中时照常发 `NamedHotkey` 事件，但按键不被吞掉
-    /// （语音识别没准备好时的提示，D8）。RegisterHotKey 做不到放行，所以只有钩子能用。
+    /// 设置 / 清除一个被动具名热键：命中时照常发 `NamedHotkey` 事件，但按键不被吞掉。
+    /// RegisterHotKey 做不到放行，所以只有钩子能用。（“听”没就绪时的提示现在走要听的键本身，
+    /// [`HotkeySource::set_needs_hearing`]，ADR 056。）
     /// 钩子未安装时返回 Err；`None` / 空串 = 清除，钩子未安装时视为已清除。
     pub fn set_passive_hotkey(&self, id: &str, combo: Option<&str>) -> Result<(), String> {
         self.set_passive_hotkey_gated(id, combo, KeyGate::Always)
@@ -579,6 +580,20 @@ impl HotkeySource for LlHookSource {
             shared.matcher.lock().unwrap().clear_named_specs();
         }
         kotone_core::log::log("llhook cleared all named hotkeys");
+    }
+
+    /// 要“听”的具名热键（ADR 056）：“听”没就绪时匹配器放行它（事件照发）。改键以后要再标一次。
+    fn set_needs_hearing(&self, id: &str, needs: bool) {
+        if let Some(shared) = SHARED.get() {
+            shared.matcher.lock().unwrap().set_needs_hearing(id, needs);
+        }
+    }
+
+    /// 主键要“听”（ADR 056）。改键（`register`）以后要再标一次。
+    fn set_main_needs_hearing(&self, needs: bool) {
+        if let Some(shared) = SHARED.get() {
+            shared.matcher.lock().unwrap().set_main_needs_hearing(needs);
+        }
     }
 }
 

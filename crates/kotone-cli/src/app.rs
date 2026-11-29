@@ -274,10 +274,10 @@ pub async fn run(command: AppCommand) -> i32 {
                     print_json(&json!({"running": true, "status": status}));
                 } else {
                     println!(
-                        "运行中  实例 {}  版本 {}  ASR {}  启动方式 {}",
+                        "运行中  实例 {}  版本 {}  本地识别 {}  启动方式 {}",
                         status["instanceId"].as_str().unwrap_or("?"),
                         status["appVersion"].as_str().unwrap_or("?"),
-                        status["runtime"]["phase"].as_str().unwrap_or("?"),
+                        status["hearing"]["phase"].as_str().unwrap_or("?"),
                         status["app"]["launch"].as_str().unwrap_or("?"),
                     );
                 }

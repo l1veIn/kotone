@@ -11,7 +11,7 @@
 //! - Esc 取消：会话激活（session_active）时 Esc down → Cancel 并吞键，
 //!   不再依赖 RegisterHotKey 临时注册。
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub use crate::hotkey_options::KeyGate;
 
@@ -118,6 +118,17 @@ pub trait HotkeySource: Send + Sync {
 
     /// 注销全部具名辅助热键（主热键与 Esc 取消不受影响）。默认无操作。
     fn clear_named_hotkeys(&self) {}
+
+    /// 这个具名热键要“听”（ADR 056）：一直登记着，“听”没就绪时键照常放行、事件照发（宿主提示先加载本地识别）。
+    /// 放行只有低层钩子做得到；别的后端默认忽略（宿主在“听”没就绪时不往那些后端登记要听的键）。
+    fn set_needs_hearing(&self, id: &str, needs: bool) {
+        let _ = (id, needs);
+    }
+
+    /// 主键要“听”（同 [`Self::set_needs_hearing`]）。
+    fn set_main_needs_hearing(&self, needs: bool) {
+        let _ = needs;
+    }
 }
 
 // ---------- VK 码（Win32 常量值；定义为 u32 常量以便跨平台编译与测试） ----------
@@ -400,8 +411,17 @@ pub struct HookMatcher {
     /// 最前面是哪个游戏（[`crate::hotkey_options::foreground_game_cell`]；测试换成自己的）。回调里只读它。
     foreground: &'static AtomicU64,
     /// 被动具名热键 id：命中照样产生事件，但按下、重复按下、松开都不吞键（键照常传给游戏）。
-    /// 用于语音识别没准备好时的提示（D8：只提示、不吞键）。
     passive: Vec<String>,
+    /// 要“听”的具名热键 id（ADR 056）：一直登记着；“听”没就绪时像被动键一样放行、事件照发（D8：只提示、不吞键）。
+    needs_hearing: Vec<String>,
+    /// 主键要“听”（同上）。
+    main_needs_hearing: bool,
+    /// “听”就绪没有（[`crate::hotkey_options::hearing_ready_cell`]；测试换成自己的）。回调里只读它。
+    hearing: &'static AtomicBool,
+    /// 这一次按下是放行的（被动键，或者按下时“听”没就绪）的具名热键：重复按下和松开也放行。
+    named_down_passive: Vec<String>,
+    /// 主键这一次按下是放行的（按下时“听”没就绪）：重复按下和松开也放行。
+    main_passive: bool,
     /// 当前被按住（已命中 down 未 up）的具名热键 id，用于重复 down 过滤与成对处理 up
     named_down: Vec<String>,
     /// 修饰键对不上、报过 [`HookEvent::NamedKeyMissed`] 的那个主键（按住不放的重复按下不再报，松开时清掉）
@@ -437,6 +457,11 @@ impl HookMatcher {
             main_gate: KeyGate::Always,
             foreground: crate::hotkey_options::foreground_game_cell(),
             passive: Vec::new(),
+            needs_hearing: Vec::new(),
+            main_needs_hearing: false,
+            hearing: crate::hotkey_options::hearing_ready_cell(),
+            named_down_passive: Vec::new(),
+            main_passive: false,
             named_down: Vec::new(),
             named_missed: None,
             ctrl: false,
@@ -458,11 +483,15 @@ impl HookMatcher {
     pub fn set_config(&mut self, spec: HotkeySpec, mode: HotkeyMode) {
         let named_specs = std::mem::take(&mut self.named_specs);
         let passive = std::mem::take(&mut self.passive);
+        let needs_hearing = std::mem::take(&mut self.needs_hearing);
         let foreground = self.foreground;
+        let hearing = self.hearing;
         *self = Self::new(spec, mode);
         self.named_specs = named_specs;
         self.passive = passive;
+        self.needs_hearing = needs_hearing;
         self.foreground = foreground;
+        self.hearing = hearing;
     }
 
     /// 主键的门（改键 `set_config` 会重置成一直，之后再设）。
@@ -474,6 +503,36 @@ impl HookMatcher {
     pub fn with_foreground_source(mut self, foreground: &'static AtomicU64) -> Self {
         self.foreground = foreground;
         self
+    }
+
+    /// 测试用：换一个“听就绪没有”的原子量。
+    pub fn with_hearing_source(mut self, hearing: &'static AtomicBool) -> Self {
+        self.hearing = hearing;
+        self
+    }
+
+    /// 这个具名热键要不要“听”（ADR 056；改键 [`Self::set_named_spec_gated`] 会清掉，之后再设）。
+    pub fn set_needs_hearing(&mut self, id: &str, needs: bool) {
+        self.needs_hearing.retain(|existing| existing != id);
+        if needs
+            && self
+                .named_specs
+                .iter()
+                .any(|(existing, _, _, _)| existing == id)
+        {
+            self.needs_hearing.push(id.to_string());
+        }
+    }
+
+    /// 主键要不要“听”（改键 `set_config` 会重置成不要，之后再设）。
+    pub fn set_main_needs_hearing(&mut self, needs: bool) {
+        self.main_needs_hearing = needs;
+    }
+
+    /// 要听的键现在“听”没就绪：放行。
+    fn hearing_closed(&self, id: &str) -> bool {
+        self.needs_hearing.iter().any(|existing| existing == id)
+            && !self.hearing.load(Ordering::Relaxed)
     }
 
     /// 配置/更新/清除一个具名热键（None = 关闭该 id）。同 id 已存在时原位更新
@@ -495,7 +554,9 @@ impl HookMatcher {
         gate: KeyGate,
     ) {
         self.passive.retain(|existing| existing != id);
+        self.needs_hearing.retain(|existing| existing != id);
         self.named_down.retain(|existing| existing != id);
+        self.named_down_passive.retain(|existing| existing != id);
         match spec {
             Some(spec) => {
                 if let Some(entry) = self
@@ -539,7 +600,9 @@ impl HookMatcher {
     pub fn clear_named_specs(&mut self) {
         self.named_specs.clear();
         self.passive.clear();
+        self.needs_hearing.clear();
         self.named_down.clear();
+        self.named_down_passive.clear();
         self.named_missed = None;
     }
 
@@ -549,7 +612,9 @@ impl HookMatcher {
             self.main_down = false;
             self.main_matched = false;
             self.hold_fired = false;
+            self.main_passive = false;
             self.named_down.clear();
+            self.named_down_passive.clear();
             self.named_missed = None;
             self.esc_down = false;
             self.esc_matched = false;
@@ -652,9 +717,9 @@ impl HookMatcher {
                 .iter()
                 .find(|(id, ns, _, _)| ns.vk == vk && self.named_down.iter().any(|d| d == id))
             {
-                // 已命中按住的重复 down：吞（被动键放行）但不重复触发
+                // 已命中按住的重复 down：吞（这一次按下放行的照样放行）但不重复触发
                 return MatchOutcome {
-                    swallow: !self.is_passive(id),
+                    swallow: !self.named_down_passive.iter().any(|d| d == id),
                     event: None,
                     captured: None,
                 };
@@ -678,20 +743,23 @@ impl HookMatcher {
             if down && !gate.open(foreground) {
                 continue;
             }
-            // 被动提示键：事件照发，键照常传给游戏。
+            // 被动提示键、“听”没就绪时要听的键：事件照发，键照常传给游戏。
             let swallow = !self.is_passive(id);
             if down {
                 let matched = self.ctrl == ns.ctrl && self.alt == ns.alt && self.shift == ns.shift;
                 if matched {
+                    let id = id.clone();
+                    let mode = *mode;
+                    let pass = !swallow || self.hearing_closed(&id);
+                    if pass {
+                        self.named_down_passive.push(id.clone());
+                    }
                     self.named_down.push(id.clone());
                     return MatchOutcome {
-                        swallow,
+                        swallow: !pass,
                         event: Some(match mode {
-                            HotkeyMode::Toggle => HookEvent::NamedHotkey { id: id.clone() },
-                            HotkeyMode::Hold => HookEvent::NamedHold {
-                                id: id.clone(),
-                                pressed: true,
-                            },
+                            HotkeyMode::Toggle => HookEvent::NamedHotkey { id },
+                            HotkeyMode::Hold => HookEvent::NamedHold { id, pressed: true },
                         }),
                         captured: None,
                     };
@@ -701,13 +769,15 @@ impl HookMatcher {
                     missed = Some(id.clone());
                 }
             } else if self.named_down.iter().any(|existing| existing == id) {
-                self.named_down.retain(|existing| existing != id);
+                let id = id.clone();
+                let mode = *mode;
+                self.named_down.retain(|existing| *existing != id);
+                let passed = self.named_down_passive.contains(&id);
+                self.named_down_passive.retain(|existing| *existing != id);
                 return MatchOutcome {
-                    swallow,
-                    event: (*mode == HotkeyMode::Hold).then(|| HookEvent::NamedHold {
-                        id: id.clone(),
-                        pressed: false,
-                    }),
+                    swallow: !passed,
+                    event: (mode == HotkeyMode::Hold)
+                        .then_some(HookEvent::NamedHold { id, pressed: false }),
                     captured: None,
                 };
             }
@@ -761,7 +831,10 @@ impl HookMatcher {
                 } else {
                     self.main_down = true;
                     let matched = self.mods_match();
-                    self.main_matched = matched;
+                    // 主键要“听”、“听”没就绪（ADR 056）：事件照发，这一次按下（连同重复按下、松开）放行
+                    let pass = self.main_needs_hearing && !self.hearing.load(Ordering::Relaxed);
+                    self.main_matched = matched && !pass;
+                    self.main_passive = matched && pass;
                     if matched {
                         let event = match self.mode {
                             HotkeyMode::Hold => {
@@ -771,7 +844,7 @@ impl HookMatcher {
                             HotkeyMode::Toggle => HookEvent::Toggle,
                         };
                         MatchOutcome {
-                            swallow: true,
+                            swallow: !pass,
                             event: Some(event),
                             captured: None,
                         }
@@ -797,11 +870,12 @@ impl HookMatcher {
                 self.main_down = false;
                 let swallow = self.main_matched;
                 self.main_matched = false;
+                let passed = std::mem::take(&mut self.main_passive);
                 if self.mode == HotkeyMode::Hold && self.hold_fired {
-                    // hold 已触发：无论修饰键当前状态如何都必须补释放事件并吞键
+                    // hold 已触发：无论修饰键当前状态如何都必须补释放事件并吞键（按下时放行的照样放行）
                     self.hold_fired = false;
                     MatchOutcome {
-                        swallow: true,
+                        swallow: !passed,
                         event: Some(HookEvent::HoldReleased),
                         captured: None,
                     }
@@ -1567,6 +1641,109 @@ mod tests {
             })
         );
         assert_eq!(up(&mut m, VK_F1 + 8).event, None);
+    }
+
+    // ---------- 要“听”的键一直登记着（ADR 056） ----------
+
+    #[test]
+    fn hearing_keys_stay_registered_and_pass_through_until_hearing_is_ready() {
+        static READY: AtomicBool = AtomicBool::new(false);
+        READY.store(false, Ordering::SeqCst);
+        // 主键（说话）按住说话、呼叫键按住、频道切换按一下：都要听
+        let mut m = matcher("CapsLock", HotkeyMode::Hold).with_hearing_source(&READY);
+        m.set_main_needs_hearing(true);
+        let call = parse_hotkey("F9").unwrap();
+        m.set_named_spec_mode(HK_ASSISTANT, Some(call), HotkeyMode::Hold);
+        m.set_needs_hearing(HK_ASSISTANT, true);
+        let stop = parse_hotkey("F10").unwrap();
+        m.set_named_spec(HK_AUTOMATION_STOP, Some(stop));
+        let caps = parse_hotkey("CapsLock").unwrap();
+
+        // 没就绪：事件照发（宿主据此提示先加载），键照常传给游戏——按下、重复按下、松开都不吞
+        let pressed = down(&mut m, caps.vk);
+        assert_eq!(pressed.event, Some(HookEvent::HoldPressed));
+        assert!(!pressed.swallow, "没就绪时说话键不能吞");
+        assert!(!down(&mut m, caps.vk).swallow);
+        let released = up(&mut m, caps.vk);
+        assert_eq!(released.event, Some(HookEvent::HoldReleased));
+        assert!(!released.swallow);
+        let pressed = down(&mut m, call.vk);
+        assert_eq!(
+            pressed.event,
+            Some(HookEvent::NamedHold {
+                id: HK_ASSISTANT.into(),
+                pressed: true
+            })
+        );
+        assert!(!pressed.swallow, "没就绪时呼叫键不能吞");
+        assert!(!down(&mut m, call.vk).swallow);
+        assert!(!up(&mut m, call.vk).swallow);
+        // 不用听的键（停下）一直吞
+        assert!(down(&mut m, stop.vk).swallow);
+        assert!(up(&mut m, stop.vk).swallow);
+
+        // 就绪了：不用重新登记，同一套键开始吞
+        READY.store(true, Ordering::SeqCst);
+        let pressed = down(&mut m, caps.vk);
+        assert_eq!(pressed.event, Some(HookEvent::HoldPressed));
+        assert!(pressed.swallow);
+        assert!(up(&mut m, caps.vk).swallow);
+        assert!(down(&mut m, call.vk).swallow);
+        assert!(up(&mut m, call.vk).swallow);
+    }
+
+    #[test]
+    fn hearing_flip_mid_press_keeps_the_press_and_its_release_together() {
+        static READY: AtomicBool = AtomicBool::new(false);
+        READY.store(false, Ordering::SeqCst);
+        let mut m = matcher("CapsLock", HotkeyMode::Hold).with_hearing_source(&READY);
+        m.set_main_needs_hearing(true);
+        let call = parse_hotkey("F9").unwrap();
+        m.set_named_spec_mode(HK_ASSISTANT, Some(call), HotkeyMode::Hold);
+        m.set_needs_hearing(HK_ASSISTANT, true);
+        let caps = parse_hotkey("CapsLock").unwrap();
+        // 按下时没就绪（放行），按着的时候加载好了：重复按下和松开照样放行（游戏收到成对的按下 / 松开）
+        assert!(!down(&mut m, caps.vk).swallow);
+        assert!(!down(&mut m, call.vk).swallow);
+        READY.store(true, Ordering::SeqCst);
+        assert!(!down(&mut m, caps.vk).swallow);
+        assert!(!up(&mut m, caps.vk).swallow);
+        assert!(!down(&mut m, call.vk).swallow);
+        assert!(!up(&mut m, call.vk).swallow);
+        // 反过来：按下时就绪（吞），按着的时候卸下了：松开照样吞
+        assert!(down(&mut m, caps.vk).swallow);
+        assert!(down(&mut m, call.vk).swallow);
+        READY.store(false, Ordering::SeqCst);
+        assert!(up(&mut m, caps.vk).swallow);
+        assert!(up(&mut m, call.vk).swallow);
+    }
+
+    #[test]
+    fn hearing_marks_follow_rebinding_and_clearing() {
+        static READY: AtomicBool = AtomicBool::new(false);
+        READY.store(false, Ordering::SeqCst);
+        let mut m = matcher("CapsLock", HotkeyMode::Hold).with_hearing_source(&READY);
+        let call = parse_hotkey("F9").unwrap();
+        // 没登记的 id 标不上
+        m.set_needs_hearing(HK_ASSISTANT, true);
+        assert!(m.needs_hearing.is_empty());
+        m.set_named_spec(HK_ASSISTANT, Some(call));
+        m.set_needs_hearing(HK_ASSISTANT, true);
+        assert!(!down(&mut m, call.vk).swallow);
+        up(&mut m, call.vk);
+        // 改键会清掉标记（宿主改完再标），清空具名热键也清掉
+        m.set_named_spec(HK_ASSISTANT, Some(call));
+        assert!(down(&mut m, call.vk).swallow);
+        up(&mut m, call.vk);
+        m.set_needs_hearing(HK_ASSISTANT, true);
+        m.clear_named_specs();
+        assert!(m.needs_hearing.is_empty());
+        // 主键改键以后要重新标
+        m.set_main_needs_hearing(true);
+        m.set_config(parse_hotkey("CapsLock").unwrap(), HotkeyMode::Hold);
+        let caps = parse_hotkey("CapsLock").unwrap();
+        assert!(down(&mut m, caps.vk).swallow);
+        up(&mut m, caps.vk);
     }
 }
 

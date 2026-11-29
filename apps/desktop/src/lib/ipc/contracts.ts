@@ -508,22 +508,25 @@ export interface VadConfig {
   minSilenceMs: number;
 }
 
-// ---------- 运行时「启动」开关 ----------
-export type RuntimePhase = "stopped" | "starting" | "running" | "stopping";
+// ---------- 地基·听（ADR 056）：就绪 + 本地模型的加载 / 卸下 ----------
+/** 本地模型的加载相位（在线识别没有这一步）。 */
+export type LocalModelPhase = "unloaded" | "loading" | "loaded" | "unloading";
 
-/** get_runtime_status 返回值；kotone://runtime 事件同构（全量推送） */
-export interface RuntimeStatus {
-  phase: RuntimePhase;
+/** hearing_status 返回值；kotone://hearing 事件同构（全量推送） */
+export interface HearingStatus {
+  /** 现在能听：在线识别有 Key / 本地模型加载了。 */
+  ready: boolean;
+  phase: LocalModelPhase;
   restartNeeded: boolean;
   engineId: string | null;
   engineName: string | null;
   modelId: string | null;
   interactionMode: InteractionMode | null;
-  /** 过渡阶段提示（warmup / hotkey / overlay / unload），稳态为 null */
+  /** 过渡阶段提示（warmup / unload），稳态为 null */
   stage: string | null;
-  /** 当前语音识别是本地模型（有「启动」概念）；在线识别为 false，打开即就绪。 */
+  /** 当前语音识别是本地模型（有「加载」概念）；在线识别为 false，有 Key 打开即就绪。 */
   asrLocal?: boolean;
-  /** 最近一次启动失败的原因；成功启动、停止或换识别模型后清空。 */
+  /** 没就绪的原因：本地模型最近一次加载失败的原因（成功加载、卸下或换识别模型后清空）；在线识别没 Key 时是“填好 Key”的说明。 */
   error?: string | null;
   /** 同传用的识别（模型 id）：你选的识别听得懂外语就是它，否则本地 SenseVoice。现在用不了时为 null，原因在 listenError。 */
   listenModelId?: string | null;
@@ -542,14 +545,19 @@ export type AsrReadiness =
   | "online-ready" | "online-preparing" | "online-error"
   | "local-stopped" | "local-starting" | "local-running" | "local-error";
 
-export function asrReadiness(status: RuntimeStatus | null | undefined): AsrReadiness {
+export function asrReadiness(status: HearingStatus | null | undefined): AsrReadiness {
   if (!status) return "unknown";
   const local = status.asrLocal ?? true;
-  if (status.phase === "running") return local ? "local-running" : "online-ready";
-  if (status.phase === "starting") return local ? "local-starting" : "online-preparing";
-  if (status.error) return local ? "local-error" : "online-error";
-  if (status.phase === "stopping") return local ? "local-starting" : "online-preparing";
-  return local ? "local-stopped" : "online-preparing";
+  if (!local) {
+    // 在线识别没有加载这一步（ADR 056）：有 Key 就就绪
+    if (status.ready) return "online-ready";
+    return status.error ? "online-error" : "online-preparing";
+  }
+  if (status.ready || status.phase === "loaded") return "local-running";
+  if (status.phase === "loading") return "local-starting";
+  if (status.error) return "local-error";
+  if (status.phase === "unloading") return "local-starting";
+  return "local-stopped";
 }
 
 /** 本地识别四种状态的文案（标题栏、语音输入卡片、聊天页共用）。 */

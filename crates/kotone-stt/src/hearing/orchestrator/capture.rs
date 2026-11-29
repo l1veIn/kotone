@@ -32,7 +32,7 @@ pub(super) enum SessionOrigin {
     /// 呼叫键的按住说话（ADR 054）：按下开始听，松开交给她（不判停、没有预览）。界面上不写“再按呼叫键结束”。
     CallHold,
     /// 语音输入的键带了自己的方式（ADR 054，热键表那一条的 `mode`）：照这个预设开始，不看 `interactionMode`。
-    HotkeyPreset(crate::interaction::InteractionMode),
+    HotkeyPreset(crate::hearing::interaction::InteractionMode),
 }
 
 /// 录音的旁听者（评测录档、识别记录）：都要 PCM、识别中的字（第一个字的时间）、
@@ -47,8 +47,8 @@ pub trait CaptureObserver: Send + Sync {
     fn on_speech_frame(&self, start: usize, end: usize);
 }
 
-fn kotone_core_assistant_one_shot() -> crate::interaction::InteractionMode {
-    crate::assistant::AssistantInteractionMode::OneShot.into()
+fn kotone_core_assistant_one_shot() -> crate::hearing::interaction::InteractionMode {
+    kotone_core::assistant::AssistantInteractionMode::OneShot.into()
 }
 
 /// 进行中的会话句柄
@@ -63,7 +63,7 @@ pub(super) struct ActiveSession {
     pub(super) pump: tokio::task::JoinHandle<()>,
     pub(super) level_task: tokio::task::JoinHandle<()>,
     /// eval 录档句柄（仅 evalRecording 开启时存在；历史音频使用独立缓冲）
-    pub(super) recorder: Option<crate::eval::SessionRecorder>,
+    pub(super) recorder: Option<crate::hearing::eval::SessionRecorder>,
 }
 
 /// The release callback belongs to the actual microphone handle, not a UI state.
@@ -149,8 +149,8 @@ impl Orchestrator {
         expected_gen: Option<u64>,
         origin: SessionOrigin,
     ) -> Result<(), String> {
-        if !self.runtime_inputs_enabled.load(Ordering::SeqCst) {
-            return Err("运行时已停止，不能开始新会话".into());
+        if !self.hearing_ready() {
+            return Err(NOT_READY_BEGIN.into());
         }
         let settings = self.settings.read().unwrap().clone();
         let mut policy = Self::configured_policy(&settings, purpose);
@@ -174,7 +174,9 @@ impl Orchestrator {
                 // 录音笔：再按一下才结束；按住说话：松开结束。结束后直接交给她，不像语音输入的录音笔那样先预览。
                 policy = InteractionPolicy {
                     post: PostFinalize::SendDirect,
-                    ..InteractionPolicy::from_preset(crate::interaction::InteractionMode::Dictation)
+                    ..InteractionPolicy::from_preset(
+                        crate::hearing::interaction::InteractionMode::Dictation,
+                    )
                 };
                 None
             }
@@ -217,7 +219,7 @@ impl Orchestrator {
             };
             inner.process_case_id = Some(format!(
                 "{source}{}-{}",
-                crate::eval::new_session_id(),
+                crate::hearing::eval::new_session_id(),
                 NEXT_PROCESS_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             ));
         }
@@ -343,7 +345,7 @@ impl Orchestrator {
     /// 查引擎、组会话配置（热词、远程连接）、建 STT session。
     fn start_stt_session(&self, settings: &Settings) -> Result<SttStart, SessionBeginError> {
         let stt_settings = self
-            .runtime_stt_settings
+            .session_settings
             .read()
             .unwrap()
             .clone()
@@ -355,7 +357,8 @@ impl Orchestrator {
                 format!("未注册的 STT 引擎: {engine_id}"),
             )
         })?;
-        if !engine.is_ready() {
+        // 照会话用的那份设置查（不读 config.json，ADR 056）
+        if !engine.ready_with(&stt_settings) {
             return Err(SessionBeginError::new(
                 "STT_ENGINE_NOT_READY",
                 format!(
@@ -371,7 +374,7 @@ impl Orchestrator {
             .and_then(profile::get)
             .unwrap_or_else(GameProfile::builtin_generic);
         let mut cfg = build_session_config(&stt_settings, &engine_id, &active_profile);
-        crate::stt::add_remote_connection(
+        crate::hearing::stt::add_remote_connection(
             &stt_settings,
             &engine_id,
             &mut cfg,
@@ -430,18 +433,29 @@ impl Orchestrator {
         purpose: SessionPurpose,
         settings: &Settings,
         engine_id: &str,
-    ) -> (String, Option<crate::eval::SessionRecorder>, RecordDraft) {
+    ) -> (
+        String,
+        Option<crate::hearing::eval::SessionRecorder>,
+        RecordDraft,
+    ) {
         let process_case_id = self
             .inner
             .lock()
             .unwrap()
             .process_case_id
             .clone()
-            .unwrap_or_else(|| format!("session-{}", crate::eval::new_session_id()));
+            .unwrap_or_else(|| format!("session-{}", crate::hearing::eval::new_session_id()));
         let recorder =
             (purpose == SessionPurpose::Dictation && settings.eval_recording).then(|| {
-                let dir = self.eval_dir.clone().unwrap_or_else(crate::eval::eval_dir);
-                crate::eval::SessionRecorder::new_with_id(dir, engine_id, process_case_id.clone())
+                let dir = self
+                    .eval_dir
+                    .clone()
+                    .unwrap_or_else(crate::hearing::eval::eval_dir);
+                crate::hearing::eval::SessionRecorder::new_with_id(
+                    dir,
+                    engine_id,
+                    process_case_id.clone(),
+                )
             });
         // 识别记录草稿（语音输入；history 关着或不是听写时为空）
         let record = self.start_record(purpose, settings, engine_id, &process_case_id);
@@ -463,16 +477,16 @@ impl Orchestrator {
                 Some(factory) => match factory(&settings.vad) {
                     Ok(vad) => {
                         let silence_ms = settings.vad_silence_ms.clamp(
-                            *crate::vad::SILENCE_MS_RANGE.start(),
-                            *crate::vad::SILENCE_MS_RANGE.end(),
+                            *crate::hearing::vad::SILENCE_MS_RANGE.start(),
+                            *crate::hearing::vad::SILENCE_MS_RANGE.end(),
                         );
                         (
                             Some(VadStop {
                                 vad,
-                                splitter: crate::vad::FrameSplitter::new(),
-                                tracker: crate::vad::SilenceStopTracker::new(
+                                splitter: crate::hearing::vad::FrameSplitter::new(),
+                                tracker: crate::hearing::vad::SilenceStopTracker::new(
                                     silence_ms,
-                                    crate::vad::MIN_SESSION_MS,
+                                    crate::hearing::vad::MIN_SESSION_MS,
                                 )
                                 .with_no_speech_timeout(no_speech_timeout_ms),
                             }),
@@ -480,14 +494,14 @@ impl Orchestrator {
                         )
                     }
                     Err(error) => {
-                        crate::log::log(&format!(
+                        kotone_core::log::log(&format!(
                             "VAD 初始化失败，本次会话降级为热键结束: {error}"
                         ));
                         (None, Some("VAD_INIT_FAILED"))
                     }
                 },
                 None => {
-                    crate::log::log("VAD 工厂未接入，本次会话降级为热键结束");
+                    kotone_core::log::log("VAD 工厂未接入，本次会话降级为热键结束");
                     (None, Some("VAD_NOT_CONFIGURED"))
                 }
             }

@@ -34,6 +34,12 @@ pinyin = { version = "0.11", default-features = false, features = ["with_tone", 
 
 [dev-dependencies]
 tempfile.workspace = true
+# tests/hearing.rs（原来 kotone-core 的 tests/orchestrator.rs，ADR 056）：听写听到以后的文字处理、发送、识别记录
+# 在语音输入插件里，测试把它接上（dev 依赖环是 Cargo 允许的：插件正常依赖 kotone-stt）。第 2 期删插件时换成测试里的假“听到以后”。
+kotone-postprocess.workspace = true
+kotone-plugin-voice-input.workspace = true
+# tests/hearing.rs 确认测试不碰真的 ~/.kotone（版本和 kotone-core 的一样）
+dirs = "6"
 
 [features]
 # STT 引擎按 feature 控制编译（docs/development.md §3.3）：

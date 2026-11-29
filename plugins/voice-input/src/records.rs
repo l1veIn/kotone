@@ -3,9 +3,9 @@
 use std::sync::{Arc, Mutex};
 
 use kotone_core::history::{HistoryOutcome, HistoryPlace};
-use kotone_core::orchestrator::{CaptureObserver, Orchestrator};
 use kotone_core::send_to_game::ChatOutcome;
 use kotone_core::settings::Settings;
+use kotone_stt::hearing::orchestrator::{CaptureObserver, Orchestrator};
 
 use crate::VoiceInput;
 
@@ -217,13 +217,13 @@ impl VoiceInput {
             }
             kotone_core::history::HistoryRecord {
                 session_id: g.session_id.clone(),
-                ts: kotone_core::eval::utc_now_iso(),
+                ts: kotone_core::clock::utc_now_iso(),
                 engine_id: g.engine_id.clone(),
                 profile_id: g.profile_id.clone(),
                 final_text: g.final_text.clone(),
                 source_text: g.source_text.clone(),
                 process_duration_ms: g.process_duration_ms,
-                audio_ms: g.audio_samples * 1000 / kotone_core::eval::SAMPLE_RATE as u64,
+                audio_ms: g.audio_samples * 1000 / kotone_core::wav::SAMPLE_RATE as u64,
                 first_partial_ms: g.first_partial_ms,
                 finalize_latency_ms: g.finalize_latency_ms,
                 outcome,
@@ -289,7 +289,7 @@ impl VoiceInput {
             return;
         };
         let (game, channel) = places(sent_to);
-        record.ts = kotone_core::eval::utc_now_iso();
+        record.ts = kotone_core::clock::utc_now_iso();
         record.final_text = text.to_string();
         record.outcome = outcome;
         record.error = error;

@@ -8,16 +8,67 @@
 //!   程序。钩子回调里只读一个原子量（[`foreground_game`]），桌面端定时写它。
 
 use std::ops::RangeInclusive;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
 use crate::assistant::{CallMode, DEFAULT_CALL_IDLE_SECONDS};
+use crate::hotkey::HotkeyMode;
 use crate::hotkey_bindings::{Binding, CMD_CALL, CMD_TALK};
-use crate::interaction::InteractionMode;
 use crate::settings::Settings;
+
+// 交互模式预设和“说话键按住还是按一下”：设置里的东西，编排器搬进 kotone-stt 以后留在这里（ADR 056）。
+
+/// 交互模式预设（ADR-006 §2）：config.json `interactionMode` 的可选值
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum InteractionMode {
+    /// 对讲机：A1 + B1 + C1（按住说话，松手直接发）
+    #[serde(rename = "push-to-talk")]
+    PushToTalk,
+    /// 录音笔：A2 + B2 + C2（点按开始，再按结束，预览确认后发）
+    #[serde(rename = "dictation")]
+    Dictation,
+    /// 说一句就走：A2 + B3 + C1（点按开始，VAD 静音判停，转写完直接发；
+    /// 热键强制结束恒在兜底）。需要 VAD 接入（vad_factory），否则 begin 报错
+    #[serde(rename = "one-shot")]
+    OneShot,
+    /// 独奏模式：A2 + B3 + C1 + 连续（点按开始持续收音，VAD 每判停一段 →
+    /// 转写 → 直发 → 不停机回到监听等下一句；再点按热键 / 停止按钮停止）。
+    /// 与 one-shot 的唯一区别是发送完成不停机（continuous = true）
+    #[serde(rename = "solo")]
+    Solo,
+    // hands-free（A3 全时免按）Phase 3
+}
+
+/// 生效的热键模式（单源）：`interaction_mode` 预设优先，缺省回落 `hotkey.mode` 旧字段。
+///
+/// 修复「对讲机模式松开无反应」的根因：预设只管策略（begin/end/post），
+/// 若 LL 钩子仍按旧 `hotkey.mode`（默认 toggle）匹配，push-to-talk 下按 F8 只发
+/// `Toggle` 事件、松开无事件，会话卡死在 Listening（on_hotkey_toggle 的
+/// `end == HotkeyRelease` 分支也不处理再按）。因此钩子注册侧必须用本函数
+/// 推导出的模式，与策略保持同一预设源。
+///
+/// 映射：PushToTalk → Hold（按住开始/松开结束）；Dictation / OneShot / Solo → Toggle
+/// （点按开始，结束分别由再按 / VAD 判停 / 再按停止负责）。
+pub fn effective_hotkey_mode(settings: &Settings) -> HotkeyMode {
+    // 说话的第一个键写了自己的方式（ADR 054）：自动、按住说话要松开那一下
+    if let Some(mode) = settings.binding_mode(CMD_TALK, 1) {
+        return if mode.uses_release() {
+            HotkeyMode::Hold
+        } else {
+            HotkeyMode::Toggle
+        };
+    }
+    match settings.interaction_mode {
+        Some(InteractionMode::PushToTalk) => HotkeyMode::Hold,
+        Some(InteractionMode::Dictation)
+        | Some(InteractionMode::OneShot)
+        | Some(InteractionMode::Solo) => HotkeyMode::Toggle,
+        None => settings.hotkey.mode,
+    }
+}
 
 /// 自动：按住超过这么久（毫秒）算按住说话（`hotkeys.holdMs` 的缺省）。
 pub const DEFAULT_HOLD_MS: u32 = 300;
@@ -257,6 +308,26 @@ static FOREGROUND_GAME: AtomicU64 = AtomicU64::new(0);
 /// 最前面是哪个游戏的那个原子量（钩子匹配器读它）。
 pub fn foreground_game_cell() -> &'static AtomicU64 {
     &FOREGROUND_GAME
+}
+
+static HEARING_READY: AtomicBool = AtomicBool::new(false);
+
+/// “听”现在就绪没有（ADR 056：在线识别有 Key、本地模型加载了）的那个原子量。要听的热键一直登记着，钩子匹配器读它：
+/// 没就绪时这些键照常传给前台程序（事件照发，宿主提示先加载），就绪了才吞。桌面端的 `kotone_stt::hearing::Hearing`
+/// 就建在这个原子量上（`Hearing::with_ready_cell`）：设置 / 连接 / 凭据变了、加载 / 卸下时由它重新算、写进来，
+/// 钩子、热键入场、编排器读的是同一份。
+pub fn hearing_ready_cell() -> &'static AtomicBool {
+    &HEARING_READY
+}
+
+/// 写 [`hearing_ready_cell`]；返回之前的值。
+pub fn set_hearing_ready(ready: bool) -> bool {
+    HEARING_READY.swap(ready, Ordering::SeqCst)
+}
+
+/// 读 [`hearing_ready_cell`]。
+pub fn hearing_ready() -> bool {
+    HEARING_READY.load(Ordering::SeqCst)
 }
 
 /// 桌面端看到前台换了窗口时写：最前面的游戏配置 id（不是游戏为 None）。

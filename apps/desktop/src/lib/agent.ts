@@ -457,8 +457,9 @@ const toolLabels: Record<string, string> = {
   "connections.request_key": m.chat_tool_label_connections_request_key(),
   "wake.status": m.chat_tool_label_wake_status(),
   "wake.model.download": m.chat_tool_label_wake_model_download(),
-  "runtime.status": m.chat_tool_label_runtime_status(),
-  "runtime.start": m.chat_tool_label_runtime_start(),
+  // 工具改名 hearing.*（ADR 056），玩家看到的说法照旧
+  "hearing.status": m.chat_tool_label_runtime_status(),
+  "hearing.load": m.chat_tool_label_runtime_start(),
   "app.restart": m.chat_tool_label_app_restart(),
   "memory": m.chat_tool_label_memory(),
   "skill.view": m.chat_tool_label_skill_view(),

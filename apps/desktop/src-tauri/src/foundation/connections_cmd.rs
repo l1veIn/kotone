@@ -49,30 +49,38 @@ pub(crate) fn list_connections(
     kotone_ai::connections::list_connection_info(&settings, state.secrets.as_ref())
 }
 
+/// 存一条连接（和 Key）。在线识别有没有 Key 跟着变（ADR 056：有 Key 就就绪），推送“听”的状态。
 #[tauri::command]
 pub(crate) fn upsert_connection(
+    app: AppHandle,
     state: tauri::State<SharedState>,
     connection: Connection,
     api_key: Option<String>,
 ) -> Result<Settings, String> {
-    kotone_ai::connections::upsert_connection(
+    let saved = kotone_ai::connections::upsert_connection(
         &state.settings_repository,
         state.secrets.as_ref(),
         connection,
         api_key,
-    )
+    )?;
+    super::hearing::snapshot_and_emit(&app, None);
+    Ok(saved)
 }
 
+/// 删一条连接（和 Key）；同上推送“听”的状态。
 #[tauri::command]
 pub(crate) fn delete_connection(
+    app: AppHandle,
     state: tauri::State<SharedState>,
     id: String,
 ) -> Result<Settings, String> {
-    kotone_ai::connections::delete_connection(
+    let saved = kotone_ai::connections::delete_connection(
         &state.settings_repository,
         state.secrets.as_ref(),
         &id,
-    )
+    )?;
+    super::hearing::snapshot_and_emit(&app, None);
+    Ok(saved)
 }
 
 /// 独立试跑一条后处理 pipeline；不经过 orchestrator，因此不会写历史或触发注入。

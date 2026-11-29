@@ -147,8 +147,7 @@ pub fn reconcile(app: &AppHandle, explicitly_enabled: bool) {
                 if let Some((visibility, action)) = crate::current_overlay_action(&handle) {
                     let show = action == crate::OnDemandOverlayAction::Show
                         || (visibility == OverlayVisibility::Always
-                            && handle.state::<crate::RuntimeManager>().phase()
-                                == kotone_core::runtime::RuntimePhase::Running);
+                            && crate::foundation::hearing::ready_cached());
                     if show && !crate::foundation::attention::exclusive_fullscreen() {
                         crate::show_window_no_focus(&win);
                     } else {
@@ -509,15 +508,13 @@ pub fn show_hint(app: &AppHandle, title: &str, detail: &str) {
             return;
         }
         let _ = app.emit_to("overlay", "kotone://overlay-hint", None::<OverlayHint>);
-        let running = app.state::<crate::RuntimeManager>().phase()
-            == kotone_core::runtime::RuntimePhase::Running;
-        if running {
+        // “听”就绪了（常显的输入条照常显示）就不收
+        if crate::foundation::hearing::ready_cached() {
             return;
         }
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
-            let still_stopped = handle.state::<crate::RuntimeManager>().phase()
-                != kotone_core::runtime::RuntimePhase::Running;
+            let still_stopped = !crate::foundation::hearing::ready_cached();
             if still_stopped
                 && handle
                     .state::<OverlayManager>()

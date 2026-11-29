@@ -33,8 +33,8 @@ use kotone_core::hotkey::HotkeySource;
 use kotone_core::postprocess::ProcessorRegistry;
 use kotone_core::profile::{self, GameProfile};
 use kotone_core::settings::{self, HotkeyBackend, Settings};
-use kotone_core::stt::EngineRegistry;
 use kotone_plugin_voice_input::VoiceInputExt;
+use kotone_stt::hearing::stt::EngineRegistry;
 
 /// wav 直灌会话模式的注入器（ADR-007）：不碰真实窗口——
 /// one-shot（C1 直发）在无人值守测试里也绝不能触发真实注入，
@@ -62,8 +62,8 @@ impl kotone_core::inject::Injector for NullInjector {
 /// silero 工厂；feature 关闭时原样收尾（one-shot begin 会报清晰错误）
 #[cfg(windows)]
 fn wire_vad(
-    #[allow(unused_mut)] mut orchestrator: kotone_core::orchestrator::Orchestrator,
-) -> std::sync::Arc<kotone_core::orchestrator::Orchestrator> {
+    #[allow(unused_mut)] mut orchestrator: kotone_stt::hearing::orchestrator::Orchestrator,
+) -> std::sync::Arc<kotone_stt::hearing::orchestrator::Orchestrator> {
     #[cfg(feature = "vad-silero")]
     {
         orchestrator.vad_factory = Some(kotone_stt::vad::silero_factory());
@@ -550,11 +550,11 @@ async fn cmd_listen_session_with_config(
 ) -> i32 {
     use std::sync::{Arc, RwLock};
 
-    use kotone_core::audio::AudioBackend;
-    use kotone_core::orchestrator::{Emitter, Orchestrator, OrchestratorState};
     use kotone_platform_windows::audio::CpalBackend;
     use kotone_platform_windows::inject::{WinFocusBackend, WindowsInjector};
     use kotone_platform_windows::wav_audio::WavFileBackend;
+    use kotone_stt::hearing::audio::AudioBackend;
+    use kotone_stt::hearing::orchestrator::{Emitter, Orchestrator, OrchestratorState};
 
     let ListenSessionConfig {
         mut settings,
@@ -563,7 +563,7 @@ async fn cmd_listen_session_with_config(
         eval_dir,
         send,
     } = config;
-    settings.stt_engine = kotone_core::stt::canonical_stt_engine(engine).to_string();
+    settings.stt_engine = kotone_core::stt_ids::canonical_stt_engine(engine).to_string();
     if let Some(profile_id) = profile_id {
         settings.active_profile_id = Some(profile_id);
     }
@@ -754,16 +754,16 @@ async fn cmd_listen_hotkey(
     use std::sync::{Arc, RwLock};
 
     use kotone_core::hotkey::{HookEvent, HotkeyMode, HotkeySource};
-    use kotone_core::orchestrator::{Emitter, Orchestrator};
     use kotone_platform_windows::audio::CpalBackend;
     use kotone_platform_windows::hotkey_ll::LlHookSource;
     use kotone_platform_windows::inject::{WinFocusBackend, WindowsInjector};
+    use kotone_stt::hearing::orchestrator::{Emitter, Orchestrator};
 
     kotone_core::log::init();
 
     // 配置值注入：schema/存储在 core，这里只读值并覆盖命令行参数
     let mut settings = settings::load();
-    settings.stt_engine = kotone_core::stt::canonical_stt_engine(engine).to_string();
+    settings.stt_engine = kotone_core::stt_ids::canonical_stt_engine(engine).to_string();
     if let Some(p) = profile_id {
         settings.active_profile_id = Some(p);
     }
@@ -784,7 +784,7 @@ async fn cmd_listen_hotkey(
         }
         _ => {}
     }
-    let hotkey_mode = kotone_core::interaction::effective_hotkey_mode(&settings);
+    let hotkey_mode = kotone_stt::hearing::interaction::effective_hotkey_mode(&settings);
     // 登记什么、谁先拿到键照热键表的登记计划（ADR 040，和桌面端同一个函数）
     let plan = listen_hotkey_plan(&settings);
     let talk = plan
@@ -944,7 +944,7 @@ struct JsonlEmitter {
 }
 
 #[cfg(windows)]
-impl kotone_core::orchestrator::Emitter for JsonlEmitter {
+impl kotone_stt::hearing::orchestrator::Emitter for JsonlEmitter {
     fn emit(&self, event: &str, payload: serde_json::Value) {
         println!(
             "{}",
@@ -1010,7 +1010,7 @@ fn truncate_chars(s: &str, max: usize) -> String {
 
 /// eval list：录档会话表（新→旧）
 fn cmd_eval_list() -> i32 {
-    match kotone_core::eval::list_sessions() {
+    match kotone_stt::hearing::eval::list_sessions() {
         Ok(sessions) => {
             if sessions.is_empty() {
                 println!("暂无录档会话（确认设置中 evalRecording 开启，并完成一次识别会话）");
@@ -1037,7 +1037,7 @@ fn cmd_eval_list() -> i32 {
             println!(
                 "\n共 {} 条（容量上限 {}，目录 ~/.kotone/eval/）",
                 sessions.len(),
-                kotone_core::eval::MAX_SESSIONS
+                kotone_stt::hearing::eval::MAX_SESSIONS
             );
             0
         }
@@ -1048,7 +1048,7 @@ fn cmd_eval_list() -> i32 {
     }
 }
 
-fn print_replay_detail(r: &kotone_core::eval::EvalResult) {
+fn print_replay_detail(r: &kotone_stt::hearing::eval::EvalResult) {
     println!("回放完成：{} × {}", r.session_id, r.engine_id);
     if let Some(target) = &r.target {
         println!(
@@ -1101,9 +1101,10 @@ async fn cmd_eval_replay(session_id: &str, engine: Option<String>, model: Option
         let reg = registry.clone();
         let sid = session_id.to_string();
         let model_id = target.model_id.clone();
-        let result =
-            tokio::task::spawn_blocking(move || kotone_core::eval::replay(&sid, &target, &reg))
-                .await;
+        let result = tokio::task::spawn_blocking(move || {
+            kotone_stt::hearing::eval::replay(&sid, &target, &reg)
+        })
+        .await;
         match result {
             Ok(Ok(result)) => print_replay_detail(&result),
             Ok(Err(error)) => {
@@ -1121,7 +1122,7 @@ async fn cmd_eval_replay(session_id: &str, engine: Option<String>, model: Option
 
 /// eval label：回填人工标注（正确文本），供 CER 计算
 fn cmd_eval_label(session_id: &str, text: &str) -> i32 {
-    match kotone_core::eval::label(session_id, text) {
+    match kotone_stt::hearing::eval::label(session_id, text) {
         Ok(s) => {
             println!(
                 "已标注 {}：「{}」（引擎识别：「{}」）",
@@ -1142,7 +1143,8 @@ async fn cmd_eval_report() -> i32 {
     let registry = eval_registry();
     let targets = kotone_stt::eval::available_local_targets(&settings::load());
     let r =
-        tokio::task::spawn_blocking(move || kotone_core::eval::report(&targets, &registry)).await;
+        tokio::task::spawn_blocking(move || kotone_stt::hearing::eval::report(&targets, &registry))
+            .await;
     match r {
         Ok(Ok(md)) => {
             println!("{md}");
@@ -1455,7 +1457,7 @@ fn cmd_config_set(key: &str, value: Option<&str>, capture: bool) -> i32 {
             eprintln!("未注册的 STT 引擎: {}（未写入）", next.stt_engine);
             return 2;
         }
-        next.stt_engine = kotone_core::stt::canonical_stt_engine(&next.stt_engine).to_string();
+        next.stt_engine = kotone_core::stt_ids::canonical_stt_engine(&next.stt_engine).to_string();
     }
     match settings::save(&next) {
         Ok(()) => {
@@ -1479,7 +1481,7 @@ fn cmd_config_set(key: &str, value: Option<&str>, capture: bool) -> i32 {
 // 名称关键词判断虚拟声卡（VB-CABLE / VoiceMeeter / Virtual / 虚拟），和本体收音挑真麦克风用同一个判断
 use kotone_platform_windows::virtual_cable::looks_virtual;
 
-fn print_device_line(kind: &str, d: &kotone_core::audio::AudioDevice) {
+fn print_device_line(kind: &str, d: &kotone_stt::hearing::audio::AudioDevice) {
     let mut desc = String::new();
     if d.id == "default" {
         desc.push_str(&d.name);
@@ -2076,7 +2078,7 @@ mod tests {
 
     #[test]
     fn config_set_interaction_mode() {
-        use kotone_core::interaction::InteractionMode;
+        use kotone_stt::hearing::interaction::InteractionMode;
         let s = apply_config_set(&Settings::default(), "interactionMode", "push-to-talk").unwrap();
         assert_eq!(s.interaction_mode, Some(InteractionMode::PushToTalk));
         let s = apply_config_set(&Settings::default(), "interactionMode", "dictation").unwrap();

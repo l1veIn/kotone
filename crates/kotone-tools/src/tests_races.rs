@@ -30,7 +30,7 @@ fn deps(desktop: &Arc<FakeDesktop>, clock: Arc<dyn Clock>, limits: ServiceLimits
         app_version: "test".into(),
         observer: desktop.clone(),
         capturer: desktop.clone(),
-        asr_phase: Arc::new(|| "stopped".into()),
+        local_model_phase: Arc::new(|| "unloaded".into()),
         limits,
         clock,
         ocr_backends: Vec::new(),

@@ -94,7 +94,7 @@ impl Orchestrator {
         match state {
             OrchestratorState::Idle | OrchestratorState::Success | OrchestratorState::Error => {
                 if let Err(e) = self.begin_assistant_call(origin).await {
-                    crate::log::log(&format!("呼叫琴音没有开始：{e}"));
+                    kotone_core::log::log(&format!("呼叫琴音没有开始：{e}"));
                 }
             }
             OrchestratorState::Listening if purpose == SessionPurpose::Assistant => {
@@ -116,7 +116,7 @@ impl Orchestrator {
         let received_at_ms = request.received_at_ms;
         let text = request.text.clone();
         let session_id = request.session_id.clone();
-        let cancel = crate::cancel::CancellationToken::default();
+        let cancel = kotone_core::cancel::CancellationToken::default();
         {
             let _op = self.op.lock().await;
             let mut inner = self.inner.lock().unwrap();

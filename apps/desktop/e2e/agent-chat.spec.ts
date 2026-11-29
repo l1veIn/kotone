@@ -45,10 +45,10 @@ async function openChat(page: Page, options: { empty?: boolean; notReady?: strin
       conversations: [{ id: "c-old", title: old.title, createdAtMs: old.createdAtMs, updatedAtMs: old.updatedAtMs, messageCount: 2 }],
     };
     let created = 0;
-    // 语音识别：默认在线、已就绪；local-stopped = 本地识别还没启动（ADR 028）
+    // 语音识别：默认在线、已就绪；local-stopped = 本地识别还没加载（ADR 028、056）
     const runtime = asr === "local-stopped"
-      ? { phase: "stopped", restartNeeded: false, engineId: "sherpa-streaming", engineName: "本地", modelId: "x-asr", interactionMode: "dictation", stage: null, asrLocal: true, error: null }
-      : { phase: "running", restartNeeded: false, engineId: "fixture", engineName: "测试引擎", modelId: "fixture", interactionMode: "dictation", stage: null, asrLocal: false, error: null };
+      ? { ready: false, phase: "unloaded", restartNeeded: false, engineId: "sherpa-streaming", engineName: "本地", modelId: "x-asr", interactionMode: "dictation", stage: null, asrLocal: true, error: null }
+      : { ready: true, phase: "unloaded", restartNeeded: false, engineId: "fixture", engineName: "测试引擎", modelId: "fixture", interactionMode: "dictation", stage: null, asrLocal: false, error: null };
     let connectionModel = "test";
     const bridge = {
       calls: [] as { command: string; args?: Record<string, unknown> }[], state, conversations,
@@ -138,11 +138,12 @@ async function openChat(page: Page, options: { empty?: boolean; notReady?: strin
             total: [{ category: "voice", label: "语音", totals: voice }, { category: "screen", label: "读屏", totals: screen }, { category: "search", label: "搜索", totals: search }],
             turns: [{ turn, byCategory: [{ category: "voice", label: "语音", totals: voice }, { category: "screen", label: "读屏", totals: screen }] }] };
         }
-        case "get_runtime_status": return structuredClone(runtime);
-        case "start_runtime": {
+        case "hearing_status": return structuredClone(runtime);
+        case "hearing_load": {
           bridge.calls.push({ command });
-          runtime.phase = "running";
-          await emit("kotone://runtime", runtime);
+          runtime.phase = "loaded";
+          runtime.ready = true;
+          await emit("kotone://hearing", runtime);
           return structuredClone(runtime);
         }
         case "assistant_call": bridge.calls.push({ command }); return null;
@@ -633,8 +634,8 @@ test("local recognition not started: the chat says so, and the call button start
   await screenshot(page, { path: testInfo.outputPath("chat-local-stopped.png"), animations: "disabled" });
   await page.getByTestId("chat-call").click();
   await expect.poll(() => page.evaluate(() => window.agentTest.calls
-    .filter((call) => call.command === "start_runtime" || call.command === "assistant_call").map((call) => call.command)))
-    .toEqual(["start_runtime", "assistant_call"]);
+    .filter((call) => call.command === "hearing_load" || call.command === "assistant_call").map((call) => call.command)))
+    .toEqual(["hearing_load", "assistant_call"]);
   await expect(page.getByTestId("chat-local-asr")).toHaveCount(0);
   await expect(page.getByTestId("titlebar-asr")).toHaveAttribute("data-asr", "local-running");
 });
@@ -646,7 +647,7 @@ test("online recognition: the call button listens right away and says how else t
   await expect(page.getByTestId("chat-call-hint")).toContainText("或在游戏里按 Ctrl + ~");
   await page.getByTestId("chat-call").click();
   await expect.poll(() => page.evaluate(() => window.agentTest.calls
-    .filter((call) => call.command === "start_runtime" || call.command === "assistant_call").map((call) => call.command)))
+    .filter((call) => call.command === "hearing_load" || call.command === "assistant_call").map((call) => call.command)))
     .toEqual(["assistant_call"]);
 });
 

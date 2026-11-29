@@ -8,8 +8,8 @@ import type {
   PostProcessingTestStep,
   PostProcessingTestResult,
   Settings,
-  RuntimePhase,
-  RuntimeStatus,
+  LocalModelPhase,
+  HearingStatus,
   StartupOptions,
   ModelsDirInfo,
   ModelsDirMigration,
@@ -951,7 +951,8 @@ export async function previewSfx(kind: "record" | "send", soundId?: string): Pro
 
 /** 热键注册状态（registered/key/error/backend + 具名辅助热键），设置页热键分区展示占用冲突 */
 export async function getHotkeyStatus(): Promise<HotkeyStatus> {
-  const registered = (await getRuntimeStatus()).phase === "running";
+  // 热键一直登记着（ADR 056），但“听”没就绪时要听的键还没生效：照以前“识别没在跑”的样子报
+  const registered = (await getHearingStatus()).ready;
   return {
       registered,
       key: registered ? mock.settings.hotkey.key : null,
@@ -1108,15 +1109,15 @@ export async function cancelHotkeyCapture(): Promise<void> {
   return;
 }
 
-// ---------- 运行时「启动」开关 ----------
+// ---------- 地基·听（ADR 056）：就绪 + 本地模型的加载 / 卸下 ----------
 
-/** mock 运行时：启动快照（推导 restartNeeded 用；对齐壳侧语义） */
+/** mock 本地模型：加载快照（推导 restartNeeded 用；对齐壳侧语义） */
 let mockStarted: { engineId: string; modelId: string } | null = null;
 
-let mockPhase: RuntimePhase = "stopped";
+let mockPhase: LocalModelPhase = "unloaded";
 let mockRuntimeError: string | null = null;
 let mockRuntimeInitialized = false;
-const runtimeListeners = new Set<(status: RuntimeStatus) => void>();
+const runtimeListeners = new Set<(status: HearingStatus) => void>();
 /** 在线识别（与后端 `kotone_stt::model::is_remote_model` 同一份清单）。 */
 const REMOTE_ASR_IDS = new Set(["openai-compat-stt", "volcano-asr", "iflytek-asr", "deepseek-asr"]);
 
@@ -1138,7 +1139,7 @@ const SENSE_VOICE_ID = "sense-voice-zh-en-ja-ko-yue-2024-07-17";
 const FOREIGN_ASR_IDS = new Set(["deepseek-asr", "openai-compat-stt", SENSE_VOICE_ID]);
 
 /** 同传用的识别（后端 `kotone_stt::listen::listen_model`）：你选的听得懂外语就用它，否则本地 SenseVoice。 */
-function mockListenModel(): Pick<RuntimeStatus, "listenModelId" | "listenOnline" | "listenError"> {
+function mockListenModel(): Pick<HearingStatus, "listenModelId" | "listenOnline" | "listenError"> {
   const active = mockActiveModelId();
   const id = FOREIGN_ASR_IDS.has(active) ? active : SENSE_VOICE_ID;
   const online = REMOTE_ASR_IDS.has(id);
@@ -1149,16 +1150,20 @@ function mockListenModel(): Pick<RuntimeStatus, "listenModelId" | "listenOnline"
     : { listenModelId: null, listenOnline: false, listenError: "同传要能听懂外语的识别：在「设置 → 模型 → 语音识别」下载 SenseVoice 多语言（约 230 MB），或者换成能自动判语种的在线识别（DeepSeek）" };
 }
 
-/** mock 的 restartNeeded 推导：Running 且快照 ≠ 当前配置 */
-function mockRuntimeStatus(stage: string | null = null): RuntimeStatus {
+/** mock 的 restartNeeded 推导：本地模型加载着且快照 ≠ 当前配置（在线识别没有重新加载） */
+function mockRuntimeStatus(stage: string | null = null): HearingStatus {
   const s = mock.settings;
   const engineId = s.sttEngine;
   const modelId = mockActiveModelId();
+  const local = mockAsrIsLocal();
   const restartNeeded =
-    mockPhase === "running" &&
+    local &&
+    mockPhase === "loaded" &&
     mockStarted !== null &&
     (mockStarted.engineId !== engineId || mockStarted.modelId !== modelId);
   return {
+    // 在线识别（mock 里 Key 都配好了）打开就就绪；本地识别加载以后就绪
+    ready: local ? mockPhase === "loaded" : true,
     phase: mockPhase,
     restartNeeded,
     engineId,
@@ -1177,21 +1182,21 @@ function publishRuntime() {
   for (const listener of runtimeListeners) listener(status);
 }
 
-/** 浏览器预览里代替 `kotone://runtime` 事件：启动、停止、换识别模型后推送全量状态。 */
-export function subscribeBrowserRuntime(listener: (status: RuntimeStatus) => void): () => void {
+/** 浏览器预览里代替 `kotone://hearing` 事件：加载、卸下、换识别模型后推送全量状态。 */
+export function subscribeBrowserRuntime(listener: (status: HearingStatus) => void): () => void {
   runtimeListeners.add(listener);
   return () => runtimeListeners.delete(listener);
 }
 
-/** 在线识别打开即就绪（对齐壳侧 `runtime::after_asr_change` 与启动时的自动就绪）。 */
+/** 在线识别打开即就绪、没有加载这一步；换成在线识别时卸下本地模型（对齐壳侧 `hearing::after_asr_change`）。 */
 function reconcileMockRuntime(previousWasLocal: boolean | null) {
   const local = mockAsrIsLocal();
   if (!local) {
     mockRuntimeError = null;
-    mockPhase = "running";
-    mockStarted = { engineId: mock.settings.sttEngine, modelId: mockActiveModelId() };
+    mockPhase = "unloaded";
+    mockStarted = null;
   } else if (previousWasLocal === false) {
-    // 从在线换成本地：立即启动一次（D9）；模型没下好时停在“出问题了”。
+    // 从在线换成本地：立即加载一次（D9）；模型没下好时停在“出问题了”。
     startMockLocal();
   }
   publishRuntime();
@@ -1203,13 +1208,13 @@ function startMockLocal(): void {
   const engine = mock.engines.find((item) => item.id === mock.settings.sttEngine);
   const ready = mockQuery("mockAsr") === "local-ready" || model?.downloaded || engine?.isReady;
   if (!ready) {
-    mockPhase = "stopped";
+    mockPhase = "unloaded";
     mockStarted = null;
     mockRuntimeError = `模型「${model?.displayName ?? modelId}」还没下载，请先在「语音输入」里下载`;
     throw new Error(mockRuntimeError);
   }
   mockRuntimeError = null;
-  mockPhase = "running";
+  mockPhase = "loaded";
   mockStarted = { engineId: mock.settings.sttEngine, modelId };
 }
 
@@ -1242,13 +1247,13 @@ function initMockRuntime() {
   }
 }
 
-export async function getRuntimeStatus(): Promise<RuntimeStatus> {
+export async function getHearingStatus(): Promise<HearingStatus> {
   initMockRuntime();
   return mockRuntimeStatus();
 }
 
-/** 启动：warmup 引擎 → 注册热键 → 显示悬浮窗；Running+restartNeeded 时等价重启 */
-export async function startRuntime(): Promise<RuntimeStatus> {
+/** 加载本地模型；加载着且 restartNeeded 时重新加载。在线识别没有这一步，直接返回状态 */
+export async function loadHearing(): Promise<HearingStatus> {
   initMockRuntime();
   if (mockAsrIsLocal()) {
     try { startMockLocal(); }
@@ -1259,9 +1264,9 @@ export async function startRuntime(): Promise<RuntimeStatus> {
   return mockRuntimeStatus();
 }
 
-/** 停止：取消会话 → 注销热键 → 隐藏悬浮窗 → 卸载引擎；Stopped 幂等 */
-export async function stopRuntime(): Promise<RuntimeStatus> {
-  mockPhase = "stopped";
+/** 卸下本地模型：取消会话 → 释放模型内存；没加载时幂等 */
+export async function unloadHearing(): Promise<HearingStatus> {
+  mockPhase = "unloaded";
   mockStarted = null;
   mockRuntimeError = null;
   publishRuntime();

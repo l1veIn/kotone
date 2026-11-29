@@ -56,7 +56,7 @@ fn main() -> Result<(), String> {
         };
         let lines = keyword_lines(&words)?;
         let mut detector = WakeDetector::new(dir, &lines, sensitivity)?;
-        let samples = kotone_core::eval::read_wav(&wav)?;
+        let samples = kotone_core::wav::read_wav(&wav)?;
         let mut hits = Vec::new();
         for chunk in samples.chunks(1600) {
             if let Some(k) = detector.accept(chunk) {

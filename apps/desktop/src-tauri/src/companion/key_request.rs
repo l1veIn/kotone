@@ -176,6 +176,8 @@ pub fn agent_submit_key(
         Ok(_) => {
             let _ = tx.send(Ok(id.clone()));
             crate::exits::tool_config::notify_settings_changed(&app);
+            // 在线识别有 Key 就就绪（ADR 056）
+            crate::foundation::hearing::snapshot_and_emit(&app, None);
             Ok(json!({"saved": true, "connectionId": id}))
         }
         Err(e) => {

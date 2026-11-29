@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 use zip::write::SimpleFileOptions;
 
+use super::hearing::HearingManager;
 use super::hotkey::HotkeyManager;
-use super::runtime::RuntimeManager;
 use crate::SharedState;
 
 const PACKAGE_SCHEMA_VERSION: u32 = 3;
@@ -58,8 +58,8 @@ impl DiagnosticWindow {
 
     fn cutoff_iso(self) -> Option<String> {
         match self {
-            Self::Hours24 => Some(kotone_core::eval::utc_iso_millis_ago(24)),
-            Self::Days7 => Some(kotone_core::eval::utc_iso_millis_ago(24 * 7)),
+            Self::Hours24 => Some(kotone_core::clock::utc_iso_millis_ago(24)),
+            Self::Days7 => Some(kotone_core::clock::utc_iso_millis_ago(24 * 7)),
             Self::All => None,
         }
     }
@@ -102,7 +102,10 @@ struct Environment {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RuntimeSnapshot {
+    /// 本地模型的加载相位（ADR 056）
     phase: String,
+    /// “听”就绪没有（在线识别有 Key / 本地模型加载了）
+    hearing_ready: bool,
     restart_needed: bool,
     orchestrator_state: String,
     continuous_session: bool,
@@ -114,6 +117,8 @@ struct RuntimeSnapshot {
     hotkey_backend_preference: String,
     hotkey_registered: bool,
     hotkey_active_backend: String,
+    /// 真正落在哪个后端（不管“听”就绪没有；`hotkey_active_backend` 是对玩家说的“生效没有”，ADR 056）
+    hotkey_registered_backend: String,
     hotkey_error_code: Option<String>,
     audio_device_name: Option<String>,
     active_profile_id: Option<String>,
@@ -202,14 +207,12 @@ pub fn export(
 ) -> Result<DiagnosticExportResult, String> {
     let path = with_zip_extension(requested_path);
     let app_version = app.package_info().version.to_string();
-    let report_id = format!("KT-{}", kotone_core::eval::new_session_id());
-    let generated_at = kotone_core::eval::utc_now_iso();
+    let report_id = format!("KT-{}", kotone_core::clock::new_session_id());
+    let generated_at = kotone_core::clock::utc_now_iso();
 
     let shared = app.state::<SharedState>();
     let settings = shared.settings.read().unwrap().clone();
-    let runtime = app
-        .state::<RuntimeManager>()
-        .status(&settings, &shared.engines, None);
+    let runtime = app.state::<HearingManager>().status(&settings, None);
     let hotkey = app.state::<HotkeyManager>().status();
     let audio_device_name = kotone_platform_windows::audio::list_devices()
         .into_iter()
@@ -229,6 +232,7 @@ pub fn export(
     let overlay_health = crate::overlay::health(app);
     let runtime_snapshot = RuntimeSnapshot {
         phase: runtime.phase,
+        hearing_ready: runtime.ready,
         restart_needed: runtime.restart_needed,
         orchestrator_state: serde_label(&shared.orchestrator.state()),
         continuous_session: shared.orchestrator.continuous_session(),
@@ -240,6 +244,10 @@ pub fn export(
         hotkey_backend_preference: serde_label(&settings.hotkey_backend),
         hotkey_registered: hotkey.registered,
         hotkey_active_backend: hotkey.backend,
+        hotkey_registered_backend: app
+            .state::<HotkeyManager>()
+            .registered_backend()
+            .to_string(),
         hotkey_error_code: hotkey.error.as_deref().map(classify_error),
         audio_device_name,
         active_profile_id: settings.active_profile_id.clone(),

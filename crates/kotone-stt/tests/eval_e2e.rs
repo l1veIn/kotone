@@ -11,8 +11,8 @@
 
 use std::path::PathBuf;
 
-use kotone_core::eval::{self, EvalSession};
-use kotone_core::stt::EngineRegistry;
+use kotone_stt::hearing::eval::{self, EvalSession};
+use kotone_stt::hearing::stt::EngineRegistry;
 
 fn fixture_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/zh-game-3s.wav")

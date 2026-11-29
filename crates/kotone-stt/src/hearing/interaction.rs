@@ -5,12 +5,15 @@
 //!   `autoSend` 旧字段推导（兼容已有配置与混合组合，行为零变化）；
 //! - orchestrator 每次热键事件现场组装策略（settings 热更新无需失效处理）；
 //! - B3（VAD 静音判停）由 ADR-007 接入：one-shot / solo 预设生效，VAD 帧判定与
-//!   判停状态机见 `crate::vad`；
+//!   判停状态机见 `crate::hearing::vad`；
 //! - solo（独奏模式）= one-shot 触发三元组 + continuous 连续标志：发送完成
 //!   不停机，自动开下一段回到 Listening；Listening 态点按热键 = 停止会话。
 
-use crate::hotkey::HotkeyMode;
-use crate::settings::Settings;
+use kotone_core::hotkey::HotkeyMode;
+use kotone_core::settings::Settings;
+
+// 预设和“热键按住还是按一下”是设置里的东西，留在 core（ADR 056）；这里接着用原来的名字。
+pub use kotone_core::hotkey_options::{effective_hotkey_mode, InteractionMode};
 
 /// 开始触发（ADR-006 决策点 1）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,55 +43,6 @@ pub enum PostFinalize {
     SendDirect,
     /// C2：预览确认（单键语义：Preview 态触发键 = 确认发送）
     PreviewConfirm,
-}
-
-/// 交互模式预设（ADR-006 §2）：config.json `interactionMode` 的可选值
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum InteractionMode {
-    /// 对讲机：A1 + B1 + C1（按住说话，松手直接发）
-    #[serde(rename = "push-to-talk")]
-    PushToTalk,
-    /// 录音笔：A2 + B2 + C2（点按开始，再按结束，预览确认后发）
-    #[serde(rename = "dictation")]
-    Dictation,
-    /// 说一句就走：A2 + B3 + C1（点按开始，VAD 静音判停，转写完直接发；
-    /// 热键强制结束恒在兜底）。需要 VAD 接入（vad_factory），否则 begin 报错
-    #[serde(rename = "one-shot")]
-    OneShot,
-    /// 独奏模式：A2 + B3 + C1 + 连续（点按开始持续收音，VAD 每判停一段 →
-    /// 转写 → 直发 → 不停机回到监听等下一句；再点按热键 / 停止按钮停止）。
-    /// 与 one-shot 的唯一区别是发送完成不停机（continuous = true）
-    #[serde(rename = "solo")]
-    Solo,
-    // hands-free（A3 全时免按）Phase 3
-}
-
-/// 生效的热键模式（单源）：`interaction_mode` 预设优先，缺省回落 `hotkey.mode` 旧字段。
-///
-/// 修复「对讲机模式松开无反应」的根因：预设只管策略（begin/end/post），
-/// 若 LL 钩子仍按旧 `hotkey.mode`（默认 toggle）匹配，push-to-talk 下按 F8 只发
-/// `Toggle` 事件、松开无事件，会话卡死在 Listening（on_hotkey_toggle 的
-/// `end == HotkeyRelease` 分支也不处理再按）。因此钩子注册侧必须用本函数
-/// 推导出的模式，与策略保持同一预设源。
-///
-/// 映射：PushToTalk → Hold（按住开始/松开结束）；Dictation / OneShot / Solo → Toggle
-/// （点按开始，结束分别由再按 / VAD 判停 / 再按停止负责）。
-pub fn effective_hotkey_mode(settings: &Settings) -> HotkeyMode {
-    // 说话的第一个键写了自己的方式（ADR 054）：自动、按住说话要松开那一下
-    if let Some(mode) = settings.binding_mode(crate::hotkey_bindings::CMD_TALK, 1) {
-        return if mode.uses_release() {
-            HotkeyMode::Hold
-        } else {
-            HotkeyMode::Toggle
-        };
-    }
-    match settings.interaction_mode {
-        Some(InteractionMode::PushToTalk) => HotkeyMode::Hold,
-        Some(InteractionMode::Dictation)
-        | Some(InteractionMode::OneShot)
-        | Some(InteractionMode::Solo) => HotkeyMode::Toggle,
-        None => settings.hotkey.mode,
-    }
 }
 
 /// 组装后的交互策略：orchestrator 的热键路由只读这个结构
@@ -283,47 +237,14 @@ mod tests {
     }
 
     #[test]
-    fn preset_serde_kebab_case() {
-        let j = serde_json::to_string(&InteractionMode::PushToTalk).unwrap();
-        assert_eq!(j, "\"push-to-talk\"");
-        let m: InteractionMode = serde_json::from_str("\"dictation\"").unwrap();
-        assert_eq!(m, InteractionMode::Dictation);
-        let m: InteractionMode = serde_json::from_str("\"solo\"").unwrap();
-        assert_eq!(m, InteractionMode::Solo);
-        assert_eq!(serde_json::to_string(&m).unwrap(), "\"solo\"");
-    }
-
-    // ---- effective_hotkey_mode：钩子注册与策略同一预设源（对讲机松开修复） ----
-
-    #[test]
-    fn effective_mode_falls_back_to_legacy_hotkey_mode() {
-        // interactionMode 缺省：回落 hotkey.mode 旧字段，行为不变
-        let s = settings_with(HotkeyMode::Hold, false);
-        assert_eq!(effective_hotkey_mode(&s), HotkeyMode::Hold);
-        let s = settings_with(HotkeyMode::Toggle, false);
-        assert_eq!(effective_hotkey_mode(&s), HotkeyMode::Toggle);
-    }
-
-    #[test]
-    fn effective_mode_push_to_talk_is_hold() {
-        // 预设优先生效：即使 hotkey.mode 旧字段是 toggle（默认值），
-        // 对讲机也必须按 hold 匹配，否则松开不发 HoldReleased → 卡死 Listening
-        let mut s = settings_with(HotkeyMode::Toggle, false);
-        s.interaction_mode = Some(InteractionMode::PushToTalk);
-        assert_eq!(effective_hotkey_mode(&s), HotkeyMode::Hold);
-    }
-
-    #[test]
-    fn effective_mode_dictation_one_shot_solo_are_toggle() {
-        // 即使 hotkey.mode 旧字段是 hold，录音笔 / 说一句就走 / 独奏必须按 toggle 匹配
+    fn assistant_interaction_modes_are_never_continuous() {
+        // 原来在 core 的 assistant 测试里（legacy_assistant_solo_becomes_push_to_talk）：她的交互方式都不连续
         for mode in [
-            InteractionMode::Dictation,
-            InteractionMode::OneShot,
-            InteractionMode::Solo,
+            kotone_core::assistant::AssistantInteractionMode::PushToTalk,
+            kotone_core::assistant::AssistantInteractionMode::Dictation,
+            kotone_core::assistant::AssistantInteractionMode::OneShot,
         ] {
-            let mut s = settings_with(HotkeyMode::Hold, false);
-            s.interaction_mode = Some(mode);
-            assert_eq!(effective_hotkey_mode(&s), HotkeyMode::Toggle);
+            assert!(!InteractionPolicy::from_preset(mode.into()).continuous);
         }
     }
 }

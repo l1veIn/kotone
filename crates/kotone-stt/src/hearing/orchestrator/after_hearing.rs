@@ -25,7 +25,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use super::*;
-use crate::postprocess::{PostProcessingConfig, ProcessingContext};
+use kotone_core::postprocess::{PostProcessingConfig, ProcessingContext};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -53,7 +53,7 @@ pub trait AfterHearing: Send + Sync + 'static {
         &'a self,
         orch: &'a Orchestrator,
         command: &'a str,
-        edge: crate::hotkey_commands::Edge,
+        edge: kotone_core::hotkey_commands::Edge,
         input_ticket: Option<u64>,
     ) -> BoxFuture<'a, ()> {
         let _ = (orch, command, edge, input_ticket);
@@ -101,7 +101,7 @@ pub trait AfterHearing: Send + Sync + 'static {
     fn on_session_ended(
         &self,
         orch: &Orchestrator,
-        outcome: crate::history::HistoryOutcome,
+        outcome: kotone_core::history::HistoryOutcome,
         error: Option<String>,
     );
 }
@@ -376,12 +376,12 @@ impl Orchestrator {
     pub async fn hearing_command(
         &self,
         command: &str,
-        edge: crate::hotkey_commands::Edge,
+        edge: kotone_core::hotkey_commands::Edge,
         input_ticket: Option<u64>,
     ) {
         match self.after_hearing.clone() {
             Some(after) => after.command(self, command, edge, input_ticket).await,
-            None => crate::log::log(&format!("命令 {command}：没接语音输入，忽略")),
+            None => kotone_core::log::log(&format!("命令 {command}：没接语音输入，忽略")),
         }
     }
 
@@ -396,11 +396,6 @@ impl Orchestrator {
         SessionGuard(self.inner.lock().unwrap())
     }
 
-    /// 运行时开着（桌面停止的第一步就把它关掉，排着队的开始 / 发送不能再入场）。
-    pub fn runtime_inputs_enabled(&self) -> bool {
-        self.runtime_inputs_enabled.load(Ordering::SeqCst)
-    }
-
     pub fn emitter(&self) -> &Arc<dyn Emitter> {
         &self.emitter
     }
@@ -411,7 +406,7 @@ impl Orchestrator {
     }
 
     /// 配置仓库（桌面壳注入；命令行 / 测试没有）。
-    pub fn settings_repository(&self) -> Option<&Arc<crate::settings::SettingsRepository>> {
+    pub fn settings_repository(&self) -> Option<&Arc<kotone_core::settings::SettingsRepository>> {
         self.settings_repository.as_ref()
     }
 
@@ -483,7 +478,7 @@ impl Orchestrator {
 
     pub(super) fn on_session_ended(
         &self,
-        outcome: crate::history::HistoryOutcome,
+        outcome: kotone_core::history::HistoryOutcome,
         error: Option<String>,
     ) {
         if let Some(after) = &self.after_hearing {

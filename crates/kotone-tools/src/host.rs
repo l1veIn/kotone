@@ -56,10 +56,12 @@ impl ReplyOutput {
 pub trait AppHost: Send + Sync {
     /// 应用信息（版本、启动方式、助手请求去向等），不含凭证。
     fn app_info(&self) -> Value;
-    /// ASR 运行时完整状态（相位、是否需要重启、引擎/模型）。
-    fn runtime_status(&self) -> Value;
-    fn runtime_start(&self) -> HostFuture<'_, Value>;
-    fn runtime_stop(&self) -> HostFuture<'_, Value>;
+    /// “听”的完整状态（就绪、本地模型相位、是否要重新加载、引擎/模型；ADR 056）。
+    fn hearing_status(&self) -> Value;
+    /// 加载本地识别模型（在线识别：就绪返回状态，没就绪返回原因）。
+    fn hearing_load(&self) -> HostFuture<'_, Value>;
+    /// 卸下本地识别模型（在线识别没有这一步，宿主拒绝）。
+    fn hearing_unload(&self) -> HostFuture<'_, Value>;
     /// 安排应用退出（应在本次响应送出后进行）。
     fn request_quit(&self) -> Result<(), String>;
     /// 向用户交付一段文字（播报 / 弹幕），完成后返回回执；future 被丢弃时必须停止交付。
@@ -120,13 +122,13 @@ impl AppHost for NoAppHost {
     fn app_info(&self) -> Value {
         serde_json::json!({"host": "none"})
     }
-    fn runtime_status(&self) -> Value {
+    fn hearing_status(&self) -> Value {
         serde_json::json!({"phase": "unknown"})
     }
-    fn runtime_start(&self) -> HostFuture<'_, Value> {
+    fn hearing_load(&self) -> HostFuture<'_, Value> {
         Box::pin(async { Err(NO_HOST.to_string()) })
     }
-    fn runtime_stop(&self) -> HostFuture<'_, Value> {
+    fn hearing_unload(&self) -> HostFuture<'_, Value> {
         Box::pin(async { Err(NO_HOST.to_string()) })
     }
     fn request_quit(&self) -> Result<(), String> {

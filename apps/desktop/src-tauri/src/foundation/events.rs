@@ -97,11 +97,8 @@ impl Emitter for TauriEmitter {
                     .vis_gen
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
                     + 1;
-                let running = self
-                    .app
-                    .try_state::<RuntimeManager>()
-                    .map(|rt| rt.phase() == RuntimePhase::Running)
-                    .unwrap_or(false);
+                // 常显的输入条跟着“听”就绪走（ADR 056）
+                let running = crate::foundation::hearing::ready_cached();
                 let action = overlay_window_action(visibility, state, continuous, running);
                 // 独占全屏下激活置顶浮窗可能使 Direct3D 游戏最小化。
                 // 会话可继续全程靠热键/声音操作，但对本次 Show 做安全拦截，

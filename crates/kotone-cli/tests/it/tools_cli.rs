@@ -93,7 +93,7 @@ async fn start_service(run_dir: &Path) -> (RunningToolService, Arc<FakeDesktop>)
         app_version: "0.0.0-cli-test".into(),
         observer: desktop.clone(),
         capturer: desktop.clone(),
-        asr_phase: Arc::new(|| "stopped".into()),
+        local_model_phase: Arc::new(|| "unloaded".into()),
         limits: ServiceLimits::default(),
         clock: Arc::new(SystemClock),
         ocr_backends: Vec::new(),
@@ -118,17 +118,17 @@ async fn cli_drives_a_running_service_end_to_end() {
     let token = descriptor.token.clone();
     let mut outputs = Vec::new();
 
-    // status：ASR 停止时可用
+    // status：本地识别没加载时可用
     let status = run!(run_dir, ["tools", "status", "--json"]);
     assert_eq!(status.code, 0, "{}{}", status.stdout, status.stderr);
     let env = status.json();
     assert_eq!(env["ok"], true);
     assert_eq!(env["instanceId"], running.instance_id());
-    assert_eq!(env["result"]["asr"]["runtimePhase"], "stopped");
+    assert_eq!(env["result"]["asr"]["localModelPhase"], "unloaded");
     outputs.push(status);
     let human = run!(run_dir, ["tools", "status"]);
     assert_eq!(human.code, 0);
-    assert!(human.stdout.contains("运行中") && human.stdout.contains("stopped"));
+    assert!(human.stdout.contains("运行中") && human.stdout.contains("unloaded"));
     outputs.push(human);
 
     // list：实际能力

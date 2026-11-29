@@ -130,7 +130,7 @@ def main():
         if app.poll() is not None:
             raise RuntimeError("isolated Kotone exited")
         try:
-            return call("runtime.status")
+            return call("hearing.status")
         except (RuntimeError, ValueError, subprocess.TimeoutExpired):
             return None
     def key(vk, released=False):
@@ -148,8 +148,8 @@ def main():
         if len(inputs) != 1:
             raise RuntimeError("exactly one installed VB-CABLE recording input is required")
         call("settings.update", {"patch": {"audioDeviceId": inputs[0]}})
-        call("runtime.start")
-        assert call("runtime.status")["phase"] == "running"
+        call("hearing.load")
+        assert call("hearing.status")["ready"]
         target = subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-STA", "-File", target_ps,
                                    "-TestDirectory", root], creationflags=subprocess.CREATE_NO_WINDOW)
         handle_file = root / "hwnd.txt"

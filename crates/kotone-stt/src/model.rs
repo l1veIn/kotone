@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
+use crate::hearing::stt::SessionConfig;
 use kotone_core::settings;
-use kotone_core::stt::SessionConfig;
 
 use crate::download::{self, Progress};
 
@@ -729,13 +729,13 @@ pub fn active_model_from(s: &settings::Settings, engine_id: &str) -> String {
             return selected.to_string();
         }
     }
-    let canonical = kotone_core::stt::canonical_stt_engine(engine_id);
+    let canonical = kotone_core::stt_ids::canonical_stt_engine(engine_id);
     let mut option_keys = vec![engine_id];
     // 统一 I/O 运行时查询活动模型时，旧配置的 sttEngine 仍是家族 id；优先读取
     // 用户实际选择的那个家族，不能在 SenseVoice/FunASR 之间随意取一个。
     if engine_id == canonical
         && s.stt_engine != engine_id
-        && kotone_core::stt::canonical_stt_engine(&s.stt_engine) == canonical
+        && kotone_core::stt_ids::canonical_stt_engine(&s.stt_engine) == canonical
     {
         option_keys.push(&s.stt_engine);
     }

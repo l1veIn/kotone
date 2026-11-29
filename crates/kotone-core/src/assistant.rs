@@ -4,7 +4,7 @@
 use std::{future::Future, pin::Pin};
 
 use crate::cancel::CancellationToken;
-use crate::interaction::InteractionMode;
+use crate::hotkey_options::InteractionMode;
 pub use crate::reminders::{DeliveryKind, ReminderIntent};
 
 /// 助手每次只接收一条请求；游戏输入独有的 Solo 不进入助手配置。
@@ -944,7 +944,8 @@ mod tests {
             AssistantInteractionMode::Dictation,
             AssistantInteractionMode::OneShot,
         ] {
-            assert!(!crate::interaction::InteractionPolicy::from_preset(mode.into()).continuous);
+            // 连续（一直听）只有独奏预设；策略本身的检查在 kotone-stt::hearing::interaction 的测试里
+            assert_ne!(InteractionMode::from(mode), InteractionMode::Solo);
         }
     }
 

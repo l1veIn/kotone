@@ -757,9 +757,9 @@ pub async fn interrupt_before_call(app: &AppHandle) {
     let state = app.state::<crate::SharedState>().orchestrator.state();
     if !matches!(
         state,
-        kotone_core::orchestrator::OrchestratorState::Idle
-            | kotone_core::orchestrator::OrchestratorState::Success
-            | kotone_core::orchestrator::OrchestratorState::Error
+        kotone_stt::hearing::orchestrator::OrchestratorState::Idle
+            | kotone_stt::hearing::orchestrator::OrchestratorState::Success
+            | kotone_stt::hearing::orchestrator::OrchestratorState::Error
     ) {
         return;
     }
@@ -1219,7 +1219,7 @@ pub async fn submit_text(
     }
     let _request_guard = RequestGuard(&state.typed_request);
     let request = AssistantRequest {
-        session_id: format!("{session_prefix}-{}", kotone_core::eval::new_session_id()),
+        session_id: format!("{session_prefix}-{}", kotone_core::clock::new_session_id()),
         text,
         received_at_ms: now_ms(),
     };
@@ -1454,20 +1454,20 @@ pub async fn assistant_call(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// 等语音识别就绪：停着就启动（本地识别先加载模型），正在启动 / 停止就等它稳定下来。
+/// 等“听”就绪（ADR 056）：就绪直接走；本地模型没加载就加载（在线识别没 Key 时返回原因），正在加载 / 卸下就等它
+/// 稳定下来。
 async fn ensure_voice_ready(app: &AppHandle) -> Result<(), String> {
-    use kotone_core::runtime::RuntimePhase;
+    use kotone_stt::hearing::local_model::LocalModelPhase;
     for _ in 0..150 {
-        let phase = app
-            .state::<crate::foundation::runtime::RuntimeManager>()
-            .phase();
-        match phase {
-            RuntimePhase::Running => return Ok(()),
-            RuntimePhase::Stopped => {
-                crate::foundation::runtime::start(app).await?;
+        if crate::foundation::hearing::ready(app) {
+            return Ok(());
+        }
+        match crate::foundation::hearing::phase(app) {
+            LocalModelPhase::Unloaded | LocalModelPhase::Loaded => {
+                crate::foundation::hearing::load(app).await?;
                 return Ok(());
             }
-            RuntimePhase::Starting | RuntimePhase::Stopping => {
+            LocalModelPhase::Loading | LocalModelPhase::Unloading => {
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             }
         }

@@ -10,7 +10,7 @@
   import {
     cancelDownload, checkHotkey, checkInputEnvironment, downloadModel, getModelInstallGuide, getModelsDir,
     getProfileIcon, isDownloadCancelled, isTauri, listModels, listProfiles, modelsDirPathError, setActiveModel,
-    setModelsDir, startRuntime, updateSettings,
+    setModelsDir, loadHearing, updateSettings,
     type DownloadProgress, type GameProfile, type InputEnvironmentCheck, type InteractionMode, type ModelInfo,
     type ModelInstallGuide, type ModelsDirInfo,
   } from "$lib/ipc";
@@ -230,9 +230,9 @@
   let tryBox = $state<HTMLTextAreaElement | null>(null);
   const tried = $derived(tryText.trim().length > 0 || $appState.state === "success");
   async function startTry() {
-    // 本地识别没启动时先启动（在线识别打开即就绪）。
-    if ($runtimeStore?.phase !== "running") {
-      try { await startRuntime(); } catch (error) { toast(false, m.voice_guide_runtime_start_failed({ error: errText(error) })); }
+    // 本地识别没加载时先加载（在线识别打开即就绪）。
+    if (!$runtimeStore?.ready) {
+      try { await loadHearing(); } catch (error) { toast(false, m.voice_guide_runtime_start_failed({ error: errText(error) })); }
     }
     tryBox?.focus();
   }

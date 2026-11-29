@@ -14,7 +14,7 @@ use serde_json::Value;
 pub enum Effect {
     /// 保存后立即生效。
     Immediate,
-    /// 语音识别正在运行时，要重启语音识别才生效（`runtime.start`；没在运行则下次启动生效）。
+    /// 本地识别加载着时，要重新加载才生效（`hearing.load`；没加载则下次加载时生效；在线识别下一句就生效）。
     RestartVoice,
     /// 要重启 Kotone 才生效（`app.restart`）。
     RestartApp,
@@ -484,7 +484,7 @@ pub struct Effects {
     pub changed: Vec<String>,
     /// 改了的设置项在界面上的位置（聊天里的工具卡片据此给出“去看看”的跳转）。
     pub locations: Vec<Location>,
-    /// 语音识别正在运行，要重启它（`runtime.start`）才生效。
+    /// 本地识别加载着，要重新加载（`hearing.load`）才生效。
     pub restart_voice: bool,
     /// 要重启 Kotone（`app.restart`）才生效的项。
     pub restart_app: Vec<String>,
@@ -494,7 +494,7 @@ pub struct Effects {
     pub summary: String,
 }
 
-/// `runtime_restart_needed`：改完后语音识别的实际状态（运行中且配置与启动时不同）。
+/// `runtime_restart_needed`：改完后本地识别的实际状态（加载着且配置与加载时不同）。
 pub fn effects(changed: Vec<String>, runtime_restart_needed: bool) -> Effects {
     let mut restart_app = Vec::new();
     let mut next_launch = Vec::new();
@@ -513,7 +513,9 @@ pub fn effects(changed: Vec<String>, runtime_restart_needed: bool) -> Effects {
             parts.push("需要重启 Kotone 才生效（可以用 app.restart，先问用户）".to_string());
         }
         if runtime_restart_needed {
-            parts.push("需要重启语音识别才生效（可以用 runtime.start，先问用户）".to_string());
+            parts.push(
+                "需要重启语音识别才生效（本地识别用 hearing.load 重新加载，先问用户）".to_string(),
+            );
         }
         if !next_launch.is_empty() {
             parts.push("部分改动下次启动 Kotone 时生效".to_string());

@@ -64,7 +64,7 @@ pub fn background_task_listeners(app: &AppHandle, name: &str) -> Option<Vec<Stri
             .clone()
     };
     Some(
-        crate::foundation::voice_listen::active(app)
+        crate::foundation::hearing::app_audio::active(app)
             .into_iter()
             .filter(|(listener, _)| listener == &owner)
             .map(|(_, process)| process)
@@ -649,7 +649,7 @@ fn finish_round(
         }
     }
     // 常驻的（开着监听，例如同传）：第一轮做完也还在做。
-    let listening = crate::foundation::voice_listen::is_listening(app, child_id);
+    let listening = crate::foundation::hearing::app_audio::is_listening(app, child_id);
     let mut report = false;
     update_subagent(app, &spec.parent, &spec.name, |a| {
         report = sa::settle_round(a, status, summary, synced, listening);
@@ -878,7 +878,7 @@ pub fn stop_subagent(app: &AppHandle, main: &str, name: &str, reason: &str) -> b
             let _ = ask.send(Answer::Deny);
         }
     }
-    was_doing |= crate::foundation::voice_listen::stop_owner(app, &agent.conversation_id);
+    was_doing |= crate::foundation::hearing::app_audio::stop_owner(app, &agent.conversation_id);
     if was_doing {
         update_subagent(app, main, name, |a| {
             a.status = SubagentStatus::Stopped;
@@ -900,7 +900,7 @@ pub fn stop_all_children(app: &AppHandle, reason: &str) -> usize {
             .children
             .iter()
             .filter(|(id, c)| {
-                c.running.is_some() || crate::foundation::voice_listen::is_listening(app, id)
+                c.running.is_some() || crate::foundation::hearing::app_audio::is_listening(app, id)
             })
             .map(|(_, c)| (c.spec.parent.clone(), c.spec.name.clone()))
             .collect(),

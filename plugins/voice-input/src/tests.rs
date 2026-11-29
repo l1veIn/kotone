@@ -82,17 +82,17 @@ mod pushes_and_resend {
     use std::sync::{Arc, Mutex, RwLock};
     use std::time::Duration;
 
-    use kotone_core::audio::{AudioBackend, AudioHandle};
     use kotone_core::history::{HistoryMode, HistoryOutcome, HistoryRecord};
     use kotone_core::inject::{FocusBackend, InjectError, TargetWindow};
     use kotone_core::input_lock::{InputBusy, InputUser};
-    use kotone_core::orchestrator::{Emitter, Orchestrator, OrchestratorState, ReadyText};
     use kotone_core::send_to_game::{
         ChannelPick, ChatFailure, ChatOutcome, ChatRequest, ChatStop, SendToGame, Speaker, StopCode,
     };
     use kotone_core::settings::Settings;
-    use kotone_core::stt::EngineRegistry;
     use kotone_plugin_api::{BoxFuture, Host, Observation, Push, PushOutcome};
+    use kotone_stt::hearing::audio::{AudioBackend, AudioHandle};
+    use kotone_stt::hearing::orchestrator::{Emitter, Orchestrator, OrchestratorState, ReadyText};
+    use kotone_stt::hearing::stt::EngineRegistry;
     use serde_json::{json, Map, Value};
 
     use crate::pushes::tests::outcome;

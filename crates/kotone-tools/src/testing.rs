@@ -780,7 +780,7 @@ impl FakeAppHost {
     pub fn quits(&self) -> u64 {
         self.quits.load(Ordering::SeqCst)
     }
-    pub fn runtime_starts(&self) -> u64 {
+    pub fn hearing_loads(&self) -> u64 {
         self.started.load(Ordering::SeqCst)
     }
     pub fn deliveries(&self) -> Vec<(String, Vec<&'static str>)> {
@@ -810,24 +810,24 @@ impl crate::host::AppHost for FakeAppHost {
     fn app_info(&self) -> Value {
         serde_json::json!({"host": "fake", "launch": "test", "assistantRoute": "agent"})
     }
-    fn runtime_status(&self) -> Value {
-        let running = self.started.load(Ordering::SeqCst) > self.stopped.load(Ordering::SeqCst);
-        serde_json::json!({"phase": if running { "running" } else { "stopped" }})
+    fn hearing_status(&self) -> Value {
+        let loaded = self.started.load(Ordering::SeqCst) > self.stopped.load(Ordering::SeqCst);
+        serde_json::json!({"phase": if loaded { "loaded" } else { "unloaded" }})
     }
-    fn runtime_start(&self) -> crate::host::HostFuture<'_, Value> {
+    fn hearing_load(&self) -> crate::host::HostFuture<'_, Value> {
         Box::pin(async move {
             if let Some(e) = self.fail.lock().unwrap().clone() {
                 return Err(e);
             }
             self.started.fetch_add(1, Ordering::SeqCst);
-            Ok(self.runtime_status())
+            Ok(self.hearing_status())
         })
     }
-    fn runtime_stop(&self) -> crate::host::HostFuture<'_, Value> {
+    fn hearing_unload(&self) -> crate::host::HostFuture<'_, Value> {
         Box::pin(async move {
             self.stopped
                 .store(self.started.load(Ordering::SeqCst), Ordering::SeqCst);
-            Ok(self.runtime_status())
+            Ok(self.hearing_status())
         })
     }
     fn request_quit(&self) -> Result<(), String> {

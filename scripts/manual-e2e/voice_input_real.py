@@ -9,7 +9,7 @@ SAFETY — this script TYPES. Read before running.
   * Refuses to start if a game process (voice_turn_real.GAMES) is running or the foreground is not a terminal / the
     test window (SAFE_FOREGROUND below).
   * Right before every step that can end in typing, the test window is brought to front (fg.ps1) and checked; if that
-    fails the script stops. While a session runs the foreground is watched: anything else in front → `runtime.stop`
+    fails the script stops. While a session runs the foreground is watched: anything else in front → `hearing.unload`
     (cancels the session, nothing gets typed) and the script exits. The only key event that may go elsewhere is the
     release of a held F22 during clean-up (a key no keyboard has), and only when no game is in front.
   * Isolated: KOTONE_HOME, the WebView2 profile and the test window live under target/voice-input-real/. ~/.kotone is
@@ -17,7 +17,7 @@ SAFETY — this script TYPES. Read before running.
     checks that ~/.kotone/config.json, ~/.kotone/history/history.jsonl and the model files did not change.
   * No AI key: voice input needs none; her game_chat.send runs against a local mock model inside this script.
     Her other input tools (game.act, automation.run) are denied.
-  * Clean-up (always): runtime.stop, delete the mock connection (+ leftover test credential), app.quit, close the test
+  * Clean-up (always): hearing.unload, delete the mock connection (+ leftover test credential), app.quit, close the test
     window, stop the mock server.
 ========================================================================================================================
 
@@ -191,7 +191,7 @@ def focus(where):
 
 def emergency_stop(why):
     """Something else came to front during a session: stop voice input (cancels the session) before it types."""
-    call_raw("runtime.stop", timeout_ms=5000)
+    call_raw("hearing.unload", timeout_ms=5000)
     raise SystemExit(f"STOP: {why} - stopped Kotone's voice input so nothing gets typed.")
 
 
@@ -774,14 +774,14 @@ def main():
         if cable != CABLE_OUTPUT:
             call("settings.update", {"patch": {"audioDeviceId": cable}})
         # 工具服务的等待最多 30 秒（1-30000 ms）：先发启动，再等语音识别跑起来（加载模型可能要几十秒）
-        status = call("runtime.start", timeout_ms=30_000)
-        if status.get("phase") != "running":
-            status = wait_until(lambda: (lambda st: st if st.get("phase") == "running" else None)(call("runtime.status")),
-                                90, 1) or call("runtime.status")
+        status = call("hearing.load", timeout_ms=30_000)
+        if status.get("phase") != "loaded":
+            status = wait_until(lambda: (lambda st: st if st.get("ready") else None)(call("hearing.status")),
+                                90, 1) or call("hearing.status")
         hk = call("hotkeys.status")
         print(f"runtime: {status.get('phase')} {status.get('modelId')} ({status.get('interactionMode')}); "
               f"hotkey {hk.get('key')} via {hk.get('backend')} registered={hk.get('registered')}")
-        if status.get("phase") != "running" or hk.get("backend") != "register" or not hk.get("registered"):
+        if status.get("phase") != "loaded" or hk.get("backend") != "register" or not hk.get("registered"):
             raise SystemExit("voice input did not start with the RegisterHotKey backend - nothing to test "
                              f"(runtime {status}, hotkeys {hk})")
 
@@ -945,7 +945,7 @@ def main():
         print("\n== clean-up ==")
         release_held()
         if app is not None:
-            call_raw("runtime.stop", timeout_ms=10_000)
+            call_raw("hearing.unload", timeout_ms=10_000)
             if mock_connection:
                 print("delete mock connection:", call_raw("connections.delete", {"id": "mock"}).get("ok"))
             print("app.quit:", call_raw("app.quit", timeout_ms=5000).get("ok"))

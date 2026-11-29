@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use tokio::sync::mpsc;
 
-use kotone_core::stt::{
+use crate::hearing::stt::{
     EngineCapabilities, SessionConfig, SttEngine, SttEvent, SttSession, Transcript,
 };
 
@@ -43,7 +43,11 @@ impl SttEngine for RemoteDeepseekEngine {
     }
 
     fn is_ready(&self) -> bool {
-        kotone_core::settings::load()
+        self.ready_with(&kotone_core::settings::load())
+    }
+
+    fn ready_with(&self, settings: &kotone_core::settings::Settings) -> bool {
+        settings
             .connections
             .iter()
             .any(|c| c.provider == "deepseek")
@@ -102,7 +106,10 @@ impl SttEngine for RemoteOpenaiEngine {
     }
 
     fn is_ready(&self) -> bool {
-        let settings = kotone_core::settings::load();
+        self.ready_with(&kotone_core::settings::load())
+    }
+
+    fn ready_with(&self, settings: &kotone_core::settings::Settings) -> bool {
         settings
             .model_configs
             .get(REMOTE_OPENAI_STT_ID)

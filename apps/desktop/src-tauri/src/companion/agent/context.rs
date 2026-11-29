@@ -205,22 +205,20 @@ fn display_hotkey(combo: &str) -> String {
     combo.trim().replace("Backquote", "~")
 }
 
-/// 语音识别现在的情况：在线识别打开就绪；本地识别要启动（ADR 028“启动”只属于本地识别）。
+/// 语音识别现在的情况（ADR 056：只问“听”就绪没有）：在线识别有 Key 就就绪；本地识别要先加载。
 fn asr_state(app: &AppHandle, settings: &kotone_core::settings::Settings) -> AsrState {
-    use kotone_core::runtime::RuntimePhase;
-    let model = kotone_stt::model::active_model_from(settings, &settings.stt_engine);
-    let online = kotone_stt::model::is_remote_model(&model);
-    let phase = app
-        .try_state::<crate::foundation::runtime::RuntimeManager>()
-        .map(|rt| rt.phase())
-        .unwrap_or(RuntimePhase::Stopped);
-    match (online, phase) {
-        (true, RuntimePhase::Running) => AsrState::OnlineReady,
-        (true, RuntimePhase::Starting) => AsrState::OnlinePreparing,
-        (true, _) => AsrState::OnlineNotReady,
-        (false, RuntimePhase::Running) => AsrState::LocalStarted,
-        (false, RuntimePhase::Starting) => AsrState::LocalPreparing,
-        (false, _) => AsrState::LocalNotStarted,
+    use kotone_stt::hearing::local_model::LocalModelPhase;
+    let online = kotone_stt::hearing::asr_is_remote(settings);
+    let (ready, phase) = app
+        .try_state::<crate::foundation::hearing::HearingManager>()
+        .map(|manager| (manager.hearing.ready(), manager.hearing.phase()))
+        .unwrap_or((false, LocalModelPhase::Unloaded));
+    match (online, ready, phase) {
+        (true, true, _) => AsrState::OnlineReady,
+        (true, false, _) => AsrState::OnlineNotReady,
+        (false, true, _) => AsrState::LocalStarted,
+        (false, false, LocalModelPhase::Loading) => AsrState::LocalPreparing,
+        (false, false, _) => AsrState::LocalNotStarted,
     }
 }
 

@@ -17,8 +17,8 @@ pub const VAD_FRAME_SAMPLES: usize = 480;
 /// 帧时长（ms）：判停状态机的时间步进
 pub const VAD_FRAME_MS: u32 = 30;
 
-/// 默认静音判停阈值（ms）：config.json `vadSilenceMs` 的缺省值
-pub const DEFAULT_SILENCE_MS: u32 = 700;
+/// 默认静音判停阈值（ms）：config.json `vadSilenceMs` 的缺省值（设置的缺省在 core，ADR 056）
+pub const DEFAULT_SILENCE_MS: u32 = kotone_core::settings::DEFAULT_VAD_SILENCE_MS;
 /// 会话最短时长保护（ms）：短于此不判停（防误触；固定常量，不开放配置）
 pub const MIN_SESSION_MS: u32 = 500;
 /// `vadSilenceMs` 允许的配置范围（orchestrator 使用时 clamp）
@@ -38,7 +38,7 @@ pub trait Vad: Send {
 /// VAD 实例工厂（每会话一个实例，避免跨会话状态泄漏）；
 /// 模型未下载/未编译时返回清晰错误
 pub type VadFactory =
-    Arc<dyn Fn(&crate::settings::VadConfig) -> Result<Box<dyn Vad>, String> + Send + Sync>;
+    Arc<dyn Fn(&kotone_core::settings::VadConfig) -> Result<Box<dyn Vad>, String> + Send + Sync>;
 
 /// 任意长度 PCM → 定长帧切分（残留不足一帧的尾巴留到下次喂入时补齐）
 #[derive(Default)]

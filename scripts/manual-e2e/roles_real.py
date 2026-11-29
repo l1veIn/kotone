@@ -86,7 +86,7 @@ def main():
         cable = next(d["id"] for d in call("audio.devices")["devices"] if d["id"].startswith("CABLE Output"))
         call("settings.update", {"patch": {"assistant": {"connectionId": cid}, "sttEngine": "deepseek-asr", "audioDeviceId": cable}})
         since = len(log_lines())
-        call("runtime.start")
+        call("hearing.load")
         # wake.rs 从 ce4e66ca（ADR 033）起打的是 "wake: listening (wake=true, phrase=…"
         line = wait_log(r"wake: listening \(wake=true, phrase=琴音琴音", since, 30)
         passed &= check("琴音: wake detector listens for 琴音琴音", line, line)

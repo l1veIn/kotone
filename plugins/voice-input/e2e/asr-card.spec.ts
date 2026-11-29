@@ -119,12 +119,12 @@ test("local: the card shows the local model's name and state (not downloaded / n
   await expect(page.getByTestId("asr-status")).toHaveText("未启动");
   await expect(actionButtons(page)).toHaveCount(0);
   // 保持此页打开，从标题栏等其他入口启动识别，热键注册状态和试说按钮都应随事件刷新。
-  await page.evaluate(async () => (await import("/src/lib/ipc/browserMock.ts")).startRuntime());
+  await page.evaluate(async () => (await import("/src/lib/ipc/browserMock.ts")).loadHearing());
   await expect(card).toHaveAttribute("data-asr-state", "local-running");
   await expect(page.getByTestId("voice-home-key-mode")).toBeVisible();
   await expect(page.getByTestId("voice-trial-start")).toBeEnabled();
   await expect(page.getByTestId("voice-dictation-home")).not.toContainText("热键未注册");
-  await page.evaluate(async () => (await import("/src/lib/ipc/browserMock.ts")).stopRuntime());
+  await page.evaluate(async () => (await import("/src/lib/ipc/browserMock.ts")).unloadHearing());
   await expect(card).toHaveAttribute("data-asr-state", "local-stopped");
   await page.getByTestId("asr-open-models").click();
   await expect(page.getByTestId("model-category-asr")).toHaveAttribute("aria-selected", "true");

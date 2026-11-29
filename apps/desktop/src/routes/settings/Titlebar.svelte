@@ -14,7 +14,7 @@
   import { exit } from "@tauri-apps/plugin-process";
   import { ChevronDown, Copy, Minus, PanelLeft, Square, X } from "@lucide/svelte";
   import * as Menu from "$lib/components/ui/dropdown-menu";
-  import { getResourceUsage, isTauri, startRuntime, stopRuntime } from "../../lib/ipc";
+  import { getResourceUsage, isTauri, loadHearing, unloadHearing } from "../../lib/ipc";
   import { LOCAL_ASR_LABELS } from "../../lib/ipc/contracts";
   import { asrStore, runtimeStore } from "../../lib/stores/runtime";
   import { toast, errText } from "../../lib/stores/ui";
@@ -47,9 +47,9 @@
     }
   }
 
-  // running 期间每 2s 轮询资源占用（CPU% 依赖后端两次采样间隔）；离开 running 或销毁时清除
+  // “听”就绪期间每 2s 轮询资源占用（CPU% 依赖后端两次采样间隔）；不就绪或销毁时清除
   $effect(() => {
-    if (rt?.phase !== "running") {
+    if (!rt?.ready) {
       resourceText = "";
       return;
     }
@@ -76,7 +76,7 @@
     if (acting) return;
     acting = true;
     try {
-      await (action === "start" ? startRuntime() : stopRuntime());
+      await (action === "start" ? loadHearing() : unloadHearing());
       toast(true, action === "start" ? m.shell_titlebar_asr_started() : m.shell_titlebar_asr_stopped());
     } catch (e) {
       toast(false, errText(e));
@@ -195,7 +195,7 @@
   </div>
 
   <div class="flex h-full shrink-0 items-center">
-    {#if rt?.phase === "running" && resourceText}
+    {#if rt?.ready && resourceText}
       <span class="mr-2 hidden text-[11px] text-sidebar-foreground/60 tabular-nums lg:inline" title={m.shell_titlebar_resource_title()}>{resourceText}</span>
     {/if}
     <div class="mx-1 h-4 w-px bg-hairline"></div>

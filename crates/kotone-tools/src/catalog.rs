@@ -28,9 +28,10 @@ pub const TOOL_CHAT_TRACK_READ: &str = "chat.track.read";
 pub const TOOL_CHAT_TRACK_RESET: &str = "chat.track.reset";
 pub const TOOL_APP_STATUS: &str = "app.status";
 pub const TOOL_APP_QUIT: &str = "app.quit";
-pub const TOOL_RUNTIME_STATUS: &str = "runtime.status";
-pub const TOOL_RUNTIME_START: &str = "runtime.start";
-pub const TOOL_RUNTIME_STOP: &str = "runtime.stop";
+/// 地基·听（ADR 056）：就绪没有、本地模型的加载 / 卸下（原来的 `runtime.status/start/stop`）。
+pub const TOOL_HEARING_STATUS: &str = "hearing.status";
+pub const TOOL_HEARING_LOAD: &str = "hearing.load";
+pub const TOOL_HEARING_UNLOAD: &str = "hearing.unload";
 pub const TOOL_EVENT_READ: &str = "event.read";
 pub const TOOL_AGENT_REQUESTS: &str = "agent.requests";
 pub const TOOL_AGENT_REQUEST_CLAIM: &str = "agent.request.claim";
@@ -55,9 +56,9 @@ pub const BASE_TOOLS: &[&str] = &[
     TOOL_CHAT_TRACK_RESET,
     TOOL_APP_STATUS,
     TOOL_APP_QUIT,
-    TOOL_RUNTIME_STATUS,
-    TOOL_RUNTIME_START,
-    TOOL_RUNTIME_STOP,
+    TOOL_HEARING_STATUS,
+    TOOL_HEARING_LOAD,
+    TOOL_HEARING_UNLOAD,
     TOOL_EVENT_READ,
     TOOL_AGENT_REQUESTS,
     TOOL_AGENT_REQUEST_CLAIM,
@@ -906,14 +907,14 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
         ),
         spec(
             TOOL_APP_STATUS,
-            "Report this Kotone desktop instance: version, pid, uptime, launch mode, assistant route, speech recognition runtime status, event head and pending Agent requests.",
+            "Report this Kotone desktop instance: version, pid, uptime, launch mode, assistant route, hearing (speech recognition) status, event head and pending Agent requests.",
             &[],
             true,
             None,
             empty_args(),
             json!({
                 "type": "object",
-                "required": ["instanceId", "appVersion", "pid", "startedAtUnixMs", "uptimeMs", "app", "runtime", "events", "agentRequests"],
+                "required": ["instanceId", "appVersion", "pid", "startedAtUnixMs", "uptimeMs", "app", "hearing", "events", "agentRequests"],
                 "additionalProperties": false,
                 "properties": {
                     "instanceId": {"type": "string"},
@@ -922,7 +923,7 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
                     "startedAtUnixMs": {"type": "integer"},
                     "uptimeMs": {"type": "integer"},
                     "app": open_object(),
-                    "runtime": open_object(),
+                    "hearing": open_object(),
                     "events": open_object(),
                     "agentRequests": open_object()
                 }
@@ -943,8 +944,8 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
             }),
         ),
         spec(
-            TOOL_RUNTIME_STATUS,
-            "Report the speech recognition runtime: phase stopped/starting/running/stopping, whether a restart is needed, engine and model. Online recognition (e.g. deepseek-asr) is ready as soon as Kotone opens; only a local recognition model has a start (启动) step the player sees. The tool service works in every phase.",
+            TOOL_HEARING_STATUS,
+            "Report hearing (speech recognition): ready (can listen now), the local model's phase unloaded/loading/loaded/unloading, whether a reload is needed (restartNeeded), engine and model. Online recognition (e.g. deepseek-asr) is ready as soon as Kotone opens when its key is set and has no load step; only a local recognition model has to be loaded (加载) first. Hotkeys stay registered in every phase; the tool service works in every phase.",
             &[],
             true,
             None,
@@ -952,18 +953,18 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
             open_object(),
         ),
         spec(
-            TOOL_RUNTIME_START,
-            "Start (启动) local speech recognition: load the local model, register the voice input hotkey and call key, show the overlay; returns the new status. Running with restartNeeded restarts (also for online recognition, to apply changed settings). Use a generous timeoutMs: model warm-up can take seconds.",
-            &["starts-runtime", "registers-hotkeys"],
+            TOOL_HEARING_LOAD,
+            "Load (加载) the local recognition model into memory; returns the new status. Loaded with restartNeeded reloads it. Online recognition has no load step: returns the status when ready, or the reason (missing key) as an error. Hotkeys are not touched (they stay registered). Use a generous timeoutMs: model warm-up can take seconds.",
+            &["loads-local-model"],
             true,
             None,
             empty_args(),
             open_object(),
         ),
         spec(
-            TOOL_RUNTIME_STOP,
-            "Stop local speech recognition (cancel the session, unregister hotkeys, hide the overlay, unload the model). Idempotent when already stopped. Online recognition has no stop step for the player; do not stop it unless asked.",
-            &["stops-runtime"],
+            TOOL_HEARING_UNLOAD,
+            "Unload (卸下) the local recognition model: cancel the session in progress and free the model's memory. Idempotent when not loaded. Online recognition has no load / unload and is refused.",
+            &["unloads-local-model"],
             true,
             None,
             empty_args(),
@@ -971,7 +972,7 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
         ),
         spec(
             TOOL_EVENT_READ,
-            "Read events Kotone publishes for Agents (user.request, agent.request.claimed/expired, agent.reply.delivered/failed, runtime.phase, app.started/stopping). Pass the returned cursor next time; waitMs long-polls without using an execution slot (GET /v1/events offers the same with query parameters). Stale or expired cursors are errors, never silently skipped.",
+            "Read events Kotone publishes for Agents (user.request, agent.request.claimed/expired, agent.reply.delivered/failed, hearing.status, app.started/stopping). Pass the returned cursor next time; waitMs long-polls without using an execution slot (GET /v1/events offers the same with query parameters). Stale or expired cursors are errors, never silently skipped.",
             &[],
             true,
             None,
@@ -1188,10 +1189,10 @@ pub fn status_schema() -> Value {
             },
             "asr": {
                 "type": "object",
-                "required": ["runtimePhase", "requiredForTools"],
+                "required": ["localModelPhase", "requiredForTools"],
                 "additionalProperties": false,
                 "properties": {
-                    "runtimePhase": {"enum": ["stopped", "starting", "running", "stopping", "unknown"]},
+                    "localModelPhase": {"enum": ["unloaded", "loading", "loaded", "unloading", "unknown"]},
                     "requiredForTools": {"const": false}
                 }
             },

@@ -130,7 +130,7 @@ def main():
         v.call("models.activate", {"category": "asr", "engineId": "deepseek-asr", "modelId": "deepseek-asr"})
         cable = next(d["id"] for d in v.call("audio.devices")["devices"] if d["id"].startswith("CABLE Output"))
         v.call("settings.update", {"patch": {"audioDeviceId": cable}})
-        v.call("runtime.start")
+        v.call("hearing.load")
         v.ui('await page.reload(); await page.waitForTimeout(2000);'
              'await page.getByTestId("sidebar-new-chat").evaluate((el) => el.click()); await page.waitForTimeout(1000);')
         ready = v.wait_log(0, r"fillers: \d+/\d+ ready in \d+ ms", 60)

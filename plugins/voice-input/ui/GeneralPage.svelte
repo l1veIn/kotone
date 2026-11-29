@@ -162,6 +162,7 @@
   $effect(() => {
     void $settingsStore?.hotkey.key;
     void $runtimeStore?.phase;
+    void $runtimeStore?.ready;
     hotkeyStatus = null;
     let current = true;
     void Promise.all([getHotkeyStatus(), getHotkeyTable()]).then(([status, table]) => {

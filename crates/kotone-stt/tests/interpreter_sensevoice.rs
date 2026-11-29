@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use kotone_core::stt::{SessionConfig, SttEngine};
+use kotone_stt::hearing::stt::{SessionConfig, SttEngine};
 
 const SENSEVOICE_ID: &str = "sense-voice-zh-en-ja-ko-yue-2024-07-17";
 const MB: f64 = 1024.0 * 1024.0;
@@ -137,7 +137,7 @@ fn interpreter_reuses_the_loaded_sensevoice() {
     let english = read_wav_16k(Path::new(
         &std::env::var("KOTONE_SPEECH_WAV").expect("KOTONE_SPEECH_WAV"),
     ));
-    let mut registry = kotone_core::stt::EngineRegistry::new();
+    let mut registry = kotone_stt::hearing::stt::EngineRegistry::new();
     kotone_stt::register_builtin(&mut registry);
     // 看份数用：loaded() 在具体类型上，另建一个和注册表里一样的引擎。
     let offline = kotone_stt::sherpa_runtime::SherpaOfflineEngine::new;

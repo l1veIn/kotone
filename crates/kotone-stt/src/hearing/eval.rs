@@ -7,9 +7,8 @@
 //!
 //! 容量：只保留最近 200 个会话，超出连同 wav/replay 缓存一起清理。
 //!
-//! 依赖纪律：core 不认识 kotone-stt，回放所需引擎实例经 `EngineRegistry`
-//! 参数由调用方（壳 / CLI）注入；wav 编解码自带（与 kotone-stt 评测工具的
-//! 私有 write_wav 重复是有意的——core 不能依赖 stt）。
+//! 原来在 kotone-core，跟着编排器搬进“听”（ADR 056）。回放所需引擎实例经 `EngineRegistry`
+//! 参数由调用方（壳 / CLI）注入；wav 编解码和时间在 core（`kotone_core::wav`、`kotone_core::clock`）。
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -18,13 +17,10 @@ use std::time::Instant;
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
-use crate::stt::{EngineRegistry, SessionConfig, SttEvent};
+use crate::hearing::stt::{EngineRegistry, SessionConfig, SttEvent};
 
 /// 录档容量上限：只保留最近 N 个会话
 pub const MAX_SESSIONS: usize = 200;
-/// 采样率契约：16kHz mono f32（与 audio / stt 层一致）
-/// 全线统一采样率（16kHz mono f32；pub：orchestrator 的 history 计时按它换算）
-pub const SAMPLE_RATE: u32 = 16000;
 /// 回放时的喂入块大小（100ms）；第一版全量灌，不按原始节奏（ADR-005）
 const REPLAY_CHUNK_SAMPLES: usize = 16000 / 10;
 const REPLAY_CACHE_VERSION: u32 = 2;
@@ -137,7 +133,7 @@ pub struct EvalResult {
 
 /// 评测数据目录：~/.kotone/eval/
 pub fn eval_dir() -> PathBuf {
-    crate::settings::kotone_dir().join("eval")
+    kotone_core::settings::kotone_dir().join("eval")
 }
 
 fn session_json_path(dir: &Path, session_id: &str) -> PathBuf {
@@ -169,80 +165,10 @@ fn validate_session_id(session_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-// ---------- 时间（core 不引时间 crate；UTC 日历用 Howard Hinnant 算法） ----------
-
-/// epoch 天数 → 公历（年, 月, 日）
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = (z - era * 146097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
-}
-
-fn utc_now_parts() -> (i64, u32, u32, u32, u32, u32, u32) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let days = (now.as_secs() / 86400) as i64;
-    let secs = (now.as_secs() % 86400) as u32;
-    let (y, m, d) = civil_from_days(days);
-    (
-        y,
-        m,
-        d,
-        secs / 3600,
-        secs % 3600 / 60,
-        secs % 60,
-        now.subsec_millis(),
-    )
-}
-
-/// ISO 8601 UTC（简化：不带本地时区偏移）
-pub fn utc_now_iso() -> String {
-    let (y, m, d, hh, mm, ss, _) = utc_now_parts();
-    format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
-}
-
-/// ISO 8601 UTC（毫秒精度，供流程事件稳定排序）。
-pub fn utc_now_iso_millis() -> String {
-    let (y, m, d, hh, mm, ss, ms) = utc_now_parts();
-    format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}.{ms:03}Z")
-}
-
-/// 当前时刻往前推 `hours` 小时的 UTC 毫秒时间戳（诊断包时间窗）。
-pub fn utc_iso_millis_ago(hours: u64) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let then = now.saturating_sub(std::time::Duration::from_secs(hours.saturating_mul(3600)));
-    let days = (then.as_secs() / 86400) as i64;
-    let secs = (then.as_secs() % 86400) as u32;
-    let (y, m, d) = civil_from_days(days);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}.{ms:03}Z",
-        hh = secs / 3600,
-        mm = secs % 3600 / 60,
-        ss = secs % 60,
-        ms = then.subsec_millis()
-    )
-}
-
-fn utc_compact() -> String {
-    let (y, m, d, hh, mm, ss, _) = utc_now_parts();
-    format!("{y:04}{m:02}{d:02}-{hh:02}{mm:02}{ss:02}")
-}
-
-/// 时间戳式会话 ID：YYYYMMDD-HHMMSS-<毫秒尾>
-pub fn new_session_id() -> String {
-    let (_, _, _, _, _, _, ms) = utc_now_parts();
-    format!("{}-{ms:03}", utc_compact())
-}
+// 时间、wav 编解码在 core（`kotone_core::clock`、`kotone_core::wav`），识别记录等也用。
+use kotone_core::clock::utc_compact;
+pub use kotone_core::clock::{new_session_id, utc_iso_millis_ago, utc_now_iso, utc_now_iso_millis};
+pub use kotone_core::wav::{read_wav, write_wav, SAMPLE_RATE};
 
 // ---------- 录档 ----------
 
@@ -402,7 +328,7 @@ pub fn list_sessions_at(dir: &Path) -> Result<Vec<EvalSession>, String> {
         // 损坏的单个文件不拖垮整个列表（静默跳过并记日志）
         match load_session_at(dir, &id) {
             Ok(s) => out.push(s),
-            Err(e) => crate::log::log(&format!("eval 录档 {id} 读取失败（跳过）: {e}")),
+            Err(e) => kotone_core::log::log(&format!("eval 录档 {id} 读取失败（跳过）: {e}")),
         }
     }
     out.reverse(); // id 时间戳式，逆序 = 新的在前
@@ -470,7 +396,7 @@ pub fn replay_at(
     // 后端可能缓存上一模型的 recognizer。先卸载再按目标预热，并在所有退出路径清理。
     // 因此 registry 必须由评测调用者独占，不能复用桌面正在进行识别的 registry。
     engine.unload();
-    struct UnloadOnDrop<'a>(&'a dyn crate::stt::SttEngine);
+    struct UnloadOnDrop<'a>(&'a dyn crate::hearing::stt::SttEngine);
     impl Drop for UnloadOnDrop<'_> {
         fn drop(&mut self) {
             self.0.unload();
@@ -625,7 +551,7 @@ pub fn report_at(
                 None => match replay_at(dir, &s.session_id, target, registry) {
                     Ok(r) => Some(r),
                     Err(e) => {
-                        crate::log::log(&format!(
+                        kotone_core::log::log(&format!(
                             "eval 报告：{} × {} 回放失败（跳过）: {e}",
                             s.session_id, target.model_id
                         ));
@@ -750,87 +676,10 @@ fn levenshtein(a: &[char], b: &[char]) -> usize {
     prev[b.len()]
 }
 
-// ---------- wav 编解码（16kHz/16bit/mono；与 kotone-stt 重复是有意的） ----------
-
-/// f32 PCM（-1..1）→ 16bit PCM wav 文件
-pub fn write_wav(path: &Path, pcm: &[f32]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let data_len = (pcm.len() * 2) as u32;
-    let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
-
-    f.write_all(b"RIFF")?;
-    f.write_all(&(36 + data_len).to_le_bytes())?;
-    f.write_all(b"WAVE")?;
-    f.write_all(b"fmt ")?;
-    f.write_all(&16u32.to_le_bytes())?;
-    f.write_all(&1u16.to_le_bytes())?; // PCM
-    f.write_all(&1u16.to_le_bytes())?; // mono
-    f.write_all(&SAMPLE_RATE.to_le_bytes())?;
-    f.write_all(&(SAMPLE_RATE * 2).to_le_bytes())?; // byte rate
-    f.write_all(&2u16.to_le_bytes())?; // block align
-    f.write_all(&16u16.to_le_bytes())?; // bits per sample
-    f.write_all(b"data")?;
-    f.write_all(&data_len.to_le_bytes())?;
-    for &s in pcm {
-        let v = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-        f.write_all(&v.to_le_bytes())?;
-    }
-    f.flush()
-}
-
-/// 读取 16bit PCM mono wav → f32 PCM（-1..1）
-pub fn read_wav(path: &Path) -> Result<Vec<f32>, String> {
-    let data = std::fs::read(path).map_err(|e| format!("读取 wav 失败 {}: {e}", path.display()))?;
-    if data.len() < 12 || &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
-        return Err(format!("不是有效的 RIFF/WAVE 文件：{}", path.display()));
-    }
-    let mut pos = 12usize;
-    let mut fmt_checked = false;
-    let mut pcm: Option<Vec<f32>> = None;
-    while pos + 8 <= data.len() {
-        let id = &data[pos..pos + 4];
-        let size = u32::from_le_bytes(data[pos + 4..pos + 8].try_into().unwrap()) as usize;
-        let body = pos + 8;
-        if body + size > data.len() {
-            break;
-        }
-        match id {
-            b"fmt " => {
-                if size < 16 {
-                    return Err("wav fmt chunk 过短".into());
-                }
-                let format = u16::from_le_bytes(data[body..body + 2].try_into().unwrap());
-                let channels = u16::from_le_bytes(data[body + 2..body + 4].try_into().unwrap());
-                let bits = u16::from_le_bytes(data[body + 14..body + 16].try_into().unwrap());
-                if format != 1 || channels != 1 || bits != 16 {
-                    return Err(format!(
-                        "仅支持 16bit PCM mono wav（format={format} channels={channels} bits={bits}）"
-                    ));
-                }
-                fmt_checked = true;
-            }
-            b"data" => {
-                pcm = Some(
-                    data[body..body + size]
-                        .chunks_exact(2)
-                        .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
-                        .collect(),
-                );
-            }
-            _ => {}
-        }
-        pos = body + size + (size & 1); // chunk 按 2 字节对齐
-    }
-    if !fmt_checked {
-        return Err("wav 缺少 fmt chunk".into());
-    }
-    pcm.ok_or_else(|| "wav 缺少 data chunk".to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stt::{EngineCapabilities, SttEngine, SttSession, Transcript};
+    use crate::hearing::stt::{EngineCapabilities, SttEngine, SttSession, Transcript};
 
     // ---------- 手写假引擎（回放路径测试；core 单测不依赖 kotone-stt，见 ADR-001） ----------
 
@@ -942,27 +791,6 @@ mod tests {
     }
 
     // ---------- wav 编解码 ----------
-
-    #[test]
-    fn wav_roundtrip() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t.wav");
-        let pcm: Vec<f32> = (0..1600).map(|i| (i as f32 / 1600.0) * 2.0 - 1.0).collect();
-        write_wav(&path, &pcm).unwrap();
-        let back = read_wav(&path).unwrap();
-        assert_eq!(back.len(), pcm.len());
-        for (a, b) in pcm.iter().zip(back.iter()) {
-            assert!((a - b).abs() < 1e-3, "{a} vs {b}");
-        }
-    }
-
-    #[test]
-    fn read_wav_rejects_non_wav() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("bad.wav");
-        std::fs::write(&path, b"not a wav").unwrap();
-        assert!(read_wav(&path).is_err());
-    }
 
     // ---------- 落盘契约 ----------
 
@@ -1384,13 +1212,4 @@ mod tests {
     }
 
     // ---------- UTC 日历换算 ----------
-
-    #[test]
-    fn civil_from_days_known_dates() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        // 2026-07-25 = epoch 20659 天（20454 = 2026-01-01，+205 天）
-        assert_eq!(civil_from_days(20659), (2026, 7, 25));
-        // 闰日：2000-02-29 = epoch 11016 天
-        assert_eq!(civil_from_days(11016), (2000, 2, 29));
-    }
 }

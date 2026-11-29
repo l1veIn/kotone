@@ -52,7 +52,7 @@ pub enum ToolsCommand {
         #[arg(long)]
         request_id: Option<String>,
     },
-    /// 读取事件（Kotone → Agent 反向通道）：user.request、agent.*、runtime.phase、app.* 等。
+    /// 读取事件（Kotone → Agent 反向通道）：user.request、agent.*、hearing.status、app.* 等。
     /// 不带 --follow 时输出一个信封；--follow 时逐行输出事件 JSON（JSON Lines），持续长轮询。
     Events {
         /// 上次返回的游标（只在同一实例内有效）
@@ -217,8 +217,8 @@ async fn status(as_json: bool) -> i32 {
         r["protocolVersion"]
     );
     println!(
-        "  ASR 运行时  {}（工具不依赖 ASR）",
-        r["asr"]["runtimePhase"].as_str().unwrap_or("?")
+        "  本地识别    {}（工具不依赖语音识别）",
+        r["asr"]["localModelPhase"].as_str().unwrap_or("?")
     );
     println!(
         "  捕获后端    {}{}",

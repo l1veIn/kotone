@@ -44,7 +44,7 @@ impl H {
             app_version: "0.0.0-app".into(),
             observer: desktop.clone(),
             capturer: desktop,
-            asr_phase: Arc::new(|| "stopped".into()),
+            local_model_phase: Arc::new(|| "unloaded".into()),
             limits,
             clock: clock.clone(),
             ocr_backends: vec![],
@@ -358,7 +358,7 @@ async fn late_delivery_is_cancelled_and_not_recorded() {
         "HOST_ACTION_FAILED"
     );
     assert_eq!(
-        h.err("runtime.start", json!({})).await.code,
+        h.err("hearing.load", json!({})).await.code,
         "HOST_ACTION_FAILED"
     );
 }
@@ -463,11 +463,11 @@ async fn lifecycle_tools_and_long_poll_do_not_block_execution_slots() {
     .await;
     let status = h.ok("app.status", json!({})).await;
     assert_eq!(status["app"]["host"], "fake");
-    assert_eq!(status["runtime"]["phase"], "stopped");
-    let started = h.ok("runtime.start", json!({})).await;
-    assert_eq!(started["phase"], "running");
-    assert_eq!(h.ok("runtime.status", json!({})).await["phase"], "running");
-    assert_eq!(h.ok("runtime.stop", json!({})).await["phase"], "stopped");
+    assert_eq!(status["hearing"]["phase"], "unloaded");
+    let loaded = h.ok("hearing.load", json!({})).await;
+    assert_eq!(loaded["phase"], "loaded");
+    assert_eq!(h.ok("hearing.status", json!({})).await["phase"], "loaded");
+    assert_eq!(h.ok("hearing.unload", json!({})).await["phase"], "unloaded");
     let submitted = h
         .ok("assistant.submit", json!({"text": "帮我看看队友在说啥"}))
         .await;
@@ -542,7 +542,7 @@ async fn without_a_desktop_host_app_tools_fail_explicitly() {
         app_version: "t".into(),
         observer: desktop.clone(),
         capturer: desktop,
-        asr_phase: Arc::new(|| "stopped".into()),
+        local_model_phase: Arc::new(|| "unloaded".into()),
         limits: ServiceLimits::default(),
         clock: ManualClock::at(0),
         ocr_backends: vec![],
@@ -553,7 +553,7 @@ async fn without_a_desktop_host_app_tools_fail_explicitly() {
         .unwrap();
     let client = ToolClient::discover(dir.path(), tool_host.as_ref()).unwrap();
     for tool in [
-        "runtime.start",
+        "hearing.load",
         "agent.reply",
         "assistant.submit",
         "app.quit",

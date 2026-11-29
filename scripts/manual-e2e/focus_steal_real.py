@@ -535,8 +535,8 @@ def part_overlay(app, target, ui):
         if overlay and user32.IsWindowVisible(overlay):
             break
         time.sleep(0.2)
-    code, status = tool("runtime.status")
-    print(f"    runtime.status → {json.dumps(status.get('result', status), ensure_ascii=False)[:200]}")
+    code, status = tool("hearing.status")
+    print(f"    hearing.status → {json.dumps(status.get('result', status), ensure_ascii=False)[:200]}")
     if not check("B1: the overlay is shown", overlay and user32.IsWindowVisible(overlay),
                  describe(overlay) if overlay else "no overlay window"):
         return

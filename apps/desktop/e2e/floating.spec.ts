@@ -123,7 +123,7 @@ async function open(page: Page, size = { width: 460, height: 640 }, history = { 
         case "agent_held_cards": return [];
         case "agent_send": return { status: "started", conversationId: "c1" };
         case "assistant_call": return null;
-        case "get_runtime_status": return { phase: "running", restartNeeded: false, engineId: "fixture", engineName: "fixture",
+        case "hearing_status": return { ready: true, phase: "unloaded", restartNeeded: false, engineId: "fixture", engineName: "fixture",
           modelId: "fixture", interactionMode: "dictation", stage: null, asrLocal: false, error: null };
         case "plugins_list": return plugins.listPlugins();
         case "plugin_app": return plugins.pluginApp((a as { uri: string }).uri);

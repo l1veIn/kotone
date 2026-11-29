@@ -13,14 +13,14 @@ use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
-use kotone_core::audio::TARGET_SAMPLE_RATE;
+use kotone_stt::hearing::audio::TARGET_SAMPLE_RATE;
 
 use crate::audio::Resampler;
 
 /// 播放 wav 到输出设备，阻塞直至播完。
 /// `device_match`：None/空 = 系统默认输出；Some(子串) = 设备名包含匹配（如 "CABLE Input"）。
 pub fn play_wav(path: &Path, device_match: Option<&str>) -> Result<(), String> {
-    let pcm = kotone_core::eval::read_wav(path)?; // 16kHz mono f32
+    let pcm = kotone_core::wav::read_wav(path)?; // 16kHz mono f32
     let host = cpal::default_host();
     let device = match device_match {
         None | Some("") => host

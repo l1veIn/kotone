@@ -3,7 +3,8 @@
 use super::*;
 
 use crate::companion::{assistant, key_request, speech_screen, voice_ask, voice_reply, web_tools};
-use crate::foundation::{computer_use, game_chat, voice_listen};
+use crate::foundation::hearing::app_audio as voice_listen;
+use crate::foundation::{computer_use, game_chat};
 use crate::plugins::plugins;
 
 pub(super) struct DesktopBuiltins {
@@ -88,7 +89,9 @@ impl BuiltinHost for DesktopBuiltins {
             "connections.request_key" => {
                 key_request::request(&self.app, &caller, self.voice, arguments).await
             }
-            "voice.listen.start" => voice_listen::start(&self.app, &caller, arguments),
+            "voice.listen.start" => {
+                crate::foundation::hearing::listen_app(&self.app, &caller, arguments)
+            }
             "voice.listen.stop" => {
                 Ok(json!({"stopped": voice_listen::stop_owner(&self.app, &caller)}))
             }

@@ -7,12 +7,12 @@
 use kotone_core::assistant::SessionPurpose;
 use kotone_core::history::HistoryOutcome;
 use kotone_core::inject::{CancelToken, TargetWindow};
-use kotone_core::orchestrator::{
-    Orchestrator, OrchestratorState, PendingText, ReadyText, SendCompletion, SendOperation,
-    SEND_STILL_RUNNING,
-};
 use kotone_core::send_to_game::{
     ChannelPick, ChatFailure, ChatOutcome, ChatRequest, RestoreFocus, Speaker,
+};
+use kotone_stt::hearing::orchestrator::{
+    Orchestrator, OrchestratorState, PendingText, ReadyText, SendCompletion, SendOperation,
+    SEND_STILL_RUNNING,
 };
 use serde_json::json;
 
@@ -78,7 +78,7 @@ fn fresh_id() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     format!(
         "resend-{}-{}",
-        kotone_core::eval::new_session_id(),
+        kotone_core::clock::new_session_id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     )
 }
@@ -221,7 +221,7 @@ impl VoiceInput {
         let claim = match claim {
             Ok(Some(claim)) => claim,
             Ok(None) => return Resent::Refused("这一句刚刚变了，再点一次重发".into()),
-            Err(e) if e.contains("运行时已停止") => {
+            Err(e) if e.starts_with(kotone_stt::hearing::orchestrator::NOT_READY_PREFIX) => {
                 return Resent::Refused(
                     "语音识别没在运行（在「设置 → 模型」里启动），这次没重发".into(),
                 )
@@ -288,8 +288,8 @@ impl VoiceInput {
         if !orch.input_ticket_is_current(input_ticket) {
             return Ok(None);
         }
-        if !orch.runtime_inputs_enabled() {
-            return Err("运行时已停止，不能发送".into());
+        if !orch.hearing_ready() {
+            return Err(kotone_stt::hearing::orchestrator::NOT_READY_SEND.into());
         }
         let claim = {
             let mut session = orch.session();

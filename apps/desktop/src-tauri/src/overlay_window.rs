@@ -70,10 +70,8 @@ pub(crate) fn current_overlay_action(
     let visibility = shared.settings.read().unwrap().overlay.visibility;
     let continuous = shared.orchestrator.continuous_session();
     let state = orchestrator_state_label(shared.orchestrator.state());
-    let running = app
-        .try_state::<RuntimeManager>()
-        .map(|rt| rt.phase() == RuntimePhase::Running)
-        .unwrap_or(false);
+    // 常显的输入条跟着“听”就绪走（ADR 056：以前跟着运行时 Running，效果一样）
+    let running = crate::foundation::hearing::ready_cached();
     Some((
         visibility,
         overlay_window_action(visibility, state, continuous, running),

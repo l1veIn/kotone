@@ -3,7 +3,8 @@
 //! - 引擎实现：mock（恒在，全链路联调用）、sherpa 流式 / 非流式两个 I/O 循环
 //!   （按模型 `recipe` 打开；engine-sherpa feature 关闭时为占位注册）、
 //!   远程 OpenAI 兼容 STT、火山一句话识别、科大讯飞流式听写；
-//! - `register_builtin`：把内置引擎注入 core 的 EngineRegistry 容器
+//! - `hearing`：地基·听（ADR 056）——麦克风和识别端口、引擎注册表、VAD、编排器（识别会话）、本地模型加载、评测；
+//! - `register_builtin`：把内置引擎注入 `hearing::stt::EngineRegistry`
 //!   （依赖方向：kotone-stt → kotone-core，core 不认识任何具体引擎）；
 //! - `model`：模型清单与下载管理（ADR-003，自管理于 ~/.kotone；
 //!   silero VAD 随本体分发，见 model::ensure_vad_model）；
@@ -12,6 +13,7 @@
 pub mod download;
 pub mod eval;
 mod funasr_nano;
+pub mod hearing;
 mod iflytek;
 pub mod listen;
 pub mod mock;
@@ -28,7 +30,7 @@ mod volcano;
 pub mod wake;
 pub mod wake_word;
 
-use kotone_core::stt::{EngineRegistry, SttEngine};
+use crate::hearing::stt::{EngineRegistry, SttEngine};
 
 /// 内置引擎实例列表（mock-stream 恒在；sherpa 系占位/真实依 feature）
 pub fn builtin_engines() -> Vec<Box<dyn SttEngine>> {

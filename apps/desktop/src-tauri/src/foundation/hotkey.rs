@@ -21,8 +21,8 @@ use kotone_core::hotkey::{
 use kotone_core::hotkey_bindings::{legacy_by_id, CMD_CALL, CMD_TALK};
 use kotone_core::hotkey_commands::{split_command, Edge};
 use kotone_core::hotkey_options::{nth_id, split_nth, VoiceKeyMode};
-use kotone_core::orchestrator::Orchestrator;
 use kotone_core::settings::HotkeyBackend;
+use kotone_stt::hearing::orchestrator::Orchestrator;
 
 pub use kotone_core::hotkey::HotkeyMode;
 
@@ -288,45 +288,26 @@ fn route_named_hotkey(app: &AppHandle, orch: &Arc<Orchestrator>, id: &str) {
     // 每个具名热键都留一行日志：热键「配置了但按下没反应」时，
     // 这行决定问题在输入链路（无日志）还是在业务侧（有日志没效果）。
     kotone_core::log::log(&format!("named hotkey fired: {id}"));
-    // 应用级热键需要 AppHandle 才能启停运行时，故与其它热键分开走：
-    // 它不依赖 runtime 生命周期的 orchestrator 状态。
+    // 应用级热键需要 AppHandle 才能加载 / 卸下本地识别，故与其它热键分开走：
+    // 它不依赖“听”就绪没有。
     if id == HK_AUTOMATION_STOP {
         // 「停下」：自动化、琴音正在做的事、她派出的子会话和正在念的话一起停（ADR 028）。
         super::stop::stop_everything(app, "停下热键");
         return;
     }
-    // 语音识别没准备好时的被动提示（键照常传给游戏，D8）：要“听一句”的热键都这样（ADR 040 实施记录，
-    // 主会话定的第 2 条）；插件的命令在悬浮窗提示，呼叫键、快捷指令在气泡。
-    if let Some(target) = id.strip_prefix(HINT_PREFIX) {
-        let running = app
-            .try_state::<super::runtime::RuntimeManager>()
-            .is_some_and(|rt| rt.phase() == kotone_core::runtime::RuntimePhase::Running);
-        let at = app.state::<HotkeyManager>().hint_at(target);
-        if !running {
-            super::runtime::not_ready_hint(
-                app,
-                if at == Some(HintAt::Overlay) {
-                    super::runtime::HintKind::VoiceInput
-                } else {
-                    super::runtime::HintKind::Call
-                },
-            );
-        }
-        return;
-    }
     if id == HK_RUNTIME_TOGGLE {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            match super::runtime::toggle(&app).await {
+            match super::hearing::toggle(&app).await {
                 Ok(status) => {
-                    kotone_core::log::log(&format!("runtime toggle hotkey: -> {}", status.phase))
+                    kotone_core::log::log(&format!("hearing toggle hotkey: -> {}", status.phase))
                 }
-                Err(e) => kotone_core::log::log(&format!("runtime toggle hotkey: {e}")),
+                Err(e) => kotone_core::log::log(&format!("hearing toggle hotkey: {e}")),
             }
         });
         return;
     }
-    // 自己加的、不用听的（运行自动化……，ADR 040 第 3 期）：随应用登记，识别没在跑也照样按
+    // 自己加的、不用听的（运行自动化……，ADR 040 第 3 期）：“听”没就绪也照样按
     if super::hotkey_run::is_custom(id) && !super::hotkey_run::needs_listening(app, id) {
         super::hotkey_run::press(app, id);
         return;
@@ -404,19 +385,38 @@ async fn call_key(app: &AppHandle, orch: &Arc<Orchestrator>, nth: usize, edge: E
     }
 }
 
-/// 事件到达时记录运行时与核心入场票据；启停、取消和重注册后拒绝旧输入。
+/// “听”没就绪时按了要听的热键（钩子已经放行，键照常传给游戏，D8）：按下那一下照登记计划在悬浮窗或气泡提示
+/// 怎么启动；松开、不用提示的键什么都不做。要“听一句”的热键都这样（ADR 040 实施记录，主会话定的第 2 条）。
+fn not_ready_press(app: &AppHandle, event: &HookEvent) {
+    let id = match event {
+        HookEvent::HoldPressed | HookEvent::Toggle => MAIN_ID,
+        HookEvent::NamedHold { id, pressed: true } | HookEvent::NamedHotkey { id } => id.as_str(),
+        _ => return,
+    };
+    let Some(at) = app.state::<HotkeyManager>().hint_at(id) else {
+        return;
+    };
+    super::hearing::not_ready_hint(
+        app,
+        if at == HintAt::Overlay {
+            super::hearing::HintKind::VoiceInput
+        } else {
+            super::hearing::HintKind::Call
+        },
+    );
+}
+
+/// 事件到达时记录“听”的入场与核心票据；加载 / 卸下、取消和重注册后拒绝旧输入。“听”没就绪时只提示（ADR 056：
+/// 热键一直登记着，就绪只在这里和钩子里看）。
 fn dispatch_runtime_hotkey(app: &AppHandle, orch: &Arc<Orchestrator>, event: HookEvent) {
-    let Some(runtime) = app.try_state::<super::runtime::RuntimeManager>() else {
+    let Some(hearing) = app.try_state::<super::hearing::HearingManager>() else {
         return;
     };
     if event == HookEvent::Cancel {
         // Esc invalidates queued presses immediately. Keep admission paused until
         // cancel reaches the core, so a newer press cannot overtake that cancel.
         // This path never waits for the edge queue or an AI request to finish.
-        if runtime.phase() != kotone_core::runtime::RuntimePhase::Running {
-            return;
-        }
-        let pause = runtime.pause_inputs();
+        let pause = hearing.pause_inputs();
         orch.invalidate_hotkey_inputs();
         let orch = orch.clone();
         tauri::async_runtime::spawn(async move {
@@ -425,7 +425,12 @@ fn dispatch_runtime_hotkey(app: &AppHandle, orch: &Arc<Orchestrator>, event: Hoo
         });
         return;
     }
-    let Some(runtime_ticket) = runtime.input_ticket() else {
+    // 和钩子读同一个原子量：钩子放行的这里只提示，钩子吞了的这里才交给会话
+    if !super::hearing::ready_cached() {
+        not_ready_press(app, &event);
+        return;
+    }
+    let Some(runtime_ticket) = hearing.input_ticket() else {
         return;
     };
     let ticket = HotkeyInputTicket {
@@ -441,7 +446,7 @@ fn dispatch_runtime_hotkey(app: &AppHandle, orch: &Arc<Orchestrator>, event: Hoo
     let orch = orch.clone();
     tauri::async_runtime::spawn(async move {
         if !app
-            .state::<super::runtime::RuntimeManager>()
+            .state::<super::hearing::HearingManager>()
             .accepts_input(ticket.runtime)
         {
             return;
@@ -510,9 +515,6 @@ const KNOWN_NAMED_HOTKEYS: &[&str] = &[
 /// “说话”占的主键位（登记计划里的 id）。第 2 期第 4 步真机跑完以后删掉主键位，说话改成具名按住。
 const MAIN_ID: &str = HK_RECORD;
 
-/// 被动提示键（识别没在跑时只看不吞）的登记 id 前缀：`hint:<id>`。
-const HINT_PREFIX: &str = "hint:";
-
 /// 一条要落到后端的具名热键。
 #[derive(Debug, Clone, PartialEq)]
 struct Entry {
@@ -544,7 +546,7 @@ fn plan_from(settings: &kotone_core::settings::Settings) -> Vec<Planned> {
     super::hotkey_table_cmd::registration_plan(settings)
 }
 
-/// 随语音识别登记的具名热键（不含说话：它占主键位）。
+/// 要“听”的具名热键（不含说话：它占主键位）：一直登记着，“听”没就绪时钩子放行（ADR 056）。
 fn runtime_entries(plan: &[Planned]) -> Vec<Entry> {
     plan.iter()
         .filter(|p| !p.always && p.id != MAIN_ID)
@@ -552,12 +554,91 @@ fn runtime_entries(plan: &[Planned]) -> Vec<Entry> {
         .collect()
 }
 
-/// 识别没在跑也登记的（停下热键、启停本地语音识别）。
+/// 不用“听”的（停下热键、加载 / 卸下本地识别、运行自动化……）：“听”没就绪也吞、也照常按。
 fn app_entries(plan: &[Planned]) -> Vec<Entry> {
     plan.iter().filter(|p| p.always).map(entry).collect()
 }
 
-/// 识别没在跑时只看不吞、按了提示的：(登记 id, 键, 在哪提示)。被前面的占了键的不盯。测试用（登记用带门的那个）。
+/// 说话（主键位）要不要“听”：计划里有它、而且不是不用听的那种。要听的主键在低层钩子上标“要听”（没就绪时放行）。
+fn main_needs_hearing(main: Option<&Planned>) -> bool {
+    main.is_some_and(|p| !p.always)
+}
+
+/// 这个键现在落不落到后端（ADR 056：热键一直登记着）。低层钩子放得了行：一直登记，要听的标上“要听”，“听”没就绪时
+/// 钩子放行、按了只提示；RegisterHotKey 吞键、放行不了：要听的键在“听”没就绪时先不登记（键照常给游戏，就绪了
+/// [`HotkeyManager::hearing_ready_changed`] 再登记）。不用听的一直登记。
+fn registers_now(backend: ActiveBackend, needs_hearing: bool, hearing_ready: bool) -> bool {
+    backend == ActiveBackend::LlHook || !needs_hearing || hearing_ready
+}
+
+/// 后端上实际登记了什么（[`HotkeyManager::status`] 照它和“听”就绪没有报状态）。
+#[derive(Debug, Clone, Default)]
+struct Registered {
+    backend: Option<ActiveBackend>,
+    key: Option<String>,
+    error: Option<String>,
+    named: HashMap<String, Option<String>>,
+    named_errors: HashMap<String, Option<String>>,
+    app_named: HashMap<String, Option<String>>,
+    app_errors: HashMap<String, Option<String>>,
+}
+
+/// 注册状态，`hearing_ready` 是“听”就绪没有。要听的键一直登记着（ADR 056），但没就绪时钩子放行、按了只提示：
+/// 对玩家来说还没生效。所以没就绪时照以前“识别没在跑”的样子报（主键、要听的具名热键没有键、后端 none），
+/// 设置页照旧显示“启动本地语音识别后生效”；不用听的（停下……）照常报。
+fn status_from(registered: &Registered, hearing_ready: bool) -> HotkeyStatus {
+    let backend = registered.backend.unwrap_or(ActiveBackend::None);
+    let key = registered.key.clone().filter(|_| hearing_ready);
+    let named = &registered.named;
+    let errors = &registered.named_errors;
+    let app_named = &registered.app_named;
+    let app_errors = &registered.app_errors;
+    // 状态顺序照旧（设置页按 id 查）；计划里新加、不在旧清单里的接在后面（没就绪时要听的不列）
+    let mut ids: Vec<String> = KNOWN_NAMED_HOTKEYS
+        .iter()
+        .map(|id| id.to_string())
+        .collect();
+    let listed = named.keys().filter(|_| hearing_ready);
+    for id in listed.chain(app_named.keys()) {
+        if !ids.contains(id) {
+            ids.push(id.clone());
+        }
+    }
+    let named_status = ids
+        .into_iter()
+        .map(|id| {
+            // 应用级热键单独存放（不随“听”变），状态合并输出给设置页
+            let (key, error) = if app_named.contains_key(&id) {
+                (
+                    app_named.get(&id).cloned().flatten(),
+                    app_errors.get(&id).cloned().flatten(),
+                )
+            } else if hearing_ready {
+                (
+                    named.get(&id).cloned().flatten(),
+                    errors.get(&id).cloned().flatten(),
+                )
+            } else {
+                (None, None)
+            };
+            NamedHotkeyStatus { key, error, id }
+        })
+        .collect();
+    let backend = if hearing_ready {
+        backend
+    } else {
+        ActiveBackend::None
+    };
+    HotkeyStatus {
+        registered: backend != ActiveBackend::None,
+        key,
+        error: registered.error.clone(),
+        backend: backend.label().to_string(),
+        named: named_status,
+    }
+}
+
+/// “听”没就绪时按了会提示的：(登记 id, 键, 在哪提示)。被前面的占了键的不提示（也没登记）。测试用（登记用带门的那个）。
 #[cfg(test)]
 fn hint_entries(plan: &[Planned]) -> Vec<(String, String, HintAt)> {
     hint_entries_gated(plan)
@@ -566,19 +647,13 @@ fn hint_entries(plan: &[Planned]) -> Vec<(String, String, HintAt)> {
         .collect()
 }
 
-/// 同上，带门（只在游戏里管用的键，不在游戏里时也不提示）。
+/// 同上，带门（只在游戏里管用的键，不在游戏里时钩子不报，也就不提示）。
 fn hint_entries_gated(plan: &[Planned]) -> Vec<(String, String, HintAt, KeyGate)> {
     plan.iter()
         .filter(|p| !p.always && p.error.is_none())
         .filter_map(|p| {
-            p.hint.map(|at| {
-                (
-                    format!("{HINT_PREFIX}{}", p.id),
-                    p.combo.clone(),
-                    at,
-                    p.when.gate(),
-                )
-            })
+            p.hint
+                .map(|at| (p.id.clone(), p.combo.clone(), at, p.when.gate()))
         })
         .collect()
 }
@@ -642,8 +717,8 @@ pub struct HotkeyManager {
     app_named_errors: Mutex<HashMap<String, Option<String>>>,
     /// 应用级具名热键的门（ADR 054：只在游戏里管用的键）：id → 门；重新落回后端时用。
     app_gates: Mutex<HashMap<String, KeyGate>>,
-    /// 当前生效的被动提示键（runtime 未运行时）：登记 id（`hint:<id>`）→ (组合, 在哪提示)
-    hints: Mutex<HashMap<String, (String, HintAt)>>,
+    /// “听”没就绪时按了在哪提示：登记 id → 在哪（要听的键才有；登记时照计划算好）
+    hint_targets: Mutex<HashMap<String, HintAt>>,
 }
 
 impl HotkeyManager {
@@ -663,79 +738,52 @@ impl HotkeyManager {
             app_named: Mutex::new(HashMap::new()),
             app_named_errors: Mutex::new(HashMap::new()),
             app_gates: Mutex::new(HashMap::new()),
-            hints: Mutex::new(HashMap::new()),
+            hint_targets: Mutex::new(HashMap::new()),
         }
     }
 
-    /// 语音识别没准备好时（runtime 不在 Running）盯住要“听一句”的热键（说话、呼叫键、语音输入的其他热键、
-    /// 快捷指令）：被动、不吞键，按下只弹提示（D8；ADR 040 实施记录主会话定的第 2 条）。`active = false`
-    /// （进入 Running）时全部撤掉。由 `runtime::refresh_hints` 在配置锁内调用。钩子不可用时不提示（RegisterHotKey 会吞键）。
-    pub fn set_runtime_hints(&self, settings: &kotone_core::settings::Settings, active: bool) {
-        let wanted_gated: HashMap<String, (String, HintAt, KeyGate)> = if active {
-            hint_entries_gated(&plan_from(settings))
-                .into_iter()
-                .map(|(id, combo, at, gate)| (id, (combo, at, gate)))
-                .collect()
-        } else {
-            HashMap::new()
-        };
-        let wanted: HashMap<String, (String, HintAt)> = wanted_gated
-            .iter()
-            .map(|(id, (combo, at, _))| (id.clone(), (combo.clone(), *at)))
-            .collect();
-        let mut current = self.hints.lock().unwrap();
-        if *current == wanted {
+    /// “听”没就绪时按了这个登记 id 在哪提示（不用提示的为 None）。
+    fn hint_at(&self, id: &str) -> Option<HintAt> {
+        self.hint_targets.lock().unwrap().get(id).copied()
+    }
+
+    /// “听”的就绪变了（`hearing::snapshot_and_emit`）：低层钩子自己读原子量，不用动；RegisterHotKey 后端放行
+    /// 不了键，没就绪时不登记要听的键，就绪了再登记（和以前“启动以后才登记”一样，键在没就绪时照常给游戏）。
+    pub fn hearing_ready_changed(&self, app: &AppHandle) {
+        if *self.backend.lock().unwrap() != ActiveBackend::Plugin {
             return;
         }
-        #[cfg(windows)]
-        {
-            for id in current.keys() {
-                let _ = self.llhook.set_passive_hotkey(id, None);
-            }
-            current.clear();
-            if wanted.is_empty() {
+        // 推送状态的地方可能正拿着配置锁（迁移模型目录……）：放到后台，等它放开再登记
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let (Some(state), Some(hearing), Some(hotkeys)) = (
+                app.try_state::<crate::SharedState>(),
+                app.try_state::<super::hearing::HearingManager>(),
+                app.try_state::<HotkeyManager>(),
+            ) else {
                 return;
+            };
+            let _configuration = hearing.configuration_guard();
+            let settings = state.settings.read().unwrap().clone();
+            if let Err(e) = hotkeys.register_with_settings(
+                &app,
+                &settings.hotkey.key,
+                kotone_core::hotkey_options::effective_hotkey_mode(&settings),
+                &settings,
+            ) {
+                kotone_core::log::log(&format!("“听”就绪变了，重新登记热键失败: {e}"));
             }
-            if let Err(e) = self.llhook.ensure_hook_ready() {
-                kotone_core::log::log(&format!("没准备好的提示键未启用（钩子不可用）：{e}"));
-                return;
-            }
-            for (id, (combo, at)) in wanted {
-                let gate = wanted_gated
-                    .get(&id)
-                    .map_or(KeyGate::Always, |(_, _, gate)| *gate);
-                match self
-                    .llhook
-                    .set_passive_hotkey_gated(&id, Some(&combo), gate)
-                {
-                    Ok(()) => {
-                        current.insert(id, (combo, at));
-                    }
-                    Err(e) => kotone_core::log::log(&format!("提示键 {id} 未启用：{e}")),
-                }
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (&wanted, &wanted_gated);
-            current.clear();
-        }
-    }
-
-    /// 被动提示键在哪提示（`id` 是去掉 `hint:` 的登记 id）。
-    fn hint_at(&self, id: &str) -> Option<HintAt> {
-        self.hints
-            .lock()
-            .unwrap()
-            .get(&format!("{HINT_PREFIX}{id}"))
-            .map(|(_, at)| *at)
+        });
     }
 
     /// 用显式配置注册热键。设置事务在内存发布 next 之前调用此方法，避免注册过程
     /// 再从 SharedState 读到 old，导致主热键与频道/重发热键来自不同配置版本。
     ///
     /// 登记什么照登记计划（`hotkey_table::registration_plan`，ADR 040）：“说话”占主键位（`mode` 是它的交互模式），
-    /// 其余随语音识别登记的是具名热键。`key` 是旧参数（就是 `hotkey.key`，热键表里说话那条的镜像），以计划为准。
+    /// 其余要听的是具名热键。`key` 是旧参数（就是 `hotkey.key`，热键表里说话那条的镜像），以计划为准。
+    ///
+    /// 和“听”就绪没有无关（ADR 056：热键一直登记着）：低层钩子上要听的键都标上“要听”，没就绪时钩子放行、事件照发
+    /// （按了只提示）。RegisterHotKey 后端放行不了，没就绪时先不登记要听的键（[`Self::hearing_ready_changed`] 再补）。
     pub fn register_with_settings(
         &self,
         app: &AppHandle,
@@ -758,6 +806,14 @@ impl HotkeyManager {
         let voice_on = !key.is_empty();
         let named = runtime_entries(&plan);
         let pref = settings.hotkey_backend;
+        // 没就绪时按了在哪提示（主键 = 说话，在悬浮窗；呼叫键、快捷指令在气泡）
+        *self.hint_targets.lock().unwrap() = hint_entries_gated(&plan)
+            .into_iter()
+            .map(|(id, _, at, _)| (id, at))
+            .collect();
+        let main_needs_hearing = main_needs_hearing(main);
+        // 这一次登记照同一份“听”就绪没有（RegisterHotKey 后端：要听的键没就绪时先不登记）
+        let hearing_ready = super::hearing::ready_cached();
 
         // 说话的第一个键带了方式 / 什么时候管用（ADR 054）
         let main_gate = main.map_or(KeyGate::Always, |p| p.when.gate());
@@ -778,6 +834,7 @@ impl HotkeyManager {
                 self.llhook
                     .register(&key, mode)
                     .and_then(|()| self.llhook.set_main_gate(main_gate))
+                    .map(|()| self.llhook.set_main_needs_hearing(main_needs_hearing))
             } else {
                 self.llhook.register_without_main()
             };
@@ -789,7 +846,7 @@ impl HotkeyManager {
                     *self.backend.lock().unwrap() = ActiveBackend::LlHook;
                     *self.registered_key.lock().unwrap() = voice_on.then(|| key.clone());
                     *self.last_error.lock().unwrap() = main_error;
-                    self.apply_named(&named);
+                    self.apply_named(&named, hearing_ready);
                     return Ok(());
                 }
                 Err(e) => {
@@ -807,7 +864,10 @@ impl HotkeyManager {
             }
         }
 
-        let registered = if voice_on {
+        // RegisterHotKey 吞键、放行不了：“听”没就绪时要听的主键先不登记（键照常给游戏，就绪了再登记）
+        let main_now =
+            voice_on && registers_now(ActiveBackend::Plugin, main_needs_hearing, hearing_ready);
+        let registered = if main_now {
             self.plugin
                 .register(&key, mode)
                 .and_then(|()| self.plugin.set_main_gate(main_gate))
@@ -821,9 +881,9 @@ impl HotkeyManager {
                     "hotkey backend=register registered ok: {key} ({mode:?})"
                 ));
                 *self.backend.lock().unwrap() = ActiveBackend::Plugin;
-                *self.registered_key.lock().unwrap() = voice_on.then(|| key.clone());
+                *self.registered_key.lock().unwrap() = main_now.then(|| key.clone());
                 *self.last_error.lock().unwrap() = main_error;
-                self.apply_named(&named);
+                self.apply_named(&named, hearing_ready);
                 Ok(())
             }
             Err(msg) => {
@@ -834,15 +894,12 @@ impl HotkeyManager {
         }
     }
 
-    /// 注销当前热键（两个后端都停）。应用级热键不在此列：runtime 停止后
-    /// 仍要能用「启动 / 停止」热键把 Kotone 拉起来，故末尾重新落回后端。
+    /// 注销当前热键（两个后端都停；重新登记前调）。应用级热键不在此列：末尾重新落回后端。
     pub fn unregister(&self, _app: &AppHandle) -> Result<(), String> {
         #[cfg(windows)]
         {
             self.llhook.unregister();
-            // 也会清掉被动提示键：停止后由 runtime::refresh_hints 重新盯上
             self.llhook.clear_named_hotkeys();
-            self.hints.lock().unwrap().clear();
         }
         self.plugin.unregister();
         *self.backend.lock().unwrap() = ActiveBackend::None;
@@ -855,7 +912,7 @@ impl HotkeyManager {
 
     // ---------- 应用级具名热键（runtime 未运行也生效） ----------
 
-    /// 应用识别没在跑也登记的热键（登记计划里 `always` 的：停下热键、启停本地语音识别）。与运行期具名热键不同，
+    /// 不用听的热键（登记计划里 `always` 的：停下热键、加载 / 卸下本地识别）。与要听的具名热键不同，
     /// 它由设置事务直接驱动，不参与 `apply_named` 的清单重放。
     ///
     /// 注册失败不回滚配置（与具名热键一致）：错误记入状态由设置页展示，
@@ -971,7 +1028,8 @@ impl HotkeyManager {
 
     /// 落下全部运行期具名热键（主热键注册成功后按当前生效后端应用）。谁先拿到键、撞没撞 Esc 在登记计划里
     /// 算好了（声明顺序 = 表的顺序，ADR 040 D6）：计划里有错误的不登记，错误记入对应 id（设置页展示）。
-    fn apply_named(&self, named: &[Entry]) {
+    /// 这些都是要听的键：落不落、标不标“要听”照 [`registers_now`]（`hearing_ready` 是这一次登记看到的就绪）。
+    fn apply_named(&self, named: &[Entry], hearing_ready: bool) {
         let backend = *self.backend.lock().unwrap();
         let mut applied: HashMap<String, Option<String>> = HashMap::new();
         let mut errors: HashMap<String, Option<String>> = HashMap::new();
@@ -981,7 +1039,6 @@ impl HotkeyManager {
             {
                 if backend == ActiveBackend::LlHook {
                     self.llhook.clear_named_hotkeys();
-                    self.hints.lock().unwrap().clear();
                 } else {
                     self.plugin.clear_named_hotkeys();
                 }
@@ -996,12 +1053,20 @@ impl HotkeyManager {
                 errors.insert(e.id.clone(), Some(error.clone()));
                 continue;
             }
+            // RegisterHotKey 吞键、放行不了：“听”没就绪时要听的键先不登记（就绪了 hearing_ready_changed 再登记）
+            if !registers_now(backend, true, hearing_ready) {
+                applied.insert(e.id.clone(), None);
+                errors.insert(e.id.clone(), None);
+                continue;
+            }
             let res = {
                 #[cfg(windows)]
                 {
                     if backend == ActiveBackend::LlHook {
+                        // 要听的键（ADR 056）：“听”没就绪时钩子放行、事件照发
                         self.llhook
                             .set_named_hotkey_gated(&e.id, Some(&e.combo), e.mode, e.gate)
+                            .map(|()| self.llhook.set_needs_hearing(&e.id, true))
                     } else {
                         self.plugin
                             .set_named_hotkey_gated(&e.id, Some(&e.combo), e.mode, e.gate)
@@ -1048,47 +1113,36 @@ impl HotkeyManager {
 
     /// 注册状态快照（设置页热键分区展示注册失败原因与当前后端）
     pub fn status(&self) -> HotkeyStatus {
-        let backend = *self.backend.lock().unwrap();
-        let key = self.registered_key.lock().unwrap().clone();
-        let error = self.last_error.lock().unwrap().clone();
-        let named_status = {
+        self.status_with(super::hearing::ready_cached())
+    }
+
+    /// 注册状态，`hearing_ready` 是“听”就绪没有（照 [`status_from`] 报）。
+    fn status_with(&self, hearing_ready: bool) -> HotkeyStatus {
+        let registered = Registered {
+            backend: Some(*self.backend.lock().unwrap()),
+            key: self.registered_key.lock().unwrap().clone(),
+            error: self.last_error.lock().unwrap().clone(),
+            ..Default::default()
+        };
+        let registered = {
             let named = self.named.lock().unwrap();
             let errors = self.named_errors.lock().unwrap();
             let app_named = self.app_named.lock().unwrap();
             let app_errors = self.app_named_errors.lock().unwrap();
-            // 状态顺序照旧（设置页按 id 查）；计划里新加、不在旧清单里的接在后面
-            let mut ids: Vec<String> = KNOWN_NAMED_HOTKEYS
-                .iter()
-                .map(|id| id.to_string())
-                .collect();
-            for id in named.keys().chain(app_named.keys()) {
-                if !ids.contains(id) {
-                    ids.push(id.clone());
-                }
+            Registered {
+                named: named.clone(),
+                named_errors: errors.clone(),
+                app_named: app_named.clone(),
+                app_errors: app_errors.clone(),
+                ..registered
             }
-            ids.into_iter()
-                .map(|id| {
-                    // 应用级热键单独存放（不随 runtime 注销），状态合并输出给设置页
-                    let (keys, errs) = if app_named.contains_key(&id) {
-                        (&app_named, &app_errors)
-                    } else {
-                        (&named, &errors)
-                    };
-                    NamedHotkeyStatus {
-                        key: keys.get(&id).cloned().flatten(),
-                        error: errs.get(&id).cloned().flatten(),
-                        id,
-                    }
-                })
-                .collect()
         };
-        HotkeyStatus {
-            registered: backend != ActiveBackend::None,
-            key,
-            error,
-            backend: backend.label().to_string(),
-            named: named_status,
-        }
+        status_from(&registered, hearing_ready)
+    }
+
+    /// 真正落在后端的（不管“听”就绪没有）：诊断和测试用。
+    pub fn registered_backend(&self) -> &'static str {
+        self.backend.lock().unwrap().label()
     }
 
     /// 独立输入环境自检：可由首启向导等流程主动调用，不要求用户先点击热键录入。
@@ -1248,7 +1302,7 @@ mod tests {
         assert_eq!(
             runtime_entries(&plan).len(),
             KNOWN_NAMED_HOTKEYS.len() - 2 + 7,
-            "不含两个应用级；7 条跟她说一句随识别登记"
+            "不含两个应用级；7 条跟她说一句要听（没就绪时放行）"
         );
     }
 
@@ -1274,8 +1328,8 @@ mod tests {
         );
     }
 
-    /// 识别没在跑时盯住要“听一句”的热键（只看不吞、按了提示）：呼叫键在气泡、语音输入的在悬浮窗
-    /// （ADR 040 实施记录，主会话定的第 2 条：切换频道这些也一样）。被前面的热键占了键的不盯。
+    /// “听”没就绪时按了要“听一句”的热键会提示（钩子放行、键照常给游戏）：呼叫键在气泡、语音输入的在悬浮窗
+    /// （ADR 040 实施记录，主会话定的第 2 条：切换频道这些也一样）。被前面的热键占了键的不提示。
     #[test]
     fn hints_watch_every_listening_key_except_ones_that_lost_their_key() {
         let mut settings = kotone_core::settings::Settings::default();
@@ -1286,17 +1340,17 @@ mod tests {
             hint_entries(&plan_from(&settings)),
             vec![
                 (
-                    "hint:assistant".to_string(),
+                    "assistant".to_string(),
                     "Ctrl+F9".to_string(),
                     HintAt::Bubble
                 ),
                 (
-                    "hint:record".to_string(),
+                    "record".to_string(),
                     "CapsLock".to_string(),
                     HintAt::Overlay
                 ),
                 (
-                    "hint:channel-cycle".to_string(),
+                    "channel-cycle".to_string(),
                     "Shift+CapsLock".to_string(),
                     HintAt::Overlay
                 ),
@@ -1308,7 +1362,7 @@ mod tests {
             .into_iter()
             .map(|(id, _, _)| id)
             .collect();
-        assert_eq!(ids, vec!["hint:assistant", "hint:channel-cycle"]);
+        assert_eq!(ids, vec!["assistant", "channel-cycle"]);
         // 0.1.x 用户还没启用琴音：没有呼叫键
         settings.automation_stop_hotkey = String::new();
         settings.ui.legacy_upgrade = kotone_core::settings::LegacyUpgrade::Dismissed;
@@ -1316,7 +1370,7 @@ mod tests {
             .into_iter()
             .map(|(id, _, _)| id)
             .collect();
-        assert_eq!(ids, vec!["hint:record", "hint:channel-cycle"]);
+        assert_eq!(ids, vec!["record", "channel-cycle"]);
         settings.hotkey.key = String::new();
         settings.channel_cycle_hotkey = String::new();
         assert!(hint_entries(&plan_from(&settings)).is_empty());
@@ -1327,7 +1381,7 @@ mod tests {
     #[test]
     fn the_call_key_registers_by_her_own_way_not_the_talk_mode() {
         use kotone_core::assistant::CallMode;
-        use kotone_core::interaction::InteractionMode;
+        use kotone_stt::hearing::interaction::InteractionMode;
         let mut settings = kotone_core::settings::Settings {
             interaction_mode: Some(InteractionMode::PushToTalk),
             ..Default::default()
@@ -1376,17 +1430,17 @@ mod tests {
             (first.mode, first.gate),
             (HotkeyMode::Toggle, KeyGate::Always)
         );
-        // 识别没在跑时的提示也带门
+        // “听”没就绪时的提示也带门
         assert!(hint_entries_gated(&plan)
             .iter()
-            .any(|(id, _, _, gate)| id == "hint:assistant~2" && *gate == KeyGate::AnyGame));
+            .any(|(id, _, _, gate)| id == "assistant~2" && *gate == KeyGate::AnyGame));
         assert_eq!(
             hearing_command_for(Some("voice-input"), "record~2").as_deref(),
             Some("talk~2")
         );
     }
 
-    /// 英雄联盟的一键喊话预设（ADR 041 第 3 期）：绑了键随应用登记（识别没在跑也能按、不只看不吞），登记 id 是命令名；
+    /// 英雄联盟的一键喊话预设（ADR 041 第 3 期）：绑了键就登记、不用听（“听”没就绪也能按、不只看不吞），登记 id 是命令名；
     /// 不交给“听一句”的插件。
     #[test]
     fn lol_shout_presets_register_with_the_app() {
@@ -1442,6 +1496,198 @@ mod tests {
             "本体的不转"
         );
         assert_eq!(hearing_command_for(owner, "music.next").as_deref(), None);
+    }
+
+    /// 热键一直登记着（ADR 056）：本地模型没加载时登记的也是同一套键——要听的（说话、呼叫键、语音输入的命令、
+    /// 快捷指令）进主键位和具名热键并标上“要听”（钩子在没就绪时放行，按了提示），不用听的（停下……）随应用登记。
+    /// 登记计划不看“听”就绪没有：不管加载没加载，算出来的都一样。真正随就绪变的是“落不落到后端”
+    /// （[`registers_now`]）：低层钩子上没就绪也全都落下、要听的标“要听”；RegisterHotKey 上要听的等就绪了才落。
+    #[test]
+    fn hotkeys_are_registered_whether_or_not_the_local_model_is_loaded() {
+        let mut settings = kotone_core::settings::Settings::default();
+        settings.hotkey.key = "CapsLock".into();
+        settings.assistant.hotkey = "Ctrl+F9".into();
+        settings.automation_stop_hotkey = "F10".into();
+        settings.assistant.companion.quick_messages = quick_messages(1);
+        assert!(
+            !kotone_stt::hearing::asr_is_remote(&settings),
+            "默认是本地识别"
+        );
+        let plan = plan_from(&settings);
+        let main = plan.iter().find(|p| p.id == MAIN_ID).expect("说话占主键位");
+        assert_eq!(main.combo, "CapsLock");
+        assert!(!main.always, "说话要听：没就绪时钩子放行");
+        let named: Vec<String> = runtime_entries(&plan).into_iter().map(|e| e.id).collect();
+        assert!(named.contains(&HK_ASSISTANT.to_string()), "{named:?}");
+        assert!(
+            named.iter().any(|id| id == "custom.q0"),
+            "快捷指令也一直登记：{named:?}"
+        );
+        let app: Vec<String> = app_entries(&plan).into_iter().map(|e| e.id).collect();
+        assert!(app.contains(&HK_AUTOMATION_STOP.to_string()));
+        // 没就绪时按了提示的正是要听的那几个（说话在悬浮窗，呼叫键、快捷指令在气泡）
+        let hints = hint_entries(&plan);
+        assert!(hints.contains(&("record".into(), "CapsLock".into(), HintAt::Overlay)));
+        assert!(hints.contains(&("assistant".into(), "Ctrl+F9".into(), HintAt::Bubble)));
+        assert!(hints
+            .iter()
+            .any(|(id, _, at)| id == "custom.q0" && *at == HintAt::Bubble));
+        // 就绪了算出来的还是这一套（计划本来就不看就绪）
+        assert_eq!(plan_from(&settings), plan);
+
+        // 没就绪、低层钩子（默认后端）：说话和要听的具名热键照样落到钩子上，并且标成“要听”（钩子放行、按了提示）
+        let not_ready = false;
+        assert!(main_needs_hearing(Some(main)), "说话在钩子上标“要听”");
+        assert!(registers_now(
+            ActiveBackend::LlHook,
+            main_needs_hearing(Some(main)),
+            not_ready
+        ));
+        for e in runtime_entries(&plan) {
+            assert!(
+                registers_now(ActiveBackend::LlHook, true, not_ready),
+                "{} 没就绪也在钩子上",
+                e.id
+            );
+        }
+        // 没就绪、RegisterHotKey 后备：要听的先不登记（它吞键、放行不了），不用听的照常；就绪了要听的才登记
+        assert!(!registers_now(
+            ActiveBackend::Plugin,
+            main_needs_hearing(Some(main)),
+            not_ready
+        ));
+        assert!(!registers_now(ActiveBackend::Plugin, true, not_ready));
+        for e in app_entries(&plan) {
+            let always = plan.iter().find(|p| p.id == e.id).unwrap().always;
+            assert!(
+                registers_now(ActiveBackend::Plugin, !always, not_ready),
+                "{} 不用听，一直登记",
+                e.id
+            );
+        }
+        assert!(registers_now(ActiveBackend::Plugin, true, true));
+        assert!(registers_now(
+            ActiveBackend::Plugin,
+            main_needs_hearing(Some(main)),
+            true
+        ));
+    }
+
+    /// 落不落到后端的四种情况（ADR 056）：钩子上一直落；RegisterHotKey 上要听的等就绪，不用听的一直落。
+    /// 主键位只有计划里有说话、而且它要听时才标“要听”。
+    #[test]
+    fn listening_keys_land_on_the_hook_always_and_on_register_hotkey_only_when_ready() {
+        for ready in [false, true] {
+            assert!(registers_now(ActiveBackend::LlHook, true, ready));
+            assert!(registers_now(ActiveBackend::LlHook, false, ready));
+            assert!(registers_now(ActiveBackend::Plugin, false, ready));
+            assert_eq!(registers_now(ActiveBackend::Plugin, true, ready), ready);
+        }
+        assert!(!main_needs_hearing(None), "没有说话：主键位空着");
+        let mut settings = kotone_core::settings::Settings::default();
+        settings.hotkey.key = "CapsLock".into();
+        let plan = plan_from(&settings);
+        assert!(main_needs_hearing(plan.iter().find(|p| p.id == MAIN_ID)));
+    }
+
+    /// 后端上登记了说话、呼叫键、一条快捷指令（要听的）和停下（不用听的），其中切换频道撞了键。
+    fn registered_sample() -> Registered {
+        let named: HashMap<String, Option<String>> = [
+            (HK_ASSISTANT.to_string(), Some("Ctrl+F9".to_string())),
+            (HK_CHANNEL_CYCLE.to_string(), None),
+            ("custom.q0".to_string(), Some("Ctrl+F1".to_string())),
+        ]
+        .into_iter()
+        .collect();
+        let named_errors: HashMap<String, Option<String>> = [
+            (HK_ASSISTANT.to_string(), None),
+            (
+                HK_CHANNEL_CYCLE.to_string(),
+                Some("被呼叫键占了".to_string()),
+            ),
+            ("custom.q0".to_string(), None),
+        ]
+        .into_iter()
+        .collect();
+        Registered {
+            backend: Some(ActiveBackend::LlHook),
+            key: Some("CapsLock".into()),
+            error: None,
+            named,
+            named_errors,
+            app_named: [(HK_AUTOMATION_STOP.to_string(), Some("F10".to_string()))]
+                .into_iter()
+                .collect(),
+            app_errors: HashMap::new(),
+        }
+    }
+
+    fn named_status<'a>(status: &'a HotkeyStatus, id: &str) -> Option<&'a NamedHotkeyStatus> {
+        status.named.iter().find(|n| n.id == id)
+    }
+
+    /// “听”就绪：登记了什么就报什么（主键、要听的具名热键、错误、后端、不在旧清单里的自己加的接在后面）。
+    #[test]
+    fn hotkey_status_when_ready_shows_everything_registered() {
+        let status = status_from(&registered_sample(), true);
+        assert!(status.registered);
+        assert_eq!(status.key.as_deref(), Some("CapsLock"));
+        assert_eq!(status.backend, "llhook");
+        let call = named_status(&status, HK_ASSISTANT).unwrap();
+        assert_eq!(call.key.as_deref(), Some("Ctrl+F9"));
+        assert_eq!(call.error, None);
+        let channel = named_status(&status, HK_CHANNEL_CYCLE).unwrap();
+        assert_eq!(channel.key, None);
+        assert_eq!(channel.error.as_deref(), Some("被呼叫键占了"));
+        assert_eq!(
+            named_status(&status, "custom.q0").unwrap().key.as_deref(),
+            Some("Ctrl+F1")
+        );
+        assert_eq!(
+            named_status(&status, HK_AUTOMATION_STOP)
+                .unwrap()
+                .key
+                .as_deref(),
+            Some("F10")
+        );
+        // 顺序：旧清单在前，新加的接在后面
+        let ids: Vec<&str> = status.named.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(&ids[..KNOWN_NAMED_HOTKEYS.len()], KNOWN_NAMED_HOTKEYS);
+        assert_eq!(ids.last(), Some(&"custom.q0"));
+    }
+
+    /// “听”没就绪：要听的键虽然登记着（钩子放行），对玩家还没生效——主键、要听的具名热键报成没键、没错误，
+    /// 自己加的要听的不列，后端报 none；不用听的（停下）照常报。
+    #[test]
+    fn hotkey_status_when_not_ready_hides_the_listening_keys_only() {
+        let status = status_from(&registered_sample(), false);
+        assert!(!status.registered);
+        assert_eq!(status.key, None);
+        assert_eq!(status.backend, "none");
+        for id in [HK_ASSISTANT, HK_CHANNEL_CYCLE] {
+            let named = named_status(&status, id).unwrap();
+            assert_eq!(
+                (named.key.as_deref(), named.error.as_deref()),
+                (None, None),
+                "{id}"
+            );
+        }
+        assert!(named_status(&status, "custom.q0").is_none());
+        assert_eq!(
+            named_status(&status, HK_AUTOMATION_STOP)
+                .unwrap()
+                .key
+                .as_deref(),
+            Some("F10"),
+            "不用听的照常报"
+        );
+        // 旧清单里的 id 一个不少（设置页按 id 查）
+        let ids: Vec<&str> = status.named.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, KNOWN_NAMED_HOTKEYS);
+        // 注册失败的原因不随“听”藏起来
+        let mut failed = registered_sample();
+        failed.error = Some("被占用".into());
+        assert_eq!(status_from(&failed, false).error.as_deref(), Some("被占用"));
     }
 
     /// 宿主登记的每一个热键都在「设置 → 热键」那张表里、参与冲突检查（ADR 040 D2、D6）：

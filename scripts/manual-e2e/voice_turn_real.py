@@ -319,7 +319,7 @@ def main():
         call("models.activate", {"category": "asr", "engineId": "deepseek-asr", "modelId": "deepseek-asr"}, timeout_ms=30_000)
         cable = next(d["id"] for d in call("audio.devices")["devices"] if d["id"].startswith("CABLE Output"))
         call("settings.update", {"patch": {"audioDeviceId": cable}})
-        call("runtime.start")
+        call("hearing.load")
         ui('await page.reload(); await page.waitForTimeout(2000);'
            'await page.getByTestId("sidebar-new-chat").evaluate((el) => el.click()); await page.waitForTimeout(1000);')
         # 等待短句合成好（第一次要请求在线语音）

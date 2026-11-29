@@ -121,7 +121,7 @@ pub struct KeyUse {
     /// 按住（按下、松开都要）；登记用，不给界面。
     #[serde(skip)]
     pub hold: bool,
-    /// 要语音识别（识别没在跑时只看不吞、按了提示）；登记用，不给界面。
+    /// 要语音识别（“听”没就绪时只看不吞、按了提示，ADR 056）；登记用，不给界面。
     #[serde(skip)]
     pub listens: bool,
     /// 自己加的调工具要玩家在「设置 → 热键」确认一次（D9）：这个工具会做什么。确认之前不登记。
@@ -645,7 +645,7 @@ pub fn check_at(src: &Sources<'_>, key: &str, when: &KeyWhen, except: Option<&st
     }
 }
 
-/// 识别没在跑时，按了要“听一句”的热键在哪说“还没准备好”。
+/// “听”没就绪时，按了要“听一句”的热键在哪说“还没准备好”。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HintAt {
     /// 她的气泡（呼叫键、快捷指令）。
@@ -664,9 +664,10 @@ pub struct Planned {
     pub combo: String,
     /// 按下、松开都要。
     pub hold: bool,
-    /// 识别没在跑时也登记（停下热键、启停本地语音识别、自己加的不用听的：运行自动化……）。
+    /// 不用听（停下热键、加载 / 卸下本地识别、自己加的不用听的：运行自动化……）：“听”没就绪也吞、也照常按。
+    /// 别的（要听的）也一直登记着（ADR 056），只是“听”没就绪时钩子放行。
     pub always: bool,
-    /// 要语音识别：识别没在跑时只看不吞，按了在这里提示。
+    /// 要语音识别：“听”没就绪时只看不吞，按了在这里提示。
     pub hint: Option<HintAt>,
     /// 没登记的原因（撞了 Esc、被前面的热键占了、命令找不到）。
     pub error: Option<String>,
@@ -707,7 +708,7 @@ pub fn registration_plan(src: &Sources<'_>) -> Vec<Planned> {
         if error.is_none() {
             taken.push(row);
         }
-        // 不用听的命令和自己加的（停下、启停识别、运行自动化、插件登记的调工具的命令）识别没在跑也登记
+        // 不用听的命令和自己加的（停下、启停识别、运行自动化、插件登记的调工具的命令）“听”没就绪也吞、也照常按
         let always = !row.listens
             && match row.source {
                 KeySource::Core => row.command.is_some(),

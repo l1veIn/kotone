@@ -7,7 +7,7 @@
   import { Mic } from "@lucide/svelte";
   import { callActive, callKotone, subscribeCall } from "../assistant";
   import { hotkeyLabel } from "../hotkeyCombo";
-  import { isTauri, startRuntime } from "../ipc";
+  import { isTauri, loadHearing } from "../ipc";
   import { appState } from "../stores/state";
   import { asrStore } from "../stores/runtime";
   import { errText, settingsStore, toast } from "../stores/ui";
@@ -75,7 +75,7 @@
     calling = true;
     try {
       // 语音识别没准备好：先启动（本地识别）或等它准备好（在线识别），再开始听。
-      if (asr !== "local-running" && asr !== "online-ready") await startRuntime();
+      if (asr !== "local-running" && asr !== "online-ready") await loadHearing();
       if (disposed) return;
       if (beforeCall && !await beforeCall()) return;
       if (!disposed) await callKotone();

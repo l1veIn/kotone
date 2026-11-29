@@ -109,7 +109,7 @@ def call(home, tool, args=None, timeout_ms=30_000):
 
 
 def runtime(home):
-    status = call(home, "runtime.status")
+    status = call(home, "hearing.status")
     return status.get("status", status)
 
 
@@ -188,8 +188,8 @@ out.draft = await page.getByTestId("assistant-request").inputValue();
         cfg = read_config(home)
         check("settings: deepseek ASR / OCR / TTS / search", cfg.get("activeModelId") == "deepseek-asr" and cfg["ocr"]["activeModelId"] == "deepseek-ocr"
               and cfg["assistant"]["ttsModelId"] == "deepseek-tts" and cfg["search"]["activeModelId"] == "deepseek-search")
-        status = wait_runtime(home, lambda s: s.get("phase") == "running")
-        check("online recognition is running without pressing start", status.get("phase") == "running" and status.get("asrLocal") is False, json.dumps(status, ensure_ascii=False))
+        status = wait_runtime(home, lambda s: s.get("ready"))
+        check("online recognition is running without pressing start", status.get("ready") and status.get("asrLocal") is False, json.dumps(status, ensure_ascii=False))
         r = ui("""
 out.titlebar = await page.getByTestId("titlebar-asr").count();
 out.chatStart = await page.getByRole("button", { name: /启动/ }).filter({ visible: true }).count();
@@ -220,12 +220,12 @@ await box.press("Enter");
         # 换成本地识别：立即启动一次（D9）
         call(home, "settings.update", {"patch": {"runtimeToggleHotkey": "Ctrl+Alt+F11"}})
         call(home, "models.activate", {"category": "asr", "engineId": "sherpa-streaming", "modelId": X_ASR_ID}, timeout_ms=30_000)
-        status = wait_runtime(home, lambda s: s.get("phase") == "running" and s.get("asrLocal") is True, timeout=60)
-        check("switching to local starts it at once", status.get("phase") == "running" and status.get("asrLocal") is True, json.dumps(status, ensure_ascii=False))
+        status = wait_runtime(home, lambda s: s.get("ready") and s.get("asrLocal") is True, timeout=60)
+        check("switching to local starts it at once", status.get("ready") and status.get("asrLocal") is True, json.dumps(status, ensure_ascii=False))
         r = ui('await page.getByTestId("titlebar-asr").waitFor(); out.t = await page.getByTestId("titlebar-asr").getAttribute("data-asr");')
         check("titlebar shows the local status", r["t"] == "local-running")
-        call(home, "runtime.stop")
-        wait_runtime(home, lambda s: s.get("phase") == "stopped")
+        call(home, "hearing.unload")
+        wait_runtime(home, lambda s: s.get("phase") == "unloaded")
         r = ui("""
 await page.getByTestId("sidebar-new-chat").click();
 await page.getByTestId("chat-local-asr").waitFor({ timeout: 10000 });
@@ -233,12 +233,12 @@ out.row = await page.getByTestId("chat-local-asr").innerText();
 await page.getByTestId("chat-call").click();
 """)
         check("chat shows 本地语音识别 · 未启动", "未启动" in r["row"], r["row"])
-        status = wait_runtime(home, lambda s: s.get("phase") == "running", timeout=40)
-        check("the chat's call button started local recognition", status.get("phase") == "running")
+        status = wait_runtime(home, lambda s: s.get("ready"), timeout=40)
+        check("the chat's call button started local recognition", status.get("ready"))
         time.sleep(7)  # 气泡在听，没开口 5 秒后安静结束
         call(home, "models.activate", {"category": "asr", "engineId": "deepseek-asr", "modelId": "deepseek-asr"}, timeout_ms=30_000)
-        status = wait_runtime(home, lambda s: s.get("phase") == "running" and s.get("asrLocal") is False, timeout=60)
-        check("switching back online: ready, not local", status.get("asrLocal") is False and status.get("phase") == "running")
+        status = wait_runtime(home, lambda s: s.get("ready") and s.get("asrLocal") is False, timeout=60)
+        check("switching back online: ready, not local", status.get("asrLocal") is False and status.get("ready"))
         r = ui('await page.waitForTimeout(1000); out.t = await page.getByTestId("titlebar-asr").count();')
         check("titlebar status gone", r["t"] == 0)
         check("start shortcut kept", read_config(home).get("runtimeToggleHotkey") == "Ctrl+Alt+F11")
@@ -309,7 +309,7 @@ await page.getByTestId("onboarding-enter-chat").click();
 await page.getByTestId("assistant-request").waitFor();
 """)
         after = read_config(home)
-        status = ui('out.s = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("get_runtime_status"));')["s"]
+        status = ui('out.s = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("hearing_status"));')["s"]
         check("she is on, chat landing", after["ui"].get("legacyUpgrade") == "notNeeded" and after["ui"].get("startPage") == "chat")
         check("call key and connection in assistant.*", after["assistant"].get("hotkey") == "Ctrl+Backquote"
               and after["assistant"].get("connectionId", "").startswith("deepseek-") and "companionBindings" not in after["assistant"])

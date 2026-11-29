@@ -1360,7 +1360,7 @@ fn new_profile_id() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("p{}-{n}", crate::eval::new_session_id())
+    format!("p{}-{n}", crate::clock::new_session_id())
 }
 
 /// 删除结果

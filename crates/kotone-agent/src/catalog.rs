@@ -102,7 +102,7 @@ pub const SERVICE_MAIN: &[&str] = &[
     "roles.switch",
     // 用量、语音识别状态
     "usage.summary",
-    "runtime.status",
+    "hearing.status",
     // 在 Kotone 窗口里打开一个页面（插件的页面、设置页，ADR 038）
     "ui.open",
 ];

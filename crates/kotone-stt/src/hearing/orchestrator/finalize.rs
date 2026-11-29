@@ -129,7 +129,7 @@ impl Orchestrator {
                     return Ok(());
                 }
                 if active.purpose == SessionPurpose::Assistant {
-                    let received_at_ms = crate::reminders::now_ms();
+                    let received_at_ms = kotone_core::reminders::now_ms();
                     let request = {
                         let _op = self.op.lock().await;
                         let mut inner = self.inner.lock().unwrap();
@@ -173,9 +173,9 @@ impl Orchestrator {
                 if let Some(rec) = active.recorder.take() {
                     match rec.finish(&t.text, t.latency_ms as u64) {
                         Ok(saved) => {
-                            crate::log::log(&format!("eval 录档完成: {}", saved.session_id))
+                            kotone_core::log::log(&format!("eval 录档完成: {}", saved.session_id))
                         }
-                        Err(e) => crate::log::log(&format!("eval 录档失败（忽略）: {e}")),
+                        Err(e) => kotone_core::log::log(&format!("eval 录档失败（忽略）: {e}")),
                     }
                 }
                 // 听到了一句：交给语音输入（文字处理，然后预览或发送）

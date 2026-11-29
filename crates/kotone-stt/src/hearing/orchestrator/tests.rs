@@ -3,7 +3,7 @@ use super::*;
 struct NoopPorts;
 
 impl AudioBackend for NoopPorts {
-    fn start(&self, _: &str) -> Result<crate::audio::AudioHandle, String> {
+    fn start(&self, _: &str) -> Result<crate::hearing::audio::AudioHandle, String> {
         Err("audio must not open in an admission test".into())
     }
 }
@@ -26,7 +26,7 @@ fn admission_test_orchestrator() -> Arc<Orchestrator> {
         Arc::new(RwLock::new(Settings::default())),
         Arc::new(EngineRegistry::new()),
         Arc::new(NoopPorts),
-        Arc::new(crate::inject::StubInjector),
+        Arc::new(kotone_core::inject::StubInjector),
         Arc::new(NoopPorts),
         Arc::new(NoopPorts),
     );

@@ -9,14 +9,14 @@ description: 帮玩家把 Kotone 配置好：语音识别、文字识别、她�
 
 ## 谁来做
 
-- 你和玩家说话时，配置用得上的只有 settings.describe / settings.get / settings.update、runtime.status、ui.open（和开着的插件给的几个）：改一两项设置自己来，先 settings.describe 查字段、可选值和生效方式，不认识的字段不要猜。
-- 下面用到的别的工具（models.*、connections.*、speech.status、wake.*、hotkeys.*、elevation.*、runtime.start、app.restart、roles.update、voice_chat.install / test / default_mic）在后台：用 agent.start 交出去，task 里写清玩家选了什么、“照 kotone-config 做”。后台不能问玩家，要玩家拿主意的（在线还是本地、用哪个键）先问好再交。
+- 你和玩家说话时，配置用得上的只有 settings.describe / settings.get / settings.update、hearing.status、ui.open（和开着的插件给的几个）：改一两项设置自己来，先 settings.describe 查字段、可选值和生效方式，不认识的字段不要猜。
+- 下面用到的别的工具（models.*、connections.*、speech.status、wake.*、hotkeys.*、elevation.*、hearing.load、app.restart、roles.update、voice_chat.install / test / default_mic）在后台：用 agent.start 交出去，task 里写清玩家选了什么、“照 kotone-config 做”。后台不能问玩家，要玩家拿主意的（在线还是本地、用哪个键）先问好再交。
 
 ## 先看现状（一次查清，再说话）
 
 1. settings.get：语音识别（sttEngine、activeModelId）、文字识别（ocr.activeModelId）、她的声音（assistant.ttsModelId，空 = 自动）、语音唤醒（assistant.wake.enabled）、插件开关（plugins.<id>.enabled）。Key 不在里面。
 2. 要细的交给后台查：connections.list（有哪些连接、hasApiKey）；models.list，category 分别是 asr / ocr / tts / search（active、下没下、ready）；speech.status（她现在用哪家声音、怎么计费、Key 从哪来）；wake.status。
-3. 本地语音识别要“启动”（runtime.status 看）；在线识别打开 Kotone 就能用，没有启动这回事。
+3. 本地语音识别要先“加载”（hearing.status 看 ready / phase）；在线识别打开 Kotone 就能用（有 Key 就 ready），没有加载这回事。
 
 查完用一两句话告诉玩家现状和建议，然后只问一个问题，不要一口气列出所有设置。
 
@@ -35,7 +35,7 @@ description: 帮玩家把 Kotone 配置好：语音识别、文字识别、她�
 
 ## 方案 B：本地模型（不上传、要下载）
 
-- 语音识别：models.list（asr）里挑本地的（推荐 X-ASR 流式中英），models.download，下完 models.activate，再 runtime.start 启动。每次打开 Kotone 自动启动是 ui.autoStart。
+- 语音识别：models.list（asr）里挑本地的（推荐 X-ASR 流式中英），models.download，下完 models.activate，再 hearing.load 加载。每次打开 Kotone 自动加载是 ui.autoStart。
 - 文字识别：ocr 里的 PP-OCRv5 本地包，按游戏语言选（国服和多数英文客户端选中英日那个）。
 - 她的声音：models.activate（tts）选 `system-speech`（Windows 系统语音，不用下载）或 `kokoro-zh`（本地中文，先 speech.model.download，约 150 MB）。系统语音不能用在游戏语音里。
 - 下载期间可以继续聊；下完会有结果，失败如实说原因（自动下载不行时 models.install_guide 给手动安装的办法）。
@@ -61,7 +61,7 @@ description: 帮玩家把 Kotone 配置好：语音识别、文字识别、她�
 - 呼叫以后怎么听（`assistant.callMode`，「琴音 → 唤醒」）：说一句就走（默认）/ 录音笔 / 通话。
 - 语音唤醒：先 wake.model.download（约 5 MB），再 settings.update `assistant.wake.enabled: true`。唤醒词默认“琴音琴音”，角色可以有自己的（roles.update 的 wake）。麦克风会一直开着（只在本机检测），建议戴耳机。
 - 游戏里按呼叫键、往游戏里打字没反应：elevation.status 看是不是游戏以管理员身份运行而 Kotone 不是。“启动时以管理员身份运行”（`runAsAdminOnStart`，默认开）下次启动生效；现在就要用 elevation.restart（Windows 会问一次）。
-- 改完看结果里的 `effects`：要重启语音识别时问玩家要不要现在 runtime.start；要重启 Kotone 时问要不要 app.restart。不要不问就重启。
+- 改完看结果里的 `effects`：要重新加载本地识别时问玩家要不要现在 hearing.load；要重启 Kotone 时问要不要 app.restart。不要不问就做。
 
 ## 插件
 

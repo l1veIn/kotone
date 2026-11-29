@@ -221,7 +221,7 @@ mod tests {
     fn real_model_detects_the_phrase() {
         let dir = PathBuf::from(std::env::var("KOTONE_KWS_TEST_DIR").unwrap());
         let wav = std::env::var("KOTONE_KWS_TEST_WAV").unwrap();
-        let samples = kotone_core::eval::read_wav(Path::new(&wav)).unwrap();
+        let samples = kotone_core::wav::read_wav(Path::new(&wav)).unwrap();
         let mut detector =
             WakeDetector::new(&dir, &keywords_text("qinyin-qinyin").unwrap(), "normal").unwrap();
         let mut hits = Vec::new();

@@ -16,9 +16,9 @@
 
 use tokio::sync::mpsc;
 
-use kotone_core::stt::{EngineCapabilities, SessionConfig, SttEngine};
+use crate::hearing::stt::{EngineCapabilities, SessionConfig, SttEngine};
 #[cfg(not(feature = "engine-sherpa"))]
-use kotone_core::stt::{SttEvent, SttSession};
+use crate::hearing::stt::{SttEvent, SttSession};
 
 /// 非流式引擎的静态规格（实例差异之一；模型配置由 configure 函数补齐）
 pub struct OfflineSpec {
@@ -44,7 +44,7 @@ pub mod imp {
 
     use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig};
 
-    use kotone_core::stt::{SttEvent, SttSession, Transcript};
+    use crate::hearing::stt::{SttEvent, SttSession, Transcript};
 
     use super::*;
 
@@ -186,6 +186,11 @@ pub mod imp {
         fn is_ready(&self) -> bool {
             let id = crate::model::active_model(self.spec.engine_id);
             crate::model::multi_model_ready(&id)
+        }
+
+        fn ready_with(&self, settings: &kotone_core::settings::Settings) -> bool {
+            let id = crate::model::active_model_from(settings, self.spec.engine_id);
+            crate::model::multi_model_ready_from(settings, &id)
         }
 
         /// 预热：显式创建共享 recognizer（模型入内存）；随后 start_session 直接复用

@@ -9,8 +9,8 @@
 //! 照的是 VRCT（麦克风和别人的声音共用一处选识别）和 Android 的系统识别服务（调用方带着语言问、缺的模型
 //! 下载一次）。
 
+use crate::hearing::stt::{canonical_stt_engine, EngineRegistry, SessionConfig, SttEngine};
 use kotone_core::settings::Settings;
-use kotone_core::stt::{canonical_stt_engine, EngineRegistry, SessionConfig, SttEngine};
 
 use crate::model::{
     active_model_from, is_remote_model, multi_model_ready_from, SHERPA_OFFLINE_ENGINE_ID,
@@ -34,7 +34,7 @@ pub struct ListenModel {
     /// 两边共用那一份。另用 SenseVoice 时（玩家用 X-ASR 之类）不启动本地语音识别、只加载 SenseVoice——
     /// 启动会把玩家那个模型也加载进来，没下载时还会失败。
     pub follows_selected: bool,
-    /// 每一句的会话配置（在线识别的连接和密钥由调用方用 `kotone_core::stt::add_remote_connection` 填，
+    /// 每一句的会话配置（在线识别的连接和密钥由调用方用 `crate::hearing::stt::add_remote_connection` 填，
     /// 和呼叫 / 语音输入同一份）。
     pub config: SessionConfig,
 }
@@ -81,7 +81,7 @@ pub fn listen_model(settings: &Settings, engines: &EngineRegistry) -> Result<Lis
         if !multi_model_ready_from(settings, &model_id) {
             return Err(NEED_SENSEVOICE.to_string());
         }
-    } else if !engine.is_ready() {
+    } else if !engine.ready_with(settings) {
         return Err(format!(
             "现在选的在线识别（{}）还没配好：去「设置 → 模型 → 语音识别」看看",
             engine.display_name()
@@ -124,7 +124,7 @@ pub fn recognize(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kotone_core::stt::{EngineCapabilities, SttEvent, SttSession, Transcript};
+    use crate::hearing::stt::{EngineCapabilities, SttEvent, SttSession, Transcript};
     use tokio::sync::mpsc;
 
     fn langs(list: &[&str]) -> Vec<String> {

@@ -13,7 +13,7 @@ use kotone_tts::{KOKORO_MODEL_DIR as MODEL_ID, REQUIRED_DIRS, REQUIRED_FILES};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::{foundation::runtime::RuntimeManager, SharedState};
+use crate::{foundation::hearing::HearingManager, SharedState};
 
 const ARCHIVE_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2";
 const ARCHIVE_SIZE: u64 = 147_031_220;
@@ -107,8 +107,8 @@ pub fn cancel_speech_model_download(manager: tauri::State<'_, SpeechModelManager
 #[tauri::command]
 pub async fn download_speech_model(app: AppHandle) -> Result<SpeechModelStatus, String> {
     let lease = {
-        let runtime = app.state::<RuntimeManager>();
-        let _configuration = runtime.configuration_guard();
+        let hearing = app.state::<HearingManager>();
+        let _configuration = hearing.configuration_guard();
         let models = current_models_dir(&app);
         model::validate_models_dir_path(&models)?;
         let directory = model_directory(&models);
@@ -276,8 +276,8 @@ fn install(app: &AppHandle, models: &Path) -> Result<(), String> {
         return Err("语音模型包缺少必要文件或词典资源，请重新下载".into());
     }
 
-    let runtime = app.state::<RuntimeManager>();
-    let _configuration = runtime.configuration_guard();
+    let hearing = app.state::<HearingManager>();
+    let _configuration = hearing.configuration_guard();
     check_cancelled()?;
     ensure_same_directory(app, models)?;
     let destination = model_directory(models);

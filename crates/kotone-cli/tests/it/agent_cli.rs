@@ -58,7 +58,7 @@ async fn start(run_dir: &Path) -> (RunningToolService, Arc<FakeAppHost>) {
         app_version: "0.0.0-agent".into(),
         observer: desktop.clone(),
         capturer: desktop,
-        asr_phase: Arc::new(|| "stopped".into()),
+        local_model_phase: Arc::new(|| "unloaded".into()),
         limits: ServiceLimits::default(),
         clock: Arc::new(SystemClock),
         ocr_backends: vec![],
@@ -189,7 +189,7 @@ async fn app_lifecycle_and_events_over_the_real_cli() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     running
         .service()
-        .publish_event("runtime.phase", json!({"phase": "running"}));
+        .publish_event("hearing.status", json!({"phase": "loaded", "ready": true}));
     tokio::time::sleep(Duration::from_millis(300)).await;
     // quit：调用宿主；假宿主不会真的退出进程，CLI 等待超时后报告
     let (code, value) = run(&run_dir, &home, &["app", "quit", "--wait-ms", "300"]).await;
@@ -202,7 +202,10 @@ async fn app_lifecycle_and_events_over_the_real_cli() {
         .unwrap();
     assert_eq!(code, Some(0));
     let kinds: Vec<&str> = lines.iter().map(|e| e["type"].as_str().unwrap()).collect();
-    assert_eq!(kinds, vec!["user.request", "runtime.phase", "app.stopping"]);
+    assert_eq!(
+        kinds,
+        vec!["user.request", "hearing.status", "app.stopping"]
+    );
 }
 
 struct Mcp {
@@ -343,7 +346,7 @@ async fn mcp_server_exposes_kotone_tools_and_the_reverse_channel() {
         "kotone_screen_capture",
         "kotone_ocr_recognize",
         "kotone_chat_track_read",
-        "kotone_runtime_start",
+        "kotone_hearing_load",
     ] {
         assert!(names.contains(&expected), "{expected} missing in {names:?}");
     }

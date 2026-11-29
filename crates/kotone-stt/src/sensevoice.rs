@@ -2,7 +2,7 @@
 //! 会话循环在 `sherpa_runtime::SherpaOfflineEngine`。
 
 #[cfg(feature = "engine-sherpa")]
-use kotone_core::stt::SessionConfig;
+use crate::hearing::stt::SessionConfig;
 
 /// SessionConfig.language → SenseVoice language（支持 zh/en/ja/ko/yue/auto；
 /// 其它值兜底 auto 自动判别）
