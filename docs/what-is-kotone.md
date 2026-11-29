@@ -98,6 +98,44 @@
    - 发到游戏聊天、叫她：默认关，要玩家单独打开。
    - 所有插件说话都排同一个队。
 
+## 文件夹：每块住在哪（0.2.0 做完时的样子）
+
+只定到“哪个文件夹属于哪一块”这一层。文件夹内部怎么拆，由第 1 步的 ADR 定。🔧 = 和现在不一样，要改。
+
+```
+crates/                         Rust 库，不依赖 Tauri
+  地基    kotone-core              总线、输出目录、权限、热键、输入锁、设置
+          kotone-stt               听：语音识别
+          kotone-tts               说：语音合成
+          kotone-ocr               看：文字识别
+          kotone-platform-windows  原语：音频、按键注入、热键钩子、提权
+          kotone-ai                连模型服务商、管凭据（她、插件、联网搜索共用）
+  她      kotone-agent             她的会话、记忆、工具清单、后台的事
+          kotone-exec              后台的事用的命令和文件工具
+  自动化  kotone-script            Luau 沙盒
+  插件桥  kotone-plugin       🔧   新的；替掉 kotone-plugin-api 和 kotone-remote-plugin；也对外发布（Rust 库 + Python 包）
+  出口    kotone-tools             给外部 Agent 的工具服务
+          kotone-mcp               MCP：连插件（客户端）、给外部 Agent（服务端）
+          kotone-cli               命令行
+plugins/<id>/                   每个插件一个文件夹，结构都一样
+  plugin.toml                    清单
+  automations/*.luau        🔧   自带的自动化（现在写在 plugin.toml 里）
+  src/  ui/  messages/  e2e/  README.md  design/
+apps/desktop/                   桌面程序的外壳：窗口、页面，把上面这些接起来；不放任何游戏逻辑
+  src-tauri/src/            🔧   现在 60 个文件平铺在一层，要按块分进 her/ automation/ plugins/ foundation/ exits/
+  src/                           界面（Svelte）
+integrations/skills/            给外部 Agent 的技能说明（出口的一部分）
+docs/  website/  scripts/  assets/
+```
+
+规矩：
+
+1. **一个文件夹只属于一块。** 新代码放进它所属那块的文件夹。如果说不清该放哪，就是边界又糊了，先对齐再写。
+2. **插件只依赖插件桥。** 🔧 现在每个插件都直接依赖 `kotone-core` 和 `kotone-platform-windows`，在桥上重做时断开。
+3. **游戏的东西不进 `crates/` 和 `apps/desktop/`。** 🔧 现在游戏中心（`kotone-core` 的 games、桌面端的 `games.rs` / `game_tools.rs`）和每个游戏的聊天配置（`profile.rs`）还在本体里，要挪进游戏库插件和各游戏插件。
+4. **`kotone-postprocess`（屏蔽词、润色、翻译）** 🔧 跟着语音输入的重写，挪进语音输入插件，变成它的工具。
+5. **语音输入插件和它的悬浮条**（`plugins/voice-input/`、`overlay.rs`、`overlay_window.rs`）🔧 第 2 步先删掉，等桥好了再重写。
+
 ## 现在和这张图还差什么（要改代码的部分，按顺序）
 
 | # | 要做的 | 现状 |
