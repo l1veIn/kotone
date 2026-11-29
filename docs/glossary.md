@@ -73,26 +73,26 @@
 
 | 说法 | 意思 | 现在 | English |
 | --- | --- | --- | --- |
-| 她 | 自主决策的那一块：想、聊、自己决定做什么，写自动化、派后台的事。指角色时照上一节说“她 / {名字}” | `kotone-agent`（工具清单、权限、系统提示、工作区、角色）、`kotone-ai`（Agent 循环、对话存储、上下文压缩）、`apps/desktop/src-tauri/src/agent/` | she (the decision-maker) |
+| 伙伴（桌面伙伴） | 自主决策的那一块：想、聊、自己决定做什么，写自动化、派后台的事。文档里讲架构时用“伙伴”，不用“她”；界面上对玩家指角色时照上一节说“她 / {名字}” | `kotone-agent`（工具清单、权限、系统提示、工作区、角色）、`kotone-ai`（Agent 循环、对话存储、上下文压缩）、`apps/desktop/src-tauri/src/agent/` | companion (the decision-maker) |
 | 琴音 | 默认的那个角色。玩家可以换角色 | `roles`、`role.json` | Kotone (the character) |
 | 自动化 | 肌肉记忆：条件一到就照写好的做，不判断人、不临场决策。每条是一段沙盒里的 Luau 程序，加上触发（立即 / 延迟 / 指定时刻 / 定时 / 热键 / 游戏事件） | `kotone-script`（沙盒）、`kotone_core::automation`（库、调度、执行记录）、`apps/desktop/src-tauri/src/automation/`。本体自己还装了几条内置的（`all_builtin`：提醒、英雄联盟进加载界面播报突破口、连发、连点这类常用程序） | automation |
 | 插件 | 懂某个游戏或某件事：工具 + 事件 + 界面 + 自带的自动化。一个游戏一个插件 | 7 个内置插件在 `plugins/<id>`，清单是 `plugin.toml`，实现 `kotone-plugin-api` 的 `Plugin`，经 `Host`（Rust 私有接口）用本体的能力。第三方插件是普通 MCP 服务器（`kotone-remote-plugin`），只给工具，外加 Kotone 清单里的观察项（`watches`，轮询只读工具产生事件，经 `games::push_third_party` 只交给自动化） | plugin |
-| 插件自带的自动化 | 插件带进来的自动化：Lua 源码，玩家和她都读得到；每条能开关、调参数 | 清单里的 `[[automations]]`（`BuiltinAutomation`），由 `AutomationLibrary::ensure_builtin` 装进自动化库：按 id 只装一次，玩家删了不装回。只有内置插件能带，现在只有英雄联盟一条 `builtin-lol-game-end-cheer` | plugin-bundled automation |
+| 插件自带的自动化 | 插件带进来的自动化：Lua 源码，玩家和伙伴都读得到；每条能开关、调参数 | 清单里的 `[[automations]]`（`BuiltinAutomation`），由 `AutomationLibrary::ensure_builtin` 装进自动化库：按 id 只装一次，玩家删了不装回。只有内置插件能带，现在只有英雄联盟一条 `builtin-lol-game-end-cheer` | plugin-bundled automation |
 | 推送（要拆） | 锚点不再要这个概念：事实变成事件，规则变成插件自带的自动化，说话、弹卡片走输出 | 清单 `[[pushes]]`（`PushSpec`）登记，插件经 `Host::push` 发（`Push`：卡片 / 一行 / 语音），规则写在插件的 Rust 里，只能整条开关（`plugins.<id>.pushes`）。现在有：英雄联盟 11 条、CS2 5 条、语音输入 2 条，游戏语音、同传、原神、网易云音乐各 1 条。自动化程序里的 `push(text)` 由 `agent::post_automation_push` 发成一行 | push (being removed) |
-| 本体 | 她 + 地基 | 代码里没有单独的本体边界：地基的能力、她的运行时、游戏中心、本体内置的自动化都在 `kotone-core`、`kotone-agent`、`apps/desktop/src-tauri` 里 | core |
-| 地基 | 她、自动化、外部 Agent 共用的公共设施：事件总线、输出、听和看、权限。只放入口、原语和共享资源，不放任何和游戏有关的知识 | 还没有单独的模块，分散在下面各行列出的地方 | foundation |
+| 本体 | 伙伴 + 地基 | 代码里没有单独的本体边界：地基的能力、伙伴的运行时、游戏中心、本体内置的自动化都在 `kotone-core`、`kotone-agent`、`apps/desktop/src-tauri` 里 | core |
+| 地基 | 伙伴、自动化、外部 Agent 共用的公共设施：事件总线、输出、听和看、权限。只放入口、原语和共享资源，不放任何和游戏有关的知识 | 还没有单独的模块，分散在下面各行列出的地方 | foundation |
 | 事件总线 | 只有一条：谁都能往里发，谁要谁订阅；对外事件流从它上面筛出去 | 还没有。现在有三条线：游戏中心的分发、对外事件流、前端事件（Tauri 的 `kotone://…`） | event bus |
 | 对外事件流 | 给外部 Agent 的事件 | 工具服务里的有界事件流：`kotone_tools::events::EventBus`、`event.read`、`GET /v1/events`（`user.request`、`agent.*`、`runtime.phase`、`app.*`，完整列表见 [工具服务](tool-service.md)）；游标 `ev1.<实例>.<序号>` 只在本实例有效，失效报错、不跳过。代码名还叫 `EventBus` | outbound event stream |
-| 输出 | 一套原子动作，每个只有一个名字：说一句、弹幕、卡片 / 一行字、发到游戏聊天、叫她、问玩家。全 Kotone 只有一个说话队列 | 各有各的入口：她的 `speak` 工具；自动化的 `say()`、`toast()`、`push()`、`chat()`、`ask()`；插件的 `Host::speak`、`Host::push`、`Host::send_to_game`。语音推送谁先说单独排（`kotone_agent::push_voice`） | output |
+| 输出 | 一套原子动作，每个只有一个名字：说一句、弹幕、卡片 / 一行字、发到游戏聊天、叫伙伴、问玩家。全 Kotone 只有一个说话队列 | 各有各的入口：伙伴的 `speak` 工具；自动化的 `say()`、`toast()`、`push()`、`chat()`、`ask()`；插件的 `Host::speak`、`Host::push`、`Host::send_to_game`。语音推送谁先说单独排（`kotone_agent::push_voice`） | output |
 | 听和看 | 语音识别、唤醒、截屏、OCR | `kotone-stt`、`kotone-ocr`、`kotone-platform-windows`（截图、进程回环录音）、`apps/desktop/src-tauri/src/wake.rs` | hearing and sight |
-| 入口 / 原语 / 方法 | 入口：地基给一件事起的名字，带权限、锁和回执，例如“发到游戏聊天”。原语：按键、打字、等待、检查前台。方法：插件提供的“这个游戏怎么做” | 入口：`SendToGame`、`GameChat`、`game_chat.send`（语音输入、她、外部 Agent、自动化的 `chat()` 都经它）。方法现在叫“发法”：清单 `[[send_to_game]]`（`SendToGameSpec`）、`Plugin::send_to_game`、`ChatProvider`，只有英雄联盟登记了客户端聊天接口；没登记的游戏用本体的通用按键发法，聊天键和频道存在本体的游戏配置里（`profile.rs` 的 `open_chat_key`、`send_key`、`channels`） | entry / primitive / method |
+| 入口 / 原语 / 方法 | 入口：地基给一件事起的名字，带权限、锁和回执，例如“发到游戏聊天”。原语：按键、打字、等待、检查前台。方法：插件提供的“这个游戏怎么做” | 入口：`SendToGame`、`GameChat`、`game_chat.send`（语音输入、伙伴、外部 Agent、自动化的 `chat()` 都经它）。方法现在叫“发法”：清单 `[[send_to_game]]`（`SendToGameSpec`）、`Plugin::send_to_game`、`ChatProvider`，只有英雄联盟登记了客户端聊天接口；没登记的游戏用本体的通用按键发法，聊天键和频道存在本体的游戏配置里（`profile.rs` 的 `open_chat_key`、`send_key`、`channels`） | entry / primitive / method |
 | 插件桥 | MCP 之上的一层薄库，插件进程经它发事件、读听和看、注册方法、声明共享资源 | 还没有 | plugin bridge |
 | 游戏库 | 一个插件：找本机装了的游戏、启动、关闭、切到前台、更新、查现在在玩什么；发游戏开了 / 关了 / 前后台的事件；「游戏列表」页归它 | 还不是插件：`game.installed`、`game.launch`、`game.close`、`game.focus`、`game.list`、`game.state` 这些工具和「游戏列表」页都在本体 | game library |
 | 游戏中心 | 锚点要拆掉它：转发归事件总线，识别、启动、切换归游戏库 | `apps/desktop/src-tauri/src/games.rs`（纯逻辑在 `kotone_core::games`：`Hub`、`Triggers`）。每 2 秒看一次进程和前台窗口，加上插件报的观察（`Host::game_observe`、`game_claim`、`game_event`），合成每个游戏的阶段和状态，变化时发游戏事件：给界面（`kotone://game`）、给内部订阅（`games::subscribe`，对局复盘用）、给自动化的 `on`；游戏一启动就切到它的游戏配置 | game hub (to be removed) |
 | 外部 Agent | 从外面接进来的第四个调用方（Claude、Codex、DSH……），用 Kotone 干活，不给 Kotone 提供能力 | 工具服务 `kotone-tools`（默认关，`toolService.enabled`）、`kotone.exe mcp`、命令行。`assistant.route = agent` 时呼叫的话交给它（`user.request`） | external agent |
 | 共享资源 / 管家 | 共享资源：全进程（或全屏、全机）只有一份、又有两个以上的用户要用的东西，例如热键、往游戏里输入、麦克风、扬声器、屏幕上的位置和前台、语音识别。管家：拥有它的那一处代码，“能不能用、谁先用”只写在那里 | 例如输入锁 `InputLock`、热键表 `hotkey_table` | shared resource / owner |
 | 输入锁 | 往游戏里按键、打字的几路共用的一把锁：一条发言、一次 `game.act`、程序里的每一下各拿一次，后来的排队 | `InputLock`、`InputUser`，宿主只有一份 | input lock |
-| 命令 / 热键表 | 命令：能绑热键的一件事，`<来源>.<命令 id>`（`kotone.call`，插件 `plugin.toml` 里 `[[commands]]` 登记的 `voice-input.talk`）。热键表：每条是 键 + 命令，或者玩家自己加的（`say` 跟她说一句、`tool: automation.run` 运行自动化）。界面上不说“命令” | `hotkeys.bindings`；旧字段（`hotkey.key`、`channelCycleHotkey`……、`quickMessages`）是它的镜像 | command / hotkey table |
+| 命令 / 热键表 | 命令：能绑热键的一件事，`<来源>.<命令 id>`（`kotone.call`，插件 `plugin.toml` 里 `[[commands]]` 登记的 `voice-input.talk`）。热键表：每条是 键 + 命令，或者玩家自己加的（`say` 跟伙伴说一句、`tool: automation.run` 运行自动化）。界面上不说“命令” | `hotkeys.bindings`；旧字段（`hotkey.key`、`channelCycleHotkey`……、`quickMessages`）是它的镜像 | command / hotkey table |
 | 主会话 | 玩家唯一看得到的对话，语音和打字共用一段、共用一小套马上出结果的工具。界面上就叫“对话” | `kotone_agent::catalog::main_offers` | main conversation |
 | 后台的事 | 主会话交出去的慢的、多步的事，聊天里是一张卡片。代码里叫子代理，界面上不这么说 | `agent.start`、`Subagent`、`kotone_agent::subagents`；它能用的命令和文件工具在 `kotone-exec` | background task |
 
