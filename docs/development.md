@@ -26,15 +26,15 @@ pnpm dev
 | Windows 采音、热键、注入、语音 | `crates/kotone-platform-windows/src` |
 | AI 服务和凭据 | `crates/kotone-ai/src` |
 | 文本处理器 | `crates/kotone-postprocess/src` |
-| 她（工具目录、权限、提示词、角色、后台的事） | `crates/kotone-agent`；桌面端 `apps/desktop/src-tauri/src/agent/`；后台的事用的命令和文件工具 `crates/kotone-exec` |
+| 她（工具目录、权限、提示词、角色、后台的事） | `crates/kotone-agent`；桌面端 `apps/desktop/src-tauri/src/companion/agent/`；后台的事用的命令和文件工具 `crates/kotone-exec` |
 | 自动化（Luau 沙盒、已保存的自动化、调度） | 沙盒 `crates/kotone-script`；库和调度 `crates/kotone-core/src/automation.rs`、`automation/`；桌面端 `apps/desktop/src-tauri/src/automation/` |
-| 插件 | 每个插件 `plugins/<id>/`（清单 `plugin.toml`、`src/`、页面 `ui/`、文案 `messages/`、测试 `e2e/`）；插件契约 `crates/kotone-plugin-api`；宿主 `apps/desktop/src-tauri/src/plugins.rs`、`plugins_cmd.rs`；第三方插件 `crates/kotone-remote-plugin`、`remote_plugins.rs` |
-| 游戏中心（阶段、游戏事件、自动化的 `on`） | 纯数据和匹配 `crates/kotone-core/src/games.rs`；分发和 `generic` 适配器 `apps/desktop/src-tauri/src/games.rs` |
-| 发到游戏（入口、输入锁） | `crates/kotone-core/src/send_to_game.rs`、`send_to_game/`、`input_lock.rs`；桌面端 `apps/desktop/src-tauri/src/game_chat.rs` |
+| 插件 | 每个插件 `plugins/<id>/`（清单 `plugin.toml`、`src/`、页面 `ui/`、文案 `messages/`、测试 `e2e/`）；插件契约 `crates/kotone-plugin-api`；宿主 `apps/desktop/src-tauri/src/plugins/plugins.rs`、`plugins_cmd.rs`；第三方插件 `crates/kotone-remote-plugin`、`remote_plugins.rs` |
+| 游戏中心（阶段、游戏事件、自动化的 `on`） | 纯数据和匹配 `crates/kotone-core/src/games.rs`；分发和 `generic` 适配器 `apps/desktop/src-tauri/src/plugins/game_library/games.rs` |
+| 发到游戏（入口、输入锁） | `crates/kotone-core/src/send_to_game.rs`、`send_to_game/`、`input_lock.rs`；桌面端 `apps/desktop/src-tauri/src/foundation/game_chat.rs` |
 | 桌面组合与 IPC | `apps/desktop/src-tauri/src`；前端 `lib/ipc.ts` 命令封装、`lib/ipc/contracts.ts` 类型、`lib/ipc/browserMock.ts` 浏览器实现、`lib/assistant.ts` 助手命令 |
 | 设置页面、悬浮窗、浏览器测试 | `apps/desktop/src/routes`、`apps/desktop/e2e` |
 | 命令行与评测目标解析 | `crates/kotone-cli/src/lib.rs`（`main.rs` 只是入口）、`crates/kotone-stt/src/eval.rs` |
-| 本机 Agent 工具服务 | 端口 `crates/kotone-core/src/tools.rs`、`ocr.rs`；协议/存储/预处理/跟踪/服务端/客户端 `crates/kotone-tools`；OCR 后端与模型安装 `crates/kotone-ocr`；Windows 实现 `kotone-platform-windows/src/window_tools.rs`、`tool_host.rs`；桌面生命周期 `apps/desktop/src-tauri/src/tool_service.rs`；CLI `crates/kotone-cli/src/tools.rs`、`ocr.rs` |
+| 本机 Agent 工具服务 | 端口 `crates/kotone-core/src/tools.rs`、`ocr.rs`；协议/存储/预处理/跟踪/服务端/客户端 `crates/kotone-tools`；OCR 后端与模型安装 `crates/kotone-ocr`；Windows 实现 `kotone-platform-windows/src/window_tools.rs`、`tool_host.rs`；桌面生命周期 `apps/desktop/src-tauri/src/exits/tool_service.rs`；CLI `crates/kotone-cli/src/tools.rs`、`ocr.rs` |
 | 连外部 MCP 服务器（客户端） | `crates/kotone-mcp`（rmcp 上包一层：子进程 stdio、Streamable HTTP）；子进程的 Job Object `kotone-platform-windows/src/job.rs`；测试服务器 `kotone_mcp::testing`、`crates/kotone-mcp/examples/stdio_server.rs` |
 | 第三方插件的检查命令、兼容测试 | 检查 `crates/kotone-remote-plugin/src/check.rs`，CLI `kotone-cli plugin check`（`crates/kotone-cli/src/plugin.rs`）；老插件快照 `crates/kotone-remote-plugin/tests/old-plugins/`，测试 `tests/old_plugins.rs`（快照不许为了让测试过而改：它们代表已经发出去的插件） |
 

@@ -1,6 +1,6 @@
 //! `ui.open` 不打断玩家（共享资源评估第二节第 6 条，2026-11-25；ADR 039 实施记录“ui.open 不打断玩家”）。
 //!
-//! 页面地址的检查和发事件照旧是 [`crate::plugins::open_page`]；打开在哪、要不要等玩家点由界面定
+//! 页面地址的检查和发事件照旧是 [`crate::plugins::plugins::open_page`]；打开在哪、要不要等玩家点由界面定
 //! （`apps/desktop/src/lib/stores/uiOpen.ts`：玩家在聊天页、右侧栏空着或显示的就是这个插件时直接显示，
 //! 别的时候放进右侧栏“卡片”等玩家点；同一个页面反复打开只算一次）。界面处理完调 [`ui_open_reply`] 交回结果，
 //! 这里等它（最多 [`WAIT`]），把“已经显示 / 放在右侧栏等玩家点”写进工具结果，调用方（她、外部 Agent）照着说。
@@ -57,7 +57,7 @@ impl UiOpenReplies {
     }
 }
 
-/// `ui.open`：检查地址、让界面打开（[`crate::plugins::open_page`]），等界面说它怎么处理的。
+/// `ui.open`：检查地址、让界面打开（[`crate::plugins::plugins::open_page`]），等界面说它怎么处理的。
 pub async fn open(app: &AppHandle, args: &Value) -> Result<Value, String> {
     let uri = args
         .get("page")
@@ -68,7 +68,7 @@ pub async fn open(app: &AppHandle, args: &Value) -> Result<Value, String> {
     let replies = app.try_state::<UiOpenReplies>();
     // 先登记再发事件：界面回得比这边快也接得住
     let mut rx = replies.as_ref().map(|r| r.wait(&uri));
-    let result = crate::plugins::open_page(app, args);
+    let result = crate::plugins::plugins::open_page(app, args);
     let outcome = match (&result, rx.as_mut()) {
         (Ok(_), Some(rx)) => tokio::time::timeout(WAIT, rx)
             .await

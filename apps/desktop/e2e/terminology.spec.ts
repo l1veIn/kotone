@@ -216,11 +216,11 @@ test("words the glossary says not to use stay out of everything players see or s
     // 推送记进聊天的那一行、给她的那句（ADR 043）
     "crates/kotone-agent/src/push.rs",
     "apps/desktop/src-tauri/src/bubble.rs",
-    "apps/desktop/src-tauri/src/fillers.rs",
-    "apps/desktop/src-tauri/src/voice_ask.rs",
-    "apps/desktop/src-tauri/src/call.rs",
+    "apps/desktop/src-tauri/src/companion/fillers.rs",
+    "apps/desktop/src-tauri/src/companion/voice_ask.rs",
+    "apps/desktop/src-tauri/src/companion/call.rs",
     "apps/desktop/src-tauri/src/tray.rs",
-    "apps/desktop/src-tauri/src/companion.rs",
+    "apps/desktop/src-tauri/src/companion/companion.rs",
   ];
   for (const file of rust) {
     for (const [line, value] of rustStrings(join(repo, file))) check(`${file}:${line}`, value);

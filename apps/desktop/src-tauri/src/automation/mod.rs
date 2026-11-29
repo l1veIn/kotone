@@ -44,7 +44,7 @@ use kotone_script::{Cancel, Limits, Outcome, ScriptHost};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::game_session::GameSession;
+use crate::foundation::game_session::GameSession;
 use program::DesktopHost;
 
 /// 工具 `automation.runs` 最多返回的条数。
@@ -91,7 +91,7 @@ fn library(app: &AppHandle) -> Result<Arc<AutomationLibrary>, String> {
 /// 旧用户只有在启用琴音后才安装内置程序；既有删除记录继续有效。本体自己的内置自动化，加上内置插件在清单
 /// `[[automations]]` 里声明的（只有内置插件的清单有这个字段，第三方插件没有），按合并后的事件目录校验。
 pub fn ensure_builtin(app: &AppHandle) {
-    let from_plugins: Vec<_> = crate::plugins::registry()
+    let from_plugins: Vec<_> = crate::plugins::plugins::registry()
         .iter()
         .flat_map(|p| p.manifest().automations.iter().cloned())
         .collect();
@@ -102,7 +102,7 @@ pub fn ensure_builtin(app: &AppHandle) {
             .read()
             .unwrap()
             .clone();
-        crate::games::event_catalog(&settings)
+        crate::plugins::game_library::games::event_catalog(&settings)
     };
     if let Err(e) = library(app).and_then(|library| library.ensure_builtin(&from_plugins, &events))
     {
@@ -132,7 +132,7 @@ impl ProgramLauncher for Launcher {
 }
 
 fn scheduler(app: &AppHandle) -> Result<Arc<AutomationScheduler>, String> {
-    app.try_state::<crate::assistant::AssistantRuntime>()
+    app.try_state::<crate::companion::assistant::AssistantRuntime>()
         .ok_or("自动化调度器尚未就绪")?
         .scheduler
         .clone()
@@ -326,7 +326,7 @@ impl ToolState {
 }
 
 /// 判断程序里调的工具用的那一刻的规则：玩家的权限（含整体模式）、插件和数据开关、能绑的工具目录（和热键同一份，
-/// [`crate::hotkey_bind::catalog`]）。一次判断建一个（只读内存）。
+/// [`crate::foundation::hotkey_bind::catalog`]）。一次判断建一个（只读内存）。
 pub(crate) struct ToolRules {
     settings: Settings,
     catalog: Catalog,
@@ -334,7 +334,7 @@ pub(crate) struct ToolRules {
 
 impl ToolRules {
     pub(crate) fn of(settings: Settings) -> Self {
-        let catalog = crate::hotkey_bind::catalog(&settings);
+        let catalog = crate::foundation::hotkey_bind::catalog(&settings);
         Self { settings, catalog }
     }
 
@@ -384,16 +384,16 @@ impl ToolRules {
 
     /// 目录里没有：分清插件关着、数据开关关着、第三方插件没连上、根本没有（和热键同一套说法）。
     fn missing(&self, tool: &str) -> ToolState {
-        let page_only = crate::plugins::owner(tool)
+        let page_only = crate::plugins::plugins::owner(tool)
             .and_then(|p| p.tools().into_iter().find(|t| t.name == tool))
             .is_some_and(|spec| !spec.for_model());
         if page_only {
             return ToolState::Blocked(format!("{tool} 只给插件的页面用，程序里调不了"));
         }
-        if let Some(reason) = crate::hotkey_bind::sources_off(&self.settings, tool) {
+        if let Some(reason) = crate::foundation::hotkey_bind::sources_off(&self.settings, tool) {
             return ToolState::Off(reason);
         }
-        match crate::hotkey_bind::owner_of(&self.settings, tool) {
+        match crate::foundation::hotkey_bind::owner_of(&self.settings, tool) {
             Some((name, false)) => ToolState::Off(format!(
                 "「{name}」插件关着（在左侧栏的「插件」里可以打开）"
             )),
@@ -418,12 +418,12 @@ impl ToolRules {
             .get(tool)
             .map(|e| e.description.clone())
             .or_else(|| {
-                crate::plugins::owner(tool)
+                crate::plugins::plugins::owner(tool)
                     .and_then(|p| p.tools().into_iter().find(|t| t.name == tool))
                     .map(|t| t.description)
             })
             .unwrap_or_default();
-        let title = crate::hotkey_bind::title_of(&description);
+        let title = crate::foundation::hotkey_bind::title_of(&description);
         if title.is_empty() {
             tool.to_string()
         } else {
@@ -544,7 +544,7 @@ fn schedule(
     let target = if ProgramUses::of(source).window {
         let (target, window) = foreground_target_info()?;
         // 按游戏配置的“允许自动化输入”（ADR 014 第 5 步）；到点执行时还会再查一次。
-        crate::game_tools::input_allowed(window.process_name.as_deref())?;
+        crate::plugins::game_library::game_tools::input_allowed(window.process_name.as_deref())?;
         Some(target)
     } else {
         None
@@ -882,11 +882,11 @@ fn store(
             .read()
             .unwrap()
             .clone();
-        crate::games::event_catalog(&settings)
+        crate::plugins::game_library::games::event_catalog(&settings)
     };
     let saved = library(app)?.save(draft, by, &events)?;
     let _ = app.emit("kotone://automations-updated", ());
-    crate::tool_service::publish(
+    crate::exits::tool_service::publish(
         app,
         "automation.saved",
         json!({"id": saved.id, "name": saved.name}),
@@ -932,7 +932,7 @@ pub fn delete(app: &AppHandle, id: &str) -> Result<bool, String> {
     let deleted = library(app)?.delete(id)?;
     if deleted {
         let _ = app.emit("kotone://automations-updated", ());
-        crate::tool_service::publish(app, "automation.deleted", json!({"id": id}));
+        crate::exits::tool_service::publish(app, "automation.deleted", json!({"id": id}));
     }
     Ok(deleted)
 }
@@ -993,7 +993,7 @@ pub fn program_running(app: &AppHandle) -> bool {
 
 /// 绑了窗口的执行到点时：她没在操作游戏、窗口还在、这个游戏允许自动化输入。返回窗口会话。
 fn bind_window(app: &AppHandle, target: &RunTarget) -> Result<GameSession, String> {
-    if crate::computer_use::busy(app) {
+    if crate::foundation::computer_use::busy(app) {
         return Err("正在替你操作游戏，自动化没有启动（不能同时按键）".into());
     }
     let identity = WindowIdentity {
@@ -1004,7 +1004,7 @@ fn bind_window(app: &AppHandle, target: &RunTarget) -> Result<GameSession, Strin
     let window = WindowsWindowObserver
         .inspect(&identity)
         .map_err(|_| format!("游戏窗口已关闭（{}），自动化没有启动", target.label))?;
-    crate::game_tools::input_allowed(window.process_name.as_deref())?;
+    crate::plugins::game_library::game_tools::input_allowed(window.process_name.as_deref())?;
     Ok(GameSession::new(identity))
 }
 
@@ -1129,8 +1129,8 @@ pub fn attach(app: &AppHandle) {
     };
     let handle = app.clone();
     scheduler.set_on_finished(Arc::new(move |run: &Run| {
-        crate::tool_service::publish(&handle, "automation.finished", run_json(run, false));
-        crate::agent::on_run_finished(&handle, run);
+        crate::exits::tool_service::publish(&handle, "automation.finished", run_json(run, false));
+        crate::companion::agent::on_run_finished(&handle, run);
     }));
     scheduler.set_launcher(Arc::new(Launcher { app: app.clone() }));
 }
@@ -1268,7 +1268,7 @@ pub fn automation_run_saved(
                 kotone_core::log::log(&format!("automation {id}: ui run failed: {error}"));
                 let app2 = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = crate::assistant::deliver_text(
+                    let _ = crate::companion::assistant::deliver_text(
                         &app2,
                         format!("自动化没能运行：{error}"),
                         Vec::new(),
@@ -1406,7 +1406,7 @@ mod tests {
     pub(super) fn saved(draft: Value) -> (tempfile::TempDir, AutomationLibrary, Automation) {
         let dir = tempfile::tempdir().unwrap();
         let library = AutomationLibrary::open(dir.path().join("automations.json")).unwrap();
-        let mut events = crate::games::event_catalog(&Settings::default());
+        let mut events = crate::plugins::game_library::games::event_catalog(&Settings::default());
         events
             .add(kotone_core::games::CatalogEntry {
                 spec: kotone_core::games::EventSpec {

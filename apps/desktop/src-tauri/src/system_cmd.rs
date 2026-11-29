@@ -2,6 +2,7 @@
 //! 热键冲突和「设置 → 热键」那张表在 `hotkey_table_cmd.rs`（ADR 040）。
 
 use super::*;
+use crate::foundation::compatibility;
 
 #[tauri::command]
 pub(crate) fn get_elevation_status(

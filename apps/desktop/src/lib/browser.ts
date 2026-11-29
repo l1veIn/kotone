@@ -1,6 +1,6 @@
 // 内置浏览器（ADR 031）：聊天页右侧栏里那块网页。网页本身由后端摆在窗口里（盖在界面上），
 // 前端只负责：告诉后端那块区域在哪、显示它的状态（网站、网页里在放什么、要不要玩家来登录）、几个按钮。
-// 后端：apps/desktop/src-tauri/src/browser/。浏览器预览（dev:web）用 ipc/browserMock 里的内存状态。
+// 后端：apps/desktop/src-tauri/src/companion/browser/。浏览器预览（dev:web）用 ipc/browserMock 里的内存状态。
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { readable, type Readable } from "svelte/store";

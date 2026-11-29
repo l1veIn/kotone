@@ -3,7 +3,7 @@
 use serde_json::Value;
 use tauri::AppHandle;
 
-use crate::browser::{self, Bounds, BrowserState};
+use crate::companion::browser::{self, Bounds, BrowserState};
 
 #[tauri::command]
 pub fn browser_state(app: AppHandle) -> BrowserState {

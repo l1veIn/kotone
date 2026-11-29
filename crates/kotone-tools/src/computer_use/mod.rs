@@ -5,7 +5,7 @@
 //! - [`annotate`]：在截图上画框与编号（OmniParser 的标签样式）、缩放、JPEG 编码；
 //! - [`batch`]：批量执行规则（dsh-computer-use-win `batch`）。
 //!
-//! 截图、键鼠、窗口检查由桌面端实现 [`batch::ActHost`]（`apps/desktop/src-tauri/src/computer_use.rs`）。
+//! 截图、键鼠、窗口检查由桌面端实现 [`batch::ActHost`]（`apps/desktop/src-tauri/src/foundation/computer_use.rs`）。
 
 pub mod actions;
 pub mod annotate;

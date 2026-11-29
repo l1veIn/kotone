@@ -1,84 +1,34 @@
 //! Kotone Rust 核心：模块组装、共享状态与 IPC 命令。
 //! 职责划分见 docs/development.md §5.1；IPC 契约见 §5.3（类型对齐 src/lib/ipc.ts）。
 
-mod agent;
-mod app_proxy;
-mod assistant;
-mod attention;
 mod automation;
-mod browser;
 mod browser_cmd;
+mod browser_view;
 mod bubble;
-mod call;
 mod companion;
-mod compatibility;
-mod computer_use;
-mod connections_cmd;
-mod diagnostics;
-mod diagnostics_cmd;
-mod events;
-mod fillers;
+mod exits;
 mod floating;
-mod follow_up;
-mod game_chat;
-mod game_session;
-mod game_tools;
-mod games;
+mod foundation;
 mod history_cmd;
-mod hotkey;
-mod hotkey_bind;
-mod hotkey_gate;
-mod hotkey_run;
-mod hotkey_table_cmd;
-mod key_request;
-mod mcp_servers_cmd;
-mod model_catalog;
-mod models_cmd;
-mod ocr_engines;
 mod overlay;
 mod overlay_window;
-mod plugin_apps;
 mod plugins;
-mod plugins_cmd;
-mod profiles_cmd;
-mod recap;
-mod remote_plugins;
-mod roles;
-mod runtime;
 mod runtime_cmd;
-mod screen_corner;
-mod settings_cmd;
-mod speech_cmd;
-mod speech_models;
-mod speech_screen;
 mod startup;
-mod stop;
 mod system_cmd;
-mod tool_call;
-mod tool_config;
-mod tool_service;
 mod tray;
-mod tts_online;
 mod ui_open;
-mod usage;
-mod voice_ask;
-mod voice_listen;
-mod voice_reply;
-mod voice_timing;
-mod wake;
-mod web_tools;
 mod window;
-mod workspace_cmd;
 
-pub(crate) use connections_cmd::*;
-pub(crate) use diagnostics_cmd::*;
-pub(crate) use events::*;
+pub(crate) use foundation::connections_cmd::*;
+pub(crate) use foundation::diagnostics_cmd::*;
+pub(crate) use foundation::events::*;
+pub(crate) use foundation::models_cmd::*;
+pub(crate) use foundation::settings_cmd::*;
 pub(crate) use history_cmd::*;
-pub(crate) use models_cmd::*;
 pub(crate) use overlay_window::*;
-pub(crate) use profiles_cmd::*;
+pub(crate) use plugins::game_library::profiles_cmd::*;
 pub(crate) use runtime_cmd::*;
-pub(crate) use settings_cmd::*;
 pub(crate) use startup::*;
 pub(crate) use system_cmd::*;
 pub(crate) use window::*;
@@ -87,7 +37,8 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use tauri::{AppHandle, Emitter as TauriEventEmitter, Manager};
 
-use hotkey::{HotkeyManager, HotkeyStatus, InputEnvironmentCheck};
+use foundation::hotkey::{HotkeyManager, HotkeyStatus, InputEnvironmentCheck};
+use foundation::runtime::{RuntimeManager, RuntimeStatus};
 use kotone_core::audio::AudioDevice;
 use kotone_core::connection::{Connection, ConnectionResolver, SecretStore};
 use kotone_core::inject::{FocusBackend, Injector};
@@ -109,7 +60,6 @@ use kotone_platform_windows::{
 };
 use kotone_plugin_voice_input::VoiceInputExt;
 use kotone_stt::model;
-use runtime::{RuntimeManager, RuntimeStatus};
 
 /// 全局共享状态：settings 双端共享，orchestrator 是唯一业务状态所有者
 pub struct SharedState {
@@ -127,7 +77,7 @@ pub struct SharedState {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    browser::forward_runtime_log();
+    companion::browser::forward_runtime_log();
     // 见函数注释：自启动提权必须先于单实例插件的互斥锁创建。
     #[cfg(windows)]
     auto_elevate_before_tauri_init();
@@ -208,7 +158,7 @@ pub fn run() {
                 &mut settings,
                 &kotone_ai::secrets::KeyringSecretStore,
             );
-            if (secrets_moved | tts_online::migrate_settings(&mut settings))
+            if (secrets_moved | foundation::tts_online::migrate_settings(&mut settings))
                 && settings::save(&settings).is_err()
             {
                 log::log("迁移语音设置以后没能存盘，下次启动再试");
@@ -243,11 +193,11 @@ pub fn run() {
             }
 
             // 用量账本（usage.jsonl）：之后的在线调用都记进去。
-            usage::start();
+            foundation::usage::start();
             // 0.1.x 升级后只用语音输入时不初始化琴音角色，启用她以后才初始化。
             let companion_enabled = !settings.ui.legacy_upgrade.voice_input_only();
             if companion_enabled {
-                roles::remember(&settings.agent.role_id);
+                companion::roles::remember(&settings.agent.role_id);
             }
             let settings = Arc::new(RwLock::new(settings));
             let settings_repository = Arc::new(SettingsRepository::new(settings.clone()));
@@ -282,27 +232,28 @@ pub fn run() {
                 settings.clone(),
             );
             // 前台是插件登记的窗口时交给插件的发法（ADR 041 D3：英雄联盟客户端，选英雄、房间里不按键）
-            let providers = crate::game_chat::providers(app.handle());
+            let providers = crate::foundation::game_chat::providers(app.handle());
             let game_chat = Arc::new(game_chat.with_providers(providers));
             // 语音唤醒（ADR 017）：唤醒后的那次会话改用唤醒线程转来的音频，其余照常开麦克风。
-            let wake_runtime = wake::WakeRuntime::default();
+            let wake_runtime = foundation::wake::WakeRuntime::default();
             let audio_backend: Arc<dyn kotone_core::audio::AudioBackend> =
-                Arc::new(wake::WakeAudioBackend {
+                Arc::new(foundation::wake::WakeAudioBackend {
                     inner: Arc::new(platform_audio::CpalBackend),
                     handoff: wake_runtime.handoff(),
                 });
             app.manage(wake_runtime);
-            app.manage(voice_ask::VoiceAsk::default());
+            app.manage(companion::voice_ask::VoiceAsk::default());
             app.manage(bubble::BubbleRuntime::default());
-            app.manage(speech_screen::SpeechScreen::default());
-            app.manage(computer_use::ComputerUse::default());
-            app.manage(voice_listen::VoiceListen::default());
-            app.manage(key_request::KeyRequests::default());
+            app.manage(companion::speech_screen::SpeechScreen::default());
+            app.manage(foundation::computer_use::ComputerUse::default());
+            app.manage(foundation::voice_listen::VoiceListen::default());
+            app.manage(companion::key_request::KeyRequests::default());
             app.manage(ui_open::UiOpenReplies::default());
-            app.manage(browser::BrowserRuntime::default());
+            app.manage(companion::browser::BrowserRuntime::default());
             // 插件 MCP App 的回环代理（ADR 039 D5）：每个插件第一次显示 App 时才起
-            app.manage(app_proxy::Proxies::default());
-            let assistant_runtime = assistant::initialize(app.handle(), settings.clone());
+            app.manage(plugins::app_proxy::Proxies::default());
+            let assistant_runtime =
+                companion::assistant::initialize(app.handle(), settings.clone());
 
             #[allow(unused_mut)] // vad-silero feature 关闭时无可变接线
             let mut orchestrator = Orchestrator::new(
@@ -323,11 +274,13 @@ pub fn run() {
                     .with_assistant(assistant_runtime.handler.clone(), scheduler.clone());
             }
             let capture_app = app.handle().clone();
-            orchestrator = orchestrator
-                .with_before_capture(Arc::new(move || assistant::before_capture(&capture_app)));
+            orchestrator = orchestrator.with_before_capture(Arc::new(move || {
+                companion::assistant::before_capture(&capture_app)
+            }));
             let capture_app = app.handle().clone();
-            orchestrator = orchestrator
-                .with_after_capture(Arc::new(move || assistant::after_capture(&capture_app)));
+            orchestrator = orchestrator.with_after_capture(Arc::new(move || {
+                companion::assistant::after_capture(&capture_app)
+            }));
             // VAD 接线（ADR-007）：vad-silero feature 开启时注入 silero 工厂；
             // 默认构建不接入——one-shot 模式 begin 会报清晰错误
             #[cfg(feature = "vad-silero")]
@@ -353,44 +306,44 @@ pub fn run() {
             app.manage(ResourceMonitor(Mutex::new(sysinfo::System::new())));
             app.manage(overlay::OverlayManager::default());
             app.manage(assistant_runtime);
-            app.manage(speech_models::SpeechModelManager::default());
-            app.manage(ocr_engines::OcrEngines::new(app.handle()));
-            app.manage(companion::CompanionRuntime::default());
+            app.manage(foundation::speech_models::SpeechModelManager::default());
+            app.manage(foundation::ocr_engines::OcrEngines::new(app.handle()));
+            app.manage(companion::companion::CompanionRuntime::default());
             app.manage(automation::AutomationManager::open());
             if companion_enabled {
                 automation::ensure_builtin(app.handle());
             }
             automation::start_schedules(app.handle());
             // 内置琴音 Agent：对话存储与运行状态（ADR 014 / 015）
-            app.manage(agent::AgentRuntime::open(companion_enabled));
+            app.manage(companion::agent::AgentRuntime::open(companion_enabled));
             // 上次退出时还压着、没记进对话的自动卡片：空下来接着记（ADR 039 D3）
-            agent::resume_held_cards(app.handle());
+            companion::agent::resume_held_cards(app.handle());
             // 插件（ADR 038）：各自开后台循环（英雄联盟：客户端开着时盯对局阶段，进加载界面先查这局的战绩）
-            plugins::init(app.handle());
+            plugins::plugins::init(app.handle());
             if companion_enabled {
                 // 琴音原来的名字和头像记进她的角色卡（只做一次）。
-                roles::migrate(app.handle());
+                companion::roles::migrate(app.handle());
                 // 填充话（“我看看”“稍等哈”……）先合成好（ADR 029 §四）。等启动的事忙完再做。
                 let fillers_app = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                    fillers::refresh(&fillers_app);
+                    companion::fillers::refresh(&fillers_app);
                 });
             }
             // 对局复盘：订阅游戏中心的“一局结束了”就整理（agent.matchRecap，默认开）。
-            recap::start(app.handle());
+            plugins::game_library::recap::start(app.handle());
             // 游戏中心（ADR 036）：看进程和前台窗口，合成游戏状态、发游戏事件、按事件运行自动化。
-            games::start(app.handle());
+            plugins::game_library::games::start(app.handle());
             // 只在游戏里管用的热键（ADR 054）：看最前面是不是认得的游戏
-            hotkey_gate::start();
+            foundation::hotkey_gate::start();
             // 先接上程序执行端口，再启动调度器（到点的程序才有人执行）。
             automation::attach(app.handle());
-            assistant::start(app.handle());
+            companion::assistant::start(app.handle());
             // 可选本机工具服务：独立于 ASR 运行时，只在启动时读取开关（docs/tool-service.md）
             let tool_service_enabled = settings.read().unwrap().tool_service.enabled;
-            tool_service::start(app.handle(), tool_service_enabled);
-            compatibility::start_fullscreen_monitor(app.handle().clone());
-            compatibility::watch_input_refusals(app.handle().clone());
+            exits::tool_service::start(app.handle(), tool_service_enabled);
+            foundation::compatibility::start_fullscreen_monitor(app.handle().clone());
+            foundation::compatibility::watch_input_refusals(app.handle().clone());
 
             // 启动时的窗口（设置、弹幕、气泡）在全部状态 manage() 之后才建：页面一加载就会发 IPC，
             // 走快速 IPC（ipc.localhost）时可能早于 setup 结束到达，命令取不到状态会崩溃。
@@ -420,16 +373,16 @@ pub fn run() {
                 manager.apply_app_hotkeys(&app_hotkeys);
             }
             // 语音识别还没就绪：按语音输入热键 / 呼叫键只提示怎么启动，键照常传给游戏（D8）。
-            runtime::refresh_hints(app.handle());
+            foundation::runtime::refresh_hints(app.handle());
             tray::refresh(app.handle());
 
             // 语音识别运行时（core runtime 状态机）默认 Stopped。ADR 028：在线识别打开就能用，
             // 直接 start；本地识别只有开了「打开时自动启动」（ui.autoStart）才自动启动
             // （warmup → 注册热键 → 显示悬浮窗，进度经 kotone://runtime 推送）。
-            if runtime::should_start_on_launch(&settings.read().unwrap()) {
+            if foundation::runtime::should_start_on_launch(&settings.read().unwrap()) {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Err(e) = runtime::start(&handle).await {
+                    if let Err(e) = foundation::runtime::start(&handle).await {
                         log::log(&format!("auto-start failed: {e}"));
                     }
                 });
@@ -489,15 +442,15 @@ pub fn run() {
             get_elevation_status,
             get_hotkey_status,
             check_input_environment,
-            hotkey_table_cmd::get_hotkey_table,
-            hotkey_table_cmd::check_hotkey,
-            hotkey_table_cmd::set_hotkey,
-            hotkey_table_cmd::set_hotkey_options,
-            hotkey_table_cmd::add_hotkey,
-            hotkey_bind::confirm_hotkey,
-            hotkey_bind::hotkey_binding_options,
-            hotkey_bind::save_custom_hotkey,
-            hotkey_bind::remove_custom_hotkey,
+            foundation::hotkey_table_cmd::get_hotkey_table,
+            foundation::hotkey_table_cmd::check_hotkey,
+            foundation::hotkey_table_cmd::set_hotkey,
+            foundation::hotkey_table_cmd::set_hotkey_options,
+            foundation::hotkey_table_cmd::add_hotkey,
+            foundation::hotkey_bind::confirm_hotkey,
+            foundation::hotkey_bind::hotkey_binding_options,
+            foundation::hotkey_bind::save_custom_hotkey,
+            foundation::hotkey_bind::remove_custom_hotkey,
             start_hotkey_capture,
             cancel_hotkey_capture,
             restart_as_admin,
@@ -529,23 +482,23 @@ pub fn run() {
             runtime_cmd::voice_input_trial_begin,
             runtime_cmd::voice_input_trial_finish,
             runtime_cmd::voice_input_trial_cancel,
-            assistant::list_speech_voices,
-            assistant::preview_reminder,
-            speech_cmd::speech_providers,
-            speech_cmd::speech_current,
-            speech_cmd::model_secret_saved,
-            speech_cmd::speech_key_save,
-            speech_cmd::speech_key_clear,
-            speech_cmd::speech_check,
-            speech_cmd::speech_voices,
-            speech_cmd::speech_try_voice,
-            assistant::assistant_call,
-            assistant::stop_speech,
-            assistant::get_danmaku,
-            assistant::finish_danmaku,
-            speech_models::get_speech_model_status,
-            speech_models::download_speech_model,
-            wake::wake_status,
+            companion::assistant::list_speech_voices,
+            companion::assistant::preview_reminder,
+            foundation::speech_cmd::speech_providers,
+            foundation::speech_cmd::speech_current,
+            foundation::speech_cmd::model_secret_saved,
+            foundation::speech_cmd::speech_key_save,
+            foundation::speech_cmd::speech_key_clear,
+            foundation::speech_cmd::speech_check,
+            foundation::speech_cmd::speech_voices,
+            foundation::speech_cmd::speech_try_voice,
+            companion::assistant::assistant_call,
+            companion::assistant::stop_speech,
+            companion::assistant::get_danmaku,
+            companion::assistant::finish_danmaku,
+            foundation::speech_models::get_speech_model_status,
+            foundation::speech_models::download_speech_model,
+            foundation::wake::wake_status,
             bubble::bubble_snapshot,
             bubble::bubble_preview,
             floating::floating_current,
@@ -555,11 +508,11 @@ pub fn run() {
             floating::floating_close,
             floating::floating_drag,
             floating::floating_reposition,
-            wake::wake_download_model,
-            speech_models::cancel_speech_model_download,
+            foundation::wake::wake_download_model,
+            foundation::speech_models::cancel_speech_model_download,
             automation::automation_runs,
             automation::automation_saved_list,
-            games::game_state,
+            plugins::game_library::games::game_state,
             automation::automation_get,
             automation::automation_save,
             automation::automation_confirm,
@@ -567,64 +520,64 @@ pub fn run() {
             automation::automation_delete,
             automation::automation_run_saved,
             automation::automation_stop,
-            usage::usage_summary,
-            usage::usage_balance,
-            usage::usage_conversation,
-            roles::roles_list,
-            roles::roles_get,
-            roles::roles_switch,
-            roles::roles_update,
-            roles::roles_create,
-            roles::roles_delete,
-            roles::roles_export,
-            roles::roles_import,
-            roles::roles_check_wake,
-            agent::agent_send,
-            workspace_cmd::workspace_overview,
-            key_request::agent_submit_key,
+            foundation::usage::usage_summary,
+            foundation::usage::usage_balance,
+            foundation::usage::usage_conversation,
+            companion::roles::roles_list,
+            companion::roles::roles_get,
+            companion::roles::roles_switch,
+            companion::roles::roles_update,
+            companion::roles::roles_create,
+            companion::roles::roles_delete,
+            companion::roles::roles_export,
+            companion::roles::roles_import,
+            companion::roles::roles_check_wake,
+            companion::agent::agent_send,
+            companion::workspace_cmd::workspace_overview,
+            companion::key_request::agent_submit_key,
             ui_open::ui_open_reply,
-            game_tools::game_icon,
-            game_tools::launch_installed_game,
-            workspace_cmd::workspace_read,
-            workspace_cmd::workspace_write,
-            workspace_cmd::workspace_delete_game,
-            workspace_cmd::workspace_set_avatar,
-            workspace_cmd::workspace_avatar,
-            workspace_cmd::workspace_delete_skill,
-            workspace_cmd::workspace_import_skill,
-            workspace_cmd::workspace_open_dir,
-            agent::agent_stop,
-            call::call_active,
-            agent::agent_answer,
-            agent::agent_state,
-            agent::agent_tools,
-            agent::agent_conversation,
-            agent::agent_new_conversation,
-            agent::agent_select_conversation,
-            agent::agent_delete_conversation,
-            agent::agent_subagent_messages,
-            agent::agent_subagent_stop,
-            agent::agent_subagent_continue,
-            agent::agent_subagent_answer,
-            agent::agent_held_cards,
-            agent::auto_card_open,
-            plugins_cmd::plugins_list,
-            plugins_cmd::plugin_call,
-            plugins_cmd::plugin_app,
-            plugins_cmd::plugin_resource,
-            mcp_servers_cmd::mcp_servers_preview,
-            mcp_servers_cmd::mcp_servers_import_sources,
-            mcp_servers_cmd::mcp_server_add,
-            mcp_servers_cmd::mcp_server_remove,
-            mcp_servers_cmd::mcp_server_trust,
-            mcp_servers_cmd::mcp_server_reconnect,
-            mcp_servers_cmd::mcp_server_set_key,
-            mcp_servers_cmd::mcp_servers_reload,
-            mcp_servers_cmd::mcp_servers_status,
-            remote_plugins::remote_watch_set,
-            remote_plugins::remote_watch_retry,
-            remote_plugins::remote_watch_add,
-            remote_plugins::remote_watch_remove,
+            plugins::game_library::game_tools::game_icon,
+            plugins::game_library::game_tools::launch_installed_game,
+            companion::workspace_cmd::workspace_read,
+            companion::workspace_cmd::workspace_write,
+            companion::workspace_cmd::workspace_delete_game,
+            companion::workspace_cmd::workspace_set_avatar,
+            companion::workspace_cmd::workspace_avatar,
+            companion::workspace_cmd::workspace_delete_skill,
+            companion::workspace_cmd::workspace_import_skill,
+            companion::workspace_cmd::workspace_open_dir,
+            companion::agent::agent_stop,
+            companion::call::call_active,
+            companion::agent::agent_answer,
+            companion::agent::agent_state,
+            companion::agent::agent_tools,
+            companion::agent::agent_conversation,
+            companion::agent::agent_new_conversation,
+            companion::agent::agent_select_conversation,
+            companion::agent::agent_delete_conversation,
+            companion::agent::agent_subagent_messages,
+            companion::agent::agent_subagent_stop,
+            companion::agent::agent_subagent_continue,
+            companion::agent::agent_subagent_answer,
+            companion::agent::agent_held_cards,
+            companion::agent::auto_card_open,
+            plugins::plugins_cmd::plugins_list,
+            plugins::plugins_cmd::plugin_call,
+            plugins::plugins_cmd::plugin_app,
+            plugins::plugins_cmd::plugin_resource,
+            plugins::mcp_servers_cmd::mcp_servers_preview,
+            plugins::mcp_servers_cmd::mcp_servers_import_sources,
+            plugins::mcp_servers_cmd::mcp_server_add,
+            plugins::mcp_servers_cmd::mcp_server_remove,
+            plugins::mcp_servers_cmd::mcp_server_trust,
+            plugins::mcp_servers_cmd::mcp_server_reconnect,
+            plugins::mcp_servers_cmd::mcp_server_set_key,
+            plugins::mcp_servers_cmd::mcp_servers_reload,
+            plugins::mcp_servers_cmd::mcp_servers_status,
+            plugins::remote_plugins::remote_watch_set,
+            plugins::remote_plugins::remote_watch_retry,
+            plugins::remote_plugins::remote_watch_add,
+            plugins::remote_plugins::remote_watch_remove,
             browser_cmd::browser_state,
             browser_cmd::browser_set_bounds,
             browser_cmd::browser_control,
@@ -639,31 +592,31 @@ pub fn run() {
             browser_cmd::browser_extension_remove,
             browser_cmd::browser_extension_toggle,
             browser_cmd::browser_probe,
-            agent::agent_set_permissions,
-            agent::agent_set_automation_hidden,
-            companion::companion_self_check,
-            companion::connection_self_check,
-            companion::connection_models,
-            game_tools::installed_games,
-            companion::companion_status,
-            companion::companion_clear_chat_region,
-            model_catalog::list_catalog_models,
-            model_catalog::download_catalog_model,
-            model_catalog::import_catalog_model,
-            model_catalog::delete_catalog_model,
-            model_catalog::activate_catalog_model,
-            model_catalog::get_catalog_install_guide,
-            model_catalog::open_catalog_model_dir,
+            companion::agent::agent_set_permissions,
+            companion::agent::agent_set_automation_hidden,
+            companion::companion::companion_self_check,
+            companion::companion::connection_self_check,
+            companion::companion::connection_models,
+            plugins::game_library::game_tools::installed_games,
+            companion::companion::companion_status,
+            companion::companion::companion_clear_chat_region,
+            foundation::model_catalog::list_catalog_models,
+            foundation::model_catalog::download_catalog_model,
+            foundation::model_catalog::import_catalog_model,
+            foundation::model_catalog::delete_catalog_model,
+            foundation::model_catalog::activate_catalog_model,
+            foundation::model_catalog::get_catalog_install_guide,
+            foundation::model_catalog::open_catalog_model_dir,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Kotone application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
-                tool_service::shutdown(app);
+                exits::tool_service::shutdown(app);
                 automation::shutdown(app);
-                voice_listen::stop_all(app);
-                assistant::shutdown(app);
-                wake::shutdown(app);
+                foundation::voice_listen::stop_all(app);
+                companion::assistant::shutdown(app);
+                foundation::wake::shutdown(app);
             }
         });
 }

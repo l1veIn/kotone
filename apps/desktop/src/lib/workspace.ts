@@ -1,5 +1,5 @@
 // 琴音的工作区（ADR 022 / 023）：她是谁（名字、头像、SOUL）、她记得什么（USER、MEMORY、游戏记忆）、她会什么（Skill）。
-// 后端：apps/desktop/src-tauri/src/workspace_cmd.rs（规则在 crates/kotone-agent/src/workspace.rs）。
+// 后端：apps/desktop/src-tauri/src/companion/workspace_cmd.rs（规则在 crates/kotone-agent/src/workspace.rs）。
 // 浏览器预览用内存里的示例数据，不读写任何文件。
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./ipc";

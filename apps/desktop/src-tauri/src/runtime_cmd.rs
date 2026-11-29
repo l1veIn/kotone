@@ -1,6 +1,7 @@
 //! 语音输入运行时与会话命令：状态、启动 / 停止、确认发送、取消。
 
 use super::*;
+use crate::foundation::runtime;
 
 /// 全量运行时状态（相位 + restartNeeded + 当前引擎/模型/模式）
 #[tauri::command]

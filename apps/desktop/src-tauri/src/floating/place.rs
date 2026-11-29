@@ -12,7 +12,7 @@
 
 use kotone_core::assistant::{BubbleConfig, BubbleCorner, FloatingPosition};
 
-use crate::screen_corner::{Corner, Rect};
+use crate::foundation::screen_corner::{Corner, Rect};
 
 /// 设置里的角 → 摆位用的角。
 pub fn corner_of(corner: BubbleCorner) -> Corner {

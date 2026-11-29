@@ -425,10 +425,10 @@ pub(crate) fn save_overlay_position(
 }
 
 /// 鼠标移到悬浮窗上（页面的 `pointerenter`）：记下玩家正在用的窗口，点完悬浮窗把前台还给它
-/// （[`crate::attention::give_back_foreground`]）。悬浮窗只有开着“允许交互并拖动”时才收得到鼠标。
+/// （[`crate::foundation::attention::give_back_foreground`]）。悬浮窗只有开着“允许交互并拖动”时才收得到鼠标。
 #[tauri::command]
 pub(crate) fn overlay_pointer_enter() {
-    crate::attention::remember_player_window();
+    crate::foundation::attention::remember_player_window();
 }
 
 /// 点完悬浮窗（页面的 `pointerup`）：前台还在悬浮窗上就还给玩家原来在用的窗口（游戏）。
@@ -439,7 +439,7 @@ pub(crate) fn overlay_pointer_enter() {
 #[tauri::command]
 pub(crate) fn overlay_give_back(app: AppHandle) {
     if let Some(win) = app.get_webview_window("overlay") {
-        crate::attention::give_back_foreground(&win);
+        crate::foundation::attention::give_back_foreground(&win);
     }
 }
 

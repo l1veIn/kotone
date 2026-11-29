@@ -62,7 +62,7 @@ struct State {
     /// 界面报的挡鼠标的几块（头像、气泡 / 聊天小窗；逻辑像素，相对内容左上角，[`place::hit_rects`]）。
     boxes: Option<Vec<[f64; 4]>>,
     /// 上一次给窗口设的那几块（窗口句柄 + 物理像素；一样就不再设）。
-    clipped: Option<(isize, Option<Vec<crate::screen_corner::Rect>>)>,
+    clipped: Option<(isize, Option<Vec<crate::foundation::screen_corner::Rect>>)>,
     /// 界面报大小时说的版本（最大的那个）。
     laid_out: u64,
     /// 从收着变成显示的那一版：界面报了这一版（或更新的）大小以后才显示。
@@ -125,7 +125,7 @@ fn timing(app: &AppHandle) -> Timing {
 
 fn compose(app: &AppHandle, view: View) -> Shown {
     let config = config(app);
-    let (mini_width, max_height) = crate::screen_corner::foreground_monitor()
+    let (mini_width, max_height) = crate::foundation::screen_corner::foreground_monitor()
         .map(|(area, scale)| {
             let logical = |px: i32| px as f64 / scale;
             place::mini_size(
@@ -273,7 +273,7 @@ fn apply(app: &AppHandle) {
             None => return,
         };
         prepare(&window);
-        let suppressed = crate::attention::floating_hidden().is_some();
+        let suppressed = crate::foundation::attention::floating_hidden().is_some();
         if stale_focus || !visible || suppressed {
             release_input_focus(&window);
         }
@@ -336,7 +336,7 @@ fn place_window(
     window: &tauri::WebviewWindow,
     size: (f64, f64),
 ) -> Result<(f64, (i32, i32)), String> {
-    use crate::screen_corner;
+    use crate::foundation::screen_corner;
     let config = config(app);
     let (area, scale) = screen_corner::foreground_monitor().ok_or("无法确定显示器")?;
     let px = |logical: f64| (logical * scale).round() as i32;
@@ -489,7 +489,7 @@ pub fn pushed(app: &AppHandle, push: Pushed) {
         }
         return;
     }
-    if let Some(why) = crate::attention::popup_blocked() {
+    if let Some(why) = crate::foundation::attention::popup_blocked() {
         log::log(&format!(
             "悬浮窗：没弹（{why}），推送照样在聊天里：{} {}",
             push.plugin_name, push.key
@@ -630,7 +630,7 @@ fn request_input_focus(window: &tauri::WebviewWindow) -> Result<(), String> {
         let s = state().lock().unwrap();
         s.visible.then_some(s.visible_since)
     }
-    .filter(|_| crate::attention::floating_hidden().is_none())
+    .filter(|_| crate::foundation::attention::floating_hidden().is_none())
     .ok_or("悬浮窗现在无法接收输入")?;
     #[cfg(windows)]
     {
@@ -826,8 +826,8 @@ fn follow_cursor(app: &AppHandle, hwnd: windows::Win32::Foundation::HWND) -> boo
 #[cfg(windows)]
 fn remember_position(app: &AppHandle, window: &tauri::WebviewWindow) {
     let (Some(rect), Some((area, _))) = (
-        crate::screen_corner::shown_rect(window),
-        crate::screen_corner::window_area(window),
+        crate::foundation::screen_corner::shown_rect(window),
+        crate::foundation::screen_corner::window_area(window),
     ) else {
         return;
     };
@@ -840,7 +840,7 @@ fn remember_position(app: &AppHandle, window: &tauri::WebviewWindow) {
         Ok(())
     }) {
         Ok(updated) => {
-            crate::screen_corner::set_free(LABEL, true);
+            crate::foundation::screen_corner::set_free(LABEL, true);
             log::log(&format!(
                 "悬浮窗：拖到了 {:?} ({}, {})（万分之一）",
                 position.corner, position.x, position.y

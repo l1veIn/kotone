@@ -60,7 +60,7 @@ fn build_menu(
 
 /// 跟着运行时状态更新托盘菜单：本地 / 在线切换时重建，相位变化时改文案。
 /// 菜单操作会切到主线程同步执行：调用时不能持有任何锁（主线程也可能正在推送状态）。
-pub fn sync(app: &AppHandle, status: &crate::runtime::RuntimeStatus) {
+pub fn sync(app: &AppHandle, status: &crate::foundation::runtime::RuntimeStatus) {
     let Some(tray_state) = app.try_state::<TrayState>() else {
         return;
     };
@@ -126,21 +126,21 @@ pub fn setup_tray(app: &AppHandle<tauri::Wry>) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open-main" => show_window(app, "main"),
             "stop-all" => {
-                crate::stop::stop_everything(app, "托盘「停下」");
+                crate::foundation::stop::stop_everything(app, "托盘「停下」");
             }
             "toggle-local-asr" => {
                 // 按当前相位异步启动/停止（避免阻塞菜单事件循环）；
                 // 文案更新统一走 runtime 状态推送（snapshot_and_emit）
                 let running = app
-                    .try_state::<crate::runtime::RuntimeManager>()
+                    .try_state::<crate::foundation::runtime::RuntimeManager>()
                     .map(|rt| rt.phase() == kotone_core::runtime::RuntimePhase::Running)
                     .unwrap_or(false);
                 let handle = app.clone();
                 tauri::async_runtime::spawn(async move {
                     let result = if running {
-                        crate::runtime::stop(&handle).await
+                        crate::foundation::runtime::stop(&handle).await
                     } else {
-                        crate::runtime::start(&handle).await
+                        crate::foundation::runtime::start(&handle).await
                     };
                     if let Err(e) = result {
                         kotone_core::log::log(&format!("tray toggle local asr failed: {e}"));
@@ -164,7 +164,7 @@ pub fn setup_tray(app: &AppHandle<tauri::Wry>) -> tauri::Result<()> {
 pub fn refresh(app: &AppHandle) {
     let (Some(state), Some(rt)) = (
         app.try_state::<crate::SharedState>(),
-        app.try_state::<crate::runtime::RuntimeManager>(),
+        app.try_state::<crate::foundation::runtime::RuntimeManager>(),
     ) else {
         return;
     };

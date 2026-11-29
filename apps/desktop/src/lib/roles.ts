@@ -1,5 +1,5 @@
 // 可切换的角色（琴音是默认的）：每个角色各一份名字、头像、性格、声音、唤醒词；记忆、技能、设置共用。
-// 后端：apps/desktop/src-tauri/src/roles.rs（规则在 crates/kotone-agent/src/roles.rs，
+// 后端：apps/desktop/src-tauri/src/companion/roles.rs（规则在 crates/kotone-agent/src/roles.rs，
 // 唤醒词在 crates/kotone-stt/src/wake_word.rs）。角色卡格式照 Character Card V2。
 // 浏览器预览用内存里的示例角色；唤醒词检查只做长度和汉字的粗查（真实的拼音检查在桌面版）。
 import { invoke } from "@tauri-apps/api/core";

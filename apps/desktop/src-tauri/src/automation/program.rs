@@ -15,9 +15,9 @@ use kotone_script::{
 use tauri::AppHandle;
 
 use super::{images_dir, Confirmed, ToolRules, MAX_IMAGE_SIDE};
-use crate::game_session::GameSession;
-use crate::ocr_engines::ocr_image;
-use crate::tool_call::{self, By};
+use crate::foundation::game_session::GameSession;
+use crate::foundation::ocr_engines::ocr_image;
+use crate::foundation::tool_call::{self, By};
 
 /// `say()` 最长多久（排队等她的输出队列也算在里面；以前播报循环的投递上限，ADR 045 D3）。超过就停下这句、记失败。
 pub(super) const SAY_LIMIT: Duration = Duration::from_secs(240);
@@ -156,7 +156,7 @@ impl DesktopHost {
     /// 一把输入锁（ADR 041 D4）：每一下按键、打字、点击各拿一次，不和发到游戏的字、`game.act` 交错。
     /// 松开（`key_up` / `mouse_up` / 结束时全部松开）不拿锁，永远不会因为排队卡住一个按着的键。
     fn input(&self) -> Result<InputGuard, String> {
-        crate::game_chat::input_lock(&self.app)
+        crate::foundation::game_chat::input_lock(&self.app)
             .acquire_for(InputUser::Program)
             .map_err(|busy| busy.to_string())
     }
@@ -353,7 +353,7 @@ impl ScriptHost for DesktopHost {
             id: id.to_string(),
             for_game: None,
         });
-        let outcome = crate::game_chat::entry(&self.app)
+        let outcome = crate::foundation::game_chat::entry(&self.app)
             .send(request)
             .map_err(|failure| failure.to_string())?;
         match outcome.stopped {
@@ -470,7 +470,7 @@ impl ScriptHost for DesktopHost {
             SAY_LIMIT,
             SAY_GRACE,
             move |token| async move {
-                crate::assistant::deliver_text_with(&app, text, kinds, token)
+                crate::companion::assistant::deliver_text_with(&app, text, kinds, token)
                     .await
                     .map(|_| ())
             },
@@ -484,7 +484,8 @@ impl ScriptHost for DesktopHost {
         let run_id = self.run_id.clone();
         tauri::async_runtime::spawn(async move {
             if let Err(e) =
-                crate::assistant::deliver_text(&app, text, vec![DeliveryKind::Danmaku]).await
+                crate::companion::assistant::deliver_text(&app, text, vec![DeliveryKind::Danmaku])
+                    .await
             {
                 kotone_core::log::log(&format!("automation {run_id}: 弹幕没能显示：{e}"));
             }
@@ -496,7 +497,7 @@ impl ScriptHost for DesktopHost {
     /// 附一条不叫模型的说明，她之后在对话里看得到。每条的 key 都是新的（`<执行记录 id>-<第几条>`）。
     fn push(&self, text: &str) -> Result<(), String> {
         let n = self.pushes.fetch_add(1, Ordering::SeqCst) + 1;
-        crate::agent::post_automation_push(
+        crate::companion::agent::post_automation_push(
             &self.app,
             self.action.automation_id.as_deref(),
             &self.action.name,
@@ -512,7 +513,7 @@ impl ScriptHost for DesktopHost {
         self.action.check_ask(text)?;
         let automation = self.action.automation_id.as_deref().unwrap_or_default();
         if let Some(event) = &self.action.event {
-            if !crate::games::take_ask(automation, &event.game) {
+            if !crate::plugins::game_library::games::take_ask(automation, &event.game) {
                 kotone_core::log::log(&format!(
                     "automation {automation}: 这局已经叫过她 {} 次，这次不交给她",
                     kotone_core::games::ASKS_PER_MATCH
@@ -521,7 +522,7 @@ impl ScriptHost for DesktopHost {
             }
         }
         let cancel = self.cancel.clone();
-        tauri::async_runtime::block_on(crate::agent::ask_from_automation(
+        tauri::async_runtime::block_on(crate::companion::agent::ask_from_automation(
             &self.app,
             &self.action.name,
             text,

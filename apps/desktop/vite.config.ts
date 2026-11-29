@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
 
 /**
- * 浏览器预览（dev:web、Playwright）里的插件 MCP App（ADR 039 D5）。桌面端由 Rust 的回环代理（src-tauri/src/app_proxy.rs）
+ * 浏览器预览（dev:web、Playwright）里的插件 MCP App（ADR 039 D5）。桌面端由 Rust 的回环代理（src-tauri/src/plugins/app_proxy.rs）
  * 在 127.0.0.1 的随机端口上给；这里也在 127.0.0.1 的随机端口上起一个小服务，照它的路径给：
  * `/<十六进制密钥>/sandbox|app|assets/<插件>/…`（端口不同 = 源不同，主窗口的 CSP `frame-src http://127.0.0.1:*` 也照样管着）。
  * 预览的前端从 `/__kotone/app-proxy` 问到它的地址（src/lib/ipc/pluginsMock.ts）。沙盒代理页就是桌面端那一个

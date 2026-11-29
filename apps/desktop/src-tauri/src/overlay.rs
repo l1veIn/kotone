@@ -67,7 +67,7 @@ pub fn can_show<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
         .degraded
         .load(Ordering::SeqCst)
         && settings.overlay.visibility != OverlayVisibility::Never
-        && crate::plugins::voice_input_on(&settings)
+        && crate::plugins::plugins::voice_input_on(&settings)
 }
 
 /// Called inside the settings transaction, before publishing an explicit
@@ -149,7 +149,7 @@ pub fn reconcile(app: &AppHandle, explicitly_enabled: bool) {
                         || (visibility == OverlayVisibility::Always
                             && handle.state::<crate::RuntimeManager>().phase()
                                 == kotone_core::runtime::RuntimePhase::Running);
-                    if show && !crate::attention::exclusive_fullscreen() {
+                    if show && !crate::foundation::attention::exclusive_fullscreen() {
                         crate::show_window_no_focus(&win);
                     } else {
                         crate::hide_window(&win);
@@ -352,7 +352,10 @@ pub fn set_visible<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>, visible: bo
             if visible && window.label() == "overlay" && !can_show(window.app_handle()) {
                 return;
             }
-            if visible && window.label() == "overlay" && crate::attention::exclusive_fullscreen() {
+            if visible
+                && window.label() == "overlay"
+                && crate::foundation::attention::exclusive_fullscreen()
+            {
                 return;
             }
             let result = (|| -> windows::core::Result<bool> {
@@ -473,7 +476,7 @@ pub fn show_hint(app: &AppHandle, title: &str, detail: &str) {
     if !can_show(app) {
         return;
     }
-    if crate::attention::exclusive_fullscreen() {
+    if crate::foundation::attention::exclusive_fullscreen() {
         log::log("overlay hint skipped: exclusive fullscreen game is active");
         return;
     }

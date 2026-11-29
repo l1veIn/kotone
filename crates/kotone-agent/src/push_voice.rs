@@ -1,4 +1,4 @@
-//! 语音推送谁先说（ADR 043 D3）：纯逻辑，桌面端（`apps/desktop/src-tauri/src/agent/push.rs`）照它排、用她的声音说。
+//! 语音推送谁先说（ADR 043 D3）：纯逻辑，桌面端（`apps/desktop/src-tauri/src/companion/agent/push.rs`）照它排、用她的声音说。
 //!
 //! 规矩（讨论记录第二节“同一时刻只说最要紧的一句，几十秒内不连着说”，ADR 043 D3 写成数字）：
 //!

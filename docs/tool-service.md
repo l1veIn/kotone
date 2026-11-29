@@ -562,12 +562,12 @@ kotone-cli tools call chat.track.ingest --args-file ingest.json
 | `crates/kotone-platform-windows/src/window_tools.rs` | EnumWindows 观察与 GDI 前台客户区捕获 |
 | `crates/kotone-platform-windows/src/tool_host.rs` | 会话 ID、进程身份、私有 DACL 写入与校验 |
 | `crates/kotone-tools` | 协议、能力目录、产物存储、调度、HTTP 服务端、发现、客户端 |
-| `apps/desktop/src-tauri/src/tool_service.rs` | 桌面 setup 启动、`RunEvent::Exit` 关闭 |
+| `apps/desktop/src-tauri/src/exits/tool_service.rs` | 桌面 setup 启动、`RunEvent::Exit` 关闭 |
 | `crates/kotone-cli/src/tools.rs`、`ocr.rs` | `tools` 子命令；`ocr status/install` |
 | `crates/kotone-tools/src/events.rs`、`agent_requests.rs`、`host.rs`、`service_app.rs` | 对外事件流与游标、用户请求状态机、桌面宿主端口、应用级工具 |
-| `apps/desktop/src-tauri/src/tool_service.rs`（`DesktopHost`）、`assistant.rs`（`RoutingHandler`、`deliver_text`） | 宿主实现：运行时启停、退出、回复交付、助手路由 |
+| `apps/desktop/src-tauri/src/exits/tool_service.rs`（`DesktopHost`）、`apps/desktop/src-tauri/src/companion/assistant.rs`（`RoutingHandler`、`deliver_text`） | 宿主实现：运行时启停、退出、回复交付、助手路由 |
 | `crates/kotone-platform-windows/src/detached.rs` | 不继承句柄的脱离式进程启动 |
 | `crates/kotone-cli/src/app.rs`、`mcp.rs` | `app status/launch/quit`；stdio MCP 服务器 |
 | `crates/kotone-tools/src/catalog_host.rs` | 配置类工具目录与 schema（`HOST_TOOLS`） |
-| `apps/desktop/src-tauri/src/tool_config.rs` | 配置类工具的桌面实现：调用设置页同一批命令函数、后台下载与事件、设置窗口刷新 |
+| `apps/desktop/src-tauri/src/exits/tool_config.rs` | 配置类工具的桌面实现：调用设置页同一批命令函数、后台下载与事件、设置窗口刷新 |
 | `integrations/skills/kotone` | Agent Skill（DSH 插件在独立仓库 `dsh-game-communicate`） |

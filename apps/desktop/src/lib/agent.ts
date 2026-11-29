@@ -1,6 +1,6 @@
 // 内置琴音 Agent（ADR 014 / 015）：对话、事件与权限询问。
 // 事件按 ACP 的会话更新设计（消息片段、思考片段、工具调用及状态、权限请求）。
-// 后端：apps/desktop/src-tauri/src/agent.rs。浏览器预览只展示示例对话，不调用任何 AI。
+// 后端：apps/desktop/src-tauri/src/companion/agent/mod.rs。浏览器预览只展示示例对话，不调用任何 AI。
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isTauri } from "./ipc";
@@ -540,7 +540,7 @@ export const starterPrompts = [
   { label: m.chat_starter_reminder(), text: m.chat_starter_reminder() },
 ];
 
-// ---------- 用量与费用（usage.jsonl，见 apps/desktop/src-tauri/src/usage.rs） ----------
+// ---------- 用量与费用（usage.jsonl，见 apps/desktop/src-tauri/src/foundation/usage.rs） ----------
 
 export interface UsageTotals {
   requests: number; inputTokens: number; cacheHitTokens: number; outputTokens: number;

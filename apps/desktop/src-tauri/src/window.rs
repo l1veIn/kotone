@@ -9,11 +9,11 @@ use super::*;
 /// 走对称的 `hide_window`（见下），不能混用 Tauri 的 hide()/show()。
 ///
 /// 显示的是屏幕角落的小窗（悬浮窗、气泡、消息提示）时，同一个角上被它叠上的外面的小窗跟着让开
-/// （[`crate::screen_corner::shown`]）。
+/// （[`crate::foundation::screen_corner::shown`]）。
 #[cfg(windows)]
 pub(crate) fn show_window_no_focus<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>) {
     overlay::set_visible(win, true);
-    crate::screen_corner::shown(win);
+    crate::foundation::screen_corner::shown(win);
 }
 
 /// 隐藏窗口（与 show_window_no_focus 对称的原始 Win32 路径）。
@@ -41,7 +41,7 @@ pub(crate) fn show_and_focus<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>) {
     let _ = AsRef::<tauri::Webview<R>>::as_ref(win).set_focus();
 }
 
-/// 想让玩家之后看到、但现在不能拿前台的窗口（[`crate::attention::present`]）：没显示的放到所有窗口最后面、
+/// 想让玩家之后看到、但现在不能拿前台的窗口（[`crate::foundation::attention::present`]）：没显示的放到所有窗口最后面、
 /// 不激活地显示（盖不到游戏，也点不到它）；然后闪任务栏按钮，闪完按钮一直亮着，等玩家切出来点它。
 /// 已经显示着的（包括最小化了的）不动，只闪任务栏。
 ///
@@ -83,7 +83,7 @@ pub(crate) fn show_behind<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>) {
 #[cfg(not(windows))]
 fn show_window_no_focus<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>) {
     let _ = win.show();
-    crate::screen_corner::shown(win);
+    crate::foundation::screen_corner::shown(win);
 }
 
 #[cfg(not(windows))]
