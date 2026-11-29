@@ -2,7 +2,7 @@
 
 落在：**插件**（插件桥）。插件只有一种：照“Kotone 插件标准”写的 MCP 服务器。插件桥 = 这份标准 + 官方 Rust SDK（`kotone-plugin`）。内置插件编进 Kotone、第三方单独起进程，两者用同一套接口（原则 5，待办 4 的前半）。
 
-状态：提议（2026-11-29）· 第 3 步第 1 期 · 依赖：第 2 步全部（ADR 055–064）
+状态：已采纳（2026-11-29）· 第 3 步第 1 期 · 依赖：第 2 步全部（ADR 055–064）
 
 ## 玩家能看到什么变化
 
@@ -35,7 +35,7 @@
 2. **官方 Rust SDK**：`crates/kotone-plugin`，替掉 `kotone-plugin-api` 和 `kotone-remote-plugin`。
    - `kotone-plugin`（默认）：标准里的类型 + 写插件用的 SDK，**不依赖 `kotone-core`**。插件只依赖它（文件夹规矩 2）。
    - `kotone-plugin` 的 `host` 特性：Kotone 这边的宿主实现，依赖 `kotone-core`，只有外壳打开它。
-   - Python SDK 先不做（锚点“开工前查漏”）。锚点文件夹那一节还写着“Rust 库 + Python 包”，两处不一致，请玩家定（见这一轮给玩家看的那一页）。
+   - Python SDK 先不做（锚点“开工前查漏”）。锚点文件夹那一节原来写着“Rust 库 + Python 包”，玩家 2026-11-29 定了改成“Rust 库”。
 
 **内置插件和第三方用同一套接口**：内置插件编进 Kotone，经进程内的 MCP 传输（内存里的一对管道）和宿主说话；第三方经 stdio 或 Streamable HTTP。插件代码看不出区别。
 
