@@ -1,7 +1,7 @@
 # 英雄联盟插件（`lol`）
 
-像 LeagueAkari 那样查这局 10 个人的战绩（隐藏了身份的人、电脑也列出来，只有英雄）、记对面交的召唤师技能；给游戏中心报英雄联盟的对局阶段和局内的事。插件只说“是什么”（数字、出处），谁是突破口这类评价归她（[ADR 043](../../docs/adr/043-plugin-shape-and-pushes.md) D2）。
-决定和实测见 [ADR 035](../../docs/adr/035-lol-tools.md)（工具）、[ADR 036](../../docs/adr/036-game-state-and-events.md)（游戏中心）、[ADR 038](../../docs/adr/038-kotone-and-apps.md)（插件），计划见 [插件重构计划](../../docs/plugin-refactor.md)。
+像 LeagueAkari 那样查这局 10 个人的战绩（隐藏了身份的人、电脑也列出来，只有英雄）、记对面交的召唤师技能；给游戏中心报英雄联盟的对局阶段和局内的事。插件只说“是什么”（数字、出处），谁是突破口这类评价归她。
+插件在 Kotone 里是哪一块、以后要怎么改，见[锚点](../../docs/what-is-kotone.md)。
 
 ## 有什么
 
@@ -15,10 +15,15 @@
 | 界面文字（`plugin_lol_*`，中文要和 `plugin.toml` 一致，有测试） | `messages/` |
 | 页面的测试（桌面端的 Playwright 一起跑） | `e2e/` |
 | 网上的统计（腾讯 101、aramhex-data、外号和名字表、OP.GG）和它的工具 `lol.champion` / `lol.tier` | `src/stats/`、`src/stats_tools.rs` |
-| 推送：选英雄卡片、海斗三选一的卡片 + 语音（照 aramhex 的判断规则，本地文字识别，只看名字那一横条；原来的两个覆盖层，ADR 043 D7）；对局中的提醒（关键等级（到 6 级；卡萨丁、天使、蒙多 16 级，船长 13 级）、出成装了（对面的出声，队友和你自己的只显示一行）和第一次有重伤（不管你玩什么英雄）、技能转好、资源快刷（说几点刷，快速模式 Swiftplay 不报）、对面阵亡（还要 30 秒以上才复活的到 3 个），语音 + 一行；你阵亡时对面装备的卡片）和等级、装备两类事件（B 轮）；开局战绩、这局总结 | `src/pushes.rs`、`src/pushes/`（`alerts.rs` 是对局中的提醒）、`app/src/pages/ChampSelect.svelte`、`AugmentPick.svelte`、`EnemyBuild.svelte`、`AugmentOcr.svelte`；`src/watcher/auto_cards.rs` |
+| 推送：选英雄卡片、海斗三选一的卡片 + 语音（照 aramhex 的判断规则，本地文字识别，只看名字那一横条；原来的两个覆盖层）；对局中的提醒（关键等级（到 6 级；卡萨丁、天使、蒙多 16 级，船长 13 级）、出成装了（对面的出声，队友和你自己的只显示一行）和第一次有重伤（不管你玩什么英雄）、技能转好、资源快刷（说几点刷，快速模式 Swiftplay 不报）、对面阵亡（还要 30 秒以上才复活的到 3 个），语音 + 一行；你阵亡时对面装备的卡片）和等级、装备两类事件（B 轮）；开局战绩、这局总结 | `src/pushes.rs`、`src/pushes/`（`alerts.rs` 是对局中的提醒）、`app/src/pages/ChampSelect.svelte`、`AugmentPick.svelte`、`EnemyBuild.svelte`、`AugmentOcr.svelte`；`src/watcher/auto_cards.rs` |
 | 页面的数据（这局、战绩、单局详情；图只给 id 和客户端路径） | `src/pages.rs` |
 | 素材层：页面要的图（英雄、召唤师头像、段位、海克斯、装备、技能、符文），见下面“素材” | `src/client/assets.rs` |
 | 用录下来的真实数据离线跑三个工具的文字；真接口跑一遍统计 | `examples/render_probe.rs`、`examples/stats_probe.rs` |
+
+## 推送和自带的自动化
+
+- **推送**：清单 `plugin.toml` 里 11 条 `[[pushes]]`（上表“推送”一行），规则写死在 Rust 里，玩家只能在插件页「设置 → 推送」里整条开关。[锚点](../../docs/what-is-kotone.md)第 8 项定了要拆成三份：事实变成事件，规则变成插件自带的自动化，说话、弹卡片走地基的输出。
+- **自带的自动化**：清单里的 `[[automations]]`，现在有一条 `builtin-lol-game-end-cheer`（“英雄联盟这局打得特别好或特别差时她说几句”，默认开，按 `lol.game_end` 触发，见下面“这局结算了”）。本体按 id 只装一次，玩家删了不装回；在「自动化」页可以关。
 
 ## 数据从哪来
 
@@ -26,13 +31,13 @@
 | --- | --- | --- |
 | `client` 读客户端数据 | 英雄联盟客户端的本机接口（LCU，端口和令牌从 `LeagueClientUx.exe` 的命令行读，不用管理员）和局内接口（Live Client Data，`127.0.0.1:2999`）。只读，只连 127.0.0.1 | 开 |
 | `stats` 用网上的统计 | 腾讯 101 / 掌盟（`mlol.qt.qq.com`，峡谷强度、克制、出装、符文、加点，海斗英雄榜和海克斯榜）；[czgreat/aramhex-data](https://github.com/czgreat/aramhex-data)（海斗英雄 × 海克斯胜率，**CC BY-NC 4.0**，运行时下载、页面上署名、不能商用）；腾讯 `game.gtimg.cn` 的英雄外号和装备、符文、召唤师技能名字。按需请求，缓存在插件目录 | 开 |
-| `opgg` 用 OP.GG 的数据 | OP.GG 官方 MCP（`mcp-api.op.gg/mcp`）：页面上把来源标签换成 OP.GG、她查的时候才请求，最多同时 2 个，存 24 小时，标签上放 OP.GG 的字标和 op.gg 的链接（[issue #26](https://github.com/opgginc/opgg-mcp/issues/26) 里答应的用法；ADR 043 D9 起不再等回复） | 开 |
+| `opgg` 用 OP.GG 的数据 | OP.GG 官方 MCP（`mcp-api.op.gg/mcp`）：页面上把来源标签换成 OP.GG、她查的时候才请求，最多同时 2 个，存 24 小时，标签上放 OP.GG 的字标和 op.gg 的链接（[issue #26](https://github.com/opgginc/opgg-mcp/issues/26) 里答应的用法；不再等回复） | 开 |
 | `control` 操作客户端 | 照 LeagueAkari 自动接受对局、自动选 / 禁英雄，她替你接受 / 选 / 禁（`lol.client`）。写客户端的本机接口 | **关** |
-| `chat` 在客户端里发聊天 | 发到游戏（ADR 041 第 2 期）：客户端在前台时（选英雄、房间里），你的语音输入和她替你发的话经客户端的聊天接口发（`POST /lol-chat/v1/conversations/{id}/messages`），不按键；几行连成一条。只在有人要发时发。要 `client` 也开着。见下面“发到游戏” | 开 |
+| `chat` 在客户端里发聊天 | 发到游戏：客户端在前台时（选英雄、房间里），你的语音输入和她替你发的话经客户端的聊天接口发（`POST /lol-chat/v1/conversations/{id}/messages`），不按键；几行连成一条。只在有人要发时发。要 `client` 也开着。见下面“发到游戏” | 开 |
 
 设置在 `config.json` 的 `plugins.lol`（`enabled`、`sources.client`）。以前的 `lol.enabled` 读进来时搬到 `plugins.lol.sources.client`。
 
-## 发到游戏（ADR 041 第 2 期，`src/chat.rs`）
+## 发到游戏（`src/chat.rs`）
 
 清单 `[[send_to_game]]` 登记 `LeagueClientUx.exe`：前台（语音输入：开始收音的那个窗口）是英雄联盟客户端时，本体的“发到游戏”入口把整理好的几行交给这个插件，不拿输入锁、不等修饰键、不切窗口。对局里（`League of Legends.exe` 在前台）不归这里，本体照游戏配置按键（英雄联盟的 Enter / Shift+Enter、行间 65 毫秒）。
 
@@ -41,10 +46,10 @@
 - **频道**：选英雄、房间只有自己这边看得到（`team`）；自定义对局（房间的 `gameConfig.isCustom`、选英雄的 `isCustomGame`）两边都看得到（`all`）。要的频道和这里一样才发，否则不发（“发给更多人不退”）。
 - **多行**：用换行连成一条发，请求体 `{"body": "...", "type": "chat"}`（照 LeagueAkari）。
 - **只发一次**：截止时间前一定返回；客户端回错误 = 没发；没在期限内回话 = 可能已经发出去了，照实说、不重发、也不退回按键。日志不记文字。
-- **出处**：照 LeagueAkari 的做法（`dev` 分支提交 `4f8981f8` 的 `in-game-send/send-executor.ts`、`league-client/lc-state/index.ts`），只学做法、不抄代码（ADR 039 D5）。
+- **出处**：照 LeagueAkari 的做法（`dev` 分支提交 `4f8981f8` 的 `in-game-send/send-executor.ts`、`league-client/lc-state/index.ts`），只学做法、不抄代码。
 - **还没在真客户端上核对**：客户端窗口的前台进程名、换行在选英雄聊天里怎么显示、10 行 × 200 字收不收、自定义对局和斗魂竞技场的选英雄聊天谁看得到、国服屏蔽词的表现。
 
-## 一键喊话（ADR 041 第 3 期，`src/watcher/shout.rs`）
+## 一键喊话（`src/watcher/shout.rs`）
 
 `lol.shout` 按这局已有的数据现生成几行（不调 AI、不现查），经宿主交给本体唯一的发话入口（`Host::send_to_game`，和 `game_chat.send` 同一个入口）：选英雄、房间里客户端在前台时又交回这个插件的客户端聊天接口发（上一节），对局里是本体照游戏配置按键。插件只生成内容、不按键。
 
@@ -59,7 +64,7 @@
 - 她也能用：你说“把对面闪现发出去”时一次调用；`preview: true` 只看会发什么。
 - 照 LeagueAkari 的“游戏内发送”预设学做法（`dev` 分支 `src/main/shards/in-game-send/` 的 `preset-controller.ts`、`send-executor.ts`），不抄代码。没做它的“打野偏好”和“自定义模板”。
 
-## 游戏事件和这局的数据（ADR 036、ADR 046）
+## 游戏事件和这局的数据
 
 插件报事实，判断在自动化：事件说“刚发生了什么”，这局现在的样子随时用 `lol.match` 查。事件登记在 `plugin.toml` 的 `[[events]]`（字段名 camelCase，`data` 里只放英雄名，不放玩家名），`src/event_catalog_tests.rs` 查报的和登记的对得上。
 
@@ -69,12 +74,12 @@
   - 每局第一份数据只记样子、之前的不补；中间没读到接口那段死了又复活的不补；看不出自己在哪边（观战）时不报；最多晚约 2 秒。
   - `lol.my_death` / `lol.my_respawn` 字段不变，由同一处报：`lol.my_death` 紧跟在自己那件 `lol.death`（`me = true`）后面。
   - 还没在真机上核对：守护天使、基兰大招、赛恩被动、艾尼维亚的蛋、扎克被动时 `isDead` 会不会闪一下（录的那把海斗是每 20 秒一份）。
-- **这局结算了**（`watcher/auto_cards.rs`，ADR 050 第 6 条）：`lol.game_end` 和“这局总结”同一时刻、同一份数据（单局详情）报，这条推送关着也报；自定义、训练、观战、重开局、60 秒还拿不到结果的不报。字段 `win`、`queue`、`durationSeconds`、`champion`（短名字）、`kills`、`deaths`、`assists`、`damageRank`（1 = 全队第一）、`pentaKill`（详情里有这一项才给）、`todayWinStreak` / `todayLossStreak`（算上这局，今天现在几连胜 / 几连败，另一个是 0；结算时读一次自己的战绩，读不到两个都不给）。内置自动化“英雄联盟这局打得特别好或特别差时她说几句”（`builtin-lol-game-end-cheer`，默认开；写在 `plugin.toml` 的 `[[automations]]`，本体照内置自动化的规矩装：只装一次、删了不装回）按它触发：赢了而且伤害全队第一、五杀、今天三连败以上才 `ask()` 交给她。
+- **这局结算了**（`watcher/auto_cards.rs`）：`lol.game_end` 和“这局总结”同一时刻、同一份数据（单局详情）报，这条推送关着也报；自定义、训练、观战、重开局、60 秒还拿不到结果的不报。字段 `win`、`queue`、`durationSeconds`、`champion`（短名字）、`kills`、`deaths`、`assists`、`damageRank`（1 = 全队第一）、`pentaKill`（详情里有这一项才给）、`todayWinStreak` / `todayLossStreak`（算上这局，今天现在几连胜 / 几连败，另一个是 0；结算时读一次自己的战绩，读不到两个都不给）。内置自动化“英雄联盟这局打得特别好或特别差时她说几句”（`builtin-lol-game-end-cheer`，默认开；写在 `plugin.toml` 的 `[[automations]]`，本体照内置自动化的规矩装：只装一次、删了不装回）按它触发：赢了而且伤害全队第一、五杀、今天三连败以上才 `ask()` 交给她。
 - **`lol.match` 的结构化数据**（`client/text.rs` 的 `match_data`，程序里 `tool("lol.match")` 拿到的就是它；字段名是约定，写在工具说明里）：`status`、`reason`（不是 `ok` 时：`loading` / `champ_select` / `not_in_game` / `client_closed`，或读不到的原因）、`mode`、`gameTime`（整数秒）、`score {ally, enemy}`、`alive {ally, enemy}`、`players[]`（我方在前）：`champion`、`alias`、`team`、`me`、`bot`、`level`、`kills`、`deaths`、`assists`、`cs`、`dead`、`respawnSeconds`、`position`、`spells[{key, name, readyAt?}]`、`items[{id, name}]`。接口给不出的不放：别人的金币、技能冷却、海克斯。没有页面，宿主不把它放进她的上下文、也不出卡片。
 
 ## 素材（图片）
 
-安装包里不带图（ADR 039 D6，[对标调研](../../docs/research/2026-11-25-lol-app-parity.md)第三节）。页面数据里只有 id 和客户端的资源路径（例如 `/lol-game-data/assets/v1/champion-icons/103.png`），页面自己决定从哪取：
+安装包里不带图。页面数据里只有 id 和客户端的资源路径（例如 `/lol-game-data/assets/v1/champion-icons/103.png`），页面自己决定从哪取：
 
 - Kotone 里：经回环代理交给 `src/client/assets.rs`，顺序是磁盘缓存（插件目录下的 `asset-cache/`，上限 64 MB，超了删最久没用的，14 天重新取）→ 客户端（开着、而且“读客户端数据”开着时，带本机令牌，只读）→ CommunityDragon → 页面显示占位。
 - 只放行 `/lol-game-data/assets/`、`/fe/lol-static-assets/`、`/fe/lol-shared-components/` 三个前缀下的图片（png / jpg / svg / webp，按内容认），路径里有 `..`、`%`、查询串的一律拒绝。不把客户端的别的接口转给页面：页面在沙盒里，转了等于让页面能操作客户端。
@@ -85,7 +90,7 @@
 
 **拳头的声明**（Riot Games “Legal Jibber Jabber”，https://www.riotgames.com/en/legal ）：Kotone isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.
 
-英雄、召唤师头像、段位、海克斯、装备、技能、符文的图属于拳头；Kotone 用了这些素材，拳头不认可、也不赞助 Kotone。同一份政策写着：在应用里用拳头的 IP 要有书面许可或有效的 API Key，Kotone 两样都没有（LeagueAkari、AramHex 也没有）。这一条写进英雄联盟 App 的风险提示，只提示，不拦着。不用拳头的商标和 logo（ADR 039 D5、D8）。
+英雄、召唤师头像、段位、海克斯、装备、技能、符文的图属于拳头；Kotone 用了这些素材，拳头不认可、也不赞助 Kotone。同一份政策写着：在应用里用拳头的 IP 要有书面许可或有效的 API Key，Kotone 两样都没有（LeagueAkari、AramHex 也没有）。这一条写进英雄联盟 App 的风险提示，只提示，不拦着。不用拳头的商标和 logo。
 
 ## 风险
 
@@ -97,7 +102,7 @@
 
 ## 在 Claude Desktop、Codex 里用
 
-英雄联盟插件本身就是一个独立的 MCP 服务器 + MCP App（ADR 039 D5）：`kotone.exe mcp` 是标准的 stdio MCP 服务器，Claude Desktop、Codex 这类宿主直接连它就能调英雄联盟的工具；会显示 MCP App 的宿主（Claude、ChatGPT、VS Code、Goose 等）还会把结果画成英雄联盟 App 的页面，和 Kotone 里显示的是同一份。
+英雄联盟插件本身就是一个独立的 MCP 服务器 + MCP App：`kotone.exe mcp` 是标准的 stdio MCP 服务器，Claude Desktop、Codex 这类宿主直接连它就能调英雄联盟的工具；会显示 MCP App 的宿主（Claude、ChatGPT、VS Code、Goose 等）还会把结果画成英雄联盟 App 的页面，和 Kotone 里显示的是同一份。
 
 **前提**：Kotone 在跑，而且开着工具服务（默认关：让外部 Agent 先调 `kotone_launch`，它会打开工具服务、在后台启动 Kotone；或者自己退出 Kotone → `kotone.exe config set toolService.enabled true` → 重新启动，见 [工具服务手册](../../docs/tool-service.md)第二节）。`kotone.exe mcp` 自己不带业务逻辑，每次调用都转给运行中的 Kotone：Kotone 里关掉英雄联盟插件或者某个数据开关，对应的工具和页面也就没了。
 

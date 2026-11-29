@@ -1,6 +1,6 @@
 # Kotone 开发指南
 
-当前架构见 [architecture.md](architecture.md)，统一用语见 [glossary.md](glossary.md)。早期设计和阶段验收已归档至 [development-history.md](archive/development-history.md)，其中的路线图和 API 草案不再作为当前规范。
+Kotone 是什么、分哪几块，见 [锚点](what-is-kotone.md)；统一用语见 [glossary.md](glossary.md)。旧的设计文档和 ADR 留在 git tag `docs-before-reset` 里，不作为当前规范。
 
 ## 环境与启动
 
@@ -13,6 +13,8 @@ pnpm dev
 
 `pnpm dev:web` 启动浏览器 mock UI，适合快速调整页面；它不连接真实热键、音频、注入或 Windows 语音。`cargo build -p kotone-cli` 构建无 Tauri 命令前端。桌面和 CLI 默认带 sherpa 与 VAD；真实 ASR 模型按需下载，不应为了普通单元测试下载大模型。
 
+本机模型（语音识别、VAD、唤醒、Kokoro、文字识别）一律跑在 CPU 上，代码里写死 `provider = "cpu"`：游戏开着时显卡被游戏占着，不要给它们加 GPU 推理。
+
 仓库存在 `.codegraph/` 时，理解或定位代码先用 `codegraph explore "问题或符号"`；不为完成任务自行建立索引。不要扫描用户配置、录音或密钥目录来代替测试夹具。
 
 ## 修改入口
@@ -24,12 +26,17 @@ pnpm dev
 | Windows 采音、热键、注入、语音 | `crates/kotone-platform-windows/src` |
 | AI 服务和凭据 | `crates/kotone-ai/src` |
 | 文本处理器 | `crates/kotone-postprocess/src` |
+| 她（工具目录、权限、提示词、角色、后台的事） | `crates/kotone-agent`；桌面端 `apps/desktop/src-tauri/src/agent/`；后台的事用的命令和文件工具 `crates/kotone-exec` |
+| 自动化（Luau 沙盒、已保存的自动化、调度） | 沙盒 `crates/kotone-script`；库和调度 `crates/kotone-core/src/automation.rs`、`automation/`；桌面端 `apps/desktop/src-tauri/src/automation/` |
+| 插件 | 每个插件 `plugins/<id>/`（清单 `plugin.toml`、`src/`、页面 `ui/`、文案 `messages/`、测试 `e2e/`）；插件契约 `crates/kotone-plugin-api`；宿主 `apps/desktop/src-tauri/src/plugins.rs`、`plugins_cmd.rs`；第三方插件 `crates/kotone-remote-plugin`、`remote_plugins.rs` |
+| 游戏中心（阶段、游戏事件、自动化的 `on`） | 纯数据和匹配 `crates/kotone-core/src/games.rs`；分发和 `generic` 适配器 `apps/desktop/src-tauri/src/games.rs` |
+| 发到游戏（入口、输入锁） | `crates/kotone-core/src/send_to_game.rs`、`send_to_game/`、`input_lock.rs`；桌面端 `apps/desktop/src-tauri/src/game_chat.rs` |
 | 桌面组合与 IPC | `apps/desktop/src-tauri/src`；前端 `lib/ipc.ts` 命令封装、`lib/ipc/contracts.ts` 类型、`lib/ipc/browserMock.ts` 浏览器实现、`lib/assistant.ts` 助手命令 |
 | 设置页面、悬浮窗、浏览器测试 | `apps/desktop/src/routes`、`apps/desktop/e2e` |
-| 命令行与评测目标解析 | `crates/kotone-cli/src/main.rs`、`crates/kotone-stt/src/eval.rs` |
+| 命令行与评测目标解析 | `crates/kotone-cli/src/lib.rs`（`main.rs` 只是入口）、`crates/kotone-stt/src/eval.rs` |
 | 本机 Agent 工具服务 | 端口 `crates/kotone-core/src/tools.rs`、`ocr.rs`；协议/存储/预处理/跟踪/服务端/客户端 `crates/kotone-tools`；OCR 后端与模型安装 `crates/kotone-ocr`；Windows 实现 `kotone-platform-windows/src/window_tools.rs`、`tool_host.rs`；桌面生命周期 `apps/desktop/src-tauri/src/tool_service.rs`；CLI `crates/kotone-cli/src/tools.rs`、`ocr.rs` |
 | 连外部 MCP 服务器（客户端） | `crates/kotone-mcp`（rmcp 上包一层：子进程 stdio、Streamable HTTP）；子进程的 Job Object `kotone-platform-windows/src/job.rs`；测试服务器 `kotone_mcp::testing`、`crates/kotone-mcp/examples/stdio_server.rs` |
-| 第三方插件的检查命令、兼容测试（插件标准） | 检查 `crates/kotone-remote-plugin/src/check.rs`，CLI `kotone-cli plugin check`（`crates/kotone-cli/src/plugin.rs`）；老插件快照 `crates/kotone-remote-plugin/tests/old-plugins/`，测试 `tests/old_plugins.rs`（快照不许为了让测试过而改，见 `docs/plugin-standard.md` 7.2） |
+| 第三方插件的检查命令、兼容测试 | 检查 `crates/kotone-remote-plugin/src/check.rs`，CLI `kotone-cli plugin check`（`crates/kotone-cli/src/plugin.rs`）；老插件快照 `crates/kotone-remote-plugin/tests/old-plugins/`，测试 `tests/old_plugins.rs`（快照不许为了让测试过而改：它们代表已经发出去的插件） |
 
 **配置兼容（2026-11-16 起）**：用户可能不升级，或升级后又装回旧版。旧版本读到某个字段里不认识的值时，会把整份 `config.json` 当作损坏、改名备份并恢复默认（0.1.13 即如此）。因此：已有字段只写旧版本认识的值，不扩展它的取值范围、不改变写法；新能力一律用新字段（旧版本会忽略未知字段）。例如在线语音写 `assistant.ttsModelId` 而不是给 `assistant.speechEngine` 加新值；声音编号在界面与接口上是 `提供方/声音`，落盘仍是 `kokoro:zf_001` 与不带前缀的 Windows 语音；陪玩路由落盘仍是 `reminders`。代价：旧版本保存配置时会丢掉它不认识的新字段。`kotone-core` 有对应的回归测试。
 
@@ -79,16 +86,28 @@ pnpm release:test
 
 GitHub 上（精确命令以工作流文件和 [发布清单](release-checklist.md) 为准）：
 
-- [ci.yml](../.github/workflows/ci.yml)：推 main、PR、手动时跑，三个 job 并行——Rust lint（fmt、clippy）、Rust test（全量）、Frontend（release 校验、`pnpm check`、`pnpm build:web`、Playwright）。只改 `docs/`、`website/`、`*.md` 的推送不跑（测试会读的术语表、助手手册、官网中文文案、`SKILL.md` 除外）。CI 里 `CARGO_BUILD_JOBS` 覆盖本机 `.cargo/config.toml` 的 `jobs = 1`（clippy 4、test 2）；Rust 缓存只在 main 上保存。
+- [ci.yml](../.github/workflows/ci.yml)：推 main、PR、手动时跑，三个 job 并行——Rust lint（fmt、clippy）、Rust test（全量）、Frontend（release 校验、`pnpm check`、`pnpm build:web`、Playwright）。只改 `docs/`、`website/`、`*.md` 的推送不跑（测试会读的术语表、根目录 README、官网中文文案、`SKILL.md` 除外）。CI 里 `CARGO_BUILD_JOBS` 覆盖本机 `.cargo/config.toml` 的 `jobs = 1`（clippy 4、test 2）；Rust 缓存只在 main 上保存。
 - [audit.yml](../.github/workflows/audit.yml)：依赖审计，锁文件变了时跑，另外每天定时一次；忽略的公告写在 `.cargo/audit.toml`。
 - [installer.yml](../.github/workflows/installer.yml)：debug NSIS 安装包，只在打包相关文件（Tauri 配置、`installer/`、图标、`Cargo.toml` / 锁文件、打进安装包的许可证文件等）变了时打。
 - [release.yml](../.github/workflows/release.yml)：推 `v*` tag 时打正式安装包。依赖审计、版本校验每次都跑；这个提交在 ci.yml 上三个 job 都绿了就不再跑一遍测试（CI 还在跑就等它，最多 25 分钟），查不到就照旧全跑。
 - 升级 Rust：单独一个提交只改 `rust-toolchain.toml` 的版本号，本机 `pnpm prepush` 过了再推。
 
+CI 里不能为了快砍掉的检查（2026-11-25 给 CI 提速时定的；它们本身都不慢，慢的是编译）：
+
+| 检查 | 在哪跑 | 为什么留 |
+| --- | --- | --- |
+| `crates/kotone-plugin-api/tests/boundaries.rs`、`event_boundaries.rs` | Rust test | 守插件边界：插件只依赖契约和允许的库、不碰全局钩子、不自己按键（只经“发到游戏”入口），游戏专用的事件名只在插件清单里登记。扫文件，毫秒级 |
+| `apps/desktop/e2e/terminology.spec.ts` | Frontend（Playwright） | 文案都在 messages 里、中英参数一致、“不说”一栏的词不出现。几秒 |
+| 配置迁移测试（如 `kotone-core` 的 `new_capabilities_never_write_values_old_versions_cannot_read`、热键表从旧字段迁移、旧字段搬进插件） | Rust test | 配置格式是单向门，见上面“配置兼容”。毫秒级 |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Rust lint | 拦过新工具链的弃用 API |
+| `cargo test --workspace` 全量 | Rust test | 测试本身只跑半分钟，砍测试几乎不省时间 |
+| Playwright 用户路径（`apps/desktop/e2e/`、`plugins/*/e2e/`） | Frontend | 唯一测到界面接线的地方 |
+| `release:verify`、`release:test`、`cargo fmt --check` | Frontend、Rust lint | 加起来不到 10 秒，fmt 挂过不止一次 |
+
 `pnpm build` 生成 release NSIS 安装包；用户配置与模型不会因为构建而迁移。
 
 ## 文档和发布
 
-行为变化在同一变更中更新当前手册。领域名词补 [术语表](glossary.md)，跨模块/数据边界变化补 [架构](architecture.md) 和 [隐私政策](../PRIVACY.md)，重要取舍新增 ADR。旧 ADR 保留历史正文，在开头标明修订或替代，并链接当前依据。
+行为变化在同一变更中更新当前手册。领域名词补 [术语表](glossary.md)，数据外发的变化补 [隐私政策](../PRIVACY.md)。碰到 [锚点](what-is-kotone.md) 第一层或第二层的改动先问玩家。重要取舍新增 ADR（编号从 055 起），开头先写一句这条落在哪一块（她 / 自动化 / 插件 / 地基）。
 
-版本与发布说明通过仓库脚本维护，按 [release-checklist.md](release-checklist.md) 走完整发布验收。研究报告记录核实日期和固定来源，不把测量样本成绩写成所有设备的性能承诺。
+版本与发布说明通过仓库脚本维护，按 [release-checklist.md](release-checklist.md) 走完整发布验收。不把测量样本成绩写成所有设备的性能承诺。

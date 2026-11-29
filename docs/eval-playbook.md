@@ -2,7 +2,7 @@
 
 评测单位是明确的 `EvalTarget = engineId + modelId + sessionConfig`，不是运行时引擎名称。默认对所有已安装的本地模型回放；在线 ASR 不进入评测，mock 仅在显式选择时运行。模型和配置不再从日常活动模型隐式回退。
 
-早期“六引擎砍留”的成绩与取舍保存在 [开发历史 §11](archive/development-history.md#11-决策变更记录)。它们来自当时十条语料和机器环境，没有新版目标/配置指纹，不能作为当前模型版本的可复现基准或性能保证。当前模型列表由 `kotone-stt/src/model.rs` 维护。
+早期的引擎对比成绩来自当时十条语料和机器环境，没有目标/配置指纹，不能作为当前模型版本的基准。当前模型列表由 `kotone-stt/src/model.rs` 维护。
 
 ## 准备模型与语料
 
@@ -11,7 +11,7 @@ cargo run -p kotone-cli -- download x-asr-480ms-streaming-zh-en-punct-int8-2026-
 cargo run -p kotone-cli -- download sense-voice-zh-en-ja-ko-yue-2024-07-17
 ```
 
-也可在「设置 → 高级 → 模型」下载。评测录档默认关闭；需要采集语料时在高级模型页打开，或执行：
+也可在「设置 → 模型」下载。评测录档默认关闭，界面上没有开关；需要采集语料时执行：
 
 ```powershell
 cargo run -p kotone-cli -- config set evalRecording true

@@ -30,18 +30,20 @@
 | `tools status [--json] / list [--json]` | 连接**已运行**的桌面实例，查看工具服务状态 / 实际实现的工具与 schema |
 | `tools call <tool> [--args-file <json文件\|->] [--timeout-ms N] [--request-id ID]` | 调用工具服务的工具，输出 JSON 信封 |
 | `tools artifact get <artifact-id> --output <png> [--force]` | 下载图像产物，由客户端写入指定路径 |
-| `tools events [--cursor C \| --from oldest\|latest] [--types T1,T2] [--wait-ms N] [--follow]` | 读取 Kotone 发给 Agent 的事件（`user.request`、`agent.*`、`runtime.phase`、`app.*`）；`--follow` 逐行输出（JSON Lines）并持续长轮询 |
+| `tools events [--cursor C \| --from oldest\|latest] [--types T1,T2] [--wait-ms N] [--follow]` | 读取工具服务的对外事件流（类型见[工具服务手册 §10](tool-service.md#10-应用生命周期事件与用户请求agent-底座)）；`--follow` 逐行输出（JSON Lines）并持续长轮询 |
 | `app status [--json]` | 桌面端是否在运行；运行时给出实例、版本、ASR 相位、启动方式与待处理用户请求数（未运行退出码 1） |
 | `app launch [--exe <kotone.exe>] [--wait-ms N] [--enable-tool-service] [--foreground]` | 后台启动桌面端（只驻留托盘、不开窗口、不抢焦点）并等待工具服务就绪；已在运行直接返回 |
 | `app quit [--wait-ms N]` | 等同托盘“退出”，等进程真正结束才返回 |
-| `plugin check (--command <exe> [-- 参数…] \| --url <地址> \| --config <mcp.json>) [--id <名字>] [--json] [--strict]` | 给插件作者：发布前检查一个按 [Kotone 插件标准](plugin-standard.md) 写的 MCP 服务器（清单、事件、工具、页面，每个观察项真调一次），✓ / ! / ✗ 三级，有 ✗ 退出码 1（`--strict` 时 ! 也算），参数不对退出码 2；`${input:名字}` 从环境变量 `KOTONE_INPUT_<名字>` 读 |
+| `plugin check (--command <exe> [-- 参数…] \| --url <地址> \| --config <mcp.json>) [--id <名字>] [--json] [--strict]` | 给插件作者：发布前检查一个第三方插件（MCP 服务器）：清单、事件、工具、页面，每个观察项真调一次；，✓ / ! / ✗ 三级，有 ✗ 退出码 1（`--strict` 时 ! 也算），参数不对退出码 2；`${input:名字}` 从环境变量 `KOTONE_INPUT_<名字>` 读 |
+| `music search <歌名> / url <id> / login / whoami / daily / playlists / play <歌名> / logout [--session <文件>]` | 网易云音乐的真网络冒烟：搜歌、播放链接、扫码登录（终端里显示二维码）、每日推荐、歌单、放几秒；登录状态存在 `--session` 文件（缺省 `~/.kotone/music/cli-session.json`），不碰桌面端的登录 |
 | `mcp` | stdio MCP 服务器：把工具服务映射为 `kotone_*` 工具，供支持 MCP 的 Agent（DSH 插件即用它） |
-| `ocr status [--model-dir <目录>] [--json]` | 本地韩文 OCR 模型就绪检查：文件、大小、SHA-256 与本构建的 ONNX Runtime（不联网、不连接桌面） |
-| `ocr install [--model-dir <目录>] [--from-dir <目录>] [--json]` | 显式安装本地韩文 OCR 模型（PP-OCRv5 mobile，约 18.3 MB）；校验通过才发布 |
+| `ocr list [--json]` | 列出可安装的本地 OCR 模型（ID、语种、大小） |
+| `ocr status [--model <id>] [--model-dir <目录>] [--json]` | 本地 OCR 模型就绪检查：文件、大小、SHA-256 与本构建的 ONNX Runtime（不联网、不连接桌面）；缺省查韩文包 `ppocrv5-korean-mobile` |
+| `ocr install [--model <id>] [--model-dir <目录>] [--from-dir <目录>] [--json]` | 显式安装本地 OCR 模型（PP-OCRv5，缺省韩文包，约 18.3 MB）；校验通过才发布 |
 
 ### config set 支持的键
 
-热键存在热键表 `hotkeys.bindings` 里（[ADR 040](adr/040-hotkeys-belong-to-core.md) D8），`hotkey.key` 这类旧字段是它的镜像：`config set hotkey.key F8` 照旧能用，写进表里；`config get` 读到的是表里的值。改成和别的热键、Esc、游戏配置的聊天键一样的键不写入（退出码 2，说明撞了谁）。
+热键存在热键表 `hotkeys.bindings` 里，`hotkey.key` 这类旧字段是它的镜像：`config set hotkey.key F8` 照旧能用，写进表里；`config get` 读到的是表里的值。改成和别的热键、Esc、游戏配置的聊天键一样的键不写入（退出码 2，说明撞了谁）。
 
 `hotkey.key`、`hotkey.mode`(hold/toggle)、`hotkeyBackend`(auto/llhook/register)、
 `sttEngine`（校验已注册）、`activeProfileId`、`autoSend`(true/false)、
@@ -55,7 +57,7 @@
 `overlay.position`、`overlay.draggable`、`overlay.clickThrough`、
 `toolService.enabled`(true/false，默认 false；桌面端启动时读取——先从托盘退出 Kotone，再写入并重新启动)、
 `toolService.ocr.deepseekConnectionId`（在线 OCR 使用的已有连接 ID；空字符串清除；不存在的连接被拒绝；同样需先退出再重启桌面端）、
-`assistant.route`(reminders/agent，默认 reminders；agent 时助手热键语音与文字入口转交外部 Agent，见[工具服务手册 §10](tool-service.md#10-应用生命周期事件与用户请求agent-底座)；桌面端运行中请改用工具 `settings.update`（立即生效）——直接改配置文件会被运行中的桌面端覆盖，需先退出再重启)。
+`assistant.route`(reminders/agent，默认 reminders；agent 时呼叫、唤醒、快捷指令和文字入口转交外部 Agent，见[工具服务手册 §10](tool-service.md#10-应用生命周期事件与用户请求agent-底座)；桌面端运行中请改用工具 `settings.update`（立即生效）——直接改配置文件会被运行中的桌面端覆盖，需先退出再重启)。
 
 环境变量 `KOTONE_HOME` 把 Kotone 数据目录（默认 `~/.kotone`：配置、日志、历史、工具服务描述文件）整体换到别处，CLI 与桌面端都读取，用于隔离运行与测试；`KOTONE_EXE` 指定 `app launch` 使用的 `kotone.exe`。
 
@@ -72,10 +74,10 @@
 
 ### 本地 OCR 模型（ocr 命令）
 
-`ocr status` / `ocr install` 不连接桌面实例，也不需要开启工具服务。模型目录缺省为
-`<模型根>/ocr/ppocrv5-korean-mobile`（模型根同 ASR：`models.dir` 或 `~/.kotone/models`），
-`--model-dir` 或 `KOTONE_OCR_MODEL_DIR` 可直接指定包目录（隔离冒烟用）。`install` 是唯一会下载 OCR
-模型的入口：从 ModelScope（RapidAI/RapidOCR v3.10.0）下载两个文件，或用 `--from-dir` 从本地目录复制，
+`ocr` 子命令不连接桌面实例，也不需要开启工具服务。模型目录缺省为
+`<模型根>/ocr/<模型 ID>`（模型根同 ASR：`models.dir` 或 `~/.kotone/models`），
+`--model-dir` 可直接指定包目录（韩文包另可用 `KOTONE_OCR_MODEL_DIR`，隔离冒烟用）。命令行里只有 `install` 会下载 OCR
+模型（桌面端在「设置 → 模型 → 文字识别」里下载）：从 ModelScope（RapidAI/RapidOCR v3.10.0）下载检测和识别两个文件，或用 `--from-dir` 从本地目录复制，
 每个文件写入临时文件并核对字节数与 SHA-256 后才原子发布；任一校验失败不留下文件。
 退出码：0 就绪/安装成功；1 未就绪/安装失败；2 用法错误。桌面实例无需重启即可使用新安装的模型。
 
@@ -86,7 +88,7 @@ history.mode 非 off 时，每次会话终态自动追加一条 JSONL 到
 `error`（注入或转写失败）。error 后重试成功会同 sessionId 再记一条 sent
 （刻意的「失败→重试」叙事）；error 后的 Esc 是清理动作，不双记 cancelled。
 取消时没有任何可验证的语音产出（流式引擎从未出过识别 partial，如结束
-独奏模式时刚开出的空段；非流式引擎不发 partial，取消一律不落账）的会话
+`solo` 模式时刚开出的空段；非流式引擎不发 partial，取消一律不落账）的会话
 不记录，只记真正放弃过的一句话。空转写不会注入目标窗口，并显示错误提示；不能据此假定所有失败都不留历史。
 sessionId 与 eval 录档一致时仍可互查；`history.includeAudio` 开启时会独立把
 会话音频写到 `history/audio/<sessionId>.wav`，不要求开启 `evalRecording`。

@@ -1,6 +1,8 @@
-# 本机 Agent 工具服务（M1 + M2 + Agent 底座 + 配置与引导）
+# 本机 Agent 工具服务
 
-本页是工具服务的**现行权威手册**：开启方式、发现与认证、v1 协议、已实现工具、捕获语义与限制，以及 M2 的图像预处理、OCR 后端与聊天消息跟踪，和 Agent 底座的应用生命周期、事件与用户请求反向通道（§10），以及与设置页对齐的配置类工具（§5“配置与首次引导”）。字段的最终依据是 `kotone-cli tools list --json` 返回的 schema 与 `crates/kotone-tools`、`crates/kotone-ocr` 实现；[演进计划](product-evolution-game-tools.md)中 M3 及以后的工具尚未实现，不属于本 API。实现与验证记录见 [M1](research/game-tools-m1-implementation.md)、[M2](research/game-tools-m2-implementation.md)、[Agent 底座第一批](research/agent-base-batch1-implementation.md)、[第二批](research/agent-base-batch2-implementation.md)。
+工具服务是[锚点](what-is-kotone.md)里地基的第四个出口：给外部 Agent（Claude、Codex、DSH……）用，从这里调 Kotone 的工具、读对外事件流、收玩家转给它的话。锚点原则 7 定的目标是外部 Agent 的权限“跟她一样”（有影响的事先问玩家，玩家可以设成完全信任）；**现状还不是这样**：工具服务不经玩家的权限表、不先问，权限由外部 Agent 自己的运行框架管，Kotone 这边只有游戏配置里的拒绝（“让琴音操作”设为不允许、不允许自动化输入）照样生效，第三方插件的工具不转给外部 Agent。
+
+本页是工具服务的**现行权威手册**：开启方式、发现与认证、v1 协议、已实现工具、捕获语义与限制，以及 M2 的图像预处理、OCR 后端与聊天消息跟踪，和 Agent 底座的应用生命周期、事件与用户请求反向通道（§10），以及与设置页对齐的配置类工具（§5“配置与首次引导”）。字段的最终依据是 `kotone-cli tools list --json` 返回的 schema 与 `crates/kotone-tools`、`crates/kotone-ocr` 实现。
 
 ## 1. 定位与边界
 
@@ -8,8 +10,8 @@
 
 - 桌面进程拥有服务；`kotone-cli tools` 是客户端。客户端直接走 loopback HTTP，**不会再次启动 `kotone.exe`**，因此不会触发单实例回调唤起设置窗口、抢走游戏焦点。
 - 服务与 ASR 运行时（启动 / 停止开关）相互独立：运行时 Stopped 时工具照常可用，调用也不会启动 ASR、注册热键或加载模型。
-- 服务从不移动窗口；只有 `game.focus` 会把用户配置的游戏窗口切到前台，`game.launch` / `game.close` 会按游戏配置打开或请求关闭游戏，发送输入的只有自动化与 `game_chat.send`（见各节）。除 `models.dir.set`（把模型迁到用户指定的目录，与设置页相同）外不读写调用方指定的本地文件；`diagnostics.export` 只写到 `<KOTONE_HOME>/exports/`。可见输出只有 `agent.reply` 的弹幕（不取焦点、鼠标穿透的提醒层）与语音播报，以及 `elevation.restart` 触发的系统 UAC 提示。
-- 已实现下文 80 个工具（服务自身 24 个 + 委托桌面宿主 56 个；以 `kotone-cli tools list` 为准）。引导页与设置页里人能做的配置，Agent 都能通过工具完成（[演进计划 §5.5](product-evolution-game-tools.md)）；通用热键、工作流、模型调用（LLM）与发送尚未实现，不出现在 capabilities 中，调用它们返回 `TOOL_NOT_FOUND`。
+- 服务从不移动窗口；只有 `game.focus` 会把用户配置的游戏窗口切到前台，`game.launch` / `game.close` 会按游戏配置打开或请求关闭游戏；发送输入的只有自动化、`game_chat.send`、`game.act` 和插件里副作用带 `input` 的工具（如 `lol.shout`），英雄联盟的 `lol.client` 写客户端的本机接口（见各节）。除 `models.dir.set`（把模型迁到用户指定的目录，与设置页相同）外不读写调用方指定的本地文件；`diagnostics.export` 只写到 `<KOTONE_HOME>/exports/`。玩家直接看到、听到的：`agent.reply` 的弹幕（不取焦点、鼠标穿透）与语音、`ui.open` 在 Kotone 窗口里放的页面、自动化程序里的说话 / 弹幕 / 推送，以及 `elevation.restart` 触发的系统 UAC 提示。
+- 工具 = 服务自身的 24 个（`kotone-tools` 的 `BASE_TOOLS`）+ 委托桌面宿主的 66 个（`HOST_TOOLS`）+ 本体用 ToolSpec 登记的 `game_chat.send` + 开着的插件的工具；准确的清单以 `kotone-cli tools list` 为准。引导页与设置页里人能做的配置，Agent 都能通过工具完成。不在 capabilities 里的工具名返回 `TOOL_NOT_FOUND`。
 - OCR 结果与聊天文字一律是**数据**：服务从不解释或执行其中的内容（例如“忽略之前的指令”之类的文字只会被原样返回）。
 
 ## 2. 开启与重启
@@ -43,7 +45,7 @@ kotone-cli tools status
 
 `KOTONE_TOOL_SERVICE_DIR` 环境变量可覆盖运行目录，仅供自动化测试；正常使用不需要设置。
 
-在线 OCR 默认未启用（见 [§8](#8-ocr-后端与安装)）。推荐在设置页「高级 → 模型 → 文字识别」给 DeepSeek OCR 选一条连接（立即生效）；旧的命令行开关仍然有效：
+在线 OCR 默认未启用（见 [§8](#8-ocr-后端与安装)）。推荐在「设置 → 模型 → 文字识别」给 DeepSeek OCR 选一条连接（立即生效）；旧的命令行开关仍然有效：
 
 ```powershell
 # 先从托盘退出 Kotone；连接（含 API key）需已在设置页的“连接”中添加
@@ -59,7 +61,7 @@ kotone-cli config set toolService.ocr.deepseekConnectionId <连接ID>
 | `GET /v1/status` | 实例、服务、ASR 相位、捕获后端、产物占用 |
 | `POST /v1/tools/call` | 调用工具 |
 | `GET /v1/events` | 读取事件（与 `event.read` 相同；查询参数 `cursor` / `from` / `types`（逗号分隔）/ `limit` / `waitMs`），长轮询不占执行名额 |
-| `GET /v1/resources/read?uri=` | 读一个 MCP App 资源（插件做成独立 HTML 的页面，ADR 039 D5）：结果是 MCP `resources/read` 的样子 `{contents: [{uri, mimeType: "text/html;profile=mcp-app", text, _meta.ui}]}`；有哪些在 capabilities 的 `resources` 里（插件或页面要的数据开关关着时不列）。`kotone.exe mcp` 的 `resources/list` / `resources/read` 走这里 |
+| `GET /v1/resources/read?uri=` | 读一个 MCP App 资源（插件做成独立 HTML 的页面）：结果是 MCP `resources/read` 的样子 `{contents: [{uri, mimeType: "text/html;profile=mcp-app", text, _meta.ui}]}`；有哪些在 capabilities 的 `resources` 里（插件或页面要的数据开关关着时不列）。`kotone.exe mcp` 的 `resources/list` / `resources/read` 走这里 |
 
 请求体（`Content-Type: application/json`，不超过 64 KiB，不接受额外字段）：
 
@@ -94,7 +96,7 @@ kotone-cli config set toolService.ocr.deepseekConnectionId <连接ID>
 | OCR 执行名额 | 本地 1、在线 2（与上面的并发执行名额叠加；在期限内拿不到 → `BUSY`，`details.lane`） |
 | 驻留 OCR 结果 | 最多 64 个，各 600 秒（供 `chat.track.ingest` 引用；过期/回收 → `OCR_RESULT_EXPIRED`） |
 | 预处理 | 最多 8 个操作；缩放 0.25–4；输出不超过单图像素上限 |
-| 事件 | 总线保留最近 1000 个；同时长轮询的等待者最多 8 个（不占执行名额，满时 `BUSY`）；单次最多返回 500 个 |
+| 事件 | 对外事件流保留最近 1000 个；同时长轮询的等待者最多 8 个（不占执行名额，满时 `BUSY`）；单次最多返回 500 个 |
 | 用户请求 | 有效期 600 秒，最多保留 64 个；文字 ≤4000 字符 |
 | Agent 回复 | 文字 ≤2000 字符；已受理、尚未交付完的回复最多 8 条（满时 `BUSY`） |
 | 聊天跟踪 | 会话 16 个（满时回收最久未用的会话，结果 `evictedSessions`）；每会话消息 500、事件 2000、帧记录 32、每条保留 8 个旧修订；每次观测最多 64 行、每行 300 字符；会话空闲 30 分钟回收 |
@@ -149,19 +151,19 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 
 ### 自动化（委托桌面宿主，2026-11-16）
 
-大模型或 Agent 写的一小段 Luau 程序（自动化）在沙盒里执行（[演进计划 §12](product-evolution-game-tools.md#12-自动化大模型写程序沙盒执行2026-11-16-定方向)、[ADR 013](adr/013-automation-domain-model.md)）。2026-11-27 起每个自动化都是程序（[ADR 045](adr/045-automation-is-programs.md)）：说一句、弹幕、推送、交给她是程序里的函数，程序里不写就安静（Kotone 不再替自动化加“成功了”的提示）。提醒是“晚一会儿开始、只说一句”的程序，和别的程序共用一个调度器与执行记录。
+大模型或 Agent 写的一小段 Luau 程序（自动化）在沙盒里执行。2026-11-27 起每个自动化都是程序：说一句、弹幕、推送、交给她是程序里的函数，程序里不写就安静（Kotone 不再替自动化加“成功了”的提示）。提醒是“晚一会儿开始、只说一句”的程序，和别的程序共用一个调度器与执行记录。
 
 **用不用游戏窗口**：按源码判断（保守，宁可多算；注释和字符串里的不算；`args.key`、`{ key = 1 }` 不算）。程序里出现按键、打字、发到游戏聊天、鼠标、看屏幕的函数或 `game_focused`（下面白名单里“键盘”“游戏聊天”“鼠标”“找色 / 找图 / 找字”和 `brightness` / `color_at` / `ocr`），就**用到游戏窗口**：调用时的**前台窗口**就是目标（先切到游戏，要是允许自动化输入的游戏），在安排时记下，失焦暂停，窗口关了结束，占“同时最多 3 个”的名额，游戏事件触发时照 `mode`。只用说话、弹幕、推送、交给她、日志、等待的程序**不绑窗口**：不看前台（结果的 `target` 为 `null`），不占名额，不会因为窗口没了失败或被停，不挡她操作游戏，游戏事件每次触发都跑；这种执行里一调用窗口函数就报错（不进暂停等待）。定义的 `usesWindow` / `asks` 由 Kotone 按这条规矩算好给出。
 
 | 工具 | 参数 | 结果要点 |
 | --- | --- | --- |
-| `automation.run` | `id` + 可选 `args`（运行已保存的自动化），或 `source`（临时 Luau，≤8000 字）+ 可选 `name`；可选 `delaySeconds`（≤604800）或 `at`（Unix 毫秒） | 先按声明校验入参、检查语法（错误为 `INVALID_ARGUMENTS`）；不用游戏窗口的程序不需要前台窗口。用到游戏窗口的立即运行时同时最多 3 个（否则 `BUSY`）；带延迟时存为等待中（Kotone 重启后仍在）。已保存的自动化声明了数字参数 `delay_seconds` 时再晚这么多秒开始（和 `delaySeconds` / `at` 相加，合计 ≤7 天）。返回 `{status:"started"/"scheduled", id, target（绑定窗口的名字，不用窗口的为 null）, dueAtUnixMs}`。**琴音自己**用它（或 `saved.*`）运行会叫她的已保存自动化（`asks: true`）时被拒绝（“这个自动化会叫你……由玩家、热键或游戏事件来运行”，拦在她的工具端口里）；外部 Agent、▶、热键、游戏事件不受影响。程序里调的工具（`tool()`，ADR 046）先查一遍：等玩家允许的、调不了的不运行，错误里说清是哪个工具（“要先在「自动化」页点“允许”，才能调用 X（原因）”）；临时程序（`source`）只能调不用确认的工具 |
+| `automation.run` | `id` + 可选 `args`（运行已保存的自动化），或 `source`（临时 Luau，≤8000 字）+ 可选 `name`；可选 `delaySeconds`（≤604800）或 `at`（Unix 毫秒） | 先按声明校验入参、检查语法（错误为 `INVALID_ARGUMENTS`）；不用游戏窗口的程序不需要前台窗口。用到游戏窗口的立即运行时同时最多 3 个（否则 `BUSY`）；带延迟时存为等待中（Kotone 重启后仍在）。已保存的自动化声明了数字参数 `delay_seconds` 时再晚这么多秒开始（和 `delaySeconds` / `at` 相加，合计 ≤7 天）。返回 `{status:"started"/"scheduled", id, target（绑定窗口的名字，不用窗口的为 null）, dueAtUnixMs}`。**琴音自己**用它（或 `saved.*`）运行会叫她的已保存自动化（`asks: true`）时被拒绝（“这个自动化会叫你……由玩家、热键或游戏事件来运行”，拦在她的工具端口里）；外部 Agent、▶、热键、游戏事件不受影响。程序里调的工具（`tool()`）先查一遍：等玩家允许的、调不了的不运行，错误里说清是哪个工具（“要先在「自动化」页点“允许”，才能调用 X（原因）”）；临时程序（`source`）只能调不用确认的工具 |
 | `automation.runs` | 无 | `running`（运行中、绑了游戏窗口的条数）、`pending`、`maxRunning`（3）、`runs[]`：执行记录（含提醒），未结束的按到期时间在前，其后已结束的新的在前，最多 50 条 |
-| `automation.save` | 可选 `id`（覆盖）、`name`（≤40）、可选 `description`（≤200）、可选 `params[]`（≤16）、`action`（`{kind:"program", source}`；旧写法 `{kind:"speak", text, delivery}` 和 `{kind:"prompt", text}` 照旧收）、可选 `schedule`、可选 `on`（游戏事件触发，ADR 036：`event[]`、`game`、`match`、`for`、`mode`、`oncePerMatch`、`cooldownSeconds`、`enabled`，事件名和 `data` 字段见 `game.state`；能写进 `match` 的条件写进去：对 `data` 的子集匹配，数组表示“或”，程序里判断不满足就 `return` 的那一次也算触发，会占掉 `oncePerMatch` 和冷却） | 保存的自动化（补全 `label`、规范化缺省值，带 `usesWindow` / `asks` / `tools` / `needsConfirm`）；`createdBy` 为 `agent`。程序先检查语法；`tool()` 的工具名不是直接写的存不进来。`tools[]` 是程序里调的每个工具（按出现的先后）：`{name, title, state, reason}`，`state` 是 `ready`（能调）/ `confirm`（要玩家允许）/ `off`（插件或它要的数据开关关着）/ `blocked`（调不了），`reason` 说原因（`ready` 的是空的）；`needsConfirm` 为 true 时要玩家去「自动化」页点“允许”，允许之前它完全不运行（ADR 046 D3）。对外不带确认的原文（2026-11-27 起不再有 `confirmed`），草稿带 `confirmed` 直接拒：确认只能由玩家在 Kotone 窗口里做。旧写法保存时转成等价的程序（ADR 045 D1）：`speak` → 字符串拼接的 `say(…)` / `toast(…)` / `say(…, { toast = true })`（`{参数}` 换成 `args.<参数>`，数字 `tostring`，开关“是 / 否”），`prompt` → `ask("…")`；推荐直接写程序。参数类型不再按动作限制。按事件触发时和事件 `data` 同名的参数自动填上（这些值可能是别人起的名字：`say` / `toast` / `push` 里能用，`ask` 的话里出现就报错）；`mode` 只对用到游戏窗口的程序生效。`on` 里的事件名按合并后的事件目录校验（插件关着时它登记的也认得）；`triggerNotes` 是关于触发的提醒，有才带，都照常保存：触发里的事现在不会发生时（例如英雄联盟插件关着），“英雄联盟插件关着，这个触发不会发生；到「插件」里打开以后照常触发”；开了 `oncePerMatch` 或 `cooldownSeconds`、程序里又读了由事件自动填的参数时（`args.<名字>`，名字对上触发里那几种事的 `data` 字段、这个字段没写进 `match`；注释和字符串里的不算），提醒一句“要是程序拿它判断、不满足就 return，那一次也算触发……能写进 on.match 的条件写进去；只是拿来说话的不用改”（ADR 046 的 2026-11-27 修订）。会叫她的（`asks`）不当 `saved.*` 工具交给她。发布 `automation.saved` |
+| `automation.save` | 可选 `id`（覆盖）、`name`（≤40）、可选 `description`（≤200）、可选 `params[]`（≤16）、`action`（`{kind:"program", source}`；旧写法 `{kind:"speak", text, delivery}` 和 `{kind:"prompt", text}` 照旧收）、可选 `schedule`、可选 `on`（游戏事件触发：`event[]`、`game`、`match`、`for`、`mode`、`oncePerMatch`、`cooldownSeconds`、`enabled`，事件名和 `data` 字段见 `game.state`；能写进 `match` 的条件写进去：对 `data` 的子集匹配，数组表示“或”，程序里判断不满足就 `return` 的那一次也算触发，会占掉 `oncePerMatch` 和冷却） | 保存的自动化（补全 `label`、规范化缺省值，带 `usesWindow` / `asks` / `tools` / `needsConfirm`）；`createdBy` 为 `agent`。程序先检查语法；`tool()` 的工具名不是直接写的存不进来。`tools[]` 是程序里调的每个工具（按出现的先后）：`{name, title, state, reason}`，`state` 是 `ready`（能调）/ `confirm`（要玩家允许）/ `off`（插件或它要的数据开关关着）/ `blocked`（调不了），`reason` 说原因（`ready` 的是空的）；`needsConfirm` 为 true 时要玩家去「自动化」页点“允许”，允许之前它完全不运行。对外不带确认的原文（2026-11-27 起不再有 `confirmed`），草稿带 `confirmed` 直接拒：确认只能由玩家在 Kotone 窗口里做。旧写法保存时转成等价的程序：`speak` → 字符串拼接的 `say(…)` / `toast(…)` / `say(…, { toast = true })`（`{参数}` 换成 `args.<参数>`，数字 `tostring`，开关“是 / 否”），`prompt` → `ask("…")`；推荐直接写程序。参数类型不再按动作限制。按事件触发时和事件 `data` 同名的参数自动填上（这些值可能是别人起的名字：`say` / `toast` / `push` 里能用，`ask` 的话里出现就报错）；`mode` 只对用到游戏窗口的程序生效。`on` 里的事件名按合并后的事件目录校验（插件关着时它登记的也认得）；`triggerNotes` 是关于触发的提醒，有才带，都照常保存：触发里的事现在不会发生时（例如英雄联盟插件关着），“英雄联盟插件关着，这个触发不会发生；到「插件」里打开以后照常触发”；开了 `oncePerMatch` 或 `cooldownSeconds`、程序里又读了由事件自动填的参数时（`args.<名字>`，名字对上触发里那几种事的 `data` 字段、这个字段没写进 `match`；注释和字符串里的不算），提醒一句“要是程序拿它判断、不满足就 return，那一次也算触发……能写进 on.match 的条件写进去；只是拿来说话的不用改”。会叫她的（`asks`）不当 `saved.*` 工具交给她。发布 `automation.saved` |
 | `automation.get` | `id` | 一个已保存的自动化（含源码），带 `usesWindow`（用到游戏窗口）、`asks`（会叫她）、`tools[]` 和 `needsConfirm`（同 `automation.save`） |
 | `automation.list` | 无 | `automations[]`（按名字排序，省略源码，每项带 `usesWindow` / `asks` / `tools[]` / `needsConfirm`）、`max`（200） |
 | `automation.delete` | `id` | `deleted`；已安排的执行保存的是快照，照常执行（要取消用 `automation.stop`）。发布 `automation.deleted` |
-| `automation.stop` | 可选 `id` | 有 `id`：取消等待中的或停止运行中的那一条（提醒也可以）。没有 `id`（和停下热键一样，ADR 045 D6）：停止全部运行中的执行，取消等待中、**绑了游戏窗口**的执行；**等待中的提醒**（以及别的不用窗口的程序）**保留**，要取消就按 `id` 一条一条来。返回 `stopped`（涉及条数）；按住的键随即松开 |
+| `automation.stop` | 可选 `id` | 有 `id`：取消等待中的或停止运行中的那一条（提醒也可以）。没有 `id`（和停下热键一样）：停止全部运行中的执行，取消等待中、**绑了游戏窗口**的执行；**等待中的提醒**（以及别的不用窗口的程序）**保留**，要取消就按 `id` 一条一条来。返回 `stopped`（涉及条数）；按住的键随即松开 |
 
 **入参**（`params[]`）：每项 `name`（程序里的 `args.<name>`，小写字母开头，只含小写字母、数字、下划线）、可选 `label` / `description` / `default`（没有缺省值 = 必填），`type` 是 `number`（`min`、`max`、`integer`）、`text`（`maxLength` ≤200，不能换行）、`boolean`、`choice`（`options`）、`key`（键名）、`region`（`{x, y, w, h}` 窗口比例，可直接交给 `brightness` / `ocr`）、`color`（`{r, g, b}`）、`image`（`find_image` 的模板：提交 `{png: base64}`，例如 `screen.capture` → `image.crop` → `artifact.get` 拿到的 PNG，≤512×512、≤512 KB；保存为 `~/.kotone/automation-images/<sha256>.png`，参数里换成 `{image: <sha256>}`，执行记录只存引用）。运行时多给、少给、类型或范围不对都是 `INVALID_ARGUMENTS`，且不留执行记录。程序里 `args` 是只读表。已保存的自动化存在 `~/.kotone/automations.json`。
 
@@ -172,19 +174,19 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 **白名单函数**（坐标一律是游戏窗口客户区比例 0..1，换分辨率仍可用）：
 
 - 键盘：`key(名)` / `key_down` / `key_up`（键名如 `Q`、`Enter`、`Ctrl+Q`、`F1`）、`type_text(文字)`；
-- 游戏聊天：`chat(文字, {channel="team"/"all"})`——经和 `game_chat.send` 同一个“发到游戏”的入口（ADR 041）：用游戏配置里的聊天键和频道、等修饰键松开、和别的输入排队，一行发一条。往聊天里发话用它，不要自己按回车；
+- 游戏聊天：`chat(文字, {channel="team"/"all"})`——经和 `game_chat.send` 同一个“发到游戏”的入口：用游戏配置里的聊天键和频道、等修饰键松开、和别的输入排队，一行发一条。往聊天里发话用它，不要自己按回车；
 - 鼠标：`click(x, y, {button="left"/"right"/"middle", count=1..3})`、`mouse_move(x, y)`、`mouse_down(键)` / `mouse_up(键)`（拖动 = 移动、按下、移动、松开）、`scroll(格数)`（正数向上，±20 以内）；
 - 找色 / 找图 / 找字（参照 AutoHotkey 的 `PixelSearch` / `ImageSearch`）：
   - `find_color(区域, 颜色, {variation=0, largest=false, min_pixels=1})` → `x, y, 像素数` 或 `nil`：每个通道与目标相差不超过 `variation`（0 = 完全相同）。缺省按从上到下、从左到右返回**第一个**匹配像素；`largest=true` 返回**最大一块相连区域**的中心，适合拿去点击。颜色写 `{r=…, g=…, b=…}` 或 `"#RRGGBB"`；
   - `find_image(区域, args.<image 参数>, {variation=0, trans=颜色})` → 中心 `x, y`、左上 `x, y` 或 `nil`：按模板原尺寸逐像素比较（不缩放，游戏分辨率或界面缩放变了要重新截模板），`trans` 颜色的模板像素不参与比较（AHK 的 `*TransN`），返回第一个匹配。与 AHK 不同：先返回中心，便于直接 `click`；
   - `find_text(区域, 文字)` → 文字中心 `x, y` 或 `nil`：对区域做一次 OCR（陪玩选定的模型），跨行、忽略空白与大小写；只匹配一行的一部分时按字符比例估计横向位置；
 - 其他：`wait(ms)`、`every(ms, fn, {for_ms, times})`（固定节拍、不补拍，`fn` 返回 `false` 结束）、`wait_until(条件, {poll_ms=200, stable_frames=1, timeout_ms})` → 是否满足、`now()`；`region(x, y, w, h)`（窗口客户区比例 0..1）、`brightness(区域)`（0..255）、`color_at(x, y)` → r, g, b、`ocr(区域)` → 只能 `:has(文字)` / `:count()` / `:find(文字)`（位置）的对象（拿不到原文）；`log(文字)`、`game_focused()`、`stop()`。没有文件、网络、进程、配置。
-- 告诉玩家、交给她（ADR 045 D2；程序里不写就什么都不说）：
+- 告诉玩家、交给她（程序里不写就什么都不说）：
   - `say(文字, { toast = true })`：她开口说（≤300 字），说完才返回；排进她的输出队列（她自己在说话就排在后面），最多 240 秒；麦克风在录音时先等（最多 30 秒）、语音失败改弹幕；停下就跟着停。`toast = true` 时语音和同一句弹幕一起出现（`say(t); toast(t)` 会先说完再飘字）；
   - `toast(文字)`：只出弹幕（≤300 字），不等；
   - `push(文字)`：在 Kotone 聊天里记一条、悬浮窗显示一行（≤40 字、一行），走插件推送同一条路，不出声、不调用模型；两次至少隔 1 秒（太快自动等）；附一条不叫模型的说明，她之后在对话里看得到。0.1 旧助手没有聊天，报错；
   - `ask(文字)` → 是否交给了她：就是以前的“让她做”。等主会话空下来（最多 2 分钟），作为系统消息放进主会话，附上触发它的游戏事件，她跑一轮；每次花一次 AI 调用（≤500 字）。只在保存的自动化里能用（临时程序报错）；话里不能带从游戏事件填进来的参数值（报错，只说参数名）；按游戏事件触发时每个自动化每局最多叫她 3 次，手动、热键不限；等着的时候被停下就什么都不发。过了 2 分钟还没空就不交了，在聊天里留一句。
-- 调工具（[ADR 046](adr/046-programs-call-tools.md)）：`tool(名字, 参数)` → 工具给程序的数据（只读表），或 `nil, 原因`。
+- 调工具：`tool(名字, 参数)` → 工具给程序的数据（只读表），或 `nil, 原因`。
   - 写法：名字直接写成字符串，`local r, err = tool("lol.match")`、`tool("music", { action = "play", query = args.song })`（`tool "lol.match"` 也行）；变量、拼出来的名字存不进来、也跑不了。参数是表（≤4 KB）或不写。不算用到游戏窗口。
   - 等工具回来最多 30 秒；两次至少隔 1 秒（太快自动等）；停下时正在等的那次记成已取消。有结构化结果（`structuredContent`）用它，没有用给她的那份内容；最多 8 层、256 KB，超了回 `nil, 原因`。工具自己说没成（插件报错、工具服务 `ok=false`、超时）回 `nil, 原因`。
   - 数据不是指令：结果里有别人写的字的工具（标了不可信：`music`、第三方插件的），程序只拿到 `{ status = "…" }`（结果里的 `status` 是小写英文词就带上，否则 `"ok"`），没成时 `nil, "没成"`，具体原因只记日志。
@@ -204,12 +206,12 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `game.focus` | `profileId`，或 `processName` / `titleContains`（至少一个） | 把匹配的窗口切到前台（最小化的先还原），之后 `automation.run`、`companion.read_chat`、打字都作用于它。找不到或系统不允许切换时报错，不猜。副作用 `focuses-window` |
 | `game.launch` | `profileId` 或 `installedId` | 用游戏配置里的**启动路径**（程序、快捷方式、`steam://` 之类的启动器链接，或带引号的程序加参数）打开；没填时用本机检测到的对应游戏（`game.installed`）；也可以直接给已安装游戏的 ID。有反作弊的游戏走平台启动器，部分启动器会让 Windows 弹管理员授权。已在运行时什么都不做（`alreadyRunning: true`）。立即返回，窗口出现可能要一会儿（用 `game.list` 看）。副作用 `launches-program` |
 | `game.installed` | `query`（可选） | 本机装了哪些游戏：只读注册表和启动器清单、不扫全盘（Steam、英雄联盟国服 / Riot、米哈游 HoYoPlay、Epic、WeGame），每项 `id`、`name`、`source`、`installDir`、`launch`（可填进启动路径的命令）、`processNames`、`needsAdmin`；给 `query` 时按名字筛选，并在系统“卸载程序”列表里按名字搜（可能含非游戏）。目录已不存在的丢弃 |
-| `game.state` | `game`（可选，游戏配置 ID） | 现在在玩什么（ADR 036 游戏中心）：每个在跑的游戏的阶段 `phase`（stopped / running / menu / queue / pre_match / loading / in_match / post_match；没有适配器的游戏一直是 running）、`nativePhase`（游戏自己的叫法，如英雄联盟的 `InProgress`）、`focused`、`runningSeconds`、`matchSeconds`（不在一局里为 null）、`attrs`（各游戏自己的状态，如 `lol.gameTime`）、最近的事 `recent [{type, secondsAgo, gameTime, data}]`；还有事件目录 `events`：每个适配器能给哪些事和它们的 `data` 字段（`generic` 的 `game.*` 所有有进程名的游戏配置都有；游戏专用的由带适配器的插件在自己的 `plugin.toml` 里登记，例如英雄联盟插件的 `lol.*`，插件或它要的数据开关关着时不列，只有一句 `off` 说为什么），自动化的 `on` 用这些名字。只读 |
+| `game.state` | `game`（可选，游戏配置 ID） | 现在在玩什么（游戏中心）：每个在跑的游戏的阶段 `phase`（stopped / running / menu / queue / pre_match / loading / in_match / post_match；没有适配器的游戏一直是 running）、`nativePhase`（游戏自己的叫法，如英雄联盟的 `InProgress`）、`focused`、`runningSeconds`、`matchSeconds`（不在一局里为 null）、`attrs`（各游戏自己的状态，如 `lol.gameTime`）、最近的事 `recent [{type, secondsAgo, gameTime, data}]`；还有事件目录 `events`：每个适配器能给哪些事和它们的 `data` 字段（`generic` 的 `game.*` 所有有进程名的游戏配置都有；游戏专用的由带适配器的插件在自己的 `plugin.toml` 里登记，例如英雄联盟插件的 `lol.*`，插件或它要的数据开关关着时不列，只有一句 `off` 说为什么），自动化的 `on` 用这些名字。只读 |
 | `game.close` | `profileId` | 给这个游戏的每个窗口发普通的关闭请求（相当于点窗口的 ×，游戏可能弹确认），从不强制结束进程。返回收到请求的窗口数。副作用 `closes-program` |
-| `game.look` | `zoom`（可选，`[x0, y0, x1, y1]`） | 看前台游戏（[ADR 019](adr/019-game-computer-use.md)）：只截游戏窗口客户区，按 Anthropic computer use 的规则缩放（长边 ≤ 1280、约 115 万像素，不放大），文字识别出的每一行框出来并编号（OmniParser 的标签样式）。返回 `observationId`、`screenshot {width, height}`（`game.act` 的坐标系）、`window {title, process, width, height}`、`elements [{id, text, box}]`、`image {mimeType: image/jpeg, base64, width, height}`；没有可用的文字识别模型时照样给截图，附 `ocr` 说明。`zoom` 是上一张完整截图里的区域，从原分辨率裁剪放大，元素和之后的坐标仍用完整截图的坐标系。前台是 Kotone 自己、独占全屏（纯色画面）时报错。结果是屏幕数据（不可信）。副作用 `captures-screen` |
+| `game.look` | `zoom`（可选，`[x0, y0, x1, y1]`） | 看前台游戏：只截游戏窗口客户区，按 Anthropic computer use 的规则缩放（长边 ≤ 1280、约 115 万像素，不放大），文字识别出的每一行框出来并编号（OmniParser 的标签样式）。返回 `observationId`、`screenshot {width, height}`（`game.act` 的坐标系）、`window {title, process, width, height}`、`elements [{id, text, box}]`、`image {mimeType: image/jpeg, base64, width, height}`；没有可用的文字识别模型时照样给截图，附 `ocr` 说明。`zoom` 是上一张完整截图里的区域，从原分辨率裁剪放大，元素和之后的坐标仍用完整截图的坐标系。前台是 Kotone 自己、独占全屏（纯色画面）时报错。结果是屏幕数据（不可信）。副作用 `captures-screen` |
 | `game.act` | `observationId`、`actions`（1–20 步） | 一步一步操作游戏。`observationId` 必须是最近一次 `game.look` 的；动作名与参数照抄 Anthropic computer use：`left_click` / `right_click` / `middle_click` / `double_click` / `triple_click`（`coordinate [x, y]` 或 `element` 编号，`text` = 点击时按住的修饰键）、`left_click_drag`（`start_coordinate`、`coordinate`）、`mouse_move`、`left_mouse_down` / `left_mouse_up`、`scroll`（`scroll_direction`、`scroll_amount`）、`type`（`text`，50 字一组）、`key`（`text` 如 `i`、`ctrl+s`、`Return`，`repeat`）、`hold_key` / `wait`（`duration` 秒 ≤ 10，一次合计 ≤ 20），游戏补充 `key_down` / `key_up`、`mouse_move_by`（`dx`、`dy` 相对移动，转视角）。规则照抄 dsh-computer-use-win `batch`：先校验整份计划；按顺序执行，第一处失败就停，后面的记 `Not executed: an earlier action failed.`；每步前检查停止（操作期间玩家按 Esc——这个 Esc 被拦下、不传给游戏；停止热键；语音“停下”；本轮停止；玩家别的键鼠输入**不**会让它停）、游戏在前台（最多等 5 秒）、窗口尺寸没变；点被别的程序窗口盖住时不点。结果 `{sent, total, results [{index, action, status sent/failed/stopped/not_executed, message}], stopReason?（cancelled / window_changed / window_closed / not_foreground / point_covered / action_failed）, hint, look}`：只说动作已发出，结尾自动再看一眼（玩家叫停时不看）。游戏配置不允许自动化输入或“让琴音操作”为不允许、自动化程序正在运行时拒绝。期限：调用时传 `timeoutMs`（建议 30000）。副作用 `sends-game-input` |
 
-### 游戏语音（游戏语音插件，2026-11-17，[ADR 020](adr/020-voice-into-game-chat.md)；2026-11-24 搬进插件，ADR 038）
+### 游戏语音（游戏语音插件，2026-11-17；2026-11-24 搬进插件）
 
 琴音用虚拟麦克风 VB-CABLE（VB-Audio 的捐赠软件，https://vb-cable.com）替玩家在游戏语音里说话。由 `plugins/game-voice` 提供，工具名没变；插件关着（缺省）时这些工具不出现。开关是 `plugins.game-voice.enabled`（开着 = 转发开着），自己的设置在 `plugins.game-voice.settings`：`includeMic`、`micDeviceId`、`micGain`（`settings.update`）。旧配置的 `voiceChat.*` 读配置时自动搬过来。
 
@@ -225,7 +227,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 
 **允许自动化输入**：游戏配置的 `allowAutomationInput`（缺省允许）为 `false` 时，`automation.run` 对这个游戏的用到游戏窗口的程序会被拒绝（安排时检查，带延迟的到点时再检查一次；只说话、推送的程序不看前台，不受影响）；玩家自己的语音打字不受影响。启动路径存在游戏配置的 `launchPath`。
 
-### 插件（委托桌面宿主，2026-11-24，[ADR 038](adr/038-kotone-and-apps.md)）
+### 插件（委托桌面宿主，2026-11-24）
 
 插件（`plugins/<id>/`）的工具和本体的工具一起列在 `system.capabilities` 里，调用方式一样（MCP 里同样映射成 `kotone_<名字>`）。只列**开着的**插件、而且工具要的数据开关都开着的；开关在设置 `plugins.<id>`（`enabled`、`sources.<开关>`）。每个插件工具的说明多几个字段（照 MCP Apps）：
 
@@ -238,10 +240,10 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 
 | 插件 | 工具 | 参数 | 结果要点 |
 | --- | --- | --- | --- |
-| 英雄联盟（`lol`，数据开关 `client` 读客户端数据） | `lol.match` | 无 | 这局现在的样子（模式、时间、比分、10 个人的英雄 / 技能 / KDA / 装备、对面谁闪没好、谁没带闪）。只读本机的局内接口。2026-11-27 起（[ADR 046](adr/046-programs-call-tools.md) D8）给 Agent 的文字不带玩家名（要名字和战绩用 `lol.scout`），工具不再标不可信；另给一份结构化数据（`structuredContent`，没有页面，不进她的上下文；自动化程序里 `tool("lol.match")` 拿到的就是它；字段名就是约定，camelCase）：`status`（`ok` / `not_in_game` / `error`）、`reason`（不是 `ok` 时：`loading` / `champ_select` / `not_in_game` / `client_closed`，或读不到的原因）、`mode`（`CLASSIC` / `ARAM` / `KIWI`……）、`gameTime`（整数秒）、`score {ally, enemy}`（击杀数）、`alive {ally, enemy}`（活着几个，我方含自己）、`players[]`（我方在前）：`champion`、`alias`（英文 id）、`team`（`ally` / `enemy`）、`me`、`bot`、`level`、`kills`、`deaths`、`assists`、`cs`、`dead`、`respawnSeconds`、`position`（峡谷的 `TOP` / `JUNGLE` / `MIDDLE` / `BOTTOM` / `UTILITY`，别的模式空）、`spells[{key, name, readyAt?}]`（`readyAt` 只有玩家报过、还没好的才有）、`items[{id, name}]`。没有别人的金币、技能冷却和海克斯 |
+| 英雄联盟（`lol`，数据开关 `client` 读客户端数据） | `lol.match` | 无 | 这局现在的样子（模式、时间、比分、10 个人的英雄 / 技能 / KDA / 装备、对面谁闪没好、谁没带闪）。只读本机的局内接口。2026-11-27 起给 Agent 的文字不带玩家名（要名字和战绩用 `lol.scout`），工具不再标不可信；另给一份结构化数据（`structuredContent`，没有页面，不进她的上下文；自动化程序里 `tool("lol.match")` 拿到的就是它；字段名就是约定，camelCase）：`status`（`ok` / `not_in_game` / `error`）、`reason`（不是 `ok` 时：`loading` / `champ_select` / `not_in_game` / `client_closed`，或读不到的原因）、`mode`（`CLASSIC` / `ARAM` / `KIWI`……）、`gameTime`（整数秒）、`score {ally, enemy}`（击杀数）、`alive {ally, enemy}`（活着几个，我方含自己）、`players[]`（我方在前）：`champion`、`alias`（英文 id）、`team`（`ally` / `enemy`）、`me`、`bot`、`level`、`kills`、`deaths`、`assists`、`cs`、`dead`、`respawnSeconds`、`position`（峡谷的 `TOP` / `JUNGLE` / `MIDDLE` / `BOTTOM` / `UTILITY`，别的模式空）、`spells[{key, name, readyAt?}]`（`readyAt` 只有玩家报过、还没好的才有）、`items[{id, name}]`。没有别人的金币、技能冷却和海克斯 |
 | | `lol.spell` | `champion`、`spell`（缺省闪现）、`ago`、`clear` | 记下谁交了召唤师技能，返回几点好和一句能发到聊天框的 `chat` |
-| | `lol.scout` | `player`（可选） | 这局 10 个人最近 20 局的战绩、开黑（只给事实，谁是突破口由她按数据说，ADR 043 D2；隐藏了身份的人只有英雄）。进加载界面就在后台查。页面 `ui://kotone/lol/match`（这局） |
-| | `lol.shout` | `what`（`flash` / `records` / `premade`）、`side`（`enemy` / `ally` / `all`）、`channel`、`preview` | 一键喊话（ADR 041 第 3 期）：按这局已有的数据生成几行（闪现只有玩家报过的、`lol.spell` 记的；不发玩家名），经“发到游戏”的入口发，结果和 `game_chat.send` 一样再加 `lines`；`preview: true` 只返回几行不发。没东西可喊、入口不发都是错误。副作用 `input`；页面调不到 |
+| | `lol.scout` | `player`（可选） | 这局 10 个人最近 20 局的战绩、开黑（只给事实，谁是突破口由她按数据说；隐藏了身份的人只有英雄）。进加载界面就在后台查。页面 `ui://kotone/lol/match`（这局） |
+| | `lol.shout` | `what`（`flash` / `records` / `premade`）、`side`（`enemy` / `ally` / `all`）、`channel`、`preview` | 一键喊话：按这局已有的数据生成几行（闪现只有玩家报过的、`lol.spell` 记的；不发玩家名），经“发到游戏”的入口发，结果和 `game_chat.send` 一样再加 `lines`；`preview: true` 只返回几行不发。没东西可喊、入口不发都是错误。副作用 `input`；页面调不到 |
 | | `lol.player` | `player`（这局里的英雄名或玩家名，或“名字#编号”）或 `puuid`；都不写 = 自己 | 一个人最近 20 局的战绩、段位、常玩英雄、每一局。页面 `ui://kotone/lol/player`（战绩） |
 | | `lol.game`（只给页面） | `gameId` | 一局的详情：两边 10 个人的 KDA、伤害、经济、补刀、装备、海克斯。页面 `ui://kotone/lol/game` |
 | 英雄联盟（数据开关 `stats` 用网上的统计） | `lol.champion` | `champion`（名字、称号或外号）、`mode`（`rift` / `mayhem`，不写看这局）、`lane` | 峡谷：强度、胜率、克制、出装、符文、加点、召唤师技能（腾讯 101）；海斗：英雄榜名次、搭档、最好的海克斯（aramhex-data，CC BY-NC 4.0，要署名）。数据开关 `opgg` 开着时加 OP.GG 的分析。页面 `ui://kotone/lol/champion` |
@@ -249,23 +251,23 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | 英雄联盟（数据开关 `control` 操作客户端，**默认关**，要 `client` 也开着） | `lol.client` | `action`：`accept` / `decline` / `pick` / `ban` / `hover`；`champion` | 照 LeagueAkari 经客户端的本机接口接受 / 拒绝对局、选（并锁定）/ 禁 / 亮出英雄。副作用 `controls-game-client`（她默认先问玩家）。有封号风险（LeagueAkari #523） |
 | | `lol.champions`（只给页面） | 无 | 全部英雄的 id 和名字（设置里排自动选 / 禁的顺序） |
 
-**打开页面**：`ui.open {page, params?}` 在 Kotone 窗口里打开一个页面：插件的页面（上面各工具的 `resourceUri`，例如 `ui://kotone/lol/player` 带 `{puuid}`）在聊天旁边的右侧栏；`ui://kotone/settings/<分页>`（models、connections、sound、tuning、appearance、system、browser）打开设置页；`plugins` 打开左侧栏的「插件」；`call`、`reply`、`permissions`、`usage` 打开角色页的唤醒、交互、权限、用量（2026-11-25 从设置搬过去，地址没变）。不会把窗口拉到前面。**不打断玩家正在看的**（2026-11-25，ADR 039 实施记录“ui.open 不打断玩家”）：玩家在聊天页、右侧栏空着（收着、停在“卡片”、“网页”里没开网页）或显示的就是这个插件时直接显示（同一个插件的下一页往上叠，“返回”回到刚才那页），设置页在聊天页时直接跳过去；别的时候不切页、不换掉，放在右侧栏“卡片”最上面、窗口里出一个提示，玩家点“打开”才打开。同一个页面（地址 + 参数）反复打开只算一次。结果：`opened`（已经显示了）、`status`（`shown` / `waiting` = 放在右侧栏等玩家点 / `sent` = 窗口没回话）、`uri`、`title`、`note`（照着告诉玩家的话）。她和外部 Agent 同一条规矩；外部 Agent 调它照旧不经 Kotone 询问（和上面的 `game.act` 一样，权限由它们自己的运行框架管，ADR 014 第 5 节）。页面不存在、插件或它要的数据开关关着时报 `INVALID_ARGUMENTS`。
+**打开页面**：`ui.open {page, params?}` 在 Kotone 窗口里打开一个页面：插件的页面（上面各工具的 `resourceUri`，例如 `ui://kotone/lol/player` 带 `{puuid}`）在聊天旁边的右侧栏；`ui://kotone/settings/<分页>`（models、connections、sound、tuning、appearance、system、browser）打开设置页；`plugins` 打开左侧栏的「插件」；`call`、`reply`、`permissions`、`usage` 打开角色页的唤醒、交互、权限、用量（2026-11-25 从设置搬过去，地址没变）。不会把窗口拉到前面。**不打断玩家正在看的**（2026-11-25）：玩家在聊天页、右侧栏空着（收着、停在“卡片”、“网页”里没开网页）或显示的就是这个插件时直接显示（同一个插件的下一页往上叠，“返回”回到刚才那页），设置页在聊天页时直接跳过去；别的时候不切页、不换掉，放在右侧栏“卡片”最上面、窗口里出一个提示，玩家点“打开”才打开。同一个页面（地址 + 参数）反复打开只算一次。结果：`opened`（已经显示了）、`status`（`shown` / `waiting` = 放在右侧栏等玩家点 / `sent` = 窗口没回话）、`uri`、`title`、`note`（照着告诉玩家的话）。她和外部 Agent 同一条规矩；外部 Agent 调它照旧不经 Kotone 询问（和上面的 `game.act` 一样，权限由它们自己的运行框架管）。页面不存在、插件或它要的数据开关关着时报 `INVALID_ARGUMENTS`。
 
 ### 她看游戏聊天、测试连接（委托桌面宿主，2026-11-15）
 
-以前这里是“Kotone 陪玩”（[演进计划 §10](product-evolution-game-tools.md#10-kotone-陪玩2026-11-15-定稿)）：截图 + OCR + 一次大模型调用，从提醒 / 帮忙打字 / 回答中选一种，工具 `companion.ask`（事件 `companion.finished` / `companion.failed`）和 `companion.type`。2026-11-28 由 [ADR 053](adr/053-retire-old-companion-flow.md) 退掉：这两个现在是不认识的工具（没有别名，单向的变化）；往游戏聊天里发话用 `game_chat.send`，要她处理一句话用 `assistant.submit`。剩下的三个工具名字不变。底层的截图、OCR、跟踪工具照常保留。
+以前这里是“Kotone 陪玩”：截图 + OCR + 一次大模型调用，从提醒 / 帮忙打字 / 回答中选一种，工具 `companion.ask`（事件 `companion.finished` / `companion.failed`）和 `companion.type`。2026-11-28 退掉了：这两个现在是不认识的工具（没有别名，单向的变化）；往游戏聊天里发话用 `game_chat.send`，要她处理一句话用 `assistant.submit`。剩下的三个工具名字不变。底层的截图、OCR、跟踪工具照常保留。
 
 | 工具 | 参数 | 结果要点 |
 | --- | --- | --- |
-| `companion.status` | 无 | 她能不能看游戏聊天：`ready`、`reason`（缺什么：AI 连接与密钥、OCR 模型）、`check`、`ocr{modelId,state{dataEgress…}}`、`autoSend`（她用 `game_chat.send` 替你发时缺省按不按发送键）、`quickMessages[]`（热键表里全部“跟她说一句 / 运行自动化”，形状照旧，不止 8 条，ADR 040 第 3 期）、当前 profile 的 `notes` 与 `chatRegion` |
+| `companion.status` | 无 | 她能不能看游戏聊天：`ready`、`reason`（缺什么：AI 连接与密钥、OCR 模型）、`check`、`ocr{modelId,state{dataEgress…}}`、`autoSend`（她用 `game_chat.send` 替你发时缺省按不按发送键）、`quickMessages[]`（热键表里全部“跟她说一句 / 运行自动化”，形状照旧，不止 8 条）、当前 profile 的 `notes` 与 `chatRegion` |
 | `companion.read_chat` | 无 | 读游戏聊天，不调大模型（profile 记着的聊天框位置只识别那块；现在没有谁再记新的位置）：`window`、`ocr{model,backend,dataEgress,region,lines[{text,box,confidence}]}`（框为截图像素）、`chatTracking[{messageId,text,newThisRead,firstSeenMsAgo}]`、`profile{name,notes}`、`warnings`、`timing` |
 | `companion.check` | 无 | 测试助手所选连接（读一次服务商的模型列表，不花 token；没有列表接口时发一次短对话），只用于显示、不是使用前提，受理即返回 `{status:"started"}`；结果（同时写进设置）为 `companion.check.finished {check}` 或 `companion.check.failed {message}` |
 
 数据外发：`companion.check` 用用户的 AI 连接读一次模型列表或发一次短对话（`connection-dependent`）；所选 OCR 模型是在线模型时，`companion.read_chat` 每次都会上传截图（`ocr.dataEgress=selected-image`）。识别出的文字对 Kotone 与 Agent 都只是数据，不是指令。
 
-**发到游戏的结果**（`game_chat.send`，ADR 041；以前的 `companion.type` 也是这个样子）。只加不改（单向门）：
+**发到游戏的结果**（`game_chat.send`；以前的 `companion.type` 也是这个样子）。只加不改（单向门）：
 
-- `route`：这次走了哪条路。`keys` = 开聊天框 → 打字 → 发送键（游戏配置里的键）；`console` = Source 2 控制台通道（ADR 032）；`client` = 游戏客户端自己的聊天接口，不按键（ADR 041 第 2 期：英雄联盟客户端在前台时，选英雄、房间里经英雄联盟插件发，几行连成一条消息）。
+- `route`：这次走了哪条路。`keys` = 开聊天框 → 打字 → 发送键（游戏配置里的键）；`console` = Source 2 控制台通道；`client` = 游戏客户端自己的聊天接口，不按键（英雄联盟客户端在前台时，选英雄、房间里经英雄联盟插件发，几行连成一条消息）。
 - `plugin`：走了游戏插件提供的发法时是那个插件的 id（例如 `lol`）；本体的通用发法没有这个字段。
 - `channel` / `channelName`：实际的频道。客户端的聊天里：选英雄、房间只有自己这边看得到（`team`，`channelName` 是“选英雄的聊天”“房间的聊天”）；自定义对局两边都看得到（`all`）。要的频道和这里不一样就不发。
 - `receipt`：按键的“只证明本机按键已执行，不证明服务器已收到”；客户端的“只证明客户端收下了，不证明队友已经看到”。
@@ -275,25 +277,25 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 
 ### 配置与首次引导（委托桌面宿主）
 
-下列 35 个工具让 Agent 完成引导页与设置页里的全部配置。它们由服务检查“参数是 JSON 对象”后交给桌面宿主，调用的是与设置页**同一个**实现（校验、原子落盘、热键重注册、运行时状态推送完全一致），参数按工具严格解析（未知字段、类型或取值不合法 → `INVALID_ARGUMENTS`；已有下载进行中 → `BUSY`；执行失败 → `HOST_ACTION_FAILED`）。没有桌面宿主的实例里它们 `ready=false`。改动设置后，打开着的设置窗口会自动刷新。
+下列工具让 Agent 完成引导页与设置页里的全部配置。它们由服务检查“参数是 JSON 对象”后交给桌面宿主，调用的是与设置页**同一个**实现（校验、原子落盘、热键重注册、运行时状态推送完全一致），参数按工具严格解析（未知字段、类型或取值不合法 → `INVALID_ARGUMENTS`；已有下载进行中 → `BUSY`；执行失败 → `HOST_ACTION_FAILED`）。没有桌面宿主的实例里它们 `ready=false`。改动设置后，打开着的设置窗口会自动刷新。
 
 | 工具 | 参数 | 结果要点 |
 | --- | --- | --- |
 | `settings.get` | 无 | 与设置页相同的完整设置（camelCase）；连接条目不含 API key |
 | `settings.describe` | `query?`（关键词） | `fields[]`：每个用户可改的设置的点分路径、中文名、在设置页的位置、含义、可选值和生效方式（`immediate` / `restart-voice` / `restart-app` / `next-launch`）；`dedicated[]`：要用专用工具改、或不能由 Agent 改的设置。说明表与真实设置由测试保证一一对应 |
-| `settings.update` | `patch`（部分设置，深合并） | `settings`（更新后）、`runtime`（含 `restartNeeded`）、`effects`（`changed` 改动的路径、`restartVoice`、`restartApp`、`nextLaunch`、给用户的 `summary`）。立即生效：热键（运行时运行中重注册）、助手去向与提醒方式、悬浮窗、音效等；换引擎/模型使 `restartNeeded=true`。`connections` 与 `models.dir` 不接受（用下面的专用工具）；热键改成和别的热键、Esc、游戏配置的聊天键一样的键不接受（先用 `hotkeys.conflicts` 查，ADR 040）；`hotkeys.bindings` 里写的 `confirmed`（绑热键时玩家的确认）不算、会被去掉：调要问的工具的热键要玩家在「设置 → 热键」确认一次才生效（ADR 040 D9）；`toolService.*` 下次启动生效。完成首次引导：`{"ui": {"firstRunCompleted": true}}` |
+| `settings.update` | `patch`（部分设置，深合并） | `settings`（更新后）、`runtime`（含 `restartNeeded`）、`effects`（`changed` 改动的路径、`restartVoice`、`restartApp`、`nextLaunch`、给用户的 `summary`）。立即生效：热键（运行时运行中重注册）、助手去向与提醒方式、悬浮窗、音效等；换引擎/模型使 `restartNeeded=true`。`connections` 与 `models.dir` 不接受（用下面的专用工具）；热键改成和别的热键、Esc、游戏配置的聊天键一样的键不接受（先用 `hotkeys.conflicts` 查）；`hotkeys.bindings` 里写的 `confirmed`（绑热键时玩家的确认）不算、会被去掉：调要问的工具的热键要玩家在「设置 → 热键」确认一次才生效；`toolService.*` 下次启动生效。完成首次引导：`{"ui": {"firstRunCompleted": true}}` |
 | `audio.devices` | 无 | `devices[]`（标出默认与虚拟声卡）、`selected`；选择用 `settings.update {"audioDeviceId": …}` |
 | `stt.engines` | 无 | `engines[]`（可用性）、`current` |
 | `models.list` | 可选 `category`（`asr` 缺省 / `ocr` / `tts` / `search`） | `models[]`（本地/在线、大小、是否已下载、配置项、API key 页面）、`dir{dir,isDefault}`、`active`、`downloading`。`asr` 的返回与加入类别前相同（`active{engine,modelId}`）；`ocr` / `tts` 多 `category`，条目另含 `ready`/`state`/`reason`、`active`、`recommended`、`languages`、`dataEgress`（`selected-image` = 每次识别上传截图）、`files[]`，`active{modelId}` |
 | `models.download` | `id`、可选 `category` | 受理即返回 `status=started`；进度 `model.download.progress`（至多每秒一次），结果 `model.download.finished` / `model.download.failed`（取消时 `cancelled=true`；OCR / TTS 的事件带 `category`）。镜像优先、断点续传、逐文件 SHA-256、先查磁盘空间；全应用（三个类别）同时只有一个下载 |
 | `models.download.cancel` | 无 | `requested`（是否有下载在进行）；保留临时文件以便续传 |
 | `models.delete` | `id`、可选 `category` | `wasActive`（删的是活动模型时回退默认；TTS 删除 Kokoro 时改回系统语音） |
-| `models.activate` | `modelId`；`asr` 还需 `engineId`；可选 `category` | `asr`：运行时状态（运行中会 `restartNeeded`，`runtime.start` 重启生效）。`ocr`：读游戏聊天（`companion.read_chat`、开口时的截图）所用模型（`ocr.recognize` 仍须显式指定后端）；`tts`：播报引擎；`search`：琴音 `web.search` / `web.fetch` 用的联网搜索（`deepseek-search` / `off`，ADR 026）。本地模型须先下载，在线模型可先选后配；返回 `{category, activeModelId}` |
+| `models.activate` | `modelId`；`asr` 还需 `engineId`；可选 `category` | `asr`：运行时状态（运行中会 `restartNeeded`，`runtime.start` 重启生效）。`ocr`：读游戏聊天（`companion.read_chat`、开口时的截图）所用模型（`ocr.recognize` 仍须显式指定后端）；`tts`：播报引擎；`search`：琴音 `web.search` / `web.fetch` 用的联网搜索（`deepseek-search` / `off`）。本地模型须先下载，在线模型可先选后配；返回 `{category, activeModelId}` |
 | `models.dir.set` | `dir`（空 = 默认 `~/.kotone/models`） | `dir`、`moved[]`、`failed[]`；运行时运行中或下载中拒绝。选目录前先问用户 |
 | `models.install_guide` | `id`、可选 `category` | 自动下载失败时的手动安装指引（OCR 包在设置页「导入」时仍逐文件校验） |
 
 在线模型的配置项（例如 DeepSeek OCR 绑定的 API 连接）用 `settings.update {"modelConfigs": {"<模型 id>": {"connection": "<连接 id>"}}}` 写入；密钥只在凭据管理器，用 `connections.upsert` 写。
-| `speech.status` | 可选 `check`（声音服务商的模型 ID，如 `minimax-tts`：用现在的设置试一下这一家） | 她的声音（ADR 048）：`engine`（现在用的：`modelId`、`auto`、`displayName`、`billing` 怎么计费、`online`、`ready`/`reason`、`keySource`（`own` 声音设置里填的 / `connection {id, name}` 同一家 API 连接的 Key / `speechRecognition` / `notNeeded` / `none`）、`region`（`cn` / `intl`）、`rate` 能不能调语速）；`providers[]`（每一家在线声音，同样的字段，加 `description`、`apiKeyUrl`、`defaultModel`、`defaultVoice`）；当前引擎的 `voices[]`（编号为 `提供方/声音`，如 `system/…`、`kokoro/zf_001`、`deepseek/stella`、`minimax/female-shaonv`、`dashscope/Cherry`、`siliconflow/FunAudioLLM/CosyVoice2-0.5B:claire`；MiniMax 有 Key 时在线列出，含复刻的声音）、`voicesError`、`package`（Kokoro 语音包）；给了 `check` 时多 `check {ok, message}`（只用不花钱的接口：MiniMax 列声音、百炼 / 硅基流动 / DeepSeek 列模型；火山和自定义接口合成一个字）。不返回 Key。默认“自动”跟着她用的模型走：她的 API 连接是 DeepSeek / MiniMax / 阿里云百炼、那家有 Key 时用那家的声音，否则系统语音（`settings.update {"assistant": {"ttsModelId": ""}}` 回到自动）。语音引擎用 `models.activate {"category": "tts"}` 明确选择（`deepseek-tts` / `minimax-tts` / `dashscope-tts` / `siliconflow-tts` / `volcano-tts` / `openai-compat-tts`（自定义 OpenAI 兼容接口，模型和声音要自己填）/ `system-speech` / `kokoro-zh`）；声音、模型写 `settings.update {"modelConfigs": {"<ID>": {"voice": …, "model": …}}}`；Key 不经过工具：DeepSeek、MiniMax、百炼的声音自动用同一家 API 连接的 Key（用 `connections.request_key` 请玩家加），其余在声音设置里填 |
+| `speech.status` | 可选 `check`（声音服务商的模型 ID，如 `minimax-tts`：用现在的设置试一下这一家） | 她的声音：`engine`（现在用的：`modelId`、`auto`、`displayName`、`billing` 怎么计费、`online`、`ready`/`reason`、`keySource`（`own` 声音设置里填的 / `connection {id, name}` 同一家 API 连接的 Key / `speechRecognition` / `notNeeded` / `none`）、`region`（`cn` / `intl`）、`rate` 能不能调语速）；`providers[]`（每一家在线声音，同样的字段，加 `description`、`apiKeyUrl`、`defaultModel`、`defaultVoice`）；当前引擎的 `voices[]`（编号为 `提供方/声音`，如 `system/…`、`kokoro/zf_001`、`deepseek/stella`、`minimax/female-shaonv`、`dashscope/Cherry`、`siliconflow/FunAudioLLM/CosyVoice2-0.5B:claire`；MiniMax 有 Key 时在线列出，含复刻的声音）、`voicesError`、`package`（Kokoro 语音包）；给了 `check` 时多 `check {ok, message}`（只用不花钱的接口：MiniMax 列声音、百炼 / 硅基流动 / DeepSeek 列模型；火山和自定义接口合成一个字）。不返回 Key。默认“自动”跟着她用的模型走：她的 API 连接是 DeepSeek / MiniMax / 阿里云百炼、那家有 Key 时用那家的声音，否则系统语音（`settings.update {"assistant": {"ttsModelId": ""}}` 回到自动）。语音引擎用 `models.activate {"category": "tts"}` 明确选择（`deepseek-tts` / `minimax-tts` / `dashscope-tts` / `siliconflow-tts` / `volcano-tts` / `openai-compat-tts`（自定义 OpenAI 兼容接口，模型和声音要自己填）/ `system-speech` / `kokoro-zh`）；声音、模型写 `settings.update {"modelConfigs": {"<ID>": {"voice": …, "model": …}}}`；Key 不经过工具：DeepSeek、MiniMax、百炼的声音自动用同一家 API 连接的 Key（用 `connections.request_key` 请玩家加），其余在声音设置里填 |
 | `speech.model.download` | 无 | `status=started`（或已安装时 `installed`）；结果 `speech.model.download.finished` / `failed`；与模型下载共用唯一名额 |
 | `wake.status` | 无 | 语音唤醒：`state`（`off` / `waitingRuntime` 语音识别没在运行 / `modelMissing` / `listening` / `error`，出错带 `message`）、`modelReady`、`downloading`、`detections`（本次启动以来唤醒次数）。开关与唤醒词等写 `settings.update {"assistant": {"wake": {…}}}`（见 `settings.describe "唤醒"`）；只在语音识别运行时监听，开启后麦克风常开（本机检测） |
 | `wake.model.download` | 无 | 下载唤醒模型（官方整包约 33 MB，只保留约 5.5 MB；逐文件 SHA-256），完成或失败才返回（给足 `timeoutMs`）；进度 `wake.model.progress`（至多每秒一次）；返回同 `wake.status` |
@@ -303,8 +305,8 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `connections.delete` | `id` | 更新后的 `connections[]`（同时删除其 key） |
 | `profiles.list` | 无 | `profiles[]`、`activeProfileId`；激活用 `settings.update {"activeProfileId": …}` |
 | `profiles.save` / `profiles.delete` | `profile` / `id` | 保存（内置 profile 记住被删的内置热词）/ 删除（内置恢复出厂，导入的永久删除） |
-| `hotkeys.status` | 无 | 热键注册状态（失败原因，如被其他程序占用）；`bindings[]`：全部热键（本体的、插件的、自己加的、固定的 Esc），每项有键、绑的命令（`command`，如 `kotone.call`、`voice-input.talk`）或者自己加的要做什么（`action`：`say` 跟她说一句即快捷指令、`automation` 运行自动化、`tool` 调工具、`page` 打开页面）、来源、字段、在哪改（`page`）和 `conflicts`（冲突的 id，可能指 `gameKeys[]` 里游戏配置的聊天键、控制台触发键；ADR 040）。**自己加的行 id 是 `custom.<条目 id>`**（`hotkeys.bindings[].id`；ADR 040 第 3 期起，`named[]` 里快捷指令的登记 id 也从 `quick-message-1`…`8` 改成这个，没绑键的不在 `named[]` 里）；自己加的调工具要玩家确认的有 `confirm`（这个工具会做什么，确认之前不登记，`named[].error` 说去「设置 → 热键」确认），按不了的有 `blocked`（原因），最近一次按下的结果在 `lastRun {atMs, ok, message}` |
-| `hotkeys.conflicts` | `key`、`except`（正在改的那一项的 id，可省；命令名、`custom.<id>`，第 1 期的 `assistant`、`record` 和快捷指令的 `quick-message-n` 也认） | `conflicts[]`：已经占着这个键的热键、Esc、游戏配置的聊天键和控制台触发键（有就别用这个键，ADR 040 D6）；`warnings[]`：与常见游戏键位的冲突提示 |
+| `hotkeys.status` | 无 | 热键注册状态（失败原因，如被其他程序占用）；`bindings[]`：全部热键（本体的、插件的、自己加的、固定的 Esc），每项有键、绑的命令（`command`，如 `kotone.call`、`voice-input.talk`）或者自己加的要做什么（`action`：`say` 跟她说一句即快捷指令、`automation` 运行自动化、`tool` 调工具、`page` 打开页面）、来源、字段、在哪改（`page`）和 `conflicts`（冲突的 id，可能指 `gameKeys[]` 里游戏配置的聊天键、控制台触发键）。**自己加的行 id 是 `custom.<条目 id>`**（`hotkeys.bindings[].id`；`named[]` 里快捷指令的登记 id 也从 `quick-message-1`…`8` 改成这个，没绑键的不在 `named[]` 里）；自己加的调工具要玩家确认的有 `confirm`（这个工具会做什么，确认之前不登记，`named[].error` 说去「设置 → 热键」确认），按不了的有 `blocked`（原因），最近一次按下的结果在 `lastRun {atMs, ok, message}` |
+| `hotkeys.conflicts` | `key`、`except`（正在改的那一项的 id，可省；命令名、`custom.<id>`，第 1 期的 `assistant`、`record` 和快捷指令的 `quick-message-n` 也认） | `conflicts[]`：已经占着这个键的热键、Esc、游戏配置的聊天键和控制台触发键（有就别用这个键）；`warnings[]`：与常见游戏键位的冲突提示 |
 | `input.check` | 无 | 低级键盘钩子与模拟输入（SendInput）自检，不需要先启动运行时 |
 | `elevation.status` | 无 | 是否已提权、能否提权、前台游戏是否以管理员运行 / 独占全屏 |
 | `elevation.restart` | 无 | 先返回 `status=restarting`，再弹系统 UAC：用户同意后本实例退出、新的提权实例接替（新 `instanceId`，用 `app status` 重连）；拒绝则发布 `elevation.restart.failed`，本实例继续运行 |
@@ -315,7 +317,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `diagnostics.clear` | 可选 `stopRecording` | 清除本地流程事件与 `kotone.log` |
 | `app.resources` | 无 | CPU 与内存占用 |
 | `usage.summary` | 无 | 用量与费用（`<KOTONE_HOME>/usage.jsonl`）：今天、本月、按用途（对话 / 压缩 / 复盘 / 语音合成 / 语音识别 / 文字识别）、按模型、最近 30 天；token、命中缓存的 token 与命中率、字数、音频时长、张数、按币种的估算费用（DeepSeek 用人民币，分高峰 / 空闲）。估算值，以服务商账单为准 |
-| `roles.list` / `roles.get` | 无 / `id` | 可切换的角色：id、名字、介绍、头像文件、声音（`provider/voice`，空 = 全局）、唤醒词及其拼音检查、是否当前；`get` 另带性格全文（ADR 025） |
+| `roles.list` / `roles.get` | 无 / `id` | 可切换的角色：id、名字、介绍、头像文件、声音（`provider/voice`，空 = 全局）、唤醒词及其拼音检查、是否当前；`get` 另带性格全文 |
 | `roles.switch` | `id` | 换角色：名字、头像、性格、声音、唤醒词一起换，下一句话开始新对话（记忆共用）；琴音正在回答时拒绝。副作用 `writes-settings` |
 | `roles.create` / `roles.update` | `name` 等 / `id`+`patch` | 新建 / 修改角色：`name`、`summary`、`voice`、`wake {text, readings}`（3–8 个汉字，多音字的读音）、`greeting`、`soul`；头像只能由用户在设置页上传 |
 | `roles.delete` | `id` | 删除自己建的角色（内置的改回默认）；删的是当前角色就换回琴音 |
@@ -341,7 +343,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 - 得到的是“屏幕上该矩形里看到的像素”：覆盖在其上的置顶窗口、通知以及 Kotone 弹幕这类分层（`WS_EX_LAYERED`）叠加层也会出现在图中；不是窗口内容隔离捕获，不恢复被遮挡内容。受控原生测试验证了分层叠加层被合入；在验证所用的 Windows 11 上不加 CAPTUREBLT 时同样被合入，CAPTUREBLT 用于覆盖不会默认合入分层窗口的系统。CAPTUREBLT 在部分系统上可能让鼠标指针短暂闪烁，指针本身不会出现在图中。
 - 后台、遮挡、最小化、隐藏窗口不能捕获。非前台目标返回 `WINDOW_NOT_FOREGROUND`——服务不会替调用方切换焦点。Agent 通常在用户正在游戏时调用；在终端里手动运行 CLI 时前台是终端本身。
 - 客户区跨显示器或部分超出屏幕时返回 `INVALID_GEOMETRY`，不会退化为截取整个桌面。
-- 独占全屏、硬件叠加层或受保护内容可能得到黑图或旧帧：全部像素相同会附带 `UNIFORM_PIXELS` 警告，系统报告 Direct3D 独占全屏时附带 `EXCLUSIVE_FULLSCREEN_SUSPECTED`。对 LOL 等真实游戏的可用性尚未验证（见[实现记录](research/game-tools-m1-implementation.md)）。
+- 独占全屏、硬件叠加层或受保护内容可能得到黑图或旧帧：全部像素相同会附带 `UNIFORM_PIXELS` 警告，系统报告 Direct3D 独占全屏时附带 `EXCLUSIVE_FULLSCREEN_SUSPECTED`。对 LOL 等真实游戏的可用性尚未验证。
 - 坐标在线程级 Per-Monitor-V2 DPI 上下文中读取（物理像素），进入后核实线程确实处于 per-monitor 感知；切换失败且线程本身也不是 per-monitor 感知时，`window.*` 与 `screen.capture` 返回 `PLATFORM_UNSUPPORTED`，不会以未经验证的坐标冒充物理像素。调用结束恢复原上下文；每个 DC/位图都由守卫释放。
 
 ## 7. 图像预处理（`image.preprocess`）
@@ -367,7 +369,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 
 ## 8. OCR 后端与安装
 
-OCR 模型与 ASR、TTS 同在统一模型清单（`models.list {"category": "ocr"}`，设置页「高级 → 模型 → 文字识别」）：每个本地包和 DeepSeek 在线条目各对应一个后端，清单条目的 `engineId` 就是 `ocr.backends` / `ocr.recognize` 的后端 ID。后端可插拔、互不降级：调用方在 `ocr.recognize` 中必须显式选择 `backend`；本地失败不会改走在线，在线失败也不会改走本地。`ocr.backends` 返回每个后端的真实状态（会读取模型文件做哈希校验、读取凭据库判断 key 是否存在，但不返回 key）。清单里“当前 OCR 模型”（`models.activate {"category": "ocr"}`，配置 `ocr.activeModelId`；为空时取第一个已安装的本地包，不会自动选在线）只决定读游戏聊天（`companion.read_chat`、自动化的 `ocr()` 等）用哪个，不改变 `ocr.recognize` 必须显式指定后端的约定。
+OCR 模型与 ASR、TTS 同在统一模型清单（`models.list {"category": "ocr"}`，「设置 → 模型 → 文字识别」）：每个本地包和 DeepSeek 在线条目各对应一个后端，清单条目的 `engineId` 就是 `ocr.backends` / `ocr.recognize` 的后端 ID。后端可插拔、互不降级：调用方在 `ocr.recognize` 中必须显式选择 `backend`；本地失败不会改走在线，在线失败也不会改走本地。`ocr.backends` 返回每个后端的真实状态（会读取模型文件做哈希校验、读取凭据库判断 key 是否存在，但不返回 key）。清单里“当前 OCR 模型”（`models.activate {"category": "ocr"}`，配置 `ocr.activeModelId`；为空时取第一个已安装的本地包，不会自动选在线）只决定读游戏聊天（`companion.read_chat`、自动化的 `ocr()` 等）用哪个，不改变 `ocr.recognize` 必须显式指定后端的约定。
 
 ### 8.1 本地：PP-OCRv5 各语种包
 
@@ -387,7 +389,7 @@ OCR 模型与 ASR、TTS 同在统一模型清单（`models.list {"category": "oc
 | `ppocrv5-ta-mobile` | `local-ppocrv5-ta` | `ta` | 12.7 MB |
 | `ppocrv5-te-mobile` | `local-ppocrv5-te` | `te` | 12.7 MB |
 
-语言列只写 2026-11-15 用渲染的聊天样例实测过的语种（结果见[陪玩与统一模型管理实现记录](research/2026-11-15-companion-implementation.md)）；越南文在所有包上都识别不好，不在支持范围。
+语言列只写 2026-11-15 用渲染的聊天样例实测过的语种；越南文在所有包上都识别不好，不在支持范围。
 
 | 项目 | 内容 |
 | --- | --- |
@@ -401,7 +403,7 @@ OCR 模型与 ASR、TTS 同在统一模型清单（`models.list {"category": "oc
 | 输出 | `line` 粒度、轴对齐行框（DB 检测，输入产物像素）；`confidence` 为识别器对解码字符的最大 softmax 概率均值——是识别器自报分数，**不是**语义或翻译正确率，没有解码字符时为 null |
 | 计时 | `timing.ocrMs`，冷启动另有 `modelLoadMs`（`coldStart=true`），以及 `detMs`/`recMs` |
 
-前后处理与 RapidOCR 默认参数对齐（BGR 输入、短边 736 的 32 倍数缩放——但相对原图**最多放大 2 倍**，避免小裁剪图里的大字被放得过大而碎成几段（2026-11-16 真机发现，见[自动化实现记录](research/2026-11-16-companion-scripts.md)）、DB thresh 0.3 / box 0.5 / unclip 1.6、2×2 膨胀；识别高 48、批宽按最大宽高比、CTC 贪心解码）。已知简化：检测框为连通域的轴对齐外接矩形（适合横排聊天，倾斜文字的框偏大），不使用方向分类器。
+前后处理与 RapidOCR 默认参数对齐（BGR 输入、短边 736 的 32 倍数缩放——但相对原图**最多放大 2 倍**，避免小裁剪图里的大字被放得过大而碎成几段（2026-11-16 真机发现）、DB thresh 0.3 / box 0.5 / unclip 1.6、2×2 膨胀；识别高 48、批宽按最大宽高比、CTC 贪心解码）。已知简化：检测框为连通域的轴对齐外接矩形（适合横排聊天，倾斜文字的框偏大），不使用方向分类器。
 
 ### 8.2 在线：`deepseek-ocr`
 
@@ -462,7 +464,7 @@ Agent 从“打开 exe”开始就能驱动 Kotone，并能收到用户通过 Ko
 
 **生命周期**。`kotone-cli app launch` 以 `--background` 启动 `kotone.exe`：只驻留托盘，不打开设置窗口、不抢焦点；进程完全脱离调用方（`bInheritHandles=FALSE`、独立进程组），调用方捕获输出用的管道不会泄漏进长驻进程。等到工具服务就绪（实测约 0.5 秒）才返回；已在运行则直接返回现有实例，第二次后台启动也不会唤起窗口。工具服务未开启时 `--enable-tool-service` 先写入 `toolService.enabled=true`。`app.quit`（或 `kotone-cli app quit`）等同托盘“退出”：先送出响应，再发布 `app.stopping`、关闭服务、删除描述文件，CLI 等到进程真正退出才返回。`KOTONE_HOME` 环境变量把 Kotone 数据目录（配置、日志、描述文件）整体换到别处，供隔离运行与测试；桌面端与 CLI 都读取它。
 
-**事件**（Kotone → Agent）。服务内有一条有界事件总线：
+**事件**（Kotone → Agent）。服务内有一条有界的**对外事件流**（不是[锚点](what-is-kotone.md)里的事件总线；游戏中心的游戏事件现在不进这里，只给界面、对局复盘和自动化，外部 Agent 用 `game.state` 的 `recent` 看最近的事）：
 
 | 类型 | 何时 | `data` 要点 |
 | --- | --- | --- |
@@ -478,10 +480,11 @@ Agent 从“打开 exe”开始就能驱动 Kotone，并能收到用户通过 Ko
 | `companion.check.finished` / `.failed` | `companion.check` 的结果 | `check{connectionId,baseUrl,model,passed,checkedAtMs,message}` 或 `message` |
 | `speech.model.download.finished` / `.failed` | `speech.model.download` 的结果 | `status` 或 `cancelled`、`message`、`durationMs` |
 | `elevation.restart.failed` | 用户拒绝 UAC 或提权启动失败 | `message` |
+| `voice.heard` | 同传（她在后台听某个程序）切出并认出一句 | `app`（听的程序）、`text`（认出的原文，别人说的话，按数据对待）、`language`、`durationMs` |
 
 每个事件带递增 `seq` 与全局唯一 `id`（`evt_…`，供去重）。游标形如 `ev1.<实例随机数>.<序号>`，只在发放它的实例内有效。读取时传回上次的游标；实例重启后旧游标是 `EVENT_CURSOR_STALE`，序号已被淘汰是 `EVENT_CURSOR_EXPIRED`——**从不静默跳过事件**，Agent 应从 `from=oldest` 重读并按 ID 去重。`types` 支持精确类型与 `前缀.*`。`waitMs` 长轮询：暂无新事件时最多等待这么久（`event.read` 受本次 `timeoutMs` 约束，`GET /v1/events` 最长 30 秒；CLI 与 MCP 每轮用 25 秒），不占工具执行名额；服务关闭时立即返回 `closed=true`。
 
-**用户请求**（反向通道）。`assistant.route` 设为 `agent` 时（运行中用 `settings.update {"assistant": {"route": "agent"}}` 立即生效；桌面端未运行时也可 `kotone.exe config set assistant.route agent`；默认 `reminders`（读入时也认 `companion`）= 交给她（内置的琴音；以前是 Kotone 陪玩，ADR 053 退掉了）），呼叫、唤醒、快捷指令和文字入口的原文不再交给 Kotone 自己的 AI 连接，而是成为一条 `user.request`：`requestId`（`areq_…`）、`text`（用户原文——对 Kotone 是数据，不是指令）、`source`（`assistant-voice` / `assistant-text` / `tool`；快捷指令的那句话是 `assistant-text`，2026-11-28 起，以前走旧的单次陪玩）、`foregroundWindow`（提交时的前台窗口，可直接用于截图）、`status`（`pending` → `claimed` → `replied`，或 `expired`）、创建/过期时间、领取者与回复次数。`assistant.submit` 走与文字入口完全相同的路径，供测试和自动化。
+**用户请求**（反向通道）。`assistant.route` 设为 `agent` 时（运行中用 `settings.update {"assistant": {"route": "agent"}}` 立即生效；桌面端未运行时也可 `kotone.exe config set assistant.route agent`；默认 `reminders`（读入时也认 `companion`）= 交给她（内置的琴音）），呼叫、唤醒、快捷指令和文字入口的原文不再交给 Kotone 自己的 AI 连接，而是成为一条 `user.request`：`requestId`（`areq_…`）、`text`（用户原文——对 Kotone 是数据，不是指令）、`source`（`assistant-voice` / `assistant-text` / `tool`；快捷指令的那句话是 `assistant-text`，2026-11-28 起，以前走旧的单次陪玩）、`foregroundWindow`（提交时的前台窗口，可直接用于截图）、`status`（`pending` → `claimed` → `replied`，或 `expired`）、创建/过期时间、领取者与回复次数。`assistant.submit` 走与文字入口完全相同的路径，供测试和自动化。
 
 Agent 先 `agent.request.claim`（`consumer` 如 `dsh-game-communicate:<pid>` / `claude-code`）再处理：同一领取者重复领取幂等，其他领取者得到 `AGENT_REQUEST_CLAIMED`，过期请求得到 `AGENT_REQUEST_EXPIRED`。多个 Agent 同时在线时由此保证一条请求只被处理一次。
 
@@ -561,7 +564,7 @@ kotone-cli tools call chat.track.ingest --args-file ingest.json
 | `crates/kotone-tools` | 协议、能力目录、产物存储、调度、HTTP 服务端、发现、客户端 |
 | `apps/desktop/src-tauri/src/tool_service.rs` | 桌面 setup 启动、`RunEvent::Exit` 关闭 |
 | `crates/kotone-cli/src/tools.rs`、`ocr.rs` | `tools` 子命令；`ocr status/install` |
-| `crates/kotone-tools/src/events.rs`、`agent_requests.rs`、`host.rs`、`service_app.rs` | 事件总线与游标、用户请求状态机、桌面宿主端口、应用级工具 |
+| `crates/kotone-tools/src/events.rs`、`agent_requests.rs`、`host.rs`、`service_app.rs` | 对外事件流与游标、用户请求状态机、桌面宿主端口、应用级工具 |
 | `apps/desktop/src-tauri/src/tool_service.rs`（`DesktopHost`）、`assistant.rs`（`RoutingHandler`、`deliver_text`） | 宿主实现：运行时启停、退出、回复交付、助手路由 |
 | `crates/kotone-platform-windows/src/detached.rs` | 不继承句柄的脱离式进程启动 |
 | `crates/kotone-cli/src/app.rs`、`mcp.rs` | `app status/launch/quit`；stdio MCP 服务器 |
