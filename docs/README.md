@@ -4,8 +4,9 @@
 
 | 目的 | 权威入口 |
 | --- | --- |
+| **先读这个**：Kotone 是什么、分几块、往哪走（锚点，2026-11-29 对齐会定；和下面任何文档冲突时以它为准） | [what-is-kotone.md](what-is-kotone.md) |
 | 理解模块职责、依赖和关键行为 | [architecture.md](architecture.md) |
-| Kotone 是什么、本体和插件怎么分、插件重构怎么做（计划，ADR 038） | [plugin-refactor.md](plugin-refactor.md) |
+| 插件重构怎么做（ADR 038 的计划；“本体和插件怎么分”以 [what-is-kotone.md](what-is-kotone.md) 为准） | [plugin-refactor.md](plugin-refactor.md) |
 | 确认术语、代码名及中英文表达 | [glossary.md](glossary.md) |
 | 判断设计好不好、本体还是插件、审查整个项目的标准 | [philosophy.md](philosophy.md) |
 | 给插件作者：Kotone 插件标准（外层协议、Kotone 清单、只加不改的规矩，0.1 草案，ADR 047） | [plugin-standard.md](plugin-standard.md) |
