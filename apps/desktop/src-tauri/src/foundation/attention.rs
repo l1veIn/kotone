@@ -10,13 +10,9 @@
 //! - [`popup_blocked`]：插件推送时悬浮窗（ADR 043 D6）现在能不能弹出来（一行、小窗）：Kotone 在前台（推送就在聊天里）、
 //!   独占全屏、演示模式、别的程序全屏时不弹。原来管的是消息提示（ADR 039 D4），它并进了悬浮窗。
 //! - [`floating_hidden`]：悬浮窗现在能不能显示（她在说话也算）：独占全屏、演示模式时不显示。
-//! - [`remember_player_window`] / [`give_back_foreground`]：玩家点了盖在游戏上面、又必须能点的 Kotone 小窗
-//!   （语音输入的输入条开着“允许交互并拖动”时）：点完把前台还给他原来在用的窗口，游戏马上又收得到键。
-//!   输入条不能做成不可聚焦：它设成 `WS_EX_NOACTIVATE` 时，WebView2 收不到鼠标的按下和点击（2026-11-25 真机，
-//!   `focus_steal_real.py` B2 / B3：页面一个事件都没收到，按钮点不了、也拖不动）。这不是所有不可聚焦窗口都这样：
-//!   消息提示不可聚焦照样点得到（同一天真机 `message_popup_real.py` M4、M6），所以接替它的悬浮窗也不可聚焦，
-//!   点 ×、点卡片里的按钮、拖动时前台都不动。
-//! - [`exclusive_fullscreen`]：游戏独占全屏时，盖在游戏上的透明置顶窗口（输入条、悬浮窗）不出来——在独占全屏的
+//! - 悬浮窗不可聚焦照样点得到（2026-11-25 真机 `message_popup_real.py` M4、M6）：点 ×、点卡片里的按钮、拖动时前台都不动。
+//!   （原来语音输入的输入条要能点、点完把前台还回去的那一对函数，跟着输入条删了，ADR 056 第 2 期。）
+//! - [`exclusive_fullscreen`]：游戏独占全屏时，盖在游戏上的透明置顶窗口（悬浮窗）不出来——在独占全屏的
 //!   Direct3D 游戏上面显示，Windows 可能把游戏最小化。[`popup_blocked`]、[`floating_hidden`] 也包括这一条。
 //!
 //! 还各自查独占全屏的：弹幕（`assistant.rs` 的 `present_danmaku_active`，出错时要说“请切换为无边框”）。
@@ -81,54 +77,6 @@ pub fn show_for_player(window: &tauri::WebviewWindow) -> bool {
     }
 }
 
-/// 鼠标移到一个会被点的 Kotone 小窗上时，玩家正在用的窗口（不是 Kotone 的；是 Kotone 的就记 0：点完不用还）。
-#[cfg(windows)]
-static PLAYER_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-
-/// 记下玩家现在在用的窗口（鼠标移到能点的 Kotone 小窗上时调；小窗还没被点，前台还是他的）。
-pub fn remember_player_window() {
-    #[cfg(windows)]
-    {
-        let value = match foreground() {
-            Some((front, false)) => front.0 as isize,
-            _ => 0,
-        };
-        PLAYER_WINDOW.store(value, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-/// `window` 拿着前台时（玩家刚点了它），把前台还给 [`remember_player_window`] 记下的窗口。
-/// 那时前台是 Kotone 自己，系统允许它把前台交出去，不用按 Alt。返回还了没有。
-pub fn give_back_foreground(window: &tauri::WebviewWindow) -> bool {
-    #[cfg(windows)]
-    {
-        use windows::Win32::Foundation::HWND;
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GetForegroundWindow, IsWindow, SetForegroundWindow,
-        };
-        let Ok(ours) = window.hwnd() else {
-            return false;
-        };
-        let player = PLAYER_WINDOW.load(std::sync::atomic::Ordering::SeqCst);
-        // SAFETY: 只读前台窗口、核对记下的窗口还在，再把前台交给它
-        unsafe {
-            let player = HWND(player as _);
-            if player.0.is_null()
-                || GetForegroundWindow().0 != ours.0
-                || !IsWindow(Some(player)).as_bool()
-            {
-                return false;
-            }
-            SetForegroundWindow(player).as_bool()
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = window;
-        false
-    }
-}
-
 /// 游戏是不是独占全屏（`SHQueryUserNotificationState` 报 `QUNS_RUNNING_D3D_FULL_SCREEN`；查不到按不是）。
 /// 是的话盖在游戏上的透明置顶窗口不出来（见模块说明）。
 pub fn exclusive_fullscreen() -> bool {
@@ -167,12 +115,11 @@ pub fn popup_blocked() -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    /// 盖在游戏上面的窗口（输入条、悬浮窗、弹幕）建的时候都不要焦点（`focus: false`），显示时走 `SW_SHOWNA`：
+    /// 盖在游戏上面的窗口（悬浮窗、弹幕）建的时候都不要焦点（`focus: false`），显示时走 `SW_SHOWNA`：
     /// 出现的时候前台照样是游戏。只看、不点的（弹幕）不可聚焦。
     /// 悬浮窗（ADR 043 D6）能点、能拖，也不可聚焦：这样点 ×、点卡片里的按钮时前台一直是游戏；它接替的消息提示
-    /// 不可聚焦照样收得到点击（2026-11-25 真机 `message_popup_real.py` M4、M6）。
-    /// 语音输入的输入条例外：开着“允许交互并拖动”时要能点，它不可聚焦时 WebView2 收不到点击（`focus_steal_real.py`），
-    /// 所以它可聚焦、点完把前台还回去（[`super::give_back_foreground`]）。主窗口是玩家自己打开的，能拿焦点。
+    /// 不可聚焦照样收得到点击（2026-11-25 真机 `message_popup_real.py` M4、M6）。主窗口是玩家自己打开的，能拿焦点。
+    /// （语音输入的输入条跟着语音输入删了，ADR 056 第 2 期。）
     #[test]
     fn windows_over_the_game_never_take_the_focus() {
         let config: serde_json::Value =
@@ -186,7 +133,8 @@ mod tests {
         };
         let over_game: Vec<&serde_json::Value> =
             windows.iter().filter(|w| w["label"] != "main").collect();
-        assert!(over_game.len() >= 3, "{windows:?}");
+        // 弹幕、悬浮窗（语音输入的输入条删了，ADR 056 第 2 期）
+        assert!(over_game.len() >= 2, "{windows:?}");
         for w in over_game {
             assert_eq!(
                 w["focus"], false,
@@ -210,10 +158,9 @@ mod tests {
                 "{gone} 并进了悬浮窗（ADR 043 D6）"
             );
         }
-        assert_ne!(
-            window("overlay")["focusable"],
-            false,
-            "输入条要能点（不可聚焦时 WebView2 收不到点击），点完把前台还回去"
+        assert!(
+            windows.iter().all(|w| w["label"] != "overlay"),
+            "语音输入的输入条删了（ADR 056 第 2 期）"
         );
         let main = window("main");
         assert_ne!(main["focusable"], false, "主窗口要能拿焦点（能打字）");

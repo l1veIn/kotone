@@ -3,10 +3,10 @@
 //! 本体自己的写在这里的 [`core_commands`]（像本体的工具也用 `ToolSpec` 登记）。
 //!
 //! 完整名是 `<来源>.<命令 id>`：本体的来源是 `kotone`（第三方插件不能叫这个名字），插件的是插件 id
-//! （`voice-input.talk`）。热键表里绑的就是完整名（`hotkeys.bindings[].command`，见 [`crate::hotkey_bindings`]）。
+//! （`lol.shout-enemy-flash`）。热键表里绑的就是完整名（`hotkeys.bindings[].command`，见 [`crate::hotkey_bindings`]）。
 //!
 //! 插件不带默认键（D4，照 Obsidian 的 `no-default-hotkeys`）：这里没有默认键这个字段，清单又是
-//! `deny_unknown_fields`，写了读不进来。新装时的三个默认键写在本体的默认设置里（[`crate::hotkey_bindings::DEFAULT_BINDINGS`]）。
+//! `deny_unknown_fields`，写了读不进来。新装时的两个默认键写在本体的默认设置里（[`crate::hotkey_bindings::DEFAULT_BINDINGS`]）。
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -97,7 +97,7 @@ pub fn core_commands() -> Vec<CommandSpec> {
     ]
 }
 
-/// 完整名拆成（来源，命令 id）：`voice-input.talk` → (`voice-input`, `talk`)。
+/// 完整名拆成（来源，命令 id）：`lol.shout-enemy-flash` → (`lol`, `shout-enemy-flash`)。
 pub fn split_command(command: &str) -> Option<(&str, &str)> {
     let (source, id) = command.split_once('.')?;
     (!source.is_empty() && !id.is_empty()).then_some((source, id))
@@ -135,8 +135,8 @@ mod tests {
     #[test]
     fn full_names_split_into_source_and_id() {
         assert_eq!(
-            split_command("voice-input.talk"),
-            Some(("voice-input", "talk"))
+            split_command("lol.shout-enemy-flash"),
+            Some(("lol", "shout-enemy-flash"))
         );
         assert_eq!(split_command("kotone.call"), Some(("kotone", "call")));
         assert_eq!(split_command("talk"), None);

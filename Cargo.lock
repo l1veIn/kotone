@@ -2682,8 +2682,6 @@ dependencies = [
  "kotone-ocr",
  "kotone-platform-windows",
  "kotone-plugin-music",
- "kotone-plugin-voice-input",
- "kotone-postprocess",
  "kotone-remote-plugin",
  "kotone-stt",
  "kotone-tools",
@@ -2886,17 +2884,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kotone-plugin-voice-input"
-version = "0.1.0"
-dependencies = [
- "kotone-core",
- "kotone-plugin-api",
- "kotone-stt",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "kotone-postprocess"
 version = "0.1.0"
 dependencies = [
@@ -2949,8 +2936,6 @@ dependencies = [
  "flate2",
  "hmac",
  "kotone-core",
- "kotone-plugin-voice-input",
- "kotone-postprocess",
  "pinyin",
  "reqwest 0.12.28",
  "serde",
@@ -2985,7 +2970,6 @@ dependencies = [
  "kotone-plugin-interpreter",
  "kotone-plugin-lol",
  "kotone-plugin-music",
- "kotone-plugin-voice-input",
  "kotone-postprocess",
  "kotone-remote-plugin",
  "kotone-script",

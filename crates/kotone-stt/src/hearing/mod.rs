@@ -4,7 +4,7 @@
 //! - `stt`：识别端口（`SttEngine` / `SttSession`）+ 引擎注册表（引擎实例由本 crate 注入）
 //! - `vad`：语音活动检测端口 + 静音判停
 //! - `interaction`：会话的开始 / 结束 / 收尾策略
-//! - `orchestrator`：识别会话的唯一状态所有者（呼叫、追问、语音提问、语音输入都走它）
+//! - `orchestrator`：识别会话的唯一状态所有者（呼叫、唤醒、追问、语音提问都走它）
 //! - `local_model`：本地模型的加载相位（`LocalModelPhase`）
 //! - `eval`：会话录档、语料回放、多引擎对比
 //!
@@ -83,8 +83,6 @@ pub struct HearingStatus {
     pub engine_id: Option<String>,
     pub engine_name: Option<String>,
     pub model_id: Option<String>,
-    /// 交互模式预设（null = 旧字段推导）
-    pub interaction_mode: Option<String>,
     /// 过渡阶段提示（warmup / unload），稳态为 null
     pub stage: Option<String>,
     /// 当前识别模型是本地模型（只有本地识别有“加载”的概念）
@@ -351,12 +349,6 @@ impl Hearing {
                 .map(|e| e.display_name().to_string()),
             engine_id: Some(engine_id),
             model_id: Some(model_id),
-            interaction_mode: settings.interaction_mode.as_ref().map(|m| {
-                serde_json::to_string(m)
-                    .unwrap_or_default()
-                    .trim_matches('"')
-                    .to_string()
-            }),
             stage,
             asr_local,
             error: self.reason_given(settings, ready),

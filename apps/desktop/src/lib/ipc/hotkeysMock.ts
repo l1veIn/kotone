@@ -77,17 +77,15 @@ function parseMode(value: unknown): Mode | null {
 }
 
 function isVoice(command: string): boolean {
-  return command === "kotone.call" || command === "voice-input.talk";
+  return command === "kotone.call";
 }
 
-/** 同后端 `global_voice_mode`：她的 callMode（通话可是 0 秒 = 说一句就走），说话的 interactionMode（null = 没有）。 */
+/** 同后端 `global_voice_mode`：她的 callMode（通话可是 0 秒 = 说一句就走）。 */
 function globalMode(settings: Settings, command: string): Mode | null {
-  if (command === "kotone.call") {
-    const mode = settings.assistant.callMode ?? "one-shot";
-    if (mode === "call") return (settings.assistant.callIdleSeconds ?? 30) === 0 ? "one-shot" : "continuous";
-    return parseMode(mode) ?? "one-shot";
-  }
-  return settings.interactionMode ? parseMode(settings.interactionMode) : null;
+  if (command !== "kotone.call") return null;
+  const mode = settings.assistant.callMode ?? "one-shot";
+  if (mode === "call") return (settings.assistant.callIdleSeconds ?? 30) === 0 ? "one-shot" : "continuous";
+  return parseMode(mode) ?? "one-shot";
 }
 
 function commandBindings(settings: Settings, command: string): HotkeyBinding[] {
@@ -116,24 +114,17 @@ function entry(id: string, key: string, source: KeySource, label: string, page: 
 export interface HotkeySources {
   settings: Settings;
   profiles: GameProfile[];
-  voiceInput: { id: string; name: string; enabled: boolean };
   /** 英雄联盟插件（一键喊话的四条预设）：开没开、“读客户端数据”开没开。 */
   lol?: { id: string; name: string; enabled: boolean; client: boolean };
 }
 
-type MirrorKey = "automationStopHotkey" | "runtimeToggleHotkey" | "channelCycleHotkey" | "resendLastHotkey"
-  | "togglePostProcessingHotkey" | "cyclePostProcessingHotkey";
+type MirrorKey = "automationStopHotkey" | "runtimeToggleHotkey";
 
 /** 命令 ↔ 第 1 期的 id ↔ 旧字段（同后端 `hotkey_bindings::LEGACY`）。 */
-const COMMANDS: { command: string; statusId: string; field: MirrorKey | "call" | "talk"; defaultKey?: string }[] = [
+const COMMANDS: { command: string; statusId: string; field: MirrorKey | "call"; defaultKey?: string }[] = [
   { command: "kotone.call", statusId: "assistant", field: "call", defaultKey: "Ctrl+Backquote" },
   { command: "kotone.stop", statusId: "automation-stop", field: "automationStopHotkey", defaultKey: "Ctrl+Shift+F12" },
   { command: "kotone.speech-toggle", statusId: "runtime-toggle", field: "runtimeToggleHotkey" },
-  { command: "voice-input.talk", statusId: "record", field: "talk", defaultKey: "CapsLock" },
-  { command: "voice-input.channel-cycle", statusId: "channel-cycle", field: "channelCycleHotkey" },
-  { command: "voice-input.resend-last", statusId: "resend-last", field: "resendLastHotkey" },
-  { command: "voice-input.post-process-toggle", statusId: "post-process-toggle", field: "togglePostProcessingHotkey" },
-  { command: "voice-input.post-process-cycle", statusId: "post-process-cycle", field: "cyclePostProcessingHotkey" },
 ];
 
 function commandOf(id: string) {
@@ -142,26 +133,22 @@ function commandOf(id: string) {
 
 function mirror(settings: Settings, field: (typeof COMMANDS)[number]["field"]): string {
   if (field === "call") return settings.assistant.hotkey ?? "";
-  if (field === "talk") return settings.hotkey.key;
   return settings[field] ?? "";
 }
 
 function setMirror(settings: Settings, field: (typeof COMMANDS)[number]["field"], key: string) {
   if (field === "call") settings.assistant.hotkey = key;
-  else if (field === "talk") settings.hotkey.key = key;
   else settings[field] = key;
 }
 
 // i18n-ignore-start：后端给 Agent 的中文名和设置位置（同 hotkey_table.rs / hotkey_commands.rs / plugin.toml）；界面用 messages 里的名字
 const NAMES: Record<string, string> = {
   "kotone.call": "呼叫键", "kotone.stop": "停下热键", "kotone.speech-toggle": "启动 / 停止本地语音识别热键",
-  "voice-input.talk": "语音输入热键", "voice-input.channel-cycle": "频道切换热键", "voice-input.resend-last": "重发最近一条热键",
-  "voice-input.post-process-toggle": "文字处理开关热键", "voice-input.post-process-cycle": "切换文字处理流程热键",
 };
 const PAGE = "设置 → 热键";
 
 function commandRow(settings: Settings, c: (typeof COMMANDS)[number], plugin?: { owner: string; ownerName: string; enabled: boolean }): KeyUse {
-  const field = c.field === "call" ? "assistant.hotkey" : c.field === "talk" ? "hotkey.key" : c.field;
+  const field = c.field === "call" ? "assistant.hotkey" : c.field;
   const binding = commandBindings(settings, c.command)[0];
   return entry(c.command, mirror(settings, c.field), plugin ? "plugin" : "core", NAMES[c.command], PAGE, field, {
     command: c.command, statusId: c.statusId, ...(c.defaultKey ? { defaultKey: c.defaultKey } : {}), ...(plugin ?? {}),
@@ -208,7 +195,7 @@ function presetRow(settings: Settings, p: (typeof LOL_PRESETS)[number], lol: Non
   });
 }
 
-function bindings({ settings, voiceInput, lol }: HotkeySources): KeyUse[] {
+function bindings({ settings, lol }: HotkeySources): KeyUse[] {
   const legacyOnly = usesLegacyVoiceInput(settings.ui);
   const out: KeyUse[] = [];
   for (const c of COMMANDS.filter((c) => c.command.startsWith("kotone."))) {
@@ -216,8 +203,6 @@ function bindings({ settings, voiceInput, lol }: HotkeySources): KeyUse[] {
     out.push(commandRow(settings, c), ...extraRows(settings, c));
   }
   out.push(entry("escape", "Escape", "fixed", "Esc", "", "", { detail: "取消这次录音；她操作游戏时让她停下" }));
-  const plugin = { owner: voiceInput.id, ownerName: voiceInput.name, enabled: voiceInput.enabled };
-  for (const c of COMMANDS.filter((c) => c.command.startsWith("voice-input."))) out.push(commandRow(settings, c, plugin), ...extraRows(settings, c, plugin));
   if (lol) for (const p of LOL_PRESETS) out.push(presetRow(settings, p, lol));
   if (!legacyOnly) {
     // 自己加的（第 3 期，后端 `hotkey_custom`）：在热键表里，每条一行，行 id 是 `custom.<id>`
@@ -344,7 +329,7 @@ export function presetStatus(src: HotkeySources): NamedHotkeyStatus[] {
     .map((row) => ({ id: row.id, key: row.blocked ? null : row.key, error: row.blocked ?? null }));
 }
 
-/** 呼叫键、说话的第 2 个键起（同后端：登记 id `<旧 id>~<n>`，随语音识别登记）。 */
+/** 呼叫键的第 2 个键起（同后端：登记 id `<旧 id>~<n>`，随语音识别登记）。 */
 export function extraStatus(src: HotkeySources, running: boolean): NamedHotkeyStatus[] {
   return bindings(src)
     .filter((row) => (row.nth ?? 1) >= 2 && row.key && row.statusId)
@@ -534,7 +519,7 @@ export function setHotkey(src: HotkeySources, id: string, key: string): void {
   settings.hotkeys = { ...(settings.hotkeys ?? {}), bindings: list };
 }
 
-/** 同后端 `set_hotkey_options`：第一个键的方式写进全局字段（说话的“自动”写在那一条上），第 2 个起写在那一条上。 */
+/** 同后端 `set_hotkey_options`：第一个键的方式写进全局字段，第 2 个起写在那一条上。 */
 export function setHotkeyOptions(src: HotkeySources, id: string, options: { mode?: string; when?: string }): void {
   const { settings } = src;
   const [base, nth] = splitNth(id);
@@ -546,19 +531,13 @@ export function setHotkeyOptions(src: HotkeySources, id: string, options: { mode
   if (options.mode !== undefined) {
     const mode = parseMode(options.mode);
     if (!mode) throw new Error(`不认识的方式「${options.mode}」：auto / hold / one-shot / dictation / continuous`);
-    if (!isVoice(command.command)) throw new Error(`「${command.command}」没有方式可选，只有呼叫键和说话有`);
+    if (!isVoice(command.command)) throw new Error(`「${command.command}」没有方式可选，只有呼叫键有`);
     if (nth >= 2) {
       if (!target) throw new Error(`${command.command} 没有第 ${nth} 个键`);
       target.mode = mode;
     } else if (command.command === "kotone.call") {
       settings.assistant.callMode = mode === "continuous" ? "call" : mode;
       if (mode === "continuous" && settings.assistant.callIdleSeconds === 0) settings.assistant.callIdleSeconds = 30;
-      if (target) delete target.mode;
-    } else if (mode === "auto") {
-      if (!target) throw new Error("先给说话设一个键，再选“自动”");
-      target.mode = "auto";
-    } else {
-      settings.interactionMode = ({ hold: "push-to-talk", "one-shot": "one-shot", dictation: "dictation", continuous: "solo" } as const)[mode];
       if (target) delete target.mode;
     }
   }

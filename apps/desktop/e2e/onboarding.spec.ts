@@ -1,62 +1,21 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openSettingsTab, openVoiceInput } from "./nav";
+import { openSettingsTab } from "./nav";
 import { screenshot } from "./screenshot.cjs";
 
-// 引导（ADR 028）：新用户 欢迎 → 填 DeepSeek Key → 已连接、设呼叫键 → 聊天；“只想用语音输入？”进语音输入子板块的
-// 四步引导；0.1.x 升级用户先看升级欢迎页。主路径的验收在 copilot-flow.spec.ts，这里补各种出错和边界情况。
+// 引导（ADR 028）：新用户 欢迎 → 填 DeepSeek Key → 已连接、设呼叫键 → 聊天；0.1.x 升级用户先看升级欢迎页。
+// （“只想用语音输入？”进语音输入的四步引导随语音输入删掉了，ADR 056。）主路径的验收在 copilot-flow.spec.ts，这里补各种出错和边界情况。
 
 const mockSettings = (page: Page) => page.evaluate(async () => (await import("/src/lib/ipc/browserMock.ts")).getSettings());
 const mockConnections = (page: Page) => page.evaluate(async () => (await import("/src/lib/ipc/browserMock.ts")).listConnections());
 
-/** 欢迎页 →“只想用语音输入？”→ 语音输入引导的第 2 步（识别）。 */
-async function guideToModelStep(page: Page) {
-  await page.getByTestId("onboarding-voice-only").click();
-  await expect(page.getByTestId("voice-guide")).toBeVisible();
-  await page.getByTestId("voice-guide-next").click();
-  await expect(page.getByTestId("voice-guide-model")).toBeVisible();
-}
-
-test("voice-only path: the guide records a hotkey, the first sentence lands, and onboarding can be reopened", async ({ page }) => {
-  await page.goto("/#/settings?onboarding=always");
-  const onboarding = page.getByTestId("onboarding");
-  await expect(onboarding).toBeVisible();
-  await page.getByTestId("onboarding-voice-only").click();
-  await expect(onboarding).toBeHidden();
-
-  // 引导嵌在语音输入子板块顶部，不是弹窗
-  await expect(page.getByTestId("voice-tab-general")).toHaveAttribute("aria-current", "page");
-  await page.getByTestId("profile-lol").click();
-  await page.getByTestId("voice-guide-next").click();
-  await page.getByTestId("voice-guide-download").click();
-  await expect(page.getByTestId("voice-guide-model").getByText("✓ 已就绪", { exact: true })).toBeVisible();
-  await page.getByTestId("voice-guide-next").click();
-
-  // 到第 3 步即主动检测输入环境，不依赖用户先点「重新录入」
-  await expect(page.getByTestId("input-environment-ready")).toBeVisible();
-  await page.getByTestId("mode-push-to-talk").click();
-  await page.getByTestId("voice-guide-hotkey").getByRole("button", { name: "重新录入", exact: true }).click();
-  await page.keyboard.press("F9");
-  await expect(page.getByTestId("voice-guide-hotkey-value")).toHaveText("F9");
-  await page.getByTestId("voice-guide-next").click();
-
-  // 说一句试试：字打进框里就算成了（真机上是语音输入打进去的）
-  await expect(page.getByTestId("voice-guide-try")).toContainText("F9");
-  await expect(page.getByTestId("onboarding-try-status")).toContainText("等你开口");
-  await page.getByTestId("onboarding-try-box").fill("打野来下路");
-  await expect(page.getByTestId("onboarding-try-status")).toContainText("成了");
-  await page.getByTestId("voice-guide-done").click();
-  await expect(page.getByTestId("voice-guide")).toHaveCount(0);
-  const saved = await mockSettings(page);
-  expect(saved.hotkey).toEqual({ key: "F9", mode: "hold" });
-  expect(saved.interactionMode).toBe("push-to-talk");
-  expect(saved.activeProfileId).toBe("lol");
-
-  // 引导可以重走：语音输入页底部，和「设置 → 系统」
-  await page.getByTestId("voice-guide-open").click();
-  await expect(page.getByTestId("voice-guide")).toBeVisible();
+// “只想用语音输入？”那条路（引导录热键、说第一句）随语音输入删掉了（ADR 056）；剩下“引导可以重走”这一条
+test("onboarding can be reopened from 设置 → 系统", async ({ page }) => {
+  await page.goto("/#/settings?onboarding=never");
   await openSettingsTab(page, "system");
   await page.getByTestId("reopen-onboarding").click();
   await expect(page.getByTestId("onboarding-welcome")).toBeVisible();
+  // 欢迎页上没有“只想用语音输入？”了
+  await expect(page.getByTestId("onboarding-voice-only")).toHaveCount(0);
 });
 
 test("with one DeepSeek key and no local model, everything runs on DeepSeek and “你能做什么？” waits in the composer", async ({ page }, testInfo) => {
@@ -110,54 +69,6 @@ test("a key that does not work is explained, leaves nothing behind, and “稍�
   expect((await mockSettings(page)).ui.firstRunCompleted).toBe(true);
 });
 
-test("the voice guide refuses a non-English model folder until a valid one is picked", async ({ page }) => {
-  await page.goto("/#/settings?onboarding=always");
-  // 旧配置或手改过的中文路径：sherpa 读不了
-  await page.evaluate(async () => (await import("/src/lib/ipc/browserMock.ts")).updateSettings({ models: { dir: "D:\\游戏模型" } }));
-  await guideToModelStep(page);
-  const setup = page.getByTestId("model-setup-section");
-  await expect(setup.getByTestId("models-dir-path")).toContainText("D:\\游戏模型");
-  await expect(setup.getByTestId("models-dir-error")).toContainText("纯英文");
-  await expect(page.getByTestId("voice-guide-download")).toBeDisabled();
-  await expect(page.getByTestId("voice-guide-next")).toBeDisabled();
-  // 换成英文路径（浏览器预览里用 prompt 代替目录选择框）
-  page.once("dialog", (dialog) => void dialog.accept("D:\\KotoneModels"));
-  await setup.getByRole("button", { name: "更改", exact: true }).click();
-  await expect(setup.getByTestId("models-dir-path")).toContainText("D:\\KotoneModels");
-  await expect(setup.getByTestId("models-dir-error")).toHaveCount(0);
-  await expect(page.getByTestId("voice-guide-download")).toBeEnabled();
-});
-
-test("a failed model download in the guide opens the manual-download dialog and keeps a retry", async ({ page }) => {
-  await page.goto("/#/settings?onboarding=always&mockDownload=fail");
-  await guideToModelStep(page);
-  await page.getByTestId("voice-guide-download").click();
-  const guide = page.getByTestId("manual-download-dialog");
-  await expect(guide).toBeVisible();
-  await expect(guide.getByText(/网络连接失败/)).toBeVisible();
-  await guide.getByRole("button", { name: "关闭", exact: true }).click();
-  await expect(guide).toHaveCount(0);
-  await expect(page.getByTestId("voice-guide-model")).toContainText("网络连接失败");
-  await expect(page.getByTestId("voice-guide-download")).toHaveText("重试下载");
-  await expect(page.getByTestId("voice-guide-next")).toBeDisabled();
-});
-
-test("the hotkey step proactively blocks setup when the input environment is rejected", async ({ page }) => {
-  await page.goto("/#/settings?onboarding=always&mockInputEnvironment=blocked");
-  await guideToModelStep(page);
-  await page.getByTestId("voice-guide-download").click();
-  await expect(page.getByTestId("voice-guide-model").getByText("✓ 已就绪", { exact: true })).toBeVisible();
-  await page.getByTestId("voice-guide-next").click();
-
-  await expect(page.getByTestId("input-environment-blocked")).toBeVisible();
-  await expect(page.getByRole("button", { name: "重新检测", exact: true })).toBeVisible();
-  await expect(page.getByTestId("voice-guide-hotkey").getByRole("button", { name: "重新录入", exact: true })).toBeDisabled();
-  await expect(page.getByTestId("voice-guide-next")).toBeDisabled();
-  // 仍然继续（风险自担）
-  await page.getByRole("button", { name: "仍然继续", exact: true }).click();
-  await expect(page.getByTestId("voice-guide-next")).toBeEnabled();
-});
-
 test("auto and never modes respect the persisted state", async ({ page }) => {
   // 每次换 ?search 都是一次真正的重新打开（只改 #hash 不会重新加载页面，mock 状态也不会重置）。
   // 新用户已完成引导（mock 默认）：auto 不弹
@@ -167,28 +78,22 @@ test("auto and never modes respect the persisted state", async ({ page }) => {
   await page.goto("/?case=never#/settings?onboarding=never");
   await expect(page.getByTestId("assistant-chat")).toBeVisible();
   await expect(page.getByTestId("onboarding")).toHaveCount(0);
-  // 0.1.x 用户：还没选过时 auto 弹升级欢迎（即使 firstRunCompleted 为真）；never 不弹，落在语音输入
+  // 0.1.x 用户：还没选过时 auto 弹升级欢迎（即使 firstRunCompleted 为真）；never 不弹，落在聊天页（语音输入页随 ADR 056 删掉了）
   await page.goto("/?mockLegacyUpgrade=pending#/settings");
   await expect(page.getByTestId("onboarding-upgrade")).toBeVisible();
   await page.goto("/?mockLegacyUpgrade=pending&case=never#/settings?onboarding=never");
-  await expect(page.getByTestId("voice-input")).toBeVisible();
+  await expect(page.getByTestId("assistant-page")).toBeVisible();
   await expect(page.getByTestId("onboarding")).toHaveCount(0);
-  // 选过“继续使用语音输入法”之后：不再弹，落在语音输入
+  // 选过“继续使用语音输入法”之后：不再弹，落在聊天页
   await page.goto("/?mockLegacyUpgrade=dismissed#/settings");
-  await expect(page.getByTestId("voice-input")).toBeVisible();
+  await expect(page.getByTestId("assistant-page")).toBeVisible();
   await expect(page.getByTestId("onboarding")).toHaveCount(0);
 });
 
 test("a local model that is not downloaded is shown with a recoverable download instead of a start button", async ({ page }) => {
   await page.goto("/#/settings?onboarding=never");
-  await openVoiceInput(page);
-  // 语音输入页的卡片只说“还没下载”，下载和启动在「设置 → 模型 → 语音识别」（交接第十一节第 6 条）
-  const card = page.getByTestId("asr-card");
-  await expect(card).toHaveAttribute("data-asr-state", "local-stopped");
-  await expect(card).toContainText("还没下载");
-  await expect(card.getByRole("button", { name: /下载|启动/ })).toHaveCount(0);
-  await page.getByTestId("asr-open-models").click();
-  await expect(page.getByTestId("advanced-nav-models")).toHaveAttribute("aria-current", "page");
+  // 下载和启动在「设置 → 模型 → 语音识别」（交接第十一节第 6 条；语音输入页上那张只读的卡片随 ADR 056 删掉了）
+  await openSettingsTab(page, "models");
   await expect(page.getByTestId("model-category-asr")).toHaveAttribute("aria-selected", "true");
   const runtime = page.getByTestId("models-asr-runtime");
   await expect(runtime).toContainText("还没下载");
@@ -230,7 +135,7 @@ test("a legacy upgrade that keeps voice input stays quiet; the welcome says the 
   await expect(page.getByTestId("onboarding-welcome")).toHaveCount(0);
   await page.getByTestId("onboarding-keep-voice").click();
   await expect(page.getByTestId("onboarding")).toHaveCount(0);
-  await expect(page.getByTestId("voice-input")).toBeVisible();
+  await expect(page.getByTestId("assistant-page")).toBeVisible();
   // 侧栏完整（D4），但角色没启用：对话列表是空的说明，点聊天是 Key 卡片
   await expect(page.getByTestId("sidebar-conversations-empty")).toBeVisible();
   await expect(page.getByTestId("settings-nav-game")).toHaveText("游戏适配");
@@ -283,7 +188,6 @@ test("an upgraded user picks a call key; her connection and call key are the sam
   expect(next.sttEngine).toBe(original.sttEngine);
   expect(next.activeModelId).toBe(original.activeModelId);
   expect(next.activeProfileId).toBe(original.activeProfileId);
-  expect(next.hotkey).toEqual(original.hotkey);
   // 没有「提醒助手」页了
   await expect(page.getByTestId("settings-nav-legacy-reminders")).toHaveCount(0);
 });
@@ -306,7 +210,7 @@ test("a legacy key that fails the test leaves no connection behind and the user 
   await expect(page.getByTestId("onboarding-key-input")).toHaveValue("");
   await page.getByTestId("onboarding-key-later").click();
   await expect(page.getByTestId("onboarding")).toHaveCount(0);
-  await expect(page.getByTestId("voice-input")).toBeVisible();
+  await expect(page.getByTestId("assistant-page")).toBeVisible();
   expect((await mockSettings(page)).ui.legacyUpgrade).toBe("dismissed");
   expect(await mockConnections(page)).toEqual(original);
 });

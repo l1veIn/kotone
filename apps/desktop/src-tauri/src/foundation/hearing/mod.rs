@@ -4,7 +4,7 @@
 //!
 //! - 在线识别：打开 Kotone 就就绪（有 Key），没有加载这一步；换了识别模型也自动跟上（[`after_asr_change`]）。
 //! - 本地识别：要先加载（托盘「加载 / 卸下本地识别」、设置页、热键，或开了「打开 Kotone 时加载」）。加载只管模型在
-//!   不在内存里：热键一直登记着（`hotkey.rs`，钩子在没就绪时放行要听的键），语音输入的输入条由它自己显示。
+//!   不在内存里：热键一直登记着（`hotkey.rs`，钩子在没就绪时放行要听的键）。
 //!
 //! 子模块：`wake`（唤醒词监听）、`app_audio`（录某个程序的声音，`voice.listen.*`）、`commands`（Tauri 命令）。
 
@@ -182,7 +182,6 @@ pub fn snapshot_and_emit(app: &AppHandle, stage: Option<String>) -> Option<Heari
         if let Some(hotkeys) = app.try_state::<super::hotkey::HotkeyManager>() {
             hotkeys.hearing_ready_changed(app);
         }
-        overlay_follows_hearing(app, status.ready);
     }
     // 托盘「加载 / 卸下本地识别」：只在本地识别时出现，文案随相位变（加载、卸下完成都经过这里）
     crate::tray::sync(app, &status);
@@ -197,47 +196,6 @@ pub fn snapshot_and_emit(app: &AppHandle, stage: Option<String>) -> Option<Heari
     }
     follow_asr(app, &manager, &status);
     Some(status)
-}
-
-/// 语音输入的输入条跟着“听”就绪走（ADR 056：加载不再显示它，它自己照“听”就绪没有显示，效果和以前
-/// “运行时启动以后显示、停止以后隐藏”一样）。就绪了：重新应用尺寸、位置、点击穿透（显示器/DPI 可能已变），
-/// 重发一次全量配置，常显（Always）的显示出来（游戏独占全屏时不显示，免得游戏被最小化）；不就绪了：收起来。
-fn overlay_follows_hearing(app: &AppHandle, ready: bool) {
-    use kotone_core::settings::OverlayVisibility;
-    let Some(state) = app.try_state::<SharedState>() else {
-        return;
-    };
-    let window = app.get_webview_window("overlay");
-    if !ready {
-        if let Some(win) = window {
-            crate::hide_window(&win);
-        }
-        return;
-    }
-    let config = state.settings.read().unwrap().overlay.clone();
-    if let Some(win) = &window {
-        crate::apply_overlay_window_config(win, &config);
-    }
-    // overlay WebView 可能早于前端读取配置：重发一次，样式、拖动和点击穿透与后端的窗口几何一致
-    let _ = app.emit("kotone://overlay-config", &config);
-    if let Some(win) = &window {
-        match config.visibility {
-            OverlayVisibility::Always
-                if kotone_platform_windows::fullscreen::is_exclusive_fullscreen_active()
-                    == Some(true) =>
-            {
-                crate::hide_window(win);
-                let _ = app.emit(
-                    "kotone://fullscreen-warning",
-                    serde_json::json!({ "exclusiveFullscreen": true }),
-                );
-            }
-            OverlayVisibility::Always => crate::show_window_no_focus(win),
-            OverlayVisibility::OnDemand | OverlayVisibility::Never => crate::hide_window(win),
-        }
-    }
-    // 窗口可能还没建好：建好时它照“听”就绪没有自己决定显示（overlay::reconcile）
-    crate::overlay::reconcile(app, false);
 }
 
 /// 每次推送状态时检查：识别模型换了 → 跟着加载 / 卸下本地模型。只调度，不在这里等。
@@ -317,15 +275,6 @@ pub fn should_load_on_launch(settings: &Settings) -> bool {
     settings.ui.auto_start && !asr_is_remote(settings)
 }
 
-/// 没准备好时按下的是哪个键。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HintKind {
-    /// 语音输入热键：只在悬浮窗提示
-    VoiceInput,
-    /// 呼叫键：只在气泡提示
-    Call,
-}
-
 /// 语音识别没准备好时的提示文案：(标题, 说明)。Loaded（就绪）返回 None。
 /// 在线识别没有加载这一步：就绪当 Loaded、没就绪当 Unloaded（原因在 `error`）。
 pub fn not_ready_text(
@@ -354,7 +303,7 @@ pub fn not_ready_text(
             if remote {
                 return Some((
                     "语音识别还没准备好".into(),
-                    "打开 Kotone，看看「语音输入」页".into(),
+                    "打开 Kotone，看看「设置 → 模型 → 语音识别」".into(),
                 ));
             }
             let toggle = toggle_hotkey.trim();
@@ -368,9 +317,9 @@ pub fn not_ready_text(
     }
 }
 
-/// 没就绪时按了要听的热键（键照常传给游戏）：语音输入热键 → 悬浮窗；呼叫键、快捷指令 → 气泡。
-/// 两者不混用：气泡关着时呼叫键就不提示。
-pub fn not_ready_hint(app: &AppHandle, kind: HintKind) {
+/// 没就绪时按了要听的热键（键照常传给游戏）：在气泡里提示（呼叫键、快捷指令、插件登记的要听的命令）。
+/// 气泡关着时就不提示。
+pub fn not_ready_hint(app: &AppHandle) {
     let (Some(manager), Some(state)) = (
         app.try_state::<HearingManager>(),
         app.try_state::<SharedState>(),
@@ -399,11 +348,8 @@ pub fn not_ready_hint(app: &AppHandle, kind: HintKind) {
     ) else {
         return;
     };
-    kotone_core::log::log(&format!("not-ready hint ({kind:?}): {title}"));
-    match kind {
-        HintKind::VoiceInput => crate::overlay::show_hint(app, &title, &detail),
-        HintKind::Call => crate::bubble::hint(app, &title, &detail),
-    }
+    kotone_core::log::log(&format!("not-ready hint: {title}"));
+    crate::bubble::hint(app, &title, &detail);
 }
 
 /// 热键触发的加载 / 卸下切换（「启动 / 停止本地语音识别」那个热键）。

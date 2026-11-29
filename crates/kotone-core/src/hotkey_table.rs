@@ -24,8 +24,6 @@ use crate::hotkey_options::{is_voice_command, nth_id, KeyWhen, VoiceKeyMode};
 use crate::profile::GameProfile;
 use crate::settings::Settings;
 
-/// 语音输入热键（按下说话）的 id。它不是具名热键（宿主当主键登记），沿用设置页的 id。
-pub const HK_RECORD: &str = "record";
 /// Esc：固定的键，不能改。
 pub const KEY_ESCAPE: &str = "escape";
 /// 热键在哪改（ADR 040 D3：只在这一页改）。
@@ -69,13 +67,13 @@ pub enum GameKey {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyUse {
-    /// 稳定 id：命令就是命令的完整名（`kotone.call`、`voice-input.talk`）；自己加的 `custom.<条目 id>`（第 1、2 期的
+    /// 稳定 id：命令就是命令的完整名（`kotone.call`、`lol.shout-enemy-flash`）；自己加的 `custom.<条目 id>`（第 1、2 期的
     /// `quick-message-n` 改键、`except` 里还认，指快捷指令镜像的第 n 条）、Esc `escape`、
     /// 找不到的 `binding.<序号>`；游戏的键是 `game.<配置 id>.<哪个键>`（频道再加 `.<频道 id>`）。
     /// （`hotkeys.status` 的 `named[].id` 照旧是第 1 期的 id：`assistant`、`channel-cycle`……，对照表 `hotkey_bindings::LEGACY`；
     /// 自己加的就是这里的 id。）
     pub id: String,
-    /// 绑的命令（`kotone.call`、`voice-input.talk`）；自己加的、Esc、游戏的键没有。
+    /// 绑的命令（`kotone.call`、`lol.shout-enemy-flash`）；自己加的、Esc、游戏的键没有。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     /// 自己加的要做什么：`say`（跟她说一句）、`automation`（运行自动化）、`tool`、`page`；插件登记的调工具的命令
@@ -112,10 +110,10 @@ pub struct KeyUse {
     /// 和谁冲突（别的项的 id）；只在 [`table`] 的结果里填。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<String>,
-    /// 新装时的键（ADR 040 D4：只有呼叫键、停下热键、说话有）；表里“恢复默认”用。
+    /// 新装时的键（ADR 040 D4：只有呼叫键、停下热键有）；表里“恢复默认”用。
     #[serde(skip_serializing_if = "String::is_empty")]
     pub default_key: String,
-    /// 登记状态里的 id（`hotkeys.status` 的 `named[].id`；说话是 `record`，状态在 `key` 里）；Esc、游戏的键、找不到的没有。
+    /// 登记状态里的 id（`hotkeys.status` 的 `named[].id`）；Esc、游戏的键、找不到的没有。
     #[serde(skip_serializing_if = "String::is_empty")]
     pub status_id: String,
     /// 按住（按下、松开都要）；登记用，不给界面。
@@ -135,11 +133,10 @@ pub struct KeyUse {
     pub last_run: Option<LastRun>,
     /// 什么时候管用（ADR 054）：`always` / `game` / `game:<游戏配置 id>`。游戏配置里的键是那个游戏。
     pub when: KeyWhen,
-    /// 呼叫键、说话这两个命令的这一条实际的方式（`auto` / `hold` / `one-shot` / `dictation` / `continuous`；
-    /// 说话是旧的混合组合时没有）；别的没有。
+    /// 呼叫键这一条实际的方式（`auto` / `hold` / `one-shot` / `dictation` / `continuous`）；别的没有。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<&'static str>,
-    /// 这一条写着自己的方式（没写 = 跟着全局，第一条的全局在她的「唤醒」页 / 语音输入页）。
+    /// 这一条写着自己的方式（没写 = 跟着全局，第一条的全局在她的「唤醒」页）。
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub own_mode: bool,
     /// 这个命令的第几个键（从 1 数；第 2 个起行 id 是 `<命令>~<n>`）。
@@ -277,7 +274,7 @@ fn command_row(
         _ => "hotkeys.bindings",
     };
     let mode = s.voice_key_mode(name, nth);
-    // 说话是按住的命令（插件照方式决定按住还是按一下）；呼叫键、说话选了自动 / 按住说话的要松开那一下（ADR 054）
+    // 呼叫键选了自动 / 按住说话的要松开那一下（ADR 054）；别的照命令自己声明的按住还是按一下
     let hold = match mode {
         Some(mode) => mode.uses_release(),
         None => spec.kind == CommandKind::Hold,
@@ -645,13 +642,12 @@ pub fn check_at(src: &Sources<'_>, key: &str, when: &KeyWhen, except: Option<&st
     }
 }
 
-/// “听”没就绪时，按了要“听一句”的热键在哪说“还没准备好”。
+/// “听”没就绪时，按了要“听一句”的热键在哪说“还没准备好”。语音输入的输入条删掉以后（ADR 056 第 2 期）
+/// 都在她的气泡里说（呼叫键、快捷指令、插件登记的要听的命令）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HintAt {
-    /// 她的气泡（呼叫键、快捷指令）。
+    /// 她的气泡。
     Bubble,
-    /// 语音输入的悬浮窗（插件的命令）。
-    Overlay,
 }
 
 /// 登记计划里的一条（宿主和命令行照它登记，谁先拿到键只在这里算一次）。
@@ -716,10 +712,7 @@ pub fn registration_plan(src: &Sources<'_>) -> Vec<Planned> {
                 KeySource::Plugin => row.action.is_some(),
                 _ => false,
             };
-        let hint = row.listens.then_some(match row.source {
-            KeySource::Plugin => HintAt::Overlay,
-            _ => HintAt::Bubble,
-        });
+        let hint = row.listens.then_some(HintAt::Bubble);
         plan.push(Planned {
             // 登记 id 照旧用第 1 期的（钩子、`hotkeys.status` 的 `named[]` 都按它）；没有旧 id 的命令用完整名；
             // 同一个命令的第 2 个键起加 `~<n>`（ADR 054）

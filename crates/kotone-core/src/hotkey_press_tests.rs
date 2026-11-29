@@ -5,6 +5,11 @@
 
 use super::*;
 
+/// 被动提示 / 具名热键的测试 id（钩子对 id 是开放的，宿主自己定；只看边沿）。
+const HINT_ID: &str = "hint-test";
+/// 具名热键的测试 id（原来语音输入“切换频道”的 id；钩子对 id 开放，测试只看匹配）。
+const HK_CHANNEL_CYCLE: &str = "channel-cycle";
+
 fn down(m: &mut HookMatcher, vk: u32) -> MatchOutcome {
     m.on_key(vk, KeyAction::Down)
 }
@@ -34,7 +39,7 @@ fn as_named(event: Option<HookEvent>, id: &str) -> Option<HookEvent> {
 
 #[test]
 fn releasing_the_modifier_first_ends_a_named_hold_exactly_like_the_main_slot() {
-    let id = HK_HINT_VOICE_INPUT; // 随便一个 id，只看边沿
+    let id = HINT_ID; // 随便一个 id，只看边沿
     for combo in ["Ctrl+F9", "Alt+Mouse4", "Ctrl+Shift+Space"] {
         let spec = parse_hotkey(combo).unwrap();
         let mut main = HookMatcher::new(spec, HotkeyMode::Hold);
@@ -226,7 +231,7 @@ fn named_key_missed_is_reported_once_and_only_with_a_modifier_held() {
     // 被动提示键（识别没开）对不上：不报
     let mut m = HookMatcher::new(parse_hotkey("F8").unwrap(), HotkeyMode::Hold);
     m.set_enabled(false);
-    m.set_passive_spec(HK_HINT_VOICE_INPUT, parse_hotkey("CapsLock"));
+    m.set_passive_spec(HINT_ID, parse_hotkey("CapsLock"));
     down(&mut m, VK_LCONTROL);
     assert_eq!(down(&mut m, VK_CAPITAL), PASS);
     up(&mut m, VK_CAPITAL);

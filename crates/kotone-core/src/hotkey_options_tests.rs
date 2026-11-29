@@ -10,13 +10,16 @@ use crate::hotkey_commands::{CommandKind, CommandSpec};
 use crate::hotkey_table::{self, PluginInfo, Sources};
 use crate::profile::GameProfile;
 
+/// 测试插件登记的一个要听的按住命令（插件命令的“什么时候管用”和冲突，跟哪个插件无关）。
+const TEST_TALK: &str = "test-plugin.talk";
+
 fn talk_plugin() -> &'static [PluginInfo<'static>] {
     static COMMANDS: std::sync::OnceLock<Vec<CommandSpec>> = std::sync::OnceLock::new();
     static PLUGINS: std::sync::OnceLock<Vec<PluginInfo<'static>>> = std::sync::OnceLock::new();
     let commands = COMMANDS.get_or_init(|| {
         vec![CommandSpec {
             id: "talk".into(),
-            name: "语音输入热键".into(),
+            name: "测试插件的按住命令".into(),
             description: String::new(),
             kind: CommandKind::Hold,
             listens: true,
@@ -26,8 +29,8 @@ fn talk_plugin() -> &'static [PluginInfo<'static>] {
     });
     PLUGINS.get_or_init(|| {
         vec![PluginInfo {
-            id: "voice-input",
-            name: "语音输入",
+            id: "test-plugin",
+            name: "测试插件",
             enabled: true,
             commands,
         }]
@@ -57,9 +60,6 @@ fn five_ways_read_and_write_with_the_old_values() {
     for mode in VoiceKeyMode::ALL {
         assert_eq!(VoiceKeyMode::parse(mode.as_str()), Some(mode));
         assert_eq!(VoiceKeyMode::from_call(mode.to_call()), mode);
-        if let Some(interaction) = mode.to_interaction() {
-            assert_eq!(VoiceKeyMode::from_interaction(interaction), mode);
-        }
     }
     // 两个全局字段的写法也认
     assert_eq!(
@@ -69,8 +69,6 @@ fn five_ways_read_and_write_with_the_old_values() {
     assert_eq!(VoiceKeyMode::parse("solo"), Some(VoiceKeyMode::Continuous));
     assert_eq!(VoiceKeyMode::parse("call"), Some(VoiceKeyMode::Continuous));
     assert_eq!(VoiceKeyMode::parse("walkie"), None);
-    // 说话的“自动”写不进 interactionMode（旧版本读到不认识的值会把整份配置当坏的）
-    assert_eq!(VoiceKeyMode::Auto.to_interaction(), None);
     let labels: Vec<&str> = VoiceKeyMode::ALL.iter().map(|m| m.label()).collect();
     assert_eq!(
         labels,
@@ -328,7 +326,7 @@ fn same_key_conflicts_only_when_both_work_at_the_same_time() {
     before.add_command_binding(CMD_CALL, "F7", None, &only(&lol.id));
     before.sync_hotkey_mirrors();
     let mut after = before.clone();
-    after.add_command_binding(CMD_TALK, "F7", None, &only(&dota.id));
+    after.add_command_binding(TEST_TALK, "F7", None, &only(&dota.id));
     after.sync_hotkey_mirrors();
     assert_eq!(
         hotkey_table::new_conflict_error(&sources(&before, &profiles), &sources(&after, &profiles)),
@@ -377,37 +375,12 @@ fn first_key_follows_the_pages_and_later_keys_keep_their_own_way() {
         crate::assistant::CallMode::Hold
     );
     assert_eq!(settings.binding_mode(CMD_CALL, 1), None);
-    // 说话的“自动”写不进 interactionMode：写在那一条上
-    settings
-        .set_voice_key_mode(CMD_TALK, 1, VoiceKeyMode::Auto)
-        .unwrap();
-    assert_eq!(
-        settings.interaction_mode,
-        Some(crate::hotkey_options::InteractionMode::PushToTalk),
-        "全局不动"
-    );
-    assert_eq!(settings.binding_mode(CMD_TALK, 1), Some(VoiceKeyMode::Auto));
-    assert_eq!(
-        crate::hotkey_options::effective_hotkey_mode(&settings),
-        HotkeyMode::Hold,
-        "自动要松开那一下"
-    );
     // 一直听：旧配置的“不通话”（0 秒）换成缺省的 30 秒
     settings.assistant.call_idle_seconds = 0;
     settings
         .set_voice_key_mode(CMD_CALL, 1, VoiceKeyMode::Continuous)
         .unwrap();
     assert_eq!(settings.assistant.call_idle_seconds, 30);
-
-    // 语音输入页又选了录音笔（这次修改没动热键表）：第一个键上的“自动”去掉，那边选的就是它
-    let previous = settings.clone();
-    settings.interaction_mode = Some(crate::hotkey_options::InteractionMode::Dictation);
-    settings.reconcile_hotkeys(&previous);
-    assert_eq!(settings.binding_mode(CMD_TALK, 1), None);
-    assert_eq!(
-        settings.voice_key_mode(CMD_TALK, 1),
-        Some(VoiceKeyMode::Dictation)
-    );
 
     // 第二个键带着自己的方式，页面上改全局不动它
     settings.add_command_binding(CMD_CALL, "Mouse4", Some(VoiceKeyMode::Hold), &KeyWhen::Game);
@@ -447,7 +420,8 @@ fn a_wrong_way_is_refused_in_plain_words() {
 #[test]
 fn old_tables_and_old_configs_load_unchanged() {
     // 旧的一条（只有 key + command）：没有自己的方式、一直管用；读写不多出字段
-    let json = serde_json::json!({"key": "CapsLock", "command": CMD_TALK});
+    let json =
+        serde_json::json!({"key": "Ctrl+Shift+F12", "command": crate::hotkey_bindings::CMD_STOP});
     let binding: Binding = serde_json::from_value(json.clone()).unwrap();
     assert_eq!(binding.mode(), None);
     assert_eq!(binding.when(), KeyWhen::Always);
@@ -503,20 +477,10 @@ fn nth_ids_roundtrip() {
     assert_eq!(split_nth("x~1"), ("x~1", 1));
 }
 
-// ---- 交互模式预设、effective_hotkey_mode（原来在 interaction.rs，ADR 056 搬过来） ----
+// ---- 交互模式预设（原来在 interaction.rs，ADR 056 搬过来） ----
 
 mod interaction_mode {
-    use crate::hotkey::HotkeyMode;
-    use crate::hotkey_options::{effective_hotkey_mode, InteractionMode};
-    use crate::settings::Settings;
-
-    fn settings_with(mode: HotkeyMode, auto_send: bool) -> Settings {
-        let mut s = Settings::default();
-        s.hotkey.mode = mode;
-        s.auto_send = auto_send;
-        s.interaction_mode = None;
-        s
-    }
+    use crate::hotkey_options::InteractionMode;
 
     #[test]
     fn preset_serde_kebab_case() {
@@ -527,37 +491,5 @@ mod interaction_mode {
         let m: InteractionMode = serde_json::from_str("\"solo\"").unwrap();
         assert_eq!(m, InteractionMode::Solo);
         assert_eq!(serde_json::to_string(&m).unwrap(), "\"solo\"");
-    }
-
-    #[test]
-    fn effective_mode_falls_back_to_legacy_hotkey_mode() {
-        // interactionMode 缺省：回落 hotkey.mode 旧字段，行为不变
-        let s = settings_with(HotkeyMode::Hold, false);
-        assert_eq!(effective_hotkey_mode(&s), HotkeyMode::Hold);
-        let s = settings_with(HotkeyMode::Toggle, false);
-        assert_eq!(effective_hotkey_mode(&s), HotkeyMode::Toggle);
-    }
-
-    #[test]
-    fn effective_mode_push_to_talk_is_hold() {
-        // 预设优先生效：即使 hotkey.mode 旧字段是 toggle（默认值），
-        // 对讲机也必须按 hold 匹配，否则松开不发 HoldReleased → 卡死 Listening
-        let mut s = settings_with(HotkeyMode::Toggle, false);
-        s.interaction_mode = Some(InteractionMode::PushToTalk);
-        assert_eq!(effective_hotkey_mode(&s), HotkeyMode::Hold);
-    }
-
-    #[test]
-    fn effective_mode_dictation_one_shot_solo_are_toggle() {
-        // 即使 hotkey.mode 旧字段是 hold，录音笔 / 说一句就走 / 独奏必须按 toggle 匹配
-        for mode in [
-            InteractionMode::Dictation,
-            InteractionMode::OneShot,
-            InteractionMode::Solo,
-        ] {
-            let mut s = settings_with(HotkeyMode::Hold, false);
-            s.interaction_mode = Some(mode);
-            assert_eq!(effective_hotkey_mode(&s), HotkeyMode::Toggle);
-        }
     }
 }

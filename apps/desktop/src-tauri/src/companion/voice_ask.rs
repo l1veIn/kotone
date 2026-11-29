@@ -78,8 +78,6 @@ fn session_active(state: OrchestratorState) -> bool {
         OrchestratorState::Listening
             | OrchestratorState::Transcribing
             | OrchestratorState::Processing
-            | OrchestratorState::Preview
-            | OrchestratorState::Sending
     )
 }
 

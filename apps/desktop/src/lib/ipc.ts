@@ -30,7 +30,6 @@ import type {
   ModelCategory,
   CompanionCheck,
   CompanionStatus,
-  HistoryRecord,
   HotwordMergeReport,
   ElevationStatus,
   HotkeyStatus,
@@ -42,8 +41,6 @@ import type {
   ResourceUsage,
   DiagnosticExportResult,
   DiagnosticWindow,
-  OverlayHealth,
-  OverlayStateSnapshot,
 } from "./ipc/contracts";
 import { modelsDirPathError } from "./ipc/contracts";
 import { m } from "./paraglide/messages.js";
@@ -73,16 +70,6 @@ export async function getStartupOptions(): Promise<StartupOptions> {
 export async function getSettings(): Promise<Settings> {
   if (!isTauri) return browserMock.getSettings();
   return invoke<Settings>("get_settings");
-}
-
-export async function getOverlayHealth(): Promise<OverlayHealth> {
-  if (!isTauri) return browserMock.getOverlayHealth();
-  return invoke<OverlayHealth>("get_overlay_health");
-}
-
-export async function getOverlayState(): Promise<OverlayStateSnapshot | null> {
-  if (!isTauri) return browserMock.getOverlayState();
-  return invoke<OverlayStateSnapshot | null>("get_overlay_state");
 }
 
 export async function listPostProcessors(): Promise<PostProcessorInfo[]> {
@@ -142,30 +129,6 @@ export async function updateSettings(patch: SettingsPatch): Promise<Settings> {
   return invoke<Settings>("update_settings", { patch });
 }
 
-/** 用户拖动悬浮窗后保存当前位置并切换为 custom。 */
-export async function saveOverlayPosition(): Promise<Settings> {
-  if (!isTauri) return browserMock.saveOverlayPosition();
-  return invoke<Settings>("save_overlay_position");
-}
-
-/** 悬浮窗按下左键后跟着光标挪，松开就停，再把前台还给玩家原来在用的窗口（后端 `drag_overlay`）。 */
-export async function dragOverlay(): Promise<void> {
-  if (!isTauri) return;
-  return invoke<void>("drag_overlay");
-}
-
-/** 鼠标移到悬浮窗上：记下玩家正在用的窗口（点完悬浮窗把前台还给它）。 */
-export async function overlayPointerEnter(): Promise<void> {
-  if (!isTauri) return;
-  return invoke<void>("overlay_pointer_enter");
-}
-
-/** 点完悬浮窗：前台还在悬浮窗上就还给玩家原来在用的窗口（游戏）。 */
-export async function overlayGiveBack(): Promise<void> {
-  if (!isTauri) return;
-  return invoke<void>("overlay_give_back");
-}
-
 export async function listAudioDevices(): Promise<AudioDevice[]> {
   if (!isTauri) return browserMock.listAudioDevices();
   return invoke<AudioDevice[]>("list_audio_devices");
@@ -199,18 +162,6 @@ export async function listProfiles(): Promise<GameProfile[]> {
 export async function saveProfile(profile: GameProfile): Promise<void> {
   if (!isTauri) return browserMock.saveProfile(profile);
   return invoke<void>("save_profile", { profile });
-}
-
-/** Preview 状态下确认发送（ADR-006：预览只读，始终发送预览文本） */
-export async function confirmSend(): Promise<void> {
-  if (!isTauri) return browserMock.confirmSend();
-  return invoke<void>("confirm_send");
-}
-
-/** 取消当前会话（任意状态回 Idle） */
-export async function cancelSession(): Promise<void> {
-  if (!isTauri) return browserMock.cancelSession();
-  return invoke<void>("cancel_session");
 }
 
 // ---------- 提权（UIPI 方案） ----------
@@ -466,12 +417,6 @@ export async function openModelsDir(): Promise<void> {
   return invoke<void>("open_models_dir");
 }
 
-/** 在系统文件管理器中打开历史记录目录（P2-⑨） */
-export async function openHistoryDir(): Promise<void> {
-  if (!isTauri) return browserMock.openHistoryDir();
-  return invoke<void>("open_history_dir");
-}
-
 /** 在系统默认浏览器打开外部链接（dev:web 直接 window.open 新标签页） */
 export async function openExternal(url: string): Promise<void> {
   if (!isTauri) return browserMock.openExternal(url);
@@ -616,29 +561,3 @@ export async function companionClearChatRegion(): Promise<void> {
   return invoke<void>("companion_clear_chat_region");
 }
 
-// ---------- 识别历史（历史记录页） ----------
-
-/** 识别历史列表（新→旧） */
-export async function getHistory(): Promise<HistoryRecord[]> {
-  if (!isTauri) return browserMock.getHistory();
-  return invoke<HistoryRecord[]>("get_history");
-}
-
-/** 清空全部识别历史（含音频文件；调用方负责二次确认） */
-export async function clearHistory(): Promise<void> {
-  if (!isTauri) return browserMock.clearHistory();
-  return invoke<void>("clear_history");
-}
-
-/** 删除单条历史记录（带录音且不再被其他记录引用时一并删除对应 wav；记录不存在幂等） */
-export async function deleteHistoryRecord(sessionId: string, ts: string): Promise<void> {
-  if (!isTauri) return browserMock.deleteHistoryRecord(sessionId, ts);
-  return invoke<void>("delete_history_record", { sessionId, ts });
-}
-
-/** 读取历史记录随附的音频（相对 history/audio/ 的文件名 → wav 字节） */
-export async function readHistoryAudio(fileName: string): Promise<Uint8Array> {
-  if (!isTauri) return browserMock.readHistoryAudio(fileName);
-  const bytes = await invoke<number[]>("read_history_audio", { fileName });
-  return new Uint8Array(bytes);
-}

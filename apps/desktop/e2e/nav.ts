@@ -22,12 +22,13 @@ export async function openCompanionTab(page: Page, tab: string) {
   await expect(page.getByTestId(`assistant-nav-${tab}`)).toHaveAttribute("aria-current", "page");
 }
 
-/** 「语音输入」（插件的 App，ADR 038：左侧栏「插件 → 语音输入」）的某个分页（输入 = general、文字处理 = processing、历史 = history）。 */
-export async function openVoiceInput(page: Page, tab: "general" | "processing" | "history" = "general") {
-  await page.getByTestId("settings-nav-plugins").click();
-  await page.getByTestId("plugins-card-voice-input-open").click();
-  if (tab !== "general") await page.getByTestId(`voice-tab-${tab}`).click();
-  await expect(page.getByTestId(`voice-tab-${tab}`)).toHaveAttribute("aria-current", "page");
+/**
+ * 离开当前页、去一个和设置无关的页（左侧栏「游戏列表」）：测“换页再回来”的地方用。
+ * （以前拿语音输入页的分页当这一页，语音输入随 ADR 056 删掉了。）
+ */
+export async function openElsewhere(page: Page) {
+  await page.getByTestId("settings-nav-game").click();
+  await expect(page.getByTestId("settings-nav-game")).toHaveAttribute("aria-current", "page");
 }
 
 /** 回到聊天：侧栏对话列表里的当前对话（浏览器预览有示例对话）。 */

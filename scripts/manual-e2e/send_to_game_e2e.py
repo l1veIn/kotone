@@ -35,7 +35,7 @@ usage:
 
 Stops before sending anything if a game is running or something other than a terminal / the test window is in front,
 and checks the test window is in front again right before every send and every "player" key.
-Not covered: the voice-input path (needs a microphone or VB-CABLE, see voice_input_real.py), game.act / automation
+Not covered: game.act / automation
 programs (computer_use_e2e.py), a real game.
 """
 import ctypes

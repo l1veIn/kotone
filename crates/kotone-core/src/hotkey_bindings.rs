@@ -31,16 +31,6 @@ pub const CMD_CALL: &str = "kotone.call";
 pub const CMD_STOP: &str = "kotone.stop";
 /// 启动 / 停止本地语音识别。
 pub const CMD_SPEECH_TOGGLE: &str = "kotone.speech-toggle";
-/// 语音输入：说话（语音输入热键）。
-pub const CMD_TALK: &str = "voice-input.talk";
-/// 语音输入：切换频道。
-pub const CMD_CHANNEL_CYCLE: &str = "voice-input.channel-cycle";
-/// 语音输入：重发上一句。
-pub const CMD_RESEND_LAST: &str = "voice-input.resend-last";
-/// 语音输入：开关文字处理。
-pub const CMD_PP_TOGGLE: &str = "voice-input.post-process-toggle";
-/// 语音输入：切换文字处理方案。
-pub const CMD_PP_CYCLE: &str = "voice-input.post-process-cycle";
 
 /// 一个有旧字段的命令：命令名、第 1 期起热键表 / `hotkeys.status` 用的 id、旧版本缺这个字段时的默认。
 /// 迁移、镜像、旧写法都查这一张（顺序 = 热键表里的顺序）。
@@ -72,36 +62,6 @@ pub const LEGACY: &[Legacy] = &[
         old_default: "",
         field: "runtimeToggleHotkey",
     },
-    Legacy {
-        command: CMD_TALK,
-        id: "record",
-        old_default: "CapsLock",
-        field: "hotkey.key",
-    },
-    Legacy {
-        command: CMD_CHANNEL_CYCLE,
-        id: "channel-cycle",
-        old_default: "Shift+CapsLock",
-        field: "channelCycleHotkey",
-    },
-    Legacy {
-        command: CMD_RESEND_LAST,
-        id: "resend-last",
-        old_default: "",
-        field: "resendLastHotkey",
-    },
-    Legacy {
-        command: CMD_PP_TOGGLE,
-        id: "post-process-toggle",
-        old_default: "",
-        field: "togglePostProcessingHotkey",
-    },
-    Legacy {
-        command: CMD_PP_CYCLE,
-        id: "post-process-cycle",
-        old_default: "",
-        field: "cyclePostProcessingHotkey",
-    },
 ];
 
 /// 命令在对照表里的那一条。
@@ -114,11 +74,11 @@ pub fn legacy_by_id(id: &str) -> Option<&'static Legacy> {
     LEGACY.iter().find(|l| l.id == id)
 }
 
-/// 新装时表里的键（ADR 040 D4）：只有呼叫键、停下热键和语音输入的“说话”。
+/// 新装时表里的键（ADR 040 D4）：只有呼叫键和停下热键（语音输入的“说话”跟着语音输入删掉了，ADR 056；
+/// ADR 070 重写时 CapsLock 绑到语音输入自带的自动化上）。
 pub const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     (CMD_CALL, DEFAULT_CALL_HOTKEY),
     (CMD_STOP, "Ctrl+Shift+F12"),
-    (CMD_TALK, "CapsLock"),
 ];
 
 /// 设置里的 `hotkeys`。
@@ -255,7 +215,7 @@ impl Settings {
                 }
             }
             self.adopt_quick_message_edits();
-            // 她的「唤醒」页、语音输入页改了方式：第一个键跟着（ADR 054）
+            // 她的「唤醒」页改了方式：第一个键跟着（ADR 054）
             self.follow_global_voice_modes(previous);
         }
         self.number_custom_entries();
@@ -298,11 +258,6 @@ fn mirror<'a>(settings: &'a Settings, command: &str) -> Option<&'a str> {
         CMD_CALL => &settings.assistant.hotkey,
         CMD_STOP => &settings.automation_stop_hotkey,
         CMD_SPEECH_TOGGLE => &settings.runtime_toggle_hotkey,
-        CMD_TALK => &settings.hotkey.key,
-        CMD_CHANNEL_CYCLE => &settings.channel_cycle_hotkey,
-        CMD_RESEND_LAST => &settings.resend_last_hotkey,
-        CMD_PP_TOGGLE => &settings.toggle_post_processing_hotkey,
-        CMD_PP_CYCLE => &settings.cycle_post_processing_hotkey,
         _ => return None,
     })
 }
@@ -313,16 +268,11 @@ fn set_mirror(settings: &mut Settings, command: &str, key: String) {
         CMD_CALL => settings.assistant.hotkey = key,
         CMD_STOP => settings.automation_stop_hotkey = key,
         CMD_SPEECH_TOGGLE => settings.runtime_toggle_hotkey = key,
-        CMD_TALK => settings.hotkey.key = key,
-        CMD_CHANNEL_CYCLE => settings.channel_cycle_hotkey = key,
-        CMD_RESEND_LAST => settings.resend_last_hotkey = key,
-        CMD_PP_TOGGLE => settings.toggle_post_processing_hotkey = key,
-        CMD_PP_CYCLE => settings.cycle_post_processing_hotkey = key,
         _ => {}
     }
 }
 
-/// 读配置文件时（和默认值合并之前，读的是文件里原样的 JSON；语音输入插件的设置已经搬回顶层）：
+/// 读配置文件时（和默认值合并之前，读的是文件里原样的 JSON）：
 /// 没有 `hotkeys.bindings`（或者它不是数组）就从旧字段造一份。旧字段没写时按旧版本的默认（[`LEGACY`]），
 /// 写了空串就是没绑。`hotkeys` 下面别的东西不动。
 pub fn migrate_hotkeys_json(user: &mut Value) {
@@ -350,11 +300,6 @@ pub fn migrate_hotkeys_json(user: &mut Value) {
             },
             CMD_STOP => text("/automationStopHotkey"),
             CMD_SPEECH_TOGGLE => text("/runtimeToggleHotkey"),
-            CMD_TALK => text("/hotkey/key"),
-            CMD_CHANNEL_CYCLE => text("/channelCycleHotkey"),
-            CMD_RESEND_LAST => text("/resendLastHotkey"),
-            CMD_PP_TOGGLE => text("/togglePostProcessingHotkey"),
-            CMD_PP_CYCLE => text("/cyclePostProcessingHotkey"),
             _ => None,
         };
         let key = found.unwrap_or_else(|| legacy.old_default.to_string());

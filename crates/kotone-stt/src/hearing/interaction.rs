@@ -1,19 +1,14 @@
 //! 会话生命周期交互策略（ADR-006）：BeginTrigger × EndTrigger × PostFinalize
-//! 正交组装，替代 orchestrator 中 hold/toggle + autoSend 的硬编码分支。
+//! 正交组装。她的会话照预设开始（唤醒、呼叫键的说一句就走是 one-shot，呼叫键的录音笔 / 按住说话照录音笔，
+//! 见编排器的 `begin_admitted_with`）。原来从语音输入的设置（`interactionMode`、`hotkey.mode`、`autoSend`）
+//! 推导策略的那一段跟着语音输入删了（ADR 056 第 2 期）。
 //!
-//! - 策略由配置推导：`interactionMode` 预设优先，缺省由 `hotkey.mode` +
-//!   `autoSend` 旧字段推导（兼容已有配置与混合组合，行为零变化）；
-//! - orchestrator 每次热键事件现场组装策略（settings 热更新无需失效处理）；
 //! - B3（VAD 静音判停）由 ADR-007 接入：one-shot / solo 预设生效，VAD 帧判定与
 //!   判停状态机见 `crate::hearing::vad`；
-//! - solo（独奏模式）= one-shot 触发三元组 + continuous 连续标志：发送完成
-//!   不停机，自动开下一段回到 Listening；Listening 态点按热键 = 停止会话。
+//! - solo（独奏模式）= one-shot 触发三元组 + continuous 连续标志。
 
-use kotone_core::hotkey::HotkeyMode;
-use kotone_core::settings::Settings;
-
-// 预设和“热键按住还是按一下”是设置里的东西，留在 core（ADR 056）；这里接着用原来的名字。
-pub use kotone_core::hotkey_options::{effective_hotkey_mode, InteractionMode};
+// 预设是设置里的东西，留在 core（ADR 056）；这里接着用原来的名字。
+pub use kotone_core::hotkey_options::InteractionMode;
 
 /// 开始触发（ADR-006 决策点 1）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,29 +82,6 @@ impl InteractionPolicy {
         }
     }
 
-    /// 从配置推导：interactionMode 预设优先；显式 null（自定义兼容路径）
-    /// 由 hotkey.mode + autoSend 旧字段推导（混合组合保持既有行为）
-    pub fn from_settings(settings: &Settings) -> Self {
-        if let Some(mode) = settings.interaction_mode {
-            return Self::from_preset(mode);
-        }
-        let (begin, end) = match settings.hotkey.mode {
-            HotkeyMode::Hold => (BeginTrigger::HotkeyHold, EndTrigger::HotkeyRelease),
-            HotkeyMode::Toggle => (BeginTrigger::HotkeyToggle, EndTrigger::HotkeyPress),
-        };
-        let post = if settings.auto_send {
-            PostFinalize::SendDirect
-        } else {
-            PostFinalize::PreviewConfirm
-        };
-        Self {
-            begin,
-            end,
-            post,
-            continuous: false,
-        }
-    }
-
     /// 当前策略命中的预设（混合组合为 None，设置页可显示「自定义」）
     pub fn preset(&self) -> Option<InteractionMode> {
         if *self == Self::from_preset(InteractionMode::PushToTalk) {
@@ -131,55 +103,6 @@ impl InteractionPolicy {
 mod tests {
     use super::*;
 
-    fn settings_with(mode: HotkeyMode, auto_send: bool) -> Settings {
-        let mut s = Settings::default();
-        s.hotkey.mode = mode;
-        s.auto_send = auto_send;
-        s.interaction_mode = None;
-        s
-    }
-
-    #[test]
-    fn legacy_hold_autosend_is_push_to_talk() {
-        let p = InteractionPolicy::from_settings(&settings_with(HotkeyMode::Hold, true));
-        assert_eq!(p.begin, BeginTrigger::HotkeyHold);
-        assert_eq!(p.end, EndTrigger::HotkeyRelease);
-        assert_eq!(p.post, PostFinalize::SendDirect);
-        assert_eq!(p.preset(), Some(InteractionMode::PushToTalk));
-    }
-
-    #[test]
-    fn legacy_toggle_preview_is_dictation() {
-        let p = InteractionPolicy::from_settings(&settings_with(HotkeyMode::Toggle, false));
-        assert_eq!(p.begin, BeginTrigger::HotkeyToggle);
-        assert_eq!(p.end, EndTrigger::HotkeyPress);
-        assert_eq!(p.post, PostFinalize::PreviewConfirm);
-        assert_eq!(p.preset(), Some(InteractionMode::Dictation));
-    }
-
-    #[test]
-    fn legacy_mixed_combo_has_no_preset() {
-        // toggle + autoSend=true（A2+B2+C1）：合法组合但非预设
-        let p = InteractionPolicy::from_settings(&settings_with(HotkeyMode::Toggle, true));
-        assert_eq!(p.begin, BeginTrigger::HotkeyToggle);
-        assert_eq!(p.post, PostFinalize::SendDirect);
-        assert_eq!(p.preset(), None);
-        // hold + 预览确认（A1+B1+C2）同理
-        let p = InteractionPolicy::from_settings(&settings_with(HotkeyMode::Hold, false));
-        assert_eq!(p.preset(), None);
-    }
-
-    #[test]
-    fn explicit_preset_overrides_legacy_fields() {
-        let mut s = settings_with(HotkeyMode::Toggle, false);
-        s.interaction_mode = Some(InteractionMode::PushToTalk);
-        let p = InteractionPolicy::from_settings(&s);
-        assert_eq!(
-            p,
-            InteractionPolicy::from_preset(InteractionMode::PushToTalk)
-        );
-    }
-
     #[test]
     fn one_shot_preset_is_a2_b3_c1() {
         let p = InteractionPolicy::from_preset(InteractionMode::OneShot);
@@ -188,10 +111,6 @@ mod tests {
         assert_eq!(p.post, PostFinalize::SendDirect);
         assert!(!p.continuous);
         assert_eq!(p.preset(), Some(InteractionMode::OneShot));
-        // 显式配置优先生效
-        let mut s = settings_with(HotkeyMode::Hold, false);
-        s.interaction_mode = Some(InteractionMode::OneShot);
-        assert_eq!(InteractionPolicy::from_settings(&s), p);
     }
 
     #[test]
@@ -207,32 +126,6 @@ mod tests {
         assert_eq!(
             InteractionPolicy::from_preset(InteractionMode::OneShot).preset(),
             Some(InteractionMode::OneShot)
-        );
-        // 显式配置优先生效
-        let mut s = settings_with(HotkeyMode::Hold, true);
-        s.interaction_mode = Some(InteractionMode::Solo);
-        assert_eq!(InteractionPolicy::from_settings(&s), p);
-    }
-
-    #[test]
-    fn default_config_is_push_to_talk() {
-        // Settings::default()（0.1.5 起默认对讲机）推导 = push-to-talk；
-        // 老配置缺 interactionMode 键时由 load_from 合并默认值自动迁移
-        let p = InteractionPolicy::from_settings(&Settings::default());
-        assert_eq!(p.preset(), Some(InteractionMode::PushToTalk));
-    }
-
-    #[test]
-    fn explicit_null_interaction_mode_uses_legacy_fields() {
-        // 显式 null（自定义兼容路径）：仍由 hotkey.mode + autoSend 旧字段推导
-        let s = Settings {
-            interaction_mode: None,
-            ..Settings::default()
-        };
-        // toggle + autoSend=false → 录音笔
-        assert_eq!(
-            InteractionPolicy::from_settings(&s).preset(),
-            Some(InteractionMode::Dictation)
         );
     }
 

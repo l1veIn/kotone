@@ -12,7 +12,7 @@ use super::*;
 /// （[`crate::foundation::screen_corner::shown`]）。
 #[cfg(windows)]
 pub(crate) fn show_window_no_focus<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>) {
-    overlay::set_visible(win, true);
+    set_visible(win, true);
     crate::foundation::screen_corner::shown(win);
 }
 
@@ -25,7 +25,40 @@ pub(crate) fn show_window_no_focus<R: tauri::Runtime>(win: &tauri::WebviewWindow
 /// 不隐藏」的根因：显隐机制不对称，与 runtime 编排无关。
 #[cfg(windows)]
 pub(crate) fn hide_window<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>) {
-    overlay::set_visible(win, false);
+    set_visible(win, false);
+}
+
+/// 原生窗口和 WebView2 控制器保持同一个显隐状态。先看实际状态，重复的显隐事件是幂等的。
+/// with_webview 把这件事排到 UI 线程上做，不阻塞调用方。
+/// （原来在语音输入的输入条 `overlay.rs` 里，带着输入条自己的降级规则；输入条删掉以后只留通用的这一段，ADR 056。）
+#[cfg(windows)]
+fn set_visible<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>, visible: bool) {
+    let window = win.clone();
+    let _ = win.with_webview(move |webview| unsafe {
+        use windows::core::BOOL;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            IsWindowVisible, ShowWindow, SW_HIDE, SW_SHOWNA,
+        };
+        let _ = (|| -> windows::core::Result<bool> {
+            let hwnd = window
+                .hwnd()
+                .map_err(|_| windows::core::Error::from_win32())?;
+            let mut controller_visible = BOOL::default();
+            webview.controller().IsVisible(&mut controller_visible)?;
+            if IsWindowVisible(hwnd).as_bool() == visible && controller_visible.as_bool() == visible
+            {
+                return Ok(false);
+            }
+            if visible {
+                webview.controller().SetIsVisible(true)?;
+                let _ = ShowWindow(hwnd, SW_SHOWNA);
+            } else {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                webview.controller().SetIsVisible(false)?;
+            }
+            Ok(true)
+        })();
+    });
 }
 
 /// 玩家自己要打开窗口时（正常启动、托盘、第二个实例、点消息提示）：显示、取消最小化、拿到前面，

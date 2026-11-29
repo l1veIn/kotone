@@ -6,8 +6,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
-use crate::hotkey::HotkeyMode;
-
 /// 热键后端选择（docs/development.md §3.6）。
 /// Windows 上 RegisterHotKey 在部分游戏前台不投递事件且不支持鼠标侧键，
 /// LL 键鼠钩子（WH_KEYBOARD_LL + WH_MOUSE_LL）是主路径。
@@ -27,7 +25,6 @@ pub enum HotkeyBackend {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
-    pub hotkey: HotkeyConfig,
     /// 热键后端：auto（默认）/ llhook / register
     #[serde(default)]
     pub hotkey_backend: HotkeyBackend,
@@ -45,22 +42,11 @@ pub struct Settings {
     pub model_configs: std::collections::HashMap<String, serde_json::Value>,
     /// 引擎专有配置项
     pub engine_options: serde_json::Value,
-    /// 【deprecated（UI 已撤）】true: 转写完直接发；false: 先预览确认。
-    /// 仅 `interaction_mode = None` 的兼容路径（InteractionPolicy::from_settings
-    /// 旧字段推导）还读它；三个交互模式预设下被 PostFinalize 完全覆盖。
-    /// CLI wav 模式仍会强制写 false（兼容路径使用），键保留不删。
-    pub auto_send: bool,
     pub active_profile_id: Option<String>,
     pub language: String,
     /// 评测录档开关（默认关；需要留语料复现时手动开）
     pub eval_recording: bool,
-    /// 交互模式预设（ADR-006）：push-to-talk / dictation / one-shot / solo；
-    /// 默认「对讲机」（0.1.5 起，修复跳过引导后无模式的问题：老配置缺键时
-    /// 由 load_from 合并默认值自动迁移）。显式 null = 自定义兼容路径，
-    /// 由 hotkey.mode + autoSend 旧字段推导（见 InteractionPolicy::from_settings）
-    #[serde(default)]
-    pub interaction_mode: Option<crate::hotkey_options::InteractionMode>,
-    /// VAD 静音判停阈值（ms，ADR-007；one-shot 模式生效，默认 700，
+    /// VAD 静音判停阈值（ms，ADR-007；呼叫的说一句就走、唤醒生效，默认 700，
     /// 使用时 clamp 到 vad::SILENCE_MS_RANGE）
     #[serde(default = "default_vad_silence_ms")]
     pub vad_silence_ms: u32,
@@ -69,24 +55,6 @@ pub struct Settings {
     /// 先不重开，窗口里先说明再弹 UAC；防循环见 elevation::should_auto_elevate。
     #[serde(default = "default_true")]
     pub run_as_admin_on_start: bool,
-    /// 频道切换热键（ADR-008）。按声明顺序循环切换当前
-    /// profile 的聊天频道；与录制热键冲突时后端拒绝注册并在状态里给出错误。
-    /// 新装默认空（ADR 040 D4；以前默认 Shift+CapsLock，老用户迁移进表照旧生效）。
-    /// 这一项和下面几个热键字段、`hotkey.key`、呼叫键现在都是 [`Settings::hotkeys`] 的镜像（只读，见 `hotkey_bindings`）。
-    #[serde(default = "default_channel_cycle_hotkey")]
-    pub channel_cycle_hotkey: String,
-    /// 重发最近一条热键（默认空 = 关闭）。Idle 时按下把历史最新一条发送成功的
-    /// 文本重新注入到当前前台窗口；与录制/频道切换热键冲突时拒绝注册。
-    #[serde(default)]
-    pub resend_last_hotkey: String,
-    /// 文字处理启用开关热键（默认空 = 关闭）。按下切换 `postProcessing.enabled`
-    /// （总开关：屏蔽词 + AI 润色一并启用/停用）；与其它热键冲突时拒绝注册。
-    #[serde(default)]
-    pub toggle_post_processing_hotkey: String,
-    /// 切换文字处理流程热键（默认空 = 关闭）。按下按声明顺序循环切换当前激活的
-    /// 后处理流程（不足两条流程时无操作）；与其它热键冲突时拒绝注册。
-    #[serde(default)]
-    pub cycle_post_processing_hotkey: String,
     /// 启动 / 停止 Kotone 热键（默认空 = 关闭）。**应用级**热键：runtime 未运行时
     /// 也保持注册（其余热键随 runtime 启停），因此它是唯一能在停止状态下把
     /// Kotone 拉起来的热键；与其它热键冲突时拒绝注册。
@@ -119,9 +87,6 @@ pub struct Settings {
     /// 模型下载源配置（镜像 / 代理，见 DownloadConfig）
     #[serde(default)]
     pub download: DownloadConfig,
-    /// 悬浮窗配置（显示模式等，见 OverlayConfig）
-    #[serde(default)]
-    pub overlay: OverlayConfig,
     /// 录音/发送音效提示（见 SoundFeedbackConfig；默认开启，音量 60）
     #[serde(default)]
     pub sound_feedback: SoundFeedbackConfig,
@@ -166,7 +131,7 @@ pub struct Settings {
     #[serde(default)]
     pub plugins: std::collections::BTreeMap<String, PluginConfig>,
     /// 热键表（ADR 040 D8）：`hotkeys.bindings`，每条 键 + 命令，或者玩家自己加的（跟她说一句、运行自动化、调工具、
-    /// 打开页面，第 3 期）。新字段，旧版本会忽略；热键的旧字段（`hotkey.key`、`channelCycleHotkey`……、呼叫键、快捷指令
+    /// 打开页面，第 3 期）。新字段，旧版本会忽略；热键的旧字段（呼叫键、`automationStopHotkey`、`runtimeToggleHotkey`、快捷指令
     /// `assistant.companion.quickMessages`）是它的镜像，每次保存照表写全（[`crate::hotkey_bindings`]、
     /// [`crate::hotkey_custom`]：读旧写新、旧写法照样能改）。
     #[serde(default)]
@@ -494,105 +459,6 @@ pub struct ModelsConfig {
     pub dir: String,
 }
 
-/// 悬浮窗显示模式（config.json `overlay.visibility`，docs/development.md §3.6）
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OverlayVisibility {
-    /// 常驻：启动即显示，停止才隐藏
-    Always,
-    /// 用时浮现（默认）：平时隐藏；收音/转写/发送时浮现；一次发送完成（成功或失败）
-    /// 延迟 ~600ms 自动隐藏；solo 连续模式保持显示直到会话停止
-    #[default]
-    OnDemand,
-    /// 完全不显示：热键和语音输入照常工作，所有悬浮窗唤起事件均被忽略
-    Never,
-}
-
-/// 悬浮窗样式（config.json `overlay.style`）
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OverlayStyle {
-    /// 卡片：480×120 圆角面板，屏幕中央，贴纸/气泡等完整装饰
-    Card,
-    /// 胶囊（默认）：Win11 语音输入条风格——水平居中靠下（底部留 ~48px），
-    /// 圆角胶囊宽度随内容伸缩（窗口上限 520px），轻装饰
-    #[default]
-    Capsule,
-}
-
-/// 悬浮窗固定位置（config.json `overlay.position`）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OverlayPosition {
-    /// 跟随样式：卡片居中，胶囊底部居中。
-    #[default]
-    Auto,
-    TopLeft,
-    TopCenter,
-    TopRight,
-    Center,
-    BottomLeft,
-    BottomCenter,
-    BottomRight,
-    /// 用户拖动后记录物理屏幕坐标。
-    Custom,
-}
-
-/// 悬浮窗配置（config.json `overlay` 段）
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OverlayConfig {
-    /// 显示模式：on_demand 用时浮现（默认）/ always 常驻 / never 完全隐藏
-    #[serde(default)]
-    pub visibility: OverlayVisibility,
-    /// 样式：capsule 胶囊（默认）/ card 卡片
-    #[serde(default)]
-    pub style: OverlayStyle,
-    /// 固定位置预设；拖动完成后切为 custom。
-    #[serde(default)]
-    pub position: OverlayPosition,
-    /// 是否允许直接拖动悬浮窗。
-    #[serde(default)]
-    pub draggable: bool,
-    /// 鼠标点击穿透到游戏；开启时悬浮窗自身按钮和拖动不可用。
-    #[serde(default = "default_true")]
-    pub click_through: bool,
-    /// custom 位置的物理屏幕坐标（支持多显示器负坐标）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub custom_x: Option<i32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub custom_y: Option<i32>,
-}
-
-impl Default for OverlayConfig {
-    fn default() -> Self {
-        Self {
-            visibility: OverlayVisibility::default(),
-            style: OverlayStyle::default(),
-            position: OverlayPosition::default(),
-            draggable: false,
-            click_through: true,
-            custom_x: None,
-            custom_y: None,
-        }
-    }
-}
-
-impl OverlayConfig {
-    /// UI 只保留一个「允许交互并拖动」开关：
-    /// - 允许拖动 = 不穿透；
-    /// - 不允许拖动 = 鼠标穿透。
-    ///
-    /// 老配置可能同时写了两个独立字段，迁移时点击穿透优先，避免升级后突然拦截游戏鼠标。
-    pub fn normalize_interaction(&mut self) {
-        if self.click_through {
-            self.draggable = false;
-        } else {
-            self.click_through = !self.draggable;
-        }
-    }
-}
-
 /// silero VAD 内部参数（config.json `vad` 段；ADR-007）。
 /// 与 `vad_silence_ms`（判停阈值，SilenceStopTracker 用）独立。
 /// 默认值 = kotone-stt vad.rs 原硬编码值。
@@ -688,21 +554,10 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HotkeyConfig {
-    pub key: String,
-    pub mode: HotkeyMode,
-}
-
 impl Default for Settings {
     /// 默认值对齐 docs/development.md §5.4 示例
     fn default() -> Self {
         Self {
-            hotkey: HotkeyConfig {
-                key: "CapsLock".into(),
-                mode: HotkeyMode::Toggle,
-            },
             hotkey_backend: HotkeyBackend::Auto,
             audio_device_id: "default".into(),
             lower_speaker_volume_while_listening: false,
@@ -712,17 +567,11 @@ impl Default for Settings {
             engine_options: serde_json::json!({
                 "sherpa-streaming": { "provider": "cpu" }
             }),
-            auto_send: false,
             active_profile_id: Some("lol".into()),
             language: "zh".into(),
             eval_recording: false,
-            interaction_mode: Some(crate::hotkey_options::InteractionMode::PushToTalk),
             vad_silence_ms: default_vad_silence_ms(),
             run_as_admin_on_start: true,
-            channel_cycle_hotkey: default_channel_cycle_hotkey(),
-            resend_last_hotkey: String::new(), // 默认关闭（设置里录入）
-            toggle_post_processing_hotkey: String::new(), // 默认关闭（设置里录入）
-            cycle_post_processing_hotkey: String::new(), // 默认关闭（设置里录入）
             runtime_toggle_hotkey: String::new(), // 默认关闭（设置里录入）
             automation_stop_hotkey: default_automation_stop_hotkey(),
             admin_prompt_dismissed: false,
@@ -732,7 +581,6 @@ impl Default for Settings {
             ui: UiConfig::default(),
             models: ModelsConfig::default(),
             download: DownloadConfig::default(),
-            overlay: OverlayConfig::default(),
             sound_feedback: SoundFeedbackConfig::default(),
             vad: VadConfig::default(),
             hotwords_score: default_hotwords_score(),
@@ -876,12 +724,6 @@ pub const DEFAULT_VAD_SILENCE_MS: u32 = 700;
 
 fn default_vad_silence_ms() -> u32 {
     DEFAULT_VAD_SILENCE_MS
-}
-
-/// 频道切换热键默认值：新装不带（ADR 040 D4）。旧版本的默认 Shift+CapsLock 只在迁移老配置时用
-/// （[`crate::hotkey_bindings::LEGACY`]）。
-fn default_channel_cycle_hotkey() -> String {
-    String::new()
 }
 
 /// Kotone 用户数据目录：~/.kotone/
@@ -1105,6 +947,7 @@ pub fn load_from_with_diagnostic(path: &Path) -> SettingsLoadResult {
     };
     let mut user = user;
     lift_voice_input_json(&mut user);
+    park_retired_voice_input_json(&mut user);
     migrate_legacy_post_processing_json(&mut user);
     migrate_legacy_upgrade_json(&mut user);
     migrate_call_hotkey_json(&mut user);
@@ -1117,7 +960,6 @@ pub fn load_from_with_diagnostic(path: &Path) -> SettingsLoadResult {
         Ok(settings) => settings,
         Err(error) => return recover_invalid_config(path, format!("配置项不合法: {error}")),
     };
-    settings.overlay.normalize_interaction();
     settings.assistant.normalize_voices();
     migrate_legacy_engine_ids(&mut settings);
     settings.post_processing.normalize_active_id();
@@ -1373,20 +1215,68 @@ fn migrate_voice_chat_json(user: &mut serde_json::Value) {
     }
 }
 
-/// 语音输入插件的设置（ADR 038 第 5 步，读旧写新）：文字处理、识别记录、悬浮窗和语音输入自己的几个热键。
-/// 配置文件里写在 `plugins.voice-input.settings` 下面；读进来时搬回顶层，程序里仍是 [`Settings`] 上的字段
-/// （本体的“听一句”、宿主和 `tests/orchestrator.rs` 的检查都直接读它们）。
+/// 语音输入插件的设置（ADR 038 第 5 步，读旧写新）里还在用的两项：文字处理和识别记录（`postprocess.*` 工具、
+/// `kotone-core::history` 照常用，ADR 070 重写语音输入时搬进新插件）。配置文件里写在 `plugins.voice-input.settings`
+/// 下面；读进来时搬回顶层，程序里仍是 [`Settings`] 上的字段。
+/// 语音输入删掉以后（ADR 056 第 2 期）那里的其余几项（输入条、语音输入自己的几个热键）和顶层的说话键、交互方式
+/// 程序不再读，留在 `plugins.voice-input.settings` 里原样写回，由 ADR 072 升级时处理（[`park_retired_voice_input_json`]）。
 /// 装回旧版本时旧版本找不到这几项，会按它的默认值来（和 `lol.enabled`、`voiceChat`、`music` 搬家一样的代价）。
-pub const VOICE_INPUT_SETTINGS: &[&str] = &[
-    "postProcessing",
-    "history",
+pub const VOICE_INPUT_SETTINGS: &[&str] = &["postProcessing", "history"];
+const VOICE_INPUT_PLUGIN: &str = "voice-input";
+
+/// 语音输入删掉以后（ADR 056 第 2 期）程序不再读、但 0.2.0 升级要搬的旧字段（ADR 072 搬迁表“说话键（含方式）和
+/// 频道切换、重发、文字处理的键”那一行，和悬浮窗）。读配置时从顶层原样挪进 `plugins.voice-input.settings`，名字不变，
+/// 只带着走、程序不读；插件设置照原样存，所以每次保存照样写回。ADR 072 从那里搬。
+///
+/// 这五项 rc.17 自己就存在 `plugins.voice-input.settings` 下面（[`VOICE_INPUT_SETTINGS`] 以前也管它们），顶层的只会是
+/// 0.1.x 写的：那里已经有了，以那里为准。
+pub const RETIRED_VOICE_INPUT_IN_PLUGIN: &[&str] = &[
     "overlay",
     "channelCycleHotkey",
     "resendLastHotkey",
     "togglePostProcessingHotkey",
     "cyclePostProcessingHotkey",
 ];
-const VOICE_INPUT_PLUGIN: &str = "voice-input";
+/// 这三项（说话键和它的方式、交互方式、旧的自动发送）rc.17 一直写在顶层：顶层有就以顶层为准（装回 rc.17 改过的也算数）。
+pub const RETIRED_VOICE_INPUT_AT_TOP: &[&str] = &["hotkey", "interactionMode", "autoSend"];
+
+/// 读：把 [`RETIRED_VOICE_INPUT_IN_PLUGIN`]、[`RETIRED_VOICE_INPUT_AT_TOP`] 从顶层挪进 `plugins.voice-input.settings`。
+pub fn park_retired_voice_input_json(user: &mut serde_json::Value) {
+    let Some(object) = user.as_object_mut() else {
+        return;
+    };
+    let moved: Vec<(&str, serde_json::Value, bool)> = RETIRED_VOICE_INPUT_IN_PLUGIN
+        .iter()
+        .map(|key| (*key, false))
+        .chain(RETIRED_VOICE_INPUT_AT_TOP.iter().map(|key| (*key, true)))
+        .filter_map(|(key, top_wins)| object.remove(key).map(|v| (key, v, top_wins)))
+        .collect();
+    if moved.is_empty() {
+        return;
+    }
+    let plugins = object
+        .entry("plugins")
+        .or_insert_with(|| serde_json::json!({}));
+    let Some(settings) = plugins
+        .as_object_mut()
+        .map(|p| {
+            p.entry(VOICE_INPUT_PLUGIN)
+                .or_insert_with(|| serde_json::json!({}))
+        })
+        .and_then(|p| p.as_object_mut())
+        .map(|p| p.entry("settings").or_insert_with(|| serde_json::json!({})))
+        .and_then(|s| s.as_object_mut())
+    else {
+        return;
+    };
+    for (key, value, top_wins) in moved {
+        if top_wins {
+            settings.insert(key.to_string(), value);
+        } else {
+            settings.entry(key.to_string()).or_insert(value);
+        }
+    }
+}
 
 /// 读：`plugins.voice-input.settings` 里有的搬回顶层（新位置为准，盖过旧版本写的同名顶层字段）；
 /// 没有的用顶层的旧字段。
@@ -1978,7 +1868,6 @@ mod tests {
         assert_eq!(old.ui.legacy_upgrade, LegacyUpgrade::Pending);
         assert!(!old.ui.first_run_completed);
         assert!(old.ui.auto_start);
-        assert_eq!(old.hotkey.key, "F8");
         assert_eq!(old.audio_device_id, "Test microphone");
         // 旧提醒助手的键和连接不留给她（ADR 052）；连接本身还在「API 连接」里
         assert_eq!(old.assistant.hotkey, "");
@@ -2000,6 +1889,15 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap(),
             original
+        );
+        // 说话键（语音输入删了，程序不读）保存下来了，留给 ADR 072 搬
+        let saved_path = dir.path().join("saved.json");
+        save_to(&saved_path, &old).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&saved_path).unwrap()).unwrap();
+        assert_eq!(
+            saved["plugins"]["voice-input"]["settings"]["hotkey"],
+            serde_json::json!({"key": "F8", "mode": "hold"})
         );
     }
 
@@ -2209,25 +2107,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_config_without_interaction_mode_defaults_to_push_to_talk() {
-        // 0.1.5 迁移：老配置缺 interactionMode 键 → 合并默认值得到「对讲机」；
-        // 显式 null（自定义兼容路径）则原样保留
-        let dir = std::env::temp_dir().join(format!("kotone-cfg-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        std::fs::write(&path, "{}").unwrap();
-        let s = load_from(&path);
-        assert_eq!(
-            s.interaction_mode,
-            Some(crate::hotkey_options::InteractionMode::PushToTalk)
-        );
-        std::fs::write(&path, r#"{"interactionMode": null}"#).unwrap();
-        let s = load_from(&path);
-        assert_eq!(s.interaction_mode, None);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn default_values_match_doc() {
         let s = Settings::default();
         assert_eq!(
@@ -2238,15 +2117,12 @@ mod tests {
             s.assistant.speech_engine,
             crate::assistant::SpeechEngine::System
         );
-        assert_eq!(s.hotkey.key, "CapsLock");
-        assert_eq!(s.hotkey.mode, HotkeyMode::Toggle);
         assert_eq!(s.hotkey_backend, HotkeyBackend::Auto);
         assert_eq!(s.audio_device_id, "default");
         assert!(!s.lower_speaker_volume_while_listening);
         assert_eq!(s.stt_engine, "sherpa-streaming");
         assert!(s.active_model_id.is_empty());
         assert!(s.model_configs.is_empty());
-        assert!(!s.auto_send);
         assert_eq!(s.active_profile_id.as_deref(), Some("lol"));
         assert_eq!(s.language, "zh");
         assert!(!s.eval_recording);
@@ -2264,9 +2140,8 @@ mod tests {
         // ADR 044 D1：默认以管理员身份运行，但还没问过（第一次先说明再弹 UAC）
         assert!(s.run_as_admin_on_start);
         assert_eq!(s.admin_prompt_revision, 0);
-        // 新装不再默认带频道切换（ADR 040 D4）；表里正好呼叫键、停下热键、说话三条
-        assert_eq!(s.channel_cycle_hotkey, "");
-        assert_eq!(s.hotkeys.bindings.len(), 3);
+        // 新装的表里正好呼叫键、停下热键两条（ADR 040 D4；说话跟着语音输入删掉了，ADR 056）
+        assert_eq!(s.hotkeys.bindings.len(), 2);
         assert!(!s.admin_prompt_dismissed);
         assert!(!s.auto_admin_prompt_dismissed);
         assert_eq!(s.history.mode, crate::history::HistoryMode::Capped);
@@ -2280,13 +2155,6 @@ mod tests {
         );
         assert_eq!(s.download.source, DownloadSource::Auto);
         assert_eq!(s.download.gh_proxy, "https://ghfast.top/");
-        assert_eq!(s.overlay.visibility, OverlayVisibility::OnDemand);
-        assert_eq!(s.overlay.style, OverlayStyle::Capsule);
-        assert_eq!(s.overlay.position, OverlayPosition::Auto);
-        assert!(!s.overlay.draggable);
-        assert!(s.overlay.click_through);
-        assert_eq!(s.overlay.custom_x, None);
-        assert_eq!(s.overlay.custom_y, None);
         assert!(s.diagnostics.recording);
         assert!(s.post_processing.enabled);
         assert_eq!(s.post_processing.active_pipeline_id, "blocklist");
@@ -2399,31 +2267,22 @@ mod tests {
     }
 
     #[test]
-    fn overlay_visibility_never_roundtrips() {
-        let raw = serde_json::json!({ "visibility": "never" });
-        let overlay: OverlayConfig = serde_json::from_value(raw).unwrap();
-        assert_eq!(overlay.visibility, OverlayVisibility::Never);
-        assert_eq!(
-            serde_json::to_value(&overlay).unwrap()["visibility"],
-            "never"
-        );
-    }
-
-    #[test]
     fn roundtrip_serialize() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
-        let mut s = Settings::default();
-        s.hotkey.key = "Alt+V".into();
-        s.hotkey.mode = HotkeyMode::Hold;
-        s.auto_send = true;
-        s.stt_engine = "mock-stream".into();
+        let s = Settings {
+            automation_stop_hotkey: "Alt+V".into(),
+            hotkey_backend: HotkeyBackend::Llhook,
+            lower_speaker_volume_while_listening: true,
+            stt_engine: "mock-stream".into(),
+            ..Settings::default()
+        };
         save_to(&path, &s).unwrap();
 
         let loaded = load_from(&path);
-        assert_eq!(loaded.hotkey.key, "Alt+V");
-        assert_eq!(loaded.hotkey.mode, HotkeyMode::Hold);
-        assert!(loaded.auto_send);
+        assert_eq!(loaded.automation_stop_hotkey, "Alt+V");
+        assert_eq!(loaded.hotkey_backend, HotkeyBackend::Llhook);
+        assert!(loaded.lower_speaker_volume_while_listening);
         assert_eq!(loaded.stt_engine, "mock-stream");
     }
 
@@ -2525,7 +2384,7 @@ mod tests {
         let path = dir.path().join("config.json");
         assert!(!path.exists());
         let s = load_from(&path);
-        assert_eq!(s.hotkey.key, "CapsLock");
+        assert_eq!(s.automation_stop_hotkey, "Ctrl+Shift+F12");
         assert!(path.exists(), "首次运行应落盘默认配置");
     }
 
@@ -2534,10 +2393,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         // 老版本配置只写了部分字段
-        std::fs::write(&path, r#"{ "hotkey": { "key": "F9" }, "language": "en" }"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"{ "automationStopHotkey": "F9", "language": "en" }"#,
+        )
+        .unwrap();
         let s = load_from(&path);
-        assert_eq!(s.hotkey.key, "F9");
-        assert_eq!(s.hotkey.mode, HotkeyMode::Toggle, "缺失字段用默认值合并");
+        assert_eq!(s.automation_stop_hotkey, "F9");
+        assert_eq!(
+            s.hotkey_backend,
+            HotkeyBackend::Auto,
+            "缺失字段用默认值合并"
+        );
         assert_eq!(s.language, "en");
         assert_eq!(s.stt_engine, "sherpa-streaming");
         assert!(!s.eval_recording);
@@ -2549,9 +2416,6 @@ mod tests {
         );
         assert_eq!(s.download.gh_proxy, "https://ghfast.top/");
         assert!(!s.ui.first_run_completed, "老配置缺 ui 段合并默认 = 未完成");
-        assert_eq!(s.overlay.position, OverlayPosition::Auto);
-        assert!(!s.overlay.draggable, "老配置升级后默认关闭拖动");
-        assert!(s.overlay.click_through);
         assert_eq!(s.vad.threshold, 0.5, "老配置缺 vad 段合并默认");
         assert_eq!(s.vad.min_speech_ms, 50);
         assert_eq!(s.vad.min_silence_ms, 50);
@@ -2642,30 +2506,6 @@ mod tests {
         assert_eq!(patched.vad.threshold, 0.7, "未 patch 的键保留");
         assert_eq!(patched.vad.min_speech_ms, 120);
         assert_eq!(patched.vad.min_silence_ms, 50);
-    }
-
-    #[test]
-    fn legacy_overlay_interaction_fields_are_normalized() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-
-        std::fs::write(
-            &path,
-            r#"{ "overlay": { "draggable": false, "clickThrough": false } }"#,
-        )
-        .unwrap();
-        let locked = load_from(&path);
-        assert!(!locked.overlay.draggable);
-        assert!(locked.overlay.click_through);
-
-        std::fs::write(
-            &path,
-            r#"{ "overlay": { "draggable": true, "clickThrough": true } }"#,
-        )
-        .unwrap();
-        let click_through = load_from(&path);
-        assert!(!click_through.overlay.draggable);
-        assert!(click_through.overlay.click_through);
     }
 
     #[test]
@@ -2771,7 +2611,7 @@ mod tests {
         let path = dir.path().join("config.json");
         std::fs::write(&path, "not json {{{").unwrap();
         let loaded = load_from_with_diagnostic(&path);
-        assert_eq!(loaded.settings.hotkey.key, "CapsLock");
+        assert_eq!(loaded.settings.automation_stop_hotkey, "Ctrl+Shift+F12");
         assert!(loaded.warning.is_some());
         let backup = path.with_extension("json.corrupt");
         assert_eq!(std::fs::read_to_string(backup).unwrap(), "not json {{{");
@@ -2826,7 +2666,7 @@ mod tests {
         let error = repository
             .update_with(
                 |next| {
-                    next.hotkey.key = "Alt+V".into();
+                    next.automation_stop_hotkey = "Alt+V".into();
                     Ok(())
                 },
                 |_, _| Err::<(), _>("模拟热键注册冲突".into()),
@@ -2835,8 +2675,11 @@ mod tests {
             .unwrap_err();
 
         assert!(error.contains("模拟热键注册冲突"));
-        assert_eq!(shared.read().unwrap().hotkey.key, "CapsLock");
-        assert_eq!(load_from(&path).hotkey.key, "CapsLock");
+        assert_eq!(
+            shared.read().unwrap().automation_stop_hotkey,
+            "Ctrl+Shift+F12"
+        );
+        assert_eq!(load_from(&path).automation_stop_hotkey, "Ctrl+Shift+F12");
     }
 
     #[test]
@@ -2914,6 +2757,7 @@ mod tests {
 
     /// 语音输入搬进插件（ADR 038 第 5 步）：旧配置的顶层字段读得进来，保存时写进
     /// `plugins.voice-input.settings`，再读回来一样；插件自己的开关和别的设置不动。
+    /// 语音输入删掉以后（ADR 056 第 2 期）只剩文字处理和识别记录两项还这样搬。
     #[test]
     fn voice_input_settings_are_read_old_and_written_new() {
         let dir = tempfile::tempdir().unwrap();
@@ -2921,9 +2765,7 @@ mod tests {
         std::fs::write(
             &path,
             serde_json::json!({
-                "resendLastHotkey": "Alt+F6",
                 "history": {"mode": "off"},
-                "overlay": {"visibility": "never"},
                 "postProcessing": {"enabled": false, "activePipelineId": "blocklist", "pipelines": [
                     {"id": "blocklist", "displayName": "我的屏蔽词", "steps": []}
                 ]},
@@ -2933,9 +2775,7 @@ mod tests {
         )
         .unwrap();
         let old = load_from(&path);
-        assert_eq!(old.resend_last_hotkey, "Alt+F6");
         assert_eq!(old.history.mode, crate::history::HistoryMode::Off);
-        assert_eq!(old.overlay.visibility, OverlayVisibility::Never);
         assert!(!old.post_processing.enabled);
         assert_eq!(old.post_processing.pipelines[0].display_name, "我的屏蔽词");
 
@@ -2958,8 +2798,7 @@ mod tests {
         );
 
         let again = load_from(&path);
-        assert_eq!(again.resend_last_hotkey, "Alt+F6");
-        assert_eq!(again.overlay.visibility, OverlayVisibility::Never);
+        assert_eq!(again.history.mode, crate::history::HistoryMode::Off);
         assert_eq!(
             again.post_processing.pipelines[0].display_name,
             "我的屏蔽词"
@@ -2974,11 +2813,11 @@ mod tests {
     #[test]
     fn voice_input_settings_in_the_new_place_win() {
         let mut user = serde_json::json!({
-            "resendLastHotkey": "Alt+F1",
-            "plugins": {"voice-input": {"settings": {"resendLastHotkey": "Alt+F6"}}}
+            "history": {"mode": "capped"},
+            "plugins": {"voice-input": {"settings": {"history": {"mode": "off"}}}}
         });
         lift_voice_input_json(&mut user);
-        assert_eq!(user["resendLastHotkey"], "Alt+F6");
+        assert_eq!(user["history"]["mode"], "off");
         assert!(user["plugins"]["voice-input"]["settings"]
             .as_object()
             .unwrap()

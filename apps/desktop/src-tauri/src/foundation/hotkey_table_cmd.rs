@@ -195,7 +195,6 @@ fn options_patch(
     Ok(json!({
         "hotkeys": {"bindings": next.hotkeys.bindings},
         "assistant": {"callMode": next.assistant.call_mode, "callIdleSeconds": next.assistant.call_idle_seconds},
-        "interactionMode": next.interaction_mode,
     }))
 }
 
@@ -265,7 +264,7 @@ fn hotkey_patch(current: &Settings, id: &str, key: &str) -> Result<Value, String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kotone_core::hotkey_bindings::{CMD_CALL, CMD_CHANNEL_CYCLE, CMD_TALK};
+    use kotone_core::hotkey_bindings::{CMD_CALL, CMD_SPEECH_TOGGLE, CMD_STOP};
 
     #[test]
     fn a_hotkey_change_is_a_settings_patch() {
@@ -282,20 +281,20 @@ mod tests {
             ));
         settings.sync_hotkey_mirrors();
         // 命令：整组替换热键表，别的条目原样
-        let patch = hotkey_patch(&settings, CMD_CHANNEL_CYCLE, "Alt+C").unwrap();
+        let patch = hotkey_patch(&settings, CMD_SPEECH_TOGGLE, "Alt+C").unwrap();
         let bindings = &patch["hotkeys"]["bindings"];
-        assert_eq!(bindings.as_array().unwrap().len(), 5);
+        assert_eq!(bindings.as_array().unwrap().len(), 4);
         assert_eq!(
-            bindings[4],
-            json!({"key": "Alt+C", "command": CMD_CHANNEL_CYCLE})
+            bindings[3],
+            json!({"key": "Alt+C", "command": CMD_SPEECH_TOGGLE})
         );
         // 第 1 期的 id 也认；空 = 清掉
-        let patch = hotkey_patch(&settings, "record", "").unwrap();
+        let patch = hotkey_patch(&settings, "automation-stop", "").unwrap();
         assert!(patch["hotkeys"]["bindings"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|b| b["command"] != CMD_TALK));
+            .all(|b| b["command"] != CMD_STOP));
         assert_eq!(
             hotkey_patch(&settings, CMD_CALL, "F9").unwrap()["hotkeys"]["bindings"][0]["key"],
             "F9"
@@ -304,7 +303,7 @@ mod tests {
         for id in ["custom.q1", "quick-message-1"] {
             let patch = hotkey_patch(&settings, id, "F8").unwrap();
             assert_eq!(
-                patch["hotkeys"]["bindings"][3],
+                patch["hotkeys"]["bindings"][2],
                 json!({"key": "F8", "say": "集合", "id": "q1"}),
                 "{id}"
             );
@@ -315,7 +314,7 @@ mod tests {
         assert!(hotkey_patch(&settings, "escape", "F8").is_err());
         // 0.1.x 提醒助手的键退掉了（ADR 052）：这个 id 也改不了
         assert!(hotkey_patch(&settings, "legacy-reminder", "F8").is_err());
-        assert!(hotkey_patch(&settings, CMD_TALK, "NotAKey").is_err());
+        assert!(hotkey_patch(&settings, CMD_STOP, "NotAKey").is_err());
     }
 
     /// ADR 054：加第二个键、改方式和什么时候管用、删第二个键都是热键表的补丁；第一个呼叫键的方式写进 callMode。

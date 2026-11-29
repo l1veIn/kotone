@@ -141,7 +141,6 @@
     <ul class="m-0 list-none space-y-1.5 py-3.5 pl-0 text-xs leading-relaxed text-muted-foreground">
       <li>{m.system_sound_trigger_record()}</li>
       <li>{m.system_sound_trigger_send()}</li>
-      <li>{m.system_sound_trigger_solo()}</li>
       <li>{m.system_sound_trigger_failure()}</li>
     </ul>
   </SettingsSection>

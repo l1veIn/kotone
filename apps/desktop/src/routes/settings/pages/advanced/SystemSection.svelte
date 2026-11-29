@@ -16,7 +16,7 @@
     type HotkeyStatus,
   } from "../../../../lib/ipc";
   import { errText, patchSettings, settingsStore, toast } from "../../../../lib/stores/ui";
-  import { startPageOf, usesLegacyVoiceInput } from "../../../../lib/ipc/contracts";
+  import { usesLegacyVoiceInput } from "../../../../lib/ipc/contracts";
   import { companionName } from "$lib/stores/companion";
   import HotkeyLink from "../../../../lib/components/HotkeyLink.svelte";
   import { Download } from "@lucide/svelte";
@@ -142,20 +142,6 @@
         />
       {/snippet}
     </SettingsRow>
-    <div id="system-start-page" class="scroll-mt-16">
-      <SettingsRow label={m.system_general_start_page()} description={m.system_general_start_page_description()}>
-        {#snippet control()}
-          <SelectField
-            class="w-32"
-            ariaLabel={m.system_general_start_page()}
-            testid="start-page-select"
-            value={startPageOf($settingsStore.ui)}
-            options={[{ value: "chat", label: m.system_general_start_page_chat() }, { value: "voiceInput", label: m.system_general_start_page_voice_input() }]}
-            onchange={(startPage) => void patchSettings({ ui: { startPage } }, startPage === "voiceInput" ? m.system_general_start_page_voice_input_saved() : m.system_general_start_page_chat_saved())}
-          />
-        {/snippet}
-      </SettingsRow>
-    </div>
     <SettingsRow label={m.system_general_onboarding()} description={m.system_general_onboarding_description()}>
       {#snippet control()}
         <Button variant="outline" size="sm" data-testid="reopen-onboarding" onclick={onOpenOnboarding}>{m.system_general_onboarding_button()}</Button>

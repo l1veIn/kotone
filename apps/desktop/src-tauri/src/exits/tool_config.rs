@@ -710,20 +710,20 @@ pub async fn invoke_until(
                     "limit 必须在 1-1000 之间".into(),
                 ));
             }
-            let mut records = crate::get_history()?;
+            let mut records = kotone_core::history::list()?;
             let total = records.len();
             records.truncate(limit);
             Ok(json!({"records": records, "total": total, "truncated": total > limit}))
         }
         c::TOOL_HISTORY_DELETE => {
             let HistoryDeleteArgs { session_id, ts } = parse(tool, args)?;
-            crate::delete_history_record(session_id, ts)?;
+            kotone_core::history::delete(&session_id, &ts)?;
             let _ = app.emit("kotone://history-updated", ());
             Ok(json!({"deleted": true}))
         }
         c::TOOL_HISTORY_CLEAR => {
             let _: NoArgs = parse(tool, args)?;
-            crate::clear_history()?;
+            kotone_core::history::clear()?;
             let _ = app.emit("kotone://history-updated", ());
             Ok(json!({"cleared": true}))
         }

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openChat, openSettingsTab, openVoiceInput } from "./nav";
+import { openChat, openSettingsTab } from "./nav";
 import { screenshot } from "./screenshot.cjs";
 
 test("chat is home and keeps the draft across the role tabs and 设置; speech lives in 设置 and defaults to automatic", async ({ page }, testInfo) => {
@@ -68,33 +68,6 @@ test("呼叫琴音 has one key (default ~) and no input-mode choice; the chat of
   }
 });
 
-test("assistant preview submits to the assistant instead of offering game send", async ({ page }) => {
-  await page.goto("/#/overlay");
-  await page.evaluate(async () => {
-    const { appState } = await import("/src/lib/stores/state.ts");
-    appState.update((state) => ({ ...state, purpose: "assistant", state: "preview", finalText: "5 分钟后提醒我打野有闪" }));
-  });
-  await expect(page.getByText("Ctrl + ~ 提交助手 · Esc 重说", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "发送", exact: true })).toHaveCount(0);
-  await expect(page.locator("body")).not.toContainText("发送");
-  await expect(page.getByText(/提交助手/).first()).toBeVisible();
-});
-
-test("calling 琴音 shows that she listens until you stop talking (no walkie-talkie)", async ({ page }) => {
-  await page.goto("/#/overlay");
-  await page.evaluate(async () => {
-    const { appState } = await import("/src/lib/stores/state.ts");
-    appState.update((state) => ({ ...state, purpose: "assistant", state: "listening", partialText: "" }));
-  });
-  await expect(page.getByText("在听 · 说完自动提交（再按 Ctrl + ~ 立刻提交）", { exact: true })).toBeVisible();
-  await expect(page.getByText(/松开/)).toHaveCount(0);
-  await page.evaluate(async () => {
-    const { appState } = await import("/src/lib/stores/state.ts");
-    appState.update((state) => ({ ...state, partialText: "打野有闪" }));
-  });
-  await expect(page.getByText(/^打野有闪/)).toBeVisible();
-});
-
 test("assistant preview labels itself and never pretends to run AI", async ({ page, baseURL }, testInfo) => {
   const origin = new URL(baseURL!).origin;
   const externalRequests: string[] = [];
@@ -144,9 +117,10 @@ test("assistant shares connections and saves voice/delivery settings with an ind
   await page.getByTestId("hotkey-link-goto-kotone.call").click();
   await expect(page.getByTestId("hotkeys-row-kotone.call")).toHaveAttribute("data-focused", "true");
   const talk = page.getByTestId("hotkeys-row-kotone.call");
+  // （以前撞的是语音输入热键 CapsLock，语音输入随 ADR 056 删掉了，换成停下热键）
   await talk.getByTestId("hotkey-capture-kotone.call").click();
-  await page.keyboard.press("CapsLock");
-  await expect(page.getByText("呼叫键与语音输入热键（CapsLock）冲突，请换一个", { exact: true })).toBeVisible();
+  await page.keyboard.press("Control+Shift+F12");
+  await expect(page.getByText("呼叫键与停下热键（Ctrl+Shift+F12）冲突，请换一个", { exact: true })).toBeVisible();
   await talk.getByTestId("hotkey-capture-kotone.call").click();
   await page.keyboard.press("Control+F9");
   await expect(talk.getByTestId("hotkey-input-kotone.call")).toHaveValue("Ctrl+F9");
@@ -175,22 +149,21 @@ test("assistant shares connections and saves voice/delivery settings with an ind
   const saved = await page.evaluate(async () => (await import("/src/lib/ipc.ts")).getSettings());
   expect(saved.assistant).toMatchObject({ hotkey: "Ctrl+F9", defaultDelivery: ["voice"], speechVolume: 65, speechRate: 2 });
   expect(saved.assistant.connectionId).not.toBe("");
-  expect(saved.hotkey.key).toBe("CapsLock");
 
-  // 语音输入的热键和呼叫键互相做冲突检测（都在「设置 → 热键」）
+  // 别的热键和呼叫键互相做冲突检测（都在「设置 → 热键」；以前拿语音输入的文字处理开关热键试，随 ADR 056 删掉了）
   await openSettingsTab(page, "hotkeys");
-  const named = page.getByTestId("hotkey-input-voice-input.post-process-toggle");
+  const named = page.getByTestId("hotkey-input-kotone.speech-toggle");
   await named.fill("Ctrl+F9");
   await named.press("Enter");
-  await expect(page.getByText("文字处理开关热键与呼叫键（Ctrl+F9）冲突，请换一个", { exact: true })).toBeVisible();
+  await expect(page.getByText("启动 / 停止本地语音识别热键与呼叫键（Ctrl+F9）冲突，请换一个", { exact: true })).toBeVisible();
 });
 
 test("settings modal traps Tab and restores focus after Escape", async ({ page }) => {
   await page.goto("/#/settings?onboarding=never");
-  await openVoiceInput(page, "processing");
-  const trigger = page.getByTestId("manage-postprocess-pipelines");
+  // （以前拿语音输入「文字处理」页的“管理流程”弹窗试，随 ADR 056 删掉了，换成左侧栏的“全部页面”）
+  const trigger = page.getByTestId("sidebar-all-pages");
   await trigger.click();
-  const dialog = page.getByRole("dialog", { name: "管理流程" });
+  const dialog = page.getByRole("dialog", { name: "全部页面" });
   const controls = dialog.locator("button:not(:disabled), input:not(:disabled)");
   await expect(controls.first()).toBeFocused();
   await controls.last().focus();

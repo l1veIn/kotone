@@ -10,6 +10,7 @@ The audit (code reading only) named three places that could take the focus away 
 2. an MCP App's `ui/open-link` opened the system browser without asking. Not here (this script never opens the
    player's browser): Playwright `apps/desktop/e2e/mcp-app-links.spec.ts`.
 3. clicking the voice input overlay (with 允许交互并拖动 on) activated it: its window had no `focusable: false`.
+   The overlay was removed with voice input (ADR 056), so part B (B1–B3 below) is gone from this script.
 
 Against a real Kotone in an isolated KOTONE_HOME (target/focus-steal-real/home), started with `--background`:
 
@@ -23,26 +24,16 @@ Against a real Kotone in an isolated KOTONE_HOME (target/focus-steal-real/home),
   front. Then the login window is closed (`music.login_cancel`) and the script prints whether Kotone's UI thread
   still answers: 2026-11-25 it sometimes stopped answering after that, with the old build too — not what this
   script checks, so A and B each get a freshly started Kotone.
-- B1 the overlay (visibility always, 允许交互并拖动 on, online recognition so it is running: DeepSeek recognition only
-  needs a DeepSeek connection to count as ready; the one in the isolated config has no key and points at the local
-  discard port, so nothing is sent anywhere) is shown.
-- B2 one left click on the overlay: the overlay page gets it (pointerdown + click: its buttons work), and the
-  foreground is back on the test window within 1 s after the release (Windows activates a clicked window; Kotone
-  gives the foreground back; the old code left it on the overlay, so the game got no keys until clicked again).
-- B3 dragging the overlay by 80 px: the page starts the drag, the overlay moves, the position is saved
-  (`overlay.position` = custom), the foreground is back on the test window within 1 s after the release.
-  (2026-11-25 tried and dropped: making the overlay `focusable: false` / WS_EX_NOACTIVATE — the foreground stayed,
-  but WebView2 got no mouse events at all: buttons dead, no drag.)
 
-System input: the mouse click / drag in B2 / B3, and Alt + SetForegroundWindow to give the test window its foreground
+System input: Alt + SetForegroundWindow to give the test window its foreground
 back after a step took it (like fg.ps1). Before every one of them the foreground is checked: it must be the test
 window or a window of this isolated Kotone, otherwise the script stops. It only starts when a terminal is in front
 and no game is running; at the end the terminal gets the foreground back. The cursor is put back where it was.
 Nothing is typed.
-Needs: a debug build with the embedded frontend for A3 / B3 (`pnpm -C apps/desktop build:apps`, `build:web`, then
+Needs: a debug build with the embedded frontend for A3 (`pnpm -C apps/desktop build:apps`, `build:web`, then
 `cargo build -p kotone-tauri --features tauri/custom-protocol`; without it those steps report SKIP); the exe is copied
 to target/focus-steal-real/bin first. Opens one request to music.163.com (the login page). Takes target/tmp/real.lock.
-usage: python -X utf8 -I scripts/manual-e2e/focus_steal_real.py [--exe PATH] [--only a|b] [--keep]
+usage: python -X utf8 -I scripts/manual-e2e/focus_steal_real.py [--exe PATH] [--only a] [--keep]
 """
 import ctypes
 import ctypes.wintypes as wt
@@ -436,8 +427,7 @@ def write_config():
                    # 连接就算准备好了；这条没有 Key（凭据库里什么都不存）、地址是本机的 discard 端口，什么都发不出去
                    "sttEngine": "deepseek-asr", "activeModelId": "deepseek-asr",
                    "connections": [{"id": "focus-steal-real", "displayName": "focus-steal-real", "provider": "deepseek",
-                                    "baseUrl": "http://127.0.0.1:9/", "model": "deepseek-chat"}],
-                   "overlay": {"visibility": "always", "draggable": True, "clickThrough": False}}, f)
+                                    "baseUrl": "http://127.0.0.1:9/", "model": "deepseek-chat"}]}, f)
 
 
 def read_config():
@@ -508,121 +498,6 @@ def part_web_window(app, target, ui):
     give_back_focus(app.pid, target)
 
 
-def returned_checks(name, changes, released_at, target):
-    """After a click / drag on the overlay: the foreground may go to the overlay while the button is down (Windows
-    activates the window that is clicked), but it is back on the test window within 1 s after the release."""
-    for t, _, d in changes:
-        print(f"    {t:6.2f}s foreground: {d}")
-    away = [(t, h) for t, h, _ in changes if h != target.hwnd]
-    back_at = next((t for t, h, _ in changes if h == target.hwnd and t >= released_at), None)
-    last = changes[-1][1] if changes else 0
-    if away:
-        gone = away[0][0]
-        print(f"    foreground away from the test window for {((back_at or gone) - gone) * 1000:.0f} ms")
-    check(f"{name}: the foreground is back on the test window within 1 s after the release",
-          last == target.hwnd and (not away or (back_at is not None and back_at - released_at <= 1.0)),
-          "; ".join(f"{t:.2f}s {d}" for t, _, d in changes))
-    keys = [e for e in target.since_mark() if " DOWN " in f" {e} " or " UP " in f" {e} "]
-    check(f"{name}: the test window got no key from Kotone", not keys, "; ".join(keys))
-
-
-def part_overlay(app, target, ui):
-    print("\n== B. the voice input overlay (允许交互并拖动 on) ==", flush=True)
-    deadline = time.time() + 20
-    overlay = 0
-    while time.time() < deadline:
-        overlay = find_window(app.pid, OVERLAY_TITLE)
-        if overlay and user32.IsWindowVisible(overlay):
-            break
-        time.sleep(0.2)
-    code, status = tool("hearing.status")
-    print(f"    hearing.status → {json.dumps(status.get('result', status), ensure_ascii=False)[:200]}")
-    if not check("B1: the overlay is shown", overlay and user32.IsWindowVisible(overlay),
-                 describe(overlay) if overlay else "no overlay window"):
-        return
-    ex = user32.GetWindowLongPtrW(overlay, -20)
-    print(f"    overlay exstyle {ex:#x} (WS_EX_NOACTIVATE: {bool(ex & WS_EX_NOACTIVATE)})")
-    answers = responsive(overlay)
-    if not check("B1: Kotone's UI thread answers before anything is clicked", answers,
-                 "" if answers else "it is hung already: whatever hung it happened before this part"):
-        return
-    left, top, right, bottom = rect(overlay)
-    cx, cy = (left + right) // 2, (top + bottom) // 2
-    print(f"    overlay {describe(overlay)} at {left},{top} – {right},{bottom}")
-    if ui:
-        page_eval("#/overlay", OVERLAY_WATCH)
-        seen = page_eval("#/overlay", "document.documentElement.click();" + OVERLAY_WATCH).get("ok") or {}
-        if not check("B1: the overlay page records its events (a click from the page itself)",
-                     "click" in seen.get("events", []), json.dumps(seen)):
-            ui = False
-    cursor = wt.POINT()
-    user32.GetCursorPos(ctypes.byref(cursor))
-    try:
-        give_back_focus(app.pid, target)
-        # B2：点一下（鼠标先移上去：页面记下玩家在用的窗口）
-        target.set_mark()
-        sampler = Sampler()
-        guard_input(app.pid, target.hwnd, strict=True)
-        if root_at(cx, cy) != overlay:
-            raise SystemExit(f"STOP: the window under the overlay's centre is {describe(root_at(cx, cy))}; not clicking")
-        mouse_abs(cx, cy, 0)
-        time.sleep(0.3)
-        mouse_abs(cx, cy, LEFTDOWN)
-        time.sleep(0.08)
-        mouse_abs(cx, cy, LEFTUP)
-        released = time.time() - sampler.t0
-        time.sleep(1.5)
-        returned_checks("B2 (click)", sampler.finish(), released, target)
-        now = find_window(app.pid, OVERLAY_TITLE)
-        print(f"    overlay after the click: {describe(now) if now else 'gone'} (same window: {now == overlay}, "
-              f"visible: {bool(now and user32.IsWindowVisible(now))}, its thread answers: "
-              f"{responsive(overlay) if now else '-'})")
-        if ui:
-            # 点在条上没有按钮的地方：页面收到按下就开始拖（按钮只在预览 / 出错时才有）
-            seen = page_eval("#/overlay", OVERLAY_WATCH).get("ok") or {}
-            check("B2: the overlay page got the press (its buttons and drag can work)",
-                  "pointerdown" in seen.get("events", []), json.dumps(seen))
-        if not give_back_focus(app.pid, target):
-            raise SystemExit("STOP: could not give the test window its foreground back")
-        # B3：拖 80 像素（要页面：按下时页面调 drag_overlay）
-        if not ui:
-            skip("B3", "no embedded frontend (the page starts the drag)")
-            return
-        time.sleep(3.5)  # 上一次按下没移动时，页面 3 秒后撤销“手动拖动”
-        target.set_mark()
-        sampler = Sampler()
-        guard_input(app.pid, target.hwnd, strict=True)
-        if root_at(cx, cy) != overlay:
-            raise SystemExit(f"STOP: the window under the overlay's centre is {describe(root_at(cx, cy))}; not dragging")
-        mouse_abs(cx + 5, cy, 0)
-        time.sleep(0.3)
-        mouse_abs(cx, cy, 0)
-        time.sleep(0.15)
-        mouse_abs(cx, cy, LEFTDOWN)
-        time.sleep(0.4)
-        for i in range(1, 11):
-            mouse_abs(cx - 8 * i, cy, 0)
-            time.sleep(0.04)
-        time.sleep(0.15)
-        mouse_abs(cx - 80, cy, LEFTUP)
-        released = time.time() - sampler.t0
-        time.sleep(1.5)
-        moved = rect(overlay)
-        seen = page_eval("#/overlay", OVERLAY_WATCH).get("ok") or {}
-        check("B3: the overlay page got the press", "pointerdown" in seen.get("events", []), json.dumps(seen))
-        check("B3: the overlay moved about 80 px left", abs((left - moved[0]) - 80) <= 12 and moved[1] == top,
-              f"{(left, top)} → {(moved[0], moved[1])}")
-        config = read_config()
-        # 悬浮窗的设置已经搬进语音输入插件（plugins.voice-input.settings.overlay），旧配置在顶层
-        saved = (config.get("plugins", {}).get("voice-input", {}).get("settings", {}).get("overlay")
-                 or config.get("overlay", {}))
-        check("B3: the new position is saved (overlay.position = custom)", saved.get("position") == "custom",
-              json.dumps(saved))
-        returned_checks("B3 (drag)", sampler.finish(), released, target)
-    finally:
-        user32.SetCursorPos(cursor.x, cursor.y)
-
-
 def give_back_to(hwnd, app_pid):
     """At the end: the window that was in front before (the terminal) gets the foreground back, if nothing else took
     it meanwhile (the foreground is none, the test window or this Kotone)."""
@@ -679,9 +554,8 @@ def main():
         shutil.copy2(SRC_EXE, EXE)
         write_config()
         print(f"exe: {SRC_EXE}", flush=True)
-        # A 和 B 各用一个新起的 Kotone：关掉网页登录窗口以后 Kotone 的界面线程有时会卡住（A 里会打出来，
-        # 和这里测的抢焦点无关，改之前的版本也一样），别让它带坏 B
-        parts = [(name, fn) for name, fn in (("a", part_web_window), ("b", part_overlay)) if ONLY in ("", name)]
+        # 每部分用一个新起的 Kotone（原来的 B 部分测语音输入的输入条，随 ADR 056 删掉了）
+        parts = [(name, fn) for name, fn in (("a", part_web_window),) if ONLY in ("", name)]
         for index, (name, part) in enumerate(parts):
             app, ui = start_kotone(index)
             if target is None:

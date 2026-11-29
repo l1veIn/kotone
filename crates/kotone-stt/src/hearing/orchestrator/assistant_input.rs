@@ -2,8 +2,7 @@ use super::capture::SessionOrigin;
 use super::*;
 
 impl Orchestrator {
-    /// 语音唤醒后的收音（ADR 017）：助手会话（和语音输入用同一个音频 / 识别端口，但识别结果绝不进入游戏
-    /// 注入），说完（VAD 静音）直接提交；一直没开口超过 `no_speech_timeout_ms` 就安静取消。会话 ID 以
+    /// 语音唤醒后的收音（ADR 017）：她的会话，说完（VAD 静音）直接提交；一直没开口超过 `no_speech_timeout_ms` 就安静取消。会话 ID 以
     /// `assistant-wake-` 开头，宿主据此把它记为唤醒来源。只在空闲时开始。
     pub async fn begin_assistant_wake(&self, no_speech_timeout_ms: u32) -> Result<(), String> {
         self.begin_assistant_call(SessionOrigin::Wake {
@@ -22,13 +21,13 @@ impl Orchestrator {
         ) {
             self.cancel_locked();
         }
-        self.begin_admitted_with(false, SessionPurpose::Assistant, None, origin)
+        self.begin_admitted_with(None, origin)
     }
 
     /// 呼叫琴音（热键、首页 / 聊天窗口的按钮）：按键版的语音唤醒，按一次就听。
     /// - 空闲（或停在成功 / 出错提示上）：开始一次唤醒式收音（说完自动提交，没开口就安静结束）；
     /// - 琴音正在听：立刻结束这句、交给她（不用等静音）；
-    /// - 正在语音输入（另一用途）或在识别 / 发送：先取消旧的，不开始新的（与助手热键一致）。
+    /// - 正在识别 / 她在处理：先取消旧的，不开始新的。
     ///
     /// `ticket`：热键的输入票（过期的按键不生效）；按钮传 None。
     pub async fn call_assistant(&self, ticket: Option<u64>, no_speech_timeout_ms: u32) {
@@ -71,7 +70,7 @@ impl Orchestrator {
     pub async fn call_assistant_release(&self, ticket: Option<u64>, hold_ms: Option<u32>) {
         let ticket = ticket.unwrap_or_else(|| self.hotkey_input_ticket());
         let _input = self.hold_input.lock().await;
-        if let Some(gen) = self.take_long_press(ticket, hold_ms, SessionPurpose::Assistant) {
+        if let Some(gen) = self.take_long_press(ticket, hold_ms) {
             let _ = self.end_inner(Some(gen), Some(ticket)).await;
         }
     }
@@ -81,23 +80,23 @@ impl Orchestrator {
         // 按下、松开按顺序进来（松开等按下开好麦）
         let _input = self.hold_input.lock().await;
         *self.key_press.lock().unwrap() = None;
-        let (_, _, before) = self.hotkey_session_snapshot();
+        let (_, before) = self.hotkey_session_snapshot();
         self.call_assistant_with(ticket, origin).await;
-        self.remember_press(before, SessionPurpose::Assistant, at);
+        self.remember_press(before, at);
     }
 
     async fn call_assistant_with(&self, ticket: Option<u64>, origin: SessionOrigin) {
         if !self.input_ticket_is_current(ticket) {
             return;
         }
-        let (state, purpose, gen) = self.hotkey_session_snapshot();
+        let (state, gen) = self.hotkey_session_snapshot();
         match state {
             OrchestratorState::Idle | OrchestratorState::Success | OrchestratorState::Error => {
                 if let Err(e) = self.begin_assistant_call(origin).await {
                     kotone_core::log::log(&format!("呼叫琴音没有开始：{e}"));
                 }
             }
-            OrchestratorState::Listening if purpose == SessionPurpose::Assistant => {
+            OrchestratorState::Listening => {
                 let _ = self.end_inner(Some(gen), ticket).await;
             }
             _ => self.cancel_inner(ticket, Some(gen)).await,
@@ -110,7 +109,7 @@ impl Orchestrator {
         request: AssistantRequest,
     ) -> Result<(), String> {
         let Some((handler, reminders)) = &self.assistant else {
-            self.fail(gen, "助手尚未配置", None);
+            self.fail(gen, "助手尚未配置");
             return Err("助手尚未配置".into());
         };
         let received_at_ms = request.received_at_ms;
@@ -154,7 +153,7 @@ impl Orchestrator {
         let plan = match result {
             Ok(plan) => plan,
             Err(error) => {
-                self.fail(gen, &error, None);
+                self.fail(gen, &error);
                 return Err(error);
             }
         };
@@ -166,7 +165,7 @@ impl Orchestrator {
         let scheduled = match scheduled {
             Ok(scheduled) => scheduled,
             Err(error) => {
-                self.fail(gen, &error, None);
+                self.fail(gen, &error);
                 return Err(error);
             }
         };

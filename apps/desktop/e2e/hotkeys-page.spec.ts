@@ -2,7 +2,7 @@
 // 热键只在这一页改，别的页面只显示现在的键和“去改”（第 2 期第 3 步，D3）。浏览器预览里的后端是 ipc/hotkeysMock.ts
 // （照 kotone_core::hotkey_table / hotkey_table_cmd.rs 写）；真正的规矩在 Rust 里有单元测试。
 import { expect, test, type Page } from "@playwright/test";
-import { openSettingsTab, openVoiceInput } from "./nav";
+import { openSettingsTab } from "./nav";
 import { screenshot } from "./screenshot.cjs";
 
 const mockSettings = (page: Page) => page.evaluate(async () => (await import("/src/lib/ipc/browserMock.ts")).getSettings());
@@ -56,8 +56,9 @@ test("the call key can't take a game's chat key, the console trigger key or Esc"
   await input.press("Enter");
   await expect(page.getByTestId("hotkey-status-kotone.call")).toContainText("当前生效：Ctrl+Enter");
   // 后端那一道：绕过界面直接存冲突的键也不让存，说清楚和谁撞了
-  const refused = await page.evaluate(async () => (await import("/src/lib/ipc.ts")).setHotkey("kotone.stop", "CapsLock").then(() => "", (e: Error) => e.message));
-  expect(refused).toBe("「CapsLock」已经是「语音输入热键」的热键：先在「设置 → 热键」把它换掉，或者换一个键。");
+  // （以前拿语音输入热键 CapsLock 试；语音输入随 ADR 056 删掉了，换成呼叫键现在的键）
+  const refused = await page.evaluate(async () => (await import("/src/lib/ipc.ts")).setHotkey("kotone.stop", "Ctrl+Enter").then(() => "", (e: Error) => e.message));
+  expect(refused).toBe("「Ctrl+Enter」已经是「呼叫键」的热键：先在「设置 → 热键」把它换掉，或者换一个键。");
 });
 
 test("设置 → 热键 lists every hotkey with its source and edits them in place", async ({ page }, testInfo) => {
@@ -65,8 +66,8 @@ test("设置 → 热键 lists every hotkey with its source and edits them in pla
   await addCustom(page, { key: "F8", say: "集合打小龙" });
   await openSettingsTab(page, "hotkeys");
   const list = page.getByTestId("hotkeys-page");
-  // 本体 3 + Esc + 语音输入 5 + 英雄联盟的一键喊话 4（ADR 041 第 3 期）+ 自己加的 1
-  await expect(list.locator("[data-testid^='hotkeys-row-']")).toHaveCount(14);
+  // 本体 3 + Esc + 英雄联盟的一键喊话 4（ADR 041 第 3 期）+ 自己加的 1（语音输入的 5 个随 ADR 056 删掉了）
+  await expect(list.locator("[data-testid^='hotkeys-row-']")).toHaveCount(9);
   const expectRow = async (id: string, name: string, source: string, key: string) => {
     await expect(page.getByTestId(`hotkeys-row-${id}`), id).toContainText(name);
     await expect(page.getByTestId(`hotkeys-source-${id}`), id).toHaveText(source);
@@ -75,9 +76,7 @@ test("设置 → 热键 lists every hotkey with its source and edits them in pla
   await expectRow("kotone.call", "呼叫键", "Kotone", "Ctrl+Backquote");
   await expectRow("kotone.stop", "停下热键", "Kotone", "Ctrl+Shift+F12");
   await expectRow("kotone.speech-toggle", "启动 / 停止本地语音识别热键", "Kotone", "");
-  await expectRow("voice-input.talk", "语音输入热键", "语音输入", "CapsLock");
-  await expectRow("voice-input.channel-cycle", "频道切换热键", "语音输入", "Shift+CapsLock");
-  await expectRow("voice-input.resend-last", "重发最近一条热键", "语音输入", "");
+  await expect(page.locator("[data-testid^='hotkeys-row-voice-input.']")).toHaveCount(0);
   // 快捷指令搬进了热键表（第 3 期），行 id 是 `custom.<它的 id>`；没起名字时名字就是那句话
   await expectRow("custom.qm-1", "快捷指令「集合打小龙」", "自己加的", "F8");
   // Esc 不能改：只列出来，没有输入框、没有“去改”
@@ -97,10 +96,10 @@ test("设置 → 热键 lists every hotkey with its source and edits them in pla
   await expect(page.getByTestId("hotkey-status-custom.qm-1")).toHaveText("当前生效：F7");
   expect((await mockSettings(page)).hotkeys.bindings.find((b: { id?: string }) => b.id === "qm-1")?.key).toBe("F7");
 
-  // 恢复默认：只有 D4 的三个默认键有
+  // 恢复默认：只有 D4 的默认键有（语音输入的说话键随 ADR 056 删掉了，剩呼叫键和停下热键）
   await openSettingsTab(page, "hotkeys");
   await expect(page.getByTestId("hotkeys-reset-kotone.call")).toHaveCount(0);
-  await expect(page.getByTestId("hotkeys-reset-voice-input.channel-cycle")).toHaveCount(0);
+  await expect(page.getByTestId("hotkeys-reset-kotone.speech-toggle")).toHaveCount(0);
   const call = page.getByTestId("hotkey-input-kotone.call");
   await call.fill("Alt+F8");
   await call.press("Enter");
@@ -114,14 +113,13 @@ test("设置 → 热键 lists every hotkey with its source and edits them in pla
 
   // 搜索：名字、键、来源
   const search = page.getByTestId("hotkeys-search");
-  await search.fill("caps");
-  await expect(list.locator("[data-testid^='hotkeys-row-']")).toHaveCount(2);
-  await expect(page.getByTestId("hotkeys-row-voice-input.talk")).toBeVisible();
-  await expect(page.getByTestId("hotkeys-row-voice-input.channel-cycle")).toBeVisible();
+  await search.fill("f12");
+  await expect(list.locator("[data-testid^='hotkeys-row-']")).toHaveCount(1);
+  await expect(page.getByTestId("hotkeys-row-kotone.stop")).toBeVisible();
   await search.fill("自己加的");
   await expect(list.locator("[data-testid^='hotkeys-row-']")).toHaveCount(1);
-  await search.fill("语音输入");
-  await expect(list.locator("[data-testid^='hotkeys-row-']")).toHaveCount(5);
+  await search.fill("英雄联盟");
+  await expect(list.locator("[data-testid^='hotkeys-row-']")).toHaveCount(4);
   await search.fill("没有这个键");
   await expect(list.locator("[data-testid^='hotkeys-row-']")).toHaveCount(0);
   await expect(page.getByTestId("hotkeys-empty")).toContainText("没有和“没有这个键”对得上的热键");
@@ -172,24 +170,28 @@ test("conflicts are marked red, including a game's chat key and Esc", async ({ p
   await page.goto("/#/settings?onboarding=never");
   await addConsoleProfile(page);
   // 已经冲突着的旧配置（以前前端不查游戏的键和 Esc；或者别的地方改的）：表里标出来
-  await patchMock(page, { automationStopHotkey: "Enter", resendLastHotkey: "Ctrl+Backquote", runtimeToggleHotkey: "Ctrl+Escape", togglePostProcessingHotkey: "F23" });
+  // （以前和呼叫键、控制台触发键撞的是语音输入的重发 / 文字处理开关热键，语音输入随 ADR 056 删掉了，换成两条自己加的快捷指令）
+  const bindings = (await mockSettings(page)).hotkeys?.bindings ?? [];
+  await patchMock(page, {
+    automationStopHotkey: "Enter", runtimeToggleHotkey: "Ctrl+Escape",
+    hotkeys: { bindings: [...bindings, { key: "Ctrl+Backquote", say: "集合", id: "qm-1" }, { key: "F23", say: "打龙", id: "qm-2" }] },
+  });
   await openSettingsTab(page, "hotkeys");
   const red = (id: string) => expect(page.getByTestId(`hotkeys-row-${id}`), id).toHaveAttribute("data-conflict", "true");
-  for (const id of ["kotone.stop", "kotone.call", "voice-input.resend-last", "kotone.speech-toggle", "escape", "voice-input.post-process-toggle"]) await red(id);
-  await expect(page.getByTestId("hotkeys-row-voice-input.talk")).toHaveAttribute("data-conflict", "false");
+  for (const id of ["kotone.stop", "kotone.call", "custom.qm-1", "kotone.speech-toggle", "escape", "custom.qm-2"]) await red(id);
   await expect(page.getByTestId("hotkeys-conflict-kotone.stop")).toHaveText(
     "和《League of Legends》的打开聊天框键、《通用（任意前台窗口）》的打开聊天框键、《Dota 2》的打开聊天框键冲突");
-  await expect(page.getByTestId("hotkeys-conflict-kotone.call")).toHaveText("和重发最近一条热键冲突");
-  await expect(page.getByTestId("hotkeys-conflict-voice-input.resend-last")).toHaveText("和呼叫键冲突");
+  await expect(page.getByTestId("hotkeys-conflict-kotone.call")).toHaveText("和快捷指令「集合」冲突");
+  await expect(page.getByTestId("hotkeys-conflict-custom.qm-1")).toHaveText("和呼叫键冲突");
   await expect(page.getByTestId("hotkeys-conflict-kotone.speech-toggle")).toHaveText("和Esc冲突");
   await expect(page.getByTestId("hotkeys-conflict-escape")).toHaveText("和启动 / 停止本地语音识别热键冲突");
-  await expect(page.getByTestId("hotkeys-conflict-voice-input.post-process-toggle")).toHaveText("和《Dota 2》的控制台触发键冲突");
+  await expect(page.getByTestId("hotkeys-conflict-custom.qm-2")).toHaveText("和《Dota 2》的控制台触发键冲突");
   await screenshot(page, { path: testInfo.outputPath("hotkeys-conflicts.png"), fullPage: true, animations: "disabled" });
   // 在表里改掉：标红跟着消失
-  const resend = page.getByTestId("hotkey-input-voice-input.resend-last");
-  await resend.fill("Ctrl+F7");
-  await resend.press("Enter");
-  await expect(page.getByTestId("hotkey-status-voice-input.resend-last")).toContainText("Ctrl+F7");
+  const quick = page.getByTestId("hotkey-input-custom.qm-1");
+  await quick.fill("Ctrl+F7");
+  await quick.press("Enter");
+  await expect(page.getByTestId("hotkey-status-custom.qm-1")).toContainText("Ctrl+F7");
   await expect(page.getByTestId("hotkeys-row-kotone.call")).toHaveAttribute("data-conflict", "false");
 });
 
@@ -223,14 +225,7 @@ test("other pages show the current key and 去改 opens its row in 设置 → �
   // 设置 → 模型 → 语音识别（本地识别时）
   await openSettingsTab(page, "models");
   await goTo("kotone.speech-toggle");
-  // 语音输入：说话、其他热键
-  await openVoiceInput(page);
-  await page.getByTestId("voice-input-options").click();
-  await expect(page.getByTestId("hotkey-link-key-voice-input.talk")).toHaveText("CapsLock");
-  await goTo("voice-input.talk");
-  await openVoiceInput(page);
-  await page.getByTestId("voice-input-options").click();
-  await goTo("voice-input.resend-last");
+  // （语音输入页的说话、其他热键随 ADR 056 删掉了）
 });
 
 test("a 0.1.x user who kept voice input has no call, stop or old reminder-assistant key (ADR 052)", async ({ page }) => {
@@ -239,17 +234,18 @@ test("a 0.1.x user who kept voice input has no call, stop or old reminder-assist
   await expect(page.getByTestId("hotkeys-row-legacy-reminder")).toHaveCount(0);
   await expect(page.getByTestId("hotkeys-row-kotone.call")).toHaveCount(0);
   await expect(page.getByTestId("hotkeys-row-kotone.stop")).toHaveCount(0);
-  await expect(page.getByTestId("hotkeys-row-voice-input.talk")).toBeVisible();
+  // 说话键随语音输入删掉了（ADR 056），只剩启动 / 停止本地语音识别热键
+  await expect(page.getByTestId("hotkeys-row-kotone.speech-toggle")).toBeVisible();
+  await expect(page.locator("[data-testid^='hotkeys-row-voice-input.']")).toHaveCount(0);
 });
 
-// ADR 054：呼叫键、说话旁边有方式；能再加一个键（侧键只在游戏里），每个键自己的方式和“什么时候管用”。
-test("the call and talk keys show their way; a second key (side button, only in a game) has its own way and can be removed", async ({ page }, testInfo) => {
+// ADR 054：呼叫键旁边有方式；能再加一个键（侧键只在游戏里），每个键自己的方式和“什么时候管用”。（说话键随 ADR 056 删掉了）
+test("the call key shows its way; a second key (side button, only in a game) has its own way and can be removed", async ({ page }, testInfo) => {
   await page.goto("/#/settings?onboarding=never");
   await openSettingsTab(page, "hotkeys");
   const mode = page.getByTestId("hotkeys-mode-kotone.call");
-  // 预览是老用户：呼叫键说一句就走，说话按住说话；别的命令没有方式
+  // 预览是老用户：呼叫键说一句就走；别的命令没有方式
   await expect(mode).toHaveAttribute("data-value", "one-shot");
-  await expect(page.getByTestId("hotkeys-mode-voice-input.talk")).toHaveAttribute("data-value", "hold");
   await expect(page.getByTestId("hotkeys-mode-kotone.stop")).toHaveCount(0);
   // 第一个呼叫键选自动：写进她的「唤醒」页那个字段
   await mode.click();

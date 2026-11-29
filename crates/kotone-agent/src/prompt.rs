@@ -330,7 +330,7 @@ const CAPABILITIES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "settings",
-        "帮玩家配置 Kotone：语音输入热键、呼叫键、游戏配置、API 连接、麦克风等（先查说明再改，改之前问玩家）",
+        "帮玩家配置 Kotone：呼叫键、热键、游戏配置、API 连接、麦克风等（先查说明再改，改之前问玩家）",
         &[
             "settings.describe",
             "settings.update",

@@ -143,11 +143,12 @@ test("the sidebar has one 插件 page of app cards, even with an old saved order
   expect(await navOrder(page)).toEqual(["assistant", "game", "automation", "plugins"]);
   await expect(page.getByTestId("sidebar-hidden-count")).toHaveCount(0);
 
-  // 「插件」：五张卡片（像应用启动器）；语音输入排第一（ADR 038 第 5 步）
+  // 「插件」：卡片像应用启动器（语音输入随 ADR 056 删掉了，没有它的卡片）
   await page.getByTestId("settings-nav-plugins").click();
   await expect(page.getByTestId("settings-nav-plugins")).toHaveAttribute("aria-current", "page");
   const grid = page.getByTestId("plugins-grid");
-  for (const id of ["voice-input", "lol", "game-voice", "music", "interpreter"]) await expect(grid.getByTestId(`plugins-card-${id}`)).toBeVisible();
+  for (const id of ["lol", "game-voice", "music", "interpreter"]) await expect(grid.getByTestId(`plugins-card-${id}`)).toBeVisible();
+  await expect(grid.getByTestId("plugins-card-voice-input")).toHaveCount(0);
   // 游戏语音默认关：卡片变淡、有“已关闭”
   await expect(grid.getByTestId("plugins-card-game-voice")).toHaveAttribute("data-enabled", "false");
   await expect(grid.getByTestId("plugins-card-game-voice-off")).toBeVisible();
@@ -187,7 +188,7 @@ test("every plugin card shows its own logo (plugins/<id>/logo.svg), greyed when 
   await open(page);
   await page.getByTestId("settings-nav-plugins").click();
   const grid = page.getByTestId("plugins-grid");
-  const names: Record<string, string> = { "voice-input": "语音输入", lol: "英雄联盟", "game-voice": "游戏语音", music: "网易云音乐", interpreter: "同传" };
+  const names: Record<string, string> = { lol: "英雄联盟", "game-voice": "游戏语音", music: "网易云音乐", interpreter: "同传" };
   const seen = new Set<string>();
   for (const [id, name] of Object.entries(names)) {
     const logo = grid.getByTestId(`plugins-card-${id}-logo`);
@@ -202,7 +203,7 @@ test("every plugin card shows its own logo (plugins/<id>/logo.svg), greyed when 
     expect(svg).toContain(`<title>${name}</title>`);
     seen.add(src);
   }
-  expect(seen.size).toBe(5);
+  expect(seen.size).toBe(4); // 每个插件一张不同的图（语音输入的卡片随 ADR 056 删掉了）
   // 游戏语音默认关：logo 变灰；开着的不灰
   await expect(grid.getByTestId("plugins-card-game-voice-logo")).toHaveClass(/grayscale/);
   await expect(grid.getByTestId("plugins-card-lol-logo")).not.toHaveClass(/grayscale/);

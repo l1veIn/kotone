@@ -11,7 +11,7 @@
 
 import { writable } from "svelte/store";
 import { listen } from "@tauri-apps/api/event";
-import { getOverlayState, isTauri } from "../ipc";
+import { isTauri } from "../ipc";
 import { settingsStore } from "./ui";
 import { m } from "../paraglide/messages.js";
 
@@ -279,16 +279,5 @@ export async function initStateListeners(): Promise<() => void> {
     for (const u of unlisteners) u();
     unlistenAll = null;
   };
-  // 动态创建的悬浮窗可能错过触发创建的那条事件。先订阅再补读，
-  // 读取期间若已有状态或 partial 更新，保留较新的事件结果。
-  const snapshotRevision = stateRevision;
-  void getOverlayState().then((snapshot) => {
-    if (disposed || stateRevision !== snapshotRevision || !snapshot) return;
-    if (!["idle", "listening", "transcribing", "processing", "preview", "sending", "success", "error"].includes(snapshot.state)) return;
-    applyStateEvent({
-      state: snapshot.state as KotoneState,
-      payload: snapshot.payload as StateEventPayload["payload"],
-    });
-  }).catch(() => { /* 快照读取失败时仍通过实时事件更新。 */ });
   return unlistenAll;
 }

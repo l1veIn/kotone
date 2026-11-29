@@ -472,12 +472,13 @@ mod tests {
         assert_eq!(fires[0].event.source, "third-party/zzz-od");
     }
 
-    /// ADR 043 D10：语音输入“发出去一句”在 `game.state` 的最近几件事里只有频道，没有那句话（那句话只经“发出去的话”
-    /// 推送给她的说明交给她，玩家关得掉）；自动化触发时拿到的事件还是带着那句话。
+    /// ADR 043 D10 / D11：事件里的私有字段（清单的 `private`）在 `game.state` 的最近几件事里不给她，自动化触发时拿到的
+    /// 事件还是带着。原来拿语音输入的“发出去一句”测（ADR 056 第 2 期删了语音输入），现在用同传的“翻好一句”：
+    /// 原话和译文是队友说的，她只看到听的是哪个程序。
     #[test]
-    fn game_state_never_shows_what_the_player_said_but_automations_get_it() {
-        use kotone_plugin_voice_input::pushes::{event_kind, EVENT_SENT};
-        let kind = event_kind(EVENT_SENT);
+    fn game_state_never_shows_private_event_fields_but_automations_get_them() {
+        use kotone_plugin_interpreter::pushes::{event_kind, EVENT_LINE};
+        let kind = event_kind(EVENT_LINE);
         let catalog = event_catalog(&Settings::default());
         assert!(catalog.knows(&kind));
         let mut hub = Hub::default();
@@ -491,19 +492,19 @@ mod tests {
         );
         let mut data = Map::new();
         data.insert("text".into(), Value::from("打野来中路"));
-        data.insert("channel".into(), Value::from("team"));
-        data.insert("channelName".into(), Value::from("队伍"));
+        data.insert("heard".into(), Value::from("jungle coming mid"));
+        data.insert("app".into(), Value::from("Discord.exe"));
         let event = hub
-            .push("lol", &kind, "voice-input", data, None, 1_000)
+            .push("lol", &kind, "interpreter", data, None, 1_000)
             .unwrap();
 
         let shown = recent_for_her(hub.recent("lol", 8), &catalog, 2_000);
         let said = shown.iter().find(|e| e["type"] == kind.as_str()).unwrap();
-        assert_eq!(said["data"]["channelName"], "队伍");
+        assert_eq!(said["data"]["app"], "Discord.exe");
         assert!(said["data"].get("text").is_none(), "{said}");
-        assert!(!serde_json::to_string(&shown)
-            .unwrap()
-            .contains("打野来中路"));
+        assert!(said["data"].get("heard").is_none(), "{said}");
+        let shown_text = serde_json::to_string(&shown).unwrap();
+        assert!(!shown_text.contains("打野来中路") && !shown_text.contains("jungle coming mid"));
 
         let on: kotone_core::games::EventTrigger =
             serde_json::from_value(serde_json::json!({"event": [kind.clone()]})).unwrap();

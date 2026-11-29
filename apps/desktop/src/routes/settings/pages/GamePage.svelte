@@ -682,9 +682,6 @@
                 {ch.displayName}{ch.default ? m.game_channel_default() : ""}
               </span>
             {/each}
-            <span class="text-[11px] text-muted-foreground">
-              · {m.game_channel_cycle_hint({ hotkey: $settingsStore?.channelCycleHotkey ?? "Shift+CapsLock" })}
-            </span>
           </div>
         {/if}
 

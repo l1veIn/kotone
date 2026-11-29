@@ -46,22 +46,6 @@
         "visible": false
       },
       {
-        "label": "overlay",
-        "create": false,
-        "title": "Kotone Overlay",
-        "url": "index.html#/overlay",
-        "width": 480,
-        "height": 120,
-        "transparent": true,
-        "decorations": false,
-        "shadow": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "resizable": false,
-        "focus": false,
-        "visible": false
-      },
-      {
         "label": "main",
         "create": false,
         "title": "Kotone 设置",

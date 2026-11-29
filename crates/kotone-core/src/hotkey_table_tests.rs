@@ -2,16 +2,26 @@
 
 use super::*;
 use crate::assistant::QuickMessage;
-use crate::hotkey::{
-    HK_ASSISTANT, HK_AUTOMATION_STOP, HK_CHANNEL_CYCLE, HK_PP_CYCLE, HK_PP_TOGGLE, HK_RESEND_LAST,
-    HK_RUNTIME_TOGGLE,
-};
-use crate::hotkey_bindings::{Binding, CMD_TALK};
+use crate::hotkey::{HK_ASSISTANT, HK_AUTOMATION_STOP, HK_RUNTIME_TOGGLE};
+use crate::hotkey_bindings::Binding;
 use crate::hotkey_custom::CustomState;
 use crate::profile::ConsoleChat;
 use crate::settings::LegacyUpgrade;
 
-/// 语音输入插件清单里的 5 个命令（`plugins/voice-input/plugin.toml`；插件那边有测试对着本体的对照表）。
+/// 一个测试插件登记的 5 个要听的命令（照原来语音输入插件清单的样子：一个按住的、四个按一下的）。
+/// 表对插件是开放的：插件命令的行、冲突、开关跟是哪个插件无关。
+const CMD_TALK: &str = "test-plugin.talk";
+const CMD_CHANNEL_CYCLE: &str = "test-plugin.channel-cycle";
+const CMD_RESEND_LAST: &str = "test-plugin.resend-last";
+const CMD_PP_TOGGLE: &str = "test-plugin.post-process-toggle";
+const CMD_PP_CYCLE: &str = "test-plugin.post-process-cycle";
+
+/// 默认设置加上测试插件的两个键（原来语音输入的“说话”默认 CapsLock，老用户迁移来的切换频道 Shift+CapsLock）。
+fn with_plugin_keys(mut settings: Settings) -> Settings {
+    settings.set_binding(CMD_TALK, "CapsLock");
+    settings
+}
+
 fn voice_commands() -> &'static [CommandSpec] {
     static COMMANDS: std::sync::OnceLock<Vec<CommandSpec>> = std::sync::OnceLock::new();
     COMMANDS.get_or_init(|| {
@@ -25,27 +35,19 @@ fn voice_commands() -> &'static [CommandSpec] {
             args: None,
         };
         vec![
-            spec("talk", "语音输入热键", CommandKind::Hold),
-            spec("channel-cycle", "频道切换热键", CommandKind::Press),
-            spec("resend-last", "重发最近一条热键", CommandKind::Press),
-            spec(
-                "post-process-toggle",
-                "文字处理开关热键",
-                CommandKind::Press,
-            ),
-            spec(
-                "post-process-cycle",
-                "切换文字处理流程热键",
-                CommandKind::Press,
-            ),
+            spec("talk", "按住的测试命令", CommandKind::Hold),
+            spec("channel-cycle", "测试命令二", CommandKind::Press),
+            spec("resend-last", "测试命令三", CommandKind::Press),
+            spec("post-process-toggle", "测试命令四", CommandKind::Press),
+            spec("post-process-cycle", "测试命令五", CommandKind::Press),
         ]
     })
 }
 
 fn voice(enabled: bool) -> PluginInfo<'static> {
     PluginInfo {
-        id: "voice-input",
-        name: "语音输入",
+        id: "test-plugin",
+        name: "测试插件",
         enabled,
         commands: voice_commands(),
     }
@@ -140,7 +142,7 @@ fn defaults_have_no_conflicts() {
     assert!(check_ids(&settings, settings.call_hotkey(), Some(HK_ASSISTANT)).is_empty());
     // 修饰键不同就不算（CapsLock 和 Shift+CapsLock 是两个键；Ctrl+Enter 不是游戏的 Enter）
     assert_eq!(
-        check_ids(&settings, "Shift+CapsLock", Some(HK_CHANNEL_CYCLE)),
+        check_ids(&settings, "Shift+CapsLock", Some(CMD_CHANNEL_CYCLE)),
         Vec::<String>::new()
     );
     assert!(check_ids(&settings, "Ctrl+Enter", Some(HK_ASSISTANT)).is_empty());
@@ -171,19 +173,16 @@ fn core_against_core() {
 
 #[test]
 fn core_against_plugin() {
-    // 新装不再默认带频道切换（ADR 040 D4）：这里是老用户迁移来的 Shift+CapsLock
-    let settings = Settings {
-        channel_cycle_hotkey: "Shift+CapsLock".into(),
-        ..Default::default()
-    };
-    // 语音输入热键默认 CapsLock、切换频道 Shift+CapsLock
+    // 测试插件的按住命令 CapsLock、切换频道 Shift+CapsLock
+    let mut settings = with_plugin_keys(Settings::default());
+    settings.set_binding(CMD_CHANNEL_CYCLE, "Shift+CapsLock");
     assert_eq!(
         check_ids(&settings, "CapsLock", Some(HK_ASSISTANT)),
-        vec![HK_RECORD]
+        vec![CMD_TALK]
     );
     assert_eq!(
         check_ids(&settings, "Shift+CapsLock", Some(HK_AUTOMATION_STOP)),
-        vec![HK_CHANNEL_CYCLE]
+        vec![CMD_CHANNEL_CYCLE]
     );
     // 插件关着也算：键还在设置里，打开插件就会撞上
     let profiles = profiles();
@@ -197,7 +196,7 @@ fn core_against_plugin() {
     let conflicts = check(&src, "CapsLock", Some(HK_ASSISTANT)).conflicts;
     assert_eq!(conflicts.len(), 1);
     assert_eq!(conflicts[0].source, KeySource::Plugin);
-    assert_eq!(conflicts[0].owner.as_deref(), Some("voice-input"));
+    assert_eq!(conflicts[0].owner.as_deref(), Some("test-plugin"));
     assert!(!conflicts[0].enabled);
 }
 
@@ -345,7 +344,7 @@ fn against_game_chat_keys() {
     );
     // CS2 的队伍聊天是 U、所有人是 Y
     assert_eq!(
-        check_ids(&settings, "Y", Some(HK_RECORD)),
+        check_ids(&settings, "Y", Some(CMD_TALK)),
         vec!["game.cs2.channel.all"]
     );
     let profiles = profiles();
@@ -397,7 +396,7 @@ fn against_escape() {
         vec![KEY_ESCAPE]
     );
     assert_eq!(
-        check_ids(&settings, "Esc", Some(HK_RECORD)),
+        check_ids(&settings, "Esc", Some(CMD_TALK)),
         vec![KEY_ESCAPE]
     );
     // Esc 不看修饰键：录音时按 Shift+Esc 一样会取消
@@ -432,11 +431,11 @@ fn lists_every_hotkey_with_its_source_in_page_order() {
             HK_AUTOMATION_STOP,
             HK_RUNTIME_TOGGLE,
             KEY_ESCAPE,
-            HK_RECORD,
-            HK_CHANNEL_CYCLE,
-            HK_RESEND_LAST,
-            HK_PP_TOGGLE,
-            HK_PP_CYCLE,
+            CMD_TALK,
+            CMD_CHANNEL_CYCLE,
+            CMD_RESEND_LAST,
+            CMD_PP_TOGGLE,
+            CMD_PP_CYCLE,
             "custom.q-集合",
         ]
     );
@@ -447,12 +446,12 @@ fn lists_every_hotkey_with_its_source_in_page_order() {
         vec![Core, Core, Core, Fixed, Plugin, Plugin, Plugin, Plugin, Plugin, Custom]
     );
     // 没设的键也列出来（玩家看得到还能设什么）；规范写法和录键得到的一样
-    assert_eq!(row(&table, HK_RESEND_LAST).key, "");
-    assert_eq!(row(&table, HK_RESEND_LAST).combo, "");
+    assert_eq!(row(&table, CMD_RESEND_LAST).key, "");
+    assert_eq!(row(&table, CMD_RESEND_LAST).combo, "");
     assert_eq!(row(&table, HK_ASSISTANT).combo, "Ctrl+Backquote");
     assert_eq!(
-        row(&table, HK_RECORD).owner_name.as_deref(),
-        Some("语音输入")
+        row(&table, CMD_TALK).owner_name.as_deref(),
+        Some("测试插件")
     );
 }
 
@@ -476,7 +475,7 @@ fn legacy_users_only_see_what_they_use() {
         "只用语音输入的人没有呼叫键"
     );
     assert!(
-        check_ids(&settings, "F8", Some(HK_RECORD)).is_empty(),
+        check_ids(&settings, "F8", Some(CMD_TALK)).is_empty(),
         "不用的快捷指令不占键"
     );
     // 启用了她：呼叫键和新用户一样在 assistant.hotkey
@@ -541,8 +540,8 @@ fn planned<'a>(plan: &'a [Planned], id: &str) -> &'a Planned {
 
 #[test]
 fn the_plan_follows_the_table_order_and_says_when_each_key_registers() {
-    let mut settings = Settings::default();
-    settings.set_binding(crate::hotkey_bindings::CMD_CHANNEL_CYCLE, "Shift+CapsLock");
+    let mut settings = with_plugin_keys(Settings::default());
+    settings.set_binding(CMD_CHANNEL_CYCLE, "Shift+CapsLock");
     settings
         .hotkeys
         .bindings
@@ -556,13 +555,14 @@ fn the_plan_follows_the_table_order_and_says_when_each_key_registers() {
         vec![
             HK_ASSISTANT,
             HK_AUTOMATION_STOP,
-            HK_RECORD,
-            HK_CHANNEL_CYCLE,
+            CMD_TALK,
+            CMD_CHANNEL_CYCLE,
             "custom.q-集合打龙"
         ]
     );
     assert!(plan.iter().all(|p| p.error.is_none()));
-    // 停下一直登记；呼叫、快捷指令要听（识别没跑时只看不吞、气泡提示）；语音输入的命令在悬浮窗提示
+    // 停下一直登记；呼叫、快捷指令、插件登记的要听的命令要听（识别没跑时只看不吞、气泡提示；
+    // 语音输入的输入条删掉以后插件的命令也在气泡里提示，ADR 056 第 2 期）
     let stop = planned(&plan, HK_AUTOMATION_STOP);
     assert!(stop.always && stop.hint.is_none());
     let call = planned(&plan, HK_ASSISTANT);
@@ -571,12 +571,12 @@ fn the_plan_follows_the_table_order_and_says_when_each_key_registers() {
         call.command.as_deref(),
         Some(crate::hotkey_bindings::CMD_CALL)
     );
-    let talk = planned(&plan, HK_RECORD);
+    let talk = planned(&plan, CMD_TALK);
     assert_eq!(
         (talk.always, talk.hold, talk.hint),
-        (false, true, Some(HintAt::Overlay))
+        (false, true, Some(HintAt::Bubble))
     );
-    assert_eq!(planned(&plan, HK_CHANNEL_CYCLE).hint, Some(HintAt::Overlay));
+    assert_eq!(planned(&plan, CMD_CHANNEL_CYCLE).hint, Some(HintAt::Bubble));
     assert_eq!(
         planned(&plan, "custom.q-集合打龙").hint,
         Some(HintAt::Bubble)
@@ -585,11 +585,11 @@ fn the_plan_follows_the_table_order_and_says_when_each_key_registers() {
 
 #[test]
 fn the_first_one_keeps_a_shared_key_and_esc_is_never_taken() {
-    let mut settings = Settings {
+    let mut settings = with_plugin_keys(Settings {
         automation_stop_hotkey: "Ctrl+Backquote".into(),
         runtime_toggle_hotkey: "Ctrl+Escape".into(),
         ..Default::default()
-    };
+    });
     settings.assistant.companion.quick_messages = vec![quick("CapsLock", "集合")];
     let plan = plan_of(&settings);
     assert!(
@@ -604,25 +604,20 @@ fn the_first_one_keeps_a_shared_key_and_esc_is_never_taken() {
         planned(&plan, HK_RUNTIME_TOGGLE).error.as_deref(),
         Some(ESC_REASON)
     );
-    assert!(planned(&plan, HK_RECORD).error.is_none());
+    assert!(planned(&plan, CMD_TALK).error.is_none());
     assert_eq!(
         planned(&plan, "custom.q-集合").error.as_deref(),
-        Some("和「语音输入热键」用的是同一个键，没生效")
+        Some("和「按住的测试命令」用的是同一个键，没生效")
     );
     // 和游戏聊天键一样的照旧登记（表里标红；写入时才拦）
-    let enter = Settings {
-        hotkey: crate::settings::HotkeyConfig {
-            key: "Enter".into(),
-            mode: crate::hotkey::HotkeyMode::Toggle,
-        },
-        ..Default::default()
-    };
-    assert!(planned(&plan_of(&enter), HK_RECORD).error.is_none());
+    let mut enter = Settings::default();
+    enter.set_binding(CMD_TALK, "Enter");
+    assert!(planned(&plan_of(&enter), CMD_TALK).error.is_none());
 }
 
 #[test]
 fn plugin_off_unknown_commands_and_voice_input_only_users_in_the_plan() {
-    let mut settings = Settings::default();
+    let mut settings = with_plugin_keys(Settings::default());
     settings
         .hotkeys
         .bindings
@@ -638,8 +633,8 @@ fn plugin_off_unknown_commands_and_voice_input_only_users_in_the_plan() {
         custom: None,
     });
     assert!(
-        plan.iter().all(|p| p.id != HK_RECORD),
-        "插件关着：语音输入的键不登记"
+        plan.iter().all(|p| p.id != CMD_TALK),
+        "插件关着：插件的键不登记"
     );
     let unknown: Vec<&Planned> = plan
         .iter()
@@ -695,7 +690,7 @@ fn sources<'a>(settings: &'a Settings, profiles: &'a [GameProfile]) -> Sources<'
 #[test]
 fn saving_a_new_conflict_is_refused_with_what_to_do_next() {
     let profiles = profiles();
-    let before = Settings::default();
+    let before = with_plugin_keys(Settings::default());
     let changed = |change: &dyn Fn(&mut Settings)| {
         let mut after = before.clone();
         change(&mut after);
@@ -704,9 +699,9 @@ fn saving_a_new_conflict_is_refused_with_what_to_do_next() {
     };
     // 和别的热键撞
     assert_eq!(
-        changed(&|s| s.channel_cycle_hotkey = "CapsLock".into()).as_deref(),
+        changed(&|s| s.set_binding(CMD_CHANNEL_CYCLE, "CapsLock")).as_deref(),
         Some(
-            "「CapsLock」已经是「语音输入热键」的热键：先在「设置 → 热键」把它换掉，或者换一个键。"
+            "「CapsLock」已经是「按住的测试命令」的热键：先在「设置 → 热键」把它换掉，或者换一个键。"
         )
     );
     // 和 Esc 撞
@@ -720,7 +715,10 @@ fn saving_a_new_conflict_is_refused_with_what_to_do_next() {
         Some("「Enter」是《League of Legends》的打开聊天框键，设成热键以后在游戏里按它会被 Kotone 拿走，换一个键。")
     );
     // 不冲突、只改别的设置：放行
-    assert_eq!(changed(&|s| s.channel_cycle_hotkey = "Alt+C".into()), None);
+    assert_eq!(
+        changed(&|s| s.set_binding(CMD_CHANNEL_CYCLE, "Alt+C")),
+        None
+    );
     assert_eq!(changed(&|s| s.language = "en".into()), None);
 }
 
@@ -748,7 +746,7 @@ fn an_existing_conflict_does_not_block_other_edits() {
         new_conflict_error(&sources(&before, &profiles), &sources(&after, &profiles)),
         None
     );
-    // 改说话键：不冲突，放行（老冲突不挡）
+    // 改插件命令的键：不冲突，放行（老冲突不挡）
     after.set_binding(CMD_TALK, "F9");
     after.sync_hotkey_mirrors();
     assert_eq!(
@@ -761,8 +759,8 @@ fn an_existing_conflict_does_not_block_other_edits() {
 /// 改键前查冲突时，`except` 写命令名、表里的 id、第 1 期的 id 都认（外部 Agent 照旧文档写 `assistant`）。
 #[test]
 fn rows_are_named_by_command_and_old_ids_still_work() {
-    use crate::hotkey_bindings::{CMD_CALL, CMD_CHANNEL_CYCLE, CMD_SPEECH_TOGGLE, CMD_STOP};
-    let settings = Settings::default();
+    use crate::hotkey_bindings::{CMD_CALL, CMD_SPEECH_TOGGLE, CMD_STOP};
+    let settings = with_plugin_keys(Settings::default());
     let profiles = profiles();
     let src = Sources {
         settings: &settings,
@@ -776,21 +774,27 @@ fn rows_are_named_by_command_and_old_ids_still_work() {
     let talk = rows.iter().find(|r| r.id == CMD_TALK).unwrap();
     assert_eq!(
         (talk.page.as_str(), talk.default_key.as_str()),
-        (HOTKEYS_PAGE, "CapsLock")
+        (HOTKEYS_PAGE, ""),
+        "插件的命令不带默认键（D4）"
     );
-    let channel = rows.iter().find(|r| r.id == CMD_CHANNEL_CYCLE).unwrap();
-    assert_eq!(channel.default_key, "", "新装不带频道切换（D4）");
-    for except in [CMD_TALK, HK_RECORD] {
+    let call = rows.iter().find(|r| r.id == CMD_CALL).unwrap();
+    assert_eq!(call.default_key, "Ctrl+Backquote");
+    for except in [CMD_TALK, CMD_CALL, HK_ASSISTANT] {
+        let key = if except == CMD_TALK {
+            "CapsLock"
+        } else {
+            "Ctrl+Backquote"
+        };
         assert!(
-            check(&src, "CapsLock", Some(except)).conflicts.is_empty(),
+            check(&src, key, Some(except)).conflicts.is_empty(),
             "{except}"
         );
     }
+    let plan = registration_plan(&src);
+    assert_eq!(planned(&plan, CMD_TALK).command.as_deref(), Some(CMD_TALK));
     assert_eq!(
-        planned(&registration_plan(&src), HK_RECORD)
-            .command
-            .as_deref(),
-        Some(CMD_TALK)
+        planned(&plan, HK_ASSISTANT).command.as_deref(),
+        Some(CMD_CALL)
     );
 }
 
@@ -868,8 +872,8 @@ fn plugin_tool_commands_are_listed_and_run_without_listening() {
         .error
         .as_deref()
         .is_some_and(|e| e.contains("只读模式")));
-    // 语音输入的命令照旧要听
-    if let Some(talk) = plan.iter().find(|p| p.id == HK_RECORD) {
+    // 插件登记的要听的命令照旧要听
+    if let Some(talk) = plan.iter().find(|p| p.id == CMD_TALK) {
         assert!(!talk.always && talk.hint.is_some());
     }
 

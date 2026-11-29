@@ -26,10 +26,6 @@ pub enum HotkeyMode {
 }
 
 /// 具名辅助热键的稳定 id。上层声明集合与路由；交通层对清单保持开放。
-pub const HK_CHANNEL_CYCLE: &str = "channel-cycle";
-pub const HK_RESEND_LAST: &str = "resend-last";
-pub const HK_PP_TOGGLE: &str = "post-process-toggle";
-pub const HK_PP_CYCLE: &str = "post-process-cycle";
 /// 独立语音助手入口，不向游戏注入助手命令。
 pub const HK_ASSISTANT: &str = "assistant";
 /// 应用级热键：启动 / 停止 Kotone 运行时。与其它具名热键不同，它在 runtime
@@ -37,8 +33,6 @@ pub const HK_ASSISTANT: &str = "assistant";
 pub const HK_RUNTIME_TOGGLE: &str = "runtime-toggle";
 /// 应用级热键：立即停止全部自动化（自动化按住的键随之松开）。
 pub const HK_AUTOMATION_STOP: &str = "automation-stop";
-/// 被动提示（只观察、不吞键）：语音识别没准备好时按了语音输入热键，悬浮窗提示怎么启动。
-pub const HK_HINT_VOICE_INPUT: &str = "hint-voice-input";
 /// 被动提示（只观察、不吞键）：语音识别没准备好时按了呼叫键，气泡提示怎么启动。
 pub const HK_HINT_CALL: &str = "hint-call";
 /// 第 1、2 期快捷指令的固定槽位 id：第 n 条快捷指令（`assistant.companion.quickMessages[n-1]`）。第 3 期起快捷指令搬进
@@ -935,6 +929,10 @@ impl HookMatcher {
 mod tests {
     use super::*;
 
+    // 具名热键的测试 id：钩子对 id 是开放的（宿主自己定），这几个是原来语音输入的几个热键用的 id，测试只看匹配。
+    const HK_CHANNEL_CYCLE: &str = "channel-cycle";
+    const HK_RESEND_LAST: &str = "resend-last";
+
     // ---------- 键名解析 ----------
 
     #[test]
@@ -1580,18 +1578,18 @@ mod tests {
 
     #[test]
     fn passive_hint_fires_but_never_swallows_and_clears_with_named_specs() {
-        // 主键未注册（runtime 停止）时盯住语音输入热键：按下发事件，但键照常传给游戏。
+        // 被动提示的 id 对钩子是开放的（宿主自己定）；这里用一个测试 id 盯住一个要听的热键：
+        // 按下发事件，但键照常传给游戏。
+        const HINT_ID: &str = "hint-test";
         let mut m = matcher("CapsLock", HotkeyMode::Hold);
         m.set_enabled(false);
         let caps = parse_hotkey("CapsLock").unwrap();
-        m.set_passive_spec(HK_HINT_VOICE_INPUT, Some(caps));
+        m.set_passive_spec(HINT_ID, Some(caps));
         let pressed = down(&mut m, caps.vk);
         assert!(!pressed.swallow, "被动提示键不能吞键");
         assert_eq!(
             pressed.event,
-            Some(HookEvent::NamedHotkey {
-                id: HK_HINT_VOICE_INPUT.into()
-            })
+            Some(HookEvent::NamedHotkey { id: HINT_ID.into() })
         );
         // 按住的重复按下不重复提示，也不吞
         let repeat = down(&mut m, caps.vk);
@@ -1612,10 +1610,10 @@ mod tests {
         up(&mut m, f9.vk);
         up(&mut m, VK_CONTROL);
         // 关闭 / 清空后都不再触发
-        m.set_passive_spec(HK_HINT_VOICE_INPUT, None);
+        m.set_passive_spec(HINT_ID, None);
         assert_eq!(down(&mut m, caps.vk), PASS);
         up(&mut m, caps.vk);
-        m.set_passive_spec(HK_HINT_VOICE_INPUT, Some(caps));
+        m.set_passive_spec(HINT_ID, Some(caps));
         m.clear_named_specs();
         assert!(m.passive.is_empty());
         assert_eq!(down(&mut m, caps.vk), PASS);

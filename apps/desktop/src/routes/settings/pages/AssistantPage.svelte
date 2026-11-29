@@ -28,11 +28,10 @@
   import { PanelRight } from "@lucide/svelte";
   import { rightSidebarOpen, toggleRightSidebar } from "../../../lib/stores/rightSidebar";
 
-  let { onOpenConnections, onOpenAutomation, onKeyConnected, onBackToVoice, chatRequest = 0, open = null }: {
+  let { onOpenConnections, onOpenAutomation, onKeyConnected, chatRequest = 0, open = null }: {
     onOpenConnections: () => void;
     onOpenAutomation: () => void;
     onKeyConnected: (result: DeepSeekSetupResult) => void;
-    onBackToVoice: () => void;
     /** 侧边栏点了对话 / 新对话时递增：切回聊天。 */
     chatRequest?: number;
     /** 要打开某个分页（和分页里的分组）：侧栏的角色入口、聊天里“去看看”的跳转。页面新挂载时也照它显示。 */
@@ -134,7 +133,7 @@
   <!-- 聊天一直挂着：切到角色分页再回来，草稿、流式输出和事件订阅都还在。 -->
   <div class="min-h-0 flex-1" class:hidden={section !== "chat"} data-testid="assistant-tasks">
     <AssistantChat {ready} {legacy} {connections} {modelRequest} active={section === "chat"}
-      onOpenTalk={() => show("call", "settings-call-hotkey")} {onOpenConnections} {onKeyConnected} {onBackToVoice} />
+      onOpenTalk={() => show("call", "settings-call-hotkey")} {onOpenConnections} {onKeyConnected} />
   </div>
   {#if section !== "chat"}
     <div class="ui-scope mx-auto w-full max-w-3xl px-6 pt-7 pb-10 text-foreground" data-testid={`assistant-${section}-tab`}>

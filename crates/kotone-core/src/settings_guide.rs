@@ -1,6 +1,6 @@
 //! 设置项说明表：给内置琴音 Agent 和外部 Agent 看的“每个配置是什么、能填什么、在哪、怎么生效”。
 //!
-//! 设置是一个嵌套的 JSON 对象（camelCase）。这里按点分路径（如 `overlay.style`）列出用户能改的项；
+//! 设置是一个嵌套的 JSON 对象（camelCase）。这里按点分路径（如 `assistant.callMode`）列出用户能改的项；
 //! 不给 Agent 改、或要用专用工具改的项列在 [`INTERNAL`] 里。测试保证默认设置里的每个叶子
 //! 路径要么有说明、要么在 `INTERNAL` 里，新增设置忘了写说明会直接失败；有可选值的项，
 //! 每个可选值都能被设置反序列化接受。
@@ -94,40 +94,24 @@ const RECORD_SOUNDS: &[(&str, &str)] = &[
 ];
 
 pub const FIELDS: &[Field] = &[
-    // ---- 语音输入（说话 → 识别 → 原话打进游戏聊天框；不经过 Agent）----
-    f("hotkey.key", "语音输入热键", "设置 → 热键", "按键名，如 CapsLock、F8、Ctrl+Alt+Q。改之前可用 hotkeys.conflicts 查冲突。", NONE, NOW),
-    f("hotkey.mode", "热键方式", "插件 → 语音输入 → 输入", "按住说话还是按一下开始、再按一下结束。", &[("hold", "按住说话，松开结束"), ("toggle", "按一下开始，再按一下结束")], NOW),
-    f("interactionMode", "语音输入方式","插件 → 语音输入 → 交互模式", "说话键（第一个键）怎么用，和呼叫键一套说法。“自动”（点一下 = 说一句就走、按住 = 按住说话）写不进这里，写在热键表 voice-input.talk 那一条的 mode: \"auto\" 上（见 hotkeys.bindings）；从这里改会去掉第一个键上的 mode。", &[("push-to-talk", "按住说话：按住说，松开发送"), ("dictation", "录音笔：按一下开始，再按一下结束，预览确认后发送"), ("one-shot", "说一句就走：按一下开始，说完自动停、自动发送"), ("solo", "一直听：持续收音，说一句发一句，再按一下停止")], NOW),
-    f("autoSend", "识别后自动发送", "插件 → 语音输入 → 交互模式", "true 时识别完直接发到游戏聊天，不等确认。", NONE, NOW),
+    // ---- 听（语音识别）和热键；语音输入跟着 ADR 056 第 2 期删了，ADR 070 重写 ----
     f("vadSilenceMs", "停顿多久算说完", "设置 → 调参", "毫秒，自动结束收音的静音时长。常用 500–1500。", NONE, NOW),
     f("vad.threshold", "人声检测灵敏度", "设置 → 调参", "0–1，越大越不容易把噪声当人声。", NONE, NOW),
     f("vad.minSpeechMs", "最短语音", "设置 → 调参", "毫秒，短于它的声音不算说话。", NONE, NOW),
     f("vad.minSilenceMs", "最短静音", "设置 → 调参", "毫秒，人声检测内部的最短静音段。", NONE, NOW),
-    f("audioDeviceId", "麦克风", "设置 → 声音", "设备 ID，用 audio.devices 查；空或 default = 系统默认。语音输入和呼叫她共用这一个麦克风。", NONE, NOW),
+    f("audioDeviceId", "麦克风", "设置 → 声音", "设备 ID，用 audio.devices 查；空或 default = 系统默认。呼叫她、唤醒词共用这一个麦克风。", NONE, NOW),
     f("lowerSpeakerVolumeWhileListening", "录音时降低扬声器音量", "设置 → 声音", "默认关闭。开启后，下次按键录音或琴音开始倾听时暂时降低 Windows 默认播放设备的音量，采集结束后恢复。", NONE, NOW),
     f("sttEngine", "语音识别引擎", "设置 → 模型 → 语音识别", "引擎 ID，用 stt.engines 查。一般用 models.activate 同时选引擎和模型。", NONE, VOICE),
     f("activeModelId", "语音识别模型", "设置 → 模型 → 语音识别", "用 models.activate 选择（会同时校验模型已下载）。", NONE, VOICE),
     f("engineOptions.*", "引擎选项", "设置 → 模型", "各引擎的附加选项，如 sherpa-streaming 的 provider（cpu）。", NONE, VOICE),
     f("hotwordsScore", "热词加权", "设置 → 调参", "游戏配置里热词的识别加权，常用 1–5。", NONE, VOICE),
     f("activeProfileId", "当前游戏配置", "游戏列表", "游戏配置 ID，用 profiles.list 查。热词随游戏配置变化。", NONE, VOICE),
-    f("channelCycleHotkey", "频道切换热键", "设置 → 热键", "语音输入时在游戏的聊天频道之间切换；空 = 不用。", NONE, NOW),
-    f("resendLastHotkey", "重发最近一条热键", "设置 → 热键", "把语音输入上一句发成功的话再发一次；空 = 不用。", NONE, NOW),
-    f("togglePostProcessingHotkey", "文字处理开关热键", "设置 → 热键", "空 = 不用。", NONE, NOW),
-    f("cyclePostProcessingHotkey", "切换文字处理流程热键", "设置 → 热键", "空 = 不用。", NONE, NOW),
     f("runtimeToggleHotkey", "启动 / 停止本地语音识别热键", "设置 → 热键", "只在用本地语音识别时显示和生效：按一下启动（把本地模型加载进内存），再按一下停止。在线识别打开 Kotone 就能用，没有启动这回事；换成在线识别时这个值保留，换回本地时还在。空 = 不用。", NONE, NOW),
     f("automationStopHotkey", "停下热键", "设置 → 热键", "停下：立刻停止她正在做的事（操作游戏、后台的事）和所有自动化，按住的键一起松开。也可以按 Esc（她操作游戏时）、说“停下”或用托盘菜单「停下」。空 = 不用（托盘仍能停）。", NONE, NOW),
-    f("hotkeys.holdMs", "自动里按住多久算按住说话", "设置 → 热键", "毫秒，150–1000，缺省 300。呼叫键、说话键选了“自动”时：按下松开短于它 = 点了一下（说一句就走，说完自动停）；按住超过它 = 按住说话（松开就交出去）。", NONE, NOW),
+    f("hotkeys.holdMs", "自动里按住多久算按住说话", "设置 → 热键", "毫秒，150–1000，缺省 300。呼叫键选了“自动”时：按下松开短于它 = 点了一下（说一句就走，说完自动停）；按住超过它 = 按住说话（松开就交出去）。", NONE, NOW),
     f("hotkeyBackend", "热键实现方式", "设置 → 系统", "游戏里热键不灵时可以换。", &[("auto", "自动"), ("llhook", "低层键盘钩子"), ("register", "系统热键注册")], NOW),
-    f("hotkeys.bindings", "热键表", "设置 → 热键", "全部热键存在这里：数组，每条 {key, command}。command 是 <来源>.<命令>：kotone.call 呼叫、kotone.stop 停下、kotone.speech-toggle 启动 / 停止本地语音识别、voice-input.talk 说话、voice-input.channel-cycle 切换频道、voice-input.resend-last 重发上一句、voice-input.post-process-toggle 开关文字处理、voice-input.post-process-cycle 切换文字处理方案；英雄联盟的一键喊话（插件登记的预设，调 lol.shout，发队伍频道，默认没有键）lol.shout-enemy-flash 喊对面闪现、lol.shout-enemy-records 喊对面战绩、lol.shout-ally-records 喊我方战绩、lol.shout-premade 喊开黑情况。玩家自己加的不写 command，写要做的事，带 id（不写会补上）和可选的 label（名字）：快捷指令（跟她说一句）{key, say: \"帮我看看队友说了什么\", id, label}；运行已保存的自动化 {key, tool: \"automation.run\", args: {id: \"自动化 id\", args: {…}}, id, label}；调一个工具（带固定参数）{key, tool, args, id, label}；打开一个页面 {key, page: \"ui://kotone/…\", id, label}。调工具照这个工具在她的权限里的规则：默认允许的（发到游戏、运行已保存的自动化、只读的）写进来就生效；要问的（改设置、第三方插件的操作……）要玩家在「设置 → 热键」确认一次才生效，补丁里写的 confirmed 不算、会被去掉——告诉玩家去那里确认。按下时不再问。同一个命令可以有几条（第一条是 assistant.hotkey、hotkey.key 这些字段的镜像；第二条起在「设置 → 热键」里行 id 是 <命令>~2）。每条可选 when：不写或 always = 一直管用；game = 认得的游戏窗口在最前面时才管用（不在游戏里时这个键原样给别的程序，鼠标侧键在桌面上照样是“后退”）；game:<游戏配置 id>（如 game:lol）= 只在这个游戏里。呼叫键（kotone.call）和说话（voice-input.talk）的一条可选 mode：auto 自动（点一下 = 说一句就走，按住超过 hotkeys.holdMs = 按住说话）、hold 按住说话（按住说，松开交出去）、one-shot 说一句就走、dictation 录音笔、continuous 一直听（她：接通通话；语音输入：说一句发一句）；不写就用全局的 assistant.callMode / interactionMode。玩家说“把呼叫键改成侧键，按住说话”：加一条 {key: \"Mouse5\", command: \"kotone.call\", mode: \"hold\", when: \"game\"}（侧键只在游戏里管用，原来的 Ctrl+~ 留着），或者把第一条的 key 换成 Mouse5、写 mode 和 when；只说“按住说话”就改 assistant.callMode。整组替换；只改一个键时照旧写 hotkey.key、channelCycleHotkey、assistant.hotkey 这些字段也行，会改进表里（改的是第一条）。改成和别的热键、Esc、游戏配置的聊天键一样的键会被拒绝（已经冲突着、这次没动的不拦）。看全部热键和冲突用 hotkeys.status，改之前用 hotkeys.conflicts 查。", NONE, NOW),
-    f("postProcessing.enabled", "文字处理开关", "插件 → 语音输入 → 文字处理", "语音输入的识别结果发送前是否经过文字处理（屏蔽词、润色、翻译等）。", NONE, NOW),
-    f("postProcessing.activePipelineId", "当前文字处理方案", "插件 → 语音输入 → 文字处理", "方案 ID（见 postProcessing.pipelines）。", NONE, NOW),
-    f("postProcessing.pipelines", "文字处理方案列表", "插件 → 语音输入 → 文字处理", "整组替换；处理器用 postprocess.processors 查，可用 postprocess.test 试。", NONE, NOW),
-    // ---- 语音输入的输入条（以前叫悬浮窗；悬浮窗现在是 assistant.bubble 那个，ADR 043 D6）与声音 ----
-    f("overlay.visibility", "输入条显示", "插件 → 语音输入 → 输入条", "语音输入说话时显示识别中的文字。", &[("always", "一直显示"), ("on_demand", "说话时显示"), ("never", "不显示")], NOW),
-    f("overlay.style", "输入条样式", "插件 → 语音输入 → 输入条", "", &[("capsule", "胶囊"), ("card", "卡片")], NOW),
-    f("overlay.position", "输入条位置", "插件 → 语音输入 → 输入条", "custom 时用 overlay.customX / customY（像素）。", &[("auto", "智能"), ("top_left", "左上"), ("top_center", "上方居中"), ("top_right", "右上"), ("center", "正中"), ("bottom_left", "左下"), ("bottom_center", "下方居中"), ("bottom_right", "右下"), ("custom", "自定义")], NOW),
-    f("overlay.draggable", "输入条可拖动", "插件 → 语音输入 → 输入条", "", NONE, NOW),
-    f("overlay.clickThrough", "输入条点击穿透", "插件 → 语音输入 → 输入条", "true 时鼠标点击穿过输入条，不影响游戏。", NONE, NOW),
+    f("hotkeys.bindings", "热键表", "设置 → 热键", "全部热键存在这里：数组，每条 {key, command}。command 是 <来源>.<命令>：kotone.call 呼叫、kotone.stop 停下、kotone.speech-toggle 启动 / 停止本地语音识别；英雄联盟的一键喊话（插件登记的预设，调 lol.shout，发队伍频道，默认没有键）lol.shout-enemy-flash 喊对面闪现、lol.shout-enemy-records 喊对面战绩、lol.shout-ally-records 喊我方战绩、lol.shout-premade 喊开黑情况。玩家自己加的不写 command，写要做的事，带 id（不写会补上）和可选的 label（名字）：快捷指令（跟她说一句）{key, say: \"帮我看看队友说了什么\", id, label}；运行已保存的自动化 {key, tool: \"automation.run\", args: {id: \"自动化 id\", args: {…}}, id, label}；调一个工具（带固定参数）{key, tool, args, id, label}；打开一个页面 {key, page: \"ui://kotone/…\", id, label}。调工具照这个工具在她的权限里的规则：默认允许的（发到游戏、运行已保存的自动化、只读的）写进来就生效；要问的（改设置、第三方插件的操作……）要玩家在「设置 → 热键」确认一次才生效，补丁里写的 confirmed 不算、会被去掉——告诉玩家去那里确认。按下时不再问。同一个命令可以有几条（第一条是 assistant.hotkey、automationStopHotkey 这些字段的镜像；第二条起在「设置 → 热键」里行 id 是 <命令>~2）。每条可选 when：不写或 always = 一直管用；game = 认得的游戏窗口在最前面时才管用（不在游戏里时这个键原样给别的程序，鼠标侧键在桌面上照样是“后退”）；game:<游戏配置 id>（如 game:lol）= 只在这个游戏里。呼叫键（kotone.call）的一条可选 mode：auto 自动（点一下 = 说一句就走，按住超过 hotkeys.holdMs = 按住说话）、hold 按住说话（按住说，松开交出去）、one-shot 说一句就走、dictation 录音笔、continuous 一直听（接通通话）；不写就用全局的 assistant.callMode。玩家说“把呼叫键改成侧键，按住说话”：加一条 {key: \"Mouse5\", command: \"kotone.call\", mode: \"hold\", when: \"game\"}（侧键只在游戏里管用，原来的 Ctrl+~ 留着），或者把第一条的 key 换成 Mouse5、写 mode 和 when；只说“按住说话”就改 assistant.callMode。整组替换；只改一个键时照旧写 assistant.hotkey、automationStopHotkey 这些字段也行，会改进表里（改的是第一条）。改成和别的热键、Esc、游戏配置的聊天键一样的键会被拒绝（已经冲突着、这次没动的不拦）。看全部热键和冲突用 hotkeys.status，改之前用 hotkeys.conflicts 查。", NONE, NOW),
+    // ---- 声音 ----
     f("soundFeedback.record.enabled", "开始录音提示音", "设置 → 声音", "", NONE, NOW),
     f("soundFeedback.record.volume", "开始录音提示音音量", "设置 → 声音", "0–100。", NONE, NOW),
     f("soundFeedback.record.soundId", "开始录音提示音", "设置 → 声音", "", RECORD_SOUNDS, NOW),
@@ -289,24 +273,21 @@ pub const FIELDS: &[Field] = &[
     f("search.activeModelId", "联网搜索", "设置 → 模型 → 联网搜索", "琴音的 web.search / web.fetch 用哪个后端：deepseek-search（DeepSeek 搜索与抓取接口，每次成功 0.005 元）或 off（不联网）；空 = 自动（有 DeepSeek 连接就用 DeepSeek）。用 models.activate {category: search} 选择。", NONE, NOW),
     f("ocr.activeModelId", "文字识别模型", "设置 → 模型 → 文字识别", "看游戏聊天用。用 models.activate {category: ocr} 选择。", NONE, NOW),
     // ---- 系统与其他 ----
-    f("history.mode", "历史记录", "插件 → 语音输入 → 历史", "", &[("capped", "保留最近若干条"), ("keep-all", "全部保留"), ("off", "不记录")], NOW),
-    f("history.maxRecords", "历史记录条数上限", "插件 → 语音输入 → 历史", "history.mode = capped 时有效。", NONE, NOW),
-    f("history.includeAudio", "历史记录保存录音", "插件 → 语音输入 → 历史", "", NONE, NOW),
     f("diagnostics.recording", "记录诊断信息", "设置 → 系统", "出问题时导出诊断用（diagnostics.export）。", NONE, NOW),
     f("download.source", "模型下载源", "设置 → 模型", "", &[("auto", "自动（魔搭优先，回退官方）"), ("official", "官方"), ("mirror", "镜像")], NOW),
     f("download.ghProxy", "GitHub 下载代理", "设置 → 模型", "形如 https://ghfast.top/ 的前缀；空 = 不用。", NONE, NOW),
     f("runAsAdminOnStart", "启动时以管理员身份运行", "设置 → 系统", "默认开：英雄联盟这类游戏是以管理员身份运行的，Kotone 不是管理员时，游戏在前面时呼叫键、说话键、Esc 停下、快捷指令、一键喊话和往游戏里打字都用不了。每次打开 Kotone 时 Windows 会问一次。现在就要管理员身份用 elevation.restart。", NONE, NEXT),
-    f("ui.autoStart", "打开 Kotone 时自动启动本地语音识别", "设置 → 模型 → 语音识别", "只对本地语音识别有意义：true 时每次打开 Kotone 就把本地模型加载进内存，语音输入热键、呼叫键和唤醒词马上能用；false 时要先手动启动（启动热键、标题栏、设置 → 模型 → 语音识别或托盘）。在线识别打开 Kotone 就能用，不看这一项；换成在线识别时值保留。这不是开机自启：开机自启是系统启动项，用 autostart.status / autostart.set。", NONE, NEXT),
-    f("ui.startPage", "打开软件时显示", "设置 → 系统", "打开 Kotone 窗口时先显示哪一页。空 = 聊天（默认）；不认识的值也按聊天处理。", &[("", "聊天（默认）"), ("chat", "聊天"), ("voiceInput", "语音输入")], NOW),
+    f("ui.autoStart", "打开 Kotone 时自动启动本地语音识别", "设置 → 模型 → 语音识别", "只对本地语音识别有意义：true 时每次打开 Kotone 就把本地模型加载进内存，呼叫键和唤醒词马上能用；false 时要先手动启动（启动热键、标题栏、设置 → 模型 → 语音识别或托盘）。在线识别打开 Kotone 就能用，不看这一项；换成在线识别时值保留。这不是开机自启：开机自启是系统启动项，用 autostart.status / autostart.set。", NONE, NEXT),
+    f("ui.startPage", "打开软件时显示", "设置 → 系统", "打开 Kotone 窗口时先显示哪一页。空 = 聊天（默认）；不认识的值也按聊天处理。", &[("", "聊天（默认）"), ("chat", "聊天")], NOW),
     f("ui.updatePromptDisabled", "不再提醒升级", "关于", "", NONE, NOW),
     f("agent.identity.name", "琴音的名字", "琴音 → 角色", "空 = 默认“琴音”（或工作区 IDENTITY.md 里的名字）。改了以后她会用新名字介绍自己，界面上也跟着变；唤醒词要在语音唤醒里另外设。", NONE, NOW),
     f("agent.matchRecap", "对局复盘", "琴音 → 权限", "true（默认）：游戏退出时，琴音把这一局的对话、提醒、自动化整理成复盘，写进这个游戏的记忆，并在聊天里留一条；只整理玩了 3 分钟以上、而且这一局里叫过她或跑过自动化的。每次一次 AI 调用。", NONE, NOW),
     f("agent.safetyCheck", "DeepSeek 内容审核", "琴音 → 权限", "true（默认）：用 DeepSeek 时请求带 safety_check，审核没通过的回答会撤回并说明；审核不另收费。只对 DeepSeek 生效。", NONE, NOW),
     f("agent.gameEffort", "通话里的思考强度", "琴音 → 权限", "只对 DeepSeek 生效。通话里空 = 不思考（ADR 029：开着思考实测一句回答要多等十几秒）；玩家明确选了 low / high / max 才思考。", GAME_EFFORTS, NOW),
     f("agent.chatEffort", "聊天窗口里的思考强度", "琴音 → 权限", "只对 DeepSeek 生效。空 = 服务商默认（high）。", EFFORTS, NOW),
-    f("plugins.*", "插件", "插件", "插件在左侧栏的“插件”里：每个插件一张卡片（一个独立的 App），卡片上有开关，点开是它自己的界面。按插件 id 一份：enabled（插件开关，true / false；没写按插件的默认）、sources.<开关 id>（插件里的数据开关，没写按默认）、settings（插件自己的设置）。pushes.<推送 id>（插件的内置推送，插件页「设置 → 推送」里每条一个开关：插件在游戏里的这些时候自己发来卡片、一行字或一句话，不叫你、不花对话的钱，全都记进聊天；没写按插件的默认；内容不能改，想换说法或时机就建一个自动化）。现有插件：lol（英雄联盟，默认开；推送 pushes.opening 开局战绩：进加载时发一张双方战绩的卡片，pushes.summary 这局总结：结算时发一张这局总结的卡片（海斗、斗魂竞技场还列出对面每个人的海克斯；卡片上带一句预置的话，如“C麻了”，给你的说明里写着），pushes.today 今天的状态：进房间或排队时发一张卡片（今天几胜几负、现在几连胜 / 连败、今天输了 2 局以上的英雄；三连胜 / 三连败以上或胜负差得开时带一句预置的话；一天一张，打完一局回到房间时原地更新，不给你留话），都默认开、要 sources.client；pushes.champ-select 选英雄：选英雄时发一张卡片（海斗是我方的评级和胜率、备选席里比玩家现在高的，峡谷是每个人这个位置的强度），换英雄时原地更新，要 sources.client 和 sources.stats；pushes.augment-pick 海克斯三选一：海斗三选一（有时四选一）时发一张卡片（三张或四张从左到右各一个判断：首选 / 可选 / 可刷新，刷新了原地更新）、你说一句“选第二个”（按从左数第几个说），固定用本地文字识别（没装时问玩家要不要下载），要 sources.stats，都默认开；对局中的提醒（都从局内接口来、要 sources.client、默认开，你说一句固定的短话、悬浮窗显示一行）：pushes.enemy-ult 关键等级（到 6 级：玩家自己、双方有全图或远距离大招的英雄、峡谷里玩家的对线对手；双方的卡萨丁、天使、蒙多到 16 级，船长到 13 级；同一轮的合并成一条），pushes.enemy-item 出成装了（任意玩家——自己、队友、对面——出了一件成装（无尽、帽子、中娅……），或者出了水银饰带、第一次有了重伤装备），pushes.spell-ready 技能转好了（lol.spell 记下的召唤师技能），pushes.objective 资源快刷了（峡谷小龙、远古龙、虚空巢虫、峡谷先锋、大龙刷新前 30 秒），pushes.enemies-down 对面阵亡（对面阵亡、还要 30 秒以上才复活的刚到 3 个，60 秒内只说一次），pushes.my-death 你阵亡时（一张对面等级、KDA、装备的卡片，一局一张、每次阵亡挪到聊天最下面并更新）；sources.client 读客户端数据：读英雄联盟客户端和局内的本地接口（只读），查这局玩家的战绩、记对面交的召唤师技能，默认开；国服用这类功能可能违反腾讯的用户协议，风险由玩家自己决定；sources.opgg 用 OP.GG 的数据（全球数据），默认开；settings.sourceFor 是页面上来源标签选的数据源：rift 峡谷的英雄数据 qq101（腾讯 101，默认）/ opgg，mayhemAugments 海斗的海克斯 aramhex（aramhex-data，默认）/ opgg）；game-voice（游戏语音，默认关：开着就把玩家的麦克风和你“说给队友”的话一起转进虚拟麦克风 VB-CABLE，游戏里的麦克风选 CABLE Output 队友就能听到；Kotone 没运行时队友听不到玩家。settings.includeMic 混入玩家自己的麦克风，默认 true；settings.micDeviceId 玩家的麦克风，设备名，用 audio.devices 查，default = 系统默认录音设备，不能选 CABLE Output；settings.micGain 音量百分比 0–400，默认 100；previousDefaultMic / previousCommunicationsMic 由 voice_chat.default_mic 自动记，不要改；推送在 插件 → 游戏语音 → 设置 → 推送：pushes.said 她对队友说了：你用 voice_chat.say 对队友说了一句，聊天里就留一张卡片写着你说了什么（上一句说完后 2 分钟内的并成一张），默认开）；music（网易云音乐，默认开：网易云的歌由 Kotone 自己放；settings.quality 音质：exhigh（默认，极高 320k，没有网易云 VIP 时最高就是这个）、standard（标准，省流量）、lossless（无损，要网易云 VIP）；settings.volume 音乐音量 0–100，默认 70，她说话时音乐会自动压低、说完恢复，不用为这个改音量；推送在 插件 → 网易云音乐 → 设置 → 推送：pushes.login 登录过期：网易云的登录过期了（以前登录过、网易云说要重新登录）就发一张带“登录网易云音乐”按钮的卡片，登好了这张原地变成“已登录”，默认开）；voice-input（语音输入，默认开；推送在 插件 → 语音输入 → 设置 → 推送：pushes.sent 发出去的话：语音输入往游戏聊天里发出去一句就发一张卡片（同一个游戏、同一个频道、上一句发出后 2 分钟内的并成一张），并给你留一句说明写着玩家发了什么——关掉它你就不知道玩家在游戏里说了什么，那句话也不会随对话发给模型服务商；pushes.failed 没发出去：没发出去时发一张卡片写原因、带“重发”按钮，玩家点了才重发；都默认开）；interpreter（同传，默认开：页面上设好听哪个程序、译成什么、怎么显示，点开始就替玩家对你说“帮我盯着队友”；settings.app 听哪个程序（进程名，空 = 现在的游戏）；settings.target 译成什么：中文（默认）/ 英语 / 日语 / 韩语；settings.display 怎么显示：bubble 气泡（默认，悬浮窗里一行）/ danmaku 弹幕；推送在 插件 → 同传 → 设置 → 推送：pushes.lines 这局的同传：后台每翻好一句（interpreter.show），选了气泡时在悬浮窗的气泡里显示这一句，并记进聊天里一局一张的“这局的同传”卡片，默认开）；cs2（CS2，默认开：收 CS2 自己发来的数据（Valve 官方的游戏状态接口，只听本机），有比分、回合、玩家自己的数据和炸弹；settings.writeCfg 往 CS2 的 cfg 目录写 gamestate_integration_kotone.cfg，默认 true，false = 删掉 Kotone 写的那个（CS2 开着时等它关了再写、删；写上以后要重启 CS2 才有数据）；settings.port 收数据的端口、settings.token cfg 里的随机令牌由插件自己管，不要改；推送在 插件 → CS2 → 设置 → 推送：pushes.bomb 下包倒数：炸弹下了发一张从 40 秒倒数的卡片，拆了、炸了原地更新，pushes.bomb-ten 炸弹还剩 10 秒：你说一句“包还有十秒”、显示一行，pushes.match-point 赛点：竞技、优先、搭档里一方再赢一回合就赢下这张图时你说一句“我们赛点了”或“对面赛点了”，pushes.halftime 半场：半场换边时你说一句比分，pushes.match-end 比赛结束：这张图打完发一张卡片（比分、胜负、玩家的击杀 / 死亡 / 助攻和 MVP、每回合谁赢）并给你留一句，都默认开）；genshin（原神，默认关：驱动玩家自己装的 BetterGI 跑一条龙、配置组或计划，BetterGI 会操作原神的键盘鼠标，原神的游戏配置不允许自动化输入时不启动；BetterGI 没有给外部停止的接口，要停只能在 BetterGI 里停；sources.bettergi 驱动 BetterGI，默认开，米哈游的用户协议禁止第三方工具，风险由玩家自己决定；settings.path BetterGI 的目录，空 = 自己在常见位置和开始菜单里找；推送在 插件 → 原神 → 设置 → 推送：pushes.runs BetterGI 的运行：Kotone 启动了 BetterGI 的任务、或者 BetterGI 通知开始、跑完、出错时发一张卡片，跑完或出错时原地更新并给你留一句（要 BetterGI 的通知 Webhook 指向 Kotone，插件页可以一键填好），默认开）。关掉插件或它的数据开关，它的页面、给你的工具、它的游戏事件都跟着没了；你的工具清单从下一段对话起变。", NONE, NOW),
-    f("ui.sidebar.order", "左侧栏页面的顺序", "左侧栏 → ⋯", "页面 id 的顺序，各自在自己的分组里排：游戏陪玩组 assistant（琴音）、game（游戏）、automation（自动化）、plugins（插件：每个插件一张卡片），语音输入组 general（语音输入）。单个插件不在左侧栏，从“插件”的卡片点开（音乐在放的时候左侧栏底部有小播放条）。空 = 默认；没写到的页面按默认位置。玩家说“把自动化放到最上面”就改这里。", NONE, NOW),
-    f("ui.sidebar.hidden", "左侧栏隐藏的页面", "左侧栏 → ⋯", "不在左侧栏显示的页面 id（同上）；隐藏了的还能从“⋯ → 全部页面”打开。advanced（设置）不能隐藏。玩家说“别显示语音输入”就把 general 加进来。", NONE, NOW),
+    f("plugins.*", "插件", "插件", "插件在左侧栏的“插件”里：每个插件一张卡片（一个独立的 App），卡片上有开关，点开是它自己的界面。按插件 id 一份：enabled（插件开关，true / false；没写按插件的默认）、sources.<开关 id>（插件里的数据开关，没写按默认）、settings（插件自己的设置）。pushes.<推送 id>（插件的内置推送，插件页「设置 → 推送」里每条一个开关：插件在游戏里的这些时候自己发来卡片、一行字或一句话，不叫你、不花对话的钱，全都记进聊天；没写按插件的默认；内容不能改，想换说法或时机就建一个自动化）。现有插件：lol（英雄联盟，默认开；推送 pushes.opening 开局战绩：进加载时发一张双方战绩的卡片，pushes.summary 这局总结：结算时发一张这局总结的卡片（海斗、斗魂竞技场还列出对面每个人的海克斯；卡片上带一句预置的话，如“C麻了”，给你的说明里写着），pushes.today 今天的状态：进房间或排队时发一张卡片（今天几胜几负、现在几连胜 / 连败、今天输了 2 局以上的英雄；三连胜 / 三连败以上或胜负差得开时带一句预置的话；一天一张，打完一局回到房间时原地更新，不给你留话），都默认开、要 sources.client；pushes.champ-select 选英雄：选英雄时发一张卡片（海斗是我方的评级和胜率、备选席里比玩家现在高的，峡谷是每个人这个位置的强度），换英雄时原地更新，要 sources.client 和 sources.stats；pushes.augment-pick 海克斯三选一：海斗三选一（有时四选一）时发一张卡片（三张或四张从左到右各一个判断：首选 / 可选 / 可刷新，刷新了原地更新）、你说一句“选第二个”（按从左数第几个说），固定用本地文字识别（没装时问玩家要不要下载），要 sources.stats，都默认开；对局中的提醒（都从局内接口来、要 sources.client、默认开，你说一句固定的短话、悬浮窗显示一行）：pushes.enemy-ult 关键等级（到 6 级：玩家自己、双方有全图或远距离大招的英雄、峡谷里玩家的对线对手；双方的卡萨丁、天使、蒙多到 16 级，船长到 13 级；同一轮的合并成一条），pushes.enemy-item 出成装了（任意玩家——自己、队友、对面——出了一件成装（无尽、帽子、中娅……），或者出了水银饰带、第一次有了重伤装备），pushes.spell-ready 技能转好了（lol.spell 记下的召唤师技能），pushes.objective 资源快刷了（峡谷小龙、远古龙、虚空巢虫、峡谷先锋、大龙刷新前 30 秒），pushes.enemies-down 对面阵亡（对面阵亡、还要 30 秒以上才复活的刚到 3 个，60 秒内只说一次），pushes.my-death 你阵亡时（一张对面等级、KDA、装备的卡片，一局一张、每次阵亡挪到聊天最下面并更新）；sources.client 读客户端数据：读英雄联盟客户端和局内的本地接口（只读），查这局玩家的战绩、记对面交的召唤师技能，默认开；国服用这类功能可能违反腾讯的用户协议，风险由玩家自己决定；sources.opgg 用 OP.GG 的数据（全球数据），默认开；settings.sourceFor 是页面上来源标签选的数据源：rift 峡谷的英雄数据 qq101（腾讯 101，默认）/ opgg，mayhemAugments 海斗的海克斯 aramhex（aramhex-data，默认）/ opgg）；game-voice（游戏语音，默认关：开着就把玩家的麦克风和你“说给队友”的话一起转进虚拟麦克风 VB-CABLE，游戏里的麦克风选 CABLE Output 队友就能听到；Kotone 没运行时队友听不到玩家。settings.includeMic 混入玩家自己的麦克风，默认 true；settings.micDeviceId 玩家的麦克风，设备名，用 audio.devices 查，default = 系统默认录音设备，不能选 CABLE Output；settings.micGain 音量百分比 0–400，默认 100；previousDefaultMic / previousCommunicationsMic 由 voice_chat.default_mic 自动记，不要改；推送在 插件 → 游戏语音 → 设置 → 推送：pushes.said 她对队友说了：你用 voice_chat.say 对队友说了一句，聊天里就留一张卡片写着你说了什么（上一句说完后 2 分钟内的并成一张），默认开）；music（网易云音乐，默认开：网易云的歌由 Kotone 自己放；settings.quality 音质：exhigh（默认，极高 320k，没有网易云 VIP 时最高就是这个）、standard（标准，省流量）、lossless（无损，要网易云 VIP）；settings.volume 音乐音量 0–100，默认 70，她说话时音乐会自动压低、说完恢复，不用为这个改音量；推送在 插件 → 网易云音乐 → 设置 → 推送：pushes.login 登录过期：网易云的登录过期了（以前登录过、网易云说要重新登录）就发一张带“登录网易云音乐”按钮的卡片，登好了这张原地变成“已登录”，默认开）；interpreter（同传，默认开：页面上设好听哪个程序、译成什么、怎么显示，点开始就替玩家对你说“帮我盯着队友”；settings.app 听哪个程序（进程名，空 = 现在的游戏）；settings.target 译成什么：中文（默认）/ 英语 / 日语 / 韩语；settings.display 怎么显示：bubble 气泡（默认，悬浮窗里一行）/ danmaku 弹幕；推送在 插件 → 同传 → 设置 → 推送：pushes.lines 这局的同传：后台每翻好一句（interpreter.show），选了气泡时在悬浮窗的气泡里显示这一句，并记进聊天里一局一张的“这局的同传”卡片，默认开）；cs2（CS2，默认开：收 CS2 自己发来的数据（Valve 官方的游戏状态接口，只听本机），有比分、回合、玩家自己的数据和炸弹；settings.writeCfg 往 CS2 的 cfg 目录写 gamestate_integration_kotone.cfg，默认 true，false = 删掉 Kotone 写的那个（CS2 开着时等它关了再写、删；写上以后要重启 CS2 才有数据）；settings.port 收数据的端口、settings.token cfg 里的随机令牌由插件自己管，不要改；推送在 插件 → CS2 → 设置 → 推送：pushes.bomb 下包倒数：炸弹下了发一张从 40 秒倒数的卡片，拆了、炸了原地更新，pushes.bomb-ten 炸弹还剩 10 秒：你说一句“包还有十秒”、显示一行，pushes.match-point 赛点：竞技、优先、搭档里一方再赢一回合就赢下这张图时你说一句“我们赛点了”或“对面赛点了”，pushes.halftime 半场：半场换边时你说一句比分，pushes.match-end 比赛结束：这张图打完发一张卡片（比分、胜负、玩家的击杀 / 死亡 / 助攻和 MVP、每回合谁赢）并给你留一句，都默认开）；genshin（原神，默认关：驱动玩家自己装的 BetterGI 跑一条龙、配置组或计划，BetterGI 会操作原神的键盘鼠标，原神的游戏配置不允许自动化输入时不启动；BetterGI 没有给外部停止的接口，要停只能在 BetterGI 里停；sources.bettergi 驱动 BetterGI，默认开，米哈游的用户协议禁止第三方工具，风险由玩家自己决定；settings.path BetterGI 的目录，空 = 自己在常见位置和开始菜单里找；推送在 插件 → 原神 → 设置 → 推送：pushes.runs BetterGI 的运行：Kotone 启动了 BetterGI 的任务、或者 BetterGI 通知开始、跑完、出错时发一张卡片，跑完或出错时原地更新并给你留一句（要 BetterGI 的通知 Webhook 指向 Kotone，插件页可以一键填好），默认开）。关掉插件或它的数据开关，它的页面、给你的工具、它的游戏事件都跟着没了；你的工具清单从下一段对话起变。", NONE, NOW),
+    f("ui.sidebar.order", "左侧栏页面的顺序", "左侧栏 → ⋯", "页面 id 的顺序，各自在自己的分组里排：游戏陪玩组 assistant（琴音）、game（游戏）、automation（自动化）、plugins（插件：每个插件一张卡片）。单个插件不在左侧栏，从“插件”的卡片点开（音乐在放的时候左侧栏底部有小播放条）。空 = 默认；没写到的页面按默认位置。玩家说“把自动化放到最上面”就改这里。", NONE, NOW),
+    f("ui.sidebar.hidden", "左侧栏隐藏的页面", "左侧栏 → ⋯", "不在左侧栏显示的页面 id（同上）；隐藏了的还能从“⋯ → 全部页面”打开。advanced（设置）不能隐藏。玩家说“别显示自动化”就把 automation 加进来。", NONE, NOW),
     f("agent.compactAtTokens", "对话多长时整理成摘要", "琴音 → 用量", "一段对话估到这么多 token 时，琴音把较早的部分整理成摘要、之后只看摘要和最近几轮（整理那一次多花一点，之后又能命中缓存）。默认 64000；0 = 不整理。", NONE, NOW),
     f("agent.subagents.model", "后台的事用的模型", "聊天页 → 她用的模型", "交给后台的事（例如同传）用的模型 id；空 = 和琴音同一个模型。建议填同一家服务商更快更便宜的模型。", NONE, NOW),
     f("toolService.enabled", "对外工具服务", "设置 → 系统", "开启后外部 Agent（命令行 / MCP / 插件）可以连接本机 Kotone；只监听本机。", NONE, APP),
@@ -339,7 +320,14 @@ pub const INTERNAL: &[(&str, &str)] = &[
         "assistant.companion.check",
         "测试连接的结果，由“测试连接”写入（只用于显示）",
     ),
-    ("history.dir", "历史目录"),
+    (
+        "history",
+        "语音输入的识别记录（目录、模式、条数、录音）：语音输入删掉以后（ADR 056）暂时没有页面，ADR 070 重写时回来",
+    ),
+    (
+        "postProcessing",
+        "语音输入的文字处理方案（屏蔽词、润色、翻译）：语音输入删掉以后（ADR 056）暂时没有页面；处理器用 postprocess.processors 查，可用 postprocess.test 试，ADR 070 重写时回来",
+    ),
     ("language", "识别语言，目前只有中文"),
     ("toolService.ocr", "旧字段，保留兼容"),
     ("ui.firstRunCompleted", "首次向导是否完成"),
@@ -686,11 +674,11 @@ mod tests {
 
     #[test]
     fn describe_matches_labels_values_and_paths() {
-        let hits = describe(Some("输入条"));
-        assert!(hits.iter().any(|f| f.path == "overlay.style"));
-        assert!(describe(Some("bottom_right"))
+        let hits = describe(Some("热键实现"));
+        assert!(hits.iter().any(|f| f.path == "hotkeyBackend"));
+        assert!(describe(Some("llhook"))
             .iter()
-            .any(|f| f.path == "overlay.position"));
+            .any(|f| f.path == "hotkeyBackend"));
         assert!(describe(Some("vadSilenceMs")).len() == 1);
         assert_eq!(describe(None).len(), FIELDS.len());
     }
@@ -699,21 +687,21 @@ mod tests {
     fn changed_paths_and_effects() {
         let old = default_json();
         let mut new = old.clone();
-        set(&mut new, "overlay.style", "card".into());
+        set(&mut new, "hotkeyBackend", "llhook".into());
         set(&mut new, "toolService.enabled", true.into());
         // 默认开（ADR 044），关掉才算改动
         set(&mut new, "runAsAdminOnStart", false.into());
         let changed = changed_paths(&old, &new);
         assert_eq!(
             changed,
-            vec!["overlay.style", "runAsAdminOnStart", "toolService.enabled"]
+            vec!["hotkeyBackend", "runAsAdminOnStart", "toolService.enabled"]
         );
         let e = effects(changed, true);
         assert!(e.restart_voice);
         assert_eq!(e.restart_app, vec!["toolService.enabled"]);
         assert_eq!(e.next_launch, vec!["runAsAdminOnStart"]);
         assert!(e.summary.contains("重启 Kotone") && e.summary.contains("重启语音识别"));
-        let quiet = effects(vec!["overlay.style".into()], false);
+        let quiet = effects(vec!["hotkeyBackend".into()], false);
         assert_eq!(quiet.summary, "已保存，立即生效");
         assert_eq!(effects(Vec::new(), false).summary, "没有改动");
     }
@@ -829,7 +817,7 @@ mod tests {
     #[test]
     fn agent_cannot_touch_its_own_permissions() {
         use serde_json::json;
-        assert!(agent_protected_violation(&json!({"overlay": {"style": "card"}})).is_none());
+        assert!(agent_protected_violation(&json!({"hotkeyBackend": "llhook"})).is_none());
         assert!(agent_protected_violation(&json!({"agent": {"progressSpeech": false}})).is_none());
         assert!(agent_protected_violation(
             &json!({"agent": {"permissions": {"mode": "allow-all"}}})

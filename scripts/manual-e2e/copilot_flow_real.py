@@ -8,7 +8,7 @@ while the player is in a game. Three parts:
    it starts at once (D9); stop it, the chat shows “本地语音识别 · 未启动”, the chat's call button starts it before
    listening; switch back online: the local status disappears and the start shortcut keeps its value.
 2. 0.1.x config → 继续使用语音输入法 (acceptance 3): only ui.legacyUpgrade / ui.startPage change; next launch lands on
-   voice input without the onboarding.
+   the chat page without the onboarding (the voice input page was removed with voice input, ADR 056).
 3. 0.1.x config → add a key (acceptance 4): she is on (legacyUpgrade notNeeded), her connection and call key in
    assistant.connectionId / assistant.hotkey (ADR 052), speech recognition untouched.
 The DeepSeek connections created in the isolated instances are deleted at the end (their keys live in the isolated
@@ -170,7 +170,7 @@ def part_new_user():
     app = start(home)
     try:
         r = ui('await page.getByTestId("onboarding-welcome").waitFor({ timeout: 15000 }); out.welcome = await page.getByTestId("onboarding-welcome").innerText();')
-        check("new user sees the welcome", "添加 DeepSeek Key" in r["welcome"] and "只想用语音输入？" in r["welcome"])
+        check("new user sees the welcome", "添加 DeepSeek Key" in r["welcome"] and "只想用语音输入？" not in r["welcome"])
         key = real_deepseek.read_key()
         if not key:
             raise RuntimeError("no DeepSeek key")
@@ -193,18 +193,13 @@ out.draft = await page.getByTestId("assistant-request").inputValue();
         r = ui("""
 out.titlebar = await page.getByTestId("titlebar-asr").count();
 out.chatStart = await page.getByRole("button", { name: /启动/ }).filter({ visible: true }).count();
-// 语音输入是插件的 App（ADR 038，50348033 起左侧栏不再单列）：插件 → 语音输入
-await page.getByTestId("settings-nav-plugins").click();
-await page.getByTestId("plugins-card-voice-input-open").click();
-await page.getByTestId("asr-card").waitFor();
-out.card = await page.getByTestId("asr-card").getAttribute("data-asr-state");
-out.voiceStart = await page.getByRole("button", { name: /启动/ }).filter({ visible: true }).count();
+// （语音输入页随 ADR 056 删掉了）
 await page.getByTestId("sidebar-new-chat").click();
 const box = page.getByTestId("assistant-request");
 await box.fill("你能做什么？");
 await box.press("Enter");
 """)
-        check("no start button anywhere (online)", r["titlebar"] == 0 and r["chatStart"] == 0 and r["voiceStart"] == 0 and r["card"] == "online-ready", json.dumps(r, ensure_ascii=False))
+        check("no start button anywhere (online)", r["titlebar"] == 0 and r["chatStart"] == 0, json.dumps(r, ensure_ascii=False))
         deadline = time.time() + 180
         while time.time() < deadline:
             state = ui('out.state = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("agent_state"));')["state"]
@@ -267,27 +262,26 @@ await page.getByTestId("onboarding-upgrade").waitFor({ timeout: 15000 });
 out.summary = await page.getByTestId("onboarding-upgrade-summary").innerText();
 out.first = await page.getByTestId("onboarding-upgrade").getByRole("button").first().innerText();
 await page.getByTestId("onboarding-keep-voice").click();
-await page.getByTestId("voice-input").waitFor();
+await page.getByTestId("assistant-page").waitFor();
 await page.waitForTimeout(1000);
-out.card = await page.getByTestId("asr-card").getAttribute("data-asr-state");
 """)
-        check("upgrade welcome lists the old settings", "CapsLock" in r["summary"], r["summary"].replace("\n", " "))
+        # 说话键、方式的设置随语音输入删掉了（ADR 056）：摘要只说“都和以前一样”
+        check("upgrade welcome says nothing changed", "都和以前一样" in r["summary"], r["summary"])
         check("继续使用语音输入法 is the first button", r["first"].strip() == "继续使用语音输入法")
-        check("voice input keeps local recognition", (r["card"] or "").startswith("local-"), r["card"])
         after = read_config(home)
         # 保存时会把缺省字段按默认值写出来（0.1.x 认识这些字段）；比的是原来就有的值
         changed = sorted(k for k in before["ui"] if before["ui"].get(k) != after["ui"].get(k))
         check("old ui values unchanged; only legacyUpgrade / startPage added", not changed and set(after["ui"]) - set(before["ui"]) <= {"legacyUpgrade", "startPage", "updatePromptDisabled"}, str(changed))
-        same = all(before.get(k) == after.get(k) for k in ["hotkey", "interactionMode", "activeProfileId", "sttEngine", "activeModelId", "connections"] if k in before)
+        same = all(before.get(k) == after.get(k) for k in ["activeProfileId", "sttEngine", "activeModelId", "connections"] if k in before)
         # 提醒助手退掉了（ADR 052）：旧提醒助手的键和连接读取时清掉
-        check("voice input settings unchanged", same and after["assistant"]["hotkey"] == "" and after["assistant"].get("connectionId", "") == "" and "companionBindings" not in after["assistant"])
+        check("recognition / game settings unchanged", same and after["assistant"]["hotkey"] == "" and after["assistant"].get("connectionId", "") == "" and "companionBindings" not in after["assistant"])
         check("written: dismissed + voiceInput", after["ui"].get("legacyUpgrade") == "dismissed" and after["ui"].get("startPage") == "voiceInput")
     finally:
         stop(app, home, tools=False)
     app = start(home)
     try:
-        r = ui('await page.waitForTimeout(2500); out.voice = await page.getByTestId("voice-input").count(); out.onboarding = await page.getByTestId("onboarding").count();')
-        check("next launch lands on voice input, no onboarding", r["voice"] == 1 and r["onboarding"] == 0)
+        r = ui('await page.waitForTimeout(2500); out.voice = await page.getByTestId("assistant-page").count(); out.onboarding = await page.getByTestId("onboarding").count();')
+        check("next launch lands on the chat page, no onboarding", r["voice"] == 1 and r["onboarding"] == 0)
     finally:
         stop(app, home, tools=False)
 

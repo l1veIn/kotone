@@ -1,6 +1,6 @@
 // 跳到某个设置的位置（聊天里的工具卡片“琴音改了 xxx → 去看看”）。
 // 位置用设置说明（crates/kotone-core/src/settings_guide.rs）里的写法：
-// 「琴音 → 唤醒 → 呼叫键」「设置 → 模型 → 语音识别」「聊天页 → 她用的模型」「语音输入 → 悬浮窗」……
+// 「琴音 → 唤醒 → 呼叫键」「设置 → 模型 → 语音识别」「聊天页 → 她用的模型」……
 // 旧版本写进对话里的位置（「琴音 → 设置 → 呼叫」「设置 → 其他热键」「设置 → 怎么叫她」等）也认，跳到它们的新位置（ADR 028）。
 // 设置窗口（Settings.svelte）订阅这里的请求并切页面 / 分页 / 滚到分组。
 import { writable } from "svelte/store";
@@ -12,7 +12,6 @@ import { m } from "../paraglide/messages.js";
  */
 export type CompanionSection = "call" | "reply" | "permissions" | "usage";
 export type AssistantSection = "chat" | "identity" | "memory" | "skills" | CompanionSection;
-export type VoiceInputPage = "general" | "processing" | "history";
 
 export const COMPANION_SECTIONS: readonly CompanionSection[] = ["call", "reply", "permissions", "usage"];
 export function isCompanionSection(value: string): value is CompanionSection {
@@ -32,15 +31,10 @@ export type PageTarget =
   | { page: "advanced"; tab: string; anchor?: string }
   /** 左侧栏的「插件」：每个插件一张卡片（ADR 038）。 */
   | { page: "plugins" }
-  /** 一个插件的 App（从「插件」的卡片点开）；`params` 是打开在 App 的哪里（插件自己认，例如语音输入的分页）。 */
+  /** 一个插件的 App（从「插件」的卡片点开）；`params` 是打开在 App 的哪里（插件自己认）。 */
   | { page: "plugin"; id: string; params?: Record<string, unknown> }
-  /** 填 Key 的引导（语音输入的「让 Kotone 帮我配置」在她还没连上时）。 */
+  /** 填 Key 的引导。 */
   | { page: "setup-key" };
-
-/** 语音输入插件的 App 里的一页和分组（ADR 038：原来左侧栏的「语音输入」整块搬进了插件）。 */
-export function voiceInputTarget(tab: VoiceInputPage = "general", anchor?: string, extra: Record<string, unknown> = {}): PageTarget {
-  return { page: "plugin", id: "voice-input", params: { tab, ...(anchor ? { anchor } : {}), ...extra } };
-}
 
 /** 左侧栏的“全部页面”开着（侧栏的“⋯”、聊天里“去看看：左侧栏 → ⋯”）。 */
 export const sidebarPagesOpen = writable(false);
@@ -57,7 +51,7 @@ export const ADVANCED_TABS: Record<string, string> = {
 /** 分页里的分组锚点（第三段）。 */
 const ADVANCED_ANCHORS: Record<string, Record<string, string>> = {
   models: { "语音识别": "models-asr", "文字识别": "models-ocr", "语音合成": "models-tts", "联网搜索": "models-search" },
-  system: { "停下": "system-stop", "打开软件时显示": "system-start-page" },
+  system: { "停下": "system-stop" },
 };
 
 /** 角色页的唤醒、交互里的分组锚点（第三段）。“她用的模型”搬到了聊天页输入框旁（`chat-model`）。 */
@@ -89,15 +83,8 @@ export function normalizeTarget(target: PageTarget): PageTarget {
   return target;
 }
 
-/** 「语音输入」（插件的 App）的分页与分组。 */
-const VOICE_TABS: Record<string, VoiceInputPage> = { "输入": "general", "文字处理": "processing", "历史": "history", "历史记录": "history" };
-const VOICE_ANCHORS: Record<string, string> = {
-  "其他热键": "voice-hotkeys", "输入条": "voice-overlay", "交互模式": "voice-mode", "热键": "voice-hotkey",
-  // 输入条以前叫悬浮窗（ADR 043 D6 起悬浮窗指她的那个窗口）：以前的对话里还引用着
-  "悬浮窗": "voice-overlay",
-};
 /** 语音识别归本体（交接第十一节第 6 条）：换模型、启动 / 停止、启动热键、自动启动都在「设置 → 模型 → 语音识别」。
- * 旧位置「语音输入 → 输入 → 语音识别」（以前的对话里引用着）也跳到这里，不落在语音输入页那张只读的卡片上。 */
+ * 旧位置「语音输入 → 输入 → 语音识别」（以前的对话里引用着）也跳到这里。 */
 const ASR_SETTINGS: PageTarget = { page: "advanced", tab: "models", anchor: "models-asr" };
 
 /** 角色页的分页（「琴音 → 唤醒」）。“她是谁”是“角色”的旧名；“怎么叫她”“她怎么回答”是唤醒、交互在「设置」里时的旧名。 */
@@ -141,19 +128,11 @@ const PAGES: Record<string, "automation" | "game" | "about"> = {
   "自动化": "automation", "游戏列表": "game", "游戏": "game", "游戏适配": "game", "关于": "about", "提醒助手": "automation",
 };
 
-/** 旧版「设置 → 其他热键」里的热键现在分散在三处（「设置 → 热键」一页列出全部，ADR 040）；按第三段（热键名）分，认不出就去语音输入的其他热键。 */
+/** 旧版「设置 → 其他热键」里的热键现在分散在几处（「设置 → 热键」一页列出全部，ADR 040）；按第三段（热键名）分，认不出就去「设置 → 热键」。 */
 function oldHotkeysTarget(name: string | undefined): PageTarget {
   if (name && /启动|停止 Kotone|本地语音识别/.test(name) && !/自动化|停下/.test(name)) return ASR_SETTINGS;
   if (name && /自动化|停下/.test(name)) return { page: "advanced", tab: "system", anchor: "system-stop" };
-  return voiceInputTarget("general", "voice-hotkeys");
-}
-
-/** 「语音输入 → 分页 → 分组」或「语音输入 → 分组」。 */
-function voiceTarget(second: string | undefined, third: string | undefined): PageTarget {
-  if (second === "语音识别" || (VOICE_TABS[second ?? ""] === "general" && third === "语音识别")) return ASR_SETTINGS;
-  const tab = VOICE_TABS[second ?? "输入"];
-  if (tab) return voiceInputTarget(tab, tab === "general" && third ? VOICE_ANCHORS[third] : undefined);
-  return voiceInputTarget("general", second ? VOICE_ANCHORS[second] : undefined);
+  return { page: "advanced", tab: "hotkeys" };
 }
 
 function parseOne(where: string): PageTarget | null {
@@ -184,9 +163,9 @@ function parseOne(where: string): PageTarget | null {
   // 「插件 → 英雄联盟」= 插件的 App；只写「插件」= 左侧栏的「插件」（ADR 038）
   if (first === "插件") {
     // 「插件 → 英雄联盟 / 游戏语音」：取第一个认得出的
+    // 「插件 → 语音输入 → …」：语音输入随语音输入删掉了（ADR 056），只有里面的“语音识别”（归本体）还跳到「设置 → 模型 → 语音识别」
+    if (second === "语音输入") return parts.includes("语音识别") ? ASR_SETTINGS : null;
     const id = second?.split("/").map((name) => PLUGIN_NAMES[name.trim()]).find(Boolean);
-    // 「插件 → 语音输入 → 文字处理 / 输入条」：App 里的分页和分组
-    if (id === "voice-input" && third) return voiceTarget(third, parts[3]);
     return id ? { page: "plugin", id } : { page: "plugins" };
   }
   if (first === "设置") {
@@ -203,10 +182,9 @@ function parseOne(where: string): PageTarget | null {
     if (isCompanionSection(tab)) return companionTarget(tab, third ? COMPANION_ANCHORS[tab]?.[third] : undefined);
     return { page: "advanced", tab, anchor: third ? ADVANCED_ANCHORS[tab]?.[third] : undefined };
   }
-  // 原来左侧栏的「语音输入」（现在是语音输入插件的 App，ADR 038）
-  if (first === "语音输入" || first === "通用") return voiceTarget(second, third);
-  if (first === "文字处理") return voiceInputTarget("processing");
-  if (first === "历史记录") return voiceInputTarget("history");
+  // 原来的「语音输入」（文字处理、识别记录、输入条）随语音输入删掉了（ADR 056）：以前的对话里引用着的位置不再能跳，
+  // 只有它里面的“语音识别”（归本体）还跳到「设置 → 模型 → 语音识别」
+  if (first === "语音输入" || first === "通用") return parts.includes("语音识别") ? ASR_SETTINGS : null;
   const page = PAGES[first];
   return page ? { page } : null;
 }
@@ -271,7 +249,7 @@ export function openLocation(where: string): boolean {
   return true;
 }
 
-/** 直接打开某个页面目标（侧栏以外的入口：聊天页的“去设置”、语音输入的“让 Kotone 帮我配置”、`ui.open` 等）。旧目标落到新位置。 */
+/** 直接打开某个页面目标（侧栏以外的入口：聊天页的“去设置”、`ui.open` 等）。旧目标落到新位置。 */
 export function openTarget(target: PageTarget) {
   navigationRequest.set({ target: normalizeTarget(target), n: ++counter });
 }

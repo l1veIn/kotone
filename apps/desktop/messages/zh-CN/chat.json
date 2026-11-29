@@ -344,8 +344,6 @@
   "chat_ready_fix_failed": "没能改好：{error}",
   "chat_other_provider": "用别的服务商？",
   "chat_open_connections": "设置 → API 连接",
-  "chat_voice_only": "只用语音输入法？",
-  "chat_back_to_voice": "回到语音输入",
   "chat_local_asr_status": "本地语音识别 · {status}",
   "chat_local_asr_retry": "重试",
   "chat_local_asr_start": "启动",

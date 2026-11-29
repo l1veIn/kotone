@@ -9,12 +9,10 @@
   import {
     getSettings,
     updateSettings,
-    getOverlayHealth,
     getSettingsLoadWarning,
     getStartupOptions,
     getElevationStatus,
     isTauri,
-    type OverlayHealth,
   } from "../../lib/ipc";
   import {
     settingsStore,
@@ -24,7 +22,7 @@
     errText,
   } from "../../lib/stores/ui";
   import { initRuntime } from "../../lib/stores/runtime";
-  import { startPageOf, usesLegacyVoiceInput } from "../../lib/ipc/contracts";
+  import { usesLegacyVoiceInput } from "../../lib/ipc/contracts";
   import { checkForUpdates } from "../../lib/updater";
   import { Sonner } from "$lib/components/ui/sonner";
   import AdminExplainDialog from "../../lib/components/AdminExplainDialog.svelte";
@@ -37,7 +35,7 @@
   import type { DeepSeekSetupResult } from "../../lib/deepseekSetup";
   import { pendingPrompt } from "../../lib/agentChat/pendingPrompt";
   import Titlebar from "./Titlebar.svelte";
-  import { navigationRequest, normalizeTarget, sidebarPagesOpen, voiceInputTarget, type AssistantSection, type PageTarget } from "../../lib/stores/navigation";
+  import { navigationRequest, normalizeTarget, sidebarPagesOpen, type AssistantSection, type PageTarget } from "../../lib/stores/navigation";
   import AssistantPage from "./pages/AssistantPage.svelte";
   import AutomationPage from "./pages/AutomationPage.svelte";
   import AdvancedPage from "./pages/AdvancedPage.svelte";
@@ -118,10 +116,6 @@
     navigate(pluginPageId(target.id));
     pluginOpen = target.params ? { params: target.params, n: ++pluginOpenCount } : null;
   }
-  /** 语音输入（插件的 App，ADR 038）的某一页 / 某一组。 */
-  function openVoiceInput(tab: "general" | "processing" | "history" = "general", anchor?: string, extra: Record<string, unknown> = {}) {
-    openPlugin(voiceInputTarget(tab, anchor, extra) as Extract<PageTarget, { page: "plugin" }>);
-  }
   function scrollToAnchor(id: string) {
     void tick().then(() => requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ block: "start" })));
   }
@@ -143,8 +137,8 @@
   }
   function onboardingDone(next: OnboardingNext, prompt?: string) {
     onboarding = null;
-    if (next === "chat") openChat(prompt);
-    else openVoiceInput("general", undefined, next === "voiceGuide" ? { guide: true } : {});
+    // 语音输入页随语音输入删掉了（ADR 056）：以前落在语音输入的（老用户“继续使用语音输入法”）也落在聊天
+    openChat(prompt);
   }
   /** 聊天页的 Key 卡片连好了：接着设呼叫键（引导的“已连接”页）。 */
   function keyConnected(result: DeepSeekSetupResult) {
@@ -163,7 +157,7 @@
   // 在首次绘制前应用，避免先闪一下默认配色。
   onDestroy(initializeAppearance());
 
-  /** 打开时先显示聊天；逃生通道和“只想用语音输入？”的用户、或设置里选了语音输入的，落在语音输入（ADR 028）。 */
+  /** 打开时先显示聊天（语音输入页随语音输入删掉了，ADR 056）。 */
   let page = $state<PageId>("assistant");
   let advancedSection = $state<AdvancedSection>("models");
   const chatActive = $derived(page === "assistant" && (assistantOpen?.section ?? "chat") === "chat");
@@ -199,7 +193,6 @@
   /** 模拟输入被系统拦截的排查引导弹窗（SendInput 0/N 时弹出；同一错误只弹一次） */
   let showBlockedDialog = $state(false);
   let blockedDismissedFor = $state<string | null>(null);
-  let overlayHealth = $state<OverlayHealth>({ degraded: false, reason: null });
   let settingsReadRevision = 0;
 
   async function refreshSettings() {
@@ -235,8 +228,8 @@
       ]);
       if (settingsWarning) toastWarn(settingsWarning);
       const legacy = usesLegacyVoiceInput(s.ui);
-      // 语音输入现在是插件的 App（ADR 038）
-      page = legacy || startPageOf(s.ui) === "voiceInput" ? pluginPageId("voice-input") : "assistant";
+      // 语音输入页随语音输入删掉了（ADR 056）：老用户、起始页选了语音输入的，也落在聊天（第 3 期删老用户模式）
+      page = "assistant";
       if (legacy) advancedSection = "models";
       if (legacy) {
         // 0.1.x 升级用户：新引导显示一次（即使 firstRunCompleted 为真），看过 = legacyUpgrade 不再是 pending。
@@ -259,36 +252,6 @@
     } finally {
       loading = false;
     }
-  });
-
-  onMount(() => {
-    if (!isTauri) return;
-    let disposed = false;
-    let revision = 0;
-    let unlisten: (() => void) | undefined;
-    const applyHealth = (health: OverlayHealth) => {
-      const wasDegraded = overlayHealth.degraded;
-      overlayHealth = health;
-      if (health.degraded) {
-        void refreshSettings().catch(() => { /* 提示不依赖配置刷新成功。 */ });
-      } else if (wasDegraded) {
-        // 用户重新启用显示时，旧降级读取不能覆盖刚保存的设置。
-        settingsReadRevision++;
-      }
-    };
-    void (async () => {
-      const cleanup = await listen<OverlayHealth>("kotone://overlay-degraded", ({ payload }) => {
-        if (disposed) return;
-        revision++;
-        applyHealth(payload);
-      });
-      if (disposed) { cleanup(); return; }
-      unlisten = cleanup;
-      const snapshotRevision = revision;
-      const health = await getOverlayHealth();
-      if (!disposed && revision === snapshotRevision) applyHealth(health);
-    })().catch(() => { /* 健康状态不可用不影响设置和语音输入。 */ });
-    return () => { disposed = true; unlisten?.(); };
   });
 
   // 单实例转发：应用已在托盘运行时，再执行
@@ -363,11 +326,6 @@
   <!-- 内容区：比侧边栏亮一档的底色，左上圆角（参照 DeepSeek Harness 的 Windows 外框） -->
   <main class="relative z-10 min-w-0 flex-1 overflow-y-auto border-t border-hairline bg-background [scrollbar-gutter:stable]
     {narrow ? '' : 'rounded-tl-2xl border-l'}" bind:this={mainEl}>
-    {#if overlayHealth.degraded}
-      <p role="status" data-testid="overlay-degraded-notice" class="mx-8 mt-5 rounded-lg border border-amber-300/20 bg-amber-300/8 px-4 py-3 text-xs leading-relaxed text-amber-100/90">
-        {m.shell_settings_overlay_degraded()}
-      </p>
-    {/if}
     {#if loading}
       <p class="px-8 py-10 text-sm text-muted-foreground">{m.shell_settings_loading()}</p>
     {:else if page === "advanced"}
@@ -381,7 +339,7 @@
     {:else if page === "assistant"}
       <AssistantPage {chatRequest} open={assistantOpen}
         onOpenConnections={() => openAdvanced("connections")} onOpenAutomation={() => navigate("automation")}
-        onKeyConnected={keyConnected} onBackToVoice={() => openVoiceInput()} />
+        onKeyConnected={keyConnected} />
     {:else if page === "automation"}
       <AutomationPage onOpenHotkeys={() => openAdvanced("system", "system-stop")} />
     {:else if page === "game"}

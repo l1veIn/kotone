@@ -4,7 +4,7 @@ window) without taking its foreground on arrival; clicking card buttons, scrolli
 foreground with the game. Clicking the quick input explicitly claims keyboard focus and gives it back on blur.
 The ring stops while the mouse is over it and, with the mouse away, runs
 out and hides the window by itself; the next appearance uses the dragged position; it is excluded from capture; it
-sits above the voice input bar in the bottom-right corner. Replaces message_popup_real.py (the message pop-up merged
+(the voice input bar it used to sit above was removed with voice input, ADR 056). Replaces message_popup_real.py (the message pop-up merged
 into the floating window).
 
 Setup (like message_popup_real.py): the fake LoL client timeline from game_events_real.py (0 s Lobby → 8 s ChampSelect
@@ -12,17 +12,16 @@ Setup (like message_popup_real.py): the fake LoL client timeline from game_event
 pushes (文字识别模型 at once — no local OCR model in the isolated home —, 选英雄 in champ select, 开局战绩 at loading,
 这局总结 after the end), each popping the mini chat; F4–F8 wait for the 开局战绩 card and a still window first. Isolated
 KOTONE_HOME=target/floating-real/home, `--background`, no AI key (pushes never call the model), input tools denied,
-the voice input bar at its bottom-right preset with visibility always (online recognition that cannot reach anything —
-a DeepSeek connection without a key, pointed at the local discard port, as in focus_steal_real.py — so the runtime runs
-and the bar shows). A test window (target_window.ps1) stands in for the game.
+online recognition that cannot reach anything (a DeepSeek connection without a key, pointed at the local discard port,
+as in focus_steal_real.py). A test window (target_window.ps1) stands in for the game.
 
 Checks:
-F1 the input bar is shown at the bottom-right.
+(F1 “the input bar is shown” and F4's “does not overlap the input bar” went with the input bar, ADR 056.)
 F2 the 开局战绩 push pops the floating window in the mini state; while it appears the foreground stays the test window,
    which never loses focus and gets no key; the window is topmost and WS_EX_NOACTIVATE.
 F3 capture: the window's display affinity is WDA_EXCLUDEFROMCAPTURE (with --shots it is made capturable instead and the
    corner is screenshot to target/plugin-shots/round9/floating-*.png).
-F4 it does not overlap the input bar (stacked above it); the page shows her avatar (with the ring running) and the
+F4 the page shows her avatar (with the ring running) and the
    mini chat with the card.
 F4b (run after F5, while the mini chat is tall) the transparent strip next to the tall mini chat (above her avatar)
    lets clicks through (the window keeps only the
@@ -105,8 +104,7 @@ def write_config():
                    "sttEngine": "deepseek-asr", "activeModelId": "deepseek-asr",
                    "connections": [{"id": "floating-real", "displayName": "floating-real",
                                     "provider": "deepseek", "baseUrl": "http://127.0.0.1:9/",
-                                    "model": "deepseek-chat"}],
-                   "overlay": {"visibility": "always", "position": "bottom_right"}}, f)
+                                    "model": "deepseek-chat"}]}, f)
 
 
 def read_config():
@@ -326,9 +324,6 @@ def no_change_checks(name, sampler, target):
 
 def run(app, target, ui):
     pid = app.pid
-    bar = wait_until(lambda: shown(pid, fs.OVERLAY_TITLE), 30)
-    if not check("F1: the voice input bar is shown", bar, str(bar[2]) if bar else "no visible input bar"):
-        return
     menu = wait_until(lambda: bt_phase() == "menu", 40, 1)
     check("setup: the fake client is connected (lol in menu)", menu, str(bt_phase()))
     fs.give_back_focus(pid, target)
@@ -375,12 +370,9 @@ def run(app, target, ui):
             break
         time.sleep(0.25)
 
-    # F4：和输入条不叠，页面里是那张卡片
-    bar = window(pid, fs.OVERLAY_TITLE)
+    # F4：页面里是那张卡片（和输入条不叠那一项随输入条删掉了，ADR 056）
     rect = fs.rect(floating)
-    check("F4: the floating window and the input bar do not overlap", not overlaps(rect, bar[2]),
-          f"floating {rect}, input bar {bar[2]}")
-    shot("mini", [rect, bar[2]])
+    shot("mini", [rect])
     seen = floating_page() if ui else {}
     print(f"   floating page: {json.dumps(seen, ensure_ascii=False)}")
     if ui:

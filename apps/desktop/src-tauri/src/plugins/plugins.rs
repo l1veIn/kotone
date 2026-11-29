@@ -44,12 +44,6 @@ pub const SETTINGS_SECTIONS: &[&str] = &[
     "plugins",
 ];
 
-/// 语音输入插件开着没有（ADR 038）：关着时语音输入热键、悬浮窗都没有。她替你在游戏聊天里发言
-/// （`game_chat.send`）是本体的，不看它（ADR 039 D2）。
-pub fn voice_input_on(settings: &kotone_core::settings::Settings) -> bool {
-    enabled(settings, kotone_plugin_voice_input::plugin::manifest())
-}
-
 /// 内置的插件（按侧栏里的顺序）。
 pub fn registry() -> &'static [Arc<dyn Plugin>] {
     static PLUGINS: OnceLock<Vec<Arc<dyn Plugin>>> = OnceLock::new();
@@ -61,7 +55,6 @@ pub fn registry() -> &'static [Arc<dyn Plugin>] {
             Arc::new(kotone_plugin_game_voice::GameVoicePlugin::new()),
             Arc::new(kotone_plugin_music::MusicPlugin::new()),
             Arc::new(kotone_plugin_interpreter::InterpreterPlugin),
-            Arc::new(kotone_plugin_voice_input::VoiceInputPlugin::new()),
         ]
     })
 }
@@ -1052,49 +1045,13 @@ mod tests {
         assert_eq!(owner("voice_chat.say").unwrap().manifest().id, "game-voice");
     }
 
-    /// 语音输入搬进插件（ADR 038 第 5 步）：插件默认开，关掉以后语音输入热键、频道 / 重发 / 文字处理热键
-    /// 都不登记，呼叫键照常。它不给她工具：`game_chat.send` 是本体的（ADR 039 D2，见下一个测试）；只有推送卡片上的
-    /// “重发”给页面用（ADR 043 D10）。
+    /// ADR 039 D2：往游戏聊天里打字归本体。语音输入插件删掉以后（ADR 056 第 2 期），`game_chat.send` 照样在她的
+    /// 工具清单里（主会话也拿），也照样在工具服务里给外部 Agent（不属于哪个插件，只有一份）。
     #[test]
-    fn voice_input_is_a_plugin_and_its_switch_takes_the_hotkeys_with_it() {
-        let vi = find("voice-input").expect("语音输入插件");
-        assert!(vi.manifest().enabled_by_default);
-        assert!(vi.tools().iter().all(|t| !t.for_model() && t.for_app()));
+    fn game_chat_send_stays_without_voice_input() {
+        assert!(find("voice-input").is_none(), "语音输入插件删了");
         assert!(owner("game_chat.send").is_none());
-
-        // 语音输入的键存在热键表里（ADR 040 D8）
-        let mut s = kotone_core::settings::Settings::default();
-        s.set_binding(
-            kotone_core::hotkey_bindings::CMD_CHANNEL_CYCLE,
-            "Shift+CapsLock",
-        );
-        s.set_binding(kotone_core::hotkey_bindings::CMD_RESEND_LAST, "Alt+F6");
-        s.sync_hotkey_mirrors();
-        assert!(voice_input_on(&s));
-        s.plugins.entry("voice-input".into()).or_default().enabled = Some(false);
-        assert!(!voice_input_on(&s));
-        let named = crate::foundation::hotkey::named_list_for_tests(&s);
-        for id in [
-            kotone_core::hotkey::HK_CHANNEL_CYCLE,
-            kotone_core::hotkey::HK_RESEND_LAST,
-        ] {
-            assert!(
-                named.iter().any(|(i, combo)| *i == id && combo.is_empty()),
-                "{id}"
-            );
-        }
-        assert!(named
-            .iter()
-            .any(|(i, combo)| *i == kotone_core::hotkey::HK_ASSISTANT && !combo.is_empty()));
-    }
-
-    /// ADR 039 D2：往游戏聊天里打字归本体。关掉语音输入插件，`game_chat.send` 照样在她的工具清单里
-    /// （主会话也拿），也照样在工具服务里给外部 Agent（不属于哪个插件，只有一份）。
-    #[test]
-    fn game_chat_send_stays_when_voice_input_is_off() {
-        let mut s = kotone_core::settings::Settings::default();
-        s.plugins.entry("voice-input".into()).or_default().enabled = Some(false);
-        assert!(!voice_input_on(&s));
+        let s = kotone_core::settings::Settings::default();
         let specs = crate::exits::tool_service::hosted_tool_specs(&s);
         let sends: Vec<&Value> = specs
             .iter()

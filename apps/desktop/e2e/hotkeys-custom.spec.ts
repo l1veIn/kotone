@@ -137,8 +137,9 @@ test("a tool set to 禁止 can't be bound; a key that clashes can't be saved", a
   // 撞上别的热键：说和谁撞了，不让存
   await page.getByTestId("custom-kind-say").click();
   await page.getByTestId("custom-say").fill("集合");
-  await page.getByTestId("custom-key").fill("CapsLock");
-  await expect(page.getByTestId("custom-key-conflict")).toContainText("语音输入热键");
+  // （以前撞的是语音输入热键 CapsLock，随 ADR 056 删掉了，换成呼叫键）
+  await page.getByTestId("custom-key").fill("Ctrl+Backquote");
+  await expect(page.getByTestId("custom-key-conflict")).toContainText("呼叫键");
   await expect(page.getByTestId("custom-save")).toBeDisabled();
   await page.getByTestId("custom-cancel").click();
   await expect(page.getByTestId("custom-hotkey-form")).toHaveCount(0);

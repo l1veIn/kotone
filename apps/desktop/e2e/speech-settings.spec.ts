@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openSettingsTab, openVoiceInput } from "./nav";
+import { openSettingsTab, openElsewhere } from "./nav";
 import type { SpeechModelStatus } from "../src/lib/assistant";
 import { screenshot } from "./screenshot.cjs";
 
@@ -167,12 +167,12 @@ test("native download progress, failure, retry and cancellation remain actionabl
 
 test("leaving the page discards old model and voice responses while fresh events win over a snapshot", async ({ page }) => {
   await openNativeSettings(page);
-  await openVoiceInput(page, "history");
+  await openElsewhere(page);
   await page.evaluate(() => { window.speechTest.holdSnapshots = true; window.speechTest.holdVoices = true; });
   await openSettingsTab(page, "reply");
   // 「交互」在角色页（交接第十一节第 8 条）：从左侧栏进角色页先落在「角色」，那一页也读一次声音列表，所以等的声音请求可能是两个
   await page.waitForFunction(() => window.speechTest.pendingSnapshots() === 1 && window.speechTest.pendingVoices() >= 1);
-  await openVoiceInput(page, "history");
+  await openElsewhere(page);
   await page.evaluate(() => { window.speechTest.holdSnapshots = false; window.speechTest.holdVoices = false; });
   await openSettingsTab(page, "reply");
   await expect(page.getByTestId("speech-model")).toContainText("尚未下载");
@@ -180,7 +180,7 @@ test("leaving the page discards old model and voice responses while fresh events
   await expect(page.getByTestId("speech-model")).toContainText("尚未下载");
   await expect(page.getByLabel("播报声音", { exact: true })).toHaveText("中文女声 001");
 
-  await openVoiceInput(page, "history");
+  await openElsewhere(page);
   await page.evaluate(() => { window.speechTest.holdSnapshots = true; });
   await openSettingsTab(page, "reply");
   await page.waitForFunction(() => window.speechTest.pendingSnapshots() === 1);

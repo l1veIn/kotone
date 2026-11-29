@@ -610,12 +610,6 @@ impl AssistantConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionPurpose {
-    Dictation,
-    Assistant,
-}
-
 #[derive(Debug, Clone)]
 pub struct AssistantRequest {
     pub session_id: String,

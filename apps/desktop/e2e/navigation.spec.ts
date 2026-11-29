@@ -1,12 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { fileURLToPath } from "node:url";
-import { openChat, openSettingsTab, openVoiceInput } from "./nav";
+import { openChat, openElsewhere, openSettingsTab } from "./nav";
 import { screenshot } from "./screenshot.cjs";
 
 /** 设置重排的截图（交接第十一节第 8 条）放在仓库的 target/plugin-shots/round7/。 */
 const round7 = (name: string) => fileURLToPath(new URL(`../../../target/plugin-shots/round7/${name}.png`, import.meta.url));
 
-// ADR 028：麦克风和“录音时降低扬声器音量”是语音输入和呼叫共用的，放在「设置 → 声音」。
+// ADR 028：麦克风和“录音时降低扬声器音量”放在「设置 → 声音」（以前语音输入和呼叫共用；语音输入随 ADR 056 删掉了）。
 test("speaker volume reduction is off by default and saves from the shared sound settings", async ({ page }) => {
   await page.goto("/#/settings?onboarding=never");
   await openSettingsTab(page, "sound");
@@ -15,14 +15,11 @@ test("speaker volume reduction is off by default and saves from the shared sound
   await expect(lowerVolume).not.toBeChecked();
   await lowerVolume.click();
   await expect(lowerVolume).toBeChecked();
-  await openVoiceInput(page, "history");
+  await openElsewhere(page);
   await openSettingsTab(page, "sound");
   await expect(lowerVolume).toBeChecked();
   await lowerVolume.click();
   await expect(lowerVolume).not.toBeChecked();
-  // 语音输入页只留一行共享设置，指向这里
-  await openVoiceInput(page);
-  await expect(page.getByTestId("voice-shared")).toContainText("设置 → 声音");
 });
 
 // ADR 028：打开就是聊天页；侧栏上面是新对话和对话列表，底部固定「游戏陪玩」分组和一项「语音输入」；
@@ -92,10 +89,6 @@ test("chat is home; sidebar groups; companion settings live on her page; one con
   for (const nav of ["game", "automation", "about"]) {
     await page.getByTestId(`settings-nav-${nav}`).click();
     widths.push(await page.locator("main .ui-scope").first().evaluate((el) => el.getBoundingClientRect().width));
-  }
-  for (const tab of ["general", "processing", "history"] as const) {
-    await openVoiceInput(page, tab);
-    widths.push(await page.locator("main .ui-scope").last().evaluate((el) => el.getBoundingClientRect().width));
   }
   for (const tab of ["system", "models", "connections", "appearance", "call", "reply"]) {
     await openSettingsTab(page, tab);

@@ -9,7 +9,6 @@ import lolZh from "../../../../../plugins/lol/messages/zh-CN.json";
 import gameVoiceZh from "../../../../../plugins/game-voice/messages/zh-CN.json";
 import musicZh from "../../../../../plugins/music/messages/zh-CN.json";
 import interpreterZh from "../../../../../plugins/interpreter/messages/zh-CN.json";
-import voiceInputZh from "../../../../../plugins/voice-input/messages/zh-CN.json";
 import type { PluginInfo, PluginManifest, PluginToolResult, PluginVisibility } from "../plugins";
 import { getSettings, updateSettings } from "./browserMock";
 import { remotePlugins } from "./mcpServersMock";
@@ -230,39 +229,6 @@ const interpreter: PluginManifest = {
   events: [{ type: "interpreter.line", label: interpreterZh.plugin_interpreter_event_line, needs: [], data: { text: "text", heard: "heard", app: "app" } }],
 };
 
-// 语音输入（ADR 038 第 5 步）：默认开；没有给她的工具（game_chat.send 是本体的，ADR 039 D2）。推送两条（发出去的话、
-// 没发出去）、事件两件（没有适配器，以插件 id 开头），卡片上的“重发”只给页面（ADR 043 D10）
-const voiceInputText = voiceInputZh as Record<string, string>;
-const voiceInput: PluginManifest = {
-  id: "voice-input",
-  name: voiceInputZh.plugin_voice_input_name,
-  description: voiceInputZh.plugin_voice_input_description,
-  games: [],
-  adapter: null,
-  enabledByDefault: true,
-  sources: [],
-  pages: [
-    { uri: "ui://kotone/voice-input/home", title: voiceInputZh.plugin_voice_input_name, needs: [] },
-    { uri: "ui://kotone/voice-input/sent", title: voiceInputZh.plugin_voice_input_push_sent_title, needs: [] },
-    { uri: "ui://kotone/voice-input/failed", title: voiceInputZh.plugin_voice_input_push_failed_title, needs: [] },
-  ],
-  agent: { overview: "", rule: "" },
-  pushes: ["sent", "failed"].map((id) => ({
-    id,
-    title: voiceInputText[`plugin_voice_input_push_${id}_title`],
-    when: voiceInputText[`plugin_voice_input_push_${id}_when`],
-    what: voiceInputText[`plugin_voice_input_push_${id}_what`],
-    forms: ["card" as const],
-    priority: "normal" as const,
-    enabledByDefault: true,
-    needs: [],
-  })),
-  events: [
-    { type: "voice-input.sent", label: voiceInputZh.plugin_voice_input_event_sent, needs: [], data: { text: "text", channel: "team / all", channelName: "channel" } },
-    { type: "voice-input.failed", label: voiceInputZh.plugin_voice_input_event_failed, needs: [], data: { reason: "reason", code: "code" } },
-  ],
-};
-
 interface MockTool { name: string; needs: string[]; visibility: PluginVisibility[]; page: string | null }
 const BOTH: PluginVisibility[] = ["model", "app"];
 const TOOLS: Record<string, MockTool[]> = {
@@ -295,7 +261,6 @@ const TOOLS: Record<string, MockTool[]> = {
     ...["state", "login_start", "login_cancel", "logout", "search", "home", "playlist", "play", "control", "queue", "set_quality"]
       .map((t): MockTool => ({ name: `music.${t}`, needs: [], visibility: ["app"], page: null })),
   ],
-  "voice-input": [{ name: "voice-input.resend", needs: [], visibility: ["app"], page: null }],
   cs2: cs2Tools,
   genshin: genshinTools,
   interpreter: [
@@ -306,7 +271,7 @@ const TOOLS: Record<string, MockTool[]> = {
   ],
 };
 
-const MANIFESTS: PluginManifest[] = [voiceInput, lol, cs2Manifest, genshinManifest, gameVoice, music, interpreter];
+const MANIFESTS: PluginManifest[] = [lol, cs2Manifest, genshinManifest, gameVoice, music, interpreter];
 
 /** 插件开着没有（设置里写了按设置，没写按清单的默认）。 */
 async function enabled(manifest: PluginManifest): Promise<boolean> {
@@ -380,12 +345,6 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
   if (plugin === "music") {
     if (!(await enabled(music))) return { content: { status: "disabled", text: music.name } };
     return musicCall(tool, args);
-  }
-  if (plugin === "voice-input") {
-    if (!(await enabled(voiceInput))) return { content: { status: "disabled", text: voiceInput.name } };
-    // 预览里不打字：重发照真的回“没重发”和原因（卡片照样显示）；别的没模拟的工具回工具名
-    if (tool === "voice-input.resend") return { content: { status: "refused", reason: "dev:web" } };
-    return { content: { status: "error", text: tool } };
   }
   if (plugin === "interpreter") {
     if (!(await enabled(interpreter))) return { content: { status: "disabled", text: interpreter.name } };

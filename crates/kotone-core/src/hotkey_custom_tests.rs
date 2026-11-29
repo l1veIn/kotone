@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::assistant::CompanionConfig;
-use crate::hotkey_bindings::{CMD_CALL, CMD_STOP, CMD_TALK};
+use crate::hotkey_bindings::{CMD_CALL, CMD_STOP};
 use crate::settings::{load_from, merge_json, save_to, SettingsRepository};
 use serde_json::json;
 use std::sync::{Arc, RwLock};
@@ -76,14 +76,13 @@ fn three_entries() -> Vec<Value> {
     ]
 }
 
-/// 第 2 期的配置：热键表有了（三个默认键），快捷指令还在旧字段。
+/// 第 2 期的配置：热键表有了（默认键：呼叫、停下），快捷指令还在旧字段。
 fn phase2_config(quick: Value) -> Value {
     json!({
         "ui": {"legacyUpgrade": "notNeeded"},
         "hotkeys": {"bindings": [
             {"key": "Ctrl+Backquote", "command": CMD_CALL},
-            {"key": "Ctrl+Shift+F12", "command": CMD_STOP},
-            {"key": "CapsLock", "command": CMD_TALK}
+            {"key": "Ctrl+Shift+F12", "command": CMD_STOP}
         ]},
         "assistant": {"companion": {"quickMessages": quick}}
     })
@@ -98,16 +97,16 @@ fn say_entry(id: &str, key: &str, text: &str) -> Binding {
 fn a_phase_two_config_moves_its_quick_commands_into_the_table() {
     let (settings, _dir) = load_json(phase2_config(three_quick()));
     assert_eq!(customs(&settings), three_entries());
-    // 绑命令的三条没动，在前面
+    // 绑命令的两条没动，在前面
     assert_eq!(settings.binding_key(CMD_CALL), "Ctrl+Backquote");
-    assert_eq!(settings.hotkeys.bindings.len(), 6);
+    assert_eq!(settings.hotkeys.bindings.len(), 5);
     let saved = saved_json(&settings);
     assert_eq!(
         saved["assistant"]["companion"]["quickMessages"],
         three_quick()
     );
     assert_eq!(
-        saved["hotkeys"]["bindings"].as_array().unwrap()[3..],
+        saved["hotkeys"]["bindings"].as_array().unwrap()[2..],
         three_entries()[..]
     );
     // 再读一遍不会再搬一遍
@@ -120,12 +119,10 @@ fn a_phase_two_config_moves_its_quick_commands_into_the_table() {
 fn an_old_config_without_a_table_moves_quick_commands_too() {
     let config = json!({
         "ui": {"legacyUpgrade": "notNeeded"},
-        "hotkey": {"key": "F8", "mode": "hold"},
         "assistant": {"hotkey": "Ctrl+F9", "callHotkeyRevision": 1, "companion": {"quickMessages": three_quick()}}
     });
     let (settings, _dir) = load_json(config);
     assert_eq!(settings.binding_key(CMD_CALL), "Ctrl+F9");
-    assert_eq!(settings.binding_key(CMD_TALK), "F8");
     assert_eq!(customs(&settings), three_entries());
     assert_eq!(
         saved_json(&settings)["assistant"]["companion"]["quickMessages"],
@@ -235,7 +232,7 @@ fn old_style_writes_change_the_table_by_id() {
         ids,
         vec!["s1", "s2", "s4", "s5", "s6", "s7", "s8", "new", "s9", "s10", "t1", "p1"]
     );
-    let first = &next.hotkeys.bindings[3];
+    let first = &next.hotkeys.bindings[2];
     assert_eq!((first.key(), first.say()), ("Alt+1", Some("改过的第一句")));
     assert_eq!(
         mirror_ids(&next),
@@ -376,7 +373,7 @@ fn on_load_the_table_wins_for_ids_it_already_has() {
         .unwrap()
         .push(json!({"id": "hand", "label": "", "text": "手加的", "hotkey": ""}));
     let (settings, _dir) = load_json(config);
-    assert_eq!(settings.hotkeys.bindings[3].say(), Some("第 1 句"));
+    assert_eq!(settings.hotkeys.bindings[2].say(), Some("第 1 句"));
     assert_eq!(customs(&settings).last().unwrap()["id"], "hand");
     assert_eq!(
         settings.assistant.companion.quick_messages[0].text,

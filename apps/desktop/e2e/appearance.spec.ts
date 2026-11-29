@@ -82,10 +82,11 @@ test("broken or unavailable appearance storage falls back to the default look", 
   await expect(page.getByTestId("appearance-settings").getByRole("alert")).toContainText("存储不可用");
 });
 
-test("overlay window never picks up the settings appearance", async ({ page }) => {
+// 以前拿语音输入的输入条窗口（#/overlay）试，输入条随 ADR 056 删掉了，换成弹幕窗口
+test("the danmaku window never picks up the settings appearance", async ({ page }) => {
   await page.goto("/#/settings?onboarding=never");
   await page.evaluate(() => localStorage.setItem("kotone.appearance.v1", JSON.stringify({ mode: "light", palette: "red", zoom: 125 })));
-  await page.goto("/#/overlay");
+  await page.goto("/#/danmaku");
   await page.reload();
   const html = page.locator("html");
   await expect(html).not.toHaveAttribute("data-theme", /.*/);

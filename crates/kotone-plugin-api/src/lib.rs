@@ -55,7 +55,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all(serialize = "camelCase"))]
 pub struct Manifest {
-    /// 小写字母、数字和连字符（`lol`、`voice-input`）；设置在 `plugins.<id>`，页面在 `ui://kotone/<id>/…`。
+    /// 小写字母、数字和连字符（`lol`、`game-voice`）；设置在 `plugins.<id>`，页面在 `ui://kotone/<id>/…`。
     pub id: String,
     /// 界面上的名字（“英雄联盟”）。
     pub name: String,
@@ -1511,7 +1511,7 @@ description = \"发到队伍聊天\"
 
     #[test]
     fn ids() {
-        assert!(valid_id("voice-input"));
+        assert!(valid_id("game-voice"));
         assert!(!valid_id("Voice"));
         assert!(!valid_id("-a"));
         assert!(!valid_id(""));

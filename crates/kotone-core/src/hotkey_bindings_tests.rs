@@ -55,36 +55,26 @@ fn full_old_config() -> Value {
 }
 
 #[test]
-fn a_new_install_has_exactly_the_three_default_keys() {
+fn a_new_install_has_exactly_the_two_default_keys() {
     let settings = Settings::default();
     assert_eq!(
         table(&settings),
-        pairs(&[
-            (CMD_CALL, "Ctrl+Backquote"),
-            (CMD_STOP, "Ctrl+Shift+F12"),
-            (CMD_TALK, "CapsLock")
-        ])
+        pairs(&[(CMD_CALL, "Ctrl+Backquote"), (CMD_STOP, "Ctrl+Shift+F12")])
     );
     // 默认设置自己就是对齐的：镜像照表算出来不变
     let mut synced = settings.clone();
     synced.sync_hotkey_mirrors();
     assert_eq!(saved_json(&synced), saved_json(&settings));
-    assert_eq!(
-        settings.channel_cycle_hotkey, "",
-        "新装不再默认带频道切换（D4）"
-    );
 
-    // 第一次打开（没有配置文件）：落盘的就是这三条，旧字段写全
+    // 第一次打开（没有配置文件）：落盘的就是这两条，旧字段写全
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.json");
     let loaded = load_from(&path);
     assert_eq!(table(&loaded), table(&settings));
     let written: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(written["hotkey"]["key"], "CapsLock");
-    assert_eq!(
-        written["plugins"]["voice-input"]["settings"]["channelCycleHotkey"],
-        ""
-    );
+    assert_eq!(written["assistant"]["hotkey"], "Ctrl+Backquote");
+    assert_eq!(written["automationStopHotkey"], "Ctrl+Shift+F12");
+    assert_eq!(written["runtimeToggleHotkey"], "");
 }
 
 #[test]
@@ -96,56 +86,144 @@ fn an_old_config_moves_every_key_into_the_table() {
             (CMD_CALL, "Ctrl+F9"),
             (CMD_STOP, "Ctrl+Shift+F11"),
             (CMD_SPEECH_TOGGLE, "Ctrl+Alt+K"),
-            (CMD_TALK, "F8"),
-            (CMD_CHANNEL_CYCLE, "Shift+CapsLock"),
-            (CMD_RESEND_LAST, "Alt+R"),
-            (CMD_PP_TOGGLE, "Alt+P"),
-            (CMD_PP_CYCLE, "Alt+O"),
         ])
     );
     // 旧字段照旧读得到（登记、界面这一步还读它们）
-    assert_eq!(settings.hotkey.key, "F8");
     assert_eq!(settings.call_hotkey(), "Ctrl+F9");
-    assert_eq!(settings.cycle_post_processing_hotkey, "Alt+O");
+    assert_eq!(settings.runtime_toggle_hotkey, "Ctrl+Alt+K");
+    // 语音输入的几个键（ADR 056 第 2 期删了语音输入）不进表，留在插件设置里原样写回，给 ADR 072 升级时搬
+    let saved = saved_json(&settings);
+    assert_eq!(
+        saved["plugins"]["voice-input"]["settings"]["channelCycleHotkey"],
+        "Shift+CapsLock"
+    );
+    assert_eq!(
+        saved["plugins"]["voice-input"]["settings"]["cyclePostProcessingHotkey"],
+        "Alt+O"
+    );
+    // 说话键和它的方式（顶层 `hotkey`）一样：程序不读，挪进插件设置保存下来
+    assert_eq!(
+        saved["plugins"]["voice-input"]["settings"]["hotkey"],
+        json!({"key": "F8", "mode": "hold"})
+    );
+    assert!(saved.get("hotkey").is_none());
 }
 
 #[test]
 fn missing_old_fields_use_the_old_version_defaults() {
-    // ADR 008 以前的配置没有 channelCycleHotkey，那时它默认 Shift+CapsLock：照旧生效（D4）
+    // 旧配置没写呼叫键、停下热键：照旧版本的默认（D4）
     let (settings, _dir) = load_json(json!({
         "ui": {"legacyUpgrade": "notNeeded"},
         "hotkey": {"key": "F8", "mode": "toggle"}
     }));
     assert_eq!(
         table(&settings),
-        pairs(&[
-            (CMD_CALL, "Ctrl+Backquote"),
-            (CMD_STOP, "Ctrl+Shift+F12"),
-            (CMD_TALK, "F8"),
-            (CMD_CHANNEL_CYCLE, "Shift+CapsLock"),
-        ])
+        pairs(&[(CMD_CALL, "Ctrl+Backquote"), (CMD_STOP, "Ctrl+Shift+F12")])
     );
-    assert_eq!(settings.channel_cycle_hotkey, "Shift+CapsLock");
-    // 连 hotkey 都没有：说话照旧是 CapsLock
-    let (bare, _dir) = load_json(json!({"ui": {"legacyUpgrade": "notNeeded"}}));
-    assert_eq!(bare.binding_key(CMD_TALK), "CapsLock");
+    assert_eq!(settings.automation_stop_hotkey, "Ctrl+Shift+F12");
+    // 说话键不进表，但保存下来了（ADR 072 搬）
+    assert_eq!(
+        saved_json(&settings)["plugins"]["voice-input"]["settings"]["hotkey"],
+        json!({"key": "F8", "mode": "toggle"})
+    );
+}
+
+/// 0.1.x 的写法：语音输入的四个热键、悬浮窗、说话键、交互方式、自动发送都在顶层。语音输入删了（ADR 056 第 2 期），
+/// 程序不读它们，但任何一次保存都不能把它们写没：挪进 `plugins.voice-input.settings`，再读、再存还在（ADR 072 搬）。
+#[test]
+fn retired_voice_input_fields_of_a_0_1_config_survive_saves() {
+    let (settings, _dir) = load_json(json!({
+        "hotkey": {"key": "F8", "mode": "hold"},
+        "interactionMode": "dictation",
+        "autoSend": true,
+        "channelCycleHotkey": "Shift+CapsLock",
+        "resendLastHotkey": "Alt+R",
+        "togglePostProcessingHotkey": "Alt+P",
+        "cyclePostProcessingHotkey": "Alt+O",
+        "overlay": {"visibility": "never", "style": "card"}
+    }));
+    let expected = json!({
+        "hotkey": {"key": "F8", "mode": "hold"},
+        "interactionMode": "dictation",
+        "autoSend": true,
+        "channelCycleHotkey": "Shift+CapsLock",
+        "resendLastHotkey": "Alt+R",
+        "togglePostProcessingHotkey": "Alt+P",
+        "cyclePostProcessingHotkey": "Alt+O",
+        "overlay": {"visibility": "never", "style": "card"}
+    });
+    let check = |saved: &Value| {
+        for (key, value) in expected.as_object().unwrap() {
+            assert_eq!(
+                &saved["plugins"]["voice-input"]["settings"][key], value,
+                "{key} 保存下来了"
+            );
+            assert!(saved.get(key).is_none(), "{key} 不再写在顶层");
+        }
+    };
+    let saved = saved_json(&settings);
+    check(&saved);
+    // 存下来的再读、再存：还在
+    let (again, _dir2) = load_json(saved);
+    check(&saved_json(&again));
+    // 语音输入的键没进热键表（ADR 056 第 2 期不再造 `voice-input.*` 条目）
+    assert!(table(&again)
+        .iter()
+        .all(|(c, _)| !c.starts_with("voice-input.")));
+}
+
+/// rc.17 的写法：四个热键和悬浮窗已经在插件设置里，说话键和交互方式在顶层，热键表里还有 `voice-input.talk`。
+/// 表里那条原样留着，它跟着的方式（`interactionMode`）也保存下来；插件设置里已有的以那里为准。
+#[test]
+fn retired_voice_input_fields_of_an_rc17_config_survive_saves() {
+    let (settings, _dir) = load_json(json!({
+        "hotkey": {"key": "CapsLock", "mode": "hold"},
+        "interactionMode": "push-to-talk",
+        "overlay": {"visibility": "always"},
+        "hotkeys": {"bindings": [
+            {"key": "CapsLock", "command": "voice-input.talk", "mode": "hold"},
+            {"key": "Ctrl+Backquote", "command": "kotone.call"}
+        ]},
+        "plugins": {"voice-input": {"enabled": true, "settings": {
+            "overlay": {"visibility": "never"},
+            "channelCycleHotkey": "Shift+CapsLock"
+        }}}
+    }));
+    let saved = saved_json(&settings);
+    let plugin = &saved["plugins"]["voice-input"];
+    assert_eq!(plugin["enabled"], true);
+    assert_eq!(
+        plugin["settings"]["hotkey"],
+        json!({"key": "CapsLock", "mode": "hold"})
+    );
+    assert_eq!(plugin["settings"]["interactionMode"], "push-to-talk");
+    assert_eq!(
+        plugin["settings"]["overlay"],
+        json!({"visibility": "never"})
+    );
+    assert_eq!(plugin["settings"]["channelCycleHotkey"], "Shift+CapsLock");
+    assert!(saved["hotkeys"]["bindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b["command"] == "voice-input.talk" && b["mode"] == "hold"));
 }
 
 #[test]
 fn empty_old_fields_mean_unbound() {
     let mut old = full_old_config();
-    old["plugins"]["voice-input"]["settings"]["channelCycleHotkey"] = json!("");
+    old["runtimeToggleHotkey"] = json!("");
     old["automationStopHotkey"] = json!("  ");
     old["assistant"]["hotkey"] = json!("");
     let (settings, _dir) = load_json(old);
     let commands: Vec<String> = table(&settings).into_iter().map(|(c, _)| c).collect();
-    for unbound in [CMD_CHANNEL_CYCLE, CMD_STOP, CMD_CALL] {
+    for unbound in [CMD_SPEECH_TOGGLE, CMD_STOP, CMD_CALL] {
         assert!(
             !commands.contains(&unbound.to_string()),
             "{unbound} 应该没绑"
         );
     }
-    assert_eq!(settings.channel_cycle_hotkey, "");
+    assert_eq!(settings.runtime_toggle_hotkey, "");
     assert_eq!(settings.automation_stop_hotkey, "");
 }
 
@@ -171,7 +249,6 @@ fn upgraded_users_have_one_call_key_in_assistant_hotkey() {
         crate::settings::LegacyUpgrade::Pending
     );
     assert_eq!(pending.binding_key(CMD_CALL), "");
-    assert_eq!(pending.binding_key(CMD_TALK), "F8");
     assert_eq!(pending.assistant.hotkey, "");
     assert_eq!(saved_json(&pending)["assistant"]["hotkey"], "");
 
@@ -195,21 +272,20 @@ fn upgraded_users_have_one_call_key_in_assistant_hotkey() {
 #[test]
 fn an_existing_table_wins_over_old_fields() {
     let mut config = full_old_config();
-    config["hotkeys"] = json!({"bindings": [{"key": "F9", "command": CMD_TALK}]});
+    config["hotkeys"] = json!({"bindings": [{"key": "F9", "command": CMD_STOP}]});
     let (settings, _dir) = load_json(config);
-    assert_eq!(table(&settings), pairs(&[(CMD_TALK, "F9")]));
-    // 旧字段跟着表：hotkey.key 是 F9，其余没绑的写空
-    assert_eq!(settings.hotkey.key, "F9");
-    assert_eq!(settings.channel_cycle_hotkey, "");
+    assert_eq!(table(&settings), pairs(&[(CMD_STOP, "F9")]));
+    // 旧字段跟着表：停下热键是 F9，其余没绑的写空
+    assert_eq!(settings.automation_stop_hotkey, "F9");
+    assert_eq!(settings.runtime_toggle_hotkey, "");
     assert_eq!(settings.call_hotkey(), "");
-    assert_eq!(settings.automation_stop_hotkey, "");
 
     // 空表也是表：玩家把键全清了，不从旧字段补回来
     let mut cleared = full_old_config();
     cleared["hotkeys"] = json!({"bindings": []});
     let (settings, _dir) = load_json(cleared);
     assert!(settings.hotkeys.bindings.is_empty());
-    assert_eq!(settings.hotkey.key, "");
+    assert_eq!(settings.automation_stop_hotkey, "");
 }
 
 #[test]
@@ -217,7 +293,7 @@ fn a_broken_table_is_rebuilt_from_old_fields() {
     let mut config = full_old_config();
     config["hotkeys"] = json!({"bindings": "oops", "later": {"x": 1}});
     let (settings, _dir) = load_json(config);
-    assert_eq!(settings.binding_key(CMD_TALK), "F8");
+    assert_eq!(settings.binding_key(CMD_STOP), "Ctrl+Shift+F11");
     assert_eq!(settings.binding_key(CMD_CALL), "Ctrl+F9");
     assert_eq!(
         settings.hotkeys.extra["later"],
@@ -230,7 +306,7 @@ fn a_broken_table_is_rebuilt_from_old_fields() {
 fn saving_writes_every_old_field_so_old_versions_keep_the_keys() {
     let mut settings = Settings::default();
     settings.hotkeys.bindings = vec![
-        Binding::command("F8", CMD_TALK),
+        Binding::command("F8", CMD_SPEECH_TOGGLE),
         Binding::command("F9", CMD_CALL),
     ];
     settings.sync_hotkey_mirrors();
@@ -238,40 +314,29 @@ fn saving_writes_every_old_field_so_old_versions_keep_the_keys() {
     assert_eq!(
         saved["hotkeys"]["bindings"],
         json!([
-            {"key": "F8", "command": CMD_TALK},
+            {"key": "F8", "command": CMD_SPEECH_TOGGLE},
             {"key": "F9", "command": CMD_CALL}
         ])
     );
-    assert_eq!(saved["hotkey"]["key"], "F8");
+    assert_eq!(saved["runtimeToggleHotkey"], "F8");
     assert_eq!(saved["assistant"]["hotkey"], "F9");
-    // 没绑的写空串：旧版本读到缺字段会用它自己的默认补上（例如 rc.8 会把频道切换补成 Shift+CapsLock）
+    // 没绑的写空串：旧版本读到缺字段会用它自己的默认补上（例如会把停下热键补成 Ctrl+Shift+F12）
     assert_eq!(saved["automationStopHotkey"], "");
-    assert_eq!(saved["runtimeToggleHotkey"], "");
-    let voice = &saved["plugins"]["voice-input"]["settings"];
-    for field in [
-        "channelCycleHotkey",
-        "resendLastHotkey",
-        "togglePostProcessingHotkey",
-        "cyclePostProcessingHotkey",
-    ] {
-        assert_eq!(voice[field], "", "{field}");
-    }
 }
 
 #[test]
 fn an_old_version_in_between_keeps_the_keys_it_changed() {
-    // 新版存 → 装回旧版本：旧版本不认识 hotkeys，保存时丢掉；在旧版本里改了说话键和频道切换
+    // 新版存 → 装回旧版本：旧版本不认识 hotkeys，保存时丢掉；在旧版本里改了停下热键和加载 / 卸下本地识别的键
     let (settings, _dir) = load_json(full_old_config());
     let mut on_disk = saved_json(&settings);
     on_disk.as_object_mut().unwrap().remove("hotkeys");
-    on_disk["hotkey"]["key"] = json!("F7");
-    on_disk["plugins"]["voice-input"]["settings"]["channelCycleHotkey"] = json!("Alt+C");
+    on_disk["automationStopHotkey"] = json!("F7");
+    on_disk["runtimeToggleHotkey"] = json!("Alt+C");
     // → 再装回新版本：从旧字段重新造，拿到的是在旧版本里改的键，别的照旧
     let (back, _dir) = load_json(on_disk);
-    assert_eq!(back.binding_key(CMD_TALK), "F7");
-    assert_eq!(back.binding_key(CMD_CHANNEL_CYCLE), "Alt+C");
+    assert_eq!(back.binding_key(CMD_STOP), "F7");
+    assert_eq!(back.binding_key(CMD_SPEECH_TOGGLE), "Alt+C");
     assert_eq!(back.binding_key(CMD_CALL), "Ctrl+F9");
-    assert_eq!(back.binding_key(CMD_PP_CYCLE), "Alt+O");
     // 新版存、新版读：一模一样
     let (again, _dir) = load_json(saved_json(&back));
     assert_eq!(table(&again), table(&back));
@@ -280,7 +345,7 @@ fn an_old_version_in_between_keeps_the_keys_it_changed() {
 #[test]
 fn entries_this_version_does_not_understand_are_written_back_as_they_were() {
     let entries = json!([
-        {"key": "F8", "command": CMD_TALK, "when": "later"},
+        {"key": "F8", "command": CMD_STOP, "when": "later"},
         {"key": "F6", "page": "ui://kotone/lol/tier"},
         {"key": "F7", "tool": "game_chat.send", "args": {"text": "集合打龙", "channel": "team"}},
         {"key": "F5", "command": "someone.new-thing"},
@@ -300,7 +365,7 @@ fn entries_this_version_does_not_understand_are_written_back_as_they_were() {
         settings.hotkeys.bindings[1].page(),
         Some("ui://kotone/lol/tier")
     );
-    assert_eq!(settings.hotkey.key, "F8");
+    assert_eq!(settings.automation_stop_hotkey, "F8");
     let saved = saved_json(&settings);
     assert_eq!(saved["hotkeys"]["bindings"], entries);
     assert_eq!(saved["hotkeys"]["future"], true);
@@ -310,32 +375,36 @@ fn entries_this_version_does_not_understand_are_written_back_as_they_were() {
 fn set_binding_changes_one_entry_and_leaves_the_rest() {
     let mut settings = Settings::default();
     settings.hotkeys.bindings = vec![
-        Binding(json!({"key": "F8", "command": CMD_TALK, "when": "later"})),
+        Binding(json!({"key": "F8", "command": CMD_STOP, "when": "later"})),
         Binding(json!({"key": "F7", "tool": "game_chat.send"})),
-        Binding::command("F9", CMD_TALK),
+        Binding::command("F9", CMD_STOP),
     ];
-    settings.set_binding(CMD_TALK, " F3 ");
+    settings.set_binding(CMD_STOP, " F3 ");
     assert_eq!(
         settings.hotkeys.bindings[0].0,
-        json!({"key": "F3", "command": CMD_TALK, "when": "later"})
+        json!({"key": "F3", "command": CMD_STOP, "when": "later"})
     );
     assert_eq!(
         settings.hotkeys.bindings[2].key(),
         "F9",
         "同一个命令的第二条不动"
     );
-    settings.set_binding(CMD_CHANNEL_CYCLE, "Alt+C");
+    settings.set_binding(CMD_SPEECH_TOGGLE, "Alt+C");
     assert_eq!(
         settings.hotkeys.bindings.last().unwrap().0,
-        json!({"key": "Alt+C", "command": CMD_CHANNEL_CYCLE})
+        json!({"key": "Alt+C", "command": CMD_SPEECH_TOGGLE})
     );
-    settings.set_binding(CMD_TALK, "");
+    settings.set_binding(CMD_STOP, "");
     assert_eq!(
-        settings.binding_key(CMD_TALK),
+        settings.binding_key(CMD_STOP),
         "",
         "空 = 这个命令的条目都删掉"
     );
-    assert_eq!(settings.hotkeys.bindings.len(), 2, "工具那条和频道切换还在");
+    assert_eq!(
+        settings.hotkeys.bindings.len(),
+        2,
+        "工具那条和加载 / 卸下本地识别还在"
+    );
 }
 
 fn repository(settings: Settings) -> (SettingsRepository, tempfile::TempDir) {
@@ -350,23 +419,18 @@ fn repository(settings: Settings) -> (SettingsRepository, tempfile::TempDir) {
 #[test]
 fn old_style_writes_change_the_table() {
     let (repo, _dir) = repository(Settings::default());
-    // 旧写法：改说话键、清掉停下热键、设呼叫键、设一个新的频道切换
+    // 旧写法：清掉停下热键、设呼叫键、设一个加载 / 卸下本地识别的键
     let next = repo
         .update(|s| {
-            s.hotkey.key = "F8".into();
             s.automation_stop_hotkey = String::new();
             s.assistant.hotkey = "Ctrl+F9".into();
-            s.channel_cycle_hotkey = "Alt+C".into();
+            s.runtime_toggle_hotkey = "Alt+C".into();
             Ok(())
         })
         .unwrap();
     assert_eq!(
         table(&next),
-        pairs(&[
-            (CMD_CALL, "Ctrl+F9"),
-            (CMD_TALK, "F8"),
-            (CMD_CHANNEL_CYCLE, "Alt+C")
-        ])
+        pairs(&[(CMD_CALL, "Ctrl+F9"), (CMD_SPEECH_TOGGLE, "Alt+C")])
     );
     assert_eq!(table(&repo.snapshot()), table(&next));
     // 别的设置改了、热键没动：表不变
@@ -384,13 +448,13 @@ fn a_patch_that_sets_the_table_wins_over_old_fields_in_the_same_patch() {
     let (repo, _dir) = repository(Settings::default());
     let next = repo
         .update(|s| {
-            s.hotkeys.bindings = vec![Binding::command("F1", CMD_TALK)];
-            s.hotkey.key = "F2".into();
+            s.hotkeys.bindings = vec![Binding::command("F1", CMD_STOP)];
+            s.automation_stop_hotkey = "F2".into();
             Ok(())
         })
         .unwrap();
-    assert_eq!(table(&next), pairs(&[(CMD_TALK, "F1")]));
-    assert_eq!(next.hotkey.key, "F1");
+    assert_eq!(table(&next), pairs(&[(CMD_STOP, "F1")]));
+    assert_eq!(next.automation_stop_hotkey, "F1");
     assert_eq!(next.call_hotkey(), "", "表里没有呼叫键了，镜像跟着清");
 }
 
@@ -406,13 +470,13 @@ fn patch(current: &Settings, patch: Value) -> Settings {
 #[test]
 fn settings_update_accepts_the_old_field_names() {
     let current = Settings::default();
-    let next = patch(&current, json!({"hotkey": {"key": "F8"}}));
-    assert_eq!(next.binding_key(CMD_TALK), "F8");
+    let next = patch(&current, json!({"automationStopHotkey": "F8"}));
+    assert_eq!(next.binding_key(CMD_STOP), "F8");
     let next = patch(
         &next,
-        json!({"channelCycleHotkey": "Alt+C", "assistant": {"hotkey": ""}}),
+        json!({"runtimeToggleHotkey": "Alt+C", "assistant": {"hotkey": ""}}),
     );
-    assert_eq!(next.binding_key(CMD_CHANNEL_CYCLE), "Alt+C");
+    assert_eq!(next.binding_key(CMD_SPEECH_TOGGLE), "Alt+C");
     assert_eq!(next.binding_key(CMD_CALL), "");
     // 新写法：整组替换
     let next = patch(
@@ -421,7 +485,7 @@ fn settings_update_accepts_the_old_field_names() {
     );
     assert_eq!(table(&next), pairs(&[(CMD_STOP, "F4")]));
     assert_eq!(next.automation_stop_hotkey, "F4");
-    assert_eq!(next.hotkey.key, "");
+    assert_eq!(next.runtime_toggle_hotkey, "");
     // 调两次和调一次一样
     let mut twice = next.clone();
     twice.reconcile_hotkeys(&next);
@@ -485,13 +549,15 @@ fn code_that_writes_an_old_field_and_saves_directly_keeps_the_change() {
     // 没经过 SettingsRepository（例如改完直接 save_to）：保存时照旧写法算进表，读回来还在
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.json");
-    let mut settings = Settings::default();
-    settings.hotkey.key = "Alt+V".into();
-    settings.channel_cycle_hotkey = "Alt+C".into();
+    let settings = Settings {
+        automation_stop_hotkey: "Alt+V".into(),
+        runtime_toggle_hotkey: "Alt+C".into(),
+        ..Settings::default()
+    };
     save_to(&path, &settings).unwrap();
     let loaded = load_from(&path);
-    assert_eq!(loaded.binding_key(CMD_TALK), "Alt+V");
-    assert_eq!(loaded.binding_key(CMD_CHANNEL_CYCLE), "Alt+C");
+    assert_eq!(loaded.binding_key(CMD_STOP), "Alt+V");
+    assert_eq!(loaded.binding_key(CMD_SPEECH_TOGGLE), "Alt+C");
     // 对得上时原样存
     assert!(with_direct_edits(&loaded).is_none());
 }

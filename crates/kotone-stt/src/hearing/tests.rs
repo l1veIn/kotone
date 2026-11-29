@@ -11,7 +11,6 @@ use super::*;
 use crate::hearing::audio::AudioHandle;
 use crate::hearing::orchestrator::{Emitter, NOT_READY_BEGIN};
 use crate::hearing::stt::{EngineCapabilities, SttEngine, SttEvent, SttSession};
-use kotone_core::inject::{FocusBackend, TargetWindow};
 
 /// 假引擎：记下预热、释放了几次，`ready` 控制“模型下好了 / Key 填好了”。`is_ready`（真引擎里是读盘的那条路）
 /// 和 `ready_with`（照内存里的设置判断）各调了几次也记下。
@@ -114,15 +113,6 @@ impl AudioBackend for NoopPorts {
     }
 }
 
-impl FocusBackend for NoopPorts {
-    fn foreground_window(&self) -> Option<TargetWindow> {
-        None
-    }
-    fn restore(&self, _: TargetWindow) -> bool {
-        false
-    }
-}
-
 impl Emitter for NoopPorts {
     fn emit(&self, _: &str, _: serde_json::Value) {}
 }
@@ -149,15 +139,7 @@ fn fixture(online_key: bool) -> Fixture {
     let engines = Arc::new(registry);
     let audio: Arc<dyn AudioBackend> = Arc::new(NoopPorts);
     let hearing = Hearing::new(settings.clone(), engines.clone(), audio.clone());
-    let orchestrator = Orchestrator::new(
-        settings,
-        engines,
-        audio,
-        Arc::new(kotone_core::inject::StubInjector),
-        Arc::new(NoopPorts),
-        Arc::new(NoopPorts),
-    )
-    .into_arc();
+    let orchestrator = Orchestrator::new(settings, engines, audio, Arc::new(NoopPorts)).into_arc();
     hearing.attach_sessions(orchestrator);
     Fixture {
         hearing,
@@ -233,10 +215,10 @@ async fn local_model_not_loaded_is_not_ready_and_sessions_refuse_to_begin() {
     assert!(status.asr_local);
     // 没加载过、没失败过：没有原因（外壳的提示是“本地语音识别未启动”）
     assert_eq!(status.error, None);
-    // 呼叫、语音输入的会话都从这里开始：没就绪不开麦克风
+    // 呼叫、唤醒的会话都从这里开始：没就绪不开麦克风
     let sessions = f.hearing.sessions().unwrap();
     assert!(!sessions.hearing_ready());
-    let error = sessions.begin().await.unwrap_err();
+    let error = sessions.begin_assistant_wake(5_000).await.unwrap_err();
     assert_eq!(error, NOT_READY_BEGIN);
     assert_eq!(f.local.warmups.load(Ordering::SeqCst), 0);
 }
@@ -352,15 +334,8 @@ async fn one_cached_ready_is_what_hearing_sessions_and_the_hook_cell_all_see() {
     let engines = Arc::new(registry);
     let audio: Arc<dyn AudioBackend> = Arc::new(NoopPorts);
     let hearing = Hearing::with_ready_cell(settings.clone(), engines.clone(), audio.clone(), cell);
-    let orchestrator = Orchestrator::new(
-        settings.clone(),
-        engines,
-        audio,
-        Arc::new(kotone_core::inject::StubInjector),
-        Arc::new(NoopPorts),
-        Arc::new(NoopPorts),
-    )
-    .into_arc();
+    let orchestrator =
+        Orchestrator::new(settings.clone(), engines, audio, Arc::new(NoopPorts)).into_arc();
     hearing.attach_sessions(orchestrator);
     let probe = hearing.ready_probe();
     let sessions = hearing.sessions().unwrap().clone();

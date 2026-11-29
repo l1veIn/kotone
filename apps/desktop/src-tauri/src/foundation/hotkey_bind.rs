@@ -522,7 +522,7 @@ mod tests {
         for id in ["shout-enemy-records", "shout-ally-records", "shout-premade"] {
             assert!(tool_command(&format!("lol.{id}")).is_some(), "{id}");
         }
-        for not_tool in ["voice-input.talk", "kotone.call", "lol.nope", "nope"] {
+        for not_tool in ["game-voice.nope", "kotone.call", "lol.nope", "nope"] {
             assert!(tool_command(not_tool).is_none(), "{not_tool}");
         }
         let state_now = |s: &Settings| state(s, &catalog(s), &preset);

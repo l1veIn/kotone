@@ -6,12 +6,7 @@
 import { m } from "../paraglide/messages.js";
 
 // ---------- 设置与配置 ----------
-export interface HotkeyConfig {
-  key: string;
-  mode: "toggle" | "hold";
-}
-
-/** 交互模式预设（ADR-006；缺省 null = 由 hotkey.mode + autoSend 旧字段推导） */
+/** 交互模式预设（ADR-006）：她的交互方式（AssistantInteractionMode）和说话键方式的取值 */
 export type InteractionMode = "push-to-talk" | "dictation" | "one-shot" | "solo";
 export type AssistantInteractionMode = Exclude<InteractionMode, "solo">;
 /** 呼叫（呼叫键、唤醒词、呼叫按钮、快捷指令）以后怎么听：自动 / 按住说话 / 说一句就走 / 录音笔 / 一直听（`call`）
@@ -132,7 +127,6 @@ export interface PostProcessingTestResult {
 }
 
 export interface Settings {
-  hotkey: HotkeyConfig;
   /** 热键后端：auto（Windows 优先 LL 钩子）/ llhook / register */
   hotkeyBackend: "auto" | "llhook" | "register";
   audioDeviceId: string;
@@ -143,7 +137,6 @@ export interface Settings {
   /** 各模型 configSchema 的用户值（密钥不进这里） */
   modelConfigs: Record<string, Record<string, unknown>>;
   engineOptions: Record<string, unknown>;
-  autoSend: boolean;
   activeProfileId: string | null;
   language: string;
   evalRecording: boolean;
@@ -155,20 +148,10 @@ export interface Settings {
   autoAdminPromptDismissed: boolean;
   /** 管理员身份的说明用第几版说法问过（0 = 没问过）；比 ElevationStatus.adminPromptRevision 小就弹说明 */
   adminPromptRevision: number;
-  /** 频道切换热键（默认 Shift+CapsLock；按声明顺序循环当前 profile 的聊天频道） */
-  channelCycleHotkey: string;
-  /** 重发最近一条热键（默认空 = 关闭；Idle 时重发历史最新一条发送文本） */
-  resendLastHotkey: string;
-  /** 文字处理启用开关热键（默认空 = 关闭；按下切换 postProcessing.enabled） */
-  togglePostProcessingHotkey: string;
-  /** 切换文字处理流程热键（默认空 = 关闭；按下按声明顺序循环流程） */
-  cyclePostProcessingHotkey: string;
   /** 启动 / 停止 Kotone 热键（默认空 = 关闭；应用级热键，runtime 停止时也生效） */
   runtimeToggleHotkey: string;
   /** 停止全部自动化（应用级热键；默认 Ctrl+Shift+F12，空 = 关闭） */
   automationStopHotkey: string;
-  /** 交互模式预设（null = 旧字段推导） */
-  interactionMode: InteractionMode | null;
   /** VAD 静音判停阈值 ms（one-shot 生效，200-5000） */
   vadSilenceMs: number;
   /** silero VAD 内部参数（与 vadSilenceMs 判停阈值独立；one-shot/solo 生效） */
@@ -184,8 +167,6 @@ export interface Settings {
   models: ModelsConfig;
   /** 模型下载源配置（auto 默认：ModelScope/镜像优先，失败回退官方） */
   download: DownloadConfig;
-  /** 悬浮窗配置 */
-  overlay: OverlayConfig;
   /** 录音/发送音效提示 */
   soundFeedback: SoundFeedbackConfig;
   /** 诊断记录（流程事件）；默认开启 */
@@ -452,44 +433,6 @@ export interface SoundFeedbackItem {
   soundId: string;
 }
 
-/** 悬浮窗配置（config.json `overlay` 段） */
-export interface OverlayConfig {
-  /** 显示模式：always 常驻 / on_demand 用时浮现 / never 完全不显示 */
-  visibility: "always" | "on_demand" | "never";
-  /** 样式：capsule 胶囊（默认）/ card 卡片 */
-  style: "card" | "capsule";
-  /** 固定位置；custom 为用户拖动后保存的位置。 */
-  position:
-    | "auto"
-    | "top_left"
-    | "top_center"
-    | "top_right"
-    | "center"
-    | "bottom_left"
-    | "bottom_center"
-    | "bottom_right"
-    | "custom";
-  /** 是否允许直接拖动悬浮窗。 */
-  draggable: boolean;
-  /** 鼠标事件穿透到游戏；开启后悬浮窗自身不可点击/拖动。 */
-  clickThrough: boolean;
-  customX?: number;
-  customY?: number;
-}
-
-/** 当前进程对悬浮窗显示异常采取的自动降级。 */
-export interface OverlayHealth {
-  degraded: boolean;
-  reason: string | null;
-}
-
-/** 新创建的窗口补读最近一条状态，恢复预览或错误内容。 */
-export interface OverlayStateSnapshot {
-  state: string;
-  payload: unknown;
-  caseId?: string;
-}
-
 /** 模型下载配置（config.json `download` 段） */
 export interface DownloadConfig {
   /** 下载源：auto（魔搭/镜像优先+回退）/ official（仅官方）/ mirror（仅镜像） */
@@ -521,7 +464,8 @@ export interface HearingStatus {
   engineId: string | null;
   engineName: string | null;
   modelId: string | null;
-  interactionMode: InteractionMode | null;
+  /** 说话键（语音输入）的交互方式；语音输入随 ADR 056 删掉了，后端可能不再给 */
+  interactionMode?: InteractionMode | null;
   /** 过渡阶段提示（warmup / unload），稳态为 null */
   stage: string | null;
   /** 当前语音识别是本地模型（有「加载」概念）；在线识别为 false，有 Key 打开即就绪。 */
@@ -855,36 +799,6 @@ export function isDownloadCancelled(error: unknown): boolean {
   // i18n-ignore-end
 }
 
-// ---------- 识别历史（core history 模块，camelCase 对齐 serde） ----------
-export interface HistoryRecord {
-  /** 与 eval 录档互查的会话 id */
-  sessionId: string;
-  /** 终态落账时间（ISO 8601 UTC） */
-  ts: string;
-  engineId: string;
-  profileId: string | null;
-  finalText: string;
-  sourceText?: string | null;
-  processDurationMs?: number | null;
-  audioMs: number;
-  firstPartialMs: number | null;
-  finalizeLatencyMs: number | null;
-  outcome: "sent" | "cancelled" | "error";
-  error: string | null;
-  /** 相对 history/audio/ 的文件名；无音频为 null */
-  audioFile: string | null;
-  /** 发到了哪个游戏（游戏配置 id 和当时的名字，ADR 043 D10）；没发出去、旧记录没有 */
-  game?: HistoryPlace | null;
-  /** 发到了哪个频道（频道 id 和当时的名字，例如 team / 队伍）；没发出去、旧记录没有 */
-  channel?: HistoryPlace | null;
-}
-
-/** 识别记录里“发到了哪里”的一项（后端 `history::HistoryPlace`）。 */
-export interface HistoryPlace {
-  id: string;
-  name: string;
-}
-
 // ---------- 提权（UIPI 方案，docs/development.md §10 R-1） ----------
 
 /** import_hotwords 返回值（合并报告） */
@@ -946,10 +860,10 @@ export type KeySource = "core" | "plugin" | "custom" | "fixed" | "game" | "unkno
 export type GameKeyKind = "open-chat" | "channel" | "send" | "console";
 
 export interface KeyUse {
-  /** 稳定 id：命令就是命令名（kotone.call、voice-input.talk）；自己加的 custom.<条目 id>（第 3 期以前的快捷指令是 quick-message-3，
+  /** 稳定 id：命令就是命令名（kotone.call、kotone.stop）；自己加的 custom.<条目 id>（第 3 期以前的快捷指令是 quick-message-3，
    * 改键、查冲突时还认）、Esc escape、找不到的 binding.<序号>；游戏的键是 game.<配置 id>.<哪个键> */
   id: string;
-  /** 绑的命令（`kotone.call`、`voice-input.talk`）；自己加的、Esc、游戏的键没有 */
+  /** 绑的命令（`kotone.call`、`kotone.stop`）；自己加的、Esc、游戏的键没有 */
   command?: string;
   /** 自己加的要做什么：跟她说一句（快捷指令）、运行自动化、调工具、打开页面 */
   action?: "say" | "automation" | "tool" | "page";

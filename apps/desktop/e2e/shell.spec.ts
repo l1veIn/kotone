@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openSettingsTab, openVoiceInput } from "./nav";
+import { openSettingsTab, openElsewhere } from "./nav";
 import { screenshot } from "./screenshot.cjs";
 
 // 设置窗口外壳：标题栏、侧边栏（展开 / 图标栏 / 窄窗口抽屉）、窗口按钮。
@@ -50,7 +50,7 @@ test("a conversation in the sidebar opens the chat from any page", async ({ page
   await page.goto("/#/settings?onboarding=never");
   await page.getByTestId("settings-nav-assistant").click();
   await openSettingsTab(page, "call");
-  await openVoiceInput(page, "history");
+  await openElsewhere(page);
   await page.getByTestId("agent-conversations").getByTestId("agent-conversation").first().click();
   await expect(page.getByTestId("assistant-tasks")).toBeVisible();
   // 在聊天时侧栏的角色项不高亮，对话列表里的当前对话高亮

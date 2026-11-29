@@ -29,7 +29,6 @@ import type {
   ModelCategory,
   CompanionCheck,
   CompanionStatus,
-  HistoryRecord,
   HotwordMergeReport,
   ElevationStatus,
   HotkeyStatus,
@@ -41,8 +40,6 @@ import type {
   ResourceUsage,
   DiagnosticExportResult,
   DiagnosticWindow,
-  OverlayHealth,
-  OverlayStateSnapshot,
 } from "./contracts";
 import { defaultPostProcessing, modelsDirPathError, usesLegacyVoiceInput } from "./contracts";
 import type { BrowserAction, BrowserBounds, BrowserExtension, BrowserState, BrowserTab } from "../browser";
@@ -61,12 +58,12 @@ interface MockStore {
   engines: EngineInfo[];
   profiles: GameProfile[];
   models: ModelInfo[];
-  history: HistoryRecord[];
+  /** 识别记录（诊断包里数条数用；识别记录页随语音输入删掉了，ADR 056） */
+  history: unknown[];
 }
 
 const mock: MockStore = {
   settings: {
-    hotkey: { key: "CapsLock", mode: "toggle" },
     hotkeyBackend: "auto",
     audioDeviceId: "default",
     lowerSpeakerVolumeWhileListening: false,
@@ -76,7 +73,6 @@ const mock: MockStore = {
     engineOptions: {
       "sherpa-streaming": { provider: "cpu" },
     },
-    autoSend: false,
     activeProfileId: "lol",
     language: "zh",
     evalRecording: false,
@@ -84,13 +80,8 @@ const mock: MockStore = {
     adminPromptDismissed: false,
     autoAdminPromptDismissed: false,
     adminPromptRevision: 0,
-    channelCycleHotkey: "Shift+CapsLock",
-    resendLastHotkey: "",
-    togglePostProcessingHotkey: "",
-    cyclePostProcessingHotkey: "",
     runtimeToggleHotkey: "",
     automationStopHotkey: "Ctrl+Shift+F12",
-    interactionMode: "push-to-talk",
     vadSilenceMs: 700,
     vad: { threshold: 0.5, minSpeechMs: 50, minSilenceMs: 50 },
     hotwordsScore: 3.5,
@@ -100,13 +91,6 @@ const mock: MockStore = {
     ui: { firstRunCompleted: true, autoStart: false, updatePromptDisabled: false },
     models: { dir: "" },
     download: { source: "auto", ghProxy: "https://ghfast.top/" },
-    overlay: {
-      visibility: "on_demand",
-      style: "capsule",
-      position: "auto",
-      draggable: false,
-      clickThrough: true,
-    },
     soundFeedback: {
       record: { enabled: true, volume: 60, soundId: "rise" },
       send: { enabled: true, volume: 60, soundId: "fall" },
@@ -119,13 +103,11 @@ const mock: MockStore = {
     browser: { enabled: true, extensions: [] },
     agent: { permissions: { mode: "default", rules: {} }, hiddenAutomations: [], progressSpeech: true, identity: { name: "", avatar: "" }, subagents: { model: "" }, compactAtTokens: 64000, roleId: "kotone", matchRecap: true, safetyCheck: true, gameEffort: "", chatEffort: "" },
     plugins: {},
-    // 热键表（ADR 040 D8）：预览是老用户，旧字段里的键都在表里（含以前默认的 Shift+CapsLock 频道切换）
+    // 热键表（ADR 040 D8）：预览是老用户，旧字段里的键都在表里（语音输入的说话键、频道切换随语音输入删掉了，ADR 056）
     hotkeys: {
       bindings: [
         { key: "Ctrl+Backquote", command: "kotone.call" },
         { key: "Ctrl+Shift+F12", command: "kotone.stop" },
-        { key: "CapsLock", command: "voice-input.talk" },
-        { key: "Shift+CapsLock", command: "voice-input.channel-cycle" },
       ],
     },
   },
@@ -471,14 +453,6 @@ export async function getSettings(): Promise<Settings> {
   return clone(mock.settings);
 }
 
-export async function getOverlayHealth(): Promise<OverlayHealth> {
-  return { degraded: false, reason: null };
-}
-
-export async function getOverlayState(): Promise<OverlayStateSnapshot | null> {
-  return null;
-}
-
 export async function listPostProcessors(): Promise<PostProcessorInfo[]> {
   return [
     {
@@ -724,12 +698,6 @@ function loadMockSidebar(): Settings["ui"]["sidebar"] | undefined {
   } catch { return undefined; }
 }
 
-/** 用户拖动悬浮窗后保存当前位置并切换为 custom。 */
-export async function saveOverlayPosition(): Promise<Settings> {
-  mock.settings.overlay.position = "custom";
-  return clone(mock.settings);
-}
-
 export async function listAudioDevices(): Promise<AudioDevice[]> {
   return clone(mock.devices);
 }
@@ -761,16 +729,6 @@ export async function saveProfile(profile: GameProfile): Promise<void> {
   const i = mock.profiles.findIndex((p) => p.id === profile.id);
   if (i >= 0) mock.profiles[i] = clone(profile);
   else mock.profiles.push(clone(profile));
-  return;
-}
-
-/** Preview 状态下确认发送（ADR-006：预览只读，始终发送预览文本） */
-export async function confirmSend(): Promise<void> {
-  return;
-}
-
-/** 取消当前会话（任意状态回 Idle） */
-export async function cancelSession(): Promise<void> {
   return;
 }
 
@@ -955,23 +913,12 @@ export async function getHotkeyStatus(): Promise<HotkeyStatus> {
   const registered = (await getHearingStatus()).ready;
   return {
       registered,
-      key: registered ? mock.settings.hotkey.key : null,
+      // 主键（语音输入的说话键）随语音输入删掉了（ADR 056）
+      key: null,
       error: null,
       backend: registered ? "llhook" : "none",
       named: [
         { id: "assistant", key: usesLegacyVoiceInput(mock.settings.ui) ? null : mock.settings.assistant.hotkey || null, error: null },
-        { id: "channel-cycle", key: mock.settings.channelCycleHotkey, error: null },
-        { id: "resend-last", key: mock.settings.resendLastHotkey || null, error: null },
-        {
-          id: "post-process-toggle",
-          key: mock.settings.togglePostProcessingHotkey || null,
-          error: null,
-        },
-        {
-          id: "post-process-cycle",
-          key: mock.settings.cyclePostProcessingHotkey || null,
-          error: null,
-        },
         {
           id: "runtime-toggle",
           key: mock.settings.runtimeToggleHotkey || null,
@@ -986,7 +933,7 @@ export async function getHotkeyStatus(): Promise<HotkeyStatus> {
         ...customStatus(mock.settings),
         // 插件登记的调工具的命令（英雄联盟的一键喊话）：登记 id 是命令名
         ...presetStatus(hotkeySources()),
-        // 呼叫键、说话的第 2 个键起（ADR 054）：登记 id `<旧 id>~<n>`，随识别登记
+        // 呼叫键的第 2 个键起（ADR 054）：登记 id `<旧 id>~<n>`，随识别登记
         ...extraStatus(hotkeySources(), registered),
       ],
     };
@@ -1049,7 +996,6 @@ function hotkeySources(): HotkeySources {
   return {
     settings: mock.settings,
     profiles: mock.profiles,
-    voiceInput: { id: "voice-input", name: "语音输入", enabled: mock.settings.plugins?.["voice-input"]?.enabled ?? true },
     lol: {
       id: "lol", name: "英雄联盟", enabled: mock.settings.plugins?.lol?.enabled ?? true,
       client: mock.settings.plugins?.lol?.sources?.client ?? true,
@@ -1169,7 +1115,7 @@ function mockRuntimeStatus(stage: string | null = null): HearingStatus {
     engineId,
     engineName: mock.engines.find((e) => e.id === engineId)?.displayName ?? null,
     modelId,
-    interactionMode: s.interactionMode,
+    interactionMode: null,
     stage,
     asrLocal: mockAsrIsLocal(),
     error: mockRuntimeError,
@@ -1296,12 +1242,6 @@ export async function deleteModel(id: string): Promise<DeleteOutcome> {
 /** 在系统文件管理器中打开模型目录 */
 export async function openModelsDir(): Promise<void> {
   console.info("[mock] open_models_dir");
-  return;
-}
-
-/** 在系统文件管理器中打开历史记录目录（P2-⑨） */
-export async function openHistoryDir(): Promise<void> {
-  console.info("[mock] open_history_dir");
   return;
 }
 
@@ -1599,30 +1539,6 @@ export async function companionStatus(): Promise<CompanionStatus> {
 
 export async function companionClearChatRegion(): Promise<void> {}
 
-// ---------- 识别历史（历史记录页） ----------
-
-/** 识别历史列表（新→旧） */
-export async function getHistory(): Promise<HistoryRecord[]> {
-  return clone(mock.history);
-}
-
-/** 清空全部识别历史（含音频文件；调用方负责二次确认） */
-export async function clearHistory(): Promise<void> {
-  mock.history = [];
-  return;
-}
-
-/** 删除单条历史记录（带录音且不再被其他记录引用时一并删除对应 wav；记录不存在幂等） */
-export async function deleteHistoryRecord(sessionId: string, ts: string): Promise<void> {
-  const i = mock.history.findIndex((h) => h.sessionId === sessionId && h.ts === ts);
-  if (i >= 0) mock.history.splice(i, 1);
-  return;
-}
-
-/** 读取历史记录随附的音频（相对 history/audio/ 的文件名 → wav 字节） */
-export async function readHistoryAudio(fileName: string): Promise<Uint8Array> {
-  return new Uint8Array(0);
-}
 
 // ---------- 内置浏览器（ADR 031，聊天页右侧栏） ----------
 // 命令可能不带参数地被调用（e2e 的兜底按命令名找这里的函数），参数都要可缺省。

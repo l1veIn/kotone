@@ -19,14 +19,9 @@ pub(crate) fn get_settings_load_warning(state: tauri::State<SharedState>) -> Opt
 fn touches_hotkeys(patch: &serde_json::Value) -> bool {
     const KEYS: &[&str] = &[
         "hotkeys",
-        "hotkey",
         "assistant",
         "plugins",
         "ui",
-        "channelCycleHotkey",
-        "resendLastHotkey",
-        "togglePostProcessingHotkey",
-        "cyclePostProcessingHotkey",
         "runtimeToggleHotkey",
         "automationStopHotkey",
     ];
@@ -36,21 +31,12 @@ fn touches_hotkeys(patch: &serde_json::Value) -> bool {
 }
 
 fn hotkey_registration_changed(old: &Settings, next: &Settings) -> bool {
-    old.hotkey.key != next.hotkey.key
-        || effective_hotkey_mode(old) != effective_hotkey_mode(next)
-        || old.hotkey_backend != next.hotkey_backend
-        || old.channel_cycle_hotkey != next.channel_cycle_hotkey
-        || old.resend_last_hotkey != next.resend_last_hotkey
-        || old.toggle_post_processing_hotkey != next.toggle_post_processing_hotkey
-        || old.cycle_post_processing_hotkey != next.cycle_post_processing_hotkey
+    old.hotkey_backend != next.hotkey_backend
         || old.call_hotkey() != next.call_hotkey()
-        // 方式（ADR 054）：呼叫键、说话的第 2 个键起，选了自动 / 按住说话要按住登记
+        // 方式（ADR 054）：呼叫键选了自动 / 按住说话要按住登记
         || old.assistant.effective_call_mode() != next.assistant.effective_call_mode()
-        || old.interaction_mode != next.interaction_mode
         || old.ui.legacy_upgrade.voice_input_only()
             != next.ui.legacy_upgrade.voice_input_only()
-        // 语音输入插件开关：语音输入热键跟着登记 / 撤掉（ADR 038）
-        || crate::plugins::plugins::voice_input_on(old) != crate::plugins::plugins::voice_input_on(next)
         // 热键表（ADR 040 D8）：上面的旧字段都是它的镜像，表里别的条目（更新的版本写的）变了也重新算一遍；
         // 自己加的（快捷指令……，第 3 期）键变了、加了 / 删了一条、换了种类都要重新登记（共享资源评估第二节第 13 条），
         // 说的话、自动化的入参按下时才读，不用
@@ -150,7 +136,6 @@ fn apply_update(
                 next.confirm_custom(confirm.row, &confirm.effects)?;
             }
             next.hotkeys.validate_custom()?;
-            next.overlay.normalize_interaction();
             next.assistant.normalize_voices();
             next.ui.sidebar.normalize();
             next.assistant.validate()?;
@@ -161,11 +146,6 @@ fn apply_update(
                 profiles.as_deref().unwrap_or_default(),
             ) {
                 return Err(error);
-            }
-            if previous.overlay.visibility != next.overlay.visibility
-                && next.overlay.visibility != OverlayVisibility::Never
-            {
-                overlay::prepare_enable(&app);
             }
             // 热键一直登记着（ADR 056）：改了就重新登记，和“听”就绪没有无关
             if hotkey_registration_changed(&previous, next) {
@@ -178,12 +158,7 @@ fn apply_update(
         |old, next| {
             if hotkey_registration_changed(old, next) {
                 if let Some(manager) = manager.as_ref() {
-                    manager.register_with_settings(
-                        &app,
-                        &next.hotkey.key,
-                        effective_hotkey_mode(next),
-                        next,
-                    )?;
+                    manager.register_with_settings(&app, next)?;
                 }
             }
             if app_hotkey_changed(old, next) {
@@ -196,12 +171,7 @@ fn apply_update(
         |old, next| {
             if hotkey_registration_changed(old, next) {
                 if let Some(manager) = manager.as_ref() {
-                    manager.register_with_settings(
-                        &app,
-                        &old.hotkey.key,
-                        effective_hotkey_mode(old),
-                        old,
-                    )?;
+                    manager.register_with_settings(&app, old)?;
                 }
             }
             if app_hotkey_changed(old, next) {
@@ -219,10 +189,7 @@ fn apply_update(
         use tauri::Emitter as _;
         let _ = app.emit(
             "kotone://input-config",
-            serde_json::json!({
-                "hotkey": updated.hotkey.key,
-                "assistantHotkey": updated.call_hotkey(),
-            }),
+            serde_json::json!({ "assistantHotkey": updated.call_hotkey() }),
         );
     }
     process_log::set_recording_enabled(updated.diagnostics.recording);
@@ -232,26 +199,6 @@ fn apply_update(
     if old.browser.enabled && !updated.browser.enabled {
         crate::companion::browser::switched_off(&app);
     }
-    let voice_on = crate::plugins::plugins::voice_input_on(&updated);
-    let voice_switched = crate::plugins::plugins::voice_input_on(&old) != voice_on;
-    let old_overlay = old.overlay;
-
-    // overlay 配置变化（含语音输入插件开关：悬浮窗只属于语音输入）→ 立即重排几何/点击穿透/显隐
-    // + 通知前端（无需重启）
-    if old_overlay != updated.overlay || voice_switched {
-        if voice_switched && voice_on && updated.overlay.visibility != OverlayVisibility::Never {
-            overlay::prepare_enable(&app);
-        }
-        overlay::reconcile(
-            &app,
-            (old_overlay.visibility != updated.overlay.visibility || voice_switched)
-                && updated.overlay.visibility != OverlayVisibility::Never
-                && voice_on,
-        );
-        use tauri::Emitter as _;
-        let _ = app.emit("kotone://overlay-config", &updated.overlay);
-    }
-
     if !updated.ui.legacy_upgrade.voice_input_only() {
         if old.ui.legacy_upgrade.voice_input_only() {
             automation::ensure_builtin(&app);
@@ -380,7 +327,7 @@ mod hotkey_settings_tests {
         assert!(app_hotkey_changed(&old, &next));
         assert!(!hotkey_registration_changed(&old, &next));
 
-        next.hotkey.key = "F9".into();
+        next.hotkey_backend = kotone_core::settings::HotkeyBackend::Llhook;
         assert!(hotkey_registration_changed(&old, &next));
     }
 

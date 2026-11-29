@@ -1,13 +1,13 @@
 <script lang="ts" module>
-  export type OnboardingNext = "chat" | "voiceInput" | "voiceGuide";
+  export type OnboardingNext = "chat" | "voiceInput";
 </script>
 
 <script lang="ts">
   /*
    * 引导（ADR 028）。两种开头：
    * - 新用户（mode="new"）：欢迎（W1）→ 填 DeepSeek Key（W2）→ 已连接、设呼叫键（W3）→ 聊天页，
-   *   输入框里放好“你能做什么？”。“只想用语音输入？”进语音输入子板块的引导（V 路径），
-   *   “稍后配置”进聊天页的 Key 卡片（D14）。
+   *   输入框里放好“你能做什么？”。“稍后配置”进聊天页的 Key 卡片（D14）。
+   *   （“只想用语音输入？”进语音输入引导的 V 路径随语音输入删掉了，ADR 056。）
    * - 0.1.x 升级用户（mode="upgrade"）：升级欢迎（W4），“继续使用语音输入法”最醒目，什么都不改；
    *   “添加 DeepSeek Key，认识琴音”走 W2 → W3，但不动语音识别（D6）。
    * 参照 DeepSeek Harness 的首启欢迎窗：两个入口、一个密码框、保存并继续 / 稍后配置 / 返回。
@@ -16,8 +16,6 @@
   import { onDestroy, onMount, untrack } from "svelte";
   import {
     checkHotkey,
-    listModels,
-    listProfiles,
     setHotkey,
     updateSettings,
   } from "../../lib/ipc";
@@ -25,7 +23,6 @@
   import { hotkeyLabel } from "../../lib/hotkeyCombo";
   import { firstConflictName } from "../../lib/hotkeyNames";
   import { errText, settingsStore, toast } from "../../lib/stores/ui";
-  import { runtimeStore } from "../../lib/stores/runtime";
   import type { DeepSeekSetupResult } from "../../lib/deepseekSetup";
   import DeepSeekKeyForm from "../../lib/components/DeepSeekKeyForm.svelte";
   import heroOnboarding from "../../assets/brand/hero-onboarding.webp";
@@ -51,28 +48,9 @@
   /** 默认呼叫键（新用户本来就是 Ctrl + ~；单独的 ~ 是英雄联盟的“只攻击英雄”键）。 */
   const RECOMMENDED_CALL_KEY = "Ctrl+Backquote";
 
-  // ---------- 升级欢迎：读他现在的语音输入设置 ----------
-  let summary = $state<{ hotkey: string; mode: string; asr: string; asrOnline: boolean; game: string } | null>(null);
-  const modeNames: Record<string, string> = { "push-to-talk": m.shell_onboarding_mode_push_to_talk(), dictation: m.shell_onboarding_mode_dictation(), "one-shot": m.shell_onboarding_mode_one_shot(), solo: m.shell_onboarding_mode_solo() };
-  onMount(async () => {
-    if (mode !== "upgrade") return;
-    const settings = $settingsStore;
-    if (!settings) return;
-    try {
-      const [models, profiles] = await Promise.all([listModels(), listProfiles()]);
-      const modelId = $runtimeStore?.modelId || settings.activeModelId;
-      const model = models.find((item) => item.id === modelId);
-      summary = {
-        hotkey: hotkeyLabel(settings.hotkey.key),
-        mode: modeNames[settings.interactionMode ?? ""] ?? (settings.hotkey.mode === "hold" ? m.shell_onboarding_mode_push_to_talk() : m.shell_onboarding_mode_toggle()),
-        asr: model?.displayName.replace(/（.*$/, "") ?? m.shell_onboarding_asr_fallback_name(),
-        asrOnline: model?.backend === "remote",
-        game: profiles.find((item) => item.id === settings.activeProfileId)?.displayName ?? m.shell_onboarding_game_generic(),
-      };
-    } catch {
-      summary = null;
-    }
-  });
+  // ---------- 升级欢迎（老用户模式，第 3 期删）----------
+  // 以前这里读他现在的语音输入设置（说话键、方式、识别、游戏）写一行摘要；说话键和方式的设置随语音输入删掉了（ADR 056），
+  // 摘要不再算，只显示“都和以前一样”那一句。
 
   async function keepVoiceInput() {
     if (saving) return;
@@ -88,14 +66,12 @@
     }
   }
 
-  async function finishWithoutKey(next: "chat" | "voiceGuide") {
+  async function finishWithoutKey(next: "chat") {
     if (saving) return;
     saving = true;
     try {
-      // “稍后配置”记为引导完成（D14）；“只想用语音输入？”以后打开落在语音输入（D13）。
-      settingsStore.set(await updateSettings({ ui: next === "voiceGuide"
-        ? { firstRunCompleted: true, startPage: "voiceInput" }
-        : { firstRunCompleted: true } }));
+      // “稍后配置”记为引导完成（D14）。（“只想用语音输入？”随语音输入删掉了，ADR 056）
+      settingsStore.set(await updateSettings({ ui: { firstRunCompleted: true } }));
       onDone(next);
     } catch (error) {
       toast(false, errText(error));
@@ -207,8 +183,8 @@
             data-testid="onboarding-add-key" onclick={() => (step = "key")}>{m.shell_onboarding_add_key()}</button>
           <p class="mt-2 mb-0 text-center text-[11px] text-muted-foreground">{m.shell_onboarding_key_covers_all()}</p>
           <div class="mt-5 flex items-center justify-between">
-            <button class="text-xs text-primary underline-offset-2 hover:underline disabled:opacity-50" data-testid="onboarding-voice-only"
-              disabled={saving} onclick={() => void finishWithoutKey("voiceGuide")}>{m.shell_onboarding_voice_only()}</button>
+            <!-- “只想用语音输入？”（进语音输入的引导）随语音输入删掉了（ADR 056） -->
+            <span></span>
             <button class="text-xs text-muted-foreground hover:text-foreground/90 disabled:opacity-50" data-testid="onboarding-later"
               disabled={saving} onclick={() => void finishWithoutKey("chat")}>{m.shell_setup_later()}</button>
           </div>
@@ -225,16 +201,7 @@
         </div>
         <div class="mt-5 rounded-2xl border border-hairline bg-card/70 px-4 py-3" data-testid="onboarding-upgrade-summary">
           <p class="m-0 text-sm font-semibold">{m.shell_onboarding_upgrade_voice_unchanged()}</p>
-          {#if summary}
-            <p class="mt-1 mb-0 text-xs leading-relaxed text-muted-foreground">
-              {m.shell_onboarding_upgrade_summary({ hotkey: summary.hotkey, mode: summary.mode, recognition: summary.asrOnline ? m.shell_onboarding_asr_online() : m.shell_onboarding_asr_local(), model: summary.asr, game: summary.game })}
-            </p>
-            {#if summary.asrOnline}
-              <p class="mt-1 mb-0 text-xs text-primary">{m.shell_onboarding_upgrade_online_hint()}</p>
-            {/if}
-          {:else}
-            <p class="mt-1 mb-0 text-xs text-muted-foreground">{m.shell_onboarding_upgrade_summary_fallback()}</p>
-          {/if}
+          <p class="mt-1 mb-0 text-xs text-muted-foreground">{m.shell_onboarding_upgrade_summary_fallback()}</p>
         </div>
         <button class="mt-5 w-full rounded-xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition hover:brightness-110 disabled:opacity-50"
           data-testid="onboarding-keep-voice" disabled={saving} onclick={() => void keepVoiceInput()}>{m.shell_onboarding_keep_voice_input()}</button>

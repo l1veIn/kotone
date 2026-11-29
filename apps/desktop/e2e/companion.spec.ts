@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openChat, openSettingsTab, openVoiceInput } from "./nav";
+import { openChat, openSettingsTab, openElsewhere } from "./nav";
 
 async function addConnection(page: import("@playwright/test").Page) {
   await page.getByTestId("settings-nav-advanced").click();
@@ -50,7 +50,7 @@ test("quick commands moved to 设置 → 热键, and online OCR shows the upload
   await expect(companion.getByTestId("companion-quick-goto")).toBeVisible();
 
   await page.evaluate(async () => (await import("/src/lib/ipc.ts")).updateSettings({ ocr: { activeModelId: "deepseek-ocr" } }));
-  await openVoiceInput(page);
+  await openElsewhere(page);
   await openSettingsTab(page, "call");
   await expect(page.getByTestId("companion-upload-warning")).toContainText("上传");
   await expect(page.getByTestId("companion-status")).toHaveText("看游戏聊天已就绪。");

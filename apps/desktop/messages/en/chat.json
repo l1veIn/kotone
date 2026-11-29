@@ -344,8 +344,6 @@
   "chat_ready_fix_failed": "Couldn't fix it: {error}",
   "chat_other_provider": "Using another provider?",
   "chat_open_connections": "Settings → API connections",
-  "chat_voice_only": "Only want voice input?",
-  "chat_back_to_voice": "Back to voice input",
   "chat_local_asr_status": "Local speech recognition · {status}",
   "chat_local_asr_retry": "Retry",
   "chat_local_asr_start": "Start",

@@ -9,11 +9,7 @@ mod companion;
 mod exits;
 mod floating;
 mod foundation;
-mod history_cmd;
-mod overlay;
-mod overlay_window;
 mod plugins;
-mod runtime_cmd;
 mod startup;
 mod system_cmd;
 mod tray;
@@ -25,10 +21,7 @@ pub(crate) use foundation::diagnostics_cmd::*;
 pub(crate) use foundation::events::*;
 pub(crate) use foundation::models_cmd::*;
 pub(crate) use foundation::settings_cmd::*;
-pub(crate) use history_cmd::*;
-pub(crate) use overlay_window::*;
 pub(crate) use plugins::game_library::profiles_cmd::*;
-pub(crate) use runtime_cmd::*;
 pub(crate) use startup::*;
 pub(crate) use system_cmd::*;
 pub(crate) use window::*;
@@ -44,19 +37,14 @@ use kotone_core::inject::{FocusBackend, Injector};
 use kotone_core::profile::{
     self, format_hotwords_export, GameProfile, HotwordMergeReport, ProfileDeleteOutcome,
 };
-use kotone_core::settings::{
-    self, OverlayConfig, OverlayPosition, OverlayStyle, OverlayVisibility, Settings,
-    SettingsRepository,
-};
+use kotone_core::settings::{self, Settings, SettingsRepository};
 use kotone_core::{log, process_log};
 use kotone_platform_windows::inject::{WinFocusBackend, WindowsInjector};
 use kotone_platform_windows::{
     audio as platform_audio, autostart, elevation, fullscreen, playback,
 };
-use kotone_plugin_voice_input::VoiceInputExt;
 use kotone_stt::hearing::audio::AudioDevice;
-use kotone_stt::hearing::interaction::effective_hotkey_mode;
-use kotone_stt::hearing::orchestrator::{Emitter, Orchestrator, OrchestratorState};
+use kotone_stt::hearing::orchestrator::{Emitter, Orchestrator};
 use kotone_stt::hearing::stt::{EngineInfo, EngineRegistry};
 use kotone_stt::model;
 
@@ -116,11 +104,11 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        // 关闭按钮不退出应用：main / overlay 窗口 CloseRequested 一律转 hide（托盘常驻）；
+        // 关闭按钮不退出应用：main / 弹幕窗口 CloseRequested 一律转 hide（托盘常驻）；
         // 仅托盘菜单「退出」（app.exit）真正结束进程。
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if matches!(window.label(), "overlay" | "danmaku") {
+                if window.label() == "danmaku" {
                     if let Some(win) = window.app_handle().get_webview_window(window.label()) {
                         hide_window(&win);
                     }
@@ -217,13 +205,11 @@ pub fn run() {
             let processors = Arc::new(processor_registry);
             let emitter: Arc<dyn Emitter> = Arc::new(TauriEmitter {
                 app: app.handle().clone(),
-                vis_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-                hidden_for_companion: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             });
             let injector: Arc<dyn Injector> = Arc::new(WindowsInjector);
             let focus: Arc<dyn FocusBackend> = Arc::new(WinFocusBackend);
-            // 发到游戏的唯一入口和那一把输入锁（ADR 041 D4）：语音输入（经编排器）、game_chat.send、
-            // 自动化的 chat()、game.act、按键程序共用这一份。
+            // 发到游戏的唯一入口和那一把输入锁（ADR 041 D4）：game_chat.send、自动化的 chat()、game.act、
+            // 按键程序共用这一份。
             let game_chat = kotone_core::send_to_game::GameChat::new(
                 injector.clone(),
                 focus.clone(),
@@ -263,19 +249,9 @@ pub fn run() {
                 kotone_core::hotkey_options::hearing_ready_cell(),
             ));
             #[allow(unused_mut)] // vad-silero feature 关闭时无可变接线
-            let mut orchestrator = Orchestrator::new(
-                settings.clone(),
-                engines.clone(),
-                audio_backend,
-                injector.clone(),
-                focus,
-                emitter,
-            )
-            // 听写听到以后（文字处理、发送、识别记录）：语音输入插件
-            .with_processors(processors.clone())
-            .with_secrets(secrets.clone())
-            .with_settings_repository(settings_repository.clone())
-            .with_send_to_game(game_chat.clone());
+            let mut orchestrator =
+                Orchestrator::new(settings.clone(), engines.clone(), audio_backend, emitter)
+                    .with_secrets(secrets.clone());
             if let Ok(scheduler) = &assistant_runtime.scheduler {
                 orchestrator = orchestrator
                     .with_assistant(assistant_runtime.handler.clone(), scheduler.clone());
@@ -311,7 +287,6 @@ pub fn run() {
             app.manage(HotkeyManager::new(app.handle(), orchestrator.clone()));
             app.manage(HearingManager::new(hearing));
             app.manage(ResourceMonitor(Mutex::new(sysinfo::System::new())));
-            app.manage(overlay::OverlayManager::default());
             app.manage(assistant_runtime);
             app.manage(foundation::speech_models::SpeechModelManager::default());
             app.manage(foundation::ocr_engines::OcrEngines::new(app.handle()));
@@ -355,7 +330,7 @@ pub fn run() {
             // 启动时的窗口（设置、弹幕、气泡）在全部状态 manage() 之后才建：页面一加载就会发 IPC，
             // 走快速 IPC（ipc.localhost）时可能早于 setup 结束到达，命令取不到状态会崩溃。
             create_startup_windows(app.handle(), companion_enabled);
-            for label in ["main", "overlay", "danmaku"] {
+            for label in ["main", "danmaku"] {
                 if let Some(win) = app.get_webview_window(label) {
                     harden_webview(&win);
                 }
@@ -370,8 +345,6 @@ pub fn run() {
                     }
                 }
             }
-            overlay::reconcile(app.handle(), false);
-
             // 应用级热键（启动 / 停止 Kotone）：runtime 未运行时也必须生效，
             // 故在启动阶段就落到低级钩子上（未配置时空操作，不安装钩子）。
             {
@@ -387,12 +360,7 @@ pub fn run() {
                 let hearing_manager = app.state::<HearingManager>();
                 let _configuration = hearing_manager.configuration_guard();
                 let current = settings.read().unwrap().clone();
-                if let Err(e) = manager.register_with_settings(
-                    app.handle(),
-                    &current.hotkey.key,
-                    effective_hotkey_mode(&current),
-                    &current,
-                ) {
+                if let Err(e) = manager.register_with_settings(app.handle(), &current) {
                     log::log(&format!("startup hotkey register failed: {e}"));
                 }
             }
@@ -430,8 +398,6 @@ pub fn run() {
             log_frontend_error,
             get_startup_options,
             get_settings,
-            get_overlay_health,
-            get_overlay_state,
             list_post_processors,
             list_connection_presets,
             list_connections,
@@ -456,10 +422,6 @@ pub fn run() {
             get_profile_icon,
             console_chat_status,
             console_chat_set,
-            save_overlay_position,
-            drag_overlay,
-            overlay_pointer_enter,
-            overlay_give_back,
             get_elevation_status,
             get_hotkey_status,
             check_input_environment,
@@ -491,18 +453,8 @@ pub fn run() {
             set_models_dir,
             delete_model,
             open_models_dir,
-            open_history_dir,
             open_external,
-            get_history,
-            clear_history,
-            delete_history_record,
-            read_history_audio,
             get_resource_usage,
-            confirm_send,
-            cancel_session,
-            runtime_cmd::voice_input_trial_begin,
-            runtime_cmd::voice_input_trial_finish,
-            runtime_cmd::voice_input_trial_cancel,
             companion::assistant::list_speech_voices,
             companion::assistant::preview_reminder,
             foundation::speech_cmd::speech_providers,

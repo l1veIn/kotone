@@ -6,10 +6,9 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use kotone_core::log;
 use kotone_core::profile::{self, GameProfile};
-use kotone_core::settings::OverlayVisibility;
 use kotone_platform_windows::{elevation, fullscreen, inject as platform_inject};
 
-use crate::{hide_window, show_window_no_focus, SharedState};
+use crate::SharedState;
 
 /// 游戏兼容状态：提权链路 + 当前激活 profile 是否处于独占全屏。
 #[derive(Debug, Clone, serde::Serialize)]
@@ -164,9 +163,9 @@ pub(crate) fn watch_input_refusals(app: AppHandle) {
         });
 }
 
-/// 设置窗口隐藏/停留在其它分页时仍监控活动游戏。检测到独占
-/// 全屏后立即隐藏浮窗并发事件；离开全屏后，只恢复用户明确选择的
-/// Always 模式。任务随 AppHandle 生命周期结束，不持有任何设置锁跨 await。
+/// 设置窗口隐藏/停留在其它分页时仍监控活动游戏。检测到独占全屏后发事件（设置页记住提示）。
+/// （原来还会藏起语音输入的输入条，输入条删了，ADR 056 第 2 期。）任务随 AppHandle 生命周期结束，
+/// 不持有任何设置锁跨 await。
 pub(crate) fn start_fullscreen_monitor(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut warned = false;
@@ -178,24 +177,13 @@ pub(crate) fn start_fullscreen_monitor(app: AppHandle) {
             let is_fullscreen = active_game_fullscreen(&state) == Some(true);
             if is_fullscreen && !warned {
                 warned = true;
-                if let Some(win) = app.get_webview_window("overlay") {
-                    hide_window(&win);
-                }
                 let _ = app.emit(
                     "kotone://fullscreen-warning",
                     serde_json::json!({ "exclusiveFullscreen": true }),
                 );
-                log::log("exclusive fullscreen game detected: overlay hidden");
+                log::log("exclusive fullscreen game detected");
             } else if !is_fullscreen && warned {
                 warned = false;
-                let should_restore = state.settings.read().unwrap().overlay.visibility
-                    == OverlayVisibility::Always
-                    && super::hearing::ready_cached();
-                if should_restore {
-                    if let Some(win) = app.get_webview_window("overlay") {
-                        show_window_no_focus(&win);
-                    }
-                }
             }
         }
     });

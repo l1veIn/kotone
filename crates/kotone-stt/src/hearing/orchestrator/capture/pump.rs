@@ -31,16 +31,11 @@ pub(super) struct CapturePump {
     pub(super) key_held: Arc<AtomicBool>,
     /// 取消标记：收尾时 session.cancel() 还是交还 session
     pub(super) cancelled: Arc<AtomicBool>,
-    /// 录音的旁听者，按登记顺序通知（评测录档在前、识别记录在后）
-    pub(super) observers: Vec<Arc<dyn CaptureObserver>>,
     pub(super) emitter: Arc<dyn Emitter>,
     pub(super) case_id: String,
     pub(super) vad_degrade: Arc<VadDegradeSignal>,
     pub(super) max_session_duration: Duration,
     pub(super) first_partial_seen: bool,
-    /// VAD 帧的累计采样偏移（相对 audio_pcm 起点；帧在流中连续，
-    /// 与 chunk 边界无关，每切出一帧 +VAD_FRAME_SAMPLES）
-    pub(super) vad_frame_pos: usize,
     /// 自引用（Weak）：VAD 判停 / 设备故障时回调 end / cancel / abort
     pub(super) me: Option<std::sync::Weak<Orchestrator>>,
     /// begin 持有 op；所有异步结束回调必须携带本次即将发布的会话代际。
@@ -143,11 +138,8 @@ impl CapturePump {
         Ok(())
     }
 
-    /// 一块 PCM：先给旁听者（评测录档、识别记录草稿），再喂 STT session，顺序固定。
+    /// 一块 PCM 喂给 STT session。
     fn feed_pcm(&mut self, c: &[f32]) -> Result<(), String> {
-        for observer in &self.observers {
-            observer.on_pcm(c);
-        }
         self.session.push_audio(c)
     }
 
@@ -168,16 +160,6 @@ impl CapturePump {
         for frame in splitter.push(c) {
             match vad.push_frame(&frame) {
                 Ok(speech) => {
-                    if speech {
-                        // 语音判定：告诉旁听者这一帧的区间
-                        // （识别记录据此标记「开过口」、裁剪历史音频）
-                        for observer in &self.observers {
-                            observer.on_speech_frame(
-                                self.vad_frame_pos,
-                                self.vad_frame_pos + crate::hearing::vad::VAD_FRAME_SAMPLES,
-                            );
-                        }
-                    }
                     decision = tracker.push(speech);
                     // 自动的键还按着：说完了、一直没开口都不算（松开时由热键决定，ADR 054）
                     if self.key_held.load(Ordering::SeqCst) {
@@ -192,7 +174,6 @@ impl CapturePump {
                     break;
                 }
             }
-            self.vad_frame_pos += crate::hearing::vad::VAD_FRAME_SAMPLES;
         }
         if let Some(e) = failed {
             kotone_core::log::log(&format!(
@@ -249,9 +230,6 @@ impl CapturePump {
     fn on_stt_event(&mut self, ev: Option<SttEvent>) {
         match ev {
             Some(SttEvent::Partial { text }) => {
-                for observer in &self.observers {
-                    observer.on_partial(&text);
-                }
                 if !self.first_partial_seen {
                     self.first_partial_seen = true;
                     self.emitter.emit(
@@ -298,19 +276,6 @@ impl CapturePump {
         // 取消路径下接收端已 drop，send 失败则 session 随之释放
         let _ = session_tx.send(session);
     }
-}
-
-/// 评测录档：录下全部 PCM 和每个 partial 的时间线；不看 VAD 段落。
-impl CaptureObserver for crate::hearing::eval::SessionRecorder {
-    fn on_pcm(&self, chunk: &[f32]) {
-        self.push_pcm(chunk);
-    }
-
-    fn on_partial(&self, text: &str) {
-        self.push_partial(text);
-    }
-
-    fn on_speech_frame(&self, _start: usize, _end: usize) {}
 }
 
 /// 录音错误通道；没有错误通道（mock/测试）时永不完成，不影响 select 的其它分支。

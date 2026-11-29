@@ -14,7 +14,6 @@
     getModelsDir,
     setModelsDir,
     openModelsDir,
-    openHistoryDir,
     openExternal,
     cancelDownload,
     getModelInstallGuide,
@@ -77,8 +76,6 @@
   const downloadingAny = $derived(Object.keys(dlProgress).length > 0);
   const dirDraftError = $derived(modelsDirPathError(dirDraft.trim()));
   const currentModelsDirError = $derived(dirInfo ? modelsDirPathError(dirInfo.dir) : null);
-  const historyDirLabel = $derived($settingsStore?.history.dir.trim() || "~/.kotone/history");
-  const historyDirCustom = $derived(Boolean($settingsStore?.history.dir.trim()));
 
   const visibleModels = $derived(models.filter((model) => model.engineId !== "mock-stream"));
 
@@ -172,20 +169,6 @@
       return;
     }
     dirDraft = sel;
-  }
-
-  async function onChangeHistoryDir() {
-    const sel = await openDialog({ directory: true, title: m.system_models_history_dir_dialog_title() }).catch(() => null);
-    if (!sel) return;
-    await patchSettings({ history: { dir: sel } }, m.system_models_history_dir_changed());
-  }
-
-  async function onOpenHistoryDir() {
-    try {
-      await openHistoryDir();
-    } catch (e) {
-      toast(false, m.system_models_open_dir_failed({ error: errText(e) }));
-    }
   }
 
   async function onDownload(id: string) {
@@ -421,22 +404,6 @@
         </p>
       {/if}
     {/if}
-  </div>
-  <div class="py-3.5">
-    <p class="m-0 text-[13px] font-medium text-foreground">{m.system_models_history_dir_label()}</p>
-    <div class="mt-2 flex items-center gap-2">
-      <span class="min-w-0 flex-1 truncate rounded-lg border border-hairline bg-muted/40 px-2.5 py-1.5 text-xs text-foreground/80">
-        {historyDirLabel}{historyDirCustom ? "" : m.system_common_default_suffix()}
-      </span>
-      <Button variant="outline" size="sm" onclick={() => void onChangeHistoryDir()}>{m.system_models_change_button()}</Button>
-      {#if historyDirCustom}
-        <Button variant="ghost" size="sm" onclick={() => void patchSettings({ history: { dir: "" } }, m.system_models_history_dir_reset_done())}>{m.system_common_restore_default()}</Button>
-      {/if}
-      <Button variant="outline" size="sm" onclick={() => void onOpenHistoryDir()}>{m.system_models_open_dir_button()}</Button>
-    </div>
-    <p class="mt-2 mb-0 text-xs text-muted-foreground">
-      {m.system_models_history_dir_hint()}
-    </p>
   </div>
 </SettingsSection>
 

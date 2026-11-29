@@ -1,7 +1,7 @@
 use super::*;
 
 impl Orchestrator {
-    /// 结束会话：finalize → autoSend 分流（§6 发送时序上半段）
+    /// 结束会话：finalize → 交给她（§6 时序上半段）
     pub async fn end(&self) -> Result<(), String> {
         self.end_inner(None, None).await
     }
@@ -30,8 +30,6 @@ impl Orchestrator {
                 .take()
                 .ok_or_else(|| "会话句柄缺失（内部错误）".to_string())?;
             inner.state = OrchestratorState::Transcribing;
-            // 当前任务可能就是宽限任务；取走句柄不 abort，避免中途丢掉 finalize。
-            inner.release_grace_task = None;
             let gen = inner.gen;
             drop(inner);
             self.emit_state(OrchestratorState::Transcribing, None);
@@ -50,12 +48,12 @@ impl Orchestrator {
             Some(rx) => match rx.await {
                 Ok(s) => s,
                 Err(_) => {
-                    self.fail(gen, "录音线程异常结束", None);
+                    self.fail(gen, "录音线程异常结束");
                     return Err("录音线程异常结束".into());
                 }
             },
             None => {
-                self.fail(gen, "会话句柄缺失（内部错误）", None);
+                self.fail(gen, "会话句柄缺失（内部错误）");
                 return Err("会话句柄缺失".into());
             }
         };
@@ -80,116 +78,54 @@ impl Orchestrator {
 
         match result {
             Ok(t) => {
-                // 空转录绝不能继续注入（空文本会导致只敲聊天键），并保留足够的
-                // 脱敏指标供诊断。普通模式进入 Error 告知用户；solo 连续模式仍
-                // 直接续录，避免把一句静音打断变成必须手动恢复的错误状态。
+                // 空转录不交给她，并保留足够的脱敏指标供诊断；进入 Error 告知用户。
                 if t.text.trim().is_empty() {
-                    let audio_ms = self.heard_audio_ms();
                     self.emit_process(
                         "transcript_empty",
                         json!({
                             "outcome": "empty",
                             "durationMs": t.latency_ms as u64,
-                            "audioMs": audio_ms,
                             "textChars": 0
                         }),
                     );
-                    // 录档句柄直接 drop（不落盘）；history 草稿清掉不写记录
-                    drop(active.recorder.take());
-                    let continuous = self.continuous_session();
-                    // 块作用域收窄 MutexGuard（绝不跨 await 持锁）。非连续模式保留
-                    // Error，让用户明确知道这次没有识别到可发送文字。
+                    // 块作用域收窄 MutexGuard（绝不跨 await 持锁）
                     {
                         let _op = self.op.lock().await;
                         let mut inner = self.inner.lock().unwrap();
                         if inner.gen != gen {
                             return Ok(());
                         }
-                        self.discard_record();
-                        inner.state = if continuous {
-                            OrchestratorState::Idle
-                        } else {
-                            OrchestratorState::Error
-                        };
+                        inner.state = OrchestratorState::Error;
                     }
-                    if continuous {
-                        self.emit_state(OrchestratorState::Idle, None);
-                        // solo 连续模式：立即开下一段（同 schedule_idle 的 continuous 处理；
-                        // begin 失败走自身 toast_error 收尾；续录不重复播「录制音」
-                        let _ = self.begin_resumed(active.purpose, gen).await;
-                    } else {
-                        self.emit_state(
-                            OrchestratorState::Error,
-                            Some(json!({
-                                "message": "未识别到语音，请按住热键后再说一遍",
-                                "audioMs": audio_ms
-                            })),
-                        );
-                    }
+                    self.emit_state(
+                        OrchestratorState::Error,
+                        Some(json!({ "message": "未识别到语音，请按住热键后再说一遍" })),
+                    );
                     return Ok(());
                 }
-                if active.purpose == SessionPurpose::Assistant {
-                    let received_at_ms = kotone_core::reminders::now_ms();
-                    let request = {
-                        let _op = self.op.lock().await;
-                        let mut inner = self.inner.lock().unwrap();
-                        if inner.gen != gen || inner.state != OrchestratorState::Transcribing {
-                            return Ok(());
-                        }
-                        let request = AssistantRequest {
-                            session_id: inner.process_case_id.clone().unwrap_or_default(),
-                            text: t.text,
-                            received_at_ms,
-                        };
-                        if inner
-                            .session_policy
-                            .is_some_and(|policy| policy.post == PostFinalize::PreviewConfirm)
-                        {
-                            let text = request.text.clone();
-                            inner.pending_text = Some(PendingText::Assistant(request));
-                            inner.state = OrchestratorState::Preview;
-                            drop(inner);
-                            self.emit_state(
-                                OrchestratorState::Preview,
-                                Some(json!({ "text": text })),
-                            );
-                            return Ok(());
-                        }
-                        request
-                    };
-                    return self.run_assistant(gen, request).await;
-                }
-                self.emit_process(
-                    "transcript_ready",
-                    json!({
-                        "outcome": "success",
-                        "durationMs": t.latency_ms as u64,
-                        "textChars": t.text.chars().count() as u64
-                    }),
-                );
-                // 识别记录补齐 finalize 产物、历史音频独立落盘（语音输入）
-                self.on_transcribed(t.latency_ms as u64);
-                // eval 录档落盘（wav + partial 时间线 + 指标）；失败静默记日志不阻断流程
-                if let Some(rec) = active.recorder.take() {
-                    match rec.finish(&t.text, t.latency_ms as u64) {
-                        Ok(saved) => {
-                            kotone_core::log::log(&format!("eval 录档完成: {}", saved.session_id))
-                        }
-                        Err(e) => kotone_core::log::log(&format!("eval 录档失败（忽略）: {e}")),
+                let received_at_ms = kotone_core::reminders::now_ms();
+                let request = {
+                    let _op = self.op.lock().await;
+                    let inner = self.inner.lock().unwrap();
+                    if inner.gen != gen || inner.state != OrchestratorState::Transcribing {
+                        return Ok(());
                     }
-                }
-                // 听到了一句：交给语音输入（文字处理，然后预览或发送）
-                self.on_heard(gen, t.text).await?;
+                    AssistantRequest {
+                        session_id: inner.process_case_id.clone().unwrap_or_default(),
+                        text: t.text,
+                        received_at_ms,
+                    }
+                };
+                self.run_assistant(gen, request).await
             }
             Err(e) => {
                 self.emit_process(
                     "recognize_failed",
                     json!({ "outcome": "error", "errorCode": "STT_FINALIZE_FAILED" }),
                 );
-                self.fail(gen, &e, None);
-                return Err(e);
+                self.fail(gen, &e);
+                Err(e)
             }
         }
-        Ok(())
     }
 }

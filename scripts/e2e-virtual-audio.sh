@@ -52,7 +52,6 @@ else
     echo "采集设备: $cable_capture"
     # 改的是隔离的配置（KOTONE_HOME），不碰玩家的
     $CLI config set audioDeviceId "$cable_capture" || fail=1
-    $CLI config set autoSend false || fail=1
 
     $CLI listen --no-hotkey --duration 6 --engine "$ENGINE" > "$TMP/cable.jsonl" 2>&1 &
     listen_pid=$!
@@ -62,8 +61,9 @@ else
     code=$?
     echo "退出码: $code（0=成功）"
 
-    # 经声卡回路时第一个字可能被吞（“对面”→“免”），只查后半句；listen 不带 --send：只识别到预览，不往前台窗口打字
-    if grep -qF "打野在下路" "$TMP/cable.jsonl" && grep -qF '"state":"preview"' "$TMP/cable.jsonl"         && ! grep -qF '"state":"sending"' "$TMP/cable.jsonl" && [ $code -eq 0 ]; then
+    # 经声卡回路时第一个字可能被吞（“对面”→“免”），只查后半句；listen 只打印听到的话（"event":"heard"），
+    # 不往任何窗口打字（语音输入删了，ADR 056 第 2 期）
+    if grep -qF "打野在下路" "$TMP/cable.jsonl" && grep -qF '"event":"heard"' "$TMP/cable.jsonl" && [ $code -eq 0 ]; then
         echo "路径 2 PASS：经虚拟声卡回路识别出「…打野在下路」，没有打字"
     else
         echo "路径 2 FAIL（JSONL 见 $TMP/cable.jsonl）"

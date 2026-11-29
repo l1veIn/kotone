@@ -14,7 +14,6 @@ test = false
 
 [dependencies]
 kotone-core.workspace = true
-kotone-postprocess.workspace = true
 kotone-stt.workspace = true
 kotone-platform-windows.workspace = true
 # tools 子命令：直连已运行桌面实例的工具服务客户端
@@ -24,8 +23,6 @@ kotone-ocr.workspace = true
 # music 子命令：网易云音乐真网络冒烟（搜歌、取链接、扫码登录、放几秒）
 # 放歌插件的网易云接口和播放器（`kotone music`，开发时试用）
 kotone-plugin-music.workspace = true
-# listen 子命令：听写听到以后（文字处理、打字、识别记录）在语音输入插件里
-kotone-plugin-voice-input.workspace = true
 # plugin check 子命令：插件作者发布前的检查（和宿主读第三方插件用同一份代码，ADR 047 D4 第 7 条）
 kotone-remote-plugin.workspace = true
 base64 = "0.22"

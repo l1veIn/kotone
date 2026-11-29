@@ -43,7 +43,7 @@
   import ReadyChecklist from "../../../../lib/agentChat/ReadyChecklist.svelte";
   import { chatNarrow, RIGHT_SIDEBAR_MIN_CHAT } from "../../../../lib/stores/rightSidebar";
 
-  let { ready, active, legacy = false, connections, modelRequest = 0, onOpenTalk, onOpenConnections, onKeyConnected, onBackToVoice }: {
+  let { ready, active, legacy = false, connections, modelRequest = 0, onOpenTalk, onOpenConnections, onKeyConnected }: {
     /** 角色的 AI 连接已选好、有密钥。 */
     ready: boolean;
     active: boolean;
@@ -58,7 +58,6 @@
     onOpenConnections: () => void;
     /** Key 卡片连好了：接着设呼叫键（引导的“已连接”页）。 */
     onKeyConnected: (result: DeepSeekSetupResult) => void;
-    onBackToVoice: () => void;
   } = $props();
 
   const chat = useAgentChat();
@@ -243,9 +242,6 @@
         <div class="mb-4 rounded-full shadow-[0_0_40px_-8px_var(--color-primary)]"><KotoneAvatar size={72} mood="asking" custom={$customAvatar} faces={$roleFaces} letter={$avatarLetter} /></div>
         <DeepSeekKeyForm variant="card" testid="chat-key" onConnected={onKeyConnected} />
         <p class="mt-4 mb-0 text-xs text-muted-foreground">{m.chat_other_provider()}<button class="text-primary hover:underline" data-testid="chat-open-connections" onclick={onOpenConnections}>{m.chat_open_connections()}</button></p>
-        {#if legacy}
-          <p class="mt-1.5 mb-0 text-xs text-muted-foreground">{m.chat_voice_only()}<button class="text-primary hover:underline" data-testid="chat-back-to-voice" onclick={onBackToVoice}>{m.chat_back_to_voice()}</button></p>
-        {/if}
       </div>
     </div>
   {:else if empty}

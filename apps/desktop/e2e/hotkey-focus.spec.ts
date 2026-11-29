@@ -3,15 +3,15 @@ import { openSettingsTab } from "./nav";
 
 test("a configured Tab hotkey does not install a browser-local listener", async ({ page }) => {
   await page.goto("/#/settings?onboarding=never");
-  // 语音输入热键在「设置 → 热键」改（ADR 040 D3）
+  // 热键在「设置 → 热键」改（ADR 040 D3）；以前拿语音输入热键试，语音输入随 ADR 056 删掉了，换成启动 / 停止本地语音识别热键
   await openSettingsTab(page, "hotkeys");
 
-  const input = page.getByTestId("hotkey-input-voice-input.talk");
+  const input = page.getByTestId("hotkey-input-kotone.speech-toggle");
   await input.fill("Tab");
   await input.press("Enter");
-  await expect(page.getByTestId("hotkey-status-voice-input.talk")).toContainText("Tab");
+  await expect(page.getByTestId("hotkey-status-kotone.speech-toggle")).toContainText("Tab");
 
-  const clear = page.getByTestId("hotkey-clear-voice-input.talk");
+  const clear = page.getByTestId("hotkey-clear-kotone.speech-toggle");
   await clear.focus();
   await expect(clear).toBeFocused();
   await page.keyboard.press("Tab");

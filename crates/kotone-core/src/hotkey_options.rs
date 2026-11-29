@@ -1,9 +1,8 @@
-//! 热键表一条上的两样选项（ADR 054）：说话键 / 呼叫键怎么用（`mode`，五种方式），什么时候管用（`when`）。
+//! 热键表一条上的两样选项（ADR 054）：呼叫键怎么用（`mode`，五种方式），什么时候管用（`when`）。
+//! （语音输入的“说话”键跟着语音输入删掉了，ADR 056 第 2 期；ADR 070 重写时再接回来。）
 //!
-//! - **方式**：自动 / 按住说话 / 说一句就走 / 录音笔 / 一直听，两个键一套。全局的方式照旧存在
-//!   `assistant.callMode`（她）和 `interactionMode`（说话）里，旧值不改名；一条上写了 `mode` 就用它。
-//!   第一条的方式就是那两页上选的（[`Settings::set_voice_key_mode`]），说话的“自动”只能写在那一条上
-//!   （`interactionMode` 没有“不认识的值按缺省”的保护，旧版本读到会把整份配置当坏的）。
+//! - **方式**：自动 / 按住说话 / 说一句就走 / 录音笔 / 一直听。全局的方式照旧存在 `assistant.callMode` 里，
+//!   旧值不改名；一条上写了 `mode` 就用它。第一条的方式就是她的「唤醒」页上选的（[`Settings::set_voice_key_mode`]）。
 //! - **什么时候**：`always`（缺省）/ `game`（认得的游戏窗口在最前面）/ `game:<游戏配置 id>`。门关着时这个键原样给前台
 //!   程序。钩子回调里只读一个原子量（[`foreground_game`]），桌面端定时写它。
 
@@ -15,13 +14,10 @@ use serde::{Serialize, Serializer};
 use serde_json::Value;
 
 use crate::assistant::{CallMode, DEFAULT_CALL_IDLE_SECONDS};
-use crate::hotkey::HotkeyMode;
-use crate::hotkey_bindings::{Binding, CMD_CALL, CMD_TALK};
+use crate::hotkey_bindings::{Binding, CMD_CALL};
 use crate::settings::Settings;
 
-// 交互模式预设和“说话键按住还是按一下”：设置里的东西，编排器搬进 kotone-stt 以后留在这里（ADR 056）。
-
-/// 交互模式预设（ADR-006 §2）：config.json `interactionMode` 的可选值
+/// 交互模式预设（ADR-006 §2）：她的会话按哪一种收音（说一句就走 / 录音笔……，`AssistantInteractionMode` 也转成它）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum InteractionMode {
     /// 对讲机：A1 + B1 + C1（按住说话，松手直接发）
@@ -42,40 +38,12 @@ pub enum InteractionMode {
     // hands-free（A3 全时免按）Phase 3
 }
 
-/// 生效的热键模式（单源）：`interaction_mode` 预设优先，缺省回落 `hotkey.mode` 旧字段。
-///
-/// 修复「对讲机模式松开无反应」的根因：预设只管策略（begin/end/post），
-/// 若 LL 钩子仍按旧 `hotkey.mode`（默认 toggle）匹配，push-to-talk 下按 F8 只发
-/// `Toggle` 事件、松开无事件，会话卡死在 Listening（on_hotkey_toggle 的
-/// `end == HotkeyRelease` 分支也不处理再按）。因此钩子注册侧必须用本函数
-/// 推导出的模式，与策略保持同一预设源。
-///
-/// 映射：PushToTalk → Hold（按住开始/松开结束）；Dictation / OneShot / Solo → Toggle
-/// （点按开始，结束分别由再按 / VAD 判停 / 再按停止负责）。
-pub fn effective_hotkey_mode(settings: &Settings) -> HotkeyMode {
-    // 说话的第一个键写了自己的方式（ADR 054）：自动、按住说话要松开那一下
-    if let Some(mode) = settings.binding_mode(CMD_TALK, 1) {
-        return if mode.uses_release() {
-            HotkeyMode::Hold
-        } else {
-            HotkeyMode::Toggle
-        };
-    }
-    match settings.interaction_mode {
-        Some(InteractionMode::PushToTalk) => HotkeyMode::Hold,
-        Some(InteractionMode::Dictation)
-        | Some(InteractionMode::OneShot)
-        | Some(InteractionMode::Solo) => HotkeyMode::Toggle,
-        None => settings.hotkey.mode,
-    }
-}
-
 /// 自动：按住超过这么久（毫秒）算按住说话（`hotkeys.holdMs` 的缺省）。
 pub const DEFAULT_HOLD_MS: u32 = 300;
 /// `hotkeys.holdMs` 能填的范围。
 pub const HOLD_MS_RANGE: RangeInclusive<u32> = 150..=1000;
 
-/// 说话键 / 呼叫键怎么用（ADR 054 第 1 条）。
+/// 呼叫键怎么用（ADR 054 第 1 条）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoiceKeyMode {
     /// 点一下 = 说一句就走；按住超过 `holdMs` = 按住说话。
@@ -86,7 +54,7 @@ pub enum VoiceKeyMode {
     OneShot,
     /// 按一下开始，再按一下结束。
     Dictation,
-    /// 一直听：她是接通通话，语音输入是说一句发一句。
+    /// 一直听：她是接通通话。
     Continuous,
 }
 
@@ -157,31 +125,11 @@ impl VoiceKeyMode {
             Self::Continuous => CallMode::Call,
         }
     }
-
-    pub fn from_interaction(mode: InteractionMode) -> Self {
-        match mode {
-            InteractionMode::PushToTalk => Self::Hold,
-            InteractionMode::Dictation => Self::Dictation,
-            InteractionMode::OneShot => Self::OneShot,
-            InteractionMode::Solo => Self::Continuous,
-        }
-    }
-
-    /// 写进 `interactionMode` 的值；“自动”写不进去（见模块说明）。
-    pub fn to_interaction(self) -> Option<InteractionMode> {
-        Some(match self {
-            Self::Auto => return None,
-            Self::Hold => InteractionMode::PushToTalk,
-            Self::OneShot => InteractionMode::OneShot,
-            Self::Dictation => InteractionMode::Dictation,
-            Self::Continuous => InteractionMode::Solo,
-        })
-    }
 }
 
-/// 带方式的两个命令：呼叫她、说话。
+/// 带方式的命令：呼叫她。
 pub fn is_voice_command(command: &str) -> bool {
-    command == CMD_CALL || command == CMD_TALK
+    command == CMD_CALL
 }
 
 /// 自动：松开时这一下算不算按住说话（按了 `hold_ms` 毫秒以上）。短于它 = 点了一下，接着照说一句就走等说完。
@@ -434,14 +382,13 @@ impl Settings {
             .clamp(*HOLD_MS_RANGE.start(), *HOLD_MS_RANGE.end())
     }
 
-    /// 这个命令的全局方式（那两页上选的）。说话是旧的混合组合（`interactionMode` 为 null）时为 None：照旧的路走。
+    /// 这个命令的全局方式（她的「唤醒」页上选的）。
     pub fn global_voice_mode(&self, command: &str) -> Option<VoiceKeyMode> {
         match command {
             CMD_CALL if self.ui.legacy_upgrade.voice_input_only() => Some(VoiceKeyMode::OneShot),
             CMD_CALL => Some(VoiceKeyMode::from_call(
                 self.assistant.effective_call_mode(),
             )),
-            CMD_TALK => self.interaction_mode.map(VoiceKeyMode::from_interaction),
             _ => None,
         }
     }
@@ -466,8 +413,8 @@ impl Settings {
         (1..=count).any(|nth| self.voice_key_mode(CMD_CALL, nth) == Some(VoiceKeyMode::Continuous))
     }
 
-    /// 选一条的方式（「设置 → 热键」、她）：第一条能写进全局字段就写全局字段、去掉那一条上的 `mode`
-    /// （那两页显示的就是它）；说话的“自动”和第二条起写在那一条上。
+    /// 选一条的方式（「设置 → 热键」、她）：第一条写进全局字段、去掉那一条上的 `mode`
+    /// （「唤醒」页显示的就是它）；第二条起写在那一条上。
     pub fn set_voice_key_mode(
         &mut self,
         command: &str,
@@ -475,7 +422,7 @@ impl Settings {
         mode: VoiceKeyMode,
     ) -> Result<(), String> {
         if !is_voice_command(command) {
-            return Err(format!("「{command}」没有方式可选，只有呼叫键和说话有"));
+            return Err(format!("「{command}」没有方式可选，只有呼叫键有"));
         }
         if nth >= 2 {
             let binding = self
@@ -484,27 +431,13 @@ impl Settings {
             binding.set_mode(Some(mode));
             return Ok(());
         }
-        let global = match command {
-            CMD_CALL => {
-                self.assistant.call_mode = mode.to_call();
-                // 旧配置的“不通话”（callIdleSeconds 0）换成一直听时用缺省的 30 秒（同她的「唤醒」页）
-                if mode == VoiceKeyMode::Continuous && self.assistant.call_idle_seconds == 0 {
-                    self.assistant.call_idle_seconds = DEFAULT_CALL_IDLE_SECONDS;
-                }
-                true
-            }
-            _ => match mode.to_interaction() {
-                Some(interaction) => {
-                    self.interaction_mode = Some(interaction);
-                    true
-                }
-                None => false,
-            },
-        };
-        match self.command_binding_mut(command, 1) {
-            Some(binding) => binding.set_mode((!global).then_some(mode)),
-            None if !global => return Err("先给说话设一个键，再选“自动”".into()),
-            None => {}
+        self.assistant.call_mode = mode.to_call();
+        // 旧配置的“不通话”（callIdleSeconds 0）换成一直听时用缺省的 30 秒（同她的「唤醒」页）
+        if mode == VoiceKeyMode::Continuous && self.assistant.call_idle_seconds == 0 {
+            self.assistant.call_idle_seconds = DEFAULT_CALL_IDLE_SECONDS;
+        }
+        if let Some(binding) = self.command_binding_mut(command, 1) {
+            binding.set_mode(None);
         }
         Ok(())
     }
@@ -560,15 +493,10 @@ impl Settings {
         Ok(())
     }
 
-    /// 那两页改了全局方式（这次修改没动热键表）：第一条上写着的 `mode` 去掉，那边选的就是第一个键的方式。
+    /// 「唤醒」页改了全局方式（这次修改没动热键表）：第一条上写着的 `mode` 去掉，那边选的就是第一个键的方式。
     pub(crate) fn follow_global_voice_modes(&mut self, previous: &Settings) {
         if self.assistant.call_mode != previous.assistant.call_mode {
             if let Some(binding) = self.command_binding_mut(CMD_CALL, 1) {
-                binding.set_mode(None);
-            }
-        }
-        if self.interaction_mode != previous.interaction_mode {
-            if let Some(binding) = self.command_binding_mut(CMD_TALK, 1) {
                 binding.set_mode(None);
             }
         }

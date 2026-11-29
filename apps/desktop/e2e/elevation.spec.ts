@@ -1,7 +1,7 @@
 // 默认以管理员身份运行（ADR 044 D1）：第一次先在窗口里说明一句再弹 UAC；UAC 点了“否”、管理员身份的游戏在前面时
 // 说清楚哪些用不了。浏览器预览里用 `window.__kotoneElevationSeed` 装成 Windows（见 browserMock.ts）。
 import { expect, test, type Page } from "@playwright/test";
-import { openSettingsTab, openVoiceInput } from "./nav";
+import { openSettingsTab } from "./nav";
 
 type Seed = {
   status?: Record<string, unknown>;
@@ -99,9 +99,11 @@ test("UAC 点了“否”、管理员身份的游戏在前面：说清楚哪些�
   await expect(notice).toBeVisible();
   const text = notice.getByTestId("elevation-notice-text");
   await expect(text).toContainText("前面的游戏是以管理员身份运行的，Kotone 不是");
-  for (const part of ["呼叫键", "语音输入热键", "停下热键和 Esc", "快捷指令", "一键喊话", "往游戏里打字"]) {
+  for (const part of ["呼叫键", "停下热键和 Esc", "快捷指令", "一键喊话", "往游戏里打字"]) {
     await expect(text).toContainText(part);
   }
+  // 语音输入随 ADR 056 删掉了，不再提它的热键
+  await expect(text).not.toContainText("语音输入");
   await notice.getByRole("button", { name: "以管理员身份重开" }).click();
   await expect.poll(() => restartCalls(page)).toBe(1);
   await notice.getByRole("button", { name: "知道了" }).click();
@@ -117,13 +119,4 @@ test("已经是管理员身份就不说用不了", async ({ page }) => {
   await open(page, { status: { ...windows, elevated: true, notice: "foreground" }, settings: { adminPromptRevision: 1 } });
   await expect(page.getByTestId("settings-nav-advanced")).toBeVisible();
   await expect(page.getByTestId("elevation-notice")).toHaveCount(0);
-});
-
-test("语音输入页的横幅不再只说文字", async ({ page }) => {
-  await open(page, { status: { ...windows, activeGameElevated: true }, settings: { adminPromptRevision: 1 } });
-  await openVoiceInput(page);
-  await expect(page.getByText("游戏是以管理员身份运行的，Kotone 不是")).toBeVisible();
-  await expect(page.getByText("呼叫键和热键都收不到", { exact: false })).toBeVisible();
-  await page.getByRole("button", { name: "以管理员身份重启" }).click();
-  await expect.poll(() => restartCalls(page)).toBe(1);
 });

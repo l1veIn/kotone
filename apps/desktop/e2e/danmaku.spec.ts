@@ -1,4 +1,4 @@
-import { openSettingsTab, openVoiceInput } from "./nav";
+import { openSettingsTab, openElsewhere } from "./nav";
 import { expect, test, type Page } from "@playwright/test";
 import { screenshot } from "./screenshot.cjs";
 
@@ -264,7 +264,7 @@ test("appearance settings persist speed, font, exact top offset, color and built
   await expect(settings.getByRole("button", { name: "弹幕表情加油", exact: true })).toHaveAttribute("aria-pressed", "true");
   const saved = await page.evaluate(async () => (await import("/src/lib/ipc.ts")).getSettings());
   expect(saved.assistant).toMatchObject({ danmakuSpeedPxPerSec: 240, danmakuFontSize: 40, danmakuTopOffsetPx: 345, danmakuColor: "#00E5FF", danmakuEmote: "cheering" });
-  await openVoiceInput(page, "history");
+  await openElsewhere(page);
   await openSettingsTab(page, "reply");
   await expect(topNumber).toHaveValue("345");
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: "弹幕样式已保存" })).toHaveCount(0);

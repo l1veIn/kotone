@@ -167,7 +167,8 @@ test("b3 · 0.1.x user on Qwen fills the key from the checklist: her connection 
 
 test("b4 · 0.1.x user who kept voice input adds DeepSeek in 「API 连接」: she is switched on, only the call key is left", async ({ page }) => {
   await open(page, "#/settings?mockLegacyUpgrade=dismissed&mockLegacyReminder=qwen");
-  await expect(page.getByTestId("voice-input")).toBeVisible();
+  // 语音输入页随 ADR 056 删掉了：落在聊天页
+  await expect(page.getByTestId("assistant-page")).toBeVisible();
   await addDeepSeekInConnections(page);
   const s = await settingsOf(page);
   expect(s.ui.legacyUpgrade).toBe("notNeeded");
