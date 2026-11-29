@@ -76,7 +76,7 @@ The Kokoro model package also contains `espeak-ng-data`. Model licensing does no
 - Pinned fork source: https://github.com/csukuangfj/espeak-ng/tree/ed530aa113046142eb5115cf2fc9157854d0ffe1
 - GPL version 3 license text in that revision: https://github.com/csukuangfj/espeak-ng/blob/ed530aa113046142eb5115cf2fc9157854d0ffe1/COPYING
 
-Redistribution must account for the actual native runtime and frontend/data licenses, including applicable notice and corresponding-source requirements. Do not describe the complete TTS dependency chain as Apache-only merely because the model weights use Apache-2.0. See `docs/research-tts.md` for the verified package identity and implementation notes.
+Redistribution must account for the actual native runtime and frontend/data licenses, including applicable notice and corresponding-source requirements. Do not describe the complete TTS dependency chain as Apache-only merely because the model weights use Apache-2.0. The verified package identity and implementation notes are in `docs/research-tts.md` at git tag `docs-before-reset`.
 
 ## Settings window UI (frontend)
 
@@ -121,7 +121,7 @@ The AI connection provider presets (names, groups, base URLs, model lists) are d
 
 ## Game computer use (`game.look` / `game.act`, ADR 019)
 
-The design of 琴音's "look at the screen, move the mouse" tools follows the open-source projects below. Kotone re-implements the behaviour in Rust; no upstream source file is copied. What was taken from each project is listed in `docs/adr/019-game-computer-use.md` and in the module headers of `crates/kotone-tools/src/computer_use/` and `apps/desktop/src-tauri/src/computer_use.rs`. Copyright belongs to the respective authors as stated in each repository's license file.
+The design of 琴音's "look at the screen, move the mouse" tools follows the open-source projects below. Kotone re-implements the behaviour in Rust; no upstream source file is copied. What was taken from each project is listed in the module headers of `crates/kotone-tools/src/computer_use/` and `apps/desktop/src-tauri/src/computer_use.rs`. Copyright belongs to the respective authors as stated in each repository's license file.
 
 - Anthropic computer use (action names and parameters, screenshot scaling rule, typing groups of 50 characters with 12 ms gaps): `anthropic-quickstarts` `computer-use-demo/tools/computer.py`, https://github.com/anthropics/anthropic-quickstarts, MIT License; Anthropic computer use tool documentation
 - dsh-computer-use-win (batch rules: validate the whole plan first, stop at the first failure, "Not executed: an earlier action failed.", stopReason, only report "sent", input tag so the player's own input stops the batch, POINT_COVERED, WINDOW_CHANGED, per-app consent): https://github.com/Yu-tao-Li/dsh-computer-use-win, MIT License; and deepseek-harness `packages/experimental/cua`, MIT License

@@ -3,7 +3,7 @@
 // 1. 前端（src/**/*.svelte、*.ts）里不再写中文：文字都在 messages/zh-CN/*.json，用 m.xxx() 取。
 //    注释不算；故意留下的（和后端文字比对的、存进配置的默认值、角色内容）在那一行写 `i18n-ignore` 并说明原因。
 // 2. 术语表“不说”一栏的词，不出现在玩家看得到、模型会照着说的地方：界面文案、气泡和她念的固定的话、
-//    设置说明、系统提示和工具说明、docs/assistant.md、官网。注释、日志、测试不查。
+//    设置说明、系统提示和工具说明、README、官网。注释、日志、测试不查。
 // 3. inlang 插件从 node_modules 读，不从网上拉（编译时不联网、不跑网上下载的代码）。
 import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -225,7 +225,7 @@ test("words the glossary says not to use stay out of everything players see or s
   for (const file of rust) {
     for (const [line, value] of rustStrings(join(repo, file))) check(`${file}:${line}`, value);
   }
-  for (const file of ["docs/assistant.md", "website/src/i18n/zh-CN.json"]) {
+  for (const file of ["README.md", "website/src/i18n/zh-CN.json"]) {
     readFileSync(join(repo, file), "utf8").split(/\r?\n/).forEach((line, index) => check(`${file}:${index + 1}`, line));
   }
   expect(hits).toEqual([]);

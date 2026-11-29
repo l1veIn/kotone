@@ -2,9 +2,9 @@
 
 日期：2026-11-25。状态：**定了**（玩家：“风格不需要我来拍板，你替我决定就好。”）。实现的人照这份做，做的时候发现不合适，改这份文档并写明为什么（原则 26）。
 
-**2026-11-26 改了（[ADR 043](../adr/043-plugin-shape-and-pushes.md) D2、D8、D9）**：去掉“突破口”（插件只说事实，评价人归她）；隐藏了身份的人照样一行（第一节 9、第二节 1）；“开局战绩”卡片照 LeagueAkari 的对局页排、适度简化给悬浮窗的小窗用（第三节 1“卡片：开局战绩”），“这局”全屏宽的时候也照它；出处变成每块一个**来源标签**，能换来源的块点标签换（第一节 11）；卡片和页面上不放风险提示（插件的“风险和许可”弹窗）。样张 `lol-app-mock.html` 里的突破口和卡片排布是改之前的，以本文为准。
+**2026-11-26 改了**：去掉“突破口”（插件只说事实，评价人归她）；隐藏了身份的人照样一行（第一节 9、第二节 1）；“开局战绩”卡片照 LeagueAkari 的对局页排、适度简化给悬浮窗的小窗用（第三节 1“卡片：开局战绩”），“这局”全屏宽的时候也照它；出处变成每块一个**来源标签**，能换来源的块点标签换（第一节 11）；卡片和页面上不放风险提示（插件的“风险和许可”弹窗）。样张 `lol-app-mock.html` 里的突破口和卡片排布是改之前的，以本文为准。
 
-依据：[交接第十一节](../research/2026-11-23-session-handoff.md)“玩家这一轮的原话”、[ADR 039](../adr/039-desktop-companion-and-game-apps.md)（D3 自动卡片、D4 消息提示、D5 独立的 MCP App、D6 素材不进安装包、D8 logo）、[对标调研](../research/2026-11-25-lol-app-parity.md)（第四节末尾“今晚做”的 9 条、第五节自动卡片）、[MCP Apps 规范 2026-01-26](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx)（宿主上下文、Theming）。
+依据：旧文档（git tag `docs-before-reset`）里 2026-11-23 交接第十一节“玩家这一轮的原话”和 2026-11-25 英雄联盟 App 对标调研（第四节末尾“今晚做”的 9 条、第五节自动卡片；下文的“调研”都指它）；[MCP Apps 规范 2026-01-26](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx)（宿主上下文、Theming）。
 
 玩家的原话（设计相关的几句）：
 
@@ -18,9 +18,9 @@
 
 | 文件 | 是什么 |
 | --- | --- |
-| `docs/design/lol-app.md` | 本文 |
-| `docs/design/lol-app-tokens.css` | 设计变量，**原样拷进 `plugins/lol/app/tokens.css`** |
-| `docs/design/lol-app-mock.html` | 样张（单文件，假数据，CommunityDragon 的图，亮 / 暗切换）：这局（加载）、开局战绩卡片、logo、消息提示。组件样式可以照搬 |
+| `plugins/lol/design/lol-app.md` | 本文 |
+| `plugins/lol/design/lol-app-tokens.css` | 设计变量，**原样拷进 `plugins/lol/app/tokens.css`** |
+| `plugins/lol/design/lol-app-mock.html` | 样张（单文件，假数据，CommunityDragon 的图，亮 / 暗切换）：这局（加载）、开局战绩卡片、logo、消息提示。组件样式可以照搬 |
 | `plugins/{lol,game-voice,music,interpreter,voice-input}/logo.svg` | 五个插件 logo |
 | `target/plugin-shots/round7/design-*.png` | 样张截图（不进仓库） |
 
@@ -38,7 +38,7 @@
 | 8. G39 英雄、强度榜 | 三、4；三、5 |
 | 9. G8 + G24 覆盖层 | 四、4 |
 
-**叫法**：架构上说“本体 / 插件 / 琴音”；下面写进界面的字（例子里的文案）照[术语表](../glossary.md)“界面用语 v2”，指角色用“她 / {name}”。文案最后都放进 `plugins/lol/messages/`，中英文都要。
+**叫法**：架构上说“本体 / 插件 / 琴音”；下面写进界面的字（例子里的文案）照[术语表](../../../docs/glossary.md)“界面用语 v2”，指角色用“她 / {name}”。文案最后都放进 `plugins/lol/messages/`，中英文都要。
 
 ---
 
@@ -233,7 +233,7 @@
 | --- | --- | --- |
 | 连胜 N | 淡绿底、绿字 | `tags[].kind = "win_streak"`，≥ 3 |
 | 连败 N | 淡红底、红字 | `loss_streak`，≥ 3 |
-| 第一次玩 | 淡黄底、黄字；完整的话（“这个英雄最近没玩过”）放 `title` | `first_time`（随机英雄的模式没有，ADR 035 D3） |
+| 第一次玩 | 淡黄底、黄字；完整的话（“这个英雄最近没玩过”）放 `title` | `first_time`（随机英雄的模式没有） |
 | 常玩 N 局 | 灰底、次要字色；完整的话放 `title` | `main`（N 取 `summary.champGames`） |
 | 隐藏战绩 | 淡黄底、黄字 + 斜杠眼睛；卡片里只留眼睛 | `hidden` |
 | 开黑 | 字母小牌：16×16、3 px 圆角、组色底、白字（暗色里深字）、10 px 700 | `party` 分组，页面按出现顺序给 A、B、C、D，只给 2 人以上的组；`title`：“开黑 A 组（3 人一起排）” |
@@ -272,7 +272,7 @@
 
 ### 11. 数据出处和声明
 
-2026-11-26 起（ADR 043 D8）：**每块数据一个来源标签**，许可证要求的署名就在标签上，标签同时是那块数据的来源开关。风险说明不在页面和卡片上（玩家：“卡片下面的风险提示，去掉”），收进插件的“风险和许可”弹窗（宿主画的，`[[notices]]` + 数据开关的 `risk`）。
+2026-11-26 起：**每块数据一个来源标签**，许可证要求的署名就在标签上，标签同时是那块数据的来源开关。风险说明不在页面和卡片上（玩家：“卡片下面的风险提示，去掉”），收进插件的“风险和许可”弹窗（宿主画的，`[[notices]]` + 数据开关的 `risk`）。
 
 - **来源标签**（`components/SourceTag.svelte`）：20 px 高、3 px 圆角的小格，`--lol-bg-2` 底、1 px 细线，里面是来源的名字（500 粗）+ 一个小注（最弱字色）；后面跟日期（有的话）和链接：
   - 客户端：“客户端 本机，只读”；
@@ -300,7 +300,7 @@
 ### 0. 约定
 
 - 页面数据就是工具结果的 `structuredContent`（原则 10：给琴音的文字一个字不改，`lol_tools_real.py` 照过）。下面“现有”是 `plugins/lol/src/pages.rs`、`stats_tools.rs` 现在就有的；“**新**”是调研 G0.1 要补的（数据都已经拿到，只是没放进页面数据）。字段名是建议，实现时改了名字就同时改这份文档。
-- **实现时的名字（2026-11-25）**：素材层先补的字段照它的名字用，没改名（[插件重构计划](../plugin-refactor.md)第九节“素材层和页面数据”）：符文是 `perks: {keystone, primaryStyle, subStyle}`；段位是 `ranked.solo / flex: {queue, tier, division, lp, wins, losses, highestTier, label, crest}`；装备只列有东西的格子，每件带 `slot`（0–6，6 是饰品），页面按 `slot` 排成 6 + 1 格；海克斯的 `rarity` 是客户端的写法 `kSilver / kGold / kPrismatic`（页面两种写法都认）；召唤师头像多一个 `profileIcon`（路径）；战绩每局的英雄等级叫 `level`。“这局”的 `phase`、`phaseSince`、`namesHidden`、`bench`、`result`、`resultPending`、每人的 `pick` 和带种类的 `tags` 照本文的名字加在 `pages.rs`（`match_page_in` + `MatchStage`）；阶段由后台写，没写时 `phase` 是 null，页面显示“在对局里”。
+- **实现时的名字（2026-11-25）**：素材层先补的字段照它的名字用，没改名：符文是 `perks: {keystone, primaryStyle, subStyle}`；段位是 `ranked.solo / flex: {queue, tier, division, lp, wins, losses, highestTier, label, crest}`；装备只列有东西的格子，每件带 `slot`（0–6，6 是饰品），页面按 `slot` 排成 6 + 1 格；海克斯的 `rarity` 是客户端的写法 `kSilver / kGold / kPrismatic`（页面两种写法都认）；召唤师头像多一个 `profileIcon`（路径）；战绩每局的英雄等级叫 `level`。“这局”的 `phase`、`phaseSince`、`namesHidden`、`bench`、`result`、`resultPending`、每人的 `pick` 和带种类的 `tags` 照本文的名字加在 `pages.rs`（`match_page_in` + `MatchStage`）；阶段由后台写，没写时 `phase` 是 null，页面显示“在对局里”。
 - 新的共用类型：
 
 ```ts
@@ -323,13 +323,13 @@ interface Tag { kind: "win_streak" | "loss_streak" | "first_time" | "main"; text
 | 字段 | 现有 / 新 | 说明 |
 | --- | --- | --- |
 | `gameId`、`queueId`、`mode`、`random`、`waiting`、`allies[]`、`enemies[]` | 现有 | |
-| `phase` | **新** | `"champ_select" \| "loading" \| "in_game" \| "post_match"`（游戏中心的阶段，ADR 036） |
+| `phase` | **新** | `"champ_select" \| "loading" \| "in_game" \| "post_match"`（游戏中心的阶段） |
 | `phaseSince` | **新** | 进这个阶段的时间（毫秒），阶段牌算“进加载 N 秒” |
 | `namesHidden` | **新** | 排位选人时名字被隐藏（G1） |
 | `bench` | **新** | 备选席的英雄 `Champion[]`（大乱斗、海斗选人；G1） |
 | `result` | **新** | 结算后：`{ win, durationS, gameId }`；还没拿到是 `null`（G29） |
 | `resultPending` | **新** | 结算后还在等结果（最多 60 秒） |
-| 每个人：`puuid`、`champion`、`name`、`riotId`、`me`、`ally`、`party`、`pending`、`hidden`、`rank`、`error`、`summary`、`recent[]` | 现有 | `weak`（突破口）2026-11-26 去掉了（ADR 043 D2） |
+| 每个人：`puuid`、`champion`、`name`、`riotId`、`me`、`ally`、`party`、`pending`、`hidden`、`rank`、`error`、`summary`、`recent[]` | 现有 | `weak`（突破口）2026-11-26 去掉了 |
 | 每个人：`identity` | **新**（2026-11-26） | `known`（查战绩）/ `hidden`（隐藏了身份：客户端不给 puuid、局内接口里名字是空的）/ `name_hidden`（选人时看不到名字）/ `bot`（客户端或局内接口标了是电脑）。后三种只有英雄、不查，`pending` 是 false、不算进 `waiting`。电脑只认接口的标记（gameflow / 选人的 `botDifficulty`、`playerType`，局内的 `isBot`） |
 | 每个人：`tags` | 现有 → **改** | 从 `string[]` 改成 `Tag[]` |
 | 每个人：`profileIconId`、`summonerLevel` | **新** | |
@@ -414,7 +414,7 @@ interface Tag { kind: "win_streak" | "loss_streak" | "first_time" | "main"; text
 
 中、窄（< 880）：两队上下叠，**对面在上**；每人一块的三行不变，第二行放不下的从右往左截（先截“这个模式”那一段）。
 
-**2026-11-26 改（ADR 043 D9）**：加载、对局中、结算时，宽（≥ 640）改成 LeagueAkari 用户习惯的排布（`match/TeamGrid.svelte`，和“开局战绩”卡片宽的时候同一个组件）——两队上下排、对面在上，每队一个表头，下面每人一列并排：
+**2026-11-26 改**：加载、对局中、结算时，宽（≥ 640）改成 LeagueAkari 用户习惯的排布（`match/TeamGrid.svelte`，和“开局战绩”卡片宽的时候同一个组件）——两队上下排、对面在上，每队一个表头，下面每人一列并排：
 
 ```
 │ ◆ 对面  平均胜率 59%  平均 KDA 3.3  B 组 2 人开黑                                                   │
@@ -503,7 +503,7 @@ interface Tag { kind: "win_streak" | "loss_streak" | "first_time" | "main"; text
 
 #### 卡片：开局战绩（推送“开局战绩”；也是琴音调 `lol.scout` 时聊天里的卡片）
 
-2026-11-26 重做（ADR 043 D9，`match/MatchCard.svelte`）。玩家：“照 LeagueAkari：大家都习惯了。要适度简化，因为要在小窗里显示（窄的时候两队上下排，每人一行，点开看详情）。”卡片的宽是宿主给的：聊天里最宽 544 px，悬浮窗的小窗约 360 px，Claude 这类宿主可能更宽。按卡片自己的宽（`bind:clientWidth`）选排布：
+2026-11-26 重做（`match/MatchCard.svelte`）。玩家：“照 LeagueAkari：大家都习惯了。要适度简化，因为要在小窗里显示（窄的时候两队上下排，每人一行，点开看详情）。”卡片的宽是宿主给的：聊天里最宽 544 px，悬浮窗的小窗约 360 px，Claude 这类宿主可能更宽。按卡片自己的宽（`bind:clientWidth`）选排布：
 
 **窄（< 640，小窗、Kotone 的聊天里）**：两队上下排、对面在上，每人一行 32 px（`match/CardRow.svelte`），点一行在下面展开详情（一次展开一个）：
 
@@ -532,11 +532,11 @@ interface Tag { kind: "win_streak" | "loss_streak" | "first_time" | "main"; text
 
 - 字段和加载阶段一样；标题行的“我方 2 黑”由 `party` 算。
 - 选人阶段琴音调 `lol.scout` 时：只有我方一块，标题写“这局 · 选人中”。
-- 不写谁是突破口（ADR 043 D2）：给琴音的那句也只有事实（谁连胜连败、这个英雄几局、谁开黑、几个人隐藏了身份、还在查几个）。
+- 不写谁是突破口：给琴音的那句也只有事实（谁连胜连败、这个英雄几局、谁开黑、几个人隐藏了身份、还在查几个）。
 
 #### 卡片：选英雄（推送“选英雄”，`ui://kotone/lol/champ-select`）
 
-2026-11-27 起（ADR 043 B 轮；`pages/ChampSelect.svelte`、`pages/champ-select/Draft.svelte`、`Mine.svelte`，数据 `pushes/champ_select.rs`）。只在推送里出现，一次选人一张，选人每走一步原地更新。峡谷（队列 400 / 420 / 430 / 440 / 480 / 490 / 700）从上到下：
+2026-11-27 起（`pages/ChampSelect.svelte`、`pages/champ-select/Draft.svelte`、`Mine.svelte`，数据 `pushes/champ_select.rs`）。只在推送里出现，一次选人一张，选人每走一步原地更新。峡谷（队列 400 / 420 / 430 / 440 / 480 / 490 / 700）从上到下：
 
 ```
 │ 选英雄  我方 · 分路强度                               (你锁定了) │ ← 阶段牌
@@ -577,7 +577,7 @@ interface Tag { kind: "win_streak" | "loss_streak" | "first_time" | "main"; text
 
 #### 卡片：海克斯三选一 / 四选一（推送“海克斯三选一”，`ui://kotone/lol/augment-pick`，清单里页面的标题“海克斯三选一 / 四选一”）
 
-2026-11-26 晚起（ADR 043 D7 修订；`pages/AugmentPick.svelte`，数据 `pushes/augment_pick.rs` 的 `View::card`），替掉原来悬浮窗里的“一行三格”。只在推送里出现，一次三选一一张，刷新了哪张原地更新。
+2026-11-26 晚起（`pages/AugmentPick.svelte`，数据 `pushes/augment_pick.rs` 的 `View::card`），替掉原来悬浮窗里的“一行三格”。只在推送里出现，一次三选一一张，刷新了哪张原地更新。
 2026-11-27 起海斗有时是四选一：认成四张时四列、卡片标题“海克斯四选一”（`count` 是 4），别的一样。
 
 ```
@@ -595,7 +595,7 @@ interface Tag { kind: "win_streak" | "loss_streak" | "first_time" | "main"; text
 
 - 三列等宽（四选一时四列；间隔 6，左右边距 12），从左到右和游戏里的位置一样；窄（≤ 400）间隔 4、边距 8，360 px 时三列（四列）照样一排。
 - 每格 `--lol-bg-2` 底、6 px 圆角、内容居中，从上到下：位置字“第一个 / 第二个 / 第三个”（四选一多一个“第四个”；10 px 最弱字色）· 海克斯格子 36（稀有度边框，第一节 7）· 名字（12 px 600，最多两行，完整的在 `title`）· 评级小牌（S–D，只有框和字色，颜色同选英雄卡片）+ 判断小牌（18 px 高、700：首选 胜色 / 可选 我方蓝 / 可刷新 `--lol-warn` / 没数据 最弱字色）· 样本少时一行“样本少”（10 px 最弱字色）。
-- 不写胜率、分数（ADR 043 D7）。全屏最宽 560 px；没数据一句“还没有三选一”。
+- 不写胜率、分数。全屏最宽 560 px；没数据一句“还没有三选一”。
 
 | 区块 | 字段 |
 | --- | --- |
@@ -607,7 +607,7 @@ interface Tag { kind: "win_streak" | "loss_streak" | "first_time" | "main"; text
 
 #### 卡片：你阵亡时（推送“你阵亡时”，`ui://kotone/lol/enemy-build`，卡片标题“对面的装备”）
 
-2026-11-26 晚起（ADR 043 B 轮；`pages/EnemyBuild.svelte`，数据 `pushes/alerts.rs` 的 `death_card`）。一局一张（key `death:<对局 id>`），每次阵亡原地更新，第二次起带 `alert`（悬浮窗再弹一次）。
+2026-11-26 晚起（`pages/EnemyBuild.svelte`，数据 `pushes/alerts.rs` 的 `death_card`）。一局一张（key `death:<对局 id>`），每次阵亡原地更新，第二次起带 `alert`（悬浮窗再弹一次）。
 
 ```
 │ 对面的装备  你第 2 次阵亡 · 14:32 · 18 秒后复活                       │
@@ -632,11 +632,11 @@ interface Tag { kind: "win_streak" | "loss_streak" | "first_time" | "main"; text
 
 #### 卡片：今天的状态（推送“今天的状态”，`ui://kotone/lol/today`）
 
-2026-11-27 起（ADR 043 B 轮；`pages/Today.svelte`，数据 `watcher/auto_cards/today.rs`）。进房间或排队时推，一天一张（key `today:<本地日期>`），打完一局回到房间原地更新、带 `alert`；今天没打过不推。
+2026-11-27 起（`pages/Today.svelte`，数据 `watcher/auto_cards/today.rs`）。进房间或排队时推，一天一张（key `today:<本地日期>`），打完一局回到房间原地更新、带 `alert`；今天没打过不推。
 
 ```
 │ 今天的状态  11 月 27 日                                         [↗] │
-│ 慢慢来，会赢回来的                                                  │ ← 预置的一句（ADR 050），有才有
+│ 慢慢来，会赢回来的                                                  │ ← 预置的一句，有才有
 │ 今天 5 局 · 2 胜 3 负  胜率 40%  [现在 2 连败]                       │
 │ [22][22][22][22][22]                                               │ ← 今天每一局，新的在前
 │ 今天输了 2 局以上                                                   │
@@ -645,7 +645,7 @@ interface Tag { kind: "win_streak" | "loss_streak" | "first_time" | "main"; text
 │ 只看了最近 20 局  [客户端 本机，只读]                                 │
 ```
 
-- 标题下面一句预置的话（2026-11-28 起，ADR 050 第 5 条；12 px 次要字色，一行，放不下省略）：三连胜 / 三连败以上、或打了 3 局以上胜多负少 / 负多胜少时才有，打平、只打了一两局没有。句子在 messages 的 `plugin_lol_cheer_today_*`，插件按日期和局数挑（`watcher/auto_cards/cheer.rs`）。
+- 标题下面一句预置的话（2026-11-28 起；12 px 次要字色，一行，放不下省略）：三连胜 / 三连败以上、或打了 3 局以上胜多负少 / 负多胜少时才有，打平、只打了一两局没有。句子在 messages 的 `plugin_lol_cheer_today_*`，插件按日期和局数挑（`watcher/auto_cards/cheer.rs`）。
 - 第一行：“今天 N 局 · W 胜 L 负”（13 px 600）· “胜率 40%”（11 px 次要字色，取整）· 小牌：连胜 / 连败 ≥ 2 写“现在 N 连胜 / 连败”（淡绿 / 淡红底），连着的只有 1 局时写“上一局赢了 / 输了”（灰底）。
 - 小头像 22 px，赢的亮、输的淡 + 底下 2 px 胜 / 负色线（和“这局”近 10 局同一个组件）；今天几局就几个，不截，放不下换行。
 - “今天输了 2 局以上”：一个英雄一行 30 px：头像 22 · 名字 · “3 局 1 胜 2 负”（11 px 次要字色）；输得多的在前；没有就没有这一块。
@@ -745,7 +745,7 @@ interface Tag { kind: "win_streak" | "loss_streak" | "first_time" | "main"; text
 ```
 ┌ 宿主：[logo] 英雄联盟发来一张卡片 · 21:24 ─────────────────────────┐
 │ 这局总结  胜利 · 海克斯大乱斗 · 18:32                           [↗] │ ← “胜利”用胜色
-│ C麻了                                                              │ ← 预置的一句（ADR 050）
+│ C麻了                                                              │ ← 预置的一句
 │ [32] 伊泽瑞尔  12/3/20 · KDA 10.7                                   │
 │  18  伤害 32,140（全队第 1）· 伤转 225% · 经济 14,300 · 分均补刀 2.4 │
 │      ◆◆◆◆◆◆（海克斯 20，或基石符文 + 副系）   ▪▪▪▪▪▪▪（装备 20）       │
@@ -756,12 +756,12 @@ interface Tag { kind: "win_streak" | "loss_streak" | "first_time" | "main"; text
 └────────────────────────────────────────────────────────────────────┘
 ```
 
-- 只写算出来的事实（“全队第 1”），不评价人（ADR 035 D3 的口吻）。
-- 标题下面一句预置的话（2026-11-28 起，ADR 050 第 5 条；数据 `cheer: {tier, index}`，12 px 次要字色，一行）：按这局的事实分档——五杀；赢了、伤害全队第一、KDA ≥ 5（“C麻了”）；赢了；输了但伤害全队第一（“尽力了”）；输了。按对局 id 挑，同一档连着两局不挑同一句。全屏时在标题行下面。给琴音的那句里也带上（“卡片上写了：……”）。
+- 只写算出来的事实（“全队第 1”），不评价人。
+- 标题下面一句预置的话（2026-11-28 起；数据 `cheer: {tier, index}`，12 px 次要字色，一行）：按这局的事实分档——五杀；赢了、伤害全队第一、KDA ≥ 5（“C麻了”）；赢了；输了但伤害全队第一（“尽力了”）；输了。按对局 id 挑，同一档连着两局不挑同一句。全屏时在标题行下面。给琴音的那句里也带上（“卡片上写了：……”）。
 - 10 个人每人一格：头像 20 + K/D/A（11 px），下面一条伤害短条（长度按全场最高，颜色按队伍）；我那一格墨线框。
 - 字段：同单局详情；“全队第几”“伤转”“分均补刀”由页面算。
 
-**这局总结里的“海克斯”**（2026-11-27 起，ADR 043 B 轮；`pages/game/AugmentRows.svelte`，在 `Game.svelte` 的卡片里）：两队那两排下面、来源标签上面一块，有人有海克斯才有（海斗、斗魂竞技场；峡谷、大乱斗没有这一块）。
+**这局总结里的“海克斯”**（2026-11-27 起；`pages/game/AugmentRows.svelte`，在 `Game.svelte` 的卡片里）：两队那两排下面、来源标签上面一块，有人有海克斯才有（海斗、斗魂竞技场；峡谷、大乱斗没有这一块）。
 
 ```
 │ 海克斯                                                (对面 | 我方) │ ← 默认对面
@@ -812,7 +812,7 @@ interface Tag { kind: "win_streak" | "loss_streak" | "first_time" | "main"; text
 - 字段：`ChampionRift` / `ChampionMayhem` 现有字段 + 第二节 4 的 `icon`、`abilities`。
 - 窄：克制两列变上下；出装每个方案一行，装备 24 px。
 - **卡片**（琴音调 `lol.champion` 时）：头像 32 + 名字 + 强度一行；核心出装一行（24 px 图标）；海斗时前 3 个海克斯（20 px 格子 + 名字 + “+4.2”）；最底下是这几块的来源标签。
-- **换来源**（2026-11-26，ADR 043 D8，第一节 11）：峡谷那一块的标签换成 OP.GG 时，克制、出装、符文、加点、召唤师技能这几块换成 OP.GG 原样的结果（一段文字）；海克斯那一块换成 OP.GG 时同样。原来“开了 OP.GG 才有、折叠的全球数据”那一块去掉了（一块只用一个来源）。
+- **换来源**（2026-11-26，第一节 11）：峡谷那一块的标签换成 OP.GG 时，克制、出装、符文、加点、召唤师技能这几块换成 OP.GG 原样的结果（一段文字）；海克斯那一块换成 OP.GG 时同样。原来“开了 OP.GG 才有、折叠的全球数据”那一块去掉了（一块只用一个来源）。
 
 ### 5. 强度榜（G39）
 
@@ -855,7 +855,7 @@ interface Tag { kind: "win_streak" | "loss_streak" | "first_time" | "main"; text
 │ │ · LeagueAkari #523：外服有人用了自动接受、自动选英雄后被永久封号。               │ │
 ```
 
-- 开关、说明、风险的字来自 `plugin.toml` 的 `sources`（现在就是这样）。“自动卡片”开关是新的插件设置（默认开，ADR 039 D3）。
+- 开关、说明、风险的字来自 `plugin.toml` 的 `sources`（现在就是这样）。“自动卡片”开关是新的插件设置（默认开）。
 - 风险提示只提示，不拦着（原则 3）。
 - **在 Claude 这类别的宿主里**：开关要一个只给页面用的工具读写（例如 `lol.settings`，`visibility: ["app"]`），有就能改；没有就只读显示现在的状态，写“这些开关在 Kotone 里改”。由做第 12 条的人定。
 - 设置页没有卡片。
@@ -866,7 +866,7 @@ interface Tag { kind: "win_streak" | "loss_streak" | "first_time" | "main"; text
 
 ### 1. 时机表
 
-2026-11-27 起（ADR 043：覆盖层都改成推送，D7；每条推送在插件页「设置 → 推送」里单独一个开关，D4；清单在 `plugins/lol/plugin.toml` 的 `[[pushes]]`）。卡片发进聊天，悬浮窗开着“推送时弹出小窗”时弹出聊天小窗；一行显示在悬浮窗的气泡里；语音是她说一句固定的短话（D6）。
+2026-11-27 起（覆盖层都改成推送；每条推送在插件页「设置 → 推送」里单独一个开关；清单在 `plugins/lol/plugin.toml` 的 `[[pushes]]`）。卡片发进聊天，悬浮窗开着“推送时弹出小窗”时弹出聊天小窗；一行显示在悬浮窗的气泡里；语音是她说一句固定的短话。
 
 | 阶段 | “这局”页 | 推送：卡片 | 推送：一行 + 语音 | 给琴音的一句 |
 | --- | --- | --- | --- | --- |
@@ -883,15 +883,15 @@ interface Tag { kind: "win_streak" | "loss_streak" | "first_time" | "main"; text
 ### 2. 推送的卡片（以前叫自动卡片）
 
 - 卡片就是页面的 inline 版本（`ui://kotone/lol/match` 的快照、`ui://kotone/lol/game` 带 `justEnded`，以及第三节 1 的选英雄、三选一、你阵亡时、今天的状态），和琴音调工具时出的卡片同一个组件。
-- 宿主在卡片上面画一行“[logo] 英雄联盟 推送 · 开局战绩 · 时间”（ADR 039 D3、ADR 043：写明是哪个插件推送的）。
+- 宿主在卡片上面画一行“[logo] 英雄联盟 推送 · 开局战绩 · 时间”（写明是哪个插件推送的）。
 - 给琴音的那句，追加在对话末尾，按不可信数据处理，不超过约 120 字（调研第五节的例子）：
-  - “英雄联盟插件发来一条推送「开局战绩」：开局战绩（海斗）。对面：寒冰 5 连败、亚索 4 连胜。开黑：我方 伊泽瑞尔 + 锤石 + 璐璐。隐藏了身份：我方 2 人。”（2026-11-26 起只写事实，ADR 043 D2）
+  - “英雄联盟插件发来一条推送「开局战绩」：开局战绩（海斗）。对面：寒冰 5 连败、亚索 4 连胜。开黑：我方 伊泽瑞尔 + 锤石 + 璐璐。隐藏了身份：我方 2 人。”（2026-11-26 起只写事实）
   - “英雄联盟发来一张卡片：这局赢了（海斗，18 分 32 秒）。你用伊泽瑞尔 12/3/20，伤害全队第一。”
-- 通话中：卡片马上出现，这句话等这一轮结束再追加（ADR 039 D3）。
+- 通话中：卡片马上出现，这句话等这一轮结束再追加。
 
 ### 3. 消息提示（右下角的小窗）
 
-> 2026-11-26 并进了悬浮窗（ADR 043 D6）：推送卡片时悬浮窗弹出聊天小窗，一行推送在她头像旁边的气泡里。下面是原来的设计，留作记录。
+> 2026-11-26 并进了悬浮窗：推送卡片时悬浮窗弹出聊天小窗，一行推送在她头像旁边的气泡里。下面是原来的设计，留作记录。
 
 照桌面聊天软件（QQ、微信电脑版）的新消息提示：头像 + 一句话，点开跳到那条消息，几秒后自己消失。样张第三张图。
 
@@ -904,27 +904,27 @@ interface Tag { kind: "win_streak" | "loss_streak" | "first_time" | "main"; text
 ╰──────────────────────────────────────────────╯
 ```
 
-- **大小和位置**：320 × 72 逻辑像素，按那块屏幕的 DPI 换算。放在**前台窗口所在显示器的工作区右下角**（避开任务栏），边距 24（和气泡一样，ADR 018）。右下角排成一列（2026-11-25，ADR 039 实施记录“右下角排成一列”）：语音输入悬浮窗在右下角、气泡也在右下角而且正显示着时，消息提示放在它们上面，隔 12；它们后出来、叠上了消息提示时，消息提示往上让。
+- **大小和位置**：320 × 72 逻辑像素，按那块屏幕的 DPI 换算。放在**前台窗口所在显示器的工作区右下角**（避开任务栏），边距 24（和气泡一样）。右下角排成一列（2026-11-25）：语音输入悬浮窗在右下角、气泡也在右下角而且正显示着时，消息提示放在它们上面，隔 12；它们后出来、叠上了消息提示时，消息提示往上让。
 - **外观**：用 Kotone 自己的配色（它是本体的窗口，不是英雄联盟 App）：卡片底 `--card`、字 `--foreground` / `--muted-foreground`、1 px `--hairline` 边、12 px 圆角、阴影 `0 10px 28px`（亮 16% 黑、暗 55% 黑）；倒计时线用 `--primary`。亮暗跟着 Kotone 的外观设置。
 - **内容**：琴音的头像（当前角色的头像，没有就用名字第一个字的渐变圆）；插件 logo 小角标；“{name} · {插件名}”；插件给的一句话（≤ 16 个字，插件不给时用“{插件名}发来一张卡片”）。右上角 × 只在鼠标移上去时出现。
 - **出现和消失**：从下往上 8 px + 淡入，180 ms；停 **6 秒**；鼠标在上面时不计时，移开后再等 2 秒；淡出 + 往下 4 px，160 ms。`prefers-reduced-motion` 时只淡入淡出。没有声音。
 - **点它**：打开 Kotone，切到聊天页、那段对话，滚到那张卡片，卡片外圈闪一次主色（1.2 秒）。点 × 只关掉。
-- **不抢焦点**：不可聚焦、不进任务栏、置顶、`SW_SHOWNA` 显示（不激活窗口），照 ADR 018 气泡窗和 ADR 032 的精神；和气泡不同，它能点（不整窗鼠标穿透）。键盘和读屏不管它（真正的内容是聊天里的卡片）。
+- **不抢焦点**：不可聚焦、不进任务栏、置顶、`SW_SHOWNA` 显示（不激活窗口），照气泡窗的做法；和气泡不同，它能点（不整窗鼠标穿透）。键盘和读屏不管它（真正的内容是聊天里的卡片）。
 - **不弹的情况**：游戏独占全屏；“{name} → 交互”里的开关关了（卡片照发）；Kotone 窗口在前台而且正显示着那段对话（卡片就在眼前）。
 - **同时只有一个**：新的来了替换旧的（淡出淡入），不叠。一局最多两次。
 
 ### 4. 覆盖层
 
-> 2026-11-26 去掉了（ADR 043 D7）：选英雄面板改成“选英雄”卡片，三选一的评分标签改成“海克斯三选一”卡片（第三节 1）。下面是原来的设计，留作记录。
+> 2026-11-26 去掉了：选英雄面板改成“选英雄”卡片，三选一的评分标签改成“海克斯三选一”卡片（第三节 1）。下面是原来的设计，留作记录。
 
-保持现在的做法（本体的覆盖层，ADR 038 D5）：选人时选英雄覆盖层，海斗三选一时每张卡片上的评分。今晚如果做 G8、G24（调研“今晚做”第 9 条），视觉照这套语言：
+保持现在的做法（本体的覆盖层）：选人时选英雄覆盖层，海斗三选一时每张卡片上的评分。今晚如果做 G8、G24（调研“今晚做”第 9 条），视觉照这套语言：
 
 - 底照旧是半透明深色（盖在游戏上），字用暗色主题的值；
 - 评级字母小牌：S 胜色、A 我方蓝、B 正文色、C 提醒黄、D 负色，字母本身就能分；
 - 三选一的判断：“首选”胜色、“可选”正文色、“可考虑刷新”负色，配字；最好的那张从金色描边改成 2 px 白色墨线（不用金色）；
 - 出处小字照旧（aramhex-data 要署名）。
 
-2026-11-25 做了（[插件重构计划](../plugin-refactor.md)第九节“覆盖层对齐 AramHex”，颜色在 `plugins/lol/ui/overlay.css`）：
+2026-11-25 做了（颜色在 `plugins/lol/ui/overlay.css`）：
 
 - **三选一标签**三行：评级小牌 + 判断（大字）；“+7.9 · 57.8% · 1.1万局”；依据“棱彩第 2/38 · 样本少”+ 出处。高是游戏画面高度的 8.5%，底边在卡片名字上面 1%。不到 300 局的变淡（70%）。
 - **选英雄面板**：每行 评级小牌 · 英雄 ·（你）· 胜率 · 第几 / 共几，“你”那一行我方淡底；备选两个一行，比你高的胜色 + ↑（颜色不单独表达意思），最高的 2 px 白色墨线圈；高度按行数给（标题、出处和上下边 7.5%，每行 2.9%），字号按面板宽度（5.2cqw）。没有一项数据时不显示。
@@ -961,7 +961,7 @@ interface Tag { kind: "win_streak" | "loss_streak" | "first_time" | "main"; text
 
 ### 3. 第三方插件没有 logo 时
 
-- 第三方 MCP 服务器有自己声明的图标（MCP 的 `icons`、`.mcpb` 的 `icon`）就用它（ADR 039 D8）。
+- 第三方 MCP 服务器有自己声明的图标（MCP 的 `icons`、`.mcpb` 的 `icon`）就用它。
 - 没有：同样 48 网格、12 px 圆角的方块，底色按插件 id 算一个哈希，从 8 个颜色里挑（上面 5 个主色加 石板 `#5b6b7f`、玫红 `#b0466f`、橄榄 `#6f7a1f`），中间是**名字的第一个字**（中文取第一个字，英文取第一个字母大写），白色，字号是方块的 46%，600 粗。样张里有两个例子（“天”“M”）。
 
 ---
@@ -970,12 +970,12 @@ interface Tag { kind: "win_streak" | "loss_streak" | "first_time" | "main"; text
 
 | 照什么 | 来自 | 怎么用的 |
 | --- | --- | --- |
-| 信息密度、每人一块放哪些字段、战绩卡片总览的字段排列、开黑用字母、近 10 局用小头像、英雄头像裁暗边；2026-11-26 起“开局战绩”和“这局”宽的时候两队上下、每人一列的排布（`ongoing-game-panel`） | [LeagueAkari](https://github.com/LeagueAkari/LeagueAkari)（调研第一节 1） | **只学布局和时机，一行代码、文案、美术都没抄**（ADR 039 D5）。形状（我们是方形小圆角，它的对局卡是圆形头像）、颜色、记号都换成自己的 |
+| 信息密度、每人一块放哪些字段、战绩卡片总览的字段排列、开黑用字母、近 10 局用小头像、英雄头像裁暗边；2026-11-26 起“开局战绩”和“这局”宽的时候两队上下、每人一列的排布（`ongoing-game-panel`） | [LeagueAkari](https://github.com/LeagueAkari/LeagueAkari)（调研第一节 1） | **只学布局和时机，一行代码、文案、美术都没抄**。形状（我们是方形小圆角，它的对局卡是圆形头像）、颜色、记号都换成自己的 |
 | 生命周期时机：加载时看对面、结算时留着这局 | LeagueAkari、OP.GG Desktop、Blitz、Porofessor（调研第二节） | 时机表 |
 | 选英雄标注、三选一标签的判断和评级规则；“先显示文字，图到了再刷新” | [AramHex](https://github.com/czgreat/aramhex)（MIT） | 覆盖层（G8、G24）的视觉规则、占位规则 |
 | 消息提示的样子：头像 + 一句话、点开跳到那条消息、几秒后消失 | 桌面聊天软件（QQ、微信电脑版）的新消息提示 | 第四节 3 |
 | 主题、宿主变量、inline / fullscreen | [MCP Apps 规范 2026-01-26](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx) 的 Theming、Display Modes、Container Dimensions | 第一节 2 |
-| 素材 | 拳头的游戏素材，从本机客户端或 [CommunityDragon](https://www.communitydragon.org/) 取，不进安装包（ADR 039 D6） | 声明照 [Riot “Legal Jibber Jabber”](https://www.riotgames.com/en/legal) |
+| 素材 | 拳头的游戏素材，从本机客户端或 [CommunityDragon](https://www.communitydragon.org/) 取，不进安装包 | 声明照 [Riot “Legal Jibber Jabber”](https://www.riotgames.com/en/legal) |
 
 **原创的**：“记分纸”这个风格；全部配色（`lol-app-tokens.css`）；字号阶梯；队伍记号 ■ / ◆ 和边条（宽排布里是列顶的色条）；来源标签；开黑字母小牌的颜色；海克斯格子的稀有度画法；分路图标；五个插件 logo 和第三方的首字块；消息提示的版式。
 
@@ -989,4 +989,4 @@ interface Tag { kind: "win_streak" | "loss_streak" | "first_time" | "main"; text
 4. 样张是假数据。真数据里名字很长、段位没有、10 个人都还在查、全是隐藏战绩这些情况，实现时用假客户端各截一张图对照。
 5. `light-dark()` 太旧的引擎不认（Chromium 123 以前）：今晚的宿主都满足，不做兜底。
 6. 卡片的高度：开局战绩窄的时候约 420 px（10 行 32 px + 两个列头 + 底行），展开一行多约 80 px；宽的时候约 700 px（两队各一排列，每列 5 局）。宿主给的 `maxHeight` 比这小时让宿主滚动。
-7. 这份文档改了 token，要同时改 `lol-app-tokens.css` 和 `plugins/lol/app/tokens.css`；样张里内联的那份用 `docs/design/` 下的文件重新生成（或手工同步）。
+7. 这份文档改了 token，要同时改 `lol-app-tokens.css` 和 `plugins/lol/app/tokens.css`；样张里内联的那份用 `plugins/lol/design/` 下的文件重新生成（或手工同步）。

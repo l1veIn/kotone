@@ -17,10 +17,10 @@ on:
       - "!docs/**"
       - "!website/**"
       - "!**.md"
-      # 但这几份是测试的输入，改了照样跑：terminology.spec 读术语表、助手手册、官网中文文案；
+      # 但这几份是测试的输入，改了照样跑：terminology.spec 读术语表、根目录 README、官网中文文案；
       # kotone-agent 把 skills/*/SKILL.md 编进程序
       - "docs/glossary.md"
-      - "docs/assistant.md"
+      - "README.md"
       - "website/src/i18n/**"
       - "crates/*/skills/**"
   pull_request:

@@ -1,14 +1,14 @@
 # Kotone 术语表
 
-这是产品文案、代码评审和架构说明的权威术语表。代码标识保持原样；中文表述优先使用下表。模型能力清单以 `kotone-stt::model` 为准，配置字段以 Rust 定义为准。
+产品文案、代码评审和架构说明的用词以这一页为准。Kotone 是什么、分哪几块，见 [锚点](what-is-kotone.md)，这里不另写定义。代码名保持原样；模型清单以 `kotone-stt::model` 为准，配置字段以 Rust 定义为准。
 
 ## 界面用语（v2，2026-11-23）
 
-**所有给玩家看的字以这一节为准**：界面（`apps/desktop/messages/zh-CN/*.json`）、气泡、她念的固定的话、托盘、错误提示、设置说明（`settings_guide.rs`）、给模型看的系统提示和工具说明（她会照着这些词跟玩家说话）、`docs/assistant.md`、官网。下面几节的技术术语只用在代码、架构文档和评审里。
+**所有给玩家看的字以这一节为准**：界面（`apps/desktop/messages/zh-CN/*.json`）、气泡、她念的固定的话、托盘、错误提示、设置说明（`settings_guide.rs`）、给模型看的系统提示和工具说明（她会照着这些词跟玩家说话）、官网。下面几节的技术术语只用在代码、架构文档和评审里。
 
 英文界面（`messages/en`）照最后一栏翻；玩家嘴里说的命令（退下、停下、可以 / 不要、唤醒词）是中文语音命令，英文界面里照写中文。
 
-规则：一个概念一个说法；“不说”一栏反引号里的词是禁用词，`e2e/terminology.spec.ts` 会在上面这些地方查（注释、日志、测试不查）。调研和取舍见 [2026-11-23 术语统一](research/2026-11-23-terminology.md)。
+规则：一个概念一个说法；“不说”一栏反引号里的词是禁用词，`e2e/terminology.spec.ts` 会在上面这些地方查（注释、日志、测试不查）。调研和取舍在旧文档（git tag `docs-before-reset`）里。
 
 | 说法 | 意思与边界 | 不说 | 代码名 | English |
 | --- | --- | --- | --- | --- |
@@ -67,107 +67,82 @@
 | 技能 | 她会的本事包（一个文件夹一个） | `Skill` | `SKILL.md`、`workspace` | skills |
 | 本地 / 在线 | 在这台电脑上算 / 发给服务商算 | `离线`、`云端` | `asrLocal` | local / online |
 
-## 架构文档里的叫法（2026-11-25，ADR 039）
+## 架构里的叫法
 
-只用在设计文档、ADR 和评审里，讲架构不再用“她”。界面上的字照上一节，指角色照旧用“她 / {name}”。
+只用在设计文档、ADR 和评审里；界面上的字照上一节。“意思”一栏照 [锚点](what-is-kotone.md)，“现在”一栏是代码现在的样子。两栏不一样的地方，就是锚点“现在和这张图还差什么”里要改的。
 
-| 说法 | 意思 | English |
-| --- | --- | --- |
-| 本体 | Kotone 自己：感官和表达（耳、眼、嘴、手）、对话、自动化、宿主（ADR 038 D2）。语音识别和往游戏聊天里打字也在本体（ADR 039 D2） | core |
-| 插件 | 装在本体上的 App（ADR 038），界面上的说法见上一节 | plugin |
-| 琴音 | 角色（默认的那个）。讲“谁在听、谁在说、谁在想”时用；玩家可以换角色 | Kotone (the character) |
-| 共享资源 / 管家 | 共享资源：全进程（或全屏、全机）只有一份、又有两个以上的用户要用的东西，例如热键、往游戏里输入、麦克风、扬声器、屏幕上的位置和前台、聊天流、语音识别。管家：本体里拥有它的那一处代码，“能不能用、谁先用”的规矩只写在这里，插件经宿主向它要（ADR 042）。界面上不说 | shared resource / owner |
-| 推送（架构） | `kotone-plugin-api` 的 `Push`（`trigger` = 清单 `[[pushes]]` 的 id、`key`、`card` / `line` / `voice`、`note`、`alert`）经 `Host::push` 发，结果 `Posted` / `Updated` / `Unchanged` / `Off`；`Host::push_done` 说这一条结束了（悬浮窗收起那一行）。清单 `[[pushes]]`（`PushSpec`：时机、做什么、样子、`priority`、`enabled_by_default`、`needs`）由宿主画开关、执行开关（照 Android 的通知渠道）。同一个 `插件:key` 再推一次就是更新，原地改 `Notice` 里的 `push`（Notice 不发给模型，前缀不变，ADR 043 D5）；带 `alert` 的挪到那段对话最后（`kotone_agent::push::apply_move`，连同跟着它的那句，界面事件 `kotone://push` 的 `moved`，ADR 043 D5 修订）。语音推送谁先说由宿主排（`kotone_agent::push_voice`）。只给内置插件；本体的自动化程序里的 `push(text)` 由宿主合成插件 `automation` 的一行推送（`agent::post_automation_push`，`trigger` = 自动化 id，key 每条都是新的，不经清单核对，ADR 045） | push / `Host::push` / `[[pushes]]` |
-| 命令 / 热键表 | 命令：能绑热键的一件事，`<来源>.<命令 id>`（本体的 `kotone.call`、插件 `plugin.toml` 里 `[[commands]]` 登记的 `voice-input.talk`）。热键表：config.json 的 `hotkeys.bindings`，每条 键 + 命令，或者玩家自己加的（带 `id`、可选 `label`：`say` 跟她说一句、`tool: automation.run` 运行自动化，以后还有调工具、打开页面，ADR 040 第 3 期）；热键的旧字段（`hotkey.key`、`channelCycleHotkey`……、快捷指令 `quickMessages` 前 8 条）是它的镜像（ADR 040 D1、D5、D8）。界面上不说“命令”，行名就是命令的名字；自己加的行名是玩家起的名字，没起就是要做的事 | command / hotkey table |
+| 说法 | 意思 | 现在 | English |
+| --- | --- | --- | --- |
+| 她 | 自主决策的那一块：想、聊、自己决定做什么，写自动化、派后台的事。指角色时照上一节说“她 / {名字}” | `kotone-agent`（工具清单、权限、系统提示、工作区、角色）、`kotone-ai`（Agent 循环、对话存储、上下文压缩）、`apps/desktop/src-tauri/src/agent/` | she (the decision-maker) |
+| 琴音 | 默认的那个角色。玩家可以换角色 | `roles`、`role.json` | Kotone (the character) |
+| 自动化 | 肌肉记忆：条件一到就照写好的做，不判断人、不临场决策。每条是一段沙盒里的 Luau 程序，加上触发（立即 / 延迟 / 指定时刻 / 定时 / 热键 / 游戏事件） | `kotone-script`（沙盒）、`kotone_core::automation`（库、调度、执行记录）、`apps/desktop/src-tauri/src/automation/`。本体自己还装了几条内置的（`all_builtin`：提醒、英雄联盟进加载界面播报突破口、连发、连点这类常用程序） | automation |
+| 插件 | 懂某个游戏或某件事：工具 + 事件 + 界面 + 自带的自动化。一个游戏一个插件 | 7 个内置插件在 `plugins/<id>`，清单是 `plugin.toml`，实现 `kotone-plugin-api` 的 `Plugin`，经 `Host`（Rust 私有接口）用本体的能力。第三方插件是普通 MCP 服务器（`kotone-remote-plugin`），只给工具，外加 Kotone 清单里的观察项（`watches`，轮询只读工具产生事件，经 `games::push_third_party` 只交给自动化） | plugin |
+| 插件自带的自动化 | 插件带进来的自动化：Lua 源码，玩家和她都读得到；每条能开关、调参数 | 清单里的 `[[automations]]`（`BuiltinAutomation`），由 `AutomationLibrary::ensure_builtin` 装进自动化库：按 id 只装一次，玩家删了不装回。只有内置插件能带，现在只有英雄联盟一条 `builtin-lol-game-end-cheer` | plugin-bundled automation |
+| 推送（要拆） | 锚点不再要这个概念：事实变成事件，规则变成插件自带的自动化，说话、弹卡片走输出 | 清单 `[[pushes]]`（`PushSpec`）登记，插件经 `Host::push` 发（`Push`：卡片 / 一行 / 语音），规则写在插件的 Rust 里，只能整条开关（`plugins.<id>.pushes`）。现在有：英雄联盟 11 条、CS2 5 条、语音输入 2 条，游戏语音、同传、原神、网易云音乐各 1 条。自动化程序里的 `push(text)` 由 `agent::post_automation_push` 发成一行 | push (being removed) |
+| 本体 | 她 + 地基 | 代码里没有单独的本体边界：地基的能力、她的运行时、游戏中心、本体内置的自动化都在 `kotone-core`、`kotone-agent`、`apps/desktop/src-tauri` 里 | core |
+| 地基 | 她、自动化、外部 Agent 共用的公共设施：事件总线、输出、听和看、权限。只放入口、原语和共享资源，不放任何和游戏有关的知识 | 还没有单独的模块，分散在下面各行列出的地方 | foundation |
+| 事件总线 | 只有一条：谁都能往里发，谁要谁订阅；对外事件流从它上面筛出去 | 还没有。现在有三条线：游戏中心的分发、对外事件流、前端事件（Tauri 的 `kotone://…`） | event bus |
+| 对外事件流 | 给外部 Agent 的事件 | 工具服务里的有界事件流：`kotone_tools::events::EventBus`、`event.read`、`GET /v1/events`（`user.request`、`agent.*`、`runtime.phase`、`app.*`，完整列表见 [工具服务](tool-service.md)）；游标 `ev1.<实例>.<序号>` 只在本实例有效，失效报错、不跳过。代码名还叫 `EventBus` | outbound event stream |
+| 输出 | 一套原子动作，每个只有一个名字：说一句、弹幕、卡片 / 一行字、发到游戏聊天、叫她、问玩家。全 Kotone 只有一个说话队列 | 各有各的入口：她的 `speak` 工具；自动化的 `say()`、`toast()`、`push()`、`chat()`、`ask()`；插件的 `Host::speak`、`Host::push`、`Host::send_to_game`。语音推送谁先说单独排（`kotone_agent::push_voice`） | output |
+| 听和看 | 语音识别、唤醒、截屏、OCR | `kotone-stt`、`kotone-ocr`、`kotone-platform-windows`（截图、进程回环录音）、`apps/desktop/src-tauri/src/wake.rs` | hearing and sight |
+| 入口 / 原语 / 方法 | 入口：地基给一件事起的名字，带权限、锁和回执，例如“发到游戏聊天”。原语：按键、打字、等待、检查前台。方法：插件提供的“这个游戏怎么做” | 入口：`SendToGame`、`GameChat`、`game_chat.send`（语音输入、她、外部 Agent、自动化的 `chat()` 都经它）。方法现在叫“发法”：清单 `[[send_to_game]]`（`SendToGameSpec`）、`Plugin::send_to_game`、`ChatProvider`，只有英雄联盟登记了客户端聊天接口；没登记的游戏用本体的通用按键发法，聊天键和频道存在本体的游戏配置里（`profile.rs` 的 `open_chat_key`、`send_key`、`channels`） | entry / primitive / method |
+| 插件桥 | MCP 之上的一层薄库，插件进程经它发事件、读听和看、注册方法、声明共享资源 | 还没有 | plugin bridge |
+| 游戏库 | 一个插件：找本机装了的游戏、启动、关闭、切到前台、更新、查现在在玩什么；发游戏开了 / 关了 / 前后台的事件；「游戏列表」页归它 | 还不是插件：`game.installed`、`game.launch`、`game.close`、`game.focus`、`game.list`、`game.state` 这些工具和「游戏列表」页都在本体 | game library |
+| 游戏中心 | 锚点要拆掉它：转发归事件总线，识别、启动、切换归游戏库 | `apps/desktop/src-tauri/src/games.rs`（纯逻辑在 `kotone_core::games`：`Hub`、`Triggers`）。每 2 秒看一次进程和前台窗口，加上插件报的观察（`Host::game_observe`、`game_claim`、`game_event`），合成每个游戏的阶段和状态，变化时发游戏事件：给界面（`kotone://game`）、给内部订阅（`games::subscribe`，对局复盘用）、给自动化的 `on`；游戏一启动就切到它的游戏配置 | game hub (to be removed) |
+| 外部 Agent | 从外面接进来的第四个调用方（Claude、Codex、DSH……），用 Kotone 干活，不给 Kotone 提供能力 | 工具服务 `kotone-tools`（默认关，`toolService.enabled`）、`kotone.exe mcp`、命令行。`assistant.route = agent` 时呼叫的话交给它（`user.request`） | external agent |
+| 共享资源 / 管家 | 共享资源：全进程（或全屏、全机）只有一份、又有两个以上的用户要用的东西，例如热键、往游戏里输入、麦克风、扬声器、屏幕上的位置和前台、语音识别。管家：拥有它的那一处代码，“能不能用、谁先用”只写在那里 | 例如输入锁 `InputLock`、热键表 `hotkey_table` | shared resource / owner |
+| 输入锁 | 往游戏里按键、打字的几路共用的一把锁：一条发言、一次 `game.act`、程序里的每一下各拿一次，后来的排队 | `InputLock`、`InputUser`，宿主只有一份 | input lock |
+| 命令 / 热键表 | 命令：能绑热键的一件事，`<来源>.<命令 id>`（`kotone.call`，插件 `plugin.toml` 里 `[[commands]]` 登记的 `voice-input.talk`）。热键表：每条是 键 + 命令，或者玩家自己加的（`say` 跟她说一句、`tool: automation.run` 运行自动化）。界面上不说“命令” | `hotkeys.bindings`；旧字段（`hotkey.key`、`channelCycleHotkey`……、`quickMessages`）是它的镜像 | command / hotkey table |
+| 主会话 | 玩家唯一看得到的对话，语音和打字共用一段、共用一小套马上出结果的工具。界面上就叫“对话” | `kotone_agent::catalog::main_offers` | main conversation |
+| 后台的事 | 主会话交出去的慢的、多步的事，聊天里是一张卡片。代码里叫子代理，界面上不这么说 | `agent.start`、`Subagent`、`kotone_agent::subagents`；它能用的命令和文件工具在 `kotone-exec` | background task |
 
-## 游戏陪玩的核心概念（ADR 028）
-
-界面文案以这一节为准。[ADR 028](adr/028-game-companion-interaction.md) 有完整的流程和界面结构。
-
-| 中文 / English | 代码名 | 含义与边界 |
-| --- | --- | --- |
-| 呼叫 / Call | `assistant_call`, `call_hotkey()`, `HK_ASSISTANT`, `call.rs` | 接通和角色的通话（ADR 033，见上面“界面用语”）。四种触发：呼叫键、唤醒词、聊天页的呼叫按钮、快捷指令。听和答都在**悬浮窗的气泡**里。语音识别没准备好时，呼叫按钮先启动本地识别再听；呼叫键只在气泡里提示。 |
-| 呼叫键 / Call key | `assistant.hotkey`（所有人；0.1.x 升级用户以前的 `assistant.companionBindings.hotkey` 读取时搬过来，ADR 052） | 按一下就呼叫，通话中再按 = 挂断。新用户默认 `Ctrl + ~`，升级用户默认空。不再叫“陪玩热键”“呼叫热键”。 |
-| 语音输入 / Voice input | `hotkey`, `Orchestrator`（`purpose = input`） | 说话，原话打进游戏聊天框。**不经过 Agent**。状态显示在**输入条**里（以前叫悬浮窗）。是一个插件（`plugins/voice-input`，ADR 038）：从左侧栏「插件 → 语音输入」打开它的页面，分页 输入 / 文字处理 / 历史（分页 ID `general` / `processing` / `history`）；关掉插件时语音输入热键、输入条一起停。语音识别和往游戏聊天里打字属于本体，语音输入借用它们；她替你在游戏聊天里发言（`game_chat.send`）在本体，关掉语音输入不影响；每个游戏的聊天键留在游戏配置（ADR 039）。 |
-| 语音输入热键 / Voice input hotkey | `hotkey.key` | 按下说话的那个键（原“录制热键”）。 |
-| 停下 / Stop | `stop::stop_everything`, `automationStopHotkey` | 停止角色正在做的事和所有自动化（运行中的全停，等待中绑了游戏窗口的取消，等待中的提醒留着，ADR 045 D6）。四种方式：她操作游戏时按 Esc、停止热键、说“停下”、托盘「停下」。不取消语音输入的录音（那是 Esc）。 |
-| 启动 / Start | `runtime::start`, `runtimeToggleHotkey`, `ui.autoStart` | **只和本地语音识别有关**：把本地识别模型加载进内存。本地识别有 未启动 / 准备中 / 已启动 / 出问题了 四种状态；在线识别打开 Kotone 就就绪，界面上看不到“启动”。 |
-| 悬浮窗 / Floating window | `floating/mod.rs`（窗口 `floating`）、`bubble.rs`（她那一行的状态）、`assistant.bubble`、`agent.autoCards.popup` | ADR 043 D6（2026-11-26 晚、2026-11-27 修订）：角上是她的头像 + 进度条（`floating/model.rs` 管时间：`assistant.bubble.bubbleSeconds` / `miniSeconds`，默认气泡 3 秒、聊天小窗 5 秒，从最后一次变化算），旁边是气泡（她在听、在想、说了一句短话；推送的最新 3 行，和她那一句同一个气泡）或聊天小窗（聊天页的 `AgentChat` + `buildTurns` + `ChatTurn` 紧凑样子，最多先画最近 20 轮、滚到顶再加载；卡片的 `McpAppFrame` 截到列表放得下的 `FLOATING_CARD_MAX`，iframe 不滚）；放哪个只由界面的 `routes/floating/shape.ts`（`floatingShape`）定。不可聚焦、`SW_SHOWNA`、不进截图；窗口只留头像和旁边那一块（界面报的 `boxes`，`SetWindowRgn`），透明的地方不挡游戏的点击；拖动是 Kotone 自己跟着光标挪；记住的位置相对工作区（`assistant.bubble.position`）。关掉后只用声音和弹幕，不借用输入条。原来的气泡窗口 `companion`、消息提示窗口 `message-popup` 去掉了。 |
-| 输入条 / Input bar | `overlay.rs`, `overlay.*`（窗口 `overlay`） | 只属于语音输入：识别进度、频道、没准备好的提示（以前叫悬浮窗；代码名不改）。 |
-| 屏幕角落分配 / Screen corner | `screen_corner.rs` | 摆在屏幕角上的小窗从角往外排成一列：输入条（选了角上的预设或拖到角上）贴着角、从不被挪，悬浮窗在它外面；谁没显示就不占地方，后出来的里面的窗口叠上外面的，外面的让开（ADR 039 实施记录“右下角排成一列”）。悬浮窗被玩家拖到别处以后不再排队（ADR 043 D6）。弹幕不占角落。只在代码和文档里用，界面上不说。 |
-| 打开软件时显示 / Start page | `ui.startPage` | `voiceInput` = 语音输入；空或其它任何值 = 聊天（默认）。 |
-| 主会话 / Main conversation | `agent.rs` `drive`，`kotone_agent::catalog::main_offers`（`ToolEntry::main`） | 玩家唯一看得到的对话：语音和打字共用一段、共用一小套马上出结果的工具（ADR 029 第二期；每个工具登记时自己标给不给主会话，MCP 方案第 1.5 期）。工具超过 3 秒没回来就转到后台（`kotone_agent::background`）。界面上就叫“对话”。 |
-| 后台的事 / Background task | `agent.start`、`Subagent`、`kotone_agent::subagents`（代码与 ADR 里叫“子代理”） | 主会话交出去的复杂、慢、多步的事。玩家看到的是主会话里的一张卡片（“写喝药脚本 · 进行中”），做完由主会话说一句；不进对话列表，不能点进去聊。界面和文案不说“子代理”“子会话”。旧的“子会话”（ADR 022）已经并进来，这个词不再用。 |
-
-## 语音输入与运行时
+## 语音和运行时
 
 | 中文 / English | 代码名 | 含义与边界 |
 | --- | --- | --- |
-| 运行时 / Runtime | `RuntimePhase`, `RuntimeStatus` | 应用级 stopped → starting → running → stopping 生命周期；包含模型预热、热键和资源释放。不是一句话的识别状态。界面上只在本地识别时以“启动”出现；`RuntimeStatus.asrLocal` 区分本地 / 在线，`error` 是最近一次启动失败的原因。 |
-| 识别会话 / Session | `Orchestrator`, `OrchestratorState`, `SttSession` | 一次采音、识别、处理和交付；`OrchestratorState` 表示业务阶段，`SttSession` 是识别端口实例。取消后的迟到结果不能继续交付。 |
-| 交互模式 / Interaction mode | `InteractionMode` | 决定怎样开始、结束以及直接发送或预览。包括按住说话（旧称对讲机）、录音笔、说一句就走、一直听（旧称独奏模式）；说话键的“自动”存在热键表那一条上（ADR 054）。`HotkeyMode` 仅描述按住/点按，不等于完整交互模式。 |
-| 识别引擎 / STT engine | `SttEngine`, `EngineRegistry`, `engineId` | 执行识别的适配器/运行循环，例如 `sherpa-streaming`、`sherpa-offline`。不是模型家族；旧 `sherpa-onnx-*` ID 只是兼容别名。 |
-| 模型 / Model | `ModelInfo`, `MultiFileModel`, `modelId`, `ModelRecipe` | 具体权重或在线服务条目及其加载配方。X-ASR、SenseVoice、FunASR-Nano 属模型；多个模型可以共用同一引擎。 |
-| 流式与本地 / Streaming and local | `ModelIo`, `EngineCapabilities` | `ModelIo::Offline` 表示非流式，`EngineCapabilities.offline` 表示无需远程服务。两者不得混用。“在线 transducer”常指流式解码，不代表上传音频。 |
-| 游戏配置 / Game profile | `GameProfile`, `ChatChannel` | 前台程序匹配、聊天打开/发送按键、频道、前缀和热词等游戏适配数据。不是 AI 连接，也不是全局设置。 |
-| 发到游戏 / Send to game | `SendToGame`, `GameChat`, `ChatRequest`, `ChatOutcome`, `game_chat.send` | “把这段话发到当前游戏的聊天”唯一的入口（ADR 041）：语音输入、她、外部 Agent、自动化的 `chat()` 都经它。按前台检测到的游戏挑游戏配置和频道，等修饰键松开，一行发一条，结果说走了哪条路、哪个频道、发了几行、没发完的原因。不重试、不补发。 |
-| 发法 / Chat provider | `[[send_to_game]]`, `SendToGameSpec`, `ChatProvider`, `Plugin::send_to_game`, `route: client` | 游戏插件给某个游戏提供的“发到游戏”的另一种做法（ADR 041 D3）：插件在 `plugin.toml` 里登记“前台是这些窗口时交给我”，入口照前台挑，没有就是本体的通用发法（按键）。英雄联盟登记的是客户端：选英雄、房间里经客户端的聊天接口发，不按键、不拿输入锁。插件接手以后失败也不退回按键。界面上不出现这个词，玩家看到的是插件的开关（“在客户端里发聊天”）和回执里的“经客户端的聊天接口发”。只给内置插件。 |
-| 一键喊话 / Shout preset | `lol.shout`, `[[commands]]` 的 `tool` + `args`, `Host::send_to_game` | 英雄联盟插件登记的热键预设（ADR 041 第 3 期）：按一个键，把这局的情况（对面谁的闪现没好、战绩、开黑）现生成几行发到队伍聊天，和她替你发言同一个入口。表里的名字是“喊对面闪现”“喊对面战绩”“喊我方战绩”“喊开黑情况”。闪现只喊玩家报过的（接口里没有冷却）；不发玩家名。固定的一句话不是一键喊话，是自己加的“调一个工具”绑发到游戏聊天。 |
-| 输入锁 / Input lock | `InputLock`, `InputUser` | 往游戏里按键的人共用的一把锁（ADR 041 D4）：一条发言、一次 `game.act`、按键程序的每一下各拿一次，后来的排队，最多 5 秒（或调用方的期限）。实例只有宿主一份。不是 ADR 032 的挡键（那个挡的是玩家的键，输入锁排的是 Kotone 自己的几路）。 |
-| 连接 / Connection | `Connection`, `connectionId`, `ResolvedConnection` | 可复用的服务地址、协议、模型与凭据引用。凭据由独立存储管理，不嵌入 pipeline、profile 导出或诊断包。 |
-| 后处理流水线 / Post-processing pipeline | `PostProcessPipeline`, `PipelineStepConfig`, `TextProcessor` | 有序处理步骤；每步消费上一步输出。处理器是能力定义，步骤是带配置和失败策略的实例。`required` 阻止失败交付；`best-effort` 保留上一文本继续。 |
-| 识别原文与待交付文本 / Recognized and ready text | `RecognizedText`, `ReadyText` | 原文来自 STT；待交付文本经过后处理后进入只读预览/注入。处理失败重试处理阶段，发送失败重试现成文本。评测使用识别原文。 |
-| 评测目标 / Evaluation target | `EvalTarget` | `engineId + modelId + sessionConfig` 的明确快照。目标指纹区分模型与配置，源指纹区分录音与人工标注；旧无身份结果不能当作当前缓存。 |
-| 语音活动检测 / Voice activity detection | `Vad`, `VadConfig` | 识别语音区间、静音判停和音频裁剪；不是语音转文字模型。`vadSilenceMs` 是交互判停等待，`vad.*` 是检测器内部参数。 |
-
-## 提醒能力
-
-| 中文 / English | 代码名 | 含义与边界 |
-| --- | --- | --- |
-| 提醒助手 / Reminder assistant | （已删：`kotone-ai` 的 `ReminderAssistant`、`voice_reminder` / `danmaku_reminder`） | 0.1.x 的独立入口：自己的热键、文字框和 API 连接，让 AI 提出受限的提醒计划。0.2 起只给 0.1.x 升级用户保留，2026-11-28 退掉（ADR 052）：提醒只是自动化，跟她说或在「自动化」里安排；已经安排的照常提醒。 |
-| 助手交互模式 / Assistant interaction mode | `AssistantInteractionMode`, `assistant.interactionMode` | 与游戏输入独立的对讲机、录音笔、说一句就走三种模式，默认对讲机，热键默认未绑定；录音笔确认提交给助手，其余模式按各自结束规则提交，不走游戏发送出口。旧助手独奏配置兼容为对讲机。 |
-| 提醒 / Reminder | `ReminderIntent`, `Reminder`, `schedule_reminder`, `automation::reminder_source` | 一次性的内容、到期时间、输出方式和状态；输出采用简短正文，不附称呼或开场白。本机保存，应用未退出时调度，停止语音运行时不停止既有提醒；不等于系统级闹钟。2026-11-27 起（ADR 045 D3）提醒是“晚一会儿开始、只说一句”的程序：`say(args.text)` / `toast(args.text)` / `say(args.text, { toast = true })`，不绑游戏窗口、不占名额，停下时等待中的提醒留着；以前的 `ReminderScheduler`、播报的投递循环已经并进自动化调度器。 |
-| 语音播报 / Text to speech (TTS) | `SpeechOutput`, `SpeechRequest`, `SpeechVoice` | 文本转成可听语音，默认 Windows SAPI 声音，无需下载 Kotone TTS 模型；Kokoro 中文模型可选、手动下载。与 STT、提示音分开。 |
-| 自动化 / Automation | `automation.*`、`kotone-script`、`AutomationBody::Program`、`ProgramUses` | 替用户持续或稍后做事：**定义**（名字、入参、动作）+ **触发**（立即 / 延迟 / 指定时刻 / 定时 / 热键 / 游戏事件）+ **执行记录**。动作只有“程序”（沙盒 Luau，ADR 045）：说一句、弹幕、推送、交给她是程序里的函数 `say(text, { toast })` / `toast` / `push` / `ask`，不写就安静；旧的“播报”“让她做”（`speak` / `prompt`）读进来转成等价的程序，工具 `automation.save` 照旧收这两种旧写法。按源码判断用不用游戏窗口（`ProgramUses::of` → `usesWindow`）：用到的绑窗口、占“同时 3 个”的名额、看 `mode`；会不会叫她（`asks`）：每次一次 AI 调用，不当 `saved.*` 工具给她。提醒是“延迟 + 只说一句”的程序（ADR 013、045）。用户可见处不叫“脚本”。 |
-| 执行记录 / Automation run | `automation.runs`、`RunAction::Program` | 一次执行（都是程序，旧的播报记录打开时换成提醒形状的程序）：入参、目标窗口（只有用到游戏窗口的有，其余为 `null`）、触发它的游戏事件（对外只露 `type` 和 `game`）、到期时间、状态（等待中 / 运行中 / 完成 / 失败 / 取消 / 错过）、日志。最多执行一次，不自动重试，错过不补。 |
-| 漂浮弹幕 / Danmaku | `DeliveryKind::Danmaku`, `DanmakuPresentation`、程序里的 `toast()`（`ReminderDelivery` 端口 2026-11-27 删了，ADR 045） | 到期时从右向左滑动的单行桌面文字，可带小表情前缀；窗口透明、无底板、点击穿透。速度以 CSS 像素/秒定义，按实际条宽计算时长；不是聊天室消息，不能保证覆盖独占全屏游戏。 |
+| 呼叫 / Call | `assistant_call`、`call_hotkey()`、`HK_ASSISTANT`、`call.rs` | 叫她听你说。触发：呼叫键、唤醒词、聊天页的呼叫按钮、快捷指令。默认呼叫键 `Ctrl+Backquote`（`DEFAULT_CALL_HOTKEY`）；新装的方式是自动（`CallMode::Auto`） |
+| 语音输入 / Voice input | `plugins/voice-input`、`Orchestrator`、`hotkey.key` | 说话，原话打进游戏聊天框，不经过她。默认键 `CapsLock`、按住说话。现在是一个插件，自己管输入条、文字处理、频道；锚点要把它改成一条插件自带的自动化 |
+| 停下 / Stop | `stop::stop_everything`、`automationStopHotkey` | 停掉她正在做的事和全部自动化（运行中的全停，等待中绑了游戏窗口的取消，等待中的提醒留着）。不取消语音输入的录音（那是 Esc） |
+| 启动 / Start | `runtime::start`、`runtimeToggleHotkey`、`ui.autoStart` | 只和本地语音识别有关：把本地识别模型加载进内存 |
+| 运行时 / Runtime | `RuntimePhase`、`RuntimeStatus` | 应用级 stopped → starting → running → stopping；包含模型预热、热键和资源释放。不是一句话的识别状态。`RuntimeStatus.asrLocal` 区分本地 / 在线 |
+| 识别会话 / Session | `Orchestrator`、`OrchestratorState`、`SttSession` | 一次采音、识别、处理和交付。取消后的迟到结果不能再交付 |
+| 交互模式 / Interaction mode | `InteractionMode`、`HotkeyMode`、`VoiceKeyMode` | 语音输入怎样开始、结束、直接发还是预览。配置值 `push-to-talk`（按住说话）、`dictation`（录音笔，先只读预览再确认）、`one-shot`（说一句就走）、`solo`（一直听）。`HotkeyMode` 只说按住还是点按 |
+| 助手交互模式 / Assistant interaction mode | `AssistantInteractionMode`、`assistant.interactionMode` | 0.1.x 提醒助手留下的兼容字段，只为旧版本能读保留，不要再用。呼叫以后怎么听看 `assistant.callMode` |
+| 识别引擎 / STT engine | `SttEngine`、`EngineRegistry`、`engineId` | 执行识别的适配器，例如 `sherpa-streaming`、`sherpa-offline`。不是模型家族；旧 `sherpa-onnx-*` ID 只是兼容别名 |
+| 模型 / Model | `ModelInfo`、`MultiFileModel`、`modelId`、`ModelRecipe` | 具体权重或在线服务条目及其加载配方。X-ASR、SenseVoice、FunASR-Nano 是模型；几个模型可以共用一个引擎 |
+| 流式与本地 / Streaming and local | `ModelIo`、`EngineCapabilities` | `ModelIo::Offline` 表示非流式，`EngineCapabilities.offline` 表示不用远程服务，两者不混用 |
+| 游戏配置 / Game profile | `GameProfile`、`ProfileChannel` | 前台程序匹配、聊天打开 / 发送键、频道、前缀、热词。不是 API 连接，也不是全局设置 |
+| 后处理流水线 / Post-processing pipeline | `PostProcessPipeline`、`PipelineStepConfig`、`TextProcessor` | 有序的文字处理步骤（屏蔽词、润色、翻译）；`required` 失败就不交付，`best-effort` 失败保留上一步的字继续 |
+| 识别原文与待交付文本 / Recognized and ready text | `RecognizedText`、`ReadyText` | 原文来自识别；待交付文本经过后处理。评测用识别原文 |
+| 评测目标 / Evaluation target | `EvalTarget` | `engineId + modelId + sessionConfig` 的快照，见 [评测手册](eval-playbook.md) |
+| 语音活动检测 / VAD | `Vad`、`VadConfig` | 找语音区间、静音判停、裁剪音频；不是语音转文字模型 |
+| 语音合成 / Text to speech | `SpeechOutput`、`SpeechRequest`、`SpeechVoice` | 把字念出来：系统语音、Kokoro 本地、DeepSeek 等在线服务 |
+| 弹幕 / Danmaku | `DeliveryKind::Danmaku`、`DanmakuPresentation`、程序里的 `toast()` | 从右往左滑的单行桌面文字，窗口透明、点击穿透；不保证盖得住独占全屏的游戏 |
+| 提醒 / Reminder | `Reminder`、`ReminderIntent`、`schedule_reminder`、`automation::reminder_source` | “晚一会儿开始、只说一句”的自动化程序，本机保存，Kotone 开着时调度；不是系统闹钟 |
+| 连接 / Connection | `Connection`、`connectionId`、`ResolvedConnection` | 服务地址、协议、模型和 Key 的引用。Key 单独存，不进配置导出和诊断包 |
 
 ## 本机工具服务
 
 | 中文 / English | 代码名 | 含义与边界 |
 | --- | --- | --- |
-| 工具服务 / Tool service | `kotone-tools`, `ToolService`, `toolService.enabled` | 桌面实例托管、默认关闭的 loopback HTTP 服务，供 Agent 调用确定性的本机工具；独立于 ASR 运行时。不是 MCP/DSH 插件，也不自行规划任务。 |
-| 描述文件 / Descriptor | `Descriptor`, `tool-service-s<会话>.json` | 当前用户、当前 Windows 会话私有的发现文件，含协议版本、实例 ID、PID、地址与会话凭证；客户端校验权限、会话与进程身份后才连接。 |
-| 能力清单 / Capabilities | `system.capabilities`, `GET /v1/capabilities` | 本实例真实实现的工具及其输入/输出 schema、就绪状态与限制；路线图工具不在其中。 |
-| 窗口引用 / Window reference | `windowId`, `WindowIdentity` | 不透明 ID，绑定窗口句柄、PID 与进程创建时间，仅在发放它的实例内有效；捕获前重新校验。 |
-| 前台可见客户区捕获 / Foreground visible client capture | `gdi-screen-foreground-client` | 目标为前台时复制其客户区内屏幕已合成的物理像素；覆盖其上的窗口会被一并捕获，不支持后台/最小化/隐藏窗口，独占全屏可能得到黑图。 |
-| 产物 / Artifact | `artifactId`, `ArtifactStore` | 不可变的内存 PNG 图像及元数据（SHA-256、尺寸、TTL、父/根产物、到根图的变换）；裁剪生成新产物，原图不变。 |
-| 帧 / Frame | `frameId` | 一次采集的标识；同一捕获的裁剪/预处理链共享，不同帧的坐标不可混用。 |
-| 预处理 / Preprocess | `image.preprocess`, `preset`, `operations` | 显式的缩放/灰度/反色/自动对比度/阈值操作，生成新产物并记录实际比例；`preset=none` 不处理。不是 OCR 的强制前置步骤。 |
-| 根变换 / Root transform | `rootTransform` | `rootPoint = offset + scale × point`：把任意派生产物（含放大后再裁剪）中的像素映射回原始捕获的物理像素。 |
-| OCR 后端 / OCR backend | `OcrBackend`, `local-ppocrv5-korean`, `deepseek-ocr` | 可插拔的文字识别实现，显式选择、互不降级；本地不外发，在线只上传所选图像且需用户指定连接。 |
-| 文字观测 / Observation | `observations[]`, `granularity` | OCR 返回的一段原文及其几何：`line` 行框、`block` 整块框（块内行无坐标）、`page`/无几何；置信度可空，不是语义正确率。 |
-| 跟踪会话 / Tracking session | `chat.track.*`, `session` | 调用方命名的聊天跟踪状态：消息、事件、帧记录；有容量与空闲 TTL。 |
-| 消息 ID 与修订 / Message ID, revision | `messageId`, `revision` | 一个可视文本行在代际内的稳定身份；OCR 改字保持 ID 并 revision+1；同文重复发送可以是新 ID。 |
-| 代际 / Generation | `generation`, `chat.track.reset` | 新对局、重连、换 ROI 等边界；重置后清空消息与事件，旧游标失效。 |
-| 游标 / Cursor | `cursor`, `newSince` | 绑定会话与代际的事件位置，只用于读取其后的新增与修订；`visible` 读取与游标无关。 |
-| 事件总线 / Event bus | `EventBus`, `event.read`, `GET /v1/events` | 工具服务内 Kotone → Agent 的有界事件流（`user.request`、`agent.*`、`runtime.phase`、`app.*`）；游标 `ev1.<实例>.<序号>` 只在本实例有效，失效报错而不跳过。与聊天跟踪的游标是两回事。 |
-| 用户请求 / User request | `user.request`, `AgentRequests`, `areq_…` | 用户经 Kotone（`assistant.route=agent` 时的助手热键语音或文字入口）发给外部 Agent 的原文；pending → claimed → replied / expired，十分钟有效。原文对 Kotone 是数据。 |
-| 助手去向 / Assistant route | `AssistantRoute`, `assistant.route` | 助手入口把请求交给谁：`reminders`（默认，交给她；旧值的名字沿用，0.1.x 时是提醒规划）或 `agent`（发布 `user.request`）。 |
-| 领取 / Claim | `agent.request.claim`, `consumer` | Agent 处理用户请求前声明归属；同一领取者幂等，其他领取者被拒绝，保证多个 Agent 在线时一条请求只处理一次。 |
-| Agent 回复 / Agent reply | `agent.reply`, `deliveryId` | Agent 经 Kotone 对用户说话（语音/弹幕），复用提醒的交付路径；默认受理即返回，交付结果以 `agent.reply.delivered/failed` 事件给出。 |
-| 桌面宿主 / App host | `AppHost`, `DesktopHost` | 工具服务调用应用级能力（启停运行时、退出、交付回复、助手提交）的端口；`kotone-tools` 不依赖 Tauri。 |
-| 后台启动 / Background launch | `--background`, `kotone-cli app launch` | 只驻留托盘、不打开设置窗口、不抢焦点的启动方式；进程不继承调用方句柄。 |
-
-## 四种交互模式
-
-下表描述游戏语音输入的四种模式（0.1.x 的提醒助手热键以前复用前三种，2026-11-28 退掉了，ADR 052）。呼叫键是同一套方式再加“自动”（`assistant.callMode`，见界面用语“自动 / 按住说话 / 说一句就走 / 录音笔 / 一直听”，ADR 054），采集规则同下表，交给她；呼叫键的录音笔不预览。界面上的名字以界面用语为准（下表第一列是旧名）。
-
-| 产品名称 | 配置值 | 开始 | 结束与交付 |
-| --- | --- | --- | --- |
-| 对讲机 | `push-to-talk` | 按住热键 | 松手结束，转写/处理成功后直接发送 |
-| 录音笔 | `dictation` | 点按热键 | 再点停止，显示只读预览，再确认发送 |
-| 说一句就走 | `one-shot` | 点按热键 | VAD 静音判停后发送；热键可强制结束 |
-| 独奏模式 | `solo` | 点按热键 | 每段判停后发送并继续监听，再点停止 |
-
-文档中的“确认发送”不意味着可编辑预览。首字延迟也不等于用户等待时间：评测的全速回放不模拟真实说话节奏，模型预热不包含在采音后的计时里。
+| 工具服务 / Tool service | `kotone-tools`、`toolService.enabled` | 桌面实例托管、默认关闭的 loopback HTTP 服务，给外部 Agent 调本机工具；独立于语音识别运行时 |
+| 描述文件 / Descriptor | `Descriptor`、`tool-service-s<会话>.json` | 当前用户、当前 Windows 会话私有的发现文件：协议版本、实例 ID、PID、地址、会话凭证 |
+| 能力清单 / Capabilities | `system.capabilities`、`GET /v1/capabilities` | 本实例真实实现的工具和它们的 schema、就绪状态、限制 |
+| 窗口引用 / Window reference | `windowId`、`WindowIdentity` | 不透明 ID，绑定窗口句柄、PID 和进程创建时间，只在发它的实例里有效 |
+| 前台可见客户区捕获 | `gdi-screen-foreground-client` | 目标在前台时复制它客户区里屏幕已合成的像素；盖在上面的窗口一起截进来，后台、最小化、隐藏窗口不支持，独占全屏可能是黑图 |
+| 产物 / Artifact | `artifactId`、`ArtifactStore` | 不可变的内存 PNG 和元数据（SHA-256、尺寸、TTL、父 / 根产物、到根图的变换） |
+| 帧 / Frame | `frameId` | 一次采集的标识；不同帧的坐标不能混用 |
+| 预处理 / Preprocess | `image.preprocess` | 显式的缩放、灰度、反色、自动对比度、阈值，生成新产物；不是 OCR 必须的前一步 |
+| 根变换 / Root transform | `rootTransform` | `rootPoint = offset + scale × point`：把派生产物里的像素映射回原始捕获 |
+| OCR 后端 / OCR backend | `OcrBackend`、`local-ppocrv5-korean`、`deepseek-ocr` | 可插拔的文字识别，显式选择、互不降级；本地不外发，在线只上传所选图像 |
+| 文字观测 / Observation | `observations[]`、`granularity` | OCR 返回的一段原文和它的几何（`line` / `block` / `page`） |
+| 跟踪会话 / Tracking session | `chat.track.*` | 调用方命名的聊天跟踪状态；有容量和空闲 TTL |
+| 消息 ID 与修订 | `messageId`、`revision` | 一行可见文字在代际内的稳定身份；OCR 改字时 ID 不变、revision + 1 |
+| 代际 / Generation | `generation`、`chat.track.reset` | 新对局、重连、换区域等边界；重置后旧游标失效 |
+| 游标 / Cursor | `cursor`、`newSince` | 聊天跟踪的读取位置，和对外事件流的游标是两回事 |
+| 用户请求 / User request | `user.request`、`AgentRequests`、`areq_…` | `assistant.route = agent` 时玩家经 Kotone 发给外部 Agent 的原话；pending → claimed → replied / expired，十分钟有效 |
+| 助手去向 / Assistant route | `AssistantRoute`、`assistant.route` | 呼叫的话交给谁：`reminders`（默认，交给她；旧值名字沿用）或 `agent` |
+| 领取 / Claim | `agent.request.claim` | 外部 Agent 处理用户请求前声明归属，保证一条请求只处理一次 |
+| Agent 回复 / Agent reply | `agent.reply`、`deliveryId` | 外部 Agent 经 Kotone 用语音或弹幕对玩家说话；结果以 `agent.reply.delivered` / `failed` 事件给出 |
+| 桌面宿主 / App host | `AppHost`、`DesktopHost` | 工具服务调用应用级能力的端口；`kotone-tools` 不依赖 Tauri |
+| 后台启动 / Background launch | `--background`、`kotone-cli app launch` | 只驻留托盘、不开窗口、不抢焦点，也不弹 UAC |
