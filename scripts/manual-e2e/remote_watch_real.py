@@ -256,7 +256,7 @@ def start_fake_game():
 
 def write_config():
     config = {
-        "ui": {"firstRunCompleted": True, "autoStart": False, "legacyUpgrade": "notNeeded"},
+        "ui": {"firstRunCompleted": True, "autoStart": False},
         "adminPromptDismissed": True,
         "runAsAdminOnStart": False,
         "toolService": {"enabled": True},

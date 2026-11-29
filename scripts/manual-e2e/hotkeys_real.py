@@ -440,7 +440,7 @@ def passes_through(key, where, wait=2.0):
 
 def write_config():
     config = {
-        "ui": {"firstRunCompleted": True, "autoStart": False, "legacyUpgrade": "notNeeded"},
+        "ui": {"firstRunCompleted": True, "autoStart": False},
         "adminPromptDismissed": True,
         "toolService": {"enabled": True},
         "models": {"dir": os.path.join(WORK, "models")},  # empty: the mock engine needs no model

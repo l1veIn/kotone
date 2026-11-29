@@ -23,7 +23,7 @@
   import CustomHotkeyForm from "./CustomHotkeyForm.svelte";
   import {
     addHotkey, checkHotkey, confirmHotkey, getHotkeyBindingOptions, getHotkeyTable, removeCustomHotkey, setHotkey, setHotkeyOptions,
-    usesLegacyVoiceInput, VOICE_KEY_MODES,
+    VOICE_KEY_MODES,
     type HotkeyBinding, type HotkeyBindingOptions, type HotkeyTable, type KeyUse, type Settings,
   } from "../../../../lib/ipc";
   import { listAutomations, subscribeAutomations, type Automation } from "../../../../lib/automation";
@@ -144,7 +144,6 @@
     });
   });
   /** 0.1.x 升级、只用语音输入的人没有自己加的（后端也不列）。 */
-  const legacyOnly = $derived(!!$settingsStore && usesLegacyVoiceInput($settingsStore.ui));
   /** 自己加的那一组夹在插件的和“找不到”的中间（表的顺序）。 */
   const before = $derived(shown.filter((row) => row.use.source !== "custom" && row.use.source !== "unknown"));
   const custom = $derived(shown.filter((row) => row.use.source === "custom"));
@@ -410,7 +409,7 @@
   {#each before as row (row.use.id)}
     {@render hotkeyRow(row)}
   {/each}
-  {#if table && !legacyOnly}
+  {#if table}
     <div id="hotkeys-custom" class="scroll-mt-16 px-4 pt-4 pb-2" data-testid="hotkeys-custom">
       <div class="flex flex-wrap items-center gap-2">
         <div class="min-w-0 flex-1">

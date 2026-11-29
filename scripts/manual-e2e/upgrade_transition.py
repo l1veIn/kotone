@@ -167,7 +167,8 @@ def exercise(home, old, maint, new):
     for case, expected in ((home, 0), (keep, 1)):
         upgraded = read(new, case)
         require_same(baseline, upgraded["settings"], retired=True)
-        assert upgraded["settings"]["ui"]["legacyUpgrade"] == "pending"
+        # “只用语音输入”的老用户模式删了（ADR 056 第 3 期）：不再写 ui.legacyUpgrade
+        assert "legacyUpgrade" not in upgraded["settings"]["ui"]
         assert upgraded["settings"]["assistant"]["hotkey"] == ""
         assert upgraded["settings"]["assistant"]["connectionId"] == ""
         assert upgraded["settings"][KEY] is True
@@ -175,6 +176,7 @@ def exercise(home, old, maint, new):
         if expected == 1:
             opted_config = case / "config.json"
             opted_data = json.loads(opted_config.read_text(encoding="utf-8"))
+            # 旧试用版里启用过她的配置：ui.legacyUpgrade 是 optedIn（读取时当迁移线索，不再写回）
             opted_data["ui"]["legacyUpgrade"] = "optedIn"
             opted_data["assistant"]["companionBindings"] = {
                 "hotkey": "F22", "connectionId": "isolated-companion-connection",
@@ -182,8 +184,8 @@ def exercise(home, old, maint, new):
             json_write(opted_config, opted_data)
             opted = read(new, case)["settings"]
             require_same(baseline, opted, retired=True)
-            # 她的连接搬到 assistant.connectionId，optedIn 读成 notNeeded，companionBindings 去掉
-            assert opted["ui"]["legacyUpgrade"] == "notNeeded"
+            # 她的连接搬到 assistant.connectionId，companionBindings、ui.legacyUpgrade 去掉
+            assert "legacyUpgrade" not in opted["ui"]
             assert opted["assistant"]["connectionId"] == "isolated-companion-connection"
             assert "companionBindings" not in opted["assistant"]
         downgraded = read(maint, case)

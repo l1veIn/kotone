@@ -22,7 +22,6 @@
     errText,
   } from "../../lib/stores/ui";
   import { initRuntime } from "../../lib/stores/runtime";
-  import { usesLegacyVoiceInput } from "../../lib/ipc/contracts";
   import { checkForUpdates } from "../../lib/updater";
   import { Sonner } from "$lib/components/ui/sonner";
   import AdminExplainDialog from "../../lib/components/AdminExplainDialog.svelte";
@@ -31,7 +30,7 @@
   import InjectionBlockedDialog from "../../lib/components/InjectionBlockedDialog.svelte";
   import UpdateDialog from "../../lib/components/UpdateDialog.svelte";
   import { appState } from "../../lib/stores/state";
-  import Onboarding, { type OnboardingNext } from "./Onboarding.svelte";
+  import Onboarding from "./Onboarding.svelte";
   import type { DeepSeekSetupResult } from "../../lib/deepseekSetup";
   import { pendingPrompt } from "../../lib/agentChat/pendingPrompt";
   import Titlebar from "./Titlebar.svelte";
@@ -98,7 +97,7 @@
     if (target.page === "assistant") openCompanion(target.section, target.anchor);
     else if (target.page === "sidebar-pages") sidebarPagesOpen.set(true);
     else if (target.page === "plugin") openPlugin(target);
-    else if (target.page === "setup-key") onboarding = { mode: legacyVoiceOnly ? "upgrade" : "new", initialStep: "key" };
+    else if (target.page === "setup-key") onboarding = { initialStep: "key" };
     else if (target.page === "plugins") navigate("plugins");
     // 旧的「设置 → 插件」（插件搬到了左侧栏的「插件」，ADR 038）
     else if (target.page === "advanced" && target.tab === "plugins") navigate("plugins");
@@ -129,26 +128,25 @@
   }
 
   // ---------- 引导（ADR 028） ----------
-  /** 正在显示的引导：新用户 / 0.1.x 升级用户；从聊天页 Key 卡片或“让 Kotone 帮我配置”进来时带起始步骤。 */
-  let onboarding = $state<{ mode: "new" | "upgrade"; initialStep?: "key" | "connected"; result?: DeepSeekSetupResult | null } | null>(null);
+  /** 正在显示的引导（大家都一样，“只用语音输入”的老用户模式删了，ADR 056）；从聊天页 Key 卡片进来时带起始步骤。 */
+  let onboarding = $state<{ initialStep?: "key" | "connected"; result?: DeepSeekSetupResult | null } | null>(null);
 
   function openOnboarding() {
-    onboarding = { mode: legacyVoiceOnly ? "upgrade" : "new" };
+    onboarding = {};
   }
-  function onboardingDone(next: OnboardingNext, prompt?: string) {
+  function onboardingDone(prompt?: string) {
     onboarding = null;
-    // 语音输入页随语音输入删掉了（ADR 056）：以前落在语音输入的（老用户“继续使用语音输入法”）也落在聊天
     openChat(prompt);
   }
   /** 聊天页的 Key 卡片连好了：接着设呼叫键（引导的“已连接”页）。 */
   function keyConnected(result: DeepSeekSetupResult) {
-    onboarding = { mode: "new", initialStep: "connected", result };
+    onboarding = { initialStep: "connected", result };
   }
 
   // 侧边栏的对话列表与聊天页共用一份状态。
   const chat = provideAgentChat(new AgentChat());
   $effect(() => {
-    if (loading || legacyVoiceOnly) return;
+    if (loading) return;
     void chat.init();
     return () => chat.dispose();
   });
@@ -179,7 +177,6 @@
     mainEl?.scrollTo({ top: 0 });
   });
   let loading = $state(true);
-  const legacyVoiceOnly = $derived(usesLegacyVoiceInput($settingsStore?.ui));
   /** 管理员身份的说明（ADR 044 D1）：还没用现在的说法问过时弹一次（窗口藏着时，等它显示出来就在那里） */
   let adminExplain = $state<{ elevated: boolean; revision: number } | null>(null);
   /** “用不了什么”：不是管理员身份而管理员身份的游戏在前面 / 打字被拦了（每次启动最多一次） */
@@ -227,15 +224,9 @@
         getSettingsLoadWarning(),
       ]);
       if (settingsWarning) toastWarn(settingsWarning);
-      const legacy = usesLegacyVoiceInput(s.ui);
-      // 语音输入页随语音输入删掉了（ADR 056）：老用户、起始页选了语音输入的，也落在聊天（第 3 期删老用户模式）
       page = "assistant";
-      if (legacy) advancedSection = "models";
-      if (legacy) {
-        // 0.1.x 升级用户：新引导显示一次（即使 firstRunCompleted 为真），看过 = legacyUpgrade 不再是 pending。
-        if (startup.onboarding === "always" || (startup.onboarding === "auto" && s.ui.legacyUpgrade === "pending")) onboarding = { mode: "upgrade" };
-      } else if (startup.onboarding === "always" || (startup.onboarding === "auto" && !s.ui.firstRunCompleted)) {
-        onboarding = { mode: "new" };
+      if (startup.onboarding === "always" || (startup.onboarding === "auto" && !s.ui.firstRunCompleted)) {
+        onboarding = {};
       }
       // 管理员身份（ADR 044 D1）：还没用现在的说法问过 → 先说明一句再弹 UAC（启动时后端没有自动重开）；
       // 不是管理员身份、这次启动已经发现用不了（窗口打开得晚）→ 补上“用不了什么”。浏览器预览里 supported = false。
@@ -314,12 +305,12 @@
     brandWidth={narrow ? "auto" : rail ? "3.5rem" : "14.75rem"} />
   <div class="relative flex min-h-0 flex-1 overflow-hidden">
   {#if !narrow}
-    <AppSidebar {page} {chatActive} {rail} {legacyVoiceOnly} onNavigate={navigate} onOpenChat={() => openChat()} onOpenRole={openRole} />
+    <AppSidebar {page} {chatActive} {rail} onNavigate={navigate} onOpenChat={() => openChat()} onOpenRole={openRole} />
   {:else if drawerOpen}
     <!-- 窄窗口：侧边栏作为抽屉盖在内容上 -->
     <button type="button" class="absolute inset-0 z-40 bg-black/40" aria-label={m.shell_settings_close_sidebar()} onclick={() => (drawerOpen = false)}></button>
     <div class="absolute inset-y-0 left-0 z-50 shadow-2xl" data-testid="sidebar-drawer">
-      <AppSidebar {page} {chatActive} {legacyVoiceOnly} onNavigate={navigate} onOpenChat={() => openChat()} onOpenRole={openRole} />
+      <AppSidebar {page} {chatActive} onNavigate={navigate} onOpenChat={() => openChat()} onOpenRole={openRole} />
     </div>
   {/if}
 
@@ -343,7 +334,7 @@
     {:else if page === "automation"}
       <AutomationPage onOpenHotkeys={() => openAdvanced("system", "system-stop")} />
     {:else if page === "game"}
-      <GamePage {legacyVoiceOnly} />
+      <GamePage />
     {:else if page === "character"}
       <CharacterPage onBack={() => (page = "about")} />
     {:else if page === "plugins"}
@@ -362,10 +353,10 @@
   <!-- 左侧栏的“全部页面”（ADR 034 第六节）：侧栏的“⋯”、右键菜单、聊天里“去看看：左侧栏 → ⋯” -->
   <SidebarPagesDialog onOpen={(id) => (id === "assistant" ? openRole() : navigate(id))} />
 
-  <!-- 引导覆盖层（ADR 028）：新用户 / 0.1.x 升级用户；聊天页 Key 卡片连好后接着设呼叫键 -->
+  <!-- 引导覆盖层（ADR 028）：大家都一样；聊天页 Key 卡片连好后接着设呼叫键 -->
   {#if onboarding && !loading}
     {#key onboarding}
-      <Onboarding mode={onboarding.mode} initialStep={onboarding.initialStep} initialResult={onboarding.result ?? null} onDone={onboardingDone} />
+      <Onboarding initialStep={onboarding.initialStep} initialResult={onboarding.result ?? null} onDone={onboardingDone} />
     {/key}
   {/if}
 

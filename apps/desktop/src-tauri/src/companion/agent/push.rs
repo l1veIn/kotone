@@ -70,7 +70,6 @@ const ADHOC_TRIGGER: &str = "adhoc";
 /// 程序里的 `push(text)`（ADR 045 D2）：和插件推送同一条路，Kotone 聊天里记一条、悬浮窗显示一行，不调用模型、不出声；
 /// 附一条不叫模型的说明（[`automation_note`]），她之后在对话里看得到。她正忙时先排着，界面照样马上显示。
 /// 合成的样子见 [`automation_push`]；`key` 每条都是新的（`<执行记录 id>-<第几条>`）。
-/// 0.1.x 升级上来、还没启用琴音时没有她的聊天：报错。
 pub fn post_automation_push(
     app: &AppHandle,
     automation_id: Option<&str>,
@@ -79,19 +78,15 @@ pub fn post_automation_push(
     text: &str,
 ) -> Result<(), String> {
     let (spec, push) = automation_push(automation_id, name, key, text);
-    match post_from(
+    post_from(
         app,
         Sender::Automation,
         AUTOMATION_PUSH_PLUGIN,
         AUTOMATION_PUSH_NAME,
         &spec,
         push,
-    )? {
-        PushOutcome::Off => {
-            Err("还没启用琴音，没有聊天，push() 用不了：先在聊天页添加一个 DeepSeek Key".into())
-        }
-        _ => Ok(()),
-    }
+    )?;
+    Ok(())
 }
 
 /// 自动化推送的样子：插件 `automation`，清单里那一条的 id = 自动化 id（临时程序是 `adhoc`）、名字 = 自动化的名字，
@@ -186,11 +181,6 @@ fn post_from(
     spec: &PushSpec,
     push: Push,
 ) -> Result<PushOutcome, String> {
-    let settings = settings(app);
-    if settings.ui.legacy_upgrade.voice_input_only() {
-        // 0.1.x 升级上来、还没启用琴音：没有她的聊天
-        return Ok(PushOutcome::Off);
-    }
     let _one = serial().lock().unwrap();
     let id = pushes::id(plugin, &push.key);
     let remembered = desk().lock().unwrap().record(&id).cloned();

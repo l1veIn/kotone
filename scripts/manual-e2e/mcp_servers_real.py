@@ -207,7 +207,7 @@ class MockModel(BaseHTTPRequestHandler):
 
 def write_config():
     config = {
-        "ui": {"firstRunCompleted": True, "autoStart": False, "legacyUpgrade": "notNeeded"},
+        "ui": {"firstRunCompleted": True, "autoStart": False},
         "adminPromptDismissed": True,
         "toolService": {"enabled": True},
         "assistant": {"hotkey": "", "callHotkeyDefaulted": True, "speechVolume": 0, "wake": {"enabled": False}},

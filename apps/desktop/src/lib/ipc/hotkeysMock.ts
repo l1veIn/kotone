@@ -5,7 +5,6 @@ import type {
   BindablePage, BindableTool, GameKeyKind, GameProfile, HotkeyBinding, HotkeyBindingOptions, HotkeyCheck, HotkeyTable, KeySource,
   KeyUse, NamedHotkeyStatus, Settings,
 } from "./contracts";
-import { usesLegacyVoiceInput } from "./contracts";
 
 const MAIN_KEYS: Record<string, string> = {
   mouse4: "Mouse4", xbutton1: "Mouse4", mouse5: "Mouse5", xbutton2: "Mouse5", space: "Space", tab: "Tab",
@@ -196,18 +195,14 @@ function presetRow(settings: Settings, p: (typeof LOL_PRESETS)[number], lol: Non
 }
 
 function bindings({ settings, lol }: HotkeySources): KeyUse[] {
-  const legacyOnly = usesLegacyVoiceInput(settings.ui);
   const out: KeyUse[] = [];
   for (const c of COMMANDS.filter((c) => c.command.startsWith("kotone."))) {
-    if (legacyOnly && c.command !== "kotone.speech-toggle") continue;
     out.push(commandRow(settings, c), ...extraRows(settings, c));
   }
   out.push(entry("escape", "Escape", "fixed", "Esc", "", "", { detail: "取消这次录音；她操作游戏时让她停下" }));
   if (lol) for (const p of LOL_PRESETS) out.push(presetRow(settings, p, lol));
-  if (!legacyOnly) {
-    // 自己加的（第 3 期，后端 `hotkey_custom`）：在热键表里，每条一行，行 id 是 `custom.<id>`
-    for (const b of customEntries(settings)) out.push(customRow(settings, b));
-  }
+  // 自己加的（第 3 期，后端 `hotkey_custom`）：在热键表里，每条一行，行 id 是 `custom.<id>`
+  for (const b of customEntries(settings)) out.push(customRow(settings, b));
   return out;
 }
 
@@ -310,7 +305,6 @@ function customRow(settings: Settings, b: HotkeyBinding): KeyUse {
 
 /** 登记状态里自己加的那几条（同后端：能按的登记在键上；要确认、按不了的不登记，写原因）。 */
 export function customStatus(settings: Settings): NamedHotkeyStatus[] {
-  if (usesLegacyVoiceInput(settings.ui)) return [];
   return customEntries(settings)
     .filter((b) => String(b.key ?? "").trim())
     .map((b) => {

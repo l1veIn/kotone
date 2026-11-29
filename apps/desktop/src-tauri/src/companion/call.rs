@@ -50,13 +50,10 @@ pub fn call_active() -> bool {
     active()
 }
 
-/// 呼叫以后怎么听（ADR 033 2026-11-26 修订）。还没启用她（只用语音输入）时按说一句就走。
+/// 呼叫以后怎么听（ADR 033 2026-11-26 修订）。
 pub fn mode(app: &AppHandle) -> CallMode {
     let state = app.state::<SharedState>();
     let settings = state.settings.read().unwrap();
-    if settings.ui.legacy_upgrade.voice_input_only() {
-        return CallMode::OneShot;
-    }
     settings.assistant.effective_call_mode()
 }
 
@@ -64,16 +61,17 @@ pub fn mode(app: &AppHandle) -> CallMode {
 fn continuous_key(app: &AppHandle) -> bool {
     let state = app.state::<SharedState>();
     let settings = state.settings.read().unwrap();
-    !settings.ui.legacy_upgrade.voice_input_only() && settings.call_continuous_anywhere()
+    settings.call_continuous_anywhere()
 }
 
-/// 设置里的空闲挂断秒数；0 = 不通话（一问一答）。还没启用她时不通话。
+/// 设置里的空闲挂断秒数；0 = 不通话（一问一答）。
 pub fn idle_seconds(app: &AppHandle) -> u32 {
-    let settings = app.state::<SharedState>().settings.read().unwrap().clone();
-    if settings.ui.legacy_upgrade.voice_input_only() {
-        return 0;
-    }
-    settings.assistant.call_idle_seconds
+    app.state::<SharedState>()
+        .settings
+        .read()
+        .unwrap()
+        .assistant
+        .call_idle_seconds
 }
 
 /// 记一次动静（玩家开口、她开始说），空闲计时从现在重新算。

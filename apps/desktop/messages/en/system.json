@@ -126,7 +126,6 @@
   "system_section_system": "System",
   "system_section_browser": "Browser",
   "system_advanced_title": "Settings",
-  "system_advanced_description_legacy": "Models, API connections, sound, hotkeys, appearance, and system.",
   "system_advanced_description": "Models, API connections, sound, hotkeys, tuning, appearance, system, and browser. You can also just tell {name} and she'll set these up for you.",
   "system_advanced_companion_moved": "Wake-up, interaction, permissions and usage are on {name}'s own page.",
   "system_advanced_companion_open": "Open {name} →",

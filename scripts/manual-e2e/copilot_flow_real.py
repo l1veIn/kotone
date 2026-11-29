@@ -7,10 +7,10 @@ while the player is in a game. Three parts:
    no start button is visible; then switch to the local X-ASR model (copied from the player's models dir, read only):
    it starts at once (D9); stop it, the chat shows “本地语音识别 · 未启动”, the chat's call button starts it before
    listening; switch back online: the local status disappears and the start shortcut keeps its value.
-2. 0.1.x config → 继续使用语音输入法 (acceptance 3): only ui.legacyUpgrade / ui.startPage change; next launch lands on
-   the chat page without the onboarding (the voice input page was removed with voice input, ADR 056).
-3. 0.1.x config → add a key (acceptance 4): she is on (legacyUpgrade notNeeded), her connection and call key in
-   assistant.connectionId / assistant.hotkey (ADR 052), speech recognition untouched.
+2. 0.1.x config (the "voice input only" legacy mode was removed, ADR 056 phase 3): no separate upgrade page, the
+   same Kotone as everyone — chat page with the Key card, full sidebar; nothing written to ui.legacyUpgrade / ui.startPage.
+3. 0.1.x config with a local model → add a key on the chat page: her connection and call key in
+   assistant.connectionId / assistant.hotkey (ADR 052); the chosen local recognition stays local (same rule as new users).
 The DeepSeek connections created in the isolated instances are deleted at the end (their keys live in the isolated
 credential space `kotone@<KOTONE_HOME>`). Hotkeys are off or F24, speech volume 0, input tools denied.
 usage: python -X utf8 -I scripts/manual-e2e/copilot_flow_real.py [new] [keep] [key]
@@ -252,50 +252,62 @@ LEGACY = {
 
 
 def part_legacy_keep():
-    print("\n== 2. 0.1.x config → 继续使用语音输入法 ==")
+    print("\n== 2. 0.1.x config: the same Kotone as everyone ==")
     home = fresh("legacy-keep", LEGACY, with_model=True)
     app = start(home)
     try:
-        before = read_config(home)
         r = ui("""
-await page.getByTestId("onboarding-upgrade").waitFor({ timeout: 15000 });
-out.summary = await page.getByTestId("onboarding-upgrade-summary").innerText();
-out.first = await page.getByTestId("onboarding-upgrade").getByRole("button").first().innerText();
-await page.getByTestId("onboarding-keep-voice").click();
-await page.getByTestId("assistant-page").waitFor();
-await page.waitForTimeout(1000);
+await page.getByTestId("assistant-page").waitFor({ timeout: 15000 });
+await page.waitForTimeout(2500);
+out.onboarding = await page.getByTestId("onboarding").count();
+out.upgrade = await page.getByTestId("onboarding-upgrade").count();
+out.game = await page.getByTestId("settings-nav-game").innerText();
+await page.getByTestId("sidebar-new-chat").click();
+await page.getByTestId("chat-unconfigured").first().waitFor({ timeout: 10000 });
 """)
-        # 说话键、方式的设置随语音输入删掉了（ADR 056）：摘要只说“都和以前一样”
-        check("upgrade welcome says nothing changed", "都和以前一样" in r["summary"], r["summary"])
-        check("继续使用语音输入法 is the first button", r["first"].strip() == "继续使用语音输入法")
-        after = read_config(home)
-        # 保存时会把缺省字段按默认值写出来（0.1.x 认识这些字段）；比的是原来就有的值
-        changed = sorted(k for k in before["ui"] if before["ui"].get(k) != after["ui"].get(k))
-        check("old ui values unchanged; only legacyUpgrade / startPage added", not changed and set(after["ui"]) - set(before["ui"]) <= {"legacyUpgrade", "startPage", "updatePromptDisabled"}, str(changed))
-        same = all(before.get(k) == after.get(k) for k in ["activeProfileId", "sttEngine", "activeModelId", "connections"] if k in before)
+        # “只用语音输入”的老用户模式删了（ADR 056 第 3 期）：没有升级欢迎页，侧栏和大家一样
+        check("no separate upgrade page, chat page with the Key card", r["onboarding"] == 0 and r["upgrade"] == 0)
+        check("full sidebar: 游戏列表", r["game"].strip() == "游戏列表", r["game"])
+        before = read_config(home)
+        # 没点按钮就不会存盘，文件读到的是原样；读程序里的设置（读取时已把旧提醒助手的键和连接清掉）
+        after = ui('out.s = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("get_settings"));')["s"]
+        hotkeys = ui('out.h = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("get_hotkey_status"));')["h"]
         # 提醒助手退掉了（ADR 052）：旧提醒助手的键和连接读取时清掉
-        check("recognition / game settings unchanged", same and after["assistant"]["hotkey"] == "" and after["assistant"].get("connectionId", "") == "" and "companionBindings" not in after["assistant"])
-        check("written: dismissed + voiceInput", after["ui"].get("legacyUpgrade") == "dismissed" and after["ui"].get("startPage") == "voiceInput")
+        check("old reminder key not hers", after["assistant"].get("hotkey", "") == "" and after["assistant"].get("connectionId", "") == ""
+              and "companionBindings" not in after["assistant"], json.dumps(after["assistant"], ensure_ascii=False))
+        registered = [hotkeys.get("key")] + [n.get("key") for n in hotkeys.get("named", [])]
+        check("Alt+F9 not registered as a call key", "Alt+F9" not in registered, json.dumps(hotkeys, ensure_ascii=False))
+        same = all(before.get(k) == after.get(k) for k in ["activeProfileId", "sttEngine", "activeModelId", "connections"] if k in before)
+        check("recognition / game settings unchanged", same)
+        file_after = read_config(home)
+        check("nothing written to the legacy ui fields", "legacyUpgrade" not in file_after["ui"] and "startPage" not in file_after["ui"]
+              and "legacyUpgrade" not in after["ui"] and "startPage" not in after["ui"])
     finally:
         stop(app, home, tools=False)
-    app = start(home)
-    try:
-        r = ui('await page.waitForTimeout(2500); out.voice = await page.getByTestId("assistant-page").count(); out.onboarding = await page.getByTestId("onboarding").count();')
-        check("next launch lands on the chat page, no onboarding", r["voice"] == 1 and r["onboarding"] == 0)
-    finally:
-        stop(app, home, tools=False)
+
+
+CHAT_KEY = """
+await page.getByTestId("assistant-page").waitFor({ timeout: 15000 });
+await page.getByTestId("sidebar-new-chat").click();
+await page.getByTestId("chat-key-input").fill(KEY);
+await page.getByTestId("chat-key-submit").click();
+await page.getByTestId("onboarding-connected").waitFor({ timeout: 40000 });
+out.switched = await page.getByTestId("onboarding-switched").innerText();
+out.callKey = await page.getByTestId("onboarding-call-key-value").innerText();
+"""
 
 
 def part_legacy_key():
-    print("\n== 3. 0.1.x config → add a DeepSeek key ==")
-    home = fresh("legacy-key", LEGACY, with_model=True)
+    print("\n== 3. 0.1.x config with a local model → add a DeepSeek key on the chat page ==")
+    home = fresh("legacy-key", {**LEGACY, "activeModelId": X_ASR_ID}, with_model=True)
     app = start(home)
     try:
         before = read_config(home)
         key = real_deepseek.read_key()
-        r = ui('await page.getByTestId("onboarding-upgrade").waitFor({ timeout: 15000 }); await page.getByTestId("onboarding-meet-companion").click();' + ONBOARD_KEY, stdin_secret=key)
+        r = ui(CHAT_KEY, stdin_secret=key)
         del key
-        check("speech recognition kept", "保持原来的设置" in r["switched"], r["switched"].replace("\n", " "))
+        # 和新用户一样：自己选好、下好的本地识别不换（deepseekSetup.ts keepsChosenLocalAsr）
+        check("local speech recognition kept", "保持本地" in r["switched"], r["switched"].replace("\n", " "))
         check("call key empty by default", "未设置" in r["callKey"])
         ui("""
 await page.getByTestId("onboarding-call-key-recommended").click();
@@ -304,7 +316,7 @@ await page.getByTestId("assistant-request").waitFor();
 """)
         after = read_config(home)
         status = ui('out.s = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("hearing_status"));')["s"]
-        check("she is on, chat landing", after["ui"].get("legacyUpgrade") == "notNeeded" and after["ui"].get("startPage") == "chat")
+        check("nothing written to the legacy ui fields", "legacyUpgrade" not in after["ui"] and "startPage" not in after["ui"])
         check("call key and connection in assistant.*", after["assistant"].get("hotkey") == "Ctrl+Backquote"
               and after["assistant"].get("connectionId", "").startswith("deepseek-") and "companionBindings" not in after["assistant"])
         check("ASR untouched", after.get("sttEngine") == before.get("sttEngine")

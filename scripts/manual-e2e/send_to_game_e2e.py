@@ -270,7 +270,7 @@ def write_home():
         if os.path.exists(os.path.join(TARGET, name)):
             os.remove(os.path.join(TARGET, name))
     config = {
-        "ui": {"firstRunCompleted": True, "autoStart": False, "legacyUpgrade": "notNeeded"},
+        "ui": {"firstRunCompleted": True, "autoStart": False},
         "adminPromptDismissed": True,
         "toolService": {"enabled": True},
         "activeProfileId": PROFILE_ID,

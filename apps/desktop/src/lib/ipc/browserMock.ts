@@ -41,7 +41,7 @@ import type {
   DiagnosticExportResult,
   DiagnosticWindow,
 } from "./contracts";
-import { defaultPostProcessing, modelsDirPathError, usesLegacyVoiceInput } from "./contracts";
+import { defaultPostProcessing, modelsDirPathError } from "./contracts";
 import type { BrowserAction, BrowserBounds, BrowserExtension, BrowserState, BrowserTab } from "../browser";
 import {
   addHotkey as addHotkeyInMock, bindingOptions, checkHotkey as checkHotkeyInMock, confirmCustom, customStatus, extraStatus, hotkeyTable, presetStatus,
@@ -379,7 +379,7 @@ function applyMockDefaultBlocklist(text: string): string {
   return result;
 }
 
-/** 0.1.x 用户以前给提醒助手配的连接（`?mockLegacyReminder=`；提醒助手退掉了，连接还在「API 连接」里，ADR 052）。 */
+/** 0.1.x 用户以前给提醒助手配的连接（`?mockLegacyReminder=`，配合 `?mockOldConfig=`；提醒助手退掉了，连接还在「API 连接」里，ADR 052）。 */
 const LEGACY_REMINDER_CONNECTIONS: Record<string, Connection> = {
   configured: { id: "original-reminder", displayName: "原来的提醒连接", kind: "remote", provider: "custom", baseUrl: "https://example.invalid/v1", model: "original-model" },
   qwen: { id: "original-qwen", displayName: "通义千问", kind: "remote", provider: "dashscope", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-turbo" },
@@ -420,6 +420,9 @@ export async function getStartupOptions(): Promise<StartupOptions> {
   };
 }
 
+/** `?mockOldConfig=` 只在第一次读设置时套上（之后的读取是玩家改过以后的样子）。 */
+let oldConfigSeeded = false;
+
 export async function getSettings(): Promise<Settings> {
   initMockRuntime();
   applyElevationSeed();
@@ -428,15 +431,18 @@ export async function getSettings(): Promise<Settings> {
     const sidebar = loadMockSidebar();
     if (sidebar) mock.settings.ui.sidebar = sidebar;
   }
-  const legacyMode = mockQuery("mockLegacyUpgrade");
-  if ((legacyMode === "pending" || legacyMode === "dismissed" || legacyMode === "optedIn") && mock.settings.ui.legacyUpgrade === undefined) {
-    // 0.1.x 升级用户，后端读取迁移以后的样子（`settings::migrate_legacy_upgrade_json`，ADR 052）：
-    // pending / dismissed（dismissed = 上次选了“继续使用语音输入法”之后再打开，ADR 028 流程 B2）：旧提醒助手的键和连接
-    // 读取时清空，连接本身还在「API 连接」里；
-    // optedIn = 已经启用了她（读成 notNeeded），而她用的是以前那条连接（ADR 051 的起点：她默认用了以前配的千问）。
-    mock.settings.ui.legacyUpgrade = legacyMode === "optedIn" ? "notNeeded" : legacyMode;
-    if (legacyMode === "dismissed") mock.settings.ui.startPage = "voiceInput";
+  const oldConfig = mockQuery("mockOldConfig");
+  if ((oldConfig === "withoutHer" || oldConfig === "withHer") && !oldConfigSeeded) {
+    oldConfigSeeded = true;
+    // 0.1.x / 旧试用版的配置，后端读取迁移以后的样子（`settings::migrate_legacy_upgrade_json`，ADR 052）：
+    // withoutHer = 还没启用她（0.1.x，或旧试用版里没启用她的）：旧提醒助手的键和连接读取时清空，连接本身还在「API 连接」里；
+    // withHer = 已经启用了她，而她用的是以前那条连接（ADR 051 的起点：她默认用了以前配的千问）。
+    // “只用语音输入”的老用户模式删了（ADR 056 第 3 期）：两种都和新用户一样，没有单独的样子。
     mock.settings.assistant.hotkey = "";
+    // 呼叫键是从旧字段造的表（`hotkey_bindings::migrate_hotkeys_json`）：还没启用她的清空了，就没有这一条
+    if (oldConfig === "withoutHer" && mock.settings.hotkeys) {
+      mock.settings.hotkeys.bindings = mock.settings.hotkeys.bindings.filter((b) => b.command !== "kotone.call");
+    }
     mock.settings.assistant.connectionId = "";
     // 以前给提醒助手配的连接：configured = 随便一家，qwen = 通义千问，deepseek = 0.1.x 就配过 DeepSeek
     const reminder = LEGACY_REMINDER_CONNECTIONS[mockQuery("mockLegacyReminder") ?? ""];
@@ -444,10 +450,9 @@ export async function getSettings(): Promise<Settings> {
       mock.settings.connections.push(clone(reminder));
       mockConnectionSecrets.set(reminder.id, "test-legacy-key");
     }
-    if (legacyMode === "optedIn") {
+    if (oldConfig === "withHer") {
       mock.settings.assistant.connectionId = reminder?.id ?? "";
       mock.settings.assistant.hotkey = "Ctrl+Backquote";
-      mock.settings.ui.startPage = "chat";
     }
   }
   return clone(mock.settings);
@@ -918,7 +923,7 @@ export async function getHotkeyStatus(): Promise<HotkeyStatus> {
       error: null,
       backend: registered ? "llhook" : "none",
       named: [
-        { id: "assistant", key: usesLegacyVoiceInput(mock.settings.ui) ? null : mock.settings.assistant.hotkey || null, error: null },
+        { id: "assistant", key: mock.settings.assistant.hotkey || null, error: null },
         {
           id: "runtime-toggle",
           key: mock.settings.runtimeToggleHotkey || null,
@@ -1511,7 +1516,7 @@ export async function connectionSelfCheck(id: string): Promise<CompanionCheck> {
     checkedAtMs: Date.now(),
     message: mockQuery("mockCompanionCheck") === "fail" ? `连得上，但服务商的模型列表里没有“${connection.model}”，请换一个模型` : "连接正常",
   };
-  if (!usesLegacyVoiceInput(mock.settings.ui) && assistant.connectionId === id) assistant.companion.check = check;
+  if (assistant.connectionId === id) assistant.companion.check = check;
   return clone(check);
 }
 

@@ -181,11 +181,7 @@ pub fn run() {
 
             // 用量账本（usage.jsonl）：之后的在线调用都记进去。
             foundation::usage::start();
-            // 0.1.x 升级后只用语音输入时不初始化琴音角色，启用她以后才初始化。
-            let companion_enabled = !settings.ui.legacy_upgrade.voice_input_only();
-            if companion_enabled {
-                companion::roles::remember(&settings.agent.role_id);
-            }
+            companion::roles::remember(&settings.agent.role_id);
             let settings = Arc::new(RwLock::new(settings));
             let settings_repository = Arc::new(SettingsRepository::new(settings.clone()));
             let mut registry = EngineRegistry::new();
@@ -292,26 +288,22 @@ pub fn run() {
             app.manage(foundation::ocr_engines::OcrEngines::new(app.handle()));
             app.manage(companion::companion::CompanionRuntime::default());
             app.manage(automation::AutomationManager::open());
-            if companion_enabled {
-                automation::ensure_builtin(app.handle());
-            }
+            automation::ensure_builtin(app.handle());
             automation::start_schedules(app.handle());
             // 内置琴音 Agent：对话存储与运行状态（ADR 014 / 015）
-            app.manage(companion::agent::AgentRuntime::open(companion_enabled));
+            app.manage(companion::agent::AgentRuntime::open());
             // 上次退出时还压着、没记进对话的自动卡片：空下来接着记（ADR 039 D3）
             companion::agent::resume_held_cards(app.handle());
             // 插件（ADR 038）：各自开后台循环（英雄联盟：客户端开着时盯对局阶段，进加载界面先查这局的战绩）
             plugins::plugins::init(app.handle());
-            if companion_enabled {
-                // 琴音原来的名字和头像记进她的角色卡（只做一次）。
-                companion::roles::migrate(app.handle());
-                // 填充话（“我看看”“稍等哈”……）先合成好（ADR 029 §四）。等启动的事忙完再做。
-                let fillers_app = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                    companion::fillers::refresh(&fillers_app);
-                });
-            }
+            // 琴音原来的名字和头像记进她的角色卡（只做一次）。
+            companion::roles::migrate(app.handle());
+            // 填充话（“我看看”“稍等哈”……）先合成好（ADR 029 §四）。等启动的事忙完再做。
+            let fillers_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                companion::fillers::refresh(&fillers_app);
+            });
             // 对局复盘：订阅游戏中心的“一局结束了”就整理（agent.matchRecap，默认开）。
             plugins::game_library::recap::start(app.handle());
             // 游戏中心（ADR 036）：看进程和前台窗口，合成游戏状态、发游戏事件、按事件运行自动化。
@@ -329,7 +321,7 @@ pub fn run() {
 
             // 启动时的窗口（设置、弹幕、气泡）在全部状态 manage() 之后才建：页面一加载就会发 IPC，
             // 走快速 IPC（ipc.localhost）时可能早于 setup 结束到达，命令取不到状态会崩溃。
-            create_startup_windows(app.handle(), companion_enabled);
+            create_startup_windows(app.handle());
             for label in ["main", "danmaku"] {
                 if let Some(win) = app.get_webview_window(label) {
                     harden_webview(&win);

@@ -66,76 +66,70 @@ test("1 · new user: one DeepSeek key → five things on DeepSeek → call key �
   await expect(startButtons(page)).toHaveCount(0);
 });
 
-test("3 · 0.1.x config → upgrade welcome → 继续使用语音输入法 changes nothing and lands on the chat page", async ({ page }, testInfo) => {
-  await page.goto("/#/settings?mockLegacyUpgrade=pending&mockLegacyReminder=configured");
-  const before = await settingsOf(page);
-  const upgrade = page.getByTestId("onboarding-upgrade");
-  await expect(upgrade).toBeVisible();
-  await expect(upgrade).toContainText("Kotone 0.2：多了一位游戏陪玩");
-  // 说话键、方式的设置随语音输入删掉了（ADR 056）：摘要只说“都和以前一样”
-  await expect(page.getByTestId("onboarding-upgrade-summary")).toContainText("热键、识别模型、游戏配置都和以前一样。");
-  await expect(page.getByTestId("onboarding-upgrade-summary")).not.toContainText("提醒助手");
-  // “继续使用语音输入法”是第一个、最醒目的按钮
-  await expect(upgrade.getByRole("button").first()).toHaveText("继续使用语音输入法");
-  await screenshot(page, { path: testInfo.outputPath("w4-upgrade.png") });
-  await page.getByTestId("onboarding-keep-voice").click();
-
-  // 语音输入页随语音输入删掉了（ADR 056）：落在聊天页
+test("3 · 0.1.x config → no separate upgrade page: the same Kotone as everyone, chat page with the Key card", async ({ page }, testInfo) => {
+  // “只用语音输入”的老用户模式删了（ADR 056 第 3 期）：没有升级欢迎页、没有“继续使用语音输入法”，侧栏、角色页、
+  // 「设置」都和大家一样（0.1.x 升级时说什么由 ADR 072 定）
+  await page.goto("/#/settings?mockOldConfig=withoutHer&mockLegacyReminder=configured");
   await expect(page.getByTestId("assistant-page")).toBeVisible();
-  const after = await settingsOf(page);
-  // 只多记了“看过、选了继续”和落地页，其余一字不差
-  expect({ ...after, ui: { ...after.ui, legacyUpgrade: before.ui.legacyUpgrade, startPage: before.ui.startPage } }).toEqual(before);
-  expect(after.ui.legacyUpgrade).toBe("dismissed");
-  expect(after.ui.startPage).toBe("voiceInput");
-  // 本地识别和启动按钮照旧；没有呼叫键、没有唤醒词
+  await expect(page.getByTestId("onboarding")).toHaveCount(0);
+  await expect(page.getByTestId("onboarding-upgrade")).toHaveCount(0);
+  const s = await settingsOf(page);
+  expect(s.ui).not.toHaveProperty("legacyUpgrade");
+  expect(s.ui).not.toHaveProperty("startPage");
+  // 旧提醒助手的键和连接读取时清空（ADR 052），连接还在「API 连接」里；没有唤醒词
+  expect(s.assistant.hotkey).toBe("");
+  expect(s.assistant.connectionId).toBe("");
+  expect(s.assistant.wake.enabled).toBe(false);
+  expect(s.connections.map((c) => c.id)).toContain("original-reminder");
+  // 本地识别的状态照旧
   await expect(page.getByTestId("titlebar-asr")).toBeVisible();
-  expect(after.assistant.hotkey).toBe("");
-  expect(after.assistant.connectionId).toBe("");
-  expect(after.assistant.wake.enabled).toBe(false);
-  // 完整侧栏（D4）：琴音、游戏适配都在（提醒助手退掉了，ADR 052）；点聊天看到的是 Key 卡片（“回到语音输入”随语音输入删掉了）
-  await expect(page.getByTestId("settings-nav-game")).toHaveText("游戏适配");
+  // 完整侧栏：游戏列表、对话列表（没有“配好 Key 后对话会出现在这里”的空说明）；提醒助手退掉了（ADR 052）
+  await expect(page.getByTestId("settings-nav-game")).toHaveText("游戏列表");
+  await expect(page.getByTestId("sidebar-conversations-empty")).toHaveCount(0);
   await expect(page.getByTestId("settings-nav-legacy-reminders")).toHaveCount(0);
   await page.getByTestId("sidebar-new-chat").click();
   await expect(page.getByTestId("chat-unconfigured")).toBeVisible();
   await expect(page.getByTestId("chat-back-to-voice")).toHaveCount(0);
-
-  // 下次打开：落在聊天页，不再弹引导
-  await page.goto("/?mockLegacyUpgrade=dismissed#/settings");
-  await expect(page.getByTestId("assistant-page")).toBeVisible();
-  await expect(page.getByTestId("onboarding")).toHaveCount(0);
+  await screenshot(page, { path: testInfo.outputPath("w4-upgraded-same-as-everyone.png") });
+  // 「设置」指向角色页的唤醒；角色页的唤醒、交互、权限、用量都在
+  await page.getByTestId("settings-nav-advanced").click();
+  await expect(page.getByTestId("advanced-companion-moved")).toBeVisible();
+  await page.getByTestId("advanced-open-companion").click();
+  await expect(page.getByTestId("assistant-nav-call")).toHaveAttribute("aria-current", "page");
 });
 
-test("4 · 0.1.x config → add a key → chat; recognition stays local with its start button", async ({ page }) => {
-  await page.goto("/#/settings?mockLegacyUpgrade=pending&mockLegacyReminder=configured");
+test("4 · 0.1.x config → add a key on the chat page → chat; like a new user, everything is on DeepSeek", async ({ page }) => {
+  await page.goto("/#/settings?mockOldConfig=withoutHer&mockLegacyReminder=configured");
   const before = await settingsOf(page);
-  await page.getByTestId("onboarding-meet-companion").click();
-  await page.getByTestId("onboarding-key-input").fill("sk-legacy-1");
-  await page.getByTestId("onboarding-key-submit").click();
+  await page.getByTestId("sidebar-new-chat").click();
+  await page.getByTestId("chat-key-input").fill("sk-legacy-1");
+  await page.getByTestId("chat-key-submit").click();
+  // 以前升级用户“不动语音识别”的规矩随老用户模式删了（ADR 056 第 3 期）：和新用户一样，没有自己选好、下好的本地模型
+  // 就换成 DeepSeek（0.1.x 的配置按 ADR 072 也是和新用户一样）
   const switched = page.getByTestId("onboarding-switched");
-  await expect(switched).toContainText("保持原来的设置");
-  // 升级用户的呼叫键默认空，推荐 Ctrl + ~
+  for (const item of ["对话", "语音识别", "文字识别", "语音合成", "联网搜索"]) await expect(switched).toContainText(item);
+  await expect(switched).not.toContainText("保持");
+  // 升级用户的呼叫键读取时清空了（旧提醒助手的键），推荐 Ctrl + ~
   await expect(page.getByTestId("onboarding-call-key-value")).toHaveText("未设置");
   await page.getByTestId("onboarding-call-key-recommended").click();
   await page.getByTestId("onboarding-enter-chat").click();
   await expect(page.getByTestId("assistant-request")).toHaveValue("你能做什么？");
 
   const after = await settingsOf(page);
-  expect(after.ui.legacyUpgrade).toBe("notNeeded");
-  expect(after.ui.startPage).toBe("chat");
-  expect(after.activeModelId).toBe(before.activeModelId);
-  expect(after.sttEngine).toBe(before.sttEngine);
+  expect(after.ui).not.toHaveProperty("legacyUpgrade");
+  expect(after.ui).not.toHaveProperty("startPage");
+  expect(before.activeModelId).toBe("");
+  expect(after.activeModelId).toBe("deepseek-asr");
   // 她的连接和呼叫键和新用户一样在 assistant.connectionId / assistant.hotkey（ADR 052）；以前的提醒连接还在
   expect(after.assistant.hotkey).toBe("Ctrl+Backquote");
   expect(after.connections.find((c) => c.id === after.assistant.connectionId)?.provider).toBe("deepseek");
   expect(after.connections.map((c) => c.id)).toContain("original-reminder");
   expect(after.ocr.activeModelId).toBe("deepseek-ocr");
-  // 本地识别的状态和启动按钮还在
-  await expect(page.getByTestId("titlebar-asr")).toBeVisible();
+  // 在线识别：和新用户一样没有本地识别的状态和启动按钮
+  await expect(page.getByTestId("titlebar-asr")).toHaveCount(0);
   await page.getByTestId("sidebar-new-chat").click();
-  await expect(page.getByTestId("chat-local-asr")).toBeVisible();
-  // 启动按钮在「设置 → 模型 → 语音识别」（语音识别归本体，交接第十一节第 6 条）
-  await openSettingsTab(page, "models");
-  await expect(page.getByTestId("asr-start")).toBeVisible();
+  await expect(page.getByTestId("chat-local-asr")).toHaveCount(0);
+  await expect(startButtons(page)).toHaveCount(0);
 });
 
 test("5 · online recognition is ready on launch: no start button on any page", async ({ page }) => {

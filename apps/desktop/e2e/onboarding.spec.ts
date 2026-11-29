@@ -2,8 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 import { openSettingsTab } from "./nav";
 import { screenshot } from "./screenshot.cjs";
 
-// 引导（ADR 028）：新用户 欢迎 → 填 DeepSeek Key → 已连接、设呼叫键 → 聊天；0.1.x 升级用户先看升级欢迎页。
-// （“只想用语音输入？”进语音输入的四步引导随语音输入删掉了，ADR 056。）主路径的验收在 copilot-flow.spec.ts，这里补各种出错和边界情况。
+// 引导（ADR 028）：欢迎 → 填 DeepSeek Key → 已连接、设呼叫键 → 聊天；0.1.x 升级用户和大家看到的一样
+// （升级欢迎页随“只用语音输入”的老用户模式删掉了，“只想用语音输入？”的四步引导随语音输入删掉了，ADR 056。）主路径的验收在 copilot-flow.spec.ts，这里补各种出错和边界情况。
 
 const mockSettings = (page: Page) => page.evaluate(async () => (await import("/src/lib/ipc/browserMock.ts")).getSettings());
 const mockConnections = (page: Page) => page.evaluate(async () => (await import("/src/lib/ipc/browserMock.ts")).listConnections());
@@ -78,16 +78,18 @@ test("auto and never modes respect the persisted state", async ({ page }) => {
   await page.goto("/?case=never#/settings?onboarding=never");
   await expect(page.getByTestId("assistant-chat")).toBeVisible();
   await expect(page.getByTestId("onboarding")).toHaveCount(0);
-  // 0.1.x 用户：还没选过时 auto 弹升级欢迎（即使 firstRunCompleted 为真）；never 不弹，落在聊天页（语音输入页随 ADR 056 删掉了）
-  await page.goto("/?mockLegacyUpgrade=pending#/settings");
-  await expect(page.getByTestId("onboarding-upgrade")).toBeVisible();
-  await page.goto("/?mockLegacyUpgrade=pending&case=never#/settings?onboarding=never");
+  // 0.1.x 用户和大家一样只看 firstRunCompleted（老用户模式删了，ADR 056）：已完成时 auto 不弹升级欢迎；never 不弹；
+  // 都落在聊天页
+  await page.goto("/?mockOldConfig=withoutHer#/settings");
   await expect(page.getByTestId("assistant-page")).toBeVisible();
   await expect(page.getByTestId("onboarding")).toHaveCount(0);
-  // 选过“继续使用语音输入法”之后：不再弹，落在聊天页
-  await page.goto("/?mockLegacyUpgrade=dismissed#/settings");
+  await page.goto("/?mockOldConfig=withoutHer&case=never#/settings?onboarding=never");
   await expect(page.getByTestId("assistant-page")).toBeVisible();
   await expect(page.getByTestId("onboarding")).toHaveCount(0);
+  // always 弹的是和新用户一样的欢迎页
+  await page.goto("/?mockOldConfig=withoutHer&case=always#/settings?onboarding=always");
+  await expect(page.getByTestId("onboarding-welcome")).toBeVisible();
+  await expect(page.getByTestId("onboarding-upgrade")).toHaveCount(0);
 });
 
 test("a local model that is not downloaded is shown with a recoverable download instead of a start button", async ({ page }) => {
@@ -124,49 +126,19 @@ test("a failed model download keeps an inline error and retry action", async ({ 
   await expect(page.getByRole("button", { name: "手动下载", exact: true }).first()).toBeVisible();
 });
 
-test("a legacy upgrade that keeps voice input stays quiet; the welcome says the reminder assistant is gone", async ({ page }) => {
-  await page.goto("/#/settings?mockLegacyUpgrade=pending");
-  const upgrade = page.getByTestId("onboarding-upgrade");
-  await expect(upgrade.getByRole("heading")).toHaveText("Kotone 0.2：多了一位游戏陪玩");
-  // 提醒助手退掉了（ADR 052）：欢迎页说清楚，摘要里不再写“提醒助手照旧”
-  await expect(upgrade).toContainText("「提醒助手」不再单独有了");
-  await expect(upgrade).toContainText("在「自动化」里看得到");
-  await expect(page.getByTestId("onboarding-upgrade-summary")).not.toContainText("提醒助手");
-  await expect(page.getByTestId("onboarding-welcome")).toHaveCount(0);
-  await page.getByTestId("onboarding-keep-voice").click();
-  await expect(page.getByTestId("onboarding")).toHaveCount(0);
-  await expect(page.getByTestId("assistant-page")).toBeVisible();
-  // 侧栏完整（D4），但角色没启用：对话列表是空的说明，点聊天是 Key 卡片
-  await expect(page.getByTestId("sidebar-conversations-empty")).toBeVisible();
-  await expect(page.getByTestId("settings-nav-game")).toHaveText("游戏适配");
-  await expect(page.getByTestId("settings-nav-legacy-reminders")).toHaveCount(0);
-  // 还没启用她：「设置」里不指向唤醒、交互这些，角色页也没有这四个分页（以前是「设置」里没有陪玩组）
-  await page.getByTestId("settings-nav-advanced").click();
-  await expect(page.getByTestId("advanced-companion-moved")).toHaveCount(0);
-  await expect(page.getByTestId("advanced-nav-models")).toHaveAttribute("aria-current", "page");
-  await page.getByTestId("settings-nav-assistant").click();
-  await expect(page.getByTestId("assistant-nav-identity")).toHaveAttribute("aria-current", "page");
-  await expect(page.getByTestId("assistant-nav-call")).toHaveCount(0);
-  await page.getByTestId("settings-nav-advanced").click();
-  const settings = await mockSettings(page);
-  expect(settings.ui.legacyUpgrade).toBe("dismissed");
-  expect(settings.assistant.hotkey).toBe("");
-});
-
 test("an upgraded user picks a call key; her connection and call key are the same fields as a new user's", async ({ page }) => {
-  await page.goto("/#/settings?mockLegacyUpgrade=pending&mockLegacyReminder=configured&mockModels=none");
+  await page.goto("/#/settings?onboarding=always&mockOldConfig=withoutHer&mockLegacyReminder=configured&mockModels=none");
   const original = await mockSettings(page);
   // 旧提醒助手的键和连接读取时就清掉了（ADR 052），连接还在「API 连接」里
   expect(original.assistant.hotkey).toBe("");
   expect(original.assistant.connectionId).toBe("");
   expect(original.connections.map((c) => c.id)).toContain("original-reminder");
-  await page.getByTestId("onboarding-meet-companion").click();
+  await page.getByTestId("onboarding-add-key").click();
   await page.getByTestId("onboarding-key-input").fill("sk-test-123");
   await page.getByTestId("onboarding-key-submit").click();
   await expect(page.getByTestId("onboarding-connected")).toBeVisible();
   // 升级用户的呼叫键默认空、推荐 ~；不能和别的热键相同（停下热键）
   await expect(page.getByTestId("onboarding-call-key-value")).toHaveText("未设置");
-  await expect(page.getByTestId("onboarding-connected")).toContainText("你原来的语音输入热键不受影响");
   await page.getByTestId("onboarding-call-key-record").click();
   await page.keyboard.press("Control+Shift+F12");
   await expect(page.getByTestId("onboarding-call-key-conflict")).toContainText("停下");
@@ -178,39 +150,39 @@ test("an upgraded user picks a call key; her connection and call key are the sam
   await expect(page.getByTestId("onboarding")).toHaveCount(0);
 
   const next = await mockSettings(page);
-  expect(next.ui.legacyUpgrade).toBe("notNeeded");
+  expect(next.ui).not.toHaveProperty("legacyUpgrade");
   expect(next.assistant.hotkey).toBe("Ctrl+Alt+F10");
   expect(next.assistant.connectionId).toMatch(/^deepseek-/);
   expect(next.assistant).not.toHaveProperty("companionBindings");
   // 第一次设的呼叫键写进「设置 → 热键」那张表（ADR 040 D3 的例外）
   expect(next.hotkeys?.bindings).toContainEqual({ key: "Ctrl+Alt+F10", command: "kotone.call" });
   expect(next.connections).toContainEqual(original.connections[0]);
-  expect(next.sttEngine).toBe(original.sttEngine);
-  expect(next.activeModelId).toBe(original.activeModelId);
+  // 语音识别和新用户一样换成 DeepSeek（没有下好的本地模型；以前升级用户“不动识别”的规矩随老用户模式删了，ADR 056）
+  expect(next.activeModelId).toBe("deepseek-asr");
   expect(next.activeProfileId).toBe(original.activeProfileId);
   // 没有「提醒助手」页了
   await expect(page.getByTestId("settings-nav-legacy-reminders")).toHaveCount(0);
 });
 
-test("a legacy key that fails the test leaves no connection behind and the user can still keep voice input", async ({ page }) => {
-  await page.goto("/#/settings?mockLegacyUpgrade=pending&mockLegacyReminder=configured&mockCompanionCheck=fail");
-  await expect(page.getByTestId("onboarding-upgrade")).toBeVisible();
+test("an upgraded user's key that fails the test leaves no connection behind; back and later work as for everyone", async ({ page }) => {
+  await page.goto("/#/settings?onboarding=always&mockOldConfig=withoutHer&mockLegacyReminder=configured&mockCompanionCheck=fail");
+  await expect(page.getByTestId("onboarding-welcome")).toBeVisible();
   const original = await mockConnections(page);
-  await page.getByTestId("onboarding-meet-companion").click();
+  await page.getByTestId("onboarding-add-key").click();
   await page.getByTestId("onboarding-key-input").fill("sk-invalid");
   await page.getByTestId("onboarding-key-submit").click();
   await expect(page.getByTestId("onboarding-key-error")).toBeVisible();
   expect(await mockConnections(page)).toEqual(original);
-  expect((await mockSettings(page)).ui.legacyUpgrade).toBe("pending");
   expect((await mockSettings(page)).assistant.connectionId).toBe("");
-  // 返回升级欢迎页，或在 Key 页直接“继续使用语音输入法”
+  // 返回欢迎页，或在 Key 页直接“稍后配置”（“继续使用语音输入法”随老用户模式删了，ADR 056）
   await page.getByTestId("onboarding-key-back").click();
-  await expect(page.getByTestId("onboarding-upgrade")).toBeVisible();
-  await page.getByTestId("onboarding-meet-companion").click();
+  await expect(page.getByTestId("onboarding-welcome")).toBeVisible();
+  await page.getByTestId("onboarding-add-key").click();
   await expect(page.getByTestId("onboarding-key-input")).toHaveValue("");
   await page.getByTestId("onboarding-key-later").click();
   await expect(page.getByTestId("onboarding")).toHaveCount(0);
   await expect(page.getByTestId("assistant-page")).toBeVisible();
-  expect((await mockSettings(page)).ui.legacyUpgrade).toBe("dismissed");
+  expect((await mockSettings(page)).ui).not.toHaveProperty("legacyUpgrade");
+  expect((await mockSettings(page)).ui.firstRunCompleted).toBe(true);
   expect(await mockConnections(page)).toEqual(original);
 });

@@ -128,14 +128,12 @@ pub struct AgentRuntime {
 }
 
 impl AgentRuntime {
-    pub fn open(companion_enabled: bool) -> Self {
+    pub fn open() -> Self {
         let runtime = Self {
             store: std::sync::OnceLock::new(),
             inner: Mutex::new(Inner::default()),
         };
-        if companion_enabled {
-            let _ = runtime.conversation_store();
-        }
+        let _ = runtime.conversation_store();
         runtime
     }
 
@@ -231,17 +229,6 @@ fn runtime(app: &AppHandle) -> Result<tauri::State<'_, AgentRuntime>, String> {
 }
 
 fn store(app: &AppHandle) -> Result<Arc<ConversationStore>, String> {
-    if app
-        .state::<crate::SharedState>()
-        .settings
-        .read()
-        .unwrap()
-        .ui
-        .legacy_upgrade
-        .voice_input_only()
-    {
-        return Err("还没启用琴音：先在聊天页添加一个 DeepSeek Key".into());
-    }
     runtime(app)?.conversation_store()
 }
 

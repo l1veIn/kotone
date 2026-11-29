@@ -19,7 +19,7 @@ pub fn stop_everything(app: &AppHandle, reason: &str) -> bool {
     let acting = super::computer_use::stop_all(app, reason);
     // 交给后台的事（同传等）和它们名下的监听一起停（ADR 029 第二期）。
     let children = agent::stop_all_children(app, reason);
-    // 结束这一轮（不再自动重试，ADR 019）；0.1.x 用户还没启用琴音时没有这一轮。
+    // 结束这一轮（不再自动重试，ADR 019）。
     let turn = agent::stop(app).unwrap_or(false);
     // 正在念的回答、弹幕一起收掉。
     assistant::stop_speech(app.clone());

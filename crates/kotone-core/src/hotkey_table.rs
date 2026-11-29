@@ -13,9 +13,7 @@
 use serde::Serialize;
 
 use crate::hotkey::{combos_conflict, parse_hotkey, VK_ESCAPE};
-use crate::hotkey_bindings::{
-    legacy_by_id, legacy_for, normalized, Binding, CMD_CALL, CMD_STOP, DEFAULT_BINDINGS,
-};
+use crate::hotkey_bindings::{legacy_by_id, legacy_for, normalized, Binding, DEFAULT_BINDINGS};
 use crate::hotkey_commands::{core_commands, CommandKind, CommandSpec, CORE_SOURCE};
 use crate::hotkey_custom::{
     command_binding, custom_entries, resolve_row, row_id, Action, CustomState,
@@ -330,18 +328,13 @@ fn command_rows(
 }
 
 /// 表里的全部热键，顺序 = 页面上的顺序 = 登记时谁先拿到键：本体的（Esc 跟在后面）→ 插件的 → 自己加的
-/// → 这个版本找不到的。没绑键的命令也列出来（玩家看得到还能设什么）。只列这个玩家用得上的：0.1.x 升级后只用
-/// 语音输入的人没有呼叫键、停下热键和快捷指令。
+/// → 这个版本找不到的。没绑键的命令也列出来（玩家看得到还能设什么）。
 pub fn bindings(src: &Sources<'_>) -> Vec<KeyUse> {
     let settings = normalized(src.settings);
     let s: &Settings = &settings;
-    let legacy_only = s.ui.legacy_upgrade.voice_input_only();
     let mut out = Vec::new();
     for spec in core_commands() {
         let name = format!("{CORE_SOURCE}.{}", spec.id);
-        if legacy_only && (name == CMD_CALL || name == CMD_STOP) {
-            continue;
-        }
         out.extend(command_rows(s, &name, &spec, None));
     }
     out.push(KeyUse {
@@ -359,17 +352,15 @@ pub fn bindings(src: &Sources<'_>) -> Vec<KeyUse> {
             }
         }
     }
-    if !legacy_only {
-        for (index, binding, action) in custom_entries(&s.hotkeys) {
-            // 说一句不用问；运行自动化、调工具、打开页面照宿主算的（工具目录、插件开关、权限）
-            let state = match (action, src.custom) {
-                (Action::Say(_), _) | (_, None) => CustomState::Ready,
-                (_, Some(custom)) => custom(binding),
-            };
-            out.push(custom_row(index, binding, action, state));
-        }
+    for (index, binding, action) in custom_entries(&s.hotkeys) {
+        // 说一句不用问；运行自动化、调工具、打开页面照宿主算的（工具目录、插件开关、权限）
+        let state = match (action, src.custom) {
+            (Action::Say(_), _) | (_, None) => CustomState::Ready,
+            (_, Some(custom)) => custom(binding),
+        };
+        out.push(custom_row(index, binding, action, state));
     }
-    // 这个版本认识的命令（本体的、插件清单里的；0.1.x 用户看不到的呼叫、停下也算认识）
+    // 这个版本认识的命令（本体的、插件清单里的）
     let known: Vec<String> = core_commands()
         .iter()
         .map(|c| format!("{CORE_SOURCE}.{}", c.id))
@@ -386,7 +377,7 @@ pub fn bindings(src: &Sources<'_>) -> Vec<KeyUse> {
         {
             continue;
         }
-        // 自己加的上面列过了（0.1.x 只用语音输入的人不列：他没有快捷指令）
+        // 自己加的上面列过了
         if binding.action().is_some() {
             continue;
         }

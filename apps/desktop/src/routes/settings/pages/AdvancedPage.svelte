@@ -17,8 +17,6 @@
   import SystemSection from "./advanced/SystemSection.svelte";
   import TuningSection from "./advanced/TuningSection.svelte";
   import BrowserDataSettings from "./assistant/BrowserDataSettings.svelte";
-  import { usesLegacyVoiceInput } from "../../../lib/ipc/contracts";
-  import { settingsStore } from "../../../lib/stores/ui";
   import { GENERAL_SECTIONS, type AdvancedSection } from "./advanced/types";
   import { m } from "$lib/paraglide/messages.js";
 
@@ -38,7 +36,6 @@
     onOpenCompanion?: () => void;
   } = $props();
 
-  const legacyVoiceOnly = $derived(usesLegacyVoiceInput($settingsStore?.ui));
   const name = $derived($companionName);
 
   $effect(() => {
@@ -49,9 +46,9 @@
   });
 </script>
 
-<SettingsPage title={m.system_advanced_title()} description={legacyVoiceOnly ? m.system_advanced_description_legacy() : m.system_advanced_description({ name })} testid="advanced-page">
+<SettingsPage title={m.system_advanced_title()} description={m.system_advanced_description({ name })} testid="advanced-page">
   <div class="-mt-3 flex flex-col gap-3">
-    {#if !legacyVoiceOnly && onOpenCompanion}
+    {#if onOpenCompanion}
       <!-- 原来陪玩那一排搬走了：指一下新位置 -->
       <p class="m-0 text-xs text-muted-foreground" data-testid="advanced-companion-moved">
         {m.system_advanced_companion_moved({ name })}<button type="button" class="ml-1 font-medium text-primary hover:underline" data-testid="advanced-open-companion"

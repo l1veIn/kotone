@@ -22,7 +22,6 @@
     openExternal,
     updateSettings,
     upsertConnection,
-    usesLegacyVoiceInput,
     type CompanionCheck,
     type Connection,
     type ConnectionInfo,
@@ -54,8 +53,7 @@
   let checking = $state(false);
   let confirmDelete = $state<ConnectionInfo | null>(null);
 
-  const companionEnabled = $derived(!usesLegacyVoiceInput($settingsStore?.ui));
-  const agentConnectionId = $derived(companionEnabled ? $settingsStore?.assistant.connectionId ?? "" : "");
+  const agentConnectionId = $derived($settingsStore?.assistant.connectionId ?? "");
   const check = $derived<CompanionCheck | null>($settingsStore?.assistant.companion.check ?? null);
   const presetOf = (id: string) => presets.find((preset) => preset.id === id);
   const editingPreset = $derived(editing ? presetOf(editing.provider) : undefined);
@@ -171,7 +169,6 @@
 
   /** 设为琴音用的连接（不需要先测试：选好、有密钥就能用）。 */
   async function useForAgent(id: string) {
-    if (!companionEnabled) return;
     try {
       settingsStore.set(await updateSettings({ assistant: { connectionId: id } }));
       toast(true, m.system_connections_use_done({ name: $companionName }));
@@ -264,7 +261,7 @@
               </p>
             </div>
             <div class="flex shrink-0 items-center gap-1">
-              {#if companionEnabled && !forAgent}
+              {#if !forAgent}
                 <Button size="sm" variant="outline" data-testid="connection-use" disabled={checking} onclick={() => void useForAgent(connection.id)}>{m.system_connections_use_button({ name: $companionName })}</Button>
               {/if}
               <Button size="sm" variant={forAgent ? "outline" : "ghost"} data-testid="connection-self-check" disabled={checking || !connection.hasApiKey} onclick={() => void runCheck(connection.id)}>
@@ -385,7 +382,7 @@
         {#if isDeepSeekConnection(editing)}
           <!-- DeepSeek：存了 Key 她就换成它（ADR 051），不用再勾 -->
           <p class="m-0 rounded-xl bg-muted/50 px-3 py-2.5 text-xs text-foreground/85" data-testid="connection-deepseek-note">{m.system_connections_deepseek_note({ name: $companionName })}</p>
-        {:else if companionEnabled && editing.id !== agentConnectionId}
+        {:else if editing.id !== agentConnectionId}
           <label class="flex items-start gap-2 rounded-xl bg-muted/50 px-3 py-2.5 text-xs">
             <input type="checkbox" class="mt-0.5 accent-[var(--color-primary)]" bind:checked={useAfterSave} data-testid="connection-use-after-save" />
             <span><span class="font-medium text-foreground">{m.system_connections_use_after_save({ name: $companionName })}</span></span>

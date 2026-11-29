@@ -104,28 +104,19 @@ async function run() {
     });
   }
 
-  // 0.1.13: the voice settings page with #hotkey-input. 0.2: an old config first sees the upgrade step of the
-  // onboarding (ADR 028, onboarding-upgrade); "继续使用语音输入法" lands on the voice input plugin's App (ADR 038).
+  // 0.1.13: the voice settings page with #hotkey-input. 0.2: the upgrade step of the onboarding went away with the
+  // "voice input only" legacy mode (ADR 056 phase 3), so an old config (firstRunCompleted) lands on the chat page
+  // like everyone else's.
   const firstPage = '(' + (() => {
     if (document.readyState !== "complete") return null;
     const shown = (selector) => !!document.querySelector(selector)?.getClientRects().length;
-    if (shown('[data-testid="onboarding-upgrade"]')) return "upgradeNotice";
-    return shown("#hotkey-input") || shown('[data-testid="voice-input"]') ? "voiceSettings" : null;
+    if (shown('[data-testid="assistant-page"]')) return "chatPage";
+    return shown("#hotkey-input") ? "voiceSettings" : null;
   }).toString() + ')()';
 
   let signal;
   while ((signal = await evaluate(firstPage)) !== expected) await pause(40);
   console.log(JSON.stringify({ screen: signal }));
-  if (signal === "upgradeNotice") {
-    const dismissed = await evaluate('(' + (() => {
-      const button = document.querySelector('[data-testid="onboarding-keep-voice"]');
-      if (!button || button.disabled) return false;
-      button.click();
-      return true;
-    }).toString() + ')()');
-    if (!dismissed) throw new Error("cannot select the voice-only default in the test window");
-    while (await evaluate(firstPage) !== "voiceSettings") await pause(40);
-  }
   socket.close();
 }
 
@@ -158,7 +149,7 @@ def check_binary(path: Path, old: bool) -> Path:
     with path.open("rb") as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as contents:
         if contents.find(b"KOTONE_HOME") < 0:
             raise ValueError(f"The exe lacks isolated KOTONE_HOME support: {path}")
-        marker = "隔离实例不能更改系统自启动设置".encode("utf-8") if old else b"legacyUpgrade"
+        marker = "隔离实例不能更改系统自启动设置".encode("utf-8") if old else b"hearing_status"
         if contents.find(marker) < 0:
             raise ValueError(f"The exe lacks the expected transition or isolation shim: {path}")
     return path
@@ -297,7 +288,7 @@ def main() -> None:
         worker = threading.Thread(target=proxy.serve_forever, daemon=True)
         worker.start()
         try:
-            pairs = [("baseline", old, "voiceSettings"), ("candidate", new, "upgradeNotice")]
+            pairs = [("baseline", old, "voiceSettings"), ("candidate", new, "chatPage")]
             for run in range(args.runs):
                 for label, binary, screen in (pairs if run % 2 == 0 else reversed(pairs)):
                     sample = measure(binary, report_dir / f"{label}-{run + 1}", proxy, screen)

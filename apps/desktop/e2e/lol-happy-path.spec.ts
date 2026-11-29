@@ -84,14 +84,15 @@ test("a · new user: one key in onboarding → she and everything else on DeepSe
   await screenshot(page, { path: testInfo.outputPath("a-chat.png") });
 });
 
-test("b1 · 0.1.x user whose reminders used Qwen: the old Qwen is not her model; the upgrade onboarding puts her on DeepSeek", async ({ page }) => {
-  await open(page, "#/settings?mockLegacyUpgrade=pending&mockLegacyReminder=qwen&mockModels=none");
+test("b1 · 0.1.x user whose reminders used Qwen: the old Qwen is not her model; the onboarding puts her on DeepSeek", async ({ page }) => {
+  await open(page, "#/settings?onboarding=always&mockOldConfig=withoutHer&mockLegacyReminder=qwen&mockModels=none");
   const before = await settingsOf(page);
   // 读取以后：旧提醒助手的千问不是她的连接，键也清掉了；千问连接还在「API 连接」里
   expect(before.assistant.connectionId).toBe("");
   expect(before.assistant.hotkey).toBe("");
   expect(before.connections.map((c) => c.id)).toContain("original-qwen");
-  await page.getByTestId("onboarding-meet-companion").click();
+  // 升级欢迎页随“只用语音输入”的老用户模式删了（ADR 056）：和新用户一样的欢迎页
+  await page.getByTestId("onboarding-add-key").click();
   await page.getByTestId("onboarding-key-input").fill("sk-test-123");
   await page.getByTestId("onboarding-key-submit").click();
   await expect(page.getByTestId("onboarding-connected")).toBeVisible();
@@ -100,13 +101,14 @@ test("b1 · 0.1.x user whose reminders used Qwen: the old Qwen is not her model;
   await expect(page.getByTestId("onboarding")).toHaveCount(0);
 
   const s = await settingsOf(page);
-  expect(s.ui.legacyUpgrade).toBe("notNeeded");
+  expect(s.ui).not.toHaveProperty("legacyUpgrade");
   expect(s.connections.find((c) => c.id === s.assistant.connectionId)?.provider).toBe("deepseek");
   expect(s.assistant.hotkey).toBe("Ctrl+Backquote");
   expect(s.assistant).not.toHaveProperty("companionBindings");
-  // 千问连接还在，只是不是她的；语音识别不动
+  // 千问连接还在，只是不是她的；语音识别和新用户一样换成 DeepSeek（没有下好的本地模型；以前升级用户“不动识别”的
+  // 规矩随老用户模式删了，ADR 056）
   expect(s.connections.map((c) => c.id)).toContain("original-qwen");
-  expect(s.sttEngine).toBe(before.sttEngine);
+  expect(s.activeModelId).toBe("deepseek-asr");
   expect(s.ocr.activeModelId).toBe("deepseek-ocr");
   await backToChat(page);
   await expect(page.getByTestId("composer-model")).toHaveAttribute("data-model", "deepseek-flash");
@@ -114,7 +116,7 @@ test("b1 · 0.1.x user whose reminders used Qwen: the old Qwen is not her model;
 });
 
 test("b2 · 0.1.x user who is on the old Qwen: adding DeepSeek in 「API 连接」 switches her; picking Qwen again is respected", async ({ page }, testInfo) => {
-  await open(page, "#/settings?onboarding=never&mockLegacyUpgrade=optedIn&mockLegacyReminder=qwen");
+  await open(page, "#/settings?onboarding=never&mockOldConfig=withHer&mockLegacyReminder=qwen");
   // 起点：已经启用了她，她用的是以前那条千问（那位老用户的情形）；读取以后和新用户一样在 assistant.connectionId
   await expect(page.getByTestId("composer-model")).toHaveAttribute("data-model", "qwen-turbo");
   expect(await failing(page)).toEqual(["key", "call", "ocr"]);
@@ -122,7 +124,7 @@ test("b2 · 0.1.x user who is on the old Qwen: adding DeepSeek in 「API 连接�
   await keepCallKey(page);
   const before = await settingsOf(page);
 
-  expect(before.ui.legacyUpgrade).toBe("notNeeded");
+  expect(before.ui).not.toHaveProperty("legacyUpgrade");
   expect(before.assistant.connectionId).toBe("original-qwen");
   await addDeepSeekInConnections(page);
   const s = await settingsOf(page);
@@ -149,7 +151,7 @@ test("b2 · 0.1.x user who is on the old Qwen: adding DeepSeek in 「API 连接�
 });
 
 test("b3 · 0.1.x user on Qwen fills the key from the checklist: her connection changes, the Qwen one stays in 「API 连接」", async ({ page }) => {
-  await open(page, "#/settings?onboarding=never&mockLegacyUpgrade=optedIn&mockLegacyReminder=qwen");
+  await open(page, "#/settings?onboarding=never&mockOldConfig=withHer&mockLegacyReminder=qwen");
   expect(await failing(page)).toEqual(["key", "call", "ocr"]);
   await keepCallKey(page);
   await page.getByTestId("chat-ready-key-fix").click();
@@ -165,13 +167,13 @@ test("b3 · 0.1.x user on Qwen fills the key from the checklist: her connection 
   await expectAllReady(page);
 });
 
-test("b4 · 0.1.x user who kept voice input adds DeepSeek in 「API 连接」: she is switched on, only the call key is left", async ({ page }) => {
-  await open(page, "#/settings?mockLegacyUpgrade=dismissed&mockLegacyReminder=qwen");
+test("b4 · 0.1.x user who never set her up adds DeepSeek in 「API 连接」: she is switched on, only the call key is left", async ({ page }) => {
+  await open(page, "#/settings?mockOldConfig=withoutHer&mockLegacyReminder=qwen");
   // 语音输入页随 ADR 056 删掉了：落在聊天页
   await expect(page.getByTestId("assistant-page")).toBeVisible();
   await addDeepSeekInConnections(page);
   const s = await settingsOf(page);
-  expect(s.ui.legacyUpgrade).toBe("notNeeded");
+  expect(s.ui).not.toHaveProperty("legacyUpgrade");
   expect(s.connections.find((c) => c.id === s.assistant.connectionId)?.provider).toBe("deepseek");
   expect(s.assistant.hotkey).toBe("");
   await backToChat(page);
@@ -182,7 +184,7 @@ test("b4 · 0.1.x user who kept voice input adds DeepSeek in 「API 连接」: s
 });
 
 test("c · 0.1.x user who already had DeepSeek: she stays on it and the one missing piece is fixed in place", async ({ page }) => {
-  await open(page, "#/settings?onboarding=never&mockLegacyUpgrade=optedIn&mockLegacyReminder=deepseek");
+  await open(page, "#/settings?onboarding=never&mockOldConfig=withHer&mockLegacyReminder=deepseek");
   await expect(page.getByTestId("composer-model")).toHaveAttribute("data-model", "deepseek-chat");
   // 0.1.x 没有文字识别：一键换成 DeepSeek 的；呼叫键是以前的默认，点一下“就用”
   expect(await failing(page)).toEqual(["call", "ocr"]);
@@ -194,9 +196,9 @@ test("c · 0.1.x user who already had DeepSeek: she stays on it and the one miss
   expect(s.assistant.connectionId).toBe("original-deepseek");
 });
 
-test("c2 · 0.1.x user who already had DeepSeek goes through the upgrade onboarding: ends on DeepSeek, nothing left", async ({ page }) => {
-  await open(page, "#/settings?mockLegacyUpgrade=pending&mockLegacyReminder=deepseek&mockModels=none");
-  await page.getByTestId("onboarding-meet-companion").click();
+test("c2 · 0.1.x user who already had DeepSeek goes through the onboarding: ends on DeepSeek, nothing left", async ({ page }) => {
+  await open(page, "#/settings?onboarding=always&mockOldConfig=withoutHer&mockLegacyReminder=deepseek&mockModels=none");
+  await page.getByTestId("onboarding-add-key").click();
   await page.getByTestId("onboarding-key-input").fill("sk-test-123");
   await page.getByTestId("onboarding-key-submit").click();
   await page.getByTestId("onboarding-call-key-recommended").click();
@@ -231,7 +233,7 @@ test("the administrator and LoL rows: not elevated and plugin off show ✗, each
 });
 
 test("a DeepSeek key that fails its test in 「API 连接」 is kept but she is not switched", async ({ page }) => {
-  await open(page, "?mockCompanionCheck=fail#/settings?onboarding=never&mockLegacyUpgrade=optedIn&mockLegacyReminder=qwen");
+  await open(page, "?mockCompanionCheck=fail#/settings?onboarding=never&mockOldConfig=withHer&mockLegacyReminder=qwen");
   await openSettingsTab(page, "connections");
   await page.getByTestId("connection-preset-deepseek").click();
   await page.getByTestId("connection-api-key").fill("sk-wrong");
@@ -246,7 +248,7 @@ test("a DeepSeek key that fails its test in 「API 连接」 is kept but she is 
 
 // ADR 054 第 4 条：呼叫键那一行“按一下你想用的键”。侧键加成只在游戏里管用的第二个呼叫键（Ctrl + ~ 留着），别的键换掉呼叫键。
 test("the call key row: a mouse side button becomes an in-game call key and Ctrl + ~ stays", async ({ page }, testInfo) => {
-  await open(page, "#/settings?onboarding=never&mockLegacyUpgrade=optedIn&mockLegacyReminder=deepseek");
+  await open(page, "#/settings?onboarding=never&mockOldConfig=withHer&mockLegacyReminder=deepseek");
   expect(await failing(page)).toEqual(["call", "ocr"]);
   await expect(page.getByTestId("chat-ready-call-hint")).toContainText("鼠标侧键");
   await screenshot(page.getByTestId("chat-ready"), { path: testInfo.outputPath("call-key-row.png") });
@@ -264,7 +266,7 @@ test("the call key row: a mouse side button becomes an in-game call key and Ctrl
 });
 
 test("the call key row: a keyboard key replaces the call key", async ({ page }) => {
-  await open(page, "#/settings?onboarding=never&mockLegacyUpgrade=optedIn&mockLegacyReminder=deepseek");
+  await open(page, "#/settings?onboarding=never&mockOldConfig=withHer&mockLegacyReminder=deepseek");
   expect(await failing(page)).toEqual(["call", "ocr"]);
   await page.getByTestId("chat-ready-call-capture").click();
   await expect(page.getByTestId("chat-ready-call-capture")).toHaveAttribute("data-capturing", "yes");

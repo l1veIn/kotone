@@ -16,11 +16,11 @@ export type PageId =
 
 export type NavItem = { id: PageId; label: string; icon: Component };
 
-/** 可以排的两组里的页面（名字跟着当前角色名、旧版语音输入用户看到的“游戏适配”）。 */
-export function navItems(companionName: string, legacyVoiceOnly: boolean): Record<string, NavItem> {
+/** 可以排的两组里的页面（名字跟着当前角色名）。 */
+export function navItems(companionName: string): Record<string, NavItem> {
   return {
     assistant: { id: "assistant", label: companionName, icon: Bot },
-    game: { id: "game", label: legacyVoiceOnly ? m.shell_sidebar_game_adapt() : m.shell_sidebar_game_list(), icon: Gamepad2 },
+    game: { id: "game", label: m.shell_sidebar_game_list(), icon: Gamepad2 },
     automation: { id: "automation", label: m.shell_sidebar_automation(), icon: Zap },
     plugins: { id: "plugins", label: m.shell_sidebar_plugins(), icon: LayoutGrid },
   };

@@ -17,31 +17,14 @@ export type CallMode = "auto" | "hold" | "one-shot" | "dictation" | "call";
 export interface UiConfig {
   /** 首启向导已完成（或已跳过） */
   firstRunCompleted: boolean;
-  /** 0.1.x 升级用户：`pending` = 还没看升级欢迎页，`dismissed` = 只用语音输入；启用了她和新用户一样是 `notNeeded`
-   *  （以前的 `optedIn` 读取时就改成 `notNeeded`，ADR 052）。 */
-  legacyUpgrade?: "notNeeded" | "pending" | "dismissed";
   /** 打开 Kotone 时自动启动本地语音识别（在线识别打开即就绪，不看这一项）。 */
   autoStart: boolean;
   /** 新版本弹窗里选了「不再提醒」：启动时不自动弹出（关于页仍可手动检查） */
   updatePromptDisabled?: boolean;
-  /** 打开软件时显示：`voiceInput` = 语音输入；空或其它任何值 = 聊天（ADR 028）。 */
-  startPage?: string;
   /** 左侧栏自己排的顺序和隐藏的页面（ADR 034 第六节；空 = 默认）。 */
   sidebar?: { order: string[]; hidden: string[] };
   /** 聊天页“准备好了吗”里点过“就用这个键”（ADR 054；旧配置没有 = 没点过） */
   callKeyChosen?: boolean;
-}
-
-export type StartPage = "chat" | "voiceInput";
-
-/** 打开软件时落在哪：只认 `voiceInput`，其它（含以后新加、这一版不认识的值）都按聊天。 */
-export function startPageOf(ui: UiConfig | undefined): StartPage {
-  return ui?.startPage === "voiceInput" ? "voiceInput" : "chat";
-}
-
-/** 0.1.x 升级后还没启用她（只用语音输入）。 */
-export function usesLegacyVoiceInput(ui: UiConfig | undefined): boolean {
-  return ui?.legacyUpgrade === "pending" || ui?.legacyUpgrade === "dismissed";
 }
 
 /** 模型存储配置（core settings `models` 段） */

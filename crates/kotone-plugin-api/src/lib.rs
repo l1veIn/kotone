@@ -812,7 +812,8 @@ pub trait Host: Send + Sync {
     fn app_version(&self) -> String {
         String::new()
     }
-    /// 她开着没有（0.1.x 升级上来、还没打开她的玩家是 false）。要她的声音、她的模型的插件看这个。
+    /// 她开着没有。要她的声音、她的模型的插件看这个。“只用语音输入”的老用户模式删掉以后（ADR 056 第 3 期）
+    /// 本体不再覆盖它，一直是 true；插件接口只加不改，留着。
     fn companion_enabled(&self) -> bool {
         true
     }

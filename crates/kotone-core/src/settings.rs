@@ -299,33 +299,10 @@ impl Default for DiagnosticsConfig {
     }
 }
 
-/// 旧版用户的过渡状态。缺少字段的 0.1.x 配置在合并默认值前标为 Pending（看升级欢迎页）；选了“继续使用语音输入法”
-/// 是 Dismissed（她不出声）。以前启用了她的 `optedIn` 读成 NotNeeded：她的连接和呼叫键在读取时搬回
-/// `assistant.connectionId` / `assistant.hotkey`（ADR 052，见 `migrate_legacy_upgrade_json`），和新用户一样。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum LegacyUpgrade {
-    #[default]
-    #[serde(alias = "optedIn")]
-    NotNeeded,
-    Pending,
-    Dismissed,
-}
-
-impl LegacyUpgrade {
-    /// 只用语音输入（还没看升级欢迎页，或选了“继续使用语音输入法”）：她不出声、没有呼叫键和停下热键。
-    pub fn voice_input_only(self) -> bool {
-        matches!(self, Self::Pending | Self::Dismissed)
-    }
-}
-
 /// 桌面壳 UI 状态（config.json `ui` 段）
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiConfig {
-    /// 老用户的过渡说明及是否选择启用琴音。
-    #[serde(default)]
-    pub legacy_upgrade: LegacyUpgrade,
     /// 新用户的首启向导是否完成。
     #[serde(default)]
     pub first_run_completed: bool,
@@ -335,11 +312,6 @@ pub struct UiConfig {
     /// 用户在新版本弹窗里选了「不再提醒」：启动时不再自动弹出（关于页仍可手动检查，也可重新打开）。
     #[serde(default)]
     pub update_prompt_disabled: bool,
-    /// 打开软件时显示哪一页（ADR 028）：`"voiceInput"` = 语音输入；空串或任何不认识的值 = 聊天。
-    /// 存成字符串而不是枚举：以后加取值时，读到新值的旧版本不会把整份配置当成损坏
-    /// （docs/development.md 的配置兼容规则）。0.1.x 不认识这个字段，会忽略它。
-    #[serde(default)]
-    pub start_page: String,
     /// 左侧栏页面的顺序和隐藏（ADR 034 第六节）。空 = 默认。新字段，旧版本会忽略。
     #[serde(default)]
     pub sidebar: SidebarConfig,
@@ -378,16 +350,6 @@ impl SidebarConfig {
         clean(&mut self.hidden);
         self.hidden
             .retain(|id| !SIDEBAR_ALWAYS_SHOWN.contains(&id.as_str()));
-    }
-}
-
-/// `ui.startPage` 里表示“打开时显示语音输入”的值。
-pub const START_PAGE_VOICE_INPUT: &str = "voiceInput";
-
-impl UiConfig {
-    /// 打开软件时是否落在语音输入（否则落在聊天）。
-    pub fn starts_on_voice_input(&self) -> bool {
-        self.start_page == START_PAGE_VOICE_INPUT
     }
 }
 
@@ -600,23 +562,14 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// 呼叫她的键。她的连接和呼叫键只在 `assistant.connectionId` / `assistant.hotkey`（ADR 052）；
-    /// 只用语音输入（0.1.x 还没启用她）时没有呼叫键。
+    /// 呼叫她的键。她的连接和呼叫键只在 `assistant.connectionId` / `assistant.hotkey`（ADR 052）。
     pub fn call_hotkey(&self) -> &str {
-        if self.ui.legacy_upgrade.voice_input_only() {
-            ""
-        } else {
-            &self.assistant.hotkey
-        }
+        &self.assistant.hotkey
     }
 
-    /// 她用的 API 连接；只用语音输入时没有。
+    /// 她用的 API 连接。
     pub fn companion_connection_id(&self) -> &str {
-        if self.ui.legacy_upgrade.voice_input_only() {
-            ""
-        } else {
-            &self.assistant.connection_id
-        }
+        &self.assistant.connection_id
     }
 
     /// 琴音的 DeepSeek 连接：琴音正在用的（若是 DeepSeek）→ 第一条 DeepSeek 连接。
@@ -974,12 +927,15 @@ pub fn load_from_with_diagnostic(path: &Path) -> SettingsLoadResult {
 
 /// 0.1.x 从未写过 Agent、工具服务或呼叫键迁移标记。已试用过 0.2 的配置保留现状。
 ///
-/// 提醒助手退掉以后（ADR 052），她的连接和呼叫键只在 `assistant.connectionId` / `assistant.hotkey`：
-/// - `optedIn`（启用了她）：两个字段换成 `companionBindings` 里她自己的，`legacyUpgrade` 写成 `notNeeded`；
-/// - `pending` / `dismissed`（还没启用她）：两个字段原来是旧提醒助手的连接和键，清空，旧连接不会变成她的模型
-///   （连接本身还在「API 连接」里）；以前启用过又选回只用语音输入的，`companionBindings` 一样去掉（再启用时重新设）。
+/// 提醒助手退掉以后（ADR 052），她的连接和呼叫键只在 `assistant.connectionId` / `assistant.hotkey`。
+/// 旧配置里的 `ui.legacyUpgrade`（“只用语音输入”的老用户模式，ADR 056 第 3 期删掉）程序不再用，
+/// 只在这里当一次性的迁移线索读，不再写回（`UiConfig` 没有这个字段，保存时就没了）：
+/// - `optedIn`（启用了她）：两个字段换成 `companionBindings` 里她自己的；
+/// - 0.1.x（没有这个字段）、`pending` / `dismissed`（还没启用她）：两个字段原来是旧提醒助手的连接和键，清空，
+///   旧连接不会变成她的模型（连接本身还在「API 连接」里）；以前启用过又选回只用语音输入的，
+///   `companionBindings` 一样去掉。
 ///
-/// `companionBindings` 读完就去掉。只写旧版本认识的值：两个字符串字段、`legacyUpgrade` 的 `notNeeded`。
+/// `companionBindings` 读完就去掉。0.1.x 升级怎么搬由 ADR 072 定（`upgrade.rs` 替掉这些迁移函数）。
 fn migrate_legacy_upgrade_json(user: &mut serde_json::Value) {
     let Some(object) = user.as_object_mut() else {
         return;
@@ -990,23 +946,14 @@ fn migrate_legacy_upgrade_json(user: &mut serde_json::Value) {
             .get("assistant")
             .and_then(|assistant| assistant.get("callHotkeyDefaulted"))
             .is_some();
-    let Some(ui) = object
-        .entry("ui")
-        .or_insert_with(|| serde_json::json!({}))
-        .as_object_mut()
-    else {
-        return;
-    };
-    let opted_in = match ui.get("legacyUpgrade").and_then(|value| value.as_str()) {
-        None if !has_agent_settings => {
-            ui.insert("legacyUpgrade".into(), "pending".into());
-            false
-        }
+    let legacy = object
+        .get_mut("ui")
+        .and_then(|ui| ui.as_object_mut())
+        .and_then(|ui| ui.remove("legacyUpgrade"));
+    let opted_in = match legacy.as_ref().and_then(|value| value.as_str()) {
+        None if !has_agent_settings => false,
         Some("pending" | "dismissed") => false,
-        Some("optedIn") => {
-            ui.insert("legacyUpgrade".into(), "notNeeded".into());
-            true
-        }
+        Some("optedIn") => true,
         _ => return,
     };
     let Some(assistant) = object
@@ -1025,7 +972,7 @@ fn migrate_legacy_upgrade_json(user: &mut serde_json::Value) {
             .unwrap_or_default()
             .to_string()
     };
-    // 还没启用她的一律清空：每次读都会走到这里，留着 `companionBindings` 里的值下次读又会被清掉，不如说一不二
+    // 还没启用她的一律清空
     let (hotkey, connection_id) = if opted_in {
         (hers("hotkey"), hers("connectionId"))
     } else {
@@ -1865,7 +1812,6 @@ mod tests {
         .unwrap();
         std::fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
         let old = load_from(&path);
-        assert_eq!(old.ui.legacy_upgrade, LegacyUpgrade::Pending);
         assert!(!old.ui.first_run_completed);
         assert!(old.ui.auto_start);
         assert_eq!(old.audio_device_id, "Test microphone");
@@ -1899,10 +1845,12 @@ mod tests {
             saved["plugins"]["voice-input"]["settings"]["hotkey"],
             serde_json::json!({"key": "F8", "mode": "hold"})
         );
+        // 老用户模式删了（ADR 056 第 3 期）：不再写 ui.legacyUpgrade
+        assert!(saved["ui"].get("legacyUpgrade").is_none());
     }
 
     #[test]
-    fn dismissed_profiles_lose_the_reminder_key_and_connection_and_stay_voice_input_only() {
+    fn dismissed_profiles_lose_the_reminder_key_and_connection() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         std::fs::write(
@@ -1913,17 +1861,20 @@ mod tests {
             ),
         )
         .unwrap();
-        let dismissed = load_from(&path);
-        assert_eq!(dismissed.ui.legacy_upgrade, LegacyUpgrade::Dismissed);
-        assert_eq!(dismissed.ui.start_page, "voiceInput");
+        let dismissed = load_from_with_diagnostic(&path);
+        assert!(dismissed.warning.is_none(), "老用户模式的字段照常能读");
+        let dismissed = dismissed.settings;
         assert_eq!(dismissed.assistant.hotkey, "");
         assert_eq!(dismissed.assistant.connection_id, "");
         assert_eq!(dismissed.call_hotkey(), "");
         assert_eq!(dismissed.connections[0].id, "old");
-        // 存一次再读：还是只用语音输入，旧连接还是不是她的
+        // 存一次再读：旧连接还是不是她的；老用户模式的两个字段不再写回（ADR 056 第 3 期）
         save_to(&path, &dismissed).unwrap();
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(disk["ui"].get("legacyUpgrade").is_none());
+        assert!(disk["ui"].get("startPage").is_none());
         let again = load_from(&path);
-        assert_eq!(again.ui.legacy_upgrade, LegacyUpgrade::Dismissed);
         assert_eq!(again.assistant.connection_id, "");
     }
 
@@ -1941,7 +1892,6 @@ mod tests {
         )
         .unwrap();
         let opted_in = load_from(&path);
-        assert_eq!(opted_in.ui.legacy_upgrade, LegacyUpgrade::NotNeeded);
         assert_eq!(opted_in.assistant.hotkey, "Ctrl+Backquote");
         assert_eq!(opted_in.assistant.connection_id, "game");
         assert_eq!(opted_in.call_hotkey(), "Ctrl+Backquote");
@@ -1950,7 +1900,7 @@ mod tests {
         save_to(&path, &opted_in).unwrap();
         let disk: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(disk["ui"]["legacyUpgrade"], "notNeeded");
+        assert!(disk["ui"].get("legacyUpgrade").is_none());
         assert_eq!(disk["assistant"]["hotkey"], "Ctrl+Backquote");
         assert_eq!(disk["assistant"]["connectionId"], "game");
         assert!(disk["assistant"].get("companionBindings").is_none());
@@ -1967,14 +1917,13 @@ mod tests {
         )
         .unwrap();
         let opted_in = load_from(&path);
-        assert_eq!(opted_in.ui.legacy_upgrade, LegacyUpgrade::NotNeeded);
         assert_eq!(opted_in.assistant.hotkey, "");
         assert_eq!(opted_in.assistant.connection_id, "");
     }
 
     #[test]
     fn going_back_to_voice_input_clears_her_bindings_too() {
-        // 启用过她、又选回“继续使用语音输入法”：她不出声，companionBindings 一样去掉，再启用时重新设
+        // 启用过她、又选回“继续使用语音输入法”（老用户模式，已删）：companionBindings 一样去掉，再启用时重新设
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         std::fs::write(
@@ -1984,7 +1933,6 @@ mod tests {
         )
         .unwrap();
         let dismissed = load_from(&path);
-        assert_eq!(dismissed.ui.legacy_upgrade, LegacyUpgrade::Dismissed);
         assert_eq!(dismissed.assistant.hotkey, "");
         assert_eq!(dismissed.assistant.connection_id, "");
         assert_eq!(dismissed.call_hotkey(), "");
@@ -1995,14 +1943,22 @@ mod tests {
     }
 
     #[test]
-    fn opted_in_written_by_an_older_build_still_reads() {
-        // 设置接口传进来的旧值（不经过读文件的迁移）也认得
-        let ui: UiConfig = serde_json::from_str(r#"{"legacyUpgrade":"optedIn"}"#).unwrap();
-        assert_eq!(ui.legacy_upgrade, LegacyUpgrade::NotNeeded);
-        assert_eq!(
-            serde_json::to_value(LegacyUpgrade::NotNeeded).unwrap(),
-            "notNeeded"
-        );
+    fn old_user_mode_values_written_by_an_older_build_still_read() {
+        // 设置接口传进来的旧值（不经过读文件的迁移）也照常能读；老用户模式删了（ADR 056 第 3 期），不再写回
+        for raw in [
+            r#"{"legacyUpgrade":"optedIn"}"#,
+            r#"{"legacyUpgrade":"pending","startPage":"voiceInput","firstRunCompleted":true}"#,
+            r#"{"legacyUpgrade":"dismissed","startPage":"somethingNew"}"#,
+        ] {
+            let ui: UiConfig = serde_json::from_str(raw).unwrap();
+            let written = serde_json::to_value(&ui).unwrap();
+            assert!(written.get("legacyUpgrade").is_none(), "{raw}");
+            assert!(written.get("startPage").is_none(), "{raw}");
+        }
+        let ui: UiConfig =
+            serde_json::from_str(r#"{"legacyUpgrade":"pending","firstRunCompleted":true}"#)
+                .unwrap();
+        assert!(ui.first_run_completed);
     }
 
     #[test]
@@ -2074,12 +2030,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         let fresh = load_from(&path);
-        assert_eq!(fresh.ui.legacy_upgrade, LegacyUpgrade::NotNeeded);
         assert_eq!(
             fresh.assistant.hotkey,
             crate::assistant::DEFAULT_CALL_HOTKEY
         );
-        assert_eq!(load_from(&path).ui.legacy_upgrade, LegacyUpgrade::NotNeeded);
+        assert_eq!(
+            load_from(&path).assistant.hotkey,
+            crate::assistant::DEFAULT_CALL_HOTKEY
+        );
 
         std::fs::write(
             &path,
@@ -2087,7 +2045,6 @@ mod tests {
         )
         .unwrap();
         let preview = load_from(&path);
-        assert_eq!(preview.ui.legacy_upgrade, LegacyUpgrade::NotNeeded);
         assert!(preview.ui.first_run_completed);
         assert!(preview.assistant.hotkey.is_empty());
 
@@ -2097,12 +2054,10 @@ mod tests {
         )
         .unwrap();
         let isolated_preview = load_from(&path);
-        assert_eq!(isolated_preview.ui.legacy_upgrade, LegacyUpgrade::NotNeeded);
         assert!(isolated_preview.tool_service.enabled);
 
         std::fs::write(&path, br#"{"assistant":{"hotkey":"F9"}}"#).unwrap();
         let old = load_from(&path);
-        assert_eq!(old.ui.legacy_upgrade, LegacyUpgrade::Pending);
         assert_eq!(old.assistant.hotkey, "", "旧提醒键不留给她（ADR 052）");
     }
 
@@ -2552,34 +2507,25 @@ mod tests {
     }
 
     #[test]
-    fn start_page_roundtrips_tolerates_unknown_values_and_is_empty_for_old_configs() {
+    fn old_start_page_values_still_read_and_are_dropped() {
+        // ui.startPage 只有“打开时显示语音输入”一个取值有用，跟老用户模式一起删了（ADR 056 第 3 期）：
+        // 旧配置里的值（含以后的、不认识的）照常读进来，不当成坏配置，保存时不再写
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
-        // 新装：空 = 聊天
-        let fresh = load_from(&path);
-        assert_eq!(fresh.ui.start_page, "");
-        assert!(!fresh.ui.starts_on_voice_input());
-
-        let mut s = Settings::default();
-        s.ui.start_page = START_PAGE_VOICE_INPUT.into();
-        save_to(&path, &s).unwrap();
-        let loaded = load_from(&path);
-        assert_eq!(loaded.ui.start_page, "voiceInput");
-        assert!(loaded.ui.starts_on_voice_input());
-        let disk: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(disk["ui"]["startPage"], "voiceInput");
-
-        // 以后加的取值：照样读进来（不当成坏配置），按聊天处理
-        std::fs::write(
-            &path,
-            br#"{"agent":{},"toolService":{},"ui":{"firstRunCompleted":true,"startPage":"somethingNew"}}"#,
-        )
-        .unwrap();
-        let future = load_from(&path);
-        assert_eq!(future.ui.start_page, "somethingNew");
-        assert!(future.ui.first_run_completed);
-        assert!(!future.ui.starts_on_voice_input());
+        for raw in [
+            br#"{"agent":{},"toolService":{},"ui":{"firstRunCompleted":true,"startPage":"voiceInput"}}"#.as_slice(),
+            br#"{"agent":{},"toolService":{},"ui":{"firstRunCompleted":true,"startPage":"somethingNew"}}"#.as_slice(),
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            let loaded = load_from_with_diagnostic(&path);
+            assert!(loaded.warning.is_none());
+            assert!(loaded.settings.ui.first_run_completed);
+            save_to(&path, &loaded.settings).unwrap();
+            let disk: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert!(disk["ui"].get("startPage").is_none());
+            assert_eq!(disk["ui"]["firstRunCompleted"], true);
+        }
 
         // 0.1.x 配置里没有这个字段
         std::fs::write(
@@ -2587,9 +2533,9 @@ mod tests {
             br#"{"hotkey":{"key":"F8","mode":"hold"},"ui":{"firstRunCompleted":true,"autoStart":true}}"#,
         )
         .unwrap();
-        let old = load_from(&path);
-        assert_eq!(old.ui.start_page, "");
-        assert_eq!(old.ui.legacy_upgrade, LegacyUpgrade::Pending);
+        let old = load_from_with_diagnostic(&path);
+        assert!(old.warning.is_none());
+        assert!(old.settings.ui.auto_start);
     }
 
     #[test]

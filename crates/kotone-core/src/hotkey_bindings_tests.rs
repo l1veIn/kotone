@@ -41,6 +41,7 @@ fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
 fn full_old_config() -> Value {
     json!({
         "ui": {"legacyUpgrade": "notNeeded"},
+        "agent": {},
         "hotkey": {"key": "F8", "mode": "hold"},
         "automationStopHotkey": "Ctrl+Shift+F11",
         "runtimeToggleHotkey": "Ctrl+Alt+K",
@@ -114,6 +115,7 @@ fn missing_old_fields_use_the_old_version_defaults() {
     // 旧配置没写呼叫键、停下热键：照旧版本的默认（D4）
     let (settings, _dir) = load_json(json!({
         "ui": {"legacyUpgrade": "notNeeded"},
+        "agent": {},
         "hotkey": {"key": "F8", "mode": "toggle"}
     }));
     assert_eq!(
@@ -232,6 +234,7 @@ fn the_old_call_key_default_is_upgraded_before_it_moves() {
     // 很早的配置：呼叫键还是旧默认的 `（migrate_call_hotkey_json 先改成 Ctrl+`）
     let (settings, _dir) = load_json(json!({
         "ui": {"legacyUpgrade": "notNeeded"},
+        "agent": {},
         "assistant": {"hotkey": "Backquote"}
     }));
     assert_eq!(settings.binding_key(CMD_CALL), "Ctrl+Backquote");
@@ -244,29 +247,24 @@ fn upgraded_users_have_one_call_key_in_assistant_hotkey() {
         "hotkey": {"key": "F8", "mode": "hold"},
         "assistant": {"hotkey": "Alt+F9"}
     }));
-    assert_eq!(
-        pending.ui.legacy_upgrade,
-        crate::settings::LegacyUpgrade::Pending
-    );
     assert_eq!(pending.binding_key(CMD_CALL), "");
     assert_eq!(pending.assistant.hotkey, "");
     assert_eq!(saved_json(&pending)["assistant"]["hotkey"], "");
+    // 老用户模式删了（ADR 056 第 3 期）：不再写 ui.legacyUpgrade
+    assert!(saved_json(&pending)["ui"].get("legacyUpgrade").is_none());
 
     // 启用了她：companionBindings 里的呼叫键和连接搬到 assistant.hotkey / assistant.connectionId
     let (opted, _dir) = load_json(json!({
         "ui": {"legacyUpgrade": "optedIn"},
         "assistant": {"hotkey": "Alt+F9", "companionBindings": {"hotkey": "Ctrl+Alt+F10", "connectionId": "c1"}}
     }));
-    assert_eq!(
-        opted.ui.legacy_upgrade,
-        crate::settings::LegacyUpgrade::NotNeeded
-    );
     assert_eq!(opted.binding_key(CMD_CALL), "Ctrl+Alt+F10");
     assert_eq!(opted.assistant.hotkey, "Ctrl+Alt+F10");
     let saved = saved_json(&opted);
     assert_eq!(saved["assistant"]["hotkey"], "Ctrl+Alt+F10");
     assert_eq!(saved["assistant"]["connectionId"], "c1");
     assert!(saved["assistant"].get("companionBindings").is_none());
+    assert!(saved["ui"].get("legacyUpgrade").is_none());
 }
 
 #[test]
@@ -494,16 +492,10 @@ fn settings_update_accepts_the_old_field_names() {
 
 #[test]
 fn opting_in_starts_without_a_call_key_until_one_is_set() {
-    // 0.1.x 用户在引导里启用她（deepseekSetup.ts：assistant.connectionId + legacyUpgrade 一起写，ADR 052）
+    // 0.1.x 用户在引导里填 Key（deepseekSetup.ts 写 assistant.connectionId，ADR 052）
     let (pending, _dir) = load_json(json!({"assistant": {"hotkey": "Alt+F9"}}));
     assert_eq!(pending.assistant.hotkey, "", "旧提醒键读取时就清掉了");
-    let opted = patch(
-        &pending,
-        json!({
-            "assistant": {"connectionId": "c1"},
-            "ui": {"legacyUpgrade": "notNeeded"}
-        }),
-    );
+    let opted = patch(&pending, json!({"assistant": {"connectionId": "c1"}}));
     assert_eq!(opted.binding_key(CMD_CALL), "");
     assert_eq!(opted.call_hotkey(), "");
     assert_eq!(opted.companion_connection_id(), "c1");

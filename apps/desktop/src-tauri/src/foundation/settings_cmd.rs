@@ -35,8 +35,6 @@ fn hotkey_registration_changed(old: &Settings, next: &Settings) -> bool {
         || old.call_hotkey() != next.call_hotkey()
         // 方式（ADR 054）：呼叫键选了自动 / 按住说话要按住登记
         || old.assistant.effective_call_mode() != next.assistant.effective_call_mode()
-        || old.ui.legacy_upgrade.voice_input_only()
-            != next.ui.legacy_upgrade.voice_input_only()
         // 热键表（ADR 040 D8）：上面的旧字段都是它的镜像，表里别的条目（更新的版本写的）变了也重新算一遍；
         // 自己加的（快捷指令……，第 3 期）键变了、加了 / 删了一条、换了种类都要重新登记（共享资源评估第二节第 13 条），
         // 说的话、自动化的入参按下时才读，不用
@@ -53,8 +51,6 @@ fn hotkey_table_changed(old: &Settings, next: &Settings) -> bool {
 fn app_hotkey_changed(old: &Settings, next: &Settings) -> bool {
     old.runtime_toggle_hotkey != next.runtime_toggle_hotkey
         || old.automation_stop_hotkey != next.automation_stop_hotkey
-        || old.ui.legacy_upgrade.voice_input_only()
-            != next.ui.legacy_upgrade.voice_input_only()
         // 谁先拿到键按表的顺序算（ADR 040 D6）：呼叫键变了，停下热键可能从“被占了”变成能登记；
         // 自己加的不用听的（运行自动化、调工具、打开页面，第 3 期）也随应用登记
         || hotkey_table_changed(old, next)
@@ -199,23 +195,10 @@ fn apply_update(
     if old.browser.enabled && !updated.browser.enabled {
         crate::companion::browser::switched_off(&app);
     }
-    if !updated.ui.legacy_upgrade.voice_input_only() {
-        if old.ui.legacy_upgrade.voice_input_only() {
-            automation::ensure_builtin(&app);
-            roles::migrate(&app);
-            // 同步命令跑在主线程的 IPC 回调里：在这里直接建 WebView（气泡窗）会让 WebView2
-            // 在回调里嵌套创建控制器而死锁（2026-11-20 真机：老用户填 Key 启用琴音后整个应用卡住）。
-            // 交给后台任务，等这次 IPC 返回后再由事件循环建窗口。
-            let windows_app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                create_startup_windows(&windows_app, true);
-            });
-        }
-        // 当前角色（名字、声音、唤醒词跟着它）
-        roles::remember(&updated.agent.role_id);
-        // 换了声音 / 角色 / 引擎：填充话按新声音重新合成（ADR 029 §四；没变就只是过一遍缓存）。
-        fillers::refresh(&app);
-    }
+    // 当前角色（名字、声音、唤醒词跟着它）
+    roles::remember(&updated.agent.role_id);
+    // 换了声音 / 角色 / 引擎：填充话按新声音重新合成（ADR 029 §四；没变就只是过一遍缓存）。
+    fillers::refresh(&app);
     // 引擎/模型/模式可能经 patch 变更 → restartNeeded 推导依赖最新配置，推送全量状态
     runtime::snapshot_and_emit(&app, None);
     Ok(updated)

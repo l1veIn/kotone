@@ -8,10 +8,9 @@
   import { m } from "$lib/paraglide/messages.js";
   import { onMount, tick, untrack } from "svelte";
   import { listConnections, type ConnectionInfo } from "../../../lib/ipc";
-  import { usesLegacyVoiceInput } from "../../../lib/ipc/contracts";
   import { useAgentChat } from "../../../lib/agentChat/context";
   import { errText, settingsStore } from "../../../lib/stores/ui";
-  import { CHAT_MODEL_ANCHOR, isCompanionSection, type AssistantSection } from "../../../lib/stores/navigation";
+  import { CHAT_MODEL_ANCHOR, type AssistantSection } from "../../../lib/stores/navigation";
   import type { DeepSeekSetupResult } from "../../../lib/deepseekSetup";
   import SettingsSection from "$lib/components/settings/SettingsSection.svelte";
   import AssistantChat from "./assistant/AssistantChat.svelte";
@@ -44,25 +43,19 @@
   let pageEl = $state<HTMLElement>();
   /** 每加一，聊天页就打开一次输入框旁的模型菜单（“去看看：她用的模型”）。 */
   let modelRequest = $state(0);
-  const legacy = $derived(usesLegacyVoiceInput($settingsStore?.ui));
-  const ready = $derived(!legacy && !!connections.find((item) => item.id === $settingsStore?.assistant.connectionId)?.hasApiKey);
-  // 角色 · 记忆 · 技能；唤醒 · 交互 · 权限 · 用量（逃生通道用户还没启用她，没有后四个，和原来设置里不显示陪玩组一样）
-  const baseTabs = [
+  const ready = $derived(!!connections.find((item) => item.id === $settingsStore?.assistant.connectionId)?.hasApiKey);
+  // 角色 · 记忆 · 技能；唤醒 · 交互 · 权限 · 用量
+  const tabs: readonly { id: AssistantSection; label: string }[] = [
     { id: "identity", label: m.companion_page_tab_identity() }, { id: "memory", label: m.companion_page_tab_memory() }, { id: "skills", label: m.companion_page_tab_skills() },
-  ] as const;
-  const companionTabs = [
     { id: "call", label: m.companion_page_tab_call() }, { id: "reply", label: m.companion_page_tab_reply() },
     { id: "permissions", label: m.companion_page_tab_permissions() }, { id: "usage", label: m.companion_page_tab_usage() },
-  ] as const;
-  const tabs = $derived<readonly { id: AssistantSection; label: string }[]>(legacy ? baseTabs : [...baseTabs, ...companionTabs]);
+  ];
   const name = $derived($companionName);
 
   /** 切到一个分页；有分组就滚到分组，没有就回到顶上。 */
   function show(next: AssistantSection, anchor?: string) {
-    // 逃生通道用户没有唤醒 / 交互 / 权限 / 用量：落到聊天页的 Key 卡片（先启用她）
-    const target = legacy && isCompanionSection(next) ? "chat" : next;
-    section = target;
-    if (target === "chat") {
+    section = next;
+    if (next === "chat") {
       if (anchor === CHAT_MODEL_ANCHOR) modelRequest++;
       return;
     }
@@ -132,7 +125,7 @@
   {#if connectionError}<p role="alert" class="mx-5 mt-3 text-xs text-destructive">{connectionError}</p>{/if}
   <!-- 聊天一直挂着：切到角色分页再回来，草稿、流式输出和事件订阅都还在。 -->
   <div class="min-h-0 flex-1" class:hidden={section !== "chat"} data-testid="assistant-tasks">
-    <AssistantChat {ready} {legacy} {connections} {modelRequest} active={section === "chat"}
+    <AssistantChat {ready} {connections} {modelRequest} active={section === "chat"}
       onOpenTalk={() => show("call", "settings-call-hotkey")} {onOpenConnections} {onKeyConnected} />
   </div>
   {#if section !== "chat"}

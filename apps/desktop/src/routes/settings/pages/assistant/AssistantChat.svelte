@@ -43,12 +43,10 @@
   import ReadyChecklist from "../../../../lib/agentChat/ReadyChecklist.svelte";
   import { chatNarrow, RIGHT_SIDEBAR_MIN_CHAT } from "../../../../lib/stores/rightSidebar";
 
-  let { ready, active, legacy = false, connections, modelRequest = 0, onOpenTalk, onOpenConnections, onKeyConnected }: {
+  let { ready, active, connections, modelRequest = 0, onOpenTalk, onOpenConnections, onKeyConnected }: {
     /** 角色的 AI 连接已选好、有密钥。 */
     ready: boolean;
     active: boolean;
-    /** 0.1.x 升级后还没启用角色的用户（逃生通道）：Key 卡片下多一行“回到语音输入”。 */
-    legacy?: boolean;
     /** API 连接清单（输入框旁的模型菜单用）。 */
     connections: ConnectionInfo[];
     /** 每加一就打开一次输入框旁的模型菜单（“去看看：她用的模型”）。 */
@@ -111,8 +109,7 @@
     return () => { alive = false; timers.forEach(clearTimeout); };
   });
   const turns = $derived(withCosts(buildTurns(chat.conversation?.messages ?? [], chat.runningHere ? chat.live : null, chat.runningHere), costs));
-  // 逃生通道用户还没启用角色，对话存储没打开（ADR 027 静默）：直接按空白对话显示 Key 卡片。
-  const empty = $derived((!chat.loading || legacy) && turns.length === 0);
+  const empty = $derived(!chat.loading && turns.length === 0);
   /** 没挂到可见工具行上的询问（例如在另一段对话里）：单独列出来，不让它没人回答。 */
   const strayAsks = $derived(chat.asks.filter((ask) =>
     ask.conversationId !== chat.conversation?.id

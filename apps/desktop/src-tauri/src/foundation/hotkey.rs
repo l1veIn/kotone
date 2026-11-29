@@ -1181,19 +1181,12 @@ mod tests {
     }
 
     #[test]
-    fn voice_input_only_users_register_no_call_or_old_reminder_key() {
-        use kotone_core::settings::LegacyUpgrade;
-
-        // 0.1.x 升级、还没启用她：没有呼叫键，旧提醒助手的键也不登记了（ADR 052）
+    fn the_call_key_is_assistant_hotkey_and_no_old_reminder_key() {
+        // 旧提醒助手的键不登记了（ADR 052）；呼叫键就是 assistant.hotkey；新装是自动，按下、松开都要（ADR 054）
         let mut settings = kotone_core::settings::Settings::default();
-        settings.ui.legacy_upgrade = LegacyUpgrade::Dismissed;
-        settings.assistant.hotkey = "F9".into();
-        let named = named_list_from(&settings);
-        assert!(named.iter().all(|(_, key, _)| key != "F9"));
-        assert!(named.iter().all(|(id, _, _)| id != "legacy-reminder"));
-        assert!(app_entries(&plan_from(&settings)).is_empty());
-        // 启用了她：呼叫键就是 assistant.hotkey；新装是自动，按下、松开都要（ADR 054）
-        settings.ui.legacy_upgrade = LegacyUpgrade::NotNeeded;
+        assert!(named_list_from(&settings)
+            .iter()
+            .all(|(id, _, _)| id != "legacy-reminder"));
         settings.set_binding(kotone_core::hotkey_bindings::CMD_CALL, "F10");
         settings.sync_hotkey_mirrors();
         assert_eq!(
@@ -1232,10 +1225,6 @@ mod tests {
             .map(|(id, _, _)| id)
             .collect();
         assert_eq!(ids, vec!["assistant"]);
-        // 0.1.x 用户还没启用琴音：没有呼叫键，也没有快捷指令
-        settings.automation_stop_hotkey = String::new();
-        settings.ui.legacy_upgrade = kotone_core::settings::LegacyUpgrade::Dismissed;
-        assert!(hint_entries(&plan_from(&settings)).is_empty());
     }
 
     /// 呼叫键按住还是按一下只看她自己的方式（ADR 054）：新装的自动、按住说话要按下和松开；说一句就走、录音笔、

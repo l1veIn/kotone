@@ -6,7 +6,6 @@ use crate::hotkey::{HK_ASSISTANT, HK_AUTOMATION_STOP, HK_RUNTIME_TOGGLE};
 use crate::hotkey_bindings::Binding;
 use crate::hotkey_custom::CustomState;
 use crate::profile::ConsoleChat;
-use crate::settings::LegacyUpgrade;
 
 /// 一个测试插件登记的 5 个要听的命令（照原来语音输入插件清单的样子：一个按住的、四个按一下的）。
 /// 表对插件是开放的：插件命令的行、冲突、开关跟是哪个插件无关。
@@ -456,30 +455,10 @@ fn lists_every_hotkey_with_its_source_in_page_order() {
 }
 
 #[test]
-fn legacy_users_only_see_what_they_use() {
-    // 0.1.x 升级、只用语音输入：没有呼叫键、停下热键、快捷指令；提醒助手和它的热键退掉了（ADR 052）
+fn the_call_key_lives_in_assistant_hotkey() {
+    // 呼叫键在 assistant.hotkey（提醒助手和它的热键退掉了，ADR 052）
     let mut settings = Settings::default();
-    settings.ui.legacy_upgrade = LegacyUpgrade::Dismissed;
     settings.assistant.hotkey = "Alt+F9".into();
-    settings.assistant.companion.quick_messages = vec![quick("F8", "集合")];
-    let table = table_of(&settings);
-    let ids: Vec<&str> = table.bindings.iter().map(|b| b.id.as_str()).collect();
-    assert!(
-        !ids.contains(&HK_ASSISTANT)
-            && !ids.contains(&HK_AUTOMATION_STOP)
-            && !ids.contains(&"custom.q-集合")
-            && !ids.contains(&"legacy-reminder")
-    );
-    assert!(
-        table.bindings.iter().all(|b| b.key != "Alt+F9"),
-        "只用语音输入的人没有呼叫键"
-    );
-    assert!(
-        check_ids(&settings, "F8", Some(CMD_TALK)).is_empty(),
-        "不用的快捷指令不占键"
-    );
-    // 启用了她：呼叫键和新用户一样在 assistant.hotkey
-    settings.ui.legacy_upgrade = LegacyUpgrade::NotNeeded;
     let table = table_of(&settings);
     assert_eq!(row(&table, HK_ASSISTANT).field, "assistant.hotkey");
     assert_eq!(row(&table, HK_ASSISTANT).key, "Alt+F9");
@@ -490,9 +469,7 @@ fn legacy_users_only_see_what_they_use() {
 fn fields_and_pages_match_the_settings_guide() {
     let mut settings = Settings::default();
     settings.assistant.companion.quick_messages = vec![quick("F8", "集合")];
-    let mut rows = table_of(&settings).bindings;
-    settings.ui.legacy_upgrade = LegacyUpgrade::Dismissed;
-    rows.extend(table_of(&settings).bindings);
+    let rows = table_of(&settings).bindings;
     for row in rows.iter().filter(|r| r.source != KeySource::Fixed) {
         let field = crate::settings_guide::field_for(&row.field)
             .unwrap_or_else(|| panic!("{} 的字段 {} 不在设置说明里", row.id, row.field));
@@ -616,7 +593,7 @@ fn the_first_one_keeps_a_shared_key_and_esc_is_never_taken() {
 }
 
 #[test]
-fn plugin_off_unknown_commands_and_voice_input_only_users_in_the_plan() {
+fn plugin_off_and_unknown_commands_in_the_plan() {
     let mut settings = with_plugin_keys(Settings::default());
     settings
         .hotkeys
@@ -652,30 +629,6 @@ fn plugin_off_unknown_commands_and_voice_input_only_users_in_the_plan() {
         .bindings
         .iter()
         .any(|b| b.source == KeySource::Unknown && b.label == "someone.new-thing"));
-
-    // 0.1.x 升级、只用语音输入：不登记呼叫、停下，旧提醒键也不登记（提醒助手退掉了，ADR 052）
-    let legacy = Settings {
-        ui: crate::settings::UiConfig {
-            legacy_upgrade: LegacyUpgrade::Dismissed,
-            ..Default::default()
-        },
-        assistant: crate::assistant::AssistantConfig {
-            hotkey: "Alt+F9".into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let plan = plan_of(&legacy);
-    assert!(plan.iter().all(|p| p.combo != "Alt+F9"));
-    assert!(plan
-        .iter()
-        .all(|p| p.id != HK_ASSISTANT && p.id != HK_AUTOMATION_STOP));
-    // 表里还存着呼叫、停下（只是这种用户看不到）：认识的命令，不算“找不到”
-    assert!(plan.iter().all(|p| !p.id.starts_with("binding.")));
-    assert!(table_of(&legacy)
-        .bindings
-        .iter()
-        .all(|b| b.source != KeySource::Unknown));
 }
 
 fn sources<'a>(settings: &'a Settings, profiles: &'a [GameProfile]) -> Sources<'a> {

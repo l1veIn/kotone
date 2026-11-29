@@ -278,10 +278,7 @@ pub fn sync(app: &AppHandle) {
     }
     let Some(rt) = runtime(app) else { return };
     let settings = app.state::<SharedState>().settings.read().unwrap().clone();
-    let mut config = settings.assistant.wake.clone();
-    if settings.ui.legacy_upgrade.voice_input_only() {
-        config.enabled = false;
-    }
+    let config = settings.assistant.wake.clone();
     let device = settings.audio_device_id.clone();
     let echo = settings.assistant.echo_cancellation;
     let mut worker = rt.worker.lock().unwrap();

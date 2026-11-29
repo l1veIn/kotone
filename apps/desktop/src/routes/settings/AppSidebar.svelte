@@ -26,11 +26,10 @@
   import iconSrc from "../../assets/brand/icon-src.webp";
   import { m } from "$lib/paraglide/messages.js";
 
-  let { page, chatActive = false, rail = false, legacyVoiceOnly = false, onNavigate, onOpenChat, onOpenRole }: {
+  let { page, chatActive = false, rail = false, onNavigate, onOpenChat, onOpenRole }: {
     page: PageId;
     /** 当前在聊天（而不是角色的 角色 / 记忆 / 技能 分页）。 */
     chatActive?: boolean;
-    legacyVoiceOnly?: boolean;
     /** 收成图标栏。 */
     rail?: boolean;
     onNavigate: (id: PageId) => void;
@@ -45,7 +44,7 @@
   // 分组名“游戏陪玩”由玩家确认（ADR 028 D1）。「琴音」一项用她现在的名字（ADR 022：可以改名）。
   // 组内顺序和隐藏的页面按设置 `ui.sidebar`；整组都藏了就不显示组名。
   const prefs = $derived(normalizePrefs($settingsStore?.ui?.sidebar));
-  const items = $derived(navItems($companionName, legacyVoiceOnly));
+  const items = $derived(navItems($companionName));
   const present = presentGroups();
   const pageLists = $derived(present.map((g) => g.pages));
   const groups: { label: string; items: Item[] }[] = $derived(
@@ -73,7 +72,7 @@
     catch (error) { toast(false, failure(errText(error))); }
   }
   function newChat() {
-    if (legacyVoiceOnly || chat.currentId === null || chat.running) { onOpenChat(); return; }
+    if (chat.currentId === null || chat.running) { onOpenChat(); return; }
     void guarded(() => chat.newConversation(), (error) => m.shell_sidebar_new_chat_failed({ error }));
   }
 </script>
@@ -148,22 +147,18 @@
   <!-- 对话列表在最上面，占满剩余高度（ADR 028 W11） -->
   {#if !rail}
     <div class="mt-3 flex min-h-0 flex-1 flex-col" data-testid="sidebar-conversations">
-      {#if legacyVoiceOnly}
-        <p class="m-0 px-2.5 py-2 text-[11px] leading-relaxed text-sidebar-foreground/50" data-testid="sidebar-conversations-empty">{m.shell_sidebar_conversations_empty({ name: $companionName })}</p>
-      {:else}
-        <ConversationList
-          conversations={chat.state?.conversations ?? []}
-          currentId={chat.currentId}
-          runningId={chat.runningId}
-          activePage={page === "assistant" && chatActive}
-          onNew={() => void guarded(() => chat.newConversation(), (error) => m.shell_sidebar_new_chat_failed({ error }))}
-          onSelect={(id) => {
-            if (id === chat.currentId) { onOpenChat(); return; }
-            void guarded(() => chat.select(id), (error) => m.shell_sidebar_switch_chat_failed({ error }));
-          }}
-          onDelete={(id) => chat.remove(id).catch((error) => { toast(false, m.shell_sidebar_delete_chat_failed({ error: errText(error) })); })}
-        />
-      {/if}
+      <ConversationList
+        conversations={chat.state?.conversations ?? []}
+        currentId={chat.currentId}
+        runningId={chat.runningId}
+        activePage={page === "assistant" && chatActive}
+        onNew={() => void guarded(() => chat.newConversation(), (error) => m.shell_sidebar_new_chat_failed({ error }))}
+        onSelect={(id) => {
+          if (id === chat.currentId) { onOpenChat(); return; }
+          void guarded(() => chat.select(id), (error) => m.shell_sidebar_switch_chat_failed({ error }));
+        }}
+        onDelete={(id) => chat.remove(id).catch((error) => { toast(false, m.shell_sidebar_delete_chat_failed({ error: errText(error) })); })}
+      />
     </div>
   {:else}
     <div class="flex-1"></div>

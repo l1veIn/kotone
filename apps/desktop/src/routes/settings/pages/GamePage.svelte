@@ -63,13 +63,11 @@
     { value: "deny", label: m.game_computer_use_deny(), description: m.game_computer_use_deny_desc() },
   ];
 
-  let { legacyVoiceOnly = false }: { legacyVoiceOnly?: boolean } = $props();
-
   let profiles = $state<GameProfile[]>([]);
   let selected = $state<InstalledGame | null>(null);
   let managing = $state(false);
   const selectedProfile = $derived(selected ? installedProfile(selected, profiles) : undefined);
-  const visibleProfiles = $derived(legacyVoiceOnly || managing ? profiles : selectedProfile ? [selectedProfile] : []);
+  const visibleProfiles = $derived(managing ? profiles : selectedProfile ? [selectedProfile] : []);
   const relatedPlugins = $derived($pluginsStore.filter(p => selectedProfile && p.manifest.games.includes(selectedProfile.id)));
 
   async function backToGames() {
@@ -573,25 +571,25 @@
   {/if}
 {/snippet}
 
-<SettingsPage title={legacyVoiceOnly ? m.game_page_title_legacy() : managing ? m.game_catalog_manage() : selected?.name ?? m.game_page_title()}
-  description={legacyVoiceOnly ? m.game_page_description_legacy() : managing || selected ? "" : m.game_page_description()}>
+<SettingsPage title={managing ? m.game_catalog_manage() : selected?.name ?? m.game_page_title()}
+  description={managing || selected ? "" : m.game_page_description()}>
   {#snippet actions()}
-    {#if !legacyVoiceOnly && (selected || managing)}
+    {#if selected || managing}
       <Button variant="ghost" size="sm" onclick={backToGames} data-testid="back-to-games"><ArrowLeft class="size-4" />{m.game_catalog_back()}</Button>
     {/if}
-    {#if !legacyVoiceOnly && !selected && !managing}
+    {#if !selected && !managing}
       <Button variant="outline" size="sm" id="manage-game-profiles" onclick={() => { managing = true; }} data-testid="manage-game-profiles"><SlidersHorizontal class="size-4" />{m.game_catalog_manage()}</Button>
     {/if}
-    {#if managing || legacyVoiceOnly}
+    {#if managing}
       <Button variant="outline" size="sm" disabled={importingPackage} onclick={() => void onImportPackage()}>
         <Upload class="size-3.5" />{importingPackage ? m.game_importing() : m.game_package_import()}
       </Button>
     {/if}
   {/snippet}
-  {#if !legacyVoiceOnly && !managing}
+  {#if !managing}
     <InstalledGamesSection {profiles} profileIcons={iconUrls} bind:selected />
   {/if}
-  {#if !legacyVoiceOnly && !managing && selected}
+  {#if !managing && selected}
     <section data-testid="game-related-plugins">
       <h2 class="mb-2.5 text-sm font-semibold">{m.game_catalog_plugins()}</h2>
       {#each relatedPlugins as plugin (plugin.manifest.id)}
@@ -608,8 +606,8 @@
       </SettingsSection>
     {/if}
   {/if}
-  {#if legacyVoiceOnly || managing || selectedProfile}
-  <SettingsSection title={m.game_profiles_title()} description={managing || legacyVoiceOnly ? m.game_profiles_description() : ""} flush>
+  {#if managing || selectedProfile}
+  <SettingsSection title={m.game_profiles_title()} description={managing ? m.game_profiles_description() : ""} flush>
     {#each visibleProfiles as p (p.id)}
       {@const active = $settingsStore?.activeProfileId === p.id}
       {@const editing = editingId === p.id && draft !== null}
@@ -641,7 +639,7 @@
             <Button size="sm" variant={editing ? "secondary" : "outline"} onclick={() => (editing ? closeEditor() : openEditor(p))}>
               {editing ? m.game_profile_collapse() : m.game_profile_edit()}
             </Button>
-            {#if managing || legacyVoiceOnly || editing}
+            {#if managing || editing}
             <Button size="sm" variant="ghost" title={m.game_package_export_title()} onclick={() => void onExportPackage(p)}>
               {m.game_export()}
             </Button>
@@ -649,7 +647,7 @@
             {#if !active}
               <Button size="sm" variant="outline" onclick={() => void onActivate(p.id)}>{m.game_profile_activate()}</Button>
             {/if}
-            {#if managing || legacyVoiceOnly || editing}
+            {#if managing || editing}
             <Button size="sm" variant={deletingId === p.id ? "destructive" : "ghost"}
               class={deletingId === p.id ? "" : "text-muted-foreground"}
               title={isBuiltin(p) ? m.game_profile_reset_title() : m.game_profile_delete_title()}
@@ -740,7 +738,6 @@
                 testid="profile-allow-automation-input"
                 onchange={(v) => (draft!.allowAutomationInput = v)}
               />
-              {#if !legacyVoiceOnly}
               <div class="flex items-start justify-between gap-4">
                 <div class="min-w-0">
                   <span class="block text-xs font-medium text-foreground">{m.game_computer_use_label({ companion: $companionName })}</span>
@@ -755,7 +752,6 @@
                   onchange={(v) => (draft!.computerUse = v as "ask" | "allow" | "deny")}
                 />
               </div>
-              {/if}
               <div>
                 <div class="flex items-center justify-between gap-2">
                   <label for="profile-launch-path" class="block text-xs font-medium text-foreground">{m.game_launch_path()}</label>
@@ -818,7 +814,7 @@
             {/if}
 
             <!-- 挂在这个游戏上的插件给的小节（ADR 038）：例如英雄联盟插件的“读客户端数据”（默认开，提示风险） -->
-            {#if legacyVoiceOnly || managing}
+            {#if managing}
             {#each pluginsFor(draft.id) as plugin (plugin.manifest.id)}
               {@const Section = PLUGIN_UI[plugin.manifest.id]?.gameSection}
               {#if Section}<Section {plugin} gameId={draft.id} />{/if}

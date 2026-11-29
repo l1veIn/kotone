@@ -80,6 +80,7 @@ fn three_entries() -> Vec<Value> {
 fn phase2_config(quick: Value) -> Value {
     json!({
         "ui": {"legacyUpgrade": "notNeeded"},
+        "agent": {},
         "hotkeys": {"bindings": [
             {"key": "Ctrl+Backquote", "command": CMD_CALL},
             {"key": "Ctrl+Shift+F12", "command": CMD_STOP}
@@ -119,6 +120,7 @@ fn a_phase_two_config_moves_its_quick_commands_into_the_table() {
 fn an_old_config_without_a_table_moves_quick_commands_too() {
     let config = json!({
         "ui": {"legacyUpgrade": "notNeeded"},
+        "agent": {},
         "assistant": {"hotkey": "Ctrl+F9", "callHotkeyRevision": 1, "companion": {"quickMessages": three_quick()}}
     });
     let (settings, _dir) = load_json(config);

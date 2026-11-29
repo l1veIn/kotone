@@ -114,18 +114,7 @@ impl AssistantRuntime {
 /// （DeepSeek / MiniMax / 阿里云百炼）就用那家，否则系统语音。
 pub fn effective_engine(app: &AppHandle, config: &AssistantConfig) -> TtsEngine {
     config.tts_engine_auto(|| {
-        let companion_enabled = app.try_state::<crate::SharedState>().is_some_and(|state| {
-            !state
-                .settings
-                .read()
-                .unwrap()
-                .ui
-                .legacy_upgrade
-                .voice_input_only()
-        });
-        if !companion_enabled {
-            return None;
-        }
+        app.try_state::<crate::SharedState>()?;
         crate::foundation::tts_online::her_voice(app)
     })
 }
@@ -204,8 +193,7 @@ pub fn prepare_model_migration(
 ///
 /// 以前 `agent.inGame` 关掉时走旧的单次陪玩（截图 + OCR + 一次大模型调用），ADR 053 退掉了。
 ///
-/// 呼叫（语音）与文字入口都经过这里，因此两者行为一致。0.1.x 升级后还没启用她（只用语音输入）时不处理
-/// （0.1.x 的提醒助手退掉了，ADR 052）。
+/// 呼叫（语音）与文字入口都经过这里，因此两者行为一致（0.1.x 的提醒助手退掉了，ADR 052）。
 struct RoutingHandler {
     app: AppHandle,
     settings: Arc<RwLock<Settings>>,
@@ -228,18 +216,7 @@ impl AssistantHandler for RoutingHandler {
         request: AssistantRequest,
         cancel: CancellationToken,
     ) -> kotone_core::assistant::AssistantFuture<'_> {
-        let (route, voice_input_only) = {
-            let settings = self.settings.read().unwrap();
-            (
-                settings.assistant.route,
-                settings.ui.legacy_upgrade.voice_input_only(),
-            )
-        };
-        if voice_input_only {
-            return Box::pin(async {
-                Err("先添加 DeepSeek Key，才能和琴音说话".into())
-            });
-        }
+        let route = self.settings.read().unwrap().assistant.route;
         if route != kotone_core::assistant::AssistantRoute::Agent {
             return Box::pin(async move {
                 if cancel.is_cancelled() {
@@ -1435,9 +1412,6 @@ pub async fn assistant_call(app: AppHandle) -> Result<(), String> {
     let state = app.state::<crate::SharedState>();
     let timeout = {
         let settings = state.settings.read().unwrap();
-        if settings.ui.legacy_upgrade.voice_input_only() {
-            return Err("先添加 DeepSeek Key，才能呼叫琴音".into());
-        }
         settings.assistant.wake.no_speech_timeout_ms
     };
     // 通话中再点一下 = 挂断（同呼叫键，ADR 033 D1）

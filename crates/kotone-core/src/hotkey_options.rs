@@ -385,7 +385,6 @@ impl Settings {
     /// 这个命令的全局方式（她的「唤醒」页上选的）。
     pub fn global_voice_mode(&self, command: &str) -> Option<VoiceKeyMode> {
         match command {
-            CMD_CALL if self.ui.legacy_upgrade.voice_input_only() => Some(VoiceKeyMode::OneShot),
             CMD_CALL => Some(VoiceKeyMode::from_call(
                 self.assistant.effective_call_mode(),
             )),

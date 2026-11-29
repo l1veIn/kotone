@@ -715,18 +715,6 @@ pub fn start_schedules(app: &AppHandle) {
             loop {
                 std::thread::sleep(Duration::from_secs(20));
                 let now = kotone_core::automation::now_ms();
-                if app
-                    .state::<crate::SharedState>()
-                    .settings
-                    .read()
-                    .unwrap()
-                    .ui
-                    .legacy_upgrade
-                    .voice_input_only()
-                {
-                    last = now;
-                    continue;
-                }
                 for automation in saved_list(&app) {
                     let Some(schedule) = automation.schedule.as_ref().filter(|s| s.enabled) else {
                         continue;

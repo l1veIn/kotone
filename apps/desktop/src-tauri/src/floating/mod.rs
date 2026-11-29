@@ -296,7 +296,7 @@ fn apply(app: &AppHandle) {
     });
 }
 
-/// 窗口通常在启动时就建好了（`create_startup_windows`，她一开口就要出来）；没有时（还没启用她那会儿）第一次要显示再建。
+/// 窗口通常在启动时就建好了（`create_startup_windows`，她一开口就要出来）；没有时（例如建窗口失败过）第一次要显示再建。
 fn create(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     let config = app
         .config()

@@ -1,15 +1,9 @@
-<script lang="ts" module>
-  export type OnboardingNext = "chat" | "voiceInput";
-</script>
-
 <script lang="ts">
   /*
-   * 引导（ADR 028）。两种开头：
-   * - 新用户（mode="new"）：欢迎（W1）→ 填 DeepSeek Key（W2）→ 已连接、设呼叫键（W3）→ 聊天页，
-   *   输入框里放好“你能做什么？”。“稍后配置”进聊天页的 Key 卡片（D14）。
-   *   （“只想用语音输入？”进语音输入引导的 V 路径随语音输入删掉了，ADR 056。）
-   * - 0.1.x 升级用户（mode="upgrade"）：升级欢迎（W4），“继续使用语音输入法”最醒目，什么都不改；
-   *   “添加 DeepSeek Key，认识琴音”走 W2 → W3，但不动语音识别（D6）。
+   * 引导（ADR 028）：欢迎（W1）→ 填 DeepSeek Key（W2）→ 已连接、设呼叫键（W3）→ 聊天页，
+   * 输入框里放好“你能做什么？”。“稍后配置”进聊天页的 Key 卡片（D14）。
+   * 大家看到的都是这一份：“只想用语音输入？”的 V 路径随语音输入删掉了，0.1.x 升级用户的升级欢迎（W4，
+   * “继续使用语音输入法”）随“只用语音输入”的老用户模式删掉了（ADR 056）。
    * 参照 DeepSeek Harness 的首启欢迎窗：两个入口、一个密码框、保存并继续 / 稍后配置 / 返回。
    */
   import { companionName } from "$lib/stores/companion";
@@ -30,49 +24,30 @@
   import stickerCheering from "../../assets/brand/stickers/cheering.webp";
   import { m } from "$lib/paraglide/messages.js";
 
-  let { mode = "new", initialStep, initialResult = null, onDone }: {
-    mode?: "new" | "upgrade";
-    /** 从聊天页的 Key 卡片过来时直接停在“已连接”；语音输入的“让 Kotone 帮我配置”直接到“填 Key”。 */
+  let { initialStep, initialResult = null, onDone }: {
+    /** 从聊天页的 Key 卡片过来时直接停在“已连接”；聊天里“去填 Key”（`setup-key`）直接到“填 Key”。 */
     initialStep?: "key" | "connected";
     /** 聊天页的 Key 卡片已经连好时，带上换了哪几项。 */
     initialResult?: DeepSeekSetupResult | null;
-    onDone: (next: OnboardingNext, prompt?: string) => void;
+    onDone: (prompt?: string) => void;
   } = $props();
 
-  type Step = "welcome" | "upgrade" | "key" | "connected";
-  let step = $state<Step>(untrack(() => initialStep ?? (mode === "upgrade" ? "upgrade" : "welcome")));
+  type Step = "welcome" | "key" | "connected";
+  let step = $state<Step>(untrack(() => initialStep ?? "welcome"));
   let result = $state<DeepSeekSetupResult | null>(untrack(() => initialResult));
   let saving = $state(false);
   const name = $derived($companionName);
-  const dots = $derived<Step[]>(mode === "upgrade" ? ["upgrade", "key", "connected"] : ["welcome", "key", "connected"]);
+  const dots: Step[] = ["welcome", "key", "connected"];
   /** 默认呼叫键（新用户本来就是 Ctrl + ~；单独的 ~ 是英雄联盟的“只攻击英雄”键）。 */
   const RECOMMENDED_CALL_KEY = "Ctrl+Backquote";
 
-  // ---------- 升级欢迎（老用户模式，第 3 期删）----------
-  // 以前这里读他现在的语音输入设置（说话键、方式、识别、游戏）写一行摘要；说话键和方式的设置随语音输入删掉了（ADR 056），
-  // 摘要不再算，只显示“都和以前一样”那一句。
-
-  async function keepVoiceInput() {
-    if (saving) return;
-    saving = true;
-    try {
-      // 只记“看过、选了继续”，其余一律不动（ADR 028 流程 B2）。
-      settingsStore.set(await updateSettings({ ui: { legacyUpgrade: "dismissed", startPage: "voiceInput" } }));
-      onDone("voiceInput");
-    } catch (error) {
-      toast(false, errText(error));
-    } finally {
-      saving = false;
-    }
-  }
-
-  async function finishWithoutKey(next: "chat") {
+  async function finishWithoutKey() {
     if (saving) return;
     saving = true;
     try {
       // “稍后配置”记为引导完成（D14）。（“只想用语音输入？”随语音输入删掉了，ADR 056）
       settingsStore.set(await updateSettings({ ui: { firstRunCompleted: true } }));
-      onDone(next);
+      onDone();
     } catch (error) {
       toast(false, errText(error));
     } finally {
@@ -93,7 +68,7 @@
   function onConnected(next: DeepSeekSetupResult) {
     result = next;
     const current = next.settings.assistant.hotkey?.trim() ?? "";
-    // 新用户本来就有 ~；升级用户默认空，推荐 ~（玩家点一下才用）。
+    // 新用户本来就有 Ctrl + ~；0.1.x 升级上来的呼叫键读取时清空了（旧提醒助手的键），推荐 Ctrl + ~（玩家点一下才用）。
     callKey = current;
     callKeyTouched = false;
     step = "connected";
@@ -153,7 +128,7 @@
       }
       // 这里点过“用推荐的”或录过键 = 玩家自己定的呼叫键（ADR 054 第 4 条：聊天页“准备好了吗”那一行算 ✓）
       if (callKeyTouched && callKey) settingsStore.set(await updateSettings({ ui: { callKeyChosen: true } }));
-      onDone("chat", m.shell_onboarding_first_prompt());
+      onDone(m.shell_onboarding_first_prompt());
     } catch (error) {
       toast(false, m.shell_onboarding_save_call_key_failed({ error: errText(error) }));
     } finally {
@@ -186,37 +161,16 @@
             <!-- “只想用语音输入？”（进语音输入的引导）随语音输入删掉了（ADR 056） -->
             <span></span>
             <button class="text-xs text-muted-foreground hover:text-foreground/90 disabled:opacity-50" data-testid="onboarding-later"
-              disabled={saving} onclick={() => void finishWithoutKey("chat")}>{m.shell_setup_later()}</button>
+              disabled={saving} onclick={() => void finishWithoutKey()}>{m.shell_setup_later()}</button>
           </div>
         </div>
-      </div>
-    {:else if step === "upgrade"}
-      <div class="relative p-7" data-testid="onboarding-upgrade">
-        <div class="flex items-start gap-4">
-          <img src={stickerHello} alt="" class="h-11 w-11 shrink-0" />
-          <div class="min-w-0">
-            <h2 class="m-0 text-lg font-bold">{m.shell_onboarding_upgrade_title()}</h2>
-            <p class="mt-1 mb-0 text-xs leading-relaxed text-muted-foreground">{m.shell_onboarding_upgrade_no_changes({ name })}</p>
-          </div>
-        </div>
-        <div class="mt-5 rounded-2xl border border-hairline bg-card/70 px-4 py-3" data-testid="onboarding-upgrade-summary">
-          <p class="m-0 text-sm font-semibold">{m.shell_onboarding_upgrade_voice_unchanged()}</p>
-          <p class="mt-1 mb-0 text-xs text-muted-foreground">{m.shell_onboarding_upgrade_summary_fallback()}</p>
-        </div>
-        <button class="mt-5 w-full rounded-xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition hover:brightness-110 disabled:opacity-50"
-          data-testid="onboarding-keep-voice" disabled={saving} onclick={() => void keepVoiceInput()}>{m.shell_onboarding_keep_voice_input()}</button>
-        <button class="mt-2 w-full rounded-xl border border-hairline px-5 py-2.5 text-sm text-foreground/90 transition hover:bg-muted disabled:opacity-50"
-          data-testid="onboarding-meet-companion" disabled={saving} onclick={() => (step = "key")}>{m.shell_onboarding_meet_companion({ name })}</button>
-        <p class="mt-4 mb-0 text-[11px] leading-relaxed text-muted-foreground">
-          {m.shell_onboarding_companion_optional({ name })}
-        </p>
       </div>
     {:else if step === "key"}
       <div class="relative p-7" data-testid="onboarding-key-step">
         <DeepSeekKeyForm testid="onboarding-key" onConnected={onConnected}
-          onBack={() => (step = mode === "upgrade" ? "upgrade" : "welcome")}
-          onLater={mode === "upgrade" ? () => void keepVoiceInput() : () => void finishWithoutKey("chat")}
-          laterLabel={mode === "upgrade" ? m.shell_onboarding_keep_voice_input() : m.shell_setup_later()} />
+          onBack={() => (step = "welcome")}
+          onLater={() => void finishWithoutKey()}
+          laterLabel={m.shell_setup_later()} />
       </div>
     {:else if step === "connected"}
       <div class="relative p-7" data-testid="onboarding-connected">
@@ -258,9 +212,6 @@
           {#each staticWarnings as warning}
             <p class="mt-1 mb-0 text-xs text-warning">⚠ {warning}</p>
           {/each}
-          {#if mode === "upgrade" && !callKey}
-            <p class="mt-1.5 mb-0 text-[11px] text-muted-foreground">{m.shell_onboarding_legacy_hotkeys_kept()}</p>
-          {/if}
         </div>
         <div class="mt-6 flex items-center justify-between">
           {#if callKey}

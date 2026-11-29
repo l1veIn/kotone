@@ -39,7 +39,7 @@ pub struct Legacy {
     pub command: &'static str,
     pub id: &'static str,
     pub old_default: &'static str,
-    /// 旧字段（点分路径）。0.1.x 升级后还没启用她的人没有呼叫键的镜像（ADR 052 以后所有人都是 `assistant.hotkey`）。
+    /// 旧字段（点分路径）。呼叫键的镜像是 `assistant.hotkey`（ADR 052）。
     pub field: &'static str,
 }
 
@@ -188,7 +188,7 @@ impl Settings {
     }
 
     /// 把表写回旧字段（只读的镜像，每个命令写它的第一条）。没绑的写空串。呼叫键写 `assistant.hotkey`
-    /// （ADR 052 以后所有人都在这里）；0.1.x 升级后还没启用她的没有呼叫键，不写。快捷指令（`assistant.companion.quickMessages`）写表里前 8 条
+    /// （ADR 052 以后所有人都在这里）。快捷指令（`assistant.companion.quickMessages`）写表里前 8 条
     /// “说一句 / 运行已保存的自动化”（第 3 期，[`crate::hotkey_custom`]）。
     pub fn sync_hotkey_mirrors(&mut self) {
         for legacy in LEGACY {
@@ -253,8 +253,6 @@ pub fn normalized(settings: &Settings) -> std::borrow::Cow<'_, Settings> {
 /// 这个命令在旧字段里的镜像（这种用户没有这个镜像时为 None）。
 fn mirror<'a>(settings: &'a Settings, command: &str) -> Option<&'a str> {
     Some(match command {
-        // 还没启用她（只用语音输入）：没有呼叫键的镜像
-        CMD_CALL if settings.ui.legacy_upgrade.voice_input_only() => return None,
         CMD_CALL => &settings.assistant.hotkey,
         CMD_STOP => &settings.automation_stop_hotkey,
         CMD_SPEECH_TOGGLE => &settings.runtime_toggle_hotkey,
@@ -264,7 +262,6 @@ fn mirror<'a>(settings: &'a Settings, command: &str) -> Option<&'a str> {
 
 fn set_mirror(settings: &mut Settings, command: &str, key: String) {
     match command {
-        CMD_CALL if settings.ui.legacy_upgrade.voice_input_only() => {}
         CMD_CALL => settings.assistant.hotkey = key,
         CMD_STOP => settings.automation_stop_hotkey = key,
         CMD_SPEECH_TOGGLE => settings.runtime_toggle_hotkey = key,
@@ -288,16 +285,12 @@ pub fn migrate_hotkeys_json(user: &mut Value) {
             .and_then(Value::as_str)
             .map(str::to_string)
     };
-    let legacy_mode = text("/ui/legacyUpgrade").unwrap_or_else(|| "notNeeded".into());
     let mut bindings = Vec::new();
     for legacy in LEGACY {
         let found = match legacy.command {
-            // 还没启用她：没有呼叫键。启用过她的（以前的 `optedIn`）那时已经读成 `notNeeded`、
-            // 呼叫键搬到了 `assistant.hotkey`（`settings::migrate_legacy_upgrade_json` 先跑）
-            CMD_CALL => match legacy_mode.as_str() {
-                "pending" | "dismissed" => continue,
-                _ => text("/assistant/hotkey"),
-            },
+            // 0.1.x 还没启用她的，呼叫键已经清空；启用过她的，呼叫键已经搬到了 `assistant.hotkey`
+            // （`settings::migrate_legacy_upgrade_json` 先跑）
+            CMD_CALL => text("/assistant/hotkey"),
             CMD_STOP => text("/automationStopHotkey"),
             CMD_SPEECH_TOGGLE => text("/runtimeToggleHotkey"),
             _ => None,

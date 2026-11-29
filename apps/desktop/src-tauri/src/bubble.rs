@@ -362,10 +362,8 @@ pub struct BubbleRuntime {
 }
 
 fn config(app: &AppHandle) -> Option<BubbleConfig> {
-    app.try_state::<SharedState>().and_then(|state| {
-        let settings = state.settings.read().unwrap();
-        (!settings.ui.legacy_upgrade.voice_input_only()).then(|| settings.assistant.bubble.clone())
-    })
+    app.try_state::<SharedState>()
+        .map(|state| state.settings.read().unwrap().assistant.bubble.clone())
 }
 
 /// 悬浮窗开着吗（“显示悬浮窗”；关掉 = 只用声音和弹幕；不借用语音输入的输入条，ADR 028）。

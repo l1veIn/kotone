@@ -1,6 +1,5 @@
 /*
- * 一个 DeepSeek Key 打开全部功能（ADR 028）。引导里的「填 Key」、聊天页的 Key 卡片、
- * 0.1.x 用户的「添加 DeepSeek Key，认识琴音」都走 `connectDeepSeek`；「设置 → API 连接」里
+ * 一个 DeepSeek Key 打开全部功能（ADR 028）。引导里的「填 Key」、聊天页的 Key 卡片都走 `connectDeepSeek`；「设置 → API 连接」里
  * 存了 DeepSeek 的 Key、聊天页“准备好了吗”里的「换成 DeepSeek」走 `switchToDeepSeek`（ADR 051：
  * 不管从哪存的 DeepSeek Key，她都换成 DeepSeek）。之后玩家在“她用的模型”里自己换，就照他的。
  *
@@ -20,7 +19,6 @@ import {
   upsertConnection,
   type Settings,
 } from "./ipc";
-import { usesLegacyVoiceInput } from "./ipc/contracts";
 import { m } from "./paraglide/messages.js";
 
 export const DEEPSEEK_KEY_PAGE = "https://platform.deepseek.com/api_keys";
@@ -84,28 +82,18 @@ export async function connectDeepSeek(rawKey: string, current: Settings | null):
 /**
  * 她换成这条（已存好 Key 的）DeepSeek 连接，语音识别、文字识别、语音合成、联网搜索跟着换。
  *
- * - 新用户：五项都换。只有一个例外：玩家已经自己下好并选了本地识别模型（走过“只想用语音输入？”），
- *   语音识别保持本地——不在玩家没选择的情况下换掉他选的识别方式。
- * - 0.1.x 升级后还没启用她的（`pending` / `dismissed`）：这就启用（`legacyUpgrade` 写成 `notNeeded`），落地页改成聊天
- *   （D5）；语音识别不动（ADR 028 / 027）。呼叫键另设（升级用户默认空）。
- * 她的连接只在 `assistant.connectionId`（ADR 052）；启用了她的 0.1.x 用户和新用户一样。
+ * 五项都换。只有一个例外：玩家已经自己下好并选了本地识别模型，语音识别保持本地——不在玩家没选择的情况下
+ * 换掉他选的识别方式。0.1.x 升级上来的玩家和新用户一样（“只用语音输入”的老用户模式删了，ADR 056）；
+ * 他们的呼叫键读取时清空了（旧提醒助手的键，ADR 052），另设。她的连接只在 `assistant.connectionId`。
  */
 export async function switchToDeepSeek(connectionId: string, current: Settings | null): Promise<DeepSeekSetupResult> {
   const items: SwitchedItem[] = [{ id: "chat", label: m.shell_deepseek_item_chat(), ok: true }];
-  if (usesLegacyVoiceInput(current?.ui)) {
-    await updateSettings({
-      assistant: { connectionId },
-      ui: { legacyUpgrade: "notNeeded", firstRunCompleted: true, startPage: "chat" },
-    });
-    items.push({ id: "asr", label: m.shell_deepseek_item_asr(), ok: true, note: m.shell_deepseek_asr_keep_settings() });
+  await updateSettings({ assistant: { connectionId }, ui: { firstRunCompleted: true } });
+  const keepLocal = await keepsChosenLocalAsr(current);
+  if (keepLocal) {
+    items.push({ id: "asr", label: m.shell_deepseek_item_asr(), ok: true, note: m.shell_deepseek_asr_keep_local({ model: keepLocal }) });
   } else {
-    await updateSettings({ assistant: { connectionId }, ui: { firstRunCompleted: true } });
-    const keepLocal = await keepsChosenLocalAsr(current);
-    if (keepLocal) {
-      items.push({ id: "asr", label: m.shell_deepseek_item_asr(), ok: true, note: m.shell_deepseek_asr_keep_local({ model: keepLocal }) });
-    } else {
-      items.push(await attempt("asr", m.shell_deepseek_item_asr(), () => setActiveModel("deepseek-asr", "deepseek-asr")));
-    }
+    items.push(await attempt("asr", m.shell_deepseek_item_asr(), () => setActiveModel("deepseek-asr", "deepseek-asr")));
   }
   items.push(await attempt("ocr", m.shell_deepseek_item_ocr(), () => activateCatalogModel("ocr", "deepseek-ocr")));
   items.push(await attempt("tts", m.shell_deepseek_item_tts(), () => activateCatalogModel("tts", "deepseek-tts")));

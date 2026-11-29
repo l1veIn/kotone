@@ -454,10 +454,6 @@ impl Host for DesktopHost {
                 .is_none()
     }
 
-    fn companion_enabled(&self) -> bool {
-        !settings(&self.app).ui.legacy_upgrade.voice_input_only()
-    }
-
     fn update_settings(&self, patch: Value) -> Result<(), String> {
         // 和玩家在界面上保存一样走一遍（通知各窗口、插件的 settings_changed）
         let id = self.id.as_str();

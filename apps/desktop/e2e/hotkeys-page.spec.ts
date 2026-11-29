@@ -228,13 +228,15 @@ test("other pages show the current key and 去改 opens its row in 设置 → �
   // （语音输入页的说话、其他热键随 ADR 056 删掉了）
 });
 
-test("a 0.1.x user who kept voice input has no call, stop or old reminder-assistant key (ADR 052)", async ({ page }) => {
-  await page.goto("/#/settings?onboarding=never&mockLegacyUpgrade=dismissed&mockLegacyReminder=configured");
+test("a 0.1.x user has no old reminder-assistant key; call (not set yet) and stop are there like everyone's (ADR 052, 056)", async ({ page }) => {
+  await page.goto("/#/settings?onboarding=never&mockOldConfig=withoutHer&mockLegacyReminder=configured");
   await openSettingsTab(page, "hotkeys");
   await expect(page.getByTestId("hotkeys-row-legacy-reminder")).toHaveCount(0);
-  await expect(page.getByTestId("hotkeys-row-kotone.call")).toHaveCount(0);
-  await expect(page.getByTestId("hotkeys-row-kotone.stop")).toHaveCount(0);
-  // 说话键随语音输入删掉了（ADR 056），只剩启动 / 停止本地语音识别热键
+  // “只用语音输入”的老用户模式删了（ADR 056 第 3 期）：呼叫键、停下热键和大家一样都列出来；呼叫键是旧提醒键，读取时清空了
+  await expect(page.getByTestId("hotkeys-row-kotone.call")).toBeVisible();
+  await expect(page.getByTestId("hotkeys-row-kotone.stop")).toBeVisible();
+  expect((await mockSettings(page)).assistant.hotkey).toBe("");
+  // 说话键随语音输入删掉了（ADR 056）
   await expect(page.getByTestId("hotkeys-row-kotone.speech-toggle")).toBeVisible();
   await expect(page.locator("[data-testid^='hotkeys-row-voice-input.']")).toHaveCount(0);
 });

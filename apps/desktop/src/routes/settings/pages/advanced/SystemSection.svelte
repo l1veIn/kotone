@@ -16,7 +16,6 @@
     type HotkeyStatus,
   } from "../../../../lib/ipc";
   import { errText, patchSettings, settingsStore, toast } from "../../../../lib/stores/ui";
-  import { usesLegacyVoiceInput } from "../../../../lib/ipc/contracts";
   import { companionName } from "$lib/stores/companion";
   import HotkeyLink from "../../../../lib/components/HotkeyLink.svelte";
   import { Download } from "@lucide/svelte";
@@ -158,18 +157,16 @@
     </div>
   </SettingsSection>
 
-  {#if !usesLegacyVoiceInput($settingsStore.ui)}
-    <div id="system-stop" class="scroll-mt-16">
-      <SettingsSection title={m.system_stop_title()} testid="system-stop"
-        description={m.system_stop_description({ name: $companionName })}>
-        <SettingsRow label={m.system_stop_hotkey()} description={m.system_stop_hotkey_description()} stacked testid="hotkey-section-automation-stop">
-          {#snippet control()}
-            <HotkeyLink id="kotone.stop" value={$settingsStore.automationStopHotkey ?? ""} />
-          {/snippet}
-        </SettingsRow>
-      </SettingsSection>
-    </div>
-  {/if}
+  <div id="system-stop" class="scroll-mt-16">
+    <SettingsSection title={m.system_stop_title()} testid="system-stop"
+      description={m.system_stop_description({ name: $companionName })}>
+      <SettingsRow label={m.system_stop_hotkey()} description={m.system_stop_hotkey_description()} stacked testid="hotkey-section-automation-stop">
+        {#snippet control()}
+          <HotkeyLink id="kotone.stop" value={$settingsStore.automationStopHotkey ?? ""} />
+        {/snippet}
+      </SettingsRow>
+    </SettingsSection>
+  </div>
 
   <SettingsSection title={m.system_compat_title()}>
     <SettingsRow label={m.system_compat_hotkey_backend()} for="advanced-hotkey-backend">
