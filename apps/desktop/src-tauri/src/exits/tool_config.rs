@@ -29,7 +29,7 @@ use kotone_core::model_catalog::ModelCategory;
 use kotone_tools::catalog as c;
 use kotone_tools::host::HostError;
 
-use crate::{exits::tool_service, SharedState};
+use crate::SharedState;
 
 type HostResult = Result<Value, HostError>;
 
@@ -833,13 +833,11 @@ pub async fn invoke_until(
             let task_app = app.clone();
             tauri::async_runtime::spawn(async move {
                 match companion::self_check(&task_app).await {
-                    Ok(check) => tool_service::publish(
-                        &task_app,
+                    Ok(check) => crate::foundation::bus::publish_kotone(
                         "companion.check.finished",
                         json!({"check": check}),
                     ),
-                    Err(message) => tool_service::publish(
-                        &task_app,
+                    Err(message) => crate::foundation::bus::publish_kotone(
                         "companion.check.failed",
                         json!({"message": message}),
                     ),
@@ -1044,7 +1042,6 @@ struct GameActArgs {
 fn start_model_download(app: &AppHandle, id: String) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let progress_app = app.clone();
         let progress_id = id.clone();
         let last = std::sync::Mutex::new(Instant::now() - Duration::from_secs(1));
         let listener = app.listen("kotone://download", move |event| {
@@ -1059,8 +1056,7 @@ fn start_model_download(app: &AppHandle, id: String) {
                 return;
             }
             *last = Instant::now();
-            tool_service::publish(
-                &progress_app,
+            crate::foundation::bus::publish_kotone(
                 "model.download.progress",
                 json!({"id": progress_id, "downloadedBytes": payload["downloaded"], "totalBytes": payload["total"]}),
             );
@@ -1072,8 +1068,7 @@ fn start_model_download(app: &AppHandle, id: String) {
         match result {
             Ok(()) => {
                 log::log(&format!("tool service: model download finished id={id}"));
-                tool_service::publish(
-                    &app,
+                crate::foundation::bus::publish_kotone(
                     "model.download.finished",
                     json!({"id": id, "durationMs": ms}),
                 );
@@ -1081,8 +1076,7 @@ fn start_model_download(app: &AppHandle, id: String) {
             }
             Err(error) => {
                 let cancelled = kotone_stt::download::is_cancelled(&error);
-                tool_service::publish(
-                    &app,
+                crate::foundation::bus::publish_kotone(
                     "model.download.failed",
                     json!({"id": id, "cancelled": cancelled, "message": error, "durationMs": ms}),
                 );
@@ -1106,7 +1100,6 @@ async fn list_catalog(
 fn start_catalog_download(app: &AppHandle, category: ModelCategory, id: String) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let progress_app = app.clone();
         let progress_id = id.clone();
         let last = std::sync::Mutex::new(Instant::now() - Duration::from_secs(1));
         let listener = app.listen("kotone://download", move |event| {
@@ -1121,8 +1114,7 @@ fn start_catalog_download(app: &AppHandle, category: ModelCategory, id: String) 
                 return;
             }
             *last = Instant::now();
-            tool_service::publish(
-                &progress_app,
+            crate::foundation::bus::publish_kotone(
                 "model.download.progress",
                 json!({"id": progress_id, "category": category.as_str(), "downloadedBytes": payload["downloaded"], "totalBytes": payload["total"]}),
             );
@@ -1137,8 +1129,7 @@ fn start_catalog_download(app: &AppHandle, category: ModelCategory, id: String) 
                     "tool service: model download finished category={} id={id}",
                     category.as_str()
                 ));
-                tool_service::publish(
-                    &app,
+                crate::foundation::bus::publish_kotone(
                     "model.download.finished",
                     json!({"id": id, "category": category.as_str(), "durationMs": ms}),
                 );
@@ -1147,8 +1138,7 @@ fn start_catalog_download(app: &AppHandle, category: ModelCategory, id: String) 
             Err(error) => {
                 let cancelled =
                     kotone_stt::download::is_cancelled(&error) || error.contains("已取消");
-                tool_service::publish(
-                    &app,
+                crate::foundation::bus::publish_kotone(
                     "model.download.failed",
                     json!({"id": id, "category": category.as_str(), "cancelled": cancelled, "message": error, "durationMs": ms}),
                 );
@@ -1165,13 +1155,11 @@ fn start_speech_download(app: &AppHandle) {
         let result = speech_models::download_speech_model(app.clone()).await;
         let ms = started.elapsed().as_millis() as u64;
         match result {
-            Ok(status) => tool_service::publish(
-                &app,
+            Ok(status) => crate::foundation::bus::publish_kotone(
                 "speech.model.download.finished",
                 json!({"status": status, "durationMs": ms}),
             ),
-            Err(error) => tool_service::publish(
-                &app,
+            Err(error) => crate::foundation::bus::publish_kotone(
                 "speech.model.download.failed",
                 json!({"cancelled": kotone_stt::download::is_cancelled(&error) || error.contains("已取消"), "message": error, "durationMs": ms}),
             ),
@@ -1209,7 +1197,10 @@ fn schedule_elevated_restart(app: &AppHandle) {
             }
             Err(error) => {
                 log::log(&format!("tool service: elevation.restart failed: {error}"));
-                tool_service::publish(&app, "elevation.restart.failed", json!({"message": error}));
+                crate::foundation::bus::publish_kotone(
+                    "elevation.restart.failed",
+                    json!({"message": error}),
+                );
             }
         }
     });

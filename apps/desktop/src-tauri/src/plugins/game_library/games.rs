@@ -492,4 +492,92 @@ mod tests {
         assert_eq!(fires.len(), 1);
         assert_eq!(fires[0].event.data["text"], "打野来中路");
     }
+
+    /// ADR 057“怎么验收”：一局里英雄联盟插件报的“买了装备”经游戏中心发到总线上，外部 Agent 的
+    /// `event.read {"types": ["lol.*"]}` 读得到（工具服务挂在同一条总线上，对外事件流是它上面的筛子）。事件名从合并后的
+    /// 事件目录里找（本体的代码里不写插件登记的事件名，kotone-plugin-api 的 tests/event_boundaries.rs）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn external_agents_read_the_lol_item_event() {
+        use kotone_platform_windows::window_tools::{GdiForegroundCapturer, WindowsWindowObserver};
+        use kotone_tools::{EventReadArgs, ServiceDeps, ServiceLimits, ToolService};
+
+        let catalog = std::sync::Arc::new(event_catalog(&Settings::default()));
+        let item = catalog
+            .entries()
+            .iter()
+            .find(|e| {
+                e.plugin.as_ref().is_some_and(|(id, _)| id == "lol")
+                    && e.spec.kind.ends_with(".item")
+            })
+            .expect("英雄联盟插件登记了买装备的事")
+            .clone();
+        assert!(item.external);
+        let lookup = catalog.clone();
+        let bus = std::sync::Arc::new(Bus::default().checking_schema(true));
+        bus.set_lookup(std::sync::Arc::new(move |kind: &str| lookup.info(kind)));
+        let service = ToolService::new_on(
+            ServiceDeps {
+                instance_id: "inst-bus-test".into(),
+                app_version: "0.0.0-test".into(),
+                observer: std::sync::Arc::new(WindowsWindowObserver),
+                capturer: std::sync::Arc::new(GdiForegroundCapturer),
+                local_model_phase: std::sync::Arc::new(|| "unloaded".into()),
+                limits: ServiceLimits::default(),
+                clock: std::sync::Arc::new(kotone_tools::artifacts::SystemClock),
+                ocr_backends: vec![],
+                host: std::sync::Arc::new(kotone_tools::host::NoAppHost),
+            },
+            bus.clone(),
+        );
+
+        let lol = Caller::plugin("lol");
+        let mut hub = Hub::default();
+        let mut events = hub.observe(
+            "lol",
+            Observation {
+                phase: Phase::InMatch,
+                ..Observation::default()
+            },
+            &lol,
+            1_000,
+        );
+        let data: Map<String, Value> = item
+            .spec
+            .data
+            .keys()
+            .map(|field| (field.clone(), Value::from("示例")))
+            .collect();
+        events.extend(hub.push("lol", &item.spec.kind, &lol, data, Some(612.0), 2_000));
+        let failed = dispatch_on(&bus, events, |_| {});
+        assert!(failed.is_empty(), "{failed:?}");
+
+        let read = service
+            .read_events(
+                EventReadArgs {
+                    types: Some(vec!["lol.*".into()]),
+                    ..EventReadArgs::default()
+                },
+                0,
+            )
+            .await
+            .unwrap();
+        let got = read["events"].as_array().unwrap();
+        assert_eq!(got.len(), 1, "{read}");
+        assert_eq!(got[0]["type"], item.spec.kind.as_str());
+        assert_eq!(got[0]["game"], "lol");
+        assert!(got[0]["match"].as_str().unwrap().starts_with("lol-"));
+        // 游戏中心的 game.* 也读得到
+        let all = service
+            .read_events(
+                EventReadArgs {
+                    types: Some(vec!["game.*".into()]),
+                    ..EventReadArgs::default()
+                },
+                0,
+            )
+            .await
+            .unwrap();
+        assert_eq!(all["events"].as_array().unwrap().len(), 3, "{all}");
+        service.close();
+    }
 }

@@ -877,8 +877,7 @@ fn store(
     };
     let saved = library(app)?.save(draft, by, &events)?;
     let _ = app.emit("kotone://automations-updated", ());
-    crate::exits::tool_service::publish(
-        app,
+    crate::foundation::bus::publish_kotone(
         "automation.saved",
         json!({"id": saved.id, "name": saved.name}),
     );
@@ -923,7 +922,7 @@ pub fn delete(app: &AppHandle, id: &str) -> Result<bool, String> {
     let deleted = library(app)?.delete(id)?;
     if deleted {
         let _ = app.emit("kotone://automations-updated", ());
-        crate::exits::tool_service::publish(app, "automation.deleted", json!({"id": id}));
+        crate::foundation::bus::publish_kotone("automation.deleted", json!({"id": id}));
     }
     Ok(deleted)
 }
@@ -1120,7 +1119,7 @@ pub fn attach(app: &AppHandle) {
     };
     let handle = app.clone();
     scheduler.set_on_finished(Arc::new(move |run: &Run| {
-        crate::exits::tool_service::publish(&handle, "automation.finished", run_json(run, false));
+        crate::foundation::bus::publish_kotone("automation.finished", run_json(run, false));
         crate::companion::agent::on_run_finished(&handle, run);
     }));
     scheduler.set_launcher(Arc::new(Launcher { app: app.clone() }));
@@ -1447,6 +1446,7 @@ mod tests {
                     data: BTreeMap::new(),
                     needs: Vec::new(),
                     private: Vec::new(),
+                    external: true,
                 },
                 adapter: "demo".into(),
                 plugin: Some(("demo".into(), "示例".into())),

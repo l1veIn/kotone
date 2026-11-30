@@ -181,6 +181,8 @@ pub struct Filter {
     pub types: Vec<String>,
     /// 只要能触发自动化的（事件目录里 `triggers`）。
     pub triggerable_only: bool,
+    /// 只要给外部 Agent 的（事件目录里 `external`）。
+    pub external_only: bool,
 }
 
 impl Filter {
@@ -188,26 +190,36 @@ impl Filter {
         Self {
             types: Vec::new(),
             triggerable_only: false,
+            external_only: false,
         }
     }
 
     pub fn types<S: Into<String>>(types: impl IntoIterator<Item = S>) -> Self {
         Self {
             types: types.into_iter().map(Into::into).collect(),
-            triggerable_only: false,
+            ..Self::all()
         }
     }
 
     /// 能触发自动化的全部（自动化的 `on` 订阅这个）。
     pub fn triggerable() -> Self {
         Self {
-            types: Vec::new(),
             triggerable_only: true,
+            ..Self::all()
+        }
+    }
+
+    /// 给外部 Agent 的全部（工具服务的对外事件流订阅这个，ADR 057 第 2 期）。
+    pub fn external() -> Self {
+        Self {
+            external_only: true,
+            ..Self::all()
         }
     }
 
     fn wants(&self, kind: &str, info: &EventInfo) -> bool {
         (!self.triggerable_only || info.triggers)
+            && (!self.external_only || info.external)
             && (self.types.is_empty() || self.types.iter().any(|t| type_matches(t, kind)))
     }
 }
@@ -251,6 +263,26 @@ struct Subscriber {
     filter: Filter,
     tx: SyncSender<Event>,
     dropped: Arc<AtomicU64>,
+}
+
+/// 直接收的订阅方（[`Bus::tap`]）：在发的那一下、总线的锁里调用。
+pub type Sink = Box<dyn Fn(&Event) + Send + Sync>;
+
+struct Tapped {
+    filter: Filter,
+    sink: Sink,
+    alive: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// [`Bus::tap`] 的把手：drop 了就不再收（下一次发的时候从总线上摘掉）。
+pub struct Tap {
+    alive: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for Tap {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::Release);
+    }
 }
 
 /// 总线没了（接收端再也收不到了）。
@@ -306,6 +338,7 @@ impl Subscription {
 struct Inner {
     next_seq: u64,
     subscribers: Vec<Subscriber>,
+    taps: Vec<Tapped>,
     /// 来源 → （这一秒从什么时候算起，这一秒发了几件）
     windows: HashMap<Caller, (Instant, usize)>,
 }
@@ -402,7 +435,13 @@ impl Bus {
             event.time_ms = now_ms();
         }
         event.version = info.version;
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // 频率上限是给插件这些外来的来源的（ADR 057“插件桥沿用这个上限”）；Kotone 自己报的（工具服务、听、下载、
+        // 自动化跑完……）不限，以前对外事件流也没有这个上限
+        let limited = event.source != Caller::Kotone;
         let now = Instant::now();
         let window = inner
             .windows
@@ -411,7 +450,7 @@ impl Bus {
         if now.duration_since(window.0) >= Duration::from_secs(1) {
             *window = (now, 0);
         }
-        if window.1 >= self.rate_limit {
+        if limited && window.1 >= self.rate_limit {
             window.1 += 1;
             let over = window.1 - self.rate_limit;
             drop(inner);
@@ -452,6 +491,20 @@ impl Bus {
                 Err(TrySendError::Disconnected(_)) => false,
             }
         });
+        inner.taps.retain(|tap| {
+            if !tap.alive.load(Ordering::Acquire) {
+                return false;
+            }
+            if tap.filter.wants(&event.kind, &info) {
+                // 直接收的出了错（panic）不连累总线：这一件对它算没收，总线的锁照常放开
+                let delivered =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (tap.sink)(&event)));
+                if delivered.is_err() {
+                    crate::log::log(&format!("bus: 直接收的订阅方处理 {} 时出错", event.kind));
+                }
+            }
+            true
+        });
         Ok(event)
     }
 
@@ -465,20 +518,60 @@ impl Bus {
         let (tx, rx) = mpsc::sync_channel(capacity.max(1));
         let dropped = Arc::new(AtomicU64::new(0));
         let name = name.into();
-        self.inner.lock().unwrap().subscribers.push(Subscriber {
-            name: name.clone(),
-            filter,
-            tx,
-            dropped: dropped.clone(),
-        });
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .subscribers
+            .push(Subscriber {
+                name: name.clone(),
+                filter,
+                tx,
+                dropped: dropped.clone(),
+            });
         Subscription { name, rx, dropped }
     }
+
+    /// 还挂着的直接收的订阅方有几个（把手 drop 了的不算）。
+    pub fn taps(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .taps
+            .iter()
+            .filter(|tap| tap.alive.load(Ordering::Acquire))
+            .count()
+    }
+
+    /// 直接收（不经接收端）：每件对得上的事在发的那一下、**在总线的锁里**交给 `sink`。只给很快、不阻塞、不往总线上
+    /// 发的订阅方用（工具服务的对外事件流：往自己的有界环里放一条）；别的用 [`Bus::subscribe`]。drop 返回的把手就不再收。
+    pub fn tap(&self, filter: Filter, sink: Sink) -> Tap {
+        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .taps
+            .push(Tapped {
+                filter,
+                sink,
+                alive: alive.clone(),
+            });
+        Tap { alive }
+    }
+}
+
+fn shared_bus() -> &'static Arc<Bus> {
+    static BUS: OnceLock<Arc<Bus>> = OnceLock::new();
+    BUS.get_or_init(|| Arc::new(Bus::default()))
 }
 
 /// 进程里那一条总线。
 pub fn global() -> &'static Bus {
-    static BUS: OnceLock<Bus> = OnceLock::new();
-    BUS.get_or_init(Bus::default)
+    shared_bus()
+}
+
+/// 进程里那一条总线（要和它一起存着的，例如工具服务的对外事件流）。
+pub fn shared() -> Arc<Bus> {
+    shared_bus().clone()
 }
 
 /// 往进程里那一条总线上发（[`Bus::publish`]）。

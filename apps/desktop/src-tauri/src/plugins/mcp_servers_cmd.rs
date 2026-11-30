@@ -110,7 +110,8 @@ pub async fn mcp_server_add(app: AppHandle, id: String, entry: Value) -> Result<
 /// Key、工具清单、开关、规则都是同名的内置插件的，一样都不碰。
 #[tauri::command]
 pub async fn mcp_server_remove(app: AppHandle, id: String) -> Result<(), String> {
-    if remote_plugins::check_new_id(&id).is_err() {
+    // 没加进来的（读文件时就被挡下的）只从文件里删这一项；和读文件是同一条规矩（`check_existing_id`）
+    if remote_plugins::check_existing_id(&id).is_err() {
         let path = remote_plugins::mcp_path();
         let mut file = McpFile::load(&path)?;
         if !file.remove(&id) {

@@ -98,7 +98,7 @@ An automation is a small sandboxed Luau program (or a delayed speak = a reminder
 
 ## Events
 
-`kotone-cli tools events [--cursor C | --from oldest|latest] [--types user.request,agent.*,companion.*,automation.*,hearing.status,app.*] [--wait-ms N] [--follow]`. Keep the returned cursor; a stale or expired cursor is an error (`EVENT_CURSOR_STALE` / `EVENT_CURSOR_EXPIRED`), never silently skipped — restart from `--from oldest` and dedupe by request ID.
+`kotone-cli tools events [--cursor C | --from oldest|latest] [--types user.request,agent.*,companion.*,automation.*,hearing.status,app.*,game.*,lol.*] [--wait-ms N] [--follow]`. Game events are here too: `game.*` (a game started / stopped / focused, its phase changed, a match started / ended) and the events plugins register as `<plugin id>.<name>` (`lol.*`, `cs2.*`, `genshin.*`…; `game.state` lists what each game can report); they carry `game` and, inside a match, `match`. Keep the returned cursor; a stale or expired cursor is an error (`EVENT_CURSOR_STALE` / `EVENT_CURSOR_EXPIRED`), never silently skipped — restart from `--from oldest` and dedupe by request ID.
 
 ## Isolation
 

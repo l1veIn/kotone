@@ -304,8 +304,7 @@ fn publish(
     app_name: &str,
     heard: &kotone_stt::transcriber::Utterance,
 ) {
-    crate::exits::tool_service::publish(
-        app,
+    crate::foundation::bus::publish_kotone(
         "voice.heard",
         json!({"app": app_name, "text": heard.text, "language": heard.language, "durationMs": heard.duration_ms}),
     );

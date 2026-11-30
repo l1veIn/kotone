@@ -7,7 +7,9 @@
 
 use std::sync::Arc;
 
-use kotone_core::bus::{self, Filter};
+use kotone_core::bus::{self, Event, Filter};
+use kotone_core::catalog::Caller;
+use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 
 /// 界面出口的接收端最多攒几件（跟不上就丢，界面只是刷新）。
@@ -32,6 +34,16 @@ pub fn refresh_catalog(app: &AppHandle) {
     bus::set_lookup(Arc::new(move |kind: &str| catalog.info(kind)));
 }
 
+/// 地基和外壳替外部 Agent 报的一件事（`hearing.status`、`automation.finished`、模型下载……，ADR 057 第 2 期以前是直接
+/// 发进工具服务的对外事件流）：发到总线上，来源是 Kotone；工具服务的对外事件流从总线上筛（工具服务没开也照发）。
+pub fn publish_kotone(kind: &str, data: Value) {
+    let mut event = Event::new(kind, Caller::Kotone);
+    event.data = data;
+    if let Err(e) = bus::publish(event) {
+        kotone_core::log::log(&format!("bus: {kind} 没发出去：{e}"));
+    }
+}
+
 /// 启动时：装上事件目录（插件发事件以前），开界面出口。
 pub fn start(app: &AppHandle) {
     refresh_catalog(app);
@@ -41,6 +53,11 @@ pub fn start(app: &AppHandle) {
         .name("kotone-bus-ui".into())
         .spawn(move || {
             while let Some(event) = events.recv() {
+                // 第 1 期发给界面的只有游戏中心和插件的事；Kotone 自己报的（工具服务、听、下载……）界面另有各自的
+                // `kotone://…`，这里不转（第 3 期整理成 `kotone://bus`）
+                if event.source == Caller::Kotone {
+                    continue;
+                }
                 let _ = app.emit(UI_EVENT, &event);
             }
         });

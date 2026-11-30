@@ -243,9 +243,10 @@ async fn cursors_never_skip_silently_and_requests_expire() {
     let start = h.ok("event.read", json!({"from": "latest"})).await;
     let old_cursor = start["cursor"].as_str().unwrap().to_string();
     for i in 0..4 {
-        h.running
-            .service()
-            .publish_event("test.tick", json!({"i": i}));
+        h.running.service().publish_event(
+            "model.download.progress",
+            json!({"id": format!("tick-{i}")}),
+        );
     }
     assert_eq!(
         h.err("event.read", json!({"cursor": old_cursor}))
@@ -741,4 +742,139 @@ async fn app_resources_are_listed_and_read_through_the_host() {
         .await
         .unwrap();
     assert_eq!(env.error.unwrap().code, "RESOURCE_NOT_FOUND");
+}
+
+/// ADR 057 第 2 期：`event.read` 的说明从事件目录生成：列出的正好是本体登记的、给外部 Agent 的那些（目录里的顺序），
+/// 工具清单里的说明就是生成的那一份。
+#[test]
+fn event_read_describes_what_the_catalog_gives_external_agents() {
+    let description = crate::catalog::event_read_description();
+    let listed: Vec<&str> = description
+        .split_once('(')
+        .and_then(|(_, rest)| rest.split_once("; plus"))
+        .map(|(list, _)| list.split(", ").collect())
+        .unwrap();
+    let catalog = kotone_core::catalog::EventCatalog::generic();
+    let external: Vec<&str> = catalog
+        .entries()
+        .iter()
+        .filter(|e| e.external)
+        .map(|e| e.spec.kind.as_str())
+        .collect();
+    assert_eq!(listed, external);
+    for kind in [
+        "user.request",
+        "hearing.status",
+        "automation.finished",
+        "game.started",
+    ] {
+        assert!(listed.contains(&kind), "{kind}");
+    }
+    let readiness = crate::catalog::Readiness {
+        windows_ready: true,
+        capture_ready: true,
+        reason: None,
+        ocr_ready: true,
+        ocr_reason: None,
+        host_tools_ready: true,
+    };
+    let specs = crate::catalog::tool_specs(&ServiceLimits::default(), &readiness);
+    let spec = specs
+        .iter()
+        .find(|s| s["name"] == "event.read")
+        .expect("event.read");
+    assert_eq!(spec["description"], description.as_str());
+}
+
+/// ADR 057 第 2 期：对外事件流是总线上的筛子：总线上给外部 Agent 的游戏事件（谁发的都行）`event.read` 读得到，带着
+/// 游戏和这一局；不给的（插件标了 `external = false`）读不到；游标照旧。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn event_read_sees_game_events_published_on_the_bus() {
+    let h = H::new(ServiceLimits::default()).await;
+    let service = h.running.service();
+    let mut catalog = kotone_core::catalog::EventCatalog::generic();
+    for (kind, external) in [("demo.item", true), ("demo.said", false)] {
+        catalog
+            .add(kotone_core::catalog::CatalogEntry {
+                spec: kotone_core::catalog::EventSpec {
+                    kind: kind.into(),
+                    label: "示例".into(),
+                    data: [("item".to_string(), "装备".to_string())].into(),
+                    needs: Vec::new(),
+                    private: Vec::new(),
+                    external,
+                },
+                adapter: "demo".into(),
+                plugin: Some(("demo".into(), "示例".into())),
+                games: vec!["demo".into()],
+                off: None,
+                version: kotone_core::catalog::FIRST_VERSION,
+                external,
+                triggers: true,
+            })
+            .unwrap();
+    }
+    service
+        .bus()
+        .set_lookup(Arc::new(move |kind: &str| catalog.info(kind)));
+    let start = h.ok("event.read", json!({"from": "latest"})).await;
+    let cursor = start["cursor"].as_str().unwrap().to_string();
+    let item = |kind: &str| {
+        let mut data = serde_json::Map::new();
+        data.insert("item".into(), json!("长剑"));
+        kotone_core::bus::Event::new(kind, kotone_core::catalog::Caller::plugin("demo"))
+            .in_game("demo")
+            .in_match("demo-1")
+            .with_data(data)
+    };
+    let sent = service.bus().publish(item("demo.item")).unwrap();
+    service.bus().publish(item("demo.said")).unwrap();
+    let read = h
+        .ok("event.read", json!({"cursor": cursor, "types": ["demo.*"]}))
+        .await;
+    let events = read["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1, "{read}");
+    assert_eq!(events[0]["type"], "demo.item");
+    assert_eq!(events[0]["id"], sent.id.as_str());
+    assert_eq!(events[0]["game"], "demo");
+    assert_eq!(events[0]["match"], "demo-1");
+    assert_eq!(events[0]["data"]["item"], "长剑");
+    // 工具服务自己报的也是经总线来的：玩家转给 Agent 的话
+    service.submit_user_request("帮我看看", "tool").unwrap();
+    let read = h
+        .ok(
+            "event.read",
+            json!({"cursor": read["cursor"], "types": ["user.request"]}),
+        )
+        .await;
+    assert_eq!(read["events"][0]["data"]["text"], "帮我看看");
+}
+
+/// ADR 057：Kotone 自己报的不受每秒 20 件的上限（以前对外事件流也没有）：一秒里报 30 件，`event.read` 全读得到；
+/// `publish_event` 交回的是它在对外事件流里真实的序号。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kotone_events_are_not_rate_limited() {
+    let h = H::new(ServiceLimits::default()).await;
+    let service = h.running.service();
+    let start = h.ok("event.read", json!({"from": "latest"})).await;
+    let seqs: Vec<u64> = (0..30)
+        .map(|i| {
+            service
+                .publish_event("model.download.progress", json!({"id": format!("m{i}")}))
+                .expect("发出去了、进了对外事件流")
+        })
+        .collect();
+    assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "{seqs:?}");
+    let read = h
+        .ok(
+            "event.read",
+            json!({"cursor": start["cursor"], "types": ["model.*"], "limit": 100}),
+        )
+        .await;
+    let events = read["events"].as_array().unwrap();
+    assert_eq!(events.len(), 30, "{read}");
+    assert_eq!(events[0]["seq"], seqs[0]);
+    assert_eq!(events[29]["data"]["id"], "m29");
+    // 没登记的发不出去
+    assert_eq!(service.publish_event("test.tick", json!({})), None);
 }

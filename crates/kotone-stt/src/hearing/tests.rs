@@ -445,3 +445,29 @@ fn the_real_deepseek_engine_judges_by_the_settings_in_memory() {
     settings.write().unwrap().connections.clear();
     assert!(!hearing.refresh_ready());
 }
+
+/// ADR 057 第 2 期：`hearing.status` 整份发到事件总线上（外部 Agent 从对外事件流读），每个字段都要在事件目录里登记
+/// （开发模式下总线照目录查 Schema，多出来的字段会让这件事发不出去）。
+#[test]
+fn every_status_field_is_in_the_event_catalog() {
+    let status = HearingStatus {
+        ready: true,
+        phase: "loaded".into(),
+        restart_needed: false,
+        engine_id: Some("e".into()),
+        engine_name: Some("引擎".into()),
+        model_id: Some("m".into()),
+        stage: Some("warmup".into()),
+        asr_local: true,
+        error: Some("x".into()),
+        listen_model_id: Some("m".into()),
+        listen_online: false,
+        listen_error: Some("y".into()),
+    };
+    let data = serde_json::to_value(&status).unwrap();
+    kotone_core::catalog::EventCatalog::generic()
+        .info("hearing.status")
+        .unwrap()
+        .check_data("hearing.status", &data)
+        .unwrap();
+}

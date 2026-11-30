@@ -192,7 +192,7 @@ pub fn snapshot_and_emit(app: &AppHandle, stage: Option<String>) -> Option<Heari
     emit_status(app, &status);
     // 反向通道：Agent 可订阅“听”的状态变化（工具服务未开启时为空操作）
     if let Ok(value) = serde_json::to_value(&status) {
-        crate::exits::tool_service::publish(app, "hearing.status", value);
+        crate::foundation::bus::publish_kotone("hearing.status", value);
     }
     follow_asr(app, &manager, &status);
     Some(status)

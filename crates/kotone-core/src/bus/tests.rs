@@ -42,6 +42,7 @@ fn the_host_installs_the_merged_catalog() {
                 data: [("item".to_string(), "装备".to_string())].into(),
                 needs: Vec::new(),
                 private: Vec::new(),
+                external: true,
             },
             adapter: "demo".into(),
             plugin: Some(("demo".into(), "示例".into())),
@@ -228,4 +229,43 @@ fn events_stored_before_the_bus_still_load() {
 fn only_every_tenfold_drop_is_logged() {
     let logged: Vec<u64> = (1..=1000).filter(|n| worth_logging(*n)).collect();
     assert_eq!(logged, [1, 10, 100, 1000]);
+}
+
+/// Kotone 自己报的不受频率上限（上限是给插件这些外来来源的）：一秒发 30 件全发出去。
+#[test]
+fn kotone_itself_is_not_rate_limited() {
+    let bus = Bus::default();
+    let all = bus.subscribe("all", Filter::all(), 64);
+    for i in 0..30 {
+        let mut data = Map::new();
+        data.insert("id".into(), json!(format!("m{i}")));
+        bus.publish(Event::new("model.download.progress", Caller::Kotone).with_data(data))
+            .unwrap();
+    }
+    assert_eq!(std::iter::from_fn(|| all.try_recv()).count(), 30);
+}
+
+/// 直接收的订阅方：drop 把手就摘掉；它 panic 了不连累总线（锁不毒化，别的照收）。
+#[test]
+fn taps_detach_on_drop_and_a_panicking_tap_does_not_poison_the_bus() {
+    let bus = Bus::default();
+    let got = Arc::new(AtomicU64::new(0));
+    let counter = got.clone();
+    let tap = bus.tap(
+        Filter::all(),
+        Box::new(move |_| {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }),
+    );
+    let bad = bus.tap(Filter::all(), Box::new(|_| panic!("坏的订阅方")));
+    assert_eq!(bus.taps(), 2);
+    bus.publish(started("lol")).unwrap();
+    bus.publish(started("cs2")).unwrap();
+    assert_eq!(got.load(Ordering::Relaxed), 2, "坏的那个没挡住别的");
+    drop(bad);
+    drop(tap);
+    assert_eq!(bus.taps(), 0);
+    bus.publish(started("dota2")).unwrap();
+    assert_eq!(got.load(Ordering::Relaxed), 2, "摘掉以后不再收");
+    assert!(bus.inner.lock().unwrap().taps.is_empty());
 }

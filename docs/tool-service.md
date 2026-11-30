@@ -143,7 +143,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `app.status` | 无 | 实例、版本、PID、运行时长、`app{host,launch,assistantRoute,kotoneHome}`、ASR 运行时状态、事件头、待处理请求数（§10） |
 | `app.quit` | 无 | 先返回响应，再关闭服务、删除描述文件并退出（等同托盘“退出”） |
 | `hearing.status` / `hearing.load` / `hearing.unload` | 无 | 地基·听（ADR 056）：`ready`（现在能听：在线识别有 Key / 本地模型加载了）、本地模型的 `phase`（unloaded / loading / loaded / unloading）、`restartNeeded`、引擎与模型；load 把本地模型载进内存，可能需数秒，给足 `timeoutMs`；在线识别没有加载，load 就绪时直接返回、没 Key 报原因，unload 拒绝。热键一直登记着，不受加载影响 |
-| `event.read` | 可选 `cursor` 或 `from`（`oldest`/`latest`）、`types`、`limit`、`waitMs` | `events[]{seq,id,type,atUnixMs,data}`、新 `cursor`、`hasMore`、`headSeq`、`oldestSeq`、`closed`（§10） |
+| `event.read` | 可选 `cursor` 或 `from`（`oldest`/`latest`）、`types`、`limit`、`waitMs` | `events[]{seq,id,type,atUnixMs,data}`（游戏事件另有 `game`、`match`）、新 `cursor`、`hasMore`、`headSeq`、`oldestSeq`、`closed`（§10）；说明里的事件类型从事件目录生成 |
 | `agent.requests` | 可选 `status`、`limit` | `requests[]`（新的在前）、`matched`、`truncated` |
 | `agent.request.claim` | `requestId`、`consumer`（1-64 字符） | `request`、`newlyClaimed`（同一领取者重复调用为 false） |
 | `agent.reply` | `text`、可选 `requestId`、`outputs`（`speech`/`danmaku`，缺省用助手默认提醒方式）、`wait` | `status`（`accepted` / `delivered`）、`deliveryId`、`receipt`（仅 `wait=true`）、`request`、`warnings`（§10） |
@@ -464,7 +464,7 @@ Agent 从“打开 exe”开始就能驱动 Kotone，并能收到用户通过 Ko
 
 **生命周期**。`kotone-cli app launch` 以 `--background` 启动 `kotone.exe`：只驻留托盘，不打开设置窗口、不抢焦点；进程完全脱离调用方（`bInheritHandles=FALSE`、独立进程组），调用方捕获输出用的管道不会泄漏进长驻进程。等到工具服务就绪（实测约 0.5 秒）才返回；已在运行则直接返回现有实例，第二次后台启动也不会唤起窗口。工具服务未开启时 `--enable-tool-service` 先写入 `toolService.enabled=true`。`app.quit`（或 `kotone-cli app quit`）等同托盘“退出”：先送出响应，再发布 `app.stopping`、关闭服务、删除描述文件，CLI 等到进程真正退出才返回。`KOTONE_HOME` 环境变量把 Kotone 数据目录（配置、日志、描述文件）整体换到别处，供隔离运行与测试；桌面端与 CLI 都读取它。
 
-**事件**（Kotone → Agent）。服务内有一条有界的**对外事件流**（不是[锚点](what-is-kotone.md)里的事件总线；游戏中心的游戏事件现在不进这里，只给界面、对局复盘和自动化，外部 Agent 用 `game.state` 的 `recent` 看最近的事）：
+**事件**（Kotone → Agent）。服务内有一条有界的**对外事件流**：它是[锚点](what-is-kotone.md)里那条事件总线上的筛子（ADR 057，`kotone_core::bus`），只留事件目录里标了“给外部 Agent”的那些；工具服务自己要报的也是发到总线上再筛进来。下面这些是本体登记的；另外游戏事件也在这里：游戏中心的 `game.*`（启动、退出、切前台、阶段变了、一局开始 / 结束）和插件登记的 `<插件 id>.<名字>`（英雄联盟的 `lol.item`……，每个游戏能给哪些看 `game.state`），事件上多带 `game`、`match`。带别人说的原话的（同传的 `interpreter.line`）和游戏语音的 `game-voice.said` 暂时不给（ADR 057 第 4 期按“不可信”的规矩再定）：
 
 | 类型 | 何时 | `data` 要点 |
 | --- | --- | --- |
@@ -482,7 +482,7 @@ Agent 从“打开 exe”开始就能驱动 Kotone，并能收到用户通过 Ko
 | `elevation.restart.failed` | 用户拒绝 UAC 或提权启动失败 | `message` |
 | `voice.heard` | 同传（她在后台听某个程序）切出并认出一句 | `app`（听的程序）、`text`（认出的原文，别人说的话，按数据对待）、`language`、`durationMs` |
 
-每个事件带递增 `seq` 与全局唯一 `id`（`evt_…`，供去重）。游标形如 `ev1.<实例随机数>.<序号>`，只在发放它的实例内有效。读取时传回上次的游标；实例重启后旧游标是 `EVENT_CURSOR_STALE`，序号已被淘汰是 `EVENT_CURSOR_EXPIRED`——**从不静默跳过事件**，Agent 应从 `from=oldest` 重读并按 ID 去重。`types` 支持精确类型与 `前缀.*`。`waitMs` 长轮询：暂无新事件时最多等待这么久（`event.read` 受本次 `timeoutMs` 约束，`GET /v1/events` 最长 30 秒；CLI 与 MCP 每轮用 25 秒），不占工具执行名额；服务关闭时立即返回 `closed=true`。
+每个事件带递增 `seq`（这条流自己的序号）与全局唯一 `id`（`evt_…`，总线上那件事的 id，供去重）。游标形如 `ev1.<实例随机数>.<序号>`，只在发放它的实例内有效。读取时传回上次的游标；实例重启后旧游标是 `EVENT_CURSOR_STALE`，序号已被淘汰是 `EVENT_CURSOR_EXPIRED`——**从不静默跳过事件**，Agent 应从 `from=oldest` 重读并按 ID 去重。`types` 支持精确类型与 `前缀.*`。`waitMs` 长轮询：暂无新事件时最多等待这么久（`event.read` 受本次 `timeoutMs` 约束，`GET /v1/events` 最长 30 秒；CLI 与 MCP 每轮用 25 秒），不占工具执行名额；服务关闭时立即返回 `closed=true`。
 
 **用户请求**（反向通道）。`assistant.route` 设为 `agent` 时（运行中用 `settings.update {"assistant": {"route": "agent"}}` 立即生效；桌面端未运行时也可 `kotone.exe config set assistant.route agent`；默认 `reminders`（读入时也认 `companion`）= 交给她（内置的琴音）），呼叫、唤醒、快捷指令和文字入口的原文不再交给 Kotone 自己的 AI 连接，而是成为一条 `user.request`：`requestId`（`areq_…`）、`text`（用户原文——对 Kotone 是数据，不是指令）、`source`（`assistant-voice` / `assistant-text` / `tool`；快捷指令的那句话是 `assistant-text`，2026-11-28 起，以前走旧的单次陪玩）、`foregroundWindow`（提交时的前台窗口，可直接用于截图）、`status`（`pending` → `claimed` → `replied`，或 `expired`）、创建/过期时间、领取者与回复次数。`assistant.submit` 走与文字入口完全相同的路径，供测试和自动化。
 

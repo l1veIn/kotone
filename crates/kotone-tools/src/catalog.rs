@@ -383,6 +383,8 @@ fn event_read_output() -> Value {
                     "id": {"type": "string", "description": "全局唯一，消费者据此去重"},
                     "type": {"type": "string"},
                     "atUnixMs": {"type": "integer"},
+                    "game": {"type": "string", "description": "游戏事件才有：哪个游戏配置"},
+                    "match": {"type": "string", "description": "在一局里的游戏事件才有：这一局的编号"},
                     "data": {}
                 }
             }},
@@ -401,6 +403,22 @@ fn open_object() -> Value {
 
 fn empty_args() -> Value {
     json!({"type": ["object", "null"], "additionalProperties": false, "properties": {}})
+}
+
+/// `event.read` 的说明（ADR 057）：从事件目录生成，不手写。列出本体登记的、给外部 Agent 的每一种（目录里的顺序），
+/// 再说插件登记的游戏事件也在这里（类型 `<插件 id>.<名字>`，每个游戏能给哪些看 `game.state`）。
+pub fn event_read_description() -> String {
+    let catalog = kotone_core::catalog::EventCatalog::generic();
+    let types: Vec<&str> = catalog
+        .entries()
+        .iter()
+        .filter(|e| e.external)
+        .map(|e| e.spec.kind.as_str())
+        .collect();
+    format!(
+        "Read events Kotone publishes for Agents ({}; plus the game events plugins register, typed <plugin id>.<name> — game.state lists what each game can report). Pass the returned cursor next time; waitMs long-polls without using an execution slot (GET /v1/events offers the same with query parameters). Stale or expired cursors are errors, never silently skipped.",
+        types.join(", ")
+    )
 }
 
 fn spec(
@@ -972,7 +990,7 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
         ),
         spec(
             TOOL_EVENT_READ,
-            "Read events Kotone publishes for Agents (user.request, agent.request.claimed/expired, agent.reply.delivered/failed, hearing.status, app.started/stopping). Pass the returned cursor next time; waitMs long-polls without using an execution slot (GET /v1/events offers the same with query parameters). Stale or expired cursors are errors, never silently skipped.",
+            &event_read_description(),
             &[],
             true,
             None,

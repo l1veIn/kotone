@@ -50,7 +50,7 @@ use kotone_core::tools::ToolHost;
 
 pub use client::ToolClient;
 pub use limits::ServiceLimits;
-pub use service::{LocalModelPhaseProvider, ServiceDeps, ToolService};
+pub use service::{EventReadArgs, LocalModelPhaseProvider, ServiceDeps, ToolService};
 
 /// 由桌面生命周期持有的运行中服务。
 pub struct RunningToolService {

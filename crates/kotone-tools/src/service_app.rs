@@ -149,6 +149,21 @@ fn request_error(id: &str, error: RequestError) -> ToolError {
     }
 }
 
+/// 工具服务报的一件事发到总线上（来源是 Kotone）。没发出去写日志（总线自己也写）。
+fn publish_on(
+    bus: &kotone_core::bus::Bus,
+    kind: &str,
+    data: Value,
+    now_unix_ms: u64,
+) -> Result<kotone_core::bus::Event, kotone_core::bus::PublishError> {
+    let mut event =
+        kotone_core::bus::Event::new(kind, kotone_core::catalog::Caller::Kotone).at(now_unix_ms);
+    event.data = data;
+    bus.publish(event).inspect_err(|e| {
+        kotone_core::log::log(&format!("tool service: {kind} 没发到总线上：{e}"));
+    })
+}
+
 fn host_failed(message: String) -> ToolError {
     ToolError::new(ErrorCode::HostActionFailed, message)
 }
@@ -167,9 +182,16 @@ impl ToolService {
         self.events.waiters()
     }
 
-    /// 发布事件（关闭后忽略）。桌面端用它报告运行时相位等变化。
+    /// 工具服务要报的一件事（ADR 057：发到事件总线上，来源是 Kotone；给外部 Agent 的经筛子进对外事件流）。返回它在
+    /// 对外事件流里的序号（按总线上的 id 找回来的）；总线没收（没登记）、对外事件流没收（不给外部 Agent、关了）时为 None。
     pub fn publish_event(&self, kind: &str, data: Value) -> Option<u64> {
-        self.events.publish(kind, data, self.store.now())
+        let sent = publish_on(&self.bus, kind, data, self.store.now()).ok()?;
+        self.events.seq_of(&sent.id)
+    }
+
+    /// 这个服务挂着的事件总线。
+    pub fn bus(&self) -> &Arc<kotone_core::bus::Bus> {
+        &self.bus
     }
 
     pub(super) fn expire_agent_requests(&self, now: u64) {
@@ -430,7 +452,7 @@ impl ToolService {
             ));
         };
         let host = self.host.clone();
-        let events = self.events.clone();
+        let bus = self.bus.clone();
         let clock = self.store.clock();
         let mut closing = self.closing.subscribe();
         let delivery_id = crate::ids::new_id("dlv");
@@ -464,7 +486,7 @@ impl ToolService {
                         json!({"deliveryId": task_id, "requestId": task_request, "code": ErrorCode::HostActionFailed.as_str(), "message": message}),
                     ),
                 };
-                events.publish(data.0, data.1, clock.now_unix_ms());
+                let _ = publish_on(&bus, data.0, data.1, clock.now_unix_ms());
             });
             Ok(json!({
                 "requestId": request_id,

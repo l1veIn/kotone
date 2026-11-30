@@ -656,12 +656,12 @@ fn the_recorded_match_fires_the_same_automations_through_the_bus() {
     use kotone_core::games::{dispatch_on, Hub, Observation, Phase};
 
     let catalog = std::sync::Arc::new(event_catalog([manifest()], &Settings::default()));
-    // ADR 057 以前外部 Agent 的事件流里没有英雄联盟的事：目录里标着不给（第 2 期的筛子照这个）
+    // ADR 057 第 2 期：英雄联盟的事都给外部 Agent（`event.read` 读得到）
     assert!(catalog
         .entries()
         .iter()
         .filter(|e| e.spec.kind.starts_with("lol."))
-        .all(|e| !e.external));
+        .all(|e| e.external));
     let trigger = |value: Value| -> EventTrigger {
         validate_trigger(&serde_json::from_value(value).unwrap(), &catalog).unwrap()
     };

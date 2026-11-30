@@ -128,3 +128,38 @@ fn the_scan_catches_a_mention() {
     files(&repo().join("plugins/lol/src"), &["rs"], &mut plugin_files);
     assert!(!mentions(&plugin_files, &kinds).is_empty());
 }
+
+/// ADR 057“怎么验收”：全仓库只有 `bus::publish` 一个发领域事件的口子——没有别的广播通道发领域事件，没有第三方事件的
+/// 旁路，工具服务（和替它转发的外壳）不再往自己的对外事件流里直接发。要找的写法拼起来写，免得这个测试自己对上。
+#[test]
+fn the_bus_is_the_only_way_to_publish_events() {
+    let root = repo();
+    let mut sources = Vec::new();
+    for dir in ["crates", "plugins"] {
+        for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+            let krate = entry.unwrap().path();
+            files(&krate.join("src"), &["rs"], &mut sources);
+            files(&krate.join("tests"), &["rs"], &mut sources);
+        }
+    }
+    files(
+        &root.join("apps/desktop/src-tauri/src"),
+        &["rs"],
+        &mut sources,
+    );
+    let banned = [
+        concat!("broadcast", "::channel"),
+        concat!("push_", "third_party"),
+        concat!("tool_service", "::publish("),
+    ];
+    let found = mentions(&sources, &banned.map(str::to_string));
+    assert!(found.is_empty(), "{found:#?}");
+    let mut tools = Vec::new();
+    files(&root.join("crates/kotone-tools/src"), &["rs"], &mut tools);
+    assert!(!tools.is_empty());
+    let found = mentions(&tools, &[concat!("events", ".publish(").to_string()]);
+    assert!(
+        found.is_empty(),
+        "工具服务里还有直接发进对外事件流的：{found:#?}"
+    );
+}

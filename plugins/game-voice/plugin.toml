@@ -32,6 +32,8 @@ forms = ["card"]
 type = "game-voice.said"
 label = "她对队友说了一句"
 data.text = "她说的话"
+# 先不给外部 Agent（ADR 057 第 2 期；第 4 期删私有字段时按 ADR 059 再定）
+external = false
 
 [agent]
 overview = "用虚拟麦克风替玩家在游戏语音里对队友说话"

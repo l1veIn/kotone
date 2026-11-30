@@ -34,6 +34,7 @@ fn demo_spec(kind: &str, label: &str, fields: &[&str]) -> EventSpec {
             .collect(),
         needs: vec!["live".into()],
         private: Vec::new(),
+        external: true,
     }
 }
 
@@ -373,9 +374,11 @@ fn catalog_names_follow_the_naming_rule() {
         s.check(GENERIC_SCOPE).unwrap();
         assert!(s.needs.is_empty());
     }
-    // 外加 Kotone 自己发的 automation.*（ADR 057），它们不能触发自动化
+    // 外加 Kotone 自己发的 automation.*、工具服务和地基替外部 Agent 报的（ADR 057），它们不能触发自动化。名字照旧
+    // （`agent.reply.delivered` 这种中间带点的是对外事件流原来的名字）：最后一个点前面当范围，写法照同一条规矩查
     for s in kotone_events() {
-        s.check("automation").unwrap();
+        let (scope, _) = s.kind.rsplit_once('.').unwrap();
+        s.check(scope).unwrap();
         assert!(s.needs.is_empty());
     }
     let generic = EventCatalog::generic();
@@ -395,8 +398,8 @@ fn catalog_names_follow_the_naming_rule() {
                 e.spec.kind
             );
             assert!(
-                !e.external,
-                "以前外部 Agent 读不到游戏事件：{}",
+                e.external,
+                "ADR 057 第 2 期起游戏事件也给外部 Agent：{}",
                 e.spec.kind
             );
         } else {
@@ -405,7 +408,7 @@ fn catalog_names_follow_the_naming_rule() {
                 "{}",
                 e.spec.kind
             );
-            assert!(e.external, "以前外部 Agent 读得到：{}", e.spec.kind);
+            assert!(e.external, "对外事件流原来就有的：{}", e.spec.kind);
         }
     }
     // 写法的检查真能抓到违反（插件的清单也用它）

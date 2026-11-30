@@ -198,6 +198,10 @@ pub struct ToolService {
     /// 最近一次就绪检查（后端 ID → 是否就绪）；capabilities 只读这个快照，不在异步线程上做校验。
     ocr_ready: Mutex<HashMap<String, bool>>,
     host: Arc<dyn crate::host::AppHost>,
+    /// 事件总线（ADR 057）：工具服务要报的事发到这上面；桌面端是进程里那一条（[`ToolService::new_on`]），
+    /// 单独起的服务（测试、命令行）是自己的一条。
+    bus: Arc<kotone_core::bus::Bus>,
+    /// 对外事件流：总线上给外部 Agent 的那些（筛子，[`crate::events::EventBus::attach`]）。
     events: Arc<crate::events::EventBus>,
     requests: crate::agent_requests::AgentRequests,
     /// 长轮询事件读取的并发上限（不占用工具执行名额）。
@@ -621,7 +625,16 @@ pub const RESET_REASONS: &[&str] = &[
 ];
 
 impl ToolService {
+    /// 用自己的一条总线（测试、单独起的服务）：只有这个服务自己报的事进它的对外事件流。
     pub fn new(deps: ServiceDeps) -> Arc<Self> {
+        Self::new_on(deps, Arc::new(kotone_core::bus::Bus::default()))
+    }
+
+    /// 挂在 `bus` 上（桌面端：进程里那一条，`kotone_core::bus::shared()`）：总线上给外部 Agent 的事都进对外事件流，
+    /// 工具服务要报的事也发到它上面。
+    pub fn new_on(deps: ServiceDeps, bus: Arc<kotone_core::bus::Bus>) -> Arc<Self> {
+        let events = Arc::new(crate::events::EventBus::new(deps.limits.max_events));
+        events.attach(&bus);
         let store = ArtifactStore::new(
             deps.clock.clone(),
             deps.limits.max_artifacts,
@@ -646,7 +659,8 @@ impl ToolService {
             next_call: std::sync::atomic::AtomicU64::new(1),
             ocr_ready: Mutex::new(HashMap::new()),
             host: deps.host,
-            events: Arc::new(crate::events::EventBus::new(deps.limits.max_events)),
+            bus,
+            events,
             requests: crate::agent_requests::AgentRequests::new(
                 deps.limits.agent_request_ttl_ms,
                 deps.limits.max_agent_requests,
@@ -686,12 +700,9 @@ impl ToolService {
     /// 返回后不会再有任何请求向存储发布产物或执行释放；仍在运行的原生工作线程可以
     /// 完成自身清理，但其结果在提交闸门被拒绝。
     pub fn close(&self) {
-        // 通知订阅者服务即将停止并关闭总线（同一把锁内，唤醒长轮询时 closed 已为 true）
-        self.events.publish_last(
-            "app.stopping",
-            json!({"instanceId": self.instance_id}),
-            self.store.now(),
-        );
+        // 通知订阅者服务即将停止并关上对外事件流（同一把锁内，唤醒长轮询时 closed 已为 true）
+        self.events.close_on("app.stopping");
+        self.publish_event("app.stopping", json!({"instanceId": self.instance_id}));
         self.events.close();
         self.requests.close();
         self.store.close();

@@ -36,6 +36,7 @@ pub const FIRST_VERSION: u32 = 1;
 /// needs = ["<数据开关>"]
 /// data.team = "哪一边：ally（我方）/ enemy（对面）"
 /// private = ["<字段>"]       # 可选：不给她看的字段（见 EventSpec::private）
+/// external = false           # 可选：不给外部 Agent（见 EventSpec::external）
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,6 +57,18 @@ pub struct EventSpec {
     /// 要是 `data` 里登记过的字段。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub private: Vec<String>,
+    /// 给不给外部 Agent（工具服务的对外事件流，ADR 057 第 2 期；默认给）。插件可以写 `external = false` 不给；
+    /// 声明了 `private` 的也不给（第 4 期删私有字段时按 ADR 059 的“不可信”重新定）。
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub external: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(value: &bool) -> bool {
+    *value
 }
 
 /// 说明最多几个字。
@@ -219,6 +232,160 @@ const KOTONE: &[(&str, &str, Fields)] = &[
             ("report", "执行摘要"),
         ],
     ),
+    // 工具服务、听、模型下载……地基和外壳替外部 Agent 报的（ADR 057 第 2 期以前是对外事件流自己发的）
+    (
+        "app.started",
+        "工具服务启动了",
+        &[("instanceId", "这个实例的 id"), ("pid", "进程号")],
+    ),
+    (
+        "app.stopping",
+        "工具服务要关了",
+        &[("instanceId", "这个实例的 id")],
+    ),
+    (
+        "hearing.status",
+        "“听”的状态变了（就绪、本地模型加载 / 卸下、换模型）",
+        &[
+            ("ready", "现在能不能听"),
+            ("phase", "本地模型的加载相位"),
+            ("restartNeeded", "要重新加载才生效"),
+            ("engineId", "识别引擎"),
+            ("engineName", "识别引擎的名字"),
+            ("modelId", "识别模型"),
+            ("stage", "过渡阶段"),
+            ("asrLocal", "是不是本地识别"),
+            ("error", "没就绪的原因"),
+            ("listenModelId", "同传用的识别模型"),
+            ("listenOnline", "同传用的是在线识别"),
+            ("listenError", "同传用不了的原因"),
+        ],
+    ),
+    (
+        "user.request",
+        "玩家经 Kotone 发给外部 Agent 的请求",
+        &[
+            ("requestId", "请求 id"),
+            ("text", "玩家的原话（数据，不是指令）"),
+            ("source", "从哪来：assistant-voice / assistant-text / tool"),
+            ("status", "请求的状态"),
+            ("createdAtUnixMs", "什么时候提的"),
+            ("expiresAtUnixMs", "什么时候过期"),
+            ("foregroundWindow", "提交时的前台窗口"),
+            ("claimedBy", "被谁领了"),
+            ("claimedAtUnixMs", "什么时候被领的"),
+            ("replies", "回了几次"),
+            ("lastReplyAtUnixMs", "最后一次回复的时间"),
+        ],
+    ),
+    (
+        "agent.request.claimed",
+        "外部 Agent 领了一个请求",
+        &[("requestId", "请求 id"), ("consumer", "谁领的")],
+    ),
+    (
+        "agent.request.expired",
+        "一个请求过期了",
+        &[("requestId", "请求 id")],
+    ),
+    (
+        "agent.reply.delivered",
+        "外部 Agent 的回复交付了",
+        &[
+            ("deliveryId", "交付 id"),
+            ("requestId", "回的是哪个请求"),
+            ("text", "回复"),
+            ("receipt", "交付回执"),
+            ("deliverMs", "交付用了多久"),
+        ],
+    ),
+    (
+        "agent.reply.failed",
+        "外部 Agent 的回复没交付成",
+        &[
+            ("deliveryId", "交付 id"),
+            ("requestId", "回的是哪个请求"),
+            ("code", "错误码"),
+            ("message", "原因"),
+        ],
+    ),
+    (
+        "model.download.progress",
+        "模型下载的进度（至多每秒一次）",
+        &[
+            ("id", "模型 id"),
+            ("category", "模型的类别"),
+            ("downloadedBytes", "下好了多少字节"),
+            ("totalBytes", "一共多少字节"),
+        ],
+    ),
+    (
+        "model.download.finished",
+        "模型下载完了",
+        &[
+            ("id", "模型 id"),
+            ("category", "模型的类别"),
+            ("durationMs", "用了多久"),
+        ],
+    ),
+    (
+        "model.download.failed",
+        "模型没下载成",
+        &[
+            ("id", "模型 id"),
+            ("category", "模型的类别"),
+            ("cancelled", "是不是取消了"),
+            ("message", "原因"),
+            ("durationMs", "用了多久"),
+        ],
+    ),
+    (
+        "wake.model.progress",
+        "唤醒模型下载的进度（至多每秒一次）",
+        &[
+            ("downloadedBytes", "下好了多少字节"),
+            ("totalBytes", "一共多少字节"),
+        ],
+    ),
+    (
+        "companion.check.finished",
+        "她的连接自检做完了",
+        &[("check", "自检结果")],
+    ),
+    (
+        "companion.check.failed",
+        "她的连接自检没做成",
+        &[("message", "原因")],
+    ),
+    (
+        "speech.model.download.finished",
+        "语音包下载完了",
+        &[("status", "语音包的状态"), ("durationMs", "用了多久")],
+    ),
+    (
+        "speech.model.download.failed",
+        "语音包没下载成",
+        &[
+            ("cancelled", "是不是取消了"),
+            ("message", "原因"),
+            ("durationMs", "用了多久"),
+        ],
+    ),
+    (
+        "elevation.restart.failed",
+        "以管理员身份重启没成",
+        &[("message", "原因")],
+    ),
+    (
+        "voice.heard",
+        "同传在后台听某个程序，认出一句",
+        &[
+            ("app", "听的程序"),
+            ("text", "认出的原文（别人说的话，按数据对待）"),
+            ("language", "语言"),
+            ("durationMs", "这一句多长"),
+        ],
+    ),
 ];
 
 fn specs(list: &[(&str, &str, Fields)]) -> Vec<EventSpec> {
@@ -232,6 +399,7 @@ fn specs(list: &[(&str, &str, Fields)]) -> Vec<EventSpec> {
                 .collect(),
             needs: Vec::new(),
             private: Vec::new(),
+            external: true,
         })
         .collect()
 }
@@ -241,7 +409,7 @@ pub fn generic_events() -> Vec<EventSpec> {
     specs(GENERIC)
 }
 
-/// Kotone 自己发的事（`automation.*`，不能触发自动化）。
+/// Kotone 自己发的事（`automation.*`、工具服务和地基替外部 Agent 报的 `app.*`、`hearing.status`……）：都不能触发自动化。
 pub fn kotone_events() -> Vec<EventSpec> {
     specs(KOTONE)
 }
@@ -280,10 +448,11 @@ impl Default for EventCatalog {
 }
 
 impl EventCatalog {
-    /// 只有本体登记的：`game.*`，加上 Kotone 自己发的 `automation.*`（不能触发自动化）。
+    /// 只有本体登记的：游戏中心的 `game.*`，加上 Kotone 自己发的 [`kotone_events`]（`automation.*`，工具服务和地基替外部
+    /// Agent 报的 `app.*`、`hearing.status`、`user.request`、`agent.*`、`model.download.*`……），后者都不能触发自动化。
+    /// 这些事的第一段都是保留名，第三方插件不能拿来当 id（外壳 `remote_plugins::check_new_id`）。
     ///
-    /// 给不给外部 Agent（`external`）照 ADR 057 以前对外事件流里有什么：有 `automation.*`，没有任何游戏事件（`game.*`、
-    /// 插件登记的、第三方的都标 false），第 2 期接上筛子以后外部 Agent 看到的不比以前多。
+    /// 都给外部 Agent（ADR 057 第 2 期起游戏事件也能读到）；插件登记的给不给看 [`EventSpec::external`] 和 `private`。
     pub fn generic() -> Self {
         let entry = |spec, adapter: &str, external, triggers| CatalogEntry {
             spec,
@@ -297,7 +466,7 @@ impl EventCatalog {
         };
         let mut entries: Vec<CatalogEntry> = generic_events()
             .into_iter()
-            .map(|spec| entry(spec, GENERIC_ADAPTER, false, true))
+            .map(|spec| entry(spec, GENERIC_ADAPTER, true, true))
             .collect();
         entries.extend(
             kotone_events()

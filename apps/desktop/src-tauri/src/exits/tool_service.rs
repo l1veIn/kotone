@@ -72,7 +72,8 @@ pub fn start(app: &AppHandle, enabled: bool) {
                 app: handle.clone(),
             }),
         };
-        let service = ToolService::new(deps);
+        // 挂在进程里那一条事件总线上（ADR 057）：总线上给外部 Agent 的事都进对外事件流
+        let service = ToolService::new_on(deps, kotone_core::bus::shared());
         let maintenance = service.spawn_maintenance();
         service.publish_event(
             "app.started",
@@ -298,13 +299,6 @@ pub fn service(app: &AppHandle) -> Option<Arc<ToolService>> {
     let state = app.try_state::<ToolServiceState>()?;
     let slot = state.0.lock().unwrap();
     slot.service.clone()
-}
-
-/// 发布事件到工具服务事件总线（服务未运行时为空操作）。
-pub fn publish(app: &AppHandle, kind: &str, data: Value) {
-    if let Some(service) = service(app) {
-        service.publish_event(kind, data);
-    }
 }
 
 /// 把用户经助手入口说/写的话转交外部 Agent（`user.request`）。没有对外监听时报错

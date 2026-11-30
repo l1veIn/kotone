@@ -938,11 +938,7 @@ pub async fn download_model(app: &AppHandle) -> Result<(), String> {
             }
             *last = Some(Instant::now());
             let progress = json!({"downloadedBytes": done, "totalBytes": total});
-            crate::exits::tool_service::publish(
-                &progress_app,
-                "wake.model.progress",
-                progress.clone(),
-            );
+            crate::foundation::bus::publish_kotone("wake.model.progress", progress.clone());
             let _ = progress_app.emit("kotone://wake-model", progress);
         })
     })

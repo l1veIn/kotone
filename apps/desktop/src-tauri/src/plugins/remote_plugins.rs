@@ -143,8 +143,23 @@ fn builtin_names() -> &'static HashSet<String> {
     })
 }
 
-/// 这个 id 能不能给第三方插件用（写法、保留名、和本体 / 内置插件撞不撞）。不看已有的第三方插件。
-pub fn check_new_id(id: &str) -> Result<(), String> {
+/// 本体登记的事件的范围（`game`、`automation`、`user`、`model`、`hearing`……，ADR 057）：第三方插件的事件是
+/// `<插件 id>.<名字>`，**新加**的插件用这些 id 会和本体的事撞名、混进 `model.*` 这种前缀里（[`check_new_id`]）。
+fn event_scopes() -> &'static HashSet<String> {
+    static SCOPES: OnceLock<HashSet<String>> = OnceLock::new();
+    SCOPES.get_or_init(|| {
+        kotone_core::catalog::EventCatalog::generic()
+            .entries()
+            .iter()
+            .filter_map(|e| e.spec.kind.split('.').next())
+            .map(str::to_string)
+            .collect()
+    })
+}
+
+/// 已经在 `mcp.json` 里的 id 能不能读进来（写法、和本体 / 内置插件撞不撞）。不看已有的第三方插件，也不看本体事件的
+/// 范围（ADR 057 以前加的、正好叫 `voice` 的插件照旧能用，只是和本体撞名的那种事件不登记，[`catalog_entries`]）。
+pub fn check_existing_id(id: &str) -> Result<(), String> {
     kotone_remote_plugin::check_id(id)?;
     if builtin_names().contains(id) {
         return Err(format!(
@@ -152,6 +167,49 @@ pub fn check_new_id(id: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// 这个 id 能不能给**新加**的第三方插件用：[`check_existing_id`] 之外，也不能是本体事件的范围（[`event_scopes`]）。
+/// 不看已有的第三方插件。
+pub fn check_new_id(id: &str) -> Result<(), String> {
+    check_existing_id(id)?;
+    if event_scopes().contains(id) {
+        return Err(format!("名字“{id}”是 Kotone 自己的事件用的，换一个"));
+    }
+    Ok(())
+}
+
+/// 是不是本体登记的事件（`game.*`、`automation.*`、`voice.heard`……）：第三方插件登记了同名的，那一种不进目录、
+/// 报了也不收（只说一次）。
+fn body_event(kind: &str) -> bool {
+    static BODY: OnceLock<HashSet<String>> = OnceLock::new();
+    BODY.get_or_init(|| {
+        kotone_core::catalog::EventCatalog::generic()
+            .entries()
+            .iter()
+            .map(|e| e.spec.kind.clone())
+            .collect()
+    })
+    .contains(kind)
+}
+
+/// 第三方插件登记的事和本体的撞名了：这一种跳过，日志里说一次。
+fn skip_body_event(plugin: &str, kind: &str) -> bool {
+    if !body_event(kind) {
+        return false;
+    }
+    static SAID: OnceLock<std::sync::Mutex<HashSet<String>>> = OnceLock::new();
+    if SAID
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .insert(kind.to_string())
+    {
+        kotone_core::log::log(&format!(
+            "第三方插件 {plugin} 登记的事件 {kind} 和 Kotone 自己的撞名了，这一种不登记、不收；别的照常"
+        ));
+    }
+    true
 }
 
 /// 第三方插件拿到的那份宿主能力（更窄，见模块说明）。
@@ -253,7 +311,9 @@ impl Host for RemoteHost {
         let Some(plugin) = find(&self.id).filter(|_| !builtin(&self.id)) else {
             return;
         };
-        if !accepts_event(&plugin.kotone_manifest(), &self.id, kind) {
+        if !accepts_event(&plugin.kotone_manifest(), &self.id, kind)
+            || skip_body_event(&self.id, kind)
+        {
             kotone_core::log::log(&format!(
                 "第三方插件 {} 报了没登记的事件 {kind}，没收",
                 self.id
@@ -302,6 +362,12 @@ pub fn catalog_entries(settings: &kotone_core::settings::Settings) -> Vec<Catalo
                 .manifest
                 .events
                 .iter()
+                .filter(|event| {
+                    !skip_body_event(
+                        &id,
+                        &kotone_remote_plugin::manifest::event_type(&id, &event.name),
+                    )
+                })
                 .map(|event| {
                     let off = plugin
                         .watcher()
@@ -328,14 +394,15 @@ fn catalog_entry(
             data: manifest.event_data(event),
             needs: Vec::new(),
             private: Vec::new(),
+            external: true,
         },
         adapter: id.to_string(),
         plugin: Some((id.to_string(), id.to_string())),
         games: manifest.games.clone(),
         off,
         version: kotone_core::catalog::FIRST_VERSION,
-        // 以前（ADR 057 以前）外部 Agent 的事件流里没有第三方插件的事：第 2 期接上筛子以后也不多给
-        external: false,
+        // ADR 057 第 2 期：外部 Agent 也读得到第三方插件的事
+        external: true,
         triggers: true,
     }
 }
@@ -356,7 +423,8 @@ fn split_entries(file: &McpFile) -> (Vec<Entry>, Vec<Problem>) {
     let mut entries = Vec::new();
     let mut problems = Vec::new();
     for id in file.ids() {
-        if let Err(error) = check_new_id(&id) {
+        // 已经在文件里的：不看本体事件的范围（ADR 057 以前加的 `voice` 照旧读得进来）
+        if let Err(error) = check_existing_id(&id) {
             let kind = if kotone_plugin_api::valid_id(&id) {
                 "taken"
             } else {
@@ -943,6 +1011,65 @@ mod tests {
         test_plugin(id, count)
     }
 
+    /// ADR 057：已经在玩家 `mcp.json` 里、正好叫 `user` / `model`（本体事件 `user.request`、`model.download.*` 的范围，
+    /// ADR 057 才变成保留名；别的范围原来就是本体工具的前缀）的第三方插件照旧读得进来、插件列表里看得到；只是新加的不能
+    /// 再叫这个，它登记的和本体撞名的那种事件不进目录、报了也不收。`voice` 原来就挡着（本体有 `voice.*` 工具）。
+    #[test]
+    fn an_existing_plugin_named_like_a_body_event_scope_still_loads() {
+        let file = McpFile::parse(
+            r#"{"mcpServers": {
+                "model": {"url": "https://model.example.com/mcp"},
+                "user": {"command": "npx", "args": ["-y", "user-mcp"]},
+                "voice": {"url": "https://voice.example.com/mcp"}
+            }}"#,
+        )
+        .unwrap();
+        let (entries, problems) = split_entries(&file);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["model", "user"]
+        );
+        assert_eq!(
+            problems.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["voice"],
+            "voice 在 ADR 057 以前就是本体工具的前缀"
+        );
+        for id in ["model", "user"] {
+            assert!(check_existing_id(id).is_ok(), "{id}");
+            assert!(check_new_id(id).unwrap_err().contains("事件"), "{id}");
+        }
+        insert_for_test(test_plugin("model", 1));
+        assert!(is_remote("model"));
+        assert!(
+            as_plugins().iter().any(|p| p.manifest().id == "model"),
+            "插件列表里有它"
+        );
+        assert!(
+            skip_body_event("model", "model.download.finished"),
+            "撞名的那种跳过"
+        );
+        assert!(!skip_body_event("model", "model.loaded"), "别的照常");
+        remove_for_test("model");
+    }
+
+    /// ADR 057：本体登记的每种事件的第一段（`game`、`automation`、`user`、`model`……）都是保留名，**新加**的第三方插件
+    /// 不能用它当 id（否则它的 `<插件 id>.<名字>` 会和本体的事撞名或混进同一个前缀）。
+    #[test]
+    fn third_party_ids_never_take_a_body_event_scope() {
+        for entry in kotone_core::catalog::EventCatalog::generic().entries() {
+            let scope = entry.spec.kind.split('.').next().unwrap();
+            assert!(
+                check_new_id(scope).is_err(),
+                "{scope}（{}）要是保留名",
+                entry.spec.kind
+            );
+        }
+        assert!(check_new_id("zzz-od").is_ok());
+    }
+
     /// ADR 057：`changed` 型观察项发的事总带 `from` / `to`（`watch::changed`），清单里没登记也补进事件目录，开发模式下
     /// 总线照目录查 Schema 时照样发得出去。清单照 `examples/remote_test_server.rs` 那一份。
     #[test]
@@ -964,7 +1091,7 @@ mod tests {
             ["echo", "from", "to"]
         );
         assert_eq!(entry.spec.data["from"], "之前的值");
-        assert!(!entry.external && entry.triggers);
+        assert!(entry.external && entry.triggers);
         let mut catalog = kotone_core::catalog::EventCatalog::generic();
         catalog.add(entry).unwrap();
         let bus = kotone_core::bus::Bus::default().checking_schema(true);
