@@ -993,6 +993,20 @@ mod tests {
             .unwrap()
             .replace("、say）", "、agent.reply）");
         listed[call]["description"] = json!(text);
+        // ADR 059 第 3 期：权限页挪回「设置 → 权限」，ui.open 的说明跟着改（桌面端的快照测试同样还原）
+        let open = at(&listed, "kotone_ui_open");
+        let now = "opens a settings page (models, connections, sound, permissions, tuning, appearance, system, browser; plugins opens the plugin list; permissions is Settings → Permissions, the one permission table); call, reply, usage open those tabs on her character page (Wake-up, Interaction, Usage).";
+        let then = "opens a settings page (models, connections, sound, tuning, appearance, system, browser; plugins opens the plugin list); call, reply, permissions, usage open those tabs on her character page (Wake-up, Interaction, Permissions, Usage).";
+        let text = listed[open]["description"].as_str().unwrap().to_string();
+        assert!(text.contains(now));
+        listed[open]["description"] = json!(text.replace(now, then));
+        let list = at(&listed, "kotone_game_list");
+        let now = "allowAutomationInput (the game's row in Settings → Permissions: false = automation programs, her game.act and external Agents can't press keys in this game)";
+        let then =
+            "allowAutomationInput (false = automation programs refuse to press keys in this game)";
+        let text = listed[list]["description"].as_str().unwrap().to_string();
+        assert!(text.contains(now));
+        listed[list]["description"] = json!(text.replace(now, then));
         let mut current: Vec<Value> = listed
             .into_iter()
             .map(|mut t| {

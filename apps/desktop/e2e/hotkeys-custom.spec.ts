@@ -131,7 +131,7 @@ test("a tool set to 禁止 can't be bound; a key that clashes can't be saved", a
   await page.getByTestId("custom-kind-tool").click();
   await expect(page.getByTestId("custom-tool-game_chat.send")).toContainText("不能绑");
   await page.getByTestId("custom-tool-game_chat.send").click();
-  await expect(page.getByTestId("custom-refused")).toContainText("用户设置为禁止：先去她的「权限」里改");
+  await expect(page.getByTestId("custom-refused")).toContainText("用户设置为禁止：先去「设置 → 权限」里改");
   await page.getByTestId("custom-key").fill("F7");
   await expect(page.getByTestId("custom-save")).toBeDisabled();
   // 撞上别的热键：说和谁撞了，不让存

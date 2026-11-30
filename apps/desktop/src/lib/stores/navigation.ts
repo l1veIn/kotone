@@ -27,7 +27,8 @@ export type PageTarget =
   | { page: "sidebar-pages" }
   /** 角色页的一个分页；`anchor` 是分页里的分组（聊天页上是 `chat-model`：打开选模型的菜单）。 */
   | { page: "assistant"; section: AssistantSection; anchor?: string }
-  /** 「设置」的一页。旧的 `call` / `reply` / `permissions` / `usage` 也还认：落到角色页（见 normalizeTarget）。 */
+  /** 「设置」的一页。旧的 `call` / `reply` / `usage` 也还认：落到角色页（见 normalizeTarget）；`permissions` 是「设置 → 权限」
+   *  （ADR 059 第 3 期从角色页挪回来）。 */
   | { page: "advanced"; tab: string; anchor?: string }
   /** 左侧栏的「插件」：每个插件一张卡片（ADR 038）。 */
   | { page: "plugins" }
@@ -44,8 +45,10 @@ export const ADVANCED_TABS: Record<string, string> = {
   // i18n-ignore-start：设置位置的词：要和后端 settings_guide.rs 写的位置一字不差（玩家点“去看看”时据此跳转），不是界面文字
   "模型": "models", "API 连接": "connections", "声音": "sound", "调参": "tuning", "外观": "appearance", "系统": "system",
   "浏览器": "browser", "热键": "hotkeys",
-  // 旧写法：「音效」；陪玩那一排（「设置 → 怎么叫她 / 她怎么回答 / 权限 / 用量」）搬进了角色页，normalizeTarget 落过去
-  "音效": "sound", "怎么叫她": "call", "她怎么回答": "reply", "权限": "permissions", "用量": "usage",
+  // 「设置 → 权限」（ADR 059 第 3 期：权限只有一张表）
+  "权限": "permissions",
+  // 旧写法：「音效」；陪玩那一排（「设置 → 怎么叫她 / 她怎么回答 / 用量」）搬进了角色页，normalizeTarget 落过去
+  "音效": "sound", "怎么叫她": "call", "她怎么回答": "reply", "用量": "usage",
 };
 
 /** 分页里的分组锚点（第三段）。 */
@@ -79,7 +82,8 @@ export function companionTarget(section: CompanionSection, anchor?: string): Pag
  * 旧对话里的“去看看”、各处的“去设置”）→ 角色页的同名分页。所有跳转（openTarget、openLocation）都经过这里。
  */
 export function normalizeTarget(target: PageTarget): PageTarget {
-  if (target.page === "advanced" && isCompanionSection(target.tab)) return companionTarget(target.tab, target.anchor);
+  // `permissions` 现在就是「设置 → 权限」（ADR 059 第 3 期），不再落到角色页
+  if (target.page === "advanced" && target.tab !== "permissions" && isCompanionSection(target.tab)) return companionTarget(target.tab, target.anchor);
   return target;
 }
 
@@ -178,8 +182,8 @@ function parseOne(where: string): PageTarget | null {
     // 旧位置「设置 → 权限 → 放歌」（浏览器放歌时选网站的地方）：放歌现在在放歌插件的音乐页（ADR 034、038）
     if (second === "权限" && third === "放歌") return { page: "plugin", id: "music" };
     const tab = ADVANCED_TABS[second ?? "系统"] ?? "system";
-    // 旧位置「设置 → 怎么叫她 / 她怎么回答 / 权限 / 用量」：角色页的唤醒 / 交互 / 权限 / 用量
-    if (isCompanionSection(tab)) return companionTarget(tab, third ? COMPANION_ANCHORS[tab]?.[third] : undefined);
+    // 旧位置「设置 → 怎么叫她 / 她怎么回答 / 用量」：角色页的唤醒 / 交互 / 用量（「设置 → 权限」就是那一张权限表，ADR 059 第 3 期）
+    if (tab !== "permissions" && isCompanionSection(tab)) return companionTarget(tab, third ? COMPANION_ANCHORS[tab]?.[third] : undefined);
     return { page: "advanced", tab, anchor: third ? ADVANCED_ANCHORS[tab]?.[third] : undefined };
   }
   // 原来的「语音输入」（文字处理、识别记录、输入条）随语音输入删掉了（ADR 056）：以前的对话里引用着的位置不再能跳，

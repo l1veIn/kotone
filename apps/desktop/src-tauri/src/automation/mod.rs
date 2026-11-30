@@ -391,9 +391,9 @@ impl ToolRules {
             {
                 Err(ToolState::Blocked(reason))
             }
-            Standing::Refused { reason } => {
-                Err(ToolState::Blocked(format!("{reason}：去她的「权限」里改")))
-            }
+            Standing::Refused { reason } => Err(ToolState::Blocked(format!(
+                "{reason}：去「设置 → 权限」里改"
+            ))),
         }
     }
 
@@ -558,7 +558,7 @@ fn schedule(
     }
     let target = if ProgramUses::of(source).window {
         let (target, window) = foreground_target_info()?;
-        // 按游戏配置的“允许自动化输入”（ADR 014 第 5 步）；到点执行时还会再查一次。
+        // 按权限表里这个游戏的“允许自动化输入”（ADR 014 第 5 步、ADR 059）；到点执行时还会再查一次。
         crate::plugins::game_library::game_tools::input_allowed(window.process_name.as_deref())?;
         Some(target)
     } else {
@@ -1574,7 +1574,7 @@ mod tests {
         settings.agent.permissions.mode = kotone_core::agent::Mode::ReadOnly;
         assert!(matches!(
             line(settings.clone(), 1).state,
-            ToolState::Blocked(r) if r.contains("只读模式") && r.contains("「权限」")
+            ToolState::Blocked(r) if r.contains("只读模式") && r.contains("「设置 → 权限」")
         ));
         let mut settings = Settings::default();
         settings

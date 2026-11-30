@@ -38,7 +38,7 @@
 | 后台的事 / 交给后台 | 她交出去慢慢做的复杂的事，聊天里是一张卡片，做完她说一句 | `子代理`、`子会话`、`后台任务` | `agent.start`、`Subagent` | background task / hand off to the background |
 | 停下 | 停掉她正在做的一切和全部自动化（不挂断通话）：正在跑的全停，还没开始、要操作游戏窗口的取消；还没到点的提醒留着，要取消在「自动化」页单条取消（ADR 045 D6）。停止热键、托盘、说“停下”、她操作游戏时按 Esc | `停止所有自动化`、`停止热键` | `stop::stop_everything`、`automationStopHotkey` | Stop (stop everything); “stop hotkey” |
 | 停止 / 取消 / 打断 | 停止 = 停一件具体的事（这个自动化、播放、本地语音识别）；取消 = 不做还没做的（对话框、下载、这次录音）；打断 = 她说话时被你打断 | | | stop / cancel / interrupt |
-| 权限 | 每个工具是 允许 / 先问我 / 禁止（角色页 → 权限；以前在「设置」里） | `授权`、`设置 → 权限` | `agent.permissions` | permissions: Allow / Ask first / Block |
+| 权限 | 一张表：谁在调用（她、你写的 / 她写的 / 插件带的自动化、外部 Agent）× 做什么（只读 / 动本机 / 动游戏 / 对外）→ 允许 / 先问我 / 禁止，加上按游戏、按网站的规则和外部 Agent 的完全信任（「设置 → 权限」，ADR 059；以前在角色页） | `授权`、`角色页 → 权限` | `kotone_core::permissions`（`Table`、`decide`）、`permissions.json`、她那一行存在 `agent.permissions` | permissions: Allow / Ask first / Block |
 | 用量 | 今天 / 本月花了多少 token 和钱、命中缓存多少、对话多长整理成摘要（角色页 → 用量；以前在「设置」里） | `设置 → 用量` | `usage.jsonl`、`agent.compactAtTokens` | usage |
 | 确认 | 她做某件事前问你一次（“这一步……，可以吗？”），回答是 允许 / 拒绝 / 这段对话都允许；通话里直接说“可以 / 不要”。给一个要问的工具绑热键时，在「设置 → 热键」确认一次，按的时候不再问（ADR 040 D9）。自动化的程序调要问的工具时也一样：在「自动化」页点“允许”（编辑器里存的时候是“允许并保存”），没允许的标“等你确认”、允许之前不运行，运行时不再问，她运行它时也不再问一遍；改了程序要再允许一次（ADR 046 D3） | `授权`、`批准` | `Asker`、`PermissionRequest`；热键的 `hotkeys.bindings[].confirmed`；自动化的 `Automation.confirmed`、`automation_confirm`、`needsConfirm` | confirmation: Allow / Deny / Allow for this conversation |
 | Key | 服务商给你的那串钥匙（“DeepSeek Key”） | `密钥`、`API Key`、`API 密钥`、`凭据` | `apiKey`、`SecretStore` | API key |

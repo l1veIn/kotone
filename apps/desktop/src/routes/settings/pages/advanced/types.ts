@@ -8,13 +8,15 @@
  */
 import { m } from "../../../../lib/paraglide/messages.js";
 
-export type GeneralSection = "models" | "connections" | "sound" | "hotkeys" | "tuning" | "appearance" | "system" | "browser";
+export type GeneralSection = "models" | "connections" | "sound" | "hotkeys" | "permissions" | "tuning" | "appearance" | "system" | "browser";
 export type AdvancedSection = GeneralSection;
 
 export const GENERAL_SECTIONS: { id: GeneralSection; label: string }[] = [
   { id: "models", label: m.system_section_models() }, { id: "connections", label: m.system_section_connections() }, { id: "sound", label: m.system_section_sound() },
   // 全部热键一页（ADR 040 D2；这一期只读，“去改”跳到原来改它的地方）
   { id: "hotkeys", label: m.hotkeys_tab() },
+  // 权限只有一张表（ADR 059 第 3 期）：从角色页挪过来，按游戏的两个开关从「游戏列表」挪过来
+  { id: "permissions", label: m.system_section_permissions() },
   { id: "tuning", label: m.system_section_tuning() }, { id: "appearance", label: m.system_section_appearance() }, { id: "system", label: m.system_section_system() },
   // 内置浏览器留在本体（ADR 038“怎么定的”）：开关、扩展、清除登录
   { id: "browser", label: m.system_section_browser() },

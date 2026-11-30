@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// 她的权限设置（整体模式、按工具的规则）的类型在权限表里（ADR 059：`kotone_core::permissions`）；这里只是她那一段配置
-/// 存它的地方（`agent.permissions`，界面在「设置 → 权限」挪好以前还从这里改）。
+/// 存它的地方（`agent.permissions`：「设置 → 权限」页改的就是它，权限表文件里那一行是跟着走的副本）。
 pub use crate::permissions::{Mode, Policy, Rule};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

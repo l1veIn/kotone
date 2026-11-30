@@ -76,10 +76,10 @@ test("chat is home; sidebar groups; companion settings live on her page; one con
 
   // 「设置」只剩一排（不写组名），说明下面一行指向她的页面
   await sidebar.getByTestId("settings-nav-advanced").click();
-  await expect(page.getByTestId("advanced-nav").getByRole("button")).toHaveText(["模型", "API 连接", "声音", "热键", "调参", "外观", "系统", "浏览器"]);
+  await expect(page.getByTestId("advanced-nav").getByRole("button")).toHaveText(["模型", "API 连接", "声音", "热键", "权限", "调参", "外观", "系统", "浏览器"]);
   await expect(page.getByTestId("advanced-group-陪玩")).toHaveCount(0);
   await expect(page.getByTestId("advanced-group-通用")).toHaveCount(0);
-  await expect(page.getByTestId("advanced-companion-moved")).toContainText("唤醒、交互、权限和用量在琴音自己的页面里");
+  await expect(page.getByTestId("advanced-companion-moved")).toContainText("唤醒、交互和用量在琴音自己的页面里");
   await screenshot(page, { path: round7("settings"), animations: "disabled" });
   await page.getByTestId("advanced-open-companion").click();
   await expect(page.getByTestId("assistant-nav-call")).toHaveAttribute("aria-current", "page");
@@ -103,10 +103,15 @@ test("chat is home; sidebar groups; companion settings live on her page; one con
 
 // 设置重排（交接第十一节第 8 条）：旧地址都还认，落到新位置——她的 ui.open（ui://kotone/settings/call 等）、
 // 旧对话里的“去看看”（「设置 → 怎么叫她 → 呼叫键」）、新写法（「琴音 → 唤醒 → 呼叫键」）。
-test("old settings addresses for wake-up, interaction, permissions and usage land on her page", async ({ page }) => {
+test("old settings addresses for wake-up, interaction and usage land on her page; permissions is Settings → Permissions", async ({ page }) => {
   await page.goto("/#/settings?onboarding=never");
   await expect(page.getByTestId("assistant-chat")).toBeVisible();
-  for (const [section, tab] of [["call", "call"], ["reply", "reply"], ["permissions", "permissions"], ["usage", "usage"]] as const) {
+  // ADR 059 第 3 期：权限挪回「设置 → 权限」（ui://kotone/settings/permissions 打开那一页，不再是角色页的分页）
+  await openChat(page);
+  expect(await page.evaluate(() => (window as unknown as { kotoneUiOpen: (e: unknown) => string | null }).kotoneUiOpen({ uri: "ui://kotone/settings/permissions" }))).toBe("shown");
+  await expect(page.getByTestId("advanced-nav-permissions")).toHaveAttribute("aria-current", "page");
+  await expect(page.getByTestId("permissions-page")).toBeVisible();
+  for (const [section, tab] of [["call", "call"], ["reply", "reply"], ["usage", "usage"]] as const) {
     // 从聊天页打开：她带你过去（玩家在别的页面时先放进右侧栏等玩家点，见 ui-open.spec.ts）
     await openChat(page);
     expect(await page.evaluate((uri) => (window as unknown as { kotoneUiOpen: (e: unknown) => string | null }).kotoneUiOpen({ uri }), `ui://kotone/settings/${section}`)).toBe("shown");
@@ -123,7 +128,8 @@ test("old settings addresses for wake-up, interaction, permissions and usage lan
     ["琴音 → 设置 → 快捷指令", "call", "companion-title"],
     ["设置 → 她怎么回答 → 气泡", "reply", "settings-reply-bubble"],
     ["琴音 → 交互 → 声音与弹幕", "reply", "settings-reply-output"],
-    ["设置 → 权限", "permissions", ""],
+    // 角色页的「权限」分页只剩她做事的几个习惯（执行中先接一句、对局复盘……，设置说明里写的位置还是它）
+    ["琴音 → 权限", "permissions", ""],
     ["琴音 → 用量", "usage", ""],
   ] as const) {
     await page.getByTestId("settings-nav-game").click();
@@ -131,6 +137,10 @@ test("old settings addresses for wake-up, interaction, permissions and usage lan
     await expect(page.getByTestId(`assistant-nav-${tab}`), where).toHaveAttribute("aria-current", "page");
     if (anchor) await expect(page.locator(`#${anchor}`), where).toBeInViewport();
   }
+  // 「设置 → 权限」是那一张权限表（ADR 059 第 3 期）
+  await page.getByTestId("settings-nav-game").click();
+  await page.evaluate(async () => (await import("/src/lib/stores/navigation.ts")).openLocation("设置 → 权限"));
+  await expect(page.getByTestId("advanced-nav-permissions")).toHaveAttribute("aria-current", "page");
   // 「她用的模型」的旧位置都落到聊天页
   for (const where of ["设置 → 她怎么回答 → 她用的模型", "琴音 → 设置 → AI 连接", "聊天页 → 她用的模型"]) {
     expect(await page.evaluate(async (w) => (await import("/src/lib/stores/navigation.ts")).parseLocation(w), where), where)

@@ -56,9 +56,6 @@
   "game_profile_process_count": "Processes: {count}",
   "game_profile_all_windows": "Applies to all windows",
   "game_profile_hotword_count": "Vocabulary: {count}",
-  "game_profile_no_automation_input": "No automation input",
-  "game_profile_computer_use_allowed": "Can take control",
-  "game_profile_computer_use_denied": "No control",
   "game_profile_collapse": "Collapse",
   "game_profile_edit": "Edit",
   "game_package_export_title": "Export as a .zip profile package (you can edit it for another game and import it again)",
@@ -84,7 +81,7 @@
   "game_companion_notes_help": "While keeping you company, she hands these notes to the AI along with the text read from chat screenshots. Put game-specific details here; no need to write rules for each game. ",
   "game_companion_notes_chat_region": "Chat box position saved. You can switch back to reading the whole window in {name} → Wake-up → Quick commands.",
   "game_allow_automation_input": "Allow automation input",
-  "game_allow_automation_input_desc": "When off, automation programs won't press keys or click the mouse in this game.",
+  "game_allow_automation_input_desc": "When off, nothing may press keys or click in this game: not automation programs, not her operating it by looking at the screen, not external Agents.",
   "game_computer_use_label": "Let {companion} take control",
   "game_computer_use_help": "She watches the screen while clicking and pressing keys (e.g. to find something in your inventory), and the bottom-right corner shows “Taking control · Press Esc to stop”. Press Esc (not passed to the game) or Ctrl+Shift+F12, or say “停下”, to stop her. Whether simulated clicks are safe in games with anti-cheat is your call.",
   "game_launch_path": "Launch path",
@@ -449,5 +446,7 @@
   "game_catalog_unavailable": "Could not load installed games. Scan again to retry.",
   "game_catalog_current": "Current profile",
   "game_catalog_default": "No dedicated profile",
-  "game_catalog_terms": "Custom vocabulary"
+  "game_catalog_terms": "Custom vocabulary",
+  "game_permissions_moved": "“Allow automation input” and “Let {companion} operate” moved to Settings → Permissions.",
+  "game_permissions_open": "Change them"
 }

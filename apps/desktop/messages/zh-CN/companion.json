@@ -40,7 +40,7 @@
   "companion_agent_mode_saved": "权限模式：{mode}",
   "companion_agent_rule_saved": "「{tool}」：{rule}",
   "companion_agent_section_title": "她怎么做事",
-  "companion_agent_section_desc": "通话里的话交给谁，以及哪些事直接做、哪些先问你。",
+  "companion_agent_section_desc": "她做事时的几个习惯。权限在「设置 → 权限」里。",
   "companion_agent_progress_speech_label": "执行中先接一句",
   "companion_agent_progress_speech_desc": "1.5 秒还没出声，先说一句“好，我看看”，免得干等。",
   "companion_agent_progress_speech_on": "执行中会先接一句",
@@ -475,5 +475,7 @@
   "companion_floating_mini_size_reset": "恢复默认",
   "companion_floating_mini_size_reset_title": "小窗宽度和最高都改回默认",
   "companion_floating_mini_size_saved": "小窗大小已保存",
-  "companion_floating_mini_size_reset_done": "小窗改回默认大小了"
+  "companion_floating_mini_size_reset_done": "小窗改回默认大小了",
+  "companion_agent_permissions_moved": "哪些事直接做、哪些先问你，在「设置 → 权限」里改。",
+  "companion_agent_permissions_open": "去「设置 → 权限」"
 }

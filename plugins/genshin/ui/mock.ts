@@ -77,7 +77,7 @@ const LISTS = {
   plansSupported: true,
 };
 const STOP = "BetterGI 没有给外部停止的接口，Kotone 不能替你停，也不会结束它的进程。要停请在 BetterGI 的窗口里点停止（它的“停止任意独立任务”热键默认没设，可以在 BetterGI 的热键设置里设一个）。";
-const NOT_ALLOWED = "「原神」的游戏配置设成了不允许自动化输入。BetterGI 会替你操作游戏的键盘鼠标，要先在「游戏适配」里打开“允许自动化输入”";
+const NOT_ALLOWED = "「原神」在「设置 → 权限」里设成了不允许自动化输入。BetterGI 会替你操作游戏的键盘鼠标，要先去「设置 → 权限」里打开“允许自动化输入”";
 const BUSY = "BetterGI 已经开着：它开着时 Kotone 只能交给它计划。";
 
 function status(): GenshinStatus {

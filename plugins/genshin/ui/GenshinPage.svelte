@@ -158,7 +158,7 @@
       <h2><Play aria-hidden="true" />{m.plugin_genshin_runnable_title()}</h2>
       {#if !allowed}
         <p class="warn" data-testid="genshin-automation-off">{m.plugin_genshin_automation_off()}
-          <button class="link" onclick={() => openTarget({ page: "game" })}>{m.plugin_genshin_open_games()}</button></p>
+          <button class="link" onclick={() => openTarget({ page: "advanced", tab: "permissions" })}>{m.plugin_genshin_open_games()}</button></p>
       {:else if running}
         <p class="small" data-testid="genshin-busy-note">{m.plugin_genshin_busy_note()}</p>
       {/if}

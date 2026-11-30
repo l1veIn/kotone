@@ -432,9 +432,10 @@ test("not ready shows the reason and opens the model menu next to the chat box",
 
 test("agent settings replace permissions as a whole", async ({ page }) => {
   await openChat(page);
-  // 权限在角色页（原「设置」的陪玩组，交接第十一节第 8 条）
-  await openSettingsTab(page, "permissions");
-  const settings = page.getByTestId("agent-settings");
+  // 权限在「设置 → 权限」（ADR 059 第 3 期：权限只有一张表，从角色页挪回来）
+  await page.getByTestId("settings-nav-advanced").click();
+  await page.getByTestId("advanced-nav-permissions").click();
+  const settings = page.getByTestId("permissions-companion");
   await settings.getByTestId("agent-mode-read-only").click();
   await expect(settings.getByTestId("agent-mode-read-only")).toHaveAttribute("aria-pressed", "true");
   await settings.getByTestId("agent-rules").locator("summary").click();

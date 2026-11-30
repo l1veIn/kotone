@@ -1,5 +1,5 @@
 //! 游戏场景工具（ADR 014 第 5 步）：`game.list` / `game.focus` / `game.launch` / `game.close`，
-//! 以及按游戏配置的“允许自动化输入”开关检查自动化程序。
+//! 以及按权限表里按游戏的“允许自动化输入”（ADR 059）检查自动化程序。
 //!
 //! - 游戏 = 一个有 `processNames` 的游戏配置；通用配置匹配任何进程，不算“在运行”；
 //! - 从不操作 Kotone 自己的窗口；关闭只发普通的关闭请求，从不强制结束进程；
@@ -58,6 +58,7 @@ fn find_game(id: &str) -> Result<GameProfile, String> {
 pub fn list() -> Result<Value, String> {
     let all = all_windows()?;
     let detected = games::detect(None);
+    let table = kotone_core::permissions::store::table();
     let games: Vec<Value> = profile::list()
         .iter()
         .map(|game| {
@@ -69,7 +70,8 @@ pub fn list() -> Result<Value, String> {
                 "running": !windows.is_empty(),
                 "foreground": windows.iter().any(|w| w.foreground),
                 "windows": windows.iter().take(5).map(|w| window_json(w)).collect::<Vec<_>>(),
-                "allowAutomationInput": game.allow_automation_input,
+                // 按游戏的规则以权限表为准（ADR 059 第 3 期），不读游戏配置里的旧字段
+                "allowAutomationInput": table.games.get(&game.id).map_or(true, |rules| rules.automation_input),
                 "canLaunch": !game.launch_path.trim().is_empty()
                     || installed_match(&detected, game).is_some(),
             })
@@ -265,25 +267,40 @@ pub fn input_allowed(process_name: Option<&str>) -> Result<(), String> {
     let Some(name) = process_name else {
         return Ok(());
     };
-    check_input(&profile::list(), name)
+    check_input_in(
+        &kotone_core::permissions::store::table(),
+        &profile::list(),
+        name,
+    )
 }
 
+/// [`check_input_in`]，表里只有这几份游戏配置导入的规则（测试、快照）。
+#[cfg(test)]
 pub(crate) fn check_input(profiles: &[GameProfile], process_name: &str) -> Result<(), String> {
-    use kotone_core::permissions::{Decision, Request, Scope, Table};
+    let table = kotone_core::permissions::Table::default().import_games(profiles);
+    check_input_in(&table, profiles, process_name)
+}
+
+/// 照这张权限表（按游戏的规则以表为准，ADR 059 第 3 期）判自动化程序能不能对这个进程按键。
+pub(crate) fn check_input_in(
+    table: &kotone_core::permissions::ScopedTable,
+    profiles: &[GameProfile],
+    process_name: &str,
+) -> Result<(), String> {
+    use kotone_core::permissions::{Decision, Request, Scope};
     let Some(game) = profile::find_by_process(profiles, process_name) else {
         return Ok(());
     };
     // 程序自己按键只看游戏范围（不看调用方那一行），谁的程序都一样
     let program =
         kotone_core::catalog::Caller::automation("program", kotone_core::catalog::Author::Player);
-    let table = Table::default().with_games(profiles);
     match table.decide(
         &program,
         &Request::program_builtin(),
         Some(&Scope::game(&game.id)),
     ) {
         Decision::Deny { .. } => Err(format!(
-            "「{}」设置为不允许自动化输入，自动化没有启动（可以在「游戏适配」里打开）",
+            "「{}」设置为不允许自动化输入，自动化没有启动（去「设置 → 权限」里改）",
             game.display_name
         )),
         _ => Ok(()),
@@ -357,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn automation_input_follows_the_matching_profile() {
+    fn automation_input_follows_the_permission_table_row_of_the_matching_game() {
         let mut lol = GameProfile::builtin_lol();
         let generic = GameProfile::builtin_generic();
         assert!(check_input(&[lol.clone(), generic.clone()], "League of Legends.exe").is_ok());

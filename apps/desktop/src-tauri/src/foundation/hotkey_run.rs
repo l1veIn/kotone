@@ -185,7 +185,7 @@ async fn call(app: &AppHandle, binding: &Binding) -> Result<String, String> {
         // 插件登记的预设没有确认这一步（条目里没有 id）
         CustomState::NeedsConfirm(reason) if binding.id().is_none() => {
             return Err(format!(
-                "{reason}：热键上没法每次问，去她的「权限」里改成允许"
+                "{reason}：热键上没法每次问，去「设置 → 权限」里改成允许"
             ))
         }
         CustomState::NeedsConfirm(reason) => {

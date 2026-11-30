@@ -67,7 +67,7 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
             },
             Def {
                 name: TOOL_GAME_LIST,
-                description: "Game profiles with whether each game is running (a visible top-level window of one of its processNames) and in front: id, name, processNames, running, foreground, windows [{title, process, minimized, foreground}], allowAutomationInput (false = automation programs refuse to press keys in this game), canLaunch (a launch path is set). The generic profile matches any process and is never reported as running. Window titles come from other programs.",
+                description: "Game profiles with whether each game is running (a visible top-level window of one of its processNames) and in front: id, name, processNames, running, foreground, windows [{title, process, minimized, foreground}], allowAutomationInput (the game's row in Settings → Permissions: false = automation programs, her game.act and external Agents can't press keys in this game), canLaunch (a launch path is set). The generic profile matches any process and is never reported as running. Window titles come from other programs.",
                 side_effects: &[],
                 egress: "none",
                 input: none(),

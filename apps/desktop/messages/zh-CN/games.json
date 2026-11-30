@@ -56,9 +56,6 @@
   "game_profile_process_count": "适配 {count} 个进程",
   "game_profile_all_windows": "适用于所有窗口",
   "game_profile_hotword_count": "热词 {count} 个",
-  "game_profile_no_automation_input": "不允许自动化输入",
-  "game_profile_computer_use_allowed": "可直接操作",
-  "game_profile_computer_use_denied": "不许操作",
   "game_profile_collapse": "收起",
   "game_profile_edit": "编辑",
   "game_package_export_title": "导出 .zip 配置包（可编辑成别的游戏后重新导入）",
@@ -84,7 +81,7 @@
   "game_companion_notes_help": "陪玩时会把这段说明连同聊天截图的文字一起交给 AI；游戏适配写在这里，不需要为每个游戏写规则。",
   "game_companion_notes_chat_region": "已记住聊天框位置，可在「{name} → 唤醒 → 快捷指令」里改回整窗识别。",
   "game_allow_automation_input": "允许自动化输入",
-  "game_allow_automation_input_desc": "关掉后，自动化程序不会对这个游戏按键、点鼠标。",
+  "game_allow_automation_input_desc": "关掉后，谁都不能往这个游戏里按键、点鼠标：自动化程序、她看画面操作、外部 Agent 都不行。",
   "game_computer_use_label": "让{companion}操作",
   "game_computer_use_help": "一边看画面一边点鼠标、按键（例如帮你找背包里的东西），右下角提示“正在操作 · 按 Esc 停止”。按 Esc（不会传给游戏）、Ctrl+Shift+F12 或说“停下”都能停。有反作弊的游戏能不能用模拟点击，请自己判断。",
   "game_launch_path": "启动路径",
@@ -449,5 +446,7 @@
   "game_catalog_unavailable": "暂时无法读取本机游戏，可以重新检测。",
   "game_catalog_current": "当前配置",
   "game_catalog_default": "无专属配置",
-  "game_catalog_terms": "自定义词汇"
+  "game_catalog_terms": "自定义词汇",
+  "game_permissions_moved": "“允许自动化输入”“让{companion}操作”挪到了「设置 → 权限」。",
+  "game_permissions_open": "去改"
 }

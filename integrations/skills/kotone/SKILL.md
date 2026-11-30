@@ -90,12 +90,12 @@ An automation is a small sandboxed Luau program (or a delayed speak = a reminder
 - `automation.run {"source": "every(1000, function() key(\"Q\") end)", "name": "连按Q"}` — an ad-hoc program. **Explain what it will do and get the user's OK before running a program you wrote**; then offer to save it with `automation.save`.
 - Optional `delaySeconds` / `at` schedule it (≤ 7 days); runs happen at most once, are never retried, missed runs are dropped, and a run bound to a window that has closed fails.
 - `automation.runs` (pending, running, recent), `automation.stop {"id": …}` (or no id: stop all programs). The user can always stop with the stop hotkey (default Ctrl+Shift+F12) or the tray menu. The end of every run arrives as an `automation.finished` event.
-- Programs cannot read files, use the network or copy screen text into input. A game whose profile has `allowAutomationInput: false` refuses programs.
+- Programs cannot read files, use the network or copy screen text into input. A game the user set to no automation input in Settings → Permissions (`allowAutomationInput: false` in `game.list`) refuses programs, `game.act` and you.
 
 ## Games
 
 - `kotone.state` — what Kotone is doing right now, read-only: `playing` (games running: `game`, `focused`, `phase`, `match`, `sinceUnixMs`), `hearing` (`ready`, who is `listening`); `working` and `plugins` are empty for now. Details of a game come from `game.state`.
-- `game.list` — game profiles with `running`, `foreground`, windows, `allowAutomationInput`, `canLaunch`.
+- `game.list` — game profiles with `running`, `foreground`, windows, `allowAutomationInput` (from Settings → Permissions), `canLaunch`.
 - `game.focus {"profileId": "lol"}` (or `processName` / `titleContains`) — bring the game to the front before reading the screen, running an automation or typing.
 - `game.launch {"profileId": …}` — open it with the launch path the user set in the profile; **ask first**. `game.close {"profileId": …}` — a normal close request (the game may ask to confirm); **ask first**.
 - Look and act step by step (screens that change every time, so no program can be written in advance): `game.look` (optional `zoom`) → numbered screenshot of the foreground game + `elements [{id, text, box}]`; then `game.act {"observationId": …, "actions": [{"action": "left_click", "element": 3}, {"action": "key", "text": "i"}, …]}` (1-20 Anthropic computer-use actions, coordinates in screenshot pixels; pass `--timeout-ms 30000`). The player can stop it with Esc (or the stop hotkey / voice): `stopReason: cancelled` — **do not retry then; wait for the user**. **Ask the user before acting in their game**; games set to "不让琴音操作" refuse (which games may be operated is the user\'s call).

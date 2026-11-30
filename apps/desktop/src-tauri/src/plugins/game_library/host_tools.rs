@@ -74,6 +74,7 @@ pub(crate) fn profile_player_only(
             let before = kotone_core::profile::get(&profile.id);
             kotone_core::permissions::profile_change_violation(
                 caller,
+                &kotone_core::permissions::store::table(),
                 before.as_ref(),
                 Some(&profile),
             )
@@ -81,7 +82,12 @@ pub(crate) fn profile_player_only(
         c::TOOL_PROFILES_DELETE => {
             let id = args.get("id")?.as_str()?;
             let before = kotone_core::profile::get(id);
-            kotone_core::permissions::profile_change_violation(caller, before.as_ref(), None)
+            kotone_core::permissions::profile_change_violation(
+                caller,
+                &kotone_core::permissions::store::table(),
+                before.as_ref(),
+                None,
+            )
         }
         _ => None,
     }
@@ -113,6 +119,7 @@ pub(crate) async fn invoke(
             let before = kotone_core::profile::get(&id);
             if let Some(reason) = kotone_core::permissions::profile_change_violation(
                 caller,
+                &kotone_core::permissions::store::table(),
                 before.as_ref(),
                 Some(&profile),
             ) {
@@ -125,9 +132,12 @@ pub(crate) async fn invoke(
         c::TOOL_PROFILES_DELETE => {
             let IdArgs { id } = parse(tool, args)?;
             let before = kotone_core::profile::get(&id);
-            if let Some(reason) =
-                kotone_core::permissions::profile_change_violation(caller, before.as_ref(), None)
-            {
+            if let Some(reason) = kotone_core::permissions::profile_change_violation(
+                caller,
+                &kotone_core::permissions::store::table(),
+                before.as_ref(),
+                None,
+            ) {
                 return Err(HostError::PlayerOnly(format!("没有删除：{reason}")));
             }
             let outcome = crate::delete_profile(id)?;

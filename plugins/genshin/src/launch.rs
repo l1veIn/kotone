@@ -188,9 +188,16 @@ pub fn args(request: &Request) -> Vec<String> {
 
 /// 原神允不允许自动化输入（游戏配置的开关；找不到原神的配置时和本体一样算允许，`game_tools::check_input`）。
 pub fn automation_allowed(profiles: &[GameProfile]) -> Result<(), String> {
-    use kotone_core::permissions::{Decision, Request, Scope, Table};
-    // 照权限表这个游戏的规则（`game:<id>` 的“允许自动化输入”，ADR 059）：BetterGI 是插件带的外部程序，替你按键
-    let table = Table::default().with_games(profiles);
+    automation_allowed_in(&kotone_core::permissions::store::table(), profiles)
+}
+
+/// [`automation_allowed`]，照给定的权限表（测试）。
+pub fn automation_allowed_in(
+    table: &kotone_core::permissions::ScopedTable,
+    profiles: &[GameProfile],
+) -> Result<(), String> {
+    use kotone_core::permissions::{Decision, Request, Scope};
+    // 照权限表这个游戏的规则（`game:<id>` 的“允许自动化输入”，以表为准，ADR 059 第 3 期）：BetterGI 是插件带的外部程序，替你按键
     let genshin = kotone_core::catalog::Caller::plugin("genshin");
     let blocked = GAME_PROCESSES.iter().find_map(|exe| {
         kotone_core::profile::find_by_process(profiles, exe).filter(|p| {
@@ -206,7 +213,7 @@ pub fn automation_allowed(profiles: &[GameProfile]) -> Result<(), String> {
     });
     match blocked {
         Some(game) => Err(format!(
-            "「{}」的游戏配置设成了不允许自动化输入。BetterGI 会替你操作游戏的键盘鼠标，要先在「游戏适配」里打开“允许自动化输入”",
+            "「{}」在「设置 → 权限」里设成了不允许自动化输入。BetterGI 会替你操作游戏的键盘鼠标，要先去「设置 → 权限」里打开“允许自动化输入”",
             game.display_name
         )),
         None => Ok(()),
@@ -338,15 +345,20 @@ mod tests {
 
     /// “允许自动化输入”关着时拒绝；开着、找不到原神的配置时照常。
     #[test]
-    fn automation_input_follows_the_genshin_profile() {
+    fn automation_input_follows_the_permission_table_row_of_genshin() {
+        // 照权限表（ADR 059 第 3 期以表为准）；表里没有原神时照游戏配置导入，所以这里还是改游戏配置的字段
+        let allowed = |profiles: &[GameProfile]| {
+            let table = kotone_core::permissions::Table::default().import_games(profiles);
+            automation_allowed_in(&table, profiles)
+        };
         let mut genshin = GameProfile::builtin_genshin();
-        assert!(automation_allowed(std::slice::from_ref(&genshin)).is_ok());
+        assert!(allowed(std::slice::from_ref(&genshin)).is_ok());
         assert!(
-            automation_allowed(&[GameProfile::builtin_lol()]).is_ok(),
+            allowed(&[GameProfile::builtin_lol()]).is_ok(),
             "没有原神的配置"
         );
         genshin.allow_automation_input = false;
-        let err = automation_allowed(&[GameProfile::builtin_lol(), genshin]).unwrap_err();
+        let err = allowed(&[GameProfile::builtin_lol(), genshin]).unwrap_err();
         assert!(
             err.contains("允许自动化输入") && err.contains("原神"),
             "{err}"

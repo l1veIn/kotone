@@ -118,7 +118,7 @@ pub(crate) fn state(settings: &Settings, catalog: &Catalog, binding: &Binding) -
         Standing::Run => CustomState::Ready,
         Standing::Confirm { reason } => CustomState::NeedsConfirm(format!("{reason}（{tool}）")),
         Standing::Refused { reason } => {
-            CustomState::Blocked(format!("{reason}：去她的「权限」里改（{tool}）"))
+            CustomState::Blocked(format!("{reason}：去「设置 → 权限」里改（{tool}）"))
         }
     }
 }
@@ -173,7 +173,7 @@ pub(crate) fn confirm_hotkey(app: AppHandle, id: String) -> Result<Settings, Str
     match hotkey_standing(&current.agent.permissions, entry, &args, None) {
         Standing::Run => return Ok(current),
         Standing::Refused { reason } => {
-            return Err(format!("{reason}：先去她的「权限」里改，再回来确认"))
+            return Err(format!("{reason}：先去「设置 → 权限」里改，再回来确认"))
         }
         Standing::Confirm { .. } => {}
     }

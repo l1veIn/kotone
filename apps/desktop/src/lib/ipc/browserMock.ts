@@ -1864,3 +1864,53 @@ const mockModelSecrets = new Set<string>();
 export async function modelSecretSaved(modelId: string): Promise<boolean> {
   return mockModelSecrets.has(modelId);
 }
+
+// ---------- 「设置 → 权限」（ADR 059 第 3 期）：界面预览用的一张表 ----------
+// 数字照后端默认设置下真实判断数出来的样子写（她：只读全允许，动本机、对外按工具，动游戏先问；外部 Agent：只读允许、别的先问）。
+
+type MockRule = "allow" | "ask" | "deny";
+const mockPermissions = {
+  games: {} as Record<string, { automationInput: boolean; act: MockRule }>,
+  sites: ["music.163.com", "cn.bing.com"],
+  external: [{ connection: "c-0123456789ab", agent: "Claude Code", fullTrust: false, lastSeenMs: 1_800_000_000_000, kept: false }],
+};
+const mockCounts = (allow: number, ask: number, deny = 0, scoped = 0) => ({ allow, ask, deny, scoped });
+
+export async function permissionsOverview() {
+  const companion = mock.settings.agent?.permissions ?? { mode: "default", rules: {} };
+  const automation = (caller: string) => ({
+    caller, note: "saved",
+    effects: { read: mockCounts(20, 0), local: mockCounts(14, 9), game: mockCounts(0, 0, 0, 1), external: mockCounts(3, 5) },
+  });
+  return clone({
+    rows: [
+      { caller: "companion", note: null, effects: { read: mockCounts(42, 0), local: mockCounts(30, 25), game: mockCounts(0, 2, 0, 1), external: mockCounts(11, 8, 0, 1) } },
+      automation("automationPlayer"), automation("automationCompanion"), automation("automationPlugin"),
+      { caller: "externalAgent", note: null, effects: { read: mockCounts(40, 0), local: mockCounts(1, 38), game: mockCounts(0, 2, 0, 1), external: mockCounts(1, 9) } },
+    ],
+    companion,
+    games: mock.profiles.map((p) => ({
+      id: p.id, name: p.displayName,
+      // 以表为准：没设过的游戏是默认（允许自动化输入、先问），不读游戏配置里的旧字段
+      ...(mockPermissions.games[p.id] ?? { automationInput: true, act: "ask" }),
+    })),
+    sites: mockPermissions.sites,
+  });
+}
+
+export async function permissionsSetGame(args: { id: string; automationInput: boolean; act: MockRule }) {
+  mockPermissions.games[args.id] = { automationInput: args.automationInput, act: args.act };
+}
+
+export async function permissionsRevokeSite(args: { site: string }) {
+  mockPermissions.sites = mockPermissions.sites.filter((s) => s !== args.site);
+}
+
+export async function permissionsExternalAgents() {
+  return clone(mockPermissions.external);
+}
+
+export async function permissionsSetExternalTrust(args: { connection: string; agent: string; trusted: boolean }) {
+  const row = mockPermissions.external.find((r) => r.connection === args.connection);
+  if (row) row.fullTrust = args.trusted;
+}

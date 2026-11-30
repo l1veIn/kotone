@@ -24,7 +24,7 @@ fn in_lol(table: &ScopedTable, caller: &Caller) -> Decision {
 #[test]
 fn the_player_decides_per_game() {
     let her = Caller::companion();
-    let ask = Table::default().with_games(&[lol("{}")]);
+    let ask = Table::default().import_games(&[lol("{}")]);
     assert_eq!(lol("{}").computer_use, ComputerUse::Ask);
     // 先问：她照她那一行（默认要问“会在游戏里操作鼠标键盘”）
     assert_eq!(
@@ -33,13 +33,13 @@ fn the_player_decides_per_game() {
             reason: "会在游戏里操作鼠标键盘".into()
         }
     );
-    let allow = Table::default().with_games(&[lol(r#"{"computerUse": "allow"}"#)]);
+    let allow = Table::default().import_games(&[lol(r#"{"computerUse": "allow"}"#)]);
     assert_eq!(in_lol(&allow, &her), Decision::Allow);
-    let deny = Table::default().with_games(&[lol(r#"{"computerUse": "deny"}"#)]);
+    let deny = Table::default().import_games(&[lol(r#"{"computerUse": "deny"}"#)]);
     assert!(
         matches!(in_lol(&deny, &her), Decision::Deny { reason } if reason.contains("不许操作"))
     );
-    let no_input = Table::default().with_games(&[lol(
+    let no_input = Table::default().import_games(&[lol(
         r#"{"computerUse": "allow", "allowAutomationInput": false}"#,
     )]);
     assert!(matches!(
@@ -58,7 +58,7 @@ fn the_player_decides_per_game() {
 /// 范围里的规则：禁止谁调都拒（外部 Agent、热键真按的时候也查）；“一直允许”只对她；她那一行的禁止、只读模式压过范围里的允许。
 #[test]
 fn game_rules_deny_everyone_but_only_let_her_through() {
-    let allow = Table::default().with_games(&[lol(r#"{"computerUse": "allow"}"#)]);
+    let allow = Table::default().import_games(&[lol(r#"{"computerUse": "allow"}"#)]);
     assert!(matches!(
         in_lol(&allow, &Caller::hotkey()),
         Decision::Ask { .. }
@@ -67,7 +67,7 @@ fn game_rules_deny_everyone_but_only_let_her_through() {
         in_lol(&allow, &Caller::tool_service()),
         Decision::Ask { .. }
     ));
-    let deny = Table::default().with_games(&[lol(r#"{"computerUse": "deny"}"#)]);
+    let deny = Table::default().import_games(&[lol(r#"{"computerUse": "deny"}"#)]);
     for caller in [
         Caller::companion(),
         Caller::Companion { background: true },
@@ -81,7 +81,7 @@ fn game_rules_deny_everyone_but_only_let_her_through() {
     }
     let mut denied = Policy::default();
     denied.rules.insert(GAME_ACT.into(), Rule::Deny);
-    let table = Table::with_companion(denied).with_games(&[lol(r#"{"computerUse": "allow"}"#)]);
+    let table = Table::with_companion(denied).import_games(&[lol(r#"{"computerUse": "allow"}"#)]);
     assert_eq!(
         in_lol(&table, &Caller::companion()),
         Decision::Deny {
@@ -92,7 +92,7 @@ fn game_rules_deny_everyone_but_only_let_her_through() {
         mode: Mode::ReadOnly,
         ..Default::default()
     })
-    .with_games(&[lol(r#"{"computerUse": "allow"}"#)]);
+    .import_games(&[lol(r#"{"computerUse": "allow"}"#)]);
     assert!(matches!(
         in_lol(&read_only, &Caller::companion()),
         Decision::Deny { .. }
@@ -107,13 +107,13 @@ fn programs_press_keys_unless_the_game_says_no() {
         mode: Mode::ReadOnly,
         ..Default::default()
     });
-    let on = read_only.clone().with_games(&[lol("{}")]);
+    let on = read_only.clone().import_games(&[lol("{}")]);
     let builtin = Request::program_builtin();
     assert_eq!(
         on.decide(&program, &builtin, Some(&Scope::game("lol"))),
         Decision::Allow
     );
-    let off = read_only.with_games(&[lol(r#"{"allowAutomationInput": false}"#)]);
+    let off = read_only.import_games(&[lol(r#"{"allowAutomationInput": false}"#)]);
     for caller in [program, Caller::plugin("genshin")] {
         assert!(matches!(
             off.decide(&caller, &builtin, Some(&Scope::game("lol"))),
@@ -210,7 +210,7 @@ fn external_agents_ask_unless_fully_trusted() {
         ),
         Decision::Ask { .. }
     ));
-    let table = table.with_games(&[lol(r#"{"computerUse": "deny"}"#)]);
+    let table = table.import_games(&[lol(r#"{"computerUse": "deny"}"#)]);
     assert!(matches!(in_lol(&table, &claude), Decision::Deny { .. }));
 }
 
@@ -345,15 +345,34 @@ fn existing_settings_are_read_into_the_new_table() {
         std::fs::read_to_string(dir.join(store::OLD_SITES_FILE)).unwrap(),
         sites
     );
-    // 第 1 期界面还在原来的地方改：她的权限、两个开关照原来的刷新进新表
+    // 她那一行照 config.json 刷新（「设置 → 权限」页改的就是它）；两个开关第 3 期起以新表为准（ADR 059 第 3 期，
+    // 原来这里断言“照游戏配置刷新”：页面挪好以后游戏配置里的旧字段不再读）
     let mut changed = table.companion.clone();
     changed.rules.insert("settings.update".into(), Rule::Ask);
-    let profiles = vec![lol("{}"), GameProfile::builtin_generic()];
+    let mut zzz = GameProfile::builtin_zzz();
+    zzz.computer_use = ComputerUse::Deny;
+    let profiles = vec![lol("{}"), GameProfile::builtin_generic(), zzz];
     let now = store::current_in(dir, &changed, &profiles);
     assert_eq!(now.companion.rules["settings.update"], Rule::Ask);
-    assert!(now.games["lol"].automation_input);
-    assert!(!now.games.contains_key("cs2"));
+    assert!(
+        !now.games["lol"].automation_input,
+        "游戏配置里改回去不算：以表为准"
+    );
+    assert_eq!(now.games["cs2"].act, Rule::Allow, "游戏配置没了，规则留着");
+    // 表里还没有的（新建的、导入别人的配置包的）按默认，游戏配置里的旧字段只在第一次建表时导入（ADR 059 第 3 期审查后）
+    assert_eq!(
+        now.games["zzz"].act,
+        Rule::Ask,
+        "表里还没有的按默认，不照旧字段"
+    );
+    assert!(now.games["zzz"].automation_input);
     assert!(now.site_approved("example.com"), "网站还在");
+    // 玩家在页面上改：只写新表
+    store::set_game_in(dir, "lol", "英雄联盟", true, Rule::Deny, &profiles);
+    let now = store::current_in(dir, &changed, &profiles);
+    assert!(now.games["lol"].automation_input);
+    assert_eq!(now.games["lol"].act, Rule::Deny);
+    assert!(matches!(in_lol(&now, &her), Decision::Deny { .. }));
     let written: Table =
         serde_json::from_str(&std::fs::read_to_string(dir.join(store::FILE)).unwrap()).unwrap();
     assert_eq!(written, *now);
@@ -424,8 +443,8 @@ fn untrusted_sources_are_written_down_and_marked() {
         .any(|(what, _)| what.contains("第三方插件")));
 }
 
-/// 游戏配置里的两个开关是权限表里的规则：她、外部 Agent、自动化经 `profiles.save` / `profiles.delete` 改动它们都拒，玩家自己改照旧；
-/// 别的字段照常能改。
+/// 游戏配置里的两个旧字段：她、外部 Agent、自动化经 `profiles.save` 把它们改成既不是存着的、也不是表里的值都拒；原样带回、
+/// 改成和表一样的照常；玩家自己改照旧；删配置不拦（表里的规则还在）。规则对照的是表（ADR 059 第 3 期审查后）。
 #[test]
 fn only_the_player_changes_the_per_game_switches() {
     let others = [
@@ -439,25 +458,62 @@ fn only_the_player_changes_the_per_game_switches() {
     let no_input = lol(r#"{"allowAutomationInput": false}"#);
     let mut renamed = stored.clone();
     renamed.companion_notes = "聊天在左下角".into();
+    // 表里英雄联盟是默认（先问、允许输入）
+    let table = Table::default()
+        .import_games(std::slice::from_ref(&stored))
+        .into_table();
     for caller in &others {
         for changed in [&allowed, &no_input] {
             assert!(
-                profile_change_violation(caller, Some(&stored), Some(changed)).is_some(),
+                profile_change_violation(caller, &table, Some(&stored), Some(changed)).is_some(),
                 "{caller:?}"
             );
-            // 改回去也算改
-            assert!(profile_change_violation(caller, Some(changed), Some(&stored)).is_some());
-            // 设过非默认值的配置不能删
-            assert!(profile_change_violation(caller, Some(changed), None).is_some());
+            // 新建一份写着非默认值的配置也拒（表里没有这个游戏 = 默认）
+            assert!(
+                profile_change_violation(caller, &Table::default(), None, Some(changed)).is_some()
+            );
         }
-        assert!(profile_change_violation(caller, Some(&stored), Some(&renamed)).is_none());
-        assert!(profile_change_violation(caller, Some(&stored), None).is_none());
-        // 新建：照默认比
-        assert!(profile_change_violation(caller, None, Some(&stored)).is_none());
-        assert!(profile_change_violation(caller, None, Some(&allowed)).is_some());
+        assert!(profile_change_violation(caller, &table, Some(&stored), Some(&renamed)).is_none());
+        // 删配置不拦：表里的规则还在
+        assert!(profile_change_violation(caller, &table, Some(&allowed), None).is_none());
+        assert!(profile_change_violation(caller, &table, None, Some(&stored)).is_none());
     }
-    assert!(profile_change_violation(&Caller::Player, Some(&stored), Some(&allowed)).is_none());
-    assert!(profile_change_violation(&Caller::Player, Some(&no_input), None).is_none());
+    // 玩家在页面上把英雄联盟设成“一直允许”以后：游戏配置里的旧字段还写着“先问”，原样带回照常存；写成和表一样的也照常
+    let mut page = table.clone();
+    page.set_game("lol", "League of Legends", true, Rule::Allow);
+    for caller in &others {
+        assert!(profile_change_violation(caller, &page, Some(&stored), Some(&renamed)).is_none());
+        assert!(profile_change_violation(caller, &page, Some(&stored), Some(&allowed)).is_none());
+        assert!(profile_change_violation(caller, &page, Some(&stored), Some(&no_input)).is_some());
+    }
+    assert!(
+        profile_change_violation(&Caller::Player, &table, Some(&stored), Some(&allowed)).is_none()
+    );
+}
+
+/// 导入别人的配置包、新建配置：旧字段不导进权限表，新游戏按默认（只在第一次建表时导入一次）。
+#[test]
+fn a_new_profile_never_brings_its_old_switches_into_the_table() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let first = vec![
+        GameProfile::builtin_generic(),
+        lol(r#"{"computerUse": "allow"}"#),
+    ];
+    // 第一次建表：照旧字段导入一次
+    let table = store::current_in(dir, &Policy::default(), &first);
+    assert_eq!(table.games["lol"].act, Rule::Allow);
+    // 之后来了一份带 computerUse: allow、不许自动化输入的新配置（导入的配置包）
+    let mut imported = GameProfile::builtin_zzz();
+    imported.id = "imported-pack".into();
+    imported.computer_use = ComputerUse::Allow;
+    imported.allow_automation_input = false;
+    let mut now = first.clone();
+    now.push(imported);
+    let table = store::current_in(dir, &Policy::default(), &now);
+    assert_eq!(table.games["imported-pack"].act, Rule::Ask, "新游戏按默认");
+    assert!(table.games["imported-pack"].automation_input);
+    assert_eq!(table.games["lol"].act, Rule::Allow, "表里已有的不动");
 }
 
 /// 只在这次运行里有效的完全信任（进程随机生成的连接）：取表时有，文件里没有。

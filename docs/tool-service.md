@@ -112,7 +112,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 - **问玩家**：Kotone 弹出伙伴那张确认卡片（`kotone://agent-ask`，带 `external`），放在窗口右下角的浮层里，哪一页都看得到；写明哪个外部 Agent、要做什么（工具的中文名和工具名）、参数（一行摘要，点“看全部参数”展开全文，可滚动；程序源码按代码块显示）。玩家选“允许”“这次连接都允许”（这条连接上同一个工具不再问）“拒绝”。调用一直等着，最多 60 秒（`limits.permissionAskTimeoutMs`）；先查完请求本身（`timeoutMs`、参数是对象）再问，等的时间不算在 `timeoutMs` 里（客户端 `ToolClient` 的超时多留 60 秒）。没回答、或者 Kotone 这时没法问（还没准备好）都算没回答。一条连接同时最多挂 2 张卡片，再多的直接 `BUSY`。主窗口藏着的时候玩家看不到卡片（不为它把窗口拉出来）。
 - **连接**：`kotone.exe mcp` 一个进程一条连接：启动时生成一个随机的连接凭证（只在内存里），每次调用放在 HTTP 头 `X-Kotone-Connection`；它在 `initialize` 里报的 `clientInfo.name` 放在 `X-Kotone-Agent`（UTF-8 按 `%XX` 写）。Kotone 只记凭证算出来的连接编号（`c-` 加 12 位十六进制），“完全信任”“这次连接都允许”都认编号，不认名字：冒用同一个名字的另一条连接不继承。没带凭证的（一次性的 `kotone-cli tools call`）每次调用算一条新连接，名字是“未知外部 Agent”；命令行设了环境变量 `KOTONE_AGENT_CONNECTION`（至少 32 个字的随机串）就用它当这条连接的凭证（`KOTONE_AGENT_NAME` 是名字），一次一次的调用算同一条连接，`kotone.exe mcp` 也认它（请求里带 `X-Kotone-Connection-Kept: 1`）。怎么认出“同一个外部 Agent 的下一次连接”是 ADR 064 的事；按连接还是按名字认信任，待玩家定。
 - **信任能保留多久**：“这次连接都允许”只在内存里，连接断了或 Kotone 重启就没了。“完全信任”：进程随机生成凭证的连接（`kotone.exe mcp` 默认这样）只在这次 Kotone 运行里有效、不写盘——那个进程没了，这条连接就不会再来；用 `KOTONE_AGENT_CONNECTION` 给了固定凭证的连接，完全信任写进 `permissions.json`，Kotone 重启后还在，直到玩家取消。只在调试版、设了 `KOTONE_HOME` 的隔离实例里，启动 Kotone 时环境里的 `KOTONE_AGENT_CONNECTION` 那条连接算完全信任（手动真机测试用，见 `scripts/manual-e2e/README.md`），发布版没有这一条。
-- **只有玩家能改的**：权限表本身、插件的信任、外部 Agent 的完全信任。`settings.update` 碰 `agent.permissions` 或 `plugins.<id>.settings.trusted`（或把它们的上一层整个改掉），除了玩家谁调都直接 `PERMISSION_DENIED`（`player-only`），不问；完全信任不在设置里，`settings.update` 本来碰不到。游戏配置里还存着的两个开关（`computerUse`、`allowAutomationInput`，第 3 期挪进「设置 → 权限」以前）也是权限：`profiles.save` 改了它们、`profiles.delete` 删掉设过非默认值的配置，除了玩家谁调都 `PERMISSION_DENIED`（`player-only`）。
+- **只有玩家能改的**：权限表本身、插件的信任、外部 Agent 的完全信任。`settings.update` 碰 `agent.permissions` 或 `plugins.<id>.settings.trusted`（或把它们的上一层整个改掉），除了玩家谁调都直接 `PERMISSION_DENIED`（`player-only`），不问；完全信任不在设置里，`settings.update` 本来碰不到。游戏配置里的两个旧字段（`computerUse`、`allowAutomationInput`：规则以权限表为准，表里还没有这个游戏时照它们导入一次）也算权限：`profiles.save` 改了它们、`profiles.delete` 删掉设过非默认值的配置，除了玩家谁调都 `PERMISSION_DENIED`（`player-only`）。
 - **拒绝时**：工具返回 `PERMISSION_DENIED`，`message` 是给 Agent 的一句话，`details.why` 是 `rule` / `denied` / `no-answer` / `player-only`。Agent 不要换个工具或参数重试同一件事：`denied` 先问用户想怎么做；`no-answer` 告诉用户想做什么、等用户在场再试，或请用户把这条连接设成完全信任；`rule`、`player-only` 告诉用户在哪里改，只有用户能改。
 
 ### 错误码
@@ -312,7 +312,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 
 | 工具 | 参数 | 结果要点 |
 | --- | --- | --- |
-| `game.list` | 无 | `games[]`：`id`、`name`、`processNames`、`running`、`foreground`、`windows[]`（`title`、`process`、`minimized`、`foreground`，最多 5 个）、`allowAutomationInput`、`canLaunch`。窗口标题来自别的程序，按数据对待 |
+| `game.list` | 无 | `games[]`：`id`、`name`、`processNames`、`running`、`foreground`、`windows[]`（`title`、`process`、`minimized`、`foreground`，最多 5 个）、`allowAutomationInput`（「设置 → 权限」里这个游戏那一行：`false` 时自动化程序、她的 `game.act`、外部 Agent 都不能往这个游戏按键，ADR 059）、`canLaunch`。窗口标题来自别的程序，按数据对待 |
 | `game.focus` | `profileId`，或 `processName` / `titleContains`（至少一个） | 把匹配的窗口切到前台（最小化的先还原），之后 `automation.run`、`companion.read_chat`、打字都作用于它。找不到或系统不允许切换时报错，不猜。副作用 `focuses-window` |
 | `game.launch` | `profileId` 或 `installedId` | 用游戏配置里的**启动路径**（程序、快捷方式、`steam://` 之类的启动器链接，或带引号的程序加参数）打开；没填时用本机检测到的对应游戏（`game.installed`）；也可以直接给已安装游戏的 ID。有反作弊的游戏走平台启动器，部分启动器会让 Windows 弹管理员授权。已在运行时什么都不做（`alreadyRunning: true`）。立即返回，窗口出现可能要一会儿（用 `game.list` 看）。副作用 `launches-program` |
 | `game.installed` | `query`（可选） | 本机装了哪些游戏：只读注册表和启动器清单、不扫全盘（Steam、英雄联盟国服 / Riot、米哈游 HoYoPlay、Epic、WeGame），每项 `id`、`name`、`source`、`installDir`、`launch`（可填进启动路径的命令）、`processNames`、`needsAdmin`；给 `query` 时按名字筛选，并在系统“卸载程序”列表里按名字搜（可能含非游戏）。目录已不存在的丢弃 |
@@ -334,9 +334,9 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `voice_chat.say` | `text`（≤ 200 字） | 用当前语音合成一次，送进虚拟麦克风，玩家自己也听得到。要求游戏语音在运行、语音引擎不是系统语音。副作用 `speaks-to-teammates` |
 | `voice_chat.test` | 无 | 往 CABLE Input 放 1 秒 440 Hz 测试音，同时从 CABLE Output 录回来；`ok`、`peak`、`note`。在游戏语音里时队友会听到一声。副作用 `speaks-to-teammates` |
 
-**让琴音操作**：游戏配置的 `computerUse`：`ask`（缺省，内置 Agent 每段对话先问一次）/ `allow`（一直允许）/ `deny`。哪些游戏能操作由玩家判断，Kotone 不单独区分竞技游戏。外部 Agent 调 `game.act` 照权限表先问玩家（ADR 059 第 2 期，见第 4 节“权限”；“一直允许”只对她），游戏配置的拒绝同样生效（`PERMISSION_DENIED`，`rule`）。Kotone 发出的模拟输入在 `dwExtraInfo` 带标记 `0x4B544E49`（"KTNI"）：`game.act` 自己按的 Esc 照常传给游戏，只有玩家按的 Esc 才算停止。
+**让琴音操作**：「设置 → 权限」按游戏那一行（ADR 059 第 3 期起以权限表为准；以前是游戏配置的 `computerUse`，旧字段还在，只在表里没有这个游戏时导入一次）：`ask`（缺省，内置 Agent 每段对话先问一次）/ `allow`（一直允许）/ `deny`。哪些游戏能操作由玩家判断，Kotone 不单独区分竞技游戏。外部 Agent 调 `game.act` 照权限表先问玩家（ADR 059 第 2 期，见第 4 节“权限”；“一直允许”只对她），游戏配置的拒绝同样生效（`PERMISSION_DENIED`，`rule`）。Kotone 发出的模拟输入在 `dwExtraInfo` 带标记 `0x4B544E49`（"KTNI"）：`game.act` 自己按的 Esc 照常传给游戏，只有玩家按的 Esc 才算停止。
 
-**允许自动化输入**：游戏配置的 `allowAutomationInput`（缺省允许）为 `false` 时，`automation.run` 对这个游戏的用到游戏窗口的程序会被拒绝（安排时检查，带延迟的到点时再检查一次；只说话、推送的程序不看前台，不受影响）；玩家自己的语音打字不受影响。启动路径存在游戏配置的 `launchPath`。
+**允许自动化输入**：「设置 → 权限」按游戏那一行（以前是游戏配置的 `allowAutomationInput`，同上）（缺省允许）为 `false` 时，`automation.run` 对这个游戏的用到游戏窗口的程序会被拒绝（安排时检查，带延迟的到点时再检查一次；只说话、推送的程序不看前台，不受影响）；玩家自己的语音打字不受影响。启动路径存在游戏配置的 `launchPath`。
 
 ### 插件（委托桌面宿主，2026-11-24）
 
@@ -362,7 +362,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | 英雄联盟（数据开关 `control` 操作客户端，**默认关**，要 `client` 也开着） | `lol.client` | `action`：`accept` / `decline` / `pick` / `ban` / `hover`；`champion` | 照 LeagueAkari 经客户端的本机接口接受 / 拒绝对局、选（并锁定）/ 禁 / 亮出英雄。副作用 `controls-game-client`（她默认先问玩家）。有封号风险（LeagueAkari #523） |
 | | `lol.champions`（只给页面） | 无 | 全部英雄的 id 和名字（设置里排自动选 / 禁的顺序） |
 
-**打开页面**：`ui.open {page, params?}` 在 Kotone 窗口里打开一个页面：插件的页面（上面各工具的 `resourceUri`，例如 `ui://kotone/lol/player` 带 `{puuid}`）在聊天旁边的右侧栏；`ui://kotone/settings/<分页>`（models、connections、sound、tuning、appearance、system、browser）打开设置页；`plugins` 打开左侧栏的「插件」；`call`、`reply`、`permissions`、`usage` 打开角色页的唤醒、交互、权限、用量（2026-11-25 从设置搬过去，地址没变）。不会把窗口拉到前面。**不打断玩家正在看的**（2026-11-25）：玩家在聊天页、右侧栏空着（收着、停在“卡片”、“网页”里没开网页）或显示的就是这个插件时直接显示（同一个插件的下一页往上叠，“返回”回到刚才那页），设置页在聊天页时直接跳过去；别的时候不切页、不换掉，放在右侧栏“卡片”最上面、窗口里出一个提示，玩家点“打开”才打开。同一个页面（地址 + 参数）反复打开只算一次。结果：`opened`（已经显示了）、`status`（`shown` / `waiting` = 放在右侧栏等玩家点 / `sent` = 窗口没回话）、`uri`、`title`、`note`（照着告诉玩家的话）。她和外部 Agent 同一条规矩；外部 Agent 调它照权限表（它是动本机的，先问玩家，见第 4 节“权限”）。页面不存在、插件或它要的数据开关关着时报 `INVALID_ARGUMENTS`。
+**打开页面**：`ui.open {page, params?}` 在 Kotone 窗口里打开一个页面：插件的页面（上面各工具的 `resourceUri`，例如 `ui://kotone/lol/player` 带 `{puuid}`）在聊天旁边的右侧栏；`ui://kotone/settings/<分页>`（models、connections、sound、hotkeys、permissions、tuning、appearance、system、browser）打开设置页（`permissions` 是「设置 → 权限」，ADR 059 第 3 期从角色页挪回来）；`plugins` 打开左侧栏的「插件」；`call`、`reply`、`usage` 打开角色页的唤醒、交互、用量（2026-11-25 从设置搬过去，地址没变）。不会把窗口拉到前面。**不打断玩家正在看的**（2026-11-25）：玩家在聊天页、右侧栏空着（收着、停在“卡片”、“网页”里没开网页）或显示的就是这个插件时直接显示（同一个插件的下一页往上叠，“返回”回到刚才那页），设置页在聊天页时直接跳过去；别的时候不切页、不换掉，放在右侧栏“卡片”最上面、窗口里出一个提示，玩家点“打开”才打开。同一个页面（地址 + 参数）反复打开只算一次。结果：`opened`（已经显示了）、`status`（`shown` / `waiting` = 放在右侧栏等玩家点 / `sent` = 窗口没回话）、`uri`、`title`、`note`（照着告诉玩家的话）。她和外部 Agent 同一条规矩；外部 Agent 调它照权限表（它是动本机的，先问玩家，见第 4 节“权限”）。页面不存在、插件或它要的数据开关关着时报 `INVALID_ARGUMENTS`。
 
 ### 她看游戏聊天、测试连接（委托桌面宿主，2026-11-15）
 

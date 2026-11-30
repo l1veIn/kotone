@@ -3,8 +3,11 @@
 //! - **读旧的、写新的、旧文件不删**：新表文件没有（或读不懂）时，从原来的地方导入——她的权限（config.json 的
 //!   `agent.permissions`，第三方插件工具的“总是允许”就是里面的一条“允许”）、游戏配置的“允许自动化输入”“让她操作”、
 //!   浏览器同意过的网站（`browser-sites.json`）——写成新表；原来的文件一个都不删、不改。
-//! - 第 1 期界面还在原来的地方改她的权限和两个开关（第 3 期挪到「设置 → 权限」）：每次取表（[`current`]）都照原来的地方
-//!   刷新这两部分，变了就写回新表；所以这两部分在新表里是一份跟着走的副本。
+//! - **以新表为准**（第 3 期：「设置 → 权限」页）：按游戏的两个开关、同意过的网站、外部 Agent 的完全信任都只在新表里改
+//!   （[`set_game`]、[`revoke_site`]、[`set_external_trust`]）。游戏配置里的旧字段（`allowAutomationInput`、`computerUse`）不再
+//!   读，只在表里还没有这个游戏时导入一次（新建的、从没导入过的），文件里留着不删（降级回旧版本还读得到）。
+//! - 伙伴那一行（模式、按工具的规则）的存放处还是 config.json 的 `agent.permissions`：「设置 → 权限」页改的就是它
+//!   （`agent_set_permissions`），每次取表（[`current`]）照它刷新、写回新表——新表里这一行是跟着走的副本。
 //! - 同意过的网站只记在新表里（[`approve_site`]）：旧的 `browser-sites.json` 只在第一次导入时读，以后不再写。
 //! - 0.2.0 升级时恢复默认是 ADR 072 的事，不在这里。
 
@@ -43,7 +46,7 @@ fn path_in(dir: &Path) -> PathBuf {
 pub fn import(companion: &Policy, profiles: &[GameProfile], old_sites: &Path) -> ScopedTable {
     Table::with_companion(companion.clone())
         .with_sites(read_old_sites(old_sites))
-        .with_games(profiles)
+        .import_games(profiles)
 }
 
 fn read_old_sites(path: &Path) -> Vec<String> {
@@ -176,7 +179,7 @@ fn update_in(
     scoped
 }
 
-/// 这个目录的表：新表（第一次从旧的导入），她的权限和两个开关照原来的地方刷新（第 1 期界面还在那里改），变了写回新表。
+/// 这个目录的表：新表（第一次从旧的导入），她那一行照 config.json 刷新（页面改的就是它），变了写回新表。
 pub fn current_in(dir: &Path, companion: &Policy, profiles: &[GameProfile]) -> ScopedTable {
     update_in(dir, Some(companion), profiles, |table| {
         table.companion = companion.clone();
@@ -195,9 +198,47 @@ pub fn table() -> ScopedTable {
     update_in(&crate::settings::kotone_dir(), None, &profiles, |_| {})
 }
 
-/// 她的权限在设置里改了（第 1 期界面还在原来的地方改）：写回新表。
+/// 她的权限在设置里改了（「设置 → 权限」页改的就是它）：写回新表里的副本。
 pub fn sync_companion(companion: &Policy) {
     current(companion, &crate::profile::list());
+}
+
+/// 玩家在「设置 → 权限」里改一个游戏的两个开关（只写新表，ADR 059 第 3 期）。
+pub fn set_game(id: &str, name: &str, automation_input: bool, act: super::Rule) {
+    set_game_in(
+        &crate::settings::kotone_dir(),
+        id,
+        name,
+        automation_input,
+        act,
+        &crate::profile::list(),
+    );
+}
+
+/// [`set_game`]，改这个目录的新表（测试用临时目录）。
+pub fn set_game_in(
+    dir: &Path,
+    id: &str,
+    name: &str,
+    automation_input: bool,
+    act: super::Rule,
+    profiles: &[GameProfile],
+) {
+    update_in(dir, None, profiles, |table| {
+        table.set_game(id, name, automation_input, act)
+    });
+}
+
+/// 玩家在「设置 → 权限」里撤销一个同意过的网站。
+pub fn revoke_site(site: &str) {
+    update_in(
+        &crate::settings::kotone_dir(),
+        None,
+        &crate::profile::list(),
+        |table| {
+            table.revoke_site(site);
+        },
+    );
 }
 
 /// 玩家在页面上把一条外部 Agent 的连接设成（或取消）完全信任，只在这次运行里有效（凭证是进程随机生成的连接：进程没了它就不会

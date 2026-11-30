@@ -366,7 +366,7 @@ export async function refreshRemote(): Promise<void> {
   await listPlugins();
 }
 
-/** “总是允许这个工具”：权限里这个工具一条“允许”（角色页 → 权限里也看得到、改得回来）。 */
+/** “总是允许这个工具”：权限里这个工具一条“允许”（「设置 → 权限」里也看得到、改得回来）。 */
 export async function alwaysAllow(tool: string): Promise<void> {
   settingsStore.set(await updateSettings({ agent: { permissions: { rules: { [tool]: "allow" } } } } as never));
 }

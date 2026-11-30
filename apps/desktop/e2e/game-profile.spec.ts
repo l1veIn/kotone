@@ -1,20 +1,22 @@
 import { expect, test } from "@playwright/test";
 import { screenshot } from "./screenshot.cjs";
 
-// 「游戏适配」：允许自动化输入（allowAutomationInput，缺省开）与启动路径（launchPath）。
-// 保存时整份 profile 原样带回：新字段和原有字段都不能丢。
+// 「游戏适配」：启动路径（launchPath）等。保存时整份 profile 原样带回：新字段和原有字段都不能丢。
+// “允许自动化输入”“让她操作”两个开关挪到了「设置 → 权限」（ADR 059 第 3 期），测试在 permissions.spec.ts。
 
-test("game profile saves the automation-input switch and launch path without dropping other fields", async ({ page }, testInfo) => {
+test("game profile saves the launch path without dropping other fields; the two permission switches moved to Settings → Permissions", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.goto("/#/settings?onboarding=never");
   await page.getByTestId("settings-nav-game").click();
   await expect(page.getByRole("heading", { name: "游戏列表", exact: true })).toBeVisible();
   await page.getByTestId("manage-game-profiles").click();
 
-  // 没写过这个字段的配置按“允许”显示
+  // 两个开关不在这里了：一句话指到「设置 → 权限」
   const generic = page.getByTestId("game-profile-generic");
   await generic.getByRole("button", { name: "编辑", exact: true }).click();
-  await expect(generic.getByTestId("profile-allow-automation-input")).toHaveAttribute("aria-checked", "true");
+  await expect(generic.getByTestId("profile-allow-automation-input")).toHaveCount(0);
+  await expect(generic.getByTestId("profile-computer-use")).toHaveCount(0);
+  await expect(generic.getByTestId("profile-permissions-moved")).toContainText("设置 → 权限");
   await expect(generic.getByTestId("profile-launch-path")).toHaveValue("");
   await generic.getByRole("button", { name: "收起", exact: true }).click();
 
@@ -22,19 +24,15 @@ test("game profile saves the automation-input switch and launch path without dro
   await lol.getByRole("button", { name: "编辑", exact: true }).click();
   const editor = lol.getByTestId("game-profile-editor");
   await expect(editor.getByTestId("profile-launch-path")).toHaveValue("C:\\Riot Games\\Riot Client\\RiotClientServices.exe");
-  await editor.getByTestId("profile-allow-automation-input").click();
-  await expect(editor.getByTestId("profile-allow-automation-input")).toHaveAttribute("aria-checked", "false");
   await editor.getByTestId("profile-launch-path").fill("steam://rungameid/570");
   await editor.getByTestId("profile-companion-notes").fill("聊天在左下角");
   await screenshot(editor, { path: testInfo.outputPath("game-profile-editor.png") });
   await editor.getByRole("button", { name: "保存", exact: true }).click();
   await expect(page.getByTestId("game-profile-editor")).toHaveCount(0);
-  await expect(lol).toContainText("不允许自动化输入");
 
   const saved = await page.evaluate(async () =>
     (await import("/src/lib/ipc.ts")).listProfiles().then((list) => list.find((p) => p.id === "lol")));
   expect(saved).toMatchObject({
-    allowAutomationInput: false,
     launchPath: "steam://rungameid/570",
     companionNotes: "聊天在左下角",
     openChatKey: "Enter",
@@ -47,8 +45,10 @@ test("game profile saves the automation-input switch and launch path without dro
 
   // 再打开编辑器：读回的是刚保存的值
   await lol.getByRole("button", { name: "编辑", exact: true }).click();
-  await expect(lol.getByTestId("profile-allow-automation-input")).toHaveAttribute("aria-checked", "false");
   await expect(lol.getByTestId("profile-launch-path")).toHaveValue("steam://rungameid/570");
+  // “去改”打开「设置 → 权限」
+  await lol.getByTestId("profile-open-permissions").click();
+  await expect(page.getByTestId("permissions-game-lol")).toBeVisible();
 });
 
 test("auto-detect lists installed games, matching ones first, and fills the launch path", async ({ page }, testInfo) => {
@@ -68,29 +68,6 @@ test("auto-detect lists installed games, matching ones first, and fills the laun
   await editor.getByTestId("profile-detected-tencent:lol").click();
   await expect(editor.getByTestId("profile-launch-path")).toHaveValue('"C:\\WeGameApps\\英雄联盟\\WeGameLauncher\\launcher.exe"');
   await expect(list).toHaveCount(0);
-});
-
-test("game profile saves who may operate the game (computer use)", async ({ page }, testInfo) => {
-  await page.setViewportSize({ width: 1280, height: 820 });
-  await page.goto("/#/settings?onboarding=never");
-  await page.getByTestId("settings-nav-game").click();
-  await page.getByTestId("manage-game-profiles").click();
-  const lol = page.getByTestId("game-profile-lol");
-  await lol.getByRole("button", { name: "编辑", exact: true }).click();
-  const editor = lol.getByTestId("game-profile-editor");
-  // 没写过的配置按“先问我”显示
-  const select = editor.getByTestId("profile-computer-use");
-  await expect(select).toHaveAttribute("data-value", "ask");
-  await select.click();
-  await page.getByRole("option", { name: /一直允许/ }).click();
-  await expect(select).toHaveAttribute("data-value", "allow");
-  await screenshot(editor, { path: testInfo.outputPath("game-profile-computer-use.png") });
-  await editor.getByRole("button", { name: "保存", exact: true }).click();
-  await expect(lol).toContainText("可直接操作");
-  const saved = await page.evaluate(async () =>
-    (await import("/src/lib/ipc.ts")).listProfiles().then((list) => list.find((p) => p.id === "lol")));
-  expect(saved?.computerUse).toBe("allow");
-  expect(saved?.hotwords).toHaveLength(6);
 });
 
 test("local library opens the selected game's plugins and settings, then returns to its row", async ({ page }, testInfo) => {

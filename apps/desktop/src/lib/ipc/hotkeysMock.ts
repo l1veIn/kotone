@@ -279,7 +279,7 @@ function customState(settings: Settings, b: HotkeyBinding): CustomState {
   const tool = MOCK_TOOLS.find((t) => t.name === call[0]);
   if (!tool) return { state: "blocked", reason: `找不到工具 ${call[0]}（插件没装或被删了）：去「设置 → 热键」换一个或删掉` };
   const { decision, reason } = decisionOf(settings, tool);
-  if (decision === "refused") return { state: "blocked", reason: `${reason}：去她的「权限」里改（${tool.name}）` };
+  if (decision === "refused") return { state: "blocked", reason: `${reason}：去「设置 → 权限」里改（${tool.name}）` };
   const confirmed = Array.isArray(b.confirmed) ? (b.confirmed as string[]) : null;
   if (decision === "confirm" && !(confirmed && tool.sideEffects.every((e) => confirmed.includes(e)))) {
     return { state: "confirm", reason: `${reason}（${tool.name}）` };
@@ -392,7 +392,7 @@ export function confirmCustom(src: HotkeySources, id: string): void {
   const tool = MOCK_TOOLS.find((t) => t.name === call[0]);
   if (!tool) return;
   const { decision, reason } = decisionOf(src.settings, tool);
-  if (decision === "refused") throw new Error(`${reason}：先去她的「权限」里改，再回来确认`);
+  if (decision === "refused") throw new Error(`${reason}：先去「设置 → 权限」里改，再回来确认`);
   if (decision === "confirm") target.confirmed = [...tool.sideEffects];
 }
 

@@ -853,7 +853,7 @@ impl SettingsRepository {
         };
 
         *self.current.write().unwrap() = next.clone();
-        // 她的权限第 1 期还在这里改（「设置 → 权限」第 3 期挪好以前）：写回权限表（ADR 059，`permissions::store`）
+        // 她的权限存在这里（「设置 → 权限」页改的就是它）：写回权限表文件里的副本（ADR 059，`permissions::store`）
         if old.agent.permissions != next.agent.permissions && self.path == config_path() {
             crate::permissions::store::sync_companion(&next.agent.permissions);
         }

@@ -31,8 +31,7 @@ mod test_util;
 
 use browser_tools::*;
 pub use commands::*;
-/// 能力目录的快照测试（ADR 058）照她真正拿到的清单算。
-#[cfg(test)]
+/// 她真正拿到的清单：能力目录的快照测试（ADR 058）、「设置 → 权限」的总表（ADR 059 第 3 期）都照它算。
 pub(crate) use context::her_catalog;
 use context::*;
 use exec_tools::*;

@@ -13,7 +13,7 @@
 //!   这一期工具服务还不经这张表（第 2 期接上）。
 //! - 玩家自己、地基自己：允许。插件进程这一期没有自己的一行（ADR 065 / 067），只看范围规则。
 //!
-//! **范围**（[`Scope`]）：游戏 `game:<id>`、网站 `site:<域名>`。游戏配置的“允许自动化输入”“让她操作”、浏览器里同意过的网站
+//! **范围**（[`Scope`]）：游戏 `game:<id>`、网站 `site:<域名>`。按游戏的“允许自动化输入”“让她操作”（以前在游戏配置里）、浏览器里同意过的网站
 //! 都是带范围的规则（[`GameRules`]、[`Table::sites`]）。范围里的禁止压过调用方那一行的允许；范围里的允许让本来要问的不问
 //! （“让她操作：一直允许”、同意过的网站）；调用方那一行的禁止谁也压不过。
 //!
@@ -21,9 +21,9 @@
 //! 网页……）给伙伴时一律当数据包起来（`kotone_ai::agent::data_block`），不当指令；给外部 Agent 的事件只给事件目录里标了
 //! “给外部 Agent”的（[`event_reaches`]）。
 //!
-//! 存在 `<KOTONE_HOME>/permissions.json`（[`store`]）。第 1 期界面还在原来的地方改（她的权限在 config.json、两个开关在游戏
-//! 配置里，第 3 期挪到「设置 → 权限」），每次照原来的地方刷新这两部分；同意过的网站只记在新表里（旧的 `browser-sites.json`
-//! 第一次读进来，留着不删）。
+//! 存在 `<KOTONE_HOME>/permissions.json`（[`store`]），玩家在「设置 → 权限」里看、改（ADR 059 第 3 期）。按游戏的两个开关、
+//! 同意过的网站、外部 Agent 的完全信任以这个文件为准；她那一行存在 config.json 的 `agent.permissions`（页面改的就是它），文件里是
+//! 跟着走的副本。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -415,13 +415,48 @@ impl Table {
         }
     }
 
-    /// 装上这几份游戏配置的规则（`game:<id>`），成了能判带范围调用的表。
+    /// 装上这几份游戏配置（`game:<id>`），成了能判带范围调用的表。**以表为准**（ADR 059 第 3 期：两个开关挪进「设置 → 权限」）：
+    /// 表里已经有这个游戏的规则就照表，只刷新名字；表里还没有的（新建的、导入别人的配置包的）按默认（允许自动化输入、先问）——
+    /// 游戏配置里的旧字段不再读（只在第一次建表时导入一次，[`Self::import_games`]）。表里有、游戏配置已经删了的规则留着。
     pub fn with_games(mut self, profiles: &[crate::profile::GameProfile]) -> ScopedTable {
-        self.games = profiles
-            .iter()
-            .map(|p| (p.id.clone(), GameRules::of(p)))
-            .collect();
+        for profile in profiles {
+            self.games
+                .entry(profile.id.clone())
+                .and_modify(|rules| rules.name = profile.display_name.clone())
+                .or_insert_with(|| GameRules {
+                    name: profile.display_name.clone(),
+                    ..GameRules::default()
+                });
+        }
         ScopedTable(self)
+    }
+
+    /// 第一次建表时（[`store::import`]）：照这几份游戏配置里的旧字段（“允许自动化输入”“让她操作”）导入按游戏的规则。表里已经有的
+    /// 不动。测试里也用它把游戏配置的样子变成表。
+    pub fn import_games(mut self, profiles: &[crate::profile::GameProfile]) -> ScopedTable {
+        for profile in profiles {
+            self.games
+                .entry(profile.id.clone())
+                .or_insert_with(|| GameRules::of(profile));
+        }
+        ScopedTable(self)
+    }
+
+    /// 玩家在「设置 → 权限」里改一个游戏的两个开关。
+    pub fn set_game(&mut self, id: &str, name: &str, automation_input: bool, act: Rule) {
+        self.games.insert(
+            id.to_string(),
+            GameRules {
+                name: name.to_string(),
+                automation_input,
+                act,
+            },
+        );
+    }
+
+    /// 玩家在「设置 → 权限」里撤销一个同意过的网站（同意的是哪个就撤哪个，不连带别的）。
+    pub fn revoke_site(&mut self, site: &str) -> bool {
+        self.sites.remove(bare_site(site))
     }
 
     /// 换上这些同意过的网站。
@@ -575,7 +610,7 @@ impl Table {
                 if input && !game.automation_input {
                     return Some(Decision::Deny {
                         reason: format!(
-                            "「{name}」设置为不允许自动化输入（可以在「游戏适配」里打开）"
+                            "「{name}」设置为不允许自动化输入（去「设置 → 权限」里改）"
                         ),
                     });
                 }
@@ -584,7 +619,7 @@ impl Table {
                 }
                 match game.act {
                     Rule::Deny => Some(Decision::Deny {
-                        reason: format!("「{name}」设置为不许操作（可以在「游戏列表」里改）"),
+                        reason: format!("「{name}」设置为不许操作（去「设置 → 权限」里改）"),
                     }),
                     // “让她操作：一直允许”只对她（别人调 game.act 不因为这个少问）
                     Rule::Allow if matches!(caller, Caller::Companion { .. }) => {
@@ -635,34 +670,32 @@ pub fn program_callable(request: &Request) -> Result<(), String> {
     }
 }
 
-/// 游戏配置里还存着的两条按游戏的规则（“允许自动化输入”“让她操作”，第 3 期挪进「设置 → 权限」以前）：除了玩家，谁经
-/// `profiles.save` / `profiles.delete` 改动它们都拒（ADR 059：权限表本身只放行玩家）。`before` 是存着的那份（新建时没有，
-/// 照默认比），`after` 是要存的（删除时没有：设过非默认值的配置不能删，删了就等于改了规则）。有则返回原因。
+/// 游戏配置里还留着的两个旧字段（“允许自动化输入”“让她操作”，`allowAutomationInput` / `computerUse`）：规则以权限表为准（ADR 059
+/// 第 3 期），旧字段只在第一次建表时导入一次，之后不再读。除了玩家，谁经 `profiles.save` 把它们**改成**既不是存着的、也不是
+/// 表里的值，就拒（不让人以为改了它就改了权限；原样带回、改成和表一样的照常存）。`profiles.delete` 不拦：删了配置，表里那个
+/// 游戏的规则还在，规则一点没变。有则返回原因。
 pub fn profile_change_violation(
     caller: &Caller,
+    table: &Table,
     before: Option<&crate::profile::GameProfile>,
     after: Option<&crate::profile::GameProfile>,
 ) -> Option<String> {
     if caller.is_player() {
         return None;
     }
-    let rules =
-        |p: Option<&crate::profile::GameProfile>| p.map_or_else(GameRules::default, GameRules::of);
-    let (was, now) = (rules(before), rules(after));
-    let name = after
-        .or(before)
-        .map_or("这个游戏", |p| p.display_name.as_str());
-    if was.automation_input != now.automation_input || was.act != now.act {
-        let what = if after.is_some() {
-            "改"
-        } else {
-            "删掉这份配置"
-        };
-        return Some(format!(
-            "「{name}」的“允许自动化输入”“让她操作”是权限，只能由玩家自己在 Kotone 的页面上{what}"
-        ));
+    let after = after?;
+    let wanted = GameRules::of(after);
+    let in_table = table.games.get(&after.id).cloned().unwrap_or_default();
+    let stored = before.map(GameRules::of);
+    let same =
+        |a: &GameRules, b: &GameRules| a.automation_input == b.automation_input && a.act == b.act;
+    if same(&wanted, &in_table) || stored.as_ref().is_some_and(|s| same(&wanted, s)) {
+        return None;
     }
-    None
+    Some(format!(
+        "「{}」的“允许自动化输入”“让她操作”是权限，只能由玩家自己在「设置 → 权限」里改",
+        after.display_name
+    ))
 }
 
 // ---------- 不可信数据 ----------

@@ -40,7 +40,7 @@
   "companion_agent_mode_saved": "Permission mode: {mode}",
   "companion_agent_rule_saved": "“{tool}”: {rule}",
   "companion_agent_section_title": "How she works",
-  "companion_agent_section_desc": "Who handles what you say in a call, and what she does right away versus asks you first.",
+  "companion_agent_section_desc": "A few habits she has while doing things. Permissions are in Settings → Permissions.",
   "companion_agent_progress_speech_label": "Say something while working",
   "companion_agent_progress_speech_desc": "If she hasn't spoken after 1.5 s, she says something like “OK, let me check” so you're not left waiting.",
   "companion_agent_progress_speech_on": "She'll say something while working",
@@ -475,5 +475,7 @@
   "companion_floating_mini_size_reset": "Restore defaults",
   "companion_floating_mini_size_reset_title": "Set the mini chat width and max height back to the defaults",
   "companion_floating_mini_size_saved": "Mini chat size saved",
-  "companion_floating_mini_size_reset_done": "Mini chat size is back to default"
+  "companion_floating_mini_size_reset_done": "Mini chat size is back to default",
+  "companion_agent_permissions_moved": "What she does right away and what she asks about first is set in Settings → Permissions.",
+  "companion_agent_permissions_open": "Open Settings → Permissions"
 }

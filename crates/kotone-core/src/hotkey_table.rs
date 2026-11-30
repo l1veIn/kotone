@@ -452,7 +452,7 @@ fn tool_command(
         CustomState::Off => row.enabled = false,
         CustomState::NeedsConfirm(reason) => {
             row.blocked = Some(format!(
-                "{reason}：热键上没法每次问，去她的「权限」里改成允许"
+                "{reason}：热键上没法每次问，去「设置 → 权限」里改成允许"
             ))
         }
         CustomState::Blocked(reason) => row.blocked = Some(reason),

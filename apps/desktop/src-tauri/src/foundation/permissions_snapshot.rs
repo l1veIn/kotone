@@ -178,7 +178,7 @@ fn program(settings: &Settings, entry: &ToolEntry, confirmed: bool, saved: bool)
 fn game_act(settings: &Settings, entry: &ToolEntry, profiles: &[GameProfile]) -> (String, String) {
     let game = kotone_core::profile::find_by_process(profiles, "League of Legends.exe");
     let scope = game.map(|g| Scope::game(g.id));
-    let table = table(settings).with_games(profiles);
+    let table = table(settings).import_games(profiles);
     let hers = table.decide(
         &Caller::companion(),
         &request(entry, &json!({})),
@@ -481,6 +481,24 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     let mut loosened_rows = Vec::new();
     let mut changed = Vec::new();
     let mut tightened = Vec::new();
+    // ADR 059 第 3 期：权限页挪到「设置 → 权限」，指去改的地方跟着改了写法（「自动化」页、热键上的，按游戏的两个开关的拒绝
+    // 原因）——每一格的判断没变：先把改之前的写法换成现在的再比
+    let moved = |text: &str| {
+        text.replace("去她的「权限」里改", "去「设置 → 权限」里改")
+            .replace("（可以在「游戏适配」里打开）", "（去「设置 → 权限」里改）")
+            .replace("（可以在「游戏列表」里改）", "（去「设置 → 权限」里改）")
+    };
+    let mut relabelled = 0;
+    let old: BTreeMap<String, String> = old
+        .into_iter()
+        .map(|(key, was)| {
+            let now = moved(&was);
+            if now != was {
+                relabelled += 1;
+            }
+            (key, now)
+        })
+        .collect();
     for (key, was) in &old {
         let now = new.get(key).map(String::as_str).unwrap_or("<没有了>");
         if was != now {
@@ -494,6 +512,7 @@ fn every_caller_and_tool_decides_as_before_the_table() {
             changed.push(format!("{key}: {was} → {now}"));
         }
     }
+    assert!(relabelled > 0, "指去改的地方换了写法");
     // 唯一的变化：游戏配置说不行的（“允许自动化输入”关了、“让她操作”不许），她这一步就照权限表拒，不再先问（或先放行）
     // 再在真按的时候拒——结果一样是没做、原因一样（ADR 059：范围里的规则也在 decide 里）。
     assert_eq!(tightened.len(), 16, "{tightened:#?}");

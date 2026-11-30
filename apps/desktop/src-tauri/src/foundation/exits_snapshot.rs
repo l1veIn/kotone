@@ -298,6 +298,30 @@ fn as_before_the_merge(mut current: Value, before: &Value) -> Value {
         "agent.reply".into(),
         before["automation"]["agent.reply"].clone(),
     );
+    // ADR 059 第 3 期：权限页挪回「设置 → 权限」，ui.open 的说明跟着改（permissions 不再是角色页的分页）。还原回去以后要和
+    // 登记前一样
+    let open = catalog.get("ui.open").unwrap().description.clone();
+    let now = "opens a settings page (models, connections, sound, permissions, tuning, appearance, system, browser; plugins opens the plugin list; permissions is Settings → Permissions, the one permission table); call, reply, usage open those tabs on her character page (Wake-up, Interaction, Usage).";
+    let then = "opens a settings page (models, connections, sound, tuning, appearance, system, browser; plugins opens the plugin list); call, reply, permissions, usage open those tabs on her character page (Wake-up, Interaction, Permissions, Usage).";
+    assert!(open.contains(now), "ui.open 的说明写着「设置 → 权限」");
+    let open = json!(fingerprint(&open.replace(now, then)));
+    for exit in ["companion", "external"] {
+        let list = current[exit].as_array_mut().unwrap();
+        let at = position(list, "ui.open");
+        list[at]["description"] = open.clone();
+    }
+    // 同上：game.list 的说明里 allowAutomationInput 改成读「设置 → 权限」
+    let list_text = catalog.get("game.list").unwrap().description.clone();
+    let now = "allowAutomationInput (the game's row in Settings → Permissions: false = automation programs, her game.act and external Agents can't press keys in this game)";
+    let then =
+        "allowAutomationInput (false = automation programs refuse to press keys in this game)";
+    assert!(list_text.contains(now));
+    let list_text = json!(fingerprint(&list_text.replace(now, then)));
+    for exit in ["companion", "external"] {
+        let list = current[exit].as_array_mut().unwrap();
+        let at = position(list, "game.list");
+        list[at]["description"] = list_text.clone();
+    }
     current
 }
 

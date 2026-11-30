@@ -167,8 +167,8 @@ pub fn run() {
             if let Err(e) = profile::ensure_builtin() {
                 eprintln!("[kotone] 内置 profile 落盘失败: {e}");
             }
-            // 权限表（ADR 059）：第一次从原来的地方导入（她的权限、两个开关、browser-sites.json，旧文件不删），以后照原来的
-            // 地方刷新她的权限和两个开关（界面第 3 期才挪到「设置 → 权限」）
+            // 权限表（ADR 059）：第一次从原来的地方导入（她的权限、两个开关、browser-sites.json，旧文件不删）；以后以表为准，
+            // 她那一行照 config.json 刷新（「设置 → 权限」页改的就是它）
             kotone_core::permissions::store::current(&settings.agent.permissions, &profile::list());
 
             // silero VAD 模型随二进制打包，首次启动解压到模型目录；
@@ -524,6 +524,9 @@ pub fn run() {
             companion::agent::agent_answer,
             foundation::permissions_cmd::permissions_external_agents,
             foundation::permissions_cmd::permissions_set_external_trust,
+            foundation::permissions_cmd::permissions_overview,
+            foundation::permissions_cmd::permissions_set_game,
+            foundation::permissions_cmd::permissions_revoke_site,
             companion::agent::agent_state,
             companion::agent::agent_tools,
             companion::agent::agent_conversation,

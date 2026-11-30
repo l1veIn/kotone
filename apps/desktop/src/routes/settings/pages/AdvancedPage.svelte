@@ -17,6 +17,7 @@
   import SystemSection from "./advanced/SystemSection.svelte";
   import TuningSection from "./advanced/TuningSection.svelte";
   import BrowserDataSettings from "./assistant/BrowserDataSettings.svelte";
+  import PermissionsSection from "./advanced/PermissionsSection.svelte";
   import { GENERAL_SECTIONS, type AdvancedSection } from "./advanced/types";
   import { m } from "$lib/paraglide/messages.js";
 
@@ -85,6 +86,9 @@
       <!-- 全部热键（ADR 040 D2、D3）：只在这里改；别的页面的“去改”带着行 id 过来（anchor = hotkey-<id>），
            唤醒页的“去加”打开“加一个”（anchor = hotkeys-add-<种类>，第 3 期） -->
       <HotkeysSection focus={anchor?.id.startsWith("hotkey-") || anchor?.id.startsWith("hotkeys-add") ? anchor.id : null} />
+    {:else if section === "permissions"}
+      <!-- 权限只有一张表（ADR 059 第 3 期）：谁在调用 × 做什么 -->
+      <PermissionsSection />
     {:else if section === "tuning"}
       <TuningSection />
     {:else if section === "system"}

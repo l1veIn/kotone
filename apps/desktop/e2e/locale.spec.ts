@@ -23,7 +23,7 @@ test("the interface is Chinese by default and can switch to English and back", a
   await expect(page.getByText("Language", { exact: false }).first()).toBeVisible();
   // 英文界面里不该冒出目录里的中文（玩家说的命令、语言名除外）——抽查侧栏和设置分组
   await expect(page.getByTestId("advanced-nav-models")).toContainText("Models");
-  await expect(page.getByTestId("advanced-companion-moved")).toContainText("Wake-up, interaction, permissions and usage");
+  await expect(page.getByTestId("advanced-companion-moved")).toContainText("Wake-up, interaction and usage");
   await screenshot(page, { path: testInfo.outputPath("settings-en.png") });
 
   await Promise.all([page.waitForEvent("load"), page.getByTestId("appearance-locale-zh-CN").click()]);

@@ -57,11 +57,6 @@
   import { m } from "$lib/paraglide/messages.js";
 
   /** 让琴音操作（game.act）的三档。 */
-  const COMPUTER_USE_OPTIONS = [
-    { value: "ask", label: m.game_computer_use_ask(), description: m.game_computer_use_ask_desc() },
-    { value: "allow", label: m.game_computer_use_allow(), description: m.game_computer_use_allow_desc() },
-    { value: "deny", label: m.game_computer_use_deny(), description: m.game_computer_use_deny_desc() },
-  ];
 
   let profiles = $state<GameProfile[]>([]);
   let selected = $state<InstalledGame | null>(null);
@@ -633,7 +628,7 @@
             </p>
             <p class="mt-0.5 mb-0 truncate text-xs text-muted-foreground">
               {p.processNames.length > 0 ? m.game_profile_process_count({ count: p.processNames.length }) : m.game_profile_all_windows()}
-              · {m.game_profile_hotword_count({ count: p.hotwords.length })}{p.allowAutomationInput === false ? ` · ${m.game_profile_no_automation_input()}` : ""}{p.computerUse === "allow" ? ` · ${m.game_profile_computer_use_allowed()}` : p.computerUse === "deny" ? ` · ${m.game_profile_computer_use_denied()}` : ""}
+              · {m.game_profile_hotword_count({ count: p.hotwords.length })}
             </p>
           </div>
           <div class="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -687,8 +682,6 @@
         {#if selected && !managing && !editing}
           <dl class="mt-4 grid grid-cols-[auto_1fr] gap-x-5 gap-y-2 border-t border-hairline pt-3 text-xs">
             {#if p.hotwords.length}<dt class="text-muted-foreground">{m.game_catalog_terms()}</dt><dd class="min-w-0 break-words">{p.hotwords.slice(0, 6).join(listSeparator())}{p.hotwords.length > 6 ? "…" : ""}</dd>{/if}
-            <dt class="text-muted-foreground">{m.game_computer_use_label({ companion: $companionName })}</dt>
-            <dd>{COMPUTER_USE_OPTIONS.find(o => o.value === (p.computerUse ?? "ask"))?.label}</dd>
           </dl>
         {/if}
         {#if editing && draft}
@@ -732,27 +725,11 @@
 
             <!-- 琴音与自动化（游戏配置的新字段；保存时整份 profile 原样带回） -->
             <div class="space-y-4 rounded-lg border border-hairline bg-background/40 p-3.5" data-testid="game-profile-agent">
-              <ToggleField
-                checked={draft.allowAutomationInput ?? true}
-                label={m.game_allow_automation_input()}
-                desc={m.game_allow_automation_input_desc()}
-                testid="profile-allow-automation-input"
-                onchange={(v) => (draft!.allowAutomationInput = v)}
-              />
-              <div class="flex items-start justify-between gap-4">
-                <div class="min-w-0">
-                  <span class="block text-xs font-medium text-foreground">{m.game_computer_use_label({ companion: $companionName })}</span>
-                  <p class="mt-0.5 mb-0 text-[11px] leading-relaxed text-muted-foreground">{m.game_computer_use_help()}</p>
-                </div>
-                <SelectField
-                  class="w-32 shrink-0"
-                  ariaLabel={m.game_computer_use_label({ companion: $companionName })}
-                  testid="profile-computer-use"
-                  value={draft.computerUse ?? "ask"}
-                  options={COMPUTER_USE_OPTIONS}
-                  onchange={(v) => (draft!.computerUse = v as "ask" | "allow" | "deny")}
-                />
-              </div>
+              <!-- “允许自动化输入”“让她操作”挪到了「设置 → 权限」（ADR 059 第 3 期：权限只有一张表） -->
+              <p class="m-0 text-[11px] leading-relaxed text-muted-foreground" data-testid="profile-permissions-moved">
+                {m.game_permissions_moved({ companion: $companionName })}<button type="button" class="ml-1 font-medium text-primary hover:underline"
+                  data-testid="profile-open-permissions" onclick={() => openTarget({ page: "advanced", tab: "permissions" })}>{m.game_permissions_open()}</button>
+              </p>
               <div>
                 <div class="flex items-center justify-between gap-2">
                   <label for="profile-launch-path" class="block text-xs font-medium text-foreground">{m.game_launch_path()}</label>

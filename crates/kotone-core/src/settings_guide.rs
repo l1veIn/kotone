@@ -363,8 +363,8 @@ pub const INTERNAL: &[(&str, &str)] = &[
 /// 只有玩家自己能改的设置路径（ADR 059：权限表本身、插件的信任、外部 Agent 的完全信任，除了玩家谁都改不了）。伙伴、
 /// 自动化、热键、插件、外部 Agent 调 `settings.update` 碰到这几项一律拒绝（[`player_only_violation`]）；玩家在页面上改走
 /// 设置页自己的保存，不经 `settings.update`。
-/// - `agent.permissions`：权限表里伙伴那一行（模式、每个工具的规则，含第三方工具的“总是允许”；「设置 → 权限」挪好以前
-///   还存在这里，表的其余部分在 `permissions.json`，不在设置里，`settings.update` 本来就碰不到——外部 Agent 的完全信任也在那里）；
+/// - `agent.permissions`：权限表里伙伴那一行（模式、每个工具的规则，含第三方工具的“总是允许”；存在这里，「设置 → 权限」页改的
+///   就是它。表的其余部分在 `permissions.json`，不在设置里，`settings.update` 本来就碰不到——外部 Agent 的完全信任也在那里）；
 /// - `plugins.*.settings.trusted`：第三方插件的信任（记的是玩家信任时那份配置的指纹，MCP 方案第 2 期）。
 ///   信任以后它说只读的工具就不再问，只能由玩家在「插件」里点（审查后加的，2026-11-25）。
 ///
@@ -608,7 +608,7 @@ pub fn agent_protected_violation(patch: &Value) -> Option<String> {
                 ));
             }
             return Some(format!(
-                "{protected} 只能由用户在「琴音 → 权限」里修改，琴音不能改自己的权限"
+                "{protected} 只能由用户在「设置 → 权限」里修改，琴音不能改自己的权限"
             ));
         }
     }
