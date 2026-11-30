@@ -30,9 +30,10 @@ pub const OLD_SITES_FILE: &str = "browser-sites.json";
 static WRITTEN: Mutex<BTreeMap<PathBuf, Table>> = Mutex::new(BTreeMap::new());
 
 /// 只在这次运行里有效的完全信任（ADR 059 第 2 期）：凭证是进程随机生成的连接（`kotone.exe mcp` 默认这样），进程没了这条连接
-/// 就再也不会来，信任不写盘。取表时叠在存着的表上（[`update_in`]）。
-static SESSION_TRUST: Mutex<BTreeMap<String, super::ExternalAgentRow>> =
-    Mutex::new(BTreeMap::new());
+/// 就再也不会来，信任不写盘。取表时叠在存着的表上（[`update_in`]）。按目录（`KOTONE_HOME`）分开记，和 [`WRITTEN`] 一样：
+/// 一个目录的会话信任不会叠到别的目录的表上。
+type SessionTrust = BTreeMap<String, super::ExternalAgentRow>;
+static SESSION_TRUST: Mutex<BTreeMap<PathBuf, SessionTrust>> = Mutex::new(BTreeMap::new());
 
 pub fn path() -> PathBuf {
     path_in(&crate::settings::kotone_dir())
@@ -170,11 +171,13 @@ fn update_in(
     let mut scoped = table.with_games(profiles);
     write(&mut written, dir, &scoped);
     // 只在这次运行里有效的完全信任叠在上面（不写盘）
-    for (connection, row) in SESSION_TRUST.lock().unwrap().iter() {
-        scoped
-            .table_mut()
-            .external_agents
-            .insert(connection.clone(), row.clone());
+    if let Some(session) = SESSION_TRUST.lock().unwrap().get(dir) {
+        for (connection, row) in session {
+            scoped
+                .table_mut()
+                .external_agents
+                .insert(connection.clone(), row.clone());
+        }
     }
     scoped
 }
@@ -244,7 +247,13 @@ pub fn revoke_site(site: &str) {
 /// 玩家在页面上把一条外部 Agent 的连接设成（或取消）完全信任，只在这次运行里有效（凭证是进程随机生成的连接：进程没了它就不会
 /// 再来，不写盘）。取消时也从存着的表里去掉。
 pub fn set_session_trust(connection: &str, agent: &str, trusted: bool) {
-    let mut session = SESSION_TRUST.lock().unwrap();
+    set_session_trust_in(&crate::settings::kotone_dir(), connection, agent, trusted);
+}
+
+/// [`set_session_trust`]，记在这个目录的会话信任里（测试用临时目录）。
+pub fn set_session_trust_in(dir: &Path, connection: &str, agent: &str, trusted: bool) {
+    let mut all = SESSION_TRUST.lock().unwrap();
+    let session = all.entry(dir.to_path_buf()).or_default();
     if trusted {
         session.insert(
             connection.to_string(),

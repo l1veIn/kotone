@@ -304,7 +304,8 @@ mod tests {
         assert!(crate::plugins::game_library::game_tools::check_input_in(
             &before,
             &profiles,
-            "League of Legends.exe"
+            "League of Legends.exe",
+            &Caller::automation("a-1", kotone_core::catalog::Author::Player),
         )
         .is_ok());
 
@@ -340,6 +341,7 @@ mod tests {
             &after,
             &profiles,
             "League of Legends.exe",
+            &Caller::automation("a-1", kotone_core::catalog::Author::Player),
         )
         .unwrap_err();
         assert!(refused.contains("不允许自动化输入"), "{refused}");

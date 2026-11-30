@@ -246,6 +246,57 @@ pub fn program_failure(reason: &str, untrusted: bool) -> String {
     }
 }
 
+/// 程序里 `tool("game.act")` 做成了拿到的（ADR 060 第 3 期审查后）：只有 `{status, sent, total, stopReason?}`——几步发出去了、
+/// 一共几步、为什么停（小写英文词）。结尾那一眼（截图、屏幕上的字 `elements`）、新的 `observationId`、提示一律不给：屏幕上
+/// 的字是别人写的（D4），observationId 也不能让程序自己拿到。
+pub fn game_act_program_view(value: &Value) -> Value {
+    let parsed;
+    let object = match value {
+        Value::String(text) => {
+            parsed = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+            &parsed
+        }
+        value => value,
+    };
+    let mut out = serde_json::json!({ "status": "ok" });
+    for key in ["sent", "total"] {
+        if let Some(n) = object.get(key).and_then(Value::as_u64) {
+            out[key] = n.into();
+        }
+    }
+    if let Some(reason) = object
+        .get("stopReason")
+        .and_then(Value::as_str)
+        .filter(|s| is_status_word(s))
+    {
+        out["stopReason"] = reason.into();
+    }
+    out
+}
+
+/// 程序里 `tool("game.act")` 没成时拿到的原因：只有不带 observationId、不带屏幕内容的固定说法（真的原因只记进日志）。
+pub fn game_act_program_failure(reason: &str) -> String {
+    let said = if reason.contains("不是最近一次 game.look") {
+        "没成：observationId 不对"
+    } else if reason.contains("还没有看过画面") {
+        "没成：还没有看过画面"
+    } else if reason == crate::input_lock::PROGRAM_RUNNING {
+        crate::input_lock::PROGRAM_RUNNING
+    } else if reason.contains("游戏窗口已经关闭") {
+        "没成：游戏窗口已经关闭"
+    } else if reason.contains("还没轮到") {
+        "没成：键盘正被占着"
+    } else if reason.contains("设置为不许操作") || reason.contains("不允许自动化输入")
+    {
+        "没成：这个游戏不许操作（去「设置 → 权限」里改）"
+    } else if reason.contains("「自动化」页点“允许”") {
+        "没成：要先在「自动化」页允许"
+    } else {
+        UNTRUSTED_FAILURE
+    };
+    said.to_string()
+}
+
 /// `status` 只认小写英文词：字母开头，只有小写字母和 `_`，最多 32 个字符。
 fn is_status_word(status: &str) -> bool {
     status.len() <= 32

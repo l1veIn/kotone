@@ -639,7 +639,8 @@ pub const WINDOW_FUNCTIONS: &[&str] = &[
 ];
 
 /// 不用游戏窗口的函数：时钟、等待、说话、弹幕、推送、交给她、调工具、日志。脚本引擎的测试保证白名单里每个函数都在
-/// 这两张表之一里。`tool` 不算用到游戏窗口（ADR 046 D1）：往游戏里打字、按键的工具程序里调不了（D2）。
+/// 这两张表之一里。`tool` 本身不算用到游戏窗口（ADR 046 D1）：往游戏里打字、按键的工具程序里调不了（D2）——只有
+/// `tool("game.act")` 例外（ADR 060 第 3 期），写了它的程序按用到游戏窗口算（[`ProgramUses::of`]）。
 pub const PLAIN_FUNCTIONS: &[&str] = &[
     "wait",
     "now",
@@ -664,7 +665,7 @@ const SPEAK_FUNCTIONS: &[&str] = &["say", "toast", "push"];
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProgramUses {
-    /// 用到游戏窗口（[`WINDOW_FUNCTIONS`]）。
+    /// 用到游戏窗口（[`WINDOW_FUNCTIONS`]，或者调 `tool("game.act")`）。
     pub window: bool,
     /// 会叫她（`ask`）：每次花一次 AI 调用；会叫她的自动化不当 `saved.*` 工具给她。
     pub asks: bool,
@@ -680,6 +681,10 @@ impl ProgramUses {
             uses.asks |= name == "ask";
             uses.speaks |= SPEAK_FUNCTIONS.contains(&name);
         }
+        // ADR 060 第 3 期：调 `game.act` 就是操作游戏——和按键一样绑窗口（安排时前台要是允许自动化输入的游戏、“停下”连等待中的
+        // 一起取消、占名额、在锁上登记“在跑”）。工具名不是直接写的程序存不进来（`tools_called` 报错），这里不用管
+        uses.window |= tools_called(source)
+            .is_ok_and(|tools| tools.iter().any(|t| t == crate::permissions::GAME_ACT));
         uses
     }
 }
@@ -2639,6 +2644,14 @@ end"
     fn the_scanner_finds_window_functions_conservatively() {
         let uses = |source: &str| ProgramUses::of(source);
         for (source, window) in [
+            // ADR 060 第 3 期：只用 tool("game.act") 的也算用到游戏窗口；别的工具不算
+            (
+                "tool('game.act', { observationId = 'x', actions = {} })",
+                true,
+            ),
+            ("tool(\"game.act\", {})", true),
+            ("tool('game.state')", false),
+            ("say('game.act')", false),
             ("key('Q')", true),
             ("  every(100, function() key_up(args.key) end)", true),
             ("local k = key", true),

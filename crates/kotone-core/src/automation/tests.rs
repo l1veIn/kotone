@@ -879,3 +879,28 @@ fn programs_only_see_the_status_of_untrusted_tool_results() {
     assert_eq!(program_failure("插件说：某人不在线", true), "没成");
     assert_eq!(program_failure("超时（30 秒）", false), "超时（30 秒）");
 }
+
+/// ADR 060 第 3 期审查后：只用 `tool("game.act")` 的程序也算用到游戏窗口（宿主安排时照它绑前台窗口，`target` 有值）——“停下”
+/// 连等待中的一起取消，和按键程序一样；只调别的工具的不算。
+#[test]
+fn a_program_that_only_calls_game_act_is_bound_and_stopped_like_a_key_program() {
+    use crate::automation::library::ProgramUses;
+    let source = "tool('game.act', { observationId = 'look-1', actions = { { action = 'key', text = 'q' } } })";
+    assert!(ProgramUses::of(source).window);
+    assert!(!ProgramUses::of("tool('game.state')").window);
+    let dir = tempfile::tempdir().unwrap();
+    let (queue, _launcher, _finished) = open_with_launcher(dir.path().join("automation-runs.json"));
+    let pending = queue
+        .schedule_program(
+            &by("tool"),
+            ProgramAction {
+                source: source.into(),
+                ..program("操作游戏")
+            },
+            now_ms() + 60_000,
+        )
+        .unwrap();
+    assert!(pending.bound_to_window());
+    assert_eq!(queue.stop_programs("停下").unwrap(), 1);
+    assert_eq!(queue.get(&pending.id).unwrap().status, RunStatus::Cancelled);
+}

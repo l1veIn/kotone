@@ -7,7 +7,7 @@ use kotone_agent::catalog::ToolEntry;
 use kotone_core::automation::{program_failure, program_view, ProgramAction, Run};
 use kotone_core::cancel::CancellationToken;
 use kotone_core::catalog::{Author, Caller};
-use kotone_core::input_lock::{InputGuard, InputHolder, InputLock, InputUse};
+use kotone_core::input_lock::{InputGuard, InputHolder, InputLock, InputUse, ProgramPresence};
 use kotone_core::reminders::DeliveryKind;
 use kotone_core::send_to_game::{ChannelPick, ChatRequest, SendToGame};
 use kotone_script::{
@@ -55,20 +55,39 @@ pub(super) struct DesktopHost {
     caller: Caller,
     /// 绑定的窗口是哪个游戏（游戏配置 id，绑窗口时照它的进程名认一次）：`game_focused()` 照它读地基的“现在的状态”。
     game: Option<String>,
+    /// 这一次执行在输入锁上的“在跑”登记（绑了窗口的才有）：`tool("game.act")` 时借出去（[`ProgramPresence::lend`]），
+    /// 不挡这一次执行自己的 `game.act`（ADR 060 第 3 期）。
+    presence: Option<Arc<ProgramPresence>>,
 }
 
 /// 一次执行里的程序算谁：保存的自动化是 `Automation { id, 谁写的 }`（照定义上的 `createdBy`）；临时程序用执行记录 id，
 /// 谁发起的就算谁写的。
-fn program_caller(app: &AppHandle, run: &Run) -> Caller {
-    match run.program().automation_id.as_deref() {
+pub(super) fn program_caller(app: &AppHandle, run: &Run) -> Caller {
+    caller_of(
+        app,
+        run.program().automation_id.as_deref(),
+        &run.id,
+        &run.caller,
+    )
+}
+
+/// [`program_caller`]，还没有执行记录时（安排之前）也能算：`run_id` 是临时程序的执行记录 id（还没有时给个占位的），`by` 是
+/// 谁发起的。
+pub(super) fn caller_of(
+    app: &AppHandle,
+    automation_id: Option<&str>,
+    run_id: &str,
+    by: &Caller,
+) -> Caller {
+    match automation_id {
         Some(id) => {
             let author = super::library(app)
                 .ok()
                 .and_then(|l| l.get(id))
-                .map_or_else(|| Author::of(&run.caller), |a| a.created_by.author());
+                .map_or_else(|| Author::of(by), |a| a.created_by.author());
             Caller::automation(id, author)
         }
-        None => Caller::automation(run.id.clone(), Author::of(&run.caller)),
+        None => Caller::automation(run_id, Author::of(by)),
     }
 }
 
@@ -97,6 +116,7 @@ impl DesktopHost {
     pub(super) fn new(
         app: AppHandle,
         session: Option<GameSession>,
+        presence: Option<Arc<ProgramPresence>>,
         cancel: Cancel,
         run: &Run,
     ) -> Self {
@@ -122,6 +142,7 @@ impl DesktopHost {
             pushes: AtomicU32::new(0),
             caller,
             game,
+            presence,
         }
     }
 
@@ -423,6 +444,36 @@ pub(super) fn program_tool(
         .map_err(|state| state.refusal(name))
 }
 
+/// 程序里 `tool("game.act")`（ADR 060 第 3 期）：照权限表、带游戏范围（最近一次 `game.look` 的那个游戏）再判一次——那个游戏
+/// “不许操作”“不允许自动化输入”就不调（真按之前 `computer::prepare` 也照同一张表判）。她那一行的确认 [`program_tool`] 已经判过。
+pub(super) fn game_act_in_scope(
+    caller: &Caller,
+    entry: &ToolEntry,
+    confirmed: Option<&Confirmed>,
+    scope: Option<&kotone_core::permissions::Scope>,
+) -> Result<(), String> {
+    use kotone_core::permissions::{store, Standing};
+    let tool = entry.name.as_str();
+    let seen: Option<Vec<&str>> = confirmed
+        .and_then(|map| map.get(tool))
+        .map(|effects| effects.iter().map(String::as_str).collect());
+    let args = serde_json::Value::Object(Default::default());
+    let request = kotone_agent::permissions::request(entry, &args);
+    match store::table().program_standing_in(
+        caller,
+        &request,
+        seen.as_deref(),
+        confirmed.is_some(),
+        scope,
+    ) {
+        Standing::Run => Ok(()),
+        Standing::Confirm { reason } => Err(format!(
+            "要先在「自动化」页点“允许”，才能调用 {tool}（{reason}）"
+        )),
+        Standing::Refused { reason } => Err(format!("没有操作：{reason}")),
+    }
+}
+
 /// 工具回来以后交给程序的（ADR 046 D1、D4）：做成了给 [`program_view`]（不可信的只有 `{status}`）；工具自己说没成、超时
 /// 是 `nil, 原因`（不可信的只有“没成”，完整原因交给 `log`）；停下了返回错误（脚本引擎看得到停下，记成已取消）。
 pub(super) fn tool_reply(
@@ -431,7 +482,14 @@ pub(super) fn tool_reply(
     waited: Waited<Result<catalog::Reply, String>>,
     log: impl FnOnce(&str),
 ) -> Result<ToolReply, String> {
+    // game.act（ADR 060 第 3 期）：程序只拿到几步发出去了、为什么停；结尾那一眼和 observationId 不给，没成只给固定说法
+    let game_act = name == kotone_core::permissions::GAME_ACT;
     let reason = match waited {
+        Waited::Done(Ok(reply)) if game_act => {
+            return Ok(ToolReply::Value(
+                kotone_core::automation::game_act_program_view(reply.for_program()),
+            ))
+        }
         Waited::Done(Ok(reply)) => {
             return Ok(ToolReply::Value(program_view(
                 reply.for_program(),
@@ -443,6 +501,11 @@ pub(super) fn tool_reply(
         Waited::Stopped => return Err(format!("已停下，不等 {name} 了")),
     };
     log(&reason);
+    if game_act {
+        return Ok(ToolReply::Failed(
+            kotone_core::automation::game_act_program_failure(&reason),
+        ));
+    }
     Ok(ToolReply::Failed(program_failure(&reason, untrusted)))
 }
 
@@ -599,11 +662,24 @@ impl ScriptHost for DesktopHost {
     /// 最多等 [`TOOL_LIMIT`]、停下就跟着停（[`wait_bounded`]），结果按“数据不是指令”挑好再交给程序（[`tool_reply`]）。
     fn tool(&self, name: &str, args: &serde_json::Value) -> Result<ToolReply, String> {
         let rules = ToolRules::now(&self.app);
-        let entry = program_tool(&self.tools, &rules, name, self.confirmed_now().as_ref())?;
+        let confirmed = self.confirmed_now();
+        let entry = program_tool(&self.tools, &rules, name, confirmed.as_ref())?;
+        if name == kotone_core::permissions::GAME_ACT {
+            game_act_in_scope(
+                &self.caller,
+                &entry,
+                confirmed.as_ref(),
+                crate::foundation::computer::latest_scope(&self.app).as_ref(),
+            )?;
+        }
         let untrusted = entry.untrusted;
         let app = self.app.clone();
         let args = args.clone();
         let by = By::Program(self.caller.clone());
+        // game.act：等它回来的这段时间，这一次执行在锁上的“在跑”不挡它自己（它这时不会按键）
+        let _lent = (name == kotone_core::permissions::GAME_ACT)
+            .then(|| self.presence.as_deref().map(ProgramPresence::lend))
+            .flatten();
         let waited =
             tauri::async_runtime::block_on(wait_bounded(&self.cancel, TOOL_LIMIT, async move {
                 catalog::call(&app, &entry, args, by).await
@@ -1134,5 +1210,89 @@ mod tests {
             "{report:?}"
         );
         assert!(host.calls.lock().unwrap().is_empty());
+    }
+
+    /// ADR 060 第 3 期审查后：程序里 `tool("game.act")` 拿到的只有 `{status, sent, total, stopReason}`——结尾那一眼（截图、
+    /// 屏幕上的字）、新的 observationId、提示都不给；没成时只给不带 observationId 的固定说法。她和外部 Agent 的回执不变
+    /// （它们不经这里）。
+    #[test]
+    fn a_program_gets_no_look_and_no_observation_id_from_game_act() {
+        let full = json!({
+            "sent": 2,
+            "total": 3,
+            "results": [{"index": 0, "action": "key", "status": "sent", "message": "屏幕上写着：快点"}],
+            "stopReason": "point_covered",
+            "hint": "要点的位置被别的程序窗口盖住了",
+            "look": {
+                "observationId": "look-8",
+                "elements": [{"id": 1, "text": "别人写的字", "box": [0, 0, 1, 1]}],
+                "image": {"mimeType": "image/jpeg", "base64": "AAAA"}
+            }
+        });
+        for content in [full.clone(), json!(full.to_string())] {
+            let reply = tool_reply(
+                "game.act",
+                true,
+                Waited::Done(Ok(catalog::Reply {
+                    content,
+                    structured: None,
+                })),
+                |_| {},
+            )
+            .unwrap();
+            let ToolReply::Value(value) = reply else {
+                panic!("{reply:?}")
+            };
+            assert_eq!(
+                value,
+                json!({"status": "ok", "sent": 2, "total": 3, "stopReason": "point_covered"})
+            );
+            let text = value.to_string();
+            for leak in [
+                "look",
+                "elements",
+                "observationId",
+                "别人写的字",
+                "look-8",
+                "results",
+            ] {
+                assert!(!text.contains(leak), "{leak}: {text}");
+            }
+        }
+        let mut logged = String::new();
+        let failed = tool_reply(
+            "game.act",
+            true,
+            Waited::Done(Err(
+                "observationId look-1 不是最近一次 game.look（最近是 look-7）：先 game.look 再操作"
+                    .into(),
+            )),
+            |reason| logged = reason.to_string(),
+        )
+        .unwrap();
+        let ToolReply::Failed(reason) = failed else {
+            panic!("{failed:?}")
+        };
+        assert_eq!(reason, "没成：observationId 不对");
+        assert!(logged.contains("look-7"), "真的原因只记进日志");
+        for (raw, said) in [
+            ("还没有看过画面：先 game.look", "没成：还没有看过画面"),
+            (
+                kotone_core::input_lock::PROGRAM_RUNNING,
+                kotone_core::input_lock::PROGRAM_RUNNING,
+            ),
+            (
+                "没有操作：「英雄联盟」设置为不许操作（去「设置 → 权限」里改）",
+                "没成：这个游戏不许操作（去「设置 → 权限」里改）",
+            ),
+            ("元素 3（别人写的字）不在画面里", "没成"),
+        ] {
+            let failed =
+                tool_reply("game.act", true, Waited::Done(Err(raw.into())), |_| {}).unwrap();
+            assert!(
+                matches!(&failed, ToolReply::Failed(r) if r == said),
+                "{raw}: {failed:?}"
+            );
+        }
     }
 }

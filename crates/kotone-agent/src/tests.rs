@@ -779,7 +779,8 @@ fn program_automation(id: &str, source: &str) -> Automation {
     }
 }
 
-/// D2：能调的 = 热键能绑的，再去掉自动化自己的、往游戏里打字按键的、结果不可信又只读的。屏幕上的字照样拿不到。
+/// D2：能调的 = 热键能绑的，再去掉自动化自己的、往游戏里打字按键的（`game.act` 除外，ADR 060 第 3 期）、结果不可信又只读的。
+/// 屏幕上的字照样拿不到。
 #[test]
 fn programs_can_call_what_hotkeys_can_bind_minus_three_kinds() {
     use crate::permissions::program_callable;
@@ -792,6 +793,8 @@ fn programs_can_call_what_hotkeys_can_bind_minus_three_kinds() {
         "settings.update",
         "game.state",
         "demo.write",
+        // ADR 060 第 3 期：game.act 放开，照权限表判（默认要确认，见 program_standing）；别的打字按键的照旧拦
+        "game.act",
     ] {
         assert_eq!(callable(name), Ok(()), "{name}");
     }
@@ -801,7 +804,6 @@ fn programs_can_call_what_hotkeys_can_bind_minus_three_kinds() {
         ("automation.stop", "自动化自己的工具"),
         ("game_chat.send", "打字或按键"),
         ("lol.shout", "打字或按键"),
-        ("game.act", "打字或按键"),
         ("ocr.recognize", "别人写的字"),
         ("companion.read_chat", "别人写的字"),
         ("game.look", "别人写的字"),

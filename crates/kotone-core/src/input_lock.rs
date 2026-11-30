@@ -17,7 +17,8 @@
 //!     收回要等正在发的那一下（一个按键、发言的一行）发完；**在 [`Lease::run`] 里面不能收回同一次**（会等自己）。
 //! - **自动化程序和 `game.act` 互斥**由锁本身保证（[`InputLock::start_program`]）：绑了游戏窗口的程序在跑时 `game.act`
 //!   马上失败（[`LockError::ProgramRunning`]，说法和以前一样；排着队时程序开始跑了，轮到时也失败）；她正在操作游戏、
-//!   或者她的 `game.act` 正排着队时程序不启动。
+//!   或者她的 `game.act` 正排着队时程序不启动。程序自己 `tool("game.act")` 不被自己挡（ADR 060 第 3 期：它这时正等着
+//!   `tool()` 回来；程序每按一下拿一次锁、按完就放，等 `tool()` 时手里没有锁，不会自己等自己）。
 //! - 内部的 `Mutex` 只在改队列时短暂持有；拿着输入锁去按键是这把锁的本意（它就是“谁的手在键盘上”）。
 
 use std::collections::VecDeque;
@@ -113,6 +114,10 @@ impl InputHolder {
             (InputUse::Chat { .. }, Caller::Kotone | Caller::Plugin { .. }) => {
                 "Kotone 正在往游戏聊天里发字"
             }
+            // 自动化程序自己 `tool("game.act")`（ADR 060 第 3 期起才有）如实说是自动化；她的、外部 Agent 的说法一字不变
+            // （057 起测试锁着）
+            (InputUse::GameAct { .. }, Caller::Automation { .. }) => "自动化正在操作游戏",
+            (InputUse::GameAct { .. }, Caller::Plugin { .. }) => "插件正在操作游戏",
             (InputUse::GameAct { .. }, _) => "她正在操作游戏",
             (InputUse::Keys, _) => "自动化程序正在按键",
             (InputUse::PluginMethod, _) => "插件正在操作游戏",
@@ -291,13 +296,29 @@ struct State {
     next: u64,
     /// 票号小于它的（收回那一刻在排队的）都被取消
     revoked_below: u64,
-    /// 正在跑的、绑了游戏窗口的自动化程序有几个（[`InputLock::start_program`]）
-    programs: usize,
+    /// 正在跑的、绑了游戏窗口的自动化程序（每一次执行一条；[`InputLock::start_program`]）
+    programs: Vec<Running>,
+    next_program: u64,
 }
 
 impl State {
     fn leave_queue(&mut self, ticket: u64) {
         self.queue.retain(|w| w.ticket != ticket);
+    }
+
+    /// `who` 拿锁做 `game.act` 会不会和程序同时动手：有程序在跑，或者程序的一下正拿着。按**这一次执行**认豁免（ADR 060
+    /// 第 3 期）：正在等自己的 `tool("game.act")` 回来的那一次执行（[`ProgramPresence::lend`]）不挡它自己——它这时不会按键；
+    /// 同一条自动化的另一次执行、别的程序照样挡。程序的一下正拿着锁的一律挡（等着 `tool()` 的那一次手里没有锁）。
+    fn other_program_running(&self, who: &InputHolder) -> bool {
+        who.doing.is_game_act()
+            && (self
+                .programs
+                .iter()
+                .any(|p| !(p.waiting_in_tool && p.owner == who.caller))
+                || self
+                    .holder
+                    .as_ref()
+                    .is_some_and(|h| h.who.doing == InputUse::Keys))
     }
 }
 
@@ -354,15 +375,51 @@ impl Drop for InputGuard {
     }
 }
 
-/// 一个绑了游戏窗口的自动化程序在跑（[`InputLock::start_program`]）。drop 时不再算。
+/// 在锁上登记着的一次执行。
+struct Running {
+    /// 登记号（每次执行一个）
+    id: u64,
+    /// 这段程序算谁
+    owner: Caller,
+    /// 正在等自己的 `tool("game.act")` 回来（[`ProgramPresence::lend`]）
+    waiting_in_tool: bool,
+}
+
+/// 一个绑了游戏窗口的自动化程序在跑（这一次执行，[`InputLock::start_program`]）。drop 时不再算。
 pub struct ProgramPresence {
     lock: Arc<InputLock>,
+    id: u64,
+}
+
+impl ProgramPresence {
+    /// 这一次执行要调 `tool("game.act")`，等它回来（ADR 060 第 3 期）：在 [`Lent`] 放掉之前，同一个调用方的 `game.act` 不被
+    /// **这一次**的登记挡（它这时不会按键）；同一条自动化的另一次执行、别的程序照样挡。
+    pub fn lend(&self) -> Lent<'_> {
+        self.set_waiting(true);
+        Lent(self)
+    }
+
+    fn set_waiting(&self, waiting: bool) {
+        let mut state = locked(&self.lock.state);
+        if let Some(p) = state.programs.iter_mut().find(|p| p.id == self.id) {
+            p.waiting_in_tool = waiting;
+        }
+    }
 }
 
 impl Drop for ProgramPresence {
     fn drop(&mut self) {
         let mut state = locked(&self.lock.state);
-        state.programs = state.programs.saturating_sub(1);
+        state.programs.retain(|p| p.id != self.id);
+    }
+}
+
+/// [`ProgramPresence::lend`]：drop 时这一次执行又挡所有 `game.act`。
+pub struct Lent<'a>(&'a ProgramPresence);
+
+impl Drop for Lent<'_> {
+    fn drop(&mut self) {
+        self.0.set_waiting(false);
     }
 }
 
@@ -422,14 +479,8 @@ impl InputLock {
                 }));
             }
         }
-        // 自动化程序和 game.act 互斥（以前两边各自查）：有程序在跑、或者程序的一下正拿着，game.act 马上失败
-        if who.doing.is_game_act()
-            && (state.programs > 0
-                || state
-                    .holder
-                    .as_ref()
-                    .is_some_and(|h| h.who.doing == InputUse::Keys))
-        {
+        // 自动化程序和 game.act 互斥（以前两边各自查）：有（别的）程序在跑、或者它的一下正拿着，game.act 马上失败
+        if state.other_program_running(&who) {
             return Err(LockError::ProgramRunning);
         }
         let ticket = state.next;
@@ -447,7 +498,7 @@ impl InputLock {
             }
             if state.holder.is_none() && state.queue.front().map(|w| w.ticket) == Some(ticket) {
                 state.queue.pop_front();
-                if who.doing.is_game_act() && state.programs > 0 {
+                if state.other_program_running(&who) {
                     // 排队时有程序开始跑了（start_program 只挡得住排着的 game.act 之前登记的）：轮到也不动手
                     drop(state);
                     self.changed.notify_all();
@@ -546,9 +597,10 @@ impl InputLock {
         self.changed.notify_all();
     }
 
-    /// 一个绑了游戏窗口的自动化程序开始跑：她（或外部 Agent）正在操作游戏、或者 `game.act` 正排着队时不许，返回那一方；
-    /// 否则在它结束（drop）之前，`game.act` 拿锁都马上失败（[`LockError::ProgramRunning`]）。
-    pub fn start_program(self: &Arc<Self>) -> Result<ProgramPresence, InputHolder> {
+    /// 一个绑了游戏窗口的自动化程序（`owner`：这段程序算谁）开始跑：她（或外部 Agent）正在操作游戏、或者 `game.act` 正排着队时
+    /// 不许，返回那一方；否则在它结束（drop）之前，别人的 `game.act` 拿锁都马上失败（[`LockError::ProgramRunning`]）。程序自己
+    /// `tool("game.act")` 照常排队（ADR 060 第 3 期：它是同一段程序，这时正等着 `tool()` 回来，不会同时按键）。
+    pub fn start_program(self: &Arc<Self>, owner: Caller) -> Result<ProgramPresence, InputHolder> {
         let mut state = locked(&self.state);
         if let Some(held) = &state.holder {
             if held.who.doing.is_game_act() {
@@ -558,8 +610,17 @@ impl InputLock {
         if let Some(waiting) = state.queue.iter().find(|w| w.who.doing.is_game_act()) {
             return Err(waiting.who.clone());
         }
-        state.programs += 1;
-        Ok(ProgramPresence { lock: self.clone() })
+        let id = state.next_program;
+        state.next_program += 1;
+        state.programs.push(Running {
+            id,
+            owner,
+            waiting_in_tool: false,
+        });
+        Ok(ProgramPresence {
+            lock: self.clone(),
+            id,
+        })
     }
 }
 
@@ -924,7 +985,7 @@ mod tests {
     #[test]
     fn programs_and_game_act_exclude_each_other_through_the_lock() {
         let lock = InputLock::new();
-        let program = lock.start_program().unwrap();
+        let program = lock.start_program(keys().caller).unwrap();
         let started = Instant::now();
         let error = lock.acquire(act(), soon(3_000), &|| false).unwrap_err();
         assert_eq!(error, LockError::ProgramRunning);
@@ -952,7 +1013,7 @@ mod tests {
         let acting = lock.acquire_for(act()).unwrap();
         let other = {
             let lock = lock.clone();
-            std::thread::spawn(move || lock.start_program().err())
+            std::thread::spawn(move || lock.start_program(keys().caller).err())
         };
         assert_eq!(
             other.join().unwrap(),
@@ -960,7 +1021,7 @@ mod tests {
             "她在操作游戏，程序不启动"
         );
         drop(acting);
-        assert!(lock.start_program().is_ok());
+        assert!(lock.start_program(keys().caller).is_ok());
     }
 
     /// 审查后补：发言拿着锁、她的 `game.act` 正排着队时，绑了窗口的程序不启动（说法是“她正在操作游戏”）；不然等发言
@@ -980,14 +1041,120 @@ mod tests {
         };
         std::thread::sleep(Duration::from_millis(50));
         let refused = lock
-            .start_program()
+            .start_program(keys().caller)
             .err()
             .expect("game.act 排着队，程序不启动");
         assert_eq!(refused, act());
         assert_eq!(refused.describe(), "她正在操作游戏");
         drop(talking);
         acting.join().unwrap().expect("game.act 照常轮到");
-        assert!(lock.start_program().is_ok());
+        assert!(lock.start_program(keys().caller).is_ok());
+    }
+
+    /// ADR 060 第 3 期：程序自己 `tool("game.act")` 不被自己的“在跑”挡住——按**这一次执行**认：只有正在等 `tool()` 回来的
+    /// 那一次（`lend`）放行；同一条自动化的另一次执行、别的程序、程序的一下正拿着，照旧马上失败。她、外部 Agent 的 game.act
+    /// 不因为有人在等 `tool()` 就放行。程序等 `tool()` 时手里没有锁，不会自己等自己；就算同一线程拿着锁再拿，也是马上 `Busy`。
+    #[test]
+    fn a_program_calling_game_act_itself_is_not_blocked_by_its_own_presence() {
+        let lock = InputLock::new();
+        let me = Caller::automation("连招", crate::catalog::Author::Player);
+        let other = Caller::automation("连发", crate::catalog::Author::Player);
+        let mine = |doing| InputHolder::new(me.clone(), doing);
+        let my_act = || mine(InputUse::GameAct { actions: 1 });
+        let this_run = lock.start_program(me.clone()).unwrap();
+        // 没在等 tool()：自己的也挡
+        assert_eq!(
+            lock.acquire_for(my_act()).unwrap_err(),
+            LockError::ProgramRunning
+        );
+        {
+            let _lent = this_run.lend();
+            let acting = lock
+                .acquire(my_act(), soon(500), &|| false)
+                .expect("这一次执行自己的 game.act 照常");
+            drop(acting);
+            // 她的、外部 Agent 的、别的程序的照旧被挡
+            for caller in [Caller::companion(), Caller::tool_service(), other.clone()] {
+                assert_eq!(
+                    lock.acquire_for(InputHolder::new(
+                        caller.clone(),
+                        InputUse::GameAct { actions: 1 }
+                    ))
+                    .unwrap_err(),
+                    LockError::ProgramRunning,
+                    "{caller:?}"
+                );
+            }
+            // 同一条自动化的另一次执行在跑（没在等 tool()）：只放行自己那一次的登记，另一次照样挡
+            let second_run = lock.start_program(me.clone()).unwrap();
+            assert_eq!(
+                lock.acquire_for(my_act()).unwrap_err(),
+                LockError::ProgramRunning
+            );
+            drop(second_run);
+            // 别的程序在跑：挡
+            let theirs = lock.start_program(other.clone()).unwrap();
+            assert_eq!(
+                lock.acquire_for(my_act()).unwrap_err(),
+                LockError::ProgramRunning
+            );
+            drop(theirs);
+            // 别的程序的一下正拿着（另一个线程）：挡
+            let presser = {
+                let lock = lock.clone();
+                let other = other.clone();
+                std::thread::spawn(move || {
+                    let _g = lock
+                        .acquire_for(InputHolder::new(other, InputUse::Keys))
+                        .unwrap();
+                    std::thread::sleep(Duration::from_millis(150));
+                })
+            };
+            std::thread::sleep(Duration::from_millis(30));
+            assert_eq!(
+                lock.acquire_for(my_act()).unwrap_err(),
+                LockError::ProgramRunning
+            );
+            presser.join().unwrap();
+            assert!(lock.acquire_for(my_act()).is_ok());
+        }
+        // 不等了：又挡
+        assert_eq!(
+            lock.acquire_for(my_act()).unwrap_err(),
+            LockError::ProgramRunning
+        );
+        drop(this_run);
+        // 同一线程拿着锁再拿：马上 Busy，不死锁
+        let press = lock.acquire_for(mine(InputUse::Keys)).unwrap();
+        let started = Instant::now();
+        assert!(matches!(
+            lock.acquire_for(my_act()),
+            Err(LockError::Busy(_))
+        ));
+        assert!(started.elapsed() < Duration::from_millis(50));
+        drop(press);
+    }
+
+    /// 排不上时的说法：自动化自己 `tool("game.act")` 拿着时如实说是自动化；她的、外部 Agent 的一字不变。
+    #[test]
+    fn a_program_holding_game_act_is_described_as_automation() {
+        let act = InputUse::GameAct { actions: 1 };
+        assert_eq!(
+            InputHolder::new(
+                Caller::automation("连招", crate::catalog::Author::Player),
+                act
+            )
+            .describe(),
+            "自动化正在操作游戏"
+        );
+        assert_eq!(
+            InputHolder::new(Caller::companion(), act).describe(),
+            "她正在操作游戏"
+        );
+        assert_eq!(
+            InputHolder::new(Caller::tool_service(), act).describe(),
+            "她正在操作游戏"
+        );
     }
 
     /// 审查后补：收回一开始（还在等正在发的那一下）新的一下就不让发了；在别的线程收回不会和发着的那一下交错。

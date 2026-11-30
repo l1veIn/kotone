@@ -13,7 +13,8 @@
 //!
 //! 快照只在改之前生成过一次（`KOTONE_WRITE_PERMISSIONS_SNAPSHOT=1`，文件不存在时才写），不重新生成。改完以后唯一不一样的
 //! 16 格逐条认出来（[`refused_up_front`]）：游戏配置说不行的，她这一步就照权限表拒（原来先问 / 先放行，真按的时候再以同一个
-//! 原因拒）——没有一格从“先问”变成“允许”。
+//! 原因拒）——没有一格从“先问”变成“允许”。ADR 060 第 3 期再加 36 格（[`opened_in_060_3`]）：程序里 `tool("game.act")` 从一律拒
+//! 改成照权限表判，每一格写明变成什么。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -443,6 +444,48 @@ fn refused_up_front(old: &BTreeMap<String, String>, key: &str, now: &str) -> boo
         == Some(format!("deny:没有操作：{reason}").as_str())
 }
 
+/// ADR 060 第 3 期有意的变化：程序里 `tool("game.act")` 不再一律拒（“会往游戏里打字或按键，程序里不能调”），改成照权限表判
+/// ——自动化借她那一行：她那一行先问（默认、这个工具先问）→ 保存的自动化要确认、确认过的跑、临时程序不能调；她那一行允许
+/// （这个工具允许、全部允许）→ 跑；禁止、只读模式 → 拒。只认 `game.act` 程序那几格（`saved` / `savedConfirmed` / `adhoc` 和
+/// 「自动化」页那三格）从旧的拒绝变成下面写明的值；别的往游戏里打字按键的工具一格不变。返回 `key` 现在应该是什么。
+fn opened_in_060_3(key: &str, was: &str) -> Option<String> {
+    let rest = key.strip_prefix("/tools/game.act/")?;
+    let (policy, cell) = rest.split_once('/')?;
+    let old_refusal =
+        "game.act 会往游戏里打字或按键，程序里不能调：用程序自己的 chat() / key() / click()";
+    let page = cell.strip_prefix("page/");
+    let expected_was = match page {
+        Some(_) => format!("Blocked(\"{old_refusal}\")"),
+        None => format!("refused:{old_refusal}"),
+    };
+    if was != expected_was {
+        return None;
+    }
+    let adhoc = "：临时程序只能调不用确认的工具，先存成自动化，让玩家在「自动化」页允许";
+    let asked = |reason: &str| match cell {
+        "saved" => format!("confirm:{reason}"),
+        "savedConfirmed" => "run".into(),
+        "adhoc" => format!("refused:{reason}{adhoc}"),
+        "page/saved" => format!("Confirm(\"{reason}\")"),
+        "page/savedConfirmed" => "Ready".into(),
+        "page/adhoc" => format!("Blocked(\"{reason}{adhoc}\")"),
+        other => panic!("{other}"),
+    };
+    let refused = |reason: &str| match page {
+        Some(_) => format!("Blocked(\"{reason}：去「设置 → 权限」里改\")"),
+        None => format!("refused:{reason}"),
+    };
+    Some(match policy {
+        "default" => asked("会在游戏里操作鼠标键盘"),
+        "ask" => asked("用户设置为每次询问"),
+        "allow" | "allowAll" if page.is_some() => "Ready".into(),
+        "allow" | "allowAll" => "run".into(),
+        "deny" => refused("用户设置为禁止"),
+        "readOnly" => refused("当前是只读模式"),
+        other => panic!("{other}"),
+    })
+}
+
 fn flatten(prefix: &str, value: &Value, out: &mut BTreeMap<String, String>) {
     match value {
         Value::Object(map) => {
@@ -481,6 +524,7 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     let mut loosened_rows = Vec::new();
     let mut changed = Vec::new();
     let mut tightened = Vec::new();
+    let mut opened = Vec::new();
     // ADR 059 第 3 期：权限页挪到「设置 → 权限」，指去改的地方跟着改了写法（「自动化」页、热键上的，按游戏的两个开关的拒绝
     // 原因）——每一格的判断没变：先把改之前的写法换成现在的再比
     let moved = |text: &str| {
@@ -509,6 +553,11 @@ fn every_caller_and_tool_decides_as_before_the_table() {
                 tightened.push(key.clone());
                 continue;
             }
+            if let Some(expected) = opened_in_060_3(key, was) {
+                assert_eq!(now, expected, "{key}：ADR 060 第 3 期写明的变化");
+                opened.push(key.clone());
+                continue;
+            }
             changed.push(format!("{key}: {was} → {now}"));
         }
     }
@@ -527,6 +576,12 @@ fn every_caller_and_tool_decides_as_before_the_table() {
         (8, 8),
         "8 格先问 → 禁止、8 格允许 → 禁止：{tightened:#?}"
     );
+    // ADR 060 第 3 期：game.act 程序那几格（6 种权限设置 × 程序 3 格 + 「自动化」页 3 格）全部照写明的变了，别的一格没动；
+    // 其中没有一格是从“先问 / 要确认”变来的（以前全是拒），默认和“先问”那两种设置下是“要确认”，不是直接跑
+    assert_eq!(opened.len(), 36, "{opened:#?}");
+    for key in ["/tools/game.act/default/saved", "/tools/game.act/ask/saved"] {
+        assert!(new[key].starts_with("confirm:"), "{key}: {}", new[key]);
+    }
     for key in new.keys().filter(|k| !old.contains_key(*k)) {
         changed.push(format!("{key}: <之前没有> → {}", new[key]));
     }

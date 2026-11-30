@@ -191,7 +191,8 @@ pub const READ_ONLY_LABELS: &[&str] = &[
 pub enum ProgramRefusal {
     /// 自动化自己的工具（`automation.*`、`saved.*`）：会绕圈，也能绕过确认。
     AutomationTool,
-    /// 往游戏里打字、按键（[`GAME_INPUT_LABELS`]）：用程序自己的 `chat()` / `key()` / `click()`。
+    /// 往游戏里打字、按键（[`GAME_INPUT_LABELS`]）：用程序自己的 `chat()` / `key()` / `click()`。`game.act` 除外（ADR 060
+    /// 第 3 期：电脑操作是同一个能力、同一个判断，程序里照权限表判）。
     GameInput,
     /// 结果是别人写的字、又只读（[`READ_ONLY_LABELS`]，第三方插件说的只读也算）：程序只拿得到 `{status}`，白调。
     UntrustedRead,
@@ -208,7 +209,9 @@ pub fn program_refusal<S: AsRef<str>>(
     if crate::automation::library::is_automation_tool(name) {
         return Some(ProgramRefusal::AutomationTool);
     }
-    if labels().any(|l| GAME_INPUT_LABELS.contains(&l)) {
+    // ADR 060 第 3 期：`game.act` 放开（照权限表判：自动化借她那一行，默认要确认；游戏范围禁止就拒）。别的往游戏里打字按键的
+    // （`game_chat.send`、`lol.shout`、插件的 `sends-game-input` 工具……）照旧拦
+    if name != crate::permissions::GAME_ACT && labels().any(|l| GAME_INPUT_LABELS.contains(&l)) {
         return Some(ProgramRefusal::GameInput);
     }
     let only_reads = labels().all(|l| READ_ONLY_LABELS.contains(&l) || l == "third-party-read");
@@ -687,6 +690,26 @@ mod tests {
             None
         );
         assert_eq!(program_refusal::<&str>("game.state", &[], false), None);
+        // ADR 060 第 3 期：只放开 game.act（照权限表判）；别的往游戏里打字按键的照旧拦
+        assert_eq!(
+            program_refusal("game.act", &["sends-game-input"], true),
+            None
+        );
+        for (name, labels) in [
+            ("game_chat.send", &["input"][..]),
+            (
+                "lol.shout",
+                &["sends-game-input", "speaks-to-teammates"][..],
+            ),
+            ("someplugin.press", &["sends-game-input"][..]),
+            ("someplugin.type", &["may-type-into-game"][..]),
+        ] {
+            assert_eq!(
+                program_refusal(name, labels, false),
+                Some(ProgramRefusal::GameInput),
+                "{name}"
+            );
+        }
         // 不可信、不给伙伴：给自动化跟着变
         let cap = Capability::new("x.read", "读", json!({}), &[], Route::ToolService)
             .open_to(true, true, false);

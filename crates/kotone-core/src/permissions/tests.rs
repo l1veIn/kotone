@@ -521,13 +521,17 @@ fn a_new_profile_never_brings_its_old_switches_into_the_table() {
 fn session_trust_is_not_written_down() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path();
-    store::set_session_trust("c-session0001", "Claude Code", true);
+    store::set_session_trust_in(dir, "c-session0001", "Claude Code", true);
     let table = store::current_in(dir, &Policy::default(), &[]);
     assert!(table.external_agents["c-session0001"].full_trust);
+    // 按目录分开：别的目录（别的 KOTONE_HOME、并行的测试）的表上没有它
+    let elsewhere = tempfile::tempdir().unwrap();
+    let other = store::current_in(elsewhere.path(), &Policy::default(), &[]);
+    assert!(!other.external_agents.contains_key("c-session0001"));
     let written: Table =
         serde_json::from_str(&std::fs::read_to_string(dir.join(store::FILE)).unwrap()).unwrap();
     assert!(!written.external_agents.contains_key("c-session0001"));
-    store::set_session_trust("c-session0001", "Claude Code", false);
+    store::set_session_trust_in(dir, "c-session0001", "Claude Code", false);
     let table = store::current_in(dir, &Policy::default(), &[]);
     assert!(!table.external_agents.contains_key("c-session0001"));
     // 记着的连接写盘
@@ -535,4 +539,128 @@ fn session_trust_is_not_written_down() {
     let written: Table =
         serde_json::from_str(&std::fs::read_to_string(dir.join(store::FILE)).unwrap()).unwrap();
     assert!(written.external_agents["c-kept000001"].full_trust);
+}
+
+/// ADR 060 第 3 期验收：自动化程序里 `tool("game.act")` 照权限表判（表驱动）。玩家写的自动化借她那一行（059 第 1 期的保守做法），
+/// `game.act` 对她默认“先问” → 程序里“要确认”（「自动化」页允许以后才跑），确认过的跑，临时程序不能调；她那一行禁止、只读
+/// 模式拒；她那一行允许（这个工具一直允许、整体全部允许）就跑；游戏范围禁止（“允许自动化输入”关了、“让她操作”不许）时一律
+/// 拒；范围里的“让她操作：一直允许”只对她，自动化照旧要确认——没有一种设置让本来要确认的变成直接跑。
+#[test]
+fn automation_game_act_follows_the_table() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Want {
+        Confirm,
+        Run,
+        Refused,
+    }
+    use Want::*;
+    let policy = |word: &str| {
+        let mut p = Policy::default();
+        match word {
+            "default" => {}
+            "readOnly" => p.mode = Mode::ReadOnly,
+            "allowAll" => p.mode = Mode::AllowAll,
+            "deny" => {
+                p.rules.insert(GAME_ACT.into(), Rule::Deny);
+            }
+            "ask" => {
+                p.rules.insert(GAME_ACT.into(), Rule::Ask);
+            }
+            "allow" => {
+                p.rules.insert(GAME_ACT.into(), Rule::Allow);
+            }
+            other => panic!("{other}"),
+        }
+        p
+    };
+    // 她那一行 → （保存的没确认、保存的确认过、临时程序）
+    let rows: &[(&str, [Want; 3])] = &[
+        ("default", [Confirm, Run, Refused]),
+        ("ask", [Confirm, Run, Refused]),
+        ("allow", [Run, Run, Run]),
+        ("allowAll", [Run, Run, Run]),
+        ("deny", [Refused, Refused, Refused]),
+        ("readOnly", [Refused, Refused, Refused]),
+    ];
+    // 游戏范围 → 会不会拒（None = 认不出是哪个游戏，没有范围）
+    let games: &[(Option<&str>, bool)] = &[
+        (None, false),
+        (Some("{}"), false),
+        (Some(r#"{"computerUse": "allow"}"#), false),
+        (Some(r#"{"computerUse": "deny"}"#), true),
+        (Some(r#"{"allowAutomationInput": false}"#), true),
+        (
+            Some(r#"{"allowAutomationInput": false, "computerUse": "allow"}"#),
+            true,
+        ),
+    ];
+    let request = act().with_bindable(true);
+    let effects = ["sends-game-input"];
+    // 四种作者（你写的、她写的、外部 Agent 写的、插件带的）这一期都借她那一行，结果一样（锁住现状，ADR 067 以后按作者分）
+    for (author, id) in [
+        (Author::Player, "a-1"),
+        (Author::Companion, "a-2"),
+        (
+            Author::ExternalAgent {
+                name: "Claude".into(),
+            },
+            "a-3",
+        ),
+        (Author::Plugin { id: "lol".into() }, "a-4"),
+    ] {
+        let program = Caller::automation(id, author.clone());
+        for (word, row) in rows {
+            for (game, game_denies) in games {
+                let table = match game {
+                    Some(json) => Table::with_companion(policy(word)).import_games(&[lol(json)]),
+                    None => Table::with_companion(policy(word)).with_games(&[]),
+                };
+                let scope = game.map(|_| Scope::game("lol"));
+                let cases = [
+                    (None, true, row[0]),
+                    (Some(&effects[..]), true, row[1]),
+                    (None, false, row[2]),
+                ];
+                for (confirmed, saved, by_row) in cases {
+                    let want = if *game_denies { Refused } else { by_row };
+                    let got = table.program_standing_in(
+                        &program,
+                        &request,
+                        confirmed,
+                        saved,
+                        scope.as_ref(),
+                    );
+                    let kind = match &got {
+                        Standing::Confirm { .. } => Confirm,
+                        Standing::Run => Run,
+                        Standing::Refused { .. } => Refused,
+                    };
+                    assert_eq!(
+                        kind,
+                        want,
+                        "{author:?} {word} {game:?} confirmed={} saved={saved}: {got:?}",
+                        confirmed.is_some()
+                    );
+                    // 是游戏范围拒的（不是她那一行、不是临时程序），说去哪改
+                    if *game_denies && by_row != Refused {
+                        let Standing::Refused { reason } = &got else {
+                            unreachable!()
+                        };
+                        assert!(reason.contains("去「设置 → 权限」里改"), "{reason}");
+                    }
+                }
+            }
+        }
+    }
+    // 默认（她那一行先问）：要确认的原因说的是“动游戏”那一条
+    let Standing::Confirm { reason } = Table::default().with_games(&[]).program_standing_in(
+        &Caller::automation("a-1", Author::Player),
+        &request,
+        None,
+        true,
+        None,
+    ) else {
+        panic!("默认要确认")
+    };
+    assert!(!reason.is_empty());
 }

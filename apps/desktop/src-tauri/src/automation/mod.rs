@@ -62,7 +62,7 @@ struct Live {
     end_reason: Option<String>,
     /// 绑了游戏窗口的程序在输入锁上登记着“在跑”（[`occupy`]，ADR 060）：在等 `ask` 的、正在说一句的没有，不挡她操作
     /// 游戏。从 `live` 里移除（键已松开、记录已写）时一起放掉。
-    _presence: Option<ProgramPresence>,
+    _presence: Option<Arc<ProgramPresence>>,
 }
 
 pub struct AutomationManager {
@@ -553,14 +553,11 @@ fn schedule(
     if !library::tools_called(source)?.is_empty() {
         ToolRules::now(app).check(source, confirmed)?;
     }
-    let target = if ProgramUses::of(source).window {
-        let (target, window) = foreground_target_info()?;
-        // 按权限表里这个游戏的“允许自动化输入”（ADR 014 第 5 步、ADR 059）；到点执行时还会再查一次。
-        crate::plugins::game_library::game_tools::input_allowed(window.process_name.as_deref())?;
-        Some(target)
-    } else {
-        None
-    };
+    // 这条程序自己算谁（临时程序还没有执行记录 id，先用占位的；谁写的照实）
+    let program = program::caller_of(app, request.automation_id.as_deref(), "new-run", caller);
+    let target = window_target(source, foreground_target_info, |process| {
+        crate::plugins::game_library::game_tools::input_allowed(&program, process)
+    })?;
     let label = target.as_ref().map(|t| t.label.clone());
     let run = scheduler(app)?.schedule_program(
         caller,
@@ -575,6 +572,21 @@ fn schedule(
         due_at_ms,
     )?;
     Ok(scheduled_json(&run, label.as_deref()))
+}
+
+/// 用到游戏窗口的程序（[`ProgramUses::of`]：窗口函数、`tool("game.act")`）安排时绑前台窗口：前台要是允许自动化输入的游戏
+/// （权限表里这个游戏的“允许自动化输入”，ADR 014 第 5 步、ADR 059；到点执行时还会再查一次）。不用的不绑。
+fn window_target(
+    source: &str,
+    foreground: impl FnOnce() -> Result<(RunTarget, WindowInfo), String>,
+    input_allowed: impl FnOnce(Option<&str>) -> Result<(), String>,
+) -> Result<Option<RunTarget>, String> {
+    if !ProgramUses::of(source).window {
+        return Ok(None);
+    }
+    let (target, window) = foreground()?;
+    input_allowed(window.process_name.as_deref())?;
+    Ok(Some(target))
 }
 
 /// 运行一个已保存的自动化：校验入参 → 算延迟（声明了 `delay_seconds` 的晚这么多秒开始，和 `due_at_ms` 相加，
@@ -984,12 +996,17 @@ pub fn forget_confirmations(app: &AppHandle, prefix: &str) {
 
 /// 程序和她操作游戏（`game.act`）互斥，由输入锁保证（ADR 060 第 2 期；以前两边各查各的）：绑了游戏窗口的程序在跑时
 /// 登记在锁上，`game.act` 马上失败（说法和以前一样）；她正在操作游戏时不启动。不用窗口的（正在说一句、在等 `ask` 交给她的）
-/// 不登记：它们不按键，不该挡她操作游戏（ADR 045 D4）。
-fn occupy(lock: &Arc<InputLock>, bound: bool) -> Result<Option<ProgramPresence>, String> {
+/// 不登记：它们不按键，不该挡她操作游戏（ADR 045 D4）。登记的是“这段程序算谁”（`owner`）：程序自己 `tool("game.act")` 不被
+/// 自己挡（ADR 060 第 3 期）。
+fn occupy(
+    lock: &Arc<InputLock>,
+    bound: bool,
+    owner: Caller,
+) -> Result<Option<ProgramPresence>, String> {
     if !bound {
         return Ok(None);
     }
-    lock.start_program()
+    lock.start_program(owner)
         .map(Some)
         .map_err(|_| "正在替你操作游戏，自动化没有启动（不能同时按键）".into())
 }
@@ -998,9 +1015,14 @@ fn occupy(lock: &Arc<InputLock>, bound: bool) -> Result<Option<ProgramPresence>,
 fn bind_window(
     app: &AppHandle,
     target: &RunTarget,
+    owner: Caller,
 ) -> Result<(GameSession, ProgramPresence), String> {
-    let presence =
-        occupy(&crate::foundation::game_chat::input_lock(app), true)?.expect("绑了窗口的一定登记");
+    let presence = occupy(
+        &crate::foundation::game_chat::input_lock(app),
+        true,
+        owner.clone(),
+    )?
+    .expect("绑了窗口的一定登记");
     let identity = WindowIdentity {
         handle: target.handle,
         pid: target.pid,
@@ -1009,7 +1031,10 @@ fn bind_window(
     let window = WindowsWindowObserver
         .inspect(&identity)
         .map_err(|_| format!("游戏窗口已关闭（{}），自动化没有启动", target.label))?;
-    crate::plugins::game_library::game_tools::input_allowed(window.process_name.as_deref())?;
+    crate::plugins::game_library::game_tools::input_allowed(
+        &owner,
+        window.process_name.as_deref(),
+    )?;
     Ok((GameSession::new(identity), presence))
 }
 
@@ -1018,8 +1043,8 @@ fn launch(app: &AppHandle, run: &Run) -> Result<(), String> {
     let program = run.program();
     let (session, presence) = match &program.target {
         Some(target) => {
-            let (session, presence) = bind_window(app, target)?;
-            (Some(session), Some(presence))
+            let (session, presence) = bind_window(app, target, program::program_caller(app, run))?;
+            (Some(session), Some(Arc::new(presence)))
         }
         None => (None, None),
     };
@@ -1032,11 +1057,17 @@ fn launch(app: &AppHandle, run: &Run) -> Result<(), String> {
             Live {
                 cancel: cancel.clone(),
                 end_reason: None,
-                _presence: presence,
+                _presence: presence.clone(),
             },
         );
     }
-    let host = Arc::new(DesktopHost::new(app.clone(), session, cancel.clone(), run));
+    let host = Arc::new(DesktopHost::new(
+        app.clone(),
+        session,
+        presence,
+        cancel.clone(),
+        run,
+    ));
     let thread_app = app.clone();
     let thread_id = id.clone();
     let code = program.source.clone();
@@ -1440,14 +1471,15 @@ mod tests {
         use kotone_core::input_lock::{InputHolder, InputUse, LockError};
         let lock = InputLock::new();
         let her = || InputHolder::new(Caller::companion(), InputUse::GameAct { actions: 1 });
-        let reminder = occupy(&lock, false).unwrap();
-        let asking = occupy(&lock, false).unwrap();
+        let owner = || Caller::automation("连发", kotone_core::catalog::Author::Player);
+        let reminder = occupy(&lock, false, owner()).unwrap();
+        let asking = occupy(&lock, false, owner()).unwrap();
         assert!(
             reminder.is_none() && asking.is_none(),
             "提醒、在等 ask 的不挡"
         );
         assert!(lock.acquire_for(her()).is_ok());
-        let bound = occupy(&lock, true).unwrap();
+        let bound = occupy(&lock, true, owner()).unwrap();
         assert!(bound.is_some());
         assert_eq!(
             lock.acquire_for(her()).unwrap_err(),
@@ -1456,7 +1488,7 @@ mod tests {
         drop(bound);
         let acting = lock.acquire_for(her()).unwrap();
         let other = lock.clone();
-        let refused = std::thread::spawn(move || occupy(&other, true).err())
+        let refused = std::thread::spawn(move || occupy(&other, true, owner()).err())
             .join()
             .unwrap();
         assert_eq!(
@@ -1464,6 +1496,81 @@ mod tests {
             Some("正在替你操作游戏，自动化没有启动（不能同时按键）")
         );
         drop(acting);
+    }
+
+    /// ADR 060 第 3 期审查后：只用 `tool("game.act")` 的程序安排时也绑前台窗口——前台要是允许自动化输入的游戏（不允许就不安排，
+    /// 原因照实交回）；只调别的工具的不看前台。
+    #[test]
+    fn a_program_that_only_calls_game_act_needs_an_allowed_game_in_front() {
+        let source = "tool('game.act', { observationId = 'look-1', actions = {} })";
+        let target = || RunTarget {
+            handle: 42,
+            pid: 7,
+            process_started_at: None,
+            label: "英雄联盟 (League of Legends.exe)".into(),
+        };
+        let window = || WindowInfo {
+            identity: WindowIdentity {
+                handle: 42,
+                pid: 7,
+                process_started_at: None,
+            },
+            title: "League of Legends".into(),
+            class_name: String::new(),
+            process_name: Some("League of Legends.exe".into()),
+            visible: true,
+            minimized: false,
+            cloaked: false,
+            foreground: true,
+            client_rect: None,
+            monitor_rect: None,
+            dpi: None,
+        };
+        let asked = std::cell::RefCell::new(Vec::new());
+        let bound = window_target(
+            source,
+            || Ok((target(), window())),
+            |process| {
+                asked.borrow_mut().push(process.map(str::to_string));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(bound, Some(target()));
+        assert_eq!(
+            *asked.borrow(),
+            [Some("League of Legends.exe".to_string())],
+            "查了这个游戏允不允许自动化输入"
+        );
+        let refused = window_target(
+            source,
+            || Ok((target(), window())),
+            |_| {
+                Err(
+                    "「英雄联盟」设置为不允许自动化输入，自动化没有启动（去「设置 → 权限」里改）"
+                        .into(),
+                )
+            },
+        )
+        .unwrap_err();
+        assert!(refused.contains("不允许自动化输入"), "{refused}");
+        let no_game = window_target(
+            source,
+            || Err("前台是 Kotone 自己的窗口：请先切到游戏再启动自动化".into()),
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        assert!(no_game.contains("先切到游戏"), "{no_game}");
+        // 只调别的工具：不看前台
+        assert_eq!(
+            window_target(
+                "tool('game.state')",
+                || panic!("不该看前台"),
+                |_| panic!("不该查")
+            )
+            .unwrap(),
+            None
+        );
     }
 
     // ---------- ADR 046：程序里调工具 ----------

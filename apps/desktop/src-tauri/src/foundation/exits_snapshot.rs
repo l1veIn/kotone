@@ -325,6 +325,29 @@ fn as_before_the_merge(mut current: Value, before: &Value) -> Value {
     current
 }
 
+/// ADR 060 第 3 期有意的变化：程序里 `tool("game.act")` 放开、照权限表判（默认设置下：保存的自动化要在「自动化」页确认，
+/// 临时程序不能调）。别的往游戏里打字按键的（`game_chat.send`、`lol.shout`……）照旧拦——这里只认 `game.act` 这一项，
+/// 还原回去以后要和登记前一样。
+fn as_before_060_3(mut current: Value, before: &Value) -> Value {
+    let programs = current["automation"].as_object_mut().unwrap();
+    let act = programs.get_mut("game.act").expect("程序里有 game.act");
+    assert_eq!(
+        *act,
+        json!({
+            "saved": "Confirm(\"会在游戏里操作鼠标键盘\")",
+            "adhoc": "Blocked(\"会在游戏里操作鼠标键盘：临时程序只能调不用确认的工具，先存成自动化，让玩家在「自动化」页允许\")",
+        }),
+        "默认：要确认，不能直接跑"
+    );
+    let was = &before["automation"]["game.act"];
+    assert!(was.as_object().unwrap().values().all(|v| v
+        .as_str()
+        .unwrap()
+        .contains("会往游戏里打字或按键，程序里不能调")));
+    *act = was.clone();
+    current
+}
+
 #[test]
 fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let settings = Settings::default();
@@ -333,6 +356,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
     let current = as_before_the_merge(without_new_state(current), &before);
+    let current = as_before_060_3(current, &before);
     for exit in ["companion", "automation", "external"] {
         let size = match &before[exit] {
             Value::Array(items) => items.len(),

@@ -325,6 +325,8 @@ struct Setup {
     revoke_after: Option<std::time::Duration>,
     /// 一个绑了窗口的自动化程序在跑（登记在锁上）。
     program_running: bool,
+    /// 那个程序这一次执行正在等自己的 `tool("game.act")` 回来（借出登记）。
+    program_waiting_in_tool: bool,
 }
 
 fn her() -> Caller {
@@ -369,7 +371,15 @@ fn act_real(plan: Value, setup: Setup) -> Value {
         ))
         .unwrap()
     });
-    let _program = setup.program_running.then(|| lock.start_program().unwrap());
+    // 在跑的那个程序是“连发”（和占着锁的那一下同一个）
+    let _program = setup.program_running.then(|| {
+        lock.start_program(Caller::automation("连发", Author::Player))
+            .unwrap()
+    });
+    let _lent = _program
+        .as_ref()
+        .filter(|_| setup.program_waiting_in_tool)
+        .map(|p| p.lend());
     let revoker = setup.revoke_after.map(|after| {
         let lock = lock.clone();
         let log = log.clone();
@@ -967,10 +977,70 @@ fn a_revoke_between_the_check_and_the_send_stops_rather_than_fails() {
                 "{reason:?}"
             );
         });
+        // 到时收回在看上限的线程里做：先记下“收回了”，再松开、再让出锁——等到锁空出来（松开已经记下）再看
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while lock.holder().is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{reason:?}：收回以后锁一直没空出来"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         assert_eq!(
             log.take(),
             ["key_down w [lock: GameAct]", "key_up w [lock: GameAct]"],
             "{reason:?}：只有收回时的统一松开"
+        );
+    }
+}
+
+/// ADR 060 第 3 期：程序自己 `tool("game.act")`——它在锁上登记着“在跑”，但不挡它自己（照常做完这一批）；别的程序在跑时，
+/// 她、外部 Agent、别的程序的 `game.act` 照旧马上失败（`game_act_still_fails_at_once_while_a_program_runs`）。
+#[test]
+fn a_program_s_own_game_act_runs_while_it_is_running() {
+    let own = Caller::automation("连发", Author::Player);
+    // 这一次执行没在等 tool()（审查后：按这一次执行认，不按调用方认）：挡
+    let run = act_real(
+        json!([{"action": "key", "text": "a"}]),
+        Setup {
+            program_running: true,
+            caller: Some(own.clone()),
+            ..Setup::default()
+        },
+    );
+    assert_eq!(
+        run["result"]["error"],
+        "有自动化程序正在运行，不能同时操作：先等它结束或停止它"
+    );
+    let run = act_real(
+        json!([{"action": "key", "text": "a"}]),
+        Setup {
+            program_running: true,
+            program_waiting_in_tool: true,
+            caller: Some(own),
+            ..Setup::default()
+        },
+    );
+    assert_eq!(run["result"]["sent"], 1, "{run}");
+    assert!(events(&run).contains(&"key_press a [lock: GameAct]".to_string()));
+    for other in [
+        her(),
+        Caller::external_agent("Claude"),
+        Caller::automation("连招", Author::Player),
+    ] {
+        let run = act_real(
+            json!([{"action": "key", "text": "a"}]),
+            Setup {
+                program_running: true,
+                // 程序在等它自己的 tool("game.act")：别人的照样挡
+                program_waiting_in_tool: true,
+                caller: Some(other.clone()),
+                ..Setup::default()
+            },
+        );
+        assert_eq!(
+            run["result"]["error"], "有自动化程序正在运行，不能同时操作：先等它结束或停止它",
+            "{other:?}"
         );
     }
 }

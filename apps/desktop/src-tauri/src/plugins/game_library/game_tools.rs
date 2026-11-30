@@ -262,8 +262,12 @@ pub fn close(profile_id: &str) -> Result<Value, String> {
     Ok(json!({"requested": requested}))
 }
 
-/// 自动化程序能不能对这个进程按键：照权限表这个游戏的规则（`game:<id>` 的“允许自动化输入”，ADR 059）。
-pub fn input_allowed(process_name: Option<&str>) -> Result<(), String> {
+/// 自动化程序（`program`：这条程序自己）能不能对这个进程按键：照权限表这个游戏的规则（`game:<id>` 的“允许自动化输入”，
+/// ADR 059）。
+pub fn input_allowed(
+    program: &kotone_core::catalog::Caller,
+    process_name: Option<&str>,
+) -> Result<(), String> {
     let Some(name) = process_name else {
         return Ok(());
     };
@@ -271,6 +275,7 @@ pub fn input_allowed(process_name: Option<&str>) -> Result<(), String> {
         &kotone_core::permissions::store::table(),
         &profile::list(),
         name,
+        program,
     )
 }
 
@@ -278,24 +283,26 @@ pub fn input_allowed(process_name: Option<&str>) -> Result<(), String> {
 #[cfg(test)]
 pub(crate) fn check_input(profiles: &[GameProfile], process_name: &str) -> Result<(), String> {
     let table = kotone_core::permissions::Table::default().import_games(profiles);
-    check_input_in(&table, profiles, process_name)
+    let program =
+        kotone_core::catalog::Caller::automation("program", kotone_core::catalog::Author::Player);
+    check_input_in(&table, profiles, process_name, &program)
 }
 
-/// 照这张权限表（按游戏的规则以表为准，ADR 059 第 3 期）判自动化程序能不能对这个进程按键。
+/// 照这张权限表（按游戏的规则以表为准，ADR 059 第 3 期）判自动化程序（`program`：真实的调用方，ADR 060 第 3 期审查后）能不能
+/// 对这个进程按键。
 pub(crate) fn check_input_in(
     table: &kotone_core::permissions::ScopedTable,
     profiles: &[GameProfile],
     process_name: &str,
+    program: &kotone_core::catalog::Caller,
 ) -> Result<(), String> {
     use kotone_core::permissions::{Decision, Request, Scope};
     let Some(game) = profile::find_by_process(profiles, process_name) else {
         return Ok(());
     };
-    // 程序自己按键只看游戏范围（不看调用方那一行），谁的程序都一样
-    let program =
-        kotone_core::catalog::Caller::automation("program", kotone_core::catalog::Author::Player);
+    // 程序自己按键只看游戏范围（不看调用方那一行），谁的程序都一样；调用方照实给（以后按调用方分的规则用得上）
     match table.decide(
-        &program,
+        program,
         &Request::program_builtin(),
         Some(&Scope::game(&game.id)),
     ) {

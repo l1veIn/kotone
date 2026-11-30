@@ -101,6 +101,10 @@ pub enum Standing {
 
 /// 程序自己往游戏里按键、点鼠标、绑窗口（Lua `key()` / `click()`，插件带的外部程序如 BetterGI）：不是目录里的工具，权限表里
 /// 记成这个名字，只看游戏范围（“允许自动化输入”）。ADR 060 把电脑操作合成一个能力时换成那个能力。
+///
+/// 调用方是这条程序自己（[`Caller::Automation`]，ADR 060 第 3 期审查后；以前写死成一个假的自动化）。判断的时机照旧：安排时和
+/// 到点绑窗口时各判一次，**不是每按一下都过 `decide`**——那会改变“程序跑到一半玩家改了权限”时的表现（现在是跑完这一次），
+/// 推迟到以后（ADR 060 第 3 期审查记录）。
 pub const PROGRAM_INPUT: &str = "program.input";
 
 /// 看画面操作游戏（`game.act`）：游戏范围里“让她操作”管它。
@@ -389,6 +393,27 @@ impl ScopedTable {
         Self(self.0.with_sites(sites))
     }
 
+    /// 程序里这一次 `tool()`，带范围（ADR 060 第 3 期：程序里调 `game.act`，落在最近一次 `game.look` 的那个游戏里）：先照
+    /// 调用方那一行（[`Table::program_standing`]：能不能调、确认过没有、临时程序），再看范围——范围禁止（“允许自动化输入”
+    /// 关了、“让她操作”不许）就拒。范围里的“一直允许”只对她，自动化照旧要确认（不会因为范围变成直接跑）。
+    pub fn program_standing_in(
+        &self,
+        caller: &Caller,
+        request: &Request,
+        confirmed: Option<&[&str]>,
+        saved: bool,
+        scope: Option<&Scope>,
+    ) -> Standing {
+        let row = self.0.program_standing(caller, request, confirmed, saved);
+        if matches!(row, Standing::Refused { .. }) {
+            return row;
+        }
+        match scope.map(|s| self.decide(caller, request, Some(s))) {
+            Some(Decision::Deny { reason }) => Standing::Refused { reason },
+            _ => row,
+        }
+    }
+
     /// **唯一的判断**：`caller` 调 `request`（落在 `scope` 里）这一次能不能做。范围里的禁止压过调用方那一行的允许；范围里的
     /// 允许让本来要问的不问；调用方那一行的禁止谁也压不过。
     pub fn decide(&self, caller: &Caller, request: &Request, scope: Option<&Scope>) -> Decision {
@@ -644,7 +669,8 @@ pub fn decide(caller: &Caller, request: &Request, scope: Option<&Scope>) -> Deci
 
 /// 程序里能不能调这个工具（ADR 046 D2）：热键能绑的（工具服务的、插件的、本体 ToolSpec 的）再去掉三类——
 /// - 自动化自己的工具（`automation.*`）：程序运行、改、停自动化会绕圈，也能绕过确认；
-/// - 往游戏里打字、按键的（副作用 `input` / `sends-game-input`）：`game_chat.send`、`lol.shout`、`game.act`；
+/// - 往游戏里打字、按键的（副作用 `input` / `sends-game-input`）：`game_chat.send`、`lol.shout`（`game.act` 除外，ADR 060
+///   第 3 期：照权限表判，自动化默认要确认，游戏范围禁止时 [`ScopedTable::program_standing`] 拒）；
 /// - 结果不可信又只读的：程序只拿得到 `{status}`（D4），调了只是白花时间和钱（在线文字识别、读聊天、`game.look`、
 ///   `lol.scout`）。第三方插件说只读的（`third-party-read`）也算只读。
 ///
