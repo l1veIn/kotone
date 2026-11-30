@@ -1,5 +1,5 @@
 //! 地基·看：截屏只有一条路（ADR 058 第 2 期，能力目录里的 `screen.capture`）。以前有三处各自截：自动化和 `game.look` 的
-//! 游戏会话（`game_session.rs`）、玩家开口那一刻和读聊天（`companion.rs`）、工具服务的 `screen.capture`，现在都从这里截。
+//! 游戏会话（`computer/session.rs`）、玩家开口那一刻和读聊天（`companion.rs`）、工具服务的 `screen.capture`，现在都从这里截。
 //!
 //! - 都是 GDI 截前台窗口的客户区（[`GdiForegroundCapturer`]），只截这个窗口、要它在前台，复制后再核对一次；
 //! - Kotone 自己用的（游戏会话、开口那一刻、读聊天；`game.look` 是在它上面加编号元素的那一层）是“取景”：跨屏只截主要那块屏上

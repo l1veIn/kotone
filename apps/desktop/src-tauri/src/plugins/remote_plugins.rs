@@ -123,9 +123,9 @@ fn builtin_names() -> &'static HashSet<String> {
         let mut add = |tool: &str| {
             names.insert(tool.split('.').next().unwrap_or(tool).to_string());
         };
-        // 能力目录里的全部（工具服务的、地基的、她的、本体的，ADR 058）
-        for capability in crate::foundation::catalog::catalog().entries() {
-            add(&capability.name);
+        // 能力目录里的（工具服务的、地基的、她的、本体的，ADR 058；出口都关着的电脑操作原语不算，[`catalog_names`]）
+        for name in catalog_names(crate::foundation::catalog::catalog().entries()) {
+            add(name);
         }
         for plugin in super::plugins::registry() {
             add(&plugin.manifest().id);
@@ -139,6 +139,22 @@ fn builtin_names() -> &'static HashSet<String> {
         }
         names
     })
+}
+
+/// 能力目录里占名字的那些：出口都关着的电脑操作原语（ADR 060 的 `input.*` / `screen.*`，只是 Lua 函数的登记）不占——
+/// 哪天给某个出口开了再保留。（`input`、`screen` 这两个前缀本来就被 `input.check`、`screen.capture` 占着。）
+fn catalog_names(entries: &[kotone_core::catalog::Capability]) -> impl Iterator<Item = &str> {
+    entries
+        .iter()
+        .filter(|c| !closed_primitive(c))
+        .map(|c| c.name.as_str())
+}
+
+/// 出口都关着的电脑操作原语（[`Route::Computer`](kotone_core::catalog::Route::Computer)，ADR 060）：只是 Lua 函数的登记，
+/// 不占第三方插件的名字。
+fn closed_primitive(capability: &kotone_core::catalog::Capability) -> bool {
+    capability.route == kotone_core::catalog::Route::Computer
+        && capability.exits == kotone_core::catalog::Exits::NONE
 }
 
 /// 本体登记的事件的范围（`game`、`automation`、`user`、`model`、`hearing`……，ADR 057）：第三方插件的事件是
@@ -1008,6 +1024,43 @@ mod tests {
 
     fn remote(id: &str, count: usize) -> Arc<dyn Plugin> {
         test_plugin(id, count)
+    }
+
+    /// ADR 060：电脑操作的原语登记进目录、出口都关着时不占第三方插件的名字（出口开了再保留）。`input`、`screen` 两个前缀
+    /// 在 060 以前就被 `input.check`、`screen.capture` 占着，照旧挡着（玩家看到的不变）。
+    #[test]
+    fn closed_computer_primitives_do_not_reserve_plugin_names() {
+        use kotone_core::catalog::{Capability, Exits, Route};
+        let primitive = Capability::new(
+            "zzprim.key",
+            "试",
+            serde_json::json!({}),
+            &[],
+            Route::Computer,
+        )
+        .exits(Exits::NONE);
+        let mut opened = primitive.clone();
+        opened.exits.automation = true;
+        let tool = Capability::new("zzprim.tool", "试", serde_json::json!({}), &[], Route::Host);
+        let names =
+            |caps: Vec<Capability>| catalog_names(&caps).map(str::to_string).collect::<Vec<_>>();
+        assert!(names(vec![primitive.clone()]).is_empty(), "关着的不占");
+        assert_eq!(names(vec![opened]), ["zzprim.key"], "出口开了就保留");
+        assert_eq!(
+            names(vec![primitive, tool]),
+            ["zzprim.tool"],
+            "别的能力照旧占"
+        );
+        let catalog = crate::foundation::catalog::catalog();
+        for cap in catalog
+            .entries()
+            .iter()
+            .filter(|c| c.route == Route::Computer)
+        {
+            assert!(closed_primitive(cap), "{}", cap.name);
+        }
+        assert!(check_existing_id("input").is_err(), "input.check 占着");
+        assert!(check_existing_id("screen").is_err(), "screen.capture 占着");
     }
 
     /// ADR 057：已经在玩家 `mcp.json` 里、正好叫 `user` / `model`（本体事件 `user.request`、`model.download.*` 的范围，

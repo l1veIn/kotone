@@ -1,16 +1,23 @@
-//! 琴音在游戏里“看屏幕、动鼠标”（computer use，ADR 019）的纯逻辑部分，不依赖 Windows：
+//! 地基·电脑操作（ADR 060）：看屏幕、按键、鼠标只实现一份。伙伴和外部 Agent 的 `game.look` / `game.act`、自动化 Lua 里的
+//! `key` / `click` / `color_at`……都是同一个能力。这里是不依赖 Windows 的纯逻辑：
 //!
-//! - [`actions`]：`game.act` 的动作清单与参数校验（照抄 Anthropic computer use）；
+//! - [`input`]：原语 `input.*`（发给 inject 的每一个事件、按着的键和鼠标键记账、收尾松开）；
+//! - [`actions`]：`game.act` 的动作清单与参数校验、上限（照抄 Anthropic computer use）——全仓库只有这一处解析动作；
 //! - [`observe`]：`game.look` 的截图缩放、编号清单与坐标换算（Anthropic 文档、UFO² / OmniParser）；
-//! - [`annotate`]：在截图上画框与编号（OmniParser 的标签样式）、缩放、JPEG 编码；
-//! - [`batch`]：批量执行规则（dsh-computer-use-win `batch`）。
+//! - [`batch`]：批量执行规则（dsh-computer-use-win `batch`）；
+//! - [`screen`]：看屏幕的结果类型（区域、像素、识别出的字）；
+//! - [`catalog`]：登记进能力目录的原语（`input.*`、`screen.find` / `screen.ocr` / `screen.color_at`，Lua 函数是它们的简写）。
 //!
-//! 截图、键鼠、窗口检查由桌面端实现 [`batch::ActHost`]（`apps/desktop/src-tauri/src/foundation/computer_use.rs`）。
+//! 截图上画框编号、JPEG 编码在 `kotone_tools::annotate`（图像编解码，和 `kotone_tools::image` 放一起）。桌面那一半——绑定
+//! 游戏窗口的 `GameSession`、唯一一处调 `kotone_platform_windows::inject` 的 `Inject` 实现、`game.act` 的 [`batch::ActHost`]、
+//! 自动化 Lua 的按键鼠标看屏幕——在 `apps/desktop/src-tauri/src/foundation/computer/`。
 
 pub mod actions;
-pub mod annotate;
 pub mod batch;
+pub mod catalog;
+pub mod input;
 pub mod observe;
+pub mod screen;
 
 #[cfg(test)]
 mod tests;

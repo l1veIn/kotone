@@ -3,7 +3,7 @@
 use super::*;
 
 pub fn stop(app: &AppHandle) -> Result<bool, String> {
-    crate::foundation::computer_use::stop_all(app, "手动停止");
+    crate::foundation::computer::stop_all(app, "手动停止");
     crate::plugins::plugins::stop_all();
     let rt = runtime(app)?;
     let inner = rt.inner.lock().unwrap();

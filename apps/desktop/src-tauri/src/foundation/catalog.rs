@@ -4,7 +4,7 @@
 //!   `her_catalog`）、自动化程序里的 `tool()` 和热键（[`super::hotkey_bind::catalog`]）、外部 Agent 的工具服务
 //!   （`exits::tool_service`，MCP 和 `kotone-cli tools list` 照它的 `system.capabilities`）。插件桥出口还没有（ADR 065），目录里
 //!   `exits.plugin` 先标上；插件的工具还照原来那条路（开着的插件按开关算，ADR 065 以后也进目录）。合成的顺序就是登记的顺序：
-//!   工具服务的（自己实现的、交给宿主的）、地基的 `kotone.state`、伙伴自己的和本体的（`kotone_agent::catalog::capabilities`）。
+//!   工具服务的（自己实现的、交给宿主的）、地基的 `kotone.state` 和电脑操作的原语（`input.*`、`screen.*`，ADR 060）、伙伴自己的和本体的（`kotone_agent::catalog::capabilities`）。
 //! - **每块的处理函数**（[`invoke_from`]）：工具服务交给宿主执行的工具，按目录里的 `owner` 交给那一块——地基的
 //!   [`super::host_tools`]、伙伴的 `companion::host_tools`、自动化的 `automation::host_tools`、游戏库的
 //!   `plugins::game_library::host_tools`；本体的 `game_chat.send` 和插件的工具照原来的路。
@@ -43,6 +43,8 @@ pub(crate) fn catalog() -> &'static Arc<CapabilityCatalog> {
 pub(crate) fn assemble(limits: &kotone_tools::ServiceLimits) -> CapabilityCatalog {
     let mut caps = kotone_tools::catalog::capabilities(limits);
     caps.push(now::capability());
+    // 电脑操作的原语（ADR 060）：这一期出口都关着，Lua 函数是它们的简写
+    caps.extend(kotone_core::computer::catalog::capabilities());
     caps.extend(kotone_agent::catalog::capabilities());
     CapabilityCatalog::new(caps).expect("能力目录里的名字不重复")
 }

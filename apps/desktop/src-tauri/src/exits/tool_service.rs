@@ -325,7 +325,7 @@ impl AppHost for DesktopHost {
             return kotone_core::permissions::Decision::Allow;
         }
         let scope = (request.name == kotone_core::permissions::GAME_ACT)
-            .then(|| crate::foundation::computer_use::latest_scope(&self.app))
+            .then(|| crate::foundation::computer::latest_scope(&self.app))
             .flatten();
         kotone_core::permissions::store::table().decide(caller, request, scope.as_ref())
     }

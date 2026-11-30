@@ -27,67 +27,13 @@ use std::sync::{Arc, Mutex};
 
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, UserData, UserDataMethods, Value, VmState};
 
-/// 窗口客户区内的区域（0..=1 的比例）。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Region {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
-/// 按键动作。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeyAction {
-    Press,
-    Down,
-    Up,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MouseButton {
-    Left,
-    Right,
-    Middle,
-}
-
-/// 鼠标动作；坐标是窗口客户区比例（0..=1）。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum MouseAction {
-    Move {
-        x: f64,
-        y: f64,
-    },
-    /// 移到 (x, y) 再点 `count` 次（1..=3）。
-    Click {
-        x: f64,
-        y: f64,
-        button: MouseButton,
-        count: u8,
-    },
-    /// 在当前位置按下 / 松开（拖动 = 移动、按下、移动、松开）。
-    Down(MouseButton),
-    Up(MouseButton),
-    /// 滚轮格数，正数向上（远离用户）。
-    Scroll(i32),
-}
-
-/// 一块区域的像素（RGBA，逐行）。`origin` 是这块像素在窗口里实际覆盖的区域
-/// （截图按像素取整，可能比请求的区域略大），用于把像素坐标换回窗口比例。
-#[derive(Debug, Clone, PartialEq)]
-pub struct Pixels {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-    pub origin: Region,
-}
-
-/// 一行识别结果；`rect` 是它在窗口里的位置（窗口比例），识别模型不给位置时为 None。
-#[derive(Debug, Clone, PartialEq)]
-pub struct TextLine {
-    pub text: String,
-    pub rect: Option<Region>,
-}
+// 区域、像素、识别结果、按键 / 鼠标动作是地基·电脑操作的类型（ADR 060：Lua 的按键鼠标看屏幕是 `input.*` / `screen.*`
+// 的简写），这里原样用。
+pub use kotone_core::computer::input::{
+    Button as MouseButton, KeyAction, MouseAction, MAX_CLICK_COUNT, MAX_SCROLL_CLICKS,
+    MAX_TYPE_TEXT_CHARS,
+};
+pub use kotone_core::computer::screen::{Pixels, Region, TextLine};
 
 /// 程序里 `tool()` 调一个工具的结果（ADR 046 D1）。
 #[derive(Debug, Clone, PartialEq)]
@@ -758,8 +704,13 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
         "type_text",
         lua.create_function(move |_, text: String| {
             let text = text.trim().to_string();
-            if text.is_empty() || text.chars().count() > 200 || text.contains(['\r', '\n']) {
-                return Err(mlua::Error::runtime("要打的字为空、超过 200 字或含有换行"));
+            if text.is_empty()
+                || text.chars().count() > MAX_TYPE_TEXT_CHARS
+                || text.contains(['\r', '\n'])
+            {
+                return Err(mlua::Error::runtime(format!(
+                    "要打的字为空、超过 {MAX_TYPE_TEXT_CHARS} 字或含有换行"
+                )));
             }
             s.before_input()?;
             s.host_result(s.host.type_text(&text))
@@ -986,8 +937,10 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
             check_point(x, y)?;
             let button = button_from(opt(&opts, "button")?)?;
             let count = opt::<u8>(&opts, "count")?.unwrap_or(1);
-            if !(1..=3).contains(&count) {
-                return Err(mlua::Error::runtime("count 只能是 1 到 3"));
+            if !(1..=MAX_CLICK_COUNT).contains(&count) {
+                return Err(mlua::Error::runtime(format!(
+                    "count 只能是 1 到 {MAX_CLICK_COUNT}"
+                )));
             }
             s.before_input()?;
             s.host_result(s.host.mouse(MouseAction::Click {
@@ -1029,8 +982,10 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
     g.set(
         "scroll",
         lua.create_function(move |_, clicks: i32| {
-            if clicks == 0 || clicks.abs() > 20 {
-                return Err(mlua::Error::runtime("滚轮格数要在 -20 到 20 之间且不为 0"));
+            if clicks == 0 || clicks.abs() > MAX_SCROLL_CLICKS {
+                return Err(mlua::Error::runtime(format!(
+                    "滚轮格数要在 -{MAX_SCROLL_CLICKS} 到 {MAX_SCROLL_CLICKS} 之间且不为 0"
+                )));
             }
             s.before_input()?;
             s.host_result(s.host.mouse(MouseAction::Scroll(clicks)))

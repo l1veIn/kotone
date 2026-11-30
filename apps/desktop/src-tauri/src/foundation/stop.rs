@@ -1,7 +1,7 @@
 //! 「停下」（ADR 028 的核心概念之一）：停止琴音正在做的事和正在跑的自动化。
 //!
 //! 四个入口都走这里：停止热键（`automationStopHotkey`）、托盘「停下」、说“停下”、
-//! 琴音操作游戏时按 Esc（Esc 由 computer_use 自己拦截，结束后同样停下这一轮）。
+//! 琴音操作游戏时按 Esc（Esc 由地基·电脑操作 `foundation/computer` 的 `game.act` 自己拦截，结束后同样停下这一轮）。
 //! 语音输入（悬浮窗那条链路）不受影响：它没有“正在做的事”，按 Esc 取消的是录音本身。
 //!
 //! 自动化（ADR 045 D6）：运行中的全停；等待中的只取消绑了游戏窗口的。等待中的提醒（不用窗口的）留着，单条在
@@ -16,7 +16,7 @@ use crate::companion::{agent, assistant};
 /// 它们的监听、正在念的话。返回是否真的停下了什么（都没在跑时为 false）。
 pub fn stop_everything(app: &AppHandle, reason: &str) -> bool {
     let automations = crate::automation::stop(app, None, reason);
-    let acting = super::computer_use::stop_all(app, reason);
+    let acting = super::computer::stop_all(app, reason);
     // 交给后台的事（同传等）和它们名下的监听一起停（ADR 029 第二期）。
     let children = agent::stop_all_children(app, reason);
     // 结束这一轮（不再自动重试，ADR 019）。

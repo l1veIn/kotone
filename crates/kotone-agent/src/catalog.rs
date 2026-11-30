@@ -597,8 +597,9 @@ const OWN_WAIT: &[&str] = &[
     TOOL_AGENT_FOLLOWUP,
 ];
 
-/// 目录里的一条 → 她的工具清单里的一条（伙伴的筛选规则：分组、主会话拿不拿、本来要不要等）。
-fn entry_of(cap: &Capability) -> ToolEntry {
+/// 目录里的一条 → 她的工具清单里的一条（伙伴的筛选规则：分组、主会话拿不拿、本来要不要等）。电脑操作的原语
+/// （[`Route::Computer`]，ADR 060）不给她：就算目录里给它开了伙伴出口，也不进她的清单（None）。
+fn entry_of(cap: &Capability) -> Option<ToolEntry> {
     let name = cap.name.as_str();
     let source = match cap.route {
         Route::ToolService | Route::Host => Source::Service,
@@ -607,8 +608,10 @@ fn entry_of(cap: &Capability) -> ToolEntry {
         Route::Companion if name == TOOL_FIND => Source::Meta,
         // 地基的输出（`say`）：她这一头照她的内置动作念
         Route::Companion | Route::CompanionHost | Route::Output => Source::Builtin,
+        // 电脑操作的原语（ADR 060）：她经 game.look / game.act 用，不单独给
+        Route::Computer => return None,
     };
-    ToolEntry {
+    Some(ToolEntry {
         name: cap.name.clone(),
         // 她看到的说明和参数（第 2 期合并的 `say` 各出口各给各的，ADR 061 统一参数以前的过渡）
         description: cap.description_for(Exit::Companion).to_string(),
@@ -620,7 +623,7 @@ fn entry_of(cap: &Capability) -> ToolEntry {
         main: MAIN_OWN.contains(&name) || SERVICE_MAIN.contains(&name),
         own_wait: OWN_WAIT.contains(&name),
         route: Some(cap.route),
-    }
+    })
 }
 
 /// 她的清单里的顺序（和以前一样）：她自己的和本体的在前，工具服务的在中间，命令文件和浏览器最后。
@@ -629,6 +632,7 @@ fn section(route: Route) -> u8 {
         Route::Companion | Route::CompanionHost | Route::Body | Route::Output => 0,
         Route::ToolService | Route::Host => 1,
         Route::Exec => 2,
+        Route::Computer => 3,
     }
 }
 
@@ -827,7 +831,7 @@ impl Catalog {
     ) -> Self {
         let mut mine: Vec<&Capability> = catalog.for_exit(Exit::Companion).collect();
         mine.sort_by_key(|c| section(c.route));
-        let mut entries: Vec<ToolEntry> = mine.into_iter().map(entry_of).collect();
+        let mut entries: Vec<ToolEntry> = mine.into_iter().filter_map(entry_of).collect();
         // 地基的输出（`say`）排在她以前 `speak` 的位置：问玩家（`reply.ask`）后面
         if let (Some(say), Some(ask)) = (
             entries.iter().position(|e| e.name == TOOL_SAY),

@@ -350,6 +350,10 @@ pub enum Route {
     /// 经她的内置动作（念出来、`written` 写进聊天），外部 Agent 的经工具服务（受理、排队、`say.delivered` 事件）。ADR 061
     /// 把它们收进一个说话队列。
     Output,
+    /// 地基·电脑操作的原语（ADR 060：`input.*`、`screen.find` / `screen.ocr` / `screen.color_at`），桌面的
+    /// `foundation/computer/` 执行。这一期只经自动化 Lua 的内置函数用（[`Capability::lua`] 列出的 `key`、`click`、`ocr`……
+    /// 是它们的简写）、`game.act` 在里面用；程序里 `tool()` 调不了，也不给她和外部 Agent（出口都关着）。
+    Computer,
 }
 
 /// 目录里的一条。
@@ -389,6 +393,9 @@ pub struct Capability {
     /// 某个出口自己的说明和参数（[`View`]）：第 2 期合并的 `say` 每个出口还照原来的实现交付、参数不一样，所以各给各的，
     /// 不把对方的话给另一方。ADR 061 统一 `say` 的参数以后删掉。没写的出口用上面的 `description` / `input`。
     pub views: Vec<(Exit, View)>,
+    /// 自动化 Lua 里它的简写（内置函数名，ADR 060：`key`、`click`……是 `input.*` 的简写）。`exits.automation` 说的是程序里
+    /// `tool()` 能不能调它，和这里无关。
+    pub lua: Vec<String>,
 }
 
 /// 一个出口看到的说明和参数（[`Capability::views`]）。
@@ -427,7 +434,14 @@ impl Capability {
             data_egress: "none",
             meta: None,
             views: Vec::new(),
+            lua: Vec::new(),
         }
+    }
+
+    /// 自动化 Lua 里它的简写（见 [`Capability::lua`]）。
+    pub fn lua(mut self, functions: &[&str]) -> Self {
+        self.lua = functions.iter().map(|f| f.to_string()).collect();
+        self
     }
 
     /// 这个出口自己的说明和参数（见 [`Capability::views`]）。

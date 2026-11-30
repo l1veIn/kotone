@@ -25,6 +25,7 @@ pub mod bus;
 pub mod cancel;
 pub mod catalog;
 pub mod clock;
+pub mod computer;
 pub mod connection;
 pub mod games;
 pub mod history;

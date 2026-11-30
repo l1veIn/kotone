@@ -229,7 +229,7 @@ pub fn run() {
             app.manage(companion::voice_ask::VoiceAsk::default());
             app.manage(bubble::BubbleRuntime::default());
             app.manage(companion::speech_screen::SpeechScreen::default());
-            app.manage(foundation::computer_use::ComputerUse::default());
+            app.manage(foundation::computer::ComputerUse::default());
             app.manage(foundation::hearing::app_audio::VoiceListen::default());
             app.manage(companion::key_request::KeyRequests::default());
             app.manage(ui_open::UiOpenReplies::default());

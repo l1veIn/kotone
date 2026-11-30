@@ -1,23 +1,24 @@
 use std::future::Future;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kotone_agent::catalog::ToolEntry;
 use kotone_core::automation::{program_failure, program_view, ProgramAction, Run};
 use kotone_core::cancel::CancellationToken;
 use kotone_core::catalog::{Author, Caller};
-use kotone_core::input_lock::{InputGuard, InputHolder, InputUse};
+use kotone_core::input_lock::{InputGuard, InputHolder, InputLock, InputUse};
 use kotone_core::reminders::DeliveryKind;
 use kotone_core::send_to_game::{ChannelPick, ChatRequest, SendToGame};
-use kotone_platform_windows::inject;
 use kotone_script::{
-    Cancel, KeyAction, MouseAction, MouseButton, Pixels, Region, ScriptHost, TextLine, ToolReply,
+    Cancel, KeyAction, MouseAction, Pixels, Region, ScriptHost, TextLine, ToolReply,
 };
 use tauri::AppHandle;
 
 use super::{images_dir, Confirmed, ToolRules, MAX_IMAGE_SIDE};
 use crate::foundation::catalog::{self, By};
-use crate::foundation::game_session::GameSession;
+use crate::foundation::computer::session::GameSession;
+use crate::foundation::computer::ProgramHands;
 use crate::foundation::ocr_engines::ocr_image;
 
 /// `say()` 最长多久（排队等她的输出队列也算在里面；以前播报循环的投递上限，ADR 045 D3）。超过就停下这句、记失败。
@@ -34,14 +35,14 @@ pub(super) const TOOL_LIMIT: Duration = Duration::from_millis(kotone_script::TOO
 const NO_WINDOW: &str = "这次运行没有绑定游戏窗口（安排时没看出程序要操作游戏）：\
     按键、打字、鼠标、看屏幕、发到游戏聊天都用不了";
 
-/// 真实宿主：窗口绑定、截图、坐标与按住的键都在共享的 [`GameSession`] 里（ADR 019 决定 1）。
+/// 真实宿主：窗口绑定、截图、坐标与按住的键都在共享的 [`GameSession`] 里（ADR 019 决定 1）；按键、鼠标、看屏幕不自己实现，
+/// 交给地基·电脑操作那一份（[`ProgramHands`]，ADR 060）。
 /// 没用到游戏窗口的执行（ADR 045 D4）没有会话：窗口函数一调用就报错（[`NO_WINDOW`]）。
 pub(super) struct DesktopHost {
     app: AppHandle,
-    /// 绑定的游戏窗口；None = 程序里没用到游戏窗口，不看前台、不绑窗口。
-    session: Option<GameSession>,
+    /// 和游戏窗口连着的那一半：绑定的窗口、按键鼠标看屏幕、等待、时钟（[`ProgramWindow`]）。
+    win: ProgramWindow,
     cancel: Cancel,
-    started: Instant,
     /// 执行记录 id（推送的 key 用它）。
     run_id: String,
     /// 这次执行的程序：名字、来自哪个自动化、触发它的游戏事件（`ask()` 的护栏和附件用）。
@@ -102,11 +103,18 @@ impl DesktopHost {
         let action = run.program().clone();
         let caller = program_caller(&app, run);
         let game = session.as_ref().and_then(bound_game);
+        let lock_app = app.clone();
+        let win = ProgramWindow::new(
+            session,
+            cancel.clone(),
+            caller.clone(),
+            Arc::new(move || crate::foundation::game_chat::input_lock(&lock_app)),
+            Arc::new(RealClock(Instant::now())),
+        );
         Self {
             app,
-            session,
+            win,
             cancel,
-            started: Instant::now(),
             run_id: run.id.clone(),
             tools: kotone_core::automation::library::tools_called(&action.source)
                 .unwrap_or_default(),
@@ -130,6 +138,67 @@ impl DesktopHost {
         )
     }
 
+    /// 程序结束时松开按住的键和鼠标键（没绑窗口时什么都没按着）。
+    pub(super) fn release_all(&self) {
+        self.win.release_all();
+    }
+
+    /// 绑定的游戏窗口关掉了（程序因此被取消）。
+    pub(super) fn window_gone(&self) -> bool {
+        self.win.window_gone()
+    }
+}
+
+/// 时钟：程序里的 `now()`、等待（真的用单调时钟和线程睡眠；测试用假的）。
+pub(super) trait Clock: Send + Sync {
+    /// 从这次运行开始过了多久。
+    fn elapsed(&self) -> Duration;
+    /// 睡一小会。
+    fn nap(&self, duration: Duration);
+}
+
+struct RealClock(Instant);
+
+impl Clock for RealClock {
+    fn elapsed(&self) -> Duration {
+        self.0.elapsed()
+    }
+
+    fn nap(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+}
+
+/// 一次运行里和游戏窗口连着的那一半（不接 [`AppHandle`]，测试直接用真的这一份）：绑定的窗口、每一下拿一次输入锁、
+/// 等待（顺便查窗口还在不在）、按键鼠标看屏幕交给地基·电脑操作那一份（[`ProgramHands`]，ADR 060）。
+pub(super) struct ProgramWindow {
+    /// 绑定的游戏窗口；None = 程序里没用到游戏窗口，不看前台、不绑窗口。
+    session: Option<GameSession>,
+    cancel: Cancel,
+    /// 按键记成谁（ADR 057）。
+    caller: Caller,
+    /// 输入锁（每次现取：`game_chat::input_lock`）。
+    lock: Arc<dyn Fn() -> Arc<InputLock> + Send + Sync>,
+    clock: Arc<dyn Clock>,
+}
+
+impl ProgramWindow {
+    pub(super) fn new(
+        session: Option<GameSession>,
+        cancel: Cancel,
+        caller: Caller,
+        lock: Arc<dyn Fn() -> Arc<InputLock> + Send + Sync>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self {
+            session,
+            cancel,
+            caller,
+            lock,
+            clock,
+        }
+    }
+
     /// 绑定的游戏窗口；没绑时报 [`NO_WINDOW`]。
     fn window(&self) -> Result<&GameSession, String> {
         self.session.as_ref().ok_or_else(|| NO_WINDOW.to_string())
@@ -147,7 +216,7 @@ impl DesktopHost {
         self.session.as_ref().is_some_and(GameSession::is_gone)
     }
 
-    fn focused_now(&self) -> bool {
+    pub(super) fn focused_now(&self) -> bool {
         self.session.as_ref().is_some_and(GameSession::focused_now)
     }
 
@@ -158,57 +227,113 @@ impl DesktopHost {
         }
     }
 
-    /// 截游戏客户区；游戏不在前台时先等它回来（与按键一样暂停）。
-    fn capture(&self) -> Result<kotone_tools::image::RgbaImage, String> {
-        let session = self.window()?;
-        while !session.focused_now() {
-            if !self.sleep(200, &self.cancel.clone()) {
-                return Err("自动化已停止".into());
-            }
-        }
-        session.capture()
-    }
-
-    fn crop(image: &kotone_tools::image::RgbaImage, r: Region) -> kotone_tools::image::RgbaImage {
-        Self::crop_with_origin(image, r).0
-    }
-
-    /// 按窗口比例裁剪；同时返回实际裁到的区域（按像素取整后，窗口比例）。
-    fn crop_with_origin(
-        image: &kotone_tools::image::RgbaImage,
-        r: Region,
-    ) -> (kotone_tools::image::RgbaImage, Region) {
-        let (w, h) = (image.width(), image.height());
-        let x = ((r.x * f64::from(w)).floor() as u32).min(w - 1);
-        let y = ((r.y * f64::from(h)).floor() as u32).min(h - 1);
-        let cw = ((r.width * f64::from(w)).ceil() as u32).clamp(1, w - x);
-        let ch = ((r.height * f64::from(h)).ceil() as u32).clamp(1, h - y);
-        let crop = image.crop(kotone_tools::image::CropRect {
-            x,
-            y,
-            width: cw,
-            height: ch,
-        });
-        let origin = Region {
-            x: f64::from(x) / f64::from(w),
-            y: f64::from(y) / f64::from(h),
-            width: f64::from(cw) / f64::from(w),
-            height: f64::from(ch) / f64::from(h),
-        };
-        (crop, origin)
-    }
-
     /// 一把输入锁（ADR 041 D4）：每一下按键、打字、点击各拿一次，不和发到游戏的字、`game.act` 交错。
     /// 松开（`key_up` / `mouse_up` / 结束时全部松开）不拿锁，永远不会因为排队卡住一个按着的键。
     fn input(&self) -> Result<InputGuard, String> {
-        crate::foundation::game_chat::input_lock(&self.app)
+        (self.lock)()
             .acquire_for(InputHolder::new(self.caller.clone(), InputUse::Keys))
             .map_err(|busy| busy.to_string())
     }
 
-    fn screen_point(&self, x: f64, y: f64) -> Result<(i32, i32), String> {
-        self.window()?.screen_point(x, y)
+    /// 按键、鼠标、看屏幕交给电脑操作那一份（[`ProgramHands`]）：绑定的窗口、每一下拿一次输入锁、游戏不在前台时照
+    /// 这次运行的等法等它回来。
+    fn hands<T>(
+        &self,
+        f: impl FnOnce(&ProgramHands<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let session = self.window()?;
+        let lock = || self.input();
+        let cancel = self.cancel.clone();
+        let pause = |ms: u64| self.sleep(ms, &cancel);
+        f(&ProgramHands {
+            session,
+            lock: &lock,
+            pause: &pause,
+        })
     }
+
+    pub(super) fn now_ms(&self) -> u64 {
+        self.clock.elapsed().as_millis() as u64
+    }
+
+    /// 等 `ms`；每一小步都看取消、查窗口还在不在。被取消返回 false。
+    pub(super) fn sleep(&self, ms: u64, cancel: &Cancel) -> bool {
+        let deadline = self.clock.elapsed() + Duration::from_millis(ms);
+        loop {
+            if cancel.is_cancelled() {
+                return false;
+            }
+            self.check_alive();
+            if cancel.is_cancelled() {
+                return false;
+            }
+            let left = deadline.saturating_sub(self.clock.elapsed());
+            if left.is_zero() {
+                return true;
+            }
+            self.clock.nap(left.min(Duration::from_millis(25)));
+        }
+    }
+
+    pub(super) fn require_window(&self) -> Result<(), String> {
+        self.window().map(|_| ())
+    }
+
+    pub(super) fn key(&self, action: KeyAction, key: &str) -> Result<(), String> {
+        self.hands(|h| h.key(action, key))
+    }
+
+    pub(super) fn type_text(&self, text: &str) -> Result<(), String> {
+        self.hands(|h| h.type_text(text))
+    }
+
+    pub(super) fn mouse(&self, action: MouseAction) -> Result<(), String> {
+        self.hands(|h| h.mouse(action))
+    }
+
+    pub(super) fn brightness(&self, region: Region) -> Result<f64, String> {
+        self.hands(|h| h.brightness(region))
+    }
+
+    pub(super) fn color_at(&self, x: f64, y: f64) -> Result<[u8; 3], String> {
+        self.hands(|h| h.color_at(x, y))
+    }
+
+    pub(super) fn pixels(&self, region: Region) -> Result<Pixels, String> {
+        self.hands(|h| h.pixels(region))
+    }
+
+    /// `recognize`：识别一张裁好的图（真的是陪玩选定的文字识别模型）。
+    pub(super) fn ocr(
+        &self,
+        region: Region,
+        recognize: impl FnOnce(
+            &kotone_tools::image::RgbaImage,
+        ) -> Result<Vec<(String, Option<[f64; 4]>)>, String>,
+    ) -> Result<Vec<TextLine>, String> {
+        self.hands(|h| h.ocr(region, recognize))
+    }
+}
+
+/// `find_image` 的模板图片：image 类型入参存在 `dir` 下的 `<编号>.png`。
+pub(super) fn template(dir: &std::path::Path, id: &str) -> Result<Pixels, String> {
+    if !kotone_core::automation::library::is_image_id(id) {
+        return Err("图片编号不合法".into());
+    }
+    let bytes = std::fs::read(dir.join(format!("{id}.png")))
+        .map_err(|e| format!("找不到模板图片（{e}）"))?;
+    let image = kotone_tools::image::decode_png(&bytes, MAX_IMAGE_SIDE)?;
+    Ok(Pixels {
+        width: image.width(),
+        height: image.height(),
+        rgba: image.pixels().to_vec(),
+        origin: Region {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+        },
+    })
 }
 
 /// 一句 `say()`（ADR 045 D3，以前播报循环保证的那几条）：投递拿到一个取消 token；脚本被停下（`cancel`）时
@@ -321,79 +446,31 @@ pub(super) fn tool_reply(
     Ok(ToolReply::Failed(program_failure(&reason, untrusted)))
 }
 
-fn platform_button(button: MouseButton) -> inject::MouseButton {
-    match button {
-        MouseButton::Left => inject::MouseButton::Left,
-        MouseButton::Right => inject::MouseButton::Right,
-        MouseButton::Middle => inject::MouseButton::Middle,
-    }
-}
-
-/// 平均亮度（Rec.601 luma）。
-pub fn mean_luma(pixels: &[u8]) -> f64 {
-    let n = pixels.len() / 4;
-    if n == 0 {
-        return 0.0;
-    }
-    let sum: f64 = pixels
-        .chunks_exact(4)
-        .map(|p| 0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2]))
-        .sum();
-    sum / n as f64
-}
-
 impl ScriptHost for DesktopHost {
     fn now_ms(&self) -> u64 {
-        self.started.elapsed().as_millis() as u64
+        self.win.now_ms()
     }
 
     fn sleep(&self, ms: u64, cancel: &Cancel) -> bool {
-        let deadline = Instant::now() + Duration::from_millis(ms);
-        loop {
-            if cancel.is_cancelled() {
-                return false;
-            }
-            self.check_alive();
-            if cancel.is_cancelled() {
-                return false;
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return true;
-            }
-            std::thread::sleep(left.min(Duration::from_millis(25)));
-        }
+        self.win.sleep(ms, cancel)
     }
 
     /// 程序里的 `game_focused()`（ADR 058 第 2 期）：见 [`focused`]。
     fn game_focused(&self) -> bool {
-        focused(self.game.as_deref(), || self.focused_now())
+        focused(self.game.as_deref(), || self.win.focused_now())
     }
 
     fn key(&self, action: KeyAction, key: &str) -> Result<(), String> {
-        let session = self.window()?;
-        match action {
-            KeyAction::Press => {
-                let _input = self.input()?;
-                inject::key_down_up(key).map_err(|e| e.message)
-            }
-            KeyAction::Down => {
-                let _input = self.input()?;
-                session.key_down(key)
-            }
-            KeyAction::Up => session.key_up(key),
-        }
+        self.win.key(action, key)
     }
 
     fn type_text(&self, text: &str) -> Result<(), String> {
-        self.window()?;
-        let _input = self.input()?;
-        inject::send_unicode(text).map_err(|e| e.message)
+        self.win.type_text(text)
     }
 
     /// 经本体的“发到游戏”入口（ADR 041 D1）：游戏配置的聊天键和频道、等修饰键、排队都在入口里。
     fn chat(&self, text: &str, channel: Option<&str>) -> Result<(), String> {
-        self.window()?;
+        self.win.require_window()?;
         let mut request = ChatRequest::new(text, self.caller.clone());
         request.channel = channel.map(|id| ChannelPick {
             id: id.to_string(),
@@ -413,91 +490,27 @@ impl ScriptHost for DesktopHost {
     }
 
     fn brightness(&self, region: Region) -> Result<f64, String> {
-        let image = self.capture()?;
-        Ok(mean_luma(Self::crop(&image, region).pixels()))
+        self.win.brightness(region)
     }
 
     fn color_at(&self, x: f64, y: f64) -> Result<[u8; 3], String> {
-        let image = self.capture()?;
-        let px = ((x * f64::from(image.width())) as u32).min(image.width() - 1);
-        let py = ((y * f64::from(image.height())) as u32).min(image.height() - 1);
-        let [r, g, b, _] = image.pixel(px, py).ok_or("坐标超出画面")?;
-        Ok([r, g, b])
+        self.win.color_at(x, y)
     }
 
     fn pixels(&self, region: Region) -> Result<Pixels, String> {
-        let (crop, origin) = Self::crop_with_origin(&self.capture()?, region);
-        Ok(Pixels {
-            width: crop.width(),
-            height: crop.height(),
-            rgba: crop.pixels().to_vec(),
-            origin,
-        })
+        self.win.pixels(region)
     }
 
     fn image(&self, id: &str) -> Result<Pixels, String> {
-        if !kotone_core::automation::library::is_image_id(id) {
-            return Err("图片编号不合法".into());
-        }
-        let bytes = std::fs::read(images_dir().join(format!("{id}.png")))
-            .map_err(|e| format!("找不到模板图片（{e}）"))?;
-        let image = kotone_tools::image::decode_png(&bytes, MAX_IMAGE_SIDE)?;
-        Ok(Pixels {
-            width: image.width(),
-            height: image.height(),
-            rgba: image.pixels().to_vec(),
-            origin: Region {
-                x: 0.0,
-                y: 0.0,
-                width: 1.0,
-                height: 1.0,
-            },
-        })
+        template(&images_dir(), id)
     }
 
     fn mouse(&self, action: MouseAction) -> Result<(), String> {
-        let err = |e: kotone_core::inject::InjectError| e.message;
-        let session = self.window()?;
-        let _input = match action {
-            MouseAction::Up(_) => None,
-            _ => Some(self.input()?),
-        };
-        match action {
-            MouseAction::Move { x, y } => {
-                let (px, py) = self.screen_point(x, y)?;
-                inject::mouse_move_to(px, py).map_err(err)
-            }
-            MouseAction::Click {
-                x,
-                y,
-                button,
-                count,
-            } => {
-                let (px, py) = self.screen_point(x, y)?;
-                inject::mouse_move_to(px, py).map_err(err)?;
-                inject::mouse_click(platform_button(button), count).map_err(err)
-            }
-            MouseAction::Down(button) => session.mouse_down(platform_button(button)),
-            MouseAction::Up(button) => session.mouse_up(platform_button(button)),
-            MouseAction::Scroll(clicks) => inject::mouse_wheel(clicks).map_err(err),
-        }
+        self.win.mouse(action)
     }
 
     fn ocr(&self, region: Region) -> Result<Vec<TextLine>, String> {
-        let (crop, origin) = Self::crop_with_origin(&self.capture()?, region);
-        // 识别框是裁剪图里的比例，换回窗口比例。
-        Ok(ocr_image(&self.app, &crop)?
-            .into_iter()
-            .map(|(text, rect)| TextLine {
-                rect: rect.map(|[x, y, w, h]| Region {
-                    x: origin.x + x * origin.width,
-                    y: origin.y + y * origin.height,
-                    width: w * origin.width,
-                    height: h * origin.height,
-                }),
-                text,
-            })
-            .collect())
+        self.win.ocr(region, |crop| ocr_image(&self.app, crop))
     }
 
     /// 她开口说（ADR 045 D2、D3）：排进她的输出队列（一次只说一条），麦克风开着先等、语音失败改弹幕（在投递里）；
@@ -579,7 +592,7 @@ impl ScriptHost for DesktopHost {
 
     /// 窗口懒绑定（ADR 045 D4）：没绑游戏窗口的执行，窗口函数一调用就报错，不进暂停等待。
     fn require_window(&self) -> Result<(), String> {
-        self.window().map(|_| ())
+        self.win.require_window()
     }
 
     /// 调一个工具（ADR 046 D1）：先照这一刻的规则判能不能调（[`program_tool`]），再经和热键同一份的路调（[`tool_call`]），
@@ -618,14 +631,6 @@ mod tests {
             assert!(super::focused(game, || true), "{game:?}");
             assert!(!super::focused(game, || false), "{game:?}");
         }
-    }
-
-    #[test]
-    fn luma_of_black_white_and_red() {
-        assert_eq!(mean_luma(&[0, 0, 0, 255, 0, 0, 0, 255]), 0.0);
-        assert!((mean_luma(&[255, 255, 255, 255]) - 255.0).abs() < 1e-9);
-        assert!((mean_luma(&[255, 0, 0, 255]) - 76.245).abs() < 1e-6);
-        assert_eq!(mean_luma(&[]), 0.0);
     }
 
     const LIMIT: Duration = Duration::from_millis(400);

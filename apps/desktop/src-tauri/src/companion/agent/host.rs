@@ -4,7 +4,7 @@ use super::*;
 
 use crate::companion::{assistant, key_request, speech_screen, voice_ask, voice_reply, web_tools};
 use crate::foundation::hearing::app_audio as voice_listen;
-use crate::foundation::{computer_use, game_chat};
+use crate::foundation::{computer, game_chat};
 use crate::plugins::plugins;
 use kotone_core::catalog::Caller;
 
@@ -164,7 +164,7 @@ impl BuiltinHost for DesktopBuiltins {
     /// `game.act` 落在最近一次 `game.look` 的那个游戏里（权限表 `game:<id>`，ADR 059）。
     fn scope(&self, tool: &str, _arguments: &Value) -> Option<kotone_core::permissions::Scope> {
         (tool == kotone_core::permissions::GAME_ACT)
-            .then(|| computer_use::latest_scope(&self.app))
+            .then(|| computer::latest_scope(&self.app))
             .flatten()
     }
 

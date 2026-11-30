@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use crate::companion::{agent, assistant};
 use crate::foundation::hearing::{self, wake};
 use crate::foundation::{
-    computer_use, hotkey_table_cmd, model_catalog, speech_cmd, speech_models, usage,
+    computer, hotkey_table_cmd, model_catalog, speech_cmd, speech_models, usage,
 };
 
 use serde::Deserialize;
@@ -621,20 +621,19 @@ pub(crate) async fn invoke(
                 }
             };
             let app = app.clone();
-            blocking(move || computer_use::look(&app, zoom)).await
+            blocking(move || computer::look(&app, zoom)).await
         }
         c::TOOL_GAME_ACT => {
             let a: GameActArgs = parse(tool, args)?;
-            kotone_tools::computer_use::actions::parse_plan(&a.actions)
+            kotone_core::computer::actions::parse_plan(&a.actions)
                 .map_err(HostError::InvalidArguments)?;
             // 调用被丢弃（本轮停止、超时）时，守卫让进行中的操作停下并松开按住的键。
             let flag = std::sync::Arc::new(std::sync::Mutex::new(None));
-            let _guard = computer_use::CallGuard { flag: flag.clone() };
+            let _guard = computer::CallGuard { flag: flag.clone() };
             let app = app.clone();
             // 她和外部 Agent 的 game.act 都从工具服务进来，调用方跟着过来（她经 `call_as`，外部 Agent 经 HTTP）
             let who = caller.clone();
-            blocking(move || computer_use::act(&app, who, &a.observation_id, &a.actions, &flag))
-                .await
+            blocking(move || computer::act(&app, who, &a.observation_id, &a.actions, &flag)).await
         }
         other => Err(HostError::Failed(format!("桌面端未实现工具 {other}"))),
     }

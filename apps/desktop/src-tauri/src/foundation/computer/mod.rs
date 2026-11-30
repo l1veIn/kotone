@@ -1,34 +1,48 @@
-//! 琴音在游戏里“看屏幕、动鼠标”（ADR 019）：工具 `game.look` / `game.act` 的桌面实现。
+//! 地基·电脑操作的桌面那一半（ADR 060：看屏幕、按键、鼠标只实现一份）。
 //!
-//! 纯逻辑（动作清单、缩放、编号、标签、批量规则）在 `kotone_tools::computer_use`；这里接上
-//! 真实能力：绑定前台游戏窗口（共享的 [`GameSession`]）、截图、文字识别、`SendInput`、
-//! 停止（操作时玩家按 Esc——钩子拦下不传给游戏、停止热键、语音“停下”）与气泡里的文字提示。
-//! 玩家自己动键盘鼠标不会让她停（2026-11-17 用户的决定，ADR 019 实施记录）。
+//! 纯逻辑（动作清单、上限、缩放、编号、批量规则、`input.*` 原语）在 `kotone_core::computer`，画框编号在
+//! `kotone_tools::annotate`；这里接上真实能力：绑定前台游戏窗口（[`session::GameSession`]，全仓库唯一一处调 inject 发按键鼠标）、
+//! 截图（地基的 `screen`）、文字识别，再给两个出口用：
+//!
+//! - 伙伴和外部 Agent 的工具 `game.look` / `game.act`（ADR 019）：[`look`]、[`act`]（`game.act` 的 [`ActOnWindow`] 加上
+//!   停止、Esc、点被盖住这些检查），停止（操作时玩家按 Esc——钩子拦下不传给游戏、停止热键、语音“停下”）与气泡里的文字提示。
+//!   玩家自己动键盘鼠标不会让她停（2026-11-17 用户的决定，ADR 019 实施记录）；
+//! - 自动化 Lua 的按键、鼠标、看屏幕（`key`、`click`、`color_at`……是 `input.*` / `screen.*` 的简写）：[`ProgramHands`]。
 //!
 //! - 只截游戏窗口客户区，不截桌面；纯色画面（独占全屏）报错；
 //! - 编号与坐标只对最近一次 `game.look` 有效；窗口尺寸变了作废，只移动窗口不作废；
 //! - 按游戏授权：权限表里按游戏的“允许自动化输入”“让琴音操作”（ADR 059，「设置 → 权限」），哪些游戏能操作由玩家判断；
-//! - 与自动化程序互斥：程序在跑时不操作，操作时程序不启动；
+//! - 与自动化程序互斥：程序在跑时不操作，操作时程序不启动（ADR 060 第 2 期改成由输入锁保证）；
 //! - 停止：停止自动化热键、语音“停下”、本轮停止都会取消正在进行的操作，并不再自动重试。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use kotone_core::catalog::Caller;
+use kotone_core::computer::actions::{self, Action, Button, ScrollDirection};
+use kotone_core::computer::batch::{self, ActHost, Halt, StopReason};
+use kotone_core::computer::input::{Input, KeyAction, MouseAction};
+use kotone_core::computer::observe::{self, Observation, TextBox};
+use kotone_core::computer::screen::{Pixels, Region, TextLine};
+use kotone_core::computer::{elements_json, report_json};
+use kotone_core::input_lock::{InputGuard, InputHolder, InputLock, InputUse};
 use kotone_core::profile;
 use kotone_core::tools::{WindowIdentity, WindowInfo, WindowObserver};
 use kotone_platform_windows::hotkey_ll;
-use kotone_platform_windows::inject;
 use kotone_platform_windows::window_tools::WindowsWindowObserver;
-use kotone_tools::computer_use::actions::{self, Action, Button, ScrollDirection};
-use kotone_tools::computer_use::batch::{self, ActHost, Halt, StopReason};
-use kotone_tools::computer_use::observe::{self, Observation, TextBox};
-use kotone_tools::computer_use::{annotate, elements_json, report_json};
+use kotone_tools::annotate;
 use kotone_tools::image::{CropRect, RgbaImage};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
-use super::game_session::{ratio_to_screen, GameSession};
+#[cfg(test)]
+pub(crate) mod fakes;
+pub mod session;
+#[cfg(test)]
+mod tests;
+
+use session::{ratio_to_screen, GameSession};
 
 /// 截图的 JPEG 质量。
 const JPEG_QUALITY: u8 = 80;
@@ -333,37 +347,24 @@ pub fn look(app: &AppHandle, zoom: Option<[f64; 4]>) -> Result<Value, String> {
 }
 
 /// 停止标记：工具调用被丢弃（本轮停止、超时）时一并停下。
-struct ActGuard {
-    app: AppHandle,
+struct ActGuard<'a> {
+    desk: &'a dyn ActDesk,
     flag: Arc<AtomicBool>,
 }
 
-impl Drop for ActGuard {
+impl Drop for ActGuard<'_> {
     fn drop(&mut self) {
         self.flag.store(true, Ordering::SeqCst);
-        hotkey_ll::arm_esc_stop(false);
-        if let Some(s) = self.app.try_state::<ComputerUse>() {
-            let mut inner = s.inner.lock().unwrap();
-            if inner
-                .active
-                .as_ref()
-                .is_some_and(|a| Arc::ptr_eq(a, &self.flag))
-            {
-                inner.active = None;
-            }
-        }
+        self.desk.arm_esc(false);
+        self.desk.finished(&self.flag);
     }
 }
 
 /// 检查通过后的操作上下文：observation、目标窗口、客户区尺寸、停止标记。
-type Prepared = (Observation, WindowIdentity, (u32, u32), Arc<AtomicBool>);
+pub(crate) type Prepared = (Observation, WindowIdentity, (u32, u32), Arc<AtomicBool>);
 
 /// 开始一次操作前的检查：observation 是最新的、游戏允许、没有别的输入在进行。
-fn prepare(
-    app: &AppHandle,
-    who: &kotone_core::catalog::Caller,
-    observation_id: &str,
-) -> Result<Prepared, String> {
+fn prepare(app: &AppHandle, who: &Caller, observation_id: &str) -> Result<Prepared, String> {
     let state = state(app)?;
     let (observation, target, client) = {
         let inner = state.inner.lock().unwrap();
@@ -407,39 +408,33 @@ fn prepare(
     Ok((observation, target, client, flag))
 }
 
-/// 真正按键、动鼠标的一方。
-struct DesktopActHost {
-    session: GameSession,
-    client: (u32, u32),
-    stop: Arc<AtomicBool>,
+/// `game.act` 的那一批怎么落到游戏窗口上（[`batch::ActHost`]）：按键鼠标都经同一个 [`GameSession`] 发（和 Lua 的
+/// [`ProgramHands`] 同一份），这里只多出 `game.act` 自己的检查——停止 / Esc、游戏在前台（等一会）、取景尺寸没变、点没被盖住。
+pub(crate) struct ActOnWindow<'a> {
+    pub(crate) session: GameSession,
+    pub(crate) client: (u32, u32),
+    pub(crate) stop: Arc<AtomicBool>,
+    /// 这一批期间玩家按了 Esc 没有（真的是键鼠钩子，测试用模拟的）。
+    pub(crate) esc: &'a dyn Fn() -> bool,
 }
 
-impl DesktopActHost {
+impl ActOnWindow<'_> {
     fn interrupted(&self) -> Option<StopReason> {
-        (self.stop.load(Ordering::SeqCst) || hotkey_ll::esc_stop_pressed())
-            .then_some(StopReason::Cancelled)
+        (self.stop.load(Ordering::SeqCst) || (self.esc)()).then_some(StopReason::Cancelled)
     }
 
     fn halt_if_interrupted(&self) -> Result<(), Halt> {
         self.interrupted().map_or(Ok(()), |r| Err(Halt::Stop(r)))
     }
 
-    fn input(result: Result<(), kotone_core::inject::InjectError>) -> Result<(), Halt> {
-        result.map_err(|e| Halt::Fail(e.message))
+    fn input(&self, input: Input) -> Result<(), Halt> {
+        self.session.send(input).map_err(Halt::Fail)
     }
 }
 
-fn platform_button(button: Button) -> inject::MouseButton {
-    match button {
-        Button::Left => inject::MouseButton::Left,
-        Button::Right => inject::MouseButton::Right,
-        Button::Middle => inject::MouseButton::Middle,
-    }
-}
-
-impl ActHost for DesktopActHost {
+impl ActHost for ActOnWindow<'_> {
     fn key_known(&self, keys: &str) -> bool {
-        inject::key_spec_valid(keys)
+        self.session.key_known(keys)
     }
 
     fn checkpoint(&self) -> Result<(), Halt> {
@@ -477,16 +472,17 @@ impl ActHost for DesktopActHost {
             return Err(Halt::Stop(StopReason::WindowChanged));
         }
         let (px, py) = ratio_to_screen(&rect, x, y);
-        if kotone_platform_windows::game_window::process_at(px, py)
+        if self
+            .session
+            .process_at(px, py)
             .is_some_and(|pid| pid != self.session.target.pid)
         {
             return Err(Halt::Stop(StopReason::PointCovered));
         }
-        Self::input(inject::mouse_move_to(px, py))
+        self.input(Input::MoveTo { x: px, y: py })
     }
 
     fn button(&self, button: Button, down: bool) -> Result<(), Halt> {
-        let button = platform_button(button);
         if down {
             self.halt_if_interrupted()?;
             self.session.mouse_down(button).map_err(Halt::Fail)
@@ -497,28 +493,33 @@ impl ActHost for DesktopActHost {
 
     fn click(&self, button: Button, count: u8) -> Result<(), Halt> {
         self.halt_if_interrupted()?;
-        Self::input(inject::mouse_click(platform_button(button), count))
+        self.input(Input::Click { button, count })
     }
 
     fn wheel(&self, direction: ScrollDirection, amount: u32) -> Result<(), Halt> {
         self.halt_if_interrupted()?;
         let n = amount as i32;
-        Self::input(match direction {
-            ScrollDirection::Up => inject::mouse_wheel(n),
-            ScrollDirection::Down => inject::mouse_wheel(-n),
-            ScrollDirection::Right => inject::mouse_hwheel(n),
-            ScrollDirection::Left => inject::mouse_hwheel(-n),
-        })
+        let (clicks, horizontal) = match direction {
+            ScrollDirection::Up => (n, false),
+            ScrollDirection::Down => (-n, false),
+            ScrollDirection::Right => (n, true),
+            ScrollDirection::Left => (-n, true),
+        };
+        self.input(Input::Wheel { clicks, horizontal })
     }
 
     fn type_text(&self, text: &str) -> Result<(), Halt> {
         self.halt_if_interrupted()?;
-        Self::input(inject::send_unicode(text))
+        self.input(Input::Type {
+            text: text.to_string(),
+        })
     }
 
     fn key_press(&self, keys: &str) -> Result<(), Halt> {
         self.halt_if_interrupted()?;
-        Self::input(inject::key_down_up(keys))
+        self.input(Input::KeyPress {
+            keys: keys.to_string(),
+        })
     }
 
     fn key_down(&self, keys: &str) -> Result<(), Halt> {
@@ -532,7 +533,7 @@ impl ActHost for DesktopActHost {
 
     fn move_by(&self, dx: i32, dy: i32) -> Result<(), Halt> {
         self.halt_if_interrupted()?;
-        Self::input(inject::mouse_move_by(dx, dy))
+        self.input(Input::MoveBy { dx, dy })
     }
 
     fn sleep(&self, ms: u64) -> Result<(), Halt> {
@@ -548,10 +549,99 @@ impl ActHost for DesktopActHost {
     }
 }
 
+/// `game.act` 用到的、和桌面连着的那几样（真的接 [`AppHandle`]，测试用假的）：输入锁、动手前的检查、窗口、Esc、气泡、
+/// 停掉她这一轮、结尾再看一眼。
+pub(crate) trait ActDesk {
+    fn input_lock(&self) -> Arc<InputLock>;
+    /// 开始一次操作前的检查（见 [`prepare`]）。
+    fn prepare(&self, who: &Caller, observation_id: &str) -> Result<Prepared, String>;
+    /// 绑定这次要操作的窗口。
+    fn session(&self, target: WindowIdentity) -> GameSession;
+    /// 操作期间玩家按 Esc 就停（钩子拦下这个 Esc，不传给游戏）：打开 / 关上。
+    fn arm_esc(&self, armed: bool);
+    fn esc_pressed(&self) -> bool;
+    fn hooks_running(&self) -> bool;
+    /// 气泡里的“正在操作：……”和收起。
+    fn acting(&self, text: &str);
+    fn acting_done(&self);
+    /// 这一次操作结束（不论成败）：不再算“正在操作”。
+    fn finished(&self, flag: &Arc<AtomicBool>);
+    /// 按 Esc = 停止整件事：停掉她这一轮。
+    fn stop_turn(&self);
+    /// 做完以后等游戏重绘一下，再看一眼。
+    fn look_again(&self) -> Result<Value, String>;
+}
+
+/// 真的桌面。
+struct AppDesk<'a>(&'a AppHandle);
+
+impl ActDesk for AppDesk<'_> {
+    fn input_lock(&self) -> Arc<InputLock> {
+        super::game_chat::input_lock(self.0)
+    }
+
+    fn prepare(&self, who: &Caller, observation_id: &str) -> Result<Prepared, String> {
+        prepare(self.0, who, observation_id)
+    }
+
+    fn session(&self, target: WindowIdentity) -> GameSession {
+        GameSession::new(target)
+    }
+
+    fn arm_esc(&self, armed: bool) {
+        hotkey_ll::arm_esc_stop(armed);
+    }
+
+    fn esc_pressed(&self) -> bool {
+        hotkey_ll::esc_stop_pressed()
+    }
+
+    fn hooks_running(&self) -> bool {
+        hotkey_ll::hooks_running()
+    }
+
+    fn acting(&self, text: &str) {
+        crate::bubble::acting(self.0, text);
+    }
+
+    fn acting_done(&self) {
+        crate::bubble::acting_done(self.0);
+    }
+
+    fn finished(&self, flag: &Arc<AtomicBool>) {
+        if let Some(s) = self.0.try_state::<ComputerUse>() {
+            let mut inner = s.inner.lock().unwrap();
+            if inner.active.as_ref().is_some_and(|a| Arc::ptr_eq(a, flag)) {
+                inner.active = None;
+            }
+        }
+    }
+
+    fn stop_turn(&self) {
+        let _ = crate::companion::agent::stop(self.0);
+    }
+
+    fn look_again(&self) -> Result<Value, String> {
+        std::thread::sleep(SETTLE_BEFORE_LOOK);
+        look(self.0, None)
+    }
+}
+
 /// 一次操作：校验 → 执行 → 松开 → 再看一眼。阻塞执行，调用方放在阻塞线程里。
 pub fn act(
     app: &AppHandle,
-    who: kotone_core::catalog::Caller,
+    who: Caller,
+    observation_id: &str,
+    raw_actions: &Value,
+    flag_out: &Mutex<Option<Arc<AtomicBool>>>,
+) -> Result<Value, String> {
+    act_on(&AppDesk(app), who, observation_id, raw_actions, flag_out)
+}
+
+/// [`act`] 本身（桌面那几样经 [`ActDesk`]）。
+pub(crate) fn act_on(
+    desk: &dyn ActDesk,
+    who: Caller,
     observation_id: &str,
     raw_actions: &Value,
     flag_out: &Mutex<Option<Arc<AtomicBool>>>,
@@ -559,36 +649,36 @@ pub fn act(
     let plan = actions::parse_plan(raw_actions)?;
     // 一把输入锁（ADR 041 D4、ADR 019“批内持有输入锁”）：整批拿着，不和发到游戏的字、按键程序的按键交错；
     // 先拿锁再检查（有没有程序在跑），结尾再看一眼之前放掉（截图、识别慢，不在锁里）。
-    let input = super::game_chat::input_lock(app)
-        .acquire_for(kotone_core::input_lock::InputHolder::new(
-            who.clone(),
-            kotone_core::input_lock::InputUse::GameAct,
-        ))
+    let input = desk
+        .input_lock()
+        .acquire_for(InputHolder::new(who.clone(), InputUse::GameAct))
         .map_err(|busy| format!("没有操作：{busy}"))?;
-    let (observation, target, client, flag) = prepare(app, &who, observation_id)?;
+    let (observation, target, client, flag) = desk.prepare(&who, observation_id)?;
     *flag_out.lock().unwrap() = Some(flag.clone());
     let _guard = ActGuard {
-        app: app.clone(),
+        desk,
         flag: flag.clone(),
     };
-    let host = DesktopActHost {
-        session: GameSession::new(target),
+    let esc = || desk.esc_pressed();
+    let host = ActOnWindow {
+        session: desk.session(target),
         client,
         stop: flag.clone(),
+        esc: &esc,
     };
     // 操作期间玩家按 Esc 就停（钩子拦下这个 Esc，不传给游戏）。
-    hotkey_ll::arm_esc_stop(true);
+    desk.arm_esc(true);
     batch::validate(&plan, &observation, &host)?;
     let total = plan.len();
     let on_step = |i: usize, action: &Action| {
-        crate::bubble::acting(app, &format!("{}（{}/{total}）", action.describe(), i + 1));
+        desk.acting(&format!("{}（{}/{total}）", action.describe(), i + 1));
     };
     let report = batch::execute(&plan, &observation, &host, &on_step);
-    let esc = hotkey_ll::esc_stop_pressed();
-    hotkey_ll::arm_esc_stop(false);
+    let esc = desk.esc_pressed();
+    desk.arm_esc(false);
     host.session.release_all();
     drop(input);
-    crate::bubble::acting_done(app);
+    desk.acting_done();
     kotone_core::log::log(&format!(
         "computer use: act {}/{} sent, stop={:?}",
         report.sent(),
@@ -596,7 +686,7 @@ pub fn act(
         report.stop.map(StopReason::code)
     ));
     let mut out = report_json(&report);
-    if !hotkey_ll::hooks_running() {
+    if !desk.hooks_running() {
         out["warning"] = json!("键鼠钩子没有运行：按 Esc 停不下来，只能说“停下”");
     }
     // 结尾再看一眼（dsh-computer-use-win）；玩家让停了就不看。
@@ -608,12 +698,11 @@ pub fn act(
     if esc {
         // 按 Esc = 停止整件事：这一轮也结束，琴音不再接着做（与停止热键一致）。
         kotone_core::log::log("computer use: Esc pressed, stopping the turn");
-        let _ = crate::companion::agent::stop(app);
+        desk.stop_turn();
         return Ok(out);
     }
     if look_again {
-        std::thread::sleep(SETTLE_BEFORE_LOOK);
-        match look(app, None) {
+        match desk.look_again() {
             Ok(after) => out["look"] = after,
             Err(e) => out["look"] = json!({"error": e}),
         }
@@ -631,5 +720,187 @@ impl Drop for CallGuard {
         if let Some(flag) = self.flag.lock().unwrap().as_ref() {
             flag.store(true, Ordering::SeqCst);
         }
+    }
+}
+
+// ---------- 自动化 Lua：`input.*` / `screen.*` 的简写 ----------
+
+/// 自动化程序里的按键、鼠标、看屏幕（Lua 的 `key`、`click`、`color_at`……，目录里 `input.*` / `screen.*` 的简写，
+/// `kotone_core::computer::catalog`）。收的都是 `kotone_core::computer` 的类型（脚本引擎也用这几个类型）；Lua 的参数检查在脚本引擎里，上限是 `kotone_core::computer::input` 的常量。
+pub(crate) struct ProgramHands<'a> {
+    pub session: &'a GameSession,
+    /// 拿一次输入锁（每一下按键、打字、点击各拿一次；松开不拿）。
+    pub lock: &'a dyn Fn() -> Result<InputGuard, String>,
+    /// 等一会；程序被停下时返回 false。
+    pub pause: &'a dyn Fn(u64) -> bool,
+}
+
+impl ProgramHands<'_> {
+    pub fn key(&self, action: KeyAction, key: &str) -> Result<(), String> {
+        let session = self.session;
+        match action {
+            KeyAction::Press => {
+                let _input = (self.lock)()?;
+                session.send(Input::KeyPress {
+                    keys: key.to_string(),
+                })
+            }
+            KeyAction::Down => {
+                let _input = (self.lock)()?;
+                session.key_down(key)
+            }
+            KeyAction::Up => session.key_up(key),
+        }
+    }
+
+    pub fn type_text(&self, text: &str) -> Result<(), String> {
+        let _input = (self.lock)()?;
+        self.session.send(Input::Type {
+            text: text.to_string(),
+        })
+    }
+
+    pub fn mouse(&self, action: MouseAction) -> Result<(), String> {
+        let session = self.session;
+        let _input = match action {
+            MouseAction::Up(_) => None,
+            _ => Some((self.lock)()?),
+        };
+        match action {
+            MouseAction::Move { x, y } => {
+                let (px, py) = session.screen_point(x, y)?;
+                session.send(Input::MoveTo { x: px, y: py })
+            }
+            MouseAction::Click {
+                x,
+                y,
+                button,
+                count,
+            } => {
+                let (px, py) = session.screen_point(x, y)?;
+                session.send(Input::MoveTo { x: px, y: py })?;
+                session.send(Input::Click { button, count })
+            }
+            MouseAction::Down(button) => session.mouse_down(button),
+            MouseAction::Up(button) => session.mouse_up(button),
+            MouseAction::Scroll(clicks) => session.send(Input::Wheel {
+                clicks,
+                horizontal: false,
+            }),
+        }
+    }
+
+    /// 截游戏客户区；游戏不在前台时先等它回来（与按键一样暂停）。
+    pub fn capture(&self) -> Result<kotone_tools::image::RgbaImage, String> {
+        let session = self.session;
+        while !session.focused_now() {
+            if !(self.pause)(200) {
+                return Err("自动化已停止".into());
+            }
+        }
+        session.capture()
+    }
+
+    pub fn brightness(&self, region: Region) -> Result<f64, String> {
+        let image = self.capture()?;
+        Ok(mean_luma(crop(&image, region).pixels()))
+    }
+
+    pub fn color_at(&self, x: f64, y: f64) -> Result<[u8; 3], String> {
+        let image = self.capture()?;
+        let px = ((x * f64::from(image.width())) as u32).min(image.width() - 1);
+        let py = ((y * f64::from(image.height())) as u32).min(image.height() - 1);
+        let [r, g, b, _] = image.pixel(px, py).ok_or("坐标超出画面")?;
+        Ok([r, g, b])
+    }
+
+    pub fn pixels(&self, region: Region) -> Result<Pixels, String> {
+        let (crop, origin) = crop_with_origin(&self.capture()?, region);
+        Ok(Pixels {
+            width: crop.width(),
+            height: crop.height(),
+            rgba: crop.pixels().to_vec(),
+            origin,
+        })
+    }
+
+    /// 识别一块：`recognize` 给裁剪图里的文字行（位置是裁剪图里的比例），这里换回窗口比例。
+    pub fn ocr(
+        &self,
+        region: Region,
+        recognize: impl FnOnce(
+            &kotone_tools::image::RgbaImage,
+        ) -> Result<Vec<(String, Option<[f64; 4]>)>, String>,
+    ) -> Result<Vec<TextLine>, String> {
+        let (crop, origin) = crop_with_origin(&self.capture()?, region);
+        // 识别框是裁剪图里的比例，换回窗口比例。
+        Ok(recognize(&crop)?
+            .into_iter()
+            .map(|(text, rect)| TextLine {
+                rect: rect.map(|[x, y, w, h]| Region {
+                    x: origin.x + x * origin.width,
+                    y: origin.y + y * origin.height,
+                    width: w * origin.width,
+                    height: h * origin.height,
+                }),
+                text,
+            })
+            .collect())
+    }
+}
+
+fn crop(image: &kotone_tools::image::RgbaImage, r: Region) -> kotone_tools::image::RgbaImage {
+    crop_with_origin(image, r).0
+}
+
+/// 按窗口比例裁剪；同时返回实际裁到的区域（按像素取整后，窗口比例）。和 `game.look` / 插件截一块用的 [`crop_ratio`] 取整
+/// 不一样（宽高按 `ceil(w·宽)` 算、不按右边界算）：合并时各自照原来的，统一会让裁到的块差一像素（ADR 060 行为不变）。
+fn crop_with_origin(
+    image: &kotone_tools::image::RgbaImage,
+    r: Region,
+) -> (kotone_tools::image::RgbaImage, Region) {
+    let (w, h) = (image.width(), image.height());
+    let x = ((r.x * f64::from(w)).floor() as u32).min(w - 1);
+    let y = ((r.y * f64::from(h)).floor() as u32).min(h - 1);
+    let cw = ((r.width * f64::from(w)).ceil() as u32).clamp(1, w - x);
+    let ch = ((r.height * f64::from(h)).ceil() as u32).clamp(1, h - y);
+    let crop = image.crop(kotone_tools::image::CropRect {
+        x,
+        y,
+        width: cw,
+        height: ch,
+    });
+    let origin = Region {
+        x: f64::from(x) / f64::from(w),
+        y: f64::from(y) / f64::from(h),
+        width: f64::from(cw) / f64::from(w),
+        height: f64::from(ch) / f64::from(h),
+    };
+    (crop, origin)
+}
+
+/// 平均亮度（Rec.601 luma）。
+pub fn mean_luma(pixels: &[u8]) -> f64 {
+    let n = pixels.len() / 4;
+    if n == 0 {
+        return 0.0;
+    }
+    let sum: f64 = pixels
+        .chunks_exact(4)
+        .map(|p| 0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2]))
+        .sum();
+    sum / n as f64
+}
+
+#[cfg(test)]
+mod luma_tests {
+    use super::mean_luma;
+
+    #[test]
+    fn luma_of_black_white_and_red() {
+        assert_eq!(mean_luma(&[0, 0, 0, 255, 0, 0, 0, 255]), 0.0);
+        assert!((mean_luma(&[255, 255, 255, 255]) - 255.0).abs() < 1e-9);
+        assert!((mean_luma(&[255, 0, 0, 255]) - 76.245).abs() < 1e-6);
+        assert_eq!(mean_luma(&[]), 0.0);
     }
 }

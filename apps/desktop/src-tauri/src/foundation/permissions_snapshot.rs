@@ -174,7 +174,7 @@ fn program(settings: &Settings, entry: &ToolEntry, confirmed: bool, saved: bool)
     words::standing(&program_standing(&table(settings), entry, confirmed, saved))
 }
 
-/// `game.act` 在某个游戏里：她这一步（照权限表 + 这个游戏的规则），和真按的时候（谁调都查，`computer_use::prepare`）。
+/// `game.act` 在某个游戏里：她这一步（照权限表 + 这个游戏的规则），和真按的时候（谁调都查，`computer::prepare`）。
 fn game_act(settings: &Settings, entry: &ToolEntry, profiles: &[GameProfile]) -> (String, String) {
     let game = kotone_core::profile::find_by_process(profiles, "League of Legends.exe");
     let scope = game.map(|g| Scope::game(g.id));

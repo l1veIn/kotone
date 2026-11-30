@@ -23,12 +23,8 @@ pub const MAX_PLAN_WAIT_MS: u64 = 20_000;
 /// `mouse_move_by` 单方向上限（像素）。
 pub const MAX_MOVE_BY: i32 = 5_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Button {
-    Left,
-    Right,
-    Middle,
-}
+/// 鼠标键：和 `input.*` 原语用同一个（ADR 060）。
+pub use super::input::Button;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollDirection {

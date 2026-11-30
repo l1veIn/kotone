@@ -3,12 +3,10 @@ use std::cell::RefCell;
 use serde_json::json;
 
 use super::actions::{normalize_keys, parse_action, parse_plan, Action, Button, Target};
-use super::annotate::{annotate, label_size, place_labels, resize, text_color};
 use super::batch::{execute, validate, ActHost, Halt, StepStatus, StopReason};
 use super::observe::{
     elements_from_text, scale_for, zoom_region, CoordError, Observation, TextBox,
 };
-use crate::image::RgbaImage;
 
 // ---------- 缩放 ----------
 
@@ -92,49 +90,6 @@ fn zoom_region_is_checked_against_the_full_screenshot() {
     assert!(zoom_region(1280, 720, [10.0, 10.0, 5.0, 20.0]).is_err());
     assert!(zoom_region(1280, 720, [0.0, 0.0, 1281.0, 20.0]).is_err());
     assert!(zoom_region(1280, 720, [0.0, 0.0, 4.0, 4.0]).is_err());
-}
-
-// ---------- 标签 ----------
-
-#[test]
-fn label_text_color_follows_omniparser_luminance_rule() {
-    assert_eq!(text_color([255, 225, 25]), [0, 0, 0]); // 黄底黑字
-    assert_eq!(text_color([0x43, 0x63, 0xD8]), [255, 255, 255]); // 蓝底白字
-}
-
-#[test]
-fn labels_try_above_then_left_then_right_then_above_right() {
-    let (lw, lh) = label_size(1);
-    // 框上方有空间：放在上方左对齐
-    let pos = place_labels(&[(1, [50, 50, 100, 80])], 200, 200);
-    assert_eq!(pos, vec![(50, 50 - i64::from(lh))]);
-    // 贴着顶边：上方放不下，改到框外左侧
-    let pos = place_labels(&[(1, [50, 0, 100, 30])], 200, 200);
-    assert_eq!(pos, vec![(50 - i64::from(lw), 0)]);
-    // 贴着左上角：左侧也放不下，改到框外右侧
-    let pos = place_labels(&[(1, [0, 0, 40, 30])], 200, 200);
-    assert_eq!(pos, vec![(40, 0)]);
-}
-
-#[test]
-fn annotate_draws_box_and_label_without_changing_size() {
-    let image = RgbaImage::new(64, 64, vec![255; 64 * 64 * 4]).unwrap();
-    let out = annotate(&image, &[(7, [20, 30, 50, 50])]);
-    assert_eq!((out.width(), out.height()), (64, 64));
-    // 框的左上角是调色板颜色（编号 7 → 第 7 个颜色）
-    let [r, g, b, _] = out.pixel(20, 30).unwrap();
-    assert_eq!([r, g, b], super::annotate::color_for(7));
-    // 原图没变
-    assert_eq!(image.pixel(20, 30).unwrap(), [255, 255, 255, 255]);
-}
-
-#[test]
-fn resize_and_jpeg_round_trip_sizes() {
-    let image = RgbaImage::new(40, 20, vec![128; 40 * 20 * 4]).unwrap();
-    let small = resize(&image, 20, 10);
-    assert_eq!((small.width(), small.height()), (20, 10));
-    let jpeg = super::annotate::encode_jpeg(&small, 80).unwrap();
-    assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
 }
 
 // ---------- 动作 ----------

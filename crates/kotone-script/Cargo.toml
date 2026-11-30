@@ -7,12 +7,13 @@ description = "Kotone companion scripts: LLM-written Luau run in a sandbox with 
 
 # 依赖纪律：只定义脚本运行时与宿主端口；按键注入、截图、OCR、播报由桌面端实现端口注入。
 [dependencies]
+# 地基·电脑操作的类型和上限（区域、像素、识别结果、按键鼠标动作、几个字 / 几下 / 几格，ADR 060）：Lua 函数是它们的简写
+kotone-core.workspace = true
 mlua = { version = "0.10", features = ["luau", "vendored", "send"] }
 serde_json.workspace = true
 
 
 [dev-dependencies]
 # 测试内置自动化（本体的定义在 kotone-core 的自动化库里，内置插件的在各自 plugin.toml 的 [[automations]]，
-# 用插件契约的清单解析读）真的能跑：只在测试里用。
-kotone-core.workspace = true
+# 用插件契约的清单解析读）真的能跑：只在测试里用。kotone-core 已经是正式依赖。
 kotone-plugin-api.workspace = true

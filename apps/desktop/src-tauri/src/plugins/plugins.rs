@@ -11,9 +11,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::companion::{agent, assistant};
 use crate::foundation::hearing::app_audio as voice_listen;
-use crate::foundation::{
-    attention, computer_use, game_chat, model_catalog, ocr_engines, settings_cmd,
-};
+use crate::foundation::{attention, computer, game_chat, model_catalog, ocr_engines, settings_cmd};
 use crate::plugins::game_library::games;
 
 use kotone_core::catalog::Caller;
@@ -335,7 +333,7 @@ impl Host for DesktopHost {
             tauri::async_runtime::spawn_blocking(move || {
                 // 照 aramhex：识别线程用低于正常的优先级（不用最低：低配机器上会饿死）
                 let _priority = BelowNormalThread::enter();
-                computer_use::screen_text(&app, &process, region, local_only)
+                computer::screen_text(&app, &process, region, local_only)
             })
             .await
             .map_err(|e| e.to_string())?

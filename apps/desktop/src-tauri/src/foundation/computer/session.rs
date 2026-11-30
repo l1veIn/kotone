@@ -1,19 +1,22 @@
-//! 绑定一个游戏窗口后的共享底层（ADR 019 决定 1）：窗口身份、前台检查与等待、只截这个窗口
-//! （纯色画面判独占全屏）、窗口比例 → 屏幕物理像素、按住的键 / 鼠标键记账与收尾松开。
+//! 绑定一个游戏窗口后的共享底层（地基·电脑操作，ADR 060）：窗口身份、前台检查与等待、只截这个窗口
+//! （纯色画面判独占全屏）、窗口比例 → 屏幕物理像素、发按键鼠标（经 [`Hands`] 记着按住的键 / 鼠标键，收尾松开）。
 //!
 //! 截图和“窗口比例 → 屏幕”用同一个取景区域（[`GameSession::view_rect`]）：客户区和它所在显示器的
 //! 交集。窗口没跨屏时就是整个客户区（和以前一样）；跨屏时只截、只点主要那块屏上的部分；超过 4K
 //! 像素的取景等比缩小，比例不变，坐标照样对得上。
 //!
-//! 自动化程序（`automation.rs` 的 `DesktopHost`）与一步一步操作（`computer_use.rs` 的
-//! `game.act`）共用这一份，不各写一套。
+//! 全仓库只有这里的 [`WindowsInject`] 调 `kotone_platform_windows::inject` 发按键和鼠标：自动化程序（Lua，
+//! [`super::ProgramHands`]）与一步一步操作（`game.act`，[`super::ActOnWindow`]）都经同一个 [`GameSession`]，不各写一套。
 
-use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::Arc;
 use std::time::Instant;
 
-use kotone_core::tools::{PhysicalRect, WindowIdentity, WindowInfo, WindowObserver};
+use kotone_core::computer::input::{Button, Hands, Inject, Input};
+use kotone_core::inject::InjectError;
+use kotone_core::tools::{
+    PhysicalRect, ViewCapture, WindowIdentity, WindowInfo, WindowObserver, WindowToolError,
+};
 use kotone_platform_windows::inject;
 use kotone_platform_windows::window_tools::WindowsWindowObserver;
 use kotone_tools::image::RgbaImage;
@@ -21,11 +24,80 @@ use kotone_tools::image::RgbaImage;
 /// 窗口还在不在：最多每隔这么久真正查一次。
 const ALIVE_INTERVAL_MS: u64 = 500;
 
+/// 窗口这一边：前台、窗口信息、截图、某一点上是谁的窗口（真的接 Windows；测试用假的）。
+pub trait WindowPort: Send + Sync {
+    fn foreground_window(&self) -> Result<Option<WindowInfo>, WindowToolError>;
+    fn inspect(&self, identity: &WindowIdentity) -> Result<WindowInfo, WindowToolError>;
+    /// 地基的截屏（ADR 058：只有一条路）。
+    fn capture_view(&self, identity: &WindowIdentity) -> Result<ViewCapture, String>;
+    /// 屏幕物理像素上最上层可点的窗口属于哪个进程。
+    fn process_at(&self, x: i32, y: i32) -> Option<u32>;
+}
+
+/// 真的窗口。
+pub struct Windows;
+
+impl WindowPort for Windows {
+    fn foreground_window(&self) -> Result<Option<WindowInfo>, WindowToolError> {
+        WindowsWindowObserver.foreground_window()
+    }
+
+    fn inspect(&self, identity: &WindowIdentity) -> Result<WindowInfo, WindowToolError> {
+        WindowsWindowObserver.inspect(identity)
+    }
+
+    fn capture_view(&self, identity: &WindowIdentity) -> Result<ViewCapture, String> {
+        crate::foundation::screen::view(identity)
+    }
+
+    fn process_at(&self, x: i32, y: i32) -> Option<u32> {
+        kotone_platform_windows::game_window::process_at(x, y)
+    }
+}
+
+/// 真的按键鼠标：全仓库只有这一处调 `kotone_platform_windows::inject` 发按键和鼠标（ADR 060）。
+pub struct WindowsInject;
+
+fn platform_button(button: Button) -> inject::MouseButton {
+    match button {
+        Button::Left => inject::MouseButton::Left,
+        Button::Right => inject::MouseButton::Right,
+        Button::Middle => inject::MouseButton::Middle,
+    }
+}
+
+impl Inject for WindowsInject {
+    fn send(&self, input: &Input) -> Result<(), InjectError> {
+        match input {
+            Input::KeyPress { keys } => inject::key_down_up(keys),
+            Input::KeyDown { keys } => inject::key_down(keys),
+            Input::KeyUp { keys } => inject::key_up(keys),
+            Input::Type { text } => inject::send_unicode(text),
+            Input::MoveTo { x, y } => inject::mouse_move_to(*x, *y),
+            Input::MoveBy { dx, dy } => inject::mouse_move_by(*dx, *dy),
+            Input::Button { button, down } => inject::mouse_button(platform_button(*button), *down),
+            Input::Click { button, count } => inject::mouse_click(platform_button(*button), *count),
+            Input::Wheel {
+                clicks,
+                horizontal: false,
+            } => inject::mouse_wheel(*clicks),
+            Input::Wheel {
+                clicks,
+                horizontal: true,
+            } => inject::mouse_hwheel(*clicks),
+        }
+    }
+
+    fn key_known(&self, keys: &str) -> bool {
+        inject::key_spec_valid(keys)
+    }
+}
+
 pub struct GameSession {
     pub target: WindowIdentity,
     started: Instant,
-    held_keys: Mutex<BTreeSet<String>>,
-    held_buttons: Mutex<Vec<inject::MouseButton>>,
+    window: Arc<dyn WindowPort>,
+    hands: Hands,
     /// 游戏窗口已关闭或身份变化。
     gone: AtomicBool,
     last_inspect: AtomicU64,
@@ -33,11 +105,20 @@ pub struct GameSession {
 
 impl GameSession {
     pub fn new(target: WindowIdentity) -> Self {
+        Self::with(target, Arc::new(Windows), Arc::new(WindowsInject))
+    }
+
+    /// 接上给定的窗口和按键鼠标（测试用假的）。
+    pub fn with(
+        target: WindowIdentity,
+        window: Arc<dyn WindowPort>,
+        inject: Arc<dyn Inject>,
+    ) -> Self {
         Self {
             target,
             started: Instant::now(),
-            held_keys: Mutex::new(BTreeSet::new()),
-            held_buttons: Mutex::new(Vec::new()),
+            window,
+            hands: Hands::new(inject),
             gone: AtomicBool::new(false),
             last_inspect: AtomicU64::new(0),
         }
@@ -50,7 +131,7 @@ impl GameSession {
     /// 游戏窗口此刻在前台。
     pub fn focused_now(&self) -> bool {
         matches!(
-            WindowsWindowObserver.foreground_window(),
+            self.window.foreground_window(),
             Ok(Some(w)) if w.identity.handle == self.target.handle && w.identity.pid == self.target.pid
         )
     }
@@ -65,7 +146,7 @@ impl GameSession {
             return true;
         }
         self.last_inspect.store(now, Ordering::Relaxed);
-        if WindowsWindowObserver.inspect(&self.target).is_err() {
+        if self.window.inspect(&self.target).is_err() {
             self.gone.store(true, Ordering::SeqCst);
             return false;
         }
@@ -78,7 +159,7 @@ impl GameSession {
 
     /// 窗口当前信息（标题、客户区……）。
     pub fn inspect(&self) -> Result<WindowInfo, String> {
-        WindowsWindowObserver
+        self.window
             .inspect(&self.target)
             .map_err(|e| format!("游戏窗口不可用：{e}"))
     }
@@ -102,7 +183,7 @@ impl GameSession {
     /// 返回（图像，取景区域的屏幕物理位置，截图提示）。
     pub fn capture_view(&self) -> Result<(RgbaImage, PhysicalRect, Vec<String>), String> {
         // 地基的截屏（ADR 058：只有一条路）
-        let capture = super::screen::view(&self.target)?;
+        let capture = self.window.capture_view(&self.target)?;
         let image = capture.image;
         if image
             .warnings
@@ -138,40 +219,40 @@ impl GameSession {
         Ok(ratio_to_screen(&self.view_rect()?, x, y))
     }
 
+    /// 屏幕物理像素上最上层可点的窗口属于哪个进程。
+    pub fn process_at(&self, x: i32, y: i32) -> Option<u32> {
+        self.window.process_at(x, y)
+    }
+
+    pub fn key_known(&self, keys: &str) -> bool {
+        self.hands.key_known(keys)
+    }
+
+    /// 发一个不用记账的事件（按一下、打字、移动、点、滚）。
+    pub fn send(&self, input: Input) -> Result<(), String> {
+        self.hands.send(input)
+    }
+
     /// 按下一个键并记账（收尾时由 [`release_all`](Self::release_all) 松开）。
     pub fn key_down(&self, key: &str) -> Result<(), String> {
-        inject::key_down(key).map_err(|e| e.message)?;
-        self.held_keys.lock().unwrap().insert(key.to_string());
-        Ok(())
+        self.hands.key_down(key)
     }
 
     pub fn key_up(&self, key: &str) -> Result<(), String> {
-        self.held_keys.lock().unwrap().remove(key);
-        inject::key_up(key).map_err(|e| e.message)
+        self.hands.key_up(key)
     }
 
-    pub fn mouse_down(&self, button: inject::MouseButton) -> Result<(), String> {
-        inject::mouse_button(button, true).map_err(|e| e.message)?;
-        self.held_buttons.lock().unwrap().push(button);
-        Ok(())
+    pub fn mouse_down(&self, button: Button) -> Result<(), String> {
+        self.hands.mouse_down(button)
     }
 
-    pub fn mouse_up(&self, button: inject::MouseButton) -> Result<(), String> {
-        self.held_buttons.lock().unwrap().retain(|b| *b != button);
-        inject::mouse_button(button, false).map_err(|e| e.message)
+    pub fn mouse_up(&self, button: Button) -> Result<(), String> {
+        self.hands.mouse_up(button)
     }
 
     /// 松开所有按住的键与鼠标键。
     pub fn release_all(&self) {
-        let held: Vec<String> = std::mem::take(&mut *self.held_keys.lock().unwrap())
-            .into_iter()
-            .collect();
-        for key in held.iter().rev() {
-            let _ = inject::key_up(key);
-        }
-        for button in std::mem::take(&mut *self.held_buttons.lock().unwrap()) {
-            let _ = inject::mouse_button(button, false);
-        }
+        self.hands.release_all();
     }
 }
 

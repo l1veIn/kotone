@@ -4,8 +4,8 @@
 //!   名额）；本模块是它的 [`ProgramLauncher`]：到点（或立即）启动一段 Luau 程序，结束时回报 `finish_program`。
 //!   提醒也是程序（“晚一会儿开始、只说一句”，D3）。
 //! - 每个程序在自己的线程里由 `kotone_script::run` 执行；宿主 [`DesktopHost`] 把白名单函数接到
-//!   真实能力：按键 / 打字走 `SendInput`（与“帮忙打字”同一条输入通道），看屏幕用 GDI 截游戏
-//!   客户区，`ocr()` 用陪玩选定的 OCR 模型；`say` / `toast` 走她的输出队列，`push` 走推送那条路，
+//!   真实能力：按键、打字、鼠标、看屏幕交给地基·电脑操作那一份（`foundation/computer`，ADR 060：和她的
+//!   `game.act` 同一个 `GameSession`、同一处发 `SendInput`、同一条截屏路），`ocr()` 用陪玩选定的 OCR 模型；`say` / `toast` 走她的输出队列，`push` 走推送那条路，
 //!   `ask` 交给她（D2）。宿主不替程序加“成功了”的提示：要通知就在程序里写，不写就安静。
 //! - **用不用游戏窗口看程序里写了什么**（D4，[`ProgramUses`]）。用到的只对下指令时的游戏窗口生效：安排执行时
 //!   前台要是允许自动化输入的游戏、记下这个窗口（[`RunTarget`]）；到点时窗口已关闭、她在操作游戏就不启动；
@@ -49,7 +49,7 @@ use kotone_script::{Cancel, Limits, Outcome, ScriptHost};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::foundation::game_session::GameSession;
+use crate::foundation::computer::session::GameSession;
 use program::DesktopHost;
 
 /// 工具 `automation.runs` 最多返回的条数。
@@ -994,7 +994,7 @@ pub fn program_running(app: &AppHandle) -> bool {
 
 /// 绑了窗口的执行到点时：她没在操作游戏、窗口还在、这个游戏允许自动化输入。返回窗口会话。
 fn bind_window(app: &AppHandle, target: &RunTarget) -> Result<GameSession, String> {
-    if crate::foundation::computer_use::busy(app) {
+    if crate::foundation::computer::busy(app) {
         return Err("正在替你操作游戏，自动化没有启动（不能同时按键）".into());
     }
     let identity = WindowIdentity {
@@ -1297,6 +1297,8 @@ pub fn automation_stop(app: AppHandle, id: Option<String>) -> usize {
     stop(&app, id.as_deref(), "用户停止")
 }
 
+#[cfg(test)]
+mod computer_record;
 #[cfg(test)]
 mod tests {
     use super::*;

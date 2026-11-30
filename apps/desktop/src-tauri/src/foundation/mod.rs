@@ -4,14 +4,13 @@ pub mod attention;
 pub mod bus;
 pub mod catalog;
 pub mod compatibility;
-pub mod computer_use;
+pub mod computer;
 pub mod connections_cmd;
 pub mod diagnostics;
 pub mod diagnostics_cmd;
 #[cfg(test)]
 mod exits_snapshot;
 pub mod game_chat;
-pub mod game_session;
 pub mod hearing;
 pub mod host_tools;
 pub mod hotkey;
