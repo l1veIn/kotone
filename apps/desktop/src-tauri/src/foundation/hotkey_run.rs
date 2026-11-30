@@ -20,7 +20,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
-use crate::companion::{assistant, companion};
+use crate::companion::companion;
 use crate::plugins::plugins;
 
 use serde_json::{json, Value};
@@ -154,10 +154,11 @@ fn run_tool(app: &AppHandle, id: &str, name: String, binding: Binding) {
                     return;
                 }
                 // 调工具：弹幕一行、不出声（P2），那是工具回的结果，查询类的没有它就什么都看不到
-                let _ = assistant::deliver_text(
+                let _ = super::output::deliver::deliver(
                     &app,
                     format!("{}：{line}", name.trim_end()),
                     vec![DeliveryKind::Danmaku],
+                    super::output::deliver::By::kotone(),
                 )
                 .await;
             }
@@ -244,7 +245,13 @@ fn open_page(app: &AppHandle, id: &str, name: &str, uri: &str) {
         let app = app.clone();
         let text = format!("{}：{hint}", name.trim_end());
         tauri::async_runtime::spawn(async move {
-            let _ = assistant::deliver_text(&app, text, vec![DeliveryKind::Voice]).await;
+            let _ = super::output::deliver::deliver(
+                &app,
+                text,
+                vec![DeliveryKind::Voice],
+                super::output::deliver::By::kotone(),
+            )
+            .await;
         });
     } else {
         record(id, true, "打开了");

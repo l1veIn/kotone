@@ -13,7 +13,7 @@ use tauri::AppHandle;
 use crate::companion::{agent, assistant};
 
 /// 停下一切：运行中的自动化（等待中的只取消绑了游戏窗口的）、琴音这一轮（含正在操作游戏）、交给后台的事和
-/// 它们的监听、正在念的话。返回是否真的停下了什么（都没在跑时为 false）。
+/// 它们的监听、正在念的话和说话队列里排着的。返回是否真的停下了什么（都没在跑时为 false）。
 pub fn stop_everything(app: &AppHandle, reason: &str) -> bool {
     let automations = crate::automation::stop(app, None, reason);
     let acting = super::computer::stop_all(app, reason);
@@ -21,12 +21,14 @@ pub fn stop_everything(app: &AppHandle, reason: &str) -> bool {
     let children = agent::stop_all_children(app, reason);
     // 结束这一轮（不再自动重试，ADR 019）。
     let turn = agent::stop(app).unwrap_or(false);
-    // 正在念的回答、弹幕一起收掉。
+    // 说话队列清空（排着的都不说了，ADR 061 / 062），正在念的回答、弹幕一起收掉。先清队列再停正在念的：
+    // 不然停掉那一句时排着的下一句会接上。
+    let queued = super::output::clear_speech(app);
     assistant::stop_speech(app.clone());
     // 她、外部 Agent、热键（一键喊话）正在往游戏聊天里发的几行：停在下一行之前（ADR 041 第 3 期）。
     let sends = super::game_chat::stop_sends();
     kotone_core::log::log(&format!(
-        "停下（{reason}）：自动化 {automations} 个，操作 {acting}，后台 {children} 件，这一轮 {turn}，发话 {sends} 段"
+        "停下（{reason}）：自动化 {automations} 个，操作 {acting}，后台 {children} 件，这一轮 {turn}，发话 {sends} 段，排着的话 {queued} 句"
     ));
-    automations > 0 || acting || children > 0 || turn || sends > 0
+    automations > 0 || acting || children > 0 || turn || sends > 0 || queued > 0
 }

@@ -101,7 +101,9 @@ pub async fn ask(
     let speak_app = app.clone();
     let text = question.to_string();
     let spoken = tauri::async_runtime::spawn_blocking(move || {
-        super::assistant::speak_now(&speak_app, &text)
+        crate::foundation::output::deliver::cut_in(&speak_app, &text, || {
+            super::assistant::before_cut_in(&speak_app)
+        })
     })
     .await
     .map_err(|_| "播报问题失败".to_string())?;

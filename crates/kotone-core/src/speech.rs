@@ -7,6 +7,9 @@ pub struct SpeechVoice {
     pub name: String,
 }
 
+/// 一句播报最多多少字（[`SpeechRequest::validate`]；说话队列合并时也不超过它）。
+pub const MAX_TEXT_CHARS: usize = 300;
+
 #[derive(Debug, Clone)]
 pub struct SpeechRequest {
     pub text: String,
@@ -24,7 +27,7 @@ impl SpeechRequest {
         if self.text.contains('\0') {
             return Err("播报文本不能包含空字符".into());
         }
-        if self.text.chars().count() > 300 {
+        if self.text.chars().count() > MAX_TEXT_CHARS {
             return Err("播报文本不能超过 300 字".into());
         }
         if self.volume > 100 {

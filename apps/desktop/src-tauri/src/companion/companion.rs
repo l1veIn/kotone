@@ -484,7 +484,14 @@ pub async fn read_frame(app: &AppHandle, frame: Frame) -> Result<ChatSnapshot, S
 pub(crate) fn tell(app: &AppHandle, text: String) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = super::assistant::deliver_text(&app, text, Vec::new()).await {
+        if let Err(error) = crate::foundation::output::deliver::deliver(
+            &app,
+            text,
+            Vec::new(),
+            crate::foundation::output::deliver::By::kotone(),
+        )
+        .await
+        {
             kotone_core::log::log(&format!("companion: 提示未能播出：{error}"));
         }
     });

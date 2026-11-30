@@ -15,7 +15,7 @@
 //! - [`exclusive_fullscreen`]：游戏独占全屏时，盖在游戏上的透明置顶窗口（悬浮窗）不出来——在独占全屏的
 //!   Direct3D 游戏上面显示，Windows 可能把游戏最小化。[`popup_blocked`]、[`floating_hidden`] 也包括这一条。
 //!
-//! 还各自查独占全屏的：弹幕（`assistant.rs` 的 `present_danmaku_active`，出错时要说“请切换为无边框”）。
+//! 还各自查独占全屏的：弹幕（`foundation/output/danmaku.rs` 的 `show`，出错时要说“请切换为无边框”）。
 //! 诊断（`diagnostics.rs`）和全屏提醒（`compatibility.rs`）要“查不到”这第三种结果，直接读
 //! `fullscreen::is_exclusive_fullscreen_active`。
 

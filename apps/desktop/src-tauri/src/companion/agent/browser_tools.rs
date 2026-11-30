@@ -3,7 +3,7 @@
 
 use super::*;
 
-use crate::companion::{assistant, browser};
+use crate::companion::browser;
 
 use kotone_agent::browser as rules;
 
@@ -168,7 +168,13 @@ async fn hand_over(
         let line = format!("{reason}，你方便时打开 Kotone，在右边的浏览器里弄一下");
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            let _ = assistant::deliver_text(&app, line, vec![DeliveryKind::Voice]).await;
+            let _ = crate::foundation::output::deliver::deliver(
+                &app,
+                line,
+                vec![DeliveryKind::Voice],
+                crate::foundation::output::deliver::By::Her,
+            )
+            .await;
         });
     }
     browser::handover(app, reason, cancel).await

@@ -249,7 +249,13 @@ impl AppHost for DesktopHost {
                     ReplyOutput::Danmaku => kotone_core::reminders::DeliveryKind::Danmaku,
                 })
                 .collect();
-            let delivered = assistant::deliver_text(&self.app, text, kinds).await?;
+            let delivered = crate::foundation::output::deliver::deliver(
+                &self.app,
+                text,
+                kinds,
+                crate::foundation::output::deliver::By::external_agent(),
+            )
+            .await?;
             let names: Vec<&str> = delivered
                 .iter()
                 .map(|k| match k {

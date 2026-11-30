@@ -1,0 +1,133 @@
+//! 地基的输出（ADR 061）：桌面那一半。纯逻辑在 `kotone_core::output`。
+//!
+//! - [`speech`]：全 Kotone 唯一的说话队列（伙伴、自动化、插件、推送、外部 Agent 的话都排它）；
+//! - [`danmaku`]：唯一的弹幕位置（不排说话队列，一条飘完再下一条；有清屏函数，ADR 074 以后收进覆盖层）；
+//! - [`deliver`]：把一段话说出来 / 显示成弹幕（以前 `companion/assistant.rs` 里的投递、插件的话、推送的语音、
+//!   唤醒应答、试听）。
+//!
+//! 这里不碰伙伴（不 `use crate::companion`，[`tests::output_does_not_reach_into_the_companion`]）：用谁的声音念
+//! （语音引擎、声音、音量、语速）、“她最近说过的话”由外壳在启动时登记进来（[`Voice`]）。
+
+pub mod danmaku;
+pub mod deliver;
+pub mod speech;
+
+use std::sync::Arc;
+
+use kotone_core::assistant::TtsEngine;
+use kotone_core::output::SpeechQueueConfig;
+use kotone_core::speech::{SpeechOutput, SpeechRequest};
+use tauri::{AppHandle, Manager};
+
+use speech::SpeechRuntime;
+
+/// 某个语音引擎的扬声器。
+pub type SpeakerFor = fn(&AppHandle, TtsEngine) -> Result<Arc<dyn SpeechOutput>, String>;
+
+/// 用谁的声音念：现在由伙伴那边给（当前角色的声音、她设置里的语音引擎、音量、语速；ADR 061 第 5 期改成地基从当前
+/// 会话取）。
+#[derive(Clone, Copy)]
+pub struct Voice {
+    /// 现在用的语音引擎。
+    pub engine: fn(&AppHandle) -> TtsEngine,
+    /// 这个引擎的扬声器（换模型目录时可能要等旧的关掉：阻塞）。
+    pub speaker: SpeakerFor,
+    /// 用这个引擎念一句的请求（声音、音量、语速）。
+    pub request: fn(&AppHandle, TtsEngine, &str) -> SpeechRequest,
+    /// 她刚念过（或马上要念）的一句：通话里认回声用。
+    pub spoken: fn(&str),
+}
+
+impl Voice {
+    /// 现在的扬声器和念 `text` 的请求（阻塞）。
+    pub fn speaker_and_request(
+        &self,
+        app: &AppHandle,
+        text: &str,
+    ) -> Result<(Arc<dyn SpeechOutput>, SpeechRequest), String> {
+        let engine = (self.engine)(app);
+        let speaker = (self.speaker)(app, engine)?;
+        Ok((speaker, (self.request)(app, engine, text)))
+    }
+}
+
+/// 输出的状态（全进程一份）。
+pub struct Output {
+    pub speech: Arc<SpeechRuntime>,
+    pub danmaku: danmaku::Danmaku,
+    pub voice: Voice,
+}
+
+/// 建好输出。
+pub fn init(voice: Voice) -> Output {
+    Output {
+        speech: SpeechRuntime::new(SpeechQueueConfig::default()),
+        danmaku: danmaku::Danmaku::default(),
+        voice,
+    }
+}
+
+/// 说话队列（还没建好时 None）。
+pub fn speech_runtime(app: &AppHandle) -> Option<Arc<SpeechRuntime>> {
+    app.try_state::<Output>().map(|o| o.speech.clone())
+}
+
+/// 用谁的声音念（还没建好时 None）。
+pub fn voice(app: &AppHandle) -> Option<Voice> {
+    app.try_state::<Output>().map(|o| o.voice)
+}
+
+/// 正在输出吗：有一句在念或排着，或者有投递在等弹幕（以前它们都拿着播报锁）。
+pub fn busy(app: &AppHandle) -> bool {
+    speech_runtime(app).is_some_and(|s| s.busy()) || danmaku::busy(app)
+}
+
+/// 停掉正在念的那一句（没人在念时停掉轮到的那一句），`then` 跑完（停语音、收弹幕）以前下一句不开口。
+pub fn stop_current(app: &AppHandle, then: impl FnOnce()) {
+    match speech_runtime(app) {
+        Some(speech) => {
+            let _stopping = speech.stop_current();
+            then();
+        }
+        None => then(),
+    }
+}
+
+/// “停下”（ADR 062）：清空说话队列（排着的都不说了）。返回清掉了几条。
+pub fn clear_speech(app: &AppHandle) -> usize {
+    speech_runtime(app).map_or(0, |s| s.clear())
+}
+
+#[cfg(test)]
+mod tests {
+    /// 地基的输出不碰伙伴：`foundation/output/` 下的代码（含测试）不引用 `crate::companion`。
+    #[test]
+    fn output_does_not_reach_into_the_companion() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/foundation/output");
+        let mut files = vec![dir.clone()];
+        let mut checked = 0;
+        while let Some(path) = files.pop() {
+            if path.is_dir() {
+                files.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            checked += 1;
+            // 拼出来，免得这一行自己被查到
+            for needle in [
+                concat!("crate::", "companion"),
+                concat!("super::super::", "companion"),
+            ] {
+                assert!(
+                    !text
+                        .lines()
+                        .filter(|l| !l.trim_start().starts_with("//"))
+                        .any(|l| l.contains(needle)),
+                    "{} 引用了伙伴（{needle}）",
+                    path.display()
+                );
+            }
+        }
+        assert!(checked >= 6, "{checked}");
+    }
+}

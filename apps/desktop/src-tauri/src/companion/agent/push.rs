@@ -14,17 +14,17 @@
 //!   结束了（`Host::push_done`）。
 //! - **悬浮窗**（ADR 043 D6，`floating/mod.rs`）：一行显示在气泡里；卡片推送、开着“推送时弹出小窗”（`agent.autoCards.popup`）
 //!   就弹出小窗，带 `alert` 的更新再弹一次；`push_done` 收起那一行。点卡片上面那一行打开聊天、定位到这条（[`auto_card_open`]）。
-//! - **语音**：说法轮着用（每条推送一个计数），照 `kotone_agent::push_voice` 的规矩排（同一时刻只说最要紧的、20 秒冷却、
-//!   不打断、排了 5 秒过时），用她的声音说（`assistant::speak_push`）。更新时说法没变就不再说（结论没变不重复）。
+//! - **语音**：说法轮着用（每条推送一个计数），排地基唯一的说话队列（ADR 061：`priority` 换成 urgency，高的先说、
+//!   高紧急度可以掐掉正在念的低紧急度话；扎堆时合并成一句，不再有 20 秒冷却；排了 5 秒过时；同一条推送的更新换掉还排着
+//!   的旧说法），用她的声音说（`foundation::output::deliver::say_aloud`）。更新时说法没变就不再说（结论没变不重复）。
 //! - **自动化也走这条路**（ADR 045 D2，程序里的 `push(text)`，[`post_automation_push`]）：不经清单核对，宿主照插件推送
 //!   的样子合成一条只有一行的推送；给她的那句（不叫模型）说是哪个自动化推的。
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use kotone_agent::push::{self as pushes, Decision, Record};
-use kotone_agent::push_voice::{Verdict, VoiceArbiter};
 use kotone_plugin_api::{Push, PushCell, PushForm, PushLine, PushOutcome, PushPriority, PushSpec};
 
 use super::*;
@@ -45,12 +45,6 @@ fn serial() -> &'static Mutex<()> {
 fn spoken_counts() -> &'static Mutex<HashMap<String, usize>> {
     static COUNTS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
     COUNTS.get_or_init(Mutex::default)
-}
-
-/// 语音推送的排队（全进程一份）。
-fn arbiter() -> &'static Mutex<VoiceArbiter> {
-    static ARBITER: OnceLock<Mutex<VoiceArbiter>> = OnceLock::new();
-    ARBITER.get_or_init(Mutex::default)
 }
 
 /// 推送是谁发的：给她的那句（`note`）说法不一样。
@@ -216,7 +210,7 @@ fn post_from(
         }
     };
     desk().lock().unwrap().remember(
-        id,
+        id.clone(),
         Record {
             conversation: posted.conversation.clone(),
             at_ms: posted.at_ms,
@@ -243,13 +237,8 @@ fn post_from(
         },
     );
     if speak && !said.is_empty() {
-        // 同一条推送的更新（说法变了）不受冷却：三选一刷新以后最好的那张变了，玩家在等新的判断
-        speak_in_order(
-            app,
-            spec.priority,
-            said,
-            posted.outcome == PushOutcome::Updated,
-        );
+        // 同一条推送的更新（说法变了）换掉还排着的旧说法：三选一刷新以后最好的那张变了，玩家在等新的判断
+        speak_in_order(app, plugin, &id, spec.priority, said);
     }
     log::log(&format!(
         "push: {plugin} {}「{title}」（{}，对话 {}{}）",
@@ -471,53 +460,60 @@ fn emit_push(
     );
 }
 
-/// 推送的语音照规矩排（`kotone_agent::push_voice`），轮到了用她的声音说；过时了、被更要紧的换掉了就不说（只记日志：
-/// 一行和聊天里的记录照旧）。
-fn speak_in_order(app: &AppHandle, priority: PushPriority, text: String, update: bool) {
-    let arrived = Instant::now();
-    let offered = {
-        let mut arbiter = arbiter().lock().unwrap();
-        if update {
-            arbiter.offer_update(priority, arrived)
-        } else {
-            arbiter.offer(priority, arrived)
-        }
-    };
-    let ticket = match offered {
-        Ok(ticket) => ticket,
-        Err(why) => {
-            log::log(&format!("push: 这句不说（{why}）：{text}"));
-            return;
-        }
-    };
+/// 推送的语音排了多久还没轮到就不说了（过时了；一行和聊天里的记录照旧）。
+pub const PUSH_VOICE_EXPIRES: Duration = Duration::from_secs(5);
+
+/// 推送的 `priority` 在说话队列里有多要紧：低 0、普通 1、高 2（高的可以掐掉正在念的低紧急度话，ADR 061）。
+pub fn push_urgency(priority: PushPriority) -> u8 {
+    match priority {
+        PushPriority::Low => 0,
+        PushPriority::Normal => 1,
+        PushPriority::High => 2,
+    }
+}
+
+/// 推送的语音在说话队列里的那一句：来源“插件 · <插件>”、urgency 照 `priority`、5 秒过时、念不出来不改弹幕（一行和聊天里
+/// 的记录照旧）、能和别的不那么要紧的合并、key `push:<插件:key>`（同一条推送的更新换掉还排着的旧说法）。
+pub fn push_offer(
+    plugin: &str,
+    id: &str,
+    priority: PushPriority,
+    text: String,
+) -> kotone_core::output::Offer {
+    kotone_core::output::Offer::others(format!("插件 · {plugin}"), text, push_urgency(priority))
+        .expires(Some(PUSH_VOICE_EXPIRES))
+        .fallback(false)
+        .mergeable(true)
+        .key(format!("push:{id}"))
+}
+
+/// 推送的语音排进地基唯一的说话队列（ADR 061），轮到了用她的声音说；过时了、被更新换掉了就不说，被更要紧的掐掉了不再念
+/// （只记日志：一行和聊天里的记录照旧）。放不出来（出错）时和以前一样改用弹幕显示这句。
+fn speak_in_order(app: &AppHandle, plugin: &str, id: &str, priority: PushPriority, text: String) {
+    let offer = push_offer(plugin, id, priority, text.clone());
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        loop {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            match arbiter().lock().unwrap().poll(ticket, Instant::now()) {
-                Verdict::Wait => continue,
-                Verdict::Speak => break,
-                Verdict::Drop(why) => {
-                    log::log(&format!("push: 这句不说（{why}）：{text}"));
-                    return;
+        use crate::foundation::output::speech::Unspoken;
+        let said = crate::foundation::output::deliver::say_aloud(&app, offer).await;
+        match said.result {
+            Ok(()) => {}
+            Err(Unspoken::Failed(error)) if said.led => {
+                log::log(&format!(
+                    "assistant: 推送的语音没能放出来，改用弹幕：{error}"
+                ));
+                if let Err(e) = crate::foundation::output::deliver::deliver(
+                    &app,
+                    said.text,
+                    vec![DeliveryKind::Danmaku],
+                    crate::foundation::output::deliver::By::Her,
+                )
+                .await
+                {
+                    log::log(&format!("assistant: 弹幕也没能显示：{e}"));
                 }
             }
+            Err(unspoken) => log::log(&format!("push: 这句不说（{}）：{text}", unspoken.reason())),
         }
-        let spoken =
-            crate::companion::assistant::speak_push(&app, &text, VoiceArbiter::deadline(arrived))
-                .await;
-        match &spoken {
-            Ok(true) => {}
-            Ok(false) => log::log(&format!(
-                "push: 这句不说（{}）：{text}",
-                kotone_agent::push_voice::TOO_LATE
-            )),
-            Err(e) => log::log(&format!("push: 这句没说出来：{e}")),
-        }
-        arbiter()
-            .lock()
-            .unwrap()
-            .finished(ticket, matches!(spoken, Ok(true)));
     });
 }
 
@@ -651,5 +647,36 @@ mod tests {
             text.contains("英雄联盟插件发来一条推送「开局战绩」"),
             "{text}"
         );
+    }
+}
+
+#[cfg(test)]
+mod voice_tests {
+    use super::*;
+    use kotone_core::output::{Offer, Who};
+
+    /// 推送的语音怎么排（ADR 061）：priority 低 / 普通 / 高 → urgency 0 / 1 / 2（高的能掐掉正在念的低紧急度话）；
+    /// 5 秒过时、不改弹幕、能合并、key 是 `push:<插件:key>`。
+    #[test]
+    fn a_push_voice_is_offered_like_this() {
+        assert_eq!(push_urgency(PushPriority::Low), 0);
+        assert_eq!(push_urgency(PushPriority::Normal), 1);
+        assert_eq!(push_urgency(PushPriority::High), 2);
+        let id = pushes::id("lol", "augment");
+        let offer = push_offer("lol", &id, PushPriority::High, "选中间那个".into());
+        assert_eq!(
+            offer,
+            Offer {
+                who: Who::Others { urgency: 2 },
+                text: "选中间那个".into(),
+                source: "插件 · lol".into(),
+                expires: Some(std::time::Duration::from_secs(5)),
+                fallback: false,
+                mergeable: true,
+                key: Some(format!("push:{id}")),
+                only_if_idle: false,
+            }
+        );
+        assert_eq!(PUSH_VOICE_EXPIRES, std::time::Duration::from_secs(5));
     }
 }

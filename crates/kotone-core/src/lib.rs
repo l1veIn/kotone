@@ -41,6 +41,7 @@ pub mod log;
 pub mod model_catalog;
 pub mod model_secrets;
 pub mod ocr;
+pub mod output;
 pub mod permissions;
 pub mod postprocess;
 pub mod process_log;

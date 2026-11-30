@@ -242,7 +242,7 @@ fn busy(app: &AppHandle) -> bool {
     );
     session
         || super::agent::is_running(app)
-        || super::assistant::output_busy(app)
+        || crate::foundation::output::busy(app)
         || super::voice_reply::active()
         || super::voice_ask::is_pending(app)
         || super::agent::has_spoken_asks(app)

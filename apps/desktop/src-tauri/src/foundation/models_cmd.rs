@@ -204,8 +204,7 @@ pub(crate) fn set_models_dir(
     if kotone_stt::download::is_active() {
         return Err("有模型正在下载，请等待完成或取消后再迁移目录".into());
     }
-    let assistant_state = app.state::<assistant::AssistantRuntime>();
-    let _output = assistant::prepare_model_migration(&assistant_state)?;
+    let _output = assistant::prepare_model_migration(&app)?;
     let requested_dir = dir.trim().to_string();
     let (_, updated, report) = state.settings_repository.update_with(
         |next| {

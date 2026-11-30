@@ -1202,7 +1202,7 @@ fn a_marked_spell_coming_back_is_said_once() {
 }
 
 /// 一波团战同一轮里几条一起来（对面死了 3 个、两个人到 6 级、出了中娅）：每种最多一条，清单里“对面阵亡”最要紧、
-/// “关键装备”最不要紧——宿主同一时刻只说最要紧的那句（`push_voice`），别的只显示一行、记进聊天。
+/// “关键装备”最不要紧——宿主的说话队列（ADR 061）要紧的先说，别的排队或合并；每条都显示一行、记进聊天。
 #[test]
 fn a_teamfight_tick_brings_one_push_per_kind_ranked_by_priority() {
     let before = |g: &mut LiveGame| {

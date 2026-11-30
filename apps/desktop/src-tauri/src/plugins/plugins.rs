@@ -492,11 +492,15 @@ impl Host for DesktopHost {
         })
     }
 
-    /// 说一句（`say`，ADR 058 第 2 期以前叫 `Host::speak`）：照旧不查插件开关（ADR 061 第 3 期堵上）。
+    /// 说一句（`say`，ADR 058 第 2 期以前叫 `Host::speak`）：排地基唯一的说话队列（ADR 061 第 1 期），来源记这个插件。
+    /// 照旧不查插件开关（ADR 061 第 3 期堵上）。
     fn say(&self, text: &str) -> BoxFuture<'static, Result<(), String>> {
         let app = self.app.clone();
+        let plugin = self.id.clone();
         let text = text.to_string();
-        Box::pin(async move { assistant::speak_in_turn(&app, &text).await })
+        Box::pin(async move {
+            crate::foundation::output::deliver::plugin_says(&app, &plugin, &text).await
+        })
     }
 
     fn player_says(&self, text: &str) -> Result<(), String> {

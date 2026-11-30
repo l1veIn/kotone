@@ -21,7 +21,7 @@ use crate::foundation::computer::session::GameSession;
 use crate::foundation::computer::ProgramHands;
 use crate::foundation::ocr_engines::ocr_image;
 
-/// `say()` 最长多久（排队等她的输出队列也算在里面；以前播报循环的投递上限，ADR 045 D3）。超过就停下这句、记失败。
+/// `say()` 最长多久（排说话队列等着也算在里面；以前播报循环的投递上限，ADR 045 D3）。超过就停下这句、记失败。
 pub(super) const SAY_LIMIT: Duration = Duration::from_secs(240);
 /// `say()` 被停下（或超时）以后，再等投递自己收尾（停语音、收弹幕）最多多久。
 pub(super) const SAY_GRACE: Duration = Duration::from_secs(5);
@@ -576,7 +576,8 @@ impl ScriptHost for DesktopHost {
         self.win.ocr(region, |crop| ocr_image(&self.app, crop))
     }
 
-    /// 她开口说（ADR 045 D2、D3）：排进她的输出队列（一次只说一条），麦克风开着先等、语音失败改弹幕（在投递里）；
+    /// 她开口说（ADR 045 D2、D3）：排进地基唯一的说话队列（ADR 061：她在说话、玩家按着呼叫键时等着，10 秒没轮到就
+    /// 不说了改弹幕；只出声的几条扎堆时合并成一句），语音失败改弹幕（在投递里）；
     /// `toast = true` 时一次投递语音 + 弹幕（同时出现）。最多 [`SAY_LIMIT`]；停下就跟着停，等投递收尾最多
     /// [`SAY_GRACE`]。0.1 的提醒用旧语音引擎。
     fn say(&self, text: &str, toast: bool) -> Result<(), String> {
@@ -587,27 +588,33 @@ impl ScriptHost for DesktopHost {
         };
         let app = self.app.clone();
         let text = text.to_string();
+        let by = crate::foundation::output::deliver::By::automation(&self.action.name);
         tauri::async_runtime::block_on(say_bounded(
             &self.cancel,
             SAY_LIMIT,
             SAY_GRACE,
             move |token| async move {
-                crate::companion::assistant::deliver_text_with(&app, text, kinds, token)
+                crate::foundation::output::deliver::deliver_with(&app, text, kinds, by, token)
                     .await
                     .map(|_| ())
             },
         ))
     }
 
-    /// 弹幕，不阻塞（排在她的输出队列里）。弹不出来（例如独占全屏）只记日志，不算程序出错（ADR 045“代价”）。
+    /// 弹幕，不阻塞（不排说话队列，只出弹幕的一次一条）。弹不出来（例如独占全屏）只记日志，不算程序出错（ADR 045“代价”）。
     fn toast(&self, text: &str) -> Result<(), String> {
         let app = self.app.clone();
         let text = text.to_string();
         let run_id = self.run_id.clone();
+        let by = crate::foundation::output::deliver::By::automation(&self.action.name);
         tauri::async_runtime::spawn(async move {
-            if let Err(e) =
-                crate::companion::assistant::deliver_text(&app, text, vec![DeliveryKind::Danmaku])
-                    .await
+            if let Err(e) = crate::foundation::output::deliver::deliver(
+                &app,
+                text,
+                vec![DeliveryKind::Danmaku],
+                by,
+            )
+            .await
             {
                 kotone_core::log::log(&format!("automation {run_id}: 弹幕没能显示：{e}"));
             }

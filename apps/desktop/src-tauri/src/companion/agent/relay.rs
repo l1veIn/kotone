@@ -26,7 +26,7 @@ async fn wait_quiet(app: &AppHandle, span: std::time::Duration) {
 pub(super) fn main_is_quiet(app: &AppHandle) -> bool {
     if is_running(app)
         || crate::companion::voice_ask::is_pending(app)
-        || crate::companion::assistant::output_busy(app)
+        || crate::foundation::output::busy(app)
     {
         return false;
     }
@@ -277,10 +277,11 @@ pub(super) async fn subagent_ask(
         }
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            let _ = crate::companion::assistant::deliver_text(
+            let _ = crate::foundation::output::deliver::deliver(
                 &app,
                 crate::companion::voice_ask::NOT_HEARD.into(),
                 vec![DeliveryKind::Voice],
+                crate::foundation::output::deliver::By::Her,
             )
             .await;
         });

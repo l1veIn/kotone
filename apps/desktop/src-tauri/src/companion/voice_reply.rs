@@ -4,8 +4,8 @@
 //! - 参数是一段一段流过来的 JSON（[`AgentEvent::ToolCallChunk`]），每次从拼到现在的整段里取出
 //!   `text`（[`kotone_agent::speak::text_so_far`]），把多出来的字喂进去。
 //! - 这一轮开始前就把第一路准备好（DeepSeek 在后台先连好，握手藏在模型想第一句的时间里），
-//!   但不占播报：第一个字到了才排队拿播报锁（[`super::assistant::hold_output`]）。前面还在播填充话、
-//!   提醒时只合成不出声，轮到它了再放开；麦克风开着时也先不出声。
+//!   但不占播报：第一个字到了才排地基的说话队列（ADR 061，`foundation::output::deliver::her_stream_turn`）。
+//!   前面还在念（填充话、正在念的那一句）时只合成不出声，轮到它了再放开；麦克风开着时队列也先不让她出声。
 //! - `say` 真正执行时（[`VoiceTurn::take`]）把剩下的字补上、收尾，等念完（或被打断）才返回，
 //!   工具结果里写“说完了”或“只说到：……”——不用回头改对话记录。
 //! - 打断（呼叫键、唤醒词、开始录音、“停下”）：[`interrupt`] 立刻停掉，等输出设备关掉才返回。
@@ -25,8 +25,6 @@ use kotone_core::usage::Owner;
 use kotone_tts::SpeechStream;
 use tauri::{AppHandle, Manager};
 
-/// 麦克风开着时最多等这么久再出声（同提醒）；还开着就不念了。
-const CAPTURE_WAIT: Duration = Duration::from_secs(30);
 /// 多久看一次念到哪了（气泡、计时）。
 const POLL: Duration = Duration::from_millis(100);
 /// 念一句最多等多久（DeepSeek 一路会话在发完字 20 秒后自己结束）。
@@ -265,7 +263,7 @@ impl VoiceTurn {
     /// 弹幕这时显示整句。
     pub fn take(&self, call_id: &str, text: &str) -> Option<Arc<Reply>> {
         if self.danmaku {
-            super::assistant::show_danmaku(&self.app, text);
+            crate::foundation::output::deliver::show_danmaku(&self.app, text);
         }
         self.started.lock().unwrap().remove(call_id)
     }
@@ -290,24 +288,22 @@ impl VoiceTurn {
     }
 }
 
-/// 一路的播放：排队拿播报、等麦克风关、放开出声；念的时候更新气泡、记计时；念完收尾。
+/// 一路的播放：排说话队列（轮到她、玩家没开着麦）、放开出声；念的时候更新气泡、记计时；念完收尾。
 async fn play(reply: Arc<Reply>, bubble: bool) {
     let app = reply.app.clone();
-    // 1. 前面的填充话、提醒播完才轮到这句（这期间照常合成）
+    // 1. 前面正在念的那一句（填充话、提醒、插件的话）念完、玩家没开着麦（免得把她的话录进去）才轮到这句
+    //    （这期间照常合成）；麦克风一直开着（30 秒）就不念了
     let guard = tokio::select! {
-        guard = super::assistant::hold_output(&app) => guard,
+        turn = crate::foundation::output::deliver::her_stream_turn(&app) => match turn {
+            Ok(turn) => Some(turn),
+            Err(unspoken) => {
+                log::log(&format!("voice reply: 这句不念了（{}）", unspoken.reason()));
+                reply.interrupt();
+                None
+            }
+        },
         _ = until_done(&reply) => None,
     };
-    // 2. 玩家正开着麦：先不出声（免得把自己的话录进去）；一直开着就不念了
-    let waited = Instant::now();
-    while super::assistant::capturing(&app) && !reply.stream.is_done() {
-        if waited.elapsed() >= CAPTURE_WAIT {
-            log::log("voice reply: 麦克风一直开着，这句不念了");
-            reply.interrupt();
-            break;
-        }
-        tokio::time::sleep(POLL).await;
-    }
     reply.stream.release_playback();
     // 3. 念：气泡跟着念到的句子换，第一次出声记计时
     let mut shown = String::new();

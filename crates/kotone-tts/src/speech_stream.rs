@@ -906,10 +906,14 @@ impl Coordinator {
         let shared = self.shared.clone();
         let msgs = self.msgs.clone();
         let options = self.options.clone();
-        let ticket = output.generation();
         let _ = std::thread::Builder::new()
             .name("kotone-speech-speak".into())
             .spawn(move || {
+                // 语音票据在第一次真正开口时才领：放开播放（宿主那边是她在说话队列里拿到了这一轮，ADR 061）以后。
+                // 排着的时候说话队列掐掉别人、停了同一个系统语音，不会把她这一路还没开口的票据作废；这一路的
+                // `speak_if_current` 也就是她这一轮里的念，和说话队列念一句是同一回事。之后几句用同一张票据：
+                // 开口以后被停下（打断、开麦）照旧一起作废。
+                let mut ticket = None;
                 for index in receiver {
                     {
                         let state = shared.state.lock().unwrap();
@@ -926,14 +930,16 @@ impl Coordinator {
                         return;
                     }
                     let request = request_for(&shared, &options, index);
-                    {
+                    let ticket = {
                         let mut state = shared.state.lock().unwrap();
                         if state.cancelled {
                             return;
                         }
                         state.first_spoken.get_or_insert_with(Instant::now);
                         state.entries[index].started = true;
-                    }
+                        // 在锁里领：`cancel` 先在锁里记下取消再停引擎，领到的一定是停之前的那张（停了就作废）
+                        *ticket.get_or_insert_with(|| output.generation())
+                    };
                     let result = output.speak_if_current(request, ticket);
                     if let Err(error) = &result {
                         if error != CANCELLED {
@@ -1430,6 +1436,34 @@ mod tests {
         assert!(stream.first_audio_at().unwrap() >= released);
         assert_eq!(stream.spoken_text(), "前面还在说话。");
         assert_eq!(stream.started_text(), "前面还在说话。");
+    }
+
+    /// 系统语音的这一路还排着（没放开）时，同一个系统语音被停了一次（说话队列掐掉别人那句）：轮到她时照样念出来。
+    #[test]
+    fn a_held_system_voice_stream_survives_someone_else_being_stopped() {
+        let output = Arc::new(FakeOutput::default());
+        let device = Arc::new(FakeDevice::new(20.0));
+        let stream = SpeechStream::with_device(
+            StreamEngine::Speak(output.clone()),
+            StreamOptions {
+                held: true,
+                ..options()
+            },
+            device,
+        )
+        .unwrap();
+        stream.push_text("先出无尽。");
+        std::thread::sleep(Duration::from_millis(50));
+        // 别人那句被掐掉：停了同一个系统语音
+        output.cancel().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        stream.release_playback();
+        stream.finish_blocking(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            *output.spoken.lock().unwrap(),
+            vec!["先出无尽。".to_string()]
+        );
+        assert_eq!(stream.spoken_text(), "先出无尽。");
     }
 
     #[test]

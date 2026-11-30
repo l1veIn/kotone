@@ -238,6 +238,10 @@ pub fn run() {
             app.manage(plugins::app_proxy::Proxies::default());
             let assistant_runtime =
                 companion::assistant::initialize(app.handle(), settings.clone());
+            // 地基的输出（ADR 061）：唯一的说话队列和弹幕位置（开麦前后要记“玩家在说话”，先建好）
+            app.manage(foundation::output::init(
+                companion::assistant::output_voice(),
+            ));
 
             // 地基·听（ADR 056）：麦克风、识别引擎注册表、识别会话；呼叫、唤醒、追问、同传都只问它就绪没有。
             // 就绪缓存在热键钩子读的那个原子量上：钩子、入场票据、编排器、呼叫、唤醒是同一份。
@@ -456,7 +460,7 @@ pub fn run() {
             open_external,
             get_resource_usage,
             companion::assistant::list_speech_voices,
-            companion::assistant::preview_reminder,
+            foundation::output::deliver::preview_reminder,
             foundation::speech_cmd::speech_providers,
             foundation::speech_cmd::speech_current,
             foundation::speech_cmd::model_secret_saved,
@@ -467,8 +471,8 @@ pub fn run() {
             foundation::speech_cmd::speech_try_voice,
             companion::assistant::assistant_call,
             companion::assistant::stop_speech,
-            companion::assistant::get_danmaku,
-            companion::assistant::finish_danmaku,
+            foundation::output::danmaku::get_danmaku,
+            foundation::output::danmaku::finish_danmaku,
             foundation::speech_models::get_speech_model_status,
             foundation::speech_models::download_speech_model,
             foundation::hearing::wake::wake_status,

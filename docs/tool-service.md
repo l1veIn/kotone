@@ -292,7 +292,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
   - `find_text(区域, 文字)` → 文字中心 `x, y` 或 `nil`：对区域做一次 OCR（陪玩选定的模型），跨行、忽略空白与大小写；只匹配一行的一部分时按字符比例估计横向位置；
 - 其他：`wait(ms)`、`every(ms, fn, {for_ms, times})`（固定节拍、不补拍，`fn` 返回 `false` 结束）、`wait_until(条件, {poll_ms=200, stable_frames=1, timeout_ms})` → 是否满足、`now()`；`region(x, y, w, h)`（窗口客户区比例 0..1）、`brightness(区域)`（0..255）、`color_at(x, y)` → r, g, b、`ocr(区域)` → 只能 `:has(文字)` / `:count()` / `:find(文字)`（位置）的对象（拿不到原文）；`log(文字)`、`game_focused()`、`stop()`。没有文件、网络、进程、配置。
 - 告诉玩家、交给她（程序里不写就什么都不说）：
-  - `say(文字, { toast = true })`：她开口说（≤300 字），说完才返回；排进她的输出队列（她自己在说话就排在后面），最多 240 秒；麦克风在录音时先等（最多 30 秒）、语音失败改弹幕；停下就跟着停。`toast = true` 时语音和同一句弹幕一起出现（`say(t); toast(t)` 会先说完再飘字）；
+  - `say(文字, { toast = true })`：她开口说（≤300 字），说完才返回；排进地基唯一的说话队列（ADR 061：她自己在说话就排在后面，她的话、唤醒应答先说；麦克风在录音时先等），10 秒还没轮到就不说了、改弹幕；只出声的几句扎堆时合并成一句（依次用“；”连起来）；更要紧的话（插件的高紧急度推送）可以掐掉它，被掐掉的改弹幕；最多 240 秒，语音失败改弹幕；停下就跟着停。`toast = true` 时语音和同一句弹幕一起出现（`say(t); toast(t)` 会先说完再飘字）；
   - `toast(文字)`：只出弹幕（≤300 字），不等；
   - `push(文字)`：在 Kotone 聊天里记一条、悬浮窗显示一行（≤40 字、一行），走插件推送同一条路，不出声、不调用模型；两次至少隔 1 秒（太快自动等）；附一条不叫模型的说明，她之后在对话里看得到。0.1 旧助手没有聊天，报错；
   - `ask(文字)` → 是否交给了她：就是以前的“让她做”。等主会话空下来（最多 2 分钟），作为系统消息放进主会话，附上触发它的游戏事件，她跑一轮；每次花一次 AI 调用（≤500 字）。只在保存的自动化里能用（临时程序报错）；话里不能带从游戏事件填进来的参数值（报错，只说参数名）；按游戏事件触发时每个自动化每局最多叫她 3 次，手动、热键不限；等着的时候被停下就什么都不发。过了 2 分钟还没空就不交了，在聊天里留一句。
@@ -304,7 +304,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
   - 权限照玩家的权限表（和热键同一个判定，含整体模式）：允许 → 调；禁止、只读模式下有副作用的 → 不能调；要问的 → 保存的自动化要玩家在「自动化」页点“允许”（编辑器里存的时候是“允许并保存”）才调，**允许之前整个自动化不运行**（▶、热键、游戏事件、定时、她都起不来，说清原因）；临时程序只能调不用确认的。允许的是“这段程序可以调这些工具”：程序一改就作废（谁改的都算），改名字、参数、触发不动它；工具多了副作用、第三方插件的配置变了要重新允许。插件或它要的数据开关关着也不运行，说清要打开哪个。安排时查一遍，运行中每次 `tool()` 再判一次（不让调了程序就出错结束）。
   - 她运行已保存的自动化（`saved.<id>`）时，副作用按程序算：用到游戏窗口 → 按键、截图；说话、弹幕、推送 → 显示或说出文字；`tool()` 调的 → 那些工具的副作用（玩家允许过的，默认要问的那些换成 `runs-confirmed-tools`：她不再在聊天里问一遍，只读模式照样拒）。
 
-**护栏**：Luau 沙盒（无 `loadstring` / `require` / `io` / `os.execute`，内存 16 MB）；总时长 30 分钟、执行步数上限（死循环会被终止）、最多 10000 次输入（按键与鼠标动作）、两次输入至少 50 ms；用到游戏窗口的程序，输入与截图只在启动时的游戏窗口处于前台时进行，切走即暂停、切回继续（不补按），窗口关闭则结束（不用窗口的不受影响）；自动化结束（含出错、超限、停止、Kotone 退出）时松开所有按住的键和鼠标键。鼠标移动用 `SendInput` 的绝对坐标（游戏读原始输入也能收到），换算偏差超过 2 像素时用 `SetCursorPos` 校正。停止方式：`automation.stop`、托盘「停止所有自动化」、**停止自动化热键**（`automationStopHotkey`，应用级，默认 `Ctrl+Shift+F12`，Kotone 停止时也有效）。`say` 与 `toast` 走她的输出队列（一次只投递一条）：一条弹幕滚完之前，后面的语音会等它。
+**护栏**：Luau 沙盒（无 `loadstring` / `require` / `io` / `os.execute`，内存 16 MB）；总时长 30 分钟、执行步数上限（死循环会被终止）、最多 10000 次输入（按键与鼠标动作）、两次输入至少 50 ms；用到游戏窗口的程序，输入与截图只在启动时的游戏窗口处于前台时进行，切走即暂停、切回继续（不补按），窗口关闭则结束（不用窗口的不受影响）；自动化结束（含出错、超限、停止、Kotone 退出）时松开所有按住的键和鼠标键。鼠标移动用 `SendInput` 的绝对坐标（游戏读原始输入也能收到），换算偏差超过 2 像素时用 `SetCursorPos` 校正。停止方式：`automation.stop`、托盘「停止所有自动化」、**停止自动化热键**（`automationStopHotkey`，应用级，默认 `Ctrl+Shift+F12`，Kotone 停止时也有效）。`say` 排地基唯一的说话队列（同一时刻只说一句）；`toast` 不排说话队列，只出弹幕的一次飘一条。
 
 ### 游戏（委托桌面宿主，2026-11-16）
 
@@ -599,7 +599,7 @@ Agent 从“打开 exe”开始就能驱动 Kotone，并能收到用户通过 Ko
 
 Agent 先 `agent.request.claim`（`consumer` 如 `dsh-game-communicate:<pid>` / `claude-code`）再处理：同一领取者重复领取幂等，其他领取者得到 `AGENT_REQUEST_CLAIMED`，过期请求得到 `AGENT_REQUEST_EXPIRED`。多个 Agent 同时在线时由此保证一条请求只被处理一次。
 
-**回复**。`say`（地基的“说一句”，ADR 058 第 2 期：外部 Agent 原来的 `agent.reply`、她的 `speak`、插件的 `Host::speak` 并成这一个名字；在 ADR 061 统一参数以前，每个出口按自己的说明和参数，各走原来的实现交付，外部 Agent 看到的就是以前 `agent.reply` 的参数）复用提醒的交付路径：与其他输出互斥排队、播报前等待麦克风空闲（避免把回复当成新的语音指令）、弹幕不取焦点、语音失败时降级为弹幕。默认**受理即返回**（`status=accepted`、`deliveryId`），在后台交付，结果以 `say.delivered` / `say.failed` 事件给出——Agent 不必为一条 20 秒的弹幕或一段长语音阻塞，也不会撞上 30 秒调用上限。`wait=true` 时等交付完成再返回回执（受 `timeoutMs` 约束，到期即停止播报）。带 `requestId` 回答对应请求（可多次调用，例如先说“在查，稍等”），请求随即记为 `replied`；不带则是主动通知。服务关闭时丢弃未完成的后台交付（宿主停止播报、收起弹幕）。没有桌面宿主的实例（纯测试服务）直接返回 `HOST_ACTION_FAILED`，不先受理。
+**回复**。`say`（地基的“说一句”，ADR 058 第 2 期：外部 Agent 原来的 `agent.reply`、她的 `speak`、插件的 `Host::speak` 并成这一个名字；在 ADR 061 统一参数以前，每个出口按自己的说明和参数，各走原来的实现交付，外部 Agent 看到的就是以前 `agent.reply` 的参数）复用提醒的交付路径：排地基唯一的说话队列（ADR 061：同一时刻只说一句，她在说话、玩家按着呼叫键或麦克风在收音时等着——避免把回复当成新的语音指令；10 秒还没轮到就不说了、降级为弹幕）、弹幕不取焦点、语音失败时降级为弹幕。默认**受理即返回**（`status=accepted`、`deliveryId`），在后台交付，结果以 `say.delivered` / `say.failed` 事件给出——Agent 不必为一条 20 秒的弹幕或一段长语音阻塞，也不会撞上 30 秒调用上限。`wait=true` 时等交付完成再返回回执（受 `timeoutMs` 约束，到期即停止播报）。带 `requestId` 回答对应请求（可多次调用，例如先说“在查，稍等”），请求随即记为 `replied`；不带则是主动通知。服务关闭时丢弃未完成的后台交付（宿主停止播报、收起弹幕）。没有桌面宿主的实例（纯测试服务）直接返回 `HOST_ACTION_FAILED`，不先受理。
 
 **接入方式**：
 
@@ -676,7 +676,7 @@ kotone-cli tools call chat.track.ingest --args-file ingest.json
 | `apps/desktop/src-tauri/src/exits/tool_service.rs` | 桌面 setup 启动、`RunEvent::Exit` 关闭 |
 | `crates/kotone-cli/src/tools.rs`、`ocr.rs` | `tools` 子命令；`ocr status/install` |
 | `crates/kotone-tools/src/events.rs`、`agent_requests.rs`、`host.rs`、`service_app.rs` | 对外事件流与游标、用户请求状态机、桌面宿主端口、应用级工具 |
-| `apps/desktop/src-tauri/src/exits/tool_service.rs`（`DesktopHost`）、`apps/desktop/src-tauri/src/companion/assistant.rs`（`RoutingHandler`、`deliver_text`） | 宿主实现：运行时启停、退出、回复交付、助手路由 |
+| `apps/desktop/src-tauri/src/exits/tool_service.rs`（`DesktopHost`）、`apps/desktop/src-tauri/src/companion/assistant.rs`（`RoutingHandler`）、`apps/desktop/src-tauri/src/foundation/output/deliver.rs`（`deliver`：回复交付，排地基唯一的说话队列） | 宿主实现：运行时启停、退出、回复交付、助手路由 |
 | `crates/kotone-platform-windows/src/detached.rs` | 不继承句柄的脱离式进程启动 |
 | `crates/kotone-cli/src/app.rs`、`mcp.rs` | `app status/launch/quit`；stdio MCP 服务器 |
 | `crates/kotone-tools/src/catalog.rs`、`service_tools.rs`；`crates/kotone-core/src/catalog/host/` | 从能力目录生成工具列表（带 `effect`）；服务自己实现的工具的能力登记与 schema；交给宿主的工具的能力登记（按 `owner` 分文件） |

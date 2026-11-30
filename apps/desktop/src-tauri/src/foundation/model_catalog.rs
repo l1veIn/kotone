@@ -307,8 +307,7 @@ pub fn delete(app: &AppHandle, category: ModelCategory, id: &str) -> Result<bool
             if id != kotone_tts::catalog::KOKORO_MODEL_ID {
                 return Err("系统语音无法删除".into());
             }
-            let assistant = app.state::<crate::companion::assistant::AssistantRuntime>();
-            let _output = crate::companion::assistant::prepare_model_migration(&assistant)?;
+            let _output = crate::companion::assistant::prepare_model_migration(app)?;
             let dir = kokoro_dir(&models_root(&settings_snapshot(app)));
             if dir.exists() {
                 std::fs::remove_dir_all(&dir)

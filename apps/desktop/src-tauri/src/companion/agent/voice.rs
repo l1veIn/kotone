@@ -3,6 +3,8 @@
 use super::*;
 
 use crate::companion::{assistant, fillers, follow_up, voice_reply};
+use crate::foundation::output::deliver as output;
+use crate::foundation::output::speech::Unspoken;
 use crate::foundation::voice_timing;
 
 /// 语音入口只说话、只交给后台的那一步之后就结束这一轮（ADR 029 第八节）。
@@ -149,7 +151,7 @@ pub(super) fn finish_voice_turn(
                 }
                 // “交给我”、追问还在播：等它播完再接着听
                 for _ in 0..300 {
-                    if !assistant::output_busy(&app) && !voice_reply::active() {
+                    if !crate::foundation::output::busy(&app) && !voice_reply::active() {
                         break;
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -185,24 +187,7 @@ pub(super) async fn deliver_voice_reply(
         )
     };
     let wanted = assistant.default_delivery.clone();
-    if wanted.contains(&DeliveryKind::Voice) {
-        if let Some(owner) = owner {
-            kotone_core::usage::claim_speech(&text, owner);
-        }
-        let epoch = follow_up::epoch();
-        assistant::prepare_speech(app, &text).await;
-        // 前面还在播（填充话、工具前那句）：等它播完。期间被呼叫键打断了就不念了，
-        // 免得玩家说完话后又听到这句旧回答。
-        assistant::wait_output_idle(app, std::time::Duration::from_secs(30)).await;
-        if follow_up::epoch() != epoch {
-            return Err("被呼叫键打断了".into());
-        }
-    }
-    voice_timing::sound(kind);
-    voice_reply::remember_spoken(&text);
-    if !bubble.enabled {
-        return assistant::deliver_text(app, text, wanted).await;
-    }
+    // 拿着这一轮交付的方式：关了气泡照默认回答方式；开着气泡只出声（开了“回答同时用弹幕”再加弹幕）
     let mut kinds = Vec::new();
     if wanted.contains(&DeliveryKind::Voice) {
         kinds.push(DeliveryKind::Voice);
@@ -210,12 +195,64 @@ pub(super) async fn deliver_voice_reply(
     if bubble.also_danmaku && wanted.contains(&DeliveryKind::Danmaku) {
         kinds.push(DeliveryKind::Danmaku);
     }
+    let turn_kinds = if bubble.enabled {
+        kinds.clone()
+    } else {
+        wanted.clone()
+    };
+    let mut turn = None;
+    let mut slot = None;
+    if wanted.contains(&DeliveryKind::Voice) {
+        if let Some(owner) = owner {
+            kotone_core::usage::claim_speech(&text, owner);
+        }
+        let epoch = follow_up::epoch();
+        assistant::prepare_speech(app, &text).await;
+        // 要出弹幕的先等弹幕位置（前一条弹幕飘完），字和声音一起出来
+        slot = output::reserve_danmaku(app, &turn_kinds, &Default::default()).await?;
+        // 前面还在念（填充话、工具前那句、正在念的别的话）：排说话队列，轮到她再念（她的话排在别人前面，ADR 061）。
+        // 期间被呼叫键打断了就不念了，免得玩家说完话后又听到这句旧回答。
+        let granted = output::her_turn(app, &text).await;
+        if follow_up::epoch() != epoch {
+            return Err("被呼叫键打断了".into());
+        }
+        match granted {
+            Ok(granted) => turn = Some(granted),
+            // 玩家让她停下了
+            Err(Unspoken::Stopped) => return Err("提醒输出已停止".into()),
+            // 麦克风一直开着：照以前改弹幕
+            Err(unspoken) => {
+                let reason = format!("语音未完成：{}", unspoken.reason());
+                // 让出等好的弹幕位置（下面改弹幕时再排）
+                drop(slot.take());
+                if unspoken.falls_back() {
+                    if let Err(e) =
+                        output::deliver(app, text, vec![DeliveryKind::Danmaku], output::By::Her)
+                            .await
+                    {
+                        return Err(format!("{reason}；{e}"));
+                    }
+                }
+                return Err(reason);
+            }
+        }
+    }
+    voice_timing::sound(kind);
+    voice_reply::remember_spoken(&text);
+    if !bubble.enabled {
+        return match turn {
+            Some(turn) => output::deliver_in_turn(app, turn, slot, wanted).await,
+            None => output::deliver(app, text, wanted, output::By::Her).await,
+        };
+    }
     let mut result = Ok(kinds.clone());
     let speak_app = app.clone();
     let speak_text = text.clone();
     crate::bubble::say(app, &text, || async {
-        if !kinds.is_empty() {
-            result = assistant::deliver_text(&speak_app, speak_text, kinds).await;
+        if let Some(turn) = turn {
+            result = output::deliver_in_turn(&speak_app, turn, slot, kinds).await;
+        } else if !kinds.is_empty() {
+            result = output::deliver(&speak_app, speak_text, kinds, output::By::Her).await;
         }
     })
     .await;
@@ -268,7 +305,7 @@ pub(super) fn progress_filler(
             _ = tokio::time::sleep(FILLER_AFTER) => {}
         }
         if LAST_SAY_MS.load(std::sync::atomic::Ordering::SeqCst) >= started
-            || assistant::output_busy(&app)
+            || crate::foundation::output::busy(&app)
             || crate::bubble::is_speaking(&app)
             || voice_reply::active()
         {
@@ -286,8 +323,13 @@ pub(super) fn progress_filler(
         }
         log::log(&format!("agent: 先接一句“{text}”"));
         voice_timing::filler_started(text);
-        let result =
-            assistant::deliver_text(&app, text.to_string(), vec![DeliveryKind::Voice]).await;
+        let result = output::deliver(
+            &app,
+            text.to_string(),
+            vec![DeliveryKind::Voice],
+            output::By::Her,
+        )
+        .await;
         voice_timing::filler_ended();
         if let Err(e) = result {
             log::log(&format!("agent: 接话未能播出：{e}"));

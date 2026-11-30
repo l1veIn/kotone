@@ -367,7 +367,7 @@ fn engine_of_voice(voice_id: &str) -> Option<TtsEngine> {
 pub async fn speech_try_voice(app: AppHandle, voice_id: String) -> Result<(), String> {
     let engine = engine_of_voice(&voice_id).ok_or("声音编号要写成「提供方/声音」")?;
     kotone_tts::cache::disk::also(TRY_TEXT);
-    crate::companion::assistant::try_voice(&app, engine, voice_id.trim(), TRY_TEXT).await
+    super::output::deliver::try_voice(&app, engine, voice_id.trim(), TRY_TEXT).await
 }
 
 #[cfg(test)]

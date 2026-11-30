@@ -2,7 +2,7 @@
 
 use super::*;
 
-use crate::companion::{assistant, key_request, speech_screen, voice_ask, voice_reply, web_tools};
+use crate::companion::{key_request, speech_screen, voice_ask, voice_reply, web_tools};
 use crate::foundation::hearing::app_audio as voice_listen;
 use crate::foundation::{computer, game_chat};
 use crate::plugins::plugins;
@@ -243,7 +243,13 @@ impl BuiltinHost for DesktopBuiltins {
     }
 
     async fn danmaku(&self, text: String) -> Result<Value, String> {
-        assistant::deliver_text(&self.app, text, vec![DeliveryKind::Danmaku]).await?;
+        crate::foundation::output::deliver::deliver(
+            &self.app,
+            text,
+            vec![DeliveryKind::Danmaku],
+            crate::foundation::output::deliver::By::Her,
+        )
+        .await?;
         Ok(json!({"shown": true}))
     }
 
@@ -330,10 +336,11 @@ impl Asker for DesktopAsker {
             }
             let app = self.app.clone();
             tauri::async_runtime::spawn(async move {
-                let _ = assistant::deliver_text(
+                let _ = crate::foundation::output::deliver::deliver(
                     &app,
                     voice_ask::NOT_HEARD.into(),
                     vec![DeliveryKind::Voice],
+                    crate::foundation::output::deliver::By::Her,
                 )
                 .await;
             });

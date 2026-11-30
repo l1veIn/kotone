@@ -559,7 +559,11 @@ fn listen(
                         let (done_tx, done_rx) = mpsc::channel();
                         let ack_app = app.clone();
                         std::thread::spawn(move || {
-                            match crate::companion::assistant::speak_now(&ack_app, &text) {
+                            match crate::foundation::output::deliver::cut_in(
+                                &ack_app,
+                                &text,
+                                || crate::companion::assistant::before_cut_in(&ack_app),
+                            ) {
                                 Ok(()) => {}
                                 Err(e) if e.contains("取消") => {
                                     log::log("wake: answer stopped because the player spoke")
