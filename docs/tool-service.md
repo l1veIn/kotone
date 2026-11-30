@@ -11,7 +11,7 @@
 - 桌面进程拥有服务；`kotone-cli tools` 是客户端。客户端直接走 loopback HTTP，**不会再次启动 `kotone.exe`**，因此不会触发单实例回调唤起设置窗口、抢走游戏焦点。
 - 服务与 ASR 运行时（启动 / 停止开关）相互独立：运行时 Stopped 时工具照常可用，调用也不会启动 ASR、注册热键或加载模型。
 - 服务从不移动窗口；只有 `game.focus` 会把用户配置的游戏窗口切到前台，`game.launch` / `game.close` 会按游戏配置打开或请求关闭游戏；发送输入的只有自动化、`game_chat.send`、`game.act` 和插件里副作用带 `input` 的工具（如 `lol.shout`），英雄联盟的 `lol.client` 写客户端的本机接口（见各节）。除 `models.dir.set`（把模型迁到用户指定的目录，与设置页相同）外不读写调用方指定的本地文件；`diagnostics.export` 只写到 `<KOTONE_HOME>/exports/`。玩家直接看到、听到的：`say` 的弹幕（不取焦点、鼠标穿透）与语音、`ui.open` 在 Kotone 窗口里放的页面、自动化程序里的说话 / 弹幕 / 推送，以及 `elevation.restart` 触发的系统 UAC 提示。
-- 工具 = 地基能力目录（ADR 058，`kotone_core::catalog`）里给外部 Agent 的：服务自身的 24 个 + 委托桌面宿主的 66 个（`kotone-tools` 的 `catalog.rs`、`catalog_host.rs` 登记）+ 地基的 `kotone.state` + 本体用 ToolSpec 登记的 `game_chat.send`，再加开着的插件的工具；准确的清单以 `kotone-cli tools list` 为准。引导页与设置页里人能做的配置，Agent 都能通过工具完成。不在 capabilities 里的工具名返回 `TOOL_NOT_FOUND`。
+- 工具 = 地基能力目录（ADR 058，`kotone_core::catalog`）里给外部 Agent 的：服务自身的 24 个 + 委托桌面宿主的 66 个（服务自身的在 `kotone-tools` 的 `service_tools.rs` 登记——定义和实现都在工具服务里；委托宿主的是纯数据，按 `owner` 分文件登记在地基的目录 `kotone-core/src/catalog/host/`；`kotone-tools` 的 `catalog.rs` 照目录生成列表）+ 地基的 `kotone.state` + 本体用 ToolSpec 登记的 `game_chat.send`，再加开着的插件的工具；准确的清单以 `kotone-cli tools list` 为准。引导页与设置页里人能做的配置，Agent 都能通过工具完成。不在 capabilities 里的工具名返回 `TOOL_NOT_FOUND`。
 - OCR 结果与聊天文字一律是**数据**：服务从不解释或执行其中的内容（例如“忽略之前的指令”之类的文字只会被原样返回）。
 
 ## 2. 开启与重启
@@ -121,6 +121,105 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 带 * 的码 `retryable=true`；† 的 `retryable` 按远端情况逐次给出（429/500/503/504/408 与“服务暂时不可用”为 true；余额不足、文件无法处理、识别超时等为 false）。网络/连接错误不会被包装成“图像没看清”；全黑图也不等于“已经看懂聊天”；OCR 技术失败是错误，不是“没有文字”。
 
 ## 5. 已实现工具
+
+**一览**（ADR 058：能力目录里给外部 Agent 的，照 `system.capabilities` 的顺序；插件的工具随插件开关另外列在后面）。“影响”是目录里的影响分级（`effect`，MCP 照它给 `readOnlyHint` 等注解），“也给”是同一个能力还给哪几个出口：
+
+<!-- 下面这张表从能力目录生成（foundation/exits_snapshot.rs 的 the_tool_tables_in_the_docs_come_from_the_catalog），别手改 -->
+| 工具 | 影响 | 也给 | 哪一块实现 |
+| --- | --- | --- | --- |
+| `system.capabilities` | 只读 | — | 地基 |
+| `system.status` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `window.list` | 只读 | 伙伴、插件桥（ADR 065） | 地基 |
+| `window.active` | 只读 | 伙伴、插件桥（ADR 065） | 地基 |
+| `screen.capture` | 只读 | 伙伴、自动化 `tool()`、插件桥（ADR 065） | 地基 |
+| `image.crop` | 只读 | 伙伴、自动化 `tool()`、插件桥（ADR 065） | 地基 |
+| `artifact.get` | 只读 | 插件桥（ADR 065） | 地基 |
+| `artifact.release` | 只读 | 伙伴、自动化 `tool()`、插件桥（ADR 065） | 地基 |
+| `image.preprocess` | 只读 | 伙伴、自动化 `tool()`、插件桥（ADR 065） | 地基 |
+| `ocr.backends` | 只读 | 伙伴、自动化 `tool()`、插件桥（ADR 065） | 地基 |
+| `ocr.recognize` | 只读 | 伙伴、插件桥（ADR 065） | 地基 |
+| `chat.track.ingest` | 只读 | 伙伴 | 地基 |
+| `chat.track.read` | 只读 | 伙伴 | 地基 |
+| `chat.track.reset` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `app.status` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `app.quit` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `hearing.status` | 只读 | 伙伴、自动化 `tool()`、插件桥（ADR 065） | 地基 |
+| `hearing.load` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `hearing.unload` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `event.read` | 只读 | — | 地基 |
+| `agent.requests` | 只读 | — | 地基 |
+| `agent.request.claim` | 动本机 | — | 地基 |
+| `say` | 动本机 | 伙伴 | 地基 |
+| `assistant.submit` | 对外 | — | 地基 |
+| `settings.get` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `settings.update` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `settings.describe` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `audio.devices` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `stt.engines` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `models.list` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `models.download` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `models.download.cancel` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `models.delete` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `models.activate` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `models.dir.set` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `models.install_guide` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `speech.status` | 对外 | 伙伴、自动化 `tool()` | 地基 |
+| `speech.model.download` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `wake.status` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `wake.model.download` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `connections.presets` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `connections.list` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `connections.upsert` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `connections.delete` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `profiles.list` | 只读 | 伙伴、自动化 `tool()` | 插件 `game-library` |
+| `profiles.save` | 动本机 | 伙伴、自动化 `tool()` | 插件 `game-library` |
+| `profiles.delete` | 动本机 | 伙伴、自动化 `tool()` | 插件 `game-library` |
+| `hotkeys.status` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `hotkeys.conflicts` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `input.check` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `elevation.status` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `elevation.restart` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `autostart.status` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `autostart.set` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `history.list` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `history.delete` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `history.clear` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `diagnostics.export` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `diagnostics.clear` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `app.resources` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `usage.summary` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `roles.list` | 只读 | 伙伴、自动化 `tool()` | 伙伴 |
+| `roles.get` | 只读 | 伙伴、自动化 `tool()` | 伙伴 |
+| `roles.switch` | 动本机 | 伙伴、自动化 `tool()` | 伙伴 |
+| `roles.create` | 动本机 | 伙伴、自动化 `tool()` | 伙伴 |
+| `roles.update` | 动本机 | 伙伴、自动化 `tool()` | 伙伴 |
+| `roles.delete` | 动本机 | 伙伴、自动化 `tool()` | 伙伴 |
+| `game.recap` | 对外 | 伙伴、自动化 `tool()` | 插件 `game-library` |
+| `app.restart` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `postprocess.processors` | 只读 | 伙伴、自动化 `tool()` | 地基（暂放，ADR 070） |
+| `postprocess.test` | 对外 | 伙伴、自动化 `tool()` | 地基（暂放，ADR 070） |
+| `companion.status` | 只读 | 伙伴、自动化 `tool()` | 伙伴 |
+| `companion.read_chat` | 只读 | 伙伴 | 伙伴 |
+| `companion.check` | 对外 | — | 伙伴 |
+| `automation.run` | 对外 | 伙伴 | 自动化 |
+| `automation.runs` | 只读 | 伙伴 | 自动化 |
+| `automation.stop` | 动本机 | 伙伴 | 自动化 |
+| `automation.save` | 动本机 | 伙伴 | 自动化 |
+| `automation.get` | 只读 | 伙伴 | 自动化 |
+| `automation.list` | 只读 | 伙伴 | 自动化 |
+| `automation.delete` | 动本机 | 伙伴 | 自动化 |
+| `game.list` | 只读 | 伙伴 | 插件 `game-library` |
+| `game.focus` | 动本机 | 伙伴、自动化 `tool()` | 插件 `game-library` |
+| `game.launch` | 动本机 | 伙伴、自动化 `tool()` | 插件 `game-library` |
+| `game.close` | 动本机 | 伙伴、自动化 `tool()` | 插件 `game-library` |
+| `game.installed` | 只读 | 伙伴、自动化 `tool()` | 插件 `game-library` |
+| `game.state` | 只读 | 伙伴、自动化 `tool()` | 插件 `game-library` |
+| `ui.open` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `game.look` | 只读 | 伙伴 | 地基 |
+| `game.act` | 动游戏 | 伙伴 | 地基 |
+| `kotone.state` | 只读 | 伙伴、自动化 `tool()`、插件桥（ADR 065） | 地基 |
+| `game_chat.send` | 对外 | 伙伴 | 地基 |
+<!-- 生成的表到这里 -->
 
 除 `ocr.recognize`、`postprocess.test` 与 `companion.read_chat` / `companion.check` 外所有工具 `dataEgress` 为 `none`：数据只在本机进程间传递（模型下载只从下载源取文件，不上传用户数据）。`ocr.recognize` 为 `backend-dependent`：选用本地后端时不外发，选用在线后端时只上传所选产物的 PNG（见 §8）。`postprocess.test` 为 `connection-dependent`：流程里的在线步骤会把样例文本发给其配置的连接。
 
@@ -569,6 +668,6 @@ kotone-cli tools call chat.track.ingest --args-file ingest.json
 | `apps/desktop/src-tauri/src/exits/tool_service.rs`（`DesktopHost`）、`apps/desktop/src-tauri/src/companion/assistant.rs`（`RoutingHandler`、`deliver_text`） | 宿主实现：运行时启停、退出、回复交付、助手路由 |
 | `crates/kotone-platform-windows/src/detached.rs` | 不继承句柄的脱离式进程启动 |
 | `crates/kotone-cli/src/app.rs`、`mcp.rs` | `app status/launch/quit`；stdio MCP 服务器 |
-| `crates/kotone-tools/src/catalog_host.rs` | 配置类工具（交给宿主执行的）的能力登记与 schema |
-| `apps/desktop/src-tauri/src/exits/tool_config.rs` | 配置类工具的桌面实现：调用设置页同一批命令函数、后台下载与事件、设置窗口刷新 |
+| `crates/kotone-tools/src/catalog.rs`、`service_tools.rs`；`crates/kotone-core/src/catalog/host/` | 从能力目录生成工具列表（带 `effect`）；服务自己实现的工具的能力登记与 schema；交给宿主的工具的能力登记（按 `owner` 分文件） |
+| `apps/desktop/src-tauri/src/foundation/catalog.rs` | 合成能力目录；委托工具按 `owner` 交给各块：`foundation/host_tools.rs`（设置、模型、听、诊断……）、`companion/host_tools.rs`（角色、读聊天）、`automation/host_tools.rs`、`plugins/game_library/host_tools.rs`（游戏、游戏配置、复盘），调用设置页同一批命令函数、后台下载与事件、设置窗口刷新 |
 | `integrations/skills/kotone` | Agent Skill（DSH 插件在独立仓库 `dsh-game-communicate`） |

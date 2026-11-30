@@ -19,6 +19,7 @@
 //!   调不了的不运行（▶ 和热键说原因、她拿到错误、游戏事件和定时只记日志）；运行中每次 `tool()` 再判一次
 //!   （[`program::DesktopHost`]）。对外的定义不带确认的原文，带每个工具现在的状态（`tools[]`、`needsConfirm`）。
 
+pub(crate) mod host_tools;
 mod on_event;
 mod program;
 

@@ -16,8 +16,8 @@ use kotone_tools::ToolService;
 use serde_json::{json, Value};
 
 use crate::catalog::{
-    Catalog, Source, ToolEntry, GROUPS, HOST_BUILTINS, TOOL_ASK, TOOL_DANMAKU, TOOL_MEMORY,
-    TOOL_REMIND, TOOL_SAY, TOOL_SKILL_MANAGE, TOOL_SKILL_VIEW, TOOL_SOUL_WRITE,
+    Catalog, Source, ToolEntry, GROUPS, TOOL_ASK, TOOL_DANMAKU, TOOL_MEMORY, TOOL_REMIND, TOOL_SAY,
+    TOOL_SKILL_MANAGE, TOOL_SKILL_VIEW, TOOL_SOUL_WRITE,
 };
 use crate::permissions::{
     self, Answer, Asker, Decide, Decision, Grants, PermissionRequest, Policy,
@@ -55,7 +55,8 @@ pub trait BuiltinHost: Send + Sync {
         delivery: Vec<DeliveryKind>,
     ) -> impl Future<Output = Result<Value, String>> + Send;
 
-    /// 需要知道是哪个会话调用的内置工具（[`HOST_BUILTINS`]：`session.*`、`voice.listen.*`）。
+    /// 需要知道是哪个会话调用的内置工具（能力目录里登记成 [`kotone_core::catalog::Route::CompanionHost`] 的：交给后台的事、
+    /// 耳朵、联网、请玩家粘贴 Key、玩家开口那一刻的屏幕）。
     /// 桌面端按调用它的会话执行；没有桌面（测试、外部宿主）时不可用。
     fn builtin(
         &self,
@@ -420,7 +421,13 @@ impl<H: BuiltinHost> Runner<H> {
         }
     }
 
-    async fn call_builtin(&self, call_id: &str, name: &str, arguments: &Value) -> ToolOutcome {
+    async fn call_builtin(
+        &self,
+        call_id: &str,
+        entry: &ToolEntry,
+        arguments: &Value,
+    ) -> ToolOutcome {
+        let name = entry.name.as_str();
         let text = arguments
             .get("text")
             .and_then(Value::as_str)
@@ -476,7 +483,10 @@ impl<H: BuiltinHost> Runner<H> {
             TOOL_MEMORY | TOOL_SKILL_VIEW | TOOL_SKILL_MANAGE | TOOL_SOUL_WRITE => {
                 self.call_workspace(name, arguments)
             }
-            name if HOST_BUILTINS.contains(&name) => self.host.builtin(name, arguments).await,
+            // 能力目录里登记成交给桌面执行的（ADR 058 第 3 期：照 route 分，不再另写名单）
+            name if entry.route == Some(kotone_core::catalog::Route::CompanionHost) => {
+                self.host.builtin(name, arguments).await
+            }
             _ => return ToolOutcome::error(format!("没有名为 {name} 的内置动作")),
         };
         match result {
@@ -604,7 +614,7 @@ impl<H: BuiltinHost> Runner<H> {
         let mut outcome = match &entry.source {
             // 由 `KotonePort::execute` 自己查（要用清单），不会走到这里。
             Source::Meta => ToolOutcome::error(format!("{} 在这里不可用", entry.name)),
-            Source::Builtin => self.call_builtin(call_id, &entry.name, &arguments).await,
+            Source::Builtin => self.call_builtin(call_id, entry, &arguments).await,
             Source::Saved { id } => self.call_saved(id, arguments).await,
             Source::Service => self.call_service(&entry.name, arguments).await,
             Source::Plugin { .. } => match self.host.plugin(&entry.name, &arguments).await {

@@ -1056,7 +1056,7 @@ mod tests {
             ocr_reason: None,
             host_tools_ready: true,
         };
-        let capabilities = crate::foundation::capabilities::catalog();
+        let capabilities = crate::foundation::catalog::catalog();
         let mut specs = kotone_tools::catalog::tool_specs(capabilities, &ready);
         specs.extend(crate::exits::tool_service::hosted_tool_specs(&s));
         let sends: Vec<&Value> = specs
@@ -1116,9 +1116,7 @@ mod tests {
                 // 插件的工具不能和本体的工具重名（工具服务、她的清单都按名字找）：能力目录里的全部（ADR 058：
                 // 工具服务的、地基的、她的内置工具、本体的）
                 assert!(
-                    crate::foundation::capabilities::catalog()
-                        .get(&t.name)
-                        .is_none(),
+                    crate::foundation::catalog::catalog().get(&t.name).is_none(),
                     "{} 和能力目录里的工具重名",
                     t.name
                 );
@@ -1166,7 +1164,7 @@ mod tests {
         assert_eq!(offer.tools.len(), 2, "只给页面的不进她的清单");
         assert!(offer.tools.iter().all(|t| t.untrusted));
         let catalog = kotone_agent::catalog::Catalog::build(
-            crate::foundation::capabilities::catalog(),
+            crate::foundation::catalog::catalog(),
             &[],
             &[offer],
         );

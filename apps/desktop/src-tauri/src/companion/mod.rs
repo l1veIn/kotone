@@ -8,6 +8,7 @@ pub mod call;
 pub mod companion;
 pub mod fillers;
 pub mod follow_up;
+pub mod host_tools;
 pub mod key_request;
 pub mod roles;
 pub mod speech_screen;

@@ -574,7 +574,7 @@ pub(super) async fn turn(
     let automations = offered_automations(app, &settings.agent.hidden_automations);
     let catalog = her_catalog(
         &settings,
-        crate::foundation::capabilities::catalog(),
+        crate::foundation::catalog::catalog(),
         &unready,
         &automations,
         &crate::plugins::plugins::offers(app),

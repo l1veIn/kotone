@@ -2453,7 +2453,6 @@ fn the_main_session_gets_the_same_tools_as_before_1_5() {
     let instant: Vec<String> = offers
         .iter()
         .flat_map(|o| o.tools.iter())
-        .chain(crate::body::tools().iter())
         .filter(|t| t.instant && t.for_model())
         .map(|t| t.name.clone())
         .collect();
@@ -2465,6 +2464,8 @@ fn the_main_session_gets_the_same_tools_as_before_1_5() {
                 || MAIN_TOOLS_ADDED.contains(&e.name.as_str())
                 || matches!(e.source, Source::Saved { .. })
                 || instant.contains(&e.name)
+                // 本体的发到游戏聊天：打一句字在一两秒内返回（以前是 ToolSpec 的 instant，ADR 058 第 3 期登记在地基）
+                || e.name == crate::body::TOOL_GAME_CHAT
         })
         .map(|e| e.name.as_str())
         .collect();

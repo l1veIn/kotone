@@ -630,6 +630,8 @@ impl ToolSpec {
             "description": self.description,
             "sideEffects": self.side_effects,
             "dataEgress": "none",
+            // 影响分级（ADR 058）照副作用标记算；MCP 照它给 annotations
+            "effect": kotone_core::catalog::effect_of(&self.side_effects).as_str(),
             "ready": true,
             "notReadyReason": null,
             "inputSchema": self.parameters,

@@ -1,6 +1,6 @@
-//! 配置类工具（能力目录里交给宿主执行的，`kotone_tools::catalog::hosted`）的桌面实现：人在引导页与设置页里能做的
-//! 配置，Agent 经工具服务也能做，且调用的是与设置页**同一个** Tauri 命令函数（校验、落盘、
-//! 热键重注册、运行时状态推送完全一致）。
+//! 地基的委托工具的桌面实现（ADR 058 第 3 期：原来的 `exits/tool_config.rs` 按 `owner` 拆开，伙伴、自动化、游戏库的各回各的
+//! 块，见 [`super::catalog::invoke_from`]）：人在引导页与设置页里能做的配置，Agent 经工具服务也能做，且调用的是与设置页
+//! **同一个** Tauri 命令函数（校验、落盘、热键重注册、运行时状态推送完全一致）。
 //!
 //! - 参数按工具解析（未知字段 / 类型错误 → `INVALID_ARGUMENTS`）。
 //! - 工具改动设置后发 `kotone://settings-changed`，打开着的设置窗口据此刷新，不会显示过期值；
@@ -11,13 +11,11 @@
 
 use std::time::{Duration, Instant};
 
-use crate::companion::{agent, assistant, companion, roles};
+use crate::companion::{agent, assistant};
 use crate::foundation::hearing::{self, wake};
 use crate::foundation::{
-    computer_use, game_chat, hotkey_table_cmd, model_catalog, speech_cmd, speech_models, usage,
+    computer_use, hotkey_table_cmd, model_catalog, speech_cmd, speech_models, usage,
 };
-use crate::plugins::game_library::{game_tools, games, recap};
-use crate::plugins::plugins;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -29,48 +27,15 @@ use kotone_core::model_catalog::ModelCategory;
 use kotone_tools::catalog as c;
 use kotone_tools::host::HostError;
 
+use super::catalog::{blocking, parse, to_json, HostResult, IdArgs, NoArgs};
+
 use crate::SharedState;
-
-type HostResult = Result<Value, HostError>;
-
-fn parse<T: for<'de> Deserialize<'de>>(tool: &str, args: Value) -> Result<T, HostError> {
-    serde_json::from_value(args)
-        .map_err(|e| HostError::InvalidArguments(format!("{tool} 参数无效：{e}")))
-}
-
-fn to_json<T: serde::Serialize>(value: T) -> HostResult {
-    serde_json::to_value(value).map_err(|e| HostError::Failed(format!("序列化结果失败：{e}")))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NoArgs {}
 
 /// `speech.status` 的参数（ADR 048）：`check` = 用现在的设置试一下这一家（模型 ID，如 `minimax-tts`）。
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 struct SpeechStatusArgs {
     check: Option<String>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
-struct RecapArgs {
-    game: Option<String>,
-    since_minutes: Option<u64>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RoleUpdateArgs {
-    id: String,
-    patch: kotone_agent::roles::RolePatch,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct IdArgs {
-    id: String,
 }
 
 #[derive(Deserialize)]
@@ -111,106 +76,6 @@ struct CategoryArgs {
     category: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AutomationRunArgs {
-    /// 临时程序（与 `id` 二选一）。
-    #[serde(default)]
-    source: Option<String>,
-    /// 已保存的自动化。
-    #[serde(default)]
-    id: Option<String>,
-    /// 已保存自动化的入参（按它的声明校验）。
-    #[serde(default)]
-    args: Option<serde_json::Map<String, Value>>,
-    #[serde(default)]
-    name: Option<String>,
-    /// 延迟几秒后开始（与 `at` 二选一；都不传 = 立即）。
-    #[serde(default)]
-    delay_seconds: Option<u64>,
-    /// 指定开始时刻（Unix 毫秒）。
-    #[serde(default)]
-    at: Option<u64>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AutomationRunsArgs {}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AutomationIdArgs {
-    id: String,
-}
-
-/// 自动化相关错误的分类：名额满 = BUSY；运行环境问题（没有前台游戏、存储失败等）= FAILED；
-/// 其余是调用方给的内容不对 = INVALID_ARGUMENTS。
-fn automation_error(e: String) -> HostError {
-    if e.contains("最多同时运行") {
-        HostError::Busy(e)
-    } else if e.contains("前台")
-        || e.contains("尚未就绪")
-        || e.contains("不可用")
-        || e.contains("已关闭")
-        || e.contains("无法启动")
-        || ["写入", "保存", "创建", "读取"]
-            .iter()
-            .any(|p| e.starts_with(p))
-    {
-        HostError::Failed(e)
-    } else {
-        HostError::InvalidArguments(e)
-    }
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct GameFocusArgs {
-    #[serde(default)]
-    profile_id: Option<String>,
-    #[serde(default)]
-    process_name: Option<String>,
-    #[serde(default)]
-    title_contains: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct GameIdArgs {
-    profile_id: String,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct GameLaunchArgs {
-    #[serde(default)]
-    profile_id: Option<String>,
-    #[serde(default)]
-    installed_id: Option<String>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct GameInstalledArgs {
-    #[serde(default)]
-    query: Option<String>,
-}
-
-/// 游戏窗口操作会短暂阻塞（切前台要等确认），放到阻塞线程池。
-async fn blocking(work: impl FnOnce() -> Result<Value, String> + Send + 'static) -> HostResult {
-    tauri::async_runtime::spawn_blocking(work)
-        .await
-        .map_err(|e| HostError::Failed(format!("工具线程异常：{e}")))?
-        .map_err(HostError::Failed)
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AutomationStopArgs {
-    #[serde(default)]
-    id: Option<String>,
-}
-
 fn category_of(tool: &str, value: Option<&str>) -> Result<ModelCategory, HostError> {
     ModelCategory::parse(value.unwrap_or("")).ok_or_else(|| {
         HostError::InvalidArguments(format!("{tool}: category 只能是 asr、ocr 或 tts"))
@@ -228,12 +93,6 @@ struct DirArgs {
 struct UpsertConnectionArgs {
     connection: kotone_core::connection::Connection,
     api_key: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ProfileArgs {
-    profile: kotone_core::profile::GameProfile,
 }
 
 #[derive(Deserialize)]
@@ -316,58 +175,15 @@ fn settings_error(message: String) -> HostError {
     }
 }
 
-/// 同 [`invoke_until`]，没有期限（按键的工具用入口自己的默认截止时间）。
-pub async fn invoke(app: &AppHandle, tool: &str, args: Value) -> HostResult {
-    invoke_until(app, tool, args, None).await
-}
-
-/// 执行一个工具服务委托给宿主的工具。`deadline` 是工具服务按 `timeoutMs` 算的期限：往游戏里按键的工具
-/// （`game_chat.send`）据此在期限前返回真实结果，不会“报超时其实发了”（ADR 041）。
-pub async fn invoke_until(
-    app: &AppHandle,
-    tool: &str,
-    args: Value,
-    deadline: Option<std::time::Instant>,
-) -> HostResult {
-    invoke_from(app, tool, args, deadline, false).await
-}
-
-/// [`invoke_until`]，带上是不是外部 Agent 经 HTTP（CLI、MCP）来的（`external`）：给它的那份去掉不给它的
-/// （`game.state` 的最近几件事里事件目录标了不给外部 Agent 的，ADR 057）。
-pub async fn invoke_from(
-    app: &AppHandle,
-    tool: &str,
-    args: Value,
-    deadline: Option<std::time::Instant>,
-    external: bool,
-) -> HostResult {
-    // 本体用 ToolSpec 登记的工具（ADR 039 D2：game_chat.send）：外部 Agent、MCP 经工具服务调到这里，
-    // 和琴音调的是同一个实现，执行记录的发起方记成 tool-service；结果的样子和插件的工具一样
-    if kotone_agent::body::owns(tool) {
-        return game_chat::body_tool(
-            app,
-            tool,
-            &args,
-            "tool-service",
-            Caller::tool_service(),
-            deadline,
-        )
-        .await
-        .map(|result| result.to_service_json())
-        .map_err(HostError::Failed);
-    }
-    // 插件的工具（ADR 038）：外部 Agent、MCP 经工具服务调到这里，结果照 MCP（content / structuredContent / _meta.ui）
-    if plugins::owner(tool).is_some() {
-        return plugins::call(app, tool, &args, Caller::tool_service())
-            .await
-            .map(|result| result.to_service_json())
-            .map_err(HostError::Failed);
-    }
+/// 地基的委托工具（设置、模型、听、声音、连接、热键、提权、开机启动、历史、诊断、用量、“现在的状态”、打开页面、
+/// 看画面操作游戏；文字处理 `postprocess.*` 归语音输入插件，ADR 070 重写以前先放这里）。由 [`super::catalog::invoke_from`]
+/// 按能力目录里的 `owner` 交过来。
+pub(crate) async fn invoke(app: &AppHandle, tool: &str, args: Value) -> HostResult {
     match tool {
         // 地基的“现在的状态”（ADR 058）
         kotone_core::catalog::state::NAME => {
             let _: NoArgs = parse(tool, args)?;
-            Ok(crate::foundation::capabilities::state(app))
+            Ok(crate::foundation::catalog::state(app))
         }
         c::TOOL_SETTINGS_GET => {
             let _: NoArgs = parse(tool, args)?;
@@ -655,30 +471,6 @@ pub async fn invoke_from(
             settings_changed(app);
             Ok(json!({"connections": crate::list_connections(app.state())?}))
         }
-        c::TOOL_PROFILES_LIST => {
-            let _: NoArgs = parse(tool, args)?;
-            let active = app
-                .state::<SharedState>()
-                .settings
-                .read()
-                .unwrap()
-                .active_profile_id
-                .clone();
-            Ok(json!({"profiles": crate::list_profiles(), "activeProfileId": active}))
-        }
-        c::TOOL_PROFILES_SAVE => {
-            let ProfileArgs { profile } = parse(tool, args)?;
-            let id = profile.id.clone();
-            crate::save_profile(profile)?;
-            settings_changed(app);
-            Ok(json!({"saved": id}))
-        }
-        c::TOOL_PROFILES_DELETE => {
-            let IdArgs { id } = parse(tool, args)?;
-            let outcome = crate::delete_profile(id)?;
-            settings_changed(app);
-            to_json(outcome)
-        }
         c::TOOL_HOTKEYS_STATUS => {
             let _: NoArgs = parse(tool, args)?;
             // 登记状态 + 「设置 → 热键」那张表（每个热键是谁的、在哪改、和谁冲突，ADR 040）
@@ -795,39 +587,6 @@ pub async fn invoke_from(
             }
             Ok(summary)
         }
-        c::TOOL_GAME_RECAP => {
-            let RecapArgs {
-                game,
-                since_minutes,
-            } = parse(tool, args)?;
-            recap::recap_now(app, game, since_minutes)
-                .await
-                .map_err(HostError::InvalidArguments)
-        }
-        c::TOOL_ROLES_LIST => {
-            let _: NoArgs = parse(tool, args)?;
-            Ok(roles::list(app))
-        }
-        c::TOOL_ROLES_GET => {
-            let IdArgs { id } = parse(tool, args)?;
-            roles::get(app, &id).map_err(HostError::InvalidArguments)
-        }
-        c::TOOL_ROLES_SWITCH => {
-            let IdArgs { id } = parse(tool, args)?;
-            roles::switch(app, &id).map_err(HostError::InvalidArguments)
-        }
-        c::TOOL_ROLES_CREATE => {
-            let patch: kotone_agent::roles::RolePatch = parse(tool, args)?;
-            roles::create(app, patch).map_err(HostError::InvalidArguments)
-        }
-        c::TOOL_ROLES_UPDATE => {
-            let RoleUpdateArgs { id, patch } = parse(tool, args)?;
-            roles::update(app, &id, patch).map_err(HostError::InvalidArguments)
-        }
-        c::TOOL_ROLES_DELETE => {
-            let IdArgs { id } = parse(tool, args)?;
-            roles::delete(app, &id).map_err(HostError::InvalidArguments)
-        }
         c::TOOL_POSTPROCESS_PROCESSORS => {
             let _: NoArgs = parse(tool, args)?;
             Ok(json!({"processors": crate::list_post_processors(app.state())}))
@@ -836,170 +595,10 @@ pub async fn invoke_from(
             let PostprocessTestArgs { text, pipeline } = parse(tool, args)?;
             to_json(crate::test_post_processing(app.state(), text, pipeline).await?)
         }
-        c::TOOL_COMPANION_STATUS => {
-            let _: NoArgs = parse(tool, args)?;
-            Ok(companion::status(app))
-        }
-        c::TOOL_COMPANION_READ_CHAT => {
-            let _: NoArgs = parse(tool, args)?;
-            let snapshot = companion::read_chat(app).await?;
-            Ok(snapshot.to_json())
-        }
-        c::TOOL_COMPANION_CHECK => {
-            let _: NoArgs = parse(tool, args)?;
-            let task_app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                match companion::self_check(&task_app).await {
-                    Ok(check) => crate::foundation::bus::publish_kotone(
-                        "companion.check.finished",
-                        json!({"check": check}),
-                    ),
-                    Err(message) => crate::foundation::bus::publish_kotone(
-                        "companion.check.failed",
-                        json!({"message": message}),
-                    ),
-                }
-            });
-            Ok(json!({"status": "started"}))
-        }
-        c::TOOL_AUTOMATION_RUN => {
-            let AutomationRunArgs {
-                source,
-                id,
-                args: run_args,
-                name,
-                delay_seconds,
-                at,
-            } = parse(tool, args)?;
-            let now = kotone_core::automation::now_ms();
-            let due = match (delay_seconds, at) {
-                (Some(_), Some(_)) => {
-                    return Err(HostError::InvalidArguments(
-                        "delaySeconds 与 at 只能给一个".into(),
-                    ))
-                }
-                (Some(d), None) if d > kotone_core::automation::MAX_DELAY_SECONDS => {
-                    return Err(HostError::InvalidArguments(
-                        "delaySeconds 最多 604800（7 天）".into(),
-                    ))
-                }
-                (Some(d), None) => now + d * 1_000,
-                (None, Some(at)) => at,
-                (None, None) => now,
-            };
-            match (id, source) {
-                (Some(id), None) => crate::automation::run_saved(
-                    app,
-                    &Caller::tool_service(),
-                    &id,
-                    &run_args.unwrap_or_default(),
-                    due,
-                ),
-                (None, Some(source)) if run_args.is_none() => crate::automation::start(
-                    app,
-                    &Caller::tool_service(),
-                    crate::automation::ProgramRequest {
-                        name: name.as_deref().unwrap_or("Agent 自动化"),
-                        source: &source,
-                        automation_id: None,
-                        args: Default::default(),
-                    },
-                    due,
-                ),
-                (None, Some(_)) => Err("args 只能和 id（已保存的自动化）一起用".into()),
-                _ => Err("id 与 source 要给且只给一个".into()),
-            }
-            .map_err(automation_error)
-        }
-        c::TOOL_AUTOMATION_RUNS => {
-            let _: AutomationRunsArgs = if args.is_null() {
-                AutomationRunsArgs::default()
-            } else {
-                parse(tool, args)?
-            };
-            crate::automation::list(app).map_err(HostError::Failed)
-        }
-        c::TOOL_AUTOMATION_SAVE => {
-            let draft: kotone_core::automation::library::AutomationDraft = parse(tool, args)?;
-            crate::automation::save(
-                app,
-                draft,
-                kotone_core::automation::library::CreatedBy::Agent,
-            )
-            .map_err(automation_error)
-        }
-        c::TOOL_AUTOMATION_GET => {
-            let AutomationIdArgs { id } = parse(tool, args)?;
-            crate::automation::get(app, &id).map_err(automation_error)
-        }
-        c::TOOL_AUTOMATION_LIST => {
-            if !args.is_null() {
-                let _: NoArgs = parse(tool, args)?;
-            }
-            crate::automation::list_saved(app).map_err(automation_error)
-        }
-        c::TOOL_AUTOMATION_DELETE => {
-            let AutomationIdArgs { id } = parse(tool, args)?;
-            crate::automation::delete(app, &id)
-                .map(|deleted| json!({"deleted": deleted}))
-                .map_err(automation_error)
-        }
-        c::TOOL_AUTOMATION_STOP => {
-            let AutomationStopArgs { id } = if args.is_null() {
-                AutomationStopArgs::default()
-            } else {
-                parse(tool, args)?
-            };
-            Ok(
-                json!({"stopped": crate::automation::stop(app, id.as_deref(), "工具 automation.stop")}),
-            )
-        }
-        c::TOOL_GAME_LIST => blocking(game_tools::list).await,
-        c::TOOL_GAME_FOCUS => {
-            let a: GameFocusArgs = if args.is_null() {
-                GameFocusArgs::default()
-            } else {
-                parse(tool, args)?
-            };
-            blocking(move || {
-                game_tools::focus(
-                    a.profile_id.as_deref(),
-                    a.process_name.as_deref(),
-                    a.title_contains.as_deref(),
-                )
-            })
-            .await
-        }
-        c::TOOL_GAME_LAUNCH => {
-            let a: GameLaunchArgs = parse(tool, args)?;
-            blocking(move || game_tools::launch(a.profile_id.as_deref(), a.installed_id.as_deref()))
-                .await
-        }
-        c::TOOL_GAME_INSTALLED => {
-            let a: GameInstalledArgs = if args.is_null() {
-                GameInstalledArgs::default()
-            } else {
-                parse(tool, args)?
-            };
-            blocking(move || Ok(game_tools::installed(a.query.as_deref()))).await
-        }
         // 不打断玩家：界面说直接显示了还是放在右侧栏等玩家点（ui_open.rs）
         c::TOOL_UI_OPEN => crate::ui_open::open(app, &args)
             .await
             .map_err(HostError::InvalidArguments),
-        c::TOOL_GAME_STATE => {
-            let game = args
-                .get("game")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|g| !g.is_empty());
-            // 外部 Agent 看不到事件目录里不给它的事（同传翻好的一句……），她照旧看得到（包成数据块）
-            Ok(games::state_json_for(app, game, external))
-        }
-        c::TOOL_GAME_CLOSE => {
-            let a: GameIdArgs = parse(tool, args)?;
-            blocking(move || game_tools::close(&a.profile_id)).await
-        }
         c::TOOL_GAME_LOOK => {
             let a: GameLookArgs = if args.is_null() {
                 GameLookArgs::default()

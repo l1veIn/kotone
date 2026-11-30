@@ -9,7 +9,8 @@
 //! 说明文字和输出 Schema 只存指纹（太长）；参数 Schema 整份存。设置用默认设置（插件按默认开关）。
 //!
 //! 登记以后多出来的只有地基的 `kotone.state`（ADR 058 新加的，四个出口都有）：比之前先查它在、再把它拿掉。第 2 期的合并、
-//! 改名（[`MERGED`]）照对照表还原回去再比，差异逐项写在 [`as_before_the_merge`] 里，断言只有这些差异。
+//! 改名（[`MERGED`]）照对照表还原回去再比，差异逐项写在 [`as_before_the_merge`] 里，断言只有这些差异。第 3 期外部 Agent 的
+//! 每个工具多了 `effect`（MCP 照它给 annotations），比之前先查它对、再拿掉。
 //! 快照只在登记前生成过一次，不重新生成：出口以后再变，就在这里写明变了什么。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,7 +49,7 @@ fn all_ready() -> kotone_tools::catalog::Readiness {
 /// 外部 Agent 看到的 `system.capabilities` 的 `tools`（全部就绪）。
 fn external_specs(settings: &Settings) -> Vec<Value> {
     // 工具服务照能力目录列（ADR 058），再接上开着的插件的（`AppHost::plugin_tools`）
-    let mut specs = kotone_tools::catalog::tool_specs(super::capabilities::catalog(), &all_ready());
+    let mut specs = kotone_tools::catalog::tool_specs(super::catalog::catalog(), &all_ready());
     specs.extend(crate::exits::tool_service::hosted_tool_specs(settings));
     specs
 }
@@ -56,7 +57,7 @@ fn external_specs(settings: &Settings) -> Vec<Value> {
 fn companion(settings: &Settings) -> Value {
     let catalog = crate::companion::agent::her_catalog(
         settings,
-        super::capabilities::catalog(),
+        super::catalog::catalog(),
         &BTreeMap::new(),
         &[],
         &crate::plugins::plugins::offers_for(settings),
@@ -144,6 +145,41 @@ fn without_new_state(mut current: Value) -> Value {
             .unwrap_or_else(|| panic!("{exit} 里没有 {name}"));
         list.remove(at);
     }
+    // ADR 058 第 3 期：外部 Agent 的每个工具多了影响分级 `effect`（MCP 照它给 annotations）：目录里的照目录，插件的照副作用
+    // 标记算；先查对得上，再拿掉比
+    for spec in current["external"].as_array_mut().unwrap() {
+        let name = spec["name"].as_str().unwrap().to_string();
+        let effect = super::catalog::catalog()
+            .get(&name)
+            .map(|c| c.effect)
+            .unwrap_or_else(|| {
+                let labels: Vec<&str> = spec["sideEffects"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect();
+                kotone_core::catalog::effect_of(&labels)
+            });
+        assert_eq!(spec["effect"], json!(effect.as_str()), "{name}");
+        spec.as_object_mut().unwrap().remove("effect");
+    }
+    // system.capabilities 的结果 Schema 里 tools 的每一项也多了 effect 这一栏：拿掉它，指纹和以前一样
+    let mut schema = super::catalog::catalog()
+        .get("system.capabilities")
+        .unwrap()
+        .output
+        .clone()
+        .unwrap();
+    let item = &mut schema["properties"]["tools"]["items"]["properties"];
+    assert!(item.get("effect").is_some());
+    item.as_object_mut().unwrap().remove("effect");
+    let list = current["external"].as_array_mut().unwrap();
+    let at = list
+        .iter()
+        .position(|t| t["name"] == "system.capabilities")
+        .unwrap();
+    list[at]["outputSchema"] = json!(fingerprint_json(&schema));
     let programs = current["automation"].as_object_mut().unwrap();
     let state = programs.remove(name).expect("程序里能调 kotone.state");
     assert_eq!(state, json!({"saved": "Ready", "adhoc": "Ready"}));
@@ -170,7 +206,7 @@ fn position(list: &[Value], name: &str) -> usize {
 /// - 伙伴和外部 Agent：`automation.run` 的说明里举的例子 `speak` 换成 `say`；
 /// - 自动化：`speak` 的说法换成 `say`；`agent.reply` 并进了 `say`（以前就找不到，现在没有这个名字）。
 fn as_before_the_merge(mut current: Value, before: &Value) -> Value {
-    let catalog = super::capabilities::catalog();
+    let catalog = super::catalog::catalog();
     let say = catalog.get("say").unwrap();
     use kotone_core::catalog::Exit;
     // 伙伴
@@ -312,7 +348,7 @@ fn registered_automation_exits_match_what_programs_can_call() {
     use kotone_core::catalog::Exit;
     let settings = Settings::default();
     let her = crate::foundation::hotkey_bind::catalog(&settings);
-    for capability in super::capabilities::catalog().entries() {
+    for capability in super::catalog::catalog().entries() {
         let callable = her
             .get(&capability.name)
             .is_some_and(|entry| kotone_agent::permissions::program_callable(entry).is_ok());
@@ -337,7 +373,7 @@ fn registered_automation_exits_match_what_programs_can_call() {
 #[test]
 fn every_capability_has_an_effect_from_the_table() {
     use kotone_core::catalog::{Effect, EFFECT_OF};
-    let catalog = super::capabilities::catalog();
+    let catalog = super::catalog::catalog();
     for capability in catalog.entries() {
         for label in &capability.side_effects {
             assert!(
@@ -371,8 +407,8 @@ fn every_capability_has_an_effect_from_the_table() {
 fn removing_a_capability_removes_it_from_every_exit() {
     let settings = Settings::default();
     let name = "settings.get";
-    let full = super::capabilities::assemble(&super::capabilities::service_limits());
-    assert_eq!(&full, super::capabilities::catalog().as_ref());
+    let full = super::catalog::assemble(&super::catalog::service_limits());
+    assert_eq!(&full, super::catalog::catalog().as_ref());
     let fewer = full.clone().without(name);
     let saved: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (catalog, present) in [(&full, true), (&fewer, false)] {
@@ -406,4 +442,516 @@ fn removing_a_capability_removes_it_from_every_exit() {
             assert!(state.contains("找不到工具 settings.get"), "{state}");
         }
     }
+}
+
+// ---------- ADR 058“怎么验收”（第 3 期） ----------
+
+/// 同一个能力在四个出口的名字、参数 Schema、权限判断一致（表驱动：能力 × 调用方 → 决定）。
+///
+/// - 名字：给哪个出口就在哪个出口叫同一个名字（她的清单、工具服务的列表、MCP 的 `kotone_<名字>`、程序里的 `tool("名字")`）；
+/// - 参数：她拿到的、外部 Agent 拿到的、MCP 列出来的是同一份。**例外 `say`**：ADR 061 统一参数以前，每个出口还照原来的实现
+///   交付、参数不一样（她的 `text ≤300` + `written`，外部 Agent 的 `requestId` / `outputs` / `wait`），按出口给各自的视图
+///   （`kotone_core::catalog::output`），不把对方的话给另一方——这里只查它每个出口都照自己的视图给；
+/// - 权限：她（照权限表判）、玩家设下的热键、保存的自动化、临时程序，对同一个能力、同一张权限表的结论一致：允许 ↔ 直接跑、
+///   询问 ↔ 要玩家确认一次（临时程序：调不了，先存起来让玩家允许）、禁止 ↔ 调不了。外部 Agent 这一期不经权限表（ADR 064 接上），
+///   表里写成“不判”。插件桥出口还没有（ADR 065）。
+#[test]
+fn every_capability_has_one_name_one_schema_and_one_decision_on_every_exit() {
+    use kotone_agent::permissions::{
+        binding_decision, program_decision, BindingDecision, Decide, Decision, Mode, Policy, Rule,
+    };
+    use kotone_core::catalog::Exit;
+    let settings = Settings::default();
+    let catalog = super::catalog::catalog();
+    let her = crate::companion::agent::her_catalog(
+        &settings,
+        catalog,
+        &BTreeMap::new(),
+        &[],
+        &crate::plugins::plugins::offers_for(&settings),
+    );
+    let external = kotone_tools::catalog::tool_specs(catalog, &all_ready());
+    let mcp = kotone_cli::mcp_listed_tools(&external);
+    let mut checked = 0;
+    for cap in catalog.entries() {
+        let name = cap.name.as_str();
+        // 名字、参数
+        let entry = her.get(name);
+        assert_eq!(
+            entry.is_some(),
+            cap.exits.companion,
+            "{name} 在不在她的清单里"
+        );
+        if let Some(entry) = entry {
+            // 她拿到的整份参数：照目录的，顶层统一成 object（部分服务商只认 object，`kotone-agent` 的 normalize_schema）
+            let mut expected = cap.input_for(Exit::Companion).clone();
+            expected["type"] = json!("object");
+            if expected.get("properties").is_none() {
+                expected["properties"] = json!({});
+            }
+            assert_eq!(entry.parameters, expected, "{name}：她拿到的参数");
+        }
+        let spec = external.iter().find(|s| s["name"] == name);
+        assert_eq!(
+            spec.is_some(),
+            cap.exits.external,
+            "{name} 在不在外部 Agent 的列表里"
+        );
+        if let Some(spec) = spec {
+            assert_eq!(
+                &spec["inputSchema"],
+                cap.input_for(Exit::External),
+                "{name}：外部 Agent 拿到的参数"
+            );
+            // MCP：除了和固定工具重复、不列的那两个（kotone_cli::MCP_UNLISTED），一定列出来；整份参数一样，只有 MCP 自己把
+            // 顶层统一成 object
+            let tool = mcp
+                .iter()
+                .find(|t| t["name"] == format!("kotone_{}", name.replace('.', "_")));
+            if kotone_cli::MCP_UNLISTED.contains(&name) {
+                assert!(tool.is_none(), "{name} 不列成 MCP 工具");
+            } else {
+                let tool = tool.unwrap_or_else(|| panic!("MCP 没有列出 {name}"));
+                let mut schema = tool["inputSchema"].clone();
+                schema["type"] = cap.input_for(Exit::External)["type"].clone();
+                assert_eq!(
+                    &schema,
+                    cap.input_for(Exit::External),
+                    "{name}：MCP 列出来的参数"
+                );
+                assert_eq!(tool["inputSchema"]["type"], "object", "{name}");
+            }
+        }
+        if cap.exits.companion && cap.exits.external {
+            let same = cap.input_for(Exit::Companion) == cap.input_for(Exit::External)
+                && cap.description_for(Exit::Companion) == cap.description_for(Exit::External);
+            if name == kotone_core::catalog::output::SAY {
+                assert!(!same, "say 每个出口照自己的视图给（ADR 061 以前的过渡）");
+            } else {
+                assert!(same, "{name}：她和外部 Agent 看到的是同一份");
+            }
+        }
+        // 权限：能力 × 调用方 → 决定
+        let Some(entry) = entry else { continue };
+        let policies = [
+            Policy::default(),
+            Policy {
+                mode: Mode::ReadOnly,
+                ..Policy::default()
+            },
+            Policy {
+                mode: Mode::AllowAll,
+                ..Policy::default()
+            },
+            Policy {
+                rules: BTreeMap::from([(name.to_string(), Rule::Deny)]),
+                ..Policy::default()
+            },
+            Policy {
+                rules: BTreeMap::from([(name.to_string(), Rule::Ask)]),
+                ..Policy::default()
+            },
+            Policy {
+                rules: BTreeMap::from([(name.to_string(), Rule::Allow)]),
+                ..Policy::default()
+            },
+        ];
+        for policy in &policies {
+            let hers = policy.decide(entry, &json!({}));
+            let expected = match &hers {
+                Decision::Allow => "run",
+                Decision::Ask { .. } => "confirm",
+                Decision::Deny { .. } => "refused",
+            };
+            let word = |d: &BindingDecision| match d {
+                BindingDecision::Run => "run",
+                BindingDecision::Confirm { .. } => "confirm",
+                BindingDecision::Refused { .. } => "refused",
+            };
+            if entry.bindable() {
+                assert_eq!(
+                    word(&binding_decision(policy, entry, &json!({}), None)),
+                    expected,
+                    "{name}：热键和她的结论一致（{policy:?}）"
+                );
+            }
+            if cap.exits.automation {
+                assert_eq!(
+                    word(&program_decision(policy, entry, None, true)),
+                    expected,
+                    "{name}：保存的自动化和她的结论一致（{policy:?}）"
+                );
+                let adhoc = word(&program_decision(policy, entry, None, false));
+                let adhoc_expected = if expected == "confirm" {
+                    "refused"
+                } else {
+                    expected
+                };
+                assert_eq!(adhoc, adhoc_expected, "{name}：临时程序（{policy:?}）");
+            } else {
+                assert_eq!(
+                    word(&program_decision(policy, entry, None, true)),
+                    "refused",
+                    "{name}：不给自动化的，程序里调不了"
+                );
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 100, "{checked}");
+}
+
+/// 全仓库没有第二处手写工具清单：`grep` 不到以前的静态表（ADR 058 验收第 3 条）。现在“有哪些”只在登记处，伙伴的筛选规则
+/// （主会话拿哪些、要不要等：`SERVICE_MAIN`、`MAIN_OWN`、`OWN_WAIT`）留在 kotone-agent（ADR 058：“她这一轮拿哪些”，不是“有哪些”）。
+#[test]
+fn no_second_handwritten_tool_list_is_left() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let gone = [
+        "BASE_TOOLS",
+        "HOST_TOOLS",
+        "HOST_BUILTINS",
+        "UNTRUSTED_RESULTS",
+        "NOT_FOR_COMPANION",
+        "FOR_PLUGINS",
+        "COMPANION_ONLY",
+    ];
+    let mut found = Vec::new();
+    let mut stack = vec![root.join("crates"), root.join("apps/desktop/src-tauri/src")];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && !path.ends_with("exits_snapshot.rs")
+            {
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                for name in gone {
+                    let hit = text.match_indices(name).any(|(i, _)| {
+                        let before = text[..i].chars().next_back();
+                        let after = text[i + name.len()..].chars().next();
+                        let ident =
+                            |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+                        !ident(before) && !ident(after)
+                    });
+                    if hit {
+                        found.push(format!("{} 里有 {name}", path.display()));
+                    }
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+const DOC_BEGIN: &str = "<!-- 下面这张表从能力目录生成（foundation/exits_snapshot.rs 的 the_tool_tables_in_the_docs_come_from_the_catalog），别手改 -->";
+const DOC_END: &str = "<!-- 生成的表到这里 -->";
+
+fn effect_zh(effect: kotone_core::catalog::Effect) -> &'static str {
+    use kotone_core::catalog::Effect;
+    match effect {
+        Effect::Read => "只读",
+        Effect::Local => "动本机",
+        Effect::Game => "动游戏",
+        Effect::External => "对外",
+    }
+}
+
+fn owner_zh(owner: &kotone_core::catalog::Block) -> String {
+    use kotone_core::catalog::Block;
+    match owner {
+        Block::Foundation => "地基".into(),
+        Block::Companion => "伙伴".into(),
+        Block::Automation => "自动化".into(),
+        // 文字处理归语音输入插件，它重写以前（ADR 070）处理函数暂放地基
+        Block::Plugin { id } if id == "voice-input" => "地基（暂放，ADR 070）".into(),
+        Block::Plugin { id } => format!("插件 `{id}`"),
+    }
+}
+
+/// `docs/tool-service.md` 的工具一览（外部 Agent 列表里的，照 capabilities 的顺序）。
+fn tool_service_table() -> String {
+    let catalog = super::catalog::catalog();
+    let mut out = vec![
+        "| 工具 | 影响 | 也给 | 哪一块实现 |".to_string(),
+        "| --- | --- | --- | --- |".to_string(),
+    ];
+    for cap in kotone_tools::catalog::listed(catalog) {
+        let mut also = Vec::new();
+        if cap.exits.companion {
+            also.push("伙伴");
+        }
+        if cap.exits.automation {
+            also.push("自动化 `tool()`");
+        }
+        if cap.exits.plugin {
+            also.push("插件桥（ADR 065）");
+        }
+        out.push(format!(
+            "| `{}` | {} | {} | {} |",
+            cap.name,
+            effect_zh(cap.effect),
+            if also.is_empty() {
+                "—".to_string()
+            } else {
+                also.join("、")
+            },
+            owner_zh(&cap.owner)
+        ));
+    }
+    out.join("\n")
+}
+
+/// `integrations/skills/kotone/SKILL.md` 的工具一览（英文，给外部 Agent）。
+fn skill_table() -> String {
+    let catalog = super::catalog::catalog();
+    let mut out = vec![
+        "| Tool | Effect | readOnlyHint (MCP) |".to_string(),
+        "| --- | --- | --- |".to_string(),
+    ];
+    for cap in kotone_tools::catalog::listed(catalog) {
+        out.push(format!(
+            "| `{}` | {} | {} |",
+            cap.name,
+            cap.effect.as_str(),
+            cap.effect == kotone_core::catalog::Effect::Read
+        ));
+    }
+    out.join("\n")
+}
+
+fn generated_section(text: &str) -> Option<&str> {
+    let start = text.find(DOC_BEGIN)? + DOC_BEGIN.len();
+    let end = text[start..].find(DOC_END)? + start;
+    Some(text[start..end].trim())
+}
+
+/// 文档里的工具表从能力目录生成（ADR 058 第 3 期）：`docs/tool-service.md` 和 `integrations/skills/kotone/SKILL.md` 两处标出来
+/// 的那张表和目录一致；`docs/tool-service.md` 手写的那些说明表里提到的工具名（每行第一格），都是目录里或内置插件的工具（不留
+/// 旧名字）。改了目录要更新文档：`KOTONE_WRITE_DOCS=1 cargo test -p kotone-tauri the_tool_tables_in_the_docs`。
+#[test]
+fn the_tool_tables_in_the_docs_come_from_the_catalog() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    for (file, table) in [
+        ("docs/tool-service.md", tool_service_table()),
+        ("integrations/skills/kotone/SKILL.md", skill_table()),
+    ] {
+        let path = root.join(file);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let current = generated_section(&text).unwrap_or_else(|| panic!("{file} 里没有生成的表"));
+        if current == table {
+            continue;
+        }
+        // 只认 KOTONE_WRITE_DOCS=1，CI 上不写；写完照样失败，提示人检查后提交
+        let write = std::env::var("KOTONE_WRITE_DOCS").as_deref() == Ok("1")
+            && std::env::var_os("CI").is_none();
+        if write {
+            let start = text.find(DOC_BEGIN).unwrap() + DOC_BEGIN.len();
+            let end = text[start..].find(DOC_END).unwrap() + start;
+            let replaced = format!("{}\n{table}\n{}", &text[..start], &text[end..]);
+            std::fs::write(&path, replaced).unwrap();
+            panic!("{file} 的工具表已重新生成，请检查后提交");
+        }
+        panic!("{file} 的工具表和能力目录不一样（本机 KOTONE_WRITE_DOCS=1 重新生成）");
+    }
+    // 手写的说明表：第一格里反引号括起来的每个名字（有点没点都算，`say`、`music` 这种也查）都还在
+    let text = std::fs::read_to_string(root.join("docs/tool-service.md")).unwrap();
+    let known = known_tool_names();
+    let section = &text[text.find("## 5. 已实现工具").unwrap()..text.find("## 6.").unwrap()];
+    let mut seen = 0;
+    for line in section.lines().filter(|l| l.starts_with("| `")) {
+        let first = line.split('|').nth(1).unwrap_or("");
+        for name in first.split('`').skip(1).step_by(2) {
+            seen += 1;
+            assert!(
+                known.contains(name),
+                "docs/tool-service.md 第 5 节提到的 {name} 不在能力目录里"
+            );
+        }
+    }
+    assert!(seen > 80, "{seen}");
+    // SKILL.md 正文里反引号括起来、像工具名的词（命名空间是工具的命名空间、不是事件、不是设置项、不是通配）都还在
+    let skill = std::fs::read_to_string(root.join("integrations/skills/kotone/SKILL.md")).unwrap();
+    let body = &skill[..skill.find(DOC_BEGIN).unwrap()];
+    let spaces: BTreeSet<&str> = known
+        .iter()
+        .filter_map(|n| n.split_once('.').map(|(p, _)| p))
+        .collect();
+    let events: BTreeSet<String> =
+        crate::plugins::game_library::games::event_catalog(&Settings::default())
+            .entries()
+            .iter()
+            .map(|e| e.spec.kind.clone())
+            .collect();
+    let settings = serde_json::to_value(Settings::default()).unwrap();
+    let is_setting = |path: &str| {
+        path.split('.')
+            .try_fold(&settings, |v, key| v.get(key))
+            .is_some()
+    };
+    let mut checked = 0;
+    for word in body.split('`').skip(1).step_by(2) {
+        let looks = !word.is_empty()
+            && word.contains('.')
+            && word
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_');
+        let Some((space, _)) = word.split_once('.') else {
+            continue;
+        };
+        // 文件名（`kotone.exe`、`plugin.toml`……）不算
+        let file = word.rsplit_once('.').is_some_and(|(_, ext)| {
+            [
+                "exe", "md", "json", "toml", "js", "ts", "rs", "py", "log", "zip", "png",
+            ]
+            .contains(&ext)
+        });
+        if !looks || file || !spaces.contains(space) || events.contains(word) || is_setting(word) {
+            continue;
+        }
+        checked += 1;
+        assert!(
+            known.contains(word),
+            "SKILL.md 提到的 {word} 不在能力目录里"
+        );
+    }
+    assert!(checked > 20, "{checked}");
+}
+
+/// 能力目录里的名字，加上内置插件的工具名（插件的工具 ADR 065 以后也进目录）。
+fn known_tool_names() -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = super::catalog::catalog()
+        .entries()
+        .iter()
+        .map(|c| c.name.clone())
+        .collect();
+    for plugin in crate::plugins::plugins::registry() {
+        names.extend(plugin.tools().into_iter().map(|t| t.name));
+    }
+    names
+}
+
+/// 前端两张按工具名写的表（「已改了什么、在哪」`TOOL_LOCATIONS`、工具卡片的中文名 `toolLabels`）里的名字都在能力目录或内置
+/// 插件里。工具卡片名还认几样只在旧对话里出现过的名字（存下来的对话还会画出来；每样写明是什么）。
+#[test]
+fn frontend_tool_tables_name_real_tools() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let keys = |file: &str, start: &str| -> Vec<String> {
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        let from = text
+            .find(start)
+            .unwrap_or_else(|| panic!("{file} 里没有 {start}"))
+            + start.len();
+        let end = text[from..].find("\n};").unwrap() + from;
+        text[from..end]
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with("//") && !l.is_empty())
+            .map(|l| {
+                let key = l.split(':').next().unwrap().trim();
+                key.trim_matches('"').to_string()
+            })
+            .collect()
+    };
+    // 旧对话里的名字（工具已经改名或并掉了，存下来的对话里还有）：卡片上照旧显示中文名
+    const OLD_CONVERSATIONS: &[(&str, &str)] = &[
+        ("reply.say", "早期的“播报”，后来并进 say"),
+        (
+            "session.spawn",
+            "ADR 029 以前交给后台的事，现在是 agent.start",
+        ),
+        ("session.send", "同上，现在是 agent.followup"),
+        ("session.list", "同上，现在是 agent.list"),
+        ("session.history", "同上，后台的事的记录"),
+        ("session.stop", "同上，现在是 agent.stop"),
+        ("ask", "早期的问玩家，现在是 reply.ask"),
+    ];
+    let known = known_tool_names();
+    let locations = keys(
+        "src/lib/stores/navigation.ts",
+        "const TOOL_LOCATIONS: Record<string, [string, string]> = {",
+    );
+    assert!(locations.len() > 10);
+    for key in &locations {
+        assert!(
+            known.contains(key),
+            "navigation.ts 的 TOOL_LOCATIONS 里 {key} 不是现在的工具"
+        );
+    }
+    let labels = keys(
+        "src/lib/agent.ts",
+        "const toolLabels: Record<string, string> = {",
+    );
+    assert!(labels.len() > 40);
+    for key in &labels {
+        assert!(
+            known.contains(key) || OLD_CONVERSATIONS.iter().any(|(old, _)| old == key),
+            "agent.ts 的 toolLabels 里 {key} 不是现在的工具"
+        );
+    }
+}
+
+/// 交给宿主执行的每个能力（`Route::Host`）都有处理函数：照 `owner` 分到的那一块（[`super::catalog::host_block`]）的
+/// `host_tools.rs` 里有它那一条（`c::TOOL_… =>`），不会落进“桌面端未实现工具”。按源码查，不真调（真调会改设置）。
+#[test]
+fn every_host_capability_has_a_handler_in_its_block() {
+    use super::catalog::{host_block, HostBlock};
+    use kotone_core::catalog::Route;
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../crates/kotone-core/src/catalog/host");
+    // TOOL_… 常量 → 工具名
+    let mut consts = BTreeMap::new();
+    for entry in std::fs::read_dir(&core).unwrap().flatten() {
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("pub const ") {
+                let (name, value) = rest.split_once(": &str = ").unwrap();
+                consts.insert(
+                    name.to_string(),
+                    value.trim_end_matches(';').trim_matches('"').to_string(),
+                );
+            }
+        }
+    }
+    let arms = |file: &str| -> BTreeSet<String> {
+        let text = std::fs::read_to_string(src.join(file)).unwrap();
+        let mut out = BTreeSet::new();
+        for line in text.lines().map(str::trim) {
+            if let Some(name) = line.strip_prefix("c::").and_then(|l| l.split(" =>").next()) {
+                if let Some(tool) = consts.get(name) {
+                    out.insert(tool.clone());
+                }
+            }
+            if line.starts_with("kotone_core::catalog::state::NAME =>") {
+                out.insert(kotone_core::catalog::state::NAME.to_string());
+            }
+        }
+        out
+    };
+    let handled = BTreeMap::from([
+        (HostBlock::Foundation, arms("foundation/host_tools.rs")),
+        (HostBlock::Companion, arms("companion/host_tools.rs")),
+        (HostBlock::Automation, arms("automation/host_tools.rs")),
+        (
+            HostBlock::GameLibrary,
+            arms("plugins/game_library/host_tools.rs"),
+        ),
+    ]);
+    let mut checked = 0;
+    for cap in super::catalog::catalog()
+        .entries()
+        .iter()
+        .filter(|c| c.route == Route::Host)
+    {
+        let block = host_block(&cap.owner);
+        assert!(
+            handled[&block].contains(&cap.name),
+            "{}（{:?}）在 {block:?} 的 host_tools.rs 里没有处理",
+            cap.name,
+            cap.owner
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 67, "66 个交给宿主的，加 kotone.state");
 }

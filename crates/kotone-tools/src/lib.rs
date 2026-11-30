@@ -29,6 +29,7 @@ pub mod preprocess;
 pub mod protocol;
 pub mod server;
 pub mod service;
+pub mod service_tools;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod testing;

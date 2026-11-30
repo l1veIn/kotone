@@ -124,7 +124,7 @@ fn builtin_names() -> &'static HashSet<String> {
             names.insert(tool.split('.').next().unwrap_or(tool).to_string());
         };
         // 能力目录里的全部（工具服务的、地基的、她的、本体的，ADR 058）
-        for capability in crate::foundation::capabilities::catalog().entries() {
+        for capability in crate::foundation::catalog::catalog().entries() {
             add(&capability.name);
         }
         for plugin in super::plugins::registry() {
@@ -634,7 +634,7 @@ pub fn forget_rules(app: &AppHandle, id: &str) {
                     manager.apply_app_hotkeys(&next);
                 }
             }
-            crate::exits::tool_config::notify_settings_changed(app)
+            crate::foundation::host_tools::notify_settings_changed(app)
         }
         Err(error) => {
             kotone_core::log::log(&format!("第三方插件 {id} 的“总是允许”没清掉：{error}"))

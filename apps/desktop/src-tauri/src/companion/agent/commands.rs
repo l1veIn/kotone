@@ -73,7 +73,7 @@ pub fn tools(app: &AppHandle) -> Result<Value, String> {
     let automations = offered_automations(app, &settings.agent.hidden_automations);
     let catalog = her_catalog(
         &settings,
-        crate::foundation::capabilities::catalog(),
+        crate::foundation::catalog::catalog(),
         &unready,
         &automations,
         &crate::plugins::plugins::offers(app),
@@ -211,7 +211,7 @@ pub fn agent_set_permissions(
             next.agent.permissions = permissions;
             Ok(())
         })?;
-    crate::exits::tool_config::notify_settings_changed(&app);
+    crate::foundation::host_tools::notify_settings_changed(&app);
     Ok(updated.agent.permissions)
 }
 
@@ -237,7 +237,7 @@ pub fn agent_set_automation_hidden(
             }
             Ok(())
         })?;
-    crate::exits::tool_config::notify_settings_changed(&app);
+    crate::foundation::host_tools::notify_settings_changed(&app);
     Ok(updated.agent.hidden_automations)
 }
 

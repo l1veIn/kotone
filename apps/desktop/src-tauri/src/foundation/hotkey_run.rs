@@ -208,7 +208,7 @@ async fn call(app: &AppHandle, binding: &Binding) -> Result<String, String> {
         .get(tool)
         .ok_or_else(|| format!("找不到工具 {tool}"))?;
     // 经哪条路调和自动化程序里的 tool() 是同一份（ADR 046）
-    let reply = super::tool_call::call(app, entry, args, super::tool_call::By::Hotkey).await?;
+    let reply = super::catalog::call(app, entry, args, super::catalog::By::Hotkey).await?;
     Ok(summary(&reply.content).unwrap_or_else(|| format!("{tool} 做完了")))
 }
 

@@ -13,6 +13,8 @@
 //!   （没先列工具、实例刚换过）就重新取一次 capabilities 再查，还没有才报“没有这个工具”。
 //!   两个 Kotone 名算出同一个 MCP 名（`a_b.c` 和 `a.b_c`）时两个都不列，调用这个名字会报错，
 //!   请对方用 `kotone_call` 写明 Kotone 工具名：不猜，猜错了会调到别的工具。
+//! - 工具注解（`annotations`，ADR 058）：照 capabilities 里每个工具的影响分级 `effect` 推（只读 → `readOnlyHint`，对外 →
+//!   `openWorldHint`），见 [`annotations`]。
 //! - 本进程不持有任何业务逻辑：每次调用都经已有协议转发给桌面实例；对照表只是名字，随 capabilities 变。
 //! - **MCP Apps**（扩展 `io.modelcontextprotocol/ui`，规范 2026-01-26；ADR 039 D5）：插件做成独立 HTML 的页面
 //!   （capabilities 的 `resources`）经 `resources/list` / `resources/read` 提供；工具带 `_meta.ui`
@@ -56,11 +58,13 @@ fn static_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "kotone_service_status",
+            "annotations": {"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
             "description": "Kotone 桌面端是否在运行；运行时返回实例、版本、语音识别状态、启动方式与待处理的用户请求数。",
             "inputSchema": object_schema(json!({}), &[]),
         }),
         json!({
             "name": "kotone_launch",
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
             "description": "后台启动 Kotone 桌面端（只驻留托盘、不打开窗口、不抢焦点）并等待工具服务就绪；已在运行则直接返回。",
             "inputSchema": object_schema(json!({
                 "waitMs": {"type": "integer", "minimum": 1000, "maximum": 120000, "default": 30000},
@@ -70,16 +74,19 @@ fn static_tools() -> Vec<Value> {
         }),
         json!({
             "name": "kotone_quit",
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
             "description": "退出 Kotone 桌面端（等同托盘“退出”）并等待进程结束。",
             "inputSchema": object_schema(json!({}), &[]),
         }),
         json!({
             "name": "kotone_capabilities",
+            "annotations": {"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
             "description": "返回运行中实例真实实现的全部工具、输入/输出 schema、就绪状态与限制。",
             "inputSchema": object_schema(json!({}), &[]),
         }),
         json!({
             "name": "kotone_call",
+            "annotations": {"readOnlyHint": false, "openWorldHint": true},
             "description": "按 Kotone 工具名（如 screen.capture、ocr.recognize、say）调用任意工具，返回完整结果信封。",
             "inputSchema": object_schema(json!({
                 "tool": {"type": "string"},
@@ -89,6 +96,7 @@ fn static_tools() -> Vec<Value> {
         }),
         json!({
             "name": "kotone_events",
+            "annotations": {"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
             "description": "读取 Kotone 发给 Agent 的事件（user.request、agent.*、say.*、hearing.status、app.*），可长轮询。保存返回的 cursor 下次传入；游标失效会报错而不是跳过事件。",
             "inputSchema": object_schema(json!({
                 "cursor": {"type": "string"},
@@ -101,7 +109,7 @@ fn static_tools() -> Vec<Value> {
 }
 
 /// capabilities 里有、但不列成 MCP 工具的（和固定工具重复的读取类工具）。照旧能按名字调。
-const UNLISTED: [&str; 2] = ["system.capabilities", "event.read"];
+pub const UNLISTED: [&str; 2] = ["system.capabilities", "event.read"];
 
 /// Kotone 工具名 → 对外的 MCP 工具名。外部 Agent 已经在用这些名字：算法不能改。
 fn mcp_name(tool: &str) -> String {
@@ -178,6 +186,31 @@ fn tool_meta(tool: &Value, resources: &BTreeSet<String>) -> Option<Value> {
     Some(meta)
 }
 
+/// MCP 的工具注解（`annotations`，ADR 058）：照能力目录的影响分级（capabilities 里每个工具的 `effect`）推。
+/// - 只读（`read`）：`readOnlyHint = true`、`destructiveHint = false`；
+/// - 其余：`readOnlyHint = false`；会不会删东西分不出来，`destructiveHint` 不写（MCP 缺省按“可能会”算，宁可多问）；
+/// - 对外（`external`：发到游戏聊天、联网、花钱），或者数据会出本机（`dataEgress` 不是 `none`：在线 OCR 上传截图、用玩家的
+///   AI 连接）：`openWorldHint = true`，别的是 `false`。
+///
+/// 注解是提示，不是安全边界；没有 `effect` 的（旧实例）不带注解。固定的 6 个工具在 [`static_tools`] 里手标。
+fn annotations(tool: &Value) -> Option<Value> {
+    let effect = tool.get("effect")?.as_str()?;
+    let mut out = serde_json::Map::new();
+    out.insert("readOnlyHint".into(), json!(effect == "read"));
+    if effect == "read" {
+        out.insert("destructiveHint".into(), json!(false));
+    }
+    let egress = tool
+        .get("dataEgress")
+        .and_then(Value::as_str)
+        .unwrap_or("none");
+    out.insert(
+        "openWorldHint".into(),
+        json!(effect == "external" || egress != "none"),
+    );
+    Some(Value::Object(out))
+}
+
 /// capabilities 的资源（`resources/list` 的项）里的地址。
 fn resource_uris(resources: &[Value]) -> BTreeSet<String> {
     resources
@@ -212,6 +245,9 @@ fn map_tools(tools: &[Value], resources: &BTreeSet<String>) -> (Vec<Value>, Name
             });
             if let Some(meta) = tool_meta(t, resources) {
                 tool["_meta"] = meta;
+            }
+            if let Some(annotations) = annotations(t) {
+                tool["annotations"] = annotations;
             }
             Some(tool)
         })
@@ -858,7 +894,32 @@ mod tests {
         assert!(tools[state]["inputSchema"]["type"] == "object");
         let mut tools = tools;
         tools.remove(state);
+        // ADR 058 第 3 期：每个映射出来的工具多了 annotations（照 effect 推，见 tools_carry_annotations_from_the_effect）；
+        // 先查它在、和 capabilities 的 effect 对得上，再拿掉比
+        for tool in &mut tools {
+            let name = tool["name"].as_str().unwrap().to_string();
+            let spec = caps
+                .iter()
+                .find(|c| mcp_name(c["name"].as_str().unwrap()) == name)
+                .unwrap();
+            assert_eq!(
+                tool.get("annotations"),
+                annotations(spec).as_ref(),
+                "{name}"
+            );
+            assert!(tool.get("annotations").is_some(), "{name}");
+            tool.as_object_mut().unwrap().remove("annotations");
+        }
         let mut listed = static_tools();
+        // 固定的 6 个工具也手标了注解：先查都有，再拿掉比
+        for tool in &mut listed {
+            assert!(
+                tool["annotations"]["readOnlyHint"].is_boolean(),
+                "{}",
+                tool["name"]
+            );
+            tool.as_object_mut().unwrap().remove("annotations");
+        }
         listed.extend(tools);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/snapshots/058-mcp-before.json");
@@ -915,6 +976,74 @@ mod tests {
             before,
             "MCP 列出的工具和登记前不一样"
         );
+    }
+
+    /// ADR 058 验收：外部 Agent 用 MCP 列工具时能看到 `readOnlyHint`（照能力目录的影响分级推）。
+    #[test]
+    fn tools_carry_annotations_from_the_effect() {
+        let readiness = kotone_tools::catalog::Readiness {
+            windows_ready: true,
+            capture_ready: true,
+            reason: None,
+            ocr_ready: true,
+            ocr_reason: None,
+            host_tools_ready: true,
+        };
+        let caps = kotone_tools::catalog::tool_specs(
+            &kotone_tools::catalog::default_catalog(&kotone_tools::ServiceLimits::default()),
+            &readiness,
+        );
+        let (tools, _) = map_tools(&caps, &BTreeSet::new());
+        let hints = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap_or_else(|| panic!("{name}"))["annotations"]
+                .clone()
+        };
+        // 只读：截屏、状态
+        assert_eq!(
+            hints("kotone_screen_capture"),
+            json!({"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false})
+        );
+        assert_eq!(hints("kotone_kotone_state")["readOnlyHint"], true);
+        // 动本机：改设置（会不会删东西不写，宁可多问）
+        assert_eq!(
+            hints("kotone_settings_update"),
+            json!({"readOnlyHint": false, "openWorldHint": false})
+        );
+        // 对外：测试连接（付费请求）
+        assert_eq!(
+            hints("kotone_companion_check"),
+            json!({"readOnlyHint": false, "openWorldHint": true})
+        );
+        // 只读但会上传（在线 OCR 上传截图）：openWorldHint
+        assert_eq!(
+            hints("kotone_ocr_recognize"),
+            json!({"readOnlyHint": true, "destructiveHint": false, "openWorldHint": true})
+        );
+        // 每个映射出来的工具都带
+        assert!(tools
+            .iter()
+            .all(|t| t["annotations"]["readOnlyHint"].is_boolean()));
+        // 固定的 6 个手标：看状态、看目录、读事件只读；退出会关掉 Kotone
+        let fixed = static_tools();
+        let fixed_hint =
+            |name: &str| fixed.iter().find(|t| t["name"] == name).unwrap()["annotations"].clone();
+        for name in [
+            "kotone_service_status",
+            "kotone_capabilities",
+            "kotone_events",
+        ] {
+            assert_eq!(fixed_hint(name)["readOnlyHint"], true, "{name}");
+        }
+        assert_eq!(fixed_hint("kotone_quit")["destructiveHint"], true);
+        assert_eq!(fixed_hint("kotone_call")["readOnlyHint"], false);
+        assert!(fixed
+            .iter()
+            .all(|t| t["annotations"]["readOnlyHint"].is_boolean()));
+        // 没有 effect 的（旧实例）不带
+        assert!(annotations(&json!({"name": "x.y"})).is_none());
     }
 
     /// 带页面的结果照 MCP Apps 交出：content 只有给模型的字，structuredContent 是页面的数据；别的照旧是信封。

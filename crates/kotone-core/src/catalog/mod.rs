@@ -5,6 +5,7 @@
 pub mod caller;
 pub mod capability;
 pub mod events;
+pub mod host;
 pub mod output;
 pub mod state;
 

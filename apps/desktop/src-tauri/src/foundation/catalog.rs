@@ -1,0 +1,350 @@
+//! 地基·能力目录的外壳这一边（ADR 058）：
+//!
+//! - **一份目录**（[`catalog`]）：启动时把每块的能力合成一份，四个出口都从它读——伙伴的工具清单（`companion::agent` 的
+//!   `her_catalog`）、自动化程序里的 `tool()` 和热键（[`super::hotkey_bind::catalog`]）、外部 Agent 的工具服务
+//!   （`exits::tool_service`，MCP 和 `kotone-cli tools list` 照它的 `system.capabilities`）。插件桥出口还没有（ADR 065），目录里
+//!   `exits.plugin` 先标上；插件的工具还照原来那条路（开着的插件按开关算，ADR 065 以后也进目录）。合成的顺序就是登记的顺序：
+//!   工具服务的（自己实现的、交给宿主的）、地基的 `kotone.state`、伙伴自己的和本体的（`kotone_agent::catalog::capabilities`）。
+//! - **每块的处理函数**（[`invoke_from`]）：工具服务交给宿主执行的工具，按目录里的 `owner` 交给那一块——地基的
+//!   [`super::host_tools`]、伙伴的 `companion::host_tools`、自动化的 `automation::host_tools`、游戏库的
+//!   `plugins::game_library::host_tools`；本体的 `game_chat.send` 和插件的工具照原来的路。
+//! - **按来源调一个工具**（[`call`]）：玩家设下的热键（ADR 040 第 3 期）和自动化程序里的 `tool()`（ADR 046 D1）共用。能不能
+//!   调由调用方先判（热键 [`super::hotkey_bind::state`]，程序 `automation::ToolRules`），这里只管经哪条路调：工具服务的经进程内
+//!   的工具服务；本体的（`game_chat.send`）照“替玩家发言”的前台规矩；插件的照自动化的规矩（第三方的也能调：是玩家在 Kotone
+//!   里设下的，不是转给外部 Agent）。调用方（ADR 057 的 [`Caller`]）：程序里的是那条自动化，热键是 [`Caller::hotkey`]。结果整理
+//!   成一样的形状（[`Reply`]）：给她的那份，和插件给的结构化结果。等多久、停下怎么办由调用方管。
+//! - `kotone.state` 的宿主实现（[`state`]）：现在在玩什么照地基记着的总线上的游戏事件，“听”的那部分照外壳的现状。
+
+use super::game_chat;
+use crate::exits::tool_service;
+use crate::plugins::plugins;
+use kotone_agent::catalog::{Source, ToolEntry};
+use kotone_core::catalog::Caller;
+use kotone_core::catalog::{state as now, CapabilityCatalog};
+use kotone_core::catalog::{Block, GAME_LIBRARY};
+use kotone_tools::host::HostError;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::{Arc, OnceLock};
+use tauri::AppHandle;
+
+/// 工具服务用的限制：目录里工具服务的那些照它合成，工具服务也照它跑（`exits::tool_service`；对不上工具服务直接报错）。
+pub(crate) fn service_limits() -> kotone_tools::ServiceLimits {
+    kotone_tools::ServiceLimits::default()
+}
+
+/// 进程里那一份目录（第一次用时合成；各块的能力都是编进来的，不读磁盘）。
+pub(crate) fn catalog() -> &'static Arc<CapabilityCatalog> {
+    static CATALOG: OnceLock<Arc<CapabilityCatalog>> = OnceLock::new();
+    CATALOG.get_or_init(|| Arc::new(assemble(&service_limits())))
+}
+
+/// 把每块的能力合成一份（名字重复直接报错：每个能力只定义一次）。工具服务那些的参数上下限照 `limits` 写。
+pub(crate) fn assemble(limits: &kotone_tools::ServiceLimits) -> CapabilityCatalog {
+    let mut caps = kotone_tools::catalog::capabilities(limits);
+    caps.push(now::capability());
+    caps.extend(kotone_agent::catalog::capabilities());
+    CapabilityCatalog::new(caps).expect("能力目录里的名字不重复")
+}
+
+/// 开始记“现在在玩什么”（挂到进程里那一条总线上）：启动时调，免得第一次查的时候才开始记、漏掉已经开着的游戏。
+pub(crate) fn start() {
+    let _ = now::board();
+}
+
+/// `kotone.state` 的结果：在玩什么（地基记着的）、听在不在、谁在听（唤醒词在听、哪段对话在听哪个程序）。
+pub(crate) fn state(app: &AppHandle) -> Value {
+    let mut listening: Vec<Value> = Vec::new();
+    if matches!(
+        super::hearing::wake::status(app).state,
+        super::hearing::wake::WakeState::Listening
+    ) {
+        listening.push(json!({"by": "wake"}));
+    }
+    for (session, program) in super::hearing::app_audio::active(app) {
+        listening.push(json!({"by": "companion", "session": session, "app": program}));
+    }
+    let hearing = json!({
+        "ready": super::hearing::ready(app),
+        "listening": listening,
+    });
+    now::state(&now::board().playing(), hearing)
+}
+
+// ---------- 按来源调一个工具 ----------
+
+/// 谁在调。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum By {
+    /// 玩家按了热键。
+    Hotkey,
+    /// 自动化程序里的 `tool()`：这条自动化（[`Caller::Automation`]）。
+    Program(Caller),
+}
+
+impl By {
+    /// 调用方（ADR 057）。
+    fn who(&self) -> Caller {
+        match self {
+            By::Hotkey => Caller::hotkey(),
+            By::Program(caller) => caller.clone(),
+        }
+    }
+
+    /// 本体工具记下的调用方（发到游戏的记录里看得到）。
+    fn caller(&self) -> &'static str {
+        match self {
+            By::Hotkey => "hotkey",
+            By::Program(_) => "automation",
+        }
+    }
+
+    fn service_not_ready(&self) -> &'static str {
+        match self {
+            By::Hotkey => "工具服务还没准备好，过一会再按",
+            By::Program(_) => "工具服务还没准备好",
+        }
+    }
+
+    fn not_bindable(&self, tool: &str) -> String {
+        match self {
+            By::Hotkey => format!("{tool} 不能绑热键（只在和她的对话里用）"),
+            // 说一句：程序里有自己的 say() 函数（ADR 058 第 2 期）
+            By::Program(_) if tool == kotone_core::catalog::output::SAY => {
+                format!("{tool} 程序里调不了：程序里用 say()")
+            }
+            By::Program(_) => format!("{tool} 只在和她的对话里用，程序里调不了"),
+        }
+    }
+}
+
+/// 工具回来的东西。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Reply {
+    /// 给她的那份：工具服务的 `result`（没有时是 null），插件、本体的 `content`。
+    pub content: Value,
+    /// 插件、本体给的结构化结果（`structuredContent`，例如 `lol.match` 给程序的那份）；工具服务的没有。
+    pub structured: Option<Value>,
+}
+
+impl Reply {
+    /// 给程序的那份（ADR 046 D1）：有结构化结果用它，没有用给她的那份。
+    pub(crate) fn for_program(&self) -> &Value {
+        self.structured.as_ref().unwrap_or(&self.content)
+    }
+}
+
+impl From<kotone_plugin_api::ToolResult> for Reply {
+    fn from(result: kotone_plugin_api::ToolResult) -> Self {
+        Self {
+            content: result.content,
+            structured: result.structured_content,
+        }
+    }
+}
+
+/// 调 `entry` 这个工具。`Err` 是工具自己说没成（工具服务 ok = false、插件返回错误），或者这条路走不通。
+pub(crate) async fn call(
+    app: &AppHandle,
+    entry: &ToolEntry,
+    args: Value,
+    by: By,
+) -> Result<Reply, String> {
+    let tool = entry.name.as_str();
+    match &entry.source {
+        Source::Service => {
+            let service = tool_service::service(app).ok_or(by.service_not_ready())?;
+            let envelope = service
+                .call(kotone_tools::protocol::ToolCallRequest {
+                    request_id: None,
+                    tool: tool.to_string(),
+                    arguments: args,
+                    timeout_ms: None,
+                })
+                .await;
+            if envelope.ok {
+                Ok(Reply {
+                    content: envelope.result.unwrap_or(Value::Null),
+                    structured: None,
+                })
+            } else {
+                Err(envelope
+                    .error
+                    .map(|e| e.message)
+                    .unwrap_or_else(|| format!("{tool} 没成")))
+            }
+        }
+        Source::Body => super::game_chat::body_tool(app, tool, &args, by.caller(), by.who(), None)
+            .await
+            .map(Reply::from),
+        Source::Plugin { .. } => plugins::call(app, tool, &args, by.who())
+            .await
+            .map(Reply::from),
+        _ => Err(by.not_bindable(tool)),
+    }
+}
+
+// ---------- 每块的处理函数 ----------
+
+/// 委托工具的结果。
+pub(crate) type HostResult = Result<Value, HostError>;
+
+pub(crate) fn parse<T: for<'de> Deserialize<'de>>(tool: &str, args: Value) -> Result<T, HostError> {
+    serde_json::from_value(args)
+        .map_err(|e| HostError::InvalidArguments(format!("{tool} 参数无效：{e}")))
+}
+
+pub(crate) fn to_json<T: serde::Serialize>(value: T) -> HostResult {
+    serde_json::to_value(value).map_err(|e| HostError::Failed(format!("序列化结果失败：{e}")))
+}
+
+/// 游戏窗口操作会短暂阻塞（切前台要等确认），放到阻塞线程池。
+pub(crate) async fn blocking(
+    work: impl FnOnce() -> Result<Value, String> + Send + 'static,
+) -> HostResult {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| HostError::Failed(format!("工具线程异常：{e}")))?
+        .map_err(HostError::Failed)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NoArgs {}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct IdArgs {
+    pub(crate) id: String,
+}
+
+/// 同 [`invoke_until`]，没有期限（按键的工具用入口自己的默认截止时间）。
+pub async fn invoke(app: &AppHandle, tool: &str, args: Value) -> HostResult {
+    invoke_until(app, tool, args, None).await
+}
+
+/// 执行一个工具服务委托给宿主的工具。`deadline` 是工具服务按 `timeoutMs` 算的期限：往游戏里按键的工具
+/// （`game_chat.send`）据此在期限前返回真实结果，不会“报超时其实发了”（ADR 041）。
+pub async fn invoke_until(
+    app: &AppHandle,
+    tool: &str,
+    args: Value,
+    deadline: Option<std::time::Instant>,
+) -> HostResult {
+    invoke_from(app, tool, args, deadline, false).await
+}
+
+/// [`invoke_until`]，带上是不是外部 Agent 经 HTTP（CLI、MCP）来的（`external`）：给它的那份去掉不给它的
+/// （`game.state` 的最近几件事里事件目录标了不给外部 Agent 的，ADR 057）。按目录里的 `owner` 交给那一块的处理函数
+/// （ADR 058 第 3 期：实现交还所属的块）。
+pub async fn invoke_from(
+    app: &AppHandle,
+    tool: &str,
+    args: Value,
+    deadline: Option<std::time::Instant>,
+    external: bool,
+) -> HostResult {
+    // 本体用 ToolSpec 登记的工具（ADR 039 D2：game_chat.send）：外部 Agent、MCP 经工具服务调到这里，
+    // 和琴音调的是同一个实现，执行记录的发起方记成 tool-service；结果的样子和插件的工具一样
+    if kotone_agent::body::owns(tool) {
+        return game_chat::body_tool(
+            app,
+            tool,
+            &args,
+            "tool-service",
+            Caller::tool_service(),
+            deadline,
+        )
+        .await
+        .map(|result| result.to_service_json())
+        .map_err(HostError::Failed);
+    }
+    // 插件的工具（ADR 038）：外部 Agent、MCP 经工具服务调到这里，结果照 MCP（content / structuredContent / _meta.ui）
+    if plugins::owner(tool).is_some() {
+        return plugins::call(app, tool, &args, Caller::tool_service())
+            .await
+            .map(|result| result.to_service_json())
+            .map_err(HostError::Failed);
+    }
+    match catalog().get(tool).map(|c| host_block(&c.owner)) {
+        Some(HostBlock::Companion) => crate::companion::host_tools::invoke(app, tool, args).await,
+        Some(HostBlock::Automation) => crate::automation::host_tools::invoke(app, tool, args).await,
+        Some(HostBlock::GameLibrary) => {
+            crate::plugins::game_library::host_tools::invoke(app, tool, args, external).await
+        }
+        Some(HostBlock::Foundation) | None => super::host_tools::invoke(app, tool, args).await,
+    }
+}
+
+/// 委托工具交给哪一块的处理函数（[`invoke_from`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum HostBlock {
+    /// `foundation/host_tools.rs`
+    Foundation,
+    /// `companion/host_tools.rs`
+    Companion,
+    /// `automation/host_tools.rs`
+    Automation,
+    /// `plugins/game_library/host_tools.rs`
+    GameLibrary,
+}
+
+/// 目录里的 `owner` → 哪一块的处理函数。文字处理（`postprocess.*`，归语音输入插件）在它重写以前（ADR 070）暂放地基。
+pub(crate) fn host_block(owner: &Block) -> HostBlock {
+    match owner {
+        Block::Companion => HostBlock::Companion,
+        Block::Automation => HostBlock::Automation,
+        Block::Plugin { id } if id == GAME_LIBRARY => HostBlock::GameLibrary,
+        Block::Foundation | Block::Plugin { .. } => HostBlock::Foundation,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// 程序拿到的是结构化结果（`lol.match` 的那份），没有就是给她的那份；热键弹幕那一行看给她的那份。
+    #[test]
+    fn programs_get_the_structured_result_when_there_is_one() {
+        let mut result = kotone_plugin_api::ToolResult::content(json!("这局 12:30，3 比 5"));
+        result.structured_content = Some(json!({"status": "ok", "gameTime": 750}));
+        let reply = Reply::from(result);
+        assert_eq!(reply.for_program()["gameTime"], 750);
+        assert_eq!(reply.content, json!("这局 12:30，3 比 5"));
+        let plain = Reply::from(kotone_plugin_api::ToolResult::content(
+            json!({"status": "need_login"}),
+        ));
+        assert_eq!(plain.for_program(), &json!({"status": "need_login"}));
+    }
+
+    /// 热键的说法一点不变（「过一会再按」「不能绑热键」），程序的说法不提热键。
+    #[test]
+    fn hotkeys_and_programs_word_it_their_own_way() {
+        let program = By::Program(Caller::automation(
+            "a-1",
+            kotone_core::catalog::Author::Player,
+        ));
+        assert_eq!(
+            By::Hotkey.service_not_ready(),
+            "工具服务还没准备好，过一会再按"
+        );
+        assert!(!program.service_not_ready().contains("按"));
+        assert_eq!(
+            By::Hotkey.not_bindable("say"),
+            "say 不能绑热键（只在和她的对话里用）"
+        );
+        assert!(program.not_bindable("say").contains("程序里用 say()"));
+        assert!(program.not_bindable("web.search").contains("程序里调不了"));
+        assert_eq!(
+            (By::Hotkey.caller(), program.caller()),
+            ("hotkey", "automation")
+        );
+        // ADR 057：热键照玩家写的自动化的规矩，程序是它自己那条自动化
+        assert_eq!(By::Hotkey.who(), Caller::hotkey());
+        assert_eq!(
+            program.who(),
+            Caller::automation("a-1", kotone_core::catalog::Author::Player)
+        );
+    }
+}

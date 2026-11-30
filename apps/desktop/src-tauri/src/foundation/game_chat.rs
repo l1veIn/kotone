@@ -161,7 +161,7 @@ fn receipt(outcome: &ChatOutcome, send: bool) -> String {
 }
 
 /// 本体用 ToolSpec 登记的工具（[`kotone_agent::body`]，ADR 039 D2）在桌面端的实现：她
-/// （`BuiltinHost::body_tool`）和外部 Agent（工具服务、MCP，`tool_config::invoke_until`）都走这里。
+/// （`BuiltinHost::body_tool`）和外部 Agent（工具服务、MCP，`foundation::catalog::invoke_until`）都走这里。
 /// `caller` 是发起方（她：`agent:<对话 id>`；工具服务：`tool-service`；只写进日志）；`deadline` 是工具服务的期限。
 pub async fn body_tool(
     app: &AppHandle,

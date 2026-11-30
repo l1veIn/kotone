@@ -2,7 +2,7 @@
 
 pub mod attention;
 pub mod bus;
-pub mod capabilities;
+pub mod catalog;
 pub mod compatibility;
 pub mod computer_use;
 pub mod connections_cmd;
@@ -13,6 +13,7 @@ mod exits_snapshot;
 pub mod game_chat;
 pub mod game_session;
 pub mod hearing;
+pub mod host_tools;
 pub mod hotkey;
 pub mod hotkey_bind;
 pub mod hotkey_gate;
@@ -27,7 +28,6 @@ pub mod settings_cmd;
 pub mod speech_cmd;
 pub mod speech_models;
 pub mod stop;
-pub mod tool_call;
 pub mod tts_online;
 pub mod usage;
 pub mod voice_timing;

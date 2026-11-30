@@ -339,8 +339,11 @@ pub enum Route {
     Host,
     /// 本体用 `ToolSpec` 登记、桌面执行（`game_chat.send`）。
     Body,
-    /// 伙伴自己的内置动作（说话、问玩家、记忆、技能、交给后台……）。
+    /// 伙伴自己的内置动作，在伙伴里就做完（问玩家、弹幕、提醒、记忆、技能、灵魂、查工具……）。
     Companion,
+    /// 伙伴的内置动作，交给桌面执行、要知道是哪个会话调的（`kotone-agent` 的 `BuiltinHost::builtin`：交给后台的事、耳朵、
+    /// 联网搜索和读网页、请玩家粘贴 Key、玩家开口那一刻的屏幕）。ADR 058 第 3 期替掉 kotone-agent 里另写的那张名单。
+    CompanionHost,
     /// 后台的事用的命令、文件和浏览器（`kotone-exec`、内置浏览器）。
     Exec,
     /// 地基的输出（ADR 058 第 2 期合并的“说一句” `say`）：一个名字、一份说明和参数，每个出口还照原来的实现交付——伙伴的
@@ -454,6 +457,13 @@ impl Capability {
             .iter()
             .find(|(e, _)| *e == exit)
             .map_or(&self.input, |(_, v)| &v.input)
+    }
+
+    /// 改谁来执行（见 [`Route`]）。
+    pub fn route(mut self, route: Route) -> Self {
+        self.route = route;
+        self.refresh_automation();
+        self
     }
 
     pub fn output(mut self, schema: Value) -> Self {

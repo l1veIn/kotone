@@ -16,9 +16,9 @@ use kotone_script::{
 use tauri::AppHandle;
 
 use super::{images_dir, Confirmed, ToolRules, MAX_IMAGE_SIDE};
+use crate::foundation::catalog::{self, By};
 use crate::foundation::game_session::GameSession;
 use crate::foundation::ocr_engines::ocr_image;
-use crate::foundation::tool_call::{self, By};
 
 /// `say()` 最长多久（排队等她的输出队列也算在里面；以前播报循环的投递上限，ADR 045 D3）。超过就停下这句、记失败。
 pub(super) const SAY_LIMIT: Duration = Duration::from_secs(240);
@@ -303,7 +303,7 @@ pub(super) fn program_tool(
 pub(super) fn tool_reply(
     name: &str,
     untrusted: bool,
-    waited: Waited<Result<tool_call::Reply, String>>,
+    waited: Waited<Result<catalog::Reply, String>>,
     log: impl FnOnce(&str),
 ) -> Result<ToolReply, String> {
     let reason = match waited {
@@ -593,7 +593,7 @@ impl ScriptHost for DesktopHost {
         let by = By::Program(self.caller.clone());
         let waited =
             tauri::async_runtime::block_on(wait_bounded(&self.cancel, TOOL_LIMIT, async move {
-                tool_call::call(&app, &entry, args, by).await
+                catalog::call(&app, &entry, args, by).await
             }));
         tool_reply(name, untrusted, waited, |reason| {
             kotone_core::log::log(&format!(
@@ -772,7 +772,7 @@ mod tests {
     #[test]
     fn what_the_program_gets_back_from_a_tool() {
         let done = |content: Value, structured: Option<Value>| {
-            Waited::Done(Ok(tool_call::Reply {
+            Waited::Done(Ok(catalog::Reply {
                 content,
                 structured,
             }))
@@ -978,7 +978,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((name.to_string(), args.clone()));
-            let reply = tool_call::Reply {
+            let reply = catalog::Reply {
                 content: self.reply.clone(),
                 structured: None,
             };

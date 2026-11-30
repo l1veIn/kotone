@@ -564,7 +564,7 @@ pub async fn check_connection(app: &AppHandle, id: &str) -> Result<CompanionChec
             }
             Ok(())
         })?;
-    crate::exits::tool_config::notify_settings_changed(app);
+    crate::foundation::host_tools::notify_settings_changed(app);
     Ok(check)
 }
 

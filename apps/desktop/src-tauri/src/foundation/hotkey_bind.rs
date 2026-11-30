@@ -26,7 +26,7 @@ use kotone_core::settings::Settings;
 /// 已保存的自动化不在里面（经 `automation.run` 绑）。只读内存，不读磁盘。自动化程序里的 `tool()` 也照它
 /// （`automation::ToolRules`）。
 pub(crate) fn catalog(settings: &Settings) -> Catalog {
-    catalog_from(settings, super::capabilities::catalog())
+    catalog_from(settings, super::catalog::catalog())
 }
 
 /// [`catalog`]，照给定的能力目录（测试：删掉目录里一条，出口跟着少）。
