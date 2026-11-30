@@ -376,7 +376,10 @@ impl ConversationStore {
         }
         match std::fs::read(self.path(id)) {
             Ok(bytes) => serde_json::from_slice::<Conversation>(&bytes)
-                .map(Some)
+                .map(|mut conversation| {
+                    rename_old_tools(&mut conversation.messages);
+                    Some(conversation)
+                })
                 .map_err(|_| "对话文件已损坏，无法读取".into()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("读取对话失败：{e}")),
@@ -454,5 +457,27 @@ impl ConversationStore {
         let mut index = self.index.lock().unwrap();
         index.current = id.map(str::to_string);
         self.persist_index(&index)
+    }
+}
+
+/// 改了名的工具（ADR 058 第 2 期，`kotone_core::upgrade` 的对照表）：存下来的对话里以前的调用改成新名字——界面照名字画
+/// “她说出口的话”（以前的 `speak`，现在的 `say`），模型照它接着聊。只改名字，参数和结果不动。
+pub fn rename_old_tools(messages: &mut [super::Message]) {
+    for message in messages {
+        match message {
+            super::Message::Assistant { tool_calls, .. } => {
+                for call in tool_calls {
+                    if let Some(new) = kotone_core::upgrade::renamed_tool(&call.name) {
+                        call.name = new.to_string();
+                    }
+                }
+            }
+            super::Message::Tool { name, .. } => {
+                if let Some(new) = kotone_core::upgrade::renamed_tool(name) {
+                    *name = new.to_string();
+                }
+            }
+            _ => {}
+        }
     }
 }

@@ -116,11 +116,11 @@ export function buildTurns(messages: readonly AgentMessage[], live: LiveState | 
           tool: { call, status, content: result?.content ?? event?.content ?? null, untrusted: result?.untrusted ?? false, display: result?.display, background: result?.background },
         });
       };
-      // 她说出口的话（speak，ADR 029 第八节）排在正文前面：先听到结论，细节在下面。
+      // 她说出口的话（say，ADR 029 第八节）排在正文前面：先听到结论，细节在下面。
       const calls = message.toolCalls ?? [];
-      for (const call of calls.filter((call) => call.name === "speak")) {
+      for (const call of calls.filter((call) => call.name === "say")) {
         pushCall(call);
-        // 只写不念的细节（speak.written）也算这一轮的回答（复制时带上）
+        // 只写不念的细节（say.written）也算这一轮的回答（复制时带上）
         let written = "";
         try { written = String(JSON.parse(call.arguments)?.written ?? ""); } catch { /* 参数还没写完 */ }
         if (written.trim()) current.answerText = current.answerText ? `${current.answerText}\n\n${written}` : written;
@@ -129,7 +129,7 @@ export function buildTurns(messages: readonly AgentMessage[], live: LiveState | 
         current.blocks.push({ kind: "text", key: key("a"), text: message.text, streaming: false });
         current.answerText = current.answerText ? `${current.answerText}\n\n${message.text}` : message.text;
       }
-      calls.filter((call) => call.name !== "speak").forEach(pushCall);
+      calls.filter((call) => call.name !== "say").forEach(pushCall);
       current.usage = addUsage(current.usage, message.usage);
       current.endedAtMs = message.atMs;
     } else if (message.role === "notice" && message.recap) {

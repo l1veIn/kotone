@@ -424,7 +424,7 @@ mod tests {
         confirmed["confirmed"] = json!(effects);
         assert_eq!(state_of(&settings, confirmed), CustomState::Ready);
         assert!(matches!(
-            state_of(&settings, json!({"key": "F1", "tool": "speak", "args": {}, "id": "a"})),
+            state_of(&settings, json!({"key": "F1", "tool": "say", "args": {}, "id": "a"})),
             CustomState::Blocked(r) if r.contains("不能绑")
         ));
         assert!(matches!(

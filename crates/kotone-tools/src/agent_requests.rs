@@ -1,7 +1,7 @@
 //! 用户经 Kotone 发给 Agent 的请求（`user.request`）及其状态。
 //!
 //! 事件只是通知；请求本身有状态，便于多个消费者 / 插件重启后不重复处理：
-//! `pending` →（`agent.request.claim`）`claimed` →（`agent.reply`）`replied`；
+//! `pending` →（`agent.request.claim`）`claimed` →（`say`）`replied`；
 //! 超过有效期未领取或未回复的请求变为 `expired`（用户多半已不再等待）。
 //! 领取幂等：同一消费者重复领取成功；其他消费者领取已领取的请求被拒绝。
 //! 有界：最多保留 `max` 条，超出回收最旧的已结束请求，再回收最旧请求。

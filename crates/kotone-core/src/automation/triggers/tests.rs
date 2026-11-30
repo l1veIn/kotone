@@ -375,7 +375,7 @@ fn catalog_names_follow_the_naming_rule() {
         assert!(s.needs.is_empty());
     }
     // 外加 Kotone 自己发的 automation.*、工具服务和地基替外部 Agent 报的（ADR 057），它们不能触发自动化。名字照旧
-    // （`agent.reply.delivered` 这种中间带点的是对外事件流原来的名字）：最后一个点前面当范围，写法照同一条规矩查
+    // （`agent.request.claimed` 这种中间带点的是对外事件流原来的名字）：最后一个点前面当范围，写法照同一条规矩查
     for s in kotone_events() {
         let (scope, _) = s.kind.rsplit_once('.').unwrap();
         s.check(scope).unwrap();

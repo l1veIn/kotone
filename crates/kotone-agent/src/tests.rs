@@ -60,7 +60,7 @@ struct FakeBuiltin {
     voice: bool,
     handoff: Arc<Mutex<crate::background::HandoffLine>>,
     handoff_said: Arc<Mutex<u32>>,
-    /// speak 念多久（秒）。
+    /// say 念多久（秒）。
     speak_delay: Arc<Mutex<u64>>,
 }
 
@@ -114,7 +114,7 @@ impl BuiltinHost for FakeBuiltin {
         Ok(json!({"answered": true, "answer": "可以"}))
     }
 
-    async fn speak(&self, call_id: &str, text: String) -> Result<Value, String> {
+    async fn say(&self, call_id: &str, text: String) -> Result<Value, String> {
         let delay = *self.speak_delay.lock().unwrap();
         if delay > 0 {
             tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
@@ -122,7 +122,7 @@ impl BuiltinHost for FakeBuiltin {
         self.calls
             .lock()
             .unwrap()
-            .push(("speak".into(), json!({"text": text, "callId": call_id})));
+            .push(("say".into(), json!({"text": text, "callId": call_id})));
         Ok(json!({"spoken": true}))
     }
 
@@ -298,8 +298,10 @@ fn catalog_offers_core_tools_and_hides_external_channels() {
         .iter()
         .map(|e| e.name.as_str())
         .collect();
+    // 外部 Agent 的 agent.reply 并进了 say（ADR 058 第 2 期）：她拿的是 say，旧名字哪儿都没有
+    assert!(all.contains(&"say") && !all.contains(&"agent.reply") && !all.contains(&"speak"));
     for hidden in [
-        "agent.reply",
+        "agent.requests",
         "event.read",
         "assistant.submit",
         "companion.check",
@@ -505,19 +507,28 @@ async fn finding_a_group_enables_the_whole_group() {
 fn the_spoken_text_streams_before_the_written_details() {
     // 模型按参数说明里的顺序写：念的 text 在前，只显示的 written 在后，第一句才不用等细节写完。
     let f = fixture(Policy::default(), Answer::Deny);
-    let speak = f
+    let say = f
         .port
         .definitions()
         .into_iter()
-        .find(|d| d.name == "speak")
+        .find(|d| d.name == "say")
         .unwrap();
-    let schema = speak.parameters.to_string();
+    let schema = say.parameters.to_string();
     let (text, written) = (
         schema.find("\"text\"").unwrap(),
         schema.find("\"written\"").unwrap(),
     );
     assert!(text < written, "{schema}");
-    assert!(speak.description.contains("written"));
+    assert!(say.description.contains("written"));
+    // ADR 058 第 2 期：她看到的 say 和以前的 speak 一样只有 text、written（外部 Agent 的参数不给她），text 最多 300 字
+    let props: Vec<&String> = say.parameters["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(props, ["text", "written"]);
+    assert_eq!(say.parameters["properties"]["text"]["maxLength"], 300);
+    assert!(!say.description.contains("External"));
 }
 
 #[tokio::test]
@@ -525,11 +536,11 @@ async fn speak_reaches_the_host_only_in_voice_turns() {
     let f = fixture(Policy::default(), Answer::Deny);
     let builtin = f.builtin.clone();
     let port = f.port.with_scope(crate::Scope::Game);
-    let out = call(&port, "speak", json!({"text": "26.22，昨天刚更新。"})).await;
+    let out = call(&port, "say", json!({"text": "26.22，昨天刚更新。"})).await;
     assert!(!out.is_error, "{}", out.content);
     let calls = builtin.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].0, "speak");
+    assert_eq!(calls[0].0, "say");
     assert_eq!(
         calls[0].1["callId"], "call-1",
         "边生成边念的那一路靠调用 id 找到"
@@ -571,7 +582,7 @@ fn default_rules_follow_side_effects() {
         ("automation.stop", json!({})),
         ("automation.save", json!({})),
         ("companion.read_chat", json!({})),
-        ("speak", json!({})),
+        ("say", json!({})),
         ("danmaku", json!({})),
         ("reminder.create", json!({})),
         ("game_chat.send", json!({})),
@@ -697,7 +708,7 @@ fn hotkeys_ask_once_when_bound() {
     ));
     // 能绑的
     assert!(entry(&f, "settings.get").bindable() && chat.bindable());
-    assert!(!entry(&f, "speak").bindable() && !entry(&f, "saved.auto-1").bindable());
+    assert!(!entry(&f, "say").bindable() && !entry(&f, "saved.auto-1").bindable());
 }
 
 // ---------- ADR 046：程序里调工具 ----------
@@ -783,7 +794,7 @@ fn programs_can_call_what_hotkeys_can_bind_minus_three_kinds() {
         ("game.look", "别人写的字"),
         ("lol.scout", "别人写的字"),
         ("demo.read", "别人写的字"),
-        ("speak", "和她的对话里"),
+        ("say", "和她的对话里"),
         ("web.search", "和她的对话里"),
         ("reply.ask", "和她的对话里"),
     ] {
@@ -1242,11 +1253,11 @@ async fn builtins_validate_then_reach_the_host() {
     )
     .await;
     assert!(!out.is_error);
-    // 打字的一轮（不是语音入口）：speak 不念、不交给桌面（ADR 029 第八节）
-    let out = call(&f.port, "speak", json!({"text": "好"})).await;
+    // 打字的一轮（不是语音入口）：say 不念、不交给桌面（ADR 029 第八节）
+    let out = call(&f.port, "say", json!({"text": "好"})).await;
     assert!(!out.is_error);
     assert!(out.content.contains("不念"), "{}", out.content);
-    let out = call(&f.port, "speak", json!({"text": ""})).await;
+    let out = call(&f.port, "say", json!({"text": ""})).await;
     assert!(out.is_error);
     let calls = f.builtin.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 2);
@@ -1374,7 +1385,7 @@ fn capability_overview_names_only_real_tools_and_covers_every_group() {
         .filter(|c| !c.exits.companion)
         .map(|c| c.name.clone())
         .collect();
-    assert!(not_for_her.iter().any(|n| n == "agent.reply"));
+    assert!(not_for_her.iter().any(|n| n == "agent.requests"));
     for excluded in &not_for_her {
         assert!(
             !overview.contains(&format!("（{excluded}"))
@@ -2000,7 +2011,7 @@ async fn exec_calls_go_to_the_desktop_with_the_players_rule() {
 async fn exec_tools_without_a_desktop_are_unavailable() {
     struct NoDesktop;
     impl BuiltinHost for NoDesktop {
-        async fn speak(&self, _c: &str, _t: String) -> Result<Value, String> {
+        async fn say(&self, _c: &str, _t: String) -> Result<Value, String> {
             Ok(json!({}))
         }
         async fn danmaku(&self, _t: String) -> Result<Value, String> {
@@ -2362,7 +2373,7 @@ async fn browser_off_drops_browser_tools_and_old_conversations_hear_why() {
 
 /// 1.5 期以前写死的主会话名单（`catalog::MAIN_TOOLS`，2026-11-25 删掉）。
 const MAIN_TOOLS_BEFORE: &[&str] = &[
-    "speak",
+    "say",
     "reply.ask",
     "reminder.create",
     "screen.at_speech",
@@ -2479,7 +2490,7 @@ fn the_main_session_gets_the_same_tools_as_before_1_5() {
             "agent.start",
             "connections.request_key",
             "reply.ask",
-            "speak"
+            "say"
         ])
     );
 }
@@ -2532,7 +2543,7 @@ fn model_reply(text: &str, calls: &[&str]) -> kotone_ai::agent::ModelReply {
             .map(|(i, name)| ToolCall {
                 id: format!("c{i}"),
                 name: (*name).into(),
-                arguments: if *name == "speak" {
+                arguments: if *name == "say" {
                     r#"{"text":"我查一下"}"#.into()
                 } else {
                     "{}".into()
@@ -2588,7 +2599,7 @@ fn slow_port(voice: bool) -> (KotonePort<FakeBuiltin, FakeAsker>, FakeBuiltin) {
 /// 照桌面端的语音回合：只说话 / 交给后台的那一步之后结束（转到后台的也算）。
 fn voice_limits() -> kotone_ai::agent::AgentLimits {
     kotone_ai::agent::AgentLimits {
-        stop_after: ["speak", "agent.start", "agent.followup"]
+        stop_after: ["say", "agent.start", "agent.followup"]
             .iter()
             .map(|t| t.to_string())
             .collect(),
@@ -2745,7 +2756,7 @@ async fn a_one_second_tool_still_returns_in_the_turn() {
     }
 }
 
-/// 打字时慢的工具也转后台，但这一轮不结束：模型看到“在后台”接着写一句。这一步有 speak 时不替她说“交给我”。
+/// 打字时慢的工具也转后台，但这一轮不结束：模型看到“在后台”接着写一句。这一步有 say 时不替她说“交给我”。
 #[tokio::test(start_paused = true)]
 async fn typed_turns_keep_going_and_speaking_steps_do_not_get_the_line() {
     let (port, builtin) = slow_port(false);
@@ -2769,9 +2780,9 @@ async fn typed_turns_keep_going_and_speaking_steps_do_not_get_the_line() {
     );
     assert_eq!(builtin.moved.lock().unwrap().len(), 1);
 
-    // 语音：同一步里她自己说了（speak），Kotone 不再说“交给我”；这一步照样结束
+    // 语音：同一步里她自己说了（say），Kotone 不再说“交给我”；这一步照样结束
     let (port, builtin) = slow_port(true);
-    let model = Scripted::new(vec![model_reply("", &["speak", "slow.5"])]);
+    let model = Scripted::new(vec![model_reply("", &["say", "slow.5"])]);
     let (stop, _, _) = slow_turn(
         &model,
         &port,
@@ -2822,12 +2833,12 @@ async fn stopped_slow_tools_report_nothing() {
     assert_eq!(*builtin.handoff_said.lock().unwrap(), 0);
 }
 
-/// 本来就要等的不计时：speak 念 5 秒也等它念完（不转后台）。
+/// 本来就要等的不计时：say 念 5 秒也等它念完（不转后台）。
 #[tokio::test(start_paused = true)]
 async fn tools_that_wait_on_purpose_are_not_timed() {
     let (port, builtin) = slow_port(true);
     *builtin.speak_delay.lock().unwrap() = 5;
-    let model = Scripted::new(vec![model_reply("", &["speak"])]);
+    let model = Scripted::new(vec![model_reply("", &["say"])]);
     let (stop, history, took) = slow_turn(
         &model,
         &port,
@@ -2857,11 +2868,11 @@ fn export_humanlike_eval_prompts() {
     let specs = catalog_of(&service);
     let catalog = Catalog::build(&specs, &[], &[]);
     let overview = capability_overview(&catalog);
-    let speak = catalog.get("speak").unwrap();
+    let say = catalog.get("say").unwrap();
     let search = catalog.get("web.search").unwrap();
     // 通话规则里提到、主会话真有的工具（评测时她调了就算“先去做了”，不算编工具名）
     let tools: Vec<Value> = [
-        "speak",
+        "say",
         "web.search",
         "screen.at_speech",
         "agent.start",
@@ -2899,7 +2910,7 @@ fn export_humanlike_eval_prompts() {
             "system": format!("{}\n\n{}", system.trim(), kotone_ai::agent::DATA_RULE),
             "user_prefix": kotone_ai::agent::render_user(&context, "", &[]),
             "soul": builtin.soul,
-            "speak": {"description": speak.description, "parameters": speak.parameters},
+            "say": {"description": say.description, "parameters": say.parameters},
             "web_search": {"description": search.description, "parameters": search.parameters},
             "tools": tools,
         });

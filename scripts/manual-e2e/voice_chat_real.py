@@ -3,12 +3,12 @@
 Isolated Kotone (KOTONE_HOME=target/voicechat-e2e/home, hotkeys off) with the real DeepSeek key (real_deepseek.py,
 memory only, deleted afterwards); game voice on, the player's own microphone NOT mixed in (includeMic=false), so only
 琴音's voice goes into the virtual cable. The player says (in-game entry) "跟队友说我去拿龙了"; expected: she first
-speaks to the teammates with voice_chat.say, then answers the player with speak — heard on "CABLE Output" (what the game
+speaks to the teammates with voice_chat.say, then answers the player with say — heard on "CABLE Output" (what the game
 would hear as the microphone) and on the player's own speakers (WASAPI loopback, needs `soundcard`).
 
 2026-11-25 (shared-resources audit #8): the player-side copy of the sentence goes through the same turn as her own
 words (`assistant::speak_in_turn`): it must not be dropped ("voice chat: local playback failed" absent), and when her
-`speak` in the same step was already talking, the copy waits for it ("插件的话排在她后面放" in the log) instead of
+`say` in the same step was already talking, the copy waits for it ("插件的话排在她后面放" in the log) instead of
 both playing at once; the turn must not stall (the tool does not wait for the copy). Prints those log lines.
 2026-11-26 (ADR 043 D11): what she said to the teammates also leaves a record in the chat — one push card “她对队友说了”
 (game-voice plugin, trigger `said`) with that sentence in the conversation, and no note for her.
@@ -132,8 +132,8 @@ def main():
         calls = [(c["name"], c["arguments"]) for m in messages if m["role"] == "assistant" for c in m.get("toolCalls", [])]
         print("tool calls:", calls)
         names = [n for n, _ in calls]
-        ack = "speak" in names and "voice_chat.say" in names and names.index("voice_chat.say") < names.index("speak")
-        passed &= check("she spoke to teammates, then told the player (speak)", ack)
+        ack = "say" in names and "voice_chat.say" in names and names.index("voice_chat.say") < names.index("say")
+        passed &= check("she spoke to teammates, then told the player (say)", ack)
         # 推送（ADR 043 D11）：聊天里一张“她对队友说了”，里面是她说的那句；不给她留说明（她自己说的）
         said_text = next((json.loads(a).get("text", "") for n, a in calls if n == "voice_chat.say"), "")
         deadline = time.time() + 15

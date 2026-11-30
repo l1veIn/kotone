@@ -835,9 +835,12 @@ pub trait Host: Send + Sync {
     /// 用她的声音在玩家的扬声器上说一句（和 `synthesize` 同一句时走缓存）。和她自己的话走同一条路：
     /// 排在她正在说的话、提醒、填充话后面，和她拿同一把播报锁，放的时候算她在出声（[`Host::she_is_audible`]）；
     /// 玩家让她停下时一起停。放不出来（又不是被停下的）时改用弹幕显示这句，原因交回来。返回的 future 放完才结束，
-    /// 但调用方不用等它放完：工具里可以交给 [`Host::spawn`] 就返回（她常在同一步里接着用 `speak` 说话，工具等着
+    /// 但调用方不用等它放完：工具里可以交给 [`Host::spawn`] 就返回（她常在同一步里接着用 `say` 说话，工具等着
     /// 这一遍会和她的话互相等）。见 ADR 020 末尾实施记录、宿主的 `assistant::speak_in_turn`。
-    fn speak(&self, text: &str) -> BoxFuture<'static, Result<(), String>> {
+    ///
+    /// 这是地基的输出“说一句”（`say`，ADR 058 第 2 期：以前叫 `Host::speak`）在插件这一头的样子。宿主现在不查插件开关
+    /// （ADR 061 第 3 期再堵上）。
+    fn say(&self, text: &str) -> BoxFuture<'static, Result<(), String>> {
         let _ = text;
         Box::pin(async { Err("这里没有语音".to_string()) })
     }

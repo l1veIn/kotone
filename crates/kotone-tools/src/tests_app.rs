@@ -1,5 +1,5 @@
 //! 应用级工具与反向通道端到端：真实 loopback HTTP + 客户端 + 假宿主。
-//! 覆盖 `user.request` → 长轮询唤醒 → 独占领取 → `agent.reply` 交付 → 事件与状态，
+//! 覆盖 `user.request` → 长轮询唤醒 → 独占领取 → `say` 交付 → 事件与状态，
 //! 以及游标错误、期限丢弃交付、退出、运行时启停、长轮询不占执行名额、关闭唤醒。
 
 use std::sync::Arc;
@@ -175,7 +175,7 @@ async fn user_request_long_poll_claim_and_reply_round_trip() {
     // 回复：经宿主交付，记录回复并发布事件
     let reply = h
         .ok(
-            "agent.reply",
+            "say",
             json!({"requestId": id, "text": "队友说他去中路", "outputs": ["danmaku"], "wait": true}),
         )
         .await;
@@ -187,7 +187,7 @@ async fn user_request_long_poll_claim_and_reply_round_trip() {
         vec![("队友说他去中路".to_string(), vec!["danmaku"])]
     );
     // 主动通知（无 requestId）：默认受理即返回，交付结果见事件
-    let notice = h.ok("agent.reply", json!({"text": "打野有闪了"})).await;
+    let notice = h.ok("say", json!({"text": "打野有闪了"})).await;
     assert!(notice["request"].is_null());
     assert_eq!(notice["status"], "accepted");
     assert!(notice["receipt"].is_null());
@@ -201,27 +201,27 @@ async fn user_request_long_poll_claim_and_reply_round_trip() {
         vec![
             "user.request",
             "agent.request.claimed",
-            "agent.reply.delivered",
-            "agent.reply.delivered"
+            "say.delivered",
+            "say.delivered"
         ]
     );
     let list = h.ok("agent.requests", json!({"status": "replied"})).await;
     assert_eq!(list["matched"], 1);
     // 未知请求、非法参数
     assert_eq!(
-        h.err("agent.reply", json!({"requestId": "areq_x", "text": "x"}))
+        h.err("say", json!({"requestId": "areq_x", "text": "x"}))
             .await
             .code,
         "AGENT_REQUEST_NOT_FOUND"
     );
     assert_eq!(
-        h.err("agent.reply", json!({"text": "x", "outputs": ["email"]}))
+        h.err("say", json!({"text": "x", "outputs": ["email"]}))
             .await
             .code,
         "INVALID_ARGUMENTS"
     );
     assert_eq!(
-        h.err("agent.reply", json!({"text": "   "})).await.code,
+        h.err("say", json!({"text": "   "})).await.code,
         "INVALID_ARGUMENTS"
     );
     assert!(h
@@ -305,10 +305,7 @@ async fn cursors_never_skip_silently_and_requests_expire() {
     );
     // 过期请求仍可回复，但带警告
     let late = h
-        .ok(
-            "agent.reply",
-            json!({"requestId": id, "text": "抱歉，刚才没看到"}),
-        )
+        .ok("say", json!({"requestId": id, "text": "抱歉，刚才没看到"}))
         .await;
     assert_eq!(late["warnings"][0]["code"], "REQUEST_EXPIRED");
 }
@@ -325,7 +322,7 @@ async fn late_delivery_is_cancelled_and_not_recorded() {
     h.host.set_delay(Duration::from_secs(3));
     let env = h
         .call(
-            "agent.reply",
+            "say",
             json!({"requestId": id, "text": "很长的一段话", "wait": true}),
             Some(200),
         )
@@ -345,17 +342,13 @@ async fn late_delivery_is_cancelled_and_not_recorded() {
     assert!(h.host.deliveries().is_empty());
     let request = h.ok("agent.requests", json!({})).await["requests"][0].clone();
     assert_eq!(request["status"], "pending", "未交付成功不记录回复");
-    let failed = h
-        .ok("event.read", json!({"types": ["agent.reply.*"]}))
-        .await;
-    assert_eq!(types(&failed), vec!["agent.reply.failed"]);
+    let failed = h.ok("event.read", json!({"types": ["say.*"]})).await;
+    assert_eq!(types(&failed), vec!["say.failed"]);
     // 宿主失败 → HOST_ACTION_FAILED
     h.host.set_delay(Duration::ZERO);
     h.host.set_failure(Some("扬声器不可用"));
     assert_eq!(
-        h.err("agent.reply", json!({"text": "x", "wait": true}))
-            .await
-            .code,
+        h.err("say", json!({"text": "x", "wait": true})).await.code,
         "HOST_ACTION_FAILED"
     );
     assert_eq!(
@@ -386,20 +379,17 @@ async fn accepted_replies_deliver_in_background_and_report_by_event() {
     let t = std::time::Instant::now();
     let first = h
         .ok(
-            "agent.reply",
+            "say",
             json!({"requestId": id, "text": "还剩两个", "outputs": ["speech"]}),
         )
         .await;
     assert!(t.elapsed() < Duration::from_millis(300), "受理不等交付");
     assert_eq!(first["status"], "accepted");
     assert_eq!(first["request"]["status"], "replied");
-    let second = h.ok("agent.reply", json!({"text": "第二条"})).await;
+    let second = h.ok("say", json!({"text": "第二条"})).await;
     assert_ne!(first["deliveryId"], second["deliveryId"]);
     // 名额用尽：明确 BUSY，而不是无限排队
-    assert_eq!(
-        h.err("agent.reply", json!({"text": "第三条"})).await.code,
-        "BUSY"
-    );
+    assert_eq!(h.err("say", json!({"text": "第三条"})).await.code, "BUSY");
     // user.request + 两条完成事件（假宿主不串行交付，顺序不定，按 deliveryId 匹配）
     let all = wait_for_events(&h, &cursor, 3).await;
     let delivered = all["events"]
@@ -409,21 +399,21 @@ async fn accepted_replies_deliver_in_background_and_report_by_event() {
         .find(|e| e["data"]["deliveryId"] == first["deliveryId"])
         .unwrap()
         .clone();
-    assert_eq!(delivered["type"], "agent.reply.delivered");
+    assert_eq!(delivered["type"], "say.delivered");
     assert_eq!(delivered["data"]["requestId"], id);
     assert_eq!(delivered["data"]["receipt"]["delivered"], json!(["speech"]));
-    // 后台交付失败 → agent.reply.failed（带 deliveryId），不影响受理结果
+    // 后台交付失败 → say.failed（带 deliveryId），不影响受理结果
     let after = all["cursor"].as_str().unwrap().to_string();
     h.host.set_delay(Duration::ZERO);
     h.host.set_failure(Some("扬声器不可用"));
-    let failing = h.ok("agent.reply", json!({"text": "x"})).await;
+    let failing = h.ok("say", json!({"text": "x"})).await;
     let got = h
         .ok(
             "event.read",
-            json!({"cursor": after, "types": ["agent.reply.*"], "waitMs": 3000}),
+            json!({"cursor": after, "types": ["say.*"], "waitMs": 3000}),
         )
         .await;
-    assert_eq!(types(&got), vec!["agent.reply.failed"]);
+    assert_eq!(types(&got), vec!["say.failed"]);
     assert_eq!(
         got["events"][0]["data"]["deliveryId"],
         failing["deliveryId"]
@@ -435,7 +425,7 @@ async fn accepted_replies_deliver_in_background_and_report_by_event() {
 async fn shutdown_cancels_background_replies() {
     let h = H::new(ServiceLimits::default()).await;
     h.host.set_delay(Duration::from_secs(10));
-    let accepted = h.ok("agent.reply", json!({"text": "很长的话"})).await;
+    let accepted = h.ok("say", json!({"text": "很长的话"})).await;
     assert_eq!(accepted["status"], "accepted");
     tokio::time::sleep(Duration::from_millis(50)).await;
     let host = h.host.clone();
@@ -555,13 +545,13 @@ async fn without_a_desktop_host_app_tools_fail_explicitly() {
     let client = ToolClient::discover(dir.path(), tool_host.as_ref()).unwrap();
     for tool in [
         "hearing.load",
-        "agent.reply",
+        "say",
         "assistant.submit",
         "app.quit",
         "settings.get",
         "models.download",
     ] {
-        let args = if tool == "agent.reply" || tool == "assistant.submit" {
+        let args = if tool == "say" || tool == "assistant.submit" {
             json!({"text": "x"})
         } else {
             json!({})

@@ -91,6 +91,7 @@ async function openChat(page: Page, options: { empty?: boolean; notReady?: strin
         case "agent_set_permissions": return (args as { permissions: unknown }).permissions;
         case "agent_tools": return { tools: [
           { name: "game_chat.send", group: "game", description: "把一句话打进游戏聊天框并发出", sideEffects: ["input"], defaultRule: "ask", rule: null, core: true },
+          { name: "say", group: "game", description: "对玩家说话：text 会被原样念出来", sideEffects: ["speaks-or-shows-text"], defaultRule: "allow", rule: null, core: true },
           { name: "reply.say", group: "game", description: "用语音或弹幕告诉玩家一句话", sideEffects: [], defaultRule: "allow", rule: null, core: true },
           { name: "window.list", group: "screen", description: "列出窗口", sideEffects: [], defaultRule: "allow", rule: null, core: false },
           { name: "shell.run", group: "computer", description: "在玩家电脑上执行 PowerShell 命令（只在后台）", sideEffects: ["runs-command"], defaultRule: "allow", rule: null, core: false },
@@ -383,7 +384,10 @@ test("agent settings replace permissions as a whole", async ({ page }) => {
   await expect(settings.getByTestId("agent-mode-read-only")).toHaveAttribute("aria-pressed", "true");
   await settings.getByTestId("agent-rules").locator("summary").click();
   // 工具清单来自 agent_tools：按分组列出，显示默认规则
-  await expect(settings.getByTestId("agent-rule")).toHaveCount(4);
+  await expect(settings.getByTestId("agent-rule")).toHaveCount(5);
+  // 说一句（ADR 058 第 2 期：她的 speak 改名 say）照旧显示成“说”，改规则的下拉也叫“说 的规则”
+  await expect(settings.locator('[data-tool="say"] span.font-medium')).toHaveText("说");
+  await expect(settings.getByLabel("说 的规则")).toBeVisible();
   await expect(settings.locator('[data-tool="game_chat.send"]').getByTestId("agent-rule-default")).toHaveText("默认：询问");
   await expect(settings.getByRole("heading", { name: "屏幕与窗口", exact: true })).toBeVisible();
   await settings.getByLabel("发到游戏聊天 的规则").click();
@@ -714,7 +718,7 @@ test("what a background task spent shows up under the turn that handed it off, a
   await expect(dialog.getByTestId("usage-conversation-breakdown")).toHaveText("对话 ¥0.0020 · 语音 ¥0.0050 · 后台 ¥0.0030");
 });
 
-test("what she said aloud (speak) reads as her words above the details, and an interruption is marked", async ({ page }) => {
+test("what she said aloud (say) reads as her words above the details, and an interruption is marked", async ({ page }) => {
   await openChat(page);
   await page.evaluate(async (T) => {
     const t = window.agentTest;
@@ -722,9 +726,9 @@ test("what she said aloud (speak) reads as her words above the details, and an i
     await t.event("c-old", { kind: "step", step: 1 });
     await t.event("c-old", { kind: "appended", message: {
       role: "assistant", text: "",
-      toolCalls: [{ id: "s1", name: "speak", arguments: JSON.stringify({ text: "先出鞋和无尽，详细的我写在聊天里了", written: "1. 狂战士胫甲\n2. 无尽之刃\n3. 电刀" }) }], atMs: T + 1500,
+      toolCalls: [{ id: "s1", name: "say", arguments: JSON.stringify({ text: "先出鞋和无尽，详细的我写在聊天里了", written: "1. 狂战士胫甲\n2. 无尽之刃\n3. 电刀" }) }], atMs: T + 1500,
     } });
-    await t.event("c-old", { kind: "appended", message: { role: "tool", callId: "s1", name: "speak", content: '{"result":"玩家打断了，只说到：先出鞋和无尽，"}', isError: false, atMs: T + 4000 } });
+    await t.event("c-old", { kind: "appended", message: { role: "tool", callId: "s1", name: "say", content: '{"result":"玩家打断了，只说到：先出鞋和无尽，"}', isError: false, atMs: T + 4000 } });
     await t.event("c-old", { kind: "finished", stop: { kind: "completed" }, acpStopReason: "end_turn" });
     await t.event("c-old", { kind: "idle" });
   }, T);

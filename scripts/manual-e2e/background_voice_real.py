@@ -55,7 +55,7 @@ def after(messages, at_ms):
 
 
 def spoken_answers(messages, since_ms):
-    """What she said aloud in voice turns: the `speak` text of each turn (ADR 029 §8: only speak is spoken)."""
+    """What she said aloud in voice turns: the `say` text of each turn (ADR 029 §8: only say is spoken)."""
     out = []
     current = None
     for m in messages:
@@ -152,7 +152,7 @@ def main():
             report, answer = got
             spoke = report_spoken(mark, 30)
             back = (report["atMs"] / 1000) - said_at
-            v.check("V1: she said the result out loud with speak (no click)", spoke and answer["spoken"],
+            v.check("V1: she said the result out loud with say (no click)", spoke and answer["spoken"],
                     f"report {back:.0f} s after she was asked; she said “{answer['text'][:60]}”")
             if spoke is not None:
                 print(f"   result handed back → she starts saying it {spoke:.1f} s later")

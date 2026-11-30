@@ -22,7 +22,7 @@ B.  callMode = dictation: the chat page's call button has no “second press”,
 Steps (callMode = call):
 1. click call → “你好，你是谁”; after her answer, without clicking → “那你都能帮我做什么”: heard (always listening).
 2. a long answer; while she talks → “嗯”: she gets quieter, then back to full volume and goes on.
-3. a long answer; while she talks → “等一下，现在几点了”: she stops (speak result “玩家打断了”), answers that.
+3. a long answer; while she talks → “等一下，现在几点了”: she stops (say result “玩家打断了”), answers that.
 4. web.search set to ask: she asks; stay silent past the window; then → “允许”: the search runs.
 5. → “退下吧”: the call ends at once.
 6. click call → “你好”; stay silent: the call ends after callIdleSeconds (20 s here).
@@ -63,7 +63,7 @@ def ends_with_question(text):
 
 
 def last_spoken():
-    """The last sentence she spoke in the latest player turn (her last `speak`)."""
+    """The last sentence she spoke in the latest player turn (her last `say`)."""
     messages = vt.main_conversation()["messages"]
     start = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
     said = [vt.spoken(m) for m in messages[start:] if m["role"] == "assistant"]
@@ -246,7 +246,7 @@ def main():
         wait_quiet(len(log_text()) - 2000 if len(log_text()) > 2000 else 0)
         time.sleep(2)
         messages = vt.main_conversation()["messages"]
-        interrupted = [m for m in messages if m["role"] == "tool" and m.get("name") == "speak"
+        interrupted = [m for m in messages if m["role"] == "tool" and m.get("name") == "say"
                        and "玩家打断了" in m.get("content", "")]
         check("3: the conversation records what she got to say", interrupted,
               interrupted[-1]["content"][:60] if interrupted else "-")

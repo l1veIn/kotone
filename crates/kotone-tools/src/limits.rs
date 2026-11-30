@@ -47,7 +47,7 @@ pub struct ServiceLimits {
     /// 用户转交 Agent 的请求有效期与保留数量。
     pub agent_request_ttl_ms: u64,
     pub max_agent_requests: usize,
-    /// 已受理、尚未播完的 Agent 回复上限（`agent.reply` 默认不等待交付完成）。
+    /// 已受理、尚未播完的 Agent 回复上限（`say` 默认不等待交付完成）。
     pub max_pending_replies: usize,
 }
 

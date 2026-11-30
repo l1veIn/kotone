@@ -454,7 +454,7 @@ mod tests {
             Err(CursorError::Invalid(_))
         ));
         assert_eq!(events.resolve(None, ReadFrom::Latest), Ok(4));
-        assert!(type_matches(&["agent.*".into()], "agent.reply.delivered"));
+        assert!(type_matches(&["agent.*".into()], "agent.request.claimed"));
         assert!(!type_matches(&["agent.*".into()], "agentx.y"));
     }
 

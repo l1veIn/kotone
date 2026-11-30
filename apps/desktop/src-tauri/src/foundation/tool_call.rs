@@ -51,6 +51,10 @@ impl By {
     fn not_bindable(&self, tool: &str) -> String {
         match self {
             By::Hotkey => format!("{tool} 不能绑热键（只在和她的对话里用）"),
+            // 说一句：程序里有自己的 say() 函数（ADR 058 第 2 期）
+            By::Program(_) if tool == kotone_core::catalog::output::SAY => {
+                format!("{tool} 程序里调不了：程序里用 say()")
+            }
             By::Program(_) => format!("{tool} 只在和她的对话里用，程序里调不了"),
         }
     }
@@ -154,10 +158,11 @@ mod tests {
         );
         assert!(!program.service_not_ready().contains("按"));
         assert_eq!(
-            By::Hotkey.not_bindable("speak"),
-            "speak 不能绑热键（只在和她的对话里用）"
+            By::Hotkey.not_bindable("say"),
+            "say 不能绑热键（只在和她的对话里用）"
         );
-        assert!(program.not_bindable("speak").contains("程序里调不了"));
+        assert!(program.not_bindable("say").contains("程序里用 say()"));
+        assert!(program.not_bindable("web.search").contains("程序里调不了"));
         assert_eq!(
             (By::Hotkey.caller(), program.caller()),
             ("hotkey", "automation")

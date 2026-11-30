@@ -1435,7 +1435,7 @@ impl ToolService {
             | catalog::TOOL_HEARING_UNLOAD
             | catalog::TOOL_AGENT_REQUESTS
             | catalog::TOOL_AGENT_REQUEST_CLAIM
-            | catalog::TOOL_AGENT_REPLY
+            | catalog::TOOL_SAY
             | catalog::TOOL_ASSISTANT_SUBMIT => self.execute_app(tool, arguments, ctx, timeout_ms),
             t if self.catalog.get(t).is_some_and(catalog::hosted) || self.is_plugin_tool(t) => {
                 self.execute_host(tool, arguments, ctx, timeout_ms)

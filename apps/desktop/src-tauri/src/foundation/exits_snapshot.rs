@@ -8,9 +8,9 @@
 //!
 //! 说明文字和输出 Schema 只存指纹（太长）；参数 Schema 整份存。设置用默认设置（插件按默认开关）。
 //!
-//! 登记以后多出来的只有地基的 `kotone.state`（ADR 058 新加的，四个出口都有）：比之前先查它在、再把它拿掉。
-//! 重新生成：`KOTONE_WRITE_SNAPSHOT=1 cargo test -p kotone-tauri exits_snapshot`（只在登记前生成一次；以后改了出口，
-//! 要在提交说明里写清楚为什么变）。
+//! 登记以后多出来的只有地基的 `kotone.state`（ADR 058 新加的，四个出口都有）：比之前先查它在、再把它拿掉。第 2 期的合并、
+//! 改名（[`MERGED`]）照对照表还原回去再比，差异逐项写在 [`as_before_the_merge`] 里，断言只有这些差异。
+//! 快照只在登记前生成过一次，不重新生成：出口以后再变，就在这里写明变了什么。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -150,26 +150,129 @@ fn without_new_state(mut current: Value) -> Value {
     current
 }
 
+/// 第 2 期合并、改名（ADR 058）：（旧名，新名，并进来的是什么）。`kotone_core::upgrade::RENAMED_TOOLS` 是同一张表。
+const MERGED: &[(&str, &str, &str)] = &[
+    ("speak", "say", "伙伴的说一句（她的内置动作）"),
+    ("agent.reply", "say", "外部 Agent 的说一句（工具服务）"),
+];
+
+fn position(list: &[Value], name: &str) -> usize {
+    list.iter()
+        .position(|t| t["name"] == name)
+        .unwrap_or_else(|| panic!("没有 {name}"))
+}
+
+/// 照合并、改名表把现在的样子还原成改名前的，逐项写明差异，并断言只有这些差异。`say` 每个出口按自己的视图给
+/// （ADR 061 统一参数以前的过渡，`kotone_core::catalog::output`），所以：
+/// - 伙伴：`say` 除名字外和以前的 `speak` 完全一样（位置、参数、说明；说明里“只调用 speak 时”跟着改成 say）；
+/// - 外部 Agent：`say` 除名字外和以前的 `agent.reply` 完全一样（位置、参数、结果；说明和结果里的事件改名成
+///   `say.delivered` / `say.failed`）；`event.read` 的说明（从事件目录生成）里事件也跟着改名；
+/// - 伙伴和外部 Agent：`automation.run` 的说明里举的例子 `speak` 换成 `say`；
+/// - 自动化：`speak` 的说法换成 `say`；`agent.reply` 并进了 `say`（以前就找不到，现在没有这个名字）。
+fn as_before_the_merge(mut current: Value, before: &Value) -> Value {
+    let catalog = super::capabilities::catalog();
+    let say = catalog.get("say").unwrap();
+    use kotone_core::catalog::Exit;
+    // 伙伴
+    let old_list = before["companion"].as_array().unwrap();
+    let list = current["companion"].as_array_mut().unwrap();
+    assert!(!list.iter().any(|t| t["name"] == "speak"), "不留旧名");
+    let at = position(list, "say");
+    assert_eq!(at, position(old_list, "speak"), "位置不变");
+    let hers = say.description_for(Exit::Companion);
+    assert!(hers.contains("只调用 say 时") && !hers.contains("External"));
+    assert_eq!(
+        json!(fingerprint(
+            &hers.replace("只调用 say 时", "只调用 speak 时")
+        )),
+        old_list[at]["description"],
+        "她那段说明照旧"
+    );
+    list[at]["name"] = json!("speak");
+    list[at]["description"] = old_list[at]["description"].clone();
+    // automation.run 的说明里“只有她在对话里有的”举的例子跟着改了名（speak → say）
+    let run = catalog.get("automation.run").unwrap().description.clone();
+    assert!(run.contains("only 琴音 has in conversation (say, web.search"));
+    let run = json!(fingerprint(
+        &run.replace("(say, web.search", "(speak, web.search")
+    ));
+    for exit in ["companion", "external"] {
+        let list = current[exit].as_array_mut().unwrap();
+        let at = position(list, "automation.run");
+        list[at]["description"] = run.clone();
+    }
+    // 外部 Agent
+    let old_list = before["external"].as_array().unwrap();
+    let list = current["external"].as_array_mut().unwrap();
+    assert!(!list.iter().any(|t| t["name"] == "agent.reply"), "不留旧名");
+    let at = position(list, "say");
+    assert_eq!(at, position(old_list, "agent.reply"), "位置不变");
+    let theirs = say.description_for(Exit::External);
+    assert!(!theirs.contains("对玩家说话"));
+    let renamed = |text: &str| {
+        text.replace(
+            "say.delivered / say.failed",
+            "agent.reply.delivered / agent.reply.failed",
+        )
+        .replace("say.delivered", "agent.reply.delivered")
+    };
+    assert_eq!(
+        json!(fingerprint(&renamed(theirs))),
+        old_list[at]["description"],
+        "外部 Agent 那段说明照旧（事件改了名）"
+    );
+    let output = serde_json::to_string(say.output.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        json!(fingerprint(&renamed(&output))),
+        old_list[at]["outputSchema"],
+        "结果 Schema 只有事件改了名"
+    );
+    list[at]["name"] = json!("agent.reply");
+    list[at]["description"] = old_list[at]["description"].clone();
+    list[at]["outputSchema"] = old_list[at]["outputSchema"].clone();
+    // event.read 的说明从事件目录生成：里面的 agent.reply.delivered / failed 跟着改成了 say.delivered / failed
+    let read = position(list, "event.read");
+    let text = catalog.get("event.read").unwrap().description.replace(
+        "say.delivered, say.failed",
+        "agent.reply.delivered, agent.reply.failed",
+    );
+    assert_ne!(list[read]["description"], old_list[read]["description"]);
+    list[read]["description"] = json!(fingerprint(&text));
+    // 自动化
+    let programs = current["automation"].as_object_mut().unwrap();
+    for (old, new, _) in MERGED {
+        assert!(!programs.contains_key(*old), "不留旧名 {old}");
+        assert!(programs.contains_key(*new));
+    }
+    let say = programs.remove("say").unwrap();
+    let old_speak = before["automation"]["speak"].clone();
+    assert_eq!(
+        say.to_string(),
+        old_speak.to_string().replace("speak", "say"),
+        "程序里调 say 和以前调 speak 一样（只在和她的对话里用）"
+    );
+    programs.insert("speak".into(), old_speak);
+    // agent.reply 并进了 say：以前程序里就找不到它，现在没有这个名字
+    assert!(before["automation"]["agent.reply"]
+        .as_object()
+        .unwrap()
+        .values()
+        .all(|v| v.as_str().unwrap().contains("找不到工具 agent.reply")));
+    programs.insert(
+        "agent.reply".into(),
+        before["automation"]["agent.reply"].clone(),
+    );
+    current
+}
+
 #[test]
 fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let settings = Settings::default();
     let current = now(&settings);
-    let write = std::env::var_os("KOTONE_WRITE_SNAPSHOT").is_some();
-    let current = if write {
-        current
-    } else {
-        without_new_state(current)
-    };
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
-    if write {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut text = serde_json::to_string_pretty(&current).unwrap();
-        text.push('\n');
-        std::fs::write(&path, text).unwrap();
-        return;
-    }
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
+    let current = as_before_the_merge(without_new_state(current), &before);
     for exit in ["companion", "automation", "external"] {
         let size = match &before[exit] {
             Value::Array(items) => items.len(),

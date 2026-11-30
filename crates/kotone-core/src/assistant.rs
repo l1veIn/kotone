@@ -40,7 +40,7 @@ pub enum AssistantRoute {
     #[serde(rename = "reminders", alias = "companion")]
     Companion,
     /// 原文转交外部 Agent：经工具服务发布 `user.request` 事件，由 Agent 处理并用
-    /// `agent.reply` 回应；需要开启工具服务。
+    /// `say` 回应；需要开启工具服务。
     Agent,
 }
 

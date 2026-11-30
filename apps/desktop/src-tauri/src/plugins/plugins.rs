@@ -214,14 +214,16 @@ impl DesktopHost {
 }
 
 /// 现在在玩的游戏（[`Host::playing_game`]）：在跑的游戏里窗口在前台的那个；没有在前台的、只有一个在跑时就是它。
-fn playing_of(states: &[kotone_core::games::GameState]) -> Option<kotone_plugin_api::Playing> {
-    let state = states
+fn playing_of(
+    playing: &[kotone_core::catalog::state::Playing],
+) -> Option<kotone_plugin_api::Playing> {
+    let state = playing
         .iter()
         .find(|s| s.focused)
-        .or_else(|| (states.len() == 1).then(|| &states[0]))?;
+        .or_else(|| (playing.len() == 1).then(|| &playing[0]))?;
     Some(kotone_plugin_api::Playing {
         game: state.game.clone(),
-        match_id: state.match_id.clone(),
+        match_id: state.match_id.clone().unwrap_or_default(),
     })
 }
 
@@ -312,8 +314,9 @@ impl Host for DesktopHost {
         );
     }
 
+    /// 现在在玩的游戏：读地基的“现在的状态”（`kotone.state`，ADR 058 第 2 期；地基照总线上的游戏事件记）。
     fn playing_game(&self) -> Option<kotone_plugin_api::Playing> {
-        playing_of(&games::states())
+        playing_of(&kotone_core::catalog::state::board().playing())
     }
 
     fn app_version(&self) -> String {
@@ -491,7 +494,8 @@ impl Host for DesktopHost {
         })
     }
 
-    fn speak(&self, text: &str) -> BoxFuture<'static, Result<(), String>> {
+    /// 说一句（`say`，ADR 058 第 2 期以前叫 `Host::speak`）：照旧不查插件开关（ADR 061 第 3 期堵上）。
+    fn say(&self, text: &str) -> BoxFuture<'static, Result<(), String>> {
         let app = self.app.clone();
         let text = text.to_string();
         Box::pin(async move { assistant::speak_in_turn(&app, &text).await })
@@ -983,17 +987,13 @@ mod tests {
     /// 同传、游戏语音报事件、按局分卡片时问“现在在玩哪个游戏”：前台的那个；都不在前台时只有一个在跑才算。
     #[test]
     fn the_playing_game_is_the_focused_one_or_the_only_one() {
-        use kotone_core::games::{GameState, Phase};
-        let state = |game: &str, focused: bool, match_id: &str| GameState {
+        use kotone_core::catalog::state::Playing;
+        let state = |game: &str, focused: bool, match_id: &str| Playing {
             game: game.into(),
-            phase: Phase::InMatch,
-            native_phase: String::new(),
-            match_id: match_id.into(),
-            since: 0,
-            started: 0,
-            match_started: None,
             focused,
-            attrs: Default::default(),
+            phase: Some("in_match".into()),
+            match_id: Some(match_id.to_string()).filter(|m| !m.is_empty()),
+            since_ms: 0,
         };
         assert_eq!(playing_of(&[]), None);
         let only = playing_of(&[state("pubg", false, "")]).unwrap();

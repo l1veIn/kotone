@@ -775,7 +775,7 @@ pub(super) async fn turn(
         {
             crate::foundation::voice_timing::first_token();
         }
-        // 语音入口：只念 speak 的字，模型一边写参数一边念（ADR 029 第六、八节）。
+        // 语音入口：只念 say 的字，模型一边写参数一边念（ADR 029 第六、八节）。
         if let Some(voice) = voice {
             match &event {
                 AgentEvent::StepStarted { .. } => voice.on_step(),
@@ -924,7 +924,7 @@ pub(super) async fn turn(
                     .unwrap()
                     .insert(call.id.clone(), call.name.clone());
                 let narrated = [
-                    kotone_agent::catalog::TOOL_SPEAK,
+                    kotone_agent::catalog::TOOL_SAY,
                     kotone_agent::catalog::TOOL_ASK,
                 ];
                 if entry == Entry::Call && !narrated.contains(&call.name.as_str()) {
@@ -943,7 +943,7 @@ pub(super) async fn turn(
             }
             _ => {}
         }
-        // 工具参数的片段只给念 speak 用，不发给界面。
+        // 工具参数的片段只给念 say 用，不发给界面。
         if !matches!(event, AgentEvent::ToolCallChunk { .. }) {
             emit(app, &conversation_id, event_json(&event));
         }

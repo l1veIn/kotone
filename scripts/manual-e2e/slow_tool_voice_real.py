@@ -11,7 +11,7 @@ S1. call → “帮我搜一下英雄联盟现在是哪个版本”: web.search 
     stored tool message carries the `background: true` mark (Kotone's flag, not the result text), the registry
     has a task for it (tool = web.search), Kotone says the pre-made
     “交给我，好了告诉你”, the turn ends and she listens on. About 2 s later the search finishes, the result is handed
-    back once, and she says it by herself (speak, no click).
+    back once, and she says it by herself (say, no click).
 Prints: utterance end → first sound, tool start → moved, moved → handed back, handed back → she speaks.
 Stops before starting — and before every sentence — if a game is in front.
 usage: python -X utf8 -I scripts/manual-e2e/slow_tool_voice_real.py
@@ -104,7 +104,7 @@ def main():
         v.check("S1: the search result came back by itself", got)
         if got:
             report, answer = got
-            v.check("S1: she said the result out loud with speak (no click)", answer["spoken"],
+            v.check("S1: she said the result out loud with say (no click)", answer["spoken"],
                     f"she said “{answer['text'][:80]}”")
             spoke = bv.report_spoken(mark, 30)
             handed = v.line_time(mark, r"background result\(s\) handed back")

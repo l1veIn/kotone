@@ -23,7 +23,7 @@ pub const NAME: &str = "kotone.state";
 pub fn capability() -> Capability {
     Capability::new(
         NAME,
-        "What Kotone is doing right now (ADR 058, read-only): playing = the games running now (from the game events on the event bus: game, focused, phase, sinceUnixMs; details of a game come from game.state); hearing = whether hearing (speech recognition) is ready and who is listening now (wake word, a conversation listening to a program); working = who is working right now (empty until ADR 064); plugins = each plugin's state and data sources (empty until ADR 065).",
+        "What Kotone is doing right now (ADR 058, read-only): playing = the games running now (from the game events on the event bus: game, focused, phase, match, sinceUnixMs; details of a game come from game.state); hearing = whether hearing (speech recognition) is ready and who is listening now (wake word, a conversation listening to a program); working = who is working right now (empty until ADR 064); plugins = each plugin's state and data sources (empty until ADR 065).",
         json!({"type": ["object", "null"], "additionalProperties": false, "properties": {}}),
         &[],
         Route::Host,
@@ -40,6 +40,7 @@ pub fn capability() -> Capability {
                     "game": {"type": "string", "description": "游戏配置 id"},
                     "focused": {"type": "boolean", "description": "在前台"},
                     "phase": {"type": ["string", "null"], "description": "最近一次 game.phase_changed 的 to；没报过为 null"},
+                    "match": {"type": ["string", "null"], "description": "这一局的编号（游戏中心起的，一局里不变）；不在一局里为 null"},
                     "sinceUnixMs": {"type": "integer", "description": "game.started 的时间"}
                 }
             }},
@@ -66,6 +67,9 @@ pub struct Playing {
     pub game: String,
     pub focused: bool,
     pub phase: Option<String>,
+    /// 这一局的编号（照游戏事件上带的 `match`；不在一局里为 None）。
+    #[serde(rename = "match")]
+    pub match_id: Option<String>,
     #[serde(rename = "sinceUnixMs")]
     pub since_ms: u64,
 }
@@ -94,6 +98,7 @@ impl Board {
                     game: game.to_string(),
                     focused: false,
                     phase: None,
+                    match_id: None,
                     since_ms: event.time_ms,
                 })
                 .clone()
@@ -106,12 +111,14 @@ impl Board {
                         game: game.to_string(),
                         focused: false,
                         phase: None,
+                        match_id: None,
                         since_ms: event.time_ms,
                     },
                 );
             }
             "game.stopped" => {
                 games.remove(game);
+                return;
             }
             "game.focused" | "game.unfocused" => {
                 let mut playing = entry(&mut games);
@@ -128,6 +135,10 @@ impl Board {
                 games.insert(game.to_string(), playing);
             }
             _ => {}
+        }
+        // 这一局的编号照游戏事件上带的走（游戏中心发的每件事都带着当时的那一局；一局结束后的阶段变化不带）
+        if let Some(playing) = games.get_mut(game) {
+            playing.match_id = event.match_id.clone();
         }
     }
 
@@ -186,7 +197,7 @@ mod tests {
         let _tap = board.watch(&bus);
         bus.publish(event("game.started", "lol", 100)).unwrap();
         bus.publish(event("game.focused", "lol", 200)).unwrap();
-        let mut phase = event("game.phase_changed", "lol", 300);
+        let mut phase = event("game.phase_changed", "lol", 300).in_match("lol-300");
         phase.data = json!({"from": "running", "to": "in_match", "native": "InProgress"});
         bus.publish(phase).unwrap();
         bus.publish(event("game.started", "cs2", 400)).unwrap();
@@ -197,21 +208,30 @@ mod tests {
                     game: "cs2".into(),
                     focused: false,
                     phase: None,
+                    match_id: None,
                     since_ms: 400
                 },
                 Playing {
                     game: "lol".into(),
                     focused: true,
                     phase: Some("in_match".into()),
+                    match_id: Some("lol-300".into()),
                     since_ms: 100
                 },
             ]
         );
-        bus.publish(event("game.unfocused", "lol", 500)).unwrap();
+        bus.publish(event("game.unfocused", "lol", 500).in_match("lol-300"))
+            .unwrap();
         bus.publish(event("game.stopped", "cs2", 600)).unwrap();
         let playing = board.playing();
         assert_eq!(playing.len(), 1);
         assert!(!playing[0].focused);
+        assert_eq!(playing[0].match_id.as_deref(), Some("lol-300"));
+        // 一局结束以后的阶段变化不带这一局
+        let mut over = event("game.phase_changed", "lol", 700);
+        over.data = json!({"from": "in_match", "to": "post_match", "native": "EndOfGame"});
+        bus.publish(over).unwrap();
+        assert_eq!(board.playing()[0].match_id, None);
         // 别的事、没写游戏的事不管
         bus.publish(Event::new("automation.saved", Caller::Kotone))
             .ok();

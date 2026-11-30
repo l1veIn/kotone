@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 
 use crate::catalog::{
     Catalog, Source, ToolEntry, GROUPS, HOST_BUILTINS, TOOL_ASK, TOOL_DANMAKU, TOOL_MEMORY,
-    TOOL_REMIND, TOOL_SKILL_MANAGE, TOOL_SKILL_VIEW, TOOL_SOUL_WRITE, TOOL_SPEAK,
+    TOOL_REMIND, TOOL_SAY, TOOL_SKILL_MANAGE, TOOL_SKILL_VIEW, TOOL_SOUL_WRITE,
 };
 use crate::permissions::{
     self, Answer, Asker, Decide, Decision, Grants, PermissionRequest, Policy,
@@ -29,9 +29,9 @@ const MAX_FIND: usize = 12;
 
 /// 内置动作的桌面实现。
 pub trait BuiltinHost: Send + Sync {
-    /// 对玩家说一句（`speak`，ADR 029 第八节）：按回复方式念出来 / 显示在气泡、弹幕，说完（或被打断）才返回。
+    /// 对玩家说一句（`say`，ADR 029 第八节）：按回复方式念出来 / 显示在气泡、弹幕，说完（或被打断）才返回。
     /// `call_id`：这次调用（边生成边念时已经开始念的那一路靠它找到）。
-    fn speak(
+    fn say(
         &self,
         call_id: &str,
         text: String,
@@ -112,7 +112,7 @@ pub trait BuiltinHost: Send + Sync {
     }
 
     /// 主会话里一个工具执行超过 [`crate::background::WINDOW`] 还没回来（ADR 029 §一）：登记成一件后台的事
-    /// （和 `agent.start` 派出去的同一套卡片），返回它在这段对话里的名字。语音回合这一步没 `speak` 时
+    /// （和 `agent.start` 派出去的同一套卡片），返回它在这段对话里的名字。语音回合这一步没 `say` 时
     /// 由宿主念“交给我，好了告诉你”。Err = 转不了（没有桌面、登记失败）：照旧等它做完。
     fn move_to_background(&self, moved: &crate::background::Moved) -> Result<String, String> {
         Err(format!("{} 在这里不能转到后台", moved.tool))
@@ -432,15 +432,15 @@ impl<H: BuiltinHost> Runner<H> {
             Err(e) => return ToolOutcome::error(e),
         };
         let result = match name {
-            TOOL_SPEAK | TOOL_DANMAKU if text.is_empty() || text.chars().count() > 300 => {
+            TOOL_SAY | TOOL_DANMAKU if text.is_empty() || text.chars().count() > 300 => {
                 return ToolOutcome::error("text 为空或超过 300 字");
             }
             // 玩家在打字：不念（ADR 029 第八节）
-            TOOL_SPEAK if self.scope != Scope::Game => Ok(json!({
+            TOOL_SAY if self.scope != Scope::Game => Ok(json!({
                 "spoken": false,
                 "note": "这一轮是玩家打字的，不念出来；直接写在回复里"
             })),
-            TOOL_SPEAK => self.host.speak(call_id, text).await,
+            TOOL_SAY => self.host.say(call_id, text).await,
             TOOL_DANMAKU => self.host.danmaku(text).await,
             TOOL_ASK if self.scope != Scope::Game => {
                 return ToolOutcome::error("reply.ask 只在通话里用；在聊天窗口里直接在回复里问玩家")

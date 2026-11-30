@@ -328,7 +328,7 @@ async fn mcp_server_exposes_kotone_tools_and_the_reverse_channel() {
         let tools = mcp.request("tools/list", json!({}));
         let events = mcp.call("kotone_events", json!({"types": ["user.request"]}));
         let claim = mcp.call("kotone_agent_request_claim", json!({"requestId": id, "consumer": "mcp-test"}));
-        let reply = mcp.call("kotone_agent_reply", json!({"requestId": id, "text": "他说他去中路", "outputs": ["danmaku"]}));
+        let reply = mcp.call("kotone_say", json!({"requestId": id, "text": "他说他去中路", "outputs": ["danmaku"]}));
         let generic = mcp.call("kotone_call", json!({"tool": "agent.requests", "arguments": {"status": "replied"}}));
         let unknown = mcp.request("completion/complete", json!({}));
         drop(mcp.stdin);
@@ -341,7 +341,7 @@ async fn mcp_server_exposes_kotone_tools_and_the_reverse_channel() {
     let list = tools["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = list.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in [
-        "kotone_agent_reply",
+        "kotone_say",
         "kotone_agent_request_claim",
         "kotone_screen_capture",
         "kotone_ocr_recognize",

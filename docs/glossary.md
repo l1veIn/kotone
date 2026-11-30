@@ -12,7 +12,7 @@
 
 | 说法 | 意思与边界 | 不说 | 代码名 | English |
 | --- | --- | --- | --- | --- |
-| 通话 | 玩家用嘴跟她说话的那段时间：她用 `speak` 开口回答（一两句、不思考）。“通话里”取代以前“游戏里 / 游戏内”指入口的用法：她怎么回答只看这句话从哪来，和开没开游戏无关。呼叫以后的方式选了“一直听”就是通话（见“自动 / 按住说话 / 说一句就走 / 录音笔 / 一直听”）：按呼叫键、喊唤醒词、点聊天页的呼叫按钮、按快捷指令都会**接通**，她一直在听；说“退下”、再按一次呼叫键、或一阵子没人说话就**挂断**（ADR 033） | `游戏内 ·`、`游戏内交给`、`游戏里的思考`、`游戏里的话`、`语音入口`、`语音回合`、`快速模式`、`接着听` | `Entry::Call`、`call.rs`、`assistant.callIdleSeconds` | call (“in a call”, “Call {name}”, “Hang up”) |
+| 通话 | 玩家用嘴跟她说话的那段时间：她用 `say` 开口回答（一两句、不思考）。“通话里”取代以前“游戏里 / 游戏内”指入口的用法：她怎么回答只看这句话从哪来，和开没开游戏无关。呼叫以后的方式选了“一直听”就是通话（见“自动 / 按住说话 / 说一句就走 / 录音笔 / 一直听”）：按呼叫键、喊唤醒词、点聊天页的呼叫按钮、按快捷指令都会**接通**，她一直在听；说“退下”、再按一次呼叫键、或一阵子没人说话就**挂断**（ADR 033） | `游戏内 ·`、`游戏内交给`、`游戏里的思考`、`游戏里的话`、`语音入口`、`语音回合`、`快速模式`、`接着听` | `Entry::Call`、`call.rs`、`assistant.callIdleSeconds` | call (“in a call”, “Call {name}”, “Hang up”) |
 | 聊天窗口 | 在 Kotone 窗口的聊天页里打字跟她说话。她写字回答，可以思考 | | `Entry::Chat` | chat window |
 | 游戏里 | **只用字面意思**：在游戏窗口里、游戏进程里（“在游戏里按呼叫键”“往游戏里打字”“这个游戏里记下的东西”） | （见“通话”） | | in the game (literal only) |
 | 呼叫 / 挂断 | 呼叫 = 叫她听你说（按呼叫键、喊唤醒词、点呼叫按钮、按快捷指令），选了“一直听”就是接通通话；挂断 = 结束通话 | | `assistant_call`、`call::end` | call / hang up |
@@ -82,8 +82,8 @@
 | 本体 | 伙伴 + 地基 | 代码里没有单独的本体边界：地基的能力、伙伴的运行时、游戏中心、本体内置的自动化都在 `kotone-core`、`kotone-agent`、`apps/desktop/src-tauri` 里 | core |
 | 地基 | 伙伴、自动化、外部 Agent 共用的公共设施：事件总线、输出、听和看、权限。只放入口、原语和共享资源，不放任何和游戏有关的知识 | 还没有单独的模块，分散在下面各行列出的地方 | foundation |
 | 事件总线 | 只有一条：谁都能往里发，谁要谁订阅；对外事件流从它上面筛出去 | `kotone_core::bus`（ADR 057）：`bus::publish` 发、`bus::subscribe` 按类型订阅（有界，慢的丢、不挡发的一方；插件这些外来来源每秒最多 20 条，Kotone 自己报的不限）；事件目录在 `kotone_core::catalog::events`，调用方是 `kotone_core::catalog::Caller`。外壳这一边在 `foundation/bus.rs`：装目录、界面出口（每件事转成 Tauri 事件 `kotone://bus`，前端 `lib/bus.ts` 按 `type` 挑）、流程日志（订阅白名单里的 `kotone.process`，只记元数据）。游戏中心、工具服务和地基替外部 Agent 报的事都发总线，对外事件流是总线上的筛子。“听”的高频流（录音状态、边说边出字、音量、判停）不进总线，走 `kotone://hearing/*`（`kotone_stt::hearing::streams`）；只是让界面刷新、没有对应的一件事的信号（`kotone://settings-changed`、`kotone://automations-updated` 里执行记录变了的那些……）留在界面里 | event bus |
-| 对外事件流 | 给外部 Agent 的事件 | 工具服务里的有界事件流：`kotone_tools::events::EventBus`、`event.read`、`GET /v1/events`。它是事件总线上的筛子（ADR 057），只留事件目录里标了“给外部 Agent”的（`user.request`、`agent.*`、`hearing.status`、`app.*`、游戏事件……，完整列表见 [工具服务](tool-service.md)）；游标 `ev1.<实例>.<序号>` 只在本实例有效，失效报错、不跳过。代码名还叫 `EventBus` | outbound event stream |
-| 输出 | 一套原子动作，每个只有一个名字：说一句、弹幕、卡片 / 一行字、发到游戏聊天、叫伙伴、问玩家。全 Kotone 只有一个说话队列 | 各有各的入口：伙伴的 `speak` 工具；自动化的 `say()`、`toast()`、`push()`、`chat()`、`ask()`；插件的 `Host::speak`、`Host::push`、`Host::send_to_game`。语音推送谁先说单独排（`kotone_agent::push_voice`） | output |
+| 对外事件流 | 给外部 Agent 的事件 | 工具服务里的有界事件流：`kotone_tools::events::EventBus`、`event.read`、`GET /v1/events`。它是事件总线上的筛子（ADR 057），只留事件目录里标了“给外部 Agent”的（`user.request`、`agent.*`、`say.*`、`hearing.status`、`app.*`、游戏事件……，完整列表见 [工具服务](tool-service.md)）；游标 `ev1.<实例>.<序号>` 只在本实例有效，失效报错、不跳过。代码名还叫 `EventBus` | outbound event stream |
+| 输出 | 一套原子动作，每个只有一个名字：说一句、弹幕、卡片 / 一行字、发到游戏聊天、叫伙伴、问玩家。全 Kotone 只有一个说话队列 | 说一句已经是一个名字 `say`（能力目录里一条：伙伴的工具、外部 Agent 的工具服务、插件的 `Host::say`，ADR 058），但各出口还走各自的交付；其余各有各的入口：自动化的 `say()`、`toast()`、`push()`、`chat()`、`ask()`；插件的 `Host::push`、`Host::send_to_game`。语音推送谁先说单独排（`kotone_agent::push_voice`） | output |
 | 听和看 | 语音识别、唤醒、截屏、OCR | `kotone-stt`、`kotone-ocr`、`kotone-platform-windows`（截图、进程回环录音）、`kotone_stt::hearing`、`apps/desktop/src-tauri/src/foundation/hearing/` | hearing and sight |
 | 入口 / 原语 / 方法 | 入口：地基给一件事起的名字，带权限、锁和回执，例如“发到游戏聊天”。原语：按键、打字、等待、检查前台。方法：插件提供的“这个游戏怎么做” | 入口：`SendToGame`、`GameChat`、`game_chat.send`（语音输入、伙伴、外部 Agent、自动化的 `chat()` 都经它）。方法现在叫“发法”：清单 `[[send_to_game]]`（`SendToGameSpec`）、`Plugin::send_to_game`、`ChatProvider`，只有英雄联盟登记了客户端聊天接口；没登记的游戏用本体的通用按键发法，聊天键和频道存在本体的游戏配置里（`profile.rs` 的 `open_chat_key`、`send_key`、`channels`） | entry / primitive / method |
 | 插件桥 | MCP 之上的一层薄库，插件进程经它发事件、读听和看、注册方法、声明共享资源 | 还没有 | plugin bridge |
@@ -143,6 +143,6 @@
 | 用户请求 / User request | `user.request`、`AgentRequests`、`areq_…` | `assistant.route = agent` 时玩家经 Kotone 发给外部 Agent 的原话；pending → claimed → replied / expired，十分钟有效 |
 | 助手去向 / Assistant route | `AssistantRoute`、`assistant.route` | 呼叫的话交给谁：`reminders`（默认，交给她；旧值名字沿用）或 `agent` |
 | 领取 / Claim | `agent.request.claim` | 外部 Agent 处理用户请求前声明归属，保证一条请求只处理一次 |
-| Agent 回复 / Agent reply | `agent.reply`、`deliveryId` | 外部 Agent 经 Kotone 用语音或弹幕对玩家说话；结果以 `agent.reply.delivered` / `failed` 事件给出 |
+| Agent 回复 / Agent reply | `say`（外部 Agent 用的参数 `requestId`、`outputs`、`wait`）、`deliveryId` | 外部 Agent 经 Kotone 用语音或弹幕对玩家说话（和她说一句是同一个能力，ADR 058）；结果以 `say.delivered` / `say.failed` 事件给出 |
 | 桌面宿主 / App host | `AppHost`、`DesktopHost` | 工具服务调用应用级能力的端口；`kotone-tools` 不依赖 Tauri |
 | 后台启动 / Background launch | `--background`、`kotone-cli app launch` | 只驻留托盘、不开窗口、不抢焦点，也不弹 UAC |

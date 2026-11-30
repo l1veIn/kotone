@@ -1540,6 +1540,48 @@ fn store_saves_lists_loads_and_deletes() {
     assert_eq!(store.current(), None);
 }
 
+/// 改了名的工具（ADR 058 第 2 期：她的 `speak` 并进 `say`）：存下来的对话读回来时，以前的调用和结果换成新名字（界面照
+/// 名字画“她说出口的话”，模型照它接着聊），参数和结果不动；别的工具不碰。
+#[test]
+fn stored_conversations_read_old_tool_names_as_the_new_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConversationStore::open(dir.path()).unwrap();
+    let mut c = store.create();
+    c.messages.push(user("几点了"));
+    c.messages.push(assistant(
+        "",
+        vec![
+            ToolCall {
+                id: "c1".into(),
+                name: "speak".into(),
+                arguments: r#"{"text":"三点"}"#.into(),
+            },
+            ToolCall {
+                id: "c2".into(),
+                name: "web.search".into(),
+                arguments: "{}".into(),
+            },
+        ],
+    ));
+    let mut said = tool("c1", "说完了");
+    if let Message::Tool { name, .. } = &mut said {
+        *name = "speak".into();
+    }
+    c.messages.push(said);
+    store.save(&mut c).unwrap();
+    let loaded = store.load(&c.id).unwrap().unwrap();
+    let Message::Assistant { tool_calls, .. } = &loaded.messages[1] else {
+        panic!("{:?}", loaded.messages[1]);
+    };
+    assert_eq!(tool_calls[0].name, "say");
+    assert_eq!(tool_calls[0].arguments, r#"{"text":"三点"}"#);
+    assert_eq!(tool_calls[1].name, "web.search");
+    let Message::Tool { name, content, .. } = &loaded.messages[2] else {
+        panic!("{:?}", loaded.messages[2]);
+    };
+    assert_eq!((name.as_str(), content.as_str()), ("say", "说完了"));
+}
+
 /// 后台任务的登记另存一个文件：对话文件里不写（主循环反复存对话也盖不掉它），旧对话没有这一项，删除时一起删。
 #[test]
 fn store_keeps_subagents_beside_the_conversation() {
@@ -2603,7 +2645,7 @@ async fn a_stop_tool_with_other_tools_or_an_error_keeps_going() {
 async fn a_step_moved_to_the_background_ends_a_voice_turn_only() {
     let voice = AgentLimits {
         stop_after_background: true,
-        ..stop_after(&["speak"])
+        ..stop_after(&["say"])
     };
     let model = FakeModel::new(vec![
         calls("", vec![call("c1", "moved", "{}")]),
@@ -2667,7 +2709,7 @@ async fn a_step_moved_to_the_background_ends_a_voice_turn_only() {
 async fn the_moved_mark_is_stored_on_the_message_not_guessed_from_content() {
     let voice = AgentLimits {
         stop_after_background: true,
-        ..stop_after(&["speak"])
+        ..stop_after(&["say"])
     };
     let model = FakeModel::new(vec![
         calls(

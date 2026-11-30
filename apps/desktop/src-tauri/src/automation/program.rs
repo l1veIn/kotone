@@ -52,6 +52,8 @@ pub(super) struct DesktopHost {
     tools: Vec<String>,
     /// 这段程序算谁（ADR 057）：按键、发到游戏聊天、`tool()` 都记成它（[`program_caller`]）。
     caller: Caller,
+    /// 绑定的窗口是哪个游戏（游戏配置 id，绑窗口时照它的进程名认一次）：`game_focused()` 照它读地基的“现在的状态”。
+    game: Option<String>,
 }
 
 /// 一次执行里的程序算谁：保存的自动化是 `Automation { id, 谁写的 }`（照定义上的 `createdBy`）；临时程序用执行记录 id，
@@ -69,6 +71,27 @@ fn program_caller(app: &AppHandle, run: &Run) -> Caller {
     }
 }
 
+/// 绑定的窗口是哪个游戏：照地基的“现在的状态”（`kotone.state`）认——绑窗口时它就是前台窗口，地基记着的在前台的那个
+/// 游戏就是它。地基没记着（游戏库不认识的游戏、只有通用配置的；刚开、游戏库还没报）时是 None。
+fn bound_game(session: &GameSession) -> Option<String> {
+    if !session.focused_now() {
+        return None;
+    }
+    kotone_core::catalog::state::board()
+        .playing()
+        .into_iter()
+        .find(|p| p.focused)
+        .map(|p| p.game)
+}
+
+/// `game_focused()`：绑的是哪个游戏从 `kotone.state` 认（`game`，可能没有），**在不在前台照这一刻绑定的窗口查**
+/// （`window_in_front`）——和以前一字不差：还是“绑定的这个窗口在前台”，没有地基记事件的那一拍延迟；地基没记着这个游戏时
+/// 也照窗口查。不拿地基记的 `focused` 当答案（它说的是“这个游戏有窗口在前台”，而且晚一拍）。
+fn focused(game: Option<&str>, window_in_front: impl Fn() -> bool) -> bool {
+    let _ = game;
+    window_in_front()
+}
+
 impl DesktopHost {
     pub(super) fn new(
         app: AppHandle,
@@ -78,6 +101,7 @@ impl DesktopHost {
     ) -> Self {
         let action = run.program().clone();
         let caller = program_caller(&app, run);
+        let game = session.as_ref().and_then(bound_game);
         Self {
             app,
             session,
@@ -89,6 +113,7 @@ impl DesktopHost {
             action,
             pushes: AtomicU32::new(0),
             caller,
+            game,
         }
     }
 
@@ -340,8 +365,9 @@ impl ScriptHost for DesktopHost {
         }
     }
 
+    /// 程序里的 `game_focused()`（ADR 058 第 2 期）：见 [`focused`]。
     fn game_focused(&self) -> bool {
-        self.focused_now()
+        focused(self.game.as_deref(), || self.focused_now())
     }
 
     fn key(&self, action: KeyAction, key: &str) -> Result<(), String> {
@@ -583,6 +609,16 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
+
+    /// ADR 058 第 2 期：`game_focused()` 认得出绑的是哪个游戏（`kotone.state`）也好、认不出也好，在不在前台都照这一刻绑定的
+    /// 窗口——地基记的“这个游戏在前台”晚一拍、说的也不是这一个窗口，不拿它当答案。
+    #[test]
+    fn game_focused_follows_the_bound_window_this_moment() {
+        for game in [Some("lol"), None] {
+            assert!(super::focused(game, || true), "{game:?}");
+            assert!(!super::focused(game, || false), "{game:?}");
+        }
+    }
 
     #[test]
     fn luma_of_black_white_and_red() {

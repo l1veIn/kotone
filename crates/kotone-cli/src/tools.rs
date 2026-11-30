@@ -52,7 +52,7 @@ pub enum ToolsCommand {
         #[arg(long)]
         request_id: Option<String>,
     },
-    /// 读取事件（Kotone → Agent 反向通道）：user.request、agent.*、hearing.status、app.* 等。
+    /// 读取事件（Kotone → Agent 反向通道）：user.request、agent.*、say.*、hearing.status、app.* 等。
     /// 不带 --follow 时输出一个信封；--follow 时逐行输出事件 JSON（JSON Lines），持续长轮询。
     Events {
         /// 上次返回的游标（只在同一实例内有效）
@@ -61,7 +61,7 @@ pub enum ToolsCommand {
         /// 无游标时的起点：oldest（缺省，取回仍保留的事件）/ latest（只要之后的新事件）
         #[arg(long)]
         from: Option<String>,
-        /// 类型过滤，逗号分隔；支持前缀 agent.*
+        /// 类型过滤，逗号分隔；支持前缀，如 agent.*、say.*
         #[arg(long)]
         types: Option<String>,
         /// 暂无新事件时最多等待的毫秒数（0-30000）

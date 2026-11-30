@@ -202,10 +202,10 @@ def main_conversation():
 
 
 def spoken(message):
-    """What she said aloud in one assistant step: the text of its `speak` calls (ADR 029 §8: only speak is spoken)."""
+    """What she said aloud in one assistant step: the text of its `say` calls (ADR 029 §8: only say is spoken)."""
     out = []
     for c in message.get("toolCalls", []) or []:
-        if c["name"] == "speak":
+        if c["name"] == "say":
             try:
                 out.append(json.loads(c["arguments"]).get("text", ""))
             except Exception:  # noqa: BLE001
@@ -214,28 +214,28 @@ def spoken(message):
 
 
 def turn_speech(messages):
-    """For the latest player turn: (spoken text, text shown only in the chat, speak tool results, what the player said).
-    Shown-only text is the reply body plus speak's `written`."""
+    """For the latest player turn: (spoken text, text shown only in the chat, say tool results, what the player said).
+    Shown-only text is the reply body plus say's `written`."""
     start = max(i for i, m in enumerate(messages) if m["role"] == "user" and m.get("source") != "agent-report")
     steps = [m for m in messages[start:] if m["role"] == "assistant"]
     said = " ".join(s for s in (spoken(m) for m in steps) if s)
     shown = [m.get("text", "").strip() for m in steps]
     for m in steps:
         for c in m.get("toolCalls", []) or []:
-            if c["name"] == "speak":
+            if c["name"] == "say":
                 try:
                     shown.append(json.loads(c["arguments"]).get("written", "").strip())
                 except Exception:  # noqa: BLE001
                     pass
     body = " ".join(s for s in shown if s)
-    # 交给后台、她自己没说话：Kotone 替她说了“交给我，好了告诉你”（ADR 029 第八节），不算漏调 speak；
+    # 交给后台、她自己没说话：Kotone 替她说了“交给我，好了告诉你”（ADR 029 第八节），不算漏调 say；
     # 慢的工具 3 秒没回来转到了后台（ADR 029 §一，结果里 background: true）也一样
     moved = any(m["role"] == "tool" and '"background":true' in (m.get("content") or "").replace(" ", "")
                 for m in messages[start:])
     if not said and (moved or any(c["name"] in ("agent.start", "agent.followup")
                                   for m in steps for c in m.get("toolCalls", []) or [])):
         said = "（交给后台）交给我，好了告诉你"
-    results = [m.get("content", "") for m in messages[start:] if m["role"] == "tool" and m.get("name") == "speak"]
+    results = [m.get("content", "") for m in messages[start:] if m["role"] == "tool" and m.get("name") == "say"]
     return said, body, results, messages[start].get("text", "")
 
 
@@ -261,7 +261,7 @@ def hang_up():
         wait_log(mark, r"call: ended", 10)
 
 
-# 这一轮说完了：她念完 speak（流式语音那一路结束）或 Kotone 替她说了“交给我”（ADR 033 以后没有“接着听”的日志了）
+# 这一轮说完了：她念完 say（流式语音那一路结束）或 Kotone 替她说了“交给我”（ADR 033 以后没有“接着听”的日志了）
 TURN_DONE = r"speech stream \(deepseek\): \d+ sentences, first audio Some|交给后台，先说"
 
 
@@ -334,7 +334,7 @@ def main():
         check("turn 1: answer spoken while written (stream log)", "speech stream (deepseek)" in log_since(mark))
         said, body, _, _ = turn_speech(main_conversation()["messages"])
         VOICE_TURNS.append(("1", said, body))
-        check("turn 1: she answered with speak", said, said)
+        check("turn 1: she answered with say", said, said)
         check("turn 1: listening on after she finished (the call is still open, ADR 033)", in_call())
 
         # 2. 不按键，在接着听的 8 秒里直接说
@@ -354,10 +354,10 @@ def main():
         messages = main_conversation()["messages"]
         calls = [c["name"] for m in messages if m["role"] == "assistant" for c in m.get("toolCalls", [])]
         check("turn 3: searched", "web.search" in calls, ",".join(calls[-3:]))
-        # 只念 speak 的字：一次 speak 一路（正文不念）
+        # 只念 say 的字：一次 say 一路（正文不念）
         start = max(i for i, m in enumerate(messages) if m["role"] == "user")
         speaks = [spoken(m) for m in messages[start:] if m["role"] == "assistant" and spoken(m)]
-        check("turn 3: one stream per speak call, the body is not spoken", len(streams) == len(speaks),
+        check("turn 3: one stream per say call, the body is not spoken", len(streams) == len(speaks),
               f"speak: {[s[:12] for s in speaks]}; streams {streams}")
         said, body, _, _ = turn_speech(messages)
         VOICE_TURNS.append(("3", said, body))
@@ -380,10 +380,10 @@ def main():
         said, body, results, _ = turn_speech(main_conversation()["messages"])
         VOICE_TURNS.append(("4", said, body))
         check("turn 4: the five points were written in the chat (not spoken)", len(body) > 80, body[:80])
-        check("turn 4: the speak result says what the player heard", any("玩家打断了" in r for r in results),
-              results[-1][:120] if results else "no speak result")
+        check("turn 4: the say result says what the player heard", any("玩家打断了" in r for r in results),
+              results[-1][:120] if results else "no say result")
 
-        # 5. 容易带出路径、网址的问题：只有 speak 的字念出来，路径和网址留在正文里
+        # 5. 容易带出路径、网址的问题：只有 say 的字念出来，路径和网址留在正文里
         for i, (question, keyword) in enumerate([("琴音的设置文件放在哪里", "设置文件"), ("DeepSeek 的官网是什么", "官网")]):
             time.sleep(9)
             guard()
@@ -441,12 +441,12 @@ def main():
             print("| " + " | ".join([name, *[(g or "-") for g in t.groups()]]) + " |")
         else:
             print(f"| {name} | (no voice-timing line) |")
-    print("\n| 回合 | 念出来的（speak） | 字数 | 只在聊天里的正文 |")
+    print("\n| 回合 | 念出来的（say） | 字数 | 只在聊天里的正文 |")
     print("| --- | --- | --- | --- |")
     for name, said, body in VOICE_TURNS:
-        print(f"| {name} | {said or '（没有 speak）'} | {len(said)} | {body[:60]} |")
+        print(f"| {name} | {said or '（没有 say）'} | {len(said)} | {body[:60]} |")
     missing = [n for n, said, _ in VOICE_TURNS if not said]
-    print(f"speak missing: {len(missing)}/{len(VOICE_TURNS)} voice turns {missing}")
+    print(f"say missing: {len(missing)}/{len(VOICE_TURNS)} voice turns {missing}")
     print("\ndone:", "ALL PASS" if all(ok for _, ok in RESULTS) else "SOME FAILED")
     return all(ok for _, ok in RESULTS)
 

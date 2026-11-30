@@ -485,7 +485,7 @@ impl StreamParser {
                     {
                         slot.2.push_str(args);
                         if !args.is_empty() && !slot.1.is_empty() {
-                            // 参数一段一段到：交出去好边生成边念 `speak`（ADR 029 第八节）。
+                            // 参数一段一段到：交出去好边生成边念 `say`（ADR 029 第八节）。
                             let name = names.local(&slot.1);
                             on_delta(Delta::ToolArgs {
                                 index,
@@ -687,7 +687,7 @@ mod stream_tests {
         };
         let mut parser = StreamParser::default();
         for line in [
-            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"speak","arguments":""}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"say","arguments":""}}]}}]}"#,
             r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"text\":\"好"}}]}}]}"#,
             r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"的\"}"}}]}}]}"#,
             r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
@@ -698,7 +698,7 @@ mod stream_tests {
         assert_eq!(seen.len(), 2, "空的参数片段不交出去");
         assert_eq!(
             seen[0],
-            (0, "c1".into(), "speak".into(), r#"{"text":"好"#.into())
+            (0, "c1".into(), "say".into(), r#"{"text":"好"#.into())
         );
         assert_eq!(seen[1].3, r#"的"}"#);
         assert!(!emitted.load(Ordering::Relaxed), "工具参数不影响出错重发");

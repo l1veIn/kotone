@@ -27,7 +27,7 @@ kotone-cli app quit                               # same as tray "Exit"; waits f
 
 ```sh
 kotone-cli tools list                             # what this instance implements, with readiness
-echo '{"text":"已经帮你查好了"}' | kotone-cli tools call agent.reply --args-file -
+echo '{"text":"已经帮你查好了"}' | kotone-cli tools call say --args-file -
 ```
 
 `tools call` prints an envelope `{ok, result | error}`. Use `--timeout-ms` (≤ 30000) for slow tools.
@@ -38,9 +38,9 @@ By default the assistant hotkey goes to Kotone's built-in agent 琴音. With `as
 
 1. Read: `kotone-cli tools events --follow --types user.request` (JSON Lines, long-polls) or `kotone-cli tools call agent.requests` with `{"status":"pending"}`.
 2. Claim before acting: `agent.request.claim` with `{"requestId":"areq_…","consumer":"<who you are>"}`. Another consumer gets `AGENT_REQUEST_CLAIMED` — then it is not yours. Requests expire after 10 minutes.
-3. Answer: `agent.reply` with `{"requestId":"areq_…","text":"…","outputs":["speech"|"danmaku"]}`. It returns `status: accepted` immediately and delivers in the background (after other output and after the microphone is free); the outcome arrives as `agent.reply.delivered` / `agent.reply.failed` events with the same `deliveryId`. Pass `"wait": true` only when you must block until it has been spoken.
+3. Answer: `say` with `{"requestId":"areq_…","text":"…","outputs":["speech"|"danmaku"]}`. It returns `status: accepted` immediately and delivers in the background (after other output and after the microphone is free); the outcome arrives as `say.delivered` / `say.failed` events with the same `deliveryId`. Pass `"wait": true` only when you must block until it has been spoken.
 
-Replies are heard or glanced at mid-game: one or two short spoken sentences, conclusion first. For long work, reply once briefly ("在查，稍等") and again when done — `agent.reply` may be called several times per request. Without `requestId` it is an unsolicited notice.
+Replies are heard or glanced at mid-game: one or two short spoken sentences, conclusion first. For long work, reply once briefly ("在查，稍等") and again when done — `say` may be called several times per request. Without `requestId` it is an unsolicited notice.
 
 ## Setting Kotone up for the user
 
@@ -81,7 +81,7 @@ An automation is a small sandboxed Luau program (or a delayed speak = a reminder
 
 ## Games
 
-- `kotone.state` — what Kotone is doing right now, read-only: `playing` (games running: `game`, `focused`, `phase`, `sinceUnixMs`), `hearing` (`ready`, who is `listening`); `working` and `plugins` are empty for now. Details of a game come from `game.state`.
+- `kotone.state` — what Kotone is doing right now, read-only: `playing` (games running: `game`, `focused`, `phase`, `match`, `sinceUnixMs`), `hearing` (`ready`, who is `listening`); `working` and `plugins` are empty for now. Details of a game come from `game.state`.
 - `game.list` — game profiles with `running`, `foreground`, windows, `allowAutomationInput`, `canLaunch`.
 - `game.focus {"profileId": "lol"}` (or `processName` / `titleContains`) — bring the game to the front before reading the screen, running an automation or typing.
 - `game.launch {"profileId": …}` — open it with the launch path the user set in the profile; **ask first**. `game.close {"profileId": …}` — a normal close request (the game may ask to confirm); **ask first**.
@@ -99,7 +99,7 @@ An automation is a small sandboxed Luau program (or a delayed speak = a reminder
 
 ## Events
 
-`kotone-cli tools events [--cursor C | --from oldest|latest] [--types user.request,agent.*,companion.*,automation.*,hearing.status,app.*,game.*,lol.*] [--wait-ms N] [--follow]`. Game events are here too: `game.*` (a game started / stopped / focused, its phase changed, a match started / ended) and the events plugins register as `<plugin id>.<name>` (`lol.*`, `cs2.*`, `genshin.*`…; `game.state` lists what each game can report); they carry `game` and, inside a match, `match`. Keep the returned cursor; a stale or expired cursor is an error (`EVENT_CURSOR_STALE` / `EVENT_CURSOR_EXPIRED`), never silently skipped — restart from `--from oldest` and dedupe by request ID.
+`kotone-cli tools events [--cursor C | --from oldest|latest] [--types user.request,agent.*,say.*,companion.*,automation.*,hearing.status,app.*,game.*,lol.*] [--wait-ms N] [--follow]`. Game events are here too: `game.*` (a game started / stopped / focused, its phase changed, a match started / ended) and the events plugins register as `<plugin id>.<name>` (`lol.*`, `cs2.*`, `genshin.*`…; `game.state` lists what each game can report); they carry `game` and, inside a match, `match`. Keep the returned cursor; a stale or expired cursor is an error (`EVENT_CURSOR_STALE` / `EVENT_CURSOR_EXPIRED`), never silently skipped — restart from `--from oldest` and dedupe by request ID.
 
 ## Isolation
 

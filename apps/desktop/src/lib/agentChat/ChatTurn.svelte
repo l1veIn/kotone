@@ -36,14 +36,14 @@
   const user = $derived(turn.user?.source === "agent-report" ? null : turn.user);
   const system = $derived(user?.source === "automation");
   const source = $derived(sourceLabel(user?.source));
-  // i18n-ignore-start：下面两处匹配的是后端写的字（自动化结果消息、speak 的结果“玩家打断了…”），不是界面文字
+  // i18n-ignore-start：下面两处匹配的是后端写的字（自动化结果消息、say 的结果“玩家打断了…”），不是界面文字
   /** 自动化结果：后端写给模型的说明里取出“自动化「…」已完成”这一句给人看。 */
   const systemText = $derived(user?.text.match(/自动化「[^」]*」[^。；）]*/)?.[0] ?? user?.text ?? "");
   const INTERRUPTED_MARK = "打断";
   // i18n-ignore-end
   const waiting = $derived(turn.active && !turn.blocks.some((b) => b.kind === "text" && b.streaming));
 
-  /** `speak` 的参数（ADR 029 第八节）：text 念出来，written 只显示在聊天里。参数还没写完时为空。 */
+  /** `say` 的参数（ADR 029 第八节）：text 念出来，written 只显示在聊天里。参数还没写完时为空。 */
   function speakArgs(args: string): { text: string; written: string } {
     try {
       const value = JSON.parse(args);
@@ -99,7 +99,7 @@
           <ThinkingBlock text={block.text} streaming={block.streaming} />
         {:else if block.kind === "text"}
           <div class="py-0.5" data-testid="agent-answer" data-streaming={block.streaming}><MessageMarkdown text={block.text} /></div>
-        {:else if block.kind === "tool" && block.tool.call.name === "speak"}
+        {:else if block.kind === "tool" && block.tool.call.name === "say"}
           {@const said = speakArgs(block.tool.call.arguments)}
           <!-- 她说出口的话：显示成一句话，不是工具卡片；只写不念的细节在下面 -->
           <p class="m-0 flex items-start gap-2 py-0.5 text-sm leading-[22px] text-foreground" data-testid="agent-spoken">

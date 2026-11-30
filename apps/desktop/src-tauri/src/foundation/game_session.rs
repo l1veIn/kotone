@@ -15,11 +15,8 @@ use std::time::Instant;
 
 use kotone_core::tools::{PhysicalRect, WindowIdentity, WindowInfo, WindowObserver};
 use kotone_platform_windows::inject;
-use kotone_platform_windows::window_tools::{GdiForegroundCapturer, WindowsWindowObserver};
+use kotone_platform_windows::window_tools::WindowsWindowObserver;
 use kotone_tools::image::RgbaImage;
-
-/// 截图像素上限（4K）。
-pub const MAX_CAPTURE_PIXELS: u64 = 3840 * 2160;
 
 /// 窗口还在不在：最多每隔这么久真正查一次。
 const ALIVE_INTERVAL_MS: u64 = 500;
@@ -104,9 +101,8 @@ impl GameSession {
     /// 等比缩小（图里的比例仍对应整个取景区域）。纯色画面按独占全屏报错。
     /// 返回（图像，取景区域的屏幕物理位置，截图提示）。
     pub fn capture_view(&self) -> Result<(RgbaImage, PhysicalRect, Vec<String>), String> {
-        let capture = GdiForegroundCapturer
-            .capture_foreground_view(&self.target, MAX_CAPTURE_PIXELS)
-            .map_err(|e| format!("截图失败：{e}"))?;
+        // 地基的截屏（ADR 058：只有一条路）
+        let capture = super::screen::view(&self.target)?;
         let image = capture.image;
         if image
             .warnings

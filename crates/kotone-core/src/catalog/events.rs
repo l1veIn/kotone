@@ -291,8 +291,8 @@ const KOTONE: &[(&str, &str, Fields)] = &[
         &[("requestId", "请求 id")],
     ),
     (
-        "agent.reply.delivered",
-        "外部 Agent 的回复交付了",
+        "say.delivered",
+        "外部 Agent 说的一句（say）交付了",
         &[
             ("deliveryId", "交付 id"),
             ("requestId", "回的是哪个请求"),
@@ -302,8 +302,8 @@ const KOTONE: &[(&str, &str, Fields)] = &[
         ],
     ),
     (
-        "agent.reply.failed",
-        "外部 Agent 的回复没交付成",
+        "say.failed",
+        "外部 Agent 说的一句（say）没交付成",
         &[
             ("deliveryId", "交付 id"),
             ("requestId", "回的是哪个请求"),
@@ -467,7 +467,7 @@ impl Default for EventCatalog {
 
 impl EventCatalog {
     /// 只有本体登记的：游戏中心的 `game.*`，加上 Kotone 自己发的 [`kotone_events`]（`automation.*`，工具服务和地基替外部
-    /// Agent 报的 `app.*`、`hearing.status`、`user.request`、`agent.*`、`model.download.*`……），后者都不能触发自动化。
+    /// Agent 报的 `app.*`、`hearing.status`、`user.request`、`agent.*`、`say.*`、`model.download.*`……），后者都不能触发自动化。
     /// 这些事的第一段都是保留名，第三方插件不能拿来当 id（外壳 `remote_plugins::check_new_id`）。
     ///
     /// 都给外部 Agent（ADR 057 第 2 期起游戏事件也能读到）；插件登记的给不给看 [`EventSpec::external`]。

@@ -162,7 +162,7 @@ test("the rule: bubble for simple things (push lines and her line together), the
     const her = (phase: string, text = "") => ({ revision: 1, phase, label: "", text, heard: "", askSeconds: null, askStartedMs: null, corner: "bottom-right" }) as never;
     const ask = (at: number): Msg => ({ role: "user", text: "放首歌", source: "voice", atMs: at });
     const say = (at: number, text: string, written = ""): Msg => ({ role: "assistant", text: "", atMs: at,
-      toolCalls: [{ id: `s${at}`, name: "speak", arguments: JSON.stringify({ text, written }) }] });
+      toolCalls: [{ id: `s${at}`, name: "say", arguments: JSON.stringify({ text, written }) }] });
     const tool = (at: number, name: string): Msg => ({ role: "assistant", text: "", atMs: at, toolCalls: [{ id: `t${at}`, name, arguments: "{}" }] });
     const answer = (at: number, text: string): Msg => ({ role: "assistant", text, atMs: at });
     const card = (at: number): Msg[] => [tool(at, "lol.scout"), { role: "tool", callId: `t${at}`, name: "lol.scout", content: "{}", isError: false, untrusted: true, atMs: at + 1,
@@ -603,7 +603,7 @@ test("mini chat: her voice turn starts as a bubble and switches to the mini chat
     const t = window.floatingTest;
     await t.agent({ kind: "appended", message: { role: "tool", callId: "t1", name: "music.play", content: '{"status":"ok"}', isError: false, untrusted: false, atMs: now + 3_000 } });
     await t.agent({ kind: "appended", message: { role: "assistant", text: "", atMs: now + 3_500,
-      toolCalls: [{ id: "t2", name: "speak", arguments: '{"text":"放了，晴天。"}' }] } }); // i18n-ignore
+      toolCalls: [{ id: "t2", name: "say", arguments: '{"text":"放了，晴天。"}' }] } }); // i18n-ignore
     await t.her({ revision: 32, phase: "speaking", label: "琴音", text: "放了，晴天。" }); // i18n-ignore
   }, now);
   await expect(tool).toHaveAttribute("data-tool-status", "completed");

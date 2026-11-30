@@ -11,7 +11,7 @@
 //!   （设置页或 `kotone-cli ocr install --model <id>` 安装，每次调用重新校验，安装后无需重启）；
 //!   DeepSeek 在线后端在 OCR 清单里绑定连接（旧的 `toolService.ocr.deepseekConnectionId`
 //!   仍然有效）后才就绪，API key 来自系统凭据库。本地与在线互不降级。
-//! - 应用级工具（`app.*`、`runtime.*`、`agent.reply`、`assistant.submit`）经 [`DesktopHost`]
+//! - 应用级工具（`app.*`、`runtime.*`、`say`、`assistant.submit`）经 [`DesktopHost`]
 //!   调用桌面能力；助手入口在 `assistant.route = agent` 时经 [`submit_user_request`] 把原文
 //!   转交 Agent；运行时相位变化经 [`publish`] 发布到事件总线。
 //! - 配置类工具（设置、模型、连接、profile、热键、系统、历史、诊断）经 `invoke` 交给
@@ -29,7 +29,7 @@ use tauri::{AppHandle, Manager};
 use kotone_core::log;
 use kotone_core::ocr::OcrBackend;
 use kotone_platform_windows::tool_host::WindowsToolHost;
-use kotone_platform_windows::window_tools::{GdiForegroundCapturer, WindowsWindowObserver};
+use kotone_platform_windows::window_tools::WindowsWindowObserver;
 use kotone_tools::artifacts::SystemClock;
 use kotone_tools::host::{AppHost, HostFuture, HostInvokeFuture, ReplyOutput};
 use kotone_tools::{discovery, RunningToolService, ServiceDeps, ToolService};
@@ -58,7 +58,8 @@ pub fn start(app: &AppHandle, enabled: bool) {
             instance_id: kotone_tools::ids::new_id("inst"),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             observer: Arc::new(WindowsWindowObserver),
-            capturer: Arc::new(GdiForegroundCapturer),
+            // 地基的截屏（ADR 058：只有一条路；外部 Agent 的照旧严格）
+            capturer: Arc::new(crate::foundation::screen::ScreenCapturer),
             local_model_phase: Arc::new(move || {
                 phase_app
                     .try_state::<hearing::HearingManager>()

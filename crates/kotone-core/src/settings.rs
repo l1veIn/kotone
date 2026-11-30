@@ -915,6 +915,8 @@ pub fn load_from_with_diagnostic(path: &Path) -> SettingsLoadResult {
     };
     settings.assistant.normalize_voices();
     migrate_legacy_engine_ids(&mut settings);
+    // 改了名的工具（ADR 058 第 2 期，ADR 072 的对照表）：玩家给旧名字设的权限规则跟到新名字上
+    crate::upgrade::settings(&mut settings);
     settings.post_processing.normalize_active_id();
     // 快捷指令搬进热键表（ADR 040 第 3 期）：表里没有这个 id 的加进去，有的以表为准；再照表写回旧字段
     settings.adopt_quick_messages_on_load();
@@ -1544,6 +1546,22 @@ mod tests {
 
     /// 放歌搬进插件（ADR 038 第 4 步）：旧的 `music` 段搬进 `plugins.music.settings`，左侧栏的 `music`
     /// 换成 `plugin:music`；新字段已经有了的不覆盖。
+    /// ADR 058 第 2 期（ADR 072 的对照表）：她的 `speak` 并进了 `say`，玩家给 `speak` 设的权限规则跟到 `say` 上。
+    #[test]
+    fn permission_rules_for_renamed_tools_follow_the_new_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"agent":{"permissions":{"rules":{"speak":"deny","web.search":"ask"}}}}"#,
+        )
+        .unwrap();
+        let rules = load_from(&path).agent.permissions.rules;
+        assert_eq!(rules.get("say"), Some(&crate::agent::Rule::Deny));
+        assert!(!rules.contains_key("speak"));
+        assert_eq!(rules.get("web.search"), Some(&crate::agent::Rule::Ask));
+    }
+
     #[test]
     fn admin_prompt_revision_is_a_new_field_and_old_answers_are_kept() {
         // ADR 044 D1：旧配置没有 adminPromptRevision = 0（还没用新说法问过）；写过的 runAsAdminOnStart 照原样读，

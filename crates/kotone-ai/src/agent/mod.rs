@@ -382,7 +382,7 @@ pub enum Delta<'a> {
     /// 推理内容（思考过程）。
     Thought(&'a str),
     /// 工具调用参数（原始 JSON 文本）的一段：第 `index` 个调用，`id`、`name` 是到目前为止拼出来的。
-    /// 用来边生成边念 `speak` 的字（ADR 029 第八节）；不支持的服务商不发。
+    /// 用来边生成边念 `say` 的字（ADR 029 第八节）；不支持的服务商不发。
     ToolArgs {
         index: usize,
         id: &'a str,
@@ -498,7 +498,7 @@ pub struct AgentLimits {
     /// 不执行，按步数上限结束。None = 照旧，到上限直接停。
     pub final_step_prompt: Option<String>,
     /// 一步里只调用了这些工具、而且都成功时，执行完就结束这一轮，不再调用模型
-    /// （照 OpenAI Agents SDK `StopAtTools`；语音回合的 `speak`，ADR 029 第八节）。
+    /// （照 OpenAI Agents SDK `StopAtTools`；语音回合的 `say`，ADR 029 第八节）。
     pub stop_after: Vec<String>,
     /// 转到后台的调用（[`ToolOutcome::background`]）也按 `stop_after` 里的工具算：语音回合里慢的工具转走了，
     /// 这一轮就结束、接着听（ADR 029 §一）。打字时不算，模型接着写一句“好了告诉你”。

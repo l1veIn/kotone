@@ -258,9 +258,9 @@ def main():
         if got:
             _, msgs = got
             tools = [c["name"] for m in msgs if m["role"] == "assistant" for c in m.get("toolCalls", [])]
-            # 游戏里的一轮用 speak 开口（ADR 029 §八），正文可能是空的
+            # 游戏里的一轮用 say 开口（ADR 029 §八），正文可能是空的
             spoken = [json.loads(c["arguments"]).get("text", "") for m in msgs if m["role"] == "assistant"
-                      for c in m.get("toolCalls", []) if c["name"] == "speak"]
+                      for c in m.get("toolCalls", []) if c["name"] == "say"]
             said = " / ".join(spoken) or next((m.get("text", "") for m in reversed(msgs)
                                                if m["role"] == "assistant" and m.get("text")), "")
             check("G2: she used lol.scout and said something", "lol.scout" in tools and said, f"{tools}: {said[:160]}")

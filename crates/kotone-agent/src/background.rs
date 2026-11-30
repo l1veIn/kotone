@@ -7,12 +7,12 @@
 //! - 主会话（和玩家说话的那段）里，权限过了、工具开始执行时计时；[`WINDOW`] 内做完照常返回；
 //! - 没做完：这一轮不再等它。宿主把它登记成一件后台的事（和 `agent.start` 派出去的同一套卡片、交回），
 //!   给模型的结果是“转到后台了，做完会交回”（[`moved_result`]）；语音回合这一步就结束、接着听
-//!   （`AgentLimits::stop_after_background`），这一步没 `speak` 时 Kotone 念预先合成的
+//!   （`AgentLimits::stop_after_background`），这一步没 `say` 时 Kotone 念预先合成的
 //!   “交给我，好了告诉你”（[`HandoffLine`]）；
 //! - 工具在后台接着跑完，宿主照子代理做完的方式交回主会话（先存盘再交回、空闲时插一条带名字的“完成”消息
 //!   并唤醒主会话说一句）；被停下（Esc、“停下”、卡片上的停止）就不交回。
 //!
-//! 不计时的（登记时标 `ToolEntry::own_wait`，本来就要等）：`speak`（念完才返回）、`reply.ask`（等玩家回答）、
+//! 不计时的（登记时标 `ToolEntry::own_wait`，本来就要等）：`say`（念完才返回）、`reply.ask`（等玩家回答）、
 //! `connections.request_key`（等玩家粘贴 Key）、`agent.start` / `agent.followup`（自己有等待窗口，
 //! [`crate::subagents::sync_window`]）。等玩家确认权限的时间也不算（计时从执行开始）。
 //! 后台的子代理不计时（它们本来就在后台）。
@@ -120,7 +120,7 @@ pub fn finished(outcome: &ToolOutcome) -> (SubagentStatus, String) {
 }
 
 /// 语音回合里“交给我，好了告诉你”什么时候由 Kotone 替她说（一轮一份，按步更新）。
-/// 一步里只要有 `speak` 就不替她说（她自己说了）；一步里最多说一次。
+/// 一步里只要有 `say` 就不替她说（她自己说了）；一步里最多说一次。
 #[derive(Debug, Default)]
 pub struct HandoffLine {
     spoke: bool,
@@ -128,10 +128,10 @@ pub struct HandoffLine {
 }
 
 impl HandoffLine {
-    /// 模型这一步要调用的工具（执行前）。交给了后台（`agent.start` / `agent.followup`）、却没有 `speak`：
+    /// 模型这一步要调用的工具（执行前）。交给了后台（`agent.start` / `agent.followup`）、却没有 `say`：
     /// 返回 true，马上说（不等派活的结果）。
     pub fn on_step(&mut self, calls: &[ToolCall]) -> bool {
-        self.spoke = calls.iter().any(|c| c.name == crate::catalog::TOOL_SPEAK);
+        self.spoke = calls.iter().any(|c| c.name == crate::catalog::TOOL_SAY);
         self.said = !self.spoke
             && calls
                 .iter()
@@ -139,7 +139,7 @@ impl HandoffLine {
         self.said
     }
 
-    /// 这一步里有个工具超过 [`WINDOW`] 转到后台了：这一步没 `speak`、也还没说过，返回 true（说一次）。
+    /// 这一步里有个工具超过 [`WINDOW`] 转到后台了：这一步没 `say`、也还没说过，返回 true（说一次）。
     pub fn on_moved(&mut self) -> bool {
         if self.spoke || self.said {
             return false;
@@ -358,19 +358,19 @@ mod tests {
 
     #[test]
     fn the_handoff_line_is_said_once_and_only_when_she_did_not_speak() {
-        // 交给后台、没 speak：马上说；同一步里再转走一个工具不再说
+        // 交给后台、没 say：马上说；同一步里再转走一个工具不再说
         let mut line = HandoffLine::default();
         assert!(line.on_step(&[call("agent.start")]));
         assert!(!line.on_moved());
-        // 和 speak 一起：不说
-        assert!(!line.on_step(&[call("agent.start"), call("speak")]));
+        // 和 say 一起：不说
+        assert!(!line.on_step(&[call("agent.start"), call("say")]));
         assert!(!line.on_moved());
         assert!(!line.on_step(&[call("web.search")]));
-        // 慢的工具转走了、这一步没 speak：说一次
+        // 慢的工具转走了、这一步没 say：说一次
         assert!(line.on_moved());
         assert!(!line.on_moved());
         // 下一步重新算
-        assert!(!line.on_step(&[call("lol.scout"), call("speak")]));
+        assert!(!line.on_step(&[call("lol.scout"), call("say")]));
         assert!(!line.on_moved());
         assert!(line.on_step(&[call("agent.followup")]));
     }

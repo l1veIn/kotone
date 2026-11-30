@@ -17,8 +17,9 @@ use kotone_core::catalog::{Block, Capability, CapabilityCatalog, Exit, Route};
 use serde_json::{json, Map, Value};
 
 pub const TOOL_FIND: &str = "tools.find";
-/// 对玩家说一句话：只有这里的字会被念出来（ADR 029 第八节）；模型的正文只进聊天。
-pub const TOOL_SPEAK: &str = "speak";
+/// 对玩家说一句话：只有这里的字会被念出来（ADR 029 第八节）；模型的正文只进聊天。地基的输出 `say`（ADR 058 第 2 期，
+/// 以前她的叫 `say`）：名字、说明和参数登记在能力目录里（`kotone_tools::catalog`），她这一头经 [`crate::port::BuiltinHost::say`]。
+pub const TOOL_SAY: &str = kotone_tools::catalog::TOOL_SAY;
 /// 在屏幕上显示一句弹幕（后台任务用，例如同传；后台不能开口）。
 pub const TOOL_DANMAKU: &str = "danmaku";
 pub const TOOL_REMIND: &str = "reminder.create";
@@ -99,9 +100,9 @@ pub const SERVICE_MAIN: &[&str] = &[
 
 /// 子代理不能用的工具（其余全部能用）。照 Codex：`request_user_input` 只有主线程能用、子代理不能再派
 /// 子代理；照 Hermes `DELEGATE_BLOCKED_TOOLS`：不能直接对玩家开口、不能改人格。
-/// 后台不能开口：没有 `speak`，要在屏幕上给玩家看一句用 `danmaku`（ADR 029 第三、八节）。
+/// 后台不能开口：没有 `say`，要在屏幕上给玩家看一句用 `danmaku`（ADR 029 第三、八节）。
 pub const SUBAGENT_EXCLUDED: &[&str] = &[
-    TOOL_SPEAK,
+    TOOL_SAY,
     TOOL_AGENT_START,
     TOOL_AGENT_FOLLOWUP,
     TOOL_AGENT_LIST,
@@ -254,8 +255,8 @@ pub fn group_of(name: &str) -> &'static str {
     let prefix = name.split('.').next().unwrap_or(name);
     match prefix {
         "tools" => "meta",
-        "speak" | "danmaku" | "reply" | "reminder" | "game_chat" | "game" | "companion"
-        | "chat" | "voice_chat" | "voice" => "game",
+        "say" | "danmaku" | "reply" | "reminder" | "game_chat" | "game" | "companion" | "chat"
+        | "voice_chat" | "voice" => "game",
         "memory" | "skill" | "soul" | "session" | "roles" | "agent" => "meta",
         "window" | "screen" | "image" | "artifact" | "ocr" => "screen",
         "automation" | "saved" => "automation",
@@ -306,15 +307,6 @@ pub fn builtin_capabilities() -> Vec<Capability> {
             json!({"type": "object", "additionalProperties": false, "required": ["question"], "properties": {
                 "question": {"type": "string", "minLength": 1, "maxLength": 120, "description": "要问的话，口语、简短"},
                 "waitSeconds": {"type": "integer", "minimum": 3, "maximum": 15, "description": "问完等玩家开口的秒数，缺省 8"}
-            }}),
-            &["speaks-or-shows-text"],
-        ),
-        own(
-            TOOL_SPEAK,
-            "对玩家说话：text 会被原样念出来（只有这里的字会念，你的回复正文只显示在聊天窗口）。一两句口语，像打电话一样；说名字不说路径，网址只说网站名，不念代码、命令和编号，不用列表、Markdown 和表情。要讲的多时 text 只说一句结论，详细内容（步骤、要点、完整出装）写在 written 里：只显示在聊天窗口、不念。这一步只调用 speak 时，说完这一轮就结束（没有下一步），所以要写的细节一定放进 written。",
-            json!({"type": "object", "additionalProperties": false, "required": ["text"], "properties": {
-                "text": {"type": "string", "minLength": 1, "maxLength": 300, "description": "念出来的话"},
-                "written": {"type": "string", "maxLength": 4000, "description": "可选：只显示在聊天窗口、不念的详细内容"}
             }}),
             &["speaks-or-shows-text"],
         ),
@@ -571,7 +563,7 @@ fn own(name: &str, description: &str, parameters: Value, effects: &[&str]) -> Ca
 /// 返回）。工具服务里的看 [`SERVICE_MAIN`]，插件的看 `ToolSpec::instant`，已保存的自动化总是给。
 const MAIN_OWN: &[&str] = &[
     TOOL_ASK,
-    TOOL_SPEAK,
+    TOOL_SAY,
     TOOL_REMIND,
     TOOL_SCREEN_AT_SPEECH,
     crate::body::TOOL_GAME_CHAT,
@@ -589,7 +581,7 @@ const MAIN_OWN: &[&str] = &[
 /// （或被打断）才返回、等玩家在窗口里粘贴 Key（最多 5 分钟）、自己有等待窗口（交给后台：打字 4 秒、语音不等）。
 const OWN_WAIT: &[&str] = &[
     TOOL_ASK,
-    TOOL_SPEAK,
+    TOOL_SAY,
     TOOL_REQUEST_KEY,
     TOOL_AGENT_START,
     TOOL_AGENT_FOLLOWUP,
@@ -603,12 +595,14 @@ fn entry_of(cap: &Capability) -> ToolEntry {
         Route::Body => Source::Body,
         Route::Exec => Source::Exec,
         Route::Companion if name == TOOL_FIND => Source::Meta,
-        Route::Companion => Source::Builtin,
+        // 地基的输出（`say`）：她这一头照她的内置动作念
+        Route::Companion | Route::Output => Source::Builtin,
     };
     ToolEntry {
         name: cap.name.clone(),
-        description: cap.description.clone(),
-        parameters: normalize_schema(&cap.input),
+        // 她看到的说明和参数（第 2 期合并的 `say` 各出口各给各的，ADR 061 统一参数以前的过渡）
+        description: cap.description_for(Exit::Companion).to_string(),
+        parameters: normalize_schema(cap.input_for(Exit::Companion)),
         side_effects: cap.side_effects.clone(),
         group: group_of(name),
         source,
@@ -621,7 +615,7 @@ fn entry_of(cap: &Capability) -> ToolEntry {
 /// 她的清单里的顺序（和以前一样）：她自己的和本体的在前，工具服务的在中间，命令文件和浏览器最后。
 fn section(route: Route) -> u8 {
     match route {
-        Route::Companion | Route::Body => 0,
+        Route::Companion | Route::Body | Route::Output => 0,
         Route::ToolService | Route::Host => 1,
         Route::Exec => 2,
     }
@@ -821,6 +815,15 @@ impl Catalog {
         let mut mine: Vec<&Capability> = catalog.for_exit(Exit::Companion).collect();
         mine.sort_by_key(|c| section(c.route));
         let mut entries: Vec<ToolEntry> = mine.into_iter().map(entry_of).collect();
+        // 地基的输出（`say`）排在她以前 `speak` 的位置：问玩家（`reply.ask`）后面
+        if let (Some(say), Some(ask)) = (
+            entries.iter().position(|e| e.name == TOOL_SAY),
+            entries.iter().position(|e| e.name == TOOL_ASK),
+        ) {
+            let entry = entries.remove(say);
+            let ask = if say < ask { ask - 1 } else { ask };
+            entries.insert(ask + 1, entry);
+        }
         entries.extend(plugin_entries(plugins));
         // 已保存的自动化的副作用要查它调的工具（ADR 046 D5）：拿前面这些条目查
         let saved: Vec<ToolEntry> = saved

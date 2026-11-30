@@ -50,6 +50,7 @@ pub mod settings_guide;
 pub mod speech;
 pub mod stt_ids;
 pub mod tools;
+pub mod upgrade;
 pub mod usage;
 pub mod voice_vendor;
 pub mod wav;

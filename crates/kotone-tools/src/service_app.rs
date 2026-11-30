@@ -1,5 +1,5 @@
 //! 应用级工具：生命周期（`app.*`、`runtime.*`）、事件读取（`event.read` 与 `GET /v1/events`）、
-//! Agent 请求（`agent.requests`、`agent.request.claim`）、回复（`agent.reply`）与助手提交
+//! Agent 请求（`agent.requests`、`agent.request.claim`）、回复（`say`）与助手提交
 //! （`assistant.submit`）。是 `service` 的子模块，可访问服务私有状态。
 //!
 //! - 宿主动作（启停运行时、交付回复、助手提交）在工作线程上以当前 tokio 运行时等待，
@@ -432,8 +432,8 @@ impl ToolService {
         })
     }
 
-    /// `agent.reply` 默认模式：受理后立即返回，在后台交付（与其他输出互斥排队），
-    /// 完成后发布 `agent.reply.delivered` / `agent.reply.failed`（带 deliveryId）。
+    /// `say` 默认模式：受理后立即返回，在后台交付（与其他输出互斥排队），
+    /// 完成后发布 `say.delivered` / `say.failed`（带 deliveryId）。
     /// 服务关闭时丢弃交付 future（宿主随之停止播报、收起弹幕）。
     fn accept_reply(
         &self,
@@ -480,11 +480,11 @@ impl ToolService {
                 };
                 let data = match result {
                     Ok(receipt) => (
-                        "agent.reply.delivered",
+                        "say.delivered",
                         json!({"deliveryId": task_id, "requestId": task_request, "text": text, "receipt": receipt, "deliverMs": ms_since(started)}),
                     ),
                     Err(message) => (
-                        "agent.reply.failed",
+                        "say.failed",
                         json!({"deliveryId": task_id, "requestId": task_request, "code": ErrorCode::HostActionFailed.as_str(), "message": message}),
                     ),
                 };
@@ -598,7 +598,7 @@ impl ToolService {
                     Ok(json!({"request": request, "newlyClaimed": newly}))
                 })
             }
-            catalog::TOOL_AGENT_REPLY => {
+            catalog::TOOL_SAY => {
                 let args: ReplyArgs = parse_args(arguments)?;
                 let text = args.text.trim().to_string();
                 if text.is_empty() || text.chars().count() > MAX_REPLY_TEXT {
@@ -641,7 +641,7 @@ impl ToolService {
                     Ok(receipt) => receipt,
                     Err(error) => {
                         self.publish_event(
-                            "agent.reply.failed",
+                            "say.failed",
                             json!({"requestId": args.request_id, "code": error.code, "message": error.message}),
                         );
                         return Err(error);
@@ -661,7 +661,7 @@ impl ToolService {
                         None => None,
                     };
                     service.publish_event(
-                        "agent.reply.delivered",
+                        "say.delivered",
                         json!({"deliveryId": delivery_id, "requestId": request_id, "text": text, "receipt": receipt, "deliverMs": deliver_ms}),
                     );
                     Ok(json!({

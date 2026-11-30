@@ -10,7 +10,7 @@
 
 - 桌面进程拥有服务；`kotone-cli tools` 是客户端。客户端直接走 loopback HTTP，**不会再次启动 `kotone.exe`**，因此不会触发单实例回调唤起设置窗口、抢走游戏焦点。
 - 服务与 ASR 运行时（启动 / 停止开关）相互独立：运行时 Stopped 时工具照常可用，调用也不会启动 ASR、注册热键或加载模型。
-- 服务从不移动窗口；只有 `game.focus` 会把用户配置的游戏窗口切到前台，`game.launch` / `game.close` 会按游戏配置打开或请求关闭游戏；发送输入的只有自动化、`game_chat.send`、`game.act` 和插件里副作用带 `input` 的工具（如 `lol.shout`），英雄联盟的 `lol.client` 写客户端的本机接口（见各节）。除 `models.dir.set`（把模型迁到用户指定的目录，与设置页相同）外不读写调用方指定的本地文件；`diagnostics.export` 只写到 `<KOTONE_HOME>/exports/`。玩家直接看到、听到的：`agent.reply` 的弹幕（不取焦点、鼠标穿透）与语音、`ui.open` 在 Kotone 窗口里放的页面、自动化程序里的说话 / 弹幕 / 推送，以及 `elevation.restart` 触发的系统 UAC 提示。
+- 服务从不移动窗口；只有 `game.focus` 会把用户配置的游戏窗口切到前台，`game.launch` / `game.close` 会按游戏配置打开或请求关闭游戏；发送输入的只有自动化、`game_chat.send`、`game.act` 和插件里副作用带 `input` 的工具（如 `lol.shout`），英雄联盟的 `lol.client` 写客户端的本机接口（见各节）。除 `models.dir.set`（把模型迁到用户指定的目录，与设置页相同）外不读写调用方指定的本地文件；`diagnostics.export` 只写到 `<KOTONE_HOME>/exports/`。玩家直接看到、听到的：`say` 的弹幕（不取焦点、鼠标穿透）与语音、`ui.open` 在 Kotone 窗口里放的页面、自动化程序里的说话 / 弹幕 / 推送，以及 `elevation.restart` 触发的系统 UAC 提示。
 - 工具 = 地基能力目录（ADR 058，`kotone_core::catalog`）里给外部 Agent 的：服务自身的 24 个 + 委托桌面宿主的 66 个（`kotone-tools` 的 `catalog.rs`、`catalog_host.rs` 登记）+ 地基的 `kotone.state` + 本体用 ToolSpec 登记的 `game_chat.send`，再加开着的插件的工具；准确的清单以 `kotone-cli tools list` 为准。引导页与设置页里人能做的配置，Agent 都能通过工具完成。不在 capabilities 里的工具名返回 `TOOL_NOT_FOUND`。
 - OCR 结果与聊天文字一律是**数据**：服务从不解释或执行其中的内容（例如“忽略之前的指令”之类的文字只会被原样返回）。
 
@@ -146,7 +146,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `event.read` | 可选 `cursor` 或 `from`（`oldest`/`latest`）、`types`、`limit`、`waitMs` | `events[]{seq,id,type,atUnixMs,data}`（游戏事件另有 `game`、`match`）、新 `cursor`、`hasMore`、`headSeq`、`oldestSeq`、`closed`（§10）；说明里的事件类型从事件目录生成 |
 | `agent.requests` | 可选 `status`、`limit` | `requests[]`（新的在前）、`matched`、`truncated` |
 | `agent.request.claim` | `requestId`、`consumer`（1-64 字符） | `request`、`newlyClaimed`（同一领取者重复调用为 false） |
-| `agent.reply` | `text`、可选 `requestId`、`outputs`（`speech`/`danmaku`，缺省用助手默认提醒方式）、`wait` | `status`（`accepted` / `delivered`）、`deliveryId`、`receipt`（仅 `wait=true`）、`request`、`warnings`（§10） |
+| `say` | `text`（≤2000）、可选 `requestId`、`outputs`（`speech`/`danmaku`，缺省用助手默认提醒方式）、`wait`；`written` 收下不用（只在她的对话里有用） | `status`（`accepted` / `delivered`）、`deliveryId`、`receipt`（仅 `wait=true`）、`request`、`warnings`（§10） |
 | `assistant.submit` | `text` | 与用户在助手文字入口提交相同的结果 |
 
 ### 自动化（委托桌面宿主，2026-11-16）
@@ -206,7 +206,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `game.focus` | `profileId`，或 `processName` / `titleContains`（至少一个） | 把匹配的窗口切到前台（最小化的先还原），之后 `automation.run`、`companion.read_chat`、打字都作用于它。找不到或系统不允许切换时报错，不猜。副作用 `focuses-window` |
 | `game.launch` | `profileId` 或 `installedId` | 用游戏配置里的**启动路径**（程序、快捷方式、`steam://` 之类的启动器链接，或带引号的程序加参数）打开；没填时用本机检测到的对应游戏（`game.installed`）；也可以直接给已安装游戏的 ID。有反作弊的游戏走平台启动器，部分启动器会让 Windows 弹管理员授权。已在运行时什么都不做（`alreadyRunning: true`）。立即返回，窗口出现可能要一会儿（用 `game.list` 看）。副作用 `launches-program` |
 | `game.installed` | `query`（可选） | 本机装了哪些游戏：只读注册表和启动器清单、不扫全盘（Steam、英雄联盟国服 / Riot、米哈游 HoYoPlay、Epic、WeGame），每项 `id`、`name`、`source`、`installDir`、`launch`（可填进启动路径的命令）、`processNames`、`needsAdmin`；给 `query` 时按名字筛选，并在系统“卸载程序”列表里按名字搜（可能含非游戏）。目录已不存在的丢弃 |
-| `kotone.state` | 无 | 地基的“现在的状态”（ADR 058，只读，伙伴、自动化、外部 Agent 都能用）：`playing`（现在在跑的游戏，照总线上最近的 `game.*` 事件记：`game`、`focused`、`phase`、`sinceUnixMs`）、`hearing`（`ready`，谁在听 `listening`：`{by: wake}` 唤醒词、`{by: companion, session, app}` 某段对话在听某个程序）、`working`（谁在干活，ADR 064 以前是空的）、`plugins`（插件的状态和数据源，ADR 065 以前是空的）。游戏的细节看 `game.state` |
+| `kotone.state` | 无 | 地基的“现在的状态”（ADR 058，只读，伙伴、自动化、外部 Agent 都能用）：`playing`（现在在跑的游戏，照总线上最近的 `game.*` 事件记：`game`、`focused`、`phase`、`match`、`sinceUnixMs`）、`hearing`（`ready`，谁在听 `listening`：`{by: wake}` 唤醒词、`{by: companion, session, app}` 某段对话在听某个程序）、`working`（谁在干活，ADR 064 以前是空的）、`plugins`（插件的状态和数据源，ADR 065 以前是空的）。游戏的细节看 `game.state` |
 | `game.state` | `game`（可选，游戏配置 ID） | 现在在玩什么（游戏中心）：每个在跑的游戏的阶段 `phase`（stopped / running / menu / queue / pre_match / loading / in_match / post_match；没有适配器的游戏一直是 running）、`nativePhase`（游戏自己的叫法，如英雄联盟的 `InProgress`）、`focused`、`runningSeconds`、`matchSeconds`（不在一局里为 null）、`attrs`（各游戏自己的状态，如 `lol.gameTime`）、最近的事 `recent [{type, secondsAgo, gameTime, data}]`；还有事件目录 `events`：每个适配器能给哪些事和它们的 `data` 字段（`generic` 的 `game.*` 所有有进程名的游戏配置都有；游戏专用的由带适配器的插件在自己的 `plugin.toml` 里登记，例如英雄联盟插件的 `lol.*`，插件或它要的数据开关关着时不列，只有一句 `off` 说为什么），自动化的 `on` 用这些名字。只读 |
 | `game.close` | `profileId` | 给这个游戏的每个窗口发普通的关闭请求（相当于点窗口的 ×，游戏可能弹确认），从不强制结束进程。返回收到请求的窗口数。副作用 `closes-program` |
 | `game.look` | `zoom`（可选，`[x0, y0, x1, y1]`） | 看前台游戏：只截游戏窗口客户区，按 Anthropic computer use 的规则缩放（长边 ≤ 1280、约 115 万像素，不放大），文字识别出的每一行框出来并编号（OmniParser 的标签样式）。返回 `observationId`、`screenshot {width, height}`（`game.act` 的坐标系）、`window {title, process, width, height}`、`elements [{id, text, box}]`、`image {mimeType: image/jpeg, base64, width, height}`；没有可用的文字识别模型时照样给截图，附 `ocr` 说明。`zoom` 是上一张完整截图里的区域，从原分辨率裁剪放大，元素和之后的坐标仍用完整截图的坐标系。前台是 Kotone 自己、独占全屏（纯色画面）时报错。结果是屏幕数据（不可信）。副作用 `captures-screen` |
@@ -473,7 +473,7 @@ Agent 从“打开 exe”开始就能驱动 Kotone，并能收到用户通过 Ko
 | `hearing.status` | “听”的状态变化（就绪、本地模型加载 / 卸下、换模型） | 与工具 `hearing.status` 相同 |
 | `user.request` | 用户经 Kotone 发给 Agent 的请求 | 完整请求（见下） |
 | `agent.request.claimed` / `agent.request.expired` | 请求被领取 / 过期 | `requestId`（claimed 另有 `consumer`） |
-| `agent.reply.delivered` / `agent.reply.failed` | 回复交付完成 / 失败 | `deliveryId`、`requestId`、`text`、`receipt` 或 `code/message`、`deliverMs` |
+| `say.delivered` / `say.failed` | `say`（外部 Agent 说的一句）交付完成 / 失败 | `deliveryId`、`requestId`、`text`、`receipt` 或 `code/message`、`deliverMs` |
 | `model.download.progress` / `.finished` / `.failed` | `models.download` 的进度（至多每秒一次）与结果 | `id`、`downloadedBytes/totalBytes`；结果含 `durationMs`，失败含 `cancelled`、`message` |
 | `wake.model.progress` | `wake.model.download` 的进度（至多每秒一次） | `downloadedBytes`、`totalBytes` |
 | `automation.finished` | 一条执行（程序或提醒）进入终态：完成、失败、取消、错过 | 执行记录（见“自动化”，省略程序源码） |
@@ -489,7 +489,7 @@ Agent 从“打开 exe”开始就能驱动 Kotone，并能收到用户通过 Ko
 
 Agent 先 `agent.request.claim`（`consumer` 如 `dsh-game-communicate:<pid>` / `claude-code`）再处理：同一领取者重复领取幂等，其他领取者得到 `AGENT_REQUEST_CLAIMED`，过期请求得到 `AGENT_REQUEST_EXPIRED`。多个 Agent 同时在线时由此保证一条请求只被处理一次。
 
-**回复**。`agent.reply` 复用提醒的交付路径：与其他输出互斥排队、播报前等待麦克风空闲（避免把回复当成新的语音指令）、弹幕不取焦点、语音失败时降级为弹幕。默认**受理即返回**（`status=accepted`、`deliveryId`），在后台交付，结果以 `agent.reply.delivered` / `agent.reply.failed` 事件给出——Agent 不必为一条 20 秒的弹幕或一段长语音阻塞，也不会撞上 30 秒调用上限。`wait=true` 时等交付完成再返回回执（受 `timeoutMs` 约束，到期即停止播报）。带 `requestId` 回答对应请求（可多次调用，例如先说“在查，稍等”），请求随即记为 `replied`；不带则是主动通知。服务关闭时丢弃未完成的后台交付（宿主停止播报、收起弹幕）。没有桌面宿主的实例（纯测试服务）直接返回 `HOST_ACTION_FAILED`，不先受理。
+**回复**。`say`（地基的“说一句”，ADR 058 第 2 期：外部 Agent 原来的 `agent.reply`、她的 `speak`、插件的 `Host::speak` 并成这一个名字；在 ADR 061 统一参数以前，每个出口按自己的说明和参数，各走原来的实现交付，外部 Agent 看到的就是以前 `agent.reply` 的参数）复用提醒的交付路径：与其他输出互斥排队、播报前等待麦克风空闲（避免把回复当成新的语音指令）、弹幕不取焦点、语音失败时降级为弹幕。默认**受理即返回**（`status=accepted`、`deliveryId`），在后台交付，结果以 `say.delivered` / `say.failed` 事件给出——Agent 不必为一条 20 秒的弹幕或一段长语音阻塞，也不会撞上 30 秒调用上限。`wait=true` 时等交付完成再返回回执（受 `timeoutMs` 约束，到期即停止播报）。带 `requestId` 回答对应请求（可多次调用，例如先说“在查，稍等”），请求随即记为 `replied`；不带则是主动通知。服务关闭时丢弃未完成的后台交付（宿主停止播报、收起弹幕）。没有桌面宿主的实例（纯测试服务）直接返回 `HOST_ACTION_FAILED`，不先受理。
 
 **接入方式**：
 

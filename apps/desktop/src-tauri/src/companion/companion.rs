@@ -19,8 +19,6 @@ use kotone_core::cancel::CancellationToken;
 use kotone_core::ocr::{OcrBackend, OcrBackendKind, OcrCancel, OcrInput, OcrParams};
 use kotone_core::profile::{self, ChatRegion, GameProfile};
 use kotone_core::settings::Settings;
-use kotone_core::tools::WindowObserver;
-use kotone_platform_windows::window_tools::{GdiForegroundCapturer, WindowsWindowObserver};
 use kotone_tools::tracking::{
     IngestInput, IngestLine, OnSourceChange, Region, SourceTag, TrackLimits, Tracker,
 };
@@ -30,7 +28,6 @@ use tauri::{AppHandle, Manager};
 use crate::SharedState;
 
 /// 截图像素上限（4K 客户区以内）。
-const MAX_CAPTURE_PIXELS: u64 = 3840 * 2160;
 const OCR_DEADLINE: Duration = Duration::from_secs(20);
 
 /// 读聊天的跟踪（每个窗口一个会话，记住已经见过的消息）。
@@ -235,16 +232,9 @@ pub struct Frame {
 /// 截前台窗口（阻塞，放在阻塞线程里调用）。
 pub fn capture_frame() -> Result<Frame, String> {
     let started = Instant::now();
-    let window = WindowsWindowObserver
-        .foreground_window()
-        .map_err(|e| format!("找不到前台窗口：{e}"))?
-        .ok_or("当前没有前台窗口")?;
-    // 跨屏只截主要那块屏上的部分、超过上限等比缩小（玩家两块 4K 屏、窗口横跨两屏时
+    // 地基的截屏（ADR 058：只有一条路）：跨屏只截主要那块屏上的部分、超过上限等比缩小（玩家两块 4K 屏、窗口横跨两屏时
     // 以前直接报“图像像素数超过上限”）；都写进 image.warnings。只用来识别文字，不换算屏幕坐标。
-    let image = GdiForegroundCapturer
-        .capture_foreground_view(&window.identity, MAX_CAPTURE_PIXELS)
-        .map_err(|e| format!("截图失败：{e}"))?
-        .image;
+    let (window, image) = crate::foundation::screen::foreground()?;
     Ok(Frame {
         window,
         image,

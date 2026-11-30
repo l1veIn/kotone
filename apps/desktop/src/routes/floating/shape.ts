@@ -23,7 +23,7 @@ export const BUBBLE_LINES = 3;
 /** 推送记进对话的时间比悬浮窗出现早一点点：算“这一次来的”时往前放宽这么多（毫秒）。 */
 export const FRESH_SLACK_MS = 2_000;
 /** 她怎么说话的几个工具：不算“用了工具”。 */
-const NARRATION = new Set(["speak", "reply.ask", "danmaku"]);
+const NARRATION = new Set(["say", "reply.ask", "danmaku"]);
 
 /** 长回答：超过 LONG_TEXT 个字，或者分了行。 */
 export function isLong(text: string): boolean {
@@ -36,7 +36,7 @@ export function bubbleLines(lines: readonly FloatingLine[]): FloatingLine[] {
   return lines.slice(-BUBBLE_LINES);
 }
 
-/** `speak` 的参数：text 念出来，written 只写不念。参数还没写完时为空。 */
+/** `say` 的参数：text 念出来，written 只写不念。参数还没写完时为空。 */
 function speakArgs(args: string): { text: string; written: string } {
   try {
     const value = JSON.parse(args);
@@ -69,7 +69,7 @@ export function complexTurn(turn: Turn): boolean {
       case "tool": {
         if (block.tool.display?.ui?.uri) return true;
         if (!NARRATION.has(block.tool.call.name)) return true;
-        if (block.tool.call.name !== "speak") return false;
+        if (block.tool.call.name !== "say") return false;
         const said = speakArgs(block.tool.call.arguments);
         return said.written.trim() !== "" || isLong(said.text);
       }

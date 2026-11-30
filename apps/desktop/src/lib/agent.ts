@@ -245,7 +245,7 @@ const preview = {
 };
 /** 浏览器预览的工具清单（与后端分组、默认规则一致的示例）。 */
 const previewTools: Omit<AgentTool, "rule">[] = [
-  { name: "speak", group: "game", description: "对玩家说一句话（只有这里的字会念出来）", sideEffects: [], defaultRule: "allow", core: true },
+  { name: "say", group: "game", description: "对玩家说一句话（只有这里的字会念出来）", sideEffects: [], defaultRule: "allow", core: true },
   { name: "reminder.create", group: "game", description: "过一会儿提醒玩家", sideEffects: [], defaultRule: "allow", core: true },
   { name: "game_chat.send", group: "game", description: "把一句话打进游戏聊天框并发出", sideEffects: ["input"], defaultRule: "ask", core: true },
   { name: "companion.read_chat", group: "game", description: "截取游戏窗口，识别聊天记录", sideEffects: [], defaultRule: "allow", core: true },
@@ -418,7 +418,7 @@ export async function agentSubmitKey(request: KeyRequest, apiKey: string | null)
 /** 工具名的中文说明（卡片标题用；没有的显示原名）。 */
 const toolLabels: Record<string, string> = {
   "tools.find": m.chat_tool_label_tools_find(),
-  speak: m.chat_tool_label_speak(),
+  say: m.chat_tool_label_say(),
   danmaku: m.chat_tool_label_danmaku(),
   "reply.say": m.chat_tool_label_reply_say(),
   "reminder.create": m.chat_tool_label_reminder_create(),

@@ -1,6 +1,6 @@
 """活人感评测：同一批游戏时刻，用新旧两版通话提示各问几遍真 DeepSeek，比口气（docs/research/2026-11-28-humanlike-speech.md 第四节）。
 
-先导出两版提示（系统提示、通话附注、speak / web.search 工具），旧版在改提示之前导出：
+先导出两版提示（系统提示、通话附注、say / web.search 工具），旧版在改提示之前导出：
 
     KOTONE_EVAL_OUT=target/tmp/humanlike-eval/prompts KOTONE_EVAL_TAG=old \
         cargo test -p kotone-agent export_humanlike_eval_prompts -- --ignored
@@ -9,7 +9,7 @@
 再跑：python -X utf8 -I scripts/manual-e2e/humanlike_eval.py [--runs 3] [--roles kotone,dafeiyu]
       [--variants old:none,new:1.3]   （提示版本:温度，none = 不传；可以多比几组，例如 new:none）
 
-照通话的真实请求：不思考（thinking disabled）；工具给 speak 和 web.search（主会话真有这两个；
+照通话的真实请求：不思考（thinking disabled）；工具给 say 和 web.search（主会话真有这两个；
 只跑一步：她先搜就记成“先查了”，不再往下跑）。Key 用 real_deepseek.read_key()：只在内存里，不打印、不写文件。
 输出 target/tmp/humanlike-eval/：report.md（指标 + 原文对照）、raw.json（每条回答）。
 """
@@ -82,10 +82,10 @@ def wire(name):
 
 
 def tool_list(prompt, search):
-    """导出的工具（新导出带 tools：speak、web.search、screen.at_speech、agent.start、reply.ask）；旧导出只有 speak。"""
+    """导出的工具（新导出带 tools：say、web.search、screen.at_speech、agent.start、reply.ask）；旧导出只有 say。"""
     if "tools" in prompt:
         return [tool(wire(t["name"]), t) for t in prompt["tools"]]
-    return [tool("speak", prompt["speak"]), tool("web_search", search)]
+    return [tool("say", prompt["say"]), tool("web_search", search)]
 
 
 def ask(key, prompt, search, text, temperature):
@@ -125,27 +125,27 @@ def ask(key, prompt, search, text, temperature):
     msg = reply["choices"][0]["message"]
     calls = msg.get("tool_calls") or []
     names = [c["function"]["name"] for c in calls]
-    speak = next((c for c in calls if c["function"]["name"] == "speak"), None)
+    say = next((c for c in calls if c["function"]["name"] == "say"), None)
     given = {t["function"]["name"] for t in body["tools"]}
-    out = {"content": (msg.get("content") or "").strip(), "tools": names, "spoke": speak is not None,
+    out = {"content": (msg.get("content") or "").strip(), "tools": names, "spoke": say is not None,
            # 先去做了别的（搜、看屏幕、交给后台、问玩家）：这一步没话是对的
-           "searched": any(n != "speak" and n in given for n in names),
+           "searched": any(n != "say" and n in given for n in names),
            "invented": [n for n in names if n not in given], "query": "", "text": "", "written": ""}
     for c in calls:
         try:
             args = json.loads(c["function"]["arguments"] or "{}")
         except json.JSONDecodeError:
             args = {}
-        if c["function"]["name"] == "speak":
+        if c["function"]["name"] == "say":
             out["text"] = str(args.get("text", "")).strip()
             out["written"] = str(args.get("written", "")).strip()
-        elif c["function"]["name"] != "speak":
+        elif c["function"]["name"] != "say":
             out["query"] = (c["function"]["name"] + " " + str(args.get("query") or args.get("label") or args.get("question") or "")).strip()
     return out
 
 
 def said(r):
-    """念出来的话；没调 speak 就算正文（玩家听不到，但看口气）。先去搜了的没有话。"""
+    """念出来的话；没调 say 就算正文（玩家听不到，但看口气）。先去搜了的没有话。"""
     return r.get("text") or ("" if r.get("searched") else r.get("content") or "")
 
 
@@ -191,7 +191,7 @@ def metrics(rows, demos):
         "平均字数": round(sum(len(t) for t in texts) / n, 1),
         "超 40 字": sum(1 for t in texts if len(t) > 40),
         "问句结尾": f"{sum(1 for t in texts if t.rstrip().endswith(('？', '?', '吗', '呢'))) / n:.0%}",
-        "坏的（没调 speak / 编工具名 / 空 / 乱码 / 括号）": sum(1 for r in ok if broken(r)),
+        "坏的（没调 say / 编工具名 / 空 / 乱码 / 括号）": sum(1 for r in ok if broken(r)),
         "照抄示范（连续 6 字相同）": sum(1 for t in texts if demos and copied(t, demos)),
     }
     heads = collections.Counter(t.lstrip("“\"「…")[:1] for t in texts)
@@ -244,7 +244,7 @@ def main():
         json.dump(raw, f, ensure_ascii=False, indent=1)
 
     labels = [v for v, _, _ in variants]
-    lines = ["# 活人感评测", "", f"模型 {MODEL}，不思考；工具 speak、web.search、screen.at_speech、agent.start、reply.ask；每个时刻每组 {args.runs} 遍。"
+    lines = ["# 活人感评测", "", f"模型 {MODEL}，不思考；工具 say、web.search、screen.at_speech、agent.start、reply.ask；每个时刻每组 {args.runs} 遍。"
              "组名是“提示版本:温度”（none = 不传，服务商默认）。", ""]
     for role in roles:
         lines += [f"## {role}", "", "| 指标 | " + " | ".join(labels) + " |", "|---" * (len(labels) + 1) + "|"]
@@ -285,7 +285,7 @@ def main():
                     elif r["searched"] and not r["spoke"]:
                         shown = f"〔先做：{r['query']}〕"
                     else:
-                        shown = said(r) + ("" if r["spoke"] else "　〔没调 speak〕")
+                        shown = said(r) + ("" if r["spoke"] else "　〔没调 say〕")
                         if r["written"]:
                             shown += f"　〔written {len(r['written'])} 字〕"
                     lines.append(f"- {label} #{k + 1}：{shown}")

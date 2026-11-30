@@ -36,7 +36,8 @@ pub const TOOL_HEARING_UNLOAD: &str = "hearing.unload";
 pub const TOOL_EVENT_READ: &str = "event.read";
 pub const TOOL_AGENT_REQUESTS: &str = "agent.requests";
 pub const TOOL_AGENT_REQUEST_CLAIM: &str = "agent.request.claim";
-pub const TOOL_AGENT_REPLY: &str = "agent.reply";
+/// 说一句（ADR 058 第 2 期：伙伴的 `speak`、外部 Agent 的 `agent.reply`、插件的 `Host::speak` 并成这一个名字）。
+pub const TOOL_SAY: &str = kotone_core::catalog::output::SAY;
 pub const TOOL_ASSISTANT_SUBMIT: &str = "assistant.submit";
 
 /// 工具服务的能力（目录里的这一块，ADR 058）：服务自己实现的在前，交给桌面宿主的在后。
@@ -64,7 +65,8 @@ pub fn implemented_tools() -> Vec<String> {
 /// 目录里给外部 Agent 的，按 capabilities 的顺序：服务自己的和交给宿主的在前，本体用 ToolSpec 登记的在后（插件的
 /// 由宿主另外接在最后，[`crate::host::AppHost::plugin_tools`]）。
 pub fn listed(catalog: &CapabilityCatalog) -> impl Iterator<Item = &Capability> {
-    let served = |c: &&Capability| matches!(c.route, Route::ToolService | Route::Host);
+    let served =
+        |c: &&Capability| matches!(c.route, Route::ToolService | Route::Host | Route::Output);
     catalog
         .for_exit(Exit::External)
         .filter(served)
@@ -497,12 +499,12 @@ pub fn service_spec(capability: &Capability, readiness: &Readiness) -> Value {
         "name": capability.name,
         "version": 1,
         "status": "implemented",
-        "description": capability.description,
+        "description": capability.description_for(Exit::External),
         "sideEffects": capability.side_effects,
         "dataEgress": capability.data_egress,
         "ready": ready,
         "notReadyReason": if ready { Value::Null } else { json!(reason) },
-        "inputSchema": capability.input,
+        "inputSchema": capability.input_for(Exit::External),
         "outputSchema": capability.output.clone().unwrap_or_else(|| json!({"type": "object"})),
     });
     if let Some(meta) = &capability.meta {
@@ -517,6 +519,25 @@ pub fn tool_specs(catalog: &CapabilityCatalog, readiness: &Readiness) -> Vec<Val
     listed(catalog)
         .map(|c| service_spec(c, readiness))
         .collect()
+}
+
+/// 说一句（`say`，地基的输出，定义在 [`kotone_core::catalog::output::say`]）登记在工具服务这一块：外部 Agent 经工具服务交付
+/// （受理、排队、`say.delivered` / `say.failed` 事件）。结果的 Schema 引用了用户请求的样子，在这里接上。
+fn say_capability() -> Capability {
+    kotone_core::catalog::output::say()
+    .output(json!({
+        "type": "object",
+        "required": ["requestId", "deliveryId", "status", "receipt", "request", "warnings"],
+        "additionalProperties": false,
+        "properties": {
+            "requestId": {"type": ["string", "null"]},
+            "deliveryId": {"type": "string"},
+            "status": {"enum": ["accepted", "delivered"]},
+            "receipt": {"type": ["object", "null"], "description": "wait=true 时为交付回执；受理模式为 null，回执见 say.delivered 事件"},
+            "request": {"oneOf": [request_schema(), {"type": "null"}]},
+            "warnings": {"type": "array"}
+        }
+    }))
 }
 
 fn base_capabilities(limits: &ServiceLimits) -> Vec<Capability> {
@@ -1084,37 +1105,8 @@ fn base_capabilities(limits: &ServiceLimits) -> Vec<Capability> {
         )
         // 给外部 Agent 的通道：不给她
         .not_for_companion(),
-        spec(
-            TOOL_AGENT_REPLY,
-            "Tell the user something through Kotone: speak it (system voice / Kokoro) and/or show it as danmaku. With requestId it answers that user request (may be called more than once); without, it is an unsolicited notice. By default it returns as soon as the reply is accepted (status=accepted, deliveryId) and delivers in the background, queued behind other output and after the microphone is free; the outcome arrives as agent.reply.delivered / agent.reply.failed events carrying the deliveryId. wait=true blocks until delivery finishes (bounded by timeoutMs; long speech may exceed it).",
-            &["speaks-or-shows-text"],
-            json!({
-                "type": "object",
-                "required": ["text"],
-                "additionalProperties": false,
-                "properties": {
-                    "requestId": {"type": "string"},
-                    "text": {"type": "string", "minLength": 1, "maxLength": 2000},
-                    "outputs": {"type": "array", "items": {"enum": ["speech", "danmaku"]}, "description": "缺省用设置里的默认回答方式"},
-                    "wait": {"type": "boolean", "default": false, "description": "true：等播完 / 弹幕滚完再返回（受 timeoutMs 约束）"}
-                }
-            }),
-            json!({
-                "type": "object",
-                "required": ["requestId", "deliveryId", "status", "receipt", "request", "warnings"],
-                "additionalProperties": false,
-                "properties": {
-                    "requestId": {"type": ["string", "null"]},
-                    "deliveryId": {"type": "string"},
-                    "status": {"enum": ["accepted", "delivered"]},
-                    "receipt": {"type": ["object", "null"], "description": "wait=true 时为交付回执；受理模式为 null，回执见 agent.reply.delivered 事件"},
-                    "request": {"oneOf": [request_schema(), {"type": "null"}]},
-                    "warnings": {"type": "array"}
-                }
-            }),
-        )
-        // 给外部 Agent 的通道：不给她
-        .not_for_companion(),
+        // 说一句（ADR 058 第 2 期）：伙伴的 `speak` 和外部 Agent 的 `agent.reply` 并成一个；每个出口还照原来的实现交付
+        say_capability(),
         spec(
             TOOL_ASSISTANT_SUBMIT,
             "Submit text exactly as if the user typed it into Kotone's assistant entry. With assistant.route=agent it becomes a user.request for the Agent; with the default route Kotone's own AI connection plans reminders.",

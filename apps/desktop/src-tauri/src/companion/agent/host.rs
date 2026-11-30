@@ -12,7 +12,7 @@ pub(super) struct DesktopBuiltins {
     pub(super) app: AppHandle,
     /// 语音入口的一轮：说的话走对话气泡。
     pub(super) voice: bool,
-    /// 语音入口边生成边念 speak 的那一路（流式语音用不了时为 None，整段念）。
+    /// 语音入口边生成边念 say 的那一路（流式语音用不了时为 None，整段念）。
     pub(super) speech: Option<Arc<voice_reply::VoiceTurn>>,
     /// 写进执行记录的发起方：`agent:<对话 id>`。
     pub(super) session: String,
@@ -206,7 +206,7 @@ impl BuiltinHost for DesktopBuiltins {
         }
     }
 
-    async fn speak(&self, call_id: &str, text: String) -> Result<Value, String> {
+    async fn say(&self, call_id: &str, text: String) -> Result<Value, String> {
         LAST_SAY_MS.store(now_ms(), std::sync::atomic::Ordering::SeqCst);
         // 合成费用记到这一轮。
         let owner = kotone_core::usage::current_turn()
@@ -220,7 +220,7 @@ impl BuiltinHost for DesktopBuiltins {
             return voice_reply::spoken_result(&reply.finish(&text).await);
         }
         // 整段念（流式语音用不了，或别的服务商不流式给参数）。
-        match deliver_voice_reply(&self.app, text, Some(owner), "speak").await {
+        match deliver_voice_reply(&self.app, text, Some(owner), "say").await {
             Ok(_) => voice_reply::spoken_result(&voice_reply::Spoken::Done),
             Err(e) if e.contains("打断") => {
                 voice_reply::spoken_result(&voice_reply::Spoken::Interrupted(String::new()))

@@ -1,4 +1,4 @@
-//! 语音回合的收尾：念 speak、交给后台时替她说“交给我”、等待短句（ADR 029）。
+//! 语音回合的收尾：念 say、交给后台时替她说“交给我”、等待短句（ADR 029）。
 
 use super::*;
 
@@ -7,19 +7,19 @@ use crate::foundation::voice_timing;
 
 /// 语音入口只说话、只交给后台的那一步之后就结束这一轮（ADR 029 第八节）。
 pub(super) const VOICE_STOP_TOOLS: &[&str] = &[
-    kotone_agent::catalog::TOOL_SPEAK,
+    kotone_agent::catalog::TOOL_SAY,
     kotone_agent::catalog::TOOL_AGENT_START,
     kotone_agent::catalog::TOOL_AGENT_FOLLOWUP,
 ];
 
 /// 语音入口这一轮结束后补一句固定的话（纯函数，ADR 029 第八节）：模型的正文不念，
-/// 所以出错、没做完、或者忘了用 speak 时，玩家至少知道去聊天里看。玩家自己停下的不说。
+/// 所以出错、没做完、或者忘了用 say 时，玩家至少知道去聊天里看。玩家自己停下的不说。
 /// 自动化 `ask()` 交给她的一轮（`appended` 第一条是来源 `automation` 的消息）只写了字也不念“我写在聊天里了”：
 /// 她可以不说（ADR 050 第 6 条），玩家也没在等她回答。
 fn closing_line(appended: &[Message], stop: &StopReason) -> Option<&'static str> {
     let said = appended.iter().any(|m| match m {
         Message::Assistant { tool_calls, .. } => tool_calls.iter().any(|c| {
-            c.name == kotone_agent::catalog::TOOL_SPEAK
+            c.name == kotone_agent::catalog::TOOL_SAY
                 || c.name == kotone_agent::catalog::TOOL_ASK
                 || kotone_agent::subagents::is_handoff_tool(&c.name)
         }),
@@ -45,7 +45,7 @@ fn closing_line(appended: &[Message], stop: &StopReason) -> Option<&'static str>
     }
 }
 
-/// 这一轮 Kotone 替她说了“交给我，好了告诉你”没有（派活、或者慢的工具 3 秒转到后台，那一步没 speak；
+/// 这一轮 Kotone 替她说了“交给我，好了告诉你”没有（派活、或者慢的工具 3 秒转到后台，那一步没 say；
 /// 纯函数）。那句还在合成、播放时这一轮可能已经结束了，计时由那句记，不能先丢掉。
 fn handed_off(appended: &[Message]) -> bool {
     appended.iter().any(|m| match m {
@@ -55,22 +55,22 @@ fn handed_off(appended: &[Message]) -> bool {
                 .any(|c| kotone_agent::subagents::is_handoff_tool(&c.name))
                 && !tool_calls
                     .iter()
-                    .any(|c| c.name == kotone_agent::catalog::TOOL_SPEAK)
+                    .any(|c| c.name == kotone_agent::catalog::TOOL_SAY)
         }
         Message::Tool { background, .. } => *background,
         _ => false,
     })
 }
 
-/// 这一轮里她说话时被玩家打断了没有（speak 的结果里写着，纯函数）。
+/// 这一轮里她说话时被玩家打断了没有（say 的结果里写着，纯函数）。
 fn interrupted(appended: &[Message]) -> bool {
     appended.iter().any(|m| {
         matches!(m, Message::Tool { name, content, .. }
-            if name == kotone_agent::catalog::TOOL_SPEAK && content.contains("玩家打断了"))
+            if name == kotone_agent::catalog::TOOL_SAY && content.contains("玩家打断了"))
     })
 }
 
-/// 这一轮她最后念出来的那句（纯函数）：最后一次 `speak` 的 text；之后又交给了后台、那一步没 speak 的，
+/// 这一轮她最后念出来的那句（纯函数）：最后一次 `say` 的 text；之后又交给了后台、那一步没 say 的，
 /// 是 Kotone 替她说的“交给我”。用来判断她是不是问了一句（ADR 033 2026-11-26 修订）。
 fn last_spoken(appended: &[Message]) -> Option<String> {
     let mut last = None;
@@ -79,7 +79,7 @@ fn last_spoken(appended: &[Message]) -> Option<String> {
             Message::Assistant { tool_calls, .. } => {
                 let said = tool_calls
                     .iter()
-                    .filter(|c| c.name == kotone_agent::catalog::TOOL_SPEAK)
+                    .filter(|c| c.name == kotone_agent::catalog::TOOL_SAY)
                     .filter_map(|c| {
                         serde_json::from_str::<Value>(&c.arguments)
                             .ok()?
@@ -106,7 +106,7 @@ fn last_spoken(appended: &[Message]) -> Option<String> {
     last
 }
 
-/// 游戏内一轮结束：她的话已经用 speak 说过了（说完才结束这一轮）；需要时补一句固定的话，
+/// 游戏内一轮结束：她的话已经用 say 说过了（说完才结束这一轮）；需要时补一句固定的话，
 /// 等播完再看还听不听（`follow`：语音入口正常答完；通话里接着听，说一句就走 / 录音笔里只在她问了一句之后，
 /// 见 [`crate::companion::follow_up`]）。
 pub(super) fn finish_voice_turn(
@@ -117,7 +117,7 @@ pub(super) fn finish_voice_turn(
 ) {
     let line = closing_line(appended, stop);
     if line == Some(fillers::WROTE_IN_CHAT) {
-        log::log("agent: speak-missing（语音回合没有用 speak 回答）");
+        log::log("agent: speak-missing（语音回合没有用 say 回答）");
     }
     // 玩家按键打断了她：不再接着听（他已经在说了）。
     let follow = follow && !interrupted(appended);
@@ -305,11 +305,11 @@ mod tests {
     #[test]
     fn only_speak_is_spoken_and_a_closing_line_covers_the_rest() {
         let done = StopReason::Completed;
-        let speak = |text: &str| assistant(text, &["speak"]);
-        // 用 speak 说过：不补话；正文只进聊天
-        let said = [user("voice"), speak("先出无尽，详细的写在聊天里了")];
+        let say = |text: &str| assistant(text, &["say"]);
+        // 用 say 说过：不补话；正文只进聊天
+        let said = [user("voice"), say("先出无尽，详细的写在聊天里了")];
         assert_eq!(closing_line(&said, &done), None);
-        // 忘了 speak、写了正文：补一句“我写在聊天里了”
+        // 忘了 say、写了正文：补一句“我写在聊天里了”
         let missing = [user("voice"), assistant("26.22，昨天刚更新。", &[])];
         assert_eq!(closing_line(&missing, &done), Some("我写在聊天里了"));
         // 什么也没写：不说空话
@@ -378,7 +378,7 @@ mod tests {
         assert!(!handed_off(&said) && !handed_off(&missing));
         assert!(!handed_off(&[
             user("voice"),
-            assistant("", &["agent.start", "speak"])
+            assistant("", &["agent.start", "say"])
         ]));
         let asked = [
             user("voice"),
@@ -390,11 +390,11 @@ mod tests {
 
     #[test]
     fn the_last_thing_she_said_decides_whether_she_asked() {
-        let speak = |text: &str| Message::Assistant {
+        let say = |text: &str| Message::Assistant {
             text: String::new(),
             tool_calls: vec![ToolCall {
                 id: "c".into(),
-                name: "speak".into(),
+                name: "say".into(),
                 arguments: serde_json::json!({"text": text, "written": "细节"}).to_string(),
             }],
             reasoning: String::new(),
@@ -402,21 +402,21 @@ mod tests {
             at_ms: 0,
         };
         assert_eq!(last_spoken(&[user("voice")]), None);
-        // 最后一次 speak 的 text（written 不念）
+        // 最后一次 say 的 text（written 不念）
         let asked = [
             user("voice"),
-            speak("我查一下"),
+            say("我查一下"),
             assistant("", &["web.search"]),
-            speak("今天有新版本，要我念一下改动吗？"),
+            say("今天有新版本，要我念一下改动吗？"),
         ];
         assert_eq!(
             last_spoken(&asked).as_deref(),
             Some("今天有新版本，要我念一下改动吗？")
         );
-        // 问完又交给了后台（那一步没 speak）：最后说的是 Kotone 替她说的“交给我”
+        // 问完又交给了后台（那一步没 say）：最后说的是 Kotone 替她说的“交给我”
         let handed = [
             user("voice"),
-            speak("要我帮你查吗？"),
+            say("要我帮你查吗？"),
             assistant("", &["agent.start"]),
         ];
         assert_eq!(
@@ -427,10 +427,7 @@ mod tests {
             crate::companion::fillers::HANDOFF
         ));
         // 参数坏了：当作没说
-        assert_eq!(
-            last_spoken(&[user("voice"), assistant("", &["speak"])]),
-            None
-        );
+        assert_eq!(last_spoken(&[user("voice"), assistant("", &["say"])]), None);
     }
 
     #[test]
@@ -447,10 +444,10 @@ mod tests {
             at_ms: 0,
         };
         assert!(interrupted(&[tool(
-            "speak",
+            "say",
             r#"{"result":"玩家打断了，只说到：先出无尽。"}"#
         )]));
-        assert!(!interrupted(&[tool("speak", r#"{"result":"说完了"}"#)]));
+        assert!(!interrupted(&[tool("say", r#"{"result":"说完了"}"#)]));
         assert!(!interrupted(&[tool("web.search", "玩家打断了")]));
     }
 }

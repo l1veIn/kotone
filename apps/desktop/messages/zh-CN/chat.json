@@ -2,7 +2,7 @@
   "$schema": "https://inlang.com/schema/inlang-message-format",
   "chat_preview_error": "仅预览：浏览器里不会真的发出去，请在桌面应用里聊天。",
   "chat_tool_label_tools_find": "查找工具",
-  "chat_tool_label_speak": "说",
+  "chat_tool_label_say": "说",
   "chat_tool_label_danmaku": "发弹幕",
   "chat_tool_label_reply_say": "播报",
   "chat_tool_label_reminder_create": "设提醒",

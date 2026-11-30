@@ -1,12 +1,12 @@
-//! 语音回合边生成边念 `speak`（ADR 029 第六、八节）：只有 `speak` 里的字会念出来，
-//! 模型一边写 `speak` 的参数，这里一边取出字交给 [`SpeechStream`]，不等整句写完。
+//! 语音回合边生成边念 `say`（ADR 029 第六、八节）：只有 `say` 里的字会念出来，
+//! 模型一边写 `say` 的参数，这里一边取出字交给 [`SpeechStream`]，不等整句写完。
 //!
 //! - 参数是一段一段流过来的 JSON（[`AgentEvent::ToolCallChunk`]），每次从拼到现在的整段里取出
 //!   `text`（[`kotone_agent::speak::text_so_far`]），把多出来的字喂进去。
 //! - 这一轮开始前就把第一路准备好（DeepSeek 在后台先连好，握手藏在模型想第一句的时间里），
 //!   但不占播报：第一个字到了才排队拿播报锁（[`super::assistant::hold_output`]）。前面还在播填充话、
 //!   提醒时只合成不出声，轮到它了再放开；麦克风开着时也先不出声。
-//! - `speak` 真正执行时（[`VoiceTurn::take`]）把剩下的字补上、收尾，等念完（或被打断）才返回，
+//! - `say` 真正执行时（[`VoiceTurn::take`]）把剩下的字补上、收尾，等念完（或被打断）才返回，
 //!   工具结果里写“说完了”或“只说到：……”——不用回头改对话记录。
 //! - 打断（呼叫键、唤醒词、开始录音、“停下”）：[`interrupt`] 立刻停掉，等输出设备关掉才返回。
 //!
@@ -35,7 +35,7 @@ const FINISH_WAIT: Duration = Duration::from_secs(60);
 /// 已经开口（或排着队要开口）、还没结束的：打断时一起停。
 static ACTIVE: Mutex<Vec<Arc<Reply>>> = Mutex::new(Vec::new());
 
-/// 一次 `speak`：一路边生成边念。
+/// 一次 `say`：一路边生成边念。
 pub struct Reply {
     app: AppHandle,
     stream: SpeechStream,
@@ -47,7 +47,7 @@ pub struct Reply {
     done: tokio::sync::watch::Sender<bool>,
 }
 
-/// 一次 `speak` 念完以后的情况。
+/// 一次 `say` 念完以后的情况。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Spoken {
     /// 都念出来了。
@@ -105,7 +105,7 @@ impl Reply {
     }
 }
 
-/// 一次 `speak` 调用（这一步里第 index 个工具调用）的参数和念它的那一路。
+/// 一次 `say` 调用（这一步里第 index 个工具调用）的参数和念它的那一路。
 #[derive(Default)]
 struct Slot {
     raw: String,
@@ -126,12 +126,12 @@ pub struct VoiceTurn {
     next: Mutex<Option<SpeechStream>>,
     /// 这一步里的工具调用（按序号）。
     slots: Mutex<Vec<Slot>>,
-    /// 已经开始念、等 `speak` 执行的那几路：调用 id → 那一路。
+    /// 已经开始念、等 `say` 执行的那几路：调用 id → 那一路。
     started: Mutex<HashMap<String, Arc<Reply>>>,
 }
 
 impl VoiceTurn {
-    /// 回复方式里有语音、流式语音准备得起来才边生成边念；否则 None（`speak` 执行时整段念）。
+    /// 回复方式里有语音、流式语音准备得起来才边生成边念；否则 None（`say` 执行时整段念）。
     pub fn new(app: &AppHandle, conversation: &str, owner: Option<Owner>) -> Option<Arc<Self>> {
         let (wanted, also_danmaku) = {
             let settings = app.state::<crate::SharedState>();
@@ -190,7 +190,7 @@ impl VoiceTurn {
         slot.raw.push_str(chunk);
         slot.name = name.to_string();
         slot.id = id.to_string();
-        if slot.name != kotone_agent::catalog::TOOL_SPEAK {
+        if slot.name != kotone_agent::catalog::TOOL_SAY {
             return false;
         }
         let text = kotone_agent::speak::text_so_far(&slot.raw);
@@ -225,7 +225,7 @@ impl VoiceTurn {
         true
     }
 
-    /// 模型发起了完整的工具调用：开始念了的那一路记到它的调用 id 下（`speak` 执行时取）。
+    /// 模型发起了完整的工具调用：开始念了的那一路记到它的调用 id 下（`say` 执行时取）。
     pub fn on_call(&self, id: &str) {
         let slots = self.slots.lock().unwrap();
         if let Some(reply) = slots
@@ -261,7 +261,7 @@ impl VoiceTurn {
         });
     }
 
-    /// `speak` 执行了：取出已经开始念的那一路（没有 = 流式用不了或没来得及，整段念）。
+    /// `say` 执行了：取出已经开始念的那一路（没有 = 流式用不了或没来得及，整段念）。
     /// 弹幕这时显示整句。
     pub fn take(&self, call_id: &str, text: &str) -> Option<Arc<Reply>> {
         if self.danmaku {
@@ -271,7 +271,7 @@ impl VoiceTurn {
     }
 
     /// 这一轮跑完了：没用上的那路关掉（DeepSeek 按发出去的字计费，空连接不花钱）；
-    /// 开始念了却没执行的 `speak`（例如被插话跳过）让它念完。
+    /// 开始念了却没执行的 `say`（例如被插话跳过）让它念完。
     pub fn close(&self) {
         drop(self.next.lock().unwrap().take());
         let left: Vec<Arc<Reply>> = self
@@ -318,7 +318,7 @@ async fn play(reply: Arc<Reply>, bubble: bool) {
         if !timed {
             if let Some(at) = reply.stream.first_audio_at() {
                 timed = true;
-                crate::foundation::voice_timing::sound_at("speak", epoch_ms(at));
+                crate::foundation::voice_timing::sound_at("say", epoch_ms(at));
             }
         }
         let quiet =
@@ -470,7 +470,7 @@ pub async fn wait_idle(max: Duration) {
     }
 }
 
-/// `speak` 的工具结果：说完了，或玩家打断了、只听到前面几句（ADR 029 第八节：
+/// `say` 的工具结果：说完了，或玩家打断了、只听到前面几句（ADR 029 第八节：
 /// 不回头改对话记录，模型从这里知道玩家听到了什么）。
 pub fn spoken_result(spoken: &Spoken) -> Result<serde_json::Value, String> {
     match spoken {

@@ -2,7 +2,7 @@
   "$schema": "https://inlang.com/schema/inlang-message-format",
   "chat_preview_error": "Preview only: nothing is actually sent from the browser. Chat in the desktop app.",
   "chat_tool_label_tools_find": "Find tools",
-  "chat_tool_label_speak": "Speak",
+  "chat_tool_label_say": "Speak",
   "chat_tool_label_danmaku": "Show floating text",
   "chat_tool_label_reply_say": "Say aloud",
   "chat_tool_label_reminder_create": "Set a reminder",

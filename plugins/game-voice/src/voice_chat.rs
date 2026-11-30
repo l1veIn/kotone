@@ -405,12 +405,12 @@ pub async fn say(state: &Arc<VoiceChat>, host: Arc<dyn Host>, text: &str) -> Res
 }
 
 /// 玩家这边也听一遍：交给宿主，和她自己的话轮流放（她正在说就排在她后面，放的时候音乐压低）。
-/// 同一句已经在缓存里，轮到了马上出声。工具不等它放完：她常在同一步里先 `voice_chat.say` 再 `speak`
-/// “说了”，边生成边念的那句在模型写参数时就开口、拿着播报，要等 `speak` 执行才收尾，而工具是一个一个
+/// 同一句已经在缓存里，轮到了马上出声。工具不等它放完：她常在同一步里先 `voice_chat.say` 再 `say`
+/// “说了”，边生成边念的那句在模型写参数时就开口、拿着播报，要等 `say` 执行才收尾，而工具是一个一个
 /// 执行的——这里等它，两边就互相等着。宿主放不出来时会改用弹幕显示这句，这里记一笔原因；队友那边不受影响。
 fn echo_to_player(state: &VoiceChat, host: &Arc<dyn Host>, text: &str) {
     let stop = state.echoes.lock().unwrap().clone();
-    let speak = host.speak(text);
+    let speak = host.say(text);
     host.spawn(Box::pin(async move {
         tokio::select! {
             _ = stop.cancelled() => {}
@@ -454,7 +454,7 @@ mod tests {
 
     use kotone_plugin_api::{BoxFuture, Observation};
 
-    /// 宿主那边“她正在说”：`speak` 一直轮不到（排在她的话后面），被丢掉时记一笔。
+    /// 宿主那边“她正在说”：`say` 一直轮不到（排在她的话后面），被丢掉时记一笔。
     #[derive(Default)]
     struct BusyHost {
         asked: AtomicUsize,
@@ -505,7 +505,7 @@ mod tests {
             _: Option<f64>,
         ) {
         }
-        fn speak(&self, _: &str) -> BoxFuture<'static, Result<(), String>> {
+        fn say(&self, _: &str) -> BoxFuture<'static, Result<(), String>> {
             self.asked.fetch_add(1, Ordering::SeqCst);
             let dropped = Dropped(self.dropped.clone());
             Box::pin(async move {
@@ -520,7 +520,7 @@ mod tests {
         let state = VoiceChat::default();
         let busy = Arc::new(BusyHost::default());
         let host: Arc<dyn Host> = busy.clone();
-        // 她这一步里接着要 `speak`，那句拿着播报：这里要是等，就和她互相等着
+        // 她这一步里接着要 `say`，那句拿着播报：这里要是等，就和她互相等着
         echo_to_player(&state, &host, "我去拿龙了");
         tokio::task::yield_now().await;
         assert_eq!(busy.asked.load(Ordering::SeqCst), 1, "交给宿主排队了");

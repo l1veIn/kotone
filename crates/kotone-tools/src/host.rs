@@ -66,7 +66,7 @@ pub trait AppHost: Send + Sync {
     fn request_quit(&self) -> Result<(), String>;
     /// 向用户交付一段文字（播报 / 弹幕），完成后返回回执；future 被丢弃时必须停止交付。
     fn deliver(&self, text: String, outputs: Vec<ReplyOutput>) -> HostFuture<'_, Value>;
-    /// 能否交付回复（没有桌面宿主时为 false，`agent.reply` 直接报错而不是先受理）。
+    /// 能否交付回复（没有桌面宿主时为 false，`say` 直接报错而不是先受理）。
     fn can_deliver(&self) -> bool {
         true
     }
