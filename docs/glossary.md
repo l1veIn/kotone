@@ -36,7 +36,7 @@
 | 热键 | 全局按键组合的统称（语音输入热键、停下热键、快捷指令的热键）。呼叫键是唯一简称“键”的。「设置 → 热键」一页列出全部，标来源（Kotone / 插件名 / 自己加的 / 固定的 Esc），冲突标红；**热键只在那一页改**，别的页面（唤醒、系统 → 停下、模型 → 语音识别、语音输入）只显示现在的键和“去「设置 → 热键」改”；游戏配置里的聊天键不是热键、不列在那里，但参与冲突检查（ADR 040） | `快捷键` | `*Hotkey`、`hotkey_table` | hotkey (Settings → Hotkeys) |
 | 快捷指令 | 「设置 → 热键」里自己加的、按一下就替你跟她说一句预设的话的热键（选了通话时按了也会接通）。同一处还能加运行自动化的热键（ADR 040 第 3 期）；这些都叫“自己加的” | `快捷消息`、`快捷短语` | `hotkeys.bindings[].say`（旧字段 `assistant.companion.quickMessages` 是镜像） | quick command |
 | 后台的事 / 交给后台 | 她交出去慢慢做的复杂的事，聊天里是一张卡片，做完她说一句 | `子代理`、`子会话`、`后台任务` | `agent.start`、`Subagent` | background task / hand off to the background |
-| 停下 | 停掉一切正在碰玩家的事（不挂断通话）：排着还没说的话也不说了，按着的键松开，她这一轮、交给后台的事和全部自动化停下——正在跑的全停，还没开始、要操作游戏窗口的取消；还没到点的提醒留着，要取消在「自动化」页单条取消（ADR 045 D6、ADR 062）。停止热键、托盘、说“停下”（她操作游戏时按 Esc 只停那一批操作，不算停下，ADR 060） | `停止所有自动化`、`停止热键` | `kotone_core::stop`、`stop::stop_everything`、`automationStopHotkey` | Stop (stop everything); “stop hotkey” |
+| 停下 | 停掉一切正在碰玩家的事（不挂断通话）：排着还没说的话也不说了，按着的键松开，她这一轮、交给后台的事和全部自动化停下（音乐在放、同传在听这类你自己开的不停，要停在它们自己的页面上停、或者跟她说，ADR 062 第 2 期）——正在跑的全停，还没开始、要操作游戏窗口的取消；还没到点的提醒留着，要取消在「自动化」页单条取消（ADR 045 D6、ADR 062）。停止热键、托盘、说“停下”（她操作游戏时按 Esc 只停那一批操作，不算停下，ADR 060） | `停止所有自动化`、`停止热键` | `kotone_core::stop`、`stop::stop_everything`、`automationStopHotkey` | Stop (stop everything); “stop hotkey” |
 | 停止 / 取消 / 打断 | 停止 = 停一件具体的事（这个自动化、播放、本地语音识别）；取消 = 不做还没做的（对话框、下载、这次录音）；打断 = 她说话时被你打断 | | | stop / cancel / interrupt |
 | 权限 | 一张表：谁在调用（她、你写的 / 她写的 / 插件带的自动化、外部 Agent）× 做什么（只读 / 动本机 / 动游戏 / 对外）→ 允许 / 先问我 / 禁止，加上按游戏、按网站的规则和外部 Agent 的完全信任（「设置 → 权限」，ADR 059；以前在角色页） | `授权`、`角色页 → 权限` | `kotone_core::permissions`（`Table`、`decide`）、`permissions.json`、她那一行存在 `agent.permissions` | permissions: Allow / Ask first / Block |
 | 用量 | 今天 / 本月花了多少 token 和钱、命中缓存多少、对话多长整理成摘要（角色页 → 用量；以前在「设置」里） | `设置 → 用量` | `usage.jsonl`、`agent.compactAtTokens` | usage |
@@ -102,7 +102,7 @@
 | --- | --- | --- |
 | 呼叫 / Call | `assistant_call`、`call_hotkey()`、`HK_ASSISTANT`、`call.rs` | 叫她听你说。触发：呼叫键、唤醒词、聊天页的呼叫按钮、快捷指令。默认呼叫键 `Ctrl+Backquote`（`DEFAULT_CALL_HOTKEY`）；新装的方式是自动（`CallMode::Auto`） |
 | 语音输入 / Voice input | `plugins/voice-input`、`Orchestrator`、`hotkey.key` | 说话，原话打进游戏聊天框，不经过她。默认键 `CapsLock`、按住说话。现在是一个插件，自己管输入条、文字处理、频道；锚点要把它改成一条插件自带的自动化 |
-| 停下 / Stop | `kotone_core::stop`、`stop::stop_everything`、`automationStopHotkey` | 停掉一切正在碰玩家的事（ADR 062 的七件，照顺序）：说话队列清空、输入锁收回、自动化（运行中的全停，等待中绑了游戏窗口的取消，等待中的提醒留着）、她这一轮和后台的事、正在发的游戏聊天 |
+| 停下 / Stop | `kotone_core::stop`、`stop::stop_everything`、`automationStopHotkey` | 停掉一切正在碰玩家的事（ADR 062 的七件，照顺序）：说话队列清空、输入锁收回、自动化（运行中的全停，等待中绑了游戏窗口的取消，等待中的提醒留着）、她这一轮和后台的事、正在发的游戏聊天。标了“玩家开的”（`player_started`：玩家刚在插件页面上点了、或她处理玩家亲口的话时开的，宿主核对；同传 `agent.start` 带 `playerStarted`、音乐 `Host::mark_player_started`）的不停 |
 | 加载 / 卸下 / Load / Unload | `hearing::load` / `hearing::unload`（工具 `hearing.load` / `hearing.unload`）、`runtimeToggleHotkey`、`ui.autoStart` | 只和本地语音识别有关：把本地识别模型加载进内存 / 释放。托盘写“加载 / 卸下本地识别”；设置页的按钮、热键名这一期照旧写“启动 / 停止本地语音识别”（ADR 056 第 1 期） |
 | 听 / Hearing | `kotone_stt::hearing::Hearing`、`HearingStatus`、`LocalModelPhase`、`foundation/hearing/` | 地基的“听”（ADR 056）：麦克风、识别引擎注册表、识别会话。`ready` = 现在能听（在线识别有 Key / 本地模型加载了），呼叫、唤醒、追问、同传都只问它；`LocalModelPhase`（unloaded → loading → loaded → unloading）只描述本地模型，不管热键（热键一直登记着，没就绪时要听的键照常传给游戏、按了提示）。`HearingStatus.asrLocal` 区分本地 / 在线。以前叫“运行时”（`RuntimePhase`） |
 | 识别会话 / Session | `Orchestrator`、`OrchestratorState`、`SttSession` | 一次采音、识别、处理和交付。取消后的迟到结果不能再交付 |

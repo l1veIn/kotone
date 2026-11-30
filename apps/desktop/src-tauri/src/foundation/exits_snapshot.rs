@@ -12,6 +12,7 @@
 //! 改名（[`MERGED`]）照对照表还原回去再比，差异逐项写在 [`as_before_the_merge`] 里，断言只有这些差异。第 3 期外部 Agent 的
 //! 每个工具多了 `effect`（MCP 照它给 annotations），比之前先查它对、再拿掉。ADR 061 第 2 期（七个输出一个名字、统一 `say`
 //! 的参数、外部 Agent 多了 `danmaku` / `card`、程序里的输出函数改名）逐项写在 [`as_before_061_2`] 里，还原回去再比。
+//! ADR 062 第 2 期 `agent.start` 多了可选的 `playerStarted`（[`as_before_062_2`]）。
 //! 快照只在登记前生成过一次，不重新生成：出口以后再变，就在这里写明变了什么。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -489,6 +490,29 @@ fn as_before_060_3(mut current: Value, before: &Value) -> Value {
     current
 }
 
+/// ADR 062 第 2 期有意的变化：她的 `agent.start` 多了一个可选参数 `playerStarted`（“玩家开的”，停下不停），别的一字不变；
+/// 只在她那里（后台的事只给她）。先查它是这个样子，再拿掉。
+fn as_before_062_2(mut current: Value) -> Value {
+    let list = current["companion"].as_array_mut().unwrap();
+    let at = position(list, "agent.start");
+    let properties = list[at]["parameters"]["properties"]
+        .as_object_mut()
+        .unwrap();
+    let added = properties
+        .remove("playerStarted")
+        .expect("agent.start 有 playerStarted");
+    assert_eq!(added["type"], "boolean");
+    assert!(added["description"].as_str().unwrap().contains("停下"));
+    assert!(
+        !list[at]["parameters"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("playerStarted")),
+        "可选"
+    );
+    current
+}
+
 #[test]
 fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let settings = Settings::default();
@@ -496,6 +520,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
+    let current = as_before_062_2(current);
     let current = as_before_061_2(without_new_state(current), &before);
     let current = as_before_061_4(current, &before);
     let current = as_before_the_merge(current, &before);

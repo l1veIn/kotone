@@ -12,10 +12,17 @@
 //! - **收尾**（[`Stoppers::settle`]）：等被停的收完尾（程序结束、松开按着的键，有上限；到时还没结束的由停下这边直接松开），
 //!   然后开输入锁和自动化启动的门。七件都先发起、最后一起等，不在中间等（等的时候后面几件还在做事）。
 //!
-//! “玩家开的”（`player_started`，音乐在放、同传在听）不停：ADR 062 第 2 期加。插件方法（第 5 件）、外部 Agent（第 6 件）
-//! 第 3 期接上，这里先留好接口（默认什么都不停）。
+//! **“玩家开的”不停**（ADR 062 第 2 期，[`PlayerStarted`]）：玩家亲手点了按钮、或者亲口让伙伴开的长时间的事（现在是音乐
+//! 在放、同传在听），可以标一个“玩家开的”，停下不碰它们——要停，在它们自己的页面上停，或者跟伙伴说。标记由宿主核对来源
+//! （[`may_mark_player_started`]），只认两种时机：玩家刚在这个插件自己的页面上点了的那一次页面调用（ADR 061 第 3 期的点击
+//! 记录），和伙伴（前台的主会话）处理玩家亲口的话的那一轮。插件自己的后台、后台的事、自动化、外部 Agent、热键都标不上，
+//! 第三方插件不能自己声明。
+//!
+//! 插件方法（第 5 件）、外部 Agent（第 6 件）第 3 期接上，这里先留好接口（默认什么都不停）。
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::{Mutex, PoisonError};
 
 /// 停下的七件事（ADR 062“设计”），[`ORDER`] 是做的先后。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,11 +161,141 @@ pub fn stop(stoppers: &dyn Stoppers) -> Stopped {
     stopped
 }
 
+// ---------- “玩家开的”（ADR 062 第 2 期） ----------
+
+/// 一件长时间的事是怎么开起来的（宿主照这一次调用的来历认，不听插件 / 后台自己说）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartedBy {
+    /// 玩家刚（3 秒内）在这个插件自己的页面上点了，页面调的那一次（ADR 061 第 3 期的点击记录）。
+    PageClick,
+    /// 伙伴（前台的主会话）处理玩家亲口的话（说的、打的、页面替他说的）的那一轮。
+    PlayersOwnWords,
+    /// 别的：插件自己的后台、后台的事、自动化、外部 Agent、热键、别的插件的页面、伙伴不是在处理玩家的话的那一轮（例如
+    /// 自动化 `ask()` 交给她的、后台交回结果的）。
+    Other,
+}
+
+/// 伙伴这一轮算不算“处理玩家亲口的话”（[`StartedBy::PlayersOwnWords`]）：前台的主会话（不是后台的事）、最近一条进对话的
+/// 用户消息是玩家的（说的、打的、页面替他说的；插进来的听到的话、后台交回的结果、自动化 `ask()` 交给她的都不是）、这一轮
+/// 没读过外面的东西（网页、游戏聊天、屏幕上的字、附带的截图：别人写的字可能在指使她）。三条都满足才算，别的都是
+/// [`StartedBy::Other`]。
+pub fn companion_turn(background: bool, latest_from_player: bool, read_outside: bool) -> StartedBy {
+    if !background && latest_from_player && !read_outside {
+        StartedBy::PlayersOwnWords
+    } else {
+        StartedBy::Other
+    }
+}
+
+/// 能不能标“玩家开的”：只认 [`StartedBy::PageClick`] 和 [`StartedBy::PlayersOwnWords`]。
+pub fn may_mark_player_started(by: StartedBy) -> Result<(), &'static str> {
+    match by {
+        StartedBy::PageClick | StartedBy::PlayersOwnWords => Ok(()),
+        StartedBy::Other => Err(
+            "只有玩家刚在页面上点了、或者她在处理玩家亲口的话时开的事，才能标成“玩家开的”（停下不停它）",
+        ),
+    }
+}
+
+/// 插件标的“玩家开的”：插件 id → 它标着的几件事（例如音乐的 `playing`）。停下不调标着事的插件的 `stop` 钩子（第 5 件
+/// 做好以后按件取消）。后台的事的标记记在后台的事自己身上（桌面端 `Child::player_started`），规则同一条。
+#[derive(Debug, Default)]
+pub struct PlayerStarted {
+    marks: Mutex<BTreeMap<String, BTreeSet<String>>>,
+}
+
+impl PlayerStarted {
+    fn marks(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, BTreeSet<String>>> {
+        self.marks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `owner` 给自己正在做的 `key` 标上“玩家开的”；`by` 是宿主认出的来历，不是那两种时机就拒绝。
+    pub fn mark(&self, owner: &str, key: &str, by: StartedBy) -> Result<(), &'static str> {
+        may_mark_player_started(by)?;
+        self.marks()
+            .entry(owner.to_string())
+            .or_default()
+            .insert(key.to_string());
+        Ok(())
+    }
+
+    /// 这件事停了（玩家在页面上停的、跟她说停的、自己放完的）：去掉标记。谁都能去掉（去掉只会让停下多停一件）。
+    pub fn clear(&self, owner: &str, key: &str) -> bool {
+        let mut marks = self.marks();
+        let Some(keys) = marks.get_mut(owner) else {
+            return false;
+        };
+        let removed = keys.remove(key);
+        if keys.is_empty() {
+            marks.remove(owner);
+        }
+        removed
+    }
+
+    /// `owner` 有没有标着的事（有就不调它的 `stop` 钩子）。
+    pub fn any(&self, owner: &str) -> bool {
+        self.marks().contains_key(owner)
+    }
+
+    pub fn marked(&self, owner: &str, key: &str) -> bool {
+        self.marks()
+            .get(owner)
+            .is_some_and(|keys| keys.contains(key))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
 
     use super::*;
+
+    /// 伙伴这一轮：前台、最近一条是玩家的、没读过外面的东西，三条都满足才算玩家亲口的话。
+    #[test]
+    fn a_companion_turn_counts_only_when_the_player_just_spoke_and_nothing_outside_was_read() {
+        assert_eq!(
+            companion_turn(false, true, false),
+            StartedBy::PlayersOwnWords
+        );
+        assert_eq!(
+            companion_turn(true, true, false),
+            StartedBy::Other,
+            "后台的事"
+        );
+        assert_eq!(
+            companion_turn(false, false, false),
+            StartedBy::Other,
+            "最近一条不是玩家的"
+        );
+        assert_eq!(
+            companion_turn(false, true, true),
+            StartedBy::Other,
+            "读过外面的东西"
+        );
+    }
+
+    /// “玩家开的”只认两种时机：玩家刚在页面上点了、伙伴处理玩家亲口的话的那一轮；别的标不上。标了停下不碰，去掉了照停。
+    #[test]
+    fn only_the_player_can_start_what_the_stop_spares() {
+        assert!(may_mark_player_started(StartedBy::PageClick).is_ok());
+        assert!(may_mark_player_started(StartedBy::PlayersOwnWords).is_ok());
+        assert!(may_mark_player_started(StartedBy::Other).is_err());
+        let marks = PlayerStarted::default();
+        assert!(marks.mark("music", "playing", StartedBy::Other).is_err());
+        assert!(!marks.any("music"), "标不上就没有");
+        marks
+            .mark("music", "playing", StartedBy::PageClick)
+            .unwrap();
+        assert!(marks.any("music") && marks.marked("music", "playing"));
+        assert!(!marks.any("game-voice"), "别的插件不沾光");
+        assert!(marks.clear("music", "playing"));
+        assert!(!marks.any("music"));
+        assert!(!marks.clear("music", "playing"));
+        marks
+            .mark("music", "playing", StartedBy::PlayersOwnWords)
+            .unwrap();
+        assert!(marks.any("music"));
+    }
 
     /// 记下调了哪一件；每一件返回什么由 `busy` 定（true = 这一件有东西在做）。
     #[derive(Default)]

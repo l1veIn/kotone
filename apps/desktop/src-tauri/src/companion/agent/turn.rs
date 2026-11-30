@@ -617,6 +617,8 @@ pub(super) async fn turn(
     let ws = workspace();
     // 玩家这一轮说的原话（只有它能交给后台，ADR 030 第 2 节）：玩家的话进对话时记下。
     let player: PlayerWords = Arc::default();
+    // 最近一条进对话的用户消息是不是玩家的（标“玩家开的”用，ADR 062 第 2 期）：插进来的听到的话、后台交回的结果进来就不是了。
+    let latest_from_player: LatestFromPlayer = Arc::default();
     // 这一轮从玩家这句话开始读到过外面的东西没有（交给后台时继承，ADR 030 第 3 节）。
     let turn_taint: TurnTaint = Arc::default();
     // 语音入口的主会话：交给后台（派活、慢的工具转走）这一步没说话时，Kotone 替她说“交给我”（一步最多一次）。
@@ -633,6 +635,8 @@ pub(super) async fn turn(
             app: app.clone(),
             session: format!("agent:{}", conversation.id),
             player: player.clone(),
+            latest_from_player: latest_from_player.clone(),
+            child: child.is_some(),
             turn_taint: turn_taint.clone(),
             handoff: voice_main.then(|| handoff.clone()),
         },
@@ -824,6 +828,7 @@ pub(super) async fn turn(
                     conversation: conversation_id.clone(),
                     turn: Some(*at_ms),
                 }));
+                note_latest_user(&latest_from_player, source);
                 if kotone_agent::subagents::is_player_source(source) {
                     *player.lock().unwrap() = Some((text.clone(), *at_ms));
                     remember_entry(app, &conversation_id, entry_of_source(source));

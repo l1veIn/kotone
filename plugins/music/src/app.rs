@@ -172,6 +172,10 @@ impl Music {
             let weak = weak.clone();
             let on_state: Arc<dyn Fn(PlayerState) + Send + Sync> = Arc::new(move |player| {
                 if let Some(music) = weak.upgrade() {
+                    // 不出声了（放完、出错、暂停、停了）：“玩家开的”标记去掉（ADR 062 第 2 期；切歌时是“加载中”，不算）
+                    if !crate::sounding(player.status) {
+                        music.host.clear_player_started(crate::PLAYING);
+                    }
                     music.emit_with(Some(player));
                 }
             });
@@ -271,6 +275,11 @@ impl Music {
 
     pub fn state(&self) -> Value {
         self.state_with(None)
+    }
+
+    /// 正在出声（在放、在加载下一首）。
+    pub fn sounding(&self) -> bool {
+        crate::sounding(self.player.state().status)
     }
 
     fn emit_with(&self, player: Option<PlayerState>) {
@@ -630,6 +639,7 @@ impl Music {
     /// 打开插件时还没查过账号就查一次。
     pub fn settings_changed(self: &Arc<Self>) {
         if !self.host.enabled() {
+            self.host.clear_player_started(crate::PLAYING);
             if self.player.state().track.is_some() {
                 log::log("music: 插件关了，停下");
                 self.player.stop();

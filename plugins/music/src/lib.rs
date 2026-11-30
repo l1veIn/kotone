@@ -264,6 +264,32 @@ pub fn split_id(id: &str) -> Option<(&str, &str)> {
 
 pub const TOOL_MUSIC: &str = "music";
 pub const PAGE: &str = "ui://kotone/music/home";
+/// “玩家开的”标记的名字（ADR 062 第 2 期）：音乐在放。
+pub const PLAYING: &str = "playing";
+
+/// 正在出声：在放，或者在加载下一首（切歌、自动放下一首时短暂是“加载中”，算还在放）。离开这两种（放完、出错、暂停、停了）
+/// 就去掉“玩家开的”标记。
+pub fn sounding(status: Status) -> bool {
+    matches!(status, Status::Playing | Status::Loading)
+}
+
+/// 这一次调用之后“音乐在放”的标记怎么改（ADR 062 第 2 期）：`Some(true)` = 开始放（放、接着放、切歌、暂停 / 继续切换）——
+/// 真在出声就标“玩家开的”（宿主核对是不是玩家刚在页面上点的、或者她在处理玩家亲口的话；不是就标不上），没出声就去掉；
+/// `Some(false)` = 停了（暂停、停止），去掉；`None` = 和放不放无关。
+pub fn playback_change(tool: &str, arguments: &serde_json::Value) -> Option<bool> {
+    let action = arguments
+        .get("action")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    match (tool, action) {
+        ("music.play", _) => Some(true),
+        (TOOL_MUSIC | "music.control", "play" | "resume" | "next" | "previous" | "toggle") => {
+            Some(true)
+        }
+        (TOOL_MUSIC | "music.control", "pause" | "stop") => Some(false),
+        _ => None,
+    }
+}
 
 pub fn manifest() -> &'static kotone_plugin_api::Manifest {
     static MANIFEST: std::sync::OnceLock<kotone_plugin_api::Manifest> = std::sync::OnceLock::new();
@@ -347,7 +373,7 @@ impl kotone_plugin_api::Plugin for MusicPlugin {
 
     fn call<'a>(
         &'a self,
-        _host: std::sync::Arc<dyn kotone_plugin_api::Host>,
+        host: std::sync::Arc<dyn kotone_plugin_api::Host>,
         tool: &'a str,
         arguments: &'a serde_json::Value,
     ) -> kotone_plugin_api::BoxFuture<'a, Result<kotone_plugin_api::ToolResult, String>> {
@@ -381,6 +407,16 @@ impl kotone_plugin_api::Plugin for MusicPlugin {
                 "music.set_quality" => music.set_quality(text("quality"))?,
                 other => return Err(format!("{other} 不是放歌的工具")),
             };
+            // “玩家开的”（ADR 062 第 2 期）：玩家点了放、或者她替玩家放的，停下不停；标不上（自动化、外部 Agent 放的）就照停
+            match playback_change(tool, arguments) {
+                Some(true) if music.sounding() => {
+                    if host.mark_player_started(PLAYING).is_err() {
+                        host.clear_player_started(PLAYING);
+                    }
+                }
+                Some(_) => host.clear_player_started(PLAYING),
+                None => {}
+            }
             Ok(kotone_plugin_api::ToolResult::content(value))
         })
     }
@@ -404,6 +440,56 @@ impl kotone_plugin_api::Plugin for MusicPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR 062 第 2 期：放完、出错、暂停、停了（离开“在放 / 加载中”）就去掉标记；切歌时的“加载中”不算停。
+    #[test]
+    fn the_mark_lasts_only_while_music_sounds() {
+        assert!(sounding(Status::Playing) && sounding(Status::Loading));
+        for status in [Status::Idle, Status::Paused, Status::Error] {
+            assert!(!sounding(status), "{status:?}");
+        }
+    }
+
+    /// ADR 062 第 2 期：哪些调用开始放（要标“玩家开的”）、哪些停了（去掉）、哪些无关。
+    #[test]
+    fn playback_changes_follow_the_action() {
+        use serde_json::json;
+        assert_eq!(
+            playback_change("music.play", &json!({"tracks": []})),
+            Some(true)
+        );
+        for action in ["play", "resume", "next", "previous"] {
+            assert_eq!(
+                playback_change(TOOL_MUSIC, &json!({"action": action})),
+                Some(true),
+                "{action}"
+            );
+        }
+        assert_eq!(
+            playback_change("music.control", &json!({"action": "toggle"})),
+            Some(true)
+        );
+        for action in ["pause", "stop"] {
+            assert_eq!(
+                playback_change(TOOL_MUSIC, &json!({"action": action})),
+                Some(false)
+            );
+            assert_eq!(
+                playback_change("music.control", &json!({"action": action})),
+                Some(false)
+            );
+        }
+        for (tool, action) in [
+            (TOOL_MUSIC, "now"),
+            (TOOL_MUSIC, "volume"),
+            (TOOL_MUSIC, "like"),
+            ("music.control", "seek"),
+            ("music.state", ""),
+            ("music.search", ""),
+        ] {
+            assert_eq!(playback_change(tool, &json!({"action": action})), None);
+        }
+    }
 
     #[test]
     fn manifest_and_tools_agree() {

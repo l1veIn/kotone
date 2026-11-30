@@ -551,6 +551,20 @@ impl Host for DesktopHost {
         .map(|_| ())
     }
 
+    /// 标“玩家开的”（ADR 062 第 2 期，[`gate::HostGate::mark_player_started`]）。
+    fn mark_player_started(&self, key: &str) -> Result<(), String> {
+        self.gate.mark_player_started(
+            gate::player_started(),
+            key,
+            gate::page_clicks(),
+            std::time::Instant::now(),
+        )
+    }
+
+    fn clear_player_started(&self, key: &str) {
+        self.gate.clear_player_started(gate::player_started(), key);
+    }
+
     fn listening(&self) -> Vec<String> {
         voice_listen::active(&self.app)
             .into_iter()
@@ -683,11 +697,26 @@ pub fn settings_changed(app: &AppHandle) {
     super::remote_plugins::settings_changed(app);
 }
 
-/// 玩家让她停下：每个插件停掉正在替她做的事（例如游戏语音里还没说完的话）。
+/// 玩家让她停下：每个插件停掉正在替她做的事（例如游戏语音里还没说完的话）。标着“玩家开的”的插件（音乐在放）不调它的
+/// `stop` 钩子（ADR 062 第 2 期；插件桥做好以后按件取消，第 3 期）。
 pub fn stop_all() {
-    for plugin in registry() {
+    stop_all_in(registry(), gate::player_started());
+}
+
+/// [`stop_all`]：`plugins` 里没标着“玩家开的”的，调一遍 `stop` 钩子。返回调了几个。
+pub(crate) fn stop_all_in(
+    plugins: &[Arc<dyn Plugin>],
+    marks: &kotone_core::stop::PlayerStarted,
+) -> usize {
+    let mut stopped = 0;
+    for plugin in plugins {
+        if marks.any(&plugin.manifest().id) {
+            continue;
+        }
         plugin.stop();
+        stopped += 1;
     }
+    stopped
 }
 
 /// 启动时：每个插件开它的后台循环（循环里自己看开关）。
@@ -767,6 +796,18 @@ pub async fn call(
     arguments: &Value,
     caller: Caller,
 ) -> Result<ToolResult, String> {
+    call_in_turn(app, tool, arguments, caller, false).await
+}
+
+/// 同 [`call`]，`players_words`：她（前台的主会话）这一轮是不是在处理玩家亲口的话（宿主从这一轮记下的玩家原话认）。
+/// 插件在这一次里能标“玩家开的”（ADR 062 第 2 期，[`gate::CallScope::players_turn`]）。
+pub async fn call_in_turn(
+    app: &AppHandle,
+    tool: &str,
+    arguments: &Value,
+    caller: Caller,
+    players_words: bool,
+) -> Result<ToolResult, String> {
     let plugin = any_owner(tool).ok_or_else(|| format!("没有叫 {tool} 的插件工具"))?;
     let manifest = plugin.manifest();
     let spec = plugin
@@ -796,6 +837,7 @@ pub async fn call(
     }
     // 这一次调用的范围：调用结束（返回或被取消）`_end` 放掉，交出去的 Host 就拿不到这一次的放行了
     let (scope, _end) = gate::CallScope::open(&manifest.id, tool, &caller);
+    let scope = scope.players_turn(&caller, players_words);
     plugin
         .call(host_for(app, &plugin, &caller, scope), tool, arguments)
         .await

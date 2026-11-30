@@ -52,7 +52,7 @@ fn stop_now(app: &AppHandle, reason: &str) -> bool {
 }
 
 /// 要 `AppHandle` 的那几样（测试换成假的）。
-trait AppSide {
+pub(crate) trait AppSide {
     /// 第 1 件里掐掉正在念的那句时一起做：她边生成边念的回答停下、各语音引擎停播。
     fn silence(&self);
     fn clear_transient(&self);
@@ -79,7 +79,7 @@ fn put<T>(slot: &Mutex<Option<T>>, value: Option<T>) {
 }
 
 /// 接线：每一件接到真的东西上。
-struct Wiring<'a> {
+pub(crate) struct Wiring<'a> {
     speech: Option<Arc<SpeechRuntime>>,
     lock: Arc<InputLock>,
     programs: Option<Arc<Programs>>,
@@ -87,6 +87,24 @@ struct Wiring<'a> {
     reason: &'a str,
     settle_wait: Duration,
     doors: Doors,
+}
+
+impl<'a> Wiring<'a> {
+    /// 测试（别的块里的）：新的说话队列、输入锁、运行中的程序，要 `AppHandle` 的那几样用 `app`。
+    #[cfg(test)]
+    pub(crate) fn for_test(app: &'a dyn AppSide) -> Self {
+        Self {
+            speech: Some(SpeechRuntime::new(
+                kotone_core::output::SpeechQueueConfig::default(),
+            )),
+            lock: InputLock::new(),
+            programs: Some(Arc::default()),
+            app,
+            reason: "停下热键",
+            settle_wait: Duration::from_secs(1),
+            doors: Doors::default(),
+        }
+    }
 }
 
 impl Stoppers for Wiring<'_> {
@@ -135,7 +153,7 @@ impl Stoppers for Wiring<'_> {
         self.app.stop_scheduled().max(running)
     }
 
-    /// 第 4 件：交给后台的事和它们名下的监听一起停（ADR 029 第二期；“玩家开的”不停在 062 第 2 期加）。
+    /// 第 4 件：交给后台的事和它们名下的监听一起停（ADR 029 第二期）；标了“玩家开的”的（同传在听）不停（062 第 2 期）。
     fn background(&self) -> usize {
         self.app.background()
     }
@@ -200,7 +218,7 @@ impl AppSide for Desktop<'_> {
         agent::stop_all_children(self.app, self.reason)
     }
 
-    /// 插件的 `stop` 钩子现在还由这里顺带调（062 第 3 期挪到第 5 件）。
+    /// 插件的 `stop` 钩子现在还由这里顺带调，标着“玩家开的”的插件（音乐在放）不调（062 第 2 期；第 3 期挪到第 5 件）。
     fn companion_turn(&self) -> bool {
         agent::stop(self.app).unwrap_or(false)
     }

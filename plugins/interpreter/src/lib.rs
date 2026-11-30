@@ -187,14 +187,17 @@ mod tests {
                 assert!(!t.for_model() && t.for_app(), "{}", t.name);
             }
         }
-        // 她的做法：交给后台、用耳朵听、每句用 interpreter.show 显示（要弹幕时再用 danmaku）、停下时 agent.stop
+        // 她的做法：交给后台（标“玩家开的”，ADR 062：玩家按“停下”时同传不停）、用耳朵听、每句用 interpreter.show 显示
+        // （要弹幕时再用 danmaku）、玩家在页面上点“停止”或者说“别听了”时 agent.stop
         for word in [
             "agent.start",
+            "playerStarted 填 true",
             "voice.listen.start",
             TOOL_SHOW,
             "danmaku",
             "agent.stop",
             STOP_TEXT,
+            "别听了",
         ] {
             assert!(m.agent.rule.contains(word), "{word}");
         }

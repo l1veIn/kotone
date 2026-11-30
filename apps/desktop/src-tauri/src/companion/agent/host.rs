@@ -18,6 +18,10 @@ pub(super) struct DesktopBuiltins {
     pub(super) session: String,
     /// 玩家这一轮说的原话（交给后台时附上）。
     pub(super) player: PlayerWords,
+    /// 最近一条进对话的用户消息是不是玩家的（标“玩家开的”用，ADR 062 第 2 期）。
+    pub(super) latest_from_player: LatestFromPlayer,
+    /// 这是后台的事的一轮（调插件、发聊天时调用方记成 `Companion { background: true }`）。
+    pub(super) child: bool,
     /// 这一轮读到过外面的东西没有（交给后台时继承，ADR 030）。
     pub(super) turn_taint: TurnTaint,
     /// 语音入口的主会话：这一步替她说过“交给我”没有（慢的工具转到后台时看，ADR 029 §一）。
@@ -28,6 +32,26 @@ impl DesktopBuiltins {
     fn conversation_id(&self) -> String {
         self.session.trim_start_matches("agent:").to_string()
     }
+
+    /// 调插件、发聊天时记成谁：前台的她，或者后台的事。
+    fn caller(&self) -> Caller {
+        companion_caller(self.child)
+    }
+
+    /// 这一轮里开的事能不能标“玩家开的”（ADR 062 第 2 期，规则在 `kotone_core::stop::companion_turn`）。
+    fn started_by(&self) -> kotone_core::stop::StartedBy {
+        kotone_core::stop::companion_turn(
+            self.child,
+            self.latest_from_player
+                .load(std::sync::atomic::Ordering::SeqCst),
+            self.turn_taint.lock().unwrap().is_some(),
+        )
+    }
+}
+
+/// 伙伴调工具时的调用方：后台的事是 `background: true`。
+fn companion_caller(child: bool) -> Caller {
+    Caller::Companion { background: child }
 }
 
 /// 真机测试用（只在调试版）：`KOTONE_TEST_SLOW_TOOL=web.search:5000` 让这个内置工具先等这么多毫秒，
@@ -58,6 +82,7 @@ impl BuiltinHost for DesktopBuiltins {
                     &self.app,
                     &caller,
                     &self.player,
+                    self.started_by(),
                     inherited,
                     self.voice,
                     arguments,
@@ -109,7 +134,10 @@ impl BuiltinHost for DesktopBuiltins {
         tool: &str,
         arguments: &Value,
     ) -> Result<kotone_plugin_api::ToolResult, String> {
-        plugins::call(&self.app, tool, arguments, Caller::companion()).await
+        // 前台的主会话在处理玩家亲口的话时，插件能在这一次里标“玩家开的”（ADR 062 第 2 期：例如她替玩家放的歌）；后台的事、
+        // 最近一条不是玩家的、读过外面的东西的那一轮标不上
+        let players_turn = self.started_by() == kotone_core::stop::StartedBy::PlayersOwnWords;
+        plugins::call_in_turn(&self.app, tool, arguments, self.caller(), players_turn).await
     }
 
     /// 本体用 ToolSpec 登记的工具（ADR 039 D2：`game_chat.send`）：执行记录记在这段对话下；
@@ -124,7 +152,7 @@ impl BuiltinHost for DesktopBuiltins {
             tool,
             arguments,
             &self.session,
-            Caller::companion(),
+            self.caller(),
             None,
         )
         .await
@@ -427,5 +455,41 @@ impl Drop for AskGuard {
             ASK_RESOLVED_EVENT,
             json!({"askId": self.ask_id, "conversationId": self.conversation_id, "answer": self.answer}),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugins::gate::{CallScope, HostGate, PageClicks};
+
+    /// ADR 062 第 2 期：后台的事那一轮调插件（例如 `music.play`）记成 `Companion { background: true }`，标不上“玩家开的”——
+    /// 就算这一轮看起来“有玩家的话”也一样；前台的她在处理玩家亲口的话时标得上。
+    #[test]
+    fn a_background_task_s_music_play_cannot_mark_player_started() {
+        use kotone_core::stop::{companion_turn, PlayerStarted, StartedBy};
+        let manifest = crate::plugins::plugins::registry()
+            .iter()
+            .find(|p| p.manifest().id == "music")
+            .unwrap()
+            .manifest()
+            .clone();
+        let marks = PlayerStarted::default();
+        let clicks = PageClicks::default();
+        let now = std::time::Instant::now();
+        for (child, expect) in [(true, false), (false, true)] {
+            let caller = companion_caller(child);
+            assert_eq!(caller, Caller::Companion { background: child });
+            let players_turn = companion_turn(child, true, false) == StartedBy::PlayersOwnWords;
+            let (scope, _end) = CallScope::open("music", "music.play", &caller);
+            // 后台的事那一份就算误传了 true，调用方也不对
+            let gate = HostGate::for_call(&manifest, scope.players_turn(&caller, true));
+            let marked = gate
+                .mark_player_started(&marks, "playing", &clicks, now)
+                .is_ok();
+            assert_eq!(marked, expect, "child = {child}");
+            assert_eq!(players_turn, expect);
+            marks.clear("music", "playing");
+        }
     }
 }

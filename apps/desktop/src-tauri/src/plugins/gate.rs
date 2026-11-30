@@ -4,6 +4,8 @@
 //! - `Host::synthesize`：只在入口回调里（方法登记里登记过的入口方法正被调用的那一次，[`entry_of`]、[`synthesize_refusal`]）。
 //! - `Host::player_says`：只在“玩家刚在这个插件的页面上点了”的那一次页面调用里（[`PageClicks`]：宿主记下点击，3 秒内
 //!   有效、用一次就没了，[`player_says_refusal`]）。
+//! - `Host::mark_player_started`（ADR 062 第 2 期，“玩家开的”停下不停）：同样的页面点击（看一眼、不用掉），或者她处理玩家
+//!   亲口的话的那一轮里调插件工具的那一次（[`CallScope::players_turn`]）；规则在 `kotone_core::stop`，[`started_by`] 认来历。
 //!
 //! “那一次调用”是 [`CallScope`]：宿主每调一次插件的工具单独做一份 Host，带着这次调用的范围；调用一结束（返回或被取消）
 //! 范围就失效，插件把这份 Host 留给后台任务也用不上。插件自己的后台（启动时那份 Host）没有范围，一律拒绝。
@@ -35,6 +37,15 @@ impl PageClicks {
         self.0.lock().unwrap().insert(plugin.to_string(), at);
     }
 
+    /// 这个插件 3 秒以内有没有点过（只看，不用掉：标“玩家开的”用）。
+    pub fn fresh(&self, plugin: &str, now: Instant) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .get(plugin)
+            .is_some_and(|at| now.saturating_duration_since(*at) <= CLICK_VALID_FOR)
+    }
+
     /// 用掉这个插件最近一次点击：3 秒以内的算数（用过、过期的都清掉）。
     pub fn take(&self, plugin: &str, now: Instant) -> bool {
         self.0
@@ -58,6 +69,8 @@ pub struct CallScope {
     page: bool,
     /// 调的是哪个入口的方法。
     entry: Option<&'static str>,
+    /// 她（前台的主会话）处理玩家亲口的话的那一轮里调的（[`CallScope::players_turn`]）。
+    players_turn: bool,
     live: Arc<AtomicBool>,
 }
 
@@ -78,9 +91,18 @@ impl CallScope {
         let scope = Self {
             page: matches!(caller, Caller::Plugin { id } if id == plugin),
             entry: entry_of(plugin, tool),
+            players_turn: false,
             live: live.clone(),
         };
         (scope, CallEnd(live))
+    }
+
+    /// 这一次是她（前台的主会话，`Caller::Companion { background: false }`）在处理玩家亲口的话的那一轮里调的（宿主从这一轮
+    /// 记下的玩家原话认，不听插件的）。别的调用方一律不算。
+    pub fn players_turn(mut self, caller: &Caller, players_words: bool) -> Self {
+        self.players_turn =
+            players_words && matches!(caller, Caller::Companion { background: false });
+        self
     }
 
     fn live(&self) -> bool {
@@ -113,6 +135,35 @@ pub fn player_says_refusal(
             .then_some("玩家没有刚在这个插件的页面上点过，不能替玩家说话"),
         _ => Some("只有玩家在这个插件的页面上点了，那一次才能替玩家说话"),
     }
+}
+
+/// `Host::mark_player_started`：这一次调用的来历（ADR 062 第 2 期）。玩家刚（3 秒内）在这个插件的页面上点了、页面调的
+/// 那一次是 [`StartedBy::PageClick`]（只看点击、不用掉）；她处理玩家亲口的话的那一轮里调的是
+/// [`StartedBy::PlayersOwnWords`]；别的（插件后台、调用结束以后、外部 Agent、自动化、热键、没点过的页面）都是 `Other`。
+pub fn started_by(
+    scope: Option<&CallScope>,
+    plugin: &str,
+    clicks: &PageClicks,
+    now: Instant,
+) -> kotone_core::stop::StartedBy {
+    use kotone_core::stop::StartedBy;
+    match scope {
+        Some(scope) if scope.live() && scope.page && clicks.fresh(plugin, now) => {
+            StartedBy::PageClick
+        }
+        Some(scope) if scope.live() && scope.players_turn => StartedBy::PlayersOwnWords,
+        _ => StartedBy::Other,
+    }
+}
+
+/// 能标“玩家开的”的插件（宿主这边的白名单）：停下现在是按插件整个跳过 `stop` 钩子，不是按件取消，所以 ADR 065 的桥按件
+/// 取消以前只放音乐一个（同传走后台的事那一路，`agent.start` 的 `playerStarted`）；别的插件标不上。
+pub const PLAYER_STARTED_PLUGINS: &[&str] = &["music"];
+
+/// 全 Kotone 一份：插件标着的“玩家开的”（停下时不调这些插件的 `stop` 钩子）。
+pub fn player_started() -> &'static kotone_core::stop::PlayerStarted {
+    static MARKS: OnceLock<kotone_core::stop::PlayerStarted> = OnceLock::new();
+    MARKS.get_or_init(Default::default)
 }
 
 /// 只在玩家在插件页面上点了时才能调的工具（宿主标记，ADR 061 第 3 期）：它们替玩家对她说一句（`Host::player_says`），
@@ -186,6 +237,38 @@ impl HostGate {
             Some(refusal) => self.refused("合成她的声音", refusal.to_string()),
             None => Ok(()),
         }
+    }
+
+    /// `Host::mark_player_started`：照这一次调用的来历（[`started_by`]）在 `marks` 里标上；不是那两种时机就拒绝（记日志）。
+    pub fn mark_player_started(
+        &self,
+        marks: &kotone_core::stop::PlayerStarted,
+        key: &str,
+        clicks: &PageClicks,
+        now: Instant,
+    ) -> Result<(), String> {
+        if !PLAYER_STARTED_PLUGINS.contains(&self.manifest.id.as_str()) {
+            return self.refused(
+                "标“玩家开的”",
+                "这个插件还不能标“玩家开的”（插件桥按件取消以前只有音乐能标）".to_string(),
+            );
+        }
+        let by = started_by(self.call.as_ref(), &self.manifest.id, clicks, now);
+        match marks.mark(&self.manifest.id, key, by) {
+            Ok(()) => {
+                kotone_core::log::log(&format!(
+                    "插件 {} 的 {key} 标成了“玩家开的”（{by:?}）",
+                    self.manifest.id
+                ));
+                Ok(())
+            }
+            Err(refusal) => self.refused("标“玩家开的”", refusal.to_string()),
+        }
+    }
+
+    /// `Host::clear_player_started`。
+    pub fn clear_player_started(&self, marks: &kotone_core::stop::PlayerStarted, key: &str) {
+        marks.clear(&self.manifest.id, key);
     }
 
     /// `Host::player_says`：放行就用掉 `clicks` 里这个插件的那次点击。

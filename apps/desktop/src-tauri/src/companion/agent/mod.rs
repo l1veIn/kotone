@@ -113,6 +113,9 @@ struct Inner {
     last_entry: HashMap<String, Entry>,
     /// 正在等主会话空下来、要把结果交回去的主会话。
     reporting: HashSet<String>,
+    /// 标了“玩家开的”的后台的事（它那段对话的 id，ADR 062 第 2 期）：停下不停它们（和它们名下的监听），要停在它们自己的
+    /// 页面上停、或者玩家跟她说（`agent.stop`）。只在她处理玩家亲口的话的那一轮里 `agent.start` 带 `playerStarted` 才标得上。
+    player_started: HashSet<String>,
     next_tag: u64,
     /// 每段对话跨轮保留的状态（tools.find 启用的工具、“本段对话都允许”）。只在内存里。
     sessions: HashMap<String, Arc<Session>>,

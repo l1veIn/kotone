@@ -855,6 +855,18 @@ pub trait Host: Send + Sync {
         let _ = text;
         Err("这里不能替玩家说话".to_string())
     }
+    /// 给自己正在做的一件长时间的事（`key`，例如 `playing`）标“玩家开的”：玩家按“停下”时不停它（ADR 062），要停在插件自己的
+    /// 页面上停，或者玩家跟她说。只在两种时机里宿主才认：玩家刚在这个插件的页面上点了的那一次页面调用，和她处理玩家亲口的话
+    /// 的那一轮里调插件工具的那一次；插件自己的后台、外部 Agent、自动化、热键调的那一次一律拒绝。这件事停了就
+    /// [`Host::clear_player_started`]。
+    fn mark_player_started(&self, key: &str) -> Result<(), String> {
+        let _ = key;
+        Err("这里不能标“玩家开的”".to_string())
+    }
+    /// 这件事停了（页面上停的、她停的、自己放完的）：去掉“玩家开的”标记。什么时候都能调。
+    fn clear_player_started(&self, key: &str) {
+        let _ = key;
+    }
     /// 她的耳朵（ADR 021 的 `voice.listen`）现在在听哪些程序（程序名）。
     fn listening(&self) -> Vec<String> {
         Vec::new()

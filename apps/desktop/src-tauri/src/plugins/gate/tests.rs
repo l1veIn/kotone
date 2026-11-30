@@ -305,3 +305,143 @@ fn entry_methods_are_real_plugin_tools() {
         assert_eq!(entry_of(id, tool), Some(method.entry.as_str()));
     }
 }
+
+/// ADR 062 第 2 期：“玩家开的”只在两种时机里标得上——玩家刚在这个插件自己的页面上点了的那一次页面调用（只看点击、不用掉，
+/// 同一次还能 `player_says`），和她处理玩家亲口的话的那一轮里调插件工具的那一次。插件自己的后台、没点过的页面、过期的点击、
+/// 别的插件的页面、外部 Agent、自动化、热键、后台的事、她不是在处理玩家的话的那一轮、调用结束以后，都标不上。
+#[test]
+fn only_a_fresh_click_or_the_player_s_own_words_can_mark_player_started() {
+    use kotone_core::stop::PlayerStarted;
+    let manifest = plugin("music").manifest();
+    let marks = PlayerStarted::default();
+    let clicks = PageClicks::default();
+    let now = Instant::now();
+    let mark = |gate: &HostGate, clicks: &PageClicks| {
+        let result = gate.mark_player_started(&marks, "playing", clicks, now);
+        let marked = marks.any("music");
+        marks.clear("music", "playing");
+        (result.is_ok(), marked)
+    };
+    let call = |caller: &Caller, players_words: bool| {
+        let (scope, end) = CallScope::open("music", "music.play", caller);
+        (
+            HostGate::for_call(manifest, scope.players_turn(caller, players_words)),
+            end,
+        )
+    };
+
+    // 插件自己的后台：玩家刚点过也标不上
+    clicks.record("music", now);
+    assert_eq!(
+        mark(&HostGate::background(manifest), &clicks),
+        (false, false)
+    );
+
+    // 自己的页面、刚点了：标得上，点击还在（不用掉）
+    let (page, _end) = call(&Caller::plugin("music"), false);
+    assert_eq!(mark(&page, &clicks), (true, true));
+    assert!(clicks.fresh("music", now), "看一眼，不用掉");
+    // 没点过、点的是别的插件、点击过期
+    let none = PageClicks::default();
+    assert_eq!(mark(&page, &none), (false, false));
+    none.record("interpreter", now);
+    assert_eq!(mark(&page, &none), (false, false));
+    if let Some(old) = now.checked_sub(CLICK_VALID_FOR + Duration::from_millis(1)) {
+        none.record("music", old);
+        assert_eq!(mark(&page, &none), (false, false), "过期的点击不算");
+    }
+    // 别的插件的页面（点了也不算）
+    let (other_page, _end) = call(&Caller::plugin("interpreter"), false);
+    assert_eq!(mark(&other_page, &clicks), (false, false));
+
+    // 她处理玩家亲口的话的那一轮：标得上，不要点击
+    let (her, _end) = call(&Caller::companion(), true);
+    assert_eq!(mark(&her, &none), (true, true));
+    // 她不是在处理玩家的话的那一轮（自动化 ask()、后台交回结果）
+    let (her_alone, _end) = call(&Caller::companion(), false);
+    assert_eq!(mark(&her_alone, &none), (false, false));
+    // 别的调用方说自己“在处理玩家的话”也不算
+    for caller in [
+        Caller::Companion { background: true },
+        Caller::tool_service(),
+        Caller::hotkey(),
+        Caller::automation("a-1", kotone_core::catalog::Author::Player),
+        Caller::Player,
+    ] {
+        let (gate, _end) = call(&caller, true);
+        assert_eq!(mark(&gate, &none), (false, false), "{caller:?}");
+    }
+    // 调用结束以后（插件把这份宿主留给了后台）
+    let (kept, end) = call(&Caller::companion(), true);
+    drop(end);
+    assert_eq!(mark(&kept, &clicks), (false, false));
+
+    // 插件桥按件取消以前只有音乐能标：别的内置插件在自己的页面上刚点了、或者她处理玩家的话时调，都标不上
+    for id in ["interpreter", "game-voice", "lol"] {
+        clicks.record(id, now);
+        let page = Caller::plugin(id);
+        let (scope, _end) = CallScope::open(id, "x", &page);
+        let gate = HostGate::for_call(plugin(id).manifest(), scope);
+        assert!(gate.mark_player_started(&marks, "x", &clicks, now).is_err());
+        let (scope, _end) = CallScope::open(id, "x", &Caller::companion());
+        let gate = HostGate::for_call(
+            plugin(id).manifest(),
+            scope.players_turn(&Caller::companion(), true),
+        );
+        assert!(gate.mark_player_started(&marks, "x", &clicks, now).is_err());
+        assert!(!marks.any(id), "{id}");
+    }
+}
+
+/// 停下（ADR 062 第 2 期）：标着“玩家开的”的插件（音乐在放）不调它的 `stop` 钩子，别的照调；去掉标记以后照调。
+#[test]
+fn the_stop_hook_spares_a_plugin_with_something_the_player_started() {
+    use std::sync::atomic::AtomicUsize;
+
+    use kotone_core::stop::{PlayerStarted, StartedBy};
+    use kotone_plugin_api::{Manifest, ToolResult, ToolSpec};
+
+    struct Stoppable {
+        manifest: Manifest,
+        stopped: AtomicUsize,
+    }
+    impl Plugin for Stoppable {
+        fn manifest(&self) -> &Manifest {
+            &self.manifest
+        }
+        fn tools(&self) -> Vec<ToolSpec> {
+            Vec::new()
+        }
+        fn call<'a>(
+            &'a self,
+            _: Arc<dyn Host>,
+            _: &'a str,
+            _: &'a Value,
+        ) -> BoxFuture<'a, Result<ToolResult, String>> {
+            Box::pin(async { Err("没有工具".to_string()) })
+        }
+        fn stop(&self) {
+            self.stopped.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let make = |id: &str| {
+        let mut manifest = plugin("music").manifest().clone();
+        manifest.id = id.to_string();
+        Arc::new(Stoppable {
+            manifest,
+            stopped: AtomicUsize::new(0),
+        })
+    };
+    let (music, voice) = (make("music"), make("game-voice"));
+    let plugins: Vec<Arc<dyn Plugin>> = vec![music.clone(), voice.clone()];
+    let marks = PlayerStarted::default();
+    marks
+        .mark("music", "playing", StartedBy::PageClick)
+        .unwrap();
+    assert_eq!(crate::plugins::plugins::stop_all_in(&plugins, &marks), 1);
+    assert_eq!(music.stopped.load(Ordering::SeqCst), 0, "玩家开的：不停");
+    assert_eq!(voice.stopped.load(Ordering::SeqCst), 1);
+    marks.clear("music", "playing");
+    assert_eq!(crate::plugins::plugins::stop_all_in(&plugins, &marks), 2);
+    assert_eq!(music.stopped.load(Ordering::SeqCst), 1, "标记去掉了：照停");
+}

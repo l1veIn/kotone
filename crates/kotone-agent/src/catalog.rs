@@ -427,7 +427,8 @@ pub fn agent_capabilities() -> Vec<Capability> {
             json!({"type": "object", "additionalProperties": false, "required": ["name", "label", "task"], "properties": {
                 "name": {"type": "string", "pattern": "^[a-z0-9-]{1,32}$", "description": "英文短名，这段对话里不重复"},
                 "label": {"type": "string", "minLength": 1, "maxLength": 12, "description": "三五个字的中文标题"},
-                "task": {"type": "string", "minLength": 1, "maxLength": 4000}
+                "task": {"type": "string", "minLength": 1, "maxLength": 4000},
+                "playerStarted": {"type": "boolean", "description": "玩家亲口让你开的、要一直开着的事（例如同传）填 true：玩家按“停下”时不停它，要停时玩家在它自己的页面上停、或者跟你说（你用 agent.stop）。别的事不填"}
             }}),
             &["delegates-task"],
         )

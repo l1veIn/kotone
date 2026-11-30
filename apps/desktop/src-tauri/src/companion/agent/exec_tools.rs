@@ -5,6 +5,18 @@ use super::*;
 /// 玩家这一轮说的原话和时间（只有玩家说的话能交给后台，ADR 030 第 2 节）。
 pub(super) type PlayerWords = Arc<Mutex<Option<(String, u64)>>>;
 
+/// 主会话最近一条进对话的用户消息是不是玩家的（ADR 062 第 2 期，标“玩家开的”用；[`note_latest_user`]）。和 [`PlayerWords`]
+/// 不同：插进来听到的话、后台交回的结果、自动化 `ask()` 交给她的进来以后就不是了。
+pub(super) type LatestFromPlayer = Arc<std::sync::atomic::AtomicBool>;
+
+/// 主会话收到一条用户消息：记下它是不是玩家的。
+pub(super) fn note_latest_user(latest: &LatestFromPlayer, source: &str) {
+    latest.store(
+        kotone_agent::subagents::is_player_source(source),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+}
+
 /// 这一轮主会话从玩家这句话开始读到过外面的东西（不可信的工具结果、附带的截图或数据）：
 /// 第一次的说明。交给后台时它继承这个标记（ADR 030 第 3 节）。
 pub(super) type TurnTaint = Arc<Mutex<Option<String>>>;

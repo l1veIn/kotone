@@ -41,9 +41,9 @@ untrusted = true
 
 [agent]
 overview = "当同传：在后台听队友的语音，翻成玩家的语言显示出来"
-rule = """- 同传（玩家说“帮我盯着队友说的话”“帮我翻译队友”，或同传插件的页面替玩家这样说）：交给后台（agent.start，name 用 tongchuan，label 写“同传”），\
+rule = """- 同传（玩家说“帮我盯着队友说的话”“帮我翻译队友”，或同传插件的页面替玩家这样说）：交给后台（agent.start，name 用 tongchuan，label 写“同传”，playerStarted 填 true：玩家按“停下”时同传不停），\
 任务里写清：先 voice.listen.start 听哪个程序（玩家说了就用那个，没说就是现在的游戏）；每听到一句不是目标语言的话就翻成目标语言（玩家没说就是中文），\
 用 interpreter.show 显示（text 写译文，heard 写原话，app 写听的程序；它显示在悬浮窗的气泡里、记进聊天里“这局的同传”卡片）；\
 玩家要弹幕（“用弹幕”）时同一步里再用 danmaku 显示同一句，interpreter.show 返回 shown=false 时也改用 danmaku；队友在叫玩家、问玩家时要汇报。\
-玩家说“停止同传 / 别翻了”时 agent.stop tongchuan。\n\
+玩家说“停止同传 / 别翻了 / 别听了”时 agent.stop tongchuan。\n\
 """
