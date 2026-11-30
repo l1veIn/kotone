@@ -126,7 +126,11 @@ pub fn setup_tray(app: &AppHandle<tauri::Wry>) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open-main" => show_window(app, "main"),
             "stop-all" => {
-                crate::foundation::stop::stop_everything(app, "托盘「停下」");
+                // 另起线程：停下要等自动化程序松开按着的键（有上限），不占着菜单事件循环（ADR 062）
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    crate::foundation::stop::stop_everything(&app, "托盘「停下」");
+                });
             }
             "toggle-local-asr" => {
                 // 按当前相位异步加载 / 卸下（避免阻塞菜单事件循环）；

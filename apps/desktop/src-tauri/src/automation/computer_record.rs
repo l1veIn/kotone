@@ -152,7 +152,7 @@ struct Setup {
     images: Option<std::path::PathBuf>,
 }
 
-/// 跑一段程序，结束时像真的运行一样松开按着的（`DesktopHost::release_all`）。
+/// 跑一段程序，结束时像真的运行一样松开按着的（`launch` 里由 `live::RunEnd` 松开）。
 fn lua(source: &str, setup: Setup) -> Value {
     let log = Arc::new(Log::default());
     let cancel = Cancel::default();
@@ -526,4 +526,175 @@ fn lua_key_mouse_and_screen_functions_are_shorthands_of_the_primitives() {
         .collect();
     let run = lua(&checks, Setup::default());
     assert_eq!(run["outcome"], "Finished", "{run}");
+}
+
+/// 真的会睡的时钟（“停下”那两条测试：程序线程和停下的一方各跑各的）。
+struct WallClock(std::time::Instant);
+
+impl Clock for WallClock {
+    fn elapsed(&self) -> Duration {
+        self.0.elapsed()
+    }
+    fn nap(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+}
+
+/// 一个真的程序窗口：假窗口一直在前台，假 inject 记下每一下和这时谁拿着锁；`pressed` 在按下 `W` 时设上。
+fn held_window(
+    log: &Arc<Log>,
+    lock: &Arc<InputLock>,
+    cancel: &Cancel,
+    pressed: &Arc<std::sync::atomic::AtomicBool>,
+) -> ProgramWindow {
+    let inject = FakeInject {
+        on_key: vec![("W".to_string(), pressed.clone())],
+        lock: Some(lock.clone()),
+        ..FakeInject::new(log)
+    };
+    let session = GameSession::with(
+        fakes::target(),
+        Arc::new(FakeWindow::new(i32::MAX)),
+        Arc::new(inject),
+    );
+    let lock = lock.clone();
+    ProgramWindow::new(
+        Some(session),
+        cancel.clone(),
+        Caller::automation("长按", Author::Player),
+        Arc::new(move || lock.clone()),
+        Arc::new(WallClock(std::time::Instant::now())),
+    )
+}
+
+/// ADR 062 第 3 件（060 审查留下的）：程序 `key_down` 以后已经放了输入锁，“停下”第 2 件收回锁时锁上没人、松不到这个键；
+/// 第 3 件置位取消、最后收尾时等它结束（[`super::live::Programs::settle`]），结束时（[`super::live::RunEnd`]，和 `launch`
+/// 一样）松开按着的键、从运行中拿掉，之后不再按。
+#[test]
+fn stopping_releases_a_key_a_program_holds_down() {
+    use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
+
+    use super::live::{Live, Programs, RunEnd};
+
+    let log = Arc::new(Log::default());
+    let lock = InputLock::new();
+    let cancel = Cancel::default();
+    let pressed = Arc::new(AtomicBool::new(false));
+    let host = Arc::new(LuaHost {
+        win: held_window(&log, &lock, &cancel, &pressed),
+        log: log.clone(),
+        images: Default::default(),
+    });
+    let programs = Arc::new(Programs::default());
+    let released = Arc::new(AtomicBool::new(false));
+    programs
+        .start(
+            "run".into(),
+            Live {
+                cancel: cancel.clone(),
+                end_reason: None,
+                _presence: None,
+                session: host.win.session(),
+                released: released.clone(),
+            },
+        )
+        .unwrap();
+    let end = RunEnd {
+        programs: programs.clone(),
+        id: "run".into(),
+        session: host.win.session(),
+        released,
+        on_panic: None,
+    };
+    let program = {
+        let (host, cancel) = (host.clone(), cancel.clone());
+        std::thread::spawn(move || {
+            let end = end;
+            let report = kotone_script::run_with_args(
+                "key_down(\"W\")\nwhile true do wait(20) end",
+                &Map::new(),
+                host.clone() as Arc<dyn ScriptHost>,
+                Limits::default(),
+                cancel,
+            );
+            end.release();
+            report
+        })
+    };
+    let started = Instant::now();
+    while !pressed.load(Ordering::SeqCst) {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "等不到程序按下 W"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let keys = |lines: Vec<String>| -> Vec<String> {
+        lines
+            .into_iter()
+            .filter(|l| l.starts_with("key_"))
+            .collect()
+    };
+    // 关门、第 2 件收回锁：锁上没人（按完那一下就放了），W 还按着
+    let closed = lock.close();
+    assert!(!lock.revoke(), "key_down 以后程序已经放了锁");
+    assert_eq!(keys(log.lines()), ["key_down W [lock: Keys]"]);
+    // 第 3 件置位取消；收尾时等它松开
+    assert_eq!(programs.cancel_all("停下热键"), 1);
+    assert_eq!(programs.end_reason("run").as_deref(), Some("停下热键"));
+    assert_eq!(programs.settle(Instant::now() + Duration::from_secs(5)), 0);
+    drop(closed);
+    assert_eq!(
+        keys(log.lines()),
+        ["key_down W [lock: Keys]", "key_up W [lock: free]"],
+        "停下以后松开了按着的 W"
+    );
+    let report = program.join().unwrap();
+    assert_eq!(format!("{:?}", report.outcome), "Cancelled");
+    assert_eq!(programs.len(), 0, "从运行中拿掉了");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        keys(log.take()),
+        ["key_down W [lock: Keys]", "key_up W [lock: free]"],
+        "之后没有补按"
+    );
+}
+
+/// 停下先关输入锁的门、收回锁，再停程序（ADR 062 的先后）：收回以后、程序被停下以前，它再来拿锁马上“被收回”，这一下不按。
+#[test]
+fn between_the_revoke_and_the_cancel_a_program_presses_nothing() {
+    use std::sync::atomic::AtomicBool;
+
+    let log = Arc::new(Log::default());
+    let lock = InputLock::new();
+    let cancel = Cancel::default();
+    let pressed = Arc::new(AtomicBool::new(false));
+    let win = held_window(&log, &lock, &cancel, &pressed);
+    assert_eq!(win.key(KeyAction::Press, "Q"), Ok(()));
+    let closed = lock.close();
+    lock.revoke();
+    assert_eq!(win.key(KeyAction::Down, "W"), Err("被收回".to_string()));
+    cancel.cancel();
+    drop(closed);
+    assert!(!pressed.load(Ordering::SeqCst));
+    assert_eq!(log.take(), ["key_press Q [lock: Keys]"]);
+}
+
+/// 门开了以后，被停下但还没结束的程序拿到锁也不按：拿到锁以后看到自己已经被停下。
+#[test]
+fn a_stopped_program_does_not_press_even_with_the_lock_in_hand() {
+    use std::sync::atomic::AtomicBool;
+
+    let log = Arc::new(Log::default());
+    let lock = InputLock::new();
+    let cancel = Cancel::default();
+    let pressed = Arc::new(AtomicBool::new(false));
+    let win = held_window(&log, &lock, &cancel, &pressed);
+    assert_eq!(win.key(KeyAction::Press, "Q"), Ok(()));
+    cancel.cancel();
+    assert_eq!(win.key(KeyAction::Down, "W"), Err("已停下".to_string()));
+    assert!(!pressed.load(Ordering::SeqCst));
+    assert_eq!(lock.holder(), None, "这一下的锁让出来了");
+    assert_eq!(log.take(), ["key_press Q [lock: Keys]"]);
 }

@@ -26,7 +26,7 @@
 //! - **入参**：调用时固定、已由调用方按声明校验的值，在程序里是只读全局表 `args`（区域是
 //!   `{x, y, w, h}`，颜色是 `{r, g, b}`，可直接交给 `brightness` / `ocr`）。
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, UserData, UserDataMethods, Value, VmState};
@@ -116,16 +116,21 @@ pub trait ScriptHost: Send + Sync {
     }
 }
 
-/// 取消标记（停止热键、说“停”、Esc、工具 `script.stop`）。
+/// 取消标记（停止热键、说“停”、Esc、工具 `script.stop`）。和发到游戏聊天用的取消是同一个标记（[`Cancel::token`]）：
+/// 程序被停下，它 `chat()` 正在发的几行一起停（ADR 062 第 7 件）。
 #[derive(Debug, Clone, Default)]
-pub struct Cancel(Arc<AtomicBool>);
+pub struct Cancel(kotone_core::inject::CancelToken);
 
 impl Cancel {
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.0.cancel();
     }
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.0.is_cancelled()
+    }
+    /// 同一个标记，给发到游戏聊天的入口（`ChatRequest::cancel`）：这段程序停下，它发的那几行跟着停。
+    pub fn token(&self) -> kotone_core::inject::CancelToken {
+        self.0.clone()
     }
 }
 

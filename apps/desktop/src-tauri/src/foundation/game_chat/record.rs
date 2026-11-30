@@ -802,3 +802,73 @@ fn the_keys_method_sends_the_same_as_before() {
         }
     }
 }
+
+/// 入口的行间等待时把程序停下（“停下”第 3 件置位程序的取消）。
+struct StopsTheProgram {
+    now: Mutex<Instant>,
+    log: Arc<Log>,
+    stop_program: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Clock for StopsTheProgram {
+    fn now(&self) -> Instant {
+        *self.now.lock().unwrap()
+    }
+    fn sleep(&self, duration: Duration) {
+        *self.now.lock().unwrap() += duration;
+        self.log.push(format!("入口等 {}", duration.as_millis()));
+        self.log.push("（这时停下程序）");
+        (self.stop_program)();
+    }
+}
+
+/// ADR 062 第 7 件：自动化 `chat()` 发三行（请求照程序 `chat()` 那样建，取消用程序自己的），第一行发完、行间等的时候程序被
+/// 停下：停在下一行之前（第二、三行一个键都不按），回执照实说发了 1 行。
+#[test]
+fn a_program_s_chat_stops_before_the_next_line_when_the_program_is_stopped() {
+    let log = Arc::new(Log::default());
+    let prims = Arc::new(Prims::new(log.clone(), Setup::default()));
+    let front = Arc::new(Front {
+        fg: Some(ForegroundInfo {
+            window: TargetWindow(7),
+            process: Some("League of Legends.exe".into()),
+            own_process: false,
+        }),
+        modifiers: Mutex::default(),
+    });
+    let profile = GameProfile::builtin_lol();
+    let settings = Settings {
+        active_profile_id: Some(profile.id.clone()),
+        ..Settings::default()
+    };
+    let (request, stop_program) = crate::automation::program_chat_for_test(
+        "第一行\n第二行\n第三行",
+        Caller::automation("喊话", kotone_core::catalog::Author::Player),
+    );
+    let chat = GameChat::new(
+        method(prims),
+        front,
+        InputLock::new(),
+        Arc::new(RwLock::new(settings)),
+    )
+    .with_profiles(move || vec![profile.clone(), GameProfile::builtin_generic()])
+    .with_clock(Arc::new(StopsTheProgram {
+        now: Mutex::new(Instant::now()),
+        log: log.clone(),
+        stop_program: Box::new(stop_program),
+    }))
+    .with_note(|_, _| {});
+    let outcome = chat.send(request).unwrap();
+    assert!(outcome.stopped.is_some(), "{outcome:?}");
+    assert_eq!(outcome.sent_lines, 1);
+    assert_eq!(outcome.lines.len(), 3);
+    let events = log.take();
+    let stopped_at = events.iter().position(|e| e == "（这时停下程序）").unwrap();
+    assert!(events[..stopped_at].contains(&"打字 第一行".to_string()));
+    assert!(
+        !events[stopped_at..]
+            .iter()
+            .any(|e| e.starts_with("按 ") || e.starts_with("打字")),
+        "停下以后一个键都没按：{events:?}"
+    );
+}

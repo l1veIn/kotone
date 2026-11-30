@@ -299,6 +299,8 @@ struct State {
     /// 正在跑的、绑了游戏窗口的自动化程序（每一次执行一条；[`InputLock::start_program`]）
     programs: Vec<Running>,
     next_program: u64,
+    /// “停下”（ADR 062）还没做完：新来拿锁的一律马上“被收回”（[`InputLock::close`]）。
+    closed: usize,
 }
 
 impl State {
@@ -479,6 +481,10 @@ impl InputLock {
                 }));
             }
         }
+        // “停下”还没做完：谁都不让拿（收回以后、停下程序以前，不让它们又按下一下）
+        if state.closed > 0 {
+            return Err(LockError::Revoked(RevokeReason::Revoked));
+        }
         // 自动化程序和 game.act 互斥（以前两边各自查）：有（别的）程序在跑、或者它的一下正拿着，game.act 马上失败
         if state.other_program_running(&who) {
             return Err(LockError::ProgramRunning);
@@ -572,6 +578,14 @@ impl InputLock {
         }
     }
 
+    /// “停下”（ADR 062）期间关上门：守卫拿着时新来拿锁的一律马上返回“被收回”（[`LockError::Revoked`]），排着队的不受影响
+    /// （由 [`InputLock::revoke`] 取消）。先关门再收回：收回以后、停下程序以前，谁都拿不到锁按下一下。丢掉守卫（panic 也算）
+    /// 就开门。
+    pub fn close(self: &Arc<Self>) -> InputClosed {
+        locked(&self.state).closed += 1;
+        InputClosed(self.clone())
+    }
+
     /// 只收回这一张票（到时自动收回、`game.act` 的 Esc）；排队的不动。
     fn revoke_ticket(&self, ticket: u64, reason: RevokeReason) {
         let lease = {
@@ -621,6 +635,18 @@ impl InputLock {
             lock: self.clone(),
             id,
         })
+    }
+}
+
+/// “停下”期间关着输入锁的门（[`InputLock::close`]）：丢掉就开门。
+pub struct InputClosed(Arc<InputLock>);
+
+impl Drop for InputClosed {
+    fn drop(&mut self) {
+        let mut state = locked(&self.0.state);
+        state.closed = state.closed.saturating_sub(1);
+        drop(state);
+        self.0.changed.notify_all();
     }
 }
 
@@ -846,6 +872,42 @@ mod tests {
 
     /// 验收：一个调用方拿着锁时 `revoke()`——按着的键全部松开，正在等的调用都返回“被收回”，没送出的按键事后不会出现；
     /// 收回以后再来拿的照常拿得到。
+    /// “停下”期间关着门（ADR 062）：先关门再收回——收回以后谁都拿不到锁（马上“被收回”，不排队等），门开了照常拿。
+    #[test]
+    fn a_closed_lock_refuses_everyone_until_it_is_opened() {
+        let lock = InputLock::new();
+        let held = lock.acquire(act(), soon(100), &|| false).unwrap();
+        let closed = lock.close();
+        assert!(lock.revoke());
+        assert_eq!(held.revoked(), Some(RevokeReason::Revoked));
+        drop(held);
+        let started = Instant::now();
+        for who in [keys(), act(), chat(Caller::companion())] {
+            assert_eq!(
+                lock.acquire(who, soon(2_000), &|| false).unwrap_err(),
+                LockError::Revoked(RevokeReason::Revoked)
+            );
+        }
+        assert!(started.elapsed() < Duration::from_millis(500), "不排队等");
+        assert_eq!(lock.holder(), None);
+        drop(closed);
+        assert!(lock.acquire(keys(), soon(100), &|| false).is_ok());
+    }
+
+    /// 门在 panic 时也开（守卫随栈展开丢掉）。
+    #[test]
+    fn a_panic_while_stopping_opens_the_lock() {
+        let lock = InputLock::new();
+        let inside = lock.clone();
+        let panicked = std::thread::spawn(move || {
+            let _closed = inside.close();
+            panic!("停下时出错");
+        })
+        .join();
+        assert!(panicked.is_err());
+        assert!(lock.acquire(keys(), soon(100), &|| false).is_ok());
+    }
+
     #[test]
     fn revoke_releases_held_keys_cancels_waiters_and_drops_unsent_keys() {
         let lock = InputLock::new();

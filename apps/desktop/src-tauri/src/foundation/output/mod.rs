@@ -83,6 +83,12 @@ pub fn clear_speech(app: &AppHandle) -> usize {
     speech_runtime(app).map_or(0, |s| s.clear())
 }
 
+/// 覆盖层清掉临时内容（ADR 062 第 1 件的统一钩子）：现在只有弹幕（收起正在飘的）；ADR 074 建好覆盖层以后挪进
+/// `foundation/overlay`，一并清掉屏幕标注等临时画面（不动玩家正在拖、正在输入的悬浮窗）。
+pub fn clear_transient(app: &AppHandle) {
+    danmaku::clear(app);
+}
+
 #[cfg(test)]
 mod tests {
     /// 地基的输出不碰伙伴：`foundation/output/` 下的代码（含测试）不引用 `crate::companion`。

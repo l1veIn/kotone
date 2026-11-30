@@ -31,9 +31,40 @@ const CANCEL_POLL: Duration = Duration::from_millis(50);
 /// `tool()` 等一个工具最多多久（ADR 046 D1，脚本引擎打断不了阻塞中的宿主调用，由宿主照这个数等）。
 pub(super) const TOOL_LIMIT: Duration = Duration::from_millis(kotone_script::TOOL_TIMEOUT_MS);
 
+/// 程序已经被停下，这一下不按（[`ProgramWindow::input`]；脚本引擎看得到取消，记成“已取消”）。
+const STOPPED: &str = "已停下";
+
 /// 没绑游戏窗口时窗口函数的报错（ADR 045 D4 兜底：不进“游戏不在前台就暂停”的等待）。
 const NO_WINDOW: &str = "这次运行没有绑定游戏窗口（安排时没看出程序要操作游戏）：\
     按键、打字、鼠标、看屏幕、发到游戏聊天都用不了";
+
+/// 程序 `chat()` 发到游戏聊天的那一次：取消用程序自己的（ADR 062 第 7 件）——程序被停下，还没发的几行跟着停（以前用的是
+/// 一个没人会取消的默认标记，“停下”停不到它）。
+pub(crate) fn chat_request(
+    text: &str,
+    channel: Option<&str>,
+    caller: Caller,
+    cancel: &Cancel,
+) -> ChatRequest {
+    let mut request = ChatRequest::new(text, caller);
+    request.channel = channel.map(|id| ChannelPick {
+        id: id.to_string(),
+        for_game: None,
+    });
+    request.cancel = cancel.token();
+    request
+}
+
+/// 测试（地基那边的发到游戏聊天，不引用脚本引擎）：照程序 `chat()` 建一次请求，连同“停下这段程序”。
+#[cfg(test)]
+pub(crate) fn program_chat_for_test(
+    text: &str,
+    caller: Caller,
+) -> (ChatRequest, impl Fn() + Send + Sync + 'static) {
+    let cancel = Cancel::default();
+    let request = chat_request(text, None, caller, &cancel);
+    (request, move || cancel.cancel())
+}
 
 /// 真实宿主：窗口绑定、截图、坐标与按住的键都在共享的 [`GameSession`] 里（ADR 019 决定 1）；按键、鼠标、看屏幕不自己实现，
 /// 交给地基·电脑操作那一份（[`ProgramHands`]，ADR 060）。
@@ -160,13 +191,14 @@ impl DesktopHost {
     }
 
     /// 程序结束时松开按住的键和鼠标键（没绑窗口时什么都没按着）。
-    pub(super) fn release_all(&self) {
-        self.win.release_all();
-    }
-
     /// 绑定的游戏窗口关掉了（程序因此被取消）。
     pub(super) fn window_gone(&self) -> bool {
         self.win.window_gone()
+    }
+
+    /// 绑定的游戏窗口会话（共享的那一份）。
+    pub(super) fn session(&self) -> Option<Arc<GameSession>> {
+        self.win.session()
     }
 }
 
@@ -193,8 +225,9 @@ impl Clock for RealClock {
 /// 一次运行里和游戏窗口连着的那一半（不接 [`AppHandle`]，测试直接用真的这一份）：绑定的窗口、每一下拿一次输入锁、
 /// 等待（顺便查窗口还在不在）、按键鼠标看屏幕交给地基·电脑操作那一份（[`ProgramHands`]，ADR 060）。
 pub(super) struct ProgramWindow {
-    /// 绑定的游戏窗口；None = 程序里没用到游戏窗口，不看前台、不绑窗口。
-    session: Option<GameSession>,
+    /// 绑定的游戏窗口；None = 程序里没用到游戏窗口，不看前台、不绑窗口。共享：“停下”等不到程序结束时由停下那边直接
+    /// 松开它按着的键（[`super::live`]）。
+    session: Option<Arc<GameSession>>,
     cancel: Cancel,
     /// 按键记成谁（ADR 057）。
     caller: Caller,
@@ -212,7 +245,7 @@ impl ProgramWindow {
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
-            session,
+            session: session.map(Arc::new),
             cancel,
             caller,
             lock,
@@ -222,10 +255,16 @@ impl ProgramWindow {
 
     /// 绑定的游戏窗口；没绑时报 [`NO_WINDOW`]。
     fn window(&self) -> Result<&GameSession, String> {
-        self.session.as_ref().ok_or_else(|| NO_WINDOW.to_string())
+        self.session.as_deref().ok_or_else(|| NO_WINDOW.to_string())
     }
 
-    /// 程序结束时松开按住的键和鼠标键（没绑窗口时什么都没按着）。
+    /// 绑定的游戏窗口会话（共享的那一份）。
+    pub(super) fn session(&self) -> Option<Arc<GameSession>> {
+        self.session.clone()
+    }
+
+    /// 松开按住的键和鼠标键（没绑窗口时什么都没按着）。程序结束时由 [`super::live::RunEnd`] 经共享的会话松开；这个给测试。
+    #[cfg(test)]
     pub(super) fn release_all(&self) {
         if let Some(session) = &self.session {
             session.release_all();
@@ -234,11 +273,13 @@ impl ProgramWindow {
 
     /// 绑定的游戏窗口关掉了（程序因此被取消）。
     pub(super) fn window_gone(&self) -> bool {
-        self.session.as_ref().is_some_and(GameSession::is_gone)
+        self.session.as_deref().is_some_and(GameSession::is_gone)
     }
 
     pub(super) fn focused_now(&self) -> bool {
-        self.session.as_ref().is_some_and(GameSession::focused_now)
+        self.session
+            .as_deref()
+            .is_some_and(GameSession::focused_now)
     }
 
     /// 节流地检查游戏窗口是否还在；不在就取消脚本。没绑窗口的不查（窗口关了不影响它）。
@@ -250,10 +291,15 @@ impl ProgramWindow {
 
     /// 一把输入锁（ADR 041 D4）：每一下按键、打字、点击各拿一次，不和发到游戏的字、`game.act` 交错。
     /// 松开（`key_up` / `mouse_up` / 结束时全部松开）不拿锁，永远不会因为排队卡住一个按着的键。
+    /// 拿到锁时程序已经被停下（“停下”关着输入锁的门，门开了以后还没结束的程序也不再按，ADR 062）：这一下不按。
     fn input(&self) -> Result<InputGuard, String> {
-        (self.lock)()
+        let guard = (self.lock)()
             .acquire_for(InputHolder::new(self.caller.clone(), InputUse::Keys))
-            .map_err(|busy| busy.to_string())
+            .map_err(|busy| busy.to_string())?;
+        if self.cancel.is_cancelled() {
+            return Err(STOPPED.into());
+        }
+        Ok(guard)
     }
 
     /// 按键、鼠标、看屏幕交给电脑操作那一份（[`ProgramHands`]）：绑定的窗口、每一下拿一次输入锁、游戏不在前台时照
@@ -540,11 +586,7 @@ impl ScriptHost for DesktopHost {
     /// 经本体的“发到游戏”入口（ADR 041 D1）：游戏配置的聊天键和频道、等修饰键、排队都在入口里。
     fn chat(&self, text: &str, channel: Option<&str>) -> Result<(), String> {
         self.win.require_window()?;
-        let mut request = ChatRequest::new(text, self.caller.clone());
-        request.channel = channel.map(|id| ChannelPick {
-            id: id.to_string(),
-            for_game: None,
-        });
+        let request = chat_request(text, channel, self.caller.clone(), &self.cancel);
         let outcome = crate::foundation::game_chat::entry(&self.app)
             .send(request)
             .map_err(|failure| failure.to_string())?;
@@ -735,6 +777,24 @@ mod tests {
             assert!(super::focused(game, || true), "{game:?}");
             assert!(!super::focused(game, || false), "{game:?}");
         }
+    }
+
+    /// ADR 062 第 7 件：程序 `chat()` 发到游戏聊天用程序自己的取消——停下程序，入口看到的取消标记就置位（还没发的几行不发）；
+    /// 频道、调用方照旧。
+    #[test]
+    fn a_program_s_chat_is_cancelled_with_the_program() {
+        let cancel = Cancel::default();
+        let caller = Caller::automation("连招", Author::Player);
+        let request = chat_request("gg\nwp", Some("all"), caller.clone(), &cancel);
+        assert_eq!(request.text, "gg\nwp");
+        assert_eq!(request.channel.as_ref().map(|c| c.id.as_str()), Some("all"));
+        assert_eq!(request.caller, caller);
+        assert!(!request.cancel.is_cancelled());
+        cancel.cancel();
+        assert!(request.cancel.is_cancelled(), "程序停下，发话跟着停");
+        assert!(chat_request("gg", None, caller, &Cancel::default())
+            .channel
+            .is_none());
     }
 
     const LIMIT: Duration = Duration::from_millis(400);

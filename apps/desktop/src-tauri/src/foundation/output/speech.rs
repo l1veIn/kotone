@@ -13,7 +13,8 @@
 //!   和所有语音引擎（以前的样子）。被掐掉的那一轮 [`Turn::was_cut`] 为真，持有方照 `fallback` 改弹幕，自己不再去停语音
 //!   （不然会把下一句也停掉）。
 //! - **停下**（[`SpeechRuntime::stop_current`]）：停掉正在念的那一轮（没人在念时停掉轮到的那一句——以前拿着播报锁在等
-//!   麦克风的那条），停语音期间下一句不开口；“停下”（ADR 062）另外清空整个队列（[`SpeechRuntime::clear`]）。
+//!   麦克风的那条），停语音期间下一句不开口；“停下”（ADR 062）另外清空整个队列（[`SpeechRuntime::clear`]），停下做完以前
+//!   新排的不说（[`SpeechRuntime::close`]）。
 //!
 //! 时间要往前走的几件事（凑合并的窗口、过时、玩家一直在说话）由排着的那几条自己每 [`TICK`] 推一下（它们在等，就有人推）。
 
@@ -77,6 +78,8 @@ pub enum Unspoken {
     WithOthers(Box<Unspoken>),
     /// 轮到时调用方不说了（例如插件排着时被关掉了，ADR 061 第 3 期）：没开口、也不改弹幕。
     Withdrawn(String),
+    /// “停下”正在做（ADR 062，门只关几毫秒）：没排上，照 `fallback` 改弹幕（插件的提醒不整句没了）。
+    WhileStopping,
     /// 别的原因：语音出错、超时、麦克风一直开着。
     Failed(String),
 }
@@ -88,6 +91,7 @@ impl Unspoken {
             Unspoken::Stopped => Dropped::Stopped.reason().to_string(),
             Unspoken::TooLate => Dropped::Expired.reason().to_string(),
             Unspoken::Cut => "被更要紧的话打断了".into(),
+            Unspoken::WhileStopping => "正在停下，没排上".into(),
             Unspoken::Dropped(why) => why.reason().to_string(),
             Unspoken::Refused(why) => why.reason().to_string(),
             Unspoken::WithOthers(inner) => inner.reason(),
@@ -95,11 +99,13 @@ impl Unspoken {
         }
     }
 
-    /// 调用方标了 `fallback` 时要不要改弹幕：过时、被掐掉、排不下、玩家一直在说话、出错改；停下、被更新换掉、不收、
+    /// 调用方标了 `fallback` 时要不要改弹幕：过时、被掐掉、排不下、玩家一直在说话、正在停下（没排上）、出错改；停下、被更新换掉、不收、
     /// 合并在别的一句里（那句改）、调用方撤回了不改。
     pub fn falls_back(&self) -> bool {
         match self {
-            Unspoken::TooLate | Unspoken::Cut | Unspoken::Failed(_) => true,
+            Unspoken::TooLate | Unspoken::Cut | Unspoken::WhileStopping | Unspoken::Failed(_) => {
+                true
+            }
             Unspoken::Dropped(why) => matches!(why, Dropped::Overflow | Dropped::PlayerKeptTalking),
             Unspoken::Stopped
             | Unspoken::Refused(_)
@@ -181,6 +187,8 @@ pub struct SpeechRuntime {
     captures: AtomicUsize,
     /// “停下”正在停语音：期间拿到一轮的先等它停好（不然刚排进语音引擎的会被这次停下清掉）。
     stopping: Mutex<()>,
+    /// “停下”（ADR 062）正在做：新排的一律不说（[`SpeechRuntime::close`]）。改它、读它都在 `inner` 锁里。
+    closed: AtomicUsize,
 }
 
 impl SpeechRuntime {
@@ -194,6 +202,7 @@ impl SpeechRuntime {
             }),
             captures: AtomicUsize::new(0),
             stopping: Mutex::new(()),
+            closed: AtomicUsize::new(0),
         })
     }
 
@@ -413,6 +422,15 @@ impl SpeechRuntime {
         stopping
     }
 
+    /// “停下”（ADR 062）期间关上门：守卫拿着时新排的一律不说（[`Unspoken::WhileStopping`]，照 `fallback` 改弹幕）。停下要做
+    /// 七件事，第 1 件清空队列以后、后面几件停下她这一轮、自动化以前，它们新排的话不该接上。七件都发起了丢掉守卫就开门
+    /// （只关几毫秒；panic 也开）。
+    pub fn close(self: &Arc<Self>) -> Closed {
+        let _inner = self.inner.lock().unwrap();
+        self.closed.fetch_add(1, Ordering::SeqCst);
+        Closed(self.clone())
+    }
+
     /// “停下”：排着的全不说了。返回清掉了几条。
     pub fn clear(&self) -> usize {
         let mut inner = self.inner.lock().unwrap();
@@ -433,6 +451,10 @@ impl SpeechRuntime {
         offer: Offer,
     ) -> Result<(Ticket, oneshot::Receiver<Grant>, Option<CutTurn>), Unspoken> {
         let mut inner = self.inner.lock().unwrap();
+        // 在锁里看门：和关门（也在锁里）分得清先后
+        if self.closed.load(Ordering::SeqCst) != 0 {
+            return Err(Unspoken::WhileStopping);
+        }
         let (ticket, events) = inner
             .queue
             .offer(offer, Instant::now(), self.player_talking())
@@ -589,6 +611,16 @@ impl SpeechRuntime {
         inner.waiters.remove(&ticket);
         inner.queue.withdraw(ticket);
         self.pump_locked(&mut inner);
+    }
+}
+
+/// “停下”期间关着说话队列的门（[`SpeechRuntime::close`]）：丢掉就开门。
+pub struct Closed(Arc<SpeechRuntime>);
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        let _inner = self.0.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.0.closed.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

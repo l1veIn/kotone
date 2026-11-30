@@ -1,34 +1,214 @@
-//! 「停下」（ADR 028 的核心概念之一）：停止琴音正在做的事和正在跑的自动化。
+//! 「停下」（ADR 062）的桌面那一半：七件事和先后在 `kotone_core::stop`，这里把每一件接到真的东西上。
 //!
-//! 四个入口都走这里：停止热键（`automationStopHotkey`）、托盘「停下」、说“停下”、
-//! 琴音操作游戏时按 Esc（Esc 由地基·电脑操作 `foundation/computer` 的 `game.act` 自己拦截，结束后同样停下这一轮）。
-//! 语音输入（悬浮窗那条链路）不受影响：它没有“正在做的事”，按 Esc 取消的是录音本身。
+//! 三个入口都走这里：停止热键（`automationStopHotkey`）、托盘「停下」、说“停下”。Esc 不是“停下”：它只停正在 `game.act`
+//! 的那一批（地基·电脑操作 `foundation/computer` 自己拦，ADR 060）。
 //!
 //! 自动化（ADR 045 D6）：运行中的全停；等待中的只取消绑了游戏窗口的。等待中的提醒（不用窗口的）留着，单条在
-//! 「自动化」页取消——“停下”不只是停止热键，玩家说“停下”打断她、按 Esc 停她操作游戏也走这里，不能顺带悄悄取消
-//! “5 分钟后提醒我买眼”。
+//! 「自动化」页取消——玩家说“停下”打断她也走这里，不能顺带悄悄取消“5 分钟后提醒我买眼”。
+//!
+//! 接线分两半，好测：不经 `AppHandle` 就拿得到的三样（说话队列、输入锁、运行中的程序）和停下期间的门在 [`Wiring`]；
+//! 别的（她这一轮、后台的事、正在操作游戏的那一批、自动化调度、正在发的游戏聊天、停语音、收弹幕）经 [`AppSide`]。
 
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use kotone_core::input_lock::{InputClosed, InputLock};
+use kotone_core::stop::Stoppers;
 use tauri::AppHandle;
 
-use crate::companion::{agent, assistant};
+use super::output::speech::{Closed, SpeechRuntime};
+use crate::automation::{LaunchesClosed, Programs};
+use crate::companion::{agent, voice_reply};
 
-/// 停下一切：运行中的自动化（等待中的只取消绑了游戏窗口的）、琴音这一轮（含正在操作游戏）、交给后台的事和
-/// 它们的监听、正在念的话和说话队列里排着的。返回是否真的停下了什么（都没在跑时为 false）。
+/// 停下等被停的程序松开按着的键最多多久（程序每一小步都看取消，一般几十毫秒就结束；到时还没结束的直接松开）。
+const SETTLE_WAIT: Duration = Duration::from_millis(1_000);
+
+/// 停下一切正在碰玩家的事（七件，照 `kotone_core::stop::ORDER`），全部做完才返回。返回是否真的停下了什么（都没在做时为
+/// false：说“停下”时就照普通的话交给她）。阻塞（最多等程序松键 1 秒、停语音 2 秒）：在 tokio 的工作线程上调（说“停下”
+/// 那一路）时先让出这个线程（`block_in_place`），不占着它。
 pub fn stop_everything(app: &AppHandle, reason: &str) -> bool {
-    let automations = crate::automation::stop(app, None, reason);
-    let acting = super::computer::stop_all(app, reason);
-    // 交给后台的事（同传等）和它们名下的监听一起停（ADR 029 第二期）。
-    let children = agent::stop_all_children(app, reason);
-    // 结束这一轮（不再自动重试，ADR 019）。
-    let turn = agent::stop(app).unwrap_or(false);
-    // 说话队列清空（排着的都不说了，ADR 061 / 062），正在念的回答、弹幕一起收掉。先清队列再停正在念的：
-    // 不然停掉那一句时排着的下一句会接上。
-    let queued = super::output::clear_speech(app);
-    assistant::stop_speech(app.clone());
-    // 她、外部 Agent、热键（一键喊话）正在往游戏聊天里发的几行：停在下一行之前（ADR 041 第 3 期）。
-    let sends = super::game_chat::stop_sends();
-    kotone_core::log::log(&format!(
-        "停下（{reason}）：自动化 {automations} 个，操作 {acting}，后台 {children} 件，这一轮 {turn}，发话 {sends} 段，排着的话 {queued} 句"
-    ));
-    automations > 0 || acting || children > 0 || turn || sends > 0 || queued > 0
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(|| stop_now(app, reason))
+        }
+        _ => stop_now(app, reason),
+    }
 }
+
+fn stop_now(app: &AppHandle, reason: &str) -> bool {
+    let wiring = Wiring {
+        speech: super::output::speech_runtime(app),
+        lock: super::game_chat::input_lock(app),
+        programs: crate::automation::programs(app),
+        app: &Desktop { app, reason },
+        reason,
+        settle_wait: SETTLE_WAIT,
+        doors: Doors::default(),
+    };
+    let stopped = kotone_core::stop::stop(&wiring);
+    kotone_core::log::log(&format!("停下（{reason}）：{stopped}"));
+    stopped.any()
+}
+
+/// 要 `AppHandle` 的那几样（测试换成假的）。
+trait AppSide {
+    /// 第 1 件里掐掉正在念的那句时一起做：她边生成边念的回答停下、各语音引擎停播。
+    fn silence(&self);
+    fn clear_transient(&self);
+    /// 第 2 件：正在 `game.act` 的那一批停在下一步之前。
+    fn stop_acting(&self) -> bool;
+    /// 第 3 件：调度器那边全停（还没开始的要操作游戏窗口的取消、还没到点的提醒留着）。返回停了几个。
+    fn stop_scheduled(&self) -> usize;
+    fn background(&self) -> usize;
+    fn companion_turn(&self) -> bool;
+    fn game_chat(&self) -> usize;
+}
+
+/// 停下期间关着的门（ADR 062）：说话队列、输入锁、要操作游戏的程序启动。守卫装在这里，[`Wiring`] 丢掉时（停下做完、
+/// 或者中途 panic）全部打开。
+#[derive(Default)]
+struct Doors {
+    speech: Mutex<Option<Closed>>,
+    input: Mutex<Option<InputClosed>>,
+    launches: Mutex<Option<LaunchesClosed>>,
+}
+
+fn put<T>(slot: &Mutex<Option<T>>, value: Option<T>) {
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = value;
+}
+
+/// 接线：每一件接到真的东西上。
+struct Wiring<'a> {
+    speech: Option<Arc<SpeechRuntime>>,
+    lock: Arc<InputLock>,
+    programs: Option<Arc<Programs>>,
+    app: &'a dyn AppSide,
+    reason: &'a str,
+    settle_wait: Duration,
+    doors: Doors,
+}
+
+impl Stoppers for Wiring<'_> {
+    /// 关门：说话队列（第 1 件清空以后，她这一轮、自动化在被停下以前新排的话不接上）、输入锁（收回以后、停下程序和她以前，
+    /// 谁都拿不到锁按下一下）、要操作游戏的程序启动。
+    fn close_doors(&self) {
+        put(&self.doors.speech, self.speech.as_ref().map(|s| s.close()));
+        put(&self.doors.input, Some(self.lock.close()));
+        put(
+            &self.doors.launches,
+            self.programs.as_ref().map(|p| p.close_launches()),
+        );
+    }
+
+    /// 第 1 件：先清队列再停正在念的（不然停掉那一句时排着的下一句会接上）；正在念的掐掉时，她边生成边念的回答一起停、
+    /// 各语音引擎停播，停好以前下一句不开口。
+    fn speech(&self) -> usize {
+        let Some(speech) = &self.speech else {
+            self.app.silence();
+            return 0;
+        };
+        let queued = speech.clear();
+        let _stopping = speech.stop_current();
+        self.app.silence();
+        queued
+    }
+
+    fn clear_transient(&self) {
+        self.app.clear_transient();
+    }
+
+    /// 第 2 件：收回输入锁（按着的松开、等锁的取消、没送出的丢掉；门关着，收回以后谁都拿不到），正在 `game.act` 的那一批
+    /// 停在下一步之前。
+    fn input_lock(&self) -> bool {
+        let held = self.lock.revoke();
+        let acting = self.app.stop_acting();
+        held || acting
+    }
+
+    /// 第 3 件，只发起：运行中的先直接置位取消（不等调度器写完记录），再照调度器全停。等它们松键在 [`Stoppers::settle`]。
+    fn automations(&self) -> usize {
+        let running = self
+            .programs
+            .as_ref()
+            .map_or(0, |p| p.cancel_all(self.reason));
+        self.app.stop_scheduled().max(running)
+    }
+
+    /// 第 4 件：交给后台的事和它们名下的监听一起停（ADR 029 第二期；“玩家开的”不停在 062 第 2 期加）。
+    fn background(&self) -> usize {
+        self.app.background()
+    }
+
+    /// 第 4 件：结束她这一轮（不再自动重试，ADR 019）。
+    fn companion_turn(&self) -> bool {
+        self.app.companion_turn()
+    }
+
+    /// 第 7 件：她、外部 Agent、热键（一键喊话）正在往游戏聊天里发的几行停在下一行之前（ADR 041 第 3 期）。自动化 `chat()`
+    /// 用的是程序自己的取消，第 3 件已经停了它。
+    fn game_chat(&self) -> usize {
+        self.app.game_chat()
+    }
+
+    /// 七件都发起了：开说话的门（只关了几毫秒）。
+    fn reopen_speech(&self) {
+        put(&self.doors.speech, None);
+    }
+
+    /// 等被停的、绑了游戏窗口的程序松开按着的键（到时还没结束的直接松开），然后开输入锁和程序启动的门。
+    fn settle(&self) {
+        if let Some(programs) = &self.programs {
+            let forced = programs.settle(Instant::now() + self.settle_wait);
+            if forced > 0 {
+                kotone_core::log::log(&format!(
+                    "停下：{forced} 个程序 {} 毫秒内没结束，直接松开了它们按着的键",
+                    self.settle_wait.as_millis()
+                ));
+            }
+        }
+        put(&self.doors.input, None);
+        put(&self.doors.launches, None);
+    }
+}
+
+/// 桌面上要 `AppHandle` 的那几样。
+struct Desktop<'a> {
+    app: &'a AppHandle,
+    reason: &'a str,
+}
+
+impl AppSide for Desktop<'_> {
+    fn silence(&self) {
+        voice_reply::interrupt();
+        super::output::voice::silence(self.app);
+    }
+
+    fn clear_transient(&self) {
+        super::output::clear_transient(self.app);
+    }
+
+    fn stop_acting(&self) -> bool {
+        super::computer::stop_all(self.app, self.reason)
+    }
+
+    fn stop_scheduled(&self) -> usize {
+        crate::automation::stop(self.app, None, self.reason)
+    }
+
+    fn background(&self) -> usize {
+        agent::stop_all_children(self.app, self.reason)
+    }
+
+    /// 插件的 `stop` 钩子现在还由这里顺带调（062 第 3 期挪到第 5 件）。
+    fn companion_turn(&self) -> bool {
+        agent::stop(self.app).unwrap_or(false)
+    }
+
+    fn game_chat(&self) -> usize {
+        super::game_chat::stop_sends()
+    }
+}
+
+#[cfg(test)]
+mod tests;

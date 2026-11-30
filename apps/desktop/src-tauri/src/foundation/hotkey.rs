@@ -291,8 +291,12 @@ fn route_named_hotkey(app: &AppHandle, orch: &Arc<Orchestrator>, id: &str) {
     // 应用级热键需要 AppHandle 才能加载 / 卸下本地识别，故与其它热键分开走：
     // 它不依赖“听”就绪没有。
     if id == HK_AUTOMATION_STOP {
-        // 「停下」：自动化、琴音正在做的事、她派出的子会话和正在念的话一起停（ADR 028）。
-        super::stop::stop_everything(app, "停下热键");
+        // 「停下」：停掉一切正在碰玩家的事（ADR 062）。另起线程：停下要等自动化程序松开按着的键（有上限），不占着热键回调
+        // 的线程（RegisterHotKey 那一路在主线程上，程序收尾时可能要用主线程收起弹幕）。
+        let app = app.clone();
+        std::thread::spawn(move || {
+            super::stop::stop_everything(&app, "停下热键");
+        });
         return;
     }
     if id == HK_RUNTIME_TOGGLE {

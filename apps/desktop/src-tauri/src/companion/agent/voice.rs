@@ -213,8 +213,8 @@ pub(super) async fn deliver_voice_reply(
         }
         match granted {
             Ok(granted) => turn = Some(granted),
-            // 玩家让她停下了
-            Err(Unspoken::Stopped) => return Err("提醒输出已停止".into()),
+            // 玩家让她停下了（“停下”正在做时没排上的也是：她这一轮正被停下，不改弹幕）
+            Err(Unspoken::Stopped | Unspoken::WhileStopping) => return Err("提醒输出已停止".into()),
             // 麦克风一直开着：照以前改弹幕
             Err(unspoken) => {
                 let reason = format!("语音未完成：{}", unspoken.reason());

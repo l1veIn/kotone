@@ -641,6 +641,41 @@ async fn stop_everything_empties_the_queue() {
     assert_eq!(speaker.started(), 0);
 }
 
+/// “停下”期间关着门（ADR 062，七件都发起了就开，只关几毫秒）：这时新排的话不说，照 `fallback` 改弹幕（插件的提醒不整句
+/// 没了）；唤醒应答也不插进来；门开了照常。
+#[tokio::test]
+async fn nothing_new_is_spoken_while_stopping() {
+    let speaker = Arc::new(PlayingSpeaker::default());
+    let runtime = runtime_for(&speaker);
+    let closed = runtime.close();
+    let said = says(&runtime, &speaker, plugin("大龙刷新了"))
+        .await
+        .unwrap();
+    assert_eq!(said.result, Err(Unspoken::WhileStopping));
+    assert!(said.led, "自己一条：由它改弹幕");
+    assert!(
+        said.result.unwrap_err().falls_back(),
+        "标了 fallback 的改弹幕"
+    );
+    assert_eq!(
+        runtime.hold(Offer::her("我再说一句")).await.unwrap_err(),
+        Unspoken::WhileStopping
+    );
+    assert_eq!(
+        runtime
+            .take_now(Offer::cut_in("在呢"), || Ok(()))
+            .unwrap_err(),
+        Unspoken::WhileStopping
+    );
+    assert!(!runtime.busy());
+    assert_eq!(speaker.started(), 0);
+    drop(closed);
+    let after = says(&runtime, &speaker, plugin("该买眼了"));
+    eventually("门开了以后照常开口", || speaker.started() == 1).await;
+    speaker.release();
+    assert_eq!(after.await.unwrap().result, Ok(()));
+}
+
 /// 掐掉时只停被掐那一轮自己用的扬声器：别的扬声器（她排着的那一路用的）不动。
 #[tokio::test]
 async fn a_cut_stops_only_the_speaker_of_the_cut_line() {

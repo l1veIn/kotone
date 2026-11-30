@@ -14,6 +14,7 @@
 //! - `postprocess`：TextProcessor/ProcessorFactory 端口 + 注册表 + 有序 pipeline runner
 //! - `tools`：外部工具服务的窗口观察/捕获/实例发现端口（实现由平台层注入）
 //! - `settings`/`profile`/`log`：配置 schema 与存储（唯一写入口）、游戏 profile、文件日志
+//! - `stop`：“停下”的七件事和先后（ADR 062；每一件怎么停由宿主给）
 //! - `clock`/`wav`/`stt_ids`：时间和 id、wav 编解码、识别引擎 id 的别名（设置和识别记录也用）
 //!
 //! 听（麦克风端口、识别端口和注册表、VAD、编排器、评测、本地模型加载）在 `kotone-stt::hearing`（ADR 056）。
@@ -50,6 +51,7 @@ pub mod reminders;
 pub mod settings;
 pub mod settings_guide;
 pub mod speech;
+pub mod stop;
 pub mod stt_ids;
 pub mod tools;
 pub mod upgrade;

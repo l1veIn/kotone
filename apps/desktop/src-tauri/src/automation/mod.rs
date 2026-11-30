@@ -20,14 +20,20 @@
 //!   （[`program::DesktopHost`]）。对外的定义不带确认的原文，带每个工具现在的状态（`tools[]`、`needsConfirm`）。
 
 pub(crate) mod host_tools;
+pub(crate) mod live;
 mod on_event;
 mod program;
+
+pub use live::{LaunchesClosed, Programs};
+#[cfg(test)]
+pub(crate) use program::program_chat_for_test;
 
 pub use on_event::start as start_triggers;
 
 use kotone_core::input_lock::{InputLock, ProgramPresence};
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kotone_agent::catalog::{Catalog, ToolEntry};
@@ -56,17 +62,9 @@ use program::DesktopHost;
 /// 工具 `automation.runs` 最多返回的条数。
 const MAX_LISTED_RUNS: usize = 50;
 
-/// 运行中的程序（只在内存里；执行记录在调度器）。
-struct Live {
-    cancel: Cancel,
-    end_reason: Option<String>,
-    /// 绑了游戏窗口的程序在输入锁上登记着“在跑”（[`occupy`]，ADR 060）：在等 `ask` 的、正在说一句的没有，不挡她操作
-    /// 游戏。从 `live` 里移除（键已松开、记录已写）时一起放掉。
-    _presence: Option<Arc<ProgramPresence>>,
-}
-
 pub struct AutomationManager {
-    live: Mutex<HashMap<String, Live>>,
+    /// 运行中的程序（[`live::Programs`]）。
+    programs: Arc<Programs>,
     /// 已保存的自动化（`~/.kotone/automations.json`）。
     library: Result<Arc<AutomationLibrary>, String>,
 }
@@ -80,7 +78,7 @@ impl AutomationManager {
             kotone_core::log::log(&format!("automation library unavailable: {e}"));
         }
         Self {
-            live: Mutex::new(HashMap::new()),
+            programs: Arc::default(),
             library,
         }
     }
@@ -124,10 +122,7 @@ impl ProgramLauncher for Launcher {
 
     fn stop(&self, run_id: &str, reason: &str) {
         let manager = self.app.state::<AutomationManager>();
-        let mut live = manager.live.lock().unwrap();
-        if let Some(live) = live.get_mut(run_id) {
-            live.cancel.cancel();
-            live.end_reason.get_or_insert_with(|| reason.to_string());
+        if manager.programs.stop_one(run_id, reason) {
             kotone_core::log::log(&format!("automation {run_id}: stop ({reason})"));
         }
     }
@@ -1050,31 +1045,55 @@ fn launch(app: &AppHandle, run: &Run) -> Result<(), String> {
     };
     let id = run.id.clone();
     let cancel = Cancel::default();
-    {
-        let manager = app.state::<AutomationManager>();
-        manager.live.lock().unwrap().insert(
-            id.clone(),
-            Live {
-                cancel: cancel.clone(),
-                end_reason: None,
-                _presence: presence.clone(),
-            },
-        );
-    }
+    let released = Arc::new(AtomicBool::new(false));
     let host = Arc::new(DesktopHost::new(
         app.clone(),
         session,
-        presence,
+        presence.clone(),
         cancel.clone(),
         run,
     ));
+    let session = host.session();
+    let programs = app.state::<AutomationManager>().programs.clone();
+    // 停下正在做时，要操作游戏的不开始（ADR 062）
+    programs.start(
+        id.clone(),
+        live::Live {
+            cancel: cancel.clone(),
+            end_reason: None,
+            _presence: presence,
+            session: session.clone(),
+            released: released.clone(),
+        },
+    )?;
     let thread_app = app.clone();
     let thread_id = id.clone();
     let code = program.source.clone();
     let args = program.args.clone();
+    let panic_app = app.clone();
+    let panic_id = id.clone();
+    let end = live::RunEnd {
+        programs: programs.clone(),
+        id: id.clone(),
+        session,
+        released,
+        // 程序线程 panic：执行记录补一条“出错”（不然一直是“运行中”）
+        on_panic: Some(Box::new(move || {
+            if let Ok(scheduler) = scheduler(&panic_app) {
+                let _ = scheduler.finish_program(
+                    &panic_id,
+                    RunStatus::Failed,
+                    Some("程序线程出错".into()),
+                    None,
+                );
+            }
+        })),
+    };
     let spawned = std::thread::Builder::new()
         .name(format!("kotone-automation-{id}"))
         .spawn(move || {
+            // 收尾（松开按着的键、从运行中拿掉）在 `end` 丢掉时做，线程 panic 也做
+            let end = end;
             let report = kotone_script::run_with_args(
                 &code,
                 &args,
@@ -1082,20 +1101,14 @@ fn launch(app: &AppHandle, run: &Run) -> Result<(), String> {
                 Limits::default(),
                 cancel,
             );
-            host.release_all();
+            end.release();
             kotone_core::log::log(&format!(
                 "automation {thread_id}: {:?} keys={} {}ms",
                 report.outcome, report.keys, report.duration_ms
             ));
             // 读停止原因时只短暂持有自己的锁，回报调度器时不持有（ProgramLauncher 的约定）；
-            // 记录写完才从 live 移除，应用退出时据此等待“键已松开、记录已写”。
-            let end_reason = thread_app
-                .state::<AutomationManager>()
-                .live
-                .lock()
-                .unwrap()
-                .get(&thread_id)
-                .and_then(|live| live.end_reason.clone());
+            // 记录写完才从运行中拿掉（`end` 丢掉时），应用退出时据此等待“键已松开、记录已写”。
+            let end_reason = end.programs.end_reason(&thread_id);
             let gone = host.window_gone();
             let (status, message, outcome) = match &report.outcome {
                 Outcome::Finished => (RunStatus::Finished, None, "finished"),
@@ -1119,19 +1132,10 @@ fn launch(app: &AppHandle, run: &Run) -> Result<(), String> {
                     kotone_core::log::log(&format!("automation {thread_id}: record failed: {e}"));
                 }
             }
-            thread_app
-                .state::<AutomationManager>()
-                .live
-                .lock()
-                .unwrap()
-                .remove(&thread_id);
         });
     if let Err(e) = spawned {
-        app.state::<AutomationManager>()
-            .live
-            .lock()
-            .unwrap()
-            .remove(&id);
+        // 线程没起来：闭包连同 `end` 一起丢掉了（已从运行中拿掉）
+        programs.remove(&id);
         return Err(format!("无法启动自动化线程：{e}"));
     }
     Ok(())
@@ -1161,6 +1165,12 @@ pub fn stop(app: &AppHandle, id: Option<&str>, reason: &str) -> usize {
     }
 }
 
+/// 运行中的程序（“停下”关门、置位取消、等它们松键用，ADR 062；还没建好时 None）。
+pub fn programs(app: &AppHandle) -> Option<Arc<Programs>> {
+    app.try_state::<AutomationManager>()
+        .map(|manager| manager.programs.clone())
+}
+
 /// 接到调度器上：程序执行端口与结束事件。
 pub fn attach(app: &AppHandle) {
     let Ok(scheduler) = scheduler(app) else {
@@ -1183,23 +1193,15 @@ pub fn shutdown(app: &AppHandle) {
     let Some(manager) = app.try_state::<AutomationManager>() else {
         return;
     };
-    let count = {
-        let mut live = manager.live.lock().unwrap();
-        for run in live.values_mut() {
-            run.cancel.cancel();
-            run.end_reason
-                .get_or_insert_with(|| "Kotone 退出".to_string());
-        }
-        live.len()
-    };
+    let count = manager.programs.cancel_all("Kotone 退出");
     if count == 0 {
         return;
     }
     let deadline = Instant::now() + SHUTDOWN_WAIT;
-    while !manager.live.lock().unwrap().is_empty() && Instant::now() < deadline {
+    while manager.programs.len() > 0 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    let left = manager.live.lock().unwrap().len();
+    let left = manager.programs.len();
     kotone_core::log::log(&format!(
         "automation: stopped {count} at exit, {left} did not finish in time"
     ));

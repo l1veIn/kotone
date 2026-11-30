@@ -1794,3 +1794,16 @@ fn reading_the_game_chat_gives_a_program_no_text() {
         "{everything}"
     );
 }
+
+/// 程序的取消和它 `chat()` 用的取消是同一个标记（ADR 062 第 7 件）：程序被停下，发到游戏聊天的那几行看到的也是“取消了”。
+#[test]
+fn a_program_s_cancel_is_the_token_its_chat_uses() {
+    let cancel = Cancel::default();
+    let token = cancel.token();
+    assert!(!token.is_cancelled());
+    cancel.cancel();
+    assert!(token.is_cancelled(), "停下程序，聊天的取消跟着置位");
+    let other = Cancel::default();
+    other.token().cancel();
+    assert!(other.is_cancelled(), "同一个标记，哪边置位都一样");
+}
