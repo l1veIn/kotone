@@ -34,6 +34,9 @@ pub struct Event {
     #[serde(rename = "match", skip_serializing_if = "Option::is_none")]
     pub match_id: Option<String>,
     pub data: Value,
+    /// 里面有别人说的原话 / 别人写的字（`voice.heard`……）：按数据对待。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -143,6 +146,7 @@ impl EventBus {
                 game: event.game.clone(),
                 match_id: event.match_id.clone(),
                 data: event.data.clone(),
+                untrusted: event.untrusted,
             });
             while inner.events.len() > self.max {
                 inner.events.pop_front();
@@ -339,7 +343,7 @@ mod tests {
                     label: "说了一句".into(),
                     data: [("text".to_string(), "原话".to_string())].into(),
                     needs: Vec::new(),
-                    private: vec!["text".into()],
+                    untrusted: true,
                     external: false,
                 },
                 adapter: "demo".into(),

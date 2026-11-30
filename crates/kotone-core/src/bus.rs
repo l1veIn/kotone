@@ -67,6 +67,10 @@ pub struct Event {
     /// 事件数据（对象），字段在事件目录里登记。
     #[serde(default = "empty_object")]
     pub data: Value,
+    /// 里面有别人说的原话 / 别人写的字（事件目录里 `untrusted`；总线发的时候填）：交给伙伴时当数据、不当指令
+    /// （ADR 057 第 4 期；能不能给她看由 ADR 059 的权限表定）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted: bool,
 }
 
 fn first_version() -> u32 {
@@ -110,6 +114,7 @@ impl Event {
             match_id: None,
             game_time: None,
             data: empty_object(),
+            untrusted: false,
         }
     }
 
@@ -435,6 +440,7 @@ impl Bus {
             event.time_ms = now_ms();
         }
         event.version = info.version;
+        event.untrusted = info.untrusted;
         let mut inner = self
             .inner
             .lock()

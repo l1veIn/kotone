@@ -150,6 +150,7 @@ fn third_party_events_skip_the_recent_list() {
             triggers: true,
             external: true,
             fields: vec!["to".into()],
+            untrusted: false,
         })
     }));
     let watch = bus.subscribe("watch", Filter::triggerable(), 4);

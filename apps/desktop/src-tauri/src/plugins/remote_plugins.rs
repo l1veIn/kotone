@@ -393,7 +393,8 @@ fn catalog_entry(
             label: event.label.clone(),
             data: manifest.event_data(event),
             needs: Vec::new(),
-            private: Vec::new(),
+            // 第三方插件给的东西一律不可信（它的工具结果也是）：交给她时包成数据（ADR 057 第 4 期）
+            untrusted: true,
             external: true,
         },
         adapter: id.to_string(),
@@ -1092,6 +1093,7 @@ mod tests {
         );
         assert_eq!(entry.spec.data["from"], "之前的值");
         assert!(entry.external && entry.triggers);
+        assert!(entry.spec.untrusted, "第三方插件的事一律不可信");
         let mut catalog = kotone_core::catalog::EventCatalog::generic();
         catalog.add(entry).unwrap();
         let bus = kotone_core::bus::Bus::default().checking_schema(true);

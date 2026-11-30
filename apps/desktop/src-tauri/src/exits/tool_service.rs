@@ -264,6 +264,19 @@ impl AppHost for DesktopHost {
         })
     }
 
+    fn invoke_from(
+        &self,
+        tool: &str,
+        args: Value,
+        deadline: std::time::Instant,
+        external: bool,
+    ) -> HostInvokeFuture<'_> {
+        let tool = tool.to_string();
+        Box::pin(async move {
+            super::tool_config::invoke_from(&self.app, &tool, args, Some(deadline), external).await
+        })
+    }
+
     /// 插件做成 MCP App 的页面（ADR 039 D5，`plugin_apps.rs`）：`kotone.exe mcp` 的 `resources/list`。
     fn resources(&self) -> Vec<Value> {
         let Some(state) = self.app.try_state::<crate::SharedState>() else {

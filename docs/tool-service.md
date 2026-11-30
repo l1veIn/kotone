@@ -464,7 +464,7 @@ Agent 从“打开 exe”开始就能驱动 Kotone，并能收到用户通过 Ko
 
 **生命周期**。`kotone-cli app launch` 以 `--background` 启动 `kotone.exe`：只驻留托盘，不打开设置窗口、不抢焦点；进程完全脱离调用方（`bInheritHandles=FALSE`、独立进程组），调用方捕获输出用的管道不会泄漏进长驻进程。等到工具服务就绪（实测约 0.5 秒）才返回；已在运行则直接返回现有实例，第二次后台启动也不会唤起窗口。工具服务未开启时 `--enable-tool-service` 先写入 `toolService.enabled=true`。`app.quit`（或 `kotone-cli app quit`）等同托盘“退出”：先送出响应，再发布 `app.stopping`、关闭服务、删除描述文件，CLI 等到进程真正退出才返回。`KOTONE_HOME` 环境变量把 Kotone 数据目录（配置、日志、描述文件）整体换到别处，供隔离运行与测试；桌面端与 CLI 都读取它。
 
-**事件**（Kotone → Agent）。服务内有一条有界的**对外事件流**：它是[锚点](what-is-kotone.md)里那条事件总线上的筛子（ADR 057，`kotone_core::bus`），只留事件目录里标了“给外部 Agent”的那些；工具服务自己要报的也是发到总线上再筛进来。下面这些是本体登记的；另外游戏事件也在这里：游戏中心的 `game.*`（启动、退出、切前台、阶段变了、一局开始 / 结束）和插件登记的 `<插件 id>.<名字>`（英雄联盟的 `lol.item`……，每个游戏能给哪些看 `game.state`），事件上多带 `game`、`match`。带别人说的原话的（同传的 `interpreter.line`）和游戏语音的 `game-voice.said` 暂时不给（ADR 057 第 4 期按“不可信”的规矩再定）：
+**事件**（Kotone → Agent）。服务内有一条有界的**对外事件流**：它是[锚点](what-is-kotone.md)里那条事件总线上的筛子（ADR 057，`kotone_core::bus`），只留事件目录里标了“给外部 Agent”的那些；工具服务自己要报的也是发到总线上再筛进来。下面这些是本体登记的；另外游戏事件也在这里：游戏中心的 `game.*`（启动、退出、切前台、阶段变了、一局开始 / 结束）和插件登记的 `<插件 id>.<名字>`（英雄联盟的 `lol.item`……，每个游戏能给哪些看 `game.state`），事件上多带 `game`、`match`。同传的 `interpreter.line`（别人说的原话，事件目录里标着不可信）和游戏语音的 `game-voice.said` 暂时不给（清单里写着 `external = false`，以后按 ADR 059 的权限表再定）。事件里有别人说的原话的带 `"untrusted": true`（例如 `voice.heard`），按数据对待：
 
 | 类型 | 何时 | `data` 要点 |
 | --- | --- | --- |

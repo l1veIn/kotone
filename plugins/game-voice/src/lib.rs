@@ -196,7 +196,8 @@ mod tests {
             kotone_plugin_api::event_catalog([m], &kotone_core::settings::Settings::default());
         let entry = catalog.get(&event_kind(EVENT_SAID)).unwrap();
         assert!(entry.spec.data.contains_key("text"));
-        assert!(entry.spec.private.is_empty(), "她自己说的话：她本来就知道");
+        assert!(!entry.spec.untrusted, "她自己说的话：她本来就知道");
+        assert!(!entry.external, "先不给外部 Agent（ADR 057）");
         let guide = kotone_core::settings_guide::FIELDS
             .iter()
             .find(|f| f.path == "plugins.*")

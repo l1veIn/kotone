@@ -168,6 +168,9 @@ enum Prepared {
 struct CallCtx {
     cancel: OcrCancel,
     deadline: std::time::Instant,
+    /// 从外面来的（HTTP：外部 Agent 经 CLI / MCP，[`ToolService::call_external`]）；进程里调的（她、热键、自动化的
+    /// `tool()`）为 false。宿主据此给外部 Agent 的那份去掉不给它的（[`crate::host::AppHost::invoke_from`]）。
+    external: bool,
 }
 
 struct Outcome {
@@ -932,8 +935,17 @@ impl ToolService {
         )
     }
 
-    /// 执行一次工具调用并返回信封（从不 panic 到调用方）。
+    /// 执行一次工具调用并返回信封（从不 panic 到调用方）。进程里调的（她、热键、自动化的 `tool()`）。
     pub async fn call(self: &Arc<Self>, request: ToolCallRequest) -> Envelope {
+        self.call_from(request, false).await
+    }
+
+    /// 外部 Agent 经 HTTP（CLI、MCP）来的一次调用（[`crate::server`]）：和 [`Self::call`] 一样，只是宿主知道是外面来的。
+    pub async fn call_external(self: &Arc<Self>, request: ToolCallRequest) -> Envelope {
+        self.call_from(request, true).await
+    }
+
+    async fn call_from(self: &Arc<Self>, request: ToolCallRequest, external: bool) -> Envelope {
         let started = Instant::now();
         let request_id = match &request.request_id {
             None => new_id("req"),
@@ -1076,6 +1088,7 @@ impl ToolService {
                 let ctx = CallCtx {
                     cancel: worker_cancel,
                     deadline: deadline_std,
+                    external,
                 };
                 service.execute(&tool_name, arguments, &ctx, timeout_ms)
             })()

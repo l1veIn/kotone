@@ -329,6 +329,18 @@ pub async fn invoke_until(
     args: Value,
     deadline: Option<std::time::Instant>,
 ) -> HostResult {
+    invoke_from(app, tool, args, deadline, false).await
+}
+
+/// [`invoke_until`]，带上是不是外部 Agent 经 HTTP（CLI、MCP）来的（`external`）：给它的那份去掉不给它的
+/// （`game.state` 的最近几件事里事件目录标了不给外部 Agent 的，ADR 057）。
+pub async fn invoke_from(
+    app: &AppHandle,
+    tool: &str,
+    args: Value,
+    deadline: Option<std::time::Instant>,
+    external: bool,
+) -> HostResult {
     // 本体用 ToolSpec 登记的工具（ADR 039 D2：game_chat.send）：外部 Agent、MCP 经工具服务调到这里，
     // 和琴音调的是同一个实现，执行记录的发起方记成 tool-service；结果的样子和插件的工具一样
     if kotone_agent::body::owns(tool) {
@@ -976,7 +988,8 @@ pub async fn invoke_until(
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|g| !g.is_empty());
-            Ok(games::state_json(app, game))
+            // 外部 Agent 看不到事件目录里不给它的事（同传翻好的一句……），她照旧看得到（包成数据块）
+            Ok(games::state_json_for(app, game, external))
         }
         c::TOOL_GAME_CLOSE => {
             let a: GameIdArgs = parse(tool, args)?;

@@ -7,9 +7,11 @@
 //!   显示）；选了弹幕时只进卡片，屏幕上那一句后台用 danmaku 显示。
 //!   哪些句子算“这一局”：游戏中心知道现在是哪一局（[`Host::playing_game`] 的 `match_id`）时按局；分不出局（只看进程的
 //!   游戏、在听 Discord 而没在游戏里）时，上一句翻好后 [`GAP_MS`] 内的、没有重新点开始 / 停止的并进同一张。
-//! - 不给她留说明（`note` 空）：同传是她自己交给后台的，要紧的话后台会告诉她；队友说的话是别人的话，不进她的主对话（ADR 021）。
+//! - 不给她留说明（`note` 空）：同传是她自己交给后台的，要紧的话后台会告诉她；队友说的话是别人的话，不主动塞进她的主对话
+//!   （ADR 021）。她自己用 `game.state` 查最近几件事时看得到（包成数据块、标着只当数据，ADR 057 第 4 期）。
 //! - 事件 `interpreter.line`（译文、原话、在听的程序）：报到现在在玩的游戏上（[`Host::game_event`]），游戏中心里没有在玩的
-//!   游戏就不报。原话和译文只交给自动化（清单 `private`），她在 `game.state` 里只看到“听到一句”。
+//!   游戏就不报。原话和译文是别人说的：清单里标成不可信（`untrusted`），她看到时包成数据；不给外部 Agent（`external =
+//!   false`：对外事件流里没有，外部 Agent 调 `game.state` 时最近几件事里也没有）。
 //!
 //! 卡片里的数据（页面 `ui://kotone/interpreter/lines`，`plugins/interpreter/ui/LinesCard.svelte` 照它画）：
 //!
@@ -592,6 +594,7 @@ mod tests {
         for field in ["text", "heard", "app"] {
             assert!(entry.data.contains_key(field), "{field}");
         }
-        assert_eq!(entry.private, ["text", "heard"]);
+        // 原话和译文是别人说的：标成不可信，先不给外部 Agent（ADR 057 第 4 期，私有字段删了）
+        assert!(entry.untrusted && !entry.external);
     }
 }

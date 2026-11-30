@@ -1445,7 +1445,7 @@ mod tests {
                     label: "有英雄阵亡".into(),
                     data: BTreeMap::new(),
                     needs: Vec::new(),
-                    private: Vec::new(),
+                    untrusted: false,
                     external: true,
                 },
                 adapter: "demo".into(),

@@ -33,7 +33,7 @@ fn demo_spec(kind: &str, label: &str, fields: &[&str]) -> EventSpec {
             .map(|f| (f.to_string(), format!("{f} 的说明")))
             .collect(),
         needs: vec!["live".into()],
-        private: Vec::new(),
+        untrusted: false,
         external: true,
     }
 }
@@ -440,19 +440,18 @@ fn catalog_names_follow_the_naming_rule() {
     }
 }
 
-/// ADR 043 D10：登记为不给她看的字段（`private`，语音输入发出去的那句话）在 `game.state` 的最近几件事里去掉，
-/// 目录里写明“只交给自动化”；自动化触发时拿到的事件还是整份。`private` 要是 `data` 里登记过的字段。
+/// ADR 057 第 4 期：私有字段删了（伙伴能不能看由权限定，ADR 059）。别人说的原话登记成“不可信”：总线发的时候记在
+/// 事件上，自动化和伙伴拿到的都是整份；`game.state` 给她看的目录里那种事标着“只当数据”。
 #[test]
-fn private_fields_reach_automations_but_not_her() {
+fn untrusted_events_carry_the_whole_data_and_a_mark() {
     let mut spec = demo_spec("demo.said", "说了一句", &["text", "channel"]);
     spec.needs.clear();
-    spec.private = vec!["text".into()];
+    spec.untrusted = true;
     assert!(spec.check("demo").is_ok());
-    let mut bad = spec.clone();
-    bad.private = vec!["words".into()];
-    assert!(bad.check("demo").unwrap_err().contains("words"));
     let mut catalog = EventCatalog::generic();
     catalog.add(demo_entry(spec, None)).unwrap();
+    assert!(catalog.info("demo.said").unwrap().untrusted);
+    assert!(!catalog.info("game.started").unwrap().untrusted);
 
     let mut hub = Hub::default();
     let demo = Caller::plugin("demo");
@@ -467,6 +466,12 @@ fn private_fields_reach_automations_but_not_her() {
             1,
         )
         .unwrap();
+    let bus = crate::bus::Bus::default().checking_schema(true);
+    let lookup = catalog.clone();
+    bus.set_lookup(std::sync::Arc::new(move |kind: &str| lookup.info(kind)));
+    let sent = bus.publish(event).unwrap();
+    assert!(sent.untrusted, "总线记在事件上");
+    assert_eq!(serde_json::to_value(&sent).unwrap()["untrusted"], true);
     // 自动化：整份
     let on = trigger(json!({"event": ["demo.said"]}));
     let fires = Triggers::default().on_event(
@@ -474,21 +479,38 @@ fn private_fields_reach_automations_but_not_her() {
             id: "a",
             trigger: &on,
         }],
-        &event,
+        &sent,
         2,
     );
     assert_eq!(fires.len(), 1);
     assert_eq!(fires[0].event.data["text"], "打野来中路");
-    // 给她看的：没有那句话
-    let full = event.data.as_object().unwrap();
-    let shown = catalog.data_for_her(&event.kind, full);
-    assert!(!shown.contains_key("text"));
-    assert_eq!(shown["channel"], "team");
-    // 别的事照旧整份
-    assert_eq!(catalog.data_for_her("demo.other", full), *full);
-    // 目录里写明这个字段只交给自动化
-    let summary = catalog.summary().to_string();
-    assert!(summary.contains("只交给自动化"), "{summary}");
+    assert!(fires[0].event.untrusted);
+    // 给她看的目录：那种事标着只当数据，别的不标
+    let summary = catalog.summary();
+    let events: Vec<&Value> = summary
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|g| g["events"].as_array().unwrap())
+        .collect();
+    let said = events.iter().find(|e| e["type"] == "demo.said").unwrap();
+    assert_eq!(said["untrusted"], crate::catalog::UNTRUSTED_NOTE);
+    assert_eq!(said["data"]["text"], "text 的说明", "字段照常列出来");
+    assert!(events
+        .iter()
+        .filter(|e| e["type"] != "demo.said")
+        .all(|e| e.get("untrusted").is_none()));
+    let started = bus
+        .publish(crate::bus::Event::new(
+            "game.started",
+            Caller::plugin("game-library"),
+        ))
+        .unwrap();
+    assert!(!started.untrusted);
+    assert!(serde_json::to_value(&started)
+        .unwrap()
+        .get("untrusted")
+        .is_none());
 }
 
 /// ADR 057“玩家定的”：Kotone 替自动化发的 `automation.*` 在目录里，但自动化的 `on` 写不了它（不会互相触发转圈）；

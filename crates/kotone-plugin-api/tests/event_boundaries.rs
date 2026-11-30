@@ -163,3 +163,39 @@ fn the_bus_is_the_only_way_to_publish_events() {
         "工具服务里还有直接发进对外事件流的：{found:#?}"
     );
 }
+
+/// ADR 057 第 4 期：事件里没有“私有字段”了（伙伴能不能看由权限定）。清单里不再有 `private = […]`，写了也读不进来；
+/// 本体里也没有“给她看的那份数据”（去字段）的逻辑。要找的写法拼起来写，免得这个测试自己对上。
+#[test]
+fn events_have_no_private_fields() {
+    let root = repo();
+    for entry in std::fs::read_dir(root.join("plugins")).unwrap() {
+        let file = entry.unwrap().path().join("plugin.toml");
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            assert!(
+                !text
+                    .lines()
+                    .any(|l| l.trim_start().starts_with(concat!("private", " ="))),
+                "{} 里还有 private",
+                file.display()
+            );
+        }
+    }
+    let spec = toml::from_str::<kotone_core::catalog::EventSpec>(
+        "type = \"demo.said\"\nlabel = \"说了一句\"\ndata.text = \"原话\"\nprivate = [\"text\"]",
+    );
+    assert!(spec.is_err(), "private 不再是清单里的字段");
+    let mut sources = Vec::new();
+    for dir in ["crates", "plugins"] {
+        for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+            files(&entry.unwrap().path().join("src"), &["rs"], &mut sources);
+        }
+    }
+    files(
+        &root.join("apps/desktop/src-tauri/src"),
+        &["rs"],
+        &mut sources,
+    );
+    let found = mentions(&sources, &[concat!("data_for", "_her").to_string()]);
+    assert!(found.is_empty(), "{found:#?}");
+}

@@ -32,7 +32,7 @@ forms = ["card"]
 type = "game-voice.said"
 label = "她对队友说了一句"
 data.text = "她说的话"
-# 先不给外部 Agent（ADR 057 第 2 期；第 4 期删私有字段时按 ADR 059 再定）
+# 不给外部 Agent（对外事件流里没有，外部 Agent 调 game.state 时最近几件事里也没有；以后按 ADR 059 的权限表再定）
 external = false
 
 [agent]

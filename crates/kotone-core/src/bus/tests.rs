@@ -41,7 +41,7 @@ fn the_host_installs_the_merged_catalog() {
                 label: "买了装备".into(),
                 data: [("item".to_string(), "装备".to_string())].into(),
                 needs: Vec::new(),
-                private: Vec::new(),
+                untrusted: false,
                 external: true,
             },
             adapter: "demo".into(),

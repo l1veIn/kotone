@@ -104,9 +104,8 @@ pub fn event_catalog<'a>(
                 games: m.games.clone(),
                 off: m.event_off(settings, spec),
                 version: kotone_core::catalog::FIRST_VERSION,
-                // ADR 057 第 2 期起游戏事件也给外部 Agent；清单写了 `external = false` 的、带私有字段（别人说的原话）的
-                // 不给，第 4 期删私有字段时再按 ADR 059 定
-                external: spec.external && spec.private.is_empty(),
+                // ADR 057 第 2 期起游戏事件也给外部 Agent；清单写了 `external = false` 的不给
+                external: spec.external,
                 triggers: true,
             });
         }

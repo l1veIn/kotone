@@ -460,6 +460,7 @@ async fn call(
     if request.request_id.is_none() {
         request.request_id = Some(request_id);
     }
-    let envelope = context.service.call(request).await;
+    // 经 HTTP 来的都是外部 Agent（CLI、MCP；她在进程里直接调 `call`）
+    let envelope = context.service.call_external(request).await;
     json_response(StatusCode::OK, context.service.instance_id(), &envelope)
 }

@@ -7,5 +7,5 @@ pub mod events;
 pub use caller::{Author, Caller, HOTKEY_AUTOMATION, TOOL_SERVICE};
 pub use events::{
     generic_events, kotone_events, CatalogEntry, EventCatalog, EventInfo, EventSpec, FIRST_VERSION,
-    GENERIC_ADAPTER, GENERIC_SCOPE, KOTONE_ADAPTER,
+    GENERIC_ADAPTER, GENERIC_SCOPE, KOTONE_ADAPTER, UNTRUSTED_NOTE,
 };

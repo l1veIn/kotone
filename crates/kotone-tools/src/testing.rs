@@ -753,6 +753,8 @@ pub struct FakeAppHost {
     fail: Mutex<Option<String>>,
     submitted: Mutex<Vec<String>>,
     invocations: Mutex<Vec<(String, Value)>>,
+    /// 每次 `invoke_from` 是不是外部 Agent 经 HTTP 来的（工具名，是不是）。
+    origins: Mutex<Vec<(String, bool)>>,
     invoke_results: Mutex<std::collections::HashMap<String, Result<Value, crate::host::HostError>>>,
     plugin_tools: Mutex<Vec<Value>>,
     /// MCP App 资源：`resources/list` 的项和读到的内容（按 uri）。
@@ -796,6 +798,10 @@ impl FakeAppHost {
     /// 配置类工具调用记录（工具名, 参数）。
     pub fn invocations(&self) -> Vec<(String, Value)> {
         self.invocations.lock().unwrap().clone()
+    }
+    /// 每次调到宿主时是不是外部 Agent 经 HTTP 来的（[`crate::host::AppHost::invoke_from`]）。
+    pub fn origins(&self) -> Vec<(String, bool)> {
+        self.origins.lock().unwrap().clone()
     }
     /// 设定某个配置类工具的返回；未设定时回显 `{"tool", "args"}`。
     pub fn set_invoke_result(&self, tool: &str, result: Result<Value, crate::host::HostError>) {
@@ -901,6 +907,19 @@ impl crate::host::AppHost for FakeAppHost {
                 "没有资源 {uri}"
             )))
         })
+    }
+    fn invoke_from(
+        &self,
+        tool: &str,
+        args: Value,
+        deadline: std::time::Instant,
+        external: bool,
+    ) -> crate::host::HostInvokeFuture<'_> {
+        self.origins
+            .lock()
+            .unwrap()
+            .push((tool.to_string(), external));
+        self.invoke_until(tool, args, deadline)
     }
     fn invoke(&self, tool: &str, args: Value) -> crate::host::HostInvokeFuture<'_> {
         let tool = tool.to_string();

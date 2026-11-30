@@ -28,14 +28,16 @@ what = "在悬浮窗的气泡里显示这一句译文（选了弹幕时不显示
 forms = ["card", "line"]
 
 # 事件（ADR 043 D11）：给自动化用。不是游戏插件、没有适配器，名字以插件 id 开头；报到现在在玩的游戏上（游戏中心里
-# 有在玩的游戏时才报）。原话和译文是队友（别人）说的：只交给自动化，她在 game.state 里只看到“听到一句”（private）。
+# 有在玩的游戏时才报）。原话和译文是队友（别人）说的：标成不可信（untrusted，她在 game.state、ask() 里看到时包成数据，
+# 不当指令；能不能给她看由权限定，ADR 057 / 059），先不给外部 Agent（external = false）。
 [[events]]
 type = "interpreter.line"
 label = "同传翻好一句"
 data.text = "译文"
 data.heard = "听到的原话"
 data.app = "在听的程序（进程名，例如 Discord.exe）"
-private = ["text", "heard"]
+external = false
+untrusted = true
 
 [agent]
 overview = "当同传：在后台听队友的语音，翻成玩家的语言显示出来"
