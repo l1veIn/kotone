@@ -53,6 +53,7 @@
 id = "region"
 type = "enum"            # string | number | boolean | enum | secret | directory | file
 label = "大区"
+description = "英雄联盟所在大区，用来查战绩和段位"   # 给玩家和伙伴读（ADR 073）
 options = ["艾欧尼亚", "黑色玫瑰"]
 default = "艾欧尼亚"
 
@@ -65,7 +66,7 @@ label = "登录信息"
 tool = "music.login_status"   # 保存前调一下，看能不能用
 ```
 
-- 类型照 MCPB 的那几种，加 `enum` 和 `secret`；支持 `required`、`default`、`min` / `max`、按条件显示、分组。
+- 类型照 MCPB 的那几种，加 `enum` 和 `secret`；支持 `required`、`default`、`min` / `max`、`description`（给玩家和伙伴看的语义说明）、按条件显示、分组。**接缝（ADR 073）**：字段定义与 ADR 067 的 `[[params]]` 共用同一个 Rust 类型（`FieldSpec`），方便 ADR 073 收拢进统一配置目录。
 - Kotone 画表单，存进 `plugins.<id>.settings`（`secret` 进凭据库），改了以后通知插件（`settings_changed`）。设置的格式带版本，升级时宿主先调插件的 `migrate` 再启动它（ADR 065）。
 - 插件页的「设置」里，表单下面是 ADR 067 的“这个插件带的自动化”，再下面是数据开关和“风险和许可”（照现在）。
 - 插件返回“凭据失效”时，插件页显示“重新登录”。
