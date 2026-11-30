@@ -342,6 +342,16 @@ impl ToolRules {
         Self { settings, catalog }
     }
 
+    /// [`Self::of`]，照给定的能力目录（测试：删掉目录里一条，程序里就找不到它）。
+    #[cfg(test)]
+    pub(crate) fn with_catalog(
+        settings: Settings,
+        capabilities: &kotone_core::catalog::CapabilityCatalog,
+    ) -> Self {
+        let catalog = crate::foundation::hotkey_bind::catalog_from(&settings, capabilities);
+        Self { settings, catalog }
+    }
+
     pub(crate) fn now(app: &AppHandle) -> Self {
         Self::of(
             app.state::<crate::SharedState>()

@@ -4,6 +4,7 @@
 //! TTS/弹幕、发送等工具不在此处出现，调用它们返回 `TOOL_NOT_FOUND`。
 //! M2 新增：图像预处理、OCR 后端/识别、聊天消息跟踪。
 
+use kotone_core::catalog::{Capability, CapabilityCatalog, Exit, Route};
 use serde_json::{json, Value};
 
 use crate::limits::ServiceLimits;
@@ -38,37 +39,41 @@ pub const TOOL_AGENT_REQUEST_CLAIM: &str = "agent.request.claim";
 pub const TOOL_AGENT_REPLY: &str = "agent.reply";
 pub const TOOL_ASSISTANT_SUBMIT: &str = "assistant.submit";
 
-/// 服务自身实现的工具（不含委托给宿主的配置类工具 [`HOST_TOOLS`]）。
-pub const BASE_TOOLS: &[&str] = &[
-    TOOL_SYSTEM_CAPABILITIES,
-    TOOL_SYSTEM_STATUS,
-    TOOL_WINDOW_LIST,
-    TOOL_WINDOW_ACTIVE,
-    TOOL_SCREEN_CAPTURE,
-    TOOL_IMAGE_CROP,
-    TOOL_ARTIFACT_GET,
-    TOOL_ARTIFACT_RELEASE,
-    TOOL_IMAGE_PREPROCESS,
-    TOOL_OCR_BACKENDS,
-    TOOL_OCR_RECOGNIZE,
-    TOOL_CHAT_TRACK_INGEST,
-    TOOL_CHAT_TRACK_READ,
-    TOOL_CHAT_TRACK_RESET,
-    TOOL_APP_STATUS,
-    TOOL_APP_QUIT,
-    TOOL_HEARING_STATUS,
-    TOOL_HEARING_LOAD,
-    TOOL_HEARING_UNLOAD,
-    TOOL_EVENT_READ,
-    TOOL_AGENT_REQUESTS,
-    TOOL_AGENT_REQUEST_CLAIM,
-    TOOL_AGENT_REPLY,
-    TOOL_ASSISTANT_SUBMIT,
-];
+/// 工具服务的能力（目录里的这一块，ADR 058）：服务自己实现的在前，交给桌面宿主的在后。
+pub fn capabilities(limits: &ServiceLimits) -> Vec<Capability> {
+    let mut caps = base_capabilities(limits);
+    caps.extend(host_capabilities());
+    caps
+}
 
-/// 本版本实现的全部工具名（顺序即 capabilities 中的顺序）：[`BASE_TOOLS`] 之后是 [`HOST_TOOLS`]。
-pub fn implemented_tools() -> Vec<&'static str> {
-    BASE_TOOLS.iter().chain(HOST_TOOLS).copied().collect()
+/// 没有桌面外壳合成的目录时（独立跑的工具服务、命令行测试、假宿主）用的目录：工具服务的能力，加地基的
+/// `kotone.state`（[`kotone_core::catalog::state`]）。
+pub fn default_catalog(limits: &ServiceLimits) -> CapabilityCatalog {
+    let mut caps = capabilities(limits);
+    caps.push(kotone_core::catalog::state::capability());
+    CapabilityCatalog::new(caps).expect("工具服务的能力名字不重复")
+}
+
+/// 独立跑的工具服务列出的全部工具名（[`default_catalog`] 里给外部 Agent 的；顺序即 capabilities 中的顺序）。
+pub fn implemented_tools() -> Vec<String> {
+    listed(&default_catalog(&ServiceLimits::default()))
+        .map(|c| c.name.clone())
+        .collect()
+}
+
+/// 目录里给外部 Agent 的，按 capabilities 的顺序：服务自己的和交给宿主的在前，本体用 ToolSpec 登记的在后（插件的
+/// 由宿主另外接在最后，[`crate::host::AppHost::plugin_tools`]）。
+pub fn listed(catalog: &CapabilityCatalog) -> impl Iterator<Item = &Capability> {
+    let served = |c: &&Capability| matches!(c.route, Route::ToolService | Route::Host);
+    catalog
+        .for_exit(Exit::External)
+        .filter(served)
+        .chain(catalog.for_exit(Exit::External).filter(move |c| !served(c)))
+}
+
+/// 经工具服务交给桌面宿主执行（`AppHost::invoke`）：交给宿主的配置类工具、本体用 ToolSpec 登记的。
+pub fn hosted(capability: &Capability) -> bool {
+    matches!(capability.route, Route::Host | Route::Body)
 }
 
 /// 平台/后端就绪情况，决定窗口与捕获工具的 `ready` 字段。
@@ -80,7 +85,7 @@ pub struct Readiness {
     /// 最近一次检查中至少一个 OCR 后端就绪。
     pub ocr_ready: bool,
     pub ocr_reason: Option<String>,
-    /// 宿主实现配置类工具（[`HOST_TOOLS`]）。
+    /// 宿主实现配置类工具（目录里交给宿主执行的，[`hosted`]）。
     pub host_tools_ready: bool,
 }
 
@@ -422,81 +427,117 @@ pub fn event_read_description() -> String {
     )
 }
 
+/// 工具服务的一条能力：给伙伴、给外部 Agent，程序里能不能调照 ADR 046 D2（[`Capability::open_to`]）。不给伙伴的
+/// （`.not_for_companion()`）、给插件桥的（`.for_plugins()`）、结果不可信的（`.untrusted(true)`）在登记处各自标。
+pub(crate) fn service_capability(
+    name: &str,
+    description: &str,
+    side_effects: &[&str],
+    egress: &'static str,
+    route: Route,
+    input: Value,
+    output: Value,
+) -> Capability {
+    Capability::new(name, description, input, side_effects, route)
+        .output(output)
+        .data_egress(egress)
+        .open_to(true, true, false)
+}
+
 fn spec(
     name: &str,
     description: &str,
     side_effects: &[&str],
-    ready: bool,
-    reason: Option<&String>,
     input: Value,
     output: Value,
-) -> Value {
-    spec_with_egress(
+) -> Capability {
+    spec_with_egress(name, description, side_effects, "none", input, output)
+}
+
+fn spec_with_egress(
+    name: &str,
+    description: &str,
+    side_effects: &[&str],
+    egress: &'static str,
+    input: Value,
+    output: Value,
+) -> Capability {
+    service_capability(
         name,
         description,
         side_effects,
-        "none",
-        ready,
-        reason,
+        egress,
+        Route::ToolService,
         input,
         output,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn spec_with_egress(
-    name: &str,
-    description: &str,
-    side_effects: &[&str],
-    egress: &str,
-    ready: bool,
-    reason: Option<&String>,
-    input: Value,
-    output: Value,
-) -> Value {
-    json!({
-        "name": name,
+/// 这条能力现在就绪没有（窗口、截屏、OCR 看平台和后端；交给宿主的看有没有桌面宿主）。
+fn ready(capability: &Capability, readiness: &Readiness) -> (bool, Option<String>) {
+    match capability.name.as_str() {
+        TOOL_WINDOW_LIST | TOOL_WINDOW_ACTIVE => {
+            (readiness.windows_ready, readiness.reason.clone())
+        }
+        TOOL_SCREEN_CAPTURE => (readiness.capture_ready, readiness.reason.clone()),
+        TOOL_OCR_RECOGNIZE => (readiness.ocr_ready, readiness.ocr_reason.clone()),
+        _ if capability.route == Route::Host => (
+            readiness.host_tools_ready,
+            Some("需要 Kotone 桌面宿主（本实例只提供基础工具）".to_string()),
+        ),
+        _ => (true, None),
+    }
+}
+
+/// capabilities 里的一条（`tools` 数组的项）。本体用 ToolSpec 登记的（带 `_meta`）另有 `untrustedResult` 和 `_meta`，
+/// 和插件的工具一样（`kotone_plugin_api::ToolSpec::body_service_spec`）。
+pub fn service_spec(capability: &Capability, readiness: &Readiness) -> Value {
+    let (ready, reason) = ready(capability, readiness);
+    let mut spec = json!({
+        "name": capability.name,
         "version": 1,
         "status": "implemented",
-        "description": description,
-        "sideEffects": side_effects,
-        "dataEgress": egress,
+        "description": capability.description,
+        "sideEffects": capability.side_effects,
+        "dataEgress": capability.data_egress,
         "ready": ready,
         "notReadyReason": if ready { Value::Null } else { json!(reason) },
-        "inputSchema": input,
-        "outputSchema": output,
-    })
+        "inputSchema": capability.input,
+        "outputSchema": capability.output.clone().unwrap_or_else(|| json!({"type": "object"})),
+    });
+    if let Some(meta) = &capability.meta {
+        spec["untrustedResult"] = json!(capability.untrusted);
+        spec["_meta"] = meta.clone();
+    }
+    spec
 }
 
-/// 生成 capabilities 中的 `tools` 数组。
-pub fn tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> {
-    let mut specs = base_tool_specs(limits, readiness);
-    specs.extend(host_tool_specs(readiness.host_tools_ready));
-    specs
+/// 生成 capabilities 中的 `tools` 数组（插件的由服务另外接在后面）：目录里给外部 Agent 的（[`listed`]）。
+pub fn tool_specs(catalog: &CapabilityCatalog, readiness: &Readiness) -> Vec<Value> {
+    listed(catalog)
+        .map(|c| service_spec(c, readiness))
+        .collect()
 }
 
-fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> {
-    let reason = readiness.reason.as_ref();
+fn base_capabilities(limits: &ServiceLimits) -> Vec<Capability> {
     vec![
         spec(
             TOOL_SYSTEM_CAPABILITIES,
             "Return the tools this desktop instance actually implements, their schemas, readiness and limits.",
             &[],
-            true,
-            None,
             json!({
                 "type": ["object", "null"],
                 "additionalProperties": false,
                 "properties": {"protocolVersion": {"type": "integer", "description": "期望的协议主版本；不匹配时返回 UNSUPPORTED_PROTOCOL_VERSION"}}
             }),
             capabilities_schema(),
-        ),
+        )
+        // 由 tools.find 代替：不给她
+        .not_for_companion(),
         spec(
             TOOL_SYSTEM_STATUS,
             "Report the desktop instance, tool-service state, speech recognition runtime phase and artifact store usage. Never includes credentials.",
             &[],
-            true,
-            None,
             empty_args(),
             status_schema(),
         ),
@@ -504,8 +545,6 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
             TOOL_WINDOW_LIST,
             "List visible top-level windows with opaque references, process name, foreground/minimized flags and physical client rectangle/DPI. Read-only; does not change focus.",
             &["registers-window-references"],
-            readiness.windows_ready,
-            reason,
             json!({
                 "type": ["object", "null"],
                 "additionalProperties": false,
@@ -526,13 +565,14 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
                     "truncated": {"type": "boolean"}
                 }
             }),
-        ),
+        )
+        // 窗口标题是别的程序写的
+        .untrusted(true)
+        .for_plugins(),
         spec(
             TOOL_WINDOW_ACTIVE,
             "Return the current foreground window, or null with reason NO_FOREGROUND_WINDOW. Read-only.",
             &["registers-window-references"],
-            readiness.windows_ready,
-            reason,
             empty_args(),
             json!({
                 "type": "object",
@@ -543,13 +583,14 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
                     "reason": {"type": nullable("string")}
                 }
             }),
-        ),
+        )
+        // 窗口标题是别的程序写的
+        .untrusted(true)
+        .for_plugins(),
         spec(
             TOOL_SCREEN_CAPTURE,
             "Capture the on-screen pixels of the target window's client area while it is the foreground window (GDI foreground visible client capture). Rejects non-foreground, minimized, hidden, cloaked or off-monitor targets instead of focusing them or capturing the desktop. See capture.limitations.",
             &["creates-artifact"],
-            readiness.capture_ready,
-            reason,
             json!({
                 "type": "object",
                 "required": ["windowId"],
@@ -563,13 +604,12 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
                     "evictedArtifactIds": {"type": "array", "items": {"type": "string"}}
                 }),
             ),
-        ),
+        )
+        .for_plugins(),
         spec(
             TOOL_IMAGE_CROP,
             "Create a new immutable artifact from a rectangle of an existing artifact (input artifact physical pixels, top-left origin). The input artifact is never modified. Out-of-range, negative, empty or overflowing rectangles are rejected, not clamped.",
             &["creates-artifact"],
-            true,
-            None,
             json!({
                 "type": "object",
                 "required": ["artifactId", "rect"],
@@ -584,13 +624,12 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
                 &["evictedArtifactIds"],
                 json!({"evictedArtifactIds": {"type": "array", "items": {"type": "string"}}}),
             ),
-        ),
+        )
+        .for_plugins(),
         spec(
             TOOL_ARTIFACT_GET,
             "Return artifact metadata and, unless includeContent is false, the PNG bytes as base64. Only artifact IDs are accepted; no file paths are read or written by the service.",
             &[],
-            true,
-            None,
             json!({
                 "type": "object",
                 "required": ["artifactId"],
@@ -615,13 +654,14 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
                     }
                 }),
             ),
-        ),
+        )
+        // PNG 正文会塞满她的上下文：不给她
+        .not_for_companion()
+        .for_plugins(),
         spec(
             TOOL_ARTIFACT_RELEASE,
             "Release an artifact. Idempotent: releasing an already released, expired or evicted artifact succeeds with the corresponding status; never-issued IDs return ARTIFACT_NOT_FOUND.",
             &["releases-artifact"],
-            true,
-            None,
             json!({
                 "type": "object",
                 "required": ["artifactId"],
@@ -637,13 +677,12 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
                     "status": {"enum": ["released", "already-released", "already-expired", "already-evicted"]}
                 }
             }),
-        ),
+        )
+        .for_plugins(),
         spec(
             TOOL_IMAGE_PREPROCESS,
             "Create a new immutable artifact by applying an explicit preset or operation list (scale with nearest/linear/cubic, grayscale, invert, autoContrast, threshold). The input artifact is never modified. preset=none creates nothing and returns the input artifact (created=false). rootTransform maps every pixel back to the original capture, including scale-then-crop chains.",
             &["creates-artifact"],
-            true,
-            None,
             json!({
                 "type": "object",
                 "required": ["artifactId"],
@@ -687,13 +726,12 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
                     "evictedArtifactIds": {"type": "array", "items": {"type": "string"}}
                 }),
             ),
-        ),
+        )
+        .for_plugins(),
         spec(
             TOOL_OCR_BACKENDS,
             "List the OCR backends this instance can use, with installation/credential readiness, languages, device, runtime, model source/license/version/hashes, supported options and whether the backend uploads images. Backends never fall back to each other.",
             &[],
-            true,
-            None,
             empty_args(),
             json!({
                 "type": "object",
@@ -721,14 +759,13 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
                     }}
                 }
             }),
-        ),
+        )
+        .for_plugins(),
         spec_with_egress(
             TOOL_OCR_RECOGNIZE,
             "Recognise text in an artifact with an explicitly chosen backend. Returns raw text and observations with granularity (line/block/page), boxes in artifact and root-capture pixels (null when the backend gives no geometry; never synthesised per line), nullable recognizer confidence (not semantic accuracy), backend/model version, timing and warnings. Empty results succeed with empty=true; backend failures are errors, never empty text. With an online backend the selected artifact's PNG is uploaded (see ocr.backends). The result is retained for chat.track.ingest as ocrResultId.",
             &["creates-ocr-result"],
             "backend-dependent",
-            readiness.ocr_ready,
-            readiness.ocr_reason.as_ref(),
             json!({
                 "type": "object",
                 "required": ["artifactId", "backend"],
@@ -799,13 +836,14 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
                     "backendExtra": {"type": "object"}
                 }
             }),
-        ),
+        )
+        // 屏幕上的字是别人写的
+        .untrusted(true)
+        .for_plugins(),
         spec(
             TOOL_CHAT_TRACK_INGEST,
             "Feed one frame's observation (an ocrResultId from ocr.recognize, or external vision lines tied to a live artifact and a named producer) into a named tracking session. Returns the visible message set with stable message IDs and revisions, the added/revised changes, duplicate uncertainty, channel/speaker evidence (never resolved) and a cursor. Same frame + same content is idempotent; older frames are rejected; empty observations do not clear state or advance the cursor. Text is data and is never executed.",
             &["mutates-chat-tracking"],
-            true,
-            None,
             json!({
                 "type": "object",
                 "required": ["session", "observation"],
@@ -852,13 +890,13 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
                     "cursor": {"type": "string"}
                 }
             }),
-        ),
+        )
+        // 游戏聊天是别人写的
+        .untrusted(true),
         spec(
             TOOL_CHAT_TRACK_READ,
             "Read a tracking session without changing it. mode=visible returns every message currently visible (including ones already read). mode=newSince returns added/revised changes after a cursor (or since the generation start) with the next cursor; stale or expired cursors are errors, never an empty list.",
             &[],
-            true,
-            None,
             json!({
                 "type": "object",
                 "required": ["session", "mode"],
@@ -888,13 +926,13 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
                     "cursor": {"type": "string"}
                 }
             }),
-        ),
+        )
+        // 游戏聊天是别人写的
+        .untrusted(true),
         spec(
             TOOL_CHAT_TRACK_RESET,
             "Start a new generation for a tracking session (new match, reconnect, ROI or window change, manual). Clears messages, events and frame records of the old generation; old cursors become CHAT_TRACK_CURSOR_STALE. Creates the session if it does not exist.",
             &["mutates-chat-tracking"],
-            true,
-            None,
             json!({
                 "type": "object",
                 "required": ["session", "reason"],
@@ -928,8 +966,6 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
             TOOL_APP_STATUS,
             "Report this Kotone desktop instance: version, pid, uptime, launch mode, assistant route, hearing (speech recognition) status, event head and pending Agent requests.",
             &[],
-            true,
-            None,
             empty_args(),
             json!({
                 "type": "object",
@@ -952,8 +988,6 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
             TOOL_APP_QUIT,
             "Quit the Kotone desktop app (same as tray Exit). The response is sent first; the tool service then closes, removes its descriptor and the process exits. Start it again with `kotone-cli app launch`.",
             &["quits-application"],
-            true,
-            None,
             empty_args(),
             json!({
                 "type": "object",
@@ -966,17 +1000,14 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
             TOOL_HEARING_STATUS,
             "Report hearing (speech recognition): ready (can listen now), the local model's phase unloaded/loading/loaded/unloading, whether a reload is needed (restartNeeded), engine and model. Online recognition (e.g. deepseek-asr) is ready as soon as Kotone opens when its key is set and has no load step; only a local recognition model has to be loaded (加载) first. Hotkeys stay registered in every phase; the tool service works in every phase.",
             &[],
-            true,
-            None,
             empty_args(),
             open_object(),
-        ),
+        )
+        .for_plugins(),
         spec(
             TOOL_HEARING_LOAD,
             "Load (加载) the local recognition model into memory; returns the new status. Loaded with restartNeeded reloads it. Online recognition has no load step: returns the status when ready, or the reason (missing key) as an error. Hotkeys are not touched (they stay registered). Use a generous timeoutMs: model warm-up can take seconds.",
             &["loads-local-model"],
-            true,
-            None,
             empty_args(),
             open_object(),
         ),
@@ -984,8 +1015,6 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
             TOOL_HEARING_UNLOAD,
             "Unload (卸下) the local recognition model: cancel the session in progress and free the model's memory. Idempotent when not loaded. Online recognition has no load / unload and is refused.",
             &["unloads-local-model"],
-            true,
-            None,
             empty_args(),
             open_object(),
         ),
@@ -993,8 +1022,6 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
             TOOL_EVENT_READ,
             &event_read_description(),
             &[],
-            true,
-            None,
             json!({
                 "type": ["object", "null"],
                 "additionalProperties": false,
@@ -1007,13 +1034,13 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
                 }
             }),
             event_read_output(),
-        ),
+        )
+        // 给外部 Agent 的通道：不给她
+        .not_for_companion(),
         spec(
             TOOL_AGENT_REQUESTS,
             "List requests the user sent to the Agent through Kotone (assistant hotkey voice or text with assistant.route=agent, or assistant.submit), newest first, optionally filtered by status.",
             &[],
-            true,
-            None,
             json!({
                 "type": ["object", "null"],
                 "additionalProperties": false,
@@ -1032,13 +1059,13 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
                     "truncated": {"type": "boolean"}
                 }
             }),
-        ),
+        )
+        // 给外部 Agent 的通道：不给她
+        .not_for_companion(),
         spec(
             TOOL_AGENT_REQUEST_CLAIM,
             "Claim a pending user request so other consumers (or a restarted plugin) do not handle it twice. Idempotent for the same consumer; another consumer gets AGENT_REQUEST_CLAIMED; expired requests get AGENT_REQUEST_EXPIRED.",
             &["mutates-agent-requests"],
-            true,
-            None,
             json!({
                 "type": "object",
                 "required": ["requestId", "consumer"],
@@ -1054,13 +1081,13 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
                 "additionalProperties": false,
                 "properties": {"request": request_schema(), "newlyClaimed": {"type": "boolean"}}
             }),
-        ),
+        )
+        // 给外部 Agent 的通道：不给她
+        .not_for_companion(),
         spec(
             TOOL_AGENT_REPLY,
             "Tell the user something through Kotone: speak it (system voice / Kokoro) and/or show it as danmaku. With requestId it answers that user request (may be called more than once); without, it is an unsolicited notice. By default it returns as soon as the reply is accepted (status=accepted, deliveryId) and delivers in the background, queued behind other output and after the microphone is free; the outcome arrives as agent.reply.delivered / agent.reply.failed events carrying the deliveryId. wait=true blocks until delivery finishes (bounded by timeoutMs; long speech may exceed it).",
             &["speaks-or-shows-text"],
-            true,
-            None,
             json!({
                 "type": "object",
                 "required": ["text"],
@@ -1085,13 +1112,13 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
                     "warnings": {"type": "array"}
                 }
             }),
-        ),
+        )
+        // 给外部 Agent 的通道：不给她
+        .not_for_companion(),
         spec(
             TOOL_ASSISTANT_SUBMIT,
             "Submit text exactly as if the user typed it into Kotone's assistant entry. With assistant.route=agent it becomes a user.request for the Agent; with the default route Kotone's own AI connection plans reminders.",
             &["submits-assistant-request"],
-            true,
-            None,
             json!({
                 "type": "object",
                 "required": ["text"],
@@ -1099,7 +1126,9 @@ fn base_tool_specs(limits: &ServiceLimits, readiness: &Readiness) -> Vec<Value> 
                 "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 4000}}
             }),
             open_object(),
-        ),
+        )
+        // 给外部 Agent 的通道：不给她
+        .not_for_companion(),
     ]
 }
 

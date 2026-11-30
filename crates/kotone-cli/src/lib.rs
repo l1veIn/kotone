@@ -20,6 +20,7 @@
 
 mod app;
 mod mcp;
+pub use mcp::listed_tools as mcp_listed_tools;
 mod music;
 mod ocr;
 mod plugin;

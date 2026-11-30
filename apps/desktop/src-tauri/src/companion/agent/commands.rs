@@ -69,14 +69,12 @@ fn ensure_idle(app: &AppHandle) -> Result<(), String> {
 pub fn tools(app: &AppHandle) -> Result<Value, String> {
     let settings = settings(app);
     let service = crate::exits::tool_service::service(app).ok_or("工具服务尚未就绪，请稍后再试")?;
-    let specs = service.capabilities()["tools"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let unready = service.unready_tools();
     let automations = offered_automations(app, &settings.agent.hidden_automations);
     let catalog = her_catalog(
         &settings,
-        &specs,
+        crate::foundation::capabilities::catalog(),
+        &unready,
         &automations,
         &crate::plugins::plugins::offers(app),
     );

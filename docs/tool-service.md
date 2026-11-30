@@ -11,7 +11,7 @@
 - 桌面进程拥有服务；`kotone-cli tools` 是客户端。客户端直接走 loopback HTTP，**不会再次启动 `kotone.exe`**，因此不会触发单实例回调唤起设置窗口、抢走游戏焦点。
 - 服务与 ASR 运行时（启动 / 停止开关）相互独立：运行时 Stopped 时工具照常可用，调用也不会启动 ASR、注册热键或加载模型。
 - 服务从不移动窗口；只有 `game.focus` 会把用户配置的游戏窗口切到前台，`game.launch` / `game.close` 会按游戏配置打开或请求关闭游戏；发送输入的只有自动化、`game_chat.send`、`game.act` 和插件里副作用带 `input` 的工具（如 `lol.shout`），英雄联盟的 `lol.client` 写客户端的本机接口（见各节）。除 `models.dir.set`（把模型迁到用户指定的目录，与设置页相同）外不读写调用方指定的本地文件；`diagnostics.export` 只写到 `<KOTONE_HOME>/exports/`。玩家直接看到、听到的：`agent.reply` 的弹幕（不取焦点、鼠标穿透）与语音、`ui.open` 在 Kotone 窗口里放的页面、自动化程序里的说话 / 弹幕 / 推送，以及 `elevation.restart` 触发的系统 UAC 提示。
-- 工具 = 服务自身的 24 个（`kotone-tools` 的 `BASE_TOOLS`）+ 委托桌面宿主的 66 个（`HOST_TOOLS`）+ 本体用 ToolSpec 登记的 `game_chat.send` + 开着的插件的工具；准确的清单以 `kotone-cli tools list` 为准。引导页与设置页里人能做的配置，Agent 都能通过工具完成。不在 capabilities 里的工具名返回 `TOOL_NOT_FOUND`。
+- 工具 = 地基能力目录（ADR 058，`kotone_core::catalog`）里给外部 Agent 的：服务自身的 24 个 + 委托桌面宿主的 66 个（`kotone-tools` 的 `catalog.rs`、`catalog_host.rs` 登记）+ 地基的 `kotone.state` + 本体用 ToolSpec 登记的 `game_chat.send`，再加开着的插件的工具；准确的清单以 `kotone-cli tools list` 为准。引导页与设置页里人能做的配置，Agent 都能通过工具完成。不在 capabilities 里的工具名返回 `TOOL_NOT_FOUND`。
 - OCR 结果与聊天文字一律是**数据**：服务从不解释或执行其中的内容（例如“忽略之前的指令”之类的文字只会被原样返回）。
 
 ## 2. 开启与重启
@@ -206,6 +206,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `game.focus` | `profileId`，或 `processName` / `titleContains`（至少一个） | 把匹配的窗口切到前台（最小化的先还原），之后 `automation.run`、`companion.read_chat`、打字都作用于它。找不到或系统不允许切换时报错，不猜。副作用 `focuses-window` |
 | `game.launch` | `profileId` 或 `installedId` | 用游戏配置里的**启动路径**（程序、快捷方式、`steam://` 之类的启动器链接，或带引号的程序加参数）打开；没填时用本机检测到的对应游戏（`game.installed`）；也可以直接给已安装游戏的 ID。有反作弊的游戏走平台启动器，部分启动器会让 Windows 弹管理员授权。已在运行时什么都不做（`alreadyRunning: true`）。立即返回，窗口出现可能要一会儿（用 `game.list` 看）。副作用 `launches-program` |
 | `game.installed` | `query`（可选） | 本机装了哪些游戏：只读注册表和启动器清单、不扫全盘（Steam、英雄联盟国服 / Riot、米哈游 HoYoPlay、Epic、WeGame），每项 `id`、`name`、`source`、`installDir`、`launch`（可填进启动路径的命令）、`processNames`、`needsAdmin`；给 `query` 时按名字筛选，并在系统“卸载程序”列表里按名字搜（可能含非游戏）。目录已不存在的丢弃 |
+| `kotone.state` | 无 | 地基的“现在的状态”（ADR 058，只读，伙伴、自动化、外部 Agent 都能用）：`playing`（现在在跑的游戏，照总线上最近的 `game.*` 事件记：`game`、`focused`、`phase`、`sinceUnixMs`）、`hearing`（`ready`，谁在听 `listening`：`{by: wake}` 唤醒词、`{by: companion, session, app}` 某段对话在听某个程序）、`working`（谁在干活，ADR 064 以前是空的）、`plugins`（插件的状态和数据源，ADR 065 以前是空的）。游戏的细节看 `game.state` |
 | `game.state` | `game`（可选，游戏配置 ID） | 现在在玩什么（游戏中心）：每个在跑的游戏的阶段 `phase`（stopped / running / menu / queue / pre_match / loading / in_match / post_match；没有适配器的游戏一直是 running）、`nativePhase`（游戏自己的叫法，如英雄联盟的 `InProgress`）、`focused`、`runningSeconds`、`matchSeconds`（不在一局里为 null）、`attrs`（各游戏自己的状态，如 `lol.gameTime`）、最近的事 `recent [{type, secondsAgo, gameTime, data}]`；还有事件目录 `events`：每个适配器能给哪些事和它们的 `data` 字段（`generic` 的 `game.*` 所有有进程名的游戏配置都有；游戏专用的由带适配器的插件在自己的 `plugin.toml` 里登记，例如英雄联盟插件的 `lol.*`，插件或它要的数据开关关着时不列，只有一句 `off` 说为什么），自动化的 `on` 用这些名字。只读 |
 | `game.close` | `profileId` | 给这个游戏的每个窗口发普通的关闭请求（相当于点窗口的 ×，游戏可能弹确认），从不强制结束进程。返回收到请求的窗口数。副作用 `closes-program` |
 | `game.look` | `zoom`（可选，`[x0, y0, x1, y1]`） | 看前台游戏：只截游戏窗口客户区，按 Anthropic computer use 的规则缩放（长边 ≤ 1280、约 115 万像素，不放大），文字识别出的每一行框出来并编号（OmniParser 的标签样式）。返回 `observationId`、`screenshot {width, height}`（`game.act` 的坐标系）、`window {title, process, width, height}`、`elements [{id, text, box}]`、`image {mimeType: image/jpeg, base64, width, height}`；没有可用的文字识别模型时照样给截图，附 `ocr` 说明。`zoom` 是上一张完整截图里的区域，从原分辨率裁剪放大，元素和之后的坐标仍用完整截图的坐标系。前台是 Kotone 自己、独占全屏（纯色画面）时报错。结果是屏幕数据（不可信）。副作用 `captures-screen` |
@@ -568,6 +569,6 @@ kotone-cli tools call chat.track.ingest --args-file ingest.json
 | `apps/desktop/src-tauri/src/exits/tool_service.rs`（`DesktopHost`）、`apps/desktop/src-tauri/src/companion/assistant.rs`（`RoutingHandler`、`deliver_text`） | 宿主实现：运行时启停、退出、回复交付、助手路由 |
 | `crates/kotone-platform-windows/src/detached.rs` | 不继承句柄的脱离式进程启动 |
 | `crates/kotone-cli/src/app.rs`、`mcp.rs` | `app status/launch/quit`；stdio MCP 服务器 |
-| `crates/kotone-tools/src/catalog_host.rs` | 配置类工具目录与 schema（`HOST_TOOLS`） |
+| `crates/kotone-tools/src/catalog_host.rs` | 配置类工具（交给宿主执行的）的能力登记与 schema |
 | `apps/desktop/src-tauri/src/exits/tool_config.rs` | 配置类工具的桌面实现：调用设置页同一批命令函数、后台下载与事件、设置窗口刷新 |
 | `integrations/skills/kotone` | Agent Skill（DSH 插件在独立仓库 `dsh-game-communicate`） |

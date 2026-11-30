@@ -585,7 +585,11 @@ async fn configuration_tools_are_delegated_to_the_host() {
     use crate::host::HostError;
     let h = H::new(ServiceLimits::default()).await;
     let caps = h.running.service().capabilities();
-    for name in crate::catalog::HOST_TOOLS {
+    let hosted: Vec<String> = crate::catalog::host_capabilities()
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+    for name in &hosted {
         let spec = caps["tools"]
             .as_array()
             .unwrap()
@@ -778,7 +782,10 @@ fn event_read_describes_what_the_catalog_gives_external_agents() {
         ocr_reason: None,
         host_tools_ready: true,
     };
-    let specs = crate::catalog::tool_specs(&ServiceLimits::default(), &readiness);
+    let specs = crate::catalog::tool_specs(
+        &crate::catalog::default_catalog(&ServiceLimits::default()),
+        &readiness,
+    );
     let spec = specs
         .iter()
         .find(|s| s["name"] == "event.read")
@@ -929,4 +936,42 @@ async fn the_host_knows_calls_from_external_agents() {
         ],
         "经 HTTP 的是外部 Agent，进程里调的不是"
     );
+}
+
+fn plain_deps(limits: ServiceLimits) -> ServiceDeps {
+    let desktop = FakeDesktop::new();
+    ServiceDeps {
+        instance_id: crate::ids::new_id("inst"),
+        app_version: "t".into(),
+        observer: desktop.clone(),
+        capturer: desktop,
+        local_model_phase: Arc::new(|| "unloaded".into()),
+        limits,
+        clock: ManualClock::at(0),
+        ocr_backends: vec![],
+        host: Arc::new(crate::host::NoAppHost),
+    }
+}
+
+/// ADR 058：外壳合成的目录交给工具服务时，目录里工具服务的那些要和服务用同一份限制合成（Schema 里的上下限照它写）。
+#[test]
+fn a_shared_catalog_must_use_the_services_limits() {
+    let bus = || Arc::new(kotone_core::bus::Bus::default());
+    let defaults = Arc::new(crate::catalog::default_catalog(&ServiceLimits::default()));
+    let service = crate::ToolService::new_with_catalog(
+        plain_deps(ServiceLimits::default()),
+        bus(),
+        defaults.clone(),
+    );
+    assert!(Arc::ptr_eq(service.catalog(), &defaults));
+    // 少一条可以（删掉目录里一条，出口跟着少）
+    let fewer = Arc::new(defaults.as_ref().clone().without("settings.get"));
+    crate::ToolService::new_with_catalog(plain_deps(ServiceLimits::default()), bus(), fewer);
+    // 限制不一样：列出来的 Schema 和真正收的对不上，直接报错
+    let mut other = ServiceLimits::default();
+    other.max_window_list += 1;
+    let mismatch = std::panic::catch_unwind(|| {
+        crate::ToolService::new_with_catalog(plain_deps(other), bus(), defaults.clone());
+    });
+    assert!(mismatch.is_err());
 }

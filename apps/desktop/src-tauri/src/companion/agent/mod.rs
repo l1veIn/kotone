@@ -30,6 +30,9 @@ mod test_util;
 
 use browser_tools::*;
 pub use commands::*;
+/// 能力目录的快照测试（ADR 058）照她真正拿到的清单算。
+#[cfg(test)]
+pub(crate) use context::her_catalog;
 use context::*;
 use exec_tools::*;
 use host::*;

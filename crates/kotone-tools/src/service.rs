@@ -181,6 +181,9 @@ struct Outcome {
 type ToolResult = Result<Outcome, ToolError>;
 
 pub struct ToolService {
+    /// 能力目录（ADR 058）：列出、能不能调、交不交给宿主都照它。独立跑时是 [`catalog::default_catalog`]，桌面端是外壳
+    /// 合成的那一份（[`Self::new_with_catalog`]）。
+    catalog: Arc<kotone_core::catalog::CapabilityCatalog>,
     instance_id: String,
     app_version: String,
     observer: Arc<dyn WindowObserver>,
@@ -636,6 +639,26 @@ impl ToolService {
     /// 挂在 `bus` 上（桌面端：进程里那一条，`kotone_core::bus::shared()`）：总线上给外部 Agent 的事都进对外事件流，
     /// 工具服务要报的事也发到它上面。
     pub fn new_on(deps: ServiceDeps, bus: Arc<kotone_core::bus::Bus>) -> Arc<Self> {
+        let catalog = Arc::new(catalog::default_catalog(&deps.limits));
+        Self::new_with_catalog(deps, bus, catalog)
+    }
+
+    /// 照外壳合成的能力目录（ADR 058：四个出口从同一份目录读）列工具。目录里工具服务的那些要用同一份限制
+    /// （`deps.limits`）合成：参数 Schema 里的上下限照它写，对不上直接报错，免得列出来的和真正收的不一样。
+    pub fn new_with_catalog(
+        deps: ServiceDeps,
+        bus: Arc<kotone_core::bus::Bus>,
+        catalog: Arc<kotone_core::catalog::CapabilityCatalog>,
+    ) -> Arc<Self> {
+        for own in catalog::capabilities(&deps.limits) {
+            if let Some(listed) = catalog.get(&own.name) {
+                assert!(
+                    listed == &own,
+                    "能力目录里的 {} 和工具服务的限制对不上：目录要用同一份 ServiceLimits 合成",
+                    own.name
+                );
+            }
+        }
         let events = Arc::new(crate::events::EventBus::new(deps.limits.max_events));
         events.attach(&bus);
         let store = ArtifactStore::new(
@@ -647,6 +670,7 @@ impl ToolService {
         let tracker = Tracker::new(deps.limits.track.clone());
         let ocr_results = OcrResults::new(deps.limits.max_ocr_results);
         Arc::new(Self {
+            catalog,
             instance_id: deps.instance_id,
             app_version: deps.app_version,
             observer: deps.observer,
@@ -697,6 +721,29 @@ impl ToolService {
 
     pub fn limits(&self) -> &ServiceLimits {
         &self.limits
+    }
+
+    /// 这个服务照着列工具的能力目录。
+    pub fn catalog(&self) -> &Arc<kotone_core::catalog::CapabilityCatalog> {
+        &self.catalog
+    }
+
+    /// 现在没就绪的工具和原因（`system.capabilities` 里 `ready = false` 的；她的清单在说明前面标“当前不可用”）。
+    pub fn unready_tools(&self) -> std::collections::BTreeMap<String, String> {
+        self.capabilities()["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|spec| spec["ready"] == false)
+            .filter_map(|spec| {
+                let name = spec["name"].as_str()?.to_string();
+                let reason = spec["notReadyReason"]
+                    .as_str()
+                    .unwrap_or("未就绪")
+                    .to_string();
+                Some((name, reason))
+            })
+            .collect()
     }
 
     /// 关闭：在存储锁内撤销提交并丢弃全部内存产物，然后停止维护任务。
@@ -868,9 +915,9 @@ impl ToolService {
         })
     }
 
-    /// 全部工具：服务自己的、委托给宿主的，再加开着的插件的（ADR 038）。
+    /// 全部工具：目录里给外部 Agent 的（服务自己的、委托给宿主的、本体用 ToolSpec 登记的），再加开着的插件的（ADR 038）。
     fn tool_specs(&self, readiness: &catalog::Readiness) -> Vec<Value> {
-        let mut specs = catalog::tool_specs(&self.limits, readiness);
+        let mut specs = catalog::tool_specs(&self.catalog, readiness);
         if self.host.supports_invoke() {
             specs.extend(self.host.plugin_tools());
         }
@@ -966,8 +1013,14 @@ impl ToolService {
         if self.store.is_closed() {
             return self.envelope_failure(request_id, Some(tool), closed_error(), started);
         }
-        let implemented = catalog::implemented_tools();
-        if !implemented.contains(&tool.as_str()) && !self.is_plugin_tool(&tool) {
+        let listed = self
+            .catalog
+            .get(&tool)
+            .is_some_and(|c| c.exits.contains(kotone_core::catalog::Exit::External));
+        if !listed && !self.is_plugin_tool(&tool) {
+            let implemented: Vec<&str> = catalog::listed(&self.catalog)
+                .map(|c| c.name.as_str())
+                .collect();
             let error = ToolError::new(
                 ErrorCode::ToolNotFound,
                 format!("工具 {tool} 未在本实例实现；可用工具见 system.capabilities"),
@@ -1384,7 +1437,7 @@ impl ToolService {
             | catalog::TOOL_AGENT_REQUEST_CLAIM
             | catalog::TOOL_AGENT_REPLY
             | catalog::TOOL_ASSISTANT_SUBMIT => self.execute_app(tool, arguments, ctx, timeout_ms),
-            t if catalog::HOST_TOOLS.contains(&t) || self.is_plugin_tool(t) => {
+            t if self.catalog.get(t).is_some_and(catalog::hosted) || self.is_plugin_tool(t) => {
                 self.execute_host(tool, arguments, ctx, timeout_ms)
             }
             catalog::TOOL_IMAGE_PREPROCESS => self.preprocess(parse_args(arguments)?),

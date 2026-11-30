@@ -436,8 +436,8 @@ fn asking_rules_for_third_party_tools() {
             tools::spec("srv", &read, trusted).unwrap(),
         ],
     };
-    let untrusted = Catalog::build(&[], &[], &[offer(false)]);
-    let trusted = Catalog::build(&[], &[], &[offer(true)]);
+    let untrusted = Catalog::build(&kotone_agent::catalog::own_catalog(), &[], &[offer(false)]);
+    let trusted = Catalog::build(&kotone_agent::catalog::own_catalog(), &[], &[offer(true)]);
     let policy = Policy::default();
     let args = json!({});
 
@@ -488,7 +488,7 @@ fn asking_rules_for_third_party_tools() {
     for t in &mut capped.tools {
         t.instant = false;
     }
-    let capped = Catalog::build(&[], &[], &[capped]);
+    let capped = Catalog::build(&kotone_agent::catalog::own_catalog(), &[], &[capped]);
     let add = capped.get("srv.add").unwrap();
     assert!(!main_offers(add) && subagent_offers(add));
     assert!(

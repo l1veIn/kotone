@@ -219,6 +219,14 @@ fn map_tools(tools: &[Value], resources: &BTreeSet<String>) -> (Vec<Value>, Name
     (listed, names)
 }
 
+/// `tools/list` 会列出的：固定工具，加上 capabilities 里的工具映射出来的（不管 MCP App 资源）。桌面端的测试照它比对
+/// 四个出口（ADR 058：删掉目录里一条，MCP 也跟着少）。
+pub fn listed_tools(capability_tools: &[Value]) -> Vec<Value> {
+    let mut tools = static_tools();
+    tools.extend(map_tools(capability_tools, &BTreeSet::new()).0);
+    tools
+}
+
 /// 运行中实例 capabilities 里的全部工具和 MCP App 资源；取不到时返回给对方看的错误结果。
 async fn capabilities() -> Result<(Vec<Value>, Vec<Value>), Value> {
     let client = connect().map_err(|e| {
@@ -814,6 +822,67 @@ mod tests {
             json!(["app"])
         );
         assert!(by("kotone_screen_capture").get("_meta").is_none());
+    }
+
+    /// ADR 058 第 1 期的快照：MCP 列出来的工具（名字、参数、`_meta`，说明只存指纹）登记进能力目录前后一样，只多了
+    /// 地基的 `kotone.state`（ADR 058 新加的，四个出口都有）。照独立跑的工具服务的那份目录（全部就绪；插件的、本体
+    /// ToolSpec 的由桌面宿主加，桌面端的快照里有）。
+    /// 重新生成：`KOTONE_WRITE_SNAPSHOT=1 cargo test -p kotone-cli mcp_lists`（只在登记前生成一次）。
+    #[test]
+    fn mcp_lists_what_it_listed_before_the_catalog() {
+        fn fingerprint(text: &str) -> String {
+            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+            for byte in text.as_bytes() {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+            format!("{hash:016x}")
+        }
+        let readiness = kotone_tools::catalog::Readiness {
+            windows_ready: true,
+            capture_ready: true,
+            reason: None,
+            ocr_ready: true,
+            ocr_reason: None,
+            host_tools_ready: true,
+        };
+        let caps = kotone_tools::catalog::tool_specs(
+            &kotone_tools::catalog::default_catalog(&kotone_tools::ServiceLimits::default()),
+            &readiness,
+        );
+        let (tools, _) = map_tools(&caps, &BTreeSet::new());
+        let state = tools
+            .iter()
+            .position(|t| t["name"] == "kotone_kotone_state")
+            .expect("MCP 列出 kotone.state");
+        assert!(tools[state]["inputSchema"]["type"] == "object");
+        let mut tools = tools;
+        tools.remove(state);
+        let mut listed = static_tools();
+        listed.extend(tools);
+        let current: Vec<Value> = listed
+            .into_iter()
+            .map(|mut t| {
+                let description = t["description"].as_str().unwrap_or("").to_string();
+                t["description"] = json!(fingerprint(&description));
+                t
+            })
+            .collect();
+        let current = Value::Array(current);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/snapshots/058-mcp-before.json");
+        if std::env::var_os("KOTONE_WRITE_SNAPSHOT").is_some() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut text = serde_json::to_string_pretty(&current).unwrap();
+            text.push('\n');
+            std::fs::write(&path, text).unwrap();
+            return;
+        }
+        let before: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里"))
+                .unwrap();
+        assert!(before.as_array().unwrap().len() > 20);
+        assert_eq!(before, current, "MCP 列出的工具和登记前不一样");
     }
 
     /// 带页面的结果照 MCP Apps 交出：content 只有给模型的字，structuredContent 是页面的数据；别的照旧是信封。

@@ -72,7 +72,7 @@ pub trait AppHost: Send + Sync {
     }
     /// 等同于用户在助手文字入口提交（按 `assistant.route` 规划提醒或转交 Agent）。
     fn assistant_submit(&self, text: String) -> HostFuture<'_, Value>;
-    /// 宿主是否实现配置类工具（[`crate::catalog::HOST_TOOLS`]）；决定这些工具的 `ready`。
+    /// 宿主是否实现配置类工具（目录里交给宿主执行的，[`crate::catalog::hosted`]）；决定这些工具的 `ready`。
     fn supports_invoke(&self) -> bool {
         false
     }

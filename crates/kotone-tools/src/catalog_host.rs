@@ -2,6 +2,7 @@
 //! Agent 都能通过这些工具完成。服务只负责目录、参数必须是对象、期限与取消；具体解析、
 //! 校验与状态变更由宿主（[`crate::host::AppHost::invoke`]）按与设置页相同的实现执行。
 
+use kotone_core::catalog::{Block, Capability, Effect, Route};
 use serde_json::{json, Value};
 
 pub const TOOL_SETTINGS_GET: &str = "settings.get";
@@ -73,76 +74,6 @@ pub const TOOL_GAME_CLOSE: &str = "game.close";
 pub const TOOL_GAME_LOOK: &str = "game.look";
 pub const TOOL_GAME_ACT: &str = "game.act";
 
-/// 全部委托工具（顺序即 capabilities 中的顺序）。
-pub const HOST_TOOLS: &[&str] = &[
-    TOOL_SETTINGS_GET,
-    TOOL_SETTINGS_UPDATE,
-    TOOL_SETTINGS_DESCRIBE,
-    TOOL_AUDIO_DEVICES,
-    TOOL_STT_ENGINES,
-    TOOL_MODELS_LIST,
-    TOOL_MODELS_DOWNLOAD,
-    TOOL_MODELS_DOWNLOAD_CANCEL,
-    TOOL_MODELS_DELETE,
-    TOOL_MODELS_ACTIVATE,
-    TOOL_MODELS_DIR_SET,
-    TOOL_MODELS_INSTALL_GUIDE,
-    TOOL_SPEECH_STATUS,
-    TOOL_SPEECH_MODEL_DOWNLOAD,
-    TOOL_WAKE_STATUS,
-    TOOL_WAKE_MODEL_DOWNLOAD,
-    TOOL_CONNECTIONS_PRESETS,
-    TOOL_CONNECTIONS_LIST,
-    TOOL_CONNECTIONS_UPSERT,
-    TOOL_CONNECTIONS_DELETE,
-    TOOL_PROFILES_LIST,
-    TOOL_PROFILES_SAVE,
-    TOOL_PROFILES_DELETE,
-    TOOL_HOTKEYS_STATUS,
-    TOOL_HOTKEYS_CONFLICTS,
-    TOOL_INPUT_CHECK,
-    TOOL_ELEVATION_STATUS,
-    TOOL_ELEVATION_RESTART,
-    TOOL_AUTOSTART_STATUS,
-    TOOL_AUTOSTART_SET,
-    TOOL_HISTORY_LIST,
-    TOOL_HISTORY_DELETE,
-    TOOL_HISTORY_CLEAR,
-    TOOL_DIAGNOSTICS_EXPORT,
-    TOOL_DIAGNOSTICS_CLEAR,
-    TOOL_APP_RESOURCES,
-    TOOL_USAGE_SUMMARY,
-    TOOL_ROLES_LIST,
-    TOOL_ROLES_GET,
-    TOOL_ROLES_SWITCH,
-    TOOL_ROLES_CREATE,
-    TOOL_ROLES_UPDATE,
-    TOOL_ROLES_DELETE,
-    TOOL_GAME_RECAP,
-    TOOL_APP_RESTART,
-    TOOL_POSTPROCESS_PROCESSORS,
-    TOOL_POSTPROCESS_TEST,
-    TOOL_COMPANION_STATUS,
-    TOOL_COMPANION_READ_CHAT,
-    TOOL_COMPANION_CHECK,
-    TOOL_AUTOMATION_RUN,
-    TOOL_AUTOMATION_RUNS,
-    TOOL_AUTOMATION_STOP,
-    TOOL_AUTOMATION_SAVE,
-    TOOL_AUTOMATION_GET,
-    TOOL_AUTOMATION_LIST,
-    TOOL_AUTOMATION_DELETE,
-    TOOL_GAME_LIST,
-    TOOL_GAME_FOCUS,
-    TOOL_GAME_LAUNCH,
-    TOOL_GAME_CLOSE,
-    TOOL_GAME_INSTALLED,
-    TOOL_GAME_STATE,
-    TOOL_UI_OPEN,
-    TOOL_GAME_LOOK,
-    TOOL_GAME_ACT,
-];
-
 fn role_patch_schema() -> Value {
     json!({
         "name": {"type": "string", "minLength": 1, "maxLength": 20},
@@ -178,6 +109,7 @@ fn id(description: &str) -> Value {
     json!({"type": "string", "minLength": 1, "maxLength": 256, "description": description})
 }
 
+#[derive(Default)]
 struct Def {
     name: &'static str,
     description: &'static str,
@@ -185,6 +117,12 @@ struct Def {
     egress: &'static str,
     input: Value,
     output: Value,
+    /// 结果里有别人写的字（屏幕文字、游戏聊天、窗口标题）：按不可信数据交出去。
+    untrusted: bool,
+    /// 不给她（她的清单里没有）。
+    not_for_companion: bool,
+    /// 影响分级不照标记算、直接定。
+    effect: Option<Effect>,
 }
 
 fn defs() -> Vec<Def> {
@@ -196,6 +134,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: open("与设置页相同的完整设置对象（camelCase）"),
+            ..Def::default()
         },
         Def {
             name: TOOL_SETTINGS_UPDATE,
@@ -210,6 +149,7 @@ fn defs() -> Vec<Def> {
                 "nextLaunch": {"type": "array", "items": {"type": "string"}, "description": "下次启动生效的路径"},
                 "summary": {"type": "string", "description": "给用户的一句话"}
             }))})),
+            ..Def::default()
         },
         Def {
             name: TOOL_SETTINGS_DESCRIBE,
@@ -221,6 +161,7 @@ fn defs() -> Vec<Def> {
                 "fields": {"type": "array", "items": {"type": "object"}},
                 "dedicated": {"type": "array", "items": {"type": "object"}, "description": "要用专用工具改、或不能由 Agent 改的设置"}
             })),
+            ..Def::default()
         },
         Def {
             name: TOOL_AUDIO_DEVICES,
@@ -229,6 +170,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: object(&["devices", "selected"], json!({"devices": {"type": "array"}, "selected": {"type": "string"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_STT_ENGINES,
@@ -237,6 +179,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: object(&["engines", "current"], json!({"engines": {"type": "array"}, "current": {"type": "string"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_MODELS_LIST,
@@ -251,6 +194,7 @@ fn defs() -> Vec<Def> {
                 "active": open("asr: {engine, modelId}; ocr/tts: {modelId}"),
                 "downloading": {"type": "boolean"}
             })),
+            ..Def::default()
         },
         Def {
             name: TOOL_MODELS_DOWNLOAD,
@@ -259,6 +203,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&["id"], json!({"id": id("模型 id（models.list）"), "category": category()})),
             output: object(&["status", "id"], json!({"status": {"const": "started"}, "id": {"type": "string"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_MODELS_DOWNLOAD_CANCEL,
@@ -267,6 +212,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: object(&["requested"], json!({"requested": {"type": "boolean"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_MODELS_DELETE,
@@ -275,6 +221,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&["id"], json!({"id": id("模型 id"), "category": category()})),
             output: open("{wasActive}"),
+            ..Def::default()
         },
         Def {
             name: TOOL_MODELS_ACTIVATE,
@@ -283,6 +230,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&["modelId"], json!({"engineId": id("引擎 id（asr 必填；stt.engines / models.list 的 engineId）"), "modelId": id("模型 id"), "category": category()})),
             output: open("asr：“听”的状态；ocr/tts：{category, activeModelId}"),
+            ..Def::default()
         },
         Def {
             name: TOOL_MODELS_DIR_SET,
@@ -291,6 +239,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&["dir"], json!({"dir": {"type": "string", "maxLength": 1024, "description": "绝对路径；空字符串 = 恢复默认"}})),
             output: open("{dir, moved, failed}"),
+            ..Def::default()
         },
         Def {
             name: TOOL_MODELS_INSTALL_GUIDE,
@@ -299,6 +248,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&["id"], json!({"id": id("模型 id"), "category": category()})),
             output: open("安装指引"),
+            ..Def::default()
         },
         Def {
             name: TOOL_SPEECH_STATUS,
@@ -307,6 +257,7 @@ fn defs() -> Vec<Def> {
             egress: "connection-dependent",
             input: json!({"type": ["object", "null"], "additionalProperties": false, "properties": {"check": id("要试的声音服务商（模型 ID，如 minimax-tts）；不填 = 不试")}}),
             output: object(&["package", "voices", "voicesError", "engine", "providers"], json!({"package": open("Kokoro 包状态"), "voices": {"type": "array"}, "voicesError": {"type": ["string", "null"]}, "engine": open("她现在用的声音：modelId、auto、displayName、billing、ready、reason、keySource、region、rate"), "providers": {"type": "array"}, "check": open("{ok, message}（给了 check 时）")})),
+            ..Def::default()
         },
         Def {
             name: TOOL_SPEECH_MODEL_DOWNLOAD,
@@ -315,6 +266,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: object(&["status"], json!({"status": {"enum": ["started", "installed"]}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_WAKE_STATUS,
@@ -329,6 +281,7 @@ fn defs() -> Vec<Def> {
                 "downloading": {"type": "boolean"},
                 "detections": {"type": "integer", "minimum": 0}
             })),
+            ..Def::default()
         },
         Def {
             name: TOOL_WAKE_MODEL_DOWNLOAD,
@@ -337,6 +290,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: open("与 wake.status 相同"),
+            ..Def::default()
         },
         Def {
             name: TOOL_CONNECTIONS_PRESETS,
@@ -345,6 +299,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: object(&["presets"], json!({"presets": {"type": "array"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_CONNECTIONS_LIST,
@@ -353,6 +308,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: object(&["connections"], json!({"connections": {"type": "array"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_CONNECTIONS_UPSERT,
@@ -364,6 +320,7 @@ fn defs() -> Vec<Def> {
                 "apiKey": {"type": "string", "maxLength": 4096, "description": "只写：存进 Windows 的安全存储"}
             })),
             output: object(&["connections"], json!({"connections": {"type": "array"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_CONNECTIONS_DELETE,
@@ -372,6 +329,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&["id"], json!({"id": id("连接 id")})),
             output: object(&["connections"], json!({"connections": {"type": "array"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_PROFILES_LIST,
@@ -380,6 +338,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: object(&["profiles", "activeProfileId"], json!({"profiles": {"type": "array"}, "activeProfileId": {"type": ["string", "null"]}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_PROFILES_SAVE,
@@ -388,6 +347,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&["profile"], json!({"profile": {"type": "object", "description": "完整 profile 对象（见 profiles.list）"}})),
             output: object(&["saved"], json!({"saved": {"type": "string"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_PROFILES_DELETE,
@@ -396,6 +356,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&["id"], json!({"id": id("profile id")})),
             output: open("删除结果"),
+            ..Def::default()
         },
         Def {
             name: TOOL_HOTKEYS_STATUS,
@@ -404,6 +365,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: open("热键注册状态和全部热键（bindings、gameKeys）"),
+            ..Def::default()
         },
         Def {
             name: TOOL_HOTKEYS_CONFLICTS,
@@ -420,6 +382,7 @@ fn defs() -> Vec<Def> {
                 "conflicts": {"type": "array", "items": {"type": "object"}},
                 "warnings": {"type": "array", "items": {"type": "string"}}
             })),
+            ..Def::default()
         },
         Def {
             name: TOOL_INPUT_CHECK,
@@ -428,6 +391,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: open("输入环境自检结果"),
+            ..Def::default()
         },
         Def {
             name: TOOL_ELEVATION_STATUS,
@@ -436,6 +400,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: open("提权状态"),
+            ..Def::default()
         },
         Def {
             name: TOOL_ELEVATION_RESTART,
@@ -444,6 +409,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: object(&["status"], json!({"status": {"const": "restarting"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_AUTOSTART_STATUS,
@@ -452,6 +418,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: object(&["enabled"], json!({"enabled": {"type": "boolean"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_AUTOSTART_SET,
@@ -460,6 +427,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&["enabled"], json!({"enabled": {"type": "boolean"}})),
             output: object(&["enabled"], json!({"enabled": {"type": "boolean"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_HISTORY_LIST,
@@ -468,6 +436,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: json!({"type": ["object", "null"], "additionalProperties": false, "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 50}}}),
             output: object(&["records", "total", "truncated"], json!({"records": {"type": "array"}, "total": {"type": "integer"}, "truncated": {"type": "boolean"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_HISTORY_DELETE,
@@ -476,6 +445,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&["sessionId", "ts"], json!({"sessionId": id("记录的 sessionId"), "ts": id("记录的 ts")})),
             output: object(&["deleted"], json!({"deleted": {"type": "boolean"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_HISTORY_CLEAR,
@@ -484,6 +454,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: object(&["cleared"], json!({"cleared": {"type": "boolean"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_DIAGNOSTICS_EXPORT,
@@ -492,6 +463,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: json!({"type": ["object", "null"], "additionalProperties": false, "properties": {"window": {"enum": ["24h", "7d", "all"], "default": "all"}}}),
             output: open("{path, ...导出结果}"),
+            ..Def::default()
         },
         Def {
             name: TOOL_DIAGNOSTICS_CLEAR,
@@ -500,6 +472,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: json!({"type": ["object", "null"], "additionalProperties": false, "properties": {"stopRecording": {"type": "boolean", "default": false}}}),
             output: object(&["cleared"], json!({"cleared": {"type": "boolean"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_APP_RESOURCES,
@@ -508,6 +481,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: open("资源占用"),
+            ..Def::default()
         },
         Def {
             name: TOOL_USAGE_SUMMARY,
@@ -516,6 +490,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: open("用量与费用"),
+            ..Def::default()
         },
         Def {
             name: TOOL_ROLES_LIST,
@@ -524,6 +499,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: open("角色列表"),
+            ..Def::default()
         },
         Def {
             name: TOOL_ROLES_GET,
@@ -532,6 +508,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&["id"], json!({"id": {"type": "string", "minLength": 1, "maxLength": 40}})),
             output: open("角色"),
+            ..Def::default()
         },
         Def {
             name: TOOL_ROLES_SWITCH,
@@ -540,6 +517,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&["id"], json!({"id": {"type": "string", "minLength": 1, "maxLength": 40}})),
             output: open("换角色结果"),
+            ..Def::default()
         },
         Def {
             name: TOOL_ROLES_CREATE,
@@ -548,6 +526,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&["name"], role_patch_schema()),
             output: open("新角色"),
+            ..Def::default()
         },
         Def {
             name: TOOL_ROLES_UPDATE,
@@ -556,6 +535,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&["id", "patch"], json!({"id": {"type": "string", "minLength": 1, "maxLength": 40}, "patch": {"type": "object", "additionalProperties": false, "properties": role_patch_schema()}})),
             output: open("角色"),
+            ..Def::default()
         },
         Def {
             name: TOOL_ROLES_DELETE,
@@ -564,6 +544,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&["id"], json!({"id": {"type": "string", "minLength": 1, "maxLength": 40}})),
             output: open("角色列表"),
+            ..Def::default()
         },
         Def {
             name: TOOL_GAME_RECAP,
@@ -575,6 +556,7 @@ fn defs() -> Vec<Def> {
                 "sinceMinutes": {"type": "integer", "minimum": 1, "maximum": 1440}
             }}),
             output: open("复盘结果"),
+            ..Def::default()
         },
         Def {
             name: TOOL_APP_RESTART,
@@ -583,6 +565,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: object(&["status"], json!({"status": {"const": "restarting"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_POSTPROCESS_PROCESSORS,
@@ -591,6 +574,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: object(&["processors"], json!({"processors": {"type": "array"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_POSTPROCESS_TEST,
@@ -599,6 +583,7 @@ fn defs() -> Vec<Def> {
             egress: "connection-dependent",
             input: object(&["text"], json!({"text": {"type": "string", "minLength": 1, "maxLength": 4000}, "pipeline": {"type": "object", "description": "可选：试跑的流程配置；缺省用当前流程"}})),
             output: open("每一步的输入输出与耗时"),
+            ..Def::default()
         },
         Def {
             name: TOOL_COMPANION_STATUS,
@@ -607,6 +592,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: object(&["ready"], json!({"ready": {"type": "boolean"}, "reason": {"type": ["string", "null"]}, "check": {"type": ["object", "null"]}, "ocr": open("{modelId, state}"), "quickMessages": {"type": "array"}, "profile": open("{id, notes, chatRegion}")})),
+            ..Def::default()
         },
         Def {
             name: TOOL_COMPANION_READ_CHAT,
@@ -615,6 +601,9 @@ fn defs() -> Vec<Def> {
             egress: "backend-dependent",
             input: none(),
             output: open("{window, ocr{model, backend, dataEgress, region, lines[]}, chatTracking[], profile, warnings, timing}"),
+            // 屏幕上的字、游戏聊天是别人写的
+            untrusted: true,
+            ..Def::default()
         },
         Def {
             name: TOOL_COMPANION_CHECK,
@@ -623,6 +612,9 @@ fn defs() -> Vec<Def> {
             egress: "connection-dependent",
             input: none(),
             output: object(&["status"], json!({"status": {"const": "started"}})),
+            // 测试连接（付费请求、写设置）：给设置页和外部 Agent 用，不给她
+            not_for_companion: true,
+            ..Def::default()
         },
         Def {
             name: TOOL_AUTOMATION_RUN,
@@ -631,6 +623,9 @@ fn defs() -> Vec<Def> {
             egress: "backend-dependent",
             input: object(&[], json!({"id": id("已保存自动化的 ID（与 source 二选一）"), "args": {"type": "object", "description": "已保存自动化的入参，按它声明的 params 校验；缺省值自动补上"}, "source": {"type": "string", "minLength": 1, "maxLength": 8000, "description": "临时 Luau 程序（与 id 二选一）"}, "name": {"type": "string", "maxLength": 40}, "delaySeconds": {"type": "integer", "minimum": 0, "maximum": 604800, "description": "几秒后开始（与 at 二选一；都不传 = 立即）"}, "at": {"type": "integer", "minimum": 0, "description": "开始时刻（Unix 毫秒）"}})),
             output: object(&["status", "id"], json!({"status": {"enum": ["started", "scheduled"]}, "id": {"type": "string"}, "target": {"type": ["string", "null"], "description": "绑定的游戏窗口；不用游戏窗口的程序为 null"}, "dueAtUnixMs": {"type": "integer"}})),
+            // 程序能 chat() 发到游戏聊天、ask() 叫她（花钱）、tool() 调任意工具：对外
+            effect: Some(Effect::External),
+            ..Def::default()
         },
         Def {
             name: TOOL_AUTOMATION_RUNS,
@@ -639,6 +634,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: object(&["running", "pending", "runs"], json!({"running": {"type": "integer"}, "pending": {"type": "integer"}, "maxRunning": {"type": "integer"}, "runs": {"type": "array"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_AUTOMATION_STOP,
@@ -647,6 +643,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: json!({"type": ["object", "null"], "additionalProperties": false, "properties": {"id": id("执行记录 ID（automation.run / automation.runs）")}}),
             output: object(&["stopped"], json!({"stopped": {"type": "integer"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_AUTOMATION_SAVE,
@@ -690,6 +687,7 @@ fn defs() -> Vec<Def> {
                 }}
             })),
             output: open("保存后的自动化：id、name、description、params（补全 label 与规范化缺省值）、action（{kind: program, source}）、usesWindow、asks、tools（[{name, title, state: ready | confirm | off | blocked, reason}]，程序里调的工具）、needsConfirm（要玩家在「自动化」页点“允许”）、createdBy、createdAtMs、updatedAtMs；有关于触发的提醒时多一项 triggerNotes（触发里的事现在不会发生；开了一局一次或冷却、程序又读了事件填的参数）"),
+            ..Def::default()
         },
         Def {
             name: TOOL_AUTOMATION_GET,
@@ -698,6 +696,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&["id"], json!({"id": id("自动化 ID")})),
             output: open("自动化（同 automation.save 的结果）"),
+            ..Def::default()
         },
         Def {
             name: TOOL_AUTOMATION_LIST,
@@ -706,6 +705,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: object(&["automations"], json!({"automations": {"type": "array"}, "max": {"type": "integer"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_AUTOMATION_DELETE,
@@ -714,6 +714,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&["id"], json!({"id": id("自动化 ID")})),
             output: object(&["deleted"], json!({"deleted": {"type": "boolean"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_GAME_LIST,
@@ -722,6 +723,9 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: none(),
             output: object(&["games"], json!({"games": {"type": "array"}})),
+            // 窗口标题是别的程序写的
+            untrusted: true,
+            ..Def::default()
         },
         Def {
             name: TOOL_GAME_FOCUS,
@@ -734,6 +738,9 @@ fn defs() -> Vec<Def> {
                 "titleContains": {"type": "string", "minLength": 1, "maxLength": 200, "description": "窗口标题包含（不区分大小写）"}
             })),
             output: object(&["focused"], json!({"focused": {"type": "object"}})),
+            // 窗口标题是别的程序写的
+            untrusted: true,
+            ..Def::default()
         },
         Def {
             name: TOOL_GAME_LAUNCH,
@@ -745,6 +752,7 @@ fn defs() -> Vec<Def> {
                 "installedId": id("已安装游戏 ID（game.installed）")
             })),
             output: object(&["launched"], json!({"launched": {"type": "boolean"}, "alreadyRunning": {"type": "boolean"}, "game": {"type": "string"}, "via": {"type": "string"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_GAME_CLOSE,
@@ -753,6 +761,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&["profileId"], json!({"profileId": id("游戏配置 ID")})),
             output: object(&["requested"], json!({"requested": {"type": "integer", "description": "收到关闭请求的窗口数"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_GAME_INSTALLED,
@@ -761,6 +770,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&[], json!({"query": {"type": "string", "minLength": 1, "maxLength": 100, "description": "按名字筛选，同时在系统卸载列表里搜"}})),
             output: object(&["games"], json!({"games": {"type": "array"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_GAME_STATE,
@@ -769,6 +779,7 @@ fn defs() -> Vec<Def> {
             egress: "none",
             input: object(&[], json!({"game": id("只看这个游戏配置")})),
             output: object(&["playing", "events"], json!({"playing": {"type": "array"}, "events": {"type": "array"}})),
+            ..Def::default()
         },
         Def {
             name: TOOL_UI_OPEN,
@@ -786,6 +797,7 @@ fn defs() -> Vec<Def> {
                 "title": {"type": "string"},
                 "note": {"type": "string"}
             })),
+            ..Def::default()
         },
         Def {
             name: TOOL_GAME_LOOK,
@@ -802,6 +814,9 @@ fn defs() -> Vec<Def> {
                 "elements": {"type": "array"},
                 "image": {"type": "object"}
             })),
+            // 画面上的字是别人写的
+            untrusted: true,
+            ..Def::default()
         },
         Def {
             name: TOOL_GAME_ACT,
@@ -831,36 +846,70 @@ fn defs() -> Vec<Def> {
                 "stopReason": {"type": "string"},
                 "look": {"type": "object"}
             })),
+            // 结果里带着新的画面（同 game.look）
+            untrusted: true,
+            ..Def::default()
         },
     ]
 }
 
-/// 委托工具的 capabilities 条目；`ready=false` 时附原因（没有桌面宿主）。
-pub fn host_tool_specs(ready: bool) -> Vec<Value> {
-    let reason = (!ready).then(|| "需要 Kotone 桌面宿主（本实例只提供基础工具）".to_string());
+/// 哪一块实现它（ADR 058 第 3 期照它把 `tool_config.rs` 拆回去）：伙伴的（角色、读聊天、测试连接）、自动化的、
+/// 游戏相关的（游戏库插件，ADR 069 搬走）、文字处理（语音输入插件，ADR 070）、其余（设置、模型、提权、开机启动、诊断、
+/// 用量、听的记录、打开页面、看画面操作游戏）归地基。
+fn owner_of(name: &str) -> Block {
+    let prefix = name.split('.').next().unwrap_or(name);
+    match prefix {
+        "roles" | "companion" => Block::Companion,
+        "automation" => Block::Automation,
+        _ if name == TOOL_GAME_LOOK || name == TOOL_GAME_ACT => Block::Foundation,
+        "game" | "profiles" => Block::plugin(kotone_core::catalog::GAME_LIBRARY),
+        "postprocess" => Block::plugin("voice-input"),
+        _ => Block::Foundation,
+    }
+}
+
+/// 委托给宿主的能力（目录里的这一块；顺序即 capabilities 中的顺序）。
+pub fn host_capabilities() -> Vec<Capability> {
     defs()
         .into_iter()
         .map(|d| {
-            super::spec_with_egress(
+            let cap = super::service_capability(
                 d.name,
                 d.description,
                 d.side_effects,
                 d.egress,
-                ready,
-                reason.as_ref(),
+                Route::Host,
                 d.input,
                 d.output,
             )
+            .owner(owner_of(d.name))
+            .untrusted(d.untrusted);
+            let cap = match d.effect {
+                Some(effect) => cap.effect(effect),
+                None => cap,
+            };
+            if d.not_for_companion {
+                cap.not_for_companion()
+            } else {
+                cap
+            }
         })
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    /// 每个委托工具只定义一次（ADR 058：清单就是目录，不再另写一张名单），都交给宿主执行。
     #[test]
     fn every_host_tool_has_exactly_one_definition() {
-        let names: Vec<&str> = super::defs().iter().map(|d| d.name).collect();
-        assert_eq!(names, super::HOST_TOOLS);
+        let caps = super::host_capabilities();
+        let names: std::collections::BTreeSet<&str> =
+            caps.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names.len(), caps.len(), "有名字定义了两次");
+        assert_eq!(caps.len(), 66);
+        assert!(caps
+            .iter()
+            .all(|c| c.route == kotone_core::catalog::Route::Host));
     }
 
     /// ADR 045：自动化只剩程序。说明里有通知和交给她的函数、“用不用游戏窗口”的规矩和停下的范围；

@@ -20,7 +20,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::catalog::{Source, ToolEntry};
+use kotone_core::catalog::{Block, Capability, Route};
 
 pub const TOOL_OPEN: &str = "browser.open";
 pub const TOOL_SNAPSHOT: &str = "browser.snapshot";
@@ -55,20 +55,13 @@ pub const SNAPSHOT_PAGE_CHARS: usize = 24_000;
 
 // ---------- 工具说明 ----------
 
-/// 浏览器工具。`browser.*` 走桌面端的 `BuiltinHost::exec`（要调用 id、取消和“每次询问”），
-/// 只给后台任务（放歌是放歌插件的 `music`，ADR 034、038）。
-pub fn entries() -> Vec<ToolEntry> {
-    let browse = |name: &str, description: &str, parameters: Value, untrusted: bool| ToolEntry {
-        name: name.into(),
-        description: description.into(),
-        parameters,
-        side_effects: vec!["browses-web".into()],
-        group: "browser",
-        source: Source::Exec,
-        untrusted,
-        // 网页只在后台操作（ADR 031）
-        main: false,
-        own_wait: false,
+/// 浏览器工具（ADR 058：登记进能力目录，只给她）。`browser.*` 走桌面端的 `BuiltinHost::exec`（要调用 id、取消和
+/// “每次询问”），只给后台任务——网页只在后台操作（ADR 031；放歌是放歌插件的 `music`，ADR 034、038）。
+pub fn capabilities() -> Vec<Capability> {
+    let browse = |name: &str, description: &str, parameters: Value, untrusted: bool| {
+        Capability::new(name, description, parameters, &["browses-web"], Route::Exec)
+            .owner(Block::Companion)
+            .untrusted(untrusted)
     };
     vec![
         browse(
@@ -1549,7 +1542,14 @@ mod tests {
 
     #[test]
     fn browser_tools_are_background_only() {
-        let entries = entries();
+        use crate::catalog::Source;
+        let catalog = crate::catalog::Catalog::build(&crate::catalog::own_catalog(), &[], &[]);
+        let entries: Vec<_> = catalog
+            .entries()
+            .iter()
+            .filter(|e| is_browser_tool(&e.name) || e.name == "music")
+            .collect();
+        assert_eq!(entries.len(), TOOLS.len());
         for name in TOOLS {
             let e = entries.iter().find(|e| e.name == name).unwrap();
             assert_eq!(e.source, Source::Exec, "{name}");

@@ -17,24 +17,21 @@ use crate::plugins::{plugins, remote_plugins};
 
 use kotone_agent::catalog::{Catalog, Source};
 use kotone_agent::permissions::{binding_decision, BindingDecision};
+use kotone_core::catalog::CapabilityCatalog;
 use kotone_core::hotkey_bindings::Binding;
 use kotone_core::hotkey_custom::{find_row, resolve_row, Action, CustomState};
 use kotone_core::settings::Settings;
 
-/// 能绑的工具的目录：工具服务的（照它的静态说明，不等服务起来）、开着的插件的（含第三方）、本体 ToolSpec 的。
-/// 已保存的自动化不在里面（经 `automation.run` 绑）。只读内存，不读磁盘。
+/// 能绑的工具的目录：能力目录里给她的（ADR 058，和她、外部 Agent 同一份；不等工具服务起来）、开着的插件的（含第三方）。
+/// 已保存的自动化不在里面（经 `automation.run` 绑）。只读内存，不读磁盘。自动化程序里的 `tool()` 也照它
+/// （`automation::ToolRules`）。
 pub(crate) fn catalog(settings: &Settings) -> Catalog {
-    let readiness = kotone_tools::catalog::Readiness {
-        windows_ready: true,
-        capture_ready: true,
-        reason: None,
-        ocr_ready: true,
-        ocr_reason: None,
-        host_tools_ready: true,
-    };
-    let specs =
-        kotone_tools::catalog::tool_specs(&kotone_tools::ServiceLimits::default(), &readiness);
-    Catalog::build(&specs, &[], &plugins::offers_for(settings))
+    catalog_from(settings, super::capabilities::catalog())
+}
+
+/// [`catalog`]，照给定的能力目录（测试：删掉目录里一条，出口跟着少）。
+pub(crate) fn catalog_from(settings: &Settings, capabilities: &CapabilityCatalog) -> Catalog {
+    Catalog::build(capabilities, &[], &plugins::offers_for(settings))
 }
 
 /// 这个工具是哪个插件的、那个插件开着没有（目录里找不到时分清“插件关着”和“没有这个工具”）。自动化程序里调的工具

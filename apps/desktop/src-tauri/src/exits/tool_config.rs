@@ -1,4 +1,4 @@
-//! 配置类工具（`kotone_tools::catalog::HOST_TOOLS`）的桌面实现：人在引导页与设置页里能做的
+//! 配置类工具（能力目录里交给宿主执行的，`kotone_tools::catalog::hosted`）的桌面实现：人在引导页与设置页里能做的
 //! 配置，Agent 经工具服务也能做，且调用的是与设置页**同一个** Tauri 命令函数（校验、落盘、
 //! 热键重注册、运行时状态推送完全一致）。
 //!
@@ -364,6 +364,11 @@ pub async fn invoke_from(
             .map_err(HostError::Failed);
     }
     match tool {
+        // 地基的“现在的状态”（ADR 058）
+        kotone_core::catalog::state::NAME => {
+            let _: NoArgs = parse(tool, args)?;
+            Ok(crate::foundation::capabilities::state(app))
+        }
         c::TOOL_SETTINGS_GET => {
             let _: NoArgs = parse(tool, args)?;
             Ok(settings_snapshot(app))

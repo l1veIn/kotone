@@ -1047,7 +1047,18 @@ mod tests {
         assert!(find("voice-input").is_none(), "语音输入插件删了");
         assert!(owner("game_chat.send").is_none());
         let s = kotone_core::settings::Settings::default();
-        let specs = crate::exits::tool_service::hosted_tool_specs(&s);
+        // 工具服务列的：能力目录里给外部 Agent 的（ADR 058），再加开着的插件的
+        let ready = kotone_tools::catalog::Readiness {
+            windows_ready: true,
+            capture_ready: true,
+            reason: None,
+            ocr_ready: true,
+            ocr_reason: None,
+            host_tools_ready: true,
+        };
+        let capabilities = crate::foundation::capabilities::catalog();
+        let mut specs = kotone_tools::catalog::tool_specs(capabilities, &ready);
+        specs.extend(crate::exits::tool_service::hosted_tool_specs(&s));
         let sends: Vec<&Value> = specs
             .iter()
             .filter(|spec| spec["name"] == "game_chat.send")
@@ -1056,7 +1067,7 @@ mod tests {
         assert!(sends[0].get("plugin").is_none(), "{}", sends[0]);
         let offers = offers_for(&s);
         assert!(offers.iter().all(|o| o.plugin != "voice-input"));
-        let catalog = kotone_agent::catalog::Catalog::build(&specs, &[], &offers);
+        let catalog = kotone_agent::catalog::Catalog::build(capabilities, &[], &offers);
         let send = catalog.get("game_chat.send").expect("她的清单里还有");
         assert!(kotone_agent::catalog::main_offers(send), "主会话也拿");
         assert_eq!(
@@ -1102,19 +1113,13 @@ mod tests {
             m.check_tools(&p.tools()).unwrap();
             for t in p.tools() {
                 assert!(tools.insert(t.name.clone()), "工具 {} 重名", t.name);
-                // 插件的工具不能和本体的工具重名（工具服务、她的清单都按名字找）
+                // 插件的工具不能和本体的工具重名（工具服务、她的清单都按名字找）：能力目录里的全部（ADR 058：
+                // 工具服务的、地基的、她的内置工具、本体的）
                 assert!(
-                    !kotone_tools::catalog::implemented_tools().contains(&t.name.as_str()),
-                    "{} 和工具服务的工具重名",
-                    t.name
-                );
-                assert!(
-                    !kotone_agent::catalog::builtin_entries()
-                        .iter()
-                        .chain(&kotone_agent::catalog::agent_entries())
-                        .any(|e| e.name == t.name)
-                        && !kotone_agent::body::owns(&t.name),
-                    "{} 和她的内置工具重名",
+                    crate::foundation::capabilities::catalog()
+                        .get(&t.name)
+                        .is_none(),
+                    "{} 和能力目录里的工具重名",
                     t.name
                 );
             }
@@ -1160,7 +1165,11 @@ mod tests {
             .expect("她拿得到");
         assert_eq!(offer.tools.len(), 2, "只给页面的不进她的清单");
         assert!(offer.tools.iter().all(|t| t.untrusted));
-        let catalog = kotone_agent::catalog::Catalog::build(&specs, &[], &[offer]);
+        let catalog = kotone_agent::catalog::Catalog::build(
+            crate::foundation::capabilities::catalog(),
+            &[],
+            &[offer],
+        );
         assert!(catalog.get(&tool).unwrap().untrusted);
         assert_eq!(
             third_party_refusal(true, &Caller::tool_service()),

@@ -20,6 +20,17 @@ use crate::{Answer, Asker, BuiltinHost, KotonePort, PermissionRequest, Session};
 
 // ---------- 假实现 ----------
 
+/// 她这段对话用的能力目录（ADR 058）：测试里的工具服务照着列工具的那份（工具服务的能力和 `kotone.state`），加她自己的
+/// 和本体的（外壳在桌面端也是这样合成的）。
+fn catalog_of(service: &ToolService) -> kotone_core::catalog::CapabilityCatalog {
+    service
+        .catalog()
+        .as_ref()
+        .clone()
+        .extend(crate::catalog::capabilities())
+        .unwrap()
+}
+
 fn service() -> (Arc<ToolService>, Arc<FakeAppHost>) {
     let desktop = Arc::new(FakeDesktop::default());
     let host = FakeAppHost::new();
@@ -237,7 +248,7 @@ struct Fixture {
 
 fn fixture(policy: Policy, answer: Answer) -> Fixture {
     let (service, host) = service();
-    let specs = service.capabilities()["tools"].as_array().cloned().unwrap();
+    let specs = catalog_of(&service);
     let interval = param(
         "interval",
         ParamKind::Number {
@@ -695,7 +706,7 @@ fn hotkeys_ask_once_when_bound() {
 fn program_catalog(saved: &[Automation]) -> Catalog {
     use kotone_plugin_api::{AgentText, Offer, ToolSpec};
     let (service, _host) = service();
-    let specs = service.capabilities()["tools"].as_array().cloned().unwrap();
+    let specs = catalog_of(&service);
     let schema = || json!({"type": "object", "properties": {}});
     let offer = |plugin: &str, tools: Vec<ToolSpec>| Offer {
         plugin: plugin.into(),
@@ -1317,7 +1328,7 @@ fn prompt_is_one_text_for_both_entries_and_the_turn_context_carries_the_rest() {
 fn capability_overview_names_only_real_tools_and_covers_every_group() {
     use crate::prompt::capability_overview;
     let (service, _host) = service();
-    let specs = service.capabilities()["tools"].as_array().cloned().unwrap();
+    let specs = catalog_of(&service);
     // 插件一个都没开：替玩家在聊天框发言（game_chat.send，本体的，ADR 039 D2）照样在概览里
     let catalog = Catalog::build(&specs, &[saved("auto-1", Vec::new())], &[]);
     let overview = capability_overview(&catalog);
@@ -1356,7 +1367,15 @@ fn capability_overview_names_only_real_tools_and_covers_every_group() {
         );
     }
     // 不交给内置 Agent 的工具不会出现。
-    for excluded in crate::catalog::EXCLUDED {
+    let not_for_her: Vec<String> = service
+        .catalog()
+        .entries()
+        .iter()
+        .filter(|c| !c.exits.companion)
+        .map(|c| c.name.clone())
+        .collect();
+    assert!(not_for_her.iter().any(|n| n == "agent.reply"));
+    for excluded in &not_for_her {
         assert!(
             !overview.contains(&format!("（{excluded}"))
                 && !overview.contains(&format!("、{excluded}"))
@@ -1632,7 +1651,7 @@ fn voice_chat_installs_switches_mics_and_speaks_only_after_asking() {
         },
         tools: gv::specs(),
     };
-    let catalog = Catalog::build(&[], &[], &[offer]);
+    let catalog = Catalog::build(&crate::catalog::own_catalog(), &[], &[offer]);
     let main: Vec<&str> = catalog
         .entries()
         .iter()
@@ -1672,7 +1691,7 @@ fn voice_chat_installs_switches_mics_and_speaks_only_after_asking() {
 
 fn port_with(policy: Policy) -> (KotonePort<FakeBuiltin, FakeAsker>, FakeBuiltin) {
     let (service, _host) = service();
-    let specs = service.capabilities()["tools"].as_array().cloned().unwrap();
+    let specs = catalog_of(&service);
     let builtin = FakeBuiltin::default();
     let port = KotonePort::new(
         service,
@@ -1725,7 +1744,7 @@ async fn memory_tool_writes_the_workspace_and_rejects_injection() {
 async fn main_session_gets_the_instant_set_and_the_background_gets_the_rest() {
     use crate::catalog::{main_offers, subagent_offers, SERVICE_MAIN, SUBAGENT_EXCLUDED};
     let (service, _host) = service();
-    let specs = service.capabilities()["tools"].as_array().cloned().unwrap();
+    let specs = catalog_of(&service);
     let catalog = Catalog::build(&specs, &[saved("auto-1", Vec::new())], &[]);
     // 工具服务里给主会话的每个名字都真实存在，而且确实是工具服务的。
     for name in SERVICE_MAIN {
@@ -1871,9 +1890,10 @@ fn prompt_carries_soul_memory_game_memory_and_skills_and_child_prompt_is_minimal
 async fn exec_tools_are_background_only_and_never_in_the_tool_service() {
     use crate::catalog::{main_offers, subagent_offers};
     let (service, _host) = service();
-    let specs = service.capabilities()["tools"].as_array().cloned().unwrap();
+    let specs = catalog_of(&service);
     // 工具服务（外部 Agent、MCP、kotone.exe tools 用的那一份）里没有它们。
-    for spec in &specs {
+    let listed = service.capabilities()["tools"].as_array().cloned().unwrap();
+    for spec in &listed {
         let name = spec["name"].as_str().unwrap_or("");
         assert!(
             !kotone_exec::is_exec_tool(name),
@@ -1999,7 +2019,7 @@ async fn exec_tools_without_a_desktop_are_unavailable() {
         }
     }
     let (service, _host) = service();
-    let specs = service.capabilities()["tools"].as_array().cloned().unwrap();
+    let specs = catalog_of(&service);
     let port = KotonePort::new(
         service,
         Catalog::build(&specs, &[], &[]),
@@ -2031,7 +2051,7 @@ async fn plugin_tools_come_from_the_plugin_offer() {
     use crate::catalog::{main_offers, subagent_offers, Source};
     use kotone_plugin_api::{AgentText, Offer, ToolSpec};
     let (service, _host) = service();
-    let mut specs = service.capabilities()["tools"].as_array().cloned().unwrap();
+    let specs = catalog_of(&service);
     let scout = ToolSpec::new(
         "lol.scout",
         "查战绩",
@@ -2042,8 +2062,13 @@ async fn plugin_tools_come_from_the_plugin_offer() {
     let slow = ToolSpec::new("lol.tier", "强度榜", json!({"type": "object"}));
     let page_only =
         ToolSpec::new("lol.history_page", "翻战绩", json!({"type": "object"})).app_only();
-    // 工具服务里也有（给外部 Agent）
-    specs.push(scout.service_spec("lol"));
+    // 工具服务里也有（给外部 Agent）：她的清单照能力目录，不照工具服务列的，所以不会重复
+    _host.set_plugin_tools(vec![scout.service_spec("lol")]);
+    assert!(service.capabilities()["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["name"] == "lol.scout"));
     let offer = Offer {
         plugin: "lol".into(),
         name: "英雄联盟".into(),
@@ -2109,7 +2134,7 @@ async fn plugin_tools_come_from_the_plugin_offer() {
 async fn plugin_tool_calls_give_her_only_the_content() {
     use kotone_plugin_api::{AgentText, Offer, ToolSpec};
     let (service, _host) = service();
-    let specs = service.capabilities()["tools"].as_array().cloned().unwrap();
+    let specs = catalog_of(&service);
     let offer = Offer {
         plugin: "lol".into(),
         name: "英雄联盟".into(),
@@ -2161,8 +2186,9 @@ async fn game_chat_send_is_the_bodys_and_stays_without_any_plugin() {
     let (service, host) = service();
     // 桌面端的工具服务列出本体用 ToolSpec 登记的工具（tool_service.rs）；插件的一个都没有
     host.set_plugin_tools(crate::body::service_specs());
-    let specs = service.capabilities()["tools"].as_array().cloned().unwrap();
-    let listed: Vec<&Value> = specs
+    let specs = catalog_of(&service);
+    let tools = service.capabilities()["tools"].as_array().cloned().unwrap();
+    let listed: Vec<&Value> = tools
         .iter()
         .filter(|s| s["name"] == "game_chat.send")
         .collect();
@@ -2227,7 +2253,7 @@ async fn game_chat_send_is_the_bodys_and_stays_without_any_plugin() {
 #[test]
 fn every_service_side_effect_is_classified() {
     let (service, _host) = service();
-    let specs = service.capabilities()["tools"].as_array().cloned().unwrap();
+    let specs = catalog_of(&service);
     let catalog = Catalog::build(&specs, &[], &[]);
     for entry in catalog.entries() {
         if let Decision::Ask { reason } = default_decision(entry, &Value::Null) {
@@ -2253,7 +2279,7 @@ async fn browser_off_drops_browser_tools_and_old_conversations_hear_why() {
     use crate::catalog::subagent_offers;
     use crate::prompt::{capability_overview, child_prompt};
     let (service, _host) = service();
-    let specs = service.capabilities()["tools"].as_array().cloned().unwrap();
+    let specs = catalog_of(&service);
     let on = Catalog::build(&specs, &[], &[]);
     let off = Catalog::build(&specs, &[], &[]).without_browser();
     for name in crate::browser::TOOLS {
@@ -2383,7 +2409,7 @@ fn the_main_session_gets_the_same_tools_as_before_1_5() {
     use std::collections::BTreeSet;
     let (service, host) = service();
     host.set_plugin_tools(crate::body::service_specs());
-    let specs = service.capabilities()["tools"].as_array().cloned().unwrap();
+    let specs = catalog_of(&service);
     let m = gv::manifest();
     let offers = vec![
         Offer {
@@ -2526,7 +2552,7 @@ fn model_reply(text: &str, calls: &[&str]) -> kotone_ai::agent::ModelReply {
 fn slow_port(voice: bool) -> (KotonePort<FakeBuiltin, FakeAsker>, FakeBuiltin) {
     use kotone_plugin_api::{AgentText, Offer, ToolSpec};
     let (service, _host) = service();
-    let specs = service.capabilities()["tools"].as_array().cloned().unwrap();
+    let specs = catalog_of(&service);
     let offer = Offer {
         plugin: "slow".into(),
         name: "慢".into(),
@@ -2828,7 +2854,7 @@ fn export_humanlike_eval_prompts() {
     let tag = std::env::var("KOTONE_EVAL_TAG").unwrap_or_else(|_| "new".into());
     std::fs::create_dir_all(&out).unwrap();
     let (service, _host) = service();
-    let specs = service.capabilities()["tools"].as_array().cloned().unwrap();
+    let specs = catalog_of(&service);
     let catalog = Catalog::build(&specs, &[], &[]);
     let overview = capability_overview(&catalog);
     let speak = catalog.get("speak").unwrap();

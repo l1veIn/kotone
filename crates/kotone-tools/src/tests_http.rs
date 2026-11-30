@@ -324,7 +324,10 @@ async fn capabilities_list_exactly_the_implemented_tools() {
             assert_eq!(tool["dataEgress"], "backend-dependent");
             assert_eq!(tool["ready"], false);
             assert!(tool["notReadyReason"].is_string());
-        } else if crate::catalog::HOST_TOOLS.contains(&tool["name"].as_str().unwrap()) {
+        } else if crate::catalog::default_catalog(&ServiceLimits::default())
+            .get(tool["name"].as_str().unwrap())
+            .is_some_and(|c| c.route == kotone_core::catalog::Route::Host)
+        {
             // 本测试实例没有桌面宿主：配置类工具如实报告未就绪
             assert_eq!(tool["ready"], false, "{}", tool["name"]);
             assert!(tool["notReadyReason"].is_string());

@@ -11,7 +11,7 @@
 //! `kotone_core::send_to_game`），语音输入插件、自动化都经同一个入口（ADR 039 D2）。
 //! 别的本体工具还是 `catalog.rs` 里的条目和工具服务的目录，以后照这里挪。
 
-use kotone_core::catalog::Caller;
+use kotone_core::catalog::{Caller, Capability, Route};
 use kotone_core::send_to_game::{
     ChannelPick, ChatRequest, CHANNEL_ALL, CHANNEL_TEAM, MAX_LINES, MAX_LINE_CHARS, MAX_TEXT_CHARS,
 };
@@ -45,9 +45,46 @@ pub fn owns(name: &str) -> bool {
     tools().iter().any(|t| t.name == name)
 }
 
-/// 工具服务 `system.capabilities` 里的样子（给外部 Agent、MCP）：和插件的工具一样，只是没有 `plugin`。
+/// 登记进能力目录（ADR 058）：给她、给自动化（照 ADR 046 D2 算，`game_chat.send` 按键打字所以程序里不能调）、给外部
+/// Agent；经桌面执行（[`Route::Body`]）。`_meta`（MCP Apps 的 `ui`）照插件的工具写。影响分级照标记算（`input` 是对外：锚点“发到游戏聊天”）。
+pub fn capabilities() -> Vec<Capability> {
+    tools()
+        .iter()
+        .map(|t| {
+            let effects: Vec<&str> = t.side_effects.iter().map(String::as_str).collect();
+            let spec = t.body_service_spec();
+            let mut cap = Capability::new(
+                t.name.as_str(),
+                t.description.as_str(),
+                t.parameters.clone(),
+                &effects,
+                Route::Body,
+            )
+            .output(spec["outputSchema"].clone())
+            .untrusted(t.untrusted)
+            .open_to(t.for_model(), true, false);
+            cap.visible_to_model = t.for_model();
+            cap.meta = Some(spec["_meta"].clone());
+            cap
+        })
+        .collect()
+}
+
+/// 工具服务 `system.capabilities` 里的样子（给外部 Agent、MCP）：和插件的工具一样，只是没有 `plugin`。照目录里的那条
+/// 生成（[`kotone_tools::catalog::service_spec`]）；测试里的假宿主用它当“宿主执行的工具”。
 pub fn service_specs() -> Vec<Value> {
-    tools().iter().map(ToolSpec::body_service_spec).collect()
+    let ready = kotone_tools::catalog::Readiness {
+        windows_ready: true,
+        capture_ready: true,
+        reason: None,
+        ocr_ready: true,
+        ocr_reason: None,
+        host_tools_ready: true,
+    };
+    capabilities()
+        .iter()
+        .map(|c| kotone_tools::catalog::service_spec(c, &ready))
+        .collect()
 }
 
 /// `game_chat.send` 的参数 → 发到游戏的入口的请求。分行、行数、每行字数在入口里查（只有一处规矩）；

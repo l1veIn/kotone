@@ -81,6 +81,7 @@ An automation is a small sandboxed Luau program (or a delayed speak = a reminder
 
 ## Games
 
+- `kotone.state` — what Kotone is doing right now, read-only: `playing` (games running: `game`, `focused`, `phase`, `sinceUnixMs`), `hearing` (`ready`, who is `listening`); `working` and `plugins` are empty for now. Details of a game come from `game.state`.
 - `game.list` — game profiles with `running`, `foreground`, windows, `allowAutomationInput`, `canLaunch`.
 - `game.focus {"profileId": "lol"}` (or `processName` / `titleContains`) — bring the game to the front before reading the screen, running an automation or typing.
 - `game.launch {"profileId": …}` — open it with the launch path the user set in the profile; **ask first**. `game.close {"profileId": …}` — a normal close request (the game may ask to confirm); **ask first**.

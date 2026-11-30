@@ -32,7 +32,7 @@ use kotone_platform_windows::tool_host::WindowsToolHost;
 use kotone_platform_windows::window_tools::{GdiForegroundCapturer, WindowsWindowObserver};
 use kotone_tools::artifacts::SystemClock;
 use kotone_tools::host::{AppHost, HostFuture, HostInvokeFuture, ReplyOutput};
-use kotone_tools::{discovery, RunningToolService, ServiceDeps, ServiceLimits, ToolService};
+use kotone_tools::{discovery, RunningToolService, ServiceDeps, ToolService};
 
 #[derive(Default)]
 struct Slot {
@@ -65,15 +65,20 @@ pub fn start(app: &AppHandle, enabled: bool) {
                     .map(|manager| manager.hearing.phase().as_str().to_string())
                     .unwrap_or_else(|| "unknown".into())
             }),
-            limits: ServiceLimits::default(),
+            limits: crate::foundation::capabilities::service_limits(),
             clock: Arc::new(SystemClock),
             ocr_backends: ocr_backends(&handle),
             host: Arc::new(DesktopHost {
                 app: handle.clone(),
             }),
         };
-        // 挂在进程里那一条事件总线上（ADR 057）：总线上给外部 Agent 的事都进对外事件流
-        let service = ToolService::new_on(deps, kotone_core::bus::shared());
+        // 挂在进程里那一条事件总线上（ADR 057）：总线上给外部 Agent 的事都进对外事件流；照外壳合成的那一份能力目录
+        // 列工具（ADR 058）
+        let service = ToolService::new_with_catalog(
+            deps,
+            kotone_core::bus::shared(),
+            crate::foundation::capabilities::catalog().clone(),
+        );
         let maintenance = service.spawn_maintenance();
         service.publish_event(
             "app.started",
@@ -237,11 +242,11 @@ impl AppHost for DesktopHost {
         true
     }
 
-    /// 名字叫插件的工具，本体用 ToolSpec 登记的（`game_chat.send`，ADR 039 D2）也从这里列：
-    /// 都是宿主执行、经 `invoke` 调。
+    /// 开着的插件的工具：宿主执行、经 `invoke` 调。本体用 ToolSpec 登记的（`game_chat.send`，ADR 039 D2）在能力目录里
+    /// （ADR 058），工具服务照目录列，不从这里列。
     fn plugin_tools(&self) -> Vec<Value> {
         let Some(state) = self.app.try_state::<crate::SharedState>() else {
-            return kotone_agent::body::service_specs();
+            return Vec::new();
         };
         let settings = state.settings.read().unwrap().clone();
         hosted_tool_specs(&settings)
@@ -299,12 +304,10 @@ impl AppHost for DesktopHost {
     }
 }
 
-/// 工具服务里由宿主执行、用 ToolSpec 登记的工具（调用经 `invoke` 到 `tool_config`）：本体的
-/// （ADR 039 D2 的 `game_chat.send`，不看插件开关）在前，再加开着的插件的（ADR 038）。
+/// 工具服务里由宿主执行、能力目录里还没有的工具（调用经 `invoke` 到 `tool_config`）：开着的插件的（ADR 038；ADR 065
+/// 以后也进目录）。本体的 `game_chat.send` 在目录里（ADR 058）。
 pub(crate) fn hosted_tool_specs(settings: &kotone_core::settings::Settings) -> Vec<Value> {
-    let mut specs = kotone_agent::body::service_specs();
-    specs.extend(plugins::service_specs(settings));
-    specs
+    plugins::service_specs(settings)
 }
 
 /// 常驻的服务（启动早期尚未就绪、或应用正在退出时为 None）。

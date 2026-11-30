@@ -16,7 +16,7 @@
 //! [`permissions::Asker`] 注入。
 
 /// ADR 030 的执行引擎（规则、“读过外面的东西”的标记、执行）。工具清单里的说明由
-/// [`catalog::exec_entries`] 从这里取，执行由桌面端经 [`port::BuiltinHost::exec`] 调用。
+/// [`catalog::exec_capabilities`] 从这里取，执行由桌面端经 [`port::BuiltinHost::exec`] 调用。
 pub use kotone_exec as exec;
 
 pub mod background;

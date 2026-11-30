@@ -110,15 +110,17 @@ pub(super) fn offered_automations(
         .collect()
 }
 
-/// 她的全部工具（一段对话开始时定下清单，ADR 024）。玩家在设置里关了内置浏览器（`browser.enabled`，
-/// ADR 038）时没有 `browser.*`；关之前就开始的对话再调用时回“内置浏览器关着”。
-pub(super) fn her_catalog(
+/// 她的全部工具（一段对话开始时定下清单，ADR 024）：能力目录里给她的（ADR 058），现在没就绪的（`unready`，工具服务
+/// 报的）说明前面标出来。玩家在设置里关了内置浏览器（`browser.enabled`，ADR 038）时没有 `browser.*`；关之前就开始的
+/// 对话再调用时回“内置浏览器关着”。
+pub(crate) fn her_catalog(
     settings: &kotone_core::settings::Settings,
-    specs: &[Value],
+    capabilities: &kotone_core::catalog::CapabilityCatalog,
+    unready: &std::collections::BTreeMap<String, String>,
     automations: &[kotone_core::automation::library::Automation],
     plugins: &[kotone_plugin_api::Offer],
 ) -> Catalog {
-    let catalog = Catalog::build(specs, automations, plugins);
+    let catalog = Catalog::build(capabilities, automations, plugins).not_ready(unready);
     if settings.browser.enabled {
         catalog
     } else {
@@ -290,7 +292,13 @@ mod tests {
     fn browser_switch_decides_whether_she_gets_browser_tools() {
         let mut settings = kotone_core::settings::Settings::default();
         assert!(settings.browser.enabled);
-        let on = her_catalog(&settings, &[], &[], &[]);
+        let on = her_catalog(
+            &settings,
+            &kotone_agent::catalog::own_catalog(),
+            &Default::default(),
+            &[],
+            &[],
+        );
         for name in kotone_agent::browser::TOOLS {
             let entry = on.get(name).unwrap_or_else(|| panic!("开着时有 {name}"));
             assert!(
@@ -299,7 +307,13 @@ mod tests {
             );
         }
         settings.browser.enabled = false;
-        let off = her_catalog(&settings, &[], &[], &[]);
+        let off = her_catalog(
+            &settings,
+            &kotone_agent::catalog::own_catalog(),
+            &Default::default(),
+            &[],
+            &[],
+        );
         let offered: Vec<&str> = off
             .entries()
             .iter()

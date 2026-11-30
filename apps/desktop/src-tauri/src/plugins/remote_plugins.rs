@@ -123,11 +123,9 @@ fn builtin_names() -> &'static HashSet<String> {
         let mut add = |tool: &str| {
             names.insert(tool.split('.').next().unwrap_or(tool).to_string());
         };
-        for name in kotone_tools::catalog::implemented_tools() {
-            add(name);
-        }
-        for entry in kotone_agent::catalog::Catalog::build(&[], &[], &[]).entries() {
-            add(&entry.name);
+        // 能力目录里的全部（工具服务的、地基的、她的、本体的，ADR 058）
+        for capability in crate::foundation::capabilities::catalog().entries() {
+            add(&capability.name);
         }
         for plugin in super::plugins::registry() {
             add(&plugin.manifest().id);

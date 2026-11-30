@@ -296,6 +296,8 @@ pub fn run() {
             companion::agent::resume_held_cards(app.handle());
             // 事件总线（ADR 057）：插件发事件以前装上事件目录、接上订阅方（界面出口、自动化的触发）
             foundation::bus::start(app.handle());
+            // 能力目录（ADR 058）：“现在在玩什么”从这里开始记总线上的游戏事件（游戏中心开始发以前）
+            foundation::capabilities::start();
             automation::start_triggers(app.handle());
             // 插件（ADR 038）：各自开后台循环（英雄联盟：客户端开着时盯对局阶段，进加载界面先查这局的战绩）
             plugins::plugins::init(app.handle());

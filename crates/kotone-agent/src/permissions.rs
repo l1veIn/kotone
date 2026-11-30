@@ -32,16 +32,8 @@ pub enum Decision {
     Deny { reason: String },
 }
 
-/// 只读模式下仍可用的副作用（读屏幕、临时产物、播报）。
-const READ_ONLY_EFFECTS: &[&str] = &[
-    "creates-artifact",
-    "registers-window-references",
-    "releases-artifact",
-    "creates-ocr-result",
-    "mutates-chat-tracking",
-    "captures-screen",
-    "speaks-or-shows-text",
-];
+/// 只读模式下仍可用的副作用（读屏幕、临时产物、播报）：只有一份，在地基的能力目录里（ADR 058）。
+const READ_ONLY_EFFECTS: &[&str] = kotone_core::catalog::capability::READ_ONLY_LABELS;
 
 /// 默认直接执行的副作用。
 const ALLOWED_EFFECTS: &[&str] = &[
@@ -285,9 +277,6 @@ pub fn binding_decision(
     }
 }
 
-/// 往游戏里打字、按键的副作用（ADR 046 D2）：程序自己有 `chat` / `key` / `click`，按键只有一套规矩（绑窗口、输入锁、名额）。
-const GAME_INPUT_EFFECTS: &[&str] = &["input", "sends-game-input", "may-type-into-game"];
-
 /// 程序里能不能调这个工具（ADR 046 D2）：热键能绑的（[`ToolEntry::bindable`]：工具服务的、插件的、本体 ToolSpec 的）
 /// 再去掉三类——
 /// - 自动化自己的工具（`automation.*`）：程序运行、改、停自动化会绕圈，也能绕过确认；
@@ -301,30 +290,20 @@ pub fn program_callable(entry: &ToolEntry) -> Result<(), String> {
     if !entry.bindable() {
         return Err(format!("{name} 只在和她的对话里用，程序里调不了"));
     }
-    if kotone_core::automation::library::is_automation_tool(name) {
-        return Err(format!(
+    // 规则只有一份，在地基的能力目录里（ADR 058：登记 `exits.automation` 也照它）；这里只管怎么说
+    use kotone_core::catalog::ProgramRefusal;
+    match kotone_core::catalog::program_refusal(name, &entry.side_effects, entry.untrusted) {
+        None => Ok(()),
+        Some(ProgramRefusal::AutomationTool) => Err(format!(
             "程序里不能调自动化自己的工具（{name}）：会绕圈，也能绕过确认"
-        ));
-    }
-    if entry
-        .side_effects
-        .iter()
-        .any(|e| GAME_INPUT_EFFECTS.contains(&e.as_str()))
-    {
-        return Err(format!(
+        )),
+        Some(ProgramRefusal::GameInput) => Err(format!(
             "{name} 会往游戏里打字或按键，程序里不能调：用程序自己的 chat() / key() / click()"
-        ));
-    }
-    let only_reads = entry
-        .side_effects
-        .iter()
-        .all(|e| READ_ONLY_EFFECTS.contains(&e.as_str()) || e == "third-party-read");
-    if entry.untrusted && only_reads {
-        return Err(format!(
+        )),
+        Some(ProgramRefusal::UntrustedRead) => Err(format!(
             "{name} 的结果是别人写的字，程序拿不到（只回 status），调了也白调"
-        ));
+        )),
     }
-    Ok(())
 }
 
 /// 程序里这一次 `tool()` 能不能调（ADR 046 D3）：先看 [`program_callable`]，再和热键同一个判定（[`binding_decision`]，
