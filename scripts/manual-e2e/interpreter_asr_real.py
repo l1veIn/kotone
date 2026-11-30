@@ -307,7 +307,7 @@ def setup_connections(asr_deepseek):
         call("connections.upsert", {"connection": {"id": "ds-fixture", "displayName": "DeepSeek（假）", "kind": "remote",
                                                     "provider": "deepseek", "baseUrl": f"http://127.0.0.1:{MOCK_PORT}/v1",
                                                     "model": "deepseek-chat"}, "apiKey": "sk-local-fixture"})
-    call("settings.update", {"patch": {"assistant": {"connectionId": "mock", "defaultDelivery": ["danmaku"]}}})
+    call("settings.update", {"patch": {"assistant": {"connectionId": "mock"}, "output": {"defaultDelivery": ["danmaku"]}}})
 
 
 def start_interpreter():

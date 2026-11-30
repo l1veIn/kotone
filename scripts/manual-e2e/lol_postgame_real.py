@@ -158,7 +158,8 @@ def main():
                    "runAsAdminOnStart": False, "toolService": {"enabled": True},
                    "hotkey": {"key": "F24", "mode": "toggle"}, "runtimeToggleHotkey": "", "automationStopHotkey": "",
                    "assistant": {"hotkey": "", "callHotkeyDefaulted": True, "speechVolume": 0,
-                                 "wake": {"enabled": False}, "bubble": {"enabled": False}},
+                                 "wake": {"enabled": False}},
+                   "output": {"bubble": {"enabled": False}},
                    # 推送不弹悬浮窗的小窗：这台电脑上可能有人在用
                    "agent": {"autoCards": {"popup": False},
                              "permissions": {"mode": "allow-all", "rules": lt.DENIED}}}, f)

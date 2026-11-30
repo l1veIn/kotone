@@ -1,3 +1,6 @@
+//! 卡片落进会话（ADR 061 的输出 `card`）的伙伴那一半：对话归伙伴，所以记进对话在这里（以前叫 `push.rs`，ADR 061 第 5 期
+//! 改名；同一个 key 原地更新、挪到最后、排着的纯逻辑在 `kotone_core::output::card`）。推送开关的判断留到 ADR 068 删。
+//!
 //! 推送（ADR 043 D3–D5）的桌面端：插件经 `Host::push` 发来一条（卡片 / 一行 / 语音），记进当前主会话的末尾，
 //! **不叫模型**。以前叫自动卡片（ADR 039 D3）。开关和清单的核对在 `plugins.rs`（`DesktopHost::push`），这里管：
 //!
@@ -611,7 +614,7 @@ fn speak_in_order(app: &AppHandle, plugin: &str, id: &str, priority: PushPriorit
 /// 最后面）。命令名是只有自动卡片时起的，不改。
 #[tauri::command]
 pub fn agent_held_cards(id: String) -> Vec<Message> {
-    held_pushes(&id)
+    held_cards(&id)
 }
 
 /// 玩家在悬浮窗里点了卡片上面那一行（或“打开 Kotone”）：打开 Kotone 的聊天页，定位到那条推送。这是玩家自己的动作，

@@ -261,8 +261,8 @@ def write_config():
         "adminPromptDismissed": True,
         "runAsAdminOnStart": False,
         "toolService": {"enabled": True},
-        "assistant": {"hotkey": "", "callHotkeyDefaulted": True, "speechVolume": 0, "wake": {"enabled": False},
-                      "bubble": {"enabled": False}},
+        "assistant": {"hotkey": "", "callHotkeyDefaulted": True, "speechVolume": 0, "wake": {"enabled": False}},
+        "output": {"bubble": {"enabled": False}},
         "agent": {"progressSpeech": False, "autoCards": {"popup": False}, "matchRecap": False},
     }
     with open(os.path.join(HOME, "config.json"), "w", encoding="utf-8") as f:

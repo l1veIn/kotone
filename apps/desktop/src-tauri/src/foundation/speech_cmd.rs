@@ -92,7 +92,7 @@ fn current_engine(app: &AppHandle) -> TtsEngine {
         .unwrap()
         .assistant
         .clone();
-    crate::companion::assistant::effective_engine(app, &config)
+    crate::foundation::output::voice::effective_engine(app, &config)
 }
 
 /// 现在她用的声音：哪一家、是不是“自动”选的、怎么计费（`speech.status` 的 `engine`，ADR 048：页面要写明在用哪家、怎么计费）。
@@ -104,7 +104,7 @@ pub fn current(app: &AppHandle) -> Value {
         .unwrap()
         .assistant
         .clone();
-    let engine = crate::companion::assistant::effective_engine(app, &config);
+    let engine = crate::foundation::output::voice::effective_engine(app, &config);
     let auto = config.tts_is_auto();
     match catalog::kind_of(engine) {
         Some(kind) => {

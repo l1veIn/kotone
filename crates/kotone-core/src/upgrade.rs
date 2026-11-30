@@ -13,8 +13,102 @@
 //!   （提醒、排着的、历史）读的时候改写（[`program_source`]），改写过的存回去；调的工具不变，玩家的确认照留。“那条标‘已按新
 //!   名字改写’”是 072 那一页的事。
 //!
-//! **留给 ADR 072 的备忘**：ADR 061 第 5 期把输出设置从 `assistant.*` 挪到 `output.*` 时照旧位置的值迁过来（玩家看到的不变）；
-//! ADR 072 的搬迁表说这几项升级时恢复默认，到时候在这里决定。
+//! - **挪了位置的设置**（[`MOVED_SETTINGS`]，ADR 061 第 5 期）：输出的设置（回答方式、弹幕的样子、悬浮窗）从 `assistant.*`
+//!   挪到 `output.*`。读配置时照旧位置的值迁过来（[`move_output_settings`]，玩家看到的不变），旧位置的去掉；新位置已经有的
+//!   照新位置。只为旧版本能读留着的 `assistant.danmakuDurationMs`（滚动早就按距离和速度算）不再要，读的时候丢掉
+//!   （[`DROPPED_SETTINGS`]）。她和外部 Agent 的 `settings.update` 写旧路径时不收，告诉新路径（[`moved_setting_in_patch`]）。
+//!
+//! **留给 ADR 072 的备忘**：ADR 072 的搬迁表说输出的样子、气泡、弹幕这几项升级到 0.2.0 时恢复默认。ADR 061 第 5 期没做 072，
+//! 先照旧位置的值迁过来（[`move_output_settings`]）；072 实现升级入口时在这里决定：要恢复默认就在升级那一次不迁（把
+//! [`MOVED_SETTINGS`] 里的旧值直接丢掉），并在“变了什么”那一页列出来。
+//!
+//! **又一条给 ADR 072 的备忘**：玩家存的自动化 / 热键里 `tool("settings.update", {patch={assistant={…}}})` 写了旧输出路径
+//! （[`MOVED_SETTINGS`]）或不再用的路径（[`DROPPED_SETTINGS`]）的，现在运行时被拒（报错里有新路径，[`stale_setting_in_patch`]）；
+//! 072 改写玩家源码时要不要顺手把这些路径改成新的，到时候定。
+
+/// 挪了位置的设置（ADR 061 第 5 期）：（旧路径，新路径），点分、camelCase（和 `settings_guide` 一样）。
+pub const MOVED_SETTINGS: &[(&str, &str)] = &[
+    ("assistant.defaultDelivery", "output.defaultDelivery"),
+    (
+        "assistant.danmakuSpeedPxPerSec",
+        "output.danmaku.speedPxPerSec",
+    ),
+    ("assistant.danmakuFontSize", "output.danmaku.fontSize"),
+    ("assistant.danmakuTopOffsetPx", "output.danmaku.topOffsetPx"),
+    ("assistant.danmakuColor", "output.danmaku.color"),
+    ("assistant.danmakuEmote", "output.danmaku.emote"),
+    ("assistant.bubble", "output.bubble"),
+];
+
+/// 不再要的设置（读的时候丢掉）。
+pub const DROPPED_SETTINGS: &[&str] = &["assistant.danmakuDurationMs"];
+
+/// 读配置（`settings::load_from`，合并默认值以前）：[`MOVED_SETTINGS`] 旧位置的值迁到新位置（新位置已经有的照新位置），
+/// 旧位置的去掉；[`DROPPED_SETTINGS`] 去掉。
+pub fn move_output_settings(user: &mut serde_json::Value) {
+    for (old, new) in MOVED_SETTINGS {
+        if let Some(value) = take_path(user, old) {
+            if get_path(user, new).is_none() {
+                set_path(user, new, value);
+            }
+        }
+    }
+    for old in DROPPED_SETTINGS {
+        take_path(user, old);
+    }
+}
+
+/// `settings.update` 的补丁写了挪走的旧路径或不再用的路径：拒绝的说法（挪走的告诉新路径，不再用的说已不再使用）。都没写是
+/// None。
+pub fn stale_setting_in_patch(patch: &serde_json::Value) -> Option<String> {
+    if let Some((old, new)) = moved_setting_in_patch(patch) {
+        return Some(format!("{old} 已挪到 {new}（Kotone 0.2.0），请改写 {new}"));
+    }
+    DROPPED_SETTINGS
+        .iter()
+        .find(|old| get_path(patch, old).is_some())
+        .map(|old| format!("{old} 已不再使用（Kotone 0.2.0），请去掉这一项"))
+}
+
+/// `settings.update` 的补丁写了挪走的旧路径：（旧路径，新路径）。没写是 None。
+pub fn moved_setting_in_patch(patch: &serde_json::Value) -> Option<(&'static str, &'static str)> {
+    MOVED_SETTINGS
+        .iter()
+        .find(|(old, _)| get_path(patch, old).is_some())
+        .copied()
+}
+
+fn get_path<'a>(value: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+    path.split('.').try_fold(value, |v, key| v.get(key))
+}
+
+fn take_path(value: &mut serde_json::Value, path: &str) -> Option<serde_json::Value> {
+    let (parent, last) = match path.rsplit_once('.') {
+        Some((parent, last)) => (
+            parent.split('.').try_fold(value, |v, key| v.get_mut(key))?,
+            last,
+        ),
+        None => (value, path),
+    };
+    parent.as_object_mut()?.remove(last)
+}
+
+fn set_path(value: &mut serde_json::Value, path: &str, new: serde_json::Value) {
+    let mut keys = path.split('.').peekable();
+    let mut at = value;
+    while let Some(key) = keys.next() {
+        let Some(object) = at.as_object_mut() else {
+            return;
+        };
+        if keys.peek().is_none() {
+            object.insert(key.to_string(), new);
+            return;
+        }
+        at = object
+            .entry(key.to_string())
+            .or_insert_with(|| serde_json::json!({}));
+    }
+}
 
 /// 她改了名的工具：（旧名，新名）。
 pub const RENAMED_TOOLS: &[(&str, &str)] = &[
@@ -105,6 +199,125 @@ fn rename_tool_rules<V>(rules: &mut std::collections::BTreeMap<String, V>) -> us
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR 061 第 5 期：输出设置从 `assistant.*` 挪到 `output.*`，旧位置的值迁过来（玩家看到的不变），旧位置去掉；
+    /// 新位置已经有的照新位置；只为旧版本留着的弹幕显示时间丢掉；别的设置不动。
+    #[test]
+    fn output_settings_move_from_assistant_and_keep_their_values() {
+        let mut user = serde_json::json!({
+            "assistant": {
+                "hotkey": "F9",
+                "voiceId": "v",
+                "defaultDelivery": ["danmaku"],
+                "danmakuDurationMs": 5000,
+                "danmakuSpeedPxPerSec": 240,
+                "danmakuFontSize": 40,
+                "danmakuTopOffsetPx": 345,
+                "danmakuColor": "#00E5FF",
+                "danmakuEmote": "cheering",
+                "bubble": {"enabled": false, "corner": "top-left", "miniWidth": 480}
+            }
+        });
+        move_output_settings(&mut user);
+        assert_eq!(
+            user,
+            serde_json::json!({
+                "assistant": {"hotkey": "F9", "voiceId": "v"},
+                "output": {
+                    "defaultDelivery": ["danmaku"],
+                    "danmaku": {"speedPxPerSec": 240, "fontSize": 40, "topOffsetPx": 345, "color": "#00E5FF", "emote": "cheering"},
+                    "bubble": {"enabled": false, "corner": "top-left", "miniWidth": 480}
+                }
+            })
+        );
+        // 读进设置：值都在新位置
+        let mut merged = serde_json::to_value(crate::settings::Settings::default()).unwrap();
+        crate::settings::merge_json(&mut merged, &user);
+        let settings: crate::settings::Settings = serde_json::from_value(merged).unwrap();
+        assert_eq!(
+            settings.output.default_delivery,
+            vec![crate::reminders::DeliveryKind::Danmaku]
+        );
+        assert_eq!(settings.output.danmaku.top_offset_px, 345);
+        assert!(!settings.output.bubble.enabled);
+        assert_eq!(settings.output.bubble.mini_width, 480);
+        assert_eq!(settings.output.bubble.mini_seconds, 5, "没写的照默认");
+        settings.output.validate().unwrap();
+        // 新位置已经有的照新位置（装回旧版本又写了旧位置）；再读一遍不再变
+        let mut both = serde_json::json!({
+            "assistant": {"danmakuColor": "#FF0000", "bubble": {"enabled": false}},
+            "output": {"danmaku": {"color": "#00FF00"}, "bubble": {"enabled": true}}
+        });
+        move_output_settings(&mut both);
+        assert_eq!(
+            both,
+            serde_json::json!({
+                "assistant": {},
+                "output": {"danmaku": {"color": "#00FF00"}, "bubble": {"enabled": true}}
+            })
+        );
+        let again = both.clone();
+        move_output_settings(&mut both);
+        assert_eq!(both, again);
+        // 没有 assistant 的（新装）不动
+        let mut fresh = serde_json::json!({"output": {"defaultDelivery": ["voice"]}});
+        move_output_settings(&mut fresh);
+        assert_eq!(
+            fresh,
+            serde_json::json!({"output": {"defaultDelivery": ["voice"]}})
+        );
+    }
+
+    /// `settings.update` 写挪走的旧路径不收、告诉新路径；写不再用的弹幕显示时间不收、说已不再使用；新路径照收。
+    #[test]
+    fn a_patch_on_a_stale_path_is_refused_with_a_reason() {
+        let moved = stale_setting_in_patch(
+            &serde_json::json!({"assistant": {"bubble": {"enabled": false}}}),
+        )
+        .unwrap();
+        assert!(
+            moved.contains("assistant.bubble 已挪到 output.bubble"),
+            "{moved}"
+        );
+        let dropped =
+            stale_setting_in_patch(&serde_json::json!({"assistant": {"danmakuDurationMs": 5000}}))
+                .unwrap();
+        assert!(
+            dropped.contains("assistant.danmakuDurationMs") && dropped.contains("已不再使用"),
+            "{dropped}"
+        );
+        for fine in [
+            serde_json::json!({"output": {"danmaku": {"fontSize": 40}}}),
+            serde_json::json!({"assistant": {"speechVolume": 50}}),
+        ] {
+            assert_eq!(stale_setting_in_patch(&fine), None, "{fine}");
+        }
+    }
+
+    /// `settings.update` 写旧路径：认出来（不收、告诉新路径由调用方做）。
+    #[test]
+    fn a_patch_on_a_moved_path_is_recognised() {
+        assert_eq!(
+            moved_setting_in_patch(
+                &serde_json::json!({"assistant": {"bubble": {"enabled": false}}})
+            ),
+            Some(("assistant.bubble", "output.bubble"))
+        );
+        assert_eq!(
+            moved_setting_in_patch(
+                &serde_json::json!({"assistant": {"defaultDelivery": ["voice"]}})
+            ),
+            Some(("assistant.defaultDelivery", "output.defaultDelivery"))
+        );
+        assert_eq!(
+            moved_setting_in_patch(&serde_json::json!({"assistant": {"speechVolume": 50}})),
+            None
+        );
+        assert_eq!(
+            moved_setting_in_patch(&serde_json::json!({"output": {"bubble": {"enabled": false}}})),
+            None
+        );
+    }
 
     /// ADR 061 第 4 期：玩家给 `companion.read_chat` 绑过的热键跟到新名字上；别的条目不动。
     #[test]

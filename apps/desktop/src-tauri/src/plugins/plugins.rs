@@ -492,7 +492,7 @@ impl Host for DesktopHost {
 
     fn can_synthesize(&self) -> bool {
         let assistant = settings(&self.app).assistant;
-        assistant::effective_engine(&self.app, &assistant)
+        crate::foundation::output::voice::effective_engine(&self.app, &assistant)
             != kotone_core::assistant::TtsEngine::System
     }
 
@@ -505,7 +505,8 @@ impl Host for DesktopHost {
         let text = text.to_string();
         Box::pin(async move {
             tauri::async_runtime::spawn_blocking(move || {
-                let (speaker, request) = assistant::speaker_and_request(&app, &text)?;
+                let (speaker, request) =
+                    crate::foundation::output::voice::speaker_and_request(&app, &text)?;
                 speaker.synthesize(request)
             })
             .await

@@ -62,7 +62,7 @@ export interface PushRecord {
   updatedAtMs?: number;
 }
 /**
- * 推送的界面事件（`kotone://push`，后端 `agent/push.rs` 的 `emit_push`）：聊天页和悬浮窗都听。
+ * 推送的界面事件（`kotone://push`，后端 `agent/cards.rs` 的 `emit_push`）：聊天页和悬浮窗都听。
  * `posted`：这个 key 第一次推；`updated`：原地换掉同一个 `plugin:key` 的那条（位置不动、时间不变，哪里都不滚过去）；
  * `moved`：带“要提醒”的更新（ADR 043 D5 修订）——从原处拿掉同一个 `plugin:key` 的那条，这条（时间是挪的那一刻）放在最后；
  * `held` = 还没记进对话（她在忙），界面照样马上显示；`alert` = 带“要提醒”的更新（悬浮窗再弹一次；`moved` 总是 true）。

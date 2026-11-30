@@ -60,21 +60,11 @@ pub struct AssistantConfig {
     pub interaction_mode: AssistantInteractionMode,
     /// 她用的 API 连接（0.1.x 时是提醒助手的连接，读取时同 [`Self::hotkey`] 处理）。
     pub connection_id: String,
-    /// 提醒和她的回答没说用语音还是弹幕时用的方式。
-    pub default_delivery: Vec<DeliveryKind>,
     pub voice_id: String,
     pub speech_volume: u16,
     pub speech_rate: i32,
     pub speech_engine: SpeechEngine,
     pub kokoro_voice_id: String,
-    /// Retained for configuration compatibility; scrolling uses distance/speed.
-    pub danmaku_duration_ms: u32,
-    pub danmaku_speed_px_per_sec: u32,
-    pub danmaku_font_size: u32,
-    /// Distance from the monitor's top edge in logical (CSS) pixels.
-    pub danmaku_top_offset_px: u32,
-    pub danmaku_color: String,
-    pub danmaku_emote: String,
     /// 请求去向：她（默认）或转交外部 Agent。
     pub route: AssistantRoute,
     /// 她：快捷指令（旧写法，热键表的镜像）、替你打字后是否自动发送、最近一次测试连接的结果。
@@ -85,8 +75,6 @@ pub struct AssistantConfig {
     pub tts_model_id: String,
     /// 语音唤醒（ADR 017）。新字段，缺省 = 关闭。
     pub wake: WakeConfig,
-    /// 琴音的对话气泡（屏幕角落）。新字段，缺省 = 开启、右下角。
-    pub bubble: BubbleConfig,
     /// 她问了一句（这次最后一句以问号结尾）时，答完再听几秒（ADR 029 §五“接着听”，ADR 033 2026-11-26
     /// 修订：只在说一句就走 / 录音笔里、只在问句之后）。0 = 问了也不再听。读入时 0 也迁移成“不通话”
     /// （ADR 033 一期，见 `settings::migrate_call_idle_json`）。
@@ -123,92 +111,6 @@ pub enum CallMode {
     #[default]
     #[serde(other)]
     OneShot,
-}
-
-/// 对话气泡放在屏幕哪个角。不认识的值按右下角处理。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum BubbleCorner {
-    BottomLeft,
-    TopRight,
-    TopLeft,
-    #[default]
-    #[serde(other)]
-    BottomRight,
-}
-
-/// 悬浮窗（ADR 043 D6）：她在听、在想、在说，插件推送的一行（气泡），推送的卡片（小窗）。字段名是只有对话气泡时起的
-/// （`assistant.bubble`），不改（原则 19）：`enabled` = 显示悬浮窗；`corner` / `offset_y` = 没拖过时摆在哪个角、离边多远；
-/// 玩家拖过就用 `position`。回答默认不再走弹幕。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct BubbleConfig {
-    pub enabled: bool,
-    pub corner: BubbleCorner,
-    /// 离屏幕上下边缘再挪开多少逻辑像素（避开小地图等）。
-    pub offset_y: u32,
-    /// 回答同时用弹幕显示。
-    pub also_danmaku: bool,
-    /// 玩家把悬浮窗拖到的地方（新字段，缺省 null = 没拖过，摆在 `corner` 上）。“位置还原”就是把它改回 null。
-    pub position: Option<FloatingPosition>,
-    /// 气泡停留多久（秒，从最后一次变化算；鼠标停在上面、她在听 / 在想 / 在说时不走）。新字段，缺省 3（rc.14 试玩：
-    /// “气泡类消息 3 秒就可以了”）。
-    pub bubble_seconds: u32,
-    /// 聊天小窗停留多久（秒，同上）。新字段，缺省 5（“默认小窗显示 5 秒”）。
-    pub mini_seconds: u32,
-    /// 聊天小窗多宽（逻辑像素，不算头像）。新字段，缺省 360（原来固定的宽度）。2026-11-28 玩家：“可以允许用户设置小窗口的尺寸”。
-    pub mini_width: u32,
-    /// 聊天小窗最高占游戏所在那块屏工作区（去掉任务栏）高度的百分之几。新字段，缺省 75（rc.16 的上限）。不管设多少，
-    /// 连同头像、边距都不超出工作区（`floating/mod.rs` 再夹一次）。
-    pub mini_max_height_percent: u32,
-}
-
-/// 悬浮窗拖到的地方，按屏幕工作区（去掉任务栏）记，换一块屏幕、换分辨率照样用：窗口的哪个角（`corner`，拖完时窗口在
-/// 工作区的哪一块就是哪个角）贴在工作区里的哪一点（`x` / `y`，从工作区左上角量，单位是工作区宽 / 高的万分之一）。
-/// 窗口从这个角往另外三边长：气泡和小窗大小不同，这个角不动。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FloatingPosition {
-    pub corner: BubbleCorner,
-    pub x: u32,
-    pub y: u32,
-}
-
-impl FloatingPosition {
-    /// 万分之一（`x` / `y` 的单位）。
-    pub const SCALE: u32 = 10_000;
-}
-
-pub const BUBBLE_OFFSET_RANGE: std::ops::RangeInclusive<u32> = 0..=800;
-/// 气泡停留的缺省秒数。
-pub const DEFAULT_BUBBLE_SECONDS: u32 = 3;
-/// 聊天小窗停留的缺省秒数。
-pub const DEFAULT_MINI_SECONDS: u32 = 5;
-/// 气泡、聊天小窗停留的秒数范围（设置页给 2–15 / 3–30 几档，她照玩家的话改也在这个范围里）。
-pub const FLOATING_STAY_RANGE_SECONDS: std::ops::RangeInclusive<u32> = 1..=60;
-/// 聊天小窗缺省多宽（逻辑像素）。
-pub const DEFAULT_MINI_WIDTH: u32 = 360;
-/// 聊天小窗宽度的范围（设置页给 320–540 几档，她照玩家的话改也在这个范围里）。
-pub const MINI_WIDTH_RANGE: std::ops::RangeInclusive<u32> = 280..=640;
-/// 聊天小窗缺省最高占工作区高度的百分之几。
-pub const DEFAULT_MINI_MAX_HEIGHT_PERCENT: u32 = 75;
-/// 聊天小窗最高的百分比范围（设置页给 40 / 55 / 75 / 90 几档）。
-pub const MINI_MAX_HEIGHT_PERCENT_RANGE: std::ops::RangeInclusive<u32> = 30..=95;
-
-impl Default for BubbleConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            corner: BubbleCorner::default(),
-            offset_y: 0,
-            also_danmaku: false,
-            position: None,
-            bubble_seconds: DEFAULT_BUBBLE_SECONDS,
-            mini_seconds: DEFAULT_MINI_SECONDS,
-            mini_width: DEFAULT_MINI_WIDTH,
-            mini_max_height_percent: DEFAULT_MINI_MAX_HEIGHT_PERCENT,
-        }
-    }
 }
 
 /// 唤醒词（预置；第二版再考虑自定义）。不认识的值按默认处理。
@@ -441,23 +343,15 @@ impl Default for AssistantConfig {
             call_hotkey_revision: CALL_HOTKEY_REVISION,
             interaction_mode: AssistantInteractionMode::PushToTalk,
             connection_id: String::new(),
-            default_delivery: vec![DeliveryKind::Voice, DeliveryKind::Danmaku],
             voice_id: String::new(),
             speech_volume: 80,
             speech_rate: 0,
             speech_engine: SpeechEngine::System,
             kokoro_voice_id: "kokoro:zf_001".into(),
-            danmaku_duration_ms: 8_000,
-            danmaku_speed_px_per_sec: 160,
-            danmaku_font_size: 32,
-            danmaku_top_offset_px: 120,
-            danmaku_color: "#FFFFFF".into(),
-            danmaku_emote: "none".into(),
             route: AssistantRoute::Companion,
             companion: CompanionConfig::default(),
             tts_model_id: String::new(),
             wake: WakeConfig::default(),
-            bubble: BubbleConfig::default(),
             follow_up_seconds: DEFAULT_FOLLOW_UP_SECONDS,
             call_idle_seconds: DEFAULT_CALL_IDLE_SECONDS,
             echo_cancellation: true,
@@ -525,43 +419,11 @@ impl AssistantConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.default_delivery.is_empty() || self.default_delivery.len() > 2 {
-            return Err("默认回答方式需选择语音、弹幕或两者".into());
-        }
-        if self.default_delivery.len() == 2 && self.default_delivery[0] == self.default_delivery[1]
-        {
-            return Err("默认回答方式不能重复".into());
-        }
         if self.speech_volume > 100 {
             return Err("语音音量必须在 0 到 100 之间".into());
         }
         if !(-10..=10).contains(&self.speech_rate) {
             return Err("语音速度必须在 -10 到 10 之间".into());
-        }
-        if !(1_000..=60_000).contains(&self.danmaku_duration_ms) {
-            return Err("弹幕显示时间必须在 1 到 60 秒之间".into());
-        }
-        if !(40..=600).contains(&self.danmaku_speed_px_per_sec) {
-            return Err("弹幕速度必须在 40 到 600 像素/秒之间".into());
-        }
-        if !(16..=72).contains(&self.danmaku_font_size) {
-            return Err("弹幕字号必须在 16 到 72 之间".into());
-        }
-        if self.danmaku_top_offset_px > 2_160 {
-            return Err("弹幕距顶部必须在 0 到 2160 像素之间".into());
-        }
-        if self.danmaku_color.len() != 7
-            || !self.danmaku_color.starts_with('#')
-            || !self.danmaku_color[1..]
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit())
-        {
-            return Err("弹幕颜色必须为 #RRGGBB 格式".into());
-        }
-        if !["none", "hello", "cheering", "pointing", "amazed"]
-            .contains(&self.danmaku_emote.as_str())
-        {
-            return Err("请选择内置琴音表情".into());
         }
         if !matches!(
             self.tts_model_id.trim(),
@@ -574,28 +436,6 @@ impl AssistantConfig {
                 | SILICONFLOW_TTS_MODEL_ID
         ) {
             return Err("在线语音合成模型无效".into());
-        }
-        if !BUBBLE_OFFSET_RANGE.contains(&self.bubble.offset_y) {
-            return Err("悬浮窗离边缘的距离必须在 0 到 800 之间".into());
-        }
-        if self
-            .bubble
-            .position
-            .is_some_and(|p| p.x > FloatingPosition::SCALE || p.y > FloatingPosition::SCALE)
-        {
-            return Err("悬浮窗拖到的位置 x / y 必须在 0 到 10000 之间（工作区的万分之一）".into());
-        }
-        if !FLOATING_STAY_RANGE_SECONDS.contains(&self.bubble.bubble_seconds) {
-            return Err("悬浮窗气泡停留的时间必须在 1 到 60 秒之间".into());
-        }
-        if !FLOATING_STAY_RANGE_SECONDS.contains(&self.bubble.mini_seconds) {
-            return Err("悬浮窗聊天小窗停留的时间必须在 1 到 60 秒之间".into());
-        }
-        if !MINI_WIDTH_RANGE.contains(&self.bubble.mini_width) {
-            return Err("悬浮窗聊天小窗的宽度必须在 280 到 640 之间（逻辑像素）".into());
-        }
-        if !MINI_MAX_HEIGHT_PERCENT_RANGE.contains(&self.bubble.mini_max_height_percent) {
-            return Err("悬浮窗聊天小窗最高占屏幕高度的百分比必须在 30 到 95 之间".into());
         }
         if !WAKE_NO_SPEECH_RANGE_MS.contains(&self.wake.no_speech_timeout_ms) {
             return Err("唤醒后等待说话的时间必须在 2 到 15 秒之间".into());
@@ -660,29 +500,22 @@ mod tests {
         .is_err());
         assert!(AssistantConfig {
             speech_rate: 11,
-            ..config.clone()
-        }
-        .validate()
-        .is_err());
-        assert!(AssistantConfig {
-            default_delivery: vec![],
             ..config
         }
         .validate()
         .is_err());
+        // 回答方式（defaultDelivery）挪到了 output.*（ADR 061 第 5 期）：空的不收在 output::settings 的测试里
     }
 
     #[test]
     fn older_settings_keep_voice_preferences_and_gain_scrolling_defaults() {
+        // 弹幕的样子挪到了 output.danmaku（ADR 061 第 5 期）：滚动的默认值在 output::settings 的测试里
         let config: AssistantConfig = serde_json::from_str(
             r##"{"voiceId":"existing-system-voice","speechVolume":65,"danmakuDurationMs":5000}"##,
         )
         .unwrap();
         assert_eq!(config.voice_id, "existing-system-voice");
         assert_eq!(config.speech_volume, 65);
-        assert_eq!(config.danmaku_speed_px_per_sec, 160);
-        assert_eq!(config.danmaku_top_offset_px, 120);
-        assert_eq!(config.danmaku_color, "#FFFFFF");
         assert_eq!(config.speech_engine, SpeechEngine::System);
         config.validate().unwrap();
     }
@@ -940,99 +773,6 @@ mod tests {
         ] {
             // 连续（一直听）只有独奏预设；策略本身的检查在 kotone-stt::hearing::interaction 的测试里
             assert_ne!(InteractionMode::from(mode), InteractionMode::Solo);
-        }
-    }
-
-    #[test]
-    fn invalid_danmaku_appearance_cannot_be_saved() {
-        for patch in [
-            serde_json::json!({"danmakuSpeedPxPerSec":0}),
-            serde_json::json!({"danmakuSpeedPxPerSec":601}),
-            serde_json::json!({"danmakuFontSize":15}),
-            serde_json::json!({"danmakuFontSize":73}),
-            serde_json::json!({"danmakuTopOffsetPx":2161}),
-            serde_json::json!({"danmakuColor":"#FFFFFG"}),
-            serde_json::json!({"danmakuColor":"颜色"}),
-            serde_json::json!({"danmakuColor":"red; background: black"}),
-            serde_json::json!({"danmakuEmote":"../../file"}),
-        ] {
-            assert!(serde_json::from_value::<AssistantConfig>(patch)
-                .unwrap()
-                .validate()
-                .is_err());
-        }
-    }
-
-    #[test]
-    fn danmaku_top_offset_preserves_exact_values_and_rejects_invalid_pixels() {
-        for offset in [0, 1, 120, 2_160] {
-            let config: AssistantConfig =
-                serde_json::from_value(serde_json::json!({"danmakuTopOffsetPx":offset})).unwrap();
-            config.validate().unwrap();
-            assert_eq!(config.danmaku_top_offset_px, offset);
-            assert_eq!(
-                serde_json::to_value(config).unwrap()["danmakuTopOffsetPx"],
-                offset
-            );
-        }
-        for offset in [serde_json::json!(-1), serde_json::json!(12.5)] {
-            assert!(serde_json::from_value::<AssistantConfig>(
-                serde_json::json!({"danmakuTopOffsetPx":offset})
-            )
-            .is_err());
-        }
-    }
-
-    /// 悬浮窗停留多久（rc.14 试玩）：新字段，旧配置没有时气泡 3 秒、小窗 5 秒；1–60 秒以外不收。
-    #[test]
-    fn floating_stay_times_are_new_fields_with_short_defaults() {
-        let old: AssistantConfig = serde_json::from_value(serde_json::json!({
-            "bubble": {"enabled": true, "corner": "top-left", "offsetY": 120, "alsoDanmaku": false}
-        }))
-        .unwrap();
-        assert_eq!(old.bubble.bubble_seconds, DEFAULT_BUBBLE_SECONDS);
-        assert_eq!(old.bubble.mini_seconds, DEFAULT_MINI_SECONDS);
-        assert_eq!((DEFAULT_BUBBLE_SECONDS, DEFAULT_MINI_SECONDS), (3, 5));
-        assert_eq!(old.bubble.corner, BubbleCorner::TopLeft);
-        old.validate().unwrap();
-        let json = serde_json::to_value(&old).unwrap();
-        assert_eq!(json["bubble"]["bubbleSeconds"], 3);
-        assert_eq!(json["bubble"]["miniSeconds"], 5);
-        for (bubble, mini, ok) in [(1, 60, true), (15, 30, true), (0, 5, false), (3, 61, false)] {
-            let mut config = AssistantConfig::default();
-            config.bubble.bubble_seconds = bubble;
-            config.bubble.mini_seconds = mini;
-            assert_eq!(config.validate().is_ok(), ok, "{bubble} / {mini}");
-        }
-    }
-
-    /// 聊天小窗的大小（2026-11-28 玩家）：新字段，旧配置没有时是原来的样子（宽 360、最高 75%）；范围以外不收。
-    #[test]
-    fn mini_size_is_new_fields_defaulting_to_the_old_look() {
-        let old: AssistantConfig = serde_json::from_value(serde_json::json!({
-            "bubble": {"enabled": true, "corner": "bottom-right", "offsetY": 0, "alsoDanmaku": false, "miniSeconds": 8}
-        }))
-        .unwrap();
-        assert_eq!(old.bubble.mini_width, 360);
-        assert_eq!(old.bubble.mini_max_height_percent, 75);
-        assert_eq!(old.bubble.mini_seconds, 8);
-        old.validate().unwrap();
-        let json = serde_json::to_value(&old).unwrap();
-        assert_eq!(json["bubble"]["miniWidth"], 360);
-        assert_eq!(json["bubble"]["miniMaxHeightPercent"], 75);
-        for (width, percent, ok) in [
-            (280, 30, true),
-            (640, 95, true),
-            (540, 90, true),
-            (279, 75, false),
-            (641, 75, false),
-            (360, 29, false),
-            (360, 96, false),
-        ] {
-            let mut config = AssistantConfig::default();
-            config.bubble.mini_width = width;
-            config.bubble.mini_max_height_percent = percent;
-            assert_eq!(config.validate().is_ok(), ok, "{width} / {percent}");
         }
     }
 }

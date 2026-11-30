@@ -897,7 +897,7 @@ test("settings 交互 → 悬浮窗: show, pop up the mini chat for pushes, how 
       floatingSettings: {
         settings, calls,
         async dragged(position: unknown) {
-          merge(settings, { assistant: { bubble: { position } } });
+          merge(settings, { output: { bubble: { position } } });
           await emit("kotone://settings-changed", structuredClone(settings));
         },
       },
@@ -915,7 +915,7 @@ test("settings 交互 → 悬浮窗: show, pop up the mini chat for pushes, how 
     }, { shouldMockEvents: true });
     await import("/src/main.ts");
   });
-  type Stored = { assistant: { bubble: Record<string, unknown> }; agent: { autoCards: Record<string, unknown> } };
+  type Stored = { output: { bubble: Record<string, unknown> }; agent: { autoCards: Record<string, unknown> } };
   const stored = () => page.evaluate(() => structuredClone((window as unknown as { floatingSettings: { settings: unknown } }).floatingSettings.settings) as Stored);
   await openSettingsTab(page, "reply");
   const section = page.locator("#bubble-settings");
@@ -932,8 +932,8 @@ test("settings 交互 → 悬浮窗: show, pop up the mini chat for pushes, how 
   await expect(page.getByTestId("bubble-reset")).toBeDisabled();
   await page.getByLabel("悬浮窗放在哪个角").click();
   await page.getByRole("option", { name: "左下角" }).click();
-  await expect.poll(async () => (await stored()).assistant.bubble.corner).toBe("bottom-left");
-  expect((await stored()).assistant.bubble).toMatchObject({ enabled: true, corner: "bottom-left", offsetY: 0, alsoDanmaku: false });
+  await expect.poll(async () => (await stored()).output.bubble.corner).toBe("bottom-left");
+  expect((await stored()).output.bubble).toMatchObject({ enabled: true, corner: "bottom-left", offsetY: 0, alsoDanmaku: false });
   // 推送时弹出小窗：写 agent.autoCards.popup（旧的总开关原样带上）
   await page.getByTestId("push-popup").click();
   await expect.poll(async () => (await stored()).agent.autoCards).toEqual({ enabled: true, popup: false });
@@ -952,13 +952,13 @@ test("settings 交互 → 悬浮窗: show, pop up the mini chat for pushes, how 
   await page.getByTestId("bubble-stay").click();
   await expect(page.getByRole("option")).toHaveText(["2 秒", "3 秒（默认）", "5 秒", "8 秒", "10 秒", "15 秒"]);
   await page.getByRole("option", { name: "8 秒", exact: true }).click();
-  await expect.poll(async () => (await stored()).assistant.bubble.bubbleSeconds).toBe(8);
+  await expect.poll(async () => (await stored()).output.bubble.bubbleSeconds).toBe(8);
   await page.getByTestId("mini-stay").click();
   await expect(page.getByRole("option")).toHaveText(["3 秒", "5 秒（默认）", "8 秒", "10 秒", "15 秒", "30 秒"]);
   await page.getByRole("option", { name: "3 秒", exact: true }).click();
-  await expect.poll(async () => (await stored()).assistant.bubble.miniSeconds).toBe(3);
+  await expect.poll(async () => (await stored()).output.bubble.miniSeconds).toBe(3);
   await expect(page.getByTestId("mini-stay")).toHaveText("3 秒");
-  expect((await stored()).assistant.bubble).toMatchObject({ enabled: true, bubbleSeconds: 8, miniSeconds: 3 });
+  expect((await stored()).output.bubble).toMatchObject({ enabled: true, bubbleSeconds: 8, miniSeconds: 3 });
 
   // 小窗大小（2026-11-28 玩家：“可以允许用户设置小窗口的尺寸”）：宽度几档、最高占屏幕的百分比几档，旧设置没有时是默认
   // （360、75%），“恢复默认”默认时是灰的；改了以后能点，两项一起改回去
@@ -969,18 +969,18 @@ test("settings 交互 → 悬浮窗: show, pop up the mini chat for pushes, how 
   await page.getByTestId("mini-width").click();
   await expect(page.getByRole("option")).toHaveText(["窄（320）", "默认（360）", "宽（420）", "更宽（480）", "最宽（540）"]);
   await page.getByRole("option", { name: "更宽（480）" }).click();
-  await expect.poll(async () => (await stored()).assistant.bubble.miniWidth).toBe(480);
+  await expect.poll(async () => (await stored()).output.bubble.miniWidth).toBe(480);
   await page.getByTestId("mini-height").click();
   await expect(page.getByRole("option")).toHaveText(["屏幕的 40%", "屏幕的 55%", "屏幕的 75%（默认）", "屏幕的 90%"]);
   await page.getByRole("option", { name: "屏幕的 90%" }).click();
-  await expect.poll(async () => (await stored()).assistant.bubble.miniMaxHeightPercent).toBe(90);
+  await expect.poll(async () => (await stored()).output.bubble.miniMaxHeightPercent).toBe(90);
   await expect(page.getByTestId("mini-size-reset")).toBeEnabled();
   await page.getByTestId("mini-size-reset").click();
-  await expect.poll(async () => (await stored()).assistant.bubble).toMatchObject({ miniWidth: 360, miniMaxHeightPercent: 75 });
+  await expect.poll(async () => (await stored()).output.bubble).toMatchObject({ miniWidth: 360, miniMaxHeightPercent: 75 });
   await expect(page.getByTestId("mini-size-reset")).toBeDisabled();
   // 她照玩家的话设成了别的值：也列出来
-  await page.evaluate(() => (window as unknown as { floatingSettings: { dragged(p: unknown): Promise<void>; settings: { assistant: { bubble: Record<string, unknown> } } } })
-    .floatingSettings.settings.assistant.bubble.miniWidth = 400);
+  await page.evaluate(() => (window as unknown as { floatingSettings: { dragged(p: unknown): Promise<void>; settings: { output: { bubble: Record<string, unknown> } } } })
+    .floatingSettings.settings.output.bubble.miniWidth = 400);
   await page.evaluate(() => (window as unknown as { floatingSettings: { dragged(p: unknown): Promise<void> } }).floatingSettings.dragged(null));
   await expect(page.getByTestId("mini-width")).toHaveText("自定义（400）");
   await page.getByTestId("bubble-enabled").click();
@@ -995,7 +995,7 @@ test("settings 交互 → 悬浮窗: show, pop up the mini chat for pushes, how 
   await page.getByTestId("bubble-enabled").scrollIntoViewIfNeeded();
   await screenshot(page, { path: shot("floating-settings") });
   await page.getByTestId("bubble-reset").click();
-  await expect.poll(async () => (await stored()).assistant.bubble.position ?? null).toBeNull();
+  await expect.poll(async () => (await stored()).output.bubble.position ?? null).toBeNull();
   await expect(page.getByTestId("bubble-reset")).toBeDisabled();
   expect(await page.evaluate(() => (window as unknown as { floatingSettings: { calls: string[] } }).floatingSettings.calls)).toContain("floating_reposition");
 });

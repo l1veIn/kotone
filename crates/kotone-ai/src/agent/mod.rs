@@ -131,6 +131,44 @@ pub enum Message {
     },
 }
 
+/// 卡片落进会话（ADR 061 输出 `card`，纯逻辑在 `kotone_core::output::card`）：卡片那条是带 `push`（或旧的 `card`）的
+/// Notice，给她的那句是来源 `auto-card` 的用户消息。
+impl kotone_core::output::card::Entry for Message {
+    fn card(&self) -> Option<kotone_core::output::card::CardRef<'_>> {
+        let Message::Notice {
+            at_ms, push, card, ..
+        } = self
+        else {
+            return None;
+        };
+        let (record, legacy) = match (push, card) {
+            (Some(push), _) => (push, false),
+            (None, Some(card)) => (card, true),
+            (None, None) => return None,
+        };
+        Some(kotone_core::output::card::CardRef {
+            at_ms: *at_ms,
+            record,
+            legacy,
+        })
+    }
+
+    fn note_at(&self) -> Option<u64> {
+        match self {
+            Message::User { source, at_ms, .. } if source == kotone_core::output::card::SOURCE => {
+                Some(*at_ms)
+            }
+            _ => None,
+        }
+    }
+
+    fn set_note_at(&mut self, at: u64) {
+        if let Message::User { at_ms, .. } = self {
+            *at_ms = at;
+        }
+    }
+}
+
 impl Message {
     pub fn user(text: impl Into<String>) -> Self {
         Self::User {

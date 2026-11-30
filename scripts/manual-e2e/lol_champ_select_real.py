@@ -253,7 +253,8 @@ def main():
         json.dump({"ui": {"firstRunCompleted": True}, "adminPromptDismissed": True, "toolService": {"enabled": True},
                    "hotkey": {"key": "F24", "mode": "toggle"}, "runtimeToggleHotkey": "", "automationStopHotkey": "",
                    "assistant": {"hotkey": "", "callHotkeyDefaulted": True, "speechVolume": 0,
-                                 "wake": {"enabled": False}, "bubble": {"enabled": False}},
+                                 "wake": {"enabled": False}},
+                   "output": {"bubble": {"enabled": False}},
                    # 推送不弹悬浮窗的小窗：玩家可能正在用这台电脑
                    "agent": {"autoCards": {"popup": False},
                              "permissions": {"mode": "allow-all", "rules": lt.DENIED}},

@@ -49,6 +49,9 @@ VOICE_FIELDS = (
 REMINDER_FIELDS = ("hotkey", "interactionMode", "connectionId", "defaultDelivery", "speechEngine")
 # 提醒助手退掉以后（ADR 052）：0.2 读取时清掉还没启用她的用户的旧提醒助手键和连接，启用过她的换成她自己的
 RETIRED_FIELDS = ("hotkey", "connectionId")
+# ADR 061 第 5 期以后输出设置（回答方式、弹幕的样子、悬浮窗）在 output.*：新版本存过配置后降回 0.1.x，这几项回到旧版的默认，
+# 降级不保留，见 ADR 072（不保证降级）。降级那两段免检；上面只比得到回答方式，弹幕、悬浮窗本来就不比。
+OUTPUT_FIELDS = ("defaultDelivery",)
 MODES = {"push-to-talk", "dictation", "one-shot", "solo"}
 KEY = "lowerSpeakerVolumeWhileListening"
 
@@ -139,15 +142,23 @@ def read(probe, home, command="persist"):
                                   env={**os.environ, "KOTONE_HOME": str(home)})
     return json.loads(out)
 
-def require_same(a, b, retired=False):
+def require_same(a, b, retired=False, downgraded=False):
     for field in VOICE_FIELDS:
         if a.get(field) != b.get(field):
             raise AssertionError(f"voice setting changed: {field}")
     for field in REMINDER_FIELDS:
         if retired and field in RETIRED_FIELDS:
             continue
-        if a.get("assistant", {}).get(field) != b.get("assistant", {}).get(field):
+        if downgraded and field in OUTPUT_FIELDS:
+            continue
+        if reminder_field(a, field) != reminder_field(b, field):
             raise AssertionError(f"legacy reminder setting changed: {field}")
+
+def reminder_field(settings, field):
+    # 回答方式挪到了 output.defaultDelivery（ADR 061 第 5 期）：新版本读旧配置时照旧位置的值迁过去
+    if field == "defaultDelivery" and "output" in settings:
+        return settings["output"].get(field)
+    return settings.get("assistant", {}).get(field)
 
 def exercise(home, old, maint, new):
     baseline = read(old, home)["settings"]
@@ -189,10 +200,10 @@ def exercise(home, old, maint, new):
             assert opted["assistant"]["connectionId"] == "isolated-companion-connection"
             assert "companionBindings" not in opted["assistant"]
         downgraded = read(maint, case)
-        require_same(baseline, downgraded["settings"], retired=True)
+        require_same(baseline, downgraded["settings"], retired=True, downgraded=True)
         assert downgraded["settings"][KEY] is True
         assert downgraded["profiles"].count("dota2") == expected
-        require_same(baseline, read(old, case, "inspect")["settings"], retired=True)
+        require_same(baseline, read(old, case, "inspect")["settings"], retired=True, downgraded=True)
 
 def main():
     if os.name != "nt":

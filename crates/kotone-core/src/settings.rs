@@ -108,9 +108,13 @@ pub struct Settings {
     /// 诊断记录（流程事件）；默认开启。关闭后不再写入 events.jsonl。
     #[serde(default)]
     pub diagnostics: DiagnosticsConfig,
-    /// 独立语音助手入口、AI 连接和提醒呈现偏好。
+    /// 独立语音助手入口、AI 连接、声音。
     #[serde(default)]
     pub assistant: crate::assistant::AssistantConfig,
+    /// 输出的设置（ADR 061 第 5 期）：回答方式、弹幕的样子、悬浮窗。以前在 `assistant.*`，读旧配置时迁过来
+    /// （[`crate::upgrade::move_output_settings`]）。
+    #[serde(default)]
+    pub output: crate::output::settings::OutputConfig,
     /// 内置 Agent（琴音）：权限模式与规则、不交给 AI 的已保存自动化。新字段，缺省 = 默认规则。
     #[serde(default)]
     pub agent: crate::agent::AgentConfig,
@@ -554,6 +558,7 @@ impl Default for Settings {
             connections: Vec::new(),
             diagnostics: DiagnosticsConfig::default(),
             assistant: crate::assistant::AssistantConfig::default(),
+            output: Default::default(),
             agent: crate::agent::AgentConfig::default(),
             tool_service: ToolServiceConfig::default(),
             ocr: OcrConfig::default(),
@@ -917,6 +922,8 @@ pub fn load_from_with_diagnostic(path: &Path) -> SettingsLoadResult {
     migrate_call_mode_json(&mut user);
     migrate_plugins_json(&mut user);
     crate::hotkey_bindings::migrate_hotkeys_json(&mut user);
+    // 输出设置从 `assistant.*` 挪到 `output.*`（ADR 061 第 5 期）：旧位置的值迁过来
+    crate::upgrade::move_output_settings(&mut user);
     merge_json(&mut merged, &user);
     let mut settings: Settings = match serde_json::from_value(merged) {
         Ok(settings) => settings,
@@ -1853,8 +1860,9 @@ mod tests {
             old.assistant.speech_engine,
             crate::assistant::SpeechEngine::Kokoro
         );
+        // 回答方式挪到了 output.defaultDelivery（ADR 061 第 5 期）：旧位置的值迁过来
         assert_eq!(
-            old.assistant.default_delivery,
+            old.output.default_delivery,
             vec![crate::reminders::DeliveryKind::Danmaku]
         );
         assert!(old.lower_speaker_volume_while_listening);

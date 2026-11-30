@@ -1,6 +1,6 @@
 <script lang="ts">
   // 「琴音 → 交互 → 悬浮窗」（ADR 043 D6）：游戏所在屏幕上的悬浮窗——她的气泡、插件推送的一行和小窗。原来的“气泡”一节和
-  // “推送时弹出消息提示”（ADR 039 D4）并到了这里。设置在 config.json `assistant.bubble`（显示悬浮窗、气泡 / 小窗停留几秒、
+  // “推送时弹出消息提示”（ADR 039 D4）并到了这里。设置在 config.json `output.bubble`（ADR 061 第 5 期从 `assistant.bubble` 挪过来；显示悬浮窗、气泡 / 小窗停留几秒、
   // 没拖过时的角和离边距离、拖到的位置、回答同时用弹幕）和 `agent.autoCards.popup`（推送时弹出小窗；写的时候 `enabled`
   // 原样带上，不动旧值）。每条推送的开关在插件页的「设置 → 推送」。
   // rc.14 试玩：“右下角持续时间，这个一定要做成设置可以调整，甚至可以关闭”——停留时间和两个开关放在一起（“显示悬浮窗”
@@ -20,7 +20,7 @@
   import { m } from "$lib/paraglide/messages.js";
   import type { BubbleConfig } from "../../../../lib/ipc";
 
-  const bubble = $derived<BubbleConfig>($settingsStore?.assistant?.bubble ?? {
+  const bubble = $derived<BubbleConfig>($settingsStore?.output?.bubble ?? {
     enabled: true, corner: "bottom-right", offsetY: 0, alsoDanmaku: false,
   });
   const pushes = $derived({ enabled: true, popup: true, ...($settingsStore?.agent?.autoCards ?? {}) });
@@ -79,7 +79,7 @@
 
   /** 只写改了的那几项（拖到的位置这类后端写的不带上，免得盖掉）。 */
   async function save(patch: Partial<BubbleConfig>, message: string) {
-    await patchSettings({ assistant: { bubble: patch } }, message);
+    await patchSettings({ output: { bubble: patch } }, message);
   }
 
   async function savePopup(popup: boolean) {
@@ -87,7 +87,7 @@
   }
 
   async function reset() {
-    await patchSettings({ assistant: { bubble: { position: null } } }, m.companion_bubble_reset_done());
+    await patchSettings({ output: { bubble: { position: null } } }, m.companion_bubble_reset_done());
     await floatingReposition().catch(() => {});
   }
 

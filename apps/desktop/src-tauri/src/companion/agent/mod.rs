@@ -19,7 +19,7 @@ mod context;
 mod exec_tools;
 mod host;
 pub(crate) use host::ask_for_external_agent;
-mod push;
+mod cards;
 mod relay;
 mod subagents;
 mod turn;
@@ -30,13 +30,13 @@ mod when_free;
 mod test_util;
 
 use browser_tools::*;
+pub use cards::*;
 pub use commands::*;
 /// 她真正拿到的清单：能力目录的快照测试（ADR 058）、「设置 → 权限」的总表（ADR 059 第 3 期）都照它算。
 pub(crate) use context::her_catalog;
 use context::*;
 use exec_tools::*;
 use host::*;
-pub use push::*;
 pub use relay::ask_from_automation;
 use relay::*;
 pub use subagents::*;
@@ -236,6 +236,11 @@ fn runtime(app: &AppHandle) -> Result<tauri::State<'_, AgentRuntime>, String> {
 
 fn store(app: &AppHandle) -> Result<Arc<ConversationStore>, String> {
     runtime(app)?.conversation_store()
+}
+
+/// 当前会话是哪一段（对话存储的 `index.current`；新开、还没说第一句时 None）。给地基的当前会话（`foundation::session`）。
+pub fn current_conversation(app: &AppHandle) -> Option<String> {
+    store(app).ok()?.current()
 }
 
 fn settings(app: &AppHandle) -> kotone_core::settings::Settings {

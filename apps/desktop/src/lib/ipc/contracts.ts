@@ -155,6 +155,8 @@ export interface Settings {
   /** 诊断记录（流程事件）；默认开启 */
   diagnostics: DiagnosticsConfig;
   assistant: AssistantConfig;
+  /** 输出的设置（ADR 061 第 5 期从 assistant 挪过来）：回答方式、弹幕的样子、悬浮窗。 */
+  output: OutputConfig;
   /** 本机 Agent 工具服务开关；桌面端启动时读取，默认关闭（docs/tool-service.md） */
   toolService: ToolServiceConfig;
   /** 当前 OCR 模型（统一模型清单 category=ocr；空 = 自动选第一个已安装的本地模型） */
@@ -234,7 +236,6 @@ export interface AssistantConfig {
   callHotkeyRevision?: number;
   /** 0.1.x 提醒助手热键的说话方式；提醒助手退掉了（ADR 052），只为旧版本能读保留，界面不用。 */
   interactionMode: AssistantInteractionMode;
-  defaultDelivery: ("voice" | "danmaku")[];
   voiceId: string;
   speechVolume: number;
   speechRate: number;
@@ -247,8 +248,6 @@ export interface AssistantConfig {
   ttsModelId?: string;
   /** 语音唤醒（ADR 017；新字段，旧配置没有）。 */
   wake?: WakeConfig;
-  /** 琴音的对话气泡（0.2.0 新字段，旧配置没有）。 */
-  bubble?: BubbleConfig;
   /** 说一句就走 / 录音笔里她问了一句（以问号结尾）以后再听几秒，0 = 不再听（ADR 029 §五、ADR 033 2026-11-26 修订；缺省 8）。 */
   followUpSeconds?: number;
   /** 通话多久没人说话挂断，0 = 不通话（旧写法，按说一句就走）（ADR 033 新字段，旧配置没有 = 30）。 */
@@ -258,17 +257,29 @@ export interface AssistantConfig {
   /** 呼叫以后怎么听（ADR 033 2026-11-26 修订；新字段，旧配置没有 = one-shot 说一句就走）。 */
   callMode?: CallMode;
   kokoroVoiceId: string;
-  danmakuDurationMs: number;
-  danmakuSpeedPxPerSec: number;
-  danmakuFontSize: number;
-  /** 距当前屏幕顶部的逻辑/CSS像素；实际呈现会限制在屏幕内。 */
-  danmakuTopOffsetPx: number;
-  danmakuColor: string;
-  danmakuEmote: "none" | "hello" | "cheering" | "pointing" | "amazed";
   /** 请求去向：companion 为 Kotone 陪玩（默认；旧值 reminders 视同 companion）；agent 原文转交外部 Agent（需开启工具服务）。 */
   route?: "reminders" | "companion" | "agent";
   /** 陪玩：快捷消息、帮忙打字是否自动发送、AI 连接的测试结果（只用于显示） */
   companion: CompanionConfig;
+}
+
+/** 输出的设置（config.json `output`，ADR 061 第 5 期从 `assistant.*` 挪过来；界面照旧在角色页「交互」）。 */
+export interface OutputConfig {
+  /** 回答方式：提醒和她的回答没说用语音还是弹幕时用的方式。 */
+  defaultDelivery: ("voice" | "danmaku")[];
+  /** 弹幕的样子。 */
+  danmaku: DanmakuConfig;
+  /** 悬浮窗。 */
+  bubble: BubbleConfig;
+}
+
+export interface DanmakuConfig {
+  speedPxPerSec: number;
+  fontSize: number;
+  /** 距当前屏幕顶部的逻辑/CSS像素；实际呈现会限制在屏幕内。 */
+  topOffsetPx: number;
+  color: string;
+  emote: "none" | "hello" | "cheering" | "pointing" | "amazed";
 }
 
 /** 快捷指令（字段名沿用快捷消息，最多 8 条）：按下热键，要么等于替用户说了 text（交给 AI），
@@ -350,7 +361,7 @@ export interface AgentConfig {
 /** 语音唤醒设置（config.json `assistant.wake`）。 */
 export type BubbleCorner = "bottom-right" | "bottom-left" | "top-right" | "top-left";
 
-/** 悬浮窗（ADR 043 D6；字段名是只有对话气泡时起的，`assistant.bubble`）。 */
+/** 悬浮窗（ADR 043 D6；`output.bubble`，字段名是只有对话气泡时起的）。 */
 export interface BubbleConfig {
   /** 显示悬浮窗 */
   enabled: boolean;

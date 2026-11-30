@@ -14,7 +14,7 @@
 //! 发给模型的前缀（测试：更新前后 DeepSeek 请求体前面的每一条逐字节不变）。
 //!
 //! **带 `alert` 的更新挪到对话最后**（D5 修订，2026-11-27，[`Decision::Move`]、[`apply_move`]）：原地改在它最早那条的位置，
-//! 悬浮窗弹出来定位到它就跳回开局附近；所以从原处拿掉那条和跟着它的那句（[`take_push`]），用新内容、新时间追加在末尾，
+//! 悬浮窗弹出来定位到它就跳回开局附近；所以从原处拿掉那条和跟着它的那句（`kotone_core::output::card::take_card`），用新内容、新时间追加在末尾，
 //! 同一个 `插件:key` 仍然只有一条。给她的那句一组只留一句、最新的：这次带了就是这次的，没带就把原来那句挪过来。
 //! 没有那句的（阵亡时对面的装备）发给模型的一个字节都不变；有那句的，从那里起前缀变了（只是那一次的缓存，不另外处理）。
 //! 推送那条的 `at_ms` 就是它在对话里那个位置的时间：原地改不变，挪到最后换成新的（界面靠它认出挪了）。
@@ -30,27 +30,24 @@
 //! 排到最后。排着的存一份在盘上（[`Desk::restore`]），Kotone 退出了下次启动接着记；记进对话连着失败
 //! [`MAX_FAILURES`] 次就放弃。
 //!
-//! 桌面端（`apps/desktop/src-tauri/src/companion/agent/push.rs`、`when_free.rs`）管开关、存盘、界面事件、悬浮窗和语音。
-
-use std::collections::VecDeque;
+//! 桌面端（`apps/desktop/src-tauri/src/companion/agent/cards.rs`、`when_free.rs`）管开关、存盘、界面事件、悬浮窗和语音。
 
 use kotone_ai::agent::{Attachment, Message};
 use kotone_plugin_api::push::clip;
 use kotone_plugin_api::{Push, PushSpec};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-/// 给模型的那条用户消息的来源（界面不显示它；对话标题也不拿它）。存盘的值，名字是只有自动卡片时起的，不改。
-pub const SOURCE: &str = "auto-card";
-/// 记住最近多少条推送的内容和对话。
-pub const REMEMBER: usize = 256;
-/// 排着的一组记进对话连着失败（读写对话出错，不算“她在忙”）几次就放弃。
-pub const MAX_FAILURES: u32 = 5;
+// 卡片落进会话的纯逻辑（同一个 key 原地更新、带提醒的挪到最后、她忙时排着）挪到了地基的输出（ADR 061 第 5 期，
+// `kotone_core::output::card`）；这里接着用原来的名字。
+pub use kotone_core::output::card::{
+    apply_move, apply_replace, card_id as push_id, content_hash, decide, find, id, pick, Decision,
+    Record, MAX_FAILURES, REMEMBER, SOURCE,
+};
 
-/// 一条推送的标识：插件 + key（key 前后的空白不算）。
-pub fn id(plugin: &str, key: &str) -> String {
-    format!("{plugin}:{}", key.trim())
-}
+/// 记住的推送和“排着”的消息（[`kotone_core::output::card::Desk`]，对话里的消息是 [`Message`]）。
+pub type Desk = kotone_core::output::card::Desk<Message>;
+/// 等这一轮结束再记进对话的一组消息（[`kotone_core::output::card::Held`]）。
+pub type Held = kotone_core::output::card::Held<Message>;
 
 /// Notice 里 `push` 的形状（界面 `agent.ts` 的 `PushRecord`，悬浮窗也用它）：
 ///
@@ -154,358 +151,6 @@ pub fn legacy_card_of(message: &Message) -> Option<&Value> {
         Message::Notice { card, .. } => card.as_ref(),
         _ => None,
     }
-}
-
-/// 一条推送消息（新的，或旧的自动卡片）的标识（[`id`]）；不是时 None。
-pub fn push_id(message: &Message) -> Option<String> {
-    let value = push_of(message).or_else(|| legacy_card_of(message))?;
-    Some(id(value["plugin"].as_str()?, value["key"].as_str()?))
-}
-
-/// 这些消息里最后一条标识是 `id` 的推送（Kotone 重启以后去对话里找）。
-pub fn find<'a>(messages: &'a [Message], id: &str) -> Option<&'a Message> {
-    messages
-        .iter()
-        .rev()
-        .find(|m| push_id(m).as_deref() == Some(id))
-}
-
-/// 内容的指纹：比“同一个 key 这次和上次一样不一样”（[`decide`]）。算的是 `trigger`、卡片、一行、语音的说法，不算插件名、
-/// 这次说的哪句（轮着用）、更新时间。FNV-1a（照 <http://www.isthe.com/chongo/tech/comp/fnv/>，公有领域）：
-/// 换 Rust 版本也不变，存进对话的内容重启后算出来的还是同一个。
-pub fn content_hash(record: &Value) -> u64 {
-    let content = json!({
-        "trigger": record["trigger"],
-        "card": record["card"],
-        "line": record["line"],
-        "voice": record["voice"],
-    });
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in serde_json::to_string(&content).unwrap_or_default().bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
-}
-
-/// 几个说法轮着用：这一条推送第 `n` 次开口说哪句。
-pub fn pick(variants: &[String], n: usize) -> &str {
-    if variants.is_empty() {
-        ""
-    } else {
-        &variants[n % variants.len()]
-    }
-}
-
-/// 宿主记住的一条推送：最后一次的内容、在哪段对话。
-#[derive(Debug, Clone, PartialEq)]
-pub struct Record {
-    pub conversation: String,
-    /// Notice 的 `at_ms`（第一次推的时间，原地更新时不变；挪到最后以后是挪的那一刻）。
-    pub at_ms: u64,
-    /// [`content_hash`]。
-    pub hash: u64,
-    /// 语音的说法：更新时说法没变就不再说（结论没变不重复，ADR 043 D7）。
-    pub voice: Vec<String>,
-    /// 上次说的那句（这次说法没变时记录里照旧写它）。
-    pub said: String,
-    /// 旧的自动卡片（rc.9 写的）：当作发过，不再改它。
-    pub legacy: bool,
-}
-
-impl Record {
-    /// 从对话里的一条推送消息（或旧的自动卡片）认出来（Kotone 重启以后）。
-    pub fn of(conversation: &str, message: &Message) -> Option<Self> {
-        let Message::Notice { at_ms, .. } = message else {
-            return None;
-        };
-        if let Some(push) = push_of(message) {
-            return Some(Self {
-                conversation: conversation.to_string(),
-                at_ms: *at_ms,
-                hash: content_hash(push),
-                voice: serde_json::from_value(push["voice"].clone()).unwrap_or_default(),
-                said: push["said"].as_str().unwrap_or_default().to_string(),
-                legacy: false,
-            });
-        }
-        legacy_card_of(message).map(|_| Self {
-            conversation: conversation.to_string(),
-            at_ms: *at_ms,
-            hash: 0,
-            voice: Vec::new(),
-            said: String::new(),
-            legacy: true,
-        })
-    }
-}
-
-/// 来一条推送时怎么办（开关由宿主先查过）。
-#[derive(Debug, Clone, PartialEq)]
-pub enum Decision {
-    /// 这个 key 第一次推：追加一条新的。
-    Post,
-    /// 同一个 key、内容变了、不带 `alert`：原地改上一次那条（`Record` 是上一次的），位置不动、哪里都不滚过去。
-    Update(Record),
-    /// 同一个 key、内容变了、带 `alert`（插件要提醒玩家）：挪到那段对话的最后（[`apply_move`]，D5 修订）。
-    Move(Record),
-    /// 同一个 key、内容一样（或者是旧的自动卡片）：什么都不做。
-    Unchanged,
-}
-
-/// 照上一次的记录（内存里的，或重启后从对话里认出来的）、这次内容的指纹和带没带 `alert` 决定。
-pub fn decide(previous: Option<Record>, hash: u64, alert: bool) -> Decision {
-    match previous {
-        None => Decision::Post,
-        Some(r) if r.legacy || r.hash == hash => Decision::Unchanged,
-        Some(r) if alert => Decision::Move(r),
-        Some(r) => Decision::Update(r),
-    }
-}
-
-/// 等这一轮结束再记进对话的一组消息。会存到盘上（桌面端 `agent/auto-cards-held.json`）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Held {
-    pub conversation: String,
-    pub messages: Vec<Message>,
-    /// 记进对话已经连着失败了几次（[`Desk::failed`]）。
-    #[serde(default)]
-    pub failures: u32,
-    /// 原地更新（ADR 043 D5）：`messages` 里那条推送换掉对话里同一个标识的那条（找不到就追加），不是追加在末尾。
-    /// 旧版本读到会当成追加（多出一张，不丢）。
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub replace: bool,
-    /// 挪到最后（D5 修订，[`apply_move`]）：从对话里拿掉同一个标识的那条和跟着它的那句，`messages`（推送那条 + 最多一句）
-    /// 接在末尾。旧版本读到会当成追加（多出一张，不丢）。
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub moved: bool,
-}
-
-/// 记住的推送和“排着”的消息。桌面端全进程一份。
-#[derive(Debug, Default)]
-pub struct Desk {
-    records: VecDeque<(String, Record)>,
-    held: Vec<Held>,
-}
-
-impl Desk {
-    /// 内存里记着的这条推送（Kotone 重启以后是空的，要去对话里找）。
-    pub fn record(&self, id: &str) -> Option<&Record> {
-        self.records.iter().find(|(i, _)| i == id).map(|(_, r)| r)
-    }
-
-    /// 记下这条推送最后一次的内容和对话（最近的放最后；满了先忘最早的）。
-    pub fn remember(&mut self, id: String, record: Record) {
-        self.records.retain(|(i, _)| *i != id);
-        if self.records.len() >= REMEMBER {
-            self.records.pop_front();
-        }
-        self.records.push_back((id, record));
-    }
-
-    /// 忘掉这条（记进对话失败、那段对话没了）：下次同一个 key 当成新的。
-    pub fn forget(&mut self, id: &str) {
-        self.records.retain(|(i, _)| i != id);
-    }
-
-    /// 启动时接上盘上存着的（上次 Kotone 退出时还没记进对话的），里面的推送也记上。
-    pub fn restore(&mut self, held: Vec<Held>) {
-        for h in &held {
-            for m in &h.messages {
-                if let (Some(id), Some(record)) = (push_id(m), Record::of(&h.conversation, m)) {
-                    self.remember(id, record);
-                }
-            }
-        }
-        let newer = std::mem::replace(&mut self.held, held);
-        self.held.extend(newer);
-    }
-
-    /// 她不空：先排着，这一轮结束再记进对话。
-    pub fn hold(&mut self, conversation: &str, messages: Vec<Message>) {
-        self.held.push(Held {
-            conversation: conversation.to_string(),
-            messages,
-            failures: 0,
-            replace: false,
-            moved: false,
-        });
-    }
-
-    /// 已经记进对话的那条推送要原地更新，但那段对话正在跑一轮：排着，这一轮结束再改。同一条排着的更新只留最新的。
-    pub fn hold_replace(&mut self, conversation: &str, notice: Message) {
-        if self.update_held(&notice) {
-            return;
-        }
-        self.held.push(Held {
-            conversation: conversation.to_string(),
-            messages: vec![notice],
-            failures: 0,
-            replace: true,
-            moved: false,
-        });
-    }
-
-    /// 带提醒的更新要挪到对话最后（D5 修订），但现在记不了（那段对话在跑一轮，或者前面还排着别的）：排着，照先后再挪。
-    /// `moved` 是推送那条（新内容、新时间）+ 这次带的那句（有才有）。这一条已经排着的被这次的换掉，排到最后：
-    /// 还没记进对话的新推送从它那一组里拿掉，这一组照旧是追加（记进去就在最后，跟着它的那句一起换过来）；排着的原地更新、
-    /// 排着的挪动直接作废，换成一个“挪到最后”（这一轮结束时从对话里拿掉原来那条再接上）。
-    pub fn hold_move(&mut self, conversation: &str, moved: Vec<Message>) {
-        let id = moved.first().and_then(push_id);
-        let mut in_conversation = true;
-        let mut removed = Vec::new();
-        if let Some(id) = &id {
-            let found = self.held.iter().position(|h| {
-                h.messages
-                    .iter()
-                    .any(|m| push_id(m).as_deref() == Some(id.as_str()))
-            });
-            if let Some(i) = found {
-                let h = &mut self.held[i];
-                if h.replace || h.moved {
-                    removed = std::mem::take(&mut h.messages);
-                } else {
-                    removed = take_push(&mut h.messages, id).unwrap_or_default();
-                    in_conversation = false;
-                }
-                if h.messages.is_empty() {
-                    self.held.remove(i);
-                }
-            }
-        }
-        self.held.push(Held {
-            conversation: conversation.to_string(),
-            messages: regroup(&moved, &removed),
-            failures: 0,
-            replace: false,
-            moved: in_conversation,
-        });
-    }
-
-    /// 这条推送（标识 `id`）还排着（没记进对话的新推送、排着的原地更新或挪动）。
-    pub fn is_held(&self, id: &str) -> bool {
-        self.held
-            .iter()
-            .any(|h| h.messages.iter().any(|m| push_id(m).as_deref() == Some(id)))
-    }
-
-    /// 这条推送还排着（没记进对话，或者排着一个更新）：直接换掉排着的那条，返回 true。
-    pub fn update_held(&mut self, notice: &Message) -> bool {
-        let Some(id) = push_id(notice) else {
-            return false;
-        };
-        for h in &mut self.held {
-            if let Some(m) = h
-                .messages
-                .iter_mut()
-                .find(|m| push_id(m).as_deref() == Some(id.as_str()))
-            {
-                *m = notice.clone();
-                return true;
-            }
-        }
-        false
-    }
-
-    /// 取出来还没记成的放回去，排在取出以后新压进来的前面（保持来的先后）。
-    pub fn put_back(&mut self, held: Vec<Held>) {
-        let newer = std::mem::replace(&mut self.held, held);
-        self.held.extend(newer);
-    }
-
-    /// 记进对话失败了一次（读写对话出错）：没到 [`MAX_FAILURES`] 次就返回它（放回去下次再试），到了就放弃，
-    /// 返回 None（调用方记一次日志）。
-    pub fn failed(mut held: Held) -> Option<Held> {
-        held.failures += 1;
-        (held.failures < MAX_FAILURES).then_some(held)
-    }
-
-    /// 现在排着的（存盘用）。
-    pub fn held(&self) -> &[Held] {
-        &self.held
-    }
-
-    pub fn has_held(&self) -> bool {
-        !self.held.is_empty()
-    }
-
-    /// 某段对话里排着、还没记进对话的推送（还没记的新推送，和排着的更新、挪动）：给界面，重新读对话时照样显示——
-    /// 对话里已经有同一个标识、同一个时间的就原地换成这条；时间不一样（排着的挪动）就从原处拿掉，和没有的一样放在最后面。
-    pub fn held_pushes(&self, conversation: &str) -> Vec<Message> {
-        self.held
-            .iter()
-            .filter(|h| h.conversation == conversation)
-            .flat_map(|h| h.messages.iter().filter(|m| push_id(m).is_some()).cloned())
-            .collect()
-    }
-
-    /// 她空下来了：取走全部排着的（按来的先后）。
-    pub fn take(&mut self) -> Vec<Held> {
-        std::mem::take(&mut self.held)
-    }
-}
-
-/// 把一组排着的更新放进对话的消息里：换掉同一个标识的最后一条推送，找不到就追加（那一条不在了，也别丢掉更新）。
-pub fn apply_replace(messages: &mut Vec<Message>, notice: &Message) {
-    let id = push_id(notice);
-    match messages
-        .iter_mut()
-        .rev()
-        .find(|m| id.is_some() && push_id(m) == id)
-    {
-        Some(m) => *m = notice.clone(),
-        None => messages.push(notice.clone()),
-    }
-}
-
-/// 带提醒的更新挪到对话最后（D5 修订）：从 `messages` 里拿掉同一个标识的最后一条推送和跟着它的那句（[`take_push`]），
-/// 把 `moved`（推送那条 + 这次带的那句，有才有）接在末尾；这次没带那句、原来跟着一句的，那句跟着挪过来（[`regroup`]）。
-/// 找不到原来那条也照样接上（那一条不在了，也别丢掉更新）。返回找没找到。
-pub fn apply_move(messages: &mut Vec<Message>, moved: &[Message]) -> bool {
-    let removed = moved
-        .first()
-        .and_then(push_id)
-        .and_then(|id| take_push(messages, &id));
-    messages.extend(regroup(moved, removed.as_deref().unwrap_or_default()));
-    removed.is_some()
-}
-
-/// 跟着时间是 `at_ms` 的那条推送的那句：来源 [`SOURCE`]、时间一样的用户消息（[`note_message`] 和推送那条一起记进对话，
-/// 时间是同一个；更新时单独追加的那句时间不一样，不算跟着它）。
-fn is_note_of(message: &Message, at_ms: u64) -> bool {
-    matches!(message, Message::User { source, at_ms: at, .. } if source == SOURCE && *at == at_ms)
-}
-
-/// 从 `messages` 里拿掉标识是 `id` 的最后一条推送和紧跟着它的那句（[`is_note_of`]），返回拿掉的（推送那条在前）；
-/// 没有这条推送时什么都不动，返回 None。
-fn take_push(messages: &mut Vec<Message>, id: &str) -> Option<Vec<Message>> {
-    let at = messages
-        .iter()
-        .rposition(|m| push_id(m).as_deref() == Some(id))?;
-    let Message::Notice { at_ms, .. } = &messages[at] else {
-        return None;
-    };
-    let at_ms = *at_ms;
-    let mut end = at + 1;
-    while end < messages.len() && is_note_of(&messages[end], at_ms) {
-        end += 1;
-    }
-    Some(messages.drain(at..end).collect())
-}
-
-/// 挪到最后的那一组：这次的推送那条和这次带的那句；这次没带、原来跟着一句的（`removed` 里推送那条后面的），把那句挪过来，
-/// 时间换成推送那条的（下次还认得是跟着它的）。一组只留一句：这次带了就是这次的（更新了的要点），原来的不要了。
-fn regroup(moved: &[Message], removed: &[Message]) -> Vec<Message> {
-    let mut out = moved.to_vec();
-    if let ([Message::Notice { at_ms, .. }], [_, .., carried]) = (moved, removed) {
-        let mut carried = carried.clone();
-        if let Message::User { at_ms: at, .. } = &mut carried {
-            *at = *at_ms;
-            out.push(carried);
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -834,7 +479,7 @@ mod tests {
         assert_eq!(
             history
                 .iter()
-                .filter(|m| push_id(m).as_deref() == Some("lol:opening:42"))
+                .filter(|m| push_id(*m).as_deref() == Some("lol:opening:42"))
                 .count(),
             1,
             "只有一条"
@@ -972,7 +617,7 @@ mod tests {
             matches!(&last.messages[1], Message::User { at_ms: 2_000, .. }),
             "跟着它的那句换过来，时间换成新的"
         );
-        assert_eq!(desk.held_pushes("c-1").len(), 2);
+        assert_eq!(desk.held_cards("c-1").len(), 2);
 
         // 已经记进对话的：排着的原地更新换成挪动，再挪一次只留最新的
         let mut desk = Desk::default();
@@ -1026,8 +671,8 @@ mod tests {
         let mut desk = Desk::default();
         desk.hold("c-1", posted(&opening(), 1_000));
         assert!(desk.has_held());
-        assert_eq!(desk.held_pushes("c-1").len(), 1, "推送照样给界面显示");
-        assert!(desk.held_pushes("c-2").is_empty());
+        assert_eq!(desk.held_cards("c-1").len(), 1, "推送照样给界面显示");
+        assert!(desk.held_cards("c-2").is_empty());
         player_turn(&model, &mut history, "在吗").await;
         assert!(
             history.iter().all(|m| push_of(m).is_none()),
@@ -1145,7 +790,7 @@ mod tests {
                 Record::of("c", &posted(&opening(), 1)[0]).unwrap(),
             );
         }
-        assert_eq!(desk.records.len(), REMEMBER);
+        assert_eq!(desk.remembered(), REMEMBER);
         assert!(desk.record("lol:opening:42").is_none());
         desk.forget("lol:k5");
         assert!(desk.record("lol:k5").is_none());
@@ -1245,7 +890,7 @@ mod tests {
             std::slice::from_ref(&s2),
             "最新的为准"
         );
-        assert_eq!(desk.held_pushes("c-1"), [updated, s2.clone()]);
+        assert_eq!(desk.held_cards("c-1"), [updated, s2.clone()]);
 
         // 这一轮结束：原地换掉对话里那条，位置不动；找不到就追加
         let mut conversation = vec![

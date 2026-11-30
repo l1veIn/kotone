@@ -88,12 +88,13 @@ pub fn list_blocking(
         )),
         ModelCategory::Tts => {
             let installed = super::speech_models::get_speech_model_status(app.clone()).installed;
-            let system_error = app
-                .state::<crate::companion::assistant::AssistantRuntime>()
-                .system_speech_error();
+            let system_error = crate::foundation::output::voice::system_speech_error(app);
             Ok(kotone_tts::catalog::entries(
                 &kotone_tts::catalog::CatalogState {
-                    active: crate::companion::assistant::effective_engine(app, &settings.assistant),
+                    active: crate::foundation::output::voice::effective_engine(
+                        app,
+                        &settings.assistant,
+                    ),
                     kokoro_installed: installed,
                     system_error,
                     online: kotone_tts::online::OnlineKind::ALL
@@ -119,7 +120,7 @@ pub fn active_id(app: &AppHandle, category: ModelCategory) -> Option<String> {
             kotone_ocr::catalog::resolve_active(&settings, &models_root(&settings), verifier())
         }
         ModelCategory::Tts => Some(
-            kotone_tts::catalog::model_of(crate::companion::assistant::effective_engine(
+            kotone_tts::catalog::model_of(crate::foundation::output::voice::effective_engine(
                 app,
                 &settings.assistant,
             ))
@@ -307,7 +308,7 @@ pub fn delete(app: &AppHandle, category: ModelCategory, id: &str) -> Result<bool
             if id != kotone_tts::catalog::KOKORO_MODEL_ID {
                 return Err("系统语音无法删除".into());
             }
-            let _output = crate::companion::assistant::prepare_model_migration(app)?;
+            let _output = crate::foundation::output::voice::prepare_model_migration(app)?;
             let dir = kokoro_dir(&models_root(&settings_snapshot(app)));
             if dir.exists() {
                 std::fs::remove_dir_all(&dir)

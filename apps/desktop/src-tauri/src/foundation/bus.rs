@@ -20,7 +20,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::voice_timing;
-use crate::companion::{assistant, speech_screen};
+use crate::companion::speech_screen;
 use crate::*;
 
 /// 界面出口发的 Tauri 事件：表示“发生了一件事”的都是它（以前的 `kotone://game`、`kotone://hearing`……）。
@@ -172,7 +172,7 @@ fn maybe_play_feedback_sfx(app: &AppHandle, payload: &serde_json::Value) {
     let sfx = state.settings.read().unwrap().sound_feedback.clone();
     let (item, is_record) = match activity {
         "capture_started" => {
-            assistant::silence(app);
+            crate::foundation::output::voice::silence(app);
             if payload.pointer("/data/resumed").and_then(|v| v.as_bool()) == Some(true) {
                 return; // solo 逐句续录：只留发送音
             }

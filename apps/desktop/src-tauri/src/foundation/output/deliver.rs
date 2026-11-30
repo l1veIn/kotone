@@ -2,15 +2,16 @@
 //! 说的那一半排地基唯一的说话队列（[`super::speech`]），弹幕那一半用唯一的弹幕位置（[`super::danmaku`]）。
 //! 以前在 `companion/assistant.rs`（投递、插件的话、推送的语音、唤醒应答、试听）。
 //!
-//! 声音、音量、语速用外壳登记的 [`super::Voice`]（现在是当前角色、她的设置）；弹幕的样子、默认回答方式还在她的设置里
-//! （第 5 期挪到 `output.*`）。
+//! 声音用当前会话的角色的、音量语速照设置（[`super::voice`]）；弹幕的样子、默认回答方式照输出的设置 `output.*`（ADR 061
+//! 第 5 期从 `assistant.*` 挪过来）。
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kotone_core::assistant::{AssistantConfig, TtsEngine};
+use kotone_core::assistant::TtsEngine;
 use kotone_core::cancel::CancellationToken;
 use kotone_core::output::args::Say;
+use kotone_core::output::settings::{DanmakuConfig, OutputConfig};
 use kotone_core::output::{Offer, DEFAULT_URGENCY};
 use kotone_core::reminders::DeliveryKind;
 use kotone_core::speech::SpeechRequest;
@@ -18,7 +19,7 @@ use tauri::{AppHandle, Manager};
 
 use super::danmaku::{self, HideOnDrop, SlotGuard};
 use super::speech::{Granted, Said, SpeechRuntime, Turn, Unspoken};
-use super::Voice;
+use super::voice;
 
 /// 谁要说（决定在说话队列里排哪、能不能被掐掉、多久不用说了）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,35 +107,38 @@ pub fn source_of(caller: &kotone_core::catalog::Caller) -> String {
     }
 }
 
-fn config(app: &AppHandle) -> AssistantConfig {
+/// 输出的设置（`output.*`）。
+fn config(app: &AppHandle) -> OutputConfig {
     app.state::<crate::SharedState>()
         .settings
         .read()
         .unwrap()
-        .assistant
+        .output
         .clone()
 }
 
-/// 弹幕的样子（她的设置里那几项）。
-pub fn style(config: &AssistantConfig) -> danmaku::Style {
+/// 弹幕的样子（`output.danmaku`）。
+pub fn style(config: &DanmakuConfig) -> danmaku::Style {
     danmaku::Style {
-        speed_px_per_sec: config.danmaku_speed_px_per_sec,
-        font_size: config.danmaku_font_size,
-        top_offset_px: config.danmaku_top_offset_px,
-        color: config.danmaku_color.clone(),
-        emote: config.danmaku_emote.clone(),
+        speed_px_per_sec: config.speed_px_per_sec,
+        font_size: config.font_size,
+        top_offset_px: config.top_offset_px,
+        color: config.color.clone(),
+        emote: config.emote.clone(),
     }
+}
+
+/// 现在的弹幕样子。
+fn current_style(app: &AppHandle) -> danmaku::Style {
+    style(&config(app).danmaku)
 }
 
 fn runtime(app: &AppHandle) -> Result<Arc<SpeechRuntime>, String> {
     super::speech_runtime(app).ok_or_else(|| "说话队列不可用".to_string())
 }
 
-fn voice(app: &AppHandle) -> Result<Voice, String> {
-    super::voice(app).ok_or_else(|| "说话队列不可用".to_string())
-}
-
-/// 向玩家交付一段文字：说出来（排说话队列）和 / 或显示成弹幕，说不出来改弹幕。`kinds` 为空时用她设置里的默认回答方式。
+/// 向玩家交付一段文字：说出来（排说话队列）和 / 或显示成弹幕，说不出来改弹幕。`kinds` 为空时用默认回答方式
+/// （`output.defaultDelivery`）。
 /// future 被丢掉时（工具期限、服务关闭）语音停下、弹幕收起。
 pub async fn deliver(
     app: &AppHandle,
@@ -163,7 +167,7 @@ pub async fn deliver_with(
     if !use_voice {
         // 弹幕不排说话队列（它不出声）
         if delivery.contains(&DeliveryKind::Danmaku) {
-            danmaku::deliver(app, &text, &style(&config(app)), &cancel).await?;
+            danmaku::deliver(app, &text, &current_style(app), &cancel).await?;
         }
         return Ok(delivery);
     }
@@ -236,8 +240,7 @@ async fn speak_and_show(
     fallback_to_danmaku: bool,
     cancel: &CancellationToken,
 ) -> Result<(), String> {
-    let config = config(app);
-    let style = style(&config);
+    let style = current_style(app);
     let mut errors = Vec::new();
     let mut shown: Option<HideOnDrop> = None;
     let mut fallback: Option<String> = None;
@@ -287,7 +290,7 @@ async fn speak_and_show(
                 }
                 show_on_slot(&text, &mut shown, &mut errors);
             }
-            let result = match voice(app).and_then(|v| v.speaker_and_request(app, &text)) {
+            let result = match voice::speaker_and_request(app, &text) {
                 Ok((speaker, request)) => {
                     tokio::select! {
                         biased;
@@ -338,7 +341,7 @@ async fn speak_and_show(
 
 /// 马上用弹幕显示一句（边生成边念的回答：声音另外在念，不排说话队列；照以前直接换掉正在飘的那条）。
 pub fn show_danmaku(app: &AppHandle, text: &str) {
-    if let Err(error) = danmaku::show(app, text, &style(&config(app))) {
+    if let Err(error) = danmaku::show(app, text, &current_style(app)) {
         kotone_core::log::log(&format!("assistant: 弹幕没能显示：{error}"));
     }
 }
@@ -355,16 +358,16 @@ pub fn cut_in(
     before: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let runtime = runtime(app)?;
-    let voice = voice(app)?;
+    let spoken = super::spoken(app);
     let turn = runtime
         .take_now(Offer::cut_in(text), before)
         .map_err(|unspoken| cut_in_error(&unspoken))?;
-    let (speaker, request) = voice.speaker_and_request(app, text)?;
-    (voice.spoken)(text);
+    let (speaker, request) = voice::speaker_and_request(app, text)?;
+    spoken(text);
     let result = tauri::async_runtime::block_on(turn.speak(speaker, request));
     turn.finish(&result);
     if result.is_ok() {
-        (voice.spoken)(text);
+        spoken(text);
     }
     result.map_err(|unspoken| cut_in_error(&unspoken))
 }
@@ -395,17 +398,15 @@ async fn say_aloud_unless(
 ) -> Said {
     let own = offer.text.clone();
     let fallback = offer.fallback;
-    let prepared = match voice(app) {
-        Ok(voice) => {
-            let (app, text) = (app.clone(), own.clone());
-            // 换了模型目录时取扬声器要等旧的关掉（最多 10 秒）：不在异步线程里等
-            tauri::async_runtime::spawn_blocking(move || voice.speaker_and_request(&app, &text))
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r)
-                .map(|prepared| (prepared, voice.spoken))
-        }
-        Err(error) => Err(error),
+    let spoken = super::spoken(app);
+    let prepared = {
+        let (app, text) = (app.clone(), own.clone());
+        // 换了模型目录时取扬声器要等旧的关掉（最多 10 秒）：不在异步线程里等
+        tauri::async_runtime::spawn_blocking(move || voice::speaker_and_request(&app, &text))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r)
+            .map(|prepared| (prepared, spoken))
     };
     let ((speaker, request), spoken) = match prepared {
         Ok(prepared) => prepared,
@@ -435,7 +436,7 @@ async fn say_aloud_unless(
                 "assistant: 这句没能放出来，改用弹幕：{}",
                 unspoken.reason()
             ));
-            let style = style(&config(app));
+            let style = current_style(app);
             if let Err(e) =
                 danmaku::deliver(app, &said.text, &style, &CancellationToken::default()).await
             {
@@ -501,12 +502,11 @@ pub async fn preview_reminder(app: AppHandle, kind: String) -> Result<(), String
     if super::busy(&app) {
         return Err(BUSY.into());
     }
-    let config = config(&app);
     if kind == "danmaku" {
         return danmaku::deliver(
             &app,
             "打野有闪了。",
-            &style(&config),
+            &current_style(&app),
             &CancellationToken::default(),
         )
         .await;
@@ -515,11 +515,10 @@ pub async fn preview_reminder(app: AppHandle, kind: String) -> Result<(), String
         return Err("未知回答方式".into());
     }
     let text = "打野有闪了。该打小龙了。";
-    let voice = voice(&app)?;
     let turn = runtime(&app)?
         .take_now(Offer::her(text).only_if_idle(), || Ok(()))
         .map_err(|_| BUSY.to_string())?;
-    let engine = (voice.engine)(&app);
+    let engine = voice::engine(&app);
     let started = Instant::now();
     // 试听没声音时要能查：记下用的引擎、花了多久、结果。
     let log_result = |result: &Result<(), String>| {
@@ -532,9 +531,10 @@ pub async fn preview_reminder(app: AppHandle, kind: String) -> Result<(), String
             }
         ));
     };
-    let speaker = (voice.speaker)(&app, engine).inspect_err(|e| log_result(&Err(e.clone())))?;
+    let speaker =
+        voice::speaker_for_engine(&app, engine).inspect_err(|e| log_result(&Err(e.clone())))?;
     let result = turn
-        .speak(speaker, (voice.request)(&app, engine, text))
+        .speak(speaker, voice::request(&app, engine, text))
         .await;
     turn.finish(&result);
     let result = result.map_err(unspoken_text);
@@ -554,12 +554,17 @@ pub async fn try_voice(
     if super::busy(app) {
         return Err(BUSY.into());
     }
-    let voice = voice(app)?;
     let turn = runtime(app)?
         .take_now(Offer::her(text).only_if_idle(), || Ok(()))
         .map_err(|_| BUSY.to_string())?;
-    let config = config(app);
-    let speaker = (voice.speaker)(app, engine)?;
+    let config = app
+        .state::<crate::SharedState>()
+        .settings
+        .read()
+        .unwrap()
+        .assistant
+        .clone();
+    let speaker = voice::speaker_for_engine(app, engine)?;
     let voice_id = match engine {
         TtsEngine::System => voice_id.trim_start_matches("system/").to_string(),
         _ => voice_id.to_string(),

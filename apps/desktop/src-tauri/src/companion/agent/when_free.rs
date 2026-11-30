@@ -444,8 +444,8 @@ fn flush(app: &AppHandle) -> bool {
 }
 
 /// 某段对话里排着、还没记进对话的推送（还没记的新推送、排着的原地更新和挪动；界面重新读对话时照样显示）。
-pub(super) fn held_pushes(id: &str) -> Vec<Message> {
-    desk().lock().unwrap().held_pushes(id)
+pub(super) fn held_cards(id: &str) -> Vec<Message> {
+    desk().lock().unwrap().held_cards(id)
 }
 
 #[cfg(test)]

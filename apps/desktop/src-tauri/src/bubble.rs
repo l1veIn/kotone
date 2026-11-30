@@ -13,7 +13,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use kotone_core::assistant::{BubbleConfig, BubbleCorner};
+use kotone_core::output::settings::{BubbleConfig, BubbleCorner};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
@@ -367,7 +367,7 @@ pub struct BubbleRuntime {
 
 fn config(app: &AppHandle) -> Option<BubbleConfig> {
     app.try_state::<SharedState>()
-        .map(|state| state.settings.read().unwrap().assistant.bubble.clone())
+        .map(|state| state.settings.read().unwrap().output.bubble.clone())
 }
 
 /// 悬浮窗开着吗（“显示悬浮窗”；关掉 = 只用声音和弹幕；不借用语音输入的输入条，ADR 028）。
@@ -384,10 +384,8 @@ pub fn owns_session(app: &AppHandle, payload: &Value) -> bool {
 fn update(app: &AppHandle, change: impl FnOnce(&mut Model) -> Option<Snapshot>) -> Option<u64> {
     let rt = app.try_state::<BubbleRuntime>()?;
     let (snapshot, active) = {
-        let name = app
-            .try_state::<SharedState>()
-            .map(|state| state.settings.read().unwrap().agent.identity.name.clone())
-            .unwrap_or_default();
+        // 名字照当前会话的角色（ADR 061 第 5 期；就是设置里当前角色的镜像 `agent.identity.name`）
+        let name = crate::foundation::session::role(app).name;
         let mut model = rt.model.lock().unwrap();
         model.set_name(&name);
         let mut snap = change(&mut model)?;

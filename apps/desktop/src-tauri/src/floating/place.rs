@@ -1,8 +1,8 @@
 //! 悬浮窗摆在哪（纯计算，物理像素；ADR 043 D6）。
 //!
-//! - **没拖过**：贴着设置里的角（`assistant.bubble.corner` + `offsetY`），让开同一个角上的输入条（屏幕角落分配，
+//! - **没拖过**：贴着设置里的角（`output.bubble.corner` + `offsetY`），让开同一个角上的输入条（屏幕角落分配，
 //!   `screen_corner::stack`）。
-//! - **拖过**：照记下的位置（`assistant.bubble.position`，[`FloatingPosition`]）：窗口的哪个角贴在工作区里的哪一点，
+//! - **拖过**：照记下的位置（`output.bubble.position`，[`FloatingPosition`]）：窗口的哪个角贴在工作区里的哪一点，
 //!   按工作区的比例记，所以换一块屏幕、换分辨率照样用（[`remember`] / [`at`]）。拖到哪里不和输入条排队。
 //!
 //! 两种都照 [mini-yifan/dsh-orb-cordis](https://github.com/mini-yifan/dsh-orb-cordis)（MIT，`packages/helper/src/geometry.ts`
@@ -10,7 +10,7 @@
 //! （`expandDirection` / `ballOriginFromWindow`）；松手时整个拉回工作区里（`clampedBallOrigin`）。它“松手贴边收成细条”
 //! 和“悬停展开”不照搬：后者在游戏里会抢焦点（2026-11-22 调研第四节）。
 
-use kotone_core::assistant::{BubbleConfig, BubbleCorner, FloatingPosition};
+use kotone_core::output::settings::{BubbleConfig, BubbleCorner, FloatingPosition};
 
 use crate::foundation::screen_corner::{Corner, Rect};
 
@@ -102,7 +102,7 @@ const AVATAR_SPAN: f64 = 64.0;
 /// 小窗最窄、最矮也给这么多（逻辑像素）：屏幕小得离谱时也画得出标题、一截列表和输入框。
 const MINI_FLOOR: (f64, f64) = (240.0, 160.0);
 
-/// 聊天小窗的大小（逻辑像素）：（宽，最高）。照设置（`assistant.bubble.miniWidth`、`miniMaxHeightPercent`，2026-11-28 玩家：
+/// 聊天小窗的大小（逻辑像素）：（宽，最高）。照设置（`output.bubble.miniWidth`、`miniMaxHeightPercent`，2026-11-28 玩家：
 /// “大小交给用户调整”），再夹到这块屏的工作区 `area`（逻辑宽、高）放得下：小窗连同头像、页面四周的阴影那一圈、离边的
 /// `margin`（没拖过时还有 `offsetY`）不超出工作区。最高给的是小窗自己（标题、列表、输入框）的高，页面再加上下各 8。
 pub fn mini_size(area: (f64, f64), config: &BubbleConfig, margin: f64) -> (u32, u32) {

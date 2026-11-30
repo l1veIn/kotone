@@ -66,7 +66,7 @@ pub fn refresh(app: &AppHandle) {
         let texts: Vec<&str> = phrases().collect();
         kotone_tts::cache::disk::configure(disk_dir(), &texts);
     });
-    let Some(signature) = super::assistant::speech_signature(app) else {
+    let Some(signature) = crate::foundation::output::voice::speech_signature(app) else {
         return;
     };
     let was_ready = {
@@ -86,7 +86,9 @@ pub fn refresh(app: &AppHandle) {
         let started = std::time::Instant::now();
         let mut warmed = 0;
         for text in phrases() {
-            if super::assistant::speech_signature(&app).as_deref() != Some(signature.as_str()) {
+            if crate::foundation::output::voice::speech_signature(&app).as_deref()
+                != Some(signature.as_str())
+            {
                 break;
             }
             match synthesize(&app, text) {
@@ -116,7 +118,7 @@ pub fn refresh(app: &AppHandle) {
 fn synthesize(app: &AppHandle, text: &str) -> Result<(), String> {
     let mut last = String::new();
     for _ in 0..5 {
-        match super::assistant::synthesize_cached(app, text) {
+        match crate::foundation::output::voice::synthesize_cached(app, text) {
             Ok(()) => return Ok(()),
             Err(e) if e.contains("队列已满") => {
                 last = e;
@@ -130,7 +132,7 @@ fn synthesize(app: &AppHandle, text: &str) -> Result<(), String> {
 
 /// 现在能马上说的等待话：合成好的（系统语音不用合成，都能说）。
 pub fn ready_waiting(app: &AppHandle) -> Vec<&'static str> {
-    match super::assistant::speech_signature(app) {
+    match crate::foundation::output::voice::speech_signature(app) {
         None => WAITING.to_vec(),
         Some(signature) => {
             let state = STATE.lock().unwrap();

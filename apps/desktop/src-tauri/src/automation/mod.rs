@@ -780,7 +780,7 @@ pub fn schedule_reminder(
             .settings
             .read()
             .unwrap()
-            .assistant
+            .output
             .default_delivery
             .clone()
     } else {

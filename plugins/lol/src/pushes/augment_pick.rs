@@ -1401,7 +1401,7 @@ mod tests {
         assert_eq!(none.cells()[0], "没数据");
     }
 
-    /// 宿主的规矩（`agent/push.rs`）：同一个 key 再推一次，说法变了才开口。
+    /// 宿主的规矩（`agent/cards.rs`）：同一个 key 再推一次，说法变了才开口。
     fn says(previous: Option<&[String]>, next: &[String]) -> bool {
         !next.is_empty() && previous.is_none_or(|p| p != next)
     }

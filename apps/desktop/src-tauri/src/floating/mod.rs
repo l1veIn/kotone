@@ -3,22 +3,22 @@
 //! （复杂的：弹出的卡片、工具调用、长回答、她答了不止一轮；就是聊天页那段对话最近的几条，用聊天页的组件）。原来的说话
 //! 气泡（ADR 018，窗口 `companion`）和右下角的消息提示（ADR 039 D4，窗口 `message-popup`）都并进了它。
 //!
-//! - **显示不显示、进度条**：纯状态在 [`model`]（气泡、聊天小窗各走设置里的秒数——`assistant.bubble.bubbleSeconds` /
+//! - **显示不显示、进度条**：纯状态在 [`model`]（气泡、聊天小窗各走设置里的秒数——`output.bubble.bubbleSeconds` /
 //!   `miniSeconds`，缺省 3 秒、5 秒——从最后一次变化算；鼠标在上面、她在听 / 在想 / 在说时不走，移开接着走；走完整个收起；
 //!   × 收到下一条推送）。改状态前照设置给模型一次停留时间（[`timing`]）。旁边放气泡还是聊天小窗由界面按内容定，量好大小时一起报上来
 //!   （[`floating_layout`] 的 `mini`）。她这一行的内容照旧是 `bubble.rs` 的状态机，它每次改状态都调 [`her`]（带上她在不在忙）；
-//!   推送由 `agent/push.rs` 调 [`pushed`] / [`done`]。
+//!   推送由 `agent/cards.rs` 调 [`pushed`] / [`done`]。
 //! - **在哪**：游戏（前台窗口）在哪块屏，就在哪块屏。没拖过贴着设置里的角，让开同一个角上的输入条（屏幕角落分配，
-//!   `screen_corner.rs`）；拖过就照记下的位置（相对工作区，`assistant.bubble.position`，[`place`]）。窗口变大变小时贴着
+//!   `screen_corner.rs`）；拖过就照记下的位置（相对工作区，`output.bubble.position`，[`place`]）。窗口变大变小时贴着
 //!   的那个角不动。窗口跟着内容的大小走：界面量好内容报上来（[`floating_layout`]），这里按那块屏的缩放摆；从收着到显示，
 //!   等界面报了这一版的大小才显示，免得先用旧的大小闪一下（界面 1.5 秒还没报就照旧显示）。聊天小窗的宽度和最高（工作区
-//!   高度的百分比）照设置（`assistant.bubble.miniWidth` / `miniMaxHeightPercent`，缺省 360、75%），再夹到那块屏放得下
+//!   高度的百分比）照设置（`output.bubble.miniWidth` / `miniMaxHeightPercent`，缺省 360、75%），再夹到那块屏放得下
 //!   （[`place::mini_size`]：连同头像、阴影那一圈、离边的距离不超出工作区）；设置改了马上按新的大小重画（[`settings_changed`]）。
 //! - **显示时不抢焦点**：窗口平时不可聚焦（`focusable: false`，Windows 上是 `WS_EX_NOACTIVATE`），用 `SW_SHOWNA` 显示。
 //!   点 ×、卡片按钮、拖动仍不激活它。玩家点小窗的文字输入框时才临时把键盘焦点交给它（[`floating_input_focus`]）；输完、
 //!   失焦或收起时，前台如果还是小窗就交还。点“打开 Kotone”才把主窗口拿到前面（`agent::auto_card_open`）。
 //! - **不显示的时候**：游戏独占全屏、演示模式（`attention::floating_hidden`）；推送还要看 `attention::popup_blocked`
-//!   （Kotone 在前台、别的程序全屏时不弹，推送照样在聊天里）。设置里关了“显示悬浮窗”（`assistant.bubble.enabled`），
+//!   （Kotone 在前台、别的程序全屏时不弹，推送照样在聊天里）。设置里关了“显示悬浮窗”（`output.bubble.enabled`），
 //!   推送不弹；她那一行照旧由 `bubble.rs` 按同一个开关决定。
 //! - **不进截图**（`WDA_EXCLUDEFROMCAPTURE`）：她看屏幕、截图识别时不会把它认进去。真机脚本设 `KOTONE_FLOATING_CAPTURABLE=1`
 //!   才截得到它。
@@ -32,8 +32,8 @@ mod place;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use kotone_core::assistant::{BubbleConfig, BubbleCorner};
 use kotone_core::log;
+use kotone_core::output::settings::{BubbleConfig, BubbleCorner};
 use kotone_plugin_api::PushLine;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -113,7 +113,7 @@ pub struct Shown {
 
 fn config(app: &AppHandle) -> BubbleConfig {
     app.try_state::<SharedState>()
-        .map(|state| state.settings.read().unwrap().assistant.bubble.clone())
+        .map(|state| state.settings.read().unwrap().output.bubble.clone())
         .unwrap_or_default()
 }
 
@@ -439,7 +439,7 @@ pub fn her(app: &AppHandle, phase: Option<Phase>, active: bool) {
     }
 }
 
-/// 插件推送了一条（`agent/push.rs`：记进对话、或排着等她说完以后）。
+/// 插件推送了一条（`agent/cards.rs`：记进对话、或排着等她说完以后）。
 pub struct Pushed<'a> {
     pub plugin: &'a str,
     pub plugin_name: &'a str,
@@ -466,7 +466,7 @@ pub fn pushed(app: &AppHandle, push: Pushed) {
     };
     let (enabled, popup, timing) = {
         let settings = state_handle.settings.read().unwrap();
-        let bubble = &settings.assistant.bubble;
+        let bubble = &settings.output.bubble;
         (
             bubble.enabled,
             settings.agent.auto_cards.popup,
@@ -822,7 +822,7 @@ fn follow_cursor(app: &AppHandle, hwnd: windows::Win32::Foundation::HWND) -> boo
     moved
 }
 
-/// 拖完：记下窗口在它那块屏工作区里的位置（`assistant.bubble.position`），以后就从这里出现、不再贴角排队。
+/// 拖完：记下窗口在它那块屏工作区里的位置（`output.bubble.position`），以后就从这里出现、不再贴角排队。
 #[cfg(windows)]
 fn remember_position(app: &AppHandle, window: &tauri::WebviewWindow) {
     let (Some(rect), Some((area, _))) = (
@@ -836,7 +836,7 @@ fn remember_position(app: &AppHandle, window: &tauri::WebviewWindow) {
         return;
     };
     match shared.settings_repository.update(|next| {
-        next.assistant.bubble.position = Some(position);
+        next.output.bubble.position = Some(position);
         Ok(())
     }) {
         Ok(updated) => {

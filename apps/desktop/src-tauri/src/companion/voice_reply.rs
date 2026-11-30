@@ -135,8 +135,8 @@ impl VoiceTurn {
             let settings = app.state::<crate::SharedState>();
             let settings = settings.settings.read().unwrap();
             (
-                settings.assistant.default_delivery.clone(),
-                settings.assistant.bubble.also_danmaku,
+                settings.output.default_delivery.clone(),
+                settings.output.bubble.also_danmaku,
             )
         };
         if !wanted.contains(&DeliveryKind::Voice) {
@@ -164,7 +164,7 @@ impl VoiceTurn {
     }
 
     fn prepare(&self) -> Result<SpeechStream, String> {
-        let (engine, mut options) = super::assistant::stream_engine(&self.app)?;
+        let (engine, mut options) = crate::foundation::output::voice::stream_engine(&self.app)?;
         options.held = true;
         // 合成费用记到这一轮；轮中插了话就记到插话那一轮。
         options.owner = kotone_core::usage::current_turn()

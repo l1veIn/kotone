@@ -250,8 +250,10 @@ pub fn run() {
             let assistant_runtime =
                 companion::assistant::initialize(app.handle(), settings.clone());
             // 地基的输出（ADR 061）：唯一的说话队列和弹幕位置（开麦前后要记“玩家在说话”，先建好）
+            // 当前会话（锚点地基表）：现在是哪段会话、它的角色是谁由伙伴登记（对话归伙伴；输出用它的角色的声音）
+            app.manage(foundation::session::init(companion::roles::current_session));
             app.manage(foundation::output::init(
-                companion::assistant::output_voice(),
+                companion::voice_reply::remember_spoken,
             ));
 
             // 地基·听（ADR 056）：麦克风、识别引擎注册表、识别会话；呼叫、唤醒、追问、同传都只问它就绪没有。
@@ -470,7 +472,7 @@ pub fn run() {
             open_models_dir,
             open_external,
             get_resource_usage,
-            companion::assistant::list_speech_voices,
+            foundation::output::voice::list_speech_voices,
             foundation::output::deliver::preview_reminder,
             foundation::speech_cmd::speech_providers,
             foundation::speech_cmd::speech_current,

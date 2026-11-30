@@ -249,7 +249,7 @@ test("appearance settings persist speed, font, exact top offset, color and built
     await topNumber.fill(invalid);
     await topNumber.press("Enter");
     await expect(settings.getByRole("alert")).toHaveText("请输入 0 到 2160 之间的整数像素。");
-    expect((await page.evaluate(async () => (await import("/src/lib/ipc.ts")).getSettings())).assistant.danmakuTopOffsetPx).toBe(73);
+    expect((await page.evaluate(async () => (await import("/src/lib/ipc.ts")).getSettings())).output.danmaku.topOffsetPx).toBe(73);
   }
   await topNumber.fill("0");
   await topNumber.press("Enter");
@@ -263,7 +263,8 @@ test("appearance settings persist speed, font, exact top offset, color and built
   await settings.getByRole("button", { name: "弹幕表情加油", exact: true }).click();
   await expect(settings.getByRole("button", { name: "弹幕表情加油", exact: true })).toHaveAttribute("aria-pressed", "true");
   const saved = await page.evaluate(async () => (await import("/src/lib/ipc.ts")).getSettings());
-  expect(saved.assistant).toMatchObject({ danmakuSpeedPxPerSec: 240, danmakuFontSize: 40, danmakuTopOffsetPx: 345, danmakuColor: "#00E5FF", danmakuEmote: "cheering" });
+  // 弹幕的样子挪到了 output.danmaku（ADR 061 第 5 期；页面位置不变）
+  expect(saved.output.danmaku).toMatchObject({ speedPxPerSec: 240, fontSize: 40, topOffsetPx: 345, color: "#00E5FF", emote: "cheering" });
   await openElsewhere(page);
   await openSettingsTab(page, "reply");
   await expect(topNumber).toHaveValue("345");

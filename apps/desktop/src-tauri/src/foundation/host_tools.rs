@@ -11,7 +11,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::companion::{agent, assistant};
+use crate::companion::agent;
 use crate::foundation::hearing::{self, wake};
 use crate::foundation::{
     computer, hotkey_table_cmd, model_catalog, speech_cmd, speech_models, usage,
@@ -424,13 +424,14 @@ pub(crate) async fn invoke(
         c::TOOL_SPEECH_STATUS => {
             let SpeechStatusArgs { check } = parse(tool, args)?;
             let package = speech_models::get_speech_model_status(app.clone());
-            let (voices, voices_error) = match assistant::list_speech_voices(app.clone()).await {
-                Ok(voices) => (
-                    serde_json::to_value(voices).unwrap_or(json!([])),
-                    Value::Null,
-                ),
-                Err(error) => (json!([]), json!(error)),
-            };
+            let (voices, voices_error) =
+                match crate::foundation::output::voice::list_speech_voices(app.clone()).await {
+                    Ok(voices) => (
+                        serde_json::to_value(voices).unwrap_or(json!([])),
+                        Value::Null,
+                    ),
+                    Err(error) => (json!([]), json!(error)),
+                };
             // 她现在用哪家、怎么计费、Key 从哪来，以及每一家的状态（ADR 048；不含 Key）
             let mut result = json!({
                 "package": package, "voices": voices, "voicesError": voices_error,

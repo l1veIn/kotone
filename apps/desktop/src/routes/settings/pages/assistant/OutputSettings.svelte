@@ -1,6 +1,7 @@
 <script lang="ts">
-  // 输出（声音与弹幕）：提醒、陪玩回答、自动化的 say / toast 共用。ADR 013 §8：从陪玩移到「通用」。
-  import type { AssistantConfig } from "../../../../lib/ipc";
+  // 输出（声音与弹幕）：提醒、陪玩回答、自动化的 say / danmaku 共用。ADR 013 §8：从陪玩移到「通用」。
+  // 回答方式存在 config.json `output.defaultDelivery`（ADR 061 第 5 期从 assistant 挪过来；页面位置不变）。
+  import type { OutputConfig } from "../../../../lib/ipc";
   import { previewReminder, stopSpeech, type DeliveryKind } from "../../../../lib/assistant";
   import { errText, patchSettings, settingsStore, toast } from "../../../../lib/stores/ui";
   import { m } from "$lib/paraglide/messages.js";
@@ -12,12 +13,12 @@
 
   let saving = $state(false);
   let previewing = $state<DeliveryKind | null>(null);
-  const config = $derived($settingsStore?.assistant);
+  const config = $derived($settingsStore?.output);
 
-  async function save(patch: Partial<AssistantConfig>) {
+  async function save(patch: Partial<OutputConfig>) {
     if (saving) return;
     saving = true;
-    try { await patchSettings({ assistant: patch }, m.companion_saved()); }
+    try { await patchSettings({ output: patch }, m.companion_saved()); }
     finally { saving = false; }
   }
 

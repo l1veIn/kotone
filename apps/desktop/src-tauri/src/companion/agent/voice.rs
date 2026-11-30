@@ -2,7 +2,7 @@
 
 use super::*;
 
-use crate::companion::{assistant, fillers, follow_up, voice_reply};
+use crate::companion::{fillers, follow_up, voice_reply};
 use crate::foundation::output::deliver as output;
 use crate::foundation::output::speech::Unspoken;
 use crate::foundation::voice_timing;
@@ -179,14 +179,9 @@ pub(super) async fn deliver_voice_reply(
     owner: Option<kotone_core::usage::Owner>,
     kind: &'static str,
 ) -> Result<Vec<DeliveryKind>, String> {
-    let (bubble, assistant) = {
-        let settings = settings(app);
-        (
-            settings.assistant.bubble.clone(),
-            settings.assistant.clone(),
-        )
-    };
-    let wanted = assistant.default_delivery.clone();
+    let output = settings(app).output;
+    let bubble = output.bubble;
+    let wanted = output.default_delivery;
     // 拿着这一轮交付的方式：关了气泡照默认回答方式；开着气泡只出声（开了“回答同时用弹幕”再加弹幕）
     let mut kinds = Vec::new();
     if wanted.contains(&DeliveryKind::Voice) {
@@ -207,7 +202,7 @@ pub(super) async fn deliver_voice_reply(
             kotone_core::usage::claim_speech(&text, owner);
         }
         let epoch = follow_up::epoch();
-        assistant::prepare_speech(app, &text).await;
+        crate::foundation::output::voice::prepare_speech(app, &text).await;
         // 要出弹幕的先等弹幕位置（前一条弹幕飘完），字和声音一起出来
         slot = output::reserve_danmaku(app, &turn_kinds, &Default::default()).await?;
         // 前面还在念（填充话、工具前那句、正在念的别的话）：排说话队列，轮到她再念（她的话排在别人前面，ADR 061）。

@@ -147,7 +147,9 @@ test("assistant shares connections and saves voice/delivery settings with an ind
   await expect(output.getByText("+2", { exact: true })).toBeVisible();
 
   const saved = await page.evaluate(async () => (await import("/src/lib/ipc.ts")).getSettings());
-  expect(saved.assistant).toMatchObject({ hotkey: "Ctrl+F9", defaultDelivery: ["voice"], speechVolume: 65, speechRate: 2 });
+  expect(saved.assistant).toMatchObject({ hotkey: "Ctrl+F9", speechVolume: 65, speechRate: 2 });
+  // 回答方式挪到了 output.defaultDelivery（ADR 061 第 5 期；页面位置不变）
+  expect(saved.output.defaultDelivery).toEqual(["voice"]);
   expect(saved.assistant.connectionId).not.toBe("");
 
   // 别的热键和呼叫键互相做冲突检测（都在「设置 → 热键」；以前拿语音输入的文字处理开关热键试，随 ADR 056 删掉了）

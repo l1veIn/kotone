@@ -1,6 +1,6 @@
 //! 可切换的角色（[`kotone_agent::roles`]）的桌面端接线：列表、切换、编辑、新建、删除、导入导出、
 //! 唤醒词检查；当前角色的名字和头像同步进设置 `agent.identity`（气泡、聊天、侧栏都读它），
-//! 声音在合成时换成当前角色的（[`voice_for`]），唤醒词按当前角色生成（[`wake_keywords`]）。
+//! 声音经当前会话（[`current_session`]，地基的输出从会话取角色）在合成时换成当前角色的，唤醒词按当前角色生成（[`wake_keywords`]）。
 
 use kotone_agent::roles::{Role, RolePatch, DEFAULT_ROLE};
 use kotone_stt::wake_word;
@@ -27,11 +27,6 @@ pub fn cached_id() -> String {
     }
 }
 
-/// 当前角色的声音（`provider/voice`，缓存；空 = 跟随全局）。
-pub fn cached_voice() -> String {
-    CURRENT.read().unwrap().1.clone()
-}
-
 /// 设置保存后、启动时调用：记下当前角色和它的声音。
 pub fn remember(role_id: &str) {
     let ws = kotone_agent::workspace::Workspace::new(
@@ -47,6 +42,47 @@ pub fn remember(role_id: &str) {
         ),
     };
     *CURRENT.write().unwrap() = (id, voice);
+}
+
+/// 当前会话和它的角色（登记进地基的当前会话，`foundation::session`）：会话是对话存储里的当前那段；现在一段会话只属于一个
+/// 角色（换角色就新开一段，[`switch`]），所以它的角色就是当前角色——声音照缓存的当前角色的声音（`provider/voice`，空 = 跟着全局；以前合成时直接读它），
+/// 名字、头像照设置里的 `agent.identity`（当前角色的镜像，[`sync_identity`]）。
+pub fn current_session(app: &AppHandle) -> crate::foundation::session::Session {
+    let identity = app
+        .try_state::<SharedState>()
+        .map(|state| state.settings.read().unwrap().agent.identity.clone())
+        .unwrap_or_default();
+    let (id, voice) = {
+        let current = CURRENT.read().unwrap();
+        (current.0.clone(), current.1.clone())
+    };
+    session_of(
+        super::agent::current_conversation(app),
+        if id.is_empty() {
+            DEFAULT_ROLE.into()
+        } else {
+            id
+        },
+        voice,
+        &identity,
+    )
+}
+
+fn session_of(
+    conversation: Option<String>,
+    role_id: String,
+    voice: String,
+    identity: &kotone_core::agent::IdentityConfig,
+) -> crate::foundation::session::Session {
+    crate::foundation::session::Session {
+        id: conversation,
+        role: crate::foundation::session::Role {
+            id: role_id,
+            name: identity.name.clone(),
+            avatar: identity.avatar.clone(),
+            voice,
+        },
+    }
 }
 
 fn settings(app: &AppHandle) -> kotone_core::settings::Settings {
@@ -300,6 +336,38 @@ pub fn roles_check_wake(text: String, readings: Vec<String>) -> wake_word::WakeW
 
 #[cfg(test)]
 mod tests {
+    /// ADR 061 第 5 期：地基从当前会话取角色。现在一段会话只属于一个角色（换角色就新开一段），所以会话的角色就是当前角色：
+    /// 声音是缓存的当前角色的声音（以前合成时直接读它），名字、头像是设置里 `agent.identity`（当前角色的镜像，以前界面、
+    /// 气泡直接读它）；会话是对话存储的当前那段（换角色以后还没开口时没有）。
+    #[test]
+    fn the_session_role_is_the_current_role() {
+        let identity = kotone_core::agent::IdentityConfig {
+            name: "小雪".into(),
+            avatar: "avatar-1.png".into(),
+        };
+        let session = super::session_of(
+            Some("c-1".into()),
+            "xue".into(),
+            "kokoro/zf_017".into(),
+            &identity,
+        );
+        assert_eq!(session.id.as_deref(), Some("c-1"));
+        assert_eq!(
+            session.role,
+            crate::foundation::session::Role {
+                id: "xue".into(),
+                name: "小雪".into(),
+                avatar: "avatar-1.png".into(),
+                voice: "kokoro/zf_017".into(),
+            }
+        );
+        // 换了角色、还没开口：没有会话，角色照样是（新的）当前角色
+        let fresh = super::session_of(None, "kotone".into(), String::new(), &identity);
+        assert_eq!(fresh.id, None);
+        assert_eq!(fresh.role.id, "kotone");
+        assert!(fresh.role.voice.is_empty(), "角色没有自己的声音：跟着全局");
+    }
+
     #[test]
     fn builtin_default_wake_words_pass_the_model_check() {
         for role in kotone_agent::roles::BUILTIN {

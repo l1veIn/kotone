@@ -5,11 +5,15 @@
 //! - [`game_chat`]：“发到游戏聊天”的入口（以前的 `send_to_game`，ADR 041）和本体的按键发法。
 //! - [`method`]：入口和方法（ADR 061）：方法登记成“入口 + 游戏 + 场景”，三个入口（`game_chat.send`、`game_chat.read`、
 //!   `game_voice.say`）共用。
+//! - [`settings`]：输出的设置 `output.*`（回答方式、弹幕的样子、悬浮窗；ADR 061 第 5 期从 `assistant.*` 挪过来）。
+//! - [`card`]：卡片落进会话的纯逻辑（同一个 `key` 原地更新、带提醒的挪到最后、她忙时排着；以前在 `kotone-agent/src/push.rs`）。
 
 pub mod args;
+pub mod card;
 pub mod game_chat;
 pub mod method;
 pub mod queue;
+pub mod settings;
 
 pub use queue::{
     merge_texts, Dropped, Event, Offer, Recent, RecentWhat, Refused, SpeechQueue,

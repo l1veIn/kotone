@@ -455,7 +455,7 @@ fn listen(
     if config.ack == WakeAck::Voice && ears.kws {
         // 应答先合成好：在线语音现场合成要一两秒，玩家会觉得她反应慢。
         let prefetch_app = app.clone();
-        std::thread::spawn(move || crate::companion::assistant::prefetch(&prefetch_app, ACKS));
+        std::thread::spawn(move || crate::foundation::output::voice::prefetch(&prefetch_app, ACKS));
     }
     let orchestrator = app.state::<SharedState>().orchestrator.clone();
     let rt = runtime(app).ok_or("唤醒状态不可用")?;
@@ -607,7 +607,9 @@ fn listen(
                     log::log("wake: player spoke during the answer, listening now");
                     // 停播可能要等语音服务最多 2 秒：不在这个线程上等，免得漏收音频
                     let silence_app = app.clone();
-                    std::thread::spawn(move || crate::companion::assistant::silence(&silence_app));
+                    std::thread::spawn(move || {
+                        crate::foundation::output::voice::silence(&silence_app)
+                    });
                     let levels: Vec<f32> = buffer.iter().map(|c| rms(c)).collect();
                     let start = speech_start(&levels, floor);
                     let prefill: Vec<Vec<f32>> = buffer.drain(start..).collect();

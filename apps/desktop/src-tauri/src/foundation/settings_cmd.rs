@@ -97,6 +97,10 @@ fn apply_update(
     {
         return Err("模型目录请使用目录迁移接口修改".into());
     }
+    // 输出设置挪到了 output.*（ADR 061 第 5 期）：写旧路径、不再用的路径的补丁不收（不然静悄悄地什么都没改），说明为什么
+    if let Some(refusal) = kotone_core::upgrade::stale_setting_in_patch(&patch) {
+        return Err(refusal);
+    }
     // 改到热键的补丁要查新冲突（和游戏配置的聊天键也比），游戏配置在设置事务外先读好（锁里不读磁盘）
     let profiles = touches_hotkeys(&patch).then(kotone_core::profile::list);
     // Drop the core admission lock before accepting fresh source events, including
@@ -135,6 +139,7 @@ fn apply_update(
             next.assistant.normalize_voices();
             next.ui.sidebar.normalize();
             next.assistant.validate()?;
+            next.output.validate()?;
             // 新造成的热键冲突不让存（和别的热键、Esc、游戏配置的聊天键；已经冲突着、这次没动的不拦，ADR 040 D6）
             if let Some(error) = super::hotkey_table_cmd::new_conflict(
                 &previous,
@@ -190,7 +195,7 @@ fn apply_update(
     }
     process_log::set_recording_enabled(updated.diagnostics.recording);
     // 悬浮窗的小窗改了宽度 / 最高：马上按新的大小重画（显示着的话窗口跟着变）
-    crate::floating::settings_changed(&app, &old.assistant.bubble, &updated.assistant.bubble);
+    crate::floating::settings_changed(&app, &old.output.bubble, &updated.output.bubble);
     // 设置里关了内置浏览器（ADR 038）：开着的网页都关掉（界面上右侧栏的“网页”跟着设置收起来）
     if old.browser.enabled && !updated.browser.enabled {
         crate::companion::browser::switched_off(&app);

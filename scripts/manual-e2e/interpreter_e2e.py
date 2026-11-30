@@ -166,7 +166,7 @@ def main():
             wait_until(sensevoice_ready, 900, "SenseVoice download")
         call("connections.upsert", {"connection": {"id": "mock", "displayName": "mock", "kind": "remote", "provider": "custom",
                                                     "baseUrl": f"http://127.0.0.1:{PORT}/v1", "model": "mock"}, "apiKey": "sk-local-fixture"})
-        call("settings.update", {"patch": {"assistant": {"connectionId": "mock", "defaultDelivery": ["danmaku"]},
+        call("settings.update", {"patch": {"assistant": {"connectionId": "mock"}, "output": {"defaultDelivery": ["danmaku"]},
                                            "agent": {"progressSpeech": False}}})
         speech = os.path.join(WORK, "speech.wav")
         make_speech(speech)

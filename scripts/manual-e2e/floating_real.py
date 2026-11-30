@@ -35,7 +35,7 @@ F6 the wheel over the list: the page gets the wheel event and the list scrolls (
 F6a clicking the quick input brings the floating window to the foreground and focuses its text input. Blurring that
    DOM input gives the foreground back to the test window without submitting any chat message.
 F7 dragging the mini window's title line by (-160, -120): the window follows, the foreground stays the test window the
-   whole time (sampled every 50 ms), no key; `assistant.bubble.position` is saved.
+   whole time (sampled every 50 ms), no key; `output.bubble.position` is saved.
 F8 × closes it; the foreground stays the test window; no key.
 F9 the 这局总结 push pops it again, at the dragged position (same anchored corner, within 4 px), not stacked in the corner.
 F10 with the mouse away the ring runs out and the window hides by itself (10 s for the mini chat, plus slack).
@@ -459,8 +459,8 @@ return !!editor && document.activeElement !== editor;
         check("F7: the window followed the drag (-160, -120)",
               abs((moved[0] - start[0]) + 160) <= 6 and abs((moved[1] - start[1]) + 120) <= 6, f"{start} → {moved}")
         no_change_checks("F7", sampler, target)
-        position = wait_until(lambda: (read_config().get("assistant", {}).get("bubble", {}) or {}).get("position"), 5)
-        check("F7: assistant.bubble.position is saved", position, json.dumps(position))
+        position = wait_until(lambda: (read_config().get("output", {}).get("bubble", {}) or {}).get("position"), 5)
+        check("F7: output.bubble.position is saved", position, json.dumps(position))
         dragged = moved
 
         # F8：×

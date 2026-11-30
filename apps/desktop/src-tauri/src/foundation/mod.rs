@@ -27,6 +27,7 @@ pub mod permissions_cmd;
 mod permissions_snapshot;
 pub mod screen;
 pub mod screen_corner;
+pub mod session;
 pub mod settings_cmd;
 pub mod speech_cmd;
 pub mod speech_models;

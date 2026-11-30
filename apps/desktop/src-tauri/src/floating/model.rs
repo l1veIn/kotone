@@ -6,7 +6,7 @@
 //! 这里管显示不显示，和头像外面那一圈**进度条**（[`Ring`]，还剩多久）：
 //!
 //! - 最后一次变化以后，气泡走 [`Timing::bubble_ms`]、聊天小窗走 [`Timing::mini_ms`]（设置里的
-//!   `assistant.bubble.bubbleSeconds` / `miniSeconds`，缺省 3 秒、5 秒，rc.14 试玩：“默认小窗显示5秒，气泡类消息3秒就
+//!   `output.bubble.bubbleSeconds` / `miniSeconds`，缺省 3 秒、5 秒，rc.14 试玩：“默认小窗显示5秒，气泡类消息3秒就
 //!   可以了”）；走完整个收起（头像和旁边的一起）。设置改了从下一次变化起用新的。
 //! - 变化：她换了状态、说完了；推送来了一行、弹出一张卡片；聊天小窗开着时推送原地更新了；界面从气泡换成了小窗。
 //! - 停着不走：鼠标在上面、正拖着、她在听 / 在想 / 在说 / 等你回答（[`crate::bubble::Model::active`]）、写了
@@ -37,7 +37,7 @@ pub struct Timing {
 }
 
 impl Timing {
-    /// 设置里的秒数（`assistant.bubble.bubbleSeconds` / `miniSeconds`；0 当 1 秒，免得一出来就收）。
+    /// 设置里的秒数（`output.bubble.bubbleSeconds` / `miniSeconds`；0 当 1 秒，免得一出来就收）。
     pub fn from_seconds(bubble: u32, mini: u32) -> Self {
         Self {
             bubble_ms: u64::from(bubble.max(1)) * 1_000,
@@ -49,8 +49,8 @@ impl Timing {
 impl Default for Timing {
     fn default() -> Self {
         Self::from_seconds(
-            kotone_core::assistant::DEFAULT_BUBBLE_SECONDS,
-            kotone_core::assistant::DEFAULT_MINI_SECONDS,
+            kotone_core::output::settings::DEFAULT_BUBBLE_SECONDS,
+            kotone_core::output::settings::DEFAULT_MINI_SECONDS,
         )
     }
 }
@@ -588,7 +588,7 @@ mod tests {
         assert_eq!(m.next_deadline(), Some(103_000 + AFTER_LEAVE_MS));
     }
 
-    /// 停留时间照设置（`assistant.bubble.bubbleSeconds` / `miniSeconds`）：从下一次变化起用新的；一圈比 2 秒短时，
+    /// 停留时间照设置（`output.bubble.bubbleSeconds` / `miniSeconds`）：从下一次变化起用新的；一圈比 2 秒短时，
     /// 鼠标移开以后最多剩一整圈。
     #[test]
     fn the_stay_times_come_from_the_settings() {

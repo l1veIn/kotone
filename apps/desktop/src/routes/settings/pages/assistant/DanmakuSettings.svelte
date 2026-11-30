@@ -2,7 +2,8 @@
   import { DANMAKU_EMOTES, danmakuStyle, type DanmakuEmote } from "../../../../lib/danmaku";
   import { patchSettings, settingsStore } from "../../../../lib/stores/ui";
   import { m } from "$lib/paraglide/messages.js";
-  import type { AssistantConfig } from "../../../../lib/ipc";
+  // 弹幕的样子存在 config.json `output.danmaku`（ADR 061 第 5 期从 assistant 挪过来；页面位置不变）。
+  import type { DanmakuConfig } from "../../../../lib/ipc";
   import relayRoom from "../../../../assets/brand/relay-room-bg.webp";
 
   /** 预览是一块缩小的 1920 宽屏幕：字号、距顶部、速度都按同一个比例缩小，看起来和游戏里一样。 */
@@ -30,16 +31,16 @@
     return { update: start, destroy: () => animation?.cancel() };
   }
 
-  type Appearance = Pick<AssistantConfig, "danmakuSpeedPxPerSec" | "danmakuFontSize" | "danmakuTopOffsetPx" | "danmakuColor" | "danmakuEmote">;
+  type Appearance = DanmakuConfig;
   let saving = $state(false);
   let topError = $state("");
-  const config = $derived($settingsStore?.assistant);
+  const config = $derived($settingsStore?.output?.danmaku);
   const sample = m.companion_danmaku_sample();
   const preview = $derived(danmakuStyle({
     text: sample,
-    fontSize: config?.danmakuFontSize ?? 32,
-    color: config?.danmakuColor ?? "#FFFFFF",
-    emote: (config?.danmakuEmote ?? "none") as DanmakuEmote,
+    fontSize: config?.fontSize ?? 32,
+    color: config?.color ?? "#FFFFFF",
+    emote: (config?.emote ?? "none") as DanmakuEmote,
   }));
   const colors = [
     { value: "#FFFFFF", label: m.companion_danmaku_color_white() },
@@ -52,7 +53,7 @@
     if (saving) return false;
     saving = true;
     try {
-      return await patchSettings({ assistant: patch }, m.companion_danmaku_saved());
+      return await patchSettings({ output: { danmaku: patch } }, m.companion_danmaku_saved());
     } finally {
       saving = false;
     }
@@ -64,7 +65,7 @@
       return;
     }
     topError = "";
-    if (value !== config?.danmakuTopOffsetPx && !await save({ danmakuTopOffsetPx: value })) {
+    if (value !== config?.topOffsetPx && !await save({ topOffsetPx: value })) {
       topError = m.companion_danmaku_top_not_saved();
     }
   }
@@ -79,15 +80,15 @@
 
     <div class="grid gap-4 sm:grid-cols-2">
       <label class="block space-y-2 text-xs text-muted-foreground">
-        <span class="flex justify-between"><span>{m.companion_danmaku_speed()}</span><span class="text-foreground/85">{config.danmakuSpeedPxPerSec} px/s</span></span>
-        <input aria-label={m.companion_danmaku_speed_aria()} type="range" min="40" max="600" step="10" value={config.danmakuSpeedPxPerSec} disabled={saving}
-          onchange={(event) => void save({ danmakuSpeedPxPerSec: event.currentTarget.valueAsNumber })} class="w-full accent-primary" />
+        <span class="flex justify-between"><span>{m.companion_danmaku_speed()}</span><span class="text-foreground/85">{config.speedPxPerSec} px/s</span></span>
+        <input aria-label={m.companion_danmaku_speed_aria()} type="range" min="40" max="600" step="10" value={config.speedPxPerSec} disabled={saving}
+          onchange={(event) => void save({ speedPxPerSec: event.currentTarget.valueAsNumber })} class="w-full accent-primary" />
         <span class="flex justify-between text-[10px] text-muted-foreground/80"><span>{m.companion_danmaku_speed_slow()}</span><span>{m.companion_danmaku_speed_fast()}</span></span>
       </label>
       <label class="block space-y-2 text-xs text-muted-foreground">
-        <span class="flex justify-between"><span>{m.companion_danmaku_font_size()}</span><span class="text-foreground/85">{config.danmakuFontSize} px</span></span>
-        <input aria-label={m.companion_danmaku_font_size_aria()} type="range" min="16" max="72" step="1" value={config.danmakuFontSize} disabled={saving}
-          onchange={(event) => void save({ danmakuFontSize: event.currentTarget.valueAsNumber })} class="w-full accent-primary" />
+        <span class="flex justify-between"><span>{m.companion_danmaku_font_size()}</span><span class="text-foreground/85">{config.fontSize} px</span></span>
+        <input aria-label={m.companion_danmaku_font_size_aria()} type="range" min="16" max="72" step="1" value={config.fontSize} disabled={saving}
+          onchange={(event) => void save({ fontSize: event.currentTarget.valueAsNumber })} class="w-full accent-primary" />
         <span class="flex justify-between text-[10px] text-muted-foreground/80"><span>{m.companion_danmaku_font_size_small()}</span><span>{m.companion_danmaku_font_size_large()}</span></span>
       </label>
     </div>
@@ -96,7 +97,7 @@
       <div class="flex items-center justify-between gap-3">
         <label for="danmaku-top-offset">{m.companion_danmaku_top()}</label>
         <label class="flex items-center gap-2 text-[11px]">
-          <input type="number" aria-label={m.companion_danmaku_top_px_aria()} min="0" max="2160" step="1" value={config.danmakuTopOffsetPx ?? 120} disabled={saving}
+          <input type="number" aria-label={m.companion_danmaku_top_px_aria()} min="0" max="2160" step="1" value={config.topOffsetPx ?? 120} disabled={saving}
             aria-invalid={!!topError} aria-describedby={topError ? "danmaku-top-error" : "danmaku-top-help"}
             onchange={(event) => saveTop(event.currentTarget.valueAsNumber)}
             onkeydown={(event) => { if (event.key === "Enter") { event.preventDefault(); saveTop(event.currentTarget.valueAsNumber); } }}
@@ -104,7 +105,7 @@
           <span>px</span>
         </label>
       </div>
-      <input id="danmaku-top-offset" aria-label={m.companion_danmaku_top_aria()} type="range" min="0" max="2160" step="1" value={config.danmakuTopOffsetPx ?? 120} disabled={saving}
+      <input id="danmaku-top-offset" aria-label={m.companion_danmaku_top_aria()} type="range" min="0" max="2160" step="1" value={config.topOffsetPx ?? 120} disabled={saving}
         onchange={(event) => saveTop(event.currentTarget.valueAsNumber)} class="w-full accent-primary" />
       <p id="danmaku-top-help" class="m-0 text-[10px] leading-relaxed text-muted-foreground/80">{m.companion_danmaku_top_help()}</p>
       {#if topError}<p id="danmaku-top-error" role="alert" class="m-0 text-[11px] text-destructive">{topError}</p>{/if}
@@ -113,15 +114,15 @@
     <div class="flex flex-wrap items-center gap-2">
       <span class="mr-2 text-xs text-muted-foreground">{m.companion_danmaku_color()}</span>
       {#each colors as color}
-        <button type="button" aria-label={m.companion_danmaku_color_aria({ color: color.label })} aria-pressed={config.danmakuColor.toUpperCase() === color.value}
-          class="choice size-7 rounded-full p-1" style:--swatch={color.value} disabled={saving} onclick={() => void save({ danmakuColor: color.value })}>
+        <button type="button" aria-label={m.companion_danmaku_color_aria({ color: color.label })} aria-pressed={config.color.toUpperCase() === color.value}
+          class="choice size-7 rounded-full p-1" style:--swatch={color.value} disabled={saving} onclick={() => void save({ color: color.value })}>
           <span class="block size-full rounded-full ring-1 ring-black/20" style:background="var(--swatch)" aria-hidden="true"></span>
         </button>
       {/each}
       <label class="ml-1 flex items-center gap-2 text-[11px] text-muted-foreground">
-        <input type="color" aria-label={m.companion_danmaku_color_custom_aria()} value={config.danmakuColor} disabled={saving}
-          onchange={(event) => void save({ danmakuColor: event.currentTarget.value.toUpperCase() })} class="h-7 w-9 cursor-pointer rounded border border-hairline bg-transparent" />
-        <span class="font-mono">{config.danmakuColor.toUpperCase()}</span>
+        <input type="color" aria-label={m.companion_danmaku_color_custom_aria()} value={config.color} disabled={saving}
+          onchange={(event) => void save({ color: event.currentTarget.value.toUpperCase() })} class="h-7 w-9 cursor-pointer rounded border border-hairline bg-transparent" />
+        <span class="font-mono">{config.color.toUpperCase()}</span>
       </label>
     </div>
 
@@ -129,8 +130,8 @@
       <legend class="mb-2 text-xs text-muted-foreground">{m.companion_danmaku_emote()}</legend>
       <div class="flex flex-wrap gap-2">
         {#each DANMAKU_EMOTES as emote}
-          <button type="button" aria-label={m.companion_danmaku_emote_aria({ emote: emote.label })} aria-pressed={config.danmakuEmote === emote.id}
-            class="choice flex h-16 w-16 flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] text-muted-foreground" onclick={() => void save({ danmakuEmote: emote.id })}>
+          <button type="button" aria-label={m.companion_danmaku_emote_aria({ emote: emote.label })} aria-pressed={config.emote === emote.id}
+            class="choice flex h-16 w-16 flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] text-muted-foreground" onclick={() => void save({ emote: emote.id })}>
             {#if emote.src}<img src={emote.src} alt="" width="34" height="34" class="object-contain" />{:else}<span class="text-lg" aria-hidden="true">Aa</span>{/if}
             <span>{emote.label}</span>
           </button>
@@ -143,8 +144,8 @@
       <div class="screen" bind:clientWidth={screenWidth} style:background-image={`url(${relayRoom})`} data-testid="danmaku-screen">
         {#if scale > 0}
           {#key `${preview.fontSize}|${preview.emote.id}|${preview.color}`}
-            <div class="sample" use:scroll={(config.danmakuSpeedPxPerSec ?? 160) * scale}
-              style:top={`${Math.max(0, Math.min(config.danmakuTopOffsetPx * scale, screenWidth * 9 / 16 - preview.fontSize * scale * 1.4))}px`}
+            <div class="sample" use:scroll={(config.speedPxPerSec ?? 160) * scale}
+              style:top={`${Math.max(0, Math.min(config.topOffsetPx * scale, screenWidth * 9 / 16 - preview.fontSize * scale * 1.4))}px`}
               style:color={preview.color} style:font-size={`${Math.max(8, preview.fontSize * scale)}px`} data-testid="danmaku-style-preview">
               {#if preview.emote.src}<img src={preview.emote.src} alt="" />{/if}
               <span>{sample}</span>
