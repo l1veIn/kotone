@@ -22,6 +22,7 @@ pub mod eval;
 pub mod interaction;
 pub mod local_model;
 pub mod orchestrator;
+pub mod streams;
 pub mod stt;
 pub mod vad;
 
@@ -69,7 +70,7 @@ impl Stage {
     }
 }
 
-/// “听”的全量状态（外壳 `hearing_status`、`kotone://hearing` 事件、对外事件 `hearing.status`、工具 `hearing.status`）。
+/// “听”的全量状态（外壳 `hearing_status`、总线上的 `hearing.status`（界面经 `kotone://bus` 收、外部 Agent 从对外事件流读）、工具 `hearing.status`）。
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HearingStatus {

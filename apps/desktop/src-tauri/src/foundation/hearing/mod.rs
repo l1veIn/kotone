@@ -1,5 +1,5 @@
 //! 地基·听的外壳（ADR 056）：把 [`kotone_stt::hearing::Hearing`]（就绪、加载 / 卸下本地模型）接到桌面上——
-//! 状态经 `kotone://hearing` 推给前端、`hearing.status` 发给外部 Agent，托盘、唤醒、插件跟着走；
+//! 状态经总线上的 `hearing.status` 推给前端（`kotone://bus`）和外部 Agent，托盘、唤醒、插件跟着走；
 //! 热键入场票据；没就绪时按要听的热键只提示、不吞键（D8，[`not_ready_hint`]）。
 //!
 //! - 在线识别：打开 Kotone 就就绪（有 Key），没有加载这一步；换了识别模型也自动跟上（[`after_asr_change`]）。
@@ -15,7 +15,7 @@ pub mod wake;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 use kotone_core::settings::Settings;
 use kotone_stt::hearing::local_model::LocalModelPhase;
@@ -155,13 +155,6 @@ pub fn phase(app: &AppHandle) -> LocalModelPhase {
         .map_or(LocalModelPhase::Unloaded, |manager| manager.hearing.phase())
 }
 
-/// 推送全量状态（失败仅记日志；前端启动时会主动 hearing_status 对齐）
-pub fn emit_status(app: &AppHandle, status: &HearingStatus) {
-    if let Err(e) = app.emit("kotone://hearing", status) {
-        kotone_core::log::log(&format!("kotone://hearing 事件推送失败: {e}"));
-    }
-}
-
 /// 现在的全量状态。
 pub fn current_status(app: &AppHandle, stage: Option<String>) -> Option<HearingStatus> {
     let state = app.try_state::<SharedState>()?;
@@ -189,8 +182,8 @@ pub fn snapshot_and_emit(app: &AppHandle, stage: Option<String>) -> Option<Heari
     wake::sync(app);
     // 插件跟着设置启停（例如游戏语音的转发，ADR 020、038）。
     crate::plugins::plugins::settings_changed(app);
-    emit_status(app, &status);
-    // 反向通道：Agent 可订阅“听”的状态变化（工具服务未开启时为空操作）
+    // 全量状态发到总线上（ADR 057）：界面经 `kotone://bus` 收（前端启动时也会主动 hearing_status 对齐），外部 Agent
+    // 从对外事件流读
     if let Ok(value) = serde_json::to_value(&status) {
         crate::foundation::bus::publish_kotone("hearing.status", value);
     }
@@ -386,15 +379,13 @@ pub async fn toggle(app: &AppHandle) -> Result<HearingStatus, String> {
 /// 在线识别不许手动卸下（工具 `hearing.unload`、切换热键）：它没有加载这一步。
 pub const ONLINE_HAS_NO_LOAD: &str = "在线识别没有加载 / 卸下：打开 Kotone 就能用";
 
-fn process_event(app: &AppHandle, activity: &str, data: serde_json::Value) {
-    crate::record_process_event(
-        app,
-        &serde_json::json!({
-            "caseId": kotone_core::process_log::app_session_id(),
-            "activity": activity,
-            "data": data
-        }),
-    );
+/// 一条流程记录（发到总线上的 `kotone.process`，流程日志订阅）。
+fn process_event(activity: &str, data: serde_json::Value) {
+    crate::foundation::bus::publish_process(serde_json::json!({
+        "caseId": kotone_core::process_log::app_session_id(),
+        "activity": activity,
+        "data": data
+    }));
 }
 
 /// 加载本地模型（在线识别：就绪就直接返回状态，没就绪返回原因）。加载着、换了模型或会话设置时重新加载。
@@ -405,12 +396,12 @@ pub async fn load(app: &AppHandle) -> Result<HearingStatus, String> {
     else {
         return Err("“听”还没初始化".into());
     };
-    process_event(app, "hearing_load_requested", serde_json::json!({}));
+    process_event("hearing_load_requested", serde_json::json!({}));
     let started = std::time::Instant::now();
     let stage_app = app.clone();
     let on_stage = move |stage: Stage| {
         if stage == Stage::Warmup {
-            process_event(&stage_app, "model_warmup_started", serde_json::json!({}));
+            process_event("model_warmup_started", serde_json::json!({}));
         }
         if let Some(manager) = stage_app.try_state::<HearingManager>() {
             manager.inputs.renew();
@@ -426,7 +417,6 @@ pub async fn load(app: &AppHandle) -> Result<HearingStatus, String> {
         Ok(()) if hearing.phase() == LocalModelPhase::Loaded && !was_loaded => {
             kotone_core::log::log("local model loaded");
             process_event(
-                app,
                 "model_ready",
                 serde_json::json!({
                     "outcome": "success",
@@ -438,7 +428,6 @@ pub async fn load(app: &AppHandle) -> Result<HearingStatus, String> {
         Err(e) => {
             kotone_core::log::log(&format!("hearing load failed: {e}"));
             process_event(
-                app,
                 "hearing_load_failed",
                 serde_json::json!({ "outcome": "error", "errorCode": "HEARING_LOAD_FAILED" }),
             );
@@ -480,7 +469,6 @@ async fn unload_inner(app: &AppHandle, by_player: bool) -> Result<HearingStatus,
     if unloaded {
         kotone_core::log::log("local model unloaded");
         process_event(
-            app,
             "local_model_unloaded",
             serde_json::json!({ "outcome": "success" }),
         );

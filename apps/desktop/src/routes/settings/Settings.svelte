@@ -213,7 +213,7 @@
   }
 
   onMount(async () => {
-    // “听”的 store 独立初始化（kotone://hearing 事件订阅 + 初始拉取）
+    // “听”的 store 独立初始化（总线上的 hearing.status 订阅 + 初始拉取）
     void initRuntime();
     // 插件清单（ADR 038）：左侧栏的「插件」（卡片）、插件的 App、游戏配置页里插件给的小节都用它
     void listPlugins().catch(() => { /* 打开插件页时会再读 */ });

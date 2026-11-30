@@ -438,7 +438,7 @@ export interface VadConfig {
 /** 本地模型的加载相位（在线识别没有这一步）。 */
 export type LocalModelPhase = "unloaded" | "loading" | "loaded" | "unloading";
 
-/** hearing_status 返回值；kotone://hearing 事件同构（全量推送） */
+/** hearing_status 返回值；总线上的 `hearing.status`（`kotone://bus` 的 `data`）同构（全量推送） */
 export interface HearingStatus {
   /** 现在能听：在线识别有 Key / 本地模型加载了。 */
   ready: boolean;

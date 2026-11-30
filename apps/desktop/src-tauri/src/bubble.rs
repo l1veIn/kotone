@@ -415,7 +415,7 @@ pub fn snapshot(app: &AppHandle) -> Option<Snapshot> {
     Some(snap)
 }
 
-/// 录音状态（`kotone://state`）。只处理归气泡管的会话。
+/// 录音状态（`kotone://hearing/state`）。只处理归气泡管的会话。
 pub fn on_state(app: &AppHandle, payload: &Value) {
     let state = payload.get("state").and_then(Value::as_str).unwrap_or("");
     if state != "idle" && !owns_session(app, payload) {

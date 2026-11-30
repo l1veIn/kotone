@@ -4,6 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isTauri } from "./ipc";
+import { onBus } from "./bus";
 import type { DeliveryKind } from "./assistant";
 import { m } from "./paraglide/messages.js";
 
@@ -584,8 +585,16 @@ export async function runAutomation(id: string, args: Record<string, unknown>, s
   return { status: delay > 0 ? "scheduled" : "started", id: runId, target: null, dueAtUnixMs: dueAtMs };
 }
 
+/** 自动化或执行记录变了就刷新：保存、删除是总线上的 `automation.saved` / `automation.deleted`（ADR 057 第 3 期）；
+ * 执行记录变了、确认变了这些只让页面刷新的，后端照旧发 `kotone://automations-updated`。 */
 export async function subscribeAutomations(callback: () => void): Promise<UnlistenFn> {
-  if (isTauri) return listen("kotone://automations-updated", callback);
+  if (isTauri) {
+    const [refresh, bus] = await Promise.all([
+      listen("kotone://automations-updated", callback),
+      onBus(["automation.saved", "automation.deleted"], () => callback()),
+    ]);
+    return () => { refresh(); bus(); };
+  }
   previewListeners.add(callback);
   return () => { previewListeners.delete(callback); };
 }

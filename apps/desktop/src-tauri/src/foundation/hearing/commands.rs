@@ -11,7 +11,7 @@ pub(crate) fn hearing_status(app: AppHandle) -> Result<HearingStatus, String> {
     super::current_status(&app, None).ok_or_else(|| "“听”的状态未初始化".to_string())
 }
 
-/// 加载本地模型（进度经 kotone://hearing 推送）；加载着、换了模型或会话设置时重新加载。
+/// 加载本地模型（进度经总线上的 hearing.status 推送）；加载着、换了模型或会话设置时重新加载。
 /// 在线识别没有这一步：就绪直接返回状态，没 Key 返回原因。
 #[tauri::command]
 pub(crate) async fn hearing_load(app: AppHandle) -> Result<HearingStatus, String> {

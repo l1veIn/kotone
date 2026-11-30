@@ -143,7 +143,8 @@ async function openChat(page: Page, options: { empty?: boolean; notReady?: strin
           bridge.calls.push({ command });
           runtime.phase = "loaded";
           runtime.ready = true;
-          await emit("kotone://hearing", runtime);
+          // 后端经事件总线推“听”的状态（ADR 057：`kotone://bus` 上的 `hearing.status`）
+          await emit("kotone://bus", { id: "evt_test_1", seq: 1, type: "hearing.status", version: 1, source: { kind: "kotone" }, timeMs: Date.now(), data: structuredClone(runtime) });
           return structuredClone(runtime);
         }
         case "assistant_call": bridge.calls.push({ command }); return null;

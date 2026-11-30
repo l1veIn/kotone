@@ -1,13 +1,13 @@
 /*
  * 地基·听（ADR 056）状态的唯一前端副本（对齐 settingsStore 模式）：
  * - 初始 getHearingStatus() 拉一次；
- * - 之后靠 kotone://hearing 事件全量推送对齐（就绪、本地模型加载 / 卸下进度、
+ * - 之后靠总线上的 `hearing.status`（`kotone://bus`）全量推送对齐（就绪、本地模型加载 / 卸下进度、
  *   引擎/模型切换导致的 restartNeeded 变化都由壳推送）。
  * 浏览器（dev:web）环境下用 ipc mock 的内存态，不监听事件。
  */
 
 import { derived, writable } from "svelte/store";
-import { listen } from "@tauri-apps/api/event";
+import { onBus } from "../bus";
 import { getHearingStatus, isTauri, type HearingStatus } from "../ipc";
 import { subscribeBrowserRuntime } from "../ipc/browserMock";
 import { asrReadiness } from "../ipc/contracts";
@@ -22,7 +22,7 @@ export const asrLocalStore = derived(runtimeStore, (status) => status?.asrLocal 
 let initialization: Promise<() => void> | null = null;
 
 /**
- * 初始化 store：拉取当前状态 + 订阅 kotone://hearing。
+ * 初始化 store：拉取当前状态 + 订阅总线上的 `hearing.status`（经 `kotone://bus`，ADR 057；以前是 `kotone://hearing`）。
  * 重复调用安全（只订阅一次）；返回取消函数。
  */
 export function initRuntime(): Promise<() => void> {
@@ -45,7 +45,7 @@ async function subscribeRuntime(): Promise<() => void> {
     runtimeStore.set(status);
   };
   unlisten = isTauri
-    ? await listen<HearingStatus>("kotone://hearing", (e) => accept(e.payload))
+    ? await onBus<HearingStatus>(["hearing.status"], (e) => accept(e.data))
     : subscribeBrowserRuntime(accept);
   const snapshotRevision = revision;
   try {

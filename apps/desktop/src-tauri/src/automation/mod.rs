@@ -876,7 +876,7 @@ fn store(
         crate::plugins::game_library::games::event_catalog(&settings)
     };
     let saved = library(app)?.save(draft, by, &events)?;
-    let _ = app.emit("kotone://automations-updated", ());
+    // 「自动化」页订阅总线上的 `automation.saved` 刷新（ADR 057 第 3 期；以前另发 `kotone://automations-updated`）
     crate::foundation::bus::publish_kotone(
         "automation.saved",
         json!({"id": saved.id, "name": saved.name}),
@@ -921,7 +921,7 @@ pub fn list_saved(app: &AppHandle) -> Result<Value, String> {
 pub fn delete(app: &AppHandle, id: &str) -> Result<bool, String> {
     let deleted = library(app)?.delete(id)?;
     if deleted {
-        let _ = app.emit("kotone://automations-updated", ());
+        // 「自动化」页订阅总线上的 `automation.deleted` 刷新
         crate::foundation::bus::publish_kotone("automation.deleted", json!({"id": id}));
     }
     Ok(deleted)

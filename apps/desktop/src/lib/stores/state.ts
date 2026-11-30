@@ -1,9 +1,9 @@
 /*
  * UI 唯一数据源（docs/development.md §5.2 lib/stores/state.ts）。
- * 订阅 Rust 侧事件：
- *   "kotone://state"  { state, payload }  —— 状态机迁移（payload 携带文本/错误）
- *   "kotone://partial" { text }           —— 流式 partial；finalize 后也发一条最终文本
- *   "kotone://level"  { rms }             —— 录音 RMS 电平，驱动波形
+ * 订阅“听”直接画到界面上的流（ADR 057：不走事件总线，`kotone://hearing/*`，后端 `kotone_stt::hearing::streams`）：
+ *   "kotone://hearing/state"   { state, payload }  —— 状态机迁移（payload 携带文本/错误）
+ *   "kotone://hearing/partial" { text }           —— 流式 partial；finalize 后也发一条最终文本
+ *   "kotone://hearing/level"   { rms }            —— 录音 RMS 电平，驱动波形
  *
  * orchestrator 是唯一状态所有者（§4 设计要点 1），UI 不自行维护业务状态，
  * 这里只做事件 → store 的映射。浏览器（dev:web）环境下不监听事件，保持初值不炸。
@@ -14,6 +14,11 @@ import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "../ipc";
 import { settingsStore } from "./ui";
 import { m } from "../paraglide/messages.js";
+
+/** “听”的流（ADR 057 第 3 期；以前是 `kotone://state`、`kotone://partial`、`kotone://level`）。 */
+export const HEARING_STATE = "kotone://hearing/state";
+export const HEARING_PARTIAL = "kotone://hearing/partial";
+export const HEARING_LEVEL = "kotone://hearing/level";
 
 export type KotoneState =
   | "idle"
@@ -217,15 +222,15 @@ export async function initStateListeners(): Promise<() => void> {
   let stateRevision = 0;
   let disposed = false;
   const unlisteners = await Promise.all([
-    listen<StateEventPayload>("kotone://state", (e) => {
+    listen<StateEventPayload>(HEARING_STATE, (e) => {
       stateRevision++;
       applyStateEvent(e.payload);
     }),
-    listen<PartialEventPayload>("kotone://partial", (e) => {
+    listen<PartialEventPayload>(HEARING_PARTIAL, (e) => {
       stateRevision++;
       appState.update((s) => ({ ...s, partialText: e.payload.text }));
     }),
-    listen<LevelEventPayload>("kotone://level", (e) => {
+    listen<LevelEventPayload>(HEARING_LEVEL, (e) => {
       appState.update((s) => ({ ...s, level: e.payload.rms }));
     }),
     listen<ChannelInfo>("kotone://channel", (e) => {

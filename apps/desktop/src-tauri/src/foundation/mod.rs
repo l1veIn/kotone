@@ -7,7 +7,6 @@ pub mod computer_use;
 pub mod connections_cmd;
 pub mod diagnostics;
 pub mod diagnostics_cmd;
-pub mod events;
 pub mod game_chat;
 pub mod game_session;
 pub mod hearing;

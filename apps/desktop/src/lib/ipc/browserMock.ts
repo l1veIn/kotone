@@ -1133,7 +1133,7 @@ function publishRuntime() {
   for (const listener of runtimeListeners) listener(status);
 }
 
-/** 浏览器预览里代替 `kotone://hearing` 事件：加载、卸下、换识别模型后推送全量状态。 */
+/** 浏览器预览里代替总线上的 `hearing.status`（`kotone://bus`）：加载、卸下、换识别模型后推送全量状态。 */
 export function subscribeBrowserRuntime(listener: (status: HearingStatus) => void): () => void {
   runtimeListeners.add(listener);
   return () => runtimeListeners.delete(listener);

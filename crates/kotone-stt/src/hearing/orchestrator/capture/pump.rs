@@ -18,7 +18,7 @@ pub(super) struct VadDegradeSignal {
 }
 
 /// PCM pump：录音 → session.push_audio（VAD 策略下并行喂 VAD）；
-/// STT partial → kotone://partial；VAD 判停 → 触发 end()（与热键结束同路径）
+/// STT partial → kotone://hearing/partial；VAD 判停 → 触发 end()（与热键结束同路径）
 pub(super) struct CapturePump {
     pub(super) session: Box<dyn SttSession>,
     pub(super) stop_rx: oneshot::Receiver<()>,
@@ -199,7 +199,7 @@ impl CapturePump {
         } else if decision == crate::hearing::vad::StopDecision::NoSpeech {
             // 唤醒后一直没开口：安静取消，不转写、不提交
             self.emitter.emit(
-                "kotone://vad-no-speech",
+                crate::hearing::streams::VAD_NO_SPEECH,
                 json!({ "elapsedMs": tracker.elapsed_ms() }),
             );
             if let Some(me) = self.orchestrator() {
@@ -211,7 +211,7 @@ impl CapturePump {
             true
         } else if decision == crate::hearing::vad::StopDecision::Stop {
             self.emitter.emit(
-                "kotone://vad-stop",
+                crate::hearing::streams::VAD_STOP,
                 json!({ "elapsedMs": tracker.elapsed_ms() }),
             );
             if let Some(me) = self.orchestrator() {
@@ -233,7 +233,7 @@ impl CapturePump {
                 if !self.first_partial_seen {
                     self.first_partial_seen = true;
                     self.emitter.emit(
-                        "kotone://process",
+                        crate::hearing::streams::PROCESS,
                         json!({
                             "caseId": self.case_id.clone(),
                             "activity": "first_partial",
@@ -242,7 +242,7 @@ impl CapturePump {
                     );
                 }
                 self.emitter
-                    .emit("kotone://partial", json!({ "text": text }));
+                    .emit(crate::hearing::streams::PARTIAL, json!({ "text": text }));
             }
             // Final 由 finalize 返回值承载，这里不重复上屏
             Some(SttEvent::Final { .. }) | None => {}
@@ -286,7 +286,7 @@ async fn next_audio_error(rx: &mut Option<mpsc::UnboundedReceiver<String>>) -> O
     }
 }
 
-/// RMS 电平 → kotone://level（驱动波形，~50ms 一条）
+/// RMS 电平 → kotone://hearing/level（驱动波形，~50ms 一条）
 pub(super) fn spawn_level_forwarder(
     emitter: Arc<dyn Emitter>,
     level_rx: crate::hearing::audio::AudioReceiver<f32>,
@@ -294,7 +294,7 @@ pub(super) fn spawn_level_forwarder(
     tokio::spawn(async move {
         let mut level_rx = level_rx;
         while let Some(rms) = level_rx.recv().await {
-            emitter.emit("kotone://level", json!({ "rms": rms }));
+            emitter.emit(crate::hearing::streams::LEVEL, json!({ "rms": rms }));
         }
     })
 }

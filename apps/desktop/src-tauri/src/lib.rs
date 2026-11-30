@@ -16,9 +16,9 @@ mod tray;
 mod ui_open;
 mod window;
 
+pub(crate) use foundation::bus::HearingEmitter;
 pub(crate) use foundation::connections_cmd::*;
 pub(crate) use foundation::diagnostics_cmd::*;
-pub(crate) use foundation::events::*;
 pub(crate) use foundation::models_cmd::*;
 pub(crate) use foundation::settings_cmd::*;
 pub(crate) use plugins::game_library::profiles_cmd::*;
@@ -199,7 +199,7 @@ pub fn run() {
                 return Err(Box::<dyn std::error::Error>::from(error));
             }
             let processors = Arc::new(processor_registry);
-            let emitter: Arc<dyn Emitter> = Arc::new(TauriEmitter {
+            let emitter: Arc<dyn Emitter> = Arc::new(HearingEmitter {
                 app: app.handle().clone(),
             });
             let injector: Arc<dyn Injector> = Arc::new(WindowsInjector);
@@ -362,7 +362,7 @@ pub fn run() {
             tray::refresh(app.handle());
 
             // 本地模型默认不加载，只有开了「打开 Kotone 时加载」（ui.autoStart）才在启动时加载
-            // （模型进内存，进度经 kotone://hearing 推送）。在线识别没有这一步。
+            // （模型进内存，进度经总线上的 hearing.status 推送）。在线识别没有这一步。
             if foundation::hearing::should_load_on_launch(&settings.read().unwrap()) {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {

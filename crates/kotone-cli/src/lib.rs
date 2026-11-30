@@ -806,7 +806,7 @@ impl kotone_stt::hearing::orchestrator::Emitter for JsonlEmitter {
             serde_json::json!({ "event": event, "payload": payload })
         );
         if let Some(hotkey) = &self.hotkey {
-            if event == "kotone://state" {
+            if event == kotone_stt::hearing::streams::STATE {
                 let state = payload.get("state").and_then(|s| s.as_str()).unwrap_or("");
                 hotkey.set_cancel_active(!state.is_empty() && state != "idle");
             }

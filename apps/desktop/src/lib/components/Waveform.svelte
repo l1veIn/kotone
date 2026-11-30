@@ -1,7 +1,7 @@
 <script lang="ts">
   /*
    * 实时音量波形（方向 B：青→品红渐变声波）。
-   * 由 Rust 侧 "kotone://level" 事件推送的 RMS 电平驱动（~50ms 一条）。
+   * 由 Rust 侧 "kotone://hearing/level" 事件推送的 RMS 电平驱动（~50ms 一条）。
    * 电平静默时退化为缓慢呼吸动画，提示「仍在聆听」。
    * 装饰动效经 app.css 全局 prefers-reduced-motion 降级。
    */

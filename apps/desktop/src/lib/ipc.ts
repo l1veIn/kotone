@@ -380,7 +380,7 @@ export async function getHearingStatus(): Promise<HearingStatus> {
   return invoke<HearingStatus>("hearing_status");
 }
 
-/** 加载本地模型（进度经 kotone://hearing 推送）；加载着且 restartNeeded 时重新加载。在线识别没有这一步：就绪直接返回，没 Key 报原因 */
+/** 加载本地模型（进度经总线上的 `hearing.status` 推送）；加载着且 restartNeeded 时重新加载。在线识别没有这一步：就绪直接返回，没 Key 报原因 */
 export async function loadHearing(): Promise<HearingStatus> {
   if (!isTauri) return browserMock.loadHearing();
   return invoke<HearingStatus>("hearing_load");

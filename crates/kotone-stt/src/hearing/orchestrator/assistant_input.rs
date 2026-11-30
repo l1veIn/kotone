@@ -178,7 +178,7 @@ impl Orchestrator {
         };
         self.inner.lock().unwrap().state = OrchestratorState::Success;
         self.emitter.emit(
-            "kotone://assistant",
+            crate::hearing::streams::ASSISTANT,
             json!({
                 "sessionId": session_id, "text": text, "message": message, "reminders": scheduled,
             }),

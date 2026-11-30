@@ -62,7 +62,7 @@ impl VecEmitter {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(e, _)| e == "kotone://state")
+            .filter(|(e, _)| e == kotone_stt::hearing::streams::STATE)
             .filter_map(|(_, p)| p.get("state")?.as_str().map(String::from))
             .collect()
     }
@@ -71,7 +71,7 @@ impl VecEmitter {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(e, _)| e == "kotone://partial")
+            .filter(|(e, _)| e == kotone_stt::hearing::streams::PARTIAL)
             .filter_map(|(_, p)| p.get("text")?.as_str().map(String::from))
             .collect()
     }
@@ -80,7 +80,7 @@ impl VecEmitter {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(e, _)| e == "kotone://level")
+            .filter(|(e, _)| e == kotone_stt::hearing::streams::LEVEL)
             .count()
     }
     /// 有没有一条事件满足条件（事件名, payload）
@@ -469,7 +469,7 @@ async fn her_session_full_transitions() {
     assert_eq!(her.orch.state(), OrchestratorState::Success);
     // 最终文本：她处理时状态里带着这句，处理器收到的也是这句
     assert!(her.emitter.has(|event, payload| {
-        event == "kotone://state"
+        event == kotone_stt::hearing::streams::STATE
             && payload["state"] == "processing"
             && payload["payload"]["text"] == "对面打野在下路"
     }));
@@ -530,7 +530,7 @@ async fn begin_with_unready_engine_keeps_error_visible_until_acknowledged() {
     assert_eq!(her.orch.state(), OrchestratorState::Error);
     assert!(her.emitter.state_sequence().contains(&"error".to_string()));
     assert!(her.emitter.has(|event, payload| {
-        event == "kotone://process"
+        event == kotone_stt::hearing::streams::PROCESS
             && payload["activity"] == "session_failed"
             && payload["data"]["errorCode"] == "STT_ENGINE_NOT_READY"
     }));
@@ -575,7 +575,9 @@ async fn call_key_during_her_processing_cancels_and_late_result_is_dropped() {
         "取消后不应被过期结果改写"
     );
     assert!(her.queue.list().is_empty());
-    assert!(!her.emitter.has(|event, _| event == "kotone://assistant"));
+    assert!(!her
+        .emitter
+        .has(|event, _| event == kotone_stt::hearing::streams::ASSISTANT));
 }
 
 /// 按住说话：Success 提示还在的时候按下 = 立即开始下一句（「第一次按没反应」修复）
@@ -647,7 +649,9 @@ async fn empty_finalize_shows_actionable_error() {
     );
     // 空文本不交给她
     assert!(her.heard().is_empty(), "空转录不应交给她");
-    assert!(!her.emitter.has(|event, _| event == "kotone://assistant"));
+    assert!(!her
+        .emitter
+        .has(|event, _| event == kotone_stt::hearing::streams::ASSISTANT));
     // 确认提示后可正常开始新会话。
     her.orch.cancel().await;
     assert_eq!(her.orch.state(), OrchestratorState::Idle);
@@ -743,8 +747,9 @@ async fn one_shot_vad_stop_hands_over_to_her() {
 
     // 判停事件已外发（CLI/前端可观测）
     assert!(
-        her.emitter.has(|event, _| event == "kotone://vad-stop"),
-        "应发出 kotone://vad-stop 事件"
+        her.emitter
+            .has(|event, _| event == kotone_stt::hearing::streams::VAD_STOP),
+        "应发出 kotone://hearing/vad-stop 事件"
     );
     // 转写完直接交给她 mock 最终文本，中间没有别的停留
     assert_eq!(her.heard(), ["对面打野在下路"]);
@@ -796,14 +801,14 @@ async fn one_shot_without_vad_factory_falls_back_to_manual_stop() {
     her.orch.call_assistant(None, 5_000).await;
     assert_eq!(her.orch.state(), OrchestratorState::Listening);
     assert!(her.emitter.has(|event, payload| {
-        event == "kotone://state"
+        event == kotone_stt::hearing::streams::STATE
             && payload["state"] == "listening"
             && payload["payload"]["warning"]
                 .as_str()
                 .is_some_and(|warning| warning.contains("再按一次热键"))
     }));
     assert!(her.emitter.has(|event, payload| {
-        event == "kotone://process"
+        event == kotone_stt::hearing::streams::PROCESS
             && payload["activity"] == "vad_degraded"
             && payload["data"]["errorCode"] == "VAD_NOT_CONFIGURED"
     }));
@@ -824,7 +829,7 @@ async fn one_shot_vad_init_failure_falls_back_and_records_code() {
     her.orch.call_assistant(None, 5_000).await;
     assert_eq!(her.orch.state(), OrchestratorState::Listening);
     assert!(her.emitter.has(|event, payload| {
-        event == "kotone://process"
+        event == kotone_stt::hearing::streams::PROCESS
             && payload["activity"] == "vad_degraded"
             && payload["data"]["errorCode"] == "VAD_INIT_FAILED"
     }));
@@ -844,7 +849,7 @@ async fn one_shot_vad_inference_failure_falls_back_without_startup_race() {
         o
     });
     let inference_failed = |event: &str, payload: &serde_json::Value| {
-        event == "kotone://process"
+        event == kotone_stt::hearing::streams::PROCESS
             && payload["activity"] == "vad_degraded"
             && payload["data"]["errorCode"] == "VAD_INFERENCE_FAILED"
     };
@@ -860,7 +865,7 @@ async fn one_shot_vad_inference_failure_falls_back_without_startup_race() {
     assert_eq!(her.orch.state(), OrchestratorState::Listening);
     assert_eq!(her.emitter.count(inference_failed), 1);
     assert!(her.emitter.has(|event, payload| {
-        event == "kotone://state"
+        event == kotone_stt::hearing::streams::STATE
             && payload["state"] == "listening"
             && payload["payload"]["warning"].is_string()
     }));
@@ -886,14 +891,14 @@ async fn push_audio_failure_aborts_session_with_visible_error() {
     wait_state(&her.orch, OrchestratorState::Error, Duration::from_secs(2)).await;
 
     assert!(her.emitter.has(|event, payload| {
-        event == "kotone://state"
+        event == kotone_stt::hearing::streams::STATE
             && payload["state"] == "error"
             && payload["payload"]["message"]
                 .as_str()
                 .is_some_and(|message| message.contains("测试推流故障"))
     }));
     assert!(her.emitter.has(|event, payload| {
-        event == "kotone://process"
+        event == kotone_stt::hearing::streams::PROCESS
             && payload["activity"] == "session_aborted"
             && payload["data"]["errorCode"] == "STT_AUDIO_PUSH_FAILED"
     }));
@@ -910,12 +915,12 @@ async fn session_duration_limit_aborts_and_reports_visible_error() {
     wait_state(&her.orch, OrchestratorState::Error, Duration::from_secs(2)).await;
 
     assert!(her.emitter.has(|event, payload| {
-        event == "kotone://process"
+        event == kotone_stt::hearing::streams::PROCESS
             && payload["activity"] == "session_aborted"
             && payload["data"]["errorCode"] == "SESSION_DURATION_LIMIT"
     }));
     assert!(her.emitter.has(|event, payload| {
-        event == "kotone://state"
+        event == kotone_stt::hearing::streams::STATE
             && payload["state"] == "error"
             && payload["payload"]["message"]
                 .as_str()
@@ -1075,7 +1080,7 @@ async fn assistant_recognition_schedules_without_postprocessing_or_injecting() {
         .unwrap()
         .iter()
         .any(|(event, payload)| {
-            event == "kotone://state"
+            event == kotone_stt::hearing::streams::STATE
                 && payload["state"] == "listening"
                 && payload["payload"]["purpose"] == "assistant"
         }));
@@ -1094,7 +1099,7 @@ async fn assistant_recognition_schedules_without_postprocessing_or_injecting() {
         .lock()
         .unwrap()
         .iter()
-        .any(|(event, _)| event == "kotone://assistant"));
+        .any(|(event, _)| event == kotone_stt::hearing::streams::ASSISTANT));
     assert!(!emitter
         .state_sequence()
         .iter()
@@ -1138,7 +1143,7 @@ async fn cancelled_assistant_cannot_commit_or_change_a_new_session() {
         .lock()
         .unwrap()
         .iter()
-        .any(|(event, _)| event == "kotone://assistant"));
+        .any(|(event, _)| event == kotone_stt::hearing::streams::ASSISTANT));
     orch.cancel().await;
 }
 
@@ -1511,13 +1516,14 @@ async fn call_key_dictation_listens_until_pressed_again_and_goes_straight_to_her
     let events = emitter.events.lock().unwrap();
     // 在听的时候告诉界面要再按一下才结束；没进预览
     assert!(events.iter().any(|(name, event)| {
-        name == "kotone://state"
+        name == kotone_stt::hearing::streams::STATE
             && event["state"] == "listening"
             && event["payload"]["manualStop"] == true
     }));
     assert!(!events
         .iter()
-        .any(|(name, event)| name == "kotone://state" && event["state"] == "preview"));
+        .any(|(name, event)| name == kotone_stt::hearing::streams::STATE
+            && event["state"] == "preview"));
 }
 
 #[tokio::test]
@@ -1527,7 +1533,7 @@ async fn call_key_one_shot_ends_on_silence_and_says_nothing_about_pressing_again
     wait_state(&orch, OrchestratorState::Success, Duration::from_secs(3)).await;
     assert_eq!(requests.lock().unwrap().len(), 1);
     assert!(!emitter.events.lock().unwrap().iter().any(|(name, event)| {
-        name == "kotone://state"
+        name == kotone_stt::hearing::streams::STATE
             && event["state"] == "listening"
             && event["payload"]["manualStop"] == true
     }));
@@ -1561,7 +1567,7 @@ async fn wake_session_without_speech_is_cancelled_quietly() {
         .lock()
         .unwrap()
         .iter()
-        .any(|(name, _)| name == "kotone://vad-no-speech"));
+        .any(|(name, _)| name == kotone_stt::hearing::streams::VAD_NO_SPEECH));
 }
 
 // ---------- ADR 054：呼叫键的“自动”和她的按住说话 ----------
@@ -1618,7 +1624,7 @@ async fn her_hold_to_talk_hands_over_on_release_and_auto_tap_keeps_listening() {
         .unwrap()
         .iter()
         .any(|(event, payload)| {
-            event == "kotone://state" && payload["payload"]["manualStop"] == true
+            event == kotone_stt::hearing::streams::STATE && payload["payload"]["manualStop"] == true
         }));
     tokio::time::sleep(Duration::from_millis(60)).await;
     orch.call_assistant_release(None, None).await;

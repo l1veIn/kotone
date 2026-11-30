@@ -17,6 +17,7 @@
    * - 版式：SettingsPage / SettingsSection（参照 DeepSeek Harness 设置页）。
    */
   import { companionName } from "$lib/stores/companion";
+  import { isGameEvent, onBus } from "$lib/bus";
   import { onDestroy, onMount, tick } from "svelte";
   import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
   import {
@@ -53,7 +54,6 @@
   import { pluginName, pluginEnabled, pluginsStore, type PluginInfo } from "../../../lib/plugins";
   import { PLUGIN_UI } from "../../../lib/pluginUi";
   import { listSeparator } from "$lib/locale";
-  import { listen } from "@tauri-apps/api/event";
   import { m } from "$lib/paraglide/messages.js";
 
   /** 让琴音操作（game.act）的三档。 */
@@ -258,7 +258,8 @@
   onMount(() => {
     void refreshPlaying();
     if (!isTauri) return;
-    const off = listen("kotone://game", () => void refreshPlaying());
+    // 游戏中心和插件报的事都在总线上（`kotone://bus`，ADR 057）：是游戏的事就刷新
+    const off = onBus(isGameEvent, () => void refreshPlaying());
     return () => { void off.then((unlisten) => unlisten()); };
   });
   /** 事件目录：本体的 game.* + 插件登记的（插件关着、要的数据开关关着的不算）。 */

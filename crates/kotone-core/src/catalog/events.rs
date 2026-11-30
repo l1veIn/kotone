@@ -386,7 +386,20 @@ const KOTONE: &[(&str, &str, Fields)] = &[
             ("durationMs", "这一句多长"),
         ],
     ),
+    // 本地诊断（ADR 057 第 3 期）：流程日志订阅它、只记元数据；不给外部 Agent（[`NOT_EXTERNAL`]）
+    (
+        "kotone.process",
+        "一条流程记录（本地诊断）",
+        &[
+            ("caseId", "这一轮的编号"),
+            ("activity", "做了什么"),
+            ("data", "结果码、时长、字数这些元数据"),
+        ],
+    ),
 ];
+
+/// Kotone 自己发的事里不给外部 Agent 的（本地诊断）。
+const NOT_EXTERNAL: &[&str] = &["kotone.process"];
 
 fn specs(list: &[(&str, &str, Fields)]) -> Vec<EventSpec> {
     list.iter()
@@ -399,7 +412,7 @@ fn specs(list: &[(&str, &str, Fields)]) -> Vec<EventSpec> {
                 .collect(),
             needs: Vec::new(),
             private: Vec::new(),
-            external: true,
+            external: !NOT_EXTERNAL.contains(kind),
         })
         .collect()
 }
@@ -468,11 +481,10 @@ impl EventCatalog {
             .into_iter()
             .map(|spec| entry(spec, GENERIC_ADAPTER, true, true))
             .collect();
-        entries.extend(
-            kotone_events()
-                .into_iter()
-                .map(|spec| entry(spec, KOTONE_ADAPTER, true, false)),
-        );
+        entries.extend(kotone_events().into_iter().map(|spec| {
+            let external = spec.external;
+            entry(spec, KOTONE_ADAPTER, external, false)
+        }));
         Self { entries }
     }
 

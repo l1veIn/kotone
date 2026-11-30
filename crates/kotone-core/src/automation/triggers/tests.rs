@@ -408,7 +408,13 @@ fn catalog_names_follow_the_naming_rule() {
                 "{}",
                 e.spec.kind
             );
-            assert!(e.external, "对外事件流原来就有的：{}", e.spec.kind);
+            // 对外事件流原来就有的都给；本地诊断的流程记录（ADR 057 第 3 期新登记的）不给
+            assert_eq!(
+                e.external,
+                e.spec.kind != "kotone.process",
+                "{}",
+                e.spec.kind
+            );
         }
     }
     // 写法的检查真能抓到违反（插件的清单也用它）

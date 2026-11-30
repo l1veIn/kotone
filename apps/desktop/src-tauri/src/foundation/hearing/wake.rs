@@ -532,7 +532,6 @@ fn listen(
                 } else if let Some(keyword) = detector.as_mut().and_then(|d| d.accept(&chunk)) {
                     let n = rt.detections.fetch_add(1, Ordering::SeqCst) + 1;
                     log::log(&format!("wake: detected {keyword} (#{n})"));
-                    let _ = app.emit("kotone://wake", json!({"keyword": keyword}));
                     crate::bubble::woke(app);
                     // 喊唤醒词：选了通话就接通（ADR 033）；说一句就走、录音笔照说一句就走听这一句
                     crate::companion::call::start(app);
@@ -913,7 +912,7 @@ fn session_started(
     }
 }
 
-/// 下载唤醒模型（约 33 MB 整包，只解出约 5.5 MB）。进度经 `kotone://wake-model` 推送。
+/// 下载唤醒模型（约 33 MB 整包，只解出约 5.5 MB）。进度经总线上的 `wake.model.progress` 推送（界面经 `kotone://bus` 收）。
 #[tauri::command]
 pub async fn wake_download_model(app: AppHandle) -> Result<WakeStatus, String> {
     download_model(&app).await?;
@@ -926,7 +925,6 @@ pub async fn download_model(app: &AppHandle) -> Result<(), String> {
         return Err("唤醒模型正在下载".into());
     }
     let _ = app.emit("kotone://wake-status", status(app));
-    let progress_app = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         // 进度最多每秒推送一次（与模型下载相同），完成时一定推送最后一次
         let last = Mutex::new(None::<Instant>);
@@ -938,8 +936,8 @@ pub async fn download_model(app: &AppHandle) -> Result<(), String> {
             }
             *last = Some(Instant::now());
             let progress = json!({"downloadedBytes": done, "totalBytes": total});
-            crate::foundation::bus::publish_kotone("wake.model.progress", progress.clone());
-            let _ = progress_app.emit("kotone://wake-model", progress);
+            // 界面和外部 Agent 都从总线上收（ADR 057 第 3 期：以前另发 `kotone://wake-model`）
+            crate::foundation::bus::publish_kotone("wake.model.progress", progress);
         })
     })
     .await

@@ -316,7 +316,7 @@ impl Orchestrator {
                 return;
             }
             emitter.emit(
-                "kotone://state",
+                crate::hearing::streams::STATE,
                 json!({ "state": OrchestratorState::Idle, "payload": null }),
             );
         });
@@ -332,19 +332,19 @@ impl Orchestrator {
             }
         }
         self.emitter.emit(
-            "kotone://state",
+            crate::hearing::streams::STATE,
             json!({ "state": state, "payload": payload, "caseId": case_id }),
         );
     }
 
-    /// 本地诊断的流程事件（`kotone://process`，带本轮的 case id）。
+    /// 本地诊断的流程事件（`kotone://hearing/process`，带本轮的 case id）。
     pub fn emit_process(&self, activity: &str, data: serde_json::Value) {
         let case_id = self.inner.lock().unwrap().process_case_id.clone();
         let Some(case_id) = case_id else {
             return;
         };
         self.emitter.emit(
-            "kotone://process",
+            crate::hearing::streams::PROCESS,
             json!({ "caseId": case_id, "activity": activity, "data": data }),
         );
     }

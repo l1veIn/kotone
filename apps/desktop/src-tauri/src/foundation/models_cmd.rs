@@ -43,14 +43,11 @@ pub(crate) async fn download_model(
         id,
         kotone_core::clock::new_session_id()
     );
-    record_process_event(
-        &app,
-        &serde_json::json!({
+    crate::foundation::bus::publish_process(serde_json::json!({
             "caseId": case_id.clone(),
             "activity": "model_download_started",
             "data": {}
-        }),
-    );
+    }));
     let started = std::time::Instant::now();
     let app_for_download = app.clone();
     let case_for_result = case_id.clone();
@@ -79,9 +76,7 @@ pub(crate) async fn download_model(
             Some("MODEL_DOWNLOAD_FAILED"),
         )
     };
-    record_process_event(
-        &app,
-        &serde_json::json!({
+    crate::foundation::bus::publish_process(serde_json::json!({
             "caseId": case_for_result,
             "activity": activity,
             "data": {
@@ -89,8 +84,7 @@ pub(crate) async fn download_model(
                 "errorCode": error_code,
                 "durationMs": started.elapsed().as_millis() as u64
             }
-        }),
-    );
+    }));
     result
 }
 

@@ -2,6 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isTauri } from "./ipc";
+import { onBus } from "./bus";
 import { m } from "./paraglide/messages.js";
 
 export type WakeStateName = "off" | "waitingRuntime" | "modelMissing" | "listening" | "error";
@@ -72,8 +73,9 @@ export async function subscribeWake(callback: (status: WakeStatus) => void): Pro
   return () => { preview.listeners.delete(callback); };
 }
 
+/** 唤醒模型下载进度：总线上的 `wake.model.progress`（经 `kotone://bus`，ADR 057；以前是 `kotone://wake-model`）。 */
 export async function subscribeWakeModel(callback: (progress: WakeModelProgress) => void): Promise<UnlistenFn> {
-  return isTauri ? listen<WakeModelProgress>("kotone://wake-model", ({ payload }) => callback(payload)) : () => {};
+  return isTauri ? onBus<WakeModelProgress>(["wake.model.progress"], (e) => callback(e.data)) : () => {};
 }
 
 export function wakeStateText(status: WakeStatus): string {
