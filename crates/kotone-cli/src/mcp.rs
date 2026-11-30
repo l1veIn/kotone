@@ -139,6 +139,15 @@ fn mcp_name(tool: &str) -> String {
     format!("{PREFIX}{}", tool.replace('.', "_"))
 }
 
+/// 这个 MCP 名是不是外部调用方还认的旧名字（`kotone_companion_read_chat`，`kotone_core::upgrade::DEPRECATED_EXTERNAL_NAMES`）：
+/// 是就交回 Kotone 的旧工具名。旧名字不列在 tools/list 里，只是照旧能调。
+fn deprecated_tool(name: &str) -> Option<&'static str> {
+    kotone_core::upgrade::DEPRECATED_EXTERNAL_NAMES
+        .iter()
+        .find(|(old, _)| mcp_name(old) == name)
+        .map(|(old, _)| *old)
+}
+
 /// MCP 工具名 → Kotone 工具名的对照表（列出工具时按 capabilities 建）。
 ///
 /// 一个 MCP 名对应的 Kotone 名按字典序排好；多于一个就是撞名。和固定工具重名的不进表（固定工具优先）。
@@ -432,7 +441,11 @@ impl Server {
             // 快速工具照常即时返回，播报等长操作不被默认 5 秒截断
             Lookup::Tool(tool) => call_mapped_tool(tool, args).await,
             Lookup::Ambiguous(tools) => ambiguous_tool(name, tools),
-            Lookup::Unknown => unknown_tool(name),
+            // 外部调用方还认的旧名字（ADR 061 第 4 期审查后）：照旧名转给工具服务，它解析到新名字、结果里带一句已改名
+            Lookup::Unknown => match deprecated_tool(name) {
+                Some(old) => call_mapped_tool(old, args).await,
+                None => unknown_tool(name),
+            },
         }
     }
 
@@ -846,6 +859,16 @@ mod tests {
     }
 
     #[test]
+    fn an_old_mcp_name_still_reaches_the_renamed_tool() {
+        assert_eq!(
+            deprecated_tool("kotone_companion_read_chat"),
+            Some("companion.read_chat")
+        );
+        assert_eq!(deprecated_tool("kotone_game_chat_read"), None);
+        assert_eq!(deprecated_tool("kotone_nope"), None);
+    }
+
+    #[test]
     fn unknown_tool_says_what_to_do_next() {
         let error = unknown_tool("kotone_nope");
         assert_eq!(error["isError"], true);
@@ -994,6 +1017,14 @@ mod tests {
             .unwrap()
             .replace("agent.*、say.*、", "agent.*、");
         listed[events]["description"] = json!(text);
+        // ADR 061 第 4 期：companion.read_chat 改名 game_chat.read（读游戏聊天成了地基输出的入口；位置、说明、参数不变）：
+        // 先查新名字在旧位置、旧名字没了，再换回旧名字比
+        let read = at(&listed, "kotone_game_chat_read");
+        assert_eq!(read, at(old, "kotone_companion_read_chat"));
+        assert!(!listed
+            .iter()
+            .any(|t| t["name"] == "kotone_companion_read_chat"));
+        listed[read]["name"] = json!("kotone_companion_read_chat");
         // ADR 061 第 2 期：自动化的说明里程序的输出函数改了名（对照表 REWORDED_IN_061，桌面端的快照测试同样还原）
         for (tool, now, before) in kotone_core::catalog::host::REWORDED_IN_061 {
             let at_tool = at(&listed, &mcp_name(tool));

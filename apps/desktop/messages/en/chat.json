@@ -9,7 +9,7 @@
   "chat_tool_label_web_search": "Search the web",
   "chat_tool_label_web_fetch": "Read a web page",
   "chat_tool_label_game_chat_send": "Send to game chat",
-  "chat_tool_label_companion_read_chat": "Read game chat",
+  "chat_tool_label_game_chat_read": "Read game chat",
   "chat_tool_label_window_active": "Check the active window",
   "chat_tool_label_window_list": "List windows",
   "chat_tool_label_game_list": "List games",

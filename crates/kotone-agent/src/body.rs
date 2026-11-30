@@ -3,7 +3,7 @@
 //! [`crate::port::BuiltinHost::body_tool`] 交给桌面执行，外部 Agent 经工具服务交给桌面，两条路走同一个实现。
 
 use kotone_core::catalog::Caller;
-use kotone_core::send_to_game::{
+use kotone_core::output::game_chat::{
     ChannelPick, ChatRequest, CHANNEL_ALL, CHANNEL_TEAM, MAX_TEXT_CHARS,
 };
 use serde_json::Value;
@@ -78,7 +78,7 @@ mod tests {
     /// 名字只认这一个；工具服务里的样子不属于哪个插件。定义的测试在 `kotone_core::catalog::output`。
     #[test]
     fn game_chat_send_is_the_bodys() {
-        assert!(owns("game_chat.send") && !owns("game_chat") && !owns("companion.read_chat"));
+        assert!(owns("game_chat.send") && !owns("game_chat") && !owns("game_chat.read"));
         let spec = &service_specs()[0];
         assert_eq!(spec["name"], "game_chat.send");
         assert_eq!(spec["sideEffects"], json!(["input"]));

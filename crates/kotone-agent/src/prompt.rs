@@ -298,7 +298,7 @@ const CAPABILITIES: &[(&str, &str, &[&str])] = &[
         "游戏里帮玩家：看游戏聊天、替玩家在聊天框打字、用语音或弹幕告诉玩家、定时提醒、打开 / 切换游戏、\
 一边看画面一边操作游戏、听队友的语音（例如同传翻译）",
         &[
-            "companion.read_chat",
+            "game_chat.read",
             "game_chat.send",
             "say",
             "reminder.create",

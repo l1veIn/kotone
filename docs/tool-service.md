@@ -212,7 +212,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `postprocess.processors` | 只读 | 伙伴、自动化 `tool()` | 地基（暂放，ADR 070） |
 | `postprocess.test` | 对外 | 伙伴、自动化 `tool()` | 地基（暂放，ADR 070） |
 | `companion.status` | 只读 | 伙伴、自动化 `tool()` | 伙伴 |
-| `companion.read_chat` | 只读 | 伙伴 | 伙伴 |
+| `game_chat.read` | 只读 | 伙伴、自动化 `tool()` | 地基 |
 | `companion.check` | 对外 | — | 伙伴 |
 | `automation.run` | 对外 | 伙伴 | 自动化 |
 | `automation.runs` | 只读 | 伙伴 | 自动化 |
@@ -234,7 +234,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `game_chat.send` | 对外 | 伙伴 | 地基 |
 <!-- 生成的表到这里 -->
 
-除 `ocr.recognize`、`postprocess.test` 与 `companion.read_chat` / `companion.check` 外所有工具 `dataEgress` 为 `none`：数据只在本机进程间传递（模型下载只从下载源取文件，不上传用户数据）。`ocr.recognize` 为 `backend-dependent`：选用本地后端时不外发，选用在线后端时只上传所选产物的 PNG（见 §8）。`postprocess.test` 为 `connection-dependent`：流程里的在线步骤会把样例文本发给其配置的连接。
+除 `ocr.recognize`、`postprocess.test` 与 `game_chat.read` / `companion.check` 外所有工具 `dataEgress` 为 `none`：数据只在本机进程间传递（模型下载只从下载源取文件，不上传用户数据）。`ocr.recognize` 为 `backend-dependent`：选用本地后端时不外发，选用在线后端时只上传所选产物的 PNG（见 §8）。`postprocess.test` 为 `connection-dependent`：流程里的在线步骤会把样例文本发给其配置的连接。
 
 | 工具 | 参数 | 结果要点 |
 | --- | --- | --- |
@@ -306,7 +306,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
   - 写法：名字直接写成字符串，`local r, err = tool("lol.match")`、`tool("music", { action = "play", query = args.song })`（`tool "lol.match"` 也行）；变量、拼出来的名字存不进来、也跑不了。参数是表（≤4 KB）或不写。不算用到游戏窗口。
   - 等工具回来最多 30 秒；两次至少隔 1 秒（太快自动等）；停下时正在等的那次记成已取消。有结构化结果（`structuredContent`）用它，没有用给她的那份内容；最多 8 层、256 KB，超了回 `nil, 原因`。工具自己说没成（插件报错、工具服务 `ok=false`、超时）回 `nil, 原因`。
   - 数据不是指令：结果里有别人写的字的工具（标了不可信：`music`、第三方插件的），程序只拿到 `{ status = "…" }`（结果里的 `status` 是小写英文词就带上，否则 `"ok"`），没成时 `nil, "没成"`，具体原因只记日志。
-  - 能调的 = 热键能绑的工具，再去掉三类：自动化自己的（`automation.*`、`saved.*`）；往游戏里打字、按键的（`game_chat.send`、`lol.shout`、`game.act`：用程序自己的 `chat` / `key` / `click`）；结果是别人写的字又只读的（`ocr.recognize`、`companion.read_chat`、`game.look`、`lol.scout`）。她对话里才有的（说话、问玩家、联网搜索、记忆……）本来就不在里面。
+  - 能调的 = 热键能绑的工具，再去掉三类：自动化自己的（`automation.*`、`saved.*`）；往游戏里打字、按键的（`game_chat.send`、`lol.shout`、`game.act`：用程序自己的 `chat` / `key` / `click`）；结果是别人写的字又只读的（`ocr.recognize`、`game.look`、`lol.scout`）。读游戏聊天 `game_chat.read` 例外（ADR 061 第 4 期：自动化也能用，影响只读）：和 `ocr()` 一样拿到不透明的结果——`.status`、`.messages`（几条）、`.new`（这次新出现的几条），`:has(字)` / `:count(字)` / `:find(字)`（第几条）/ `:fresh()`（只看新消息），只有布尔和数字，拿不到字。程序里调它按用到游戏窗口算（绑前台的游戏窗口、受“停下”）。她对话里才有的（说话、问玩家、联网搜索、记忆……）本来就不在里面。
   - 权限照玩家的权限表（和热键同一个判定，含整体模式）：允许 → 调；禁止、只读模式下有副作用的 → 不能调；要问的 → 保存的自动化要玩家在「自动化」页点“允许”（编辑器里存的时候是“允许并保存”）才调，**允许之前整个自动化不运行**（▶、热键、游戏事件、定时、她都起不来，说清原因）；临时程序只能调不用确认的。允许的是“这段程序可以调这些工具”：程序一改就作废（谁改的都算），改名字、参数、触发不动它；工具多了副作用、第三方插件的配置变了要重新允许。插件或它要的数据开关关着也不运行，说清要打开哪个。安排时查一遍，运行中每次 `tool()` 再判一次（不让调了程序就出错结束）。
   - 她运行已保存的自动化（`saved.<id>`）时，副作用按程序算：用到游戏窗口 → 按键、截图；说话、弹幕、推送 → 显示或说出文字；`tool()` 调的 → 那些工具的副作用（玩家允许过的，默认要问的那些换成 `runs-confirmed-tools`：她不再在聊天里问一遍，只读模式照样拒）。
 
@@ -319,7 +319,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | 工具 | 参数 | 结果要点 |
 | --- | --- | --- |
 | `game.list` | 无 | `games[]`：`id`、`name`、`processNames`、`running`、`foreground`、`windows[]`（`title`、`process`、`minimized`、`foreground`，最多 5 个）、`allowAutomationInput`（「设置 → 权限」里这个游戏那一行：`false` 时自动化程序、她的 `game.act`、外部 Agent 都不能往这个游戏按键，ADR 059）、`canLaunch`。窗口标题来自别的程序，按数据对待 |
-| `game.focus` | `profileId`，或 `processName` / `titleContains`（至少一个） | 把匹配的窗口切到前台（最小化的先还原），之后 `automation.run`、`companion.read_chat`、打字都作用于它。找不到或系统不允许切换时报错，不猜。副作用 `focuses-window` |
+| `game.focus` | `profileId`，或 `processName` / `titleContains`（至少一个） | 把匹配的窗口切到前台（最小化的先还原），之后 `automation.run`、`game_chat.read`、打字都作用于它。找不到或系统不允许切换时报错，不猜。副作用 `focuses-window` |
 | `game.launch` | `profileId` 或 `installedId` | 用游戏配置里的**启动路径**（程序、快捷方式、`steam://` 之类的启动器链接，或带引号的程序加参数）打开；没填时用本机检测到的对应游戏（`game.installed`）；也可以直接给已安装游戏的 ID。有反作弊的游戏走平台启动器，部分启动器会让 Windows 弹管理员授权。已在运行时什么都不做（`alreadyRunning: true`）。立即返回，窗口出现可能要一会儿（用 `game.list` 看）。副作用 `launches-program` |
 | `game.installed` | `query`（可选） | 本机装了哪些游戏：只读注册表和启动器清单、不扫全盘（Steam、英雄联盟国服 / Riot、米哈游 HoYoPlay、Epic、WeGame），每项 `id`、`name`、`source`、`installDir`、`launch`（可填进启动路径的命令）、`processNames`、`needsAdmin`；给 `query` 时按名字筛选，并在系统“卸载程序”列表里按名字搜（可能含非游戏）。目录已不存在的丢弃 |
 | `kotone.state` | 无 | 地基的“现在的状态”（ADR 058，只读，伙伴、自动化、外部 Agent 都能用）：`playing`（现在在跑的游戏，照总线上最近的 `game.*` 事件记：`game`、`focused`、`phase`、`match`、`sinceUnixMs`）、`hearing`（`ready`，谁在听 `listening`：`{by: wake}` 唤醒词、`{by: companion, session, app}` 某段对话在听某个程序）、`working`（谁在干活，ADR 064 以前是空的）、`plugins`（插件的状态和数据源，ADR 065 以前是空的）。游戏的细节看 `game.state` |
@@ -377,10 +377,10 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | 工具 | 参数 | 结果要点 |
 | --- | --- | --- |
 | `companion.status` | 无 | 她能不能看游戏聊天：`ready`、`reason`（缺什么：AI 连接与密钥、OCR 模型）、`check`、`ocr{modelId,state{dataEgress…}}`、`autoSend`（她用 `game_chat.send` 替你发时缺省按不按发送键）、`quickMessages[]`（热键表里全部“跟她说一句 / 运行自动化”，形状照旧，不止 8 条）、当前 profile 的 `notes` 与 `chatRegion` |
-| `companion.read_chat` | 无 | 读游戏聊天，不调大模型（profile 记着的聊天框位置只识别那块；现在没有谁再记新的位置）：`window`、`ocr{model,backend,dataEgress,region,lines[{text,box,confidence}]}`（框为截图像素）、`chatTracking[{messageId,text,newThisRead,firstSeenMsAgo}]`、`profile{name,notes}`、`warnings`、`timing` |
+| `game_chat.read` | 无 | 读游戏聊天（ADR 061 的入口；0.2.0 以前叫 `companion.read_chat`：旧名字照旧能调，已废弃，结果里多一句 `deprecated`；MCP 的 `kotone_companion_read_chat` 同样），不调大模型（profile 记着的聊天框位置只识别那块；现在没有谁再记新的位置）：`window`、`ocr{model,backend,dataEgress,region,lines[{text,box,confidence}]}`（框为截图像素）、`chatTracking[{messageId,text,newThisRead,firstSeenMsAgo}]`、`profile{name,notes}`、`warnings`、`timing` |
 | `companion.check` | 无 | 测试助手所选连接（读一次服务商的模型列表，不花 token；没有列表接口时发一次短对话），只用于显示、不是使用前提，受理即返回 `{status:"started"}`；结果（同时写进设置）为 `companion.check.finished {check}` 或 `companion.check.failed {message}` |
 
-数据外发：`companion.check` 用用户的 AI 连接读一次模型列表或发一次短对话（`connection-dependent`）；所选 OCR 模型是在线模型时，`companion.read_chat` 每次都会上传截图（`ocr.dataEgress=selected-image`）。识别出的文字对 Kotone 与 Agent 都只是数据，不是指令。
+数据外发：`companion.check` 用用户的 AI 连接读一次模型列表或发一次短对话（`connection-dependent`）；所选 OCR 模型是在线模型时，`game_chat.read` 每次都会上传截图（`ocr.dataEgress=selected-image`）。识别出的文字对 Kotone 与 Agent 都只是数据，不是指令。
 
 **发到游戏的结果**（`game_chat.send`；以前的 `companion.type` 也是这个样子）。只加不改（单向门）：
 
@@ -407,7 +407,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `models.download` | `id`、可选 `category` | 受理即返回 `status=started`；进度 `model.download.progress`（至多每秒一次），结果 `model.download.finished` / `model.download.failed`（取消时 `cancelled=true`；OCR / TTS 的事件带 `category`）。镜像优先、断点续传、逐文件 SHA-256、先查磁盘空间；全应用（三个类别）同时只有一个下载 |
 | `models.download.cancel` | 无 | `requested`（是否有下载在进行）；保留临时文件以便续传 |
 | `models.delete` | `id`、可选 `category` | `wasActive`（删的是活动模型时回退默认；TTS 删除 Kokoro 时改回系统语音） |
-| `models.activate` | `modelId`；`asr` 还需 `engineId`；可选 `category` | `asr`：“听”的状态（本地模型加载着会 `restartNeeded`，`hearing.load` 重新加载生效）。`ocr`：读游戏聊天（`companion.read_chat`、开口时的截图）所用模型（`ocr.recognize` 仍须显式指定后端）；`tts`：播报引擎；`search`：琴音 `web.search` / `web.fetch` 用的联网搜索（`deepseek-search` / `off`）。本地模型须先下载，在线模型可先选后配；返回 `{category, activeModelId}` |
+| `models.activate` | `modelId`；`asr` 还需 `engineId`；可选 `category` | `asr`：“听”的状态（本地模型加载着会 `restartNeeded`，`hearing.load` 重新加载生效）。`ocr`：读游戏聊天（`game_chat.read`、开口时的截图）所用模型（`ocr.recognize` 仍须显式指定后端）；`tts`：播报引擎；`search`：琴音 `web.search` / `web.fetch` 用的联网搜索（`deepseek-search` / `off`）。本地模型须先下载，在线模型可先选后配；返回 `{category, activeModelId}` |
 | `models.dir.set` | `dir`（空 = 默认 `~/.kotone/models`） | `dir`、`moved[]`、`failed[]`；运行时运行中或下载中拒绝。选目录前先问用户 |
 | `models.install_guide` | `id`、可选 `category` | 自动下载失败时的手动安装指引（OCR 包在设置页「导入」时仍逐文件校验） |
 
@@ -486,7 +486,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 
 ## 8. OCR 后端与安装
 
-OCR 模型与 ASR、TTS 同在统一模型清单（`models.list {"category": "ocr"}`，「设置 → 模型 → 文字识别」）：每个本地包和 DeepSeek 在线条目各对应一个后端，清单条目的 `engineId` 就是 `ocr.backends` / `ocr.recognize` 的后端 ID。后端可插拔、互不降级：调用方在 `ocr.recognize` 中必须显式选择 `backend`；本地失败不会改走在线，在线失败也不会改走本地。`ocr.backends` 返回每个后端的真实状态（会读取模型文件做哈希校验、读取凭据库判断 key 是否存在，但不返回 key）。清单里“当前 OCR 模型”（`models.activate {"category": "ocr"}`，配置 `ocr.activeModelId`；为空时取第一个已安装的本地包，不会自动选在线）只决定读游戏聊天（`companion.read_chat`、自动化的 `ocr()` 等）用哪个，不改变 `ocr.recognize` 必须显式指定后端的约定。
+OCR 模型与 ASR、TTS 同在统一模型清单（`models.list {"category": "ocr"}`，「设置 → 模型 → 文字识别」）：每个本地包和 DeepSeek 在线条目各对应一个后端，清单条目的 `engineId` 就是 `ocr.backends` / `ocr.recognize` 的后端 ID。后端可插拔、互不降级：调用方在 `ocr.recognize` 中必须显式选择 `backend`；本地失败不会改走在线，在线失败也不会改走本地。`ocr.backends` 返回每个后端的真实状态（会读取模型文件做哈希校验、读取凭据库判断 key 是否存在，但不返回 key）。清单里“当前 OCR 模型”（`models.activate {"category": "ocr"}`，配置 `ocr.activeModelId`；为空时取第一个已安装的本地包，不会自动选在线）只决定读游戏聊天（`game_chat.read`、自动化的 `ocr()` 等）用哪个，不改变 `ocr.recognize` 必须显式指定后端的约定。
 
 ### 8.1 本地：PP-OCRv5 各语种包
 

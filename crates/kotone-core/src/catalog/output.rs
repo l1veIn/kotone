@@ -7,7 +7,7 @@
 //! | 弹幕 | [`DANMAKU`] | 伙伴、外部 Agent | `danmaku()` |
 //! | 卡片 / 一行字 | [`CARD`] | 外部 Agent | `card{}`、`line()` |
 //! | 发到游戏聊天 | [`GAME_CHAT`] | 伙伴、外部 Agent | `chat()` |
-//! | 说到游戏语音里 | [`GAME_VOICE`] | 入口第 4 期接上（现在她用游戏语音插件的 `voice_chat.say`） | — |
+//! | 说到游戏语音里 | [`GAME_VOICE`] | 出口还关着（入口第 4 期接上方法；她、外部 Agent 直接调方法 `voice_chat.say`） | — |
 //! | 叫伙伴 | [`ASK`] | — | `ask()` |
 //! | 问玩家 | [`ASK_PLAYER`] | — | `ask_player()` |
 //!
@@ -24,8 +24,10 @@ use crate::output::args::{
     MAX_ASK_TIMEOUT_SECS, MAX_CARD_KEY_CHARS, MAX_CHOICES, MAX_CHOICE_CHARS, MAX_EXPIRES_SECS,
     MAX_SAY_CHARS, MAX_SUMMARY_CHARS, MAX_WRITTEN_CHARS, MIN_ASK_TIMEOUT_SECS,
 };
+use crate::output::game_chat::{
+    CHANNEL_ALL, CHANNEL_TEAM, MAX_LINES, MAX_LINE_CHARS, MAX_TEXT_CHARS,
+};
 use crate::output::{DEFAULT_URGENCY, MAX_URGENCY};
-use crate::send_to_game::{CHANNEL_ALL, CHANNEL_TEAM, MAX_LINES, MAX_LINE_CHARS, MAX_TEXT_CHARS};
 
 /// 说一句。
 pub const SAY: &str = "say";
@@ -35,6 +37,8 @@ pub const DANMAKU: &str = "danmaku";
 pub const CARD: &str = "card";
 /// 发到游戏聊天：替玩家往游戏聊天里发一句。名字不变：玩家设过的权限、外部 Agent 都认它（ADR 039 D2 第 4 问）。
 pub const GAME_CHAT: &str = "game_chat.send";
+/// 读游戏聊天（入口，ADR 061 第 4 期；方法是以前的 `companion.read_chat`：截前台、有聊天区就只识别那块）。
+pub const GAME_CHAT_READ: &str = super::host::TOOL_GAME_CHAT_READ;
 /// 说到游戏语音里（入口，ADR 061 第 4 期接上方法）。
 pub const GAME_VOICE: &str = "game_voice.say";
 /// 叫伙伴。
@@ -131,8 +135,8 @@ pub fn game_chat_send() -> Capability {
     cap
 }
 
-/// 目录里的“说到游戏语音里”：入口登记在这里，方法（游戏语音插件的 `voice_chat.say`）和出口在 ADR 061 第 4 期接上；这一期
-/// 出口都关着（她照旧用插件给她的 `voice_chat.say`）。
+/// 目录里的“说到游戏语音里”：入口登记在这里，方法（游戏语音插件的 `voice_chat.say`）ADR 061 第 4 期从方法登记里取（桌面端
+/// `foundation/output/game_voice.rs`）；出口还都关着（她照旧用插件给她的 `voice_chat.say`，宿主认得出那是这个入口的方法）。
 pub fn game_voice_say() -> Capability {
     Capability::new(
         GAME_VOICE,

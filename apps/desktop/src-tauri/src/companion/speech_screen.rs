@@ -22,7 +22,7 @@ use tauri::{AppHandle, Manager};
 pub struct Shot {
     pub at_ms: u64,
     /// 截图的结果：截到的画面，或没截的原因。
-    frame: Mutex<Option<Result<super::companion::Frame, String>>>,
+    frame: Mutex<Option<Result<crate::foundation::output::game_chat_read::Frame, String>>>,
     title: String,
     process: Option<String>,
     /// 截到画面了吗；没截到时的原因。
@@ -110,7 +110,7 @@ fn capture(at_ms: u64) -> Shot {
             Err("玩家开口时前台是 Kotone 自己的窗口，没有截游戏画面；要看游戏先用 game.focus 切过去，再用 game.look".into()),
         );
     }
-    match super::companion::capture_frame() {
+    match crate::foundation::output::game_chat_read::capture_frame() {
         Ok(frame) => {
             let title = frame.window.title.clone();
             let process = frame.window.process_name.clone();
@@ -130,7 +130,7 @@ fn local_ocr_ready(app: &AppHandle) -> bool {
         .read()
         .unwrap()
         .clone();
-    super::companion::ready_ocr_backend(app, &settings)
+    crate::foundation::ocr_engines::ready_ocr_backend(app, &settings)
         .is_ok_and(|(_, backend)| backend.kind() != OcrBackendKind::Online)
 }
 
@@ -153,7 +153,7 @@ async fn recognize(app: &AppHandle, shot: &Shot) -> Value {
         .get_or_init(|| async {
             let frame = shot.frame.lock().unwrap().take();
             let mut value = match frame {
-                Some(Ok(frame)) => match super::companion::read_frame(app, frame).await {
+                Some(Ok(frame)) => match crate::foundation::output::game_chat_read::read_frame(app, frame).await {
                     Ok(snapshot) => snapshot_json(&snapshot),
                     Err(e) => {
                         json!({"window": window_json(shot), "error": format!("没能识别画面：{e}")})
@@ -175,7 +175,7 @@ fn window_json(shot: &Shot) -> Value {
 }
 
 /// 与以前语音回合先读屏附上的格式一样：窗口、识别出的文字（带位置）、聊天跟踪。
-fn snapshot_json(snapshot: &super::companion::ChatSnapshot) -> Value {
+fn snapshot_json(snapshot: &crate::foundation::output::game_chat_read::ChatSnapshot) -> Value {
     let input = snapshot;
     let lines: Vec<Value> = input
         .ocr_lines

@@ -337,7 +337,7 @@ async fn capabilities_list_exactly_the_implemented_tools() {
                 "postprocess.test" | "companion.check" | "game.recap" | "speech.status" => {
                     "connection-dependent"
                 }
-                "companion.read_chat" | "automation.run" => "backend-dependent",
+                "game_chat.read" | "automation.run" => "backend-dependent",
                 _ => "none",
             };
             assert_eq!(tool["dataEgress"], egress, "{}", tool["name"]);

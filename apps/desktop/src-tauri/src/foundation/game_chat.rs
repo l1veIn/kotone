@@ -1,5 +1,5 @@
 //! 发到游戏（ADR 041）在桌面端的那一面。入口本身（排队、等修饰键、按前台挑配置、频道、逐行发）在
-//! `kotone_core::send_to_game`；这里只做桌面端的事：
+//! `kotone_core::output::game_chat`；这里只做桌面端的事：
 //!
 //! - 全进程只有一份的入口和那一把输入锁（`SharedState.game_chat`，`lib.rs` 建，语音输入经编排器用同一份）；
 //! - 本体工具 `game_chat.send`（她：发起方 `agent:<对话 id>`；外部 Agent：`tool-service`）从这里进入口
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use kotone_core::inject::{CancelToken, InjectError};
 use kotone_core::input_lock::InputLock;
-use kotone_core::send_to_game::{
+use kotone_core::output::game_chat::{
     ChatFailure, ChatOutcome, ChatProvider, ChatRequest, ChatSend, ChatSent, ChatStop, GameChat,
     SendRoute, SendToGame, SendToGameSpec, StopCode, DEFAULT_DEADLINE,
 };
@@ -279,6 +279,9 @@ async fn send_logged(
     }
     result
 }
+
+#[cfg(test)]
+mod record;
 
 #[cfg(test)]
 mod tests {

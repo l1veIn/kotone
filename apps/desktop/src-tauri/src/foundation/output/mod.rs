@@ -4,7 +4,10 @@
 //! - [`danmaku`]：唯一的弹幕位置（不排说话队列，一条飘完再下一条；有清屏函数，ADR 074 以后收进覆盖层）；
 //! - [`deliver`]：把一段话说出来 / 显示成弹幕（以前 `companion/assistant.rs` 里的投递、插件的话、推送的语音、
 //!   唤醒应答、试听）；
-//! - [`ask_player`]：问玩家（ADR 061 的输出 `ask_player`：卡片上的按钮，或者通话里说出来）。
+//! - [`ask_player`]：问玩家（ADR 061 的输出 `ask_player`：卡片上的按钮，或者通话里说出来）；
+//! - 入口和方法（ADR 061 第 4 期）：[`methods`] 是三个入口共用的方法登记；[`game_chat_read`] 是入口 `game_chat.read`
+//!   （以前伙伴的 `companion.read_chat`）；[`game_voice`] 是入口 `game_voice.say`。`game_chat.send` 的入口在
+//!   `foundation/game_chat.rs`（纯逻辑在 `kotone_core::output::game_chat`）。
 //!
 //! 卡片（`card`）落进当前会话，会话归伙伴：在 `companion::agent::post_card`。
 //!
@@ -14,6 +17,9 @@
 pub mod ask_player;
 pub mod danmaku;
 pub mod deliver;
+pub mod game_chat_read;
+pub mod game_voice;
+pub mod methods;
 pub mod speech;
 
 use std::sync::Arc;

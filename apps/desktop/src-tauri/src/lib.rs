@@ -39,7 +39,7 @@ use kotone_core::profile::{
 };
 use kotone_core::settings::{self, Settings, SettingsRepository};
 use kotone_core::{log, process_log};
-use kotone_platform_windows::inject::{WinFocusBackend, WindowsInjector};
+use kotone_platform_windows::inject::{WinFocusBackend, WindowsKeyPorts};
 use kotone_platform_windows::{
     audio as platform_audio, autostart, elevation, fullscreen, playback,
 };
@@ -59,7 +59,7 @@ pub struct SharedState {
     pub connections: Arc<dyn ConnectionResolver>,
     pub secrets: Arc<dyn SecretStore>,
     /// 发到游戏的唯一入口和那一把输入锁（ADR 041，`game_chat.rs`）：全进程只有这一份。
-    pub game_chat: Arc<kotone_core::send_to_game::GameChat>,
+    pub game_chat: Arc<kotone_core::output::game_chat::GameChat>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -205,11 +205,17 @@ pub fn run() {
             let emitter: Arc<dyn Emitter> = Arc::new(HearingEmitter {
                 app: app.handle().clone(),
             });
-            let injector: Arc<dyn Injector> = Arc::new(WindowsInjector);
+            // 本体的按键发法（ADR 061 第 4 期）：按键、打字经地基电脑操作的那一处（foundation/computer 的 WindowsInject），
+            // 剪贴板、挡键窗口、控制台通道的文件由平台给
+            let injector: Arc<dyn Injector> =
+                Arc::new(kotone_core::output::game_chat::KeysMethod::new(
+                    Arc::new(foundation::computer::session::WindowsInject),
+                    Arc::new(WindowsKeyPorts::new()),
+                ));
             let focus: Arc<dyn FocusBackend> = Arc::new(WinFocusBackend);
             // 发到游戏的唯一入口和那一把输入锁（ADR 041 D4）：game_chat.send、自动化的 chat()、game.act、
             // 按键程序共用这一份。
-            let game_chat = kotone_core::send_to_game::GameChat::new(
+            let game_chat = kotone_core::output::game_chat::GameChat::new(
                 injector.clone(),
                 focus.clone(),
                 kotone_core::input_lock::InputLock::new(),
@@ -217,7 +223,12 @@ pub fn run() {
             );
             // 前台是插件登记的窗口时交给插件的发法（ADR 041 D3：英雄联盟客户端，选英雄、房间里不按键）
             let providers = crate::foundation::game_chat::providers(app.handle());
-            let game_chat = Arc::new(game_chat.with_providers(providers));
+            // 方法登记（ADR 061 第 4 期）：三个入口共用那一份
+            let game_chat = Arc::new(
+                game_chat
+                    .with_methods(foundation::output::methods::table().clone())
+                    .with_providers(providers),
+            );
             // 语音唤醒（ADR 017）：唤醒后的那次会话改用唤醒线程转来的音频，其余照常开麦克风。
             let wake_runtime = foundation::hearing::wake::WakeRuntime::default();
             let audio_backend: Arc<dyn kotone_stt::hearing::audio::AudioBackend> =
@@ -293,7 +304,7 @@ pub fn run() {
             app.manage(assistant_runtime);
             app.manage(foundation::speech_models::SpeechModelManager::default());
             app.manage(foundation::ocr_engines::OcrEngines::new(app.handle()));
-            app.manage(companion::companion::CompanionRuntime::default());
+            app.manage(foundation::output::game_chat_read::ChatTracking::default());
             app.manage(automation::AutomationManager::open());
             automation::ensure_builtin(app.handle());
             automation::start_schedules(app.handle());

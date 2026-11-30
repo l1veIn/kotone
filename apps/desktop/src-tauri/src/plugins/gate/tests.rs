@@ -287,18 +287,21 @@ async fn synthesize_only_inside_the_entry_callback() {
     assert!(kept.synthesize("我去拿龙了").await.is_err());
 }
 
-/// 登记的入口方法都是真有的内置插件工具。
+/// 登记的入口方法（ADR 061 第 4 期起从方法登记里取）都是真有的内置插件工具。
 #[test]
 fn entry_methods_are_real_plugin_tools() {
-    for method in ENTRY_METHODS {
+    let methods: Vec<_> = crate::foundation::output::methods::table()
+        .all()
+        .iter()
+        .filter(|m| m.tool.is_some())
+        .collect();
+    assert!(!methods.is_empty());
+    for method in methods {
+        let (id, tool) = (method.plugin_id().unwrap(), method.tool.as_deref().unwrap());
         assert!(
-            plugin(method.plugin)
-                .tools()
-                .iter()
-                .any(|t| t.name == method.tool),
-            "{} 没有工具 {}",
-            method.plugin,
-            method.tool
+            plugin(id).tools().iter().any(|t| t.name == tool),
+            "{id} 没有工具 {tool}"
         );
+        assert_eq!(entry_of(id, tool), Some(method.entry.as_str()));
     }
 }

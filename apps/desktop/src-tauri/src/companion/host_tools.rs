@@ -1,5 +1,5 @@
-//! 伙伴的委托工具（ADR 058 第 3 期：实现交还所属的块）：角色（`roles.*`）、读游戏聊天和她的连接
-//! （`companion.status` / `companion.read_chat` / `companion.check`）。外部 Agent、MCP 经工具服务调到这里，和设置页、她自己
+//! 伙伴的委托工具（ADR 058 第 3 期：实现交还所属的块）：角色（`roles.*`）和她的连接
+//! （`companion.status` / `companion.check`；读游戏聊天 ADR 061 第 4 期挪进了地基的输出，入口 `game_chat.read`）。外部 Agent、MCP 经工具服务调到这里，和设置页、她自己
 //! 调的是同一个实现。由 [`crate::foundation::catalog::invoke_from`] 按能力目录里的 `owner` 交过来。
 
 use serde::Deserialize;
@@ -48,11 +48,6 @@ pub(crate) async fn invoke(app: &AppHandle, tool: &str, args: Value) -> HostResu
         c::TOOL_COMPANION_STATUS => {
             let _: NoArgs = parse(tool, args)?;
             Ok(companion::status(app))
-        }
-        c::TOOL_COMPANION_READ_CHAT => {
-            let _: NoArgs = parse(tool, args)?;
-            let snapshot = companion::read_chat(app).await?;
-            Ok(snapshot.to_json())
         }
         c::TOOL_COMPANION_CHECK => {
             let _: NoArgs = parse(tool, args)?;

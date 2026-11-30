@@ -35,7 +35,7 @@ pub use kotone_core::catalog::EventSpec;
 pub use kotone_core::games::{Observation, Phase};
 pub use kotone_core::hotkey_commands::{CommandKind, CommandSpec};
 pub use kotone_core::inject::CancelToken;
-pub use kotone_core::send_to_game::provider::{
+pub use kotone_core::output::game_chat::provider::{
     ChatSend, ChatSent, ChatStop, SendToGameSpec, StopCode,
 };
 
@@ -273,7 +273,7 @@ impl Manifest {
                 || !chat
                     .windows
                     .iter()
-                    .all(|w| kotone_core::send_to_game::provider::valid_window(w))
+                    .all(|w| kotone_core::output::game_chat::provider::valid_window(w))
             {
                 return Err(format!(
                     "插件 {} 给游戏 {} 的发到游戏要写 windows（程序名.exe，不带路径）",

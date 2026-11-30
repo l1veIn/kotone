@@ -195,6 +195,12 @@ pub(crate) async fn invoke(
             let _: NoArgs = parse(tool, args)?;
             Ok(settings_snapshot(app))
         }
+        // 读游戏聊天（ADR 061 第 4 期的入口，以前伙伴的 companion.read_chat）
+        c::TOOL_GAME_CHAT_READ => {
+            let _: NoArgs = parse(tool, args)?;
+            let snapshot = super::output::game_chat_read::read(app).await?;
+            Ok(snapshot.to_json())
+        }
         c::TOOL_SETTINGS_DESCRIBE => {
             let DescribeArgs { query } = if args.is_null() {
                 DescribeArgs::default()

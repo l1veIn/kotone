@@ -136,6 +136,10 @@ pub struct Settings {
     /// [`crate::hotkey_custom`]：读旧写新、旧写法照样能改）。
     #[serde(default)]
     pub hotkeys: crate::hotkey_bindings::HotkeysConfig,
+    /// 玩家按游戏改的方法（ADR 061“入口和方法”）：游戏配置 id → 入口（`game_chat.send` …）→ 方法 id（`keys`、`console`、
+    /// `lol/client` …）。缺省空 = 照先后（专门插件 > 游戏库 > 内置默认）。这一期只有数据和判断，界面位置 ADR 069 定。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub game_methods: crate::output::method::MethodChoices,
 }
 
 /// 一个插件的设置（config.json `plugins.<id>`，ADR 038 D6）。没写的项按插件清单（`plugin.toml`）的默认。
@@ -557,6 +561,7 @@ impl Default for Settings {
             browser: BrowserConfig::default(),
             plugins: Default::default(),
             hotkeys: Default::default(),
+            game_methods: Default::default(),
         }
     }
 }

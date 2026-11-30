@@ -394,7 +394,8 @@ async fn cmd_download(target: &str) -> i32 {
 /// send：一次性注入。退出码 0 = 成功（INJECT_OK）；1 = 失败（INJECT_ERR）
 fn cmd_send(text: &str, profile_id: &str, clipboard: bool, delay_ms: u64) -> i32 {
     use kotone_core::inject::{CancelToken, Injector};
-    use kotone_platform_windows::inject::WindowsInjector;
+    use kotone_core::output::game_chat::KeysMethod;
+    use kotone_platform_windows::inject::{PlatformInject, WindowsKeyPorts};
 
     let mut profile = if profile_id == "generic" {
         GameProfile::builtin_generic()
@@ -414,7 +415,17 @@ fn cmd_send(text: &str, profile_id: &str, clipboard: bool, delay_ms: u64) -> i32
         std::thread::sleep(std::time::Duration::from_millis(delay_ms));
     }
 
-    match WindowsInjector.send(text, &profile, CancelToken::default()) {
+    // 和桌面端同一个按键发法（ADR 061 第 4 期）；这是另一个进程，按键直接用平台的原语
+    let method = KeysMethod::new(
+        std::sync::Arc::new(PlatformInject),
+        std::sync::Arc::new(WindowsKeyPorts::new()),
+    );
+    // 命令行没有方法登记：照以前，声明了控制台通道、这次走得通就走它，否则按键
+    let sent = match method.console(&profile) {
+        Ok(send) => send(text),
+        Err(_) => method.send(text, &profile, CancelToken::default()),
+    };
+    match sent {
         Ok(()) => {
             println!("INJECT_OK");
             0

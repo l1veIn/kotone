@@ -1562,6 +1562,19 @@ mod tests {
         )
         .unwrap_err();
         assert!(no_game.contains("先切到游戏"), "{no_game}");
+        // ADR 061 第 4 期审查后：只读游戏聊天的程序一样绑前台的游戏窗口、前台不是游戏就不安排
+        let read = "local r = tool('game_chat.read') if r:has('gg') then log('有人说 gg') end";
+        assert_eq!(
+            window_target(read, || Ok((target(), window())), |_| Ok(())).unwrap(),
+            Some(target())
+        );
+        assert!(window_target(
+            read,
+            || Err("前台是 Kotone 自己的窗口：请先切到游戏再启动自动化".into()),
+            |_| Ok(()),
+        )
+        .unwrap_err()
+        .contains("先切到游戏"));
         // 只调别的工具：不看前台
         assert_eq!(
             window_target(
@@ -1619,13 +1632,13 @@ mod tests {
     }
 
     /// 测试清单 10、13、D9：界面上“会调用：…”每个工具现在怎么样——放歌默认能调；改设置要确认（`needsConfirm`）；
-    /// 结果不可信又只读的、往游戏里打字的、找不到的调不了。对外的形状不带确认的原文。
+    /// 结果不可信又只读的、往游戏里打字的、找不到的调不了（读游戏聊天例外，ADR 061 第 4 期）。对外的形状不带确认的原文。
     #[test]
     fn each_tool_a_program_calls_shows_whether_it_is_ready() {
         let (_dir, library, automation) = saved(program(
             "tool('music', { action = 'play' }) tool('settings.update', { patch = {} })\n\
              tool('lol.scout') tool('game_chat.send', { text = 'gg' }) tool('nobody.thing')\n\
-             tool('ocr.recognize') tool('companion.read_chat')",
+             tool('ocr.recognize') tool('game_chat.read')",
         ));
         let rules = ToolRules::of(Settings::default());
         assert_eq!(
@@ -1637,7 +1650,8 @@ mod tests {
                 ("game_chat.send".to_string(), "blocked"),
                 ("nobody.thing".to_string(), "blocked"),
                 ("ocr.recognize".to_string(), "blocked"),
-                ("companion.read_chat".to_string(), "blocked"),
+                // ADR 061 第 4 期：读游戏聊天程序里能调（影响只读，拿到的是不透明的句柄）
+                ("game_chat.read".to_string(), "ready"),
             ]
         );
         let value = describe(&automation, true, &rules);

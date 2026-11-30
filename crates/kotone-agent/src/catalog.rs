@@ -56,7 +56,7 @@ pub const TOOL_SCREEN_AT_SPEECH: &str = "screen.at_speech";
 /// 登记（[`crate::body`]）时，这张表跟着变短。
 ///
 /// 没放进来的几个说明：`game.look`（截图 + 识别，在线文字识别约 12 秒，而且多半要接着 `game.act`
-/// 一步步操作）；`companion.read_chat`（同样要识别，玩家开口那一刻的聊天用 `screen.at_speech`）；
+/// 一步步操作）；`game_chat.read`（读游戏聊天，同样要识别，玩家开口那一刻的聊天用 `screen.at_speech`）；
 /// `automation.save`（要先写程序、试运行）。
 pub const SERVICE_MAIN: &[&str] = &[
     // 前台窗口

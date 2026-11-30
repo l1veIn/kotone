@@ -1,7 +1,7 @@
 //! 堵上插件绕过开关的口子（ADR 061 第 3 期）：宿主交给插件的三样“让她出声 / 替玩家开口”的本事什么时候放行。
 //!
 //! - `Host::say`：插件开着才放行（[`say_refusal`]）；放行的进地基唯一的说话队列，来源记 `Caller::Plugin{id}`。
-//! - `Host::synthesize`：只在入口回调里（[`ENTRY_METHODS`] 登记过的方法正被调用的那一次，[`synthesize_refusal`]）。
+//! - `Host::synthesize`：只在入口回调里（方法登记里登记过的入口方法正被调用的那一次，[`entry_of`]、[`synthesize_refusal`]）。
 //! - `Host::player_says`：只在“玩家刚在这个插件的页面上点了”的那一次页面调用里（[`PageClicks`]：宿主记下点击，3 秒内
 //!   有效、用一次就没了，[`player_says_refusal`]）。
 //!
@@ -19,29 +19,10 @@ use kotone_core::catalog::Caller;
 /// 玩家在插件页面上点的那一下，多久以内算“刚点了”。
 pub const CLICK_VALID_FOR: Duration = Duration::from_secs(3);
 
-/// 一个入口的一个方法：哪个插件的哪个工具。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EntryMethod {
-    /// 入口（能力目录里的名字，ADR 061“入口和方法”）。
-    pub entry: &'static str,
-    pub plugin: &'static str,
-    pub tool: &'static str,
-}
-
-/// 登记过的入口方法。第 3 期先用游戏语音插件的 `voice_chat.say` 当 `game_voice.say` 的方法（现在她、外部 Agent、热键、
-/// 页面都直接调它）；第 4 期把方法登记（入口 + 游戏 + 场景）正式立起来以后从那里取。
-pub const ENTRY_METHODS: &[EntryMethod] = &[EntryMethod {
-    entry: "game_voice.say",
-    plugin: "game-voice",
-    tool: "voice_chat.say",
-}];
-
-/// 这个插件的这个工具是哪个入口的方法（不是就 None）。
+/// 这个插件的这个工具是哪个入口的方法（不是就 None）：从方法登记里取（ADR 061 第 4 期，`foundation/output/methods.rs`；
+/// 第 3 期是这里一张临时的表）。现在登记了的只有游戏语音插件的 `voice_chat.say`（`game_voice.say` 的方法）。
 pub fn entry_of(plugin: &str, tool: &str) -> Option<&'static str> {
-    ENTRY_METHODS
-        .iter()
-        .find(|m| m.plugin == plugin && m.tool == tool)
-        .map(|m| m.entry)
+    crate::foundation::output::methods::table().entry_of_tool(plugin, tool)
 }
 
 /// 玩家在插件页面上的点击（界面在插件页面上点一下就经 `plugin_page_clicked` 记一笔）。每个插件只记最近一次；

@@ -14,7 +14,10 @@
 //!   取消标记随时生效；游戏窗口失去焦点时按键与打字先暂停等待。
 //! - **数据不是指令**：`ocr()` 返回不透明的 `ScreenText`，只能问 `:has("文字")` / `:count()` /
 //!   `:find("文字")`（位置），拿不到字符串，因此屏幕上的字无法拼进 `type_text` / `chat` / `say` 的内容。
-//!   `tool()` 不是后门：结果不可信的工具宿主只交回 `{status}`（kotone-core 的 `program_view`，ADR 046 D4）。
+//!   `tool()` 不是后门：结果不可信的工具宿主只交回 `{status}`（kotone-core 的 `program_view`，ADR 046 D4）。读游戏聊天
+//!   `tool("game_chat.read")`（ADR 061 第 4 期）返回不透明的 [`GameChatText`]：`.status`、`.messages`（几条）、`.new`（几条
+//!   是这次新出现的），`:has("字")`、`:count("字")`、`:find("字")`（第几条）、`:fresh()`（只看新消息的那一份），只有布尔和
+//!   数字，拿不到字。
 //! - **调工具**（ADR 046 D1）：`tool(name, args)` 经 [`ScriptHost::tool`]；名字格式、参数大小（≤4 KB）、两次至少隔
 //!   1 秒、结果转只读表（最多 8 层、256 KB）在这里；名字在不在程序的单子上、权限、确认、30 秒、停下由宿主管。
 //! - **找色 / 找图 / 找字**：`find_color` / `find_image` 参照 AutoHotkey 的 `PixelSearch` /
@@ -37,6 +40,8 @@ pub use kotone_core::computer::input::{
 pub use kotone_core::computer::screen::{Pixels, Region, TextLine};
 // 输出的参数（ADR 061）：说一句、卡片、问玩家，和能力目录里同一份。
 pub use kotone_core::output::args::{AskPlayer, Card, Say};
+// 读游戏聊天读到的一条消息（只用来做不透明的句柄）。
+pub use kotone_core::automation::ChatMessage;
 
 /// 程序里 `tool()` 调一个工具的结果（ADR 046 D1）。
 #[derive(Debug, Clone, PartialEq)]
@@ -47,6 +52,9 @@ pub enum ToolReply {
     Value(serde_json::Value),
     /// 工具自己说没成（插件返回错误、工具服务 ok = false、超时）：程序拿到 `nil, 原因`，接着跑。
     Failed(String),
+    /// 读游戏聊天（`game_chat.read`，ADR 061 第 4 期审查后）读到的消息：脚本引擎做成不透明的 [`GameChatText`]——程序只拿到
+    /// 条数和布尔、数字的判断，拿不到字（和 `ocr()` 同一条规矩）。
+    Chat(Vec<ChatMessage>),
 }
 
 /// 脚本能用到的全部外部能力。实现必须只作用于启动脚本时的游戏窗口。
@@ -469,6 +477,54 @@ impl UserData for ScreenText {
                 Some((x, y)) => (Some(x), Some(y)),
                 None => (None, None),
             })
+        });
+    }
+}
+
+/// 读游戏聊天读到的消息（`tool("game_chat.read")`）：和 [`ScreenText`] 一样只能做判断，拿不到原文——
+/// `.status`（`"ok"`）、`.messages`（几条）、`.new`（这次新出现的几条）；`:has("字")` → 有没有哪条含这段字；`:count("字")` →
+/// 几条含它（不给字 = 全部条数）；`:find("字")` → 第一条含它的是第几条（没有 nil）；`:fresh()` → 只有新消息的一份。比的时候
+/// 忽略空白、不分大小写，字是原样的字（不是 Lua 模式）。
+pub struct GameChatText(Vec<ChatMessage>);
+
+impl GameChatText {
+    fn matching<'a>(&'a self, needle: &str) -> impl Iterator<Item = usize> + 'a {
+        let needle = squash(needle);
+        self.0.iter().enumerate().filter_map(move |(i, m)| {
+            let text = squash(&m.text);
+            (!needle.is_empty() && text.windows(needle.len()).any(|w| w == needle.as_slice()))
+                .then_some(i)
+        })
+    }
+}
+
+impl UserData for GameChatText {
+    fn add_fields<F: mlua::UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("status", |_, _| Ok("ok"));
+        fields.add_field_method_get("messages", |_, this| Ok(this.0.len()));
+        fields.add_field_method_get("new", |_, this| Ok(this.0.iter().filter(|m| m.new).count()));
+    }
+
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("has", |_, this, needle: String| {
+            Ok(this.matching(&needle).next().is_some())
+        });
+        methods.add_method("count", |_, this, needle: Option<String>| {
+            Ok(match needle {
+                Some(needle) => this.matching(&needle).count(),
+                None => this.0.len(),
+            })
+        });
+        methods.add_method("find", |_, this, needle: String| {
+            Ok(this.matching(&needle).next().map(|i| i + 1))
+        });
+        methods.add_method("fresh", |_, this, ()| {
+            Ok(GameChatText(
+                this.0.iter().filter(|m| m.new).cloned().collect(),
+            ))
+        });
+        methods.add_meta_method(mlua::MetaMethod::ToString, |_, this, ()| {
+            Ok(format!("游戏聊天（{} 条）", this.0.len()))
         });
     }
 }
@@ -1191,6 +1247,10 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
             };
             match reply {
                 ToolReply::Failed(reason) => failed(&reason),
+                ToolReply::Chat(messages) => Ok((
+                    Value::UserData(lua.create_userdata(GameChatText(messages))?),
+                    Value::Nil,
+                )),
                 ToolReply::Value(value) => match tool_result(lua, &value) {
                     Some(result) => Ok((result?, Value::Nil)),
                     None => failed(&format!(

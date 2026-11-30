@@ -30,7 +30,7 @@ pnpm dev
 | 自动化（Luau 沙盒、已保存的自动化、调度） | 沙盒 `crates/kotone-script`；库和调度 `crates/kotone-core/src/automation.rs`、`automation/`；桌面端 `apps/desktop/src-tauri/src/automation/` |
 | 插件 | 每个插件 `plugins/<id>/`（清单 `plugin.toml`、`src/`、页面 `ui/`、文案 `messages/`、测试 `e2e/`）；插件契约 `crates/kotone-plugin-api`；宿主 `apps/desktop/src-tauri/src/plugins/plugins.rs`、`plugins_cmd.rs`；第三方插件 `crates/kotone-remote-plugin`、`remote_plugins.rs` |
 | 游戏中心（阶段、游戏事件、自动化的 `on`） | 纯数据和匹配 `crates/kotone-core/src/games.rs`；分发和 `generic` 适配器 `apps/desktop/src-tauri/src/plugins/game_library/games.rs` |
-| 发到游戏（入口、输入锁） | `crates/kotone-core/src/send_to_game.rs`、`send_to_game/`、`input_lock.rs`；桌面端 `apps/desktop/src-tauri/src/foundation/game_chat.rs` |
+| 发到游戏（入口、输入锁） | `crates/kotone-core/src/output/game_chat.rs`、`output/game_chat/`（入口、插件的发法、本体的按键发法 `keys.rs`）、`output/method.rs`（方法登记，ADR 061）、`input_lock.rs`；桌面端 `apps/desktop/src-tauri/src/foundation/game_chat.rs`、`foundation/output/methods.rs`；读游戏聊天 `foundation/output/game_chat_read.rs`，说到游戏语音里 `foundation/output/game_voice.rs` |
 | 桌面组合与 IPC | `apps/desktop/src-tauri/src`；前端 `lib/ipc.ts` 命令封装、`lib/ipc/contracts.ts` 类型、`lib/ipc/browserMock.ts` 浏览器实现、`lib/assistant.ts` 助手命令 |
 | 设置页面、悬浮窗、浏览器测试 | `apps/desktop/src/routes`、`apps/desktop/e2e` |
 | 命令行与评测目标解析 | `crates/kotone-cli/src/lib.rs`（`main.rs` 只是入口）、`crates/kotone-stt/src/eval.rs` |

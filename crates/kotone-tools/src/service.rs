@@ -1170,6 +1170,27 @@ impl ToolService {
     /// 执行一次工具调用并返回信封（从不 panic 到调用方），`caller` 是谁调的：进程里的她、后台的事、热键、自动化的 `tool()`
     /// 各报自己（宿主照它分清是她还是外部 Agent，ADR 059 第 1 期的前置）；没有默认调用方。
     pub async fn call_as(self: &Arc<Self>, request: ToolCallRequest, caller: Caller) -> Envelope {
+        // 外部调用方还认的旧名字（ADR 061 第 4 期审查后：`companion.read_chat` → `game_chat.read`）：解析到新名字，结果里带一句
+        // 已经改名（`deprecated`），没成时原因后面也带上
+        let Some(new) = kotone_core::upgrade::deprecated_external(&request.tool) else {
+            return self.call_named(request, caller).await;
+        };
+        let note = kotone_core::upgrade::deprecation_note(&request.tool, new);
+        let request = ToolCallRequest {
+            tool: new.to_string(),
+            ..request
+        };
+        let mut envelope = self.call_named(request, caller).await;
+        if let Some(Value::Object(result)) = envelope.result.as_mut() {
+            result.insert("deprecated".into(), Value::String(note.clone()));
+        }
+        if let Some(error) = envelope.error.as_mut() {
+            error.message = format!("{}（{note}）", error.message);
+        }
+        envelope
+    }
+
+    async fn call_named(self: &Arc<Self>, request: ToolCallRequest, caller: Caller) -> Envelope {
         let started = Instant::now();
         let request_id = match &request.request_id {
             None => new_id("req"),

@@ -79,7 +79,7 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
             },
             Def {
                 name: TOOL_GAME_FOCUS,
-                description: "Bring a game window to the front (restored if minimized), so that automation.run, companion.read_chat and typing into the game chat act on it. Pick the game by profileId (its processNames), or by processName / titleContains. Never targets Kotone's own windows. Fails instead of guessing when nothing matches or Windows refuses the switch.",
+                description: "Bring a game window to the front (restored if minimized), so that automation.run, game_chat.read and typing into the game chat act on it. Pick the game by profileId (its processNames), or by processName / titleContains. Never targets Kotone's own windows. Fails instead of guessing when nothing matches or Windows refuses the switch.",
                 side_effects: &["focuses-window"],
                 egress: "none",
                 input: object(&[], json!({

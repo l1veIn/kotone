@@ -341,6 +341,10 @@ pub fn dwell(text: &str) -> Duration {
 
 /// 工具名 → 气泡状态行。
 pub fn tool_label(name: &str) -> &'static str {
+    // 读游戏聊天（ADR 061 第 4 期由 companion.read_chat 改名）：悬浮窗照旧说“正在看屏幕”，不是“正在打字”
+    if name == kotone_core::catalog::output::GAME_CHAT_READ {
+        return "正在看屏幕";
+    }
     match name.split('.').next().unwrap_or(name) {
         "companion" | "screen" | "window" | "ocr" | "chat" | "image" => "正在看屏幕",
         "automation" | "saved" => "正在执行自动化",
@@ -821,7 +825,8 @@ mod tests {
 
     #[test]
     fn tool_labels() {
-        assert_eq!(tool_label("companion.read_chat"), "正在看屏幕");
+        assert_eq!(tool_label("game_chat.read"), "正在看屏幕");
+        assert_eq!(tool_label("game_chat.send"), "正在打字");
         assert_eq!(tool_label("settings.update"), "正在改设置");
         assert_eq!(tool_label("saved.auto-1"), "正在执行自动化");
         assert_eq!(tool_label("models.download"), "正在处理模型");

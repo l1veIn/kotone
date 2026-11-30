@@ -2,8 +2,13 @@
 //!
 //! - [`queue`]：全 Kotone 只有一个说话队列 [`SpeechQueue`]——伙伴、自动化、插件、推送、外部 Agent 要说的话都排这一个队。
 //! - [`args`]：七个输出的参数（上下限、缺省值、检查），各出口共用（目录里的说明和 Schema 在 `crate::catalog::output`）。
+//! - [`game_chat`]：“发到游戏聊天”的入口（以前的 `send_to_game`，ADR 041）和本体的按键发法。
+//! - [`method`]：入口和方法（ADR 061）：方法登记成“入口 + 游戏 + 场景”，三个入口（`game_chat.send`、`game_chat.read`、
+//!   `game_voice.say`）共用。
 
 pub mod args;
+pub mod game_chat;
+pub mod method;
 pub mod queue;
 
 pub use queue::{

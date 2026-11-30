@@ -656,7 +656,7 @@ pub(super) async fn turn(
     } else {
         port
     };
-    let profile = crate::companion::companion::active_profile(&settings);
+    let profile = crate::foundation::output::game_chat_read::active_profile(&settings);
     let session_state = runtime(app).ok().and_then(|rt| {
         rt.inner
             .lock()

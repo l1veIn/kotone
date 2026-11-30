@@ -113,7 +113,8 @@ pub fn host_capabilities() -> Vec<Capability> {
         .collect()
 }
 
-/// ADR 061 第 2 期：自动化的几条说明里，程序里的输出函数改了名（`toast` → `danmaku`、`push` → `line` / `card`，加了
+/// ADR 061 第 2 期：自动化的几条说明里，程序里的输出函数改了名（第 4 期：`companion.read_chat` 改名 `game_chat.read`，几条说明里
+/// 跟着改）（`toast` → `danmaku`、`push` → `line` / `card`，加了
 /// `ask_player`，`say` 多了 urgency / expires / fallback）。（工具，现在的一段，以前的一段）：四个出口的快照测试（桌面端
 /// `foundation/exits_snapshot.rs`、`kotone-cli` 的 MCP 快照）照它还原回改名前再比，快照不重新生成。
 pub static REWORDED_IN_061: &[(&str, &str, &str)] = &[
@@ -146,6 +147,22 @@ pub static REWORDED_IN_061: &[(&str, &str, &str)] = &[
         "automation.save",
         "fine for say / danmaku / line / card, refused inside ask",
         "fine for say / toast / push, refused inside ask",
+    ),
+    // ADR 061 第 4 期：companion.read_chat 改名 game_chat.read（读游戏聊天成了地基输出的入口），自动化也能用
+    (
+        "automation.run",
+        "read-only tools whose results are other people's text (ocr.recognize, game.look, lol.scout; game_chat.read is the exception: like ocr() it gives an opaque object — .status, .messages (how many), .new (how many are new this read), :has(text) / :count(text) / :find(text) (which message) / :fresh() (only the new ones) — never the text itself)",
+        "read-only tools whose results are other people's text (ocr.recognize, companion.read_chat, game.look, lol.scout)",
+    ),
+    (
+        "models.activate",
+        "(game_chat.read and the screen at speech;",
+        "(companion.read_chat and the screen at speech;",
+    ),
+    (
+        "game.focus",
+        "so that automation.run, game_chat.read and typing",
+        "so that automation.run, companion.read_chat and typing",
     ),
 ];
 

@@ -383,7 +383,7 @@ pub async fn recap_now(
 ) -> Result<Value, String> {
     let id = match game.filter(|g| !g.trim().is_empty()) {
         Some(id) => id,
-        None => crate::companion::companion::active_profile(&settings(app)).id,
+        None => crate::foundation::output::game_chat_read::active_profile(&settings(app)).id,
     };
     let end = now_ms();
     let start = end.saturating_sub(since_minutes.unwrap_or(60).clamp(1, 24 * 60) * 60_000);

@@ -300,6 +300,10 @@ pub const INTERNAL: &[(&str, &str)] = &[
         "用 connections.upsert / connections.delete；Key 只能由用户在连接页粘贴",
     ),
     ("models.dir", "用 models.dir.set（会迁移已有模型）"),
+    (
+        "gameMethods",
+        "玩家按游戏改的方法（ADR 061）：只有数据，界面位置 ADR 069 定；只能由玩家自己改",
+    ),
     ("modelConfigs", "用 models.activate"),
     ("agent.permissions", "琴音的权限只能由用户在设置页修改"),
     ("agent.identity.avatar", "头像要在设置页上传图片"),

@@ -4,7 +4,7 @@
 //! - `virtual_cable`：VB-CABLE 的设备名判断和“收音用哪个录音设备”（跟随系统默认时不收 CABLE Output）
 //! - `default_order`：Windows 记的录音设备当默认的先后（找“上一个默认”）；`registry`：只读注册表
 //! - `echo_cancel`：通话用的回声消除麦克风（扬声器回采作参考 + sonora AEC3，ADR 033）
-//! - `inject`：raw windows crate 直调 Win32 SendInput（WindowsInjector / WinFocusBackend），
+//! - `inject`：raw windows crate 直调 Win32 SendInput（按键鼠标原语、WinFocusBackend、发到游戏聊天要的剪贴板 / 挡键窗口 / 控制台通道 `WindowsKeyPorts`），
 //!   非 Windows 编译时提供保持可编译的兜底实现（运行时明确报错）
 //! - `elevation`：UIPI 提权检测与管理员重启（TokenElevation / ShellExecuteExW runas）
 //! - `fullscreen`：独占全屏 Direct3D 状态探测（悬浮窗兼容性提醒）

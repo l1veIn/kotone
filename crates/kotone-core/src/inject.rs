@@ -87,8 +87,7 @@ pub trait Injector: Send + Sync {
         cancel: CancelToken,
     ) -> Result<(), InjectError>;
 
-    /// 发一行并说走了哪条路（ADR 041 D6，发到游戏的入口用）。默认 = [`Self::send`]、按键；
-    /// Windows 实现覆盖它（声明了控制台通道、条件都满足时返回 [`SendRoute::Console`]）。
+    /// 照游戏配置按键发一行并说走了哪条路（ADR 041 D6，发到游戏的入口用）。默认 = [`Self::send`]、按键。
     fn send_line(
         &self,
         text: &str,
@@ -97,7 +96,17 @@ pub trait Injector: Send + Sync {
     ) -> Result<SendRoute, InjectError> {
         self.send(text, profile, cancel).map(|()| SendRoute::Keys)
     }
+
+    /// Source 2 控制台通道这一行走得通吗（ADR 032 决定 3；ADR 061 第 4 期审查后：入口挑方法时问，走得通 `console` 才算一个
+    /// 能用的方法，挑中了就不再换）。走得通交回发这一行的办法（写文件、按触发键），走不通交回原因。默认：没有控制台通道。
+    fn console(&self, profile: &GameProfile) -> Result<ConsoleSend<'_>, &'static str> {
+        let _ = profile;
+        Err("没有控制台通道")
+    }
 }
+
+/// 走控制台通道发一行（[`Injector::console`] 交回的）。
+pub type ConsoleSend<'a> = Box<dyn Fn(&str) -> Result<(), InjectError> + 'a>;
 
 /// 一行是怎么发出去的（ADR 041 D6）。`as_str` 的值外部 Agent 认（`route`，单向门）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,7 +186,7 @@ pub trait FocusBackend: Send + Sync {
     }
 }
 
-/// 占位实现：什么都不做直接成功。非 Windows 平台兜底（Windows 上由 `WindowsInjector` 接管）。
+/// 占位实现：什么都不做直接成功。非 Windows 平台兜底（Windows 上是本体的按键发法 `output::game_chat::KeysMethod`）。
 pub struct StubInjector;
 
 impl Injector for StubInjector {

@@ -170,7 +170,7 @@ pub fn ocr_image(
     image: &kotone_tools::image::RgbaImage,
 ) -> Result<Vec<OcrLine>, String> {
     let settings = settings_of(app);
-    let (_, backend) = crate::companion::companion::ocr_backend(app, &settings)?;
+    let (_, backend) = ocr_backend(app, &settings)?;
     recognize(backend.as_ref(), image)
 }
 
@@ -217,6 +217,42 @@ fn recognize(
             (o.text, rect)
         })
         .collect())
+}
+
+/// 当前 OCR 模型及其后端；没有可用模型时给出可操作的提示（以前在 `companion/companion.rs`，ADR 061 第 4 期读游戏聊天挪进地基时
+/// 跟着挪过来）。
+pub(crate) fn ocr_backend(
+    app: &AppHandle,
+    settings: &Settings,
+) -> Result<(String, Arc<dyn OcrBackend>), String> {
+    let root = kotone_stt::model::models_dir_from(settings);
+    let model = kotone_ocr::catalog::resolve_active(
+        settings,
+        &root,
+        crate::foundation::model_catalog::verifier(),
+    )
+    .ok_or("看游戏聊天需要文字识别模型：请在「设置 → 模型 → 文字识别」下载并选择一个")?;
+    let backend = app
+        .state::<OcrEngines>()
+        .by_model(settings, &model)
+        .ok_or_else(|| format!("所选文字识别模型 {model} 不在清单里，请重新选择"))?;
+    Ok((model, backend))
+}
+
+/// 当前的文字识别后端能不能用；不能用时给出原因。
+pub(crate) fn ready_ocr_backend(
+    app: &AppHandle,
+    settings: &Settings,
+) -> Result<(String, Arc<dyn OcrBackend>), String> {
+    let (ocr_model, backend) = ocr_backend(app, settings)?;
+    let info = backend.info();
+    if !info.ready {
+        return Err(format!(
+            "文字识别模型 {ocr_model} 还不能用：{}",
+            info.reason.unwrap_or_else(|| info.state.clone())
+        ));
+    }
+    Ok((ocr_model, backend))
 }
 
 #[cfg(test)]

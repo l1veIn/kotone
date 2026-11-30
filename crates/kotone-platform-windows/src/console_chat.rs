@@ -432,12 +432,21 @@ mod imp {
     /// 50ms）→ 约 1 秒后清空文件。
     ///
     /// 两条同时调这里时，后写的会把先写的换掉（先按的那一下执行的是后一条）。现在不会同时：唯一的调用方
-    /// `WindowsInjector::send_line` 只经发到游戏的入口调，入口一条发言拿一次输入锁（ADR 041 D4，
+    /// 按键发法（`KeysMethod::send_line`，经 [`send_with`]）只经发到游戏的入口调，入口一条发言拿一次输入锁（ADR 041 D4，
     /// 见测试 `two_statements_through_the_entry_never_swap_the_file`）。命令行的 `kotone send` / `listen`
     /// 是另一个进程、不在锁里（ADR 042 D3），这里进程内的锁也管不到它。
     pub fn send(route: &Route, text: &str) -> Result<(), InjectError> {
+        send_with(route, text, &crate::inject::key_down_up)
+    }
+
+    /// 同 [`send`]，触发键经 `press` 按（发到游戏聊天的按键发法交进来的地基按键原语，ADR 061 第 4 期）。
+    pub fn send_with(
+        route: &Route,
+        text: &str,
+        press: &dyn Fn(&str) -> Result<(), InjectError>,
+    ) -> Result<(), InjectError> {
         let text = sanitize(text).ok_or_else(|| InjectError::new("要发的文字是空的"))?;
-        let result = write_and_press(route, &text, crate::inject::key_down_up);
+        let result = write_and_press(route, &text, press);
         let (outcome, error_code) = match &result {
             Ok(()) => ("ok", None),
             Err(_) => ("error", Some("INJECTION_FAILED".to_string())),
@@ -644,7 +653,7 @@ mod tests {
 
     /// 评估第二节第 12 条（核对）：两条发言同时经发到游戏的入口发。入口一条发言拿一次输入锁（ADR 041 D4），
     /// 第二条写 `kotone_say.cfg` 时第一条已经按完，所以游戏每按一下读到的都是自己那一条：不丢、不重。
-    /// 注入器照 `WindowsInjector` 走控制台通道那一支（写文件 → 按触发键），“游戏”在按下时读文件。
+    /// 注入器照按键发法（`KeysMethod`）走控制台通道那一支（写文件 → 按触发键），“游戏”在按下时读文件。
     #[test]
     fn two_statements_through_the_entry_never_swap_the_file() {
         use std::sync::{Arc, Barrier, RwLock};
@@ -652,7 +661,7 @@ mod tests {
         use kotone_core::catalog::Caller;
         use kotone_core::inject::{CancelToken, FocusBackend, Injector, SendRoute, TargetWindow};
         use kotone_core::input_lock::InputLock;
-        use kotone_core::send_to_game::{ChatRequest, GameChat, SendToGame};
+        use kotone_core::output::game_chat::{ChatRequest, GameChat, SendToGame};
         use kotone_core::settings::Settings;
 
         struct DotaInFront;

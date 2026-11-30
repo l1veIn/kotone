@@ -1,5 +1,6 @@
 //! Windows 注入生产实现：raw `windows` crate 直调 Win32（SendInput / 焦点恢复）。
-//! 端口（Injector / FocusBackend / SendOps / send_sequence）在 kotone-core。
+//! 端口（Injector / FocusBackend / SendOps / send_sequence、按键发法 `output::game_chat::KeysMethod`）在 kotone-core；
+//! 这里只给原语（按键、打字、鼠标、剪贴板、挡键窗口、控制台通道的文件）。
 //! 非 Windows 编译为保持可编译的兜底实现（运行时明确报错，MVP Windows-first）。
 
 #[cfg(windows)]
@@ -46,10 +47,11 @@ mod windows_imp {
         SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
     };
 
+    use kotone_core::computer::input::{Button, Inject, Input};
     use kotone_core::inject::{
-        send_sequence, CancelToken, ClipboardTransaction, FocusBackend, ForegroundInfo,
-        InjectError, Injector, SendOps, SendRoute, TargetWindow,
+        ClipboardTransaction, FocusBackend, ForegroundInfo, InjectError, TargetWindow,
     };
+    use kotone_core::output::game_chat::{ConsoleLine, KeyPorts};
     use kotone_core::profile::GameProfile;
 
     /// 游戏可能在低帧率下迟于输入流处理按键；50ms 保持让最终 Enter 更可靠。
@@ -62,71 +64,111 @@ mod windows_imp {
     /// 单次 SendInput 批量的 UTF-16 code unit 上限（每单元 2 个事件）
     const UNICODE_CHUNK_UNITS: usize = 64;
 
-    /// 生产注入器：§6 发送时序直发当前前台窗口。
-    /// 前台守卫已彻底移除（用户拍板）：热键触发时前台是什么窗口就往哪发——
-    /// 用户在记事本测试 LoL profile 也必须能发出去；进程名匹配仅用于
-    /// 「按前台游戏自动激活 profile」这类不阻塞发送的用途（profile::find_by_process）。
-    pub struct WindowsInjector;
+    /// 发到游戏聊天的按键发法（`kotone_core::output::game_chat::KeysMethod`，ADR 061 第 4 期）要的、不是按键的那几样：
+    /// 剪贴板、挡键窗口（ADR 032 决定 1）、等待、Source 2 控制台通道（写文件；触发键交回发法经地基的按键原语按）。
+    /// 以前这里是 `WindowsInjector`（自己组时序、自己发键）；按键现在只经地基的原语。
+    pub struct WindowsKeyPorts {
+        /// 控制台通道这一行走不走、走哪个 cfg 目录（生产是 [`crate::console_chat::route`]；录制测试换成临时目录）。
+        route: ConsoleRouting,
+    }
 
-    impl Injector for WindowsInjector {
-        fn send(
-            &self,
-            text: &str,
-            profile: &GameProfile,
-            cancel: CancelToken,
-        ) -> Result<(), InjectError> {
-            self.send_line(text, profile, cancel).map(|_| ())
+    type ConsoleRouting = std::sync::Arc<
+        dyn Fn(&GameProfile) -> Result<crate::console_chat::Route, &'static str> + Send + Sync,
+    >;
+
+    impl WindowsKeyPorts {
+        pub fn new() -> Self {
+            Self::with_route(crate::console_chat::route)
         }
 
-        /// 发一行并说走了哪条路（ADR 041 D6）。
-        fn send_line(
-            &self,
-            text: &str,
-            profile: &GameProfile,
-            cancel: CancelToken,
-        ) -> Result<SendRoute, InjectError> {
-            if cancel.is_cancelled() {
-                return Err(InjectError::new("发送已取消"));
+        /// 控制台通道的选路换成给定的（录制测试：临时 cfg 目录，不碰游戏目录）；写文件、按触发键照旧是真的。
+        pub fn with_route(
+            route: impl Fn(&GameProfile) -> Result<crate::console_chat::Route, &'static str>
+                + Send
+                + Sync
+                + 'static,
+        ) -> Self {
+            Self {
+                route: std::sync::Arc::new(route),
             }
-            // 声明了 Source 2 控制台通道的游戏：条件都满足就不开聊天框直接发（ADR 032 决定 3）。
-            if profile.console_chat.is_some() {
-                match crate::console_chat::route(profile) {
-                    Ok(route) => {
-                        return crate::console_chat::send(&route, text).map(|()| SendRoute::Console)
-                    }
-                    Err(reason) => kotone_core::process_log::record_activity(
-                        "console_chat_skipped",
-                        kotone_core::process_log::EventData {
-                            detail: Some(reason.into()),
-                            ..Default::default()
-                        },
-                    ),
-                }
-            }
-            // 整段发送期间挡住玩家的按下（ADR 032 决定 1）；任何出口都在 drop 时关窗。
-            let _window = crate::input_gate::SendWindow::open();
-            send_sequence(text, profile, &cancel, &WinOps).map(|()| SendRoute::Keys)
         }
     }
 
-    /// 真实 SendOps：发 Win32 事件 / 操作剪贴板 / 真睡眠
-    struct WinOps;
+    impl Default for WindowsKeyPorts {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
 
-    impl SendOps for WinOps {
-        fn key_down_up(&self, key: &str) -> Result<(), InjectError> {
-            key_down_up(key)
-        }
-        fn send_unicode(&self, text: &str) -> Result<(), InjectError> {
-            send_unicode(text)
-        }
-        fn clipboard_transaction(
-            &self,
-            text: &str,
-        ) -> Result<Box<dyn ClipboardTransaction + '_>, InjectError> {
+    impl KeyPorts for WindowsKeyPorts {
+        fn clipboard(&self, text: &str) -> Result<Box<dyn ClipboardTransaction + '_>, InjectError> {
             Ok(Box::new(WindowsClipboardTransaction::begin(text)?))
         }
+
+        fn send_window(&self) -> Box<dyn std::any::Any> {
+            Box::new(crate::input_gate::SendWindow::open())
+        }
+
+        fn console_route(
+            &self,
+            profile: &GameProfile,
+        ) -> Result<Box<dyn ConsoleLine + '_>, &'static str> {
+            (self.route)(profile).map(|route| Box::new(WinConsole(route)) as Box<dyn ConsoleLine>)
+        }
+
         fn sleep_ms(&self, ms: u64) {
             std::thread::sleep(Duration::from_millis(ms));
+        }
+    }
+
+    struct WinConsole(crate::console_chat::Route);
+
+    impl ConsoleLine for WinConsole {
+        fn send(
+            &self,
+            text: &str,
+            press: &dyn Fn(&str) -> Result<(), InjectError>,
+        ) -> Result<(), InjectError> {
+            crate::console_chat::send_with(&self.0, text, press)
+        }
+    }
+
+    /// 本平台的按键鼠标原语接成地基的 [`Inject`]：只给命令行 `kotone send`（另一个进程，用不到桌面端的地基）。桌面端
+    /// 一律经 `foundation/computer` 的 `WindowsInject`（ADR 060：桌面那一半只有它一处调这里）。
+    pub struct PlatformInject;
+
+    impl Inject for PlatformInject {
+        fn send(&self, input: &Input) -> Result<(), InjectError> {
+            match input {
+                Input::KeyPress { keys } => key_down_up(keys),
+                Input::KeyDown { keys } => key_down(keys),
+                Input::KeyUp { keys } => key_up(keys),
+                Input::Type { text } => send_unicode(text),
+                Input::MoveTo { x, y } => mouse_move_to(*x, *y),
+                Input::MoveBy { dx, dy } => mouse_move_by(*dx, *dy),
+                Input::Button { button, down } => mouse_button(platform_button(*button), *down),
+                Input::Click { button, count } => mouse_click(platform_button(*button), *count),
+                Input::Wheel {
+                    clicks,
+                    horizontal: false,
+                } => mouse_wheel(*clicks),
+                Input::Wheel {
+                    clicks,
+                    horizontal: true,
+                } => mouse_hwheel(*clicks),
+            }
+        }
+
+        fn key_known(&self, keys: &str) -> bool {
+            key_spec_valid(keys)
+        }
+    }
+
+    fn platform_button(button: Button) -> MouseButton {
+        match button {
+            Button::Left => MouseButton::Left,
+            Button::Right => MouseButton::Right,
+            Button::Middle => MouseButton::Middle,
         }
     }
 
@@ -609,7 +651,7 @@ mod windows_imp {
 
     /// 前台进程是否匹配进程名列表（大小写不敏感；空列表 = 通配恒 true）。
     /// 保留作诊断与「按前台游戏匹配 profile」类非阻塞用途；发送路径已不做
-    /// 前台守卫（见 WindowsInjector 注释）。
+    /// 前台守卫（用户拍板：前台是什么窗口就往哪发）。
     pub fn is_process_foreground(process_names: &[String]) -> bool {
         if process_names.is_empty() {
             return true;
@@ -952,7 +994,9 @@ pub use windows_imp::*;
 /// 非 Windows 兜底：保持可编译，运行时返回明确错误（macOS/Linux 注入见 §3.7 平台策略）
 #[cfg(not(windows))]
 mod fallback {
-    use kotone_core::inject::{CancelToken, FocusBackend, InjectError, Injector, TargetWindow};
+    use kotone_core::computer::input::{Inject, Input};
+    use kotone_core::inject::{ClipboardTransaction, FocusBackend, InjectError, TargetWindow};
+    use kotone_core::output::game_chat::{ConsoleLine, KeyPorts};
     use kotone_core::profile::GameProfile;
 
     pub fn send_unicode(_text: &str) -> Result<(), InjectError> {
@@ -1049,21 +1093,48 @@ mod fallback {
         }
     }
 
-    pub struct WindowsInjector;
+    /// 非 Windows 兜底：剪贴板、控制台通道都不支持，挡键窗口什么都不挡。
+    #[derive(Default)]
+    pub struct WindowsKeyPorts;
 
-    impl Injector for WindowsInjector {
-        fn send(
+    impl WindowsKeyPorts {
+        pub fn new() -> Self {
+            Self
+        }
+    }
+
+    impl KeyPorts for WindowsKeyPorts {
+        fn clipboard(
             &self,
             _text: &str,
+        ) -> Result<Box<dyn ClipboardTransaction + '_>, InjectError> {
+            Err(InjectError::new("剪贴板仅 Windows 实现"))
+        }
+        fn send_window(&self) -> Box<dyn std::any::Any> {
+            Box::new(())
+        }
+        fn console_route(
+            &self,
             _profile: &GameProfile,
-            cancel: CancelToken,
-        ) -> Result<(), InjectError> {
-            if cancel.is_cancelled() {
-                return Err(InjectError::new("发送已取消"));
-            }
+        ) -> Result<Box<dyn ConsoleLine + '_>, &'static str> {
+            Err("控制台通道仅 Windows 实现")
+        }
+        fn sleep_ms(&self, ms: u64) {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
+
+    /// 非 Windows 兜底：运行时明确报错。
+    pub struct PlatformInject;
+
+    impl Inject for PlatformInject {
+        fn send(&self, _input: &Input) -> Result<(), InjectError> {
             Err(InjectError::new(
                 "当前平台暂不支持输入注入（MVP Windows-first）",
             ))
+        }
+        fn key_known(&self, _keys: &str) -> bool {
+            false
         }
     }
 }

@@ -486,6 +486,48 @@ fn opened_in_060_3(key: &str, was: &str) -> Option<String> {
     })
 }
 
+/// 读游戏聊天现在和以前的名字（ADR 061 第 4 期）。
+const READ_NOW: &str = "/tools/game_chat.read/";
+const READ_BEFORE: &str = "/tools/companion.read_chat/";
+
+/// ADR 061 第 4 期有意的变化：读游戏聊天（以前的 `companion.read_chat`）自动化也能用（影响只读）——程序里不再一律拒（“结果是
+/// 别人写的字，调了也白调”），照权限表判：她那一行（默认、允许、全部允许、只读模式）允许 → 跑；先问 → 保存的自动化要确认、
+/// 确认过的跑、临时程序不能调；禁止 → 拒。只认它程序那几格（`saved` / `savedConfirmed` / `adhoc` 和「自动化」页那三格）。
+/// 返回 `key` 现在应该是什么。
+fn opened_in_061_4(key: &str, was: &str) -> Option<String> {
+    let rest = key.strip_prefix(READ_BEFORE)?;
+    let (policy, cell) = rest.split_once('/')?;
+    let old_refusal =
+        "companion.read_chat 的结果是别人写的字，程序拿不到（只回 status），调了也白调";
+    let page = cell.strip_prefix("page/");
+    let expected_was = match page {
+        Some(_) => format!("Blocked(\"{old_refusal}\")"),
+        None => format!("refused:{old_refusal}"),
+    };
+    if was != expected_was {
+        return None;
+    }
+    let adhoc = "：临时程序只能调不用确认的工具，先存成自动化，让玩家在「自动化」页允许";
+    let run = || match page {
+        Some(_) => "Ready".to_string(),
+        None => "run".to_string(),
+    };
+    Some(match (policy, cell) {
+        ("default" | "allow" | "allowAll" | "readOnly", _) => run(),
+        ("ask", "saved") => "confirm:用户设置为每次询问".into(),
+        ("ask", "savedConfirmed") => "run".into(),
+        ("ask", "adhoc") => format!("refused:用户设置为每次询问{adhoc}"),
+        ("ask", "page/saved") => "Confirm(\"用户设置为每次询问\")".into(),
+        ("ask", "page/savedConfirmed") => "Ready".into(),
+        ("ask", "page/adhoc") => format!("Blocked(\"用户设置为每次询问{adhoc}\")"),
+        ("deny", _) if page.is_some() => {
+            "Blocked(\"用户设置为禁止：去「设置 → 权限」里改\")".into()
+        }
+        ("deny", _) => "refused:用户设置为禁止".into(),
+        (other, cell) => panic!("{other} {cell}"),
+    })
+}
+
 fn flatten(prefix: &str, value: &Value, out: &mut BTreeMap<String, String>) {
     match value {
         Value::Object(map) => {
@@ -520,11 +562,20 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     let (mut old, mut new) = (BTreeMap::new(), BTreeMap::new());
     flatten("", &before, &mut old);
     flatten("", &current, &mut new);
+    // ADR 061 第 4 期：companion.read_chat 改名 game_chat.read（`kotone_core::upgrade::RENAMED_TOOLS`）：照旧名比
+    let new: BTreeMap<String, String> = new
+        .into_iter()
+        .map(|(key, value)| match key.strip_prefix(READ_NOW) {
+            Some(rest) => (format!("{READ_BEFORE}{rest}"), value),
+            None => (key, value),
+        })
+        .collect();
     assert!(old.len() > 3000, "快照不该这么小：{}", old.len());
     let mut loosened_rows = Vec::new();
     let mut changed = Vec::new();
     let mut tightened = Vec::new();
     let mut opened = Vec::new();
+    let mut read_opened = Vec::new();
     // ADR 059 第 3 期：权限页挪到「设置 → 权限」，指去改的地方跟着改了写法（「自动化」页、热键上的，按游戏的两个开关的拒绝
     // 原因）——每一格的判断没变：先把改之前的写法换成现在的再比
     let moved = |text: &str| {
@@ -558,6 +609,11 @@ fn every_caller_and_tool_decides_as_before_the_table() {
                 opened.push(key.clone());
                 continue;
             }
+            if let Some(expected) = opened_in_061_4(key, was) {
+                assert_eq!(now, expected, "{key}：ADR 061 第 4 期写明的变化");
+                read_opened.push(key.clone());
+                continue;
+            }
             changed.push(format!("{key}: {was} → {now}"));
         }
     }
@@ -582,6 +638,8 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     for key in ["/tools/game.act/default/saved", "/tools/game.act/ask/saved"] {
         assert!(new[key].starts_with("confirm:"), "{key}: {}", new[key]);
     }
+    // ADR 061 第 4 期：读游戏聊天程序那几格（6 种权限设置 × 程序 3 格 + 「自动化」页 3 格）照写明的变了，别的一格没动
+    assert_eq!(read_opened.len(), 36, "{read_opened:#?}");
     for key in new.keys().filter(|k| !old.contains_key(*k)) {
         changed.push(format!("{key}: <之前没有> → {}", new[key]));
     }

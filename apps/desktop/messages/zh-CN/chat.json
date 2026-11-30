@@ -9,7 +9,7 @@
   "chat_tool_label_web_search": "联网搜索",
   "chat_tool_label_web_fetch": "读网页",
   "chat_tool_label_game_chat_send": "发到游戏聊天",
-  "chat_tool_label_companion_read_chat": "看游戏聊天",
+  "chat_tool_label_game_chat_read": "看游戏聊天",
   "chat_tool_label_window_active": "看当前窗口",
   "chat_tool_label_window_list": "查看窗口",
   "chat_tool_label_game_list": "查看游戏",

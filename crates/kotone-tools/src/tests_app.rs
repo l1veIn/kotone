@@ -995,3 +995,30 @@ fn a_shared_catalog_must_use_the_services_limits() {
     });
     assert!(mismatch.is_err());
 }
+
+/// ADR 061 第 4 期审查后：外部调用方用旧名字 `companion.read_chat` 照旧能调——解析到 `game_chat.read`、交给宿主的是新名字，
+/// 结果里带一句已改名（`deprecated`）；新名字的结果里没有这句。
+#[tokio::test]
+async fn the_old_name_of_reading_the_game_chat_still_works_and_says_it_was_renamed() {
+    let h = H::new(ServiceLimits::default()).await;
+    h.host.set_invoke_result(
+        "game_chat.read",
+        Ok(json!({"window": {"title": "t"}, "chatTracking": [], "warnings": []})),
+    );
+    let env = h.call("companion.read_chat", json!({}), Some(10_000)).await;
+    assert!(env.ok, "{:?}", env.error);
+    assert_eq!(env.tool.as_deref(), Some("game_chat.read"));
+    let result = env.result.unwrap();
+    let note = result["deprecated"].as_str().unwrap();
+    assert!(note.contains("已改名 game_chat.read"), "{note}");
+    assert_eq!(result["window"]["title"], "t");
+    assert_eq!(
+        h.host.invocations(),
+        vec![("game_chat.read".to_string(), json!({}))]
+    );
+    let env = h.call("game_chat.read", json!({}), Some(10_000)).await;
+    assert!(env.ok && env.result.unwrap().get("deprecated").is_none());
+    // 没成时原因后面也带上
+    let error = h.err("companion.read_chat", json!("不是对象")).await;
+    assert!(error.message.contains("已改名"), "{}", error.message);
+}

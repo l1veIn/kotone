@@ -340,6 +340,20 @@ async fn output_tool(app: &AppHandle, tool: &str, args: &Value, caller: &Caller)
                 crate::companion::agent::post_card(app, &from, &card).map_err(HostError::Failed)?;
             Ok(json!({"outcome": outcome}))
         }
+        // 说到游戏语音里（ADR 061 第 4 期的入口）：照方法登记挑方法、在入口回调里调它。出口这一期关着（她、外部 Agent 照旧直接
+        // 调方法 voice_chat.say），这里是入口本身
+        out::GAME_VOICE => {
+            let text = args
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| HostError::InvalidArguments("text 不能是空的".into()))?;
+            super::output::game_voice::say(app, text, caller.clone())
+                .await
+                .map(|result| result.to_service_json())
+                .map_err(HostError::Failed)
+        }
         other => Err(HostError::Failed(format!("{other} 不经工具服务调"))),
     }
 }

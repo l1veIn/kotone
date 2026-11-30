@@ -131,6 +131,7 @@ struct Rig {
     screen: Arc<Screen>,
     keys: Arc<Keys>,
     events: Arc<Mutex<Vec<String>>>,
+    settings: Arc<RwLock<Settings>>,
 }
 
 impl Rig {
@@ -174,11 +175,12 @@ impl Rig {
             ..Settings::default()
         };
         let clock = FakeClock::new();
+        let settings = Arc::new(RwLock::new(settings));
         let chat = GameChat::new(
             keys.clone(),
             screen.clone(),
             InputLock::new(),
-            Arc::new(RwLock::new(settings)),
+            settings.clone(),
         )
         .with_profiles(games)
         .with_clock(clock.clone())
@@ -190,7 +192,19 @@ impl Rig {
             screen,
             keys,
             events,
+            settings,
         }
+    }
+
+    /// 玩家给 `game` 的 `game_chat.send` 选了方法 `method`（ADR 061 第 4 期：只有数据，界面 ADR 069 定）。
+    fn choose(&self, game: &str, method: &str) {
+        self.settings
+            .write()
+            .unwrap()
+            .game_methods
+            .entry(game.into())
+            .or_default()
+            .insert(super::method::GAME_CHAT_SEND.into(), method.into());
     }
 
     fn after_line(&self, hook: impl FnMut(usize) + Send + 'static) {
@@ -1223,5 +1237,172 @@ fn a_revoked_lock_stops_the_remaining_lines_without_resending() {
             "next holder presses"
         ],
         "这一行打完才轮到下一个人，后面的行不发"
+    );
+}
+
+// ---------- 入口和方法（ADR 061 第 4 期） ----------
+
+/// 插件的发法登记成 `game_chat.send` 的方法（英雄联盟、选人阶段），和内置的按键、控制台通道在同一份登记里。
+#[test]
+fn the_plugin_s_client_is_registered_as_a_method() {
+    let (rig, _) = client_rig(fg(CLIENT));
+    let ids: Vec<&str> = rig
+        .chat
+        .methods()
+        .all()
+        .iter()
+        .map(|m| m.id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        [method::KEYS, method::CONSOLE, method::SCREEN, "lol/client"]
+    );
+    let client = rig
+        .chat
+        .methods()
+        .get(method::GAME_CHAT_SEND, "lol/client")
+        .unwrap();
+    assert_eq!(client.scene, Some(Scene::ChampSelect));
+    assert_eq!(client.games, ["lol"]);
+}
+
+/// 玩家给英雄联盟选了按键（只有数据）：客户端在前台时也不交给插件，照按键发；插件的方法选中时失败了只回执失败、不换成按键。
+#[test]
+fn the_player_s_choice_picks_the_method_and_a_failure_is_not_retried_another_way() {
+    // 缺省：插件的方法；它失败了只回执失败，一个键都不按
+    let (rig, client) = client_rig(fg(CLIENT));
+    *client.reply.lock().unwrap() =
+        Some(Err(ChatStop::new(StopCode::ClientRejected, "客户端说不行")));
+    let failure = rig.chat.send(ask("gg", Caller::Player)).unwrap_err();
+    assert_eq!(failure.code(), "clientRejected");
+    assert_eq!(asked(&client), 1);
+    assert!(rig.events().is_empty(), "没换成按键：{:?}", rig.events());
+
+    // 玩家给英雄联盟选了按键：不交给插件，照按键发
+    let (rig, client) = client_rig(fg(CLIENT));
+    rig.choose("lol", method::KEYS);
+    let out = rig.chat.send(ask("gg", Caller::Player)).unwrap();
+    assert_eq!(out.route, SendRoute::Keys);
+    assert_eq!(asked(&client), 0);
+    assert_eq!(rig.events(), ["Enter|gg|Enter"]);
+
+    // 选了一个这里用不了的方法：照先后（插件的方法）
+    let (rig, client) = client_rig(fg(CLIENT));
+    rig.choose("lol", "nope");
+    assert_eq!(
+        rig.chat.send(ask("gg", Caller::Player)).unwrap().route,
+        SendRoute::Client
+    );
+    assert_eq!(asked(&client), 1);
+}
+
+/// 声明了控制台通道的游戏：缺省挑 `console`，这一行走得通就走它（不按键）；走不通就筛掉、挑按键（注入器拿到的游戏配置不带
+/// 控制台通道）——不是“控制台失败了换按键”：走通了、发的时候失败只回执失败。玩家给这个游戏选了按键：根本不问控制台通道。
+#[test]
+fn a_console_game_picks_the_console_only_when_it_is_usable() {
+    struct Seen {
+        events: Mutex<Vec<String>>,
+        reachable: bool,
+        fails: bool,
+    }
+    impl Injector for Seen {
+        fn send(&self, _: &str, _: &GameProfile, _: CancelToken) -> Result<(), InjectError> {
+            unreachable!("入口调 send_line")
+        }
+        fn send_line(
+            &self,
+            text: &str,
+            profile: &GameProfile,
+            _: CancelToken,
+        ) -> Result<SendRoute, InjectError> {
+            self.events.lock().unwrap().push(format!(
+                "keys:{text}:console={}",
+                profile.console_chat.is_some()
+            ));
+            Ok(SendRoute::Keys)
+        }
+        fn console(&self, _: &GameProfile) -> Result<crate::inject::ConsoleSend<'_>, &'static str> {
+            self.events.lock().unwrap().push("问控制台".into());
+            if !self.reachable {
+                return Err("autoexec.cfg 里没有 Kotone 那一行");
+            }
+            Ok(Box::new(move |text: &str| {
+                self.events.lock().unwrap().push(format!("console:{text}"));
+                if self.fails {
+                    Err(InjectError::with_input_blocked("触发键被拦"))
+                } else {
+                    Ok(())
+                }
+            }))
+        }
+    }
+    let mut dota = GameProfile::builtin_dota2();
+    dota.console_chat = Some(crate::profile::ConsoleChat {
+        cfg_dir: "game/dota/cfg".into(),
+        trigger_key: "F23".into(),
+    });
+    let run = |choice: Option<&str>, reachable: bool, fails: bool| {
+        let seen = Arc::new(Seen {
+            events: Mutex::new(Vec::new()),
+            reachable,
+            fails,
+        });
+        let screen = Arc::new(Screen {
+            events: Arc::new(Mutex::new(Vec::new())),
+            fg: Mutex::new(fg("dota2.exe")),
+            modifiers: Mutex::new(VecDeque::new()),
+            always_down: AtomicBool::new(false),
+            windows: Mutex::new(Vec::new()),
+        });
+        let mut settings = Settings::default();
+        if let Some(choice) = choice {
+            settings
+                .game_methods
+                .entry("dota2".into())
+                .or_default()
+                .insert(method::GAME_CHAT_SEND.into(), choice.into());
+        }
+        let profiles = vec![dota.clone()];
+        let chat = GameChat::new(
+            seen.clone(),
+            screen,
+            InputLock::new(),
+            Arc::new(RwLock::new(settings)),
+        )
+        .with_profiles(move || profiles.clone())
+        .with_clock(FakeClock::new())
+        .with_note(|_, _| {});
+        let result = chat.send(ask("推中", Caller::companion()));
+        let events = seen.events.lock().unwrap().clone();
+        (result, events)
+    };
+    // 缺省、走得通：走控制台，不按键
+    let (out, events) = run(None, true, false);
+    assert_eq!(out.unwrap().route, SendRoute::Console);
+    assert_eq!(events, ["问控制台", "console:推中"]);
+    // 玩家选了控制台也一样
+    assert_eq!(
+        run(Some(method::CONSOLE), true, false).1,
+        ["问控制台", "console:推中"]
+    );
+    // 走不通：筛掉，挑按键（游戏配置不带控制台通道）
+    let (out, events) = run(None, false, false);
+    assert_eq!(out.unwrap().route, SendRoute::Keys);
+    assert_eq!(events, ["问控制台", "keys:推中:console=false"]);
+    // 走得通、发的时候失败：只回执失败，不换按键
+    let (out, events) = run(None, true, true);
+    assert_eq!(out.unwrap_err().code(), "inputBlocked");
+    assert_eq!(events, ["问控制台", "console:推中"]);
+    // 玩家选了按键：不问控制台通道
+    assert_eq!(
+        run(Some(method::KEYS), true, false).1,
+        ["keys:推中:console=false"]
+    );
+    // 没声明控制台通道的游戏：选了 console 也只按键（这里用不了，照先后）
+    let rig = Rig::new(Some("lol"), fg(LOL));
+    rig.choose("lol", method::CONSOLE);
+    assert_eq!(
+        rig.chat.send(ask("gg", Caller::companion())).unwrap().route,
+        SendRoute::Keys
     );
 }

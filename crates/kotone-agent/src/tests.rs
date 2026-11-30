@@ -613,7 +613,7 @@ fn default_rules_follow_side_effects() {
         ("automation.run", json!({"id": "auto-1"})),
         ("automation.stop", json!({})),
         ("automation.save", json!({})),
-        ("companion.read_chat", json!({})),
+        ("game_chat.read", json!({})),
         ("say", json!({})),
         ("danmaku", json!({})),
         ("reminder.create", json!({})),
@@ -795,8 +795,8 @@ fn program_automation(id: &str, source: &str) -> Automation {
     }
 }
 
-/// D2：能调的 = 热键能绑的，再去掉自动化自己的、往游戏里打字按键的（`game.act` 除外，ADR 060 第 3 期）、结果不可信又只读的。
-/// 屏幕上的字照样拿不到。
+/// D2：能调的 = 热键能绑的，再去掉自动化自己的、往游戏里打字按键的（`game.act` 除外，ADR 060 第 3 期）、结果不可信又只读的
+/// （读游戏聊天除外，ADR 061 第 4 期：程序拿到的和 `ocr()` 一样是不透明的句柄）。屏幕上的字、聊天的字照样拿不到。
 #[test]
 fn programs_can_call_what_hotkeys_can_bind_minus_three_kinds() {
     use crate::permissions::program_callable;
@@ -811,6 +811,9 @@ fn programs_can_call_what_hotkeys_can_bind_minus_three_kinds() {
         "demo.write",
         // ADR 060 第 3 期：game.act 放开，照权限表判（默认要确认，见 program_standing）；别的打字按键的照旧拦
         "game.act",
+        // ADR 061 第 4 期：读游戏聊天（以前的 companion.read_chat，那时“结果是别人写的字”调不了）自动化也能用，影响只读；
+        // 程序拿到的是不透明的句柄（只有布尔、数字），拿不到字
+        "game_chat.read",
     ] {
         assert_eq!(callable(name), Ok(()), "{name}");
     }
@@ -821,7 +824,6 @@ fn programs_can_call_what_hotkeys_can_bind_minus_three_kinds() {
         ("game_chat.send", "打字或按键"),
         ("lol.shout", "打字或按键"),
         ("ocr.recognize", "别人写的字"),
-        ("companion.read_chat", "别人写的字"),
         ("game.look", "别人写的字"),
         ("lol.scout", "别人写的字"),
         ("demo.read", "别人写的字"),
@@ -1075,7 +1077,7 @@ fn modes_and_user_rules() {
     let f = fixture(Policy::default(), Answer::Deny);
     let update = entry(&f, "settings.update");
     let chat = entry(&f, "game_chat.send");
-    let read = entry(&f, "companion.read_chat");
+    let read = entry(&f, "game_chat.read");
 
     let all = Policy {
         mode: Mode::AllowAll,
@@ -1167,7 +1169,7 @@ async fn read_only_mode_refuses_writes_at_call_time() {
     );
     // 清单不变（改权限不打断前缀缓存），调用时拒绝。
     assert!(names(&f.port).contains(&"game_chat.send".to_string()));
-    assert!(names(&f.port).contains(&"companion.read_chat".to_string()));
+    assert!(names(&f.port).contains(&"game_chat.read".to_string()));
     let out = call(&f.port, "game_chat.send", json!({"text": "gg"})).await;
     assert!(out.is_error && out.content.contains("只读"));
     assert!(f.builtin.calls.lock().unwrap().is_empty());
@@ -1303,7 +1305,7 @@ async fn builtins_validate_then_reach_the_host() {
 #[tokio::test]
 async fn screen_text_results_are_marked_untrusted() {
     let f = fixture(Policy::default(), Answer::Deny);
-    let out = call(&f.port, "companion.read_chat", json!({})).await;
+    let out = call(&f.port, "game_chat.read", json!({})).await;
     assert!(out.untrusted);
     let out = call(&f.port, "automation.list", json!({})).await;
     assert!(!out.untrusted);

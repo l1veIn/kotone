@@ -214,6 +214,11 @@ pub fn program_refusal<S: AsRef<str>>(
     if name != crate::permissions::GAME_ACT && labels().any(|l| GAME_INPUT_LABELS.contains(&l)) {
         return Some(ProgramRefusal::GameInput);
     }
+    // ADR 061 第 4 期：读游戏聊天自动化也能用（影响只读）。程序拿不到字：和 `ocr()` 一样是不透明的句柄（脚本引擎的
+    // `GameChatText`，只有布尔和数字），所以不算“调了也白调”
+    if name == crate::catalog::output::GAME_CHAT_READ {
+        return None;
+    }
     let only_reads = labels().all(|l| READ_ONLY_LABELS.contains(&l) || l == "third-party-read");
     (untrusted && only_reads).then_some(ProgramRefusal::UntrustedRead)
 }

@@ -246,6 +246,39 @@ pub fn program_failure(reason: &str, untrusted: bool) -> String {
     }
 }
 
+/// 读游戏聊天读到的一条消息（ADR 061 第 4 期审查后）。宿主只把它交给脚本引擎做成不透明的句柄（`kotone_script` 的
+/// `GameChatText`）：程序只拿到条数、新消息条数，和 `:has(字)` / `:count(字)` / `:find(字)` 这些布尔、数字的判断，拿不到
+/// 字——和 `ocr()` 同一条规矩（D4“数据不是指令”）：别人写的字没法拼进 `chat` / `type_text` / `say` / `card` / `ask`……
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatMessage {
+    pub text: String,
+    /// 这次读才第一次看到。
+    pub new: bool,
+}
+
+/// 从 `game_chat.read` 的结果（给她那份 JSON，或者它的文字）里取聊天跟踪看得到的消息。
+pub fn game_chat_read_messages(value: &Value) -> Vec<ChatMessage> {
+    let parsed;
+    let object = match value {
+        Value::String(text) => {
+            parsed = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+            &parsed
+        }
+        value => value,
+    };
+    object["chatTracking"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            Some(ChatMessage {
+                text: m["text"].as_str()?.to_string(),
+                new: m["newThisRead"].as_bool().unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
 /// 程序里 `tool("game.act")` 做成了拿到的（ADR 060 第 3 期审查后）：只有 `{status, sent, total, stopReason?}`——几步发出去了、
 /// 一共几步、为什么停（小写英文词）。结尾那一眼（截图、屏幕上的字 `elements`）、新的 `observationId`、提示一律不给：屏幕上
 /// 的字是别人写的（D4），observationId 也不能让程序自己拿到。

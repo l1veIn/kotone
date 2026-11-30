@@ -1,0 +1,614 @@
+{
+  "英雄联盟 · 一行 · 队伍": {
+    "events": [
+      "挡键窗口开",
+      "按 Enter",
+      "等 20",
+      "打字 对面打野在下路",
+      "等 100",
+      "按 Enter",
+      "挡键窗口关"
+    ],
+    "result": {
+      "sent": true,
+      "route": "keys",
+      "game": "lol",
+      "gameName": "League of Legends",
+      "channel": "team",
+      "channelName": "队伍",
+      "lines": 1,
+      "sentLines": 1,
+      "receipt": "已按发送键发到队伍（1/1 行）；只证明本机按键已执行，不证明服务器已收到",
+      "typed": "对面打野在下路",
+      "profile": "lol"
+    }
+  },
+  "英雄联盟 · 一行 · 所有人": {
+    "events": [
+      "挡键窗口开",
+      "按 Shift+Enter",
+      "等 20",
+      "打字 gg wp",
+      "等 100",
+      "按 Enter",
+      "挡键窗口关"
+    ],
+    "result": {
+      "sent": true,
+      "route": "keys",
+      "game": "lol",
+      "gameName": "League of Legends",
+      "channel": "all",
+      "channelName": "所有人",
+      "lines": 1,
+      "sentLines": 1,
+      "receipt": "已按发送键发到所有人（1/1 行）；只证明本机按键已执行，不证明服务器已收到",
+      "typed": "gg wp",
+      "profile": "lol"
+    }
+  },
+  "英雄联盟 · 三行": {
+    "events": [
+      "挡键窗口开",
+      "按 Enter",
+      "等 20",
+      "打字 亚索 5/0/2",
+      "等 100",
+      "按 Enter",
+      "挡键窗口关",
+      "入口等 65",
+      "挡键窗口开",
+      "按 Enter",
+      "等 20",
+      "打字 劫 0/4/1",
+      "等 100",
+      "按 Enter",
+      "挡键窗口关",
+      "入口等 65",
+      "挡键窗口开",
+      "按 Enter",
+      "等 20",
+      "打字 盲僧 2/2/2",
+      "等 100",
+      "按 Enter",
+      "挡键窗口关"
+    ],
+    "result": {
+      "sent": true,
+      "route": "keys",
+      "game": "lol",
+      "gameName": "League of Legends",
+      "channel": "team",
+      "channelName": "队伍",
+      "lines": 3,
+      "sentLines": 3,
+      "receipt": "已按发送键发到队伍（3/3 行）；只证明本机按键已执行，不证明服务器已收到",
+      "typed": "亚索 5/0/2\n劫 0/4/1\n盲僧 2/2/2",
+      "profile": "lol"
+    }
+  },
+  "英雄联盟 · 只打进聊天框": {
+    "events": [
+      "挡键窗口开",
+      "按 Enter",
+      "等 20",
+      "打字 先别发",
+      "挡键窗口关"
+    ],
+    "result": {
+      "sent": false,
+      "route": "keys",
+      "game": "lol",
+      "gameName": "League of Legends",
+      "channel": "team",
+      "channelName": "队伍",
+      "lines": 1,
+      "sentLines": 1,
+      "receipt": "已打进聊天框，未按发送键（1/1 行）；只证明本机按键已执行，不证明服务器已收到",
+      "typed": "先别发",
+      "profile": "lol"
+    }
+  },
+  "英雄联盟 · 剪贴板粘贴": {
+    "events": [
+      "挡键窗口开",
+      "按 Enter",
+      "等 20",
+      "剪贴板写入 粘贴这句",
+      "等 20",
+      "按 Ctrl+V",
+      "等 100",
+      "剪贴板恢复",
+      "等 100",
+      "按 Enter",
+      "挡键窗口关"
+    ],
+    "result": {
+      "sent": true,
+      "route": "keys",
+      "game": "lol",
+      "gameName": "League of Legends",
+      "channel": "team",
+      "channelName": "队伍",
+      "lines": 1,
+      "sentLines": 1,
+      "receipt": "已按发送键发到队伍（1/1 行）；只证明本机按键已执行，不证明服务器已收到",
+      "typed": "粘贴这句",
+      "profile": "lol"
+    }
+  },
+  "英雄联盟 · 剪贴板粘贴 · 两行 · 所有人": {
+    "events": [
+      "挡键窗口开",
+      "按 Shift+Enter",
+      "等 20",
+      "剪贴板写入 第一句",
+      "等 20",
+      "按 Ctrl+V",
+      "等 100",
+      "剪贴板恢复",
+      "等 100",
+      "按 Enter",
+      "挡键窗口关",
+      "入口等 65",
+      "挡键窗口开",
+      "按 Shift+Enter",
+      "等 20",
+      "剪贴板写入 第二句",
+      "等 20",
+      "按 Ctrl+V",
+      "等 100",
+      "剪贴板恢复",
+      "等 100",
+      "按 Enter",
+      "挡键窗口关"
+    ],
+    "result": {
+      "sent": true,
+      "route": "keys",
+      "game": "lol",
+      "gameName": "League of Legends",
+      "channel": "all",
+      "channelName": "所有人",
+      "lines": 2,
+      "sentLines": 2,
+      "receipt": "已按发送键发到所有人（2/2 行）；只证明本机按键已执行，不证明服务器已收到",
+      "typed": "第一句\n第二句",
+      "profile": "lol"
+    }
+  },
+  "原神 · 剪贴板 · 自己的延时": {
+    "events": [
+      "挡键窗口开",
+      "按 Enter",
+      "等 50",
+      "剪贴板写入 一起打周本吗",
+      "等 50",
+      "按 Ctrl+V",
+      "等 100",
+      "剪贴板恢复",
+      "等 150",
+      "按 Enter",
+      "挡键窗口关"
+    ],
+    "result": {
+      "sent": true,
+      "route": "keys",
+      "game": "genshin",
+      "gameName": "原神",
+      "channel": "default",
+      "channelName": "原神",
+      "lines": 1,
+      "sentLines": 1,
+      "receipt": "已按发送键发到原神（1/1 行）；只证明本机按键已执行，不证明服务器已收到",
+      "typed": "一起打周本吗",
+      "profile": "genshin"
+    }
+  },
+  "CS2 · 一行": {
+    "events": [
+      "挡键窗口开",
+      "按 U",
+      "等 20",
+      "打字 rush B",
+      "等 100",
+      "按 Enter",
+      "挡键窗口关"
+    ],
+    "result": {
+      "sent": true,
+      "route": "keys",
+      "game": "cs2",
+      "gameName": "Counter-Strike 2",
+      "channel": "team",
+      "channelName": "队伍",
+      "lines": 1,
+      "sentLines": 1,
+      "receipt": "已按发送键发到队伍（1/1 行）；只证明本机按键已执行，不证明服务器已收到",
+      "typed": "rush B",
+      "profile": "cs2"
+    }
+  },
+  "CS2 · 所有人": {
+    "events": [
+      "挡键窗口开",
+      "按 Y",
+      "等 20",
+      "打字 nice try",
+      "等 100",
+      "按 Enter",
+      "挡键窗口关"
+    ],
+    "result": {
+      "sent": true,
+      "route": "keys",
+      "game": "cs2",
+      "gameName": "Counter-Strike 2",
+      "channel": "all",
+      "channelName": "所有人",
+      "lines": 1,
+      "sentLines": 1,
+      "receipt": "已按发送键发到所有人（1/1 行）；只证明本机按键已执行，不证明服务器已收到",
+      "typed": "nice try",
+      "profile": "cs2"
+    }
+  },
+  "Dota 2 · 控制台通道": {
+    "events": [
+      "控制台通道：走（say_team）",
+      "写 kotone_say.cfg：say_team \"推中 '一起'\"",
+      "按 F23"
+    ],
+    "result": {
+      "sent": true,
+      "route": "console",
+      "game": "dota2",
+      "gameName": "Dota 2",
+      "channel": "team",
+      "channelName": "队伍",
+      "lines": 1,
+      "sentLines": 1,
+      "receipt": "已经由控制台发到队伍（1/1 行）；只证明本机按键已执行，不证明服务器已收到",
+      "typed": "推中 \"一起\"",
+      "profile": "dota2"
+    }
+  },
+  "Dota 2 · 控制台通道 · 所有人 · 两行": {
+    "events": [
+      "控制台通道：走（say）",
+      "写 kotone_say.cfg：say \"gg\"",
+      "按 F23",
+      "入口等 65",
+      "控制台通道：走（say）",
+      "写 kotone_say.cfg：say \"下次再来\"",
+      "按 F23"
+    ],
+    "result": {
+      "sent": true,
+      "route": "console",
+      "game": "dota2",
+      "gameName": "Dota 2",
+      "channel": "all",
+      "channelName": "所有人",
+      "lines": 2,
+      "sentLines": 2,
+      "receipt": "已经由控制台发到所有人（2/2 行）；只证明本机按键已执行，不证明服务器已收到",
+      "typed": "gg\n下次再来",
+      "profile": "dota2"
+    }
+  },
+  "Dota 2 · 控制台通道不通 → 按键": {
+    "events": [
+      "控制台通道：不走（autoexec.cfg 里没有 Kotone 那一行）",
+      "挡键窗口开",
+      "按 Enter",
+      "等 20",
+      "打字 撤退",
+      "等 100",
+      "按 Enter",
+      "挡键窗口关"
+    ],
+    "result": {
+      "sent": true,
+      "route": "keys",
+      "game": "dota2",
+      "gameName": "Dota 2",
+      "channel": "team",
+      "channelName": "队伍",
+      "lines": 1,
+      "sentLines": 1,
+      "receipt": "已按发送键发到队伍（1/1 行）；只证明本机按键已执行，不证明服务器已收到",
+      "typed": "撤退",
+      "profile": "dota2"
+    }
+  },
+  "Dota 2 · 只打进聊天框（不走控制台）": {
+    "events": [
+      "控制台通道：不走（这次只打字不发送）",
+      "挡键窗口开",
+      "按 Enter",
+      "等 20",
+      "打字 草稿",
+      "挡键窗口关"
+    ],
+    "result": {
+      "sent": false,
+      "route": "keys",
+      "game": "dota2",
+      "gameName": "Dota 2",
+      "channel": "team",
+      "channelName": "队伍",
+      "lines": 1,
+      "sentLines": 1,
+      "receipt": "已打进聊天框，未按发送键（1/1 行）；只证明本机按键已执行，不证明服务器已收到",
+      "typed": "草稿",
+      "profile": "dota2"
+    }
+  },
+  "要管理员权限": {
+    "events": [
+      "挡键窗口开",
+      "按 Enter：失败",
+      "挡键窗口关"
+    ],
+    "result": {
+      "code": "needsElevation",
+      "message": "前台的游戏是以管理员身份运行的，Kotone 没有管理员权限：Windows 会把 Kotone 模拟的打字、按键和鼠标悄悄拦下来（字发不出去，也不会报错）。以管理员身份重启 Kotone 就好：设置 → 系统 →「以管理员身份重启」（那里也能打开“启动时以管理员身份运行”），或者右键 Kotone 选“以管理员身份运行”。"
+    }
+  },
+  "第二行打字被拦": {
+    "events": [
+      "挡键窗口开",
+      "按 Enter",
+      "等 20",
+      "打字 第一行",
+      "等 100",
+      "按 Enter",
+      "挡键窗口关",
+      "入口等 65",
+      "挡键窗口开",
+      "按 Enter",
+      "等 20",
+      "打字 第二行：失败",
+      "挡键窗口关"
+    ],
+    "result": {
+      "sent": false,
+      "route": "keys",
+      "game": "lol",
+      "gameName": "League of Legends",
+      "channel": "team",
+      "channelName": "队伍",
+      "lines": 3,
+      "sentLines": 1,
+      "receipt": "已按发送键发到队伍（1/3 行）；只证明本机按键已执行，不证明服务器已收到",
+      "stopped": {
+        "code": "inputBlocked",
+        "message": "后面 2 行没发：SendInput 被系统拦截（0/2 成功）"
+      },
+      "typed": "第一行\n第二行\n第三行",
+      "profile": "lol"
+    }
+  },
+  "控制台通道按触发键被拦": {
+    "events": [
+      "控制台通道：走（say_team）",
+      "写 kotone_say.cfg：say_team \"推中\"",
+      "按 F23：失败"
+    ],
+    "result": {
+      "code": "inputBlocked",
+      "message": "SendInput 被系统拦截（0/2 成功）"
+    }
+  },
+  "剪贴板拿不到": {
+    "events": [
+      "挡键窗口开",
+      "按 Enter",
+      "等 20",
+      "剪贴板：拿不到",
+      "挡键窗口关"
+    ],
+    "result": {
+      "code": "injectFailed",
+      "message": "剪贴板里有不能备份的内容，没动它"
+    }
+  },
+  "开聊天框后的等待里取消": {
+    "events": [
+      "挡键窗口开",
+      "按 Enter",
+      "等 20",
+      "（这时取消）",
+      "挡键窗口关"
+    ],
+    "result": {
+      "code": "injectFailed",
+      "message": "发送已取消"
+    }
+  },
+  "剪贴板粘贴前取消": {
+    "events": [
+      "挡键窗口开",
+      "按 Enter",
+      "等 20",
+      "剪贴板写入 粘贴这句",
+      "等 20",
+      "（这时取消）",
+      "剪贴板恢复",
+      "挡键窗口关"
+    ],
+    "result": {
+      "code": "injectFailed",
+      "message": "发送已取消"
+    }
+  },
+  "发送前的等待里取消 · 两行": {
+    "events": [
+      "挡键窗口开",
+      "按 Enter",
+      "等 20",
+      "打字 一",
+      "等 100",
+      "（这时取消）",
+      "挡键窗口关"
+    ],
+    "result": {
+      "code": "injectFailed",
+      "message": "发送已取消"
+    }
+  },
+  "修饰键按着 30 毫秒": {
+    "events": [
+      "入口等 10",
+      "入口等 10",
+      "挡键窗口开",
+      "按 Enter",
+      "等 20",
+      "打字 等我松开",
+      "等 100",
+      "按 Enter",
+      "挡键窗口关"
+    ],
+    "result": {
+      "sent": true,
+      "route": "keys",
+      "game": "lol",
+      "gameName": "League of Legends",
+      "channel": "team",
+      "channelName": "队伍",
+      "lines": 1,
+      "sentLines": 1,
+      "receipt": "已按发送键发到队伍（1/1 行）；只证明本机按键已执行，不证明服务器已收到",
+      "typed": "等我松开",
+      "profile": "lol"
+    }
+  },
+  "玩家在记事本里（通用）": {
+    "events": [
+      "挡键窗口开",
+      "按 Enter",
+      "等 20",
+      "打字 记事本里也能发",
+      "等 100",
+      "按 Enter",
+      "挡键窗口关"
+    ],
+    "result": {
+      "sent": true,
+      "route": "keys",
+      "game": "generic",
+      "gameName": "通用（任意前台窗口）",
+      "channel": "default",
+      "channelName": "通用（任意前台窗口）",
+      "lines": 1,
+      "sentLines": 1,
+      "receipt": "已按发送键发到通用（任意前台窗口）（1/1 行）；只证明本机按键已执行，不证明服务器已收到",
+      "typed": "记事本里也能发",
+      "profile": "generic"
+    }
+  },
+  "emoji": {
+    "events": [
+      "挡键窗口开",
+      "按 Enter",
+      "等 20",
+      "打字 😀 emoji 和 🚀",
+      "等 100",
+      "按 Enter",
+      "挡键窗口关"
+    ],
+    "result": {
+      "sent": true,
+      "route": "keys",
+      "game": "lol",
+      "gameName": "League of Legends",
+      "channel": "team",
+      "channelName": "队伍",
+      "lines": 1,
+      "sentLines": 1,
+      "receipt": "已按发送键发到队伍（1/1 行）；只证明本机按键已执行，不证明服务器已收到",
+      "typed": "😀 emoji 和 🚀",
+      "profile": "lol"
+    }
+  },
+  "061-4 审查后追加 · Dota 2 · 真的控制台通道 · 两行": {
+    "events": [
+      "控制台通道：走（say_team）",
+      "按 F23",
+      "游戏读到 kotone_say.cfg：say_team \"推中 '一起'\"",
+      "入口等 65",
+      "控制台通道：走（say_team）",
+      "按 F23",
+      "游戏读到 kotone_say.cfg：say_team \"走\""
+    ],
+    "result": {
+      "sent": true,
+      "route": "console",
+      "game": "dota2",
+      "gameName": "Dota 2",
+      "channel": "team",
+      "channelName": "队伍",
+      "lines": 2,
+      "sentLines": 2,
+      "receipt": "已经由控制台发到队伍（2/2 行）；只证明本机按键已执行，不证明服务器已收到",
+      "typed": "推中 \"一起\"\n走",
+      "profile": "dota2"
+    }
+  },
+  "061-4 审查后追加 · Dota 2 · 真的控制台通道 · 所有人": {
+    "events": [
+      "控制台通道：走（say）",
+      "按 F23",
+      "游戏读到 kotone_say.cfg：say \"gg\""
+    ],
+    "result": {
+      "sent": true,
+      "route": "console",
+      "game": "dota2",
+      "gameName": "Dota 2",
+      "channel": "all",
+      "channelName": "所有人",
+      "lines": 1,
+      "sentLines": 1,
+      "receipt": "已经由控制台发到所有人（1/1 行）；只证明本机按键已执行，不证明服务器已收到",
+      "typed": "gg",
+      "profile": "dota2"
+    }
+  },
+  "061-4 审查后追加 · Dota 2 · 真的控制台通道走不通 → 按键": {
+    "events": [
+      "控制台通道：不走（autoexec.cfg 里没有 Kotone 那一行）",
+      "挡键窗口开",
+      "按 Enter",
+      "等 20",
+      "打字 撤退",
+      "等 100",
+      "按 Enter",
+      "挡键窗口关"
+    ],
+    "result": {
+      "sent": true,
+      "route": "keys",
+      "game": "dota2",
+      "gameName": "Dota 2",
+      "channel": "team",
+      "channelName": "队伍",
+      "lines": 1,
+      "sentLines": 1,
+      "receipt": "已按发送键发到队伍（1/1 行）；只证明本机按键已执行，不证明服务器已收到",
+      "typed": "撤退",
+      "profile": "dota2"
+    }
+  },
+  "061-4 审查后追加 · Dota 2 · 真的控制台通道 · 触发键被拦": {
+    "events": [
+      "控制台通道：走（say_team）",
+      "按 F23：失败"
+    ],
+    "result": {
+      "code": "inputBlocked",
+      "message": "SendInput 被系统拦截（0/2 成功）"
+    }
+  }
+}

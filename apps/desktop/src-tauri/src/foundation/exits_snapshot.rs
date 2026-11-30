@@ -420,6 +420,52 @@ fn as_before_the_merge(mut current: Value, before: &Value) -> Value {
     current
 }
 
+/// ADR 061 第 4 期有意的变化（快照不重新生成，逐项还原回去再比）：
+/// - 读游戏聊天成了地基输出的入口：`companion.read_chat` 改名 `game_chat.read`（她和外部 Agent 那里位置、说明、参数、
+///   副作用都不变；`kotone_core::upgrade::RENAMED_TOOLS` 同一张表）；
+/// - 自动化也能用它（影响只读）：程序里 `tool("game_chat.read")` 以前“结果是别人写的字，调了也白调”，现在默认能调；
+/// - 几条说明里跟着改名（`models.activate`、`game.focus`；`automation.run` 里“程序调不了的”那句由 [`as_before_061_2`] 照
+///   `REWORDED_IN_061` 还原）。
+fn as_before_061_4(mut current: Value, before: &Value) -> Value {
+    const OLD: &str = "companion.read_chat";
+    const NEW: &str = kotone_core::catalog::output::GAME_CHAT_READ;
+    for exit in ["companion", "external"] {
+        let old_list = before[exit].as_array().unwrap();
+        let list = current[exit].as_array_mut().unwrap();
+        assert!(!list.iter().any(|t| t["name"] == OLD), "{exit} 不留旧名");
+        let at = position(list, NEW);
+        assert_eq!(at, position(old_list, OLD), "{exit} 位置不变");
+        list[at]["name"] = json!(OLD);
+        for tool in ["models.activate", "game.focus"] {
+            let at = position(list, tool);
+            assert_eq!(
+                list[at]["description"],
+                json!(fingerprint(
+                    &super::catalog::catalog().get(tool).unwrap().description
+                )),
+                "{exit} {tool}"
+            );
+            list[at]["description"] = json!(fingerprint(&before_061(tool)));
+        }
+    }
+    let programs = current["automation"].as_object_mut().unwrap();
+    assert!(!programs.contains_key(OLD), "程序里不留旧名");
+    let read = programs.remove(NEW).expect("程序里能查 game_chat.read");
+    assert_eq!(
+        read,
+        json!({"saved": "Ready", "adhoc": "Ready"}),
+        "默认：程序里能调（影响只读）"
+    );
+    let was = &before["automation"][OLD];
+    assert!(was
+        .as_object()
+        .unwrap()
+        .values()
+        .all(|v| v.as_str().unwrap().contains("的结果是别人写的字")));
+    programs.insert(OLD.into(), was.clone());
+    current
+}
+
 /// ADR 060 第 3 期有意的变化：程序里 `tool("game.act")` 放开、照权限表判（默认设置下：保存的自动化要在「自动化」页确认，
 /// 临时程序不能调）。别的往游戏里打字按键的（`game_chat.send`、`lol.shout`……）照旧拦——这里只认 `game.act` 这一项，
 /// 还原回去以后要和登记前一样。
@@ -451,6 +497,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
     let current = as_before_061_2(without_new_state(current), &before);
+    let current = as_before_061_4(current, &before);
     let current = as_before_the_merge(current, &before);
     let current = as_before_060_3(current, &before);
     for exit in ["companion", "automation", "external"] {
