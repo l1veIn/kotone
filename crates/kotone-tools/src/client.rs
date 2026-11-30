@@ -19,11 +19,69 @@ const MAX_RESPONSE_BYTES: usize = 160 * 1024 * 1024;
 const GET_TIMEOUT: Duration = Duration::from_secs(10);
 /// 工具调用：服务端期限之外留给传输大响应的余量。
 const CALL_TRANSPORT_MARGIN: Duration = Duration::from_secs(15);
+/// 工具调用：Kotone 问玩家最多等这么久（`ServiceLimits::permission_ask_timeout`）。
+const PERMISSION_ASK_MARGIN: Duration = Duration::from_secs(60);
 
 pub struct ToolClient {
     descriptor: Descriptor,
     base_url: String,
     http: reqwest::Client,
+    /// 报给 Kotone 的名字和这条连接的凭证（ADR 059 第 2 期，[`crate::permission`]）。
+    identity: Option<AgentIdentity>,
+}
+
+/// 命令行的连接凭证放在这个环境变量里（[`AgentIdentity::from_env`]）。
+pub const CONNECTION_ENV: &str = "KOTONE_AGENT_CONNECTION";
+/// 命令行报的名字（[`AgentIdentity::from_env`]）。
+pub const NAME_ENV: &str = "KOTONE_AGENT_NAME";
+
+/// 外部 Agent 的一条连接：它的名字（MCP `clientInfo.name`），和这条连接的随机凭证（一个进程生成一次，不写盘）。Kotone 的
+/// “完全信任”“这次连接都允许”认的是凭证，不是名字。
+#[derive(Clone, PartialEq, Eq)]
+pub struct AgentIdentity {
+    pub name: Option<String>,
+    secret: String,
+    /// 凭证是记着、下次还会用的（环境变量给的）：玩家给的完全信任才写盘。
+    kept: bool,
+}
+
+impl AgentIdentity {
+    /// 新的一条连接（随机凭证）。
+    pub fn new(name: Option<String>) -> Self {
+        Self {
+            name,
+            secret: crate::ids::SecretToken::generate().expose().to_string(),
+            kept: false,
+        }
+    }
+
+    /// 命令行用：环境变量 [`CONNECTION_ENV`] 里给了连接凭证（至少 32 个字），一次一次的 `tools call` 就算同一条连接
+    /// （“这次连接都允许”、玩家设的完全信任跨调用有效）；名字取 [`NAME_ENV`]。没给就是 None（每次调用一条新连接）。
+    pub fn from_env() -> Option<Self> {
+        let secret = std::env::var(CONNECTION_ENV).ok()?;
+        let secret = secret.trim();
+        (secret.len() >= crate::permission::MIN_CONNECTION_SECRET).then(|| Self {
+            name: std::env::var(NAME_ENV)
+                .ok()
+                .filter(|n| !n.trim().is_empty()),
+            secret: secret.to_string(),
+            kept: true,
+        })
+    }
+
+    /// 这条连接在 Kotone 里的编号（权限页上看到的那个）。
+    pub fn connection_id(&self) -> String {
+        kotone_core::catalog::connection_id(&self.secret)
+    }
+}
+
+impl std::fmt::Debug for AgentIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentIdentity")
+            .field("name", &self.name)
+            .field("connection", &self.connection_id())
+            .finish()
+    }
 }
 
 impl std::fmt::Debug for ToolClient {
@@ -66,7 +124,14 @@ impl ToolClient {
             base_url: format!("http://{addr}"),
             descriptor,
             http,
+            identity: None,
         })
+    }
+
+    /// 带上外部 Agent 的名字和这条连接的凭证调工具（`kotone.exe mcp` 一个进程一条连接）。
+    pub fn with_identity(mut self, identity: AgentIdentity) -> Self {
+        self.identity = Some(identity);
+        self
     }
 
     pub fn instance_id(&self) -> &str {
@@ -89,9 +154,23 @@ impl ToolClient {
 
     pub async fn call(&self, request: &ToolCallRequest) -> Result<Envelope, ToolError> {
         let server_budget = Duration::from_millis(request.timeout_ms.unwrap_or(30_000));
+        let mut builder = self.http.post(self.url(PATH_TOOLS_CALL)).json(request);
+        if let Some(identity) = &self.identity {
+            builder = builder.header(crate::permission::CONNECTION_HEADER, &identity.secret);
+            if identity.kept {
+                builder = builder.header(crate::permission::KEPT_HEADER, "1");
+            }
+            if let Some(name) = &identity.name {
+                builder = builder.header(
+                    crate::permission::AGENT_HEADER,
+                    crate::permission::encode_name(name),
+                );
+            }
+        }
+        // 有影响的事 Kotone 会先问玩家（最多等 60 秒，ADR 059），等的时间不算在服务端期限里
         self.send(
-            self.http.post(self.url(PATH_TOOLS_CALL)).json(request),
-            server_budget + CALL_TRANSPORT_MARGIN,
+            builder,
+            server_budget + CALL_TRANSPORT_MARGIN + PERMISSION_ASK_MARGIN,
         )
         .await
     }

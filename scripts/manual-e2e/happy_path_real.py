@@ -31,6 +31,7 @@ WORK = os.path.join(REPO, "target", "happy-real")
 HOME = os.path.join(WORK, "home")
 TARGET = os.path.join(WORK, "target")
 EXE = os.path.join(REPO, "target", "debug", "kotone.exe")
+os.environ.setdefault("KOTONE_AGENT_CONNECTION", __import__("secrets").token_hex(32))  # ADR 059: one CLI connection, trusted in debug isolated instances
 ENV = dict(os.environ, KOTONE_HOME=HOME, WEBVIEW2_USER_DATA_FOLDER=os.path.join(WORK, "webview"),
            WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9333")
 ENV.pop("KOTONE_TOOL_SERVICE_DIR", None)

@@ -25,6 +25,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 WORK = os.path.join(REPO, "target", "roles-e2e")
 HOME = os.path.join(WORK, "home")
 EXE = os.path.join(REPO, "target", "debug", "kotone.exe")
+os.environ.setdefault("KOTONE_AGENT_CONNECTION", __import__("secrets").token_hex(32))  # ADR 059: one CLI connection, trusted in debug isolated instances
 ENV = dict(os.environ, KOTONE_HOME=HOME, WEBVIEW2_USER_DATA_FOLDER=os.path.join(WORK, "webview"))
 ENV.pop("KOTONE_TOOL_SERVICE_DIR", None)
 WAKE_MODEL = os.path.join(REPO, "target", "agent-smoke", "home", "models", "wake")

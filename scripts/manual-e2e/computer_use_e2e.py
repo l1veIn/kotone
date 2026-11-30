@@ -30,6 +30,7 @@ WORK = os.path.join(REPO, "target", "cu-e2e")
 HOME = os.path.join(WORK, "home")
 TARGET = os.path.join(WORK, "target")
 EXE = os.path.join(REPO, "target", "debug", "kotone.exe")
+os.environ.setdefault("KOTONE_AGENT_CONNECTION", __import__("secrets").token_hex(32))  # ADR 059: one CLI connection, trusted in debug isolated instances
 ENV = dict(os.environ, KOTONE_HOME=HOME)
 ENV.pop("KOTONE_TOOL_SERVICE_DIR", None)
 

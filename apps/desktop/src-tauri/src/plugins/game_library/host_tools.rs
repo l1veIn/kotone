@@ -60,6 +60,33 @@ struct ProfileArgs {
     profile: kotone_core::profile::GameProfile,
 }
 
+/// `profiles.save` / `profiles.delete` 动了游戏配置里的两个开关（权限表里按游戏的规则，ADR 059）：除了玩家谁调都拒，返回原因。
+/// 工具服务在问玩家之前查一次（`AppHost::player_only`），这里执行时再查一次。
+pub(crate) fn profile_player_only(
+    caller: &kotone_core::catalog::Caller,
+    tool: &str,
+    args: &Value,
+) -> Option<String> {
+    match tool {
+        c::TOOL_PROFILES_SAVE => {
+            let profile: kotone_core::profile::GameProfile =
+                serde_json::from_value(args.get("profile")?.clone()).ok()?;
+            let before = kotone_core::profile::get(&profile.id);
+            kotone_core::permissions::profile_change_violation(
+                caller,
+                before.as_ref(),
+                Some(&profile),
+            )
+        }
+        c::TOOL_PROFILES_DELETE => {
+            let id = args.get("id")?.as_str()?;
+            let before = kotone_core::profile::get(id);
+            kotone_core::permissions::profile_change_violation(caller, before.as_ref(), None)
+        }
+        _ => None,
+    }
+}
+
 /// `caller`：谁调的——外部 Agent 经 HTTP（CLI、MCP）来的，`game.state` 给它的那份去掉事件目录标了不给外部 Agent 的（ADR 057）。
 pub(crate) async fn invoke(
     app: &AppHandle,
@@ -82,12 +109,27 @@ pub(crate) async fn invoke(
         c::TOOL_PROFILES_SAVE => {
             let ProfileArgs { profile } = parse(tool, args)?;
             let id = profile.id.clone();
+            // 两个按游戏的开关是权限表里的规则：只有玩家能改（ADR 059）
+            let before = kotone_core::profile::get(&id);
+            if let Some(reason) = kotone_core::permissions::profile_change_violation(
+                caller,
+                before.as_ref(),
+                Some(&profile),
+            ) {
+                return Err(HostError::PlayerOnly(format!("没有保存：{reason}")));
+            }
             crate::save_profile(profile)?;
             crate::foundation::host_tools::notify_settings_changed(app);
             Ok(json!({"saved": id}))
         }
         c::TOOL_PROFILES_DELETE => {
             let IdArgs { id } = parse(tool, args)?;
+            let before = kotone_core::profile::get(&id);
+            if let Some(reason) =
+                kotone_core::permissions::profile_change_violation(caller, before.as_ref(), None)
+            {
+                return Err(HostError::PlayerOnly(format!("没有删除：{reason}")));
+            }
             let outcome = crate::delete_profile(id)?;
             crate::foundation::host_tools::notify_settings_changed(app);
             to_json(outcome)

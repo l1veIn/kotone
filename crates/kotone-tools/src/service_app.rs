@@ -393,6 +393,8 @@ impl ToolService {
             HostError::InvalidArguments(message) => invalid_args(message),
             HostError::Busy(message) => ToolError::new(ErrorCode::Busy, message),
             HostError::Failed(message) => host_failed(message),
+            HostError::PlayerOnly(message) => ToolError::new(ErrorCode::PermissionDenied, message)
+                .with_details(json!({"why": "player-only"})),
         })?;
         let mut phases = BTreeMap::new();
         phases.insert("hostMs".into(), ms_since(started));

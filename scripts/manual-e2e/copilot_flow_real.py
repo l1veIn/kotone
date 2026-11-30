@@ -43,6 +43,7 @@ def check(name, ok, detail=""):
 
 
 def env_for(home):
+    os.environ.setdefault("KOTONE_AGENT_CONNECTION", __import__("secrets").token_hex(32))  # ADR 059: one CLI connection, trusted in debug isolated instances
     env = dict(os.environ, KOTONE_HOME=home, WEBVIEW2_USER_DATA_FOLDER=os.path.join(os.path.dirname(home), "webview"),
                WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={PORT}")
     env.pop("KOTONE_TOOL_SERVICE_DIR", None)

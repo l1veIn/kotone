@@ -761,9 +761,42 @@ pub struct FakeAppHost {
     plugin_tools: Mutex<Vec<Value>>,
     /// MCP App 资源：`resources/list` 的项和读到的内容（按 uri）。
     resources: Mutex<Vec<(Value, Value)>>,
+    /// 外部 Agent 的权限表（ADR 059 第 2 期；缺省是默认表）。
+    permissions: Mutex<kotone_core::permissions::Table>,
+    /// 假玩家怎么答确认卡片（缺省“允许”，这样别的测试照常跑）。
+    player: Mutex<FakePlayer>,
+    /// 弹过的确认卡片。
+    asks: Mutex<Vec<crate::permission::PlayerAsk>>,
+    /// 这些工具碰了只有玩家能改的（`AppHost::player_only`）。
+    player_only: Mutex<Vec<String>>,
+}
+
+/// 假玩家（假 Asker）：每张卡片都这样答，或者一直不答（等工具服务的超时）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FakePlayer {
+    #[default]
+    AllowsEverything,
+    Answers(crate::permission::AskAnswer),
+    NeverAnswers,
 }
 
 impl FakeAppHost {
+    /// 外部 Agent 看的权限表（玩家在权限页上改的，例如把某条连接设成完全信任）。
+    pub fn set_permissions(&self, table: kotone_core::permissions::Table) {
+        *self.permissions.lock().unwrap() = table;
+    }
+    /// 假玩家怎么答确认卡片。
+    pub fn set_player(&self, player: FakePlayer) {
+        *self.player.lock().unwrap() = player;
+    }
+    /// 这个工具算碰了只有玩家能改的（宿主在问之前就拒）。
+    pub fn set_player_only(&self, tool: &str) {
+        self.player_only.lock().unwrap().push(tool.to_string());
+    }
+    /// 弹过的确认卡片。
+    pub fn asks(&self) -> Vec<crate::permission::PlayerAsk> {
+        self.asks.lock().unwrap().clone()
+    }
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
@@ -912,6 +945,38 @@ impl crate::host::AppHost for FakeAppHost {
             found.ok_or(crate::host::HostError::InvalidArguments(format!(
                 "没有资源 {uri}"
             )))
+        })
+    }
+    fn permission(
+        &self,
+        caller: &kotone_core::catalog::Caller,
+        request: &kotone_core::permissions::Request,
+    ) -> kotone_core::permissions::Decision {
+        self.permissions.lock().unwrap().decide(caller, request)
+    }
+    fn player_only(
+        &self,
+        _caller: &kotone_core::catalog::Caller,
+        tool: &str,
+        _args: &Value,
+    ) -> Option<String> {
+        self.player_only
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == tool)
+            .then(|| format!("{tool} 动了只有玩家能改的"))
+    }
+    fn ask_player(&self, ask: crate::permission::PlayerAsk) -> crate::permission::AskFuture<'_> {
+        use crate::permission::AskAnswer;
+        self.asks.lock().unwrap().push(ask);
+        let player = *self.player.lock().unwrap();
+        Box::pin(async move {
+            match player {
+                FakePlayer::AllowsEverything => AskAnswer::AllowOnce,
+                FakePlayer::Answers(answer) => answer,
+                FakePlayer::NeverAnswers => std::future::pending().await,
+            }
         })
     }
     fn invoke_from(

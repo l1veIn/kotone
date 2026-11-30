@@ -533,6 +533,7 @@ def main():
     enemies, allies = REC.champion_names()
     print(f"recording: queue {REC.queue()}, {len(REC.players)} histories; enemies {enemies}; allies {allies}")
     server, port = serve()
+    os.environ.setdefault("KOTONE_AGENT_CONNECTION", __import__("secrets").token_hex(32))  # ADR 059: one CLI connection, trusted in debug isolated instances
     bt.ENV = dict(os.environ, KOTONE_HOME=bt.HOME, WEBVIEW2_USER_DATA_FOLDER=os.path.join(bt.WORK, "webview"),
                   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={bt.PORT}",
                   KOTONE_LOL_LCU=f"{port}:{TOKEN}", KOTONE_LOL_LIVE=f"https://127.0.0.1:{port}")

@@ -58,6 +58,7 @@ SRC_EXE = (os.path.abspath(sys.argv[sys.argv.index("--exe") + 1]) if "--exe" in 
 ONLY = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
 EXE = os.path.join(BIN, "kotone.exe")
 DEVTOOLS = 9373
+os.environ.setdefault("KOTONE_AGENT_CONNECTION", __import__("secrets").token_hex(32))  # ADR 059: one CLI connection, trusted in debug isolated instances
 ENV = dict(os.environ, KOTONE_HOME=HOME, WEBVIEW2_USER_DATA_FOLDER=os.path.join(WORK, "webview"),
            WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={DEVTOOLS}")
 ENV.pop("KOTONE_TOOL_SERVICE_DIR", None)

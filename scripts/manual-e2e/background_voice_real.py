@@ -33,6 +33,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 v.WORK = os.path.join(REPO, "target", "background-voice")
 v.HOME = os.path.join(v.WORK, "home")
 v.PORT = 9337
+os.environ.setdefault("KOTONE_AGENT_CONNECTION", __import__("secrets").token_hex(32))  # ADR 059: one CLI connection, trusted in debug isolated instances
 v.ENV = dict(os.environ, KOTONE_HOME=v.HOME, WEBVIEW2_USER_DATA_FOLDER=os.path.join(v.WORK, "webview"),
              WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={v.PORT}")
 v.ENV.pop("KOTONE_TOOL_SERVICE_DIR", None)

@@ -199,6 +199,10 @@ pub enum ErrorCode {
     AgentRequestExpired,
     AgentRequestClaimed,
     HostActionFailed,
+    // ---- 权限（ADR 059 第 2 期） ----
+    /// 权限表不让做、玩家拒绝了、玩家没回答（60 秒），或者碰了只有玩家能改的设置。`details.why` 分别是
+    /// `rule` / `denied` / `no-answer` / `player-only`。不要换个工具或参数重试同一件事，先问用户。
+    PermissionDenied,
     // ---- MCP App 资源 ----
     ResourceNotFound,
     // ---- 客户端发现 / 连接 ----
@@ -268,6 +272,7 @@ impl ErrorCode {
             Self::AgentRequestExpired => "AGENT_REQUEST_EXPIRED",
             Self::AgentRequestClaimed => "AGENT_REQUEST_CLAIMED",
             Self::HostActionFailed => "HOST_ACTION_FAILED",
+            Self::PermissionDenied => "PERMISSION_DENIED",
             Self::ResourceNotFound => "RESOURCE_NOT_FOUND",
             Self::ServiceNotRunning => "SERVICE_NOT_RUNNING",
             Self::DescriptorInsecure => "DESCRIPTOR_INSECURE",
@@ -353,6 +358,7 @@ impl ErrorCode {
         Self::AgentRequestExpired,
         Self::AgentRequestClaimed,
         Self::HostActionFailed,
+        Self::PermissionDenied,
         Self::ResourceNotFound,
         Self::ServiceNotRunning,
         Self::DescriptorInsecure,

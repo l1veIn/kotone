@@ -167,6 +167,7 @@ def setup_host(fresh):
     run([npm, "install", "--no-audit", "--no-fund"], cwd=HOST_DIR)
     vite = os.path.join(HOST_DIR, "node_modules", "vite", "bin", "vite.js")
     for page in ("index.html", "sandbox.html"):
+        os.environ.setdefault("KOTONE_AGENT_CONNECTION", __import__("secrets").token_hex(32))  # ADR 059: one CLI connection, trusted in debug isolated instances
         run([node, vite, "build"], cwd=HOST_DIR, env=dict(os.environ, INPUT=page, NODE_ENV="development"))
     return node
 

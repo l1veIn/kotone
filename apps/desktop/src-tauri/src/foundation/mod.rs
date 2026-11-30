@@ -22,6 +22,7 @@ pub mod hotkey_table_cmd;
 pub mod model_catalog;
 pub mod models_cmd;
 pub mod ocr_engines;
+pub mod permissions_cmd;
 #[cfg(test)]
 mod permissions_snapshot;
 pub mod screen;

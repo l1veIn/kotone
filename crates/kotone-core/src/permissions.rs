@@ -123,6 +123,8 @@ pub struct Request<'a> {
     pub untrusted: bool,
     /// 程序自己的内置动作（[`PROGRAM_INPUT`]）。
     pub builtin: bool,
+    /// 能力目录里登记的影响分级（比副作用推出来的高时以它为准，例如 `automation.run` 是对外）；None 照副作用推。
+    pub effect: Option<Effect>,
 }
 
 impl<'a> Request<'a> {
@@ -134,6 +136,7 @@ impl<'a> Request<'a> {
             bindable: false,
             untrusted: false,
             builtin: false,
+            effect: None,
         }
     }
 
@@ -146,6 +149,7 @@ impl<'a> Request<'a> {
             bindable: false,
             untrusted: false,
             builtin: false,
+            effect: None,
         }
     }
 
@@ -158,6 +162,7 @@ impl<'a> Request<'a> {
             bindable: false,
             untrusted: false,
             builtin: true,
+            effect: None,
         }
     }
 
@@ -176,9 +181,15 @@ impl<'a> Request<'a> {
         self
     }
 
-    /// 影响分级（能力目录的四档，ADR 058）。
+    pub fn with_effect(mut self, effect: Effect) -> Self {
+        self.effect = Some(effect);
+        self
+    }
+
+    /// 影响分级（能力目录的四档，ADR 058）：目录登记的和副作用推出来的取高的一档（宁可多问）。
     pub fn effect(&self) -> Effect {
-        effect_of(&self.side_effects)
+        let derived = effect_of(&self.side_effects);
+        self.effect.map_or(derived, |e| e.max(derived))
     }
 }
 
@@ -279,11 +290,15 @@ pub struct PluginAutomations {
     pub second_tier: bool,
 }
 
-/// 一个外部 Agent 那一行（按它报的名字，ADR 064 细化）。
+/// 一个外部 Agent 那一行：按**连接**记（[`Table::external_agents`] 的键是连接编号 `catalog::connection_id`），不按它自己报的
+/// 名字——换一条连接冒用同一个名字不继承（ADR 059 第 2 期；怎么认出“同一个外部 Agent 的下一次连接”是 ADR 064 的事）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalAgentRow {
-    /// 完全信任：之后不再问（只有玩家在页面上能改）。
+    /// 这条连接上它报的名字（给玩家看）。
+    #[serde(default)]
+    pub name: String,
+    /// 完全信任：之后不再问（只有玩家在页面上能改，谁调 `settings.update` 都碰不到它：它不在设置里）。
     #[serde(default)]
     pub full_trust: bool,
 }
@@ -315,7 +330,7 @@ pub struct Table {
     /// 插件带的自动化，每个插件一行（ADR 067，这一期空着）。
     #[serde(default)]
     pub plugin_automations: BTreeMap<String, PluginAutomations>,
-    /// 外部 Agent，每个连进来过的一行（第 2 期接上）。
+    /// 外部 Agent，每条连进来过、玩家设过的连接一行（键是连接编号，ADR 059 第 2 期）。
     #[serde(default)]
     pub external_agents: BTreeMap<String, ExternalAgentRow>,
 }
@@ -497,7 +512,9 @@ impl Table {
             Caller::Automation { .. } => self.companion_row(request),
             // 插件进程这一期没有自己的一行（ADR 065 / 067）：照现在不拦，只看范围
             Caller::Plugin { .. } => Decision::Allow,
-            Caller::ExternalAgent { name } => self.external_row(name, request),
+            Caller::ExternalAgent { name, connection } => {
+                self.external_row(name, connection.as_deref(), request)
+            }
         }
     }
 
@@ -524,14 +541,12 @@ impl Table {
         }
     }
 
-    /// 外部 Agent 那一行（ADR 059 默认值：只读允许、输出第一档允许、别的先问；完全信任的都允许）。第 2 期工具服务接上。
-    fn external_row(&self, name: &str, request: &Request) -> Decision {
-        if self
-            .external_agents
-            .get(name)
-            .is_some_and(|row| row.full_trust)
-            || FIRST_TIER_OUTPUTS.contains(&request.name)
-            || request.effect() == Effect::Read
+    /// 外部 Agent 那一行（ADR 059 默认值：只读允许、输出第一档允许、别的先问；玩家设成完全信任的**这条连接**都允许）。
+    fn external_row(&self, name: &str, connection: Option<&str>, request: &Request) -> Decision {
+        let trusted = connection
+            .and_then(|c| self.external_agents.get(c))
+            .is_some_and(|row| row.full_trust);
+        if trusted || FIRST_TIER_OUTPUTS.contains(&request.name) || request.effect() == Effect::Read
         {
             return Decision::Allow;
         }
@@ -542,7 +557,7 @@ impl Table {
             Effect::External => "对外做事",
         };
         Decision::Ask {
-            reason: format!("外部 Agent 要{what}（{}）", request.name),
+            reason: format!("外部 Agent「{name}」要{what}（{}）", request.name),
         }
     }
 
@@ -618,6 +633,36 @@ pub fn program_callable(request: &Request) -> Result<(), String> {
             "{name} 的结果是别人写的字，程序拿不到（只回 status），调了也白调"
         )),
     }
+}
+
+/// 游戏配置里还存着的两条按游戏的规则（“允许自动化输入”“让她操作”，第 3 期挪进「设置 → 权限」以前）：除了玩家，谁经
+/// `profiles.save` / `profiles.delete` 改动它们都拒（ADR 059：权限表本身只放行玩家）。`before` 是存着的那份（新建时没有，
+/// 照默认比），`after` 是要存的（删除时没有：设过非默认值的配置不能删，删了就等于改了规则）。有则返回原因。
+pub fn profile_change_violation(
+    caller: &Caller,
+    before: Option<&crate::profile::GameProfile>,
+    after: Option<&crate::profile::GameProfile>,
+) -> Option<String> {
+    if caller.is_player() {
+        return None;
+    }
+    let rules =
+        |p: Option<&crate::profile::GameProfile>| p.map_or_else(GameRules::default, GameRules::of);
+    let (was, now) = (rules(before), rules(after));
+    let name = after
+        .or(before)
+        .map_or("这个游戏", |p| p.display_name.as_str());
+    if was.automation_input != now.automation_input || was.act != now.act {
+        let what = if after.is_some() {
+            "改"
+        } else {
+            "删掉这份配置"
+        };
+        return Some(format!(
+            "「{name}」的“允许自动化输入”“让她操作”是权限，只能由玩家自己在 Kotone 的页面上{what}"
+        ));
+    }
+    None
 }
 
 // ---------- 不可信数据 ----------

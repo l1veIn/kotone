@@ -36,6 +36,7 @@ HOME = os.path.join(WORK, "home")
 # KOTONE_EXE 可以换成正式版（target/release/kotone.exe）：浏览器视图在正式版和调试版里的行为不一样过。
 EXE = os.environ.get("KOTONE_EXE") or os.path.join(REPO, "target", "debug", "kotone.exe")
 PORT = 9337
+os.environ.setdefault("KOTONE_AGENT_CONNECTION", __import__("secrets").token_hex(32))  # ADR 059: one CLI connection, trusted in debug isolated instances
 ENV = dict(os.environ, KOTONE_HOME=HOME, WEBVIEW2_USER_DATA_FOLDER=os.path.join(WORK, "webview"),
            WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={PORT}", KOTONE_BROWSER_MUTE="1",
            KOTONE_BROWSER_TRACE="1", PYTHONUNBUFFERED="1")

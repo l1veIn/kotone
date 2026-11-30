@@ -36,6 +36,7 @@ HOME = os.path.join(WORK, "home")
 BGI = os.path.join(WORK, "BetterGI")
 EXE = os.path.join(REPO, "target", "debug", "kotone.exe")
 FAKE = os.path.join(REPO, "target", "debug", "examples", "fake_bettergi.exe")
+os.environ.setdefault("KOTONE_AGENT_CONNECTION", __import__("secrets").token_hex(32))  # ADR 059: one CLI connection, trusted in debug isolated instances
 ENV = dict(os.environ, KOTONE_HOME=HOME, WEBVIEW2_USER_DATA_FOLDER=os.path.join(WORK, "webview"))
 ENV.pop("KOTONE_TOOL_SERVICE_DIR", None)
 ENV.pop("KOTONE_BETTERGI_DIR", None)

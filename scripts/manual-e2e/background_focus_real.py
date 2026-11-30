@@ -54,6 +54,7 @@ EXE = os.path.join(BIN, "kotone.exe")
 NORMAL = "--normal" in sys.argv
 OPEN = "--open" in sys.argv
 DEVTOOLS = 9371
+os.environ.setdefault("KOTONE_AGENT_CONNECTION", __import__("secrets").token_hex(32))  # ADR 059: one CLI connection, trusted in debug isolated instances
 ENV = dict(os.environ, KOTONE_HOME=HOME, WEBVIEW2_USER_DATA_FOLDER=os.path.join(WORK, "webview"))
 if OPEN:
     ENV["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"--remote-debugging-port={DEVTOOLS}"

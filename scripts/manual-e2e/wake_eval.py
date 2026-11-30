@@ -137,6 +137,7 @@ def main():
     del key
     with open(os.path.join(WORK, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=1)
+    os.environ.setdefault("KOTONE_AGENT_CONNECTION", __import__("secrets").token_hex(32))  # ADR 059: one CLI connection, trusted in debug isolated instances
     env = dict(os.environ, TMP=os.path.join(REPO, "target", "tmp"), TEMP=os.path.join(REPO, "target", "tmp"))
     out = subprocess.run(["cargo", "run", "-q", "-p", "kotone-stt", "--features", "engine-sherpa", "--example", "wake_eval", "--",
                           MODEL, os.path.join(WORK, "manifest.json"), sensitivity],

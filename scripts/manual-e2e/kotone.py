@@ -20,6 +20,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 # The repo carries a Low integrity label: an exe started from inside it cannot send input to normal windows,
 # so the test build is copied outside the repo (see README.md).
 EXE = os.path.expandvars(r"%LOCALAPPDATA%\Temp\kotone-automation-e2e\kotone.exe")
+os.environ.setdefault("KOTONE_AGENT_CONNECTION", __import__("secrets").token_hex(32))  # ADR 059: one CLI connection, trusted in debug isolated instances
 ENV = dict(os.environ, KOTONE_HOME=os.path.join(REPO, "target", "automation-e2e", "home"))
 
 

@@ -160,7 +160,7 @@ fn sites_ask_the_first_time() {
 /// 外部 Agent 那一行（第 2 期工具服务接上）：只读、输出第一档允许，别的先问；完全信任都允许；游戏范围的禁止照样拒。
 #[test]
 fn external_agents_ask_unless_fully_trusted() {
-    let claude = Caller::external_agent("claude");
+    let claude = Caller::external_connection("claude", "c-1");
     let mut table = Table::default();
     assert_eq!(
         table.decide(&claude, &Request::named("settings.get", &[])),
@@ -183,16 +183,33 @@ fn external_agents_ask_unless_fully_trusted() {
             "{name}"
         );
     }
-    table
-        .external_agents
-        .insert("claude".into(), ExternalAgentRow { full_trust: true });
-    assert_eq!(
-        table.decide(
-            &claude,
-            &Request::named("settings.update", &["writes-settings"])
-        ),
-        Decision::Allow
+    // 完全信任认的是连接：同名的另一条连接、没有连接的都不继承
+    table.external_agents.insert(
+        "c-1".into(),
+        ExternalAgentRow {
+            name: "claude".into(),
+            full_trust: true,
+        },
     );
+    let update = Request::named("settings.update", &["writes-settings"]);
+    assert_eq!(table.decide(&claude, &update), Decision::Allow);
+    for spoof in [
+        Caller::external_connection("claude", "c-2"),
+        Caller::external_agent("claude"),
+    ] {
+        assert!(
+            matches!(table.decide(&spoof, &update), Decision::Ask { .. }),
+            "{spoof:?}"
+        );
+    }
+    // 目录登记的影响比副作用推出来的高：照高的（automation.run 是对外，不当只读放过）
+    assert!(matches!(
+        Table::default().decide(
+            &Caller::external_connection("x", "c-9"),
+            &Request::named("automation.run", &[]).with_effect(crate::catalog::Effect::External)
+        ),
+        Decision::Ask { .. }
+    ));
     let table = table.with_games(&[lol(r#"{"computerUse": "deny"}"#)]);
     assert!(matches!(in_lol(&table, &claude), Decision::Deny { .. }));
 }
@@ -405,4 +422,61 @@ fn untrusted_sources_are_written_down_and_marked() {
     assert!(UNTRUSTED_SOURCES
         .iter()
         .any(|(what, _)| what.contains("第三方插件")));
+}
+
+/// 游戏配置里的两个开关是权限表里的规则：她、外部 Agent、自动化经 `profiles.save` / `profiles.delete` 改动它们都拒，玩家自己改照旧；
+/// 别的字段照常能改。
+#[test]
+fn only_the_player_changes_the_per_game_switches() {
+    let others = [
+        Caller::companion(),
+        Caller::external_connection("claude", "c-1"),
+        Caller::automation("a-1", Author::Companion),
+        Caller::hotkey(),
+    ];
+    let stored = lol("{}");
+    let allowed = lol(r#"{"computerUse": "allow"}"#);
+    let no_input = lol(r#"{"allowAutomationInput": false}"#);
+    let mut renamed = stored.clone();
+    renamed.companion_notes = "聊天在左下角".into();
+    for caller in &others {
+        for changed in [&allowed, &no_input] {
+            assert!(
+                profile_change_violation(caller, Some(&stored), Some(changed)).is_some(),
+                "{caller:?}"
+            );
+            // 改回去也算改
+            assert!(profile_change_violation(caller, Some(changed), Some(&stored)).is_some());
+            // 设过非默认值的配置不能删
+            assert!(profile_change_violation(caller, Some(changed), None).is_some());
+        }
+        assert!(profile_change_violation(caller, Some(&stored), Some(&renamed)).is_none());
+        assert!(profile_change_violation(caller, Some(&stored), None).is_none());
+        // 新建：照默认比
+        assert!(profile_change_violation(caller, None, Some(&stored)).is_none());
+        assert!(profile_change_violation(caller, None, Some(&allowed)).is_some());
+    }
+    assert!(profile_change_violation(&Caller::Player, Some(&stored), Some(&allowed)).is_none());
+    assert!(profile_change_violation(&Caller::Player, Some(&no_input), None).is_none());
+}
+
+/// 只在这次运行里有效的完全信任（进程随机生成的连接）：取表时有，文件里没有。
+#[test]
+fn session_trust_is_not_written_down() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    store::set_session_trust("c-session0001", "Claude Code", true);
+    let table = store::current_in(dir, &Policy::default(), &[]);
+    assert!(table.external_agents["c-session0001"].full_trust);
+    let written: Table =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(store::FILE)).unwrap()).unwrap();
+    assert!(!written.external_agents.contains_key("c-session0001"));
+    store::set_session_trust("c-session0001", "Claude Code", false);
+    let table = store::current_in(dir, &Policy::default(), &[]);
+    assert!(!table.external_agents.contains_key("c-session0001"));
+    // 记着的连接写盘
+    store::set_external_trust_in(dir, "c-kept000001", "Codex", true, &[]);
+    let written: Table =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(store::FILE)).unwrap()).unwrap();
+    assert!(written.external_agents["c-kept000001"].full_trust);
 }

@@ -49,6 +49,8 @@ pub struct ServiceLimits {
     pub max_agent_requests: usize,
     /// 已受理、尚未播完的 Agent 回复上限（`say` 默认不等待交付完成）。
     pub max_pending_replies: usize,
+    /// 外部 Agent 的调用要问玩家时等多久（ADR 059 第 2 期：60 秒没回答算拒绝）。等的时间不算在调用的 `timeoutMs` 里。
+    pub permission_ask_timeout: Duration,
 }
 
 impl Default for ServiceLimits {
@@ -63,8 +65,8 @@ impl Default for ServiceLimits {
             header_read_timeout: Duration::from_secs(5),
             body_read_timeout: Duration::from_secs(10),
             connection_lifetime: Duration::from_secs(120),
-            // 体读取 10s + 最长工具期限 30s + 写出余量
-            connection_grace: Duration::from_secs(60),
+            // 体读取 10s + 问玩家 60s（ADR 059）+ 最长工具期限 30s + 写出余量
+            connection_grace: Duration::from_secs(120),
             maintenance_interval: Duration::from_secs(5),
             default_ttl_ms: 300_000,
             min_ttl_ms: 1_000,
@@ -82,6 +84,7 @@ impl Default for ServiceLimits {
             agent_request_ttl_ms: 600_000,
             max_agent_requests: 64,
             max_pending_replies: 8,
+            permission_ask_timeout: Duration::from_secs(60),
         }
     }
 }
@@ -111,6 +114,7 @@ impl ServiceLimits {
             "agentRequestTtlMs": self.agent_request_ttl_ms,
             "maxAgentRequests": self.max_agent_requests,
             "maxPendingReplies": self.max_pending_replies,
+            "permissionAskTimeoutMs": self.permission_ask_timeout.as_millis() as u64,
         })
     }
 }

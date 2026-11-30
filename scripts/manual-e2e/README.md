@@ -4,6 +4,8 @@
 
 2026-11-25 清理过一次（旧文档 `docs/research/2026-11-25-ci-and-tests-audit.md` 第六节，在 git tag `docs-before-reset` 里）：删了 `happy_path_e2e.py` + `mock_deepseek.py`、`mcp_names_real.py`、`speech_preview_real.py`，修了五个跟不上界面和日志的脚本。功能还在、脚本跟不上的就修；功能删了、或者别的测试已经测了同一件事的就删。
 
+**外部 Agent 先问（ADR 059 第 2 期，2026-11-30）**：经 `kotone.exe tools call` / `kotone.exe mcp` 调有影响的工具，Kotone 会先弹确认卡片（60 秒没回答算拒绝，`PERMISSION_DENIED`）。脚本开头都有一行 `os.environ.setdefault("KOTONE_AGENT_CONNECTION", …)`：同一个脚本里启动的隔离实例和它跑的命令行用同一条连接；**调试版、设了 `KOTONE_HOME` 的隔离实例**把这条连接算成玩家设过完全信任，准备隔离实例时不用点卡片。发布版（`KOTONE_EXE=target/release/kotone.exe`）不认这一条，要在卡片上点。`kotone.py` 每次是新进程：先在终端里设好 `KOTONE_AGENT_CONNECTION`（至少 32 个字），再用同一个环境启动隔离实例和跑 `kotone.py`。
+
 | 文件 | 作用 |
 | --- | --- |
 | `target_window.ps1 -Dir <目录>` | WinForms 测试窗口“KotoneScriptTarget”：把按键、鼠标（按窗口比例的位置）、滚轮、焦点变化逐行写进 `<目录>/events.log`；左上角可变黑的面板、40 号字“找到对局”、橙色方块（中心蓝点）、“接受”标签。往 `<目录>/control.txt` 写 `dark` / `light` / `fg` / `blur <ms>` / `close` 控制它；启动完成写 `ready.txt` |

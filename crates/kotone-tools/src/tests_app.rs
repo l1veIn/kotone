@@ -952,11 +952,16 @@ async fn the_host_knows_her_calls_from_external_agents_calls() {
         assert!(service.call_as(request(), caller).await.ok);
     }
     assert!(service.call(request()).await.ok);
-    let callers: Vec<Caller> = h.host.callers().into_iter().map(|(_, c)| c).collect();
+    let mut callers: Vec<Caller> = h.host.callers().into_iter().map(|(_, c)| c).collect();
+    // 经 HTTP 的是外部 Agent：ADR 059 第 2 期起带上它报的名字（没报是“未知外部 Agent”）和这条连接
+    let Caller::ExternalAgent { name, connection } = callers.remove(0) else {
+        panic!("经 HTTP 的应该是外部 Agent");
+    };
+    assert_eq!(name, kotone_core::catalog::UNKNOWN_EXTERNAL_AGENT);
+    assert!(connection.is_some_and(|c| c.starts_with("c-")));
     assert_eq!(
         callers,
         [
-            Caller::tool_service(),
             Caller::companion(),
             Caller::Companion { background: true },
             Caller::hotkey(),

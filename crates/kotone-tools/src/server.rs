@@ -388,6 +388,15 @@ async fn call(
             );
         }
     }
+    let header = |name: &str| {
+        req.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    let agent = header(crate::permission::AGENT_HEADER);
+    let connection = header(crate::permission::CONNECTION_HEADER);
+    let kept = header(crate::permission::KEPT_HEADER).as_deref() == Some("1");
     let declared = req
         .headers()
         .get(CONTENT_LENGTH)
@@ -460,7 +469,10 @@ async fn call(
     if request.request_id.is_none() {
         request.request_id = Some(request_id);
     }
-    // 经 HTTP 来的都是外部 Agent（CLI、MCP；她在进程里直接调 `call`）
-    let envelope = context.service.call_external(request).await;
+    // 经 HTTP 来的都是外部 Agent（CLI、MCP；她在进程里直接调 `call_as`）：带上它报的名字、这条连接（ADR 059 第 2 期）
+    let envelope = context
+        .service
+        .call_from_agent(request, agent.as_deref(), connection.as_deref(), kept)
+        .await;
     json_response(StatusCode::OK, context.service.instance_id(), &envelope)
 }

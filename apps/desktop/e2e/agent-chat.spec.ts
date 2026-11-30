@@ -279,6 +279,61 @@ test("streams text and thinking, tracks tool card states, asks for permission an
   await screenshot(page, { path: testInfo.outputPath("agent-chat-done.png"), animations: "disabled" });
 });
 
+// ADR 059 第 2 期：外部 Agent 要做有影响的事时，用她那张确认卡片问一次（不挂在哪段对话上，排在输入框上面）：写明哪个外部 Agent、
+// 要做什么、参数；中间的按钮是“这次连接都允许”（后端照“本段对话都允许”那个回答认成这条连接）。
+test("an external Agent's request shows her confirmation card naming the Agent, with arguments and allow-for-this-connection", async ({ page }) => {
+  await openChat(page);
+  await page.evaluate(async () => {
+    const { emit } = await import("/node_modules/@tauri-apps/api/event.js");
+    await emit("kotone://agent-ask", {
+      askId: "ask-9", conversationId: "",
+      request: { callId: "", tool: "game.act", title: "看画面后操作游戏（game.act）", reason: "外部 Agent「Claude Code」要动游戏（game.act）", arguments: { observationId: "obs-1", actions: [{ type: "click" }] } },
+      external: { agent: "Claude Code", connection: "c-0123456789ab" },
+    });
+  });
+  const card = page.locator('[data-testid="external-agent-asks"] [data-testid="agent-ask"][data-ask-id="ask-9"]');
+  await expect(card).toHaveAttribute("data-external", "true");
+  // 标题是工具的中文显示名（没有就是工具名），不是英文说明的第一句
+  await expect(card).toContainText("外部 Agent「Claude Code」要做这件事，需要你确认：");
+  await expect(card.getByTestId("agent-ask-external-tool")).not.toHaveText("game.act");
+  await expect(card).toContainText("（game.act）");
+  await expect(card.getByTestId("agent-ask-external-args")).toContainText('"observationId":"obs-1"');
+  await expect(card.getByTestId("agent-ask-allow-conversation")).toHaveText("这次连接都允许");
+  await expect(card.getByTestId("agent-ask-allow-once")).toHaveText("允许");
+  await expect(card.getByTestId("agent-ask-deny")).toHaveText("拒绝");
+  await card.getByTestId("agent-ask-allow-conversation").click();
+  expect(await agentCalls(page, "agent_answer")).toEqual([{ askId: "ask-9", answer: "allow-for-conversation" }]);
+  await page.evaluate(() => window.agentTest.resolved("ask-9", ""));
+  await expect(card).toHaveCount(0);
+  // 不在聊天页里的那一排（不重复），换到别的页也看得到
+  await expect(page.locator('[data-testid="agent-stray-asks"]')).toHaveCount(0);
+  await page.evaluate(async () => {
+    const { emit } = await import("/node_modules/@tauri-apps/api/event.js");
+    await emit("kotone://agent-ask", { askId: "ask-10", conversationId: "", request: { callId: "", tool: "app.quit", title: "退出 Kotone（app.quit）", reason: "", arguments: {} }, external: { agent: "Codex", connection: "c-ffffffffffff" } });
+  });
+  await page.getByTestId("settings-nav-plugins").click();
+  const other = page.locator('[data-testid="external-agent-asks"] [data-ask-id="ask-10"]');
+  await expect(other).toContainText("外部 Agent「Codex」");
+  // 长参数：摘要截短，展开能看到全文末尾（可滚动）；程序源码按代码块显示
+  const tail = "END-OF-THE-LONG-ARGUMENT";
+  await page.evaluate(async (tail) => {
+    const { emit } = await import("/node_modules/@tauri-apps/api/event.js");
+    const long = "x".repeat(2000) + tail;
+    await emit("kotone://agent-ask", { askId: "ask-11", conversationId: "", request: { callId: "", tool: "automation.run", title: "", reason: "", arguments: { name: long, source: ["every(1000, function()", "  key(" + JSON.stringify("Q") + ")", "end)"].join(String.fromCharCode(10)) } }, external: { agent: "Codex", connection: "c-ffffffffffff" } });
+  }, tail);
+  const long = page.locator('[data-testid="external-agent-asks"] [data-ask-id="ask-11"]');
+  await expect(long.getByTestId("agent-ask-external-args")).not.toContainText(tail);
+  await expect(long.getByTestId("agent-ask-external-full")).toBeHidden();
+  await long.getByTestId("agent-ask-external-expand").click();
+  const full = long.getByTestId("agent-ask-external-full");
+  await expect(full).toBeVisible();
+  await expect(full).toContainText(tail);
+  await full.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  expect(await full.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  await expect(long.getByTestId("agent-ask-external-source")).toContainText('key("Q")');
+  await expect(long.getByTestId("agent-ask-external-tool")).toHaveText("运行自动化");
+});
+
 test("stop, steering while answering, notices and automation results", async ({ page }) => {
   await openChat(page);
   await page.evaluate(async (T) => {

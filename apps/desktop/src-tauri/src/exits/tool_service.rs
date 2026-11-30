@@ -146,6 +146,35 @@ fn ocr_backends(app: &AppHandle) -> Vec<Arc<dyn OcrBackend>> {
     engines.all(&settings)
 }
 
+/// 手动真机测试（`scripts/manual-e2e`）：**只在调试版、只在隔离的数据目录（设了 `KOTONE_HOME`）里**，启动 Kotone 时环境变量
+/// `KOTONE_AGENT_CONNECTION` 给的那条连接算玩家设过完全信任（脚本用同一个环境变量跑 `kotone.exe tools call` 准备隔离实例，
+/// 不用每步点确认卡片）。发布版没有这一条：外部 Agent 自己启动 Kotone 时带上这个变量也给不了自己信任。
+fn test_trusted(caller: &kotone_core::catalog::Caller) -> bool {
+    #[cfg(debug_assertions)]
+    {
+        use std::sync::OnceLock;
+        static TRUSTED: OnceLock<Option<String>> = OnceLock::new();
+        let trusted = TRUSTED.get_or_init(|| {
+            let isolated = std::env::var_os("KOTONE_HOME").is_some_and(|h| !h.is_empty());
+            kotone_tools::client::AgentIdentity::from_env()
+                .filter(|_| isolated)
+                .map(|me| me.connection_id())
+        });
+        if let (
+            Some(trusted),
+            kotone_core::catalog::Caller::ExternalAgent {
+                connection: Some(c),
+                ..
+            },
+        ) = (trusted, caller)
+        {
+            return trusted == c;
+        }
+    }
+    let _ = caller;
+    false
+}
+
 /// 桌面宿主：把应用级工具接到真实的运行时、退出、交付与助手入口。
 struct DesktopHost {
     app: AppHandle,
@@ -283,6 +312,42 @@ impl AppHost for DesktopHost {
             crate::foundation::catalog::invoke_from(&self.app, &tool, args, Some(deadline), &caller)
                 .await
         })
+    }
+
+    /// 外部 Agent 这一次照权限表（ADR 059 第 2 期）：存着的那张表（她的规则照设置刷新、这一刻的游戏配置、同意过的网站、
+    /// 玩家设的完全信任）；`game.act` 落在最近一次 `game.look` 的那个游戏里（那个游戏“不许操作”就拒）。
+    fn permission(
+        &self,
+        caller: &kotone_core::catalog::Caller,
+        request: &kotone_core::permissions::Request,
+    ) -> kotone_core::permissions::Decision {
+        if test_trusted(caller) {
+            return kotone_core::permissions::Decision::Allow;
+        }
+        let scope = (request.name == kotone_core::permissions::GAME_ACT)
+            .then(|| crate::foundation::computer_use::latest_scope(&self.app))
+            .flatten();
+        kotone_core::permissions::store::table().decide(caller, request, scope.as_ref())
+    }
+
+    /// 游戏配置里的两个开关是权限表里的规则（ADR 059）：除了玩家谁经 `profiles.save` / `profiles.delete` 改它们，问之前就拒。
+    fn player_only(
+        &self,
+        caller: &kotone_core::catalog::Caller,
+        tool: &str,
+        args: &Value,
+    ) -> Option<String> {
+        crate::plugins::game_library::host_tools::profile_player_only(caller, tool, args)
+    }
+
+    /// 问玩家：她那张确认卡片，写明哪个外部 Agent（`companion::agent::ask_for_external_agent`）。
+    fn ask_player(
+        &self,
+        ask: kotone_tools::permission::PlayerAsk,
+    ) -> kotone_tools::permission::AskFuture<'_> {
+        Box::pin(crate::companion::agent::ask_for_external_agent(
+            &self.app, ask,
+        ))
     }
 
     /// 插件做成 MCP App 的页面（ADR 039 D5，`plugin_apps.rs`）：`kotone.exe mcp` 的 `resources/list`。

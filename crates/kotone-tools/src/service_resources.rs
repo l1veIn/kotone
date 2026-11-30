@@ -51,6 +51,10 @@ impl ToolService {
             Ok(Err(HostError::Failed(message))) => {
                 Err(ToolError::new(ErrorCode::HostActionFailed, message))
             }
+            Ok(Err(HostError::PlayerOnly(message))) => {
+                Err(ToolError::new(ErrorCode::PermissionDenied, message)
+                    .with_details(json!({"why": "player-only"})))
+            }
             Ok(Ok(content)) => Ok(json!({ "contents": [content] })),
         };
         match result {

@@ -55,6 +55,7 @@ CFG = os.path.join(CFG_DIR, "gamestate_integration_kotone.cfg")
 EXE = sys.argv[sys.argv.index("--exe") + 1] if "--exe" in sys.argv else os.path.join(REPO, "target", "debug", "kotone.exe")
 LOCK = os.path.join(REPO, "target", "tmp", "real.lock")
 DEFAULT_PORT = 23730
+os.environ.setdefault("KOTONE_AGENT_CONNECTION", __import__("secrets").token_hex(32))  # ADR 059: one CLI connection, trusted in debug isolated instances
 ENV = dict(os.environ, KOTONE_HOME=HOME, KOTONE_CS2_DIR=FAKE, WEBVIEW2_USER_DATA_FOLDER=os.path.join(WORK, "webview"))
 ENV.pop("KOTONE_TOOL_SERVICE_DIR", None)
 ME, MATE = "76561190000000001", "76561190000000002"

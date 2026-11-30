@@ -19,6 +19,8 @@ pub enum HostError {
     InvalidArguments(String),
     Busy(String),
     Failed(String),
+    /// 只有玩家能改的（ADR 059：权限表里的规则，例如游戏配置里的两个开关）：服务映射为 `PERMISSION_DENIED`（`player-only`）。
+    PlayerOnly(String),
 }
 
 impl From<String> for HostError {
@@ -118,6 +120,32 @@ pub trait AppHost: Send + Sync {
     fn resources(&self) -> Vec<Value> {
         Vec::new()
     }
+    /// 外部 Agent 这一次调用照权限表怎么判（ADR 059 第 2 期，[`crate::permission`]）：宿主带上这一刻的范围（例如 `game.act`
+    /// 落在最近看过的那个游戏里）。缺省照存着的权限表、不带范围。
+    fn permission(
+        &self,
+        caller: &kotone_core::catalog::Caller,
+        request: &kotone_core::permissions::Request,
+    ) -> kotone_core::permissions::Decision {
+        kotone_core::permissions::store::table().decide(caller, request, None)
+    }
+    /// 这次调用碰了只有玩家能改的（ADR 059：例如游戏配置里的两个开关）：返回原因，工具服务在问玩家之前就拒
+    /// （`PERMISSION_DENIED`，`player-only`）。宿主执行时还会再查一次。缺省没有。
+    fn player_only(
+        &self,
+        caller: &kotone_core::catalog::Caller,
+        tool: &str,
+        args: &Value,
+    ) -> Option<String> {
+        let _ = (caller, tool, args);
+        None
+    }
+    /// 问玩家（伙伴那张确认卡片，写明哪个外部 Agent、要做什么、参数）。工具服务在外面套 60 秒，future 被丢弃时宿主要收起
+    /// 卡片。缺省没有人能问（按没回答算）。
+    fn ask_player(&self, ask: crate::permission::PlayerAsk) -> crate::permission::AskFuture<'_> {
+        let _ = ask;
+        Box::pin(async { crate::permission::AskAnswer::NobodyToAsk })
+    }
     /// 读一个 MCP App 资源：`resources/read` 结果里 `contents` 的一项（`Resource::content`）。
     /// 没有这个资源（或插件 / 数据开关关着）返回 [`HostError::InvalidArguments`]，服务映射为 `RESOURCE_NOT_FOUND`。
     fn read_resource(&self, uri: &str) -> HostInvokeFuture<'_> {
@@ -155,5 +183,14 @@ impl AppHost for NoAppHost {
     }
     fn assistant_submit(&self, _text: String) -> HostFuture<'_, Value> {
         Box::pin(async { Err(NO_HOST.to_string()) })
+    }
+    /// 没有桌面宿主：没有玩家可问，应用级的事本来就做不了（`HOST_ACTION_FAILED`），工具服务自己的只读窗口、截屏、识别照常。
+    /// 只在测试和独立的工具服务里用，Kotone 本体总有桌面宿主。
+    fn permission(
+        &self,
+        _caller: &kotone_core::catalog::Caller,
+        _request: &kotone_core::permissions::Request,
+    ) -> kotone_core::permissions::Decision {
+        kotone_core::permissions::Decision::Allow
     }
 }

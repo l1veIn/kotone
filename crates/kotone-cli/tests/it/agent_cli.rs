@@ -586,3 +586,109 @@ async fn mcp_serves_app_resources_and_page_results() {
         .contains("剑魔"));
     drop(running);
 }
+
+/// ADR 059 第 2 期验收（MCP 层，假玩家）：外部 Agent 经 `kotone.exe mcp` 调 `game.act`，Kotone 先弹确认（卡片上是它在
+/// `initialize` 里报的名字），拒绝后工具返回 `PERMISSION_DENIED`；`settings.update` 改权限被拒、不问；玩家把这条连接设成
+/// 完全信任后不再弹；另起一个 `kotone.exe mcp`、报同一个名字（另一条连接）不继承。
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_calls_ask_the_player_first_and_trust_belongs_to_the_connection() {
+    use kotone_tools::permission::AskAnswer;
+    use kotone_tools::testing::FakePlayer;
+    let temp = tempfile::tempdir().unwrap();
+    let run_dir = temp.path().join("run");
+    let home = temp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let (running, host) = start(&run_dir).await;
+    host.set_player(FakePlayer::Answers(AskAnswer::Deny));
+    let act = json!({"observationId": "obs-1", "actions": [{"type": "click", "x": 0.5, "y": 0.5}]});
+    let start_mcp = |name: &'static str| {
+        let (rd, h) = (run_dir.clone(), home.clone());
+        move || {
+            let mut mcp = Mcp::start(&rd, &h);
+            mcp.request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": name, "version": "1"}}));
+            mcp
+        }
+    };
+    // 第一条连接：game.act 先问，拒绝 → PERMISSION_DENIED；改权限 → 直接拒
+    let mut first = tokio::task::spawn_blocking(start_mcp("Claude Code"))
+        .await
+        .unwrap();
+    let (first, refused, protected) = tokio::task::spawn_blocking({
+        let act = act.clone();
+        move || {
+            let refused = first.call("kotone_game_act", act);
+            let protected = first.call(
+                "kotone_settings_update",
+                json!({"patch": {"agent": {"permissions": {"mode": "allow-all"}}}}),
+            );
+            (first, refused, protected)
+        }
+    })
+    .await
+    .unwrap();
+    assert!(refused.1, "{}", refused.0);
+    assert_eq!(
+        refused.0["error"]["code"], "PERMISSION_DENIED",
+        "{}",
+        refused.0
+    );
+    assert_eq!(refused.0["error"]["details"]["why"], "denied");
+    assert!(protected.1);
+    assert_eq!(protected.0["error"]["code"], "PERMISSION_DENIED");
+    assert_eq!(protected.0["error"]["details"]["why"], "player-only");
+    let asks = host.asks();
+    assert_eq!(asks.len(), 1, "改权限不问，直接拒");
+    assert_eq!(asks[0].agent, "Claude Code");
+    assert_eq!(asks[0].tool, "game.act");
+    assert_eq!(asks[0].arguments, act);
+    assert!(host.invocations().iter().all(|(t, _)| t != "game.act"));
+    // 玩家在页面上把这条连接设成完全信任
+    let connection = asks[0].connection.clone();
+    let mut table = kotone_core::permissions::Table::default();
+    table.external_agents.insert(
+        connection.clone(),
+        kotone_core::permissions::ExternalAgentRow {
+            name: "Claude Code".into(),
+            full_trust: true,
+        },
+    );
+    host.set_permissions(table);
+    let (mut first, trusted) = tokio::task::spawn_blocking({
+        let act = act.clone();
+        move || {
+            let mut first = first;
+            let trusted = first.call("kotone_game_act", act);
+            (first, trusted)
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!trusted.1, "{}", trusted.0);
+    assert_eq!(host.asks().len(), 1, "完全信任以后不再弹");
+    // 另一条连接冒用同一个名字：不继承，照样问（假玩家拒绝）
+    let impostor = tokio::task::spawn_blocking({
+        let act = act.clone();
+        let open = start_mcp("Claude Code");
+        move || {
+            let mut other = open();
+            let result = other.call("kotone_game_act", act);
+            drop(other.stdin);
+            let _ = other.child.wait();
+            result
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(impostor.0["error"]["code"], "PERMISSION_DENIED");
+    let asks = host.asks();
+    assert_eq!(asks.len(), 2);
+    assert_eq!(asks[1].agent, "Claude Code");
+    assert_ne!(asks[1].connection, connection, "另一条连接，编号不同");
+    tokio::task::spawn_blocking(move || {
+        drop(first.stdin);
+        let _ = first.child.wait();
+    })
+    .await
+    .unwrap();
+    drop(running);
+}

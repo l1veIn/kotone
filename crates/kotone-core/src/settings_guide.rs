@@ -360,13 +360,16 @@ pub const INTERNAL: &[(&str, &str)] = &[
     ),
 ];
 
-/// 内置 Agent 改设置时不允许出现的路径（权限不能由 Agent 自己改）：
-/// - `agent.permissions`：她自己的权限（模式、每个工具的规则，含第三方工具的“总是允许”）；
+/// 只有玩家自己能改的设置路径（ADR 059：权限表本身、插件的信任、外部 Agent 的完全信任，除了玩家谁都改不了）。伙伴、
+/// 自动化、热键、插件、外部 Agent 调 `settings.update` 碰到这几项一律拒绝（[`player_only_violation`]）；玩家在页面上改走
+/// 设置页自己的保存，不经 `settings.update`。
+/// - `agent.permissions`：权限表里伙伴那一行（模式、每个工具的规则，含第三方工具的“总是允许”；「设置 → 权限」挪好以前
+///   还存在这里，表的其余部分在 `permissions.json`，不在设置里，`settings.update` 本来就碰不到——外部 Agent 的完全信任也在那里）；
 /// - `plugins.*.settings.trusted`：第三方插件的信任（记的是玩家信任时那份配置的指纹，MCP 方案第 2 期）。
 ///   信任以后它说只读的工具就不再问，只能由玩家在「插件」里点（审查后加的，2026-11-25）。
 ///
 /// 中间的 `*` 是任意一段（插件 id 里没有点）。
-pub const AGENT_PROTECTED: &[&str] = &["agent.permissions", "plugins.*.settings.trusted"];
+pub const PLAYER_ONLY: &[&str] = &["agent.permissions", "plugins.*.settings.trusted"];
 
 fn path_matches(pattern: &str, path: &str) -> bool {
     if let Some(prefix) = pattern.strip_suffix(".*") {
@@ -534,9 +537,42 @@ pub fn effects(changed: Vec<String>, runtime_restart_needed: bool) -> Effects {
     }
 }
 
-/// 内置 Agent 的设置补丁里不允许出现的路径；有则返回原因。
-pub fn agent_protected_violation(patch: &Value) -> Option<String> {
-    // 补丁里写到的每一个叶子（和空对象）：`diff` 从空对象比只到第一层（`plugins`），往下的规则对不上
+/// 谁调 `settings.update` 改了只有玩家能改的（[`PLAYER_ONLY`]）：玩家自己不拦；伙伴照 [`agent_protected_violation`]（还拦
+/// 浏览器扩展）；别的调用方（外部 Agent、自动化、热键、插件）碰到 [`PLAYER_ONLY`] 一律拒绝。有则返回原因。
+pub fn player_only_violation(caller: &crate::catalog::Caller, patch: &Value) -> Option<String> {
+    use crate::catalog::Caller;
+    match caller {
+        Caller::Player => None,
+        Caller::Companion { .. } => agent_protected_violation(patch),
+        other => {
+            let who = match other {
+                Caller::ExternalAgent { .. } => "外部 Agent",
+                Caller::Automation { .. } => "自动化和热键",
+                Caller::Plugin { .. } => "插件",
+                _ => "Kotone 自己",
+            };
+            patch_leaves(patch).into_iter().find_map(|path| {
+                PLAYER_ONLY
+                    .iter()
+                    .find(|p| path_matches(p, &path) || ancestor_of(&path, p))
+                    .map(|protected| {
+                        let gap = if who.ends_with(|c: char| c.is_ascii_alphanumeric()) { " " } else { "" };
+                        format!("{protected} 只能由玩家自己在 Kotone 的页面上改，{who}{gap}不能改（权限、插件的信任谁都改不了）")
+                    })
+            })
+        }
+    }
+}
+
+/// `path` 是 `pattern` 的上一层（把上一层整个写成 null 或别的值，也算碰到了下面的）。`pattern` 里的 `*` 是任意一段。
+fn ancestor_of(path: &str, pattern: &str) -> bool {
+    let got: Vec<&str> = path.split('.').collect();
+    let wanted: Vec<&str> = pattern.split('.').collect();
+    got.len() < wanted.len() && got.iter().zip(&wanted).all(|(g, w)| *w == "*" || w == g)
+}
+
+/// 补丁里写到的每一个叶子（和空对象）的路径。
+fn patch_leaves(patch: &Value) -> Vec<String> {
     fn leaves(prefix: &str, value: &Value, out: &mut Vec<String>) {
         match value {
             Value::Object(map) if !map.is_empty() => {
@@ -554,8 +590,18 @@ pub fn agent_protected_violation(patch: &Value) -> Option<String> {
     }
     let mut paths = Vec::new();
     leaves("", patch, &mut paths);
+    paths
+}
+
+/// 内置 Agent 的设置补丁里不允许出现的路径；有则返回原因。
+pub fn agent_protected_violation(patch: &Value) -> Option<String> {
+    // 补丁里写到的每一个叶子（和空对象）：`diff` 从空对象比只到第一层（`plugins`），往下的规则对不上
+    let paths = patch_leaves(patch);
     for path in paths {
-        if let Some(protected) = AGENT_PROTECTED.iter().find(|p| path_matches(p, &path)) {
+        if let Some(protected) = PLAYER_ONLY
+            .iter()
+            .find(|p| path_matches(p, &path) || ancestor_of(&path, p))
+        {
             if protected.starts_with("plugins.") {
                 return Some(format!(
                     "{path}：第三方插件信不信任只能由玩家在左侧栏的「插件」里这个插件的设置里改，琴音不能替玩家信任"
@@ -842,6 +888,49 @@ mod tests {
     }
 
     /// 第三方插件的信任（MCP 方案第 2 期）她不能自己写；插件别的设置、开关照旧能改。
+    /// ADR 059 第 2 期：权限、插件信任只放行玩家——外部 Agent、自动化 / 热键、插件、伙伴调 `settings.update` 碰到都拒绝。
+    #[test]
+    fn only_the_player_may_change_permissions_and_trust() {
+        use crate::catalog::Caller;
+        use serde_json::json;
+        let touches = [
+            json!({"agent": {"permissions": {"mode": "allow-all"}}}),
+            json!({"agent": {"permissions": {"rules": {"game.act": "allow"}}}}),
+            json!({"plugins": {"srv": {"settings": {"trusted": "abc"}}}}),
+            json!({"agent": null}),
+            json!({"plugins": {"srv": null}}),
+        ];
+        let others = [
+            Caller::companion(),
+            Caller::Companion { background: true },
+            Caller::external_connection("claude", "c-1"),
+            Caller::tool_service(),
+            Caller::hotkey(),
+            Caller::plugin("lol"),
+            Caller::Kotone,
+        ];
+        for patch in &touches {
+            assert!(
+                player_only_violation(&Caller::Player, patch).is_none(),
+                "{patch}"
+            );
+            for caller in &others {
+                assert!(
+                    player_only_violation(caller, patch).is_some(),
+                    "{caller:?} {patch}"
+                );
+            }
+        }
+        let fine =
+            json!({"agent": {"progressSpeech": false}, "plugins": {"lol": {"enabled": true}}});
+        for caller in &others {
+            assert!(player_only_violation(caller, &fine).is_none(), "{caller:?}");
+        }
+        assert!(player_only_violation(&Caller::tool_service(), &touches[0])
+            .unwrap()
+            .contains("外部 Agent"));
+    }
+
     #[test]
     fn agent_cannot_trust_third_party_plugins() {
         use serde_json::json;

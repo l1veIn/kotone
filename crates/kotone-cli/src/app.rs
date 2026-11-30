@@ -211,7 +211,14 @@ pub(crate) async fn launch(
 
 /// 请求退出并等待进程结束。
 pub(crate) async fn quit(wait_ms: u64) -> Result<Value, (i32, ToolError)> {
-    let client = connect().map_err(|e| (EXIT_UNAVAILABLE, e))?;
+    quit_with(connect().map_err(|e| (EXIT_UNAVAILABLE, e))?, wait_ms).await
+}
+
+/// [`quit`]，用给定的客户端（`kotone.exe mcp` 带着这条连接的身份，ADR 059 第 2 期：退出是有影响的事，照这条连接问玩家）。
+pub(crate) async fn quit_with(
+    client: kotone_tools::client::ToolClient,
+    wait_ms: u64,
+) -> Result<Value, (i32, ToolError)> {
     let pid = client.descriptor().pid;
     let started_at = client.descriptor().process_started_at;
     let envelope = client

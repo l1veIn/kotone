@@ -26,6 +26,11 @@ pub const OLD_SITES_FILE: &str = "browser-sites.json";
 /// 每个目录最后一次写进文件的表（不重复写）。
 static WRITTEN: Mutex<BTreeMap<PathBuf, Table>> = Mutex::new(BTreeMap::new());
 
+/// 只在这次运行里有效的完全信任（ADR 059 第 2 期）：凭证是进程随机生成的连接（`kotone.exe mcp` 默认这样），进程没了这条连接
+/// 就再也不会来，信任不写盘。取表时叠在存着的表上（[`update_in`]）。
+static SESSION_TRUST: Mutex<BTreeMap<String, super::ExternalAgentRow>> =
+    Mutex::new(BTreeMap::new());
+
 pub fn path() -> PathBuf {
     path_in(&crate::settings::kotone_dir())
 }
@@ -159,8 +164,15 @@ fn update_in(
         None => read_or_import(&mut written, dir, companion, profiles),
     };
     change(&mut table);
-    let scoped = table.with_games(profiles);
+    let mut scoped = table.with_games(profiles);
     write(&mut written, dir, &scoped);
+    // 只在这次运行里有效的完全信任叠在上面（不写盘）
+    for (connection, row) in SESSION_TRUST.lock().unwrap().iter() {
+        scoped
+            .table_mut()
+            .external_agents
+            .insert(connection.clone(), row.clone());
+    }
     scoped
 }
 
@@ -186,6 +198,58 @@ pub fn table() -> ScopedTable {
 /// 她的权限在设置里改了（第 1 期界面还在原来的地方改）：写回新表。
 pub fn sync_companion(companion: &Policy) {
     current(companion, &crate::profile::list());
+}
+
+/// 玩家在页面上把一条外部 Agent 的连接设成（或取消）完全信任，只在这次运行里有效（凭证是进程随机生成的连接：进程没了它就不会
+/// 再来，不写盘）。取消时也从存着的表里去掉。
+pub fn set_session_trust(connection: &str, agent: &str, trusted: bool) {
+    let mut session = SESSION_TRUST.lock().unwrap();
+    if trusted {
+        session.insert(
+            connection.to_string(),
+            super::ExternalAgentRow {
+                name: agent.to_string(),
+                full_trust: true,
+            },
+        );
+    } else {
+        session.remove(connection);
+    }
+}
+
+/// 玩家在页面上把一条外部 Agent 的连接设成（或取消）完全信任，写进权限表（ADR 059 第 2 期）：凭证是客户端记着、下次还会用的
+/// 连接（`KOTONE_AGENT_CONNECTION`）。只有界面的命令调它，工具服务、`settings.update` 都碰不到（它不在设置里）。
+pub fn set_external_trust(connection: &str, agent: &str, trusted: bool) {
+    set_external_trust_in(
+        &crate::settings::kotone_dir(),
+        connection,
+        agent,
+        trusted,
+        &crate::profile::list(),
+    );
+}
+
+/// [`set_external_trust`]，记在这个目录的新表里（测试用临时目录）。
+pub fn set_external_trust_in(
+    dir: &Path,
+    connection: &str,
+    agent: &str,
+    trusted: bool,
+    profiles: &[GameProfile],
+) {
+    update_in(dir, None, profiles, |table| {
+        if trusted {
+            table.external_agents.insert(
+                connection.to_string(),
+                super::ExternalAgentRow {
+                    name: agent.to_string(),
+                    full_trust: true,
+                },
+            );
+        } else {
+            table.external_agents.remove(connection);
+        }
+    });
 }
 
 /// 同意一个网站（玩家自己打开的、她问过玩家同意的）：只记在新表里。

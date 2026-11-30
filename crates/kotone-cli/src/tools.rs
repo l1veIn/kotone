@@ -135,7 +135,12 @@ pub(crate) fn usage(code: ErrorCode, message: String) -> i32 {
 
 pub(crate) fn connect() -> Result<ToolClient, ToolError> {
     let dir = discovery::default_dir();
-    ToolClient::discover(&dir, &kotone_platform_windows::tool_host::WindowsToolHost)
+    let client = ToolClient::discover(&dir, &kotone_platform_windows::tool_host::WindowsToolHost)?;
+    // 环境变量里给了连接凭证：一次一次的命令行调用算同一条连接（ADR 059 第 2 期）
+    Ok(match kotone_tools::client::AgentIdentity::from_env() {
+        Some(identity) => client.with_identity(identity),
+        None => client,
+    })
 }
 
 fn read_args(path: &Path) -> Result<Value, String> {

@@ -24,6 +24,7 @@ WORK = os.path.join(REPO, "target", "recap-e2e")
 HOME = os.path.join(WORK, "home")
 EXE = os.path.join(REPO, "target", "debug", "kotone.exe")
 FAKE = os.path.join(WORK, "kotone-fake-game.exe")
+os.environ.setdefault("KOTONE_AGENT_CONNECTION", __import__("secrets").token_hex(32))  # ADR 059: one CLI connection, trusted in debug isolated instances
 ENV = dict(os.environ, KOTONE_HOME=HOME, WEBVIEW2_USER_DATA_FOLDER=os.path.join(WORK, "webview"),
            KOTONE_RECAP_MIN_SECONDS="20")
 ENV.pop("KOTONE_TOOL_SERVICE_DIR", None)

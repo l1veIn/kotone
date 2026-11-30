@@ -30,6 +30,7 @@ EXE = os.environ.get("KOTONE_EXE") or os.path.join(REPO, "target", "debug", "kot
 DEBUG = "release" not in EXE.replace("\\", "/").split("/")
 FIXTURE = os.path.join(HERE, "fixtures", "browser-extension-title")
 PORT = 9339
+os.environ.setdefault("KOTONE_AGENT_CONNECTION", __import__("secrets").token_hex(32))  # ADR 059: one CLI connection, trusted in debug isolated instances
 ENV = dict(os.environ, KOTONE_HOME=HOME, WEBVIEW2_USER_DATA_FOLDER=os.path.join(WORK, "webview"),
            WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={PORT}",
            KOTONE_BROWSER_MUTE="1")

@@ -34,6 +34,7 @@
   import type { DeepSeekSetupResult } from "../../lib/deepseekSetup";
   import { pendingPrompt } from "../../lib/agentChat/pendingPrompt";
   import Titlebar from "./Titlebar.svelte";
+  import ExternalAgentAsks from "../../lib/agentChat/ExternalAgentAsks.svelte";
   import { navigationRequest, normalizeTarget, sidebarPagesOpen, type AssistantSection, type PageTarget } from "../../lib/stores/navigation";
   import AssistantPage from "./pages/AssistantPage.svelte";
   import AutomationPage from "./pages/AutomationPage.svelte";
@@ -300,6 +301,8 @@
 
 <svelte:window bind:innerWidth={viewportWidth} />
 <div class="flex h-full flex-col overflow-hidden bg-sidebar text-foreground" data-testid="app-frame">
+  <!-- 外部 Agent 要做有影响的事时的确认卡片（ADR 059 第 2 期）：哪一页都看得到 -->
+  <ExternalAgentAsks />
   <!-- 自绘标题栏（decorations:false）：侧边栏开关 + 本地识别状态（只在用本地识别时）+ 窗口控制 -->
   <Titlebar onOpenAsrSettings={() => openAdvanced("models", "models-asr")} onToggleSidebar={toggleSidebar}
     brandWidth={narrow ? "auto" : rail ? "3.5rem" : "14.75rem"} />

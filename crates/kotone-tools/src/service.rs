@@ -212,6 +212,8 @@ pub struct ToolService {
     /// 对外事件流：总线上给外部 Agent 的那些（筛子，[`crate::events::EventBus::attach`]）。
     events: Arc<crate::events::EventBus>,
     requests: crate::agent_requests::AgentRequests,
+    /// 外部 Agent 每条连接上“这次连接都允许”过的工具（ADR 059 第 2 期）。
+    grants: crate::permission::Grants,
     /// 长轮询事件读取的并发上限（不占用工具执行名额）。
     event_waiters: Arc<Semaphore>,
     /// 后台交付中的 Agent 回复名额。
@@ -690,6 +692,7 @@ impl ToolService {
             host: deps.host,
             bus,
             events,
+            grants: crate::permission::Grants::default(),
             requests: crate::agent_requests::AgentRequests::new(
                 deps.limits.agent_request_ttl_ms,
                 deps.limits.max_agent_requests,
@@ -991,10 +994,178 @@ impl ToolService {
         self.call_as(request, Caller::Kotone).await
     }
 
-    /// 外部 Agent 经 HTTP（CLI、MCP）来的一次调用（[`crate::server`]）：和 [`Self::call_as`] 一样，只是宿主知道是外面来的
-    /// （ADR 064 接上它报的名字以前都记成 [`Caller::tool_service`]）。
+    /// 测试里外部 Agent 的一次调用（没有名字、没有连接，[`Caller::tool_service`]）。生产代码里外部 Agent 都经 HTTP 来，
+    /// 带名字和连接（[`Self::call_from_agent`]）。
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn call_external(self: &Arc<Self>, request: ToolCallRequest) -> Envelope {
         self.call_as(request, Caller::tool_service()).await
+    }
+
+    /// 这次调用能不能做（ADR 059 第 2 期，[`crate::permission`]）：只有玩家能改的设置谁都碰不了；外部 Agent 照权限表判，
+    /// 要问的经宿主问玩家（[`ServiceLimits::permission_ask_timeout`] 没回答算拒绝）。伙伴、热键、自动化在各自那边判过了
+    /// （伙伴的端口、热键表、「自动化」页的确认），这里不再问。
+    async fn permit(
+        &self,
+        caller: &Caller,
+        tool: &str,
+        arguments: &Value,
+    ) -> Result<(), ToolError> {
+        use crate::permission::{self, AskAnswer, PlayerAsk};
+        use kotone_core::permissions::{Decision, Request};
+        let denied = |message: String, why: &str| {
+            ToolError::new(ErrorCode::PermissionDenied, message).with_details(json!({"why": why}))
+        };
+        if tool == catalog::TOOL_SETTINGS_UPDATE {
+            if let Some(reason) = arguments
+                .get("patch")
+                .and_then(|patch| kotone_core::settings_guide::player_only_violation(caller, patch))
+            {
+                return Err(denied(format!("没有执行：{reason}"), "player-only"));
+            }
+        }
+        if !caller.is_player() {
+            if let Some(reason) = self.host.player_only(caller, tool, arguments) {
+                return Err(denied(format!("没有执行：{reason}"), "player-only"));
+            }
+        }
+        let Caller::ExternalAgent { name, connection } = caller else {
+            return Ok(());
+        };
+        if let Some(connection) = connection {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            self.grants.saw(connection, name, now);
+        }
+        if permission::EXTERNAL_OWN.contains(&tool) {
+            return Ok(());
+        }
+        let (side_effects, effect, description) = self.describe(tool);
+        let mut request = Request::new(tool, &side_effects);
+        if let Some(effect) = effect {
+            request = request.with_effect(effect);
+        }
+        let reason = match self.host.permission(caller, &request) {
+            Decision::Allow => return Ok(()),
+            Decision::Deny { reason } => {
+                return Err(denied(format!("没有执行：{reason}"), "rule"));
+            }
+            Decision::Ask { reason } => reason,
+        };
+        // 没有连接编号的（进程里直接 call_external 的测试）当成只用这一次的连接
+        let connection = connection
+            .clone()
+            .unwrap_or_else(|| permission::connection_of(None));
+        if self.grants.has(&connection, tool) {
+            return Ok(());
+        }
+        // 一条连接同时最多挂着这么多张卡片等玩家，再多的直接 BUSY（不让一个外部 Agent 把屏幕铺满）
+        let Some(_waiting) = self.grants.start_asking(&connection) else {
+            return Err(ToolError::new(
+                ErrorCode::Busy,
+                format!(
+                    "这条连接已经有 {} 件事在等玩家确认，等它们有了结果再来",
+                    permission::MAX_PENDING_ASKS
+                ),
+            ));
+        };
+        let ask = PlayerAsk {
+            agent: name.clone(),
+            connection: connection.clone(),
+            tool: tool.to_string(),
+            title: permission::title(tool, &description),
+            reason,
+            arguments: arguments.clone(),
+        };
+        let wait = self.limits.permission_ask_timeout;
+        match tokio::time::timeout(wait, self.host.ask_player(ask)).await {
+            Ok(AskAnswer::AllowOnce) => Ok(()),
+            Ok(AskAnswer::AllowForConnection) => {
+                self.grants.add(&connection, tool);
+                Ok(())
+            }
+            Ok(AskAnswer::Deny) => Err(denied(
+                "没有执行：玩家拒绝了这次操作；不要换个方式重试，先问用户想怎么做".into(),
+                "denied",
+            )),
+            Ok(AskAnswer::NobodyToAsk) => Err(denied(
+                "没有执行：Kotone 现在没法问玩家（还没准备好），算没回答；过一会再试，或请用户在 Kotone 里把你设成完全信任"
+                    .into(),
+                "no-answer",
+            )),
+            Err(_) => Err(denied(
+                format!(
+                    "没有执行：玩家没回答（{} 秒内没在 Kotone 里确认），算拒绝；等用户在场时再试，或请用户在 Kotone 里把你设成完全信任",
+                    wait.as_secs()
+                ),
+                "no-answer",
+            )),
+        }
+    }
+
+    /// 一个工具的副作用、目录登记的影响分级、说明（目录里的，或开着的插件登记的）。
+    fn describe(&self, tool: &str) -> (Vec<String>, Option<kotone_core::catalog::Effect>, String) {
+        if let Some(cap) = self.catalog.get(tool) {
+            return (
+                cap.side_effects.clone(),
+                Some(cap.effect),
+                cap.description_for(kotone_core::catalog::Exit::External)
+                    .to_string(),
+            );
+        }
+        let spec = self
+            .host
+            .plugin_tools()
+            .into_iter()
+            .find(|spec| spec.get("name").and_then(Value::as_str) == Some(tool))
+            .unwrap_or_default();
+        // 只给插件页面用的工具（`_meta.ui.visibility` 里没有 `model`）：清单上的副作用是写给页面看的，常常是空的（开听、放歌、
+        // 写游戏目录的配置……）。外部 Agent 调它们时影响一律按“不知道”算，先问（以前能调的照样能调，只是要问）
+        let for_model = spec["_meta"]["ui"]["visibility"]
+            .as_array()
+            .map_or(true, |list| list.iter().any(|v| v == "model"));
+        let side_effects = if for_model {
+            spec.get("sideEffects")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                // 插件没说有什么副作用：宁可多问
+                .unwrap_or_else(|| vec![crate::permission::UNKNOWN_PLUGIN_EFFECT.to_string()])
+        } else {
+            vec![crate::permission::PAGE_ONLY_PLUGIN_TOOL.to_string()]
+        };
+        let description = spec
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        (side_effects, None, description)
+    }
+
+    /// 这次运行里连进来过的外部 Agent 连接（权限页列出来，玩家能把某一条设成完全信任，ADR 059）。
+    pub fn external_connections(&self) -> Vec<crate::permission::SeenConnection> {
+        self.grants.seen()
+    }
+
+    /// 外部 Agent 经 HTTP 来的一次调用，带它报的名字（[`crate::permission::AGENT_HEADER`]）和这条连接的凭证
+    /// （[`crate::permission::CONNECTION_HEADER`]）：权限表照连接认它（ADR 059 第 2 期）。
+    pub async fn call_from_agent(
+        self: &Arc<Self>,
+        request: ToolCallRequest,
+        agent: Option<&str>,
+        connection_secret: Option<&str>,
+        kept: bool,
+    ) -> Envelope {
+        let connection = crate::permission::connection_of(connection_secret);
+        if kept {
+            self.grants.mark_kept(&connection);
+        }
+        let caller = Caller::external_connection(crate::permission::agent_name(agent), connection);
+        self.call_as(request, caller).await
     }
 
     /// 执行一次工具调用并返回信封（从不 panic 到调用方），`caller` 是谁调的：进程里的她、后台的事、热键、自动化的 `tool()`
@@ -1046,6 +1217,19 @@ impl ToolService {
                 return self.envelope_failure(request_id, Some(tool), error, started);
             }
         };
+        // 权限（ADR 059 第 2 期）：外部 Agent 照权限表，要问的先问玩家。先查完请求本身（期限、参数是对象）再问，
+        // 免得玩家点了允许才发现请求不合法；等的时间不算在 timeoutMs 里（期限从问完开始算）
+        if !matches!(request.arguments, Value::Null | Value::Object(_)) {
+            return self.envelope_failure(
+                request_id,
+                Some(tool),
+                invalid_args("参数必须是 JSON 对象"),
+                started,
+            );
+        }
+        if let Err(error) = self.permit(&caller, &tool, &request.arguments).await {
+            return self.envelope_failure(request_id, Some(tool), error, started);
+        }
         let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
 
         // 事件读取（可长轮询）是纯异步内存操作：不占工具执行名额，另有等待者上限

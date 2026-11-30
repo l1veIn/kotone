@@ -150,7 +150,8 @@ export type AgentEvent =
   | { kind: "idle" };
 
 export interface PermissionRequest { callId: string; tool: string; title: string; reason: string; arguments: unknown }
-export interface AgentAsk { askId: string; conversationId: string; request: PermissionRequest }
+/** 一次询问。`external`：外部 Agent 要做的（ADR 059 第 2 期）——哪个外部 Agent、哪条连接；中间的按钮是“这次连接都允许”。 */
+export interface AgentAsk { askId: string; conversationId: string; request: PermissionRequest; external?: { agent: string; connection: string } }
 export type Answer = "allow-once" | "allow-for-conversation" | "deny";
 
 export type PermissionMode = "default" | "allow-all" | "read-only";

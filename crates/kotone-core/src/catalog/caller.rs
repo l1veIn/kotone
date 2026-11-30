@@ -26,8 +26,26 @@ pub enum Caller {
     Automation { id: String, author: Author },
     /// 一个插件（它自己的进程、它自己的页面）。
     Plugin { id: String },
-    /// 外部 Agent。
-    ExternalAgent { name: String },
+    /// 外部 Agent：`name` 是它自己报的名字（MCP `clientInfo.name`、HTTP 头 `X-Kotone-Agent`，没报是“未知外部 Agent”，
+    /// ADR 064 细化）；`connection` 是这条连接（工具服务按连接凭证算出来的编号，[`connection_id`]）。权限表里“完全信任”、
+    /// “这次连接都允许”认的是连接，不是名字（ADR 059 第 2 期）。不在一条连接上的（旧记录、测试）是 None。
+    ExternalAgent {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection: Option<String>,
+    },
+}
+
+/// 外部 Agent 没报名字时的叫法。
+pub const UNKNOWN_EXTERNAL_AGENT: &str = "未知外部 Agent";
+
+/// 连接凭证（客户端每条连接自己生成的随机串，HTTP 头 `X-Kotone-Connection`）→ 这条连接的编号：凭证的 SHA-256 前 12 个
+/// 十六进制字。只存编号、不存凭证；编号猜不出凭证，冒用同名的另一条连接编号不同。
+pub fn connection_id(secret: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(secret.as_bytes());
+    let hex: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
+    format!("c-{hex}")
 }
 
 /// 自动化是谁写的。
@@ -51,7 +69,18 @@ impl Caller {
     }
 
     pub fn external_agent(name: impl Into<String>) -> Self {
-        Self::ExternalAgent { name: name.into() }
+        Self::ExternalAgent {
+            name: name.into(),
+            connection: None,
+        }
+    }
+
+    /// 一条连接上的外部 Agent（[`connection_id`]）。
+    pub fn external_connection(name: impl Into<String>, connection: impl Into<String>) -> Self {
+        Self::ExternalAgent {
+            name: name.into(),
+            connection: Some(connection.into()),
+        }
     }
 
     /// 经工具服务 / MCP 进来的外部 Agent（[`TOOL_SERVICE`]）。
@@ -84,7 +113,7 @@ impl Caller {
             Self::Companion { background: true } => "companion:background".into(),
             Self::Automation { id, .. } => format!("automation:{id}"),
             Self::Plugin { id } => format!("plugin:{id}"),
-            Self::ExternalAgent { name } => format!("agent:{name}"),
+            Self::ExternalAgent { name, .. } => format!("agent:{name}"),
         }
     }
 
@@ -120,7 +149,7 @@ impl Author {
             Caller::Companion { .. } => Self::Companion,
             Caller::Automation { author, .. } => author.clone(),
             Caller::Plugin { id } => Self::Plugin { id: id.clone() },
-            Caller::ExternalAgent { name } => Self::ExternalAgent { name: name.clone() },
+            Caller::ExternalAgent { name, .. } => Self::ExternalAgent { name: name.clone() },
         }
     }
 }

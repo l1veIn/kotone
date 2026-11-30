@@ -9,7 +9,9 @@ pub mod host;
 pub mod output;
 pub mod state;
 
-pub use caller::{Author, Caller, HOTKEY_AUTOMATION, TOOL_SERVICE};
+pub use caller::{
+    connection_id, Author, Caller, HOTKEY_AUTOMATION, TOOL_SERVICE, UNKNOWN_EXTERNAL_AGENT,
+};
 pub use capability::{
     effect_of, program_may_call, program_refusal, Block, Capability, CapabilityCatalog, Effect,
     Exit, Exits, ProgramRefusal, Route, Timeout, View, EFFECT_OF, GAME_LIBRARY,

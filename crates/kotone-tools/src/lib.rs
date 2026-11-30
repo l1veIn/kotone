@@ -25,6 +25,7 @@ pub mod ids;
 pub mod image;
 pub mod limits;
 pub mod ocr_results;
+pub mod permission;
 pub mod preprocess;
 pub mod protocol;
 pub mod server;
@@ -39,6 +40,8 @@ mod tests_app;
 mod tests_http;
 #[cfg(test)]
 mod tests_m2;
+#[cfg(test)]
+mod tests_permission;
 #[cfg(test)]
 mod tests_races;
 pub mod tracking;

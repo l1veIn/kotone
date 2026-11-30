@@ -44,6 +44,7 @@ import voice_turn_real as vt  # noqa: E402
 vt.WORK = os.path.join(vt.REPO, "target", "call-real")
 vt.HOME = os.path.join(vt.WORK, "home")
 vt.PORT = 9336
+os.environ.setdefault("KOTONE_AGENT_CONNECTION", __import__("secrets").token_hex(32))  # ADR 059: one CLI connection, trusted in debug isolated instances
 vt.ENV = dict(os.environ, KOTONE_HOME=vt.HOME, WEBVIEW2_USER_DATA_FOLDER=os.path.join(vt.WORK, "webview"),
               WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={vt.PORT}")
 vt.ENV.pop("KOTONE_TOOL_SERVICE_DIR", None)

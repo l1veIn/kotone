@@ -522,6 +522,8 @@ pub fn run() {
             companion::agent::agent_stop,
             companion::call::call_active,
             companion::agent::agent_answer,
+            foundation::permissions_cmd::permissions_external_agents,
+            foundation::permissions_cmd::permissions_set_external_trust,
             companion::agent::agent_state,
             companion::agent::agent_tools,
             companion::agent::agent_conversation,

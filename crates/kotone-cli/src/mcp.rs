@@ -33,6 +33,29 @@ use kotone_tools::protocol::ToolCallRequest;
 use crate::app;
 use crate::tools::connect;
 
+/// 这个 `kotone.exe mcp` 进程就是外部 Agent 的一条连接（ADR 059 第 2 期）：启动时生成一个随机的连接凭证（只在内存里；
+/// 环境变量 `KOTONE_AGENT_CONNECTION` 给了就用它），
+/// `initialize` 时记下对方报的名字（`clientInfo.name`）。调工具时都带上，Kotone 的“完全信任”“这次连接都允许”认的是它。
+static IDENTITY: std::sync::OnceLock<std::sync::Mutex<kotone_tools::client::AgentIdentity>> =
+    std::sync::OnceLock::new();
+
+fn identity() -> &'static std::sync::Mutex<kotone_tools::client::AgentIdentity> {
+    // 环境变量里给了连接凭证就用它（和命令行同一条连接），没给就这个进程生成一个
+    IDENTITY.get_or_init(|| {
+        std::sync::Mutex::new(
+            kotone_tools::client::AgentIdentity::from_env()
+                .unwrap_or_else(|| kotone_tools::client::AgentIdentity::new(None)),
+        )
+    })
+}
+
+/// 连上运行中的实例，带上这条连接（调工具用；读能力、读资源不用）。
+fn connect_as_agent() -> Result<kotone_tools::client::ToolClient, kotone_tools::protocol::ToolError>
+{
+    let me = identity().lock().unwrap().clone();
+    connect().map(|client| client.with_identity(me))
+}
+
 const DEFAULT_PROTOCOL: &str = "2025-06-18";
 const PREFIX: &str = "kotone_";
 /// MCP Apps 扩展的标识（SEP-1724 的 `extensions`）。
@@ -352,7 +375,7 @@ fn mapped_result(envelope: &Value) -> Value {
 }
 
 async fn call_kotone(tool: &str, arguments: Value, timeout_ms: Option<u64>) -> Value {
-    let client = match connect() {
+    let client = match connect_as_agent() {
         Ok(c) => c,
         Err(e) => {
             return text_result(
@@ -431,7 +454,7 @@ impl Server {
 
 /// 调一个映射出来的工具（结果见 [`mapped_result`]）。
 async fn call_mapped_tool(tool: &str, arguments: Value) -> Value {
-    let client = match connect() {
+    let client = match connect_as_agent() {
         Ok(c) => c,
         Err(e) => {
             return text_result(
@@ -506,7 +529,12 @@ async fn handle_static(name: &str, args: &Value) -> Option<(Value, bool)> {
                 Err((_, e)) => (text_result(&json!({"ok": false, "error": e}), true), false),
             }
         }
-        "kotone_quit" => match app::quit(15_000).await {
+        "kotone_quit" => match async {
+            let client = connect_as_agent().map_err(|e| (crate::tools::EXIT_UNAVAILABLE, e))?;
+            app::quit_with(client, 15_000).await
+        }
+        .await
+        {
             Ok(value) => (text_result(&value, false), true),
             Err((_, e)) => (text_result(&json!({"ok": false, "error": e}), true), false),
         },
@@ -592,6 +620,9 @@ pub(crate) async fn handle_message(server: &mut Server, message: &Value) -> Vec<
     let params = message.get("params").cloned().unwrap_or(json!({}));
     match method {
         "initialize" => {
+            if let Some(name) = params["clientInfo"]["name"].as_str() {
+                identity().lock().unwrap().name = Some(name.to_string());
+            }
             let version = params["protocolVersion"]
                 .as_str()
                 .unwrap_or(DEFAULT_PROTOCOL);

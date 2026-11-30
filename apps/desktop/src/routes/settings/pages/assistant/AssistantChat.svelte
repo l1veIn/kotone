@@ -110,10 +110,11 @@
   });
   const turns = $derived(withCosts(buildTurns(chat.conversation?.messages ?? [], chat.runningHere ? chat.live : null, chat.runningHere), costs));
   const empty = $derived(!chat.loading && turns.length === 0);
-  /** 没挂到可见工具行上的询问（例如在另一段对话里）：单独列出来，不让它没人回答。 */
-  const strayAsks = $derived(chat.asks.filter((ask) =>
+  /** 没挂到可见工具行上的询问（例如在另一段对话里）：单独列出来，不让它没人回答。外部 Agent 的不在这里，在窗口右下角
+   *  （`ExternalAgentAsks`，哪一页都看得到）。 */
+  const strayAsks = $derived(chat.asks.filter((ask) => !ask.external && (
     ask.conversationId !== chat.conversation?.id
-    || !turns.some((turn) => turn.blocks.some((b) => b.kind === "tool" && b.tool.call.id === ask.request.callId))));
+    || !turns.some((turn) => turn.blocks.some((b) => b.kind === "tool" && b.tool.call.id === ask.request.callId)))));
 
   async function submit(text: string): Promise<boolean> {
     sendError = "";

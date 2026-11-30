@@ -347,6 +347,60 @@ impl Asker for DesktopAsker {
     }
 }
 
+/// 外部 Agent 要做有影响的事，问玩家一次（ADR 059 第 2 期）：用她那张确认卡片（`kotone://agent-ask`，带 `external`），界面在
+/// 窗口右下角的浮层里显示（`ExternalAgentAsks.svelte`，哪一页都看得到），写明哪个外部 Agent、要做什么、参数；中间那个按钮在
+/// 这里是“这次连接都允许”。界面经同一个 `agent_answer` 回答。工具服务在外面套 60 秒，到时丢掉这个 future，守卫收起卡片。
+pub(crate) async fn ask_for_external_agent(
+    app: &AppHandle,
+    ask: kotone_tools::permission::PlayerAsk,
+) -> kotone_tools::permission::AskAnswer {
+    use kotone_tools::permission::AskAnswer;
+    let (tx, rx) = oneshot::channel();
+    let ask_id = {
+        let Ok(rt) = runtime(app) else {
+            // 伙伴的运行时还没准备好：没法问，按没回答算
+            return AskAnswer::NobodyToAsk;
+        };
+        let mut inner = rt.inner.lock().unwrap();
+        inner.next_ask += 1;
+        let id = format!("ask-{}", inner.next_ask);
+        inner.asks.insert(id.clone(), tx);
+        id
+    };
+    let request = PermissionRequest {
+        call_id: String::new(),
+        tool: ask.tool.clone(),
+        title: ask.title.clone(),
+        reason: ask.reason.clone(),
+        arguments: ask.arguments.clone(),
+    };
+    log::log(&format!(
+        "agent: 外部 Agent「{}」（{}）要 {}，问玩家",
+        ask.agent, ask.connection, ask.tool
+    ));
+    let _ = app.emit(
+        ASK_EVENT,
+        json!({
+            "askId": ask_id,
+            "conversationId": "",
+            "request": request,
+            "external": {"agent": ask.agent, "connection": ask.connection},
+        }),
+    );
+    let mut guard = AskGuard {
+        app: app.clone(),
+        ask_id,
+        conversation_id: String::new(),
+        answer: Answer::Deny,
+    };
+    guard.answer = rx.await.unwrap_or(Answer::Deny);
+    match guard.answer {
+        Answer::AllowOnce => AskAnswer::AllowOnce,
+        Answer::AllowForConversation => AskAnswer::AllowForConnection,
+        Answer::Deny => AskAnswer::Deny,
+    }
+}
+
 struct AskGuard {
     app: AppHandle,
     ask_id: String,

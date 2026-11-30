@@ -11,7 +11,20 @@ The installed app is a single `kotone.exe` (default `%LOCALAPPDATA%\Kotone\koton
 
 If the client supports MCP, prefer registering `kotone.exe mcp` (stdio) instead of shelling out — same tools, named `kotone_<tool with _>`.
 
-Kotone also has its **own built-in agent, 琴音**, with a chat window and the same tools (see below). You and it share the tool implementation; you are not restricted by its permission rules, so follow the confirmation guidance in this skill yourself.
+Kotone also has its **own built-in agent, 琴音**, with a chat window and the same tools (see below). You and it share the tool implementation and the same permission table.
+
+## Permissions: Kotone asks the user first
+
+Kotone checks every call you make against its permission table (ADR 059). Read-only tools and `say` run right away. Anything with an effect — changing settings, launching or closing games, `game.act`, saving or running automations, deleting things, sending to game chat — first shows the user a confirmation card in Kotone naming you (your MCP `clientInfo.name`), the tool and its arguments. The user picks **允许** (allow once), **这次连接都允许** (allow this tool for the rest of this connection — one `kotone.exe mcp` process is one connection; every one-shot `kotone-cli tools call` is its own connection unless you set `KOTONE_AGENT_CONNECTION` to the same random string of at least 32 characters for all your calls, and `KOTONE_AGENT_NAME` to your name) or **拒绝**. Your call simply waits while the card is open, up to 60 seconds. The user can also mark one connection as fully trusted in Kotone; then it is not asked again. That trust belongs to the connection, not to the name you report, and lasts as long as the connection: for a `kotone.exe mcp` process with its own random connection it ends when the process ends (or Kotone restarts); a connection given by `KOTONE_AGENT_CONNECTION` keeps it until the user takes it back. At most 2 cards per connection wait at a time — a third call gets `BUSY`; wait for the first ones.
+
+When the answer is no, the tool returns `PERMISSION_DENIED` (`details.why`):
+
+- `denied` — the user said no. Do not retry the same thing another way; ask the user what they want.
+- `no-answer` — nobody answered within 60 seconds (the user is probably in a game), or Kotone could not ask right now. Tell the user what you wanted to do and try again when they are there, or ask them to trust this connection in Kotone.
+- `rule` — the permission table forbids it (for example the game's "let her operate" is off). Tell the user; only they can change it.
+- `player-only` — you tried to change something only the user may change (the permission table, a plugin's trust, a game profile's `computerUse` / `allowAutomationInput`). Never retry; tell the user where to change it.
+
+You still follow the confirmation guidance in this skill: say what you are about to do before you do something with an effect, so the card is not a surprise.
 
 ## Lifecycle
 

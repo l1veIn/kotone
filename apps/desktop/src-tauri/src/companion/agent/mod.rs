@@ -18,6 +18,7 @@ mod commands;
 mod context;
 mod exec_tools;
 mod host;
+pub(crate) use host::ask_for_external_agent;
 mod push;
 mod relay;
 mod subagents;
