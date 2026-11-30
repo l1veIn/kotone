@@ -25,7 +25,9 @@ use serde_json::{json, Value};
 use crate::catalog::Caller;
 use crate::inject::{CancelToken, FocusBackend, InjectError, Injector, TargetWindow};
 pub use crate::inject::{ForegroundInfo, SendRoute};
-use crate::input_lock::{InputBusy, InputHolder, InputLock, InputUse, LockError, INPUT_LOCK_WAIT};
+use crate::input_lock::{
+    InputBusy, InputHolder, InputLock, InputUse, LockError, RevokeReason, INPUT_LOCK_WAIT,
+};
 use crate::process_log::EventData;
 use crate::profile::{self, ChannelStrategy, GameProfile};
 use crate::settings::Settings;
@@ -201,6 +203,8 @@ pub enum ChatFailure {
     ForegroundChanged,
     /// 排队排到截止时间还没轮到
     Busy(InputBusy),
+    /// 输入锁被收回了（ADR 060：“停下”、拿得比上限久）：没发的不补
+    Revoked(RevokeReason),
     /// 来不及在截止时间前发完下一行
     TimeUp,
     Cancelled,
@@ -234,6 +238,8 @@ impl ChatFailure {
             Self::ModifiersHeld => "modifiersHeld",
             Self::ForegroundChanged => "foregroundChanged",
             Self::Busy(_) => "busy",
+            Self::Revoked(RevokeReason::Revoked) => "revoked",
+            Self::Revoked(RevokeReason::TimedOut) => "timedOutRevoked",
             Self::TimeUp => "timeUp",
             Self::Cancelled => "cancelled",
             Self::Inject(e) if e.input_blocked => "inputBlocked",
@@ -284,6 +290,7 @@ impl std::fmt::Display for ChatFailure {
             ),
             Self::ForegroundChanged => write!(f, "前台换了窗口，没往新窗口里发"),
             Self::Busy(busy) => write!(f, "{busy}"),
+            Self::Revoked(reason) => write!(f, "键盘{reason}了，没发的不补"),
             Self::TimeUp => write!(f, "时间不够了（调用的期限快到了），没开始发"),
             Self::Cancelled => write!(f, "发送已取消"),
             Self::Inject(e) => write!(f, "{}", e.message),
@@ -578,16 +585,25 @@ impl SendToGame for GameChat {
             .saturating_duration_since(self.clock.now())
             .min(INPUT_LOCK_WAIT);
         let queued = Instant::now();
-        let _guard = self
+        let guard = self
             .lock
             .acquire(
-                InputHolder::new(request.caller.clone(), InputUse::Chat),
+                InputHolder::new(
+                    request.caller.clone(),
+                    InputUse::Chat { lines: lines.len() },
+                ),
                 queued + lock_wait,
                 &|| cancel.is_cancelled(),
             )
             .map_err(|e| match e {
                 LockError::Busy(busy) => ChatFailure::Busy(busy),
                 LockError::Cancelled => ChatFailure::Cancelled,
+                LockError::Revoked(reason) => ChatFailure::Revoked(reason),
+                // 只有 game.act 拿锁会遇到（有自动化程序在跑）；发言照旧排队
+                LockError::ProgramRunning => ChatFailure::Busy(InputBusy {
+                    holder: None,
+                    waited_ms: 0,
+                }),
             })?;
         let mut waited_ms = queued.elapsed().as_millis() as u64;
 
@@ -635,6 +651,10 @@ impl SendToGame for GameChat {
                 if cancel.is_cancelled() {
                     return Err(ChatFailure::Cancelled);
                 }
+                // 锁被收回了（“停下”、拿得太久）：后面的行不发，没发的不补
+                if let Some(reason) = guard.revoked() {
+                    return Err(ChatFailure::Revoked(reason));
+                }
                 if i > 0 {
                     // 行与行之间挡键窗口是关的：玩家这时按下的 Shift 会到游戏，不等就是 Shift+Enter
                     waited_ms += self.wait_modifiers(&cancel, deadline, estimate)?;
@@ -645,8 +665,11 @@ impl SendToGame for GameChat {
                 if self.clock.now() + estimate > deadline {
                     return Err(ChatFailure::TimeUp);
                 }
-                self.injector
-                    .send_line(&text, &wire, cancel.clone())
+                // 等修饰键的时候可能被收回了；这一行经这一次锁打：收回要等这一行打完，锁才交给下一个人，不会交错
+                guard
+                    .lease()
+                    .run(|| self.injector.send_line(&text, &wire, cancel.clone()))
+                    .map_err(ChatFailure::Revoked)?
                     .map_err(ChatFailure::Inject)
             })();
             match result {

@@ -744,7 +744,10 @@ fn someone_else_holding_the_lock_past_the_deadline_is_busy_and_nothing_is_presse
         let (held, release) = (held.clone(), release.clone());
         std::thread::spawn(move || {
             let _guard = lock
-                .acquire_for(InputHolder::new(Caller::companion(), InputUse::GameAct))
+                .acquire_for(InputHolder::new(
+                    Caller::companion(),
+                    InputUse::GameAct { actions: 1 },
+                ))
                 .unwrap();
             held.wait();
             while !release.load(Ordering::SeqCst) {
@@ -763,7 +766,10 @@ fn someone_else_holding_the_lock_past_the_deadline_is_busy_and_nothing_is_presse
     };
     assert_eq!(
         busy.holder,
-        Some(InputHolder::new(Caller::companion(), InputUse::GameAct))
+        Some(InputHolder::new(
+            Caller::companion(),
+            InputUse::GameAct { actions: 1 }
+        ))
     );
     assert!(err.to_string().starts_with("她正在操作游戏"), "{err}");
     assert!(rig.events().is_empty());
@@ -943,7 +949,10 @@ fn the_plugin_takes_no_lock_waits_for_no_modifier_and_switches_no_window() {
         let (held, release) = (held.clone(), release.clone());
         std::thread::spawn(move || {
             let _guard = lock
-                .acquire_for(InputHolder::new(Caller::companion(), InputUse::GameAct))
+                .acquire_for(InputHolder::new(
+                    Caller::companion(),
+                    InputUse::GameAct { actions: 1 },
+                ))
                 .unwrap();
             held.wait();
             while !release.load(Ordering::SeqCst) {
@@ -1147,4 +1156,72 @@ fn cancelled_before_the_plugin_is_asked_sends_nothing() {
     let err = rig.chat.send(request).unwrap_err();
     assert!(matches!(err, ChatFailure::Cancelled), "{err:?}");
     assert_eq!(asked(&client), 0);
+}
+
+/// ADR 060 第 2 期：发到一半输入锁被收回（“停下”，从别的线程）——正在打的那一行打完（收回等它），锁才交给下一个人，
+/// 下一个人的按键不和这一行交错；后面的行不发、事后也不补，回执写“被收回”。（审查后补：以前这一行不在锁的这一次里，
+/// 收回以后锁马上交出去，这一行还在打。）
+#[test]
+fn a_revoked_lock_stops_the_remaining_lines_without_resending() {
+    let rig = Rig::new(Some("lol"), fg(LOL));
+    let lock = rig.chat.lock().clone();
+    let events = rig.events.clone();
+    let threads = Arc::new(Mutex::new(Vec::new()));
+    let spawned = threads.clone();
+    rig.after_line(move |n| {
+        if n != 0 {
+            return;
+        }
+        // 第一行打到一半：别的线程收回
+        let revoker = {
+            let lock = lock.clone();
+            std::thread::spawn(move || assert!(lock.revoke(), "发言正拿着锁"))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // 收回以后才来排队的下一个人（排在收回之前的会被取消）
+        let next = {
+            let lock = lock.clone();
+            let events = events.clone();
+            std::thread::spawn(move || {
+                let _g = lock
+                    .acquire_for(InputHolder::new(
+                        Caller::automation("连发", Author::Player),
+                        InputUse::Keys,
+                    ))
+                    .unwrap();
+                events.lock().unwrap().push("next holder presses".into());
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        events.lock().unwrap().push("line 0 finishes".into());
+        spawned.lock().unwrap().extend([revoker, next]);
+    });
+    let outcome = rig
+        .chat
+        .send(ask("第一行\n第二行\n第三行", Caller::companion()))
+        .unwrap();
+    for t in std::mem::take(&mut *threads.lock().unwrap()) {
+        t.join().unwrap();
+    }
+    assert_eq!(outcome.sent_lines, 1);
+    assert!(!outcome.sent);
+    let stopped = outcome.stopped.expect("后面的没发");
+    assert!(
+        matches!(
+            stopped,
+            ChatFailure::Revoked(crate::input_lock::RevokeReason::Revoked)
+        ),
+        "{stopped:?}"
+    );
+    assert_eq!(stopped.code(), "revoked");
+    assert_eq!(stopped.to_string(), "键盘被收回了，没发的不补");
+    assert_eq!(
+        rig.events(),
+        [
+            "Enter|第一行|Enter",
+            "line 0 finishes",
+            "next holder presses"
+        ],
+        "这一行打完才轮到下一个人，后面的行不发"
+    );
 }

@@ -39,6 +39,8 @@ pub enum StopReason {
     PointCovered,
     /// 某一步执行失败。
     ActionFailed,
+    /// 这一批拿着键盘鼠标比上限久，输入锁到时收回了（ADR 060）。
+    TimedOut,
 }
 
 impl StopReason {
@@ -50,6 +52,7 @@ impl StopReason {
             Self::NotForeground => "not_foreground",
             Self::PointCovered => "point_covered",
             Self::ActionFailed => "action_failed",
+            Self::TimedOut => "timed_out",
         }
     }
 
@@ -66,6 +69,9 @@ impl StopReason {
                 "要点的位置被别的程序窗口盖住了，没有点：请玩家把它移开，或换个位置。"
             }
             Self::ActionFailed => "有一步执行失败，后面的没有执行：看新的截图再决定。",
+            Self::TimedOut => {
+                "这一批拿着键盘鼠标太久，超时被收回了，按着的已经松开、后面的没有执行：看新的截图再决定，分几次做。"
+            }
         }
     }
 }

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use serde::Serialize;
 
 use crate::inject::InjectError;
+use crate::input_lock::Lease;
 
 /// 鼠标键。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -109,75 +110,128 @@ pub trait Inject: Send + Sync {
     fn key_known(&self, keys: &str) -> bool;
 }
 
-/// 发事件，并记着这一次按下、还没松开的键和鼠标键。
+/// 发事件，并记着这一次按下、还没松开的键和鼠标键。拿着输入锁时（[`Hands::with_lease`]）每一下都经那一次的
+/// [`Lease`]：锁被收回时统一松开按着的，之后再按都失败（没送出去的不补，ADR 060）。
 pub struct Hands {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
     inject: Arc<dyn Inject>,
     held_keys: Mutex<BTreeSet<String>>,
     held_buttons: Mutex<Vec<Button>>,
+    /// 现在经哪一次输入锁按（没拿锁时 None：松开键不拿锁）。
+    lease: Mutex<Option<Arc<Lease>>>,
+}
+
+impl Inner {
+    fn raw(&self, input: &Input) -> Result<(), String> {
+        self.inject.send(input).map_err(|e| e.message)
+    }
+
+    /// 松开所有按住的键（倒着松）与鼠标键，不看锁（收回时、没拿锁时用）。
+    fn release_all(&self) {
+        let held: Vec<String> = std::mem::take(&mut *self.held_keys.lock().unwrap())
+            .into_iter()
+            .collect();
+        for keys in held.iter().rev() {
+            let _ = self.raw(&Input::KeyUp { keys: keys.clone() });
+        }
+        for button in std::mem::take(&mut *self.held_buttons.lock().unwrap()) {
+            let _ = self.raw(&Input::Button {
+                button,
+                down: false,
+            });
+        }
+    }
 }
 
 impl Hands {
     pub fn new(inject: Arc<dyn Inject>) -> Self {
         Self {
-            inject,
-            held_keys: Mutex::new(BTreeSet::new()),
-            held_buttons: Mutex::new(Vec::new()),
+            inner: Arc::new(Inner {
+                inject,
+                held_keys: Mutex::new(BTreeSet::new()),
+                held_buttons: Mutex::new(Vec::new()),
+                lease: Mutex::new(None),
+            }),
         }
     }
 
     pub fn key_known(&self, keys: &str) -> bool {
-        self.inject.key_known(keys)
+        self.inner.inject.key_known(keys)
+    }
+
+    /// 拿着输入锁的这一次里做 `f`：期间每一下都经 `lease`；锁被收回时统一松开这双手按着的。
+    pub fn with_lease<T>(&self, lease: &Arc<Lease>, f: impl FnOnce() -> T) -> T {
+        let inner = self.inner.clone();
+        lease.on_revoke(Arc::new(move || inner.release_all()));
+        let before = self.inner.lease.lock().unwrap().replace(lease.clone());
+        let out = f();
+        *self.inner.lease.lock().unwrap() = before;
+        out
+    }
+
+    /// 经现在这一次锁做 `f`（被收回了就失败，说“被收回” / “超时被收回”）；没拿锁时直接做。
+    fn guarded(&self, f: impl FnOnce(&Inner) -> Result<(), String>) -> Result<(), String> {
+        let lease = self.inner.lease.lock().unwrap().clone();
+        match lease {
+            Some(lease) => lease
+                .run(|| f(&self.inner))
+                .map_err(|reason| reason.to_string())?,
+            None => f(&self.inner),
+        }
     }
 
     /// 发一个不用记账的事件（按一下、打字、移动、点、滚）。
     pub fn send(&self, input: Input) -> Result<(), String> {
-        self.inject.send(&input).map_err(|e| e.message)
+        self.guarded(|inner| inner.raw(&input))
     }
 
     /// 按下一个键并记账（收尾时由 [`release_all`](Self::release_all) 松开）。
     pub fn key_down(&self, keys: &str) -> Result<(), String> {
-        self.send(Input::KeyDown {
-            keys: keys.to_string(),
-        })?;
-        self.held_keys.lock().unwrap().insert(keys.to_string());
-        Ok(())
+        self.guarded(|inner| {
+            inner.raw(&Input::KeyDown {
+                keys: keys.to_string(),
+            })?;
+            inner.held_keys.lock().unwrap().insert(keys.to_string());
+            Ok(())
+        })
     }
 
     pub fn key_up(&self, keys: &str) -> Result<(), String> {
-        self.held_keys.lock().unwrap().remove(keys);
-        self.send(Input::KeyUp {
-            keys: keys.to_string(),
+        self.guarded(|inner| {
+            inner.held_keys.lock().unwrap().remove(keys);
+            inner.raw(&Input::KeyUp {
+                keys: keys.to_string(),
+            })
         })
     }
 
     pub fn mouse_down(&self, button: Button) -> Result<(), String> {
-        self.send(Input::Button { button, down: true })?;
-        self.held_buttons.lock().unwrap().push(button);
-        Ok(())
-    }
-
-    pub fn mouse_up(&self, button: Button) -> Result<(), String> {
-        self.held_buttons.lock().unwrap().retain(|b| *b != button);
-        self.send(Input::Button {
-            button,
-            down: false,
+        self.guarded(|inner| {
+            inner.raw(&Input::Button { button, down: true })?;
+            inner.held_buttons.lock().unwrap().push(button);
+            Ok(())
         })
     }
 
-    /// 松开所有按住的键（倒着松）与鼠标键。
-    pub fn release_all(&self) {
-        let held: Vec<String> = std::mem::take(&mut *self.held_keys.lock().unwrap())
-            .into_iter()
-            .collect();
-        for keys in held.iter().rev() {
-            let _ = self.send(Input::KeyUp { keys: keys.clone() });
-        }
-        for button in std::mem::take(&mut *self.held_buttons.lock().unwrap()) {
-            let _ = self.send(Input::Button {
+    pub fn mouse_up(&self, button: Button) -> Result<(), String> {
+        self.guarded(|inner| {
+            inner.held_buttons.lock().unwrap().retain(|b| *b != button);
+            inner.raw(&Input::Button {
                 button,
                 down: false,
-            });
-        }
+            })
+        })
+    }
+
+    /// 松开所有按住的键（倒着松）与鼠标键。拿着锁时经那一次（已经被收回的话，收回时已经松过了）。
+    pub fn release_all(&self) {
+        let _ = self.guarded(|inner| {
+            inner.release_all();
+            Ok(())
+        });
     }
 }
 
@@ -226,5 +280,49 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// ADR 060 第 2 期：拿着锁按着键时锁被收回——那一刻统一松开，之后再按都失败、没按出去的不补；松开之后的收尾不重复松。
+    #[test]
+    fn a_revoked_lease_releases_once_and_refuses_later_presses() {
+        use crate::catalog::Caller;
+        use crate::input_lock::{InputHolder, InputLock, InputUse};
+        let fake = Arc::new(Fake::default());
+        let hands = Hands::new(fake.clone());
+        let lock = InputLock::new();
+        let guard = lock
+            .acquire_for(InputHolder::new(
+                Caller::companion(),
+                InputUse::GameAct { actions: 3 },
+            ))
+            .unwrap();
+        let key = |k: &str| k.to_string();
+        let result = hands.with_lease(guard.lease(), || {
+            hands.key_down("W").unwrap();
+            hands.mouse_down(Button::Left).unwrap();
+            lock.revoke();
+            let later = hands.send(Input::KeyPress { keys: key("Q") });
+            hands.release_all();
+            later
+        });
+        assert_eq!(result, Err("被收回".to_string()));
+        assert_eq!(
+            *fake.0.lock().unwrap(),
+            [
+                Input::KeyDown { keys: key("W") },
+                Input::Button {
+                    button: Button::Left,
+                    down: true
+                },
+                Input::KeyUp { keys: key("W") },
+                Input::Button {
+                    button: Button::Left,
+                    down: false
+                },
+            ]
+        );
+        // 锁外（松开键不拿锁）照常
+        hands.send(Input::KeyPress { keys: key("E") }).unwrap();
+        assert_eq!(fake.0.lock().unwrap().len(), 5);
     }
 }

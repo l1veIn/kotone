@@ -18,7 +18,9 @@ use kotone_core::input_lock::{InputHolder, InputLock, InputUse};
 use kotone_core::tools::WindowIdentity;
 use serde_json::{json, Map, Value};
 
-use super::fakes::{self, check_snapshot, holder, session, FakeInject, FakeWindow, Log, ADDED};
+use super::fakes::{
+    self, check_snapshot_except, holder, session, FakeInject, FakeWindow, Log, ADDED,
+};
 use super::session::GameSession;
 use super::{act_on, ActDesk, ActOnWindow, Prepared};
 
@@ -98,6 +100,7 @@ fn act(plan: Value, covered_from: i32, client: (u32, u32), stopped: bool) -> Val
         client,
         stop: Arc::new(AtomicBool::new(stopped)),
         esc: &kotone_platform_windows::hotkey_ll::esc_stop_pressed,
+        input: None,
     };
     let timed = Timed {
         inner: &host,
@@ -300,7 +303,7 @@ impl ActDesk for FakeDesk {
 }
 
 /// 一次 `act_on` 的设定。
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Setup {
     /// 前几次问“谁在前台”时不是游戏（-1 = 一直不是）。
     unfocused_for: i64,
@@ -316,6 +319,12 @@ struct Setup {
     lock_taken: bool,
     /// 动手前的检查不让做。
     refuse: Option<&'static str>,
+    /// 谁调的（默认是她）。
+    caller: Option<Caller>,
+    /// 过这么久以后有人把整把锁收回（ADR 062 的“停下”会这么做）。
+    revoke_after: Option<std::time::Duration>,
+    /// 一个绑了窗口的自动化程序在跑（登记在锁上）。
+    program_running: bool,
 }
 
 fn her() -> Caller {
@@ -360,8 +369,21 @@ fn act_real(plan: Value, setup: Setup) -> Value {
         ))
         .unwrap()
     });
+    let _program = setup.program_running.then(|| lock.start_program().unwrap());
+    let revoker = setup.revoke_after.map(|after| {
+        let lock = lock.clone();
+        let log = log.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(after);
+            log.push(format!("revoke (had holder: {})", lock.revoke()));
+        })
+    });
     let flag_out = Mutex::new(None);
-    let result = act_on(&desk, her(), "look-1", &plan, &flag_out);
+    let who = setup.caller.clone().unwrap_or_else(her);
+    let result = act_on(&desk, who, "look-1", &plan, &flag_out);
+    if let Some(revoker) = revoker {
+        revoker.join().unwrap();
+    }
     drop(_other);
     log.push(format!(
         "after: lock {}, stop flag {:?}",
@@ -505,10 +527,25 @@ fn record() -> Map<String, Value> {
     out
 }
 
+/// ADR 060 第 2 期有意的变化（其余每一条一字不差）：
+///
+/// - `act_on.esc`：按 Esc 改成收回这一批（`InputGuard::revoke`）——按着的 w 当场松开（还是同一个位置、同一个事件），
+///   锁当场让出来，所以之后“关上 Esc”时锁已经空了（以前要等这一批收尾、放锁以后才空）。回执、气泡、停她这一轮都不变。
+const CHANGED_IN_060_2: &[fakes::Change] = &[("060-1 审查后追加 · act_on.esc", |was| {
+    let mut now = was.clone();
+    let events = now["events"].as_array_mut().unwrap();
+    let at = events
+        .iter()
+        .position(|e| e == "esc disarmed [lock: GameAct]")
+        .unwrap();
+    events[at] = json!("esc disarmed [lock: free]");
+    now
+})];
+
 #[test]
 fn game_act_sends_the_same_events_as_before() {
     let now = record();
-    check_snapshot(&now);
+    check_snapshot_except(&now, CHANGED_IN_060_2);
     // 快照里的每一条都有人比：这里的 game.act，加上自动化那边的 Lua 和上限
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(fakes::SNAPSHOT);
     let file: Map<String, Value> =
@@ -645,4 +682,295 @@ fn only_one_place_parses_actions_and_one_place_sends_keys_and_mouse() {
         parse_sites.into_iter().collect::<Vec<_>>(),
         ["crates/kotone-core/src/computer/actions.rs"]
     );
+}
+
+// ---------- ADR 060 第 2 期：收回、持有上限、Esc、互斥 ----------
+
+fn events(run: &Value) -> Vec<String> {
+    run["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e.as_str().unwrap().to_string())
+        .collect()
+}
+
+/// 验收：她或外部 Agent 的 `game.act` 执行中按 Esc（模拟的 Esc 事件，不发真实按键）——这一批停下（后面的不按），按着的键
+/// 和鼠标键当场松开，锁让出来，停掉发起方这一轮，回执照旧是“玩家让你停下了”。
+#[test]
+fn esc_during_game_act_stops_the_batch_and_releases_what_is_held() {
+    for caller in [her(), Caller::external_agent("Claude")] {
+        let run = act_real(
+            json!([
+                {"action": "key_down", "text": "w"},
+                {"action": "left_mouse_down"},
+                {"action": "key", "text": "F9"},
+                {"action": "key", "text": "e"},
+                {"action": "left_mouse_up"}
+            ]),
+            Setup {
+                esc_on: Some("F9"),
+                caller: Some(caller.clone()),
+                ..Setup::default()
+            },
+        );
+        let events = events(&run);
+        let at = events
+            .iter()
+            .position(|e| e == "key_press F9 [lock: GameAct]")
+            .unwrap_or_else(|| panic!("{caller:?}: {events:?}"));
+        assert_eq!(
+            events[at + 1..at + 3],
+            ["key_up w [lock: GameAct]", "button left up [lock: GameAct]"],
+            "{caller:?}：Esc 那一刻统一松开"
+        );
+        assert_eq!(events[at + 3], "esc disarmed [lock: free]", "{caller:?}");
+        assert!(
+            !events.iter().any(|e| e.contains("key_press e")),
+            "{caller:?}：后面的不按、事后也不补：{events:?}"
+        );
+        assert_eq!(
+            events.iter().filter(|e| e.contains("key_up w")).count(),
+            1,
+            "{caller:?}：只松一次"
+        );
+        // ADR 060：“伙伴：停这一轮；外部 Agent：这次调用失败”——外部 Agent 的这一批停下，但不停她无关的那一轮
+        // （审查后修正：以前两种都停她这一轮）
+        let stopped_her_turn = events.contains(&"stop her turn [lock: free]".to_string());
+        assert_eq!(
+            stopped_her_turn,
+            matches!(caller, Caller::Companion { .. }),
+            "{caller:?}: {events:?}"
+        );
+        assert_eq!(run["result"]["stopReason"], "cancelled", "{caller:?}");
+        assert_eq!(run["result"]["sent"], 3, "{caller:?}");
+        assert_eq!(
+            events.last().unwrap(),
+            "after: lock free, stop flag Some(true)"
+        );
+    }
+}
+
+/// 验收：`game.act` 拿着锁时整把锁被收回（“停下”）——按着的当场全部松开，这一批停下，后面的、没送出去的按键事后不出现。
+#[test]
+fn revoking_the_lock_during_game_act_releases_and_drops_the_rest() {
+    let run = act_real(
+        json!([
+            {"action": "key_down", "text": "w"},
+            {"action": "hold_key", "text": "a", "duration": 1.0},
+            {"action": "key", "text": "b"}
+        ]),
+        Setup {
+            revoke_after: Some(std::time::Duration::from_millis(300)),
+            ..Setup::default()
+        },
+    );
+    let events = events(&run);
+    let at = events
+        .iter()
+        .position(|e| e == "key_down a [lock: GameAct]")
+        .unwrap();
+    assert_eq!(
+        events[at + 1..at + 3],
+        ["key_up w [lock: GameAct]", "key_up a [lock: GameAct]"],
+        "收回那一刻统一松开：{events:?}"
+    );
+    assert!(events.contains(&"revoke (had holder: true)".to_string()));
+    assert!(
+        !events.iter().any(|e| e.contains("key_press b")),
+        "{events:?}"
+    );
+    assert_eq!(
+        events.iter().filter(|e| e.starts_with("key_up")).count(),
+        2,
+        "收尾不重复松：{events:?}"
+    );
+    assert_eq!(run["result"]["stopReason"], "cancelled");
+    assert!(run["result"].get("look").is_none(), "被停下了不再看一眼");
+}
+
+/// 验收：持有上限到时自动收回——`game.act` 这一批拿得比上限久（测试里给 150 毫秒），按着的松开、后面的不按，回执写
+/// “超时被收回”（`timed_out`）。真的上限照动作数算（`InputUse::hold_limit`，二十个动作 145 秒），正常碰不到。
+#[test]
+fn a_game_act_holding_past_its_limit_is_revoked_with_a_timeout_receipt() {
+    use kotone_core::input_lock::{InputUse, RevokeReason};
+    let log = Arc::new(Log::default());
+    let lock = InputLock::new();
+    let input = lock
+        .acquire_limited(
+            InputHolder::new(her(), InputUse::GameAct { actions: 3 }),
+            std::time::Instant::now() + std::time::Duration::from_secs(1),
+            &|| false,
+            std::time::Duration::from_millis(150),
+        )
+        .unwrap();
+    let inject = Arc::new(FakeInject {
+        log: log.clone(),
+        strict: true,
+        lock: Some(lock.clone()),
+        ..FakeInject::default()
+    });
+    let esc = || false;
+    let host = ActOnWindow {
+        session: GameSession::with(fakes::target(), Arc::new(FakeWindow::new(i32::MAX)), inject),
+        client: (800, 600),
+        stop: Arc::new(AtomicBool::new(false)),
+        esc: &esc,
+        input: Some(&input),
+    };
+    let plan = actions::parse_plan(&json!([
+        {"action": "key_down", "text": "w"},
+        {"action": "wait", "duration": 1.0},
+        {"action": "key", "text": "b"}
+    ]))
+    .unwrap();
+    let report = host.session.with_lease(input.lease(), || {
+        batch::execute(&plan, &observation(), &host, &|_, _: &Action| {})
+    });
+    host.session
+        .with_lease(input.lease(), || host.session.release_all());
+    assert_eq!(input.revoked(), Some(RevokeReason::TimedOut));
+    let out = kotone_core::computer::report_json(&report);
+    assert_eq!(out["stopReason"], "timed_out", "{out}");
+    assert!(
+        out["hint"].as_str().unwrap().contains("超时被收回"),
+        "{out}"
+    );
+    assert_eq!(
+        log.take(),
+        ["key_down w [lock: GameAct]", "key_up w [lock: GameAct]"],
+        "到时那一刻松开，后面的不按"
+    );
+}
+
+/// 保守做法（待玩家定）：`game.act` 拿锁时有绑了窗口的自动化程序在跑，照旧马上失败、说法和以前一样（以前是拿到锁以后
+/// `prepare` 里另查一遍；现在锁不让她排队）。
+#[test]
+fn game_act_still_fails_at_once_while_a_program_runs() {
+    let started = std::time::Instant::now();
+    let run = act_real(
+        json!([{"action": "key", "text": "a"}]),
+        Setup {
+            program_running: true,
+            ..Setup::default()
+        },
+    );
+    assert_eq!(
+        run["result"]["error"],
+        "有自动化程序正在运行，不能同时操作：先等它结束或停止它"
+    );
+    // 报错先后和以前一样：动手前的检查先过一遍（不留“正在操作”），再说有程序在跑
+    assert_eq!(
+        events(&run),
+        [
+            "input_lock",
+            "prepare look-1 [lock: free]",
+            "finished (stop flag false) [lock: free]",
+            "after: lock free, stop flag None"
+        ]
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}
+
+/// 审查后补：有程序在跑时，动手前的检查（observationId 不是最新、窗口关了、权限不许）没过，照以前报那一项，不报“有程序
+/// 在跑”（以前这几项在 prepare 里排在它前面）。
+#[test]
+fn with_a_program_running_the_earlier_checks_are_reported_first() {
+    let run = act_real(
+        json!([{"action": "key", "text": "a"}]),
+        Setup {
+            program_running: true,
+            refuse: Some(
+                "observationId look-1 不是最近一次 game.look（最近是 look-2）：先 game.look 再操作",
+            ),
+            ..Setup::default()
+        },
+    );
+    assert_eq!(
+        run["result"]["error"],
+        "observationId look-1 不是最近一次 game.look（最近是 look-2）：先 game.look 再操作"
+    );
+    assert_eq!(
+        events(&run),
+        [
+            "input_lock",
+            "prepare look-1 [lock: free]",
+            "after: lock free, stop flag None"
+        ]
+    );
+}
+
+/// 审查后补：锁正好在“查完要不要停”和真正发出之间被收回——发不出去的那一下照收回停（`cancelled` / `timed_out`），
+/// 不写成 `action_failed`（那样还会再看一眼）。
+#[test]
+fn a_revoke_between_the_check_and_the_send_stops_rather_than_fails() {
+    use kotone_core::computer::batch::StopReason;
+    use kotone_core::computer::input::Input;
+    use kotone_core::input_lock::RevokeReason;
+    for (reason, expected) in [
+        (RevokeReason::Revoked, StopReason::Cancelled),
+        (RevokeReason::TimedOut, StopReason::TimedOut),
+    ] {
+        let log = Arc::new(Log::default());
+        let lock = InputLock::new();
+        let limit = match reason {
+            RevokeReason::Revoked => std::time::Duration::from_secs(60),
+            RevokeReason::TimedOut => std::time::Duration::from_millis(50),
+        };
+        let input = lock
+            .acquire_limited(
+                InputHolder::new(her(), InputUse::GameAct { actions: 2 }),
+                std::time::Instant::now() + std::time::Duration::from_secs(1),
+                &|| false,
+                limit,
+            )
+            .unwrap();
+        let inject = Arc::new(FakeInject {
+            log: log.clone(),
+            strict: true,
+            lock: Some(lock.clone()),
+            ..FakeInject::default()
+        });
+        let esc = || false;
+        let host = ActOnWindow {
+            session: GameSession::with(
+                fakes::target(),
+                Arc::new(FakeWindow::new(i32::MAX)),
+                inject,
+            ),
+            client: (800, 600),
+            stop: Arc::new(AtomicBool::new(false)),
+            esc: &esc,
+            input: Some(&input),
+        };
+        host.session.with_lease(input.lease(), || {
+            host.key_down("w").unwrap();
+            match reason {
+                RevokeReason::Revoked => lock.revoke(),
+                RevokeReason::TimedOut => {
+                    while input.revoked().is_none() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    true
+                }
+            };
+            // 这几样发之前不再查要不要停（松开、直接发），收回以后发不出去
+            assert_eq!(host.key_up("w"), Err(Halt::Stop(expected)), "{reason:?}");
+            assert_eq!(
+                host.button(Button::Left, false),
+                Err(Halt::Stop(expected)),
+                "{reason:?}"
+            );
+            assert_eq!(
+                host.input(Input::KeyPress { keys: "q".into() }),
+                Err(Halt::Stop(expected)),
+                "{reason:?}"
+            );
+        });
+        assert_eq!(
+            log.take(),
+            ["key_down w [lock: GameAct]", "key_up w [lock: GameAct]"],
+            "{reason:?}：只有收回时的统一松开"
+        );
+    }
 }

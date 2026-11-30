@@ -12,7 +12,9 @@
 //! - 只截游戏窗口客户区，不截桌面；纯色画面（独占全屏）报错；
 //! - 编号与坐标只对最近一次 `game.look` 有效；窗口尺寸变了作废，只移动窗口不作废；
 //! - 按游戏授权：权限表里按游戏的“允许自动化输入”“让琴音操作”（ADR 059，「设置 → 权限」），哪些游戏能操作由玩家判断；
-//! - 与自动化程序互斥：程序在跑时不操作，操作时程序不启动（ADR 060 第 2 期改成由输入锁保证）；
+//! - 与自动化程序互斥：程序在跑时不操作，操作时程序不启动——由输入锁保证（ADR 060 第 2 期，`InputLock::start_program`）；
+//! - 整批拿一次输入锁、最多拿到照动作数算的上限：玩家按 Esc 就收回这一批（按着的当场松开、后面的不按、没按出去的不补），
+//!   到时也收回（回执 `timed_out`）；自动化程序不被 Esc 打断；
 //! - 停止：停止自动化热键、语音“停下”、本轮停止都会取消正在进行的操作，并不再自动重试。
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +28,9 @@ use kotone_core::computer::input::{Input, KeyAction, MouseAction};
 use kotone_core::computer::observe::{self, Observation, TextBox};
 use kotone_core::computer::screen::{Pixels, Region, TextLine};
 use kotone_core::computer::{elements_json, report_json};
-use kotone_core::input_lock::{InputGuard, InputHolder, InputLock, InputUse};
+use kotone_core::input_lock::{
+    InputGuard, InputHolder, InputLock, InputUse, LockError, RevokeReason,
+};
 use kotone_core::profile;
 use kotone_core::tools::{WindowIdentity, WindowInfo, WindowObserver};
 use kotone_platform_windows::hotkey_ll;
@@ -75,12 +79,6 @@ pub struct ComputerUse {
 fn state(app: &AppHandle) -> Result<tauri::State<'_, ComputerUse>, String> {
     app.try_state::<ComputerUse>()
         .ok_or_else(|| "computer use 尚未就绪".to_string())
-}
-
-/// 正在操作游戏（自动化程序据此不启动，避免两边同时按键）。
-pub fn busy(app: &AppHandle) -> bool {
-    app.try_state::<ComputerUse>()
-        .is_some_and(|s| s.inner.lock().unwrap().active.is_some())
 }
 
 /// 最近一次 look 的那个游戏（权限表的 `game:<游戏配置 id>`，ADR 059）：她调 `game.act` 时照那个游戏的规则判（“让她操作”
@@ -394,9 +392,6 @@ fn prepare(app: &AppHandle, who: &Caller, observation_id: &str) -> Result<Prepar
             return Err(format!("没有操作：{reason}"));
         }
     }
-    if crate::automation::program_running(app) {
-        return Err("有自动化程序正在运行，不能同时操作：先等它结束或停止它".into());
-    }
     let flag = Arc::new(AtomicBool::new(false));
     {
         let mut inner = state.inner.lock().unwrap();
@@ -416,10 +411,23 @@ pub(crate) struct ActOnWindow<'a> {
     pub(crate) stop: Arc<AtomicBool>,
     /// 这一批期间玩家按了 Esc 没有（真的是键鼠钩子，测试用模拟的）。
     pub(crate) esc: &'a dyn Fn() -> bool,
+    /// 这一批拿着的输入锁（ADR 060）：按 Esc 就收回它；它被收回（到时、“停下”）这一批就停。
+    pub(crate) input: Option<&'a InputGuard>,
 }
 
 impl ActOnWindow<'_> {
     fn interrupted(&self) -> Option<StopReason> {
+        if let Some(input) = self.input {
+            if (self.esc)() {
+                // 按 Esc：收回这一批（按着的键当场松开，后面的不按），停掉发起方这一轮在 act_on 的结尾
+                input.revoke();
+            }
+            match input.revoked() {
+                Some(RevokeReason::TimedOut) => return Some(StopReason::TimedOut),
+                Some(RevokeReason::Revoked) => return Some(StopReason::Cancelled),
+                None => {}
+            }
+        }
         (self.stop.load(Ordering::SeqCst) || (self.esc)()).then_some(StopReason::Cancelled)
     }
 
@@ -428,7 +436,17 @@ impl ActOnWindow<'_> {
     }
 
     fn input(&self, input: Input) -> Result<(), Halt> {
-        self.session.send(input).map_err(Halt::Fail)
+        self.session.send(input).map_err(|e| self.failed(e))
+    }
+
+    /// 发一下失败了：是因为锁正好在“查完要不要停”和真正发出之间被收回（Esc、到时、“停下”），就照收回停（回执不写
+    /// `action_failed`、不再看一眼）；不然才是这一步执行失败。
+    fn failed(&self, error: String) -> Halt {
+        match self.input.and_then(InputGuard::revoked) {
+            Some(RevokeReason::TimedOut) => Halt::Stop(StopReason::TimedOut),
+            Some(RevokeReason::Revoked) => Halt::Stop(StopReason::Cancelled),
+            None => Halt::Fail(error),
+        }
     }
 }
 
@@ -485,9 +503,9 @@ impl ActHost for ActOnWindow<'_> {
     fn button(&self, button: Button, down: bool) -> Result<(), Halt> {
         if down {
             self.halt_if_interrupted()?;
-            self.session.mouse_down(button).map_err(Halt::Fail)
+            self.session.mouse_down(button).map_err(|e| self.failed(e))
         } else {
-            self.session.mouse_up(button).map_err(Halt::Fail)
+            self.session.mouse_up(button).map_err(|e| self.failed(e))
         }
     }
 
@@ -524,11 +542,11 @@ impl ActHost for ActOnWindow<'_> {
 
     fn key_down(&self, keys: &str) -> Result<(), Halt> {
         self.halt_if_interrupted()?;
-        self.session.key_down(keys).map_err(Halt::Fail)
+        self.session.key_down(keys).map_err(|e| self.failed(e))
     }
 
     fn key_up(&self, keys: &str) -> Result<(), Halt> {
-        self.session.key_up(keys).map_err(Halt::Fail)
+        self.session.key_up(keys).map_err(|e| self.failed(e))
     }
 
     fn move_by(&self, dx: i32, dy: i32) -> Result<(), Halt> {
@@ -647,12 +665,25 @@ pub(crate) fn act_on(
     flag_out: &Mutex<Option<Arc<AtomicBool>>>,
 ) -> Result<Value, String> {
     let plan = actions::parse_plan(raw_actions)?;
-    // 一把输入锁（ADR 041 D4、ADR 019“批内持有输入锁”）：整批拿着，不和发到游戏的字、按键程序的按键交错；
-    // 先拿锁再检查（有没有程序在跑），结尾再看一眼之前放掉（截图、识别慢，不在锁里）。
-    let input = desk
-        .input_lock()
-        .acquire_for(InputHolder::new(who.clone(), InputUse::GameAct))
-        .map_err(|busy| format!("没有操作：{busy}"))?;
+    // 一把输入锁（ADR 041 D4、ADR 019“批内持有输入锁”、ADR 060）：整批拿着，不和发到游戏的字、按键程序的按键交错，
+    // 最多拿到照动作数算的上限；结尾再看一眼之前放掉（截图、识别慢，不在锁里）。有绑了窗口的自动化程序在跑时马上失败，
+    // 说法和以前一样（以前是拿到锁以后另查一遍，ADR 060 第 2 期改由锁保证）。
+    let input = match desk.input_lock().acquire_for(InputHolder::new(
+        who.clone(),
+        InputUse::GameAct {
+            actions: plan.len(),
+        },
+    )) {
+        Ok(input) => input,
+        Err(LockError::ProgramRunning) => {
+            // 报错的先后和以前一样：observationId、窗口、权限这几项先查（以前是拿到锁以后在 prepare 里查，有程序在跑
+            // 排在它们后面），都过了才说有程序在跑。查过的不留“正在操作”。
+            let (.., flag) = desk.prepare(&who, observation_id)?;
+            desk.finished(&flag);
+            return Err(LockError::ProgramRunning.to_string());
+        }
+        Err(other) => return Err(format!("没有操作：{other}")),
+    };
     let (observation, target, client, flag) = desk.prepare(&who, observation_id)?;
     *flag_out.lock().unwrap() = Some(flag.clone());
     let _guard = ActGuard {
@@ -665,6 +696,7 @@ pub(crate) fn act_on(
         client,
         stop: flag.clone(),
         esc: &esc,
+        input: Some(&input),
     };
     // 操作期间玩家按 Esc 就停（钩子拦下这个 Esc，不传给游戏）。
     desk.arm_esc(true);
@@ -673,10 +705,15 @@ pub(crate) fn act_on(
     let on_step = |i: usize, action: &Action| {
         desk.acting(&format!("{}（{}/{total}）", action.describe(), i + 1));
     };
-    let report = batch::execute(&plan, &observation, &host, &on_step);
+    // 整批经这一次输入锁按：被收回（Esc、到时、“停下”）的那一刻按着的统一松开，之后的不按、没按出去的不补
+    let report = host.session.with_lease(input.lease(), || {
+        batch::execute(&plan, &observation, &host, &on_step)
+    });
     let esc = desk.esc_pressed();
     desk.arm_esc(false);
-    host.session.release_all();
+    host.session
+        .with_lease(input.lease(), || host.session.release_all());
+    drop(host);
     drop(input);
     desk.acting_done();
     kotone_core::log::log(&format!(
@@ -696,9 +733,14 @@ pub(crate) fn act_on(
     );
     drop(_guard);
     if esc {
-        // 按 Esc = 停止整件事：这一轮也结束，琴音不再接着做（与停止热键一致）。
-        kotone_core::log::log("computer use: Esc pressed, stopping the turn");
-        desk.stop_turn();
+        // 按 Esc = 停止整件事：她调的，这一轮也结束，琴音不再接着做（与停止热键一致）。外部 Agent 调的只停这一批
+        // （ADR 060：“外部 Agent：这次调用失败”），不停她无关的那一轮；回执照旧是 stopReason cancelled（改不改成报错待玩家定）。
+        if matches!(who, Caller::Companion { .. }) {
+            kotone_core::log::log("computer use: Esc pressed, stopping the turn");
+            desk.stop_turn();
+        } else {
+            kotone_core::log::log("computer use: Esc pressed, stopping this batch");
+        }
         return Ok(out);
     }
     if look_again {
@@ -740,33 +782,37 @@ impl ProgramHands<'_> {
         let session = self.session;
         match action {
             KeyAction::Press => {
-                let _input = (self.lock)()?;
-                session.send(Input::KeyPress {
-                    keys: key.to_string(),
+                let input = (self.lock)()?;
+                session.with_lease(input.lease(), || {
+                    session.send(Input::KeyPress {
+                        keys: key.to_string(),
+                    })
                 })
             }
             KeyAction::Down => {
-                let _input = (self.lock)()?;
-                session.key_down(key)
+                let input = (self.lock)()?;
+                session.with_lease(input.lease(), || session.key_down(key))
             }
             KeyAction::Up => session.key_up(key),
         }
     }
 
     pub fn type_text(&self, text: &str) -> Result<(), String> {
-        let _input = (self.lock)()?;
-        self.session.send(Input::Type {
-            text: text.to_string(),
+        let input = (self.lock)()?;
+        self.session.with_lease(input.lease(), || {
+            self.session.send(Input::Type {
+                text: text.to_string(),
+            })
         })
     }
 
     pub fn mouse(&self, action: MouseAction) -> Result<(), String> {
         let session = self.session;
-        let _input = match action {
+        let input = match action {
             MouseAction::Up(_) => None,
             _ => Some((self.lock)()?),
         };
-        match action {
+        let act = || match action {
             MouseAction::Move { x, y } => {
                 let (px, py) = session.screen_point(x, y)?;
                 session.send(Input::MoveTo { x: px, y: py })
@@ -787,6 +833,11 @@ impl ProgramHands<'_> {
                 clicks,
                 horizontal: false,
             }),
+        };
+        // 拿了锁的经这一次按（被收回就不按）；松开不拿锁
+        match &input {
+            Some(input) => session.with_lease(input.lease(), act),
+            None => act(),
         }
     }
 

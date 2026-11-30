@@ -25,6 +25,7 @@ mod program;
 
 pub use on_event::start as start_triggers;
 
+use kotone_core::input_lock::{InputLock, ProgramPresence};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -59,13 +60,9 @@ const MAX_LISTED_RUNS: usize = 50;
 struct Live {
     cancel: Cancel,
     end_reason: Option<String>,
-    /// 绑了游戏窗口（[`program_running`] 只数这些：在等 `ask` 的、正在说一句的不挡她操作游戏）。
-    bound: bool,
-}
-
-/// 有绑了游戏窗口的程序在跑。
-fn any_bound(live: &HashMap<String, Live>) -> bool {
-    live.values().any(|l| l.bound)
+    /// 绑了游戏窗口的程序在输入锁上登记着“在跑”（[`occupy`]，ADR 060）：在等 `ask` 的、正在说一句的没有，不挡她操作
+    /// 游戏。从 `live` 里移除（键已松开、记录已写）时一起放掉。
+    _presence: Option<ProgramPresence>,
 }
 
 pub struct AutomationManager {
@@ -985,18 +982,25 @@ pub fn forget_confirmations(app: &AppHandle, prefix: &str) {
     }
 }
 
-/// 有绑了游戏窗口的自动化程序正在运行（`game.act` 据此不与它同时按键，ADR 019“输入锁”）。不用窗口的（正在说一句、
-/// 在等 `ask` 交给她的）不算：它们不按键，不该挡她操作游戏（ADR 045 D4）。
-pub fn program_running(app: &AppHandle) -> bool {
-    app.try_state::<AutomationManager>()
-        .is_some_and(|m| any_bound(&m.live.lock().unwrap()))
+/// 程序和她操作游戏（`game.act`）互斥，由输入锁保证（ADR 060 第 2 期；以前两边各查各的）：绑了游戏窗口的程序在跑时
+/// 登记在锁上，`game.act` 马上失败（说法和以前一样）；她正在操作游戏时不启动。不用窗口的（正在说一句、在等 `ask` 交给她的）
+/// 不登记：它们不按键，不该挡她操作游戏（ADR 045 D4）。
+fn occupy(lock: &Arc<InputLock>, bound: bool) -> Result<Option<ProgramPresence>, String> {
+    if !bound {
+        return Ok(None);
+    }
+    lock.start_program()
+        .map(Some)
+        .map_err(|_| "正在替你操作游戏，自动化没有启动（不能同时按键）".into())
 }
 
-/// 绑了窗口的执行到点时：她没在操作游戏、窗口还在、这个游戏允许自动化输入。返回窗口会话。
-fn bind_window(app: &AppHandle, target: &RunTarget) -> Result<GameSession, String> {
-    if crate::foundation::computer::busy(app) {
-        return Err("正在替你操作游戏，自动化没有启动（不能同时按键）".into());
-    }
+/// 绑了窗口的执行到点时：她没在操作游戏（[`occupy`]）、窗口还在、这个游戏允许自动化输入。返回窗口会话和在锁上的登记。
+fn bind_window(
+    app: &AppHandle,
+    target: &RunTarget,
+) -> Result<(GameSession, ProgramPresence), String> {
+    let presence =
+        occupy(&crate::foundation::game_chat::input_lock(app), true)?.expect("绑了窗口的一定登记");
     let identity = WindowIdentity {
         handle: target.handle,
         pid: target.pid,
@@ -1006,15 +1010,18 @@ fn bind_window(app: &AppHandle, target: &RunTarget) -> Result<GameSession, Strin
         .inspect(&identity)
         .map_err(|_| format!("游戏窗口已关闭（{}），自动化没有启动", target.label))?;
     crate::plugins::game_library::game_tools::input_allowed(window.process_name.as_deref())?;
-    Ok(GameSession::new(identity))
+    Ok((GameSession::new(identity), presence))
 }
 
 /// 调度器到点（或立即）调用：绑了窗口的先确认窗口还在（[`bind_window`]），不绑的直接开始；然后在新线程里运行程序。
 fn launch(app: &AppHandle, run: &Run) -> Result<(), String> {
     let program = run.program();
-    let session = match &program.target {
-        Some(target) => Some(bind_window(app, target)?),
-        None => None,
+    let (session, presence) = match &program.target {
+        Some(target) => {
+            let (session, presence) = bind_window(app, target)?;
+            (Some(session), Some(presence))
+        }
+        None => (None, None),
     };
     let id = run.id.clone();
     let cancel = Cancel::default();
@@ -1025,7 +1032,7 @@ fn launch(app: &AppHandle, run: &Run) -> Result<(), String> {
             Live {
                 cancel: cancel.clone(),
                 end_reason: None,
-                bound: session.is_some(),
+                _presence: presence,
             },
         );
     }
@@ -1426,21 +1433,37 @@ mod tests {
         }
     }
 
-    /// 测试清单 17：正在跑的提醒、在等 `ask` 的程序不挡她操作游戏（`game.act`）；绑了窗口的才挡。
+    /// 测试清单 17：正在跑的提醒、在等 `ask` 的程序不挡她操作游戏（`game.act`）；绑了窗口的才挡。ADR 060 第 2 期起由输入锁
+    /// 保证（[`occupy`]）：不绑窗口的不在锁上登记，绑了的登记着时她拿锁马上失败，程序结束（登记放掉）后照常。
     #[test]
     fn only_programs_bound_to_the_game_window_block_her_from_acting() {
-        let live = |bound: bool| Live {
-            cancel: Cancel::default(),
-            end_reason: None,
-            bound,
-        };
-        let mut running = HashMap::new();
-        assert!(!any_bound(&running));
-        running.insert("run-1".to_string(), live(false));
-        running.insert("run-2".to_string(), live(false));
-        assert!(!any_bound(&running), "提醒、在等 ask 的不挡");
-        running.insert("run-3".to_string(), live(true));
-        assert!(any_bound(&running));
+        use kotone_core::input_lock::{InputHolder, InputUse, LockError};
+        let lock = InputLock::new();
+        let her = || InputHolder::new(Caller::companion(), InputUse::GameAct { actions: 1 });
+        let reminder = occupy(&lock, false).unwrap();
+        let asking = occupy(&lock, false).unwrap();
+        assert!(
+            reminder.is_none() && asking.is_none(),
+            "提醒、在等 ask 的不挡"
+        );
+        assert!(lock.acquire_for(her()).is_ok());
+        let bound = occupy(&lock, true).unwrap();
+        assert!(bound.is_some());
+        assert_eq!(
+            lock.acquire_for(her()).unwrap_err(),
+            LockError::ProgramRunning
+        );
+        drop(bound);
+        let acting = lock.acquire_for(her()).unwrap();
+        let other = lock.clone();
+        let refused = std::thread::spawn(move || occupy(&other, true).err())
+            .join()
+            .unwrap();
+        assert_eq!(
+            refused.as_deref(),
+            Some("正在替你操作游戏，自动化没有启动（不能同时按键）")
+        );
+        drop(acting);
     }
 
     // ---------- ADR 046：程序里调工具 ----------

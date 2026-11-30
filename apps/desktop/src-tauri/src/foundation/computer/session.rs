@@ -14,6 +14,7 @@ use std::time::Instant;
 
 use kotone_core::computer::input::{Button, Hands, Inject, Input};
 use kotone_core::inject::InjectError;
+use kotone_core::input_lock::Lease;
 use kotone_core::tools::{
     PhysicalRect, ViewCapture, WindowIdentity, WindowInfo, WindowObserver, WindowToolError,
 };
@@ -253,6 +254,11 @@ impl GameSession {
     /// 松开所有按住的键与鼠标键。
     pub fn release_all(&self) {
         self.hands.release_all();
+    }
+
+    /// 拿着输入锁的这一次里做 `f`：期间的按键都经它，锁被收回时统一松开按着的、之后再按都失败（ADR 060）。
+    pub fn with_lease<T>(&self, lease: &Arc<Lease>, f: impl FnOnce() -> T) -> T {
+        self.hands.with_lease(lease, f)
     }
 }
 
