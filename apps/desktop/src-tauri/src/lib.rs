@@ -547,6 +547,7 @@ pub fn run() {
             companion::agent::auto_card_open,
             plugins::plugins_cmd::plugins_list,
             plugins::plugins_cmd::plugin_call,
+            plugins::plugins_cmd::plugin_page_clicked,
             plugins::plugins_cmd::plugin_app,
             plugins::plugins_cmd::plugin_resource,
             plugins::mcp_servers_cmd::mcp_servers_preview,

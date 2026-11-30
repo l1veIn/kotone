@@ -48,6 +48,8 @@ def main():
         base.make_speech(speech)
 
         t0 = time.time()
+        # 点按钮时界面先记下这次点击（ADR 061 第 3 期）
+        base.invoke("plugin_page_clicked", {"plugin": "interpreter"})
         r = base.invoke("plugin_call", {"plugin": "interpreter", "tool": "interpreter.start", "arguments": {}})
         said = ((r.get("ok") or {}).get("content") or {}).get("said", "")
         base.check("page: “开始” said the sentence for the player (气泡 by default)", "用气泡显示" in said, said)
@@ -92,6 +94,8 @@ def main():
         notes = [m for m in conv.get("messages", []) if m.get("role") == "user" and m.get("source") == "auto-card"]
         base.check("no note for her", not notes, f"{len(notes)} note(s)")
 
+        # 点按钮时界面先记下这次点击（ADR 061 第 3 期）
+        base.invoke("plugin_page_clicked", {"plugin": "interpreter"})
         base.invoke("plugin_call", {"plugin": "interpreter", "tool": "interpreter.stop", "arguments": {}})
         base.check("page: “停止” stopped the background task",
                    base.wait_until(lambda: (task() or {}).get("status") == "stopped", 90), (task() or {}).get("status"))

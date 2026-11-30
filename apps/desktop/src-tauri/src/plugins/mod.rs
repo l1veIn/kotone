@@ -2,6 +2,7 @@
 
 pub mod app_proxy;
 pub mod game_library;
+pub mod gate;
 pub mod mcp_servers_cmd;
 pub mod plugin_apps;
 #[allow(clippy::module_inception)]

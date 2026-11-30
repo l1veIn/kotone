@@ -4,6 +4,7 @@
   import { ArrowLeft, X } from "@lucide/svelte";
   import { Button } from "$lib/components/ui/button";
   import { viewOf } from "$lib/pluginUi";
+  import { pluginClicks } from "$lib/plugins";
   import { m } from "$lib/paraglide/messages.js";
   import PluginView from "./PluginView.svelte";
 
@@ -37,7 +38,8 @@
           data-testid={`${testid}-close`} onclick={onClose}><X class="size-3.5" /></Button>
       {/if}
     </div>
-    <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+    <!-- 玩家在页面里点了：宿主记下（ADR 061 第 3 期） -->
+    <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3" use:pluginClicks={viewOf(top.uri)?.plugin}>
       {#key top.key}
         <PluginView uri={top.uri} params={top.params} data={top.data} onOpen={onPush} {onReplace} />
       {/key}

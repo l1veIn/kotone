@@ -384,6 +384,15 @@ pub fn cut_in_error(unspoken: &Unspoken) -> String {
 /// 别人的一句只出声、由队列念（插件的话、推送的语音）：排队，扎堆时合并；念不出来、`fallback` 为真时由领头的那条改弹幕
 /// （等弹幕飘完才返回）。
 pub async fn say_aloud(app: &AppHandle, offer: Offer) -> Said {
+    say_aloud_unless(app, offer, || None).await
+}
+
+/// 同 [`say_aloud`]，轮到开口前再问一次 `withdraw`（[`SpeechRuntime::say_unless`]）：撤回的不念、不改弹幕。
+async fn say_aloud_unless(
+    app: &AppHandle,
+    offer: Offer,
+    withdraw: impl FnOnce() -> Option<String>,
+) -> Said {
     let own = offer.text.clone();
     let fallback = offer.fallback;
     let prepared = match voice(app) {
@@ -409,7 +418,11 @@ pub async fn say_aloud(app: &AppHandle, offer: Offer) -> Said {
         }
     };
     let said = match runtime(app) {
-        Ok(runtime) => runtime.say(offer, speaker, request, spoken).await,
+        Ok(runtime) => {
+            runtime
+                .say_unless(offer, speaker, request, spoken, withdraw)
+                .await
+        }
         Err(error) => Said {
             result: Err(Unspoken::Failed(error)),
             text: own,
@@ -435,13 +448,25 @@ pub async fn say_aloud(app: &AppHandle, offer: Offer) -> Said {
 
 /// 插件用她的声音在玩家的扬声器上说一句（`Host::say`，例如游戏语音说给队友的话玩家自己也听一遍）：和别人的话排同一个
 /// 队（她的话、唤醒应答排在前面），放的时候算她在出声。放完才返回；没放出来时原因交回给插件（该改弹幕的已经改了）。
-pub async fn plugin_says(app: &AppHandle, plugin: &str, text: &str) -> Result<(), String> {
+/// `caller` 是 `Caller::Plugin{id}`，来源照它记（[`source_of`]：“插件 · id”）。插件开没开由宿主查两次（ADR 061 第 3 期）：
+/// 发起时查一次；排着时插件可能被关掉，轮到开口前 `withdraw` 再查一次，关了就不念、不改弹幕、记日志。所以插件的话不和
+/// 别人的话合并成一句（[`plugin_offer`]）。
+pub async fn plugin_says(
+    app: &AppHandle,
+    caller: &kotone_core::catalog::Caller,
+    text: &str,
+    withdraw: impl FnOnce() -> Option<String>,
+) -> Result<(), String> {
     let started = Instant::now();
     let waited_for_her = super::busy(app);
-    let said = say_aloud(
-        app,
-        Offer::others(format!("插件 · {plugin}"), text, DEFAULT_URGENCY).mergeable(true),
-    )
+    let source = source_of(caller);
+    let said = say_aloud_unless(app, plugin_offer(caller, text), || {
+        let why = withdraw();
+        if let Some(why) = &why {
+            kotone_core::log::log(&format!("assistant: {source} 的话轮到时不念了（{why}）"));
+        }
+        why
+    })
     .await;
     if waited_for_her {
         kotone_core::log::log(&format!(
@@ -455,6 +480,11 @@ pub async fn plugin_says(app: &AppHandle, plugin: &str, text: &str) -> Result<()
         Err(Unspoken::Failed(error)) => Err(format!("没能在玩家这边放出来：{error}")),
         Err(unspoken) => Err(unspoken.reason()),
     }
+}
+
+/// 插件 `Host::say` 的那一句：别人的话、默认紧急度，不合并（轮到时要能单独撤回，[`plugin_says`]）。
+pub fn plugin_offer(caller: &kotone_core::catalog::Caller, text: &str) -> Offer {
+    Offer::others(source_of(caller), text, DEFAULT_URGENCY).mergeable(false)
 }
 
 fn unspoken_text(unspoken: Unspoken) -> String {

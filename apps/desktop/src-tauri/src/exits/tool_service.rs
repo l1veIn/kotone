@@ -146,6 +146,42 @@ fn ocr_backends(app: &AppHandle) -> Vec<Arc<dyn OcrBackend>> {
     engines.all(&settings)
 }
 
+/// 除了玩家谁做都一定被拒的，工具服务在问玩家之前就拒（不弹一张权限卡片、玩家点了允许再失败）：
+/// - 游戏配置里的两个开关是权限表里的规则（ADR 059）：除了玩家谁经 `profiles.save` / `profiles.delete` 改它们；
+/// - 插件页面上替玩家对她说话的按钮（ADR 061 第 3 期，`plugins::gate::PLAYER_CLICK_ONLY`：同传的开始 / 停止）。
+fn player_only(caller: &kotone_core::catalog::Caller, tool: &str, args: &Value) -> Option<String> {
+    crate::plugins::game_library::host_tools::profile_player_only(caller, tool, args)
+        .or_else(|| crate::plugins::gate::click_only_refusal(caller, tool))
+}
+
+#[cfg(test)]
+#[test]
+fn page_buttons_that_speak_for_the_player_are_refused_before_asking() {
+    use kotone_core::catalog::Caller;
+    let agent = Caller::external_connection("Claude", "c-123");
+    for tool in ["interpreter.start", "interpreter.stop"] {
+        let reason = player_only(&agent, tool, &serde_json::json!({})).expect(tool);
+        assert!(
+            reason.contains("同传") && reason.contains("玩家"),
+            "{reason}"
+        );
+    }
+    assert_eq!(
+        player_only(&agent, "interpreter.status", &serde_json::json!({})),
+        None,
+        "只读的页面工具照旧（先问）"
+    );
+    assert_eq!(
+        player_only(
+            &Caller::plugin("interpreter"),
+            "interpreter.start",
+            &serde_json::json!({})
+        ),
+        None,
+        "它自己的页面照旧"
+    );
+}
+
 /// 手动真机测试（`scripts/manual-e2e`）：**只在调试版、只在隔离的数据目录（设了 `KOTONE_HOME`）里**，启动 Kotone 时环境变量
 /// `KOTONE_AGENT_CONNECTION` 给的那条连接算玩家设过完全信任（脚本用同一个环境变量跑 `kotone.exe tools call` 准备隔离实例，
 /// 不用每步点确认卡片）。发布版没有这一条：外部 Agent 自己启动 Kotone 时带上这个变量也给不了自己信任。
@@ -329,14 +365,14 @@ impl AppHost for DesktopHost {
         kotone_core::permissions::store::table().decide(caller, request, scope.as_ref())
     }
 
-    /// 游戏配置里的两个开关是权限表里的规则（ADR 059）：除了玩家谁经 `profiles.save` / `profiles.delete` 改它们，问之前就拒。
+    /// 只有玩家能做的，问之前就拒（[`player_only`]）。
     fn player_only(
         &self,
         caller: &kotone_core::catalog::Caller,
         tool: &str,
         args: &Value,
     ) -> Option<String> {
-        crate::plugins::game_library::host_tools::profile_player_only(caller, tool, args)
+        player_only(caller, tool, args)
     }
 
     /// 问玩家：她那张确认卡片，写明哪个外部 Agent（`companion::agent::ask_for_external_agent`）。

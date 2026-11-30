@@ -826,6 +826,8 @@ pub trait Host: Send + Sync {
         Err("这里不能改设置".to_string())
     }
     /// 用她现在的声音合成一句话（嘴，ADR 038 D3 第 7 条）：单声道 PCM 和采样率。系统语音合成不出 PCM，会报错。
+    /// 只在入口回调里能用（ADR 061 第 3 期：宿主调登记过的入口方法——现在是游戏语音的 `voice_chat.say`，当
+    /// `game_voice.say` 的方法——的那一次里），插件自己的后台、别的工具里调会被拒。
     fn synthesize(&self, text: &str) -> BoxFuture<'static, Result<(Vec<f32>, u32), String>> {
         let _ = text;
         Box::pin(async { Err("这里没有语音合成".to_string()) })
@@ -840,14 +842,15 @@ pub trait Host: Send + Sync {
     /// future 放完才结束，但调用方不用等它放完：工具里可以交给 [`Host::spawn`] 就返回（她常在同一步里接着用 `say`
     /// 说话，工具等着这一遍会和她的话互相等）。见 ADR 020 末尾实施记录、宿主的 `foundation::output::deliver::plugin_says`。
     ///
-    /// 这是地基的输出“说一句”（`say`，ADR 058 第 2 期：以前叫 `Host::speak`）在插件这一头的样子。宿主现在不查插件开关
-    /// （ADR 061 第 3 期再堵上）。
+    /// 这是地基的输出“说一句”（`say`，ADR 058 第 2 期：以前叫 `Host::speak`）在插件这一头的样子，调用方记成这个插件。
+    /// 插件关着时宿主拒绝（ADR 061 第 3 期）。
     fn say(&self, text: &str) -> BoxFuture<'static, Result<(), String>> {
         let _ = text;
         Box::pin(async { Err("这里没有语音".to_string()) })
     }
     /// 玩家在插件页面上点了按钮，等于玩家对她说了这句话：出现在聊天里，算玩家亲口说的（能交给后台，
-    /// ADR 030 第 2 节）。只在玩家操作页面时调（插件只在“只给页面用”的工具里调它）。
+    /// ADR 030 第 2 节）。只在“玩家刚在这个插件的页面上点了”的那一次页面调用里能用（ADR 061 第 3 期：宿主记下点击，
+    /// 3 秒内有效、用一次就没了），插件自己的后台、外部 Agent 或她调的工具里调会被拒。
     fn player_says(&self, text: &str) -> Result<(), String> {
         let _ = text;
         Err("这里不能替玩家说话".to_string())

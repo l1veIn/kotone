@@ -5,6 +5,7 @@
  */
 import type { PluginToolResult } from "../plugins";
 import { getSettings } from "./browserMock";
+import { NO_FRESH_CLICK, takeClick } from "./pageClicksMock";
 import type { InterpreterStatus } from "$plugins/interpreter/ui/interpreter";
 
 /** 她的耳朵现在在听的程序（预览开始时没在听）。 */
@@ -41,10 +42,13 @@ export async function interpreterCall(tool: string, args: Record<string, unknown
         content: { listening: [...listening], sessionListeners: listening.length ? [...listening] : null, recent,
           app: p.app, target: p.target, display: p.bubble ? "bubble" : "danmaku", targets: [...TARGETS] },
       };
+    // 替玩家对她说一句：和桌面端一样，只在玩家刚（3 秒内）在同传页面上点了的那一次里能用（ADR 061 第 3 期）
     case "interpreter.start":
+      if (!takeClick("interpreter")) throw new Error(NO_FRESH_CLICK);
       listening = [p.app || SAMPLE_GAME];
       return { content: { said: startText(p.app, p.target, p.bubble) } };
     case "interpreter.stop":
+      if (!takeClick("interpreter")) throw new Error(NO_FRESH_CLICK);
       listening = [];
       return { content: { said: STOP_TEXT } };
     case "interpreter.show": {

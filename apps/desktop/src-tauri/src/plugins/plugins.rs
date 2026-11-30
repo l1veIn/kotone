@@ -13,6 +13,7 @@ use crate::companion::{agent, assistant};
 use crate::foundation::hearing::app_audio as voice_listen;
 use crate::foundation::{attention, computer, game_chat, model_catalog, ocr_engines, settings_cmd};
 use crate::plugins::game_library::games;
+use crate::plugins::gate;
 
 use kotone_core::catalog::Caller;
 use kotone_core::games::Observation;
@@ -90,10 +91,16 @@ fn third_party_refusal(remote: bool, caller: &Caller) -> Option<&'static str> {
 
 /// 交给这个插件的宿主：第三方插件拿更窄的那一份（`remote_plugins::RemoteHost`）。**先看内置表**：内置插件
 /// 永远拿 `DesktopHost`（`mcp.json` 里写了同名的一项也一样，那一项不进插件表，见 `remote_plugins`）。
-fn host_for(app: &AppHandle, plugin: &Arc<dyn Plugin>, caller: &Caller) -> Arc<dyn Host> {
+/// `scope` 是这一次调用的范围（[`gate::CallScope`]）。
+fn host_for(
+    app: &AppHandle,
+    plugin: &Arc<dyn Plugin>,
+    caller: &Caller,
+    scope: gate::CallScope,
+) -> Arc<dyn Host> {
     let id = &plugin.manifest().id;
     if registry().iter().any(|p| Arc::ptr_eq(p, plugin)) || !super::remote_plugins::is_remote(id) {
-        DesktopHost::for_call(app, plugin, caller)
+        DesktopHost::for_call(app, plugin, caller, scope)
     } else {
         super::remote_plugins::host(app, id)
     }
@@ -178,6 +185,9 @@ pub struct DesktopHost {
     /// 这次是谁调了插件的工具（她、外部 Agent、玩家设下的热键和自动化）：插件经入口发到游戏时照谁的规矩、记成谁发的
     /// （[`Host::send_to_game`]）。插件自己的后台、页面调的、入口回头调插件的发法时是 None：不能发。
     speaker: Option<Caller>,
+    /// `say`、`synthesize`、`player_says` 放不放行（ADR 061 第 3 期，[`gate::HostGate`]）：插件自己的后台（启动时、
+    /// 设置变了、素材）那一份没有调用范围；调工具那一次的带着这一次的范围。
+    gate: gate::HostGate,
 }
 
 impl DesktopHost {
@@ -197,16 +207,23 @@ impl DesktopHost {
             id: plugin.manifest().id.clone(),
             manifest: plugin.manifest().clone(),
             speaker: None,
+            gate: gate::HostGate::background(plugin.manifest()),
         })
     }
 
-    /// 调插件工具时的宿主：记下是谁调的（[`speaker_of`]）。
-    fn for_call(app: &AppHandle, plugin: &Arc<dyn Plugin>, caller: &Caller) -> Arc<dyn Host> {
+    /// 调插件工具时的宿主：记下是谁调的（[`speaker_of`]）和这一次调用的范围。
+    fn for_call(
+        app: &AppHandle,
+        plugin: &Arc<dyn Plugin>,
+        caller: &Caller,
+        scope: gate::CallScope,
+    ) -> Arc<dyn Host> {
         Arc::new(Self {
             app: app.clone(),
             id: plugin.manifest().id.clone(),
             manifest: plugin.manifest().clone(),
             speaker: speaker_of(caller),
+            gate: gate::HostGate::for_call(plugin.manifest(), scope),
         })
     }
 }
@@ -479,7 +496,11 @@ impl Host for DesktopHost {
             != kotone_core::assistant::TtsEngine::System
     }
 
+    /// 用她的声音合成 PCM：只在入口回调里（ADR 061 第 3 期，[`gate::HostGate::synthesize`]）。
     fn synthesize(&self, text: &str) -> BoxFuture<'static, Result<(Vec<f32>, u32), String>> {
+        if let Err(refusal) = self.gate.synthesize() {
+            return Box::pin(async move { Err(refusal) });
+        }
         let app = self.app.clone();
         let text = text.to_string();
         Box::pin(async move {
@@ -492,18 +513,31 @@ impl Host for DesktopHost {
         })
     }
 
-    /// 说一句（`say`，ADR 058 第 2 期以前叫 `Host::speak`）：排地基唯一的说话队列（ADR 061 第 1 期），来源记这个插件。
-    /// 照旧不查插件开关（ADR 061 第 3 期堵上）。
+    /// 说一句（地基的 `say`，调用方 `Caller::Plugin{id}`；ADR 058 第 2 期以前叫 `Host::speak`）：插件关着就拒绝
+    /// （ADR 061 第 3 期，[`gate::HostGate::say`]：发起时查一次，排着时插件被关掉的轮到开口前再查一次、不念）；放行的排
+    /// 地基唯一的说话队列（ADR 061 第 1 期），来源记这个插件。
     fn say(&self, text: &str) -> BoxFuture<'static, Result<(), String>> {
+        if let Err(refusal) = self.gate.say(&settings(&self.app)) {
+            return Box::pin(async move { Err(refusal) });
+        }
         let app = self.app.clone();
-        let plugin = self.id.clone();
+        let caller = Caller::plugin(&self.id);
         let text = text.to_string();
+        let gate = self.gate.clone();
         Box::pin(async move {
-            crate::foundation::output::deliver::plugin_says(&app, &plugin, &text).await
+            let still = app.clone();
+            crate::foundation::output::deliver::plugin_says(&app, &caller, &text, move || {
+                gate.say(&settings(&still)).err()
+            })
+            .await
         })
     }
 
+    /// 替玩家对她说一句：只在玩家刚在这个插件的页面上点了的那一次页面调用里（ADR 061 第 3 期，
+    /// [`gate::HostGate::player_says`]）。
     fn player_says(&self, text: &str) -> Result<(), String> {
+        self.gate
+            .player_says(gate::page_clicks(), std::time::Instant::now())?;
         // 和在聊天窗口里打字一样（来源 chat：算玩家亲口说的，回复写在聊天里）
         agent::send(
             &self.app,
@@ -759,8 +793,10 @@ pub async fn call(
             "text": format!("「{}」插件关着（在左侧栏的「插件」里可以打开）", manifest.name),
         })));
     }
+    // 这一次调用的范围：调用结束（返回或被取消）`_end` 放掉，交出去的 Host 就拿不到这一次的放行了
+    let (scope, _end) = gate::CallScope::open(&manifest.id, tool, &caller);
     plugin
-        .call(host_for(app, &plugin, &caller), tool, arguments)
+        .call(host_for(app, &plugin, &caller, scope), tool, arguments)
         .await
 }
 

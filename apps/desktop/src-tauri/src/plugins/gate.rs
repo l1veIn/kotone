@@ -1,0 +1,220 @@
+//! 堵上插件绕过开关的口子（ADR 061 第 3 期）：宿主交给插件的三样“让她出声 / 替玩家开口”的本事什么时候放行。
+//!
+//! - `Host::say`：插件开着才放行（[`say_refusal`]）；放行的进地基唯一的说话队列，来源记 `Caller::Plugin{id}`。
+//! - `Host::synthesize`：只在入口回调里（[`ENTRY_METHODS`] 登记过的方法正被调用的那一次，[`synthesize_refusal`]）。
+//! - `Host::player_says`：只在“玩家刚在这个插件的页面上点了”的那一次页面调用里（[`PageClicks`]：宿主记下点击，3 秒内
+//!   有效、用一次就没了，[`player_says_refusal`]）。
+//!
+//! “那一次调用”是 [`CallScope`]：宿主每调一次插件的工具单独做一份 Host，带着这次调用的范围；调用一结束（返回或被取消）
+//! 范围就失效，插件把这份 Host 留给后台任务也用不上。插件自己的后台（启动时那份 Host）没有范围，一律拒绝。
+//! 这三个方法在 ADR 068 所有插件重做完以后从桥上消失。
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use kotone_core::catalog::Caller;
+
+/// 玩家在插件页面上点的那一下，多久以内算“刚点了”。
+pub const CLICK_VALID_FOR: Duration = Duration::from_secs(3);
+
+/// 一个入口的一个方法：哪个插件的哪个工具。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryMethod {
+    /// 入口（能力目录里的名字，ADR 061“入口和方法”）。
+    pub entry: &'static str,
+    pub plugin: &'static str,
+    pub tool: &'static str,
+}
+
+/// 登记过的入口方法。第 3 期先用游戏语音插件的 `voice_chat.say` 当 `game_voice.say` 的方法（现在她、外部 Agent、热键、
+/// 页面都直接调它）；第 4 期把方法登记（入口 + 游戏 + 场景）正式立起来以后从那里取。
+pub const ENTRY_METHODS: &[EntryMethod] = &[EntryMethod {
+    entry: "game_voice.say",
+    plugin: "game-voice",
+    tool: "voice_chat.say",
+}];
+
+/// 这个插件的这个工具是哪个入口的方法（不是就 None）。
+pub fn entry_of(plugin: &str, tool: &str) -> Option<&'static str> {
+    ENTRY_METHODS
+        .iter()
+        .find(|m| m.plugin == plugin && m.tool == tool)
+        .map(|m| m.entry)
+}
+
+/// 玩家在插件页面上的点击（界面在插件页面上点一下就经 `plugin_page_clicked` 记一笔）。每个插件只记最近一次；
+/// [`PageClicks::take`] 用掉它。
+#[derive(Debug, Default)]
+pub struct PageClicks(Mutex<HashMap<String, Instant>>);
+
+impl PageClicks {
+    pub fn record(&self, plugin: &str, at: Instant) {
+        self.0.lock().unwrap().insert(plugin.to_string(), at);
+    }
+
+    /// 用掉这个插件最近一次点击：3 秒以内的算数（用过、过期的都清掉）。
+    pub fn take(&self, plugin: &str, now: Instant) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .remove(plugin)
+            .is_some_and(|at| now.saturating_duration_since(at) <= CLICK_VALID_FOR)
+    }
+}
+
+/// 全 Kotone 一份。
+pub fn page_clicks() -> &'static PageClicks {
+    static CLICKS: OnceLock<PageClicks> = OnceLock::new();
+    CLICKS.get_or_init(PageClicks::default)
+}
+
+/// 一次插件工具调用的范围（交给这次调用的那份 Host 带着）。
+#[derive(Debug, Clone)]
+pub struct CallScope {
+    /// 是这个插件自己的页面调的（`Caller::Plugin{id}` 是它自己）。
+    page: bool,
+    /// 调的是哪个入口的方法。
+    entry: Option<&'static str>,
+    live: Arc<AtomicBool>,
+}
+
+/// 调用结束：放掉它（返回、出错、被取消都会放掉）范围就失效。
+#[derive(Debug)]
+pub struct CallEnd(Arc<AtomicBool>);
+
+impl Drop for CallEnd {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+impl CallScope {
+    /// `caller` 调 `plugin` 的 `tool` 这一次。
+    pub fn open(plugin: &str, tool: &str, caller: &Caller) -> (Self, CallEnd) {
+        let live = Arc::new(AtomicBool::new(true));
+        let scope = Self {
+            page: matches!(caller, Caller::Plugin { id } if id == plugin),
+            entry: entry_of(plugin, tool),
+            live: live.clone(),
+        };
+        (scope, CallEnd(live))
+    }
+
+    fn live(&self) -> bool {
+        self.live.load(Ordering::SeqCst)
+    }
+}
+
+/// `Host::say`：插件关着就拒绝。
+pub fn say_refusal(enabled: bool, name: &str) -> Option<String> {
+    (!enabled).then(|| format!("「{name}」插件关着，不能让她说话"))
+}
+
+/// `Host::synthesize`：只在入口回调（登记过的入口方法正被调用）里放行。
+pub fn synthesize_refusal(scope: Option<&CallScope>) -> Option<&'static str> {
+    match scope {
+        Some(scope) if scope.live() && scope.entry.is_some() => None,
+        _ => Some("只有在入口回调里（例如 game_voice.say 的方法）才能用她的声音合成"),
+    }
+}
+
+/// `Host::player_says`：只在玩家刚（3 秒内）在这个插件的页面上点了、页面调的那一次里放行；放行就用掉这次点击。
+pub fn player_says_refusal(
+    scope: Option<&CallScope>,
+    plugin: &str,
+    clicks: &PageClicks,
+    now: Instant,
+) -> Option<&'static str> {
+    match scope {
+        Some(scope) if scope.live() && scope.page => (!clicks.take(plugin, now))
+            .then_some("玩家没有刚在这个插件的页面上点过，不能替玩家说话"),
+        _ => Some("只有玩家在这个插件的页面上点了，那一次才能替玩家说话"),
+    }
+}
+
+/// 只在玩家在插件页面上点了时才能调的工具（宿主标记，ADR 061 第 3 期）：它们替玩家对她说一句（`Host::player_says`），
+/// 别人（外部 Agent、她、热键、自动化）调了一定被拒。工具服务在问玩家之前就拒（[`click_only_refusal`]），免得弹一张
+/// 权限卡片、玩家点了允许再失败。
+pub const PLAYER_CLICK_ONLY: &[(&str, &str)] = &[
+    ("interpreter", "interpreter.start"),
+    ("interpreter", "interpreter.stop"),
+];
+
+/// `caller` 调 `tool` 一定会被拒的原因：`tool` 是 [`PLAYER_CLICK_ONLY`] 里的、`caller` 又不是那个插件自己的页面。
+pub fn click_only_refusal(caller: &Caller, tool: &str) -> Option<String> {
+    let (plugin, _) = PLAYER_CLICK_ONLY.iter().find(|(_, t)| *t == tool)?;
+    if matches!(caller, Caller::Plugin { id } if id == plugin) {
+        return None;
+    }
+    let name = super::plugins::registry()
+        .iter()
+        .find(|p| p.manifest().id == *plugin)
+        .map_or(plugin.to_string(), |p| p.manifest().name.clone());
+    Some(format!(
+        "{tool} 是「{name}」页面上的按钮，替玩家对她说一句，只在玩家自己在那个页面上点了时能用；别人调不了，请让玩家在 Kotone 里点"
+    ))
+}
+
+/// 宿主交给一个插件的那一份里管放行的部分：`DesktopHost` 带着它，`say` / `synthesize` / `player_says` 先问它（拒绝时它记日志）。
+/// 两种来历和 `DesktopHost` 的两个构造一一对应：插件自己的后台（[`HostGate::background`]）、调插件工具的那一次
+/// （[`HostGate::for_call`]）。
+#[derive(Clone)]
+pub struct HostGate {
+    manifest: kotone_plugin_api::Manifest,
+    call: Option<CallScope>,
+}
+
+impl HostGate {
+    /// 插件自己的后台（启动时、设置变了、素材）那一份：没有调用范围。
+    pub fn background(manifest: &kotone_plugin_api::Manifest) -> Self {
+        Self {
+            manifest: manifest.clone(),
+            call: None,
+        }
+    }
+
+    /// 调插件工具那一次的那一份。
+    pub fn for_call(manifest: &kotone_plugin_api::Manifest, scope: CallScope) -> Self {
+        Self {
+            manifest: manifest.clone(),
+            call: Some(scope),
+        }
+    }
+
+    fn refused(&self, what: &str, refusal: String) -> Result<(), String> {
+        kotone_core::log::log(&format!(
+            "插件 {} 要{what}，没给（{refusal}）",
+            self.manifest.id
+        ));
+        Err(refusal)
+    }
+
+    /// `Host::say`：照现在的设置，插件开着才放行（发起时、轮到开口前各问一次）。
+    pub fn say(&self, settings: &kotone_core::settings::Settings) -> Result<(), String> {
+        match say_refusal(self.manifest.enabled_in(settings), &self.manifest.name) {
+            Some(refusal) => self.refused("说一句", refusal),
+            None => Ok(()),
+        }
+    }
+
+    /// `Host::synthesize`。
+    pub fn synthesize(&self) -> Result<(), String> {
+        match synthesize_refusal(self.call.as_ref()) {
+            Some(refusal) => self.refused("合成她的声音", refusal.to_string()),
+            None => Ok(()),
+        }
+    }
+
+    /// `Host::player_says`：放行就用掉 `clicks` 里这个插件的那次点击。
+    pub fn player_says(&self, clicks: &PageClicks, now: Instant) -> Result<(), String> {
+        match player_says_refusal(self.call.as_ref(), &self.manifest.id, clicks, now) {
+            Some(refusal) => self.refused("替玩家说话", refusal.to_string()),
+            None => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

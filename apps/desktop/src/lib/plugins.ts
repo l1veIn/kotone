@@ -10,6 +10,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { writable, type Readable } from "svelte/store";
 import { isTauri, updateSettings } from "./ipc";
 import type { Settings } from "./ipc/contracts";
+import * as pageClicksMock from "./ipc/pageClicksMock";
 import * as pluginsMock from "./ipc/pluginsMock";
 import * as messages from "./paraglide/messages.js";
 import { m } from "./paraglide/messages.js";
@@ -146,10 +147,39 @@ export async function listPlugins(): Promise<PluginInfo[]> {
   return list;
 }
 
-/** 插件页面调本插件的工具（只给页面用的也能调）。 */
+/** 插件页面调本插件的工具（只给页面用的也能调）。等刚才那次点击记下了再发（[`notePluginClick`]）。 */
 export async function pluginCall(plugin: string, tool: string, args: Record<string, unknown> = {}): Promise<PluginToolResult> {
   if (!isTauri) return pluginsMock.pluginCall(plugin, tool, args);
+  await clickNoted;
   return invoke<PluginToolResult>("plugin_call", { plugin, tool, arguments: args });
+}
+
+/** 最近一次“玩家在插件页面上点了”有没有记下（记下以后再发页面调用，免得调用先到）。 */
+let clickNoted: Promise<unknown> = Promise.resolve();
+
+/** 玩家在这个插件的页面上点了一下（ADR 061 第 3 期）：告诉宿主记下，3 秒内这个插件的页面调用里能替玩家对她说一句
+ * （`Host::player_says`，例如同传页面的“开始”），用一次就没了。插件自己的后台拿不到。 */
+export function notePluginClick(plugin: string | undefined): void {
+  if (!plugin) return;
+  // 浏览器预览：照样记一笔（ipc/pageClicksMock.ts），同传的开始 / 停止和桌面端一样要有这次点击
+  if (!isTauri) return pageClicksMock.noteClick(plugin);
+  clickNoted = Promise.resolve()
+    .then(() => invoke("plugin_page_clicked", { plugin }))
+    .catch(() => {});
+}
+
+/** 挂在插件页面的外框上（`use:pluginClicks={id}`）：页面里的点击（鼠标、回车 / 空格按按钮）在捕获阶段先记下。
+ * 只认玩家真的点的（`isTrusted`），脚本 `element.click()` 出来的不算。 */
+export function pluginClicks(node: HTMLElement, plugin: string | undefined) {
+  let current = plugin;
+  const note = (event: Event) => {
+    if (event.isTrusted) notePluginClick(current);
+  };
+  node.addEventListener("click", note, true);
+  return {
+    update(next: string | undefined) { current = next; },
+    destroy() { node.removeEventListener("click", note, true); },
+  };
 }
 
 /** 取消订阅（插件的页面在 apps/desktop 外面，用这个名字，不直接引 Tauri 的包）。 */

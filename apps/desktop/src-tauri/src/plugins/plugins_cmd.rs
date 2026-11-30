@@ -30,6 +30,18 @@ pub async fn plugin_call(
     serde_json::to_value(result).map_err(|e| e.to_string())
 }
 
+/// 玩家刚在这个插件的页面上点了一下（界面在插件页面上点击时发，ADR 061 第 3 期）：宿主记下，3 秒内这个插件的页面调用里
+/// 能替玩家对她说一句（`Host::player_says`，用一次就没了，[`super::gate`]）。只记内置插件（第三方插件拿不到 `player_says`）。
+#[tauri::command]
+pub fn plugin_page_clicked(plugin: String) {
+    if super::plugins::registry()
+        .iter()
+        .any(|p| p.manifest().id == plugin)
+    {
+        super::gate::page_clicks().record(&plugin, std::time::Instant::now());
+    }
+}
+
 /// App 读自己插件的资源（MCP Apps 的 `resources/read`，桥转过来）：`contents` 的一项。`plugin` 是宿主按 iframe
 /// 绑定的插件（不是页面说的），别的插件的资源不给。
 #[tauri::command]

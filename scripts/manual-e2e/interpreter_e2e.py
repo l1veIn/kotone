@@ -241,6 +241,9 @@ def main():
         call("settings.update", {"patch": {"plugins": {"interpreter": {"settings": {"app": SPEAKER, "target": "中文"}}}}})
 
         def page(tool):
+            # 点按钮时界面先记下这次点击（ADR 061 第 3 期：player_says 只在玩家刚点了的那一次页面调用里放行）
+            if tool in ("interpreter.start", "interpreter.stop"):
+                invoke("plugin_page_clicked", {"plugin": "interpreter"})
             r = invoke("plugin_call", {"plugin": "interpreter", "tool": tool, "arguments": {}})
             return (r.get("ok") or {}).get("content") or r
         said = page("interpreter.start").get("said", "")

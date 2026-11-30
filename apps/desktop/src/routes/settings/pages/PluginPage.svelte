@@ -14,7 +14,7 @@
   import { ChevronLeft, Info, Settings2, ShieldAlert } from "@lucide/svelte";
   import { errText, settingsStore, toast } from "$lib/stores/ui";
   import { openTarget } from "$lib/stores/navigation";
-  import { hasRiskNotes, listPlugins, pluginName, pluginsStore, riskUnseen, riskyOn, thirdPartyRisk } from "$lib/plugins";
+  import { hasRiskNotes, listPlugins, pluginClicks, pluginName, pluginsStore, riskUnseen, riskyOn, thirdPartyRisk } from "$lib/plugins";
   import { PLUGIN_UI } from "$lib/pluginUi";
   import PluginPushes from "$lib/components/plugins/PluginPushes.svelte";
   import PluginRiskDialog from "$lib/components/plugins/PluginRiskDialog.svelte";
@@ -105,7 +105,8 @@
   <!-- App 的位置：插件自己的界面，宿主不加边距、标题、样式 -->
   <div class="relative min-h-0 flex-1" data-testid="plugin-app">
     {#if plugin && Page}
-      <div class:hidden={showSettings} class="min-h-full">
+      <!-- 玩家在 App 里点了：宿主记下（ADR 061 第 3 期，只有这之后的那一次页面调用能替玩家对她说话） -->
+      <div class:hidden={showSettings} class="min-h-full" use:pluginClicks={id}>
         <Page {plugin} {open} openSettings={hasSettings ? openSettings : undefined} />
       </div>
       {#if showSettings && hasSettings}

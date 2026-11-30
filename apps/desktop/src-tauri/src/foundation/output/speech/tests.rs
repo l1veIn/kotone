@@ -34,7 +34,8 @@ fn runtime_for(_speaker: &Arc<PlayingSpeaker>) -> Arc<SpeechRuntime> {
     SpeechRuntime::new(SpeechQueueConfig::default())
 }
 
-/// 插件说一句（和 `DesktopHost::say` 走同一个函数：别人的话，能合并）。
+/// 别人说一句、由队列念（`SpeechRuntime::say`；`plugin()` 是能合并的别人的话，像推送的语音）。插件 `Host::say` 的那一句
+/// 不合并、轮到前再查开关，见 `a_queued_plugin_line_is_withdrawn_when_the_plugin_is_switched_off`。
 fn says(
     runtime: &Arc<SpeechRuntime>,
     speaker: &Arc<PlayingSpeaker>,
@@ -373,6 +374,65 @@ async fn capture_prevents_voice_admission_without_stopping_visual_output() {
     assert!(result.unwrap_err().contains("录音已开始"));
     assert_eq!(speaker.spoken.load(Ordering::SeqCst), 0);
     assert!(output.run_if_active(|| "visual fallback").is_some());
+}
+
+// ---------- ADR 061 第 3 期：插件的话排着时插件被关掉 ----------
+
+/// 插件 `Host::say` 的话排在别人后面时插件被关掉了：轮到开口前再查一次（`say_unless`），不念、不改弹幕；插件开着时照念。
+/// 插件的话不合并（合并进别人领头的那句就问不到它了）。
+#[tokio::test]
+async fn a_queued_plugin_line_is_withdrawn_when_the_plugin_is_switched_off() {
+    use crate::foundation::output::deliver::plugin_offer;
+    use kotone_core::catalog::Caller;
+    let caller = Caller::plugin("game-voice");
+    let offer = plugin_offer(&caller, "我去拿龙了");
+    assert!(!offer.mergeable, "插件的话不和别人的合并");
+    assert_eq!(offer.source, "插件 · game-voice");
+
+    let speaker = Arc::new(PlayingSpeaker::default());
+    let runtime = runtime_for(&speaker);
+    // 别人正在念，插件的话排着
+    let first = says(
+        &runtime,
+        &speaker,
+        Offer::others("自动化 · 报时", "十点了", 1),
+    );
+    eventually("别人那句开始放", || speaker.started() == 1).await;
+    let plugin_on = Arc::new(AtomicBool::new(true));
+    let queued = {
+        let (runtime, speaker) = (runtime.clone(), speaker.clone() as Arc<dyn SpeechOutput>);
+        let on = plugin_on.clone();
+        tokio::spawn(async move {
+            runtime
+                .say_unless(
+                    offer,
+                    speaker,
+                    request("我去拿龙了"),
+                    |_| {},
+                    move || {
+                        (!on.load(Ordering::SeqCst)).then(|| "「游戏语音」插件关着".to_string())
+                    },
+                )
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    plugin_on.store(false, Ordering::SeqCst); // 排着时玩家关了插件
+    speaker.release();
+    assert_eq!(first.await.unwrap().result, Ok(()));
+    let said = queued.await.unwrap();
+    assert_eq!(
+        said.result,
+        Err(Unspoken::Withdrawn("「游戏语音」插件关着".into()))
+    );
+    assert!(!said.result.unwrap_err().falls_back(), "不改弹幕");
+    assert_eq!(speaker.texts(), ["十点了"], "插件的话没念");
+    assert!(!runtime.busy(), "撤回的那一轮让出来了");
+
+    // 插件开着：照念
+    let on = says(&runtime, &speaker, plugin_offer(&caller, "我去拿龙了"));
+    assert_eq!(on.await.unwrap().result, Ok(()));
+    assert_eq!(speaker.texts(), ["十点了", "我去拿龙了"]);
 }
 
 // ---------- ADR 061：打断、她的话、唤醒应答、合并、停下 ----------
