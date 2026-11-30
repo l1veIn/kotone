@@ -167,6 +167,9 @@ pub fn run() {
             if let Err(e) = profile::ensure_builtin() {
                 eprintln!("[kotone] 内置 profile 落盘失败: {e}");
             }
+            // 权限表（ADR 059）：第一次从原来的地方导入（她的权限、两个开关、browser-sites.json，旧文件不删），以后照原来的
+            // 地方刷新她的权限和两个开关（界面第 3 期才挪到「设置 → 权限」）
+            kotone_core::permissions::store::current(&settings.agent.permissions, &profile::list());
 
             // silero VAD 模型随二进制打包，首次启动解压到模型目录；
             // 失败仅记日志不阻断启动（one-shot 判停缺失时 begin 会报清晰错误）

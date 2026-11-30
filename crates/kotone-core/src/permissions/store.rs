@@ -1,0 +1,203 @@
+//! 权限表存在哪（ADR 059 第 1 期）：`<KOTONE_HOME>/permissions.json`。
+//!
+//! - **读旧的、写新的、旧文件不删**：新表文件没有（或读不懂）时，从原来的地方导入——她的权限（config.json 的
+//!   `agent.permissions`，第三方插件工具的“总是允许”就是里面的一条“允许”）、游戏配置的“允许自动化输入”“让她操作”、
+//!   浏览器同意过的网站（`browser-sites.json`）——写成新表；原来的文件一个都不删、不改。
+//! - 第 1 期界面还在原来的地方改她的权限和两个开关（第 3 期挪到「设置 → 权限」）：每次取表（[`current`]）都照原来的地方
+//!   刷新这两部分，变了就写回新表；所以这两部分在新表里是一份跟着走的副本。
+//! - 同意过的网站只记在新表里（[`approve_site`]）：旧的 `browser-sites.json` 只在第一次导入时读，以后不再写。
+//! - 0.2.0 升级时恢复默认是 ADR 072 的事，不在这里。
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde_json::Value;
+
+use super::{Policy, ScopedTable, Table};
+use crate::profile::GameProfile;
+
+/// 新表的文件名。
+pub const FILE: &str = "permissions.json";
+
+/// 旧的“浏览器同意过的网站”（ADR 031，`{"sites": [...]}`）：第一次导入时读，留着不删。
+pub const OLD_SITES_FILE: &str = "browser-sites.json";
+
+/// 每个目录最后一次写进文件的表（不重复写）。
+static WRITTEN: Mutex<BTreeMap<PathBuf, Table>> = Mutex::new(BTreeMap::new());
+
+pub fn path() -> PathBuf {
+    path_in(&crate::settings::kotone_dir())
+}
+
+fn path_in(dir: &Path) -> PathBuf {
+    dir.join(FILE)
+}
+
+/// 从原来的地方导入（读旧的）：她的权限、游戏配置的两个开关、旧的同意过的网站。
+pub fn import(companion: &Policy, profiles: &[GameProfile], old_sites: &Path) -> ScopedTable {
+    Table::with_companion(companion.clone())
+        .with_sites(read_old_sites(old_sites))
+        .with_games(profiles)
+}
+
+fn read_old_sites(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|v| {
+            v.get("sites").and_then(Value::as_array).map(|sites| {
+                sites
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+}
+
+/// 她的权限现在存在哪：这个目录的 config.json 的 `agent.permissions`（只读，不像 `settings::load` 那样没有就生成配置）。
+fn read_old_companion(dir: &Path) -> Policy {
+    std::fs::read_to_string(dir.join("config.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|v| v.get("agent")?.get("permissions").cloned())
+        .and_then(|p| serde_json::from_value(p).ok())
+        .unwrap_or_default()
+}
+
+/// 读这个目录的新表（按游戏的规则是上次写进去的）；没有或读不懂就从旧的位置导入（`companion` 是她这一刻的权限，没给就读
+/// config.json），写成新表。读不懂的旧表先改名成 `permissions.json.bad`（已经有了就 `.bad.1`、`.bad.2`……），不覆盖。
+pub fn load_in(dir: &Path, companion: Option<&Policy>, profiles: &[GameProfile]) -> ScopedTable {
+    let mut written = WRITTEN.lock().unwrap();
+    ScopedTable(read_or_import(&mut written, dir, companion, profiles))
+}
+
+fn read_or_import(
+    written: &mut BTreeMap<PathBuf, Table>,
+    dir: &Path,
+    companion: Option<&Policy>,
+    profiles: &[GameProfile],
+) -> Table {
+    let path = path_in(dir);
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        match serde_json::from_str::<Table>(&text) {
+            Ok(table) => {
+                written.insert(dir.to_path_buf(), table.clone());
+                return table;
+            }
+            Err(e) => set_aside(&path, &e.to_string()),
+        }
+    }
+    let companion = companion
+        .cloned()
+        .unwrap_or_else(|| read_old_companion(dir));
+    let table = import(&companion, profiles, &dir.join(OLD_SITES_FILE)).into_table();
+    // 文件没了或刚改了名：不管上次写过什么，都写一份
+    written.remove(dir);
+    write(written, dir, &table);
+    table
+}
+
+/// 读不懂的新表留一份（改名成 `.bad`，已经有了就加序号），再从旧的位置重新导入。
+fn set_aside(path: &Path, why: &str) {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(FILE);
+    let target = (0..)
+        .map(|n| match n {
+            0 => path.with_file_name(format!("{name}.bad")),
+            n => path.with_file_name(format!("{name}.bad.{n}")),
+        })
+        .find(|p| !p.exists())
+        .expect("总有一个没用过的名字");
+    match std::fs::rename(path, &target) {
+        Ok(()) => crate::log::log(&format!(
+            "permissions: 权限表读不懂（{why}），留在 {}，从原来的地方重新导入",
+            target.display()
+        )),
+        Err(e) => crate::log::log(&format!(
+            "permissions: 权限表读不懂（{why}），也没能改名留下（{e}），从原来的地方重新导入"
+        )),
+    }
+}
+
+/// 写进新表（先写临时文件再改名），和上次写的一样就不写。写不进去只记日志：判断照内存里的走。
+fn write(written: &mut BTreeMap<PathBuf, Table>, dir: &Path, table: &Table) {
+    if written.get(dir) == Some(table) {
+        return;
+    }
+    let path = path_in(dir);
+    let result = (|| -> Result<(), String> {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let text = serde_json::to_string_pretty(table).map_err(|e| e.to_string())?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(()) => {
+            written.insert(dir.to_path_buf(), table.clone());
+        }
+        Err(e) => crate::log::log(&format!(
+            "permissions: 写不进权限表 {}：{e}",
+            path.display()
+        )),
+    }
+}
+
+/// 在这个目录的表上改一下（读、改、写在同一把锁里，不会把同时同意的网站冲掉），再装上这一刻游戏配置的规则。
+/// `companion`：新表还没有时导入用的她的权限（没给就读 config.json）。
+fn update_in(
+    dir: &Path,
+    companion: Option<&Policy>,
+    profiles: &[GameProfile],
+    change: impl FnOnce(&mut Table),
+) -> ScopedTable {
+    let mut written = WRITTEN.lock().unwrap();
+    let mut table = match written.get(dir) {
+        Some(table) => table.clone(),
+        None => read_or_import(&mut written, dir, companion, profiles),
+    };
+    change(&mut table);
+    let scoped = table.with_games(profiles);
+    write(&mut written, dir, &scoped);
+    scoped
+}
+
+/// 这个目录的表：新表（第一次从旧的导入），她的权限和两个开关照原来的地方刷新（第 1 期界面还在那里改），变了写回新表。
+pub fn current_in(dir: &Path, companion: &Policy, profiles: &[GameProfile]) -> ScopedTable {
+    update_in(dir, Some(companion), profiles, |table| {
+        table.companion = companion.clone();
+    })
+}
+
+/// 带范围规则的表：`companion` 是她这一刻的权限（设置里的），`profiles` 是这一刻的游戏配置。
+pub fn current(companion: &Policy, profiles: &[GameProfile]) -> ScopedTable {
+    current_in(&crate::settings::kotone_dir(), companion, profiles)
+}
+
+/// 照存着的她那一行（设置保存时刷新，[`sync_companion`]）和这一刻的游戏配置（地基自己的检查：真按之前、浏览器第一次打开
+/// 某个网站）。
+pub fn table() -> ScopedTable {
+    let profiles = crate::profile::list();
+    update_in(&crate::settings::kotone_dir(), None, &profiles, |_| {})
+}
+
+/// 她的权限在设置里改了（第 1 期界面还在原来的地方改）：写回新表。
+pub fn sync_companion(companion: &Policy) {
+    current(companion, &crate::profile::list());
+}
+
+/// 同意一个网站（玩家自己打开的、她问过玩家同意的）：只记在新表里。
+pub fn approve_site(site: &str) {
+    approve_site_in(
+        &crate::settings::kotone_dir(),
+        site,
+        &crate::profile::list(),
+    );
+}
+
+/// [`approve_site`]，记在这个目录的新表里（测试用临时目录）。
+pub fn approve_site_in(dir: &Path, site: &str, profiles: &[GameProfile]) {
+    update_in(dir, None, profiles, |table| table.approve_site(site));
+}

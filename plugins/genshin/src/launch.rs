@@ -188,8 +188,21 @@ pub fn args(request: &Request) -> Vec<String> {
 
 /// 原神允不允许自动化输入（游戏配置的开关；找不到原神的配置时和本体一样算允许，`game_tools::check_input`）。
 pub fn automation_allowed(profiles: &[GameProfile]) -> Result<(), String> {
+    use kotone_core::permissions::{Decision, Request, Scope, Table};
+    // 照权限表这个游戏的规则（`game:<id>` 的“允许自动化输入”，ADR 059）：BetterGI 是插件带的外部程序，替你按键
+    let table = Table::default().with_games(profiles);
+    let genshin = kotone_core::catalog::Caller::plugin("genshin");
     let blocked = GAME_PROCESSES.iter().find_map(|exe| {
-        kotone_core::profile::find_by_process(profiles, exe).filter(|p| !p.allow_automation_input)
+        kotone_core::profile::find_by_process(profiles, exe).filter(|p| {
+            matches!(
+                table.decide(
+                    &genshin,
+                    &Request::program_builtin(),
+                    Some(&Scope::game(&p.id))
+                ),
+                Decision::Deny { .. }
+            )
+        })
     });
     match blocked {
         Some(game) => Err(format!(

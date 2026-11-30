@@ -65,8 +65,24 @@ struct FakeBuiltin {
 }
 
 impl BuiltinHost for FakeBuiltin {
-    fn preapproved(&self, tool: &str, _arguments: &Value) -> bool {
-        self.preapproved.lock().unwrap().iter().any(|t| t == tool)
+    /// 列在 `preapproved` 里的工具落在一个“让她操作：一直允许”的游戏里（权限表 `game:fake`，ADR 059）。
+    fn scope(&self, tool: &str, _arguments: &Value) -> Option<crate::permissions::Scope> {
+        self.preapproved
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == tool)
+            .then(|| crate::permissions::Scope::game("fake"))
+    }
+
+    fn scoped_table(&self, table: &crate::permissions::Table) -> crate::permissions::ScopedTable {
+        table.clone().with_games(&[]).with_game(
+            "fake",
+            kotone_core::permissions::GameRules {
+                act: Rule::Allow,
+                ..Default::default()
+            },
+        )
     }
 
     fn move_to_background(&self, moved: &crate::background::Moved) -> Result<String, String> {
@@ -632,27 +648,24 @@ fn default_rules_follow_side_effects() {
 /// 工具后来多了副作用要重新确认；禁止、只读模式不能跑。能绑的只有工具服务、插件、本体 ToolSpec 的工具。
 #[test]
 fn hotkeys_ask_once_when_bound() {
-    use crate::permissions::{binding_decision, BindingDecision};
+    use crate::permissions::{hotkey_standing, Standing};
     let f = fixture(Policy::default(), Answer::Deny);
     let policy = Policy::default();
     let decide = |name: &str, args: Value, confirmed: Option<&[&str]>| {
-        binding_decision(&policy, entry(&f, name), &args, confirmed)
+        hotkey_standing(&policy, entry(&f, name), &args, confirmed)
     };
     // 只读的、默认允许的（发到游戏、运行已保存的自动化）不问
-    assert_eq!(
-        decide("settings.get", json!({}), None),
-        BindingDecision::Run
-    );
+    assert_eq!(decide("settings.get", json!({}), None), Standing::Run);
     assert_eq!(
         decide("game_chat.send", json!({"text": "gg"}), None),
-        BindingDecision::Run
+        Standing::Run
     );
     assert_eq!(
         decide("automation.run", json!({"id": "auto-1"}), None),
-        BindingDecision::Run
+        Standing::Run
     );
     // 要问的：没确认 → 要确认（原因是会做什么）；确认过（当时的副作用都在）→ 跑
-    let BindingDecision::Confirm { reason } = decide("settings.update", json!({}), None) else {
+    let Standing::Confirm { reason } = decide("settings.update", json!({}), None) else {
         panic!("改设置要确认");
     };
     assert_eq!(reason, "会修改设置");
@@ -663,19 +676,19 @@ fn hotkeys_ask_once_when_bound() {
         .collect();
     assert_eq!(
         decide("settings.update", json!({}), Some(&effects)),
-        BindingDecision::Run
+        Standing::Run
     );
     // AI 写的程序也一样（参数变了要重新确认由存法保证）
     assert!(matches!(
         decide("automation.run", json!({"source": "key('Q')"}), None),
-        BindingDecision::Confirm { .. }
+        Standing::Confirm { .. }
     ));
     // 工具后来多了副作用：确认过的不够了，要重新确认（照浏览器扩展更新多要权限时先停用）
     let mut updated = entry(&f, "settings.update").clone();
     updated.side_effects.push("launches-rockets".into());
     assert!(matches!(
-        binding_decision(&policy, &updated, &json!({}), Some(&effects)),
-        BindingDecision::Confirm { .. }
+        hotkey_standing(&policy, &updated, &json!({}), Some(&effects)),
+        Standing::Confirm { .. }
     ));
     // 玩家设成禁止、只读模式：不能跑；设成“每次询问”：绑的时候问一次就够（按键时没法问）
     let mut rules = Policy::default();
@@ -687,24 +700,24 @@ fn hotkeys_ask_once_when_bound() {
         .insert("settings.get".into(), crate::permissions::Rule::Ask);
     let chat = entry(&f, "game_chat.send");
     assert!(matches!(
-        binding_decision(&rules, chat, &json!({}), Some(&["input"])),
-        BindingDecision::Refused { .. }
+        hotkey_standing(&rules, chat, &json!({}), Some(&["input"])),
+        Standing::Refused { .. }
     ));
     assert!(matches!(
-        binding_decision(&rules, entry(&f, "settings.get"), &json!({}), None),
-        BindingDecision::Confirm { .. }
+        hotkey_standing(&rules, entry(&f, "settings.get"), &json!({}), None),
+        Standing::Confirm { .. }
     ));
     assert_eq!(
-        binding_decision(&rules, entry(&f, "settings.get"), &json!({}), Some(&[])),
-        BindingDecision::Run
+        hotkey_standing(&rules, entry(&f, "settings.get"), &json!({}), Some(&[])),
+        Standing::Run
     );
     let read_only = Policy {
         mode: Mode::ReadOnly,
         ..Default::default()
     };
     assert!(matches!(
-        binding_decision(&read_only, chat, &json!({}), None),
-        BindingDecision::Refused { .. }
+        hotkey_standing(&read_only, chat, &json!({}), None),
+        Standing::Refused { .. }
     ));
     // 能绑的
     assert!(entry(&f, "settings.get").bindable() && chat.bindable());
@@ -810,32 +823,31 @@ fn programs_can_call_what_hotkeys_can_bind_minus_three_kinds() {
 /// 禁止、只读模式下有副作用的不能调。
 #[test]
 fn program_tool_calls_use_the_hotkey_decision_and_confirmations_on_the_automation() {
-    use crate::permissions::{program_decision, BindingDecision};
+    use crate::permissions::{program_standing, Standing};
     let catalog = program_catalog(&[]);
     let get = |name: &str| catalog.get(name).unwrap();
     let policy = Policy::default();
     // 放歌（plays-media）默认允许：保存的、临时的都直接调
     assert_eq!(
-        program_decision(&policy, get("music"), None, true),
-        BindingDecision::Run
+        program_standing(&policy, get("music"), None, true),
+        Standing::Run
     );
     assert_eq!(
-        program_decision(&policy, get("music"), None, false),
-        BindingDecision::Run
+        program_standing(&policy, get("music"), None, false),
+        Standing::Run
     );
     // 改设置要问：没确认 → 等你确认；确认过 → 调；临时程序 → 不能调（确认了也不算）
     let update = get("settings.update");
     let effects: Vec<&str> = update.side_effects.iter().map(String::as_str).collect();
-    let BindingDecision::Confirm { reason } = program_decision(&policy, update, None, true) else {
+    let Standing::Confirm { reason } = program_standing(&policy, update, None, true) else {
         panic!("改设置要确认");
     };
     assert_eq!(reason, "会修改设置");
     assert_eq!(
-        program_decision(&policy, update, Some(&effects), true),
-        BindingDecision::Run
+        program_standing(&policy, update, Some(&effects), true),
+        Standing::Run
     );
-    let BindingDecision::Refused { reason } =
-        program_decision(&policy, update, Some(&effects), false)
+    let Standing::Refused { reason } = program_standing(&policy, update, Some(&effects), false)
     else {
         panic!("临时程序不能调要确认的");
     };
@@ -844,35 +856,34 @@ fn program_tool_calls_use_the_hotkey_decision_and_confirmations_on_the_automatio
     let mut grown = update.clone();
     grown.side_effects.push("launches-rockets".into());
     assert!(matches!(
-        program_decision(&policy, &grown, Some(&effects), true),
-        BindingDecision::Confirm { .. }
+        program_standing(&policy, &grown, Some(&effects), true),
+        Standing::Confirm { .. }
     ));
     // 第三方插件的写操作要问
     assert!(matches!(
-        program_decision(&policy, get("demo.write"), None, true),
-        BindingDecision::Confirm { .. }
+        program_standing(&policy, get("demo.write"), None, true),
+        Standing::Confirm { .. }
     ));
     // 玩家设成禁止：不能调（确认过也不行）
     let mut rules = Policy::default();
     rules.rules.insert("music".into(), Rule::Deny);
     assert!(matches!(
-        program_decision(&rules, get("music"), Some(&["plays-media"]), true),
-        BindingDecision::Refused { .. }
+        program_standing(&rules, get("music"), Some(&["plays-media"]), true),
+        Standing::Refused { .. }
     ));
     // 只读模式：放歌被拒，只读的照常
     let read_only = Policy {
         mode: Mode::ReadOnly,
         ..Default::default()
     };
-    let BindingDecision::Refused { reason } =
-        program_decision(&read_only, get("music"), None, true)
+    let Standing::Refused { reason } = program_standing(&read_only, get("music"), None, true)
     else {
         panic!("只读模式不能放歌");
     };
     assert!(reason.contains("只读"), "{reason}");
     assert_eq!(
-        program_decision(&read_only, get("lol.match"), None, false),
-        BindingDecision::Run
+        program_standing(&read_only, get("lol.match"), None, false),
+        Standing::Run
     );
     // 范围外的：怎么都不能调
     for name in ["game_chat.send", "automation.run", "ocr.recognize"] {
@@ -882,8 +893,8 @@ fn program_tool_calls_use_the_hotkey_decision_and_confirmations_on_the_automatio
         };
         assert!(
             matches!(
-                program_decision(&all, get(name), Some(&["input"]), true),
-                BindingDecision::Refused { .. }
+                program_standing(&all, get(name), Some(&["input"]), true),
+                Standing::Refused { .. }
             ),
             "{name}"
         );
@@ -1208,7 +1219,7 @@ async fn she_does_not_run_automations_that_ask_her() {
     let (service, host) = service();
     host.set_invoke_result("automation.get", Ok(json!({"asks": true})));
     let envelope = service
-        .call(kotone_tools::protocol::ToolCallRequest {
+        .call_external(kotone_tools::protocol::ToolCallRequest {
             request_id: None,
             tool: "automation.run".into(),
             arguments: json!({"id": "auto-1"}),
@@ -2246,7 +2257,7 @@ async fn game_chat_send_is_the_bodys_and_stays_without_any_plugin() {
 
     // 外部 Agent 经工具服务调：交给宿主（桌面端记成 tool-service）
     let envelope = service
-        .call(ToolCallRequest {
+        .call_external(ToolCallRequest {
             request_id: None,
             tool: "game_chat.send".into(),
             arguments: json!({"text": "gg"}),

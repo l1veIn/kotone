@@ -19,9 +19,7 @@ use crate::catalog::{
     Catalog, Source, ToolEntry, GROUPS, TOOL_ASK, TOOL_DANMAKU, TOOL_MEMORY, TOOL_REMIND, TOOL_SAY,
     TOOL_SKILL_MANAGE, TOOL_SKILL_VIEW, TOOL_SOUL_WRITE,
 };
-use crate::permissions::{
-    self, Answer, Asker, Decide, Decision, Grants, PermissionRequest, Policy,
-};
+use crate::permissions::{self, Answer, Asker, Decision, Grants, PermissionRequest, Table};
 use crate::workspace::{MemoryOp, MemoryTarget, Workspace};
 
 /// `tools.find` 一次最多列出几个工具。
@@ -106,10 +104,15 @@ pub trait BuiltinHost: Send + Sync {
         async move { Err(message) }
     }
 
-    /// 玩家已经在别处一直允许了这次调用（例如游戏配置里“让琴音操作”设为一直允许）：
-    /// 权限规则是“询问”时不再问。用户设为禁止、只读模式时仍然不执行。
-    fn preapproved(&self, _tool: &str, _arguments: &Value) -> bool {
-        false
+    /// 这次调用落在哪个范围里（权限表的 `game:<id>` / `site:<域名>`，ADR 059）：例如 `game.act` 落在最近一次 `game.look`
+    /// 的那个游戏里，那个游戏的规则（“让她操作”一直允许 / 不许）就管它。没有范围时只照她那一行判。
+    fn scope(&self, _tool: &str, _arguments: &Value) -> Option<permissions::Scope> {
+        None
+    }
+
+    /// 带范围的判断用的表：在 `table`（她这一轮的规则）上换上这一刻按游戏、按网站的规则（游戏配置可能刚改过，现查）。
+    fn scoped_table(&self, table: &Table) -> permissions::ScopedTable {
+        table.clone().with_games(&[])
     }
 
     /// 主会话里一个工具执行超过 [`crate::background::WINDOW`] 还没回来（ADR 029 §一）：登记成一件后台的事
@@ -203,7 +206,8 @@ pub struct KotonePort<H, A> {
     /// 子会话：只能用这些工具（ADR 022）；None = 不限（主会话）。
     tool_filter: Option<Vec<String>>,
     catalog: Catalog,
-    policy: Policy,
+    /// 权限表（ADR 059）：她这一轮的规则。带范围的判断经宿主换上这一刻的游戏 / 网站规则（[`BuiltinHost::scoped_table`]）。
+    table: Table,
     session: Arc<Session>,
     asker: A,
     run: Runner<H>,
@@ -215,6 +219,8 @@ pub struct KotonePort<H, A> {
 /// 这一轮结束了它还接着跑（[`crate::background::Timed`]）。
 struct Runner<H> {
     scope: Scope,
+    /// 调工具服务时报的自己（ADR 059 第 1 期：宿主据此分清她和外部 Agent）：主会话是她，子会话是她的后台的事。
+    caller: kotone_core::catalog::Caller,
     /// 琴音的工作区（记忆、Skill、人格）；没有时这些工具报不可用。
     workspace: Option<Workspace>,
     service: Arc<ToolService>,
@@ -225,6 +231,7 @@ impl<H> Clone for Runner<H> {
     fn clone(&self) -> Self {
         Self {
             scope: self.scope,
+            caller: self.caller.clone(),
             workspace: self.workspace.clone(),
             service: self.service.clone(),
             host: self.host.clone(),
@@ -236,7 +243,7 @@ impl<H: BuiltinHost + 'static, A: Asker> KotonePort<H, A> {
     pub fn new(
         service: Arc<ToolService>,
         catalog: Catalog,
-        policy: Policy,
+        table: impl Into<Table>,
         session: Arc<Session>,
         host: H,
         asker: A,
@@ -244,11 +251,12 @@ impl<H: BuiltinHost + 'static, A: Asker> KotonePort<H, A> {
         Self {
             tool_filter: None,
             catalog,
-            policy,
+            table: table.into(),
             session,
             asker,
             run: Runner {
                 scope: Scope::Full,
+                caller: kotone_core::catalog::Caller::companion(),
                 workspace: None,
                 service,
                 host: Arc::new(host),
@@ -277,6 +285,7 @@ impl<H: BuiltinHost + 'static, A: Asker> KotonePort<H, A> {
     /// 子会话的工具范围：只提供、只允许调用这些工具（ADR 022）。
     pub fn with_tool_filter(mut self, tools: Vec<String>) -> Self {
         self.tool_filter = Some(tools);
+        self.run.caller = kotone_core::catalog::Caller::Companion { background: true };
         self
     }
 
@@ -399,12 +408,15 @@ impl<H: BuiltinHost> Runner<H> {
     async fn call_service(&self, tool: &str, arguments: Value) -> ToolOutcome {
         let envelope = self
             .service
-            .call(ToolCallRequest {
-                request_id: None,
-                tool: tool.to_string(),
-                arguments,
-                timeout_ms: service_timeout_ms(tool),
-            })
+            .call_as(
+                ToolCallRequest {
+                    request_id: None,
+                    tool: tool.to_string(),
+                    arguments,
+                    timeout_ms: service_timeout_ms(tool),
+                },
+                self.caller.clone(),
+            )
             .await;
         if envelope.ok {
             let mut result = envelope.result.unwrap_or_else(|| json!({}));
@@ -581,12 +593,15 @@ impl<H: BuiltinHost> Runner<H> {
     async fn asks_her(&self, id: &str) -> bool {
         let envelope = self
             .service
-            .call(ToolCallRequest {
-                request_id: None,
-                tool: "automation.get".into(),
-                arguments: json!({"id": id}),
-                timeout_ms: None,
-            })
+            .call_as(
+                ToolCallRequest {
+                    request_id: None,
+                    tool: "automation.get".into(),
+                    arguments: json!({"id": id}),
+                    timeout_ms: None,
+                },
+                self.caller.clone(),
+            )
             .await;
         envelope.ok
             && envelope
@@ -733,9 +748,19 @@ impl<H: BuiltinHost + 'static, A: Asker> ToolPort for KotonePort<H, A> {
                 return ToolOutcome::error(format!("没有执行：{ASKS_HER_REFUSAL}"));
             }
         }
-        let decision = self
-            .policy
-            .decide_with(entry, &arguments, &self.session.grants);
+        // 只有一处判断：权限表（ADR 059）。后台的事是另一行（这一期规则和她一样）；落在某个游戏 / 网站里的换上那里的规则
+        let caller = self.run.caller.clone();
+        let request = permissions::request(entry, &arguments);
+        let decision = match self.run.host.scope(&entry.name, &arguments) {
+            Some(scope) => {
+                self.run
+                    .host
+                    .scoped_table(&self.table)
+                    .decide(&caller, &request, Some(&scope))
+            }
+            None => self.table.decide(&caller, &request),
+        };
+        let decision = permissions::granted(decision, &self.session.grants, entry, &arguments);
         // 执行命令、读写文件（ADR 030）：什么时候先问由桌面端按 kotone-exec 的规则定，不走下面的
         // 询问（免得问两遍）；玩家把它设成“每次询问”时让桌面端无论如何先问一句。
         if entry.source == Source::Exec {
@@ -759,7 +784,6 @@ impl<H: BuiltinHost + 'static, A: Asker> ToolPort for KotonePort<H, A> {
             Decision::Deny { reason } => {
                 return ToolOutcome::error(format!("没有执行：{reason}"));
             }
-            Decision::Ask { .. } if self.run.host.preapproved(&entry.name, &arguments) => {}
             Decision::Ask { reason } => {
                 let request = PermissionRequest {
                     call_id: call_id.to_string(),

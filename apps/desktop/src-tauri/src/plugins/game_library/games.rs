@@ -234,13 +234,17 @@ fn mark_third_party(summary: &mut Value) {
 /// 她看由 ADR 059 的权限表定）；里面有别人说的原话的（事件目录里 `untrusted`，例如同传翻好的一句），数据包成数据块
 /// （[`kotone_ai::agent::data_block`]，和不可信的工具结果同一种写法），再标一句只当数据。
 ///
-/// `external`：给外部 Agent 的（它经 HTTP 调 `game.state`）：事件目录里标了不给外部 Agent 的那几种（同传翻好的一句……）
-/// 不列，和对外事件流一样（ADR 057）。
-fn recent_for(events: Vec<Event>, catalog: &EventCatalog, now: u64, external: bool) -> Vec<Value> {
+/// `caller`：谁要看。给外部 Agent 的（它经 HTTP 调 `game.state`），事件目录里标了不给外部 Agent 的那几种（同传翻好的一句……）
+/// 不列，和对外事件流一样（ADR 057；这条规则在权限表里，`kotone_core::permissions::event_reaches`）。
+fn recent_for(events: Vec<Event>, catalog: &EventCatalog, now: u64, caller: &Caller) -> Vec<Value> {
     events
         .into_iter()
         .filter(|e| e.kind != "game.focused" && e.kind != "game.unfocused")
-        .filter(|e| !external || catalog.get(&e.kind).map_or(true, |c| c.external))
+        .filter(|e| {
+            catalog.get(&e.kind).map_or(true, |c| {
+                kotone_core::permissions::event_reaches(caller, c.external)
+            })
+        })
         .map(|e| {
             let untrusted = e.untrusted || catalog.get(&e.kind).is_some_and(|c| c.spec.untrusted);
             let mut shown = serde_json::json!({
@@ -264,16 +268,16 @@ fn recent_for(events: Vec<Event>, catalog: &EventCatalog, now: u64, external: bo
 /// 给她（和界面）的最近几件事（[`recent_for`]，测试用）。
 #[cfg(test)]
 fn recent_for_her(events: Vec<Event>, catalog: &EventCatalog, now: u64) -> Vec<Value> {
-    recent_for(events, catalog, now, false)
+    recent_for(events, catalog, now, &Caller::companion())
 }
 
 /// `game.state` 工具（她、界面）：现在在玩什么、在哪个阶段、这局多久了、最近几件事，以及每个游戏能给哪些事。
 pub fn state_json(app: &AppHandle, game: Option<&str>) -> Value {
-    state_json_for(app, game, false)
+    state_json_for(app, game, &Caller::companion())
 }
 
-/// [`state_json`]；`external`：外部 Agent 经 HTTP 调的，最近几件事里去掉不给它的（[`recent_for`]）。
-pub fn state_json_for(app: &AppHandle, game: Option<&str>, external: bool) -> Value {
+/// [`state_json`]；`caller`：谁调的，外部 Agent 经 HTTP 调的最近几件事里去掉不给它的（[`recent_for`]）。
+pub fn state_json_for(app: &AppHandle, game: Option<&str>, caller: &Caller) -> Value {
     let now = now_ms();
     let settings = app
         .state::<crate::SharedState>()
@@ -289,7 +293,7 @@ pub fn state_json_for(app: &AppHandle, game: Option<&str>, external: bool) -> Va
             let name = profile::get(&s.game)
                 .map(|p| p.display_name)
                 .unwrap_or_else(|| s.game.clone());
-            let recent = recent_for(recent(&s.game, 8), &catalog, now, external);
+            let recent = recent_for(recent(&s.game, 8), &catalog, now, caller);
             serde_json::json!({
                 "game": s.game,
                 "name": name,
@@ -514,7 +518,12 @@ mod tests {
 
         // 外部 Agent 经 HTTP 调 game.state：同传翻好的一句不给它（目录里 external = false，和对外事件流一样），
         // 读不到原话和译文；别的事照常
-        let external = recent_for(hub.recent("lol", 8), &catalog, 2_000, true);
+        let external = recent_for(
+            hub.recent("lol", 8),
+            &catalog,
+            2_000,
+            &Caller::tool_service(),
+        );
         assert!(
             external.iter().all(|e| e["type"] != kind.as_str()),
             "{external:?}"

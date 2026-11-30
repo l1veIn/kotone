@@ -1,0 +1,408 @@
+use super::*;
+use crate::catalog::Author;
+use crate::profile::{ComputerUse, GameProfile};
+
+fn lol(json: &str) -> GameProfile {
+    let mut v = serde_json::to_value(GameProfile::builtin_lol()).unwrap();
+    let patch: serde_json::Value = serde_json::from_str(json).unwrap();
+    for (k, val) in patch.as_object().unwrap() {
+        v[k] = val.clone();
+    }
+    serde_json::from_value(v).unwrap()
+}
+
+fn act() -> Request<'static> {
+    Request::named(GAME_ACT, &["sends-game-input"])
+}
+
+fn in_lol(table: &ScopedTable, caller: &Caller) -> Decision {
+    table.decide(caller, &act(), Some(&Scope::game("lol")))
+}
+
+/// 原来游戏配置里判“让她操作”的测试（`profile.rs` 的 `the_player_decides_per_game`），跟着判断挪进权限表：先看“允许自动化输入”，
+/// 再看“让她操作”；哪些游戏能让她操作由玩家自己判断，不区分竞技对局。
+#[test]
+fn the_player_decides_per_game() {
+    let her = Caller::companion();
+    let ask = Table::default().with_games(&[lol("{}")]);
+    assert_eq!(lol("{}").computer_use, ComputerUse::Ask);
+    // 先问：她照她那一行（默认要问“会在游戏里操作鼠标键盘”）
+    assert_eq!(
+        in_lol(&ask, &her),
+        Decision::Ask {
+            reason: "会在游戏里操作鼠标键盘".into()
+        }
+    );
+    let allow = Table::default().with_games(&[lol(r#"{"computerUse": "allow"}"#)]);
+    assert_eq!(in_lol(&allow, &her), Decision::Allow);
+    let deny = Table::default().with_games(&[lol(r#"{"computerUse": "deny"}"#)]);
+    assert!(
+        matches!(in_lol(&deny, &her), Decision::Deny { reason } if reason.contains("不许操作"))
+    );
+    let no_input = Table::default().with_games(&[lol(
+        r#"{"computerUse": "allow", "allowAutomationInput": false}"#,
+    )]);
+    assert!(matches!(
+        in_lol(&no_input, &her),
+        Decision::Deny { reason } if reason.contains("自动化输入")
+    ));
+    // 没有这个游戏的配置：照她那一行
+    assert_eq!(
+        Table::default()
+            .with_games(&[])
+            .decide(&her, &act(), Some(&Scope::game("lol"))),
+        Table::default().decide(&her, &act())
+    );
+}
+
+/// 范围里的规则：禁止谁调都拒（外部 Agent、热键真按的时候也查）；“一直允许”只对她；她那一行的禁止、只读模式压过范围里的允许。
+#[test]
+fn game_rules_deny_everyone_but_only_let_her_through() {
+    let allow = Table::default().with_games(&[lol(r#"{"computerUse": "allow"}"#)]);
+    assert!(matches!(
+        in_lol(&allow, &Caller::hotkey()),
+        Decision::Ask { .. }
+    ));
+    assert!(matches!(
+        in_lol(&allow, &Caller::tool_service()),
+        Decision::Ask { .. }
+    ));
+    let deny = Table::default().with_games(&[lol(r#"{"computerUse": "deny"}"#)]);
+    for caller in [
+        Caller::companion(),
+        Caller::Companion { background: true },
+        Caller::hotkey(),
+        Caller::tool_service(),
+    ] {
+        assert!(
+            matches!(in_lol(&deny, &caller), Decision::Deny { .. }),
+            "{caller:?}"
+        );
+    }
+    let mut denied = Policy::default();
+    denied.rules.insert(GAME_ACT.into(), Rule::Deny);
+    let table = Table::with_companion(denied).with_games(&[lol(r#"{"computerUse": "allow"}"#)]);
+    assert_eq!(
+        in_lol(&table, &Caller::companion()),
+        Decision::Deny {
+            reason: "用户设置为禁止".into()
+        }
+    );
+    let read_only = Table::with_companion(Policy {
+        mode: Mode::ReadOnly,
+        ..Default::default()
+    })
+    .with_games(&[lol(r#"{"computerUse": "allow"}"#)]);
+    assert!(matches!(
+        in_lol(&read_only, &Caller::companion()),
+        Decision::Deny { .. }
+    ));
+}
+
+/// 程序自己按键（“允许自动化输入”）：关了谁都按不了；开着照现在不看工具规则（只读模式、她的规则都不管它）。
+#[test]
+fn programs_press_keys_unless_the_game_says_no() {
+    let program = Caller::automation("a-1", Author::Companion);
+    let read_only = Table::with_companion(Policy {
+        mode: Mode::ReadOnly,
+        ..Default::default()
+    });
+    let on = read_only.clone().with_games(&[lol("{}")]);
+    let builtin = Request::program_builtin();
+    assert_eq!(
+        on.decide(&program, &builtin, Some(&Scope::game("lol"))),
+        Decision::Allow
+    );
+    let off = read_only.with_games(&[lol(r#"{"allowAutomationInput": false}"#)]);
+    for caller in [program, Caller::plugin("genshin")] {
+        assert!(matches!(
+            off.decide(&caller, &builtin, Some(&Scope::game("lol"))),
+            Decision::Deny { reason } if reason.contains("不允许自动化输入")
+        ));
+    }
+}
+
+/// 浏览器第一次打开某个网站先问；同意过的（含子域名、`www.`）不问；她那一行的禁止照样禁止。
+#[test]
+fn sites_ask_the_first_time() {
+    let background = Caller::Companion { background: true };
+    let open = Request::named("browser.open", &["browses-web"]);
+    let table = Table::default()
+        .with_sites(["www.music.163.com".to_string()])
+        .with_games(&[]);
+    for site in ["music.163.com", "y.music.163.com", "www.music.163.com"] {
+        assert_eq!(
+            table.decide(&background, &open, Some(&Scope::site(site))),
+            Decision::Allow,
+            "{site}"
+        );
+    }
+    assert_eq!(
+        table.decide(&background, &open, Some(&Scope::site("163.com"))),
+        Decision::Ask {
+            reason: "第一次打开 163.com".into()
+        }
+    );
+    let mut denied = Policy::default();
+    denied.rules.insert("browser.open".into(), Rule::Deny);
+    let table = Table::with_companion(denied)
+        .with_sites(["music.163.com".to_string()])
+        .with_games(&[]);
+    assert!(matches!(
+        table.decide(&background, &open, Some(&Scope::site("music.163.com"))),
+        Decision::Deny { .. }
+    ));
+    assert_eq!(Scope::parse("site:www.x.com"), Some(Scope::site("x.com")));
+    assert_eq!(Scope::parse("game:lol").unwrap().label(), "game:lol");
+    assert_eq!(Scope::parse("lol"), None);
+}
+
+/// 外部 Agent 那一行（第 2 期工具服务接上）：只读、输出第一档允许，别的先问；完全信任都允许；游戏范围的禁止照样拒。
+#[test]
+fn external_agents_ask_unless_fully_trusted() {
+    let claude = Caller::external_agent("claude");
+    let mut table = Table::default();
+    assert_eq!(
+        table.decide(&claude, &Request::named("settings.get", &[])),
+        Decision::Allow
+    );
+    assert_eq!(
+        table.decide(&claude, &Request::named("say", &["speaks-or-shows-text"])),
+        Decision::Allow
+    );
+    for (name, effects) in [
+        ("settings.update", &["writes-settings"][..]),
+        ("game.act", &["sends-game-input"][..]),
+        ("game_chat.send", &["input"][..]),
+    ] {
+        assert!(
+            matches!(
+                table.decide(&claude, &Request::named(name, effects)),
+                Decision::Ask { .. }
+            ),
+            "{name}"
+        );
+    }
+    table
+        .external_agents
+        .insert("claude".into(), ExternalAgentRow { full_trust: true });
+    assert_eq!(
+        table.decide(
+            &claude,
+            &Request::named("settings.update", &["writes-settings"])
+        ),
+        Decision::Allow
+    );
+    let table = table.with_games(&[lol(r#"{"computerUse": "deny"}"#)]);
+    assert!(matches!(in_lol(&table, &claude), Decision::Deny { .. }));
+}
+
+/// 玩家自己、地基自己不看表；插件进程这一期没有自己的一行。
+#[test]
+fn the_player_and_kotone_are_always_allowed() {
+    let update = Request::named("settings.update", &["writes-settings"]);
+    let read_only = Table::with_companion(Policy {
+        mode: Mode::ReadOnly,
+        ..Default::default()
+    });
+    for caller in [Caller::Player, Caller::Kotone, Caller::plugin("lol")] {
+        assert_eq!(read_only.decide(&caller, &update), Decision::Allow);
+    }
+}
+
+/// 热键、保存的自动化：要问的设下的时候确认一次（记下当时的副作用），后来多了副作用要重新确认；临时程序要确认的不能调。
+#[test]
+fn standings_confirm_once_and_programs_cannot_skip_it() {
+    let table = Table::default();
+    let effects = ["writes-settings"];
+    let update = Request::new("settings.update", &effects).with_bindable(true);
+    let automation = Caller::automation("a-1", Author::Player);
+    assert_eq!(
+        table.standing(&Caller::hotkey(), &update, None),
+        Standing::Confirm {
+            reason: "会修改设置".into()
+        }
+    );
+    assert_eq!(
+        table.standing(&Caller::hotkey(), &update, Some(&["writes-settings"])),
+        Standing::Run
+    );
+    let grown_effects = ["writes-settings", "launches-rockets"];
+    let grown = Request::new("settings.update", &grown_effects).with_bindable(true);
+    assert!(matches!(
+        table.standing(&Caller::hotkey(), &grown, Some(&["writes-settings"])),
+        Standing::Confirm { .. }
+    ));
+    assert_eq!(
+        table.program_standing(&automation, &update, Some(&["writes-settings"]), true),
+        Standing::Run
+    );
+    let Standing::Refused { reason } =
+        table.program_standing(&automation, &update, Some(&["writes-settings"]), false)
+    else {
+        panic!("临时程序不能调要确认的");
+    };
+    assert!(reason.contains("先存成自动化"), "{reason}");
+    // 程序里调不了的（她对话里才有的）
+    let say = Request::named("say", &["speaks-or-shows-text"]);
+    assert!(matches!(
+        table.program_standing(&automation, &say, None, true),
+        Standing::Refused { .. }
+    ));
+}
+
+/// ADR 059 验收第 4 条：现有配置读进新表——她的权限（含第三方插件工具的“总是允许”）、按游戏的两个开关、浏览器同意过的
+/// 网站都能在新表里查到；读旧的、写新的、旧文件不删不改。
+#[test]
+fn existing_settings_are_read_into_the_new_table() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let config = r#"{"agent": {"permissions": {"mode": "default", "rules": {
+        "settings.update": "allow", "app.quit": "deny", "srv.add": "allow"}}}}"#;
+    std::fs::write(dir.join("config.json"), config).unwrap();
+    let sites = r#"{"sites": ["music.163.com", "www.cn.bing.com"]}"#;
+    std::fs::write(dir.join(store::OLD_SITES_FILE), sites).unwrap();
+    let mut cs2 = GameProfile::builtin_cs2();
+    cs2.computer_use = ComputerUse::Allow;
+    let profiles = vec![
+        lol(r#"{"allowAutomationInput": false}"#),
+        cs2,
+        GameProfile::builtin_generic(),
+    ];
+
+    let table = store::load_in(dir, None, &profiles);
+    // 她的权限
+    assert_eq!(table.companion.rules["settings.update"], Rule::Allow);
+    assert_eq!(table.companion.rules["app.quit"], Rule::Deny);
+    let her = Caller::companion();
+    assert_eq!(
+        table.decide(
+            &her,
+            &Request::named("srv.add", &["third-party-action"]),
+            None
+        ),
+        Decision::Allow,
+        "第三方插件工具的“总是允许”"
+    );
+    assert!(matches!(
+        table.decide(
+            &her,
+            &Request::named("app.quit", &["quits-application"]),
+            None
+        ),
+        Decision::Deny { .. }
+    ));
+    // 按游戏的两个开关
+    assert!(!table.games["lol"].automation_input);
+    assert_eq!(table.games["cs2"].act, Rule::Allow);
+    assert!(
+        matches!(in_lol(&table, &her), Decision::Deny { reason } if reason.contains("自动化输入"))
+    );
+    assert_eq!(
+        table.decide(&her, &act(), Some(&Scope::game("cs2"))),
+        Decision::Allow
+    );
+    // 浏览器同意过的网站
+    assert!(table.site_approved("y.music.163.com"));
+    assert!(table.site_approved("cn.bing.com"));
+    assert!(!table.site_approved("example.com"));
+
+    // 写成了新表，旧文件原样留着
+    let written: Table =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(store::FILE)).unwrap()).unwrap();
+    assert_eq!(written, *table);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.json")).unwrap(),
+        config
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(store::OLD_SITES_FILE)).unwrap(),
+        sites
+    );
+
+    // 再同意一个网站：只写进新表
+    store::approve_site_in(dir, "www.example.com", &profiles);
+    let again = store::load_in(dir, None, &profiles);
+    assert!(again.site_approved("example.com"));
+    assert_eq!(
+        std::fs::read_to_string(dir.join(store::OLD_SITES_FILE)).unwrap(),
+        sites
+    );
+    // 第 1 期界面还在原来的地方改：她的权限、两个开关照原来的刷新进新表
+    let mut changed = table.companion.clone();
+    changed.rules.insert("settings.update".into(), Rule::Ask);
+    let profiles = vec![lol("{}"), GameProfile::builtin_generic()];
+    let now = store::current_in(dir, &changed, &profiles);
+    assert_eq!(now.companion.rules["settings.update"], Rule::Ask);
+    assert!(now.games["lol"].automation_input);
+    assert!(!now.games.contains_key("cs2"));
+    assert!(now.site_approved("example.com"), "网站还在");
+    let written: Table =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(store::FILE)).unwrap()).unwrap();
+    assert_eq!(written, *now);
+}
+
+/// 新表读不懂（或没有）就从旧的重新导入；读不懂的那份先改名成 `.bad`（已有就加序号）留着，不覆盖。
+#[test]
+fn an_unreadable_table_is_imported_again() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    std::fs::write(dir.join(store::FILE), "{not json").unwrap();
+    std::fs::write(dir.join(store::OLD_SITES_FILE), r#"{"sites": ["a.com"]}"#).unwrap();
+    let table = store::load_in(dir, Some(&Policy::default()), &[]);
+    assert!(table.site_approved("a.com"));
+    let text = std::fs::read_to_string(dir.join(store::FILE)).unwrap();
+    assert!(serde_json::from_str::<Table>(&text).is_ok());
+    // 读不懂的那份没被覆盖：改名留着
+    let bad = dir.join(format!("{}.bad", store::FILE));
+    assert_eq!(std::fs::read_to_string(&bad).unwrap(), "{not json");
+    // 再坏一次：已经有 .bad 了，加序号，前一份不动
+    std::fs::write(dir.join(store::FILE), "[1, 2").unwrap();
+    store::load_in(dir, Some(&Policy::default()), &[]);
+    assert_eq!(std::fs::read_to_string(&bad).unwrap(), "{not json");
+    assert_eq!(
+        std::fs::read_to_string(dir.join(format!("{}.bad.1", store::FILE))).unwrap(),
+        "[1, 2"
+    );
+    assert!(serde_json::from_str::<Table>(
+        &std::fs::read_to_string(dir.join(store::FILE)).unwrap()
+    )
+    .is_ok());
+    // 不认识的规则值宁可多问，不当成损坏
+    let odd: Table = serde_json::from_str(
+        r#"{"companion": {"mode": "yolo", "rules": {"x": "maybe"}}, "games": {"lol": {"act": "??"}}}"#,
+    )
+    .unwrap();
+    assert_eq!(odd.companion.mode, Mode::Default);
+    assert_eq!(odd.companion.rules["x"], Rule::Ask);
+    assert_eq!(odd.games["lol"].act, Rule::Ask);
+    assert!(odd.games["lol"].automation_input);
+}
+
+/// `game.state` 给外部 Agent 时去掉不给它的事件（ADR 057 第 4 期）：这条规则在权限表里查得到。
+#[test]
+fn external_agents_only_get_events_marked_for_them() {
+    assert!(!event_reaches(&Caller::tool_service(), false));
+    assert!(event_reaches(&Caller::tool_service(), true));
+    for caller in [
+        Caller::companion(),
+        Caller::hotkey(),
+        Caller::plugin("lol"),
+        Caller::Player,
+    ] {
+        assert!(event_reaches(&caller, false), "{caller:?}");
+    }
+}
+
+/// 不可信数据：别人说的原话标着（事件目录），表里写着是哪几类。
+#[test]
+fn untrusted_sources_are_written_down_and_marked() {
+    let catalog = crate::catalog::EventCatalog::generic();
+    assert!(catalog.info("voice.heard").unwrap().untrusted);
+    assert!(UNTRUSTED_SOURCES
+        .iter()
+        .any(|(what, _)| what.contains("voice.heard") && what.contains("同传")));
+    assert!(UNTRUSTED_SOURCES
+        .iter()
+        .any(|(what, _)| what.contains("第三方插件")));
+}

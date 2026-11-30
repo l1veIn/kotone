@@ -70,7 +70,13 @@ fn automation_error(e: String) -> HostError {
     }
 }
 
-pub(crate) async fn invoke(app: &AppHandle, tool: &str, args: Value) -> HostResult {
+/// `caller`：谁调的（她、后台的事、外部 Agent……，ADR 059 第 1 期起分得开）：运行、安排的执行记录记成它。
+pub(crate) async fn invoke(
+    app: &AppHandle,
+    tool: &str,
+    args: Value,
+    caller: &Caller,
+) -> HostResult {
     match tool {
         c::TOOL_AUTOMATION_RUN => {
             let AutomationRunArgs {
@@ -100,14 +106,14 @@ pub(crate) async fn invoke(app: &AppHandle, tool: &str, args: Value) -> HostResu
             match (id, source) {
                 (Some(id), None) => crate::automation::run_saved(
                     app,
-                    &Caller::tool_service(),
+                    caller,
                     &id,
                     &run_args.unwrap_or_default(),
                     due,
                 ),
                 (None, Some(source)) if run_args.is_none() => crate::automation::start(
                     app,
-                    &Caller::tool_service(),
+                    caller,
                     crate::automation::ProgramRequest {
                         name: name.as_deref().unwrap_or("Agent 自动化"),
                         source: &source,

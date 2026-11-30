@@ -178,7 +178,13 @@ fn settings_error(message: String) -> HostError {
 /// 地基的委托工具（设置、模型、听、声音、连接、热键、提权、开机启动、历史、诊断、用量、“现在的状态”、打开页面、
 /// 看画面操作游戏；文字处理 `postprocess.*` 归语音输入插件，ADR 070 重写以前先放这里）。由 [`super::catalog::invoke_from`]
 /// 按能力目录里的 `owner` 交过来。
-pub(crate) async fn invoke(app: &AppHandle, tool: &str, args: Value) -> HostResult {
+/// `caller`：谁调的（ADR 059 第 1 期起她和外部 Agent 分得开）：`game.act` 拿输入锁、真按之前照权限表判都照它。
+pub(crate) async fn invoke(
+    app: &AppHandle,
+    tool: &str,
+    args: Value,
+    caller: &Caller,
+) -> HostResult {
     match tool {
         // 地基的“现在的状态”（ADR 058）
         kotone_core::catalog::state::NAME => {
@@ -625,17 +631,10 @@ pub(crate) async fn invoke(app: &AppHandle, tool: &str, args: Value) -> HostResu
             let flag = std::sync::Arc::new(std::sync::Mutex::new(None));
             let _guard = computer_use::CallGuard { flag: flag.clone() };
             let app = app.clone();
-            // 她和外部 Agent 的 game.act 都从工具服务进来，这里还分不出是谁（ADR 064 接上）；排不上时的说法不看是谁
-            blocking(move || {
-                computer_use::act(
-                    &app,
-                    Caller::tool_service(),
-                    &a.observation_id,
-                    &a.actions,
-                    &flag,
-                )
-            })
-            .await
+            // 她和外部 Agent 的 game.act 都从工具服务进来，调用方跟着过来（她经 `call_as`，外部 Agent 经 HTTP）
+            let who = caller.clone();
+            blocking(move || computer_use::act(&app, who, &a.observation_id, &a.actions, &flag))
+                .await
         }
         other => Err(HostError::Failed(format!("桌面端未实现工具 {other}"))),
     }

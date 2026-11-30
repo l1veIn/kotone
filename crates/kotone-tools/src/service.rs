@@ -23,6 +23,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tokio::sync::Semaphore;
 
+use kotone_core::catalog::Caller;
 use kotone_core::ocr::{OcrBackend, OcrBackendKind, OcrCancel, OcrError, OcrInput, OcrParams};
 use kotone_core::tools::{
     CaptureBackendInfo, WindowCapturer, WindowIdentity, WindowInfo, WindowObserver, WindowToolError,
@@ -168,9 +169,10 @@ enum Prepared {
 struct CallCtx {
     cancel: OcrCancel,
     deadline: std::time::Instant,
-    /// 从外面来的（HTTP：外部 Agent 经 CLI / MCP，[`ToolService::call_external`]）；进程里调的（她、热键、自动化的
-    /// `tool()`）为 false。宿主据此给外部 Agent 的那份去掉不给它的（[`crate::host::AppHost::invoke_from`]）。
-    external: bool,
+    /// 谁调的（ADR 057 的 [`Caller`]）：从外面来的（HTTP：外部 Agent 经 CLI / MCP，[`ToolService::call_external`]）是
+    /// 外部 Agent；进程里调的带上自己是谁（她、后台的事、热键、自动化的 `tool()`，[`ToolService::call_as`]）。宿主据此给外部
+    /// Agent 的那份去掉不给它的、照调用方判权限、记执行记录的发起方（[`crate::host::AppHost::invoke_from`]）。
+    caller: Caller,
 }
 
 struct Outcome {
@@ -982,17 +984,22 @@ impl ToolService {
         )
     }
 
-    /// 执行一次工具调用并返回信封（从不 panic 到调用方）。进程里调的（她、热键、自动化的 `tool()`）。
-    pub async fn call(self: &Arc<Self>, request: ToolCallRequest) -> Envelope {
-        self.call_from(request, false).await
+    /// 本 crate 的测试里不关心是谁调的（算地基自己）。生产代码里没有“默认调用方”：一律 [`Self::call_as`] 带上是谁
+    /// （ADR 059：权限表照调用方判，忘了带不能等于全部放行）。
+    #[cfg(test)]
+    pub(crate) async fn call(self: &Arc<Self>, request: ToolCallRequest) -> Envelope {
+        self.call_as(request, Caller::Kotone).await
     }
 
-    /// 外部 Agent 经 HTTP（CLI、MCP）来的一次调用（[`crate::server`]）：和 [`Self::call`] 一样，只是宿主知道是外面来的。
+    /// 外部 Agent 经 HTTP（CLI、MCP）来的一次调用（[`crate::server`]）：和 [`Self::call_as`] 一样，只是宿主知道是外面来的
+    /// （ADR 064 接上它报的名字以前都记成 [`Caller::tool_service`]）。
     pub async fn call_external(self: &Arc<Self>, request: ToolCallRequest) -> Envelope {
-        self.call_from(request, true).await
+        self.call_as(request, Caller::tool_service()).await
     }
 
-    async fn call_from(self: &Arc<Self>, request: ToolCallRequest, external: bool) -> Envelope {
+    /// 执行一次工具调用并返回信封（从不 panic 到调用方），`caller` 是谁调的：进程里的她、后台的事、热键、自动化的 `tool()`
+    /// 各报自己（宿主照它分清是她还是外部 Agent，ADR 059 第 1 期的前置）；没有默认调用方。
+    pub async fn call_as(self: &Arc<Self>, request: ToolCallRequest, caller: Caller) -> Envelope {
         let started = Instant::now();
         let request_id = match &request.request_id {
             None => new_id("req"),
@@ -1141,7 +1148,7 @@ impl ToolService {
                 let ctx = CallCtx {
                     cancel: worker_cancel,
                     deadline: deadline_std,
-                    external,
+                    caller,
                 };
                 service.execute(&tool_name, arguments, &ctx, timeout_ms)
             })()

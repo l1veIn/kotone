@@ -255,7 +255,7 @@ const MOCK_PAGES: BindablePage[] = [
   { uri: "ui://kotone/game-voice/home", title: "游戏语音", plugin: "game-voice", pluginName: "游戏语音" },
 ];
 
-/** 同后端 `binding_decision`：玩家把这个工具设成禁止的不能绑；默认允许的直接能按；要问的绑的时候确认一次。 */
+/** 同后端权限表的 `Table::standing`（ADR 059）：玩家把这个工具设成禁止的不能绑；默认允许的直接能按；要问的绑的时候确认一次。 */
 function decisionOf(settings: Settings, tool: BindableTool): Pick<BindableTool, "decision" | "reason"> {
   const rule = settings.agent?.permissions?.rules?.[tool.name];
   if (rule === "deny") return { decision: "refused", reason: "用户设置为禁止" };

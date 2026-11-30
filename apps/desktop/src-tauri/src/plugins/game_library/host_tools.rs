@@ -60,8 +60,13 @@ struct ProfileArgs {
     profile: kotone_core::profile::GameProfile,
 }
 
-/// `external`：外部 Agent 经 HTTP（CLI、MCP）来的——`game.state` 给它的那份去掉事件目录标了不给外部 Agent 的（ADR 057）。
-pub(crate) async fn invoke(app: &AppHandle, tool: &str, args: Value, external: bool) -> HostResult {
+/// `caller`：谁调的——外部 Agent 经 HTTP（CLI、MCP）来的，`game.state` 给它的那份去掉事件目录标了不给外部 Agent 的（ADR 057）。
+pub(crate) async fn invoke(
+    app: &AppHandle,
+    tool: &str,
+    args: Value,
+    caller: &kotone_core::catalog::Caller,
+) -> HostResult {
     match tool {
         c::TOOL_PROFILES_LIST => {
             let _: NoArgs = parse(tool, args)?;
@@ -132,7 +137,7 @@ pub(crate) async fn invoke(app: &AppHandle, tool: &str, args: Value, external: b
                 .map(str::trim)
                 .filter(|g| !g.is_empty());
             // 外部 Agent 看不到事件目录里不给它的事（同传翻好的一句……），她照旧看得到（包成数据块）
-            Ok(games::state_json_for(app, game, external))
+            Ok(games::state_json_for(app, game, caller))
         }
         c::TOOL_GAME_CLOSE => {
             let a: GameIdArgs = parse(tool, args)?;

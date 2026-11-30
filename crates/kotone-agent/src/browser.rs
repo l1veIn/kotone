@@ -15,9 +15,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::path::Path;
 
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use kotone_core::catalog::{Block, Capability, Route};
@@ -306,47 +304,8 @@ fn looks_like_host(input: &str) -> bool {
         && tld.chars().all(char::is_alphabetic)
 }
 
-// ---------- 站点授权（第一次打开某个网站先问，ADR 031 第 4 节） ----------
-
-/// 玩家同意过的网站（`<KOTONE_HOME>/browser-sites.json`）。同意 `music.163.com` 也包括它的子域名。
-#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SiteApprovals {
-    #[serde(default)]
-    pub sites: Vec<String>,
-}
-
-impl SiteApprovals {
-    pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
-    }
-
-    pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
-    }
-
-    pub fn covers(&self, site: &str) -> bool {
-        let site = site.strip_prefix("www.").unwrap_or(site);
-        self.sites
-            .iter()
-            .any(|s| site == s || site.ends_with(&format!(".{s}")))
-    }
-
-    pub fn approve(&mut self, site: &str) {
-        let site = site.strip_prefix("www.").unwrap_or(site).to_string();
-        if !site.is_empty() && !self.covers(&site) {
-            self.sites.push(site);
-        }
-    }
-}
+// 站点授权（第一次打开某个网站先问，ADR 031 第 4 节）在权限表里：`site:<域名>` 的规则（ADR 059，
+// `kotone_core::permissions::Table::sites`）。这里只给出“这个网址算哪个网站”（[`site_of`]）。
 
 // ---------- 不可信边界（照 dsh-browser untrusted.ts） ----------
 
@@ -1351,17 +1310,19 @@ mod tests {
 
     #[test]
     fn approving_a_site_covers_its_subdomains() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("browser-sites.json");
-        let mut sites = SiteApprovals::load(&path);
-        assert!(!sites.covers("music.163.com"));
-        sites.approve("www.music.163.com");
-        assert!(sites.covers("music.163.com"));
-        assert!(sites.covers("y.music.163.com"));
-        assert!(!sites.covers("163.com"));
-        assert!(!sites.covers("evilmusic.163.com.example"));
-        sites.save(&path).unwrap();
-        assert!(SiteApprovals::load(&path).covers("music.163.com"));
+        // 同意过的网站记在权限表里（ADR 059：`site:<域名>`），存下来再读回来照样认
+        use kotone_core::permissions::Table;
+        let mut sites = Table::default();
+        assert!(!sites.site_approved("music.163.com"));
+        sites.approve_site("www.music.163.com");
+        assert!(sites.site_approved("music.163.com"));
+        assert!(sites.site_approved("y.music.163.com"));
+        assert!(!sites.site_approved("163.com"));
+        assert!(!sites.site_approved("evilmusic.163.com.example"));
+        let saved = serde_json::to_string(&sites).unwrap();
+        assert!(serde_json::from_str::<Table>(&saved)
+            .unwrap()
+            .site_approved("music.163.com"));
         assert_eq!(
             site_of(&url::Url::parse("https://www.kugou.com/x").unwrap()),
             "kugou.com"

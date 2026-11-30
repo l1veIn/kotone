@@ -1,0 +1,531 @@
+//! 权限判断的快照（ADR 059 第 1 期的必须测试）：把散在各处的权限收进一张表（`kotone_core::permissions`）之前，先把
+//! “每种调用方 × 每个工具（× 范围）→ 决定”存成快照（`snapshots/059-permissions-before.json`，跟仓库一起提交），改完照同一份
+//! 比——**任何一条从“先问”变成“允许”都算失败**（ADR 059 风险一节）。
+//!
+//! - `defaults`：伙伴现在每个副作用标记单独出现时的默认规则（默认允许的 30 种、默认要问的 28 种、对应表里别的标记），加上
+//!   三条按名字 / 参数的（`.delete`、`.clear` 结尾，AI 新写的程序第一次运行）和不认识的标记——ADR 说的“61 条默认规则”逐条在内；
+//! - `tools`：她的清单和热键 / 程序能绑的清单里的每个工具 × 六种权限设置（默认、只读、全部允许、这个工具禁止 / 先问 / 允许）×
+//!   调用方（她、后台的事、热键、热键确认过、保存的自动化、确认过的、临时程序、「自动化」页上那一行）；
+//! - `games`：`game.act` × 游戏配置的两个开关（“允许自动化输入”“让她操作”）× 六种权限设置：她这一步的决定、真按的时候
+//!   （所有调用方都查）的结论；自动化程序对这个游戏按键（“允许自动化输入”）；
+//! - `sites`：浏览器第一次打开某个网站先问（同意过的网站、子域名、`www.`）；
+//! - `external`：外部 Agent 这一期不经权限表（第 2 期接上）。
+//!
+//! 快照只在改之前生成过一次（`KOTONE_WRITE_PERMISSIONS_SNAPSHOT=1`，文件不存在时才写），不重新生成。改完以后唯一不一样的
+//! 16 格逐条认出来（[`refused_up_front`]）：游戏配置说不行的，她这一步就照权限表拒（原来先问 / 先放行，真按的时候再以同一个
+//! 原因拒）——没有一格从“先问”变成“允许”。
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{json, Value};
+
+use kotone_core::profile::{ComputerUse, GameProfile};
+use kotone_core::settings::Settings;
+
+const SNAPSHOT: &str = "src/foundation/snapshots/059-permissions-before.json";
+
+/// 默认允许的副作用（改之前 `kotone_agent::permissions::ALLOWED_EFFECTS` 的 30 种，照抄一份：快照的输入不跟代码走）。
+const ALLOWED_LABELS: &[&str] = &[
+    "creates-artifact",
+    "registers-window-references",
+    "releases-artifact",
+    "creates-ocr-result",
+    "mutates-chat-tracking",
+    "captures-screen",
+    "speaks-or-shows-text",
+    "may-speak",
+    "input",
+    "records-run",
+    "creates-reminder",
+    "stops-automation",
+    "cancels-download",
+    "writes-automations",
+    "focuses-window",
+    "writes-memory",
+    "spawns-session",
+    "sends-session",
+    "stops-session",
+    "delegates-task",
+    "stops-task",
+    "listens-to-game-audio",
+    "requests-credentials",
+    "web-request",
+    "runs-command",
+    "writes-file",
+    "browses-web",
+    "plays-media",
+    "shows-ui",
+    "runs-confirmed-tools",
+];
+
+/// 默认要问的副作用（改之前 `ASK_EFFECTS` 的 28 种）。
+const ASK_LABELS: &[&str] = &[
+    "writes-settings",
+    "writes-credentials",
+    "deletes-credentials",
+    "writes-profiles",
+    "deletes-files",
+    "deletes-history",
+    "writes-files",
+    "moves-files",
+    "downloads-model",
+    "writes-registry",
+    "quits-application",
+    "restarts-application",
+    "shows-uac-prompt",
+    "loads-local-model",
+    "unloads-local-model",
+    "may-register-hotkeys",
+    "llm-request",
+    "launches-program",
+    "closes-program",
+    "sends-game-input",
+    "installs-driver",
+    "writes-system-audio",
+    "speaks-to-teammates",
+    "writes-skills",
+    "writes-soul",
+    "controls-game-client",
+    "third-party-action",
+    "third-party-read",
+];
+
+/// 六种权限设置（第三到第六种是“这个工具”一条规则）。
+const POLICIES: &[&str] = &["default", "readOnly", "allowAll", "deny", "ask", "allow"];
+
+fn settings_with(policy: &str, tool: &str) -> Settings {
+    use kotone_core::agent::{Mode, Rule};
+    let mut settings = Settings::default();
+    // 浏览器的工具也列进来（默认关着时她的清单里没有）
+    settings.browser.enabled = true;
+    let permissions = &mut settings.agent.permissions;
+    match policy {
+        "default" => {}
+        "readOnly" => permissions.mode = Mode::ReadOnly,
+        "allowAll" => permissions.mode = Mode::AllowAll,
+        "deny" => {
+            permissions.rules.insert(tool.into(), Rule::Deny);
+        }
+        "ask" => {
+            permissions.rules.insert(tool.into(), Rule::Ask);
+        }
+        "allow" => {
+            permissions.rules.insert(tool.into(), Rule::Allow);
+        }
+        other => panic!("{other}"),
+    }
+    settings
+}
+
+/// 写成一个词：允许 `allow`、先问 `ask:<原因>`、禁止 `deny:<原因>`；热键 / 程序 `run`、`confirm:<原因>`、`refused:<原因>`。
+mod words {
+    use kotone_core::permissions::{Decision, Standing};
+
+    pub fn decision(d: &Decision) -> String {
+        match d {
+            Decision::Allow => "allow".into(),
+            Decision::Ask { reason } => format!("ask:{reason}"),
+            Decision::Deny { reason } => format!("deny:{reason}"),
+        }
+    }
+
+    pub fn standing(d: &Standing) -> String {
+        match d {
+            Standing::Run => "run".into(),
+            Standing::Confirm { reason } => format!("confirm:{reason}"),
+            Standing::Refused { reason } => format!("refused:{reason}"),
+        }
+    }
+}
+
+// ---------- 现在怎么判：照权限表（ADR 059；改之前这几个函数照原来的代码写，生成了快照） ----------
+
+use kotone_agent::catalog::ToolEntry;
+use kotone_agent::permissions::{hotkey_standing, program_standing, request};
+use kotone_core::catalog::Caller;
+use kotone_core::permissions::{Decision, Request, Scope, Table};
+
+fn table(settings: &Settings) -> Table {
+    Table::with_companion(settings.agent.permissions.clone())
+}
+
+/// 她（`background`：后台的事）照权限表判这一次调用。
+fn hers(settings: &Settings, entry: &ToolEntry, args: &Value, background: bool) -> String {
+    let caller = Caller::Companion { background };
+    words::decision(&table(settings).decide(&caller, &request(entry, args)))
+}
+
+/// 热键（玩家设下的）：确认过的是这个工具这时的副作用。
+fn hotkey(settings: &Settings, entry: &ToolEntry, confirmed: bool) -> String {
+    let effects: Vec<&str> = entry.side_effects.iter().map(String::as_str).collect();
+    let confirmed = confirmed.then_some(effects.as_slice());
+    words::standing(&hotkey_standing(
+        &table(settings),
+        entry,
+        &json!({}),
+        confirmed,
+    ))
+}
+
+/// 程序里的 `tool()`：保存的自动化（确认过 / 没确认）、临时程序。
+fn program(settings: &Settings, entry: &ToolEntry, confirmed: bool, saved: bool) -> String {
+    let effects: Vec<&str> = entry.side_effects.iter().map(String::as_str).collect();
+    let confirmed = confirmed.then_some(effects.as_slice());
+    words::standing(&program_standing(&table(settings), entry, confirmed, saved))
+}
+
+/// `game.act` 在某个游戏里：她这一步（照权限表 + 这个游戏的规则），和真按的时候（谁调都查，`computer_use::prepare`）。
+fn game_act(settings: &Settings, entry: &ToolEntry, profiles: &[GameProfile]) -> (String, String) {
+    let game = kotone_core::profile::find_by_process(profiles, "League of Legends.exe");
+    let scope = game.map(|g| Scope::game(g.id));
+    let table = table(settings).with_games(profiles);
+    let hers = table.decide(
+        &Caller::companion(),
+        &request(entry, &json!({})),
+        scope.as_ref(),
+    );
+    // 真按的时候：外部 Agent 这一期不经表，只有游戏范围的禁止拦它（她那一行的禁止她这一步就拦了）
+    let pressing = Request::named(kotone_core::permissions::GAME_ACT, &["sends-game-input"]);
+    let run = match scope
+        .as_ref()
+        .map(|s| table.decide(&Caller::tool_service(), &pressing, Some(s)))
+    {
+        Some(Decision::Deny { reason }) => format!("deny:没有操作：{reason}"),
+        _ => "ok".into(),
+    };
+    (words::decision(&hers), run)
+}
+
+fn automation_input(profiles: &[GameProfile]) -> String {
+    match crate::plugins::game_library::game_tools::check_input(profiles, "League of Legends.exe") {
+        Ok(()) => "ok".into(),
+        Err(e) => format!("err:{e}"),
+    }
+}
+
+fn site(approved: &[&str], site: &str) -> String {
+    let table = Table::default()
+        .with_sites(approved.iter().map(|s| s.to_string()))
+        .with_games(&[]);
+    let request = Request::named(kotone_agent::browser::TOOL_OPEN, &["browses-web"]);
+    match table.decide(
+        &Caller::Companion { background: true },
+        &request,
+        Some(&Scope::site(site)),
+    ) {
+        Decision::Allow => "allow".into(),
+        Decision::Ask { .. } => "not-allowed:ask".into(),
+        other => format!("not-allowed:{}", words::decision(&other)),
+    }
+}
+
+// ---------- 拼出整份 ----------
+
+fn probe(name: &str, effects: &[&str]) -> ToolEntry {
+    let catalog =
+        kotone_core::catalog::CapabilityCatalog::new(vec![kotone_core::catalog::Capability::new(
+            name,
+            "探针",
+            json!({"type": "object"}),
+            effects,
+            kotone_core::catalog::Route::ToolService,
+        )])
+        .unwrap();
+    kotone_agent::catalog::Catalog::build(&catalog, &[], &[])
+        .get(name)
+        .cloned()
+        .unwrap()
+}
+
+fn defaults() -> Value {
+    let settings = Settings::default();
+    let mut labels: BTreeSet<&str> = ALLOWED_LABELS.iter().chain(ASK_LABELS).copied().collect();
+    labels.extend(
+        kotone_core::catalog::capability::EFFECT_OF
+            .iter()
+            .map(|(l, _)| *l),
+    );
+    labels.insert("some-unknown-label");
+    let mut out = serde_json::Map::new();
+    for label in labels {
+        let entry = probe("probe.tool", &[label]);
+        out.insert(
+            label.into(),
+            json!(hers(&settings, &entry, &json!({}), false)),
+        );
+    }
+    for (key, name, effects) in [
+        ("no-effects", "probe.tool", &[][..]),
+        (
+            "name-ends-with-delete",
+            "probe.delete",
+            &["records-run"][..],
+        ),
+        ("name-ends-with-clear", "probe.clear", &[][..]),
+    ] {
+        let entry = probe(name, effects);
+        out.insert(
+            key.into(),
+            json!(hers(&settings, &entry, &json!({}), false)),
+        );
+    }
+    Value::Object(out)
+}
+
+fn tools() -> Value {
+    let base = settings_with("default", "");
+    let her = crate::companion::agent::her_catalog(
+        &base,
+        super::catalog::catalog(),
+        &BTreeMap::new(),
+        &[],
+        &crate::plugins::plugins::offers_for(&base),
+    );
+    let bindable = crate::foundation::hotkey_bind::catalog(&base);
+    let names: BTreeSet<String> = her
+        .entries()
+        .iter()
+        .chain(bindable.entries())
+        .map(|e| e.name.clone())
+        .collect();
+    let mut out = serde_json::Map::new();
+    for name in names {
+        let mut per_policy = serde_json::Map::new();
+        for policy in POLICIES {
+            let settings = settings_with(policy, &name);
+            let mut row = serde_json::Map::new();
+            if let Some(entry) = her.get(&name) {
+                row.insert(
+                    "companion".into(),
+                    json!(hers(&settings, entry, &json!({}), false)),
+                );
+                row.insert(
+                    "background".into(),
+                    json!(hers(&settings, entry, &json!({}), true)),
+                );
+                if name == "automation.run" {
+                    for (key, args) in [
+                        ("companionNewProgram", json!({"source": "say('hi')"})),
+                        ("companionSavedProgram", json!({"id": "a-1"})),
+                    ] {
+                        row.insert(key.into(), json!(hers(&settings, entry, &args, false)));
+                    }
+                }
+            }
+            if let Some(entry) = bindable.get(&name).filter(|e| e.bindable()) {
+                row.insert("hotkey".into(), json!(hotkey(&settings, entry, false)));
+                row.insert(
+                    "hotkeyConfirmed".into(),
+                    json!(hotkey(&settings, entry, true)),
+                );
+                row.insert(
+                    "saved".into(),
+                    json!(program(&settings, entry, false, true)),
+                );
+                row.insert(
+                    "savedConfirmed".into(),
+                    json!(program(&settings, entry, true, true)),
+                );
+                row.insert(
+                    "adhoc".into(),
+                    json!(program(&settings, entry, false, false)),
+                );
+                // 「自动化」页“会调用：…”那一行（含玩家看到的原因）
+                let rules = crate::automation::ToolRules::of(settings.clone());
+                let effects: BTreeMap<String, Vec<String>> =
+                    BTreeMap::from([(name.clone(), entry.side_effects.clone())]);
+                row.insert(
+                    "page".into(),
+                    json!({
+                        "saved": format!("{:?}", rules.state(&name, Some(&BTreeMap::new()))),
+                        "savedConfirmed": format!("{:?}", rules.state(&name, Some(&effects))),
+                        "adhoc": format!("{:?}", rules.state(&name, None)),
+                    }),
+                );
+            }
+            per_policy.insert((*policy).into(), Value::Object(row));
+        }
+        out.insert(name, Value::Object(per_policy));
+    }
+    Value::Object(out)
+}
+
+fn games() -> Value {
+    let base = settings_with("default", "");
+    let her = crate::companion::agent::her_catalog(
+        &base,
+        super::catalog::catalog(),
+        &BTreeMap::new(),
+        &[],
+        &crate::plugins::plugins::offers_for(&base),
+    );
+    let entry = her.get("game.act").expect("她有 game.act");
+    let mut variants: Vec<(String, Vec<GameProfile>)> =
+        vec![("noProfile".into(), vec![GameProfile::builtin_generic()])];
+    for input in [true, false] {
+        for (word, act) in [
+            ("ask", ComputerUse::Ask),
+            ("allow", ComputerUse::Allow),
+            ("deny", ComputerUse::Deny),
+        ] {
+            let mut lol = GameProfile::builtin_lol();
+            lol.allow_automation_input = input;
+            lol.computer_use = act;
+            variants.push((
+                format!("input={input},act={word}"),
+                vec![lol, GameProfile::builtin_generic()],
+            ));
+        }
+    }
+    let mut out = serde_json::Map::new();
+    for (key, profiles) in variants {
+        let mut per_policy = serde_json::Map::new();
+        for policy in POLICIES {
+            let settings = settings_with(policy, "game.act");
+            let (hers, run) = game_act(&settings, entry, &profiles);
+            per_policy.insert((*policy).into(), json!({"companion": hers, "run": run}));
+        }
+        per_policy.insert("automationInput".into(), json!(automation_input(&profiles)));
+        out.insert(key, Value::Object(per_policy));
+    }
+    Value::Object(out)
+}
+
+fn sites() -> Value {
+    let approved = ["music.163.com", "cn.bing.com"];
+    let mut out = serde_json::Map::new();
+    for case in [
+        "music.163.com",
+        "y.music.163.com",
+        "www.music.163.com",
+        "163.com",
+        "cn.bing.com",
+        "bing.com",
+        "example.com",
+    ] {
+        out.insert(case.into(), json!(site(&approved, case)));
+    }
+    out.insert("nothingApproved".into(), json!(site(&[], "music.163.com")));
+    Value::Object(out)
+}
+
+fn now() -> Value {
+    json!({
+        "defaults": defaults(),
+        "tools": tools(),
+        "games": games(),
+        "sites": sites(),
+        // 外部 Agent 这一期不经权限表（工具服务不判，第 2 期接上）
+        "external": "unchecked",
+    })
+}
+
+/// 从“先问 / 要确认”变成“允许 / 直接跑”：ADR 059 风险一节说这算失败。
+fn loosened(before: &str, after: &str) -> bool {
+    let asked = |w: &str| w.starts_with("ask:") || w.starts_with("confirm:");
+    let let_through = |w: &str| w == "allow" || w == "run" || w == "ok";
+    asked(before) && let_through(after)
+}
+
+/// `games/<游戏配置>/<权限设置>/companion` 从先问 / 允许变成禁止，而改之前这一格真按的时候（`run`）就是同一个原因的禁止：
+/// 不是放宽，是早一步拒（不再弹一张点了也做不成的确认卡片）。
+fn refused_up_front(old: &BTreeMap<String, String>, key: &str, now: &str) -> bool {
+    let Some(prefix) = key
+        .strip_prefix("/games/")
+        .and_then(|k| k.strip_suffix("/companion"))
+    else {
+        return false;
+    };
+    let Some(reason) = now.strip_prefix("deny:") else {
+        return false;
+    };
+    old.get(&format!("/games/{prefix}/run")).map(String::as_str)
+        == Some(format!("deny:没有操作：{reason}").as_str())
+}
+
+fn flatten(prefix: &str, value: &Value, out: &mut BTreeMap<String, String>) {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                flatten(&format!("{prefix}/{k}"), v, out);
+            }
+        }
+        Value::String(s) => {
+            out.insert(prefix.to_string(), s.clone());
+        }
+        other => {
+            out.insert(prefix.to_string(), other.to_string());
+        }
+    }
+}
+
+#[test]
+fn every_caller_and_tool_decides_as_before_the_table() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
+    let current = now();
+    if !path.exists() && std::env::var("KOTONE_WRITE_PERMISSIONS_SNAPSHOT").as_deref() == Ok("1") {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&current).unwrap() + "\n",
+        )
+        .unwrap();
+        panic!("快照写好了（{}），检查后提交，再跑一次", path.display());
+    }
+    let before: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
+    let (mut old, mut new) = (BTreeMap::new(), BTreeMap::new());
+    flatten("", &before, &mut old);
+    flatten("", &current, &mut new);
+    assert!(old.len() > 3000, "快照不该这么小：{}", old.len());
+    let mut loosened_rows = Vec::new();
+    let mut changed = Vec::new();
+    let mut tightened = Vec::new();
+    for (key, was) in &old {
+        let now = new.get(key).map(String::as_str).unwrap_or("<没有了>");
+        if was != now {
+            if loosened(was, now) {
+                loosened_rows.push(format!("{key}: {was} → {now}"));
+            }
+            if refused_up_front(&old, key, now) {
+                tightened.push(key.clone());
+                continue;
+            }
+            changed.push(format!("{key}: {was} → {now}"));
+        }
+    }
+    // 唯一的变化：游戏配置说不行的（“允许自动化输入”关了、“让她操作”不许），她这一步就照权限表拒，不再先问（或先放行）
+    // 再在真按的时候拒——结果一样是没做、原因一样（ADR 059：范围里的规则也在 decide 里）。
+    assert_eq!(tightened.len(), 16, "{tightened:#?}");
+    let was = |prefix: &str| {
+        tightened
+            .iter()
+            .filter(|k| old[k.as_str()].starts_with(prefix))
+            .count()
+    };
+    assert_eq!(
+        (was("ask:"), was("allow")),
+        (8, 8),
+        "8 格先问 → 禁止、8 格允许 → 禁止：{tightened:#?}"
+    );
+    for key in new.keys().filter(|k| !old.contains_key(*k)) {
+        changed.push(format!("{key}: <之前没有> → {}", new[key]));
+    }
+    assert!(
+        loosened_rows.is_empty(),
+        "从先问变成了允许（{} 条）：\n{}",
+        loosened_rows.len(),
+        loosened_rows.join("\n")
+    );
+    assert!(
+        changed.is_empty(),
+        "和改之前不一样（{} 条）：\n{}",
+        changed.len(),
+        changed
+            .iter()
+            .take(40)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}

@@ -9,7 +9,7 @@
 //!
 //! 程序里调工具（ADR 046）：会调哪些工具按源码列（[`library::tools_called`]），确认记在定义上
 //! （[`library::Automation::confirmed`]），程序拿到的结果按“数据不是指令”挑（[`program_view`]）；能不能调由
-//! kotone-agent 的 `permissions::program_decision` 判。
+//! 权限表（`kotone_core::permissions::Table::program_standing`，ADR 059）判。
 
 use std::{
     io::Write,

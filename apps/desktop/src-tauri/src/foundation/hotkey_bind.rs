@@ -1,7 +1,7 @@
 //! 自己加的调工具、运行自动化、打开页面现在能不能按，和「设置 → 热键」的确认（ADR 040 第 3 期 D9）。
 //!
 //! - 能不能按（[`state`]）：照她的工具目录（工具服务的说明、开着的插件的工具、本体 ToolSpec 的）、插件开关和她那张
-//!   权限表（`kotone_agent::permissions::binding_decision`）算。热键表、登记计划、按下时都用它（本体不认识工具，
+//!   权限表（ADR 059：`kotone_core::permissions::Table::standing`，经 `kotone_agent::permissions::hotkey_standing`）算。热键表、登记计划、按下时都用它（本体不认识工具，
 //!   由宿主经 `hotkey_table::Sources::custom` 交给它）。插件关着的不登记也不占键；要确认、按不了的不登记，写原因。
 //! - 确认（[`confirm_hotkey`]）：**`confirmed` 只有这一条路能写**。照浏览器扩展装的时候问权限：玩家在「设置 → 热键」点了
 //!   确认，记下这个工具这时的副作用；按的时候不再问。补丁（界面的通用保存、她和外部 Agent 的 `settings.update`、
@@ -16,7 +16,7 @@ use tauri::{AppHandle, Manager};
 use crate::plugins::{plugins, remote_plugins};
 
 use kotone_agent::catalog::{Catalog, Source};
-use kotone_agent::permissions::{binding_decision, BindingDecision};
+use kotone_agent::permissions::{hotkey_standing, Standing};
 use kotone_core::catalog::CapabilityCatalog;
 use kotone_core::hotkey_bindings::Binding;
 use kotone_core::hotkey_custom::{find_row, resolve_row, Action, CustomState};
@@ -109,17 +109,15 @@ pub(crate) fn state(settings: &Settings, catalog: &Catalog, binding: &Binding) -
         return CustomState::Blocked(format!("{tool} 不能绑热键（只在和她的对话里用）"));
     }
     let confirmed = binding.confirmed();
-    match binding_decision(
+    match hotkey_standing(
         &settings.agent.permissions,
         entry,
         &args,
         confirmed.as_deref(),
     ) {
-        BindingDecision::Run => CustomState::Ready,
-        BindingDecision::Confirm { reason } => {
-            CustomState::NeedsConfirm(format!("{reason}（{tool}）"))
-        }
-        BindingDecision::Refused { reason } => {
+        Standing::Run => CustomState::Ready,
+        Standing::Confirm { reason } => CustomState::NeedsConfirm(format!("{reason}（{tool}）")),
+        Standing::Refused { reason } => {
             CustomState::Blocked(format!("{reason}：去她的「权限」里改（{tool}）"))
         }
     }
@@ -172,12 +170,12 @@ pub(crate) fn confirm_hotkey(app: AppHandle, id: String) -> Result<Settings, Str
     if !entry.bindable() {
         return Err(format!("{tool} 不能绑热键"));
     }
-    match binding_decision(&current.agent.permissions, entry, &args, None) {
-        BindingDecision::Run => return Ok(current),
-        BindingDecision::Refused { reason } => {
+    match hotkey_standing(&current.agent.permissions, entry, &args, None) {
+        Standing::Run => return Ok(current),
+        Standing::Refused { reason } => {
             return Err(format!("{reason}：先去她的「权限」里改，再回来确认"))
         }
-        BindingDecision::Confirm { .. } => {}
+        Standing::Confirm { .. } => {}
     }
     let effects = entry.side_effects.clone();
     super::settings_cmd::confirm_from_backend(&app, &row, (tool, args), effects)
@@ -231,10 +229,10 @@ pub(crate) fn hotkey_binding_options(app: AppHandle) -> Value {
         .filter(|e| e.bindable() && e.name != kotone_core::hotkey_custom::TOOL_AUTOMATION_RUN)
         .map(|e| {
             let (decision, reason) =
-                match binding_decision(&settings.agent.permissions, e, &json!({}), None) {
-                    BindingDecision::Run => ("run", String::new()),
-                    BindingDecision::Confirm { reason } => ("confirm", reason),
-                    BindingDecision::Refused { reason } => ("refused", reason),
+                match hotkey_standing(&settings.agent.permissions, e, &json!({}), None) {
+                    Standing::Run => ("run", String::new()),
+                    Standing::Confirm { reason } => ("confirm", reason),
+                    Standing::Refused { reason } => ("refused", reason),
                 };
             let (rank, plugin) = match &e.source {
                 _ if e.name == kotone_agent::body::TOOL_GAME_CHAT => (0, None),

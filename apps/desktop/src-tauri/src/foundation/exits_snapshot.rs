@@ -458,7 +458,7 @@ fn removing_a_capability_removes_it_from_every_exit() {
 #[test]
 fn every_capability_has_one_name_one_schema_and_one_decision_on_every_exit() {
     use kotone_agent::permissions::{
-        binding_decision, program_decision, BindingDecision, Decide, Decision, Mode, Policy, Rule,
+        hotkey_standing, program_standing, Decide, Decision, Mode, Policy, Rule, Standing,
     };
     use kotone_core::catalog::Exit;
     let settings = Settings::default();
@@ -563,25 +563,25 @@ fn every_capability_has_one_name_one_schema_and_one_decision_on_every_exit() {
                 Decision::Ask { .. } => "confirm",
                 Decision::Deny { .. } => "refused",
             };
-            let word = |d: &BindingDecision| match d {
-                BindingDecision::Run => "run",
-                BindingDecision::Confirm { .. } => "confirm",
-                BindingDecision::Refused { .. } => "refused",
+            let word = |d: &Standing| match d {
+                Standing::Run => "run",
+                Standing::Confirm { .. } => "confirm",
+                Standing::Refused { .. } => "refused",
             };
             if entry.bindable() {
                 assert_eq!(
-                    word(&binding_decision(policy, entry, &json!({}), None)),
+                    word(&hotkey_standing(policy, entry, &json!({}), None)),
                     expected,
                     "{name}：热键和她的结论一致（{policy:?}）"
                 );
             }
             if cap.exits.automation {
                 assert_eq!(
-                    word(&program_decision(policy, entry, None, true)),
+                    word(&program_standing(policy, entry, None, true)),
                     expected,
                     "{name}：保存的自动化和她的结论一致（{policy:?}）"
                 );
-                let adhoc = word(&program_decision(policy, entry, None, false));
+                let adhoc = word(&program_standing(policy, entry, None, false));
                 let adhoc_expected = if expected == "confirm" {
                     "refused"
                 } else {
@@ -590,7 +590,7 @@ fn every_capability_has_one_name_one_schema_and_one_decision_on_every_exit() {
                 assert_eq!(adhoc, adhoc_expected, "{name}：临时程序（{policy:?}）");
             } else {
                 assert_eq!(
-                    word(&program_decision(policy, entry, None, true)),
+                    word(&program_standing(policy, entry, None, true)),
                     "refused",
                     "{name}：不给自动化的，程序里调不了"
                 );

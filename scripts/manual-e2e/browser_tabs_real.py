@@ -211,9 +211,11 @@ def run_cases():
           short(s.get("tabs")))
     r = invoke("browser_tab_select", {"id": "nope"})
     check("T4: an unknown tab is refused", "error" in r, short(r))
-    sites = json.load(open(os.path.join(HOME, "browser-sites.json"), encoding="utf-8"))
+    # 同意过的网站记在权限表里（ADR 059：`permissions.json` 的 `sites`，旧的 browser-sites.json 不再写）
+    table_path = os.path.join(HOME, "permissions.json")
+    sites = json.load(open(table_path, encoding="utf-8")) if os.path.exists(table_path) else {}
     check("T4: sites the player opened are approved for her",
-          {"example.com", "example.org", "cn.bing.com"} <= set(sites.get("sites", [])), short(sites))
+          {"example.com", "example.org", "cn.bing.com"} <= set(sites.get("sites", [])), short(sites.get("sites")))
 
     if DEBUG:
         her_tab_cases(first)

@@ -159,6 +159,7 @@ pub struct GameProfile {
     pub chat_region: Option<ChatRegion>,
     /// 允许 Kotone 的自动化程序对这个游戏按键、点鼠标（ADR 014 第 5 步；默认允许，
     /// 与引入这一项之前相同）。关闭后对它的程序执行会被拒绝；玩家自己的语音打字不受影响。
+    /// 怎么判在权限表（`game:<id>` 的规则，`crate::permissions::GameRules`，ADR 059）；第 3 期界面挪进「设置 → 权限」以前还在这里改。
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub allow_automation_input: bool,
     /// 启动游戏用的程序、快捷方式或启动器链接（如 `steam://rungameid/…`）；空 = 不能由
@@ -166,7 +167,7 @@ pub struct GameProfile {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub launch_path: String,
     /// 让琴音在这个游戏里一步一步操作鼠标键盘（ADR 019 `game.act`）：先问（默认）/ 一直允许 /
-    /// 不允许。
+    /// 不允许。怎么判同上（权限表 `game:<id>`）。
     #[serde(default, skip_serializing_if = "ComputerUse::is_ask")]
     pub computer_use: ComputerUse,
     /// 这个游戏支持 Source 2 控制台通道（ADR 032 决定 3）；None = 只走键盘。
@@ -191,34 +192,6 @@ pub enum ComputerUse {
 impl ComputerUse {
     fn is_ask(&self) -> bool {
         *self == Self::Ask
-    }
-}
-
-/// 对某个进程的判定。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ComputerUseVerdict {
-    Allowed,
-    /// 要先问玩家。
-    Ask,
-    Denied(String),
-}
-
-/// 琴音能不能在这个游戏里操作：先看“允许自动化输入”，再看“让琴音操作”。哪些游戏能让她
-/// 操作由玩家自己判断，Kotone 不替玩家区分竞技与非竞技（2026-11-17 用户的决定）。
-pub fn computer_use_verdict(profile: Option<&GameProfile>) -> ComputerUseVerdict {
-    let name = profile.map_or("这个游戏", |p| p.display_name.as_str());
-    let setting = profile.map_or(ComputerUse::Ask, |p| p.computer_use);
-    if profile.is_some_and(|p| !p.allow_automation_input) {
-        return ComputerUseVerdict::Denied(format!(
-            "「{name}」设置为不允许自动化输入（可以在「游戏适配」里打开）"
-        ));
-    }
-    match setting {
-        ComputerUse::Deny => ComputerUseVerdict::Denied(format!(
-            "「{name}」设置为不许操作（可以在「游戏列表」里改）"
-        )),
-        ComputerUse::Allow => ComputerUseVerdict::Allowed,
-        ComputerUse::Ask => ComputerUseVerdict::Ask,
     }
 }
 
@@ -1534,30 +1507,7 @@ mod computer_use_tests {
         p
     }
 
-    #[test]
-    fn the_player_decides_per_game() {
-        let ask = game("{}");
-        assert_eq!(ask.computer_use, ComputerUse::Ask);
-        // 不区分竞技对局：对局进程和客户端一样先问
-        assert_eq!(computer_use_verdict(Some(&ask)), ComputerUseVerdict::Ask);
-        assert_eq!(computer_use_verdict(Some(&ask)), ComputerUseVerdict::Ask);
-        let allow = game(r#"{"computerUse": "allow"}"#);
-        assert_eq!(
-            computer_use_verdict(Some(&allow)),
-            ComputerUseVerdict::Allowed
-        );
-        let deny = game(r#"{"computerUse": "deny"}"#);
-        assert!(matches!(
-            computer_use_verdict(Some(&deny)),
-            ComputerUseVerdict::Denied(_)
-        ));
-        let no_input = game(r#"{"computerUse": "allow", "allowAutomationInput": false}"#);
-        assert!(matches!(
-            computer_use_verdict(Some(&no_input)),
-            ComputerUseVerdict::Denied(m) if m.contains("自动化输入")
-        ));
-        assert_eq!(computer_use_verdict(None), ComputerUseVerdict::Ask);
-    }
+    // 两个开关怎么判（`the_player_decides_per_game`）跟着判断挪进了权限表：`permissions::tests`（ADR 059）。
 
     #[test]
     fn ask_is_not_written_to_disk() {

@@ -69,20 +69,16 @@ pub fn busy(app: &AppHandle) -> bool {
         .is_some_and(|s| s.inner.lock().unwrap().active.is_some())
 }
 
-/// 最近一次 look 的游戏在配置里“让琴音操作”是一直允许（内置 Agent 据此不再询问）。
-pub fn always_allowed(app: &AppHandle) -> bool {
-    let Some(target) = app
+/// 最近一次 look 的那个游戏（权限表的 `game:<游戏配置 id>`，ADR 059）：她调 `game.act` 时照那个游戏的规则判（“让她操作”
+/// 一直允许就不问、不许就不做）。认不出是哪个游戏时没有范围，只照她那一行。
+pub fn latest_scope(app: &AppHandle) -> Option<kotone_core::permissions::Scope> {
+    let target = app
         .try_state::<ComputerUse>()
-        .and_then(|s| s.inner.lock().unwrap().latest.as_ref().map(|l| l.target))
-    else {
-        return false;
-    };
-    let Ok(window) = WindowsWindowObserver.inspect(&target) else {
-        return false;
-    };
+        .and_then(|s| s.inner.lock().unwrap().latest.as_ref().map(|l| l.target))?;
+    let window = WindowsWindowObserver.inspect(&target).ok()?;
     let process = window.process_name.unwrap_or_default();
-    let game = profile::find_by_process(&profile::list(), &process);
-    profile::computer_use_verdict(game.as_ref()) == profile::ComputerUseVerdict::Allowed
+    profile::find_by_process(&profile::list(), &process)
+        .map(|game| kotone_core::permissions::Scope::game(game.id))
 }
 
 /// 停止正在进行的操作（停止热键、语音“停下”、本轮停止）。返回是否有操作被停下。
@@ -363,7 +359,11 @@ impl Drop for ActGuard {
 type Prepared = (Observation, WindowIdentity, (u32, u32), Arc<AtomicBool>);
 
 /// 开始一次操作前的检查：observation 是最新的、游戏允许、没有别的输入在进行。
-fn prepare(app: &AppHandle, observation_id: &str) -> Result<Prepared, String> {
+fn prepare(
+    app: &AppHandle,
+    who: &kotone_core::catalog::Caller,
+    observation_id: &str,
+) -> Result<Prepared, String> {
     let state = state(app)?;
     let (observation, target, client) = {
         let inner = state.inner.lock().unwrap();
@@ -383,11 +383,15 @@ fn prepare(app: &AppHandle, observation_id: &str) -> Result<Prepared, String> {
         .inspect(&target)
         .map_err(|_| "游戏窗口已经关闭".to_string())?;
     let process = window.process_name.clone().unwrap_or_default();
-    let game = profile::find_by_process(&profile::list(), &process);
-    if let profile::ComputerUseVerdict::Denied(reason) =
-        profile::computer_use_verdict(game.as_ref())
-    {
-        return Err(format!("没有操作：{reason}"));
+    // 真按之前，谁调都照权限表再判一次这个游戏的规则（ADR 059：“允许自动化输入”关了、“让她操作”不许，谁调都拒）
+    let profiles = profile::list();
+    if let Some(game) = profile::find_by_process(&profiles, &process) {
+        use kotone_core::permissions::{self, Decision, Request, Scope};
+        let request = Request::named(permissions::GAME_ACT, &["sends-game-input"]);
+        let scope = Scope::game(&game.id);
+        if let Decision::Deny { reason } = permissions::decide(who, &request, Some(&scope)) {
+            return Err(format!("没有操作：{reason}"));
+        }
     }
     if crate::automation::program_running(app) {
         return Err("有自动化程序正在运行，不能同时操作：先等它结束或停止它".into());
@@ -557,11 +561,11 @@ pub fn act(
     // 先拿锁再检查（有没有程序在跑），结尾再看一眼之前放掉（截图、识别慢，不在锁里）。
     let input = super::game_chat::input_lock(app)
         .acquire_for(kotone_core::input_lock::InputHolder::new(
-            who,
+            who.clone(),
             kotone_core::input_lock::InputUse::GameAct,
         ))
         .map_err(|busy| format!("没有操作：{busy}"))?;
-    let (observation, target, client, flag) = prepare(app, observation_id)?;
+    let (observation, target, client, flag) = prepare(app, &who, observation_id)?;
     *flag_out.lock().unwrap() = Some(flag.clone());
     let _guard = ActGuard {
         app: app.clone(),

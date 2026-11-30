@@ -104,8 +104,8 @@ pub(super) async fn browser_tool(
     }
 }
 
-/// 打开网址：网址检查（含域名解析后的地址）、第一次打开某个网站先经主会话问玩家（记在
-/// `<KOTONE_HOME>/browser-sites.json`）。
+/// 打开网址：网址检查（含域名解析后的地址）、第一次打开某个网站先经主会话问玩家（权限表里 `site:<域名>` 的规则，
+/// ADR 059；同意了记进权限表）。
 async fn open(
     app: &AppHandle,
     spec: &ChildSpec,
@@ -113,20 +113,22 @@ async fn open(
     arguments: &Value,
     cancel: &CancellationToken,
 ) -> Result<Value, String> {
+    use kotone_core::permissions::{self, Decision, Request, Scope};
     let url = rules::check_url(str_arg(arguments, "url"))?;
     resolves_publicly(&url).await?;
     let site = rules::site_of(&url);
-    let path = browser::sites_path();
-    let mut sites = rules::SiteApprovals::load(&path);
-    if !sites.covers(&site) {
-        let question = format!("要我打开 {site} 吗？");
-        log::log(&format!("agent: {} asks before opening {site}", spec.name));
-        if subagent_ask(app, spec, caller, question, cancel).await == Answer::Deny {
-            return Err(format!("没有打开：玩家没同意打开 {site}"));
-        }
-        sites.approve(&site);
-        if let Err(e) = sites.save(&path) {
-            log::log(&format!("browser: 记不住同意过的网站：{e}"));
+    let request = Request::named(rules::TOOL_OPEN, &["browses-web"]);
+    let who = kotone_core::catalog::Caller::Companion { background: true };
+    match permissions::decide(&who, &request, Some(&Scope::site(&site))) {
+        Decision::Allow => {}
+        Decision::Deny { reason } => return Err(format!("没有打开：{reason}")),
+        Decision::Ask { .. } => {
+            let question = format!("要我打开 {site} 吗？");
+            log::log(&format!("agent: {} asks before opening {site}", spec.name));
+            if subagent_ask(app, spec, caller, question, cancel).await == Answer::Deny {
+                return Err(format!("没有打开：玩家没同意打开 {site}"));
+            }
+            permissions::store::approve_site(&site);
         }
     }
     browser::open(app, &url).await

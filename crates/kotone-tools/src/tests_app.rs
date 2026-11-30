@@ -928,6 +928,43 @@ async fn the_host_knows_calls_from_external_agents() {
     );
 }
 
+/// ADR 059 第 1 期的前置：她经工具服务调的（`game.act` 这类交给宿主的）和外部 Agent 调的分得开——进程里调的带上自己是谁
+/// （`call_as`），经 HTTP 的是外部 Agent；没说是谁的算地基自己。权限表照它判，不会把她当成外部 Agent。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_host_knows_her_calls_from_external_agents_calls() {
+    use kotone_core::catalog::Caller;
+    let h = H::new(ServiceLimits::default()).await;
+    h.host
+        .set_invoke_result("game.state", Ok(json!({"playing": [], "events": []})));
+    h.ok("game.state", Value::Null).await;
+    let request = || ToolCallRequest {
+        request_id: None,
+        tool: "game.state".into(),
+        arguments: Value::Null,
+        timeout_ms: None,
+    };
+    let service = h.running.service();
+    for caller in [
+        Caller::companion(),
+        Caller::Companion { background: true },
+        Caller::hotkey(),
+    ] {
+        assert!(service.call_as(request(), caller).await.ok);
+    }
+    assert!(service.call(request()).await.ok);
+    let callers: Vec<Caller> = h.host.callers().into_iter().map(|(_, c)| c).collect();
+    assert_eq!(
+        callers,
+        [
+            Caller::tool_service(),
+            Caller::companion(),
+            Caller::Companion { background: true },
+            Caller::hotkey(),
+            Caller::Kotone,
+        ]
+    );
+}
+
 fn plain_deps(limits: ServiceLimits) -> ServiceDeps {
     let desktop = FakeDesktop::new();
     ServiceDeps {

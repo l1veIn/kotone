@@ -275,18 +275,13 @@ impl AppHost for DesktopHost {
         tool: &str,
         args: Value,
         deadline: std::time::Instant,
-        external: bool,
+        caller: &kotone_core::catalog::Caller,
     ) -> HostInvokeFuture<'_> {
         let tool = tool.to_string();
+        let caller = caller.clone();
         Box::pin(async move {
-            crate::foundation::catalog::invoke_from(
-                &self.app,
-                &tool,
-                args,
-                Some(deadline),
-                external,
-            )
-            .await
+            crate::foundation::catalog::invoke_from(&self.app, &tool, args, Some(deadline), &caller)
+                .await
         })
     }
 

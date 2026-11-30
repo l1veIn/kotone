@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kotone_agent::catalog::{Catalog, ToolEntry};
-use kotone_agent::permissions::{program_callable, program_decision, BindingDecision};
+use kotone_agent::permissions::{program_callable, program_standing, Standing};
 use kotone_core::automation::library::{
     self, validate_args, Automation, AutomationBody, AutomationDraft, AutomationLibrary, CreatedBy,
     ParamKind, ProgramUses,
@@ -378,20 +378,20 @@ impl ToolRules {
         let seen: Option<Vec<&str>> = confirmed
             .and_then(|map| map.get(tool))
             .map(|effects| effects.iter().map(String::as_str).collect());
-        match program_decision(policy, entry, seen.as_deref(), confirmed.is_some()) {
-            BindingDecision::Run => Ok(entry),
-            BindingDecision::Confirm { reason } => Err(ToolState::Confirm(reason)),
-            // 临时程序遇到要确认的：program_decision 已经说清楚了（先存起来让玩家允许）
-            BindingDecision::Refused { reason }
+        match program_standing(policy, entry, seen.as_deref(), confirmed.is_some()) {
+            Standing::Run => Ok(entry),
+            Standing::Confirm { reason } => Err(ToolState::Confirm(reason)),
+            // 临时程序遇到要确认的：program_standing 已经说清楚了（先存起来让玩家允许）
+            Standing::Refused { reason }
                 if confirmed.is_none()
                     && matches!(
-                        program_decision(policy, entry, None, true),
-                        BindingDecision::Confirm { .. }
+                        program_standing(policy, entry, None, true),
+                        Standing::Confirm { .. }
                     ) =>
             {
                 Err(ToolState::Blocked(reason))
             }
-            BindingDecision::Refused { reason } => {
+            Standing::Refused { reason } => {
                 Err(ToolState::Blocked(format!("{reason}：去她的「权限」里改")))
             }
         }
@@ -491,8 +491,8 @@ impl ToolRules {
             .filter_map(|tool| {
                 let entry = self.catalog.get(&tool)?;
                 matches!(
-                    program_decision(policy, entry, None, true),
-                    BindingDecision::Confirm { .. }
+                    program_standing(policy, entry, None, true),
+                    Standing::Confirm { .. }
                 )
                 .then(|| (tool, entry.side_effects.clone()))
             })

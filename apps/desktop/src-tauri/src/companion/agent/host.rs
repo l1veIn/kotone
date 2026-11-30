@@ -161,8 +161,21 @@ impl BuiltinHost for DesktopBuiltins {
         .await
     }
 
-    fn preapproved(&self, tool: &str, _arguments: &Value) -> bool {
-        tool == "game.act" && computer_use::always_allowed(&self.app)
+    /// `game.act` 落在最近一次 `game.look` 的那个游戏里（权限表 `game:<id>`，ADR 059）。
+    fn scope(&self, tool: &str, _arguments: &Value) -> Option<kotone_core::permissions::Scope> {
+        (tool == kotone_core::permissions::GAME_ACT)
+            .then(|| computer_use::latest_scope(&self.app))
+            .flatten()
+    }
+
+    /// 她这一轮的规则，换上这一刻的游戏配置和同意过的网站（游戏配置可能刚改过，现查）。
+    fn scoped_table(
+        &self,
+        table: &kotone_core::permissions::Table,
+    ) -> kotone_core::permissions::ScopedTable {
+        let mut now = kotone_core::permissions::store::table();
+        now.table_mut().companion = table.companion.clone();
+        now
     }
 
     /// 主会话里一个工具 3 秒没回来（ADR 029 §一）：登记成一件后台的事（卡片），语音回合这一步没说话就

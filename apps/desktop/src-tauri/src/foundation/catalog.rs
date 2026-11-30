@@ -154,13 +154,17 @@ pub(crate) async fn call(
     match &entry.source {
         Source::Service => {
             let service = tool_service::service(app).ok_or(by.service_not_ready())?;
+            // 带上是谁（热键、这条自动化）：宿主照它认调用方，不当成外部 Agent（ADR 059 第 1 期）
             let envelope = service
-                .call(kotone_tools::protocol::ToolCallRequest {
-                    request_id: None,
-                    tool: tool.to_string(),
-                    arguments: args,
-                    timeout_ms: None,
-                })
+                .call_as(
+                    kotone_tools::protocol::ToolCallRequest {
+                        request_id: None,
+                        tool: tool.to_string(),
+                        arguments: args,
+                        timeout_ms: None,
+                    },
+                    by.who(),
+                )
                 .await;
             if envelope.ok {
                 Ok(Reply {
@@ -231,48 +235,50 @@ pub async fn invoke_until(
     args: Value,
     deadline: Option<std::time::Instant>,
 ) -> HostResult {
-    invoke_from(app, tool, args, deadline, false).await
+    invoke_from(app, tool, args, deadline, &Caller::Kotone).await
 }
 
-/// [`invoke_until`]，带上是不是外部 Agent 经 HTTP（CLI、MCP）来的（`external`）：给它的那份去掉不给它的
-/// （`game.state` 的最近几件事里事件目录标了不给外部 Agent 的，ADR 057）。按目录里的 `owner` 交给那一块的处理函数
-/// （ADR 058 第 3 期：实现交还所属的块）。
+/// [`invoke_until`]，带上谁调的（`caller`：外部 Agent 经 HTTP（CLI、MCP）来的是 `ExternalAgent`；她、后台的事、热键、自动化的
+/// `tool()` 经 `ToolService::call_as` 带上自己）：给外部 Agent 的那份去掉不给它的（`game.state` 的最近几件事里事件目录标了
+/// 不给外部 Agent 的，ADR 057），执行记录、输入锁、权限表照它认是谁（ADR 059 第 1 期：她和外部 Agent 分开）。按目录里的
+/// `owner` 交给那一块的处理函数（ADR 058 第 3 期：实现交还所属的块）。
 pub async fn invoke_from(
     app: &AppHandle,
     tool: &str,
     args: Value,
     deadline: Option<std::time::Instant>,
-    external: bool,
+    caller: &Caller,
 ) -> HostResult {
     // 本体用 ToolSpec 登记的工具（ADR 039 D2：game_chat.send）：外部 Agent、MCP 经工具服务调到这里，
     // 和琴音调的是同一个实现，执行记录的发起方记成 tool-service；结果的样子和插件的工具一样
     if kotone_agent::body::owns(tool) {
-        return game_chat::body_tool(
-            app,
-            tool,
-            &args,
-            "tool-service",
-            Caller::tool_service(),
-            deadline,
-        )
-        .await
-        .map(|result| result.to_service_json())
-        .map_err(HostError::Failed);
+        let session = match caller {
+            Caller::ExternalAgent { .. } => "tool-service".to_string(),
+            other => other.label(),
+        };
+        return game_chat::body_tool(app, tool, &args, &session, caller.clone(), deadline)
+            .await
+            .map(|result| result.to_service_json())
+            .map_err(HostError::Failed);
     }
     // 插件的工具（ADR 038）：外部 Agent、MCP 经工具服务调到这里，结果照 MCP（content / structuredContent / _meta.ui）
     if plugins::owner(tool).is_some() {
-        return plugins::call(app, tool, &args, Caller::tool_service())
+        return plugins::call(app, tool, &args, caller.clone())
             .await
             .map(|result| result.to_service_json())
             .map_err(HostError::Failed);
     }
     match catalog().get(tool).map(|c| host_block(&c.owner)) {
         Some(HostBlock::Companion) => crate::companion::host_tools::invoke(app, tool, args).await,
-        Some(HostBlock::Automation) => crate::automation::host_tools::invoke(app, tool, args).await,
-        Some(HostBlock::GameLibrary) => {
-            crate::plugins::game_library::host_tools::invoke(app, tool, args, external).await
+        Some(HostBlock::Automation) => {
+            crate::automation::host_tools::invoke(app, tool, args, caller).await
         }
-        Some(HostBlock::Foundation) | None => super::host_tools::invoke(app, tool, args).await,
+        Some(HostBlock::GameLibrary) => {
+            crate::plugins::game_library::host_tools::invoke(app, tool, args, caller).await
+        }
+        Some(HostBlock::Foundation) | None => {
+            super::host_tools::invoke(app, tool, args, caller).await
+        }
     }
 }
 

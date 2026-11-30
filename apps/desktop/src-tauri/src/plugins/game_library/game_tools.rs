@@ -260,7 +260,7 @@ pub fn close(profile_id: &str) -> Result<Value, String> {
     Ok(json!({"requested": requested}))
 }
 
-/// 自动化程序能不能对这个进程按键：看它对应的游戏配置的“允许自动化输入”。
+/// 自动化程序能不能对这个进程按键：照权限表这个游戏的规则（`game:<id>` 的“允许自动化输入”，ADR 059）。
 pub fn input_allowed(process_name: Option<&str>) -> Result<(), String> {
     let Some(name) = process_name else {
         return Ok(());
@@ -268,9 +268,21 @@ pub fn input_allowed(process_name: Option<&str>) -> Result<(), String> {
     check_input(&profile::list(), name)
 }
 
-fn check_input(profiles: &[GameProfile], process_name: &str) -> Result<(), String> {
-    match profile::find_by_process(profiles, process_name) {
-        Some(game) if !game.allow_automation_input => Err(format!(
+pub(crate) fn check_input(profiles: &[GameProfile], process_name: &str) -> Result<(), String> {
+    use kotone_core::permissions::{Decision, Request, Scope, Table};
+    let Some(game) = profile::find_by_process(profiles, process_name) else {
+        return Ok(());
+    };
+    // 程序自己按键只看游戏范围（不看调用方那一行），谁的程序都一样
+    let program =
+        kotone_core::catalog::Caller::automation("program", kotone_core::catalog::Author::Player);
+    let table = Table::default().with_games(profiles);
+    match table.decide(
+        &program,
+        &Request::program_builtin(),
+        Some(&Scope::game(&game.id)),
+    ) {
+        Decision::Deny { .. } => Err(format!(
             "「{}」设置为不允许自动化输入，自动化没有启动（可以在「游戏适配」里打开）",
             game.display_name
         )),

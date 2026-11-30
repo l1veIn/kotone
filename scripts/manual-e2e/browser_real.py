@@ -10,7 +10,7 @@ Input tools are denied; speech volume 0. Stops before starting if a game is in f
 Cases (typed, one conversation):
 B0. the player first opens example.org from the address bar (`browser_navigate`) → their own tab.
 B1. open https://example.com and say its title → the first visit to a site asks the player (card `waiting`,
-    answered “允许”); `browser-sites.json` remembers it; the reply has “Example Domain”.
+    answered “允许”); the permission table (`permissions.json`, ADR 059 `site:<domain>`) remembers it; the reply has “Example Domain”.
     She works in her own tab (`agent: true`, switched to); the player's example.org tab is untouched.
 B2. search a public search page (Bing) and open the first result → browser.type / browser.click / browser.wait,
     all while the window is hidden.
@@ -254,9 +254,11 @@ def web_cases():
               ",".join(b1.get("tools", [])))
         check("B1: the first visit to a site asked the player", any("example.com" in q for q in b1.get("questions", [])),
               str(b1.get("questions")))
-        sites = json.load(open(os.path.join(HOME, "browser-sites.json"), encoding="utf-8")) \
-            if os.path.exists(os.path.join(HOME, "browser-sites.json")) else {}
-        check("B1: the approval is remembered", "example.com" in sites.get("sites", []), json.dumps(sites))
+        # 同意过的网站记在权限表里（ADR 059：`permissions.json` 的 `sites`，旧的 browser-sites.json 不再写）
+        table_path = os.path.join(HOME, "permissions.json")
+        sites = json.load(open(table_path, encoding="utf-8")) if os.path.exists(table_path) else {}
+        check("B1: the approval is remembered", "example.com" in sites.get("sites", []),
+              json.dumps(sites.get("sites"), ensure_ascii=False))
         check("B1: she reports the title", "Example Domain" in b1.get("said", ""), b1.get("said", "")[:120])
         bs = browser_state()
         check("B1: browser state follows the page", bs.get("open") and bs.get("site") == "example.com",

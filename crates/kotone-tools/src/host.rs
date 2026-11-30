@@ -100,16 +100,17 @@ pub trait AppHost: Send + Sync {
         let _ = deadline;
         self.invoke(tool, args)
     }
-    /// 同 [`Self::invoke_until`]，带上是不是外部 Agent 经 HTTP 来的（`external`）：给外部 Agent 的那份去掉不给它的
-    /// （例如 `game.state` 里事件目录标了不给外部 Agent 的事，ADR 057）。缺省不区分。
+    /// 同 [`Self::invoke_until`]，带上谁调的（`caller`：外部 Agent 经 HTTP 来的是 `ExternalAgent`，她、热键、自动化各是自己）：
+    /// 给外部 Agent 的那份去掉不给它的（例如 `game.state` 里事件目录标了不给外部 Agent 的事，ADR 057），照调用方判权限
+    /// （ADR 059）。缺省不区分。
     fn invoke_from(
         &self,
         tool: &str,
         args: Value,
         deadline: std::time::Instant,
-        external: bool,
+        caller: &kotone_core::catalog::Caller,
     ) -> HostInvokeFuture<'_> {
-        let _ = external;
+        let _ = caller;
         self.invoke_until(tool, args, deadline)
     }
     /// 开着的插件做成 MCP App 的页面（ADR 039 D5）：`resources/list` 的项（`uri`、`name`、`mimeType`、

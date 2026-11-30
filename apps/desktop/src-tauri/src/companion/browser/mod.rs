@@ -298,10 +298,6 @@ pub fn data_dir() -> std::path::PathBuf {
     kotone_core::settings::kotone_dir().join("browser")
 }
 
-pub fn sites_path() -> std::path::PathBuf {
-    kotone_core::settings::kotone_dir().join("browser-sites.json")
-}
-
 pub fn state(app: &AppHandle) -> BrowserState {
     runtime(app)
         .map(|rt| rt.inner.lock().unwrap().compose())
@@ -676,22 +672,18 @@ fn media_of(value: &Value) -> Option<Media> {
 
 // ---------- 玩家在界面上的操作 ----------
 
-/// 玩家自己打开的网站算已同意（记进站点授权，她以后打开也不用再问）。
-fn approve_site(path: &std::path::Path, url: &url::Url) {
-    let mut sites = kotone_agent::browser::SiteApprovals::load(path);
+/// 玩家自己打开的网站算已同意（记进权限表 `site:<域名>`，ADR 059；她以后打开也不用再问）。
+fn approve_site(dir: &std::path::Path, url: &url::Url) {
     let site = kotone_agent::browser::site_of(url);
-    if !site.is_empty() && !sites.covers(&site) {
-        sites.approve(&site);
-        if let Err(e) = sites.save(path) {
-            log::log(&format!("browser: 记不住同意过的网站：{e}"));
-        }
+    if !site.is_empty() {
+        kotone_core::permissions::store::approve_site_in(dir, &site, &kotone_core::profile::list());
     }
 }
 
 /// 地址栏回车：网址就打开，搜索词用必应搜；对当前标签页（没有就新开一个）。
 pub async fn navigate(app: &AppHandle, input: &str) -> Result<Value, String> {
     let url = kotone_agent::browser::resolve_address(input)?;
-    approve_site(&sites_path(), &url);
+    approve_site(&kotone_core::settings::kotone_dir(), &url);
     let id = match active_tab(app) {
         Some((id, webview)) => {
             go(app, &id, &webview, &url).await?;
@@ -740,7 +732,7 @@ pub async fn tab_new(app: &AppHandle, input: Option<&str>) -> Result<Value, Stri
     let url = match input.map(str::trim).filter(|s| !s.is_empty()) {
         Some(input) => {
             let url = kotone_agent::browser::resolve_address(input)?;
-            approve_site(&sites_path(), &url);
+            approve_site(&kotone_core::settings::kotone_dir(), &url);
             Some(url)
         }
         None => None,
@@ -993,16 +985,17 @@ mod tests {
     #[test]
     fn sites_the_player_opens_are_approved_for_her() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("browser-sites.json");
+        let approved = |site: &str| {
+            kotone_core::permissions::store::load_in(dir.path(), None, &[]).site_approved(site)
+        };
         let url = kotone_agent::browser::resolve_address("www.bilibili.com/video").unwrap();
-        approve_site(&path, &url);
-        let sites = kotone_agent::browser::SiteApprovals::load(&path);
-        assert!(sites.covers("bilibili.com"));
-        assert!(!sites.covers("music.163.com"));
+        approve_site(dir.path(), &url);
+        assert!(approved("bilibili.com"));
+        assert!(!approved("music.163.com"));
         // 搜索词打开的是必应：记的是必应，不是搜的词
         let search = kotone_agent::browser::resolve_address("晴天 周杰伦").unwrap();
-        approve_site(&path, &search);
-        assert!(kotone_agent::browser::SiteApprovals::load(&path).covers("cn.bing.com"));
+        approve_site(dir.path(), &search);
+        assert!(approved("cn.bing.com"));
     }
 
     #[test]

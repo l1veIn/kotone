@@ -388,8 +388,7 @@ impl ToolService {
         }
         let started = Instant::now();
         let future: HostInvokeFuture<'_> =
-            self.host
-                .invoke_from(tool, args, ctx.deadline, ctx.external);
+            self.host.invoke_from(tool, args, ctx.deadline, &ctx.caller);
         let value = self.race_host(ctx, future, tool, timeout_ms, |error| match error {
             HostError::InvalidArguments(message) => invalid_args(message),
             HostError::Busy(message) => ToolError::new(ErrorCode::Busy, message),
