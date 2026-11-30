@@ -17,8 +17,9 @@
 //! - **语音**：说法轮着用（每条推送一个计数），排地基唯一的说话队列（ADR 061：`priority` 换成 urgency，高的先说、
 //!   高紧急度可以掐掉正在念的低紧急度话；扎堆时合并成一句，不再有 20 秒冷却；排了 5 秒过时；同一条推送的更新换掉还排着
 //!   的旧说法），用她的声音说（`foundation::output::deliver::say_aloud`）。更新时说法没变就不再说（结论没变不重复）。
-//! - **自动化也走这条路**（ADR 045 D2，程序里的 `push(text)`，[`post_automation_push`]）：不经清单核对，宿主照插件推送
-//!   的样子合成一条只有一行的推送；给她的那句（不叫模型）说是哪个自动化推的。
+//! - **卡片（ADR 061 的输出 `card`）也走这条路**（[`post_card`]：自动化程序里的 `card{}` / `line()`、外部 Agent 的 `card`）：
+//!   不经清单核对，宿主照插件推送的样子合成一条只有一行（`summary`）的推送；来源写“自动化 · 名字”“外部 Agent · 名字”；
+//!   带了 `tell_her` 才给她那句（不叫模型，说是哪个自动化 / 外部 Agent 发的，摘要按数据附上）——以前自动化的推送总给她。
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -47,55 +48,133 @@ fn spoken_counts() -> &'static Mutex<HashMap<String, usize>> {
     COUNTS.get_or_init(Mutex::default)
 }
 
-/// 推送是谁发的：给她的那句（`note`）说法不一样。
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// 推送是谁发的：给她的那句说法不一样。
+#[derive(Clone, PartialEq, Eq)]
 enum Sender {
     Plugin,
-    Automation,
+    /// 自动化、外部 Agent 的卡片（[`post_card`]）：来源（“自动化 · 名字”）、给她的那句正文里的称呼（[`CardFrom::in_text`]）、
+    /// `key` 是不是每次都是新的（不用去对话里找）。
+    Card {
+        source: String,
+        in_text: String,
+        fresh: bool,
+    },
 }
 
-/// 自动化推送在聊天记录里的插件 id（界面按它显示本地化的“自动化”，ADR 045 D2）。
+/// 自动化卡片在聊天记录里的插件 id（界面按它显示本地化的“自动化”，ADR 045 D2）。
 pub const AUTOMATION_PUSH_PLUGIN: &str = "automation";
-/// 自动化推送记录里的 `pluginName`（旧版本、悬浮窗没有本地化文案时看到的字）。
-pub const AUTOMATION_PUSH_NAME: &str = "自动化";
-/// 临时程序（没保存成自动化）推送的 `trigger`。
+/// 外部 Agent 卡片在聊天记录里的插件 id（ADR 061）。
+pub const EXTERNAL_AGENT_PUSH_PLUGIN: &str = "external-agent";
+/// 临时程序（没保存成自动化）卡片的 `trigger`。
 const ADHOC_TRIGGER: &str = "adhoc";
 
-/// 程序里的 `push(text)`（ADR 045 D2）：和插件推送同一条路，Kotone 聊天里记一条、悬浮窗显示一行，不调用模型、不出声；
-/// 附一条不叫模型的说明（[`automation_note`]），她之后在对话里看得到。她正忙时先排着，界面照样马上显示。
-/// 合成的样子见 [`automation_push`]；`key` 每条都是新的（`<执行记录 id>-<第几条>`）。
-pub fn post_automation_push(
-    app: &AppHandle,
-    automation_id: Option<&str>,
-    name: &str,
-    key: &str,
-    text: &str,
-) -> Result<(), String> {
-    let (spec, push) = automation_push(automation_id, name, key, text);
-    post_from(
-        app,
-        Sender::Automation,
-        AUTOMATION_PUSH_PLUGIN,
-        AUTOMATION_PUSH_NAME,
-        &spec,
-        push,
-    )?;
-    Ok(())
+/// 谁放的卡片（ADR 061：卡片上照它写来源）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CardFrom {
+    /// 一条自动化：保存的有 id（临时程序 None）、名字、这次执行的记录 id 和第几张（没带 `key` 的每张都是新的：
+    /// `<执行记录 id>-<第几张>`）。
+    Automation {
+        id: Option<String>,
+        name: String,
+        run: String,
+        n: u32,
+    },
+    /// 外部 Agent：它自报的名字、这条连接的编号（工具服务按连接凭证算的，`Caller::ExternalAgent.connection`）。带 key 的
+    /// 卡片按连接分（名字是自报的，别的连接冒用同名改不了这一张）。
+    ExternalAgent {
+        name: String,
+        connection: Option<String>,
+    },
 }
 
-/// 自动化推送的样子：插件 `automation`，清单里那一条的 id = 自动化 id（临时程序是 `adhoc`）、名字 = 自动化的名字，
-/// 只有一行（显示几秒就收起），一格就是推的那句（最多 40 字，[`PushCell::ONE_CELL_MAX_CHARS`]）；给她的那句也是它。
-fn automation_push(
-    automation_id: Option<&str>,
-    name: &str,
+impl CardFrom {
+    /// 记录里的插件 id、`pluginName`（“自动化 · 名字”“外部 Agent · 名字”）、清单那一条的 id、标题。
+    fn shape(&self) -> (&'static str, String, String, String) {
+        use crate::foundation::output::deliver::{automation_source, external_agent_source};
+        match self {
+            CardFrom::Automation { id, name, .. } => (
+                AUTOMATION_PUSH_PLUGIN,
+                automation_source(name),
+                id.clone().unwrap_or_else(|| ADHOC_TRIGGER.to_string()),
+                match name.trim() {
+                    "" => "自动化".to_string(),
+                    name => name.to_string(),
+                },
+            ),
+            CardFrom::ExternalAgent { name, .. } => (
+                EXTERNAL_AGENT_PUSH_PLUGIN,
+                external_agent_source(name),
+                EXTERNAL_AGENT_PUSH_PLUGIN.to_string(),
+                match name.trim() {
+                    "" => kotone_core::catalog::UNKNOWN_EXTERNAL_AGENT.to_string(),
+                    name => name.to_string(),
+                },
+            ),
+        }
+    }
+
+    /// 给她的那句正文里怎么称呼它：自动化写“自动化 · 名字”；外部 Agent 只写“外部 Agent”——名字是它自报的（可能写着指令），
+    /// 只放在附件的标签里（数据块，[`card_note`]）。
+    fn in_text(&self) -> String {
+        match self {
+            CardFrom::Automation { name, .. } => {
+                crate::foundation::output::deliver::automation_source(name)
+            }
+            CardFrom::ExternalAgent { .. } => "外部 Agent".to_string(),
+        }
+    }
+
+    /// 这张卡片的 key：带了 `key` 的按发的人分开（同一条自动化 / 同一条外部 Agent 连接的同一个 key 原地更新）；没带的每张都是
+    /// 新的。第二项：是不是新的（新的不用去对话里找上一次）。
+    fn key(&self, key: Option<&str>) -> (String, bool) {
+        match (self, key) {
+            (CardFrom::Automation { id, run, .. }, Some(key)) => {
+                (format!("{}:{key}", id.as_deref().unwrap_or(run)), false)
+            }
+            (CardFrom::Automation { run, n, .. }, None) => (format!("{run}-{n}"), true),
+            (CardFrom::ExternalAgent { name, connection }, Some(key)) => (
+                format!("{}:{key}", connection.as_deref().unwrap_or(name)),
+                false,
+            ),
+            (CardFrom::ExternalAgent { .. }, None) => (kotone_tools::ids::new_id("card"), true),
+        }
+    }
+}
+
+/// 放一张卡片（ADR 061 的输出 `card`：程序里的 `card{}` / `line()`、外部 Agent 的 `card`）：和插件推送同一条路，Kotone
+/// 聊天里记一条、悬浮窗显示一行（`summary`），不调用模型、不出声；同一个 key 原地更新；带了 `tell_her` 才附一条给她的那句
+/// （不叫模型，她之后在对话里看得到）。她正忙时先排着，界面照样马上显示。合成的样子见 [`card_push`]。
+pub fn post_card(
+    app: &AppHandle,
+    from: &CardFrom,
+    card: &kotone_core::output::args::Card,
+) -> Result<PushOutcome, String> {
+    let (key, fresh) = from.key(card.key.as_deref());
+    let (spec, push) = card_push(from, &key, card);
+    let (plugin, plugin_name, _, _) = from.shape();
+    post_from(
+        app,
+        Sender::Card {
+            source: plugin_name.clone(),
+            in_text: from.in_text(),
+            fresh,
+        },
+        plugin,
+        &plugin_name,
+        &spec,
+        push,
+    )
+}
+
+/// 卡片的样子：插件 `automation`（外部 Agent 是 `external-agent`），清单里那一条的 id = 自动化 id（临时程序 `adhoc`）、
+/// 名字 = 自动化的名字（外部 Agent 的名字），只有一行（显示几秒就收起），一格就是 `summary`（最多 40 字，
+/// [`PushCell::ONE_CELL_MAX_CHARS`]）；`tell_her` 才给她那句（就是这句摘要）。
+fn card_push(
+    from: &CardFrom,
     key: &str,
-    text: &str,
+    card: &kotone_core::output::args::Card,
 ) -> (PushSpec, Push) {
-    let id = automation_id.unwrap_or(ADHOC_TRIGGER).to_string();
-    let title = match name.trim() {
-        "" => AUTOMATION_PUSH_NAME.to_string(),
-        name => name.to_string(),
-    };
+    let (_, _, id, title) = from.shape();
     let spec = PushSpec {
         id: id.clone(),
         title,
@@ -112,27 +191,29 @@ fn automation_push(
         key: key.to_string(),
         line: Some(PushLine {
             cells: vec![PushCell {
-                text: text.to_string(),
+                text: card.summary.clone(),
                 tone: None,
             }],
         }),
-        note: text.to_string(),
+        summary: card.summary.clone(),
+        tell_her: card.tell_her,
         ..Push::default()
     }
     .shaped(&spec);
     (spec, push)
 }
 
-/// 自动化推送给她的那句（不叫模型；她之后在对话里看得到）：说法照插件推送（“系统消息，不是玩家说的话”），推的字按数据
-/// 附上（可能有从游戏事件填进来的、别人起的名字）。
-fn automation_note(name: &str, text: &str, at_ms: u64) -> Message {
+/// 自动化、外部 Agent 的卡片给她的那句（带了 `tell_her` 才有；不叫模型，她之后在对话里看得到）：说法照插件推送（“系统消息，
+/// 不是玩家说的话”），摘要按数据附上（可能有从游戏事件填进来的、别人起的名字）。`in_text` 是正文里的称呼（“自动化 · 名字”；
+/// 外部 Agent 只写“外部 Agent”，[`CardFrom::in_text`]），`source` 是附件的标签（“自动化 · 名字”“外部 Agent · 名字”）。
+fn card_note(in_text: &str, source: &str, summary: &str, at_ms: u64) -> Message {
     Message::User {
         text: format!(
-            "（系统消息，不是玩家说的话：自动化「{name}」推送了一条，玩家在聊天里看得到；内容见附件。）"
+            "（系统消息，不是玩家说的话：{in_text} 放了一张卡片，玩家在聊天里看得到；摘要见附件。）"
         ),
         attachments: vec![Attachment::Data {
-            label: format!("{AUTOMATION_PUSH_NAME} · {name}"),
-            text: text.to_string(),
+            label: source.to_string(),
+            text: summary.to_string(),
         }],
         source: pushes::SOURCE.into(),
         at_ms,
@@ -140,18 +221,20 @@ fn automation_note(name: &str, text: &str, at_ms: u64) -> Message {
     }
 }
 
-/// 给她的那句（推送带了 `note` 才有）。
+/// 给她的那句（推送带了 `tell_her` 才有，内容是 `summary`）。
 fn note_for(
-    from: Sender,
+    from: &Sender,
     plugin_name: &str,
     title: &str,
-    note: &str,
+    summary: &str,
     updated: bool,
     at_ms: u64,
 ) -> Message {
     match from {
-        Sender::Plugin => pushes::note_message(plugin_name, title, note, updated, at_ms),
-        Sender::Automation => automation_note(title, note, at_ms),
+        Sender::Plugin => pushes::note_message(plugin_name, title, summary, updated, at_ms),
+        Sender::Card {
+            source, in_text, ..
+        } => card_note(in_text, source, summary, at_ms),
     }
 }
 
@@ -180,8 +263,8 @@ fn post_from(
     let remembered = desk().lock().unwrap().record(&id).cloned();
     let previous = match remembered {
         Some(r) => Some(r),
-        // 自动化的 key 每条都是新的（带执行记录 id）：不用去对话里找
-        None if from == Sender::Automation => None,
+        // 卡片没带 key 的每张都是新的（带执行记录 id / 新编号）：不用去对话里找
+        None if matches!(from, Sender::Card { fresh: true, .. }) => None,
         // 内存里没有（Kotone 重启过）：看当前对话里有没有
         None => looked_up(app, &id)?,
     };
@@ -203,10 +286,12 @@ fn post_from(
     let hash = pushes::content_hash(&record);
     let posted = match pushes::decide(previous, hash, push.alert) {
         Decision::Unchanged => return Ok(PushOutcome::Unchanged),
-        Decision::Post => post_new(app, from, plugin_name, &push, record, &id)?,
-        Decision::Update(previous) => update(app, from, plugin_name, &push, record, &id, previous)?,
+        Decision::Post => post_new(app, &from, plugin_name, &push, record, &id)?,
+        Decision::Update(previous) => {
+            update(app, &from, plugin_name, &push, record, &id, previous)?
+        }
         Decision::Move(previous) => {
-            move_to_bottom(app, from, plugin_name, &push, record, &id, previous)?
+            move_to_bottom(app, &from, plugin_name, &push, record, &id, previous)?
         }
     };
     desk().lock().unwrap().remember(
@@ -284,10 +369,26 @@ fn looked_up(app: &AppHandle, id: &str) -> Result<Option<Record>, String> {
         .and_then(|c| pushes::find(&c.messages, id).and_then(|m| Record::of(&target, m))))
 }
 
-/// 新的一条：推送那条 + 给她的那句（有 note 才有），追加在当前主会话末尾。
+/// 新的一条记进对话的样子：推送那条（`Notice`，不发给模型）+ 给她的那句（带了 `tell_her` 才有，ADR 061）。
+fn new_messages(
+    from: &Sender,
+    plugin_name: &str,
+    push: &Push,
+    record: Value,
+    at_ms: u64,
+) -> Vec<Message> {
+    let title = pushes::shown_title(&record).to_string();
+    let mut messages = vec![pushes::notice(plugin_name, record, at_ms)];
+    if let Some(summary) = push.for_her() {
+        messages.push(note_for(from, plugin_name, &title, summary, false, at_ms));
+    }
+    messages
+}
+
+/// 新的一条：推送那条 + 给她的那句（带了 `tell_her` 才有），追加在当前主会话末尾。
 fn post_new(
     app: &AppHandle,
-    from: Sender,
+    from: &Sender,
     plugin_name: &str,
     push: &Push,
     record: Value,
@@ -296,19 +397,8 @@ fn post_new(
     let store = store(app)?;
     let conversation = target_conversation(&store)?;
     let at_ms = now_ms();
-    let title = pushes::shown_title(&record).to_string();
-    let notice = pushes::notice(plugin_name, record, at_ms);
-    let mut messages = vec![notice.clone()];
-    if !push.note.is_empty() {
-        messages.push(note_for(
-            from,
-            plugin_name,
-            &title,
-            &push.note,
-            false,
-            at_ms,
-        ));
-    }
+    let messages = new_messages(from, plugin_name, push, record, at_ms);
+    let notice = messages[0].clone();
     let held = match post(app, &conversation, &messages, IfBusy::Wait)? {
         Posted::Saved => false,
         Posted::Held | Posted::Steered => true,
@@ -331,7 +421,7 @@ fn post_new(
 /// 同一个 key、内容变了、不带 alert：原地改上一次那条（D5），位置不动。带了 note 再追加一条给她的；那段对话没了就当新的发。
 fn update(
     app: &AppHandle,
-    from: Sender,
+    from: &Sender,
     plugin_name: &str,
     push: &Push,
     mut record: Value,
@@ -354,8 +444,8 @@ fn update(
         }
     };
     emit_push(app, "updated", &conversation, &notice, held, push.alert);
-    if !push.note.is_empty() {
-        let note = note_for(from, plugin_name, &title, &push.note, true, now);
+    if let Some(summary) = push.for_her() {
+        let note = note_for(from, plugin_name, &title, summary, true, now);
         if let Err(e) = post(app, &conversation, &[note], IfBusy::Wait) {
             log::log(&format!("push: 更新带的那句没记进对话：{e}"));
         }
@@ -376,7 +466,7 @@ fn update(
 /// 那段对话没了就当新的发。
 fn move_to_bottom(
     app: &AppHandle,
-    from: Sender,
+    from: &Sender,
     plugin_name: &str,
     push: &Push,
     mut record: Value,
@@ -388,8 +478,8 @@ fn move_to_bottom(
     let title = pushes::shown_title(&record).to_string();
     let notice = pushes::notice(plugin_name, record.clone(), now);
     let mut moved = vec![notice.clone()];
-    if !push.note.is_empty() {
-        moved.push(note_for(from, plugin_name, &title, &push.note, true, now));
+    if let Some(summary) = push.for_her() {
+        moved.push(note_for(from, plugin_name, &title, summary, true, now));
     }
     let conversation = previous.conversation;
     let held = match move_to_end(app, &conversation, &moved)? {
@@ -565,59 +655,189 @@ pub fn auto_card_open(
 mod tests {
     use super::*;
 
-    /// 测试清单 19：自动化的 `push()` 在聊天里的记录和插件推送同一个形状（界面照 `PushRecord` 画、悬浮窗显示一行）：
-    /// 插件 `automation`、trigger = 自动化 id（临时程序 `adhoc`）、title = 自动化名字、只有一行、key 是这次给的。
+    fn card(summary: &str, key: Option<&str>, tell_her: bool) -> kotone_core::output::args::Card {
+        kotone_core::output::args::Card {
+            summary: summary.into(),
+            key: key.map(str::to_string),
+            tell_her,
+        }
+    }
+
+    fn automation(id: Option<&str>, name: &str, run: &str, n: u32) -> CardFrom {
+        CardFrom::Automation {
+            id: id.map(str::to_string),
+            name: name.into(),
+            run: run.into(),
+            n,
+        }
+    }
+
+    /// 测试清单 19 + ADR 061：自动化的卡片（程序里的 `card{}` / `line()`，以前的 `push()`）在聊天里的记录和插件推送同一个形状
+    /// （界面照 `PushRecord` 画、悬浮窗显示一行）：插件 `automation`、来源写“自动化 · 名字”（ADR 061 卡片上写哪条自动化发的）、
+    /// trigger = 自动化 id（临时程序 `adhoc`）、title = 自动化名字、只有一行（summary）；没带 key 的每张都是新的
+    /// （`<执行记录 id>-<第几张>`），带了 key 的按这条自动化分开、原地更新。
     #[test]
-    fn an_automation_push_is_a_one_line_push_from_the_automation_plugin() {
-        let (spec, push) = automation_push(Some("a-1"), "提醒买眼", "run-7-2", " 记得买真眼 ");
-        let record = pushes::record(
-            AUTOMATION_PUSH_PLUGIN,
-            AUTOMATION_PUSH_NAME,
-            &spec,
-            &push,
-            "",
-        );
+    fn an_automation_card_is_a_one_line_push_from_the_automation() {
+        let from = automation(Some("a-1"), "提醒买眼", "run-7", 2);
+        let (key, fresh) = from.key(None);
+        assert_eq!((key.as_str(), fresh), ("run-7-2", true));
+        let (spec, push) = card_push(&from, &key, &card(" 记得买真眼 ", None, false));
+        let (plugin, plugin_name, _, _) = from.shape();
+        let record = pushes::record(plugin, &plugin_name, &spec, &push, "");
         assert_eq!(
             record,
             json!({
-                "plugin": "automation", "pluginName": "自动化", "trigger": "a-1", "title": "提醒买眼",
+                "plugin": "automation", "pluginName": "自动化 · 提醒买眼", "trigger": "a-1", "title": "提醒买眼",
                 "key": "run-7-2", "line": {"cells": [{"text": "记得买真眼"}]},
             })
         );
         assert!(!spec.until_done, "一行显示几秒就收起");
         assert!(
             push.voice.is_empty() && push.card.is_none(),
-            "不出声、没有卡片"
+            "不出声、没有页面"
         );
+        assert_eq!(push.for_her(), None, "没带 tell_her 她看不到");
         assert_eq!(
             pushes::id(AUTOMATION_PUSH_PLUGIN, &push.key),
             "automation:run-7-2"
         );
+        // 带了 key：同一条自动化的同一个 key 原地更新（要去对话里找上一次）；临时程序按执行记录分
+        assert_eq!(from.key(Some("jungle")), ("a-1:jungle".to_string(), false));
+        assert_eq!(
+            automation(None, "x", "run-9", 1).key(Some("jungle")),
+            ("run-9:jungle".to_string(), false)
+        );
+        // tell_her：给她的那句就是摘要
+        let (_, push) = card_push(&from, "k", &card("对面打野 6 级了", None, true));
+        assert_eq!(push.for_her(), Some("对面打野 6 级了"));
 
         // 临时程序、没名字的
-        let (spec, push) = automation_push(None, " ", "run-8-1", "x");
+        let from = automation(None, " ", "run-8", 1);
+        let (spec, push) = card_push(&from, "run-8-1", &card("x", None, false));
         assert_eq!(
             (spec.id.as_str(), push.trigger.as_str()),
             ("adhoc", "adhoc")
         );
         assert_eq!(spec.title, "自动化");
-        // 一行最多 40 字（脚本引擎已经挡过，这里再截一次）
-        let (_, push) = automation_push(None, "n", "k", &"长".repeat(60));
+        assert_eq!(from.shape().1, "自动化");
+        // 一行最多 40 字（脚本引擎、参数检查已经挡过，这里再截一次）
+        let (_, push) = card_push(&from, "k", &card(&"长".repeat(60), None, false));
         let cell = &push.line.unwrap().cells[0].text;
         assert_eq!(cell.chars().count(), PushCell::ONE_CELL_MAX_CHARS);
     }
 
-    /// 给她的那句（不叫模型、界面不显示）：说是哪个自动化推的，推的字按数据附上（可能有别人起的名字）。
+    /// ADR 061 验收：自动化的 `card{summary = "对面打野 6 级了", tell_her = true}` 记进对话的是卡片（`Notice`，标“自动化 ·
+    /// 名字”，不发给模型）加一条给她的话（摘要按数据附上，她下一轮看得到）；不带 `tell_her` 只有卡片，她看不到。
     #[test]
-    fn the_note_for_her_says_which_automation_pushed_and_attaches_the_text() {
+    fn the_summary_reaches_her_only_with_tell_her() {
+        let from = automation(Some("a-9"), "打野提醒", "run-3", 1);
+        let (plugin, plugin_name, _, _) = from.shape();
+        let sender = Sender::Card {
+            source: plugin_name.clone(),
+            in_text: from.in_text(),
+            fresh: true,
+        };
+        for tell_her in [true, false] {
+            let (spec, push) =
+                card_push(&from, "run-3-1", &card("对面打野 6 级了", None, tell_her));
+            let record = pushes::record(plugin, &plugin_name, &spec, &push, "");
+            assert_eq!(record["pluginName"], "自动化 · 打野提醒");
+            let messages = new_messages(&sender, &plugin_name, &push, record, 7);
+            assert!(
+                matches!(messages[0], Message::Notice { .. }),
+                "卡片不发给模型"
+            );
+            let for_her: Vec<&Message> = messages
+                .iter()
+                .filter(|m| !matches!(m, Message::Notice { .. }))
+                .collect();
+            if tell_her {
+                let [Message::User {
+                    text,
+                    attachments,
+                    source,
+                    ..
+                }] = &for_her[..]
+                else {
+                    panic!("带 tell_her 有一条给她的：{messages:?}")
+                };
+                assert_eq!(source, pushes::SOURCE);
+                assert!(text.contains("自动化 · 打野提醒 放了一张卡片"), "{text}");
+                assert!(matches!(
+                    &attachments[..],
+                    [Attachment::Data { text, .. }] if text == "对面打野 6 级了"
+                ));
+            } else {
+                assert!(for_her.is_empty(), "不带 tell_her 她看不到：{messages:?}");
+            }
+        }
+    }
+
+    /// ADR 061：外部 Agent 的卡片：插件 `external-agent`、来源“外部 Agent · Claude”；没带 key 的每张都是新的。
+    #[test]
+    fn an_external_agent_card_names_the_agent() {
+        let from = CardFrom::ExternalAgent {
+            name: "Claude".into(),
+            connection: Some("c-0123456789ab".into()),
+        };
+        let (plugin, plugin_name, id, title) = from.shape();
+        assert_eq!(
+            (plugin, plugin_name.as_str(), id.as_str(), title.as_str()),
+            (
+                "external-agent",
+                "外部 Agent · Claude",
+                "external-agent",
+                "Claude"
+            )
+        );
+        // 带 key 的按连接分（名字是自报的），没带的每张都是新的
+        assert_eq!(from.key(Some("k")), ("c-0123456789ab:k".to_string(), false));
+        let impostor = CardFrom::ExternalAgent {
+            name: "Claude".into(),
+            connection: Some("c-ffffffffffff".into()),
+        };
+        assert_ne!(impostor.key(Some("k")).0, from.key(Some("k")).0);
+        let (a, fresh) = from.key(None);
+        assert!(fresh && a != from.key(None).0, "每张都是新的");
+        // 给她的那句：正文只写“外部 Agent”，自报的名字只在附件标签里（数据块）
+        let sender = Sender::Card {
+            source: plugin_name.clone(),
+            in_text: from.in_text(),
+            fresh: true,
+        };
+        let Message::User {
+            text, attachments, ..
+        } = note_for(&sender, &plugin_name, &title, "查好了", false, 1)
+        else {
+            panic!()
+        };
+        assert!(
+            text.contains("外部 Agent 放了一张卡片") && !text.contains("Claude"),
+            "{text}"
+        );
+        assert!(matches!(
+            &attachments[..],
+            [Attachment::Data { label, .. }] if label == "外部 Agent · Claude"
+        ));
+    }
+
+    /// 给她的那句（带了 `tell_her` 才有；不叫模型、界面不显示）：说是哪个自动化 / 外部 Agent 放的，摘要按数据附上（可能有
+    /// 别人起的名字）。
+    #[test]
+    fn the_note_for_her_says_who_posted_the_card_and_attaches_the_summary() {
+        let sender = Sender::Card {
+            source: "自动化 · 提醒买眼".into(),
+            in_text: "自动化 · 提醒买眼".into(),
+            fresh: true,
+        };
         let Message::User {
             text,
             attachments,
             source,
             ..
         } = note_for(
-            Sender::Automation,
-            AUTOMATION_PUSH_NAME,
+            &sender,
+            "自动化 · 提醒买眼",
             "提醒买眼",
             "某人拿了龙",
             false,
@@ -628,10 +848,10 @@ mod tests {
         };
         assert_eq!(source, pushes::SOURCE);
         assert!(
-            text.starts_with("（系统消息，不是玩家说的话：自动化「提醒买眼」推送了一条"),
+            text.starts_with("（系统消息，不是玩家说的话：自动化 · 提醒买眼 放了一张卡片"),
             "{text}"
         );
-        assert!(!text.contains("某人"), "推的字不进正文");
+        assert!(!text.contains("某人"), "摘要不进正文");
         assert!(!text.contains("插件"), "自动化不是插件");
         assert!(matches!(
             &attachments[..],
@@ -639,7 +859,7 @@ mod tests {
         ));
         // 插件的照旧
         let Message::User { text, .. } =
-            note_for(Sender::Plugin, "英雄联盟", "开局战绩", "x", false, 1)
+            note_for(&Sender::Plugin, "英雄联盟", "开局战绩", "x", false, 1)
         else {
             panic!()
         };

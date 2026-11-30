@@ -248,8 +248,8 @@ export const PARAM_TYPES: { id: ParamType; label: string }[] = [
 /** 提醒的三段固定程序（和后端 `automation.rs` 的 REMIND_* 一致，ADR 045 D3）→ 回答方式。 */
 const REMINDER_SOURCES: Record<string, DeliveryKind[]> = {
   "say(args.text)": ["voice"],
-  "toast(args.text)": ["danmaku"],
-  "say(args.text, { toast = true })": ["voice", "danmaku"],
+  "danmaku(args.text)": ["danmaku"],
+  "say(args.text, { danmaku = true })": ["voice", "danmaku"],
 };
 
 /** 提醒形状的程序（三段固定源码之一、`args.text` 是文字）：她设的提醒、旧的播报、内置“X 秒之后提醒我”跑出来的都是。
@@ -329,7 +329,7 @@ function previewToolStates(source: string, allowed: string[]): ToolsPreview {
   return { tools, needsConfirm: tools.some((t) => t.state === "confirm"), error };
 }
 
-const REMIND_BOTH = "say(args.text, { toast = true })";
+const REMIND_BOTH = "say(args.text, { danmaku = true })";
 let previewRuns: AutomationRun[] = [
   {
     id: "preview-run-1", caller: { kind: "player" }, status: "running", createdAtMs: t0 - 20_000, dueAtMs: t0 - 20_000, startedAtMs: t0 - 20_000,
@@ -364,7 +364,7 @@ let previewAutomations: PreviewAutomation[] = [
   {
     // 以前的“播报”转换过来就是这样一小段程序（ADR 045 D1）
     id: "preview-auto-2", name: "界面示例：喝水提醒", description: "", createdBy: "agent", createdAtMs: t0, updatedAtMs: t0,
-    params: [], action: { kind: "program", source: "toast(\"该喝水了\")" },
+    params: [], action: { kind: "program", source: "danmaku(\"该喝水了\")" },
     schedule: { cron: "0 22 * * *", enabled: true, args: {} }, nextRunAtMs: nextAt(22, 0),
     usesWindow: false, asks: false,
   },
@@ -389,18 +389,18 @@ let previewAutomations: PreviewAutomation[] = [
 ];
 /** 和后端 `library::templates()` 一样的四个模板（名字和说明界面按 id 取文案，这里的只是后端给的原文）。 */
 const previewTemplates: AutomationTemplate[] = [
-  { id: "say", name: "说一句", description: "她开口说一句话。想同时弹幕就写 say(args.text, { toast = true })。",
+  { id: "say", name: "说一句", description: "她开口说一句话。想同时弹幕就写 say(args.text, { danmaku = true })。",
     params: [{ name: "text", label: "说什么", description: "", type: "text", maxLength: 200, default: "该看小地图了" }], source: "say(args.text)\n" },
   { id: "push", name: "推送一条", description: "在 Kotone 聊天里记一条、悬浮窗显示一行；不出声，不调用 AI。最多 40 字。",
-    params: [{ name: "text", label: "推送什么", description: "", type: "text", maxLength: 40, default: "记得买真眼" }], source: "push(args.text)\n" },
+    params: [{ name: "text", label: "推送什么", description: "", type: "text", maxLength: 40, default: "记得买真眼" }], source: "line(args.text)\n" },
   { id: "ask", name: "让她做", description: "把一句话交给她，她看着办（查战绩、说话、调工具都行）。每次花一次 AI 调用；按游戏事件触发时每局最多 3 次。",
     params: [{ name: "request", label: "让她做什么", description: "", type: "text", maxLength: 200, default: "看看现在的情况，用一句话告诉我该注意什么" }], source: "ask(args.request)\n" },
-  { id: "blank", name: "空白程序", description: "自己写一段程序。要通知就写 say / toast / push，不写就安静；按键类可以复制内置的程序。",
+  { id: "blank", name: "空白程序", description: "自己写一段程序。要通知就写 say / danmaku / line，不写就安静；按键类可以复制内置的程序。",
     params: [], source: "-- 在这里写程序，例如：\n-- say(\"该买眼了\")\n" },
   { id: "onedragon-push", name: "一条龙跑完推一行",
     description: "绝区零一条龙跑完或出错时，在 Kotone 聊天里记一行、悬浮窗显示一行；不出声，不调用 AI。要先加绝区零一条龙插件，并在它的「设置 → 事件」里打开“跑完了”“出错了”。",
     params: [{ name: "to", label: "现在的状态（事件自动填）", description: "", type: "text", maxLength: 20, default: "success" }],
-    source: "-- 绝区零一条龙跑完 / 出错时推一行（args.to 由事件自动填上：success 或 failed）\nif args.to == \"failed\" then\n  push(\"绝区零一条龙出错了，去看看\")\nelse\n  push(\"绝区零一条龙跑完了\")\nend\n",
+    source: "-- 绝区零一条龙跑完 / 出错时推一行（args.to 由事件自动填上：success 或 failed）\nif args.to == \"failed\" then\n  line(\"绝区零一条龙出错了，去看看\")\nelse\n  line(\"绝区零一条龙跑完了\")\nend\n",
     on: { event: ["zzz-onedragon.run_finished", "zzz-onedragon.run_failed"], game: "zzz", match: {}, for: 0, mode: "single", oncePerMatch: false, cooldownSeconds: 0, enabled: true },
     preset: "zzz-onedragon" },
 ];

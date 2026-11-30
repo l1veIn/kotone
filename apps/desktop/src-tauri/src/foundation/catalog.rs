@@ -45,6 +45,8 @@ pub(crate) fn assemble(limits: &kotone_tools::ServiceLimits) -> CapabilityCatalo
     caps.push(now::capability());
     // 电脑操作的原语（ADR 060）：这一期出口都关着，Lua 函数是它们的简写
     caps.extend(kotone_core::computer::catalog::capabilities());
+    // 出口这一期都关着的输出（ADR 061）：叫伙伴、问玩家、说到游戏语音里；程序里有简写
+    caps.extend(kotone_core::catalog::output::not_exposed());
     caps.extend(kotone_agent::catalog::capabilities());
     CapabilityCatalog::new(caps).expect("能力目录里的名字不重复")
 }
@@ -270,6 +272,13 @@ pub async fn invoke_from(
             .map(|result| result.to_service_json())
             .map_err(HostError::Failed);
     }
+    // 地基的输出（ADR 061：外部 Agent 的 `danmaku`、`card`；`say` 在工具服务里受理、经 `AppHost::say` 交付）
+    if catalog()
+        .get(tool)
+        .is_some_and(|c| c.route == kotone_core::catalog::Route::Output)
+    {
+        return output_tool(app, tool, &args, caller).await;
+    }
     match catalog().get(tool).map(|c| host_block(&c.owner)) {
         Some(HostBlock::Companion) => crate::companion::host_tools::invoke(app, tool, args).await,
         Some(HostBlock::Automation) => {
@@ -281,6 +290,57 @@ pub async fn invoke_from(
         Some(HostBlock::Foundation) | None => {
             super::host_tools::invoke(app, tool, args, caller).await
         }
+    }
+}
+
+/// 外部 Agent 调地基的输出（ADR 061）：弹幕不排说话队列、不等飘完（受理就返回）；卡片落进当前会话（会话归伙伴，
+/// `companion::agent::post_card`），来源写调用方（“外部 Agent · Claude”）。参数照 `kotone_core::output::args` 查。
+async fn output_tool(app: &AppHandle, tool: &str, args: &Value, caller: &Caller) -> HostResult {
+    use kotone_core::catalog::output as out;
+    use kotone_core::output::args;
+    match tool {
+        out::DANMAKU => {
+            let text = args::parse_danmaku(args).map_err(HostError::InvalidArguments)?;
+            let app = app.clone();
+            let by = super::output::deliver::By::say(
+                super::output::deliver::source_of(caller),
+                &args::Say::new(""),
+            );
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = super::output::deliver::deliver(
+                    &app,
+                    text,
+                    vec![kotone_core::reminders::DeliveryKind::Danmaku],
+                    by,
+                )
+                .await
+                {
+                    kotone_core::log::log(&format!("output: 外部 Agent 的弹幕没能显示：{e}"));
+                }
+            });
+            Ok(json!({"status": "accepted"}))
+        }
+        out::CARD => {
+            let card = args::parse_card(args).map_err(HostError::InvalidArguments)?;
+            let from = match caller {
+                Caller::ExternalAgent { name, connection } => {
+                    crate::companion::agent::CardFrom::ExternalAgent {
+                        name: name.clone(),
+                        connection: connection.clone(),
+                    }
+                }
+                other => {
+                    return Err(HostError::Failed(format!(
+                        "card 这一期只给外部 Agent 和自动化（{}）",
+                        other.label()
+                    )))
+                }
+            };
+            let outcome =
+                crate::companion::agent::post_card(app, &from, &card).map_err(HostError::Failed)?;
+            Ok(json!({"outcome": outcome}))
+        }
+        other => Err(HostError::Failed(format!("{other} 不经工具服务调"))),
     }
 }
 

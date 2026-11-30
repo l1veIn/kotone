@@ -1,10 +1,11 @@
 //! Kotone 自动化的脚本引擎（docs/product-evolution-game-tools.md §12）：大模型写的 Luau 程序在沙盒里运行，
 //! 只能调用这里注册的白名单函数。
 //!
-//! - **宿主端口** [`ScriptHost`]：按键、截图判断、OCR、说话、弹幕、推送、交给她、时钟都由调用方实现
+//! - **宿主端口** [`ScriptHost`]：按键、截图判断、OCR、说话、弹幕、卡片、问玩家、交给她、时钟都由调用方实现
 //!   （桌面端接真实输入与截图，测试注入假实现），本 crate 不依赖 Windows / Tauri。
-//! - **通知、交给她都是函数**（ADR 045 D2）：`say` / `toast` / `push` / `ask` 写了才有，不写就安静；
-//!   宿主不替程序加“成功了”的提示。
+//! - **通知、交给她都是函数**（ADR 045 D2）：`say` / `danmaku` / `line` / `card` / `ask_player` / `ask` 写了才有，不写就
+//!   安静；宿主不替程序加“成功了”的提示。名字和能力目录里的输出一样（ADR 061：`say`、`danmaku`、`card`、`ask`、
+//!   `ask_player`；`line(text)` 是只有 summary 的卡片），参数的上下限也照它（`kotone_core::output::args`）。
 //! - **用不用游戏窗口看程序里写了什么**（ADR 045 D4）：宿主按源码判断（kotone-core 的 `ProgramUses`）；
 //!   没绑窗口的执行里，窗口函数一调用就报错（[`ScriptHost::require_window`]），不进暂停等待。
 //! - **沙盒**：Luau `sandbox` 模式（全局表只读、每个脚本独立环境），并移除 `loadstring`、`require`、
@@ -34,6 +35,8 @@ pub use kotone_core::computer::input::{
     MAX_TYPE_TEXT_CHARS,
 };
 pub use kotone_core::computer::screen::{Pixels, Region, TextLine};
+// 输出的参数（ADR 061）：说一句、卡片、问玩家，和能力目录里同一份。
+pub use kotone_core::output::args::{AskPlayer, Card, Say};
 
 /// 程序里 `tool()` 调一个工具的结果（ADR 046 D1）。
 #[derive(Debug, Clone, PartialEq)]
@@ -71,14 +74,21 @@ pub trait ScriptHost: Send + Sync {
     fn image(&self, id: &str) -> Result<Pixels, String>;
     /// 鼠标；只作用于游戏窗口，坐标由宿主换成屏幕位置。
     fn mouse(&self, action: MouseAction) -> Result<(), String>;
-    /// 她开口说（≤300 字）：阻塞到说完。`toast = true` 时语音和弹幕同时出现（一次投递）。排队、麦克风开着先等、
-    /// 语音失败改弹幕、超时和停下由宿主负责；停下以后返回的错误记成“已取消”。
-    fn say(&self, text: &str, toast: bool) -> Result<(), String>;
+    /// 说一句（≤300 字，ADR 061 的 `say`：`urgency`、`expires`、`fallback`）：阻塞到说完。`danmaku = true` 时语音和弹幕同时
+    /// 出现（一次投递）。排地基唯一的说话队列、麦克风开着先等、过时和语音失败改弹幕、超时和停下由宿主负责；停下以后返回的
+    /// 错误记成“已取消”。
+    fn say(&self, say: &Say, danmaku: bool) -> Result<(), String>;
     /// 弹幕（≤300 字），不阻塞。
-    fn toast(&self, text: &str) -> Result<(), String>;
-    /// 推送（≤40 字、一行）：Kotone 聊天里记一条、悬浮窗显示一行，不调用模型、不出声。两次之间至少隔
-    /// 1 秒由脚本引擎保证（太快自动等）。
-    fn push(&self, text: &str) -> Result<(), String>;
+    fn danmaku(&self, text: &str) -> Result<(), String>;
+    /// 卡片（ADR 061 的 `card`：summary ≤40 字、一行；同一个 `key` 原地更新；`tell_her` 才进她的上下文）：落进当前会话、悬浮窗
+    /// 显示一行，不调用模型、不出声。`line(text)` 是只有 summary 的卡片。两次之间至少隔 1 秒由脚本引擎保证（太快自动等）。
+    fn card(&self, card: &Card) -> Result<(), String>;
+    /// 问玩家一句（ADR 061 的 `ask_player`）：阻塞到玩家回答（卡片上的按钮，或者通话里说出来）或超时；返回选中的那一项，
+    /// 超时 None。停下就跟着停。默认：这里问不了。
+    fn ask_player(&self, ask: &AskPlayer) -> Result<Option<String>, String> {
+        let _ = ask;
+        Err("这里问不了玩家".into())
+    }
     /// 交给她（主会话，≤500 字）：阻塞到交出去为止；交出去返回 true，没交出去（她一直忙、过时了）false。
     /// “只在保存的自动化里能用”“话里不能带从游戏事件填进来的参数值”由宿主查（kotone-core 的
     /// `ProgramAction::check_ask`），不通过就返回 Err。
@@ -173,7 +183,7 @@ struct State {
     started: u64,
     keys: AtomicU64,
     last_key: Mutex<Option<u64>>,
-    last_push: Mutex<Option<u64>>,
+    last_card: Mutex<Option<u64>>,
     last_tool: Mutex<Option<u64>>,
     log: Mutex<Vec<String>>,
     images: Mutex<std::collections::HashMap<String, Arc<Pixels>>>,
@@ -188,7 +198,7 @@ impl State {
             cancel,
             keys: AtomicU64::new(0),
             last_key: Mutex::new(None),
-            last_push: Mutex::new(None),
+            last_card: Mutex::new(None),
             last_tool: Mutex::new(None),
             log: Mutex::new(Vec::new()),
             images: Mutex::new(std::collections::HashMap::new()),
@@ -277,9 +287,9 @@ impl State {
         Ok(())
     }
 
-    /// 推送前：两次之间至少隔 [`MIN_PUSH_INTERVAL_MS`]，太快就等（和按键间隔一样，不报错）。
-    fn before_push(&self) -> mlua::Result<()> {
-        self.space_out(&self.last_push, MIN_PUSH_INTERVAL_MS)
+    /// 卡片前：两次之间至少隔 [`MIN_CARD_INTERVAL_MS`]，太快就等（和按键间隔一样，不报错）。
+    fn before_card(&self) -> mlua::Result<()> {
+        self.space_out(&self.last_card, MIN_CARD_INTERVAL_MS)
     }
 
     /// 调工具前：两次之间至少隔 [`MIN_TOOL_INTERVAL_MS`]（从上一次回来算），太快就等。
@@ -302,14 +312,16 @@ impl State {
 
 /// `chat()` 一次最多几个字（10 行 × 200 字；行数和每行字数由宿主的入口查）。
 const MAX_CHAT_CHARS: usize = 2000;
-/// `say()` / `toast()` 一次最多几个字（和提醒一样）。
-pub const MAX_SAY_CHARS: usize = 300;
-/// `push()` 一次最多几个字（推送一格的上限）。
-pub const MAX_PUSH_CHARS: usize = 40;
-/// 两次 `push()` 之间至少隔多久。
-pub const MIN_PUSH_INTERVAL_MS: u64 = 1_000;
+/// `say()` / `danmaku()` 一次最多几个字（和提醒一样）。
+pub const MAX_SAY_CHARS: usize = kotone_core::output::args::MAX_SAY_CHARS;
+/// `line()` / `card{summary}` 一次最多几个字（一行）。
+pub const MAX_LINE_CHARS: usize = kotone_core::output::args::MAX_SUMMARY_CHARS;
+/// 两次 `line()` / `card{}` 之间至少隔多久。
+pub const MIN_CARD_INTERVAL_MS: u64 = 1_000;
 /// `ask()` 那句话最多几个字（和以前的“让她做”一样）。
-pub const MAX_ASK_CHARS: usize = 500;
+pub const MAX_ASK_CHARS: usize = kotone_core::output::args::MAX_ASK_CHARS;
+/// `ask_player()` 那句话最多几个字。
+pub const MAX_ASK_PLAYER_CHARS: usize = kotone_core::output::args::MAX_ASK_PLAYER_CHARS;
 /// `tool()` 的工具名最多几个字符（ADR 046 D1）。
 pub const MAX_TOOL_NAME_CHARS: usize = 64;
 /// `tool()` 的参数（转成 JSON）最多多少字节。
@@ -658,6 +670,52 @@ fn words(text: &str, max: usize, what: &str) -> mlua::Result<String> {
     Ok(text.to_string())
 }
 
+/// 输出的参数没过检查（`kotone_core::output::args`）：程序出错，原因照它说。
+fn output_arg<T>(result: Result<T, String>) -> mlua::Result<T> {
+    result.map_err(mlua::Error::runtime)
+}
+
+/// 卡片的 summary / 一行字：一行、最多 [`MAX_LINE_CHARS`] 字。
+fn line_text(text: &str) -> mlua::Result<String> {
+    let text = words(text, MAX_LINE_CHARS, "卡片的一行字")?;
+    if text.contains(['\r', '\n']) {
+        return Err(mlua::Error::runtime("卡片的一行字只有一行，不能换行"));
+    }
+    Ok(text)
+}
+
+/// `f(text, {…})` 和 `f{text = …, …}` 两种写法：返回那句话和选项表。
+fn text_and_options(
+    first: Value,
+    opts: Option<Table>,
+    function: &str,
+    what: &str,
+) -> mlua::Result<(String, Option<Table>)> {
+    match first {
+        Value::String(text) => Ok((text.to_str()?.to_string(), opts)),
+        Value::Table(table) => {
+            let text: Option<String> = table.get("text")?;
+            let text = text.ok_or_else(|| {
+                mlua::Error::runtime(format!("{function}{{…}} 要写 text（{what}）"))
+            })?;
+            Ok((text, Some(table)))
+        }
+        _ => Err(mlua::Error::runtime(format!(
+            "{function} 的第一个参数是{what}（字符串），或者 {function}{{ text = …, … }}"
+        ))),
+    }
+}
+
+impl State {
+    /// 放一张卡片：两次之间至少隔 [`MIN_CARD_INTERVAL_MS`]（太快自动等）。
+    fn post_card(&self, card: &Card) -> mlua::Result<()> {
+        self.before_card()?;
+        let result = self.host_result(self.host.card(card));
+        *self.last_card.lock().unwrap() = Some(self.host.now_ms());
+        result
+    }
+}
+
 /// 白名单函数（kotone-core 的 `WINDOW_FUNCTIONS` / `PLAIN_FUNCTIONS` 给每个都归了类，测试保证不漏）。
 fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
     let g = lua.globals();
@@ -992,38 +1050,105 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
         })?,
     )?;
 
-    // say(text, {toast = true})：她开口说，阻塞到说完；toast = true 时语音和弹幕同时出现。
+    // say(text, {urgency, expires, fallback, danmaku}) / say{text = …, …}：她开口说，阻塞到说完（ADR 061 的 `say`）；
+    // danmaku = true 时语音和弹幕同时出现。
     let s = state.clone();
     g.set(
         "say",
-        lua.create_function(move |_, (text, opts): (String, Option<Table>)| {
-            let text = words(&text, MAX_SAY_CHARS, "要说的话")?;
-            let toast = opt::<bool>(&opts, "toast")?.unwrap_or(false);
+        lua.create_function(move |_, (first, opts): (Value, Option<Table>)| {
+            let (text, opts) = text_and_options(first, opts, "say", "要说的话")?;
+            // 旧选项名（ADR 061 改名）：说清楚，不悄悄忽略
+            if opt::<Value>(&opts, "toast")?.is_some_and(|v| !v.is_nil()) {
+                return Err(mlua::Error::runtime(
+                    "say 的 toast 选项改叫 danmaku 了：say(话, { danmaku = true })",
+                ));
+            }
+            let mut say = Say::new(words(&text, MAX_SAY_CHARS, "要说的话")?);
+            if let Some(urgency) = opt::<i64>(&opts, "urgency")? {
+                say.urgency = output_arg(kotone_core::output::args::urgency(urgency))?;
+            }
+            if let Some(expires) = opt::<i64>(&opts, "expires")? {
+                say.expires = output_arg(kotone_core::output::args::expires(expires))?;
+            }
+            if let Some(fallback) = opt::<bool>(&opts, "fallback")? {
+                say.fallback = fallback;
+            }
+            let danmaku = opt::<bool>(&opts, "danmaku")?.unwrap_or(false);
             s.deadline_check()?;
-            s.host_result(s.host.say(&text, toast))
+            s.host_result(s.host.say(&say, danmaku))
         })?,
     )?;
     let s = state.clone();
     g.set(
-        "toast",
+        "danmaku",
         lua.create_function(move |_, text: String| {
             let text = words(&text, MAX_SAY_CHARS, "弹幕内容")?;
-            s.host_result(s.host.toast(&text))
+            s.host_result(s.host.danmaku(&text))
         })?,
     )?;
-    // push(text)：Kotone 聊天里记一条、悬浮窗显示一行；不调用模型、不出声。
+    // card{summary = …, key = …, tell_her = true}：落进当前会话、悬浮窗显示一行；不调用模型、不出声（ADR 061 的 `card`）。
     let s = state.clone();
     g.set(
-        "push",
+        "card",
+        lua.create_function(move |_, spec: Table| {
+            let opts = Some(spec);
+            let summary: String = opt::<String>(&opts, "summary")?.ok_or_else(|| {
+                mlua::Error::runtime(
+                    "card 要写 summary，例如 card{ summary = \"对面打野 6 级了\" }",
+                )
+            })?;
+            let card = Card {
+                summary: line_text(&summary)?,
+                key: opt::<String>(&opts, "key")?
+                    .map(|k| output_arg(kotone_core::output::args::card_key(&k)))
+                    .transpose()?,
+                tell_her: opt::<bool>(&opts, "tell_her")?.unwrap_or(false),
+            };
+            s.post_card(&card)
+        })?,
+    )?;
+    // line(text)：只有 summary 的卡片（以前的 `push(text)`）。
+    let s = state.clone();
+    g.set(
+        "line",
         lua.create_function(move |_, text: String| {
-            let text = words(&text, MAX_PUSH_CHARS, "推送内容")?;
-            if text.contains(['\r', '\n']) {
-                return Err(mlua::Error::runtime("推送只有一行，不能换行"));
-            }
-            s.before_push()?;
-            let result = s.host_result(s.host.push(&text));
-            *s.last_push.lock().unwrap() = Some(s.host.now_ms());
-            result
+            let card = Card {
+                summary: line_text(&text)?,
+                key: None,
+                tell_her: false,
+            };
+            s.post_card(&card)
+        })?,
+    )?;
+    // ask_player(text, {choices, timeout}) / ask_player{text = …, …} → 选中的那一项 / nil（超时）（ADR 061 的 `ask_player`）。
+    let s = state.clone();
+    g.set(
+        "ask_player",
+        lua.create_function(move |_, (first, opts): (Value, Option<Table>)| {
+            let (text, opts) = text_and_options(first, opts, "ask_player", "要问的话")?;
+            let text = words(&text, MAX_ASK_PLAYER_CHARS, "要问的话")?;
+            let choices = match opt::<Vec<String>>(&opts, "choices")? {
+                Some(list) => output_arg(kotone_core::output::args::choices(&list))?,
+                None => kotone_core::output::args::DEFAULT_CHOICES
+                    .iter()
+                    .map(|c| c.to_string())
+                    .collect(),
+            };
+            let timeout = match opt::<i64>(&opts, "timeout")? {
+                Some(t) => output_arg(kotone_core::output::args::ask_timeout(t))?,
+                None => std::time::Duration::from_secs(
+                    kotone_core::output::args::DEFAULT_ASK_TIMEOUT_SECS,
+                ),
+            };
+            s.deadline_check()?;
+            let answer = s.host_result(s.host.ask_player(&AskPlayer {
+                text,
+                choices,
+                timeout,
+            }))?;
+            // 停下了：正在等的那次记成已取消
+            s.deadline_check()?;
+            Ok(answer)
         })?,
     )?;
     // ask(text) → true（交给她了）/ false（没交出去）：每次花一次 AI 调用。

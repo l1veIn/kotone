@@ -11,7 +11,7 @@ speech volume 0, KOTONE_RECAP_MIN_SECONDS=20). No OS input at all, so it may run
 Before the timeline starts: the built-in template “英雄联盟进加载界面播报突破口” (ADR 045: a program `ask("…")`) is
 switched on (the player's flow) and an automation “对面拿了{dragon_name}” is saved in the old speak form with
 on {lol.dragon_kill, team enemy} — ADR 045 D1 keeps accepting that form and saves it as the program
-`toast("对面拿了" .. args.dragon_name)`, so this also checks the conversion.
+`danmaku("对面拿了" .. args.dragon_name)` (ADR 061: `toast` is `danmaku` now), so this also checks the conversion.
 
 Checks:
 G0. (ADR 045) the template is a program that asks her; the old speak form came back as a program that doesn't use the
@@ -210,7 +210,7 @@ def main():
                                                     "enabled": True}})
         source = (dragon.get("action") or {}).get("source", "")
         check("G0: the old speak form was saved as a program that doesn't use the game window",
-              dragon["action"].get("kind") == "program" and "toast(" in source and "args.dragon_name" in source
+              dragon["action"].get("kind") == "program" and "danmaku(" in source and "args.dragon_name" in source
               and dragon.get("usesWindow") is False and dragon.get("asks") is False,
               json.dumps(dragon, ensure_ascii=False)[:300])
 

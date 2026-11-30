@@ -747,7 +747,7 @@ pub struct FakeAppHost {
     quits: AtomicU64,
     started: AtomicU64,
     stopped: AtomicU64,
-    deliveries: Mutex<Vec<(String, Vec<&'static str>)>>,
+    deliveries: Mutex<Vec<kotone_core::output::args::Say>>,
     cancelled_deliveries: AtomicU64,
     delay: Mutex<Duration>,
     fail: Mutex<Option<String>>,
@@ -820,7 +820,8 @@ impl FakeAppHost {
     pub fn hearing_loads(&self) -> u64 {
         self.started.load(Ordering::SeqCst)
     }
-    pub fn deliveries(&self) -> Vec<(String, Vec<&'static str>)> {
+    /// 外部 Agent 的 `say` 交付了的（ADR 061：text、urgency、expires、fallback）。
+    pub fn deliveries(&self) -> Vec<kotone_core::output::args::Say> {
         self.deliveries.lock().unwrap().clone()
     }
     /// 交付 future 在完成前被丢弃（期限 / 关闭）的次数。
@@ -879,10 +880,10 @@ impl crate::host::AppHost for FakeAppHost {
         self.quits.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
-    fn deliver(
+    fn say(
         &self,
-        text: String,
-        outputs: Vec<crate::host::ReplyOutput>,
+        say: kotone_core::output::args::Say,
+        _caller: &kotone_core::catalog::Caller,
     ) -> crate::host::HostFuture<'_, Value> {
         struct Pending<'a>(&'a AtomicU64, bool);
         impl Drop for Pending<'_> {
@@ -900,17 +901,9 @@ impl crate::host::AppHost for FakeAppHost {
                 pending.1 = true;
                 return Err(e);
             }
-            let outputs: Vec<&'static str> = if outputs.is_empty() {
-                vec!["speech", "danmaku"]
-            } else {
-                outputs.iter().map(|o| o.as_str()).collect()
-            };
-            self.deliveries
-                .lock()
-                .unwrap()
-                .push((text, outputs.clone()));
+            self.deliveries.lock().unwrap().push(say);
             pending.1 = true;
-            Ok(serde_json::json!({"delivered": outputs, "errors": []}))
+            Ok(serde_json::json!({"spoken": true}))
         })
     }
     fn assistant_submit(&self, text: String) -> crate::host::HostFuture<'_, Value> {

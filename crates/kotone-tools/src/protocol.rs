@@ -116,8 +116,10 @@ pub struct ToolError {
     pub code: String,
     pub message: String,
     pub retryable: bool,
+    /// 装箱：workspace 的 serde_json 开了 `preserve_order`（ADR 061 第 2 期）以后 `Value` 变大，不装箱整个错误超过 128 字节
+    /// （clippy `result_large_err`）。序列化出来一样。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub details: Option<Value>,
+    pub details: Option<Box<Value>>,
 }
 
 impl ToolError {
@@ -131,7 +133,7 @@ impl ToolError {
     }
 
     pub fn with_details(mut self, details: Value) -> Self {
-        self.details = Some(details);
+        self.details = Some(Box::new(details));
         self
     }
 }

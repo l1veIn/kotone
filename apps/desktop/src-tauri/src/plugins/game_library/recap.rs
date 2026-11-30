@@ -422,10 +422,10 @@ mod tests {
         let window = serde_json::json!({"handle": 1, "pid": 2, "label": "LoL"});
         assert_eq!(run_kind(&run("say(args.text)", Value::Null)), "提醒");
         assert_eq!(
-            run_kind(&run("say(args.text, { toast = true })", Value::Null)),
+            run_kind(&run("say(args.text, { danmaku = true })", Value::Null)),
             "提醒"
         );
         assert_eq!(run_kind(&run("key(\"q\")", window)), "操作游戏的自动化");
-        assert_eq!(run_kind(&run("push(\"该买眼了\")", Value::Null)), "自动化");
+        assert_eq!(run_kind(&run("line(\"该买眼了\")", Value::Null)), "自动化");
     }
 }

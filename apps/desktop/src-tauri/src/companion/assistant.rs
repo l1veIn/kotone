@@ -237,7 +237,7 @@ pub fn initialize(app: &AppHandle, settings: Arc<RwLock<Settings>>) -> Assistant
         .map(|speaker| Arc::new(speaker) as Arc<dyn SpeechOutput>);
     // 提醒与程序共用自动化调度器（ADR 013）；0.1.x 的 reminders.json 只读导入一次，不改不删（导入以后在
     // 「自动化」里看得到、能取消，ADR 052）。
-    // ADR 045：调度器只剩程序循环，提醒由程序里的 `say()` / `toast()` 投递（经地基的输出 `foundation/output/deliver.rs`）。
+    // ADR 045：调度器只剩程序循环，提醒由程序里的 `say()` / `danmaku()` 投递（经地基的输出 `foundation/output/deliver.rs`）。
     let scheduler =
         AutomationScheduler::open(kotone_core::settings::kotone_dir().join("automation-runs.json"));
     if let Ok(scheduler) = &scheduler {

@@ -9,10 +9,16 @@ struct Fake {
     chatted: Mutex<Vec<(u64, String, Option<String>)>>,
     /// `say()`：(文字, 同时弹幕)
     said: Mutex<Vec<(String, bool)>>,
-    toasted: Mutex<Vec<String>>,
-    /// `push()`：(时刻, 文字)
-    pushed: Mutex<Vec<(u64, String)>>,
+    /// `say()` 的整句（urgency、expires、fallback）。
+    said_with: Mutex<Vec<Say>>,
+    /// `danmaku()`
+    danmakus: Mutex<Vec<String>>,
+    /// `card{}` / `line()`：(时刻, 卡片)
+    carded: Mutex<Vec<(u64, Card)>>,
     asked: Mutex<Vec<String>>,
+    /// `ask_player()`：问过的；玩家怎么答（没设 = 超时）。
+    asked_player: Mutex<Vec<AskPlayer>>,
+    player_answer: Option<String>,
     /// 这次执行绑没绑游戏窗口（ADR 045 D4）。
     window: bool,
     /// 说话时被停下：先取消再报错（模拟宿主在停下时以错误返回）。
@@ -99,9 +105,12 @@ impl Fake {
             typed: Mutex::default(),
             chatted: Mutex::default(),
             said: Mutex::default(),
-            toasted: Mutex::default(),
-            pushed: Mutex::default(),
+            said_with: Mutex::default(),
+            danmakus: Mutex::default(),
+            carded: Mutex::default(),
             asked: Mutex::default(),
+            asked_player: Mutex::default(),
+            player_answer: None,
             window: true,
             interrupt: None,
             dark_from: u64::MAX,
@@ -193,24 +202,29 @@ impl ScriptHost for Fake {
         self.mouse.lock().unwrap().push((self.now_ms(), action));
         Ok(())
     }
-    fn say(&self, text: &str, toast: bool) -> Result<(), String> {
+    fn say(&self, say: &Say, danmaku: bool) -> Result<(), String> {
         if let Some(cancel) = &self.interrupt {
             cancel.cancel();
             return Err("说到一半停下了".into());
         }
-        self.said.lock().unwrap().push((text.into(), toast));
+        self.said.lock().unwrap().push((say.text.clone(), danmaku));
+        self.said_with.lock().unwrap().push(say.clone());
         Ok(())
     }
-    fn toast(&self, text: &str) -> Result<(), String> {
-        self.toasted.lock().unwrap().push(text.into());
+    fn danmaku(&self, text: &str) -> Result<(), String> {
+        self.danmakus.lock().unwrap().push(text.into());
         Ok(())
     }
-    fn push(&self, text: &str) -> Result<(), String> {
-        self.pushed
+    fn card(&self, card: &Card) -> Result<(), String> {
+        self.carded
             .lock()
             .unwrap()
-            .push((self.now_ms(), text.into()));
+            .push((self.now_ms(), card.clone()));
         Ok(())
+    }
+    fn ask_player(&self, ask: &AskPlayer) -> Result<Option<String>, String> {
+        self.asked_player.lock().unwrap().push(ask.clone());
+        Ok(self.player_answer.clone())
     }
     fn ask(&self, text: &str) -> Result<bool, String> {
         self.asked.lock().unwrap().push(text.into());
@@ -1007,7 +1021,7 @@ fn without_a_window_window_functions_fail_at_once() {
     }
     let host = unbound();
     let report = go(
-        "if not game_focused() then say('不在前台') end toast('好') push('记一下') tool('music')",
+        "if not game_focused() then say('不在前台') end danmaku('好') line('记一下') tool('music')",
         &host,
     );
     assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
@@ -1015,7 +1029,7 @@ fn without_a_window_window_functions_fail_at_once() {
         *host.said.lock().unwrap(),
         vec![("不在前台".to_string(), false)]
     );
-    assert_eq!(*host.toasted.lock().unwrap(), vec!["好".to_string()]);
+    assert_eq!(*host.danmakus.lock().unwrap(), vec!["好".to_string()]);
     // 调工具不算用到游戏窗口（ADR 046 D1）
     assert_eq!(host.tool_calls.lock().unwrap().len(), 1);
     // 绑了窗口时照旧
@@ -1024,14 +1038,14 @@ fn without_a_window_window_functions_fail_at_once() {
 }
 
 #[test]
-fn say_toast_push_and_ask_check_their_text() {
+fn say_danmaku_line_and_ask_check_their_text() {
     let host = Fake::new();
     let report = go(
         r#"
         say("  该买眼了 ")
-        say("小龙要刷了", { toast = true })
-        toast("弹一下")
-        push("买了真眼")
+        say("小龙要刷了", { danmaku = true })
+        danmaku("弹一下")
+        line("买了真眼")
         if ask("看看对面谁是突破口") then log("交出去了") end
         "#,
         &host,
@@ -1044,8 +1058,8 @@ fn say_toast_push_and_ask_check_their_text() {
             ("小龙要刷了".to_string(), true)
         ]
     );
-    assert_eq!(*host.toasted.lock().unwrap(), vec!["弹一下".to_string()]);
-    assert_eq!(host.pushed.lock().unwrap()[0].1, "买了真眼");
+    assert_eq!(*host.danmakus.lock().unwrap(), vec!["弹一下".to_string()]);
+    assert_eq!(host.carded.lock().unwrap()[0].1.summary, "买了真眼");
     assert_eq!(
         *host.asked.lock().unwrap(),
         vec!["看看对面谁是突破口".to_string()]
@@ -1054,16 +1068,19 @@ fn say_toast_push_and_ask_check_their_text() {
     let ok = |source: String| go(&source, &Fake::new()).outcome == Outcome::Finished;
     assert!(ok(format!("say('{}')", "说".repeat(MAX_SAY_CHARS))));
     assert!(!ok(format!("say('{}')", "说".repeat(MAX_SAY_CHARS + 1))));
-    assert!(ok(format!("toast('{}')", "弹".repeat(MAX_SAY_CHARS))));
-    assert!(!ok(format!("toast('{}')", "弹".repeat(MAX_SAY_CHARS + 1))));
-    assert!(ok(format!("push('{}')", "推".repeat(MAX_PUSH_CHARS))));
-    assert!(!ok(format!("push('{}')", "推".repeat(MAX_PUSH_CHARS + 1))));
+    assert!(ok(format!("danmaku('{}')", "弹".repeat(MAX_SAY_CHARS))));
+    assert!(!ok(format!(
+        "danmaku('{}')",
+        "弹".repeat(MAX_SAY_CHARS + 1)
+    )));
+    assert!(ok(format!("line('{}')", "推".repeat(MAX_LINE_CHARS))));
+    assert!(!ok(format!("line('{}')", "推".repeat(MAX_LINE_CHARS + 1))));
     assert!(ok(format!("ask('{}')", "问".repeat(MAX_ASK_CHARS))));
     assert!(!ok(format!("ask('{}')", "问".repeat(MAX_ASK_CHARS + 1))));
     for bad in [
         "say('')",
-        "toast('  ')",
-        "push('a\\nb')",
+        "danmaku('  ')",
+        "line('a\\nb')",
         "ask('')",
         "say(ocr(region(0, 0, 1, 1)))",
     ] {
@@ -1071,20 +1088,168 @@ fn say_toast_push_and_ask_check_their_text() {
     }
 }
 
-/// 两次推送至少隔 1 秒：太快就等，不报错。
+/// ADR 061 第 2 期 + ADR 072：存下来的旧程序照对照表改写以后真能跑（假宿主）：程序自己占了新名字（循环变量、local、
+/// 全局函数、参数）时改写成 `_G.新名字`，沙盒里拿到的是本体的函数，玩家的同名东西挡不住；反引号插值里的照样改；玩家自己
+/// 定义了旧名字的不改，照旧调玩家自己的。
 #[test]
-fn pushes_are_spaced_at_least_a_second_apart() {
+fn rewritten_old_programs_run() {
+    use kotone_core::upgrade::program_source;
+    for (old, cards, danmakus) in [
+        ("push('买眼') toast('小龙')", 1, 1),
+        (
+            "for _, line in ipairs({ 'a', 'b' }) do push(line) end",
+            2,
+            0,
+        ),
+        ("local line = '买眼' push(line)", 1, 0),
+        ("function line(x) log(x) end push('a')", 1, 0),
+        (
+            "local function f(danmaku) toast(danmaku) end f('小龙')",
+            0,
+            1,
+        ),
+        ("log(`push {push('x')}`)", 1, 0),
+        ("say('好', { toast = true })", 0, 0),
+    ] {
+        let new = program_source(old).unwrap_or_else(|| panic!("{old} 要改写"));
+        let host = Fake::new();
+        let report = go(&new, &host);
+        assert_eq!(
+            report.outcome,
+            Outcome::Finished,
+            "{old} → {new}: {report:?}"
+        );
+        assert_eq!(host.carded.lock().unwrap().len(), cards, "{new}");
+        assert_eq!(host.danmakus.lock().unwrap().len(), danmakus, "{new}");
+    }
+    // say 的 toast 选项改成了 danmaku：语音和弹幕一起
     let host = Fake::new();
-    let report = go("for i = 1, 3 do push('第' .. i .. '条') end", &host);
-    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
-    let pushed = host.pushed.lock().unwrap().clone();
-    assert_eq!(pushed.len(), 3);
-    assert!(
-        pushed
-            .windows(2)
-            .all(|w| w[1].0 - w[0].0 >= MIN_PUSH_INTERVAL_MS),
-        "{pushed:?}"
+    go(
+        &program_source("say('好', { toast = true })").unwrap(),
+        &host,
     );
+    assert_eq!(*host.said.lock().unwrap(), [("好".to_string(), true)]);
+    // 玩家自己定义了旧名字：不改，照旧调玩家自己的
+    let own = "push = function(x) log('自己的 ' .. x) end push('a')";
+    assert_eq!(program_source(own), None);
+    let report = go(own, &Fake::new());
+    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+    assert_eq!(report.log, ["自己的 a"]);
+}
+
+/// 两张卡片（`line()` / `card{}`）至少隔 1 秒：太快就等，不报错。
+#[test]
+fn cards_are_spaced_at_least_a_second_apart() {
+    let host = Fake::new();
+    let report = go(
+        "for i = 1, 3 do line('第' .. i .. '条') end card{ summary = '第四条' }",
+        &host,
+    );
+    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+    let carded = host.carded.lock().unwrap().clone();
+    assert_eq!(carded.len(), 4);
+    assert!(
+        carded
+            .windows(2)
+            .all(|w| w[1].0 - w[0].0 >= MIN_CARD_INTERVAL_MS),
+        "{carded:?}"
+    );
+}
+
+/// ADR 061：`say` 统一参数（urgency、expires、fallback），两种写法；`card{summary, key, tell_her}`，`line(text)` 是只有 summary
+/// 的卡片；`ask_player` 返回选中的那一项、超时 nil；旧名字 `toast`、`push` 没有了。
+#[test]
+fn outputs_take_the_catalog_parameters() {
+    let host = Fake::new();
+    let report = go(
+        r#"
+        say("大龙", { urgency = 3, expires = 3, fallback = false })
+        say{ text = "小龙", urgency = 0 }
+        card{ summary = "对面打野 6 级了", tell_her = true, key = "jungle-6" }
+        line("买眼")
+        "#,
+        &host,
+    );
+    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+    let said = host.said_with.lock().unwrap().clone();
+    assert_eq!(
+        said[0],
+        Say {
+            text: "大龙".into(),
+            urgency: 3,
+            expires: std::time::Duration::from_secs(3),
+            fallback: false
+        }
+    );
+    assert_eq!(
+        said[1],
+        Say {
+            urgency: 0,
+            ..Say::new("小龙")
+        }
+    );
+    let cards: Vec<Card> = host
+        .carded
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, c)| c.clone())
+        .collect();
+    assert_eq!(
+        cards,
+        [
+            Card {
+                summary: "对面打野 6 级了".into(),
+                key: Some("jungle-6".into()),
+                tell_her: true
+            },
+            Card {
+                summary: "买眼".into(),
+                key: None,
+                tell_her: false
+            }
+        ]
+    );
+    // 问玩家：缺省“可以 / 不要”、30 秒；选项、等多久可以换；超时是 nil
+    let host = Fake::with(|f| f.player_answer = Some("中".into()));
+    let report = go(
+        "local a = ask_player{ text = '打哪条路？', choices = { '上', '中', '下' }, timeout = 10 } log(a) \
+         if ask_player('放首歌？') == '中' then log('又是中') end",
+        &host,
+    );
+    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+    assert_eq!(report.log, ["中", "又是中"]);
+    let asked = host.asked_player.lock().unwrap().clone();
+    assert_eq!(asked[0].choices, ["上", "中", "下"]);
+    assert_eq!(asked[0].timeout, std::time::Duration::from_secs(10));
+    assert!(asked[1].yes_no());
+    assert_eq!(asked[1].timeout, std::time::Duration::from_secs(30));
+    let report = go(
+        "if ask_player('放首歌？') == nil then log('没回答') end",
+        &Fake::new(),
+    );
+    assert_eq!(report.log, ["没回答"]);
+    // say 的旧选项名 toast：报错说清楚改叫什么，不悄悄忽略
+    let report = go("say('x', { toast = true })", &Fake::new());
+    assert!(
+        matches!(&report.outcome, Outcome::Error(m) if m.contains("toast 选项改叫 danmaku")),
+        "{report:?}"
+    );
+    let ok = |source: &str| go(source, &Fake::new()).outcome == Outcome::Finished;
+    for bad in [
+        "toast('x')",
+        "push('x')",
+        "say('x', { urgency = 4 })",
+        "say('x', { expires = 0 })",
+        "card{ text = 'x' }",
+        "card{ summary = 'a\\nb' }",
+        "card{ summary = 'x', key = '' }",
+        "ask_player('x', { choices = {} })",
+        "ask_player('x', { timeout = 1 })",
+        "ask_player{ choices = { 'a' } }",
+    ] {
+        assert!(!ok(bad), "{bad}");
+    }
 }
 
 /// 停下时宿主以错误返回（正在说的话被打断）：记成“已取消”，不是程序出错。
@@ -1122,7 +1287,7 @@ fn every_template_compiles_and_runs_with_its_defaults() {
         assert_eq!(report.outcome, Outcome::Finished, "{}: {report:?}", t.id);
         let did = (
             host.said.lock().unwrap().len(),
-            host.pushed.lock().unwrap().len(),
+            host.carded.lock().unwrap().len(),
             host.asked.lock().unwrap().len(),
         );
         let want = match t.id.as_str() {
@@ -1214,7 +1379,7 @@ fn converted_old_actions_say_the_same_words() {
     );
     assert_eq!(report.outcome, Outcome::Finished, "{source}: {report:?}");
     assert_eq!(
-        *host.toasted.lock().unwrap(),
+        *host.danmakus.lock().unwrap(),
         vec!["该打小龙了，3 个，1.5 秒，否".to_string()]
     );
     let said = "看看\"对面\"谁是突破口\\不贴标签\n说'一句'";
@@ -1385,13 +1550,13 @@ impl ScriptHost for Bare {
     fn mouse(&self, _: MouseAction) -> Result<(), String> {
         Ok(())
     }
-    fn say(&self, _: &str, _: bool) -> Result<(), String> {
+    fn say(&self, _: &Say, _: bool) -> Result<(), String> {
         Ok(())
     }
-    fn toast(&self, _: &str) -> Result<(), String> {
+    fn danmaku(&self, _: &str) -> Result<(), String> {
         Ok(())
     }
-    fn push(&self, _: &str) -> Result<(), String> {
+    fn card(&self, _: &Card) -> Result<(), String> {
         Ok(())
     }
     fn ask(&self, _: &str) -> Result<bool, String> {
@@ -1524,13 +1689,13 @@ fn the_core_scanner_and_the_engine_agree_on_tool_names() {
 fn the_acceptance_program_plays_a_song_or_says_why_not() {
     use kotone_core::automation::library::{tools_called, ProgramUses};
     use serde_json::json;
-    let source = "local r = tool(\"music\", { action = \"play\", query = args.song })\nif not r then\n  log(\"没放成\")\nelseif r.status == \"need_login\" then\n  toast(\"网易云音乐还没登录，没放成\")\nend";
+    let source = "local r = tool(\"music\", { action = \"play\", query = args.song })\nif not r then\n  log(\"没放成\")\nelseif r.status == \"need_login\" then\n  danmaku(\"网易云音乐还没登录，没放成\")\nend";
     assert_eq!(tools_called(source).unwrap(), ["music"]);
     let uses = ProgramUses::of(source);
     assert!(!uses.window && !uses.asks);
     let args: serde_json::Map<String, serde_json::Value> =
         serde_json::from_value(json!({"song": "Legends Never Die"})).unwrap();
-    for (reply, toasted, logged) in [
+    for (reply, shown, logged) in [
         (ToolReply::Value(json!({"status": "ok"})), 0, 0),
         (ToolReply::Value(json!({"status": "need_login"})), 1, 0),
         (ToolReply::Failed("没成".into()), 0, 1),
@@ -1547,7 +1712,7 @@ fn the_acceptance_program_plays_a_song_or_says_why_not() {
             Cancel::default(),
         );
         assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
-        assert_eq!(unbound.toasted.lock().unwrap().len(), toasted);
+        assert_eq!(unbound.danmakus.lock().unwrap().len(), shown);
         assert_eq!(report.log.len(), logged);
         assert_eq!(
             tool_calls(&unbound),

@@ -335,7 +335,7 @@ fn run_then_notices_then_status() {
             seen.pushes[2].card.as_ref().unwrap().data["status"],
             "succeeded"
         );
-        assert!(seen.pushes[2].note.contains("跑完了"));
+        assert!(seen.pushes[2].summary.contains("跑完了"));
         assert_eq!(seen.events.len(), 1);
         let (game, kind, data) = &seen.events[0];
         assert_eq!(

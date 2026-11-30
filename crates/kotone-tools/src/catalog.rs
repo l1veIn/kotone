@@ -10,11 +10,11 @@ use crate::limits::ServiceLimits;
 pub use crate::service_tools::{
     artifact_schema, capabilities_schema, event_read_description, status_schema, window_schema,
     TOOL_AGENT_REQUESTS, TOOL_AGENT_REQUEST_CLAIM, TOOL_APP_QUIT, TOOL_APP_STATUS,
-    TOOL_ARTIFACT_GET, TOOL_ARTIFACT_RELEASE, TOOL_ASSISTANT_SUBMIT, TOOL_CHAT_TRACK_INGEST,
-    TOOL_CHAT_TRACK_READ, TOOL_CHAT_TRACK_RESET, TOOL_EVENT_READ, TOOL_HEARING_LOAD,
-    TOOL_HEARING_STATUS, TOOL_HEARING_UNLOAD, TOOL_IMAGE_CROP, TOOL_IMAGE_PREPROCESS,
-    TOOL_OCR_BACKENDS, TOOL_OCR_RECOGNIZE, TOOL_SAY, TOOL_SCREEN_CAPTURE, TOOL_SYSTEM_CAPABILITIES,
-    TOOL_SYSTEM_STATUS, TOOL_WINDOW_ACTIVE, TOOL_WINDOW_LIST,
+    TOOL_ARTIFACT_GET, TOOL_ARTIFACT_RELEASE, TOOL_ASSISTANT_SUBMIT, TOOL_CARD,
+    TOOL_CHAT_TRACK_INGEST, TOOL_CHAT_TRACK_READ, TOOL_CHAT_TRACK_RESET, TOOL_DANMAKU,
+    TOOL_EVENT_READ, TOOL_HEARING_LOAD, TOOL_HEARING_STATUS, TOOL_HEARING_UNLOAD, TOOL_IMAGE_CROP,
+    TOOL_IMAGE_PREPROCESS, TOOL_OCR_BACKENDS, TOOL_OCR_RECOGNIZE, TOOL_SAY, TOOL_SCREEN_CAPTURE,
+    TOOL_SYSTEM_CAPABILITIES, TOOL_SYSTEM_STATUS, TOOL_WINDOW_ACTIVE, TOOL_WINDOW_LIST,
 };
 pub use kotone_core::catalog::host::*;
 
@@ -93,14 +93,14 @@ pub fn service_spec(capability: &Capability, readiness: &Readiness) -> Value {
         "name": capability.name,
         "version": 1,
         "status": "implemented",
-        "description": capability.description_for(Exit::External),
+        "description": capability.description,
         "sideEffects": capability.side_effects,
         "dataEgress": capability.data_egress,
         // 影响分级（ADR 058）：只读 / 动本机 / 动游戏 / 对外；MCP 照它给 annotations（readOnlyHint……）
         "effect": capability.effect.as_str(),
         "ready": ready,
         "notReadyReason": if ready { Value::Null } else { json!(reason) },
-        "inputSchema": capability.input_for(Exit::External),
+        "inputSchema": capability.input,
         "outputSchema": capability.output.clone().unwrap_or_else(|| json!({"type": "object"})),
     });
     if let Some(meta) = &capability.meta {

@@ -515,9 +515,9 @@ fn planned(run: &Run, finished: bool) -> Planned {
             params: Value::Null,
             data: serde_json::to_value(run).unwrap_or(Value::Null),
         }),
-        note: if finished { note(run) } else { String::new() },
         ..Push::default()
-    };
+    }
+    .telling_her(if finished { note(run) } else { String::new() });
     let event = finished
         .then(|| {
             let mut data = Map::new();
@@ -602,7 +602,7 @@ mod tests {
         assert_eq!(data(&start[0])["status"], "starting");
         assert_eq!(data(&start[0])["name"], "默认配置");
         assert_eq!(data(&start[0])["byKotone"], true);
-        assert!(start[0].push.note.is_empty() && start[0].event.is_none());
+        assert!(!start[0].push.tell_her && start[0].event.is_none());
         assert_eq!(start[0].push.card.as_ref().unwrap().title, TITLE);
         assert_eq!(start[0].push.card.as_ref().unwrap().uri, PAGE_RUN);
 
@@ -645,7 +645,7 @@ mod tests {
         assert_eq!(data(&end[0])["status"], "succeeded");
         assert_eq!(data(&end[0])["finishedAtMs"], T + 50);
         assert_eq!(
-            end[0].push.note,
+            end[0].push.summary,
             "BetterGI 的一条龙「默认配置」跑完了：一条龙和配置组任务结束"
         );
         let (kind, ev) = end[0].event.clone().unwrap();
@@ -669,7 +669,7 @@ mod tests {
         );
         let end = t.notice(&notice("dragon.end", Outcome::Fail, "进不去游戏"), T + 2);
         assert_eq!(data(&end[0])["status"], "failed");
-        assert_eq!(end[0].push.note, "BetterGI 的一条龙出错了：进不去游戏");
+        assert_eq!(end[0].push.summary, "BetterGI 的一条龙出错了：进不去游戏");
         let (kind, ev) = end[0].event.clone().unwrap();
         assert_eq!(kind, EVENT_FAILED);
         assert_eq!(
@@ -721,7 +721,7 @@ mod tests {
             cancelled[0].event.as_ref().unwrap().1["result"],
             "cancelled"
         );
-        assert_eq!(cancelled[0].push.note, "BetterGI 的配置组「锄地」取消了");
+        assert_eq!(cancelled[0].push.summary, "BetterGI 的配置组「锄地」取消了");
     }
 
     /// 玩家自己在 BetterGI 里点的：收到开始就另起一张（名字从原话里取），出错时没有开着的就单独报一次。
@@ -800,7 +800,7 @@ mod tests {
         let closed = t.tick(T + START_WAIT_MS + 1);
         assert_eq!(data(&closed[0])["status"], "unknown");
         assert!(closed[0].event.is_none());
-        assert!(closed[0].push.note.contains("Webhook"));
+        assert!(closed[0].push.summary.contains("Webhook"));
         t.notice(&notice("dragon.start", Outcome::Success, ""), T);
         assert!(t.tick(T + RUN_WAIT_MS).is_empty());
         assert_eq!(t.tick(T + RUN_WAIT_MS + 1).len(), 1);

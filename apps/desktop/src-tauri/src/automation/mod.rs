@@ -5,7 +5,7 @@
 //!   提醒也是程序（“晚一会儿开始、只说一句”，D3）。
 //! - 每个程序在自己的线程里由 `kotone_script::run` 执行；宿主 [`DesktopHost`] 把白名单函数接到
 //!   真实能力：按键、打字、鼠标、看屏幕交给地基·电脑操作那一份（`foundation/computer`，ADR 060：和她的
-//!   `game.act` 同一个 `GameSession`、同一处发 `SendInput`、同一条截屏路），`ocr()` 用陪玩选定的 OCR 模型；`say` 排地基唯一的说话队列、`toast` 出弹幕（`foundation/output`，ADR 061），`push` 走推送那条路，
+//!   `game.act` 同一个 `GameSession`、同一处发 `SendInput`、同一条截屏路），`ocr()` 用陪玩选定的 OCR 模型；`say` 排地基唯一的说话队列、`danmaku` 出弹幕（`foundation/output`，ADR 061），`card` / `line` 走推送那条路（卡片），`ask_player` 问玩家，
 //!   `ask` 交给她（D2）。宿主不替程序加“成功了”的提示：要通知就在程序里写，不写就安静。
 //! - **用不用游戏窗口看程序里写了什么**（D4，[`ProgramUses`]）。用到的只对下指令时的游戏窗口生效：安排执行时
 //!   前台要是允许自动化输入的游戏、记下这个窗口（[`RunTarget`]）；到点时窗口已关闭、她在操作游戏就不启动；

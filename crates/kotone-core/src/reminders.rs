@@ -1,5 +1,5 @@
 //! 提醒的意图与视图。调度已并入自动化调度器（`crate::automation`，ADR 013）：提醒 = “晚一会儿开始、
-//! 只说一句”的程序（ADR 045 D3，`say(args.text)` 等三段固定程序）；投递由程序里的 `say()` / `toast()`
+//! 只说一句”的程序（ADR 045 D3，`say(args.text)` 等三段固定程序）；投递由程序里的 `say()` / `danmaku()`
 //! 负责。这里保留 AI 提出的提醒意图、界面沿用的提醒视图，以及只读的旧 `reminders.json` 格式（首次启动时导入）。
 
 use std::time::{SystemTime, UNIX_EPOCH};

@@ -262,6 +262,9 @@ async fn reads_say_and_her_own_calls_are_not_asked() {
         ("settings.get", json!({})),
         ("system.capabilities", json!({})),
         ("say", json!({"text": "好了"})),
+        // ADR 061：说一句、弹幕、卡片对谁默认都允许（ADR 059）
+        ("danmaku", json!({"text": "好了"})),
+        ("card", json!({"summary": "好了"})),
     ] {
         let envelope = call(&claude, tool, args).await;
         assert!(envelope.ok, "{tool}: {:?}", envelope.error);

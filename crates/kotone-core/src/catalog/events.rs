@@ -295,8 +295,7 @@ const KOTONE: &[(&str, &str, Fields)] = &[
         "外部 Agent 说的一句（say）交付了",
         &[
             ("deliveryId", "交付 id"),
-            ("requestId", "回的是哪个请求"),
-            ("text", "回复"),
+            ("text", "说的话"),
             ("receipt", "交付回执"),
             ("deliverMs", "交付用了多久"),
         ],
@@ -306,7 +305,6 @@ const KOTONE: &[(&str, &str, Fields)] = &[
         "外部 Agent 说的一句（say）没交付成",
         &[
             ("deliveryId", "交付 id"),
-            ("requestId", "回的是哪个请求"),
             ("code", "错误码"),
             ("message", "原因"),
         ],

@@ -10,7 +10,8 @@
 //!
 //! 登记以后多出来的只有地基的 `kotone.state`（ADR 058 新加的，四个出口都有）：比之前先查它在、再把它拿掉。第 2 期的合并、
 //! 改名（[`MERGED`]）照对照表还原回去再比，差异逐项写在 [`as_before_the_merge`] 里，断言只有这些差异。第 3 期外部 Agent 的
-//! 每个工具多了 `effect`（MCP 照它给 annotations），比之前先查它对、再拿掉。
+//! 每个工具多了 `effect`（MCP 照它给 annotations），比之前先查它对、再拿掉。ADR 061 第 2 期（七个输出一个名字、统一 `say`
+//! 的参数、外部 Agent 多了 `danmaku` / `card`、程序里的输出函数改名）逐项写在 [`as_before_061_2`] 里，还原回去再比。
 //! 快照只在登记前生成过一次，不重新生成：出口以后再变，就在这里写明变了什么。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,8 +32,26 @@ fn fingerprint(text: &str) -> String {
     format!("{hash:016x}")
 }
 
+/// 键按字母排好的一份（快照登记时 serde_json 的对象就是按键排的；ADR 061 第 2 期打开 `preserve_order` 以后照登记的先后，
+/// 指纹和整份比较先排回去，内容一样就一样）。
+fn canonical(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            Value::Object(
+                keys.into_iter()
+                    .map(|k| (k.clone(), canonical(&map[k])))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonical).collect()),
+        other => other.clone(),
+    }
+}
+
 fn fingerprint_json(value: &Value) -> String {
-    fingerprint(&serde_json::to_string(value).unwrap())
+    fingerprint(&serde_json::to_string(&canonical(value)).unwrap())
 }
 
 fn all_ready() -> kotone_tools::catalog::Readiness {
@@ -198,24 +217,122 @@ fn position(list: &[Value], name: &str) -> usize {
         .unwrap_or_else(|| panic!("没有 {name}"))
 }
 
-/// 照合并、改名表把现在的样子还原成改名前的，逐项写明差异，并断言只有这些差异。`say` 每个出口按自己的视图给
-/// （ADR 061 统一参数以前的过渡，`kotone_core::catalog::output`），所以：
+/// ADR 061 第 2 期有意的变化（快照不重新生成，逐项还原回去再比）：
+/// - 七个输出一个名字、一份说明和参数（删掉 058 按出口给的视图）。伙伴的 `say`：参数多了别的调用方用的 `urgency`、
+///   `expires`、`fallback`（她的回答不看），说明是她以前那段（[`kotone_core::catalog::output::SAY_FOR_HER`]，一字不改）后面
+///   接一段给别的调用方的（`SAY_FOR_OTHERS`）；外部 Agent 的 `say`：去掉 `requestId` / `outputs` / `wait`，换成和她同一份
+///   参数、说明，结果只剩受理（`deliveryId`、`status`）；
+/// - 外部 Agent 多了 `danmaku`（她以前的那条，说明和参数一字不改）、`card`；程序里 `tool("card")` 找不到（程序用 `card{}`）；
+/// - 自动化几条说明里程序的输出函数改了名（`kotone_core::catalog::host::REWORDED_IN_061`）。
+fn as_before_061_2(mut current: Value, before: &Value) -> Value {
+    use kotone_core::catalog::output::{SAY_FOR_HER, SAY_FOR_OTHERS};
+    let catalog = super::catalog::catalog();
+    let say = catalog.get("say").unwrap();
+    // 伙伴的 say：说明 = 她以前那段 + 给别的调用方的一段；参数 = 以前的 text、written + urgency、expires、fallback
+    assert_eq!(say.description, format!("{SAY_FOR_HER}{SAY_FOR_OTHERS}"));
+    let list = current["companion"].as_array_mut().unwrap();
+    let at = position(list, "say");
+    assert_eq!(
+        list[at]["description"],
+        json!(fingerprint(&say.description))
+    );
+    list[at]["description"] = json!(fingerprint(SAY_FOR_HER));
+    let props = list[at]["parameters"]["properties"]
+        .as_object_mut()
+        .unwrap();
+    for added in ["urgency", "expires", "fallback"] {
+        assert!(props.remove(added).is_some(), "她的 say 有 {added}");
+    }
+    // 外部 Agent：新加的 danmaku、card 照目录列，拿掉；say 照目录（和她同一份），换回以前那条
+    let old_list = before["external"].as_array().unwrap();
+    let list = current["external"].as_array_mut().unwrap();
+    for name in ["danmaku", "card"] {
+        assert!(
+            !old_list.iter().any(|t| t["name"] == name),
+            "{name} 是新加的"
+        );
+        let at = position(list, name);
+        let cap = catalog.get(name).unwrap();
+        assert_eq!(list[at]["inputSchema"], cap.input, "{name}");
+        assert_eq!(
+            list[at]["description"],
+            json!(fingerprint(&cap.description)),
+            "{name}"
+        );
+        list.remove(at);
+    }
+    let at = position(list, "say");
+    assert_eq!(
+        list[at]["inputSchema"], say.input,
+        "外部 Agent 的 say 和她的同一份参数"
+    );
+    assert_eq!(
+        list[at]["description"],
+        json!(fingerprint(&say.description))
+    );
+    let old = &old_list[position(old_list, "agent.reply")];
+    assert!(old["inputSchema"]["properties"].get("requestId").is_some());
+    for field in ["inputSchema", "description", "outputSchema"] {
+        list[at][field] = old[field].clone();
+    }
+    // 自动化几条说明里改了名的那几段，还原回去
+    for exit in ["companion", "external"] {
+        let list = current[exit].as_array_mut().unwrap();
+        for tool in ["automation.run", "automation.save", "automation.stop"] {
+            let at = position(list, tool);
+            assert_eq!(
+                list[at]["description"],
+                json!(fingerprint(&catalog.get(tool).unwrap().description)),
+                "{exit} {tool}"
+            );
+            list[at]["description"] = json!(fingerprint(&before_061(tool)));
+        }
+    }
+    // 程序里：外部 Agent 多了 card，程序里调不了（找不到：程序用 card{}）；danmaku 以前就在（她的），照旧
+    let programs = current["automation"].as_object_mut().unwrap();
+    assert!(before["automation"].get("card").is_none());
+    let card = programs.remove("card").expect("程序里能查 card");
+    assert!(
+        card.as_object()
+            .unwrap()
+            .values()
+            .all(|v| v.as_str().unwrap().contains("找不到工具 card")),
+        "{card}"
+    );
+    current
+}
+
+/// 这条说明在 ADR 061 第 2 期改名以前的样子（照 `REWORDED_IN_061` 还原）。
+fn before_061(tool: &str) -> String {
+    let mut text = super::catalog::catalog()
+        .get(tool)
+        .unwrap()
+        .description
+        .clone();
+    for (t, now, before) in kotone_core::catalog::host::REWORDED_IN_061 {
+        if *t == tool {
+            assert!(text.contains(now), "{tool}");
+            text = text.replace(now, before);
+        }
+    }
+    text
+}
+
+/// 照合并、改名表把现在的样子还原成改名前的，逐项写明差异，并断言只有这些差异（ADR 061 第 2 期的统一参数先由
+/// [`as_before_061_2`] 还原回 058 第 2 期的样子）：
 /// - 伙伴：`say` 除名字外和以前的 `speak` 完全一样（位置、参数、说明；说明里“只调用 speak 时”跟着改成 say）；
-/// - 外部 Agent：`say` 除名字外和以前的 `agent.reply` 完全一样（位置、参数、结果；说明和结果里的事件改名成
-///   `say.delivered` / `say.failed`）；`event.read` 的说明（从事件目录生成）里事件也跟着改名；
+/// - 外部 Agent：`say` 在以前 `agent.reply` 的位置；`event.read` 的说明（从事件目录生成）里事件跟着改名；
 /// - 伙伴和外部 Agent：`automation.run` 的说明里举的例子 `speak` 换成 `say`；
 /// - 自动化：`speak` 的说法换成 `say`；`agent.reply` 并进了 `say`（以前就找不到，现在没有这个名字）。
 fn as_before_the_merge(mut current: Value, before: &Value) -> Value {
     let catalog = super::catalog::catalog();
-    let say = catalog.get("say").unwrap();
-    use kotone_core::catalog::Exit;
     // 伙伴
     let old_list = before["companion"].as_array().unwrap();
     let list = current["companion"].as_array_mut().unwrap();
     assert!(!list.iter().any(|t| t["name"] == "speak"), "不留旧名");
     let at = position(list, "say");
     assert_eq!(at, position(old_list, "speak"), "位置不变");
-    let hers = say.description_for(Exit::Companion);
+    let hers = kotone_core::catalog::output::SAY_FOR_HER;
     assert!(hers.contains("只调用 say 时") && !hers.contains("External"));
     assert_eq!(
         json!(fingerprint(
@@ -227,7 +344,7 @@ fn as_before_the_merge(mut current: Value, before: &Value) -> Value {
     list[at]["name"] = json!("speak");
     list[at]["description"] = old_list[at]["description"].clone();
     // automation.run 的说明里“只有她在对话里有的”举的例子跟着改了名（speak → say）
-    let run = catalog.get("automation.run").unwrap().description.clone();
+    let run = before_061("automation.run");
     assert!(run.contains("only 琴音 has in conversation (say, web.search"));
     let run = json!(fingerprint(
         &run.replace("(say, web.search", "(speak, web.search")
@@ -243,29 +360,7 @@ fn as_before_the_merge(mut current: Value, before: &Value) -> Value {
     assert!(!list.iter().any(|t| t["name"] == "agent.reply"), "不留旧名");
     let at = position(list, "say");
     assert_eq!(at, position(old_list, "agent.reply"), "位置不变");
-    let theirs = say.description_for(Exit::External);
-    assert!(!theirs.contains("对玩家说话"));
-    let renamed = |text: &str| {
-        text.replace(
-            "say.delivered / say.failed",
-            "agent.reply.delivered / agent.reply.failed",
-        )
-        .replace("say.delivered", "agent.reply.delivered")
-    };
-    assert_eq!(
-        json!(fingerprint(&renamed(theirs))),
-        old_list[at]["description"],
-        "外部 Agent 那段说明照旧（事件改了名）"
-    );
-    let output = serde_json::to_string(say.output.as_ref().unwrap()).unwrap();
-    assert_eq!(
-        json!(fingerprint(&renamed(&output))),
-        old_list[at]["outputSchema"],
-        "结果 Schema 只有事件改了名"
-    );
     list[at]["name"] = json!("agent.reply");
-    list[at]["description"] = old_list[at]["description"].clone();
-    list[at]["outputSchema"] = old_list[at]["outputSchema"].clone();
     // event.read 的说明从事件目录生成：里面的 agent.reply.delivered / failed 跟着改成了 say.delivered / failed
     let read = position(list, "event.read");
     let text = catalog.get("event.read").unwrap().description.replace(
@@ -283,8 +378,8 @@ fn as_before_the_merge(mut current: Value, before: &Value) -> Value {
     let say = programs.remove("say").unwrap();
     let old_speak = before["automation"]["speak"].clone();
     assert_eq!(
-        say.to_string(),
-        old_speak.to_string().replace("speak", "say"),
+        canonical(&say).to_string(),
+        canonical(&old_speak).to_string().replace("speak", "say"),
         "程序里调 say 和以前调 speak 一样（只在和她的对话里用）"
     );
     programs.insert("speak".into(), old_speak);
@@ -355,7 +450,8 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
-    let current = as_before_the_merge(without_new_state(current), &before);
+    let current = as_before_061_2(without_new_state(current), &before);
+    let current = as_before_the_merge(current, &before);
     let current = as_before_060_3(current, &before);
     for exit in ["companion", "automation", "external"] {
         let size = match &before[exit] {
@@ -386,6 +482,113 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
                     .join("\n"),
             );
         }
+    }
+}
+
+/// ADR 061 第 2 期新的 `say` / `danmaku` / `card`：快照里还原时只和目录自己比，这里把三个出口（她的清单、外部 Agent 的
+/// `system.capabilities`、MCP 列的工具）看到的写死，目录改了这里要跟着改（不从目录推）。
+#[test]
+fn the_outputs_are_listed_as_written() {
+    let settings = Settings::default();
+    let catalog = super::catalog::catalog();
+    let say_input = json!({"type": "object", "additionalProperties": false, "required": ["text"], "properties": {
+        "text": {"type": "string", "minLength": 1, "maxLength": 300, "description": "念出来的话"},
+        "written": {"type": "string", "maxLength": 4000, "description": "可选：只显示在聊天窗口、不念的详细内容"},
+        "urgency": {"type": "integer", "minimum": 0, "maximum": 3, "description": "多要紧，0–3，缺省 1；你（伙伴）自己的回答不用填"},
+        "expires": {"type": "integer", "minimum": 1, "maximum": 600, "description": "多少秒以后就不用说了，缺省 10；你（伙伴）自己的回答不用填"},
+        "fallback": {"type": "boolean", "description": "念不出来、过时了改成弹幕，缺省 true；你（伙伴）自己的回答不用填"}
+    }});
+    let danmaku_input = json!({"type": "object", "additionalProperties": false, "required": ["text"], "properties": {
+        "text": {"type": "string", "minLength": 1, "maxLength": 300}
+    }});
+    let card_input = json!({"type": "object", "additionalProperties": false, "required": ["summary"], "properties": {
+        "summary": {"type": "string", "minLength": 1, "maxLength": 40, "description": "一句文字摘要（一行）"},
+        "key": {"type": "string", "minLength": 1, "maxLength": 64, "description": "同一个 key 再发是原地更新；缺省每次都是新的一张"},
+        "tell_her": {"type": "boolean", "description": "true：摘要也进伙伴的上下文；缺省 false"}
+    }});
+    // 她：say、danmaku（卡片不给她），say 的 text 排第一
+    let her = crate::companion::agent::her_catalog(
+        &settings,
+        catalog,
+        &BTreeMap::new(),
+        &[],
+        &crate::plugins::plugins::offers_for(&settings),
+    );
+    let say = her.get("say").unwrap();
+    assert_eq!(say.parameters, say_input);
+    let keys: Vec<&String> = say.parameters["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(keys, ["text", "written", "urgency", "expires", "fallback"]);
+    assert!(say
+        .description
+        .starts_with("对玩家说话：text 会被原样念出来"));
+    assert!(say
+        .description
+        .ends_with("你（伙伴）自己的回答不用填这三个参数；written 只有伙伴的回答能用。）"));
+    assert_eq!(say.side_effects, ["speaks-or-shows-text"]);
+    let danmaku = her.get("danmaku").unwrap();
+    assert_eq!(danmaku.parameters, danmaku_input);
+    assert_eq!(
+        danmaku.description,
+        "在玩家屏幕上显示一句弹幕（不出声）。后台做事时要给玩家看一句话时用，例如同传的翻译。"
+    );
+    assert!(her.get("card").is_none());
+    // 外部 Agent
+    let external = kotone_tools::catalog::tool_specs(catalog, &all_ready());
+    let spec = |name: &str| {
+        external
+            .iter()
+            .find(|s| s["name"] == name)
+            .cloned()
+            .unwrap()
+    };
+    let say = spec("say");
+    assert_eq!(say["inputSchema"], say_input);
+    assert_eq!(
+        say["outputSchema"],
+        json!({"type": "object", "required": ["deliveryId", "status"], "additionalProperties": false, "properties": {
+            "deliveryId": {"type": "string"},
+            "status": {"enum": ["accepted"], "description": "受理即返回；交付结果见 say.delivered / say.failed 事件（带 deliveryId）"}
+        }})
+    );
+    assert_eq!(
+        (say["effect"].clone(), say["sideEffects"].clone()),
+        (json!("local"), json!(["speaks-or-shows-text"]))
+    );
+    let danmaku = spec("danmaku");
+    assert_eq!(danmaku["inputSchema"], danmaku_input);
+    assert_eq!(danmaku["outputSchema"], json!({"type": "object"}));
+    assert_eq!(danmaku["effect"], "local");
+    let card = spec("card");
+    assert_eq!(card["inputSchema"], card_input);
+    assert_eq!(
+        card["outputSchema"],
+        json!({"type": "object", "required": ["outcome"], "properties": {"outcome": {"enum": ["posted", "updated", "unchanged"]}}})
+    );
+    assert_eq!(
+        (card["effect"].clone(), card["dataEgress"].clone()),
+        (json!("local"), json!("none"))
+    );
+    // MCP：名字加前缀，参数照抄，注解从影响分级推（动本机：不是只读、不对外）
+    let mcp = kotone_cli::mcp_listed_tools(&external);
+    for (name, input) in [
+        ("kotone_say", &say_input),
+        ("kotone_danmaku", &danmaku_input),
+        ("kotone_card", &card_input),
+    ] {
+        let tool = mcp
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("MCP 没有 {name}"));
+        assert_eq!(&tool["inputSchema"], input, "{name}");
+        assert_eq!(
+            tool["annotations"],
+            json!({"readOnlyHint": false, "openWorldHint": false}),
+            "{name}"
+        );
     }
 }
 
@@ -497,9 +700,8 @@ fn removing_a_capability_removes_it_from_every_exit() {
 /// 同一个能力在四个出口的名字、参数 Schema、权限判断一致（表驱动：能力 × 调用方 → 决定）。
 ///
 /// - 名字：给哪个出口就在哪个出口叫同一个名字（她的清单、工具服务的列表、MCP 的 `kotone_<名字>`、程序里的 `tool("名字")`）；
-/// - 参数：她拿到的、外部 Agent 拿到的、MCP 列出来的是同一份。**例外 `say`**：ADR 061 统一参数以前，每个出口还照原来的实现
-///   交付、参数不一样（她的 `text ≤300` + `written`，外部 Agent 的 `requestId` / `outputs` / `wait`），按出口给各自的视图
-///   （`kotone_core::catalog::output`），不把对方的话给另一方——这里只查它每个出口都照自己的视图给；
+/// - 参数：她拿到的、外部 Agent 拿到的、MCP 列出来的是同一份，说明也是（ADR 061 第 2 期删掉了 058 给 `say` 按出口给的视图，
+///   没有例外了）；
 /// - 权限：她（照权限表判）、玩家设下的热键、保存的自动化、临时程序，对同一个能力、同一张权限表的结论一致：允许 ↔ 直接跑、
 ///   询问 ↔ 要玩家确认一次（临时程序：调不了，先存起来让玩家允许）、禁止 ↔ 调不了。外部 Agent 这一期不经权限表（ADR 064 接上），
 ///   表里写成“不判”。插件桥出口还没有（ADR 065）。
@@ -508,7 +710,6 @@ fn every_capability_has_one_name_one_schema_and_one_decision_on_every_exit() {
     use kotone_agent::permissions::{
         hotkey_standing, program_standing, Decide, Decision, Mode, Policy, Rule, Standing,
     };
-    use kotone_core::catalog::Exit;
     let settings = Settings::default();
     let catalog = super::catalog::catalog();
     let her = crate::companion::agent::her_catalog(
@@ -532,7 +733,7 @@ fn every_capability_has_one_name_one_schema_and_one_decision_on_every_exit() {
         );
         if let Some(entry) = entry {
             // 她拿到的整份参数：照目录的，顶层统一成 object（部分服务商只认 object，`kotone-agent` 的 normalize_schema）
-            let mut expected = cap.input_for(Exit::Companion).clone();
+            let mut expected = cap.input.clone();
             expected["type"] = json!("object");
             if expected.get("properties").is_none() {
                 expected["properties"] = json!({});
@@ -547,8 +748,7 @@ fn every_capability_has_one_name_one_schema_and_one_decision_on_every_exit() {
         );
         if let Some(spec) = spec {
             assert_eq!(
-                &spec["inputSchema"],
-                cap.input_for(Exit::External),
+                spec["inputSchema"], cap.input,
                 "{name}：外部 Agent 拿到的参数"
             );
             // MCP：除了和固定工具重复、不列的那两个（kotone_cli::MCP_UNLISTED），一定列出来；整份参数一样，只有 MCP 自己把
@@ -561,23 +761,19 @@ fn every_capability_has_one_name_one_schema_and_one_decision_on_every_exit() {
             } else {
                 let tool = tool.unwrap_or_else(|| panic!("MCP 没有列出 {name}"));
                 let mut schema = tool["inputSchema"].clone();
-                schema["type"] = cap.input_for(Exit::External)["type"].clone();
-                assert_eq!(
-                    &schema,
-                    cap.input_for(Exit::External),
-                    "{name}：MCP 列出来的参数"
-                );
+                schema["type"] = cap.input["type"].clone();
+                assert_eq!(schema, cap.input, "{name}：MCP 列出来的参数");
                 assert_eq!(tool["inputSchema"]["type"], "object", "{name}");
             }
         }
-        if cap.exits.companion && cap.exits.external {
-            let same = cap.input_for(Exit::Companion) == cap.input_for(Exit::External)
-                && cap.description_for(Exit::Companion) == cap.description_for(Exit::External);
-            if name == kotone_core::catalog::output::SAY {
-                assert!(!same, "say 每个出口照自己的视图给（ADR 061 以前的过渡）");
-            } else {
-                assert!(same, "{name}：她和外部 Agent 看到的是同一份");
-            }
+        if let (Some(entry), Some(spec)) = (entry, spec) {
+            // 她和外部 Agent 看到的是同一份说明（ADR 061 删掉了 058 按出口给的视图，`say` 也一样）。她那边没就绪的工具
+            // 说明前面会标“（当前不可用）”，这里全部就绪
+            assert_eq!(
+                entry.description,
+                spec["description"].as_str().unwrap(),
+                "{name}：说明"
+            );
         }
         // 权限：能力 × 调用方 → 决定
         let Some(entry) = entry else { continue };

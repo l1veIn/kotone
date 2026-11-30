@@ -326,6 +326,7 @@ fn report(result: Result<PushOutcome, String>) -> bool {
 }
 
 fn card_push(key: String, panel: Value, note: String) -> Push {
+    // 给她的那句（ADR 061：卡片的 summary + tell_her，空的不告诉她）
     Push {
         trigger: PUSH_CHAMP_SELECT.into(),
         key,
@@ -335,9 +336,9 @@ fn card_push(key: String, panel: Value, note: String) -> Push {
             params: Value::Null,
             data: panel,
         }),
-        note,
         ..Push::default()
     }
+    .telling_her(note)
 }
 
 impl LolPlugin {
@@ -907,7 +908,7 @@ mod tests {
             note,
             "选英雄结束了（海斗）：你用英雄1（海斗胜率 55.0%，评级 S），队友 英雄2、英雄15、英雄19、英雄20。"
         );
-        assert!(note.chars().count() <= Push::NOTE_MAX);
+        assert!(note.chars().count() <= Push::SUMMARY_MAX);
         // 推过以前就结束（一项数据都没有、还没推）：什么都不推
         let mut empty = CardState::default();
         empty.key(|| "champ-select:t5".into());

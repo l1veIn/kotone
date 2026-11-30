@@ -113,13 +113,13 @@ impl ScriptHost for LuaHost {
     fn mouse(&self, action: MouseAction) -> Result<(), String> {
         self.win.mouse(action)
     }
-    fn say(&self, _: &str, _: bool) -> Result<(), String> {
+    fn say(&self, _: &kotone_script::Say, _: bool) -> Result<(), String> {
         Ok(())
     }
-    fn toast(&self, _: &str) -> Result<(), String> {
+    fn danmaku(&self, _: &str) -> Result<(), String> {
         Ok(())
     }
-    fn push(&self, _: &str) -> Result<(), String> {
+    fn card(&self, _: &kotone_script::Card) -> Result<(), String> {
         Ok(())
     }
     fn ask(&self, _: &str) -> Result<bool, String> {

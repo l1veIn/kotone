@@ -18,10 +18,12 @@ use serde_json::{json, Map, Value};
 
 pub const TOOL_FIND: &str = "tools.find";
 /// 对玩家说一句话：只有这里的字会被念出来（ADR 029 第八节）；模型的正文只进聊天。地基的输出 `say`（ADR 058 第 2 期，
-/// 以前她的叫 `say`）：名字、说明和参数登记在能力目录里（`kotone_tools::catalog`），她这一头经 [`crate::port::BuiltinHost::say`]。
-pub const TOOL_SAY: &str = kotone_tools::catalog::TOOL_SAY;
-/// 在屏幕上显示一句弹幕（后台任务用，例如同传；后台不能开口）。
-pub const TOOL_DANMAKU: &str = "danmaku";
+/// 以前她的叫 `speak`；ADR 061 统一参数）：名字、说明和参数登记在能力目录里（`kotone_core::catalog::output`），她这一头经
+/// [`crate::port::BuiltinHost::say`]（她的回答不看 `urgency` / `expires` / `fallback`）。
+pub const TOOL_SAY: &str = kotone_core::catalog::output::SAY;
+/// 在屏幕上显示一句弹幕（后台任务用，例如同传；后台不能开口）。地基的输出 `danmaku`（ADR 061：她和外部 Agent、自动化同一个
+/// 名字、同一份说明），她这一头经 [`crate::port::BuiltinHost::danmaku`]。
+pub const TOOL_DANMAKU: &str = kotone_core::catalog::output::DANMAKU;
 pub const TOOL_REMIND: &str = "reminder.create";
 /// 用语音问玩家一句，然后免唤醒收音几秒，把回答作为结果（语音入口的多轮对话）。
 pub const TOOL_ASK: &str = "reply.ask";
@@ -296,14 +298,6 @@ pub fn builtin_capabilities() -> Vec<Capability> {
             json!({"type": "object", "additionalProperties": false, "required": ["question"], "properties": {
                 "question": {"type": "string", "minLength": 1, "maxLength": 120, "description": "要问的话，口语、简短"},
                 "waitSeconds": {"type": "integer", "minimum": 3, "maximum": 15, "description": "问完等玩家开口的秒数，缺省 8"}
-            }}),
-            &["speaks-or-shows-text"],
-        ),
-        own(
-            TOOL_DANMAKU,
-            "在玩家屏幕上显示一句弹幕（不出声）。后台做事时要给玩家看一句话时用，例如同传的翻译。",
-            json!({"type": "object", "additionalProperties": false, "required": ["text"], "properties": {
-                "text": {"type": "string", "minLength": 1, "maxLength": 300}
             }}),
             &["speaks-or-shows-text"],
         ),
@@ -613,9 +607,9 @@ fn entry_of(cap: &Capability) -> Option<ToolEntry> {
     };
     Some(ToolEntry {
         name: cap.name.clone(),
-        // 她看到的说明和参数（第 2 期合并的 `say` 各出口各给各的，ADR 061 统一参数以前的过渡）
-        description: cap.description_for(Exit::Companion).to_string(),
-        parameters: normalize_schema(cap.input_for(Exit::Companion)),
+        // 她看到的说明和参数：和别的出口同一份（ADR 061 删掉了按出口给的视图）
+        description: cap.description.clone(),
+        parameters: normalize_schema(&cap.input),
         side_effects: cap.side_effects.clone(),
         group: group_of(name),
         source,
@@ -832,14 +826,18 @@ impl Catalog {
         let mut mine: Vec<&Capability> = catalog.for_exit(Exit::Companion).collect();
         mine.sort_by_key(|c| section(c.route));
         let mut entries: Vec<ToolEntry> = mine.into_iter().filter_map(entry_of).collect();
-        // 地基的输出（`say`）排在她以前 `speak` 的位置：问玩家（`reply.ask`）后面
-        if let (Some(say), Some(ask)) = (
-            entries.iter().position(|e| e.name == TOOL_SAY),
-            entries.iter().position(|e| e.name == TOOL_ASK),
-        ) {
-            let entry = entries.remove(say);
-            let ask = if say < ask { ask - 1 } else { ask };
-            entries.insert(ask + 1, entry);
+        // 地基的输出（`say`、`danmaku`，登记在工具服务那一块）排在她以前的位置：问玩家（`reply.ask`）后面，先说一句、再弹幕
+        let mut after = TOOL_ASK;
+        for name in [TOOL_SAY, TOOL_DANMAKU] {
+            if let (Some(at), Some(anchor)) = (
+                entries.iter().position(|e| e.name == name),
+                entries.iter().position(|e| e.name == after),
+            ) {
+                let entry = entries.remove(at);
+                let anchor = if at < anchor { anchor - 1 } else { anchor };
+                entries.insert(anchor + 1, entry);
+                after = name;
+            }
         }
         entries.extend(plugin_entries(plugins));
         // 已保存的自动化的副作用要查它调的工具（ADR 046 D5）：拿前面这些条目查

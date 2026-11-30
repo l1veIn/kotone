@@ -110,9 +110,14 @@ pub const PROGRAM_INPUT: &str = "program.input";
 /// 看画面操作游戏（`game.act`）：游戏范围里“让她操作”管它。
 pub const GAME_ACT: &str = "game.act";
 
-/// 输出的第一档（ADR 059“输出的第一档单独算”）：说一句、弹幕、卡片 / 一行字、问玩家——对伙伴、自动化、外部 Agent 默认允许。
-/// 现在目录里登记了的只有 `say`；别的在 ADR 061 登记进目录时加进来（她的 `danmaku`、`reply.ask` 在她那一行本来就默认允许）。
-pub const FIRST_TIER_OUTPUTS: &[&str] = &[crate::catalog::output::SAY];
+/// 输出的第一档（ADR 059“输出的第一档单独算”）：说一句、弹幕、卡片 / 一行字、问玩家——对伙伴、自动化、外部 Agent 默认允许
+/// （ADR 061 第 2 期登记进目录；她的 `danmaku`、`reply.ask` 在她那一行本来就默认允许）。
+pub const FIRST_TIER_OUTPUTS: &[&str] = &[
+    crate::catalog::output::SAY,
+    crate::catalog::output::DANMAKU,
+    crate::catalog::output::CARD,
+    crate::catalog::output::ASK_PLAYER,
+];
 
 /// 要判断的这一次调用。
 #[derive(Debug, Clone, PartialEq, Eq)]

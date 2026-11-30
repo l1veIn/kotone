@@ -172,54 +172,46 @@ async fn user_request_long_poll_claim_and_reply_round_trip() {
         )
         .await;
     assert_eq!(e.code, "AGENT_REQUEST_CLAIMED");
-    // 回复：经宿主交付，记录回复并发布事件
-    let reply = h
+    // 说一句（ADR 061：参数和伙伴、自动化同一份，text / urgency / expires / fallback）：受理即返回，交付结果见事件
+    let notice = h
         .ok(
             "say",
-            json!({"requestId": id, "text": "队友说他去中路", "outputs": ["danmaku"], "wait": true}),
+            json!({"text": "队友说他去中路", "urgency": 2, "expires": 5, "fallback": false}),
         )
         .await;
-    assert_eq!(reply["status"], "delivered");
-    assert_eq!(reply["receipt"]["delivered"], json!(["danmaku"]));
-    assert_eq!(reply["request"]["status"], "replied");
-    assert_eq!(
-        h.host.deliveries(),
-        vec![("队友说他去中路".to_string(), vec!["danmaku"])]
-    );
-    // 主动通知（无 requestId）：默认受理即返回，交付结果见事件
-    let notice = h.ok("say", json!({"text": "打野有闪了"})).await;
-    assert!(notice["request"].is_null());
     assert_eq!(notice["status"], "accepted");
-    assert!(notice["receipt"].is_null());
-    let all = wait_for_events(&h, &cursor, 4).await;
+    let all = wait_for_events(&h, &cursor, 3).await;
     assert_eq!(
-        all["events"][3]["data"]["deliveryId"], notice["deliveryId"],
+        all["events"][2]["data"]["deliveryId"], notice["deliveryId"],
         "完成事件带受理时返回的 deliveryId"
     );
     assert_eq!(
         types(&all),
-        vec![
-            "user.request",
-            "agent.request.claimed",
-            "say.delivered",
-            "say.delivered"
-        ]
-    );
-    let list = h.ok("agent.requests", json!({"status": "replied"})).await;
-    assert_eq!(list["matched"], 1);
-    // 未知请求、非法参数
-    assert_eq!(
-        h.err("say", json!({"requestId": "areq_x", "text": "x"}))
-            .await
-            .code,
-        "AGENT_REQUEST_NOT_FOUND"
+        vec!["user.request", "agent.request.claimed", "say.delivered"]
     );
     assert_eq!(
-        h.err("say", json!({"text": "x", "outputs": ["email"]}))
-            .await
-            .code,
-        "INVALID_ARGUMENTS"
+        h.host.deliveries(),
+        vec![kotone_core::output::args::Say {
+            text: "队友说他去中路".into(),
+            urgency: 2,
+            expires: Duration::from_secs(5),
+            fallback: false,
+        }]
     );
+    // 以前的 requestId / outputs / wait 不收了（ADR 061：要弹幕用 danmaku，给玩家看一行用 card）；非法参数
+    for gone in [
+        json!({"requestId": id, "text": "x"}),
+        json!({"text": "x", "outputs": ["danmaku"]}),
+        json!({"text": "x", "wait": true}),
+        json!({"text": "x", "urgency": 4}),
+        json!({"text": "x", "written": "细节"}),
+    ] {
+        assert_eq!(
+            h.err("say", gone.clone()).await.code,
+            "INVALID_ARGUMENTS",
+            "{gone}"
+        );
+    }
     assert_eq!(
         h.err("say", json!({"text": "   "})).await.code,
         "INVALID_ARGUMENTS"
@@ -303,54 +295,13 @@ async fn cursors_never_skip_silently_and_requests_expire() {
         .code,
         "AGENT_REQUEST_EXPIRED"
     );
-    // 过期请求仍可回复，但带警告
-    let late = h
-        .ok("say", json!({"requestId": id, "text": "抱歉，刚才没看到"}))
-        .await;
-    assert_eq!(late["warnings"][0]["code"], "REQUEST_EXPIRED");
 }
 
+/// 宿主做不成：`hearing.load` 是 HOST_ACTION_FAILED（`say` 的交付失败在后台，见 say.failed 事件）。
 #[tokio::test(flavor = "multi_thread")]
-async fn late_delivery_is_cancelled_and_not_recorded() {
+async fn a_failing_host_is_host_action_failed() {
     let h = H::new(ServiceLimits::default()).await;
-    let r = h
-        .running
-        .service()
-        .submit_user_request("说点什么", "tool")
-        .unwrap();
-    let id = r["requestId"].as_str().unwrap().to_string();
-    h.host.set_delay(Duration::from_secs(3));
-    let env = h
-        .call(
-            "say",
-            json!({"requestId": id, "text": "很长的一段话", "wait": true}),
-            Some(200),
-        )
-        .await;
-    assert_eq!(env.error.unwrap().code, "TIMEOUT");
-    for _ in 0..100 {
-        if h.host.cancelled_deliveries() == 1 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(
-        h.host.cancelled_deliveries(),
-        1,
-        "期限到达时丢弃交付 future（宿主据此停止播报）"
-    );
-    assert!(h.host.deliveries().is_empty());
-    let request = h.ok("agent.requests", json!({})).await["requests"][0].clone();
-    assert_eq!(request["status"], "pending", "未交付成功不记录回复");
-    let failed = h.ok("event.read", json!({"types": ["say.*"]})).await;
-    assert_eq!(types(&failed), vec!["say.failed"]);
-    // 宿主失败 → HOST_ACTION_FAILED
-    h.host.set_delay(Duration::ZERO);
     h.host.set_failure(Some("扬声器不可用"));
-    assert_eq!(
-        h.err("say", json!({"text": "x", "wait": true})).await.code,
-        "HOST_ACTION_FAILED"
-    );
     assert_eq!(
         h.err("hearing.load", json!({})).await.code,
         "HOST_ACTION_FAILED"
@@ -368,30 +319,18 @@ async fn accepted_replies_deliver_in_background_and_report_by_event() {
         .as_str()
         .unwrap()
         .to_string();
-    let r = h
-        .running
-        .service()
-        .submit_user_request("委托做完没有", "assistant-voice")
-        .unwrap();
-    let id = r["requestId"].as_str().unwrap().to_string();
-    // 交付很慢：受理立即返回，请求已记为 replied，名额被占用
+    // 交付很慢：受理立即返回，名额被占用
     h.host.set_delay(Duration::from_millis(400));
     let t = std::time::Instant::now();
-    let first = h
-        .ok(
-            "say",
-            json!({"requestId": id, "text": "还剩两个", "outputs": ["speech"]}),
-        )
-        .await;
+    let first = h.ok("say", json!({"text": "还剩两个"})).await;
     assert!(t.elapsed() < Duration::from_millis(300), "受理不等交付");
     assert_eq!(first["status"], "accepted");
-    assert_eq!(first["request"]["status"], "replied");
     let second = h.ok("say", json!({"text": "第二条"})).await;
     assert_ne!(first["deliveryId"], second["deliveryId"]);
     // 名额用尽：明确 BUSY，而不是无限排队
     assert_eq!(h.err("say", json!({"text": "第三条"})).await.code, "BUSY");
-    // user.request + 两条完成事件（假宿主不串行交付，顺序不定，按 deliveryId 匹配）
-    let all = wait_for_events(&h, &cursor, 3).await;
+    // 两条完成事件（假宿主不串行交付，顺序不定，按 deliveryId 匹配）
+    let all = wait_for_events(&h, &cursor, 2).await;
     let delivered = all["events"]
         .as_array()
         .unwrap()
@@ -400,8 +339,8 @@ async fn accepted_replies_deliver_in_background_and_report_by_event() {
         .unwrap()
         .clone();
     assert_eq!(delivered["type"], "say.delivered");
-    assert_eq!(delivered["data"]["requestId"], id);
-    assert_eq!(delivered["data"]["receipt"]["delivered"], json!(["speech"]));
+    assert_eq!(delivered["data"]["text"], "还剩两个");
+    assert_eq!(delivered["data"]["receipt"]["spoken"], true);
     // 后台交付失败 → say.failed（带 deliveryId），不影响受理结果
     let after = all["cursor"].as_str().unwrap().to_string();
     h.host.set_delay(Duration::ZERO);
@@ -546,15 +485,17 @@ async fn without_a_desktop_host_app_tools_fail_explicitly() {
     for tool in [
         "hearing.load",
         "say",
+        "danmaku",
+        "card",
         "assistant.submit",
         "app.quit",
         "settings.get",
         "models.download",
     ] {
-        let args = if tool == "say" || tool == "assistant.submit" {
-            json!({"text": "x"})
-        } else {
-            json!({})
+        let args = match tool {
+            "say" | "danmaku" | "assistant.submit" => json!({"text": "x"}),
+            "card" => json!({"summary": "x"}),
+            _ => json!({}),
         };
         let env = client
             .call(&ToolCallRequest {
@@ -568,6 +509,53 @@ async fn without_a_desktop_host_app_tools_fail_explicitly() {
         assert_eq!(env.error.unwrap().code, "HOST_ACTION_FAILED", "{tool}");
     }
     drop(running);
+}
+
+/// ADR 061：外部 Agent 的弹幕、卡片和她、自动化同一个名字，交给桌面宿主（`invoke_from`，带上是谁调的：卡片上写来源）。
+#[tokio::test(flavor = "multi_thread")]
+async fn danmaku_and_card_are_handed_to_the_host_with_the_caller() {
+    let h = H::new(ServiceLimits::default()).await;
+    let caps = h.running.service().capabilities();
+    let listed = |name: &str| {
+        caps["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("没有列出 {name}"))
+    };
+    assert_eq!(
+        listed("card")["inputSchema"]["required"],
+        json!(["summary"])
+    );
+    assert_eq!(
+        listed("danmaku")["inputSchema"]["required"],
+        json!(["text"])
+    );
+    let shown = h.ok("danmaku", json!({"text": "对面打野来了"})).await;
+    assert_eq!(shown["args"], json!({"text": "对面打野来了"}));
+    h.host
+        .set_invoke_result("card", Ok(json!({"outcome": "posted"})));
+    let posted = h
+        .ok(
+            "card",
+            json!({"summary": "对面打野 6 级了", "tell_her": true}),
+        )
+        .await;
+    assert_eq!(posted["outcome"], "posted");
+    assert!(h
+        .host
+        .invocations()
+        .iter()
+        .any(|(tool, args)| tool == "card"
+            && *args == json!({"summary": "对面打野 6 级了", "tell_her": true})));
+    let origins = h.host.origins();
+    assert!(
+        origins.contains(&("danmaku".to_string(), true)),
+        "{origins:?}"
+    );
+    assert!(origins.contains(&("card".to_string(), true)), "{origins:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

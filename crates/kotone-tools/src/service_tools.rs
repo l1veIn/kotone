@@ -34,6 +34,9 @@ pub const TOOL_AGENT_REQUESTS: &str = "agent.requests";
 pub const TOOL_AGENT_REQUEST_CLAIM: &str = "agent.request.claim";
 /// 说一句（ADR 058 第 2 期：伙伴的 `speak`、外部 Agent 的 `agent.reply`、插件的 `Host::speak` 并成这一个名字）。
 pub const TOOL_SAY: &str = kotone_core::catalog::output::SAY;
+/// 弹幕、卡片（ADR 061 的输出，定义在 [`kotone_core::catalog::output`]）：外部 Agent 经工具服务交给桌面宿主执行（`invoke_from`）。
+pub const TOOL_DANMAKU: &str = kotone_core::catalog::output::DANMAKU;
+pub const TOOL_CARD: &str = kotone_core::catalog::output::CARD;
 pub const TOOL_ASSISTANT_SUBMIT: &str = "assistant.submit";
 
 fn nullable(schema_type: &str) -> Value {
@@ -421,20 +424,15 @@ fn spec_with_egress(
 }
 
 /// 说一句（`say`，地基的输出，定义在 [`kotone_core::catalog::output::say`]）登记在工具服务这一块：外部 Agent 经工具服务交付
-/// （受理、排队、`say.delivered` / `say.failed` 事件）。结果的 Schema 引用了用户请求的样子，在这里接上。
+/// （受理、排地基唯一的说话队列、`say.delivered` / `say.failed` 事件）。结果的 Schema 在这里接上。
 fn say_capability() -> Capability {
-    kotone_core::catalog::output::say()
-    .output(json!({
+    kotone_core::catalog::output::say().output(json!({
         "type": "object",
-        "required": ["requestId", "deliveryId", "status", "receipt", "request", "warnings"],
+        "required": ["deliveryId", "status"],
         "additionalProperties": false,
         "properties": {
-            "requestId": {"type": ["string", "null"]},
             "deliveryId": {"type": "string"},
-            "status": {"enum": ["accepted", "delivered"]},
-            "receipt": {"type": ["object", "null"], "description": "wait=true 时为交付回执；受理模式为 null，回执见 say.delivered 事件"},
-            "request": {"oneOf": [request_schema(), {"type": "null"}]},
-            "warnings": {"type": "array"}
+            "status": {"enum": ["accepted"], "description": "受理即返回；交付结果见 say.delivered / say.failed 事件（带 deliveryId）"}
         }
     }))
 }
@@ -1004,8 +1002,11 @@ pub(crate) fn base_capabilities(limits: &ServiceLimits) -> Vec<Capability> {
         )
         // 给外部 Agent 的通道：不给她
         .not_for_companion(),
-        // 说一句（ADR 058 第 2 期）：伙伴的 `speak` 和外部 Agent 的 `agent.reply` 并成一个；每个出口还照原来的实现交付
+        // 说一句（ADR 058 第 2 期合并、ADR 061 统一参数）：伙伴、外部 Agent、自动化同一份；外部 Agent 的在这里受理
         say_capability(),
+        // 弹幕、卡片（ADR 061）：她的 `danmaku` 也是这一条（她的清单里排回问玩家后面，`kotone_agent::catalog`），卡片只给外部 Agent
+        kotone_core::catalog::output::danmaku(),
+        kotone_core::catalog::output::card(),
         spec(
             TOOL_ASSISTANT_SUBMIT,
             "Submit text exactly as if the user typed it into Kotone's assistant entry. With assistant.route=agent it becomes a user.request for the Agent; with the default route Kotone's own AI connection plans reminders.",

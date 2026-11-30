@@ -567,6 +567,43 @@ test("bubble: a one-cell push line (an interpreter translation, up to 40 charact
   expect(new Set(tops).size).toBe(1);
 });
 
+// ADR 061：卡片上写哪条自动化 / 哪个外部 Agent 发的（悬浮窗那一行只有它的名字写来源）；旧记录只写“自动化”。
+test("bubble: a card line from an automation or an external Agent names it (自动化 · 名字), an old record just 自动化", async ({ page }) => {
+  await open(page, { width: 460, height: 200 });
+  // i18n-ignore-start：示例
+  await page.evaluate(() => window.floatingTest.view({
+    revision: 31, since: Date.now(), ring: { totalMs: 6_000, leftMs: 6_000, running: true, atMs: Date.now() },
+    lines: [
+      { id: "automation:a-1:jungle", plugin: "automation", pluginName: "自动化 · 打野提醒", key: "a-1:jungle", conversationId: "c1", untilDone: false, cells: [{ text: "对面打野 6 级了" }] },
+      { id: "external-agent:Claude:k", plugin: "external-agent", pluginName: "外部 Agent · Claude", key: "Claude:k", conversationId: "c1", untilDone: false, cells: [{ text: "查好了" }] },
+      { id: "automation:run-1-1", plugin: "automation", pluginName: "自动化", key: "run-1-1", conversationId: "c1", untilDone: false, cells: [{ text: "买眼" }] },
+    ],
+  }));
+  const lines = page.getByTestId("floating-line");
+  await expect(lines).toHaveCount(3);
+  // 问玩家（ask_player）在悬浮窗里也是一行，来源照问的那条自动化
+  await page.evaluate(() => window.floatingTest.view({
+    revision: 32, since: Date.now(), ring: { totalMs: 6_000, leftMs: 6_000, running: true, atMs: Date.now() },
+    lines: [{ id: "ask-player:ask-player-1", plugin: "ask-player", pluginName: "自动化 · 连败安慰", key: "ask-player-1", conversationId: "", untilDone: true, cells: [{ text: "问你：要不要放首歌？" }] }],
+  }));
+  await expect(lines).toHaveCount(1);
+  await expect(lines.first()).toHaveAttribute("aria-label", "自动化 · 连败安慰的推送");
+  await expect(lines.first().getByTestId("floating-cell")).toHaveText("问你：要不要放首歌？");
+  await page.evaluate(() => window.floatingTest.view({
+    revision: 33, since: Date.now(), ring: { totalMs: 6_000, leftMs: 6_000, running: true, atMs: Date.now() },
+    lines: [
+      { id: "automation:a-1:jungle", plugin: "automation", pluginName: "自动化 · 打野提醒", key: "a-1:jungle", conversationId: "c1", untilDone: false, cells: [{ text: "对面打野 6 级了" }] },
+      { id: "external-agent:Claude:k", plugin: "external-agent", pluginName: "外部 Agent · Claude", key: "Claude:k", conversationId: "c1", untilDone: false, cells: [{ text: "查好了" }] },
+      { id: "automation:run-1-1", plugin: "automation", pluginName: "自动化", key: "run-1-1", conversationId: "c1", untilDone: false, cells: [{ text: "买眼" }] },
+    ],
+  }));
+  await expect(lines).toHaveCount(3);
+  await expect(lines.nth(0)).toHaveAttribute("aria-label", "自动化 · 打野提醒的推送");
+  await expect(lines.nth(1)).toHaveAttribute("aria-label", "外部 Agent · Claude的推送");
+  await expect(lines.nth(2)).toHaveAttribute("aria-label", "自动化的推送");
+  // i18n-ignore-end
+});
+
 test("mini chat: her voice turn starts as a bubble and switches to the mini chat when she uses a tool; it shows her turn like the chat page and stays a mini chat after she is done", async ({ page }) => {
   await open(page);
   const now = await page.evaluate(() => Date.now());

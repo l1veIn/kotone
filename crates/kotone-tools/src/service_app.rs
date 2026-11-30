@@ -1,5 +1,5 @@
 //! 应用级工具：生命周期（`app.*`、`runtime.*`）、事件读取（`event.read` 与 `GET /v1/events`）、
-//! Agent 请求（`agent.requests`、`agent.request.claim`）、回复（`say`）与助手提交
+//! Agent 请求（`agent.requests`、`agent.request.claim`）、说一句（`say`，ADR 061 统一参数）与助手提交
 //! （`assistant.submit`）。是 `service` 的子模块，可访问服务私有状态。
 //!
 //! - 宿主动作（启停运行时、交付回复、助手提交）在工作线程上以当前 tokio 运行时等待，
@@ -13,13 +13,12 @@ use super::*;
 
 use crate::agent_requests::{RequestError, RequestStatus};
 use crate::events::{CursorError, ReadFrom};
-use crate::host::{HostError, HostFuture, HostInvokeFuture, ReplyOutput};
+use crate::host::{HostError, HostFuture, HostInvokeFuture};
 
 /// 提交闸门之后执行的短小状态变更。
 pub(super) type CommitFn = Box<dyn FnOnce(&ToolService) -> Result<Value, ToolError> + Send>;
 
 const MAX_REQUEST_TEXT: usize = 4000;
-const MAX_REPLY_TEXT: usize = 2000;
 const MAX_EVENT_LIMIT: usize = 500;
 
 #[derive(Deserialize, Default)]
@@ -97,16 +96,6 @@ struct RequestsArgs {
 struct ClaimArgs {
     request_id: String,
     consumer: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ReplyArgs {
-    request_id: Option<String>,
-    text: String,
-    outputs: Option<Vec<String>>,
-    /// true：等交付完成（播完 / 弹幕滚完）再返回；默认受理即返回，结果见事件。
-    wait: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -433,15 +422,13 @@ impl ToolService {
         })
     }
 
-    /// `say` 默认模式：受理后立即返回，在后台交付（与其他输出互斥排队），
-    /// 完成后发布 `say.delivered` / `say.failed`（带 deliveryId）。
-    /// 服务关闭时丢弃交付 future（宿主随之停止播报、收起弹幕）。
-    fn accept_reply(
+    /// `say`（ADR 061：参数 `text`、`urgency`、`expires`、`fallback`，和伙伴、自动化同一份）：受理后立即返回，在后台交付
+    /// （排地基唯一的说话队列），完成后发布 `say.delivered` / `say.failed`（带 deliveryId）。以前的 `requestId` / `outputs` /
+    /// `wait` 去掉了（要弹幕用 `danmaku`，要给玩家看一行用 `card`）。服务关闭时丢弃交付 future（宿主随之停止播报、收起弹幕）。
+    fn accept_say(
         &self,
-        request_id: Option<String>,
-        text: String,
-        outputs: Vec<ReplyOutput>,
-        warnings: Vec<Value>,
+        say: kotone_core::output::args::Say,
+        caller: kotone_core::catalog::Caller,
     ) -> ToolResult {
         let handle = tokio::runtime::Handle::try_current()
             .map_err(|_| ToolError::new(ErrorCode::Internal, "没有可用的异步运行时"))?;
@@ -449,7 +436,7 @@ impl ToolService {
             return Err(ToolError::new(
                 ErrorCode::Busy,
                 format!(
-                    "待交付的回复已满（上限 {}）；稍后重试，或用 wait=true 逐条等待",
+                    "待交付的话已满（上限 {}）；等 say.delivered / say.failed 事件回来再说下一句",
                     self.limits.max_pending_replies
                 ),
             ));
@@ -459,45 +446,32 @@ impl ToolService {
         let clock = self.store.clock();
         let mut closing = self.closing.subscribe();
         let delivery_id = crate::ids::new_id("dlv");
-        commit(move |service| {
-            let request = match &request_id {
-                Some(id) => Some(
-                    service
-                        .requests
-                        .record_reply(id, service.store.now())
-                        .map_err(|e| request_error(id, e))?,
-                ),
-                None => None,
-            };
+        commit(move |_service| {
             let task_id = delivery_id.clone();
-            let task_request = request_id.clone();
             handle.spawn(async move {
                 let _slot = slot;
                 let started = Instant::now();
+                let text = say.text.clone();
                 let result = tokio::select! {
                     biased;
                     _ = closing.wait_for(|closed| *closed) => return,
-                    result = host.deliver(text.clone(), outputs) => result,
+                    result = host.say(say, &caller) => result,
                 };
                 let data = match result {
                     Ok(receipt) => (
                         "say.delivered",
-                        json!({"deliveryId": task_id, "requestId": task_request, "text": text, "receipt": receipt, "deliverMs": ms_since(started)}),
+                        json!({"deliveryId": task_id, "text": text, "receipt": receipt, "deliverMs": ms_since(started)}),
                     ),
                     Err(message) => (
                         "say.failed",
-                        json!({"deliveryId": task_id, "requestId": task_request, "code": ErrorCode::HostActionFailed.as_str(), "message": message}),
+                        json!({"deliveryId": task_id, "code": ErrorCode::HostActionFailed.as_str(), "message": message}),
                     ),
                 };
                 let _ = publish_on(&bus, data.0, data.1, clock.now_unix_ms());
             });
             Ok(json!({
-                "requestId": request_id,
                 "deliveryId": delivery_id,
                 "status": "accepted",
-                "receipt": null,
-                "request": request,
-                "warnings": warnings,
             }))
         })
     }
@@ -600,82 +574,15 @@ impl ToolService {
                 })
             }
             catalog::TOOL_SAY => {
-                let args: ReplyArgs = parse_args(arguments)?;
-                let text = args.text.trim().to_string();
-                if text.is_empty() || text.chars().count() > MAX_REPLY_TEXT {
-                    return Err(invalid_args(format!(
-                        "text 必须是 1-{MAX_REPLY_TEXT} 个字符"
-                    )));
-                }
-                let mut outputs = Vec::new();
-                for o in args.outputs.unwrap_or_default() {
-                    let parsed = ReplyOutput::parse(&o)
-                        .ok_or_else(|| invalid_args("outputs 只接受 speech / danmaku"))?;
-                    if !outputs.contains(&parsed) {
-                        outputs.push(parsed);
-                    }
-                }
-                let mut warnings = Vec::new();
-                if let Some(id) = &args.request_id {
-                    let request = self
-                        .requests
-                        .get(id, self.store.now())
-                        .map_err(|e| request_error(id, e))?;
-                    if request.status == RequestStatus::Expired {
-                        warnings.push(json!({"code": "REQUEST_EXPIRED", "message": "请求已过期，仍按要求交付"}));
-                    }
-                }
+                let object = match arguments {
+                    Value::Null => json!({}),
+                    other => other,
+                };
+                let say = kotone_core::output::args::parse_say(&object).map_err(invalid_args)?;
                 if !self.host.can_deliver() {
                     return Err(host_failed(crate::host::NO_HOST.into()));
                 }
-                if !args.wait.unwrap_or(false) {
-                    return self.accept_reply(args.request_id, text, outputs, warnings);
-                }
-                let started = Instant::now();
-                let delivered = self.run_host(
-                    ctx,
-                    self.host.deliver(text.clone(), outputs),
-                    tool,
-                    timeout_ms,
-                );
-                let receipt = match delivered {
-                    Ok(receipt) => receipt,
-                    Err(error) => {
-                        self.publish_event(
-                            "say.failed",
-                            json!({"requestId": args.request_id, "code": error.code, "message": error.message}),
-                        );
-                        return Err(error);
-                    }
-                };
-                let deliver_ms = ms_since(started);
-                let request_id = args.request_id;
-                let delivery_id = crate::ids::new_id("dlv");
-                let mut outcome = commit(move |service| {
-                    let request = match &request_id {
-                        Some(id) => Some(
-                            service
-                                .requests
-                                .record_reply(id, service.store.now())
-                                .map_err(|e| request_error(id, e))?,
-                        ),
-                        None => None,
-                    };
-                    service.publish_event(
-                        "say.delivered",
-                        json!({"deliveryId": delivery_id, "requestId": request_id, "text": text, "receipt": receipt, "deliverMs": deliver_ms}),
-                    );
-                    Ok(json!({
-                        "requestId": request_id,
-                        "deliveryId": delivery_id,
-                        "status": "delivered",
-                        "receipt": receipt,
-                        "request": request,
-                        "warnings": warnings,
-                    }))
-                })?;
-                outcome.phases.insert("deliverMs".into(), deliver_ms);
-                Ok(outcome)
+                self.accept_say(say, ctx.caller.clone())
             }
             catalog::TOOL_ASSISTANT_SUBMIT => {
                 let args: SubmitArgs = parse_args(arguments)?;

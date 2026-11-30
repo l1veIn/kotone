@@ -88,10 +88,13 @@ pub struct Push {
     /// 同一句话的几个说法，宿主轮着用；空 = 不说。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub voice: Vec<String>,
-    /// 给她的一句（不超过 [`Push::NOTE_MAX`] 字）；空 = 不给。里面有别人起的名字，宿主按不可信数据交给模型。
-    /// 要少给：只在关键时刻带（选人锁定、选人结束），中间的变化只更新卡片。
+    /// 一句文字摘要（不超过 [`Push::SUMMARY_MAX`] 字，ADR 061 卡片的 `summary`）。里面有别人起的名字，宿主按不可信数据交给模型。
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub note: String,
+    pub summary: String,
+    /// 摘要也作为一条消息进她的上下文（ADR 061 的 `tell_her`，替掉以前的 `note`）；不带她看不到。要少给：只在关键时刻带
+    /// （选人锁定、选人结束），中间的变化只更新卡片。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tell_her: bool,
     /// 更新时要提醒玩家（这张卡片上面已经有别的消息时，D5）：宿主把它挪到聊天最下面（2026-11-27 修订，同一个 key
     /// 仍然只有一条），悬浮窗再弹一次。不带就原地改、位置不动。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -168,8 +171,21 @@ impl PushCell {
 }
 
 impl Push {
-    /// 给她的那句最多几个字（ADR 039：约 120 字；多出的宿主截掉）。
-    pub const NOTE_MAX: usize = 160;
+    /// 摘要最多几个字（ADR 039：给她的那句约 120 字；多出的宿主截掉）。
+    pub const SUMMARY_MAX: usize = 160;
+
+    /// 带上摘要、告诉她（`tell_her`）：摘要是空的就不告诉（以前 `note` 空 = 不给）。
+    pub fn telling_her(mut self, summary: impl Into<String>) -> Self {
+        self.summary = summary.into();
+        self.tell_her = !self.summary.trim().is_empty();
+        self
+    }
+
+    /// 给她的那句：带了 `tell_her`、摘要不空才有。
+    pub fn for_her(&self) -> Option<&str> {
+        let summary = self.summary.trim();
+        (self.tell_her && !summary.is_empty()).then_some(summary)
+    }
     /// 语音的一个说法最多几个字（固定的短话）。
     pub const VOICE_MAX: usize = 20;
 
@@ -210,7 +226,7 @@ impl Push {
         } else {
             Vec::new()
         };
-        self.note = clip(&self.note, Push::NOTE_MAX);
+        self.summary = clip(&self.summary, Push::SUMMARY_MAX);
         if let Some(card) = &mut self.card {
             card.title = card.title.trim().to_string();
         }
@@ -533,7 +549,8 @@ until_done = true
                 ],
             }),
             voice: vec!["中间那个".into(), "".into(), "长".repeat(30)],
-            note: "长".repeat(400),
+            summary: "长".repeat(400),
+            tell_her: true,
             alert: false,
         }
         .shaped(pick);
@@ -547,7 +564,7 @@ until_done = true
         assert_eq!(cells[2].text, "可刷新");
         assert_eq!(push.voice.len(), 2, "空的说法去掉");
         assert_eq!(push.voice[1].chars().count(), Push::VOICE_MAX);
-        assert_eq!(push.note.chars().count(), Push::NOTE_MAX);
+        assert_eq!(push.summary.chars().count(), Push::SUMMARY_MAX);
         assert!(push.check(&m).is_ok());
 
         // 只有一格的一行是一整句（同传翻好的一句）：最多 40 个字，不按一格 12 个字截

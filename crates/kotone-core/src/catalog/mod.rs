@@ -14,7 +14,7 @@ pub use caller::{
 };
 pub use capability::{
     effect_of, program_may_call, program_refusal, Block, Capability, CapabilityCatalog, Effect,
-    Exit, Exits, ProgramRefusal, Route, Timeout, View, EFFECT_OF, GAME_LIBRARY,
+    Exit, Exits, ProgramRefusal, Route, Timeout, EFFECT_OF, GAME_LIBRARY,
 };
 pub use events::{
     generic_events, kotone_events, CatalogEntry, EventCatalog, EventInfo, EventSpec, FIRST_VERSION,

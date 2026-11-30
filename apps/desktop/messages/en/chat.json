@@ -309,6 +309,7 @@
   "chat_stop_request_failed": "Couldn't stop: {error}",
   "chat_ask_confirm_prefix": "Confirmation needed: ",
   "chat_ask_external_prefix": "The external Agent “{agent}” wants to do this. Confirmation needed: ",
+  "chat_ask_player_from": "{source} asks you:",
   "chat_ask_external_args": "Arguments: {args}",
   "chat_ask_allow_connection": "Allow for this connection",
   "chat_ask_external_show_args": "Show all arguments",

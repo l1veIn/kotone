@@ -2,23 +2,45 @@
   // 外部 Agent 要做有影响的事时问玩家（ADR 059 第 2 期）：她那张确认卡片（kotone://agent-ask，带 external），写明哪个外部 Agent、
   // 要做什么、参数；“允许 / 这次连接都允许 / 拒绝”。不挂在哪段对话上，也不只在聊天页：放在窗口右下角，哪一页都看得到。
   // 中间那个按钮回的是“本段对话都允许”那个回答，后端照它认成这条连接（companion::agent::ask_for_external_agent）。
+  // 问玩家（ADR 061 的输出 ask_player，自动化程序里的 ask_player()）也放在这里、同一个样子（kotone://ask-player）：写明谁问的、
+  // 问什么，按钮是它给的选项（缺省“可以 / 不要”）；点了经 ask_player_answer 回去，问完（答了、超时、停下）后端发 resolved 收起。
   import { onDestroy, onMount } from "svelte";
   import { m } from "$lib/paraglide/messages.js";
   import { Button } from "$lib/components/ui/button";
-  import { agentAnswer, subscribeAsks, toolLabel, type AgentAsk, type Answer } from "../agent";
+  import {
+    agentAnswer, answerPlayerQuestion, pendingPlayerQuestions, subscribeAsks, subscribePlayerQuestions, toolLabel,
+    type AgentAsk, type Answer, type PlayerQuestion,
+  } from "../agent";
 
   let asks = $state<AgentAsk[]>([]);
-  let unlisten: (() => void) | null = null;
+  let questions = $state<PlayerQuestion[]>([]);
+  let unlisten: (() => void)[] = [];
   let disposed = false;
 
   onMount(async () => {
-    const off = await subscribeAsks(
-      (ask) => { if (ask.external && !asks.some((a) => a.askId === ask.askId)) asks = [...asks, ask]; },
-      (askId) => { asks = asks.filter((a) => a.askId !== askId); },
-    );
-    if (disposed) off(); else unlisten = off;
+    const offs = [
+      await subscribeAsks(
+        (ask) => { if (ask.external && !asks.some((a) => a.askId === ask.askId)) asks = [...asks, ask]; },
+        (askId) => { asks = asks.filter((a) => a.askId !== askId); },
+      ),
+      await subscribePlayerQuestions(
+        (q) => { if (!questions.some((x) => x.askId === q.askId)) questions = [...questions, q]; },
+        (askId) => { questions = questions.filter((q) => q.askId !== askId); },
+      ),
+    ];
+    if (disposed) { offs.forEach((off) => off()); return; }
+    unlisten = offs;
+    // 窗口晚打开（问的时候主窗口还没开）也看得到还在等的
+    const waiting = await pendingPlayerQuestions();
+    if (!disposed) questions = [...questions, ...waiting.filter((q) => !questions.some((x) => x.askId === q.askId))];
   });
-  onDestroy(() => { disposed = true; unlisten?.(); });
+  onDestroy(() => { disposed = true; unlisten.forEach((off) => off()); });
+
+  async function choose(question: PlayerQuestion, choice: string) {
+    const delivered = await answerPlayerQuestion(question.askId, choice).catch(() => false);
+    // 送达后后端会发 ask-player-resolved；没送达（已超时）就直接收起
+    if (!delivered) questions = questions.filter((q) => q.askId !== question.askId);
+  }
 
   /** 参数的一行摘要（太长的截掉，全文在下面展开看）。 */
   function shortArgs(args: unknown): string {
@@ -44,8 +66,20 @@
   }
 </script>
 
-{#if asks.length}
+{#if asks.length || questions.length}
   <div class="pointer-events-none fixed right-4 bottom-4 z-50 flex w-[min(28rem,calc(100vw-2rem))] flex-col gap-2" data-testid="external-agent-asks">
+    {#each questions as question (question.askId)}
+      <div class="pointer-events-auto rounded-2xl border border-info/45 bg-composer px-4 py-3 text-[13px] shadow-lg" role="alertdialog"
+        data-testid="ask-player" data-ask-id={question.askId}>
+        <p class="m-0 text-[12px] text-muted-foreground" data-testid="ask-player-source">{m.chat_ask_player_from({ source: question.source })}</p>
+        <p class="m-0 mt-1 font-medium" data-testid="ask-player-text">{question.text}</p>
+        <div class="mt-2 flex flex-wrap gap-2">
+          {#each question.choices as choice, i (choice)}
+            <Button size="sm" variant={i === 0 ? "default" : "outline"} data-testid="ask-player-choice" onclick={() => void choose(question, choice)}>{choice}</Button>
+          {/each}
+        </div>
+      </div>
+    {/each}
     {#each asks as ask (ask.askId)}
       <div class="pointer-events-auto rounded-2xl border border-warning/45 bg-composer px-4 py-3 text-[13px] shadow-lg" role="alertdialog"
         data-testid="agent-ask" data-ask-id={ask.askId} data-external="true">

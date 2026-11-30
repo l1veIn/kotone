@@ -397,6 +397,29 @@ export async function subscribeAsks(onAsk: (ask: AgentAsk) => void, onResolved: 
   return () => { a(); b(); };
 }
 
+/** 问玩家（ADR 061 的输出 `ask_player`，现在是自动化程序里的 `ask_player()`）：一句话、几个选项（缺省“可以 / 不要”）、来源
+ * （“自动化 · 名字”，后端给的原文）。卡片和外部 Agent 的确认卡片在同一处（`ExternalAgentAsks.svelte`）。 */
+export interface PlayerQuestion { askId: string; text: string; choices: string[]; source: string }
+export async function subscribePlayerQuestions(onAsk: (ask: PlayerQuestion) => void, onResolved: (askId: string) => void): Promise<UnlistenFn> {
+  if (!isTauri) return () => {};
+  const a = await listen<PlayerQuestion>("kotone://ask-player", (e) => onAsk(e.payload));
+  const b = await listen<{ askId: string }>("kotone://ask-player-resolved", (e) => onResolved(e.payload.askId));
+  return () => { a(); b(); };
+}
+/** 还在等的问题（主窗口晚打开也看得到：挂载时拉一次）。 */
+export async function pendingPlayerQuestions(): Promise<PlayerQuestion[]> {
+  if (!isTauri) return [];
+  try {
+    return (await invoke<PlayerQuestion[] | null>("ask_player_pending")) ?? [];
+  } catch {
+    return [];
+  }
+}
+/** 玩家点了问玩家卡片上的一个选项；送达返回 true（卡片已收起、超时了是 false）。 */
+export async function answerPlayerQuestion(askId: string, choice: string): Promise<boolean> {
+  return isTauri ? invoke("ask_player_answer", { askId, choice }) : false;
+}
+
 /** 琴音请玩家粘贴某个服务商的 Key（connections.request_key）：Key 直接存进凭据库，不经过模型。 */
 export interface KeyRequest {
   requestId: string; conversationId: string; provider: string; displayName: string;

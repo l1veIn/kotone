@@ -43,12 +43,12 @@ pub(super) struct DesktopHost {
     /// 和游戏窗口连着的那一半：绑定的窗口、按键鼠标看屏幕、等待、时钟（[`ProgramWindow`]）。
     win: ProgramWindow,
     cancel: Cancel,
-    /// 执行记录 id（推送的 key 用它）。
+    /// 执行记录 id（卡片的 key 用它）。
     run_id: String,
     /// 这次执行的程序：名字、来自哪个自动化、触发它的游戏事件（`ask()` 的护栏和附件用）。
     action: ProgramAction,
-    /// 已经推送了几条（推送的 key 是 `<执行记录 id>-<第几条>`，每条都是新的）。
-    pushes: AtomicU32,
+    /// 已经放了几张卡片（没带 key 的卡片的 key 是 `<执行记录 id>-<第几张>`，每张都是新的）。
+    cards: AtomicU32,
     /// 这段程序里直接写着的工具名（`tools_called`，安排时查过；`tool()` 调的名字要在这上面）。
     tools: Vec<String>,
     /// 这段程序算谁（ADR 057）：按键、发到游戏聊天、`tool()` 都记成它（[`program_caller`]）。
@@ -139,7 +139,7 @@ impl DesktopHost {
             tools: kotone_core::automation::library::tools_called(&action.source)
                 .unwrap_or_default(),
             action,
-            pushes: AtomicU32::new(0),
+            cards: AtomicU32::new(0),
             caller,
             game,
             presence,
@@ -576,19 +576,20 @@ impl ScriptHost for DesktopHost {
         self.win.ocr(region, |crop| ocr_image(&self.app, crop))
     }
 
-    /// 她开口说（ADR 045 D2、D3）：排进地基唯一的说话队列（ADR 061：她在说话、玩家按着呼叫键时等着，10 秒没轮到就
-    /// 不说了改弹幕；只出声的几条扎堆时合并成一句），语音失败改弹幕（在投递里）；
-    /// `toast = true` 时一次投递语音 + 弹幕（同时出现）。最多 [`SAY_LIMIT`]；停下就跟着停，等投递收尾最多
-    /// [`SAY_GRACE`]。0.1 的提醒用旧语音引擎。
-    fn say(&self, text: &str, toast: bool) -> Result<(), String> {
-        let kinds = if toast {
+    /// 说一句（ADR 045 D2、D3；ADR 061 的 `say`）：排进地基唯一的说话队列（她在说话、玩家按着呼叫键时等着；urgency 高的
+    /// 可以掐掉正在念的更不要紧的；`expires` 没轮到就不说了，`fallback` 改弹幕；只出声的几条扎堆时合并成一句），语音失败照
+    /// `fallback` 改弹幕（在投递里）；`danmaku = true` 时一次投递语音 + 弹幕（同时出现）。来源“自动化 · 名字”。最多
+    /// [`SAY_LIMIT`]；停下就跟着停，等投递收尾最多 [`SAY_GRACE`]。
+    fn say(&self, say: &kotone_script::Say, danmaku: bool) -> Result<(), String> {
+        use crate::foundation::output::deliver::{automation_source, By};
+        let kinds = if danmaku {
             vec![DeliveryKind::Voice, DeliveryKind::Danmaku]
         } else {
             vec![DeliveryKind::Voice]
         };
         let app = self.app.clone();
-        let text = text.to_string();
-        let by = crate::foundation::output::deliver::By::automation(&self.action.name);
+        let text = say.text.clone();
+        let by = By::say(automation_source(&self.action.name), say);
         tauri::async_runtime::block_on(say_bounded(
             &self.cancel,
             SAY_LIMIT,
@@ -602,7 +603,7 @@ impl ScriptHost for DesktopHost {
     }
 
     /// 弹幕，不阻塞（不排说话队列，只出弹幕的一次一条）。弹不出来（例如独占全屏）只记日志，不算程序出错（ADR 045“代价”）。
-    fn toast(&self, text: &str) -> Result<(), String> {
+    fn danmaku(&self, text: &str) -> Result<(), String> {
         let app = self.app.clone();
         let text = text.to_string();
         let run_id = self.run_id.clone();
@@ -622,17 +623,31 @@ impl ScriptHost for DesktopHost {
         Ok(())
     }
 
-    /// 推送（ADR 045 D2）：和插件推送同一条路，Kotone 聊天里记一条、悬浮窗显示一行，不调用模型、不出声；
-    /// 附一条不叫模型的说明，她之后在对话里看得到。每条的 key 都是新的（`<执行记录 id>-<第几条>`）。
-    fn push(&self, text: &str) -> Result<(), String> {
-        let n = self.pushes.fetch_add(1, Ordering::SeqCst) + 1;
-        crate::companion::agent::post_automation_push(
-            &self.app,
-            self.action.automation_id.as_deref(),
-            &self.action.name,
-            &format!("{}-{n}", self.run_id),
-            text,
-        )
+    /// 卡片（ADR 061 的 `card`，`line(text)` 是只有 summary 的卡片；以前的 `push()`）：和插件推送同一条路，Kotone 聊天里记一条、
+    /// 悬浮窗显示一行，不调用模型、不出声；来源“自动化 · 名字”；同一个 key 原地更新，没带 key 的每张都是新的
+    /// （`<执行记录 id>-<第几张>`）；带了 `tell_her` 才附一条给她的那句（不叫模型，她之后在对话里看得到）。
+    fn card(&self, card: &kotone_script::Card) -> Result<(), String> {
+        let n = self.cards.fetch_add(1, Ordering::SeqCst) + 1;
+        let from = crate::companion::agent::CardFrom::Automation {
+            id: self.action.automation_id.clone(),
+            name: self.action.name.clone(),
+            run: self.run_id.clone(),
+            n,
+        };
+        crate::companion::agent::post_card(&self.app, &from, card).map(|_| ())
+    }
+
+    /// 问玩家（ADR 061 的 `ask_player`）：卡片上的按钮（窗口右下角，哪一页都看得到），玩家在通话里时问题也念出来、说出来的
+    /// 回答也算；返回选中的那一项，超时 None；停下就不等了（记成已取消）。
+    fn ask_player(&self, ask: &kotone_script::AskPlayer) -> Result<Option<String>, String> {
+        let source = crate::foundation::output::deliver::automation_source(&self.action.name);
+        let speak = crate::companion::call::active();
+        let cancel = self.cancel.clone();
+        Ok(tauri::async_runtime::block_on(
+            crate::foundation::output::ask_player::ask(&self.app, ask, &source, speak, move || {
+                cancel.is_cancelled()
+            }),
+        ))
     }
 
     /// 交给她（ADR 045 D2，以前的“让她做”）：先过 core 的两道护栏（只在保存的自动化里能用、话里不能带从游戏
@@ -1045,14 +1060,14 @@ mod tests {
         fn mouse(&self, _: MouseAction) -> Result<(), String> {
             Err(NO_WINDOW.into())
         }
-        fn say(&self, text: &str, _: bool) -> Result<(), String> {
+        fn say(&self, say: &kotone_script::Say, _: bool) -> Result<(), String> {
+            self.show(&say.text)
+        }
+        fn danmaku(&self, text: &str) -> Result<(), String> {
             self.show(text)
         }
-        fn toast(&self, text: &str) -> Result<(), String> {
-            self.show(text)
-        }
-        fn push(&self, text: &str) -> Result<(), String> {
-            self.show(text)
+        fn card(&self, card: &kotone_script::Card) -> Result<(), String> {
+            self.show(&card.summary)
         }
         fn ask(&self, _: &str) -> Result<bool, String> {
             Ok(false)
@@ -1100,7 +1115,7 @@ mod tests {
         let (_dir, _library, automation) = crate::automation::tests::saved(json!({
             "name": "队友都倒了放首歌",
             "params": [{"name": "song", "label": "放什么", "type": "text", "maxLength": 100, "default": "Legends Never Die"}],
-            "action": {"kind": "program", "source": "local r = tool(\"music\", { action = \"play\", query = args.song })\nif not r then\n  log(\"没放成\")\nelseif r.status == \"need_login\" then\n  toast(\"网易云音乐还没登录，没放成\")\nend"},
+            "action": {"kind": "program", "source": "local r = tool(\"music\", { action = \"play\", query = args.song })\nif not r then\n  log(\"没放成\")\nelseif r.status == \"need_login\" then\n  danmaku(\"网易云音乐还没登录，没放成\")\nend"},
             "on": {"event": ["demo.death"], "game": "demo", "match": {"team": "ally", "meAlive": true, "alliesAlive": 1}, "cooldownSeconds": 60}
         }));
         let source = automation.action.source();

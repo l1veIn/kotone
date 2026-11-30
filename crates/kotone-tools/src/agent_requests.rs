@@ -199,6 +199,10 @@ impl AgentRequests {
     }
 
     /// 记录一次已交付的回复（可多次：进度 + 最终答复）。过期请求仍可回复，由调用方决定。
+    ///
+    /// ADR 061 第 2 期：`say` 不再带 `requestId`（外部 Agent 的说一句和伙伴、自动化同一份参数），没有调用方了；请求和回复整个
+    /// 由 ADR 064 第 2 期删掉，这里先留着（`replied` 状态也留着，`agent.requests` 的参数照旧收）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn record_reply(&self, id: &str, now: u64) -> Result<AgentRequest, RequestError> {
         let mut inner = self.inner.lock().unwrap();
         if inner.closed {

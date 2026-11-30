@@ -1,62 +1,110 @@
-//! 地基的输出（ADR 058 第 2 期起登记进能力目录；ADR 061 把七个输出都收进来、只排一个说话队列）。现在有两样：“说一句”
-//! [`say`]（伙伴的 `speak`、外部 Agent 的 `agent.reply`、插件的 `Host::speak` 并成这一个名字），和“发到游戏聊天”
-//! [`game_chat_send`]（入口在地基，ADR 041；ADR 058 第 3 期从 `kotone-agent` 的 `body.rs` 挪过来）。
+//! 地基的输出（ADR 061“七个输出，一个名字”）：伙伴、自动化、插件、外部 Agent 碰到玩家的方式只有这一套，每个一个名字、
+//! 一份说明和参数（ADR 058 第 2 期的 `Capability.views` 过渡在第 2 期删掉：每个出口看到的是同一份）。
 //!
-//! **过渡（ADR 061 统一 `say` 的参数之前）**：三条路还照原来的实现交付，参数也还不一样，所以每个出口按自己的视图给
-//! （[`super::capability::View`]），不把对方的话给另一方：
-//! - 伙伴看到的和她以前的 `speak` 一字不差（只是名字换成 `say`）：`text`（≤300）、`written`，她那段说明；执行走她的内置动作
-//!   （`kotone-agent` 的 `BuiltinHost::say`：念出来、`written` 只写进聊天、打字的一轮不念）；
-//! - 外部 Agent 看到的和以前的 `agent.reply` 一样（事件改名成 `say.delivered` / `say.failed`）：`text`（≤2000）、`requestId`、
-//!   `outputs`、`wait`；执行走工具服务（受理、排在别的输出后面、等麦克风空闲）。结果的 Schema 引用了用户请求的样子，由
-//!   工具服务登记时接上（`kotone-tools` 的 `catalog.rs`）；
-//! - 插件是 `Host::say`（插件桥出口还没有，ADR 065）。
+//! | 输出 | 名字 | 给谁（这一期） | 程序里 |
+//! |---|---|---|---|
+//! | 说一句 | [`SAY`] | 伙伴、外部 Agent | `say()` |
+//! | 弹幕 | [`DANMAKU`] | 伙伴、外部 Agent | `danmaku()` |
+//! | 卡片 / 一行字 | [`CARD`] | 外部 Agent | `card{}`、`line()` |
+//! | 发到游戏聊天 | [`GAME_CHAT`] | 伙伴、外部 Agent | `chat()` |
+//! | 说到游戏语音里 | [`GAME_VOICE`] | 入口第 4 期接上（现在她用游戏语音插件的 `voice_chat.say`） | — |
+//! | 叫伙伴 | [`ASK`] | — | `ask()` |
+//! | 问玩家 | [`ASK_PLAYER`] | — | `ask_player()` |
+//!
+//! 伙伴自己的 `say` 照她的内置动作念（边生成边念是它的流式版本，`written` 只写进聊天、打字的一轮不念）；外部 Agent 的经工具
+//! 服务（受理、排地基唯一的说话队列、`say.delivered` / `say.failed` 事件）；程序里的 `say()` 排同一个队列。卡片不给伙伴（她
+//! 的回答本来就在会话里），问玩家她用 `reply.ask`（ADR 061：`reply.ask` 是 `ask_player` 在通话里的样子）。参数的检查和缺省值
+//! 在 [`crate::output::args`]，各出口共用。
 
 use serde_json::json;
 
-use super::capability::{Capability, Exit, Route};
+use super::capability::{Capability, Effect, Exits, Route};
+use crate::output::args::{
+    DEFAULT_ASK_TIMEOUT_SECS, DEFAULT_EXPIRES_SECS, MAX_ASK_CHARS, MAX_ASK_PLAYER_CHARS,
+    MAX_ASK_TIMEOUT_SECS, MAX_CARD_KEY_CHARS, MAX_CHOICES, MAX_CHOICE_CHARS, MAX_EXPIRES_SECS,
+    MAX_SAY_CHARS, MAX_SUMMARY_CHARS, MAX_WRITTEN_CHARS, MIN_ASK_TIMEOUT_SECS,
+};
+use crate::output::{DEFAULT_URGENCY, MAX_URGENCY};
 use crate::send_to_game::{CHANNEL_ALL, CHANNEL_TEAM, MAX_LINES, MAX_LINE_CHARS, MAX_TEXT_CHARS};
 
 /// 说一句。
 pub const SAY: &str = "say";
+/// 弹幕。
+pub const DANMAKU: &str = "danmaku";
+/// 卡片 / 一行字。
+pub const CARD: &str = "card";
+/// 发到游戏聊天：替玩家往游戏聊天里发一句。名字不变：玩家设过的权限、外部 Agent 都认它（ADR 039 D2 第 4 问）。
+pub const GAME_CHAT: &str = "game_chat.send";
+/// 说到游戏语音里（入口，ADR 061 第 4 期接上方法）。
+pub const GAME_VOICE: &str = "game_voice.say";
+/// 叫伙伴。
+pub const ASK: &str = "ask";
+/// 问玩家。
+pub const ASK_PLAYER: &str = "ask_player";
 
-/// 伙伴看到的说明（她以前的 `speak`，名字换成 `say`）。
-const SAY_FOR_HER: &str = "对玩家说话：text 会被原样念出来（只有这里的字会念，你的回复正文只显示在聊天窗口）。一两句口语，像打电话一样；说名字不说路径，网址只说网站名，不念代码、命令和编号，不用列表、Markdown 和表情。要讲的多时 text 只说一句结论，详细内容（步骤、要点、完整出装）写在 written 里：只显示在聊天窗口、不念。这一步只调用 say 时，说完这一轮就结束（没有下一步），所以要写的细节一定放进 written。";
+/// `say` 的说明的前一半：伙伴以前那段（她的 `speak`，ADR 058 第 2 期起叫 `say`），一字不改——她怎么说话照旧。
+pub const SAY_FOR_HER: &str = "对玩家说话：text 会被原样念出来（只有这里的字会念，你的回复正文只显示在聊天窗口）。一两句口语，像打电话一样；说名字不说路径，网址只说网站名，不念代码、命令和编号，不用列表、Markdown 和表情。要讲的多时 text 只说一句结论，详细内容（步骤、要点、完整出装）写在 written 里：只显示在聊天窗口、不念。这一步只调用 say 时，说完这一轮就结束（没有下一步），所以要写的细节一定放进 written。";
 
-/// 外部 Agent 看到的说明（以前的 `agent.reply`，事件改了名）。
-const SAY_FOR_AGENTS: &str = "Tell the user something through Kotone: speak it (system voice / Kokoro) and/or show it as danmaku. With requestId it answers that user request (may be called more than once); without, it is an unsolicited notice. By default it returns as soon as the reply is accepted (status=accepted, deliveryId) and delivers in the background, queued behind other output and after the microphone is free; the outcome arrives as say.delivered / say.failed events carrying the deliveryId. wait=true blocks until delivery finishes (bounded by timeoutMs; long speech may exceed it).";
+/// `say` 的说明的后一半（ADR 061 统一参数）：别的调用方怎么排队；伙伴自己的回答不看这几个参数。
+pub const SAY_FOR_OTHERS: &str = "（别的调用方——自动化、外部 Agent——用同一个 say：用当前会话的角色的声音念出来，和伙伴排同一个说话队列：她在说话时先等着，玩家按着呼叫键时不插嘴。urgency 0–3（缺省 1），≥2 的可以打断正在念的、更不要紧的提醒；expires 多少秒以后就不用说了（缺省 10）；fallback 念不出来、过时了改成弹幕（缺省是）。你（伙伴）自己的回答不用填这三个参数；written 只有伙伴的回答能用。）";
 
-/// 目录里的“说一句”：给伙伴、给外部 Agent（程序里用全局函数 `say()`，不经 `tool()`）。
+/// 目录里的“说一句”：给伙伴、给外部 Agent（程序里用全局函数 `say()`，不经 `tool()`）。结果的 Schema 由工具服务登记时接上
+/// （`kotone-tools` 的 `service_tools.rs`：受理即返回）。
 pub fn say() -> Capability {
     Capability::new(
         SAY,
-        SAY_FOR_HER,
+        format!("{SAY_FOR_HER}{SAY_FOR_OTHERS}"),
         json!({"type": "object", "additionalProperties": false, "required": ["text"], "properties": {
-            "text": {"type": "string", "minLength": 1, "maxLength": 300, "description": "念出来的话"},
-            "written": {"type": "string", "maxLength": 4000, "description": "可选：只显示在聊天窗口、不念的详细内容"}
+            "text": {"type": "string", "minLength": 1, "maxLength": MAX_SAY_CHARS, "description": "念出来的话"},
+            "written": {"type": "string", "maxLength": MAX_WRITTEN_CHARS, "description": "可选：只显示在聊天窗口、不念的详细内容"},
+            "urgency": {"type": "integer", "minimum": 0, "maximum": MAX_URGENCY, "description": format!("多要紧，0–{MAX_URGENCY}，缺省 {DEFAULT_URGENCY}；你（伙伴）自己的回答不用填")},
+            "expires": {"type": "integer", "minimum": 1, "maximum": MAX_EXPIRES_SECS, "description": format!("多少秒以后就不用说了，缺省 {DEFAULT_EXPIRES_SECS}；你（伙伴）自己的回答不用填")},
+            "fallback": {"type": "boolean", "description": "念不出来、过时了改成弹幕，缺省 true；你（伙伴）自己的回答不用填"}
         }}),
         &["speaks-or-shows-text"],
         Route::Output,
     )
-    .view(
-        Exit::External,
-        SAY_FOR_AGENTS,
-        json!({
-            "type": "object",
-            "required": ["text"],
-            "additionalProperties": false,
-            "properties": {
-                "requestId": {"type": "string"},
-                "text": {"type": "string", "minLength": 1, "maxLength": 2000},
-                "outputs": {"type": "array", "items": {"enum": ["speech", "danmaku"]}, "description": "缺省用设置里的默认回答方式"},
-                "wait": {"type": "boolean", "default": false, "description": "true：等播完 / 弹幕滚完再返回（受 timeoutMs 约束）"}
-            }
-        }),
-    )
     .open_to(true, true, false)
+    .lua(&["say"])
 }
 
-/// 发到游戏聊天：替玩家往游戏聊天里发一句。名字不变：玩家设过的权限、外部 Agent 都认它（ADR 039 D2 第 4 问）。
-pub const GAME_CHAT: &str = "game_chat.send";
+/// 目录里的“弹幕”：给伙伴（她以前的内置动作 `danmaku`，说明和参数一字不改）、给外部 Agent（程序里 `danmaku()`）。弹幕不排
+/// 说话队列（不出声），全局只有一个弹幕位置。
+pub fn danmaku() -> Capability {
+    Capability::new(
+        DANMAKU,
+        "在玩家屏幕上显示一句弹幕（不出声）。后台做事时要给玩家看一句话时用，例如同传的翻译。",
+        json!({"type": "object", "additionalProperties": false, "required": ["text"], "properties": {
+            "text": {"type": "string", "minLength": 1, "maxLength": MAX_SAY_CHARS}
+        }}),
+        &["speaks-or-shows-text"],
+        Route::Output,
+    )
+    .open_to(true, true, false)
+    .lua(&["danmaku"])
+}
+
+/// 目录里的“卡片 / 一行字”：落进当前会话，悬浮窗按规则弹出（和插件的推送同一条路）。必带 `summary`；同一个 `key` 原地
+/// 更新；`tell_her` 才进伙伴的上下文。给外部 Agent（程序里 `card{}`，只有 summary 的简写 `line()`）；不给伙伴。可带界面
+/// （ADR 066 的 MCP Apps 页面）等 066 再加。
+pub fn card() -> Capability {
+    Capability::new(
+        CARD,
+        format!("在当前会话里放一张卡片：玩家在 Kotone 的聊天里看得到，悬浮窗显示一行；不出声、不叫伙伴。summary 是一句文字摘要（一行，最多 {MAX_SUMMARY_CHARS} 字）；同一个 key 再发一次是原地更新那一张，不另发；tell_her = true 时这句摘要也作为一条消息进伙伴的上下文（她下一轮看得到），缺省不进。卡片上写明是谁发的。"),
+        json!({"type": "object", "additionalProperties": false, "required": ["summary"], "properties": {
+            "summary": {"type": "string", "minLength": 1, "maxLength": MAX_SUMMARY_CHARS, "description": "一句文字摘要（一行）"},
+            "key": {"type": "string", "minLength": 1, "maxLength": MAX_CARD_KEY_CHARS, "description": "同一个 key 再发是原地更新；缺省每次都是新的一张"},
+            "tell_her": {"type": "boolean", "description": "true：摘要也进伙伴的上下文；缺省 false"}
+        }}),
+        &["speaks-or-shows-text"],
+        Route::Output,
+    )
+    .output(json!({"type": "object", "required": ["outcome"], "properties": {
+        "outcome": {"enum": ["posted", "updated", "unchanged"]}
+    }}))
+    .open_to(false, true, false)
+    .lua(&["card", "line"])
+}
 
 /// 目录里的“发到游戏聊天”：给伙伴、给外部 Agent（程序里用全局函数 `chat()`；按键打字，`tool()` 不能调，ADR 046 D2），经桌面
 /// 执行（[`Route::Body`]：入口是 `send_to_game`，她和外部 Agent 走同一个实现）。`_meta`（MCP Apps 的 `ui`）和结果 Schema 照插件的
@@ -77,42 +125,156 @@ pub fn game_chat_send() -> Capability {
         Route::Body,
     )
     .output(json!({"type": "object"}))
-    .open_to(true, true, false);
+    .open_to(true, true, false)
+    .lua(&["chat"]);
     cap.meta = Some(json!({"ui": {"visibility": ["model", "app"]}}));
     cap
+}
+
+/// 目录里的“说到游戏语音里”：入口登记在这里，方法（游戏语音插件的 `voice_chat.say`）和出口在 ADR 061 第 4 期接上；这一期
+/// 出口都关着（她照旧用插件给她的 `voice_chat.say`）。
+pub fn game_voice_say() -> Capability {
+    Capability::new(
+        GAME_VOICE,
+        "用虚拟麦克风对队友说一句（游戏语音里队友听得到；方法由游戏语音插件给）。只在玩家当面要求时用。",
+        json!({"type": "object", "additionalProperties": false, "required": ["text"], "properties": {
+            "text": {"type": "string", "minLength": 1, "maxLength": MAX_SAY_CHARS}
+        }}),
+        &["speaks-to-teammates"],
+        Route::Output,
+    )
+    .exits(Exits::NONE)
+}
+
+/// 目录里的“叫伙伴”：往当前会话放一条带来源的消息，让伙伴跑一轮（会花钱）。程序里是 `ask()`（只在保存的自动化里能用，
+/// 话里不能带从游戏事件填进来的值，ADR 045 D2）；别的出口这一期没有（外部 Agent 的 `assistant.submit` 由 ADR 064 删掉）。
+pub fn ask() -> Capability {
+    Capability::new(
+        ASK,
+        format!("叫伙伴：往当前会话放一条带来源的消息（最多 {MAX_ASK_CHARS} 字），让她跑一轮（每次花一次 AI 调用）。返回交出去没有。"),
+        json!({"type": "object", "additionalProperties": false, "required": ["text"], "properties": {
+            "text": {"type": "string", "minLength": 1, "maxLength": MAX_ASK_CHARS}
+        }}),
+        &["submits-assistant-request"],
+        Route::Output,
+    )
+    .exits(Exits::NONE)
+    .lua(&["ask"])
+}
+
+/// 目录里的“问玩家”：问一句、等玩家回答——卡片上的按钮（缺省“可以 / 不要”，`choices` 可以换），或者通话里说出来；返回选中
+/// 的那一项，超时返回空。影响是只读（ADR 061 的表）。程序里是 `ask_player()`；伙伴在通话里用 `reply.ask`。
+pub fn ask_player() -> Capability {
+    Capability::new(
+        ASK_PLAYER,
+        format!("问玩家一句（最多 {MAX_ASK_PLAYER_CHARS} 字），等玩家回答：卡片上的按钮（缺省“可以 / 不要”，choices 可以换成别的，最多 {MAX_CHOICES} 个），或者通话里说出来。返回玩家选的那一项；timeout 秒（缺省 {DEFAULT_ASK_TIMEOUT_SECS}）内没回答返回空。"),
+        json!({"type": "object", "additionalProperties": false, "required": ["text"], "properties": {
+            "text": {"type": "string", "minLength": 1, "maxLength": MAX_ASK_PLAYER_CHARS},
+            "choices": {"type": "array", "minItems": 1, "maxItems": MAX_CHOICES, "items": {"type": "string", "minLength": 1, "maxLength": MAX_CHOICE_CHARS}},
+            "timeout": {"type": "integer", "minimum": MIN_ASK_TIMEOUT_SECS, "maximum": MAX_ASK_TIMEOUT_SECS}
+        }}),
+        &["speaks-or-shows-text"],
+        Route::Output,
+    )
+    .effect(Effect::Read)
+    .exits(Exits::NONE)
+    .lua(&["ask_player"])
+}
+
+/// 出口这一期都关着的几个输出（目录里登记、程序里有简写）：叫伙伴、问玩家、说到游戏语音里。外壳合成目录时接在电脑操作的
+/// 原语后面。说一句、弹幕、卡片登记在工具服务那一块（外部 Agent 经它调），发到游戏聊天登记在伙伴那一块（本体用 ToolSpec）。
+pub fn not_exposed() -> Vec<Capability> {
+    vec![ask(), ask_player(), game_voice_say()]
+}
+
+/// 七个输出（测试、文档用）。
+pub fn all() -> Vec<Capability> {
+    let mut caps = vec![say(), danmaku(), card(), game_chat_send()];
+    caps.extend(not_exposed());
+    caps
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::capability::Exit;
 
-    /// 各出口只看到自己的：她没有外部 Agent 的参数和英文说明，外部 Agent 没有她的 `written`。
+    /// ADR 061：七个输出各一个名字、一份说明和参数（没有按出口给的视图）；`say` 统一的参数是 text、urgency、expires、
+    /// fallback，伙伴那份的 `written` 留着（只有她的回答能用）。
     #[test]
-    fn each_exit_sees_only_its_own_view() {
+    fn seven_outputs_one_name_each() {
+        let all = all();
+        let names: Vec<&str> = all.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [SAY, DANMAKU, CARD, GAME_CHAT, ASK, ASK_PLAYER, GAME_VOICE]
+        );
+        crate::catalog::CapabilityCatalog::new(all.clone()).unwrap();
         let say = say();
-        let hers = say.input_for(Exit::Companion);
-        let props = hers["properties"].as_object().unwrap();
-        assert_eq!(props.keys().collect::<Vec<_>>(), ["text", "written"]);
-        assert_eq!(hers["properties"]["text"]["maxLength"], 300);
-        assert!(say
-            .description_for(Exit::Companion)
-            .starts_with("对玩家说话"));
-        assert!(!say.description_for(Exit::Companion).contains("External"));
-        let theirs = say.input_for(Exit::External);
-        assert!(theirs["properties"].get("written").is_none());
-        assert_eq!(theirs["properties"]["text"]["maxLength"], 2000);
-        assert!(say
-            .description_for(Exit::External)
-            .contains("say.delivered / say.failed"));
-        assert!(!say.description_for(Exit::External).contains("对玩家说话"));
+        // 照登记的先后（workspace 的 serde_json 开了 preserve_order）：念的 text 第一
+        let props: Vec<&String> = say.input["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
+        assert_eq!(props, ["text", "written", "urgency", "expires", "fallback"]);
+        assert_eq!(say.input["required"], json!(["text"]));
+        assert_eq!(say.input["properties"]["text"]["maxLength"], 300);
+        assert_eq!(say.input["properties"]["urgency"]["maximum"], 3);
+        assert!(say.description.starts_with(SAY_FOR_HER));
         assert!(say.exits.companion && say.exits.external && !say.exits.automation);
+        // 卡片：必带 summary，可带 key、tell_her；不给伙伴
+        let card = card();
+        assert_eq!(card.input["required"], json!(["summary"]));
+        assert!(!card.exits.contains(Exit::Companion) && card.exits.contains(Exit::External));
+        // 只读、动本机、对外（ADR 061 的表）
+        let effect = |name: &str| all.iter().find(|c| c.name == name).unwrap().effect;
+        assert_eq!(effect(SAY), Effect::Local);
+        assert_eq!(effect(DANMAKU), Effect::Local);
+        assert_eq!(effect(CARD), Effect::Local);
+        assert_eq!(effect(GAME_CHAT), Effect::External);
+        assert_eq!(effect(GAME_VOICE), Effect::External);
+        assert_eq!(effect(ASK), Effect::External);
+        assert_eq!(effect(ASK_PLAYER), Effect::Read);
+    }
+
+    /// 程序里的简写（`say`、`danmaku`、`card` / `line`、`chat`、`ask`、`ask_player`）都是脚本引擎的白名单函数，一个函数只简写
+    /// 一个输出；旧名字（`toast`、`push`）不在了。
+    #[test]
+    fn lua_shorthands_are_real_functions() {
+        use crate::automation::library::{PLAIN_FUNCTIONS, WINDOW_FUNCTIONS};
+        let mut seen = std::collections::BTreeSet::new();
+        for cap in all() {
+            for function in &cap.lua {
+                assert!(seen.insert(function.clone()), "{function} 简写了两个输出");
+                assert!(
+                    PLAIN_FUNCTIONS.contains(&function.as_str())
+                        || WINDOW_FUNCTIONS.contains(&function.as_str()),
+                    "{function}"
+                );
+            }
+        }
+        assert_eq!(
+            seen.into_iter().collect::<Vec<_>>(),
+            [
+                "ask",
+                "ask_player",
+                "card",
+                "chat",
+                "danmaku",
+                "line",
+                "say"
+            ]
+        );
+        for (old, _) in crate::upgrade::RENAMED_LUA_FUNCTIONS {
+            assert!(!PLAIN_FUNCTIONS.contains(old) && !WINDOW_FUNCTIONS.contains(old));
+        }
     }
 
     /// 发到游戏聊天：说明、参数、副作用和以前（她的内置工具 → 语音输入插件的工具 → 本体 ToolSpec）一样；按键打字，程序里
     /// 不能调（用 `chat()`）；对外。
     #[test]
     fn game_chat_send_is_registered_like_before() {
-        use super::super::capability::Effect;
         let send = game_chat_send();
         assert_eq!(send.name, "game_chat.send");
         assert_eq!(send.side_effects, ["input"]);

@@ -3,11 +3,15 @@
 //! - [`speech`]：全 Kotone 唯一的说话队列（伙伴、自动化、插件、推送、外部 Agent 的话都排它）；
 //! - [`danmaku`]：唯一的弹幕位置（不排说话队列，一条飘完再下一条；有清屏函数，ADR 074 以后收进覆盖层）；
 //! - [`deliver`]：把一段话说出来 / 显示成弹幕（以前 `companion/assistant.rs` 里的投递、插件的话、推送的语音、
-//!   唤醒应答、试听）。
+//!   唤醒应答、试听）；
+//! - [`ask_player`]：问玩家（ADR 061 的输出 `ask_player`：卡片上的按钮，或者通话里说出来）。
+//!
+//! 卡片（`card`）落进当前会话，会话归伙伴：在 `companion::agent::post_card`。
 //!
 //! 这里不碰伙伴（不 `use crate::companion`，[`tests::output_does_not_reach_into_the_companion`]）：用谁的声音念
 //! （语音引擎、声音、音量、语速）、“她最近说过的话”由外壳在启动时登记进来（[`Voice`]）。
 
+pub mod ask_player;
 pub mod danmaku;
 pub mod deliver;
 pub mod speech;

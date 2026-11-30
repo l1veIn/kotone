@@ -23,7 +23,7 @@
   import { bubbleSnapshot, subscribeBubble, type BubbleSnapshot } from "../../lib/bubble";
   import type { PushRecord, PushTone } from "../../lib/agent";
   import { getSettings, isTauri } from "../../lib/ipc";
-  import { pushFromName } from "../../lib/plugins";
+  import { pushSourceName } from "../../lib/plugins";
   import { settingsStore } from "../../lib/stores/ui";
   import { companionName } from "../../lib/stores/companion";
   import { initRuntime } from "../../lib/stores/runtime";
@@ -307,7 +307,7 @@
             <div data-testid="floating-her"><HerLine snap={bubble.her} /></div>
           {/if}
           {#each bubble.lines as line (line.id)}
-            {@const plugin = pushFromName(line.plugin, line.pluginName)}
+            {@const plugin = pushSourceName(line.plugin, line.pluginName)}
             <!-- 一行推送（旧的在上、新的在下，最多三行）：点它打开 Kotone、定位到这一条；按住拖动 -->
             <div class="line" class:single={line.cells.length === 1} role="button" tabindex="-1" data-testid="floating-line" data-id={line.id}
               aria-label={m.chat_floating_line_label({ plugin })} title={m.chat_floating_open()}

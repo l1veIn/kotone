@@ -31,30 +31,6 @@ impl From<String> for HostError {
 
 pub type HostInvokeFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, HostError>> + Send + 'a>>;
 
-/// 回复交付方式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReplyOutput {
-    Speech,
-    Danmaku,
-}
-
-impl ReplyOutput {
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "speech" => Some(Self::Speech),
-            "danmaku" => Some(Self::Danmaku),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Speech => "speech",
-            Self::Danmaku => "danmaku",
-        }
-    }
-}
-
 pub trait AppHost: Send + Sync {
     /// 应用信息（版本、启动方式、助手请求去向等），不含凭证。
     fn app_info(&self) -> Value;
@@ -66,9 +42,14 @@ pub trait AppHost: Send + Sync {
     fn hearing_unload(&self) -> HostFuture<'_, Value>;
     /// 安排应用退出（应在本次响应送出后进行）。
     fn request_quit(&self) -> Result<(), String>;
-    /// 向用户交付一段文字（播报 / 弹幕），完成后返回回执；future 被丢弃时必须停止交付。
-    fn deliver(&self, text: String, outputs: Vec<ReplyOutput>) -> HostFuture<'_, Value>;
-    /// 能否交付回复（没有桌面宿主时为 false，`say` 直接报错而不是先受理）。
+    /// 外部 Agent 的 `say`（ADR 061）：排地基唯一的说话队列、用当前会话的角色的声音念出来，念不出来、过时了照 `fallback`
+    /// 改弹幕；来源写调用方（“外部 Agent · 名字”）。完成后返回回执；future 被丢弃时必须停止交付。
+    fn say(
+        &self,
+        say: kotone_core::output::args::Say,
+        caller: &kotone_core::catalog::Caller,
+    ) -> HostFuture<'_, Value>;
+    /// 能否交付（没有桌面宿主时为 false，`say` 直接报错而不是先受理）。
     fn can_deliver(&self) -> bool {
         true
     }
@@ -175,7 +156,11 @@ impl AppHost for NoAppHost {
     fn request_quit(&self) -> Result<(), String> {
         Err(NO_HOST.into())
     }
-    fn deliver(&self, _text: String, _outputs: Vec<ReplyOutput>) -> HostFuture<'_, Value> {
+    fn say(
+        &self,
+        _say: kotone_core::output::args::Say,
+        _caller: &kotone_core::catalog::Caller,
+    ) -> HostFuture<'_, Value> {
         Box::pin(async { Err(NO_HOST.to_string()) })
     }
     fn can_deliver(&self) -> bool {

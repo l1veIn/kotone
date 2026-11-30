@@ -31,7 +31,7 @@ use kotone_core::ocr::OcrBackend;
 use kotone_platform_windows::tool_host::WindowsToolHost;
 use kotone_platform_windows::window_tools::WindowsWindowObserver;
 use kotone_tools::artifacts::SystemClock;
-use kotone_tools::host::{AppHost, HostFuture, HostInvokeFuture, ReplyOutput};
+use kotone_tools::host::{AppHost, HostFuture, HostInvokeFuture};
 use kotone_tools::{discovery, RunningToolService, ServiceDeps, ToolService};
 
 #[derive(Default)]
@@ -240,30 +240,23 @@ impl AppHost for DesktopHost {
         Ok(())
     }
 
-    fn deliver(&self, text: String, outputs: Vec<ReplyOutput>) -> HostFuture<'_, Value> {
+    /// 外部 Agent 的 `say`（ADR 061）：排地基唯一的说话队列，来源“外部 Agent · 名字”，urgency / expires / fallback 照它给的。
+    fn say(
+        &self,
+        say: kotone_core::output::args::Say,
+        caller: &kotone_core::catalog::Caller,
+    ) -> HostFuture<'_, Value> {
+        use crate::foundation::output::deliver::{self, By};
+        let by = By::say(deliver::source_of(caller), &say);
         Box::pin(async move {
-            let kinds = outputs
-                .into_iter()
-                .map(|o| match o {
-                    ReplyOutput::Speech => kotone_core::reminders::DeliveryKind::Voice,
-                    ReplyOutput::Danmaku => kotone_core::reminders::DeliveryKind::Danmaku,
-                })
-                .collect();
-            let delivered = crate::foundation::output::deliver::deliver(
+            deliver::deliver(
                 &self.app,
-                text,
-                kinds,
-                crate::foundation::output::deliver::By::external_agent(),
+                say.text,
+                vec![kotone_core::reminders::DeliveryKind::Voice],
+                by,
             )
             .await?;
-            let names: Vec<&str> = delivered
-                .iter()
-                .map(|k| match k {
-                    kotone_core::reminders::DeliveryKind::Voice => "speech",
-                    kotone_core::reminders::DeliveryKind::Danmaku => "danmaku",
-                })
-                .collect();
-            Ok(json!({"delivered": names, "errors": []}))
+            Ok(json!({"spoken": true}))
         })
     }
 

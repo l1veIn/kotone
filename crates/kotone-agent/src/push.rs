@@ -6,11 +6,11 @@
 //! 1. 记录：[`Message::Notice`] 带 `push`（[`notice`]）。`Notice` 本来就不发给模型；界面把它画成插件卡片（有卡片时）
 //!    或一条小字记录（一行、语音），上面写“{插件名} 推送”。`push` 的形状见 [`record`]；卡片的 `ui` /
 //!    `structuredContent` 和工具结果的 `display` 同一个形状，聊天卡片用同一个组件。
-//! 2. 给模型的那一句（推送带了 `note` 才有）：来源 [`SOURCE`] 的用户消息（[`note_message`]），说法照自动化跑完的消息
+//! 2. 给模型的那一句（推送带了 `tell_her` 才有，ADR 061：卡片的 `summary` 进她的上下文，替掉以前的 `note`）：来源 [`SOURCE`] 的用户消息（[`note_message`]），说法照自动化跑完的消息
 //!    （“系统消息，不是玩家说的话”）；插件给的那句里有别人起的名字，按数据附上（模型按不可信数据看，原则 9）。界面不显示它。
 //!
 //! **同一个 key 再推一次就是更新**（D5，[`decide`]）：内容一样什么都不做；变了就改那条 Notice 的 `push`（原地，位置不动），
-//! 这次带了 `note` 就再追加一条给模型的。**发给模型的部分只追加；通知里的推送数据可以改**：Notice 不发给模型，改它不动
+//! 这次带了 `tell_her` 就再追加一条给模型的。**发给模型的部分只追加；通知里的推送数据可以改**：Notice 不发给模型，改它不动
 //! 发给模型的前缀（测试：更新前后 DeepSeek 请求体前面的每一条逐字节不变）。
 //!
 //! **带 `alert` 的更新挪到对话最后**（D5 修订，2026-11-27，[`Decision::Move`]、[`apply_move`]）：原地改在它最早那条的位置，
@@ -113,7 +113,7 @@ pub fn notice(plugin_name: &str, record: Value, at_ms: u64) -> Message {
     }
 }
 
-/// 给模型的那条（推送带了 `note` 才有）：新推的跟在推送后面；更新的单独追加在对话末尾（`updated`）。
+/// 给模型的那条（推送带了 `tell_her` 才有，内容是 `summary`）：新推的跟在推送后面；更新的单独追加在对话末尾（`updated`）。
 pub fn note_message(
     plugin_name: &str,
     title: &str,
@@ -132,7 +132,7 @@ pub fn note_message(
         ),
         attachments: vec![Attachment::Data {
             label: format!("{plugin_name} · {title}"),
-            text: clip(note, Push::NOTE_MAX),
+            text: clip(note, Push::SUMMARY_MAX),
         }],
         source: SOURCE.into(),
         at_ms,
@@ -594,7 +594,8 @@ mod tests {
                 params: Value::Null,
                 data: json!({"players": [{"name": "晚安玛卡巴卡", "games": 20, "wins": 6}]}),
             }),
-            note: "开局战绩（海斗）。对面寒冰近 20 局 6 胜 14 负、场均死 13 次。".into(),
+            summary: "开局战绩（海斗）。对面寒冰近 20 局 6 胜 14 负、场均死 13 次。".into(),
+            tell_her: true,
             ..Push::default()
         }
     }
@@ -609,14 +610,8 @@ mod tests {
             "",
         );
         let mut out = vec![notice("英雄联盟", record, at_ms)];
-        if !push.note.is_empty() {
-            out.push(note_message(
-                "英雄联盟",
-                "开局战绩",
-                &push.note,
-                false,
-                at_ms,
-            ));
+        if let Some(summary) = push.for_her() {
+            out.push(note_message("英雄联盟", "开局战绩", summary, false, at_ms));
         }
         out
     }
@@ -750,7 +745,7 @@ mod tests {
         let mut changed = opening();
         changed.card.as_mut().unwrap().data =
             json!({"players": [{"name": "晚安玛卡巴卡", "games": 20, "wins": 7}]});
-        changed.note = String::new();
+        changed.tell_her = false;
         let record = record(
             "lol",
             "英雄联盟",
@@ -769,11 +764,11 @@ mod tests {
         );
 
         // 再更新一次，带 note：追加一条给模型的，前面的不变
-        changed.note = "选人结束：对面换了打野。".into();
+        changed = changed.telling_her("选人结束：对面换了打野。");
         history.push(note_message(
             "英雄联盟",
             "开局战绩",
-            &changed.note,
+            &changed.summary,
             true,
             2_000,
         ));
@@ -797,7 +792,7 @@ mod tests {
         let mut push = opening();
         push.key = key.into();
         push.card.as_mut().unwrap().data = data;
-        push.note = String::new();
+        push.tell_her = false;
         push
     }
 
@@ -903,10 +898,10 @@ mod tests {
         history.extend(posted(&opening(), 3_000));
         player_turn(&model, &mut history, "开局怎么样").await;
         let mut changed = variant("opening:42", json!({"wins": 7}));
-        changed.note = "对面换了打野。".into();
+        changed = changed.telling_her("对面换了打野。");
         let unit = [
             notice_of(&changed, 4_000),
-            note_message("英雄联盟", "开局战绩", &changed.note, true, 4_000),
+            note_message("英雄联盟", "开局战绩", &changed.summary, true, 4_000),
         ];
         apply_move(&mut history, &unit);
         player_turn(&model, &mut history, "那现在呢").await;
@@ -1380,7 +1375,7 @@ mod tests {
         let Attachment::Data { text, .. } = &attachments[0] else {
             unreachable!()
         };
-        assert_eq!(text.chars().count(), Push::NOTE_MAX);
+        assert_eq!(text.chars().count(), Push::SUMMARY_MAX);
         // 存盘格式：旧版本读得懂（Notice 多一个字段，User 是普通的用户消息）
         let m = notice("英雄联盟", rec, 5);
         let json = serde_json::to_value(&m).unwrap();

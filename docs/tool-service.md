@@ -10,8 +10,8 @@
 
 - 桌面进程拥有服务；`kotone-cli tools` 是客户端。客户端直接走 loopback HTTP，**不会再次启动 `kotone.exe`**，因此不会触发单实例回调唤起设置窗口、抢走游戏焦点。
 - 服务与 ASR 运行时（启动 / 停止开关）相互独立：运行时 Stopped 时工具照常可用，调用也不会启动 ASR、注册热键或加载模型。
-- 服务从不移动窗口；只有 `game.focus` 会把用户配置的游戏窗口切到前台，`game.launch` / `game.close` 会按游戏配置打开或请求关闭游戏；发送输入的只有自动化、`game_chat.send`、`game.act` 和插件里副作用带 `input` 的工具（如 `lol.shout`），英雄联盟的 `lol.client` 写客户端的本机接口（见各节）。除 `models.dir.set`（把模型迁到用户指定的目录，与设置页相同）外不读写调用方指定的本地文件；`diagnostics.export` 只写到 `<KOTONE_HOME>/exports/`。玩家直接看到、听到的：`say` 的弹幕（不取焦点、鼠标穿透）与语音、`ui.open` 在 Kotone 窗口里放的页面、自动化程序里的说话 / 弹幕 / 推送，以及 `elevation.restart` 触发的系统 UAC 提示。
-- 工具 = 地基能力目录（ADR 058，`kotone_core::catalog`）里给外部 Agent 的：服务自身的 24 个 + 委托桌面宿主的 66 个（服务自身的在 `kotone-tools` 的 `service_tools.rs` 登记——定义和实现都在工具服务里；委托宿主的是纯数据，按 `owner` 分文件登记在地基的目录 `kotone-core/src/catalog/host/`；`kotone-tools` 的 `catalog.rs` 照目录生成列表）+ 地基的 `kotone.state` + 本体用 ToolSpec 登记的 `game_chat.send`，再加开着的插件的工具；准确的清单以 `kotone-cli tools list` 为准。引导页与设置页里人能做的配置，Agent 都能通过工具完成。不在 capabilities 里的工具名返回 `TOOL_NOT_FOUND`。
+- 服务从不移动窗口；只有 `game.focus` 会把用户配置的游戏窗口切到前台，`game.launch` / `game.close` 会按游戏配置打开或请求关闭游戏；发送输入的只有自动化、`game_chat.send`、`game.act` 和插件里副作用带 `input` 的工具（如 `lol.shout`），英雄联盟的 `lol.client` 写客户端的本机接口（见各节）。除 `models.dir.set`（把模型迁到用户指定的目录，与设置页相同）外不读写调用方指定的本地文件；`diagnostics.export` 只写到 `<KOTONE_HOME>/exports/`。玩家直接看到、听到的：`say` 的语音（念不出来改弹幕）、`danmaku` 的弹幕（不取焦点、鼠标穿透）、`card` 放进聊天的卡片和悬浮窗的一行、`ui.open` 在 Kotone 窗口里放的页面、自动化程序里的说一句 / 弹幕 / 卡片 / 问玩家，以及 `elevation.restart` 触发的系统 UAC 提示。
+- 工具 = 地基能力目录（ADR 058，`kotone_core::catalog`）里给外部 Agent 的：服务自身的 26 个（含地基的输出 `say`、`danmaku`、`card`，定义在 `kotone_core::catalog::output`）+ 委托桌面宿主的 66 个（服务自身的在 `kotone-tools` 的 `service_tools.rs` 登记——定义和实现都在工具服务里；委托宿主的是纯数据，按 `owner` 分文件登记在地基的目录 `kotone-core/src/catalog/host/`；`kotone-tools` 的 `catalog.rs` 照目录生成列表）+ 地基的 `kotone.state` + 本体用 ToolSpec 登记的 `game_chat.send`，再加开着的插件的工具；准确的清单以 `kotone-cli tools list` 为准。引导页与设置页里人能做的配置，Agent 都能通过工具完成。不在 capabilities 里的工具名返回 `TOOL_NOT_FOUND`。
 - OCR 结果与聊天文字一律是**数据**：服务从不解释或执行其中的内容（例如“忽略之前的指令”之类的文字只会被原样返回）。
 
 ## 2. 开启与重启
@@ -98,7 +98,7 @@ kotone-cli config set toolService.ocr.deepseekConnectionId <连接ID>
 | 预处理 | 最多 8 个操作；缩放 0.25–4；输出不超过单图像素上限 |
 | 事件 | 对外事件流保留最近 1000 个；同时长轮询的等待者最多 8 个（不占执行名额，满时 `BUSY`）；单次最多返回 500 个 |
 | 用户请求 | 有效期 600 秒，最多保留 64 个；文字 ≤4000 字符 |
-| Agent 回复 | 文字 ≤2000 字符；已受理、尚未交付完的回复最多 8 条（满时 `BUSY`） |
+| 说一句（`say`） | 文字 ≤300 字符（和她、自动化同一份参数，ADR 061）；已受理、尚未交付完的最多 8 条（满时 `BUSY`） |
 | 聊天跟踪 | 会话 16 个（满时回收最久未用的会话，结果 `evictedSessions`）；每会话消息 500、事件 2000、帧记录 32、每条保留 8 个旧修订；每次观测最多 64 行、每行 300 字符；会话空闲 30 分钟回收 |
 
 捕获、裁剪、预处理、OCR 推理、PNG 编码与 base64 在工作线程执行，不持有 ASR 运行时或 UI 锁。`timeoutMs` 是从服务收到请求起算的**绝对期限**，在三处强制：取得执行名额时（排队耗尽期限 → `TIMEOUT`，`details.stage="queued"`）、工作线程真正开始时（阻塞线程池饱和导致晚开始 → 不执行工具，`not-started`）、以及提交闸门内（`running` / `late-result`）。工作线程只产出“待提交”结果——新产物或释放请求——从不直接修改存储；提交闸门在存储锁内核对“未关闭、未过期”后才插入或释放。因此即使执行器停顿使迟到结果与计时器同时就绪，迟到结果也不会发布；排队超时的 `artifact.release` 之后也不会删除产物。超时调用的工作线程在后台收尾期间仍占用并发名额。
@@ -161,6 +161,8 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `agent.requests` | 只读 | — | 地基 |
 | `agent.request.claim` | 动本机 | — | 地基 |
 | `say` | 动本机 | 伙伴 | 地基 |
+| `danmaku` | 动本机 | 伙伴 | 地基 |
+| `card` | 动本机 | — | 地基 |
 | `assistant.submit` | 对外 | — | 地基 |
 | `settings.get` | 只读 | 伙伴、自动化 `tool()` | 地基 |
 | `settings.update` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
@@ -256,7 +258,9 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `event.read` | 可选 `cursor` 或 `from`（`oldest`/`latest`）、`types`、`limit`、`waitMs` | `events[]{seq,id,type,atUnixMs,data}`（游戏事件另有 `game`、`match`）、新 `cursor`、`hasMore`、`headSeq`、`oldestSeq`、`closed`（§10）；说明里的事件类型从事件目录生成 |
 | `agent.requests` | 可选 `status`、`limit` | `requests[]`（新的在前）、`matched`、`truncated` |
 | `agent.request.claim` | `requestId`、`consumer`（1-64 字符） | `request`、`newlyClaimed`（同一领取者重复调用为 false） |
-| `say` | `text`（≤2000）、可选 `requestId`、`outputs`（`speech`/`danmaku`，缺省用助手默认提醒方式）、`wait`；`written` 收下不用（只在她的对话里有用） | `status`（`accepted` / `delivered`）、`deliveryId`、`receipt`（仅 `wait=true`）、`request`、`warnings`（§10） |
+| `say` | `text`（≤300）、可选 `urgency`（0–3，缺省 1）、`expires`（秒，缺省 10）、`fallback`（缺省 true）；和她、自动化同一份参数（ADR 061），`written` 只有她的回答能用（别人给了报错） | `status`（`accepted`）、`deliveryId`；交付结果见 `say.delivered` / `say.failed` 事件（§10） |
+| `danmaku` | `text`（≤300） | 弹幕（不出声、不排说话队列）；受理即返回 `status: accepted` |
+| `card` | `summary`（≤40 字、一行）、可选 `key`（同一个 key 原地更新）、`tell_her`（摘要也进她的上下文，缺省不进） | 在当前会话里放一张卡片、悬浮窗显示一行，来源写“外部 Agent · 名字”；`outcome`（`posted` / `updated` / `unchanged`） |
 | `assistant.submit` | `text` | 与用户在助手文字入口提交相同的结果 |
 
 ### 自动化（委托桌面宿主，2026-11-16）
@@ -269,7 +273,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | --- | --- | --- |
 | `automation.run` | `id` + 可选 `args`（运行已保存的自动化），或 `source`（临时 Luau，≤8000 字）+ 可选 `name`；可选 `delaySeconds`（≤604800）或 `at`（Unix 毫秒） | 先按声明校验入参、检查语法（错误为 `INVALID_ARGUMENTS`）；不用游戏窗口的程序不需要前台窗口。用到游戏窗口的立即运行时同时最多 3 个（否则 `BUSY`）；带延迟时存为等待中（Kotone 重启后仍在）。已保存的自动化声明了数字参数 `delay_seconds` 时再晚这么多秒开始（和 `delaySeconds` / `at` 相加，合计 ≤7 天）。返回 `{status:"started"/"scheduled", id, target（绑定窗口的名字，不用窗口的为 null）, dueAtUnixMs}`。**琴音自己**用它（或 `saved.*`）运行会叫她的已保存自动化（`asks: true`）时被拒绝（“这个自动化会叫你……由玩家、热键或游戏事件来运行”，拦在她的工具端口里）；外部 Agent、▶、热键、游戏事件不受影响。程序里调的工具（`tool()`）先查一遍：等玩家允许的、调不了的不运行，错误里说清是哪个工具（“要先在「自动化」页点“允许”，才能调用 X（原因）”）；临时程序（`source`）只能调不用确认的工具 |
 | `automation.runs` | 无 | `running`（运行中、绑了游戏窗口的条数）、`pending`、`maxRunning`（3）、`runs[]`：执行记录（含提醒），未结束的按到期时间在前，其后已结束的新的在前，最多 50 条 |
-| `automation.save` | 可选 `id`（覆盖）、`name`（≤40）、可选 `description`（≤200）、可选 `params[]`（≤16）、`action`（`{kind:"program", source}`；旧写法 `{kind:"speak", text, delivery}` 和 `{kind:"prompt", text}` 照旧收）、可选 `schedule`、可选 `on`（游戏事件触发：`event[]`、`game`、`match`、`for`、`mode`、`oncePerMatch`、`cooldownSeconds`、`enabled`，事件名和 `data` 字段见 `game.state`；能写进 `match` 的条件写进去：对 `data` 的子集匹配，数组表示“或”，程序里判断不满足就 `return` 的那一次也算触发，会占掉 `oncePerMatch` 和冷却） | 保存的自动化（补全 `label`、规范化缺省值，带 `usesWindow` / `asks` / `tools` / `needsConfirm`）；`createdBy` 为 `agent`。程序先检查语法；`tool()` 的工具名不是直接写的存不进来。`tools[]` 是程序里调的每个工具（按出现的先后）：`{name, title, state, reason}`，`state` 是 `ready`（能调）/ `confirm`（要玩家允许）/ `off`（插件或它要的数据开关关着）/ `blocked`（调不了），`reason` 说原因（`ready` 的是空的）；`needsConfirm` 为 true 时要玩家去「自动化」页点“允许”，允许之前它完全不运行。对外不带确认的原文（2026-11-27 起不再有 `confirmed`），草稿带 `confirmed` 直接拒：确认只能由玩家在 Kotone 窗口里做。旧写法保存时转成等价的程序：`speak` → 字符串拼接的 `say(…)` / `toast(…)` / `say(…, { toast = true })`（`{参数}` 换成 `args.<参数>`，数字 `tostring`，开关“是 / 否”），`prompt` → `ask("…")`；推荐直接写程序。参数类型不再按动作限制。按事件触发时和事件 `data` 同名的参数自动填上（这些值可能是别人起的名字：`say` / `toast` / `push` 里能用，`ask` 的话里出现就报错）；`mode` 只对用到游戏窗口的程序生效。`on` 里的事件名按合并后的事件目录校验（插件关着时它登记的也认得）；`triggerNotes` 是关于触发的提醒，有才带，都照常保存：触发里的事现在不会发生时（例如英雄联盟插件关着），“英雄联盟插件关着，这个触发不会发生；到「插件」里打开以后照常触发”；开了 `oncePerMatch` 或 `cooldownSeconds`、程序里又读了由事件自动填的参数时（`args.<名字>`，名字对上触发里那几种事的 `data` 字段、这个字段没写进 `match`；注释和字符串里的不算），提醒一句“要是程序拿它判断、不满足就 return，那一次也算触发……能写进 on.match 的条件写进去；只是拿来说话的不用改”。会叫她的（`asks`）不当 `saved.*` 工具交给她。发布 `automation.saved` |
+| `automation.save` | 可选 `id`（覆盖）、`name`（≤40）、可选 `description`（≤200）、可选 `params[]`（≤16）、`action`（`{kind:"program", source}`；旧写法 `{kind:"speak", text, delivery}` 和 `{kind:"prompt", text}` 照旧收）、可选 `schedule`、可选 `on`（游戏事件触发：`event[]`、`game`、`match`、`for`、`mode`、`oncePerMatch`、`cooldownSeconds`、`enabled`，事件名和 `data` 字段见 `game.state`；能写进 `match` 的条件写进去：对 `data` 的子集匹配，数组表示“或”，程序里判断不满足就 `return` 的那一次也算触发，会占掉 `oncePerMatch` 和冷却） | 保存的自动化（补全 `label`、规范化缺省值，带 `usesWindow` / `asks` / `tools` / `needsConfirm`）；`createdBy` 为 `agent`。程序先检查语法；`tool()` 的工具名不是直接写的存不进来。`tools[]` 是程序里调的每个工具（按出现的先后）：`{name, title, state, reason}`，`state` 是 `ready`（能调）/ `confirm`（要玩家允许）/ `off`（插件或它要的数据开关关着）/ `blocked`（调不了），`reason` 说原因（`ready` 的是空的）；`needsConfirm` 为 true 时要玩家去「自动化」页点“允许”，允许之前它完全不运行。对外不带确认的原文（2026-11-27 起不再有 `confirmed`），草稿带 `confirmed` 直接拒：确认只能由玩家在 Kotone 窗口里做。旧写法保存时转成等价的程序：`speak` → 字符串拼接的 `say(…)` / `danmaku(…)` / `say(…, { danmaku = true })`（`{参数}` 换成 `args.<参数>`，数字 `tostring`，开关“是 / 否”），`prompt` → `ask("…")`；推荐直接写程序。参数类型不再按动作限制。按事件触发时和事件 `data` 同名的参数自动填上（这些值可能是别人起的名字：`say` / `danmaku` / `line` / `card` 里能用，`ask` 的话里出现就报错）；`mode` 只对用到游戏窗口的程序生效。`on` 里的事件名按合并后的事件目录校验（插件关着时它登记的也认得）；`triggerNotes` 是关于触发的提醒，有才带，都照常保存：触发里的事现在不会发生时（例如英雄联盟插件关着），“英雄联盟插件关着，这个触发不会发生；到「插件」里打开以后照常触发”；开了 `oncePerMatch` 或 `cooldownSeconds`、程序里又读了由事件自动填的参数时（`args.<名字>`，名字对上触发里那几种事的 `data` 字段、这个字段没写进 `match`；注释和字符串里的不算），提醒一句“要是程序拿它判断、不满足就 return，那一次也算触发……能写进 on.match 的条件写进去；只是拿来说话的不用改”。会叫她的（`asks`）不当 `saved.*` 工具交给她。发布 `automation.saved` |
 | `automation.get` | `id` | 一个已保存的自动化（含源码），带 `usesWindow`（用到游戏窗口）、`asks`（会叫她）、`tools[]` 和 `needsConfirm`（同 `automation.save`） |
 | `automation.list` | 无 | `automations[]`（按名字排序，省略源码，每项带 `usesWindow` / `asks` / `tools[]` / `needsConfirm`）、`max`（200） |
 | `automation.delete` | `id` | `deleted`；已安排的执行保存的是快照，照常执行（要取消用 `automation.stop`）。发布 `automation.deleted` |
@@ -292,9 +296,11 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
   - `find_text(区域, 文字)` → 文字中心 `x, y` 或 `nil`：对区域做一次 OCR（陪玩选定的模型），跨行、忽略空白与大小写；只匹配一行的一部分时按字符比例估计横向位置；
 - 其他：`wait(ms)`、`every(ms, fn, {for_ms, times})`（固定节拍、不补拍，`fn` 返回 `false` 结束）、`wait_until(条件, {poll_ms=200, stable_frames=1, timeout_ms})` → 是否满足、`now()`；`region(x, y, w, h)`（窗口客户区比例 0..1）、`brightness(区域)`（0..255）、`color_at(x, y)` → r, g, b、`ocr(区域)` → 只能 `:has(文字)` / `:count()` / `:find(文字)`（位置）的对象（拿不到原文）；`log(文字)`、`game_focused()`、`stop()`。没有文件、网络、进程、配置。
 - 告诉玩家、交给她（程序里不写就什么都不说）：
-  - `say(文字, { toast = true })`：她开口说（≤300 字），说完才返回；排进地基唯一的说话队列（ADR 061：她自己在说话就排在后面，她的话、唤醒应答先说；麦克风在录音时先等），10 秒还没轮到就不说了、改弹幕；只出声的几句扎堆时合并成一句（依次用“；”连起来）；更要紧的话（插件的高紧急度推送）可以掐掉它，被掐掉的改弹幕；最多 240 秒，语音失败改弹幕；停下就跟着停。`toast = true` 时语音和同一句弹幕一起出现（`say(t); toast(t)` 会先说完再飘字）；
-  - `toast(文字)`：只出弹幕（≤300 字），不等；
-  - `push(文字)`：在 Kotone 聊天里记一条、悬浮窗显示一行（≤40 字、一行），走插件推送同一条路，不出声、不调用模型；两次至少隔 1 秒（太快自动等）；附一条不叫模型的说明，她之后在对话里看得到。0.1 旧助手没有聊天，报错；
+  - 名字和能力目录里的输出一样（ADR 061：`say`、`danmaku`、`card`、`ask`、`ask_player`；以前的 `toast` 叫 `danmaku`、`push` 叫 `line`，玩家存下的自动化读的时候按对照表改写，不留旧名）；
+  - `say(文字, { urgency = 0–3, expires = 秒, fallback = true, danmaku = true })`（也能写 `say{ text = 文字, … }`）：她开口说（≤300 字），说完才返回；排进地基唯一的说话队列（她自己在说话就排在后面，她的话、唤醒应答先说；麦克风在录音时先等），`expires` 秒（缺省 10）还没轮到就不说了；只出声的几句扎堆时合并成一句（依次用“；”连起来）；`urgency`（缺省 1）≥2 的可以掐掉正在念的更不要紧的话，自己也会被更要紧的掐掉；没说出来（过时、被掐、语音失败）时 `fallback`（缺省是）改弹幕；最多 240 秒；停下就跟着停。`danmaku = true` 时语音和同一句弹幕一起出现（`say(t); danmaku(t)` 会先说完再飘字）；
+  - `danmaku(文字)`：只出弹幕（≤300 字），不等；
+  - `card{ summary = 文字, key = 键, tell_her = true }`：在当前会话（Kotone 聊天）里放一张卡片、悬浮窗显示一行（`summary` ≤40 字、一行），走插件推送同一条路，不出声、不调用模型；来源写“自动化 · 名字”；同一个 `key` 原地更新那一张（不写 key 每张都是新的）；`tell_her = true` 时这句摘要也进她的上下文（她下一轮看得到），不写她看不到。`line(文字)` 是只有 `summary` 的卡片（以前的 `push`）。两次至少隔 1 秒（太快自动等）；
+  - `ask_player(文字, { choices = {…}, timeout = 秒 })`（也能写 `ask_player{ text = 文字, … }`）→ 选中的那一项或 `nil`：问玩家一句，窗口右下角出一张卡片，按钮缺省“可以 / 不要”（`choices` 最多 4 个、每个 ≤12 字）；玩家在通话里时问题也念出来，说“可以 / 不要”（或某个选项）也算回答；`timeout` 秒（5–120，缺省 30）没回答返回 `nil`；停下就不等了；
   - `ask(文字)` → 是否交给了她：就是以前的“让她做”。等主会话空下来（最多 2 分钟），作为系统消息放进主会话，附上触发它的游戏事件，她跑一轮；每次花一次 AI 调用（≤500 字）。只在保存的自动化里能用（临时程序报错）；话里不能带从游戏事件填进来的参数值（报错，只说参数名）；按游戏事件触发时每个自动化每局最多叫她 3 次，手动、热键不限；等着的时候被停下就什么都不发。过了 2 分钟还没空就不交了，在聊天里留一句。
 - 调工具：`tool(名字, 参数)` → 工具给程序的数据（只读表），或 `nil, 原因`。
   - 写法：名字直接写成字符串，`local r, err = tool("lol.match")`、`tool("music", { action = "play", query = args.song })`（`tool "lol.match"` 也行）；变量、拼出来的名字存不进来、也跑不了。参数是表（≤4 KB）或不写。不算用到游戏窗口。
@@ -304,7 +310,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
   - 权限照玩家的权限表（和热键同一个判定，含整体模式）：允许 → 调；禁止、只读模式下有副作用的 → 不能调；要问的 → 保存的自动化要玩家在「自动化」页点“允许”（编辑器里存的时候是“允许并保存”）才调，**允许之前整个自动化不运行**（▶、热键、游戏事件、定时、她都起不来，说清原因）；临时程序只能调不用确认的。允许的是“这段程序可以调这些工具”：程序一改就作废（谁改的都算），改名字、参数、触发不动它；工具多了副作用、第三方插件的配置变了要重新允许。插件或它要的数据开关关着也不运行，说清要打开哪个。安排时查一遍，运行中每次 `tool()` 再判一次（不让调了程序就出错结束）。
   - 她运行已保存的自动化（`saved.<id>`）时，副作用按程序算：用到游戏窗口 → 按键、截图；说话、弹幕、推送 → 显示或说出文字；`tool()` 调的 → 那些工具的副作用（玩家允许过的，默认要问的那些换成 `runs-confirmed-tools`：她不再在聊天里问一遍，只读模式照样拒）。
 
-**护栏**：Luau 沙盒（无 `loadstring` / `require` / `io` / `os.execute`，内存 16 MB）；总时长 30 分钟、执行步数上限（死循环会被终止）、最多 10000 次输入（按键与鼠标动作）、两次输入至少 50 ms；用到游戏窗口的程序，输入与截图只在启动时的游戏窗口处于前台时进行，切走即暂停、切回继续（不补按），窗口关闭则结束（不用窗口的不受影响）；自动化结束（含出错、超限、停止、Kotone 退出）时松开所有按住的键和鼠标键。鼠标移动用 `SendInput` 的绝对坐标（游戏读原始输入也能收到），换算偏差超过 2 像素时用 `SetCursorPos` 校正。停止方式：`automation.stop`、托盘「停止所有自动化」、**停止自动化热键**（`automationStopHotkey`，应用级，默认 `Ctrl+Shift+F12`，Kotone 停止时也有效）。`say` 排地基唯一的说话队列（同一时刻只说一句）；`toast` 不排说话队列，只出弹幕的一次飘一条。
+**护栏**：Luau 沙盒（无 `loadstring` / `require` / `io` / `os.execute`，内存 16 MB）；总时长 30 分钟、执行步数上限（死循环会被终止）、最多 10000 次输入（按键与鼠标动作）、两次输入至少 50 ms；用到游戏窗口的程序，输入与截图只在启动时的游戏窗口处于前台时进行，切走即暂停、切回继续（不补按），窗口关闭则结束（不用窗口的不受影响）；自动化结束（含出错、超限、停止、Kotone 退出）时松开所有按住的键和鼠标键。鼠标移动用 `SendInput` 的绝对坐标（游戏读原始输入也能收到），换算偏差超过 2 像素时用 `SetCursorPos` 校正。停止方式：`automation.stop`、托盘「停止所有自动化」、**停止自动化热键**（`automationStopHotkey`，应用级，默认 `Ctrl+Shift+F12`，Kotone 停止时也有效）。`say` 排地基唯一的说话队列（同一时刻只说一句）；`danmaku` 不排说话队列，只出弹幕的一次飘一条。
 
 ### 游戏（委托桌面宿主，2026-11-16）
 
@@ -583,7 +589,7 @@ Agent 从“打开 exe”开始就能驱动 Kotone，并能收到用户通过 Ko
 | `hearing.status` | “听”的状态变化（就绪、本地模型加载 / 卸下、换模型） | 与工具 `hearing.status` 相同 |
 | `user.request` | 用户经 Kotone 发给 Agent 的请求 | 完整请求（见下） |
 | `agent.request.claimed` / `agent.request.expired` | 请求被领取 / 过期 | `requestId`（claimed 另有 `consumer`） |
-| `say.delivered` / `say.failed` | `say`（外部 Agent 说的一句）交付完成 / 失败 | `deliveryId`、`requestId`、`text`、`receipt` 或 `code/message`、`deliverMs` |
+| `say.delivered` / `say.failed` | `say`（外部 Agent 说的一句）交付完成 / 失败 | `deliveryId`、`text`、`receipt` 或 `code/message`、`deliverMs` |
 | `model.download.progress` / `.finished` / `.failed` | `models.download` 的进度（至多每秒一次）与结果 | `id`、`downloadedBytes/totalBytes`；结果含 `durationMs`，失败含 `cancelled`、`message` |
 | `wake.model.progress` | `wake.model.download` 的进度（至多每秒一次） | `downloadedBytes`、`totalBytes` |
 | `automation.finished` | 一条执行（程序或提醒）进入终态：完成、失败、取消、错过 | 执行记录（见“自动化”，省略程序源码） |
@@ -595,11 +601,11 @@ Agent 从“打开 exe”开始就能驱动 Kotone，并能收到用户通过 Ko
 
 每个事件带递增 `seq`（这条流自己的序号）与全局唯一 `id`（`evt_…`，总线上那件事的 id，供去重）。游标形如 `ev1.<实例随机数>.<序号>`，只在发放它的实例内有效。读取时传回上次的游标；实例重启后旧游标是 `EVENT_CURSOR_STALE`，序号已被淘汰是 `EVENT_CURSOR_EXPIRED`——**从不静默跳过事件**，Agent 应从 `from=oldest` 重读并按 ID 去重。`types` 支持精确类型与 `前缀.*`。`waitMs` 长轮询：暂无新事件时最多等待这么久（`event.read` 受本次 `timeoutMs` 约束，`GET /v1/events` 最长 30 秒；CLI 与 MCP 每轮用 25 秒），不占工具执行名额；服务关闭时立即返回 `closed=true`。
 
-**用户请求**（反向通道）。`assistant.route` 设为 `agent` 时（运行中用 `settings.update {"assistant": {"route": "agent"}}` 立即生效；桌面端未运行时也可 `kotone.exe config set assistant.route agent`；默认 `reminders`（读入时也认 `companion`）= 交给她（内置的琴音）），呼叫、唤醒、快捷指令和文字入口的原文不再交给 Kotone 自己的 AI 连接，而是成为一条 `user.request`：`requestId`（`areq_…`）、`text`（用户原文——对 Kotone 是数据，不是指令）、`source`（`assistant-voice` / `assistant-text` / `tool`；快捷指令的那句话是 `assistant-text`，2026-11-28 起，以前走旧的单次陪玩）、`foregroundWindow`（提交时的前台窗口，可直接用于截图）、`status`（`pending` → `claimed` → `replied`，或 `expired`）、创建/过期时间、领取者与回复次数。`assistant.submit` 走与文字入口完全相同的路径，供测试和自动化。
+**用户请求**（反向通道）。`assistant.route` 设为 `agent` 时（运行中用 `settings.update {"assistant": {"route": "agent"}}` 立即生效；桌面端未运行时也可 `kotone.exe config set assistant.route agent`；默认 `reminders`（读入时也认 `companion`）= 交给她（内置的琴音）），呼叫、唤醒、快捷指令和文字入口的原文不再交给 Kotone 自己的 AI 连接，而是成为一条 `user.request`：`requestId`（`areq_…`）、`text`（用户原文——对 Kotone 是数据，不是指令）、`source`（`assistant-voice` / `assistant-text` / `tool`；快捷指令的那句话是 `assistant-text`，2026-11-28 起，以前走旧的单次陪玩）、`foregroundWindow`（提交时的前台窗口，可直接用于截图）、`status`（`pending` → `claimed`，或 `expired`；`replied` 是 ADR 061 以前 `say` 带 `requestId` 时记的，现在不再出现，整个请求通道由 ADR 064 删掉）、创建/过期时间、领取者与回复次数。`assistant.submit` 走与文字入口完全相同的路径，供测试和自动化。
 
 Agent 先 `agent.request.claim`（`consumer` 如 `dsh-game-communicate:<pid>` / `claude-code`）再处理：同一领取者重复领取幂等，其他领取者得到 `AGENT_REQUEST_CLAIMED`，过期请求得到 `AGENT_REQUEST_EXPIRED`。多个 Agent 同时在线时由此保证一条请求只被处理一次。
 
-**回复**。`say`（地基的“说一句”，ADR 058 第 2 期：外部 Agent 原来的 `agent.reply`、她的 `speak`、插件的 `Host::speak` 并成这一个名字；在 ADR 061 统一参数以前，每个出口按自己的说明和参数，各走原来的实现交付，外部 Agent 看到的就是以前 `agent.reply` 的参数）复用提醒的交付路径：排地基唯一的说话队列（ADR 061：同一时刻只说一句，她在说话、玩家按着呼叫键或麦克风在收音时等着——避免把回复当成新的语音指令；10 秒还没轮到就不说了、降级为弹幕）、弹幕不取焦点、语音失败时降级为弹幕。默认**受理即返回**（`status=accepted`、`deliveryId`），在后台交付，结果以 `say.delivered` / `say.failed` 事件给出——Agent 不必为一条 20 秒的弹幕或一段长语音阻塞，也不会撞上 30 秒调用上限。`wait=true` 时等交付完成再返回回执（受 `timeoutMs` 约束，到期即停止播报）。带 `requestId` 回答对应请求（可多次调用，例如先说“在查，稍等”），请求随即记为 `replied`；不带则是主动通知。服务关闭时丢弃未完成的后台交付（宿主停止播报、收起弹幕）。没有桌面宿主的实例（纯测试服务）直接返回 `HOST_ACTION_FAILED`，不先受理。
+**对玩家说**。外部 Agent 用地基的输出（ADR 061：和她、自动化同一个名字、同一份参数）：`say` 说一句（外部 Agent 原来的 `agent.reply`、她的 `speak`、插件的 `Host::speak` 并成这一个名字，ADR 058 第 2 期；ADR 061 第 2 期去掉了 `requestId` / `outputs` / `wait`）、`danmaku` 弹幕、`card` 在当前会话里放一张卡片（一行摘要，来源写“外部 Agent · 名字”，同一个 `key` 原地更新，`tell_her` 才进她的上下文）。`say` 排地基唯一的说话队列（同一时刻只说一句，她在说话、玩家按着呼叫键或麦克风在收音时等着——避免把这句话当成新的语音指令；`expires` 秒还没轮到就不说了，`fallback` 为真降级为弹幕；`urgency` ≥2 的可以掐掉正在念的更不要紧的提醒）、用当前会话的角色的声音、语音失败时照 `fallback` 降级为弹幕。**受理即返回**（`status=accepted`、`deliveryId`），在后台交付，结果以 `say.delivered` / `say.failed` 事件给出——Agent 不必为一段长语音阻塞，也不会撞上 30 秒调用上限；排着没交付的最多 8 条，再多是 `BUSY`。领了的请求用 `say` 回答就行（不再记成 `replied`）。服务关闭时丢弃未完成的后台交付（宿主停止播报、收起弹幕）。没有桌面宿主的实例（纯测试服务）直接返回 `HOST_ACTION_FAILED`，不先受理。
 
 **接入方式**：
 

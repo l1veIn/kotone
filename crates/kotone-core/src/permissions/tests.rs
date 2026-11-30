@@ -166,10 +166,14 @@ fn external_agents_ask_unless_fully_trusted() {
         table.decide(&claude, &Request::named("settings.get", &[])),
         Decision::Allow
     );
-    assert_eq!(
-        table.decide(&claude, &Request::named("say", &["speaks-or-shows-text"])),
-        Decision::Allow
-    );
+    // 输出的第一档（ADR 061 第 2 期登记进目录）：说一句、弹幕、卡片、问玩家
+    for name in ["say", "danmaku", "card", "ask_player"] {
+        assert_eq!(
+            table.decide(&claude, &Request::named(name, &["speaks-or-shows-text"])),
+            Decision::Allow,
+            "{name}"
+        );
+    }
     for (name, effects) in [
         ("settings.update", &["writes-settings"][..]),
         ("game.act", &["sends-game-input"][..]),

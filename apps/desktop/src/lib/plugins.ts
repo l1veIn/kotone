@@ -280,9 +280,19 @@ export const pluginDescription = (m: PluginManifest) => pluginText(m.id, "descri
 export const sourceName = (m: PluginManifest, s: PluginSourceSpec) => pluginText(m.id, `source_${keyPart(s.id)}_name`, s.name);
 export const sourceDescription = (m: PluginManifest, s: PluginSourceSpec) => pluginText(m.id, `source_${keyPart(s.id)}_desc`, s.description);
 export const sourceRisk = (m: PluginManifest, s: PluginSourceSpec) => (s.risk ? pluginText(m.id, `source_${keyPart(s.id)}_risk`, s.risk) : "");
-/** 推送是谁发的：插件的名字（插件的文案）。自动化程序里的 push()（ADR 045 D2）也走推送，记成 plugin = "automation"，
- * 那是本体的“自动化”，不是插件，名字用本体的文案。 */
-export const pushFromName = (id: string, fallback: string) => (id === "automation" ? m.auto_push_from() : pluginText(id, "name", fallback));
+/** 推送是谁发的：插件的名字（插件的文案）。自动化程序里的卡片（`card{}` / `line()`，以前的 push()，ADR 045 D2、ADR 061）
+ * 也走推送，记成 plugin = "automation"，那是本体的“自动化”，不是插件，名字用本体的文案；外部 Agent 的卡片（ADR 061）记成
+ * plugin = "external-agent"。聊天里卡片上面那一行另写名字（标题），这里只要“谁”。 */
+export const pushFromName = (id: string, fallback: string) =>
+  id === "automation" ? m.auto_push_from() : id === "external-agent" ? m.push_from_external_agent() : pluginText(id, "name", fallback);
+/** 推送的来源写全（悬浮窗那一行只有这里写是谁发的，ADR 061：“自动化 · 连败安慰”“外部 Agent · Claude”）：自动化、外部 Agent
+ * 的卡片，后端记的 `pluginName` 是“自动化 · 名字”，名字照它取；旧记录（只有“自动化”）只写“自动化”。插件照 [`pushFromName`]。 */
+export function pushSourceName(id: string, fallback: string): string {
+  const who = pushFromName(id, fallback);
+  if (id !== "automation" && id !== "external-agent") return who;
+  const at = fallback.indexOf(" · ");
+  return at < 0 ? who : `${who} · ${fallback.slice(at + 3)}`;
+}
 /** 推送的名字、时机、做什么：插件的文案 `plugin_<id>_push_<推送>_title / _when / _what`，没有时用清单里的中文。 */
 export const pushTitle = (id: string, push: { id: string; title: string }) => pluginText(id, `push_${keyPart(push.id)}_title`, push.title);
 export const pushWhen = (m: PluginManifest, p: PluginPushSpec) => pluginText(m.id, `push_${keyPart(p.id)}_when`, p.when);

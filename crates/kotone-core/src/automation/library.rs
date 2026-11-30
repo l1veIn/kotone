@@ -204,9 +204,9 @@ fn placeholders(text: &str) -> Vec<String> {
     out
 }
 
-/// 旧播报 → 一句 `say` / `toast`（ADR 045 D1）：`"该{text}了"` → `say("该" .. args.text .. "了")`。
+/// 旧播报 → 一句 `say` / `danmaku`（ADR 045 D1；ADR 061 起 `toast` 叫 `danmaku`）：`"该{text}了"` → `say("该" .. args.text .. "了")`。
 /// 显示和以前的 `{参数}` 替换一样：文字原样，数字 `tostring`，开关“是 / 否”。只要语音 `say(X)`，只要弹幕
-/// `toast(X)`，两者都要 `say(X, { toast = true })`（一次投递，语音和弹幕同时出现）。
+/// `danmaku(X)`，两者都要 `say(X, { danmaku = true })`（一次投递，语音和弹幕同时出现）。
 fn speak_source(params: &[ParamSpec], text: &str, delivery: &[DeliveryKind]) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut literal = String::new();
@@ -315,6 +315,11 @@ pub struct Automation {
     /// 触发不动它。rc.13 读到这个字段会忽略。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub confirmed: BTreeMap<String, Vec<String>>,
+    /// 升级时按对照表改写过程序里的旧函数名（ADR 061 第 2 期：`toast` → `danmaku`、`push` → `line`）就记下是哪个版本改的
+    /// （[`crate::upgrade::RENAMED_IN`]），给 ADR 072 的“0.2.0 变了什么”那一页标“已按新名字改写”。程序一改（玩家或她再存
+    /// 一次，程序就是新写的了）就清掉。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_in: Option<String>,
 }
 
 /// 存盘里的自动化：和 [`Automation`] 一样，只是动作还可能是旧写法。
@@ -337,12 +342,24 @@ struct StoredAutomation {
     on: Option<EventTrigger>,
     #[serde(default)]
     confirmed: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    renamed_in: Option<String>,
 }
 
 impl StoredAutomation {
     /// 第二项：动作是不是旧写法（转过了要存盘）。
     fn upgrade(self) -> (Automation, bool) {
-        let (action, upgraded) = self.action.upgrade(&self.params);
+        let (mut action, upgraded) = self.action.upgrade(&self.params);
+        // 程序里改了名的函数（ADR 061：`toast` → `danmaku`、`push` → `line`）按对照表改写（ADR 072）。只改名、调的工具不变，
+        // 玩家的确认照留
+        let AutomationBody::Program(program) = &mut action;
+        let renamed = match crate::upgrade::program_source(&program.source) {
+            Some(source) => {
+                program.source = source;
+                true
+            }
+            None => false,
+        };
         let automation = Automation {
             id: self.id,
             name: self.name,
@@ -360,8 +377,13 @@ impl StoredAutomation {
             } else {
                 self.confirmed
             },
+            renamed_in: if renamed {
+                Some(crate::upgrade::RENAMED_IN.to_string())
+            } else {
+                self.renamed_in
+            },
         };
-        (automation, upgraded)
+        (automation, upgraded || renamed)
     }
 }
 
@@ -638,7 +660,8 @@ pub const WINDOW_FUNCTIONS: &[&str] = &[
     "game_focused",
 ];
 
-/// 不用游戏窗口的函数：时钟、等待、说话、弹幕、推送、交给她、调工具、日志。脚本引擎的测试保证白名单里每个函数都在
+/// 不用游戏窗口的函数：时钟、等待、说话、弹幕、卡片 / 一行字、交给她、问玩家、调工具、日志（ADR 061：输出的名字和能力目录
+/// 一样，`crate::catalog::output`）。脚本引擎的测试保证白名单里每个函数都在
 /// 这两张表之一里。`tool` 本身不算用到游戏窗口（ADR 046 D1）：往游戏里打字、按键的工具程序里调不了（D2）——只有
 /// `tool("game.act")` 例外（ADR 060 第 3 期），写了它的程序按用到游戏窗口算（[`ProgramUses::of`]）。
 pub const PLAIN_FUNCTIONS: &[&str] = &[
@@ -648,16 +671,18 @@ pub const PLAIN_FUNCTIONS: &[&str] = &[
     "wait_until",
     "region",
     "say",
-    "toast",
-    "push",
+    "danmaku",
+    "line",
+    "card",
     "ask",
+    "ask_player",
     "tool",
     "log",
     "stop",
 ];
 
-/// 说出或显示文字的函数（她开口说、弹幕、推送）：她运行这样的自动化，副作用是“显示或说出文字”（ADR 046 D5）。
-const SPEAK_FUNCTIONS: &[&str] = &["say", "toast", "push"];
+/// 说出或显示文字的函数（她开口说、弹幕、卡片 / 一行字、问玩家）：她运行这样的自动化，副作用是“显示或说出文字”（ADR 046 D5）。
+const SPEAK_FUNCTIONS: &[&str] = &["say", "danmaku", "line", "card", "ask_player"];
 
 /// 程序里用到了什么：按源码保守判断，宁可多算（注释和字符串里的不算；`args.key`、`t:find`、`{ key = 1 }`
 /// 不算；反引号字符串里出现的名字都算）。算漏了也不出事：窗口函数在没绑窗口的执行里一调用就报错。
@@ -669,7 +694,7 @@ pub struct ProgramUses {
     pub window: bool,
     /// 会叫她（`ask`）：每次花一次 AI 调用；会叫她的自动化不当 `saved.*` 工具给她。
     pub asks: bool,
-    /// 会说出或显示文字（`say` / `toast` / `push`）。
+    /// 会说出或显示文字（`say` / `danmaku` / `line` / `card` / `ask_player`）。
     pub speaks: bool,
 }
 
@@ -717,7 +742,7 @@ pub fn tools_called(source: &str) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
         let name = match *token {
-            Token::Quoted("tool") => return Err(NOT_A_LITERAL.into()),
+            Token::Quoted("tool") | Token::Interpolated("tool") => return Err(NOT_A_LITERAL.into()),
             Token::Name("tool") if global_use(&tokens, i) => {
                 match (tokens.get(i + 1), tokens.get(i + 2), tokens.get(i + 3)) {
                     (
@@ -748,8 +773,10 @@ pub fn tools_called(source: &str) -> Result<Vec<String>, String> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Token<'a> {
     Name(&'a str),
-    /// 反引号字符串里的名字（插值 `{…}` 是代码）：一律算用到。
+    /// 反引号字符串里字面那部分的名字：一律算用到（保守）。
     Quoted(&'a str),
+    /// 反引号字符串里插值 `{…}` 里的名字（是代码）：一律算用到；升级改写时当代码改（[`rename_functions`]）。
+    Interpolated(&'a str),
     /// `"…"` / `'…'` 字符串（引号里的原文，不解转义）。
     Str(&'a str),
     /// 单个 `.`（不是 `..`、`...`）。
@@ -764,6 +791,10 @@ enum Token<'a> {
     Close,
     /// `,`
     Comma,
+    /// `{`
+    LBrace,
+    /// `}`
+    RBrace,
     Other,
 }
 
@@ -841,10 +872,24 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
             }
             let end = i.min(b.len());
             let mut j = start;
+            // 插值 `{…}` 的深度（`\{` 是转义，不算）
+            let mut depth = 0usize;
             while j < end {
-                if ident_start(b[j]) && (j == start || !ident_char(b[j - 1])) {
+                if b[j] == b'\\' {
+                    j += 2;
+                } else if b[j] == b'{' {
+                    depth += 1;
+                    j += 1;
+                } else if b[j] == b'}' {
+                    depth = depth.saturating_sub(1);
+                    j += 1;
+                } else if ident_start(b[j]) && (j == start || !ident_char(b[j - 1])) {
                     let k = (j..end).find(|&k| !ident_char(b[k])).unwrap_or(end);
-                    out.push(Token::Quoted(&source[j..k]));
+                    out.push(if depth > 0 {
+                        Token::Interpolated(&source[j..k])
+                    } else {
+                        Token::Quoted(&source[j..k])
+                    });
                     j = k;
                 } else {
                     j += 1;
@@ -900,6 +945,8 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
                 b'(' => Token::Open,
                 b')' => Token::Close,
                 b',' => Token::Comma,
+                b'{' => Token::LBrace,
+                b'}' => Token::RBrace,
                 _ => Token::Other,
             };
             i += 1;
@@ -915,12 +962,188 @@ fn used_names(source: &str) -> Vec<&str> {
     let mut out = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
         match *token {
-            Token::Quoted(name) => out.push(name),
+            Token::Quoted(name) | Token::Interpolated(name) => out.push(name),
             Token::Name(name) if global_use(&tokens, i) => out.push(name),
             _ => {}
         }
     }
     out
+}
+
+/// 程序自己定义的名字：`local a, b`、`local function f`、`function f(…)`（全局函数）、`for a, b in` / `for i =`、函数的参数、
+/// 语句里的全局赋值 `a = …` / `a, b = …` / `_G.a = …`（表构造 `{ a = 1 }` 里的键不算）。保守：认多了只是少改写一个名字。
+fn bound_names<'a>(tokens: &[Token<'a>]) -> Vec<&'a str> {
+    let name = |i: usize| match tokens.get(i) {
+        Some(Token::Name(n)) => Some(*n),
+        _ => None,
+    };
+    // `a, b, c` 从 i 起的名字列表
+    let list = |mut i: usize, out: &mut Vec<&'a str>| {
+        while let Some(n) = name(i) {
+            out.push(n);
+            if tokens.get(i + 1) != Some(&Token::Comma) {
+                break;
+            }
+            i += 2;
+        }
+    };
+    let mut out = Vec::new();
+    let mut braces = 0usize;
+    for (i, token) in tokens.iter().enumerate() {
+        match *token {
+            Token::LBrace => braces += 1,
+            Token::RBrace => braces = braces.saturating_sub(1),
+            Token::Name("local") if name(i + 1) == Some("function") => list(i + 2, &mut out),
+            Token::Name("local") | Token::Name("for") => list(i + 1, &mut out),
+            Token::Name("function") => {
+                // 函数名（`function f`；`function a.b` / `a:b` 不定义 a）
+                let mut j = i + 1;
+                if let Some(n) = name(j) {
+                    if tokens.get(j + 1) == Some(&Token::Open) {
+                        out.push(n);
+                    }
+                    j += 1;
+                    while matches!(tokens.get(j), Some(Token::Dot | Token::Colon))
+                        && name(j + 1).is_some()
+                    {
+                        j += 2;
+                    }
+                }
+                // 参数
+                if tokens.get(j) == Some(&Token::Open) {
+                    list(j + 1, &mut out);
+                }
+            }
+            // 语句里的赋值：`a = …`、`a, b = …`（表构造里的键不算；字段 `t.a = …` 不算，`_G.a = …` 算）
+            Token::Name(n) if braces == 0 => {
+                let field = match i.checked_sub(1).map(|j| tokens[j]) {
+                    Some(Token::Dot) => {
+                        i.checked_sub(2).map(|j| tokens[j]) != Some(Token::Name("_G"))
+                    }
+                    Some(Token::Colon) => true,
+                    _ => false,
+                };
+                if field {
+                    continue;
+                }
+                let mut j = i + 1;
+                let mut names = vec![n];
+                while tokens.get(j) == Some(&Token::Comma) {
+                    match name(j + 1) {
+                        Some(next) => {
+                            names.push(next);
+                            j += 2;
+                        }
+                        None => break,
+                    }
+                }
+                if tokens.get(j) == Some(&Token::Assign) {
+                    out.extend(names);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 程序里改了名的全局函数照对照表改写（ADR 072 的升级改写，对照表在 `crate::upgrade`）：当全局名字用的 `old`（调用、
+/// `_G.old`、`local f = old`、反引号字符串插值 `{…}` 里的）换成 `new`；`options` 里写的“某个函数的选项表里的键”
+/// （`say(x, { toast = true })` 的 `toast`）也换。注释、字符串、反引号字符串的字面部分、字段 `t.old`、表键 `{ old = 1 }`
+/// （不在那个函数的选项表里）不动。
+///
+/// - 程序自己定义了旧名字（`local old`、`function old`、`old = function … end`、循环变量、参数，见 [`bound_names`]）：那是
+///   玩家自己的东西，这个名字不改；
+/// - 程序自己定义了新名字（例如 `for _, line in ipairs(t) do push(line) end`）：改成 `_G.new`（沙盒里 `_G` 是本体的全局表，
+///   玩家的同名变量 / 函数挡不住它）。
+///
+/// 没有要改的返回 None。
+pub fn rename_functions(
+    source: &str,
+    renames: &[(&str, &str)],
+    options: &[(&str, &str, &str)],
+) -> Option<String> {
+    let tokens = tokens(source);
+    let bound = bound_names(&tokens);
+    let offset = |name: &str| name.as_ptr() as usize - source.as_ptr() as usize;
+    // 括号的栈：哪一层是 `函数(` 的参数、哪一层是那个函数参数里的 `{`
+    #[derive(Clone, Copy, PartialEq)]
+    enum Open<'a> {
+        Call(&'a str),
+        Paren,
+        Options(&'a str),
+        Brace,
+    }
+    let mut stack: Vec<Open> = Vec::new();
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    // `i` 处的旧名字换成什么：新名字被程序自己占了、前面又没写 `_G.` 的，写成 `_G.新名字`
+    let replacement = |i: usize, new: &str| -> String {
+        let after_g = i >= 2 && tokens[i - 1] == Token::Dot && tokens[i - 2] == Token::Name("_G");
+        if bound.contains(&new) && !after_g {
+            format!("_G.{new}")
+        } else {
+            new.to_string()
+        }
+    };
+    for (i, token) in tokens.iter().enumerate() {
+        match *token {
+            Token::Open => {
+                let callee = match i.checked_sub(1).map(|j| tokens[j]) {
+                    Some(Token::Name(name)) if global_use(&tokens, i - 1) => Some(name),
+                    _ => None,
+                };
+                stack.push(callee.map_or(Open::Paren, Open::Call));
+            }
+            Token::Close => {
+                stack.pop();
+            }
+            Token::LBrace => {
+                let inside = match stack.last() {
+                    Some(Open::Call(callee)) => Open::Options(callee),
+                    _ => Open::Brace,
+                };
+                stack.push(inside);
+            }
+            Token::RBrace => {
+                stack.pop();
+            }
+            Token::Name(name) | Token::Interpolated(name) if bound.contains(&name) => {}
+            Token::Interpolated(name) => {
+                if let Some((_, new)) = renames.iter().find(|(old, _)| *old == name) {
+                    edits.push((offset(name), name.len(), replacement(i, new)));
+                }
+            }
+            Token::Name(name) if global_use(&tokens, i) => {
+                if let Some((_, new)) = renames.iter().find(|(old, _)| *old == name) {
+                    edits.push((offset(name), name.len(), replacement(i, new)));
+                }
+            }
+            Token::Name(name) if tokens.get(i + 1) == Some(&Token::Assign) => {
+                if let Some(Open::Options(callee)) = stack.last() {
+                    if let Some((_, _, new)) = options
+                        .iter()
+                        .find(|(f, old, _)| f == callee && *old == name)
+                    {
+                        edits.push((offset(name), name.len(), new.to_string()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    edits.sort_by_key(|(start, _, _)| *start);
+    let mut out = String::with_capacity(source.len() + edits.len() * 4);
+    let mut at = 0;
+    for (start, len, new) in edits {
+        out.push_str(&source[at..start]);
+        out.push_str(&new);
+        at = start + len;
+    }
+    out.push_str(&source[at..]);
+    Some(out)
 }
 
 /// 第 `i` 个记号（一个名字）是不是当全局名字用：不是字段 `a.b`（`_G.b` 算）、方法 `a:b`、表键 / 赋值目标 `b = …`。
@@ -1032,9 +1255,9 @@ pub const ONEDRAGON_PRESET: &str = "zzz-onedragon";
 const ONEDRAGON_SOURCE: &str = r#"
 -- 绝区零一条龙跑完 / 出错时推一行（args.to 由事件自动填上：success 或 failed）
 if args.to == "failed" then
-  push("绝区零一条龙出错了，去看看")
+  line("绝区零一条龙出错了，去看看")
 else
-  push("绝区零一条龙跑完了")
+  line("绝区零一条龙跑完了")
 end
 "#;
 
@@ -1061,7 +1284,7 @@ pub fn templates() -> Vec<Template> {
         template(
             "say",
             "说一句",
-            "她开口说一句话。想同时弹幕就写 say(args.text, { toast = true })。",
+            "她开口说一句话。想同时弹幕就写 say(args.text, { danmaku = true })。",
             vec![text("text", "说什么", 200, "该看小地图了")],
             "say(args.text)",
         ),
@@ -1070,7 +1293,7 @@ pub fn templates() -> Vec<Template> {
             "推送一条",
             "在 Kotone 聊天里记一条、悬浮窗显示一行；不出声，不调用 AI。最多 40 字。",
             vec![text("text", "推送什么", 40, "记得买真眼")],
-            "push(args.text)",
+            "line(args.text)",
         ),
         template(
             "ask",
@@ -1087,7 +1310,7 @@ pub fn templates() -> Vec<Template> {
         template(
             "blank",
             "空白程序",
-            "自己写一段程序。要通知就写 say / toast / push，不写就安静；按键类可以复制内置的程序。",
+            "自己写一段程序。要通知就写 say / danmaku / line，不写就安静；按键类可以复制内置的程序。",
             vec![],
             "-- 在这里写程序，例如：\n-- say(\"该买眼了\")",
         ),
@@ -1281,6 +1504,7 @@ fn builtin_remind(now: u64) -> Automation {
         schedule: None,
         on: None,
         confirmed: BTreeMap::new(),
+        renamed_in: None,
     }
 }
 
@@ -1324,6 +1548,7 @@ fn program(
         schedule: None,
         on: None,
         confirmed: BTreeMap::new(),
+        renamed_in: None,
     }
 }
 
@@ -1360,6 +1585,7 @@ fn builtin_lol_scout(now: u64) -> Automation {
             enabled: false,
         }),
         confirmed: BTreeMap::new(),
+        renamed_in: None,
     }
 }
 
@@ -1414,6 +1640,7 @@ impl BuiltinAutomation {
             schedule: None,
             on: draft.on,
             confirmed: BTreeMap::new(),
+            renamed_in: None,
         })
     }
 }
@@ -1619,7 +1846,7 @@ every(args.check_ms, function()
   end
 end, { for_ms = args.minutes * 60000 })
 if not done then
-  toast("没等到：" .. args.text)
+  danmaku("没等到：" .. args.text)
 end
 "#,
             now,
@@ -1761,6 +1988,7 @@ impl AutomationLibrary {
                     .ok_or_else(|| format!("找不到自动化 {id}"))?;
                 if existing.action.source().trim() != draft.action.source() {
                     existing.confirmed.clear();
+                    existing.renamed_in = None;
                 }
                 existing.name = draft.name;
                 existing.description = draft.description;
@@ -1789,6 +2017,7 @@ impl AutomationLibrary {
                     schedule: draft.schedule,
                     on: draft.on,
                     confirmed: BTreeMap::new(),
+                    renamed_in: None,
                 };
                 next.automations.push(automation.clone());
                 automation
@@ -1964,7 +2193,7 @@ mod tests {
         }))
     }
 
-    /// ADR 045 D1：旧播报转成拼接的 `say` / `toast`，显示和以前的 `{参数}` 替换一样。
+    /// ADR 045 D1：旧播报转成拼接的 `say` / `danmaku`（ADR 061 以前叫 `toast`），显示和以前的 `{参数}` 替换一样。
     #[test]
     fn old_speak_drafts_become_programs_that_say_the_same_words() {
         let speak = |text: &str, delivery: Value, params: Value| {
@@ -1985,11 +2214,11 @@ mod tests {
                     json!(["voice", "danmaku"]),
                     text_and_delay.clone(),
                 ),
-                "say(args.text, { toast = true })",
+                "say(args.text, { danmaku = true })",
             ),
             (
                 speak(" 喝水 ", json!(["danmaku"]), json!([])),
-                r#"toast("喝水")"#,
+                r#"danmaku("喝水")"#,
             ),
             (
                 speak(
@@ -2000,7 +2229,7 @@ mod tests {
                         {"name": "loud", "type": "boolean", "default": true},
                         {"name": "who", "type": "choice", "options": ["我", "你"], "default": "我"}]),
                 ),
-                r#"say(tostring(args.delay_seconds) .. " 秒到了，" .. (args.loud and "是" or "否") .. args.who, { toast = true })"#,
+                r#"say(tostring(args.delay_seconds) .. " 秒到了，" .. (args.loud and "是" or "否") .. args.who, { danmaku = true })"#,
             ),
             (
                 speak("说 \"{x\\n", json!(["voice"]), json!([])),
@@ -2109,6 +2338,51 @@ mod tests {
     }
 
     /// 老用户的 `automations.json`：播报、让她做转成程序并存盘，版本还是 1，编号和内置记录不动。
+    /// ADR 061 第 2 期 + ADR 072：玩家存下的程序里的旧函数名打开时按对照表改写、存回去，记下 `renamedIn`（072 那一页标“已按
+    /// 新名字改写”）；只改名、调的工具不变，玩家的确认照留。没有旧名字的不动、不记。
+    #[test]
+    fn saved_programs_with_old_names_are_rewritten_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("automations.json");
+        let old = json!({
+            "version": 1, "nextId": 3, "builtin": [BUILTIN_REMIND_ID, BUILTIN_LOL_SCOUT_ID],
+            "automations": [
+                {"id": "auto-1", "name": "买眼", "params": [],
+                 "action": {"kind": "program", "source": "push('买眼') tool('music', { action = 'play' }) say('好', { toast = true })"},
+                 "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1,
+                 "confirmed": {"music": ["plays-media"]}},
+                {"id": "auto-2", "name": "按 Q", "params": [],
+                 "action": {"kind": "program", "source": "key('Q')"},
+                 "createdBy": "agent", "createdAtMs": 1, "updatedAtMs": 1}
+            ]
+        });
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let library = AutomationLibrary::open(path.clone()).unwrap();
+        let renamed = library.get("auto-1").unwrap();
+        assert_eq!(
+            renamed.action.source(),
+            "line('买眼') tool('music', { action = 'play' }) say('好', { danmaku = true })"
+        );
+        assert_eq!(renamed.renamed_in.as_deref(), Some("0.2.0"));
+        assert_eq!(renamed.confirmed["music"], ["plays-media"], "确认照留");
+        assert_eq!(library.get("auto-2").unwrap().renamed_in, None);
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let first = &saved["automations"][0];
+        assert_eq!(first["renamedIn"], "0.2.0");
+        assert!(first["action"]["source"]
+            .as_str()
+            .unwrap()
+            .starts_with("line("));
+        assert!(saved["automations"][1].get("renamedIn").is_none());
+        // 再打开：已经是新名字，不再改写，标记还在
+        drop(library);
+        let again = AutomationLibrary::open(path).unwrap();
+        assert_eq!(
+            again.get("auto-1").unwrap().renamed_in.as_deref(),
+            Some("0.2.0")
+        );
+    }
+
     #[test]
     fn an_old_library_file_is_upgraded_and_saved() {
         let dir = tempfile::tempdir().unwrap();
@@ -2159,7 +2433,7 @@ mod tests {
         assert_eq!(reopened.list().len(), 3);
         // `Automation` 本身也认得旧写法（别处存过的定义）
         let one: Automation = serde_json::from_value(old["automations"][0].clone()).unwrap();
-        assert_eq!(one.action.source(), "say(args.text, { toast = true })");
+        assert_eq!(one.action.source(), "say(args.text, { danmaku = true })");
     }
 
     #[test]
@@ -2209,7 +2483,10 @@ mod tests {
             .unwrap());
         let builtin = library.get(BUILTIN_REMIND_ID).unwrap();
         assert_eq!(builtin.name, "X 秒之后提醒我");
-        assert_eq!(builtin.action.source(), "say(args.text, { toast = true })");
+        assert_eq!(
+            builtin.action.source(),
+            "say(args.text, { danmaku = true })"
+        );
         assert!(!builtin.action.uses().window);
         let filled = validate_args(&builtin.params, &args(json!({"text": "打小龙"}))).unwrap();
         assert_eq!(delay_ms(&builtin.params, &filled), 60_000);
@@ -2668,11 +2945,11 @@ end"
             ),
             ("-- key('Q')\nsay('好')", false),
             ("--[[ key('Q')\nclick(0, 0) ]] say('好')", false),
-            ("--[==[ key() ]] still comment ]==] toast('好')", false),
-            ("say(\"key('Q')\") toast('chat(\\'x\\')')", false),
+            ("--[==[ key() ]] still comment ]==] danmaku('好')", false),
+            ("say(\"key('Q')\") danmaku('chat(\\'x\\')')", false),
             ("local s = [[ key() ]] say(s)", false),
             ("local s = [=[ ]] key() ]=] say(s)", false),
-            ("push('买眼') ask('看看')", false),
+            ("line('买眼') ask('看看')", false),
             ("wait(1.5e3) say('a') wait(0x10)", false),
             ("local keys = 1 local mykey = keys", false),
         ] {
@@ -2685,8 +2962,10 @@ end"
         // 说出或显示文字（ADR 046 D5：她运行它的副作用）
         for source in [
             "say('x')",
-            "toast('x')",
-            "push('x')",
+            "danmaku('x')",
+            "line('x')",
+            "card{ summary = 'x' }",
+            "ask_player('x')",
             "local f = say f('x')",
         ] {
             assert!(uses(source).speaks, "{source}");

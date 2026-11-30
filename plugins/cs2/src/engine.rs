@@ -599,18 +599,20 @@ impl Engine {
             let card = match_data(track, now_ms, true);
             self.last_match = Some(card.clone());
             let track = self.track.as_ref().expect("还在");
-            out.push(Action::Push(Push {
-                trigger: PUSH_MATCH_END.into(),
-                key: format!("{PUSH_MATCH_END}:{}", track.key),
-                card: Some(PushCard {
-                    title: "比赛结束".into(),
-                    uri: PAGE_MATCH.into(),
-                    params: Value::Null,
-                    data: card,
-                }),
-                note: end_note(track),
-                ..Push::default()
-            }));
+            out.push(Action::Push(
+                Push {
+                    trigger: PUSH_MATCH_END.into(),
+                    key: format!("{PUSH_MATCH_END}:{}", track.key),
+                    card: Some(PushCard {
+                        title: "比赛结束".into(),
+                        uri: PAGE_MATCH.into(),
+                        params: Value::Null,
+                        data: card,
+                    }),
+                    ..Push::default()
+                }
+                .telling_her(end_note(track)),
+            ));
         }
     }
 

@@ -309,6 +309,7 @@
   "chat_stop_request_failed": "停止失败：{error}",
   "chat_ask_confirm_prefix": "需要你确认：",
   "chat_ask_external_prefix": "外部 Agent「{agent}」要做这件事，需要你确认：",
+  "chat_ask_player_from": "{source} 问你：",
   "chat_ask_external_args": "参数：{args}",
   "chat_ask_allow_connection": "这次连接都允许",
   "chat_ask_external_show_args": "看全部参数",

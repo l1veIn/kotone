@@ -23,12 +23,12 @@ declare global {
 
 const T = 1_800_000_000_000;
 
-async function openChat(page: Page, options: { empty?: boolean; notReady?: string; asr?: "online" | "local-stopped" } = {}) {
+async function openChat(page: Page, options: { empty?: boolean; notReady?: string; asr?: "online" | "local-stopped"; pendingQuestions?: unknown[] } = {}) {
   await page.route("**/__agent-chat-test", (route) => route.fulfill({
     contentType: "text/html", body: '<!doctype html><html><body><div id="app"></div></body></html>',
   }));
   await page.goto("/__agent-chat-test#/settings?onboarding=never");
-  await page.evaluate(async ({ empty, notReady, asr, T }) => {
+  await page.evaluate(async ({ empty, notReady, asr, T, pendingQuestions }) => {
     const { mockIPC, mockWindows } = await import("/node_modules/@tauri-apps/api/mocks.js");
     const { emit } = await import("/node_modules/@tauri-apps/api/event.js");
     const browser = await import("/src/lib/ipc/browserMock.ts");
@@ -73,7 +73,7 @@ async function openChat(page: Page, options: { empty?: boolean; notReady?: strin
     await browser.updateSettings({ assistant: { connectionId: "test-ai" } });
     mockWindows("settings");
     mockIPC(async (command, args) => {
-      if (command.startsWith("agent_") || command === "ui_open_reply" || command === "usage_balance") bridge.calls.push({ command, args: args as Record<string, unknown> });
+      if (command.startsWith("agent_") || command === "ask_player_answer" || command === "ui_open_reply" || command === "usage_balance") bridge.calls.push({ command, args: args as Record<string, unknown> });
       switch (command) {
         case "agent_state": return structuredClone({ ...state, permissions: { mode: "default", rules: {} } });
         case "agent_conversation": return structuredClone(conversations[(args as { id: string }).id] ?? null);
@@ -98,6 +98,8 @@ async function openChat(page: Page, options: { empty?: boolean; notReady?: strin
         ] };
         case "agent_set_automation_hidden": return (args as { hidden: boolean; id: string }).hidden ? [(args as { id: string }).id] : [];
         case "agent_answer": return true;
+        case "ask_player_answer": return true;
+        case "ask_player_pending": return pendingQuestions;
         case "agent_new_conversation": state.current = null; return null;
         case "agent_select_conversation": state.current = (args as { id: string }).id; return null;
         case "agent_delete_conversation": {
@@ -168,7 +170,7 @@ async function openChat(page: Page, options: { empty?: boolean; notReady?: strin
       return typeof fn === "function" ? (fn as () => unknown)() : null;
     }, { shouldMockEvents: true });
     await import("/src/main.ts");
-  }, { empty: options.empty ?? false, notReady: options.notReady, asr: options.asr ?? "online", T });
+  }, { empty: options.empty ?? false, notReady: options.notReady, asr: options.asr ?? "online", T, pendingQuestions: options.pendingQuestions ?? [] });
   // 打开就是聊天页（ADR 028），不用再点侧栏。
   await expect(page.getByTestId("assistant-chat")).toBeVisible();
 }
@@ -277,6 +279,43 @@ test("streams text and thinking, tracks tool card states, asks for permission an
   // 旧的一轮没有用量：不显示、不估算
   await expect(page.getByTestId("agent-turn").first().getByTestId("agent-turn-usage")).toHaveCount(0);
   await screenshot(page, { path: testInfo.outputPath("agent-chat-done.png"), animations: "disabled" });
+});
+
+// ADR 061：自动化程序里的 ask_player() 问玩家：和外部 Agent 的确认卡片同一处、同一个样子（窗口右下角，哪一页都看得到），
+// 写明谁问的、问什么；按钮是它给的选项（缺省“可以 / 不要”），点了把选的那一项送回去，问完收起。
+test("an automation's ask_player shows a card with its choices next to the external Agent asks", async ({ page }) => {
+  // i18n-ignore-start：示例
+  // 主窗口晚打开：挂载时拉还在等的问题
+  await openChat(page, { pendingQuestions: [{ askId: "ask-player-0", text: "刚才问的还在等吗？", choices: ["可以", "不要"], source: "自动化 · 早问的" }] });
+  const early = page.locator('[data-testid="external-agent-asks"] [data-ask-id="ask-player-0"]');
+  await expect(early.getByTestId("ask-player-text")).toHaveText("刚才问的还在等吗？");
+  await page.evaluate(async () => {
+    const { emit } = await import("/node_modules/@tauri-apps/api/event.js");
+    await emit("kotone://ask-player-resolved", { askId: "ask-player-0", answer: null });
+  });
+  await expect(early).toHaveCount(0);
+  // i18n-ignore-end
+  // i18n-ignore-start：示例
+  await page.evaluate(async () => {
+    const { emit } = await import("/node_modules/@tauri-apps/api/event.js");
+    await emit("kotone://ask-player", { askId: "ask-player-1", text: "要不要放首歌？", choices: ["可以", "不要"], source: "自动化 · 连败安慰" });
+    await emit("kotone://ask-player", { askId: "ask-player-2", text: "打哪条路？", choices: ["上路", "中路", "下路"], source: "自动化 · 分路" });
+  });
+  const yesNo = page.locator('[data-testid="external-agent-asks"] [data-testid="ask-player"][data-ask-id="ask-player-1"]');
+  await expect(yesNo.getByTestId("ask-player-source")).toHaveText("自动化 · 连败安慰 问你：");
+  await expect(yesNo.getByTestId("ask-player-text")).toHaveText("要不要放首歌？");
+  await expect(yesNo.getByTestId("ask-player-choice")).toHaveText(["可以", "不要"]);
+  const lanes = page.locator('[data-testid="external-agent-asks"] [data-ask-id="ask-player-2"]');
+  await expect(lanes.getByTestId("ask-player-choice")).toHaveText(["上路", "中路", "下路"]);
+  await lanes.getByTestId("ask-player-choice").nth(1).click();
+  expect(await agentCalls(page, "ask_player_answer")).toEqual([{ askId: "ask-player-2", choice: "中路" }]);
+  await page.evaluate(async () => {
+    const { emit } = await import("/node_modules/@tauri-apps/api/event.js");
+    await emit("kotone://ask-player-resolved", { askId: "ask-player-2", answer: "中路" });
+    await emit("kotone://ask-player-resolved", { askId: "ask-player-1", answer: null });
+  });
+  // i18n-ignore-end
+  await expect(page.locator('[data-testid="ask-player"]')).toHaveCount(0);
 });
 
 // ADR 059 第 2 期：外部 Agent 要做有影响的事时，用她那张确认卡片问一次（不挂在哪段对话上，排在输入框上面）：写明哪个外部 Agent、

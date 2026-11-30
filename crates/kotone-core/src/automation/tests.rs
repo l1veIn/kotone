@@ -95,7 +95,7 @@ fn a_reminder_persists_and_starts_once_at_received_time_plus_delay() {
         vec![DeliveryKind::Voice, DeliveryKind::Danmaku]
     );
     let run = queue.get(&added[0].id).unwrap();
-    assert_eq!(run.program().source, "say(args.text, { toast = true })");
+    assert_eq!(run.program().source, "say(args.text, { danmaku = true })");
     assert_eq!(run.program().args["text"], "喝水");
     assert!(!run.bound_to_window());
     assert_eq!(run.title(), "喝水");
@@ -308,7 +308,7 @@ fn only_window_programs_take_the_three_slots() {
         .unwrap();
     assert_eq!(reminder.status, RunStatus::Running);
     assert_eq!(reminder.title(), "买眼");
-    assert_eq!(reminder.program().source, "toast(args.text)");
+    assert_eq!(reminder.program().source, "danmaku(args.text)");
     assert_eq!(launcher.launched.lock().unwrap().len(), 5);
 
     // 到点的也一样：提醒照样启动，第 4 个绑窗口的这次失败
@@ -671,7 +671,7 @@ fn schedule_reminder_makes_a_reminder_shaped_program() {
     assert!(not_text.as_reminder().is_none());
     let mut other = run;
     let RunAction::Program(p) = &mut other.action;
-    p.source = "say(args.text) toast(args.text)".into();
+    p.source = "say(args.text) danmaku(args.text)".into();
     assert!(other.as_reminder().is_none());
 }
 
@@ -728,7 +728,7 @@ fn old_speak_and_chat_records_are_upgraded_when_opened() {
         .as_deref()
         .unwrap()
         .contains("不会自动重新运行"));
-    assert_eq!(running.program().source, "toast(args.text)");
+    assert_eq!(running.program().source, "danmaku(args.text)");
     assert_eq!(get("run-6").status, RunStatus::Missed, "过期的不补");
     assert_eq!(queue.list().len(), 4, "旧助手视图照样看得到");
     // 已经存了换掉以后的（格式不变，rc.13 认得 program）；编号接着往下

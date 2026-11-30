@@ -204,7 +204,10 @@ pub fn answer_by_voice(app: &AppHandle, text: &str) -> bool {
     let name = settings(app).agent.identity.name;
     let mut inner = rt.inner.lock().unwrap();
     if inner.spoken_asks.is_empty() {
-        return false;
+        // 自动化在通话里问玩家的（ADR 061 的 `ask_player`）：“可以 / 不要”照她认的说法
+        return crate::foundation::output::ask_player::answer_by_voice(text, |t| {
+            super::voice_ask::bare_confirmation(t, &name)
+        });
     }
     let Some(ok) = super::voice_ask::bare_confirmation(text, &name) else {
         return false;

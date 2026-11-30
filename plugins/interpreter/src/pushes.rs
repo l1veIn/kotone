@@ -353,10 +353,7 @@ mod tests {
         assert_eq!(card(&b)["target"], "中文");
         assert_eq!(b.push.card.as_ref().unwrap().title, TITLE_LINES);
         assert_eq!(b.push.card.as_ref().unwrap().uri, PAGE_LINES);
-        assert!(
-            b.push.note.is_empty(),
-            "不给她留说明：别人的话不进她的主对话"
-        );
+        assert!(!b.push.tell_her, "不给她留说明：别人的话不进她的主对话");
         assert!(!b.push.alert);
 
         // 点了开始 / 停止：同一局的照旧在这张里

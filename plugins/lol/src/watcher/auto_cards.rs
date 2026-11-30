@@ -125,7 +125,7 @@ fn summaries(view: &MatchView) -> Vec<Option<Summary>> {
         .collect()
 }
 
-/// 开局战绩给琴音的那句（不超过 [`Push::NOTE_MAX`] 字）：只写事实（ADR 043 D2：插件说“是什么”，“意味着什么”归她）——
+/// 开局战绩给琴音的那句（不超过 [`Push::SUMMARY_MAX`] 字）：只写事实（ADR 043 D2：插件说“是什么”，“意味着什么”归她）——
 /// 两边谁连胜连败（3 局以上）、这个英雄最近没玩过 / 常玩（自己选英雄的模式）、谁和谁开黑、隐藏了身份的几个人、还在查几个人。
 /// 放不下时先省掉不要紧的（我方的、开黑），句子不截断。
 pub(crate) fn opening_note(view: &MatchView) -> String {
@@ -185,7 +185,7 @@ pub(crate) fn opening_note(view: &MatchView) -> String {
         .filter_map(|(rank, text)| text.map(|t| (rank, t)))
         .collect();
     let len = |k: &[(u8, String)]| k.iter().map(|(_, t)| t.chars().count()).sum::<usize>();
-    while len(&keep) > Push::NOTE_MAX {
+    while len(&keep) > Push::SUMMARY_MAX {
         let Some(worst) = keep
             .iter()
             .enumerate()
@@ -363,18 +363,20 @@ impl LolPlugin {
             data.as_deref(),
             &view.stage,
         );
-        let result = host.push(Push {
-            trigger: PUSH_OPENING.into(),
-            key: format!("opening:{game_id}"),
-            card: Some(PushCard {
-                title: TITLE_OPENING.into(),
-                uri: pages::PAGE_MATCH.into(),
-                params: Value::Null,
-                data: page,
-            }),
-            note: opening_note(&view),
-            ..Push::default()
-        });
+        let result = host.push(
+            Push {
+                trigger: PUSH_OPENING.into(),
+                key: format!("opening:{game_id}"),
+                card: Some(PushCard {
+                    title: TITLE_OPENING.into(),
+                    uri: pages::PAGE_MATCH.into(),
+                    params: Value::Null,
+                    data: page,
+                }),
+                ..Push::default()
+            }
+            .telling_her(opening_note(&view)),
+        );
         report(TITLE_OPENING, result);
     }
 
@@ -484,18 +486,20 @@ impl LolPlugin {
                 None => None,
             };
             let event = mine.as_ref().map(|g| game_end_data(&page, g, streak));
-            let result = task_host.push(Push {
-                trigger: PUSH_SUMMARY.into(),
-                key: format!("summary:{game_id}"),
-                card: Some(PushCard {
-                    title: TITLE_SUMMARY.into(),
-                    uri: pages::PAGE_GAME.into(),
-                    params: json!({"gameId": page["gameId"]}),
-                    data: page,
-                }),
-                note,
-                ..Push::default()
-            });
+            let result = task_host.push(
+                Push {
+                    trigger: PUSH_SUMMARY.into(),
+                    key: format!("summary:{game_id}"),
+                    card: Some(PushCard {
+                        title: TITLE_SUMMARY.into(),
+                        uri: pages::PAGE_GAME.into(),
+                        params: json!({"gameId": page["gameId"]}),
+                        data: page,
+                    }),
+                    ..Push::default()
+                }
+                .telling_her(note),
+            );
             report(TITLE_SUMMARY, result);
             // 推送关着也报（事件和推送是两回事）；先推后报：她被自动化叫起来时，卡片和给她的那句已经在对话里了
             match event {
@@ -669,7 +673,7 @@ mod tests {
         let push = today_push(&list, "2026-11-26", utc, None).expect("今天打过");
         assert_eq!(push.trigger, "today");
         assert_eq!(push.key, "today:2026-11-26");
-        assert!(push.note.is_empty(), "不给她留话");
+        assert!(!push.tell_her, "不给她留话");
         assert!(push.alert && push.line.is_none() && push.voice.is_empty());
         push.check(crate::manifest()).unwrap();
         let card = push.card.as_ref().unwrap();
@@ -872,7 +876,7 @@ mod tests {
         assert!(note.contains("隐藏了身份：对面 1 人"), "{note}");
         assert!(note.contains("还在查 1 人"), "{note}");
         assert!(!note.contains("的玩家"), "不写玩家名：{note}");
-        assert!(note.chars().count() <= Push::NOTE_MAX, "{note}");
+        assert!(note.chars().count() <= Push::SUMMARY_MAX, "{note}");
     }
 
     /// 十个人都有事可说时，那句话照样不超过 160 字，先省掉我方的、开黑；对面和“还在查”留着。
@@ -895,7 +899,7 @@ mod tests {
             })
             .collect();
         let note = opening_note(&view(players));
-        assert!(note.chars().count() <= Push::NOTE_MAX, "{note}");
+        assert!(note.chars().count() <= Push::SUMMARY_MAX, "{note}");
         assert!(note.contains("对面："), "{note}");
         assert!(note.ends_with("还在查 1 人。"), "{note}");
         assert!(!note.contains("我方："), "先省掉我方的：{note}");
@@ -947,7 +951,7 @@ mod tests {
             note.ends_with(&format!("伤害全队第一。卡片上写了：“{}”。", line.text)),
             "{note}"
         );
-        assert!(note.chars().count() <= Push::NOTE_MAX, "{note}");
+        assert!(note.chars().count() <= Push::SUMMARY_MAX, "{note}");
         assert_eq!(line.page()["tier"], "carry");
         // 输了、伤害第二：“输了”那一档
         let lost = page(10_000, false);

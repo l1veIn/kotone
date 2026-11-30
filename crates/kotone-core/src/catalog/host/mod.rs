@@ -113,6 +113,42 @@ pub fn host_capabilities() -> Vec<Capability> {
         .collect()
 }
 
+/// ADR 061 第 2 期：自动化的几条说明里，程序里的输出函数改了名（`toast` → `danmaku`、`push` → `line` / `card`，加了
+/// `ask_player`，`say` 多了 urgency / expires / fallback）。（工具，现在的一段，以前的一段）：四个出口的快照测试（桌面端
+/// `foundation/exits_snapshot.rs`、`kotone-cli` 的 MCP 快照）照它还原回改名前再比，快照不重新生成。
+pub static REWORDED_IN_061: &[(&str, &str, &str)] = &[
+    (
+        "automation.run",
+        "A program that only speaks, shows danmaku or a card, asks the player, asks",
+        "A program that only speaks, shows danmaku, pushes, asks",
+    ),
+    (
+        "automation.run",
+        "say(text, {urgency = 0-3, expires = seconds, fallback = true, danmaku = true}) speaks (≤300 chars; waits until said, in Kotone's one speech queue behind her own speech, at most 240 s; waits while the mic is recording; urgency (default 1) of 2 or more may cut off a less urgent line being spoken; not said within expires seconds (default 10) or voice fails → shown as danmaku when fallback (default true); danmaku = true also shows the same line as danmaku at the same time); danmaku(text) danmaku only (≤300, doesn't wait); card{summary = text, key = k, tell_her = true} puts a card in the current conversation and shows the summary in the floating window (summary ≤40 chars, one line, no voice, no model call; the same key updates that card in place; with tell_her = true the summary also goes into her context so she sees it next turn, otherwise she doesn't; at least 1 s apart), line(text) is card{summary = text}; ask_player(text, {choices = {…}, timeout = seconds}) asks the player and waits for a button on the card (default 可以 / 不要) or, in a call, the spoken answer → the chosen choice, or nil after timeout (default 30 s);",
+        "say(text, {toast = true}) speaks (≤300 chars; waits until said, queued behind her other speech, at most 240 s; waits while the mic is recording and falls back to danmaku when voice fails; toast = true also shows the same line as danmaku at the same time); toast(text) danmaku only (≤300, doesn't wait); push(text) records one line in the Kotone chat and shows it in the floating window (≤40 chars, one line, no voice, no model call; at least 1 s apart);",
+    ),
+    (
+        "automation.stop",
+        "(reminders, programs that only speak or show a card)",
+        "(reminders, programs that only speak or push)",
+    ),
+    (
+        "automation.save",
+        "to tell the player write say / danmaku / line / card in the program",
+        "to tell the player write say / toast / push in the program",
+    ),
+    (
+        "automation.save",
+        "(say / danmaku with the params joined in,",
+        "(say / toast with the params joined in,",
+    ),
+    (
+        "automation.save",
+        "fine for say / danmaku / line / card, refused inside ask",
+        "fine for say / toast / push, refused inside ask",
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     /// 每个委托工具只定义一次（ADR 058：清单就是目录，不再另写一张名单），都交给宿主执行。
@@ -126,6 +162,17 @@ mod tests {
         assert!(caps.iter().all(|c| c.route == crate::catalog::Route::Host));
     }
 
+    /// ADR 061 第 2 期改了名的那几段（快照测试照它还原）都在现在的说明里、各一次，以前那段不在了。
+    #[test]
+    fn the_061_rewording_is_in_the_descriptions() {
+        let defs: Vec<super::Def> = super::all_defs().into_iter().map(|(_, d)| d).collect();
+        for (tool, now, before) in super::REWORDED_IN_061 {
+            let def = defs.iter().find(|d| d.name == *tool).unwrap();
+            assert_eq!(def.description.matches(now).count(), 1, "{tool}: {now}");
+            assert!(!def.description.contains(before), "{tool}: {before}");
+        }
+    }
+
     /// ADR 045：自动化只剩程序。说明里有通知和交给她的函数、“用不用游戏窗口”的规矩和停下的范围；
     /// 旧写法 speak / prompt 照旧收（已发布的入参不收窄），不用窗口的 `target` 是 null。
     #[test]
@@ -134,8 +181,11 @@ mod tests {
         let def = |name: &str| defs.iter().find(|d| d.name == name).unwrap();
         let run = def(super::TOOL_AUTOMATION_RUN);
         for text in [
-            "say(text, {toast = true})",
-            "push(text)",
+            "say(text, {urgency = 0-3, expires = seconds, fallback = true, danmaku = true})",
+            "danmaku(text)",
+            "card{summary = text, key = k, tell_her = true}",
+            "line(text)",
+            "ask_player(text, {choices",
             "ask(text)",
             "USES THE GAME WINDOW",
             "binds NO window",

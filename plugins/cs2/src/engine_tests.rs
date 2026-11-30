@@ -221,7 +221,7 @@ fn plant_countdown_ten_seconds_then_explode() {
     assert_eq!(card.uri, PAGE_BOMB);
     assert_eq!(card.data["state"], "planted");
     assert_eq!(card.data["explodesAtMs"], 100_000);
-    assert!(p[0].note.is_empty(), "下包不给她留话");
+    assert!(!p[0].tell_her, "下包不给她留话");
     let key = p[0].key.clone();
 
     // 同一份再来：什么都没有
@@ -544,12 +544,12 @@ fn halftime_match_point_and_match_end() {
     assert_eq!(data["over"], true);
     assert_eq!(data["rounds"].as_array().unwrap().len(), 24);
     assert!(
-        card.note
+        card.summary
             .starts_with("CS2 这张图打完了：荒漠迷城（竞技）我们 13 : 11 对面，赢了"),
         "{}",
-        card.note
+        card.summary
     );
-    assert!(card.note.chars().count() <= Push::NOTE_MAX);
+    assert!(card.summary.chars().count() <= Push::SUMMARY_MAX);
     // 结束以后再来一份 gameover：不重复
     let again = feed(
         &mut e,

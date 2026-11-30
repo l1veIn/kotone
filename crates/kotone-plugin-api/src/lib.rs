@@ -1572,7 +1572,8 @@ description = \"发到队伍聊天\"
                 params: Value::Null,
                 data: json!({"players": []}),
             }),
-            note: "开局战绩（海斗）。".into(),
+            summary: "开局战绩（海斗）。".into(),
+            tell_her: true,
             ..Push::default()
         };
         assert!(Remote.push(push).is_err_and(|e| e.contains("只给内置插件")));

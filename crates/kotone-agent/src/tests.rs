@@ -242,6 +242,7 @@ fn saved(id: &str, params: Vec<ParamSpec>) -> Automation {
         schedule: None,
         on: None,
         confirmed: Default::default(),
+        renamed_in: None,
     }
 }
 
@@ -406,7 +407,12 @@ fn saved_automation_becomes_a_typed_tool() {
         }),
         ..saved(id, Vec::new())
     };
-    for source in ["say(\"喝水\")", "toast(\"喝水\")", "push(\"记得买眼\")"] {
+    for source in [
+        "say(\"喝水\")",
+        "danmaku(\"喝水\")",
+        "line(\"记得买眼\")",
+        "card{ summary = \"记得买眼\" }",
+    ] {
         let description = saved_entry(&program("auto-4", source), &[])
             .unwrap()
             .description;
@@ -432,7 +438,7 @@ fn the_prompt_says_which_automations_need_the_game_and_how_programs_notify() {
     };
     let automations = [
         saved("auto-1", Vec::new()),
-        program("auto-2", "喝水提醒", "say(\"喝水\", { toast = true })"),
+        program("auto-2", "喝水提醒", "say(\"喝水\", { danmaku = true })"),
         program("auto-3", "突破口", "ask(\"看看对面谁是突破口\")"),
     ];
     let prompt = system_prompt(&PromptContext {
@@ -458,8 +464,10 @@ fn the_prompt_says_which_automations_need_the_game_and_how_programs_notify() {
     let child = crate::prompt::child_prompt("琴音", "写自动化", &[], false);
     for text in [&prompt, &child] {
         for rule in [
-            "say(话, { toast = true })",
-            "push 在聊天里记一条",
+            "say(话, { danmaku = true })",
+            "line 在聊天里记一条",
+            "card{ summary = 话, tell_her = true }",
+            "ask_player 问玩家一句",
             "不写就安静",
             "每次花一次 AI 调用",
             "别拼游戏事件里的字",
@@ -536,14 +544,22 @@ fn the_spoken_text_streams_before_the_written_details() {
     );
     assert!(text < written, "{schema}");
     assert!(say.description.contains("written"));
-    // ADR 058 第 2 期：她看到的 say 和以前的 speak 一样只有 text、written（外部 Agent 的参数不给她），text 最多 300 字
+    // ADR 061 第 2 期：没有按出口给的视图了，她看到的 say 和外部 Agent、自动化的是同一份：她以前的 text、written 照旧在前面
+    // （说明的前一半一字不改），后面加了别的调用方用的 urgency、expires、fallback（她的回答不看它们）；text 最多 300 字
+    // 照登记的先后（serde_json 开了 preserve_order）：念的 text 第一、只显示的 written 第二，别的调用方用的排在后面
     let props: Vec<&String> = say.parameters["properties"]
         .as_object()
         .unwrap()
         .keys()
         .collect();
-    assert_eq!(props, ["text", "written"]);
+    assert_eq!(props, ["text", "written", "urgency", "expires", "fallback"]);
+    assert!(say
+        .description
+        .contains("你（伙伴）自己的回答不用填这三个参数"));
     assert_eq!(say.parameters["properties"]["text"]["maxLength"], 300);
+    assert!(say
+        .description
+        .starts_with(kotone_core::catalog::output::SAY_FOR_HER));
     assert!(!say.description.contains("External"));
 }
 
@@ -907,7 +923,7 @@ fn program_tool_calls_use_the_hotkey_decision_and_confirmations_on_the_automatio
 #[test]
 fn saved_automations_carry_the_side_effects_of_their_programs() {
     let automations = [
-        program_automation("auto-say", "say('喝水') toast('喝水') push('喝水')"),
+        program_automation("auto-say", "say('喝水') danmaku('喝水') line('喝水')"),
         program_automation("auto-key", "key('Q')"),
         program_automation(
             "auto-music",

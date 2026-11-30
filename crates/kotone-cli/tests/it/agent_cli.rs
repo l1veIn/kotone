@@ -328,8 +328,9 @@ async fn mcp_server_exposes_kotone_tools_and_the_reverse_channel() {
         let tools = mcp.request("tools/list", json!({}));
         let events = mcp.call("kotone_events", json!({"types": ["user.request"]}));
         let claim = mcp.call("kotone_agent_request_claim", json!({"requestId": id, "consumer": "mcp-test"}));
-        let reply = mcp.call("kotone_say", json!({"requestId": id, "text": "他说他去中路", "outputs": ["danmaku"]}));
-        let generic = mcp.call("kotone_call", json!({"tool": "agent.requests", "arguments": {"status": "replied"}}));
+        // ADR 061：say 不再带 requestId / outputs（和她、自动化同一份参数）；领了的请求是 claimed
+        let reply = mcp.call("kotone_say", json!({"text": "他说他去中路"}));
+        let generic = mcp.call("kotone_call", json!({"tool": "agent.requests", "arguments": {"status": "claimed"}}));
         let unknown = mcp.request("completion/complete", json!({}));
         drop(mcp.stdin);
         let _ = mcp.child.wait();
@@ -378,7 +379,7 @@ async fn mcp_server_exposes_kotone_tools_and_the_reverse_channel() {
     }
     assert_eq!(
         host.deliveries(),
-        vec![("他说他去中路".to_string(), vec!["danmaku"])]
+        vec![kotone_core::output::args::Say::new("他说他去中路")]
     );
     assert_eq!(generic.0["result"]["matched"], 1);
     assert_eq!(unknown["error"]["code"], -32601);

@@ -221,7 +221,7 @@ mod tests {
             (shown.title.as_str(), shown.uri.as_str()),
             (TITLE_SAID, PAGE_SAID)
         );
-        assert!(b.note.is_empty(), "她自己说的：她的对话里本来就有");
+        assert!(!b.tell_her, "她自己说的：她的对话里本来就有");
         let (c, _) = plan(&mut card, "撤", T + 2 * MERGE_WINDOW_MS + 1, None);
         assert_ne!(b.key, c.key, "隔了 2 分钟以上");
         assert_eq!(lines(&c).len(), 1);

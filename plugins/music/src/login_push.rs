@@ -238,7 +238,7 @@ mod tests {
             (TITLE_LOGIN, PAGE_LOGIN)
         );
         assert_eq!(first.data, json!({"stage": "expired"}));
-        assert!(pushes[0].note.is_empty());
+        assert!(!pushes[0].tell_her);
 
         again.logged_in(&account());
         let done = host.pushes.lock().unwrap().last().cloned().unwrap();

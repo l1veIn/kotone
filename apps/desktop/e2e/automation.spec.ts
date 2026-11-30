@@ -179,7 +179,7 @@ test("new automations start from a template: say, push, ask her, blank program",
   // 推送一条
   await automation.getByTestId("automation-new").click();
   await automation.locator('[data-template="push"]').click();
-  await expect(editor.getByTestId("automation-source-preview")).toHaveText("push(args.text)");
+  await expect(editor.getByTestId("automation-source-preview")).toHaveText("line(args.text)");
   await expect(editor.getByLabel("推送什么", { exact: true })).toHaveValue("记得买真眼");
   await editor.getByLabel("自动化名字").fill("买眼");
   await editor.getByRole("button", { name: "保存", exact: true }).click();
@@ -204,14 +204,14 @@ test("new automations start from a template: say, push, ask her, blank program",
   await expect(editor.getByTestId("automation-source")).toHaveValue(/-- 在这里写程序/);
   await expect(editor.getByTestId("automation-param")).toHaveCount(0);
   await editor.getByLabel("自动化名字").fill("喝水");
-  await editor.getByTestId("automation-source").fill('toast("该喝水了")');
+  await editor.getByTestId("automation-source").fill('danmaku("该喝水了")');
   await editor.getByRole("button", { name: "保存", exact: true }).click();
   const blank = automation.getByTestId("automation-item").filter({ hasText: "喝水" }).filter({ hasNotText: "界面示例" });
   await expect(blank).toBeVisible();
   await blank.getByTestId("automation-item-toggle").click();
   await blank.getByTestId("automation-edit").click();
   // 没有参数的直接展开源码
-  await expect(editor.getByTestId("automation-source")).toHaveValue('toast("该喝水了")');
+  await expect(editor.getByTestId("automation-source")).toHaveValue('danmaku("该喝水了")');
   await editor.getByRole("button", { name: "取消", exact: true }).click();
   await expect(automation.getByTestId("automation-item")).toHaveCount(8);
 });

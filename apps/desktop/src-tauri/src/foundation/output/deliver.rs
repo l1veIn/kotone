@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use kotone_core::assistant::{AssistantConfig, TtsEngine};
 use kotone_core::cancel::CancellationToken;
-use kotone_core::output::{Offer, DEFAULT_EXPIRES, DEFAULT_URGENCY};
+use kotone_core::output::args::Say;
+use kotone_core::output::{Offer, DEFAULT_URGENCY};
 use kotone_core::reminders::DeliveryKind;
 use kotone_core::speech::SpeechRequest;
 use tauri::{AppHandle, Manager};
@@ -24,11 +25,12 @@ use super::Voice;
 pub enum By {
     /// 伙伴自己的话（回答、填充话、“交给我”、“没听清”）：排在别人前面，不被别人掐掉，不过期。
     Her,
-    /// 别人：来源、多要紧（0–3）、多久以后不用说了（None 不过期）。
+    /// 别人：来源、多要紧（0–3）、多久以后不用说了（None 不过期）、念不出来 / 过时了改不改弹幕（ADR 061 的 `fallback`）。
     Others {
         source: String,
         urgency: u8,
         expires: Option<Duration>,
+        fallback: bool,
     },
 }
 
@@ -39,25 +41,23 @@ impl By {
             source: "Kotone".into(),
             urgency: DEFAULT_URGENCY,
             expires: None,
+            fallback: true,
         }
     }
 
-    /// 自动化程序里的 `say()`（ADR 061：缺省 urgency 1、10 秒不用说了）。
+    /// 别人的一句 `say`（ADR 061 的参数：urgency、expires、fallback），来源写调用方（[`source_of`]）。
+    pub fn say(source: String, say: &Say) -> Self {
+        By::Others {
+            source,
+            urgency: say.urgency,
+            expires: Some(say.expires),
+            fallback: say.fallback,
+        }
+    }
+
+    /// 自动化程序里只给了话的 `say()`（ADR 061：缺省 urgency 1、10 秒不用说了、改弹幕）。
     pub fn automation(name: &str) -> Self {
-        By::Others {
-            source: format!("自动化 · {}", name.trim()),
-            urgency: DEFAULT_URGENCY,
-            expires: Some(DEFAULT_EXPIRES),
-        }
-    }
-
-    /// 外部 Agent 的话。
-    pub fn external_agent() -> Self {
-        By::Others {
-            source: "外部 Agent".into(),
-            urgency: DEFAULT_URGENCY,
-            expires: Some(DEFAULT_EXPIRES),
-        }
+        Self::say(automation_source(name), &Say::new(""))
     }
 
     /// 排进队列的那一句。只出声、由队列念的别人的话可以合并（`mergeable`）。
@@ -68,10 +68,41 @@ impl By {
                 source,
                 urgency,
                 expires,
+                fallback,
             } => Offer::others(source.clone(), text, *urgency)
                 .expires(*expires)
+                .fallback(*fallback)
                 .mergeable(mergeable),
         }
+    }
+}
+
+/// 自动化的来源（ADR 061：卡片、说话队列里都写“自动化 · 名字”）。
+pub fn automation_source(name: &str) -> String {
+    match name.trim() {
+        "" => "自动化".into(),
+        name => format!("自动化 · {name}"),
+    }
+}
+
+/// 外部 Agent 的来源（ADR 061：“外部 Agent · Claude”）。
+pub fn external_agent_source(name: &str) -> String {
+    match name.trim() {
+        "" => "外部 Agent".into(),
+        name => format!("外部 Agent · {name}"),
+    }
+}
+
+/// 一个调用方在卡片、说话队列里的来源（ADR 061：“英雄联盟 · …”“自动化 · 连败安慰”“外部 Agent · Claude”）。自动化的名字
+/// 由调用方另给（[`automation_source`]：`Caller` 里只有 id）。
+pub fn source_of(caller: &kotone_core::catalog::Caller) -> String {
+    use kotone_core::catalog::Caller;
+    match caller {
+        Caller::ExternalAgent { name, .. } => external_agent_source(name),
+        Caller::Plugin { id } => format!("插件 · {id}"),
+        Caller::Automation { id, .. } => automation_source(id),
+        Caller::Companion { .. } => "伙伴".into(),
+        Caller::Player | Caller::Kotone => "Kotone".into(),
     }
 }
 
@@ -140,12 +171,13 @@ pub async fn deliver_with(
     let slot = reserve_danmaku(app, &delivery, &cancel).await?;
     let runtime = runtime(app)?;
     let offer = by.offer(text.clone(), slot.is_none());
+    let fallback = offer.fallback;
     let granted = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err("提醒已取消".into()),
         granted = runtime.take_turn(offer) => granted,
     };
-    speak_and_show(app, granted, &text, slot, &cancel).await?;
+    speak_and_show(app, granted, &text, slot, fallback, &cancel).await?;
     Ok(delivery)
 }
 
@@ -175,6 +207,7 @@ pub async fn deliver_in_turn(
         Ok(Granted::Turn(turn)),
         &text,
         slot,
+        true,
         &CancellationToken::default(),
     )
     .await?;
@@ -193,13 +226,14 @@ pub async fn her_stream_turn(app: &AppHandle) -> Result<Turn, Unspoken> {
     runtime.hold(Offer::her("").fallback(false)).await
 }
 
-/// 说（拿到一轮的话）、显示弹幕（在拿好的弹幕位置上）、说不出来改弹幕（排弹幕位置）、等弹幕飘完。说完先让出这一轮，
-/// 再等弹幕（弹幕不排说话队列）。
+/// 说（拿到一轮的话）、显示弹幕（在拿好的弹幕位置上）、说不出来改弹幕（排弹幕位置；调用方标了 `fallback` 才改，ADR 061）、
+/// 等弹幕飘完。说完先让出这一轮，再等弹幕（弹幕不排说话队列）。
 async fn speak_and_show(
     app: &AppHandle,
     granted: Result<Granted, Unspoken>,
     own_text: &str,
     slot: Option<SlotGuard>,
+    fallback_to_danmaku: bool,
     cancel: &CancellationToken,
 ) -> Result<(), String> {
     let config = config(app);
@@ -226,7 +260,7 @@ async fn speak_and_show(
             errors.push(format!("语音未完成：{}", unspoken.reason()));
             if slot.is_some() {
                 show_on_slot(own_text, &mut shown, &mut errors);
-            } else if unspoken.falls_back() {
+            } else if fallback_to_danmaku && unspoken.falls_back() {
                 fallback = Some(own_text.to_string());
             }
         }
@@ -270,7 +304,7 @@ async fn speak_and_show(
                 Err(Unspoken::Stopped) => return Err("提醒输出已停止".into()),
                 Err(unspoken) => {
                     errors.push(format!("语音未完成：{}", unspoken.reason()));
-                    if slot.is_none() && !cancel.is_cancelled() {
+                    if slot.is_none() && fallback_to_danmaku && !cancel.is_cancelled() {
                         fallback = Some(text);
                     }
                 }

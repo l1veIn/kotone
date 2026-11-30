@@ -15,7 +15,7 @@ Kotone also has its **own built-in agent, 琴音**, with a chat window and the s
 
 ## Permissions: Kotone asks the user first
 
-Kotone checks every call you make against its permission table (ADR 059). Read-only tools and `say` run right away. Anything with an effect — changing settings, launching or closing games, `game.act`, saving or running automations, deleting things, sending to game chat — first shows the user a confirmation card in Kotone naming you (your MCP `clientInfo.name`), the tool and its arguments. The user picks **允许** (allow once), **这次连接都允许** (allow this tool for the rest of this connection — one `kotone.exe mcp` process is one connection; every one-shot `kotone-cli tools call` is its own connection unless you set `KOTONE_AGENT_CONNECTION` to the same random string of at least 32 characters for all your calls, and `KOTONE_AGENT_NAME` to your name) or **拒绝**. Your call simply waits while the card is open, up to 60 seconds. The user can also mark one connection as fully trusted in Kotone; then it is not asked again. That trust belongs to the connection, not to the name you report, and lasts as long as the connection: for a `kotone.exe mcp` process with its own random connection it ends when the process ends (or Kotone restarts); a connection given by `KOTONE_AGENT_CONNECTION` keeps it until the user takes it back. At most 2 cards per connection wait at a time — a third call gets `BUSY`; wait for the first ones.
+Kotone checks every call you make against its permission table (ADR 059). Read-only tools and the outputs `say`, `danmaku` and `card` run right away. Anything with an effect — changing settings, launching or closing games, `game.act`, saving or running automations, deleting things, sending to game chat — first shows the user a confirmation card in Kotone naming you (your MCP `clientInfo.name`), the tool and its arguments. The user picks **允许** (allow once), **这次连接都允许** (allow this tool for the rest of this connection — one `kotone.exe mcp` process is one connection; every one-shot `kotone-cli tools call` is its own connection unless you set `KOTONE_AGENT_CONNECTION` to the same random string of at least 32 characters for all your calls, and `KOTONE_AGENT_NAME` to your name) or **拒绝**. Your call simply waits while the card is open, up to 60 seconds. The user can also mark one connection as fully trusted in Kotone; then it is not asked again. That trust belongs to the connection, not to the name you report, and lasts as long as the connection: for a `kotone.exe mcp` process with its own random connection it ends when the process ends (or Kotone restarts); a connection given by `KOTONE_AGENT_CONNECTION` keeps it until the user takes it back. At most 2 cards per connection wait at a time — a third call gets `BUSY`; wait for the first ones.
 
 When the answer is no, the tool returns `PERMISSION_DENIED` (`details.why`):
 
@@ -51,9 +51,12 @@ By default the assistant hotkey goes to Kotone's built-in agent 琴音. With `as
 
 1. Read: `kotone-cli tools events --follow --types user.request` (JSON Lines, long-polls) or `kotone-cli tools call agent.requests` with `{"status":"pending"}`.
 2. Claim before acting: `agent.request.claim` with `{"requestId":"areq_…","consumer":"<who you are>"}`. Another consumer gets `AGENT_REQUEST_CLAIMED` — then it is not yours. Requests expire after 10 minutes.
-3. Answer: `say` with `{"requestId":"areq_…","text":"…","outputs":["speech"|"danmaku"]}`. It returns `status: accepted` immediately and delivers in the background (after other output and after the microphone is free); the outcome arrives as `say.delivered` / `say.failed` events with the same `deliveryId`. Pass `"wait": true` only when you must block until it has been spoken.
+3. Answer with Kotone's outputs (ADR 061 — the same names and arguments 琴音 and automations use; there is no `requestId`):
+   - `say` with `{"text":"…"}` (≤300 characters) speaks it in the current character's voice. Optional `urgency` 0–3 (default 1; 2 or more may cut off a less urgent reminder being spoken), `expires` seconds (default 10: not said by then → dropped) and `fallback` (default `true`: shown as danmaku when it can't be spoken or expired). It waits in Kotone's one speech queue — behind 琴音's own speech, and while the user holds the call key or the microphone is recording — returns `status: accepted` with a `deliveryId` immediately, and the outcome arrives as `say.delivered` / `say.failed` events with that `deliveryId`.
+   - `danmaku` with `{"text":"…"}` shows one line of floating text (no voice).
+   - `card` with `{"summary":"…"}` (one line, ≤40 characters) puts a card in Kotone's chat and the floating window, labelled with your name. The same `key` updates that card in place; `"tell_her": true` also lets 琴音 see the summary in her next turn (otherwise she doesn't).
 
-Replies are heard or glanced at mid-game: one or two short spoken sentences, conclusion first. For long work, reply once briefly ("在查，稍等") and again when done — `say` may be called several times per request. Without `requestId` it is an unsolicited notice.
+Replies are heard or glanced at mid-game: one or two short spoken sentences, conclusion first. For long work, say something brief ("在查，稍等") and again when done.
 
 ## Setting Kotone up for the user
 
@@ -140,6 +143,8 @@ Generated from Kotone's capability catalog (the tools an external Agent gets, in
 | `agent.requests` | read | true |
 | `agent.request.claim` | local | false |
 | `say` | local | false |
+| `danmaku` | local | false |
+| `card` | local | false |
 | `assistant.submit` | external | false |
 | `settings.get` | read | true |
 | `settings.update` | local | false |

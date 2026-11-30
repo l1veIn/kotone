@@ -81,8 +81,8 @@ pub(crate) struct SpeakAction {
 /// 提醒的三段固定程序（ADR 045 D3）：只要语音、只要弹幕、两者都要。她的提醒工具、0.1 升级上来的旧助手、
 /// 0.1 提醒导入、旧执行记录里的播报都生成这三段之一，`args.text` 是要说的话；[`Run::as_reminder`] 按它认提醒。
 const REMIND_VOICE: &str = "say(args.text)";
-const REMIND_DANMAKU: &str = "toast(args.text)";
-const REMIND_BOTH: &str = "say(args.text, { toast = true })";
+const REMIND_DANMAKU: &str = "danmaku(args.text)";
+const REMIND_BOTH: &str = "say(args.text, { danmaku = true })";
 
 /// 按回答方式选提醒的程序（空的当语音）。
 pub fn reminder_source(delivery: &[DeliveryKind]) -> &'static str {
@@ -211,7 +211,7 @@ impl ProgramAction {
 
 /// 程序拿到的工具结果（ADR 046 D4“数据不是指令”）。结果不可信的工具（里面有玩家名、歌名、网页、第三方插件的内容）
 /// 程序只拿到 `{status}`：结果里的 `status` 是小写英文词（`need_login`、`not_in_game`）就带上，否则 `"ok"`；可信的
-/// 原样给。和 `ocr()` 只能问“有没有这段字”是同一条规矩，程序没法把别人写的字拼进 `say` / `push` / `ask`。
+/// 原样给。和 `ocr()` 只能问“有没有这段字”是同一条规矩，程序没法把别人写的字拼进 `say` / `line` / `card` / `ask`。
 /// `value` 是宿主挑好的那份：有结构化结果（structuredContent）用它，没有用给她的那份内容（是 JSON 文字也认得出
 /// `status`）。宿主（桌面端 `DesktopHost::tool`）交给脚本引擎之前调用。
 pub fn program_view(value: &Value, untrusted: bool) -> Value {
@@ -448,7 +448,16 @@ impl StoredRun {
     /// 换成现在的样子；旧的发到游戏聊天去掉（None）。第二项：是不是换过。
     fn upgrade(self) -> (Option<Run>, bool) {
         let (action, changed) = match self.action {
-            StoredAction::Program(program) => (*program, false),
+            // 程序里改了名的函数照对照表改写（ADR 061 第 2 期、ADR 072）：提醒的那三段、排着的、历史都改
+            StoredAction::Program(mut program) => {
+                match crate::upgrade::program_source(&program.source) {
+                    Some(source) => {
+                        program.source = source;
+                        (*program, true)
+                    }
+                    None => (*program, false),
+                }
+            }
             StoredAction::Speak(speak) => (reminder_action(&speak.text, &speak.delivery), true),
             StoredAction::Chat(_) => return (None, true),
         };

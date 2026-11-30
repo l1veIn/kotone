@@ -246,6 +246,7 @@ fn busy(app: &AppHandle) -> bool {
         || super::voice_reply::active()
         || super::voice_ask::is_pending(app)
         || super::agent::has_spoken_asks(app)
+        || crate::foundation::output::ask_player::has_spoken()
 }
 
 async fn watch_idle(app: AppHandle, generation: u64) {

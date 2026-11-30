@@ -349,9 +349,10 @@ pub enum Route {
     CompanionHost,
     /// 后台的事用的命令、文件和浏览器（`kotone-exec`、内置浏览器）。
     Exec,
-    /// 地基的输出（ADR 058 第 2 期合并的“说一句” `say`）：一个名字、一份说明和参数，每个出口还照原来的实现交付——伙伴的
-    /// 经她的内置动作（念出来、`written` 写进聊天），外部 Agent 的经工具服务（受理、排队、`say.delivered` 事件）。ADR 061
-    /// 把它们收进一个说话队列。
+    /// 地基的输出（ADR 061：`say`、`danmaku`、`card`、`game_chat.send`、`game_voice.say`、`ask`、`ask_player` 一个名字一份
+    /// 说明和参数，`kotone_core::catalog::output`）：伙伴的经她的内置动作（念出来、`written` 写进聊天），外部 Agent 的经工具服务
+    /// （`say` 受理、排地基唯一的说话队列、`say.delivered` 事件；`danmaku`、`card` 交给桌面的 `foundation/output`），自动化程序里
+    /// 用 Lua 的简写（[`Capability::lua`]）。
     Output,
     /// 地基·电脑操作的原语（ADR 060：`input.*`、`screen.find` / `screen.ocr` / `screen.color_at`），桌面的
     /// `foundation/computer/` 执行。这一期只经自动化 Lua 的内置函数用（[`Capability::lua`] 列出的 `key`、`click`、`ocr`……
@@ -393,20 +394,9 @@ pub struct Capability {
     pub data_egress: &'static str,
     /// 工具服务的 `_meta`（MCP Apps 的 `ui`）：本体用 `ToolSpec` 登记的才有。
     pub meta: Option<Value>,
-    /// 某个出口自己的说明和参数（[`View`]）：第 2 期合并的 `say` 每个出口还照原来的实现交付、参数不一样，所以各给各的，
-    /// 不把对方的话给另一方。ADR 061 统一 `say` 的参数以后删掉。没写的出口用上面的 `description` / `input`。
-    pub views: Vec<(Exit, View)>,
     /// 自动化 Lua 里它的简写（内置函数名，ADR 060：`key`、`click`……是 `input.*` 的简写）。`exits.automation` 说的是程序里
     /// `tool()` 能不能调它，和这里无关。
     pub lua: Vec<String>,
-}
-
-/// 一个出口看到的说明和参数（[`Capability::views`]）。
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct View {
-    pub description: String,
-    pub input: Value,
 }
 
 impl Capability {
@@ -436,7 +426,6 @@ impl Capability {
             untrusted: false,
             data_egress: "none",
             meta: None,
-            views: Vec::new(),
             lua: Vec::new(),
         }
     }
@@ -445,35 +434,6 @@ impl Capability {
     pub fn lua(mut self, functions: &[&str]) -> Self {
         self.lua = functions.iter().map(|f| f.to_string()).collect();
         self
-    }
-
-    /// 这个出口自己的说明和参数（见 [`Capability::views`]）。
-    pub fn view(mut self, exit: Exit, description: impl Into<String>, input: Value) -> Self {
-        self.views.retain(|(e, _)| *e != exit);
-        self.views.push((
-            exit,
-            View {
-                description: description.into(),
-                input,
-            },
-        ));
-        self
-    }
-
-    /// 这个出口看到的说明（没有单独的就是 `description`）。
-    pub fn description_for(&self, exit: Exit) -> &str {
-        self.views
-            .iter()
-            .find(|(e, _)| *e == exit)
-            .map_or(&self.description, |(_, v)| &v.description)
-    }
-
-    /// 这个出口看到的参数（没有单独的就是 `input`）。
-    pub fn input_for(&self, exit: Exit) -> &Value {
-        self.views
-            .iter()
-            .find(|(e, _)| *e == exit)
-            .map_or(&self.input, |(_, v)| &v.input)
     }
 
     /// 改谁来执行（见 [`Route`]）。
