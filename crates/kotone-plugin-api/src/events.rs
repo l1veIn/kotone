@@ -1,7 +1,7 @@
 //! 插件登记的游戏事件（ADR 036 D4、ADR 038 D3 第 10 条）：插件在 `plugin.toml` 里用 `[[events]]` 登记自己会报的事，
 //! 宿主把开着、关着的插件登记的都并进一份事件目录（[`event_catalog`]）。
 //!
-//! - **只有这一种登记方式**（原则 15）：本体只登记任何游戏都有的 `game.*`（`kotone_core::games::generic_events`），
+//! - **只有这一种登记方式**（原则 15）：本体只登记任何游戏都有的 `game.*`（`kotone_core::catalog::generic_events`），
 //!   游戏专用的事都在插件的清单里；
 //! - 类型以 [`Manifest::event_scope`] 开头：带游戏中心适配器的插件是适配器 id（`lol.<名字>`），没有适配器的插件是
 //!   插件 id（同传的 `interpreter.<名字>`，ADR 043 D11：它不是游戏插件，事件照样给自动化和她用）；不能用通用的
@@ -9,7 +9,7 @@
 //! - 插件只报得出自己登记过的事（宿主照 [`Manifest::declares_event`] 挡掉别的）；
 //! - 插件关着、或某种事要的数据开关关着：目录里还有这种事（保存校验认得，旧的自动化不报废），标着现在为什么不会发生。
 
-use kotone_core::games::{CatalogEntry, EventCatalog, EventSpec, GENERIC_ADAPTER, GENERIC_SCOPE};
+use kotone_core::catalog::{CatalogEntry, EventCatalog, EventSpec, GENERIC_ADAPTER, GENERIC_SCOPE};
 use kotone_core::settings::Settings;
 
 use crate::{valid_id, Manifest};
@@ -103,6 +103,10 @@ pub fn event_catalog<'a>(
                 plugin: Some((m.id.clone(), m.name.clone())),
                 games: m.games.clone(),
                 off: m.event_off(settings, spec),
+                version: kotone_core::catalog::FIRST_VERSION,
+                // 以前外部 Agent 的事件流里没有游戏事件（ADR 057 第 2 期不多给）
+                external: false,
+                triggers: true,
             });
         }
     }

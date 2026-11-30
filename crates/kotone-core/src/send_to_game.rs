@@ -22,9 +22,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::catalog::Caller;
 use crate::inject::{CancelToken, FocusBackend, InjectError, Injector, TargetWindow};
 pub use crate::inject::{ForegroundInfo, SendRoute};
-use crate::input_lock::{InputBusy, InputLock, InputUser, LockError, INPUT_LOCK_WAIT};
+use crate::input_lock::{InputBusy, InputHolder, InputLock, InputUse, LockError, INPUT_LOCK_WAIT};
 use crate::process_log::EventData;
 use crate::profile::{self, ChannelStrategy, GameProfile};
 use crate::settings::Settings;
@@ -58,19 +59,6 @@ const CLIPBOARD_RESTORE_MS: u64 = 100;
 pub const CHANNEL_TEAM: &str = "team";
 pub const CHANNEL_ALL: &str = "all";
 
-/// 谁在发：写进锁的占用者；决定前台不对时拦不拦（[`pick_game`]）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Speaker {
-    /// 语音输入：玩家自己说的话，打进他开始收音的那个窗口。
-    Player,
-    /// 她替玩家发言。
-    Companion,
-    /// 外部 Agent（工具服务、MCP）。
-    Agent,
-    /// 自动化（`chat()`）。
-    Automation,
-}
-
 /// 频道怎么选。`for_game` = 这个频道是在哪个游戏配置里选的（语音输入记的是 (游戏, 频道)）：
 /// 和挑中的游戏不是同一个时退回默认频道。工具传 None：频道 id 跨游戏通用。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,7 +82,9 @@ pub struct ChatRequest {
     pub channel: Option<ChannelPick>,
     /// false = 只打进聊天框、不按发送键（只能一行）。
     pub send: bool,
-    pub speaker: Speaker,
+    /// 谁在发（ADR 057 的调用方）：写进锁的占用者；决定前台不对时拦不拦（[`pick_game`]）。玩家自己（以前的语音输入）
+    /// 打进他开始收音的那个窗口；她、外部 Agent、自动化是“替玩家发言”。
+    pub caller: Caller,
     pub restore: Option<RestoreFocus>,
     /// 这个时间之前一定返回（工具服务：它自己的期限减一点余量）；None = [`DEFAULT_DEADLINE`]。
     pub deadline: Option<Instant>,
@@ -106,12 +96,12 @@ pub struct ChatRequest {
 }
 
 impl ChatRequest {
-    pub fn new(text: impl Into<String>, speaker: Speaker) -> Self {
+    pub fn new(text: impl Into<String>, caller: Caller) -> Self {
         Self {
             text: text.into(),
             channel: None,
             send: true,
-            speaker,
+            caller,
             restore: None,
             deadline: None,
             cancel: CancelToken::default(),
@@ -575,7 +565,7 @@ impl SendToGame for GameChat {
                     return self.send_via_provider(provider.as_ref(), &request, lines, deadline)
                 }
                 // 替玩家发言的：不往插件登记的窗口里按键（客户端里按 Enter 可能点到有焦点的按钮）
-                Some(why) if request.speaker != Speaker::Player => {
+                Some(why) if !request.caller.is_player() => {
                     return Err(ChatFailure::ProviderOff { process, why })
                 }
                 // 玩家自己的语音输入：照旧按键（玩家拍板过“前台是什么窗就往哪发”）
@@ -591,7 +581,7 @@ impl SendToGame for GameChat {
         let _guard = self
             .lock
             .acquire(
-                InputUser::Chat(request.speaker),
+                InputHolder::new(request.caller.clone(), InputUse::Chat),
                 queued + lock_wait,
                 &|| cancel.is_cancelled(),
             )
@@ -616,7 +606,7 @@ impl SendToGame for GameChat {
             strict_front(fg.as_ref(), restored)?;
         }
         let (active, profiles) = self.games(fg.as_ref());
-        let game = pick_game(fg.as_ref(), &profiles, &active, request.speaker)?;
+        let game = pick_game(fg.as_ref(), &profiles, &active, &request.caller)?;
         let (strategy, channel_fell_back) = pick_channel(&game, request.channel.as_ref())?;
         let mut wire = game.for_channel(&strategy);
         if !request.send {
@@ -748,10 +738,10 @@ pub fn pick_game(
     fg: Option<&ForegroundInfo>,
     profiles: &[GameProfile],
     active: &GameProfile,
-    speaker: Speaker,
+    caller: &Caller,
 ) -> Result<GameProfile, ChatFailure> {
     let process = fg.and_then(|f| f.process.as_deref()).unwrap_or("");
-    let on_behalf = speaker != Speaker::Player;
+    let on_behalf = !caller.is_player();
     if on_behalf {
         let fg = fg.ok_or(ChatFailure::NoForeground)?;
         if fg.own_process {

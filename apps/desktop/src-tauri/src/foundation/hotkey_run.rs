@@ -4,9 +4,9 @@
 //!   只看不吞、按了气泡提示（第 2 期主会话定的第 2 条），所以经 `dispatch_runtime_hotkey`（“听”的入场票）到这里。
 //! - 运行自动化、调工具：不用听，“听”没就绪也照样吞、照样按（P4），在 `route_named_hotkey` 里直接到这里。按的时候
 //!   **不问**（绑的时候问过了，D9），但照现在的权限、插件开关再判一次（[`super::hotkey_bind::state`]，规则可能刚改过）。
-//!   运行自动化跑那个已保存的自动化（发起方 `hotkey`）；调工具和自动化程序里的 `tool()` 走同一份（[`super::tool_call`]：
-//!   工具服务的经进程内的工具服务，插件的经 `Caller::Automation`（第三方的也能调），`game_chat.send` 照“替玩家发言”的
-//!   前台规矩（前台要是游戏，`Speaker::Automation`））。调工具的成了弹幕一行
+//!   运行自动化跑那个已保存的自动化（发起方是玩家，`Caller::Player`）；调工具和自动化程序里的 `tool()` 走同一份
+//!   （[`super::tool_call`]：调用方是 `Caller::hotkey()`，照玩家写的自动化的规矩：工具服务的经进程内的工具服务，插件的
+//!   第三方的也能调，`game_chat.send` 照“替玩家发言”的前台规矩，前台要是游戏）。调工具的成了弹幕一行
 //!   工具回的结果、不出声（P2）；运行自动化的成了不出声也不弹（2026-11-27 玩家：播报、弹幕、发到聊天都是程序里的函数，
 //!   要不要通知由程序自己决定），只记下结果。没成都照快捷指令以前的做法说一句原因（原则 21：程序根本没跑起来，它没法自己说）。
 //!   同一条上一次还没做完时再按，这次不做（不排队、不补发，ADR 032）。
@@ -197,7 +197,7 @@ async fn call(app: &AppHandle, binding: &Binding) -> Result<String, String> {
         let args = args.cloned().unwrap_or_default();
         let value = crate::automation::run_saved(
             app,
-            "hotkey",
+            &kotone_core::catalog::Caller::Player,
             id,
             &args,
             kotone_core::automation::now_ms(),

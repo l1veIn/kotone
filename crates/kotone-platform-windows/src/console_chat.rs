@@ -649,9 +649,10 @@ mod tests {
     fn two_statements_through_the_entry_never_swap_the_file() {
         use std::sync::{Arc, Barrier, RwLock};
 
+        use kotone_core::catalog::Caller;
         use kotone_core::inject::{CancelToken, FocusBackend, Injector, SendRoute, TargetWindow};
         use kotone_core::input_lock::InputLock;
-        use kotone_core::send_to_game::{ChatRequest, GameChat, SendToGame, Speaker};
+        use kotone_core::send_to_game::{ChatRequest, GameChat, SendToGame};
         use kotone_core::settings::Settings;
 
         struct DotaInFront;
@@ -714,7 +715,7 @@ mod tests {
         );
         let start = Arc::new(Barrier::new(2));
         let speakers =
-            [("推中", Speaker::Companion), ("撤退", Speaker::Player)].map(|(text, who)| {
+            [("推中", Caller::companion()), ("撤退", Caller::Player)].map(|(text, who)| {
                 let (chat, start) = (chat.clone(), start.clone());
                 std::thread::spawn(move || {
                     start.wait();

@@ -21,7 +21,7 @@ use kotone_core::inject::{CancelToken, InjectError};
 use kotone_core::input_lock::InputLock;
 use kotone_core::send_to_game::{
     ChatFailure, ChatOutcome, ChatProvider, ChatRequest, ChatSend, ChatSent, ChatStop, GameChat,
-    SendRoute, SendToGame, SendToGameSpec, Speaker, StopCode, DEFAULT_DEADLINE,
+    SendRoute, SendToGame, SendToGameSpec, StopCode, DEFAULT_DEADLINE,
 };
 use kotone_plugin_api::Plugin;
 use serde_json::{json, Value};
@@ -168,7 +168,7 @@ pub async fn body_tool(
     tool: &str,
     arguments: &Value,
     caller: &str,
-    speaker: Speaker,
+    who: kotone_core::catalog::Caller,
     deadline: Option<Instant>,
 ) -> Result<kotone_plugin_api::ToolResult, String> {
     match tool {
@@ -181,7 +181,7 @@ pub async fn body_tool(
                 .assistant
                 .companion
                 .auto_send;
-            let mut request = kotone_agent::body::chat_request(arguments, auto_send, speaker)?;
+            let mut request = kotone_agent::body::chat_request(arguments, auto_send, who)?;
             request.deadline = deadline.map(service_deadline);
             send_to_game_chat(app, caller, request)
                 .await
@@ -260,11 +260,11 @@ async fn send_logged(
     from: &str,
     request: ChatRequest,
 ) -> Result<ChatOutcome, ChatFailure> {
-    let speaker = request.speaker;
+    let speaker = request.caller.label();
     let result = send(app, request).await;
     match &result {
         Ok(o) => kotone_core::log::log(&format!(
-            "game_chat: {from} {speaker:?} route={} game={} channel={} lines={}/{} stopped={:?}",
+            "game_chat: {from} {speaker} route={} game={} channel={} lines={}/{} stopped={:?}",
             o.route.as_str(),
             o.game,
             o.channel,
@@ -273,7 +273,7 @@ async fn send_logged(
             o.stopped.as_ref().map(ChatFailure::code)
         )),
         Err(failure) => kotone_core::log::log(&format!(
-            "game_chat: {from} {speaker:?} not sent ({})",
+            "game_chat: {from} {speaker} not sent ({})",
             failure.code()
         )),
     }

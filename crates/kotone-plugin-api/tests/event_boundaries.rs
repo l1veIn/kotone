@@ -102,7 +102,7 @@ fn plugin_event_names_never_appear_in_the_body() {
         found
     );
     // 本体自己只登记通用的 game.*
-    assert!(kotone_core::games::generic_events()
+    assert!(kotone_core::catalog::generic_events()
         .iter()
         .all(|e| e.kind.starts_with("game.")));
 }

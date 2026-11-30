@@ -6,6 +6,7 @@ use crate::companion::{assistant, key_request, speech_screen, voice_ask, voice_r
 use crate::foundation::hearing::app_audio as voice_listen;
 use crate::foundation::{computer_use, game_chat};
 use crate::plugins::plugins;
+use kotone_core::catalog::Caller;
 
 pub(super) struct DesktopBuiltins {
     pub(super) app: AppHandle,
@@ -108,7 +109,7 @@ impl BuiltinHost for DesktopBuiltins {
         tool: &str,
         arguments: &Value,
     ) -> Result<kotone_plugin_api::ToolResult, String> {
-        plugins::call(&self.app, tool, arguments, plugins::Caller::Her).await
+        plugins::call(&self.app, tool, arguments, Caller::companion()).await
     }
 
     /// 本体用 ToolSpec 登记的工具（ADR 039 D2：`game_chat.send`）：执行记录记在这段对话下；
@@ -123,7 +124,7 @@ impl BuiltinHost for DesktopBuiltins {
             tool,
             arguments,
             &self.session,
-            kotone_core::send_to_game::Speaker::Companion,
+            Caller::companion(),
             None,
         )
         .await
@@ -241,7 +242,8 @@ impl BuiltinHost for DesktopBuiltins {
     ) -> Result<Value, String> {
         crate::automation::schedule_reminder(
             &self.app,
-            &self.session,
+            &Caller::companion(),
+            Some(&self.session),
             text,
             delivery,
             delay_seconds,

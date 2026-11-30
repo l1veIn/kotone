@@ -294,6 +294,9 @@ pub fn run() {
             app.manage(companion::agent::AgentRuntime::open());
             // 上次退出时还压着、没记进对话的自动卡片：空下来接着记（ADR 039 D3）
             companion::agent::resume_held_cards(app.handle());
+            // 事件总线（ADR 057）：插件发事件以前装上事件目录、接上订阅方（界面出口、自动化的触发）
+            foundation::bus::start(app.handle());
+            automation::start_triggers(app.handle());
             // 插件（ADR 038）：各自开后台循环（英雄联盟：客户端开着时盯对局阶段，进加载界面先查这局的战绩）
             plugins::plugins::init(app.handle());
             // 琴音原来的名字和头像记进她的角色卡（只做一次）。
@@ -304,9 +307,9 @@ pub fn run() {
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 companion::fillers::refresh(&fillers_app);
             });
-            // 对局复盘：订阅游戏中心的“一局结束了”就整理（agent.matchRecap，默认开）。
+            // 对局复盘：订阅总线上的“一局结束了”就整理（agent.matchRecap，默认开）。
             plugins::game_library::recap::start(app.handle());
-            // 游戏中心（ADR 036）：看进程和前台窗口，合成游戏状态、发游戏事件、按事件运行自动化。
+            // 游戏中心（ADR 036）：看进程和前台窗口，合成游戏状态，把游戏事件发到总线上。
             plugins::game_library::games::start(app.handle());
             // 只在游戏里管用的热键（ADR 054）：看最前面是不是认得的游戏
             foundation::hotkey_gate::start();

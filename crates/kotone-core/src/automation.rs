@@ -23,8 +23,9 @@ use std::{
 
 use serde_json::{Map, Value};
 
+use crate::bus::Event;
 use crate::cancel::CancellationToken;
-use crate::games::GameEvent;
+use crate::catalog::Caller;
 use crate::reminders::{
     validate_content, DeliveryKind, LegacyReminderStore, Reminder, ReminderIntent, ReminderStatus,
     MISSED_GRACE_MS,
@@ -32,7 +33,7 @@ use crate::reminders::{
 
 pub use crate::reminders::now_ms;
 
-/// 从 0.1.x `reminders.json` 导入的提醒，执行记录的会话 ID 带这个前缀（只是标记来源）。
+/// 从 0.1.x `reminders.json` 导入的提醒，执行记录的对话（[`Run::conversation`]）带这个前缀（只是标记来源）。
 const IMPORTED_REMINDER_SESSION_PREFIX: &str = "legacy-reminder-";
 
 /// 同时运行、绑了游戏窗口的执行上限（ADR 045 D5）；不用窗口的（提醒、只说话的）不占名额。
@@ -146,10 +147,10 @@ pub struct ProgramAction {
     /// 绑定的游戏窗口：程序里用到游戏窗口（[`library::ProgramUses`]）才有；None = 不看前台、不占名额（ADR 045 D4）。
     #[serde(default)]
     pub target: Option<RunTarget>,
-    /// 触发它的游戏事件（按事件触发的才有，ADR 045 D8）：`ask()` 交给她时附上；对外只露 `type` 和 `game`。
-    /// rc.13 读到这个字段会忽略。
+    /// 触发它的事件（按事件触发的才有，ADR 045 D8）：`ask()` 交给她时附上；对外只露 `type` 和 `game`。
+    /// rc.13 读到这个字段会忽略；ADR 057 以前存的（`source` 是一串字）照样读得进来。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub event: Option<GameEvent>,
+    pub event: Option<Event>,
 }
 
 impl ProgramAction {
@@ -179,8 +180,7 @@ impl ProgramAction {
             .filter_map(|(name, value)| {
                 let text = value.as_str().filter(|s| !s.trim().is_empty())?;
                 let from_event = event
-                    .data
-                    .iter()
+                    .fields()
                     .any(|(k, v)| (k == name || library::snake(k) == *name) && v == value);
                 from_event.then_some((name.as_str(), text))
             })
@@ -283,11 +283,14 @@ pub struct ProgramReport {
 
 /// 一次执行（执行记录）。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "RunWire")]
 pub struct Run {
     pub id: String,
-    /// 谁发起的（助手会话、陪玩、工具等）。
-    pub session_id: String,
+    /// 谁发起的（玩家、伙伴、外部 Agent，或者地基到点 / 事件来了启动的，ADR 057；以前是 `sessionId` 一串字）。
+    pub caller: Caller,
+    /// 她发起的：是哪段对话 / 哪次请求（旧助手的提醒视图 [`Reminder::session_id`] 带回这个）；别人发起的为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
     pub action: RunAction,
     pub created_at_ms: u64,
     pub due_at_ms: u64,
@@ -303,12 +306,79 @@ pub struct Run {
     pub report: Option<ProgramReport>,
 }
 
-/// 存盘时的执行记录：和 [`Run`] 一样，只是动作还可能是旧写法。
+/// 谁发起的、哪段对话：现在写 `caller` 和 `conversation`，ADR 057 以前只有一串 `sessionId`
+/// （[`Caller::from_legacy_session`]；认成伙伴的，那串字就是她的对话）。
+fn origin_of(
+    caller: Option<Caller>,
+    conversation: Option<String>,
+    session_id: Option<String>,
+) -> (Caller, Option<String>) {
+    match caller {
+        Some(caller) => (caller, conversation),
+        None => {
+            let session = session_id.unwrap_or_default();
+            let caller = Caller::from_legacy_session(&session);
+            let conversation = matches!(caller, Caller::Companion { .. }).then_some(session);
+            (caller, conversation)
+        }
+    }
+}
+
+/// 读进来的执行记录：发起方可能还是旧的 `sessionId`。
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RunWire {
+    id: String,
+    #[serde(default)]
+    caller: Option<Caller>,
+    #[serde(default)]
+    conversation: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
+    action: RunAction,
+    created_at_ms: u64,
+    due_at_ms: u64,
+    status: RunStatus,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    started_at_ms: Option<u64>,
+    #[serde(default)]
+    finished_at_ms: Option<u64>,
+    #[serde(default)]
+    report: Option<ProgramReport>,
+}
+
+impl From<RunWire> for Run {
+    fn from(w: RunWire) -> Self {
+        let (caller, conversation) = origin_of(w.caller, w.conversation, w.session_id);
+        Self {
+            id: w.id,
+            caller,
+            conversation,
+            action: w.action,
+            created_at_ms: w.created_at_ms,
+            due_at_ms: w.due_at_ms,
+            status: w.status,
+            message: w.message,
+            started_at_ms: w.started_at_ms,
+            finished_at_ms: w.finished_at_ms,
+            report: w.report,
+        }
+    }
+}
+
+/// 存盘时的执行记录：和 [`Run`] 一样，只是动作还可能是旧写法、发起方还可能是旧的 `sessionId`。
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredRun {
     id: String,
-    session_id: String,
+    #[serde(default)]
+    caller: Option<Caller>,
+    #[serde(default)]
+    conversation: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
     action: StoredAction,
     created_at_ms: u64,
     due_at_ms: u64,
@@ -331,9 +401,11 @@ impl StoredRun {
             StoredAction::Speak(speak) => (reminder_action(&speak.text, &speak.delivery), true),
             StoredAction::Chat(_) => return (None, true),
         };
+        let (caller, conversation) = origin_of(self.caller, self.conversation, self.session_id);
         let run = Run {
             id: self.id,
-            session_id: self.session_id,
+            caller,
+            conversation,
             action: RunAction::Program(action),
             created_at_ms: self.created_at_ms,
             due_at_ms: self.due_at_ms,
@@ -384,7 +456,10 @@ impl Run {
         let (text, delivery) = self.reminder_parts()?;
         Some(Reminder {
             id: self.id.clone(),
-            session_id: self.session_id.clone(),
+            session_id: self
+                .conversation
+                .clone()
+                .unwrap_or_else(|| self.caller.label()),
             text: text.to_string(),
             delivery,
             created_at_ms: self.created_at_ms,
@@ -626,7 +701,12 @@ impl AutomationScheduler {
             }
             next.runs.push(Run {
                 id: reminder.id,
-                session_id: format!("{IMPORTED_REMINDER_SESSION_PREFIX}{}", reminder.session_id),
+                // 0.1.x 的提醒都是她（旧助手）记下的
+                caller: Caller::companion(),
+                conversation: Some(format!(
+                    "{IMPORTED_REMINDER_SESSION_PREFIX}{}",
+                    reminder.session_id
+                )),
                 action: RunAction::Program(reminder_action(&reminder.text, &reminder.delivery)),
                 created_at_ms: reminder.created_at_ms,
                 due_at_ms: reminder.due_at_ms,
@@ -729,16 +809,17 @@ impl AutomationScheduler {
     }
 
     /// 整批验证、整批落盘；调用方可在 CancellationToken::run_if_active 中调用。
-    /// 每条都是一段提醒的程序（不绑窗口），返回的仍是提醒视图。
+    /// 每条都是一段提醒的程序（不绑窗口），返回的仍是提醒视图。旧助手（她）的一次请求记下的：发起方是伙伴，
+    /// `conversation` 是那次请求的会话 id（提醒视图带回它）。
     pub fn schedule_batch(
         &self,
-        session_id: &str,
+        conversation: &str,
         received_at_ms: u64,
         intents: &[ReminderIntent],
     ) -> Result<Vec<Reminder>, String> {
         let added = self
             .shutdown
-            .run_if_active(|| self.schedule_active_batch(session_id, received_at_ms, intents))
+            .run_if_active(|| self.schedule_active_batch(conversation, received_at_ms, intents))
             .ok_or_else(|| "提醒队列已关闭".to_string())??;
         if !added.is_empty() {
             self.notify_changed();
@@ -748,7 +829,7 @@ impl AutomationScheduler {
 
     fn schedule_active_batch(
         &self,
-        session_id: &str,
+        conversation: &str,
         received_at_ms: u64,
         intents: &[ReminderIntent],
     ) -> Result<Vec<Reminder>, String> {
@@ -774,7 +855,8 @@ impl AutomationScheduler {
                 .ok_or("提醒时间超出范围")?;
             let run = Run {
                 id: next.allocate_id()?,
-                session_id: session_id.into(),
+                caller: Caller::companion(),
+                conversation: Some(conversation.to_string()),
                 action: RunAction::Program(reminder_action(&intent.text, &intent.delivery)),
                 created_at_ms: created,
                 due_at_ms: due,
@@ -795,22 +877,39 @@ impl AutomationScheduler {
 
     /// 安排一条提醒（“晚一会儿开始、只说一句”的程序，不绑窗口，ADR 045 D3）。`due_at_ms` 不晚于现在就
     /// 立即启动（同 [`AutomationScheduler::schedule_program`]）。
+    /// `conversation`：她发起的是哪段对话（别人发起的为 None）。
     pub fn schedule_reminder(
         &self,
-        session_id: &str,
+        caller: &Caller,
+        conversation: Option<&str>,
         text: &str,
         delivery: &[DeliveryKind],
         due_at_ms: u64,
     ) -> Result<Run, String> {
         validate_content(text, delivery)?;
-        self.schedule_program(session_id, reminder_action(text, delivery), due_at_ms)
+        self.schedule_program_from(
+            caller,
+            conversation,
+            reminder_action(text, delivery),
+            due_at_ms,
+        )
     }
 
     /// 安排一次程序执行。`due_at_ms` 不晚于现在就立即启动：绑窗口的名额已满、执行器不可用或宿主拒绝
     /// 启动时返回错误且**不留记录**；晚于现在则存为等待中。
     pub fn schedule_program(
         &self,
-        session_id: &str,
+        caller: &Caller,
+        action: ProgramAction,
+        due_at_ms: u64,
+    ) -> Result<Run, String> {
+        self.schedule_program_from(caller, None, action, due_at_ms)
+    }
+
+    fn schedule_program_from(
+        &self,
+        caller: &Caller,
+        conversation: Option<&str>,
         mut action: ProgramAction,
         due_at_ms: u64,
     ) -> Result<Run, String> {
@@ -820,7 +919,7 @@ impl AutomationScheduler {
         if let Some(event) = &mut action.event {
             let size = serde_json::to_vec(&*event).map_or(usize::MAX, |b| b.len());
             if size > MAX_EVENT_BYTES {
-                event.data.clear();
+                event.data = Value::Object(Map::new());
             }
         }
         let now = now_ms();
@@ -851,7 +950,8 @@ impl AutomationScheduler {
                 let mut next = state.stored.clone();
                 let run = Run {
                     id: next.allocate_id()?,
-                    session_id: session_id.into(),
+                    caller: caller.clone(),
+                    conversation: conversation.map(str::to_string),
                     action: RunAction::Program(action),
                     created_at_ms: now,
                     due_at_ms: if immediate { now } else { due_at_ms },
@@ -1114,6 +1214,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8], what: &str) -> Result<(), 
 
 pub mod cron;
 pub mod library;
+pub mod triggers;
 
 #[cfg(test)]
 mod tests;

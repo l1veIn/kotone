@@ -11,7 +11,9 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
 use serde_json::{Map, Value};
 
 use super::{now_ms, reminder_source, write_atomic, SpeakAction, MAX_NAME_CHARS, MAX_SOURCE_CHARS};
-use crate::games::{validate_trigger, EventCatalog, EventTrigger, GameEvent};
+use crate::automation::triggers::{validate_trigger, EventTrigger};
+use crate::bus::Event;
+use crate::catalog::EventCatalog;
 use crate::reminders::{validate_content, DeliveryKind};
 
 pub const MAX_AUTOMATIONS: usize = 200;
@@ -250,6 +252,20 @@ pub enum CreatedBy {
     User,
     Companion,
     Agent,
+}
+
+impl CreatedBy {
+    /// 在调用方里算谁写的（ADR 057）：外部 Agent 还分不出是哪一个，记成工具服务。
+    pub fn author(self) -> crate::catalog::Author {
+        use crate::catalog::{Author, TOOL_SERVICE};
+        match self {
+            Self::User => Author::Player,
+            Self::Companion => Author::Companion,
+            Self::Agent => Author::ExternalAgent {
+                name: TOOL_SERVICE.into(),
+            },
+        }
+    }
 }
 
 /// 定时（类似 crontab，本地时间）：到点用 `args` 运行一次。
@@ -586,13 +602,12 @@ pub(crate) fn snake(name: &str) -> String {
 
 /// 游戏事件触发时的入参（ADR 036 D6，事件是函数的输入）：和事件 `data` 字段同名的参数自动填上
 /// （camelCase 字段对 snake_case 参数）。[`super::ProgramAction::check_ask`] 按同一个规矩认“从事件填进来的值”。
-pub fn event_args(params: &[ParamSpec], event: &GameEvent) -> Map<String, Value> {
+pub fn event_args(params: &[ParamSpec], event: &Event) -> Map<String, Value> {
     params
         .iter()
         .filter_map(|p| {
             event
-                .data
-                .iter()
+                .fields()
                 .find(|(k, _)| **k == p.name || snake(k) == p.name)
                 .map(|(_, v)| (p.name.clone(), v.clone()))
         })
@@ -1080,7 +1095,7 @@ pub fn templates() -> Vec<Template> {
                 game: Some("zzz".into()),
                 matches: Map::new(),
                 for_seconds: 0,
-                mode: crate::games::RunMode::Single,
+                mode: crate::automation::triggers::RunMode::Single,
                 once_per_match: false,
                 cooldown_seconds: 0,
                 enabled: true,
@@ -2500,8 +2515,8 @@ end
         .unwrap();
         let mut catalog = EventCatalog::generic();
         catalog
-            .add(crate::games::CatalogEntry {
-                spec: crate::games::EventSpec {
+            .add(crate::catalog::CatalogEntry {
+                spec: crate::catalog::EventSpec {
                     kind: "demo.finished".into(),
                     label: "跑完了".into(),
                     data: [("rank".to_string(), String::new())].into_iter().collect(),
@@ -2513,6 +2528,9 @@ end
                 games: vec!["demo".into()],
                 // 插件关着：照样装（事不来就不触发）
                 off: Some("示例插件关着".into()),
+                version: crate::catalog::FIRST_VERSION,
+                external: true,
+                triggers: true,
             })
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -2704,8 +2722,8 @@ end"
             ("run_failed", "一条龙出错了"),
         ] {
             events
-                .add(crate::games::CatalogEntry {
-                    spec: crate::games::EventSpec {
+                .add(crate::catalog::CatalogEntry {
+                    spec: crate::catalog::EventSpec {
                         kind: format!("{ONEDRAGON_PRESET}.{name}"),
                         label: label.into(),
                         data: [("to".to_string(), "现在的状态".to_string())].into(),
@@ -2716,6 +2734,9 @@ end"
                     plugin: Some((ONEDRAGON_PRESET.into(), ONEDRAGON_PRESET.into())),
                     games: vec!["zzz".into()],
                     off: None,
+                    version: crate::catalog::FIRST_VERSION,
+                    external: true,
+                    triggers: true,
                 })
                 .unwrap();
         }
@@ -2736,22 +2757,20 @@ end"
             assert_eq!(t.on.is_some(), t.preset.is_some(), "{}", t.id);
             if let Some(on) = &draft.on {
                 assert!(on.enabled, "选了模板就是要它：触发开着");
-                let event = GameEvent {
-                    id: "e".into(),
-                    kind: on.event[1].clone(),
-                    game: "zzz".into(),
-                    match_id: String::new(),
-                    time: 0,
-                    game_time: None,
-                    source: "third-party/zzz-onedragon".into(),
-                    data: [
+                let event = Event::new(
+                    on.event[1].clone(),
+                    crate::catalog::Caller::plugin(ONEDRAGON_PRESET),
+                )
+                .in_game("zzz")
+                .with_data(
+                    [
                         ("from".to_string(), json!("running")),
                         ("to".to_string(), json!("failed")),
                     ]
                     .into_iter()
                     .collect(),
-                };
-                assert!(crate::games::trigger_matches(on, &event));
+                );
+                assert!(crate::automation::triggers::trigger_matches(on, &event));
                 let args = event_args(&draft.params, &event);
                 assert_eq!(args["to"], "failed", "事件的 to 填进参数");
                 validate_args(&draft.params, &args).unwrap();
@@ -2771,7 +2790,7 @@ end"
             spec(json!({"name": "team", "type": "text"})),
             spec(json!({"name": "other", "type": "text", "default": "x"})),
         ];
-        let event: GameEvent = serde_json::from_value(json!({
+        let event: Event = serde_json::from_value(json!({
             "id": "e", "type": "demo.ace", "game": "demo", "time": 1, "source": "x",
             "data": {"killerName": "某人", "team": "enemy", "extra": 1}
         }))
@@ -3029,8 +3048,8 @@ end"
     fn death_catalog() -> EventCatalog {
         let mut catalog = EventCatalog::generic();
         catalog
-            .add(crate::games::CatalogEntry {
-                spec: crate::games::EventSpec {
+            .add(crate::catalog::CatalogEntry {
+                spec: crate::catalog::EventSpec {
                     kind: "demo.death".into(),
                     label: "有英雄阵亡".into(),
                     data: ["team", "champion", "alliesAlive", "meAlive"]
@@ -3044,6 +3063,9 @@ end"
                 plugin: Some(("demo".into(), "示例".into())),
                 games: vec!["demo".into()],
                 off: None,
+                version: crate::catalog::FIRST_VERSION,
+                external: true,
+                triggers: true,
             })
             .unwrap();
         catalog

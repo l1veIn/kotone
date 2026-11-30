@@ -1,26 +1,25 @@
-//! 游戏中心（ADR 036 D5）：把各适配器看到的合成一份状态，变化时发事件，分给关心的地方。
+//! 游戏中心（ADR 036 D5）：把各适配器看到的合成一份状态，变化时把事件发到总线上（ADR 057，`kotone_core::bus`）。
 //!
-//! - 适配器：`generic`（这里：每 2 秒看一次进程和前台窗口，所有有进程名的游戏配置都有）；
-//!   `lol`（`lol.rs`：英雄联盟客户端开着时由它报阶段和局内的事，见 [`claim`]）。
-//! - 分发：界面（`kotone://game`）；Rust 内部订阅（[`subscribe`]，对局复盘用）；自动化的 `on`；
-//!   游戏一启动就把当前游戏配置切过去（D7，热词跟着变）。
-//! - 第三方插件的事（ADR 047 D5，[`push_third_party`]）：**只交给自动化**，不进最近几件事（她看的 `game.state`）、
-//!   不进内部订阅（对局复盘会交给她）、不发给界面；游戏没开也收。
-//! - 纯逻辑（状态机、匹配、`for` / 每局次数 / 冷却）在 `kotone_core::games`，这里只管读进程和分发。
+//! - 适配器：`generic`（这里：每 2 秒看一次进程和前台窗口，所有有进程名的游戏配置都有，事件算游戏库发的）；
+//!   `lol`（`lol.rs`：英雄联盟客户端开着时由它报阶段和局内的事，见 [`claim`]，事件算英雄联盟插件发的）。
+//! - 发：只有 [`dispatch`] 一个口子 → `bus::publish`。谁要谁订阅：自动化的 `on`（`automation::on_event`）、界面
+//!   （`foundation::bus`）、对局复盘（`recap.rs`）。**游戏一启动就把当前游戏配置切过去**（D7，热词跟着变）在发之前
+//!   同步做完（ADR 057“风险·顺序”：触发的自动化看到的已经是切好的配置；ADR 069 再改）。
+//! - 第三方插件的事（ADR 047 D5，`remote_plugins::RemoteHost::game_event`）也直接发到总线上；不进最近几件事
+//!   （她看的 `game.state`），只带上这一局的编号（[`match_of`]）。
+//! - 纯逻辑（状态机）在 `kotone_core::games`，事件触发在 `kotone_core::automation::triggers`，这里只管读进程和发。
 
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use kotone_core::automation::library::Automation;
-use kotone_core::games::{
-    Armed, EventCatalog, Fire, GameEvent, GameState, Hub, Observation, Phase, Triggers,
-};
+use kotone_core::bus::{self, Event};
+use kotone_core::catalog::{Caller, EventCatalog};
+use kotone_core::games::{dispatch_on, GameState, Hub, Observation, Phase, GAME_LIBRARY};
 use kotone_core::log;
 use kotone_core::profile;
 use serde_json::{Map, Value};
-use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::broadcast;
+use tauri::{AppHandle, Manager};
 
 /// 进程和前台窗口多久看一次。
 const POLL: Duration = Duration::from_secs(2);
@@ -28,7 +27,6 @@ const POLL: Duration = Duration::from_secs(2);
 #[derive(Default)]
 struct Inner {
     hub: Hub,
-    triggers: Triggers,
     /// 由专门的适配器报阶段的游戏（英雄联盟客户端开着时）：进程那一路不管它。
     claimed: HashSet<String>,
 }
@@ -38,18 +36,8 @@ fn inner() -> &'static Mutex<Inner> {
     INNER.get_or_init(Default::default)
 }
 
-fn channel() -> &'static broadcast::Sender<GameEvent> {
-    static TX: OnceLock<broadcast::Sender<GameEvent>> = OnceLock::new();
-    TX.get_or_init(|| broadcast::channel(256).0)
-}
-
 fn now_ms() -> u64 {
     kotone_ai::agent::now_ms()
-}
-
-/// Rust 内部订阅游戏事件（只收订阅以后的）。
-pub fn subscribe() -> broadcast::Receiver<GameEvent> {
-    channel().subscribe()
 }
 
 /// 现在在跑的游戏。
@@ -58,8 +46,13 @@ pub fn states() -> Vec<GameState> {
 }
 
 /// 这个游戏最近的事（旧的在前）。
-pub fn recent(game: &str, limit: usize) -> Vec<GameEvent> {
+pub fn recent(game: &str, limit: usize) -> Vec<Event> {
     inner().lock().unwrap().hub.recent(game, limit)
+}
+
+/// 这个游戏这一局的编号（不在跑、不在一局里为空）。
+pub fn match_of(game: &str) -> String {
+    inner().lock().unwrap().hub.match_of(game)
 }
 
 /// 专门的适配器接手 / 放手这个游戏的阶段。放手前它自己先报一次 `Stopped`。
@@ -72,9 +65,13 @@ pub fn claim(game: &str, claimed: bool) {
     }
 }
 
-/// 适配器报一个游戏这一轮的样子。
-pub fn observe(app: &AppHandle, game: &str, seen: Observation) {
-    let events = inner().lock().unwrap().hub.observe(game, seen, now_ms());
+/// 适配器报一个游戏这一轮的样子（`source` 是报它的插件）。
+pub fn observe(app: &AppHandle, game: &str, seen: Observation, source: &Caller) {
+    let events = inner()
+        .lock()
+        .unwrap()
+        .hub
+        .observe(game, seen, source, now_ms());
     dispatch(app, events);
 }
 
@@ -83,7 +80,7 @@ pub fn push(
     app: &AppHandle,
     game: &str,
     kind: &str,
-    source: &str,
+    source: &Caller,
     data: Map<String, Value>,
     game_time: Option<f64>,
 ) {
@@ -95,99 +92,29 @@ pub fn push(
     dispatch(app, event.into_iter().collect());
 }
 
-/// 按游戏事件触发的执行要叫她一次（程序里的 `ask()`，ADR 045 D2）：这一局这个自动化在这个游戏上还没到
-/// [`kotone_core::games::ASKS_PER_MATCH`] 次就记一次、返回 true；到了返回 false（这次不交给她）。和触发次数同处清零
-/// （一局结束、游戏退出）。手动、热键、定时运行的不走这里（不限）。
-pub fn take_ask(automation: &str, game: &str) -> bool {
-    inner()
-        .lock()
-        .unwrap()
-        .triggers
-        .take_ask(automation, game, kotone_core::games::ASKS_PER_MATCH)
+/// 游戏中心发事件的唯一口子（ADR 057，`kotone_core::games::dispatch_on`）：写日志；`game.started` 先同步切游戏配置；
+/// 再发到总线上。
+fn dispatch(app: &AppHandle, events: Vec<Event>) {
+    dispatch_on(bus::global(), events, |game| switch_profile(app, game));
 }
 
-/// 有事件触发的自动化。每局叫她几次看程序里的 `ask()`（[`take_ask`]）。
-fn armed(automations: &[Automation]) -> Vec<Armed<'_>> {
-    automations
-        .iter()
-        .filter_map(|a| {
-            let trigger = a.on.as_ref()?;
-            Some(Armed { id: &a.id, trigger })
-        })
-        .collect()
-}
-
-fn dispatch(app: &AppHandle, events: Vec<GameEvent>) {
-    if events.is_empty() {
-        return;
-    }
-    let now = now_ms();
-    let automations = crate::automation::saved_list(app);
-    let fires: Vec<Fire> = {
-        let armed = armed(&automations);
-        let mut inner = inner().lock().unwrap();
-        events
-            .iter()
-            .flat_map(|e| inner.triggers.on_event(&armed, e, now))
-            .collect()
-    };
-    for event in &events {
-        log::log(&format!(
-            "game: {} {} {}",
-            event.game,
-            event.kind,
-            Value::Object(event.data.clone())
-        ));
-        let _ = app.emit("kotone://game", event);
-        let _ = channel().send(event.clone());
-        if event.kind == "game.started" {
-            switch_profile(app, &event.game);
-        }
-    }
-    run(app, fires);
-}
-
-/// 第三方插件的一件事（ADR 047 D5，`remote_plugins::RemoteHost::game_event` 核对过是它清单里登记的）：只交给自动化的
-/// “当……的时候”。不记进最近几件事（她看的 `game.state` 从那里取）、不发给 Rust 内部订阅（对局复盘）和界面、不推送；
-/// 要推、要她说由玩家的程序决定（`push()`、`ask()`）。`game` 为空 = 这个插件不挂在哪个游戏上。
-pub fn push_third_party(
-    app: &AppHandle,
-    game: &str,
-    kind: &str,
-    source: &str,
-    data: Map<String, Value>,
-) {
-    let now = now_ms();
-    let event = inner()
-        .lock()
-        .unwrap()
-        .hub
-        .outside_event(game, kind, source, data, now);
+/// 第三方插件的一件事（ADR 047 D5，`remote_plugins::RemoteHost::game_event` 核对过是它清单里登记的）：发到总线上，
+/// 来源是这个插件；不记进最近几件事（她看的 `game.state` 从那里取）。在跑的游戏带上这一局的编号。`game` 为空 = 这个
+/// 插件不挂在哪个游戏上。
+pub fn publish_third_party(plugin: &str, game: &str, kind: &str, data: Map<String, Value>) {
+    let event = Event::new(kind, Caller::plugin(plugin))
+        .in_game(game)
+        .in_match(match_of(game))
+        .at(now_ms())
+        .with_data(data);
     log::log(&format!(
         "game: 第三方 {} {} {}",
-        if event.game.is_empty() {
-            "-"
-        } else {
-            &event.game
-        },
+        if game.is_empty() { "-" } else { game },
         event.kind,
-        Value::Object(event.data.clone())
+        event.data
     ));
-    let automations = crate::automation::saved_list(app);
-    let fires: Vec<Fire> = {
-        let armed = armed(&automations);
-        inner()
-            .lock()
-            .unwrap()
-            .triggers
-            .on_event(&armed, &event, now)
-    };
-    run(app, fires);
-}
-
-fn run(app: &AppHandle, fires: Vec<Fire>) {
-    for fire in fires {
-        crate::automation::run_on_event(app, &fire);
+    if let Err(e) = bus::publish(event) {
+        log::log(&format!("game: 没发到总线上：{e}"));
     }
 }
 
@@ -212,7 +139,7 @@ fn switch_profile(app: &AppHandle, game: &str) {
     }
 }
 
-/// 启动时：开始看进程和前台窗口（`generic` 适配器），以及 `for` 的计时。
+/// 启动时：开始看进程和前台窗口（`generic` 适配器）。`for` 的计时在自动化的触发那边（`automation::on_event`）。
 pub fn start(app: &AppHandle) {
     let app = app.clone();
     let _ = std::thread::Builder::new()
@@ -233,6 +160,7 @@ fn poll(app: &AppHandle) {
         .filter(|g| !g.process_names.is_empty())
         .collect();
     let claimed = inner().lock().unwrap().claimed.clone();
+    let process = Caller::plugin(GAME_LIBRARY);
     for game in &games {
         if claimed.contains(&game.id) {
             continue;
@@ -249,6 +177,7 @@ fn poll(app: &AppHandle) {
                 source: "process".into(),
                 ..Observation::default()
             },
+            &process,
         );
     }
     let foreground = kotone_platform_windows::inject::foreground_process_name().and_then(|name| {
@@ -257,19 +186,12 @@ fn poll(app: &AppHandle) {
             .find(|g| profile::matches_process(g, &name))
             .map(|g| g.id.clone())
     });
-    let now = now_ms();
     let events = inner()
         .lock()
         .unwrap()
         .hub
-        .focus(foreground.as_deref(), now);
+        .focus(foreground.as_deref(), now_ms());
     dispatch(app, events);
-    let automations = crate::automation::saved_list(app);
-    let fires = {
-        let armed = armed(&automations);
-        inner().lock().unwrap().triggers.tick(&armed, now)
-    };
-    run(app, fires);
 }
 
 /// 合并后的事件目录（ADR 036 D4、D5：一处合并）：本体的 `game.*`，加上每个插件 `[[events]]` 登记的。
@@ -310,16 +232,17 @@ fn mark_third_party(summary: &mut Value) {
 
 /// 给她看的最近几件事（`game.state`）：不列切进切出窗口；登记为不给她看的字段去掉（语音输入发出去的那句话只经
 /// 推送给她的说明交给她，玩家关得掉，ADR 043 D10）。自动化拿到的是事件本身，不经过这里。
-fn recent_for_her(events: Vec<GameEvent>, catalog: &EventCatalog, now: u64) -> Vec<Value> {
+fn recent_for_her(events: Vec<Event>, catalog: &EventCatalog, now: u64) -> Vec<Value> {
     events
         .into_iter()
         .filter(|e| e.kind != "game.focused" && e.kind != "game.unfocused")
         .map(|e| {
+            let data = e.data.as_object().cloned().unwrap_or_default();
             serde_json::json!({
                 "type": e.kind,
-                "secondsAgo": now.saturating_sub(e.time) / 1000,
+                "secondsAgo": now.saturating_sub(e.time_ms) / 1000,
                 "gameTime": e.game_time,
-                "data": catalog.data_for_her(&e.kind, &e.data),
+                "data": catalog.data_for_her(&e.kind, &data),
             })
         })
         .collect()
@@ -370,6 +293,8 @@ pub fn game_state(app: AppHandle) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kotone_core::automation::triggers::{Armed, EventTrigger, Triggers};
+    use kotone_core::bus::{Bus, Filter};
     use kotone_core::settings::Settings;
 
     /// 插件重构第 7 步：事件目录 = 本体的 `game.*` + 内置插件 `[[events]]` 登记的；两个插件不登记同一种事；
@@ -427,7 +352,8 @@ mod tests {
         assert!(!summary.to_string().contains(lol_kind.as_str()));
     }
 
-    /// ADR 047 D5：第三方插件的事只交给自动化：不进她看的最近几件事（`game.state`），自动化照样触发、拿到整份数据。
+    /// ADR 047 D5、ADR 057：第三方插件的事发到总线上：不进她看的最近几件事（`game.state`），自动化照样触发、拿到整份数据，
+    /// 来源是那个插件。
     #[test]
     fn third_party_events_reach_automations_but_not_her() {
         let mut hub = Hub::default();
@@ -437,25 +363,24 @@ mod tests {
                 phase: Phase::Running,
                 ..Observation::default()
             },
+            &Caller::plugin(GAME_LIBRARY),
             0,
         );
         let mut data = Map::new();
         data.insert("to".into(), Value::from("success"));
         data.insert("lastStatus".into(), Value::from("全部完成"));
-        let event = hub.outside_event(
-            "zzz",
-            "zzz-od.run_finished",
-            "third-party/zzz-od",
-            data,
-            1_000,
-        );
+        let event = Event::new("zzz-od.run_finished", Caller::plugin("zzz-od"))
+            .in_game("zzz")
+            .in_match(hub.match_of("zzz"))
+            .at(1_000)
+            .with_data(data);
         let catalog = event_catalog(&Settings::default());
         let shown = recent_for_her(hub.recent("zzz", 50), &catalog, 2_000);
         assert!(
             !serde_json::to_string(&shown).unwrap().contains("zzz-od"),
             "{shown:?}"
         );
-        let on: kotone_core::games::EventTrigger = serde_json::from_value(
+        let on: EventTrigger = serde_json::from_value(
             serde_json::json!({"event": ["zzz-od.run_finished"], "game": "zzz"}),
         )
         .unwrap();
@@ -469,7 +394,47 @@ mod tests {
         );
         assert_eq!(fires.len(), 1);
         assert_eq!(fires[0].event.data["lastStatus"], "全部完成");
-        assert_eq!(fires[0].event.source, "third-party/zzz-od");
+        assert_eq!(fires[0].event.source, Caller::plugin("zzz-od"));
+        assert_eq!(fires[0].event.match_of(), "zzz-0");
+    }
+
+    /// ADR 057“风险·顺序”：`game.started` 时先（同步）切游戏配置，再发到总线上——订阅它的自动化触发拿到的时候配置
+    /// 已经切好了。别的事不切。
+    #[test]
+    fn the_profile_switches_before_game_started_reaches_the_bus() {
+        let bus = Bus::default();
+        let on = bus.subscribe("on", Filter::triggerable(), 16);
+        let mut hub = Hub::default();
+        let events = hub.observe(
+            "lol",
+            Observation {
+                phase: Phase::Running,
+                ..Observation::default()
+            },
+            &Caller::plugin(GAME_LIBRARY),
+            1_000,
+        );
+        let mut order: Vec<String> = Vec::new();
+        let failed = dispatch_on(&bus, events, |game| {
+            assert!(
+                on.try_recv().is_none(),
+                "切配置的时候 game.started 还没发出去"
+            );
+            order.push(format!("switch {game}"));
+        });
+        assert!(failed.is_empty(), "{failed:?}");
+        while let Some(event) = on.try_recv() {
+            order.push(event.kind);
+        }
+        assert_eq!(
+            order,
+            [
+                "switch lol",
+                "game.started",
+                "game.phase_changed",
+                "game.match_started"
+            ]
+        );
     }
 
     /// ADR 043 D10 / D11：事件里的私有字段（清单的 `private`）在 `game.state` 的最近几件事里不给她，自动化触发时拿到的
@@ -488,6 +453,7 @@ mod tests {
                 phase: Phase::InMatch,
                 ..Observation::default()
             },
+            &Caller::plugin("lol"),
             0,
         );
         let mut data = Map::new();
@@ -495,7 +461,14 @@ mod tests {
         data.insert("heard".into(), Value::from("jungle coming mid"));
         data.insert("app".into(), Value::from("Discord.exe"));
         let event = hub
-            .push("lol", &kind, "interpreter", data, None, 1_000)
+            .push(
+                "lol",
+                &kind,
+                &Caller::plugin("interpreter"),
+                data,
+                None,
+                1_000,
+            )
             .unwrap();
 
         let shown = recent_for_her(hub.recent("lol", 8), &catalog, 2_000);
@@ -506,7 +479,7 @@ mod tests {
         let shown_text = serde_json::to_string(&shown).unwrap();
         assert!(!shown_text.contains("打野来中路") && !shown_text.contains("jungle coming mid"));
 
-        let on: kotone_core::games::EventTrigger =
+        let on: EventTrigger =
             serde_json::from_value(serde_json::json!({"event": [kind.clone()]})).unwrap();
         let fires = Triggers::default().on_event(
             &[Armed {

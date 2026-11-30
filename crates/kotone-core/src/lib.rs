@@ -4,6 +4,7 @@
 //! 不得依赖 cpal / windows / tauri / 任何 STT 引擎 SDK（见 docs/adr/001）。
 //!
 //! 模块即端口边界：
+//! - `bus` / `catalog`：一条事件总线和事件目录、调用方（ADR 057）
 //! - `inject`：Injector/FocusBackend/SendOps 端口 + 发送时序编排（send_sequence）
 //! - `send_to_game` / `input_lock`：发到游戏的唯一入口（ADR 041）和一把输入锁（实例由宿主建）
 //! - `hotkey`：HotkeySource 端口 + 键名解析/匹配状态机（纯逻辑）
@@ -20,7 +21,9 @@
 pub mod agent;
 pub mod assistant;
 pub mod automation;
+pub mod bus;
 pub mod cancel;
+pub mod catalog;
 pub mod clock;
 pub mod connection;
 pub mod games;

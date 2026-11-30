@@ -1,6 +1,9 @@
-//! 游戏中心能给的事（ADR 036 D4 的目录）：每种事的类型、中文说明、`data` 里的字段和说明。
+//! 事件目录（ADR 057，原来是游戏中心的目录 ADR 036 D4）：每种事的类型、主版本、中文说明、`data` 里的字段和说明
+//! （由它生成 Schema，[`EventSpec::schema`]）、来源、给不给外部 Agent、能不能触发自动化。总线发事件前按它查类型
+//! 登记过没有（[`EventCatalog::info`] → [`crate::bus`]）。ADR 058 的能力目录建在它旁边。
 //!
-//! **只有一种登记方式**（原则 15）：本体只登记任何游戏都有的 `game.*`（[`generic_events`]）；游戏专用的事由带
+//! **只有一种登记方式**（原则 15）：本体只登记任何游戏都有的 `game.*`（[`generic_events`]）和 Kotone 自己替自动化
+//! 发的 `automation.*`（[`kotone_events`]，**不能触发自动化**，免得转圈）；游戏专用的事由带
 //! 适配器的插件在自己的 `plugin.toml` 里用 `[[events]]` 登记（`kotone-plugin-api` 的 `Manifest`，ADR 038 D3
 //! 第 10 条），宿主按插件的开关合成一份 [`EventCatalog`]。自动化保存时的校验、`game.state` 里“每个游戏能给哪些事”、
 //! 界面里的选择都用这一份。
@@ -13,12 +16,16 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use super::EventTrigger;
+use crate::automation::triggers::EventTrigger;
 
 /// 通用事件的范围（`game.*`），插件的适配器不能用这个名字。
 pub const GENERIC_SCOPE: &str = "game";
 /// 本体那一组的适配器 id（只有进程，所有有进程名的游戏配置都有）。
 pub const GENERIC_ADAPTER: &str = "generic";
+/// Kotone 自己发的那一组（`automation.*`）的来源 id。
+pub const KOTONE_ADAPTER: &str = "kotone";
+/// 事件的主版本，没写的都是 1（ADR 065：同一主版本里只许加字段）。
+pub const FIRST_VERSION: u32 = 1;
 
 /// 一种事。插件在 `plugin.toml` 里这样写（`data.<字段>` 是 TOML 的点号键）：
 ///
@@ -104,6 +111,46 @@ impl EventSpec {
         }
         Ok(())
     }
+
+    /// `data` 的 Schema（JSON Schema 的一小块）：一个对象，字段就是登记的那几个（各带说明），不许多出别的。
+    /// 总线在开发模式下照它校验（[`EventInfo::check_data`]）。
+    pub fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": self.data.iter().map(|(field, about)| {
+                (field.clone(), json!({"description": about}))
+            }).collect::<Map<String, Value>>(),
+            "additionalProperties": false,
+        })
+    }
+}
+
+/// 总线发一件事之前要知道的（[`EventCatalog::info`]）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventInfo {
+    /// 主版本。
+    pub version: u32,
+    /// 能不能触发自动化（`automation.*` 不能）。
+    pub triggers: bool,
+    /// 给不给外部 Agent（ADR 057 第 2 期的对外筛子用）。
+    pub external: bool,
+    /// `data` 里登记的字段（Schema 的 `properties`）。
+    pub fields: Vec<String>,
+}
+
+impl EventInfo {
+    /// 照 Schema 查 `data`：要是对象（或者空），字段都要是登记过的。
+    pub fn check_data(&self, kind: &str, data: &Value) -> Result<(), String> {
+        let fields = match data {
+            Value::Null => return Ok(()),
+            Value::Object(map) => map,
+            _ => return Err(format!("事件 {kind} 的 data 要是对象")),
+        };
+        match fields.keys().find(|k| !self.fields.contains(k)) {
+            Some(extra) => Err(format!("事件 {kind} 的 data.{extra} 没有登记")),
+            None => Ok(()),
+        }
+    }
 }
 
 /// `data` 的字段：（名字，说明）。
@@ -143,10 +190,39 @@ const GENERIC: &[(&str, &str, Fields)] = &[
     ),
 ];
 
-/// 任何游戏都有的事（不需要适配器）。
-pub fn generic_events() -> Vec<EventSpec> {
-    GENERIC
-        .iter()
+/// Kotone 自己发的：保存、删除、跑完一条自动化时宿主发的（ADR 057“玩家定的”：上总线，但**不能触发自动化**）。
+const KOTONE: &[(&str, &str, Fields)] = &[
+    (
+        "automation.saved",
+        "保存了一条自动化",
+        &[("id", "自动化 id"), ("name", "自动化的名字")],
+    ),
+    (
+        "automation.deleted",
+        "删掉了一条自动化",
+        &[("id", "自动化 id")],
+    ),
+    (
+        "automation.finished",
+        "一次自动化执行结束了",
+        &[
+            ("id", "执行记录 id"),
+            ("caller", "谁发起的"),
+            ("conversation", "她发起的：哪段对话"),
+            ("action", "跑的是什么"),
+            ("createdAtMs", "什么时候安排的"),
+            ("dueAtMs", "什么时候开始"),
+            ("status", "结果：finished / failed / cancelled / missed"),
+            ("message", "失败、停止或错过的原因"),
+            ("startedAtMs", "什么时候开始跑的"),
+            ("finishedAtMs", "什么时候结束的"),
+            ("report", "执行摘要"),
+        ],
+    ),
+];
+
+fn specs(list: &[(&str, &str, Fields)]) -> Vec<EventSpec> {
+    list.iter()
         .map(|(kind, label, fields)| EventSpec {
             kind: (*kind).to_string(),
             label: (*label).to_string(),
@@ -158,6 +234,16 @@ pub fn generic_events() -> Vec<EventSpec> {
             private: Vec::new(),
         })
         .collect()
+}
+
+/// 任何游戏都有的事（不需要适配器）。
+pub fn generic_events() -> Vec<EventSpec> {
+    specs(GENERIC)
+}
+
+/// Kotone 自己发的事（`automation.*`，不能触发自动化）。
+pub fn kotone_events() -> Vec<EventSpec> {
+    specs(KOTONE)
 }
 
 /// 合并后的目录里的一种事。
@@ -172,9 +258,16 @@ pub struct CatalogEntry {
     pub games: Vec<String>,
     /// 现在为什么不会发生（“英雄联盟插件关着”）；None = 会发生。
     pub off: Option<String>,
+    /// 主版本（[`FIRST_VERSION`] 起）。
+    pub version: u32,
+    /// 给不给外部 Agent。
+    pub external: bool,
+    /// 能不能触发自动化（自动化的 `on` 能不能写它）。
+    pub triggers: bool,
 }
 
-/// 合并后的事件目录：本体的 `game.*`，加上开着、关着的插件登记的（宿主按插件开关算好 [`CatalogEntry::off`]）。
+/// 合并后的事件目录：本体的 `game.*` 和 `automation.*`，加上开着、关着的插件登记的（宿主按插件开关算好
+/// [`CatalogEntry::off`]）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventCatalog {
     entries: Vec<CatalogEntry>,
@@ -187,20 +280,41 @@ impl Default for EventCatalog {
 }
 
 impl EventCatalog {
-    /// 只有本体的 `game.*`。
+    /// 只有本体登记的：`game.*`，加上 Kotone 自己发的 `automation.*`（不能触发自动化）。
+    ///
+    /// 给不给外部 Agent（`external`）照 ADR 057 以前对外事件流里有什么：有 `automation.*`，没有任何游戏事件（`game.*`、
+    /// 插件登记的、第三方的都标 false），第 2 期接上筛子以后外部 Agent 看到的不比以前多。
     pub fn generic() -> Self {
-        Self {
-            entries: generic_events()
+        let entry = |spec, adapter: &str, external, triggers| CatalogEntry {
+            spec,
+            adapter: adapter.to_string(),
+            plugin: None,
+            games: Vec::new(),
+            off: None,
+            version: FIRST_VERSION,
+            external,
+            triggers,
+        };
+        let mut entries: Vec<CatalogEntry> = generic_events()
+            .into_iter()
+            .map(|spec| entry(spec, GENERIC_ADAPTER, false, true))
+            .collect();
+        entries.extend(
+            kotone_events()
                 .into_iter()
-                .map(|spec| CatalogEntry {
-                    spec,
-                    adapter: GENERIC_ADAPTER.to_string(),
-                    plugin: None,
-                    games: Vec::new(),
-                    off: None,
-                })
-                .collect(),
-        }
+                .map(|spec| entry(spec, KOTONE_ADAPTER, true, false)),
+        );
+        Self { entries }
+    }
+
+    /// 总线要知道的（类型没登记为 None）。插件关着的也给：发不发由插件自己管。
+    pub fn info(&self, kind: &str) -> Option<EventInfo> {
+        self.get(kind).map(|e| EventInfo {
+            version: e.version,
+            triggers: e.triggers,
+            external: e.external,
+            fields: e.spec.data.keys().cloned().collect(),
+        })
     }
 
     /// 加一种插件登记的事。和已有的重名时不加，返回错误（两个插件不能登记同一种事）。
@@ -262,6 +376,11 @@ impl EventCatalog {
         self.matching(pattern).next().is_some()
     }
 
+    /// 这个写法对上的事里有没有能触发自动化的（`automation.*` 不能，ADR 057“玩家定的”）。
+    pub fn can_trigger(&self, pattern: &str) -> bool {
+        self.matching(pattern).any(|e| e.triggers)
+    }
+
     /// 触发里那几种事的 `data` 字段（camelCase，去重，按出现的先后）：自动化里和它们同名的参数会自动填上
     /// （[`crate::automation::library::event_args`]）。
     pub fn data_fields<'a>(&'a self, trigger: &'a EventTrigger) -> Vec<&'a str> {
@@ -281,8 +400,9 @@ impl EventCatalog {
     /// `game.state` 里的事件目录：按适配器分组（本体的在前）；会发生的列在 `events`（类型、说明、`data` 字段和
     /// 说明），有现在不会发生的写一句 `off`（为什么、几种、怎么办），不列出来，免得她拿来写自动化。
     pub fn summary(&self) -> Value {
+        // 不能触发自动化的（Kotone 自己发的 `automation.*`）不列：这是给她写自动化看的
         let mut adapters: Vec<&str> = Vec::new();
-        for e in &self.entries {
+        for e in self.entries.iter().filter(|e| e.triggers) {
             if !adapters.contains(&e.adapter.as_str()) {
                 adapters.push(&e.adapter);
             }

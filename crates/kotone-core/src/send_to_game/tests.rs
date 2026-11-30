@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use super::*;
+use crate::catalog::Author;
 use crate::inject::TargetWindow;
 
 /// 睡觉只往前拨，记下每次睡多久。
@@ -220,8 +221,8 @@ fn fg(process: &str) -> Option<ForegroundInfo> {
 
 const LOL: &str = "League of Legends.exe";
 
-fn ask(text: &str, speaker: Speaker) -> ChatRequest {
-    ChatRequest::new(text, speaker)
+fn ask(text: &str, caller: Caller) -> ChatRequest {
+    ChatRequest::new(text, caller)
 }
 
 fn all(for_game: Option<&str>) -> Option<ChannelPick> {
@@ -236,7 +237,7 @@ fn all(for_game: Option<&str>) -> Option<ChannelPick> {
 #[test]
 fn one_line_goes_to_the_default_channel_of_the_foreground_game() {
     let rig = Rig::new(Some("lol"), fg(LOL));
-    let out = rig.chat.send(ask("  gg  ", Speaker::Companion)).unwrap();
+    let out = rig.chat.send(ask("  gg  ", Caller::companion())).unwrap();
     assert_eq!(rig.events(), ["Enter|gg|Enter"]);
     assert_eq!((out.game.as_str(), out.channel.as_str()), ("lol", "team"));
     assert_eq!(out.channel_name, "队伍");
@@ -253,18 +254,24 @@ fn one_line_goes_to_the_default_channel_of_the_foreground_game() {
 fn the_foreground_game_wins_over_the_selected_one() {
     // 选中英雄联盟、前台是 Dota 2：按 Dota 2 的配置发（今天按英雄联盟的发）
     let rig = Rig::new(Some("lol"), fg("dota2.exe"));
-    let out = rig.chat.send(ask("推中", Speaker::Companion)).unwrap();
+    let out = rig.chat.send(ask("推中", Caller::companion())).unwrap();
     assert_eq!(out.game, "dota2");
     // CS2 开聊天框是 U：配置真的换了
     let rig = Rig::new(Some("lol"), fg("cs2.exe"));
-    rig.chat.send(ask("rush B", Speaker::Agent)).unwrap();
+    rig.chat
+        .send(ask("rush B", Caller::tool_service()))
+        .unwrap();
     assert_eq!(rig.events(), ["U|rush B|Enter"]);
 }
 
 #[test]
 fn speaking_for_the_player_needs_a_game_in_front_but_the_player_is_never_refused() {
     let rig = Rig::new(Some("lol"), fg("chrome.exe"));
-    for speaker in [Speaker::Companion, Speaker::Agent, Speaker::Automation] {
+    for speaker in [
+        Caller::companion(),
+        Caller::tool_service(),
+        Caller::automation("a-1", Author::Player),
+    ] {
         let err = rig.chat.send(ask("gg", speaker)).unwrap_err();
         assert!(matches!(err, ChatFailure::NotAGame { .. }), "{err:?}");
         assert_eq!(
@@ -274,7 +281,7 @@ fn speaking_for_the_player_needs_a_game_in_front_but_the_player_is_never_refused
     }
     assert!(rig.events().is_empty(), "一个键都没按");
     // 语音输入：玩家自己在这个窗口按的键，照旧发（用选中的配置）
-    let out = rig.chat.send(ask("gg", Speaker::Player)).unwrap();
+    let out = rig.chat.send(ask("gg", Caller::Player)).unwrap();
     assert_eq!(out.game, "lol");
     assert_eq!(rig.events(), ["Enter|gg|Enter"]);
 }
@@ -286,7 +293,7 @@ fn foreground_refusals_are_the_old_rules() {
     let generic = GameProfile::builtin_generic();
     let list = games();
     let pick = |f: Option<ForegroundInfo>, active: &GameProfile| {
-        pick_game(f.as_ref(), &list, active, Speaker::Companion)
+        pick_game(f.as_ref(), &list, active, &Caller::companion())
     };
     assert!(matches!(
         pick(fg("explorer.exe"), &lol),
@@ -318,7 +325,7 @@ fn foreground_refusals_are_the_old_rules() {
     ));
     // 玩家：没有前台信息也照旧用选中的
     assert_eq!(
-        pick_game(None, &list, &lol, Speaker::Player).unwrap().id,
+        pick_game(None, &list, &lol, &Caller::Player).unwrap().id,
         "lol"
     );
 }
@@ -333,7 +340,7 @@ fn nothing_is_read_from_disk_when_nothing_needs_it() {
         flag.store(true, Ordering::SeqCst);
         games()
     });
-    let out = chat.send(ask("hi", Speaker::Player)).unwrap();
+    let out = chat.send(ask("hi", Caller::Player)).unwrap();
     assert_eq!(out.game, "generic");
     assert!(!read.load(Ordering::SeqCst));
 }
@@ -348,7 +355,7 @@ fn held_modifiers_are_waited_for_then_the_line_is_sent() {
         .lock()
         .unwrap()
         .extend([true, true, true]);
-    let out = rig.chat.send(ask("gg", Speaker::Companion)).unwrap();
+    let out = rig.chat.send(ask("gg", Caller::companion())).unwrap();
     assert!(out.sent);
     assert_eq!(rig.events(), ["Enter|gg|Enter"]);
     assert!(out.waited_ms >= 20, "{out:?}");
@@ -359,7 +366,7 @@ fn modifiers_held_for_a_second_send_nothing() {
     let rig = Rig::new(Some("lol"), fg(LOL));
     rig.screen.always_down.store(true, Ordering::SeqCst);
     let started = rig.clock.now();
-    let err = rig.chat.send(ask("gg", Speaker::Player)).unwrap_err();
+    let err = rig.chat.send(ask("gg", Caller::Player)).unwrap_err();
     assert!(matches!(err, ChatFailure::ModifiersHeld), "{err:?}");
     assert_eq!(err.code(), "modifiersHeld");
     assert!(rig.events().is_empty(), "一个键都没按，也没切窗口");
@@ -378,7 +385,7 @@ fn shift_pressed_between_lines_is_waited_for_too() {
     });
     let out = rig
         .chat
-        .send(ask("第一行\n第二行", Speaker::Companion))
+        .send(ask("第一行\n第二行", Caller::companion()))
         .unwrap();
     assert_eq!(rig.events(), ["Enter|第一行|Enter", "Enter|第二行|Enter"]);
     assert!(out.sent);
@@ -392,7 +399,7 @@ fn shift_pressed_between_lines_is_waited_for_too() {
 #[test]
 fn all_uses_the_all_channel_key_and_a_game_without_all_sends_nothing() {
     let rig = Rig::new(Some("lol"), fg(LOL));
-    let mut request = ask("gg", Speaker::Companion);
+    let mut request = ask("gg", Caller::companion());
     request.channel = all(None);
     let out = rig.chat.send(request).unwrap();
     assert_eq!(rig.events(), ["Shift+Enter|gg|Enter"]);
@@ -403,14 +410,14 @@ fn all_uses_the_all_channel_key_and_a_game_without_all_sends_nothing() {
 
     // 通用配置没有“所有人”：发给更多人不能悄悄退
     let rig = Rig::new(Some("generic"), fg("SomeGame.exe"));
-    let mut request = ask("gg", Speaker::Companion);
+    let mut request = ask("gg", Caller::companion());
     request.channel = all(None);
     let err = rig.chat.send(request).unwrap_err();
     assert!(matches!(err, ChatFailure::NoSuchChannel { .. }), "{err:?}");
     assert!(err.to_string().contains("没有「所有人」频道"), "{err}");
     assert!(rig.events().is_empty());
     // 要“队伍”而没有：发给更少的人，退回默认频道
-    let mut request = ask("gg", Speaker::Companion);
+    let mut request = ask("gg", Caller::companion());
     request.channel = Some(ChannelPick {
         id: CHANNEL_TEAM.into(),
         for_game: None,
@@ -514,7 +521,7 @@ fn lines_go_out_in_order_with_65_ms_between_them() {
     let rig = Rig::new(Some("lol"), fg(LOL));
     let out = rig
         .chat
-        .send(ask("一\n二\n三", Speaker::Companion))
+        .send(ask("一\n二\n三", Caller::companion()))
         .unwrap();
     assert_eq!(
         rig.events(),
@@ -527,7 +534,7 @@ fn lines_go_out_in_order_with_65_ms_between_them() {
 #[test]
 fn bad_text_presses_nothing() {
     let rig = Rig::new(Some("lol"), fg(LOL));
-    let mut request = ask("a\nb", Speaker::Companion);
+    let mut request = ask("a\nb", Caller::companion());
     request.send = false;
     let err = rig.chat.send(request).unwrap_err();
     assert!(err.is_invalid_arguments());
@@ -537,7 +544,7 @@ fn bad_text_presses_nothing() {
 #[test]
 fn send_false_types_without_the_send_key() {
     let rig = Rig::new(Some("lol"), fg(LOL));
-    let mut request = ask("先别发", Speaker::Agent);
+    let mut request = ask("先别发", Caller::tool_service());
     request.send = false;
     let out = rig.chat.send(request).unwrap();
     assert_eq!(rig.events(), ["Enter|先别发|"]);
@@ -558,7 +565,7 @@ fn a_foreground_change_between_lines_stops_and_says_what_was_not_sent() {
             own_process: false,
         });
     });
-    let out = rig.chat.send(ask("一\n二", Speaker::Companion)).unwrap();
+    let out = rig.chat.send(ask("一\n二", Caller::companion())).unwrap();
     assert_eq!(rig.events(), ["Enter|一|Enter"], "没往新窗口里按键");
     assert!(!out.sent);
     assert_eq!(out.sent_lines, 1);
@@ -577,7 +584,7 @@ fn an_injection_failure_on_the_first_line_is_an_error_and_later_is_partial() {
     let rig = Rig::with(Some("lol"), fg(LOL), SendRoute::Keys, Some(0));
     let err = rig
         .chat
-        .send(ask("一\n二", Speaker::Companion))
+        .send(ask("一\n二", Caller::companion()))
         .unwrap_err();
     assert_eq!(err.code(), "inputBlocked");
     assert!(rig.events().is_empty());
@@ -585,7 +592,7 @@ fn an_injection_failure_on_the_first_line_is_an_error_and_later_is_partial() {
     let rig = Rig::with(Some("lol"), fg(LOL), SendRoute::Keys, Some(1));
     let out = rig
         .chat
-        .send(ask("一\n二\n三", Speaker::Companion))
+        .send(ask("一\n二\n三", Caller::companion()))
         .unwrap();
     assert_eq!(out.sent_lines, 1);
     assert_eq!(rig.events(), ["Enter|一|Enter"], "失败以后不再发、不重试");
@@ -596,7 +603,7 @@ fn an_injection_failure_on_the_first_line_is_an_error_and_later_is_partial() {
 fn no_line_is_started_that_cannot_finish_before_the_deadline() {
     // 期限太短：一行都不开始，一个键都不按
     let rig = Rig::new(Some("lol"), fg(LOL));
-    let mut request = ask("gg", Speaker::Agent);
+    let mut request = ask("gg", Caller::tool_service());
     request.deadline = Some(rig.clock.now() + Duration::from_millis(50));
     let err = rig.chat.send(request).unwrap_err();
     assert!(matches!(err, ChatFailure::TimeUp), "{err:?}");
@@ -608,7 +615,7 @@ fn no_line_is_started_that_cannot_finish_before_the_deadline() {
     rig.after_line(move |_| clock.advance(300));
     let estimate = estimate_line(&GameProfile::builtin_lol(), "一");
     assert!(estimate < Duration::from_millis(600), "{estimate:?}");
-    let mut request = ask("一\n二", Speaker::Agent);
+    let mut request = ask("一\n二", Caller::tool_service());
     request.deadline = Some(rig.clock.now() + Duration::from_millis(600));
     let out = rig.chat.send(request).unwrap();
     assert_eq!(out.sent_lines, 1);
@@ -619,7 +626,7 @@ fn no_line_is_started_that_cannot_finish_before_the_deadline() {
 #[test]
 fn cancelling_between_lines_stops() {
     let rig = Rig::new(Some("lol"), fg(LOL));
-    let request = ask("一\n二", Speaker::Player);
+    let request = ask("一\n二", Caller::Player);
     let cancel = request.cancel.clone();
     rig.after_line(move |_| cancel.cancel());
     let out = rig.chat.send(request).unwrap();
@@ -630,7 +637,7 @@ fn cancelling_between_lines_stops() {
 #[test]
 fn the_route_is_reported() {
     let rig = Rig::with(Some("dota2"), fg("dota2.exe"), SendRoute::Console, None);
-    let out = rig.chat.send(ask("推中", Speaker::Companion)).unwrap();
+    let out = rig.chat.send(ask("推中", Caller::companion())).unwrap();
     assert_eq!(out.route, SendRoute::Console);
     assert_eq!(out.to_json()["route"], "console");
 }
@@ -640,7 +647,7 @@ fn the_route_is_reported() {
 #[test]
 fn going_back_to_the_window_happens_inside_the_entry_before_typing() {
     let rig = Rig::new(Some("lol"), fg(LOL));
-    let mut request = ask("gg", Speaker::Player);
+    let mut request = ask("gg", Caller::Player);
     request.restore = Some(RestoreFocus {
         window: TargetWindow(42),
         settle: Duration::from_millis(30),
@@ -654,7 +661,7 @@ fn going_back_to_the_window_happens_inside_the_entry_before_typing() {
 fn modifiers_that_never_come_up_do_not_switch_the_window() {
     let rig = Rig::new(Some("lol"), fg(LOL));
     rig.screen.always_down.store(true, Ordering::SeqCst);
-    let mut request = ask("gg", Speaker::Player);
+    let mut request = ask("gg", Caller::Player);
     request.restore = Some(RestoreFocus {
         window: TargetWindow(42),
         settle: Duration::ZERO,
@@ -676,7 +683,7 @@ fn a_strict_resend_never_types_into_kotone_or_another_window() {
         })
     };
     let strict = |restore: Option<usize>| {
-        let mut request = ask("gg", Speaker::Player);
+        let mut request = ask("gg", Caller::Player);
         request.strict_target = true;
         request.restore = restore.map(|window| RestoreFocus {
             window: TargetWindow(window),
@@ -717,7 +724,7 @@ fn a_strict_resend_never_types_into_kotone_or_another_window() {
 
     // 不带 strict_target 的语音输入：照旧发到现在的前台（玩家拍板过）
     let rig = Rig::new(Some("lol"), own(1));
-    let mut request = ask("gg", Speaker::Player);
+    let mut request = ask("gg", Caller::Player);
     request.restore = Some(RestoreFocus {
         window: TargetWindow(42),
         settle: Duration::ZERO,
@@ -736,7 +743,9 @@ fn someone_else_holding_the_lock_past_the_deadline_is_busy_and_nothing_is_presse
     let holder = {
         let (held, release) = (held.clone(), release.clone());
         std::thread::spawn(move || {
-            let _guard = lock.acquire_for(InputUser::GameAct).unwrap();
+            let _guard = lock
+                .acquire_for(InputHolder::new(Caller::companion(), InputUse::GameAct))
+                .unwrap();
             held.wait();
             while !release.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(5));
@@ -744,7 +753,7 @@ fn someone_else_holding_the_lock_past_the_deadline_is_busy_and_nothing_is_presse
         })
     };
     held.wait();
-    let mut request = ask("gg", Speaker::Player);
+    let mut request = ask("gg", Caller::Player);
     request.deadline = Some(rig.clock.now() + Duration::from_millis(100));
     let err = rig.chat.send(request).unwrap_err();
     release.store(true, Ordering::SeqCst);
@@ -752,7 +761,10 @@ fn someone_else_holding_the_lock_past_the_deadline_is_busy_and_nothing_is_presse
     let ChatFailure::Busy(busy) = &err else {
         panic!("{err:?}")
     };
-    assert_eq!(busy.holder, Some(InputUser::GameAct));
+    assert_eq!(
+        busy.holder,
+        Some(InputHolder::new(Caller::companion(), InputUse::GameAct))
+    );
     assert!(err.to_string().starts_with("她正在操作游戏"), "{err}");
     assert!(rig.events().is_empty());
 }
@@ -793,7 +805,7 @@ fn two_speakers_at_the_same_time_never_interleave() {
         .with_note(|_, _| {}),
     );
     let start = Arc::new(std::sync::Barrier::new(2));
-    let speakers = [("A1\nA2", Speaker::Companion), ("B1", Speaker::Player)].map(|(text, who)| {
+    let speakers = [("A1\nA2", Caller::companion()), ("B1", Caller::Player)].map(|(text, who)| {
         let (chat, start) = (chat.clone(), start.clone());
         std::thread::spawn(move || {
             start.wait();
@@ -876,7 +888,7 @@ fn the_client_window_goes_to_the_plugin_and_no_key_is_pressed() {
     let (rig, client) = client_rig(fg(CLIENT));
     let out = rig
         .chat
-        .send(ask("亚索 5/0/2\n劫 0/4/1", Speaker::Companion))
+        .send(ask("亚索 5/0/2\n劫 0/4/1", Caller::companion()))
         .unwrap();
     assert!(rig.events().is_empty(), "一个键都没按：{:?}", rig.events());
     assert_eq!(out.route, SendRoute::Client);
@@ -905,7 +917,7 @@ fn the_client_window_goes_to_the_plugin_and_no_key_is_pressed() {
     let (rig, _) = client_rig(fg(LOL));
     assert!(rig
         .chat
-        .send(ask("gg", Speaker::Companion))
+        .send(ask("gg", Caller::companion()))
         .unwrap()
         .to_json()
         .get("plugin")
@@ -930,7 +942,9 @@ fn the_plugin_takes_no_lock_waits_for_no_modifier_and_switches_no_window() {
     let holder = {
         let (held, release) = (held.clone(), release.clone());
         std::thread::spawn(move || {
-            let _guard = lock.acquire_for(InputUser::GameAct).unwrap();
+            let _guard = lock
+                .acquire_for(InputHolder::new(Caller::companion(), InputUse::GameAct))
+                .unwrap();
             held.wait();
             while !release.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(5));
@@ -938,7 +952,7 @@ fn the_plugin_takes_no_lock_waits_for_no_modifier_and_switches_no_window() {
         })
     };
     held.wait();
-    let mut request = ask("我们打龙", Speaker::Player);
+    let mut request = ask("我们打龙", Caller::Player);
     request.restore = Some(RestoreFocus {
         window: TargetWindow(42),
         settle: Duration::from_millis(30),
@@ -969,7 +983,7 @@ fn the_window_where_the_player_started_talking_decides() {
         process: Some(LOL.into()),
         own_process: false,
     });
-    let mut request = ask("gg", Speaker::Player);
+    let mut request = ask("gg", Caller::Player);
     request.restore = Some(RestoreFocus {
         window: TargetWindow(42),
         settle: Duration::ZERO,
@@ -980,7 +994,7 @@ fn the_window_where_the_player_started_talking_decides() {
     assert_eq!(asked(&client), 0);
     // 开始收音的窗口没了：看现在的前台
     let (rig, client) = client_rig(fg(CLIENT));
-    let mut request = ask("gg", Speaker::Player);
+    let mut request = ask("gg", Caller::Player);
     request.restore = Some(RestoreFocus {
         window: TargetWindow(77),
         settle: Duration::ZERO,
@@ -992,7 +1006,7 @@ fn the_window_where_the_player_started_talking_decides() {
 #[test]
 fn the_game_window_and_kotone_itself_are_not_the_plugins() {
     let (rig, client) = client_rig(fg(LOL));
-    let out = rig.chat.send(ask("一\n二", Speaker::Companion)).unwrap();
+    let out = rig.chat.send(ask("一\n二", Caller::companion())).unwrap();
     assert_eq!(out.route, SendRoute::Keys, "对局里照旧是通用发法");
     assert_eq!(rig.events(), ["Enter|一|Enter", "Enter|二|Enter"]);
     assert_eq!(asked(&client), 0);
@@ -1002,7 +1016,7 @@ fn the_game_window_and_kotone_itself_are_not_the_plugins() {
         own_process: true,
     });
     let (rig, client) = client_rig(own);
-    let err = rig.chat.send(ask("gg", Speaker::Companion)).unwrap_err();
+    let err = rig.chat.send(ask("gg", Caller::companion())).unwrap_err();
     assert!(matches!(err, ChatFailure::OwnWindow), "{err:?}");
     assert_eq!(asked(&client), 0);
 }
@@ -1011,7 +1025,11 @@ fn the_game_window_and_kotone_itself_are_not_the_plugins() {
 fn a_switched_off_plugin_refuses_speaking_for_the_player_but_the_player_types() {
     let (rig, client) = client_rig(fg(CLIENT));
     *client.off.lock().unwrap() = Some("英雄联盟插件的「在客户端里发聊天」关着".into());
-    for speaker in [Speaker::Companion, Speaker::Agent, Speaker::Automation] {
+    for speaker in [
+        Caller::companion(),
+        Caller::tool_service(),
+        Caller::automation("a-1", Author::Player),
+    ] {
         let err = rig.chat.send(ask("gg", speaker)).unwrap_err();
         assert!(matches!(err, ChatFailure::ProviderOff { .. }), "{err:?}");
         assert_eq!(err.code(), "providerOff");
@@ -1023,7 +1041,7 @@ fn a_switched_off_plugin_refuses_speaking_for_the_player_but_the_player_types() 
     assert!(rig.events().is_empty(), "替玩家发言的不往客户端里按键");
     assert_eq!(asked(&client), 0);
     // 玩家自己的语音输入：前台是什么窗就往哪发（照旧按键）
-    let out = rig.chat.send(ask("gg", Speaker::Player)).unwrap();
+    let out = rig.chat.send(ask("gg", Caller::Player)).unwrap();
     assert_eq!(out.route, SendRoute::Keys);
     assert_eq!(rig.events(), ["Enter|gg|Enter"]);
     assert_eq!(asked(&client), 0);
@@ -1036,7 +1054,10 @@ fn a_plugin_failure_is_final_and_never_falls_back_to_keys() {
         StopCode::ClientNoReply,
         "客户端没在期限内回话：这句可能已经发出去了，先看一眼聊天，别再发一遍",
     )));
-    let err = rig.chat.send(ask("gg", Speaker::Agent)).unwrap_err();
+    let err = rig
+        .chat
+        .send(ask("gg", Caller::tool_service()))
+        .unwrap_err();
     assert!(matches!(err, ChatFailure::Provider(_)), "{err:?}");
     assert_eq!(err.code(), "clientNoReply");
     assert!(err.to_string().contains("可能已经发出去了"), "{err}");
@@ -1053,7 +1074,10 @@ fn a_plugin_failure_is_final_and_never_falls_back_to_keys() {
             "客户端没收下第二行",
         )),
     }));
-    let out = rig.chat.send(ask("一\n二", Speaker::Agent)).unwrap();
+    let out = rig
+        .chat
+        .send(ask("一\n二", Caller::tool_service()))
+        .unwrap();
     assert!(!out.sent);
     assert_eq!(out.sent_lines, 1);
     let json = out.to_json();
@@ -1071,7 +1095,10 @@ fn a_plugin_failure_is_final_and_never_falls_back_to_keys() {
         sent_lines: 0,
         stopped: None,
     }));
-    let err = rig.chat.send(ask("gg", Speaker::Agent)).unwrap_err();
+    let err = rig
+        .chat
+        .send(ask("gg", Caller::tool_service()))
+        .unwrap_err();
     assert_eq!(err.code(), "clientRejected");
     assert!(rig.events().is_empty());
 }
@@ -1079,7 +1106,7 @@ fn a_plugin_failure_is_final_and_never_falls_back_to_keys() {
 #[test]
 fn only_typing_into_the_chat_box_is_refused_where_the_plugin_sends() {
     let (rig, client) = client_rig(fg(CLIENT));
-    let mut request = ask("先别发", Speaker::Companion);
+    let mut request = ask("先别发", Caller::companion());
     request.send = false;
     let err = rig.chat.send(request).unwrap_err();
     assert!(matches!(err, ChatFailure::NoDraftHere), "{err:?}");
@@ -1093,7 +1120,7 @@ fn only_typing_into_the_chat_box_is_refused_where_the_plugin_sends() {
 fn the_channel_handed_to_the_plugin_is_already_worked_out() {
     let (rig, client) = client_rig(fg(CLIENT));
     let send = |channel: Option<ChannelPick>| {
-        let mut request = ask("gg", Speaker::Player);
+        let mut request = ask("gg", Caller::Player);
         request.channel = channel;
         let out = rig.chat.send(request).unwrap();
         let got = client.got.lock().unwrap().last().unwrap().channel.clone();
@@ -1115,7 +1142,7 @@ fn the_channel_handed_to_the_plugin_is_already_worked_out() {
 #[test]
 fn cancelled_before_the_plugin_is_asked_sends_nothing() {
     let (rig, client) = client_rig(fg(CLIENT));
-    let request = ask("gg", Speaker::Player);
+    let request = ask("gg", Caller::Player);
     request.cancel.cancel();
     let err = rig.chat.send(request).unwrap_err();
     assert!(matches!(err, ChatFailure::Cancelled), "{err:?}");

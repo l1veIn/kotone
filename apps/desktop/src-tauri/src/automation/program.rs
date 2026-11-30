@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 use kotone_agent::catalog::ToolEntry;
 use kotone_core::automation::{program_failure, program_view, ProgramAction, Run};
 use kotone_core::cancel::CancellationToken;
-use kotone_core::input_lock::{InputGuard, InputUser};
+use kotone_core::catalog::{Author, Caller};
+use kotone_core::input_lock::{InputGuard, InputHolder, InputUse};
 use kotone_core::reminders::DeliveryKind;
-use kotone_core::send_to_game::{ChannelPick, ChatRequest, SendToGame, Speaker};
+use kotone_core::send_to_game::{ChannelPick, ChatRequest, SendToGame};
 use kotone_platform_windows::inject;
 use kotone_script::{
     Cancel, KeyAction, MouseAction, MouseButton, Pixels, Region, ScriptHost, TextLine, ToolReply,
@@ -49,6 +50,23 @@ pub(super) struct DesktopHost {
     pushes: AtomicU32,
     /// 这段程序里直接写着的工具名（`tools_called`，安排时查过；`tool()` 调的名字要在这上面）。
     tools: Vec<String>,
+    /// 这段程序算谁（ADR 057）：按键、发到游戏聊天、`tool()` 都记成它（[`program_caller`]）。
+    caller: Caller,
+}
+
+/// 一次执行里的程序算谁：保存的自动化是 `Automation { id, 谁写的 }`（照定义上的 `createdBy`）；临时程序用执行记录 id，
+/// 谁发起的就算谁写的。
+fn program_caller(app: &AppHandle, run: &Run) -> Caller {
+    match run.program().automation_id.as_deref() {
+        Some(id) => {
+            let author = super::library(app)
+                .ok()
+                .and_then(|l| l.get(id))
+                .map_or_else(|| Author::of(&run.caller), |a| a.created_by.author());
+            Caller::automation(id, author)
+        }
+        None => Caller::automation(run.id.clone(), Author::of(&run.caller)),
+    }
 }
 
 impl DesktopHost {
@@ -59,6 +77,7 @@ impl DesktopHost {
         run: &Run,
     ) -> Self {
         let action = run.program().clone();
+        let caller = program_caller(&app, run);
         Self {
             app,
             session,
@@ -69,6 +88,7 @@ impl DesktopHost {
                 .unwrap_or_default(),
             action,
             pushes: AtomicU32::new(0),
+            caller,
         }
     }
 
@@ -157,7 +177,7 @@ impl DesktopHost {
     /// 松开（`key_up` / `mouse_up` / 结束时全部松开）不拿锁，永远不会因为排队卡住一个按着的键。
     fn input(&self) -> Result<InputGuard, String> {
         crate::foundation::game_chat::input_lock(&self.app)
-            .acquire_for(InputUser::Program)
+            .acquire_for(InputHolder::new(self.caller.clone(), InputUse::Keys))
             .map_err(|busy| busy.to_string())
     }
 
@@ -348,7 +368,7 @@ impl ScriptHost for DesktopHost {
     /// 经本体的“发到游戏”入口（ADR 041 D1）：游戏配置的聊天键和频道、等修饰键、排队都在入口里。
     fn chat(&self, text: &str, channel: Option<&str>) -> Result<(), String> {
         self.window()?;
-        let mut request = ChatRequest::new(text, Speaker::Automation);
+        let mut request = ChatRequest::new(text, self.caller.clone());
         request.channel = channel.map(|id| ChannelPick {
             id: id.to_string(),
             for_game: None,
@@ -513,10 +533,10 @@ impl ScriptHost for DesktopHost {
         self.action.check_ask(text)?;
         let automation = self.action.automation_id.as_deref().unwrap_or_default();
         if let Some(event) = &self.action.event {
-            if !crate::plugins::game_library::games::take_ask(automation, &event.game) {
+            if !super::on_event::take_ask(automation, event.game_id()) {
                 kotone_core::log::log(&format!(
                     "automation {automation}: 这局已经叫过她 {} 次，这次不交给她",
-                    kotone_core::games::ASKS_PER_MATCH
+                    kotone_core::automation::triggers::ASKS_PER_MATCH
                 ));
                 return Ok(false);
             }
@@ -544,9 +564,10 @@ impl ScriptHost for DesktopHost {
         let untrusted = entry.untrusted;
         let app = self.app.clone();
         let args = args.clone();
+        let by = By::Program(self.caller.clone());
         let waited =
             tauri::async_runtime::block_on(wait_bounded(&self.cancel, TOOL_LIMIT, async move {
-                tool_call::call(&app, &entry, args, By::Program).await
+                tool_call::call(&app, &entry, args, by).await
             }));
         tool_reply(name, untrusted, waited, |reason| {
             kotone_core::log::log(&format!(
@@ -667,7 +688,8 @@ mod tests {
 
     use crate::automation::ToolState;
     use kotone_core::automation::library::{event_args, tools_called, validate_args};
-    use kotone_core::games::{trigger_matches, Armed, GameEvent, Triggers};
+    use kotone_core::automation::triggers::{trigger_matches, Armed, Triggers};
+    use kotone_core::bus::Event;
     use kotone_core::settings::Settings;
     use kotone_script::{Limits, Outcome};
     use serde_json::{json, Value};
@@ -972,15 +994,12 @@ mod tests {
         );
         assert!(rules.check(source, Some(&automation.confirmed)).is_ok());
 
-        let death = |data: Value| GameEvent {
-            id: "e-1".into(),
-            kind: "demo.death".into(),
-            game: "demo".into(),
-            match_id: "m-1".into(),
-            time: 0,
-            game_time: Some(900.0),
-            source: "demo/live".into(),
-            data: data.as_object().unwrap().clone(),
+        let death = |data: Value| {
+            Event::new("demo.death", Caller::plugin("demo"))
+                .in_game("demo")
+                .in_match("m-1")
+                .at_game_time(Some(900.0))
+                .with_data(data.as_object().unwrap().clone())
         };
         let fields = |team: &str, me: bool, allies: u32, me_alive: bool| {
             json!({"team": team, "champion": "Ahri", "me": me, "killer": "Zed", "respawnSeconds": 30,

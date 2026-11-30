@@ -23,6 +23,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter as _, Listener as _, Manager};
 
+use kotone_core::catalog::Caller;
 use kotone_core::log;
 use kotone_core::model_catalog::ModelCategory;
 use kotone_tools::catalog as c;
@@ -336,7 +337,7 @@ pub async fn invoke_until(
             tool,
             &args,
             "tool-service",
-            kotone_core::send_to_game::Speaker::Agent,
+            Caller::tool_service(),
             deadline,
         )
         .await
@@ -345,7 +346,7 @@ pub async fn invoke_until(
     }
     // 插件的工具（ADR 038）：外部 Agent、MCP 经工具服务调到这里，结果照 MCP（content / structuredContent / _meta.ui）
     if plugins::owner(tool).is_some() {
-        return plugins::call(app, tool, &args, plugins::Caller::Service)
+        return plugins::call(app, tool, &args, Caller::tool_service())
             .await
             .map(|result| result.to_service_json())
             .map_err(HostError::Failed);
@@ -874,14 +875,14 @@ pub async fn invoke_until(
             match (id, source) {
                 (Some(id), None) => crate::automation::run_saved(
                     app,
-                    "tool",
+                    &Caller::tool_service(),
                     &id,
                     &run_args.unwrap_or_default(),
                     due,
                 ),
                 (None, Some(source)) if run_args.is_none() => crate::automation::start(
                     app,
-                    "tool",
+                    &Caller::tool_service(),
                     crate::automation::ProgramRequest {
                         name: name.as_deref().unwrap_or("Agent 自动化"),
                         source: &source,
@@ -1009,7 +1010,17 @@ pub async fn invoke_until(
             let flag = std::sync::Arc::new(std::sync::Mutex::new(None));
             let _guard = computer_use::CallGuard { flag: flag.clone() };
             let app = app.clone();
-            blocking(move || computer_use::act(&app, &a.observation_id, &a.actions, &flag)).await
+            // 她和外部 Agent 的 game.act 都从工具服务进来，这里还分不出是谁（ADR 064 接上）；排不上时的说法不看是谁
+            blocking(move || {
+                computer_use::act(
+                    &app,
+                    Caller::tool_service(),
+                    &a.observation_id,
+                    &a.actions,
+                    &flag,
+                )
+            })
+            .await
         }
         other => Err(HostError::Failed(format!("桌面端未实现工具 {other}"))),
     }

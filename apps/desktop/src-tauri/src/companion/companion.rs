@@ -1,4 +1,4 @@
-//! 她看游戏聊天、她用的连接（`companion` 就是她：设置里的 `assistant.companion`、发到游戏的 `Speaker::Companion`）。
+//! 她看游戏聊天、她用的连接（`companion` 就是她：设置里的 `assistant.companion`、发到游戏时的调用方 `Caller::Companion`）。
 //!
 //! - 就绪检查：她用的 API 连接（[`connection_ready`]）、文字识别模型（[`ocr_backend`]），设置页和工具
 //!   `companion.status` 看 [`status`]；

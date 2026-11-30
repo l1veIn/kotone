@@ -16,6 +16,7 @@ use crate::foundation::{
 };
 use crate::plugins::game_library::games;
 
+use kotone_core::catalog::Caller;
 use kotone_core::games::Observation;
 use kotone_plugin_api::{BoxFuture, Host, Manifest, Offer, Plugin, ToolResult, ToolSpec};
 use serde_json::{json, Map, Value};
@@ -85,13 +86,13 @@ const NOT_SHARED: &str =
     "这是第三方插件的工具，只在 Kotone 里用，不转给外部 Agent（工具服务、kotone.exe mcp）";
 
 /// 谁在调、是不是第三方插件 → 不让调的原因。
-fn third_party_refusal(remote: bool, caller: Caller<'_>) -> Option<&'static str> {
-    (remote && matches!(caller, Caller::Service)).then_some(NOT_SHARED)
+fn third_party_refusal(remote: bool, caller: &Caller) -> Option<&'static str> {
+    (remote && matches!(caller, Caller::ExternalAgent { .. })).then_some(NOT_SHARED)
 }
 
 /// 交给这个插件的宿主：第三方插件拿更窄的那一份（`remote_plugins::RemoteHost`）。**先看内置表**：内置插件
 /// 永远拿 `DesktopHost`（`mcp.json` 里写了同名的一项也一样，那一项不进插件表，见 `remote_plugins`）。
-fn host_for(app: &AppHandle, plugin: &Arc<dyn Plugin>, caller: Caller<'_>) -> Arc<dyn Host> {
+fn host_for(app: &AppHandle, plugin: &Arc<dyn Plugin>, caller: &Caller) -> Arc<dyn Host> {
     let id = &plugin.manifest().id;
     if registry().iter().any(|p| Arc::ptr_eq(p, plugin)) || !super::remote_plugins::is_remote(id) {
         DesktopHost::for_call(app, plugin, caller)
@@ -178,7 +179,7 @@ pub struct DesktopHost {
     manifest: Manifest,
     /// 这次是谁调了插件的工具（她、外部 Agent、玩家设下的热键和自动化）：插件经入口发到游戏时照谁的规矩、记成谁发的
     /// （[`Host::send_to_game`]）。插件自己的后台、页面调的、入口回头调插件的发法时是 None：不能发。
-    speaker: Option<kotone_core::send_to_game::Speaker>,
+    speaker: Option<Caller>,
 }
 
 impl DesktopHost {
@@ -202,7 +203,7 @@ impl DesktopHost {
     }
 
     /// 调插件工具时的宿主：记下是谁调的（[`speaker_of`]）。
-    fn for_call(app: &AppHandle, plugin: &Arc<dyn Plugin>, caller: Caller<'_>) -> Arc<dyn Host> {
+    fn for_call(app: &AppHandle, plugin: &Arc<dyn Plugin>, caller: &Caller) -> Arc<dyn Host> {
         Arc::new(Self {
             app: app.clone(),
             id: plugin.manifest().id.clone(),
@@ -226,15 +227,13 @@ fn playing_of(states: &[kotone_core::games::GameState]) -> Option<kotone_plugin_
 
 /// 谁调了插件的工具 → 插件经入口发话时算谁在发（入口按它判前台规矩、记占用者）。页面调的不算：玩家点页面时
 /// Kotone 在前台，插件不该借页面往游戏里发话。
-fn speaker_of(caller: Caller<'_>) -> Option<kotone_core::send_to_game::Speaker> {
-    use kotone_core::send_to_game::Speaker;
+fn speaker_of(caller: &Caller) -> Option<Caller> {
     match caller {
-        Caller::Her => Some(Speaker::Companion),
-        Caller::Service => Some(Speaker::Agent),
-        // 玩家设下的（自己加的、插件预设的热键，自动化程序里的 tool()）：照“替玩家发言”的规矩（前台要是游戏），
-        // 和热键调 game_chat.send 一样
-        Caller::Automation => Some(Speaker::Automation),
-        Caller::Page(_) => None,
+        // 插件的页面调的（玩家在点页面）、插件自己：不能发
+        Caller::Plugin { .. } => None,
+        // 她、外部 Agent、玩家设下的（自己加的、插件预设的热键，自动化程序里的 tool()）：照“替玩家发言”的规矩
+        // （前台要是游戏），和热键调 game_chat.send 一样
+        other => Some(other.clone()),
     }
 }
 
@@ -277,8 +276,9 @@ impl Host for DesktopHost {
         kotone_platform_windows::process_cmdline::command_line(pid)
     }
 
+    /// 事件算这个插件发的（ADR 057：来源按报它的插件记，`Observation::source` 只是说明）。
     fn game_observe(&self, game: &str, observation: Observation) {
-        games::observe(&self.app, game, observation);
+        games::observe(&self.app, game, observation, &Caller::plugin(&self.id));
     }
 
     fn game_claim(&self, game: &str, claimed: bool) {
@@ -301,7 +301,15 @@ impl Host for DesktopHost {
             ));
             return;
         }
-        games::push(&self.app, game, kind, source, data, game_time);
+        let _ = source; // 来源按报它的插件记（ADR 057）
+        games::push(
+            &self.app,
+            game,
+            kind,
+            &Caller::plugin(&self.id),
+            data,
+            game_time,
+        );
     }
 
     fn playing_game(&self) -> Option<kotone_plugin_api::Playing> {
@@ -394,7 +402,7 @@ impl Host for DesktopHost {
         let app = self.app.clone();
         let session = format!("plugin:{}", self.id);
         let arguments = json!({"text": text, "channel": channel, "send": true});
-        let speaker = self.speaker;
+        let speaker = self.speaker.clone();
         Box::pin(async move {
             if let Some(refusal) = refusal {
                 return Err(refusal);
@@ -706,27 +714,17 @@ pub fn service_specs(settings: &kotone_core::settings::Settings) -> Vec<Value> {
         .collect()
 }
 
-/// 谁在调插件的工具。
-#[derive(Debug, Clone, Copy)]
-pub enum Caller<'a> {
-    /// 她（她的工具清单里只有给她的，`visibility` 含 `model`）。
-    Her,
-    /// 外部 Agent 经工具服务 / MCP（清单里两种都列出来，带 `visibility`，都能调）。
-    Service,
-    /// 插件自己的页面（只能调自己插件的、给页面的工具）。
-    Page(&'a str),
-    /// 玩家设下的：热键（ADR 040 第 3 期）、自动化程序里的 `tool()`（ADR 046）。和她一样只调给她的工具（`visibility`
-    /// 含 `model`）；第三方插件的也能调（是玩家在 Kotone 里设下的，不是转给外部 Agent）。
-    Automation,
-}
-
 /// 调一个插件的工具。
 /// 插件关着时拒绝；数据开关关着时由插件自己回答（一段对话里她的工具清单不变，开关可能中途关了）。
+/// 谁在调（ADR 057 的 [`Caller`]）：她（她的工具清单里只有给她的，`visibility` 含 `model`）；外部 Agent 经工具服务 /
+/// MCP（清单里两种都列出来，都能调，第三方插件的不转给它）；插件自己的页面（[`Caller::Plugin`]，只能调自己插件的、给
+/// 页面的工具）；玩家设下的热键（[`Caller::hotkey`]）、自动化程序里的 `tool()`：和她一样只调给她的工具，第三方插件的
+/// 也能调（是玩家在 Kotone 里设下的）。
 pub async fn call(
     app: &AppHandle,
     tool: &str,
     arguments: &Value,
-    caller: Caller<'_>,
+    caller: Caller,
 ) -> Result<ToolResult, String> {
     let plugin = any_owner(tool).ok_or_else(|| format!("没有叫 {tool} 的插件工具"))?;
     let manifest = plugin.manifest();
@@ -736,18 +734,17 @@ pub async fn call(
         .find(|t| t.name == tool)
         .ok_or_else(|| format!("没有叫 {tool} 的插件工具"))?;
     if let Some(refusal) =
-        third_party_refusal(super::remote_plugins::is_remote(&manifest.id), caller)
+        third_party_refusal(super::remote_plugins::is_remote(&manifest.id), &caller)
     {
         return Err(refusal.to_string());
     }
-    match caller {
-        Caller::Page(page_plugin) if page_plugin != manifest.id => {
+    match &caller {
+        Caller::Plugin { id: page_plugin } if *page_plugin != manifest.id => {
             return Err(format!("{page_plugin} 的页面不能调 {tool}"));
         }
-        Caller::Page(_) if !spec.for_app() => return Err(format!("{tool} 不给页面用")),
-        Caller::Her | Caller::Automation if !spec.for_model() => {
-            return Err(format!("{tool} 只给插件的页面用"))
-        }
+        Caller::Plugin { .. } if !spec.for_app() => return Err(format!("{tool} 不给页面用")),
+        Caller::Plugin { .. } | Caller::ExternalAgent { .. } => {}
+        _ if !spec.for_model() => return Err(format!("{tool} 只给插件的页面用")),
         _ => {}
     }
     if !enabled(&settings(app), manifest) {
@@ -757,7 +754,7 @@ pub async fn call(
         })));
     }
     plugin
-        .call(host_for(app, &plugin, caller), tool, arguments)
+        .call(host_for(app, &plugin, &caller), tool, arguments)
         .await
 }
 
@@ -1017,11 +1014,13 @@ mod tests {
     /// 插件经入口发话（ADR 041 第 3 期）照调它的人的规矩：她、外部 Agent、玩家设下的（热键、自动化）；页面调的不能发。
     #[test]
     fn plugins_speak_for_whoever_called_their_tool() {
-        use kotone_core::send_to_game::Speaker;
-        assert_eq!(speaker_of(Caller::Her), Some(Speaker::Companion));
-        assert_eq!(speaker_of(Caller::Service), Some(Speaker::Agent));
-        assert_eq!(speaker_of(Caller::Automation), Some(Speaker::Automation));
-        assert_eq!(speaker_of(Caller::Page("lol")), None);
+        assert_eq!(speaker_of(&Caller::companion()), Some(Caller::companion()));
+        assert_eq!(
+            speaker_of(&Caller::tool_service()),
+            Some(Caller::tool_service())
+        );
+        assert_eq!(speaker_of(&Caller::hotkey()), Some(Caller::hotkey()));
+        assert_eq!(speaker_of(&Caller::plugin("lol")), None);
         // 英雄联盟的一键喊话只给她（和热键、外部 Agent），页面调不到
         let shout = find("lol")
             .and_then(|p| p.tools().into_iter().find(|t| t.name == "lol.shout"))
@@ -1163,14 +1162,17 @@ mod tests {
         assert!(offer.tools.iter().all(|t| t.untrusted));
         let catalog = kotone_agent::catalog::Catalog::build(&specs, &[], &[offer]);
         assert!(catalog.get(&tool).unwrap().untrusted);
-        assert_eq!(third_party_refusal(true, Caller::Service), Some(NOT_SHARED));
-        assert!(third_party_refusal(true, Caller::Her).is_none());
+        assert_eq!(
+            third_party_refusal(true, &Caller::tool_service()),
+            Some(NOT_SHARED)
+        );
+        assert!(third_party_refusal(true, &Caller::companion()).is_none());
         assert!(
-            third_party_refusal(true, Caller::Automation).is_none(),
+            third_party_refusal(true, &Caller::hotkey()).is_none(),
             "玩家设下的热键、自动化能调第三方的工具（在 Kotone 里设下的）"
         );
-        assert!(third_party_refusal(true, Caller::Page(id)).is_none());
-        assert!(third_party_refusal(false, Caller::Service).is_none());
+        assert!(third_party_refusal(true, &Caller::plugin(id)).is_none());
+        assert!(third_party_refusal(false, &Caller::tool_service()).is_none());
         assert!(crate::plugins::plugin_apps::list(&s)
             .iter()
             .all(|r| !r["uri"].as_str().unwrap_or("").contains(id)));

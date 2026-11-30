@@ -139,7 +139,7 @@ fn prompt_skipped_notice(name: &str) -> Message {
 /// `ask()` 交给她的那条消息。来源是 `automation`：界面当系统消息显示；算游戏里的入口（开口说）；不是玩家亲口说的，
 /// 这一轮不能交给后台（ADR 030 第 2 节）。触发它的游戏事件按数据附上（里面可能有别人起的名字；话里不能带，
 /// `ProgramAction::check_ask` 查过了）。
-fn ask_message(name: &str, text: &str, event: Option<&kotone_core::games::GameEvent>) -> Message {
+fn ask_message(name: &str, text: &str, event: Option<&kotone_core::bus::Event>) -> Message {
     let why = match event {
         Some(e) => format!(
             "因为游戏事件 {} 触发，请照下面这句做；触发它的事件见附件",
@@ -171,7 +171,7 @@ pub async fn ask_from_automation(
     app: &AppHandle,
     name: &str,
     text: &str,
-    event: Option<&kotone_core::games::GameEvent>,
+    event: Option<&kotone_core::bus::Event>,
     stopped: impl Fn() -> bool,
 ) -> Result<bool, String> {
     store(app)?;
@@ -397,7 +397,7 @@ mod tests {
     /// 事件整份按数据附上；手动运行的没有附件。
     #[test]
     fn an_ask_goes_to_her_as_an_automation_message_with_the_event_attached() {
-        let event: kotone_core::games::GameEvent = serde_json::from_value(json!({
+        let event: kotone_core::bus::Event = serde_json::from_value(json!({
             "id": "e-1", "type": "game.phase_changed", "game": "lol", "match": "m-1", "time": 5,
             "source": "lol/client", "data": {"to": "loading", "summoner": "某人"},
         }))

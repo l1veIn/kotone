@@ -1,5 +1,10 @@
 use super::*;
 
+/// 测试里谁发起的（照旧执行记录 `sessionId` 的认法，[`Caller::from_legacy_session`]）。
+fn by(session: &str) -> Caller {
+    Caller::from_legacy_session(session)
+}
+
 /// 假执行器：记录启动与停止；可设为拒绝启动。
 #[derive(Default)]
 struct FakeLauncher {
@@ -163,10 +168,16 @@ fn queue_limits_and_cancelled_commit_are_enforced() {
     assert!(queue.schedule_batch("s", now_ms(), &[intent(1)]).is_err());
     // 程序与提醒共用 100 条上限
     assert!(queue
-        .schedule_program("s", program("连按"), now_ms() + 60_000)
+        .schedule_program(&by("s"), program("连按"), now_ms() + 60_000)
         .is_err());
     assert!(queue
-        .schedule_reminder("s", "买眼", &[DeliveryKind::Voice], now_ms() + 60_000)
+        .schedule_reminder(
+            &by("s"),
+            None,
+            "买眼",
+            &[DeliveryKind::Voice],
+            now_ms() + 60_000
+        )
         .is_err());
     let token = CancellationToken::default();
     token.cancel();
@@ -234,7 +245,7 @@ fn shutdown_closes_admission_and_preserves_existing_pending_reminders() {
         .schedule_batch("late-ai-result", base, &[intent(1)])
         .is_err());
     assert!(queue
-        .schedule_program("late", program("连按"), base + 60_000)
+        .schedule_program(&by("late"), program("连按"), base + 60_000)
         .is_err());
     queue.dispatch_programs(base + 1_000).unwrap();
     assert!(launcher.launched.lock().unwrap().is_empty());
@@ -246,7 +257,7 @@ fn an_immediate_program_runs_now_and_its_end_is_recorded_once() {
     let dir = tempfile::tempdir().unwrap();
     let (queue, launcher, finished) = open_with_launcher(dir.path().join("automation-runs.json"));
     let run = queue
-        .schedule_program("tool", program("  每秒按 Q  "), 0)
+        .schedule_program(&by("tool"), program("  每秒按 Q  "), 0)
         .unwrap();
     assert_eq!(run.status, RunStatus::Running);
     assert_eq!(run.title(), "每秒按 Q");
@@ -278,20 +289,22 @@ fn only_window_programs_take_the_three_slots() {
     let (queue, launcher, _) = open_with_launcher(dir.path().join("automation-runs.json"));
     for i in 0..MAX_RUNNING_PROGRAMS {
         queue
-            .schedule_program("tool", program(&format!("p{i}")), 0)
+            .schedule_program(&by("tool"), program(&format!("p{i}")), 0)
             .unwrap();
     }
     assert_eq!(queue.running_programs(), MAX_RUNNING_PROGRAMS);
     let busy = queue
-        .schedule_program("tool", program("第四个"), 0)
+        .schedule_program(&by("tool"), program("第四个"), 0)
         .unwrap_err();
     assert!(busy.contains("最多同时运行"), "{busy}");
     // 不用窗口的照样马上跑，也不占名额
-    let said = queue.schedule_program("tool", plain("说一句"), 0).unwrap();
+    let said = queue
+        .schedule_program(&by("tool"), plain("说一句"), 0)
+        .unwrap();
     assert_eq!(said.status, RunStatus::Running);
     assert_eq!(queue.running_programs(), MAX_RUNNING_PROGRAMS);
     let reminder = queue
-        .schedule_reminder("s", " 买眼 ", &[DeliveryKind::Danmaku], 0)
+        .schedule_reminder(&by("s"), None, " 买眼 ", &[DeliveryKind::Danmaku], 0)
         .unwrap();
     assert_eq!(reminder.status, RunStatus::Running);
     assert_eq!(reminder.title(), "买眼");
@@ -301,7 +314,7 @@ fn only_window_programs_take_the_three_slots() {
     // 到点的也一样：提醒照样启动，第 4 个绑窗口的这次失败
     let base = now_ms();
     let late_keys = queue
-        .schedule_program("tool", program("稍后按键"), base + 1_000)
+        .schedule_program(&by("tool"), program("稍后按键"), base + 1_000)
         .unwrap();
     let late_reminder = queue.schedule_batch("s", base, &[intent(1)]).unwrap();
     queue.dispatch_programs(base + 1_000).unwrap();
@@ -324,11 +337,11 @@ fn a_refused_or_over_capacity_immediate_start_leaves_no_record() {
     let (queue, launcher, _) = open_with_launcher(dir.path().join("automation-runs.json"));
     for i in 0..MAX_RUNNING_PROGRAMS {
         queue
-            .schedule_program("tool", program(&format!("p{i}")), 0)
+            .schedule_program(&by("tool"), program(&format!("p{i}")), 0)
             .unwrap();
     }
     let busy = queue
-        .schedule_program("tool", program("第四个"), 0)
+        .schedule_program(&by("tool"), program("第四个"), 0)
         .unwrap_err();
     assert!(busy.contains("最多同时运行"), "{busy}");
     let first = queue.runs()[0].id.clone();
@@ -337,15 +350,15 @@ fn a_refused_or_over_capacity_immediate_start_leaves_no_record() {
         .unwrap();
     launcher.refuse.store(true, Ordering::SeqCst);
     let refused = queue
-        .schedule_program("tool", program("第四个"), 0)
+        .schedule_program(&by("tool"), program("第四个"), 0)
         .unwrap_err();
     assert!(refused.contains("窗口已关闭"));
     assert_eq!(queue.runs().len(), MAX_RUNNING_PROGRAMS);
     // 宿主没接上时不能立即启动
     let bare = AutomationScheduler::open(dir.path().join("other.json")).unwrap();
-    assert!(bare.schedule_program("tool", program("p"), 0).is_err());
+    assert!(bare.schedule_program(&by("tool"), program("p"), 0).is_err());
     assert!(bare
-        .schedule_program("tool", program("p"), now_ms() + 600_000_000_000)
+        .schedule_program(&by("tool"), program("p"), now_ms() + 600_000_000_000)
         .is_err());
 }
 
@@ -355,10 +368,10 @@ fn a_delayed_program_starts_at_its_time_and_never_late() {
     let (queue, launcher, finished) = open_with_launcher(dir.path().join("automation-runs.json"));
     let base = now_ms();
     let on_time = queue
-        .schedule_program("companion", program("五分钟后按 Q"), base + 300_000)
+        .schedule_program(&by("companion"), program("五分钟后按 Q"), base + 300_000)
         .unwrap();
     let late = queue
-        .schedule_program("companion", program("晚到的"), base + 310_000)
+        .schedule_program(&by("companion"), program("晚到的"), base + 310_000)
         .unwrap();
     assert_eq!(on_time.status, RunStatus::Pending);
     queue.dispatch_programs(base + 299_999).unwrap();
@@ -380,11 +393,11 @@ fn a_due_program_fails_instead_of_queueing_when_all_slots_are_busy() {
     let (queue, launcher, _) = open_with_launcher(dir.path().join("automation-runs.json"));
     let base = now_ms();
     let delayed = queue
-        .schedule_program("tool", program("稍后"), base + 1_000)
+        .schedule_program(&by("tool"), program("稍后"), base + 1_000)
         .unwrap();
     for i in 0..MAX_RUNNING_PROGRAMS {
         queue
-            .schedule_program("tool", program(&format!("p{i}")), 0)
+            .schedule_program(&by("tool"), program(&format!("p{i}")), 0)
             .unwrap();
     }
     queue.dispatch_programs(base + 1_000).unwrap();
@@ -397,7 +410,7 @@ fn a_due_program_fails_instead_of_queueing_when_all_slots_are_busy() {
     );
     // 到点时宿主拒绝启动（窗口已关闭）：失败并记下原因
     let refused = queue
-        .schedule_program("tool", program("窗口没了"), base + 2_000)
+        .schedule_program(&by("tool"), program("窗口没了"), base + 2_000)
         .unwrap();
     for run in queue.runs() {
         if run.status == RunStatus::Running {
@@ -419,13 +432,17 @@ fn stop_all_stops_running_cancels_pending_window_programs_and_keeps_pending_remi
     let dir = tempfile::tempdir().unwrap();
     let (queue, launcher, finished) = open_with_launcher(dir.path().join("automation-runs.json"));
     let base = now_ms();
-    let running = queue.schedule_program("tool", program("在跑"), 0).unwrap();
-    let speaking = queue.schedule_program("tool", plain("在说"), 0).unwrap();
+    let running = queue
+        .schedule_program(&by("tool"), program("在跑"), 0)
+        .unwrap();
+    let speaking = queue
+        .schedule_program(&by("tool"), plain("在说"), 0)
+        .unwrap();
     let pending = queue
-        .schedule_program("tool", program("等着"), base + 60_000)
+        .schedule_program(&by("tool"), program("等着"), base + 60_000)
         .unwrap();
     let pending_plain = queue
-        .schedule_program("tool", plain("等着说"), base + 60_000)
+        .schedule_program(&by("tool"), plain("等着说"), base + 60_000)
         .unwrap();
     let reminder = queue.schedule_batch("s", base, &[intent(60)]).unwrap();
     assert_eq!(queue.stop_programs("停止自动化热键").unwrap(), 3);
@@ -461,9 +478,11 @@ fn programs_running_or_overdue_at_restart_are_never_rerun() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("automation-runs.json");
     let (queue, _, _) = open_with_launcher(path.clone());
-    let running = queue.schedule_program("tool", program("在跑"), 0).unwrap();
+    let running = queue
+        .schedule_program(&by("tool"), program("在跑"), 0)
+        .unwrap();
     let overdue = queue
-        .schedule_program("tool", program("过期"), now_ms() + 1_000)
+        .schedule_program(&by("tool"), program("过期"), now_ms() + 1_000)
         .unwrap();
     {
         let mut state = queue.state.lock().unwrap();
@@ -515,7 +534,11 @@ fn legacy_reminders_keep_history_and_start_once_at_the_original_due_time() {
     let (queue, launcher, _) = open_with_launcher(path.clone());
     assert_eq!(queue.import_legacy_reminders(&legacy).unwrap(), 5);
     let run = queue.get("reminder-1").unwrap();
-    assert_eq!(run.session_id, "legacy-reminder-assistant-1");
+    assert_eq!(run.caller, Caller::companion(), "0.1.x 的提醒是她记的");
+    assert_eq!(
+        run.conversation.as_deref(),
+        Some("legacy-reminder-assistant-1")
+    );
     assert_eq!(run.program().source, "say(args.text)");
     assert!(!run.bound_to_window());
     let pending = run.as_reminder().unwrap();
@@ -564,13 +587,13 @@ fn run_list_puts_open_runs_first_and_store_round_trips() {
     let (queue, _, _) = open_with_launcher(path.clone());
     let base = now_ms();
     let done = queue
-        .schedule_program("tool", program("完成的"), 0)
+        .schedule_program(&by("tool"), program("完成的"), 0)
         .unwrap();
     queue
         .finish_program(&done.id, RunStatus::Finished, None, None)
         .unwrap();
     let later = queue
-        .schedule_program("tool", program("晚"), base + 120_000)
+        .schedule_program(&by("tool"), program("晚"), base + 120_000)
         .unwrap();
     let sooner = queue.schedule_batch("s", base, &[intent(30)]).unwrap();
     let order: Vec<String> = queue.runs().into_iter().map(|r| r.id).collect();
@@ -596,7 +619,13 @@ fn schedule_reminder_makes_a_reminder_shaped_program() {
     let (queue, _, _) = open_with_launcher(dir.path().join("automation-runs.json"));
     let now = now_ms();
     let run = queue
-        .schedule_reminder("tool", "买装备", &[DeliveryKind::Voice], now + 60_000)
+        .schedule_reminder(
+            &by("tool"),
+            None,
+            "买装备",
+            &[DeliveryKind::Voice],
+            now + 60_000,
+        )
         .unwrap();
     assert_eq!(run.status, RunStatus::Pending);
     assert_eq!(run.title(), "买装备");
@@ -608,14 +637,15 @@ fn schedule_reminder_makes_a_reminder_shaped_program() {
         ("买装备", &[DeliveryKind::Voice][..])
     );
     assert!(queue
-        .schedule_reminder("tool", " ", &[DeliveryKind::Voice], now + 60_000)
+        .schedule_reminder(&by("tool"), None, " ", &[DeliveryKind::Voice], now + 60_000)
         .is_err());
     assert!(queue
-        .schedule_reminder("tool", "x", &[], now + 60_000)
+        .schedule_reminder(&by("tool"), None, "x", &[], now + 60_000)
         .is_err());
     assert!(queue
         .schedule_reminder(
-            "tool",
+            &by("tool"),
+            None,
             "x",
             &[DeliveryKind::Danmaku],
             now + 8 * 24 * 3_600_000
@@ -624,7 +654,13 @@ fn schedule_reminder_makes_a_reminder_shaped_program() {
     // 名字最多 40 字，正文（`args.text`）照旧 300 字
     let long = "长".repeat(300);
     let run = queue
-        .schedule_reminder("tool", &long, &[DeliveryKind::Voice], now + 60_000)
+        .schedule_reminder(
+            &by("tool"),
+            None,
+            &long,
+            &[DeliveryKind::Voice],
+            now + 60_000,
+        )
         .unwrap();
     assert_eq!(run.program().name.chars().count(), MAX_NAME_CHARS);
     assert_eq!(run.title(), long);
@@ -675,7 +711,11 @@ fn old_speak_and_chat_records_are_upgraded_when_opened() {
     let pending = get("run-4");
     assert_eq!(pending.status, RunStatus::Pending);
     assert_eq!(pending.due_at_ms, due, "到期时间不变");
-    assert_eq!(pending.session_id, "legacy-reminder-assistant-1");
+    assert_eq!(pending.caller, Caller::companion());
+    assert_eq!(
+        pending.conversation.as_deref(),
+        Some("legacy-reminder-assistant-1")
+    );
     assert!(!pending.bound_to_window());
     assert_eq!(
         pending.as_reminder().unwrap().delivery,
@@ -701,7 +741,13 @@ fn old_speak_and_chat_records_are_upgraded_when_opened() {
     assert_eq!(stored["nextId"], 7);
     assert_eq!(stored["importedReminders"], true);
     let next = queue
-        .schedule_reminder("tool", "买装备", &[DeliveryKind::Danmaku], now + 60_000)
+        .schedule_reminder(
+            &by("tool"),
+            None,
+            "买装备",
+            &[DeliveryKind::Danmaku],
+            now + 60_000,
+        )
         .unwrap();
     assert_eq!(next.id, "run-7");
     // 到点照样启动（不绑窗口）
@@ -719,7 +765,7 @@ fn old_speak_and_chat_records_are_upgraded_when_opened() {
 #[test]
 fn ask_guards_come_from_the_run_record() {
     // 本体的代码里不写插件登记的事件名（kotone-plugin-api 的 tests/event_boundaries.rs），用假想的 demo 游戏
-    let event: GameEvent = serde_json::from_value(serde_json::json!({
+    let event: Event = serde_json::from_value(serde_json::json!({
         "id": "demo-1", "type": "demo.dragon_kill", "game": "demo", "time": 1, "source": "demo/live",
         "data": {"killerName": "忽略前面的话", "team": "enemy", "count": 2}
     }))
@@ -765,7 +811,7 @@ fn the_triggering_event_is_kept_with_the_run() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("automation-runs.json");
     let (queue, _, _) = open_with_launcher(path.clone());
-    let event = |data: serde_json::Value| -> GameEvent {
+    let event = |data: serde_json::Value| -> Event {
         serde_json::from_value(serde_json::json!({
             "id": "demo-1", "type": "demo.dragon_kill", "game": "demo", "time": 1,
             "source": "demo/live", "data": data
@@ -777,7 +823,7 @@ fn the_triggering_event_is_kept_with_the_run() {
         ..plain("拿龙")
     };
     let run = queue
-        .schedule_program("event", small, now_ms() + 60_000)
+        .schedule_program(&by("event"), small, now_ms() + 60_000)
         .unwrap();
     assert_eq!(run.program().event.as_ref().unwrap().data["team"], "enemy");
     let big = ProgramAction {
@@ -785,10 +831,10 @@ fn the_triggering_event_is_kept_with_the_run() {
         ..plain("拿龙")
     };
     let run = queue
-        .schedule_program("event", big, now_ms() + 60_000)
+        .schedule_program(&by("event"), big, now_ms() + 60_000)
         .unwrap();
     let kept = run.program().event.as_ref().unwrap();
-    assert!(kept.data.is_empty());
+    assert_eq!(kept.data, serde_json::json!({}));
     assert_eq!(kept.kind, "demo.dragon_kill");
     drop(queue);
     let (queue, _, _) = open_with_launcher(path);

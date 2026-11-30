@@ -19,7 +19,10 @@
 //!   调不了的不运行（▶ 和热键说原因、她拿到错误、游戏事件和定时只记日志）；运行中每次 `tool()` 再判一次
 //!   （[`program::DesktopHost`]）。对外的定义不带确认的原文，带每个工具现在的状态（`tools[]`、`needsConfirm`）。
 
+mod on_event;
 mod program;
+
+pub use on_event::start as start_triggers;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -35,7 +38,8 @@ use kotone_core::automation::{
     AutomationScheduler, ProgramAction, ProgramLauncher, ProgramReport, Run, RunStatus, RunTarget,
     MAX_RUNNING_PROGRAMS, MAX_SOURCE_CHARS,
 };
-use kotone_core::games::GameEvent;
+use kotone_core::bus::Event;
+use kotone_core::catalog::Caller;
 use kotone_core::reminders::DeliveryKind;
 use kotone_core::settings::Settings;
 use kotone_core::tools::{WindowIdentity, WindowInfo, WindowObserver};
@@ -519,11 +523,11 @@ fn scheduled_json(run: &Run, target: Option<&str>) -> Value {
 /// 临时程序（她和外部 Agent 的 `automation.run {source}`）只能调不用确认的工具（ADR 046 D3）。
 pub fn start(
     app: &AppHandle,
-    session: &str,
+    caller: &Caller,
     request: ProgramRequest<'_>,
     due_at_ms: u64,
 ) -> Result<Value, String> {
-    schedule(app, session, request, None, None, due_at_ms)
+    schedule(app, caller, request, None, None, due_at_ms)
 }
 
 /// [`start`]，带上保存的自动化对这份程序的确认（`confirmed`，临时程序是 None）和触发它的游戏事件（按事件触发的执行：
@@ -531,10 +535,10 @@ pub fn start(
 /// 调不了的不安排，原因交给发起方。
 fn schedule(
     app: &AppHandle,
-    session: &str,
+    caller: &Caller,
     request: ProgramRequest<'_>,
     confirmed: Option<&Confirmed>,
-    event: Option<GameEvent>,
+    event: Option<Event>,
     due_at_ms: u64,
 ) -> Result<Value, String> {
     let source = check_source(request.source)?;
@@ -551,7 +555,7 @@ fn schedule(
     };
     let label = target.as_ref().map(|t| t.label.clone());
     let run = scheduler(app)?.schedule_program(
-        session,
+        caller,
         ProgramAction {
             name: request.name.to_string(),
             source: source.to_string(),
@@ -569,20 +573,20 @@ fn schedule(
 /// 合计不超过 7 天由调度器查，ADR 045 D7）→ 按程序里写了什么决定绑不绑窗口（[`start`]）。
 pub fn run_saved(
     app: &AppHandle,
-    session: &str,
+    caller: &Caller,
     id: &str,
     args: &serde_json::Map<String, Value>,
     due_at_ms: u64,
 ) -> Result<Value, String> {
-    run_saved_on(app, session, id, args, None, due_at_ms)
+    run_saved_on(app, caller, id, args, None, due_at_ms)
 }
 
 fn run_saved_on(
     app: &AppHandle,
-    session: &str,
+    caller: &Caller,
     id: &str,
     args: &serde_json::Map<String, Value>,
-    event: Option<GameEvent>,
+    event: Option<Event>,
     due_at_ms: u64,
 ) -> Result<Value, String> {
     let automation = library(app)?
@@ -595,7 +599,7 @@ fn run_saved_on(
     let due = due_at_ms.saturating_add(library::delay_ms(&automation.params, &args));
     schedule(
         app,
-        session,
+        caller,
         ProgramRequest {
             name: &automation.name,
             source: automation.action.source(),
@@ -639,15 +643,16 @@ fn open_program_runs(app: &AppHandle, id: &str) -> Vec<String> {
 /// 游戏事件触发（ADR 036 D6、ADR 045 D8）：和事件 `data` 字段同名的参数自动填上（事件是函数的输入，
 /// [`library::event_args`]）；事件随执行记录保存（程序里的 `ask()` 连同事件一起交给她）。用到游戏窗口的程序还在跑时
 /// 按 `mode` 处理；不用窗口的每次触发都跑。
-pub fn run_on_event(app: &AppHandle, fire: &kotone_core::games::Fire) {
-    use kotone_core::games::RunMode;
+pub fn run_on_event(app: &AppHandle, fire: &kotone_core::automation::triggers::Fire) {
+    use kotone_core::automation::triggers::RunMode;
     let Some(automation) = library(app).ok().and_then(|l| l.get(&fire.automation)) else {
         return;
     };
     let id = automation.id.clone();
     kotone_core::log::log(&format!(
         "automation {id}: 游戏事件 {} 触发（{}）",
-        fire.event.kind, fire.event.game
+        fire.event.kind,
+        fire.event.game_id()
     ));
     let args = library::event_args(&automation.params, &fire.event);
     let event = fire.event.clone();
@@ -692,14 +697,10 @@ pub fn run_on_event(app: &AppHandle, fire: &kotone_core::games::Fire) {
     run_event_now(app, &id, &args, event);
 }
 
-fn run_event_now(
-    app: &AppHandle,
-    id: &str,
-    args: &serde_json::Map<String, Value>,
-    event: GameEvent,
-) {
+fn run_event_now(app: &AppHandle, id: &str, args: &serde_json::Map<String, Value>, event: Event) {
     let now = kotone_core::automation::now_ms();
-    if let Err(e) = run_saved_on(app, "event", id, args, Some(event), now) {
+    // 事件来了由地基启动（发起方是 Kotone；自动化自己是谁写的看定义）
+    if let Err(e) = run_saved_on(app, &Caller::Kotone, id, args, Some(event), now) {
         kotone_core::log::log(&format!("automation {id}: 游戏事件触发的运行失败：{e}"));
     }
 }
@@ -730,7 +731,8 @@ pub fn start_schedules(app: &AppHandle) {
                         "automation {}: scheduled run ({})",
                         automation.id, schedule.cron
                     ));
-                    if let Err(e) = run_saved(&app, "schedule", &automation.id, &schedule.args, now)
+                    if let Err(e) =
+                        run_saved(&app, &Caller::Kotone, &automation.id, &schedule.args, now)
                     {
                         kotone_core::log::log(&format!(
                             "automation {}: scheduled run failed: {e}",
@@ -747,7 +749,8 @@ pub fn start_schedules(app: &AppHandle) {
 /// Kotone 自己在前台时也能安排，到点时游戏关了照样提醒。`delivery` 为空时用助手的默认方式。
 pub fn schedule_reminder(
     app: &AppHandle,
-    session: &str,
+    caller: &Caller,
+    conversation: Option<&str>,
     text: String,
     delivery: Vec<DeliveryKind>,
     delay_seconds: u64,
@@ -764,7 +767,7 @@ pub fn schedule_reminder(
         delivery
     };
     let due = kotone_core::automation::now_ms() + delay_seconds.saturating_mul(1_000);
-    let run = scheduler(app)?.schedule_reminder(session, &text, &delivery, due)?;
+    let run = scheduler(app)?.schedule_reminder(caller, conversation, &text, &delivery, due)?;
     Ok(scheduled_json(&run, None))
 }
 
@@ -1241,7 +1244,13 @@ pub fn automation_run_saved(
     let stored = store_arg_images(&automation.params, &args)?;
     validate_args(&automation.params, &stored)?;
     if !needs_countdown(&automation) {
-        return run_saved(&app, "ui", &id, &stored, kotone_core::automation::now_ms());
+        return run_saved(
+            &app,
+            &Caller::Player,
+            &id,
+            &stored,
+            kotone_core::automation::now_ms(),
+        );
     }
     // 等你确认的、调不了的不用倒数就说（ADR 046 D3）；倒数完安排时还会再查一次
     ToolRules::now(&app).check(automation.action.source(), Some(&automation.confirmed))?;
@@ -1250,9 +1259,13 @@ pub fn automation_run_saved(
         .name("kotone-automation-countdown".into())
         .spawn(move || {
             std::thread::sleep(Duration::from_secs(seconds));
-            if let Err(error) =
-                run_saved(&app, "ui", &id, &stored, kotone_core::automation::now_ms())
-            {
+            if let Err(error) = run_saved(
+                &app,
+                &Caller::Player,
+                &id,
+                &stored,
+                kotone_core::automation::now_ms(),
+            ) {
                 kotone_core::log::log(&format!("automation {id}: ui run failed: {error}"));
                 let app2 = app.clone();
                 tauri::async_runtime::spawn(async move {
@@ -1315,6 +1328,37 @@ mod tests {
         let kotone_core::automation::RunAction::Program(program) = &mut manual.action;
         program.event = None;
         assert!(run_json(&manual, true)["action"].get("event").is_none());
+    }
+
+    /// ADR 057：跑完时发的 `automation.finished` 就是这条记录（`run_json`，省略源码），每个字段都在事件目录里登记了
+    /// （开发模式下总线照目录查）：她发起的带 `conversation`，事件触发的带 `event`，有摘要的带 `report`。
+    #[test]
+    fn a_finished_run_fits_the_automation_finished_schema() {
+        let run: Run = serde_json::from_value(json!({
+            "id": "run-8", "caller": {"kind": "companion", "background": false},
+            "conversation": "agent:c-1", "createdAtMs": 1, "dueAtMs": 1, "status": "finished",
+            "message": "好了", "startedAtMs": 1, "finishedAtMs": 2,
+            "report": {"outcome": "finished", "keys": 0, "durationMs": 1, "log": []},
+            "action": {
+                "kind": "program", "name": "拿龙", "source": "say(\"拿龙了\")",
+                "automationId": "a-1", "args": {},
+                "event": {"type": "game.started", "source": {"kind": "plugin", "id": "game-library"},
+                          "timeMs": 5, "game": "lol"},
+            },
+        }))
+        .unwrap();
+        assert_eq!(run.conversation.as_deref(), Some("agent:c-1"));
+        let data = run_json(&run, false);
+        assert!(data.get("conversation").is_some());
+        let info = kotone_core::catalog::EventCatalog::generic()
+            .info("automation.finished")
+            .unwrap();
+        info.check_data("automation.finished", &data).unwrap();
+        let bus = kotone_core::bus::Bus::default().checking_schema(true);
+        let event = kotone_core::bus::Event::new("automation.finished", Caller::Kotone);
+        assert!(bus
+            .publish(kotone_core::bus::Event { data, ..event })
+            .is_ok());
     }
 
     /// 界面要的 `usesWindow` / `asks` 由后端按源码算好（ADR 045 D9）；模板是 4 个，界面按 id 取文案。
@@ -1396,8 +1440,8 @@ mod tests {
         let library = AutomationLibrary::open(dir.path().join("automations.json")).unwrap();
         let mut events = crate::plugins::game_library::games::event_catalog(&Settings::default());
         events
-            .add(kotone_core::games::CatalogEntry {
-                spec: kotone_core::games::EventSpec {
+            .add(kotone_core::catalog::CatalogEntry {
+                spec: kotone_core::catalog::EventSpec {
                     kind: "demo.death".into(),
                     label: "有英雄阵亡".into(),
                     data: BTreeMap::new(),
@@ -1408,6 +1452,9 @@ mod tests {
                 plugin: Some(("demo".into(), "示例".into())),
                 games: vec!["demo".into()],
                 off: None,
+                version: kotone_core::catalog::FIRST_VERSION,
+                external: true,
+                triggers: true,
             })
             .unwrap();
         let draft: AutomationDraft = serde_json::from_value(draft).unwrap();

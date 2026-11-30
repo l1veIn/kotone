@@ -1,6 +1,7 @@
 //! 地基：事件总线、输出、听和看、电脑操作、停下、权限（见 docs/what-is-kotone.md）。
 
 pub mod attention;
+pub mod bus;
 pub mod compatibility;
 pub mod computer_use;
 pub mod connections_cmd;

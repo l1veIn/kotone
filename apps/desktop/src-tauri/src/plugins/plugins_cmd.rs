@@ -24,7 +24,7 @@ pub async fn plugin_call(
         &app,
         &tool,
         &arguments,
-        super::plugins::Caller::Page(&plugin),
+        kotone_core::catalog::Caller::plugin(&plugin),
     )
     .await?;
     serde_json::to_value(result).map_err(|e| e.to_string())

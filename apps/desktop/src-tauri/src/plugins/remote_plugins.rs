@@ -18,8 +18,8 @@
 //!   清单变了（[`watch_manifest`]）或者玩家点“重新读 mcp.json”时，`games` 对不上的插件换一个（同一个连接，
 //!   `RemotePlugin::refreshed`）。
 //! - **观察项和第三方事件**（ADR 047 D5，`kotone_remote_plugin::watch`）：插件定时调只读工具、比较，产生的事件经
-//!   [`RemoteHost`] 的 `game_event` 进游戏中心（只收清单里登记过的，[`accepts_event`]），**只交给自动化**的“当……的时候”
-//!   （`games::push_third_party`：不进她看的最近几件事、不推送、不进对局复盘），来源是 `third-party/<插件 id>`。
+//!   [`RemoteHost`] 的 `game_event` 发到事件总线上（只收清单里登记过的，[`accepts_event`]；ADR 057，
+//!   `games::publish_third_party`：不进她看的最近几件事、不推送、不进对局复盘），来源是这个插件。
 //!   插件页“事件”一块的开关、确认、重试、玩家自己加的观察项是这里的命令（`remote_watch_*`）；开着哪些游戏由游戏中心告诉它。
 //!   事件目录（自动化保存校验、界面的选择）里的第三方事件由 [`catalog_entries`] 给。
 
@@ -27,7 +27,8 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock};
 
-use kotone_core::games::{CatalogEntry, EventSpec, Observation};
+use kotone_core::catalog::{CatalogEntry, EventSpec};
+use kotone_core::games::Observation;
 use kotone_plugin_api::{BoxFuture, Host, Offer, Plugin};
 use kotone_remote_plugin::manifest::{Effective, Source};
 use kotone_remote_plugin::{McpFile, RemotePlugin, ServerSpec};
@@ -239,8 +240,8 @@ impl Host for RemoteHost {
 
     fn game_claim(&self, _game: &str, _claimed: bool) {}
 
-    /// 观察项产生的事（ADR 047 D5）：只收它清单里登记过的 `<插件 id>.<名字>`，来源一律记成 `third-party/<插件 id>`，
-    /// **只交给自动化**（`games::push_third_party`）。游戏没开也收（`games` 为空的插件、游戏刚退出的宽限期）。
+    /// 观察项产生的事（ADR 047 D5）：只收它清单里登记过的 `<插件 id>.<名字>`，来源一律记成这个插件，发到总线上
+    /// （ADR 057，`games::publish_third_party`；不进她看的最近几件事）。游戏没开也收（`games` 为空的插件、游戏刚退出的宽限期）。
     fn game_event(
         &self,
         game: &str,
@@ -259,12 +260,7 @@ impl Host for RemoteHost {
             ));
             return;
         }
-        let source = format!(
-            "{}{}",
-            kotone_remote_plugin::watch::EVENT_SOURCE_PREFIX,
-            self.id
-        );
-        crate::plugins::game_library::games::push_third_party(&self.app, game, kind, &source, data);
+        crate::plugins::game_library::games::publish_third_party(&self.id, game, kind, data);
     }
 
     fn secret(&self, name: &str) -> Option<String> {
@@ -306,24 +302,42 @@ pub fn catalog_entries(settings: &kotone_core::settings::Settings) -> Vec<Catalo
                 .manifest
                 .events
                 .iter()
-                .map(|event| CatalogEntry {
-                    spec: EventSpec {
-                        kind: kotone_remote_plugin::manifest::event_type(&id, &event.name),
-                        label: event.label.clone(),
-                        data: event.data.clone(),
-                        needs: Vec::new(),
-                        private: Vec::new(),
-                    },
-                    adapter: id.clone(),
-                    plugin: Some((id.clone(), id.clone())),
-                    games: effective.manifest.games.clone(),
-                    off: plugin
+                .map(|event| {
+                    let off = plugin
                         .watcher()
-                        .event_off(&plugin_settings, enabled, &event.name),
+                        .event_off(&plugin_settings, enabled, &event.name);
+                    catalog_entry(&id, &effective.manifest, event, off)
                 })
                 .collect::<Vec<_>>()
         })
         .collect()
+}
+
+/// 第三方插件登记的一个事件在事件目录里的样子：`<插件 id>.<名字>`；`changed` 型观察项总带的 `from` / `to` 补上说明
+/// （[`kotone_remote_plugin::manifest::KotoneManifest::event_data`]，总线在开发模式下按这份 Schema 查）。
+fn catalog_entry(
+    id: &str,
+    manifest: &kotone_remote_plugin::manifest::KotoneManifest,
+    event: &kotone_remote_plugin::manifest::EventDecl,
+    off: Option<String>,
+) -> CatalogEntry {
+    CatalogEntry {
+        spec: EventSpec {
+            kind: kotone_remote_plugin::manifest::event_type(id, &event.name),
+            label: event.label.clone(),
+            data: manifest.event_data(event),
+            needs: Vec::new(),
+            private: Vec::new(),
+        },
+        adapter: id.to_string(),
+        plugin: Some((id.to_string(), id.to_string())),
+        games: manifest.games.clone(),
+        off,
+        version: kotone_core::catalog::FIRST_VERSION,
+        // 以前（ADR 057 以前）外部 Agent 的事件流里没有第三方插件的事：第 2 期接上筛子以后也不多给
+        external: false,
+        triggers: true,
+    }
 }
 
 /// 第三方插件的宿主。
@@ -424,6 +438,8 @@ pub fn reload(app: &AppHandle) -> Result<(), String> {
         .filter(|p| !next.iter().any(|n| Arc::ptr_eq(n.server(), p.server())))
         .collect();
     *table().write().unwrap() = next;
+    // 插件表变了：总线用的事件目录跟着换（ADR 057）
+    crate::foundation::bus::refresh_catalog(app);
     for plugin in gone {
         let server = plugin.server().clone();
         tauri::async_runtime::spawn(async move { server.disconnect().await });
@@ -467,6 +483,8 @@ fn watch_manifest(app: &AppHandle, plugin: &Arc<RemotePlugin>) {
             else {
                 break;
             };
+            // 清单里登记的事件可能变了：总线用的事件目录跟着换（ADR 057）
+            crate::foundation::bus::refresh_catalog(&app);
             if current.games_stale() {
                 if let Err(error) = reload(&app) {
                     kotone_core::log::log(&format!(
@@ -848,6 +866,7 @@ pub fn remote_watch_add(app: AppHandle, id: String, spec: Value) -> Result<Value
         .collect();
     let dir = data_dir(&id);
     let (decl, parsed) = kotone_remote_plugin::manifest::add_local(&dir, event, watch, &taken)?;
+    crate::foundation::bus::refresh_catalog(&app);
     let digest = kotone_remote_plugin::watch::digest(plugin.server().fingerprint(), &parsed);
     save_choice(
         &app,
@@ -866,6 +885,7 @@ pub fn remote_watch_remove(app: AppHandle, id: String, event: String) -> Result<
         return Err("只能删你自己加的观察项；服务器给的、Kotone 带的可以关掉".into());
     }
     kotone_remote_plugin::manifest::remove_local(&data_dir(&id), &event)?;
+    crate::foundation::bus::refresh_catalog(&app);
     save_choice(&app, &id, &event, Value::Null)?;
     item(&id)
 }
@@ -921,6 +941,79 @@ mod tests {
 
     fn remote(id: &str, count: usize) -> Arc<dyn Plugin> {
         test_plugin(id, count)
+    }
+
+    /// ADR 057：`changed` 型观察项发的事总带 `from` / `to`（`watch::changed`），清单里没登记也补进事件目录，开发模式下
+    /// 总线照目录查 Schema 时照样发得出去。清单照 `examples/remote_test_server.rs` 那一份。
+    #[test]
+    fn changed_watch_events_pass_the_bus_schema() {
+        use kotone_remote_plugin::manifest::{self, Compare};
+        let parsed = manifest::parse_value(&json!({
+            "standard": "0.1",
+            "games": ["lol"],
+            "events": [{"name": "echoed", "label": "回了一句", "data": {"echo": "回的话"}}],
+            "watches": [{"event": "echoed", "tool": "echo", "arguments": {"text": "hi"},
+                         "compare": "changed", "field": "echo"}],
+            "risk": "测试用的风险说明",
+        }))
+        .unwrap();
+        let m = parsed.manifest;
+        let entry = catalog_entry("echo-test", &m, &m.events[0], None);
+        assert_eq!(
+            entry.spec.data.keys().collect::<Vec<_>>(),
+            ["echo", "from", "to"]
+        );
+        assert_eq!(entry.spec.data["from"], "之前的值");
+        assert!(!entry.external && entry.triggers);
+        let mut catalog = kotone_core::catalog::EventCatalog::generic();
+        catalog.add(entry).unwrap();
+        let bus = kotone_core::bus::Bus::default().checking_schema(true);
+        bus.set_lookup(Arc::new(move |kind: &str| catalog.info(kind)));
+        // 观察项真算出来的那份 data：第一次只记底，变了才发
+        let Compare::Changed { field, to } = &m.watches[0].compare else {
+            panic!("changed 型")
+        };
+        let mut last = None;
+        let first = kotone_remote_plugin::watch::changed(
+            &mut last,
+            &json!({"echo": "hi"}),
+            field,
+            to,
+            &m.events[0].data,
+        )
+        .unwrap();
+        assert!(first.is_none());
+        let data = kotone_remote_plugin::watch::changed(
+            &mut last,
+            &json!({"echo": "hello"}),
+            field,
+            to,
+            &m.events[0].data,
+        )
+        .unwrap()
+        .unwrap();
+        let sent = bus
+            .publish(
+                kotone_core::bus::Event::new(
+                    "echo-test.echoed",
+                    kotone_core::catalog::Caller::plugin("echo-test"),
+                )
+                .with_data(data),
+            )
+            .unwrap();
+        assert_eq!(sent.field("to"), Some(&json!("hello")));
+        assert_eq!(sent.field("from"), Some(&json!("hi")));
+        // `new` 型的不补
+        let parsed = manifest::parse_value(&json!({
+            "events": [{"name": "done", "label": "跑完了", "data": {"id": "编号"}}],
+            "watches": [{"event": "done", "tool": "list", "compare": "new", "id": "id"}],
+        }))
+        .unwrap();
+        let m = parsed.manifest;
+        assert_eq!(
+            m.event_data(&m.events[0]).keys().collect::<Vec<_>>(),
+            ["id"]
+        );
     }
 
     /// 她的清单：只给页面的不进；全部第三方工具不超过上限时主会话也拿，超过了都只给后台；关着的不给。

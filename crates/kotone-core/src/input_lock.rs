@@ -13,7 +13,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
-use crate::send_to_game::Speaker;
+use crate::catalog::Caller;
 
 /// 正常情况下排队最多等多久（ADR 041 第 1 期设计 3.12）：正常最长的占用者是另一条 10 行的发言
 /// （约 3.1 秒）加它等修饰键（最多 1 秒）；比这还久，这句话也过时了。
@@ -22,42 +22,59 @@ pub const INPUT_LOCK_WAIT: Duration = Duration::from_secs(5);
 /// 排队时多久看一次取消。
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
-/// 谁在占着键盘鼠标（排不上时告诉玩家 / 她是谁占着）。
+/// 拿着键盘鼠标在做什么（“谁”是 [`Caller`]，ADR 057）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InputUser {
+pub enum InputUse {
     /// 往游戏聊天里发一句（经入口）。
-    Chat(Speaker),
-    /// 她在操作游戏（`game.act` 一整批）。
+    Chat,
+    /// 操作游戏（`game.act` 一整批）。
     GameAct,
     /// 自动化程序的一下按键 / 打字 / 点击。
-    Program,
+    Keys,
 }
 
-impl InputUser {
+/// 谁在占着键盘鼠标、在做什么（排不上时告诉玩家 / 她是谁占着）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputHolder {
+    pub caller: Caller,
+    pub doing: InputUse,
+}
+
+impl InputHolder {
+    pub fn new(caller: Caller, doing: InputUse) -> Self {
+        Self { caller, doing }
+    }
+
     /// 给玩家 / 她看的说法。
-    pub fn describe(self) -> &'static str {
-        match self {
-            Self::Chat(Speaker::Player) => "正在发你用语音输入说的话",
-            Self::Chat(Speaker::Companion) => "她正在往游戏聊天里发字",
-            Self::Chat(Speaker::Agent) => "外部 Agent 正在往游戏聊天里发字",
-            Self::Chat(Speaker::Automation) => "自动化正在往游戏聊天里发字",
-            Self::GameAct => "她正在操作游戏",
-            Self::Program => "自动化程序正在按键",
+    pub fn describe(&self) -> &'static str {
+        match (self.doing, &self.caller) {
+            (InputUse::Chat, Caller::Player) => "正在发你用语音输入说的话",
+            (InputUse::Chat, Caller::Companion { .. }) => "她正在往游戏聊天里发字",
+            (InputUse::Chat, Caller::ExternalAgent { .. }) => "外部 Agent 正在往游戏聊天里发字",
+            (InputUse::Chat, Caller::Automation { .. }) => "自动化正在往游戏聊天里发字",
+            (InputUse::Chat, Caller::Kotone | Caller::Plugin { .. }) => {
+                "Kotone 正在往游戏聊天里发字"
+            }
+            (InputUse::GameAct, _) => "她正在操作游戏",
+            (InputUse::Keys, _) => "自动化程序正在按键",
         }
     }
 }
 
 /// 等到截止时间还没轮到。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InputBusy {
     /// 截止时占着锁的一方（极少数情况下刚好放开，为 None）。
-    pub holder: Option<InputUser>,
+    pub holder: Option<InputHolder>,
     pub waited_ms: u64,
 }
 
 impl std::fmt::Display for InputBusy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let who = self.holder.map_or("键盘正被占着", InputUser::describe);
+        let who = self
+            .holder
+            .as_ref()
+            .map_or("键盘正被占着", InputHolder::describe);
         let seconds = self.waited_ms.div_ceil(1000).max(1);
         write!(
             f,
@@ -67,7 +84,7 @@ impl std::fmt::Display for InputBusy {
 }
 
 /// 拿锁失败。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LockError {
     Busy(InputBusy),
     Cancelled,
@@ -76,7 +93,7 @@ pub enum LockError {
 #[derive(Default)]
 struct State {
     /// 当前持有者：(票号, 谁, 哪个线程)
-    holder: Option<(u64, InputUser, ThreadId)>,
+    holder: Option<(u64, InputHolder, ThreadId)>,
     /// 排队的票号，先来后到
     queue: VecDeque<u64>,
     next: u64,
@@ -104,7 +121,11 @@ impl std::fmt::Debug for InputGuard {
 impl Drop for InputGuard {
     fn drop(&mut self) {
         let mut state = self.lock.state.lock().unwrap();
-        if state.holder.is_some_and(|(t, _, _)| t == self.ticket) {
+        if state
+            .holder
+            .as_ref()
+            .is_some_and(|(t, _, _)| *t == self.ticket)
+        {
             state.holder = None;
         }
         drop(state);
@@ -121,26 +142,31 @@ impl InputLock {
     }
 
     /// 现在谁占着。
-    pub fn holder(&self) -> Option<InputUser> {
-        self.state.lock().unwrap().holder.map(|(_, who, _)| who)
+    pub fn holder(&self) -> Option<InputHolder> {
+        self.state
+            .lock()
+            .unwrap()
+            .holder
+            .as_ref()
+            .map(|(_, who, _)| who.clone())
     }
 
     /// 阻塞等到轮到自己。`deadline` 到了还没轮到 → `Busy`（自己从队列里退出，不影响后面的人）；
     /// 每 50 毫秒看一次 `cancelled()`，取消了返回 `Cancelled`。
     pub fn acquire(
         self: &Arc<Self>,
-        who: InputUser,
+        who: InputHolder,
         deadline: Instant,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<InputGuard, LockError> {
         let started = Instant::now();
         let me = std::thread::current().id();
         let mut state = self.state.lock().unwrap();
-        if let Some((_, holder, thread)) = state.holder {
-            if thread == me {
+        if let Some((_, holder, thread)) = &state.holder {
+            if *thread == me {
                 // 不可重入：同一线程再拿会把自己锁死，直接说占着
                 return Err(LockError::Busy(InputBusy {
-                    holder: Some(holder),
+                    holder: Some(holder.clone()),
                     waited_ms: 0,
                 }));
             }
@@ -151,7 +177,7 @@ impl InputLock {
         loop {
             if state.holder.is_none() && state.queue.front() == Some(&ticket) {
                 state.queue.pop_front();
-                state.holder = Some((ticket, who, me));
+                state.holder = Some((ticket, who.clone(), me));
                 return Ok(InputGuard {
                     lock: self.clone(),
                     ticket,
@@ -162,7 +188,7 @@ impl InputLock {
                 Some(LockError::Cancelled)
             } else if now >= deadline {
                 Some(LockError::Busy(InputBusy {
-                    holder: state.holder.map(|(_, who, _)| who),
+                    holder: state.holder.as_ref().map(|(_, who, _)| who.clone()),
                     waited_ms: started.elapsed().as_millis() as u64,
                 }))
             } else {
@@ -181,7 +207,7 @@ impl InputLock {
     }
 
     /// 最多等 [`INPUT_LOCK_WAIT`]，不可取消（`game.act`、按键程序用）。
-    pub fn acquire_for(self: &Arc<Self>, who: InputUser) -> Result<InputGuard, InputBusy> {
+    pub fn acquire_for(self: &Arc<Self>, who: InputHolder) -> Result<InputGuard, InputBusy> {
         match self.acquire(who, Instant::now() + INPUT_LOCK_WAIT, &|| false) {
             Ok(guard) => Ok(guard),
             Err(LockError::Busy(busy)) => Err(busy),
@@ -195,6 +221,21 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    fn act() -> InputHolder {
+        InputHolder::new(Caller::companion(), InputUse::GameAct)
+    }
+
+    fn keys() -> InputHolder {
+        InputHolder::new(
+            Caller::automation("a-1", crate::catalog::Author::Player),
+            InputUse::Keys,
+        )
+    }
+
+    fn chat(caller: Caller) -> InputHolder {
+        InputHolder::new(caller, InputUse::Chat)
+    }
+
     fn soon(ms: u64) -> Instant {
         Instant::now() + Duration::from_millis(ms)
     }
@@ -202,25 +243,21 @@ mod tests {
     #[test]
     fn second_waits_for_the_first_and_order_is_first_come_first_served() {
         let lock = InputLock::new();
-        let first = lock
-            .acquire(InputUser::GameAct, soon(100), &|| false)
-            .unwrap();
+        let first = lock.acquire(act(), soon(100), &|| false).unwrap();
         let order = Arc::new(Mutex::new(Vec::new()));
         let mut workers = Vec::new();
         for i in 0..3 {
             let lock = lock.clone();
             let order = order.clone();
             workers.push(std::thread::spawn(move || {
-                let _g = lock
-                    .acquire(InputUser::Program, soon(2_000), &|| false)
-                    .unwrap();
+                let _g = lock.acquire(keys(), soon(2_000), &|| false).unwrap();
                 order.lock().unwrap().push(i);
                 std::thread::sleep(Duration::from_millis(10));
             }));
             // 让它们按 0、1、2 的顺序排进队
             std::thread::sleep(Duration::from_millis(30));
         }
-        assert_eq!(lock.holder(), Some(InputUser::GameAct));
+        assert_eq!(lock.holder(), Some(act()));
         assert!(order.lock().unwrap().is_empty(), "第一个没放，谁也拿不到");
         drop(first);
         for w in workers {
@@ -234,12 +271,12 @@ mod tests {
     fn waiting_past_the_deadline_is_busy_and_names_the_holder() {
         let lock = InputLock::new();
         let _held = lock
-            .acquire(InputUser::Chat(Speaker::Companion), soon(100), &|| false)
+            .acquire(chat(Caller::companion()), soon(100), &|| false)
             .unwrap();
         let other = lock.clone();
         let busy = std::thread::spawn(move || {
             other
-                .acquire(InputUser::Chat(Speaker::Player), soon(80), &|| false)
+                .acquire(chat(Caller::Player), soon(80), &|| false)
                 .unwrap_err()
         })
         .join()
@@ -247,7 +284,7 @@ mod tests {
         let LockError::Busy(busy) = busy else {
             panic!("{busy:?}")
         };
-        assert_eq!(busy.holder, Some(InputUser::Chat(Speaker::Companion)));
+        assert_eq!(busy.holder, Some(chat(Caller::companion())));
         assert!(busy.waited_ms >= 70, "{busy:?}");
         assert!(
             busy.to_string().contains("她正在往游戏聊天里发字"),
@@ -258,20 +295,15 @@ mod tests {
     #[test]
     fn a_waiter_that_gives_up_does_not_block_the_ones_behind_it() {
         let lock = InputLock::new();
-        let held = lock
-            .acquire(InputUser::GameAct, soon(100), &|| false)
-            .unwrap();
+        let held = lock.acquire(act(), soon(100), &|| false).unwrap();
         let impatient = {
             let lock = lock.clone();
-            std::thread::spawn(move || lock.acquire(InputUser::Program, soon(50), &|| false))
+            std::thread::spawn(move || lock.acquire(keys(), soon(50), &|| false))
         };
         std::thread::sleep(Duration::from_millis(20));
         let patient = {
             let lock = lock.clone();
-            std::thread::spawn(move || {
-                lock.acquire(InputUser::Program, soon(2_000), &|| false)
-                    .is_ok()
-            })
+            std::thread::spawn(move || lock.acquire(keys(), soon(2_000), &|| false).is_ok())
         };
         assert!(impatient.join().unwrap().is_err());
         drop(held);
@@ -281,17 +313,13 @@ mod tests {
     #[test]
     fn cancelling_while_waiting_returns_cancelled() {
         let lock = InputLock::new();
-        let _held = lock
-            .acquire(InputUser::GameAct, soon(100), &|| false)
-            .unwrap();
+        let _held = lock.acquire(act(), soon(100), &|| false).unwrap();
         let cancel = Arc::new(AtomicBool::new(false));
         let waiter = {
             let lock = lock.clone();
             let cancel = cancel.clone();
             std::thread::spawn(move || {
-                lock.acquire(InputUser::Program, soon(5_000), &|| {
-                    cancel.load(Ordering::SeqCst)
-                })
+                lock.acquire(keys(), soon(5_000), &|| cancel.load(Ordering::SeqCst))
             })
         };
         std::thread::sleep(Duration::from_millis(30));
@@ -305,20 +333,47 @@ mod tests {
     fn a_guard_dropped_on_another_thread_releases() {
         let lock = InputLock::new();
         let guard = lock
-            .acquire(InputUser::Chat(Speaker::Agent), soon(100), &|| false)
+            .acquire(chat(Caller::tool_service()), soon(100), &|| false)
             .unwrap();
         std::thread::spawn(move || drop(guard)).join().unwrap();
         assert_eq!(lock.holder(), None);
-        assert!(lock.acquire_for(InputUser::Program).is_ok());
+        assert!(lock.acquire_for(keys()).is_ok());
     }
 
     #[test]
     fn taking_it_twice_on_the_same_thread_is_busy_not_a_deadlock() {
         let lock = InputLock::new();
-        let _held = lock.acquire_for(InputUser::GameAct).unwrap();
+        let _held = lock.acquire_for(act()).unwrap();
         let started = Instant::now();
-        let busy = lock.acquire_for(InputUser::Program).unwrap_err();
-        assert_eq!(busy.holder, Some(InputUser::GameAct));
+        let busy = lock.acquire_for(keys()).unwrap_err();
+        assert_eq!(busy.holder, Some(act()));
         assert!(started.elapsed() < Duration::from_millis(50));
+    }
+
+    /// ADR 057：“谁”换成调用方以后，排不上时说的话和以前一样。
+    #[test]
+    fn the_holder_is_described_as_before() {
+        let said = |caller: Caller, doing: InputUse| InputHolder::new(caller, doing).describe();
+        assert_eq!(
+            said(Caller::Player, InputUse::Chat),
+            "正在发你用语音输入说的话"
+        );
+        assert_eq!(
+            said(Caller::companion(), InputUse::Chat),
+            "她正在往游戏聊天里发字"
+        );
+        assert_eq!(
+            said(Caller::tool_service(), InputUse::Chat),
+            "外部 Agent 正在往游戏聊天里发字"
+        );
+        assert_eq!(
+            said(Caller::hotkey(), InputUse::Chat),
+            "自动化正在往游戏聊天里发字"
+        );
+        assert_eq!(
+            said(Caller::tool_service(), InputUse::GameAct),
+            "她正在操作游戏"
+        );
+        assert_eq!(keys().describe(), "自动化程序正在按键");
     }
 }

@@ -37,49 +37,57 @@ fn settings(app: &AppHandle) -> kotone_core::settings::Settings {
     app.state::<SharedState>().settings.read().unwrap().clone()
 }
 
-/// 开始订阅“一局结束了”（启动时调用一次）。
+/// 接收端最多攒几件（一局结束不会一下来很多）。
+const CAPACITY: usize = 64;
+
+/// 开始订阅总线上的“一局结束了”（启动时调用一次，ADR 057）。只认游戏中心的 `game.match_ended`：第三方插件登记的
+/// `<插件 id>.match_ended` 不整理（以前就不交给复盘，复盘会叫她、花钱）。
 pub fn start(app: &AppHandle) {
+    let events = kotone_core::bus::subscribe(
+        "recap",
+        kotone_core::bus::Filter::types(["game.match_ended"]),
+        CAPACITY,
+    );
     let app = app.clone();
-    let mut events = super::games::subscribe();
+    let _ = std::thread::Builder::new()
+        .name("kotone-recap".into())
+        .spawn(move || {
+            while let Some(event) = events.recv() {
+                on_match_ended(&app, &event);
+            }
+        });
+}
+
+fn on_match_ended(app: &AppHandle, event: &kotone_core::bus::Event) {
+    if event.kind != "game.match_ended" {
+        return;
+    }
+    let settings = settings(app);
+    if !settings.agent.match_recap {
+        return;
+    }
+    let seconds = event
+        .field("elapsedSeconds")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if seconds * 1000 < min_match_ms() {
+        return;
+    }
+    let id = event.game_id().to_string();
+    let ended = event.time_ms;
+    let started = ended.saturating_sub(seconds * 1000);
+    kotone_core::log::log(&format!("recap: {id} ended after {seconds} s"));
+    let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        loop {
-            let event = match events.recv().await {
-                Ok(event) => event,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-            };
-            if event.kind != "game.match_ended" {
-                continue;
-            }
-            let settings = settings(&app);
-            if !settings.agent.match_recap {
-                continue;
-            }
-            let seconds = event
-                .data
-                .get("elapsedSeconds")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            if seconds * 1000 < min_match_ms() {
-                continue;
-            }
-            let id = event.game.clone();
-            let ended = event.time;
-            let started = ended.saturating_sub(seconds * 1000);
-            kotone_core::log::log(&format!("recap: {id} ended after {seconds} s"));
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                match recap(&app, &id, started, ended).await {
-                    Ok(result) => kotone_core::log::log(&format!(
-                        "recap: {id} {}",
-                        result
-                            .get("skipped")
-                            .and_then(Value::as_str)
-                            .unwrap_or("written")
-                    )),
-                    Err(e) => kotone_core::log::log(&format!("recap: {id} failed: {e}")),
-                }
-            });
+        match recap(&app, &id, started, ended).await {
+            Ok(result) => kotone_core::log::log(&format!(
+                "recap: {id} {}",
+                result
+                    .get("skipped")
+                    .and_then(Value::as_str)
+                    .unwrap_or("written")
+            )),
+            Err(e) => kotone_core::log::log(&format!("recap: {id} failed: {e}")),
         }
     });
 }

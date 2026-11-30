@@ -31,7 +31,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 pub use kotone_core::automation::library::BuiltinAutomation;
-pub use kotone_core::games::{EventSpec, Observation, Phase};
+pub use kotone_core::catalog::EventSpec;
+pub use kotone_core::games::{Observation, Phase};
 pub use kotone_core::hotkey_commands::{CommandKind, CommandSpec};
 pub use kotone_core::inject::CancelToken;
 pub use kotone_core::send_to_game::provider::{

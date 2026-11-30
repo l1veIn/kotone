@@ -25,10 +25,22 @@ export interface RunAction {
 
 export interface ProgramReport { outcome: "finished" | "stopped" | "limit" | "error"; keys: number; durationMs: number; log: string[] }
 
+/** 调用方（ADR 057，后端 `kotone_core::catalog::Caller`）：谁发起的。 */
+export type RunCaller =
+  | { kind: "player" }
+  | { kind: "kotone" }
+  | { kind: "companion"; background: boolean }
+  | { kind: "automation"; id: string; author: { kind: string; id?: string; name?: string } }
+  | { kind: "plugin"; id: string }
+  | { kind: "externalAgent"; name: string };
+
 /** 一次执行（执行记录） */
 export interface AutomationRun {
   id: string;
-  sessionId: string;
+  /** 谁发起的（以前是 `sessionId` 一串字）。 */
+  caller: RunCaller;
+  /** 她发起的：哪段对话（别人发起的没有）。 */
+  conversation?: string;
   action: RunAction;
   createdAtMs: number;
   dueAtMs: number;
@@ -319,17 +331,17 @@ function previewToolStates(source: string, allowed: string[]): ToolsPreview {
 const REMIND_BOTH = "say(args.text, { toast = true })";
 let previewRuns: AutomationRun[] = [
   {
-    id: "preview-run-1", sessionId: "preview", status: "running", createdAtMs: t0 - 20_000, dueAtMs: t0 - 20_000, startedAtMs: t0 - 20_000,
+    id: "preview-run-1", caller: { kind: "player" }, status: "running", createdAtMs: t0 - 20_000, dueAtMs: t0 - 20_000, startedAtMs: t0 - 20_000,
     // i18n-ignore-start：浏览器预览的示例数据（真实应用里来自后端或玩家自己的数据），不是界面文字
     action: { kind: "program", name: "界面示例：每秒按 Q", source: "every(args.interval, function() key(args.key) end, { times = args.times })", automationId: "preview-auto-1", args: { key: "Q", interval: 1000 }, target: { handle: 1, pid: 1, label: "示例游戏 (game.exe)" } },
   },
   {
     // 她设的提醒：提醒形状的程序，不属于任何已保存的自动化、不绑窗口
-    id: "preview-run-2", sessionId: "preview", status: "pending", createdAtMs: t0, dueAtMs: t0 + 300_000,
+    id: "preview-run-2", caller: { kind: "player" }, status: "pending", createdAtMs: t0, dueAtMs: t0 + 300_000,
     action: { kind: "program", name: "界面示例：打野有闪了", source: REMIND_BOTH, automationId: null, args: { text: "界面示例：打野有闪了" }, target: null },
   },
   {
-    id: "preview-run-3", sessionId: "preview", status: "finished", createdAtMs: t0 - 600_000, dueAtMs: t0 - 600_000, startedAtMs: t0 - 600_000, finishedAtMs: t0 - 590_000,
+    id: "preview-run-3", caller: { kind: "player" }, status: "finished", createdAtMs: t0 - 600_000, dueAtMs: t0 - 600_000, startedAtMs: t0 - 600_000, finishedAtMs: t0 - 590_000,
     action: { kind: "program", name: "界面示例：变黑就按回车", source: "wait_until(function() return brightness(region(0, 0, 0.1, 0.1)) < 0.1 end); key(\"Enter\")", automationId: null, args: {},
       target: { handle: 1, pid: 1, label: "示例游戏 (game.exe)" } },
     report: { outcome: "finished", keys: 1, durationMs: 9_800, log: ["左上角变黑了"] },
@@ -556,7 +568,7 @@ export async function runAutomation(id: string, args: Record<string, unknown>, s
   const action: RunAction = { kind: "program", name: automation.name, source: automation.action.source, automationId: id, args: values, target: null };
   const runId = `preview-run-${now}`;
   if (automation.usesWindow) {
-    previewRuns = [...previewRuns, { id: runId, sessionId: "ui", status: "running", createdAtMs: now, dueAtMs: now, startedAtMs: now,
+    previewRuns = [...previewRuns, { id: runId, caller: { kind: "player" }, status: "running", createdAtMs: now, dueAtMs: now, startedAtMs: now,
       action: { ...action, target: { handle: 1, pid: 1, label: "示例游戏 (game.exe)" } } }];
     notify();
     return { status: "countdown", seconds: switchSeconds };
@@ -566,8 +578,8 @@ export async function runAutomation(id: string, args: Record<string, unknown>, s
   const dueAtMs = now + delay;
   // 预览不出声：马上开始的直接记成跑完
   previewRuns = [...previewRuns, delay > 0
-    ? { id: runId, sessionId: "ui", status: "pending", createdAtMs: now, dueAtMs, action }
-    : { id: runId, sessionId: "ui", status: "finished", createdAtMs: now, dueAtMs, startedAtMs: now, finishedAtMs: now, action, message: PREVIEW_ONLY }];
+    ? { id: runId, caller: { kind: "player" }, status: "pending", createdAtMs: now, dueAtMs, action }
+    : { id: runId, caller: { kind: "player" }, status: "finished", createdAtMs: now, dueAtMs, startedAtMs: now, finishedAtMs: now, action, message: PREVIEW_ONLY }];
   notify();
   return { status: delay > 0 ? "scheduled" : "started", id: runId, target: null, dueAtUnixMs: dueAtMs };
 }

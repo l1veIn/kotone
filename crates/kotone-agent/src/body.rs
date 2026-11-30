@@ -11,9 +11,9 @@
 //! `kotone_core::send_to_game`），语音输入插件、自动化都经同一个入口（ADR 039 D2）。
 //! 别的本体工具还是 `catalog.rs` 里的条目和工具服务的目录，以后照这里挪。
 
+use kotone_core::catalog::Caller;
 use kotone_core::send_to_game::{
-    ChannelPick, ChatRequest, Speaker, CHANNEL_ALL, CHANNEL_TEAM, MAX_LINES, MAX_LINE_CHARS,
-    MAX_TEXT_CHARS,
+    ChannelPick, ChatRequest, CHANNEL_ALL, CHANNEL_TEAM, MAX_LINES, MAX_LINE_CHARS, MAX_TEXT_CHARS,
 };
 use kotone_plugin_api::ToolSpec;
 use serde_json::{json, Value};
@@ -55,7 +55,7 @@ pub fn service_specs() -> Vec<Value> {
 pub fn chat_request(
     arguments: &Value,
     auto_send: bool,
-    speaker: Speaker,
+    caller: Caller,
 ) -> Result<ChatRequest, String> {
     let text = arguments.get("text").and_then(Value::as_str).unwrap_or("");
     if text.trim().is_empty() {
@@ -81,7 +81,7 @@ pub fn chat_request(
         Some(Value::Bool(send)) => *send,
         Some(other) => return Err(format!("send 只能是 true 或 false，不是 {other}")),
     };
-    let mut request = ChatRequest::new(text, speaker);
+    let mut request = ChatRequest::new(text, caller);
     request.channel = channel;
     request.send = send;
     Ok(request)
@@ -129,23 +129,23 @@ mod tests {
         let r = chat_request(
             &json!({"text": "亚索 2/0/1\n劫 0/2/0"}),
             true,
-            Speaker::Companion,
+            Caller::companion(),
         )
         .unwrap();
         assert_eq!(r.text, "亚索 2/0/1\n劫 0/2/0", "分行交给入口");
         assert!(r.send && r.channel.is_none());
-        assert_eq!(r.speaker, Speaker::Companion);
+        assert_eq!(r.caller, Caller::companion());
         let r = chat_request(
             &json!({"text": "gg", "channel": "all", "send": false}),
             true,
-            Speaker::Agent,
+            Caller::tool_service(),
         )
         .unwrap();
         assert_eq!(r.channel.unwrap().id, "all");
         assert!(!r.send);
         // send 缺省跟随玩家设置
         assert!(
-            !chat_request(&json!({"text": "gg"}), false, Speaker::Agent)
+            !chat_request(&json!({"text": "gg"}), false, Caller::tool_service())
                 .unwrap()
                 .send
         );
@@ -155,8 +155,16 @@ mod tests {
             json!({"text": "gg", "channel": "party"}),
             json!({"text": "gg", "send": "yes"}),
         ] {
-            assert!(chat_request(&bad, true, Speaker::Agent).is_err(), "{bad}");
+            assert!(
+                chat_request(&bad, true, Caller::tool_service()).is_err(),
+                "{bad}"
+            );
         }
-        assert!(chat_request(&json!({"text": "字".repeat(2001)}), true, Speaker::Agent).is_err());
+        assert!(chat_request(
+            &json!({"text": "字".repeat(2001)}),
+            true,
+            Caller::tool_service()
+        )
+        .is_err());
     }
 }

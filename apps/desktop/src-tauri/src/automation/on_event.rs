@@ -1,0 +1,96 @@
+//! 自动化的事件触发（`on`，ADR 036 D6、ADR 057）：订阅总线上能触发自动化的事（[`Filter::triggerable`]，
+//! `automation.*` 不在里面），交给 `kotone_core::automation::triggers` 判，对上的交给 [`super::run_on_event`]。
+//! `for` 的计时也在这里（每 2 秒看一次到点的）。以前是游戏中心的 `dispatch` 直接调。
+//!
+//! 接收端容量 [`CAPACITY`]：跟不上时总线丢掉新来的、记一笔写日志（丢了几条），不挡发的一方。
+
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use kotone_core::automation::library::Automation;
+use kotone_core::automation::triggers::{Armed, Fire, Triggers, ASKS_PER_MATCH};
+use kotone_core::bus::{self, Event, Filter};
+use tauri::AppHandle;
+
+/// 自动化触发的接收端最多攒几件（ADR 057“风险·订阅方掉事件”）。
+pub const CAPACITY: usize = 1024;
+
+/// `for` 多久看一次到点的（和以前游戏中心看进程的间隔一样）。
+const TICK: Duration = Duration::from_secs(2);
+
+fn triggers() -> &'static Mutex<Triggers> {
+    static TRIGGERS: OnceLock<Mutex<Triggers>> = OnceLock::new();
+    TRIGGERS.get_or_init(Default::default)
+}
+
+fn now_ms() -> u64 {
+    kotone_core::automation::now_ms()
+}
+
+/// 有事件触发的自动化。每局叫她几次看程序里的 `ask()`（[`take_ask`]）。
+fn armed(automations: &[Automation]) -> Vec<Armed<'_>> {
+    automations
+        .iter()
+        .filter_map(|a| {
+            let trigger = a.on.as_ref()?;
+            Some(Armed { id: &a.id, trigger })
+        })
+        .collect()
+}
+
+/// 按游戏事件触发的执行要叫她一次（程序里的 `ask()`，ADR 045 D2）：这一局这个自动化在这个游戏上还没到
+/// [`ASKS_PER_MATCH`] 次就记一次、返回 true；到了返回 false（这次不交给她）。和触发次数同处清零
+/// （一局结束、游戏退出）。手动、热键、定时运行的不走这里（不限）。
+pub fn take_ask(automation: &str, game: &str) -> bool {
+    triggers()
+        .lock()
+        .unwrap()
+        .take_ask(automation, game, ASKS_PER_MATCH)
+}
+
+fn run(app: &AppHandle, fires: Vec<Fire>) {
+    for fire in fires {
+        super::run_on_event(app, &fire);
+    }
+}
+
+fn on_event(app: &AppHandle, event: &Event) {
+    let automations = super::saved_list(app);
+    let fires = {
+        let armed = armed(&automations);
+        triggers().lock().unwrap().on_event(&armed, event, now_ms())
+    };
+    run(app, fires);
+}
+
+fn tick(app: &AppHandle) {
+    let automations = super::saved_list(app);
+    let fires = {
+        let armed = armed(&automations);
+        triggers().lock().unwrap().tick(&armed, now_ms())
+    };
+    run(app, fires);
+}
+
+/// 启动时：订阅总线，开始等事件和 `for` 的计时。
+pub fn start(app: &AppHandle) {
+    let events = bus::subscribe("automation.on", Filter::triggerable(), CAPACITY);
+    let app = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("kotone-automation-on".into())
+        .spawn(move || {
+            let mut next_tick = Instant::now() + TICK;
+            loop {
+                let wait = next_tick.saturating_duration_since(Instant::now());
+                match events.recv_timeout(wait) {
+                    Ok(Some(event)) => on_event(&app, &event),
+                    Ok(None) => {}
+                    Err(_) => return,
+                }
+                if Instant::now() >= next_tick {
+                    tick(&app);
+                    next_tick = Instant::now() + TICK;
+                }
+            }
+        });
+}

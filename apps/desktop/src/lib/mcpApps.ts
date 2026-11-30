@@ -92,7 +92,7 @@ export function toCallToolResult(result: PluginToolResult): CallToolResult {
 
 /**
  * App 调工具：只调宿主绑定的插件（`plugin`，按 iframe 记的）的、给页面的工具。后端还会再查一遍
- * （`plugins::Caller::Page`：别的插件的、不给页面的都拒）。不认识的名字抛错（App 收到 JSON-RPC 错误）。
+ * （调用方是这个插件 `Caller::Plugin`：别的插件的、不给页面的都拒）。不认识的名字抛错（App 收到 JSON-RPC 错误）。
  */
 export async function callAppTool(plugin: string, name: string, args: Record<string, unknown>): Promise<CallToolResult> {
   const info = await pluginInfo(plugin);

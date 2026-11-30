@@ -141,6 +141,28 @@ pub fn event_type(plugin: &str, name: &str) -> String {
     format!("{plugin}.{name}")
 }
 
+/// `changed` 型观察项发的事件里总有的两个字段（[`crate::watch::changed`]）：之前的值、现在的值。
+pub const CHANGED_FIELDS: [(&str, &str); 2] = [("from", "之前的值"), ("to", "现在的值")];
+
+impl KotoneManifest {
+    /// 这个事件真会带的 `data` 字段（事件目录、总线的 Schema 用，ADR 057）：清单里登记的，加上它的观察项是
+    /// `changed` 型时总会塞进去的 `from` / `to`（清单里没写说明的补一句）。
+    pub fn event_data(&self, event: &EventDecl) -> BTreeMap<String, String> {
+        let mut data = event.data.clone();
+        let changed = self
+            .watches
+            .iter()
+            .any(|w| w.event == event.name && matches!(w.compare, Compare::Changed { .. }));
+        if changed {
+            for (field, about) in CHANGED_FIELDS {
+                data.entry(field.to_string())
+                    .or_insert_with(|| about.to_string());
+            }
+        }
+        data
+    }
+}
+
 /// 按点分隔的路径取值（`run.status`、`items.0.state`；空路径 = 它本身）。数字段在数组里当下标。
 pub fn lookup<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
     if path.is_empty() {

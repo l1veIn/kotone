@@ -10,9 +10,11 @@ use std::collections::HashMap;
 use kotone_core::automation::library::{
     trigger_hints, AutomationDraft, AutomationLibrary, CreatedBy,
 };
-use kotone_core::games::{
-    trigger_matches, validate_trigger, Armed, EventCatalog, EventTrigger, GameEvent, Triggers,
+use kotone_core::automation::triggers::{
+    trigger_matches, validate_trigger, Armed, EventTrigger, Triggers,
 };
+use kotone_core::bus::Event;
+use kotone_core::catalog::{Caller, EventCatalog};
 use kotone_core::settings::Settings;
 use kotone_plugin_api::{event_catalog, Plugin};
 
@@ -33,17 +35,13 @@ fn deaths(before: &Value, after: &Value) -> Vec<(&'static str, Map<String, Value
 }
 
 /// 一件插件报的事 → 游戏中心里的样子（自动化按它触发）。
-fn game_event(n: usize, (kind, data, time): (&'static str, Map<String, Value>, f64)) -> GameEvent {
-    GameEvent {
-        id: format!("lol-live-{n}"),
-        kind: kind.into(),
-        game: "lol".into(),
-        match_id: "lol-1".into(),
-        time: n as u64,
-        game_time: Some(time),
-        source: "lol/live-client".into(),
-        data,
-    }
+fn game_event(n: usize, (kind, data, time): (&'static str, Map<String, Value>, f64)) -> Event {
+    Event::new(kind, Caller::plugin("lol"))
+        .in_game("lol")
+        .in_match("lol-1")
+        .at(n as u64)
+        .at_game_time(Some(time))
+        .with_data(data)
 }
 
 /// 那把录的海斗（我是佛耶戈）：`dead` 里的人（`riotIdGameName` 或隐藏了身份的人的 `summonerName`）死着。
@@ -333,16 +331,12 @@ fn old_automations_with_lol_triggers_still_load_and_fire() {
     ]);
     let game = parse_all_game_data(&v).unwrap();
     let (_, kind, data, time) = new_events(&v, &game, 0).remove(0);
-    let event = GameEvent {
-        id: "lol-live-7".into(),
-        kind: kind.into(),
-        game: "lol".into(),
-        match_id: "lol-1".into(),
-        time: 1,
-        game_time: Some(time),
-        source: "lol/live-client".into(),
-        data,
-    };
+    let event = Event::new(kind, Caller::plugin("lol"))
+        .in_game("lol")
+        .in_match("lol-1")
+        .at(1)
+        .at_game_time(Some(time))
+        .with_data(data);
     let armed: Vec<Armed> = list
         .iter()
         .map(|a| Armed {
@@ -351,7 +345,7 @@ fn old_automations_with_lol_triggers_still_load_and_fire() {
         })
         .collect();
     // 触发了哪几个（按 id 排，列表的顺序不管）
-    let fired_by = |event: &GameEvent| -> Vec<String> {
+    let fired_by = |event: &Event| -> Vec<String> {
         let mut ids: Vec<String> = Triggers::default()
             .on_event(&armed, event, 1)
             .into_iter()
@@ -366,18 +360,15 @@ fn old_automations_with_lol_triggers_still_load_and_fire() {
     let down = mayhem_with_dead(10.0, &["玩家甲"]);
     let mut compared = deaths(&alive, &down);
     compared.extend(deaths(&down, &mayhem_with_dead(30.0, &[])));
-    let events: Vec<GameEvent> = compared
+    let events: Vec<Event> = compared
         .into_iter()
         .enumerate()
         .map(|(n, e)| game_event(n, e))
         .collect();
     let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
     assert_eq!(kinds, ["lol.death", "lol.my_death", "lol.my_respawn"]);
-    assert_eq!(
-        Value::Object(events[1].data.clone()),
-        json!({"respawnSeconds": 12})
-    );
-    assert!(events[2].data.is_empty());
+    assert_eq!(events[1].data.clone(), json!({"respawnSeconds": 12}));
+    assert_eq!(events[2].data, json!({}));
     assert_eq!(fired_by(&events[1]), ["auto-2", "auto-3"]);
     assert_eq!(fired_by(&events[2]), ["auto-2", "auto-4"]);
     assert_eq!(
@@ -451,7 +442,7 @@ fn the_last_ally_down_trigger_fires_once() {
         602.0,
         &["玩家乙", "玩家丙", "卡牌大师", "无极剑圣", "对手寅"],
     );
-    let events: Vec<GameEvent> = deaths(&alive, &wiped)
+    let events: Vec<Event> = deaths(&alive, &wiped)
         .into_iter()
         .enumerate()
         .map(|(n, e)| game_event(n, e))
@@ -491,7 +482,7 @@ fn the_last_ally_down_trigger_fires_once() {
             "对手卯",
         ],
     );
-    let next: Vec<GameEvent> = deaths(&wiped, &more)
+    let next: Vec<Event> = deaths(&wiped, &more)
         .into_iter()
         .enumerate()
         .map(|(n, e)| game_event(10 + n, e))
@@ -541,7 +532,7 @@ fn a_condition_left_in_the_program_spends_the_once_per_match() {
     );
     assert!(trigger_hints(&right, &catalog).is_empty());
     // 一波里队友一个个倒下（我还活着）：错的那份第一个倒下就触发、最后一个不触发；改过的只在最后一个触发
-    let events: Vec<GameEvent> = deaths(
+    let events: Vec<Event> = deaths(
         &mayhem_with_dead(600.0, &[]),
         &mayhem_with_dead(602.0, &["玩家乙", "玩家丙", "卡牌大师", "无极剑圣"]),
     )
@@ -632,21 +623,17 @@ fn the_builtin_game_end_automation_fits_the_registered_event() {
     assert_eq!(validate_trigger(&on, &events).unwrap(), on);
     assert!(events.notes(&on).is_empty(), "{:?}", events.notes(&on));
     assert!(trigger_hints(&a, &events).is_empty());
-    let event = GameEvent {
-        id: "lol-9".into(),
-        kind: "lol.game_end".into(),
-        game: "lol".into(),
-        match_id: String::new(),
-        time: 1,
-        game_time: None,
-        source: "lol/client".into(),
-        data: serde_json::from_value(
-            json!({"win": true, "queue": "海克斯大乱斗", "durationSeconds": 1112,
+    let event = Event::new("lol.game_end", Caller::plugin("lol"))
+        .in_game("lol")
+        .at(1)
+        .with_data(
+            serde_json::from_value(
+                json!({"win": true, "queue": "海克斯大乱斗", "durationSeconds": 1112,
             "champion": "寒冰", "kills": 12, "deaths": 3, "assists": 20, "damageRank": 1,
             "pentaKill": false, "todayWinStreak": 3, "todayLossStreak": 0}),
-        )
-        .unwrap(),
-    };
+            )
+            .unwrap(),
+        );
     // 每个参数都由这件事的同名字段填上（字段都是清单里登记过的，见 auto_cards 的测试）
     let args = event_args(&a.params, &event);
     assert_eq!(args.len(), a.params.len(), "{args:?}");
@@ -658,4 +645,191 @@ fn the_builtin_game_end_automation_fits_the_registered_event() {
     assert_eq!(fired.len(), 1);
     assert!(trigger_matches(&on, &event));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ADR 057 验收“回放里同一串事件触发的自动化和以前一样”：录的海斗里一帧一帧的事（进对局、拿龙、团灭、队友一个个倒下、
+/// 十个人同一帧全倒）经游戏中心发事件的口子（`games::dispatch_on`）发到总线上，自动化的触发从总线上收（只要能触发
+/// 自动化的），和不经总线直接交给 `Triggers` 的结果一样；一件都没丢、没被限流（每个来源每秒 20 件，一帧就是一次轮询）。
+#[test]
+fn the_recorded_match_fires_the_same_automations_through_the_bus() {
+    use kotone_core::bus::{Bus, Filter};
+    use kotone_core::games::{dispatch_on, Hub, Observation, Phase};
+
+    let catalog = std::sync::Arc::new(event_catalog([manifest()], &Settings::default()));
+    // ADR 057 以前外部 Agent 的事件流里没有英雄联盟的事：目录里标着不给（第 2 期的筛子照这个）
+    assert!(catalog
+        .entries()
+        .iter()
+        .filter(|e| e.spec.kind.starts_with("lol."))
+        .all(|e| !e.external));
+    let trigger = |value: Value| -> EventTrigger {
+        validate_trigger(&serde_json::from_value(value).unwrap(), &catalog).unwrap()
+    };
+    let triggers = [
+        (
+            "enemy-dragon",
+            trigger(
+                json!({"event": ["lol.dragon_kill"], "game": "lol", "match": {"team": "enemy"}}),
+            ),
+        ),
+        ("anything", trigger(json!({"event": ["lol.*"]}))),
+        (
+            "my-death",
+            trigger(json!({"event": ["lol.my_death"], "game": "lol"})),
+        ),
+        (
+            "my-respawn",
+            trigger(json!({"event": ["lol.my_respawn"], "game": "lol"})),
+        ),
+        (
+            "aced",
+            trigger(json!({"event": ["lol.ace"], "game": "lol", "match": {"team": "enemy"}})),
+        ),
+        (
+            "last-ally",
+            trigger(json!({"event": ["lol.death"], "game": "lol",
+            "match": {"team": "ally", "meAlive": true, "alliesAlive": 1}, "cooldownSeconds": 60})),
+        ),
+        (
+            "match",
+            trigger(json!({"event": ["game.match_started"], "game": "lol", "oncePerMatch": true})),
+        ),
+    ];
+    let armed: Vec<Armed> = triggers
+        .iter()
+        .map(|(id, trigger)| Armed { id, trigger })
+        .collect();
+
+    let lol = Caller::plugin("lol");
+    let mut hub = Hub::default();
+    let mut frames: Vec<Vec<Event>> = vec![hub.observe(
+        "lol",
+        Observation {
+            phase: Phase::InMatch,
+            native_phase: "InProgress".into(),
+            ..Observation::default()
+        },
+        &lol,
+        1_000,
+    )];
+    let live = |events: &[(&str, &str)]| {
+        let mut v = l::sample_json();
+        v["events"]["Events"] = Value::Array(
+            events
+                .iter()
+                .map(|(name, extra)| {
+                    let mut e: Value = serde_json::from_str(extra).unwrap();
+                    e["EventName"] = json!(name);
+                    e
+                })
+                .collect(),
+        );
+        let game = parse_all_game_data(&v).unwrap();
+        new_events(&v, &game, 0)
+            .into_iter()
+            .map(|(_, kind, data, time)| (kind, data, time))
+            .collect::<Vec<_>>()
+    };
+    let everyone: Vec<String> = l::mayhem_hidden_json()["allPlayers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            let name = p["riotIdGameName"].as_str().unwrap();
+            if name.is_empty() {
+                p["summonerName"].as_str().unwrap().to_string()
+            } else {
+                name.to_string()
+            }
+        })
+        .collect();
+    let everyone: Vec<&str> = everyone.iter().map(String::as_str).collect();
+    let alive = mayhem_with_dead(600.0, &[]);
+    let wiped = mayhem_with_dead(
+        602.0,
+        &["玩家乙", "玩家丙", "卡牌大师", "无极剑圣", "对手寅"],
+    );
+    let more = mayhem_with_dead(
+        604.0,
+        &[
+            "玩家乙",
+            "玩家丙",
+            "卡牌大师",
+            "无极剑圣",
+            "对手寅",
+            "对手卯",
+        ],
+    );
+    let reported = [
+        live(&[(
+            "DragonKill",
+            r#"{"EventID": 7, "EventTime": 600.5, "DragonType": "Fire", "Stolen": "True", "KillerName": "敌人一"}"#,
+        )]),
+        live(&[(
+            "Ace",
+            r#"{"EventID": 8, "EventTime": 815.0, "Acer": "敌人二", "AcingTeam": "CHAOS"}"#,
+        )]),
+        deaths(&alive, &wiped),
+        deaths(&wiped, &more),
+        deaths(
+            &mayhem_with_dead(700.0, &[]),
+            &mayhem_with_dead(702.0, &everyone),
+        ),
+        deaths(
+            &mayhem_with_dead(702.0, &everyone),
+            &mayhem_with_dead(730.0, &[]),
+        ),
+    ];
+    for (n, frame) in reported.into_iter().enumerate() {
+        frames.push(
+            frame
+                .into_iter()
+                .filter_map(|(kind, data, time)| {
+                    hub.push("lol", kind, &lol, data, Some(time), 2_000 + n as u64)
+                })
+                .collect(),
+        );
+    }
+    assert!(frames.iter().all(|f| !f.is_empty()));
+    let biggest = frames.iter().map(Vec::len).max().unwrap();
+    assert!(biggest <= kotone_core::bus::RATE_LIMIT, "一帧 {biggest} 件");
+
+    type Fired = (String, String, Value, String);
+    let fired = |fires: Vec<kotone_core::automation::triggers::Fire>| -> Vec<Fired> {
+        fires
+            .into_iter()
+            .map(|f| {
+                let m = f.event.match_of().to_string();
+                (f.automation, f.event.kind, f.event.data, m)
+            })
+            .collect()
+    };
+    let mut direct = Triggers::default();
+    let mut through_bus = Triggers::default();
+    let mut total = 0;
+    for (n, frame) in frames.into_iter().enumerate() {
+        let now = 10_000 * (n as u64 + 1);
+        let want: Vec<Fired> = frame
+            .iter()
+            .flat_map(|e| fired(direct.on_event(&armed, e, now)))
+            .collect();
+        // 一帧是一次轮询（2 秒一次）：每帧一条新总线，等于隔开了限流的那一秒
+        let lookup = catalog.clone();
+        let bus = Bus::default().checking_schema(true);
+        bus.set_lookup(std::sync::Arc::new(move |kind: &str| lookup.info(kind)));
+        let on = bus.subscribe("automation.on", Filter::triggerable(), 1024);
+        let sent = frame.len();
+        let failed = dispatch_on(&bus, frame, |_| {});
+        assert!(failed.is_empty(), "第 {n} 帧没发出去：{failed:?}");
+        let received: Vec<Event> = std::iter::from_fn(|| on.try_recv()).collect();
+        assert_eq!(received.len(), sent, "第 {n} 帧丢了");
+        assert_eq!(on.dropped(), 0);
+        let got: Vec<Fired> = received
+            .iter()
+            .flat_map(|e| fired(through_bus.on_event(&armed, e, now)))
+            .collect();
+        assert_eq!(got, want, "第 {n} 帧");
+        total += want.len();
+    }
+    assert!(total >= 8, "这串事确实触发了好几条自动化：{total}");
 }
