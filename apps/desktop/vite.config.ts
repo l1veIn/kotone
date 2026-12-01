@@ -12,11 +12,12 @@ import { fileURLToPath } from "node:url";
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
 
 /**
- * 浏览器预览（dev:web、Playwright）里的插件 MCP App（ADR 039 D5）。桌面端由 Rust 的回环代理（src-tauri/src/plugins/app_proxy.rs）
+ * 浏览器预览（dev:web、Playwright）里的插件 MCP App（ADR 039 D5）。桌面端由 Rust 的回环代理（src-tauri/src/plugins/host/apps_proxy.rs）
  * 在 127.0.0.1 的随机端口上给；这里也在 127.0.0.1 的随机端口上起一个小服务，照它的路径给：
  * `/<十六进制密钥>/sandbox|app|assets/<插件>/…`（端口不同 = 源不同，主窗口的 CSP `frame-src http://127.0.0.1:*` 也照样管着）。
  * 预览的前端从 `/__kotone/app-proxy` 问到它的地址（src/lib/ipc/pluginsMock.ts）。沙盒代理页就是桌面端那一个
- * （app_sandbox.html）；App 是 plugins/<插件>/app/dist/index.html（先 `pnpm build:apps`，test:e2e 会先跑）；
+ * （app_sandbox.html）；App 是 plugins/<插件>/app/dist/index.html（先 `pnpm build:apps`，test:e2e 会先跑）；插件桥的例子 `hello`
+ * （预览里当作第三方插件，ADR 066）的页面和卡片是同一份 crates/kotone-plugin/examples/hello/app/greeting.html；
  * 素材一律回一个 1×1 的透明 PNG（预览不上网）。
  */
 function mcpAppsDevServer(): Plugin {
@@ -24,6 +25,9 @@ function mcpAppsDevServer(): Plugin {
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
   /** App 的 HTML（资源的内容）：dist 加上页面标记，和 plugins/lol/src/app.rs 一样。没打包时 null。 */
   const appHtml = (plugin: string, page: string): string | null => {
+    if (plugin === "hello" && /^[a-z0-9-]+$/.test(page)) {
+      return readFileSync(fileURLToPath(new URL("../../crates/kotone-plugin/examples/hello/app/greeting.html", import.meta.url)), "utf8");
+    }
     const dist = fileURLToPath(new URL(`../../plugins/${plugin}/app/dist/index.html`, import.meta.url));
     if (!/^[a-z0-9-]+$/.test(plugin) || !/^[a-z0-9-]+$/.test(page) || !existsSync(dist)) return null;
     return readFileSync(dist, "utf8").replace("<head>", `<head><meta name="kotone:page" content="${page}">`);
@@ -47,7 +51,7 @@ function mcpAppsDevServer(): Plugin {
     const html = appHtml(plugin, rest);
     if (html === null) return send(404, "text/plain; charset=utf-8", "pnpm build:apps");
     const assets = `http://${req.headers.host}/${key}/assets/${plugin}/`;
-    // 和 app_proxy.rs 的 app_csp 一样的样子（这里只放 CommunityDragon）
+    // 和 apps_proxy.rs 的 app_csp 一样的样子（这里只放 CommunityDragon）
     return send(200, "text/html; charset=utf-8", html, `default-src 'none'; script-src 'unsafe-inline' https://raw.communitydragon.org; style-src 'unsafe-inline' https://raw.communitydragon.org; img-src data: blob: ${assets} https://raw.communitydragon.org; font-src data: ${assets}; media-src data: blob: ${assets}; connect-src ${assets}; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'self'`);
   };
   return {

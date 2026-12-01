@@ -4,23 +4,151 @@
 <meta charset="utf-8">
 <title>招呼</title>
 <style>
-  body { margin: 0; padding: 12px 14px; font: 14px/1.5 system-ui, sans-serif; color: var(--color-text-primary, #222); background: transparent; }
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0;
+    padding: 12px 14px;
+    font: var(--font-text-sm-size, 14px)/1.5 var(--font-sans, system-ui, sans-serif);
+    color: var(--color-text-primary, CanvasText);
+    background: transparent;
+  }
   p { margin: 0; }
-  small { color: var(--color-text-secondary, #666); }
+  small { color: var(--color-text-secondary, GrayText); }
+  button {
+    margin-top: 10px;
+    padding: 4px 12px;
+    border: 1px solid var(--color-border-primary, ButtonBorder);
+    border-radius: var(--border-radius-md, 6px);
+    background: var(--color-background-secondary, ButtonFace);
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  /* 卡片（inline）是她那一刻的快照：不放按钮；整页（fullscreen）能再打个招呼 */
+  html[data-display="inline"] #again { display: none; }
+  #error { color: var(--color-text-danger, red); }
 </style>
 </head>
 <body>
-<!-- hello 的卡片（MCP App，inline 尺寸）。宿主把 hello.greet 的结果经 ui/notifications/tool-result 交过来（ADR 066），这里只把它显示出来；不连任何网址。 -->
+<!--
+  hello 的页面和卡片（同一份 MCP App，ADR 066）。照 MCP Apps（协议 2026-01-26）跟宿主说话，不用任何库、不连任何网址：
+  - 握手：发 ui/initialize，拿到宿主信息（主题、显示尺寸、标准 CSS 变量）后发 ui/notifications/initialized；
+  - 宿主推来的结果（ui/notifications/tool-result）：显示跟谁、第几次；
+  - 宿主信息变了（ui/notifications/host-context-changed，例如切了深色主题）：跟着换；
+  - 关掉前宿主发 ui/resource-teardown：回一声；
+  - 整页上的“再打个招呼”：调 hello.greet（tools/call，宿主只放行同一个插件、给页面的工具，记为玩家在页面上点的）。
+-->
 <p id="text">你好！</p>
 <small id="count"></small>
+<p id="error" role="alert"></p>
+<button id="again" type="button">再打个招呼</button>
 <script>
-  window.addEventListener("message", (event) => {
-    const message = event.data || {};
-    if (message.method !== "ui/notifications/tool-result") return;
-    const result = (message.params && message.params.structuredContent) || {};
-    if (typeof result.text === "string") document.getElementById("text").textContent = result.text;
-    if (typeof result.count === "number") document.getElementById("count").textContent = "第 " + result.count + " 次";
-  });
+  (function () {
+    "use strict";
+    var root = document.documentElement;
+    var nextId = 1;
+    var waiting = {};
+    var context = {};
+    var changes = 0;
+    var last = { name: "" };
+
+    function send(message) {
+      message.jsonrpc = "2.0";
+      window.parent.postMessage(message, "*");
+    }
+    function request(method, params) {
+      return new Promise(function (resolve, reject) {
+        var id = nextId++;
+        waiting[id] = { resolve: resolve, reject: reject };
+        send({ id: id, method: method, params: params || {} });
+      });
+    }
+    function notify(method, params) {
+      send({ method: method, params: params || {} });
+    }
+
+    /** 宿主信息：主题、显示尺寸、标准 CSS 变量（Kotone 承诺长期不改名）。 */
+    function applyContext(patch) {
+      for (var key in patch) context[key] = patch[key];
+      if (context.theme) {
+        root.setAttribute("data-theme", context.theme);
+        root.style.colorScheme = context.theme;
+      }
+      if (context.displayMode) root.setAttribute("data-display", context.displayMode);
+      var variables = context.styles && context.styles.variables;
+      if (variables) {
+        for (var name in variables) {
+          if (typeof variables[name] === "string") root.style.setProperty(name, variables[name]);
+        }
+      }
+    }
+
+    function show(result) {
+      var data = (result && result.structuredContent) || {};
+      if (typeof data.text === "string") document.getElementById("text").textContent = data.text;
+      if (typeof data.count === "number") document.getElementById("count").textContent = "第 " + data.count + " 次";
+      if (typeof data.name === "string") last.name = data.name;
+      document.getElementById("error").textContent = result && result.isError ? "没打成招呼" : "";
+      reportSize();
+    }
+
+    function reportSize() {
+      notify("ui/notifications/size-changed", {
+        width: Math.ceil(root.scrollWidth),
+        height: Math.ceil(document.body.getBoundingClientRect().height),
+      });
+    }
+
+    window.addEventListener("message", function (event) {
+      if (event.source !== window.parent) return;
+      var message = event.data;
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.method === undefined && message.id !== undefined) {
+        var pending = waiting[message.id];
+        if (!pending) return;
+        delete waiting[message.id];
+        if (message.error) pending.reject(new Error(message.error.message || "error"));
+        else pending.resolve(message.result);
+        return;
+      }
+      switch (message.method) {
+        case "ui/notifications/tool-result":
+          show(message.params);
+          break;
+        case "ui/notifications/host-context-changed":
+          changes += 1;
+          root.setAttribute("data-context-changes", String(changes));
+          applyContext(message.params || {});
+          break;
+        case "ui/resource-teardown":
+          send({ id: message.id, result: {} });
+          break;
+        case "ping":
+          send({ id: message.id, result: {} });
+          break;
+        default:
+          if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "not supported" } });
+      }
+    });
+
+    document.getElementById("again").addEventListener("click", function () {
+      request("tools/call", { name: "hello.greet", arguments: { name: last.name || "你" } })
+        .then(show)
+        .catch(function () { show({ isError: true }); });
+    });
+
+    if (typeof ResizeObserver === "function") new ResizeObserver(reportSize).observe(document.body);
+
+    request("ui/initialize", {
+      appInfo: { name: "hello", version: "0.1.0" },
+      appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
+      protocolVersion: "2026-01-26",
+    }).then(function (result) {
+      applyContext((result && result.hostContext) || {});
+      notify("ui/notifications/initialized");
+      reportSize();
+    });
+  })();
 </script>
 </body>
 </html>

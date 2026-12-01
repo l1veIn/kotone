@@ -9,7 +9,7 @@
 0.x 的标准允许不兼容。改标准时这一页、迁移说明和 `kotone-cli plugin validate` 一起改。
 0.1 → 0.2 的迁移说明是 [`docs/plugin-standard-0.1-to-0.2.md`](plugin-standard-0.1-to-0.2.md)。
 
-**实现进度**：标为“第 N 期”的部分，Kotone 还没做完，格式可能在那一期微调。0.2.0 里清单、命名和 `plugin validate` 已经能用（ADR 065 第 1 期）；桥的线上格式（第 5.2 节）、Rust SDK、宿主的生命周期和时限也有了（ADR 065 第 2 期），入口回调（第 6 节）是第 3 期；第 4 期跑通了两个例子（见 [15](#15-最小例子)）、加了插件测试用的假宿主；第 5 期起玩家 `mcp.json` 里的第三方插件全部由新宿主起（三种第三方见 [14](#14-01-的插件和没有清单的-mcp)），宿主替插件跑观察项（3.14），`plugin validate --run` 真起服务器检查，能从文件夹或 zip 装插件（第 2 节“包的格式”）。
+**实现进度**：标为“第 N 期”的部分，Kotone 还没做完，格式可能在那一期微调。0.2.0 里清单、命名和 `plugin validate` 已经能用（ADR 065 第 1 期）；桥的线上格式（第 5.2 节）、Rust SDK、宿主的生命周期和时限也有了（ADR 065 第 2 期），入口回调（第 6 节）是第 3 期；第 4 期跑通了两个例子（见 [15](#15-最小例子)）、加了插件测试用的假宿主；第 5 期起玩家 `mcp.json` 里的第三方插件全部由新宿主起（三种第三方见 [14](#14-01-的插件和没有清单的-mcp)），宿主替插件跑观察项（3.14），`plugin validate --run` 真起服务器检查，能从文件夹或 zip 装插件（第 2 节“包的格式”）。界面（3.9）的宿主那一边是 ADR 066 第 1 期：页面拿到的宿主信息、换主题通知、关前 teardown、页面调工具的规矩、CSP、卡片在聊天里和悬浮窗里怎么显示都有了；设置表单是 066 第 2 期，侧栏固定位置是第 3 期。
 
 ---
 
@@ -236,10 +236,14 @@ description = "收完一轮以后出现"
 uri = "ui://farm/mini"
 ```
 
-- 每个页面都是一个 MCP App 资源（HTML，`text/html;profile=mcp-app`），由你的服务器提供（`resources/list` 列出来、`resources/read` 按地址给）。同一个资源可以既是整页也是卡片。Kotone 现在已经能读（ADR 065 第 4 期）；在聊天里、插件页里怎么显示是 ADR 066。
+- 每个页面都是一个 MCP App 资源（HTML，`text/html;profile=mcp-app`），由你的服务器提供（`resources/list` 列出来、`resources/read` 按地址给）。同一个资源可以既是整页也是卡片。
 - 卡片发出去时必带一句 `summary`。悬浮窗和游戏里只显示这句话，不放页面。
-- 页面要连外网，在资源的 `csp.connectDomains` 里声明。
-- 页面拿到的宿主信息（`hostContext`：主题、语言、显示尺寸、CSS 变量）照 MCP Apps 原样。
+- 怎么显示（ADR 066 第 1 期）：插件页里是整页（`displayMode: "fullscreen"`）；聊天里的卡片是 `inline`，点开在右侧栏是 `fullscreen`；悬浮窗（游戏里看到的就是它）里只有卡片名和 `summary`，不起页面。
+- 页面要连外网，在资源的 `csp.connectDomains` 里声明，没声明的拦掉（照 MCP Apps：从 `default-src 'none'` 开始，`connect-src` 只放行声明的地址）。
+- 页面拿到的宿主信息照 MCP Apps（协议 `2026-01-26`）原样：`ui/initialize` 的结果里有 `hostContext`——`theme`（`light` / `dark`）、`locale`、`displayMode`、`containerDimensions`、`styles.variables`（MCP Apps 的标准 CSS 变量名，例如 `--color-text-primary`、`--color-background-secondary`、`--font-sans`，Kotone 承诺长期不改名）。玩家换主题、换配色时宿主发 `ui/notifications/host-context-changed`（只带变了的字段）。**换界面语言等于整个窗口重新加载**：页面被关掉、重新加载后重新握手，从新的 `hostContext` 里拿到新的 `locale`，宿主**不另发** `host-context-changed`。
+- 关掉页面以前宿主一定先发 `ui/resource-teardown`（请求），等你回（最多约 1.5 秒）再拿掉页面：要存的东西在这时存。换界面语言（整个窗口重新加载）前宿主也尽力发一次、最多等约 0.5 秒。**玩家直接关掉窗口、退出 Kotone 时不保证你收得到 teardown**（宿主只尽力发出去，不等），别把只在 teardown 里存的东西当成一定存得下。
+- 页面调工具（`tools/call`）只能调**你自己的**、`visible_to` 里有 `page` 的工具，别的回错误；调了算“玩家在页面上点的”（不算你的进程，也不算伙伴）。页面不能冒充别的插件：宿主按“这个页面是哪个插件给的”认，不听页面自己说。
+- 第一版不支持 `ui/message` 和 `ui/update-model-context`：都回错误，什么都不存、不进伙伴的上下文（宿主能力里也不声明）；`ui/open-link` 打开系统浏览器前先问玩家。
 
 #### `[settings]` 设置
 
@@ -537,7 +541,7 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 |---|---|
 | `elicitation/create` | 映射到“问玩家”（`ask_player`），走第三方输出的第一档授权。表单里不许要密码和 Key（要凭据用 `[settings]` 的 `secret`） |
 | `sampling/createMessage` | 不声明。插件要叫伙伴，只能经自带的自动化 `ask()`（第二档，默认关，会花钱） |
-| MCP Apps 的 `ui/message`、`ui/update-model-context` | 第一版不支持 |
+| MCP Apps 的 `ui/message`、`ui/update-model-context` | 第一版不支持（回错误） |
 | `ui/open-link` | 打开系统浏览器前先问玩家 |
 | `roots` | 不声明 |
 | `notifications/message`（日志） | 收进你自己的 `logs/` |
@@ -666,7 +670,7 @@ kotone-cli plugin validate --run (--command <程序> [-- 参数…] | --url <网
 | 事件 `hello.greeted` | `[[events]]` |
 | 状态 | `[state]`，`bridge.state_put(...)` |
 | 入口方法 `hello.chat`（`game_chat.send`，只给假游戏 `hello-game`）：借来的打字、按键 | `[[methods]]`，`send_chat` 里 `ctx.entry()` |
-| 卡片 `ui://hello/cards/greeting` | `[[cards]]`，`app/greeting.html`，`PluginServer::app(...)` |
+| 页面 `ui://hello/main` 和卡片 `ui://hello/cards/greeting`（同一份 HTML：跟宿主握手、跟着主题变、关前回 teardown、整页上“再打个招呼”调 `hello.greet`） | `[[pages]]`、`[[cards]]`，`app/greeting.html`，`PluginServer::app(...)` |
 | 设置 `greeting` | `[settings]`（只声明；读设置的口子见 3.9） |
 
 - 同一份代码两种跑法：`hello.exe`（`src/main.rs`，第三方那样独立进程）和编进 Kotone（宿主给内存里的一对管道）。Kotone 的 `crates/kotone-plugin/tests/hello.rs` 两种各跑一遍同一份测试。

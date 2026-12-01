@@ -58,6 +58,8 @@ export interface PushRecord {
   line?: { cells: PushCell[] };
   voice?: string[];
   said?: string;
+  /** 卡片的一句摘要（ADR 061 / 066）：悬浮窗、游戏里显示它（走插件桥的插件的卡片不在那里放页面）。有才写。 */
+  summary?: string;
   /** 更新过才有。 */
   updatedAtMs?: number;
 }

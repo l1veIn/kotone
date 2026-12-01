@@ -21,7 +21,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::companion::assistant;
 use crate::foundation::{hearing, ocr_engines};
-use crate::plugins::{plugin_apps, plugins};
+use crate::plugins::host::apps as plugin_apps;
+use crate::plugins::plugins;
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
@@ -385,7 +386,7 @@ impl AppHost for DesktopHost {
         ))
     }
 
-    /// 插件做成 MCP App 的页面（ADR 039 D5，`plugin_apps.rs`）：`kotone.exe mcp` 的 `resources/list`。
+    /// 插件做成 MCP App 的页面（ADR 039 D5，`plugins/host/apps.rs`）：`kotone.exe mcp` 的 `resources/list`。
     fn resources(&self) -> Vec<Value> {
         let Some(state) = self.app.try_state::<crate::SharedState>() else {
             return Vec::new();

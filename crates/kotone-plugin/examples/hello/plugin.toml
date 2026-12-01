@@ -1,5 +1,5 @@
 #:schema ../../schema/plugin-manifest-0.2.schema.json
-# Kotone 插件桥的最小例子（ADR 065 第 4 期）。每样东西一个：工具、事件、状态、入口方法、卡片、设置。
+# Kotone 插件桥的最小例子（ADR 065 第 4 期）。每样东西一个：工具、事件、状态、入口方法、页面和卡片、设置。
 manifest_version = 2
 kotone = ">=0.2"
 bridge_api = 1
@@ -44,6 +44,11 @@ name = "hello.chat"
 entry = "game_chat.send"
 games = ["hello-game"]
 tool = "hello.send_chat"
+
+# 整页（插件页，fullscreen）和卡片（聊天里，inline）是同一份 HTML，换尺寸显示（ADR 066）
+[[pages]]
+uri = "ui://hello/main"
+title = "你好"
 
 [[cards]]
 uri = "ui://hello/cards/greeting"

@@ -1,6 +1,6 @@
 //! 插件的 MCP App（ADR 039 D5；对应规则见 `kotone_plugin_api::resource`）：哪些页面做成了 App、读它的 HTML、
 //! 取素材。工具服务（`resources/list` / `resources/read`，经 `kotone.exe mcp` 给外部宿主）和回环代理
-//! （`app_proxy.rs`，Kotone 自己显示）都走这里：插件关着、页面要的数据开关关着、页面还不是 App 时都没有。
+//! （`apps_proxy.rs`，Kotone 自己显示）都走这里：插件关着、页面要的数据开关关着、页面还不是 App 时都没有。
 
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ use kotone_plugin_api::{Asset, BoxFuture, Plugin, Resource};
 use serde_json::Value;
 use tauri::{AppHandle, Manager};
 
-use super::plugins::{enabled, registry, source_enabled};
+use crate::plugins::plugins::{enabled, registry, source_enabled};
 
 fn settings(app: &AppHandle) -> Settings {
     app.state::<crate::SharedState>()
@@ -81,7 +81,7 @@ impl PluginSource {
     }
 }
 
-impl super::app_proxy::Source for PluginSource {
+impl super::apps_proxy::Source for PluginSource {
     fn plugin(&self) -> &str {
         &self.plugin.manifest().id
     }
@@ -97,7 +97,7 @@ impl super::app_proxy::Source for PluginSource {
             return Box::pin(async { None });
         }
         let plugin = self.plugin.clone();
-        let host = super::plugins::DesktopHost::for_plugin(&self.app, &plugin);
+        let host = crate::plugins::plugins::DesktopHost::for_plugin(&self.app, &plugin);
         Box::pin(async move { plugin.asset(host, &path).await })
     }
 }
@@ -111,7 +111,7 @@ pub async fn read_remote(
     uri: Option<&str>,
     slug: Option<&str>,
 ) -> Result<Resource, String> {
-    let plugin = super::host::third_party::find(id).ok_or_else(|| format!("没有插件 {id}"))?;
+    let plugin = super::third_party::find(id).ok_or_else(|| format!("没有插件 {id}"))?;
     if !settings(app).plugin_enabled(id, true) {
         return Err(format!("「{id}」插件关着（在左侧栏的「插件」里可以打开）"));
     }
@@ -123,7 +123,7 @@ pub async fn read_remote(
             .ok_or_else(|| format!("「{id}」插件没有这个页面"))?,
         (None, None) => return Err("要写页面地址".into()),
     };
-    super::host::third_party::read_app(&plugin, &uri).await
+    super::third_party::read_app(&plugin, &uri).await
 }
 
 /// 哪个开着的第三方插件给了这个 `ui://` 地址。`plugin` 写了就只看它；没写、又有两个插件给了同一个地址时不猜。
@@ -132,7 +132,7 @@ pub fn remote_owner(
     uri: &str,
     plugin: Option<&str>,
 ) -> Result<String, String> {
-    let owners: Vec<String> = super::host::third_party::plugins()
+    let owners: Vec<String> = super::third_party::plugins()
         .iter()
         .filter(|p| plugin.map_or(true, |id| p.manifest().id == id))
         .filter(|p| settings.plugin_enabled(&p.manifest().id, true))
@@ -164,7 +164,7 @@ impl RemoteSource {
     }
 }
 
-impl super::app_proxy::Source for RemoteSource {
+impl super::apps_proxy::Source for RemoteSource {
     fn plugin(&self) -> &str {
         &self.id
     }
@@ -576,7 +576,7 @@ mod tests {
 
         /// 和 `PluginSource` 一样把素材交给插件（少了读设置：这里插件一直开着）。
         struct LolSource(Arc<dyn Plugin>, Arc<dyn Host>);
-        impl crate::plugins::app_proxy::Source for LolSource {
+        impl crate::plugins::host::apps_proxy::Source for LolSource {
             fn plugin(&self) -> &str {
                 "lol"
             }
@@ -647,9 +647,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let plugin: Arc<dyn Plugin> = Arc::new(kotone_plugin_lol::LolPlugin::new());
         let host: Arc<dyn Host> = Arc::new(TestHost(dir.clone()));
-        let proxy = crate::plugins::app_proxy::Proxy::start(Arc::new(LolSource(plugin, host)))
-            .await
-            .unwrap();
+        let proxy =
+            crate::plugins::host::apps_proxy::Proxy::start(Arc::new(LolSource(plugin, host)))
+                .await
+                .unwrap();
         // 素材地址：沙盒页地址里的 `/sandbox/lol/<页面>` 换成 `/assets/lol/`
         let sandbox = proxy.sandbox_url("tier");
         let base = sandbox

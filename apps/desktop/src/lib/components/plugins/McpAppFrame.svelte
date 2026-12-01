@@ -1,6 +1,91 @@
 <script lang="ts" module>
+  import type { McpUiStyles } from "@modelcontextprotocol/ext-apps/app-bridge";
+
   /** 有 App 框正在问玩家开不开外部链接（全部 App 框共用：同一时间只问一个）。 */
   let linkAsking = false;
+
+  /** 关掉前等 App 回 `ui/resource-teardown` 最多多久（App 不回就照样关）。 */
+  const TEARDOWN_MS = 1_500;
+
+  /** 正在关的 App 暂放的地方（页面外、看不见、不挡鼠标）：iframe 挪过来（`moveBefore` 挪了不重新加载）等它回 teardown。 */
+  function teardownDock(): HTMLElement {
+    let dock = document.querySelector<HTMLElement>("[data-mcp-app-teardown-dock]");
+    if (!dock) {
+      dock = document.createElement("div");
+      dock.setAttribute("data-mcp-app-teardown-dock", "");
+      dock.setAttribute("aria-hidden", "true");
+      dock.style.cssText = "position:fixed;left:-10000px;top:0;width:1px;height:1px;overflow:hidden;pointer-events:none;visibility:hidden";
+      document.body.appendChild(dock);
+    }
+    return dock;
+  }
+
+  /**
+   * 宿主信息里的 `styles.variables`（MCP Apps 的标准 CSS 变量名，ADR 066：Kotone 承诺长期不改名）：从 Kotone 现在的配色
+   * 现算（换主题、换配色都跟着变）。只给这些名字，值是具体的颜色、字体（App 那边没有 Kotone 的变量）。
+   */
+  export function hostStyles(root: HTMLElement = document.documentElement): McpUiStyles {
+    const css = getComputedStyle(root);
+    const token = (name: string) => css.getPropertyValue(name).trim();
+    const tint = (name: string, percent: number) => (token(name) ? `color-mix(in srgb, ${token(name)} ${percent}%, transparent)` : "");
+    const out: Record<string, string> = {
+      "--color-background-primary": token("--background"),
+      "--color-background-secondary": token("--card"),
+      "--color-background-tertiary": token("--muted"),
+      "--color-background-inverse": token("--foreground"),
+      "--color-background-ghost": "transparent",
+      "--color-background-info": tint("--info", 12),
+      "--color-background-danger": tint("--destructive", 12),
+      "--color-background-success": tint("--success", 12),
+      "--color-background-warning": tint("--warning", 14),
+      "--color-background-disabled": token("--muted"),
+      "--color-text-primary": token("--foreground"),
+      "--color-text-secondary": token("--muted-foreground"),
+      "--color-text-tertiary": token("--muted-foreground"),
+      "--color-text-inverse": token("--background"),
+      "--color-text-ghost": token("--muted-foreground"),
+      "--color-text-info": token("--info"),
+      "--color-text-danger": token("--destructive"),
+      "--color-text-success": token("--success"),
+      "--color-text-warning": token("--warning"),
+      "--color-text-disabled": token("--muted-foreground"),
+      "--color-border-primary": token("--border"),
+      "--color-border-secondary": token("--hairline") || token("--border"),
+      "--color-border-tertiary": token("--hairline") || token("--border"),
+      "--color-border-inverse": token("--foreground"),
+      "--color-border-ghost": "transparent",
+      "--color-border-info": token("--info"),
+      "--color-border-danger": token("--destructive"),
+      "--color-border-success": token("--success"),
+      "--color-border-warning": token("--warning"),
+      "--color-border-disabled": token("--border"),
+      "--color-ring-primary": token("--ring"),
+      "--color-ring-secondary": token("--border"),
+      "--color-ring-inverse": token("--foreground"),
+      "--color-ring-info": token("--info"),
+      "--color-ring-danger": token("--destructive"),
+      "--color-ring-success": token("--success"),
+      "--color-ring-warning": token("--warning"),
+      "--font-sans": getComputedStyle(document.body).fontFamily,
+      "--font-mono": "ui-monospace, SFMono-Regular, Consolas, monospace",
+      "--font-weight-normal": "400",
+      "--font-weight-medium": "500",
+      "--font-weight-semibold": "600",
+      "--font-weight-bold": "700",
+      "--font-text-xs-size": "12px",
+      "--font-text-sm-size": "14px",
+      "--font-text-md-size": "16px",
+      "--font-text-lg-size": "18px",
+      "--border-radius-xs": "4px",
+      "--border-radius-sm": "6px",
+      "--border-radius-md": "8px",
+      "--border-radius-lg": "12px",
+      "--border-radius-xl": "16px",
+      "--border-radius-full": "9999px",
+      "--border-width-regular": "1px",
+    };
+    return Object.fromEntries(Object.entries(out).filter(([, value]) => value)) as McpUiStyles;
+  }
 </script>
 
 <script lang="ts">
@@ -9,7 +94,13 @@
   //
   // 握手严格照规范（吸取 ext-apps #671）：沙盒代理页说 ready → 宿主发 sandbox-resource-ready → App 发 ui/initialize →
   // 宿主回宿主上下文 → App 发 initialized；**之后**宿主才推工具的输入和结果、主题和尺寸的变化。
-  // - 宿主上下文：主题（亮 / 暗）、语言、显示方式（插件页 = fullscreen，聊天卡片 = inline）、容器尺寸；推了结果时带 toolInfo；
+  // - 宿主上下文：主题（亮 / 暗）、语言、显示方式（插件页 = fullscreen，聊天卡片 = inline）、容器尺寸、MCP Apps 的标准 CSS
+  //   变量（`styles.variables`，ADR 066，见上面的 hostStyles）；推了结果时带 toolInfo。换主题、换配色时发 host-context-changed
+  //   （换语言整个窗口重新加载，App 重新握手时拿到新的语言）；
+  // - 关掉前一定先发 ui/resource-teardown（ADR 066）：Svelte 先拿掉 DOM 再跑清理，那时 iframe 已经没了、消息送不到。所以在
+  //   拿掉之前（out 过渡，global：上面哪一层被拿掉都算）把 iframe 用 `moveBefore` 挪到页面外的暂放处（挪了不重新加载），
+  //   发 teardown、等 App 回（最多 TEARDOWN_MS），再关桥、拿掉 iframe。浏览器没有 `moveBefore` 时照旧尽力发一次。
+  //   整个窗口重新加载（换语言）前也尽力发一次（握手完就登记在 $lib/mcpAppTeardown）；窗口直接关掉时不保证送到；
   // - App 调工具：宿主按这个 iframe 是哪个插件的来绑定（后端 `plugin_app` 给的 plugin），只认这个插件给页面的工具，
   //   名字认 `kotone.exe mcp` 对外的那套（$lib/mcpApps）；读资源也只读这个插件的；
   // - 打开链接：外链先在 Kotone 窗口里问玩家（框里写明是哪个插件、哪个网址），点了「打开」才交给系统浏览器，取消回 isError
@@ -19,7 +110,7 @@
   //   第二节第 5 条）。`ui://kotone/<本插件>/<页面>?参数` 是 Kotone 里面的页面，直接打开；
   // - 请求换显示方式：聊天卡片请求 fullscreen 时在右侧栏打开完整页面，自己还是 inline；pip 先不支持（方案第 4 期映射到覆盖层）；
   // - `ui/message`（替玩家往聊天里发话）：先不给，回 isError（往聊天和她的上下文里放东西是大权力，ADR 039 D3）；
-  // - `ui/update-model-context`：接住、回成功，但不存、不进她的上下文（同上，以后再定；宿主能力里也不声明它）；
+  // - `ui/update-model-context`：第一版不支持（ADR 066），回 JSON-RPC 错误、不存、不进她的上下文（宿主能力里也不声明它）；
   // - inline：进入可视区才加载（长对话里不一下子起一堆 iframe），高度跟 App 报的走；
   // - **不在 iframe 里滚**（2026-11-27 rc.14 试玩：“卡片有最大高度，然后就出现了卡片内部一个滚动，小窗一个滚动，这种滚动
   //   嵌套非常不好，很卡而且吃性能”）：iframe 一直是 App 报的整个高度（`scrolling="no"`，里面没有可滚的），滚轮落在卡片上时
@@ -33,7 +124,9 @@
   import type { AppBridge, McpUiHostContext } from "@modelcontextprotocol/ext-apps/app-bridge";
   import { openExternal } from "$lib/ipc";
   import { resolvedTheme } from "$lib/appearance/appearanceRuntime";
+  import { appearancePreferences } from "$lib/appearance/appearancePreferences";
   import { currentLocale } from "$lib/locale";
+  import { registerOpenApp } from "$lib/mcpAppTeardown";
   import { callAppTool, mcpToolName, openApp, parseAppLink, pluginInfo, readAppResource, toCallToolResult, type CallToolResult } from "$lib/mcpApps";
   import { pluginCall } from "$lib/plugins";
   import { FLOATING_CARD_MAX, type FloatingCardMax } from "$lib/floating";
@@ -141,6 +234,42 @@
     return width ? { width } : {};
   };
 
+  /** 已经交给暂放处去关了（handOff）。 */
+  let handedOff = false;
+  /** 撤掉“开着的页面”登记（换语言重新加载前，$lib/mcpAppTeardown 照登记发 teardown）。 */
+  let unregisterOpen: (() => void) | null = null;
+
+  /**
+   * 拿掉这个框之前（out 过渡，在 DOM 被拿掉之前跑）：握手完的 App 挪到页面外的暂放处，发 ui/resource-teardown、等它回
+   * （最多 TEARDOWN_MS），再关桥、拿掉 iframe。不占过渡时间（duration 0），玩家看不出延迟。
+   */
+  function handOff(_node: Element) {
+    const b = live;
+    const f = frameElement;
+    unregisterOpen?.();
+    unregisterOpen = null;
+    if (b && f && typeof document !== "undefined") {
+      const dock = teardownDock() as HTMLElement & { moveBefore?: (node: Node, child: Node | null) => void };
+      if (typeof dock.moveBefore === "function") {
+        try {
+          f.style.width = `${Math.max(1, Math.round(f.getBoundingClientRect().width))}px`;
+          dock.moveBefore(f, null);
+          handedOff = true;
+        } catch (e) {
+          console.debug("[mcp app] hand off", e);
+        }
+      }
+      if (handedOff) {
+        const timeout = new Promise((resolve) => setTimeout(resolve, TEARDOWN_MS));
+        void Promise.race([b.teardownResource({}).catch(() => {}), timeout]).finally(() => {
+          void b.close().catch(() => {});
+          f.remove();
+        });
+      }
+    }
+    return { duration: 0 };
+  }
+
   async function start(): Promise<() => void> {
     phase = "loading";
     let disposed = false;
@@ -154,6 +283,8 @@
       frameElement = null;
       linkAsk?.answer(false);
       for (const cleanup of cleanups) cleanup();
+      // 已经交给暂放处的（handOff）：那边发 teardown、等回、再关
+      if (handedOff) return;
       if (bridge && initialized) void bridge.teardownResource({}).catch(() => {});
       void bridge?.close().catch(() => {});
       frame?.remove();
@@ -199,6 +330,7 @@
         platform: "desktop",
         userAgent: `Kotone/${__APP_VERSION__}`,
         containerDimensions: dimensions(),
+        styles: { variables: hostStyles() },
         ...(inFloating && displayMode === "inline" && app.plugin === "lol" && uri === PAGE_MATCH ? { kotoneSurface: "floating" } : {}),
         ...(tool ? { toolInfo: { tool: { name: mcpToolName(tool), inputSchema: { type: "object" } } } } : {}),
       };
@@ -230,7 +362,9 @@
         return {};
       };
       b.onmessage = async () => ({ isError: true });
-      b.onupdatemodelcontext = async () => ({});
+      b.onupdatemodelcontext = async () => {
+        throw new Error("ui/update-model-context is not supported by Kotone");
+      };
       b.onrequestdisplaymode = async ({ mode }) => {
         if (mode === "fullscreen" && displayMode === "inline") onRequestFullscreen?.();
         return { mode: displayMode };
@@ -248,6 +382,11 @@
         initialized = true;
         phase = "ready";
         live = b;
+        unregisterOpen = registerOpenApp(() => b.teardownResource({}));
+        cleanups.push(() => {
+          unregisterOpen?.();
+          unregisterOpen = null;
+        });
         // 握手期间数据可能又变了（推送原地更新）：推最新的
         const latest: CallToolResult | null = data != null ? { content: [], structuredContent: plain(data) as Record<string, unknown> } : pushed;
         sentJson = JSON.stringify(data ?? null);
@@ -263,7 +402,11 @@
         context = { ...context, ...patch };
         if (initialized) b.setHostContext(context);
       };
-      cleanups.push(resolvedTheme.subscribe((theme) => update({ theme })));
+      cleanups.push(resolvedTheme.subscribe((theme) => update({ theme, styles: { variables: hostStyles() } })));
+      // 只换配色（明暗没变）：等这一轮把新配色写到 <html> 上以后再量
+      cleanups.push(appearancePreferences.subscribe(() => queueMicrotask(() => {
+        if (!disposed) update({ styles: { variables: hostStyles() } });
+      })));
       const observer = new ResizeObserver(() => update({ containerDimensions: dimensions() }));
       observer.observe(container);
       cleanups.push(() => observer.disconnect());
@@ -326,7 +469,7 @@
 </script>
 
 <div class="relative w-full" data-testid="mcp-app-frame" data-uri={uri} data-plugin={plugin} data-display={displayMode}
-  data-phase={phase} data-clipped={clipped}>
+  data-phase={phase} data-clipped={clipped} out:handOff|global>
   <div bind:this={container} class="relative w-full overflow-hidden" class:clipped style:height={`${shownHeight}px`}>
     {#if phase === "waiting" || phase === "loading"}
       <div class="pointer-events-none absolute inset-0 animate-pulse rounded-lg bg-muted/40"></div>

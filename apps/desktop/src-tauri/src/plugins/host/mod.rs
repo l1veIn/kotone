@@ -19,6 +19,10 @@
 //! 第 4 期（跑通）：**调试版**认环境变量 `KOTONE_DEV_PLUGINS`（[`dev`]），按里面的开发配置往新宿主里装插件（`hello`、照
 //! 0.2 标准升级的 Steam 插件），开发和测试时在 Kotone 里跑通；装上以后插件页显示它们的状态（六种之一）、出错原因、“重启”。
 //! 正式版不认这个变量。
+//!
+//! 插件的界面（ADR 066 第 1 期，“文件挪到哪”）：读插件的 MCP App 页面在 [`apps`]（原来的 `plugins/plugin_apps.rs`），
+//! 在 Kotone 里显示它们的回环代理在 [`apps_proxy`]（原来的 `plugins/app_proxy.rs`；沙盒代理页 `app_sandbox.html` 不动）。
+//! 页面调工具的规矩（同一个插件、`visible_to` 有“页面”、记为玩家）在 `plugins.rs` 的 `call_from_page`。
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -43,6 +47,8 @@ pub const STATUS_EVENT: &str = "kotone://plugin-host";
 /// 关 Kotone 时最多等插件们关多久（每个插件先关输入、等 3 秒再强杀，一起关）。
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
+pub mod apps;
+pub mod apps_proxy;
 pub mod dev;
 pub mod mcp_servers_cmd;
 pub mod third_party;

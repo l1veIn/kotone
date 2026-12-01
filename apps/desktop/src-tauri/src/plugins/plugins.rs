@@ -890,13 +890,8 @@ pub async fn call_in_turn(
     caller: Caller,
     players_words: bool,
 ) -> Result<ToolResult, String> {
-    let plugin = any_owner(tool).ok_or_else(|| format!("没有叫 {tool} 的插件工具"))?;
+    let (plugin, spec) = tool_of(tool)?;
     let manifest = plugin.manifest();
-    let spec = plugin
-        .tools()
-        .into_iter()
-        .find(|t| t.name == tool)
-        .ok_or_else(|| format!("没有叫 {tool} 的插件工具"))?;
     if let Some(refusal) =
         third_party_refusal(super::host::third_party::is_remote(&manifest.id), &caller)
     {
@@ -918,6 +913,75 @@ pub async fn call_in_turn(
         _ if !spec.for_model() => return Err(format!("{tool} 只给插件的页面用")),
         _ => {}
     }
+    run_call(app, &plugin, tool, arguments, caller, players_words).await
+}
+
+/// 工具名 → 哪个插件的、这个工具的说明。
+fn tool_of(tool: &str) -> Result<(Arc<dyn Plugin>, ToolSpec), String> {
+    let plugin = any_owner(tool).ok_or_else(|| format!("没有叫 {tool} 的插件工具"))?;
+    let spec = plugin
+        .tools()
+        .into_iter()
+        .find(|t| t.name == tool)
+        .ok_or_else(|| format!("没有叫 {tool} 的插件工具"))?;
+    Ok((plugin, spec))
+}
+
+/// 插件的页面调工具（界面的 `plugin_call`：MCP App 的 `tools/call`、内置插件 Svelte 页面的 `bridge.call`）。`page_plugin` 是
+/// 宿主按页面记的插件（iframe 是哪个插件的），不是页面自己说的。规矩见 [`page_caller`]。
+pub async fn call_from_page(
+    app: &AppHandle,
+    page_plugin: &str,
+    tool: &str,
+    arguments: &Value,
+) -> Result<ToolResult, String> {
+    let (plugin, caller) = page_call(page_plugin, tool)?;
+    run_call(app, &plugin, tool, arguments, caller, false).await
+}
+
+/// [`call_from_page`] 调之前的那一半（不用 `AppHandle`）：哪个插件的工具、页面调它算谁（[`page_caller`]），不让调的给错误。
+fn page_call(page_plugin: &str, tool: &str) -> Result<(Arc<dyn Plugin>, Caller), String> {
+    let (plugin, spec) = tool_of(tool)?;
+    let builtin = registry().iter().any(|p| Arc::ptr_eq(p, &plugin));
+    let caller = page_caller(page_plugin, &plugin.manifest().id, builtin, &spec)?;
+    Ok((plugin, caller))
+}
+
+/// 页面调这个工具算谁调的（ADR 066“页面拿到的宿主信息”）：
+///
+/// - 只能调**同一个插件**的、`visible_to` 里有“页面”（`Visibility::App`）的工具，别的一律拒绝；
+/// - 走插件桥的插件（第三方，以后迁过来的内置插件）：记为玩家（`Caller::Player`：玩家在页面上点的），替掉 `Host::player_says`；
+/// - 还没迁到插件桥的内置插件（`registry()` 里的，ADR 068 一个个迁）：照旧记为插件自己（`Caller::Plugin`）——它们的
+///   `player_says`、“玩家开的”、不许借页面往游戏里发话都按这个认（[`gate`]、[`speaker_of`]），迁的时候一起换。
+fn page_caller(
+    page_plugin: &str,
+    owner: &str,
+    builtin: bool,
+    spec: &ToolSpec,
+) -> Result<Caller, String> {
+    if page_plugin != owner {
+        return Err(format!("{page_plugin} 的页面不能调 {}", spec.name));
+    }
+    if !spec.for_app() {
+        return Err(format!("{} 不给页面用", spec.name));
+    }
+    Ok(if builtin {
+        Caller::plugin(page_plugin)
+    } else {
+        Caller::Player
+    })
+}
+
+/// 检查过调用方以后真的调：插件关着只回一句“关着”；入口回调能被“停下”取消。
+async fn run_call(
+    app: &AppHandle,
+    plugin: &Arc<dyn Plugin>,
+    tool: &str,
+    arguments: &Value,
+    caller: Caller,
+    players_words: bool,
+) -> Result<ToolResult, String> {
+    let manifest = plugin.manifest();
     if !enabled(&settings(app), manifest) {
         return Ok(ToolResult::content(json!({
             "status": "disabled",
@@ -928,7 +992,7 @@ pub async fn call_in_turn(
     let (scope, _end) = gate::CallScope::open(&manifest.id, tool, &caller);
     let scope = scope.players_turn(&caller, players_words);
     let entry = gate::entry_of(&manifest.id, tool).is_some();
-    let call = plugin.call(host_for(app, &plugin, &caller, scope), tool, arguments);
+    let call = plugin.call(host_for(app, plugin, &caller, scope), tool, arguments);
     if entry {
         // 入口回调（例如 game_voice.say 的方法 voice_chat.say）：“停下”能取消它（ADR 062 第 5 件）
         gate::entry_calls().run(call).await
@@ -1355,10 +1419,75 @@ mod tests {
         );
         assert!(third_party_refusal(true, &Caller::plugin(id)).is_none());
         assert!(third_party_refusal(false, &Caller::tool_service()).is_none());
-        assert!(crate::plugins::plugin_apps::list(&s)
+        assert!(crate::plugins::host::apps::list(&s)
             .iter()
             .all(|r| !r["uri"].as_str().unwrap_or("").contains(id)));
         crate::plugins::host::third_party::remove_for_test(id);
+    }
+
+    /// ADR 066 第 1 期：页面（MCP App 的 `tools/call`）只能调同一个插件、`visible_to` 里有“页面”的工具，调了记为玩家。
+    /// 拿 `hello`（0.2 清单，照第三方从 mcp.json 进来的样子接桥）：`hello.greet` 给页面；`hello.quit` 只给自动化、
+    /// `hello.send_chat` 谁都不给（只给入口方法），页面调都被拒；别的插件的页面不能调它的工具。还没迁到插件桥的内置插件
+    /// 照旧记为插件自己（ADR 068 迁的时候换）。
+    #[test]
+    fn a_page_calls_only_its_own_page_tools_and_counts_as_the_player() {
+        let id = "hello";
+        // 服务器给的清单（`kotone://manifest`）是 JSON
+        let manifest = kotone_plugin::Manifest::from_toml(hello::MANIFEST).unwrap();
+        crate::plugins::host::third_party::insert_for_test(
+            crate::plugins::host::third_party::test_plugin_with(
+                id,
+                json!({ "manifest": serde_json::to_string(&manifest).unwrap() }),
+            ),
+        );
+        // 和 call_from_page 同一段（它调之前的那一半）；也核对交出去的是工具真正所属的插件
+        let check = |page: &str, tool: &str| -> Result<Caller, String> {
+            page_call(page, tool).map(|(plugin, caller)| {
+                assert!(tool.starts_with(&format!("{}.", plugin.manifest().id)));
+                caller
+            })
+        };
+        assert_eq!(check(id, "hello.greet"), Ok(Caller::Player));
+        let quit = check(id, "hello.quit").unwrap_err();
+        assert!(quit.contains("不给页面用"), "{quit}");
+        let method = check(id, "hello.send_chat").unwrap_err();
+        assert!(method.contains("不给页面用"), "{method}");
+        let other = check("lol", "hello.greet").unwrap_err();
+        assert!(other.contains("lol 的页面不能调"), "{other}");
+        // 她能调 hello.greet（给伙伴），调不了只给自动化的 hello.quit（第三方 0.2 的规矩，没变）
+        assert!(crate::plugins::host::third_party::for_companion(
+            id,
+            "hello.greet"
+        ));
+        assert!(!crate::plugins::host::third_party::for_companion(
+            id,
+            "hello.quit"
+        ));
+        crate::plugins::host::third_party::remove_for_test(id);
+
+        // 内置插件（老宿主）的页面：照旧是插件自己；别的插件的页面、不给页面的照样拒
+        let lol_page_tool = find("lol")
+            .unwrap()
+            .tools()
+            .into_iter()
+            .find(|t| t.for_app())
+            .expect("英雄联盟有给页面的工具");
+        assert_eq!(check("lol", &lol_page_tool.name), Ok(Caller::plugin("lol")));
+        assert!(check("music", &lol_page_tool.name).is_err());
+        let model_only = registry()
+            .iter()
+            .find_map(|p| {
+                p.tools()
+                    .into_iter()
+                    .find(|t| !t.for_app())
+                    .map(|t| (p.manifest().id.clone(), t.name))
+            })
+            .expect("内置插件里有不给页面的工具");
+        let refused = check(&model_only.0, &model_only.1).unwrap_err();
+        assert!(refused.contains("不给页面用"), "{refused}");
+        assert!(check("lol", "nope.tool")
+            .unwrap_err()
+            .contains("没有叫 nope.tool"));
     }
 
     #[test]

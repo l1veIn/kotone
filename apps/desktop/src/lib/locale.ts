@@ -1,10 +1,13 @@
 // 界面语言（i18n）：中文 / English（Paraglide，messages/<locale>/*.json）。
 //
 // - 选择存在本机（Paraglide 的 localStorage 策略；Kotone 的各个窗口同源，共用一份），没选过就是中文。
-// - 切换后所有窗口重新加载：设置窗口发 kotone://locale-changed，悬浮窗、气泡、弹幕窗收到也重新加载。
+// - 切换后所有窗口重新加载：设置窗口发 kotone://locale-changed，悬浮窗、气泡、弹幕窗收到也重新加载。重新加载前对开着的
+//   插件页面（MCP App）尽力发一次 `ui/resource-teardown`、最多等一小会儿（ADR 066，lib/mcpAppTeardown.ts）；页面重新握手时
+//   拿到新的语言，不另发 host-context-changed。
 // - 只管前端的字。Rust 发出来的字（错误、气泡状态、她念的话）和她说话用的语言不在这里。
 import { emit, listen } from "@tauri-apps/api/event";
 import { getLocale, setLocale, type Locale } from "./paraglide/runtime.js";
+import { teardownOpenApps } from "./mcpAppTeardown";
 
 export type { Locale };
 
@@ -35,6 +38,7 @@ export async function changeLocale(locale: Locale): Promise<void> {
       // 发不出去就只刷新自己，其他窗口下次打开时生效
     }
   }
+  await teardownOpenApps();
   location.reload();
 }
 
@@ -43,7 +47,7 @@ export function installLocaleSync(): void {
   document.documentElement.lang = getLocale();
   if (!inTauri()) return;
   // 存的语言各窗口共用，收到就重新加载（不和 getLocale() 比：它可能已经读到新值了）
-  void listen<string>(LOCALE_EVENT, () => location.reload()).catch(() => {});
+  void listen<string>(LOCALE_EVENT, () => void teardownOpenApps().finally(() => location.reload())).catch(() => {});
 }
 
 /** 列举用的分隔：中文“、”，英文“, ”。 */

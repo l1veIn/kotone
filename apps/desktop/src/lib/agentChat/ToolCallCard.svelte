@@ -48,6 +48,14 @@
     const chars = [...text];
     return chars.length > 40 ? `${chars.slice(0, 40).join("")}…` : text;
   });
+  /** 结果卡片的一句摘要（悬浮窗里走插件桥的插件的卡片只显示它，ADR 066）：给她的那句文字的第一行；是 JSON 的不算。 */
+  const resultLine = $derived.by(() => {
+    const text = (tool.content ?? "").trim();
+    if (!text || text.startsWith("{") || text.startsWith("[")) return "";
+    const first = text.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? "";
+    const chars = [...first];
+    return chars.length > 40 ? `${chars.slice(0, 40).join("")}…` : first;
+  });
   const input = $derived(open ? formatToolJson(tool.call.arguments) : "");
   const output = $derived(open ? formatToolJson(tool.content) : "");
   /** 改了设置的工具：“改了 xxx → 去看看”，点了跳到设置里的位置。 */
@@ -107,7 +115,7 @@
   </details>
   {#if tool.display?.ui?.uri && tool.status === "completed"}
     <!-- 插件工具的页面（ADR 038）：她那一刻看到的样子，点开在右侧栏 -->
-    <PluginCard display={tool.display} onOpen={onOpenCard} />
+    <PluginCard display={tool.display} onOpen={onOpenCard} summary={resultLine} plugin={tool.call.name.split(".")[0] || null} />
   {/if}
   {#if sources.length}
     <ol class="m-0 mb-1 ml-5 flex list-none flex-col gap-0.5 p-0 text-xs" data-testid="agent-tool-sources" aria-label={m.chat_tool_card_sources()}>

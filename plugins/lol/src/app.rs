@@ -7,9 +7,9 @@
 //! - 做成 App 的页面列在 [`APP_PAGES`]：这局、战绩、单局详情、英雄、强度榜，每一页都能单独打开（聊天卡片、
 //!   推送的卡片、`ui.open`、外部宿主的 `resources/read`），打开以后在 App 里自己导航；还有几张只在推送里出现的卡片
 //!   （ADR 043 D7）：选英雄（原来的选英雄覆盖层）、问要不要下载本地文字识别模型、进房间时的今天的状态（B 轮）、海斗三选一、你阵亡时对面的装备（B 轮）。设置页是宿主的 Svelte 页面，不是 App。宿主的 `ui/index.ts`（`app: true`）和浏览器预览的模拟（`pluginsMock.ts`）要和这里一致，
-//!   桌面端的测试 `plugin_apps::tests::app_pages_agree_with_the_frontend` 管着。
+//!   桌面端的测试 `plugins::host::apps::tests::app_pages_agree_with_the_frontend` 管着。
 //! - 每一页要的数据开关照清单 `pages` 的 `needs`（这局、战绩、单局详情要“读客户端数据”，英雄、强度榜要
-//!   “用网上的统计”），宿主读资源前查（`plugin_apps::read`）。
+//!   “用网上的统计”），宿主读资源前查（`plugins/host/apps.rs` 的 `read`）。
 //! - 图片不进安装包（ADR 039 D6）：页面在 Kotone 里先从回环代理的 `/assets/lol/<路径>` 取（路径照客户端的
 //!   资源接口写，例如 `lol-game-data/assets/v1/champion-icons/<英雄 id>.png`，由 [`crate::LolPlugin`] 的 `asset`
 //!   给），取不到、或者在别的宿主里，用 CommunityDragon（[`CDRAGON`]，写进资源的 CSP 声明）。五页的图都是这两处来的，

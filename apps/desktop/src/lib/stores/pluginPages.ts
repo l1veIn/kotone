@@ -12,18 +12,21 @@ export interface OpenPage {
   data: unknown;
   /** 每打开一次换一个，页面据此重新挂载。 */
   key: number;
+  /** 哪个插件的页面（知道时写上）：走插件桥的插件的 `ui://` 地址不一定只有一个插件给，两个服务器给了同一个地址时后端不猜
+   * （ADR 066，`plugins/host/apps.rs` 的 `remote_owner`）。 */
+  plugin?: string | null;
 }
 
 export const pluginPageStack = writable<OpenPage[]>([]);
 let counter = 0;
 
-function page(uri: string, params?: Record<string, unknown> | null, data?: unknown): OpenPage {
-  return { uri, params: params ?? {}, data: data ?? null, key: ++counter };
+function page(uri: string, params?: Record<string, unknown> | null, data?: unknown, plugin?: string | null): OpenPage {
+  return { uri, params: params ?? {}, data: data ?? null, key: ++counter, plugin: plugin ?? null };
 }
 
-/** 在右侧栏打开一个插件页面（换成新的一叠），切到“页面”标签。 */
-export function openPluginPage(uri: string, params?: Record<string, unknown> | null, data?: unknown): void {
-  pluginPageStack.set([page(uri, params, data)]);
+/** 在右侧栏打开一个插件页面（换成新的一叠），切到“页面”标签。`plugin`：知道是哪个插件的页面时写上。 */
+export function openPluginPage(uri: string, params?: Record<string, unknown> | null, data?: unknown, plugin?: string | null): void {
+  pluginPageStack.set([page(uri, params, data, plugin)]);
   openRightSidebar();
   setRightSidebarTab("page");
 }

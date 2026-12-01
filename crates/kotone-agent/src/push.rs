@@ -56,6 +56,7 @@ pub type Held = kotone_core::output::card::Held<Message>;
 ///   card?: { title, ui: { uri, params? }, structuredContent },
 ///   line?: { cells: [{ text, tone? }] },        // tone = good / ok / bad
 ///   voice?: [说法…], said?: 这次说的那句,
+///   summary?: 一句摘要,                          // 带卡片、有摘要才写（ADR 066：悬浮窗、游戏里显示它）
 ///   updatedAtMs? }                               // 更新过才有（宿主写）
 /// ```
 ///
@@ -83,6 +84,13 @@ pub fn record(plugin: &str, plugin_name: &str, spec: &PushSpec, push: &Push, sai
         if !said.is_empty() {
             out["said"] = json!(said);
         }
+    }
+    // 卡片的一句摘要（ADR 061 / 066）：只给界面（悬浮窗、游戏里不放卡片页面，显示它）；进不进她的上下文另看 `tell_her`
+    // （给她的那句）。只有带卡片的才写（只有一行的推送照旧，悬浮窗显示那一行）。算进内容的指纹（[`content_hash`]）：
+    // 只改了摘要也是变了（悬浮窗里的摘要要跟着换）。
+    let summary = push.summary.trim();
+    if push.card.is_some() && !summary.is_empty() {
+        out["summary"] = json!(summary);
     }
     out
 }
@@ -243,6 +251,53 @@ mod tests {
             tell_her: true,
             ..Push::default()
         }
+    }
+
+    /// ADR 066 第 1 期：带卡片的推送记录带卡片的一句摘要（悬浮窗、游戏里显示它）；没有就不写。只改摘要也算变了（指纹变了：
+    /// 同一个 key 再推一次会原地更新，悬浮窗里的摘要不会过时）。
+    #[test]
+    fn the_record_carries_the_summary_and_a_new_summary_changes_the_hash() {
+        let spec = spec("opening", &[PushForm::Card]);
+        let with = record("lol", "英雄联盟", &spec, &opening(), "");
+        assert_eq!(
+            with["summary"],
+            "开局战绩（海斗）。对面寒冰近 20 局 6 胜 14 负、场均死 13 次。"
+        );
+        let mut other = opening();
+        other.summary = "  换了一句  ".into();
+        let changed = record("lol", "英雄联盟", &spec, &other, "");
+        assert_eq!(changed["summary"], "换了一句");
+        assert_ne!(content_hash(&with), content_hash(&changed));
+        let mut same = opening();
+        same.summary = format!("  {}  ", opening().summary);
+        assert_eq!(
+            content_hash(&with),
+            content_hash(&record("lol", "英雄联盟", &spec, &same, "")),
+            "前后的空白不算"
+        );
+        // 同一个 key 只改了摘要：原地更新，不是“没变”
+        let previous = Record {
+            conversation: "c-1".into(),
+            at_ms: 1,
+            hash: content_hash(&with),
+            voice: Vec::new(),
+            said: String::new(),
+            legacy: false,
+        };
+        assert!(matches!(
+            decide(Some(previous), content_hash(&changed), false),
+            Decision::Update(_)
+        ));
+        other.summary = "  ".into();
+        assert!(record("lol", "英雄联盟", &spec, &other, "")
+            .get("summary")
+            .is_none());
+        // 没有卡片（只有一行）的：不写摘要，记录和以前一样
+        let mut line_only = opening();
+        line_only.card = None;
+        assert!(record("lol", "英雄联盟", &spec, &line_only, "")
+            .get("summary")
+            .is_none());
     }
 
     /// 新推一条：推送那条 + 给她的那句（有 note 才有）。

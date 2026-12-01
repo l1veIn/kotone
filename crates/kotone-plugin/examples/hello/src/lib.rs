@@ -4,7 +4,9 @@
 //!   招呼语取设置 `greeting` 的默认值（设置表单、改了通知插件是 ADR 066 的事，这里只声明字段）；
 //! - 入口方法 `hello.chat`（`game_chat.send`，只给假游戏 `hello-game`）：Kotone 拿着输入锁回调工具 `hello.send_chat`，
 //!   这一次调用期间借给它打字、按键，它把每一行打出去；
-//! - 卡片 `ui://hello/cards/greeting`（一个 MCP App 页面，聊天里怎么显示是 ADR 066 的事）；
+//! - 页面 `ui://hello/main` 和卡片 `ui://hello/cards/greeting`：同一份 MCP App 的 HTML（`app/greeting.html`），插件页里是
+//!   整页（fullscreen），聊天里是卡片（inline），悬浮窗和游戏里只显示卡片的摘要（ADR 066）。它照 MCP Apps 跟宿主握手、
+//!   跟着宿主的主题变、页面上的“再打个招呼”调 `hello.greet`（页面调工具，宿主记为玩家）；
 //! - `hello.quit`：演示用，插件自己退出，Kotone 当它崩了、按退避重启。
 //!
 //! 同一份代码两种跑法：`hello.exe`（`src/main.rs`，第三方那样独立进程、经标准输入输出）和编进 Kotone（宿主给内存里的一对
@@ -23,8 +25,10 @@ pub const MANIFEST: &str = include_str!("../plugin.toml");
 pub const ID: &str = "hello";
 /// 卡片的地址。
 pub const CARD: &str = "ui://hello/cards/greeting";
-/// 卡片的页面。
-const CARD_HTML: &str = include_str!("../app/greeting.html");
+/// 整页的地址（和卡片同一份 HTML）。
+pub const PAGE: &str = "ui://hello/main";
+/// 页面和卡片的 HTML。
+pub const APP_HTML: &str = include_str!("../app/greeting.html");
 
 /// 设置 `greeting` 的默认值（清单里写的）。
 fn greeting(ctx: &Context) -> String {
@@ -130,7 +134,8 @@ pub fn server() -> PluginServer {
         })
         .tool("hello.send_chat", send_chat)
         .tool("hello.quit", quit)
-        .app(CARD, CARD_HTML)
+        .app(PAGE, APP_HTML)
+        .app(CARD, APP_HTML)
         .on_stop(|bridge, reason| async move {
             bridge
                 .log(LogLevel::Warning, format!("停下了：{reason}"))

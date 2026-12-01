@@ -1,0 +1,351 @@
+import { expect, test, type Frame, type Page } from "@playwright/test";
+
+// ADR 066 第 1 期：插件的界面，宿主这一边（MCP Apps）。拿插件桥的例子 `hello`（crates/kotone-plugin/examples/hello，0.2 清单，
+// 照第三方从 mcp.json 进来的样子：预览里是 mcpServersMock 的一个服务器，页面和卡片是同一份 app/greeting.html，由
+// vite.config.ts 的 mcpAppsDevServer 在 127.0.0.1 的另一个端口上给，和桌面端的回环代理一样）。
+// - 一张卡片：聊天里是 inline，点开在右侧栏是 fullscreen；悬浮窗（游戏里看到的就是它）里只显示摘要、不放 iframe；
+// - 切到深色主题：页面收到 host-context-changed（主题和标准 CSS 变量都跟着变）；
+// - 页面调一个 `visible_to` 不含“页面”的工具：被拒绝（后端同一条规矩的测试在 plugins.rs 的
+//   a_page_calls_only_its_own_page_tools_and_counts_as_the_player）；
+// - 关掉前先发 ui/resource-teardown，App 收得到；换界面语言（整个窗口重新加载）前也尽力发一次；
+// - 第一版不支持的 ui/update-model-context 回错误；
+// - 两个服务器给了同一个 `ui://` 地址：卡片一路带着是哪个插件的，聊天里、右侧栏都打得开。
+// 卡片从哪来（插件自带自动化的 `card{summary, ui}`）是 ADR 067 的事；这里直接放一条带卡片的记录，只看宿主怎么显示。
+
+test.use({ launchOptions: { args: ["--disable-features=LocalNetworkAccessChecks"] } });
+
+const T = 1_800_000_000_000;
+const CARD = "ui://hello/cards/greeting";
+const KEY = "greet:1";
+// i18n-ignore-start：hello 插件的话、示例数据
+const SUMMARY = "跟琴音打了第 1 次招呼";
+const HELLO = {
+  id: "hello", entry: { command: "hello.exe" }, trusted: true, status: "connected",
+  kotoneManifest: { source: "server" },
+  pages: [{ uri: "ui://hello/main", title: "你好" }, { uri: CARD, title: "招呼" }],
+  tools: [
+    { name: "greet", readOnly: true, title: "打个招呼", visibility: ["model", "app"] },
+    // 只给自动化（后端换算成给“模型”那一路、她的清单里没有）、只给入口方法：页面都调不了
+    { name: "quit", readOnly: false, visibility: ["model"] },
+    { name: "send_chat", readOnly: false, visibility: [] },
+  ],
+};
+const PUSH = {
+  role: "notice", text: "hello 推送：招呼", atMs: T - 500,
+  push: { plugin: "hello", pluginName: "你好", trigger: "greeted", title: "招呼", key: KEY, summary: SUMMARY,
+    card: { title: "招呼", ui: { uri: CARD }, structuredContent: { text: "你好，琴音！", name: "琴音", count: 1 } } },
+};
+// i18n-ignore-end
+
+/** 设置窗口（聊天页）：hello 装好了，对话里有一张它的卡片。`light`：先用浅色主题（默认是深色）；`servers`：装了哪些第三方插件。 */
+async function openChat(page: Page, { light = false, servers = [HELLO] as unknown[] } = {}) {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.route("**/__plugin-app-host-test", (route) => route.fulfill({
+    contentType: "text/html", body: '<!doctype html><html><body><div id="app"></div></body></html>',
+  }));
+  await page.goto("/__plugin-app-host-test#/settings?onboarding=never");
+  await page.evaluate(async ({ T, servers, PUSH, light }) => {
+    if (light) localStorage.setItem("kotone.appearance.v1", JSON.stringify({ mode: "light" }));
+    (window as unknown as { __kotoneMcpSeed: unknown }).__kotoneMcpSeed = servers;
+    const { mockIPC, mockWindows } = await import("/node_modules/@tauri-apps/api/mocks.js");
+    const browser = await import("/src/lib/ipc/browserMock.ts");
+    const plugins = await import("/src/lib/ipc/pluginsMock.ts");
+    // i18n-ignore-start：示例对话
+    const conversation = {
+      version: 1, id: "c1", title: "打招呼", createdAtMs: T - 600_000, updatedAtMs: T,
+      messages: [{ role: "user", text: "在吗", source: "chat", atMs: T - 600_000 }, { role: "assistant", text: "在的。", atMs: T - 599_000 }, PUSH],
+    };
+    // i18n-ignore-end
+    const state = { current: "c1", running: null, notReadyReason: null,
+      conversations: [{ id: "c1", title: conversation.title, createdAtMs: conversation.createdAtMs, updatedAtMs: T, messageCount: conversation.messages.length }] };
+    await browser.updateSettings({ assistant: { connectionId: "test-ai" } });
+    mockWindows("settings");
+    mockIPC(async (command, args) => {
+      const a = (args ?? {}) as Record<string, never>;
+      switch (command) {
+        case "agent_state": return structuredClone({ ...state, permissions: { mode: "default", rules: {} } });
+        case "agent_conversation": return (a as { id: string }).id === "c1" ? structuredClone(conversation) : null;
+        case "agent_held_cards": return [];
+        case "automation_runs": return { runs: [] };
+        case "usage_conversation": return null;
+        case "list_connections": return [{ id: "test-ai", displayName: "test", provider: "test", kind: "remote", baseUrl: "https://example.invalid", model: "test", hasApiKey: true }];
+        case "get_startup_options": return { onboarding: "never" };
+        case "update_settings": return browser.updateSettings((a as { patch: never }).patch);
+        case "plugins_list": return plugins.listPlugins();
+        case "plugin_app": return plugins.pluginApp((a as { uri: string }).uri, (a as { plugin?: string }).plugin);
+        case "plugin_resource": return plugins.pluginResource((a as { plugin: string }).plugin, (a as { uri: string }).uri);
+        case "plugin_call": return plugins.pluginCall((a as { plugin: string }).plugin, (a as { tool: string }).tool, (a as { arguments: Record<string, unknown> }).arguments);
+      }
+      if (command.startsWith("plugin:")) return null;
+      const method = command.replace(/_([a-z])/g, (_all, letter: string) => letter.toUpperCase());
+      const fn = (browser as Record<string, unknown>)[method];
+      return typeof fn === "function" ? (fn as () => unknown)() : null;
+    }, { shouldMockEvents: true });
+    await import("/src/main.ts");
+  }, { T, servers, PUSH, light });
+  await expect(page.getByTestId("assistant-chat")).toBeVisible();
+}
+
+/** hello 的 App 那一层（沙盒代理页里面，地址 /<密钥>/app/hello/<slug>），按它报的显示尺寸挑。 */
+async function helloApp(page: Page, display: "inline" | "fullscreen"): Promise<Frame> {
+  const pick = async () => {
+    for (const frame of page.frames().filter((f) => /\/app\/hello\/r\d+$/.test(f.url()))) {
+      const shown = await frame.evaluate(() => document.documentElement.getAttribute("data-display")).catch(() => null);
+      if (shown === display) return frame;
+    }
+    return null;
+  };
+  await expect.poll(async () => (await pick()) !== null, { timeout: 15_000 }).toBe(true);
+  return (await pick())!;
+}
+
+/** 在 App 那一层发一条 JSON-RPC 请求给宿主（经沙盒代理页转），等回来的那一条。 */
+function rpc(frame: Frame, id: number, method: string, params: unknown): Promise<{ result?: Record<string, unknown>; error?: { message: string } }> {
+  return frame.evaluate(([id, method, params]) => new Promise((resolve) => {
+    const listener = (event: MessageEvent) => {
+      if (event.data?.id === id && event.data?.method === undefined) {
+        window.removeEventListener("message", listener);
+        resolve(event.data);
+      }
+    };
+    window.addEventListener("message", listener);
+    window.parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+  }), [id, method, params] as const);
+}
+
+const calls = (page: Page) => page.evaluate(() => (window as unknown as { __kotonePluginCalls: { plugin: string; tool: string }[] }).__kotonePluginCalls ?? []);
+
+test("a hello card is inline in the chat and fullscreen when opened; a page tool call goes to hello's own tool", async ({ page }) => {
+  await openChat(page);
+  const card = page.locator(`[data-testid="push-item"][data-key="${KEY}"] [data-testid="plugin-card"][data-uri="${CARD}"]`);
+  await card.scrollIntoViewIfNeeded();
+  await expect(card).toHaveAttribute("data-bridge", "true");
+  await expect(card.getByTestId("plugin-card-open")).toContainText("招呼");
+  const inline = card.getByTestId("mcp-app-frame");
+  await expect(inline).toHaveAttribute("data-display", "inline");
+  await expect(inline).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  await expect(inline).toHaveAttribute("data-plugin", "hello");
+  // 沙盒代理页在另一个源上，路径照回环代理（第三方插件的页面放 slug）
+  await expect(inline.getByTestId("mcp-app-iframe")).toHaveAttribute("src", /^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]+\/sandbox\/hello\/r1$/);
+  const small = await helloApp(page, "inline");
+  // 宿主推过去的是卡片的数据；卡片里没有“再打个招呼”
+  await expect(small.locator("#text")).toHaveText("你好，琴音！");
+  await expect(small.locator("#count")).toHaveText("第 1 次");
+  await expect(small.locator("#again")).toBeHidden();
+
+  // 点开：右侧栏里同一个页面，fullscreen
+  await card.getByTestId("plugin-card-open").click();
+  const stack = page.getByTestId("sidebar-plugin-page");
+  await expect(stack).toHaveAttribute("data-uri", CARD);
+  await expect(page.getByTestId("sidebar-plugin-page-title")).toHaveText("招呼");
+  const full = stack.getByTestId("mcp-app-frame");
+  await expect(full).toHaveAttribute("data-display", "fullscreen");
+  await expect(full).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  const big = await helloApp(page, "fullscreen");
+  await expect(big.locator("#text")).toHaveText("你好，琴音！");
+  // 整页上能再打个招呼：页面调 hello 自己的、给页面的工具
+  await big.locator("#again").click();
+  await expect.poll(async () => (await calls(page)).filter((c) => c.tool === "hello.greet")).toEqual([{ plugin: "hello", tool: "hello.greet" }]);
+  await expect(big.locator("#count")).toHaveText("第 1 次");
+  await expect(big.locator("#error")).toHaveText("");
+});
+
+test("a page can't call a hello tool whose visible_to has no page, nor another plugin's tool", async ({ page }) => {
+  await openChat(page);
+  const card = page.locator(`[data-testid="push-item"][data-key="${KEY}"] [data-testid="plugin-card"]`);
+  await card.scrollIntoViewIfNeeded();
+  await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  const app = await helloApp(page, "inline");
+  // 只给自动化的、谁都不给（只给入口方法）的：拒绝，插件没被调到
+  const quit = await rpc(app, 9001, "tools/call", { name: "hello.quit", arguments: {} });
+  expect(quit.error?.message ?? "").toContain("cannot call hello.quit");
+  const method = await rpc(app, 9002, "tools/call", { name: "hello.send_chat", arguments: { text: "gg" } });
+  expect(method.error?.message ?? "").toContain("cannot call hello.send_chat");
+  // 别的插件的工具：也不行（宿主按 iframe 绑定的是 hello）
+  const other = await rpc(app, 9003, "tools/call", { name: "lol.tier", arguments: {} });
+  expect(other.error?.message ?? "").toContain("cannot call lol.tier");
+  // 给页面的：能调
+  const ok = await rpc(app, 9004, "tools/call", { name: "hello.greet", arguments: { name: "玩家" } }); // i18n-ignore：示例
+  expect(ok.error).toBeUndefined();
+  expect((ok.result?.structuredContent as { text?: string } | undefined)?.text).toBe("你好，玩家！"); // i18n-ignore：hello 插件的话
+  expect((await calls(page)).filter((c) => c.plugin === "hello")).toEqual([{ plugin: "hello", tool: "hello.greet" }]);
+});
+
+test("switching to the dark theme reaches the page as host-context-changed, with the standard CSS variables", async ({ page }) => {
+  await openChat(page, { light: true });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  const card = page.locator(`[data-testid="push-item"][data-key="${KEY}"] [data-testid="plugin-card"]`);
+  await card.scrollIntoViewIfNeeded();
+  await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  const app = await helloApp(page, "inline");
+  const root = app.locator("html");
+  // 握手时拿到的：浅色、标准 CSS 变量（值是 Kotone 浅色的前景色）
+  await expect(root).toHaveAttribute("data-theme", "light");
+  const hostInk = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--foreground").trim());
+  const appInk = () => app.evaluate(() => document.documentElement.style.getPropertyValue("--color-text-primary").trim());
+  expect(await appInk()).toBe(await hostInk());
+  expect(await root.getAttribute("data-context-changes")).toBeNull();
+
+  await page.evaluate(async () => {
+    const { updateAppearance } = await import("/src/lib/appearance/appearancePreferences.ts");
+    updateAppearance({ mode: "dark" });
+  });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(root).toHaveAttribute("data-theme", "dark");
+  await expect(root).toHaveAttribute("data-context-changes", /^[1-9]\d*$/);
+  await expect.poll(appInk).toBe(await hostInk());
+  expect(await hostInk()).toBe("#f2f4ff");
+});
+
+test("closing a page sends ui/resource-teardown before the iframe goes", async ({ page }) => {
+  await openChat(page);
+  const card = page.locator(`[data-testid="push-item"][data-key="${KEY}"] [data-testid="plugin-card"]`);
+  await card.scrollIntoViewIfNeeded();
+  await card.getByTestId("plugin-card-open").click();
+  const full = page.getByTestId("sidebar-plugin-page").getByTestId("mcp-app-frame");
+  await expect(full).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  const app = await helloApp(page, "fullscreen");
+  const logged: string[] = [];
+  page.on("console", (message) => logged.push(message.text()));
+  await app.evaluate(() => window.addEventListener("message", (event) => {
+    if (event.data?.method === "ui/resource-teardown") console.log("hello got ui/resource-teardown");
+  }));
+  await page.getByTestId("sidebar-plugin-page-close").click();
+  await expect(page.getByTestId("sidebar-plugin-page")).toHaveCount(0);
+  await expect.poll(() => logged).toContain("hello got ui/resource-teardown");
+  // 回了以后才拿掉：暂放处空了，页面里只剩聊天里那张卡片的 App
+  await expect.poll(() => page.locator("[data-mcp-app-teardown-dock] iframe").count()).toBe(0);
+});
+
+test("ui/update-model-context is not supported in the first version: the page gets an error", async ({ page }) => {
+  await openChat(page);
+  const card = page.locator(`[data-testid="push-item"][data-key="${KEY}"] [data-testid="plugin-card"]`);
+  await card.scrollIntoViewIfNeeded();
+  await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  const app = await helloApp(page, "inline");
+  const reply = await rpc(app, 9101, "ui/update-model-context", { content: [{ type: "text", text: "hi" }] });
+  expect(reply.result).toBeUndefined();
+  expect(reply.error?.message ?? "").toContain("not supported");
+});
+
+test("switching the interface language sends ui/resource-teardown before the window reloads", async ({ page }) => {
+  await openChat(page);
+  const card = page.locator(`[data-testid="push-item"][data-key="${KEY}"] [data-testid="plugin-card"]`);
+  await card.scrollIntoViewIfNeeded();
+  await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  const app = await helloApp(page, "inline");
+  const logged: string[] = [];
+  page.on("console", (message) => logged.push(message.text()));
+  // 页面晚 200 毫秒才回话（hello 回 teardown 经 window.parent.postMessage 发出去，这里从现在起把页面的回话都压后 200 毫秒；
+  // 接下来页面只会回 teardown 这一句）：宿主等它回了才重新加载，所以这句打得出来；不等就重新加载的话页面已经没了
+  await app.evaluate(() => {
+    const parent = window.parent as Window & { postMessage: (message: unknown, target: string) => void };
+    const send = parent.postMessage.bind(parent);
+    parent.postMessage = (message: unknown, target: string) => {
+      const reply = message as { id?: unknown; method?: unknown };
+      if (reply && reply.method === undefined && reply.id !== undefined) {
+        setTimeout(() => {
+          console.log("hello got ui/resource-teardown before reload");
+          send(message, target);
+        }, 200);
+        return;
+      }
+      send(message, target);
+    };
+  });
+  const reloaded = page.waitForEvent("framenavigated", { predicate: (frame) => frame === page.mainFrame() });
+  // 换语言：整个窗口重新加载（不发 host-context-changed）；页面在重新加载之前收到 teardown
+  void page.evaluate(async () => {
+    const { changeLocale } = await import("/src/lib/locale.ts");
+    await changeLocale("en");
+  }).catch(() => {});
+  await reloaded;
+  expect(logged).toContain("hello got ui/resource-teardown before reload");
+});
+
+test("two servers giving the same ui:// address: the card carries which plugin it is, inline and opened", async ({ page }) => {
+  // 另一个第三方插件也给了 ui://hello/cards/greeting（后端不写明是哪个插件时不猜）
+  const twin = { ...HELLO, id: "hello-twin", tools: [{ name: "greet", readOnly: true, visibility: ["model", "app"] }] };
+  await openChat(page, { servers: [HELLO, twin] });
+  const card = page.locator(`[data-testid="push-item"][data-key="${KEY}"] [data-testid="plugin-card"]`);
+  await card.scrollIntoViewIfNeeded();
+  const inline = card.getByTestId("mcp-app-frame");
+  await expect(inline).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  await expect(inline).toHaveAttribute("data-plugin", "hello");
+  await card.getByTestId("plugin-card-open").click();
+  const full = page.getByTestId("sidebar-plugin-page").getByTestId("mcp-app-frame");
+  await expect(full).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  await expect(full).toHaveAttribute("data-plugin", "hello");
+  // 没写插件时照样不猜（预览照后端 remote_owner）
+  const refused = await page.evaluate(async (uri) => {
+    const plugins = await import("/src/lib/ipc/pluginsMock.ts");
+    return plugins.pluginApp(uri).then(() => "", (e: Error) => e.message);
+  }, CARD);
+  expect(refused).toContain("hello-twin");
+});
+
+/** 悬浮窗（游戏里看到的就是它）：同一段对话，后端让小窗弹出来、定位到 hello 的那张卡片。 */
+async function openFloating(page: Page) {
+  await page.setViewportSize({ width: 460, height: 640 });
+  await page.route("**/__plugin-app-floating-test", (route) => route.fulfill({
+    contentType: "text/html", body: '<!doctype html><html><body><div id="app"></div></body></html>',
+  }));
+  await page.goto("/__plugin-app-floating-test#/floating");
+  await page.evaluate(async ({ T, HELLO, PUSH, KEY }) => {
+    (window as unknown as { __kotoneMcpSeed: unknown }).__kotoneMcpSeed = [HELLO];
+    const { mockIPC, mockWindows } = await import("/node_modules/@tauri-apps/api/mocks.js");
+    const { emit } = await import("/node_modules/@tauri-apps/api/event.js");
+    const browser = await import("/src/lib/ipc/browserMock.ts");
+    const plugins = await import("/src/lib/ipc/pluginsMock.ts");
+    // i18n-ignore-start：示例对话
+    const conversation = {
+      version: 1, id: "c1", title: "打招呼", createdAtMs: T - 600_000, updatedAtMs: T,
+      messages: [{ role: "user", text: "在吗", source: "voice", atMs: T - 600_000 }, { role: "assistant", text: "在的。", atMs: T - 599_000 }, PUSH],
+    };
+    // i18n-ignore-end
+    mockWindows("floating");
+    mockIPC(async (command, args) => {
+      const a = (args ?? {}) as Record<string, never>;
+      switch (command) {
+        case "floating_current": return null;
+        case "bubble_snapshot": return null;
+        case "agent_state": return { current: "c1", running: null, conversations: [], notReadyReason: null, permissions: { mode: "default", rules: {} } };
+        case "agent_conversation": return (a as { id: string }).id === "c1" ? structuredClone(conversation) : null;
+        case "agent_held_cards": return [];
+        case "hearing_status": return { ready: true, phase: "unloaded", restartNeeded: false, engineId: "fixture", engineName: "fixture",
+          modelId: "fixture", interactionMode: "dictation", stage: null, asrLocal: false, error: null };
+        case "plugins_list": return plugins.listPlugins();
+        case "plugin_app": return plugins.pluginApp((a as { uri: string }).uri, (a as { plugin?: string }).plugin);
+        case "plugin_resource": return plugins.pluginResource((a as { plugin: string }).plugin, (a as { uri: string }).uri);
+        case "plugin_call": return plugins.pluginCall((a as { plugin: string }).plugin, (a as { tool: string }).tool, (a as { arguments: Record<string, unknown> }).arguments);
+      }
+      if (command.startsWith("plugin:") || command.startsWith("floating_") || command === "auto_card_open") return null;
+      const method = command.replace(/_([a-z])/g, (_all, letter: string) => letter.toUpperCase());
+      const fn = (browser as Record<string, unknown>)[method];
+      return typeof fn === "function" ? (fn as () => unknown)() : null;
+    }, { shouldMockEvents: true });
+    await import("/src/main.ts");
+    // 后端：弹出小窗、定位到这张卡片
+    const show = () => emit("kotone://floating", { shown: true, her: false, lines: [], since: T, ring: null, corner: "bottom-right", maxHeight: 420,
+      revision: 2, mini: { conversationId: "c1", focus: `hello:${KEY}`, key: KEY } });
+    (window as unknown as { showHello: () => Promise<void> }).showHello = show;
+  }, { T, HELLO, PUSH, KEY });
+  await expect(page.getByTestId("floating")).toBeAttached();
+  await page.evaluate(() => (window as unknown as { showHello: () => Promise<void> }).showHello());
+}
+
+test("in the floating window (and so in game) a hello card is only its summary: no iframe", async ({ page }) => {
+  await openFloating(page);
+  const mini = page.getByTestId("floating-mini");
+  await expect(mini).toBeVisible();
+  const turn = page.locator(`[data-testid="floating-turn"][data-push="hello:${KEY}"]`);
+  await expect(turn).toBeVisible();
+  const card = turn.locator(`[data-testid="plugin-card"][data-uri="${CARD}"]`);
+  await expect(card).toBeVisible();
+  await expect(card.getByTestId("plugin-card-summary")).toHaveText(SUMMARY);
+  await expect(card.getByTestId("plugin-card-open")).toContainText("招呼");
+  // 不放页面：没有 App 框、没有 iframe，也没有去读 hello 的页面
+  await expect(card.getByTestId("mcp-app-frame")).toHaveCount(0);
+  await expect(page.locator("iframe")).toHaveCount(0);
+  expect(page.frames().some((f) => /\/app\/hello\//.test(f.url()))).toBe(false);
+});

@@ -3,14 +3,17 @@
   // compact = 聊天里的卡片（只读快照）；否则是完整页面。没登记的地址说一句打不开。
   // 插件做成 MCP App 的页面（ADR 039 D5）放进 McpAppFrame：卡片是 inline，完整页面是 fullscreen；App 要开本插件的
   // 另一个页面时照旧交给 onOpen，卡片里的 App 请求全屏时交给 onFullscreen（聊天卡片：在右侧栏打开）。
+  // 走插件桥的插件的页面（ADR 066：`ui://<插件 id>/…`，不在静态表里）一律是 MCP App，归属由后端按“哪个插件给的”认。
   import { pluginCall } from "$lib/plugins";
-  import { PLUGIN_UI, settingsUri, viewOf, type PluginBridge } from "$lib/pluginUi";
+  import { PLUGIN_UI, isBridgeAppUri, settingsUri, viewOf, type PluginBridge } from "$lib/pluginUi";
   import { openTarget } from "$lib/stores/navigation";
   import { m } from "$lib/paraglide/messages.js";
   import McpAppFrame from "./McpAppFrame.svelte";
 
-  let { uri, params = {}, data = null, compact = false, onOpen, onReplace, onFullscreen }: {
+  let { uri, pluginId = null, params = {}, data = null, compact = false, onOpen, onReplace, onFullscreen }: {
     uri: string;
+    /** 哪个插件的页面（知道时写上，交给 McpAppFrame）：走插件桥的插件的地址可能有两个服务器都给，后端不猜。 */
+    pluginId?: string | null;
     params?: Record<string, unknown>;
     data?: unknown;
     compact?: boolean;
@@ -44,8 +47,8 @@
   };
 </script>
 
-{#if found?.view.app}
-  <McpAppFrame {uri} {params} {data} displayMode={compact ? "inline" : "fullscreen"}
+{#if found?.view.app || (!found && isBridgeAppUri(uri))}
+  <McpAppFrame {uri} {pluginId} {params} {data} displayMode={compact ? "inline" : "fullscreen"}
     onOpenPage={openFromApp} onRequestFullscreen={onFullscreen} />
 {:else if View}
   <View {uri} {params} {data} {bridge} />

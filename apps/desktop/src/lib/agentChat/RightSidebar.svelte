@@ -29,7 +29,8 @@
   import { tryAgentChat } from "./context";
   import SidebarTask from "./SidebarTask.svelte";
   import PluginStack from "../components/plugins/PluginStack.svelte";
-  import { pluginOfUri, viewOf } from "../pluginUi";
+  import { bridgeAppTitle, pluginOfUri, viewOf } from "../pluginUi";
+  import { pluginsStore } from "../plugins";
   import { backPluginPage, closePluginPages, pluginPageStack, pushPluginPage, replacePluginPage } from "../stores/pluginPages";
   import { SIDEBAR_FREE, sidebarShowing, waitingPages } from "../stores/uiOpen";
   import SidebarWaitingPage from "./SidebarWaitingPage.svelte";
@@ -58,7 +59,12 @@
   const MAX_TABS = 8;
   /** 插件页面（ADR 038）：开着几页（聊天卡片点开、ui.open）。 */
   const pages = $derived($pluginPageStack);
-  const pluginPageTitle = $derived(pages.length ? (viewOf(pages[pages.length - 1].uri)?.view.title() ?? "") : "");
+  const pluginPageTitle = $derived.by(() => {
+    const uri = pages[pages.length - 1]?.uri;
+    if (!uri) return "";
+    // 走插件桥的插件的页面不在静态表里（ADR 066）：用插件给它起的名字
+    return viewOf(uri)?.view.title() ?? bridgeAppTitle(uri, $pluginsStore) ?? "";
+  });
   /** 选中的标签。“网页”一直能点：没有网页时也有地址栏，玩家可以自己输入网址或搜索（浏览器关着时按“卡片”）。
    *  “页面”没开着页面时按“卡片”。 */
   const tab = $derived(($rightSidebarTab === "page" && !pages.length) || ($rightSidebarTab === "web" && !browserOn) ? "cards" : $rightSidebarTab);

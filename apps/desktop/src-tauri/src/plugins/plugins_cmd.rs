@@ -11,7 +11,9 @@ pub fn plugins_list(app: AppHandle) -> Value {
     super::plugins::list(&app)
 }
 
-/// 插件页面调本插件的工具（只给页面用的也能调）。结果：`{content, structuredContent?, ui?}`。
+/// 插件页面调本插件的工具（`visible_to` 里有“页面”的才行，只给页面用的也能调）：`plugin` 是界面按页面记的插件（MCP App
+/// 是宿主绑定 iframe 的那个），走插件桥的插件记为玩家在页面上点的（ADR 066，[`super::plugins::call_from_page`]）。
+/// 结果：`{content, structuredContent?, ui?}`。
 #[tauri::command]
 pub async fn plugin_call(
     app: AppHandle,
@@ -20,13 +22,7 @@ pub async fn plugin_call(
     arguments: Option<Value>,
 ) -> Result<Value, String> {
     let arguments = arguments.unwrap_or_else(|| Value::Object(Default::default()));
-    let result = super::plugins::call(
-        &app,
-        &tool,
-        &arguments,
-        kotone_core::catalog::Caller::plugin(&plugin),
-    )
-    .await?;
+    let result = super::plugins::call_from_page(&app, &plugin, &tool, &arguments).await?;
     serde_json::to_value(result).map_err(|e| e.to_string())
 }
 
@@ -49,12 +45,12 @@ pub async fn plugin_resource(app: AppHandle, plugin: String, uri: String) -> Res
     // 第三方插件（MCP 方案第 2 期）：只读它自己给的页面
     if super::host::third_party::is_remote(&plugin) {
         return Ok(
-            super::plugin_apps::read_remote(&app, &plugin, Some(&uri), None)
+            super::host::apps::read_remote(&app, &plugin, Some(&uri), None)
                 .await?
                 .content(),
         );
     }
-    if super::plugin_apps::owner(&uri).map(|p| p.manifest().id.as_str()) != Some(plugin.as_str()) {
+    if super::host::apps::owner(&uri).map(|p| p.manifest().id.as_str()) != Some(plugin.as_str()) {
         return Err(format!("{plugin} 的页面不能读 {uri}"));
     }
     let settings = app
@@ -63,7 +59,7 @@ pub async fn plugin_resource(app: AppHandle, plugin: String, uri: String) -> Res
         .read()
         .unwrap()
         .clone();
-    Ok(super::plugin_apps::read(&settings, &uri)?.content())
+    Ok(super::host::apps::read(&settings, &uri)?.content())
 }
 
 /// 打开插件的一个 MCP App（`ui://kotone/<插件>/<页面>`，ADR 039 D5）：回环代理上沙盒代理页的地址（每个插件一个源，
@@ -88,11 +84,14 @@ pub async fn plugin_app(
         .read()
         .unwrap()
         .clone();
-    let resource = super::plugin_apps::read(&settings, &uri)?;
-    let plugin = super::plugin_apps::owner(&uri).ok_or_else(|| format!("没有资源 {uri}"))?;
+    let resource = super::host::apps::read(&settings, &uri)?;
+    let plugin = super::host::apps::owner(&uri).ok_or_else(|| format!("没有资源 {uri}"))?;
     let page = uri.rsplit('/').next().unwrap_or_default();
-    let source = super::plugin_apps::PluginSource::new(&app, plugin);
-    let proxy = app.state::<super::app_proxy::Proxies>().get(source).await?;
+    let source = super::host::apps::PluginSource::new(&app, plugin);
+    let proxy = app
+        .state::<super::host::apps_proxy::Proxies>()
+        .get(source)
+        .await?;
     Ok(json!({
         "plugin": plugin.manifest().id,
         "uri": uri,
@@ -109,10 +108,13 @@ async fn remote_app(app: &AppHandle, uri: &str, plugin: Option<&str>) -> Result<
         .read()
         .unwrap()
         .clone();
-    let id = super::plugin_apps::remote_owner(&settings, uri, plugin)?;
-    let resource = super::plugin_apps::read_remote(app, &id, Some(uri), None).await?;
-    let source = super::plugin_apps::RemoteSource::new(app, &id);
-    let proxy = app.state::<super::app_proxy::Proxies>().get(source).await?;
+    let id = super::host::apps::remote_owner(&settings, uri, plugin)?;
+    let resource = super::host::apps::read_remote(app, &id, Some(uri), None).await?;
+    let source = super::host::apps::RemoteSource::new(app, &id);
+    let proxy = app
+        .state::<super::host::apps_proxy::Proxies>()
+        .get(source)
+        .await?;
     Ok(json!({
         "plugin": id,
         "uri": uri,

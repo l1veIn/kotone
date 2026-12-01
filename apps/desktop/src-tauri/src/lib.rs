@@ -246,7 +246,7 @@ pub fn run() {
             app.manage(ui_open::UiOpenReplies::default());
             app.manage(companion::browser::BrowserRuntime::default());
             // 插件 MCP App 的回环代理（ADR 039 D5）：每个插件第一次显示 App 时才起
-            app.manage(plugins::app_proxy::Proxies::default());
+            app.manage(plugins::host::apps_proxy::Proxies::default());
             let assistant_runtime =
                 companion::assistant::initialize(app.handle(), settings.clone());
             // 地基的输出（ADR 061）：唯一的说话队列和弹幕位置（开麦前后要记“玩家在说话”，先建好）

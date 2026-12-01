@@ -6,7 +6,9 @@
  * 放 `window.__kotoneMcpFileSeed`（`{fileError?, problems?}`）当作 `mcp.json` 读不出来、有没加进来的项。
  * 服务器可以带 `kotoneManifest`（它的清单、问题，照后端 `Server::manifest_view`）：`manifest.standard` 是 `0.1` 的当 0.1 清单
  * （ADR 065 第 5 期：只给工具，事件和观察项不加载，`needsUpgrade`）；别的（缺省 0.2、Kotone 带的适配清单）的观察项由 Kotone
- * 替插件跑，连上了就“在查”（挂在游戏上的还要 `gameRunning`），不然“等插件起来”。`tools` 换掉默认的两个工具（写 `readOnly`）。
+ * 替插件跑，连上了就“在查”（挂在游戏上的还要 `gameRunning`），不然“等插件起来”。`tools` 换掉默认的两个工具（写 `readOnly`，
+ * 可以写 `visibility`：给伙伴 / 页面，照后端 0.2 清单的 `visible_to` 换算）。`pages` 是它的 MCP App 页面（ADR 066：地址照它自己的
+ * `ui://<id>/…`），内容由 Vite 开发服务器给（vite.config.ts 的 mcpAppsDevServer，`hello` 的是 crates/kotone-plugin/examples/hello/app）。
  * 不连任何真的服务器。
  */
 import type { PluginInfo } from "../plugins";
@@ -31,8 +33,10 @@ interface MockServer {
   websiteUrl?: string;
   /** 它的清单（没写 = 没有清单）。`manifest` 里没写的字段用默认值。 */
   kotoneManifest?: Partial<Omit<KotoneManifestInfo, "manifest">> & { manifest?: Partial<KotoneManifestInfo["manifest"]> };
-  /** 换掉默认的两个工具（echo、add）。 */
-  tools?: { name: string; readOnly: boolean; title?: string; description?: string }[];
+  /** 换掉默认的两个工具（echo、add）。`visibility` 不写 = 伙伴和页面都给。 */
+  tools?: { name: string; readOnly: boolean; title?: string; description?: string; visibility?: ("model" | "app")[] }[];
+  /** 它的 MCP App 页面（`ui://<id>/…`）；写了就不用 `app` 那个默认的 `ui://<id>/app`。 */
+  pages?: { uri: string; title: string }[];
   /** 它挂的游戏开着（等游戏的插件这时才起来，观察项“在查”）。 */
   gameRunning?: boolean;
   /** 连续失败停下了的观察项：事件名 → 原因（点“重试”清掉）。 */
@@ -45,7 +49,7 @@ interface MockServer {
 type RawWatch = { event: string; tool: string; arguments?: Record<string, unknown>; everySeconds?: number; compare: "changed" | "new";
   field?: string; to?: string | string[]; list?: string | null; id?: string };
 
-function toolsOf(s: MockServer): { name: string; readOnly: boolean; title?: string; description?: string }[] {
+function toolsOf(s: MockServer): { name: string; readOnly: boolean; title?: string; description?: string; visibility?: ("model" | "app")[] }[] {
   return s.tools ?? [
     { name: "echo", readOnly: true, title: "Echo", description: "Echo the text back" },
     { name: "add", readOnly: false, title: "Add", description: "Add a note" },
@@ -298,15 +302,52 @@ export async function setKey(id: string, name: string, value: string | null): Pr
   s.status = "notConnected";
 }
 
+/** 它的 MCP App 页面（后端 `Server::app_pages`；代理路径里的那一段是 `page_slug`，预览里按顺序编 r0、r1……）。 */
+function pagesOf(s: MockServer): { uri: string; title: string; slug: string }[] {
+  if (s.pages?.length) return s.pages.map((p, i) => ({ ...p, slug: `r${i}` }));
+  return s.app ? [{ uri: `ui://${s.id}/app`, title: "App", slug: "r0" }] : [];
+}
+
+/** 哪个开着的第三方插件给了这个 `ui://` 页面（照后端 `plugins/host/apps.rs` 的 `remote_owner`：写了插件就只看它；没写、
+ * 又有两个插件给了同一个地址时不猜，报错）。 */
+export async function remotePage(uri: string, plugin?: string | null): Promise<{ id: string; slug: string } | null> {
+  const settings = await getSettings();
+  const owners: { id: string; slug: string }[] = [];
+  for (const s of all()) {
+    if (plugin && s.id !== plugin) continue;
+    if ((settings.plugins?.[s.id]?.enabled ?? true) === false) continue;
+    const page = pagesOf(s).find((p) => p.uri === uri);
+    if (page) owners.push({ id: s.id, slug: page.slug });
+  }
+  if (owners.length > 1) throw new Error(`${uri}: ${owners.map((o) => o.id).join(", ")}`);
+  return owners[0] ?? null;
+}
+
+/** 预览里第三方插件的工具被调了（页面调的：宿主已经查过同一个插件、给页面）。`hello.greet` 照 hello 插件回话，别的回一句。 */
+export async function remoteCall(id: string, tool: string, args: Record<string, unknown>): Promise<{ content: unknown; structuredContent?: unknown } | null> {
+  const s = all().find((x) => x.id === id);
+  const spec = s ? toolsOf(s).find((t) => `${s.id}.${t.name}` === tool) : undefined;
+  if (!s || !spec) return null;
+  if (!(spec.visibility ?? ["model", "app"]).includes("app")) throw new Error(`${tool} 不给页面用`); // i18n-ignore：和后端说的一样
+  if (tool === "hello.greet") {
+    greetings += 1;
+    const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : "你"; // i18n-ignore：hello 插件的话
+    const text = `你好，${name}！`; // i18n-ignore：hello 插件的话
+    return { content: text, structuredContent: { text, name, count: greetings } };
+  }
+  return { content: `${tool} ok` };
+}
+let greetings = 0;
+
 /** 插件清单里的第三方插件（`plugins_list` 的后半截）。 */
 export async function remotePlugins(): Promise<PluginInfo[]> {
   const settings = await getSettings();
   return all().map((s) => {
     const enabled = settings.plugins?.[s.id]?.enabled ?? true;
     const f = facts(s.entry);
-    const known = s.status === "connected" || !!s.app;
+    const known = s.status === "connected" || !!s.app || !!s.pages?.length;
     const tools = known ? toolsOf(s).map((t, i) => ({
-      name: `${s.id}.${t.name}`, readOnly: t.readOnly, visibility: ["model", "app"] as const,
+      name: `${s.id}.${t.name}`, readOnly: t.readOnly, visibility: t.visibility ?? (["model", "app"] as const),
       page: s.app && i === 0 ? `ui://${s.id}/app` : null, title: t.title ?? t.name, description: t.description ?? null,
     })) : [];
     const watches = watchesOf(s, enabled);
@@ -319,7 +360,7 @@ export async function remotePlugins(): Promise<PluginInfo[]> {
         name: s.id, title: s.title ?? null, version: s.version ?? "1.0.0", description: s.description ?? null,
         icons: s.icon ? [{ src: s.icon }] : [], websiteUrl: s.websiteUrl ?? null,
       } : null,
-      pages: s.app ? [{ uri: `ui://${s.id}/app`, title: "App", slug: "r0" }] : [],
+      pages: pagesOf(s),
       toolCount: tools.length,
       skippedTools: [],
       keys: "error" in f ? [] : f.keys.map((name) => ({ name, filled: name in s.keys })),

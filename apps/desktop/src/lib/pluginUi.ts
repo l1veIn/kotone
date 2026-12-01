@@ -128,6 +128,25 @@ export function viewOf(uri: string): { plugin: string; view: PluginView } | null
   return plugin && view ? { plugin, view } : null;
 }
 
+/**
+ * 走插件桥的插件的 MCP App 页面（ADR 066：`ui://<插件 id>/…`，第三方插件的、以后迁过来的内置插件的）：宿主不靠上面那张静态表，
+ * 一律交给 McpAppFrame（聊天里 inline，点开 fullscreen，悬浮窗和游戏里只显示卡片的摘要）。还在静态表里的老页面
+ * （`ui://kotone/<插件>/<页面>`）照旧（ADR 068 一个个迁）。
+ */
+export function isBridgeAppUri(uri: string): boolean {
+  return uri.startsWith("ui://") && !uri.startsWith("ui://kotone/") && uri.length > "ui://".length;
+}
+
+/** 走插件桥的插件的页面标题：插件列表里它给的页面（第三方插件是服务器 `resources/list` 里的）；找不到时 null。 */
+export function bridgeAppTitle(uri: string, plugins: PluginInfo[]): string | null {
+  for (const plugin of plugins ?? []) {
+    const remote = (plugin as { remote?: { pages?: { uri: string; title: string }[] } }).remote;
+    const page = remote?.pages?.find((p) => p.uri === uri);
+    if (page?.title) return page.title;
+  }
+  return null;
+}
+
 /** 插件工具在聊天里的名字；不是插件的工具（或没写）时 null。工具名的前缀不一定是插件 id（游戏语音沿用 `voice_chat.*`）。 */
 export function pluginToolLabel(tool: string): string | null {
   for (const ui of Object.values(PLUGIN_UI)) {

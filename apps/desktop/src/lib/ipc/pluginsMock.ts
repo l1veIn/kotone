@@ -11,7 +11,7 @@ import musicZh from "../../../../../plugins/music/messages/zh-CN.json";
 import interpreterZh from "../../../../../plugins/interpreter/messages/zh-CN.json";
 import type { PluginInfo, PluginManifest, PluginToolResult, PluginVisibility } from "../plugins";
 import { getSettings, updateSettings } from "./browserMock";
-import { remotePlugins } from "./mcpServersMock";
+import { remoteCall, remotePage, remotePlugins } from "./mcpServersMock";
 import { gameVoiceCall } from "./gameVoiceMock";
 import { interpreterCall } from "./interpreterMock";
 import { cs2Call, cs2Manifest, cs2Tools } from "$plugins/cs2/ui/mock";
@@ -336,7 +336,13 @@ const calls: { plugin: string; tool: string }[] = typeof window !== "undefined"
 export async function pluginCall(plugin: string, tool: string, args: Record<string, unknown>): Promise<PluginToolResult> {
   calls.push({ plugin, tool });
   const spec = (TOOLS[plugin] ?? []).find((t) => t.name === tool);
-  if (!spec) throw new Error(`${plugin}: ${tool}`);
+  if (!spec) {
+    // 第三方插件（预览里是 mcpServersMock 的服务器）：只调它自己的、给页面的工具（和后端 plugins::call_from_page 一样）
+    if (!tool.startsWith(`${plugin}.`)) throw new Error(`${plugin}: ${tool}`);
+    const remote = await remoteCall(plugin, tool, args);
+    if (remote) return remote;
+    throw new Error(`${plugin}: ${tool}`);
+  }
   if (plugin === "game-voice") {
     // 和桌面端 plugins::call 一样：插件关着时只回一句“关着”
     if (!(await enabled(gameVoice))) return { content: { status: "disabled", text: gameVoice.name } };
@@ -456,7 +462,7 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
 
 /** 做成 App 的页面（和 plugins/lol/src/app.rs 的 APP_PAGES 一致）和它们要的数据开关（plugin.toml 的 pages.needs）。
  * 三处（这里、plugins/lol/ui/index.ts 的 `app: true`、Rust）对不上时桌面端的 Rust 测试
- * `plugin_apps::tests::app_pages_agree_with_the_frontend` 报错。 */
+ * `plugins::host::apps::tests::app_pages_agree_with_the_frontend` 报错。 */
 const APP_PAGES: Record<string, string | null> = {
   [PAGE_LOL_HOME]: null,
   [PAGE_MATCH]: "client", [PAGE_PLAYER]: "client", [PAGE_GAME]: "client", [PAGE_CHAMPION]: "stats", [PAGE_TIER]: "stats",
@@ -473,8 +479,14 @@ async function appBase(): Promise<string> {
   return `${origin}/${MOCK_KEY}`;
 }
 
-/** `plugin_app`：和真的一样，插件或页面要的数据开关关着、页面不是 App 时报错。 */
-export async function pluginApp(uri: string): Promise<{ plugin: string; uri: string; sandboxUrl: string; ui: Record<string, unknown> }> {
+/** `plugin_app`：和真的一样，插件或页面要的数据开关关着、页面不是 App 时报错。第三方插件（不是 `ui://kotone/` 的地址）的
+ * 页面按“哪个服务器给的”认（`plugin` 写了就只看它），代理路径里放它的 slug。 */
+export async function pluginApp(uri: string, plugin?: string | null): Promise<{ plugin: string; uri: string; sandboxUrl: string; ui: Record<string, unknown> }> {
+  if (!uri.startsWith("ui://kotone/")) {
+    const remote = await remotePage(uri, plugin);
+    if (!remote) throw new Error(`${uri} is not an app`);
+    return { plugin: remote.id, uri, sandboxUrl: `${await appBase()}/sandbox/${remote.id}/${remote.slug}`, ui: {} };
+  }
   if (!(uri in APP_PAGES)) throw new Error(`${uri} is not an app`);
   const source = APP_PAGES[uri];
   if (!(await enabled(lol)) || (source && await sourceOff(source))) throw new Error(`${uri} is off`);
@@ -489,7 +501,13 @@ export async function pluginApp(uri: string): Promise<{ plugin: string; uri: str
 
 /** `plugin_resource`：App 读自己插件的资源。 */
 export async function pluginResource(plugin: string, uri: string): Promise<Record<string, unknown>> {
-  if (plugin !== "lol" || !(uri in APP_PAGES)) throw new Error(`${plugin} cannot read ${uri}`);
+  if (plugin !== "lol") {
+    const remote = await remotePage(uri, plugin);
+    if (!remote) throw new Error(`${plugin} cannot read ${uri}`);
+    const text = await (await fetch(`/__kotone/app-html/${remote.id}/${remote.slug}`)).text();
+    return { uri, mimeType: "text/html;profile=mcp-app", text };
+  }
+  if (!(uri in APP_PAGES)) throw new Error(`${plugin} cannot read ${uri}`);
   const page = uri.slice(uri.lastIndexOf("/") + 1);
   const text = await (await fetch(`/__kotone/app-html/lol/${page}`)).text();
   return { uri, mimeType: "text/html;profile=mcp-app", text, _meta: { ui: { csp: { resourceDomains: ["https://raw.communitydragon.org"] } } } };
