@@ -64,7 +64,7 @@ id = "tell_her"; type = "boolean"; default = false; label = "让{名字}知道�
 ]]
 local until_ = ({ auto = "auto", hold = "release", ["one-shot"] = "silence", dictation = "again", continuous = "silence" })[args.mode]
 repeat
-  local heard = listen{ until = until_ }
+  local heard = listen(until_)
   if heard.cancelled or heard.text == "" then return end
   local r = tool("voice-input.process", { text = heard.text })
   if args.mode == "dictation" and ask_player{ text = r.text, choices = {"发", "不发"} } ~= "发" then return end   -- ADR 061
@@ -77,7 +77,7 @@ until args.mode ~= "continuous" or pressed()      -- ADR 063：一直听时再�
 （示意，具体写法在实现时定。）
 
 - 新装时 CapsLock 默认绑到这条自动化（`hold`），冲突照旧由热键表统一检查（ADR 063）。
-- 方式里的“自动”（点一下 = 说一句就走，按住超过一会儿 = 按住说话）由 `listen` 支持：`until = "auto"`（ADR 056），按住时长的判断在地基（现在呼叫键“自动”方式的判断原样搬过去，ADR 056）。
+- 方式里的“自动”（点一下 = 说一句就走，按住超过一会儿 = 按住说话）由 `listen` 支持：`listen("auto")`（ADR 056），按住时长的判断在地基（现在呼叫键“自动”方式的判断原样搬过去，ADR 056）。
 - “发出去了 / 没发出去”的卡片：原来的 `sent` 推送给伙伴留了一句说明，现在默认不告诉她（玩家自己说的话不用告诉她）；参数“让{名字}知道我发了什么”打开以后才带 `tell_her`。原来 `failed` 的“重发”按钮是卡片上的一个按钮，调 `voice-input.resend`。
 - 原来的 `voice-input.sent` / `failed` 事件删掉：自动化不往总线上发事件（原则 4）。
 

@@ -39,7 +39,7 @@
 ### 按住 / 松开怎么给自动化
 
 - 热键触发的那一次运行带一个“这个键”的句柄。Lua 里：
-  - `listen{until = "release"}`（ADR 056）：听到松开为止；
+  - `listen("release")`（ADR 056）：听到松开为止；
   - `wait_release()`：等到松开；
   - `held()`：现在还按着没有。
   - `pressed()`：从这次开始跑以后，这个键有没有被再按过一次（“一直听”“录音笔”要“再按一下就停”时用）。
@@ -69,13 +69,13 @@
 
 ## 分几期
 
-1. 自动化热键支持 `hold`：宿主转发松开事件，Lua 加 `wait_release`、`held`、`pressed`，`listen{until="release"}` 接上（和 ADR 056 第 4 期一起验）。
+1. 自动化热键支持 `hold`：宿主转发松开事件，Lua 加 `wait_release`、`held`、`pressed`，`listen("release")` 接上（和 ADR 056 第 4 期一起验）。
 2. 删 `tool + args`、`page`、`speech-toggle`、`confirmed`；「设置 → 热键」只给两种。旧条目的搬迁写进 ADR 072 的搬迁清单。
 
 ## 怎么验收
 
 - 一条 `press = "hold"` 的自动化：`log("按下"); wait_release(); log("松开")`，按住两秒松开，日志里两行间隔约两秒。
-- 升级测试：配置里有一条 `page: "automation"` 的热键，升级后变成一条自动化，按下打开「自动化」页。
+- 升级测试：配置里有一条 `page: "ui://kotone/settings/permissions"` 的热键，升级后变成一条自动化，按下打开「设置 → 权限」页。（原来举的 `page: "automation"` 绑不上：「自动化」页不在可绑的页面里。✅ 玩家 2026-12-01 定）
 - 「设置 → 热键」的“加一个热键”只有两个选项；停止热键和 Esc 在列表里标“固定”。
 
 ## 风险
