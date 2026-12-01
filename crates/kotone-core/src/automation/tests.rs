@@ -50,6 +50,7 @@ fn program(name: &str) -> ProgramAction {
             label: "游戏 (game.exe)".into(),
         }),
         event: None,
+        hotkey: None,
     }
 }
 

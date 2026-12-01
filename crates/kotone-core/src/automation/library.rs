@@ -670,6 +670,10 @@ pub const PLAIN_FUNCTIONS: &[&str] = &[
     "now",
     "every",
     "wait_until",
+    // 热键的“这个键”（ADR 063）：等到松开、还按着没有、又按过没有
+    "wait_release",
+    "held",
+    "pressed",
     "region",
     "say",
     "danmaku",

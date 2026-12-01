@@ -863,3 +863,48 @@ fn plugin_tool_commands_are_listed_and_run_without_listening() {
         .iter()
         .all(|r| r.key.is_empty() && r.default_key.is_empty()));
 }
+
+/// 运行自动化选了按住（ADR 063 第 1 期）：登记成按住（钩子报松开）、不用听（“听”没就绪也照样按）；表里给界面
+/// `press`（按一下的是 `tap`），别的种类没有。要确认的照旧不登记（按住不放行任何东西）。
+#[test]
+fn a_held_automation_hotkey_registers_press_and_release() {
+    let mut settings = Settings::default();
+    for (id, key, press) in [("h", "F8", Some("hold")), ("t", "F7", None)] {
+        let mut entry = serde_json::json!({"key": key, "tool": "automation.run", "args": {"id": "a1"}, "id": id});
+        if let Some(press) = press {
+            entry["press"] = press.into();
+        }
+        settings.hotkeys.bindings.push(Binding(entry));
+    }
+    settings.hotkeys.bindings.push(Binding(
+        serde_json::json!({"key": "F6", "say": "一句", "id": "s"}),
+    ));
+    settings.sync_hotkey_mirrors();
+    let plan = plan_of(&settings);
+    let held = planned(&plan, "custom.h");
+    assert!(held.hold && held.always && held.hint.is_none() && held.error.is_none());
+    let tapped = planned(&plan, "custom.t");
+    assert!(!tapped.hold && tapped.always);
+    assert!(!planned(&plan, "custom.s").hold);
+    let rows = bindings(&Sources {
+        settings: &settings,
+        profiles: &[],
+        plugins: plugins_on(),
+        custom: None,
+    });
+    let press_of = |id: &str| rows.iter().find(|r| r.id == id).unwrap().press;
+    assert_eq!(press_of("custom.h"), Some("hold"));
+    assert_eq!(press_of("custom.t"), Some("tap"));
+    assert_eq!(press_of("custom.s"), None);
+    let json = serde_json::to_value(rows.iter().find(|r| r.id == "custom.h").unwrap()).unwrap();
+    assert_eq!(json["press"], "hold");
+    // 要确认的照旧不登记
+    let confirm = |_: &Binding| CustomState::NeedsConfirm("会操作".into());
+    let plan = registration_plan(&Sources {
+        settings: &settings,
+        profiles: &[],
+        plugins: plugins_on(),
+        custom: Some(&confirm),
+    });
+    assert!(planned(&plan, "custom.h").error.is_some());
+}

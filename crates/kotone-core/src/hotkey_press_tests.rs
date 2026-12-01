@@ -271,3 +271,91 @@ fn named_key_missed_is_reported_once_and_only_with_a_modifier_held() {
         "清空重配以后，上一次按下没命中的记号不能挡住这次"
     );
 }
+
+/// 照桌面 `register_with_settings` 的顺序重新登记一遍：停用 → 换主键 → 停用 → 清掉具名热键 → 照 `specs` 再登记。
+fn re_register(m: &mut HookMatcher, specs: &[(&str, &str, HotkeyMode)]) {
+    m.set_enabled(false);
+    m.set_config(parse_hotkey("F12").unwrap(), HotkeyMode::Toggle);
+    m.set_enabled(false);
+    m.clear_named_specs();
+    for (id, combo, mode) in specs {
+        m.set_named_spec_mode(id, parse_hotkey(combo), *mode);
+    }
+}
+
+fn hold_event(id: &str, pressed: bool) -> Option<HookEvent> {
+    Some(HookEvent::NamedHold {
+        id: id.into(),
+        pressed,
+    })
+}
+
+/// ADR 063 第 1 期审查后：按住一个运行自动化的热键时重新登记热键（改了别的设置），这个键原样再登记回来：接着算按着——
+/// 连发照旧吞、不当新的按下，松开照旧报。只改了模式 / 键的不接着算（桌面那边给正在跑的那一次补发“松开”）。
+#[test]
+fn a_held_named_hotkey_survives_an_unchanged_re_registration() {
+    const ID: &str = "custom.h";
+    let f8 = parse_hotkey("F8").unwrap().vk;
+    let fresh = || {
+        let mut m = HookMatcher::new(parse_hotkey("F12").unwrap(), HotkeyMode::Toggle);
+        m.set_enabled(false);
+        m.set_named_spec_mode(ID, parse_hotkey("F8"), HotkeyMode::Hold);
+        m
+    };
+    // 整套重新登记（register_with_settings）
+    let mut m = fresh();
+    assert_eq!(down(&mut m, f8).event, hold_event(ID, true));
+    re_register(&mut m, &[(ID, "F8", HotkeyMode::Hold)]);
+    let repeat = down(&mut m, f8);
+    assert!(repeat.swallow && repeat.event.is_none(), "连发不是新的按下");
+    let released = up(&mut m, f8);
+    assert!(released.swallow);
+    assert_eq!(released.event, hold_event(ID, false));
+    assert_eq!(
+        down(&mut m, f8).event,
+        hold_event(ID, true),
+        "松开以后再按是新的"
+    );
+    up(&mut m, f8);
+    // 只重新落一遍这一条（apply_app_hotkeys，不清别的）
+    let mut m = fresh();
+    down(&mut m, f8);
+    m.set_named_spec_mode(ID, parse_hotkey("F8"), HotkeyMode::Hold);
+    assert!(down(&mut m, f8).event.is_none());
+    assert_eq!(up(&mut m, f8).event, hold_event(ID, false));
+    // 模式变了：不接着算（这一下的松开不再报）
+    let mut m = fresh();
+    down(&mut m, f8);
+    re_register(&mut m, &[(ID, "F8", HotkeyMode::Toggle)]);
+    assert!(up(&mut m, f8).event.is_none());
+    // 换了键：旧键的松开不再报
+    let mut m = fresh();
+    down(&mut m, f8);
+    re_register(&mut m, &[(ID, "F9", HotkeyMode::Hold)]);
+    assert!(up(&mut m, f8).event.is_none());
+    assert_eq!(down(&mut m, F9).event, hold_event(ID, true));
+    // 重新登记的空当里松开了：再登记回来，下一次按下是新的按下（不被当成连发吞掉）
+    let mut m = fresh();
+    down(&mut m, f8);
+    m.set_enabled(false);
+    m.clear_named_specs();
+    up(&mut m, f8);
+    m.set_named_spec_mode(ID, parse_hotkey("F8"), HotkeyMode::Hold);
+    assert_eq!(down(&mut m, f8).event, hold_event(ID, true));
+}
+
+/// 要听的键（呼叫键这些）照旧：重新登记就忘掉按着的（这一期不改它们）。
+#[test]
+fn a_held_listening_hotkey_is_still_forgotten_on_re_registration() {
+    let f8 = parse_hotkey("F8").unwrap().vk;
+    let mut m = HookMatcher::new(parse_hotkey("F12").unwrap(), HotkeyMode::Toggle);
+    m.set_enabled(false);
+    m.set_named_spec_mode(HK_ASSISTANT, parse_hotkey("F8"), HotkeyMode::Hold);
+    m.set_needs_hearing(HK_ASSISTANT, true);
+    let hearing: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(true)));
+    let mut m = m.with_hearing_source(hearing);
+    assert_eq!(down(&mut m, f8).event, hold_event(HK_ASSISTANT, true));
+    re_register(&mut m, &[(HK_ASSISTANT, "F8", HotkeyMode::Hold)]);
+    m.set_needs_hearing(HK_ASSISTANT, true);
+    assert!(up(&mut m, f8).event.is_none(), "和以前一样：松开不再报");
+}

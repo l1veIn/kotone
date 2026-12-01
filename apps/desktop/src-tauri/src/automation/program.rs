@@ -566,6 +566,11 @@ impl ScriptHost for DesktopHost {
         self.win.now_ms()
     }
 
+    /// 热键触发的这一次带的“这个键”（ADR 063，随执行记录在内存里，[`ProgramAction::hotkey`]）。
+    fn this_key(&self) -> Option<kotone_script::ThisKey> {
+        self.action.hotkey.clone()
+    }
+
     fn sleep(&self, ms: u64, cancel: &Cancel) -> bool {
         self.win.sleep(ms, cancel)
     }

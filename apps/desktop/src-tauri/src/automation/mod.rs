@@ -48,6 +48,7 @@ use kotone_core::automation::{
 };
 use kotone_core::bus::Event;
 use kotone_core::catalog::Caller;
+use kotone_core::hotkey_hold::ThisKey;
 use kotone_core::reminders::DeliveryKind;
 use kotone_core::settings::Settings;
 use kotone_core::tools::{WindowIdentity, WindowInfo, WindowObserver};
@@ -530,7 +531,7 @@ pub fn start(
     request: ProgramRequest<'_>,
     due_at_ms: u64,
 ) -> Result<Value, String> {
-    schedule(app, caller, request, None, None, due_at_ms)
+    schedule(app, caller, request, None, None, None, due_at_ms)
 }
 
 /// [`start`]，带上保存的自动化对这份程序的确认（`confirmed`，临时程序是 None）和触发它的游戏事件（按事件触发的执行：
@@ -542,6 +543,7 @@ fn schedule(
     request: ProgramRequest<'_>,
     confirmed: Option<&Confirmed>,
     event: Option<Event>,
+    hotkey: Option<ThisKey>,
     due_at_ms: u64,
 ) -> Result<Value, String> {
     let source = check_source(request.source)?;
@@ -563,6 +565,7 @@ fn schedule(
             args: request.args,
             target,
             event,
+            hotkey,
         },
         due_at_ms,
     )?;
@@ -593,7 +596,28 @@ pub fn run_saved(
     args: &serde_json::Map<String, Value>,
     due_at_ms: u64,
 ) -> Result<Value, String> {
-    run_saved_on(app, caller, id, args, None, due_at_ms)
+    run_saved_on(app, caller, id, args, None, None, due_at_ms)
+}
+
+/// [`run_saved`]，由热键触发：这一次带着“这个键”（ADR 063：程序里 `wait_release()` / `held()` / `pressed()`）。
+pub fn run_saved_by_hotkey(
+    app: &AppHandle,
+    caller: &Caller,
+    id: &str,
+    args: &serde_json::Map<String, Value>,
+    due_at_ms: u64,
+    key: ThisKey,
+) -> Result<Value, String> {
+    run_saved_on(app, caller, id, args, None, Some(key), due_at_ms)
+}
+
+/// 热键上一次的那条执行（`id`）还在跑（[`kotone_core::hotkey_hold::still_running`]：带延迟还在等着的不算，找不到的不算）。
+pub fn run_running(app: &AppHandle, id: &str) -> bool {
+    let status = scheduler(app)
+        .ok()
+        .and_then(|scheduler| scheduler.get(id))
+        .map(|run| run.status);
+    kotone_core::hotkey_hold::still_running(status)
 }
 
 fn run_saved_on(
@@ -602,6 +626,7 @@ fn run_saved_on(
     id: &str,
     args: &serde_json::Map<String, Value>,
     event: Option<Event>,
+    hotkey: Option<ThisKey>,
     due_at_ms: u64,
 ) -> Result<Value, String> {
     let automation = library(app)?
@@ -623,6 +648,7 @@ fn run_saved_on(
         },
         Some(&automation.confirmed),
         event,
+        hotkey,
         due,
     )
 }
@@ -715,7 +741,7 @@ pub fn run_on_event(app: &AppHandle, fire: &kotone_core::automation::triggers::F
 fn run_event_now(app: &AppHandle, id: &str, args: &serde_json::Map<String, Value>, event: Event) {
     let now = kotone_core::automation::now_ms();
     // 事件来了由地基启动（发起方是 Kotone；自动化自己是谁写的看定义）
-    if let Err(e) = run_saved_on(app, &Caller::Kotone, id, args, Some(event), now) {
+    if let Err(e) = run_saved_on(app, &Caller::Kotone, id, args, Some(event), None, now) {
         kotone_core::log::log(&format!("automation {id}: 游戏事件触发的运行失败：{e}"));
     }
 }

@@ -623,3 +623,60 @@ fn confirmations_belong_to_tool_calls_and_follow_the_plugin() {
         None
     );
 }
+
+/// 运行自动化可以选按一下 / 按住（`press`，ADR 063 第 1 期）：只有运行自动化能写、只认 `tap` / `hold`；不写是按一下；
+/// 换了要重新登记（按住的钩子要报松开）；改了也算“做的事变了”，补丁写进来的确认照样抹掉。
+#[test]
+fn an_automation_hotkey_can_be_held() {
+    let auto = |press: Option<&str>| {
+        let mut entry =
+            json!({"key": "F8", "tool": TOOL_AUTOMATION_RUN, "args": {"id": "a1"}, "id": "h"});
+        if let Some(press) = press {
+            entry["press"] = press.into();
+        }
+        Binding(entry)
+    };
+    assert_eq!(auto(None).press(), Press::Tap);
+    assert_eq!(auto(Some("tap")).press(), Press::Tap);
+    assert_eq!(auto(Some("hold")).press(), Press::Hold);
+    let check = |binding: Binding| {
+        let mut settings = Settings::default();
+        settings.hotkeys.bindings.push(binding);
+        settings.hotkeys.validate_custom()
+    };
+    assert!(check(auto(Some("hold"))).is_ok());
+    assert!(check(auto(Some("tap"))).is_ok());
+    assert!(check(auto(Some("long"))).unwrap_err().contains("tap"));
+    assert!(check(Binding(
+        json!({"key": "F8", "tool": TOOL_AUTOMATION_RUN, "args": {"id": "a1"}, "press": true})
+    ))
+    .unwrap_err()
+    .contains("hold"));
+    for other in [
+        json!({"key": "F8", "say": "一句", "id": "s", "press": "hold"}),
+        json!({"key": "F8", "page": "ui://automation", "id": "p", "press": "hold"}),
+        json!({"key": "F8", "tool": "music", "id": "t", "press": "hold"}),
+    ] {
+        let binding = Binding(other);
+        assert_eq!(binding.press(), Press::Tap, "别的种类没有按住");
+        assert!(check(binding).unwrap_err().contains("只有运行自动化"));
+    }
+    // 换成按住要重新登记
+    let view = |binding: Binding| {
+        let mut hotkeys = HotkeysConfig::default();
+        hotkeys.bindings.push(binding);
+        registration_view(&hotkeys)
+    };
+    assert_ne!(view(auto(None)), view(auto(Some("hold"))));
+    assert_eq!(view(auto(None)), view(auto(Some("tap"))));
+    // 补丁改了按一下 / 按住：这一条做的事变了，补丁里带着的确认不算
+    let mut before = Settings::default();
+    let mut confirmed = auto(None);
+    confirmed.0["confirmed"] = json!([]);
+    before.hotkeys.bindings.push(confirmed.clone());
+    let mut after = Settings::default();
+    confirmed.0["press"] = "hold".into();
+    after.hotkeys.bindings.push(confirmed);
+    after.drop_unconfirmed(&before);
+    assert_eq!(after.hotkeys.bindings[0].confirmed(), None);
+}

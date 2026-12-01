@@ -118,6 +118,7 @@ fn reminder_action(text: &str, delivery: &[DeliveryKind]) -> ProgramAction {
         args,
         target: None,
         event: None,
+        hotkey: None,
     }
 }
 
@@ -151,6 +152,10 @@ pub struct ProgramAction {
     /// rc.13 读到这个字段会忽略；ADR 057 以前存的（`source` 是一串字）照样读得进来。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<Event>,
+    /// 热键触发的这一次带的“这个键”（ADR 063：`wait_release()` / `held()` / `pressed()`、`listen{until = "release"}`）；
+    /// 别的为 None。只在内存里（不存盘、不对外），Kotone 重开以后等着的那一次就没有了。
+    #[serde(skip)]
+    pub hotkey: Option<crate::hotkey_hold::ThisKey>,
 }
 
 impl ProgramAction {

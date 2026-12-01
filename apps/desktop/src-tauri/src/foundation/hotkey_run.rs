@@ -10,6 +10,10 @@
 //!   工具回的结果、不出声（P2）；运行自动化的成了不出声也不弹（2026-11-27 玩家：播报、弹幕、发到聊天都是程序里的函数，
 //!   要不要通知由程序自己决定），只记下结果。没成都照快捷指令以前的做法说一句原因（原则 21：程序根本没跑起来，它没法自己说）。
 //!   同一条上一次还没做完时再按，这次不做（不排队、不补发，ADR 032）。
+//! - 运行自动化可以选按一下或按住（`press`，ADR 063）：按住的钩子报按下和松开（`HookEvent::NamedHold`），按下时开始跑、
+//!   松开时给它发“松开”信号（[`release`]）；热键触发的那一次带着“这个键”（[`ThisKey`]，程序里 `wait_release()` /
+//!   `held()` / `pressed()`）。**同一个键同一时间只跑一次**：上一次还在跑（带延迟还在等着开始的不算）又按下，这一下不跑，
+//!   只记成“再按了一次”、写一行日志（[`KeyRuns`]）。按住期间程序被停（停下、权限被拒）：松开信号直接丢掉，不报错。
 //! - 打开页面：打开 Kotone 窗口到这一页，窗口拿到前面（玩家自己按的）；游戏独占全屏时不拿、放在后面闪任务栏，用语音
 //!   说一句（P1，[`super::attention::show_for_player`]）。第三方插件的页面打开左侧栏「插件」里那个插件的页面。
 //!
@@ -28,6 +32,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use kotone_core::hotkey_bindings::Binding;
 use kotone_core::hotkey_custom::{find_row, Action, CustomState, ROW_PREFIX};
+use kotone_core::hotkey_hold::{KeyRuns, Press, ThisKey};
 use kotone_core::hotkey_table::LastRun;
 use kotone_core::reminders::DeliveryKind;
 use kotone_core::settings::Settings;
@@ -44,6 +49,12 @@ fn settings(app: &AppHandle) -> Settings {
 fn running() -> &'static Mutex<HashSet<String>> {
     static RUNNING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     RUNNING.get_or_init(Default::default)
+}
+
+/// 运行自动化的热键正在跑的那一次（同一个键同一时间只跑一次、松开信号交给它，ADR 063）。
+fn key_runs() -> &'static KeyRuns {
+    static RUNS: OnceLock<KeyRuns> = OnceLock::new();
+    RUNS.get_or_init(KeyRuns::default)
 }
 
 fn last_runs() -> &'static Mutex<HashMap<String, LastRun>> {
@@ -105,8 +116,8 @@ fn summary(value: &Value) -> Option<String> {
     Some(out)
 }
 
-/// 按下了自己加的 `id` 那一条。
-pub(crate) fn press(app: &AppHandle, id: &str) {
+/// 按下了自己加的 `id` 那一条。`press` 是钩子报的样子：按住的（`NamedHold`）会再报松开，按一下的不报。
+pub(crate) fn press(app: &AppHandle, id: &str, press: Press) {
     let s = settings(app);
     let Some(index) = find_row(&s.hotkeys, id) else {
         kotone_core::log::log(&format!("hotkey {id}: 表里已经没有这一条了"));
@@ -117,9 +128,73 @@ pub(crate) fn press(app: &AppHandle, id: &str) {
     match binding.action() {
         Some(Action::Say(text)) => companion::say(app, text.to_string()),
         Some(Action::Page(uri)) => open_page(app, id, &name, uri),
-        Some(Action::Automation { .. } | Action::Tool { .. }) => run_tool(app, id, name, binding),
+        Some(Action::Automation { .. }) => run_automation(app, id, name, binding, press),
+        Some(Action::Tool { .. }) => run_tool(app, id, name, binding),
         None => kotone_core::log::log(&format!("hotkey {id}: 读不懂这一条")),
     }
+}
+
+/// 松开了自己加的 `id` 那一条（按住的运行自动化）：给正在跑的那一次发“松开”；它已经停了 / 跑完了就丢掉，不报错。
+pub(crate) fn release(id: &str) {
+    key_runs().release(id);
+}
+
+/// 运行自动化（ADR 063）：同一个键上一次还在跑就只记成“再按了一次”（只写日志，不提示）；不然后台查权限、安排这一次（带着“这个键”），
+/// 没跑起来说原因、放开这个键。成了不出声也不弹（要不要通知由那个程序自己决定）。
+fn run_automation(app: &AppHandle, id: &str, name: String, binding: Binding, press: Press) {
+    let open = |run: &str| crate::automation::run_running(app, run);
+    let Some(key) = key_runs().press(id, press, open) else {
+        kotone_core::log::log(&format!(
+            "hotkey {id}: 上一次还没跑完，这一下不另跑（记成又按了一次）"
+        ));
+        return;
+    };
+    let app = app.clone();
+    let id = id.to_string();
+    tauri::async_runtime::spawn(async move {
+        match start_automation(&app, &binding, key.clone()) {
+            Ok((line, run)) => {
+                match &run {
+                    Some(run) => key_runs().started(&id, &key, run),
+                    None => key_runs().not_started(&id, &key),
+                }
+                kotone_core::log::log(&format!("hotkey {id}: ok: {line}"));
+                record(&id, true, &line);
+            }
+            Err(error) => {
+                key_runs().not_started(&id, &key);
+                fail(&app, &id, &name, &error);
+            }
+        }
+    });
+}
+
+/// 照现在的权限、插件开关再判一次，然后运行这一条的自动化（带着“这个键”）。返回给玩家看的一句和执行记录 id。
+fn start_automation(
+    app: &AppHandle,
+    binding: &Binding,
+    key: ThisKey,
+) -> Result<(String, Option<String>), String> {
+    let settings = settings(app);
+    let Some(Action::Automation { id, args }) = binding.action() else {
+        return Err("这一条不是运行自动化".into());
+    };
+    let catalog = super::hotkey_bind::catalog(&settings);
+    allowed(&settings, &catalog, binding)?;
+    let args = args.cloned().unwrap_or_default();
+    let value = crate::automation::run_saved_by_hotkey(
+        app,
+        &kotone_core::catalog::Caller::Player,
+        id,
+        &args,
+        kotone_core::automation::now_ms(),
+        key,
+    )?;
+    let run = value.get("id").and_then(Value::as_str).map(str::to_string);
+    Ok((
+        summary(&value).unwrap_or_else(|| format!("开始运行自动化 {id}")),
+        run,
+    ))
 }
 
 /// 按下了插件登记的调工具的命令（`<插件>.<命令>`，英雄联盟的“喊对面闪现”，ADR 041 第 3 期）：和自己加的“调一个工具”
@@ -180,20 +255,7 @@ async fn call(app: &AppHandle, binding: &Binding) -> Result<String, String> {
     let action = binding.action().ok_or("读不懂这一条")?;
     let (tool, args) = action.tool_call().ok_or("这一条不是调工具")?;
     let catalog = super::hotkey_bind::catalog(&settings);
-    match super::hotkey_bind::state(&settings, &catalog, binding) {
-        CustomState::Ready => {}
-        CustomState::Off => return Err("它用的插件关着（在左侧栏的「插件」里可以打开）".into()),
-        // 插件登记的预设没有确认这一步（条目里没有 id）
-        CustomState::NeedsConfirm(reason) if binding.id().is_none() => {
-            return Err(format!(
-                "{reason}：热键上没法每次问，去「设置 → 权限」里改成允许"
-            ))
-        }
-        CustomState::NeedsConfirm(reason) => {
-            return Err(format!("要先在「设置 → 热键」确认一次：{reason}"))
-        }
-        CustomState::Blocked(reason) => return Err(reason),
-    }
+    allowed(&settings, &catalog, binding)?;
     if let Action::Automation { id, args } = action {
         let args = args.cloned().unwrap_or_default();
         let value = crate::automation::run_saved(
@@ -211,6 +273,26 @@ async fn call(app: &AppHandle, binding: &Binding) -> Result<String, String> {
     // 经哪条路调和自动化程序里的 tool() 是同一份（ADR 046）
     let reply = super::catalog::call(app, entry, args, super::catalog::By::Hotkey).await?;
     Ok(summary(&reply.content).unwrap_or_else(|| format!("{tool} 做完了")))
+}
+
+/// 按的时候不问（D9）：照现在的权限、插件开关判这一条能不能按，不能的给原因。
+fn allowed(
+    settings: &Settings,
+    catalog: &kotone_agent::catalog::Catalog,
+    binding: &Binding,
+) -> Result<(), String> {
+    match super::hotkey_bind::state(settings, catalog, binding) {
+        CustomState::Ready => Ok(()),
+        CustomState::Off => Err("它用的插件关着（在左侧栏的「插件」里可以打开）".into()),
+        // 插件登记的预设没有确认这一步（条目里没有 id）
+        CustomState::NeedsConfirm(reason) if binding.id().is_none() => Err(format!(
+            "{reason}：热键上没法每次问，去「设置 → 权限」里改成允许"
+        )),
+        CustomState::NeedsConfirm(reason) => {
+            Err(format!("要先在「设置 → 热键」确认一次：{reason}"))
+        }
+        CustomState::Blocked(reason) => Err(reason),
+    }
 }
 
 /// 打开页面（P1）：窗口拿到前面（游戏独占全屏时不拿，用语音说一句），页面交给界面（标着是玩家自己要看的）。

@@ -18,6 +18,7 @@ use crate::hotkey_commands::{core_commands, CommandKind, CommandSpec, CORE_SOURC
 use crate::hotkey_custom::{
     command_binding, custom_entries, resolve_row, row_id, Action, CustomState,
 };
+use crate::hotkey_hold::Press;
 use crate::hotkey_options::{is_voice_command, nth_id, KeyWhen, VoiceKeyMode};
 use crate::profile::GameProfile;
 use crate::settings::Settings;
@@ -137,6 +138,9 @@ pub struct KeyUse {
     /// 这一条写着自己的方式（没写 = 跟着全局，第一条的全局在她的「唤醒」页）。
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub own_mode: bool,
+    /// 运行自动化的那一条是按一下（`tap`）还是按住（`hold`，ADR 063）；别的没有。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub press: Option<&'static str>,
     /// 这个命令的第几个键（从 1 数；第 2 个起行 id 是 `<命令>~<n>`）。
     #[serde(skip_serializing_if = "is_first")]
     pub nth: usize,
@@ -252,6 +256,7 @@ fn row(id: &str, key: &str, label: &str, source: KeySource) -> KeyUse {
         when: KeyWhen::Always,
         mode: None,
         own_mode: false,
+        press: None,
         nth: 1,
     }
 }
@@ -422,6 +427,9 @@ fn custom_row(index: usize, binding: &Binding, action: Action<'_>, state: Custom
         field: "hotkeys.bindings".into(),
         // 跟她说一句：按了也会接通通话，要语音识别（ADR 040 实施记录，主会话定的第 2 条）；别的不要（第 3 期 P4）
         listens: matches!(action, Action::Say(_)),
+        // 运行自动化选了按住（ADR 063）：按下、松开都要
+        hold: binding.press() == Press::Hold,
+        press: matches!(action, Action::Automation { .. }).then(|| binding.press().as_str()),
         status_id: id.clone(),
         enabled: state != CustomState::Off,
         confirm: match &state {
@@ -563,6 +571,7 @@ pub fn game_keys(profiles: &[GameProfile], active_profile_id: Option<&str>) -> V
                 when: KeyWhen::Profile(profile.id.clone()),
                 mode: None,
                 own_mode: false,
+                press: None,
                 nth: 1,
             });
         }

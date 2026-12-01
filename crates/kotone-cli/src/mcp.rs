@@ -1038,6 +1038,10 @@ mod tests {
             .as_str()
             .unwrap()
             .replace("(say, web.search", "(speak, web.search");
+        // ADR 063 第 1 期：automation.run 的说明里多了一句热键的“这个键”（桌面端的快照测试同样去掉）
+        let hold = "A run started by a hotkey carries that key: pressed() → the key was pressed again since this run started (a press while that run is still running starts nothing new; a delayed run still waiting to start does not count). Only a hold hotkey (a hotkey entry with press = \"hold\") reports the release: held() → still held, wait_release() waits until it is let go, wait_release{timeout_ms = n} → true when let go, false if still held after n ms. For a tap hotkey held() is false and wait_release() returns true at once; in runs not started by a hotkey (▶, schedules, game events, 琴音 or an Agent) held() and pressed() are false and wait_release() returns true at once. ";
+        assert_eq!(text.matches(hold).count(), 1, "063 第 1 期那一句");
+        let text = text.replacen(hold, "", 1);
         listed[run]["description"] = json!(text);
         // kotone_call 说明里举的例子跟着改了名
         let call = at(&listed, "kotone_call");

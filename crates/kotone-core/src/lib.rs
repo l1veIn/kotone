@@ -34,6 +34,7 @@ pub mod hotkey;
 pub mod hotkey_bindings;
 pub mod hotkey_commands;
 pub mod hotkey_custom;
+pub mod hotkey_hold;
 pub mod hotkey_options;
 pub mod hotkey_table;
 pub mod inject;

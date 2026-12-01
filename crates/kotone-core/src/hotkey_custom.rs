@@ -2,8 +2,9 @@
 //!
 //! 四种，每条都有自己的 `id`（行 id 是 `custom.<id>`）和可选的 `label`（玩家起的名字）：
 //! - 跟她说一句（快捷指令）：`{"key", "say": "帮我看看队友说了什么", "id", "label"?}`；
-//! - 运行自动化：`{"key", "tool": "automation.run", "args": {"id": "auto-1", "args": {…}}, "id", "label"?}`
-//!   ——就是调工具 `automation.run`（一种东西一种登记，原则 15）；
+//! - 运行自动化：`{"key", "tool": "automation.run", "args": {"id": "auto-1", "args": {…}}, "id", "label"?, "press"?}`
+//!   ——就是调工具 `automation.run`（一种东西一种登记，原则 15）；`press` 是 `"tap"`（按一下，不写就是它）或 `"hold"`
+//!   （按住：按下时开始跑、松开时给它发“松开”信号，ADR 063，[`crate::hotkey_hold`]）；
 //! - 调一个工具：`{"key", "tool", "args"?, "id", "label"?, "confirmed"?}`；
 //! - 打开一个页面：`{"key", "page": "ui://…", "id", "label"?}`。
 //!
@@ -34,6 +35,7 @@ use crate::assistant::{QuickMessage, MAX_QUICK_MESSAGES};
 use crate::hotkey::quick_message_slot;
 use crate::hotkey_bindings::{Binding, HotkeysConfig};
 use crate::hotkey_commands::CommandSpec;
+use crate::hotkey_hold::Press;
 use crate::settings::Settings;
 
 /// 运行已保存的自动化的工具。
@@ -152,6 +154,20 @@ impl Binding {
     /// 玩家起的名字（没起为空）。
     pub fn label(&self) -> &str {
         self.0.get("label").and_then(Value::as_str).unwrap_or("")
+    }
+
+    /// 运行自动化的那一条是按一下还是按住（`press`，ADR 063）：别的种类、没写、写错了都是按一下（写错的保存时拦，
+    /// [`HotkeysConfig::validate_custom`]）。
+    pub fn press(&self) -> Press {
+        match self.action() {
+            Some(Action::Automation { .. }) => self
+                .0
+                .get("press")
+                .and_then(Value::as_str)
+                .and_then(Press::parse)
+                .unwrap_or_default(),
+            _ => Press::Tap,
+        }
     }
 
     /// 绑的时候玩家确认过的副作用（D9）；没确认过为 None（确认过、工具没有副作用的是空的）。
@@ -278,6 +294,8 @@ pub fn registration_view(hotkeys: &HotkeysConfig) -> Value {
                 "key": binding.key(),
                 "row": row_id(index, binding),
                 "kind": action.kind(),
+                // 按一下 / 按住（ADR 063）：按住的钩子要报松开
+                "press": binding.press().as_str(),
                 // 确认了 / 确认作废了：从不登记变成登记，或者反过来
                 "confirmed": binding.confirmed(),
                 // 什么时候管用（ADR 054）：门跟着登记
@@ -417,7 +435,16 @@ fn replace_content(binding: &mut Binding, message: &QuickMessage) {
     };
     match binding.0.as_object_mut() {
         Some(object) => {
-            for field in ["key", "say", "tool", "args", "page", "label", "confirmed"] {
+            for field in [
+                "key",
+                "say",
+                "tool",
+                "args",
+                "page",
+                "label",
+                "confirmed",
+                "press",
+            ] {
                 object.remove(field);
             }
             object.extend(fresh);
@@ -624,6 +651,29 @@ impl HotkeysConfig {
                     "热键的名字不能超过 {MAX_LABEL_CHARS} 字：「{}」",
                     binding.label()
                 ));
+            }
+            if let Some(press) = binding.0.get("press") {
+                let known = press.as_str().and_then(Press::parse).is_some();
+                if !matches!(action, Action::Automation { .. }) {
+                    return Err(format!(
+                        "只有运行自动化的热键能选按一下 / 按住（键 {}）",
+                        if binding.key().is_empty() {
+                            "没设"
+                        } else {
+                            binding.key()
+                        }
+                    ));
+                }
+                if !known {
+                    return Err(format!(
+                        "运行自动化的热键的 press 只能写 tap（按一下）或 hold（按住）（键 {}）",
+                        if binding.key().is_empty() {
+                            "没设"
+                        } else {
+                            binding.key()
+                        }
+                    ));
+                }
             }
             match action {
                 Action::Say(text) => {

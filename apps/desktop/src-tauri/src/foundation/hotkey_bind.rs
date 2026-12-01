@@ -324,6 +324,7 @@ pub(crate) fn save_custom_hotkey(
             if let Some(confirmed) = bindings[index].0.get("confirmed") {
                 object.insert("confirmed".into(), confirmed.clone());
             }
+            keep_options(&bindings[index], &mut object);
             let id = bindings[index].id().unwrap_or_default().to_string();
             bindings[index] = Binding(Value::Object(object));
             id
@@ -356,6 +357,26 @@ pub(crate) fn save_custom_hotkey(
     confirm_hotkey(app, row).map_err(|error| format!("已经存了，但没确认成：{error}"))
 }
 
+/// 「设置 → 热键」改一条时表单没带、原来写着的选项带过去（表单整条替换，不认识它们）：`when`（什么时候管用，ADR 054）；
+/// 原来是运行自动化、新的也是而且没写 `press` 时的 `press`（按一下 / 按住，ADR 063）——不然改个名字按住的就悄悄变回按一下。
+/// 改成别的种类不带 `press`（只有运行自动化能写）。
+fn keep_options(old: &Binding, new: &mut serde_json::Map<String, Value>) {
+    if !new.contains_key("when") {
+        if let Some(when) = old.0.get("when") {
+            new.insert("when".into(), when.clone());
+        }
+    }
+    let automation = |b: &Binding| matches!(b.action(), Some(Action::Automation { .. }));
+    if !new.contains_key("press")
+        && automation(old)
+        && automation(&Binding(Value::Object(new.clone())))
+    {
+        if let Some(press) = old.0.get("press") {
+            new.insert("press".into(), press.clone());
+        }
+    }
+}
+
 /// 「设置 → 热键」删掉一条自己加的（`id` 是 `custom.<id>`，`quick-message-n` 也认）。
 #[tauri::command]
 pub(crate) fn remove_custom_hotkey(app: AppHandle, id: String) -> Result<Settings, String> {
@@ -382,6 +403,46 @@ pub(crate) fn same_call(binding: &Binding, tool: &str, args: &Value) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// 「设置 → 热键」改一条（表单不带 `press`、`when`）：原来按住的还是按住，什么时候管用不变；换成别的种类不带 `press`；
+    /// 表单写了的以表单为准。
+    #[test]
+    fn editing_a_custom_hotkey_keeps_press_and_when() {
+        let edit = |old: Value, new: Value| {
+            let Value::Object(mut new) = new else {
+                unreachable!()
+            };
+            keep_options(&Binding(old), &mut new);
+            Value::Object(new)
+        };
+        let held = json!({"key": "F8", "tool": "automation.run", "args": {"id": "a1"}, "id": "h",
+            "press": "hold", "when": "game:lol"});
+        let renamed = edit(
+            held.clone(),
+            json!({"key": "F9", "tool": "automation.run", "args": {"id": "a2"}, "id": "h", "label": "新名字"}),
+        );
+        assert_eq!(renamed["press"], "hold");
+        assert_eq!(renamed["when"], "game:lol");
+        assert_eq!(
+            Binding(renamed).press(),
+            kotone_core::hotkey_hold::Press::Hold
+        );
+        let to_say = edit(held.clone(), json!({"key": "F8", "say": "一句", "id": "h"}));
+        assert!(to_say.get("press").is_none(), "说一句没有按住");
+        assert_eq!(to_say["when"], "game:lol");
+        let explicit = edit(
+            held,
+            json!({"key": "F8", "tool": "automation.run", "args": {"id": "a1"}, "id": "h",
+                "press": "tap", "when": "always"}),
+        );
+        assert_eq!(explicit["press"], "tap");
+        assert_eq!(explicit["when"], "always");
+        let plain = edit(
+            json!({"key": "F8", "say": "一句", "id": "s"}),
+            json!({"key": "F8", "tool": "automation.run", "args": {"id": "a1"}, "id": "s"}),
+        );
+        assert!(plain.get("press").is_none() && plain.get("when").is_none());
+    }
 
     fn binding(value: Value) -> Binding {
         Binding(value)

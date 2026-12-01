@@ -20,6 +20,7 @@ use kotone_core::hotkey::{
 };
 use kotone_core::hotkey_bindings::CMD_CALL;
 use kotone_core::hotkey_commands::Edge;
+use kotone_core::hotkey_hold::Press;
 use kotone_core::hotkey_options::{split_nth, VoiceKeyMode};
 use kotone_core::settings::HotkeyBackend;
 use kotone_stt::hearing::orchestrator::Orchestrator;
@@ -201,13 +202,11 @@ impl HotkeySource for PluginHotkeySource {
             .global_shortcut()
             .on_shortcut(shortcut, move |app, _sc, event| {
                 if mode == HotkeyMode::Hold {
-                    dispatch_runtime_hotkey(
+                    route_named_hold(
                         app,
                         &orch,
-                        HookEvent::NamedHold {
-                            id: id_owned.clone(),
-                            pressed: event.state() == ShortcutState::Pressed,
-                        },
+                        &id_owned,
+                        event.state() == ShortcutState::Pressed,
                     );
                 } else if event.state() == ShortcutState::Pressed {
                     route_named_hotkey(app, &orch, &id_owned);
@@ -275,6 +274,7 @@ fn make_llhook_sink(
         let orch = orch.clone();
         match ev {
             HookEvent::NamedHotkey { id } => route_named_hotkey(&app, &orch, &id),
+            HookEvent::NamedHold { id, pressed } => route_named_hold(&app, &orch, &id, pressed),
             // 诊断事件（修饰键失配）：consumer 已记日志，业务不处理
             HookEvent::MainKeyMissed { .. } | HookEvent::NamedKeyMissed { .. } => {}
             event => dispatch_runtime_hotkey(&app, &orch, event),
@@ -313,7 +313,7 @@ fn route_named_hotkey(app: &AppHandle, orch: &Arc<Orchestrator>, id: &str) {
     }
     // 自己加的、不用听的（运行自动化……，ADR 040 第 3 期）：“听”没就绪也照样按
     if super::hotkey_run::is_custom(id) && !super::hotkey_run::needs_listening(app, id) {
-        super::hotkey_run::press(app, id);
+        super::hotkey_run::press(app, id, Press::Tap);
         return;
     }
     // 插件登记的调工具的命令（英雄联盟的一键喊话，ADR 041 第 3 期）：同样随应用登记、不用听
@@ -321,6 +321,30 @@ fn route_named_hotkey(app: &AppHandle, orch: &Arc<Orchestrator>, id: &str) {
         return;
     }
     dispatch_runtime_hotkey(app, orch, HookEvent::NamedHotkey { id: id.to_string() });
+}
+
+/// 按住的具名热键按下 / 松开（两个后端共用）。自己加的、不用听的（运行自动化选了按住，ADR 063）：“听”没就绪也照样按，
+/// 按下开始跑、松开给它发“松开”信号（[`super::hotkey_run::release`]，它已经停了就丢掉）。别的（呼叫键选了自动 / 按住说话）
+/// 照旧交给“听”。
+fn route_named_hold(app: &AppHandle, orch: &Arc<Orchestrator>, id: &str, pressed: bool) {
+    if super::hotkey_run::is_custom(id) && !super::hotkey_run::needs_listening(app, id) {
+        if pressed {
+            kotone_core::log::log(&format!("named hotkey fired: {id} (hold)"));
+            super::hotkey_run::press(app, id, Press::Hold);
+        } else {
+            kotone_core::log::log(&format!("named hotkey released: {id}"));
+            super::hotkey_run::release(id);
+        }
+        return;
+    }
+    dispatch_runtime_hotkey(
+        app,
+        orch,
+        HookEvent::NamedHold {
+            id: id.to_string(),
+            pressed,
+        },
+    );
 }
 
 /// 呼叫键（第 `nth` 个）按下 / 松开（ADR 054）：照这个键的方式。
@@ -450,7 +474,7 @@ fn dispatch_runtime_hotkey(app: &AppHandle, orch: &Arc<Orchestrator>, event: Hoo
                 }
                 // 自己加的、要听的（快捷指令：替你跟她说一句，不经过语音识别，ADR 040 第 3 期）
                 other if super::hotkey_run::is_custom(other) => {
-                    super::hotkey_run::press(&app, other)
+                    super::hotkey_run::press(&app, other, Press::Tap)
                 }
                 _ => kotone_core::log::log(&format!("未知具名热键: {id}")),
             },
@@ -469,6 +493,29 @@ struct HotkeyInputTicket {
 /// 登记计划里不在这里的（插件新加的命令、自己加的 `custom.<id>`）接在后面。第 3 期以前快捷指令的
 /// `quick-message-1`…`8` 固定在这里，现在每条用自己的 id（ADR 040 第 3 期，`docs/tool-service.md`）。
 const KNOWN_NAMED_HOTKEYS: &[&str] = &[HK_ASSISTANT, HK_RUNTIME_TOGGLE, HK_AUTOMATION_STOP];
+
+/// 一个应用级热键登记成了什么：(键, 门, 模式)。
+type Registration = (String, KeyGate, HotkeyMode);
+
+/// 重新登记应用级热键以后，哪些原来登记着的键的松开不会再报了：不再登记的（清掉了键、被占了、有错）、换了键 / 门 / 模式的。
+/// 原样再登记的不算（低层钩子接着算按着，RegisterHotKey 后备本来就不丢松开）。
+fn lost_releases(before: &HashMap<String, Registration>, entries: &[Entry]) -> Vec<String> {
+    let mut lost: Vec<String> = before
+        .iter()
+        .filter(|(id, (combo, gate, mode))| {
+            !entries.iter().any(|e| {
+                e.id == **id
+                    && e.error.is_none()
+                    && e.combo == *combo
+                    && e.gate == *gate
+                    && e.mode == *mode
+            })
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    lost.sort();
+    lost
+}
 
 /// 一条要落到后端的具名热键。
 #[derive(Debug, Clone, PartialEq)]
@@ -651,8 +698,9 @@ pub struct HotkeyManager {
     app_named: Mutex<HashMap<String, Option<String>>>,
     /// 应用级具名热键的失败信息（冲突/钩子与插件都注册失败）
     app_named_errors: Mutex<HashMap<String, Option<String>>>,
-    /// 应用级具名热键的门（ADR 054：只在游戏里管用的键）：id → 门；重新落回后端时用。
-    app_gates: Mutex<HashMap<String, KeyGate>>,
+    /// 应用级具名热键的门（ADR 054：只在游戏里管用的键）和按一下 / 按住（ADR 063：按住的运行自动化要报松开）：
+    /// id → (门, 方式)；重新落回后端时用。
+    app_gates: Mutex<HashMap<String, (KeyGate, HotkeyMode)>>,
     /// “听”没就绪时按了在哪提示：登记 id → 在哪（要听的键才有；登记时照计划算好）
     hint_targets: Mutex<HashMap<String, HintAt>>,
 }
@@ -802,6 +850,23 @@ impl HotkeyManager {
     /// 用户可据此换键，而不是连保存都做不到。
     pub fn apply_app_hotkeys(&self, settings: &kotone_core::settings::Settings) {
         let entries = app_entries(&plan_from(settings));
+        // 按着的键：原样再登记的，低层钩子接着算按着、RegisterHotKey 后备本来就不丢松开；换了键 / 模式 / 门、不再登记的，
+        // 松开不会再报了——给它正在跑的那一次发“松开”（ADR 063，免得程序一直等到上限）
+        let before: HashMap<String, Registration> = {
+            let named = self.app_named.lock().unwrap();
+            let gates = self.app_gates.lock().unwrap();
+            named
+                .iter()
+                .filter_map(|(id, combo)| {
+                    let combo = combo.clone()?;
+                    let (gate, mode) = gates.get(id).copied()?;
+                    Some((id.clone(), (combo, gate, mode)))
+                })
+                .collect()
+        };
+        for id in lost_releases(&before, &entries) {
+            super::hotkey_run::release(&id);
+        }
         let mut applied: HashMap<String, Option<String>> = HashMap::new();
         let mut errors: HashMap<String, Option<String>> = HashMap::new();
         // 不再登记的（清掉了键、被前面的占了）先摘掉
@@ -819,7 +884,10 @@ impl HotkeyManager {
                 errors.insert(e.id, Some(error));
                 continue;
             }
-            self.app_gates.lock().unwrap().insert(e.id.clone(), e.gate);
+            self.app_gates
+                .lock()
+                .unwrap()
+                .insert(e.id.clone(), (e.gate, e.mode));
             match self.register_app_hotkey(&e.id, &e.combo) {
                 Ok(()) => {
                     applied.insert(e.id.clone(), Some(e.combo));
@@ -840,22 +908,20 @@ impl HotkeyManager {
     /// 正是「在游戏里启动 / 停止 Kotone」），钩子不可用时回退 RegisterHotKey。
     /// 和别的热键撞不撞在登记计划里算过了（ADR 040 D6），这里只管落到后端。
     fn register_app_hotkey(&self, id: &str, combo: &str) -> Result<(), String> {
-        let gate = self
+        let (gate, mode) = self
             .app_gates
             .lock()
             .unwrap()
             .get(id)
             .copied()
-            .unwrap_or_default();
+            .unwrap_or((KeyGate::default(), HotkeyMode::Toggle));
         #[cfg(windows)]
         {
             match self.llhook.ensure_hook_ready() {
-                Ok(()) => match self.llhook.set_named_hotkey_gated(
-                    id,
-                    Some(combo),
-                    HotkeyMode::Toggle,
-                    gate,
-                ) {
+                Ok(()) => match self
+                    .llhook
+                    .set_named_hotkey_gated(id, Some(combo), mode, gate)
+                {
                     Ok(()) => {
                         // 摘掉插件后端可能残留的同 id 注册，避免同一键在两个后端各触发一次
                         let _ = self.plugin.set_named_hotkey(id, None);
@@ -876,7 +942,7 @@ impl HotkeyManager {
             let _ = self.llhook.set_named_hotkey(id, None);
         }
         self.plugin
-            .set_named_hotkey_gated(id, Some(combo), HotkeyMode::Toggle, gate)
+            .set_named_hotkey_gated(id, Some(combo), mode, gate)
             .map_err(|e| format!("注册热键「{combo}」失败: {e}（键位可能被其他程序占用）"))
     }
 
@@ -1130,6 +1196,55 @@ impl HotkeyManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 重新登记应用级热键（ADR 063 第 1 期审查后）：原样再登记的不发“松开”（低层钩子接着算按着、RegisterHotKey 后备不丢
+    /// 松开）；换了键 / 模式 / 门、不再登记、有错的才发——它们的松开不会再报了。按住的运行自动化这一条走真的登记计划。
+    #[test]
+    fn only_hotkeys_that_changed_lose_their_release() {
+        let mut settings = kotone_core::settings::Settings::default();
+        settings
+            .hotkeys
+            .bindings
+            .push(kotone_core::hotkey_bindings::Binding(serde_json::json!({
+                "key": "F8", "tool": "automation.run", "args": {"id": "a1"}, "id": "h", "press": "hold"
+            })));
+        settings.sync_hotkey_mirrors();
+        let entries = app_entries(&plan_from(&settings));
+        let held = entries.iter().find(|e| e.id == "custom.h").unwrap();
+        assert_eq!(held.mode, HotkeyMode::Hold);
+        let registered =
+            |combo: &str, gate: KeyGate, mode: HotkeyMode| -> HashMap<String, Registration> {
+                HashMap::from([("custom.h".to_string(), (combo.to_string(), gate, mode))])
+            };
+        // 原样再登记：不发
+        assert!(lost_releases(&registered("F8", held.gate, HotkeyMode::Hold), &entries).is_empty());
+        // 换了键、换了模式、换了门：发
+        assert_eq!(
+            lost_releases(&registered("F9", held.gate, HotkeyMode::Hold), &entries),
+            ["custom.h"]
+        );
+        assert_eq!(
+            lost_releases(&registered("F8", held.gate, HotkeyMode::Toggle), &entries),
+            ["custom.h"]
+        );
+        let other_gate = KeyGate::AnyGame;
+        assert_ne!(other_gate, held.gate);
+        assert_eq!(
+            lost_releases(&registered("F8", other_gate, HotkeyMode::Hold), &entries),
+            ["custom.h"]
+        );
+        // 不再登记了（删掉、清掉了键）、有错（被占了）：发
+        assert_eq!(
+            lost_releases(&registered("F8", held.gate, HotkeyMode::Hold), &[]),
+            ["custom.h"]
+        );
+        let mut failed = held.clone();
+        failed.error = Some("被占了".into());
+        assert_eq!(
+            lost_releases(&registered("F8", held.gate, HotkeyMode::Hold), &[failed]),
+            ["custom.h"]
+        );
+    }
 
     #[test]
     fn mouse_button_in_any_hotkey_requires_llhook() {

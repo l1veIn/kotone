@@ -418,6 +418,10 @@ pub struct HookMatcher {
     main_passive: bool,
     /// 当前被按住（已命中 down 未 up）的具名热键 id，用于重复 down 过滤与成对处理 up
     named_down: Vec<String>,
+    /// 重新登记（清掉具名热键、停用、换主键）时还按着的具名热键：(id, 键, 模式, 门)。同一个 id 照原样（键、模式、门都不变）
+    /// 再登记回来时接着算“按着”——连发照旧吞、不当新的按下，松开照旧报（ADR 063：按住的运行自动化等的就是这一下）。
+    /// 键变了、没再登记、或者这期间这个键松开了，就丢掉。不用听、不放行的才留（要听的呼叫键等照旧：重新登记就忘掉）。
+    kept_down: Vec<(String, HotkeySpec, HotkeyMode, KeyGate)>,
     /// 修饰键对不上、报过 [`HookEvent::NamedKeyMissed`] 的那个主键（按住不放的重复按下不再报，松开时清掉）
     named_missed: Option<u32>,
     // 修饰键实时按下态
@@ -457,6 +461,7 @@ impl HookMatcher {
             named_down_passive: Vec::new(),
             main_passive: false,
             named_down: Vec::new(),
+            kept_down: Vec::new(),
             named_missed: None,
             ctrl: false,
             alt: false,
@@ -475,6 +480,8 @@ impl HookMatcher {
     /// 运行时改键/改模式：重置全部按下态（保留具名热键配置——它们由独立设置项
     /// 驱动，主键改键不应顺手清掉它们）
     pub fn set_config(&mut self, spec: HotkeySpec, mode: HotkeyMode) {
+        self.keep_held();
+        let kept_down = std::mem::take(&mut self.kept_down);
         let named_specs = std::mem::take(&mut self.named_specs);
         let passive = std::mem::take(&mut self.passive);
         let needs_hearing = std::mem::take(&mut self.needs_hearing);
@@ -486,6 +493,50 @@ impl HookMatcher {
         self.needs_hearing = needs_hearing;
         self.foreground = foreground;
         self.hearing = hearing;
+        // 具名热键的配置留着：按着的照原样接着算按着
+        self.kept_down = kept_down;
+        let ids: Vec<String> = self.named_specs.iter().map(|(id, ..)| id.clone()).collect();
+        for id in ids {
+            self.restore_held(&id);
+        }
+    }
+
+    /// 还按着的具名热键（不用听、不放行的）记进 [`Self::kept_down`]，从按下态里拿掉。
+    fn keep_held(&mut self) {
+        for id in std::mem::take(&mut self.named_down) {
+            let keep = !self.named_down_passive.contains(&id)
+                && !self.needs_hearing.contains(&id)
+                && !self.passive.contains(&id);
+            let spec = self
+                .named_specs
+                .iter()
+                .find(|(existing, ..)| *existing == id)
+                .cloned();
+            if let (true, Some(entry)) = (keep, spec) {
+                self.kept_down.retain(|(existing, ..)| *existing != id);
+                self.kept_down.push(entry);
+            }
+        }
+        self.named_down_passive.clear();
+    }
+
+    /// `id` 现在的登记和记着的一样（键、模式、门都不变）：接着算按着。不一样就丢掉记着的。
+    fn restore_held(&mut self, id: &str) {
+        let Some(at) = self
+            .kept_down
+            .iter()
+            .position(|(existing, ..)| existing == id)
+        else {
+            return;
+        };
+        let (_, spec, mode, gate) = self.kept_down.remove(at);
+        let same = self
+            .named_specs
+            .iter()
+            .any(|entry| entry.0 == id && entry.1 == spec && entry.2 == mode && entry.3 == gate);
+        if same && !self.named_down.iter().any(|d| d == id) {
+            self.named_down.push(id.to_string());
+        }
     }
 
     /// 主键的门（改键 `set_config` 会重置成一直，之后再设）。
@@ -547,6 +598,22 @@ impl HookMatcher {
         mode: HotkeyMode,
         gate: KeyGate,
     ) {
+        // 原样再登记一遍（键、模式、门都不变）：按着的接着算按着（[`Self::kept_down`]）
+        let unchanged = spec.is_some_and(|spec| {
+            self.named_specs
+                .iter()
+                .any(|e| e.0 == id && e.1 == spec && e.2 == mode && e.3 == gate)
+        });
+        if unchanged
+            && self.named_down.iter().any(|d| d == id)
+            && !self.named_down_passive.iter().any(|d| d == id)
+            && !self.needs_hearing.iter().any(|d| d == id)
+            && !self.passive.iter().any(|d| d == id)
+        {
+            self.kept_down.retain(|(existing, ..)| existing != id);
+            self.kept_down
+                .push((id.to_string(), spec.unwrap(), mode, gate));
+        }
         self.passive.retain(|existing| existing != id);
         self.needs_hearing.retain(|existing| existing != id);
         self.named_down.retain(|existing| existing != id);
@@ -569,6 +636,7 @@ impl HookMatcher {
                 .named_specs
                 .retain(|(existing, _, _, _)| existing != id),
         }
+        self.restore_held(id);
     }
 
     /// 配置/清除一个被动具名热键（None = 关闭该 id）：命中时产生 `NamedHotkey` 事件，
@@ -592,6 +660,8 @@ impl HookMatcher {
 
     /// 注销全部具名热键（含被动提示；主键与 Esc 取消不受影响）
     pub fn clear_named_specs(&mut self) {
+        // 还按着的记下来：原样再登记回来时接着算按着（ADR 063）
+        self.keep_held();
         self.named_specs.clear();
         self.passive.clear();
         self.needs_hearing.clear();
@@ -607,8 +677,8 @@ impl HookMatcher {
             self.main_matched = false;
             self.hold_fired = false;
             self.main_passive = false;
-            self.named_down.clear();
-            self.named_down_passive.clear();
+            // 具名热键还按着的记下来（重新登记先停用再登记，ADR 063）
+            self.keep_held();
             self.named_missed = None;
             self.esc_down = false;
             self.esc_matched = false;
@@ -645,6 +715,10 @@ impl HookMatcher {
     /// 输入一个按键事件，输出吞键与事件判定（钩子回调里唯一入口）
     pub fn on_key(&mut self, vk: u32, action: KeyAction) -> MatchOutcome {
         let down = action == KeyAction::Down;
+        // 重新登记的空当里这个键松开了：记着的“按着”作废（不然再登记回来会把下一次按下当连发吞掉）
+        if !down && !self.kept_down.is_empty() {
+            self.kept_down.retain(|(_, spec, _, _)| spec.vk != vk);
+        }
 
         // 捕获结果会在主键 down 时立即回传，调用方可能在物理 keyup 前关闭捕获。
         // 对这一个主键持续吞到 keyup，不能让 Tab/Space 等尾事件落进 WebView。

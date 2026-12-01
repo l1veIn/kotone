@@ -23,6 +23,11 @@
 //! - **找色 / 找图 / 找字**：`find_color` / `find_image` 参照 AutoHotkey 的 `PixelSearch` /
 //!   `ImageSearch`（区域、颜色、`variation` 容差、透明色、第一个匹配），`find_text` 对区域做 OCR；
 //!   都返回窗口比例坐标，可直接交给 `click`。
+//! - **热键的“这个键”**（ADR 063）：热键触发的那一次运行带着它（[`ScriptHost::this_key`]）。`wait_release()` 等到松开、
+//!   `held()` 现在还按着没有、`pressed()` 从这次开始跑以后又按过没有；`wait_release{timeout_ms = n}` 最多等 n 毫秒，
+//!   返回松开了没有。只有按住的热键（`press = "hold"`）知道松开；按一下的热键和不是热键触发的（▶、定时、游戏事件、她和
+//!   外部 Agent 运行的）`held()` 是 false、`wait_release()` 马上返回 true；`pressed()` 热键触发的（按一下的也算）才会是 true。
+//!   ADR 056 第 4 期的 `listen{until = "release"}` 从同一个句柄等松开（[`ThisKey::wait_release`]）。
 //! - **入参**：调用时固定、已由调用方按声明校验的值，在程序里是只读全局表 `args`（区域是
 //!   `{x, y, w, h}`，颜色是 `{r, g, b}`，可直接交给 `brightness` / `ocr`）。
 
@@ -42,6 +47,8 @@ pub use kotone_core::computer::screen::{Pixels, Region, TextLine};
 pub use kotone_core::output::args::{AskPlayer, Card, Say};
 // 读游戏聊天读到的一条消息（只用来做不透明的句柄）。
 pub use kotone_core::automation::ChatMessage;
+// 热键触发的那一次运行带的“这个键”（ADR 063）。
+pub use kotone_core::hotkey_hold::ThisKey;
 
 /// 程序里 `tool()` 调一个工具的结果（ADR 046 D1）。
 #[derive(Debug, Clone, PartialEq)]
@@ -114,7 +121,15 @@ pub trait ScriptHost: Send + Sync {
         let _ = (name, args);
         Err("这里调不了工具".into())
     }
+    /// 热键触发的这一次带的“这个键”（ADR 063）；不是热键触发的为 None（默认）。`wait_release()` / `held()` / `pressed()`
+    /// 照它；ADR 056 第 4 期的 `listen{until = "release"}` 也从这里拿。
+    fn this_key(&self) -> Option<ThisKey> {
+        None
+    }
 }
+
+/// `wait_release()` 每次最多等多久就再看一眼停下和总时长（松开了马上醒）。
+const RELEASE_CHECK_MS: u64 = 50;
 
 /// 取消标记（停止热键、说“停”、Esc、工具 `script.stop`）。和发到游戏聊天用的取消是同一个标记（[`Cancel::token`]）：
 /// 程序被停下，它 `chat()` 正在发的几行一起停（ADR 062 第 7 件）。
@@ -862,6 +877,47 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
 
     let s = state.clone();
     g.set("wait", lua.create_function(move |_, ms: u64| s.sleep(ms))?)?;
+
+    // 热键的“这个键”（ADR 063）：wait_release() 等到松开（`wait_release{timeout_ms = n}` 最多等 n 毫秒，松开了 true、
+    // 到点还按着 false，和 wait_until 一样）；held() 现在还按着没有；pressed() 从这次开始跑以后又按过没有。
+    // 不是热键触发的：没有键，held() / pressed() 是 false，wait_release() 马上返回 true。
+    let s = state.clone();
+    g.set(
+        "wait_release",
+        lua.create_function(move |_, opts: Option<Table>| {
+            let timeout: Option<u64> = opt(&opts, "timeout_ms")?;
+            let Some(key) = s.host.this_key() else {
+                s.deadline_check()?;
+                return Ok(true);
+            };
+            let start = s.host.now_ms();
+            loop {
+                s.deadline_check()?;
+                let mut wait = RELEASE_CHECK_MS;
+                if let Some(timeout) = timeout {
+                    let spent = s.host.now_ms().saturating_sub(start);
+                    if spent >= timeout {
+                        return Ok(!key.held());
+                    }
+                    wait = wait.min(timeout - spent);
+                }
+                if key.wait_release(std::time::Duration::from_millis(wait)) {
+                    s.deadline_check()?;
+                    return Ok(true);
+                }
+            }
+        })?,
+    )?;
+    let s = state.clone();
+    g.set(
+        "held",
+        lua.create_function(move |_, ()| Ok(s.host.this_key().is_some_and(|k| k.held())))?,
+    )?;
+    let s = state.clone();
+    g.set(
+        "pressed",
+        lua.create_function(move |_, ()| Ok(s.host.this_key().is_some_and(|k| k.pressed_again())))?,
+    )?;
     let s = state.clone();
     g.set(
         "now",
