@@ -1,0 +1,1155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Kotone 插件清单（插件标准 0.2）",
+  "description": "Kotone 插件清单（插件标准 0.2）。",
+  "type": "object",
+  "properties": {
+    "manifest_version": {
+      "description": "清单格式，现在是 2。没有这个字段的是 0.1 的清单。",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "kotone": {
+      "description": "最低 Kotone 版本（semver 版本要求，例如 \">=0.2\"）。",
+      "type": "string"
+    },
+    "bridge_api": {
+      "description": "用到的插件桥级别，现在是 1。",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "id": {
+      "description": "插件 id：小写字母、数字、连字符，1 到 32 个字。发布后不能改。",
+      "type": "string"
+    },
+    "name": {
+      "description": "给玩家看的名字。",
+      "type": "string"
+    },
+    "version": {
+      "description": "插件自己的版本（semver，例如 \"0.2.0\"）。",
+      "type": "string"
+    },
+    "description": {
+      "description": "一句话：这个插件能做什么（插件列表里显示）。",
+      "type": "string"
+    },
+    "tools": {
+      "description": "工具。",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Tool"
+      }
+    },
+    "events": {
+      "description": "会发的事件。",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Event"
+      }
+    },
+    "state": {
+      "description": "上报到地基共享状态表的状态（ADR 075）。",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/State"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "methods": {
+      "description": "给入口的方法（发到游戏聊天、读游戏聊天、说到游戏语音里）。",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Method"
+      }
+    },
+    "resources": {
+      "description": "要用的共享资源（麦克风、扬声器、热键、屏幕区域）。",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Resource"
+      }
+    },
+    "activation": {
+      "description": "什么时候启动：\"always\"、\"on_demand\"，或 { on_game = [...] }。不写 = 第一次有人用它的工具时启动。",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Activation"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "requires": {
+      "description": "硬依赖的插件 id：它们没装或没开，这个插件不启动。",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "uses": {
+      "description": "软依赖的插件 id：有就用（例如听它的事件），没有也能跑。",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "pages": {
+      "description": "整页（MCP App，`fullscreen`，ADR 066）。",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Page"
+      }
+    },
+    "cards": {
+      "description": "卡片（MCP App，`inline`，ADR 066）。",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Card"
+      }
+    },
+    "settings": {
+      "description": "设置（Kotone 照着画表单，ADR 066）。",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Settings"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sidebar": {
+      "description": "侧栏底部的小页面（ADR 066）。",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Sidebar"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sources": {
+      "description": "数据开关（各带风险说明）。",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Source"
+      }
+    },
+    "notices": {
+      "description": "许可和出处。",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Notice"
+      }
+    },
+    "declares": {
+      "description": "进程层面的事（连哪些网站、写哪些文件、起哪些程序、往外写了什么）。只作公开说明，Kotone 管不住。",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Declares"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "i18n": {
+      "description": "国际化：默认语言；给玩家看的字放 `messages/<BCP47>.json`。",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/I18n"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "watches": {
+      "description": "观察项：桥替插件定时调只读工具，结果变了就发事件。",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Watch"
+      }
+    },
+    "redact": {
+      "description": "导出诊断包、写日志时要换成 `***` 的字段名（JSON 里任何一层叫这个名字的键：设置、工具参数和结果、事件数据）。\n`secret` 类型的设置不用写，自动脱敏。",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "$schema": {
+      "description": "可选：指向清单 JSON Schema 的地址（给编辑器用，Kotone 不读）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "manifest_version",
+    "kotone",
+    "bridge_api",
+    "id",
+    "name",
+    "version"
+  ],
+  "$defs": {
+    "Tool": {
+      "description": "一个工具。插件的 MCP 服务器用同一个全名提供它。",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "全名 `<插件 id>.<名字>`，名字是 snake_case。",
+          "type": "string"
+        },
+        "title": {
+          "description": "界面上的短名（聊天里显示“正在……”）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "description": "说明：做什么、什么时候用（给伙伴和玩家看）。",
+          "type": "string"
+        },
+        "input_schema": {
+          "description": "参数的 JSON Schema（顶层是 object）。不写 = 没有参数。",
+          "default": {
+            "type": "object"
+          }
+        },
+        "effect": {
+          "description": "影响分级。",
+          "$ref": "#/$defs/Effect"
+        },
+        "visible_to": {
+          "description": "谁看得到。空数组 = 谁都看不到（只给入口方法、观察项、`[settings.test]` 用）。",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Audience"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "description",
+        "effect",
+        "visible_to"
+      ]
+    },
+    "Effect": {
+      "description": "影响分级（和 Kotone 能力目录的四档同名：read / local / game / external）。",
+      "oneOf": [
+        {
+          "description": "只读：看状态、读数据。",
+          "type": "string",
+          "const": "read"
+        },
+        {
+          "description": "动本机：改设置、下载、开关程序。",
+          "type": "string",
+          "const": "local"
+        },
+        {
+          "description": "动游戏：往游戏里按键、操作游戏客户端。",
+          "type": "string",
+          "const": "game"
+        },
+        {
+          "description": "对外：发到游戏聊天、联网发东西、花钱。",
+          "type": "string",
+          "const": "external"
+        }
+      ]
+    },
+    "Audience": {
+      "description": "谁看得到这个工具。`companion` / `automation` / `external` 和 Kotone 能力目录的出口同名；`page` 是插件自己的页面。",
+      "oneOf": [
+        {
+          "description": "伙伴（她）。",
+          "type": "string",
+          "const": "companion"
+        },
+        {
+          "description": "自动化（Lua 里的 `tool()`）。",
+          "type": "string",
+          "const": "automation"
+        },
+        {
+          "description": "插件自己的页面（MCP App 里的 `tools/call`）。",
+          "type": "string",
+          "const": "page"
+        },
+        {
+          "description": "外部 Agent。",
+          "type": "string",
+          "const": "external"
+        }
+      ]
+    },
+    "Event": {
+      "description": "会发的一种事件。同一个主版本里只许加字段。",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "全名 `<插件 id>.<名字>`，名字是一段 snake_case。",
+          "type": "string"
+        },
+        "version": {
+          "description": "主版本（从 1 开始）。删字段、改字段的意思要升主版本。",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 1
+        },
+        "label": {
+          "description": "一句说明（界面上的名字，也给伙伴看，不超过 64 个字）。",
+          "type": "string"
+        },
+        "schema": {
+          "description": "`data` 的 JSON Schema（顶层是 object；字段用 camelCase，各写 description）。"
+        },
+        "needs": {
+          "description": "要哪些数据开关（`[[sources]]` 的 id）开着才会发。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "label",
+        "schema"
+      ]
+    },
+    "State": {
+      "description": "本插件在共享状态表里的那一份（ADR 075）。插件经桥 `state.put` / `state.patch` 写，只能写自己的命名空间。",
+      "type": "object",
+      "properties": {
+        "schema": {
+          "description": "状态快照的 JSON Schema（顶层是 object；每个字段写 description，含单位）。伙伴靠它知道有哪些字段。"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "schema"
+      ]
+    },
+    "Method": {
+      "description": "给一个入口的方法：一段按键数据（地基照着按），或者插件自己的一个工具（地基拿到输入锁后回调它）。二选一。",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "全名 `<插件 id>.<名字>`。",
+          "type": "string"
+        },
+        "entry": {
+          "description": "给哪个入口。",
+          "$ref": "#/$defs/Entry"
+        },
+        "games": {
+          "description": "给哪些游戏（游戏 id）。空 = 哪个游戏都行。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "scene": {
+          "description": "哪个场景。不写 = 都行。",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Scene"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "keys": {
+          "description": "按键数据（只给 `game_chat.send`）。",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeySequence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tool": {
+          "description": "插件自己的一个工具（`[[tools]]` 里的全名）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "entry"
+      ]
+    },
+    "Entry": {
+      "description": "入口（地基管的，ADR 061）。",
+      "oneOf": [
+        {
+          "description": "发到游戏聊天。",
+          "type": "string",
+          "const": "game_chat.send"
+        },
+        {
+          "description": "读游戏聊天。",
+          "type": "string",
+          "const": "game_chat.read"
+        },
+        {
+          "description": "说到游戏语音里。",
+          "type": "string",
+          "const": "game_voice.say"
+        }
+      ]
+    },
+    "Scene": {
+      "description": "场景（和 Kotone 的入口登记同名）。",
+      "oneOf": [
+        {
+          "description": "选人阶段（以及房间里：游戏客户端在前台）。",
+          "type": "string",
+          "const": "champSelect"
+        },
+        {
+          "description": "对局中（游戏本身在前台）。",
+          "type": "string",
+          "const": "inGame"
+        }
+      ]
+    },
+    "KeySequence": {
+      "description": "发一行聊天的按键顺序（和 Kotone 的按键发法一样）：按开聊天框键 → 等 `pre_open_ms` → 逐字打，或者（`paste = true`）写剪贴板 →\n等 `pre_paste_ms` → Ctrl+V → 等 `pre_send_ms` → 按发送键。",
+      "type": "object",
+      "properties": {
+        "open": {
+          "description": "开聊天框的键（例如 \"Enter\"、\"Shift+Enter\"）；空字符串 = 不按。",
+          "type": "string"
+        },
+        "send": {
+          "description": "发送键；空字符串 = 不按。",
+          "type": "string"
+        },
+        "pre_open_ms": {
+          "description": "按了开聊天框键以后、打字（或粘贴）前等多久（毫秒）。没按开聊天框键时不等。",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "pre_paste_ms": {
+          "description": "只在 `paste = true` 时用：把字写进剪贴板以后、按 Ctrl+V 前等多久（毫秒）。",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "pre_send_ms": {
+          "description": "打完字、按发送键前等多久（毫秒）。没有发送键时不等。",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "paste": {
+          "description": "true = 用剪贴板粘贴；false = 逐字打（不碰剪贴板）。",
+          "type": "boolean"
+        },
+        "channels": {
+          "description": "频道（队伍 / 所有人……）。空 = 只有一个频道。",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChatChannel"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "open",
+        "send"
+      ]
+    },
+    "ChatChannel": {
+      "description": "一个聊天频道。",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "频道 id（\"team\"、\"all\"）。",
+          "type": "string"
+        },
+        "label": {
+          "description": "给玩家看的名字。",
+          "type": "string"
+        },
+        "open": {
+          "description": "这个频道专用的开聊天框键；不写 = 用上面的 `open`。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prefix": {
+          "description": "发之前拼在前面的字（例如 \"/all \"）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default": {
+          "description": "默认频道。",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label"
+      ]
+    },
+    "Resource": {
+      "description": "要用的一项共享资源。没声明的拿不到。",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "种类。",
+          "$ref": "#/$defs/ResourceKind"
+        },
+        "id": {
+          "description": "在这个插件里唯一的短名（小写字母开头，小写字母、数字、-、_）。",
+          "type": "string"
+        },
+        "description": {
+          "description": "为什么要用（装插件时给玩家看）。",
+          "type": "string"
+        },
+        "label": {
+          "description": "给玩家看的名字（热键、屏幕区域显示在界面上）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "game": {
+          "description": "屏幕区域：哪个游戏（游戏 id）。不写 = 哪个游戏都算。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "space": {
+          "description": "屏幕区域：坐标空间。",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Space"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rect": {
+          "description": "屏幕区域：[左, 上, 右, 下]，都在 0 到 1 之间。",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 4,
+          "maxItems": 4
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id",
+        "description"
+      ]
+    },
+    "ResourceKind": {
+      "description": "共享资源的种类。",
+      "oneOf": [
+        {
+          "description": "麦克风。",
+          "type": "string",
+          "const": "microphone"
+        },
+        {
+          "description": "扬声器。",
+          "type": "string",
+          "const": "speaker"
+        },
+        {
+          "description": "热键（玩家在热键页绑键）。",
+          "type": "string",
+          "const": "hotkey"
+        },
+        {
+          "description": "屏幕区域（覆盖层的避让区，例如小地图）。",
+          "type": "string",
+          "const": "screen_region"
+        }
+      ]
+    },
+    "Space": {
+      "description": "坐标空间（和覆盖层同名，ADR 074）。",
+      "oneOf": [
+        {
+          "description": "游戏所在显示器的归一化坐标。",
+          "type": "string",
+          "const": "screen"
+        },
+        {
+          "description": "前台游戏窗口客户区的归一化坐标。",
+          "type": "string",
+          "const": "game"
+        }
+      ]
+    },
+    "Activation": {
+      "description": "什么时候启动，三种写法都行：\n\n- 字符串：`activation = \"always\"` / `activation = \"on_demand\"`；\n- 表：`activation = { on_game = [\"<游戏 id>\", …] }`，或者写成 `[activation]` 段；\n- 表里也可以写 `always = true` / `on_demand = true`。表里只能写一种。",
+      "anyOf": [
+        {
+          "description": "`\"always\"`（一直开着）或 `\"on_demand\"`（第一次有人用它的工具时启动）。",
+          "$ref": "#/$defs/ActivationMode"
+        },
+        {
+          "description": "`{ on_game = [...] }`（或 `always = true` / `on_demand = true`）。",
+          "$ref": "#/$defs/ActivationTable"
+        }
+      ]
+    },
+    "ActivationMode": {
+      "description": "字符串写法的两种启动时机。",
+      "oneOf": [
+        {
+          "description": "一直开着。",
+          "type": "string",
+          "const": "always"
+        },
+        {
+          "description": "第一次有人用它的工具时启动。",
+          "type": "string",
+          "const": "on_demand"
+        }
+      ]
+    },
+    "ActivationTable": {
+      "description": "表写法：`always = true`、`on_game = [\"<游戏 id>\", …]`、`on_demand = true` 三选一。",
+      "type": "object",
+      "properties": {
+        "always": {
+          "description": "一直开着。",
+          "type": "boolean"
+        },
+        "on_game": {
+          "description": "这些游戏开了才启动（等游戏库的“游戏开了”事件），游戏关了过一会儿停。",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "on_demand": {
+          "description": "第一次有人用它的工具时启动。",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Page": {
+      "description": "一个整页。",
+      "type": "object",
+      "properties": {
+        "uri": {
+          "description": "MCP App 资源的地址 `ui://<插件 id>/<路径>`。",
+          "type": "string"
+        },
+        "title": {
+          "description": "标题。",
+          "type": "string"
+        },
+        "needs": {
+          "description": "要哪些数据开关（`[[sources]]` 的 id）开着才显示。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "uri",
+        "title"
+      ]
+    },
+    "Card": {
+      "description": "一种卡片（聊天里的小尺寸；悬浮窗和游戏里只显示它的一句话摘要）。",
+      "type": "object",
+      "properties": {
+        "uri": {
+          "description": "MCP App 资源的地址 `ui://<插件 id>/<路径>`（可以和某个整页是同一个，换尺寸显示）。",
+          "type": "string"
+        },
+        "title": {
+          "description": "标题。",
+          "type": "string"
+        },
+        "description": {
+          "description": "一句说明：这张卡片什么时候出现、上面有什么。",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "uri",
+        "title"
+      ]
+    },
+    "Settings": {
+      "description": "设置：Kotone 照这些字段画表单，存进 `plugins.<id>.settings`（`secret` 进凭据库）。",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "设置格式的版本（从 1 开始）。改了字段的意思就升，宿主升级时先调插件的 migrate。",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 1
+        },
+        "fields": {
+          "description": "字段（按顺序画）。",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FieldSpec"
+          }
+        },
+        "groups": {
+          "description": "分组（字段的 `group` 指向这里的 id）。",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FieldGroup"
+          }
+        },
+        "test": {
+          "description": "保存前调一下插件的这个工具，看设置能不能用。",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingsTest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "FieldSpec": {
+      "description": "一个字段：插件的设置（`[[settings.fields]]`）和插件自带自动化的参数（`[[params]]`，ADR 067）都用它。\n\n**这是标准这一侧的镜像，不是 Kotone 的那份。** Kotone 这边唯一的 `FieldSpec` 在 `kotone_core::config`（ADR 073，\nADR 066 第 2 期建）；`kotone-core` 不能依赖 `kotone-plugin`（`host` 特性依赖 `kotone-core`，反过来就成环），所以\n这里照同一个形状写一份，宿主一对一转换：`id` → 配置目录的键 `plugin.<插件 id>.<id>`（自动化参数是\n`automation.<自动化 id>.<id>`），`type` → `kind`，`label`、`description`、`options`、`default`、`required`、`min`、\n`max`、`common`、`tags` 原样。`show_if`、`group` 是表单的排版，宿主自己用。",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "短名（小写字母开头，小写字母、数字、-、_）。全名由 Kotone 拼，不要写插件 id。",
+          "type": "string"
+        },
+        "type": {
+          "description": "类型。",
+          "$ref": "#/$defs/FieldKind"
+        },
+        "label": {
+          "description": "给玩家看的短名。",
+          "type": "string"
+        },
+        "description": {
+          "description": "给玩家和伙伴读的说明：管什么、调大调小会怎样。必填。",
+          "type": "string"
+        },
+        "options": {
+          "description": "`enum` 的选项。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "default": {
+          "description": "默认值（类型要和 `type` 对上；`secret` 不能有）。"
+        },
+        "required": {
+          "description": "必须填。",
+          "type": "boolean"
+        },
+        "min": {
+          "description": "`number` 的下限。",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "max": {
+          "description": "`number` 的上限。",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "show_if": {
+          "description": "按条件显示：另一个字段等于某个值时才显示。",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShowIf"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "group": {
+          "description": "属于哪个分组（`groups` 里的 id）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "common": {
+          "description": "常用：true（默认）直接画在表单里；false 的收进“更多”，但搜索和伙伴照样找得到（ADR 073）。",
+          "type": "boolean"
+        },
+        "tags": {
+          "description": "关键词，帮伙伴和搜索按口语找到这一项（例如 [\"推送\", \"频率\"]，ADR 073）。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "label",
+        "description"
+      ]
+    },
+    "FieldKind": {
+      "description": "字段的类型（照 MCPB 的几种，加 `enum` 和 `secret`）。",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "string",
+            "number",
+            "boolean",
+            "directory",
+            "file"
+          ]
+        },
+        {
+          "description": "从 `options` 里选一个。",
+          "type": "string",
+          "const": "enum"
+        },
+        {
+          "description": "存进凭据库，表单里遮住，不能有默认值。",
+          "type": "string",
+          "const": "secret"
+        }
+      ]
+    },
+    "ShowIf": {
+      "description": "按条件显示。",
+      "type": "object",
+      "properties": {
+        "field": {
+          "description": "同一组里另一个字段的 `id`。",
+          "type": "string"
+        },
+        "equals": {
+          "description": "那个字段等于这个值时显示。"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "equals"
+      ]
+    },
+    "FieldGroup": {
+      "description": "一个分组。",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "短名。",
+          "type": "string"
+        },
+        "label": {
+          "description": "给玩家看的标题。",
+          "type": "string"
+        },
+        "description": {
+          "description": "一句说明。",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label"
+      ]
+    },
+    "SettingsTest": {
+      "description": "保存设置前的测试。",
+      "type": "object",
+      "properties": {
+        "tool": {
+          "description": "插件自己的一个只读工具（`[[tools]]` 里的全名）。",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tool"
+      ]
+    },
+    "Sidebar": {
+      "description": "侧栏底部的小页面。",
+      "type": "object",
+      "properties": {
+        "uri": {
+          "description": "MCP App 资源的地址 `ui://<插件 id>/<路径>`。",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "uri"
+      ]
+    },
+    "Source": {
+      "description": "一个数据开关（各带风险说明，放进插件的“风险和许可”弹窗）。",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "短名。",
+          "type": "string"
+        },
+        "name": {
+          "description": "给玩家看的名字。",
+          "type": "string"
+        },
+        "description": {
+          "description": "开着时用到什么、做什么。",
+          "type": "string"
+        },
+        "enabled_by_default": {
+          "description": "默认开不开。",
+          "type": "boolean",
+          "default": true
+        },
+        "risk": {
+          "description": "风险说明（为什么可能有风险、出处）。空 = 没有。",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name"
+      ]
+    },
+    "Notice": {
+      "description": "一条许可或出处。",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "短名。",
+          "type": "string"
+        },
+        "title": {
+          "description": "标题。",
+          "type": "string"
+        },
+        "body": {
+          "description": "一段话：用了什么、按什么许可、怎么做的。",
+          "type": "string"
+        },
+        "links": {
+          "description": "链接（https://…）。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "body"
+      ]
+    },
+    "Declares": {
+      "description": "进程层面的事。只作公开说明：装插件时写明“这些 Kotone 管不住”。",
+      "type": "object",
+      "properties": {
+        "network": {
+          "description": "会连的网站（域名，例如 \"op.gg\"）。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "files": {
+          "description": "会读写的数据目录以外的文件或文件夹。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "spawn": {
+          "description": "会起的程序。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "external_writes": {
+          "description": "会往 Kotone 以外写的东西（例如往游戏的 cfg 里写一行）。写了就要给 `cleanup`。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cleanup": {
+          "description": "清掉 `external_writes` 的工具（`[[tools]]` 里的全名），卸载时调。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "I18n": {
+      "description": "国际化。",
+      "type": "object",
+      "properties": {
+        "default": {
+          "description": "默认语言（BCP 47，例如 \"zh-CN\"）：清单里写的字就是这个语言。",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "default"
+      ]
+    },
+    "Watch": {
+      "description": "一个观察项：桥替插件隔一阵子调一次只读工具，比较结果（`structuredContent`），变了就发事件。",
+      "type": "object",
+      "properties": {
+        "event": {
+          "description": "发哪个事件（`[[events]]` 里的全名）。",
+          "type": "string"
+        },
+        "tool": {
+          "description": "调哪个工具（`[[tools]]` 里的全名，要是只读的）。",
+          "type": "string"
+        },
+        "arguments": {
+          "description": "调工具时带的参数。",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "every_seconds": {
+          "description": "多久调一次（秒）。实际不低于 Kotone 的下限。",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 60
+        },
+        "compare": {
+          "description": "比较方式。",
+          "$ref": "#/$defs/Compare"
+        },
+        "field": {
+          "description": "`changed`：取结果里的哪个字段（点分隔的路径）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "`changed`：只在变成这些值之一时发；空 = 不限。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "list": {
+          "description": "`new`：数组在结果里的哪个字段（点分隔的路径）；不写 = 结果本身。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "`new`：元素里当 id 的字段。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "tool",
+        "compare"
+      ]
+    },
+    "Compare": {
+      "description": "观察项的比较方式。",
+      "oneOf": [
+        {
+          "description": "状态变了：取 `field`，第一次只记底，之后变了（且是 `to` 之一）才发。",
+          "type": "string",
+          "const": "changed"
+        },
+        {
+          "description": "新条目：`list` 是数组，按元素的 `id` 字段去重，第一次只记底。",
+          "type": "string",
+          "const": "new"
+        }
+      ]
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/l1veIn/kotone/main/crates/kotone-plugin/schema/plugin-manifest-0.2.schema.json"
+}

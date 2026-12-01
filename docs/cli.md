@@ -35,6 +35,7 @@
 | `app launch [--exe <kotone.exe>] [--wait-ms N] [--enable-tool-service] [--foreground]` | 后台启动桌面端（只驻留托盘、不开窗口、不抢焦点）并等待工具服务就绪；已在运行直接返回 |
 | `app quit [--wait-ms N]` | 等同托盘“退出”，等进程真正结束才返回 |
 | `plugin check (--command <exe> [-- 参数…] \| --url <地址> \| --config <mcp.json>) [--id <名字>] [--json] [--strict]` | 给插件作者：发布前检查一个第三方插件（MCP 服务器）：清单、事件、工具、页面，每个观察项真调一次；，✓ / ! / ✗ 三级，有 ✗ 退出码 1（`--strict` 时 ! 也算），参数不对退出码 2；`${input:名字}` 从环境变量 `KOTONE_INPUT_<名字>` 读 |
+| `plugin validate <插件文件夹 \| plugin.toml \| 清单.json> [--json] [--strict] [--builtin]` | 给插件作者：照[插件标准 0.2](plugin-standard.md)静态检查一个插件（不连服务器）：清单、Schema、命名空间，`skills/`、`automations/`、`messages/` 的基本格式；✓ / ! / ✗ 三级，退出码同 `plugin check`；`--builtin` 只给内置插件（可以用内置插件的 id） |
 | `music search <歌名> / url <id> / login / whoami / daily / playlists / play <歌名> / logout [--session <文件>]` | 网易云音乐的真网络冒烟：搜歌、播放链接、扫码登录（终端里显示二维码）、每日推荐、歌单、放几秒；登录状态存在 `--session` 文件（缺省 `~/.kotone/music/cli-session.json`），不碰桌面端的登录 |
 | `mcp` | stdio MCP 服务器：把工具服务映射为 `kotone_*` 工具，供支持 MCP 的 Agent（DSH 插件即用它） |
 | `ocr list [--json]` | 列出可安装的本地 OCR 模型（ID、语种、大小） |

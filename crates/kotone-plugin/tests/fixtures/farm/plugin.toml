@@ -1,0 +1,164 @@
+#:schema ../../../schema/plugin-manifest-0.2.schema.json
+# 测试用的完整清单：插件标准 0.2 的每一段都写了一次（tests/manifest.rs、tests/schema.rs、tests/bundle.rs 都用它）。
+
+manifest_version = 2
+kotone = ">=0.2"
+bridge_api = 1
+id = "farm"
+name = "农场"
+version = "0.2.0"
+description = "看农场的收成，到点提醒收菜"
+requires = ["game-library"]
+uses = ["music"]
+redact = ["token", "save_key"]
+
+[activation]
+on_game = ["farmsim"]
+
+[[tools]]
+name = "farm.harvest_status"
+title = "看收成"
+description = "看每块地现在长到哪一步、什么时候能收"
+effect = "read"
+visible_to = ["companion", "automation", "page"]
+input_schema = { type = "object", properties = { plot = { type = "integer", minimum = 1, description = "第几块地；不写 = 全部" } } }
+
+[[tools]]
+name = "farm.send_chat"
+description = "在游戏客户端里发一行聊天（入口回调用）"
+effect = "external"
+visible_to = []
+
+[[tools]]
+name = "farm.cleanup"
+description = "卸载时删掉写进游戏配置的那一行"
+effect = "local"
+visible_to = []
+
+[[events]]
+name = "farm.harvested"
+version = 1
+label = "收了一块地"
+needs = ["cloud"]
+schema = { type = "object", properties = { plot = { type = "integer", description = "第几块地" }, crop = { type = "string", description = "收的是什么" } }, required = ["plot"] }
+
+[[events]]
+name = "farm.ripe"
+label = "有地可以收了"
+schema = { type = "object", properties = { to = { type = "string", description = "现在的状态" }, from = { type = "string", description = "之前的状态" } } }
+
+[state]
+schema = { type = "object", properties = { gold = { type = "integer", description = "身上的金币（枚）" }, plots = { type = "array", items = { type = "object" }, description = "每块地的状态" } } }
+
+[[methods]]
+name = "farm.chat_keys"
+entry = "game_chat.send"
+games = ["farmsim"]
+scene = "inGame"
+keys = { open = "Enter", send = "Enter", pre_open_ms = 50, pre_send_ms = 80, channels = [{ id = "all", label = "所有人", prefix = "/all ", default = true }, { id = "team", label = "队伍" }] }
+
+[[methods]]
+name = "farm.chat_client"
+entry = "game_chat.send"
+games = ["farmsim"]
+scene = "champSelect"
+tool = "farm.send_chat"
+
+[[resources]]
+kind = "microphone"
+id = "mic"
+description = "听你说要收哪块地"
+
+[[resources]]
+kind = "screen_region"
+id = "minimap"
+label = "小地图"
+description = "弹幕和标注让开右下角的小地图"
+game = "farmsim"
+space = "game"
+rect = [0.82, 0.72, 1.0, 1.0]
+
+[[pages]]
+uri = "ui://farm/main"
+title = "农场"
+
+[[pages]]
+uri = "ui://farm/cloud"
+title = "云端存档"
+needs = ["cloud"]
+
+[[cards]]
+uri = "ui://farm/cards/harvest"
+title = "这次收成"
+description = "收完一轮以后出现：收了什么、卖了多少钱"
+
+[sidebar]
+uri = "ui://farm/mini"
+
+[settings]
+version = 1
+
+[[settings.groups]]
+id = "account"
+label = "账号"
+
+[[settings.fields]]
+id = "region"
+type = "enum"
+label = "服务器"
+description = "农场所在的服务器，用来查收成"
+options = ["east", "west"]
+default = "east"
+tags = ["大区", "服务器"]
+
+[[settings.fields]]
+id = "token"
+type = "secret"
+label = "登录信息"
+description = "云端存档的登录令牌，存进凭据库"
+group = "account"
+show_if = { field = "region", equals = "east" }
+
+[[settings.fields]]
+id = "remind_minutes"
+type = "number"
+label = "提前几分钟提醒"
+description = "地快熟时提前多久提醒；调大了提醒得早，调小了可能来不及"
+default = 5
+min = 0
+max = 60
+common = false
+
+[settings.test]
+tool = "farm.harvest_status"
+
+[[sources]]
+id = "cloud"
+name = "读云端存档"
+description = "从游戏的云端存档读收成"
+enabled_by_default = false
+risk = "用的是游戏没公开的接口，可能违反服务条款"
+
+[[notices]]
+id = "icons"
+title = "作物图标"
+body = "作物图标来自某个开源图标库，按 CC BY 4.0 使用"
+links = ["https://example.com/icons"]
+
+[declares]
+network = ["api.farmsim.example.com"]
+files = ["%APPDATA%/FarmSim/config.ini"]
+spawn = ["farmsim-helper.exe"]
+external_writes = ["在 FarmSim 的 config.ini 里加一行 bind"]
+cleanup = "farm.cleanup"
+
+[i18n]
+default = "zh-CN"
+
+[[watches]]
+event = "farm.ripe"
+tool = "farm.harvest_status"
+every_seconds = 30
+compare = "changed"
+field = "status"
+to = ["ripe"]

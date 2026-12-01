@@ -2678,9 +2678,11 @@ version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "clap",
+ "kotone-agent",
  "kotone-core",
  "kotone-ocr",
  "kotone-platform-windows",
+ "kotone-plugin",
  "kotone-plugin-music",
  "kotone-remote-plugin",
  "kotone-stt",
@@ -2780,6 +2782,18 @@ dependencies = [
  "tokio",
  "wasapi",
  "windows 0.61.3",
+]
+
+[[package]]
+name = "kotone-plugin"
+version = "0.2.0"
+dependencies = [
+ "schemars 1.2.1",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]

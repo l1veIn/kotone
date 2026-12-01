@@ -35,9 +35,19 @@ description = "对面出了复活甲、水银、中娅这类关键装备，或�
 on = { event = ["lol.item"], game = "lol" }
 default_enabled = true
 [[params]]
-id = "scope"; type = "enum"; options = ["key", "every"]; default = "key"; label = "范围"
+id = "scope"
+type = "enum"
+label = "范围"
+description = "key 只报复活甲、水银、中娅这类关键装备；every 每件成装都报"
+options = ["key", "every"]
+default = "key"
 [[params]]
-id = "whose"; type = "enum"; options = ["enemy", "all"]; default = "enemy"; label = "报谁"
+id = "whose"
+type = "enum"
+label = "报谁"
+description = "enemy 只报对面；all 队友出装也报"
+options = ["enemy", "all"]
+default = "enemy"
 ]]
 if args.side ~= "enemy" and args.whose == "enemy" then return end
 if args.scope == "key" and args.kind ~= "key" then return end

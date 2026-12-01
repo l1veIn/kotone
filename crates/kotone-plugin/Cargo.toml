@@ -1,0 +1,29 @@
+[package]
+name = "kotone-plugin"
+version = "0.2.0"
+description = "Kotone 插件桥（ADR 065）：插件标准 0.2 的类型（清单 plugin.toml）、解析和检查；以后还有官方 Rust SDK、宿主（host）和假宿主（testing）"
+edition = "2021"
+# 和 kotone-remote-plugin 一样（用到 Option::is_none_or 等）
+rust-version = "1.88"
+
+# 依赖纪律（锚点文件夹规矩 2、ADR 065）：默认特性只放标准里的类型，**不依赖 kotone-core 或任何 kotone-* crate**——
+# 插件只依赖这个 crate。`tests/boundaries.rs` 锁住这一条。宿主那一半（`host`）以后才依赖 kotone-core。
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# plugin.toml（版本已在工作区锁文件里，和 kotone-plugin-api 同一个）
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
+# 清单里的 `version`（semver）和 `kotone`（版本要求，如 ">=0.2"）
+semver = "1"
+# 从清单的 Rust 类型生成给插件作者用的 JSON Schema（schema/plugin-manifest-0.2.schema.json）
+schemars = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[features]
+default = []
+# 宿主那一半（ADR 065 第 2 期）：Kotone 这边的插件宿主，依赖 kotone-core，只有外壳打开它。这一期只占名，没有代码。
+host = []
+# 假宿主测试框架（ADR 065 第 4 期）：插件自己的测试用它发事件、调方法、记录输出，不用起 Kotone。这一期只占名，没有代码。
+testing = []

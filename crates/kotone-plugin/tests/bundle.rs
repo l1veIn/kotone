@@ -1,0 +1,226 @@
+//! 检查整个插件文件夹（`plugin validate` 用的 `bundle::validate_path`）：清单、技能、自带的自动化、文字。
+
+use std::path::{Path, PathBuf};
+
+use kotone_plugin::bundle::{parse_automation, parse_skill, validate_path, Level, Report};
+use kotone_plugin::Rules;
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/farm")
+}
+
+/// 把样例插件拷到临时文件夹（好改坏它）。
+fn copy() -> tempfile::TempDir {
+    fn walk(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let path = entry.unwrap().path();
+            let target = to.join(path.file_name().unwrap());
+            if path.is_dir() {
+                walk(&path, &target);
+            } else {
+                std::fs::copy(&path, &target).unwrap();
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    walk(&fixture(), dir.path());
+    dir
+}
+
+fn lines(report: &Report, level: Level) -> Vec<String> {
+    report
+        .sections
+        .iter()
+        .flat_map(|s| s.lines.iter().map(move |l| (s.title.clone(), l)))
+        .filter(|(_, l)| l.level == level)
+        .map(|(title, l)| format!("{title}：{}", l.text))
+        .collect()
+}
+
+#[test]
+fn the_sample_folder_passes() {
+    for path in [fixture(), fixture().join("plugin.toml")] {
+        let report = validate_path(&path, &Rules::default()).unwrap();
+        assert_eq!(report.plugin, "farm");
+        assert_eq!(
+            (report.count(Level::Warn), report.count(Level::Fail)),
+            (0, 0),
+            "{:#?}",
+            report.sections
+        );
+        assert_eq!(report.exit_code(true), 0);
+        let titles: Vec<&str> = report.sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["清单", "技能", "自动化", "文字"]);
+        let ok = lines(&report, Level::Ok).join("\n");
+        assert!(ok.contains("farm 0.2.0"), "{ok}");
+        assert!(ok.contains("3 个工具"), "{ok}");
+        assert!(ok.contains("skills/farm-basics/SKILL.md"), "{ok}");
+        assert!(ok.contains("automations/ripe-reminder.luau"), "{ok}");
+        assert!(ok.contains("messages/zh-CN.json"), "{ok}");
+    }
+}
+
+#[test]
+fn a_json_manifest_is_checked_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = std::fs::read_to_string(fixture().join("plugin.toml")).unwrap();
+    let json = kotone_plugin::Manifest::from_toml(&text).unwrap().to_json();
+    let file = dir.path().join("manifest.json");
+    std::fs::write(&file, json).unwrap();
+    let report = validate_path(&file, &Rules::default()).unwrap();
+    assert_eq!(report.sections.len(), 1);
+    assert_eq!(report.exit_code(true), 0, "{:#?}", report.sections);
+}
+
+#[test]
+fn bad_paths_are_errors_not_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(validate_path(&dir.path().join("nope"), &Rules::default()).is_err());
+    assert!(
+        validate_path(dir.path(), &Rules::default())
+            .unwrap_err()
+            .contains("plugin.toml"),
+        "空文件夹里没有清单"
+    );
+    let other = dir.path().join("readme.txt");
+    std::fs::write(&other, "x").unwrap();
+    assert!(validate_path(&other, &Rules::default()).is_err());
+}
+
+#[test]
+fn broken_parts_are_reported() {
+    let dir = copy();
+    let root = dir.path();
+    // 清单：工具名不在自己的命名空间里
+    let manifest = root.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace(
+            "name = \"farm.harvest_status\"\ntitle",
+            "name = \"harvest_status\"\ntitle",
+        ),
+    )
+    .unwrap();
+    // 技能：名字和文件夹不一样；另一个没有 SKILL.md
+    std::fs::write(
+        root.join("skills/farm-basics/SKILL.md"),
+        "---\nname: farm\ndescription: x\n---\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("skills/empty")).unwrap();
+    // 自动化：一个没有说明，一个 id 和文件名不一样、参数没写说明
+    std::fs::write(
+        root.join("automations/plain.luau"),
+        "say{ text = \"hi\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("automations/renamed.luau"),
+        "--[[kotone\nid = \"other\"\nname = \"x\"\n[[params]]\nid = \"a\"\ntype = \"string\"\nlabel = \"a\"\ndescription = \"\"\n]]\n",
+    )
+    .unwrap();
+    // 文字：坏的 JSON
+    std::fs::write(root.join("messages/en.json"), "{ nope").unwrap();
+
+    let report = validate_path(root, &Rules::default()).unwrap();
+    let fails = lines(&report, Level::Fail).join("\n");
+    for hint in [
+        "清单：tools[0].name",
+        "技能：skills/farm-basics/SKILL.md：name 要和文件夹同名",
+        "技能：skills/empty/SKILL.md：没有这个文件",
+        "自动化：automations/plain.luau：开头要是 --[[kotone",
+        "自动化：automations/renamed.luau：id 要和文件名同名",
+        "自动化：automations/renamed.luau params[0].description",
+        "文字：messages/en.json：不是合法的 JSON",
+    ] {
+        assert!(fails.contains(hint), "缺 {hint}：\n{fails}");
+    }
+    assert_eq!(report.exit_code(false), 1);
+}
+
+#[test]
+fn an_old_manifest_is_told_to_upgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("plugin.toml"),
+        "id = \"farm\"\nname = \"农场\"\ndescription = \"x\"\n",
+    )
+    .unwrap();
+    let report = validate_path(dir.path(), &Rules::default()).unwrap();
+    let fails = lines(&report, Level::Fail).join("\n");
+    assert!(fails.contains("manifest_version"), "{fails}");
+    assert!(fails.contains("0.2"), "{fails}");
+    assert_eq!(report.exit_code(false), 1);
+    assert!(report.manifest.is_none());
+}
+
+#[test]
+fn i18n_default_without_its_file_is_a_warning() {
+    let dir = copy();
+    std::fs::remove_file(dir.path().join("messages/zh-CN.json")).unwrap();
+    let report = validate_path(dir.path(), &Rules::default()).unwrap();
+    let warns = lines(&report, Level::Warn).join("\n");
+    assert!(warns.contains("messages/zh-CN.json"), "{warns}");
+    assert_eq!(report.exit_code(false), 0);
+    assert_eq!(report.exit_code(true), 1);
+}
+
+#[test]
+fn headers_parse() {
+    let skill = parse_skill("---\r\nname: a\r\ndescription: \"b c\"\r\n---\r\nbody").unwrap();
+    assert_eq!(
+        (skill.name.as_str(), skill.description.as_str()),
+        ("a", "b c")
+    );
+    assert!(parse_skill("# no frontmatter").is_err());
+    // 多行写法：> 折成一行，| 保留换行，缩进的续行接上
+    let folded = parse_skill(
+        "---\nname: a\ndescription: >\n  玩家问收成时\n  先读这个。\nlicense: MIT\n---\n",
+    )
+    .unwrap();
+    assert_eq!(folded.description, "玩家问收成时 先读这个。");
+    let literal = parse_skill("---\nname: a\ndescription: |-\n  第一行\n  第二行\n---\n").unwrap();
+    assert_eq!(literal.description, "第一行\n第二行");
+    let plain = parse_skill("---\nname: a\ndescription: 第一段\n  接着写\n---\n").unwrap();
+    assert_eq!(plain.description, "第一段 接着写");
+    // 块里一行都没有：读出来是空的（文件夹检查报 ✗），不能误判成通过
+    let empty = parse_skill("---\nname: a\ndescription: >\nlicense: MIT\n---\n").unwrap();
+    assert_eq!((empty.name.as_str(), empty.description.as_str()), ("a", ""));
+    assert!(parse_skill("---\nname: a\n").is_err());
+
+    let header = parse_automation(
+        "--[[kotone\nid = \"a\"\nname = \"A\"\non = { event = [\"x.y\"] }\n]]\nsay{}\n",
+    )
+    .unwrap();
+    assert_eq!(header.id, "a");
+    assert!(header.rest.contains_key("on"));
+    assert!(
+        parse_automation("--[[kotone\nid = \"a\"\nname = \"A\"\n").is_err(),
+        "没收尾"
+    );
+    assert!(
+        parse_automation("--[[kotone\nid = \"a\"; name = \"A\"\n]]\n").is_err(),
+        "说明是 TOML：一行一个键"
+    );
+}
+
+#[test]
+fn multi_line_skill_descriptions() {
+    let dir = copy();
+    let skill = dir.path().join("skills/farm-basics/SKILL.md");
+    // > 块写法：读得出来，通过
+    std::fs::write(
+        &skill,
+        "---\nname: farm-basics\ndescription: >\n  玩家问农场收成时\n  先读这个。\n---\n",
+    )
+    .unwrap();
+    let report = validate_path(dir.path(), &Rules::default()).unwrap();
+    assert_eq!(report.count(Level::Fail), 0, "{:#?}", report.sections);
+    // > 后面什么都没有：✗，不能当成通过
+    std::fs::write(&skill, "---\nname: farm-basics\ndescription: >\n---\n").unwrap();
+    let report = validate_path(dir.path(), &Rules::default()).unwrap();
+    let fails = lines(&report, Level::Fail).join("\n");
+    assert!(fails.contains("要写 description"), "{fails}");
+}

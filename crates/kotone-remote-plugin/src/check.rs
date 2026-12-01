@@ -1,4 +1,4 @@
-//! 插件作者发布前的检查（`kotone-cli plugin check`，插件标准 0.1 第七节，ADR 047 D4 第 7 条）：
+//! 插件作者发布前的检查（`kotone-cli plugin check`，插件标准 0.1——0.1 标准见 git tag docs-before-reset 的 docs/plugin-standard.md；ADR 047 D4 第 7 条）：
 //! 照 Cortico 的 `pnpm check:extension`、MCP Inspector，连上作者的服务器，**用宿主同一份代码**看一遍 Kotone 会怎么待它。
 //!
 //! - **连接**：照 Kotone 现在的握手（`initialize`，2025-11-25）连一次；再用 2026-07-28（`server/discover`）连一次，

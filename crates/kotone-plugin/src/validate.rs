@@ -1,0 +1,1013 @@
+//! 清单读进来以后的检查（插件标准 0.2，ADR 065）：命名空间、引用（`needs`、方法和观察项指向的工具、设置测试……）、
+//! 取值范围、二选一 / 三选一。结果是一串 [`Problem`]：[`Severity::Error`] 要先改，[`Severity::Warning`] 是提醒。
+//!
+//! 宿主装插件、`kotone-cli plugin validate` 用的是同一份检查。
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::manifest::{
+    Compare, Entry, Event, FieldGroup, FieldKind, FieldSpec, Manifest, Method, Resource,
+    ResourceKind, Start, Tool,
+};
+use crate::naming::{self, valid_game_id, valid_key};
+use crate::schema_check::check_object_schema;
+
+/// 说明（事件的 label）最多几个字。
+pub const MAX_LABEL: usize = 64;
+/// 名字、标题最多几个字。
+pub const MAX_TITLE: usize = 64;
+/// 风险说明最多几个字。
+pub const MAX_RISK: usize = 2000;
+/// 按键里每个等待最多多少毫秒。
+pub const MAX_KEY_DELAY_MS: u32 = 2000;
+/// 按键里几个等待加起来要少于多少毫秒（入口回调持锁的硬上限是 3 秒）。
+pub const MAX_KEY_TOTAL_MS: u32 = 3000;
+/// 键名最多几个字。
+pub const MAX_KEY_NAME: usize = 32;
+
+/// 一条问题有多严重。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Severity {
+    /// 提醒：Kotone 照样能用。
+    Warning,
+    /// 要先改：Kotone 不会装 / 不会用这一项。
+    Error,
+}
+
+/// 一条问题。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Problem {
+    pub severity: Severity,
+    /// 在清单里的哪儿（`tools[0].name`、`settings.fields[2]`；整份清单是空字符串）。
+    pub at: String,
+    pub text: String,
+}
+
+impl Problem {
+    pub fn is_error(&self) -> bool {
+        self.severity == Severity::Error
+    }
+}
+
+/// 检查时的选项。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rules {
+    /// 检查的是 Kotone 自己带的内置插件：可以用内置插件的 id。
+    pub builtin: bool,
+}
+
+/// 收集问题。
+#[derive(Default)]
+struct Out {
+    problems: Vec<Problem>,
+}
+
+impl Out {
+    fn error(&mut self, at: impl Into<String>, text: impl Into<String>) {
+        self.problems.push(Problem {
+            severity: Severity::Error,
+            at: at.into(),
+            text: text.into(),
+        });
+    }
+
+    fn warn(&mut self, at: impl Into<String>, text: impl Into<String>) {
+        self.problems.push(Problem {
+            severity: Severity::Warning,
+            at: at.into(),
+            text: text.into(),
+        });
+    }
+
+    fn result(&mut self, at: &str, result: Result<(), String>) {
+        if let Err(e) = result {
+            self.error(at, e);
+        }
+    }
+}
+
+fn blank(text: &str) -> bool {
+    text.trim().is_empty()
+}
+
+fn chars(text: &str) -> usize {
+    text.chars().count()
+}
+
+/// `https://` 开头、后面有东西、不带空白。
+fn full_https(link: &str) -> bool {
+    link.strip_prefix("https://")
+        .is_some_and(|rest| !rest.is_empty() && !rest.chars().any(char::is_whitespace))
+}
+
+/// 域名（不带协议、路径、端口以外的东西）：`op.gg`、`api.example.com`、`localhost`。
+fn domain(text: &str) -> bool {
+    let host = text.split_once(':').map_or(text, |(h, port)| {
+        if port.chars().all(|c| c.is_ascii_digit()) && !port.is_empty() {
+            h
+        } else {
+            "/"
+        }
+    });
+    let host = host.strip_prefix("*.").unwrap_or(host);
+    (host == "localhost" || host.contains('.'))
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+}
+
+impl Manifest {
+    /// 检查整份清单。
+    pub fn validate(&self, rules: &Rules) -> Vec<Problem> {
+        let mut out = Out::default();
+        self.check_top(rules, &mut out);
+        let sources: BTreeSet<&str> = self.sources.iter().map(|s| s.id.as_str()).collect();
+        self.check_tools(&mut out);
+        self.check_events(&sources, &mut out);
+        self.check_state(&mut out);
+        self.check_methods(&mut out);
+        self.check_resources(&mut out);
+        self.check_activation(&mut out);
+        self.check_dependencies(&mut out);
+        self.check_ui(&sources, &mut out);
+        self.check_settings(&mut out);
+        self.check_sources_and_notices(&mut out);
+        self.check_declares(&mut out);
+        self.check_i18n(&mut out);
+        self.check_watches(&mut out);
+        self.check_redact(&mut out);
+        out.problems
+    }
+
+    fn check_top(&self, rules: &Rules, out: &mut Out) {
+        if self.manifest_version != crate::MANIFEST_VERSION {
+            out.error(
+                "manifest_version",
+                format!("要写 {}", crate::MANIFEST_VERSION),
+            );
+        }
+        match semver::VersionReq::parse(&self.kotone) {
+            Err(e) => out.error(
+                "kotone",
+                format!("“{}” 不是版本要求（写成 \">=0.2\" 这样）：{e}", self.kotone),
+            ),
+            Ok(req) => {
+                if crate::kotone_satisfies(&self.kotone, "0.1.99") == Ok(true) {
+                    out.warn(
+                        "kotone",
+                        "版本要求包含 0.1：0.1 的 Kotone 不认 0.2 的清单，写 \">=0.2\" 就够了",
+                    );
+                }
+                if req.comparators.iter().any(|c| !c.pre.is_empty()) {
+                    out.warn(
+                        "kotone",
+                        "版本要求里不用写预发布号：比较时 Kotone 会去掉自己版本号的预发布部分（0.2.0-rc.17 当 0.2.0 算）",
+                    );
+                }
+            }
+        }
+        if self.bridge_api == 0 || self.bridge_api > crate::BRIDGE_API {
+            out.error(
+                "bridge_api",
+                format!(
+                    "写的是 {}：这一版 Kotone 的插件桥是 {}",
+                    self.bridge_api,
+                    crate::BRIDGE_API
+                ),
+            );
+        }
+        out.result("id", naming::check_id(&self.id, rules.builtin));
+        if blank(&self.name) || chars(&self.name) > MAX_TITLE {
+            out.error("name", format!("要有名字（不超过 {MAX_TITLE} 个字）"));
+        }
+        if let Err(e) = semver::Version::parse(&self.version) {
+            out.error(
+                "version",
+                format!(
+                    "“{}” 不是 semver 版本（写成 \"0.2.0\" 这样）：{e}",
+                    self.version
+                ),
+            );
+        }
+        if chars(&self.description) > 200 {
+            out.warn("description", "一句话就够了（不超过 200 个字）");
+        }
+    }
+
+    /// 被方法、观察项、设置测试、清理用到的工具（这些工具可以谁都看不到）。
+    fn used_tools(&self) -> BTreeSet<&str> {
+        let mut used: BTreeSet<&str> = BTreeSet::new();
+        used.extend(self.methods.iter().filter_map(|m| m.tool.as_deref()));
+        used.extend(self.watches.iter().map(|w| w.tool.as_str()));
+        used.extend(
+            self.settings
+                .iter()
+                .filter_map(|s| s.test.as_ref())
+                .map(|t| t.tool.as_str()),
+        );
+        used.extend(self.declares.iter().filter_map(|d| d.cleanup.as_deref()));
+        used
+    }
+
+    fn check_tools(&self, out: &mut Out) {
+        let used = self.used_tools();
+        let mut seen = BTreeSet::new();
+        for (i, tool) in self.tools.iter().enumerate() {
+            let at = format!("tools[{i}]");
+            check_tool(&self.id, tool, &at, out);
+            if !seen.insert(tool.name.as_str()) {
+                out.error(format!("{at}.name"), format!("工具 {} 写了两次", tool.name));
+            }
+            if tool.visible_to.is_empty() && !used.contains(tool.name.as_str()) {
+                out.warn(
+                    format!("{at}.visible_to"),
+                    format!("工具 {} 谁都看不到，也没有方法、观察项用它", tool.name),
+                );
+            }
+        }
+    }
+
+    fn check_events(&self, sources: &BTreeSet<&str>, out: &mut Out) {
+        let mut seen = BTreeSet::new();
+        for (i, event) in self.events.iter().enumerate() {
+            let at = format!("events[{i}]");
+            check_event(&self.id, event, &at, out);
+            if !seen.insert(event.name.as_str()) {
+                out.error(
+                    format!("{at}.name"),
+                    format!("事件 {} 写了两次", event.name),
+                );
+            }
+            check_needs(&event.needs, sources, &format!("{at}.needs"), out);
+        }
+    }
+
+    fn check_state(&self, out: &mut Out) {
+        let Some(state) = &self.state else {
+            return;
+        };
+        if let Err(e) = check_object_schema(&state.schema) {
+            out.error("state.schema", format!("不是合法的 JSON Schema：{e}"));
+            return;
+        }
+        match state.schema.get("properties") {
+            Some(Value::Object(props)) if !props.is_empty() => {
+                for (name, prop) in props {
+                    if prop
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .is_none_or(blank)
+                    {
+                        out.warn(
+                            format!("state.schema.properties.{name}"),
+                            "写一句 description（含单位），伙伴靠它知道这个字段是什么",
+                        );
+                    }
+                }
+            }
+            _ => out.warn(
+                "state.schema",
+                "没写 properties：伙伴看不到状态里有哪些字段",
+            ),
+        }
+    }
+
+    fn check_methods(&self, out: &mut Out) {
+        let mut seen = BTreeSet::new();
+        for (i, method) in self.methods.iter().enumerate() {
+            let at = format!("methods[{i}]");
+            if !seen.insert(method.name.as_str()) {
+                out.error(
+                    format!("{at}.name"),
+                    format!("方法 {} 写了两次", method.name),
+                );
+            }
+            self.check_method(method, &at, out);
+        }
+    }
+
+    fn check_method(&self, method: &Method, at: &str, out: &mut Out) {
+        out.result(
+            &format!("{at}.name"),
+            naming::check_full_name(&self.id, &method.name, "方法"),
+        );
+        check_games(&method.games, &format!("{at}.games"), out);
+        match (&method.keys, &method.tool) {
+            (Some(_), Some(_)) | (None, None) => out.error(
+                at,
+                "方法的内容是按键数据（keys）或者一个工具（tool），二选一",
+            ),
+            (Some(keys), None) => {
+                if method.entry != Entry::GameChatSend {
+                    out.error(
+                        format!("{at}.keys"),
+                        format!(
+                            "按键数据只给 game_chat.send；{} 的方法要给一个工具",
+                            method.entry.as_str()
+                        ),
+                    );
+                }
+                for (field, key) in [("open", &keys.open), ("send", &keys.send)] {
+                    if chars(key) > MAX_KEY_NAME || key.trim() != key {
+                        out.error(
+                            format!("{at}.keys.{field}"),
+                            format!(
+                                "键名 “{key}” 不对（前后不能有空格，不超过 {MAX_KEY_NAME} 个字）"
+                            ),
+                        );
+                    }
+                }
+                if keys.open.is_empty() && keys.send.is_empty() {
+                    out.error(format!("{at}.keys"), "open 和 send 不能都空");
+                }
+                let delays = [keys.pre_open_ms, keys.pre_paste_ms, keys.pre_send_ms];
+                if delays.iter().any(|d| *d > MAX_KEY_DELAY_MS) {
+                    out.error(
+                        format!("{at}.keys"),
+                        format!("每个等待最多 {MAX_KEY_DELAY_MS} 毫秒"),
+                    );
+                }
+                if delays.iter().sum::<u32>() >= MAX_KEY_TOTAL_MS {
+                    out.error(
+                        format!("{at}.keys"),
+                        format!(
+                            "几个等待加起来要少于 {MAX_KEY_TOTAL_MS} 毫秒（入口持锁最多 3 秒）"
+                        ),
+                    );
+                }
+                let mut ids = BTreeSet::new();
+                for (j, channel) in keys.channels.iter().enumerate() {
+                    let cat = format!("{at}.keys.channels[{j}]");
+                    if !valid_key(&channel.id) {
+                        out.error(format!("{cat}.id"), key_rule(&channel.id));
+                    }
+                    if !ids.insert(channel.id.as_str()) {
+                        out.error(format!("{cat}.id"), format!("频道 {} 写了两次", channel.id));
+                    }
+                    if blank(&channel.label) {
+                        out.error(format!("{cat}.label"), "频道要有名字");
+                    }
+                }
+                if keys.channels.iter().filter(|c| c.default).count() > 1 {
+                    out.error(format!("{at}.keys.channels"), "只能有一个默认频道");
+                }
+            }
+            (None, Some(tool)) => {
+                if self.tool(tool).is_none() {
+                    out.error(
+                        format!("{at}.tool"),
+                        format!("工具 {tool} 不在 [[tools]] 里"),
+                    );
+                }
+            }
+        }
+    }
+
+    fn check_resources(&self, out: &mut Out) {
+        let mut ids = BTreeSet::new();
+        for (i, resource) in self.resources.iter().enumerate() {
+            let at = format!("resources[{i}]");
+            if !valid_key(&resource.id) {
+                out.error(format!("{at}.id"), key_rule(&resource.id));
+            }
+            if !ids.insert(resource.id.as_str()) {
+                out.error(format!("{at}.id"), format!("资源 {} 写了两次", resource.id));
+            }
+            check_resource(resource, &at, out);
+        }
+    }
+
+    fn check_activation(&self, out: &mut Out) {
+        match self.start() {
+            None => out.error(
+                "activation",
+                "写 activation = \"always\" / \"on_demand\"，或 activation = { on_game = [\"<游戏 id>\"] }；表里只能写一种",
+            ),
+            Some(Start::OnGame(games)) => {
+                if games.is_empty() {
+                    out.error("activation.on_game", "至少写一个游戏 id");
+                }
+                check_games(&games, "activation.on_game", out);
+            }
+            Some(Start::OnDemand) => {
+                let watched: BTreeSet<&str> =
+                    self.watches.iter().map(|w| w.event.as_str()).collect();
+                let pushes = self
+                    .events
+                    .iter()
+                    .any(|e| !watched.contains(e.name.as_str()))
+                    || self.state.is_some();
+                if pushes {
+                    out.warn(
+                        "activation",
+                        "插件自己发事件或状态，但只在第一次有人用它的工具时才启动（没写 [activation] 就是这样）：一般要 always 或 on_game",
+                    );
+                }
+            }
+            Some(Start::Always) => {}
+        }
+    }
+
+    fn check_dependencies(&self, out: &mut Out) {
+        let mut all = BTreeMap::new();
+        for (list, name) in [(&self.requires, "requires"), (&self.uses, "uses")] {
+            for (i, id) in list.iter().enumerate() {
+                let at = format!("{name}[{i}]");
+                if !naming::valid_id(id) || id == naming::KOTONE {
+                    out.error(&at, format!("“{id}” 不是插件 id"));
+                }
+                if *id == self.id {
+                    out.error(&at, "不能依赖自己");
+                }
+                if let Some(first) = all.insert(id.as_str(), name) {
+                    out.error(&at, format!("{id} 已经写在 {first} 里了"));
+                }
+            }
+        }
+    }
+
+    fn check_ui(&self, sources: &BTreeSet<&str>, out: &mut Out) {
+        let mut pages = BTreeSet::new();
+        for (i, page) in self.pages.iter().enumerate() {
+            let at = format!("pages[{i}]");
+            out.result(
+                &format!("{at}.uri"),
+                naming::check_ui_uri(&self.id, &page.uri),
+            );
+            if !pages.insert(page.uri.as_str()) {
+                out.error(format!("{at}.uri"), format!("页面 {} 写了两次", page.uri));
+            }
+            if blank(&page.title) || chars(&page.title) > MAX_TITLE {
+                out.error(format!("{at}.title"), "页面要有标题");
+            }
+            check_needs(&page.needs, sources, &format!("{at}.needs"), out);
+        }
+        let mut cards = BTreeSet::new();
+        for (i, card) in self.cards.iter().enumerate() {
+            let at = format!("cards[{i}]");
+            out.result(
+                &format!("{at}.uri"),
+                naming::check_ui_uri(&self.id, &card.uri),
+            );
+            if !cards.insert(card.uri.as_str()) {
+                out.error(format!("{at}.uri"), format!("卡片 {} 写了两次", card.uri));
+            }
+            if blank(&card.title) || chars(&card.title) > MAX_TITLE {
+                out.error(format!("{at}.title"), "卡片要有标题");
+            }
+        }
+        if let Some(sidebar) = &self.sidebar {
+            out.result("sidebar.uri", naming::check_ui_uri(&self.id, &sidebar.uri));
+        }
+    }
+
+    fn check_settings(&self, out: &mut Out) {
+        let Some(settings) = &self.settings else {
+            return;
+        };
+        if settings.version == 0 {
+            out.error("settings.version", "从 1 开始");
+        }
+        let mut ids = BTreeSet::new();
+        for (i, group) in settings.groups.iter().enumerate() {
+            let at = format!("settings.groups[{i}]");
+            if !valid_key(&group.id) {
+                out.error(format!("{at}.id"), key_rule(&group.id));
+            }
+            if !ids.insert(group.id.as_str()) {
+                out.error(format!("{at}.id"), format!("分组 {} 写了两次", group.id));
+            }
+            if blank(&group.label) {
+                out.error(format!("{at}.label"), "分组要有标题");
+            }
+            if !settings
+                .fields
+                .iter()
+                .any(|f| f.group.as_deref() == Some(group.id.as_str()))
+            {
+                out.warn(at.clone(), format!("分组 {} 里没有字段", group.id));
+            }
+        }
+        out.problems.extend(check_fields(
+            &settings.fields,
+            &settings.groups,
+            "settings.fields",
+        ));
+        if let Some(test) = &settings.test {
+            match self.tool(&test.tool) {
+                None => out.error(
+                    "settings.test.tool",
+                    format!("工具 {} 不在 [[tools]] 里", test.tool),
+                ),
+                Some(tool) if tool.effect != crate::manifest::Effect::Read => out.warn(
+                    "settings.test.tool",
+                    format!("工具 {} 不是只读的：保存前的测试最好只读", test.tool),
+                ),
+                Some(_) => {}
+            }
+        }
+    }
+
+    fn check_sources_and_notices(&self, out: &mut Out) {
+        let mut ids = BTreeSet::new();
+        for (i, source) in self.sources.iter().enumerate() {
+            let at = format!("sources[{i}]");
+            if !valid_key(&source.id) {
+                out.error(format!("{at}.id"), key_rule(&source.id));
+            }
+            if !ids.insert(source.id.as_str()) {
+                out.error(
+                    format!("{at}.id"),
+                    format!("数据开关 {} 写了两次", source.id),
+                );
+            }
+            if blank(&source.name) {
+                out.error(format!("{at}.name"), "数据开关要有名字");
+            }
+            if chars(&source.risk) > MAX_RISK {
+                out.error(
+                    format!("{at}.risk"),
+                    format!("风险说明最多 {MAX_RISK} 个字"),
+                );
+            }
+        }
+        let mut ids = BTreeSet::new();
+        for (i, notice) in self.notices.iter().enumerate() {
+            let at = format!("notices[{i}]");
+            if !valid_key(&notice.id) {
+                out.error(format!("{at}.id"), key_rule(&notice.id));
+            }
+            if !ids.insert(notice.id.as_str()) {
+                out.error(
+                    format!("{at}.id"),
+                    format!("许可说明 {} 写了两次", notice.id),
+                );
+            }
+            if blank(&notice.title) || blank(&notice.body) {
+                out.error(at.clone(), "许可说明要有标题和正文");
+            }
+            for (j, link) in notice.links.iter().enumerate() {
+                if !full_https(link) {
+                    out.error(
+                        format!("{at}.links[{j}]"),
+                        format!("链接要是完整的 https:// 地址（写的是 {link}）"),
+                    );
+                }
+            }
+        }
+    }
+
+    fn check_declares(&self, out: &mut Out) {
+        let Some(declares) = &self.declares else {
+            return;
+        };
+        for (i, host) in declares.network.iter().enumerate() {
+            if !domain(host) {
+                out.error(
+                    format!("declares.network[{i}]"),
+                    format!("写域名（例如 \"op.gg\"），不要带 https:// 和路径（写的是 {host}）"),
+                );
+            }
+        }
+        for (name, list) in [
+            ("files", &declares.files),
+            ("spawn", &declares.spawn),
+            ("external_writes", &declares.external_writes),
+        ] {
+            for (i, item) in list.iter().enumerate() {
+                if blank(item) {
+                    out.error(format!("declares.{name}[{i}]"), "不能是空的");
+                }
+            }
+        }
+        match (&declares.cleanup, declares.external_writes.is_empty()) {
+            (None, false) => out.error(
+                "declares.cleanup",
+                "写了 external_writes 就要给 cleanup（卸载时清掉它们的工具）",
+            ),
+            (Some(tool), _) if self.tool(tool).is_none() => {
+                out.error("declares.cleanup", format!("工具 {tool} 不在 [[tools]] 里"))
+            }
+            (Some(_), true) => out.warn("declares.cleanup", "没写 external_writes，cleanup 用不上"),
+            _ => {}
+        }
+    }
+
+    fn check_i18n(&self, out: &mut Out) {
+        if let Some(i18n) = &self.i18n {
+            if !naming::valid_language_tag(&i18n.default) {
+                out.error(
+                    "i18n.default",
+                    format!("“{}” 不是语言标签（写成 \"zh-CN\" 这样）", i18n.default),
+                );
+            }
+        }
+    }
+
+    fn check_redact(&self, out: &mut Out) {
+        let mut seen = BTreeSet::new();
+        for (i, name) in self.redact.iter().enumerate() {
+            if blank(name) || name.trim() != name || chars(name) > MAX_TITLE {
+                out.error(
+                    format!("redact[{i}]"),
+                    format!("写字段名（前后不能有空格，不超过 {MAX_TITLE} 个字）"),
+                );
+            }
+            if !seen.insert(name.as_str()) {
+                out.warn(format!("redact[{i}]"), format!("{name} 写了两次"));
+            }
+        }
+    }
+
+    fn check_watches(&self, out: &mut Out) {
+        let mut events = BTreeSet::new();
+        for (i, watch) in self.watches.iter().enumerate() {
+            let at = format!("watches[{i}]");
+            if self.event(&watch.event).is_none() {
+                out.error(
+                    format!("{at}.event"),
+                    format!("事件 {} 不在 [[events]] 里", watch.event),
+                );
+            }
+            if !events.insert(watch.event.as_str()) {
+                out.error(
+                    format!("{at}.event"),
+                    format!(
+                        "事件 {} 已经有一个观察项了（每个事件最多一个）",
+                        watch.event
+                    ),
+                );
+            }
+            match self.tool(&watch.tool) {
+                None => out.error(
+                    format!("{at}.tool"),
+                    format!("工具 {} 不在 [[tools]] 里", watch.tool),
+                ),
+                Some(tool) if tool.effect != crate::manifest::Effect::Read => out.error(
+                    format!("{at}.tool"),
+                    format!(
+                        "观察项只能调只读的工具（{} 的 effect 是 {}）",
+                        watch.tool,
+                        tool.effect.as_str()
+                    ),
+                ),
+                Some(_) => {}
+            }
+            if watch.every_seconds == 0 {
+                out.error(format!("{at}.every_seconds"), "至少 1 秒");
+            }
+            match watch.compare {
+                Compare::Changed => {
+                    if let Some(event) = self.event(&watch.event) {
+                        let props = event.schema.get("properties").and_then(Value::as_object);
+                        let missing: Vec<&str> = crate::CHANGED_FIELDS
+                            .iter()
+                            .copied()
+                            .filter(|f| !props.is_some_and(|p| p.contains_key(*f)))
+                            .collect();
+                        if !missing.is_empty() {
+                            out.warn(
+                                format!("{at}.event"),
+                                format!(
+                                    "compare = \"changed\" 发的事件总带 from、to（之前的值、现在的值）：在 {} 的 schema 里写上 {}",
+                                    watch.event,
+                                    missing.join("、")
+                                ),
+                            );
+                        }
+                    }
+                    if watch.field.as_deref().is_none_or(blank) {
+                        out.error(format!("{at}.field"), "compare = \"changed\" 要写 field");
+                    }
+                    if watch.list.is_some() || watch.id.is_some() {
+                        out.error(at.clone(), "list、id 只给 compare = \"new\"");
+                    }
+                }
+                Compare::New => {
+                    if watch.id.as_deref().is_none_or(blank) {
+                        out.error(format!("{at}.id"), "compare = \"new\" 要写 id");
+                    }
+                    if watch.field.is_some() || !watch.to.is_empty() {
+                        out.error(at.clone(), "field、to 只给 compare = \"changed\"");
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn key_rule(key: &str) -> String {
+    format!(
+        "“{key}” 不合规矩：小写字母开头，只用小写字母、数字、- 和 _，不超过 {} 个字",
+        naming::MAX_KEY_LEN
+    )
+}
+
+fn check_needs(needs: &[String], sources: &BTreeSet<&str>, at: &str, out: &mut Out) {
+    for need in needs {
+        if !sources.contains(need.as_str()) {
+            out.error(at, format!("数据开关 {need} 不在 [[sources]] 里"));
+        }
+    }
+}
+
+fn check_games(games: &[String], at: &str, out: &mut Out) {
+    let mut seen = BTreeSet::new();
+    for game in games {
+        if !valid_game_id(game) {
+            out.error(
+                at,
+                format!("“{game}” 不是游戏 id（小写字母、数字、连字符）"),
+            );
+        }
+        if !seen.insert(game.as_str()) {
+            out.warn(at, format!("游戏 {game} 写了两次"));
+        }
+    }
+}
+
+fn check_tool(plugin: &str, tool: &Tool, at: &str, out: &mut Out) {
+    out.result(
+        &format!("{at}.name"),
+        naming::check_full_name(plugin, &tool.name, "工具"),
+    );
+    if blank(&tool.description) {
+        out.error(
+            format!("{at}.description"),
+            "要写说明：做什么、什么时候用（伙伴靠它挑工具）",
+        );
+    }
+    if let Some(title) = &tool.title {
+        if blank(title) || chars(title) > MAX_TITLE {
+            out.error(
+                format!("{at}.title"),
+                format!("标题不能空，不超过 {MAX_TITLE} 个字"),
+            );
+        }
+    }
+    if let Err(e) = check_object_schema(&tool.input_schema) {
+        out.error(
+            format!("{at}.input_schema"),
+            format!("不是合法的参数 Schema：{e}"),
+        );
+    }
+    let mut seen = BTreeSet::new();
+    for audience in &tool.visible_to {
+        if !seen.insert(*audience) {
+            out.warn(
+                format!("{at}.visible_to"),
+                format!("{} 写了两次", audience.as_str()),
+            );
+        }
+    }
+}
+
+/// 字段名是不是 camelCase（总线事件的 `data` 字段的规矩，ADR 057）。
+fn camel_case(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+fn check_event(plugin: &str, event: &Event, at: &str, out: &mut Out) {
+    out.result(
+        &format!("{at}.name"),
+        naming::check_event_name(plugin, &event.name),
+    );
+    if event.version == 0 {
+        out.error(format!("{at}.version"), "主版本从 1 开始");
+    }
+    if blank(&event.label) || chars(&event.label) > MAX_LABEL {
+        out.error(
+            format!("{at}.label"),
+            format!("要有一句说明（不超过 {MAX_LABEL} 个字）"),
+        );
+    }
+    if let Err(e) = check_object_schema(&event.schema) {
+        out.error(
+            format!("{at}.schema"),
+            format!("不是合法的 JSON Schema：{e}"),
+        );
+        return;
+    }
+    if let Some(Value::Object(props)) = event.schema.get("properties") {
+        for (name, prop) in props {
+            let pat = format!("{at}.schema.properties.{name}");
+            if !camel_case(name) {
+                out.warn(&pat, "事件的字段名用 camelCase（小写字母开头，字母、数字）");
+            }
+            if prop
+                .get("description")
+                .and_then(Value::as_str)
+                .is_none_or(blank)
+            {
+                out.warn(
+                    &pat,
+                    "写一句 description，伙伴和自动化作者靠它知道字段是什么",
+                );
+            }
+        }
+    }
+}
+
+fn check_resource(resource: &Resource, at: &str, out: &mut Out) {
+    if blank(&resource.description) {
+        out.error(
+            format!("{at}.description"),
+            "写清楚为什么要用（装插件时给玩家看）",
+        );
+    }
+    let region = resource.kind == ResourceKind::ScreenRegion;
+    if region {
+        if resource.space.is_none() {
+            out.error(
+                format!("{at}.space"),
+                "屏幕区域要写 space（\"game\" 或 \"screen\"）",
+            );
+        }
+        match resource.rect {
+            None => out.error(format!("{at}.rect"), "屏幕区域要写 rect = [左, 上, 右, 下]"),
+            Some([l, t, r, b]) => {
+                let unit = |v: f64| (0.0..=1.0).contains(&v);
+                if !(unit(l) && unit(t) && unit(r) && unit(b)) || l >= r || t >= b {
+                    out.error(
+                        format!("{at}.rect"),
+                        "rect 是 [左, 上, 右, 下]，都在 0 到 1 之间，左 < 右、上 < 下",
+                    );
+                }
+            }
+        }
+        if let Some(game) = &resource.game {
+            if !valid_game_id(game) {
+                out.error(format!("{at}.game"), format!("“{game}” 不是游戏 id"));
+            }
+        }
+    } else if resource.game.is_some() || resource.space.is_some() || resource.rect.is_some() {
+        out.error(
+            at,
+            format!(
+                "game、space、rect 只给 screen_region（这一项是 {}）",
+                resource.kind.as_str()
+            ),
+        );
+    }
+    let shown = matches!(
+        resource.kind,
+        ResourceKind::Hotkey | ResourceKind::ScreenRegion
+    );
+    if shown && resource.label.as_deref().is_none_or(blank) {
+        out.warn(
+            format!("{at}.label"),
+            "热键和屏幕区域会显示在界面上，写一个 label",
+        );
+    }
+}
+
+/// 检查一组字段：插件的设置（`[[settings.fields]]`）和插件自带自动化的参数（`[[params]]`）共用。`at` 是这组字段在哪
+/// （`settings.fields`、`automations/<名字>.luau 的 params`）。
+pub fn check_fields(fields: &[FieldSpec], groups: &[FieldGroup], at: &str) -> Vec<Problem> {
+    let mut out = Out::default();
+    let mut ids = BTreeSet::new();
+    let by_id: BTreeMap<&str, &FieldSpec> = fields.iter().map(|f| (f.id.as_str(), f)).collect();
+    for (i, field) in fields.iter().enumerate() {
+        let fat = format!("{at}[{i}]");
+        if !valid_key(&field.id) {
+            out.error(format!("{fat}.id"), key_rule(&field.id));
+        }
+        if !ids.insert(field.id.as_str()) {
+            out.error(format!("{fat}.id"), format!("字段 {} 写了两次", field.id));
+        }
+        if blank(&field.label) {
+            out.error(format!("{fat}.label"), "要有给玩家看的短名");
+        }
+        if blank(&field.description) {
+            out.error(
+                format!("{fat}.description"),
+                "要写说明：管什么、调大调小会怎样（玩家和伙伴都读它）",
+            );
+        }
+        check_field_kind(field, &fat, &mut out);
+        check_tags(&field.tags, &format!("{fat}.tags"), &mut out);
+        if let Some(show) = &field.show_if {
+            match by_id.get(show.field.as_str()) {
+                None => out.error(
+                    format!("{fat}.show_if.field"),
+                    format!("字段 {} 不在这一组里", show.field),
+                ),
+                Some(_) if show.field == field.id => {
+                    out.error(format!("{fat}.show_if.field"), "不能看自己")
+                }
+                Some(target) => {
+                    if let Err(e) = value_fits(target, &show.equals) {
+                        out.error(format!("{fat}.show_if.equals"), e);
+                    }
+                }
+            }
+        }
+        if let Some(group) = &field.group {
+            if !groups.iter().any(|g| g.id == *group) {
+                out.error(format!("{fat}.group"), format!("分组 {group} 没有声明"));
+            }
+        }
+    }
+    out.problems
+}
+
+/// 一个字段最多几个关键词、每个最多几个字。
+pub const MAX_TAGS: usize = 16;
+pub const MAX_TAG_CHARS: usize = 16;
+
+fn check_tags(tags: &[String], at: &str, out: &mut Out) {
+    if tags.len() > MAX_TAGS {
+        out.error(at, format!("关键词最多 {MAX_TAGS} 个"));
+    }
+    let mut seen = BTreeSet::new();
+    for tag in tags {
+        if blank(tag) || chars(tag) > MAX_TAG_CHARS {
+            out.error(at, format!("关键词不能是空的，不超过 {MAX_TAG_CHARS} 个字"));
+        }
+        if !seen.insert(tag.as_str()) {
+            out.warn(at, format!("关键词 {tag} 写了两次"));
+        }
+    }
+}
+
+fn check_field_kind(field: &FieldSpec, at: &str, out: &mut Out) {
+    match field.kind {
+        FieldKind::Enum => {
+            if field.options.is_empty() {
+                out.error(format!("{at}.options"), "enum 要写 options");
+            }
+            let mut seen = BTreeSet::new();
+            for option in &field.options {
+                if blank(option) {
+                    out.error(format!("{at}.options"), "选项不能是空的");
+                }
+                if !seen.insert(option.as_str()) {
+                    out.error(format!("{at}.options"), format!("选项 {option} 写了两次"));
+                }
+            }
+        }
+        _ if !field.options.is_empty() => {
+            out.error(format!("{at}.options"), "options 只给 enum");
+        }
+        _ => {}
+    }
+    if field.kind != FieldKind::Number && (field.min.is_some() || field.max.is_some()) {
+        out.error(at, "min、max 只给 number");
+    }
+    if let (Some(min), Some(max)) = (field.min, field.max) {
+        if min > max {
+            out.error(at, "min 比 max 大");
+        }
+    }
+    if let Some(default) = &field.default {
+        if field.kind == FieldKind::Secret {
+            out.error(format!("{at}.default"), "secret 不能有默认值");
+        } else if let Err(e) = value_fits(field, default) {
+            out.error(format!("{at}.default"), e);
+        }
+    }
+}
+
+/// 一个值能不能放进这个字段（类型、选项、范围）。
+fn value_fits(field: &FieldSpec, value: &Value) -> Result<(), String> {
+    let ok = match field.kind {
+        FieldKind::String | FieldKind::Directory | FieldKind::File | FieldKind::Secret => {
+            value.is_string()
+        }
+        FieldKind::Boolean => value.is_boolean(),
+        FieldKind::Number => value.as_f64().is_some_and(|n| {
+            field.min.is_none_or(|min| n >= min) && field.max.is_none_or(|max| n <= max)
+        }),
+        FieldKind::Enum => value
+            .as_str()
+            .is_some_and(|v| field.options.iter().any(|o| o == v)),
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "值 {value} 放不进字段 {}（{}{}）",
+            field.id,
+            field.kind.as_str(),
+            match field.kind {
+                FieldKind::Enum => format!("，选项：{}", field.options.join(" / ")),
+                FieldKind::Number => match (field.min, field.max) {
+                    (None, None) => String::new(),
+                    (min, max) => format!(
+                        "，范围 {} 到 {}",
+                        min.map_or("-∞".into(), |m| m.to_string()),
+                        max.map_or("+∞".into(), |m| m.to_string())
+                    ),
+                },
+                _ => String::new(),
+            }
+        ))
+    }
+}

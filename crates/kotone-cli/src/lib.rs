@@ -16,7 +16,8 @@
 //! - `profile`：list / use / detect（游戏 profile 管理与前台匹配）
 //! - `log`：识别历史 list / clear（core history 模块的 CLI 出口）
 //! - `tools`：连接已运行桌面实例的本机工具服务（status / list / call / artifact get）
-//! - `plugin check`：插件作者发布前检查第三方插件（插件标准 0.1，docs/plugin-standard.md 第七节）
+//! - `plugin check`：插件作者发布前检查第三方插件（插件标准 0.1；0.1 标准见 git tag docs-before-reset 的 docs/plugin-standard.md）
+//! - `plugin validate`：照插件标准 0.2 静态检查一个插件文件夹（清单、Schema、命名空间，docs/plugin-standard.md）
 
 mod app;
 mod mcp;
@@ -170,7 +171,7 @@ enum Command {
         #[command(subcommand)]
         action: music::MusicCommand,
     },
-    /// 第三方插件（Kotone 插件标准 0.1）：check 发布前检查（连上、读清单、看工具和页面、试调观察项）
+    /// 插件：check 发布前检查第三方插件（标准 0.1：连上、读清单、看工具和页面、试调观察项）；validate 照标准 0.2 静态检查插件文件夹
     Plugin {
         #[command(subcommand)]
         action: plugin::PluginCommand,

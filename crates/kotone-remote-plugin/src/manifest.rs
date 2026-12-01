@@ -1,4 +1,4 @@
-//! Kotone 清单（插件标准 0.1，ADR 047 D3–D5；给插件作者看的写法在 `docs/plugin-standard.md`）：
+//! Kotone 清单（插件标准 0.1，ADR 047 D3–D5；0.1 标准见 git tag docs-before-reset 的 docs/plugin-standard.md）：
 //! 第三方插件说自己挂在哪个游戏上、会发哪些事件、怎么从只读工具里产生事件（观察项）、风险说明。
 //!
 //! - **从哪来**（[`merge`]）：服务器自己给的（MCP 资源 [`MANIFEST_URI`]）→ 没给时用 Kotone 带的预设

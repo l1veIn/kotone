@@ -1,0 +1,511 @@
+# Kotone 插件标准 0.2
+
+> 给第三方插件作者看。跟语言无关：任何能写 MCP 服务器的语言都能照着写。
+> 设计来源：[ADR 065](adr/065-plugin-standard-and-bridge.md)（标准和插件桥）、[066](adr/066-plugin-ui.md)（界面）、
+> [067](adr/067-plugin-automations-and-two-tiers.md)（自带的自动化）、[075](adr/075-world-state-and-edge-triggers.md)（状态表）。
+> 官方 Rust 实现在 `crates/kotone-plugin`。清单的 JSON Schema 在
+> [`crates/kotone-plugin/schema/plugin-manifest-0.2.schema.json`](../crates/kotone-plugin/schema/plugin-manifest-0.2.schema.json)。
+
+0.x 的标准允许不兼容。改标准时这一页、迁移说明和 `kotone-cli plugin validate` 一起改。
+0.1 → 0.2 的迁移说明是 `docs/plugin-standard-0.1-to-0.2.md`（ADR 065 第 5 期写）。
+
+**实现进度**：标为“第 N 期”的部分，Kotone 还没做完，格式可能在那一期微调。0.2.0 里清单、命名和 `plugin validate` 已经能用（ADR 065 第 1 期）。
+
+---
+
+## 1. 插件是什么
+
+- 一个插件 = 一个 MCP 服务器 + 一份清单 `plugin.toml`。
+- 插件能给 Kotone：工具、事件、状态、界面、技能、自带的自动化、入口方法。
+- 插件**不能直接**让伙伴（她）开口、弹卡片、按键。要碰到玩家，只有两个口子：
+  1. 插件自带的自动化（玩家能开关、能调参数，源码谁都能读）；
+  2. 入口回调（玩家或伙伴要“发到游戏聊天”时，Kotone 回调你登记的方法）。
+- 内置插件和第三方插件用同一套接口。插件代码看不出自己是哪一种。
+- 没有清单的普通 MCP 服务器也能接，但只给工具：没有事件、状态、界面、自动化。
+
+## 2. 文件夹和包
+
+```
+<id>/
+  plugin.toml                 清单（必须）
+  skills/<名字>/SKILL.md       技能（可选）
+  automations/<名字>.luau      自带的自动化（可选）
+  messages/<BCP47>.json        给玩家看的字（可选，例如 zh-CN.json、en.json）
+  app/                        MCP App 页面的源码（可选，怎么组织你自己定）
+  README.md
+```
+
+### 包的格式
+
+- 一个 zip。根目录直接放 `plugin.toml`（不要再套一层文件夹）。
+- 文件名建议 `<id>-<version>.zip`。
+- 同时发一个 `<文件名>.sha256`：一行，`<64 位小写十六进制>  <文件名>`（和 `sha256sum` 的输出一样）。
+- Kotone 0.2.0 只做：从文件夹或 zip 装、校验 sha256。
+- **签名**（0.2.0 不实现，只定格式）：照 MCPB 的做法，PKCS#7（CMS）分离签名附在 zip 末尾。字节级的格式等做签名那一期照 MCPB 当时的版本写进这里。
+- **吊销清单**（0.2.0 不实现，只定格式）：一个 JSON 文件，
+
+  ```json
+  {
+    "version": 1,
+    "updated": "2026-12-01T00:00:00Z",
+    "revoked": [
+      { "id": "some-plugin", "versions": "<0.3.1", "sha256": ["…"], "reason": "一句话：为什么吊销" }
+    ]
+  }
+  ```
+
+  `versions` 是 semver 版本要求（`*` = 全部）；`sha256` 可选，写了就只吊销这几个包。
+
+## 3. 清单 `plugin.toml`
+
+第三方 MCP 服务器也可以用资源 `kotone://manifest` 给出**同一份**清单（JSON，字段名一样）。
+
+**规矩**：
+
+- 字段名一律 snake_case。
+- **不认识的字段一律报错**（写错字段名不会被悄悄忽略）。标准加字段时 `manifest_version` 或 `bridge_api` 会升。
+- 给编辑器补全：在 `plugin.toml` 第一行写 `#:schema <Schema 文件的地址>`（Taplo / Even Better TOML 认这个）；JSON 清单可以在顶层写 `"$schema": "<地址>"`，Kotone 不读它。
+- Schema 只管结构。命名、引用、取值范围由 `kotone-cli plugin validate` 查。
+
+### 3.1 必填 6 项
+
+```toml
+manifest_version = 2          # 清单格式，现在是 2
+kotone = ">=0.2"              # 最低 Kotone 版本（semver 版本要求）
+bridge_api = 1                # 用到的插件桥级别，现在是 1
+id = "farm"                   # 插件 id，发布后不能改
+name = "农场"                  # 给玩家看的名字
+version = "0.2.0"             # 插件自己的版本（semver）
+```
+
+可选：`description = "一句话：能做什么"`（插件列表里显示）。
+
+**`kotone` 怎么比**：照 semver 的版本要求比，但**比较前去掉 Kotone 版本号的预发布部分**——`0.2.0-rc.17` 当 `0.2.0` 算，满足 `">=0.2"`。所以版本要求里不用写预发布号（写了 `plugin validate` 会提醒），也别写包含 0.1 的要求（0.1 的 Kotone 不认 0.2 的清单）。
+
+### 3.2 `[[tools]]` 工具
+
+```toml
+[[tools]]
+name = "farm.harvest_status"  # 全名：<id>.<名字>
+title = "看收成"               # 可选：界面上的短名
+description = "看每块地现在长到哪一步、什么时候能收"
+effect = "read"               # read | local | game | external
+visible_to = ["companion", "automation", "page"]
+input_schema = { type = "object", properties = { plot = { type = "integer", description = "第几块地" } } }
+```
+
+- MCP 服务器的 `tools/list` 用**同一个全名**提供这个工具。
+- `effect`（影响分级，和 Kotone 能力目录的四档同名）：
+  - `read` 只读；`local` 动本机（改设置、下载、开关程序）；`game` 动游戏（按键、操作游戏客户端）；`external` 对外（发到游戏聊天、联网发东西、花钱）。
+  - 写低了是你的责任：Kotone 按这一档决定要不要问玩家。
+- `visible_to`（谁看得到）：`companion` 伙伴、`automation` 自动化、`page` 你自己的页面、`external` 外部 Agent。空数组 = 谁都看不到（只给入口方法、观察项、`[settings.test]`、`cleanup` 用）。
+- `input_schema` 顶层是 `object`。不写 = 没有参数。
+- 页面只能调同一个插件、`visible_to` 里有 `page` 的工具。
+
+### 3.3 `[[events]]` 事件
+
+```toml
+[[events]]
+name = "farm.harvested"       # 全名：<id>.<名字>，名字只有一段 snake_case
+version = 1                   # 主版本，默认 1
+label = "收了一块地"            # 一句说明，不超过 64 个字
+needs = ["cloud"]             # 可选：要哪些数据开关开着才发
+schema = { type = "object", properties = { plot = { type = "integer", description = "第几块地" } }, required = ["plot"] }
+```
+
+- 只能发清单里登记过的事件。Kotone 按 `schema` 校验 `data`。
+- `data` 的字段用 camelCase，每个写 `description`。
+- **同一个主版本里只许加字段。** 删字段、改字段的意思要升 `version`。
+- 事件只进自动化（和外部 Agent，按权限）。伙伴不订阅事件。
+
+### 3.4 `[state]` 状态（ADR 075）
+
+```toml
+[state]
+schema = { type = "object", properties = { gold = { type = "integer", description = "身上的金币（枚）" } } }
+```
+
+- 声明你在地基**共享状态表**里那一份的样子。伙伴靠它知道有哪些字段，自动化能直接读、能写 `on.when` 条件。
+- 每个字段写 `description`，带单位。
+- 怎么写进去见 [5.1](#51-发事件更新状态)。
+
+**事件还是状态？** 一瞬间发生的事（收了一块地、阵亡了）发事件；“此刻长什么样”（金币、血量、阶段）写状态。不要把 1 秒一次的心跳当事件发。
+
+### 3.5 `[[methods]]` 入口方法
+
+```toml
+# 一段按键数据：Kotone 照着按，插件不参与
+[[methods]]
+name = "farm.chat_keys"
+entry = "game_chat.send"
+games = ["farmsim"]           # 可选：给哪些游戏；空 = 都行
+scene = "inGame"              # 可选：champSelect（选人阶段）| inGame（对局中）
+keys = { open = "Enter", send = "Enter", pre_open_ms = 50, pre_send_ms = 80, paste = false, channels = [{ id = "all", label = "所有人", prefix = "/all ", default = true }] }
+
+# 一个工具：Kotone 拿到输入锁以后回调它
+[[methods]]
+name = "farm.chat_client"
+entry = "game_chat.send"
+scene = "champSelect"
+tool = "farm.send_chat"
+```
+
+- `entry` 只有三个：`game_chat.send`（发到游戏聊天）、`game_chat.read`（读游戏聊天）、`game_voice.say`（说到游戏语音里）。
+- 内容是 `keys` 或 `tool`，**二选一**。`keys` 只给 `game_chat.send`；另外两个入口给 `tool`。
+- `keys` 的顺序（和 Kotone 的按键发法一样）：
+  1. 按 `open`（空字符串就不按，也不等）→ 等 `pre_open_ms`；
+  2. 逐字打；或者 `paste = true` 时：写进剪贴板 → 等 `pre_paste_ms` → 按 Ctrl+V（之后恢复玩家原来的剪贴板）；
+  3. 等 `pre_send_ms` → 按 `send`（空字符串就不按，也不等）。
+- 每个等待最多 2000 毫秒，三个加起来少于 3000 毫秒。`channels[].open` / `prefix` 覆盖这个频道的开框键 / 前缀。
+- 同一个入口有几个方法时：玩家给这个游戏选过的 > 专门插件 > 游戏库 > 内置默认。**选中的方法失败只回执，不换下一个重发。**
+- 工具类方法怎么被回调见 [6](#6-入口回调)。
+
+### 3.6 `[[resources]]` 共享资源
+
+```toml
+[[resources]]
+kind = "microphone"           # microphone | speaker | hotkey | screen_region
+id = "mic"
+description = "听你说要收哪块地"   # 为什么要用，装插件时给玩家看
+
+[[resources]]
+kind = "screen_region"        # 覆盖层的避让区（ADR 074）
+id = "minimap"
+label = "小地图"
+description = "弹幕和标注让开右下角的小地图"
+game = "farmsim"              # 可选
+space = "game"                # game（游戏窗口）| screen（显示器）
+rect = [0.82, 0.72, 1.0, 1.0] # [左, 上, 右, 下]，0 到 1
+```
+
+- 没声明的拿不到。地基统一协调（两个插件都要麦克风时谁先用、热键冲突……）。
+- `game`、`space`、`rect` 只给 `screen_region`。热键和屏幕区域写 `label`。
+
+### 3.7 `activation` 什么时候启动
+
+三种，选一种：
+
+```toml
+activation = "always"                     # 一直开着
+# activation = "on_demand"                # 第一次有人用它的工具时启动
+# activation = { on_game = ["farmsim"] }  # 这些游戏开了才启动，关了过一会儿停
+```
+
+- 也可以写成段：`[activation]` 下面写 `on_game = [...]`（或 `always = true`、`on_demand = true`），只能写一种。
+- 不写 = `"on_demand"`。
+- 自己发事件、写状态的插件一般要 `always` 或 `on_game`（`plugin validate` 会提醒）。
+- 要在游戏客户端阶段干活（选人、房间）的，用 `always`，自己看客户端在不在。
+
+### 3.8 `requires` / `uses` 依赖
+
+```toml
+requires = ["game-library"]   # 硬依赖：它们没装或没开，这个插件不启动
+uses = ["music"]              # 软依赖：有就用（例如听它的事件），没有也能跑
+```
+
+插件之间不直接调对方的工具，只通过总线上的事件、状态和入口打交道。
+
+### 3.9 界面：`[[pages]]`、`[[cards]]`、`[sidebar]`、`[settings]`（ADR 066）
+
+```toml
+[[pages]]                     # 整页（fullscreen）
+uri = "ui://farm/main"
+title = "农场"
+needs = ["cloud"]             # 可选：要哪些数据开关开着才显示
+
+[[cards]]                     # 卡片（inline，聊天里的小尺寸）
+uri = "ui://farm/cards/harvest"
+title = "这次收成"
+description = "收完一轮以后出现"
+
+[sidebar]                     # 侧栏底部的小页面（同一时间只给一个插件）
+uri = "ui://farm/mini"
+```
+
+- 每个页面都是一个 MCP App 资源（HTML），由你的服务器提供。同一个资源可以既是整页也是卡片。
+- 卡片发出去时必带一句 `summary`。悬浮窗和游戏里只显示这句话，不放页面。
+- 页面要连外网，在资源的 `csp.connectDomains` 里声明。
+- 页面拿到的宿主信息（`hostContext`：主题、语言、显示尺寸、CSS 变量）照 MCP Apps 原样。
+
+#### `[settings]` 设置
+
+```toml
+[settings]
+version = 1                   # 设置格式的版本，改了字段意思就升
+
+[[settings.groups]]
+id = "account"
+label = "账号"
+
+[[settings.fields]]
+id = "region"                 # 短名，不要写插件 id；配置目录里的键是 plugin.<id>.region
+type = "enum"                 # string | number | boolean | enum | secret | directory | file
+label = "服务器"
+description = "农场所在的服务器，用来查收成"   # 必填：给玩家和伙伴读
+options = ["east", "west"]    # 只给 enum
+default = "east"
+
+[[settings.fields]]
+id = "token"
+type = "secret"               # 存进凭据库，表单里遮住，不能有默认值
+label = "登录信息"
+description = "云端存档的登录令牌"
+group = "account"
+show_if = { field = "region", equals = "east" }   # 按条件显示
+
+[[settings.fields]]
+id = "remind_minutes"
+type = "number"
+label = "提前几分钟提醒"
+description = "调大了提醒得早，调小了可能来不及"
+default = 5
+min = 0                       # min / max 只给 number
+max = 60
+common = false                # 可选，默认 true：false 的收进“更多”，搜索和伙伴照样找得到
+tags = ["提醒", "收菜"]         # 可选：关键词，帮伙伴和搜索按口语找到这一项（最多 16 个，每个不超过 16 个字）
+
+[settings.test]
+tool = "farm.harvest_status"  # 可选：保存前调一下，看设置能不能用（最好是只读工具）
+```
+
+- Kotone 画表单，存进 `plugins.<id>.settings`（`secret` 进凭据库），改了以后通知你（`settings_changed`）。
+- 字段的样子和自带自动化的 `[[params]]` **完全一样**，都进 Kotone 的统一配置目录（ADR 073）：伙伴能搜到、能代玩家改（改了带“撤销”）。所以 `description` 要写清楚“管什么、调大调小会怎样”。
+- 这一节定的是**标准这一侧**的字段形状。Kotone 那边只有一份字段定义（配置目录的 `FieldSpec`，在 `kotone-core` 里）；标准这份和它同形状，宿主一对一转换：`id` → 键 `plugin.<id>.<短名>`（自动化参数是 `automation.<自动化 id>.<短名>`），`type` → 种类，`label`、`description`、`options`、`default`、`required`、`min`、`max`、`common`、`tags` 原样，`show_if`、`group` 是表单排版。
+- `default` 的类型要和 `type` 对上；`enum` 的默认值要在 `options` 里。
+- 设置格式升版本时，Kotone 启动你之前先调你的 `migrate`（第 2 期定接口）。
+
+### 3.10 `[[sources]]`、`[[notices]]` 数据开关和许可
+
+```toml
+[[sources]]
+id = "cloud"
+name = "读云端存档"
+description = "从游戏的云端存档读收成"
+enabled_by_default = false    # 默认 true
+risk = "用的是游戏没公开的接口，可能违反服务条款"   # 空 = 没有风险说明
+
+[[notices]]
+id = "icons"
+title = "作物图标"
+body = "作物图标来自某个开源图标库，按 CC BY 4.0 使用"
+links = ["https://example.com/icons"]   # 完整的 https:// 地址
+```
+
+- 每个数据开关是玩家能关的一个“事实开关”。风险说明和许可都放进插件的“风险和许可”弹窗。
+- 事件、页面的 `needs` 指向这里的 id。
+
+### 3.11 `[declares]` 进程层面的事
+
+```toml
+[declares]
+network = ["api.farmsim.example.com"]       # 会连的网站（域名，不带 https://）
+files = ["%APPDATA%/FarmSim/config.ini"]    # 数据目录以外会读写的文件
+spawn = ["farmsim-helper.exe"]              # 会起的程序
+external_writes = ["在 config.ini 里加一行 bind"]   # 往 Kotone 以外写的东西
+cleanup = "farm.cleanup"                    # 写了 external_writes 就必须给：卸载时调的工具
+```
+
+只作公开说明。装插件时写明“这些 Kotone 管不住”。
+
+### 3.12 `[i18n]` 国际化
+
+```toml
+[i18n]
+default = "zh-CN"             # 清单里写的字就是这个语言
+```
+
+- 给玩家看的字放 `messages/<BCP47>.json`（“键 → 字”的 JSON 对象）。
+- 回退顺序：`zh-CN → zh → 清单默认`。
+- Kotone 显示第三方插件的文字时会标出来源。
+
+### 3.13 `redact` 要脱敏的字段
+
+```toml
+redact = ["token", "save_key"]
+```
+
+- 导出诊断包、写日志时，JSON 里任何一层叫这些名字的键（设置、工具参数和结果、事件数据）换成 `***`。
+- `secret` 类型的设置不用写，自动脱敏。凭据（`secret.get` / `secret.set`）永远不进日志和诊断。
+
+**热词**：0.2 清单里还没有热词段。热词随第 4 步插件重做加进清单（0.x 可以不兼容），到时这一页一起改。
+
+### 3.14 `[[watches]]` 观察项
+
+没有事件推送能力的服务器，可以让桥替它定时调只读工具，结果变了就发事件：
+
+```toml
+[[watches]]
+event = "farm.ripe"           # 发哪个事件（[[events]] 里的）
+tool = "farm.harvest_status"  # 调哪个工具（[[tools]] 里的，必须 effect = "read"）
+arguments = { plot = 1 }      # 可选
+every_seconds = 30            # 默认 60；实际不低于 Kotone 的下限
+compare = "changed"           # changed | new
+field = "status"              # changed：取结果 structuredContent 里的哪个字段（点分隔路径）
+to = ["ripe"]                 # changed：只在变成这些值之一时发；空 = 不限
+# list = "items"              # new：数组在结果里的哪个字段；不写 = 结果本身
+# id = "id"                   # new：元素里当 id 的字段
+```
+
+- 每个事件最多一个观察项。第一次只记底，不发。
+- `changed` 发的事件里总带 `from`、`to` 两个字段（之前的值、现在的值），写进事件的 `schema`（没写 `plugin validate` 会提醒）。
+- 观察项的结果以后也会写进你的状态表命名空间（ADR 075 第 2 期）。
+
+## 4. 命名
+
+- **插件 id**：小写字母、数字、连字符（`-`），1 到 32 个字，不以连字符开头或结尾。**发布后不能改**。
+- **工具、事件、方法**：全名 `<id>.<名字>`。名字是 snake_case（小写字母开头，小写字母、数字、下划线）；工具和方法可以有几段（`farm.match.summary`），事件只有一段。全名不超过 64 个字。
+- **页面、卡片、侧栏**：`ui://<id>/<路径>`，路径用小写字母、数字、`-`、`_`、`/`。
+- **设置字段、自动化参数、数据开关、资源、许可说明、频道、分组**：短名（小写字母开头，小写字母、数字、`-`、`_`，不超过 32 个字，不许有点）。全名由 Kotone 拼，天然在你的命名空间里：设置在配置目录里的键是 `plugin.<id>.<短名>`，自动化参数是 `automation.<自动化 id>.<短名>`。
+- **保留**：
+  - `kotone.*` 和 `ui://kotone/` 是 Kotone 自己的。
+  - Kotone 自己用的名字不能当插件 id：能力目录的前缀（`game`、`state`、`config`、`output`、`overlay`、`input`、`screen`、`secret`、`source`、`skill`、`automation`、`plugin`……，完整的表在 `kotone_plugin::naming::RESERVED_IDS`）。Kotone 装插件时还会拿它真正的能力目录再查一遍。
+  - 内置插件的 id 第三方不能用：`game-library`、`voice-input`、`game-voice`、`music`、`genshin`、`interpreter`、`cs2`、`lol`。
+- 桥负责检查：名字不在自己命名空间里的工具、事件、状态写入，一律拒绝。
+
+## 5. 插件桥给插件的东西
+
+线上格式（JSON-RPC 的方法名和参数）在 ADR 065 第 2 期 SDK 做好时补进这一节。下面是每样东西的意思和规矩。
+
+| 类 | 桥提供 | 规矩 |
+|---|---|---|
+| 1 | 发事件、更新状态 | 只能发清单里登记过的事件（按 Schema 校验）；状态只能写自己的命名空间（见 5.1） |
+| 1 | 读“听和看” | `listen_app`（录某个程序的声音，一句一句给文字）、`screen.ocr`、本地 OCR。都按权限表的“只读”查；插件关着就停 |
+| 2 | 注册方法 | 清单 `[[methods]]`，见 [6](#6-入口回调) |
+| 3 | 共享资源 | 清单 `[[resources]]`；没声明的拿不到 |
+| 服务 | 凭据 | `secret.get` / `secret.set`：只能读写自己那份（Windows 凭据管理器，条目名 `<id>:<名字>`），永远不进日志和诊断 |
+| 服务 | 数据目录 | 宿主分配 `<KOTONE_HOME>/plugins/<id>/{data,cache,logs}`，经环境变量告诉你 |
+| 服务 | 下载 | 和 Kotone 的模型下载共用一个队列 |
+| 服务 | 网页登录小窗 | 打开 / 是否开着 / 读这个窗口的 Cookie / 关闭（扫码登录用） |
+| 服务 | 用当前角色的声音合成 | 返回 PCM。**只在入口回调里能用**（`game_voice.say` 的方法），其余时候拒绝 |
+| 服务 | 伙伴在不在出声 | 一个状态（例如放音乐的插件靠它压低音量） |
+| 服务 | 数据源状态 | `source.status(源, 可用 \| 不可用, 原因)`：进 Kotone 的“现在的状态”（`kotone.state`），伙伴和自动化都读得到，免得伙伴编数据 |
+
+**桥不提供的**：直接让伙伴开口、弹卡片、按键；调别的插件的工具；冒充“玩家点了”（页面上的点击由宿主记，ADR 066）；提权。
+
+### 5.1 发事件、更新状态
+
+- **发事件**：给登记过的事件名和 `data`。Kotone 按清单的 `schema` 校验，不合格的拒绝。
+- **`state.put(value)`**：用 `value`（一个 JSON 对象）**整块覆盖**你命名空间里的状态。适合 1 秒拉一次全量数据的插件。
+- **`state.patch(partial)`**：把 `partial`（一个 JSON 对象）**合并**进现在的状态。合并照 JSON Merge Patch（RFC 7386）：对象逐层合并，值是 `null` 的键删掉。适合收到变化才推的插件。
+- 两个都**只能写自己的命名空间** `<id>`。写 `kotone` 或别的插件的会被拒绝。
+- **不上事件总线**：写状态不会产生事件，不吵别人。要“条件刚成立时触发一次”，让自动化用 `on.when`。
+- **插件停了、崩了、出错了，或者你报了数据源不可用，宿主立刻清空你的命名空间**。不用发心跳保活，也不会留下“游戏关了还显示活着”的旧状态。
+- 上限：每个命名空间的快照大小、每秒写几次，由 ADR 075 实现时定（暂定 256 KB、每秒 10 次；超频只留最新一帧）。只放结构化 JSON，不放图片、音频。
+- 状态的样子要和清单 `[state]` 的 Schema 对上。
+- 由 ADR 075 实现（第 3 步第 5 期）。
+
+## 6. 入口回调
+
+- 你在清单 `[[methods]]` 登记方法。
+- 按键数据：Kotone 照着按，不回调你。
+- 工具类方法：Kotone 拿到**输入锁**以后回调你登记的工具。**这一次调用期间**，桥把这几个原语借给你：按键、打字、等待、检查前台（`input.*`）。只有同一次调用的令牌有效，调用结束就失效。
+- 持锁**硬上限 3 秒**。到时 Kotone 强制收回锁、松开按着的键，这次算失败，回执写“插件方法超时”。
+- 失败只回执，Kotone 不自动换下一个方法重发。
+- 用当前角色的声音合成只在 `game_voice.say` 的回调里能用。
+
+## 7. MCP 自带的几样
+
+| MCP 的 | Kotone 怎么处理 |
+|---|---|
+| `elicitation/create` | 映射到“问玩家”（`ask_player`），走第三方输出的第一档授权。表单里不许要密码和 Key（要凭据用 `[settings]` 的 `secret`） |
+| `sampling/createMessage` | 不声明。插件要叫伙伴，只能经自带的自动化 `ask()`（第二档，默认关，会花钱） |
+| MCP Apps 的 `ui/message`、`ui/update-model-context` | 第一版不支持 |
+| `ui/open-link` | 打开系统浏览器前先问玩家 |
+| `roots` | 不声明 |
+| `notifications/message`（日志） | 收进你自己的 `logs/` |
+
+## 8. 技能
+
+- 放 `skills/<名字>/SKILL.md`，格式照 [Agent Skills](https://agentskills.io)：开头一段 frontmatter，
+
+  ```markdown
+  ---
+  name: farm-basics
+  description: 玩家问农场收成、什么时候能收菜时先读这个。
+  ---
+  ```
+
+- `name` 和文件夹同名（小写字母、数字、连字符）。`description` 写“什么时候该读它”。
+- 技能平时不在伙伴的上下文里。系统提示只列名字和一句说明，她需要时再读全文。
+- 第三方插件带的技能，装插件时会在授权弹窗里写清楚。
+
+## 9. 自带的自动化（ADR 067）
+
+每条一个文件 `automations/<名字>.luau`，开头一段说明，**说明的内容是 TOML**（一行一个键）：
+
+```lua
+--[[kotone
+id = "ripe-reminder"            # 和文件名同名
+name = "地熟了提醒"
+description = "有地可以收了，说一句。"
+on = { event = ["farm.ripe"] }  # 触发：on.event / on.when（状态边沿，ADR 075）/ schedule / hotkey
+default_enabled = true
+
+[[params]]                      # 参数：和 [[settings.fields]] 同一个样子
+id = "how"
+type = "enum"
+label = "怎么提醒"
+description = "说出来，还是只弹一行字"
+options = ["say", "line"]
+default = "say"
+]]
+if args.how == "say" then
+  say{ text = "地熟了，可以收了", urgency = 1, expires = 30 }
+else
+  line{ text = "地熟了" }
+end
+```
+
+- 说明以单独一行的 `--[[kotone` 开头、单独一行的 `]]` 收尾。
+- 玩家装上插件后，每条自动化是一个**实例**：记参数、开关，源码运行时从插件取。插件升级，源码跟着变；参数按名字迁移。玩家或伙伴一改源码，就复制成一条普通自动化，不再跟着插件升级。
+- **第三方插件的输出分两档**：
+  - 第一档（装插件时一起允许）：说一句、弹幕、卡片 / 一行字、问玩家、屏幕标注（有面积 / 数量 / 频率上限）。
+  - 第二档（默认关，玩家单独打开）：发到游戏聊天、说到游戏语音里、叫伙伴（会花钱，每个插件每天有上限，默认 20 次）。
+- 自动化里调 `tool("…")`：只读的直接允许；动本机、动游戏、对外的，装插件时一条条列给玩家确认。
+- 所有插件说话都排 Kotone 的同一个说话队列（`urgency` 管先后和打断，`expires` 过时就改弹幕）。
+
+## 10. 生命周期
+
+- **启动时机**：见 [3.7](#37-activation-什么时候启动)。游戏库插件本身是“一直开着”。
+- **六种状态**（宿主维护，显示在插件页）：未启动 / 启动中 / 运行中 / 重试中 / 出错 / 已停止。
+- **崩了**：按 1、5、30 秒退避重启；10 分钟内崩 3 次就标“出错”并停下，等玩家手动重启。插件不在线时，它的工具立刻返回“插件没在运行”。
+- **数据源暂时不可用**：用 `source.status` 报（见 5）。
+- **关闭**：先收回输入，等 3 秒，再强杀。
+- **权限**：插件进程一律降到普通权限启动，标准里没有提权的口子。Kotone 以管理员运行时也一样。
+- 子进程只拿到白名单里的环境变量（数据目录等由宿主给）。
+
+## 11. 时限和频率
+
+| 什么 | 上限 |
+|---|---|
+| 入口回调持锁 | 3 秒，硬上限 |
+| 工具调用 | 默认 10 秒；插件报进度可以延长，总上限 60 秒；超时转成后台的事 |
+| 发事件、更新卡片 | 每个插件每秒 20 条 |
+| 写状态 | 见 5.1 |
+| 观察项间隔 | 不低于 Kotone 的下限 |
+
+## 12. 日志和诊断
+
+- 宿主收集你的 stderr 和 MCP 日志，写进 `logs/`（按大小轮转，默认只记 warn 以上）。
+- 导出诊断包时，凭据和清单 `redact` 里声明的字段（见 3.13）统一换成 `***`。
+
+## 13. 检查：`kotone-cli plugin validate`
+
+```
+kotone-cli plugin validate <插件文件夹 | plugin.toml | 清单.json> [--json] [--strict] [--builtin]
+```
+
+- 静态检查，不连你的服务器、不跑代码：
+  - 清单：读得进来、命名空间、引用（`needs`、方法 / 观察项 / 设置测试 / `cleanup` 指向的工具）、取值范围、二选一 / 三选一；
+  - 清单里的 JSON Schema（工具参数、事件、状态）是合法的 Schema；
+  - `skills/<名字>/SKILL.md`、`automations/*.luau`、`messages/*.json` 的基本格式。
+- 三级：✓ 没问题；! 提醒（Kotone 照样能用）；✗ 要先改。
+- 退出码：有 ✗ 是 1；只有 ! 是 0（`--strict` 时是 1）；路径不对是 2。
+- `--builtin` 只给 Kotone 自己带的内置插件用（可以用内置插件的 id）。
+- 0.1 的清单（没有 `manifest_version`）会报 ✗，提示升级到 0.2。
+
+## 14. 0.1 的插件
+
+- 0.1 清单的插件：工具照常能用，事件和观察项不加载，插件页写“这个插件要升级到新标准”（ADR 065 第 5 期）。
+- 0.1 的观察项搬到 0.2 清单的 `[[watches]]`；字段名改成 snake_case（`everySeconds` → `every_seconds`），`tool`、`event` 写全名。
+- 详细的迁移说明见 `docs/plugin-standard-0.1-to-0.2.md`（第 5 期写）。

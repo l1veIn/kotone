@@ -61,6 +61,7 @@ default = "艾欧尼亚"
 id = "cookie"
 type = "secret"          # 存进凭据库，表单里遮住
 label = "登录信息"
+description = "网易云扫码登录后的登录信息，用来放你的歌单和每日推荐"
 
 [settings.test]
 tool = "music.login_status"   # 保存前调一下，看能不能用

@@ -1,0 +1,776 @@
+//! 清单 0.2 的正反例（ADR 065 第 1 期）：完整的样例清单每一段都过；每一段至少有一个被拒绝的写法。
+
+use std::path::{Path, PathBuf};
+
+use kotone_plugin::{Manifest, Problem, ReadError, Rules, Severity, Start};
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/farm/plugin.toml")
+}
+
+fn full_text() -> String {
+    std::fs::read_to_string(fixture()).unwrap()
+}
+
+const BASE: &str = r#"
+manifest_version = 2
+kotone = ">=0.2"
+bridge_api = 1
+id = "farm"
+name = "农场"
+version = "0.2.0"
+"#;
+
+const TOOL: &str = r#"
+[[tools]]
+name = "farm.status"
+description = "看收成"
+effect = "read"
+visible_to = ["companion"]
+"#;
+
+const EVENT: &str = r#"
+[[events]]
+name = "farm.ripe"
+label = "地熟了"
+schema = { type = "object", properties = { from = { type = "string", description = "之前的状态" }, to = { type = "string", description = "现在的状态" } } }
+"#;
+
+fn parse(text: &str) -> Manifest {
+    Manifest::from_toml(text).unwrap_or_else(|e| panic!("{e}\n---\n{text}"))
+}
+
+/// 读得进来，检查出错误；错误的位置以 `at` 开头。
+fn rejects(text: &str, at: &str) {
+    let manifest = parse(text);
+    let problems = manifest.validate(&Rules::default());
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.severity == Severity::Error && p.at.starts_with(at)),
+        "应该在 {at} 报错，实际：{problems:#?}\n---\n{text}"
+    );
+}
+
+/// 读不进来（格式错），错误里提到 `hint`。
+fn unreadable(text: &str, hint: &str) {
+    match Manifest::from_toml(text) {
+        Err(ReadError::Format(e)) => assert!(e.contains(hint), "{e}\n---\n{text}"),
+        other => panic!("应该读不进来（提到 {hint}），实际：{other:?}\n---\n{text}"),
+    }
+}
+
+fn with(extra: &str) -> String {
+    format!("{BASE}{extra}")
+}
+
+fn replace(from: &str, to: &str) -> String {
+    assert!(BASE.contains(from));
+    BASE.replace(from, to)
+}
+
+#[test]
+fn the_full_sample_has_no_problems() {
+    let manifest = parse(&full_text());
+    let problems = manifest.validate(&Rules::default());
+    assert!(problems.is_empty(), "{problems:#?}");
+    assert_eq!(manifest.id, "farm");
+    assert_eq!(manifest.tools.len(), 3);
+    assert_eq!(
+        manifest.start(),
+        Some(Start::OnGame(vec!["farmsim".into()]))
+    );
+    assert_eq!(manifest.settings.as_ref().unwrap().fields.len(), 3);
+}
+
+#[test]
+fn the_minimal_manifest_has_only_the_six_required_fields() {
+    let manifest = parse(BASE);
+    assert!(manifest.validate(&Rules::default()).is_empty());
+    assert_eq!(
+        manifest.start(),
+        Some(Start::OnDemand),
+        "不写 [activation] = 用到才启动"
+    );
+    for field in [
+        "manifest_version",
+        "kotone",
+        "bridge_api",
+        "id",
+        "name",
+        "version",
+    ] {
+        let text: String = BASE
+            .lines()
+            .filter(|l| !l.starts_with(&format!("{field} =")))
+            .collect::<Vec<_>>()
+            .join("\n");
+        match Manifest::from_toml(&text) {
+            Err(ReadError::Legacy) => assert_eq!(field, "manifest_version"),
+            Err(ReadError::Format(e)) => assert!(e.contains(field), "{e}"),
+            other => panic!("少了 {field} 应该读不进来：{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn toml_and_json_read_into_the_same_type() {
+    let from_toml = parse(&full_text());
+    let json = from_toml.to_json();
+    let from_json = Manifest::from_json(&json).unwrap();
+    assert_eq!(from_toml, from_json);
+    assert!(Manifest::from_json("[1]").is_err());
+    // 顶层的 $schema 给编辑器用，读得进来
+    let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    value["$schema"] = serde_json::json!(kotone_plugin::SCHEMA_ID);
+    let with_schema = Manifest::from_json(&value.to_string()).unwrap();
+    assert_eq!(
+        with_schema.schema.as_deref(),
+        Some(kotone_plugin::SCHEMA_ID)
+    );
+    assert!(with_schema.validate(&Rules::default()).is_empty());
+    assert!(matches!(
+        Manifest::from_json(r#"{"standard": "0.1", "events": []}"#),
+        Err(ReadError::Legacy)
+    ));
+}
+
+#[test]
+fn old_manifests_are_told_to_upgrade() {
+    // Kotone 0.1 内置插件的 plugin.toml（没有 manifest_version）
+    let old = "id = \"farm\"\nname = \"农场\"\ndescription = \"x\"\n[[pushes]]\nid = \"a\"\n";
+    let err = Manifest::from_toml(old).unwrap_err();
+    assert_eq!(err, ReadError::Legacy);
+    assert!(err.to_string().contains("0.2"));
+    assert!(matches!(
+        Manifest::from_toml(&replace("manifest_version = 2", "manifest_version = 1")),
+        Err(ReadError::Version(v)) if v == "1"
+    ));
+    assert!(matches!(
+        Manifest::from_toml(&replace("manifest_version = 2", "manifest_version = \"2\"")),
+        Err(ReadError::Version(_))
+    ));
+}
+
+#[test]
+fn top_level_rejections() {
+    unreadable(&with("colour = \"red\"\n"), "colour");
+    rejects(&replace("id = \"farm\"", "id = \"Farm\""), "id");
+    rejects(&replace("id = \"farm\"", "id = \"kotone\""), "id");
+    rejects(&replace("id = \"farm\"", "id = \"game\""), "id");
+    rejects(&replace("bridge_api = 1", "bridge_api = 2"), "bridge_api");
+    rejects(&replace("bridge_api = 1", "bridge_api = 0"), "bridge_api");
+    rejects(
+        &replace("version = \"0.2.0\"", "version = \"1\""),
+        "version",
+    );
+    rejects(
+        &replace("kotone = \">=0.2\"", "kotone = \"latest\""),
+        "kotone",
+    );
+    rejects(&replace("name = \"农场\"", "name = \"  \""), "name");
+}
+
+#[test]
+fn built_in_ids_are_only_for_built_in_plugins() {
+    let text = replace("id = \"farm\"", "id = \"lol\"");
+    let manifest = parse(&text);
+    assert!(manifest
+        .validate(&Rules::default())
+        .iter()
+        .any(|p| p.at == "id" && p.is_error()));
+    assert!(manifest.validate(&Rules { builtin: true }).is_empty());
+}
+
+#[test]
+fn tools_rejections() {
+    rejects(
+        &with(&TOOL.replace("farm.status", "status")),
+        "tools[0].name",
+    );
+    rejects(
+        &with(&TOOL.replace("farm.status", "kotone.status")),
+        "tools[0].name",
+    );
+    rejects(
+        &with(&TOOL.replace("farm.status", "farm.Status")),
+        "tools[0].name",
+    );
+    rejects(&with(&format!("{TOOL}{TOOL}")), "tools[1].name");
+    rejects(
+        &with(&TOOL.replace("description = \"看收成\"", "description = \"\"")),
+        "tools[0].description",
+    );
+    rejects(
+        &with(&format!("{TOOL}input_schema = {{ type = \"array\" }}\n")),
+        "tools[0].input_schema",
+    );
+    rejects(
+        &with(&format!("{TOOL}input_schema = {{ type = \"object\", properties = {{ a = {{ type = \"text\" }} }} }}\n")),
+        "tools[0].input_schema",
+    );
+    unreadable(
+        &with(&TOOL.replace("\"read\"", "\"dangerous\"")),
+        "dangerous",
+    );
+    unreadable(&with(&TOOL.replace("[\"companion\"]", "[\"she\"]")), "she");
+    unreadable(
+        &with(&TOOL.replace("visible_to = [\"companion\"]\n", "")),
+        "visible_to",
+    );
+    unreadable(&with(&format!("{TOOL}side_effects = []\n")), "side_effects");
+}
+
+#[test]
+fn effect_and_audience_use_the_catalog_words() {
+    let text = with(&TOOL.replace(
+        "visible_to = [\"companion\"]",
+        "visible_to = [\"companion\", \"automation\", \"page\", \"external\"]",
+    ));
+    for effect in ["read", "local", "game", "external"] {
+        let manifest = parse(&text.replace("effect = \"read\"", &format!("effect = \"{effect}\"")));
+        assert_eq!(manifest.tools[0].effect.as_str(), effect);
+    }
+    let manifest = parse(&text);
+    let words: Vec<&str> = manifest.tools[0]
+        .visible_to
+        .iter()
+        .map(|a| a.as_str())
+        .collect();
+    assert_eq!(words, ["companion", "automation", "page", "external"]);
+}
+
+#[test]
+fn events_rejections() {
+    rejects(
+        &with(&EVENT.replace("farm.ripe", "farm.a.ripe")),
+        "events[0].name",
+    );
+    rejects(&with(&EVENT.replace("farm.ripe", "ripe")), "events[0].name");
+    rejects(
+        &with(&EVENT.replace("label = \"地熟了\"", "label = \"\"")),
+        "events[0].label",
+    );
+    rejects(&with(&format!("{EVENT}version = 0\n")), "events[0].version");
+    rejects(
+        &with(&format!("{EVENT}needs = [\"cloud\"]\n")),
+        "events[0].needs",
+    );
+    rejects(
+        &with(&EVENT.replace(
+            "type = \"object\", properties",
+            "type = \"array\", properties",
+        )),
+        "events[0].schema",
+    );
+    rejects(
+        &with(&EVENT.replace("type = \"string\"", "type = \"str\"")),
+        "events[0].schema",
+    );
+    rejects(&with(&format!("{EVENT}{EVENT}")), "events[1].name");
+    unreadable(&with(&EVENT.replace("schema = ", "data = ")), "data");
+}
+
+#[test]
+fn state_rejections() {
+    rejects(
+        &with("[state]\nschema = { type = \"array\" }\n"),
+        "state.schema",
+    );
+    rejects(
+        &with("[state]\nschema = { type = \"object\", required = \"gold\" }\n"),
+        "state.schema",
+    );
+    unreadable(&with("[state]\ntype = \"object\"\n"), "type");
+    // 合法的状态 Schema 没有错
+    let ok = parse(&with(
+        "[activation]\nalways = true\n[state]\nschema = { type = \"object\", properties = { gold = { type = \"integer\", description = \"金币\" } } }\n",
+    ));
+    assert!(ok.validate(&Rules::default()).is_empty());
+}
+
+const SEND_TOOL: &str = r#"
+[[tools]]
+name = "farm.send"
+description = "发聊天"
+effect = "external"
+visible_to = []
+"#;
+
+#[test]
+fn methods_rejections() {
+    let keys = "keys = { open = \"Enter\", send = \"Enter\" }";
+    let method = |entry: &str, body: &str| {
+        // 只有用到工具的方法才带上那个工具（没人用、谁都看不到的工具会被提醒）
+        let tool = if body.contains("tool =") {
+            SEND_TOOL
+        } else {
+            ""
+        };
+        format!("{tool}\n[[methods]]\nname = \"farm.chat\"\nentry = \"{entry}\"\n{body}\n")
+    };
+    // 正例：按键给 game_chat.send，工具给三个入口都行
+    for text in [
+        with(&method("game_chat.send", keys)),
+        with(&method("game_chat.send", "tool = \"farm.send\"")),
+        with(&method("game_chat.read", "tool = \"farm.send\"")),
+        with(&method("game_voice.say", "tool = \"farm.send\"")),
+    ] {
+        assert!(
+            parse(&text).validate(&Rules::default()).is_empty(),
+            "{text}"
+        );
+    }
+    rejects(
+        &with(&method(
+            "game_chat.send",
+            &format!("{keys}\ntool = \"farm.send\""),
+        )),
+        "methods[0]",
+    );
+    rejects(&with(&method("game_chat.send", "")), "methods[0]");
+    rejects(&with(&method("game_voice.say", keys)), "methods[0].keys");
+    rejects(&with(&method("game_chat.read", keys)), "methods[0].keys");
+    rejects(
+        &with(&method("game_chat.send", "tool = \"farm.nope\"")),
+        "methods[0].tool",
+    );
+    rejects(
+        &with(&method(
+            "game_chat.send",
+            "keys = { open = \"Enter\", send = \"Enter\", pre_open_ms = 1500, pre_send_ms = 1500 }",
+        )),
+        "methods[0].keys",
+    );
+    rejects(
+        &with(&method(
+            "game_chat.send",
+            "keys = { open = \"\", send = \"\" }",
+        )),
+        "methods[0].keys",
+    );
+    rejects(
+        &with(&method(
+            "game_chat.send",
+            "keys = { open = \"Enter\", send = \"Enter\", channels = [{ id = \"a\", label = \"A\", default = true }, { id = \"b\", label = \"B\", default = true }] }",
+        )),
+        "methods[0].keys.channels",
+    );
+    rejects(
+        &with(&method(
+            "game_chat.send",
+            &format!("{keys}\ngames = [\"Farm Sim\"]"),
+        )),
+        "methods[0].games",
+    );
+    rejects(
+        &with(&method("game_chat.send", keys).replace("farm.chat", "chat")),
+        "methods[0].name",
+    );
+    unreadable(&with(&method("game_chat.write", keys)), "game_chat.write");
+    unreadable(
+        &with(&method(
+            "game_chat.send",
+            &format!("{keys}\nscene = \"lobby\""),
+        )),
+        "lobby",
+    );
+}
+
+#[test]
+fn resources_rejections() {
+    let region = "[[resources]]\nkind = \"screen_region\"\nid = \"minimap\"\nlabel = \"小地图\"\ndescription = \"让开小地图\"\nspace = \"game\"\n";
+    assert!(
+        parse(&with(&format!("{region}rect = [0.8, 0.7, 1.0, 1.0]\n")))
+            .validate(&Rules::default())
+            .is_empty()
+    );
+    rejects(&with(region), "resources[0].rect");
+    rejects(
+        &with(&format!("{region}rect = [0.8, 0.7, 1.2, 1.0]\n")),
+        "resources[0].rect",
+    );
+    rejects(
+        &with(&format!("{region}rect = [0.9, 0.7, 0.8, 1.0]\n")),
+        "resources[0].rect",
+    );
+    rejects(
+        &with("[[resources]]\nkind = \"microphone\"\nid = \"mic\"\ndescription = \"听\"\nrect = [0, 0, 1, 1]\n"),
+        "resources[0]",
+    );
+    rejects(
+        &with("[[resources]]\nkind = \"microphone\"\nid = \"Mic\"\ndescription = \"听\"\n"),
+        "resources[0].id",
+    );
+    rejects(
+        &with("[[resources]]\nkind = \"speaker\"\nid = \"out\"\ndescription = \"\"\n"),
+        "resources[0].description",
+    );
+    unreadable(
+        &with("[[resources]]\nkind = \"camera\"\nid = \"cam\"\ndescription = \"看\"\n"),
+        "camera",
+    );
+    unreadable(&with(&format!("{region}rect = [0.8, 0.7, 1.0]\n")), "rect");
+}
+
+#[test]
+fn activation_rejections() {
+    for ok in [
+        "always = true",
+        "on_demand = true",
+        "on_game = [\"farmsim\"]",
+    ] {
+        let manifest = parse(&with(&format!("[activation]\n{ok}\n")));
+        assert!(manifest.validate(&Rules::default()).is_empty(), "{ok}");
+    }
+    rejects(
+        &with("[activation]\nalways = true\non_demand = true\n"),
+        "activation",
+    );
+    rejects(
+        &with("[activation]\nalways = true\non_game = [\"farmsim\"]\n"),
+        "activation",
+    );
+    rejects(&with("[activation]\n"), "activation");
+    rejects(&with("[activation]\non_game = []\n"), "activation.on_game");
+    rejects(
+        &with("[activation]\non_game = [\"Farm\"]\n"),
+        "activation.on_game",
+    );
+    unreadable(&with("[activation]\nsometimes = true\n"), "sometimes");
+    // 字符串和行内表的写法（ADR 069：activation = "always"）
+    for (text, start) in [
+        ("activation = \"always\"", Start::Always),
+        ("activation = \"on_demand\"", Start::OnDemand),
+        (
+            "activation = { on_game = [\"farmsim\"] }",
+            Start::OnGame(vec!["farmsim".into()]),
+        ),
+        ("activation = { always = true }", Start::Always),
+    ] {
+        let manifest = parse(&with(&format!("{text}\n")));
+        assert!(manifest.validate(&Rules::default()).is_empty(), "{text}");
+        assert_eq!(manifest.start(), Some(start), "{text}");
+        // JSON 来源同一个写法
+        let back = Manifest::from_json(&manifest.to_json()).unwrap();
+        assert_eq!(back, manifest, "{text}");
+    }
+    unreadable(&with("activation = \"on_game\"\n"), "on_game");
+    unreadable(&with("activation = \"sometimes\"\n"), "sometimes");
+    unreadable(&with("activation = true\n"), "activation");
+    rejects(
+        &with("activation = { on_game = [] }\n"),
+        "activation.on_game",
+    );
+    // 发事件的插件没写启动时机：提醒
+    let manifest = parse(&with(EVENT));
+    let problems = manifest.validate(&Rules::default());
+    assert!(problems
+        .iter()
+        .any(|p| p.at == "activation" && p.severity == Severity::Warning));
+}
+
+#[test]
+fn requires_and_uses_rejections() {
+    let top = |line: &str| {
+        BASE.replacen(
+            "manifest_version = 2",
+            &format!("manifest_version = 2\n{line}"),
+            1,
+        )
+    };
+    rejects(&top("requires = [\"farm\"]"), "requires[0]");
+    rejects(&top("requires = [\"Bad Id\"]"), "requires[0]");
+    rejects(&top("requires = [\"kotone\"]"), "requires[0]");
+    rejects(
+        &top("requires = [\"music\"]\nuses = [\"music\"]"),
+        "uses[0]",
+    );
+    assert!(
+        parse(&top("requires = [\"game-library\"]\nuses = [\"music\"]"))
+            .validate(&Rules::default())
+            .is_empty()
+    );
+}
+
+#[test]
+fn ui_rejections() {
+    rejects(
+        &with("[[pages]]\nuri = \"ui://other/main\"\ntitle = \"x\"\n"),
+        "pages[0].uri",
+    );
+    rejects(
+        &with("[[pages]]\nuri = \"ui://kotone/farm/main\"\ntitle = \"x\"\n"),
+        "pages[0].uri",
+    );
+    rejects(
+        &with("[[pages]]\nuri = \"ui://farm/main\"\ntitle = \"\"\n"),
+        "pages[0].title",
+    );
+    rejects(
+        &with("[[pages]]\nuri = \"ui://farm/main\"\ntitle = \"x\"\nneeds = [\"cloud\"]\n"),
+        "pages[0].needs",
+    );
+    rejects(
+        &with("[[pages]]\nuri = \"ui://farm/main\"\ntitle = \"x\"\n[[pages]]\nuri = \"ui://farm/main\"\ntitle = \"y\"\n"),
+        "pages[1].uri",
+    );
+    rejects(
+        &with("[[cards]]\nuri = \"https://farm/card\"\ntitle = \"x\"\n"),
+        "cards[0].uri",
+    );
+    rejects(&with("[sidebar]\nuri = \"ui://farm/\"\n"), "sidebar.uri");
+    unreadable(
+        &with("[[cards]]\nuri = \"ui://farm/c\"\ntitle = \"x\"\nsize = \"big\"\n"),
+        "size",
+    );
+}
+
+const FIELD: &str = r#"
+[[settings.fields]]
+id = "region"
+type = "enum"
+label = "服务器"
+description = "农场所在的服务器"
+options = ["east", "west"]
+"#;
+
+#[test]
+fn settings_rejections() {
+    assert!(parse(&with(FIELD)).validate(&Rules::default()).is_empty());
+    rejects(
+        &with(&FIELD.replace("id = \"region\"", "id = \"farm.region\"")),
+        "settings.fields[0].id",
+    );
+    rejects(
+        &with(&FIELD.replace("description = \"农场所在的服务器\"", "description = \" \"")),
+        "settings.fields[0].description",
+    );
+    rejects(
+        &with(&FIELD.replace("options = [\"east\", \"west\"]", "")),
+        "settings.fields[0].options",
+    );
+    rejects(
+        &with(&format!("{FIELD}default = \"north\"\n")),
+        "settings.fields[0].default",
+    );
+    rejects(&with(&format!("{FIELD}min = 1\n")), "settings.fields[0]");
+    rejects(
+        &with(&format!(
+            "{FIELD}show_if = {{ field = \"nope\", equals = 1 }}\n"
+        )),
+        "settings.fields[0].show_if",
+    );
+    rejects(
+        &with(&format!(
+            "{FIELD}show_if = {{ field = \"region\", equals = \"east\" }}\n"
+        )),
+        "settings.fields[0].show_if",
+    );
+    rejects(
+        &with(&format!("{FIELD}group = \"account\"\n")),
+        "settings.fields[0].group",
+    );
+    rejects(&with(&format!("{FIELD}{FIELD}")), "settings.fields[1].id");
+    let secret = "[[settings.fields]]\nid = \"token\"\ntype = \"secret\"\nlabel = \"令牌\"\ndescription = \"登录令牌\"\ndefault = \"abc\"\n";
+    rejects(&with(secret), "settings.fields[0].default");
+    let number = "[[settings.fields]]\nid = \"minutes\"\ntype = \"number\"\nlabel = \"分钟\"\ndescription = \"提前几分钟\"\nmin = 0\nmax = 10\ndefault = 20\n";
+    rejects(&with(number), "settings.fields[0].default");
+    rejects(
+        &with(
+            &number
+                .replace("max = 10", "max = -1")
+                .replace("default = 20", ""),
+        ),
+        "settings.fields[0]",
+    );
+    rejects(&with("[settings]\nversion = 0\n"), "settings.version");
+    rejects(
+        &with(&format!("{FIELD}[settings.test]\ntool = \"farm.nope\"\n")),
+        "settings.test.tool",
+    );
+    unreadable(&with(&FIELD.replace("\"enum\"", "\"color\"")), "color");
+    unreadable(
+        &with(&FIELD.replace("description = \"农场所在的服务器\"\n", "")),
+        "description",
+    );
+}
+
+#[test]
+fn sources_and_notices_rejections() {
+    rejects(
+        &with("[[sources]]\nid = \"Cloud\"\nname = \"云\"\n"),
+        "sources[0].id",
+    );
+    rejects(
+        &with("[[sources]]\nid = \"cloud\"\nname = \"\"\n"),
+        "sources[0].name",
+    );
+    rejects(
+        &with("[[sources]]\nid = \"cloud\"\nname = \"云\"\n[[sources]]\nid = \"cloud\"\nname = \"云\"\n"),
+        "sources[1].id",
+    );
+    rejects(
+        &with("[[notices]]\nid = \"icons\"\ntitle = \"图标\"\nbody = \"CC BY\"\nlinks = [\"http://example.com\"]\n"),
+        "notices[0].links[0]",
+    );
+    rejects(
+        &with("[[notices]]\nid = \"icons\"\ntitle = \"\"\nbody = \"x\"\n"),
+        "notices[0]",
+    );
+    unreadable(
+        &with("[[sources]]\nid = \"cloud\"\nname = \"云\"\nprivate = true\n"),
+        "private",
+    );
+}
+
+#[test]
+fn declares_rejections() {
+    rejects(
+        &with("[declares]\nnetwork = [\"https://op.gg\"]\n"),
+        "declares.network[0]",
+    );
+    rejects(
+        &with("[declares]\nnetwork = [\"op.gg/api\"]\n"),
+        "declares.network[0]",
+    );
+    rejects(
+        &with("[declares]\nexternal_writes = [\"写 cfg\"]\n"),
+        "declares.cleanup",
+    );
+    rejects(
+        &with("[declares]\nexternal_writes = [\"写 cfg\"]\ncleanup = \"farm.nope\"\n"),
+        "declares.cleanup",
+    );
+    assert!(parse(&with(
+        "[declares]\nnetwork = [\"op.gg\", \"localhost:8080\", \"*.example.com\"]\n"
+    ))
+    .validate(&Rules::default())
+    .is_empty());
+    unreadable(&with("[declares]\nregistry = [\"HKCU\"]\n"), "registry");
+}
+
+#[test]
+fn i18n_rejections() {
+    rejects(&with("[i18n]\ndefault = \"zh_CN\"\n"), "i18n.default");
+    unreadable(&with("[i18n]\nfallback = \"en\"\n"), "default");
+}
+
+#[test]
+fn watches_rejections() {
+    let watch = |body: &str| {
+        with(&format!(
+            "{TOOL}{EVENT}[activation]\nalways = true\n[[watches]]\nevent = \"farm.ripe\"\ntool = \"farm.status\"\n{body}\n"
+        ))
+    };
+    assert!(parse(&watch("compare = \"changed\"\nfield = \"status\""))
+        .validate(&Rules::default())
+        .is_empty());
+    assert!(
+        parse(&watch("compare = \"new\"\nlist = \"items\"\nid = \"id\""))
+            .validate(&Rules::default())
+            .is_empty()
+    );
+    rejects(&watch("compare = \"changed\""), "watches[0].field");
+    rejects(&watch("compare = \"new\""), "watches[0].id");
+    rejects(
+        &watch("compare = \"new\"\nid = \"id\"\nfield = \"x\""),
+        "watches[0]",
+    );
+    rejects(
+        &watch("compare = \"changed\"\nfield = \"x\"\nevery_seconds = 0"),
+        "watches[0].every_seconds",
+    );
+    rejects(
+        &watch("compare = \"changed\"\nfield = \"x\"")
+            .replace("event = \"farm.ripe\"\ntool", "event = \"farm.nope\"\ntool"),
+        "watches[0].event",
+    );
+    rejects(
+        &watch("compare = \"changed\"\nfield = \"x\"")
+            .replace("effect = \"read\"", "effect = \"local\""),
+        "watches[0].tool",
+    );
+    unreadable(&watch("compare = \"diff\""), "diff");
+}
+
+#[test]
+fn kotone_requirement_rules() {
+    // 预发布号：Kotone 比较时去掉自己的预发布部分，所以要求里写预发布号只提醒
+    let manifest = parse(&replace("kotone = \">=0.2\"", "kotone = \">=0.2.0-rc.1\""));
+    let problems = manifest.validate(&Rules::default());
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.at == "kotone" && p.severity == Severity::Warning),
+        "{problems:#?}"
+    );
+    let manifest = parse(&replace("kotone = \">=0.2\"", "kotone = \">=0.1\""));
+    assert!(manifest
+        .validate(&Rules::default())
+        .iter()
+        .any(|p| p.at == "kotone" && p.severity == Severity::Warning));
+    assert_eq!(
+        kotone_plugin::kotone_satisfies(&parse(BASE).kotone, "0.2.0-rc.17"),
+        Ok(true)
+    );
+}
+
+#[test]
+fn redact_rejections() {
+    let top = |line: &str| {
+        BASE.replacen(
+            "manifest_version = 2",
+            &format!("manifest_version = 2\n{line}"),
+            1,
+        )
+    };
+    assert!(parse(&top("redact = [\"token\", \"cookie\"]"))
+        .validate(&Rules::default())
+        .is_empty());
+    rejects(&top("redact = [\"\"]"), "redact[0]");
+    rejects(&top("redact = [\" token\"]"), "redact[0]");
+    unreadable(&top("redact = \"token\""), "redact");
+}
+
+#[test]
+fn field_tags_and_common() {
+    let text = with(&format!(
+        "{FIELD}common = false\ntags = [\"服务器\", \"大区\"]\n"
+    ));
+    let manifest = parse(&text);
+    let field = &manifest.settings.as_ref().unwrap().fields[0];
+    assert!(!field.common);
+    assert_eq!(field.tags, ["服务器", "大区"]);
+    assert!(manifest.validate(&Rules::default()).is_empty());
+    assert!(
+        parse(&with(FIELD)).settings.unwrap().fields[0].common,
+        "不写 common 就是常用"
+    );
+    rejects(
+        &with(&format!("{FIELD}tags = [\"\"]\n")),
+        "settings.fields[0].tags",
+    );
+    rejects(
+        &with(&format!(
+            "{FIELD}tags = [\"一个特别特别特别特别长的关键词啊啊\"]\n"
+        )),
+        "settings.fields[0].tags",
+    );
+    unreadable(&with(&format!("{FIELD}common = \"yes\"\n")), "common");
+}
+
+#[test]
+fn changed_watches_want_from_and_to_in_the_event() {
+    let text = with(&format!(
+        "{TOOL}[[events]]\nname = \"farm.ripe\"\nlabel = \"地熟了\"\nschema = {{ type = \"object\", properties = {{ to = {{ type = \"string\", description = \"现在\" }} }} }}\n[activation]\nalways = true\n[[watches]]\nevent = \"farm.ripe\"\ntool = \"farm.status\"\ncompare = \"changed\"\nfield = \"status\"\n"
+    ));
+    let problems = parse(&text).validate(&Rules::default());
+    assert!(
+        problems.iter().any(|p| p.at == "watches[0].event"
+            && p.severity == Severity::Warning
+            && p.text.ends_with("from")),
+        "只缺 from：{problems:#?}"
+    );
+    assert!(!problems.iter().any(Problem::is_error), "{problems:#?}");
+}

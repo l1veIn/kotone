@@ -1,4 +1,4 @@
-//! 兼容测试：“老插件”（插件标准 ADR 047 D4 第 7 条、`docs/plugin-standard.md` 第八节）。每次改宿主都跑（CI 的
+//! 兼容测试：“老插件”（插件标准 0.1：ADR 047 D4 第 7 条；0.1 标准见 git tag docs-before-reset 的 docs/plugin-standard.md）。每次改宿主都跑（CI 的
 //! `cargo test --workspace` 里就有）：以后改了宿主、让按旧标准写的插件不能用了，这里就红。
 //!
 //! **规矩**
