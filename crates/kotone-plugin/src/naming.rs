@@ -47,6 +47,9 @@ pub const RESERVED_IDS: &[&str] = &[
     "app",
     "mcp",
     "saved",
+    // 凭据库里本体自己的条目前缀：模型的 Key（`kotone_core::model_secrets` 的类别）、插件桥新宿主的凭据（`plugin:`）
+    "asr",
+    "tts",
     // 地基、伙伴、自动化、出口的能力前缀（能力目录，ADR 058）
     "artifact",
     "ask",

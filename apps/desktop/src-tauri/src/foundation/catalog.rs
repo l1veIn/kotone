@@ -81,7 +81,12 @@ pub(crate) fn state(app: &AppHandle) -> Value {
         "ready": super::hearing::ready(app),
         "listening": listening,
     });
-    now::state(&now::board().playing(), hearing)
+    // 每个插件的状态和数据源（ADR 065 第 2 期）：插件桥的新宿主管的那些；还走老路的内置插件第 4 步迁过来以后才有
+    now::state_with_plugins(
+        &now::board().playing(),
+        hearing,
+        crate::plugins::host::kotone_state(),
+    )
 }
 
 // ---------- 按来源调一个工具 ----------

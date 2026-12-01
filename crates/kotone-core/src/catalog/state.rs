@@ -5,7 +5,8 @@
 //!   `game.unfocused` / `game.phase_changed`，[`Board`]）。游戏的细节（阶段说明、最近的事）由游戏库自己的
 //!   `game.state` 给（ADR 069 以后叫 `game-library.state`），这里不去调别的插件。
 //! - 听在不在、谁在听：宿主（外壳）按“听”的现状填（[`state`] 的 `hearing`）。
-//! - 谁在干活（ADR 064）、每个插件的状态和数据源（ADR 065）：现在还没有数据，先给空列表。
+//! - 每个插件的状态和数据源（ADR 065）：宿主（外壳）按插件桥的状态填（[`state_with_plugins`]）。
+//! - 谁在干活（ADR 064）：现在还没有数据，先给空列表。
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -23,7 +24,7 @@ pub const NAME: &str = "kotone.state";
 pub fn capability() -> Capability {
     Capability::new(
         NAME,
-        "What Kotone is doing right now (ADR 058, read-only): playing = the games running now (from the game events on the event bus: game, focused, phase, match, sinceUnixMs; details of a game come from game.state); hearing = whether hearing (speech recognition) is ready and who is listening now (wake word, a conversation listening to a program, an automation hearing one sentence); working = who is working right now (empty until ADR 064); plugins = each plugin's state and data sources (empty until ADR 065).",
+        "What Kotone is doing right now (ADR 058, read-only): playing = the games running now (from the game events on the event bus: game, focused, phase, match, sinceUnixMs; details of a game come from game.state); hearing = whether hearing (speech recognition) is ready and who is listening now (wake word, a conversation listening to a program, an automation hearing one sentence); working = who is working right now (empty until ADR 064); plugins = each plugin on the plugin bridge: id, name, status (not_started / starting / running / retrying / error / stopped), reason, and the data sources it reported (source, available, reason) — when a source is unavailable, do not make up its data.",
         json!({"type": ["object", "null"], "additionalProperties": false, "properties": {}}),
         &[],
         Route::Host,
@@ -53,7 +54,17 @@ pub fn capability() -> Capability {
                 }
             },
             "working": {"type": "array", "description": "谁在干活（ADR 064 以前是空的）"},
-            "plugins": {"type": "array", "description": "每个插件的状态和数据源（ADR 065 以前是空的）"}
+            "plugins": {"type": "array", "description": "每个插件的状态和数据源（插件桥管的插件；ADR 065）", "items": {
+                "type": "object",
+                "required": ["id", "name", "status", "sources"],
+                "properties": {
+                    "id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "status": {"type": "string", "description": "not_started / starting / running / retrying / error / stopped"},
+                    "reason": {"type": ["string", "null"], "description": "出错、重试、停下的原因"},
+                    "sources": {"type": "array", "items": {"type": "object"}, "description": "数据源：{source, available, reason}"}
+                }
+            }}
         }
     }))
     .exits(Exits::ALL)
@@ -171,13 +182,18 @@ pub fn board() -> &'static Arc<Board> {
     board
 }
 
-/// `kotone.state` 的结果：`hearing` 由宿主按“听”的现状填（`{ready, listening}`）。
+/// `kotone.state` 的结果：`hearing` 由宿主按“听”的现状填（`{ready, listening}`）。没有插件的那一份。
 pub fn state(playing: &[Playing], hearing: Value) -> Value {
+    state_with_plugins(playing, hearing, json!([]))
+}
+
+/// `kotone.state` 的结果，带上每个插件的状态和数据源（ADR 065：插件桥的宿主填，`[{id, name, status, reason, sources}]`）。
+pub fn state_with_plugins(playing: &[Playing], hearing: Value, plugins: Value) -> Value {
     json!({
         "playing": playing,
         "hearing": hearing,
         "working": [],
-        "plugins": [],
+        "plugins": plugins,
     })
 }
 

@@ -1,0 +1,864 @@
+//! 写插件用的官方 Rust SDK（ADR 065 第 2 期）：插件是一个 MCP 服务器，SDK 替你做 MCP 那一层——
+//!
+//! - 按清单 `[[tools]]` 列工具（`tools/list`），把 `tools/call` 交给你注册的处理函数（参数先按 `input_schema` 查）；
+//! - 经资源 `kotone://manifest` 给出清单（JSON）；
+//! - 调桥（[`Bridge`]）：发事件、写状态、报数据源、凭据、下载、登录小窗、合成、伙伴出声状态、问玩家、写日志；
+//! - 收宿主的通知：“停下”（[`PluginServer::on_stop`]）。
+//!
+//! 两种跑法，插件代码一样：[`PluginServer::serve_stdio`]（第三方，独立进程，经标准输入输出）和 [`PluginServer::serve`]
+//! （任意一对管道：内置插件编进 Kotone 时宿主给内存里的一对管道）。
+//!
+//! ```no_run
+//! use kotone_plugin::sdk::{PluginServer, ToolOutput};
+//! # async fn run() -> Result<(), kotone_plugin::sdk::SdkError> {
+//! let server = PluginServer::from_toml(include_str!("../tests/fixtures/farm/plugin.toml"))?
+//!     .tool("farm.harvest_status", |ctx, _args| async move {
+//!         ctx.bridge().emit("farm.harvested", serde_json::json!({"plot": 1})).await.ok();
+//!         Ok(ToolOutput::text("第 1 块地收了"))
+//!     });
+//! server.serve_stdio().await
+//! # }
+//! ```
+
+// MCP 的日志（`notifications/message`、`logging/setLevel`）在 2026-07-28 被标成过时（SEP-2577）；桥固定在 2025-11-25，
+// ADR 065 要宿主把它收进插件自己的日志，照用。
+#![allow(deprecated)]
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use base64::Engine;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ClientResult, ContentBlock,
+    CustomNotification, CustomRequest, Implementation, ListResourcesResult, ListToolsResult,
+    LoggingLevel, LoggingMessageNotificationParam, PaginatedRequestParams,
+    ProgressNotificationParam, ProgressToken, ProtocolVersion, ReadResourceRequestParams,
+    ReadResourceResponse, ReadResourceResult, ServerCapabilities, ServerConfig, ServerRequest,
+    SetLevelRequestParams,
+};
+use rmcp::service::{NotificationContext, RequestContext};
+use rmcp::{ErrorData, Peer, RoleServer, ServerHandler, ServiceError, ServiceExt};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::{json, Value};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_util::sync::CancellationToken;
+
+use crate::bridge::{
+    self, method, notification, BridgeError, CompanionAudible, Dirs, DownloadParams,
+    DownloadResult, EmitParams, EmitResult, ErrorKind, HostInfo, SecretName, SecretSetParams,
+    SecretValue, SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams,
+    Synthesized, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams, WebWindowState,
+};
+use crate::{Effect, Manifest, MANIFEST_URI};
+
+/// 处理函数返回的 future。
+pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
+
+/// 工具成功时给回去的东西。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolOutput {
+    /// 给人（和伙伴）看的一段字。
+    pub text: String,
+    /// 结构化的结果（MCP 的 `structuredContent`）。自动化拿到的是它。
+    pub structured: Option<Value>,
+}
+
+impl ToolOutput {
+    /// 只有一段字。
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            structured: None,
+        }
+    }
+
+    /// 结构化的结果（字就是它的 JSON）。
+    pub fn json(value: Value) -> Self {
+        Self {
+            text: value.to_string(),
+            structured: Some(value),
+        }
+    }
+}
+
+/// 工具没做成：这句话原样给调用方（MCP 的 `isError: true`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolError(pub String);
+
+impl ToolError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
+impl<E: std::fmt::Display> From<E> for ToolError {
+    fn from(error: E) -> Self {
+        Self(error.to_string())
+    }
+}
+
+/// 一个工具的处理函数。
+pub trait ToolHandler: Send + Sync + 'static {
+    fn call(&self, ctx: Context, args: Value) -> BoxFuture<Result<ToolOutput, ToolError>>;
+}
+
+impl<F, Fut> ToolHandler for F
+where
+    F: Fn(Context, Value) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<ToolOutput, ToolError>> + Send + 'static,
+{
+    fn call(&self, ctx: Context, args: Value) -> BoxFuture<Result<ToolOutput, ToolError>> {
+        Box::pin(self(ctx, args))
+    }
+}
+
+type StartHook = Arc<dyn Fn(Bridge) -> BoxFuture<()> + Send + Sync>;
+type StopHook = Arc<dyn Fn(Bridge, String) -> BoxFuture<()> + Send + Sync>;
+
+/// SDK 自己的错误（清单读不进来、工具没对上、起不来）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SdkError(pub String);
+
+impl std::fmt::Display for SdkError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SdkError {}
+
+/// 插件日志的级别（MCP `notifications/message`；宿主默认只记 warning 以上）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LogLevel {
+    Debug,
+    Info,
+    Warning,
+    Error,
+}
+
+impl LogLevel {
+    fn mcp(self) -> LoggingLevel {
+        match self {
+            LogLevel::Debug => LoggingLevel::Debug,
+            LogLevel::Info => LoggingLevel::Info,
+            LogLevel::Warning => LoggingLevel::Warning,
+            LogLevel::Error => LoggingLevel::Error,
+        }
+    }
+
+    fn rank(level: LoggingLevel) -> u8 {
+        match level {
+            LoggingLevel::Debug => 0,
+            LoggingLevel::Info | LoggingLevel::Notice => 1,
+            LoggingLevel::Warning => 2,
+            _ => 3,
+        }
+    }
+}
+
+/// 插件自己结束时怎么结束：独立进程退出进程，进程内的结束服务（宿主都当它“崩了”）。
+#[derive(Clone)]
+enum Exit {
+    Process,
+    Service(CancellationToken),
+}
+
+struct Inner {
+    manifest: Manifest,
+    tools: BTreeMap<String, Arc<dyn ToolHandler>>,
+    on_start: Option<StartHook>,
+    on_stop: Option<StopHook>,
+    exit: Exit,
+    /// 宿主经 `logging/setLevel` 定的（没定时 warning）。
+    level: Mutex<LoggingLevel>,
+}
+
+/// 一个插件（MCP 服务器）。先注册工具和钩子，再 [`PluginServer::serve_stdio`] / [`PluginServer::serve`]。
+pub struct PluginServer {
+    manifest: Manifest,
+    tools: BTreeMap<String, Arc<dyn ToolHandler>>,
+    on_start: Option<StartHook>,
+    on_stop: Option<StopHook>,
+}
+
+impl PluginServer {
+    pub fn new(manifest: Manifest) -> Self {
+        Self {
+            manifest,
+            tools: BTreeMap::new(),
+            on_start: None,
+            on_stop: None,
+        }
+    }
+
+    /// 读 `plugin.toml` 的内容（通常 `include_str!("../plugin.toml")`）。
+    pub fn from_toml(text: &str) -> Result<Self, SdkError> {
+        Manifest::from_toml(text)
+            .map(Self::new)
+            .map_err(|e| SdkError(format!("清单读不进来：{e}")))
+    }
+
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    /// 注册一个工具（全名，清单 `[[tools]]` 里要有）：`|ctx, args| async move { … }`。
+    pub fn tool<F, Fut>(self, name: &str, handler: F) -> Self
+    where
+        F: Fn(Context, Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<ToolOutput, ToolError>> + Send + 'static,
+    {
+        self.tool_handler(name, handler)
+    }
+
+    /// 同 [`PluginServer::tool`]，处理函数是自己实现 [`ToolHandler`] 的类型。
+    pub fn tool_handler(mut self, name: &str, handler: impl ToolHandler) -> Self {
+        self.tools.insert(name.to_string(), Arc::new(handler));
+        self
+    }
+
+    /// 连上宿主以后跑一次（在后台跑：一直开着的插件在这里开自己的循环，发事件、写状态）。
+    pub fn on_start<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(Bridge) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.on_start = Some(Arc::new(move |bridge| Box::pin(hook(bridge))));
+        self
+    }
+
+    /// 玩家按了“停下”（ADR 062）：停掉正在替玩家做的事。参数是原因。
+    pub fn on_stop<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(Bridge, String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.on_stop = Some(Arc::new(move |bridge, reason| {
+            Box::pin(hook(bridge, reason))
+        }));
+        self
+    }
+
+    /// 注册的工具和清单对不对得上：清单里每个工具都要有处理函数，不许注册清单里没有的。
+    pub fn check(&self) -> Result<(), SdkError> {
+        for tool in &self.manifest.tools {
+            if !self.tools.contains_key(&tool.name) {
+                return Err(SdkError(format!(
+                    "清单里有工具 {}，但没有注册它的处理函数",
+                    tool.name
+                )));
+            }
+        }
+        if let Some(extra) = self
+            .tools
+            .keys()
+            .find(|name| self.manifest.tool(name).is_none())
+        {
+            return Err(SdkError(format!("工具 {extra} 不在清单 [[tools]] 里")));
+        }
+        Ok(())
+    }
+
+    fn handler(self, exit: Exit) -> Handler {
+        Handler(Arc::new(Inner {
+            manifest: self.manifest,
+            tools: self.tools,
+            on_start: self.on_start,
+            on_stop: self.on_stop,
+            exit,
+            level: Mutex::new(LoggingLevel::Warning),
+        }))
+    }
+
+    /// 经标准输入输出跑（第三方插件的 `main` 里调它），宿主断开时返回。
+    pub async fn serve_stdio(self) -> Result<(), SdkError> {
+        self.check()?;
+        let running = self
+            .handler(Exit::Process)
+            .serve(rmcp::transport::stdio())
+            .await
+            .map_err(|e| SdkError(format!("和宿主握手失败：{e}")))?;
+        let _ = running.waiting().await;
+        Ok(())
+    }
+
+    /// 经一对管道跑（进程内：宿主给内存里的一对管道），宿主断开或者插件自己 [`Bridge::exit`] 时返回。
+    pub async fn serve<R, W>(self, read: R, write: W) -> Result<(), SdkError>
+    where
+        R: AsyncRead + Send + Unpin + 'static,
+        W: AsyncWrite + Send + Unpin + 'static,
+    {
+        self.check()?;
+        let ct = CancellationToken::new();
+        let running = self
+            .handler(Exit::Service(ct.clone()))
+            .serve_with_ct((read, write), ct)
+            .await
+            .map_err(|e| SdkError(format!("和宿主握手失败：{e}")))?;
+        let _ = running.waiting().await;
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct Handler(Arc<Inner>);
+
+impl Handler {
+    fn bridge(&self, peer: Peer<RoleServer>) -> Bridge {
+        Bridge {
+            peer,
+            inner: self.0.clone(),
+        }
+    }
+}
+
+fn tool_listing(manifest: &Manifest) -> Vec<Value> {
+    manifest
+        .tools
+        .iter()
+        .map(|tool| {
+            let schema = match &tool.input_schema {
+                Value::Object(map) if !map.is_empty() => tool.input_schema.clone(),
+                _ => json!({"type": "object", "properties": {}}),
+            };
+            let mut listed = json!({
+                "name": tool.name,
+                "description": tool.description,
+                "inputSchema": schema,
+                "annotations": {"readOnlyHint": tool.effect == Effect::Read},
+            });
+            if let Some(title) = &tool.title {
+                listed["title"] = Value::String(title.clone());
+            }
+            listed
+        })
+        .collect()
+}
+
+fn failed(message: impl Into<String>) -> CallToolResponse {
+    CallToolResult::error(vec![ContentBlock::text(message.into())]).into()
+}
+
+impl ServerHandler for Handler {
+    fn get_info(&self) -> ServerConfig {
+        let capabilities: ServerCapabilities = serde_json::from_value(json!({
+            "tools": {},
+            "resources": {},
+            "logging": {},
+        }))
+        .expect("能力是合法的 JSON");
+        ServerConfig::new(capabilities).with_server_info(Implementation::new(
+            self.0.manifest.id.clone(),
+            self.0.manifest.version.clone(),
+        ))
+    }
+
+    /// 只说到 2025-11-25：桥要服务器主动发请求，2026-07-28 起协议不许了（见 [`crate::bridge`]）。
+    fn supported_protocol_versions(&self) -> std::borrow::Cow<'static, [ProtocolVersion]> {
+        std::borrow::Cow::Borrowed(ProtocolVersion::known_up_to(
+            &ProtocolVersion::LATEST_WITH_INITIALIZE,
+        ))
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        let tools = tool_listing(&self.0.manifest)
+            .into_iter()
+            .map(serde_json::from_value)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| ErrorData::internal_error(format!("工具写不成 MCP 的样子：{e}"), None))?;
+        Ok(ListToolsResult::with_all_items(tools))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let name = request.name.to_string();
+        let (Some(handler), Some(tool)) = (self.0.tools.get(&name), self.0.manifest.tool(&name))
+        else {
+            return Err(ErrorData::invalid_params(format!("没有工具 {name}"), None));
+        };
+        let args = Value::Object(request.arguments.unwrap_or_default());
+        if tool.input_schema.is_object() {
+            if let Err(why) = crate::json_schema::validate(&tool.input_schema, &args) {
+                return Ok(failed(format!("参数不对：{why}")));
+            }
+        }
+        let ctx = Context {
+            bridge: self.bridge(context.peer.clone()),
+            progress_token: context.meta.get_progress_token(),
+            ct: context.ct.clone(),
+            step: Arc::new(AtomicU64::new(0)),
+        };
+        let run = handler.call(ctx, args);
+        let outcome = tokio::select! {
+            outcome = run => outcome,
+            _ = context.ct.cancelled() => Err(ToolError::new("调用方取消了")),
+        };
+        Ok(match outcome {
+            Ok(output) => {
+                let mut result = CallToolResult::success(vec![ContentBlock::text(output.text)]);
+                result.structured_content = output.structured;
+                result.into()
+            }
+            Err(ToolError(message)) => failed(message),
+        })
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        let manifest = serde_json::from_value(json!({
+            "uri": MANIFEST_URI,
+            "name": "manifest",
+            "description": "Kotone 插件清单（插件标准 0.2）",
+            "mimeType": "application/json",
+        }))
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        Ok(ListResourcesResult::with_all_items(vec![manifest]))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        if request.uri != MANIFEST_URI {
+            return Err(ErrorData::resource_not_found(request.uri.clone(), None));
+        }
+        let result: ReadResourceResult = serde_json::from_value(json!({"contents": [{
+            "uri": MANIFEST_URI,
+            "mimeType": "application/json",
+            "text": self.0.manifest.to_json(),
+        }]}))
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        Ok(result.into())
+    }
+
+    async fn set_level(
+        &self,
+        request: SetLevelRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        *self.0.level.lock().unwrap_or_else(|p| p.into_inner()) = request.level;
+        Ok(())
+    }
+
+    async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
+        if let Some(hook) = self.0.on_start.clone() {
+            let bridge = self.bridge(context.peer.clone());
+            tokio::spawn(hook(bridge));
+        }
+    }
+
+    async fn on_custom_notification(
+        &self,
+        note: CustomNotification,
+        context: NotificationContext<RoleServer>,
+    ) {
+        if note.method == notification::STOP {
+            if let Some(hook) = self.0.on_stop.clone() {
+                let reason = note
+                    .params
+                    .as_ref()
+                    .and_then(|p| p.get("reason"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                tokio::spawn(hook(self.bridge(context.peer.clone()), reason));
+            }
+        }
+    }
+}
+
+/// 一次工具调用的上下文：调桥、报进度（报进度能让宿主多等一会儿，总上限 60 秒）、看调用方取消了没有。
+#[derive(Clone)]
+pub struct Context {
+    bridge: Bridge,
+    progress_token: Option<ProgressToken>,
+    ct: CancellationToken,
+    step: Arc<AtomicU64>,
+}
+
+impl Context {
+    pub fn bridge(&self) -> &Bridge {
+        &self.bridge
+    }
+
+    /// 报一次进度（宿主每收到一次，这次调用的时限从现在起再算 10 秒）。
+    pub async fn progress(&self, message: impl Into<String>) {
+        let step = self.step.fetch_add(1, Ordering::Relaxed) + 1;
+        self.progress_of(step as f64, None, Some(message.into()))
+            .await;
+    }
+
+    /// 报进度（做了多少、一共多少）。
+    pub async fn progress_of(&self, done: f64, total: Option<f64>, message: Option<String>) {
+        let Some(token) = self.progress_token.clone() else {
+            return;
+        };
+        let mut param = ProgressNotificationParam::new(token, done);
+        if let Some(total) = total {
+            param = param.with_total(total);
+        }
+        if let Some(message) = message {
+            param = param.with_message(message);
+        }
+        let _ = self.bridge.peer.notify_progress(param).await;
+    }
+
+    /// 调用方取消了（超时、玩家停下）。
+    pub fn is_cancelled(&self) -> bool {
+        self.ct.is_cancelled()
+    }
+
+    /// 等到调用方取消。
+    pub async fn cancelled(&self) {
+        self.ct.cancelled().await
+    }
+}
+
+/// 调桥（插件 → 宿主）。在工具里经 [`Context::bridge`] 拿，在后台经 [`PluginServer::on_start`] 拿。
+#[derive(Clone)]
+pub struct Bridge {
+    peer: Peer<RoleServer>,
+    inner: Arc<Inner>,
+}
+
+fn service_error(error: ServiceError) -> BridgeError {
+    match error {
+        ServiceError::McpError(data) => match ErrorKind::from_code(data.code.0) {
+            Some(kind) => BridgeError::new(kind, data.message.to_string()),
+            None => BridgeError::other(data.message.to_string()),
+        },
+        other => BridgeError::other(format!("和宿主说不上话：{other}")),
+    }
+}
+
+impl Bridge {
+    /// 这个插件的 id（清单里的）。
+    pub fn plugin_id(&self) -> &str {
+        &self.inner.manifest.id
+    }
+
+    pub fn manifest(&self) -> &Manifest {
+        &self.inner.manifest
+    }
+
+    /// 宿主在握手时说的（不是 Kotone 的宿主、或者握手还没完时是 None）。
+    pub fn host(&self) -> Option<HostInfo> {
+        let info = self.peer.peer_info()?;
+        let experimental = info.capabilities.experimental.as_ref()?;
+        let value = Value::Object(experimental.get(bridge::CAPABILITY)?.clone());
+        serde_json::from_value(value).ok()
+    }
+
+    /// 宿主分配的目录：握手里有就用握手的，没有就看环境变量（[`bridge::env`]）。
+    pub fn dirs(&self) -> Option<Dirs> {
+        if let Some(host) = self.host() {
+            return Some(host.dirs);
+        }
+        let var = |name| std::env::var(name).ok().filter(|v: &String| !v.is_empty());
+        Some(Dirs {
+            data: var(bridge::env::DATA)?,
+            cache: var(bridge::env::CACHE)?,
+            logs: var(bridge::env::LOGS)?,
+        })
+    }
+
+    /// 直接发一个桥的请求（方法名见 [`bridge::method`]）：SDK 还没包的方法、或者要带全部参数时用。
+    pub async fn request(&self, method: &str, params: Value) -> Result<Value, BridgeError> {
+        self.call(method, params).await
+    }
+
+    async fn call<P: Serialize, R: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: P,
+    ) -> Result<R, BridgeError> {
+        let params = serde_json::to_value(params)
+            .map_err(|e| BridgeError::new(ErrorKind::InvalidParams, e.to_string()))?;
+        let request = ServerRequest::CustomRequest(CustomRequest::new(method, Some(params)));
+        let result = self
+            .peer
+            .send_request(request)
+            .await
+            .map_err(service_error)?;
+        let value = match result {
+            ClientResult::CustomResult(custom) => custom.0,
+            other => serde_json::to_value(other).unwrap_or_else(|_| json!({})),
+        };
+        serde_json::from_value(value)
+            .map_err(|e| BridgeError::other(format!("宿主回的东西看不懂：{e}")))
+    }
+
+    /// 发一件清单里登记过的事（`data` 按清单里的 `schema` 查；每秒最多 20 件）。
+    pub async fn emit(&self, event: &str, data: Value) -> Result<EmitResult, BridgeError> {
+        self.emit_with(EmitParams {
+            event: event.to_string(),
+            data,
+            game: None,
+            match_id: None,
+            game_time: None,
+        })
+        .await
+    }
+
+    /// 发一件事，带上游戏、这一局、游戏里的时间。
+    pub async fn emit_with(&self, params: EmitParams) -> Result<EmitResult, BridgeError> {
+        self.call(method::EVENT_EMIT, params).await
+    }
+
+    /// 整块覆盖自己的状态（清单 `[state]`）。
+    pub async fn state_put(&self, value: Value) -> Result<(), BridgeError> {
+        self.call::<_, Value>(
+            method::STATE_PUT,
+            StatePutParams {
+                namespace: None,
+                value,
+            },
+        )
+        .await
+        .map(drop)
+    }
+
+    /// 把一部分合并进自己的状态（JSON Merge Patch：值是 null 的键删掉）。
+    pub async fn state_patch(&self, patch: Value) -> Result<(), BridgeError> {
+        self.call::<_, Value>(
+            method::STATE_PATCH,
+            StatePatchParams {
+                namespace: None,
+                patch,
+            },
+        )
+        .await
+        .map(drop)
+    }
+
+    /// 报一个数据源能不能用（进 `kotone.state`；不能用时宿主清空你的状态）。
+    pub async fn source_status(
+        &self,
+        source: &str,
+        available: bool,
+        reason: Option<&str>,
+    ) -> Result<(), BridgeError> {
+        self.call::<_, Value>(
+            method::SOURCE_STATUS,
+            SourceStatusParams {
+                source: source.to_string(),
+                available,
+                reason: reason.map(str::to_string),
+            },
+        )
+        .await
+        .map(drop)
+    }
+
+    /// 读自己的一条凭据（没存过是 None）。
+    pub async fn secret_get(&self, name: &str) -> Result<Option<String>, BridgeError> {
+        self.call::<_, SecretValue>(
+            method::SECRET_GET,
+            SecretName {
+                name: name.to_string(),
+            },
+        )
+        .await
+        .map(|v| v.value)
+    }
+
+    /// 存自己的一条凭据（None = 删掉）。
+    pub async fn secret_set(&self, name: &str, value: Option<&str>) -> Result<(), BridgeError> {
+        self.call::<_, Value>(
+            method::SECRET_SET,
+            SecretSetParams {
+                name: name.to_string(),
+                value: value.map(str::to_string),
+            },
+        )
+        .await
+        .map(drop)
+    }
+
+    /// 下载到自己的 `data/…` 或 `cache/…`（和模型下载共用一个队列）。返回下好的完整路径。
+    pub async fn download(
+        &self,
+        url: &str,
+        dest: &str,
+        sha256: Option<&str>,
+    ) -> Result<PathBuf, BridgeError> {
+        self.call::<_, DownloadResult>(
+            method::DOWNLOAD,
+            DownloadParams {
+                url: url.to_string(),
+                dest: dest.to_string(),
+                sha256: sha256.map(str::to_string),
+            },
+        )
+        .await
+        .map(|r| PathBuf::from(r.path))
+    }
+
+    /// 打开（或拿到前面）自己的网页登录小窗。
+    pub async fn web_window_open(&self, url: &str, title: &str) -> Result<(), BridgeError> {
+        self.call::<_, Value>(
+            method::WEB_WINDOW_OPEN,
+            WebWindowOpenParams {
+                url: url.to_string(),
+                title: title.to_string(),
+            },
+        )
+        .await
+        .map(drop)
+    }
+
+    /// 登录小窗还开着没有。
+    pub async fn web_window_is_open(&self) -> Result<bool, BridgeError> {
+        self.call::<_, WebWindowState>(method::WEB_WINDOW_STATE, json!({}))
+            .await
+            .map(|s| s.is_open)
+    }
+
+    /// 登录小窗里某个网址的 Cookie（是登录凭据：别写进日志）。
+    pub async fn web_window_cookies(
+        &self,
+        url: &str,
+    ) -> Result<Vec<(String, String)>, BridgeError> {
+        self.call::<_, WebWindowCookies>(
+            method::WEB_WINDOW_COOKIES,
+            WebWindowCookiesParams {
+                url: url.to_string(),
+            },
+        )
+        .await
+        .map(|c| c.cookies.into_iter().map(|c| (c.name, c.value)).collect())
+    }
+
+    /// 关掉登录小窗。
+    pub async fn web_window_close(&self) -> Result<(), BridgeError> {
+        self.call::<_, Value>(method::WEB_WINDOW_CLOSE, json!({}))
+            .await
+            .map(drop)
+    }
+
+    /// 用当前角色的声音合成：单声道 PCM 和采样率。只在入口回调里能用，别的时候宿主拒绝（[`ErrorKind::NotHere`]）。
+    pub async fn synthesize(&self, text: &str) -> Result<(Vec<f32>, u32), BridgeError> {
+        let out: Synthesized = self
+            .call(
+                method::VOICE_SYNTHESIZE,
+                SynthesizeParams {
+                    text: text.to_string(),
+                },
+            )
+            .await?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(out.pcm.as_bytes())
+            .map_err(|e| BridgeError::other(format!("PCM 解不开：{e}")))?;
+        let samples = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+        Ok((samples, out.sample_rate))
+    }
+
+    /// 伙伴这会儿在不在出声（放声音的插件用它压低自己）。
+    pub async fn companion_audible(&self) -> Result<bool, BridgeError> {
+        self.call::<_, CompanionAudible>(method::COMPANION_AUDIBLE, json!({}))
+            .await
+            .map(|a| a.audible)
+    }
+
+    /// 截前台窗口（要是 `process` 这个进程的）的一块区域、识别文字（读“看”：按权限表的只读查，插件被关了就拒绝）。
+    /// `local_only`：固定用本地模型（先看 [`Bridge::local_ocr`]）。
+    pub async fn screen_ocr(
+        &self,
+        process: &str,
+        region: [f64; 4],
+        local_only: bool,
+    ) -> Result<Vec<bridge::ScreenText>, BridgeError> {
+        self.call::<_, bridge::ScreenTexts>(
+            method::SCREEN_OCR,
+            bridge::ScreenOcrParams {
+                process: process.to_string(),
+                region,
+                local_only,
+            },
+        )
+        .await
+        .map(|t| t.texts)
+    }
+
+    /// 本地文字识别能不能用（不加载模型，循环里看也行）。
+    pub async fn local_ocr(&self) -> Result<bridge::LocalOcr, BridgeError> {
+        self.call(method::OCR_LOCAL, json!({})).await
+    }
+
+    /// 问玩家一个选择题（MCP 的 `elicitation/create`，宿主映射到“问玩家”）。`choices` 空 = “可以 / 不要”。
+    /// 返回玩家选的那一项；拒绝、超时是 None。表单里不许要密码和 Key（要凭据用 `[settings]` 的 `secret`）。
+    pub async fn ask_player(
+        &self,
+        message: &str,
+        choices: &[&str],
+    ) -> Result<Option<String>, BridgeError> {
+        let schema = if choices.is_empty() {
+            json!({"type": "object", "properties": {}})
+        } else {
+            json!({"type": "object", "properties": {
+                "choice": {"type": "string", "title": "选择", "enum": choices}
+            }, "required": ["choice"]})
+        };
+        let request: ServerRequest = serde_json::from_value(json!({
+            "method": "elicitation/create",
+            "params": {"mode": "form", "message": message, "requestedSchema": schema},
+        }))
+        .map_err(|e| BridgeError::new(ErrorKind::InvalidParams, e.to_string()))?;
+        let result = self
+            .peer
+            .send_request(request)
+            .await
+            .map_err(service_error)?;
+        let value = serde_json::to_value(result).unwrap_or_default();
+        if value.get("action").and_then(Value::as_str) != Some("accept") {
+            return Ok(None);
+        }
+        if choices.is_empty() {
+            return Ok(Some(bridge::YES.to_string()));
+        }
+        Ok(value
+            .pointer("/content/choice")
+            .and_then(Value::as_str)
+            .map(str::to_string))
+    }
+
+    /// 写一条日志（MCP `notifications/message`；宿主写进你的 `logs/`，默认只记 warning 以上）。
+    pub async fn log(&self, level: LogLevel, message: impl Into<String>) {
+        let wanted = *self.inner.level.lock().unwrap_or_else(|p| p.into_inner());
+        if LogLevel::rank(level.mcp()) < LogLevel::rank(wanted) {
+            return;
+        }
+        let mut param = LoggingMessageNotificationParam::new(level.mcp(), json!(message.into()));
+        param.logger = Some(self.inner.manifest.id.clone());
+        let _ = self.peer.notify_logging_message(param).await;
+    }
+
+    /// 插件自己结束（独立进程退出进程，进程内的结束服务）。宿主会当它“崩了”，按退避重启。
+    pub fn exit(&self, code: i32) {
+        match &self.inner.exit {
+            Exit::Process => std::process::exit(code),
+            Exit::Service(ct) => ct.cancel(),
+        }
+    }
+}

@@ -2788,12 +2788,19 @@ dependencies = [
 name = "kotone-plugin"
 version = "0.2.0"
 dependencies = [
+ "base64 0.22.1",
+ "kotone-core",
+ "kotone-mcp",
+ "rmcp",
  "schemars 1.2.1",
  "semver",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
+ "tokio-util",
  "toml 0.9.12+spec-1.1.0",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -2979,6 +2986,7 @@ dependencies = [
  "kotone-core",
  "kotone-ocr",
  "kotone-platform-windows",
+ "kotone-plugin",
  "kotone-plugin-api",
  "kotone-plugin-cs2",
  "kotone-plugin-game-voice",

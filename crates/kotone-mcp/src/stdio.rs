@@ -142,8 +142,11 @@ impl Tail {
     }
 }
 
+/// stderr 每读到一块就交给它（插件桥把它写进插件自己的日志，ADR 065）。在读 stderr 的任务里调用，要快、不阻塞。
+pub type StderrSink = Arc<dyn Fn(&[u8]) + Send + Sync>;
+
 /// 一个跑着的服务器进程。Drop 时（没调 [`ServerProcess::shutdown`]）Job 的句柄被关掉，里面的进程一起结束。
-pub(crate) struct ServerProcess {
+pub struct ServerProcess {
     child: Child,
     #[cfg(windows)]
     job: Option<kotone_platform_windows::job::Job>,
@@ -151,18 +154,18 @@ pub(crate) struct ServerProcess {
 }
 
 impl ServerProcess {
-    pub(crate) fn id(&self) -> Option<u32> {
+    pub fn id(&self) -> Option<u32> {
         self.child.id()
     }
 
     /// 它最后在 stderr 说的话（去掉首尾空白）。
-    pub(crate) fn stderr_tail(&self) -> String {
+    pub fn stderr_tail(&self) -> String {
         let tail = self.stderr.lock().unwrap();
         String::from_utf8_lossy(&tail.0).trim().to_string()
     }
 
     /// 启动失败时的说明：退出码（等一小会儿，它可能正在退出）+ stderr 的最后几行。
-    pub(crate) async fn failure_note(&mut self) -> String {
+    pub async fn failure_note(&mut self) -> String {
         let exited = tokio::time::timeout(Duration::from_millis(500), self.child.wait())
             .await
             .ok()
@@ -189,13 +192,27 @@ impl ServerProcess {
     }
 
     /// 关掉：等它自己退出（调用前传输已经关了，标准输入关了），然后结束整个 Job。
-    pub(crate) async fn shutdown(mut self) {
-        let _ = tokio::time::timeout(EXIT_GRACE, self.child.wait()).await;
+    pub async fn shutdown(self) {
+        self.shutdown_within(EXIT_GRACE).await;
+    }
+
+    /// 同 [`ServerProcess::shutdown`]，自己定等多久（插件桥等 3 秒，ADR 065）。返回它是不是在这段时间里自己退出的。
+    pub async fn shutdown_within(mut self, grace: Duration) -> bool {
+        let exited = self.wait_exit(grace).await;
         self.kill().await;
+        exited
+    }
+
+    /// 最多等 `limit`，看它自己退出没有（退出了返回 true）。
+    pub async fn wait_exit(&mut self, limit: Duration) -> bool {
+        matches!(
+            tokio::time::timeout(limit, self.child.wait()).await,
+            Ok(Ok(_))
+        )
     }
 
     /// 马上结束它和它启动的所有进程。
-    pub(crate) async fn kill(&mut self) {
+    pub async fn kill(&mut self) {
         #[cfg(windows)]
         if let Some(job) = self.job.take() {
             job.terminate();
@@ -204,10 +221,24 @@ impl ServerProcess {
     }
 }
 
-pub(crate) struct Spawned {
+/// 起好的服务器：标准输出、标准输入和进程。
+pub struct Spawned {
     pub stdout: ChildStdout,
     pub stdin: ChildStdin,
     pub process: ServerProcess,
+}
+
+/// 起程序（[`McpClient`](crate::McpClient) 连子进程服务器时用的同一条路：环境变量白名单、Job Object、Kotone 是管理员时
+/// 降到普通权限，降不下来就不启动）。`env` 是基线以外要给的环境变量；`on_stderr` 收它在 stderr 上说的每一块
+/// （最后 4 KB 照样留着，[`ServerProcess::stderr_tail`]）。插件桥（`kotone-plugin` 的宿主）用它起第三方插件。
+pub fn spawn_server(
+    command: &str,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+    cwd: Option<&Path>,
+    on_stderr: Option<StderrSink>,
+) -> Result<Spawned, McpError> {
+    spawn_with(command, args, env, cwd, on_stderr)
 }
 
 /// 起程序。
@@ -216,6 +247,16 @@ pub(crate) fn spawn(
     args: &[String],
     env: &BTreeMap<String, String>,
     cwd: Option<&Path>,
+) -> Result<Spawned, McpError> {
+    spawn_with(command, args, env, cwd, None)
+}
+
+fn spawn_with(
+    command: &str,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+    cwd: Option<&Path>,
+    on_stderr: Option<StderrSink>,
 ) -> Result<Spawned, McpError> {
     if command.trim().is_empty() {
         return Err(McpError::Config("没写要运行的程序（command）".into()));
@@ -265,6 +306,9 @@ pub(crate) fn spawn(
                     break;
                 }
                 tail.lock().unwrap().push(&buf[..n]);
+                if let Some(sink) = &on_stderr {
+                    sink(&buf[..n]);
+                }
             }
         });
     }

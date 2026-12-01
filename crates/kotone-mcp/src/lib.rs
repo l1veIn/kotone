@@ -44,3 +44,11 @@ pub use config::{
 pub use error::{status_text, McpError, Stage};
 pub use icon::{fetch_icon, sniff_icon, Icon, ICON_MAX_BYTES, ICON_TIMEOUT};
 pub use types::{Resource, ResourceContents, ServerInfo, Tool, ToolCallResult};
+
+/// 起子进程服务器、管它的进程（插件桥的宿主自己握手、自己处理服务器发来的请求时用，ADR 065）。
+pub mod process {
+    pub use crate::stdio::{spawn_server, ServerProcess, Spawned, StderrSink};
+}
+
+/// Streamable HTTP 的传输（同 [`McpClient`] 用的那一个，插件桥的宿主自己握手时用，ADR 065）。
+pub use http_transport::transport as http_transport;

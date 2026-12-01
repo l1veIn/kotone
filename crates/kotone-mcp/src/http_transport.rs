@@ -15,7 +15,8 @@ use crate::McpError;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub(crate) fn transport(
+/// 一个 Streamable HTTP 传输（地址要是 http:// 或 https://；`headers` 是另加的请求头）。
+pub fn transport(
     url: &str,
     headers: &BTreeMap<String, String>,
     user_agent: &str,

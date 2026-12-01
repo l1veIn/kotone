@@ -10,13 +10,26 @@
 //! - [`manifest_schema`]：给插件作者用的清单 JSON Schema（仓库里的 `schema/plugin-manifest-0.2.schema.json` 就是它生成的）；
 //! - [`bundle::validate_path`]：检查整个插件文件夹（`kotone-cli plugin validate` 用它）。
 //!
-//! 写插件用的 SDK（第 2 期）、宿主（`host` 特性，第 2 期起，只有外壳打开它）、假宿主测试框架（`testing` 特性，第 4 期）
-//! 还没有。**默认特性不依赖 `kotone-core`**（锚点文件夹规矩 2：插件只依赖插件桥）：`tests/boundaries.rs` 锁住。
+//! 第 2 期加了：
+//!
+//! - [`sdk`]：写插件用的 SDK（MCP 服务器骨架、调桥的 [`sdk::Bridge`]），默认特性；
+//! - [`bridge`]：桥的线上格式（方法名、参数、错误码），SDK 和宿主共用，写进 `docs/plugin-standard.md` 第 5 节；
+//! - [`json_schema`]：拿清单里的 Schema 校验数据；[`json`]：JSON Merge Patch 和脱敏；
+//! - `host`（`host` 特性，只有外壳打开它）：Kotone 这边的宿主——进程内和 stdio 两种传输、宿主服务、生命周期、时限、日志。
+//!
+//! 假宿主测试框架（`testing` 特性，第 4 期）还没有。**默认特性不依赖 `kotone-core`**（锚点文件夹规矩 2：插件只依赖
+//! 插件桥）：`tests/boundaries.rs` 锁住。
 
+pub mod bridge;
 pub mod bundle;
+#[cfg(feature = "host")]
+pub mod host;
+pub mod json;
+pub mod json_schema;
 pub mod manifest;
 pub mod naming;
 pub mod schema_check;
+pub mod sdk;
 pub mod validate;
 
 pub use manifest::{

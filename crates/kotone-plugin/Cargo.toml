@@ -1,13 +1,13 @@
 [package]
 name = "kotone-plugin"
 version = "0.2.0"
-description = "Kotone 插件桥（ADR 065）：插件标准 0.2 的类型（清单 plugin.toml）、解析和检查；以后还有官方 Rust SDK、宿主（host）和假宿主（testing）"
+description = "Kotone 插件桥（ADR 065）：插件标准 0.2 的类型（清单 plugin.toml）、解析和检查、写插件用的官方 Rust SDK；host 特性是 Kotone 这边的宿主；以后还有假宿主（testing）"
 edition = "2021"
 # 和 kotone-remote-plugin 一样（用到 Option::is_none_or 等）
 rust-version = "1.88"
 
 # 依赖纪律（锚点文件夹规矩 2、ADR 065）：默认特性只放标准里的类型，**不依赖 kotone-core 或任何 kotone-* crate**——
-# 插件只依赖这个 crate。`tests/boundaries.rs` 锁住这一条。宿主那一半（`host`）以后才依赖 kotone-core。
+# 插件只依赖这个 crate。`tests/boundaries.rs` 锁住这一条。宿主那一半（`host`）依赖 kotone-core / kotone-mcp，都是 optional。
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
@@ -17,13 +17,44 @@ toml = { version = "0.9", default-features = false, features = ["parse", "serde"
 semver = "1"
 # 从清单的 Rust 类型生成给插件作者用的 JSON Schema（schema/plugin-manifest-0.2.schema.json）
 schemars = "1"
+# SDK（ADR 065 第 2 期）：插件是一个 MCP 服务器。和 kotone-mcp 锁同一个补丁版本；只开离线缓存里有的特性
+# （rmcp-macros 3.11 不在缓存里，所以不开 macros，工具手写注册）。
+rmcp = { version = "=3.11.0", default-features = false, features = [
+    "server",
+    "transport-io",
+    "transport-async-rw",
+] }
+tokio.workspace = true
+# rmcp 的取消令牌（进程内的插件自己结束时取消服务）
+tokio-util = "0.7"
+# 用当前角色的声音合成（`voice.synthesize`）回的 PCM 经 base64 过线
+base64 = "0.22"
+
+# 宿主（host 特性，只有外壳打开）：本体的总线、事件目录（kotone-core），起子进程和 HTTP 传输（kotone-mcp）
+kotone-core = { workspace = true, optional = true }
+kotone-mcp = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
 
+# 宿主的测试看插件进程是不是普通权限、关掉以后还在不在（tests/support/win.rs）。直接用 windows，不用
+# kotone-platform-windows（它依赖 kotone-core，会让 `cargo tree -p kotone-plugin` 里出现本体）
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [features]
 default = []
-# 宿主那一半（ADR 065 第 2 期）：Kotone 这边的插件宿主，依赖 kotone-core，只有外壳打开它。这一期只占名，没有代码。
-host = []
+# 宿主那一半（ADR 065 第 2 期）：Kotone 这边的插件宿主，依赖 kotone-core、kotone-mcp（起子进程经它降权），只有外壳打开它。
+host = ["dep:kotone-core", "dep:kotone-mcp", "rmcp/client"]
 # 假宿主测试框架（ADR 065 第 4 期）：插件自己的测试用它发事件、调方法、记录输出，不用起 Kotone。这一期只占名，没有代码。
 testing = []
+
+# 测试用的小插件（两种传输跑同一份测试，tests/bridge.rs）：独立进程那一种起它
+[[example]]
+name = "bridge_test_plugin"

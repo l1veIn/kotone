@@ -209,6 +209,10 @@ pub fn event_catalog(settings: &kotone_core::settings::Settings) -> EventCatalog
     for entry in crate::plugins::remote_plugins::catalog_entries(settings) {
         let _ = catalog.add(entry);
     }
+    // 插件桥的新宿主管的插件（ADR 065 第 2 期）：清单 `[[events]]` 登记的
+    for entry in crate::plugins::host::catalog_entries() {
+        let _ = catalog.add(entry);
+    }
     catalog
 }
 

@@ -196,11 +196,6 @@ impl DesktopHost {
         format!("{}:{name}", self.id)
     }
 
-    /// 插件的网页登录窗口（放歌是 `music-login`，和搬进插件以前一样）。
-    fn web_window_label(&self) -> String {
-        format!("{}-login", self.id)
-    }
-
     pub fn for_plugin(app: &AppHandle, plugin: &Arc<dyn Plugin>) -> Arc<dyn Host> {
         Arc::new(Self {
             app: app.clone(),
@@ -344,17 +339,7 @@ impl Host for DesktopHost {
         region: [f64; 4],
         local_only: bool,
     ) -> BoxFuture<'static, Result<Vec<kotone_plugin_api::ScreenText>, String>> {
-        let app = self.app.clone();
-        let process = process.to_string();
-        Box::pin(async move {
-            tauri::async_runtime::spawn_blocking(move || {
-                // 照 aramhex：识别线程用低于正常的优先级（不用最低：低配机器上会饿死）
-                let _priority = BelowNormalThread::enter();
-                computer::screen_text(&app, &process, region, local_only)
-            })
-            .await
-            .map_err(|e| e.to_string())?
-        })
+        screen_text_task(&self.app, process, region, local_only)
     }
 
     /// 本地文字识别能不能用（ADR 043 D7：海斗三选一固定用本地识别，`ocr_engines::local_status`）。
@@ -501,17 +486,7 @@ impl Host for DesktopHost {
         if let Err(refusal) = self.gate.synthesize() {
             return Box::pin(async move { Err(refusal) });
         }
-        let app = self.app.clone();
-        let text = text.to_string();
-        Box::pin(async move {
-            tauri::async_runtime::spawn_blocking(move || {
-                let (speaker, request) =
-                    crate::foundation::output::voice::speaker_and_request(&app, &text)?;
-                speaker.synthesize(request)
-            })
-            .await
-            .map_err(|e| e.to_string())?
-        })
+        synthesize_pcm(&self.app, text)
     }
 
     /// 说一句（地基的 `say`，调用方 `Caller::Plugin{id}`；ADR 058 第 2 期以前叫 `Host::speak`）：插件关着就拒绝
@@ -601,73 +576,24 @@ impl Host for DesktopHost {
     }
 
     /// 谁都能让插件开它（玩家在插件页上点的，也可能是外部 Agent 经工具服务调了页面的工具）：玩家正看着 Kotone 时
-    /// 拿到前面；不然（玩家在游戏或别的程序里）放在后面、闪任务栏，不抢前台（[`crate::foundation::attention::present`]）。
+    /// 拿到前面；不然（玩家在游戏或别的程序里）放在后面、闪任务栏，不抢前台（[`open_web_window`]）。
     fn open_web_window(&self, url: &str, title: &str) -> Result<(), String> {
-        let label = self.web_window_label();
-        if let Some(window) = self.app.get_webview_window(&label) {
-            attention::present(&window);
-            return Ok(());
-        }
-        let url = url.parse().map_err(|e| format!("网址不对：{e}"))?;
-        // 建的时候不显示、不要焦点（WebView2 建好会把键盘焦点移进去，窗口就被激活了），建好再按能不能拿前台显示
-        // 无痕（WebView2 InPrivate，和主窗口同一个浏览器进程）：网页数据关窗口就没了，登录凭据只在插件那边。
-        // 用单独的数据目录会另起一个浏览器进程，真机测试的调试端口会被它占走。
-        let window =
-            tauri::WebviewWindowBuilder::new(&self.app, &label, tauri::WebviewUrl::External(url))
-                .title(title)
-                .inner_size(1000.0, 720.0)
-                .center()
-                .incognito(true)
-                .visible(false)
-                .focused(false)
-                .build()
-                .map_err(|e| format!("打不开网页窗口：{e}"))?;
-        let front = attention::present(&window);
-        kotone_core::log::log(&format!(
-            "插件 {} 的网页窗口建好了（无痕，{}）",
-            self.id,
-            if front {
-                "拿到了前面"
-            } else {
-                "玩家不在 Kotone 里：放在后面、闪任务栏"
-            }
-        ));
-        Ok(())
+        open_web_window(&self.app, &self.id, url, title)
     }
 
     fn web_window_open(&self) -> bool {
-        self.app
-            .get_webview_window(&self.web_window_label())
-            .is_some()
+        web_window_is_open(&self.app, &self.id)
     }
 
     fn web_window_cookies(
         &self,
         url: &str,
     ) -> BoxFuture<'static, Result<Vec<(String, String)>, String>> {
-        let window = self.app.get_webview_window(&self.web_window_label());
-        let url = url.parse::<url::Url>();
-        Box::pin(async move {
-            let window = window.ok_or("网页窗口没了")?;
-            let url = url.map_err(|e| format!("{e}"))?;
-            // 读 Cookie 在 Windows 上不能在主线程 / 同步回调里做（会卡死）；要主线程配合，万一卡住 5 秒后不等了
-            let read = tauri::async_runtime::spawn_blocking(move || window.cookies_for_url(url));
-            let cookies = tokio::time::timeout(std::time::Duration::from_secs(5), read)
-                .await
-                .map_err(|_| "读 Cookie 超过 5 秒没回来".to_string())?
-                .map_err(|e| format!("读 Cookie 的线程出错：{e}"))?
-                .map_err(|e| format!("读 Cookie 失败：{e}"))?;
-            Ok(cookies
-                .iter()
-                .map(|c| (c.name().to_string(), c.value().to_string()))
-                .collect())
-        })
+        web_window_cookies(&self.app, &self.id, url)
     }
 
     fn close_web_window(&self) {
-        if let Some(window) = self.app.get_webview_window(&self.web_window_label()) {
-            let _ = window.destroy();
-        }
+        close_web_window(&self.app, &self.id)
     }
 
     fn download(
@@ -676,17 +602,146 @@ impl Host for DesktopHost {
         dest: PathBuf,
         sha256: Option<&str>,
     ) -> BoxFuture<'static, Result<(), String>> {
-        let url = url.to_string();
-        let sha256 = sha256.map(str::to_string);
-        Box::pin(async move {
-            tauri::async_runtime::spawn_blocking(move || {
-                let _guard = kotone_stt::download::begin_download()?;
-                kotone_stt::download::download_file(&url, &dest, sha256.as_deref(), &|_, _| {})
-            })
-            .await
-            .map_err(|e| e.to_string())?
-        })
+        download_file(url, dest, sha256)
     }
+}
+
+// ---------- 宿主服务的实现：老宿主（DesktopHost）和插件桥的新宿主（`plugins::host`）共用 ----------
+
+/// 截前台窗口（要是 `process` 的）的一块区域、识别文字：在后台线程里用低于正常的优先级跑（照 aramhex：不用最低，
+/// 低配机器上会饿死）。
+pub(crate) fn screen_text_task(
+    app: &AppHandle,
+    process: &str,
+    region: [f64; 4],
+    local_only: bool,
+) -> BoxFuture<'static, Result<Vec<kotone_plugin_api::ScreenText>, String>> {
+    let app = app.clone();
+    let process = process.to_string();
+    Box::pin(async move {
+        tauri::async_runtime::spawn_blocking(move || {
+            let _priority = BelowNormalThread::enter();
+            computer::screen_text(&app, &process, region, local_only)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    })
+}
+
+/// 用她现在的声音合成 PCM（调用方先查过能不能用：老宿主是 [`gate::HostGate::synthesize`]，新宿主只在入口回调里）。
+pub(crate) fn synthesize_pcm(
+    app: &AppHandle,
+    text: &str,
+) -> BoxFuture<'static, Result<(Vec<f32>, u32), String>> {
+    let app = app.clone();
+    let text = text.to_string();
+    Box::pin(async move {
+        tauri::async_runtime::spawn_blocking(move || {
+            let (speaker, request) =
+                crate::foundation::output::voice::speaker_and_request(&app, &text)?;
+            speaker.synthesize(request)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    })
+}
+
+/// 插件的网页登录窗口（放歌是 `music-login`，和搬进插件以前一样）。
+fn web_window_label(id: &str) -> String {
+    format!("{id}-login")
+}
+
+/// 打开插件 `id` 的网页登录小窗（无痕，每个插件一个）。已经开着就再让玩家看到它；玩家正看着 Kotone 时拿到前面，不然
+/// 放在后面、闪任务栏，不抢前台（[`crate::foundation::attention::present`]）。
+pub(crate) fn open_web_window(
+    app: &AppHandle,
+    id: &str,
+    url: &str,
+    title: &str,
+) -> Result<(), String> {
+    let label = web_window_label(id);
+    if let Some(window) = app.get_webview_window(&label) {
+        attention::present(&window);
+        return Ok(());
+    }
+    let url = url.parse().map_err(|e| format!("网址不对：{e}"))?;
+    // 建的时候不显示、不要焦点（WebView2 建好会把键盘焦点移进去，窗口就被激活了），建好再按能不能拿前台显示
+    // 无痕（WebView2 InPrivate，和主窗口同一个浏览器进程）：网页数据关窗口就没了，登录凭据只在插件那边。
+    // 用单独的数据目录会另起一个浏览器进程，真机测试的调试端口会被它占走。
+    let window = tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::External(url))
+        .title(title)
+        .inner_size(1000.0, 720.0)
+        .center()
+        .incognito(true)
+        .visible(false)
+        .focused(false)
+        .build()
+        .map_err(|e| format!("打不开网页窗口：{e}"))?;
+    let front = attention::present(&window);
+    kotone_core::log::log(&format!(
+        "插件 {id} 的网页窗口建好了（无痕，{}）",
+        if front {
+            "拿到了前面"
+        } else {
+            "玩家不在 Kotone 里：放在后面、闪任务栏"
+        }
+    ));
+    Ok(())
+}
+
+/// 插件 `id` 的网页登录窗口还开着没有（玩家可能自己关了）。
+pub(crate) fn web_window_is_open(app: &AppHandle, id: &str) -> bool {
+    app.get_webview_window(&web_window_label(id)).is_some()
+}
+
+/// 插件 `id` 的网页登录窗口里某个网址的 Cookie（名字、值）。是登录凭据：不要记进日志。
+pub(crate) fn web_window_cookies(
+    app: &AppHandle,
+    id: &str,
+    url: &str,
+) -> BoxFuture<'static, Result<Vec<(String, String)>, String>> {
+    let window = app.get_webview_window(&web_window_label(id));
+    let url = url.parse::<url::Url>();
+    Box::pin(async move {
+        let window = window.ok_or("网页窗口没了")?;
+        let url = url.map_err(|e| format!("{e}"))?;
+        // 读 Cookie 在 Windows 上不能在主线程 / 同步回调里做（会卡死）；要主线程配合，万一卡住 5 秒后不等了
+        let read = tauri::async_runtime::spawn_blocking(move || window.cookies_for_url(url));
+        let cookies = tokio::time::timeout(std::time::Duration::from_secs(5), read)
+            .await
+            .map_err(|_| "读 Cookie 超过 5 秒没回来".to_string())?
+            .map_err(|e| format!("读 Cookie 的线程出错：{e}"))?
+            .map_err(|e| format!("读 Cookie 失败：{e}"))?;
+        Ok(cookies
+            .iter()
+            .map(|c| (c.name().to_string(), c.value().to_string()))
+            .collect())
+    })
+}
+
+/// 关掉插件 `id` 的网页登录窗口。
+pub(crate) fn close_web_window(app: &AppHandle, id: &str) {
+    if let Some(window) = app.get_webview_window(&web_window_label(id)) {
+        let _ = window.destroy();
+    }
+}
+
+/// 下载一个文件到 `dest`（给了 SHA-256 就校验），和模型下载共用“同一时间只下一个”的限制。
+pub(crate) fn download_file(
+    url: &str,
+    dest: PathBuf,
+    sha256: Option<&str>,
+) -> BoxFuture<'static, Result<(), String>> {
+    let url = url.to_string();
+    let sha256 = sha256.map(str::to_string);
+    Box::pin(async move {
+        tauri::async_runtime::spawn_blocking(move || {
+            let _guard = kotone_stt::download::begin_download()?;
+            kotone_stt::download::download_file(&url, &dest, sha256.as_deref(), &|_, _| {})
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    })
 }
 
 /// 设置保存了（运行时状态推送点，设置保存的最后一步也经过这里）：告诉每个插件，跟着设置启停的东西自己对一下。
@@ -713,6 +768,8 @@ pub fn stop_all() {
 /// - `stop` 钩子：内置插件是 `Plugin::stop`（现在只有游戏语音实现了：掐掉还没念完的话）；桥做好以后对每个接了桥的插件调
 ///   它在桥上声明的 stop 钩子，第三方插件（`remote_plugins`）现在没有这个钩子，留给 065。
 pub fn stop_plugin_methods() -> usize {
+    // 插件桥的新宿主管的插件（ADR 065 第 2 期）：给每个在跑、没标“玩家开的”插件发“停下”通知（不算进返回的入口回调数）
+    super::host::stop_methods("玩家让她停下");
     stop_plugin_methods_in(gate::entry_calls(), registry(), gate::player_started())
 }
 

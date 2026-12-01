@@ -1,0 +1,553 @@
+//! 插件桥的线上格式（插件标准 0.2 第 5 节，ADR 065 第 2 期）：插件（MCP 服务器）经 JSON-RPC 请求调宿主（Kotone，
+//! MCP 客户端）的方法名、参数、结果和错误码。SDK（[`crate::sdk`]）和宿主（`host` 特性）都照这一份；不用 SDK 的插件照
+//! `docs/plugin-standard.md` 第 5 节自己发同样的 JSON。
+//!
+//! - **握手**：照 MCP 的 `initialize`（协议 `2025-11-25`）。宿主在 `capabilities.experimental.kotone` 里给 [`HostInfo`]
+//!   （桥的级别、插件 id、数据目录）；独立进程的插件同时从环境变量拿到同样的东西（[`env`]）。
+//! - **插件调宿主**：服务器发给客户端的请求，方法名都以 `kotone/` 开头（[`method`]）。结果是 JSON 对象；没什么可回的回 `{}`。
+//!   （MCP 2026-07-28 起不许服务器主动发请求，到时桥要换走法；现在宿主固定用 `initialize` 握手。）
+//! - **宿主通知插件**：[`notification`]。
+//! - **错误**：JSON-RPC 错误，`code` 见 [`ErrorKind`]，`data` 是 `{"kotone": "<种类>"}`，`message` 是给人看的一句话。
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+
+/// 握手时宿主说的协议版本（MCP 2025-11-25：最后一个有 `initialize` 的版本）。
+pub const PROTOCOL_VERSION: &str = "2025-11-25";
+
+/// `initialize` 请求里 `capabilities.experimental` 下宿主信息的键。
+pub const CAPABILITY: &str = "kotone";
+
+/// 问玩家（`elicitation/create`）没给选项时的两个选项：“可以 / 不要”（和 Kotone 的问玩家一样，ADR 061）。玩家选“可以”
+/// 回 `accept`，选“不要”回 `decline`，没回答回 `cancel`。
+pub const YES: &str = "可以";
+/// 见 [`YES`]。
+pub const NO: &str = "不要";
+
+/// 宿主在握手时告诉插件的（`capabilities.experimental.kotone`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostInfo {
+    /// 宿主实现的桥的级别（[`crate::BRIDGE_API`]）。
+    pub bridge_api: u32,
+    /// Kotone 的版本。
+    #[serde(default)]
+    pub kotone: String,
+    /// 这个插件的 id（宿主按清单认的）。
+    pub plugin: String,
+    /// 宿主分配的目录。
+    pub dirs: Dirs,
+}
+
+/// 宿主分配给插件的目录：`<KOTONE_HOME>/plugins/<id>/{data,cache,logs}`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dirs {
+    /// 要留着的数据（登录状态以外的东西：凭据用 `secret.*`）。
+    pub data: String,
+    /// 删了也能再生成的（下载的模型、图标缓存）。
+    pub cache: String,
+    /// 宿主把插件的 stderr 和 MCP 日志写在这里；插件自己也可以写。
+    pub logs: String,
+}
+
+/// 独立进程的插件从环境变量拿到的（和 [`HostInfo`] 同样的东西；进程内的插件只有握手那一份）。
+pub mod env {
+    /// 插件 id。
+    pub const PLUGIN_ID: &str = "KOTONE_PLUGIN_ID";
+    /// 桥的级别。
+    pub const BRIDGE_API: &str = "KOTONE_BRIDGE_API";
+    /// `data` 目录。
+    pub const DATA: &str = "KOTONE_PLUGIN_DATA";
+    /// `cache` 目录。
+    pub const CACHE: &str = "KOTONE_PLUGIN_CACHE";
+    /// `logs` 目录。
+    pub const LOGS: &str = "KOTONE_PLUGIN_LOGS";
+}
+
+/// 插件调宿主的方法（服务器 → 客户端的 JSON-RPC 请求）。
+pub mod method {
+    /// 发一件清单里登记过的事：[`super::EmitParams`] → [`super::EmitResult`]。
+    pub const EVENT_EMIT: &str = "kotone/event.emit";
+    /// 整块覆盖自己命名空间的状态：[`super::StatePutParams`] → `{}`。
+    pub const STATE_PUT: &str = "kotone/state.put";
+    /// 合并进自己命名空间的状态（JSON Merge Patch）：[`super::StatePatchParams`] → `{}`。
+    pub const STATE_PATCH: &str = "kotone/state.patch";
+    /// 报一个数据源可用 / 不可用：[`super::SourceStatusParams`] → `{}`。
+    pub const SOURCE_STATUS: &str = "kotone/source.status";
+    /// 读自己的一条凭据：[`super::SecretName`] → [`super::SecretValue`]。
+    pub const SECRET_GET: &str = "kotone/secret.get";
+    /// 存自己的一条凭据（`value` 为 null 就删掉）：[`super::SecretSetParams`] → `{}`。
+    pub const SECRET_SET: &str = "kotone/secret.set";
+    /// 下载一个文件到自己的 `data` / `cache` 目录：[`super::DownloadParams`] → [`super::DownloadResult`]。
+    pub const DOWNLOAD: &str = "kotone/download";
+    /// 打开（或拿到前面）自己的网页登录小窗：[`super::WebWindowOpenParams`] → `{}`。
+    pub const WEB_WINDOW_OPEN: &str = "kotone/web_window.open";
+    /// 登录小窗还开着没有：`{}` → [`super::WebWindowState`]。
+    pub const WEB_WINDOW_STATE: &str = "kotone/web_window.state";
+    /// 读登录小窗里某个网址的 Cookie：[`super::WebWindowCookiesParams`] → [`super::WebWindowCookies`]。
+    pub const WEB_WINDOW_COOKIES: &str = "kotone/web_window.cookies";
+    /// 关掉登录小窗：`{}` → `{}`。
+    pub const WEB_WINDOW_CLOSE: &str = "kotone/web_window.close";
+    /// 用当前角色的声音合成（只在入口回调里能用）：[`super::SynthesizeParams`] → [`super::Synthesized`]。
+    pub const VOICE_SYNTHESIZE: &str = "kotone/voice.synthesize";
+    /// 伙伴现在在不在出声：`{}` → [`super::CompanionAudible`]。
+    pub const COMPANION_AUDIBLE: &str = "kotone/companion.audible";
+    /// 截前台窗口的一块区域、识别文字（读“看”）：[`super::ScreenOcrParams`] → [`super::ScreenTexts`]。
+    pub const SCREEN_OCR: &str = "kotone/screen.ocr";
+    /// 本地文字识别能不能用：`{}` → [`super::LocalOcr`]。
+    pub const OCR_LOCAL: &str = "kotone/ocr.local";
+
+    /// 全部（宿主认的就这些）。
+    pub const ALL: [&str; 15] = [
+        EVENT_EMIT,
+        STATE_PUT,
+        STATE_PATCH,
+        SOURCE_STATUS,
+        SECRET_GET,
+        SECRET_SET,
+        DOWNLOAD,
+        WEB_WINDOW_OPEN,
+        WEB_WINDOW_STATE,
+        WEB_WINDOW_COOKIES,
+        WEB_WINDOW_CLOSE,
+        VOICE_SYNTHESIZE,
+        COMPANION_AUDIBLE,
+        SCREEN_OCR,
+        OCR_LOCAL,
+    ];
+}
+
+/// 宿主发给插件的通知。
+pub mod notification {
+    /// 玩家按了“停下”（ADR 062）：停掉正在替玩家做的事（没念完的话、正在发的消息）。玩家自己开的（放着的歌）不停。
+    /// 参数 `{"reason": "<为什么>"}`。
+    pub const STOP: &str = "notifications/kotone/stop";
+}
+
+/// `kotone/event.emit` 的参数。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EmitParams {
+    /// 事件全名（`<id>.<名字>`，清单 `[[events]]` 里的）。
+    pub event: String,
+    /// 事件数据（对象），按清单里这个事件的 `schema` 校验。
+    #[serde(default = "empty_object")]
+    pub data: Value,
+    /// 哪个游戏（游戏配置 id；和游戏有关的事才写）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<String>,
+    /// 这一局的编号（在一局里的事才写）。
+    #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
+    pub match_id: Option<String>,
+    /// 游戏里的时间（秒）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_time: Option<f64>,
+}
+
+fn empty_object() -> Value {
+    Value::Object(Map::new())
+}
+
+/// `kotone/event.emit` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmitResult {
+    /// 总线给的事件 id（`evt_…`）。
+    pub id: String,
+    /// 本次运行里的序号。
+    pub seq: u64,
+}
+
+/// `kotone/state.put` 的参数。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatePutParams {
+    /// 写哪个命名空间：只能是自己的 id（不写 = 自己的）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    /// 整块新状态（JSON 对象）。
+    pub value: Value,
+}
+
+/// `kotone/state.patch` 的参数。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatePatchParams {
+    /// 写哪个命名空间：只能是自己的 id（不写 = 自己的）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    /// 合并进去的部分（JSON 对象，RFC 7386：值是 null 的键删掉）。
+    pub patch: Value,
+}
+
+/// `kotone/source.status` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceStatusParams {
+    /// 清单 `[[sources]]` 里的 id。
+    pub source: String,
+    /// 现在能不能用。
+    pub available: bool,
+    /// 不能用的原因（给伙伴和玩家看的一句话）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// `kotone/secret.get` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretName {
+    /// 凭据的短名（小写字母开头，小写字母、数字、`-`、`_`，不超过 32 个字；不带插件 id）。
+    pub name: String,
+}
+
+/// `kotone/secret.get` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretValue {
+    /// 没存过是 null。
+    pub value: Option<String>,
+}
+
+/// `kotone/secret.set` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretSetParams {
+    pub name: String,
+    /// null = 删掉。
+    pub value: Option<String>,
+}
+
+/// `kotone/download` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DownloadParams {
+    /// `https://` 地址。
+    pub url: String,
+    /// 存到哪：相对插件目录的路径，以 `data/` 或 `cache/` 开头（例如 `cache/models/a.bin`），不许有 `..`。
+    pub dest: String,
+    /// 给了就校验（64 位十六进制）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+/// `kotone/download` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadResult {
+    /// 下好的文件的完整路径。
+    pub path: String,
+}
+
+/// `kotone/web_window.open` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebWindowOpenParams {
+    /// `https://` 地址。
+    pub url: String,
+    /// 窗口标题。
+    pub title: String,
+}
+
+/// `kotone/web_window.state` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebWindowState {
+    /// 还开着（玩家可能自己关了）。
+    #[serde(rename = "isOpen")]
+    pub is_open: bool,
+}
+
+/// `kotone/web_window.cookies` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebWindowCookiesParams {
+    pub url: String,
+}
+
+/// 一个 Cookie。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cookie {
+    pub name: String,
+    pub value: String,
+}
+
+/// `kotone/web_window.cookies` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebWindowCookies {
+    pub cookies: Vec<Cookie>,
+}
+
+/// `kotone/voice.synthesize` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SynthesizeParams {
+    pub text: String,
+}
+
+/// `kotone/voice.synthesize` 的结果：单声道 PCM。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Synthesized {
+    /// 采样率（Hz）。
+    pub sample_rate: u32,
+    /// 32 位浮点小端的采样，base64。
+    pub pcm: String,
+}
+
+/// `kotone/companion.audible` 的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompanionAudible {
+    /// 伙伴这会儿在出声（边生成边念的回答、应答、提醒）。
+    pub audible: bool,
+}
+
+/// `kotone/screen.ocr` 的参数。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenOcrParams {
+    /// 只截这个进程的窗口（`LeagueClientUx.exe`，不分大小写）：前台不是它就不截。
+    pub process: String,
+    /// 客户区比例 `[x, y, w, h]`（0 到 1）。
+    pub region: [f64; 4],
+    /// true：固定用本地模型（和玩家在设置里选的无关）；false：用玩家选的（可能是在线的）。
+    #[serde(default)]
+    pub local_only: bool,
+}
+
+/// 认出来的一段字。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScreenText {
+    pub text: String,
+    /// 在截的那块区域里的位置（比例 `[x, y, w, h]`）。
+    pub rect: [f64; 4],
+}
+
+/// `kotone/screen.ocr` 的结果。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScreenTexts {
+    pub texts: Vec<ScreenText>,
+}
+
+/// `kotone/ocr.local` 的结果：本地文字识别能不能用（`localOnly` 的 `screen.ocr` 用哪个模型）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum LocalOcr {
+    /// 能用：用的是这个本地模型。
+    #[serde(rename_all = "camelCase")]
+    Ready { model: String, name: String },
+    /// 一个能用的本地模型都没装：推荐下载这个（玩家在 Kotone 里下，插件不能替他下）。
+    #[serde(rename_all = "camelCase")]
+    Missing {
+        model: String,
+        name: String,
+        bytes: u64,
+    },
+    /// 用不了（原因）。
+    #[serde(rename_all = "camelCase")]
+    Failed { reason: String },
+}
+
+/// 桥的错误种类（JSON-RPC 错误码，加上 `data.kotone` 里的名字）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ErrorKind {
+    /// 参数不对（JSON-RPC 标准的 -32602）。
+    InvalidParams,
+    /// 宿主不认这个方法（JSON-RPC 标准的 -32601）。
+    MethodNotFound,
+    /// 清单里没登记（事件、`[state]`、数据源）。
+    NotDeclared,
+    /// 数据不合清单里的 Schema。
+    Schema,
+    /// 太快了（每个插件每秒 20 件事）。
+    RateLimited,
+    /// 不是自己的（别人的命名空间、凭据名里带别的插件）。
+    NotYours,
+    /// 太大了（状态快照超过上限）。
+    TooLarge,
+    /// 这里不能用（合成只在入口回调里能用）。
+    NotHere,
+    /// 要的数据开关关着。
+    SourceOff,
+    /// 宿主这边做不了（没有这项服务、下载失败、窗口打不开）。
+    Unavailable,
+    /// 不让做：权限表不允许、插件被玩家关了、还没开放（第三方插件问玩家要等 ADR 067）、同一时间只能有一个的已经有了。
+    Denied,
+    /// 这个连接已经作废（插件停了、崩了以后还在路上的请求）。
+    Stale,
+}
+
+impl ErrorKind {
+    pub const ALL: [ErrorKind; 12] = [
+        ErrorKind::InvalidParams,
+        ErrorKind::MethodNotFound,
+        ErrorKind::NotDeclared,
+        ErrorKind::Schema,
+        ErrorKind::RateLimited,
+        ErrorKind::NotYours,
+        ErrorKind::TooLarge,
+        ErrorKind::NotHere,
+        ErrorKind::SourceOff,
+        ErrorKind::Unavailable,
+        ErrorKind::Denied,
+        ErrorKind::Stale,
+    ];
+
+    /// JSON-RPC 错误码。
+    pub fn code(self) -> i32 {
+        match self {
+            ErrorKind::InvalidParams => -32602,
+            ErrorKind::MethodNotFound => -32601,
+            ErrorKind::NotDeclared => -32051,
+            ErrorKind::Schema => -32052,
+            ErrorKind::RateLimited => -32053,
+            ErrorKind::NotYours => -32054,
+            ErrorKind::TooLarge => -32055,
+            ErrorKind::NotHere => -32056,
+            ErrorKind::SourceOff => -32057,
+            ErrorKind::Unavailable => -32058,
+            ErrorKind::Denied => -32059,
+            ErrorKind::Stale => -32060,
+        }
+    }
+
+    /// `data.kotone` 里的名字。
+    pub fn name(self) -> &'static str {
+        match self {
+            ErrorKind::InvalidParams => "invalid_params",
+            ErrorKind::MethodNotFound => "method_not_found",
+            ErrorKind::NotDeclared => "not_declared",
+            ErrorKind::Schema => "schema",
+            ErrorKind::RateLimited => "rate_limited",
+            ErrorKind::NotYours => "not_yours",
+            ErrorKind::TooLarge => "too_large",
+            ErrorKind::NotHere => "not_here",
+            ErrorKind::SourceOff => "source_off",
+            ErrorKind::Unavailable => "unavailable",
+            ErrorKind::Denied => "denied",
+            ErrorKind::Stale => "stale",
+        }
+    }
+
+    /// 按错误码认回来（不认识的是 None）。
+    pub fn from_code(code: i32) -> Option<ErrorKind> {
+        ErrorKind::ALL.into_iter().find(|k| k.code() == code)
+    }
+
+    /// 错误的 `data`。
+    pub fn data(self) -> Value {
+        json!({ CAPABILITY: self.name() })
+    }
+}
+
+/// 桥上的一个错误（宿主回的，或者 SDK 自己发现的）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeError {
+    /// 认得出来的种类；别的错误码（连接断了、宿主出错）是 None。
+    pub kind: Option<ErrorKind>,
+    pub message: String,
+}
+
+impl BridgeError {
+    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind: Some(kind),
+            message: message.into(),
+        }
+    }
+
+    pub fn other(message: impl Into<String>) -> Self {
+        Self {
+            kind: None,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for BridgeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.kind {
+            Some(kind) => write!(f, "{}（{}）", self.message, kind.name()),
+            None => write!(f, "{}", self.message),
+        }
+    }
+}
+
+impl std::error::Error for BridgeError {}
+
+/// 凭据短名对不对（和设置字段的短名同一个规矩，[`crate::naming::valid_key`]）。
+pub fn valid_secret_name(name: &str) -> bool {
+    crate::naming::valid_key(name)
+}
+
+/// `kotone/download` 的 `dest` 对不对：相对路径，第一段是 `data` 或 `cache`，后面至少一段，没有 `..`、`.`、空段、
+/// 盘符和反斜杠以外的奇怪写法。返回拆好的段。
+pub fn split_download_dest(dest: &str) -> Option<Vec<&str>> {
+    let parts: Vec<&str> = dest.split(['/', '\\']).collect();
+    if parts.len() < 2 || !matches!(parts[0], "data" | "cache") {
+        return None;
+    }
+    let ok = parts.iter().all(|p| {
+        !p.is_empty()
+            && *p != "."
+            && *p != ".."
+            && !p.contains(':')
+            && !p.chars().any(|c| c.is_control())
+    });
+    ok.then_some(parts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_codes_are_distinct_and_round_trip() {
+        let mut codes = std::collections::BTreeSet::new();
+        for kind in ErrorKind::ALL {
+            assert!(codes.insert(kind.code()), "{kind:?}");
+            assert_eq!(ErrorKind::from_code(kind.code()), Some(kind));
+            assert_eq!(kind.data()["kotone"], kind.name());
+        }
+        assert_eq!(ErrorKind::from_code(-32000), None);
+    }
+
+    #[test]
+    fn every_method_is_under_the_kotone_prefix() {
+        for m in method::ALL {
+            assert!(m.starts_with("kotone/"), "{m}");
+        }
+        assert!(notification::STOP.starts_with("notifications/kotone/"));
+    }
+
+    #[test]
+    fn download_destinations_stay_inside_the_plugin_dirs() {
+        assert_eq!(
+            split_download_dest("cache/models/a.bin"),
+            Some(vec!["cache", "models", "a.bin"])
+        );
+        assert!(split_download_dest("data/x").is_some());
+        for bad in [
+            "logs/x",
+            "cache",
+            "cache/../x",
+            "cache//x",
+            "/cache/x",
+            "C:/x",
+            "cache/C:x",
+            "data/./x",
+            "",
+        ] {
+            assert_eq!(split_download_dest(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn emit_params_use_the_bus_field_names() {
+        let params: EmitParams = serde_json::from_value(json!({
+            "event": "farm.harvested", "data": {"plot": 1}, "game": "farmsim", "match": "m1", "gameTime": 12.5
+        }))
+        .unwrap();
+        assert_eq!(params.match_id.as_deref(), Some("m1"));
+        assert_eq!(params.game_time, Some(12.5));
+        let bare: EmitParams = serde_json::from_value(json!({"event": "farm.x"})).unwrap();
+        assert_eq!(bare.data, json!({}));
+        assert!(serde_json::from_value::<EmitParams>(json!({"event": "a.b", "extra": 1})).is_err());
+    }
+}

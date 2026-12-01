@@ -9,7 +9,7 @@
 0.x 的标准允许不兼容。改标准时这一页、迁移说明和 `kotone-cli plugin validate` 一起改。
 0.1 → 0.2 的迁移说明是 `docs/plugin-standard-0.1-to-0.2.md`（ADR 065 第 5 期写）。
 
-**实现进度**：标为“第 N 期”的部分，Kotone 还没做完，格式可能在那一期微调。0.2.0 里清单、命名和 `plugin validate` 已经能用（ADR 065 第 1 期）。
+**实现进度**：标为“第 N 期”的部分，Kotone 还没做完，格式可能在那一期微调。0.2.0 里清单、命名和 `plugin validate` 已经能用（ADR 065 第 1 期）；桥的线上格式（第 5.2 节）、Rust SDK、宿主的生命周期和时限也有了（ADR 065 第 2 期），入口回调（第 6 节）是第 3 期。
 
 ---
 
@@ -272,7 +272,7 @@ tool = "farm.harvest_status"  # 可选：保存前调一下，看设置能不能
 - 字段的样子和自带自动化的 `[[params]]` **完全一样**，都进 Kotone 的统一配置目录（ADR 073）：伙伴能搜到、能代玩家改（改了带“撤销”）。所以 `description` 要写清楚“管什么、调大调小会怎样”。
 - 这一节定的是**标准这一侧**的字段形状。Kotone 那边只有一份字段定义（配置目录的 `FieldSpec`，在 `kotone-core` 里）；标准这份和它同形状，宿主一对一转换：`id` → 键 `plugin.<id>.<短名>`（自动化参数是 `automation.<自动化 id>.<短名>`），`type` → 种类，`label`、`description`、`options`、`default`、`required`、`min`、`max`、`common`、`tags` 原样，`show_if`、`group` 是表单排版。
 - `default` 的类型要和 `type` 对上；`enum` 的默认值要在 `options` 里。
-- 设置格式升版本时，Kotone 启动你之前先调你的 `migrate`（第 2 期定接口）。
+- 设置格式升版本时，Kotone 启动你之前先调你的 `migrate`（ADR 066 第 2 期和设置表单一起定接口）。
 
 ### 3.10 `[[sources]]`、`[[notices]]` 数据开关和许可
 
@@ -358,21 +358,21 @@ to = ["ripe"]                 # changed：只在变成这些值之一时发；�
 - **设置字段、自动化参数、数据开关、资源、许可说明、频道、分组**：短名（小写字母开头，小写字母、数字、`-`、`_`，不超过 32 个字，不许有点）。全名由 Kotone 拼，天然在你的命名空间里：设置在配置目录里的键是 `plugin.<id>.<短名>`，自动化参数是 `automation.<自动化 id>.<短名>`。
 - **保留**：
   - `kotone.*` 和 `ui://kotone/` 是 Kotone 自己的。
-  - Kotone 自己用的名字不能当插件 id：能力目录的前缀（`game`、`state`、`config`、`output`、`overlay`、`input`、`screen`、`secret`、`source`、`skill`、`automation`、`plugin`……，完整的表在 `kotone_plugin::naming::RESERVED_IDS`）。Kotone 装插件时还会拿它真正的能力目录再查一遍。
+  - Kotone 自己用的名字不能当插件 id：能力目录的前缀（`game`、`state`、`config`、`output`、`overlay`、`input`、`screen`、`secret`、`source`、`skill`、`automation`、`plugin`，凭据库里模型 Key 的类别 `asr`、`tts`……，完整的表在 `kotone_plugin::naming::RESERVED_IDS`）。Kotone 装插件时还会拿它真正的能力目录再查一遍。
   - 内置插件的 id 第三方不能用：`game-library`、`voice-input`、`game-voice`、`music`、`genshin`、`interpreter`、`cs2`、`lol`。
 - 桥负责检查：名字不在自己命名空间里的工具、事件、状态写入，一律拒绝。
 
 ## 5. 插件桥给插件的东西
 
-线上格式（JSON-RPC 的方法名和参数）在 ADR 065 第 2 期 SDK 做好时补进这一节。下面是每样东西的意思和规矩。
+下面是每样东西的意思和规矩；线上格式（JSON-RPC 的方法名、参数、错误码）见 [5.2](#52-线上格式)。不用 SDK 的插件照 5.2 自己发就行。
 
 | 类 | 桥提供 | 规矩 |
 |---|---|---|
 | 1 | 发事件、更新状态 | 只能发清单里登记过的事件（按 Schema 校验）；状态只能写自己的命名空间（见 5.1） |
-| 1 | 读“听和看” | `listen_app`（录某个程序的声音，一句一句给文字）、`screen.ocr`、本地 OCR。都按权限表的“只读”查；插件关着就停 |
+| 1 | 读“听和看” | `screen.ocr`（截前台窗口的一块、识别文字）、本地 OCR 的状态（`ocr.local`）。都按权限表的“只读”查；插件被玩家关了就拒绝。`listen_app`（录某个程序的声音，一句一句给文字）**还没有**：随第 4 步同传插件（ADR 071）接上，到时这一页一起改 |
 | 2 | 注册方法 | 清单 `[[methods]]`，见 [6](#6-入口回调) |
 | 3 | 共享资源 | 清单 `[[resources]]`；没声明的拿不到 |
-| 服务 | 凭据 | `secret.get` / `secret.set`：只能读写自己那份（Windows 凭据管理器，条目名 `<id>:<名字>`），永远不进日志和诊断 |
+| 服务 | 凭据 | `secret.get` / `secret.set`：只能读写自己那份（Windows 凭据管理器，条目名 `plugin:<id>:<名字>`，和 Kotone 自己的条目永远不撞），永远不进日志和诊断 |
 | 服务 | 数据目录 | 宿主分配 `<KOTONE_HOME>/plugins/<id>/{data,cache,logs}`，经环境变量告诉你 |
 | 服务 | 下载 | 和 Kotone 的模型下载共用一个队列 |
 | 服务 | 网页登录小窗 | 打开 / 是否开着 / 读这个窗口的 Cookie / 关闭（扫码登录用） |
@@ -390,9 +390,91 @@ to = ["ripe"]                 # changed：只在变成这些值之一时发；�
 - 两个都**只能写自己的命名空间** `<id>`。写 `kotone` 或别的插件的会被拒绝。
 - **不上事件总线**：写状态不会产生事件，不吵别人。要“条件刚成立时触发一次”，让自动化用 `on.when`。
 - **插件停了、崩了、出错了，或者你报了数据源不可用，宿主立刻清空你的命名空间**。不用发心跳保活，也不会留下“游戏关了还显示活着”的旧状态。
-- 上限：每个命名空间的快照大小、每秒写几次，由 ADR 075 实现时定（暂定 256 KB、每秒 10 次；超频只留最新一帧）。只放结构化 JSON，不放图片、音频。
-- 状态的样子要和清单 `[state]` 的 Schema 对上。
-- 由 ADR 075 实现（第 3 步第 5 期）。
+- 上限：每个命名空间的快照不超过 256 KB（JSON），超了拒绝（`too_large`）。每秒写几次由 ADR 075 定（暂定每秒 10 次，超频只留最新一帧）。只放结构化 JSON，不放图片、音频。
+- 状态的样子要和清单 `[state]` 的 Schema 对上（不合的拒绝，`schema`）；清单里没有 `[state]` 的不能写（`not_declared`）。
+- 现在（ADR 065 第 2 期）宿主已经收：查命名空间、Schema、大小，存最新的一份，停 / 崩 / 出错 / 数据源不可用时清空。共享状态表、自动化和伙伴读 `state(...)`、`on.when` 由 ADR 075 做（第 3 步第 5 期）。
+
+### 5.2 线上格式
+
+插件就是一个 MCP 服务器，桥在 MCP 之上只加了下面这些。
+
+**握手**：照 MCP 的 `initialize`，协议版本 `2025-11-25`（Kotone 固定用这个：MCP `2026-07-28` 起不许服务器主动发请求，到时桥要换走法，标准会升）。Kotone 在 `initialize` 请求的 `capabilities.experimental.kotone` 里给你：
+
+```json
+{ "bridgeApi": 1, "kotone": "0.2.0", "plugin": "farm",
+  "dirs": { "data": "C:\Users\…\.kotone\plugins\farm\data", "cache": "…\cache", "logs": "…\logs" } }
+```
+
+Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`。握手后如果你声明了 `logging`，Kotone 发 `logging/setLevel`（`warning`）。
+
+**环境变量**（独立进程的插件才有；进程内的看握手那一份，内容一样）：
+
+| 变量 | 是什么 |
+|---|---|
+| `KOTONE_PLUGIN_ID` | 插件 id |
+| `KOTONE_BRIDGE_API` | 桥的级别（`1`） |
+| `KOTONE_PLUGIN_DATA` / `KOTONE_PLUGIN_CACHE` / `KOTONE_PLUGIN_LOGS` | 三个目录（宿主建好了） |
+
+此外只有系统位置那几个白名单变量（`PATH`、`SYSTEMROOT`、`TEMP`……）；Kotone 自己的环境（例如 `KOTONE_HOME`、各种 Key）不传给你。
+
+**插件调 Kotone**：你（服务器）发给 Kotone（客户端）的 JSON-RPC **请求**，方法名都以 `kotone/` 开头。参数是 JSON 对象（不认识的字段报错）；结果是 JSON 对象，没什么可回的回 `{}`。
+
+| 方法 | 参数 | 结果 |
+|---|---|---|
+| `kotone/event.emit` | `event`（全名）、`data`（对象，默认 `{}`）、可选 `game`（游戏配置 id）、`match`（这一局的编号）、`gameTime`（秒） | `{ "id": "evt_…", "seq": 12 }` |
+| `kotone/state.put` | `value`（对象）、可选 `namespace`（只能是自己的 id） | `{}` |
+| `kotone/state.patch` | `patch`（对象，RFC 7386）、可选 `namespace` | `{}` |
+| `kotone/source.status` | `source`（`[[sources]]` 里的 id）、`available`（布尔）、可选 `reason` | `{}` |
+| `kotone/secret.get` | `name`（短名，不带插件 id） | `{ "value": "…" \| null }` |
+| `kotone/secret.set` | `name`、`value`（字符串；`null` = 删掉） | `{}` |
+| `kotone/download` | `url`（`https://`）、`dest`（`data/…` 或 `cache/…`，相对你的插件目录，不许 `..`）、可选 `sha256` | `{ "path": "完整路径" }`。插件的下载排插件自己的队（一次一个），不占玩家下模型的名额；插件停了、崩了就取消（下了一半的留着，下次接着下） |
+| `kotone/web_window.open` | `url`（`https://`）、`title` | `{}` |
+| `kotone/web_window.state` | `{}` | `{ "isOpen": true }` |
+| `kotone/web_window.cookies` | `url` | `{ "cookies": [{ "name": "…", "value": "…" }] }` |
+| `kotone/web_window.close` | `{}` | `{}` |
+| `kotone/voice.synthesize` | `text` | `{ "sampleRate": 24000, "pcm": "<base64：32 位浮点小端、单声道>" }`；**只在入口回调里能用**，别的时候回 `not_here` |
+| `kotone/companion.audible` | `{}` | `{ "audible": false }` |
+| `kotone/screen.ocr` | `process`（只截这个进程的窗口，前台不是它就不截）、`region`（客户区比例 `[x, y, w, h]`）、可选 `localOnly`（固定用本地模型） | `{ "texts": [{ "text": "…", "rect": [x, y, w, h] }] }` |
+| `kotone/ocr.local` | `{}` | `{ "state": "ready", "model": "…", "name": "…" }`；或 `"missing"`（再带推荐的 `model`、`name`、`bytes`，玩家在 Kotone 里下）；或 `"failed"`（带 `reason`） |
+
+插件停了、崩了以后还在路上的请求（例如崩之前发出的写状态）一律回 `stale`，不会把清空了的状态写回来。
+
+**问玩家**：用 MCP 的 `elicitation/create`（`mode: "form"`）。**第三方插件现在一律回 `denied`**：要等 ADR 067 的两档授权（问玩家属第一档，装插件时一起允许）做好才开放；Kotone 自己带的插件已经能用。Kotone 把它变成一张“问玩家”的卡片（玩家在通话里时也念出来），每个插件同一时间最多一个问题（第二个回 `denied`）；插件停了、崩了，或者玩家按了“停下”，卡片收掉、回 `cancel`。只认选择题：
+
+- 没有字段：按钮“可以 / 不要”，选“可以”回 `accept`（`content` 是 `{}`），“不要”回 `decline`，没回答回 `cancel`；
+- 一个 `enum` 字段（最多 4 项、每项不超过 12 个字）：按钮就是这几项，`accept` 的 `content` 是 `{字段: 选的那项}`；
+- 一个布尔字段：按钮“是 / 否”。
+
+要玩家打字的表单这一版不支持；**字段名、标题、说明里像是要密码、Key、令牌的一律拒绝**（要凭据用 `[settings]` 的 `secret`）。
+
+**日志**：MCP 的 `notifications/message`。Kotone 记 `warning` 以上，写进 `logs/plugin.log`（`data` 里清单 `redact` 声明的键先换成 `***`）。
+
+**Kotone 发给插件的通知**：
+
+| 通知 | 参数 | 什么时候 |
+|---|---|---|
+| `notifications/kotone/stop` | `{ "reason": "…" }` | 玩家按了“停下”（ADR 062）：停掉正在替玩家做的事（没念完的话、正在发的消息）；玩家自己开的（放着的歌）不停 |
+
+**错误码**（JSON-RPC 错误；`data` 是 `{ "kotone": "<种类>" }`，`message` 是给人看的一句话）：
+
+| 码 | 种类 | 什么时候 |
+|---|---|---|
+| -32602 | `invalid_params` | 参数不对（少字段、类型不对、凭据名不是短名） |
+| -32601 | `method_not_found` | 桥没有这个方法 |
+| -32051 | `not_declared` | 清单里没登记（事件、`[state]`、数据源） |
+| -32052 | `schema` | 事件数据、状态不合清单里的 Schema |
+| -32053 | `rate_limited` | 太快了（每个插件每秒 20 件事），这件丢了 |
+| -32054 | `not_yours` | 不是你的：别人的命名空间、事件名、凭据，下载到插件目录外面 |
+| -32055 | `too_large` | 状态快照超过 256 KB |
+| -32056 | `not_here` | 这里不能用（合成只在入口回调里） |
+| -32057 | `source_off` | 事件要的数据开关（`needs`）被玩家关了 |
+| -32058 | `unavailable` | Kotone 这边做不了（下载失败、窗口打不开、凭据库读不了） |
+| -32059 | `denied` | 不让做：权限表不允许、插件被玩家关了、还没开放（第三方插件问玩家）、已经有一个问题在等回答 |
+| -32060 | `stale` | 这条连接已经作废（插件停了、崩了以后还在路上的请求） |
+
+**工具调用**：照 MCP 的 `tools/call`。Kotone 发请求时带 `progressToken`：你每发一次 `notifications/progress`，这次调用的时限从那时起再算 10 秒，总上限 60 秒；超时 Kotone 发 `notifications/cancelled`。
+
+**Rust SDK**：`kotone-plugin` crate（默认特性，不依赖 Kotone 本体）的 `sdk` 模块包好了这些——`PluginServer`（按清单列工具、给 `kotone://manifest`、`serve_stdio()` / 进程内的 `serve(read, write)`）、`Bridge`（上表每个方法一个函数，例如 `emit`、`state_patch`、`screen_ocr`，外加 `ask_player`、`log`、`exit`）、工具里的 `Context`（`progress`、取消）。
 
 ## 6. 入口回调
 
@@ -468,11 +550,12 @@ end
 
 - **启动时机**：见 [3.7](#37-activation-什么时候启动)。游戏库插件本身是“一直开着”。
 - **六种状态**（宿主维护，显示在插件页）：未启动 / 启动中 / 运行中 / 重试中 / 出错 / 已停止。
-- **崩了**：按 1、5、30 秒退避重启；10 分钟内崩 3 次就标“出错”并停下，等玩家手动重启。插件不在线时，它的工具立刻返回“插件没在运行”。
+- **崩了**：10 分钟内第 1 次崩，等 1 秒重启；第 2 次，等 5 秒重启；**第 3 次就标“出错”并停下**，等玩家手动点“重启”（所以 ADR 写的“1、5、30 秒”里 30 秒那一档实际用不到：10 分钟以前的崩溃不算数，过了 10 分钟又从 1 秒算起）。起不来（程序找不到、10 秒内没握手）也算崩一次。插件不在线时，它的工具立刻返回“插件没在运行”。
 - **数据源暂时不可用**：用 `source.status` 报（见 5）。
-- **关闭**：先收回输入，等 3 秒，再强杀。
-- **权限**：插件进程一律降到普通权限启动，标准里没有提权的口子。Kotone 以管理员运行时也一样。
-- 子进程只拿到白名单里的环境变量（数据目录等由宿主给）。
+- **关闭**：先关输入（独立进程：关它的标准输入；入口回调借出的按键第 3 期一起收回），等 3 秒，再强杀（连同它启动的进程，Job Object）。
+- **权限**：插件进程一律降到普通权限启动，标准里没有提权的口子。Kotone 以管理员运行时也一样；降不下来就不启动。
+- 子进程只拿到白名单里的环境变量（数据目录等由宿主给，见 5.2）。
+- **按游戏启动的**（`on_game`）：等 Kotone 总线上的“游戏开了”（现在是 `game.started`，游戏库插件做好以后是 `game-library.started`），这些游戏都关了过 60 秒停，回到“未启动”。
 
 ## 11. 时限和频率
 
@@ -486,8 +569,8 @@ end
 
 ## 12. 日志和诊断
 
-- 宿主收集你的 stderr 和 MCP 日志，写进 `logs/`（按大小轮转，默认只记 warn 以上）。
-- 导出诊断包时，凭据和清单 `redact` 里声明的字段（见 3.13）统一换成 `***`。
+- 宿主收集你的 stderr 和 MCP 日志，写进 `logs/plugin.log`（满 1 MB 改名成 `plugin.log.1` 再开一份；MCP 日志默认只记 warning 以上）。宿主自己记的启动、崩溃、被拒的桥请求（只记方法和原因，不记参数）也在这里。日志由 Kotone 的一个专门的线程写，写不过来时丢新来的行。
+- 导出诊断包时，凭据和清单 `redact` 里声明的字段（见 3.13）统一换成 `***`，用户目录换成 `%USERPROFILE%`，日志只带诊断包时间窗里的那几行。
 
 ## 13. 检查：`kotone-cli plugin validate`
 

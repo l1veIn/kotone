@@ -340,3 +340,44 @@ export function pluginPageId(id: string): `plugin:${string}` {
 export function pluginOfPage(page: string): string | null {
   return page.startsWith("plugin:") ? page.slice("plugin:".length) : null;
 }
+
+// ---------- 插件桥的新宿主（ADR 065 第 2 期，后端 `plugins/host/`）----------
+// 新宿主管的插件的六种状态、出错原因、“重启”。现在新宿主里一个插件都没有（内置插件第 4 步迁过来），
+// 插件页还不用它：界面不变。
+
+/** 六种状态（后端 `kotone_plugin::host::Status`）。 */
+export type PluginHostState = "not_started" | "starting" | "running" | "retrying" | "error" | "stopped";
+
+/** 新宿主管的一个插件现在的样子（后端 `PluginStatus`，事件 `kotone://plugin-host` 的载荷也是它）。 */
+export interface PluginHostStatus {
+  id: string;
+  name: string;
+  status: PluginHostState;
+  /** 出错、重试、停了的原因。 */
+  reason?: string;
+  transport: "in_process" | "stdio" | "http";
+  activation: "always" | "on_game" | "on_demand";
+  /** 最近 10 分钟崩了几次。 */
+  crashes: number;
+  sources: { source: string; available: boolean; reason?: string }[];
+}
+
+/** 状态一变后端发这个事件。 */
+export const PLUGIN_HOST_EVENT = "kotone://plugin-host";
+
+/** 新宿主管的插件和它们的状态（浏览器预览里没有）。 */
+export async function listPluginHost(): Promise<PluginHostStatus[]> {
+  if (!isTauri) return [];
+  const raw = await invoke<PluginHostStatus[] | null>("plugin_host_list");
+  return Array.isArray(raw) ? raw : [];
+}
+
+/** 玩家点了“重启”（出错了的插件不会自己重启）。 */
+export async function restartPluginHost(id: string): Promise<PluginHostStatus> {
+  return invoke<PluginHostStatus>("plugin_host_restart", { id });
+}
+
+/** 订阅状态变化；返回取消订阅。 */
+export function onPluginHostStatus(handler: (status: PluginHostStatus) => void): Promise<UnlistenFn> {
+  return listen<PluginHostStatus>(PLUGIN_HOST_EVENT, (event) => handler(event.payload));
+}

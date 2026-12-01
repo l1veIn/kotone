@@ -317,28 +317,33 @@ pub fn export(
         contains_hotwords: false,
     };
 
-    write_zip(
-        &path,
-        &[
-            ("manifest.json", pretty_json(&manifest, "序列化诊断包清单")?),
-            (
-                "environment.json",
-                pretty_json(&environment, "序列化环境信息")?,
-            ),
-            (
-                "runtime.json",
-                pretty_json(&runtime_snapshot, "序列化运行状态")?,
-            ),
-            ("models.json", pretty_json(&models, "序列化模型状态")?),
-            (
-                "history-metadata.json",
-                pretty_json(&history, "序列化历史元数据")?,
-            ),
-            ("events.csv", events_csv),
-            ("kotone.log", sanitized_log),
-            ("README.txt", package_readme(&report_id)),
-        ],
-    )?;
+    // 插件桥管的插件（ADR 065：状态、数据源、状态快照、日志最后几行，清单 redact 的键已换成 ***）；没有插件时不加这个文件
+    let plugin_host = crate::plugins::host::diagnostics(window.cutoff_unix_secs())
+        .map(|value| pretty_json(&value, "序列化插件状态"))
+        .transpose()?;
+    let mut entries: Vec<(&str, String)> = vec![
+        ("manifest.json", pretty_json(&manifest, "序列化诊断包清单")?),
+        (
+            "environment.json",
+            pretty_json(&environment, "序列化环境信息")?,
+        ),
+        (
+            "runtime.json",
+            pretty_json(&runtime_snapshot, "序列化运行状态")?,
+        ),
+        ("models.json", pretty_json(&models, "序列化模型状态")?),
+        (
+            "history-metadata.json",
+            pretty_json(&history, "序列化历史元数据")?,
+        ),
+        ("events.csv", events_csv),
+        ("kotone.log", sanitized_log),
+        ("README.txt", package_readme(&report_id)),
+    ];
+    if let Some(plugin_host) = plugin_host {
+        entries.push(("plugin-host.json", plugin_host));
+    }
+    write_zip(&path, &entries)?;
 
     Ok(DiagnosticExportResult {
         report_id,

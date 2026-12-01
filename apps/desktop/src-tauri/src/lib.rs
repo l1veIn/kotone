@@ -320,6 +320,8 @@ pub fn run() {
             automation::start_triggers(app.handle());
             // 插件（ADR 038）：各自开后台循环（英雄联盟：客户端开着时盯对局阶段，进加载界面先查这局的战绩）
             plugins::plugins::init(app.handle());
+            // 插件桥的新宿主（ADR 065 第 2 期）：现在里面还没有插件，内置插件第 4 步迁过来
+            plugins::host::init(app.handle());
             // 热键只剩两种（ADR 063 第 2 期）：以前的“调一个工具”“打开一个页面”热键变成自动化，在登记热键以前
             foundation::hotkey_bind::upgrade_on_start(app.handle());
             // 琴音原来的名字和头像记进她的角色卡（只做一次）。
@@ -560,6 +562,8 @@ pub fn run() {
             companion::agent::agent_held_cards,
             companion::agent::auto_card_open,
             plugins::plugins_cmd::plugins_list,
+            plugins::host::plugin_host_list,
+            plugins::host::plugin_host_restart,
             plugins::plugins_cmd::plugin_call,
             plugins::plugins_cmd::plugin_page_clicked,
             plugins::plugins_cmd::plugin_app,
@@ -616,6 +620,7 @@ pub fn run() {
                 foundation::hearing::app_audio::stop_all(app);
                 companion::assistant::shutdown(app);
                 foundation::hearing::wake::shutdown(app);
+                plugins::host::shutdown();
             }
         });
 }

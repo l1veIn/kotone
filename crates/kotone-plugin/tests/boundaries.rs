@@ -1,8 +1,8 @@
 //! 插件桥的边界写成测试（锚点文件夹规矩 2、ADR 065）：插件只依赖 `kotone-plugin`，所以 `kotone-plugin` 的默认特性
 //! 不能把 Kotone 本体带进来——不依赖 `kotone-core`，也不依赖任何别的 `kotone-*` crate。
 //!
-//! 以后 `host` 特性（第 2 期）要依赖 `kotone-core`：那时它必须是 `optional = true`、只由 `host` 打开，默认特性不打开。
-//! 这个测试照这个规矩写，到时不用改。
+//! `host` 特性（第 2 期起）依赖 `kotone-core`、`kotone-mcp`、`kotone-platform-windows`：它们必须是 `optional = true`、
+//! 只由 `host` 打开，默认特性不打开。
 
 use std::path::Path;
 
@@ -69,10 +69,60 @@ fn default_features_never_pull_in_kotone_core() {
     }
     // 默认特性也不能顺带打开 host（host 以后会带 kotone-core）
     assert!(!defaults.iter().any(|d| d == "host"), "默认特性打开了 host");
-    // 现在这一期一个 kotone-* 都没有
+    // 本体的 crate 只由 host 打开（第 1 期这里断言“一个 kotone-* 都没有”；第 2 期加了 host 的依赖，改成只许 host 带）
+    let host: Vec<String> = cargo
+        .get("features")
+        .and_then(|f| f.get("host"))
+        .and_then(toml::Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    for (name, _) in normal.iter().filter(|(name, _)| name.starts_with("kotone")) {
+        assert!(
+            host.iter().any(|f| f == &format!("dep:{name}")),
+            "{name} 要由 host 特性打开（dep:{name}）"
+        );
+    }
+}
+
+/// 只有 `host` 特性可以带本体的 crate（`dep:kotone-*`、`kotone-*/…`）：别的特性（`testing`……）不许顺带把本体拉进来。
+#[test]
+fn only_the_host_feature_brings_kotone_crates() {
+    let cargo = cargo_toml();
+    let features = cargo
+        .get("features")
+        .and_then(toml::Value::as_table)
+        .unwrap();
+    for (feature, list) in features {
+        let brings: Vec<&str> = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .filter(|f| f.starts_with("dep:kotone") || f.starts_with("kotone"))
+            .collect();
+        if feature == "host" {
+            assert!(brings.contains(&"dep:kotone-core"), "{brings:?}");
+        } else {
+            assert!(
+                brings.is_empty(),
+                "特性 {feature} 带了本体的 crate：{brings:?}"
+            );
+        }
+    }
+    // 开发依赖也不带本体（`cargo tree -p kotone-plugin` 默认把开发依赖也算上）
+    let mut dev = deps(cargo.get("dev-dependencies"));
+    if let Some(targets) = cargo.get("target").and_then(toml::Value::as_table) {
+        for target in targets.values() {
+            dev.extend(deps(target.get("dev-dependencies")));
+        }
+    }
     assert!(
-        normal.iter().all(|(name, _)| !name.starts_with("kotone")),
-        "{normal:?}"
+        dev.iter().all(|(name, _)| !name.starts_with("kotone")),
+        "{dev:?}"
     );
 }
 

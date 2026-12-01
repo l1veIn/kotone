@@ -1,0 +1,359 @@
+//! 插件桥的新宿主在外壳的落脚处（ADR 065 第 2 期，“文件挪到哪”：`plugins/host/`，一个宿主，内置和第三方共用）。
+//!
+//! 这一期只把 `kotone_plugin::host::PluginHost` 接进外壳：启动、关闭、状态能查到（命令 [`plugin_host_list`]、
+//! [`plugin_host_restart`]，状态一变发界面事件 [`STATUS_EVENT`]）、事件进事件目录、`kotone.state` 里有每个插件的状态和
+//! 数据源、“停下”通知插件、诊断包里有一份。宿主服务的真实实现（[`DesktopServices`]）复用老宿主的那几样
+//! （凭据库、下载、网页登录小窗、合成、她在不在出声、问玩家）。
+//!
+//! **现在新宿主里一个插件都没有**（[`builtin_plugins`] 是空的）：7 个内置插件第 4 步（ADR 068）才迁过来，第三方插件
+//! 第 5 期才从 `remote_plugins` 并过来。所以玩家看到的一切不变（插件页、`kotone.state` 的 `plugins` 还是空的）。
+
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use kotone_core::bus::Tap;
+use kotone_core::catalog::{Caller, CatalogEntry};
+use kotone_core::output::args::AskPlayer;
+use kotone_plugin::bridge::{LocalOcr, ScreenText};
+use kotone_plugin::host::{
+    CancellationToken, HostConfig, Launch, PluginHost, PluginStatus, Services,
+};
+use kotone_plugin::sdk::BoxFuture;
+use kotone_plugin::Manifest;
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager};
+
+/// 插件桥管的插件状态变了（载荷是 [`PluginStatus`]：`{id, name, status, reason, transport, activation, crashes, sources}`）。
+pub const STATUS_EVENT: &str = "kotone://plugin-host";
+
+/// 关 Kotone 时最多等插件们关多久（每个插件先关输入、等 3 秒再强杀，一起关）。
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
+
+static HOST: OnceLock<PluginHost> = OnceLock::new();
+static GAMES: OnceLock<Tap> = OnceLock::new();
+
+/// 进程里那一个宿主（[`init`] 以前是 None）。
+pub fn host() -> Option<&'static PluginHost> {
+    HOST.get()
+}
+
+/// Kotone 自己带的、走插件桥的插件（清单 + 怎么跑）。第 4 步（ADR 068）内置插件一个个迁过来时加在这里。
+fn builtin_plugins() -> Vec<(Manifest, Launch)> {
+    Vec::new()
+}
+
+/// 外壳给宿主的服务：复用老宿主（`plugins.rs` 的 `DesktopHost`）那几样的实现。
+struct DesktopServices {
+    app: AppHandle,
+}
+
+impl DesktopServices {
+    fn settings(&self) -> kotone_core::settings::Settings {
+        self.app
+            .try_state::<crate::SharedState>()
+            .map(|state| state.settings.read().unwrap().clone())
+            .unwrap_or_default()
+    }
+}
+
+impl Services for DesktopServices {
+    fn source_enabled(&self, plugin: &str, source: &str) -> bool {
+        let by_default = host()
+            .and_then(|h| h.manifest(plugin))
+            .and_then(|m| {
+                m.sources
+                    .iter()
+                    .find(|s| s.id == source)
+                    .map(|s| s.enabled_by_default)
+            })
+            .unwrap_or(true);
+        self.settings()
+            .plugin_source_enabled(plugin, source, by_default)
+    }
+
+    fn plugin_enabled(&self, plugin: &str) -> bool {
+        self.settings().plugin_enabled(plugin, true)
+    }
+
+    /// 读“听和看”按权限表的只读查（ADR 059：插件进程这一期没有自己的一行，照表里的规矩判）。
+    fn permit_read(&self, plugin: &str, capability: &str) -> Result<(), String> {
+        use kotone_core::permissions::{decide, Decision, Request};
+        let request =
+            Request::named(capability, &[]).with_effect(kotone_core::catalog::Effect::Read);
+        match decide(&Caller::plugin(plugin), &request, None) {
+            Decision::Allow => Ok(()),
+            Decision::Ask { reason } | Decision::Deny { reason } => Err(reason),
+        }
+    }
+
+    fn screen_text(
+        &self,
+        _plugin: &str,
+        process: &str,
+        region: [f64; 4],
+        local_only: bool,
+    ) -> BoxFuture<Result<Vec<ScreenText>, String>> {
+        let task = super::plugins::screen_text_task(&self.app, process, region, local_only);
+        Box::pin(async move {
+            Ok(task
+                .await?
+                .into_iter()
+                .map(|t| ScreenText {
+                    text: t.text,
+                    rect: t.rect,
+                })
+                .collect())
+        })
+    }
+
+    fn local_ocr(&self, _plugin: &str) -> LocalOcr {
+        // 和老宿主同一个判断（ADR 043 D7）；两边的类型字段一样，经 JSON 换过来
+        let status = crate::foundation::ocr_engines::local_status(&self.app);
+        serde_json::to_value(status)
+            .ok()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or(LocalOcr::Failed {
+                reason: "本地文字识别的状态读不出来".into(),
+            })
+    }
+
+    fn secret_get(&self, key: &str) -> Result<Option<String>, String> {
+        use kotone_core::connection::SecretStore;
+        kotone_ai::secrets::KeyringSecretStore
+            .get(key)
+            .map_err(|e| e.to_string())
+    }
+
+    fn secret_set(&self, key: &str, value: Option<&str>) -> Result<(), String> {
+        use kotone_core::connection::SecretStore;
+        match value {
+            Some(value) => kotone_ai::secrets::KeyringSecretStore
+                .set(key, value)
+                .map_err(|e| e.to_string()),
+            None => kotone_ai::secrets::KeyringSecretStore
+                .delete(key)
+                .map_err(|e| e.to_string()),
+        }
+    }
+
+    /// 插件的下载排插件自己的队（一次一个），不占模型下载的名额、不看模型下载的取消：玩家的模型下载照旧。
+    fn download(
+        &self,
+        url: &str,
+        dest: std::path::PathBuf,
+        sha256: Option<&str>,
+        cancel: CancellationToken,
+    ) -> BoxFuture<Result<(), String>> {
+        let url = url.to_string();
+        let sha256 = sha256.map(str::to_string);
+        Box::pin(async move {
+            tauri::async_runtime::spawn_blocking(move || {
+                static QUEUE: Mutex<()> = Mutex::new(());
+                let _turn = QUEUE.lock().unwrap_or_else(|p| p.into_inner());
+                if cancel.is_cancelled() {
+                    return Err(kotone_stt::download::cancelled_err());
+                }
+                kotone_stt::download::download_file_cancellable(
+                    &url,
+                    &dest,
+                    sha256.as_deref(),
+                    &|_, _| {},
+                    &|| cancel.is_cancelled(),
+                )
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        })
+    }
+
+    fn web_window_open(&self, plugin: &str, url: &str, title: &str) -> Result<(), String> {
+        super::plugins::open_web_window(&self.app, plugin, url, title)
+    }
+
+    fn web_window_is_open(&self, plugin: &str) -> bool {
+        super::plugins::web_window_is_open(&self.app, plugin)
+    }
+
+    fn web_window_cookies(
+        &self,
+        plugin: &str,
+        url: &str,
+    ) -> BoxFuture<Result<Vec<(String, String)>, String>> {
+        super::plugins::web_window_cookies(&self.app, plugin, url)
+    }
+
+    fn web_window_close(&self, plugin: &str) {
+        super::plugins::close_web_window(&self.app, plugin)
+    }
+
+    /// 只有入口回调里会调到（桥那边先拦了：第 3 期接入口时放开）。
+    fn synthesize(&self, _plugin: &str, text: &str) -> BoxFuture<Result<(Vec<f32>, u32), String>> {
+        super::plugins::synthesize_pcm(&self.app, text)
+    }
+
+    fn companion_audible(&self) -> bool {
+        crate::companion::assistant::she_is_audible(&self.app)
+    }
+
+    /// 问玩家（ADR 061 的 `ask_player`，来源“插件 · id”）：和自动化问的同一张卡片；玩家在通话里时也念出来。
+    /// `cancel`：插件停了、崩了、玩家按了“停下”，卡片收掉。
+    fn ask_player(
+        &self,
+        plugin: &str,
+        ask: AskPlayer,
+        cancel: CancellationToken,
+    ) -> BoxFuture<Option<String>> {
+        let app = self.app.clone();
+        let source = crate::foundation::output::deliver::source_of(&Caller::plugin(plugin));
+        Box::pin(async move {
+            let speak = crate::companion::call::active();
+            crate::foundation::output::ask_player::ask(&app, &ask, &source, speak, move || {
+                cancel.is_cancelled()
+            })
+            .await
+        })
+    }
+
+    fn player_started(&self, plugin: &str) -> bool {
+        super::gate::player_started().any(plugin)
+    }
+
+    fn status_changed(&self, status: &PluginStatus) {
+        let _ = self.app.emit(STATUS_EVENT, status);
+    }
+}
+
+/// 启动时：建宿主、装上内置的（现在没有），起一直开着的，开始看游戏事件。要在事件总线装好以后调（`foundation::bus::start`）。
+pub fn init(app: &AppHandle) {
+    let config = HostConfig::new(
+        kotone_core::settings::kotone_dir(),
+        app.package_info().version.to_string(),
+    );
+    let services = Arc::new(DesktopServices { app: app.clone() });
+    let plugin_host = PluginHost::with_runtime(
+        config,
+        services,
+        kotone_core::bus::shared(),
+        tauri::async_runtime::handle().inner().clone(),
+    );
+    let mut added = false;
+    for (manifest, launch) in builtin_plugins() {
+        let id = manifest.id.clone();
+        match plugin_host.add(manifest, launch) {
+            Ok(()) => added = true,
+            Err(why) => kotone_core::log::log(&format!("插件桥：内置插件 {id} 没装上：{why}")),
+        }
+    }
+    if HOST.set(plugin_host).is_err() {
+        return;
+    }
+    if added {
+        // 新插件的事件进事件目录（总线发之前）
+        crate::foundation::bus::refresh_catalog(app);
+    }
+    tauri::async_runtime::spawn(async {
+        if let Some(host) = host() {
+            // 先接上游戏事件，再按地基记着的“现在在玩什么”补一遍等游戏的插件
+            let tap = host
+                .start(|| {
+                    kotone_core::catalog::state::board()
+                        .playing()
+                        .into_iter()
+                        .map(|p| p.game)
+                        .collect()
+                })
+                .await;
+            let _ = GAMES.set(tap);
+        }
+    });
+}
+
+/// Kotone 要关了：插件们先关输入，等一会儿再强杀。
+pub fn shutdown() {
+    let Some(host) = host() else {
+        return;
+    };
+    if host.ids().is_empty() {
+        return;
+    }
+    tauri::async_runtime::block_on(async {
+        let _ = tokio::time::timeout(SHUTDOWN_LIMIT, host.shutdown()).await;
+    });
+}
+
+/// 新宿主里的插件登记的事件（事件目录合它们，`game_library::games::event_catalog`）。
+pub fn catalog_entries() -> Vec<CatalogEntry> {
+    host().map(PluginHost::catalog_entries).unwrap_or_default()
+}
+
+/// `kotone.state` 的 `plugins`。
+pub fn kotone_state() -> Value {
+    host().map_or_else(|| json!([]), PluginHost::kotone_state)
+}
+
+/// “停下”（ADR 062 第 5 件）：通知在跑的插件。返回通知了几个。
+pub fn stop_methods(reason: &str) -> usize {
+    host().map_or(0, |h| h.stop_methods(reason))
+}
+
+/// 诊断包里的一份（没有插件时是 None，诊断包里就不加这个文件）：照诊断包的时间窗（`since_unix_secs` 以后的日志），
+/// 每个字符串里的用户目录换成 `%USERPROFILE%`（和 `kotone.log` 一样，`diagnostics::redact_home`）。
+pub fn diagnostics(since_unix_secs: Option<u64>) -> Option<Value> {
+    let host = host()?;
+    if host.ids().is_empty() {
+        return None;
+    }
+    let mut value = host.diagnostics(since_unix_secs.map(|s| s.saturating_mul(1000)));
+    redact_strings(&mut value);
+    Some(value)
+}
+
+/// 每个字符串过一遍 `redact_home`。
+fn redact_strings(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = crate::foundation::diagnostics::redact_home(text),
+        Value::Array(items) => items.iter_mut().for_each(redact_strings),
+        Value::Object(map) => map.values_mut().for_each(redact_strings),
+        _ => {}
+    }
+}
+
+/// 插件桥管的插件和它们的状态（插件页用；现在是空的）。
+#[tauri::command]
+pub fn plugin_host_list() -> Vec<PluginStatus> {
+    host().map(PluginHost::statuses).unwrap_or_default()
+}
+
+/// 玩家在插件页上点了“重启”（出错了的插件不会自己重启）。
+#[tauri::command]
+pub async fn plugin_host_restart(id: String) -> Result<PluginStatus, String> {
+    let host = host().ok_or("插件桥还没起来")?;
+    let restarted = host.restart(&id).await;
+    let status = host.status(&id).ok_or_else(|| format!("没有插件 {id}"))?;
+    restarted.map(|()| status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 这一期新宿主里一个插件都没有：玩家看到的一切不变（内置插件第 4 步、第三方第 5 期才迁过来）。
+    #[test]
+    fn no_plugin_is_on_the_new_host_yet() {
+        assert!(builtin_plugins().is_empty());
+    }
+
+    /// 诊断里每个字符串的用户目录都换掉（日志行、状态快照、原因）。
+    #[test]
+    fn diagnostics_strings_hide_the_home_folder() {
+        let Some(home) = dirs::home_dir() else {
+            return;
+        };
+        let home = home.to_string_lossy().into_owned();
+        let mut value = json!({"plugins": [{"log": [format!("[1] stderr: {home}\\x")], "state": {"p": home.clone()}}]});
+        redact_strings(&mut value);
+        let text = value.to_string();
+        assert!(!text.contains(&home.replace('\\', "/")), "{text}");
+        assert!(text.contains("%USERPROFILE%"), "{text}");
+    }
+}

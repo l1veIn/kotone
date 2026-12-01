@@ -59,9 +59,12 @@ pub fn is_cancelled(err: &str) -> bool {
     err.starts_with("下载已取消")
 }
 
-async fn wait_until_cancelled() {
+/// 问“取消了没有”的办法：模型下载看全局的 [`cancel_requested`]，插件下载各有各的（[`download_file_cancellable`]）。
+pub type Cancelled<'a> = &'a (dyn Fn() -> bool + Sync);
+
+async fn wait_until_cancelled(cancelled: Cancelled<'_>) {
     loop {
-        if cancel_requested() {
+        if cancelled() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -123,6 +126,18 @@ pub fn download_file(
     expected_sha256: Option<&str>,
     progress: Progress<'_>,
 ) -> Result<(), String> {
+    download_file_cancellable(url, dest, expected_sha256, progress, &cancel_requested)
+}
+
+/// 同 [`download_file`]，取消看 `cancelled`，不看模型下载的全局取消（插件桥的下载用：玩家取消模型下载不连累插件的，
+/// 插件的也不占模型下载的名额，ADR 065）。
+pub fn download_file_cancellable(
+    url: &str,
+    dest: &Path,
+    expected_sha256: Option<&str>,
+    progress: Progress<'_>,
+    cancelled: Cancelled<'_>,
+) -> Result<(), String> {
     let parent = dest
         .parent()
         .ok_or_else(|| format!("目标路径无父目录：{}", dest.display()))?;
@@ -130,7 +145,7 @@ pub fn download_file(
 
     let tmp = dest.with_extension("part");
     // 网络中断时保留临时文件，下次从已有字节继续；内容校验失败仍会删除。
-    download_to_tmp(url, &tmp, progress)?;
+    download_to_tmp(url, &tmp, progress, cancelled)?;
 
     if let Some(expected) = expected_sha256 {
         let actual = sha256_file(&tmp)?;
@@ -150,7 +165,12 @@ pub fn download_file(
     Ok(())
 }
 
-fn download_to_tmp(url: &str, tmp: &Path, progress: Progress<'_>) -> Result<(), String> {
+fn download_to_tmp(
+    url: &str,
+    tmp: &Path,
+    progress: Progress<'_>,
+    cancelled: Cancelled<'_>,
+) -> Result<(), String> {
     download_to_tmp_with_timeouts(
         url,
         tmp,
@@ -158,6 +178,7 @@ fn download_to_tmp(url: &str, tmp: &Path, progress: Progress<'_>) -> Result<(), 
         CONNECT_TIMEOUT,
         READ_TIMEOUT,
         REQUEST_TIMEOUT,
+        cancelled,
     )
 }
 
@@ -168,6 +189,7 @@ fn download_to_tmp_with_timeouts(
     connect_timeout: Duration,
     read_timeout: Duration,
     request_timeout: Duration,
+    cancelled: Cancelled<'_>,
 ) -> Result<(), String> {
     // blocking ClientBuilder 没有暴露逐次读取超时。这里在当前阻塞线程内运行
     // 单线程异步 client，外部同步 API 不变，同时获得 read_timeout 与总超时。
@@ -190,7 +212,7 @@ fn download_to_tmp_with_timeouts(
         }
         let mut resp = tokio::select! {
             biased;
-            _ = wait_until_cancelled() => return Err(cancelled_err()),
+            _ = wait_until_cancelled(cancelled) => return Err(cancelled_err()),
             resp = request.send() => {
                 // 重定向后的 ModelScope CDN URL 带短期 auth_key；错误日志不应把它输出。
                 resp.map_err(|e| format!("下载失败（{url}）：{}", e.without_url()))?
@@ -247,13 +269,13 @@ fn download_to_tmp_with_timeouts(
         let mut downloaded = start;
         progress(downloaded, total);
         loop {
-            if cancel_requested() {
+            if cancelled() {
                 // 取消：保留 .part 供续传（与网络中断同语义，不删临时文件）
                 return Err(cancelled_err());
             }
             let chunk = tokio::select! {
                 biased;
-                _ = wait_until_cancelled() => return Err(cancelled_err()),
+                _ = wait_until_cancelled(cancelled) => return Err(cancelled_err()),
                 chunk = resp.chunk() => {
                     chunk.map_err(|e| format!("下载中断：{}", e.without_url()))?
                 }
@@ -441,6 +463,7 @@ mod tests {
             Duration::from_millis(200),
             Duration::from_millis(100),
             Duration::from_secs(1),
+            &cancel_requested,
         )
         .unwrap_err();
         assert!(error.contains("下载中断"), "error: {error}");
