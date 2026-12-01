@@ -1,10 +1,12 @@
-//! 输出的设置（ADR 061 第 5 期，`config.json` 的 `output.*`）：回答方式（语音 / 弹幕）、弹幕的样子、悬浮窗（气泡、小窗）。
+//! 输出的设置（ADR 061 第 5 期，`config.json` 的 `output.*`）：回答方式（语音 / 弹幕）、弹幕的样子、悬浮窗（气泡、小窗）、
+//! 覆盖层的避让区（ADR 074，`output.overlay`，[`crate::overlay::OverlayConfig`]）。
 //! 以前挂在伙伴的设置下（`assistant.defaultDelivery`、`assistant.danmaku*`、`assistant.bubble`）；读旧配置时照旧位置的值
 //! 迁过来（`crate::upgrade::move_output_settings`，玩家看到的不变）。界面位置照旧在角色页「交互」。
 //!
 //! 声音（语音引擎、声音、音量、语速）不在这里：用当前会话的角色的声音（锚点“当前会话”），引擎和音量语速照旧在
 //! `assistant.*`。
 
+use crate::overlay::OverlayConfig;
 use crate::reminders::DeliveryKind;
 
 /// `output.*`。
@@ -17,6 +19,14 @@ pub struct OutputConfig {
     pub danmaku: DanmakuConfig,
     /// 悬浮窗（字段名是只有对话气泡时起的）。
     pub bubble: BubbleConfig,
+    /// 覆盖层（ADR 074）：避让区（全局的、按游戏的）。默认没有；空的不写进 `config.json`。界面待玩家定。读的时候宽容
+    /// （写坏的丢掉、记日志，`crate::overlay::model::lenient`）；存的时候这次改到了才严格查（`crate::overlay::model::check_patch`），
+    /// 所以不在 [`OutputConfig::validate`] 里。
+    #[serde(
+        skip_serializing_if = "OverlayConfig::is_empty",
+        deserialize_with = "crate::overlay::model::lenient"
+    )]
+    pub overlay: OverlayConfig,
 }
 
 impl Default for OutputConfig {
@@ -25,6 +35,7 @@ impl Default for OutputConfig {
             default_delivery: vec![DeliveryKind::Voice, DeliveryKind::Danmaku],
             danmaku: DanmakuConfig::default(),
             bubble: BubbleConfig::default(),
+            overlay: OverlayConfig::default(),
         }
     }
 }
@@ -335,6 +346,37 @@ mod tests {
             config.bubble.mini_max_height_percent = percent;
             assert_eq!(config.validate().is_ok(), ok, "{width} / {percent}");
         }
+    }
+
+    /// 避让区（ADR 074）挂在 `output.overlay`：默认没有、不写进配置（玩家的 config.json 和以前一样）；写坏了的读的时候丢掉，
+    /// 别的输出设置照常读（存的时候的严格检查在 `overlay::model::check_patch`）。
+    #[test]
+    fn avoid_zones_live_under_output_and_bad_ones_are_dropped() {
+        let config = OutputConfig::default();
+        assert!(config.overlay.is_empty());
+        assert!(serde_json::to_value(&config)
+            .unwrap()
+            .get("overlay")
+            .is_none());
+        let with = output(serde_json::json!({"overlay": {"gameAvoidZones": {"lol": [
+            {"id": "minimap", "space": "game", "rect": [0.82, 0.72, 1.0, 1.0]}
+        ]}}}));
+        with.validate().unwrap();
+        assert_eq!(
+            serde_json::to_value(&with).unwrap()["overlay"]["gameAvoidZones"]["lol"][0]["id"],
+            "minimap"
+        );
+        let bad = output(
+            serde_json::json!({"danmaku": {"fontSize": 40}, "overlay": {"avoidZones": [
+                {"id": "minimap", "space": "screen", "rect": [0.82, 0.72, 0.5, 1.0]}
+            ]}}),
+        );
+        assert!(bad.overlay.is_empty(), "坏的丢掉");
+        assert_eq!(bad.danmaku.font_size, 40, "别的照常读");
+        bad.validate().unwrap();
+        let not_an_object = output(serde_json::json!({"overlay": 7, "danmaku": {"fontSize": 41}}));
+        assert!(not_an_object.overlay.is_empty());
+        assert_eq!(not_an_object.danmaku.font_size, 41);
     }
 
     /// 悬浮窗的其余检查（离边距离、拖到的位置）照以前。

@@ -6,7 +6,7 @@ import { screenshot } from "./screenshot.cjs";
 // 悬浮窗（ADR 043 D6，2026-11-26 晚修订）：角上是她的头像 + 一圈进度条，旁边是气泡（简单的）或聊天小窗（复杂的；就是聊天页：
 // 同一个 AgentChat、buildTurns、ChatTurn）。用 @tauri-apps/api/mocks 模拟 floating_* / agent_* 命令和 kotone://floating、
 // kotone://bubble、kotone://push、kotone://agent-event 事件：后端怎么决定显示不显示、进度条怎么走、摆在哪由 Rust 单元测试
-// （floating::model、floating::place、screen_corner、bubble）管；这里看页面照着画、按 shape.ts 的规则选气泡还是小窗、
+// （foundation::overlay::floating 的 model、place，kotone_core::overlay::layout，bubble）管；这里看页面照着画、按 shape.ts 的规则选气泡还是小窗、
 // 量好大小（和选的样子）报上去、点和拖交给后端。小窗里的卡片是真的英雄联盟 MCP App（vite.config.ts 的 mcpAppsDevServer 给，
 // test:e2e 先打包）。
 

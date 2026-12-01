@@ -6,7 +6,7 @@
 //! - 独占全屏时不显示，只靠语音。
 //!
 //! 这里只管她这一行的状态（[`Model`]），每次改了发 `kotone://bubble`（内容）、告诉悬浮窗（`floating::her`：显示不显示、她在不在忙——忙着时头像外面的进度条不走；念完一句也告诉它）；
-//! 窗口的显示、摆位、拖动、× 在 `floating/mod.rs`。悬浮窗现在能点能拖（原来整窗鼠标穿透），玩家可以把它拖离小地图。
+//! 窗口的显示、摆位、拖动、× 在 `foundation/overlay/floating/mod.rs`。悬浮窗现在能点能拖（原来整窗鼠标穿透），玩家可以把它拖离小地图。
 //!
 //! 线程约定（吸取输入条死锁的教训）：状态只在短临界区里改；窗口的事交给悬浮窗，在主线程按顺序做。
 
@@ -432,7 +432,7 @@ fn update(app: &AppHandle, change: impl FnOnce(&mut Model) -> Option<Snapshot>) 
     };
     let revision = snapshot.revision;
     let _ = app.emit(EVENT, &snapshot);
-    crate::floating::her(
+    crate::foundation::overlay::floating::her(
         app,
         (snapshot.phase != Phase::Hidden).then_some(snapshot.phase),
         active,
@@ -649,7 +649,7 @@ pub fn spoken(app: &AppHandle, revision: u64) {
     });
     if let Some((after, phase)) = after {
         // 念完了：悬浮窗头像外面的进度条从这时起走（她这一行留着，走完再收）
-        crate::floating::her(app, Some(phase), false);
+        crate::foundation::overlay::floating::her(app, Some(phase), false);
         schedule_hide(app, revision, after);
     }
 }

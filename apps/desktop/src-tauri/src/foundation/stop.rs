@@ -236,7 +236,7 @@ impl AppSide for Desktop<'_> {
     }
 
     fn clear_transient(&self) {
-        super::output::clear_transient(self.app);
+        super::overlay::clear_transient(self.app);
     }
 
     fn stop_acting(&self) -> bool {

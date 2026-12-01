@@ -1,16 +1,19 @@
-//! 弹幕（ADR 061）：从右往左飘的一行字，画在整块屏幕大的透明、点击穿透的 `danmaku` 窗口顶上。全局只有一个弹幕位置
+//! 弹幕（ADR 061；ADR 074 起是覆盖层穿透层上的 `danmaku` 图层）：从右往左飘的一行字，画在整块屏幕大的透明、点击穿透的
+//! 穿透层（[`super::PASSTHROUGH`]）顶上。全局只有一个弹幕位置
 //! （[`Slot`]）：投递的弹幕（只出弹幕的、语音 + 弹幕的、说不出来改弹幕的）一次一条、飘完再下一条，照以前。弹幕不出声，
 //! 不排说话队列：语音 + 弹幕的那句念完就让出说话队列，弹幕接着飘、占着弹幕位置。她边生成边念时的弹幕
 //! （[`show`]）照以前直接换掉正在飘的那条。
 //!
-//! 这里不碰任何业务（谁说的、她的设置）：样子由调用方给（[`Style`]）。ADR 074 以后收进 `foundation/overlay/`，
-//! “停下”经覆盖层的 `clear_transient()` 调 [`clear`] 清屏。
+//! 这里不碰任何业务（谁说的、她的设置）：样子由调用方给（[`Style`]）。穿透层的显隐（这一层有没有内容）、铺在哪块屏、
+//! 那条道让开避让区都交给覆盖层（[`super`]）；“停下”经覆盖层的 `clear_transient()` 调 [`clear`] 清屏。原来在
+//! `foundation/output/danmaku.rs`（ADR 061 拆出来，ADR 074 并进覆盖层）。
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kotone_core::cancel::CancellationToken;
+use kotone_core::overlay::Layer;
 use tauri::{AppHandle, Emitter, Manager};
 
 /// 一条弹幕最多留多久（前端飘完会提前收）。
@@ -41,7 +44,7 @@ pub struct Style {
     pub emote: String,
 }
 
-/// 弹幕的状态（全进程一份，在 [`super::Output`] 里）。
+/// 弹幕的状态（全进程一份，在 [`super::Overlay`] 里）。
 #[derive(Default)]
 pub struct Danmaku {
     presentation: Mutex<Option<DanmakuPresentation>>,
@@ -146,12 +149,12 @@ impl SlotGuard {
 
 /// 等弹幕位置空出来（语音 + 弹幕的投递在排说话队列以前先拿：字和声音一起出来，前一条弹幕飘完才轮到）。
 pub async fn take_slot(app: &AppHandle, cancel: &CancellationToken) -> Result<SlotGuard, String> {
-    let output = state(app).ok_or("弹幕不可用")?;
-    output.danmaku.slot.take(cancel).await
+    let overlay = state(app).ok_or("弹幕不可用")?;
+    overlay.danmaku.slot.take(cancel).await
 }
 
-fn state(app: &AppHandle) -> Option<tauri::State<'_, super::Output>> {
-    app.try_state::<super::Output>()
+fn state(app: &AppHandle) -> Option<tauri::State<'_, super::Overlay>> {
+    app.try_state::<super::Overlay>()
 }
 
 fn now_ms() -> u64 {
@@ -161,20 +164,23 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-/// 显示一条（换掉正在飘的那条），返回它的编号。独占全屏的游戏上显示不了。
+/// 显示一条（换掉正在飘的那条），返回它的编号。独占全屏的游戏上显示不了。那条道和避让区叠上了就挪到它下面
+/// （[`super::lane_offset`]；没有避让区时就在设置的高度）。
 pub fn show(app: &AppHandle, text: &str, style: &Style) -> Result<u64, String> {
-    if crate::fullscreen::is_exclusive_fullscreen_active() == Some(true) {
+    if super::exclusive_fullscreen() {
         return Err(
             "独占全屏游戏无法使用弹幕提醒，请切换为无边框全屏或窗口化，或使用语音提醒".into(),
         );
     }
-    let output = state(app).ok_or("弹幕不可用")?;
-    let window = app.get_webview_window("danmaku").ok_or("弹幕窗口不可用")?;
-    position_on_foreground_monitor(&window)?;
+    let overlay = state(app).ok_or("弹幕不可用")?;
+    let window = app
+        .get_webview_window(super::PASSTHROUGH)
+        .ok_or("弹幕窗口不可用")?;
+    let monitor = super::cover_foreground_monitor(&window)?;
     window
         .set_ignore_cursor_events(true)
         .map_err(|e| e.to_string())?;
-    let danmaku = &output.danmaku;
+    let danmaku = &overlay.danmaku;
     let id = danmaku.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let started_at_ms = now_ms();
     let presentation = DanmakuPresentation {
@@ -184,16 +190,21 @@ pub fn show(app: &AppHandle, text: &str, style: &Style) -> Result<u64, String> {
         expires_at_ms: started_at_ms + LIFETIME.as_millis() as u64,
         speed_px_per_sec: style.speed_px_per_sec,
         font_size: style.font_size,
-        top_offset_px: style.top_offset_px,
+        top_offset_px: super::lane_offset(
+            app,
+            monitor.as_ref(),
+            style.top_offset_px,
+            style.font_size,
+        ),
         color: style.color.clone(),
         emote: style.emote.clone(),
     };
     *danmaku.presentation.lock().unwrap() = Some(presentation.clone());
-    if let Err(error) = app.emit_to("danmaku", "kotone://danmaku", &presentation) {
+    if let Err(error) = app.emit_to(super::PASSTHROUGH, "kotone://danmaku", &presentation) {
         hide(app, id);
         return Err(error.to_string());
     }
-    crate::show_window_no_focus(&window);
+    super::set_layer(app, Layer::Danmaku, true);
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(LIFETIME).await;
@@ -204,33 +215,31 @@ pub fn show(app: &AppHandle, text: &str, style: &Style) -> Result<u64, String> {
 
 /// 收起这一条（已经被换掉了就什么都不做）。
 pub fn hide(app: &AppHandle, id: u64) {
-    let Some(output) = state(app) else {
+    let Some(overlay) = state(app) else {
         return;
     };
-    let danmaku = &output.danmaku;
+    let danmaku = &overlay.danmaku;
     let mut presentation = danmaku.presentation.lock().unwrap();
     if presentation.as_ref().map(|p| p.id) != Some(id) {
         return;
     }
     *presentation = None;
-    if let Some(window) = app.get_webview_window("danmaku") {
-        crate::hide_window(&window);
-    }
+    super::set_layer(app, Layer::Danmaku, false);
     let _ = app.emit_to(
-        "danmaku",
+        super::PASSTHROUGH,
         "kotone://danmaku",
         Option::<DanmakuPresentation>::None,
     );
     danmaku.done.notify_waiters();
 }
 
-/// 清屏：收起正在飘的弹幕，正在等它飘完的只出弹幕的投递一起停（ADR 074 的 `clear_transient()` 用它）。
+/// 清屏：收起正在飘的弹幕，正在等它飘完的只出弹幕的投递一起停（覆盖层的 `clear_transient()`、停止按钮用它）。
 pub fn clear(app: &AppHandle) {
-    let Some(output) = state(app) else {
+    let Some(overlay) = state(app) else {
         return;
     };
-    output.danmaku.slot.clear();
-    let id = output
+    overlay.danmaku.slot.clear();
+    let id = overlay
         .danmaku
         .presentation
         .lock()
@@ -244,10 +253,10 @@ pub fn clear(app: &AppHandle) {
 
 /// 等这一条飘完（或被换掉、收起）。
 pub async fn wait(app: &AppHandle, id: u64) {
-    let Some(output) = state(app) else {
+    let Some(overlay) = state(app) else {
         return;
     };
-    let danmaku = &output.danmaku;
+    let danmaku = &overlay.danmaku;
     let _waiting = Waiting::new(danmaku);
     loop {
         // Register before inspecting state so a completion between the check and
@@ -326,47 +335,6 @@ pub fn get_danmaku(app: AppHandle) -> Option<DanmakuPresentation> {
         .unwrap()
         .clone()
         .filter(|p| p.expires_at_ms > now_ms())
-}
-
-fn position_on_foreground_monitor(window: &tauri::WebviewWindow) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        use windows::Win32::Graphics::Gdi::{
-            GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-        };
-        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let ok = unsafe {
-            GetMonitorInfoW(
-                MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST),
-                &mut info,
-            )
-        };
-        if ok.as_bool() {
-            let r = info.rcMonitor;
-            window
-                .set_position(tauri::PhysicalPosition::new(r.left, r.top))
-                .map_err(|e| e.to_string())?;
-            window
-                .set_size(tauri::PhysicalSize::new(
-                    (r.right - r.left) as u32,
-                    (r.bottom - r.top) as u32,
-                ))
-                .map_err(|e| e.to_string())?;
-            return Ok(());
-        }
-    }
-    let monitor = window
-        .primary_monitor()
-        .map_err(|e| e.to_string())?
-        .ok_or("无法确定弹幕显示器")?;
-    window
-        .set_position(*monitor.position())
-        .map_err(|e| e.to_string())?;
-    window.set_size(*monitor.size()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

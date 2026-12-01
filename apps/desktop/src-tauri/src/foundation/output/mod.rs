@@ -1,7 +1,8 @@
 //! 地基的输出（ADR 061）：桌面那一半。纯逻辑在 `kotone_core::output`。
 //!
 //! - [`speech`]：全 Kotone 唯一的说话队列（伙伴、自动化、插件、推送、外部 Agent 的话都排它）；
-//! - [`danmaku`]：唯一的弹幕位置（不排说话队列，一条飘完再下一条；有清屏函数，ADR 074 以后收进覆盖层）；
+//! - 弹幕：唯一的弹幕位置（不排说话队列，一条飘完再下一条）在覆盖层（[`crate::foundation::overlay::danmaku`]，ADR 074
+//!   并进去的）；这里的投递照样用它；
 //! - [`deliver`]：把一段话说出来 / 显示成弹幕（以前 `companion/assistant.rs` 里的投递、插件的话、推送的语音、
 //!   唤醒应答、试听）；回答方式、弹幕的样子照输出的设置 `output.*`（ADR 061 第 5 期）；
 //! - [`voice`]：用谁的声音念（选语音引擎、各引擎的扬声器、拼合成请求——声音用当前会话的角色的，
@@ -17,7 +18,6 @@
 //! 当前会话（[`crate::foundation::session`]），“她刚念过的一句”（通话里认回声用）由外壳在启动时登记进来（[`init`]）。
 
 pub mod ask_player;
-pub mod danmaku;
 pub mod deliver;
 pub mod game_chat_read;
 pub mod game_voice;
@@ -30,12 +30,12 @@ use std::sync::Arc;
 use kotone_core::output::SpeechQueueConfig;
 use tauri::{AppHandle, Manager};
 
+use crate::foundation::overlay::danmaku;
 use speech::SpeechRuntime;
 
 /// 输出的状态（全进程一份）。
 pub struct Output {
     pub speech: Arc<SpeechRuntime>,
-    pub danmaku: danmaku::Danmaku,
     /// 各语音引擎的扬声器。
     pub speakers: voice::Speakers,
     /// 她刚念过（或马上要念）的一句：通话里认回声用（外壳登记）。
@@ -46,7 +46,6 @@ pub struct Output {
 pub fn init(spoken: fn(&str)) -> Output {
     Output {
         speech: SpeechRuntime::new(SpeechQueueConfig::default()),
-        danmaku: danmaku::Danmaku::default(),
         speakers: voice::Speakers::new(),
         spoken,
     }
@@ -81,12 +80,6 @@ pub fn stop_current(app: &AppHandle, then: impl FnOnce()) {
 /// “停下”（ADR 062）：清空说话队列（排着的都不说了）。返回清掉了几条。
 pub fn clear_speech(app: &AppHandle) -> usize {
     speech_runtime(app).map_or(0, |s| s.clear())
-}
-
-/// 覆盖层清掉临时内容（ADR 062 第 1 件的统一钩子）：现在只有弹幕（收起正在飘的）；ADR 074 建好覆盖层以后挪进
-/// `foundation/overlay`，一并清掉屏幕标注等临时画面（不动玩家正在拖、正在输入的悬浮窗）。
-pub fn clear_transient(app: &AppHandle) {
-    danmaku::clear(app);
 }
 
 #[cfg(test)]

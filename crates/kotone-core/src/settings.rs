@@ -2151,6 +2151,37 @@ mod tests {
         assert!(!s.tool_service.enabled, "工具服务必须默认关闭");
     }
 
+    /// ADR 074 审查：手改 config.json 把避让区写坏了，读的时候只丢那几块、记日志，整份配置不恢复默认。
+    #[test]
+    fn broken_avoid_zones_do_not_reset_the_whole_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"toolService":{"enabled":true},"output":{"danmaku":{"fontSize":40},"overlay":{
+                "avoidZones":[{"id":"top","space":"screen","rect":[0.0,0.0,1.0,0.05]},{"id":"bad","space":"screen","rect":[1.0,0.0,0.0,1.0]}],
+                "gameAvoidZones":{"lol":"坏"}}}}"#,
+        )
+        .unwrap();
+        let loaded = load_from_with_diagnostic(&path);
+        assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
+        assert!(loaded.settings.tool_service.enabled, "别的设置还在");
+        assert_eq!(loaded.settings.output.danmaku.font_size, 40);
+        let overlay = &loaded.settings.output.overlay;
+        assert_eq!(overlay.avoid_zones.len(), 1);
+        assert_eq!(overlay.avoid_zones[0].id, "top");
+        assert!(overlay.game_avoid_zones.is_empty());
+        std::fs::write(
+            &path,
+            r#"{"toolService":{"enabled":true},"output":{"overlay":"坏"}}"#,
+        )
+        .unwrap();
+        let loaded = load_from_with_diagnostic(&path);
+        assert!(loaded.warning.is_none());
+        assert!(loaded.settings.tool_service.enabled);
+        assert!(loaded.settings.output.overlay.is_empty());
+    }
+
     #[test]
     fn tool_service_setting_defaults_off_and_round_trips() {
         let dir = tempfile::tempdir().unwrap();

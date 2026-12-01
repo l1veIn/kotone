@@ -7,7 +7,6 @@ mod browser_view;
 mod bubble;
 mod companion;
 mod exits;
-mod floating;
 mod foundation;
 mod plugins;
 mod startup;
@@ -40,9 +39,7 @@ use kotone_core::profile::{
 use kotone_core::settings::{self, Settings, SettingsRepository};
 use kotone_core::{log, process_log};
 use kotone_platform_windows::inject::{WinFocusBackend, WindowsKeyPorts};
-use kotone_platform_windows::{
-    audio as platform_audio, autostart, elevation, fullscreen, playback,
-};
+use kotone_platform_windows::{audio as platform_audio, autostart, elevation, playback};
 use kotone_stt::hearing::audio::AudioDevice;
 use kotone_stt::hearing::orchestrator::{Emitter, Orchestrator};
 use kotone_stt::hearing::stt::{EngineInfo, EngineRegistry};
@@ -108,7 +105,7 @@ pub fn run() {
         // 仅托盘菜单「退出」（app.exit）真正结束进程。
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "danmaku" {
+                if window.label() == foundation::overlay::PASSTHROUGH {
                     if let Some(win) = window.app_handle().get_webview_window(window.label()) {
                         hide_window(&win);
                     }
@@ -255,6 +252,8 @@ pub fn run() {
             app.manage(foundation::output::init(
                 companion::voice_reply::remember_spoken,
             ));
+            // 覆盖层（ADR 074）：穿透层上的弹幕位置、哪几层有内容
+            app.manage(foundation::overlay::init());
 
             // 地基·听（ADR 056）：麦克风、识别引擎注册表、识别会话；呼叫、唤醒、追问、同传都只问它就绪没有。
             // 就绪缓存在热键钩子读的那个原子量上：钩子、入场票据、编排器、呼叫、唤醒是同一份。
@@ -349,7 +348,7 @@ pub fn run() {
             // 启动时的窗口（设置、弹幕、气泡）在全部状态 manage() 之后才建：页面一加载就会发 IPC，
             // 走快速 IPC（ipc.localhost）时可能早于 setup 结束到达，命令取不到状态会崩溃。
             create_startup_windows(app.handle());
-            for label in ["main", "danmaku"] {
+            for label in ["main", foundation::overlay::PASSTHROUGH] {
                 if let Some(win) = app.get_webview_window(label) {
                     harden_webview(&win);
                 }
@@ -484,20 +483,20 @@ pub fn run() {
             foundation::speech_cmd::speech_try_voice,
             companion::assistant::assistant_call,
             companion::assistant::stop_speech,
-            foundation::output::danmaku::get_danmaku,
-            foundation::output::danmaku::finish_danmaku,
+            foundation::overlay::danmaku::get_danmaku,
+            foundation::overlay::danmaku::finish_danmaku,
             foundation::speech_models::get_speech_model_status,
             foundation::speech_models::download_speech_model,
             foundation::hearing::wake::wake_status,
             bubble::bubble_snapshot,
             bubble::bubble_preview,
-            floating::floating_current,
-            floating::floating_layout,
-            floating::floating_hover,
-            floating::floating_input_focus,
-            floating::floating_close,
-            floating::floating_drag,
-            floating::floating_reposition,
+            foundation::overlay::floating::floating_current,
+            foundation::overlay::floating::floating_layout,
+            foundation::overlay::floating::floating_hover,
+            foundation::overlay::floating::floating_input_focus,
+            foundation::overlay::floating::floating_close,
+            foundation::overlay::floating::floating_drag,
+            foundation::overlay::floating::floating_reposition,
             foundation::hearing::wake::wake_download_model,
             foundation::speech_models::cancel_speech_model_download,
             automation::automation_runs,

@@ -103,6 +103,8 @@ fn apply_update(
             let mut merged =
                 serde_json::to_value(&*next).map_err(|e| format!("序列化配置失败: {e}"))?;
             settings::merge_json(&mut merged, &patch);
+            // 避让区（ADR 074）读的时候宽容（写坏的丢掉）：这次改到了 output.overlay 就先严格查，写坏的不收、不悄悄丢
+            kotone_core::overlay::model::check_patch(&patch, &merged)?;
             *next = serde_json::from_value(merged).map_err(|e| format!("配置项不合法: {e}"))?;
             // 补丁里写进模型配置的 Key（火山 Access Token、讯飞 APISecret……）存进凭据库，不进 config.json（ADR 048）
             kotone_core::model_secrets::take(next, &previous, state.secrets.as_ref())?;
@@ -180,7 +182,11 @@ fn apply_update(
     }
     process_log::set_recording_enabled(updated.diagnostics.recording);
     // 悬浮窗的小窗改了宽度 / 最高：马上按新的大小重画（显示着的话窗口跟着变）
-    crate::floating::settings_changed(&app, &old.output.bubble, &updated.output.bubble);
+    crate::foundation::overlay::floating::settings_changed(
+        &app,
+        &old.output.bubble,
+        &updated.output.bubble,
+    );
     // 设置里关了内置浏览器（ADR 038）：开着的网页都关掉（界面上右侧栏的“网页”跟着设置收起来）
     if old.browser.enabled && !updated.browser.enabled {
         crate::companion::browser::switched_off(&app);

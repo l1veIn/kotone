@@ -148,7 +148,7 @@ struct Guard {
 impl Drop for Guard {
     fn drop(&mut self) {
         asks().lock().unwrap().pending.remove(&self.id);
-        crate::floating::done(&self.app, FLOATING_SOURCE, &self.id);
+        crate::foundation::overlay::floating::done(&self.app, FLOATING_SOURCE, &self.id);
         let _ = self.app.emit(
             RESOLVED_EVENT,
             json!({"askId": self.id, "answer": self.answer}),
@@ -194,9 +194,9 @@ pub async fn ask(
     kotone_core::log::log(&format!("output: {source} 问玩家（{id}）"));
     let _ = app.emit(ASK_EVENT, &question);
     let line = floating_line(&ask.text);
-    crate::floating::pushed(
+    crate::foundation::overlay::floating::pushed(
         app,
-        crate::floating::Pushed {
+        crate::foundation::overlay::floating::Pushed {
             plugin: FLOATING_SOURCE,
             plugin_name: source,
             conversation_id: "",

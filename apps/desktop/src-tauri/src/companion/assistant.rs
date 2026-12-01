@@ -366,7 +366,7 @@ pub fn stop_speech(app: AppHandle) {
     crate::foundation::output::stop_current(&app, || {
         super::voice_reply::interrupt();
         crate::foundation::output::voice::silence(&app);
-        crate::foundation::output::danmaku::clear(&app);
+        crate::foundation::overlay::danmaku::clear(&app);
     });
 }
 

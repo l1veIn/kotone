@@ -15,7 +15,7 @@
 //!   就排着、这一轮结束再改；还排着的直接换掉。不插进正在跑的那一轮，也不叫她开口（ADR 039 D3）。
 //! - **界面事件** [`PUSH_EVENT`]（聊天页、悬浮窗都听；形状见 [`emit_push`]）：新的一条、原地更新了、挪到最后了、
 //!   结束了（`Host::push_done`）。
-//! - **悬浮窗**（ADR 043 D6，`floating/mod.rs`）：一行显示在气泡里；卡片推送、开着“推送时弹出小窗”（`agent.autoCards.popup`）
+//! - **悬浮窗**（ADR 043 D6，`foundation/overlay/floating/mod.rs`）：一行显示在气泡里；卡片推送、开着“推送时弹出小窗”（`agent.autoCards.popup`）
 //!   就弹出小窗，带 `alert` 的更新再弹一次；`push_done` 收起那一行。点卡片上面那一行打开聊天、定位到这条（[`auto_card_open`]）。
 //! - **语音**：说法轮着用（每条推送一个计数），排地基唯一的说话队列（ADR 061：`priority` 换成 urgency，高的先说、
 //!   高紧急度可以掐掉正在念的低紧急度话；扎堆时合并成一句，不再有 20 秒冷却；排了 5 秒过时；同一条推送的更新换掉还排着
@@ -310,9 +310,9 @@ fn post_from(
     );
     let title = pushes::shown_title(push_record(&posted.notice)).to_string();
     // 悬浮窗（ADR 043 D6）：一行显示在气泡里；新卡片、带 alert 的更新开着“推送时弹出小窗”时弹出小窗
-    crate::floating::pushed(
+    crate::foundation::overlay::floating::pushed(
         app,
-        crate::floating::Pushed {
+        crate::foundation::overlay::floating::Pushed {
             plugin,
             plugin_name,
             conversation_id: &posted.conversation,
@@ -508,7 +508,7 @@ fn move_to_bottom(
 
 /// 推送结束了（`Host::push_done`，例如三选一的卡片从屏幕上消失）：悬浮窗收起那一行，聊天里的记录留着。
 pub fn push_done(app: &AppHandle, plugin: &str, trigger: &str, key: &str) {
-    crate::floating::done(app, plugin, key);
+    crate::foundation::overlay::floating::done(app, plugin, key);
     let _ = app.emit(
         PUSH_EVENT,
         json!({"kind": "done", "plugin": plugin, "trigger": trigger, "key": key.trim()}),
@@ -627,7 +627,7 @@ pub fn auto_card_open(
     key: String,
     open_match: Option<bool>,
 ) -> Result<(), String> {
-    crate::floating::opened(&app);
+    crate::foundation::overlay::floating::opened(&app);
     if let Some(win) = app.get_webview_window("main") {
         crate::show_and_focus(&win);
     }

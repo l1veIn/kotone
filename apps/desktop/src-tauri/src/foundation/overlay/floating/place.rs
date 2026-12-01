@@ -1,9 +1,9 @@
 //! 悬浮窗摆在哪（纯计算，物理像素；ADR 043 D6）。
 //!
-//! - **没拖过**：贴着设置里的角（`output.bubble.corner` + `offsetY`），让开同一个角上的输入条（屏幕角落分配，
-//!   `screen_corner::stack`）。
+//! - **没拖过**：贴着设置里的角（`output.bubble.corner` + `offsetY`），让开避让区（覆盖层，ADR 074：
+//!   `kotone_core::overlay::layout::stack`）。
 //! - **拖过**：照记下的位置（`output.bubble.position`，[`FloatingPosition`]）：窗口的哪个角贴在工作区里的哪一点，
-//!   按工作区的比例记，所以换一块屏幕、换分辨率照样用（[`remember`] / [`at`]）。拖到哪里不和输入条排队。
+//!   按工作区的比例记，所以换一块屏幕、换分辨率照样用（[`remember`] / [`at`]）。拖到哪里就在哪里，不让避让区（玩家自己放的）。
 //!
 //! 两种都照 [mini-yifan/dsh-orb-cordis](https://github.com/mini-yifan/dsh-orb-cordis)（MIT，`packages/helper/src/geometry.ts`
 //! 的 `FloatingPlacement`）：窗口变大变小（气泡 ↔ 小窗、卡片变高）时贴着的那个角不动，从它往屏幕里长
@@ -12,7 +12,7 @@
 
 use kotone_core::output::settings::{BubbleConfig, BubbleCorner, FloatingPosition};
 
-use crate::foundation::screen_corner::{Corner, Rect};
+use kotone_core::overlay::layout::{self, Corner, Rect};
 
 /// 设置里的角 → 摆位用的角。
 pub fn corner_of(corner: BubbleCorner) -> Corner {
@@ -30,6 +30,23 @@ fn width(r: &Rect) -> i64 {
 
 fn height(r: &Rect) -> i64 {
     (r.bottom - r.top).max(1) as i64
+}
+
+/// 窗口摆在哪（`size` 大，物理像素）：拖过（`position`）就照记下的位置（[`at`]），不让避让区——玩家自己放的；没拖过贴着
+/// 工作区 `area` 的 `corner`（离边 `margin`），让开避让区 `avoid`（[`layout::stack`]）。
+pub fn position(
+    position: Option<FloatingPosition>,
+    area: Rect,
+    size: (i32, i32),
+    corner: BubbleCorner,
+    margin: (i32, i32),
+    gap: i32,
+    avoid: &[Rect],
+) -> Rect {
+    match position {
+        Some(position) => at(position, area, size),
+        None => layout::stack(area, corner_of(corner), size, margin, gap, avoid),
+    }
 }
 
 /// 拖完松手：窗口 `rect` 的中心在工作区 `area` 的哪一块，就贴着哪个角（以后从这个角往屏幕里长）；记下这个角在工作区里的
@@ -223,6 +240,60 @@ mod tests {
         };
         let r = at(wild, SECOND, (360, 93));
         assert_eq!((r.right, r.bottom), (SECOND.right, SECOND.bottom));
+    }
+
+    /// 没拖过：贴着设置里的角、让开避让区（右下角的小地图）；拖过：照玩家放的位置，避让区再挡也不挪（ADR 074 第 1 期审查）。
+    #[test]
+    fn a_dragged_window_ignores_the_avoid_zones() {
+        let size = (540, 140);
+        let minimap = Rect {
+            left: 3149,
+            top: 1503,
+            right: 3840,
+            bottom: 2088,
+        };
+        let corner = position(
+            None,
+            BIG,
+            size,
+            BubbleCorner::BottomRight,
+            (24, 24),
+            18,
+            &[],
+        );
+        assert_eq!(
+            (corner.right, corner.bottom),
+            (BIG.right - 24, BIG.bottom - 24)
+        );
+        let stepped = position(
+            None,
+            BIG,
+            size,
+            BubbleCorner::BottomRight,
+            (24, 24),
+            18,
+            &[minimap],
+        );
+        assert_eq!(stepped.bottom, minimap.top - 18, "让到小地图上面");
+        assert_eq!(stepped.right, corner.right);
+        let dragged = remember(Rect::at(3200, 1800, size), BIG);
+        let placed = position(
+            Some(dragged),
+            BIG,
+            size,
+            BubbleCorner::BottomRight,
+            (24, 24),
+            18,
+            &[minimap],
+        );
+        assert_eq!(placed, at(dragged, BIG, size), "拖过：照记下的位置");
+        assert!(
+            placed.left < minimap.right
+                && minimap.left < placed.right
+                && placed.top < minimap.bottom
+                && minimap.top < placed.bottom,
+            "就算压着小地图也不挪"
+        );
     }
 
     /// 挡鼠标的几块：聊天小窗（高）+ 右下角的头像，150% 缩放；头像上面那一条不在里面（点得到下面的游戏）；出了窗口的裁掉，

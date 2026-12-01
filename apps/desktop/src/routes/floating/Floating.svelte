@@ -9,7 +9,7 @@
   //   不一下子画一整段。
   // - 聊天小窗就是聊天页：同一个对话状态（AgentChat，同一套订阅：kotone://agent-event、kotone://push……）、同一个时间线
   //   （buildTurns）、同一套消息组件（ChatTurn 的紧凑样子）。原来只放推送的“推送流”去掉了。
-  // - 显示不显示、进度条、摆在哪由后端 floating/mod.rs 定（kotone://floating）；这里画，量好大小报上去（floatingLayout，带上
+  // - 显示不显示、进度条、摆在哪由后端 foundation/overlay/floating/mod.rs 定（kotone://floating）；这里画，量好大小报上去（floatingLayout，带上
   //   放的是不是小窗：后端按它定一圈多长；窗口跟着内容走，透明的地方不挡游戏）。
   // - 通知、卡片和拖动不抢焦点。只有主动点快捷输入才把键盘交给小窗，离开输入时归还；编辑和录音时停住倒计时。
   import { onMount, tick, untrack } from "svelte";

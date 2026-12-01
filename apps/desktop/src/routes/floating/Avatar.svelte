@@ -1,6 +1,6 @@
 <script lang="ts">
   // 悬浮窗角上她的头像（ADR 043 D6，2026-11-26 晚修订）：和聊天页同一个头像（KotoneAvatar：上传的头像、角色自带的表情、
-  // 没有头像时名字的第一个字），外面一圈**进度条**——还剩多久。走完整个悬浮窗收起（后端 floating/model.rs 管时间）；
+  // 没有头像时名字的第一个字），外面一圈**进度条**——还剩多久。走完整个悬浮窗收起（后端 foundation/overlay/floating/model.rs 管时间）；
   // 鼠标停在上面停住（`paused`：这里先停住，不等后端那一版）；她在听 / 在想 / 在说时一直是满的，按她的状态呼吸 / 转圈
   // （颜色和原来气泡头像的光环一样）。
   import KotoneAvatar from "../../lib/components/KotoneAvatar.svelte";

@@ -444,6 +444,20 @@ impl Model {
         self.clear(true, now)
     }
 
+    /// “停下”（覆盖层的 `clear_transient`，ADR 074）：只收起临时的气泡（她这一行、推送的几行），和进度条走完一样（她再开口
+    /// 就再出来）。聊天小窗（弹出的卡片、对话）、正拖着的、鼠标停在上面的（玩家正在看）不动。返回界面要不要变。
+    pub fn clear_transient(&mut self, now: u64) -> bool {
+        if !self.shown
+            || self.holding
+            || self.hovering
+            || self.shape == Shape::Mini
+            || self.mini.is_some()
+        {
+            return false;
+        }
+        self.clear(false, now)
+    }
+
     /// 到点：进度条走完了整个收起；等插件说结束等太久的那一行不再停着进度条。返回界面要不要变。
     pub fn tick(&mut self, now: u64) -> bool {
         if !self.shown {
@@ -751,6 +765,41 @@ mod tests {
         assert!(m.her(Some(Phase::Speaking), true, 9_000), "下一段：出来");
         m.close(10_000);
         assert!(m.her(Some(Phase::Asking), true, 11_000), "换了状态：出来");
+    }
+
+    /// “停下”（ADR 074 `clear_transient`）：临时的气泡（她这一行、推送的几行）收起，她再开口照常出来；聊天小窗（弹出的卡片、
+    /// 换成了小窗）不动；正拖着的、鼠标停在上面的不动；没在显示时不用变。
+    #[test]
+    fn the_stop_folds_the_bubble_but_not_the_mini_chat_or_a_drag() {
+        let mut m = Model::default();
+        assert!(!m.clear_transient(0), "没在显示");
+        m.her(Some(Phase::Speaking), true, 0);
+        m.line(reminder("lv6:1"), 100);
+        assert!(m.clear_transient(200));
+        let v = m.view(200);
+        assert!(!v.shown && v.lines.is_empty());
+        assert!(m.her(Some(Phase::Listening), true, 1_000), "她再开口：出来");
+        // 正拖着：不动
+        m.line(reminder("lv6:2"), 2_000);
+        m.hold(true, 2_100);
+        assert!(!m.clear_transient(2_200));
+        assert!(m.view(2_200).shown);
+        m.hold(false, 2_300);
+        // 鼠标停在上面（玩家正在看）：不动；移开以后收
+        m.hover(true, 2_350);
+        assert!(!m.clear_transient(2_360));
+        assert!(m.view(2_360).shown);
+        m.hover(false, 2_370);
+        assert!(m.clear_transient(2_400));
+        // 弹出的卡片（聊天小窗）：不动
+        m.card("c1", "lol", "opening:1", 3_000);
+        assert!(!m.clear_transient(3_100));
+        assert!(m.view(3_100).shown);
+        m.close(3_200);
+        m.line(reminder("lv6:3"), 4_000);
+        assert!(m.shape(true, m.view(4_000).revision, 4_100));
+        assert!(!m.clear_transient(4_200), "界面换成了小窗：不动");
+        assert!(m.view(4_200).shown);
     }
 
     /// 拖着时不走；最多三行；× 以后下一条推送照样出来。

@@ -8,20 +8,25 @@
 //!   × 收到下一条推送）。改状态前照设置给模型一次停留时间（[`timing`]）。旁边放气泡还是聊天小窗由界面按内容定，量好大小时一起报上来
 //!   （[`floating_layout`] 的 `mini`）。她这一行的内容照旧是 `bubble.rs` 的状态机，它每次改状态都调 [`her`]（带上她在不在忙）；
 //!   推送由 `agent/cards.rs` 调 [`pushed`] / [`done`]。
-//! - **在哪**：游戏（前台窗口）在哪块屏，就在哪块屏。没拖过贴着设置里的角，让开同一个角上的输入条（屏幕角落分配，
-//!   `screen_corner.rs`）；拖过就照记下的位置（相对工作区，`output.bubble.position`，[`place`]）。窗口变大变小时贴着
-//!   的那个角不动。窗口跟着内容的大小走：界面量好内容报上来（[`floating_layout`]），这里按那块屏的缩放摆；从收着到显示，
+//! - **在哪**：游戏（前台窗口）在哪块屏，就在哪块屏。没拖过贴着设置里的角，让开避让区（覆盖层 `output.overlay`，ADR 074，
+//!   [`super::avoid_rects`]；默认没有避让区，就贴着角）；拖过就照记下的位置（相对工作区，`output.bubble.position`，
+//!   [`place`]），不让避让区。窗口变大变小时贴着的那个角不动。窗口跟着内容的大小走：界面量好内容报上来（[`floating_layout`]），这里按那块屏的缩放摆；从收着到显示，
 //!   等界面报了这一版的大小才显示，免得先用旧的大小闪一下（界面 1.5 秒还没报就照旧显示）。聊天小窗的宽度和最高（工作区
 //!   高度的百分比）照设置（`output.bubble.miniWidth` / `miniMaxHeightPercent`，缺省 360、75%），再夹到那块屏放得下
 //!   （[`place::mini_size`]：连同头像、阴影那一圈、离边的距离不超出工作区）；设置改了马上按新的大小重画（[`settings_changed`]）。
 //! - **显示时不抢焦点**：窗口平时不可聚焦（`focusable: false`，Windows 上是 `WS_EX_NOACTIVATE`），用 `SW_SHOWNA` 显示。
 //!   点 ×、卡片按钮、拖动仍不激活它。玩家点小窗的文字输入框时才临时把键盘焦点交给它（[`floating_input_focus`]）；输完、
 //!   失焦或收起时，前台如果还是小窗就交还。点“打开 Kotone”才把主窗口拿到前面（`agent::auto_card_open`）。
-//! - **不显示的时候**：游戏独占全屏、演示模式（`attention::floating_hidden`）；推送还要看 `attention::popup_blocked`
+//! - **不显示的时候**：游戏独占全屏、演示模式（覆盖层的 [`super::hidden`]，即 `attention::floating_hidden`）；推送还要看 `attention::popup_blocked`
 //!   （Kotone 在前台、别的程序全屏时不弹，推送照样在聊天里）。设置里关了“显示悬浮窗”（`output.bubble.enabled`），
 //!   推送不弹；她那一行照旧由 `bubble.rs` 按同一个开关决定。
 //! - **不进截图**（`WDA_EXCLUDEFROMCAPTURE`）：她看屏幕、截图识别时不会把它认进去。真机脚本设 `KOTONE_FLOATING_CAPTURABLE=1`
 //!   才截得到它。
+//! - **“停下”**（覆盖层的 `clear_transient`，ADR 074 / 062）：只收起临时的气泡（[`clear_transient`]）；聊天小窗、玩家正在拖、
+//!   正在小窗里打字的不动。
+//!
+//! 悬浮窗是覆盖层（`foundation/overlay/`，ADR 074）体系下的交互子窗：显隐、在哪块屏、避让区都经覆盖层。原来在
+//! `src/floating/`。
 //!
 //! 线程约定（照 `bubble.rs`）：状态只在短临界区里改；窗口的建、显示、隐藏、摆位一律经 `run_on_main_thread` 在主线程按顺序
 //! 执行，执行时读最新状态；不在持锁时等主线程。
@@ -62,7 +67,7 @@ struct State {
     /// 界面报的挡鼠标的几块（头像、气泡 / 聊天小窗；逻辑像素，相对内容左上角，[`place::hit_rects`]）。
     boxes: Option<Vec<[f64; 4]>>,
     /// 上一次给窗口设的那几块（窗口句柄 + 物理像素；一样就不再设）。
-    clipped: Option<(isize, Option<Vec<crate::foundation::screen_corner::Rect>>)>,
+    clipped: Option<(isize, Option<Vec<kotone_core::overlay::layout::Rect>>)>,
     /// 界面报大小时说的版本（最大的那个）。
     laid_out: u64,
     /// 从收着变成显示的那一版：界面报了这一版（或更新的）大小以后才显示。
@@ -125,8 +130,9 @@ fn timing(app: &AppHandle) -> Timing {
 
 fn compose(app: &AppHandle, view: View) -> Shown {
     let config = config(app);
-    let (mini_width, max_height) = crate::foundation::screen_corner::foreground_monitor()
-        .map(|(area, scale)| {
+    let (mini_width, max_height) = super::monitor::foreground()
+        .map(|monitor| {
+            let (area, scale) = (monitor.work, monitor.scale);
             let logical = |px: i32| px as f64 / scale;
             place::mini_size(
                 (
@@ -273,13 +279,13 @@ fn apply(app: &AppHandle) {
             None => return,
         };
         prepare(&window);
-        let suppressed = crate::foundation::attention::floating_hidden().is_some();
+        let suppressed = super::hidden().is_some();
         if stale_focus || !visible || suppressed {
             release_input_focus(&window);
         }
         if !visible || suppressed {
             if suppressed || !exiting {
-                crate::hide_window(&window);
+                super::hide(&window);
             }
             return;
         }
@@ -292,7 +298,7 @@ fn apply(app: &AppHandle) {
                 Err(e) => log::log(&format!("悬浮窗：摆不好位置：{e}")),
             }
         }
-        crate::show_window_no_focus(&window);
+        super::show(&window);
     });
 }
 
@@ -329,39 +335,36 @@ fn prepare(window: &tauri::WebviewWindow) {
     }
 }
 
-/// 摆到游戏所在那块屏上：拖过就照记下的位置，没拖过贴着设置里的角、让开输入条。`size` 是内容的逻辑大小。
+/// 摆到游戏所在那块屏上：拖过就照记下的位置，没拖过贴着设置里的角、让开避让区。`size` 是内容的逻辑大小。
 /// 回那块屏的缩放和窗口的物理大小。
 fn place_window(
     app: &AppHandle,
     window: &tauri::WebviewWindow,
     size: (f64, f64),
 ) -> Result<(f64, (i32, i32)), String> {
-    use crate::foundation::screen_corner;
+    use kotone_core::overlay::layout;
     let config = config(app);
-    let (area, scale) = screen_corner::foreground_monitor().ok_or("无法确定显示器")?;
+    let monitor = super::monitor::foreground().ok_or("无法确定显示器")?;
+    let (area, scale) = (monitor.work, monitor.scale);
     let px = |logical: f64| (logical * scale).round() as i32;
     let size = (
         px(size.0).clamp(1, (area.right - area.left).max(1)),
         px(size.1).clamp(1, (area.bottom - area.top).max(1)),
     );
-    let rect = match config.position {
-        Some(position) => {
-            screen_corner::set_free(LABEL, true);
-            place::at(position, area, size)
-        }
-        None => {
-            screen_corner::set_free(LABEL, false);
-            let inner = screen_corner::inner_rects(app, LABEL);
-            screen_corner::stack(
-                area,
-                place::corner_of(config.corner),
-                size,
-                (px(MARGIN), px(MARGIN + config.offset_y as f64)),
-                px(screen_corner::GAP),
-                &inner,
-            )
-        }
+    // 拖过的照玩家放的位置，用不上避让区：不去算
+    let avoid = match config.position {
+        Some(_) => Vec::new(),
+        None => super::avoid_rects(app, &monitor),
     };
+    let rect = place::position(
+        config.position,
+        area,
+        size,
+        config.corner,
+        (px(MARGIN), px(MARGIN + config.offset_y as f64)),
+        px(layout::GAP),
+        &avoid,
+    );
     let position = tauri::PhysicalPosition::new(rect.left, rect.top);
     // 先挪到那块屏再定大小、再挪一次：换到缩放不同的屏时，系统按新缩放改过一次大小（WM_DPICHANGED）
     window.set_position(position).map_err(|e| e.to_string())?;
@@ -630,7 +633,7 @@ fn request_input_focus(window: &tauri::WebviewWindow) -> Result<(), String> {
         let s = state().lock().unwrap();
         s.visible.then_some(s.visible_since)
     }
-    .filter(|_| crate::foundation::attention::floating_hidden().is_none())
+    .filter(|_| super::hidden().is_none())
     .ok_or("悬浮窗现在无法接收输入")?;
     #[cfg(windows)]
     {
@@ -711,6 +714,22 @@ fn release_input_focus(window: &tauri::WebviewWindow) {
     {
         let _ = focus;
         let _ = window.set_focusable(false);
+    }
+}
+
+/// “停下”（覆盖层的 `clear_transient`，ADR 074）：收起临时的气泡（她这一行、推送的几行）。玩家正在拖、正在小窗里打字的不动，
+/// 聊天小窗（卡片、对话）不动（[`model::Model::clear_transient`]）。
+pub fn clear_transient(app: &AppHandle) {
+    let changed = {
+        let mut s = state().lock().unwrap();
+        if s.dragging || s.input_focus.is_some() {
+            false
+        } else {
+            s.model.clear_transient(now_ms())
+        }
+    };
+    if changed {
+        publish(app);
     }
 }
 
@@ -826,8 +845,8 @@ fn follow_cursor(app: &AppHandle, hwnd: windows::Win32::Foundation::HWND) -> boo
 #[cfg(windows)]
 fn remember_position(app: &AppHandle, window: &tauri::WebviewWindow) {
     let (Some(rect), Some((area, _))) = (
-        crate::foundation::screen_corner::shown_rect(window),
-        crate::foundation::screen_corner::window_area(window),
+        super::monitor::shown_rect(window),
+        super::monitor::window_area(window),
     ) else {
         return;
     };
@@ -840,7 +859,6 @@ fn remember_position(app: &AppHandle, window: &tauri::WebviewWindow) {
         Ok(())
     }) {
         Ok(updated) => {
-            crate::foundation::screen_corner::set_free(LABEL, true);
             log::log(&format!(
                 "悬浮窗：拖到了 {:?} ({}, {})（万分之一）",
                 position.corner, position.x, position.y

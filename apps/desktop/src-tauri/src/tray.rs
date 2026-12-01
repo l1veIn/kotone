@@ -169,15 +169,10 @@ pub fn refresh(app: &AppHandle) {
     }
 }
 
-/// 显示并聚焦指定窗口（窗口初始 invisible，由托盘/热键唤起）。
-/// overlay 走 show_window_no_focus（原始 SW_SHOWNA，与运行时的显隐机制一致，
-/// 不混用 tao 可见性缓存）；main 走 Tauri show + 聚焦。
+/// 显示并聚焦指定窗口（窗口初始 invisible，由托盘唤起；只有主窗口）：Tauri show + 聚焦。
+/// （原来还有语音输入条 `overlay` 走 `show_window_no_focus` 的一支，输入条跟着语音输入删了，ADR 056。）
 fn show_window<R: Runtime>(app: &AppHandle<R>, label: &str) {
     if let Some(win) = app.get_webview_window(label) {
-        if label == "overlay" {
-            crate::show_window_no_focus(&win);
-            return;
-        }
         crate::show_and_focus(&win);
     }
 }

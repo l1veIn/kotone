@@ -29,8 +29,8 @@ use std::sync::{Mutex, PoisonError};
 /// 停下的七件事（ADR 062“设计”），[`ORDER`] 是做的先后。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
-    /// 1. 说话队列清空、正在念的那句掐掉；覆盖层清掉临时内容（[`Stoppers::clear_transient`]：现在收起弹幕，ADR 074
-    ///    往里加屏幕标注）。
+    /// 1. 说话队列清空、正在念的那句掐掉；覆盖层清掉临时内容（[`Stoppers::clear_transient`]，ADR 074：弹幕、穿透层上的
+    ///    标注，悬浮窗只收起临时的气泡）。
     Speech,
     /// 2. 输入锁收回（ADR 060 的 `revoke()`）：按着的键全部松开，正在等锁的全部取消，没送出去的按键丢掉不补。
     InputLock,
@@ -64,7 +64,8 @@ pub trait Stoppers {
     fn close_doors(&self) {}
     /// 第 1 件：说话队列清空（排着的都不说了），正在念的那句掐掉。返回清掉了几句排着的。
     fn speech(&self) -> usize;
-    /// 第 1 件：覆盖层清掉临时内容（统一的钩子：现在收起弹幕；ADR 074 往里加屏幕标注等临时画面）。
+    /// 第 1 件：覆盖层清掉临时内容（ADR 074 的 `overlay::clear_transient()`：收起弹幕、清掉穿透层上的标注；悬浮窗不强行收起
+    /// 玩家正在拖、正在打字的，只收起临时的气泡）。
     fn clear_transient(&self);
     /// 第 2 件：收回输入锁（和正在 `game.act` 的那一批）。返回刚才有没有人拿着、有没有一批在做。
     fn input_lock(&self) -> bool;

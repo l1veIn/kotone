@@ -1,6 +1,6 @@
 // 悬浮窗（ADR 043 D6，2026-11-26 晚修订）：游戏所在屏幕上的小窗。出现时角上一定是她的头像（外面一圈进度条），旁边是
 // 气泡（一条简单的）或聊天小窗（复杂的：聊天页那段对话最近的几条，同一套组件）；旁边放哪个由页面按内容定
-// （routes/floating/shape.ts）。后端 `floating/mod.rs` 管显示不显示、进度条、摆在哪、拖动、不抢焦点；这里是页面用的
+// （routes/floating/shape.ts）。后端 `foundation/overlay/floating/mod.rs` 管显示不显示、进度条、摆在哪、拖动、不抢焦点；这里是页面用的
 // 命令和事件。浏览器预览里（Playwright）由 `@tauri-apps/api/mocks` 模拟这些命令和事件，没有模拟时什么都不显示。
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";

@@ -137,7 +137,7 @@ pub(crate) fn auto_elevate_before_tauri_init() {
     }
 }
 
-/// 建启动时就要有的窗口（`tauri.conf.json` 里标了 `create: false`；输入条另由 [`overlay`] 按需建）：弹幕、悬浮窗（她一开口就要出来）、主窗口。
+/// 建启动时就要有的窗口（`tauri.conf.json` 里标了 `create: false`）：覆盖层的穿透层（弹幕）、悬浮窗（她一开口就要出来）、主窗口。
 ///
 /// 这些窗口建的时候都藏着，配置里都是 `focus: false`：建窗口时要焦点，WebView2 会把键盘焦点移进还藏着的
 /// 窗口（wry 的 `MoveFocus`），把它激活成前台，`--background` 启动就抢走了游戏或终端的焦点。要显示设置窗口的
@@ -153,7 +153,11 @@ pub(crate) fn create_startup_windows(app: &tauri::AppHandle) {
             ));
         }
     }
-    for label in ["danmaku", crate::floating::LABEL, "main"] {
+    for label in [
+        crate::foundation::overlay::PASSTHROUGH,
+        crate::foundation::overlay::floating::LABEL,
+        "main",
+    ] {
         if app.get_webview_window(label).is_some() {
             continue;
         }
@@ -172,7 +176,7 @@ pub(crate) fn create_startup_windows(app: &tauri::AppHandle) {
             .and_then(|builder| builder.build())
         {
             // 弹幕窗口鼠标穿透（原来在 assistant::start 里设，那时窗口还没建）。
-            Ok(window) if label == "danmaku" => {
+            Ok(window) if label == crate::foundation::overlay::PASSTHROUGH => {
                 let _ = window.set_ignore_cursor_events(true);
             }
             Ok(_) => {}

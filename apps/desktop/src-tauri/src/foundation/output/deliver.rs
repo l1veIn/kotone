@@ -1,5 +1,5 @@
 //! 投递（ADR 061）：把一段话说出来、显示成弹幕——伙伴、自动化、插件、外部 Agent、Kotone 自己的提示都经这里。
-//! 说的那一半排地基唯一的说话队列（[`super::speech`]），弹幕那一半用唯一的弹幕位置（[`super::danmaku`]）。
+//! 说的那一半排地基唯一的说话队列（[`super::speech`]），弹幕那一半用唯一的弹幕位置（覆盖层的 [`crate::foundation::overlay::danmaku`]）。
 //! 以前在 `companion/assistant.rs`（投递、插件的话、推送的语音、唤醒应答、试听）。
 //!
 //! 声音用当前会话的角色的、音量语速照设置（[`super::voice`]）；弹幕的样子、默认回答方式照输出的设置 `output.*`（ADR 061
@@ -17,9 +17,9 @@ use kotone_core::reminders::DeliveryKind;
 use kotone_core::speech::SpeechRequest;
 use tauri::{AppHandle, Manager};
 
-use super::danmaku::{self, HideOnDrop, SlotGuard};
 use super::speech::{Granted, Said, SpeechRuntime, Turn, Unspoken};
 use super::voice;
+use crate::foundation::overlay::danmaku::{self, HideOnDrop, SlotGuard};
 
 /// 谁要说（决定在说话队列里排哪、能不能被掐掉、多久不用说了）。
 #[derive(Debug, Clone, PartialEq, Eq)]

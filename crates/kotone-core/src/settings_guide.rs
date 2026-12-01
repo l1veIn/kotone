@@ -302,6 +302,10 @@ pub const INTERNAL: &[(&str, &str)] = &[
         "gameMethods",
         "玩家按游戏改的方法（ADR 061）：只有数据，界面位置 ADR 069 定；只能由玩家自己改",
     ),
+    (
+        "output.overlay",
+        "覆盖层的避让区（ADR 074）：avoidZones（全局）、gameAvoidZones.<游戏配置 id>（按游戏），每块 {id, space: screen|game, rect: [左, 上, 右, 下]（0–1）, label}；悬浮窗贴角时、弹幕那条道会让开。默认没有；现在只有数据和判断，界面待玩家定（ADR 073 配置目录做好后登记成 kotone.overlay.avoid_zones）",
+    ),
     ("modelConfigs", "用 models.activate"),
     ("agent.permissions", "琴音的权限只能由用户在设置页修改"),
     ("agent.identity.avatar", "头像要在设置页上传图片"),

@@ -7,6 +7,7 @@
 //! - `bus` / `catalog`：一条事件总线和事件目录、调用方（ADR 057）
 //! - `inject`：Injector/FocusBackend/SendOps 端口 + 发送时序编排（send_sequence）
 //! - `output`（地基的输出，ADR 061：说话队列、发到游戏聊天的入口 `output::game_chat`、方法登记 `output::method`）/ `input_lock`：一把输入锁（实例由宿主建）
+//! - `overlay`：覆盖层（ADR 074：图层、坐标空间、避让区、摆位、TTL 和限流）
 //! - `hotkey`：HotkeySource 端口 + 键名解析/匹配状态机（纯逻辑）
 //! - `hotkey_bindings`：热键表怎么存（`hotkeys.bindings`）、从旧字段造、旧字段照表写回（ADR 040 D8）
 //! - `hotkey_commands`：命令（能绑热键的一件事，本体的和插件 `[[commands]]` 的同一个结构，ADR 040 D1）
@@ -45,6 +46,7 @@ pub mod model_catalog;
 pub mod model_secrets;
 pub mod ocr;
 pub mod output;
+pub mod overlay;
 pub mod permissions;
 pub mod postprocess;
 pub mod process_log;

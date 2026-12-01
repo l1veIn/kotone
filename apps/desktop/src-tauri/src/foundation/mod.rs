@@ -1,4 +1,4 @@
-//! 地基：事件总线、输出、听和看、电脑操作、停下、权限（见 docs/what-is-kotone.md）。
+//! 地基：事件总线、输出（含覆盖层 `overlay`，ADR 074）、听和看、电脑操作、停下、权限（见 docs/what-is-kotone.md）。
 
 pub mod attention;
 pub mod bus;
@@ -22,11 +22,11 @@ pub mod model_catalog;
 pub mod models_cmd;
 pub mod ocr_engines;
 pub mod output;
+pub mod overlay;
 pub mod permissions_cmd;
 #[cfg(test)]
 mod permissions_snapshot;
 pub mod screen;
-pub mod screen_corner;
 pub mod session;
 pub mod settings_cmd;
 pub mod speech_cmd;
