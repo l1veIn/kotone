@@ -152,7 +152,9 @@ struct App {
 
 impl AppSide for App {
     fn silence(&self) {}
-    fn clear_transient(&self) {}
+    fn clear_transient(&self) -> usize {
+        0
+    }
     fn stop_acting(&self) -> bool {
         false
     }

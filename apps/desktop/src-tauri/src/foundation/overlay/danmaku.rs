@@ -255,10 +255,10 @@ pub fn clear(app: &AppHandle) {
     hide_current(app);
 }
 
-/// 收起正在飘的那条（没有就什么都不做）。
-pub fn hide_current(app: &AppHandle) {
+/// 收起正在飘的那条（没有就什么都不做）。返回刚才有没有在飘的。
+pub fn hide_current(app: &AppHandle) -> bool {
     let Some(overlay) = state(app) else {
-        return;
+        return false;
     };
     let id = overlay
         .danmaku
@@ -270,6 +270,7 @@ pub fn hide_current(app: &AppHandle) {
     if let Some(id) = id {
         hide(app, id);
     }
+    id.is_some()
 }
 
 /// 等这一条飘完（或被换掉、收起）。

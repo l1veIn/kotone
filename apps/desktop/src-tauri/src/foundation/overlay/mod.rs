@@ -230,13 +230,15 @@ pub fn lane_offset(app: &AppHandle, monitor: Option<&Monitor>, offset: u32, font
 
 /// 覆盖层清掉临时内容（ADR 074 `overlay.clear_transient()`，“停下”第 1 件，ADR 062）：收起正在飘的弹幕（等着飘的只出弹幕的
 /// 投递一起停）、清掉穿透层上的标注（ADR 074 第 2 期）；悬浮窗只收起临时的气泡，玩家正在拖、正在打字的不动。
-pub fn clear_transient(app: &AppHandle) {
+/// 返回清掉了几样（标注几个、正在飘的弹幕、收起的气泡各算一样）：“停下”拿它算停没停到东西（只有这些时说“停下”也算停下了）。
+pub fn clear_transient(app: &AppHandle) -> usize {
     let cleared = state(app).map_or(0, |o| o.clear_transient_state());
-    danmaku::hide_current(app);
+    let danmaku = danmaku::hide_current(app);
     if cleared > 0 {
         annotations::publish(app);
     }
-    floating::clear_transient(app);
+    let bubble = floating::clear_transient(app);
+    cleared + usize::from(danmaku) + usize::from(bubble)
 }
 
 #[cfg(test)]

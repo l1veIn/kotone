@@ -36,8 +36,9 @@ impl AppSide for FakeApp {
     fn silence(&self) {
         self.note("silence");
     }
-    fn clear_transient(&self) {
+    fn clear_transient(&self) -> usize {
         self.note("clear_transient");
+        0
     }
     fn stop_acting(&self) -> bool {
         self.note("stop_acting");

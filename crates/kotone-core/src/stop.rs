@@ -65,8 +65,8 @@ pub trait Stoppers {
     /// 第 1 件：说话队列清空（排着的都不说了），正在念的那句掐掉。返回清掉了几句排着的。
     fn speech(&self) -> usize;
     /// 第 1 件：覆盖层清掉临时内容（ADR 074 的 `overlay::clear_transient()`：收起弹幕、清掉穿透层上的标注；悬浮窗不强行收起
-    /// 玩家正在拖、正在打字的，只收起临时的气泡）。
-    fn clear_transient(&self);
+    /// 玩家正在拖、正在打字的，只收起临时的气泡）。返回清掉了几样（正在飘的弹幕、标注、收起的气泡）。
+    fn clear_transient(&self) -> usize;
     /// 第 2 件：收回输入锁（和正在 `game.act` 的那一批）。返回刚才有没有人拿着、有没有一批在做。
     fn input_lock(&self) -> bool;
     /// 第 3 件：停自动化（只发起：运行中的置位取消、还没开始的要操作游戏窗口的取消）。返回停了几个。
@@ -96,6 +96,8 @@ pub trait Stoppers {
 pub struct Stopped {
     /// 排着还没说的话，清掉了几句。
     pub queued_lines: usize,
+    /// 屏上临时的东西（ADR 074 覆盖层：正在飘的弹幕、标注、收起的气泡），清掉了几样。
+    pub transient: usize,
     /// 输入锁上有人拿着（或有一批 `game.act` 在做）。
     pub input_held: bool,
     pub automations: usize,
@@ -110,6 +112,7 @@ impl Stopped {
     /// 停到了东西。
     pub fn any(&self) -> bool {
         self.queued_lines > 0
+            || self.transient > 0
             || self.input_held
             || self.automations > 0
             || self.background > 0
@@ -124,8 +127,9 @@ impl fmt::Display for Stopped {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "排着的话 {} 句，输入锁 {}，自动化 {} 个，后台 {} 件，这一轮 {}，插件方法 {} 个，外部 Agent {} 个，发话 {} 段",
+            "排着的话 {} 句，屏上临时的 {} 样，输入锁 {}，自动化 {} 个，后台 {} 件，这一轮 {}，插件方法 {} 个，外部 Agent {} 个，发话 {} 段",
             self.queued_lines,
+            self.transient,
             self.input_held,
             self.automations,
             self.background,
@@ -145,7 +149,7 @@ pub fn stop(stoppers: &dyn Stoppers) -> Stopped {
         match step {
             Step::Speech => {
                 stopped.queued_lines = stoppers.speech();
-                stoppers.clear_transient();
+                stopped.transient = stoppers.clear_transient();
             }
             Step::InputLock => stopped.input_held = stoppers.input_lock(),
             Step::Automations => stopped.automations = stoppers.automations(),
@@ -327,8 +331,8 @@ mod tests {
         fn speech(&self) -> usize {
             usize::from(self.note("speech")) * 2
         }
-        fn clear_transient(&self) {
-            self.note("clear_transient");
+        fn clear_transient(&self) -> usize {
+            usize::from(self.note("clear_transient")) * 3
         }
         fn input_lock(&self) -> bool {
             self.note("input_lock")
@@ -393,11 +397,13 @@ mod tests {
             let stopped = stop(&recorder);
             assert!(stopped.any(), "{busy}：{stopped}");
         }
-        // 只收起了弹幕不算（以前也不算）
+        // ADR 074 第 3 期审查后：屏上只有弹幕、标注（覆盖层清掉了临时的东西）也算停到了——说“停下”不再当普通的话交给她
         let recorder = Recorder {
             busy: vec!["clear_transient"],
             ..Recorder::default()
         };
-        assert!(!stop(&recorder).any());
+        let stopped = stop(&recorder);
+        assert!(stopped.any(), "只有标注：{stopped}");
+        assert_eq!(stopped.transient, 3);
     }
 }

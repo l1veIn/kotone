@@ -40,6 +40,16 @@ pub fn stop_everything(app: &AppHandle, reason: &str) -> bool {
     }
 }
 
+/// 真机脚本用（只在调试版）：页面经 DevTools 调一次“停下”，和停止热键、托盘「停下」同一条路
+/// （`scripts/manual-e2e/overlay_real.py`：不按真实热键、不点托盘）。发行版里不能用。
+#[tauri::command]
+pub fn debug_stop_everything(app: AppHandle) -> Result<bool, String> {
+    if !cfg!(debug_assertions) {
+        return Err("只在调试版里能用".into());
+    }
+    Ok(stop_everything(&app, "调试：页面调“停下”"))
+}
+
 fn stop_now(app: &AppHandle, reason: &str) -> bool {
     let wiring = Wiring {
         speech: super::output::speech_runtime(app),
@@ -59,7 +69,8 @@ fn stop_now(app: &AppHandle, reason: &str) -> bool {
 pub(crate) trait AppSide {
     /// 第 1 件里掐掉正在念的那句时一起做：她边生成边念的回答停下、各语音引擎停播。
     fn silence(&self);
-    fn clear_transient(&self);
+    /// 返回清掉了几样（覆盖层的 `clear_transient`）。
+    fn clear_transient(&self) -> usize;
     /// 第 2 件：正在 `game.act` 的那一批停在下一步之前。
     fn stop_acting(&self) -> bool;
     /// 第 3 件：调度器那边全停（还没开始的要操作游戏窗口的取消、还没到点的提醒留着）。返回停了几个。
@@ -143,8 +154,8 @@ impl Stoppers for Wiring<'_> {
         queued
     }
 
-    fn clear_transient(&self) {
-        self.app.clear_transient();
+    fn clear_transient(&self) -> usize {
+        self.app.clear_transient()
     }
 
     /// 第 2 件：收回输入锁（按着的松开、等锁的取消、没送出的丢掉；门关着，收回以后谁都拿不到），正在 `game.act` 的那一批
@@ -235,8 +246,8 @@ impl AppSide for Desktop<'_> {
         super::output::voice::silence(self.app);
     }
 
-    fn clear_transient(&self) {
-        super::overlay::clear_transient(self.app);
+    fn clear_transient(&self) -> usize {
+        super::overlay::clear_transient(self.app)
     }
 
     fn stop_acting(&self) -> bool {

@@ -20,8 +20,8 @@
 //! - **不显示的时候**：游戏独占全屏、演示模式（覆盖层的 [`super::hidden`]，即 `attention::floating_hidden`）；推送还要看 `attention::popup_blocked`
 //!   （Kotone 在前台、别的程序全屏时不弹，推送照样在聊天里）。设置里关了“显示悬浮窗”（`output.bubble.enabled`），
 //!   推送不弹；她那一行照旧由 `bubble.rs` 按同一个开关决定。
-//! - **不进截图**（`WDA_EXCLUDEFROMCAPTURE`）：她看屏幕、截图识别时不会把它认进去。真机脚本设 `KOTONE_FLOATING_CAPTURABLE=1`
-//!   才截得到它。
+//! - **不进截图**（`WDA_EXCLUDEFROMCAPTURE`）：她看屏幕、截图识别时不会把它认进去。调试版里真机脚本设
+//!   `KOTONE_FLOATING_CAPTURABLE=1` 才截得到它（发行版不认）。
 //! - **“停下”**（覆盖层的 `clear_transient`，ADR 074 / 062）：只收起临时的气泡（[`clear_transient`]）；聊天小窗、玩家正在拖、
 //!   正在小窗里打字的不动。
 //!
@@ -330,7 +330,8 @@ fn prepare(window: &tauri::WebviewWindow) {
         s.prepared = true;
     }
     crate::harden_webview(window);
-    if std::env::var_os("KOTONE_FLOATING_CAPTURABLE").is_none() {
+    // 真机脚本截它用的开关只在调试版认（发行版一律不进截图）
+    if !(cfg!(debug_assertions) && std::env::var_os("KOTONE_FLOATING_CAPTURABLE").is_some()) {
         crate::exclude_from_capture(window);
     }
 }
@@ -719,7 +720,7 @@ fn release_input_focus(window: &tauri::WebviewWindow) {
 
 /// “停下”（覆盖层的 `clear_transient`，ADR 074）：收起临时的气泡（她这一行、推送的几行）。玩家正在拖、正在小窗里打字的不动，
 /// 聊天小窗（卡片、对话）不动（[`model::Model::clear_transient`]）。
-pub fn clear_transient(app: &AppHandle) {
+pub fn clear_transient(app: &AppHandle) -> bool {
     let changed = {
         let mut s = state().lock().unwrap();
         if s.dragging || s.input_focus.is_some() {
@@ -731,6 +732,7 @@ pub fn clear_transient(app: &AppHandle) {
     if changed {
         publish(app);
     }
+    changed
 }
 
 /// 玩家点了 ×：现在显示着的都收起，直到下一条推送。

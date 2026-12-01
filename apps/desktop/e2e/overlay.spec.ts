@@ -57,3 +57,24 @@ test("the passthrough page draws the annotations it is sent and drops each one w
   await page.evaluate(async () => (await import("/src/lib/overlay.ts")).showAnnotationsPreview([]));
   await expect(layer).toHaveCount(0);
 });
+
+// ADR 074 第 3 期“无内容零开销”：弹幕和标注都没有时，页面上什么都不画、也没有动画在跑（标注层只在收到新的一份或者到点时
+// 重画，没有动画循环；弹幕只在飘的时候有一段动画）。穿透层窗口这时由后端整个藏起来（连同 WebView2 控制器，`set_layer`）。
+test("with nothing to show the passthrough page draws nothing and runs no animation", async ({ page }) => {
+  await page.goto("/#/overlay");
+  await page.evaluate(async () => {
+    const { showAnnotationsPreview } = await import("/src/lib/overlay.ts");
+    showAnnotationsPreview([{ id: 1, color: "#FFC53D", expiresAtMs: Date.now() + 60_000, kind: "rect", x: 10, y: 10, w: 50, h: 50 }]);
+  });
+  // 浏览器预览里弹幕会自己飘一条示例：飘着的时候有一段动画
+  await expect(page.getByTestId("danmaku-message")).toHaveCount(1);
+  await expect.poll(() => page.evaluate(() => document.getAnimations().length)).toBeGreaterThan(0);
+  await page.evaluate(async () => {
+    (await import("/src/lib/overlay.ts")).showAnnotationsPreview([]);
+    (await import("/src/lib/danmaku.ts")).showDanmakuPreview(null);
+  });
+  await expect(page.getByTestId("overlay-annotations")).toHaveCount(0);
+  await expect(page.getByTestId("danmaku-message")).toHaveCount(0);
+  expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
+  expect(await page.evaluate(() => document.querySelectorAll("svg, [data-testid=danmaku-message]").length)).toBe(0);
+});
