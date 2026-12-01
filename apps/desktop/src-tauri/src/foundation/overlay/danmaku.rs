@@ -233,12 +233,33 @@ pub fn hide(app: &AppHandle, id: u64) {
     danmaku.done.notify_waiters();
 }
 
-/// 清屏：收起正在飘的弹幕，正在等它飘完的只出弹幕的投递一起停（覆盖层的 `clear_transient()`、停止按钮用它）。
+impl Danmaku {
+    /// 弹幕位置上拿着的那条停下（它收起自己的弹幕、让出位置）：清屏的状态那一半，不碰窗口。
+    pub fn clear_slot(&self) {
+        self.slot.clear();
+    }
+
+    /// 唯一的弹幕位置（测试里拿着它看清屏停没停）。
+    #[cfg(test)]
+    pub fn slot(&self) -> &Slot {
+        &self.slot
+    }
+}
+
+/// 清屏：收起正在飘的弹幕，正在等它飘完的只出弹幕的投递一起停（停止按钮用它；“停下”经覆盖层的 `clear_transient()`）。
 pub fn clear(app: &AppHandle) {
     let Some(overlay) = state(app) else {
         return;
     };
-    overlay.danmaku.slot.clear();
+    overlay.danmaku.clear_slot();
+    hide_current(app);
+}
+
+/// 收起正在飘的那条（没有就什么都不做）。
+pub fn hide_current(app: &AppHandle) {
+    let Some(overlay) = state(app) else {
+        return;
+    };
     let id = overlay
         .danmaku
         .presentation

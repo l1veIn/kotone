@@ -15,7 +15,9 @@
 //! ADR 062 第 2 期 `agent.start` 多了可选的 `playerStarted`（[`as_before_062_2`]）；第 3 期 `event.read` 的说明里多了
 //! `kotone.stopped`（[`as_before_062_3`]）。ADR 063 第 1 期 `automation.run` 的说明里多了一句热键的“这个键”
 //! （[`HOLD_KEY_063_1`]，在 [`before_061`] 里去掉）；ADR 056 第 4 期跟着多了一句“听一句”（[`LISTEN_056_4`]，同样去掉）。
-//! “听一句”在目录里的那一条（`hearing.listen`）出口都关着，哪个出口都不列。
+//! “听一句”在目录里的那一条（`hearing.listen`）出口都关着，哪个出口都不列。ADR 074 第 2 期：她的清单里多了屏幕标注
+//! `overlay.draw` / `overlay.clear`（外部 Agent 也有），程序里 `tool()` 找不到它们（程序用 `draw{}` / `clear()`），
+//! `automation.run` 的说明里多了一句 `draw` / `clear`（[`DRAW_074_2`]）——逐项写在 [`as_before_074_2`] 里。
 //! 快照只在登记前生成过一次，不重新生成：出口以后再变，就在这里写明变了什么。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -314,6 +316,10 @@ const HOLD_KEY_063_1: &str = "A run started by a hotkey carries that key: presse
 /// 这里（不从目录推），目录改了这里要跟着改。
 const LISTEN_056_4: &str = "listen(\"release\" | \"silence\" | \"again\" | \"auto\", {timeout = seconds, hotwords = {…}}) — or listen{[\"until\"] = …, timeout = …} (until is a Lua keyword, so write it as [\"until\"]) — hears the player say one sentence and returns {text, cancelled, durationMs, reason}; text is the player's own words. release listens while the hotkey is held (a hold hotkey only), silence stops when they finish speaking (the default), again stops at the next press of the same key, auto is silence for a tap and release for a hold longer than hotkeys.holdMs; with a key, pressing it again always ends the sentence. release / again / auto need a run started by a hotkey (an error otherwise). timeout 1-600 s (default 60) ends it with what was heard. It waits while her own voice session uses the microphone, and without a key it also waits until queued speech is done (counted in timeout); pressing the call key cancels it (calls come first). cancelled = true with a reason when the player is holding or presses the call key, the run is stopped, Esc is pressed or hearing is not ready (local model not loaded); with silence / auto and nothing said it ends early with empty text. The floating window shows which automation is listening. ";
 
+/// ADR 074 第 2 期有意的变化：`automation.run` 的说明里，`ask_player` 那一句后面多了一句屏幕标注（`draw` / `clear`），别的一字
+/// 不变。写死在这里（不从目录推），目录改了这里要跟着改。
+const DRAW_074_2: &str = "draw{shapes = {{type = \"rect\" | \"circle\" | \"arrow\" | \"text\" | \"highlight\", …}}, space = \"game\" | \"screen\", key = k, ttl_ms = n, color = \"#RRGGBB\", allow_in_avoid_zone = true} draws marks on the player's screen like overlay.draw (0..1 coordinates of the game window like every other function — the foreground game, the same view game.look sees, so it needs a game in front; space = \"screen\" uses the whole screen instead; rect / highlight x, y, w, h, circle x, y, r, arrow x1, y1, x2, y2, text x, y, text; click-through, gone after ttl_ms (default 5000, at most 30000); at most 12 on screen per program (more are cut off), highlight fill at most a quarter of the screen, at most 20 draws a second; marks over an avoid zone such as the minimap are skipped unless allow_in_avoid_zone) → key, or nil, reason when nothing could be drawn; clear(key) / clear() removes this program's own marks → how many. ";
+
 /// 这条说明在 ADR 061 第 2 期改名以前的样子（先去掉 ADR 063 第 1 期加的那一句 [`HOLD_KEY_063_1`] 和 ADR 056 第 4 期加的
 /// [`LISTEN_056_4`]，再照 `REWORDED_IN_061` 还原）。
 fn before_061(tool: &str) -> String {
@@ -327,6 +333,8 @@ fn before_061(tool: &str) -> String {
         text = text.replacen(HOLD_KEY_063_1, "", 1);
         assert_eq!(text.matches(LISTEN_056_4).count(), 1, "056 第 4 期那一句");
         text = text.replacen(LISTEN_056_4, "", 1);
+        assert_eq!(text.matches(DRAW_074_2).count(), 1, "074 第 2 期那一句");
+        text = text.replacen(DRAW_074_2, "", 1);
     }
     for (t, now, before) in kotone_core::catalog::host::REWORDED_IN_061 {
         if *t == tool {
@@ -554,6 +562,79 @@ fn as_before_062_3(mut current: Value) -> Value {
     current
 }
 
+/// ADR 074 第 2 期有意的变化：她的清单里多了屏幕标注两条（地基的输出，后台的事拿、主会话不拿，和弹幕一样；参数、说明照目录），
+/// 外部 Agent 也有（ADR 074 能力表“四出口”，审查后开；参数、说明、结果照目录，影响“动本机”）；程序里 `tool("overlay.draw")` 和
+/// `tool("danmaku")` 一样调不了（程序用 `draw{}` / `clear()`）。先查是这个
+/// 样子，再拿掉。
+fn as_before_074_2(mut current: Value) -> Value {
+    let catalog = super::catalog::catalog();
+    let programs = current["automation"].as_object().unwrap().clone();
+    let danmaku = programs["danmaku"].clone();
+    for name in [
+        kotone_core::catalog::output::OVERLAY_DRAW,
+        kotone_core::catalog::output::OVERLAY_CLEAR,
+    ] {
+        let cap = catalog.get(name).unwrap();
+        let list = current["companion"].as_array_mut().unwrap();
+        let at = position(list, name);
+        let mut parameters = cap.input.clone();
+        parameters["type"] = json!("object");
+        assert_eq!(
+            list[at],
+            json!({
+                "name": name,
+                "group": "game",
+                "source": "Builtin",
+                "untrusted": false,
+                "main": false,
+                "background": true,
+                "ownWait": false,
+                "bindable": false,
+                "sideEffects": ["speaks-or-shows-text"],
+                "parameters": parameters,
+                "description": fingerprint(&cap.description),
+            }),
+            "{name}"
+        );
+        list.remove(at);
+        // 外部 Agent（ADR 074 能力表“四出口”，审查后开）：参数、说明、结果照目录，影响“动本机”
+        let list = current["external"].as_array_mut().unwrap();
+        let at = position(list, name);
+        assert_eq!(list[at]["inputSchema"], cap.input, "{name}");
+        assert_eq!(
+            list[at]["description"],
+            json!(fingerprint(&cap.description)),
+            "{name}"
+        );
+        assert_eq!(
+            list[at]["outputSchema"],
+            json!(fingerprint_json(cap.output.as_ref().unwrap())),
+            "{name}"
+        );
+        assert_eq!(list[at]["effect"], "local", "{name}");
+        assert_eq!(
+            list[at]["sideEffects"],
+            json!(["speaks-or-shows-text"]),
+            "{name}"
+        );
+        list.remove(at);
+        let program = current["automation"]
+            .as_object_mut()
+            .unwrap()
+            .remove(name)
+            .unwrap_or_else(|| panic!("程序里查得到 {name}"));
+        let like_danmaku = serde_json::to_string(&danmaku)
+            .unwrap()
+            .replace("danmaku", name);
+        assert_eq!(
+            serde_json::to_string(&program).unwrap(),
+            like_danmaku,
+            "{name}"
+        );
+    }
+    current
+}
+
 #[test]
 fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let settings = Settings::default();
@@ -561,7 +642,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
-    let current = as_before_062_3(as_before_062_2(current));
+    let current = as_before_062_3(as_before_062_2(as_before_074_2(current)));
     let current = as_before_061_2(without_new_state(current), &before);
     let current = as_before_061_4(current, &before);
     let current = as_before_the_merge(current, &before);

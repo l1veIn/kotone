@@ -3,8 +3,9 @@
 //! 屏幕上盖在游戏上面的视觉输出都由这里调度，和听觉通道只有一个说话队列（ADR 061）对称：
 //!
 //! - **穿透层**（窗口 [`PASSTHROUGH`]）：整块屏幕大、透明、点击穿透、不可聚焦的一个窗口，上面按图层叠放——[`danmaku`]
-//!   （顶部飘字，ADR 061）、标注（ADR 074 第 2 期）、`media`（预留，0.2.0 不实现）。哪一层有内容记在 [`Overlay`] 里，
-//!   全空时隐藏（[`set_layer`]）。窗口的 label 现在还叫 `danmaku`，第 2 期页面升级成 `routes/overlay/` 时一起改。
+//!   （顶部飘字，ADR 061）、[`annotations`]（屏幕标注 `overlay.draw` / `overlay.clear`，ADR 074 第 2 期）、`media`（预留，
+//!   0.2.0 不实现）。页面是 `routes/overlay/`（弹幕轨 + SVG 标注层）。哪一层有内容记在 [`Overlay`] 里，全空时隐藏
+//!   （[`set_layer`]）；只在内容变了（画、清、到点、弹幕换一条）时重画，不跑常驻动画循环。
 //! - **悬浮窗**（[`floating`]）：可交互的角窗（点卡片按钮、点 ×、拖动、在小窗打字，不能全穿透），覆盖层体系下的交互子窗。
 //! - **显隐**（[`show`]、[`hide`]、[`hidden`]）：显示一律不抢焦点（`window.rs` 的 `SW_SHOWNA`，窗口建的时候
 //!   `focus: false`）。游戏独占全屏、演示模式时悬浮窗不显示（[`hidden`]，即 `attention::floating_hidden`）；独占全屏时弹幕
@@ -16,6 +17,7 @@
 //! - **“停下”**（ADR 062 第 1 件）：[`clear_transient`] 一次清掉弹幕和穿透层上的标注；悬浮窗不强行收起玩家正在拖、
 //!   正在打字的，只收起临时的气泡（[`floating::clear_transient`]）。
 
+pub mod annotations;
 pub mod danmaku;
 pub mod floating;
 pub mod monitor;
@@ -29,7 +31,7 @@ use tauri::{AppHandle, Manager};
 use monitor::Monitor;
 
 /// 穿透层的窗口（`tauri.conf.json` 里的 label）。
-pub const PASSTHROUGH: &str = "danmaku";
+pub const PASSTHROUGH: &str = "overlay";
 /// 弹幕那一条有多高（字号的几倍：`Danmaku.svelte` 行高 1.35、表情 1.4em）。
 const LANE_EM: f64 = 1.4;
 /// 弹幕离屏幕上边最多多远（逻辑像素，和设置 `output.danmaku.topOffsetPx` 的上限一样）。
@@ -40,6 +42,10 @@ const MAX_LANE_OFFSET: u32 = 2_160;
 pub struct Overlay {
     /// 唯一的弹幕位置和正在飘的那条。
     pub danmaku: danmaku::Danmaku,
+    /// 屏幕标注的画板。
+    pub annotations: annotations::Annotations,
+    /// 穿透层现在铺在哪块屏（物理像素）：换了屏，已经画着的标注位置就不对了，清掉（[`cover_foreground_monitor`]）。
+    screen: Mutex<Option<Rect>>,
     /// 穿透层上哪几层有内容。
     layers: Mutex<Layers>,
 }
@@ -47,6 +53,14 @@ pub struct Overlay {
 /// 建好覆盖层。
 pub fn init() -> Overlay {
     Overlay::default()
+}
+
+impl Overlay {
+    /// “停下”清掉的状态那一半（不碰窗口）：弹幕位置上拿着的那条停下、标注全清。返回清掉了几个标注。
+    pub fn clear_transient_state(&self) -> usize {
+        self.danmaku.clear_slot();
+        self.annotations.clear_all()
+    }
 }
 
 fn state(app: &AppHandle) -> Option<tauri::State<'_, Overlay>> {
@@ -93,10 +107,12 @@ pub fn set_layer(app: &AppHandle, layer: Layer, occupied: bool) {
     }
 }
 
-/// 把穿透层铺满前台窗口（游戏）所在的那块屏，返回那块屏（量不到时铺满主屏、返回 None）。
+/// 把穿透层铺满前台窗口（游戏）所在的那块屏，返回那块屏（量不到时铺满主屏、返回 None）。换了一块屏时，已经画着的标注
+/// （按原来那块屏换算的）跟着窗口挪过去就画偏了：清掉（ADR 074 第 2 期审查后）。
 pub fn cover_foreground_monitor(window: &tauri::WebviewWindow) -> Result<Option<Monitor>, String> {
     if let Some(found) = monitor::foreground_nearest() {
         let r = found.rect;
+        moved_to(window.app_handle(), r);
         window
             .set_position(tauri::PhysicalPosition::new(r.left, r.top))
             .map_err(|e| e.to_string())?;
@@ -119,6 +135,41 @@ pub fn cover_foreground_monitor(window: &tauri::WebviewWindow) -> Result<Option<
         .set_size(*primary.size())
         .map_err(|e| e.to_string())?;
     Ok(None)
+}
+
+/// 穿透层要铺到 `rect` 这块屏：和上一次不是同一块，就清掉已经画着的标注。
+fn moved_to(app: &AppHandle, rect: Rect) {
+    let Some(overlay) = state(app) else {
+        return;
+    };
+    let previous = overlay.screen.lock().unwrap().replace(rect);
+    if previous.is_some_and(|p| p != rect) {
+        let cleared = overlay.annotations.clear_all();
+        if cleared > 0 {
+            kotone_core::log::log(&format!(
+                "覆盖层：换了一块屏，清掉了画在原来那块屏上的 {cleared} 个标注"
+            ));
+            annotations::publish(app);
+        }
+    }
+}
+
+/// 穿透层上现在有没有内容（弹幕在飘、有标注）。
+pub fn has_content(app: &AppHandle) -> bool {
+    state(app).is_some_and(|o| !o.layers.lock().unwrap().is_empty())
+}
+
+/// 游戏进了独占全屏（ADR 074“独占全屏时自动隐藏”：桌面透明窗在上面看不到，盖上去 Windows 还可能把游戏最小化）：全屏监视
+/// （`compatibility::start_fullscreen_monitor`，只在穿透层有内容时看）一看到就调——标注全清、正在飘的弹幕收起，穿透层跟着藏起来。
+pub fn on_exclusive_fullscreen(app: &AppHandle) {
+    let cleared = state(app).map_or(0, |o| o.annotations.clear_all());
+    danmaku::clear(app);
+    if cleared > 0 {
+        annotations::publish(app);
+    }
+    kotone_core::log::log(&format!(
+        "覆盖层：游戏独占全屏，收起弹幕、清掉 {cleared} 个标注"
+    ));
 }
 
 /// 前台的游戏（游戏配置 id）：按游戏的避让区、`game` 坐标空间看它。
@@ -180,12 +231,67 @@ pub fn lane_offset(app: &AppHandle, monitor: Option<&Monitor>, offset: u32, font
 /// 覆盖层清掉临时内容（ADR 074 `overlay.clear_transient()`，“停下”第 1 件，ADR 062）：收起正在飘的弹幕（等着飘的只出弹幕的
 /// 投递一起停）、清掉穿透层上的标注（ADR 074 第 2 期）；悬浮窗只收起临时的气泡，玩家正在拖、正在打字的不动。
 pub fn clear_transient(app: &AppHandle) {
-    danmaku::clear(app);
+    let cleared = state(app).map_or(0, |o| o.clear_transient_state());
+    danmaku::hide_current(app);
+    if cleared > 0 {
+        annotations::publish(app);
+    }
     floating::clear_transient(app);
 }
 
 #[cfg(test)]
 mod tests {
+    use kotone_core::cancel::CancellationToken;
+    use kotone_core::catalog::Caller;
+    use kotone_core::overlay::draw;
+    use kotone_core::overlay::layout::Rect;
+
+    /// ADR 074 验收：`clear_transient()`（“停下”第 1 件）一次清掉弹幕和标注——弹幕位置上拿着的那条停下（它收起自己的弹幕），
+    /// 画板上不管谁画的都清掉；清完新的照常能画。
+    #[tokio::test]
+    async fn the_stop_clears_danmaku_and_annotations_at_once() {
+        let overlay = super::Overlay::default();
+        let flying = overlay
+            .danmaku
+            .slot()
+            .take(&CancellationToken::default())
+            .await
+            .unwrap();
+        let frames = draw::Frames {
+            screen: Rect::at(0, 0, (1920, 1080)),
+            game: None,
+            scale: 1.0,
+        };
+        let shapes = serde_json::json!({"shapes": [
+            {"type": "rect", "x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2},
+            {"type": "arrow", "x1": 0.5, "y1": 0.5, "x2": 0.3, "y2": 0.3}
+        ]});
+        let program = Caller::Automation {
+            id: "a-1".into(),
+            author: kotone_core::catalog::caller::Author::Player,
+        };
+        for caller in [Caller::companion(), program] {
+            let args = draw::parse(&shapes).unwrap();
+            let planned = draw::plan(&args, &frames, &[]).unwrap();
+            overlay
+                .annotations
+                .draw(&caller, &args, planned, 0)
+                .unwrap();
+        }
+        assert_eq!(overlay.annotations.marks().len(), 4);
+        assert_eq!(overlay.clear_transient_state(), 4);
+        assert!(flying.stop_token().is_cancelled(), "正在飘的弹幕停下");
+        assert!(overlay.annotations.marks().is_empty(), "标注全清");
+        drop(flying);
+        let args = draw::parse(&shapes).unwrap();
+        let planned = draw::plan(&args, &frames, &[]).unwrap();
+        overlay
+            .annotations
+            .draw(&Caller::companion(), &args, planned, 10)
+            .unwrap();
+        assert_eq!(overlay.annotations.marks().len(), 2);
+    }
+
     /// 覆盖层是地基：`foundation/overlay/` 下的代码（含测试）不引用伙伴（照 `foundation/output` 的同一条）。
     #[test]
     fn overlay_does_not_reach_into_the_companion() {

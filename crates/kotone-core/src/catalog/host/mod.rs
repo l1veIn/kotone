@@ -203,6 +203,9 @@ mod tests {
             "card{summary = text, key = k, tell_her = true}",
             "line(text)",
             "ask_player(text, {choices",
+            // ADR 074 第 2 期：屏幕标注
+            "draw{shapes = {{type = \"rect\"",
+            "clear(key) / clear()",
             "ask(text)",
             "USES THE GAME WINDOW",
             "binds NO window",

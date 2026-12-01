@@ -149,6 +149,8 @@ Generated from Kotone's capability catalog (the tools an external Agent gets, in
 | `say` | local | false |
 | `danmaku` | local | false |
 | `card` | local | false |
+| `overlay.draw` | local | false |
+| `overlay.clear` | local | false |
 | `assistant.submit` | external | false |
 | `settings.get` | read | true |
 | `settings.update` | local | false |

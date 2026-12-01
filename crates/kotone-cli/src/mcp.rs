@@ -986,8 +986,9 @@ mod tests {
         // ADR 061 第 2 期：外部 Agent 多了地基的输出 danmaku、card（和她、自动化同一个名字），先查它们照目录列、再拿掉比
         let catalog =
             kotone_tools::catalog::default_catalog(&kotone_tools::ServiceLimits::default());
-        for name in ["danmaku", "card"] {
-            let at_new = at(&listed, &format!("kotone_{name}"));
+        // ADR 074 第 2 期：屏幕标注 overlay.draw / overlay.clear 也给外部 Agent（能力表“四出口”），同样照目录列、拿掉比
+        for name in ["danmaku", "card", "overlay.draw", "overlay.clear"] {
+            let at_new = at(&listed, &mcp_name(name));
             let cap = catalog.get(name).unwrap();
             assert_eq!(
                 listed[at_new]["description"],
@@ -1046,6 +1047,12 @@ mod tests {
         let listen = "listen(\"release\" | \"silence\" | \"again\" | \"auto\", {timeout = seconds, hotwords = {…}}) — or listen{[\"until\"] = …, timeout = …} (until is a Lua keyword, so write it as [\"until\"]) — hears the player say one sentence and returns {text, cancelled, durationMs, reason}; text is the player's own words. release listens while the hotkey is held (a hold hotkey only), silence stops when they finish speaking (the default), again stops at the next press of the same key, auto is silence for a tap and release for a hold longer than hotkeys.holdMs; with a key, pressing it again always ends the sentence. release / again / auto need a run started by a hotkey (an error otherwise). timeout 1-600 s (default 60) ends it with what was heard. It waits while her own voice session uses the microphone, and without a key it also waits until queued speech is done (counted in timeout); pressing the call key cancels it (calls come first). cancelled = true with a reason when the player is holding or presses the call key, the run is stopped, Esc is pressed or hearing is not ready (local model not loaded); with silence / auto and nothing said it ends early with empty text. The floating window shows which automation is listening. ";
         assert_eq!(text.matches(listen).count(), 1, "056 第 4 期那一句");
         let text = text.replacen(listen, "", 1);
+        // ADR 074 第 2 期：ask_player 那一句后面多了一句屏幕标注（draw / clear）（桌面端的快照测试同样去掉）；工具本身
+        // （overlay.draw / overlay.clear）在上面和 danmaku、card 一起查过
+        let draw = "draw{shapes = {{type = \"rect\" | \"circle\" | \"arrow\" | \"text\" | \"highlight\", …}}, space = \"game\" | \"screen\", key = k, ttl_ms = n, color = \"#RRGGBB\", allow_in_avoid_zone = true} draws marks on the player's screen like overlay.draw (0..1 coordinates of the game window like every other function — the foreground game, the same view game.look sees, so it needs a game in front; space = \"screen\" uses the whole screen instead; rect / highlight x, y, w, h, circle x, y, r, arrow x1, y1, x2, y2, text x, y, text; click-through, gone after ttl_ms (default 5000, at most 30000); at most 12 on screen per program (more are cut off), highlight fill at most a quarter of the screen, at most 20 draws a second; marks over an avoid zone such as the minimap are skipped unless allow_in_avoid_zone) → key, or nil, reason when nothing could be drawn; clear(key) / clear() removes this program's own marks → how many. ";
+        assert_eq!(text.matches(draw).count(), 1, "074 第 2 期那一句");
+        let text = text.replacen(draw, "", 1);
+
         listed[run]["description"] = json!(text);
         // kotone_call 说明里举的例子跟着改了名
         let call = at(&listed, "kotone_call");

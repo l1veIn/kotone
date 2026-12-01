@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Settings from "./routes/settings/Settings.svelte";
-  import Danmaku from "./routes/danmaku/Danmaku.svelte";
+  import Overlay from "./routes/overlay/Overlay.svelte";
   import Floating from "./routes/floating/Floating.svelte";
   import { initStateListeners } from "./lib/stores/state";
 
@@ -18,7 +18,7 @@
 
   /*
    * 单 SPA 多窗口路由方案：
-   * Tauri 的几个窗口分别加载 index.html#/settings、#/danmaku、#/floating，
+   * Tauri 的几个窗口分别加载 index.html#/settings、#/overlay（覆盖层的穿透层：弹幕 + 屏幕标注，ADR 074）、#/floating，
    * 前端按 location.hash 决定渲染哪个视图，并监听 hashchange 便于浏览器调试。
    */
   let hash = $state(window.location.hash);
@@ -34,8 +34,8 @@
   const view = $derived(hash.replace(/^#\/?/, "").split(/[/?]/)[0]);
 </script>
 
-{#if view === "danmaku"}
-  <Danmaku />
+{#if view === "overlay"}
+  <Overlay />
 {:else if view === "floating"}
   <!-- 悬浮窗（ADR 043 D6）：她的气泡、推送的一行和小窗（原来的说话气泡和消息提示并进了它） -->
   <Floating />

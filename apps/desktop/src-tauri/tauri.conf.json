@@ -12,10 +12,10 @@
   "app": {
     "windows": [
       {
-        "label": "danmaku",
+        "label": "overlay",
         "create": false,
         "title": "Kotone 提醒",
-        "url": "index.html#/danmaku",
+        "url": "index.html#/overlay",
         "width": 800,
         "height": 600,
         "transparent": true,

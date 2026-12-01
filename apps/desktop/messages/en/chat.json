@@ -4,6 +4,8 @@
   "chat_tool_label_tools_find": "Find tools",
   "chat_tool_label_say": "Speak",
   "chat_tool_label_danmaku": "Show floating text",
+  "chat_tool_label_overlay_draw": "Mark it on the screen",
+  "chat_tool_label_overlay_clear": "Clear the screen marks",
   "chat_tool_label_reply_say": "Say aloud",
   "chat_tool_label_reminder_create": "Set a reminder",
   "chat_tool_label_web_search": "Search the web",

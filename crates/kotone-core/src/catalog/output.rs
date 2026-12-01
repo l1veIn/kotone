@@ -11,6 +11,10 @@
 //! | 叫伙伴 | [`ASK`] | — | `ask()` |
 //! | 问玩家 | [`ASK_PLAYER`] | — | `ask_player()` |
 //!
+//! 覆盖层的屏幕标注（ADR 074 第 2 期，[`overlay`]）：`overlay.draw` / `overlay.clear` 照 ADR 能力表开“四出口”——伙伴、外部
+//! Agent（工具服务交给桌面执行）、程序里 `draw{}` / `clear()`，插件桥照目录标上（ADR 065 做好再接）。和弹幕同属输出的第一档
+//! （ADR 059：对她、自动化、外部 Agent 默认允许）。`overlay.media` 只留名字（`crate::overlay::MEDIA`），不登记。
+//!
 //! 伙伴自己的 `say` 照她的内置动作念（边生成边念是它的流式版本，`written` 只写进聊天、打字的一轮不念）；外部 Agent 的经工具
 //! 服务（受理、排地基唯一的说话队列、`say.delivered` / `say.failed` 事件）；程序里的 `say()` 排同一个队列。卡片不给伙伴（她
 //! 的回答本来就在会话里），问玩家她用 `reply.ask`（ADR 061：`reply.ask` 是 `ask_player` 在通话里的样子）。参数的检查和缺省值
@@ -45,6 +49,10 @@ pub const GAME_VOICE: &str = "game_voice.say";
 pub const ASK: &str = "ask";
 /// 问玩家。
 pub const ASK_PLAYER: &str = "ask_player";
+/// 屏幕标注：画（ADR 074）。
+pub const OVERLAY_DRAW: &str = "overlay.draw";
+/// 屏幕标注：清掉自己画的（ADR 074）。
+pub const OVERLAY_CLEAR: &str = "overlay.clear";
 
 /// `say` 的说明的前一半：伙伴以前那段（她的 `speak`，ADR 058 第 2 期起叫 `say`），一字不改——她怎么说话照旧。
 pub const SAY_FOR_HER: &str = "对玩家说话：text 会被原样念出来（只有这里的字会念，你的回复正文只显示在聊天窗口）。一两句口语，像打电话一样；说名字不说路径，网址只说网站名，不念代码、命令和编号，不用列表、Markdown 和表情。要讲的多时 text 只说一句结论，详细内容（步骤、要点、完整出装）写在 written 里：只显示在聊天窗口、不念。这一步只调用 say 时，说完这一轮就结束（没有下一步），所以要写的细节一定放进 written。";
@@ -185,6 +193,73 @@ pub fn ask_player() -> Capability {
     .lua(&["ask_player"])
 }
 
+/// 目录里的“画标注”（ADR 074 第 2 期）：在玩家屏幕上画框、圆圈、箭头、短文字、高亮，几秒后自动消失；点击穿透、不抢焦点、
+/// 不进截图。四出口（ADR 074 能力表）：伙伴（她的内置动作，桌面执行）、外部 Agent（工具服务交给桌面执行）、程序里 `draw{…}`，
+/// 插件桥标上（ADR 065 做好再接）。
+pub fn overlay_draw() -> Capability {
+    use crate::overlay::draw::{MAX_KEY_CHARS, MAX_SHAPES_PER_CALL, MAX_TEXT_CHARS};
+    use crate::overlay::limits::{DEFAULT_TTL_MS, MAX_SHAPES_PER_CALLER, MAX_TTL_MS};
+    Capability::new(
+        OVERLAY_DRAW,
+        format!("在玩家屏幕上画标注给他看：框（rect）、圆圈（circle）、箭头（arrow）、短文字（text）、高亮（highlight，半透明填充），用来指路、标位置、圈重点。点击完全穿透、不抢焦点，几秒后自动消失（ttl_ms，缺省 {DEFAULT_TTL_MS}，最多 {MAX_TTL_MS}）；截图（game.look）里看不到。坐标都是 0–1 的比例：space = game 按前台游戏窗口（和 game.look 的截图同一个坐标：截图里在 (0.82, 0.91) 的东西就画在 (0.82, 0.91)），space = screen（缺省）按整块屏。rect / highlight 写 x, y（左上角）、w, h；circle 写 x, y（圆心）、r（按短的一边算）；arrow 写 x1, y1 → x2, y2；text 写 x, y、text（最多 {MAX_TEXT_CHARS} 字）。同时在屏最多 {MAX_SHAPES_PER_CALLER} 个（多了截掉），高亮一次最多盖住四分之一屏；压在避让区（例如小地图）上的不画，真要画在那里写 allow_in_avoid_zone = true。同一个 key 再画是原地换掉；结果里的 key 给 overlay.clear 用。游戏独占全屏时画不了（请玩家换无边框）。"),
+        json!({"type": "object", "additionalProperties": false, "required": ["shapes"], "properties": {
+            "shapes": {"type": "array", "minItems": 1, "maxItems": MAX_SHAPES_PER_CALL, "items": {
+                "type": "object", "additionalProperties": false, "required": ["type"], "properties": {
+                    "type": {"enum": ["rect", "circle", "arrow", "text", "highlight"]},
+                    "x": {"type": "number", "minimum": 0, "maximum": 1},
+                    "y": {"type": "number", "minimum": 0, "maximum": 1},
+                    "w": {"type": "number", "minimum": 0, "maximum": 1},
+                    "h": {"type": "number", "minimum": 0, "maximum": 1},
+                    "r": {"type": "number", "minimum": 0, "maximum": 1},
+                    "x1": {"type": "number", "minimum": 0, "maximum": 1},
+                    "y1": {"type": "number", "minimum": 0, "maximum": 1},
+                    "x2": {"type": "number", "minimum": 0, "maximum": 1},
+                    "y2": {"type": "number", "minimum": 0, "maximum": 1},
+                    "text": {"type": "string", "minLength": 1, "maxLength": MAX_TEXT_CHARS}
+                }}},
+            "space": {"enum": ["screen", "game"], "description": "坐标按什么算：screen（缺省）整块屏，game 前台游戏窗口"},
+            "key": {"type": "string", "minLength": 1, "maxLength": MAX_KEY_CHARS, "description": "同一个 key 再画是原地换掉；缺省每次一组新的"},
+            "ttl_ms": {"type": "integer", "minimum": 1, "maximum": MAX_TTL_MS, "description": format!("多久后自动消失，缺省 {DEFAULT_TTL_MS}")},
+            "color": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "description": "#RRGGBB，缺省琥珀色"},
+            "allow_in_avoid_zone": {"type": "boolean", "description": "true：压在避让区（例如小地图）上也画；缺省 false"}
+        }}),
+        &["speaks-or-shows-text"],
+        Route::Output,
+    )
+    .output(json!({"type": "object", "required": ["key", "drawn"], "properties": {
+        "key": {"type": "string"},
+        "drawn": {"type": "integer"},
+        "truncated": {"type": "integer"},
+        "skipped": {"type": "integer"},
+        "ttlMs": {"type": "integer"}
+    }}))
+    .open_to(true, true, true)
+    .lua(&["draw"])
+}
+
+/// 目录里的“清掉标注”（ADR 074 第 2 期）：清掉调用方自己画的（按 key，或者全部）。出口同 [`overlay_draw`]，程序里 `clear()`。
+pub fn overlay_clear() -> Capability {
+    Capability::new(
+        OVERLAY_CLEAR,
+        "清掉你用 overlay.draw 画在屏幕上的标注：给 key 只清那一组，不给清掉你画的全部（别人画的不动）。到点会自己消失，不用每次都清。",
+        json!({"type": "object", "additionalProperties": false, "properties": {
+            "key": {"type": "string", "minLength": 1, "maxLength": crate::overlay::draw::MAX_KEY_CHARS}
+        }}),
+        &["speaks-or-shows-text"],
+        Route::Output,
+    )
+    .output(json!({"type": "object", "required": ["cleared"], "properties": {
+        "cleared": {"type": "integer"}
+    }}))
+    .open_to(true, true, true)
+    .lua(&["clear"])
+}
+
+/// 覆盖层的屏幕标注（ADR 074 第 2 期）：登记在工具服务那一块（外部 Agent 经它调，`kotone_tools::service_tools`）。
+pub fn overlay() -> Vec<Capability> {
+    vec![overlay_draw(), overlay_clear()]
+}
+
 /// 出口这一期都关着的几个输出（目录里登记、程序里有简写）：叫伙伴、问玩家、说到游戏语音里。外壳合成目录时接在电脑操作的
 /// 原语后面。说一句、弹幕、卡片登记在工具服务那一块（外部 Agent 经它调），发到游戏聊天登记在伙伴那一块（本体用 ToolSpec）。
 pub fn not_exposed() -> Vec<Capability> {
@@ -273,6 +348,39 @@ mod tests {
         for (old, _) in crate::upgrade::RENAMED_LUA_FUNCTIONS {
             assert!(!PLAIN_FUNCTIONS.contains(old) && !WINDOW_FUNCTIONS.contains(old));
         }
+    }
+
+    /// ADR 074 第 2 期：屏幕标注两条，动本机（第一档输出，和弹幕一样），四出口（伙伴、外部 Agent、插件桥标上；程序里 `draw` /
+    /// `clear`，`tool()` 调不了）；`overlay.media` 只留名字、不登记。
+    #[test]
+    fn overlay_draw_and_clear_are_on_all_four_exits() {
+        let caps = overlay();
+        let names: Vec<&str> = caps.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, [OVERLAY_DRAW, OVERLAY_CLEAR]);
+        for cap in &caps {
+            assert_eq!(cap.effect, Effect::Local, "{}", cap.name);
+            assert!(cap.exits.companion, "{}", cap.name);
+            assert!(cap.exits.external && cap.exits.plugin, "{}", cap.name);
+            assert!(
+                !cap.exits.automation,
+                "{}：程序用 draw / clear，不经 tool()",
+                cap.name
+            );
+            assert!(crate::permissions::FIRST_TIER_OUTPUTS.contains(&cap.name.as_str()));
+        }
+        assert_eq!(caps[0].lua, ["draw"]);
+        assert_eq!(caps[1].lua, ["clear"]);
+        use crate::automation::library::PLAIN_FUNCTIONS;
+        assert!(PLAIN_FUNCTIONS.contains(&"draw") && PLAIN_FUNCTIONS.contains(&"clear"));
+        assert_eq!(caps[0].input["properties"]["shapes"]["maxItems"], 12);
+        assert_eq!(caps[0].input["properties"]["ttl_ms"]["maximum"], 30_000);
+        let mut all = all();
+        all.extend(caps);
+        let catalog = crate::catalog::CapabilityCatalog::new(all).unwrap();
+        assert!(
+            catalog.get(crate::overlay::MEDIA).is_none(),
+            "overlay.media 只留名字"
+        );
     }
 
     /// 发到游戏聊天：说明、参数、副作用和以前（她的内置工具 → 语音输入插件的工具 → 本体 ToolSpec）一样；按键打字，程序里

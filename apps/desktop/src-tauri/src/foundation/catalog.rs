@@ -349,6 +349,13 @@ async fn output_tool(app: &AppHandle, tool: &str, args: &Value, caller: &Caller)
                 crate::companion::agent::post_card(app, &from, &card).map_err(HostError::Failed)?;
             Ok(json!({"outcome": outcome}))
         }
+        // 屏幕标注（ADR 074 第 2 期）：外部 Agent 画的、清的，调用方是它自己（各算各的上限，只清自己画的）
+        out::OVERLAY_DRAW => {
+            kotone_core::overlay::draw::parse(args).map_err(HostError::InvalidArguments)?;
+            super::overlay::annotations::draw(app, caller, args).map_err(HostError::Failed)
+        }
+        out::OVERLAY_CLEAR => super::overlay::annotations::clear(app, caller, args)
+            .map_err(HostError::InvalidArguments),
         // 说到游戏语音里（ADR 061 第 4 期的入口）：照方法登记挑方法、在入口回调里调它。出口这一期关着（她、外部 Agent 照旧直接
         // 调方法 voice_chat.say），这里是入口本身
         out::GAME_VOICE => {

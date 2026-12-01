@@ -143,11 +143,14 @@ mod tests {
                 w["label"]
             );
         }
+        // 覆盖层的穿透层（ADR 074：弹幕、屏幕标注同一个窗口，label 从 danmaku 改成 overlay）
+        let overlay = window(crate::foundation::overlay::PASSTHROUGH);
         assert_eq!(
-            window("danmaku")["focusable"],
-            false,
-            "弹幕只看不点，要 focusable: false"
+            overlay["focusable"], false,
+            "穿透层（弹幕、标注）只看不点，要 focusable: false"
         );
+        assert_eq!(overlay["url"], "index.html#/overlay");
+        assert_eq!(overlay["transparent"], true);
         assert_eq!(
             window("floating")["focusable"],
             false,
@@ -159,9 +162,11 @@ mod tests {
                 "{gone} 并进了悬浮窗（ADR 043 D6）"
             );
         }
+        // 语音输入的输入条删了（ADR 056 第 2 期）：现在叫 overlay 的是覆盖层的穿透层（上面查过：不可聚焦、透明、#/overlay），
+        // 不是能点能拖的输入条；以前的弹幕窗口并进了它
         assert!(
-            windows.iter().all(|w| w["label"] != "overlay"),
-            "语音输入的输入条删了（ADR 056 第 2 期）"
+            windows.iter().all(|w| w["label"] != "danmaku"),
+            "弹幕窗口并进了覆盖层的穿透层（ADR 074）"
         );
         let main = window("main");
         assert_ne!(main["focusable"], false, "主窗口要能拿焦点（能打字）");

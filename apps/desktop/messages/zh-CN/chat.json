@@ -4,6 +4,8 @@
   "chat_tool_label_tools_find": "查找工具",
   "chat_tool_label_say": "说",
   "chat_tool_label_danmaku": "发弹幕",
+  "chat_tool_label_overlay_draw": "在屏幕上标出来",
+  "chat_tool_label_overlay_clear": "清掉屏幕上的标注",
   "chat_tool_label_reply_say": "播报",
   "chat_tool_label_reminder_create": "设提醒",
   "chat_tool_label_web_search": "联网搜索",

@@ -246,8 +246,8 @@ pub fn group_of(name: &str) -> &'static str {
     let prefix = name.split('.').next().unwrap_or(name);
     match prefix {
         "tools" => "meta",
-        "say" | "danmaku" | "reply" | "reminder" | "game_chat" | "game" | "companion" | "chat"
-        | "voice_chat" | "voice" => "game",
+        "say" | "danmaku" | "overlay" | "reply" | "reminder" | "game_chat" | "game"
+        | "companion" | "chat" | "voice_chat" | "voice" => "game",
         "memory" | "skill" | "soul" | "session" | "roles" | "agent" => "meta",
         "window" | "screen" | "image" | "artifact" | "ocr" => "screen",
         "automation" | "saved" => "automation",

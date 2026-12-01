@@ -14,7 +14,8 @@
 //! 快照只在改之前生成过一次（`KOTONE_WRITE_PERMISSIONS_SNAPSHOT=1`，文件不存在时才写），不重新生成。改完以后唯一不一样的
 //! 16 格逐条认出来（[`refused_up_front`]）：游戏配置说不行的，她这一步就照权限表拒（原来先问 / 先放行，真按的时候再以同一个
 //! 原因拒）——没有一格从“先问”变成“允许”。ADR 060 第 3 期再加 36 格（[`opened_in_060_3`]）：程序里 `tool("game.act")` 从一律拒
-//! 改成照权限表判，每一格写明变成什么。
+//! 改成照权限表判，每一格写明变成什么。ADR 074 第 2 期她的清单里多了屏幕标注两条（`overlay.draw` / `overlay.clear`，输出第一档）：
+//! 24 格是新的（之前没有），每一格和弹幕（`danmaku`）同一个设置、同一个调用方的那一格一样（[`added_in_074_2`]）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -528,6 +529,18 @@ fn opened_in_061_4(key: &str, was: &str) -> Option<String> {
     })
 }
 
+/// ADR 074 第 2 期新加的屏幕标注那几格：和弹幕同一格的决定一样（同属输出第一档；`overlay.clear` 不算“会删除数据”）。返回
+/// 弹幕那一格的决定（不是这两条的格子返回 None）。
+fn added_in_074_2(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
+    let rest = [
+        kotone_core::catalog::output::OVERLAY_DRAW,
+        kotone_core::catalog::output::OVERLAY_CLEAR,
+    ]
+    .iter()
+    .find_map(|name| key.strip_prefix(&format!("/tools/{name}/")))?;
+    new.get(&format!("/tools/danmaku/{rest}")).cloned()
+}
+
 fn flatten(prefix: &str, value: &Value, out: &mut BTreeMap<String, String>) {
     match value {
         Value::Object(map) => {
@@ -640,9 +653,18 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     }
     // ADR 061 第 4 期：读游戏聊天程序那几格（6 种权限设置 × 程序 3 格 + 「自动化」页 3 格）照写明的变了，别的一格没动
     assert_eq!(read_opened.len(), 36, "{read_opened:#?}");
+    let mut drawing = 0;
     for key in new.keys().filter(|k| !old.contains_key(*k)) {
+        if let Some(like_danmaku) = added_in_074_2(&new, key) {
+            assert_eq!(new[key], like_danmaku, "{key}：和弹幕那一格一样");
+            drawing += 1;
+            continue;
+        }
         changed.push(format!("{key}: <之前没有> → {}", new[key]));
     }
+    // 2 条 × 6 种权限设置 × 她、后台的事（程序里调不了，没有热键、程序那几格）
+    assert_eq!(drawing, 24, "ADR 074 第 2 期的屏幕标注");
+    assert_eq!(new["/tools/overlay.clear/default/companion"], "allow");
     assert!(
         loosened_rows.is_empty(),
         "从先问变成了允许（{} 条）：\n{}",

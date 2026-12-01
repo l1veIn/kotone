@@ -175,9 +175,14 @@ pub(crate) fn create_startup_windows(app: &tauri::AppHandle) {
         match tauri::WebviewWindowBuilder::from_config(app, &config)
             .and_then(|builder| builder.build())
         {
-            // 弹幕窗口鼠标穿透（原来在 assistant::start 里设，那时窗口还没建）。
+            // 覆盖层的穿透层（弹幕、屏幕标注）：鼠标穿透（原来在 assistant::start 里设，那时窗口还没建），不进截图（ADR 074
+            // “穿透层与悬浮窗一律设 WDA_EXCLUDEFROMCAPTURE”：她 game.look 不会认到自己画的框；代价是录屏、直播里也看不到
+            // 弹幕和标注）。真机脚本设 KOTONE_OVERLAY_CAPTURABLE=1 才截得到它（照悬浮窗的 KOTONE_FLOATING_CAPTURABLE）。
             Ok(window) if label == crate::foundation::overlay::PASSTHROUGH => {
                 let _ = window.set_ignore_cursor_events(true);
+                if std::env::var_os("KOTONE_OVERLAY_CAPTURABLE").is_none() {
+                    crate::exclude_from_capture(&window);
+                }
             }
             Ok(_) => {}
             Err(e) => log::log(&format!("startup: create window {label} failed: {e}")),

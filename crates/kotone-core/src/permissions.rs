@@ -111,12 +111,15 @@ pub const PROGRAM_INPUT: &str = "program.input";
 pub const GAME_ACT: &str = "game.act";
 
 /// 输出的第一档（ADR 059“输出的第一档单独算”）：说一句、弹幕、卡片 / 一行字、问玩家——对伙伴、自动化、外部 Agent 默认允许
-/// （ADR 061 第 2 期登记进目录；她的 `danmaku`、`reply.ask` 在她那一行本来就默认允许）。
+/// （ADR 061 第 2 期登记进目录；她的 `danmaku`、`reply.ask` 在她那一行本来就默认允许）。ADR 074 第 2 期的屏幕标注
+/// （`overlay.draw` / `overlay.clear`）和弹幕同属第一档（ADR 074“`overlay.draw` 与 `danmaku` 同属第一档输出”）。
 pub const FIRST_TIER_OUTPUTS: &[&str] = &[
     crate::catalog::output::SAY,
     crate::catalog::output::DANMAKU,
     crate::catalog::output::CARD,
     crate::catalog::output::ASK_PLAYER,
+    crate::catalog::output::OVERLAY_DRAW,
+    crate::catalog::output::OVERLAY_CLEAR,
 ];
 
 /// 要判断的这一次调用。

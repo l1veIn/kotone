@@ -444,6 +444,8 @@ const toolLabels: Record<string, string> = {
   "tools.find": m.chat_tool_label_tools_find(),
   say: m.chat_tool_label_say(),
   danmaku: m.chat_tool_label_danmaku(),
+  "overlay.draw": m.chat_tool_label_overlay_draw(),
+  "overlay.clear": m.chat_tool_label_overlay_clear(),
   "reply.say": m.chat_tool_label_reply_say(),
   "reminder.create": m.chat_tool_label_reminder_create(),
   "web.search": m.chat_tool_label_web_search(),

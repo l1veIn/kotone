@@ -110,14 +110,38 @@ pub fn stop_all(app: &AppHandle, reason: &str) -> bool {
 }
 
 fn foreground_game() -> Result<WindowInfo, String> {
-    let window = WindowsWindowObserver
+    game_in_front(&session::Windows, std::process::id())
+}
+
+/// 前台窗口能不能当游戏用（`game.look`、`game.act`、插件截字、屏幕标注 `space = game` 同一个判断）：有前台窗口、不是 Kotone
+/// 自己（`own_pid`）的。
+pub(crate) fn game_in_front(
+    port: &dyn session::WindowPort,
+    own_pid: u32,
+) -> Result<WindowInfo, String> {
+    let window = port
         .foreground_window()
         .map_err(|e| format!("找不到前台窗口：{e}"))?
         .ok_or("当前没有前台窗口：先用 game.focus 切到游戏")?;
-    if window.identity.pid == std::process::id() {
+    if window.identity.pid == own_pid {
         return Err("前台是 Kotone 自己的窗口：先用 game.focus 切到游戏".into());
     }
     Ok(window)
+}
+
+/// 前台游戏的取景区域（屏幕物理像素；`game` 坐标空间，ADR 074）：和 `game.look` 截的同一块——同一个判断（[`game_in_front`]）、
+/// 同一个 [`GameSession::view_rect`]（客户区和它所在显示器的交集）。
+pub(crate) fn game_view(
+    port: Arc<dyn session::WindowPort>,
+    own_pid: u32,
+) -> Result<kotone_core::tools::PhysicalRect, String> {
+    let window = game_in_front(port.as_ref(), own_pid)?;
+    GameSession::with(window.identity, port, Arc::new(session::WindowsInject)).view_rect()
+}
+
+/// [`game_view`]：真的窗口、Kotone 自己这个进程。
+pub(crate) fn foreground_game_view() -> Result<kotone_core::tools::PhysicalRect, String> {
+    game_view(Arc::new(session::Windows), std::process::id())
 }
 
 /// OCR 结果 → 文字框（窗口比例）。识别不可用时返回原因，截图照常给出。
@@ -152,7 +176,8 @@ fn crop_ratio(image: &RgbaImage, [x, y, w, h]: [f64; 4]) -> RgbaImage {
 /// 前台窗口（不是 Kotone 自己）客户区的一块（比例 `[x, y, w, h]`）。返回的每行文字的位置是整个客户区的比例。
 /// `local_only = false` 用玩家选的文字识别模型；`local_only = true` 固定用本地包、和全局的选择无关（ADR 043 D7，
 /// [`super::ocr_engines::pick_local`]），一个都没装时报错、不截图。
-/// 盖在游戏上的 Kotone 窗口设了不进截图（`window::exclude_from_capture`），不会把自己画的东西认进去。
+/// 盖在游戏上的 Kotone 窗口（悬浮窗、覆盖层的穿透层：弹幕和屏幕标注，ADR 074）建的时候都设了不进截图
+/// （`window::exclude_from_capture`），不会把自己画的东西认进去。
 pub fn screen_text(
     app: &AppHandle,
     process: &str,

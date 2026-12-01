@@ -157,6 +157,37 @@ fn sites_ask_the_first_time() {
     assert_eq!(Scope::parse("lol"), None);
 }
 
+/// ADR 074 第 2 期：屏幕标注（`overlay.draw` / `overlay.clear`）和弹幕同属输出第一档——她、后台的事、自动化默认都直接画、
+/// 直接清（`overlay.clear` 名字以 `.clear` 结尾，但它只收起自己画的临时标注，不算“会删除数据”）；玩家设了先问 / 禁止照样管。
+/// 别的以 `.clear` 结尾的照旧先问。
+#[test]
+fn drawing_on_the_screen_is_a_first_tier_output() {
+    let her = Caller::companion();
+    let program = Caller::Automation {
+        id: "a-1".into(),
+        author: crate::catalog::caller::Author::Companion,
+    };
+    let table = Table::default();
+    for name in ["overlay.draw", "overlay.clear"] {
+        let request = Request::named(name, &["speaks-or-shows-text"]);
+        assert_eq!(table.decide(&her, &request), Decision::Allow, "{name}");
+        assert_eq!(
+            table.decide(&Caller::Companion { background: true }, &request),
+            Decision::Allow,
+            "{name}"
+        );
+        assert_eq!(table.decide(&program, &request), Decision::Allow, "{name}");
+    }
+    assert!(matches!(
+        table.decide(&her, &Request::named("history.clear", &["deletes-history"])),
+        Decision::Ask { .. }
+    ));
+    assert!(matches!(
+        table.decide(&her, &Request::named("memory.clear", &[])),
+        Decision::Ask { .. }
+    ));
+}
+
 /// 外部 Agent 那一行（第 2 期工具服务接上）：只读、输出第一档允许，别的先问；完全信任都允许；游戏范围的禁止照样拒。
 #[test]
 fn external_agents_ask_unless_fully_trusted() {

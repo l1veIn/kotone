@@ -1732,10 +1732,12 @@ impl ToolService {
             | catalog::TOOL_AGENT_REQUEST_CLAIM
             | catalog::TOOL_SAY
             | catalog::TOOL_ASSISTANT_SUBMIT => self.execute_app(tool, arguments, ctx, timeout_ms),
-            // 弹幕、卡片（ADR 061 的输出）：交给桌面宿主（地基的 `foundation/output`），来源写调用方
-            catalog::TOOL_DANMAKU | catalog::TOOL_CARD => {
-                self.execute_host(tool, arguments, ctx, timeout_ms)
-            }
+            // 弹幕、卡片（ADR 061 的输出）、屏幕标注（ADR 074）：交给桌面宿主（地基的 `foundation/output`、`foundation/overlay`），
+            // 来源写调用方
+            catalog::TOOL_DANMAKU
+            | catalog::TOOL_CARD
+            | catalog::TOOL_OVERLAY_DRAW
+            | catalog::TOOL_OVERLAY_CLEAR => self.execute_host(tool, arguments, ctx, timeout_ms),
             t if self.catalog.get(t).is_some_and(catalog::hosted) || self.is_plugin_tool(t) => {
                 self.execute_host(tool, arguments, ctx, timeout_ms)
             }

@@ -37,6 +37,10 @@ struct Fake {
     tool_reply: Option<ToolAnswer>,
     /// 一次工具调用要多久（推进虚拟时钟）。
     tool_ms: u64,
+    /// `draw{}` 交给宿主的参数（ADR 074）；`draw_refusal` 有值时宿主拒绝。
+    drawn: Mutex<Vec<serde_json::Value>>,
+    draw_refusal: Option<String>,
+    cleared: Mutex<Vec<Option<String>>>,
 }
 
 type ToolAnswer = Arc<dyn Fn(&str, &serde_json::Value) -> Result<ToolReply, String> + Send + Sync>;
@@ -121,6 +125,9 @@ impl Fake {
             tool_calls: Mutex::default(),
             tool_reply: None,
             tool_ms: 0,
+            drawn: Mutex::default(),
+            draw_refusal: None,
+            cleared: Mutex::default(),
         })
     }
     fn with(f: impl FnOnce(&mut Fake)) -> Arc<Self> {
@@ -230,6 +237,13 @@ impl ScriptHost for Fake {
         self.asked.lock().unwrap().push(text.into());
         Ok(true)
     }
+    fn draw(&self, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+        self.draw_reply(args)
+    }
+    fn clear_drawing(&self, key: Option<&str>) -> Result<usize, String> {
+        self.cleared.lock().unwrap().push(key.map(String::from));
+        Ok(3)
+    }
     fn require_window(&self) -> Result<(), String> {
         if self.window {
             Ok(())
@@ -252,6 +266,17 @@ impl ScriptHost for Fake {
             Some(reply) => reply(name, args),
             None => Ok(ToolReply::Value(serde_json::json!({"status": "ok"}))),
         }
+    }
+}
+
+impl Fake {
+    fn draw_reply(&self, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+        if let Some(reason) = &self.draw_refusal {
+            return Err(reason.clone());
+        }
+        self.drawn.lock().unwrap().push(args.clone());
+        let key = args["key"].as_str().unwrap_or("auto-1");
+        Ok(serde_json::json!({"key": key, "drawn": args["shapes"].as_array().map_or(0, Vec::len)}))
     }
 }
 
@@ -963,6 +988,75 @@ fn whitelist() -> Vec<String> {
         .collect();
     added.sort();
     added
+}
+
+/// ADR 074 第 2 期：`draw{…}` 照 `overlay.draw` 的参数交给宿主、返回 key；写错了程序出错结束（说哪里错）；宿主画不了
+/// （满了、太快）返回 nil, 原因、程序接着跑；`clear(key?)` 只清自己画的、返回清掉了几个。
+#[test]
+fn draw_and_clear_hand_the_shapes_to_the_host() {
+    let host = Fake::new();
+    let log = logged(
+        r#"
+        local key = draw{ shapes = { { type = "rect", x = 0.4, y = 0.4, w = 0.2, h = 0.1 }, { type = "text", x = 0.4, y = 0.3, text = "龙坑" } },
+                          space = "game", key = "boss", ttl_ms = 3000 }
+        log(key)
+        log(tostring(clear("boss")))
+        log(tostring(clear()))
+        "#,
+        &host,
+    );
+    assert_eq!(log, ["boss", "3", "3"]);
+    let drawn = host.drawn.lock().unwrap().clone();
+    assert_eq!(drawn.len(), 1);
+    assert_eq!(drawn[0]["space"], "game");
+    assert_eq!(drawn[0]["ttl_ms"], 3000, "整数写成整数");
+    assert_eq!(drawn[0]["shapes"][1]["text"], "龙坑");
+    assert_eq!(
+        *host.cleared.lock().unwrap(),
+        [Some("boss".to_string()), None]
+    );
+    // 不写 space：程序里的坐标一律是游戏窗口的比例，按 game；写了 screen 照写的
+    let unspaced = Fake::new();
+    logged(
+        r#"
+        draw{ shapes = { { type = "circle", x = 0.5, y = 0.5, r = 0.1 } } }
+        draw{ shapes = { { type = "circle", x = 0.5, y = 0.5, r = 0.1 } }, space = "screen" }
+        "#,
+        &unspaced,
+    );
+    let spaces: Vec<serde_json::Value> = unspaced
+        .drawn
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|d| d["space"].clone())
+        .collect();
+    assert_eq!(spaces, ["game", "screen"]);
+    // 写错了：程序出错结束，说哪里错；没交给宿主
+    for bad in [
+        r#"draw{ shapes = { { type = "rect", x = 1.5, y = 0, w = 0.1, h = 0.1 } } }"#,
+        r#"draw{ shapes = { { type = "star", x = 0.1, y = 0.1 } } }"#,
+        r#"draw("框")"#,
+        r#"draw{ shapes = {} }"#,
+    ] {
+        let host = Fake::new();
+        let report = go(bad, &host);
+        assert!(
+            matches!(report.outcome, Outcome::Error(_)),
+            "{bad}: {report:?}"
+        );
+        assert!(host.drawn.lock().unwrap().is_empty(), "{bad}");
+    }
+    // 宿主画不了：nil, 原因，接着跑
+    let host = Fake::with(|f| f.draw_refusal = Some("同时在屏的标注最多 12 个，已经满了".into()));
+    let log = logged(
+        r#"
+        local key, why = draw{ shapes = { { type = "circle", x = 0.5, y = 0.5, r = 0.1 } } }
+        log(tostring(key)); log(why); log("接着跑")
+        "#,
+        &host,
+    );
+    assert_eq!(log, ["nil", "同时在屏的标注最多 12 个，已经满了", "接着跑"]);
 }
 
 /// 白名单里每个函数都被 core 的两张表归了类（用不用游戏窗口），表里也没有多出来的名字。

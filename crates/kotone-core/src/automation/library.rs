@@ -683,13 +683,16 @@ pub const PLAIN_FUNCTIONS: &[&str] = &[
     "card",
     "ask",
     "ask_player",
+    // 屏幕标注（ADR 074 第 2 期：`overlay.draw` / `overlay.clear` 的简写）：画在覆盖层的穿透层上，不碰游戏窗口
+    "draw",
+    "clear",
     "tool",
     "log",
     "stop",
 ];
 
-/// 说出或显示文字的函数（她开口说、弹幕、卡片 / 一行字、问玩家）：她运行这样的自动化，副作用是“显示或说出文字”（ADR 046 D5）。
-const SPEAK_FUNCTIONS: &[&str] = &["say", "danmaku", "line", "card", "ask_player"];
+/// 说出或显示文字的函数（她开口说、弹幕、卡片 / 一行字、问玩家、画标注）：她运行这样的自动化，副作用是“显示或说出文字”（ADR 046 D5）。
+const SPEAK_FUNCTIONS: &[&str] = &["say", "danmaku", "line", "card", "ask_player", "draw"];
 
 /// 程序里用到了什么：按源码保守判断，宁可多算（注释和字符串里的不算；`args.key`、`t:find`、`{ key = 1 }`
 /// 不算；反引号字符串里出现的名字都算）。算漏了也不出事：窗口函数在没绑窗口的执行里一调用就报错。
@@ -701,7 +704,7 @@ pub struct ProgramUses {
     pub window: bool,
     /// 会叫她（`ask`）：每次花一次 AI 调用；会叫她的自动化不当 `saved.*` 工具给她。
     pub asks: bool,
-    /// 会说出或显示文字（`say` / `danmaku` / `line` / `card` / `ask_player`）。
+    /// 会说出或显示文字（`say` / `danmaku` / `line` / `card` / `ask_player` / `draw`）。
     pub speaks: bool,
 }
 

@@ -25,7 +25,7 @@ async function seek(page: Page, timeMs: number) {
 
 test("danmaku moves right to left at the configured speed without a plate or pointer interception", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
-  await page.goto("/#/danmaku");
+  await page.goto("/#/overlay");
   await seek(page, 1000);
   const first = await message(page).boundingBox();
   await seek(page, 2000);
@@ -63,7 +63,7 @@ test("danmaku moves right to left at the configured speed without a plate or poi
 });
 
 test("restored snapshots resume elapsed time and stale or cancelled presentations do not replay", async ({ page }) => {
-  await page.goto("/#/danmaku");
+  await page.goto("/#/overlay");
   const start = Date.now() - 3000;
   await fixture(page, { id: 10, startedAtMs: start });
   await expect(message(page)).toHaveAttribute("data-presentation-id", "10");
@@ -84,7 +84,7 @@ test("restored snapshots resume elapsed time and stale or cancelled presentation
 test("long content stays complete on one line with bounded duration and smaller text", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.clock.install();
-  await page.goto("/#/danmaku");
+  await page.goto("/#/overlay");
   const text = "记得检查装备和队友状态，".repeat(24);
   await fixture(page, { id: 2, text, fontSize: 72, speedPxPerSec: 40, emote: "hello" });
   await expect(message(page)).toHaveAttribute("data-duration-ms", /\d/);
@@ -98,7 +98,7 @@ test("long content stays complete on one line with bounded duration and smaller 
 
 test("top offset keeps the old default, accepts zero and fits large text plus emotes on different screens", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 720 });
-  await page.goto("/#/danmaku");
+  await page.goto("/#/overlay");
   await fixture(page, { id: 2, topOffsetPx: undefined }); // Event from an older backend.
   await seek(page, 2000);
   expect((await message(page).boundingBox())!.y).toBe(120);
@@ -129,7 +129,7 @@ test("top offset keeps the old default, accepts zero and fits large text plus em
 
 test("resize updates vertical bounds without restarting travel and removes position observers on destroy", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
-  await page.goto("/#/danmaku");
+  await page.goto("/#/overlay");
   await fixture(page, { id: 2, topOffsetPx: 600, fontSize: 72, emote: "hello" });
   await seek(page, 2000);
   await message(page).evaluate((element) => {
@@ -202,7 +202,7 @@ for (const cancel of [false, true]) {
         },
       });
     });
-    await page.goto("/#/danmaku");
+    await page.goto("/#/overlay");
     await page.waitForFunction(() => (window as Window & { nativeDanmakuTest: { snapshotRequested: boolean } }).nativeDanmakuTest.snapshotRequested);
     await page.evaluate((cancel) => {
       const bridge = (window as Window & { nativeDanmakuTest: { send(value: unknown): void; resolveSnapshot(value: unknown): void } }).nativeDanmakuTest;

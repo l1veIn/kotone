@@ -125,7 +125,10 @@ pub fn default_decision(request: &Request) -> Decision {
         };
     }
     let name = request.name;
-    if name.ends_with(".delete") || name.ends_with(".clear") {
+    // 输出的第一档不算删数据：`overlay.clear` 只收起自己画在屏幕上的临时标注（ADR 074 第 2 期）
+    if (name.ends_with(".delete") || name.ends_with(".clear"))
+        && !super::FIRST_TIER_OUTPUTS.contains(&name)
+    {
         return Decision::Ask {
             reason: "会删除数据".into(),
         };

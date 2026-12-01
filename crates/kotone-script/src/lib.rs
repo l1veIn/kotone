@@ -112,6 +112,18 @@ pub trait ScriptHost: Send + Sync {
         let _ = ask;
         Err("这里问不了玩家".into())
     }
+    /// 画屏幕标注（ADR 074 的 `overlay.draw`；`args` 脚本引擎已经用 kotone-core 的 `overlay::draw::parse` 查过）：返回结果
+    /// （`key`、`drawn`、`truncated`、`skipped`）。画不了（同时在屏满了、太快、独占全屏、压在避让区上）返回 Err，程序拿到
+    /// `nil, 原因`、接着跑。不阻塞。默认：这里画不了。
+    fn draw(&self, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let _ = args;
+        Err("这里画不了标注".into())
+    }
+    /// 清掉这段程序自己画的标注（ADR 074 的 `overlay.clear`）：给 `key` 只清那一组，不给全清。返回清掉了几个。默认：这里没有标注。
+    fn clear_drawing(&self, key: Option<&str>) -> Result<usize, String> {
+        let _ = key;
+        Ok(0)
+    }
     /// 交给她（主会话，≤500 字）：阻塞到交出去为止；交出去返回 true，没交出去（她一直忙、过时了）false。
     /// “只在保存的自动化里能用”“话里不能带从游戏事件填进来的参数值”由宿主查（kotone-core 的
     /// `ProgramAction::check_ask`），不通过就返回 Err。
@@ -1325,6 +1337,51 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
             let text = words(&text, MAX_ASK_CHARS, "交给她的话")?;
             s.deadline_check()?;
             s.host_result(s.host.ask(&text))
+        })?,
+    )?;
+    // draw{shapes = {…}, space = "screen", key = …, ttl_ms = …, color = …, allow_in_avoid_zone = …} → key / nil, 原因
+    // （ADR 074 的 `overlay.draw`）：写错了程序出错结束（说哪里错）；画不了（满了、太快、独占全屏、压在避让区上、前台没有游戏）
+    // 返回 nil, 原因。程序里的坐标一律是游戏窗口的比例（按键、鼠标、看屏幕都是），所以不写 space 时按 "game"（她、外部 Agent
+    // 的 overlay.draw 缺省是整块屏）；写 space = "screen" 才按整块屏。
+    let s = state.clone();
+    g.set(
+        "draw",
+        lua.create_function(move |lua, spec: Value| {
+            let mut args = match &spec {
+                Value::Table(_) => json_from_lua(&spec, 1)?,
+                _ => serde_json::Value::Null,
+            };
+            let Some(fields) = args.as_object_mut() else {
+                return Err(mlua::Error::runtime(
+                    "draw 要写成表，例如 draw{ shapes = { { type = \"rect\", x = 0.4, y = 0.4, w = 0.2, h = 0.1 } } }",
+                ));
+            };
+            fields
+                .entry("space")
+                .or_insert_with(|| serde_json::json!("game"));
+            kotone_core::overlay::draw::parse(&args).map_err(mlua::Error::runtime)?;
+            s.deadline_check()?;
+            match s.host.draw(&args) {
+                Ok(result) => {
+                    let key = result
+                        .get("key")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    Ok((Value::String(lua.create_string(key)?), Value::Nil))
+                }
+                Err(_) if s.cancel.is_cancelled() => Err(mlua::Error::runtime(CANCELLED)),
+                Err(reason) => Ok((Value::Nil, Value::String(lua.create_string(reason)?))),
+            }
+        })?,
+    )?;
+    // clear(key?) → 清掉了几个（ADR 074 的 `overlay.clear`：只清这段程序自己画的）。
+    let s = state.clone();
+    g.set(
+        "clear",
+        lua.create_function(move |_, key: Option<String>| {
+            let key = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+            s.host_result(s.host.clear_drawing(key.as_deref()))
         })?,
     )?;
     // tool(name, args) → 结果（只读的表）；工具自己说没成 → nil, 原因；调不了 → 程序出错结束（ADR 046 D1）。

@@ -1044,3 +1044,38 @@ fn a_program_s_own_game_act_runs_while_it_is_running() {
         );
     }
 }
+
+/// ADR 074 第 2 期审查：屏幕标注的 `space = game` 和 `game.look` 同一个判断、同一块取景区域——前台是游戏窗口时是它的客户区和
+/// 所在显示器的交集；前台是 Kotone 自己、没有前台窗口时不画，说原因。
+#[test]
+fn the_game_space_is_the_same_view_game_look_uses() {
+    use kotone_core::tools::{ViewCapture, WindowInfo, WindowToolError};
+    let window: Arc<dyn super::session::WindowPort> = Arc::new(FakeWindow::new(i32::MAX));
+    // 游戏在前台：客户区（100, 50, 800 × 600）整个在显示器里
+    assert_eq!(
+        super::game_view(window.clone(), std::process::id()).unwrap(),
+        fakes::CLIENT
+    );
+    // 前台是 Kotone 自己（假窗口的进程号当成自己）
+    let own = window.foreground_window().unwrap().unwrap().identity.pid;
+    let err = super::game_view(window, own).unwrap_err();
+    assert!(err.contains("Kotone 自己"), "{err}");
+    // 没有前台窗口
+    struct Nobody;
+    impl super::session::WindowPort for Nobody {
+        fn foreground_window(&self) -> Result<Option<WindowInfo>, WindowToolError> {
+            Ok(None)
+        }
+        fn inspect(&self, _: &WindowIdentity) -> Result<WindowInfo, WindowToolError> {
+            Err(WindowToolError::Gone)
+        }
+        fn capture_view(&self, _: &WindowIdentity) -> Result<ViewCapture, String> {
+            Err("没有".into())
+        }
+        fn process_at(&self, _: i32, _: i32) -> Option<u32> {
+            None
+        }
+    }
+    let err = super::game_view(Arc::new(Nobody), std::process::id()).unwrap_err();
+    assert!(err.contains("没有前台窗口"), "{err}");
+}

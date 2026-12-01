@@ -731,6 +731,21 @@ impl ScriptHost for DesktopHost {
         ))
     }
 
+    /// 画屏幕标注（ADR 074 的 `overlay.draw`，程序里 `draw{}`）：调用方是这段程序（每个调用方各算各的上限）；画不了
+    /// （满了、太快、独占全屏、全压在避让区上）返回原因，程序拿到 `nil, 原因`。
+    fn draw(&self, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+        crate::foundation::overlay::annotations::draw(&self.app, &self.caller, args)
+    }
+
+    /// 清掉这段程序自己画的标注（ADR 074 的 `overlay.clear`，程序里 `clear(key?)`）。
+    fn clear_drawing(&self, key: Option<&str>) -> Result<usize, String> {
+        Ok(crate::foundation::overlay::annotations::clear_own(
+            &self.app,
+            &self.caller,
+            key,
+        ))
+    }
+
     /// 交给她（ADR 045 D2，以前的“让她做”）：先过 core 的两道护栏（只在保存的自动化里能用、话里不能带从游戏
     /// 事件填进来的值）；按游戏事件触发的每个自动化每局最多叫她 3 次（超了不交、返回 false）；然后等她空下来
     /// （最多 2 分钟，期间停下就什么都不发）交给主会话，附上触发它的事件。

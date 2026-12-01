@@ -174,6 +174,12 @@ pub(crate) fn start_fullscreen_monitor(app: AppHandle) {
             let Some(state) = app.try_state::<SharedState>() else {
                 break;
             };
+            // 覆盖层的穿透层有内容时，游戏一进独占全屏就收起（ADR 074）：平时穿透层空着，这里不多查
+            if crate::foundation::overlay::has_content(&app)
+                && crate::foundation::overlay::exclusive_fullscreen()
+            {
+                crate::foundation::overlay::on_exclusive_fullscreen(&app);
+            }
             let is_fullscreen = active_game_fullscreen(&state) == Some(true);
             if is_fullscreen && !warned {
                 warned = true;

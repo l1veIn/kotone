@@ -485,6 +485,7 @@ pub fn run() {
             companion::assistant::stop_speech,
             foundation::overlay::danmaku::get_danmaku,
             foundation::overlay::danmaku::finish_danmaku,
+            foundation::overlay::annotations::get_overlay_annotations,
             foundation::speech_models::get_speech_model_status,
             foundation::speech_models::download_speech_model,
             foundation::hearing::wake::wake_status,
