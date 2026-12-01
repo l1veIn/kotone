@@ -12,6 +12,7 @@ import { isTauri, updateSettings } from "./ipc";
 import type { Settings } from "./ipc/contracts";
 import * as pageClicksMock from "./ipc/pageClicksMock";
 import * as pluginsMock from "./ipc/pluginsMock";
+import { localizePlugins } from "./pluginI18n";
 import * as messages from "./paraglide/messages.js";
 import { m } from "./paraglide/messages.js";
 import { settingsStore } from "./stores/ui";
@@ -142,7 +143,8 @@ export const pluginsStore: Readable<PluginInfo[]> = { subscribe: store.subscribe
 export async function listPlugins(): Promise<PluginInfo[]> {
   const raw = isTauri ? await invoke<PluginInfo[] | null>("plugins_list") : await pluginsMock.listPlugins();
   // 只模拟了部分命令的测试会回 null：当成没有插件，别让用到插件清单的地方出错
-  const list = Array.isArray(raw) ? raw : [];
+  // 第三方插件给玩家看的字换成界面语言的（ADR 066“国际化”：它自己的 messages/<语言>.json）
+  const list = Array.isArray(raw) ? localizePlugins(raw) : [];
   store.set(list);
   return list;
 }

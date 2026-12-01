@@ -12,7 +12,7 @@
  * 不连任何真的服务器。
  */
 import type { PluginInfo } from "../plugins";
-import type { KotoneManifestInfo, McpCandidate, McpFileStatus, McpImportSource, McpProblem, RemoteInfo, RemoteWatch, TrustFacts } from "../mcpServers";
+import type { KotoneManifestInfo, PluginMessages, McpCandidate, McpFileStatus, McpImportSource, McpProblem, RemoteInfo, RemoteWatch, TrustFacts } from "../mcpServers";
 import { getSettings } from "./browserMock";
 
 interface MockServer {
@@ -35,8 +35,15 @@ interface MockServer {
   kotoneManifest?: Partial<Omit<KotoneManifestInfo, "manifest">> & { manifest?: Partial<KotoneManifestInfo["manifest"]> };
   /** 换掉默认的两个工具（echo、add）。`visibility` 不写 = 伙伴和页面都给。 */
   tools?: { name: string; readOnly: boolean; title?: string; description?: string; visibility?: ("model" | "app")[] }[];
-  /** 它的 MCP App 页面（`ui://<id>/…`）；写了就不用 `app` 那个默认的 `ui://<id>/app`。 */
-  pages?: { uri: string; title: string }[];
+  /** 它的 MCP App 页面（`ui://<id>/…`）；写了就不用 `app` 那个默认的 `ui://<id>/app`。`slug` 是回环代理里的那一段（不写按顺序 r0、r1……；
+   * vite.config.ts 给 `hello` 的 `mini` 这一段的是侧栏小页面 mini.html）。 */
+  pages?: { uri: string; title: string; slug?: string }[];
+  /** 0.2 清单的 `[sidebar]`（ADR 066 第 3 期）：侧栏小页面的地址，要在 `pages` 里。 */
+  sidebar?: string;
+  /** 插件清单里的名字（0.2 清单的 `name`；不写用 id）。 */
+  name?: string;
+  /** 装进来的包里的 `messages/<BCP47>.json`（ADR 066“国际化”，照后端 `Server::messages`）。 */
+  i18n?: PluginMessages;
   /** 它挂的游戏开着（等游戏的插件这时才起来，观察项“在查”）。 */
   gameRunning?: boolean;
   /** 连续失败停下了的观察项：事件名 → 原因（点“重试”清掉）。 */
@@ -304,7 +311,7 @@ export async function setKey(id: string, name: string, value: string | null): Pr
 
 /** 它的 MCP App 页面（后端 `Server::app_pages`；代理路径里的那一段是 `page_slug`，预览里按顺序编 r0、r1……）。 */
 function pagesOf(s: MockServer): { uri: string; title: string; slug: string }[] {
-  if (s.pages?.length) return s.pages.map((p, i) => ({ ...p, slug: `r${i}` }));
+  if (s.pages?.length) return s.pages.map((p, i) => ({ ...p, slug: p.slug ?? `r${i}` }));
   return s.app ? [{ uri: `ui://${s.id}/app`, title: "App", slug: "r0" }] : [];
 }
 
@@ -370,6 +377,8 @@ export async function remotePlugins(): Promise<PluginInfo[]> {
       kind: kotone.needsUpgrade ? "legacy" : kotone.bridge ? "bridge" : "plain",
       needsUpgrade: !!kotone.needsUpgrade,
       watches,
+      sidebar: s.sidebar && kotone.bridge ? { uri: s.sidebar, slug: pagesOf(s).find((p) => p.uri === s.sidebar)?.slug ?? "" } : null,
+      i18n: kotone.bridge ? (s.i18n ?? null) : null,
       watchStopped: (() => {
         const stopped = watches.find((w) => w.status.state === "stopped");
         return stopped && "reason" in stopped.status ? { label: stopped.label, reason: stopped.status.reason } : null;
@@ -378,7 +387,7 @@ export async function remotePlugins(): Promise<PluginInfo[]> {
     };
     return {
       manifest: {
-        id: s.id, name: s.id, description: "error" in f ? f.error : f.summary, games: kotoneManifest(s).manifest.games, adapter: null,
+        id: s.id, name: s.name ?? s.id, description: "error" in f ? f.error : f.summary, games: kotoneManifest(s).manifest.games, adapter: null,
         enabledByDefault: true,
         sources: kotone.bridge ? (s.sources ?? []).map((x) => ({ description: "", enabledByDefault: true, risk: "", ...x })) : [],
         notices: kotone.bridge ? (s.notices ?? []).map((x) => ({ links: [], ...x })) : [],

@@ -153,5 +153,7 @@
   "shell_plugin_back": "Back to plugins",
   "shell_plugin_settings": "Settings",
   "shell_plugin_settings_close": "Back to the plugin",
-  "shell_plugins_open_aria": "Open {name}"
+  "shell_plugins_open_aria": "Open {name}",
+  "shell_sidebar_app_label": "Bottom of the sidebar: {name}'s small page",
+  "shell_sidebar_app_open": "Open {name}"
 }

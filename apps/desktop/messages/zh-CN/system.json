@@ -744,5 +744,13 @@
   "system_plugin_settings_testing": "正在试…",
   "system_plugin_settings_reset": "还原",
   "system_plugin_settings_saved": "设置存好了",
-  "system_plugin_settings_untested": "插件现在没在运行，没法先试，已经存下。"
+  "system_plugin_settings_untested": "插件现在没在运行，没法先试，已经存下。",
+  "system_plugin_sidebar_title": "左侧栏底部",
+  "system_plugin_sidebar_here": "它的小页面现在放在左侧栏底部。",
+  "system_plugin_sidebar_other": "它有一个能放在左侧栏底部的小页面。那里同一时间只放一个插件的，现在放的是「{name}」。",
+  "system_plugin_sidebar_free": "它有一个能放在左侧栏底部的小页面。",
+  "system_plugin_sidebar_blocked": "它有一个能放在左侧栏底部的小页面：打开它、信任它以后才放得上去。",
+  "system_plugin_sidebar_choose": "放到左侧栏底部",
+  "system_plugin_sidebar_chosen": "已放到左侧栏底部",
+  "system_plugin_sidebar_offline": "它有一个能放在左侧栏底部的小页面，但插件现在连不上，连上以后才放得上去。"
 }

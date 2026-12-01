@@ -744,5 +744,13 @@
   "system_plugin_settings_testing": "Checking…",
   "system_plugin_settings_reset": "Revert",
   "system_plugin_settings_saved": "Settings saved",
-  "system_plugin_settings_untested": "The plugin isn't running right now, so it couldn't try these settings first. They're saved."
+  "system_plugin_settings_untested": "The plugin isn't running right now, so it couldn't try these settings first. They're saved.",
+  "system_plugin_sidebar_title": "Bottom of the sidebar",
+  "system_plugin_sidebar_here": "Its small page is at the bottom of the sidebar now.",
+  "system_plugin_sidebar_other": "It has a small page for the bottom of the sidebar. Only one plugin's fits there at a time; {name}'s is there now.",
+  "system_plugin_sidebar_free": "It has a small page for the bottom of the sidebar.",
+  "system_plugin_sidebar_blocked": "It has a small page for the bottom of the sidebar: turn it on and trust it first.",
+  "system_plugin_sidebar_choose": "Put it at the bottom of the sidebar",
+  "system_plugin_sidebar_chosen": "Put at the bottom of the sidebar",
+  "system_plugin_sidebar_offline": "It has a small page for the bottom of the sidebar, but the plugin can't connect right now; it can go there once it connects."
 }

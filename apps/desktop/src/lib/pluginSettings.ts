@@ -12,7 +12,10 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { get } from "svelte/store";
 import { isTauri } from "./ipc";
+import { localizeSettingsForm } from "./pluginI18n";
+import { pluginsStore } from "./plugins";
 
 export type FieldKind = "string" | "number" | "boolean" | "enum" | "secret" | "directory" | "file";
 
@@ -23,6 +26,8 @@ export interface FieldSpec {
   label: string;
   description: string;
   options?: string[];
+  /** 选项给玩家看的字（值 → 字，界面按语言换的，ADR 066“国际化”）；没有的照值显示。存的一直是值。 */
+  optionLabels?: Record<string, string>;
   default?: unknown;
   required: boolean;
   min?: number;
@@ -172,15 +177,22 @@ function previewSave(id: string, change: SettingsChange): SettingsForm {
 export async function loadSettingsForm(id: string): Promise<SettingsForm | null> {
   if (!isTauri) {
     const entry = preview()[id];
-    return entry ? structuredClone(entry.form) : null;
+    return entry ? localized(id, structuredClone(entry.form)) : null;
   }
-  return (await invoke<SettingsForm | null>("plugin_settings_form", { id })) ?? null;
+  const form = (await invoke<SettingsForm | null>("plugin_settings_form", { id })) ?? null;
+  return form ? localized(id, form) : null;
 }
 
 /** 存（保存前测试、查值都在后端）；不行就抛 [`SaveError`]，什么都没存。 */
 export async function saveSettingsForm(id: string, change: SettingsChange): Promise<SettingsForm> {
-  if (!isTauri) return previewSave(id, change);
-  return invoke<SettingsForm>("plugin_settings_save", { id, change });
+  if (!isTauri) return localized(id, previewSave(id, change));
+  return localized(id, await invoke<SettingsForm>("plugin_settings_save", { id, change }));
+}
+
+/** 第三方插件表单上的字换成界面语言的（ADR 066“国际化”：插件自己的 messages/<语言>.json，经插件清单的 `remote.i18n`）。 */
+function localized(id: string, form: SettingsForm): SettingsForm {
+  const plugin = get(pluginsStore).find((p) => p.manifest.id === id) as { remote?: { i18n?: import("./mcpServers").PluginMessages | null } } | undefined;
+  return localizeSettingsForm(form, plugin?.remote?.i18n);
 }
 
 /** 表单要重新读（插件报了凭据失效、迁了格式）；返回取消订阅。 */

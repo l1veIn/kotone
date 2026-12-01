@@ -23,6 +23,8 @@ export interface UiConfig {
   updatePromptDisabled?: boolean;
   /** 左侧栏自己排的顺序和隐藏的页面（ADR 034 第六节；空 = 默认）。 */
   sidebar?: { order: string[]; hidden: string[] };
+  /** 左侧栏底部的固定位置给哪个插件的小页面（ADR 066 第 3 期；插件 id，空 = 给先开的那个）。 */
+  sidebarApp?: string;
   /** 聊天页“准备好了吗”里点过“就用这个键”（ADR 054；旧配置没有 = 没点过） */
   callKeyChosen?: boolean;
 }

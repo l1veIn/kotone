@@ -131,7 +131,7 @@
       bind:checked={() => draft[short] === true, (next) => setValue(field, next)} />
   {:else if field.kind === "enum"}
     <SelectField value={typeof draft[short] === "string" ? (draft[short] as string) : ""} testid={testid} ariaLabel={field.label} class="w-56"
-      options={(field.options ?? []).map((o) => ({ value: o, label: o }))} onchange={(next) => setValue(field, next)} />
+      options={(field.options ?? []).map((o) => ({ value: o, label: field.optionLabels?.[o] ?? o }))} onchange={(next) => setValue(field, next)} />
   {:else if field.kind === "number"}
     <Input id={inputId} type="number" class="h-8 w-32 text-xs" data-testid={testid} min={field.min} max={field.max}
       value={typeof draft[short] === "number" ? String(draft[short]) : ""} oninput={(e) => numberValue(field, e.currentTarget.value)} />

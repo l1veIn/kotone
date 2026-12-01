@@ -111,7 +111,8 @@
   // - 请求换显示方式：聊天卡片请求 fullscreen 时在右侧栏打开完整页面，自己还是 inline；pip 先不支持（方案第 4 期映射到覆盖层）；
   // - `ui/message`（替玩家往聊天里发话）：先不给，回 isError（往聊天和她的上下文里放东西是大权力，ADR 039 D3）；
   // - `ui/update-model-context`：第一版不支持（ADR 066），回 JSON-RPC 错误、不存、不进她的上下文（宿主能力里也不声明它）；
-  // - inline：进入可视区才加载（长对话里不一下子起一堆 iframe），高度跟 App 报的走；
+  // - inline：进入可视区才加载（长对话里不一下子起一堆 iframe），高度跟 App 报的走；左侧栏底部的小页面（ADR 066 第 3 期，
+  //   `SidebarPluginApp`）也是 inline，只是很矮（`maxHeight`，宿主信息的 `containerDimensions.maxHeight` 写明），超出的截掉；
   // - **不在 iframe 里滚**（2026-11-27 rc.14 试玩：“卡片有最大高度，然后就出现了卡片内部一个滚动，小窗一个滚动，这种滚动
   //   嵌套非常不好，很卡而且吃性能”）：iframe 一直是 App 报的整个高度（`scrolling="no"`，里面没有可滚的），滚轮落在卡片上时
   //   滚的是外面（聊天页、小窗的列表；Chromium 把不能滚的 iframe 的滚轮交给外面）。外面这一块再按地方截：聊天页多高显示多高，
@@ -136,7 +137,7 @@
   import * as Dialog from "$lib/components/ui/dialog";
   import { Button } from "$lib/components/ui/button";
 
-  let { uri, pluginId = null, displayMode, data = null, params = {}, onOpenPage, onRequestFullscreen }: {
+  let { uri, pluginId = null, displayMode, data = null, params = {}, onOpenPage, onRequestFullscreen, minHeight, maxHeight, onPhase }: {
     /** `ui://kotone/<插件>/<页面>`；第三方插件的是它的服务器给的 `ui://` 地址。 */
     uri: string;
     /** 知道是哪个插件的页面时写上（第三方插件的插件页）：两个服务器给了同一个地址时后端不猜。 */
@@ -154,6 +155,12 @@
     onOpenPage?: (uri: string, params: Record<string, unknown>) => void;
     /** 聊天卡片里的 App 请求全屏：宿主在右侧栏打开完整页面。 */
     onRequestFullscreen?: () => void;
+    /** inline 的最矮（px，默认 INLINE_MIN）：侧栏底部的小页面更矮。 */
+    minHeight?: number;
+    /** inline 的最高（px）：侧栏底部的小页面（ADR 066 第 3 期）。写了就告诉 App（`containerDimensions.maxHeight`），超出的截掉、不给“展开”。 */
+    maxHeight?: number;
+    /** 加载到哪一步了（侧栏底部打不开时整块不显示）。 */
+    onPhase?: (phase: "waiting" | "loading" | "ready" | "failed") => void;
   } = $props();
 
   const inFloating = getContext<boolean | undefined>(FLOATING_PLUGIN_APP);
@@ -177,9 +184,9 @@
   let expanded = $state(false);
   const inline = $derived(displayMode === "inline");
   /** iframe 的高：App 要多高给多高（里面就没有可滚的）。 */
-  const natural = $derived(inline ? Math.max(INLINE_MIN, height) : Math.max(FULL_MIN, height));
+  const natural = $derived(inline ? Math.max(minHeight ?? INLINE_MIN, height) : Math.max(FULL_MIN, height));
   /** 外面这一块最高多高：小窗里到列表能放下的，聊天页里防呆上限（展开了不截），完整页面不截。 */
-  const cap = $derived(!inline ? Infinity : inFloating && floatingCap ? floatingCap.max : expanded ? Infinity : INLINE_CAP);
+  const cap = $derived(!inline ? Infinity : maxHeight ? maxHeight : inFloating && floatingCap ? floatingCap.max : expanded ? Infinity : INLINE_CAP);
   const shownHeight = $derived(Math.min(natural, cap));
   /** App 比能放下的高：底部渐隐，给“展开 / 在 Kotone 里看完整的”。 */
   const clipped = $derived(phase === "ready" && natural > cap + 1);
@@ -228,11 +235,13 @@
     });
   }
 
-  /** 容器尺寸：宽度固定，高度不限（App 要多高宿主给多高，宿主自己在外面截，App 不用在里面滚）。 */
+  /** 容器尺寸：宽度固定，高度不限（App 要多高宿主给多高，宿主自己在外面截，App 不用在里面滚）；侧栏底部写明最高多高。 */
   const dimensions = (): McpUiHostContext["containerDimensions"] => {
     const width = Math.round(container?.clientWidth ?? 0);
-    return width ? { width } : {};
+    const limit = inline && maxHeight ? { maxHeight } : {};
+    return (width ? { width, ...limit } : limit) as McpUiHostContext["containerDimensions"];
   };
+  $effect(() => onPhase?.(phase));
 
   /** 已经交给暂放处去关了（handOff）。 */
   let handedOff = false;
@@ -477,7 +486,7 @@
       <p class="m-0 px-1 py-6 text-center text-xs text-muted-foreground" data-testid="mcp-app-failed" title={error}>{m.chat_plugin_page_missing()}</p>
     {/if}
   </div>
-  {#if clipped}
+  {#if clipped && !maxHeight}
     <!-- 截了一截：底部渐隐（上面 mask），中间一个按钮 -->
     <Button size="sm" variant="secondary" class="absolute bottom-2 left-1/2 h-7 -translate-x-1/2 rounded-full px-3 text-xs shadow-sm"
       data-testid="mcp-app-more" onclick={more}>{inFloating && onRequestFullscreen ? m.chat_plugin_card_full() : m.chat_plugin_card_expand()}</Button>

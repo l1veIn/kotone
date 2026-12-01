@@ -125,6 +125,10 @@ fn apply_update(
             next.hotkeys.validate_custom()?;
             next.assistant.normalize_voices();
             next.ui.sidebar.normalize();
+            // 左侧栏底部给哪个插件（ADR 066 第 3 期）：存的是插件 id，太长的不是 id
+            if next.ui.sidebar_app.len() > 64 {
+                next.ui.sidebar_app.clear();
+            }
             next.assistant.validate()?;
             next.output.validate()?;
             // 新造成的热键冲突不让存（和别的热键、Esc、游戏配置的聊天键；已经冲突着、这次没动的不拦，ADR 040 D6）

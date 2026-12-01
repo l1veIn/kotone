@@ -50,7 +50,8 @@
   const groups = $derived.by((): Group[] => {
     const tools = remote ? (remote.toolList ?? []).map((t) => t.title?.trim() || t.name) : plugin.tools.map((t) => t.name);
     const pages = remote
-      ? remote.pages.map((p) => p.title?.trim() || p.uri)
+      // 侧栏底部的小页面（ADR 066 第 3 期）不算它的页面
+      ? remote.pages.filter((p) => p.uri !== remote.sidebar?.uri).map((p) => p.title?.trim() || p.uri)
       : manifest.pages.map((p) => p.title?.trim() || p.uri);
     const events = remote
       ? (remote.kotoneManifest?.manifest.events?.length ? remote.kotoneManifest.manifest.events : (remote.kotoneManifest?.legacyEvents ?? []))

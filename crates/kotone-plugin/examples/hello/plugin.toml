@@ -1,5 +1,6 @@
 #:schema ../../schema/plugin-manifest-0.2.schema.json
-# Kotone 插件桥的最小例子（ADR 065 第 4 期）。每样东西一个：工具、事件、状态、入口方法、页面和卡片、设置。
+# Kotone 插件桥的最小例子（ADR 065 第 4 期）。每样东西一个：工具、事件、状态、入口方法、页面和卡片、侧栏小页面、设置。
+# 给玩家看的字的英文在 messages/en.json（ADR 066“国际化”：清单里写的中文就是键）。
 manifest_version = 2
 kotone = ">=0.2"
 bridge_api = 1
@@ -61,6 +62,10 @@ title = "你好"
 uri = "ui://hello/cards/greeting"
 title = "招呼"
 description = "打完招呼以后出现：跟谁、第几次"
+
+# 侧栏底部的小页面（ADR 066 第 3 期）：Kotone 用很小的 inline 尺寸显示，同一时间只给一个插件
+[sidebar]
+uri = "ui://hello/mini"
 
 # 设置（ADR 066 第 2 期）：Kotone 照这些画表单。第 1 版有一个布尔 formal，第 2 版换成了选项 tone（升版本时 Kotone 先调
 # hello 的 migrate 再用它）

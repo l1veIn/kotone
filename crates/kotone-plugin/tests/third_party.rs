@@ -167,6 +167,73 @@ async fn a_0_2_plugin_from_mcp_json_gets_the_full_bridge() {
     rig.host.shutdown().await;
 }
 
+/// ADR 066 第 3 期、“国际化”：0.2 清单的 `[sidebar]` 交给界面（地址和回环代理里的那一段），侧栏小页面和别的页面一样
+/// 归这个插件、读得到；装进来的包里的 `messages/<BCP47>.json` 和清单默认语言也交给界面（界面按玩家的语言挑）。
+/// 没接桥以前（还不知道有清单）两样都没有。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sidebar_page_and_the_messages_reach_the_ui() {
+    let rig = rig();
+    let spec =
+        ServerSpec::parse(&json!({"command": example("hello_plugin").to_string_lossy()})).unwrap();
+    let server = Server::attach(&rig.host, "hello", Ok(spec), no_keys());
+    let before = server.describe();
+    assert_eq!(
+        before["sidebar"],
+        Value::Null,
+        "没连过：还不知道有侧栏小页面"
+    );
+    assert_eq!(before["i18n"], Value::Null);
+    // 装进来的包里的文字（这里直接放进包的文件夹；`plugin install` 整个文件夹拷进来）
+    let messages = server.dir().join("package").join("messages");
+    std::fs::create_dir_all(&messages).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/hello/messages/en.json"),
+        messages.join("en.json"),
+    )
+    .unwrap();
+    server.connect(false).await.unwrap();
+    until("换成完整走桥", || {
+        (server.kind() == Kind::Bridge).then_some(())
+    })
+    .await;
+    until("完整走桥的连上了", || {
+        (server.status() == Status::Connected).then_some(())
+    })
+    .await;
+    let card = server.describe();
+    assert_eq!(card["sidebar"]["uri"], hello::SIDEBAR, "{card:#}");
+    assert_eq!(
+        card["sidebar"]["slug"],
+        kotone_plugin::host::third_party::page_slug(hello::SIDEBAR)
+    );
+    assert!(server.owns_uri(hello::SIDEBAR));
+    assert_eq!(
+        server
+            .uri_for_slug(card["sidebar"]["slug"].as_str().unwrap())
+            .as_deref(),
+        Some(hello::SIDEBAR)
+    );
+    let page = server.read_app(hello::SIDEBAR).await.unwrap();
+    assert!(page.text.contains("ui/initialize"), "侧栏小页面是 MCP App");
+    // 文字：语言标签存成小写；没写默认语言
+    assert_eq!(card["i18n"]["default"], Value::Null);
+    assert_eq!(card["i18n"]["messages"]["en"]["你好"], "Hello");
+    let (default, loaded) = server.messages();
+    assert_eq!(default, None);
+    assert_eq!(
+        kotone_plugin::i18n::resolve(&loaded, default.as_deref(), "en", "招呼语"),
+        "Greeting word"
+    );
+    assert_eq!(
+        kotone_plugin::i18n::resolve(&loaded, default.as_deref(), "zh-CN", "招呼语"),
+        "招呼语"
+    );
+    // 读一次记着：给界面时不再读文件（下次连上才重读）
+    std::fs::remove_file(messages.join("en.json")).unwrap();
+    assert_eq!(server.describe()["i18n"]["messages"]["en"]["你好"], "Hello");
+    rig.host.shutdown().await;
+}
+
 /// 0.1 清单：工具照常能用，事件和观察项不加载，插件页提示升级；不给它桥（握手里没有 `experimental.kotone`）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_0_1_plugin_keeps_its_tools_and_is_told_to_upgrade() {

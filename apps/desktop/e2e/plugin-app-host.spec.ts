@@ -9,6 +9,7 @@ import { expect, test, type Frame, type Page } from "@playwright/test";
 //   a_page_calls_only_its_own_page_tools_and_counts_as_the_player）；
 // - 关掉前先发 ui/resource-teardown，App 收得到；换界面语言（整个窗口重新加载）前也尽力发一次；
 // - 第一版不支持的 ui/update-model-context 回错误；
+// - ui/open-link：打开系统浏览器前先在 Kotone 窗口里问玩家（ADR 066“页面拿到的宿主信息”；英雄联盟的 App 那一条在 mcp-app-links.spec.ts）；
 // - 两个服务器给了同一个 `ui://` 地址：卡片一路带着是哪个插件的，聊天里、右侧栏都打得开。
 // 卡片从哪来（插件自带自动化的 `card{summary, ui}`）是 ADR 067 的事；这里直接放一条带卡片的记录，只看宿主怎么显示。
 
@@ -226,6 +227,41 @@ test("ui/update-model-context is not supported in the first version: the page ge
   const reply = await rpc(app, 9101, "ui/update-model-context", { content: [{ type: "text", text: "hi" }] });
   expect(reply.result).toBeUndefined();
   expect(reply.error?.message ?? "").toContain("not supported");
+});
+
+test("ui/open-link from hello's page asks the player in Kotone first: nothing opens until they say open", async ({ page }) => {
+  // 预览里打开外部网址是 window.open：记下来，不真的开
+  await page.addInitScript(() => {
+    const opened: string[] = [];
+    (window as unknown as { __kotoneOpened: string[] }).__kotoneOpened = opened;
+    window.open = ((url?: string | URL) => {
+      opened.push(String(url));
+      return null;
+    }) as typeof window.open;
+  });
+  await openChat(page);
+  const opened = () => page.evaluate(() => (window as unknown as { __kotoneOpened: string[] }).__kotoneOpened);
+  const card = page.locator(`[data-testid="push-item"][data-key="${KEY}"] [data-testid="plugin-card"]`);
+  await card.scrollIntoViewIfNeeded();
+  await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  const app = await helloApp(page, "inline");
+  const link = "https://example.com/hello";
+  const cancelled = rpc(app, 9301, "ui/open-link", { url: link });
+  const dialog = page.getByTestId("mcp-app-link-dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId("mcp-app-link-url")).toHaveText(link);
+  await expect(dialog).toContainText("hello");
+  expect(await opened()).toEqual([]);
+  await dialog.getByTestId("mcp-app-link-cancel").click();
+  expect((await cancelled).result?.isError).toBe(true);
+  expect(await opened()).toEqual([]);
+  const accepted = rpc(app, 9302, "ui/open-link", { url: link });
+  await expect(dialog).toBeVisible();
+  await dialog.getByTestId("mcp-app-link-open").click();
+  expect((await accepted).result?.isError).toBeFalsy();
+  // 这个测试的 mockIPC 把 open_external 转给预览的 openExternal 时不带参数（只数打开了几次）；网址原样交出去由
+  // mcp-app-links.spec.ts 管（同一个 McpAppFrame）
+  expect(await opened()).toHaveLength(1);
 });
 
 test("switching the interface language sends ui/resource-teardown before the window reloads", async ({ page }) => {

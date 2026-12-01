@@ -1,0 +1,19 @@
+{
+  "你好": "Hello",
+  "插件桥的最小例子：打个招呼，发一件事、记一份状态；也会替你往一个假游戏的聊天里发话": "The smallest plugin bridge example: says hi, sends an event, keeps a state, and types into a fake game's chat for you",
+  "打个招呼": "Say hi",
+  "看看口令能不能用": "Check the token",
+  "打了个招呼": "Said hi",
+  "招呼": "Greeting",
+  "打完招呼以后出现：跟谁、第几次": "Shows up after a greeting: to whom, and how many so far",
+  "账号": "Account",
+  "演示用：口令存在 Windows 的安全存储里，表单里遮住": "For the demo: the token is kept in Windows' secure storage and hidden in the form",
+  "招呼语": "Greeting word",
+  "打招呼时说的开头，例如“你好”“嗨”；改了以后下一次招呼就用新的": "How a greeting starts, e.g. “你好” or “嗨”; the next greeting uses the new one",
+  "语气": "Tone",
+  "随意：句末用感叹号；正式：句末用句号": "随意 (casual) ends with an exclamation mark; 正式 (formal) ends with a full stop",
+  "口令": "Token",
+  "演示用的登录口令：存在 Windows 的安全存储里，不进设置文件和诊断包；填 wrong 存不上（保存前的测试不过）": "A demo sign-in token: kept in Windows' secure storage, never in the settings file or the diagnostics; “wrong” can't be saved (the check before saving fails)",
+  "随意": "Casual",
+  "正式": "Formal"
+}

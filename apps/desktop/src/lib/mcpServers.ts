@@ -168,6 +168,16 @@ export interface RemoteInfo {
   watches?: RemoteWatch[];
   /** 有观察项停下了：哪个、为什么（卡片上显示）。 */
   watchStopped?: { label: string; reason: string } | null;
+  /** 0.2 清单 `[sidebar]` 声明的侧栏小页面（ADR 066 第 3 期）：地址和回环代理里的那一段。 */
+  sidebar?: { uri: string; slug: string } | null;
+  /** 给玩家看的字（ADR 066“国际化”）：装进来的包里的 `messages/<BCP47>.json`（语言标签小写）和清单的默认语言。 */
+  i18n?: PluginMessages | null;
+}
+
+/** 一个插件的 `messages/*.json`（后端 `Server::messages`）。 */
+export interface PluginMessages {
+  default?: string | null;
+  messages: Record<string, Record<string, string>>;
 }
 
 export type RemotePluginInfo = PluginInfo & { remote: RemoteInfo };

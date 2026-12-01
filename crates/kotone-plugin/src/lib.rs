@@ -37,6 +37,7 @@ pub mod bridge;
 pub mod bundle;
 #[cfg(feature = "host")]
 pub mod host;
+pub mod i18n;
 pub mod json;
 pub mod json_schema;
 pub mod manifest;

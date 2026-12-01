@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>你好</title>
+<style>
+  :root { color-scheme: light dark; }
+  html, body { margin: 0; background: transparent; }
+  body {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 6px;
+    font: var(--font-text-xs-size, 12px)/1.4 var(--font-sans, system-ui, sans-serif);
+    color: var(--color-text-primary, CanvasText);
+  }
+  #text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  button {
+    flex: none;
+    padding: 2px 8px;
+    border: 1px solid var(--color-border-primary, ButtonBorder);
+    border-radius: var(--border-radius-full, 9999px);
+    background: var(--color-background-secondary, ButtonFace);
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<!--
+  hello 的侧栏小页面（ADR 066 第 3 期，清单 [sidebar]）：Kotone 在左侧栏底部用很小的 inline 尺寸显示它。和 greeting.html 一样照
+  MCP Apps（协议 2026-01-26）跟宿主说话，不用任何库、不连任何网址：
+  - 握手：ui/initialize 拿到宿主信息（主题、语言、显示尺寸、标准 CSS 变量），再发 ui/notifications/initialized；
+  - 宿主信息变了（host-context-changed，例如切了深色主题）：跟着换；关掉前宿主发 ui/resource-teardown：回一声；
+  - “打招呼”：调 hello.greet（tools/call：宿主只放行同一个插件、给页面的工具，记为玩家在页面上点的）。
+  按宿主给的语言（hostContext.locale）显示中文或英文。
+-->
+<span id="text"></span>
+<button id="hi" type="button"></button>
+<script>
+  (function () {
+    "use strict";
+    var root = document.documentElement;
+    var nextId = 1;
+    var waiting = {};
+    var context = {};
+    var changes = 0;
+    var WORDS = {
+      zh: { idle: "跟她打个招呼", button: "打招呼", count: function (n) { return "打了 " + n + " 次招呼"; }, failed: "没打成招呼" },
+      en: { idle: "Say hi to her", button: "Hi", count: function (n) { return n + (n === 1 ? " greeting" : " greetings"); }, failed: "Could not say hi" },
+    };
+    function words() {
+      return String(context.locale || "").toLowerCase().indexOf("en") === 0 ? WORDS.en : WORDS.zh;
+    }
+
+    function send(message) {
+      message.jsonrpc = "2.0";
+      window.parent.postMessage(message, "*");
+    }
+    function request(method, params) {
+      return new Promise(function (resolve, reject) {
+        var id = nextId++;
+        waiting[id] = { resolve: resolve, reject: reject };
+        send({ id: id, method: method, params: params || {} });
+      });
+    }
+    function notify(method, params) {
+      send({ method: method, params: params || {} });
+    }
+
+    function applyContext(patch) {
+      for (var key in patch) context[key] = patch[key];
+      if (context.theme) {
+        root.setAttribute("data-theme", context.theme);
+        root.style.colorScheme = context.theme;
+      }
+      if (context.displayMode) root.setAttribute("data-display", context.displayMode);
+      if (context.locale) root.lang = context.locale;
+      var box = context.containerDimensions || {};
+      if (typeof box.maxHeight === "number") root.setAttribute("data-max-height", String(box.maxHeight));
+      var variables = context.styles && context.styles.variables;
+      if (variables) {
+        for (var name in variables) {
+          if (typeof variables[name] === "string") root.style.setProperty(name, variables[name]);
+        }
+      }
+      var text = document.getElementById("text");
+      if (!root.hasAttribute("data-greeted")) text.textContent = words().idle;
+      document.getElementById("hi").textContent = words().button;
+    }
+
+    function reportSize() {
+      notify("ui/notifications/size-changed", {
+        width: Math.ceil(root.scrollWidth),
+        height: Math.ceil(document.body.getBoundingClientRect().height),
+      });
+    }
+
+    window.addEventListener("message", function (event) {
+      if (event.source !== window.parent) return;
+      var message = event.data;
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.method === undefined && message.id !== undefined) {
+        var pending = waiting[message.id];
+        if (!pending) return;
+        delete waiting[message.id];
+        if (message.error) pending.reject(new Error(message.error.message || "error"));
+        else pending.resolve(message.result);
+        return;
+      }
+      switch (message.method) {
+        case "ui/notifications/host-context-changed":
+          changes += 1;
+          root.setAttribute("data-context-changes", String(changes));
+          applyContext(message.params || {});
+          break;
+        case "ui/resource-teardown":
+        case "ping":
+          send({ id: message.id, result: {} });
+          break;
+        case "ui/notifications/tool-input":
+        case "ui/notifications/tool-result":
+          break;
+        default:
+          if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "not supported" } });
+      }
+    });
+
+    document.getElementById("hi").addEventListener("click", function () {
+      var text = document.getElementById("text");
+      request("tools/call", { name: "hello.greet", arguments: { name: "你" } })
+        .then(function (result) {
+          var data = (result && result.structuredContent) || {};
+          root.setAttribute("data-greeted", "");
+          text.textContent = result && result.isError ? words().failed
+            : typeof data.count === "number" ? words().count(data.count) : words().idle;
+        })
+        .catch(function () { text.textContent = words().failed; });
+    });
+
+    if (typeof ResizeObserver === "function") new ResizeObserver(reportSize).observe(document.body);
+
+    request("ui/initialize", {
+      appInfo: { name: "hello", version: "0.1.0" },
+      appCapabilities: { availableDisplayModes: ["inline"] },
+      protocolVersion: "2026-01-26",
+    }).then(function (result) {
+      applyContext((result && result.hostContext) || {});
+      notify("ui/notifications/initialized");
+      reportSize();
+    });
+  })();
+</script>
+</body>
+</html>

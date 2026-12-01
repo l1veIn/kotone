@@ -11,6 +11,9 @@
 //! - 页面 `ui://hello/main` 和卡片 `ui://hello/cards/greeting`：同一份 MCP App 的 HTML（`app/greeting.html`），插件页里是
 //!   整页（fullscreen），聊天里是卡片（inline），悬浮窗和游戏里只显示卡片的摘要（ADR 066）。它照 MCP Apps 跟宿主握手、
 //!   跟着宿主的主题变、页面上的“再打个招呼”调 `hello.greet`（页面调工具，宿主记为玩家）；
+//! - 侧栏小页面 `ui://hello/mini`（`app/mini.html`，ADR 066 第 3 期）：Kotone 左侧栏底部很小的一条，点“打招呼”调
+//!   `hello.greet`（同样记为玩家在页面上点的）；
+//! - 给玩家看的字的英文在 `messages/en.json`（ADR 066“国际化”：清单里写的中文就是键）；
 //! - `hello.quit`：演示用，插件自己退出，Kotone 当它崩了、按退避重启。
 //!
 //! 同一份代码两种跑法：`hello.exe`（`src/main.rs`，第三方那样独立进程、经标准输入输出）和编进 Kotone（宿主给内存里的一对
@@ -33,6 +36,10 @@ pub const CARD: &str = "ui://hello/cards/greeting";
 pub const PAGE: &str = "ui://hello/main";
 /// 页面和卡片的 HTML。
 pub const APP_HTML: &str = include_str!("../app/greeting.html");
+/// 侧栏底部的小页面的地址（清单 `[sidebar]`，ADR 066 第 3 期）。
+pub const SIDEBAR: &str = "ui://hello/mini";
+/// 侧栏小页面的 HTML。
+pub const MINI_HTML: &str = include_str!("../app/mini.html");
 
 /// 现在的招呼语和语气（读不到设置时用清单里的默认值）。
 async fn greeting(ctx: &Context) -> (String, String) {
@@ -207,6 +214,7 @@ pub fn server() -> PluginServer {
         .tool("hello.quit", quit)
         .app(PAGE, APP_HTML)
         .app(CARD, APP_HTML)
+        .app(SIDEBAR, MINI_HTML)
         .on_settings_changed(settings_changed)
         .on_migrate(migrate)
         .on_stop(|bridge, reason| async move {

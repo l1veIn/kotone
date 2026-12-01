@@ -46,7 +46,7 @@ async fn greet_emits_an_event_and_writes_state() {
     host.close().await;
 }
 
-/// 卡片资源读得到（MCP App 的 HTML）；清单也在 `kotone://manifest`。
+/// 卡片和侧栏小页面的资源读得到（MCP App 的 HTML）；清单也在 `kotone://manifest`。
 #[tokio::test]
 async fn the_card_and_the_manifest_are_readable() {
     let host = host().await;
@@ -54,9 +54,18 @@ async fn the_card_and_the_manifest_are_readable() {
     assert_eq!(card.mime_type.as_deref(), Some("text/html;profile=mcp-app"));
     assert!(card.text.contains("ui/notifications/tool-result"));
     assert!(!card.text.contains("http"), "卡片不连任何网址");
+    // 侧栏小页面（清单 `[sidebar]`，ADR 066 第 3 期）
+    let mini = host.read_resource(hello::SIDEBAR).await.unwrap();
+    assert_eq!(mini.mime_type.as_deref(), Some("text/html;profile=mcp-app"));
+    assert!(mini.text.contains("ui/initialize") && mini.text.contains("hello.greet"));
+    assert!(!mini.text.contains("http"), "侧栏小页面不连任何网址");
     let manifest = host.read_resource("kotone://manifest").await.unwrap();
     let parsed = kotone_plugin::Manifest::from_json(&manifest.text).unwrap();
     assert_eq!(parsed.id, "hello");
+    assert_eq!(
+        parsed.sidebar.map(|s| s.uri).as_deref(),
+        Some(hello::SIDEBAR)
+    );
     assert!(host.read_resource("ui://hello/nope").await.is_err());
     host.close().await;
 }

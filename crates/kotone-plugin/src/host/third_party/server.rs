@@ -212,6 +212,9 @@ struct State {
     /// 这次运行里已经试过下载的地址。
     icon_tried: Option<String>,
     plan: Plan,
+    /// 装进来的包里的 `messages/<BCP47>.json`（ADR 066“国际化”）：接桥时读进来，每次连上（列出工具、清单）时重读一次，
+    /// 包换了也跟着变；给界面时不再读文件（[`Server::messages`]）。不接桥的是空的。
+    messages: crate::i18n::Messages,
     /// 在宿主里登记上了（没登记上的原因在 `config_error`）。
     registered: bool,
     /// 宿主里那一份登记的编号（拿掉时只拿掉自己那一份）。
@@ -309,6 +312,7 @@ impl Server {
                 icon: None,
                 icon_tried: None,
                 plan: Plan::tools_only(id, "none", None, None),
+                messages: crate::i18n::Messages::new(),
                 registered: false,
                 serial: None,
                 detached: false,
@@ -319,6 +323,7 @@ impl Server {
         });
         let plan = server.plan();
         server.lock().plan = plan.clone();
+        server.reload_messages(&plan);
         if server.spec.is_ok() {
             server.register(&plan);
         }
@@ -660,6 +665,8 @@ impl Server {
     async fn switch_if_needed(self: &Arc<Self>) -> bool {
         let _switching = self.switching.lock().await;
         let plan = self.plan();
+        // 连上了（刚列出工具和清单）：包里的文字重读一次（包可能换过）
+        self.reload_messages(&plan);
         {
             let mut state = self.lock();
             // 已经拆掉了（删了、配置变了换一个）：不再换登记，免得把拆掉的又登记回去
@@ -969,8 +976,47 @@ impl Server {
                     pages.push((page.uri.clone(), short_text(&page.title, 40)));
                 }
             }
+            // 侧栏底部的小页面（ADR 066 第 3 期）：也是它给的页面（归属、读资源照别的页面）
+            if let Some(sidebar) = &state.plan.manifest.sidebar {
+                if !pages.iter().any(|(u, _)| *u == sidebar.uri) {
+                    pages.push((
+                        sidebar.uri.clone(),
+                        short_text(&state.plan.manifest.name, 40),
+                    ));
+                }
+            }
         }
         pages
+    }
+
+    /// 清单 `[sidebar]` 声明的侧栏小页面（只有接桥的 0.2 清单有；ADR 066 第 3 期）。
+    pub fn sidebar_uri(&self) -> Option<String> {
+        let state = self.lock();
+        if state.plan.kind != Kind::Bridge {
+            return None;
+        }
+        state.plan.manifest.sidebar.as_ref().map(|s| s.uri.clone())
+    }
+
+    /// 给玩家看的字（ADR 066“国际化”）：装进来的包里的 `messages/<BCP47>.json` 和清单的默认语言。界面按玩家的语言挑
+    /// （`crate::i18n::resolve`）。只有接桥的 0.2 清单有；没有包、没有文件时是空的。读的是记着的那份（[`Self::reload_messages`]）。
+    pub fn messages(&self) -> (Option<String>, crate::i18n::Messages) {
+        let state = self.lock();
+        if state.plan.kind != Kind::Bridge {
+            return (None, crate::i18n::Messages::new());
+        }
+        let default = state.plan.manifest.i18n.as_ref().map(|i| i.default.clone());
+        (default, state.messages.clone())
+    }
+
+    /// 读包里的文字记下来（登记时、每次连上时）：照这份 `plan` 接桥才读，不接桥的清空。
+    fn reload_messages(&self, plan: &Plan) {
+        let messages = if plan.kind == Kind::Bridge {
+            crate::i18n::load(&self.dir.join(crate::host::package::PACKAGE_DIR))
+        } else {
+            crate::i18n::Messages::new()
+        };
+        self.lock().messages = messages;
     }
 
     /// 这个 `ui://` 地址是不是这个服务器给的（归属按“哪个服务器给的”记，不按地址的写法）。
@@ -1082,6 +1128,12 @@ impl Server {
             .map(|(uri, title)| json!({"uri": uri, "title": title, "slug": page_slug(&uri)}))
             .collect();
         let tool_count = self.tool_list().len();
+        let sidebar = self
+            .sidebar_uri()
+            .map(|uri| json!({"uri": uri, "slug": page_slug(&uri)}));
+        let (default, messages) = self.messages();
+        let i18n = (default.is_some() || !messages.is_empty())
+            .then(|| json!({"default": default, "messages": messages}));
         let state = self.lock();
         let server = state.known.server.as_ref().map(|about| {
             let local = state.icon.as_ref().map(|(_, data)| json!({"src": data}));
@@ -1119,6 +1171,8 @@ impl Server {
             "skippedTools": skipped,
             "kind": state.plan.kind,
             "needsUpgrade": state.plan.kind == Kind::Legacy,
+            "sidebar": sidebar,
+            "i18n": i18n,
         })
     }
 

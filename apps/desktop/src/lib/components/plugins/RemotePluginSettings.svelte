@@ -3,6 +3,7 @@
   // 的值，存进 Windows 的安全存储，不进 mcp.json）、信任（它说只读的工具要不要先问）、事件（观察项，ADR 047 D5，
   // `RemotePluginEvents`）、Kotone 清单（插件标准 0.1：从哪来，
   // 给作者看的小字：不认识的字段、清单的问题、标准比这一版新）、删掉。
+  // 清单里有 `[sidebar]` 的（ADR 066 第 3 期）：“左侧栏底部”一节，说现在放的是谁，能放就给“放到左侧栏底部”（同一时间一个插件）。
   // 风险不在这里摆（ADR 043：一个插件一个弹窗）：顶栏的“风险和许可”里是“它是别人写的程序”和它清单里的 `risk`。
   import { Trash2 } from "@lucide/svelte";
   import * as Dialog from "$lib/components/ui/dialog";
@@ -14,7 +15,9 @@
   import { reconnectServer, remoteOf, removeServer, setServerKey, trustServer, type ManifestNote } from "$lib/mcpServers";
   import type { PluginPageProps } from "$lib/pluginUi";
   import { openTarget } from "$lib/stores/navigation";
-  import { errText, toast } from "$lib/stores/ui";
+  import { errText, settingsStore, toast } from "$lib/stores/ui";
+  import { pluginEnabled, pluginsStore } from "$lib/plugins";
+  import { chooseSidebarApp, sidebarCandidates, sidebarHolder } from "$lib/sidebarApp";
   import { m } from "$lib/paraglide/messages.js";
 
   let { plugin }: PluginPageProps = $props();
@@ -26,6 +29,9 @@
   const kotone = $derived(remote?.kotoneManifest ?? null);
   /** 有清单，或者有要给作者看的（给了但读不出来、本地文件坏了）：才有“Kotone 清单”这一节。 */
   const showManifest = $derived(!!kotone && (kotone.source !== "none" || kotone.unknown.length > 0 || kotone.problems.length > 0));
+  /** 左侧栏底部（ADR 066 第 3 期）：现在放的是谁、它能不能放。 */
+  const sidebarNow = $derived(remote?.sidebar ? sidebarHolder($pluginsStore, $settingsStore) : null);
+  const sidebarOk = $derived(!!remote?.sidebar && sidebarCandidates($pluginsStore, $settingsStore).some((c) => c.plugin.manifest.id === id));
 
   const sourceText = (source: string, standard: string) =>
     ({
@@ -109,6 +115,24 @@
       <Button size="sm" class="h-7 text-xs" disabled={busy || !remote?.config} data-testid="remote-plugin-trust-button" onclick={() => void run(() => trustServer(id, true))}>{m.system_mcp_trust_button()}</Button>
     {/if}
   </section>
+
+  {#if remote?.sidebar}
+    {@const here = sidebarNow?.plugin.manifest.id === id}
+    <section class="space-y-2" data-testid="remote-plugin-sidebar" data-here={here}>
+      <h2 class="m-0 text-sm font-semibold text-foreground">{m.system_plugin_sidebar_title()}</h2>
+      <p class="m-0 text-xs leading-relaxed text-muted-foreground" data-testid="remote-plugin-sidebar-note">
+        {here ? m.system_plugin_sidebar_here()
+          : !sidebarOk && remote.status === "failed" && remote.trusted && pluginEnabled($settingsStore, plugin.manifest) ? m.system_plugin_sidebar_offline()
+          : !sidebarOk ? m.system_plugin_sidebar_blocked()
+          : sidebarNow ? m.system_plugin_sidebar_other({ name: sidebarNow.plugin.manifest.name })
+          : m.system_plugin_sidebar_free()}
+      </p>
+      {#if sidebarOk && !here}
+        <Button size="sm" variant="outline" class="h-7 text-xs" disabled={busy} data-testid="remote-plugin-sidebar-choose"
+          onclick={() => void run(async () => { await chooseSidebarApp(id); toast(true, m.system_plugin_sidebar_chosen()); })}>{m.system_plugin_sidebar_choose()}</Button>
+      {/if}
+    </section>
+  {/if}
 
   {#if plugin.manifest.sources.length}
     <!-- 0.2 清单的数据开关（ADR 065 第 5 期审查）：和内置插件同一套，风险说明在“风险和许可”里 -->

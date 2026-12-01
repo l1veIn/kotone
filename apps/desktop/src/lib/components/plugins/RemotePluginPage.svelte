@@ -21,7 +21,8 @@
   const id = $derived(plugin.manifest.id);
   const missingKeys = $derived((remote?.keys ?? []).filter((k) => !k.filled).map((k) => k.name));
   let pageUri = $state<string | null>(null);
-  const pages = $derived(remote?.pages ?? []);
+  // 侧栏底部的小页面（ADR 066 第 3 期）不当整页放进这里的切换
+  const pages = $derived((remote?.pages ?? []).filter((p) => p.uri !== remote?.sidebar?.uri));
   const shown = $derived(pages.find((p) => p.uri === pageUri)?.uri ?? pages[0]?.uri ?? null);
   let reconnecting = $state(false);
 

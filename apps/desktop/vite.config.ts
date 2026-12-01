@@ -17,7 +17,7 @@ const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), 
  * `/<十六进制密钥>/sandbox|app|assets/<插件>/…`（端口不同 = 源不同，主窗口的 CSP `frame-src http://127.0.0.1:*` 也照样管着）。
  * 预览的前端从 `/__kotone/app-proxy` 问到它的地址（src/lib/ipc/pluginsMock.ts）。沙盒代理页就是桌面端那一个
  * （app_sandbox.html）；App 是 plugins/<插件>/app/dist/index.html（先 `pnpm build:apps`，test:e2e 会先跑）；插件桥的例子 `hello`
- * （预览里当作第三方插件，ADR 066）的页面和卡片是同一份 crates/kotone-plugin/examples/hello/app/greeting.html；
+ * （预览里当作第三方插件，ADR 066）的页面和卡片是同一份 crates/kotone-plugin/examples/hello/app/greeting.html，侧栏小页面是 mini.html；
  * 素材一律回一个 1×1 的透明 PNG（预览不上网）。
  */
 function mcpAppsDevServer(): Plugin {
@@ -25,8 +25,11 @@ function mcpAppsDevServer(): Plugin {
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
   /** App 的 HTML（资源的内容）：dist 加上页面标记，和 plugins/lol/src/app.rs 一样。没打包时 null。 */
   const appHtml = (plugin: string, page: string): string | null => {
-    if (plugin === "hello" && /^[a-z0-9-]+$/.test(page)) {
-      return readFileSync(fileURLToPath(new URL("../../crates/kotone-plugin/examples/hello/app/greeting.html", import.meta.url)), "utf8");
+    // `hello-twin` 之类：测试里另一个给了同样页面的第三方插件
+    if (/^hello(-[a-z0-9]+)?$/.test(plugin) && /^[a-z0-9-]+$/.test(page)) {
+      // 侧栏小页面（ADR 066 第 3 期）：预览里它的那一段叫 mini（mcpServersMock 的 `slug`）
+      const file = page === "mini" ? "mini.html" : "greeting.html";
+      return readFileSync(fileURLToPath(new URL(`../../crates/kotone-plugin/examples/hello/app/${file}`, import.meta.url)), "utf8");
     }
     const dist = fileURLToPath(new URL(`../../plugins/${plugin}/app/dist/index.html`, import.meta.url));
     if (!/^[a-z0-9-]+$/.test(plugin) || !/^[a-z0-9-]+$/.test(page) || !existsSync(dist)) return null;

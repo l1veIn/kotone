@@ -323,6 +323,10 @@ pub struct UiConfig {
     /// 左侧栏页面的顺序和隐藏（ADR 034 第六节）。空 = 默认。新字段，旧版本会忽略。
     #[serde(default)]
     pub sidebar: SidebarConfig,
+    /// 左侧栏底部的固定位置给哪个插件的小页面（ADR 066 第 3 期，插件清单 `[sidebar]`）：玩家在插件的设置里选的插件 id。
+    /// 空（默认）、或选的插件没开 / 没有小页面 = 给先开的那个。新字段，旧版本会忽略。
+    #[serde(default)]
+    pub sidebar_app: String,
     /// 聊天页“准备好了吗”里点过“就用这个键”（ADR 054 第 4 条：呼叫键还是默认的时候，玩家说了就用它，这一行才算 ✓）。
     /// 新字段，旧配置没有 = 没点过。
     #[serde(default)]
