@@ -27,6 +27,8 @@ mod voice;
 mod when_free;
 
 #[cfg(test)]
+mod stop_acceptance;
+#[cfg(test)]
 mod test_util;
 
 use browser_tools::*;

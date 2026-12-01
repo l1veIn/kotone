@@ -74,7 +74,8 @@ pub fn send(app: &AppHandle, outgoing: Outgoing) -> Result<Value, String> {
         return Ok(json!({"status": "answered"}));
     }
     // 语音说“停下”：和停止热键、托盘「停下」一样停下一切正在碰玩家的事（ADR 062 的七件：排着的话、输入锁、
-    // 全部自动化、这一轮、子会话、正在发的游戏聊天），不当成插话排队。
+    // 全部自动化、这一轮和子会话、插件方法、外部 Agent 正在进行的调用、正在发的游戏聊天；玩家自己开的同传、音乐不停），
+    // 不当成插话排队。
     if voice
         && is_stop_command(&text, &name)
         && crate::foundation::stop::stop_everything(app, "语音“停下”")

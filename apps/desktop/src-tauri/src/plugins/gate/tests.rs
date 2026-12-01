@@ -445,3 +445,43 @@ fn the_stop_hook_spares_a_plugin_with_something_the_player_started() {
     assert_eq!(crate::plugins::plugins::stop_all_in(&plugins, &marks), 2);
     assert_eq!(music.stopped.load(Ordering::SeqCst), 1, "标记去掉了：照停");
 }
+
+/// ADR 062 第 5 件：正在执行的入口回调（例如 `game_voice.say` 的方法）“停下”时取消——回调的 future 被丢掉、调用方拿到
+/// “停下了”；做完的不受影响；取消以后新来的照常。
+#[tokio::test]
+async fn stopping_cancels_entry_callbacks_in_flight() {
+    let calls = Arc::new(EntryCalls::default());
+    let dropped = Arc::new(AtomicBool::new(false));
+    struct Flag(Arc<AtomicBool>);
+    impl Drop for Flag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let running = {
+        let (calls, dropped) = (calls.clone(), dropped.clone());
+        tokio::spawn(async move {
+            calls
+                .run(async move {
+                    let _flag = Flag(dropped);
+                    std::future::pending::<Result<(), String>>().await
+                })
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        calls.run(async { Ok::<_, String>(7) }).await,
+        Ok(7),
+        "做完的照常"
+    );
+    assert_eq!(calls.cancel_all(), 1);
+    assert_eq!(running.await.unwrap(), Err(ENTRY_STOPPED.to_string()));
+    assert!(dropped.load(Ordering::SeqCst), "回调的 future 被丢掉了");
+    assert_eq!(calls.cancel_all(), 0, "做完的、取消的都从名单里拿掉了");
+    assert_eq!(
+        calls.run(async { Ok::<_, String>(8) }).await,
+        Ok(8),
+        "之后照常"
+    );
+}

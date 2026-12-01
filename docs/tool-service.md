@@ -126,6 +126,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | OCR | `OCR_BACKEND_NOT_FOUND` `OCR_BACKEND_NOT_READY`（`details.reason`：`not-installed` / `invalid` / `runtime-unavailable` / `not-configured` / `credentials-missing` / `credentials-error`）`OCR_LANGUAGE_UNSUPPORTED` `OCR_OPTION_UNSUPPORTED` `OCR_FAILED`（本地推理失败）`OCR_REMOTE_ERROR`†（远端 HTTP 错误或 HTTP 200 内的 `error` 对象；`details.httpStatus/errorType`）`OCR_TRANSPORT_ERROR`*（连接/读取失败）`OCR_RESPONSE_INVALID` `OCR_RESULT_NOT_FOUND` `OCR_RESULT_EXPIRED` |
 | 聊天跟踪 | `CHAT_TRACK_SESSION_NOT_FOUND`（`details.reason`：`unknown` / `expired`）`CHAT_TRACK_GENERATION_MISMATCH` `CHAT_TRACK_OUT_OF_ORDER` `CHAT_TRACK_SOURCE_CHANGED` `CHAT_TRACK_CURSOR_INVALID` `CHAT_TRACK_CURSOR_STALE` `CHAT_TRACK_CURSOR_EXPIRED` |
 | 权限 | `PERMISSION_DENIED`（ADR 059 第 2 期：外部 Agent 的调用没被允许；`details.why`：`rule` 权限表不让做 / `denied` 玩家拒绝了 / `no-answer` 玩家 60 秒没回答 / `player-only` 碰了只有玩家能改的设置。怎么处理见第 4 节“权限”） |
+| 停下 | `STOPPED_BY_PLAYER`（ADR 062 第 3 期：玩家按了“停下”——停止热键、托盘「停下」、说“停下”。外部 Agent 正在进行的调用（在等玩家确认的、排队等名额的、正在执行的）全部马上这样结束，做到一半的不补做；同时总线上发一条 `kotone.stopped`。`event.read` 的长轮询不算在内。不要自己重试，等用户再让你做） |
 | 事件 / 用户请求 / 宿主 | `EVENT_CURSOR_INVALID` `EVENT_CURSOR_STALE`（实例重启或事件已被淘汰）`EVENT_CURSOR_EXPIRED` `AGENT_REQUEST_NOT_FOUND` `AGENT_REQUEST_EXPIRED` `AGENT_REQUEST_CLAIMED`（`details.claimedBy`）`HOST_ACTION_FAILED`（桌面端执行失败，或本实例没有桌面宿主） `RESOURCE_NOT_FOUND`（`GET /v1/resources/read`：没有这个资源，或插件 / 数据开关关着） |
 | 客户端发现 | `SERVICE_NOT_RUNNING` `DESCRIPTOR_INSECURE` `DESCRIPTOR_INVALID` `STALE_DESCRIPTOR` `SERVICE_UNREACHABLE`* `INSTANCE_MISMATCH` `TRANSPORT_ERROR`* `RESPONSE_INVALID` |
 
@@ -593,6 +594,7 @@ Agent 从“打开 exe”开始就能驱动 Kotone，并能收到用户通过 Ko
 | `model.download.progress` / `.finished` / `.failed` | `models.download` 的进度（至多每秒一次）与结果 | `id`、`downloadedBytes/totalBytes`；结果含 `durationMs`，失败含 `cancelled`、`message` |
 | `wake.model.progress` | `wake.model.download` 的进度（至多每秒一次） | `downloadedBytes`、`totalBytes` |
 | `automation.finished` | 一条执行（程序或提醒）进入终态：完成、失败、取消、错过 | 执行记录（见“自动化”，省略程序源码） |
+| `kotone.stopped` | 玩家让 Kotone 停下了（停止热键、托盘「停下」、说“停下”，ADR 062）：说话队列清空、输入锁收回、自动化 / 她 / 后台的事停下，外部 Agent 正在进行的调用同时以 `STOPPED_BY_PLAYER` 结束；玩家自己开的（同传在听、音乐在放）不停。不能触发自动化。玩家每按一次“停下”都发，没停到东西也发（`externalCalls` 为 0） | `reason`（从哪停的）、`externalCalls`（停掉了外部 Agent 正在进行的几个调用） |
 | `automation.saved` / `automation.deleted` | 保存（新建或覆盖）/ 删除一个自动化 | `id`（保存时另有 `name`） |
 | `companion.check.finished` / `.failed` | `companion.check` 的结果 | `check{connectionId,baseUrl,model,passed,checkedAtMs,message}` 或 `message` |
 | `speech.model.download.finished` / `.failed` | `speech.model.download` 的结果 | `status` 或 `cancelled`、`message`、`durationMs` |

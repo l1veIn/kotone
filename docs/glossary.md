@@ -102,7 +102,7 @@
 | --- | --- | --- |
 | 呼叫 / Call | `assistant_call`、`call_hotkey()`、`HK_ASSISTANT`、`call.rs` | 叫她听你说。触发：呼叫键、唤醒词、聊天页的呼叫按钮、快捷指令。默认呼叫键 `Ctrl+Backquote`（`DEFAULT_CALL_HOTKEY`）；新装的方式是自动（`CallMode::Auto`） |
 | 语音输入 / Voice input | `plugins/voice-input`、`Orchestrator`、`hotkey.key` | 说话，原话打进游戏聊天框，不经过她。默认键 `CapsLock`、按住说话。现在是一个插件，自己管输入条、文字处理、频道；锚点要把它改成一条插件自带的自动化 |
-| 停下 / Stop | `kotone_core::stop`、`stop::stop_everything`、`automationStopHotkey` | 停掉一切正在碰玩家的事（ADR 062 的七件，照顺序）：说话队列清空、输入锁收回、自动化（运行中的全停，等待中绑了游戏窗口的取消，等待中的提醒留着）、她这一轮和后台的事、正在发的游戏聊天。标了“玩家开的”（`player_started`：玩家刚在插件页面上点了、或她处理玩家亲口的话时开的，宿主核对；同传 `agent.start` 带 `playerStarted`、音乐 `Host::mark_player_started`）的不停 |
+| 停下 / Stop | `kotone_core::stop`、`stop::stop_everything`、`automationStopHotkey` | 停掉一切正在碰玩家的事（ADR 062 的七件，照顺序）：说话队列清空、输入锁收回、自动化（运行中的全停，等待中绑了游戏窗口的取消，等待中的提醒留着）、她这一轮和后台的事、正在发的游戏聊天。标了“玩家开的”（`player_started`：玩家刚在插件页面上点了、或她处理玩家亲口的话时开的，宿主核对；同传 `agent.start` 带 `playerStarted`、音乐 `Host::mark_player_started`）的不停。外部 Agent 正在进行的调用返回 `STOPPED_BY_PLAYER`，总线发 `kotone.stopped`；正在执行的插件入口回调取消、插件的 `stop` 钩子调一遍（ADR 062 第 3 期） |
 | 加载 / 卸下 / Load / Unload | `hearing::load` / `hearing::unload`（工具 `hearing.load` / `hearing.unload`）、`runtimeToggleHotkey`、`ui.autoStart` | 只和本地语音识别有关：把本地识别模型加载进内存 / 释放。托盘写“加载 / 卸下本地识别”；设置页的按钮、热键名这一期照旧写“启动 / 停止本地语音识别”（ADR 056 第 1 期） |
 | 听 / Hearing | `kotone_stt::hearing::Hearing`、`HearingStatus`、`LocalModelPhase`、`foundation/hearing/` | 地基的“听”（ADR 056）：麦克风、识别引擎注册表、识别会话。`ready` = 现在能听（在线识别有 Key / 本地模型加载了），呼叫、唤醒、追问、同传都只问它；`LocalModelPhase`（unloaded → loading → loaded → unloading）只描述本地模型，不管热键（热键一直登记着，没就绪时要听的键照常传给游戏、按了提示）。`HearingStatus.asrLocal` 区分本地 / 在线。以前叫“运行时”（`RuntimePhase`） |
 | 识别会话 / Session | `Orchestrator`、`OrchestratorState`、`SttSession` | 一次采音、识别、处理和交付。取消后的迟到结果不能再交付 |

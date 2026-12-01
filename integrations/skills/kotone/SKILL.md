@@ -26,6 +26,10 @@ When the answer is no, the tool returns `PERMISSION_DENIED` (`details.why`):
 
 You still follow the confirmation guidance in this skill: say what you are about to do before you do something with an effect, so the card is not a surprise.
 
+## When the user says stop
+
+When the user presses Kotone's stop hotkey, picks 停下 in the tray, or says “停下”, every call of yours that is still going (waiting for a confirmation card, queued, or running) ends at once with `STOPPED_BY_PLAYER`, and the event `kotone.stopped` is published (`event.read` long-polls are not cut; they receive it). Half-done work is not finished for you. Do not retry on your own — stop what you were doing and wait until the user asks again. Things the user started themselves (music playing, the interpreter listening) keep going.
+
 ## Lifecycle
 
 ```sh

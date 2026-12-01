@@ -200,8 +200,12 @@ pub struct ToolService {
     online_lane: Arc<Semaphore>,
     ocr_results: OcrResults,
     tracker: Tracker,
-    /// 在途调用的取消令牌（关闭时全部取消）。
-    inflight: Mutex<HashMap<u64, OcrCancel>>,
+    /// 在途调用的取消令牌（关闭时全部取消）和是不是外部 Agent 调的（“停下”只取消这些，ADR 062 第 3 期）。
+    inflight: Mutex<HashMap<u64, (OcrCancel, bool)>>,
+    /// “停下”（ADR 062 第 6 件）：每停一次加一，外部 Agent 正在进行的调用看到变了就以 `STOPPED_BY_PLAYER` 结束。
+    stops: tokio::sync::watch::Sender<u64>,
+    /// 外部 Agent 正在进行的调用有几个（停下时报给日志）。
+    external_running: std::sync::atomic::AtomicUsize,
     next_call: std::sync::atomic::AtomicU64,
     /// 最近一次就绪检查（后端 ID → 是否就绪）；capabilities 只读这个快照，不在异步线程上做校验。
     ocr_ready: Mutex<HashMap<String, bool>>,
@@ -238,6 +242,14 @@ fn timeout_error(tool: &str, timeout_ms: u64, stage: &str) -> ToolError {
 
 fn closed_error() -> ToolError {
     ToolError::new(ErrorCode::ServiceClosed, "工具服务正在关闭或已关闭")
+}
+
+/// 玩家按了“停下”（ADR 062 第 3 期）：外部 Agent 正在进行的调用一律这样结束。
+fn stopped_error() -> ToolError {
+    ToolError::new(
+        ErrorCode::StoppedByPlayer,
+        "玩家让 Kotone 停下了：这次调用停了，做到一半的不补做；不要自己重试，等用户再让你做",
+    )
 }
 
 fn invalid_args(message: impl Into<String>) -> ToolError {
@@ -687,6 +699,8 @@ impl ToolService {
             ocr_results,
             tracker,
             inflight: Mutex::new(HashMap::new()),
+            stops: tokio::sync::watch::channel(0).0,
+            external_running: std::sync::atomic::AtomicUsize::new(0),
             next_call: std::sync::atomic::AtomicU64::new(1),
             ocr_ready: Mutex::new(HashMap::new()),
             host: deps.host,
@@ -764,11 +778,40 @@ impl ToolService {
         self.ocr_results.close();
         self.tracker.close();
         // 取消在途推理/在线请求；它们的结果在提交闸门被拒绝
-        let cancels: Vec<OcrCancel> = self.inflight.lock().unwrap().values().cloned().collect();
+        let cancels: Vec<OcrCancel> = self
+            .inflight
+            .lock()
+            .unwrap()
+            .values()
+            .map(|(cancel, _)| cancel.clone())
+            .collect();
         for cancel in cancels {
             cancel.cancel();
         }
         self.closing.send_replace(true);
+    }
+
+    /// “停下”的第 6 件（ADR 062 第 3 期）：外部 Agent 正在进行的工具调用全部马上以 `STOPPED_BY_PLAYER` 结束（在等玩家确认的、
+    /// 排队等名额的、正在执行的都算；`event.read` 的长轮询不算——它不碰玩家，`kotone.stopped` 就是从它读到的），正在执行的
+    /// 一并通知停下（做到一半的由地基的另几件停：说话队列、输入锁）。之后新来的调用照常（停下期间碰玩家的事有地基的门挡着）。
+    /// 返回停了几个。
+    pub fn stop_external_calls(&self) -> usize {
+        let running = self
+            .external_running
+            .load(std::sync::atomic::Ordering::SeqCst);
+        self.stops.send_modify(|n| *n += 1);
+        let cancels: Vec<OcrCancel> = self
+            .inflight
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|(_, external)| *external)
+            .map(|(cancel, _)| cancel.clone())
+            .collect();
+        for cancel in cancels {
+            cancel.cancel();
+        }
+        running
     }
 
     /// 刷新 OCR 后端就绪快照（可能做文件哈希与凭据读取；只在阻塞线程调用）。
@@ -1170,6 +1213,46 @@ impl ToolService {
     /// 执行一次工具调用并返回信封（从不 panic 到调用方），`caller` 是谁调的：进程里的她、后台的事、热键、自动化的 `tool()`
     /// 各报自己（宿主照它分清是她还是外部 Agent，ADR 059 第 1 期的前置）；没有默认调用方。
     pub async fn call_as(self: &Arc<Self>, request: ToolCallRequest, caller: Caller) -> Envelope {
+        // 外部 Agent 的调用（读事件的长轮询除外）：玩家按了“停下”就马上以 STOPPED_BY_PLAYER 结束（ADR 062 第 6 件）
+        if matches!(caller, Caller::ExternalAgent { .. })
+            && request.tool != catalog::TOOL_EVENT_READ
+        {
+            return self.call_stoppable(request, caller).await;
+        }
+        self.call_renamed(request, caller).await
+    }
+
+    /// 外部 Agent 的一次调用，“停下”时马上结束（[`Self::stop_external_calls`]）。
+    async fn call_stoppable(
+        self: &Arc<Self>,
+        mut request: ToolCallRequest,
+        caller: Caller,
+    ) -> Envelope {
+        let started = Instant::now();
+        let request_id = request
+            .request_id
+            .get_or_insert_with(|| new_id("req"))
+            .clone();
+        let tool = request.tool.clone();
+        let mut stops = self.stops.subscribe();
+        stops.borrow_and_update();
+        struct Running<'a>(&'a std::sync::atomic::AtomicUsize);
+        impl Drop for Running<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        self.external_running
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _running = Running(&self.external_running);
+        tokio::select! {
+            biased;
+            _ = stops.changed() => self.envelope_failure(request_id, Some(tool), stopped_error(), started),
+            envelope = self.call_renamed(request, caller) => envelope,
+        }
+    }
+
+    async fn call_renamed(self: &Arc<Self>, request: ToolCallRequest, caller: Caller) -> Envelope {
         // 外部调用方还认的旧名字（ADR 061 第 4 期审查后：`companion.read_chat` → `game_chat.read`）：解析到新名字，结果里带一句
         // 已经改名（`deprecated`），没成时原因后面也带上
         let Some(new) = kotone_core::upgrade::deprecated_external(&request.tool) else {
@@ -1320,10 +1403,11 @@ impl ToolService {
         let call_id = self
             .next_call
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let external = matches!(caller, Caller::ExternalAgent { .. });
         self.inflight
             .lock()
             .unwrap()
-            .insert(call_id, cancel.clone());
+            .insert(call_id, (cancel.clone(), external));
         // 关闭可能恰好发生在登记之前：登记后再核对一次
         if self.store.is_closed() {
             cancel.cancel();

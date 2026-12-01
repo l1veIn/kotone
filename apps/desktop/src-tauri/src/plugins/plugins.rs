@@ -698,9 +698,34 @@ pub fn settings_changed(app: &AppHandle) {
 }
 
 /// 玩家让她停下：每个插件停掉正在替她做的事（例如游戏语音里还没说完的话）。标着“玩家开的”的插件（音乐在放）不调它的
-/// `stop` 钩子（ADR 062 第 2 期；插件桥做好以后按件取消，第 3 期）。
+/// `stop` 钩子（ADR 062 第 2 期；插件桥做好以后按件取消）。
 pub fn stop_all() {
     stop_all_in(registry(), gate::player_started());
+}
+
+/// “停下”的第 5 件（ADR 062 第 3 期）：插件方法跟着停——正在执行的入口回调全部取消（[`gate::entry_calls`]），插件的 `stop`
+/// 钩子都调一遍（标着“玩家开的”的不调，[`stop_all`]）。返回取消了几个入口回调。
+///
+/// 这是插件桥（ADR 065）要接的地方，现在只有内置插件：
+/// - 取消入口回调：内置插件的入口回调是进程里的 future，取消就是丢掉它（这一次调用的范围随之失效，`synthesize` 再调被拒）；
+///   桥做好以后，桥给插件进程发 MCP 的取消通知（`notifications/cancelled`，带那次请求的 id），由 [`gate::EntryCalls`]
+///   登记的同一份名单驱动。
+/// - `stop` 钩子：内置插件是 `Plugin::stop`（现在只有游戏语音实现了：掐掉还没念完的话）；桥做好以后对每个接了桥的插件调
+///   它在桥上声明的 stop 钩子，第三方插件（`remote_plugins`）现在没有这个钩子，留给 065。
+pub fn stop_plugin_methods() -> usize {
+    stop_plugin_methods_in(gate::entry_calls(), registry(), gate::player_started())
+}
+
+/// [`stop_plugin_methods`]：`entry_calls` 里正在执行的入口回调全部取消，`plugins` 里没标着“玩家开的”的调一遍 `stop` 钩子。
+/// 返回取消了几个入口回调。
+pub(crate) fn stop_plugin_methods_in(
+    entry_calls: &gate::EntryCalls,
+    plugins: &[Arc<dyn Plugin>],
+    marks: &kotone_core::stop::PlayerStarted,
+) -> usize {
+    let cancelled = entry_calls.cancel_all();
+    stop_all_in(plugins, marks);
+    cancelled
 }
 
 /// [`stop_all`]：`plugins` 里没标着“玩家开的”的，调一遍 `stop` 钩子。返回调了几个。
@@ -838,9 +863,14 @@ pub async fn call_in_turn(
     // 这一次调用的范围：调用结束（返回或被取消）`_end` 放掉，交出去的 Host 就拿不到这一次的放行了
     let (scope, _end) = gate::CallScope::open(&manifest.id, tool, &caller);
     let scope = scope.players_turn(&caller, players_words);
-    plugin
-        .call(host_for(app, &plugin, &caller, scope), tool, arguments)
-        .await
+    let entry = gate::entry_of(&manifest.id, tool).is_some();
+    let call = plugin.call(host_for(app, &plugin, &caller, scope), tool, arguments);
+    if entry {
+        // 入口回调（例如 game_voice.say 的方法 voice_chat.say）：“停下”能取消它（ADR 062 第 5 件）
+        gate::entry_calls().run(call).await
+    } else {
+        call.await
+    }
 }
 
 /// `ui.open`（ADR 038 D5）：检查页面地址，再让界面打开它。不把 Kotone 窗口拉到前面（玩家可能在游戏里）。

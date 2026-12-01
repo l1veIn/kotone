@@ -2,18 +2,30 @@
 
 use super::*;
 
+/// 停下她（停止按钮、通话里“退下”、操作游戏时按 Esc）：正在 `game.act` 的那一批、插件替她做的事、她这一轮一起停。
 pub fn stop(app: &AppHandle) -> Result<bool, String> {
     crate::foundation::computer::stop_all(app, "手动停止");
     crate::plugins::plugins::stop_all();
+    stop_turn(app)
+}
+
+/// 只停她这一轮（“停下”的第 4 件，ADR 062：正在 `game.act` 的那一批第 2 件已经停了，插件的 `stop` 钩子第 5 件调）。
+/// 返回她是不是正在这一轮里。
+pub fn stop_turn(app: &AppHandle) -> Result<bool, String> {
     let rt = runtime(app)?;
-    let inner = rt.inner.lock().unwrap();
+    let stopped = stop_turn_in(&rt.inner.lock().unwrap());
+    Ok(stopped)
+}
+
+/// 停掉正在跑的这一轮（取消、清掉插话）。
+pub(super) fn stop_turn_in(inner: &Inner) -> bool {
     match &inner.running {
         Some(running) => {
             running.cancel.cancel();
             running.inbox.clear();
-            Ok(true)
+            true
         }
-        None => Ok(false),
+        None => false,
     }
 }
 

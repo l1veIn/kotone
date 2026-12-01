@@ -1,5 +1,9 @@
 //! 「停下」（ADR 062）的桌面那一半：七件事和先后在 `kotone_core::stop`，这里把每一件接到真的东西上。
 //!
+//! 七件事：说话队列清空（和覆盖层的临时内容）、输入锁收回、自动化全停、她这一轮和后台的事、插件方法（入口回调取消、`stop`
+//! 钩子）、外部 Agent（正在进行的调用以 `STOPPED_BY_PLAYER` 结束、总线发 `kotone.stopped`）、正在发的游戏聊天；玩家自己开的
+//! （音乐在放、同传在听）不停。
+//!
 //! 三个入口都走这里：停止热键（`automationStopHotkey`）、托盘「停下」、说“停下”。Esc 不是“停下”：它只停正在 `game.act`
 //! 的那一批（地基·电脑操作 `foundation/computer` 自己拦，ADR 060）。
 //!
@@ -62,6 +66,10 @@ pub(crate) trait AppSide {
     fn stop_scheduled(&self) -> usize;
     fn background(&self) -> usize;
     fn companion_turn(&self) -> bool;
+    /// 第 5 件：插件方法（取消正在执行的入口回调、调插件的 `stop` 钩子）。返回取消了几个入口回调。
+    fn plugin_methods(&self) -> usize;
+    /// 第 6 件：外部 Agent 正在进行的工具调用全部以 `STOPPED_BY_PLAYER` 结束，往总线发 `kotone.stopped`。返回停了几个调用。
+    fn external_agents(&self, reason: &str) -> usize;
     fn game_chat(&self) -> usize;
 }
 
@@ -90,15 +98,18 @@ pub(crate) struct Wiring<'a> {
 }
 
 impl<'a> Wiring<'a> {
-    /// 测试（别的块里的）：新的说话队列、输入锁、运行中的程序，要 `AppHandle` 的那几样用 `app`。
+    /// 测试（别的块里的）：给定的说话队列、输入锁、运行中的程序，要 `AppHandle` 的那几样用 `app`。
     #[cfg(test)]
-    pub(crate) fn for_test(app: &'a dyn AppSide) -> Self {
+    pub(crate) fn for_test(
+        app: &'a dyn AppSide,
+        speech: Arc<SpeechRuntime>,
+        lock: Arc<InputLock>,
+        programs: Arc<Programs>,
+    ) -> Self {
         Self {
-            speech: Some(SpeechRuntime::new(
-                kotone_core::output::SpeechQueueConfig::default(),
-            )),
-            lock: InputLock::new(),
-            programs: Some(Arc::default()),
+            speech: Some(speech),
+            lock,
+            programs: Some(programs),
             app,
             reason: "停下热键",
             settle_wait: Duration::from_secs(1),
@@ -163,6 +174,16 @@ impl Stoppers for Wiring<'_> {
         self.app.companion_turn()
     }
 
+    /// 第 5 件：插件方法（正在执行的入口回调取消、`stop` 钩子；插件桥 ADR 065 接上以后经桥发取消通知）。
+    fn plugin_methods(&self) -> usize {
+        self.app.plugin_methods()
+    }
+
+    /// 第 6 件：外部 Agent 正在进行的调用全部以 `STOPPED_BY_PLAYER` 结束，往总线发 `kotone.stopped`。
+    fn external_agents(&self) -> usize {
+        self.app.external_agents(self.reason)
+    }
+
     /// 第 7 件：她、外部 Agent、热键（一键喊话）正在往游戏聊天里发的几行停在下一行之前（ADR 041 第 3 期）。自动化 `chat()`
     /// 用的是程序自己的取消，第 3 件已经停了它。
     fn game_chat(&self) -> usize {
@@ -188,6 +209,18 @@ impl Stoppers for Wiring<'_> {
         put(&self.doors.input, None);
         put(&self.doors.launches, None);
     }
+}
+
+/// 第 6 件（ADR 062）：外部 Agent 正在进行的调用全部以 `STOPPED_BY_PLAYER` 结束（工具服务没开时没有），再往总线发
+/// `kotone.stopped`（外部 Agent 订阅得到；事件目录登记了、不能触发自动化）。照 ADR 原文无条件发：没停到东西也发。返回停了
+/// 几个调用。
+pub(crate) fn stop_external(service: Option<&kotone_tools::ToolService>, reason: &str) -> usize {
+    let stopped = service.map_or(0, kotone_tools::ToolService::stop_external_calls);
+    super::bus::publish_kotone(
+        "kotone.stopped",
+        serde_json::json!({"reason": reason, "externalCalls": stopped}),
+    );
+    stopped
 }
 
 /// 桌面上要 `AppHandle` 的那几样。
@@ -218,9 +251,20 @@ impl AppSide for Desktop<'_> {
         agent::stop_all_children(self.app, self.reason)
     }
 
-    /// 插件的 `stop` 钩子现在还由这里顺带调，标着“玩家开的”的插件（音乐在放）不调（062 第 2 期；第 3 期挪到第 5 件）。
+    /// 只停她这一轮：正在 `game.act` 的那一批第 2 件停过了，插件的 `stop` 钩子在第 5 件（ADR 062 第 3 期从这里挪过去）。
     fn companion_turn(&self) -> bool {
-        agent::stop(self.app).unwrap_or(false)
+        agent::stop_turn(self.app).unwrap_or(false)
+    }
+
+    fn plugin_methods(&self) -> usize {
+        crate::plugins::plugins::stop_plugin_methods()
+    }
+
+    fn external_agents(&self, reason: &str) -> usize {
+        stop_external(
+            crate::exits::tool_service::service(self.app).as_deref(),
+            reason,
+        )
     }
 
     fn game_chat(&self) -> usize {

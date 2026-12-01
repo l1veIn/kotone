@@ -205,6 +205,10 @@ pub enum ErrorCode {
     /// 权限表不让做、玩家拒绝了、玩家没回答（60 秒），或者碰了只有玩家能改的设置。`details.why` 分别是
     /// `rule` / `denied` / `no-answer` / `player-only`。不要换个工具或参数重试同一件事，先问用户。
     PermissionDenied,
+    // ---- 停下（ADR 062 第 3 期） ----
+    /// 玩家按了“停下”（停止热键、托盘、说“停下”）：这次调用停了，做到一半的不补做。外部 Agent 不要自己重试，等用户再让它做；
+    /// 总线上同时发一条 `kotone.stopped`。
+    StoppedByPlayer,
     // ---- MCP App 资源 ----
     ResourceNotFound,
     // ---- 客户端发现 / 连接 ----
@@ -275,6 +279,7 @@ impl ErrorCode {
             Self::AgentRequestClaimed => "AGENT_REQUEST_CLAIMED",
             Self::HostActionFailed => "HOST_ACTION_FAILED",
             Self::PermissionDenied => "PERMISSION_DENIED",
+            Self::StoppedByPlayer => "STOPPED_BY_PLAYER",
             Self::ResourceNotFound => "RESOURCE_NOT_FOUND",
             Self::ServiceNotRunning => "SERVICE_NOT_RUNNING",
             Self::DescriptorInsecure => "DESCRIPTOR_INSECURE",
@@ -361,6 +366,7 @@ impl ErrorCode {
         Self::AgentRequestClaimed,
         Self::HostActionFailed,
         Self::PermissionDenied,
+        Self::StoppedByPlayer,
         Self::ResourceNotFound,
         Self::ServiceNotRunning,
         Self::DescriptorInsecure,

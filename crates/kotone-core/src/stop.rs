@@ -18,7 +18,9 @@
 //! 记录），和伙伴（前台的主会话）处理玩家亲口的话的那一轮。插件自己的后台、后台的事、自动化、外部 Agent、热键都标不上，
 //! 第三方插件不能自己声明。
 //!
-//! 插件方法（第 5 件）、外部 Agent（第 6 件）第 3 期接上，这里先留好接口（默认什么都不停）。
+//! 第 5 件（插件方法）现在只有内置插件：取消正在执行的入口回调、调 `stop` 钩子；插件桥（ADR 065）做好以后桥经同一个口子给
+//! 插件进程发 MCP 的取消通知、调它声明的 stop 钩子。第 6 件（外部 Agent）：正在进行的工具调用以 `STOPPED_BY_PLAYER` 结束，
+//! 总线发 `kotone.stopped`。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -37,9 +39,9 @@ pub enum Step {
     Automations,
     /// 4. 伙伴：后台的事停下（第 2 期起标了“玩家开的”不停），这一轮停下。
     Companion,
-    /// 5. 插件方法：正在执行的入口回调取消（桥给插件发 MCP 的取消通知）、插件的 `stop` 钩子都调一遍（ADR 065；第 3 期）。
+    /// 5. 插件方法：正在执行的入口回调取消（桥给插件发 MCP 的取消通知）、插件的 `stop` 钩子都调一遍（ADR 065 接上桥以后经桥发）。
     PluginMethods,
-    /// 6. 外部 Agent：正在进行的工具调用返回 `STOPPED_BY_PLAYER`，总线发 `kotone.stopped`（第 3 期）。
+    /// 6. 外部 Agent：正在进行的工具调用返回 `STOPPED_BY_PLAYER`，总线发 `kotone.stopped`。
     ExternalAgents,
     /// 7. 游戏聊天正在发的全停（自动化 `chat()` 用的是程序自己的取消，第 3 件已经停了它）。
     GameChat,
@@ -72,11 +74,11 @@ pub trait Stoppers {
     fn background(&self) -> usize;
     /// 第 4 件：停伙伴这一轮。返回她是不是正在这一轮里。
     fn companion_turn(&self) -> bool;
-    /// 第 5 件：插件方法（ADR 065 的桥做好以后接上）。返回停了几个。
+    /// 第 5 件：插件方法（取消正在执行的入口回调、调 `stop` 钩子；宿主不给时什么都不停）。返回取消了几个入口回调。
     fn plugin_methods(&self) -> usize {
         0
     }
-    /// 第 6 件：外部 Agent 正在进行的工具调用（第 3 期接上）。返回停了几个。
+    /// 第 6 件：外部 Agent 正在进行的工具调用（宿主没有工具服务时什么都不停）。返回停了几个。
     fn external_agents(&self) -> usize {
         0
     }
@@ -344,7 +346,7 @@ mod tests {
         }
     }
 
-    /// 先关门，七件事照 ADR 的顺序做，一件不漏（第 5、6 件这一期只留接口，默认什么都不停），然后开说话的门，最后等收尾。
+    /// 先关门，七件事照 ADR 的顺序做，一件不漏（第 5、6 件宿主不给时默认什么都不停），然后开说话的门，最后等收尾。
     #[test]
     fn the_seven_things_are_stopped_in_order() {
         let recorder = Recorder::default();

@@ -43,6 +43,20 @@ impl Live {
             released: released.clone(),
         }
     }
+
+    /// 测试：这段程序 `chat()` 发到游戏聊天的那一次请求（取消是程序自己的，ADR 062 第 7 件）。
+    #[cfg(test)]
+    pub(crate) fn chat_request_for_test(
+        &self,
+        text: &str,
+    ) -> kotone_core::output::game_chat::ChatRequest {
+        super::program::chat_request(
+            text,
+            None,
+            kotone_core::catalog::Caller::automation("喊话", kotone_core::catalog::Author::Player),
+            &self.cancel,
+        )
+    }
 }
 
 #[derive(Default)]

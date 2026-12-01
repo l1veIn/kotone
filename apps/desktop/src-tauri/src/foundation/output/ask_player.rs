@@ -230,18 +230,34 @@ pub async fn ask(
             }
         });
     }
+    let answer = wait_for_answer(rx, ask.timeout, stopped).await;
+    guard.answer = answer.clone();
+    answer
+}
+
+/// 等玩家回答，最多 `timeout`（超时 None）；`stopped()` 变真（问的那段程序被停下了，ADR 062）就不等了，也是 None。
+async fn wait_for_answer(
+    rx: oneshot::Receiver<String>,
+    timeout: Duration,
+    stopped: impl Fn() -> bool,
+) -> Option<String> {
     let stop = async {
         while !stopped() {
             tokio::time::sleep(CANCEL_POLL).await;
         }
     };
-    let answer = tokio::select! {
+    tokio::select! {
         biased;
         _ = stop => None,
-        answer = tokio::time::timeout(ask.timeout, rx) => answer.ok().and_then(Result::ok),
-    };
-    guard.answer = answer.clone();
-    answer
+        answer = tokio::time::timeout(timeout, rx) => answer.ok().and_then(Result::ok),
+    }
+}
+
+/// 测试（别的块里的，ADR 062 的“停下”验收）：一个在等的 `ask_player`，`stopped()` 变真就结束（返回 None）。
+#[cfg(test)]
+pub(crate) async fn waiting_for_test(stopped: impl Fn() -> bool) -> Option<String> {
+    let (_tx, rx) = oneshot::channel();
+    wait_for_answer(rx, Duration::from_secs(30), stopped).await
 }
 
 /// 玩家在卡片上点了一个选项。不是这张卡片的选项、卡片已经收起（超时了）返回 false。

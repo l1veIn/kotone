@@ -386,6 +386,16 @@ const KOTONE: &[(&str, &str, Fields)] = &[
             ("durationMs", "这一句多长"),
         ],
     ),
+    // 停下（ADR 062 第 6 件）：玩家让 Kotone 停下了，外部 Agent 订阅得到（它正在进行的调用同时以 STOPPED_BY_PLAYER 结束）；
+    // 和别的 Kotone 自己发的一样不能触发自动化
+    (
+        "kotone.stopped",
+        "玩家让 Kotone 停下了（停止热键、托盘「停下」、说“停下”）",
+        &[
+            ("reason", "从哪停的"),
+            ("externalCalls", "停掉了外部 Agent 正在进行的几个调用"),
+        ],
+    ),
     // 本地诊断（ADR 057 第 3 期）：流程日志订阅它、只记元数据；不给外部 Agent（[`NOT_EXTERNAL`]）
     (
         "kotone.process",

@@ -99,6 +99,109 @@ fn denied(envelope: &Envelope) -> (String, String) {
     (why, error.message)
 }
 
+/// ADR 062 第 3 期（第 6 件）：玩家按了“停下”——外部 Agent 正在等玩家确认的、正在执行的调用都马上以 `STOPPED_BY_PLAYER`
+/// 结束（不可重试）；读事件的长轮询不停，读得到 `kotone.stopped`；停下以后新来的调用照常。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stopping_ends_external_calls_and_they_read_kotone_stopped() {
+    // 只有一个执行名额：停下以后它要马上收回来，新调用才拿得到
+    let h = H::new(ServiceLimits {
+        max_concurrent_calls: 1,
+        ..ServiceLimits::default()
+    })
+    .await;
+    let service = h.running.service().clone();
+    let claude = Arc::new(h.connection("Claude Code").0);
+    let wait_for = |what: &'static str, done: &dyn Fn() -> bool| {
+        let started = std::time::Instant::now();
+        while !done() {
+            assert!(started.elapsed() < Duration::from_secs(5), "等不到{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // 读事件：先拿到游标，再挂一个长轮询
+    let first = call(&claude, "event.read", json!({"from": "latest"})).await;
+    let cursor = first.result.unwrap()["cursor"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let reading = {
+        let client = claude.clone();
+        let cursor = cursor.clone();
+        tokio::spawn(async move {
+            call(
+                &client,
+                "event.read",
+                json!({"cursor": cursor, "waitMs": 4_000}),
+            )
+            .await
+        })
+    };
+    // 一次在等玩家确认（game.act）
+    h.host.set_player(FakePlayer::NeverAnswers);
+    let asking = {
+        let client = claude.clone();
+        tokio::spawn(async move { call(&client, "game.act", act_args()).await })
+    };
+    wait_for("确认卡片", &|| h.host.asks().len() == 1);
+    // 一次正在执行（只读的 models.list 不问，宿主要 0.8 秒做完，做完才记一笔）
+    h.host.set_delay(Duration::from_millis(800));
+    let running = {
+        let client = claude.clone();
+        tokio::spawn(async move { call(&client, "models.list", json!({})).await })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let started = std::time::Instant::now();
+    assert_eq!(
+        service.stop_external_calls(),
+        2,
+        "在等确认的一次 + 在执行的一次"
+    );
+    // 地基发 kotone.stopped（桌面端由“停下”的第 6 件发）
+    assert!(service
+        .publish_event(
+            "kotone.stopped",
+            json!({"reason": "停下热键", "externalCalls": 2})
+        )
+        .is_some());
+    for task in [asking, running] {
+        let envelope = task.await.unwrap();
+        assert!(!envelope.ok, "{envelope:?}");
+        let error = envelope.error.unwrap();
+        assert_eq!(error.code, "STOPPED_BY_PLAYER");
+        assert!(!error.retryable);
+        assert!(error.message.contains("停下"), "{}", error.message);
+    }
+    assert!(started.elapsed() < Duration::from_secs(3), "不等宿主做完");
+    assert_eq!(h.invoked("game.act"), 0, "在等确认的那次没交给宿主");
+    // 长轮询没被停，读到了 kotone.stopped
+    let read = reading.await.unwrap();
+    assert!(read.ok, "{read:?}");
+    let events = read.result.unwrap()["events"].clone();
+    let stopped = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["type"] == "kotone.stopped")
+        .unwrap_or_else(|| panic!("没读到 kotone.stopped：{events}"))
+        .clone();
+    assert_eq!(stopped["data"]["reason"], "停下热键");
+    assert_eq!(stopped["data"]["externalCalls"], 2);
+    // 宿主那一次真的取消了：过了它本该做完的时候也没做完（假宿主做完才记一笔）
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    assert_eq!(h.invoked("models.list"), 0, "宿主那一次被取消了");
+    // 执行名额收回了：停下以后新来的调用照常，马上拿到唯一的名额
+    h.host.set_delay(Duration::ZERO);
+    let again = std::time::Instant::now();
+    assert!(call(&claude, "models.list", json!({})).await.ok);
+    assert!(
+        again.elapsed() < Duration::from_millis(500),
+        "执行名额已经收回"
+    );
+    assert_eq!(h.invoked("models.list"), 1);
+    assert_eq!(service.stop_external_calls(), 0, "没在进行的");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn game_act_asks_first_and_a_refusal_is_permission_denied() {
     let h = H::new(ServiceLimits::default()).await;

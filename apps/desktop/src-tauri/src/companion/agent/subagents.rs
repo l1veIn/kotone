@@ -924,7 +924,7 @@ pub fn stop_all_children(app: &AppHandle, reason: &str) -> usize {
 
 /// [`stop_all_children`]：`listening` 看名下有没有监听，`stop_whole` 整件停掉一件（`agent.stop` 那一套）。调 `stop_whole`
 /// 时不拿着 `inner` 的锁。
-fn stop_children_in(
+pub(super) fn stop_children_in(
     inner: &Mutex<Inner>,
     listening: impl Fn(&str) -> bool,
     stop_whole: impl Fn(&StopTarget) -> bool,
@@ -965,8 +965,8 @@ enum Halt {
 
 /// 停下要停的一件后台的事。
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct StopTarget {
-    id: String,
+pub(super) struct StopTarget {
+    pub(super) id: String,
     main: String,
     name: String,
     halt: Halt,
@@ -989,7 +989,7 @@ fn halt_turn(child: &mut Child) -> bool {
 
 /// 停掉一件后台的事时把它拿掉：“玩家开的”标记一起去掉（`agent.stop`——玩家在同传页面点“停止”、跟她说“别听了”——照样停得掉，
 /// 以后同名的新一件重新算）。
-fn take_child(inner: &mut Inner, id: &str) -> Option<Child> {
+pub(super) fn take_child(inner: &mut Inner, id: &str) -> Option<Child> {
     inner.player_started.remove(id);
     inner.children.remove(id)
 }
@@ -1238,144 +1238,6 @@ mod tests {
         // 玩家在同传页面点“停止”、跟她说“别听了”：她 agent.stop，照样拿掉，标记一起去掉
         assert!(take_child(&mut inner, "c-tongchuan").is_some());
         assert!(!inner.player_started.contains("c-tongchuan"));
-    }
-
-    /// ADR 062 第 2 期验收：走完整个停下（`kotone_core::stop::stop` 经桌面的接线）——同传还在听（它正在翻的这一句停了，
-    /// 监听、标记都在）、音乐还在放（标记在，`stop` 钩子没调）；没标的照停：在做的后台的事、名下有监听的后台的事整件停掉
-    /// （监听一起关），游戏语音的 `stop` 钩子照调。
-    #[test]
-    fn the_whole_stop_leaves_what_the_player_started() {
-        use std::collections::HashSet;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        use kotone_core::stop::{PlayerStarted, StartedBy};
-        use kotone_plugin_api::{BoxFuture, Host, Manifest, Plugin, ToolResult, ToolSpec};
-
-        use crate::foundation::stop::{AppSide, Wiring};
-
-        struct Stoppable {
-            manifest: Manifest,
-            stopped: AtomicUsize,
-        }
-        impl Plugin for Stoppable {
-            fn manifest(&self) -> &Manifest {
-                &self.manifest
-            }
-            fn tools(&self) -> Vec<ToolSpec> {
-                Vec::new()
-            }
-            fn call<'a>(
-                &'a self,
-                _: Arc<dyn Host>,
-                _: &'a str,
-                _: &'a Value,
-            ) -> BoxFuture<'a, Result<ToolResult, String>> {
-                Box::pin(async { Err("没有工具".to_string()) })
-            }
-            fn stop(&self) {
-                self.stopped.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-        let plugin = |id: &str| {
-            let mut manifest = crate::plugins::plugins::registry()
-                .iter()
-                .find(|p| p.manifest().id == "music")
-                .unwrap()
-                .manifest()
-                .clone();
-            manifest.id = id.to_string();
-            Arc::new(Stoppable {
-                manifest,
-                stopped: AtomicUsize::new(0),
-            })
-        };
-
-        /// 要 AppHandle 的那几样：后台的事用真的停法（[`stop_children_in`]），整件停掉就拿掉、关掉它的监听；她这一轮停下时
-        /// 调插件的 `stop` 钩子（[`crate::plugins::plugins::stop_all_in`]）。
-        struct App {
-            inner: Mutex<Inner>,
-            listening: Mutex<HashSet<String>>,
-            plugins: Vec<Arc<dyn Plugin>>,
-            marks: PlayerStarted,
-        }
-        impl AppSide for App {
-            fn silence(&self) {}
-            fn clear_transient(&self) {}
-            fn stop_acting(&self) -> bool {
-                false
-            }
-            fn stop_scheduled(&self) -> usize {
-                0
-            }
-            fn background(&self) -> usize {
-                stop_children_in(
-                    &self.inner,
-                    |id| self.listening.lock().unwrap().contains(id),
-                    |target| {
-                        take_child(&mut self.inner.lock().unwrap(), &target.id);
-                        self.listening.lock().unwrap().remove(&target.id);
-                        true
-                    },
-                    "停下热键",
-                )
-            }
-            fn companion_turn(&self) -> bool {
-                crate::plugins::plugins::stop_all_in(&self.plugins, &self.marks);
-                false
-            }
-            fn game_chat(&self) -> usize {
-                0
-            }
-        }
-
-        let (music, voice) = (plugin("music"), plugin("game-voice"));
-        let app = App {
-            inner: Mutex::new(Inner::default()),
-            listening: Mutex::new(HashSet::from(["c-tongchuan".into(), "c-ears".into()])),
-            plugins: vec![music.clone(), voice.clone()],
-            marks: PlayerStarted::default(),
-        };
-        {
-            let mut inner = app.inner.lock().unwrap();
-            // 同传：玩家开的，在听，这会儿正在翻一句
-            inner
-                .children
-                .insert("c-tongchuan".into(), child("tongchuan", Some(false)));
-            inner.player_started.insert("c-tongchuan".into());
-            // 没标的：在做的、只在听的
-            inner
-                .children
-                .insert("c-research".into(), child("research", Some(false)));
-            inner.children.insert("c-ears".into(), child("ears", None));
-        }
-        // 音乐：玩家点了放
-        app.marks
-            .mark("music", "playing", StartedBy::PageClick)
-            .unwrap();
-        let translating = app.inner.lock().unwrap().children["c-tongchuan"]
-            .running
-            .as_ref()
-            .unwrap()
-            .cancel
-            .clone();
-
-        let stopped = kotone_core::stop::stop(&Wiring::for_test(&app));
-
-        assert_eq!(stopped.background, 3, "同传那一轮 + 两件没标的");
-        let inner = app.inner.lock().unwrap();
-        // 同传：还在、还在听、标记还在，正在翻的这一句停了
-        assert!(inner.children.contains_key("c-tongchuan"));
-        assert!(app.listening.lock().unwrap().contains("c-tongchuan"));
-        assert!(inner.player_started.contains("c-tongchuan"));
-        assert!(translating.is_cancelled());
-        // 没标的：整件停掉，监听关了
-        assert!(!inner.children.contains_key("c-research"));
-        assert!(!inner.children.contains_key("c-ears"));
-        assert!(!app.listening.lock().unwrap().contains("c-ears"));
-        // 音乐：标记还在，stop 钩子没调；游戏语音照调
-        assert!(app.marks.any("music"));
-        assert_eq!(music.stopped.load(Ordering::SeqCst), 0);
-        assert_eq!(voice.stopped.load(Ordering::SeqCst), 1);
     }
 
     /// 加载时三个慢的英雄联盟 / OP.GG 调用转到了后台：不占名额，`agent.start` 照样派得出去；

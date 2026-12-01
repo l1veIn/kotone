@@ -86,6 +86,15 @@ impl AppSide for FakeApp {
         ));
         true
     }
+    fn plugin_methods(&self) -> usize {
+        self.note("plugin_methods");
+        0
+    }
+    fn external_agents(&self, reason: &str) -> usize {
+        assert_eq!(reason, "停下热键");
+        self.note("external_agents");
+        0
+    }
     fn game_chat(&self) -> usize {
         self.note("game_chat");
         0
@@ -211,6 +220,8 @@ async fn stop_everything_is_wired_to_the_real_queue_lock_and_programs() {
             "stop_scheduled",
             "background",
             "companion_turn",
+            "plugin_methods",
+            "external_agents",
             "game_chat"
         ]
     );

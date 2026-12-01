@@ -12,7 +12,8 @@
 //! 改名（[`MERGED`]）照对照表还原回去再比，差异逐项写在 [`as_before_the_merge`] 里，断言只有这些差异。第 3 期外部 Agent 的
 //! 每个工具多了 `effect`（MCP 照它给 annotations），比之前先查它对、再拿掉。ADR 061 第 2 期（七个输出一个名字、统一 `say`
 //! 的参数、外部 Agent 多了 `danmaku` / `card`、程序里的输出函数改名）逐项写在 [`as_before_061_2`] 里，还原回去再比。
-//! ADR 062 第 2 期 `agent.start` 多了可选的 `playerStarted`（[`as_before_062_2`]）。
+//! ADR 062 第 2 期 `agent.start` 多了可选的 `playerStarted`（[`as_before_062_2`]）；第 3 期 `event.read` 的说明里多了
+//! `kotone.stopped`（[`as_before_062_3`]）。
 //! 快照只在登记前生成过一次，不重新生成：出口以后再变，就在这里写明变了什么。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -364,10 +365,16 @@ fn as_before_the_merge(mut current: Value, before: &Value) -> Value {
     list[at]["name"] = json!("agent.reply");
     // event.read 的说明从事件目录生成：里面的 agent.reply.delivered / failed 跟着改成了 say.delivered / failed
     let read = position(list, "event.read");
-    let text = catalog.get("event.read").unwrap().description.replace(
-        "say.delivered, say.failed",
-        "agent.reply.delivered, agent.reply.failed",
-    );
+    // （ADR 062 第 3 期加的 kotone.stopped 由 [`as_before_062_3`] 查过，这里照样去掉）
+    let text = catalog
+        .get("event.read")
+        .unwrap()
+        .description
+        .replacen(", kotone.stopped", "", 1)
+        .replace(
+            "say.delivered, say.failed",
+            "agent.reply.delivered, agent.reply.failed",
+        );
     assert_ne!(list[read]["description"], old_list[read]["description"]);
     list[read]["description"] = json!(fingerprint(&text));
     // 自动化
@@ -513,6 +520,23 @@ fn as_before_062_2(mut current: Value) -> Value {
     current
 }
 
+/// ADR 062 第 3 期有意的变化：事件目录多了 `kotone.stopped`（给外部 Agent），`event.read` 的说明从目录生成，列表里跟着多了
+/// 这一项，别的一字不变。先查说明就是现在生成的那一份，再按去掉这一项的说明比。
+fn as_before_062_3(mut current: Value) -> Value {
+    let now = kotone_tools::service_tools::event_read_description();
+    assert!(now.contains(", kotone.stopped"), "{now}");
+    let before = now.replacen(", kotone.stopped", "", 1);
+    for exit in ["companion", "external"] {
+        let list = current[exit].as_array_mut().unwrap();
+        let Some(at) = list.iter().position(|t| t["name"] == "event.read") else {
+            continue;
+        };
+        assert_eq!(list[at]["description"], json!(fingerprint(&now)), "{exit}");
+        list[at]["description"] = json!(fingerprint(&before));
+    }
+    current
+}
+
 #[test]
 fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let settings = Settings::default();
@@ -520,7 +544,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
-    let current = as_before_062_2(current);
+    let current = as_before_062_3(as_before_062_2(current));
     let current = as_before_061_2(without_new_state(current), &before);
     let current = as_before_061_4(current, &before);
     let current = as_before_the_merge(current, &before);

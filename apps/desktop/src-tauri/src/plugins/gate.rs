@@ -160,6 +160,56 @@ pub fn started_by(
 /// 取消以前只放音乐一个（同传走后台的事那一路，`agent.start` 的 `playerStarted`）；别的插件标不上。
 pub const PLAYER_STARTED_PLUGINS: &[&str] = &["music"];
 
+/// 正在执行的入口回调（ADR 062 第 5 件）：“停下”时全部取消（[`EntryCalls::cancel_all`]）。插件桥（ADR 065）做好以后，
+/// 桥照这份名单给插件进程发 MCP 的取消通知。
+#[derive(Default)]
+pub struct EntryCalls {
+    running: Mutex<HashMap<u64, kotone_core::cancel::CancellationToken>>,
+    next: std::sync::atomic::AtomicU64,
+}
+
+/// 入口回调被“停下”取消时的结果。
+pub const ENTRY_STOPPED: &str = "玩家让 Kotone 停下了，这次没做完";
+
+impl EntryCalls {
+    /// 跑一次入口回调；“停下”时马上返回 [`ENTRY_STOPPED`]（回调的 future 被丢掉，这一次调用的范围随之失效）。
+    pub async fn run<T>(
+        &self,
+        call: impl std::future::Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let cancel = kotone_core::cancel::CancellationToken::default();
+        self.running.lock().unwrap().insert(id, cancel.clone());
+        struct Done<'a>(&'a EntryCalls, u64);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.running.lock().unwrap().remove(&self.1);
+            }
+        }
+        let _done = Done(self, id);
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(ENTRY_STOPPED.to_string()),
+            result = call => result,
+        }
+    }
+
+    /// 取消正在执行的全部入口回调。返回几个。
+    pub fn cancel_all(&self) -> usize {
+        let running = self.running.lock().unwrap();
+        for cancel in running.values() {
+            cancel.cancel();
+        }
+        running.len()
+    }
+}
+
+/// 全 Kotone 一份。
+pub fn entry_calls() -> &'static EntryCalls {
+    static CALLS: OnceLock<EntryCalls> = OnceLock::new();
+    CALLS.get_or_init(EntryCalls::default)
+}
+
 /// 全 Kotone 一份：插件标着的“玩家开的”（停下时不调这些插件的 `stop` 钩子）。
 pub fn player_started() -> &'static kotone_core::stop::PlayerStarted {
     static MARKS: OnceLock<kotone_core::stop::PlayerStarted> = OnceLock::new();
