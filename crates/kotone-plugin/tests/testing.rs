@@ -1,0 +1,705 @@
+//! 假宿主测试框架（`testing` 特性，ADR 065 第 4 期）自己的测试：规矩和真宿主一样（命名空间、登记、Schema、令牌只在这一次、
+//! 持锁硬上限、数据开关、共享资源），记下插件发了什么。
+#![cfg(feature = "testing")]
+
+use std::time::{Duration, Instant};
+
+use kotone_plugin::bridge::{method, ErrorKind, KeyAction};
+use kotone_plugin::sdk::{Context, LogLevel, PluginServer, ToolError, ToolOutput};
+use kotone_plugin::testing::{Fake, FakeHost, Lent, TIMED_OUT};
+use serde_json::{json, Value};
+
+const MANIFEST: &str = r#"
+manifest_version = 2
+kotone = ">=0.2"
+bridge_api = 1
+id = "probe"
+name = "探针"
+version = "0.1.0"
+activation = "always"
+
+[[tools]]
+name = "probe.raw"
+description = "直接发一个桥的请求，把结果或错误种类交回去"
+effect = "read"
+visible_to = ["automation"]
+
+[[tools]]
+name = "probe.method"
+description = "入口回调：按下 Shift、按一下 Enter、睡 sleep 毫秒；late 毫秒以后再按一下（看令牌作废没有）"
+effect = "game"
+visible_to = []
+
+[[tools]]
+name = "probe.ask"
+description = "问玩家"
+effect = "read"
+visible_to = ["automation"]
+
+[[tools]]
+name = "probe.sleep"
+description = "睡 ms 毫秒，每 progress_ms 报一次进度"
+effect = "read"
+visible_to = ["automation"]
+
+[[methods]]
+name = "probe.chat"
+entry = "game_chat.send"
+games = ["farmsim"]
+tool = "probe.method"
+
+[[methods]]
+name = "probe.voice"
+entry = "game_voice.say"
+tool = "probe.method"
+
+[[events]]
+name = "probe.ping"
+label = "测试的一件事"
+schema = { type = "object", properties = { n = { type = "integer", description = "第几件" } }, required = ["n"] }
+
+[[events]]
+name = "probe.live"
+label = "要实时数据开着才发"
+needs = ["live"]
+schema = { type = "object" }
+
+[state]
+schema = { type = "object", properties = { hp = { type = "integer", description = "血量（点）" } } }
+
+[[sources]]
+id = "live"
+name = "实时数据"
+description = "测试用"
+"#;
+
+async fn raw(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
+    let name = args["method"].as_str().unwrap_or_default().to_string();
+    Ok(ToolOutput::json(
+        match ctx.bridge().request(&name, args["params"].clone()).await {
+            Ok(value) => json!({"ok": value}),
+            Err(e) => json!({"error": e.kind.map(|k| k.name())}),
+        },
+    ))
+}
+
+async fn entry_method(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
+    let entry = ctx.entry().ok_or_else(|| ToolError::new("不是入口回调"))?;
+    // steps：带上这一次的令牌直接发桥的请求，把每个的结果（或错误种类）交回去
+    if let Some(steps) = args["steps"].as_array() {
+        let mut out = Vec::new();
+        for step in steps {
+            let mut params = step["params"].clone();
+            params["token"] = json!(entry.token());
+            out.push(
+                match ctx
+                    .bridge()
+                    .request(step["method"].as_str().unwrap_or_default(), params)
+                    .await
+                {
+                    Ok(_) => json!("ok"),
+                    Err(e) => json!(e.kind.map(|k| k.name())),
+                },
+            );
+        }
+        return Ok(ToolOutput::json(json!({ "results": out })));
+    }
+    entry.key_down("Shift").await?;
+    entry.key("Enter").await?;
+    if let Some(text) = args["say"].as_str() {
+        let first = entry.synthesize(text).await.is_ok();
+        let second = entry.synthesize(text).await.is_ok();
+        let other = entry.synthesize("别的话").await.is_ok();
+        return Ok(ToolOutput::json(
+            json!({"first": first, "second": second, "other": other}),
+        ));
+    }
+    if let Some(late) = args["late"].as_u64() {
+        let entry = entry.clone();
+        let bridge = ctx.bridge().clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(late)).await;
+            let what = match entry.key("Enter").await {
+                Ok(()) => "ok".to_string(),
+                Err(e) => e.kind.map_or("other", |k| k.name()).to_string(),
+            };
+            bridge.log(LogLevel::Warning, format!("late: {what}")).await;
+        });
+    }
+    let sleep = args["sleep"].as_u64().unwrap_or(0);
+    tokio::time::sleep(Duration::from_millis(sleep)).await;
+    Ok(ToolOutput::json(json!({"token": entry.token()})))
+}
+
+async fn ask(ctx: Context, _args: Value) -> Result<ToolOutput, ToolError> {
+    let choice = ctx.bridge().ask_player("选一个", &["上路", "下路"]).await?;
+    Ok(ToolOutput::json(json!({"choice": choice})))
+}
+
+async fn sleep(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
+    let total = Duration::from_millis(args["ms"].as_u64().unwrap_or(0));
+    let every = args["progress_ms"].as_u64().map(Duration::from_millis);
+    let start = Instant::now();
+    while start.elapsed() < total {
+        let left = total - start.elapsed();
+        tokio::time::sleep(every.map_or(left, |e| e.min(left))).await;
+        if every.is_some() {
+            ctx.progress("还在睡").await;
+        }
+    }
+    Ok(ToolOutput::text("睡醒了"))
+}
+
+fn server_from(manifest: &str) -> PluginServer {
+    PluginServer::from_toml(manifest)
+        .unwrap()
+        .tool("probe.raw", raw)
+        .tool("probe.method", entry_method)
+        .tool("probe.ask", ask)
+        .tool("probe.sleep", sleep)
+}
+
+fn server() -> PluginServer {
+    server_from(MANIFEST)
+}
+
+async fn bridge_call(host: &FakeHost, name: &str, params: Value) -> Value {
+    host.call_tool("probe.raw", json!({"method": name, "params": params}))
+        .await
+        .unwrap()
+        .structured
+        .unwrap()
+}
+
+/// 事件：登记过、自己的、合 Schema 的才记下；数据开关关着的回 source_off。
+#[tokio::test]
+async fn events_follow_the_rules() {
+    let host = FakeHost::start_with(
+        server(),
+        Fake {
+            sources_off: vec!["live".into()],
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let ok = bridge_call(
+        &host,
+        method::EVENT_EMIT,
+        json!({"event": "probe.ping", "data": {"n": 1}, "game": "farmsim"}),
+    )
+    .await;
+    assert_eq!(ok["ok"]["seq"], 1, "{ok}");
+    for (event, data, kind) in [
+        ("probe.nope", json!({}), "not_declared"),
+        ("other.ping", json!({"n": 1}), "not_yours"),
+        ("probe.ping", json!({"n": "一"}), "schema"),
+        ("probe.live", json!({}), "source_off"),
+    ] {
+        let out = bridge_call(
+            &host,
+            method::EVENT_EMIT,
+            json!({"event": event, "data": data}),
+        )
+        .await;
+        assert_eq!(out["error"], kind, "{event}: {out}");
+    }
+    let events = host.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        (events[0].event.as_str(), &events[0].data),
+        ("probe.ping", &json!({"n": 1}))
+    );
+    assert_eq!(events[0].game.as_deref(), Some("farmsim"));
+    assert_eq!(host.refused().len(), 4);
+    assert!(host
+        .refused()
+        .iter()
+        .all(|(name, _)| name == method::EVENT_EMIT));
+    host.close().await;
+}
+
+/// 状态：整块覆盖、合并（null 删掉）、只写自己的、合 Schema；数据源报不可用就清空。
+#[tokio::test]
+async fn state_and_sources_follow_the_rules() {
+    let host = FakeHost::start(server()).await.unwrap();
+    bridge_call(&host, method::STATE_PUT, json!({"value": {"hp": 3}})).await;
+    assert_eq!(host.state(), Some(json!({"hp": 3})));
+    bridge_call(&host, method::STATE_PATCH, json!({"patch": {"hp": null}})).await;
+    assert_eq!(host.state(), Some(json!({})));
+    let out = bridge_call(
+        &host,
+        method::STATE_PUT,
+        json!({"namespace": "kotone", "value": {"hp": 1}}),
+    )
+    .await;
+    assert_eq!(out["error"], "not_yours");
+    let out = bridge_call(&host, method::STATE_PUT, json!({"value": {"hp": "满"}})).await;
+    assert_eq!(out["error"], "schema");
+    bridge_call(&host, method::STATE_PUT, json!({"value": {"hp": 5}})).await;
+    bridge_call(
+        &host,
+        method::SOURCE_STATUS,
+        json!({"source": "live", "available": false, "reason": "游戏没开"}),
+    )
+    .await;
+    assert_eq!(host.state(), None, "数据源不可用：旧状态不能当真");
+    assert_eq!(
+        host.sources()["live"],
+        (false, Some("游戏没开".to_string()))
+    );
+    // 没声明扬声器：伙伴在不在出声拿不到
+    let out = bridge_call(&host, method::COMPANION_AUDIBLE, json!({})).await;
+    assert_eq!(out["error"], "not_declared");
+    // 凭据在内存里，只能是短名
+    bridge_call(
+        &host,
+        method::SECRET_SET,
+        json!({"name": "token", "value": "abc"}),
+    )
+    .await;
+    assert_eq!(host.secrets()["token"], "abc");
+    let out = bridge_call(&host, method::SECRET_GET, json!({"name": "other:token"})).await;
+    assert_eq!(out["error"], "not_yours");
+    let out = bridge_call(&host, "kotone/nope", json!({})).await;
+    assert_eq!(out["error"], "method_not_found");
+    host.close().await;
+}
+
+/// 入口回调：借出的假原语记下来；结束时按着的键替它松开；回调外、这一次结束以后令牌一律 not_here。
+#[tokio::test]
+async fn lent_primitives_live_for_one_callback() {
+    let host = FakeHost::start(server()).await.unwrap();
+    let out = host
+        .call_method("probe.chat", json!({"late": 100}))
+        .await
+        .unwrap();
+    let token = out.structured.unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        host.lent(),
+        [
+            Lent::Key {
+                keys: "Shift".into(),
+                action: KeyAction::Down
+            },
+            Lent::Key {
+                keys: "Enter".into(),
+                action: KeyAction::Press
+            },
+            Lent::Released {
+                keys: "Shift".into()
+            },
+        ]
+    );
+    // 留着的后台任务过一会儿再按：令牌作废了
+    let start = Instant::now();
+    while !host.logs().iter().any(|l| l.message.starts_with("late:")) {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(host.logs().iter().any(|l| l.message == "late: not_here"));
+    let out = bridge_call(
+        &host,
+        method::INPUT_KEY,
+        json!({"token": token, "keys": "Enter"}),
+    )
+    .await;
+    assert_eq!(out["error"], "not_here");
+    // 按键数据不回调插件；没登记的方法没有
+    assert!(host.call_method("probe.nope", json!({})).await.is_err());
+    host.close().await;
+}
+
+/// 持锁硬上限：卡住的方法到点回“插件方法超时”，之后它再按一律 not_here。
+#[tokio::test]
+async fn a_stalled_method_times_out() {
+    let host = FakeHost::start_with(
+        server(),
+        Fake {
+            method_hold: Duration::from_millis(300),
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let start = Instant::now();
+    let error = host
+        .call_method("probe.chat", json!({"sleep": 5000, "late": 600}))
+        .await
+        .unwrap_err();
+    assert_eq!(error, TIMED_OUT);
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+    while !host.logs().iter().any(|l| l.message.starts_with("late:")) {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(host.logs().iter().any(|l| l.message == "late: not_here"));
+    assert!(host
+        .refused()
+        .iter()
+        .any(|(name, kind)| name == method::INPUT_KEY && *kind == ErrorKind::NotHere));
+    host.close().await;
+}
+
+/// 合成只在 game_voice.say 的回调里、只合成那一句、只合成一次。
+#[tokio::test]
+async fn synthesis_only_for_the_voice_line() {
+    let host = FakeHost::start(server()).await.unwrap();
+    let out = host
+        .call_method("probe.voice", json!({"text": "集合", "say": "集合"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        out.structured.unwrap(),
+        json!({"first": true, "second": false, "other": false})
+    );
+    assert!(host.lent().contains(&Lent::Synthesize {
+        text: "集合".into()
+    }));
+    // 发聊天的回调里不能合成
+    let out = host
+        .call_method("probe.chat", json!({"say": "集合"}))
+        .await
+        .unwrap();
+    assert_eq!(out.structured.unwrap()["first"], false);
+    host.close().await;
+}
+
+/// 问玩家：第三方插件（默认）和 Kotone 现在一样回 `denied`；内置插件按设定回答，问了什么记下来。
+#[tokio::test]
+async fn asks_follow_the_real_host() {
+    let host = FakeHost::start_with(
+        server(),
+        Fake {
+            answer: Some("下路".into()),
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let out = host.call_tool("probe.ask", json!({})).await.unwrap();
+    assert!(out.is_error, "第三方插件问玩家被拒：{}", out.text);
+    assert!(host
+        .refused()
+        .contains(&("elicitation/create".to_string(), ErrorKind::Denied)));
+    host.close().await;
+    let host = FakeHost::start_with(
+        server(),
+        Fake {
+            answer: Some("下路".into()),
+            builtin: true,
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let out = host.call_tool("probe.ask", json!({})).await.unwrap();
+    assert_eq!(out.structured.unwrap()["choice"], "下路");
+    assert_eq!(host.asks(), ["选一个"]);
+    host.close().await;
+    // 没设回答：玩家没回答
+    let host = FakeHost::start_with(
+        server(),
+        Fake {
+            builtin: true,
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let out = host.call_tool("probe.ask", json!({})).await.unwrap();
+    assert_eq!(out.structured.unwrap()["choice"], Value::Null);
+    host.close().await;
+}
+
+/// 真宿主会拒的，假宿主一样拒（每种一条；种类和 `docs/plugin-standard.md` 5.2 的错误码表一样）。
+#[tokio::test]
+async fn every_refusal_of_the_real_host_is_kept() {
+    let host = FakeHost::start(server()).await.unwrap();
+    let big = "x".repeat(300 * 1024);
+    let cases: Vec<(&str, &str, Value, &str)> = vec![
+        // 发事件
+        (
+            "别人的事件",
+            method::EVENT_EMIT,
+            json!({"event": "other.ping", "data": {"n": 1}}),
+            "not_yours",
+        ),
+        (
+            "没登记的事件",
+            method::EVENT_EMIT,
+            json!({"event": "probe.nope"}),
+            "not_declared",
+        ),
+        (
+            "不合 Schema 的事件",
+            method::EVENT_EMIT,
+            json!({"event": "probe.ping", "data": {"n": "一"}}),
+            "schema",
+        ),
+        (
+            "参数里多了字段",
+            method::EVENT_EMIT,
+            json!({"event": "probe.ping", "data": {"n": 1}, "extra": 1}),
+            "invalid_params",
+        ),
+        // 状态
+        (
+            "别人的命名空间",
+            method::STATE_PATCH,
+            json!({"namespace": "other", "patch": {"hp": 1}}),
+            "not_yours",
+        ),
+        (
+            "状态不是对象",
+            method::STATE_PUT,
+            json!({"value": [1]}),
+            "invalid_params",
+        ),
+        (
+            "patch 不是对象",
+            method::STATE_PATCH,
+            json!({"patch": 1}),
+            "invalid_params",
+        ),
+        (
+            "状态不合 Schema",
+            method::STATE_PUT,
+            json!({"value": {"hp": "满"}}),
+            "schema",
+        ),
+        (
+            "状态太大",
+            method::STATE_PUT,
+            json!({"value": {"pad": big}}),
+            "too_large",
+        ),
+        // 数据源、凭据
+        (
+            "没登记的数据源",
+            method::SOURCE_STATUS,
+            json!({"source": "nope", "available": true}),
+            "not_declared",
+        ),
+        (
+            "别人的凭据",
+            method::SECRET_GET,
+            json!({"name": "lol:token"}),
+            "not_yours",
+        ),
+        (
+            "凭据名不是短名",
+            method::SECRET_SET,
+            json!({"name": "Bad Name", "value": "x"}),
+            "invalid_params",
+        ),
+        // 下载、登录小窗、截图识字：参数照查
+        (
+            "下载不是 https",
+            method::DOWNLOAD,
+            json!({"url": "http://a.example/x", "dest": "cache/x"}),
+            "invalid_params",
+        ),
+        (
+            "下载到插件目录外面",
+            method::DOWNLOAD,
+            json!({"url": "https://a.example/x", "dest": "../x"}),
+            "not_yours",
+        ),
+        (
+            "登录小窗不是 https",
+            method::WEB_WINDOW_OPEN,
+            json!({"url": "http://a.example", "title": "登录"}),
+            "invalid_params",
+        ),
+        (
+            "截图区域不对",
+            method::SCREEN_OCR,
+            json!({"process": "a.exe", "region": [0.0, 0.0, 0.0, 1.0]}),
+            "invalid_params",
+        ),
+        // 共享资源没声明
+        (
+            "没声明扬声器",
+            method::COMPANION_AUDIBLE,
+            json!({}),
+            "not_declared",
+        ),
+        (
+            "没声明麦克风",
+            method::MICROPHONE_STATE,
+            json!({}),
+            "not_declared",
+        ),
+        // 入口回调外
+        (
+            "回调外按键",
+            method::INPUT_KEY,
+            json!({"token": "x", "keys": "Enter"}),
+            "not_here",
+        ),
+        (
+            "回调外看前台",
+            method::INPUT_FOREGROUND,
+            json!({"token": "x"}),
+            "not_here",
+        ),
+        (
+            "回调外合成",
+            method::VOICE_SYNTHESIZE,
+            json!({"text": "集合"}),
+            "not_here",
+        ),
+        ("桥没有的方法", "kotone/nope", json!({}), "method_not_found"),
+    ];
+    for (what, name, params, kind) in &cases {
+        let out = bridge_call(&host, name, params.clone()).await;
+        assert_eq!(out["error"], *kind, "{what}：{out}");
+    }
+    // 入口回调里：不认识的键、打字太长、等太久
+    let out = host
+        .call_method(
+            "probe.chat",
+            json!({"steps": [
+                {"method": method::INPUT_KEY, "params": {"keys": "Nope"}},
+                {"method": method::INPUT_KEY, "params": {"keys": "Shift+F25"}},
+                {"method": method::INPUT_TYPE, "params": {"text": "字".repeat(201)}},
+                {"method": method::INPUT_WAIT, "params": {"ms": 3001}},
+                {"method": method::INPUT_KEY, "params": {"keys": "Ctrl+V"}},
+            ]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        out.structured.unwrap()["results"],
+        json!([
+            "invalid_params",
+            "invalid_params",
+            "invalid_params",
+            "invalid_params",
+            "ok"
+        ])
+    );
+    // 每秒最多 20 件
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let mut kinds = Vec::new();
+    for n in 0..25 {
+        let out = bridge_call(
+            &host,
+            method::EVENT_EMIT,
+            json!({"event": "probe.ping", "data": {"n": n}}),
+        )
+        .await;
+        kinds.push(out["error"].as_str().unwrap_or("ok").to_string());
+    }
+    assert_eq!(kinds.iter().filter(|k| *k == "ok").count(), 20, "{kinds:?}");
+    assert!(kinds[20..].iter().all(|k| k == "rate_limited"), "{kinds:?}");
+    host.close().await;
+
+    // 没有 [state] 的插件不能写状态
+    let start = MANIFEST.find("[state]").unwrap();
+    let end = MANIFEST.find("[[sources]]").unwrap();
+    let stateless = format!("{}{}", &MANIFEST[..start], &MANIFEST[end..]);
+    let host = FakeHost::start(server_from(&stateless)).await.unwrap();
+    let out = bridge_call(&host, method::STATE_PUT, json!({"value": {"hp": 1}})).await;
+    assert_eq!(out["error"], "not_declared");
+    host.close().await;
+}
+
+/// 工具时限和 Kotone 一样：默认时限内没回算超时，报进度从那时起重新算，总上限到了也算超时（这里调小）。
+#[tokio::test]
+async fn tool_calls_time_out_like_the_real_host() {
+    let host = FakeHost::start_with(
+        server(),
+        Fake {
+            tool_timeout: Duration::from_millis(300),
+            tool_max: Duration::from_millis(1200),
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let error = host
+        .call_tool("probe.sleep", json!({"ms": 1000}))
+        .await
+        .unwrap_err();
+    assert!(error.contains("没回"), "{error}");
+    // 每 100 毫秒报一次进度：睡 800 毫秒也等得到
+    let out = host
+        .call_tool("probe.sleep", json!({"ms": 800, "progress_ms": 100}))
+        .await
+        .unwrap();
+    assert_eq!(out.text, "睡醒了");
+    // 报进度也不能超过总上限
+    let error = host
+        .call_tool("probe.sleep", json!({"ms": 3000, "progress_ms": 100}))
+        .await
+        .unwrap_err();
+    assert!(error.contains("没回"), "{error}");
+    host.close().await;
+}
+
+/// 清单有 ✗ 的、注册的工具和清单对不上的装不上。
+#[tokio::test]
+async fn broken_plugins_do_not_start() {
+    let missing = PluginServer::from_toml(MANIFEST).unwrap();
+    assert!(FakeHost::start(missing).await.is_err(), "工具没注册");
+    let bad = server_from(&MANIFEST.replace("\"probe.ping\"", "\"other.ping\""));
+    assert!(
+        FakeHost::start(bad).await.is_err(),
+        "事件不在自己的命名空间"
+    );
+    // 内置插件的 id：第三方（默认）装不上，按内置装得上
+    let lol = MANIFEST.replace("probe", "lol");
+    let lol_server = || {
+        PluginServer::from_toml(&lol)
+            .unwrap()
+            .tool("lol.raw", raw)
+            .tool("lol.method", entry_method)
+            .tool("lol.ask", ask)
+            .tool("lol.sleep", sleep)
+    };
+    let error = FakeHost::start(lol_server())
+        .await
+        .err()
+        .expect("第三方不能用 lol");
+    assert!(error.contains("lol"), "{error}");
+    let host = FakeHost::start_with(
+        lol_server(),
+        Fake {
+            builtin: true,
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    host.close().await;
+    // 清单里的卡片要注册内容；注册的页面要在自己的 ui://<id>/ 下面
+    let with_card = format!("{MANIFEST}\n[[cards]]\nuri = \"ui://probe/card\"\ntitle = \"卡片\"\n");
+    let full = server_from;
+    let error = full(&with_card).check().unwrap_err();
+    assert!(error.0.contains("ui://probe/card"), "{error}");
+    let error = full(&with_card)
+        .app("ui://probe/card", "<p>卡片</p>")
+        .app("ui://other/x", "<p>别人的</p>")
+        .check()
+        .unwrap_err();
+    assert!(error.0.contains("ui://other/x"), "{error}");
+    let host = FakeHost::start(full(&with_card).app("ui://probe/card", "<p>卡片</p>"))
+        .await
+        .unwrap();
+    let card = host.read_resource("ui://probe/card").await.unwrap();
+    assert_eq!(card.text, "<p>卡片</p>");
+    assert_eq!(
+        card.mime_type.as_deref(),
+        Some(kotone_plugin::sdk::APP_MIME)
+    );
+    host.close().await;
+}

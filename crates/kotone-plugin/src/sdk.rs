@@ -1,7 +1,8 @@
 //! 写插件用的官方 Rust SDK（ADR 065 第 2 期）：插件是一个 MCP 服务器，SDK 替你做 MCP 那一层——
 //!
 //! - 按清单 `[[tools]]` 列工具（`tools/list`），把 `tools/call` 交给你注册的处理函数（参数先按 `input_schema` 查）；
-//! - 经资源 `kotone://manifest` 给出清单（JSON）；
+//! - 经资源 `kotone://manifest` 给出清单（JSON）；清单里 `[[pages]]`、`[[cards]]`、`[sidebar]` 的 `ui://` 页面由你注册
+//!   （[`PluginServer::app`] / [`PluginServer::resource`]），SDK 列出来（`resources/list`）、按地址给（`resources/read`）；
 //! - 调桥（[`Bridge`]）：发事件、写状态、报数据源、凭据、下载、登录小窗、伙伴出声状态、麦克风状态、问玩家、写日志；
 //! - 入口回调（[`Context::entry`] → [`EntryCall`]）：Kotone 拿着输入锁回调你登记的工具方法时，这一次调用期间借给你按键、
 //!   打字、等待、检查前台，`game_voice.say` 的方法还能用她的声音合成；
@@ -172,9 +173,20 @@ enum Exit {
     Service(CancellationToken),
 }
 
+/// MCP App 页面（`ui://` 资源）的类型（MCP Apps：HTML，`profile=mcp-app`）。
+pub const APP_MIME: &str = "text/html;profile=mcp-app";
+
+/// 一个注册了的资源（页面、卡片的 HTML）。
+#[derive(Debug, Clone, PartialEq)]
+struct Resource {
+    mime_type: String,
+    text: String,
+}
+
 struct Inner {
     manifest: Manifest,
     tools: BTreeMap<String, Arc<dyn ToolHandler>>,
+    resources: BTreeMap<String, Resource>,
     on_start: Option<StartHook>,
     on_stop: Option<StopHook>,
     exit: Exit,
@@ -186,6 +198,7 @@ struct Inner {
 pub struct PluginServer {
     manifest: Manifest,
     tools: BTreeMap<String, Arc<dyn ToolHandler>>,
+    resources: BTreeMap<String, Resource>,
     on_start: Option<StartHook>,
     on_stop: Option<StopHook>,
 }
@@ -195,6 +208,7 @@ impl PluginServer {
         Self {
             manifest,
             tools: BTreeMap::new(),
+            resources: BTreeMap::new(),
             on_start: None,
             on_stop: None,
         }
@@ -223,6 +237,23 @@ impl PluginServer {
     /// 同 [`PluginServer::tool`]，处理函数是自己实现 [`ToolHandler`] 的类型。
     pub fn tool_handler(mut self, name: &str, handler: impl ToolHandler) -> Self {
         self.tools.insert(name.to_string(), Arc::new(handler));
+        self
+    }
+
+    /// 注册一个 MCP App 页面（清单 `[[pages]]` / `[[cards]]` / `[sidebar]` 里的 `ui://<id>/…`）：HTML，类型 [`APP_MIME`]。
+    pub fn app(self, uri: &str, html: impl Into<String>) -> Self {
+        self.resource(uri, APP_MIME, html)
+    }
+
+    /// 注册一个资源（文字）：地址要在自己的 `ui://<id>/` 下面。
+    pub fn resource(mut self, uri: &str, mime_type: &str, text: impl Into<String>) -> Self {
+        self.resources.insert(
+            uri.to_string(),
+            Resource {
+                mime_type: mime_type.to_string(),
+                text: text.into(),
+            },
+        );
         self
     }
 
@@ -265,6 +296,20 @@ impl PluginServer {
         {
             return Err(SdkError(format!("工具 {extra} 不在清单 [[tools]] 里")));
         }
+        // 清单里的每个页面都要有内容；注册的资源只能在自己的 ui://<id>/ 下面
+        for uri in self.manifest.ui_uris() {
+            if !self.resources.contains_key(uri) {
+                return Err(SdkError(format!(
+                    "清单里有页面 {uri}，但没有注册它的内容（PluginServer::app）"
+                )));
+            }
+        }
+        let own = format!("ui://{}/", self.manifest.id);
+        if let Some(stray) = self.resources.keys().find(|uri| !uri.starts_with(&own)) {
+            return Err(SdkError(format!(
+                "资源 {stray} 不在自己的命名空间里（要以 {own} 开头）"
+            )));
+        }
         Ok(())
     }
 
@@ -272,6 +317,7 @@ impl PluginServer {
         Handler(Arc::new(Inner {
             manifest: self.manifest,
             tools: self.tools,
+            resources: self.resources,
             on_start: self.on_start,
             on_stop: self.on_stop,
             exit,
@@ -342,6 +388,20 @@ fn tool_listing(manifest: &Manifest) -> Vec<Value> {
             listed
         })
         .collect()
+}
+
+/// 清单里每个 `ui://` 地址的标题（整页、卡片的 `title`）。
+fn ui_titles(manifest: &Manifest) -> BTreeMap<&str, String> {
+    let mut titles = BTreeMap::new();
+    for page in &manifest.pages {
+        titles.insert(page.uri.as_str(), page.title.clone());
+    }
+    for card in &manifest.cards {
+        titles
+            .entry(card.uri.as_str())
+            .or_insert_with(|| card.title.clone());
+    }
+    titles
 }
 
 fn failed(message: impl Into<String>) -> CallToolResponse {
@@ -429,14 +489,30 @@ impl ServerHandler for Handler {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        let manifest = serde_json::from_value(json!({
+        let mut listed = vec![json!({
             "uri": MANIFEST_URI,
             "name": "manifest",
             "description": "Kotone 插件清单（插件标准 0.2）",
             "mimeType": "application/json",
-        }))
-        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-        Ok(ListResourcesResult::with_all_items(vec![manifest]))
+        })];
+        let titles = ui_titles(&self.0.manifest);
+        for (uri, resource) in &self.0.resources {
+            let mut item = json!({
+                "uri": uri,
+                "name": uri.trim_start_matches("ui://"),
+                "mimeType": resource.mime_type,
+            });
+            if let Some(title) = titles.get(uri.as_str()) {
+                item["title"] = Value::String(title.clone());
+            }
+            listed.push(item);
+        }
+        let items = listed
+            .into_iter()
+            .map(serde_json::from_value)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        Ok(ListResourcesResult::with_all_items(items))
     }
 
     async fn read_resource(
@@ -444,13 +520,17 @@ impl ServerHandler for Handler {
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        if request.uri != MANIFEST_URI {
+        let (mime_type, text) = if request.uri == MANIFEST_URI {
+            ("application/json".to_string(), self.0.manifest.to_json())
+        } else if let Some(resource) = self.0.resources.get(request.uri.as_str()) {
+            (resource.mime_type.clone(), resource.text.clone())
+        } else {
             return Err(ErrorData::resource_not_found(request.uri.clone(), None));
-        }
+        };
         let result: ReadResourceResult = serde_json::from_value(json!({"contents": [{
-            "uri": MANIFEST_URI,
-            "mimeType": "application/json",
-            "text": self.0.manifest.to_json(),
+            "uri": request.uri,
+            "mimeType": mime_type,
+            "text": text,
         }]}))
         .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
         Ok(result.into())

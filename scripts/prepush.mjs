@@ -11,7 +11,7 @@
 // 4 个 worker 把虚拟内存吃满、卡了两小时）。不发任何系统输入。
 
 import { spawn, spawnSync } from "node:child_process";
-import { createWriteStream, mkdirSync, rmdirSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, rmdirSync } from "node:fs";
 import os from "node:os";
 import { join, relative, resolve } from "node:path";
 
@@ -145,6 +145,10 @@ const why = (inputs, label) => {
 };
 const always = { run: true, reason: "" };
 const playwright = why(PLAYWRIGHT_INPUTS, "前端和 spec 读的文件");
+// ADR 065 第 4 期：Steam 插件（单独的仓库，本机放在 target/kotone-plugin-steam）照插件标准 0.2、不用 SDK 写，装进新宿主能触发
+// 自动化。那条测试要本机有这个仓库（#[ignore]），有的时候带上它的路径、--ignored 只跑这一条
+const steamPlugin = join(root, "target", "kotone-plugin-steam");
+const steamTest = "plugins::host::dev::tests::the_steam_plugin_on_0_2_triggers_an_automation";
 const audit = why(LOCKFILES, "锁文件");
 
 // 版本号校验和发版脚本测试加起来一两秒，不按“改没改版本号”挑，每次都跑（CI 的 Frontend job 也是每次跑）
@@ -169,6 +173,14 @@ const steps = [
     cargo: true,
     heavy: true,
     ...always,
+  },
+  {
+    name: "Steam 插件",
+    cmd: (m) => `cargo test -p kotone-tauri --lib --locked -j ${m.test} -- --ignored --exact ${steamTest}`,
+    env: { KOTONE_STEAM_PLUGIN_DIR: steamPlugin },
+    cargo: true,
+    heavy: true,
+    ...(existsSync(join(steamPlugin, "Cargo.toml")) ? always : { run: false, reason: "本机没有 target/kotone-plugin-steam" }),
   },
   {
     name: "Playwright",

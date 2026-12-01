@@ -9,7 +9,7 @@
 0.x 的标准允许不兼容。改标准时这一页、迁移说明和 `kotone-cli plugin validate` 一起改。
 0.1 → 0.2 的迁移说明是 `docs/plugin-standard-0.1-to-0.2.md`（ADR 065 第 5 期写）。
 
-**实现进度**：标为“第 N 期”的部分，Kotone 还没做完，格式可能在那一期微调。0.2.0 里清单、命名和 `plugin validate` 已经能用（ADR 065 第 1 期）；桥的线上格式（第 5.2 节）、Rust SDK、宿主的生命周期和时限也有了（ADR 065 第 2 期），入口回调（第 6 节）是第 3 期。
+**实现进度**：标为“第 N 期”的部分，Kotone 还没做完，格式可能在那一期微调。0.2.0 里清单、命名和 `plugin validate` 已经能用（ADR 065 第 1 期）；桥的线上格式（第 5.2 节）、Rust SDK、宿主的生命周期和时限也有了（ADR 065 第 2 期），入口回调（第 6 节）是第 3 期；第 4 期跑通了两个例子（见 [15](#15-最小例子)）、加了插件测试用的假宿主。宿主替插件跑观察项（3.14）、0.1 插件的“提示升级”是第 5 期。
 
 ---
 
@@ -21,6 +21,7 @@
   1. 插件自带的自动化（玩家能开关、能调参数，源码谁都能读）；
   2. 入口回调（玩家或伙伴要“发到游戏聊天”时，Kotone 回调你登记的方法）。
 - 内置插件和第三方插件用同一套接口。插件代码看不出自己是哪一种。
+- 先看例子：[15. 最小例子](#15-最小例子)（用 Rust SDK 的 `hello`，不用 SDK 的 Steam 插件）。
 - 没有清单的普通 MCP 服务器也能接，但只给工具：没有事件、状态、界面、自动化。
 
 ## 2. 文件夹和包
@@ -235,7 +236,7 @@ description = "收完一轮以后出现"
 uri = "ui://farm/mini"
 ```
 
-- 每个页面都是一个 MCP App 资源（HTML），由你的服务器提供。同一个资源可以既是整页也是卡片。
+- 每个页面都是一个 MCP App 资源（HTML，`text/html;profile=mcp-app`），由你的服务器提供（`resources/list` 列出来、`resources/read` 按地址给）。同一个资源可以既是整页也是卡片。Kotone 现在已经能读（ADR 065 第 4 期）；在聊天里、插件页里怎么显示是 ADR 066。
 - 卡片发出去时必带一句 `summary`。悬浮窗和游戏里只显示这句话，不放页面。
 - 页面要连外网，在资源的 `csp.connectDomains` 里声明。
 - 页面拿到的宿主信息（`hostContext`：主题、语言、显示尺寸、CSS 变量）照 MCP Apps 原样。
@@ -281,7 +282,7 @@ tags = ["提醒", "收菜"]         # 可选：关键词，帮伙伴和搜索按
 tool = "farm.harvest_status"  # 可选：保存前调一下，看设置能不能用（最好是只读工具）
 ```
 
-- Kotone 画表单，存进 `plugins.<id>.settings`（`secret` 进凭据库），改了以后通知你（`settings_changed`）。
+- Kotone 画表单，存进 `plugins.<id>.settings`（`secret` 进凭据库），改了以后通知你（`settings_changed`）。**现在（ADR 065 第 4 期）桥上还没有读设置的口子**：表单、`settings_changed` 和读当前值随 ADR 066 第 2 期定，在那之前插件只能用清单里的 `default`。
 - 字段的样子和自带自动化的 `[[params]]` **完全一样**，都进 Kotone 的统一配置目录（ADR 073）：伙伴能搜到、能代玩家改（改了带“撤销”）。所以 `description` 要写清楚“管什么、调大调小会怎样”。
 - 这一节定的是**标准这一侧**的字段形状。Kotone 那边只有一份字段定义（配置目录的 `FieldSpec`，在 `kotone-core` 里）；标准这份和它同形状，宿主一对一转换：`id` → 键 `plugin.<id>.<短名>`（自动化参数是 `automation.<自动化 id>.<短名>`），`type` → 种类，`label`、`description`、`options`、`default`、`required`、`min`、`max`、`common`、`tags` 原样，`show_if`、`group` 是表单排版。
 - `default` 的类型要和 `type` 对上；`enum` 的默认值要在 `options` 里。
@@ -362,6 +363,7 @@ to = ["ripe"]                 # changed：只在变成这些值之一时发；�
 - 每个事件最多一个观察项。第一次只记底，不发。
 - `changed` 发的事件里总带 `from`、`to` 两个字段（之前的值、现在的值），写进事件的 `schema`（没写 `plugin validate` 会提醒）。
 - 观察项的结果以后也会写进你的状态表命名空间（ADR 075 第 2 期）。
+- **“查一下、变了就发事件”推荐用 `[[watches]]`**：插件不用自己开循环，Kotone 统一管间隔、退避和开关。Kotone 的新宿主替插件跑观察项随 ADR 065 第 5 期接上；在那之前可以自己轮询、经桥发（`kotone/event.emit`）过渡（Steam 插件现在就是这样，第 5 期改回 `[[watches]]`），宿主接上以后改回来。同一个事件别两样一起用。
 
 ## 4. 命名
 
@@ -448,7 +450,7 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 | `kotone/voice.synthesize` | `text`、`token`（入口回调这一次的令牌） | `{ "sampleRate": 24000, "pcm": "<base64：32 位浮点小端、单声道>" }`；**只在 `game_voice.say` 的方法被回调的那一次里、只合成那一句（入口给的 `text`）、只合成一次**，别的时候（没带令牌、令牌作废了、别的入口、别的话、第二次）回 `not_here` |
 | `kotone/companion.audible` | `{}` | `{ "audible": false }`；要声明 `speaker`，没声明回 `not_declared` |
 | `kotone/microphone.state` | `{}` | `{ "inUse": false }`；要声明 `microphone`，没声明回 `not_declared` |
-| `kotone/input.key` | `token`、`keys`（`Enter`、`Shift+Enter`，和游戏配置的聊天键同一个写法，最多 32 个字）、可选 `action`（`press` 按一下，默认 / `down` 按下不松 / `up` 松开） | `{}`；只在入口回调里（见 [6](#6-入口回调)） |
+| `kotone/input.key` | `token`、`keys`（`Enter`、`Shift+Enter`，和游戏配置的聊天键同一个写法，最多 32 个字；`+` 连起来的每一段是一个字母 / 数字、`F1`–`F24`，或者 `kotone_plugin::bridge::KEY_NAMES` 里的名字，不分大小写）、可选 `action`（`press` 按一下，默认 / `down` 按下不松 / `up` 松开） | `{}`；只在入口回调里（见 [6](#6-入口回调)） |
 | `kotone/input.type` | `token`、`text`（1–200 个字，Unicode 逐字，不碰剪贴板） | `{}`；只在入口回调里 |
 | `kotone/input.wait` | `token`、`ms`（最多 3000） | `{}`；这一次被收回（超时、停下）就提前回 `not_here` |
 | `kotone/input.foreground` | `token` | `{ "process": "League of Legends.exe" \| null, "isKotone": false }`；只在入口回调里 |
@@ -500,7 +502,7 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 
 `token` 只在这一次调用期间有效（见 [6](#6-入口回调)），调 `kotone/input.*`、`kotone/voice.synthesize` 时带上。这一次不报进度、不延长：持锁 3 秒到了 Kotone 发 `notifications/cancelled`，令牌作废。
 
-**Rust SDK**：`kotone-plugin` crate（默认特性，不依赖 Kotone 本体）的 `sdk` 模块包好了这些——`PluginServer`（按清单列工具、给 `kotone://manifest`、`serve_stdio()` / 进程内的 `serve(read, write)`）、`Bridge`（上表每个方法一个函数，例如 `emit`、`state_patch`、`screen_ocr`、`companion_audible`、`microphone_in_use`，外加 `ask_player`、`log`、`exit`）、工具里的 `Context`（`progress`、取消、`entry()`：入口回调时拿到 `EntryCall`，有 `key` / `key_down` / `key_up` / `type_text` / `wait` / `foreground` / `synthesize`，令牌它替你带）。
+**Rust SDK**：`kotone-plugin` crate（默认特性，不依赖 Kotone 本体）的 `sdk` 模块包好了这些——`PluginServer`（按清单列工具、给 `kotone://manifest`、给页面和卡片 `app(uri, html)`（清单里的每个 `ui://` 都要注册）、`serve_stdio()` / 进程内的 `serve(read, write)`）、`Bridge`（上表每个方法一个函数，例如 `emit`、`state_patch`、`screen_ocr`、`companion_audible`、`microphone_in_use`，外加 `ask_player`、`log`、`exit`）、工具里的 `Context`（`progress`、取消、`entry()`：入口回调时拿到 `EntryCall`，有 `key` / `key_down` / `key_up` / `type_text` / `wait` / `foreground` / `synthesize`，令牌它替你带）。
 
 ## 6. 入口回调
 
@@ -631,3 +633,40 @@ kotone-cli plugin validate <插件文件夹 | plugin.toml | 清单.json> [--json
 - 0.1 清单的插件：工具照常能用，事件和观察项不加载，插件页写“这个插件要升级到新标准”（ADR 065 第 5 期）。
 - 0.1 的观察项搬到 0.2 清单的 `[[watches]]`；字段名改成 snake_case（`everySeconds` → `every_seconds`），`tool`、`event` 写全名。
 - 详细的迁移说明见 `docs/plugin-standard-0.1-to-0.2.md`（第 5 期写）。
+
+## 15. 最小例子
+
+两个能跑的插件，一个用 Rust SDK、一个不用；Kotone 的测试拿它们在真宿主里跑（ADR 065 第 4 期）。
+
+### `hello`（用 Rust SDK）
+
+[`crates/kotone-plugin/examples/hello/`](../crates/kotone-plugin/examples/hello/)：一个独立的 package，只依赖 `kotone-plugin` 的默认特性（`cargo tree -p hello` 里没有 Kotone 本体）。每样东西一个：
+
+| 东西 | 在哪 |
+|---|---|
+| 工具 `hello.greet`：发事件、写状态 | `plugin.toml` 的 `[[tools]]`，`src/lib.rs` 的 `greet` |
+| 事件 `hello.greeted` | `[[events]]` |
+| 状态 | `[state]`，`bridge.state_put(...)` |
+| 入口方法 `hello.chat`（`game_chat.send`，只给假游戏 `hello-game`）：借来的打字、按键 | `[[methods]]`，`send_chat` 里 `ctx.entry()` |
+| 卡片 `ui://hello/cards/greeting` | `[[cards]]`，`app/greeting.html`，`PluginServer::app(...)` |
+| 设置 `greeting` | `[settings]`（只声明；读设置的口子见 3.9） |
+
+- 同一份代码两种跑法：`hello.exe`（`src/main.rs`，第三方那样独立进程）和编进 Kotone（宿主给内存里的一对管道）。Kotone 的 `crates/kotone-plugin/tests/hello.rs` 两种各跑一遍同一份测试。
+- 插件自己的测试用**假宿主**（`kotone-plugin` 的 `testing` 特性，`kotone_plugin::testing::FakeHost`）：不起 Kotone，装上插件、调工具、调方法（借出假原语，不发任何系统输入）、读页面、发“停下”，看它发了什么事件、写了什么状态和日志。规矩和真宿主一样、不比它宽（默认按第三方插件；命名空间、登记、Schema、每秒 20 件、令牌只在这一次有效、持锁 3 秒、工具 10 / 60 秒、第三方问玩家回 `denied`，问玩家和键名的规矩是两边共用的同一份代码）；不得不不一样的（凭据在内存里、没有下载和登录小窗这些服务）写在 `src/testing.rs` 开头。见 `examples/hello/tests/hello.rs`。
+- 开发时装进 Kotone：`docs/development.md`“开发时往插件桥里装插件”。
+
+### Steam 插件（不用 SDK）
+
+[`l1veIn/kotone-plugin-steam`](https://github.com/l1veIn/kotone-plugin-steam)：普通的 rmcp 服务器，不依赖 Kotone 的任何代码，用来验证“照这份标准写也能用”。
+
+- 清单 `plugin.toml` 是唯一的一份：`kotone://manifest` 是它的 JSON，`tools/list` 也照它的 `[[tools]]` 生成（名字、说明、参数只写一遍，名字是全名 `steam.library`……）。
+- 握手时看 `capabilities.experimental.kotone`：有，才在后台每 2 分钟看一次本机文件，变了经桥发 `steam.recently_played` / `steam.achievement_unlocked`（`kotone/event.emit`）、写状态（`kotone/state.put`）；别的宿主一个桥的请求都不发。自己轮询是新宿主还不跑 `[[watches]]` 时的过渡（见 3.14），第 5 期改回观察项。
+- 两个事件挂在数据开关 `activity` 上（`[[sources]]`，`enabled_by_default = false`）：玩家没打开时 Kotone 回 `source_off`。
+- 它自己的测试扮一个假的 Kotone（rmcp 客户端，握手里带 `experimental.kotone`，记下收到的桥请求，拿清单里的 Schema 查每一件事件、每一份状态）。Kotone 这边的测试把它以第三方方式装进新宿主，它的事件触发一条 `on.event` 的自动化（`#[ignore]`，要本机有那个仓库：`KOTONE_STEAM_PLUGIN_DIR`，`scripts/prepush.mjs` 在 `target/kotone-plugin-steam` 存在时带上）。
+
+**不用 SDK 写的时候要留意的**（写 Steam 插件时碰到的）：
+
+- `tools/list` 里的名字要和清单 `[[tools]]` 一字不差（全名），两边别各写一份：从 `plugin.toml` 生成。Kotone 现在不核对两边（`plugin validate` 只看清单）。
+- 只对 Kotone 发桥的请求：先看握手里的 `experimental.kotone`。协议版本用 `2025-11-25`（Kotone 发的就是它；服务器主动发请求在更新的版本里不许了，见 5.2）。
+- 桥的参数不认识的字段一律报错，字段名照 5.2 的表写（camelCase）；事件数据不合 Schema 的只在运行时被拒（`schema`），插件自己的测试最好拿清单里的 Schema 核对一遍要发的数据。
+- 假宿主只有 Rust 的；别的语言的插件现在只能像 Steam 插件那样自己扮一个最小的“假 Kotone”来测。

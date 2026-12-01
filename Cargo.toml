@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["apps/desktop/src-tauri", "crates/*", "plugins/*"]
+members = [
+    "apps/desktop/src-tauri",
+    "crates/*",
+    # 跑通插件桥的小插件（ADR 065 第 4 期）：一个独立的 package，只依赖 kotone-plugin
+    "crates/kotone-plugin/examples/hello",
+    "plugins/*",
+]
 
 # 成员 crate 共有依赖统一在此声明（版本只此一处），成员用 `xxx.workspace = true` 引用
 [workspace.dependencies]
@@ -19,6 +25,8 @@ kotone-exec = { path = "crates/kotone-exec" }
 kotone-plugin-api = { path = "crates/kotone-plugin-api" }
 # 插件桥（ADR 065）：插件标准 0.2 的类型、清单检查，以后的 SDK 和宿主；替掉 kotone-plugin-api 和 kotone-remote-plugin
 kotone-plugin = { path = "crates/kotone-plugin" }
+# 跑通插件桥的小插件（ADR 065 第 4 期）：kotone-plugin 和外壳的测试拿它在真宿主里跑；正式版不带它（只是 dev-dependency）
+hello = { path = "crates/kotone-plugin/examples/hello" }
 # MCP 客户端（MCP 方案第 1 期）：协议客户端库，插件可以依赖（ADR 038 D6）
 kotone-mcp = { path = "crates/kotone-mcp" }
 # 第三方插件（MCP 方案第 2 期）：一个第三方 MCP 服务器 = 一个远程插件

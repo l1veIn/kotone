@@ -88,6 +88,8 @@ webview2-com = "0.38.2"
 
 [dev-dependencies]
 tempfile.workspace = true
+# 跑通插件桥的小插件（ADR 065 第 4 期）：外壳的测试拿它走一遍 GameChat::send → 入口回调 → 插件方法。只是测试依赖，正式版不带
+hello.workspace = true
 
 [features]
 # STT 引擎 feature 转发到 kotone-stt（§3.3）

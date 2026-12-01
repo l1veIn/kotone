@@ -342,8 +342,9 @@ export function pluginOfPage(page: string): string | null {
 }
 
 // ---------- 插件桥的新宿主（ADR 065 第 2 期，后端 `plugins/host/`）----------
-// 新宿主管的插件的六种状态、出错原因、“重启”。现在新宿主里一个插件都没有（内置插件第 4 步迁过来），
-// 插件页还不用它：界面不变。
+// 新宿主管的插件的六种状态、出错原因、“重启”。正式版里新宿主一个插件都没有（内置插件第 4 步迁过来）；调试版按开发配置
+// （`KOTONE_DEV_PLUGINS`，ADR 065 第 4 期）装了插件时，插件页给它们每个一张卡片（没有时界面不变）。
+// 浏览器预览：测试在页面加载前放 `window.__kotonePluginHostSeed`（状态列表）当作新宿主里有这些插件；“重启”把它改成运行中。
 
 /** 六种状态（后端 `kotone_plugin::host::Status`）。 */
 export type PluginHostState = "not_started" | "starting" | "running" | "retrying" | "error" | "stopped";
@@ -365,19 +366,34 @@ export interface PluginHostStatus {
 /** 状态一变后端发这个事件。 */
 export const PLUGIN_HOST_EVENT = "kotone://plugin-host";
 
-/** 新宿主管的插件和它们的状态（浏览器预览里没有）。 */
+/** 浏览器预览里的新宿主（测试放的种子）。 */
+function previewHost(): PluginHostStatus[] {
+  const holder = globalThis as { __kotonePluginHostSeed?: PluginHostStatus[] };
+  return Array.isArray(holder.__kotonePluginHostSeed) ? holder.__kotonePluginHostSeed : [];
+}
+
+/** 新宿主管的插件和它们的状态（浏览器预览里是测试放的种子，没有就是空的）。 */
 export async function listPluginHost(): Promise<PluginHostStatus[]> {
-  if (!isTauri) return [];
+  if (!isTauri) return structuredClone(previewHost());
   const raw = await invoke<PluginHostStatus[] | null>("plugin_host_list");
   return Array.isArray(raw) ? raw : [];
 }
 
 /** 玩家点了“重启”（出错了的插件不会自己重启）。 */
 export async function restartPluginHost(id: string): Promise<PluginHostStatus> {
+  if (!isTauri) {
+    const plugin = previewHost().find((p) => p.id === id);
+    // i18n-ignore-start：预览里模拟后端的错误（真实应用里来自后端）
+    if (!plugin) throw new Error(`没有插件 ${id}`);
+    // i18n-ignore-end
+    Object.assign(plugin, { status: "running", reason: undefined, crashes: 0 });
+    return structuredClone(plugin);
+  }
   return invoke<PluginHostStatus>("plugin_host_restart", { id });
 }
 
-/** 订阅状态变化；返回取消订阅。 */
+/** 订阅状态变化；返回取消订阅（浏览器预览里不会变）。 */
 export function onPluginHostStatus(handler: (status: PluginHostStatus) => void): Promise<UnlistenFn> {
+  if (!isTauri) return Promise.resolve(() => {});
   return listen<PluginHostStatus>(PLUGIN_HOST_EVENT, (event) => handler(event.payload));
 }

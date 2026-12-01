@@ -1,7 +1,7 @@
 [package]
 name = "kotone-plugin"
 version = "0.2.0"
-description = "Kotone 插件桥（ADR 065）：插件标准 0.2 的类型（清单 plugin.toml）、解析和检查、写插件用的官方 Rust SDK；host 特性是 Kotone 这边的宿主；以后还有假宿主（testing）"
+description = "Kotone 插件桥（ADR 065）：插件标准 0.2 的类型（清单 plugin.toml）、解析和检查、写插件用的官方 Rust SDK；host 特性是 Kotone 这边的宿主，testing 特性是插件测试用的假宿主"
 edition = "2021"
 # 和 kotone-remote-plugin 一样（用到 Option::is_none_or 等）
 rust-version = "1.88"
@@ -36,6 +36,9 @@ kotone-mcp = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
+# 跑通桥用的小插件（ADR 065 第 4 期，examples/hello/，一个独立的 package）：tests/hello.rs 拿它在真宿主里两种方式各跑一遍。
+# 它只依赖这个 crate 的默认特性（cargo tree -p hello 里没有 kotone-core）。
+hello.workspace = true
 
 # 宿主的测试看插件进程是不是普通权限、关掉以后还在不在（tests/support/win.rs）。直接用 windows，不用
 # kotone-platform-windows（它依赖 kotone-core，会让 `cargo tree -p kotone-plugin` 里出现本体）
@@ -52,8 +55,15 @@ windows = { workspace = true, features = [
 default = []
 # 宿主那一半（ADR 065 第 2 期）：Kotone 这边的插件宿主，依赖 kotone-core、kotone-mcp（起子进程经它降权），只有外壳打开它。
 host = ["dep:kotone-core", "dep:kotone-mcp", "rmcp/client"]
-# 假宿主测试框架（ADR 065 第 4 期）：插件自己的测试用它发事件、调方法、记录输出，不用起 Kotone。这一期只占名，没有代码。
-testing = []
+# 假宿主测试框架（ADR 065 第 4 期，`src/testing.rs`）：插件自己的测试用它调工具、调方法（借出假原语）、记录它发的事件、
+# 状态、日志，不用起 Kotone。只要 rmcp 的客户端那一半，不带本体的 crate（tests/boundaries.rs 锁住）。
+testing = ["rmcp/client"]
+
+# hello 的独立进程那一种（tests/hello.rs 起它）：就是 hello 自己的 main.rs，编成这个 crate 的 example，
+# `cargo test -p kotone-plugin` 会先编译它（hello 自己的 exe 要 `cargo build -p hello`）。
+[[example]]
+name = "hello_plugin"
+path = "examples/hello/src/main.rs"
 
 # 测试用的小插件（两种传输跑同一份测试，tests/bridge.rs）：独立进程那一种起它
 [[example]]

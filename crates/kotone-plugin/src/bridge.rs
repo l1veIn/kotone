@@ -595,6 +595,257 @@ pub fn valid_secret_name(name: &str) -> bool {
     crate::naming::valid_key(name)
 }
 
+/// 每个插件每秒最多发几件事（和 Kotone 总线每个来源的上限一样，`kotone_core::bus::RATE_LIMIT`；宿主的测试锁住）。按“从这一秒
+/// 的第一件起算 1 秒”数，超了的回 [`ErrorKind::RateLimited`]。
+pub const EVENTS_PER_SECOND: usize = 20;
+
+/// 入口回调里借的按键认得的键名（不分大小写）：组合键用 `+` 连（`Shift+Enter`、`Ctrl+V`），每一段是这里的一个，或者一个
+/// 字母 / 数字，或者 `F1`–`F24`。和 Kotone 发键那一处认的一样（外壳的测试锁住）。
+pub const KEY_NAMES: &[&str] = &[
+    "enter",
+    "return",
+    "esc",
+    "escape",
+    "tab",
+    "space",
+    "backspace",
+    "delete",
+    "del",
+    "shift",
+    "ctrl",
+    "control",
+    "alt",
+    "up",
+    "down",
+    "left",
+    "right",
+    "home",
+    "end",
+    "pageup",
+    "pgup",
+    "pagedown",
+    "pgdn",
+    "insert",
+    "ins",
+    "capslock",
+    "win",
+    "windows",
+    "`",
+    "backquote",
+    "-",
+    "minus",
+    "=",
+    "equal",
+    "equals",
+    "[",
+    "bracketleft",
+    "]",
+    "bracketright",
+    "\\",
+    "backslash",
+    ";",
+    "semicolon",
+    "'",
+    "apostrophe",
+    "quote",
+    ",",
+    "comma",
+    ".",
+    "period",
+    "/",
+    "slash",
+];
+
+/// 一段键名认不认识（[`KEY_NAMES`]、字母、数字、`F1`–`F24`）。
+fn key_part_known(part: &str) -> bool {
+    let mut chars = part.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        if c.is_ascii_alphanumeric() {
+            return true;
+        }
+    }
+    let lower = part.to_ascii_lowercase();
+    if KEY_NAMES.contains(&lower.as_str()) {
+        return true;
+    }
+    lower.len() <= 3
+        && lower
+            .strip_prefix('f')
+            .and_then(|n| n.parse::<u16>().ok())
+            .is_some_and(|n| (1..=24).contains(&n))
+}
+
+/// `kotone/input.key` 的 `keys` 对不对（真宿主、假宿主共用）：不空、两头没有空白、不超过 [`MAX_KEY_NAME_CHARS`] 个字，
+/// 每一段都认识。
+pub fn key_known(keys: &str) -> bool {
+    if keys.trim().is_empty() || keys.trim() != keys || keys.chars().count() > MAX_KEY_NAME_CHARS {
+        return false;
+    }
+    let parts: Vec<&str> = keys
+        .split('+')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    !parts.is_empty() && parts.iter().all(|p| key_part_known(p))
+}
+
+/// 问玩家那句话最多几个字（和 Kotone 的“问玩家”一样，`kotone_core::output::args`；宿主的测试锁住）。
+pub const MAX_ASK_CHARS: usize = 120;
+/// 问玩家最多几个选项。
+pub const MAX_ASK_CHOICES: usize = 4;
+/// 一个选项最多几个字。
+pub const MAX_ASK_CHOICE_CHARS: usize = 12;
+
+/// `elicitation/create` 的表单换成的“问玩家”（按钮上的选择题）：真宿主、假宿主共用这一份规矩（插件标准 5.2“问玩家”）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    /// 问的那句话。
+    pub text: String,
+    /// 按钮（没有字段时是“可以 / 不要”，布尔字段是“是 / 否”）。
+    pub choices: Vec<String>,
+    /// 回答填进哪个字段：`(字段名, 是不是布尔)`；没有字段时 None。
+    pub field: Option<(String, bool)>,
+}
+
+/// 问玩家的表单里不许出现的（插件标准：表单里不许要密码和 Key）。
+const SECRET_WORDS: [&str; 10] = [
+    "password", "passwd", "secret", "token", "apikey", "api_key", "api key", "密码", "密钥", "口令",
+];
+
+/// 拆成小写的英文词（下划线、空格、驼峰都拆开）。
+fn words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut prev_lower = false;
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() {
+            if c.is_ascii_uppercase() && prev_lower && !word.is_empty() {
+                out.push(std::mem::take(&mut word));
+            }
+            prev_lower = c.is_ascii_lowercase();
+            word.push(c.to_ascii_lowercase());
+        } else {
+            prev_lower = false;
+            if !word.is_empty() {
+                out.push(std::mem::take(&mut word));
+            }
+        }
+    }
+    if !word.is_empty() {
+        out.push(word);
+    }
+    out
+}
+
+fn asks_for_secret(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    SECRET_WORDS.iter().any(|w| lower.contains(w)) || words(text).iter().any(|w| w == "key")
+}
+
+/// `elicitation/create` 的参数 → [`Question`]。能映射的：
+/// - 没有字段：按钮“可以 / 不要”，选“可以”算 `accept`（内容是空对象），“不要”算 `decline`；
+/// - 一个字段，是 `enum`（最多 [`MAX_ASK_CHOICES`] 个、每个不超过 [`MAX_ASK_CHOICE_CHARS`] 个字）：按钮就是这几项，
+///   `accept` 的内容是 `{字段: 选的}`；
+/// - 一个布尔字段：按钮“是 / 否”，`accept` 的内容是 `{字段: true / false}`。
+///
+/// 别的（要玩家打字的）这一版不支持。字段名、标题、说明里像是要密码、Key 的，一律拒绝。`Err` 是给插件看的原因
+/// （宿主回 `invalid_params`）。
+pub fn question_from_elicitation(request: &Value) -> Result<Question, String> {
+    if request.get("mode").and_then(Value::as_str) == Some("url") {
+        return Err("插件桥不支持 URL 方式的问玩家".into());
+    }
+    let text = request
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if text.is_empty() || text.chars().count() > MAX_ASK_CHARS {
+        return Err(format!("问玩家的话要 1–{MAX_ASK_CHARS} 个字"));
+    }
+    let props = request
+        .pointer("/requestedSchema/properties")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (name, prop) in &props {
+        let said = |key: &str| prop.get(key).and_then(Value::as_str).unwrap_or_default();
+        let all = format!(
+            "{name} {} {} {}",
+            said("title"),
+            said("description"),
+            said("format")
+        );
+        if asks_for_secret(&all) {
+            return Err("表单里不许要密码和 Key（要凭据用清单 [settings] 的 secret 字段）".into());
+        }
+    }
+    match props.len() {
+        0 => Ok(Question {
+            text,
+            choices: vec![YES.to_string(), NO.to_string()],
+            field: None,
+        }),
+        1 => {
+            let (name, prop) = props.iter().next().expect("刚数过");
+            if prop.get("type").and_then(Value::as_str) == Some("boolean") {
+                return Ok(Question {
+                    text,
+                    choices: vec![BOOL_YES.to_string(), BOOL_NO.to_string()],
+                    field: Some((name.clone(), true)),
+                });
+            }
+            let options: Vec<String> = prop
+                .get("enum")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let ok = !options.is_empty()
+                && options.len() <= MAX_ASK_CHOICES
+                && options
+                    .iter()
+                    .all(|o| !o.trim().is_empty() && o.chars().count() <= MAX_ASK_CHOICE_CHARS);
+            if !ok {
+                return Err(format!(
+                    "问玩家只支持选择题：一个 enum 字段（最多 {MAX_ASK_CHOICES} 项、每项不超过 {MAX_ASK_CHOICE_CHARS} 个字），或者一个布尔字段"
+                ));
+            }
+            Ok(Question {
+                text,
+                choices: options,
+                field: Some((name.clone(), false)),
+            })
+        }
+        _ => Err("问玩家只支持一个字段的选择题".into()),
+    }
+}
+
+/// 布尔字段的两个按钮。
+pub const BOOL_YES: &str = "是";
+/// 见 [`BOOL_YES`]。
+pub const BOOL_NO: &str = "否";
+
+impl Question {
+    /// 玩家选了哪个按钮（None = 没回答、被收掉）→ `elicitation/create` 的结果（`action`、`content`）。
+    pub fn answer(&self, choice: Option<&str>) -> Value {
+        match (choice, &self.field) {
+            (None, _) => json!({"action": "cancel"}),
+            (Some(choice), None) if choice == YES => json!({"action": "accept", "content": {}}),
+            (Some(_), None) => json!({"action": "decline"}),
+            (Some(choice), Some((name, true))) => {
+                json!({"action": "accept", "content": {name.as_str(): choice == BOOL_YES}})
+            }
+            (Some(choice), Some((name, false))) => {
+                json!({"action": "accept", "content": {name.as_str(): choice}})
+            }
+        }
+    }
+}
+
 /// `kotone/download` 的 `dest` 对不对：相对路径，第一段是 `data` 或 `cache`，后面至少一段，没有 `..`、`.`、空段、
 /// 盘符和反斜杠以外的奇怪写法。返回拆好的段。
 pub fn split_download_dest(dest: &str) -> Option<Vec<&str>> {
@@ -668,5 +919,115 @@ mod tests {
         let bare: EmitParams = serde_json::from_value(json!({"event": "farm.x"})).unwrap();
         assert_eq!(bare.data, json!({}));
         assert!(serde_json::from_value::<EmitParams>(json!({"event": "a.b", "extra": 1})).is_err());
+    }
+
+    #[test]
+    fn key_names_follow_the_one_table() {
+        for ok in [
+            "Enter",
+            "Shift+Enter",
+            "Ctrl+V",
+            "a",
+            "7",
+            "F13",
+            "f24",
+            "Alt + Tab",
+            "\\",
+            "Ctrl+`",
+        ] {
+            assert!(key_known(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            " Enter",
+            "Nope",
+            "F25",
+            "F0",
+            "+",
+            "Shift+Nope",
+            "ab",
+            "Enter\n",
+        ] {
+            assert!(!key_known(bad), "{bad:?}");
+        }
+        assert!(!key_known(&"a+".repeat(20)), "太长");
+        // 和发键那一处一样：空的段不算（`Ctrl+` 就是 Ctrl）
+        assert!(key_known("Ctrl+"));
+    }
+
+    #[test]
+    fn elicitation_maps_to_choice_questions_only() {
+        let q = question_from_elicitation(&json!({
+            "mode": "form", "message": "现在开始吗", "requestedSchema": {"type": "object", "properties": {}}
+        }))
+        .unwrap();
+        assert_eq!(q.choices, vec!["可以", "不要"]);
+        assert!(q.field.is_none());
+        assert_eq!(
+            q.answer(Some("可以")),
+            json!({"action": "accept", "content": {}})
+        );
+        assert_eq!(q.answer(Some("不要")), json!({"action": "decline"}));
+        assert_eq!(q.answer(None), json!({"action": "cancel"}));
+        let q = question_from_elicitation(&json!({
+            "mode": "form", "message": "选一个", "requestedSchema": {"type": "object", "properties": {
+                "lane": {"type": "string", "enum": ["上路", "下路"]}
+            }}
+        }))
+        .unwrap();
+        assert_eq!(q.choices, vec!["上路", "下路"]);
+        assert_eq!(
+            q.answer(Some("下路")),
+            json!({"action": "accept", "content": {"lane": "下路"}})
+        );
+        // 布尔字段回 true / false，不是按钮上的字
+        let q = question_from_elicitation(&json!({
+            "message": "开吗", "requestedSchema": {"type": "object", "properties": {"on": {"type": "boolean"}}}
+        }))
+        .unwrap();
+        assert_eq!(q.choices, vec!["是", "否"]);
+        assert_eq!(
+            q.answer(Some("是")),
+            json!({"action": "accept", "content": {"on": true}})
+        );
+        assert_eq!(
+            q.answer(Some("否")),
+            json!({"action": "accept", "content": {"on": false}})
+        );
+        // 要打字的、太多字段的、空的、URL 方式的不支持
+        for bad in [
+            json!({"message": "名字？", "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}}}),
+            json!({"message": "", "requestedSchema": {}}),
+            json!({"mode": "url", "message": "看看"}),
+            json!({"message": "两个", "requestedSchema": {"type": "object", "properties": {
+                "a": {"type": "boolean"}, "b": {"type": "boolean"}}}}),
+        ] {
+            assert!(question_from_elicitation(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn elicitation_never_asks_for_passwords_or_keys() {
+        for (name, title) in [
+            ("password", ""),
+            ("apiKey", ""),
+            ("x", "你的 API Key"),
+            ("x", "账号密码"),
+            ("token", ""),
+            ("steam_key", ""),
+        ] {
+            let request = json!({"message": "填一下", "requestedSchema": {"type": "object", "properties": {
+                name: {"type": "string", "title": title, "enum": ["a"]}
+            }}});
+            let error = question_from_elicitation(&request).unwrap_err();
+            assert!(error.contains("密码和 Key"), "{name} {title}: {error}");
+        }
+        // 普通的词不误伤
+        assert!(question_from_elicitation(
+            &json!({"message": "选", "requestedSchema": {"type": "object", "properties": {
+                "monkey": {"type": "string", "enum": ["a"]}
+            }}})
+        )
+        .is_ok());
     }
 }

@@ -10,9 +10,13 @@
 //! 工具类方法经 [`call_method`] 在输入锁下回调（电脑操作是地基那一份：同一把输入锁、`WindowsInject`、前台）；声明的屏幕区域经
 //! [`avoid_zones`] 成为覆盖层的默认避让区。
 //!
-//! **现在新宿主里一个插件都没有**（[`builtin_plugins`] 是空的）：7 个内置插件第 4 步（ADR 068）才迁过来，第三方插件
+//! **正式版里新宿主一个插件都没有**（[`builtin_plugins`] 是空的）：7 个内置插件第 4 步（ADR 068）才迁过来，第三方插件
 //! 第 5 期才从 `remote_plugins` 并过来。所以玩家看到的一切不变（插件页、`kotone.state` 的 `plugins` 还是空的，方法登记、
 //! 避让区里没有新宿主的东西）。
+//!
+//! 第 4 期（跑通）：**调试版**认环境变量 `KOTONE_DEV_PLUGINS`（[`dev`]），按里面的开发配置往新宿主里装插件（`hello`、照
+//! 0.2 标准升级的 Steam 插件），开发和测试时在 Kotone 里跑通；装上以后插件页显示它们的状态（六种之一）、出错原因、“重启”。
+//! 正式版不认这个变量。
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -36,6 +40,8 @@ pub const STATUS_EVENT: &str = "kotone://plugin-host";
 
 /// 关 Kotone 时最多等插件们关多久（每个插件先关输入、等 3 秒再强杀，一起关）。
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
+
+pub mod dev;
 
 static HOST: OnceLock<PluginHost> = OnceLock::new();
 static GAMES: OnceLock<Tap> = OnceLock::new();
@@ -268,11 +274,17 @@ pub fn init(app: &AppHandle) {
         tauri::async_runtime::handle().inner().clone(),
     );
     let mut added = false;
-    for (manifest, launch) in builtin_plugins() {
+    // 内置的；调试版再加开发配置里的（正式版 `dev::from_env` 永远是空的）
+    for (manifest, launch) in builtin_plugins().into_iter().chain(dev::from_env()) {
         let id = manifest.id.clone();
+        let kind = if launch.builtin() {
+            "内置插件"
+        } else {
+            "开发配置里的插件"
+        };
         match plugin_host.add(manifest, launch) {
             Ok(()) => added = true,
-            Err(why) => kotone_core::log::log(&format!("插件桥：内置插件 {id} 没装上：{why}")),
+            Err(why) => kotone_core::log::log(&format!("插件桥：{kind} {id} 没装上：{why}")),
         }
     }
     // 入口回调借的电脑操作：地基那一份（同一把输入锁、唯一一处发键、前台）
@@ -366,14 +378,35 @@ pub async fn call_method(call: MethodCall) -> Result<MethodReply, MethodFailure>
 }
 
 /// `game_chat.send` 的入口（`GameChat`，在阻塞线程里跑）挑中插件的工具方法时回调它。
-pub struct EntryCallback;
+pub struct EntryCallback {
+    /// 回调哪个宿主（None = 进程里那一个，[`host`]；测试给自己建的）。
+    host: Option<PluginHost>,
+}
+
+impl EntryCallback {
+    /// 回调进程里那一个宿主（`lib.rs` 接 `game_chat.send` 的入口用这个）。
+    pub fn global() -> Self {
+        Self { host: None }
+    }
+
+    /// 回调指定的宿主（测试）。
+    #[cfg(test)]
+    fn for_host(host: PluginHost) -> Self {
+        Self { host: Some(host) }
+    }
+}
 
 impl MethodCallback for EntryCallback {
     /// 调用方可能是任何线程（入口的阻塞线程、自动化程序的线程）：交给运行时去跑，这边阻塞着等回执。
     fn call(&self, call: MethodCall) -> Result<MethodReply, MethodFailure> {
         let (tx, rx) = std::sync::mpsc::channel();
+        let host = self.host.clone();
         tauri::async_runtime::spawn(async move {
-            let _ = tx.send(call_method(call).await);
+            let reply = match host {
+                Some(host) => host.call_method(call).await,
+                None => call_method(call).await,
+            };
+            let _ = tx.send(reply);
         });
         rx.recv()
             .unwrap_or_else(|_| Err(MethodFailure::Failed("插件桥的回调中途没了".into())))
@@ -407,7 +440,7 @@ fn redact_strings(value: &mut Value) {
     }
 }
 
-/// 插件桥管的插件和它们的状态（插件页用；现在是空的）。
+/// 插件桥管的插件和它们的状态（插件页用；正式版里现在是空的，调试版装了开发配置里的插件时有）。
 #[tauri::command]
 pub fn plugin_host_list() -> Vec<PluginStatus> {
     host().map(PluginHost::statuses).unwrap_or_default()
@@ -422,11 +455,35 @@ pub async fn plugin_host_restart(id: String) -> Result<PluginStatus, String> {
     restarted.map(|()| status)
 }
 
+/// 调试版：调新宿主里一个插件的工具（真机脚本 `scripts/manual-e2e/plugin_host_real.py` 用，ADR 065 第 4 期）。新宿主的工具
+/// 还没进能力目录（伙伴、自动化、外部 Agent 现在都调不到），这个命令只给开发时验收。正式版一律回错误。
+#[tauri::command]
+pub async fn plugin_host_call_dev(tool: String, arguments: Option<Value>) -> Result<Value, String> {
+    #[cfg(debug_assertions)]
+    {
+        let host = host().ok_or("插件桥还没起来")?;
+        let outcome = host
+            .call_tool(&tool, arguments.unwrap_or_else(|| json!({})))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(json!({
+            "isError": outcome.is_error,
+            "text": outcome.text,
+            "structured": outcome.structured,
+        }))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = (tool, arguments);
+        Err("正式版没有这个命令".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// 这一期新宿主里一个插件都没有：玩家看到的一切不变（内置插件第 4 步、第三方第 5 期才迁过来）。
+    /// 新宿主里一个内置插件都没有：玩家看到的一切不变（内置插件第 4 步、第三方第 5 期才迁过来；开发配置只在调试版认）。
     #[test]
     fn no_plugin_is_on_the_new_host_yet() {
         assert!(builtin_plugins().is_empty());
@@ -453,6 +510,155 @@ mod tests {
             [Some(Scene::InGame), None]
         );
         assert!(methods().is_empty(), "新宿主里现在一个插件都没有");
+    }
+
+    /// 065 第 3 期审查留下的：从 `GameChat::send` 到插件方法的端到端——入口挑中新宿主里 `hello` 登记的工具方法（只给
+    /// 假游戏 hello-game），经外壳的 [`EntryCallback`] 交给宿主，宿主拿同一把输入锁、回调插件，插件用借来的打字、按键
+    /// 把每一行打出去（假的发键，不发系统输入）；回执说走的是插件方法。
+    #[test]
+    fn game_chat_send_reaches_a_plugin_method_through_the_entry_callback() {
+        use kotone_core::computer::input::{Inject, Input};
+        use kotone_core::inject::SendRoute;
+        use kotone_core::inject::{FocusBackend, ForegroundInfo, InjectError, TargetWindow};
+        use kotone_core::input_lock::InputLock;
+        use kotone_core::output::game_chat::{ChatRequest, GameChat, SendToGame};
+        use kotone_plugin::host::{NoServices, Status};
+
+        #[derive(Default)]
+        struct RecordInject(Mutex<Vec<Input>>);
+        impl Inject for RecordInject {
+            fn send(&self, input: &Input) -> Result<(), InjectError> {
+                self.0.lock().unwrap().push(input.clone());
+                Ok(())
+            }
+            fn key_known(&self, _keys: &str) -> bool {
+                true
+            }
+        }
+        struct HelloGame;
+        impl FocusBackend for HelloGame {
+            fn foreground_window(&self) -> Option<TargetWindow> {
+                Some(TargetWindow(1))
+            }
+            fn restore(&self, _target: TargetWindow) -> bool {
+                true
+            }
+            fn foreground_process_name(&self) -> Option<String> {
+                Some("hello-game.exe".into())
+            }
+        }
+        let front = || {
+            Some(ForegroundInfo {
+                window: TargetWindow(1),
+                process: Some("hello-game.exe".into()),
+                own_process: false,
+            })
+        };
+
+        let home = tempfile::tempdir().unwrap();
+        let host = PluginHost::with_runtime(
+            HostConfig::new(home.path(), "0.2.0-test"),
+            Arc::new(NoServices),
+            Arc::new(kotone_core::bus::Bus::default()),
+            tauri::async_runtime::handle().inner().clone(),
+        );
+        host.add(
+            Manifest::from_toml(hello::MANIFEST).unwrap(),
+            Launch::in_process(hello::server),
+        )
+        .unwrap();
+        // 和入口同一把输入锁（生产里是 `foundation::game_chat::input_lock`）
+        let lock = InputLock::new();
+        let inject = Arc::new(RecordInject::default());
+        host.set_input(InputPorts {
+            lock: lock.clone(),
+            inject: inject.clone(),
+            foreground: Arc::new(front),
+            send_window: Arc::new(|| Box::new(()) as Box<dyn std::any::Any + Send>),
+        });
+        let mut game = kotone_core::profile::GameProfile::builtin_generic();
+        game.id = "hello-game".into();
+        game.display_name = "Hello Game".into();
+        game.process_names = vec!["hello-game.exe".into()];
+        let settings = kotone_core::settings::Settings {
+            active_profile_id: Some("hello-game".into()),
+            ..Default::default()
+        };
+        let live = host.clone();
+        let chat = GameChat::new(
+            Arc::new(kotone_core::inject::StubInjector),
+            Arc::new(HelloGame),
+            lock,
+            Arc::new(std::sync::RwLock::new(settings)),
+        )
+        .with_profiles(move || vec![game.clone()])
+        .with_note(|_, _| {})
+        .with_live_methods(move || live_only(live.methods()))
+        .with_method_callback(Arc::new(EntryCallback::for_host(host.clone())));
+
+        let out = chat
+            .send(ChatRequest::new("gg\nwp", Caller::companion()))
+            .unwrap();
+        assert_eq!(out.route, SendRoute::Method);
+        assert_eq!(out.plugin.as_deref(), Some("hello"));
+        assert_eq!(out.game, "hello-game");
+        assert!(out.sent && out.sent_lines == 2, "{out:?}");
+        let press = || Input::KeyPress {
+            keys: "Enter".into(),
+        };
+        let typed = |text: &str| Input::Type { text: text.into() };
+        assert_eq!(
+            *inject.0.lock().unwrap(),
+            [press(), typed("gg"), press(), press(), typed("wp"), press()]
+        );
+        // 按需起来的插件在跑；锁放开了（入口能再发）
+        assert_eq!(host.status("hello").unwrap().status, Status::Running);
+        assert!(chat
+            .send(ChatRequest::new("gl", Caller::companion()))
+            .is_ok());
+        tauri::async_runtime::block_on(host.shutdown());
+    }
+
+    /// 插件标准里的键名（`kotone_plugin::bridge::key_known`，真假宿主共用）和 Kotone 发键那一处认的一样。
+    #[cfg(windows)]
+    #[test]
+    fn plugin_key_names_are_the_ones_kotone_can_press() {
+        use kotone_plugin::bridge::{key_known, KEY_NAMES};
+        let mut names: Vec<String> = KEY_NAMES.iter().map(|n| n.to_string()).collect();
+        names.extend(KEY_NAMES.iter().map(|n| n.to_uppercase()));
+        names.extend(KEY_NAMES.iter().map(|n| format!("Ctrl+{n}")));
+        for extra in [
+            "a",
+            "Z",
+            "0",
+            "9",
+            "F1",
+            "f12",
+            "F13",
+            "F24",
+            "F25",
+            "F0",
+            "F",
+            "Nope",
+            "ab",
+            "Ctrl+V",
+            "Shift+Enter",
+            "Ctrl+",
+            "+",
+            "Alt + Tab",
+            "Shift+Nope",
+            "é",
+            "Num1",
+        ] {
+            names.push(extra.to_string());
+        }
+        for name in names {
+            assert_eq!(
+                key_known(&name),
+                kotone_platform_windows::inject::key_spec_valid(&name),
+                "{name}"
+            );
+        }
     }
 
     /// 诊断里每个字符串的用户目录都换掉（日志行、状态快照、原因）。

@@ -17,6 +17,31 @@ pnpm dev
 
 仓库存在 `.codegraph/` 时，理解或定位代码先用 `codegraph explore "问题或符号"`；不为完成任务自行建立索引。不要扫描用户配置、录音或密钥目录来代替测试夹具。
 
+### 开发时往插件桥里装插件（`hello`、Steam 插件）
+
+插件桥的新宿主（ADR 065）正式版里现在一个插件都没有。**调试版**（`pnpm dev`、`cargo build` 出来的）认环境变量 `KOTONE_DEV_PLUGINS`：指向一份开发配置（JSON），按里面写的以第三方方式（独立进程）装插件；正式版不认它，玩家看不到这些插件。装上以后插件页给每个一张卡片：六种状态之一、出错原因、出错时“重启”。
+
+装 `hello`（跑通插件桥的小插件，`crates/kotone-plugin/examples/hello/`）：
+
+```powershell
+cargo build -p hello                      # 出 target/debug/hello.exe
+$env:KOTONE_HOME = "$PWD\target\dev-home"  # 别碰自己的 ~/.kotone
+$env:KOTONE_DEV_PLUGINS = "$PWD\crates\kotone-plugin\examples\hello\dev-plugins.json"
+pnpm dev
+```
+
+开发配置的格式（路径都相对这份文件；`dir` 里要有 `plugin.toml`，`command` 是插件的 exe，`env` 另给的环境变量）：
+
+```json
+{ "plugins": [
+  { "dir": ".", "command": "../../../../target/debug/hello.exe" },
+  { "dir": "C:/path/to/kotone-plugin-steam", "command": "C:/path/to/kotone-plugin-steam/target/debug/kotone-plugin-steam.exe",
+    "env": { "STEAM_POLL_SECONDS": "10" } }
+] }
+```
+
+`hello` 的方法只给假游戏 `hello-game`，不会接管真游戏的聊天。调试版另有一个命令 `plugin_host_call_dev`（直接调新宿主里插件的工具，正式版回错误），真机脚本 `scripts/manual-e2e/plugin_host_real.py` 用它和 `plugin_host_list` / `plugin_host_restart` 走一遍“运行中 → 崩 3 次出错 → 重启”。Steam 插件那条外壳测试是 `#[ignore]` 的，要设 `KOTONE_STEAM_PLUGIN_DIR` 指向那个仓库、`-- --ignored` 跑（`scripts/prepush.mjs` 在 `target/kotone-plugin-steam` 存在时自动带上）。读不进来的开发配置写进 `kotone.log`（“插件桥：开发配置没读进来”），一个都不装。代码在 `apps/desktop/src-tauri/src/plugins/host/dev.rs`。
+
 ## 修改入口
 
 | 需求 | 入口 |
@@ -36,6 +61,7 @@ pnpm dev
 | 命令行与评测目标解析 | `crates/kotone-cli/src/lib.rs`（`main.rs` 只是入口）、`crates/kotone-stt/src/eval.rs` |
 | 本机 Agent 工具服务 | 端口 `crates/kotone-core/src/tools.rs`、`ocr.rs`；协议/存储/预处理/跟踪/服务端/客户端 `crates/kotone-tools`；OCR 后端与模型安装 `crates/kotone-ocr`；Windows 实现 `kotone-platform-windows/src/window_tools.rs`、`tool_host.rs`；桌面生命周期 `apps/desktop/src-tauri/src/exits/tool_service.rs`；CLI `crates/kotone-cli/src/tools.rs`、`ocr.rs` |
 | 连外部 MCP 服务器（客户端） | `crates/kotone-mcp`（rmcp 上包一层：子进程 stdio、Streamable HTTP）；子进程的 Job Object `kotone-platform-windows/src/job.rs`；测试服务器 `kotone_mcp::testing`、`crates/kotone-mcp/examples/stdio_server.rs` |
+| 插件桥的 SDK、宿主、假宿主（ADR 065） | SDK `crates/kotone-plugin/src/sdk.rs`；宿主（`host` 特性）`src/host/`，外壳 `apps/desktop/src-tauri/src/plugins/host/`（开发配置 `dev.rs`）；假宿主测试框架（`testing` 特性）`src/testing.rs`；跑通桥的小插件 `crates/kotone-plugin/examples/hello/`（独立的 package `hello`，`cargo test -p hello`）；两种方式跑同一份测试 `crates/kotone-plugin/tests/hello.rs`、`tests/bridge.rs` |
 | 插件标准 0.2 的清单、检查（ADR 065） | 类型、解析、检查 `crates/kotone-plugin`（`manifest.rs`、`validate.rs`、`naming.rs`、`bundle.rs`）；给作者的 JSON Schema `crates/kotone-plugin/schema/plugin-manifest-0.2.schema.json`（从类型生成，`KOTONE_WRITE_PLUGIN_SCHEMA=1 cargo test -p kotone-plugin --test schema` 重写）；CLI `kotone-cli plugin validate`；标准正文 `docs/plugin-standard.md` |
 | 第三方插件的检查命令、兼容测试 | 检查 `crates/kotone-remote-plugin/src/check.rs`，CLI `kotone-cli plugin check`（`crates/kotone-cli/src/plugin.rs`）；老插件快照 `crates/kotone-remote-plugin/tests/old-plugins/`，测试 `tests/old_plugins.rs`（快照不许为了让测试过而改：它们代表已经发出去的插件） |
 

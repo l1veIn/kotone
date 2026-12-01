@@ -12,9 +12,7 @@ use std::time::Duration;
 use base64::Engine;
 use kotone_core::bus::{Event, PublishError};
 use kotone_core::catalog::Caller;
-use kotone_core::output::args::{
-    AskPlayer, DEFAULT_ASK_TIMEOUT_SECS, MAX_ASK_PLAYER_CHARS, MAX_CHOICES, MAX_CHOICE_CHARS,
-};
+use kotone_core::output::args::{AskPlayer, DEFAULT_ASK_TIMEOUT_SECS};
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CancelledNotification, CancelledNotificationParam,
     ClientCapabilities, ClientConfig, ClientRequest, CustomNotification, CustomRequest,
@@ -421,11 +419,8 @@ impl BridgeHandler {
     fn input_key(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
         let p: InputKeyParams = params(request)?;
         let callback = self.callback(&p.token)?;
-        if p.keys.trim().is_empty()
-            || p.keys.trim() != p.keys
-            || p.keys.chars().count() > bridge::MAX_KEY_NAME_CHARS
-            || !callback.hands.key_known(&p.keys)
-        {
+        // 键名规矩在标准侧（`bridge::key_known`，假宿主也用它）；发键那一处也得认识
+        if !bridge::key_known(&p.keys) || !callback.hands.key_known(&p.keys) {
             return Err(bridge_error(
                 ErrorKind::InvalidParams,
                 format!(
@@ -585,128 +580,15 @@ impl BridgeHandler {
     }
 }
 
-/// 问玩家的表单里不许出现的（ADR 065：表单里不许要密码和 Key）。
-const SECRET_WORDS: [&str; 10] = [
-    "password", "passwd", "secret", "token", "apikey", "api_key", "api key", "密码", "密钥", "口令",
-];
-
-/// 拆成小写的英文词（下划线、空格、驼峰都拆开）。
-fn words(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut word = String::new();
-    let mut prev_lower = false;
-    for c in text.chars() {
-        if c.is_ascii_alphanumeric() {
-            if c.is_ascii_uppercase() && prev_lower && !word.is_empty() {
-                out.push(std::mem::take(&mut word));
-            }
-            prev_lower = c.is_ascii_lowercase();
-            word.push(c.to_ascii_lowercase());
-        } else {
-            prev_lower = false;
-            if !word.is_empty() {
-                out.push(std::mem::take(&mut word));
-            }
-        }
-    }
-    if !word.is_empty() {
-        out.push(word);
-    }
-    out
-}
-
-fn asks_for_secret(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    SECRET_WORDS.iter().any(|w| lower.contains(w)) || words(text).iter().any(|w| w == "key")
-}
-
-/// `elicitation/create` 的表单 → 地基的“问玩家”（按钮上的选择题）。能映射的：
-/// - 没有字段：缺省“可以 / 不要”，选“可以”算 `accept`（内容是空对象），“不要”算 `decline`；
-/// - 一个字段，是 `enum`（最多 4 个、每个不超过 12 个字）：按钮就是这几项，`accept` 的内容是 `{字段: 选的}`；
-/// - 一个布尔字段：按钮“是 / 否”。
-///
-/// 别的（要玩家打字的）这一版不支持，拒绝。字段名、标题、说明里像是要密码、Key 的，一律拒绝。
-fn ask_from_elicitation(request: &Value) -> Result<(AskPlayer, Option<(String, bool)>), String> {
-    if request.get("mode").and_then(Value::as_str) == Some("url") {
-        return Err("插件桥不支持 URL 方式的问玩家".into());
-    }
-    let message = request
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    if message.is_empty() || message.chars().count() > MAX_ASK_PLAYER_CHARS {
-        return Err(format!("问玩家的话要 1–{MAX_ASK_PLAYER_CHARS} 个字"));
-    }
-    let schema = request
-        .get("requestedSchema")
-        .cloned()
-        .unwrap_or(Value::Null);
-    let props = schema
-        .get("properties")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    for (name, prop) in &props {
-        let words = format!(
-            "{name} {} {} {}",
-            prop.get("title")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            prop.get("description")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            prop.get("format")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-        );
-        if asks_for_secret(&words) {
-            return Err("表单里不许要密码和 Key（要凭据用清单 [settings] 的 secret 字段）".into());
-        }
-    }
-    let timeout = Duration::from_secs(DEFAULT_ASK_TIMEOUT_SECS);
-    let ask = |choices: Vec<String>| AskPlayer {
-        text: message.clone(),
-        choices,
-        timeout,
+/// `elicitation/create` → 地基的“问玩家”：规矩在标准侧（[`bridge::question_from_elicitation`]，假宿主也用它）。
+fn ask_from_elicitation(request: &Value) -> Result<(AskPlayer, bridge::Question), String> {
+    let question = bridge::question_from_elicitation(request)?;
+    let ask = AskPlayer {
+        text: question.text.clone(),
+        choices: question.choices.clone(),
+        timeout: Duration::from_secs(DEFAULT_ASK_TIMEOUT_SECS),
     };
-    match props.len() {
-        0 => Ok((
-            ask(vec![bridge::YES.to_string(), bridge::NO.to_string()]),
-            None,
-        )),
-        1 => {
-            let (name, prop) = props.iter().next().expect("刚数过");
-            if prop.get("type").and_then(Value::as_str) == Some("boolean") {
-                return Ok((
-                    ask(vec!["是".into(), "否".into()]),
-                    Some((name.clone(), true)),
-                ));
-            }
-            let options: Vec<String> = prop
-                .get("enum")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let ok = !options.is_empty()
-                && options.len() <= MAX_CHOICES
-                && options
-                    .iter()
-                    .all(|o| !o.trim().is_empty() && o.chars().count() <= MAX_CHOICE_CHARS);
-            if !ok {
-                return Err(format!(
-                    "问玩家只支持选择题：一个 enum 字段（最多 {MAX_CHOICES} 项、每项不超过 {MAX_CHOICE_CHARS} 个字），或者一个布尔字段"
-                ));
-            }
-            Ok((ask(options), Some((name.clone(), false))))
-        }
-        _ => Err("问玩家只支持一个字段的选择题".into()),
-    }
+    Ok((ask, question))
 }
 
 impl ClientHandler for BridgeHandler {
@@ -746,9 +628,8 @@ impl ClientHandler for BridgeHandler {
             return Err(Self::stale());
         }
         let value = serde_json::to_value(&request).unwrap_or_default();
-        let (ask, field) =
+        let (ask, question) =
             ask_from_elicitation(&value).map_err(|why| ErrorData::invalid_params(why, None))?;
-        let choices = ask.choices.clone();
         // 每个插件同一时间最多一个待答的问题；连接作废（停 / 崩）或者玩家按“停下”时取消，卡片收掉
         let cancel = {
             let mut asking = self
@@ -782,20 +663,8 @@ impl ClientHandler for BridgeHandler {
             }
         }
         let answer = if cancel.is_cancelled() { None } else { answer };
-        let result: Value = match (answer, field) {
-            (None, _) => json!({"action": "cancel"}),
-            (Some(choice), None) if choice == bridge::YES => {
-                json!({"action": "accept", "content": {}})
-            }
-            (Some(_), None) => json!({"action": "decline"}),
-            (Some(choice), Some((name, true))) => {
-                json!({"action": "accept", "content": {name: choice == choices[0]}})
-            }
-            (Some(choice), Some((name, false))) => {
-                json!({"action": "accept", "content": {name: choice}})
-            }
-        };
-        serde_json::from_value(result).map_err(|e| ErrorData::internal_error(e.to_string(), None))
+        serde_json::from_value(question.answer(answer.as_deref()))
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))
     }
 
     async fn on_logging_message(
@@ -938,6 +807,41 @@ fn tool_outcome(response: Result<ServerResult, ServiceError>) -> Result<ToolOutc
 }
 
 impl Connection {
+    /// 读插件的一个资源（页面、卡片的 HTML；`kotone://manifest`）：时限和工具调用默认的一样。
+    pub(crate) async fn read_resource(
+        &self,
+        uri: &str,
+        limits: &Limits,
+    ) -> Result<super::ResourceText, CallError> {
+        let params: rmcp::model::ReadResourceRequestParams =
+            serde_json::from_value(json!({ "uri": uri }))
+                .map_err(|e| CallError::Failed(e.to_string()))?;
+        let read = tokio::time::timeout(limits.tool_timeout, self.peer.read_resource(params))
+            .await
+            .map_err(|_| CallError::Timeout(limits.tool_timeout))?
+            .map_err(|e| match e {
+                ServiceError::McpError(data) => CallError::Failed(data.message.to_string()),
+                ServiceError::TransportClosed => CallError::Failed("插件断开了".into()),
+                other => CallError::Failed(other.to_string()),
+            })?;
+        let raw = serde_json::to_value(read).unwrap_or_default();
+        let first = raw
+            .pointer("/contents/0")
+            .ok_or_else(|| CallError::Failed(format!("插件没给资源 {uri} 的内容")))?;
+        let text = first
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| CallError::Failed(format!("资源 {uri} 不是文字")))?;
+        Ok(super::ResourceText {
+            uri: uri.to_string(),
+            mime_type: first
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            text: text.to_string(),
+        })
+    }
+
     /// 发一个通知（“停下”）。
     pub(crate) async fn notify(&self, method: &str, params: Value) {
         let note = CustomNotification::new(method, Some(params));
@@ -1134,53 +1038,19 @@ pub(crate) async fn connect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kotone_core::output::args::{MAX_ASK_PLAYER_CHARS, MAX_CHOICES, MAX_CHOICE_CHARS};
 
+    /// 标准侧的上限就是地基“问玩家”的上限（问玩家的规矩挪到了 `bridge.rs`，真假宿主共用）。
     #[test]
-    fn elicitation_maps_to_choice_questions_only() {
-        let (ask, field) = ask_from_elicitation(&json!({
-            "mode": "form", "message": "现在开始吗", "requestedSchema": {"type": "object", "properties": {}}
-        }))
+    fn ask_limits_match_the_foundation() {
+        assert_eq!(bridge::MAX_ASK_CHARS, MAX_ASK_PLAYER_CHARS);
+        assert_eq!(bridge::MAX_ASK_CHOICES, MAX_CHOICES);
+        assert_eq!(bridge::MAX_ASK_CHOICE_CHARS, MAX_CHOICE_CHARS);
+        assert_eq!(bridge::EVENTS_PER_SECOND, kotone_core::bus::RATE_LIMIT);
+        let (ask, _) = ask_from_elicitation(&json!({"message": "开吗", "requestedSchema": {
+            "type": "object", "properties": {"on": {"type": "boolean"}}}}))
         .unwrap();
-        assert_eq!(ask.choices, vec!["可以", "不要"]);
-        assert!(field.is_none());
-        let (ask, field) = ask_from_elicitation(&json!({
-            "mode": "form", "message": "选一个", "requestedSchema": {"type": "object", "properties": {
-                "lane": {"type": "string", "enum": ["上路", "下路"]}
-            }}
-        }))
-        .unwrap();
-        assert_eq!(ask.choices, vec!["上路", "下路"]);
-        assert_eq!(field, Some(("lane".into(), false)));
-        // 要打字的、太多字段的不支持
-        assert!(ask_from_elicitation(&json!({
-            "message": "名字？", "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}}
-        }))
-        .is_err());
-        assert!(ask_from_elicitation(&json!({"message": "", "requestedSchema": {}})).is_err());
-    }
-
-    #[test]
-    fn elicitation_never_asks_for_passwords_or_keys() {
-        for (name, title) in [
-            ("password", ""),
-            ("apiKey", ""),
-            ("x", "你的 API Key"),
-            ("x", "账号密码"),
-            ("token", ""),
-            ("steam_key", ""),
-        ] {
-            let request = json!({"message": "填一下", "requestedSchema": {"type": "object", "properties": {
-                name: {"type": "string", "title": title, "enum": ["a"]}
-            }}});
-            let error = ask_from_elicitation(&request).unwrap_err();
-            assert!(error.contains("密码和 Key"), "{name} {title}: {error}");
-        }
-        // 普通的词不误伤
-        assert!(ask_from_elicitation(
-            &json!({"message": "选", "requestedSchema": {"type": "object", "properties": {
-                "monkey": {"type": "string", "enum": ["a"]}
-            }}})
-        )
-        .is_ok());
+        assert_eq!(ask.choices, vec!["是", "否"]);
+        assert_eq!(ask.timeout, Duration::from_secs(DEFAULT_ASK_TIMEOUT_SECS));
     }
 }

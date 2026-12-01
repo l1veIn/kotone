@@ -1,0 +1,1083 @@
+//! 假宿主测试框架（`testing` 特性，ADR 065 第 4 期“打包、检查和测试”）：插件自己的测试用它，不用起 Kotone。
+//!
+//! [`FakeHost::start`] 在内存里给你的 [`PluginServer`] 接一对管道（和 Kotone 装内置插件一样的进程内传输），然后：
+//!
+//! - **调工具**（[`FakeHost::call_tool`]）、**读页面**（[`FakeHost::read_resource`]）；
+//! - **调方法**（[`FakeHost::call_method`]）：照清单 `[[methods]]` 回调你登记的工具，`_meta.kotone/entry` 里带这一次的令牌，
+//!   这一次调用期间**借出假原语**（按键、打字、等待、看前台；`game_voice.say` 的还能合成那一句一次）——假原语不发任何系统
+//!   输入，只记下来（[`FakeHost::lent`]）；持锁 3 秒的硬上限照样有（到点发 `notifications/cancelled`，回“插件方法超时”）；
+//! - **记录插件发了什么**：事件（[`FakeHost::events`]）、状态（[`FakeHost::state`]）、日志（[`FakeHost::logs`]）、数据源
+//!   （[`FakeHost::sources`]）、问玩家（[`FakeHost::asks`]）、被拒的桥请求（[`FakeHost::refused`]）；
+//! - **发“停下”**（[`FakeHost::stop`]）。
+//!
+//! **规矩和真宿主一样**（`docs/plugin-standard.md` 第 5、6 节；同一份规矩的放在标准侧两边共用：问玩家
+//! [`bridge::question_from_elicitation`]、键名 [`bridge::key_known`]、每秒件数 [`bridge::EVENTS_PER_SECOND`]）：
+//! 清单有 ✗ 的装不上（默认按第三方查，[`Fake::builtin`]）；事件要登记、在自己的命名空间、合 Schema，每秒最多 20 件，要的
+//! 数据开关关着回 `source_off`；状态要有 `[state]`、只写自己的、合 Schema、不超过 256 KB；`input.*` 只认这一次的令牌；
+//! 伙伴在不在出声、麦克风要声明共享资源；第三方插件问玩家回 `denied`；工具调用默认 10 秒、报进度延长、总上限 60 秒；
+//! 日志只收 warning 以上；参数不对的照样回 `invalid_params`、`not_yours`。
+//!
+//! **不得不不一样的**：凭据存在内存里（[`Fake::secrets`]）；下载、登录小窗、截图识字查完参数以后回 `unavailable`（假宿主
+//! 没有这些服务）；问玩家时“玩家”按 [`Fake::answer`] 回答；假原语不发任何系统输入，只记下来（[`FakeHost::lent`]）；没有
+//! 权限表、插件开关、“停下”以外的地基。
+//!
+//! **不依赖 `kotone-core`**（`tests/boundaries.rs`：只有 `host` 特性能带本体的 crate）。
+//!
+//! ```no_run
+//! # async fn run() {
+//! use kotone_plugin::testing::FakeHost;
+//! # let server: kotone_plugin::sdk::PluginServer = todo!();
+//! let host = FakeHost::start(server).await.unwrap();
+//! let out = host.call_tool("farm.harvest_status", serde_json::json!({})).await.unwrap();
+//! assert!(!out.is_error);
+//! assert_eq!(host.events()[0].event, "farm.harvested");
+//! host.close().await;
+//! # }
+//! ```
+
+// MCP 的日志在 2026-07-28 被标成过时（SEP-2577）；桥固定在 2025-11-25，照用（见 `crate::sdk`）。
+#![allow(deprecated)]
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::Engine;
+use rmcp::model::{
+    CallToolRequest, CallToolRequestParams, CancelledNotification, CancelledNotificationParam,
+    ClientCapabilities, ClientConfig, ClientNotification, ClientRequest, CustomNotification,
+    CustomRequest, CustomResult, ElicitRequestParams, ElicitResult, ErrorCode, Implementation,
+    LoggingLevel, LoggingMessageNotificationParam, ProtocolVersion, RequestMetaObject,
+    ServerResult, SetLevelRequest, SetLevelRequestParams,
+};
+use rmcp::service::{PeerRequestOptions, RequestContext, RoleClient, RunningService};
+use rmcp::{ClientHandler, ErrorData, Peer, ServiceExt};
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
+
+use crate::bridge::{
+    self, method, CompanionAudible, Dirs, DownloadParams, EmitParams, EmitResult, EntryMeta,
+    ErrorKind, Foreground, HostInfo, InputKeyParams, InputToken, InputTypeParams, InputWaitParams,
+    KeyAction, LocalOcr, MicrophoneState, ScreenOcrParams, SecretName, SecretSetParams,
+    SecretValue, SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams,
+    Synthesized, WebWindowCookiesParams, WebWindowOpenParams, WebWindowState,
+};
+use crate::sdk::PluginServer;
+use crate::{Manifest, ResourceKind};
+
+/// 假宿主装插件时的设定（都有默认值）。
+#[derive(Debug, Clone)]
+pub struct Fake {
+    /// 握手时说的 Kotone 版本。
+    pub kotone_version: String,
+    /// 宿主分配的目录（默认在系统临时目录下一个不存在的地方：假宿主不建目录）。
+    pub dirs: Option<Dirs>,
+    /// 入口回调里 `input.foreground` 回的前台程序名。
+    pub foreground: Option<String>,
+    /// 伙伴在不在出声（`companion.audible`）。
+    pub companion_audible: bool,
+    /// Kotone 在不在用麦克风（`microphone.state`）。
+    pub microphone_in_use: bool,
+    /// 被玩家关掉的数据开关（事件的 `needs` 里有它就回 `source_off`）。
+    pub sources_off: Vec<String>,
+    /// 一开始就有的凭据（短名 → 值）。
+    pub secrets: BTreeMap<String, String>,
+    /// 问玩家时玩家点哪个按钮（None = 没回答，回 `cancel`；没给选项时 `"可以"` 回 `accept`、别的回 `decline`；布尔字段
+    /// 点 `"是"` / `"否"`）。只有 [`Fake::builtin`] 的插件问得了（第三方的回 `denied`，和 Kotone 现在一样）。
+    pub answer: Option<String>,
+    /// 入口回调持锁的硬上限（默认 3 秒，和 Kotone 一样）。
+    pub method_hold: Duration,
+    /// 工具调用的时限（默认 10 秒，插件每报一次进度从那时起重新算）。
+    pub tool_timeout: Duration,
+    /// 工具调用的总上限（默认 60 秒）。
+    pub tool_max: Duration,
+    /// 按 Kotone 自己带的内置插件装（默认 false，按第三方）：内置插件的 id 能用、问玩家放行。
+    pub builtin: bool,
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        Self {
+            kotone_version: "0.2.0".into(),
+            dirs: None,
+            foreground: None,
+            companion_audible: false,
+            microphone_in_use: false,
+            sources_off: Vec::new(),
+            secrets: BTreeMap::new(),
+            answer: None,
+            method_hold: Duration::from_secs(3),
+            tool_timeout: Duration::from_secs(10),
+            tool_max: Duration::from_secs(60),
+            builtin: false,
+        }
+    }
+}
+
+/// 插件发的一件事。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Emitted {
+    pub event: String,
+    pub data: Value,
+    pub game: Option<String>,
+    pub match_id: Option<String>,
+    pub game_time: Option<f64>,
+}
+
+/// 插件写的一条日志（MCP `notifications/message`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Logged {
+    /// `debug` / `info` / `warning` / `error`……
+    pub level: String,
+    pub message: String,
+}
+
+/// 入口回调里插件用了的一样假原语（不发任何系统输入，只记下来）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lent {
+    Key {
+        keys: String,
+        action: KeyAction,
+    },
+    Type {
+        text: String,
+    },
+    Wait {
+        ms: u64,
+    },
+    Foreground,
+    Synthesize {
+        text: String,
+    },
+    /// 这一次结束时插件还按着没松的键，假宿主替它松开（和 Kotone 一样）。
+    Released {
+        keys: String,
+    },
+}
+
+/// 工具（或方法）回来的东西。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolResult {
+    /// 插件自己说没做成（MCP 的 `isError`）。
+    pub is_error: bool,
+    /// 所有文字内容连起来。
+    pub text: String,
+    /// `structuredContent`。
+    pub structured: Option<Value>,
+}
+
+/// 一个资源的内容（页面、卡片的 HTML）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resource {
+    pub uri: String,
+    pub mime_type: Option<String>,
+    pub text: String,
+}
+
+/// 正在进行的一次入口回调。
+struct Callback {
+    token: String,
+    entry: String,
+    /// `game_voice.say` 这一次要说的那句（合成只放行它一次）。
+    say: Option<String>,
+    /// 按下没松的键。
+    down: Vec<String>,
+}
+
+#[derive(Default)]
+struct Recorded {
+    events: Vec<Emitted>,
+    state: Option<Value>,
+    logs: Vec<Logged>,
+    lent: Vec<Lent>,
+    sources: BTreeMap<String, (bool, Option<String>)>,
+    secrets: BTreeMap<String, String>,
+    asks: Vec<String>,
+    refused: Vec<(String, ErrorKind)>,
+    callback: Option<Callback>,
+    /// 这一秒从什么时候起算、发了几件（[`bridge::EVENTS_PER_SECOND`]）。
+    window: Option<(std::time::Instant, usize)>,
+}
+
+/// 状态快照的上限（和 Kotone 一样）。
+const STATE_MAX_BYTES: usize = 256 * 1024;
+
+struct Shared {
+    manifest: Manifest,
+    fake: Fake,
+    recorded: Mutex<Recorded>,
+    seq: AtomicU64,
+}
+
+impl Shared {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Recorded> {
+        self.recorded.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+fn refuse(kind: ErrorKind, message: impl Into<String>) -> ErrorData {
+    ErrorData::new(ErrorCode(kind.code()), message.into(), Some(kind.data()))
+}
+
+fn params<T: DeserializeOwned>(request: &CustomRequest) -> Result<T, ErrorData> {
+    serde_json::from_value(request.params.clone().unwrap_or_else(|| json!({})))
+        .map_err(|e| refuse(ErrorKind::InvalidParams, format!("参数不对：{e}")))
+}
+
+fn reply(value: impl serde::Serialize) -> Result<CustomResult, ErrorData> {
+    serde_json::to_value(value)
+        .map(CustomResult::new)
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))
+}
+
+fn empty() -> Result<CustomResult, ErrorData> {
+    Ok(CustomResult::new(json!({})))
+}
+
+/// 假宿主收插件请求的那一侧。
+#[derive(Clone)]
+struct FakeClient {
+    shared: Arc<Shared>,
+    info: ClientConfig,
+}
+
+impl FakeClient {
+    fn id(&self) -> &str {
+        &self.shared.manifest.id
+    }
+
+    fn emit(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
+        let p: EmitParams = params(request)?;
+        if !p
+            .event
+            .strip_prefix(self.id())
+            .is_some_and(|rest| rest.starts_with('.'))
+        {
+            return Err(refuse(
+                ErrorKind::NotYours,
+                format!("事件只能是自己的（{}）", self.id()),
+            ));
+        }
+        let Some(declared) = self.shared.manifest.event(&p.event) else {
+            return Err(refuse(
+                ErrorKind::NotDeclared,
+                format!("事件 {} 没在清单 [[events]] 里登记", p.event),
+            ));
+        };
+        if let Some(off) = declared
+            .needs
+            .iter()
+            .find(|s| self.shared.fake.sources_off.contains(s))
+        {
+            return Err(refuse(
+                ErrorKind::SourceOff,
+                format!("数据开关 {off} 关着，事件 {} 不发", p.event),
+            ));
+        }
+        if let Err(why) = crate::json_schema::validate(&declared.schema, &p.data) {
+            return Err(refuse(
+                ErrorKind::Schema,
+                format!("事件 {} 的数据不合清单里的 Schema：{why}", p.event),
+            ));
+        }
+        {
+            // 每秒最多 20 件（和总线一样：从这一秒的第一件起算 1 秒）
+            let mut recorded = self.shared.lock();
+            let now = std::time::Instant::now();
+            let window = recorded.window.get_or_insert((now, 0));
+            if now.duration_since(window.0) >= Duration::from_secs(1) {
+                *window = (now, 0);
+            }
+            window.1 += 1;
+            if window.1 > bridge::EVENTS_PER_SECOND {
+                return Err(refuse(
+                    ErrorKind::RateLimited,
+                    format!("每秒最多发 {} 件事，这件丢了", bridge::EVENTS_PER_SECOND),
+                ));
+            }
+        }
+        let seq = self.shared.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        self.shared.lock().events.push(Emitted {
+            event: p.event,
+            data: p.data,
+            game: p.game,
+            match_id: p.match_id,
+            game_time: p.game_time,
+        });
+        reply(EmitResult {
+            id: format!("evt_fake_{seq}"),
+            seq,
+        })
+    }
+
+    fn write_state(
+        &self,
+        namespace: Option<&str>,
+        next: impl FnOnce(Option<&Value>) -> Value,
+    ) -> Result<CustomResult, ErrorData> {
+        if namespace.is_some_and(|ns| ns != self.id()) {
+            return Err(refuse(
+                ErrorKind::NotYours,
+                format!("状态的命名空间只能是自己的（{}）", self.id()),
+            ));
+        }
+        let Some(declared) = &self.shared.manifest.state else {
+            return Err(refuse(
+                ErrorKind::NotDeclared,
+                "清单里没有 [state]，不能写状态",
+            ));
+        };
+        let mut recorded = self.shared.lock();
+        let value = next(recorded.state.as_ref());
+        if !value.is_object() {
+            return Err(refuse(ErrorKind::InvalidParams, "状态要是一个 JSON 对象"));
+        }
+        let size = serde_json::to_vec(&value).map_or(usize::MAX, |b| b.len());
+        if size > STATE_MAX_BYTES {
+            return Err(refuse(
+                ErrorKind::TooLarge,
+                format!("状态 {size} 字节，超过了上限 {STATE_MAX_BYTES} 字节"),
+            ));
+        }
+        if let Err(why) = crate::json_schema::validate(&declared.schema, &value) {
+            return Err(refuse(
+                ErrorKind::Schema,
+                format!("状态不合清单 [state] 的 Schema：{why}"),
+            ));
+        }
+        recorded.state = Some(value);
+        empty()
+    }
+
+    fn needs(&self, kind: ResourceKind, what: &str) -> Result<(), ErrorData> {
+        if self
+            .shared
+            .manifest
+            .resources
+            .iter()
+            .any(|r| r.kind == kind)
+        {
+            return Ok(());
+        }
+        Err(refuse(
+            ErrorKind::NotDeclared,
+            format!(
+                "{what}要在清单 [[resources]] 里声明 kind = \"{}\"",
+                kind.as_str()
+            ),
+        ))
+    }
+
+    /// 这一次的令牌对不对（是正在进行的那一次）。对了就记下用了什么。
+    fn lend(&self, token: &str, lent: Lent) -> Result<(), ErrorData> {
+        let mut recorded = self.shared.lock();
+        let live = recorded.callback.as_ref().is_some_and(|c| c.token == token);
+        if !live {
+            return Err(refuse(
+                ErrorKind::NotHere,
+                "按键、打字这些只在入口回调这一次调用期间能用：令牌不对，或者这一次已经结束、超时、被停下了",
+            ));
+        }
+        if let Lent::Key { keys, action } = &lent {
+            let callback = recorded.callback.as_mut().expect("刚看过");
+            match action {
+                KeyAction::Down => callback.down.push(keys.clone()),
+                KeyAction::Up => callback.down.retain(|k| k != keys),
+                KeyAction::Press => {}
+            }
+        }
+        recorded.lent.push(lent);
+        Ok(())
+    }
+
+    async fn dispatch(&self, request: CustomRequest) -> Result<CustomResult, ErrorData> {
+        let fake = &self.shared.fake;
+        match request.method.as_str() {
+            method::EVENT_EMIT => self.emit(&request),
+            method::STATE_PUT => {
+                let p: StatePutParams = params(&request)?;
+                self.write_state(p.namespace.as_deref(), |_| p.value)
+            }
+            method::STATE_PATCH => {
+                let p: StatePatchParams = params(&request)?;
+                if !p.patch.is_object() {
+                    return Err(refuse(ErrorKind::InvalidParams, "patch 要是一个 JSON 对象"));
+                }
+                self.write_state(p.namespace.as_deref(), |current| {
+                    let mut value = current.cloned().unwrap_or_else(|| json!({}));
+                    crate::json::merge_patch(&mut value, &p.patch);
+                    value
+                })
+            }
+            method::SOURCE_STATUS => {
+                let p: SourceStatusParams = params(&request)?;
+                if !self
+                    .shared
+                    .manifest
+                    .sources
+                    .iter()
+                    .any(|s| s.id == p.source)
+                {
+                    return Err(refuse(
+                        ErrorKind::NotDeclared,
+                        format!("数据源 {} 没在清单 [[sources]] 里", p.source),
+                    ));
+                }
+                let mut recorded = self.shared.lock();
+                if !p.available {
+                    // 数据源不可用：旧状态不能当真（插件标准 5.1）
+                    recorded.state = None;
+                }
+                recorded
+                    .sources
+                    .insert(p.source, (p.available, p.reason.filter(|r| !r.is_empty())));
+                empty()
+            }
+            method::SECRET_GET | method::SECRET_SET => {
+                let name = if request.method == method::SECRET_GET {
+                    params::<SecretName>(&request)?.name
+                } else {
+                    params::<SecretSetParams>(&request)?.name
+                };
+                if name.contains(':') || name.contains('.') {
+                    return Err(refuse(ErrorKind::NotYours, "凭据只能是自己的"));
+                }
+                if !bridge::valid_secret_name(&name) {
+                    return Err(refuse(ErrorKind::InvalidParams, "凭据名要是短名"));
+                }
+                if request.method == method::SECRET_GET {
+                    let value = self.shared.lock().secrets.get(&name).cloned();
+                    reply(SecretValue { value })
+                } else {
+                    let p: SecretSetParams = params(&request)?;
+                    let mut recorded = self.shared.lock();
+                    match p.value {
+                        Some(value) => recorded.secrets.insert(name, value),
+                        None => recorded.secrets.remove(&name),
+                    };
+                    empty()
+                }
+            }
+            // 下载、登录小窗、截图识字：参数照真宿主查，查过了回“这里做不了”
+            method::DOWNLOAD => {
+                let p: DownloadParams = params(&request)?;
+                if !p.url.to_ascii_lowercase().starts_with("https://") {
+                    return Err(refuse(ErrorKind::InvalidParams, "只下 https:// 的地址"));
+                }
+                if bridge::split_download_dest(&p.dest).is_none() {
+                    return Err(refuse(
+                        ErrorKind::NotYours,
+                        "dest 要是 data/… 或 cache/…（插件自己的目录），不能有 ..",
+                    ));
+                }
+                Err(refuse(ErrorKind::Unavailable, "假宿主不下载"))
+            }
+            method::WEB_WINDOW_OPEN => {
+                let p: WebWindowOpenParams = params(&request)?;
+                if !p.url.to_ascii_lowercase().starts_with("https://") {
+                    return Err(refuse(ErrorKind::InvalidParams, "只开 https:// 的地址"));
+                }
+                Err(refuse(ErrorKind::Unavailable, "假宿主没有登录小窗"))
+            }
+            method::WEB_WINDOW_COOKIES => {
+                let _: WebWindowCookiesParams = params(&request)?;
+                Err(refuse(ErrorKind::Unavailable, "假宿主没有登录小窗"))
+            }
+            method::SCREEN_OCR => {
+                let p: ScreenOcrParams = params(&request)?;
+                if p.process.trim().is_empty()
+                    || p.region.iter().any(|v| !(0.0..=1.0).contains(v))
+                    || p.region[2] <= 0.0
+                    || p.region[3] <= 0.0
+                {
+                    return Err(refuse(
+                        ErrorKind::InvalidParams,
+                        "要写进程名；region 是 [x, y, w, h]，都在 0 到 1 之间，宽高大于 0",
+                    ));
+                }
+                Err(refuse(ErrorKind::Unavailable, "假宿主没有截图识字"))
+            }
+            method::WEB_WINDOW_STATE => reply(WebWindowState { is_open: false }),
+            method::WEB_WINDOW_CLOSE => empty(),
+            method::OCR_LOCAL => reply(LocalOcr::Failed {
+                reason: "假宿主没有本地文字识别".into(),
+            }),
+            method::COMPANION_AUDIBLE => {
+                self.needs(ResourceKind::Speaker, "伙伴在不在出声（共用扬声器）")?;
+                reply(CompanionAudible {
+                    audible: fake.companion_audible,
+                })
+            }
+            method::MICROPHONE_STATE => {
+                self.needs(ResourceKind::Microphone, "麦克风在不在用")?;
+                reply(MicrophoneState {
+                    in_use: fake.microphone_in_use,
+                })
+            }
+            method::INPUT_KEY => {
+                let p: InputKeyParams = params(&request)?;
+                if !bridge::key_known(&p.keys) {
+                    return Err(refuse(
+                        ErrorKind::InvalidParams,
+                        format!("不认识的键 “{}”", p.keys),
+                    ));
+                }
+                self.lend(
+                    &p.token,
+                    Lent::Key {
+                        keys: p.keys,
+                        action: p.action,
+                    },
+                )?;
+                empty()
+            }
+            method::INPUT_TYPE => {
+                let p: InputTypeParams = params(&request)?;
+                if p.text.is_empty() || p.text.chars().count() > bridge::MAX_TYPE_CHARS {
+                    return Err(refuse(
+                        ErrorKind::InvalidParams,
+                        format!("一次打 1–{} 个字", bridge::MAX_TYPE_CHARS),
+                    ));
+                }
+                self.lend(&p.token, Lent::Type { text: p.text })?;
+                empty()
+            }
+            method::INPUT_WAIT => {
+                let p: InputWaitParams = params(&request)?;
+                if p.ms > bridge::MAX_WAIT_MS {
+                    return Err(refuse(
+                        ErrorKind::InvalidParams,
+                        format!("一次最多等 {} 毫秒", bridge::MAX_WAIT_MS),
+                    ));
+                }
+                let token = p.token.clone();
+                self.lend(&p.token, Lent::Wait { ms: p.ms })?;
+                tokio::time::sleep(Duration::from_millis(p.ms)).await;
+                // 等的时候这一次结束了（超时）
+                let live = self
+                    .shared
+                    .lock()
+                    .callback
+                    .as_ref()
+                    .is_some_and(|c| c.token == token);
+                if live {
+                    empty()
+                } else {
+                    Err(refuse(
+                        ErrorKind::NotHere,
+                        "等的时候这一次入口回调结束了（超时、被停下）",
+                    ))
+                }
+            }
+            method::INPUT_FOREGROUND => {
+                let p: InputToken = params(&request)?;
+                self.lend(&p.token, Lent::Foreground)?;
+                reply(Foreground {
+                    process: fake.foreground.clone(),
+                    is_kotone: false,
+                })
+            }
+            method::VOICE_SYNTHESIZE => {
+                let p: SynthesizeParams = params(&request)?;
+                let allowed = {
+                    let mut recorded = self.shared.lock();
+                    match recorded.callback.as_mut() {
+                        Some(c)
+                            if Some(c.token.as_str()) == p.token.as_deref()
+                                && c.entry == crate::Entry::GameVoiceSay.as_str()
+                                && c.say.as_deref() == Some(p.text.as_str()) =>
+                        {
+                            c.say = None;
+                            true
+                        }
+                        _ => false,
+                    }
+                };
+                if !allowed {
+                    return Err(refuse(
+                        ErrorKind::NotHere,
+                        "用她的声音合成只在 game_voice.say 的入口回调里能用，只能合成这一次要说的那一句、只能合成一次",
+                    ));
+                }
+                self.shared
+                    .lock()
+                    .lent
+                    .push(Lent::Synthesize { text: p.text });
+                // 0.1 秒的静音
+                let pcm: Vec<u8> = std::iter::repeat_n(0f32, 2400)
+                    .flat_map(|s| s.to_le_bytes())
+                    .collect();
+                reply(Synthesized {
+                    sample_rate: 24_000,
+                    pcm: base64::engine::general_purpose::STANDARD.encode(pcm),
+                })
+            }
+            other => Err(refuse(
+                ErrorKind::MethodNotFound,
+                format!("插件桥没有方法 {other}"),
+            )),
+        }
+    }
+}
+
+impl ClientHandler for FakeClient {
+    fn get_info(&self) -> ClientConfig {
+        self.info.clone()
+    }
+
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        _context: RequestContext<RoleClient>,
+    ) -> Result<CustomResult, ErrorData> {
+        let name = request.method.clone();
+        let outcome = self.dispatch(request).await;
+        if let Err(error) = &outcome {
+            let kind = ErrorKind::from_code(error.code.0).unwrap_or(ErrorKind::InvalidParams);
+            self.shared.lock().refused.push((name, kind));
+        }
+        outcome
+    }
+
+    async fn create_elicitation(
+        &self,
+        request: ElicitRequestParams,
+        _context: RequestContext<RoleClient>,
+    ) -> Result<ElicitResult, ErrorData> {
+        let value = serde_json::to_value(&request).unwrap_or_default();
+        let message = value
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        self.shared.lock().asks.push(message);
+        // 和 Kotone 一样：两档授权（ADR 067）做好以前第三方插件问玩家一律拒绝
+        if !self.shared.fake.builtin {
+            self.shared
+                .lock()
+                .refused
+                .push(("elicitation/create".into(), ErrorKind::Denied));
+            return Err(refuse(
+                ErrorKind::Denied,
+                "第三方插件问玩家要等授权（ADR 067）做好以后才开放",
+            ));
+        }
+        let question = bridge::question_from_elicitation(&value).map_err(|why| {
+            self.shared
+                .lock()
+                .refused
+                .push(("elicitation/create".into(), ErrorKind::InvalidParams));
+            ErrorData::invalid_params(why, None)
+        })?;
+        serde_json::from_value(question.answer(self.shared.fake.answer.as_deref()))
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))
+    }
+
+    async fn on_logging_message(
+        &self,
+        params: LoggingMessageNotificationParam,
+        _context: rmcp::service::NotificationContext<RoleClient>,
+    ) {
+        // 和 Kotone 一样只收 warning 以上
+        if matches!(
+            params.level,
+            LoggingLevel::Debug | LoggingLevel::Info | LoggingLevel::Notice
+        ) {
+            return;
+        }
+        let level = serde_json::to_value(params.level)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        let message = match params.data {
+            Value::String(text) => text,
+            other => other.to_string(),
+        };
+        self.shared.lock().logs.push(Logged { level, message });
+    }
+}
+
+/// 假宿主：装着一个插件（进程内）。用完 [`FakeHost::close`]。
+pub struct FakeHost {
+    shared: Arc<Shared>,
+    peer: Peer<RoleClient>,
+    running: tokio::sync::Mutex<Option<RunningService<RoleClient, FakeClient>>>,
+    plugin: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    ct: CancellationToken,
+    tokens: AtomicU64,
+}
+
+impl FakeHost {
+    /// 装上插件（默认设定）。
+    pub async fn start(server: PluginServer) -> Result<Self, String> {
+        Self::start_with(server, Fake::default()).await
+    }
+
+    /// 装上插件。清单有 ✗ 的、注册的工具和清单对不上的，装不上。
+    pub async fn start_with(server: PluginServer, fake: Fake) -> Result<Self, String> {
+        let manifest = server.manifest().clone();
+        let problems: Vec<String> = manifest
+            .validate(&crate::Rules {
+                builtin: fake.builtin,
+            })
+            .into_iter()
+            .filter(|p| p.is_error())
+            .map(|p| format!("{}：{}", p.at, p.text))
+            .collect();
+        if !problems.is_empty() {
+            return Err(format!("清单不对：{}", problems.join("；")));
+        }
+        server.check().map_err(|e| e.to_string())?;
+        let dirs = fake.dirs.clone().unwrap_or_else(|| {
+            let base = std::env::temp_dir()
+                .join("kotone-fake-host")
+                .join(&manifest.id);
+            let text = |sub: &str| base.join(sub).to_string_lossy().into_owned();
+            Dirs {
+                data: text("data"),
+                cache: text("cache"),
+                logs: text("logs"),
+            }
+        });
+        let info = HostInfo {
+            bridge_api: crate::BRIDGE_API,
+            kotone: fake.kotone_version.clone(),
+            plugin: manifest.id.clone(),
+            dirs,
+        };
+        let capabilities: ClientCapabilities = serde_json::from_value(json!({
+            "elicitation": {"form": {}},
+            "experimental": {bridge::CAPABILITY: info},
+        }))
+        .map_err(|e| e.to_string())?;
+        let config = ClientConfig::new(
+            capabilities,
+            Implementation::new("kotone-fake-host", fake.kotone_version.clone()),
+        )
+        .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE);
+        let secrets = fake.secrets.clone();
+        let shared = Arc::new(Shared {
+            manifest,
+            fake,
+            recorded: Mutex::new(Recorded {
+                secrets,
+                ..Recorded::default()
+            }),
+            seq: AtomicU64::new(0),
+        });
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let plugin = tokio::spawn(async move {
+            let (read, write) = tokio::io::split(server_io);
+            let _ = server.serve(read, write).await;
+        });
+        let ct = CancellationToken::new();
+        let (read, write) = tokio::io::split(client_io);
+        let client = FakeClient {
+            shared: shared.clone(),
+            info: config,
+        };
+        let running = tokio::time::timeout(
+            Duration::from_secs(10),
+            client.serve_with_ct((read, write), ct.clone()),
+        )
+        .await
+        .map_err(|_| "10 秒内没握手".to_string())?
+        .map_err(|e| format!("握手失败：{e}"))?;
+        let peer = running.peer().clone();
+        // 和 Kotone 一样：只要 warning 以上
+        if running
+            .peer_info()
+            .is_some_and(|info| info.capabilities.logging.is_some())
+        {
+            let _ = peer
+                .send_request(ClientRequest::SetLevelRequest(SetLevelRequest::new(
+                    SetLevelRequestParams::new(LoggingLevel::Warning),
+                )))
+                .await;
+        }
+        Ok(Self {
+            shared,
+            peer,
+            running: tokio::sync::Mutex::new(Some(running)),
+            plugin: tokio::sync::Mutex::new(Some(plugin)),
+            ct,
+            tokens: AtomicU64::new(0),
+        })
+    }
+
+    /// 装着的插件的清单。
+    pub fn manifest(&self) -> &Manifest {
+        &self.shared.manifest
+    }
+
+    /// 插件列的工具（MCP `tools/list` 原样）。
+    pub async fn tools(&self) -> Result<Vec<Value>, String> {
+        let tools = self
+            .peer
+            .list_all_tools()
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(tools
+            .into_iter()
+            .map(|t| serde_json::to_value(t).unwrap_or_default())
+            .collect())
+    }
+
+    /// 调一个工具（全名）。`Err` = 协议层面没调成（没有这个工具、插件断了）；插件自己说没做成是 `is_error`。
+    pub async fn call_tool(&self, name: &str, args: Value) -> Result<ToolResult, String> {
+        self.call(name, args, None).await.map_err(|e| e.0)?
+    }
+
+    async fn call(
+        &self,
+        name: &str,
+        args: Value,
+        meta: Option<Value>,
+    ) -> Result<Result<ToolResult, String>, CallFailed> {
+        let mut params = CallToolRequestParams::new(name.to_string());
+        match args {
+            Value::Null => {}
+            Value::Object(map) => params = params.with_arguments(map),
+            _ => return Err(CallFailed("工具的参数要是一个 JSON 对象".into())),
+        }
+        let in_entry = meta.is_some();
+        let fake = &self.shared.fake;
+        // 和 Kotone 一样：工具默认 10 秒、报进度从那时起重新算、总上限 60 秒；入口回调不报进度不延长，按持锁上限
+        let mut options = if in_entry {
+            PeerRequestOptions::no_options()
+        } else {
+            PeerRequestOptions::with_timeout(fake.tool_timeout)
+                .reset_timeout_on_progress()
+                .with_max_total_timeout(fake.tool_max)
+        };
+        if let Some(meta) = meta {
+            let meta: RequestMetaObject = serde_json::from_value(meta).unwrap_or_default();
+            options = options.with_meta(meta);
+        }
+        let handle = self
+            .peer
+            .send_request_with_option(
+                ClientRequest::CallToolRequest(CallToolRequest::new(params)),
+                options,
+            )
+            .await
+            .map_err(|e| CallFailed(format!("插件断开了：{e}")))?;
+        let id = handle.id.clone();
+        let hold = self.shared.fake.method_hold;
+        let response = if in_entry {
+            tokio::select! {
+                response = handle.await_response() => response,
+                _ = tokio::time::sleep(hold) => {
+                    let note = CancelledNotification::new(CancelledNotificationParam::new(
+                        Some(id),
+                        Some("入口回调超时".to_string()),
+                    ));
+                    let _ = self.peer.send_notification(note.into()).await;
+                    return Ok(Err(TIMED_OUT.to_string()));
+                }
+            }
+        } else {
+            handle.await_response().await
+        };
+        let result = match response {
+            Ok(ServerResult::CallToolResult(result)) => {
+                serde_json::to_value(result).unwrap_or_default()
+            }
+            Ok(other) => {
+                return Ok(Err(format!(
+                    "插件回的不是工具结果：{}",
+                    serde_json::to_value(other).unwrap_or_default()
+                )))
+            }
+            Err(rmcp::ServiceError::Timeout { timeout }) => {
+                return Ok(Err(format!(
+                    "插件的工具超过 {} 秒没回",
+                    timeout.as_secs_f32()
+                )))
+            }
+            Err(e) => return Ok(Err(e.to_string())),
+        };
+        let text = result
+            .get("content")
+            .and_then(Value::as_array)
+            .map(|blocks| {
+                blocks
+                    .iter()
+                    .filter_map(|b| b.get("text").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        Ok(Ok(ToolResult {
+            is_error: result
+                .get("isError")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            text,
+            structured: result.get("structuredContent").cloned(),
+        }))
+    }
+
+    /// 回调清单 `[[methods]]` 里登记的一个工具方法（`method` 是方法的全名，例如 `farm.chat_client`），像 Kotone 的入口那样：
+    /// `_meta.kotone/entry` 带这一次的令牌、入口、游戏（清单 `games` 的第一个），这一次调用期间借出假原语。持锁硬上限到了
+    /// 回 `Err("插件方法超时")`（并给插件发 `notifications/cancelled`）；这一次结束后令牌作废，没松的键记一笔
+    /// [`Lent::Released`]。`args` 是入口给工具的参数（`game_chat.send`：`{"text", "lines", "channel", "send"}`；
+    /// `game_voice.say`：`{"text"}`）。
+    pub async fn call_method(&self, method: &str, args: Value) -> Result<ToolResult, String> {
+        let declared = self
+            .shared
+            .manifest
+            .methods
+            .iter()
+            .find(|m| m.name == method)
+            .ok_or_else(|| format!("清单 [[methods]] 里没有 {method}"))?;
+        let tool = declared
+            .tool
+            .clone()
+            .ok_or_else(|| format!("{method} 是按键数据，Kotone 照着按，不回调插件"))?;
+        let entry = declared.entry.as_str().to_string();
+        let game = declared.games.first().cloned();
+        let n = self.tokens.fetch_add(1, Ordering::SeqCst) + 1;
+        let token = format!("fake-{n}");
+        let say = (entry == crate::Entry::GameVoiceSay.as_str())
+            .then(|| args.get("text").and_then(Value::as_str).map(str::to_string))
+            .flatten();
+        {
+            let mut recorded = self.shared.lock();
+            if recorded.callback.is_some() {
+                return Err("上一次入口回调还没结束（输入锁只有一把）".into());
+            }
+            recorded.callback = Some(Callback {
+                token: token.clone(),
+                entry: entry.clone(),
+                say,
+                down: Vec::new(),
+            });
+        }
+        let meta = json!({ bridge::ENTRY_META: EntryMeta { token, entry, game } });
+        let outcome = self.call(&tool, args, Some(meta)).await;
+        // 这一次结束：令牌作废，按着的键替它松开
+        {
+            let mut recorded = self.shared.lock();
+            if let Some(callback) = recorded.callback.take() {
+                for keys in callback.down {
+                    recorded.lent.push(Lent::Released { keys });
+                }
+            }
+        }
+        outcome.map_err(|e| e.0)?
+    }
+
+    /// 读插件的一个资源（`ui://<id>/…` 页面、卡片；`kotone://manifest`）。
+    pub async fn read_resource(&self, uri: &str) -> Result<Resource, String> {
+        let params: rmcp::model::ReadResourceRequestParams =
+            serde_json::from_value(json!({ "uri": uri })).map_err(|e| e.to_string())?;
+        let read = self
+            .peer
+            .read_resource(params)
+            .await
+            .map_err(|e| e.to_string())?;
+        let raw = serde_json::to_value(read).unwrap_or_default();
+        let first = raw
+            .pointer("/contents/0")
+            .ok_or_else(|| format!("插件没给资源 {uri} 的内容"))?;
+        Ok(Resource {
+            uri: uri.to_string(),
+            mime_type: first
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            text: first
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("资源 {uri} 不是文字"))?
+                .to_string(),
+        })
+    }
+
+    /// 发“停下”（`notifications/kotone/stop`）。
+    pub async fn stop(&self, reason: &str) {
+        let note = CustomNotification::new(
+            bridge::notification::STOP,
+            Some(json!({ "reason": reason })),
+        );
+        let _ = self
+            .peer
+            .send_notification(ClientNotification::CustomNotification(note))
+            .await;
+    }
+
+    /// 插件到现在发了的事件（按先后）。
+    pub fn events(&self) -> Vec<Emitted> {
+        self.shared.lock().events.clone()
+    }
+
+    /// 插件现在的状态快照（没写过、或者报了数据源不可用以后是 None）。
+    pub fn state(&self) -> Option<Value> {
+        self.shared.lock().state.clone()
+    }
+
+    /// 插件写的日志（warning 以上，和 Kotone 一样；按先后）。
+    pub fn logs(&self) -> Vec<Logged> {
+        self.shared.lock().logs.clone()
+    }
+
+    /// 入口回调里插件用了的假原语（按先后）。
+    pub fn lent(&self) -> Vec<Lent> {
+        self.shared.lock().lent.clone()
+    }
+
+    /// 插件报的数据源（id → 能不能用、原因）。
+    pub fn sources(&self) -> BTreeMap<String, (bool, Option<String>)> {
+        self.shared.lock().sources.clone()
+    }
+
+    /// 插件现在存着的凭据（短名 → 值）。
+    pub fn secrets(&self) -> BTreeMap<String, String> {
+        self.shared.lock().secrets.clone()
+    }
+
+    /// 插件问了玩家的话（按先后）。
+    pub fn asks(&self) -> Vec<String> {
+        self.shared.lock().asks.clone()
+    }
+
+    /// 被假宿主拒了的桥请求（方法名、错误种类）。
+    pub fn refused(&self) -> Vec<(String, ErrorKind)> {
+        self.shared.lock().refused.clone()
+    }
+
+    /// 清掉记下来的事件、日志、借出的原语、被拒的请求（状态、凭据、数据源不动）。
+    pub fn clear(&self) {
+        let mut recorded = self.shared.lock();
+        recorded.events.clear();
+        recorded.logs.clear();
+        recorded.lent.clear();
+        recorded.refused.clear();
+        recorded.asks.clear();
+    }
+
+    /// 关掉（断开连接，等插件结束）。
+    pub async fn close(self) {
+        self.ct.cancel();
+        if let Some(running) = self.running.lock().await.take() {
+            let _ = running.cancel().await;
+        }
+        if let Some(plugin) = self.plugin.lock().await.take() {
+            if tokio::time::timeout(Duration::from_secs(3), plugin)
+                .await
+                .is_err()
+            {
+                // 插件不理断开：不等了
+            }
+        }
+    }
+}
+
+/// 入口回调到了持锁上限（和 Kotone 的回执同一句）。
+pub const TIMED_OUT: &str = "插件方法超时";
+
+/// 协议层面没调成。
+struct CallFailed(String);

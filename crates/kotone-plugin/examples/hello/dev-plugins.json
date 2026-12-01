@@ -1,0 +1,5 @@
+{
+  "plugins": [
+    { "dir": ".", "command": "../../../../target/debug/hello.exe" }
+  ]
+}

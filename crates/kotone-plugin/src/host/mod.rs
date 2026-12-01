@@ -265,6 +265,16 @@ pub struct ToolOutcome {
     pub raw: Value,
 }
 
+/// 插件的一个资源（页面、卡片的 HTML）：[`PluginHost::read_resource`]。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceText {
+    pub uri: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    pub text: String,
+}
+
 /// 宿主服务里要外壳来做的（ADR 065“经一个 trait 注入，不让 `kotone-plugin` 依赖外壳”）。默认实现一律做不了。
 pub trait Services: Send + Sync + 'static {
     /// 插件的某个数据开关开着没有（事件的 `needs` 用）。
@@ -670,6 +680,23 @@ impl PluginHost {
         let conn = self.shared.clone().ready(&managed).await?;
         conn.call_tool(tool, arguments, &self.shared.config.limits)
             .await
+    }
+
+    /// 读一个插件的资源（清单里的 `ui://<id>/…` 页面、卡片；`kotone://manifest`）。和调工具一样：没在运行的立刻返回
+    /// [`CallError::NotRunning`]，按需启动的先起。只读它自己命名空间里的页面。
+    pub async fn read_resource(&self, plugin: &str, uri: &str) -> Result<ResourceText, CallError> {
+        let managed = self
+            .shared
+            .get(plugin)
+            .ok_or_else(|| CallError::Failed(format!("没有插件 {plugin}")))?;
+        let own = format!("ui://{plugin}/");
+        if !uri.starts_with(&own) && uri != crate::MANIFEST_URI {
+            return Err(CallError::Failed(format!(
+                "资源 {uri} 不是插件 {plugin} 的（要以 {own} 开头）"
+            )));
+        }
+        let conn = self.shared.clone().ready(&managed).await?;
+        conn.read_resource(uri, &self.shared.config.limits).await
     }
 
     /// 玩家点了“重启”：清掉崩溃记录，停掉现在的（如果有），重新起。

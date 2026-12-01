@@ -2080,6 +2080,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "hello"
+version = "0.1.0"
+dependencies = [
+ "kotone-plugin",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "hermit-abi"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2789,6 +2798,7 @@ name = "kotone-plugin"
 version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
+ "hello",
  "kotone-core",
  "kotone-mcp",
  "rmcp",
@@ -2977,6 +2987,7 @@ version = "0.2.0-rc.17"
 dependencies = [
  "bzip2",
  "dirs",
+ "hello",
  "http-body-util",
  "hyper",
  "hyper-util",

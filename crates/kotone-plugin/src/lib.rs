@@ -17,8 +17,13 @@
 //! - [`json_schema`]：拿清单里的 Schema 校验数据；[`json`]：JSON Merge Patch 和脱敏；
 //! - `host`（`host` 特性，只有外壳打开它）：Kotone 这边的宿主——进程内和 stdio 两种传输、宿主服务、生命周期、时限、日志。
 //!
-//! 假宿主测试框架（`testing` 特性，第 4 期）还没有。**默认特性不依赖 `kotone-core`**（锚点文件夹规矩 2：插件只依赖
-//! 插件桥）：`tests/boundaries.rs` 锁住。
+//! 第 4 期加了：
+//!
+//! - [`testing`]（`testing` 特性）：假宿主测试框架，插件自己的测试用它，不用起 Kotone；
+//! - SDK 能给页面、卡片的 `ui://` 资源（[`sdk::PluginServer::app`]），宿主能读（`host::PluginHost::read_resource`）；
+//! - 跑通桥的小插件 `examples/hello/`（独立的 package `hello`）。
+//!
+//! **默认特性和 `testing` 不依赖 `kotone-core`**（锚点文件夹规矩 2：插件只依赖插件桥）：`tests/boundaries.rs` 锁住。
 
 pub mod bridge;
 pub mod bundle;
@@ -30,6 +35,8 @@ pub mod manifest;
 pub mod naming;
 pub mod schema_check;
 pub mod sdk;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod validate;
 
 pub use manifest::{

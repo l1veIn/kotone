@@ -226,7 +226,7 @@ pub fn run() {
                 game_chat
                     .with_methods(foundation::output::methods::table().clone())
                     .with_live_methods(plugins::host::methods)
-                    .with_method_callback(Arc::new(plugins::host::EntryCallback))
+                    .with_method_callback(Arc::new(plugins::host::EntryCallback::global()))
                     .with_providers(providers),
             );
             // 语音唤醒（ADR 017）：唤醒后的那次会话改用唤醒线程转来的音频，其余照常开麦克风。
@@ -567,6 +567,7 @@ pub fn run() {
             plugins::plugins_cmd::plugins_list,
             plugins::host::plugin_host_list,
             plugins::host::plugin_host_restart,
+            plugins::host::plugin_host_call_dev,
             plugins::plugins_cmd::plugin_call,
             plugins::plugins_cmd::plugin_page_clicked,
             plugins::plugins_cmd::plugin_app,

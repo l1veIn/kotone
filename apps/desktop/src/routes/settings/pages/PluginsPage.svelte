@@ -8,15 +8,19 @@
   // mcp.json 读不出来、里面有没加进来的项（名字和 Kotone 自带的撞了、不能当 id）时，第三方一组里说一句原因，
   // 能重新读、能把没加进来的那一项从 mcp.json 删掉（同名的内置插件不受影响）。
   // 卡片右上角开关旁边一个“⋯”菜单（ADR 049 D7）：现在只有“插件信息”（只读的弹窗，PluginInfoDialog）；点卡片照旧进插件。
+  // 插件桥的新宿主管的插件（ADR 065 第 4 期）：写它的状态（六种之一）、出错原因，出错时有“重启”。和老列表里同一个 id 的
+  // 并进那张老卡片（状态那一行换成新宿主的）；只在新宿主里的另画一张卡片：内置的放上面一组，第三方的放第三方一组。正式版里
+  // 新宿主现在一个插件都没有（调试版按开发配置装了才有），没有时界面不变。
   import { onMount } from "svelte";
-  import { Ellipsis, Info, Plus } from "@lucide/svelte";
+  import { Ellipsis, Info, Plus, RotateCw } from "@lucide/svelte";
   import * as Menu from "$lib/components/ui/dropdown-menu";
   import { Button } from "$lib/components/ui/button";
   import { Switch } from "$lib/components/ui/switch";
   import { companionName } from "$lib/stores/companion";
   import { errText, settingsStore, toast } from "$lib/stores/ui";
   import { openTarget } from "$lib/stores/navigation";
-  import { listPlugins, pluginDescription, pluginEnabled, pluginName, pluginsStore, setPluginEnabled, type PluginInfo } from "$lib/plugins";
+  import { listPlugins, listPluginHost, onPluginHostStatus, pluginDescription, pluginEnabled, pluginName, pluginsStore, restartPluginHost, setPluginEnabled,
+    type PluginHostState, type PluginHostStatus, type PluginInfo } from "$lib/plugins";
   import { PLUGIN_UI } from "$lib/pluginUi";
   import { isRemote, loadMcpStatus, mcpFileStatus, reloadServers, remoteIcon, remoteOf, remoteTitle, removeServer } from "$lib/mcpServers";
   import PluginLogo from "$lib/components/plugins/PluginLogo.svelte";
@@ -53,9 +57,41 @@
     }
   }
 
+  /** 新宿主管的插件。老的插件列表里有同一个 id 的并进那张卡片，其余的另画（内置的一组、第三方的一组）。 */
+  let hostPlugins = $state<PluginHostStatus[]>([]);
+  const hostOf = (id: string) => hostPlugins.find((h) => h.id === id);
+  const hostOnly = $derived(hostPlugins.filter((h) => !$pluginsStore.some((p) => p.manifest.id === h.id)));
+  const hostBuiltins = $derived(hostOnly.filter((h) => h.transport === "in_process"));
+  const hostThirdParty = $derived(hostOnly.filter((h) => h.transport !== "in_process"));
+  let restarting = $state<string | null>(null);
+  const HOST_STATE: Record<PluginHostState, () => string> = {
+    not_started: m.system_plugin_host_status_not_started,
+    starting: m.system_plugin_host_status_starting,
+    running: m.system_plugin_host_status_running,
+    retrying: m.system_plugin_host_status_retrying,
+    error: m.system_plugin_host_status_error,
+    stopped: m.system_plugin_host_status_stopped,
+  };
+  function hostChanged(next: PluginHostStatus) {
+    const at = hostPlugins.findIndex((p) => p.id === next.id);
+    hostPlugins = at < 0 ? [...hostPlugins, next] : hostPlugins.map((p, i) => (i === at ? next : p));
+  }
+  async function restartHost(id: string) {
+    restarting = id;
+    try {
+      hostChanged(await restartPluginHost(id));
+    } catch (error) {
+      toast(false, m.system_plugin_host_restart_failed({ error: errText(error) }));
+    } finally {
+      restarting = null;
+    }
+  }
+
   /** 刚加了第三方插件：这之前一直隔一会儿重新读清单（它在后台连，卡片上的状态跟着变）。 */
   let pollUntil = 0;
   onMount(() => {
+    void listPluginHost().then((list) => (hostPlugins = list)).catch(() => {});
+    const unlistenHost = onPluginHostStatus(hostChanged);
     // 每次进来都读一次：第三方插件的连接状态会变（内置的清单不变，读一次也很便宜）
     void listPlugins().catch((error) => toast(false, errText(error)));
     void loadMcpStatus();
@@ -63,7 +99,10 @@
       const busy = remotes.some((p) => remoteOf(p)?.status === "connecting");
       if (busy || Date.now() < pollUntil) void listPlugins().catch(() => {});
     }, 2000);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      void unlistenHost.then((off) => off());
+    };
   });
 
   async function toggle(id: string, value: boolean) {
@@ -93,6 +132,7 @@
   {@const remote = isRemote(plugin)}
   {@const status = remoteStatus(plugin, on)}
   {@const subtitle = remote ? remoteTitle(plugin) : null}
+  {@const host = hostOf(manifest.id)}
   <div class="group relative flex min-h-36 flex-col rounded-2xl border border-hairline bg-card p-4 transition-[border-color,box-shadow,opacity]
       hover:border-primary/45 hover:shadow-sm {on ? '' : 'opacity-60 hover:opacity-90'}"
     data-testid={`plugins-card-${manifest.id}`} data-enabled={on} data-remote={remote}>
@@ -131,10 +171,41 @@
     <p class="pointer-events-none relative mt-1 mb-0 line-clamp-3 text-xs leading-relaxed text-muted-foreground {remote ? 'font-mono text-[11px] break-all' : ''}">
       {remote ? (remoteOf(plugin)?.server?.description || pluginDescription(manifest)) : pluginDescription(manifest)}
     </p>
-    {#if status}
+    {#if host}
+      <!-- 新宿主也管着它：状态那一行用新宿主的（六种之一、原因、出错时“重启”） -->
+      <div class="pointer-events-none relative mt-auto pt-2">{@render hostStatus(host)}</div>
+    {:else if status}
       <p class="pointer-events-none relative mt-auto mb-0 pt-2 text-[11px] {status.warn ? 'text-warning' : 'text-muted-foreground'}"
         data-testid={`plugins-card-${manifest.id}-status`}>{status.text}</p>
     {/if}
+  </div>
+{/snippet}
+
+{#snippet hostStatus(plugin: PluginHostStatus)}
+  {@const warn = plugin.status === "error" || plugin.status === "retrying"}
+  <p class="pointer-events-none m-0 text-xs {warn ? 'text-warning' : 'text-muted-foreground'}" data-testid={`plugins-host-${plugin.id}-status`}
+    data-status={plugin.status}>{HOST_STATE[plugin.status]()}</p>
+  {#if plugin.reason}
+    <p class="pointer-events-none mt-1 mb-0 line-clamp-3 text-[11px] leading-relaxed break-all text-muted-foreground" title={plugin.reason}
+      data-testid={`plugins-host-${plugin.id}-reason`}>{plugin.reason}</p>
+  {/if}
+  {#if plugin.status === "error"}
+    <Button size="sm" variant="outline" class="pointer-events-auto relative z-10 mt-2 h-7 gap-1.5 text-xs" disabled={restarting === plugin.id}
+      data-testid={`plugins-host-${plugin.id}-restart`} onclick={() => void restartHost(plugin.id)}>
+      <RotateCw class="size-3.5" />{m.system_plugin_host_restart()}
+    </Button>
+  {/if}
+{/snippet}
+
+{#snippet hostCard(plugin: PluginHostStatus)}
+  <div class="relative flex min-h-36 flex-col rounded-2xl border border-hairline bg-card p-4"
+    data-testid={`plugins-host-card-${plugin.id}`} data-status={plugin.status} data-transport={plugin.transport}>
+    <PluginLogo id={plugin.id} name={plugin.name} size={40} testid={`plugins-host-card-${plugin.id}-logo`} />
+    <p class="mt-3 mb-0 flex flex-wrap items-center gap-2 text-sm font-semibold text-foreground">
+      {plugin.name}
+      {#if plugin.transport !== "in_process"}<span class="rounded bg-muted px-1.5 text-[10px] font-normal text-muted-foreground">{m.system_mcp_badge()}</span>{/if}
+    </p>
+    <div class="mt-1">{@render hostStatus(plugin)}</div>
   </div>
 {/snippet}
 
@@ -149,9 +220,12 @@
     {#each builtins as plugin (plugin.manifest.id)}
       {@render card(plugin)}
     {/each}
+    {#each hostBuiltins as plugin (plugin.id)}
+      {@render hostCard(plugin)}
+    {/each}
   </div>
 
-  {#if remotes.length || fileError || problems.length}
+  {#if remotes.length || hostThirdParty.length || fileError || problems.length}
     <h2 class="mt-8 mb-0 text-sm font-semibold text-foreground">{m.system_mcp_section()}</h2>
     <p class="mt-1 mb-0 max-w-3xl text-xs leading-relaxed text-muted-foreground">{m.system_mcp_section_hint()}</p>
     {#if fileError || problems.length}
@@ -176,10 +250,13 @@
         <Button size="sm" variant="outline" class="mt-2 h-7 text-xs" disabled={reloading} data-testid="plugins-mcp-reload" onclick={() => void reloadFile()}>{m.system_mcp_reload()}</Button>
       </div>
     {/if}
-    {#if remotes.length}
+    {#if remotes.length || hostThirdParty.length}
       <div class="mt-3 grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(15rem,1fr))]" data-testid="plugins-grid-third-party">
         {#each remotes as plugin (plugin.manifest.id)}
           {@render card(plugin)}
+        {/each}
+        {#each hostThirdParty as plugin (plugin.id)}
+          {@render hostCard(plugin)}
         {/each}
       </div>
     {/if}

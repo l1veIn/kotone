@@ -1,0 +1,22 @@
+[package]
+name = "hello"
+version = "0.1.0"
+description = "Kotone 插件桥的最小例子（ADR 065 第 4 期）：一个工具、一个事件、一个方法、一张卡片、一份状态、一条设置，只用官方 Rust SDK"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+
+# 插件只依赖插件桥（锚点文件夹规矩 2）：kotone-plugin 的默认特性，不带 Kotone 本体（`cargo tree -p hello` 里没有 kotone-core）。
+[dependencies]
+kotone-plugin.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+# 测试用假宿主（kotone-plugin 的 testing 特性，也不带本体）
+[dev-dependencies]
+kotone-plugin = { workspace = true, features = ["testing"] }
+
+[[bin]]
+name = "hello"
+path = "src/main.rs"
