@@ -135,7 +135,7 @@ impl Orchestrator {
                     );
                     return Ok(());
                 }
-                let received_at_ms = kotone_core::reminders::now_ms();
+                let received_at_ms = kotone_core::clock::now_ms();
                 let request = {
                     let _op = self.op.lock().await;
                     let inner = self.inner.lock().unwrap();

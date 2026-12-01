@@ -30,7 +30,7 @@ pub const CMD_CALL: &str = "kotone.call";
 /// 停下（停下热键）。
 pub const CMD_STOP: &str = "kotone.stop";
 /// 以前的“启动 / 停止本地语音识别”（ADR 063 第 2 期删掉；加载 / 卸下本地识别在托盘和模型页上点）。这一版只在读旧配置时
-/// 认它：没有热键表的旧配置从 `runtimeToggleHotkey` 造出这一条，升级时丢掉并记一笔（`crate::upgrade::two_kinds_of_hotkeys`）。
+/// 认它：没有热键表的旧配置从 `runtimeToggleHotkey` 造出这一条，升级时丢掉并记一笔（`kotone_script::upgrade::two_kinds_of_hotkeys`）。
 pub const CMD_SPEECH_TOGGLE: &str = "kotone.speech-toggle";
 
 /// 一个有旧字段的命令：命令名、第 1 期起热键表 / `hotkeys.status` 用的 id、旧版本缺这个字段时的默认。

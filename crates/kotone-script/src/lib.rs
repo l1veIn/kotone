@@ -1,12 +1,21 @@
-//! Kotone 自动化的脚本引擎（docs/product-evolution-game-tools.md §12）：大模型写的 Luau 程序在沙盒里运行，
-//! 只能调用这里注册的白名单函数。
+//! Kotone 的自动化这一块（锚点文件夹表：自动化只有 `kotone-script`）。ADR 067 第 1 期以前这里只有 Luau 沙盒，自动化库、调度、
+//! 执行记录、触发在 `kotone-core`，现在都在这里：
+//!
+//! - [`library`]：已保存的自动化（`~/.kotone/automations.json`）、入参声明和校验、程序里用到了什么。
+//! - [`schedule`]：调度器（执行记录 `automation-runs.json` 的存盘、到点、取消）和定时（[`schedule::cron`]）。
+//! - [`runs`]：执行记录（[`runs::Run`]）、程序动作、程序拿到的工具结果怎么挑（“数据不是指令”）。
+//! - [`triggers`]：事件触发（`on`）的校验、匹配和记账；以后 ADR 075 的 `on.when` 也接在这里。
+//! - [`reminders`]：提醒（旧 `reminders.json` 导入、接到旧助手端口上）。
+//! - [`upgrade`]：升级到 0.2.0 时和自动化有关的改写（程序里改了名的函数、旧热键变成自动化，ADR 072 的一部分）。
+//!
+//! 下面是脚本引擎（docs/product-evolution-game-tools.md §12）：大模型写的 Luau 程序在沙盒里运行，只能调用这里注册的白名单函数。
 //!
 //! - **宿主端口** [`ScriptHost`]：按键、截图判断、OCR、说话、弹幕、卡片、问玩家、交给她、时钟都由调用方实现
 //!   （桌面端接真实输入与截图，测试注入假实现），本 crate 不依赖 Windows / Tauri。
 //! - **通知、交给她都是函数**（ADR 045 D2）：`say` / `danmaku` / `line` / `card` / `ask_player` / `ask` 写了才有，不写就
 //!   安静；宿主不替程序加“成功了”的提示。名字和能力目录里的输出一样（ADR 061：`say`、`danmaku`、`card`、`ask`、
 //!   `ask_player`；`line(text)` 是只有 summary 的卡片），参数的上下限也照它（`kotone_core::output::args`）。
-//! - **用不用游戏窗口看程序里写了什么**（ADR 045 D4）：宿主按源码判断（kotone-core 的 `ProgramUses`）；
+//! - **用不用游戏窗口看程序里写了什么**（ADR 045 D4）：宿主按源码判断（[`library::ProgramUses`]）；
 //!   没绑窗口的执行里，窗口函数一调用就报错（[`ScriptHost::require_window`]），不进暂停等待。
 //! - **沙盒**：Luau `sandbox` 模式（全局表只读、每个脚本独立环境），并移除 `loadstring`、`require`、
 //!   `getfenv` / `setfenv`、`collectgarbage`；没有文件、网络、进程能力。内存有上限。
@@ -14,7 +23,7 @@
 //!   取消标记随时生效；游戏窗口失去焦点时按键与打字先暂停等待。
 //! - **数据不是指令**：`ocr()` 返回不透明的 `ScreenText`，只能问 `:has("文字")` / `:count()` /
 //!   `:find("文字")`（位置），拿不到字符串，因此屏幕上的字无法拼进 `type_text` / `chat` / `say` 的内容。
-//!   `tool()` 不是后门：结果不可信的工具宿主只交回 `{status}`（kotone-core 的 `program_view`，ADR 046 D4）。读游戏聊天
+//!   `tool()` 不是后门：结果不可信的工具宿主只交回 `{status}`（[`runs::program_view`]，ADR 046 D4）。读游戏聊天
 //!   `tool("game_chat.read")`（ADR 061 第 4 期）返回不透明的 [`GameChatText`]：`.status`、`.messages`（几条）、`.new`（几条
 //!   是这次新出现的），`:has("字")`、`:count("字")`、`:find("字")`（第几条）、`:fresh()`（只看新消息的那一份），只有布尔和
 //!   数字，拿不到字。
@@ -52,17 +61,24 @@ pub use kotone_core::computer::screen::{Pixels, Region, TextLine};
 // 输出的参数（ADR 061）：说一句、卡片、问玩家，和能力目录里同一份。
 pub use kotone_core::output::args::{AskPlayer, Card, Say};
 // 读游戏聊天读到的一条消息（只用来做不透明的句柄）。
-pub use kotone_core::automation::ChatMessage;
+pub use runs::ChatMessage;
 // 热键触发的那一次运行带的“这个键”（ADR 063）。
 pub use kotone_core::hotkey_hold::ThisKey;
 // 听一句（ADR 056 第 4 期）：参数和结果，和能力目录里的 `hearing.listen` 同一份。
 pub use kotone_core::listen_once::{Heard, ListenArgs, Until as ListenUntil};
 
+pub mod library;
+pub mod reminders;
+pub mod runs;
+pub mod schedule;
+pub mod triggers;
+pub mod upgrade;
+
 /// 程序里 `tool()` 调一个工具的结果（ADR 046 D1）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToolReply {
     /// 做成了：交给程序的数据。宿主已经按“数据不是指令”挑好（可信的工具是结构化结果，没有就是给她的那份内容；
-    /// 不可信的只有 `{status}`，kotone-core 的 `program_view`）。脚本引擎转成只读的表（最多
+    /// 不可信的只有 `{status}`，[`runs::program_view`]）。脚本引擎转成只读的表（最多
     /// [`MAX_TOOL_RESULT_DEPTH`] 层、[`MAX_TOOL_RESULT_BYTES`]），太大就当没成。
     Value(serde_json::Value),
     /// 工具自己说没成（插件返回错误、工具服务 ok = false、超时）：程序拿到 `nil, 原因`，接着跑。
@@ -125,8 +141,8 @@ pub trait ScriptHost: Send + Sync {
         Ok(0)
     }
     /// 交给她（主会话，≤500 字）：阻塞到交出去为止；交出去返回 true，没交出去（她一直忙、过时了）false。
-    /// “只在保存的自动化里能用”“话里不能带从游戏事件填进来的参数值”由宿主查（kotone-core 的
-    /// `ProgramAction::check_ask`），不通过就返回 Err。
+    /// “只在保存的自动化里能用”“话里不能带从游戏事件填进来的参数值”由宿主查（
+    /// [`runs::ProgramAction::check_ask`]），不通过就返回 Err。
     fn ask(&self, text: &str) -> Result<bool, String>;
     /// 这次执行绑没绑游戏窗口。没绑时返回 Err（说清楚为什么），窗口函数（按键、打字、发到游戏聊天、鼠标、
     /// 看屏幕）一调用就报这个错，不进“游戏不在前台就暂停”的等待；`game_focused()` 返回 false。默认绑了。
@@ -134,7 +150,7 @@ pub trait ScriptHost: Send + Sync {
         Ok(())
     }
     /// 调一个工具（ADR 046 D1）：阻塞到工具回来。名字格式、`args`（总是 JSON 对象，≤4 KB）、两次之间至少隔 1 秒由
-    /// 脚本引擎保证。宿主负责：名字在不在这段程序的单子上（kotone-core 的 `tools_called`）、能不能调（范围、权限、
+    /// 脚本引擎保证。宿主负责：名字在不在这段程序的单子上（[`library::tools_called`]）、能不能调（范围、权限、
     /// 确认、插件开关），调不了返回 Err（程序出错结束，执行记录写原因）；最多等 [`TOOL_TIMEOUT_MS`]，超时回
     /// `Ok(Failed(..))`；停下就跟着停，返回的错误记成“已取消”。默认：这里调不了工具。
     fn tool(&self, name: &str, args: &serde_json::Value) -> Result<ToolReply, String> {
@@ -393,7 +409,7 @@ pub const TOOL_TIMEOUT_MS: u64 = 30_000;
 const MAX_TOOL_REASON_CHARS: usize = 300;
 
 /// 工具名的格式（ADR 046 D1）：字母开头，只有字母、数字、`_`、`-`、`.`，最多 [`MAX_TOOL_NAME_CHARS`] 个字符，
-/// 不以 `.` 结尾、没有连着的 `..`。没有点的（`music`）、第三方的大写和连字符都认。kotone-core 的
+/// 不以 `.` 结尾、没有连着的 `..`。没有点的（`music`）、第三方的大写和连字符都认。自动化库的
 /// `library::is_tool_name` 是同一条规矩（测试对着查）。
 pub fn is_tool_name(name: &str) -> bool {
     name.len() <= MAX_TOOL_NAME_CHARS
@@ -819,7 +835,7 @@ impl State {
     }
 }
 
-/// 白名单函数（kotone-core 的 `WINDOW_FUNCTIONS` / `PLAIN_FUNCTIONS` 给每个都归了类，测试保证不漏）。
+/// 白名单函数（自动化库的 [`library::WINDOW_FUNCTIONS`] / [`library::PLAIN_FUNCTIONS`] 给每个都归了类，测试保证不漏）。
 fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
     let g = lua.globals();
     for name in [

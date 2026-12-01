@@ -21,8 +21,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use kotone_core::assistant::AssistantRequest;
-use kotone_core::automation::AutomationScheduler;
 use kotone_core::settings::Settings;
+use kotone_script::schedule::AutomationScheduler;
 use kotone_stt::hearing::audio::{AudioBackend, AudioHandle};
 use kotone_stt::hearing::orchestrator::{Emitter, Orchestrator, OrchestratorState};
 use kotone_stt::hearing::stt::EngineRegistry;
@@ -314,10 +314,10 @@ impl kotone_core::assistant::AssistantHandler for AssistantTestHandler {
             }
             Ok(kotone_core::assistant::AssistantPlan {
                 message: "已安排喝水提醒".into(),
-                reminders: vec![kotone_core::reminders::ReminderIntent {
+                reminders: vec![kotone_core::assistant::ReminderIntent {
                     delay_seconds: 300,
                     text: "喝水".into(),
-                    delivery: vec![kotone_core::reminders::DeliveryKind::Voice],
+                    delivery: vec![kotone_core::output::DeliveryKind::Voice],
                 }],
             })
         })

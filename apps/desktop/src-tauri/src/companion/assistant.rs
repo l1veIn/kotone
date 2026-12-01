@@ -5,10 +5,10 @@
 use std::sync::{Arc, Mutex, RwLock};
 
 use kotone_core::assistant::{AssistantHandler, AssistantPlan, AssistantRequest};
-use kotone_core::automation::AutomationScheduler;
 use kotone_core::cancel::CancellationToken;
 use kotone_core::settings::Settings;
 use kotone_platform_windows::output_volume::OutputVolumeLease;
+use kotone_script::schedule::AutomationScheduler;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 

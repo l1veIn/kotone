@@ -9,14 +9,13 @@
 //! 界面里的选择都用这一份。
 //!
 //! 插件关着（或它要的数据开关关着）时，它登记的事还在目录里：保存校验认得，已经保存的自动化不删、不报废，
-//! 只是标着现在为什么不会发生（[`CatalogEntry::off`]），保存时说清楚（[`EventCatalog::notes`]，原则 21）。
+//! 只是标着现在为什么不会发生（[`CatalogEntry::off`]），保存时说清楚（`kotone_script::triggers::TriggerNotes::notes`，原则 21；
+//! ADR 067 第 1 期随自动化的触发搬走，这里不认得触发的样子）。
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-
-use crate::automation::triggers::EventTrigger;
 
 /// 通用事件的范围（`game.*`），插件的适配器不能用这个名字。
 pub const GENERIC_SCOPE: &str = "game";
@@ -541,7 +540,7 @@ impl EventCatalog {
     }
 
     /// 这个写法（一种事，或 `<范围>.*`）对上的事。
-    fn matching<'a>(&'a self, pattern: &'a str) -> impl Iterator<Item = &'a CatalogEntry> + 'a {
+    pub fn matching<'a>(&'a self, pattern: &'a str) -> impl Iterator<Item = &'a CatalogEntry> + 'a {
         self.entries
             .iter()
             .filter(move |e| match pattern.strip_suffix(".*") {
@@ -562,22 +561,6 @@ impl EventCatalog {
     /// 这个写法对上的事里有没有能触发自动化的（`automation.*` 不能，ADR 057“玩家定的”）。
     pub fn can_trigger(&self, pattern: &str) -> bool {
         self.matching(pattern).any(|e| e.triggers)
-    }
-
-    /// 触发里那几种事的 `data` 字段（camelCase，去重，按出现的先后）：自动化里和它们同名的参数会自动填上
-    /// （[`crate::automation::library::event_args`]）。
-    pub fn data_fields<'a>(&'a self, trigger: &'a EventTrigger) -> Vec<&'a str> {
-        let mut out: Vec<&str> = Vec::new();
-        for pattern in &trigger.event {
-            for entry in self.matching(pattern) {
-                for field in entry.spec.data.keys() {
-                    if !out.contains(&field.as_str()) {
-                        out.push(field);
-                    }
-                }
-            }
-        }
-        out
     }
 
     /// `game.state` 里的事件目录：按适配器分组（本体的在前）；会发生的列在 `events`（类型、说明、`data` 字段和
@@ -641,46 +624,5 @@ impl EventCatalog {
             })
             .collect();
         Value::Array(groups)
-    }
-
-    /// 保存时的提醒（原则 21）：触发里的事现在不会发生时（插件关着、它要的数据开关关着），说清为什么、怎么办。
-    /// 触发关着、或者事都会发生时为空。保存照常成功，运行时只是收不到。
-    pub fn notes(&self, trigger: &EventTrigger) -> Vec<String> {
-        if !trigger.enabled {
-            return Vec::new();
-        }
-        // 原因 → 不会发生的那几种（按出现的顺序）
-        let mut off: Vec<(&str, Vec<&str>)> = Vec::new();
-        let mut some_on = false;
-        for pattern in &trigger.event {
-            let hits: Vec<&CatalogEntry> = self.matching(pattern).collect();
-            if hits.iter().any(|e| e.off.is_none()) {
-                some_on = true;
-                continue;
-            }
-            let Some(reason) = hits.first().and_then(|e| e.off.as_deref()) else {
-                continue; // 不认得的写法：保存校验会报
-            };
-            let what = match hits.as_slice() {
-                [one] if !pattern.ends_with(".*") => one.spec.label.as_str(),
-                _ => pattern.as_str(),
-            };
-            match off.iter_mut().find(|(r, _)| *r == reason) {
-                Some((_, list)) => list.push(what),
-                None => off.push((reason, vec![what])),
-            }
-        }
-        off.into_iter()
-            .map(|(reason, list)| {
-                if some_on {
-                    format!(
-                        "{reason}，其中“{}”不会发生；到「插件」里打开以后照常触发",
-                        list.join("”“")
-                    )
-                } else {
-                    format!("{reason}，这个触发不会发生；到「插件」里打开以后照常触发")
-                }
-            })
-            .collect()
     }
 }

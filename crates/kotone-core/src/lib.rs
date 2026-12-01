@@ -19,10 +19,10 @@
 //! - `clock`/`wav`/`stt_ids`：时间和 id、wav 编解码、识别引擎 id 的别名（设置和识别记录也用）
 //!
 //! 听（麦克风端口、识别端口和注册表、VAD、编排器、评测、本地模型加载）在 `kotone-stt::hearing`（ADR 056）。
+//! 自动化（库、调度、执行记录、触发、提醒）在 `kotone-script`（ADR 067 第 1 期搬走；这里不依赖它）。
 
 pub mod agent;
 pub mod assistant;
-pub mod automation;
 pub mod bus;
 pub mod cancel;
 pub mod catalog;
@@ -52,7 +52,6 @@ pub mod permissions;
 pub mod postprocess;
 pub mod process_log;
 pub mod profile;
-pub mod reminders;
 pub mod settings;
 pub mod settings_guide;
 pub mod speech;

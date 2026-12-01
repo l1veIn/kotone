@@ -108,7 +108,7 @@ fn short(text: &str, max: usize) -> String {
 /// 这一局的记录（对话、工具、提醒、自动化），按时间排好。
 /// 复盘记录里一条执行记录的类别（ADR 045：动作只剩程序，按程序的样子分）：提醒形状的程序（“晚一会儿开始、只说一句”）
 /// 叫“提醒”；绑了游戏窗口的（按键、看屏幕）叫“操作游戏的自动化”；别的叫“自动化”。
-fn run_kind(run: &kotone_core::automation::Run) -> &'static str {
+fn run_kind(run: &kotone_script::runs::Run) -> &'static str {
     if run.as_reminder().is_some() {
         "提醒"
     } else if run.bound_to_window() {
@@ -411,7 +411,7 @@ mod tests {
     /// ADR 045：动作只剩程序，复盘按程序的样子分类：提醒、操作游戏的、别的。
     #[test]
     fn runs_are_labelled_by_what_the_program_does() {
-        let run = |source: &str, target: Value| -> kotone_core::automation::Run {
+        let run = |source: &str, target: Value| -> kotone_script::runs::Run {
             serde_json::from_value(serde_json::json!({
                 "id": "run-1", "sessionId": "tool", "createdAtMs": 0, "dueAtMs": 0, "status": "finished",
                 "action": {"kind": "program", "name": "n", "source": source,

@@ -562,7 +562,7 @@ impl Workspace {
         if !dir.exists() {
             return Ok(());
         }
-        let stamp = kotone_core::reminders::now_ms();
+        let stamp = kotone_core::clock::now_ms();
         let dest = self
             .dir
             .join(SKILLS)

@@ -12,8 +12,8 @@ use kotone_core::assistant::TtsEngine;
 use kotone_core::cancel::CancellationToken;
 use kotone_core::output::args::Say;
 use kotone_core::output::settings::{DanmakuConfig, OutputConfig};
+use kotone_core::output::DeliveryKind;
 use kotone_core::output::{Offer, DEFAULT_URGENCY};
-use kotone_core::reminders::DeliveryKind;
 use kotone_core::speech::SpeechRequest;
 use tauri::{AppHandle, Manager};
 

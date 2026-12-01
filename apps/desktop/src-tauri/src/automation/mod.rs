@@ -20,11 +20,14 @@
 //!   （[`program::DesktopHost`]）。对外的定义不带确认的原文，带每个工具现在的状态（`tools[]`、`needsConfirm`）。
 
 pub(crate) mod host_tools;
+mod hotkeys;
 pub(crate) mod live;
 mod on_event;
 mod program;
 
 pub use live::{LaunchesClosed, Programs};
+// 热键碰到自动化的那两处（地基只调这两个函数，不碰自动化的 crate）
+pub(crate) use hotkeys::{hotkeys_to_automations, saved_hotkey_state};
 #[cfg(test)]
 pub(crate) use program::program_chat_for_test;
 
@@ -38,21 +41,22 @@ use std::time::{Duration, Instant};
 
 use kotone_agent::catalog::{Catalog, ToolEntry};
 use kotone_agent::permissions::{program_callable, program_standing, Standing};
-use kotone_core::automation::library::{
-    self, validate_args, Automation, AutomationBody, AutomationDraft, AutomationLibrary, CreatedBy,
-    ParamKind, ProgramUses,
-};
-use kotone_core::automation::{
-    AutomationScheduler, ProgramAction, ProgramLauncher, ProgramReport, Run, RunStatus, RunTarget,
-    MAX_RUNNING_PROGRAMS, MAX_SOURCE_CHARS,
-};
 use kotone_core::bus::Event;
 use kotone_core::catalog::Caller;
 use kotone_core::hotkey_hold::ThisKey;
-use kotone_core::reminders::DeliveryKind;
+use kotone_core::output::DeliveryKind;
 use kotone_core::settings::Settings;
 use kotone_core::tools::{WindowIdentity, WindowInfo, WindowObserver};
 use kotone_platform_windows::window_tools::WindowsWindowObserver;
+use kotone_script::library::{
+    self, validate_args, Automation, AutomationBody, AutomationDraft, AutomationLibrary,
+    BuiltinAutomation, CreatedBy, ParamKind, ProgramUses,
+};
+use kotone_script::runs::{ProgramAction, ProgramReport, Run, RunStatus, RunTarget};
+use kotone_script::schedule::{
+    AutomationScheduler, ProgramLauncher, MAX_RUNNING_PROGRAMS, MAX_SOURCE_CHARS,
+};
+use kotone_script::triggers::TriggerNotes;
 use kotone_script::{Cancel, Limits, Outcome, ScriptHost};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
@@ -106,10 +110,24 @@ pub(crate) fn saved_get(id: &str) -> Option<Automation> {
 
 /// 旧用户只有在启用琴音后才安装内置程序；既有删除记录继续有效。本体自己的内置自动化，加上内置插件在清单
 /// `[[automations]]` 里声明的（只有内置插件的清单有这个字段，第三方插件没有），按合并后的事件目录校验。
+/// 插件契约把每条读成不透明的值，这里转成自动化库的 `BuiltinAutomation`；转不过的那一条不装，写日志（哪个插件、哪一条）。
 pub fn ensure_builtin(app: &AppHandle) {
-    let from_plugins: Vec<_> = crate::plugins::plugins::registry()
+    let from_plugins: Vec<BuiltinAutomation> = crate::plugins::plugins::registry()
         .iter()
-        .flat_map(|p| p.manifest().automations.iter().cloned())
+        .flat_map(|p| {
+            let manifest = p.manifest();
+            manifest
+                .automations
+                .iter()
+                .filter_map(|value| match builtin_automation(&manifest.id, value) {
+                    Ok(automation) => Some(automation),
+                    Err(e) => {
+                        kotone_core::log::log(&format!("automation: builtin not installed: {e}"));
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
         .collect();
     let events = {
         let settings = app
@@ -124,6 +142,31 @@ pub fn ensure_builtin(app: &AppHandle) {
     {
         kotone_core::log::log(&format!("automation: builtin not installed: {e}"));
     }
+}
+
+/// 内置插件清单里的一条 `[[automations]]`（插件契约读成的不透明的值）转成自动化库的 `BuiltinAutomation`（ADR 067 第 1 期审查后：
+/// 契约不依赖自动化的 crate，字段的样子在这里查——拼错的字段、参数、触发的写法）。转不过的说明哪个插件、哪一条。
+pub(crate) fn builtin_automation(plugin: &str, value: &Value) -> Result<BuiltinAutomation, String> {
+    serde_json::from_value(value.clone()).map_err(|e| {
+        let id = value
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("（没写 id）");
+        format!("插件 {plugin} 的内置自动化 {id} 的写法不对：{e}")
+    })
+}
+
+/// 一个内置插件清单里的全部 `[[automations]]`（[`builtin_automation`]）；有一条转不过就报那一条（测试用：装的时候
+/// [`ensure_builtin`] 一条一条转，转不过的只跳过那一条）。
+#[cfg(test)]
+pub(crate) fn builtin_automations(
+    manifest: &kotone_plugin_api::Manifest,
+) -> Result<Vec<BuiltinAutomation>, String> {
+    manifest
+        .automations
+        .iter()
+        .map(|value| builtin_automation(&manifest.id, value))
+        .collect()
 }
 
 /// 调度器的程序执行端口。
@@ -205,7 +248,7 @@ fn store_draft_images(draft: &mut AutomationDraft) -> Result<(), String> {
 }
 
 fn store_arg_images(
-    params: &[kotone_core::automation::library::ParamSpec],
+    params: &[kotone_script::library::ParamSpec],
     args: &serde_json::Map<String, Value>,
 ) -> Result<serde_json::Map<String, Value>, String> {
     let mut out = args.clone();
@@ -351,7 +394,7 @@ impl ToolRules {
         Self { settings, catalog }
     }
 
-    /// 已经有设置和工具目录时（热键表一行一行算，`hotkey_bind::automation_state`）。
+    /// 已经有设置和工具目录时（热键表一行一行算，`hotkeys::automation_state`）。
     pub(crate) fn from_parts(settings: Settings, catalog: Catalog) -> Self {
         Self { settings, catalog }
     }
@@ -648,13 +691,13 @@ pub fn run_saved_by_hotkey(
     run_saved_on(app, caller, id, args, None, Some(key), due_at_ms)
 }
 
-/// 热键上一次的那条执行（`id`）还在跑（[`kotone_core::hotkey_hold::still_running`]：带延迟还在等着的不算，找不到的不算）。
+/// 热键上一次的那条执行（`id`）还在跑（[`kotone_script::runs::still_running`]：带延迟还在等着的不算，找不到的不算）。
 pub fn run_running(app: &AppHandle, id: &str) -> bool {
     let status = scheduler(app)
         .ok()
         .and_then(|scheduler| scheduler.get(id))
         .map(|run| run.status);
-    kotone_core::hotkey_hold::still_running(status)
+    kotone_script::runs::still_running(status)
 }
 
 fn run_saved_on(
@@ -711,7 +754,7 @@ fn open_program_runs(app: &AppHandle, id: &str) -> Vec<String> {
         .into_iter()
         .filter(|r| r.status.is_open())
         .filter(|r| {
-            matches!(&r.action, kotone_core::automation::RunAction::Program(p)
+            matches!(&r.action, kotone_script::runs::RunAction::Program(p)
                 if p.automation_id.as_deref() == Some(id))
         })
         .map(|r| r.id)
@@ -721,8 +764,8 @@ fn open_program_runs(app: &AppHandle, id: &str) -> Vec<String> {
 /// 游戏事件触发（ADR 036 D6、ADR 045 D8）：和事件 `data` 字段同名的参数自动填上（事件是函数的输入，
 /// [`library::event_args`]）；事件随执行记录保存（程序里的 `ask()` 连同事件一起交给她）。用到游戏窗口的程序还在跑时
 /// 按 `mode` 处理；不用窗口的每次触发都跑。
-pub fn run_on_event(app: &AppHandle, fire: &kotone_core::automation::triggers::Fire) {
-    use kotone_core::automation::triggers::RunMode;
+pub fn run_on_event(app: &AppHandle, fire: &kotone_script::triggers::Fire) {
+    use kotone_script::triggers::RunMode;
     let Some(automation) = library(app).ok().and_then(|l| l.get(&fire.automation)) else {
         return;
     };
@@ -776,7 +819,7 @@ pub fn run_on_event(app: &AppHandle, fire: &kotone_core::automation::triggers::F
 }
 
 fn run_event_now(app: &AppHandle, id: &str, args: &serde_json::Map<String, Value>, event: Event) {
-    let now = kotone_core::automation::now_ms();
+    let now = kotone_core::clock::now_ms();
     // 事件来了由地基启动（发起方是 Kotone；自动化自己是谁写的看定义）
     if let Err(e) = run_saved_on(app, &Caller::Kotone, id, args, Some(event), None, now) {
         kotone_core::log::log(&format!("automation {id}: 游戏事件触发的运行失败：{e}"));
@@ -790,19 +833,19 @@ pub fn start_schedules(app: &AppHandle) {
     let _ = std::thread::Builder::new()
         .name("kotone-automation-schedule".into())
         .spawn(move || {
-            let mut last = kotone_core::automation::now_ms();
+            let mut last = kotone_core::clock::now_ms();
             loop {
                 std::thread::sleep(Duration::from_secs(20));
-                let now = kotone_core::automation::now_ms();
+                let now = kotone_core::clock::now_ms();
                 for automation in saved_list(&app) {
                     let Some(schedule) = automation.schedule.as_ref().filter(|s| s.enabled) else {
                         continue;
                     };
-                    let Ok(cron) = kotone_core::automation::cron::Cron::parse(&schedule.cron)
+                    let Ok(cron) = kotone_script::schedule::cron::Cron::parse(&schedule.cron)
                     else {
                         continue;
                     };
-                    if !kotone_core::automation::cron::due_between(&cron, last, now) {
+                    if !kotone_script::schedule::cron::due_between(&cron, last, now) {
                         continue;
                     }
                     kotone_core::log::log(&format!(
@@ -844,7 +887,7 @@ pub fn schedule_reminder(
     } else {
         delivery
     };
-    let due = kotone_core::automation::now_ms() + delay_seconds.saturating_mul(1_000);
+    let due = kotone_core::clock::now_ms() + delay_seconds.saturating_mul(1_000);
     let run = scheduler(app)?.schedule_reminder(caller, conversation, &text, &delivery, due)?;
     Ok(scheduled_json(&run, None))
 }
@@ -969,7 +1012,7 @@ fn store(
     Ok((saved, notes))
 }
 
-/// 自动化存了、删了、允许了、确认作废了：运行它的热键按了做得成做不成可能变了（`hotkey_bind::automation_state`，ADR 063
+/// 自动化存了、删了、允许了、确认作废了：运行它的热键按了做得成做不成可能变了（`hotkeys::automation_state`，ADR 063
 /// 第 2 期审查后：做不成的不登记、键照常给游戏），重新算一遍谁登记。表里没有运行自动化的热键什么都不做。
 fn hotkeys_follow(app: &AppHandle) {
     let Some(state) = app.try_state::<crate::SharedState>() else {
@@ -1000,21 +1043,21 @@ pub fn get(app: &AppHandle, id: &str) -> Result<Value, String> {
 
 pub fn list_saved(app: &AppHandle) -> Result<Value, String> {
     let list = library(app)?.list();
-    let now = kotone_core::automation::now_ms();
+    let now = kotone_core::clock::now_ms();
     let rules = ToolRules::now(app);
     Ok(json!({
         "automations": list.iter().map(|a| {
             let mut value = describe(a, false, &rules);
             // 定时的下一次（界面显示“下次 08:00”）
             let next = a.schedule.as_ref().filter(|s| s.enabled)
-                .and_then(|s| kotone_core::automation::cron::Cron::parse(&s.cron).ok())
-                .and_then(|cron| kotone_core::automation::cron::next_run_ms(&cron, now));
+                .and_then(|s| kotone_script::schedule::cron::Cron::parse(&s.cron).ok())
+                .and_then(|cron| kotone_script::schedule::cron::next_run_ms(&cron, now));
             if let (Some(next), Some(object)) = (next, value.as_object_mut()) {
                 object.insert("nextRunAtMs".into(), json!(next));
             }
             value
         }).collect::<Vec<_>>(),
-        "max": kotone_core::automation::library::MAX_AUTOMATIONS,
+        "max": kotone_script::library::MAX_AUTOMATIONS,
     }))
 }
 
@@ -1387,7 +1430,7 @@ pub fn automation_run_saved(
             &Caller::Player,
             &id,
             &stored,
-            kotone_core::automation::now_ms(),
+            kotone_core::clock::now_ms(),
         );
     }
     // 等你确认的、调不了的不用倒数就说（ADR 046 D3）；倒数完安排时还会再查一次
@@ -1402,7 +1445,7 @@ pub fn automation_run_saved(
                 &Caller::Player,
                 &id,
                 &stored,
-                kotone_core::automation::now_ms(),
+                kotone_core::clock::now_ms(),
             ) {
                 kotone_core::log::log(&format!("automation {id}: ui run failed: {error}"));
                 let app2 = app.clone();
@@ -1427,11 +1470,13 @@ pub fn automation_stop(app: AppHandle, id: Option<String>) -> usize {
 }
 
 #[cfg(test)]
+mod builtin_tests;
+#[cfg(test)]
 mod computer_record;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kotone_core::automation::library::{BUILTIN_LOL_SCOUT_ID, BUILTIN_REMIND_ID};
+    use kotone_script::library::{BUILTIN_LOL_SCOUT_ID, BUILTIN_REMIND_ID};
 
     fn builtin(id: &str) -> Automation {
         AutomationLibrary::builtin_programs_preview()
@@ -1466,7 +1511,7 @@ mod tests {
         assert!(run_json(&run, true)["action"]["source"].is_string());
         // 没有事件的（手动、热键、定时、提醒）不多出一项
         let mut manual = run.clone();
-        let kotone_core::automation::RunAction::Program(program) = &mut manual.action;
+        let kotone_script::runs::RunAction::Program(program) = &mut manual.action;
         program.event = None;
         assert!(run_json(&manual, true)["action"].get("event").is_none());
     }
@@ -1545,7 +1590,7 @@ mod tests {
     /// （提醒、只说话的、叫她的）每次触发都跑。
     #[test]
     fn only_programs_that_use_the_game_window_count_down_and_follow_the_mode() {
-        for id in kotone_core::automation::library::BUILTIN_PROGRAM_IDS {
+        for id in kotone_script::library::BUILTIN_PROGRAM_IDS {
             let a = builtin(id);
             assert!(needs_countdown(&a) && mode_applies(&a), "{id}");
         }

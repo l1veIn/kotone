@@ -207,10 +207,10 @@ mod tests {
         use std::sync::Arc;
         use std::time::{Duration, Instant};
 
-        use kotone_core::automation::triggers::{validate_trigger, Armed, EventTrigger, Triggers};
         use kotone_core::bus::{Bus, Filter};
         use kotone_core::catalog::{Caller, EventCatalog};
         use kotone_plugin::host::{HostConfig, PluginHost, Status};
+        use kotone_script::triggers::{validate_trigger, Armed, EventTrigger, Triggers};
         use serde_json::json;
 
         let steam_repo = PathBuf::from(
@@ -354,12 +354,12 @@ mod tests {
         use std::sync::Arc;
         use std::time::{Duration, Instant};
 
-        use kotone_core::automation::triggers::{validate_trigger, Armed, EventTrigger, Triggers};
         use kotone_core::bus::{Bus, Filter};
         use kotone_core::catalog::{Caller, EventCatalog};
         use kotone_plugin::host::third_party::{Kind, Server, ServerSpec};
         use kotone_plugin::host::{HostConfig, PluginHost};
         use kotone_plugin_api::Plugin;
+        use kotone_script::triggers::{validate_trigger, Armed, EventTrigger, Triggers};
         use serde_json::{json, Value};
 
         let steam_repo = PathBuf::from(

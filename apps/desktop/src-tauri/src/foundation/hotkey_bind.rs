@@ -107,10 +107,8 @@ pub(crate) fn state(settings: &Settings, catalog: &Catalog, binding: &Binding) -
             let Action::Automation { id, .. } = action else {
                 unreachable!()
             };
-            match crate::automation::saved_get(id) {
-                Some(automation) => automation_state(settings, catalog, &automation),
-                None => CustomState::Ready,
-            }
+            crate::automation::saved_hotkey_state(settings, catalog, id)
+                .unwrap_or(CustomState::Ready)
         }
         Standing::Run => CustomState::Ready,
         Standing::Confirm { reason } => CustomState::NeedsConfirm(format!("{reason}（{tool}）")),
@@ -118,51 +116,6 @@ pub(crate) fn state(settings: &Settings, catalog: &Catalog, binding: &Binding) -
             CustomState::Blocked(format!("{reason}：去「设置 → 权限」里改（{tool}）"))
         }
     }
-}
-
-/// 运行一条自动化的热键：照它的程序里调的工具现在的样子（`automation::ToolRules`，和「自动化」页、运行前那一道是同一份）——
-/// 插件 / 数据开关关着的算 `Off`（不登记、不占键）；调不了的算 `Blocked`；要在「自动化」页允许、还没允许的算
-/// `NeedsAllow`（不登记，键照常给游戏，写去「自动化」页允许）。都能调的 `Ready`。
-pub(crate) fn automation_state(
-    settings: &Settings,
-    catalog: &Catalog,
-    automation: &kotone_core::automation::library::Automation,
-) -> CustomState {
-    use crate::automation::ToolState;
-    let rules = crate::automation::ToolRules::from_parts(settings.clone(), catalog.clone());
-    let Ok(tools) = kotone_core::automation::library::tools_called(automation.action.source())
-    else {
-        return CustomState::Ready;
-    };
-    let states: Vec<(String, ToolState)> = tools
-        .into_iter()
-        .map(|tool| {
-            let state = rules.state(&tool, Some(&automation.confirmed));
-            (tool, state)
-        })
-        .collect();
-    if states.iter().any(|(_, s)| matches!(s, ToolState::Off(_))) {
-        return CustomState::Off;
-    }
-    if let Some((tool, ToolState::Blocked(reason))) = states
-        .iter()
-        .find(|(_, s)| matches!(s, ToolState::Blocked(_)))
-    {
-        return CustomState::Blocked(format!(
-            "自动化「{}」调用 {tool} 调不了：{reason}",
-            automation.name
-        ));
-    }
-    if let Some((tool, ToolState::Confirm(reason))) = states
-        .iter()
-        .find(|(_, s)| matches!(s, ToolState::Confirm(_)))
-    {
-        return CustomState::NeedsAllow(format!(
-            "自动化「{}」调用 {tool} 要先在「自动化」页点“允许”（{reason}）",
-            automation.name
-        ));
-    }
-    CustomState::Ready
 }
 
 /// 表里有没有要看权限的热键（权限、插件开关变了要不要重新登记）：运行自动化、以前加的调工具，和绑了键的插件预设
@@ -210,50 +163,18 @@ pub(crate) fn program_kind(settings: &Settings, catalog: &Catalog, tool: &str) -
 }
 
 /// 启动时（ADR 063 第 2 期，ADR 072 搬迁表的第一版）：热键只剩两种——以前的“调一个工具”“打开一个页面”热键各生成一条玩家写的
-/// 自动化、键指向它，“启动 / 停止本地语音识别”的热键丢掉（`kotone_core::upgrade::two_kinds_of_hotkeys`）。先存自动化、再存
-/// 热键表；自动化库没收的那几条（过不了存的规矩）热键换回原来的、记一笔，下次启动再搬。给 ADR 072“0.2.0 变了什么”那一页记的
+/// 自动化、键指向它，“启动 / 停止本地语音识别”的热键丢掉。改写、先存自动化在外壳的自动化这一块（`crate::automation::hotkeys_to_automations`：
+/// 自动化库没收的那几条（过不了存的规矩）热键换回原来的、记一笔，下次启动再搬），这里再存热键表。给 ADR 072“0.2.0 变了什么”那一页记的
 /// 几笔写进日志和 `<KOTONE_HOME>/upgrade-notes.json`。没什么要改的什么都不做。
 pub(crate) fn upgrade_on_start(app: &AppHandle) {
     let settings = current(app);
     let catalog = catalog(&settings);
     let program = |tool: &str| program_kind(&settings, &catalog, tool);
-    let exists = |id: &str| crate::automation::saved_exists(app, id);
-    let Some(mut upgrade) = kotone_core::upgrade::two_kinds_of_hotkeys(
-        &settings.hotkeys,
-        &program,
-        &exists,
-        kotone_core::automation::now_ms(),
-    ) else {
+    let Some((bindings, notes)) =
+        crate::automation::hotkeys_to_automations(app, &settings.hotkeys, &program)
+    else {
         return;
     };
-    let skipped = match crate::automation::adopt_upgraded(app, upgrade.automations.clone()) {
-        Ok((_, skipped)) => skipped,
-        Err(error) => {
-            kotone_core::log::log(&format!(
-                "热键升级：生成的自动化没存上，下次启动再搬：{error}"
-            ));
-            return;
-        }
-    };
-    for (id, why) in &skipped {
-        // 这一条没收进去：热键换回原来的样子，下次启动再搬
-        if let Some((_, original)) = upgrade.originals.iter().find(|(a, _)| a == id) {
-            for binding in &mut upgrade.bindings {
-                if binding
-                    .0
-                    .get(kotone_core::hotkey_custom::AUTOMATION_FIELD)
-                    .and_then(Value::as_str)
-                    == Some(id.as_str())
-                {
-                    *binding = original.clone();
-                }
-            }
-        }
-        upgrade.notes.push(format!(
-            "自动化 {id} 没建成（{why}）：那个热键照旧留着，下次启动再搬"
-        ));
-    }
-    let bindings = upgrade.bindings.clone();
     let before = settings.hotkeys.clone();
     let updated = app
         .state::<crate::SharedState>()
@@ -271,10 +192,10 @@ pub(crate) fn upgrade_on_start(app: &AppHandle) {
         kotone_core::log::log(&format!("热键升级：热键表没存上，下次启动再搬：{error}"));
         return;
     }
-    for note in &upgrade.notes {
+    for note in &notes {
         kotone_core::log::log(&format!("热键升级（ADR 063）：{note}"));
     }
-    remember_upgrade_notes(&upgrade.notes);
+    remember_upgrade_notes(&notes);
 }
 
 /// 给 ADR 072“0.2.0 变了什么”那一页记下来（`<KOTONE_HOME>/upgrade-notes.json`：`[{atMs, what}]`，接着往后加）。
@@ -287,7 +208,7 @@ fn remember_upgrade_notes(notes: &[String]) {
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
-    let at = kotone_core::automation::now_ms();
+    let at = kotone_core::clock::now_ms();
     all.extend(notes.iter().map(|what| json!({"atMs": at, "what": what})));
     if let Err(error) = serde_json::to_vec_pretty(&all)
         .map_err(|e| e.to_string())
@@ -674,86 +595,5 @@ mod tests {
             assert_eq!(kind(tool), ToolInProgram::Refused, "{tool}");
         }
         assert_eq!(kind("nobody.thing"), ToolInProgram::Unknown);
-    }
-
-    /// 审查后补：运行一条自动化的热键照它的程序里调的工具算能不能按——都能调的能按；插件关着的不登记、不占键（`Off`）；要在
-    /// 「自动化」页允许、还没允许的不登记、键照常给游戏（`NeedsAllow`，说去「自动化」页允许）；允许以后能按；调不了的写原因。
-    #[test]
-    fn an_automation_hotkey_follows_the_tools_its_program_calls() {
-        use kotone_core::automation::library::{
-            Automation, AutomationBody, CreatedBy, ProgramBody,
-        };
-        let automation = |source: &str| Automation {
-            id: "a".into(),
-            name: "试试".into(),
-            description: String::new(),
-            params: Vec::new(),
-            action: AutomationBody::Program(ProgramBody {
-                source: source.into(),
-            }),
-            created_by: CreatedBy::User,
-            created_at_ms: 0,
-            updated_at_ms: 0,
-            schedule: None,
-            on: None,
-            confirmed: Default::default(),
-            renamed_in: None,
-        };
-        let mut settings = Settings::default();
-        let catalog = catalog(&settings);
-        let state = |s: &Settings, a: &Automation| automation_state(s, &catalog, a);
-        assert_eq!(
-            state(&settings, &automation(r#"say("好")"#)),
-            CustomState::Ready
-        );
-        assert_eq!(
-            state(
-                &settings,
-                &automation(r#"tool("ui.open", {page = "ui://kotone/settings/models"})"#)
-            ),
-            CustomState::Ready
-        );
-        // 要允许、还没允许
-        let update = automation(r#"tool("settings.update", {patch = {language = "en"}})"#);
-        let CustomState::NeedsAllow(why) = state(&settings, &update) else {
-            panic!("要先允许")
-        };
-        assert!(
-            why.contains("「自动化」页") && why.contains("settings.update"),
-            "{why}"
-        );
-        // 允许以后能按
-        let mut allowed = update.clone();
-        allowed.confirmed.insert(
-            "settings.update".into(),
-            catalog.get("settings.update").unwrap().side_effects.clone(),
-        );
-        assert_eq!(state(&settings, &allowed), CustomState::Ready);
-        // 调不了
-        assert!(matches!(
-            state(&settings, &automation(r#"tool("game_chat.send", {text = "gg"})"#)),
-            CustomState::Blocked(r) if r.contains("game_chat.send")
-        ));
-        // 插件关着：不登记、不占键
-        let Some(plugin) = crate::plugins::plugins::registry()
-            .iter()
-            .find(|p| p.manifest().id == "music")
-        else {
-            return;
-        };
-        settings
-            .plugins
-            .entry(plugin.manifest().id.clone())
-            .or_default()
-            .enabled = Some(false);
-        let off_catalog = super::catalog(&settings);
-        assert_eq!(
-            automation_state(
-                &settings,
-                &off_catalog,
-                &automation(r#"tool("music", {action = "next"})"#)
-            ),
-            CustomState::Off
-        );
     }
 }

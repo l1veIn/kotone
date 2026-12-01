@@ -117,7 +117,7 @@ fn a_page_hotkey_is_upgraded_and_pressing_it_opens_the_page() {
     let _ = std::fs::remove_dir_all(&dir);
 
     // 升级（宿主启动时那一步）：程序里 `ui.open` 能调
-    let upgrade = kotone_core::upgrade::two_kinds_of_hotkeys(
+    let upgrade = kotone_script::upgrade::two_kinds_of_hotkeys(
         &settings.hotkeys,
         &|tool| {
             if tool == "ui.open" {
@@ -204,7 +204,7 @@ fn a_tool_hotkey_turned_into_a_program_sends_the_same_arguments() {
             "bindings": [{"key": "F8", "tool": "music", "args": args.clone(), "id": "t"}]
         }))
         .unwrap();
-        let upgrade = kotone_core::upgrade::two_kinds_of_hotkeys(
+        let upgrade = kotone_script::upgrade::two_kinds_of_hotkeys(
             &hotkeys,
             &|_| ToolInProgram::Runs,
             &|_| false,

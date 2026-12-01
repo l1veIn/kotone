@@ -40,7 +40,7 @@ use serde_json::Value;
 
 use crate::transport::AiError;
 
-pub use kotone_core::reminders::now_ms;
+pub use kotone_core::clock::now_ms;
 
 /// 对话里的一条消息。存盘格式（见 [`store`]），字段只增不改。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

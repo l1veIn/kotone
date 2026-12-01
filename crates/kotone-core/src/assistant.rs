@@ -5,7 +5,7 @@ use std::{future::Future, pin::Pin};
 
 use crate::cancel::CancellationToken;
 use crate::hotkey_options::InteractionMode;
-pub use crate::reminders::{DeliveryKind, ReminderIntent};
+pub use crate::output::DeliveryKind;
 
 /// 助手每次只接收一条请求；游戏输入独有的 Solo 不进入助手配置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -464,6 +464,78 @@ pub struct AssistantPlan {
     /// 无提醒时可携带澄清或暂不支持的说明；不会当作工具指令执行。
     pub message: String,
     pub reminders: Vec<ReminderIntent>,
+}
+
+/// AI 提出的一条提醒（旧助手一次请求的结果里的，[`AssistantPlan::reminders`]）。以前在 `reminders`；ADR 067 第 1 期提醒搬进
+/// `kotone-script` 时，旧助手端口的进出参数（这个、[`Reminder`]、[`ReminderStatus`]）留在这里：地基·听（`kotone-stt`）用它们，
+/// 不依赖自动化这一块。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderIntent {
+    pub delay_seconds: u64,
+    pub text: String,
+    pub delivery: Vec<DeliveryKind>,
+}
+
+impl ReminderIntent {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=604_800).contains(&self.delay_seconds) {
+            return Err("提醒时间必须在 1 秒到 7 天之间".into());
+        }
+        validate_content(&self.text, &self.delivery)
+    }
+}
+
+/// 提醒的正文和回答方式对不对（提醒意图、自动化调度器安排提醒、读旧定义时都照它）。
+pub fn validate_content(text: &str, delivery: &[DeliveryKind]) -> Result<(), String> {
+    if !(1..=300).contains(&text.trim().chars().count()) {
+        return Err("提醒内容必须为 1 到 300 个字符".into());
+    }
+    if delivery.is_empty()
+        || delivery.len() > 2
+        || (delivery.len() == 2 && delivery[0] == delivery[1])
+    {
+        return Err("回答方式需为语音、弹幕或两者，不能重复".into());
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReminderStatus {
+    Pending,
+    Delivering,
+    Delivered,
+    Failed,
+    Cancelled,
+    Missed,
+}
+
+/// 提醒界面与旧助手接口沿用的提醒视图（自动化调度器从执行记录做出来，`kotone_script::runs::Run::as_reminder`）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reminder {
+    pub id: String,
+    pub session_id: String,
+    pub text: String,
+    pub delivery: Vec<DeliveryKind>,
+    pub created_at_ms: u64,
+    pub due_at_ms: u64,
+    pub status: ReminderStatus,
+    pub error: Option<String>,
+}
+
+/// 旧助手记下的提醒交给谁安排（端口）：实现是自动化调度器（`kotone_script::schedule::AutomationScheduler`），外壳把它交给
+/// 听的编排器（`kotone_stt` 的 `with_assistant`）。ADR 067 第 1 期以前听直接拿调度器；调度器搬进 `kotone-script` 以后地基
+/// 只认这个端口，不依赖自动化这一块。整批验证、整批落盘；调用方可在 `CancellationToken::run_if_active` 中调用。
+pub trait ReminderScheduler: Send + Sync {
+    /// `conversation`：那次请求的会话 id（提醒视图带回它）；`received_at_ms`：识别完成时刻，提醒相对时间以此计算。
+    fn schedule_batch(
+        &self,
+        conversation: &str,
+        received_at_ms: u64,
+        intents: &[ReminderIntent],
+    ) -> Result<Vec<Reminder>, String>;
 }
 
 pub type AssistantFuture<'a> =

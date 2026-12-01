@@ -10,7 +10,7 @@
 //! - **自动化程序里的函数名**（[`RENAMED_LUA_FUNCTIONS`]，ADR 061 第 2 期）：`toast` → `danmaku`、`push` → `line`；`say` 的选项
 //!   `toast = true`（语音和弹幕同时出现）跟着叫 `danmaku = true`（[`RENAMED_LUA_OPTIONS`]）。`push(text)` 以前只收一句话，
 //!   `line(text)` 也是，参数的样子没变（`card{…}` 是新加的）。玩家存下的自动化（`automations.json`）和执行记录里的程序
-//!   （提醒、排着的、历史）读的时候改写（[`program_source`]），改写过的存回去；调的工具不变，玩家的确认照留。“那条标‘已按新
+//!   （提醒、排着的、历史）读的时候改写（`kotone_script::upgrade::program_source`），改写过的存回去；调的工具不变，玩家的确认照留。“那条标‘已按新
 //!   名字改写’”是 072 那一页的事。
 //!
 //! - **挪了位置的设置**（[`MOVED_SETTINGS`]，ADR 061 第 5 期）：输出的设置（回答方式、弹幕的样子、悬浮窗）从 `assistant.*`
@@ -126,12 +126,6 @@ pub const RENAMED_IN: &str = "0.2.0";
 /// 改了名的 Lua 函数选项：（函数，旧键，新键）。`say(x, { toast = true })` → `say(x, { danmaku = true })`。
 pub const RENAMED_LUA_OPTIONS: &[(&str, &str, &str)] = &[("say", "toast", "danmaku")];
 
-/// 一段存下来的程序按 [`RENAMED_LUA_FUNCTIONS`] / [`RENAMED_LUA_OPTIONS`] 改写（注释、字符串、字段、自己定义的同名东西不动，
-/// `crate::automation::library::rename_functions`）。没有旧名字返回 None。
-pub fn program_source(source: &str) -> Option<String> {
-    crate::automation::library::rename_functions(source, RENAMED_LUA_FUNCTIONS, RENAMED_LUA_OPTIONS)
-}
-
 /// 外部调用方（工具服务、MCP、命令行）还认的旧名字（ADR 061 第 4 期审查后）：（旧名，新名）。照旧能调，解析到新名字，结果里
 /// 带一句已经改名（[`deprecation_note`]）；标了已废弃，ADR 072 那一页写明，以后去掉。
 pub const DEPRECATED_EXTERNAL_NAMES: &[(&str, &str)] = &[("companion.read_chat", "game_chat.read")];
@@ -161,7 +155,7 @@ pub fn renamed_tool(name: &str) -> Option<&'static str> {
 pub fn settings(settings: &mut crate::settings::Settings) {
     rename_tool_rules(&mut settings.agent.permissions.rules);
     rename_hotkey_tools(&mut settings.hotkeys.bindings);
-    // ADR 063 第 2 期：快捷指令、运行自动化改成新写法；调工具、打开页面要看工具目录，宿主启动时搬（[`two_kinds_of_hotkeys`]）
+    // ADR 063 第 2 期：快捷指令、运行自动化改成新写法；调工具、打开页面要看工具目录，宿主启动时搬（`kotone_script::upgrade::two_kinds_of_hotkeys`）
     custom_hotkey_forms(&mut settings.hotkeys.bindings);
 }
 
@@ -199,17 +193,9 @@ fn rename_tool_rules<V>(rules: &mut std::collections::BTreeMap<String, V>) -> us
 }
 
 // ---------- 热键只剩两种（ADR 063 第 2 期；ADR 072 搬迁表的第一版） ----------
-
-/// 升级以后热键表的样子、要新建的自动化、给 ADR 072“0.2.0 变了什么”那一页记的几笔（[`two_kinds_of_hotkeys`]）。
-#[derive(Debug, Clone, PartialEq)]
-pub struct HotkeyUpgrade {
-    pub bindings: Vec<crate::hotkey_bindings::Binding>,
-    /// 要新建的玩家写的自动化（`hotkey-<条目 id>`）：宿主存进自动化库（已经有这个 id 的不再建）。
-    pub automations: Vec<crate::automation::library::Automation>,
-    pub notes: Vec<String>,
-    /// 改指向生成的自动化的热键原来的样子：（自动化 id，原来那一条）。自动化没存进库的，宿主把热键换回原来的，下次启动再搬。
-    pub originals: Vec<(String, crate::hotkey_bindings::Binding)>,
-}
+//
+// 生成自动化的那一步（`two_kinds_of_hotkeys`、`HotkeyUpgrade`）和程序里的函数改名（`program_source`）要用自动化库的类型，
+// ADR 067 第 1 期随自动化搬进 `kotone-script` 的 `upgrade`；对照表、热键的新写法、写 Luau 字面量这些不碰自动化的留在这里。
 
 /// 升级生成的自动化的 id 前缀：`hotkey-<热键条目 id>`。
 pub const HOTKEY_AUTOMATION_PREFIX: &str = "hotkey-";
@@ -337,7 +323,7 @@ pub fn tool_program(tool: &str, args: Option<&serde_json::Value>) -> String {
     }
 }
 
-/// 一个工具在保存的自动化的程序里调得了调不了（宿主照工具目录、`program_callable`、权限算；[`two_kinds_of_hotkeys`] 用）。
+/// 一个工具在保存的自动化的程序里调得了调不了（宿主照工具目录、`program_callable`、权限算；`kotone_script::upgrade::two_kinds_of_hotkeys` 用）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolInProgram {
     /// 这一次启动工具目录里没有（插件关着、第三方插件还没连上……）：说不准，热键原样留着（连确认），下次启动再看。
@@ -371,186 +357,6 @@ pub fn lua_round_trips(args: &serde_json::Value) -> bool {
         }
     }
     args.is_object() && ok(args, 1) && serde_json::to_vec(args).is_ok_and(|b| b.len() <= 4_096)
-}
-
-/// 热键只剩两种（ADR 063 第 2 期；ADR 072 搬迁表“`tool + args`、`page` 热键”“启停本地识别的热键”两行的第一版）。宿主在启动时
-/// 调一次（自动化库、工具目录都在宿主），改写过就存回去：
-/// - `{say}`、`{tool: "automation.run"}` 的旧写法改成新写法（[`custom_hotkey_form`]，读配置时已经做过一遍）；
-/// - **打开一个页面** `{page}` → 生成一条玩家写的自动化 `tool("ui.open", {page = "<页>"})`，热键改指向它（键、名字、`when`
-///   照留）；
-/// - **调一个工具** `{tool, args}`：程序里能调（`program(工具)` 是 `Runs` / `NeedsAllow`）、参数能原样写进程序
-///   （[`lua_round_trips`]）的同样生成 `tool("<工具>", <参数>)`。**生成的自动化不继承热键上的确认**（那份确认只对玩家按这个键
-///   有效；挂到保存的自动化上，她的 `saved.<id>`、外部 Agent 的 `automation.run` 也能不问就跑——要不要继承待玩家定）：要问的
-///   记一笔“去「自动化」页点允许”。程序里调不了的（`Refused`，发到游戏聊天、喊话、结果是别人写的字的查询……）和参数写不进
-///   程序的，照旧留着能按（去掉热键上的确认），记一笔；这一次目录里没有的（`Unknown`）原样留着（连确认），下次启动再看；
-/// - **`kotone.speech-toggle`**（启动 / 停止本地语音识别）丢掉，记一笔；别的条目上的 `confirmed` 去掉。
-///
-/// 生成的自动化 id 是 `hotkey-<条目 id>`：`exists(id)` 说自动化库里已经有了（上一次搬到一半）就不再建，热键照样指向它。
-/// 没有要改的返回 None（再启动一次什么都不做）。
-pub fn two_kinds_of_hotkeys(
-    hotkeys: &crate::hotkey_bindings::HotkeysConfig,
-    program: &dyn Fn(&str) -> ToolInProgram,
-    exists: &dyn Fn(&str) -> bool,
-    now_ms: u64,
-) -> Option<HotkeyUpgrade> {
-    use crate::automation::library::{Automation, AutomationBody, CreatedBy, ProgramBody};
-    use crate::hotkey_bindings::{Binding, CMD_SPEECH_TOGGLE};
-    use crate::hotkey_custom::AUTOMATION_FIELD;
-    use serde_json::{Map, Value};
-    let mut bindings = Vec::new();
-    let mut automations: Vec<Automation> = Vec::new();
-    let mut notes = Vec::new();
-    let mut originals = Vec::new();
-    let mut changed = false;
-    let key_of = |b: &Binding| match b.key().trim() {
-        "" => "没设键".to_string(),
-        key => key.to_string(),
-    };
-    for (index, binding) in hotkeys.bindings.iter().enumerate() {
-        let Some(object) = binding.0.as_object() else {
-            bindings.push(binding.clone());
-            continue;
-        };
-        if binding.command_name() == Some(CMD_SPEECH_TOGGLE) {
-            changed = true;
-            notes.push(format!(
-                "“启动 / 停止本地语音识别”的热键（{}）去掉了：加载 / 卸下本地识别在托盘和「设置 → 模型」里点",
-                key_of(binding)
-            ));
-            continue;
-        }
-        if let Some(new) = custom_hotkey_form(binding) {
-            changed = true;
-            bindings.push(new);
-            continue;
-        }
-        let page = object
-            .get("page")
-            .and_then(Value::as_str)
-            .filter(|_| !object.contains_key("command") && !object.contains_key("tool"));
-        let tool = object
-            .get("tool")
-            .and_then(Value::as_str)
-            .filter(|_| !object.contains_key("command") && !object.contains_key("page"));
-        // 留着不变成自动化：去掉热键上的确认（它在热键上不再算），记一笔
-        let mut keep = |why: &str| {
-            if object.contains_key("confirmed") {
-                let mut kept = object.clone();
-                kept.remove("confirmed");
-                bindings.push(Binding(Value::Object(kept)));
-                changed = true;
-                notes.push(format!(
-                    "热键「{}」{why}，照旧能按；以前在「设置 → 热键」的确认去掉了（权限里设成每次问的现在按不了，去「设置 → 权限」改成允许）",
-                    key_of(binding)
-                ));
-            } else {
-                bindings.push(binding.clone());
-            }
-        };
-        let (call_tool, args, what) = match (page, tool) {
-            (Some(page), None) => (
-                crate::catalog::host::foundation::TOOL_UI_OPEN.to_string(),
-                Some(serde_json::json!({ "page": page })),
-                format!("打开页面 {page}"),
-            ),
-            (None, Some(tool)) => match program(tool) {
-                // 这一次说不准：原样留着（连确认），下次启动再看
-                ToolInProgram::Unknown => {
-                    bindings.push(binding.clone());
-                    continue;
-                }
-                ToolInProgram::Refused => {
-                    keep(&format!("调用 {tool}：程序里调不了"));
-                    continue;
-                }
-                ToolInProgram::Runs | ToolInProgram::NeedsAllow => {
-                    let args = object
-                        .get("args")
-                        .cloned()
-                        .unwrap_or_else(|| Value::Object(Map::new()));
-                    if !lua_round_trips(&args) && !args.as_object().is_some_and(Map::is_empty) {
-                        keep(&format!("调用 {tool}：参数没法原样写进程序"));
-                        continue;
-                    }
-                    (tool.to_string(), Some(args), format!("调用 {tool}"))
-                }
-            },
-            _ => {
-                bindings.push(binding.clone());
-                continue;
-            }
-        };
-        changed = true;
-        let entry_id = binding
-            .id()
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("{index}"));
-        let id = format!("{HOTKEY_AUTOMATION_PREFIX}{entry_id}");
-        let label = binding.label().trim();
-        let name: String = format!(
-            "热键：{}",
-            if label.is_empty() {
-                what.as_str()
-            } else {
-                label
-            }
-        )
-        .chars()
-        .take(crate::automation::MAX_NAME_CHARS)
-        .collect();
-        let source = tool_program(&call_tool, args.as_ref());
-        if !exists(&id) && !automations.iter().any(|a| a.id == id) {
-            automations.push(Automation {
-                id: id.clone(),
-                name: name.clone(),
-                description: format!(
-                    "0.2.0 升级时由热键「{}」（{what}）改写：热键只剩叫她和运行自动化两种",
-                    key_of(binding)
-                )
-                .chars()
-                .take(200)
-                .collect(),
-                params: Vec::new(),
-                action: AutomationBody::Program(ProgramBody { source }),
-                created_by: CreatedBy::User,
-                created_at_ms: now_ms,
-                updated_at_ms: now_ms,
-                schedule: None,
-                on: None,
-                // 不继承热键上的确认（见上）
-                confirmed: std::collections::BTreeMap::new(),
-                renamed_in: None,
-            });
-        }
-        let mut new = Map::new();
-        for field in ["key", "id", "label", "when"] {
-            if let Some(value) = object.get(field) {
-                new.insert(field.into(), value.clone());
-            }
-        }
-        if !new.contains_key("id") {
-            new.insert("id".into(), entry_id.into());
-        }
-        new.insert(AUTOMATION_FIELD.into(), id.clone().into());
-        bindings.push(Binding(Value::Object(new)));
-        originals.push((id.clone(), binding.clone()));
-        notes.push(format!(
-            "热键「{}」（{what}）变成了一条自动化「{name}」，键不变，在「自动化」页能看到",
-            key_of(binding)
-        ));
-        if program(&call_tool) == ToolInProgram::NeedsAllow {
-            notes.push(format!(
-                "自动化「{name}」调用 {call_tool} 要先在「自动化」页点“允许”；允许之前按热键「{}」不运行，键照常给游戏",
-                key_of(binding)
-            ));
-        }
-    }
-    changed.then_some(HotkeyUpgrade {
-        bindings,
-        automations,
-        notes,
-        originals,
-    })
 }
 
 #[cfg(test)]
@@ -593,7 +399,7 @@ mod tests {
         let settings: crate::settings::Settings = serde_json::from_value(merged).unwrap();
         assert_eq!(
             settings.output.default_delivery,
-            vec![crate::reminders::DeliveryKind::Danmaku]
+            vec![crate::output::DeliveryKind::Danmaku]
         );
         assert_eq!(settings.output.danmaku.top_offset_px, 345);
         assert!(!settings.output.bubble.enabled);
@@ -723,81 +529,6 @@ mod tests {
             RENAMED_LUA_FUNCTIONS,
             [("toast", "danmaku"), ("push", "line")]
         );
-    }
-
-    /// ADR 061 第 2 期 + ADR 072：存下来的程序里的旧函数名改成新名字；注释、字符串、字段、表键、自己定义的同名东西不动。
-    #[test]
-    fn saved_programs_are_rewritten_to_the_new_names() {
-        for (old, new) in [
-            ("toast(\"喝水\")", "danmaku(\"喝水\")"),
-            ("push(args.text)", "line(args.text)"),
-            (
-                "say(args.text, { toast = true })",
-                "say(args.text, { danmaku = true })",
-            ),
-            (
-                "if args.to == \"failed\" then
-  push(\"出错了\")
-else
-  toast 'x'
-end",
-                "if args.to == \"failed\" then
-  line(\"出错了\")
-else
-  danmaku 'x'
-end",
-            ),
-            ("local f = toast f('x')", "local f = danmaku f('x')"),
-            ("_G.push('x')", "_G.line('x')"),
-            (
-                "say(tostring(n) .. \" 秒\", { toast = true }) push(\"push('x') -- toast\")",
-                "say(tostring(n) .. \" 秒\", { danmaku = true }) line(\"push('x') -- toast\")",
-            ),
-            // 程序自己占了新名字（循环变量、local、全局函数、参数）：改成 `_G.新名字`，玩家的同名东西挡不住本体的函数
-            (
-                "for _, line in ipairs({ 'a', 'b' }) do push(line) end",
-                "for _, line in ipairs({ 'a', 'b' }) do _G.line(line) end",
-            ),
-            (
-                "local line = 'x' push(line)",
-                "local line = 'x' _G.line(line)",
-            ),
-            (
-                "function line(x) log(x) end push('a')",
-                "function line(x) log(x) end _G.line('a')",
-            ),
-            (
-                "local function f(danmaku) toast(danmaku) end f('a')",
-                "local function f(danmaku) _G.danmaku(danmaku) end f('a')",
-            ),
-            ("_G.push('x') local line = 1", "_G.line('x') local line = 1"),
-            // 反引号字符串：插值里的是代码，改；字面的字不改
-            ("log(`push {push('x')}`)", "log(`push {line('x')}`)"),
-        ] {
-            assert_eq!(program_source(old).as_deref(), Some(new), "{old}");
-        }
-        for unchanged in [
-            "say(\"toast\")",
-            "-- push('x')
-say('a')",
-            "local t = { toast = 1, push = 2 } say(tostring(t.toast))",
-            "t:push(1)",
-            "local function push(x) log(x) end push('a')",
-            "local toast = 1 say(tostring(toast))",
-            "key({ toast = true })",
-            "say('x') danmaku('y') line('z')",
-            // 玩家自己定义了旧名字（全局赋值、全局函数、参数、循环变量）：那是玩家自己的东西
-            "push = function(x) log(x) end push('a')",
-            "function toast(x) log(x) end toast('a')",
-            "local function f(push) push('a') end f(log)",
-            "for _, toast in ipairs({}) do toast() end",
-            "log(`push 了 {1}`)",
-        ] {
-            assert_eq!(program_source(unchanged), None, "{unchanged}");
-        }
-        // 改写以后再读一遍不再改（不会改两次）
-        let once = program_source("toast('a') push('b')").unwrap();
-        assert_eq!(program_source(&once), None);
     }
 
     #[test]

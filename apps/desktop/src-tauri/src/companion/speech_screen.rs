@@ -50,7 +50,7 @@ pub struct SpeechScreen {
 }
 
 fn now_ms() -> u64 {
-    kotone_core::reminders::now_ms()
+    kotone_core::clock::now_ms()
 }
 
 /// 助手开始收音：截前台窗口（不阻塞调用方）。

@@ -15,6 +15,15 @@ pub mod method;
 pub mod queue;
 pub mod settings;
 
+/// 回答方式（界面上叫“回答方式”）：语音、弹幕，或两者。地基的输出用它，提醒、她的回答、自动化的提醒程序也用它。
+/// 以前在 `reminders`（ADR 067 第 1 期提醒搬进 `kotone-script`，它是输出的东西，留在地基）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DeliveryKind {
+    Voice,
+    Danmaku,
+}
+
 pub use queue::{
     merge_texts, Dropped, Event, Offer, Recent, RecentWhat, Refused, SpeechQueue,
     SpeechQueueConfig, Ticket, Who, DEFAULT_EXPIRES, DEFAULT_URGENCY, MAX_URGENCY,

@@ -245,7 +245,7 @@ export const PARAM_TYPES: { id: ParamType; label: string }[] = [
   { id: "image", label: m.auto_param_type_image() },
 ];
 
-/** 提醒的三段固定程序（和后端 `automation.rs` 的 REMIND_* 一致，ADR 045 D3）→ 回答方式。 */
+/** 提醒的三段固定程序（和后端 `kotone-script/src/runs.rs` 的 REMIND_* 一致，ADR 045 D3）→ 回答方式。 */
 const REMINDER_SOURCES: Record<string, DeliveryKind[]> = {
   "say(args.text)": ["voice"],
   "danmaku(args.text)": ["danmaku"],

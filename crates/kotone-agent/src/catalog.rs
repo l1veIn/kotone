@@ -12,8 +12,8 @@
 //!   `agent.start` 交给后台的**子代理**，子代理几乎什么都能用（[`subagent_offers`]）。`tools.find` 只是按关键词查。
 //!   主会话里慢了也不卡：超过 3 秒没回来就转到后台（[`crate::background`]），本来就要等的除外（[`OWN_WAIT`]）。
 
-use kotone_core::automation::library::{tools_called, Automation, ParamKind};
 use kotone_core::catalog::{Block, Capability, CapabilityCatalog, Exit, Route};
+use kotone_script::library::{tools_called, Automation, ParamKind};
 use serde_json::{json, Map, Value};
 
 pub const TOOL_FIND: &str = "tools.find";

@@ -298,8 +298,10 @@ pub fn parse_all_game_data(v: &Value) -> Option<LiveGame> {
     })
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+/// 测试用的局内数据（照实录的样子）。`test-support` 特性打开时给外壳的测试用：ADR 067 第 1 期审查后，英雄联盟的事按自动化的
+/// 触发对得上的那几条测试搬进了外壳（插件不依赖自动化的 crate），要用同一份数据。
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests {
     use super::*;
     use serde_json::json;
 
@@ -331,7 +333,7 @@ pub(crate) mod tests {
     }
 
     /// 海斗一局：我方艾瑞莉娅，对面亚索（闪现 + 引燃）、阿狸（标记 + 引燃，没带闪）。
-    pub(crate) fn sample_json() -> Value {
+    pub fn sample_json() -> Value {
         let mut yasuo = p("敌人一", "Yasuo", "疾风剑豪", "CHAOS", ["闪现", "引燃"], 3);
         yasuo["items"] =
             json!([{"itemID": 3158, "displayName": "明朗之靴", "count": 1, "slot": 0}]);
@@ -353,7 +355,7 @@ pub(crate) mod tests {
     /// 照 2026-11-26 录的那一把海斗（`target/lol-probe/20261126-mayhem-midgame` 的 `allgamedata-t0000.json`）：
     /// ORDER 五个人里卡牌大师、无极剑圣隐藏了身份（`riotId` 是 `#`、`riotIdGameName` 空、`summonerName` 是英雄名），
     /// 谁都不是电脑。名字换成了编的（录的是真人）。
-    pub(crate) fn mayhem_hidden_json() -> Value {
+    pub fn mayhem_hidden_json() -> Value {
         let named = |name: &str, raw: &str, team: &str| {
             let mut v = p(name, raw, raw, team, ["闪现", "标记"], 0);
             v["position"] = json!("NONE");

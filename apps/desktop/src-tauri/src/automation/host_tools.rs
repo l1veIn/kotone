@@ -87,14 +87,14 @@ pub(crate) async fn invoke(
                 delay_seconds,
                 at,
             } = parse(tool, args)?;
-            let now = kotone_core::automation::now_ms();
+            let now = kotone_core::clock::now_ms();
             let due = match (delay_seconds, at) {
                 (Some(_), Some(_)) => {
                     return Err(HostError::InvalidArguments(
                         "delaySeconds 与 at 只能给一个".into(),
                     ))
                 }
-                (Some(d), None) if d > kotone_core::automation::MAX_DELAY_SECONDS => {
+                (Some(d), None) if d > kotone_script::schedule::MAX_DELAY_SECONDS => {
                     return Err(HostError::InvalidArguments(
                         "delaySeconds 最多 604800（7 天）".into(),
                     ))
@@ -136,13 +136,9 @@ pub(crate) async fn invoke(
             crate::automation::list(app).map_err(HostError::Failed)
         }
         c::TOOL_AUTOMATION_SAVE => {
-            let draft: kotone_core::automation::library::AutomationDraft = parse(tool, args)?;
-            crate::automation::save(
-                app,
-                draft,
-                kotone_core::automation::library::CreatedBy::Agent,
-            )
-            .map_err(automation_error)
+            let draft: kotone_script::library::AutomationDraft = parse(tool, args)?;
+            crate::automation::save(app, draft, kotone_script::library::CreatedBy::Agent)
+                .map_err(automation_error)
         }
         c::TOOL_AUTOMATION_GET => {
             let AutomationIdArgs { id } = parse(tool, args)?;

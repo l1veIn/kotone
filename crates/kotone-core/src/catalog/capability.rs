@@ -198,6 +198,12 @@ pub enum ProgramRefusal {
     UntrustedRead,
 }
 
+/// 自动化自己的工具（运行、改、停自动化，`saved.<id>` 也是运行自动化）：程序里不能调（ADR 046 D2）。以前在自动化库里
+/// （`kotone_script::library` 照旧从这里导出）；ADR 067 第 1 期自动化搬进 `kotone-script` 时，这条名字的规矩留在能力目录。
+pub fn is_automation_tool(name: &str) -> bool {
+    name.starts_with("automation.") || name.starts_with("saved.")
+}
+
 /// 程序里的 `tool()` 能不能调这个工具（ADR 046 D2，只有这一份规则：目录登记 `exits.automation` 和
 /// `kotone_agent::permissions::program_callable` 都用它）。
 pub fn program_refusal<S: AsRef<str>>(
@@ -206,7 +212,7 @@ pub fn program_refusal<S: AsRef<str>>(
     untrusted: bool,
 ) -> Option<ProgramRefusal> {
     let labels = || side_effects.iter().map(|s| s.as_ref());
-    if crate::automation::library::is_automation_tool(name) {
+    if is_automation_tool(name) {
         return Some(ProgramRefusal::AutomationTool);
     }
     // ADR 060 第 3 期：`game.act` 放开（照权限表判：自动化借她那一行，默认要确认；游戏范围禁止就拒）。别的往游戏里打字按键的

@@ -6,7 +6,7 @@
 //!   被再按过一次。“听一句”的 `listen("release")`（ADR 056 第 4 期；表的写法是 `listen{["until"] = "release"}`，`until` 是
 //!   Lua 的关键字）也用这一次的句柄：脚本宿主（`ScriptHost::this_key`）把它交给地基·听，听的那一头每 20ms 看一眼
 //!   [`ThisKey::held`]（松开就结束）和 [`ThisKey::presses`]（再按了一次就结束）。
-//! - 同一个键同一时间只跑一次（[`KeyRuns`]）：上一次还没跑完（还在安排、正在跑，[`still_running`]）又按下，这一下不跑，
+//! - 同一个键同一时间只跑一次（[`KeyRuns`]）：上一次还没跑完（还在安排、正在跑，`kotone_script::runs::still_running`）又按下，这一下不跑，
 //!   只记成“再按了一次”（`pressed()` 看得到），只写一行日志。带延迟、还在等着开始的不算没跑完（不然最长 7 天里再按都没反应）。
 //! - 松开信号发给已经停了 / 跑完的程序（“停下”、权限被拒、程序自己结束）：直接丢掉，不报错。程序跑完了键还按着，什么都不做。
 
@@ -14,15 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::automation::RunStatus;
-
 /// 跑自动化的热键是按一下还是按住（热键表那一条的 `press`）。
-/// 热键上一次的那条执行算不算“还没跑完”：只有正在跑的算。带延迟、还在等着开始的（`Pending`）不算——不然按一下后整个
-/// 等待期（最长 7 天）再按都没反应；结束了的、找不到的也不算。
-pub fn still_running(status: Option<RunStatus>) -> bool {
-    status == Some(RunStatus::Running)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Press {
     /// 按下时跑一次（不写就是它）。
@@ -166,7 +158,7 @@ pub struct KeyRuns {
 }
 
 impl KeyRuns {
-    /// 按下了 `row`：上一次还没跑完（还在安排，或者 `open(执行记录 id)` 说正在跑，宿主照 [`still_running`] 判）——记成
+    /// 按下了 `row`：上一次还没跑完（还在安排，或者 `open(执行记录 id)` 说正在跑，宿主照 `kotone_script::runs::still_running` 判）——记成
     /// “再按了一次”，返回 None（这一下不跑）；否则返回这一次的新句柄。`open` 不能回头调这里。
     pub fn press(&self, row: &str, press: Press, open: impl Fn(&str) -> bool) -> Option<ThisKey> {
         let mut live = self.live.lock().unwrap();
@@ -270,30 +262,6 @@ mod tests {
         open.store(false, std::sync::atomic::Ordering::SeqCst);
         let second = runs.press("custom.h", Press::Hold, is_open).unwrap();
         assert!(second != first && second.held() && !second.pressed_again());
-    }
-
-    /// 只有正在跑的算没跑完：带延迟还在等着的、结束了的、找不到的都不挡下一次按下。
-    #[test]
-    fn only_a_running_run_holds_the_key() {
-        assert!(still_running(Some(RunStatus::Running)));
-        for status in [
-            RunStatus::Pending,
-            RunStatus::Finished,
-            RunStatus::Failed,
-            RunStatus::Cancelled,
-            RunStatus::Missed,
-        ] {
-            assert!(!still_running(Some(status)), "{status:?}");
-        }
-        assert!(!still_running(None));
-        // 带延迟的那一次还在等：再按就是新的一次
-        let runs = KeyRuns::default();
-        let pending = |_: &str| still_running(Some(RunStatus::Pending));
-        let first = runs.press("custom.t", Press::Tap, pending).unwrap();
-        runs.started("custom.t", &first, "run-1");
-        let second = runs.press("custom.t", Press::Tap, pending);
-        assert!(second.is_some_and(|k| k != first));
-        assert!(!first.pressed_again(), "新的一次不算旧那一次又按了");
     }
 
     #[test]

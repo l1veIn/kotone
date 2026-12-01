@@ -1,6 +1,11 @@
 //! 自动化的事件触发（`on`，ADR 036 D6，ADR 057 从游戏中心搬来）：校验、匹配；`for` / 每局次数 / 冷却 / 每局叫她几次的
-//! 记账（[`Triggers`]）。桌面端的触发订阅总线上“能触发自动化”的事（[`crate::bus::Filter::triggerable`]），交给这里。
-//! 随 ADR 067 进 `kotone-script`。
+//! 记账（[`Triggers`]）。桌面端的触发订阅总线上“能触发自动化”的事（[`kotone_core::bus::Filter::triggerable`]），交给这里。
+//! ADR 067 第 1 期从 `kotone-core` 搬进 `kotone-script`；保存时“这个触发现在不会发生”的提醒（[`TriggerNotes`]）也跟着从事件目录
+//! 搬来（事件目录在地基，不认得触发的样子）。
+//!
+//! 以后（ADR 075 第 3 期）的第四种触发 `on.when`（状态边沿触发：`on = { state = "<命名空间>", when = "…", for_secs = n,
+//! reset_when = "…" }`）也接在这个文件：触发的样子挨着 [`EventTrigger`]，每条的边沿状态（`was_true`、`true_since`）挨着
+//! [`Triggers`] 的记账。这一期只留位置，不做任何行为。
 //!
 //! 照搬的做法：`from` / `to` / `for`（Home Assistant）；事件数据的子集匹配、数组表示“或”（AWS EventBridge）。
 
@@ -9,8 +14,8 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::bus::{type_matches, Event};
-use crate::catalog::EventCatalog;
+use kotone_core::bus::{type_matches, Event};
+use kotone_core::catalog::{CatalogEntry, EventCatalog};
 
 /// 同一个自动化还在跑时又触发了怎么办（照 Home Assistant 的 mode）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -26,6 +31,10 @@ pub enum RunMode {
 }
 
 /// 自动化的 `on`：哪些事发生时运行。
+///
+/// 现在只有事件触发（`on.event`）。ADR 075 第 3 期的 `on.when`（状态条件从假变真的那一刻触发，带 `for_secs` 防抖、`reset_when`
+/// 回差）接在这里：到时加它自己的字段（或者旁边一个 `StateTrigger`），校验接 [`validate_trigger`]，求值接地基的状态表
+/// （`kotone_core::state`，075 第 1 期）。这一期不加字段（`deny_unknown_fields`：`automations.json` 的格式一个字节都不变）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EventTrigger {
@@ -187,6 +196,9 @@ struct Waiting {
 pub const ASKS_PER_MATCH: u32 = 3;
 
 /// `for` 的等待、每局次数、冷却、每局叫她几次的记账。一局结束（或游戏退出）时这个游戏的次数清零。
+///
+/// ADR 075 第 3 期 `on.when` 的边沿状态（每条一个 `{ was_true, true_since }`，命名空间清空 / 换局时复位）以后也记在这里，
+/// 和 `for` 的等待同一处；这一期没有。
 #[derive(Debug, Default)]
 pub struct Triggers {
     waiting: Vec<Waiting>,
@@ -287,5 +299,75 @@ impl Triggers {
     }
 }
 
+/// 保存时给触发看的两样。以前是事件目录 [`EventCatalog`] 自己的方法；ADR 067 第 1 期随触发搬来（地基的事件目录不认得触发的
+/// 样子），写法不变：`events.notes(&on)`、`events.data_fields(&on)`，先 `use kotone_script::triggers::TriggerNotes`。
+pub trait TriggerNotes {
+    /// 触发里那几种事的 `data` 字段（camelCase，去重，按出现的先后）：自动化里和它们同名的参数会自动填上
+    /// （[`crate::library::event_args`]）。
+    fn data_fields<'a>(&'a self, trigger: &'a EventTrigger) -> Vec<&'a str>;
+
+    /// 保存时的提醒（原则 21）：触发里的事现在不会发生时（插件关着、它要的数据开关关着），说清为什么、怎么办。
+    /// 触发关着、或者事都会发生时为空。保存照常成功，运行时只是收不到。
+    fn notes(&self, trigger: &EventTrigger) -> Vec<String>;
+}
+
+impl TriggerNotes for EventCatalog {
+    fn data_fields<'a>(&'a self, trigger: &'a EventTrigger) -> Vec<&'a str> {
+        let mut out: Vec<&str> = Vec::new();
+        for pattern in &trigger.event {
+            for entry in self.matching(pattern) {
+                for field in entry.spec.data.keys() {
+                    if !out.contains(&field.as_str()) {
+                        out.push(field);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn notes(&self, trigger: &EventTrigger) -> Vec<String> {
+        if !trigger.enabled {
+            return Vec::new();
+        }
+        // 原因 → 不会发生的那几种（按出现的顺序）
+        let mut off: Vec<(&str, Vec<&str>)> = Vec::new();
+        let mut some_on = false;
+        for pattern in &trigger.event {
+            let hits: Vec<&CatalogEntry> = self.matching(pattern).collect();
+            if hits.iter().any(|e| e.off.is_none()) {
+                some_on = true;
+                continue;
+            }
+            let Some(reason) = hits.first().and_then(|e| e.off.as_deref()) else {
+                continue; // 不认得的写法：保存校验会报
+            };
+            let what = match hits.as_slice() {
+                [one] if !pattern.ends_with(".*") => one.spec.label.as_str(),
+                _ => pattern.as_str(),
+            };
+            match off.iter_mut().find(|(r, _)| *r == reason) {
+                Some((_, list)) => list.push(what),
+                None => off.push((reason, vec![what])),
+            }
+        }
+        off.into_iter()
+            .map(|(reason, list)| {
+                if some_on {
+                    format!(
+                        "{reason}，其中“{}”不会发生；到「插件」里打开以后照常触发",
+                        list.join("”“")
+                    )
+                } else {
+                    format!("{reason}，这个触发不会发生；到「插件」里打开以后照常触发")
+                }
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod games_tests;

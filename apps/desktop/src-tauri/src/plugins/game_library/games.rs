@@ -7,7 +7,7 @@
 //!   同步做完（ADR 057“风险·顺序”：触发的自动化看到的已经是切好的配置；ADR 069 再改）。
 //! - 第三方插件的事（ADR 065 第 5 期起走插件桥的新宿主，`plugins::host`）由宿主发到总线上；不进最近几件事
 //!   （她看的 `game.state`）。
-//! - 纯逻辑（状态机）在 `kotone_core::games`，事件触发在 `kotone_core::automation::triggers`，这里只管读进程和发。
+//! - 纯逻辑（状态机）在 `kotone_core::games`，事件触发在 `kotone_script::triggers`，这里只管读进程和发。
 
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
@@ -297,9 +297,9 @@ pub fn game_state(app: AppHandle) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kotone_core::automation::triggers::{Armed, EventTrigger, Triggers};
     use kotone_core::bus::{Bus, Filter};
     use kotone_core::settings::Settings;
+    use kotone_script::triggers::{Armed, EventTrigger, Triggers};
 
     /// 插件重构第 7 步：事件目录 = 本体的 `game.*` + 内置插件 `[[events]]` 登记的；两个插件不登记同一种事；
     /// 插件关着时它的事还认得，`game.state` 里不列、只说为什么。
@@ -626,10 +626,10 @@ mod tests {
     /// （本体的代码里不写插件登记的事件名）。
     #[test]
     fn recorded_cs2_frames_fire_the_same_automations_through_the_bus() {
-        use kotone_core::automation::triggers::{validate_trigger, Fire};
         use kotone_plugin_cs2::engine::{
             Action, Engine, EV_BOMB_PLANTED, EV_MATCH_ENDED, EV_MY_DEATH, GAME,
         };
+        use kotone_script::triggers::{validate_trigger, Fire};
 
         let catalog = std::sync::Arc::new(event_catalog(&Settings::default()));
         let trigger = |value: Value| -> EventTrigger {

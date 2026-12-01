@@ -339,7 +339,7 @@ pub fn record(record: UsageRecord) {
 }
 
 fn now() -> u64 {
-    crate::reminders::now_ms()
+    crate::clock::now_ms()
 }
 
 // ---------- 费用归属（哪段对话、哪一轮） ----------

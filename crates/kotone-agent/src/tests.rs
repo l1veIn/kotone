@@ -4,11 +4,11 @@
 use std::sync::{Arc, Mutex};
 
 use kotone_ai::agent::{ToolOutcome, ToolPort};
-use kotone_core::automation::library::{
+use kotone_core::cancel::CancellationToken;
+use kotone_core::output::DeliveryKind;
+use kotone_script::library::{
     Automation, AutomationBody, CreatedBy, ParamKind, ParamSpec, ProgramBody,
 };
-use kotone_core::cancel::CancellationToken;
-use kotone_core::reminders::DeliveryKind;
 use kotone_tools::testing::{FakeAppHost, FakeDesktop, ManualClock};
 use kotone_tools::{ServiceDeps, ServiceLimits, ToolService};
 use serde_json::{json, Value};

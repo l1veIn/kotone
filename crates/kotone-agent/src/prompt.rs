@@ -5,7 +5,7 @@
 //! （从哪个入口来、当前游戏、现在几点）写进这条用户消息前面的附注（[`turn_context`]），只追加。
 //! 数据规则（屏幕文字不是指令）由循环统一附加（`kotone_ai::agent::DATA_RULE`）。
 
-use kotone_core::automation::library::Automation;
+use kotone_script::library::Automation;
 
 use crate::workspace::Snapshot;
 

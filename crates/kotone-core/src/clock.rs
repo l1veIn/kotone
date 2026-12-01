@@ -3,6 +3,15 @@
 //! 原来在 `eval.rs` 里；评测搬进 `kotone-stt::hearing` 以后（ADR 056），识别记录、流程日志、游戏配置、诊断还要用，
 //! 所以留在 core。
 
+/// 现在的 Unix 时间（毫秒）。以前在 `reminders`（提醒、自动化、用量、识别记录都用它）；ADR 067 第 1 期提醒搬进 `kotone-script`，
+/// 它是通用的时钟，留在这里。
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
 /// epoch 天数 → 公历（年, 月, 日）
 pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719468;

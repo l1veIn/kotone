@@ -23,3 +23,8 @@ sha2 = "0.10"
 [dev-dependencies]
 # OP.GG 的单测：本地的 Streamable HTTP 测试服务器
 kotone-mcp = { workspace = true, features = ["test-support"] }
+
+[features]
+# 测试用的局内数据（`client::live::tests`）给外壳的测试用：英雄联盟的事按自动化的触发对得上的那几条测试在外壳
+# （`apps/desktop/src-tauri/tests/lol_automations.rs`，插件不依赖自动化的 crate，ADR 067 第 1 期审查后）
+test-support = []

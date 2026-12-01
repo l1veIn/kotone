@@ -6,8 +6,8 @@
 //! 声音（语音引擎、声音、音量、语速）不在这里：用当前会话的角色的声音（锚点“当前会话”），引擎和音量语速照旧在
 //! `assistant.*`。
 
+use crate::output::DeliveryKind;
 use crate::overlay::OverlayConfig;
-use crate::reminders::DeliveryKind;
 
 /// `output.*`。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

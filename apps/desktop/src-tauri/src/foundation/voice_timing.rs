@@ -32,7 +32,7 @@ pub struct Timing {
 static CURRENT: Mutex<Option<Timing>> = Mutex::new(None);
 
 fn now() -> u64 {
-    kotone_core::reminders::now_ms()
+    kotone_core::clock::now_ms()
 }
 
 /// 助手会话静音判停（编排器进入“识别中”）：开始记新的一轮。

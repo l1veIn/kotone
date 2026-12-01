@@ -21,8 +21,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::hearing::audio::{AudioBackend, AudioHandle};
 use crate::hearing::interaction::{EndTrigger, InteractionPolicy};
 use crate::hearing::stt::{EngineRegistry, SessionConfig, SttEvent, SttSession};
-use kotone_core::assistant::{AssistantHandler, AssistantRequest};
-use kotone_core::automation::AutomationScheduler;
+use kotone_core::assistant::{AssistantHandler, AssistantRequest, ReminderScheduler};
 use kotone_core::postprocess::ProcessingCancelToken;
 use kotone_core::profile::{self, GameProfile};
 use kotone_core::settings::Settings;
@@ -118,7 +117,7 @@ pub struct Orchestrator {
     /// 开始会话时在 op 临界区里问它：卸下的第一步就让它变假，排着队的开始不能再入场。
     ready_probe: RwLock<Option<crate::hearing::ReadyProbe>>,
     engines: Arc<EngineRegistry>,
-    assistant: Option<(Arc<dyn AssistantHandler>, Arc<AutomationScheduler>)>,
+    assistant: Option<(Arc<dyn AssistantHandler>, Arc<dyn ReminderScheduler>)>,
     audio: Arc<dyn AudioBackend>,
     before_capture: Option<Arc<dyn Fn() -> Result<(), String> + Send + Sync>>,
     after_capture: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -189,7 +188,7 @@ impl Orchestrator {
     pub fn with_assistant(
         mut self,
         handler: Arc<dyn AssistantHandler>,
-        reminders: Arc<AutomationScheduler>,
+        reminders: Arc<dyn ReminderScheduler>,
     ) -> Self {
         self.assistant = Some((handler, reminders));
         self

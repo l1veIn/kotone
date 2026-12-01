@@ -3,20 +3,27 @@ name = "kotone-script"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.77.2"
-description = "Kotone companion scripts: LLM-written Luau run in a sandbox with whitelisted key, timer, screen and speech functions"
+description = "Kotone automation: the Luau sandbox, the automation library, run scheduling and event triggers"
 
-# 依赖纪律：只定义脚本运行时与宿主端口；按键注入、截图、OCR、播报由桌面端实现端口注入。
+# 自动化这一块的 crate（锚点文件夹表：自动化只有 kotone-script；ADR 067 第 1 期把自动化库、调度、执行记录、触发从 kotone-core 搬进来）。
+# 依赖纪律：只依赖地基（kotone-core），不依赖 Tauri、伙伴、插件；按键注入、截图、OCR、播报由桌面端实现端口注入。
+# kotone-core 不能反过来依赖这里（会成环）：地基要用的端口（旧助手的提醒 `ReminderScheduler`）定义在 kotone-core，这里实现。
 [dependencies]
-# 地基·电脑操作的类型和上限（区域、像素、识别结果、按键鼠标动作、几个字 / 几下 / 几格，ADR 060）：Lua 函数是它们的简写
+# 地基·电脑操作的类型和上限（区域、像素、识别结果、按键鼠标动作、几个字 / 几下 / 几格，ADR 060）：Lua 函数是它们的简写；
+# 总线、事件目录、调用方、权限、输出参数也在地基
 kotone-core.workspace = true
 mlua = { version = "0.10", features = ["luau", "vendored", "send"] }
+serde.workspace = true
 serde_json.workspace = true
-
+# 自动化定时（类似 crontab，`schedule::cron`）的本地时间计算；版本已在工作区锁文件里
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# 调度器到点唤醒（`AutomationScheduler::start`）
+tokio.workspace = true
 
 [dev-dependencies]
-# 测试内置自动化（本体的定义在 kotone-core 的自动化库里，内置插件的在各自 plugin.toml 的 [[automations]]，
-# 用插件契约的清单解析读）真的能跑：只在测试里用。kotone-core 已经是正式依赖。
+# 测试内置自动化（本体的定义在这里的自动化库里，内置插件的在各自 plugin.toml 的 [[automations]]，
+# 用插件契约的清单解析读，契约把每条读成不透明的值，这里转成 `BuiltinAutomation`）真的能跑：只在测试里用。
 kotone-plugin-api.workspace = true
 # “听一句”（ADR 056 第 4 期）的验收：热键触发的程序 listen("release") 经真的地基·听（假麦克风 + mock-stream 引擎）拿到原话。
 kotone-stt.workspace = true
-tokio.workspace = true
+tempfile.workspace = true

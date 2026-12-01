@@ -13,6 +13,9 @@ kotone-core.workspace = true
 kotone-ai.workspace = true
 kotone-tools.workspace = true
 kotone-exec.workspace = true
+# 自动化这一块（ADR 067 第 1 期从 kotone-core 搬进 kotone-script）：她看、写已保存的自动化（`saved.<id>` 工具、提示词里的清单、
+# 程序里会调哪些工具）用自动化库的类型
+kotone-script.workspace = true
 # 插件契约（ADR 038）：开着的插件给她的工具和话（`Offer`），由桌面端按开关算好交进来；
 # 本体的工具也用同一种 `ToolSpec` 登记（body.rs，ADR 039 D2）
 kotone-plugin-api.workspace = true

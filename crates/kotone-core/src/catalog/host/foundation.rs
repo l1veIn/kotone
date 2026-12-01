@@ -63,7 +63,7 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
                 output: open("{window, ocr{model, backend, dataEgress, region, lines[]}, chatTracking[], profile, warnings, timing}"),
                 // 屏幕上的字、游戏聊天是别人写的
                 untrusted: true,
-                // ADR 061：读游戏聊天的影响是只读（自动化也能用，程序拿到的是不透明的句柄，见 `automation::ChatMessage`）
+                // ADR 061：读游戏聊天的影响是只读（自动化也能用，程序拿到的是不透明的句柄，见 `kotone_script::runs::ChatMessage`）
                 effect: Some(Effect::Read),
                 order: 48,
                 ..Def::default()

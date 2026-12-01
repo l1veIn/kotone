@@ -633,6 +633,8 @@ fn only_one_place_parses_actions_and_one_place_sends_keys_and_mouse() {
         format!("fn {}(", "parse_action"),
     ];
     let script = format!("{}_script", "kotone");
+    // ADR 067 第 1 期审查：经外壳自动化这一块转出脚本 crate 的模块（automation 下转出的 script 模块）也算地基碰了它（收紧，不许绕）
+    let script_reexport = format!("{}::script", "automation");
     let mut script_in_foundation = std::collections::BTreeSet::new();
     let mut send_sites = std::collections::BTreeSet::new();
     let mut parse_sites = std::collections::BTreeSet::new();
@@ -671,7 +673,9 @@ fn only_one_place_parses_actions_and_one_place_sends_keys_and_mouse() {
             if sends.iter().any(|s| text.contains(s.as_str())) {
                 send_sites.insert(rel.clone());
             }
-            if rel.starts_with("apps/desktop/src-tauri/src/foundation/") && text.contains(&script) {
+            if rel.starts_with("apps/desktop/src-tauri/src/foundation/")
+                && (text.contains(&script) || text.contains(&script_reexport))
+            {
                 script_in_foundation.insert(rel.clone());
             }
             if parses.iter().any(|s| text.contains(s.as_str())) {

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use kotone_ai::agent::{Attachment, ToolDef, ToolOutcome, ToolPort};
 use kotone_core::cancel::CancellationToken;
-use kotone_core::reminders::DeliveryKind;
+use kotone_core::output::DeliveryKind;
 use kotone_tools::protocol::ToolCallRequest;
 use kotone_tools::ToolService;
 use serde_json::{json, Value};

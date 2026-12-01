@@ -1,4 +1,6 @@
 use super::*;
+use crate::runs::*;
+use kotone_core::bus::Event;
 
 /// 测试里谁发起的（照旧执行记录 `sessionId` 的认法，[`Caller::from_legacy_session`]）。
 fn by(session: &str) -> Caller {
@@ -885,7 +887,7 @@ fn programs_only_see_the_status_of_untrusted_tool_results() {
 /// 连等待中的一起取消，和按键程序一样；只调别的工具的不算。
 #[test]
 fn a_program_that_only_calls_game_act_is_bound_and_stopped_like_a_key_program() {
-    use crate::automation::library::ProgramUses;
+    use crate::library::ProgramUses;
     let source = "tool('game.act', { observationId = 'look-1', actions = { { action = 'key', text = 'q' } } })";
     assert!(ProgramUses::of(source).window);
     assert!(!ProgramUses::of("tool('game.state')").window);
@@ -943,7 +945,7 @@ fn the_chat_messages_are_taken_from_a_game_chat_read_result() {
 /// 查前台是不是游戏、受“停下”），和 `game.act` 一样；注释、字符串里的不算。
 #[test]
 fn a_program_that_reads_the_game_chat_is_bound_to_the_game_window() {
-    use crate::automation::library::ProgramUses;
+    use crate::library::ProgramUses;
     assert!(
         ProgramUses::of("local r = tool('game_chat.read') if r:has('gg') then log('x') end").window
     );

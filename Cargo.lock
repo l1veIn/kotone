@@ -2652,6 +2652,7 @@ dependencies = [
  "kotone-exec",
  "kotone-plugin-api",
  "kotone-plugin-game-voice",
+ "kotone-script",
  "kotone-tools",
  "serde",
  "serde_json",
@@ -2938,11 +2939,14 @@ dependencies = [
 name = "kotone-script"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "kotone-core",
  "kotone-plugin-api",
  "kotone-stt",
  "mlua",
+ "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 
@@ -2957,6 +2961,7 @@ dependencies = [
  "flate2",
  "hmac",
  "kotone-core",
+ "kotone-script",
  "pinyin",
  "reqwest 0.12.28",
  "serde",

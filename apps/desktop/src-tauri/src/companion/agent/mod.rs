@@ -64,10 +64,10 @@ use kotone_ai::agent::{
     now_ms, run_turn, AgentEvent, AgentLimits, Attachment, Inbox, Message, StopReason, ToolOutcome,
     ToolStatus, Turn,
 };
-use kotone_core::automation::{Run, RunStatus};
 use kotone_core::cancel::CancellationToken;
 use kotone_core::log;
-use kotone_core::reminders::DeliveryKind;
+use kotone_core::output::DeliveryKind;
+use kotone_script::runs::{Run, RunStatus};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::oneshot;

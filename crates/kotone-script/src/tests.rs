@@ -756,10 +756,11 @@ fn bad_arguments_and_stop_are_reported_truthfully() {
     assert!(check_syntax("every(1000, function(").is_err());
 }
 
-// ---------- 内置的常用按键程序（kotone-core 自动化库，ADR 013） ----------
+// ---------- 内置的常用按键程序（自动化库 `crate::library`，ADR 013） ----------
 
 /// 内置插件在清单 `[[automations]]` 里声明的内置自动化（`plugins/*/plugin.toml`，用插件契约的清单解析读）。
-fn plugin_builtins() -> Vec<kotone_plugin_api::BuiltinAutomation> {
+/// 插件契约把每条读成不透明的值（ADR 067 第 1 期审查后：契约不依赖自动化的 crate），和外壳装的时候一样转成 `BuiltinAutomation`。
+fn plugin_builtins() -> Vec<crate::library::BuiltinAutomation> {
     let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
     let mut out = Vec::new();
     for entry in std::fs::read_dir(plugins).unwrap() {
@@ -768,7 +769,9 @@ fn plugin_builtins() -> Vec<kotone_plugin_api::BuiltinAutomation> {
             let text = std::fs::read_to_string(&file).unwrap();
             let manifest = kotone_plugin_api::Manifest::parse(&text)
                 .unwrap_or_else(|e| panic!("{}：{e}", file.display()));
-            out.extend(manifest.automations);
+            out.extend(manifest.automations.into_iter().map(|a| {
+                serde_json::from_value(a).unwrap_or_else(|e| panic!("{}：{e}", file.display()))
+            }));
         }
     }
     out
@@ -779,7 +782,7 @@ fn builtin(
     id: &str,
     given: &serde_json::Map<String, serde_json::Value>,
 ) -> (String, serde_json::Map<String, serde_json::Value>) {
-    use kotone_core::automation::library::{validate_args, AutomationLibrary};
+    use crate::library::{validate_args, AutomationLibrary};
     let (params, source) = match AutomationLibrary::builtin_programs_preview()
         .into_iter()
         .find(|a| a.id == id)
@@ -813,7 +816,7 @@ fn go_builtin(id: &str, host: &Arc<Fake>, overrides: serde_json::Value) -> RunRe
 
 #[test]
 fn every_builtin_program_compiles() {
-    for a in kotone_core::automation::library::AutomationLibrary::builtin_programs_preview() {
+    for a in crate::library::AutomationLibrary::builtin_programs_preview() {
         check_syntax(a.action.source()).unwrap_or_else(|e| panic!("{}: {e}", a.id));
     }
     let from_plugins = plugin_builtins();
@@ -1062,7 +1065,7 @@ fn draw_and_clear_hand_the_shapes_to_the_host() {
 /// 白名单里每个函数都被 core 的两张表归了类（用不用游戏窗口），表里也没有多出来的名字。
 #[test]
 fn every_whitelisted_function_is_classified_by_core() {
-    use kotone_core::automation::library::{PLAIN_FUNCTIONS, WINDOW_FUNCTIONS};
+    use crate::library::{PLAIN_FUNCTIONS, WINDOW_FUNCTIONS};
     let installed = whitelist();
     assert!(installed.len() > 20, "{installed:?}");
     for name in &installed {
@@ -1187,7 +1190,7 @@ fn say_danmaku_line_and_ask_check_their_text() {
 /// 定义了旧名字的不改，照旧调玩家自己的。
 #[test]
 fn rewritten_old_programs_run() {
-    use kotone_core::upgrade::program_source;
+    use crate::upgrade::program_source;
     for (old, cards, danmakus) in [
         ("push('买眼') toast('小龙')", 1, 1),
         (
@@ -1361,10 +1364,10 @@ fn a_host_error_after_cancel_is_a_cancel() {
     assert!(matches!(report.outcome, Outcome::Error(ref m) if m.contains("missing")));
 }
 
-/// 新建时选的模板（kotone-core）：能编译，只填缺省值就能跑。
+/// 新建时选的模板（自动化库）：能编译，只填缺省值就能跑。
 #[test]
 fn every_template_compiles_and_runs_with_its_defaults() {
-    use kotone_core::automation::library::{templates, validate_args};
+    use crate::library::{templates, validate_args};
     for t in templates() {
         check_syntax(&t.source).unwrap_or_else(|e| panic!("{}: {e}", t.id));
         let args = validate_args(&t.params, &serde_json::Map::new())
@@ -1446,10 +1449,10 @@ fn builtin_game_end_cheer_asks_only_for_special_games() {
     }
 }
 
-/// 旧写法转出来的程序（kotone-core）真的说出和以前一样的话；“让她做”的引号、反斜杠、换行原样交给她。
+/// 旧写法转出来的程序（自动化库）真的说出和以前一样的话；“让她做”的引号、反斜杠、换行原样交给她。
 #[test]
 fn converted_old_actions_say_the_same_words() {
-    use kotone_core::automation::library::{validate_args, AutomationDraft};
+    use crate::library::{validate_args, AutomationDraft};
     let convert = |value: serde_json::Value| {
         let draft: AutomationDraft = serde_json::from_value(value).unwrap();
         let args = validate_args(&draft.params, &serde_json::Map::new()).unwrap();
@@ -1752,7 +1755,7 @@ fn stopping_while_waiting_for_a_tool_is_a_cancel() {
 /// 工具名的格式 core（保存时扫描）和引擎（运行时）是同一条规矩：存得下的，运行时也认。
 #[test]
 fn the_core_scanner_and_the_engine_agree_on_tool_names() {
-    use kotone_core::automation::library::{is_tool_name as core_name, tools_called};
+    use crate::library::{is_tool_name as core_name, tools_called};
     let long = "a".repeat(MAX_TOOL_NAME_CHARS);
     let longer = "a".repeat(MAX_TOOL_NAME_CHARS + 1);
     for name in [
@@ -1781,7 +1784,7 @@ fn the_core_scanner_and_the_engine_agree_on_tool_names() {
 /// ADR 046 的验收程序“队友都倒了放首歌”：放成了不出声；没登录弹一句；没成记日志。不用游戏窗口、不会叫她。
 #[test]
 fn the_acceptance_program_plays_a_song_or_says_why_not() {
-    use kotone_core::automation::library::{tools_called, ProgramUses};
+    use crate::library::{tools_called, ProgramUses};
     use serde_json::json;
     let source = "local r = tool(\"music\", { action = \"play\", query = args.song })\nif not r then\n  log(\"没放成\")\nelseif r.status == \"need_login\" then\n  danmaku(\"网易云音乐还没登录，没放成\")\nend";
     assert_eq!(tools_called(source).unwrap(), ["music"]);

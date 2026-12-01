@@ -5,16 +5,22 @@
 //! 动作只有程序（ADR 045 D1）：说一句、弹幕、推送、交给她都是程序里的函数。旧写法（“播报”“让她做”）
 //! 由私有类型读进来、转成等价的程序（[`AutomationLibrary::open`] 转完存盘；工具 `automation.save`
 //! 收到的旧写法在解析 [`AutomationDraft`] 时就转好）。
+//!
+//! ADR 067 第 1 期从 `kotone-core` 搬来（`all_builtin`、`ensure_builtin`、`BuiltinAutomation` 原样跟着，第 5 期删）。
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
 
 use serde_json::{Map, Value};
 
-use super::{now_ms, reminder_source, write_atomic, SpeakAction, MAX_NAME_CHARS, MAX_SOURCE_CHARS};
-use crate::automation::triggers::{validate_trigger, EventTrigger};
-use crate::bus::Event;
-use crate::catalog::EventCatalog;
-use crate::reminders::{validate_content, DeliveryKind};
+use kotone_core::assistant::validate_content;
+use kotone_core::bus::Event;
+use kotone_core::catalog::EventCatalog;
+use kotone_core::clock::now_ms;
+use kotone_core::output::DeliveryKind;
+
+use crate::runs::{reminder_source, SpeakAction};
+use crate::schedule::{write_atomic, MAX_NAME_CHARS, MAX_SOURCE_CHARS};
+use crate::triggers::{validate_trigger, EventTrigger, TriggerNotes};
 
 pub const MAX_AUTOMATIONS: usize = 200;
 pub const MAX_PARAMS: usize = 16;
@@ -256,8 +262,8 @@ pub enum CreatedBy {
 
 impl CreatedBy {
     /// 在调用方里算谁写的（ADR 057）：外部 Agent 还分不出是哪一个，记成工具服务。
-    pub fn author(self) -> crate::catalog::Author {
-        use crate::catalog::{Author, TOOL_SERVICE};
+    pub fn author(self) -> kotone_core::catalog::Author {
+        use kotone_core::catalog::{Author, TOOL_SERVICE};
         match self {
             Self::User => Author::Player,
             Self::Companion => Author::Companion,
@@ -272,7 +278,7 @@ impl CreatedBy {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Schedule {
-    /// 五段 `分 时 日 月 周`，或 `@daily` 等（见 [`super::cron`]）。
+    /// 五段 `分 时 日 月 周`，或 `@daily` 等（见 [`crate::schedule::cron`]）。
     pub cron: String,
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
@@ -316,7 +322,7 @@ pub struct Automation {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub confirmed: BTreeMap<String, Vec<String>>,
     /// 升级时按对照表改写过程序里的旧函数名（ADR 061 第 2 期：`toast` → `danmaku`、`push` → `line`）就记下是哪个版本改的
-    /// （[`crate::upgrade::RENAMED_IN`]），给 ADR 072 的“0.2.0 变了什么”那一页标“已按新名字改写”。程序一改（玩家或她再存
+    /// （[`kotone_core::upgrade::RENAMED_IN`]），给 ADR 072 的“0.2.0 变了什么”那一页标“已按新名字改写”。程序一改（玩家或她再存
     /// 一次，程序就是新写的了）就清掉。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renamed_in: Option<String>,
@@ -378,7 +384,7 @@ impl StoredAutomation {
                 self.confirmed
             },
             renamed_in: if renamed {
-                Some(crate::upgrade::RENAMED_IN.to_string())
+                Some(kotone_core::upgrade::RENAMED_IN.to_string())
             } else {
                 self.renamed_in
             },
@@ -623,7 +629,7 @@ pub(crate) fn snake(name: &str) -> String {
 }
 
 /// 游戏事件触发时的入参（ADR 036 D6，事件是函数的输入）：和事件 `data` 字段同名的参数自动填上
-/// （camelCase 字段对 snake_case 参数）。[`super::ProgramAction::check_ask`] 按同一个规矩认“从事件填进来的值”。
+/// （camelCase 字段对 snake_case 参数）。[`crate::runs::ProgramAction::check_ask`] 按同一个规矩认“从事件填进来的值”。
 pub fn event_args(params: &[ParamSpec], event: &Event) -> Map<String, Value> {
     params
         .iter()
@@ -661,7 +667,7 @@ pub const WINDOW_FUNCTIONS: &[&str] = &[
 ];
 
 /// 不用游戏窗口的函数：时钟、等待、说话、弹幕、卡片 / 一行字、交给她、问玩家、调工具、日志（ADR 061：输出的名字和能力目录
-/// 一样，`crate::catalog::output`）。脚本引擎的测试保证白名单里每个函数都在
+/// 一样，`kotone_core::catalog::output`）。脚本引擎的测试保证白名单里每个函数都在
 /// 这两张表之一里。`tool` 本身不算用到游戏窗口（ADR 046 D1）：往游戏里打字、按键的工具程序里调不了（D2）——只有
 /// `tool("game.act")` 例外（ADR 060 第 3 期），写了它的程序按用到游戏窗口算（[`ProgramUses::of`]）；读游戏聊天
 /// `tool("game_chat.read")` 截的是前台窗口，也按用到游戏窗口算（ADR 061 第 4 期审查后）。
@@ -722,7 +728,8 @@ impl ProgramUses {
         // “停下”连等待中的一起取消）
         uses.window |= tools_called(source).is_ok_and(|tools| {
             tools.iter().any(|t| {
-                t == crate::permissions::GAME_ACT || t == crate::catalog::output::GAME_CHAT_READ
+                t == kotone_core::permissions::GAME_ACT
+                    || t == kotone_core::catalog::output::GAME_CHAT_READ
             })
         });
         uses
@@ -732,7 +739,7 @@ impl ProgramUses {
 // ---------- 程序里调哪些工具（ADR 046 D1） ----------
 
 /// 工具名的格式：字母开头，只有字母、数字、`_`、`-`、`.`，最多 64 个字符，不以 `.` 结尾、没有连着的 `..`
-/// （没有点的 `music`、第三方的大写和连字符都认）。和脚本引擎的 `kotone_script::is_tool_name` 同一条规矩
+/// （没有点的 `music`、第三方的大写和连字符都认）。和脚本引擎的 [`crate::is_tool_name`] 同一条规矩
 /// （那边的测试对着查）。
 pub fn is_tool_name(name: &str) -> bool {
     name.len() <= 64
@@ -1338,7 +1345,7 @@ pub fn templates() -> Vec<Template> {
                 game: Some("zzz".into()),
                 matches: Map::new(),
                 for_seconds: 0,
-                mode: crate::automation::triggers::RunMode::Single,
+                mode: crate::triggers::RunMode::Single,
                 once_per_match: false,
                 cooldown_seconds: 0,
                 enabled: true,
@@ -1435,7 +1442,7 @@ impl AutomationDraft {
         validate_params(&mut self.params)?;
         if let Some(schedule) = &mut self.schedule {
             schedule.cron = schedule.cron.trim().to_string();
-            super::cron::Cron::parse(&schedule.cron)?;
+            crate::schedule::cron::Cron::parse(&schedule.cron)?;
             validate_args(&self.params, &schedule.args)?;
         }
         if let Some(on) = &self.on {
@@ -1461,10 +1468,9 @@ impl AutomationDraft {
 /// [`AutomationLibrary::adopt_upgraded`] 的结果：（收了的 id，跳过的 (id, 原因)）。
 pub type Adopted = (Vec<String>, Vec<(String, String)>);
 
-/// 自动化自己的工具（运行、改、停自动化，`saved.<id>` 也是运行自动化）：程序里不能调（ADR 046 D2）。
-pub fn is_automation_tool(name: &str) -> bool {
-    name.starts_with("automation.") || name.starts_with("saved.")
-}
+/// 自动化自己的工具（运行、改、停自动化，`saved.<id>` 也是运行自动化）：程序里不能调（ADR 046 D2）。名字的规矩是能力目录的，
+/// 留在地基（[`kotone_core::catalog::capability::program_refusal`] 也用它）。
+pub use kotone_core::catalog::capability::is_automation_tool;
 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1961,7 +1967,7 @@ impl AutomationLibrary {
         };
         if upgraded {
             if let Err(e) = library.persist(&library.state.lock().unwrap()) {
-                crate::log::log(&format!("automation library: upgraded but not saved: {e}"));
+                kotone_core::log::log(&format!("automation library: upgraded but not saved: {e}"));
             }
         }
         Ok(library)
@@ -2066,7 +2072,7 @@ impl AutomationLibrary {
             }
             match spec.install(events, now) {
                 Ok(automation) => missing.push(automation),
-                Err(e) => crate::log::log(&format!(
+                Err(e) => kotone_core::log::log(&format!(
                     "automation: builtin {} from a plugin not installed: {e}",
                     spec.id
                 )),
@@ -2867,8 +2873,8 @@ end
         .unwrap();
         let mut catalog = EventCatalog::generic();
         catalog
-            .add(crate::catalog::CatalogEntry {
-                spec: crate::catalog::EventSpec {
+            .add(kotone_core::catalog::CatalogEntry {
+                spec: kotone_core::catalog::EventSpec {
                     kind: "demo.finished".into(),
                     label: "跑完了".into(),
                     data: [("rank".to_string(), String::new())].into_iter().collect(),
@@ -2881,7 +2887,7 @@ end
                 games: vec!["demo".into()],
                 // 插件关着：照样装（事不来就不触发）
                 off: Some("示例插件关着".into()),
-                version: crate::catalog::FIRST_VERSION,
+                version: kotone_core::catalog::FIRST_VERSION,
                 external: true,
                 triggers: true,
             })
@@ -3085,8 +3091,8 @@ end"
             ("run_failed", "一条龙出错了"),
         ] {
             events
-                .add(crate::catalog::CatalogEntry {
-                    spec: crate::catalog::EventSpec {
+                .add(kotone_core::catalog::CatalogEntry {
+                    spec: kotone_core::catalog::EventSpec {
                         kind: format!("{ONEDRAGON_PRESET}.{name}"),
                         label: label.into(),
                         data: [("to".to_string(), "现在的状态".to_string())].into(),
@@ -3098,7 +3104,7 @@ end"
                     plugin: Some((ONEDRAGON_PRESET.into(), ONEDRAGON_PRESET.into())),
                     games: vec!["zzz".into()],
                     off: None,
-                    version: crate::catalog::FIRST_VERSION,
+                    version: kotone_core::catalog::FIRST_VERSION,
                     external: true,
                     triggers: true,
                 })
@@ -3123,7 +3129,7 @@ end"
                 assert!(on.enabled, "选了模板就是要它：触发开着");
                 let event = Event::new(
                     on.event[1].clone(),
-                    crate::catalog::Caller::plugin(ONEDRAGON_PRESET),
+                    kotone_core::catalog::Caller::plugin(ONEDRAGON_PRESET),
                 )
                 .in_game("zzz")
                 .with_data(
@@ -3134,7 +3140,7 @@ end"
                     .into_iter()
                     .collect(),
                 );
-                assert!(crate::automation::triggers::trigger_matches(on, &event));
+                assert!(crate::triggers::trigger_matches(on, &event));
                 let args = event_args(&draft.params, &event);
                 assert_eq!(args["to"], "failed", "事件的 to 填进参数");
                 validate_args(&draft.params, &args).unwrap();
@@ -3412,8 +3418,8 @@ end"
     fn death_catalog() -> EventCatalog {
         let mut catalog = EventCatalog::generic();
         catalog
-            .add(crate::catalog::CatalogEntry {
-                spec: crate::catalog::EventSpec {
+            .add(kotone_core::catalog::CatalogEntry {
+                spec: kotone_core::catalog::EventSpec {
                     kind: "demo.death".into(),
                     label: "有英雄阵亡".into(),
                     data: ["team", "champion", "alliesAlive", "meAlive"]
@@ -3428,7 +3434,7 @@ end"
                 plugin: Some(("demo".into(), "示例".into())),
                 games: vec!["demo".into()],
                 off: None,
-                version: crate::catalog::FIRST_VERSION,
+                version: kotone_core::catalog::FIRST_VERSION,
                 external: true,
                 triggers: true,
             })
@@ -3547,3 +3553,6 @@ end"
         assert!(trigger_hints(&off, &catalog).is_empty());
     }
 }
+
+#[cfg(test)]
+mod output_tests;

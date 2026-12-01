@@ -99,7 +99,7 @@ pub(super) fn is_player_message(message: &Message) -> bool {
 pub(super) fn offered_automations(
     app: &AppHandle,
     hidden: &[String],
-) -> Vec<kotone_core::automation::library::Automation> {
+) -> Vec<kotone_script::library::Automation> {
     crate::automation::saved_list(app)
         .into_iter()
         .filter(|a| !hidden.contains(&a.id))
@@ -117,7 +117,7 @@ pub(crate) fn her_catalog(
     settings: &kotone_core::settings::Settings,
     capabilities: &kotone_core::catalog::CapabilityCatalog,
     unready: &std::collections::BTreeMap<String, String>,
-    automations: &[kotone_core::automation::library::Automation],
+    automations: &[kotone_script::library::Automation],
     plugins: &[kotone_plugin_api::Offer],
 ) -> Catalog {
     let catalog = Catalog::build(capabilities, automations, plugins).not_ready(unready);

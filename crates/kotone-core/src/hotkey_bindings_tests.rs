@@ -91,7 +91,7 @@ fn an_old_config_moves_every_key_into_the_table() {
         ])
     );
     // 旧字段照旧读得到（登记、界面这一步还读它们）；“启动 / 停止本地语音识别”照旧造进表，宿主启动时升级丢掉、记一笔
-    // （ADR 063 第 2 期，`upgrade::two_kinds_of_hotkeys`），它的旧字段不再有
+    // （ADR 063 第 2 期，`kotone_script::upgrade::two_kinds_of_hotkeys`），它的旧字段不再有
     assert_eq!(settings.call_hotkey(), "Ctrl+F9");
     // 语音输入的几个键（ADR 056 第 2 期删了语音输入）不进表，留在插件设置里原样写回，给 ADR 072 升级时搬
     let saved = saved_json(&settings);

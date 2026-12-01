@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kotone_core::log;
-use kotone_core::reminders::DeliveryKind;
+use kotone_core::output::DeliveryKind;
 use kotone_core::usage::Owner;
 use kotone_tts::SpeechStream;
 use tauri::{AppHandle, Manager};
@@ -355,7 +355,7 @@ async fn until_done(reply: &Reply) {
 
 /// `Instant` → 毫秒时间戳（计时日志用）。
 fn epoch_ms(at: Instant) -> u64 {
-    kotone_core::reminders::now_ms()
+    kotone_core::clock::now_ms()
         .saturating_sub(Instant::now().saturating_duration_since(at).as_millis() as u64)
 }
 

@@ -2,7 +2,7 @@
 //!
 //! 这里只有纯数据和纯函数，谁来看进程、读接口（适配器）、谁来发（游戏中心 → [`crate::bus`]）在桌面端。
 //! 事件格式在 [`crate::bus::Event`]，事件目录在 [`crate::catalog::events`]，自动化的事件触发在
-//! [`crate::automation::triggers`]（ADR 057）。识别、启动、切换在 ADR 069 搬进游戏库插件。
+//! `kotone_script::triggers`（ADR 057；ADR 067 第 1 期搬进 `kotone-script`）。识别、启动、切换在 ADR 069 搬进游戏库插件。
 //! 照搬的做法：状态和事件分开（Overwolf GEP）。
 
 use std::collections::{BTreeMap, HashMap, VecDeque};

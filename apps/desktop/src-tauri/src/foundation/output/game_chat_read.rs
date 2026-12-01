@@ -3,7 +3,7 @@
 //! 方法这一期只有一个（`kotone_core::output::method::SCREEN`，照 `companion.read_chat` 的做法）：截前台窗口（地基的截屏，
 //! GDI 前台可见客户区；游戏配置记有聊天框区域时只识别那块）→ 选定的 OCR 模型识别、每行带截图坐标 → 写进聊天跟踪，标出这次
 //! 新出现的消息。只读，不调模型。识别出来的是别人写的字：目录里标不可信（伙伴、外部 Agent 当数据对待；自动化程序拿到的
-//! 见 `kotone_core::automation::ChatMessage`：不透明的句柄，拿不到字）。
+//! 见 `kotone-script` 的 `runs::ChatMessage`：不透明的句柄，拿不到字）。
 //!
 //! 她语音回合开口时的截图（`companion::speech_screen`）也用这里的 [`capture_frame`] / [`read_frame`]。以后（ADR 065 / 069）
 //! 各游戏插件给聊天区位置或工具（英雄联盟选人阶段走客户端接口），方法改由它们登记。

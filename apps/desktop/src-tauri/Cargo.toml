@@ -88,6 +88,9 @@ webview2-com = "0.38.2"
 tempfile.workspace = true
 # 跑通插件桥的小插件（ADR 065 第 4 期）：外壳的测试拿它走一遍 GameChat::send → 入口回调 → 插件方法。只是测试依赖，正式版不带
 hello.workspace = true
+# 英雄联盟的事按自动化的触发对得上（`tests/lol_automations.rs`，ADR 067 第 1 期审查后从插件的测试搬来：插件不依赖
+# 自动化的 crate）：要插件测试用的局内数据
+kotone-plugin-lol = { workspace = true, features = ["test-support"] }
 
 [features]
 # STT 引擎 feature 转发到 kotone-stt（§3.3）

@@ -3,12 +3,12 @@ use std::collections::HashMap;
 use serde_json::{json, Map, Value};
 
 use super::*;
-use crate::bus::Event;
-use crate::catalog::{
+use kotone_core::bus::Event;
+use kotone_core::catalog::{
     generic_events, kotone_events, Caller, CatalogEntry, EventSpec, FIRST_VERSION, GENERIC_ADAPTER,
     GENERIC_SCOPE, KOTONE_ADAPTER,
 };
-use crate::games::{Hub, Observation, Phase};
+use kotone_core::games::{Hub, Observation, Phase};
 
 fn seen(phase: Phase) -> Observation {
     Observation {
@@ -434,7 +434,7 @@ fn catalog_names_follow_the_naming_rule() {
     demo_spec("demo.boss_down", "打掉了首领", &["bossName"])
         .check("demo")
         .unwrap();
-    for p in crate::games::Phase::ALL {
+    for p in kotone_core::games::Phase::ALL {
         let text = serde_json::to_value(p).unwrap();
         assert_eq!(text, p.as_str());
     }
@@ -466,7 +466,7 @@ fn untrusted_events_carry_the_whole_data_and_a_mark() {
             1,
         )
         .unwrap();
-    let bus = crate::bus::Bus::default().checking_schema(true);
+    let bus = kotone_core::bus::Bus::default().checking_schema(true);
     let lookup = catalog.clone();
     bus.set_lookup(std::sync::Arc::new(move |kind: &str| lookup.info(kind)));
     let sent = bus.publish(event).unwrap();
@@ -494,14 +494,14 @@ fn untrusted_events_carry_the_whole_data_and_a_mark() {
         .flat_map(|g| g["events"].as_array().unwrap())
         .collect();
     let said = events.iter().find(|e| e["type"] == "demo.said").unwrap();
-    assert_eq!(said["untrusted"], crate::catalog::UNTRUSTED_NOTE);
+    assert_eq!(said["untrusted"], kotone_core::catalog::UNTRUSTED_NOTE);
     assert_eq!(said["data"]["text"], "text 的说明", "字段照常列出来");
     assert!(events
         .iter()
         .filter(|e| e["type"] != "demo.said")
         .all(|e| e.get("untrusted").is_none()));
     let started = bus
-        .publish(crate::bus::Event::new(
+        .publish(kotone_core::bus::Event::new(
             "game.started",
             Caller::plugin("game-library"),
         ))

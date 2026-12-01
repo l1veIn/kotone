@@ -13,7 +13,7 @@
 //!   写一行日志（[`KeyRuns`]）。按住期间程序被停（停下、权限被拒）：松开信号直接丢掉，不报错。
 //!   0.2.0 以前的“打开页面”热键升级成了自动化 `tool("ui.open", {page = …})`：热键触发的这一次打开页面照以前玩家自己按的
 //!   样子（窗口拿到前面，[`open_page_for_player`]，`automation::program` 里转过来）。
-//! - 调一个工具：0.2.0 以前加的、程序里调不了的（升级时留着，`kotone_core::upgrade::two_kinds_of_hotkeys`），和插件登记的
+//! - 调一个工具：0.2.0 以前加的、程序里调不了的（升级时留着，`kotone-script` 的 `upgrade::two_kinds_of_hotkeys`），和插件登记的
 //!   调工具的命令（英雄联盟的一键喊话，[`press_command`]，ADR 068 改成插件自带的自动化）：照这个工具现在的权限再判一次
 //!   （要问的按不了），和自动化程序里的 `tool()` 走同一份（`Caller::hotkey()`），成了弹幕一行工具回的结果、不出声（P2），
 //!   没成说原因；同一条上一次还没做完时再按，这次不做（不排队、不补发，ADR 032）。
@@ -33,7 +33,7 @@ use kotone_core::hotkey_bindings::Binding;
 use kotone_core::hotkey_custom::{find_row, Action, CustomState, ROW_PREFIX};
 use kotone_core::hotkey_hold::{KeyRuns, Press, ThisKey};
 use kotone_core::hotkey_table::LastRun;
-use kotone_core::reminders::DeliveryKind;
+use kotone_core::output::DeliveryKind;
 use kotone_core::settings::Settings;
 
 fn settings(app: &AppHandle) -> Settings {
@@ -70,7 +70,7 @@ fn record(id: &str, ok: bool, message: &str) {
     last_runs().lock().unwrap().insert(
         id.to_string(),
         LastRun {
-            at_ms: kotone_core::automation::now_ms(),
+            at_ms: kotone_core::clock::now_ms(),
             ok,
             message: message.to_string(),
         },
@@ -185,7 +185,7 @@ fn start_automation(
         &kotone_core::catalog::Caller::Player,
         id,
         &args,
-        kotone_core::automation::now_ms(),
+        kotone_core::clock::now_ms(),
         key,
     )?;
     let run = value.get("id").and_then(Value::as_str).map(str::to_string);

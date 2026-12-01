@@ -1866,7 +1866,7 @@ mod tests {
         // 回答方式挪到了 output.defaultDelivery（ADR 061 第 5 期）：旧位置的值迁过来
         assert_eq!(
             old.output.default_delivery,
-            vec![crate::reminders::DeliveryKind::Danmaku]
+            vec![crate::output::DeliveryKind::Danmaku]
         );
         assert!(old.lower_speaker_volume_while_listening);
         // 读取不改文件

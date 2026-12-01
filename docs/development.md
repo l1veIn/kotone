@@ -52,9 +52,9 @@ pnpm dev
 | AI 服务和凭据 | `crates/kotone-ai/src` |
 | 文本处理器 | `crates/kotone-postprocess/src` |
 | 她（工具目录、权限、提示词、角色、后台的事） | `crates/kotone-agent`；桌面端 `apps/desktop/src-tauri/src/companion/agent/`；后台的事用的命令和文件工具 `crates/kotone-exec` |
-| 自动化（Luau 沙盒、已保存的自动化、调度） | 沙盒 `crates/kotone-script`；库和调度 `crates/kotone-core/src/automation.rs`、`automation/`；桌面端 `apps/desktop/src-tauri/src/automation/` |
+| 自动化（Luau 沙盒、已保存的自动化、调度） | 都在 `crates/kotone-script`：沙盒 `src/lib.rs`，库 `src/library.rs`，调度和定时 `src/schedule.rs`、`src/schedule/cron.rs`，执行记录 `src/runs.rs`，事件触发 `src/triggers.rs`，提醒 `src/reminders.rs`，升级时的改写 `src/upgrade.rs`（ADR 067 第 1 期从 `kotone-core` 搬来）；桌面端 `apps/desktop/src-tauri/src/automation/` |
 | 插件 | 每个插件 `plugins/<id>/`（清单 `plugin.toml`、`src/`、页面 `ui/`、文案 `messages/`、测试 `e2e/`）；插件契约 `crates/kotone-plugin-api`；宿主 `apps/desktop/src-tauri/src/plugins/plugins.rs`、`plugins_cmd.rs`；第三方插件 `crates/kotone-plugin/src/host/third_party/`（由插件桥的新宿主起，ADR 065 第 5 期）、外壳 `plugins/host/third_party.rs`、`plugins/host/mcp_servers_cmd.rs` |
-| 游戏中心（阶段、游戏事件、自动化的 `on`） | 纯数据和匹配 `crates/kotone-core/src/games.rs`；分发和 `generic` 适配器 `apps/desktop/src-tauri/src/plugins/game_library/games.rs` |
+| 游戏中心（阶段、游戏事件、自动化的 `on`） | 纯数据 `crates/kotone-core/src/games.rs`，自动化的 `on` 的匹配 `crates/kotone-script/src/triggers.rs`；分发和 `generic` 适配器 `apps/desktop/src-tauri/src/plugins/game_library/games.rs` |
 | 发到游戏（入口、输入锁） | `crates/kotone-core/src/output/game_chat.rs`、`output/game_chat/`（入口、插件的发法、本体的按键发法 `keys.rs`）、`output/method.rs`（方法登记，ADR 061）、`input_lock.rs`；桌面端 `apps/desktop/src-tauri/src/foundation/game_chat.rs`、`foundation/output/methods.rs`；读游戏聊天 `foundation/output/game_chat_read.rs`，说到游戏语音里 `foundation/output/game_voice.rs` |
 | 桌面组合与 IPC | `apps/desktop/src-tauri/src`；前端 `lib/ipc.ts` 命令封装、`lib/ipc/contracts.ts` 类型、`lib/ipc/browserMock.ts` 浏览器实现、`lib/assistant.ts` 助手命令 |
 | 设置页面、悬浮窗、浏览器测试 | `apps/desktop/src/routes`、`apps/desktop/e2e` |

@@ -289,7 +289,7 @@ impl AppHost for DesktopHost {
             deliver::deliver(
                 &self.app,
                 say.text,
-                vec![kotone_core::reminders::DeliveryKind::Voice],
+                vec![kotone_core::output::DeliveryKind::Voice],
                 by,
             )
             .await?;

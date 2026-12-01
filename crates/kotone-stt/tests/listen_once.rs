@@ -11,13 +11,13 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use kotone_core::assistant::AssistantRequest;
-use kotone_core::automation::AutomationScheduler;
 use kotone_core::hotkey_hold::{Press, ThisKey};
 use kotone_core::listen_once::{
     Heard, ListenArgs, Until, REASON_CALL_KEY_HELD, REASON_CALL_KEY_PRESSED, REASON_CANCELLED,
     REASON_STOPPED,
 };
 use kotone_core::settings::Settings;
+use kotone_script::schedule::AutomationScheduler;
 use kotone_stt::hearing::audio::{AudioBackend, AudioHandle};
 use kotone_stt::hearing::orchestrator::{
     Emitter, ListenRequest, Orchestrator, OrchestratorState, LISTEN_IN_PROGRESS,

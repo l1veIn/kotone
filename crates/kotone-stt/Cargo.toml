@@ -34,6 +34,9 @@ pinyin = { version = "0.11", default-features = false, features = ["with_tone", 
 
 [dev-dependencies]
 tempfile.workspace = true
+# 旧助手的提醒落进真的自动化调度器（tests/hearing.rs、tests/listen_once.rs）。正式代码只认 kotone-core 的端口
+# `assistant::ReminderScheduler`（ADR 067 第 1 期：调度器搬进 kotone-script，地基·听不依赖自动化这一块，由外壳接起来）
+kotone-script.workspace = true
 # tests/hearing.rs 确认测试不碰真的 ~/.kotone（版本和 kotone-core 的一样）
 dirs = "6"
 

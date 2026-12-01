@@ -219,7 +219,7 @@ pub async fn ask(
             match super::deliver::deliver(
                 &app,
                 text,
-                vec![kotone_core::reminders::DeliveryKind::Voice],
+                vec![kotone_core::output::DeliveryKind::Voice],
                 by,
             )
             .await

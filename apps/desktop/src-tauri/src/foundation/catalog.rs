@@ -324,7 +324,7 @@ async fn output_tool(app: &AppHandle, tool: &str, args: &Value, caller: &Caller)
                 if let Err(e) = super::output::deliver::deliver(
                     &app,
                     text,
-                    vec![kotone_core::reminders::DeliveryKind::Danmaku],
+                    vec![kotone_core::output::DeliveryKind::Danmaku],
                     by,
                 )
                 .await
