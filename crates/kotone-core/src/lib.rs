@@ -28,6 +28,7 @@ pub mod cancel;
 pub mod catalog;
 pub mod clock;
 pub mod computer;
+pub mod config;
 pub mod connection;
 pub mod games;
 pub mod history;

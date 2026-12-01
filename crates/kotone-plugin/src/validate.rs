@@ -508,6 +508,15 @@ impl Manifest {
             &settings.groups,
             "settings.fields",
         ));
+        // Kotone 自己在 plugins.<id>.settings 里记的东西（第三方插件的信任）：字段不能叫这些名字，免得玩家存的值顶掉它
+        for (i, field) in settings.fields.iter().enumerate() {
+            if crate::naming::RESERVED_SETTING_IDS.contains(&field.id.as_str()) {
+                out.error(
+                    format!("settings.fields[{i}].id"),
+                    format!("{} 是 Kotone 自己用的设置名，换一个", field.id),
+                );
+            }
+        }
         if let Some(test) = &settings.test {
             match self.tool(&test.tool) {
                 None => out.error(
@@ -911,6 +920,11 @@ pub fn check_fields(fields: &[FieldSpec], groups: &[FieldGroup], at: &str) -> Ve
                 Some(_) if show.field == field.id => {
                     out.error(format!("{fat}.show_if.field"), "不能看自己")
                 }
+                // secret 的值 Kotone 不读出来（表单、配置目录里都没有），按它显示没法算
+                Some(target) if target.kind == FieldKind::Secret => out.error(
+                    format!("{fat}.show_if.field"),
+                    format!("show_if 不能看 secret 字段（{} 是 secret）", show.field),
+                ),
                 Some(target) => {
                     if let Err(e) = value_fits(target, &show.equals) {
                         out.error(format!("{fat}.show_if.equals"), e);
@@ -984,8 +998,26 @@ fn check_field_kind(field: &FieldSpec, at: &str, out: &mut Out) {
     }
 }
 
+/// 一组字段现在的值（插件标准 5.2 `kotone/settings.get`）：存着的（短名 → 值，放得进字段的），没存的用 `default`；`secret`
+/// 不在里面。假宿主用它；Kotone 那边是同一条规矩（`kotone_core::config::effective_values`，宿主的测试对拍）。
+pub fn effective_values(
+    fields: &[FieldSpec],
+    stored: &serde_json::Map<String, Value>,
+) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    for field in fields.iter().filter(|f| f.kind != FieldKind::Secret) {
+        let stored = stored
+            .get(&field.id)
+            .filter(|v| value_fits(field, v).is_ok());
+        if let Some(value) = stored.or(field.default.as_ref()) {
+            out.insert(field.id.clone(), value.clone());
+        }
+    }
+    out
+}
+
 /// 一个值能不能放进这个字段（类型、选项、范围）。
-fn value_fits(field: &FieldSpec, value: &Value) -> Result<(), String> {
+pub(crate) fn value_fits(field: &FieldSpec, value: &Value) -> Result<(), String> {
     let ok = match field.kind {
         FieldKind::String | FieldKind::Directory | FieldKind::File | FieldKind::Secret => {
             value.is_string()

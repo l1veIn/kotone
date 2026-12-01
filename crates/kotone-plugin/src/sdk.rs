@@ -6,7 +6,10 @@
 //! - 调桥（[`Bridge`]）：发事件、写状态、报数据源、凭据、下载、登录小窗、伙伴出声状态、麦克风状态、问玩家、写日志；
 //! - 入口回调（[`Context::entry`] → [`EntryCall`]）：Kotone 拿着输入锁回调你登记的工具方法时，这一次调用期间借给你按键、
 //!   打字、等待、检查前台，`game_voice.say` 的方法还能用她的声音合成；
-//! - 收宿主的通知：“停下”（[`PluginServer::on_stop`]）。
+//! - 收宿主的通知：“停下”（[`PluginServer::on_stop`]）、“设置改了”（[`PluginServer::on_settings_changed`]）；
+//! - 设置（ADR 066 第 2 期）：读现在的设置（[`Bridge::settings`]，`secret` 用 [`Bridge::secret_get`] 按短名读）、设置格式升版本
+//!   时迁（[`PluginServer::on_migrate`]，宿主握手以后先发，SDK 迁完才跑 `on_start`）、保存前测试拿到还没存的那份
+//!   （[`Context::settings_test`]）、报凭据失效（[`Bridge::settings_invalid`]）。
 //!
 //! 两种跑法，插件代码一样：[`PluginServer::serve_stdio`]（第三方，独立进程，经标准输入输出）和 [`PluginServer::serve`]
 //! （任意一对管道：内置插件编进 Kotone 时宿主给内存里的一对管道）。
@@ -37,8 +40,8 @@ use std::sync::{Arc, Mutex};
 use base64::Engine;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ClientResult, ContentBlock,
-    CustomNotification, CustomRequest, Implementation, ListResourcesResult, ListToolsResult,
-    LoggingLevel, LoggingMessageNotificationParam, PaginatedRequestParams,
+    CustomNotification, CustomRequest, CustomResult, Implementation, ListResourcesResult,
+    ListToolsResult, LoggingLevel, LoggingMessageNotificationParam, PaginatedRequestParams,
     ProgressNotificationParam, ProgressToken, ProtocolVersion, ReadResourceRequestParams,
     ReadResourceResponse, ReadResourceResult, ServerCapabilities, ServerConfig, ServerRequest,
     SetLevelRequestParams,
@@ -55,9 +58,10 @@ use crate::bridge::{
     self, method, notification, BridgeError, CompanionAudible, Dirs, DownloadParams,
     DownloadResult, EmitParams, EmitResult, EntryMeta, ErrorKind, Foreground, HostInfo,
     InputKeyParams, InputToken, InputTypeParams, InputWaitParams, KeyAction, MicrophoneState,
-    SecretName, SecretSetParams, SecretValue, SourceStatusParams, StatePatchParams, StatePutParams,
-    SynthesizeParams, Synthesized, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams,
-    WebWindowState,
+    MigrateParams, MigrateResult, SecretName, SecretSetParams, SecretValue, SettingsChanged,
+    SettingsInvalidParams, SettingsTestMeta, SettingsValues, SourceStatusParams, StatePatchParams,
+    StatePutParams, SynthesizeParams, Synthesized, WebWindowCookies, WebWindowCookiesParams,
+    WebWindowOpenParams, WebWindowState,
 };
 use crate::{Effect, Manifest, MANIFEST_URI};
 
@@ -124,6 +128,12 @@ where
 
 type StartHook = Arc<dyn Fn(Bridge) -> BoxFuture<()> + Send + Sync>;
 type StopHook = Arc<dyn Fn(Bridge, String) -> BoxFuture<()> + Send + Sync>;
+type SettingsHook = Arc<dyn Fn(Bridge, Vec<String>) -> BoxFuture<()> + Send + Sync>;
+type MigrateHook =
+    Arc<dyn Fn(Bridge, MigrateParams) -> BoxFuture<Result<Value, String>> + Send + Sync>;
+
+/// 宿主说要迁设置时，`on_start` 最多等迁完多久（宿主那边等插件回也是这么久：工具的默认时限）。
+const MIGRATE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// SDK 自己的错误（清单读不进来、工具没对上、起不来）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,6 +199,10 @@ struct Inner {
     resources: BTreeMap<String, Resource>,
     on_start: Option<StartHook>,
     on_stop: Option<StopHook>,
+    on_settings_changed: Option<SettingsHook>,
+    on_migrate: Option<MigrateHook>,
+    /// 迁完了（或者宿主说不用迁）：`on_start` 等它。
+    migrated: tokio::sync::watch::Sender<bool>,
     exit: Exit,
     /// 宿主经 `logging/setLevel` 定的（没定时 warning）。
     level: Mutex<LoggingLevel>,
@@ -201,6 +215,8 @@ pub struct PluginServer {
     resources: BTreeMap<String, Resource>,
     on_start: Option<StartHook>,
     on_stop: Option<StopHook>,
+    on_settings_changed: Option<SettingsHook>,
+    on_migrate: Option<MigrateHook>,
 }
 
 impl PluginServer {
@@ -211,6 +227,8 @@ impl PluginServer {
             resources: BTreeMap::new(),
             on_start: None,
             on_stop: None,
+            on_settings_changed: None,
+            on_migrate: None,
         }
     }
 
@@ -279,6 +297,38 @@ impl PluginServer {
         self
     }
 
+    /// 玩家在 Kotone 里改了设置（ADR 066 第 2 期）：参数是改了的字段短名（`secret` 也在里面）。新值用 [`Bridge::settings`]、
+    /// [`Bridge::secret_get`] 读。
+    pub fn on_settings_changed<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(Bridge, Vec<String>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.on_settings_changed = Some(Arc::new(move |bridge, changed| {
+            Box::pin(hook(bridge, changed))
+        }));
+        self
+    }
+
+    /// 设置格式升了版本（清单 `[settings] version` 比玩家存着的新）：宿主启动你时握手以后先调它。拿到旧版本的值（`from` 版，
+    /// 不含 `secret`），回新版本的值（短名 → 值；放不进新字段的宿主丢掉）。回 `Err` 宿主就照旧存着。没注册的话宿主当没迁。
+    /// 迁完 SDK 才跑 [`PluginServer::on_start`]。
+    pub fn on_migrate<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(Bridge, MigrateParams) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<serde_json::Map<String, Value>, String>> + Send + 'static,
+    {
+        self.on_migrate = Some(Arc::new(move |bridge, params| {
+            let run = hook(bridge, params);
+            Box::pin(async move {
+                run.await.map(|values| {
+                    serde_json::to_value(MigrateResult { values }).unwrap_or_default()
+                })
+            })
+        }));
+        self
+    }
+
     /// 注册的工具和清单对不对得上：清单里每个工具都要有处理函数，不许注册清单里没有的。
     pub fn check(&self) -> Result<(), SdkError> {
         for tool in &self.manifest.tools {
@@ -320,6 +370,9 @@ impl PluginServer {
             resources: self.resources,
             on_start: self.on_start,
             on_stop: self.on_stop,
+            on_settings_changed: self.on_settings_changed,
+            on_migrate: self.on_migrate,
+            migrated: tokio::sync::watch::channel(false).0,
             exit,
             level: Mutex::new(LoggingLevel::Warning),
         }))
@@ -462,12 +515,16 @@ impl ServerHandler for Handler {
         let entry = meta
             .get(bridge::ENTRY_META)
             .and_then(|v| serde_json::from_value::<EntryMeta>(v.clone()).ok());
+        let settings_test = meta
+            .get(bridge::SETTINGS_TEST_META)
+            .and_then(|v| serde_json::from_value::<SettingsTestMeta>(v.clone()).ok());
         let ctx = Context {
             bridge: self.bridge(context.peer.clone()),
             progress_token: context.meta.get_progress_token(),
             ct: context.ct.clone(),
             step: Arc::new(AtomicU64::new(0)),
             entry,
+            settings_test,
         };
         let run = handler.call(ctx, args);
         let outcome = tokio::select! {
@@ -548,8 +605,51 @@ impl ServerHandler for Handler {
     async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
         if let Some(hook) = self.0.on_start.clone() {
             let bridge = self.bridge(context.peer.clone());
-            tokio::spawn(hook(bridge));
+            // 宿主说要迁设置：等迁完（最多 MIGRATE_WAIT）再跑，免得 on_start 读到旧格式的设置
+            let wait = bridge
+                .host()
+                .is_some_and(|h| h.settings_migrate.is_some())
+                .then(|| self.0.migrated.subscribe());
+            tokio::spawn(async move {
+                if let Some(mut done) = wait {
+                    let _ = tokio::time::timeout(MIGRATE_WAIT, done.wait_for(|d| *d)).await;
+                }
+                hook(bridge).await
+            });
         }
+    }
+
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        if request.method != bridge::host_method::SETTINGS_MIGRATE {
+            return Err(ErrorData::new(
+                rmcp::model::ErrorCode::METHOD_NOT_FOUND,
+                request.method,
+                None,
+            ));
+        }
+        let result = async {
+            let Some(hook) = self.0.on_migrate.clone() else {
+                return Err(ErrorData::new(
+                    rmcp::model::ErrorCode::METHOD_NOT_FOUND,
+                    "这个插件不迁设置（没注册 on_migrate）",
+                    None,
+                ));
+            };
+            let params: MigrateParams =
+                serde_json::from_value(request.params.unwrap_or_else(|| json!({})))
+                    .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
+            hook(self.bridge(context.peer.clone()), params)
+                .await
+                .map(CustomResult::new)
+                .map_err(|why| ErrorData::internal_error(why, None))
+        }
+        .await;
+        self.0.migrated.send_replace(true);
+        result
     }
 
     async fn on_custom_notification(
@@ -557,6 +657,18 @@ impl ServerHandler for Handler {
         note: CustomNotification,
         context: NotificationContext<RoleServer>,
     ) {
+        if note.method == notification::SETTINGS_CHANGED {
+            if let Some(hook) = self.0.on_settings_changed.clone() {
+                let changed = note
+                    .params
+                    .clone()
+                    .and_then(|p| serde_json::from_value::<SettingsChanged>(p).ok())
+                    .unwrap_or_default()
+                    .changed;
+                tokio::spawn(hook(self.bridge(context.peer.clone()), changed));
+            }
+            return;
+        }
         if note.method == notification::STOP {
             if let Some(hook) = self.0.on_stop.clone() {
                 let reason = note
@@ -581,6 +693,8 @@ pub struct Context {
     step: Arc<AtomicU64>,
     /// 这次调用是入口回调时宿主给的（`_meta.kotone/entry`）。
     entry: Option<EntryMeta>,
+    /// 这次调用是保存设置前的测试时宿主给的（`_meta.kotone/settingsTest`）。
+    settings_test: Option<SettingsTestMeta>,
 }
 
 impl Context {
@@ -595,6 +709,12 @@ impl Context {
             bridge: self.bridge.clone(),
             meta,
         })
+    }
+
+    /// 这次调用是保存设置前的测试（清单 `[settings.test]` 的工具）时，玩家要存、还没存的那份设置；别的调用是 None。测试要照
+    /// 这份来（没改的 `secret` 照旧用 [`Bridge::secret_get`] 读）。
+    pub fn settings_test(&self) -> Option<&SettingsTestMeta> {
+        self.settings_test.as_ref()
     }
 
     /// 报一次进度（宿主每收到一次，这次调用的时限从现在起再算 10 秒）。
@@ -860,6 +980,28 @@ impl Bridge {
             SourceStatusParams {
                 source: source.to_string(),
                 available,
+                reason: reason.map(str::to_string),
+            },
+        )
+        .await
+        .map(drop)
+    }
+
+    /// 读自己现在的设置（清单 `[[settings.fields]]`：玩家存过的，没存过的是 `default`；`secret` 不在里面）。
+    pub async fn settings(&self) -> Result<SettingsValues, BridgeError> {
+        self.call(method::SETTINGS_GET, json!({})).await
+    }
+
+    /// 报一个 `secret` 设置失效了（登录过期、Key 被吊销）：插件页显示“重新登录”。`reason` 是给玩家看的一句话。
+    pub async fn settings_invalid(
+        &self,
+        field: &str,
+        reason: Option<&str>,
+    ) -> Result<(), BridgeError> {
+        self.call::<_, Value>(
+            method::SETTINGS_INVALID,
+            SettingsInvalidParams {
+                field: field.to_string(),
                 reason: reason.map(str::to_string),
             },
         )

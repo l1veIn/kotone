@@ -32,9 +32,9 @@ use crate::bridge::{
     self, method, CompanionAudible, Cookie, Dirs, DownloadParams, DownloadResult, EmitParams,
     EmitResult, ErrorKind, Foreground, HostInfo, InputKeyParams, InputToken, InputTypeParams,
     InputWaitParams, KeyAction, MicrophoneState, ScreenOcrParams, ScreenTexts, SecretName,
-    SecretSetParams, SecretValue, SourceStatusParams, StatePatchParams, StatePutParams,
-    SynthesizeParams, Synthesized, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams,
-    WebWindowState,
+    SecretSetParams, SecretValue, SettingsInvalidParams, SourceStatusParams, StatePatchParams,
+    StatePutParams, SynthesizeParams, Synthesized, WebWindowCookies, WebWindowCookiesParams,
+    WebWindowOpenParams, WebWindowState,
 };
 use crate::manifest::ResourceKind;
 use kotone_core::computer::input::Input;
@@ -308,6 +308,8 @@ impl BridgeHandler {
         // 记下存过哪些名字（只记名字）：删插件时一起删掉（[`super::PluginHost::forget_secrets`]）
         if p.value.is_some() {
             super::remember_secret_name(&self.managed.dir, &p.name);
+            // 存了新的：同名的 secret 设置不再算失效（ADR 066 第 2 期）
+            self.shared.secret_renewed(&self.managed, &p.name);
         }
         empty()
     }
@@ -558,6 +560,38 @@ impl BridgeHandler {
                 })
             }
             method::SOURCE_STATUS => self.source_status(&request),
+            method::SETTINGS_GET => match self.shared.settings_values(&self.managed) {
+                Some(values) => reply(values),
+                None => Err(bridge_error(
+                    ErrorKind::NotDeclared,
+                    "清单里没有 [settings]",
+                )),
+            },
+            method::SETTINGS_INVALID => {
+                let p: SettingsInvalidParams = params(&request)?;
+                let declared = self
+                    .managed
+                    .manifest
+                    .settings
+                    .as_ref()
+                    .and_then(|s| s.fields.iter().find(|f| f.id == p.field));
+                match declared {
+                    Some(field) if field.kind == crate::FieldKind::Secret => {}
+                    _ => {
+                        return Err(bridge_error(
+                            ErrorKind::NotDeclared,
+                            format!("{} 不是清单 [settings] 里的 secret 字段", p.field),
+                        ))
+                    }
+                }
+                let reason = p
+                    .reason
+                    .map(|r| self.managed.log.scrub(r.trim()))
+                    .filter(|r| !r.is_empty())
+                    .map(|r| r.chars().take(200).collect());
+                self.shared.mark_invalid(&self.managed, &p.field, reason);
+                empty()
+            }
             method::SECRET_GET => self.secret_get(&request),
             method::SECRET_SET => self.secret_set(&request),
             method::DOWNLOAD => self.download(&request).await,
@@ -771,15 +805,30 @@ impl Connection {
         arguments: Value,
         limits: &Limits,
     ) -> Result<ToolOutcome, CallError> {
+        self.call_tool_meta(name, arguments, None, limits).await
+    }
+
+    /// 同 [`Connection::call_tool`]，`_meta` 里多带几项（保存设置前的测试：`kotone/settingsTest`）。
+    pub(crate) async fn call_tool_meta(
+        &self,
+        name: &str,
+        arguments: Value,
+        meta: Option<Value>,
+        limits: &Limits,
+    ) -> Result<ToolOutcome, CallError> {
         let mut params = CallToolRequestParams::new(name.to_string());
         match arguments {
             Value::Null => {}
             Value::Object(map) => params = params.with_arguments(map),
             _ => return Err(CallError::Failed("工具的参数要是一个 JSON 对象".into())),
         }
-        let options = PeerRequestOptions::with_timeout(limits.tool_timeout)
+        let mut options = PeerRequestOptions::with_timeout(limits.tool_timeout)
             .reset_timeout_on_progress()
             .with_max_total_timeout(limits.tool_max);
+        if let Some(meta) = meta {
+            let meta: RequestMetaObject = serde_json::from_value(meta).unwrap_or_default();
+            options = options.with_meta(meta);
+        }
         let handle = self
             .peer
             .send_request_with_option(
@@ -913,7 +962,29 @@ impl Connection {
         })
     }
 
-    /// 发一个通知（“停下”）。
+    /// 宿主调插件的请求（`kotone/settings.migrate`）：回的结果，或者为什么没回（插件不认、出错、超时、断了）。
+    pub(crate) async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        let request = ClientRequest::CustomRequest(CustomRequest::new(method, Some(params)));
+        let answer = tokio::time::timeout(timeout, self.peer.send_request(request))
+            .await
+            .map_err(|_| format!("{} 秒内没回", timeout.as_secs_f32()))?
+            .map_err(|e| match e {
+                ServiceError::McpError(data) => data.message.to_string(),
+                ServiceError::TransportClosed => "插件断开了".into(),
+                other => other.to_string(),
+            })?;
+        match answer {
+            ServerResult::CustomResult(custom) => Ok(custom.0),
+            other => Ok(serde_json::to_value(other).unwrap_or_default()),
+        }
+    }
+
+    /// 发一个通知（“停下”、“设置改了”）。
     pub(crate) async fn notify(&self, method: &str, params: Value) {
         let note = CustomNotification::new(method, Some(params));
         let _ = self
@@ -939,7 +1010,11 @@ impl Connection {
     }
 }
 
-fn host_info(shared: &Shared, managed: &Managed) -> (HostInfo, Dirs) {
+fn host_info(
+    shared: &Shared,
+    managed: &Managed,
+    migrate: Option<bridge::MigrateRange>,
+) -> (HostInfo, Dirs) {
     let dir = &managed.dir;
     let text = |sub: &str| dir.join(sub).to_string_lossy().into_owned();
     let dirs = Dirs {
@@ -953,6 +1028,7 @@ fn host_info(shared: &Shared, managed: &Managed) -> (HostInfo, Dirs) {
             kotone: shared.config.kotone_version.clone(),
             plugin: managed.manifest.id.clone(),
             dirs: dirs.clone(),
+            settings_migrate: migrate,
         },
         dirs,
     )
@@ -983,8 +1059,9 @@ pub(crate) async fn connect(
     shared: Arc<Shared>,
     managed: Arc<Managed>,
     generation: u64,
+    migrate: Option<bridge::MigrateRange>,
 ) -> Result<Arc<Connection>, String> {
-    let (info, dirs) = host_info(&shared, &managed);
+    let (info, dirs) = host_info(&shared, &managed, migrate);
     let ct = CancellationToken::new();
     let live = Arc::new(AtomicBool::new(true));
     let handler = BridgeHandler {

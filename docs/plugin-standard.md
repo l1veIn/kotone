@@ -286,11 +286,16 @@ tags = ["提醒", "收菜"]         # 可选：关键词，帮伙伴和搜索按
 tool = "farm.harvest_status"  # 可选：保存前调一下，看设置能不能用（最好是只读工具）
 ```
 
-- Kotone 画表单，存进 `plugins.<id>.settings`（`secret` 进凭据库），改了以后通知你（`settings_changed`）。**现在（ADR 065 第 4 期）桥上还没有读设置的口子**：表单、`settings_changed` 和读当前值随 ADR 066 第 2 期定，在那之前插件只能用清单里的 `default`。
+- Kotone 照这些画表单（所有插件同一种表单：类型、必填、默认值、范围、说明、按条件显示、分组；`common = false` 的收进“更多”），非 `secret` 的值按短名存进 `plugins.<id>.settings`（带 `version`），`secret` 存进凭据库。**读设置**（ADR 066 第 2 期）：`kotone/settings.get` 回现在的值（玩家存过的；没存过的是 `default`；没有默认值又没存过的不在里面），`secret` 不在里面——**`secret` 字段就是你的同名凭据**：用 `kotone/secret.get` 按字段的短名读（凭据库里的条目是 `plugin:<插件 id>:<短名>`），你自己 `kotone/secret.set` 存的也会显示成“已存”。`secret` 的值不进设置文件、日志、诊断包，表单里只显示“已存 / 没存”。
+- **改了以后**：你在运行时 Kotone 发 `notifications/kotone/settings_changed`（改了哪几个字段的短名，`secret` 也在里面），新值自己再读；你没在运行就不发（下次启动读到的就是新的）。
+- **保存前测试**（`[settings.test]`）：玩家点保存时，**你在运行、或者按需启动 / 一直开着还没起（起得来）**，Kotone 先调这个工具（没起的先把你起来），参数是 `{}`，`tools/call` 的 `_meta` 里带 `kotone/settingsTest`：`{ "values": {存了以后的全部值}, "secrets": {这次改了的 secret：短名 → 新值，null = 这次清掉} }`。照这一份测（没改的 `secret` 照旧 `kotone/secret.get` 读）。回 `isError: true`（或者起不来、超时）**就什么都不存**，你说的那句话显示给玩家。**你这时起不来**（按游戏启动但游戏没开、已停止、出错、正在退避重启）：Kotone 不为了测试去起你，不试、直接存，表单上告诉玩家“插件现在没在运行，没法先试，已经存下”（下次用到时你自己发现不能用，就报 `kotone/settings.invalid`）。这个工具的 `visible_to` 可以是空数组。
+- **存的顺序**：先写设置（写之前重新读最新的 `plugins.<id>.settings`，只合进这次改的几项），再存 `secret`；写设置失败不碰凭据，存凭据失败把设置和这次已经存了的凭据恢复原样。存着的格式比清单旧时，存之前先迁（你起得来就先把你起来，见下面“设置格式升版本”）；迁不了（你起不来、迁失败）就只合进这次改的几项，**版本号不动**，留给下次启动再迁。
+- **凭据失效**：用的时候发现某个 `secret` 不能用了（登录过期、Key 被吊销），发 `kotone/settings.invalid`（字段短名、给玩家看的一句原因）：插件页在设置那里显示“重新登录”。玩家重新填了、或者你自己 `kotone/secret.set` 存了新的，就不再显示。只算你这一次运行报的：你每次启动（含崩了以后重启、玩家点“重启”、Kotone 重开）都清掉，还不能用要再报。
+- 字段的短名不能是 `trusted`（Kotone 自己在 `plugins.<id>.settings` 里记第三方插件的信任用这个名字）。
 - 字段的样子和自带自动化的 `[[params]]` **完全一样**，都进 Kotone 的统一配置目录（ADR 073）：伙伴能搜到、能代玩家改（改了带“撤销”）。所以 `description` 要写清楚“管什么、调大调小会怎样”。
 - 这一节定的是**标准这一侧**的字段形状。Kotone 那边只有一份字段定义（配置目录的 `FieldSpec`，在 `kotone-core` 里）；标准这份和它同形状，宿主一对一转换：`id` → 键 `plugin.<id>.<短名>`（自动化参数是 `automation.<自动化 id>.<短名>`），`type` → 种类，`label`、`description`、`options`、`default`、`required`、`min`、`max`、`common`、`tags` 原样，`show_if`、`group` 是表单排版。
 - `default` 的类型要和 `type` 对上；`enum` 的默认值要在 `options` 里。
-- 设置格式升版本时，Kotone 启动你之前先调你的 `migrate`（ADR 066 第 2 期和设置表单一起定接口）。
+- **设置格式升版本**（`[settings] version` 比玩家存着的新）：Kotone 启动你时，握手里的 `experimental.kotone.settingsMigrate` 写着 `{ "from": 存着的版本, "to": 清单的版本 }`；握手以后 Kotone 先发 `kotone/settings.migrate`（见 5.2），你回了（或者 10 秒没回）才算起来了——这之前不调你的工具、不发 `settings_changed`、不跑观察项。你回新版本的值，Kotone 按新清单逐个查，放不进的丢掉（用默认值），存成新版本。不认这个请求、回错、超时：**照旧存着，不丢**，你读到的是按新清单还放得进的那些，下次启动再迁；玩家在表单里存一次也就是新版本了。`secret` 不经 migrate：要搬凭据，在 migrate 里自己用 `kotone/secret.*`。Rust SDK：`PluginServer::on_migrate`（迁完 SDK 才跑 `on_start`）。没存过设置的（新装的）不迁。
 
 ### 3.10 `[[sources]]`、`[[notices]]` 数据开关和许可
 
@@ -430,6 +435,8 @@ to = ["ripe"]                 # changed：只在变成这些值之一时发；�
   "dirs": { "data": "C:\Users\…\.kotone\plugins\farm\data", "cache": "…\cache", "logs": "…\logs" } }
 ```
 
+设置格式要迁时（见 3.9）这一份里还多一项 `"settingsMigrate": { "from": 1, "to": 2 }`。
+
 Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`。握手后如果你声明了 `logging`，Kotone 发 `logging/setLevel`（`warning`）。
 
 **环境变量**（独立进程的插件才有；进程内的看握手那一份，内容一样）：
@@ -466,6 +473,8 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 | `kotone/input.foreground` | `token` | `{ "process": "League of Legends.exe" \| null, "isKotone": false }`；只在入口回调里 |
 | `kotone/screen.ocr` | `process`（只截这个进程的窗口，前台不是它就不截）、`region`（客户区比例 `[x, y, w, h]`）、可选 `localOnly`（固定用本地模型） | `{ "texts": [{ "text": "…", "rect": [x, y, w, h] }] }` |
 | `kotone/ocr.local` | `{}` | `{ "state": "ready", "model": "…", "name": "…" }`；或 `"missing"`（再带推荐的 `model`、`name`、`bytes`，玩家在 Kotone 里下）；或 `"failed"`（带 `reason`） |
+| `kotone/settings.get` | `{}` | `{ "version": 2, "values": { "region": "east", … } }`（见 3.9：`secret` 不在里面，用 `kotone/secret.get` 按短名读）；清单没有 `[settings]` 回 `not_declared` |
+| `kotone/settings.invalid` | `field`（清单里一个 `secret` 字段的短名）、可选 `reason`（给玩家看的一句话，最多 200 个字） | `{}`；插件页显示“重新登录”。不是 `secret` 字段回 `not_declared` |
 
 插件停了、崩了以后还在路上的请求（例如崩之前发出的写状态）一律回 `stale`，不会把清空了的状态写回来。
 
@@ -484,6 +493,13 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 | 通知 | 参数 | 什么时候 |
 |---|---|---|
 | `notifications/kotone/stop` | `{ "reason": "…" }` | 玩家按了“停下”（ADR 062）：停掉正在替玩家做的事（没念完的话、正在发的消息）；玩家自己开的（放着的歌）不停 |
+| `notifications/kotone/settings_changed` | `{ "changed": ["region", "token"] }` | 玩家在 Kotone 里存了设置、你正在运行（见 3.9）：改了哪几个字段（短名，`secret` 也在里面），新值自己读 |
+
+**Kotone 发给插件的请求**（客户端 → 服务器的 JSON-RPC 请求；不认的回 `method_not_found`，Kotone 当你不做这件事）：
+
+| 方法 | 参数 | 你回 |
+|---|---|---|
+| `kotone/settings.migrate` | `{ "from": 1, "to": 2, "values": {存着的值，短名 → 值，不含 secret} }` | `{ "values": {新版本的值} }`。只在握手里有 `settingsMigrate` 时、握手以后紧接着发（见 3.9） |
 
 **错误码**（JSON-RPC 错误；`data` 是 `{ "kotone": "<种类>" }`，`message` 是给人看的一句话）：
 
@@ -671,7 +687,7 @@ kotone-cli plugin validate --run (--command <程序> [-- 参数…] | --url <网
 | 状态 | `[state]`，`bridge.state_put(...)` |
 | 入口方法 `hello.chat`（`game_chat.send`，只给假游戏 `hello-game`）：借来的打字、按键 | `[[methods]]`，`send_chat` 里 `ctx.entry()` |
 | 页面 `ui://hello/main` 和卡片 `ui://hello/cards/greeting`（同一份 HTML：跟宿主握手、跟着主题变、关前回 teardown、整页上“再打个招呼”调 `hello.greet`） | `[[pages]]`、`[[cards]]`，`app/greeting.html`，`PluginServer::app(...)` |
-| 设置 `greeting` | `[settings]`（只声明；读设置的口子见 3.9） |
+| 设置：`greeting`（文字）、`tone`（选项）、`token`（`secret`，分组“账号”）；读设置、`settings_changed` 记进状态、保存前测试 `hello.check_token`（口令 `wrong` 不让存，平时口令 `expired` 报失效）、第 1 版（布尔 `formal`）迁到第 2 版（`tone`） | `[settings]`、`[settings.test]`，`bridge.settings()`、`on_settings_changed`、`ctx.settings_test()`、`bridge.settings_invalid(...)`、`on_migrate` |
 
 - 同一份代码两种跑法：`hello.exe`（`src/main.rs`，第三方那样独立进程）和编进 Kotone（宿主给内存里的一对管道）。Kotone 的 `crates/kotone-plugin/tests/hello.rs` 两种各跑一遍同一份测试。
 - 插件自己的测试用**假宿主**（`kotone-plugin` 的 `testing` 特性，`kotone_plugin::testing::FakeHost`）：不起 Kotone，装上插件、调工具、调方法（借出假原语，不发任何系统输入）、读页面、发“停下”，看它发了什么事件、写了什么状态和日志。规矩和真宿主一样、不比它宽（默认按第三方插件；命名空间、登记、Schema、每秒 20 件、令牌只在这一次有效、持锁 3 秒、工具 10 / 60 秒、第三方问玩家回 `denied`，问玩家和键名的规矩是两边共用的同一份代码）；不得不不一样的（凭据在内存里、没有下载和登录小窗这些服务）写在 `src/testing.rs` 开头。见 `examples/hello/tests/hello.rs`。

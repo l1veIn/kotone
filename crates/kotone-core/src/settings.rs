@@ -151,9 +151,14 @@ pub struct PluginConfig {
     /// 插件里的数据开关（清单的 `sources`）；没写的按清单的默认。
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub sources: std::collections::BTreeMap<String, bool>,
-    /// 插件自己的其余设置（插件自己解析，宿主原样存）。
+    /// 插件自己的其余设置（插件自己解析，宿主原样存）。走插件桥的插件：清单 `[[settings.fields]]` 的值按短名存在这里
+    /// （ADR 066 第 2 期；`secret` 不在这里，在凭据库）。
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub settings: serde_json::Map<String, serde_json::Value>,
+    /// 上面 `settings` 是照清单 `[settings] version` 的第几版存的（ADR 066 第 2 期）：0 = 还没照清单存过。插件的清单升了版本，
+    /// 宿主启动它之前先调它的 migrate。新字段，旧版本会忽略。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub settings_version: u32,
     /// 插件的内置推送开关（清单的 `[[pushes]]`，ADR 043 D4，插件页「设置 → 推送」）：玩家动过的才写；没写的按清单的
     /// 默认（规则在 `kotone-plugin-api` 的 `Manifest::push_switch_in`）。新字段，旧版本会忽略。
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]

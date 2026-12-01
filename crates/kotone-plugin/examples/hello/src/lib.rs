@@ -1,7 +1,11 @@
 //! `hello`：Kotone 插件桥的最小例子（ADR 065 第 4 期）。只用官方 Rust SDK（`kotone-plugin` 的默认特性），每样东西一个：
 //!
 //! - 工具 `hello.greet`：跟某人打个招呼——发一件 `hello.greeted` 事件（清单 `[[events]]`），整块写自己的状态（`[state]`）；
-//!   招呼语取设置 `greeting` 的默认值（设置表单、改了通知插件是 ADR 066 的事，这里只声明字段）；
+//!   招呼语、语气取现在的设置（`kotone/settings.get`）；
+//! - 设置（ADR 066 第 2 期）：`greeting`（文字）、`tone`（选项）、`token`（`secret`，凭据库里）；保存前 Kotone 调
+//!   `hello.check_token`（`[settings.test]`，口令是 `wrong` 就不让存）；改了以后收到 `settings_changed`，把读到的设置记进状态；
+//!   第 1 版的布尔 `formal` 在第 2 版换成了 `tone`，`on_migrate` 把旧值搬过去；
+//! - `hello.check_token` 平时被调到、口令是 `expired` 时报“口令失效了”（插件页出“重新登录”）；
 //! - 入口方法 `hello.chat`（`game_chat.send`，只给假游戏 `hello-game`）：Kotone 拿着输入锁回调工具 `hello.send_chat`，
 //!   这一次调用期间借给它打字、按键，它把每一行打出去；
 //! - 页面 `ui://hello/main` 和卡片 `ui://hello/cards/greeting`：同一份 MCP App 的 HTML（`app/greeting.html`），插件页里是
@@ -30,17 +34,28 @@ pub const PAGE: &str = "ui://hello/main";
 /// 页面和卡片的 HTML。
 pub const APP_HTML: &str = include_str!("../app/greeting.html");
 
-/// 设置 `greeting` 的默认值（清单里写的）。
-fn greeting(ctx: &Context) -> String {
-    ctx.bridge()
-        .manifest()
-        .settings
-        .as_ref()
-        .and_then(|s| s.fields.iter().find(|f| f.id == "greeting"))
-        .and_then(|f| f.default.as_ref())
-        .and_then(Value::as_str)
-        .unwrap_or("你好")
-        .to_string()
+/// 现在的招呼语和语气（读不到设置时用清单里的默认值）。
+async fn greeting(ctx: &Context) -> (String, String) {
+    let values = match ctx.bridge().settings().await {
+        Ok(settings) => settings.values,
+        Err(_) => kotone_plugin::validate::effective_values(
+            &ctx.bridge()
+                .manifest()
+                .settings
+                .as_ref()
+                .map(|s| s.fields.clone())
+                .unwrap_or_default(),
+            &serde_json::Map::new(),
+        ),
+    };
+    let text = |key: &str, fallback: &str| {
+        values
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or(fallback)
+            .to_string()
+    };
+    (text("greeting", "你好"), text("tone", "随意"))
 }
 
 /// `hello.greet`：发事件、写状态、回一句话（`structuredContent` 给自动化和卡片）。
@@ -67,7 +82,9 @@ async fn greet(ctx: Context, args: Value, count: Arc<AtomicU64>) -> Result<ToolO
     bridge
         .log(LogLevel::Info, format!("跟 {name} 打了第 {count} 次招呼"))
         .await;
-    let text = format!("{}，{name}！", greeting(&ctx));
+    let (greeting, tone) = greeting(&ctx).await;
+    let end = if tone == "正式" { "。" } else { "！" };
+    let text = format!("{greeting}，{name}{end}");
     Ok(ToolOutput {
         text: text.clone(),
         structured: Some(json!({ "text": text, "name": name, "count": count })),
@@ -114,6 +131,59 @@ async fn send_chat(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
     })
 }
 
+/// `hello.check_token`：保存设置前的测试（`_meta.kotone/settingsTest` 里是还没存的那份）——口令是 `wrong` 就说不能用。
+/// 平时被调到（不是测试）时看存着的口令：是 `expired` 就报“口令失效了”。
+async fn check_token(ctx: Context, _args: Value) -> Result<ToolOutput, ToolError> {
+    let bridge = ctx.bridge();
+    if let Some(test) = ctx.settings_test() {
+        let token = match test.secrets.get("token") {
+            Some(changed) => changed.as_str().map(str::to_string),
+            None => bridge.secret_get("token").await?,
+        };
+        return match token.as_deref() {
+            Some("wrong") => Err(ToolError::new("口令不对，换一个再存")),
+            _ => Ok(ToolOutput::text("能用")),
+        };
+    }
+    if bridge.secret_get("token").await?.as_deref() == Some("expired") {
+        bridge.settings_invalid("token", Some("口令过期了")).await?;
+        return Err(ToolError::new("口令过期了"));
+    }
+    Ok(ToolOutput::text("能用"))
+}
+
+/// 设置改了：读一遍现在的设置，记进状态（让人看得到插件收到了）。
+async fn settings_changed(bridge: kotone_plugin::sdk::Bridge, changed: Vec<String>) {
+    let values = bridge
+        .settings()
+        .await
+        .map(|s| s.values)
+        .unwrap_or_default();
+    let _ = bridge
+        .state_patch(json!({ "settings": {
+            "changed": changed,
+            "greeting": values.get("greeting"),
+            "tone": values.get("tone"),
+        }}))
+        .await;
+}
+
+/// 第 1 版（布尔 `formal`）→ 第 2 版（选项 `tone`）。招呼语原样留着。
+async fn migrate(
+    _bridge: kotone_plugin::sdk::Bridge,
+    params: kotone_plugin::bridge::MigrateParams,
+) -> Result<serde_json::Map<String, Value>, String> {
+    let mut values = params.values;
+    if params.from < 2 {
+        let formal = values
+            .remove("formal")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        values.insert("tone".into(), json!(if formal { "正式" } else { "随意" }));
+    }
+    Ok(values)
+}
+
 /// `hello.quit`：过一小会儿自己退出（先把这次调用回完）。
 async fn quit(ctx: Context, _args: Value) -> Result<ToolOutput, ToolError> {
     let bridge = ctx.bridge().clone();
@@ -133,9 +203,12 @@ pub fn server() -> PluginServer {
             greet(ctx, args, count.clone())
         })
         .tool("hello.send_chat", send_chat)
+        .tool("hello.check_token", check_token)
         .tool("hello.quit", quit)
         .app(PAGE, APP_HTML)
         .app(CARD, APP_HTML)
+        .on_settings_changed(settings_changed)
+        .on_migrate(migrate)
         .on_stop(|bridge, reason| async move {
             bridge
                 .log(LogLevel::Warning, format!("停下了：{reason}"))

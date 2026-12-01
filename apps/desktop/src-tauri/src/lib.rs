@@ -567,6 +567,8 @@ pub fn run() {
             plugins::plugins_cmd::plugins_list,
             plugins::host::plugin_host_list,
             plugins::host::plugin_host_restart,
+            plugins::host::plugin_settings_form,
+            plugins::host::plugin_settings_save,
             plugins::host::plugin_host_call_dev,
             plugins::plugins_cmd::plugin_call,
             plugins::plugins_cmd::plugin_page_clicked,

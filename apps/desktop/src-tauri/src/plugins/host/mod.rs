@@ -23,6 +23,11 @@
 //! 插件的界面（ADR 066 第 1 期，“文件挪到哪”）：读插件的 MCP App 页面在 [`apps`]（原来的 `plugins/plugin_apps.rs`），
 //! 在 Kotone 里显示它们的回环代理在 [`apps_proxy`]（原来的 `plugins/app_proxy.rs`；沙盒代理页 `app_sandbox.html` 不动）。
 //! 页面调工具的规矩（同一个插件、`visible_to` 有“页面”、记为玩家）在 `plugins.rs` 的 `call_from_page`。
+//!
+//! 插件的设置（ADR 066 第 2 期）：表单、保存、`secret`、保存前测试、迁格式都在 `kotone_plugin::host::settings`；外壳只管存在哪
+//! （[`DesktopServices`] 的 `plugin_settings` / `save_plugin_settings`：`config.json` 的 `plugins.<id>.settings` 和
+//! `settingsVersion`；`secret` 走凭据库）和两个命令 [`plugin_settings_form`]、[`plugin_settings_save`]。表单要重新读时发
+//! [`SETTINGS_EVENT`]。
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -33,6 +38,7 @@ use kotone_core::output::args::AskPlayer;
 use kotone_core::output::method::{Method, MethodCall, MethodCallback, MethodFailure, MethodReply};
 use kotone_core::overlay::AvoidZone;
 use kotone_plugin::bridge::{LocalOcr, ScreenText};
+use kotone_plugin::host::settings::{SaveError, SettingsChange, SettingsForm, StoredSettings};
 use kotone_plugin::host::{
     CancellationToken, HostConfig, InputPorts, Launch, PluginHost, PluginStatus, Services,
 };
@@ -43,6 +49,9 @@ use tauri::{AppHandle, Emitter, Manager};
 
 /// 插件桥管的插件状态变了（载荷是 [`PluginStatus`]：`{id, name, status, reason, transport, activation, crashes, sources}`）。
 pub const STATUS_EVENT: &str = "kotone://plugin-host";
+
+/// 某个插件的设置表单要重新读（插件报了凭据失效、迁了格式；载荷是插件 id）。
+pub const SETTINGS_EVENT: &str = "kotone://plugin-settings";
 
 /// 关 Kotone 时最多等插件们关多久（每个插件先关输入、等 3 秒再强杀，一起关）。
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
@@ -268,6 +277,52 @@ impl Services for DesktopServices {
     fn status_changed(&self, status: &PluginStatus) {
         let _ = self.app.emit(STATUS_EVENT, status);
     }
+
+    /// `config.json` 的 `plugins.<id>.settings` 和 `settingsVersion`（ADR 066 第 2 期）。
+    fn plugin_settings(&self, plugin: &str) -> StoredSettings {
+        stored_settings(&self.settings(), plugin)
+    }
+
+    /// 整份换掉 `plugins.<id>.settings`（`secret` 永远不在里面，宿主已经剔掉），写进 `config.json`，通知各窗口。
+    fn save_plugin_settings(&self, plugin: &str, stored: &StoredSettings) -> Result<(), String> {
+        let state = self
+            .app
+            .try_state::<crate::SharedState>()
+            .ok_or("设置还没读进来")?;
+        let updated = state.settings_repository.update(|next| {
+            store_settings(next, plugin, stored);
+            Ok(())
+        })?;
+        let _ = self.app.emit("kotone://settings-changed", &updated);
+        Ok(())
+    }
+
+    fn settings_changed(&self, plugin: &str) {
+        let _ = self.app.emit(SETTINGS_EVENT, plugin);
+    }
+}
+
+/// 设置里存着的一个插件的设置（[`Services::plugin_settings`]）。
+fn stored_settings(settings: &kotone_core::settings::Settings, plugin: &str) -> StoredSettings {
+    settings
+        .plugins
+        .get(plugin)
+        .map(|p| StoredSettings {
+            version: p.settings_version,
+            values: p.settings.clone(),
+        })
+        .unwrap_or_default()
+}
+
+/// 把一个插件的设置写回设置（[`Services::save_plugin_settings`]）。
+fn store_settings(
+    settings: &mut kotone_core::settings::Settings,
+    plugin: &str,
+    stored: &StoredSettings,
+) {
+    let entry = settings.plugins.entry(plugin.to_string()).or_default();
+    entry.settings = stored.values.clone();
+    entry.settings_version = stored.version;
 }
 
 /// 启动时：建宿主、装上内置的（现在没有），起一直开着的，开始看游戏事件。要在事件总线装好以后调（`foundation::bus::start`）。
@@ -508,6 +563,26 @@ pub async fn plugin_host_restart(id: String) -> Result<PluginStatus, String> {
     let restarted = host.restart(&id).await;
     let status = host.status(&id).ok_or_else(|| format!("没有插件 {id}"))?;
     restarted.map(|()| status)
+}
+
+/// 插件页的设置表单（ADR 066 第 2 期）：新宿主里的插件、清单里有 `[[settings.fields]]` 的才有；别的（还在老宿主里的内置插件、
+/// 只给工具的第三方插件）是 null，插件页照旧。
+#[tauri::command]
+pub fn plugin_settings_form(id: String) -> Option<SettingsForm> {
+    host()?.settings_form(&id)
+}
+
+/// 玩家在插件页存设置：只写改了的（`values` 里 null = 恢复默认，`secrets` 里 null = 清掉）。保存前测试不过、值不对、必填没填
+/// 都什么也不存，回 `{kind, message}`。
+#[tauri::command]
+pub async fn plugin_settings_save(
+    id: String,
+    change: SettingsChange,
+) -> Result<SettingsForm, SaveError> {
+    let host = host().ok_or_else(|| SaveError::NoSettings {
+        message: "插件桥还没起来".into(),
+    })?;
+    host.save_settings(&id, change).await
 }
 
 /// 调试版：调新宿主里一个插件的工具（真机脚本 `scripts/manual-e2e/plugin_host_real.py` 用，ADR 065 第 4 期）。新宿主的工具
@@ -756,6 +831,105 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// 插件的设置照 `config.json` 的样子存（ADR 066 第 2 期）：`plugins.<id>.settings` 和 `settingsVersion`，别的不动；
+    /// 存进去、读出来一样；`secret`（宿主已经剔掉）不会出现在 config.json 里——这里用宿主真的保存一遍来看。
+    #[test]
+    fn plugin_settings_round_trip_through_config_json_without_secrets() {
+        use kotone_plugin::host::settings::SettingsChange;
+        use kotone_plugin::host::Services;
+
+        /// 外壳那样存：一份 Settings（写回用 [`store_settings`]、读用 [`stored_settings`]），凭据在内存里。
+        #[derive(Default)]
+        struct Shell {
+            settings: Mutex<kotone_core::settings::Settings>,
+            secrets: Mutex<std::collections::BTreeMap<String, String>>,
+        }
+        impl Services for Shell {
+            fn secret_get(&self, key: &str) -> Result<Option<String>, String> {
+                Ok(self.secrets.lock().unwrap().get(key).cloned())
+            }
+            fn secret_set(&self, key: &str, value: Option<&str>) -> Result<(), String> {
+                let mut secrets = self.secrets.lock().unwrap();
+                match value {
+                    Some(v) => secrets.insert(key.into(), v.into()),
+                    None => secrets.remove(key),
+                };
+                Ok(())
+            }
+            fn plugin_settings(&self, plugin: &str) -> StoredSettings {
+                stored_settings(&self.settings.lock().unwrap(), plugin)
+            }
+            fn save_plugin_settings(
+                &self,
+                plugin: &str,
+                stored: &StoredSettings,
+            ) -> Result<(), String> {
+                store_settings(&mut self.settings.lock().unwrap(), plugin, stored);
+                Ok(())
+            }
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let shell = Arc::new(Shell::default());
+        shell.settings.lock().unwrap().plugins.insert(
+            "hello".into(),
+            kotone_core::settings::PluginConfig {
+                enabled: Some(true),
+                settings: json!({"trusted": "指纹"}).as_object().cloned().unwrap(),
+                ..Default::default()
+            },
+        );
+        let host = PluginHost::with_runtime(
+            HostConfig::new(home.path(), "0.2.0-test"),
+            shell.clone(),
+            Arc::new(kotone_core::bus::Bus::default()),
+            tauri::async_runtime::handle().inner().clone(),
+        );
+        // 第三方那样（独立进程）登记，不起它：hello 的保存前测试要起插件，这里换一份没有测试的清单
+        let manifest = hello::MANIFEST.replace("[settings.test]\ntool = \"hello.check_token\"", "");
+        host.add(
+            Manifest::from_toml(&manifest).unwrap(),
+            Launch::stdio("hello.exe", Vec::new()),
+        )
+        .unwrap();
+        let secret = "外壳-口令-9";
+        let change: SettingsChange = serde_json::from_value(json!({
+            "values": {"tone": "正式"},
+            "secrets": {"token": secret},
+        }))
+        .unwrap();
+        let form = tauri::async_runtime::block_on(host.save_settings("hello", change)).unwrap();
+        assert_eq!(form.values["tone"], "正式");
+        assert!(form.secrets["token"].set);
+        let settings = shell.settings.lock().unwrap().clone();
+        let config = serde_json::to_string(&settings).unwrap();
+        assert!(!config.contains(secret), "{config}");
+        let hello = &serde_json::to_value(&settings).unwrap()["plugins"]["hello"];
+        assert_eq!(
+            hello["settings"],
+            json!({"trusted": "指纹", "tone": "正式"})
+        );
+        assert_eq!(hello["settingsVersion"], 2);
+        assert_eq!(hello["enabled"], true, "别的不动");
+        assert_eq!(
+            shell
+                .secrets
+                .lock()
+                .unwrap()
+                .get("plugin:hello:token")
+                .map(String::as_str),
+            Some(secret)
+        );
+        // 读回来一样（Settings 走一遍 JSON）
+        let reread: kotone_core::settings::Settings = serde_json::from_str(&config).unwrap();
+        assert_eq!(
+            stored_settings(&reread, "hello"),
+            shell.plugin_settings("hello")
+        );
+        // 诊断（诊断包的 plugin-host.json）里也没有
+        assert!(!host.diagnostics(None).to_string().contains(secret));
     }
 
     /// 诊断里每个字符串的用户目录都换掉（日志行、状态快照、原因）。

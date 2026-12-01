@@ -29,6 +29,10 @@ pub const BUILTIN_PLUGIN_IDS: &[&str] = &[
     "lol",
 ];
 
+/// 插件设置字段不能用的短名（ADR 066 第 2 期）：Kotone 自己记在 `plugins.<id>.settings` 里的东西（第三方插件信任时那份配置的
+/// 指纹，`host::third_party::TRUST_KEY`）。
+pub const RESERVED_SETTING_IDS: &[&str] = &["trusted"];
+
 /// Kotone 自己用的名字，谁都不能拿来当插件 id：`kotone` 本身、配置目录的命名空间（`plugin.*`、`automation.*`，ADR 073）、
 /// 地基的能力前缀（能力目录里的 `game.*`、`state.*`、`config.*`、`output.*`……，ADR 058 / 061 / 074 / 075）、
 /// 插件桥给插件的服务（`secret.*`、`source.*`、`input.*`……），以及 0.1 时就保留的那些。

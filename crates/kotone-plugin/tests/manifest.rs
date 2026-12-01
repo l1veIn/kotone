@@ -605,6 +605,19 @@ fn settings_rejections() {
         "settings.fields[0]",
     );
     rejects(&with("[settings]\nversion = 0\n"), "settings.version");
+    // Kotone 自己记在 plugins.<id>.settings 里的名字（第三方插件的信任）不能当字段名（ADR 066 第 2 期）
+    rejects(
+        &with(&FIELD.replace("id = \"region\"", "id = \"trusted\"")),
+        "settings.fields[0].id",
+    );
+    // show_if 不能看 secret 字段（secret 的值 Kotone 不读出来，没法按它显示）
+    let token = "[[settings.fields]]\nid = \"token\"\ntype = \"secret\"\nlabel = \"令牌\"\ndescription = \"登录令牌\"\n";
+    rejects(
+        &with(&format!(
+            "{token}{FIELD}show_if = {{ field = \"token\", equals = \"x\" }}\n"
+        )),
+        "settings.fields[1].show_if.field",
+    );
     rejects(
         &with(&format!("{FIELD}[settings.test]\ntool = \"farm.nope\"\n")),
         "settings.test.tool",

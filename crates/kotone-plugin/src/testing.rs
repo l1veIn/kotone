@@ -8,7 +8,11 @@
 //!   输入，只记下来（[`FakeHost::lent`]）；持锁 3 秒的硬上限照样有（到点发 `notifications/cancelled`，回“插件方法超时”）；
 //! - **记录插件发了什么**：事件（[`FakeHost::events`]）、状态（[`FakeHost::state`]）、日志（[`FakeHost::logs`]）、数据源
 //!   （[`FakeHost::sources`]）、问玩家（[`FakeHost::asks`]）、被拒的桥请求（[`FakeHost::refused`]）；
-//! - **发“停下”**（[`FakeHost::stop`]）。
+//! - **发“停下”**（[`FakeHost::stop`]）；
+//! - **设置**（ADR 066 第 2 期）：一开始存着的设置和版本（[`Fake::settings`]、[`Fake::settings_version`]，版本比清单旧就像
+//!   Kotone 一样握手以后先发 `kotone/settings.migrate`，迁完的在 [`FakeHost::stored_settings`]）；插件读 `kotone/settings.get`；
+//!   玩家改了设置（[`FakeHost::set_settings`]，发 `settings_changed`）；保存前测试（[`FakeHost::test_settings`]）；插件报的凭据
+//!   失效（[`FakeHost::invalid_settings`]）。
 //!
 //! **规矩和真宿主一样**（`docs/plugin-standard.md` 第 5、6 节；同一份规矩的放在标准侧两边共用：问玩家
 //! [`bridge::question_from_elicitation`]、键名 [`bridge::key_known`]、每秒件数 [`bridge::EVENTS_PER_SECOND`]）：
@@ -95,6 +99,10 @@ pub struct Fake {
     pub tool_max: Duration,
     /// 按 Kotone 自己带的内置插件装（默认 false，按第三方）：内置插件的 id 能用、问玩家放行。
     pub builtin: bool,
+    /// 一开始存着的设置（短名 → 值，不含 `secret`；`secret` 放 [`Fake::secrets`]）。
+    pub settings: serde_json::Map<String, Value>,
+    /// [`Fake::settings`] 是照第几版存的（0 = 没存过）。比清单 `[settings] version` 旧就先迁。
+    pub settings_version: u32,
 }
 
 impl Default for Fake {
@@ -112,6 +120,8 @@ impl Default for Fake {
             tool_timeout: Duration::from_secs(10),
             tool_max: Duration::from_secs(60),
             builtin: false,
+            settings: serde_json::Map::new(),
+            settings_version: 0,
         }
     }
 }
@@ -199,6 +209,11 @@ struct Recorded {
     callback: Option<Callback>,
     /// 这一秒从什么时候起算、发了几件（[`bridge::EVENTS_PER_SECOND`]）。
     window: Option<(std::time::Instant, usize)>,
+    /// 存着的设置（短名 → 值）和版本。
+    settings: serde_json::Map<String, Value>,
+    settings_version: u32,
+    /// 插件报失效的 `secret` 设置（短名 → 原因）。
+    invalid: BTreeMap<String, Option<String>>,
 }
 
 /// 状态快照的上限（和 Kotone 一样）。
@@ -435,6 +450,32 @@ impl FakeClient {
                     .insert(p.source, (p.available, p.reason.filter(|r| !r.is_empty())));
                 empty()
             }
+            method::SETTINGS_GET => {
+                let Some(declared) = &self.shared.manifest.settings else {
+                    return Err(refuse(ErrorKind::NotDeclared, "清单里没有 [settings]"));
+                };
+                let stored = self.shared.lock().settings.clone();
+                reply(bridge::SettingsValues {
+                    version: declared.version,
+                    values: crate::validate::effective_values(&declared.fields, &stored),
+                })
+            }
+            method::SETTINGS_INVALID => {
+                let p: bridge::SettingsInvalidParams = params(&request)?;
+                let secret = self.shared.manifest.settings.as_ref().is_some_and(|s| {
+                    s.fields
+                        .iter()
+                        .any(|f| f.id == p.field && f.kind == crate::FieldKind::Secret)
+                });
+                if !secret {
+                    return Err(refuse(
+                        ErrorKind::NotDeclared,
+                        format!("{} 不是清单 [settings] 里的 secret 字段", p.field),
+                    ));
+                }
+                self.shared.lock().invalid.insert(p.field, p.reason);
+                empty()
+            }
             method::SECRET_GET | method::SECRET_SET => {
                 let name = if request.method == method::SECRET_GET {
                     params::<SecretName>(&request)?.name
@@ -454,7 +495,10 @@ impl FakeClient {
                     let p: SecretSetParams = params(&request)?;
                     let mut recorded = self.shared.lock();
                     match p.value {
-                        Some(value) => recorded.secrets.insert(name, value),
+                        Some(value) => {
+                            recorded.invalid.remove(&name);
+                            recorded.secrets.insert(name, value)
+                        }
                         None => recorded.secrets.remove(&name),
                     };
                     empty()
@@ -741,11 +785,20 @@ impl FakeHost {
                 logs: text("logs"),
             }
         });
+        let migrate = manifest.settings.as_ref().and_then(|declared| {
+            (fake.settings_version != 0 && fake.settings_version < declared.version).then_some(
+                bridge::MigrateRange {
+                    from: fake.settings_version,
+                    to: declared.version,
+                },
+            )
+        });
         let info = HostInfo {
             bridge_api: crate::BRIDGE_API,
             kotone: fake.kotone_version.clone(),
             plugin: manifest.id.clone(),
             dirs,
+            settings_migrate: migrate,
         };
         let capabilities: ClientCapabilities = serde_json::from_value(json!({
             "elicitation": {"form": {}},
@@ -758,11 +811,15 @@ impl FakeHost {
         )
         .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE);
         let secrets = fake.secrets.clone();
+        let settings = fake.settings.clone();
+        let settings_version = fake.settings_version;
         let shared = Arc::new(Shared {
             manifest,
             fake,
             recorded: Mutex::new(Recorded {
                 secrets,
+                settings,
+                settings_version,
                 ..Recorded::default()
             }),
             seq: AtomicU64::new(0),
@@ -797,6 +854,40 @@ impl FakeHost {
                 )))
                 .await;
         }
+        // 和 Kotone 一样：设置格式要迁的，握手以后先迁；迁完的按新清单查，放不进的丢掉；没迁成照旧
+        if let (Some(range), Some(declared)) = (migrate, shared.manifest.settings.clone()) {
+            let values = shared.lock().settings.clone();
+            let params = bridge::MigrateParams {
+                from: range.from,
+                to: range.to,
+                values,
+            };
+            let request = ClientRequest::CustomRequest(CustomRequest::new(
+                bridge::host_method::SETTINGS_MIGRATE,
+                Some(serde_json::to_value(params).unwrap_or_default()),
+            ));
+            let answer = tokio::time::timeout(shared.fake.tool_timeout, peer.send_request(request))
+                .await
+                .ok()
+                .and_then(Result::ok);
+            if let Some(ServerResult::CustomResult(custom)) = answer {
+                if let Ok(result) = serde_json::from_value::<bridge::MigrateResult>(custom.0) {
+                    let mut recorded = shared.lock();
+                    recorded.settings = result
+                        .values
+                        .into_iter()
+                        .filter(|(k, v)| {
+                            declared.fields.iter().any(|f| {
+                                f.id == *k
+                                    && f.kind != crate::FieldKind::Secret
+                                    && crate::validate::value_fits(f, v).is_ok()
+                            })
+                        })
+                        .collect();
+                    recorded.settings_version = range.to;
+                }
+            }
+        }
         Ok(Self {
             shared,
             peer,
@@ -827,7 +918,7 @@ impl FakeHost {
 
     /// 调一个工具（全名）。`Err` = 协议层面没调成（没有这个工具、插件断了）；插件自己说没做成是 `is_error`。
     pub async fn call_tool(&self, name: &str, args: Value) -> Result<ToolResult, String> {
-        self.call(name, args, None).await.map_err(|e| e.0)?
+        self.call(name, args, None, false).await.map_err(|e| e.0)?
     }
 
     async fn call(
@@ -835,6 +926,7 @@ impl FakeHost {
         name: &str,
         args: Value,
         meta: Option<Value>,
+        in_entry: bool,
     ) -> Result<Result<ToolResult, String>, CallFailed> {
         let mut params = CallToolRequestParams::new(name.to_string());
         match args {
@@ -842,7 +934,6 @@ impl FakeHost {
             Value::Object(map) => params = params.with_arguments(map),
             _ => return Err(CallFailed("工具的参数要是一个 JSON 对象".into())),
         }
-        let in_entry = meta.is_some();
         let fake = &self.shared.fake;
         // 和 Kotone 一样：工具默认 10 秒、报进度从那时起重新算、总上限 60 秒；入口回调不报进度不延长，按持锁上限
         let mut options = if in_entry {
@@ -957,7 +1048,7 @@ impl FakeHost {
             });
         }
         let meta = json!({ bridge::ENTRY_META: EntryMeta { token, entry, game } });
-        let outcome = self.call(&tool, args, Some(meta)).await;
+        let outcome = self.call(&tool, args, Some(meta), true).await;
         // 这一次结束：令牌作废，按着的键替它松开
         {
             let mut recorded = self.shared.lock();
@@ -1007,6 +1098,84 @@ impl FakeHost {
             .peer
             .send_notification(ClientNotification::CustomNotification(note))
             .await;
+    }
+
+    /// 存着的设置（短名 → 值）和版本（迁过的是迁完的）。
+    pub fn stored_settings(&self) -> (serde_json::Map<String, Value>, u32) {
+        let recorded = self.shared.lock();
+        (recorded.settings.clone(), recorded.settings_version)
+    }
+
+    /// 插件报失效的 `secret` 设置（短名 → 原因）。插件自己存了同名的新凭据就去掉。
+    pub fn invalid_settings(&self) -> BTreeMap<String, Option<String>> {
+        self.shared.lock().invalid.clone()
+    }
+
+    /// 玩家改了设置：`values` 合进存着的（null = 恢复默认），`secrets` 存进凭据（None = 清掉），然后像 Kotone 一样发
+    /// `notifications/kotone/settings_changed`（改了的短名）。不查值（查值、必填、保存前测试是 Kotone 的事）。
+    pub async fn set_settings(
+        &self,
+        values: serde_json::Map<String, Value>,
+        secrets: BTreeMap<String, Option<String>>,
+    ) {
+        let mut changed: Vec<String> = values.keys().cloned().collect();
+        changed.extend(secrets.keys().cloned());
+        {
+            let mut recorded = self.shared.lock();
+            for (k, v) in values {
+                if v.is_null() {
+                    recorded.settings.remove(&k);
+                } else {
+                    recorded.settings.insert(k, v);
+                }
+            }
+            for (k, v) in secrets {
+                recorded.invalid.remove(&k);
+                match v {
+                    Some(v) => recorded.secrets.insert(k, v),
+                    None => recorded.secrets.remove(&k),
+                };
+            }
+            if let Some(declared) = &self.shared.manifest.settings {
+                recorded.settings_version = declared.version;
+            }
+        }
+        let note = CustomNotification::new(
+            bridge::notification::SETTINGS_CHANGED,
+            Some(serde_json::to_value(bridge::SettingsChanged { changed }).unwrap_or_default()),
+        );
+        let _ = self
+            .peer
+            .send_notification(ClientNotification::CustomNotification(note))
+            .await;
+    }
+
+    /// 保存前测试：像 Kotone 一样调清单 `[settings.test]` 的工具，参数 `{}`，`_meta.kotone/settingsTest` 里放还没存的那份
+    /// （`values` 是存了以后的全部值，`secrets` 是这次改了的凭据）。清单没写测试回 `Err`。
+    pub async fn test_settings(
+        &self,
+        values: serde_json::Map<String, Value>,
+        secrets: BTreeMap<String, Option<String>>,
+    ) -> Result<ToolResult, String> {
+        let tool = self
+            .shared
+            .manifest
+            .settings
+            .as_ref()
+            .and_then(|s| s.test.as_ref())
+            .map(|t| t.tool.clone())
+            .ok_or("清单里没有 [settings.test]")?;
+        let meta = bridge::SettingsTestMeta {
+            values,
+            secrets: secrets
+                .into_iter()
+                .map(|(k, v)| (k, v.map_or(Value::Null, Value::String)))
+                .collect(),
+        };
+        let meta = json!({ bridge::SETTINGS_TEST_META: meta });
+        self.call(&tool, json!({}), Some(meta), false)
+            .await
+            .map_err(|e| e.0)?
     }
 
     /// 插件到现在发了的事件（按先后）。

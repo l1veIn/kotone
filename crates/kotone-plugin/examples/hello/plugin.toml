@@ -25,6 +25,13 @@ visible_to = []
 input_schema = { type = "object", properties = { text = { type = "string" }, lines = { type = "array", items = { type = "string" } }, channel = { type = "string" }, send = { type = "boolean" } } }
 
 [[tools]]
+name = "hello.check_token"
+title = "看看口令能不能用"
+description = "保存设置前 Kotone 调它（[settings.test]）：口令是 wrong 就说不能用；平时调到时口令是 expired 就报“口令失效了”"
+effect = "read"
+visible_to = []
+
+[[tools]]
 name = "hello.quit"
 description = "演示用：插件自己退出（Kotone 当它崩了，按 1、5 秒退避重启，10 分钟内崩 3 次标出错）"
 effect = "local"
@@ -36,7 +43,7 @@ label = "打了个招呼"
 schema = { type = "object", properties = { name = { type = "string", description = "跟谁打的招呼" }, count = { type = "integer", description = "这是第几次打招呼（次）" } }, required = ["name", "count"] }
 
 [state]
-schema = { type = "object", properties = { greetings = { type = "integer", description = "一共打了几次招呼（次）" }, last = { type = "string", description = "最近一次跟谁打的招呼" } } }
+schema = { type = "object", properties = { greetings = { type = "integer", description = "一共打了几次招呼（次）" }, last = { type = "string", description = "最近一次跟谁打的招呼" }, settings = { type = "object", description = "最近一次收到“设置改了”时读到的设置（改了哪几项、招呼语、语气）" } } }
 
 # 发到游戏聊天：只给一个假游戏 hello-game（不会接管真游戏的聊天）
 [[methods]]
@@ -55,8 +62,15 @@ uri = "ui://hello/cards/greeting"
 title = "招呼"
 description = "打完招呼以后出现：跟谁、第几次"
 
+# 设置（ADR 066 第 2 期）：Kotone 照这些画表单。第 1 版有一个布尔 formal，第 2 版换成了选项 tone（升版本时 Kotone 先调
+# hello 的 migrate 再用它）
 [settings]
-version = 1
+version = 2
+
+[[settings.groups]]
+id = "account"
+label = "账号"
+description = "演示用：口令存在 Windows 的安全存储里，表单里遮住"
 
 [[settings.fields]]
 id = "greeting"
@@ -64,3 +78,21 @@ type = "string"
 label = "招呼语"
 description = "打招呼时说的开头，例如“你好”“嗨”；改了以后下一次招呼就用新的"
 default = "你好"
+
+[[settings.fields]]
+id = "tone"
+type = "enum"
+label = "语气"
+description = "随意：句末用感叹号；正式：句末用句号"
+options = ["随意", "正式"]
+default = "随意"
+
+[[settings.fields]]
+id = "token"
+type = "secret"
+label = "口令"
+description = "演示用的登录口令：存在 Windows 的安全存储里，不进设置文件和诊断包；填 wrong 存不上（保存前的测试不过）"
+group = "account"
+
+[settings.test]
+tool = "hello.check_token"

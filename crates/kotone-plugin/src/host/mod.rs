@@ -16,6 +16,9 @@
 //!   （[`PluginHost::stop_methods`]）。
 //! - **时限**：工具调用默认 10 秒，插件报进度可以延长，总上限 60 秒（[`Limits`]）。
 //! - **日志**：每个插件的 stderr 和 MCP 日志写进它的 `logs/`（[`log::PluginLog`]）；诊断里清单 `redact` 的键换成 `***`。
+//! - **设置**（ADR 066 第 2 期，[`settings`]）：照清单 `[settings]` 给插件页的表单（[`PluginHost::settings_form`]）、保存
+//!   （[`PluginHost::save_settings`]：查、必填、`[settings.test]`、`secret` 进凭据库、`settings_changed`）、插件读设置
+//!   （`kotone/settings.get`）、设置格式升版本时启动前先迁（`kotone/settings.migrate`）、凭据失效（`kotone/settings.invalid`）。
 //!
 //! 桥**不提供**：直接让伙伴开口、弹卡片、按键、插件互调、`player_says`、`sampling`、`roots`（客户端都不声明）。
 
@@ -23,6 +26,7 @@ mod connection;
 mod entry;
 pub mod log;
 pub mod package;
+pub mod settings;
 mod state;
 pub mod third_party;
 pub mod watch;
@@ -524,6 +528,24 @@ pub trait Services: Send + Sync + 'static {
     fn status_changed(&self, status: &PluginStatus) {
         let _ = status;
     }
+    /// 读一个插件存着的设置（外壳：`plugins.<id>.settings` 和 `settingsVersion`，ADR 066 第 2 期）。
+    fn plugin_settings(&self, plugin: &str) -> settings::StoredSettings {
+        let _ = plugin;
+        settings::StoredSettings::default()
+    }
+    /// 存一个插件的设置（整份换掉）。`secret` 永远不在里面。
+    fn save_plugin_settings(
+        &self,
+        plugin: &str,
+        stored: &settings::StoredSettings,
+    ) -> Result<(), String> {
+        let _ = (plugin, stored);
+        Err("这里存不了设置".into())
+    }
+    /// 某个插件的设置表单要重新读（插件报了凭据失效、迁了格式）。
+    fn settings_changed(&self, plugin: &str) {
+        let _ = plugin;
+    }
 }
 
 /// 凭据库里的条目名：`plugin:<插件 id>:<名字>`。带自己的前缀，和模型的 Key（`asr:…`、`tts:…`，`kotone_core::model_secrets`）、
@@ -600,6 +622,8 @@ pub(crate) struct Managed {
     watch_wake: tokio::sync::Notify,
     /// 玩家点了重试的观察项（事件全名）。
     watch_retry: Mutex<Vec<String>>,
+    /// 插件报了失效的 `secret` 设置（短名 → 原因，插件没写原因是空的）：插件页显示“重新登录”。
+    invalid: Mutex<BTreeMap<String, String>>,
 }
 
 impl Managed {
@@ -652,6 +676,16 @@ impl Managed {
 
     fn conn(&self) -> Option<Arc<Connection>> {
         self.conn.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// 现在起得来、能马上用（存设置时要不要为迁格式、保存前测试去用它）：在跑、启动中，或者按需的 / 一直开着还没起的。
+    /// 等游戏但游戏没开、已停止、出错、重试中的不算（ADR 066 第 2 期审查：不为了存设置去起它）。
+    fn runnable(&self) -> bool {
+        match self.life().status {
+            Status::Running | Status::Starting => true,
+            Status::NotStarted => !matches!(self.start, Start::OnGame(_)),
+            Status::Retrying | Status::Error | Status::Stopped => false,
+        }
     }
 
     fn activation(&self) -> &'static str {
@@ -831,6 +865,7 @@ impl PluginHost {
             watch_runs: Mutex::new(BTreeMap::new()),
             watch_wake: tokio::sync::Notify::new(),
             watch_retry: Mutex::new(Vec::new()),
+            invalid: Mutex::new(BTreeMap::new()),
             manifest,
         });
         plugins.insert(managed.manifest.id.clone(), managed.clone());
@@ -967,6 +1002,229 @@ impl PluginHost {
         }
         let _ = std::fs::remove_file(&path);
         removed
+    }
+
+    /// 插件现在的设置（`kotone/settings.get` 回的就是这个）：清单里没有设置的插件是 None。
+    pub fn settings_values(&self, id: &str) -> Option<crate::bridge::SettingsValues> {
+        let managed = self.shared.get(id)?;
+        self.shared.settings_values(&managed)
+    }
+
+    /// 插件页的设置表单（ADR 066 第 2 期）：字段（Kotone 的 `FieldSpec`）、分组、现在的值、每个 `secret` 存了没有、失效了没有。
+    /// 清单里没有设置字段的插件是 None。
+    pub fn settings_form(&self, id: &str) -> Option<settings::SettingsForm> {
+        let managed = self.shared.get(id)?;
+        let declared = managed
+            .manifest
+            .settings
+            .as_ref()
+            .filter(|s| !s.fields.is_empty())?;
+        let fields = settings::fields(id, declared);
+        let stored = self.shared.services.plugin_settings(id);
+        let invalid = managed
+            .invalid
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let secrets = fields
+            .iter()
+            .filter(|f| f.is_secret())
+            .map(|f| {
+                let short = f.short().to_string();
+                let set = self
+                    .shared
+                    .services
+                    .secret_get(&secret_entry(id, &short))
+                    .is_ok_and(|v| v.is_some_and(|v| !v.is_empty()));
+                let state = settings::SecretState {
+                    set,
+                    invalid: invalid.get(&short).cloned(),
+                };
+                (short, state)
+            })
+            .collect();
+        Some(settings::SettingsForm {
+            plugin: id.to_string(),
+            version: declared.version,
+            values: kotone_core::config::effective_values(&fields, &stored.values),
+            groups: declared
+                .groups
+                .iter()
+                .map(settings::group_to_core)
+                .collect(),
+            fields,
+            secrets,
+            test: declared.test.as_ref().map(|t| t.tool.clone()),
+            untested: false,
+        })
+    }
+
+    /// 玩家在插件页存设置（ADR 066 第 2 期）：
+    ///
+    /// 1. **先迁格式**：存着的是旧版本、插件现在起得来（在跑、启动中、按需的或一直开着还没起的），先把它起来（启动时就迁），
+    ///    在跑却还没迁成的再迁一次；然后重新读存着的值。起不来（等游戏但游戏没开、已停止、出错、重试中）不为这个去起它；
+    /// 2. 逐个查（类型、选项、范围）→ 显示着的必填都填了；
+    /// 3. **保存前测试**（`[settings.test]`）：插件起得来就把还没存的那份放进 `_meta.kotone/settingsTest` 调那个工具，不行就
+    ///    什么都不存，回插件说的话；起不来就不试，直接存，回的表单标 `untested`（界面说“没法先试，已经存下”）；
+    /// 4. **写回**：先写设置（写之前重新读最新的 `plugins.<id>.settings`，只合进这次改的几项，别处同时改的 `trusted` 不会被冲掉；
+    ///    迁过了才标成清单的版本，没迁成的保留原来的版本号，留给下次启动再迁），再存 `secret`（凭据库 `plugin:<id>:<短名>`）；
+    ///    写设置失败不碰凭据，存凭据失败把设置和这次已经存了的凭据恢复原样；
+    /// 5. 插件在跑就发 `settings_changed`。
+    pub async fn save_settings(
+        &self,
+        id: &str,
+        change: settings::SettingsChange,
+    ) -> Result<settings::SettingsForm, settings::SaveError> {
+        use settings::SaveError;
+        let no_settings = || SaveError::NoSettings {
+            message: format!("插件 {id} 没有设置"),
+        };
+        let managed = self.shared.get(id).ok_or_else(no_settings)?;
+        let declared = managed
+            .manifest
+            .settings
+            .as_ref()
+            .filter(|s| !s.fields.is_empty())
+            .ok_or_else(no_settings)?;
+        let services = &self.shared.services;
+        let fields = settings::fields(id, declared);
+        let runnable = managed.runnable();
+        // 1. 先迁格式（起得来才迁；起插件时 start_plugin 就会迁）
+        let pending = |stored: &settings::StoredSettings| {
+            settings::pending_migrate(Some(declared), stored).filter(|_| !managed.tools_only)
+        };
+        if pending(&services.plugin_settings(id)).is_some() && runnable {
+            if let Ok(conn) = self.shared.clone().ready(&managed).await {
+                // 在跑、但启动时没迁成：再迁一次
+                if let Some(range) = pending(&services.plugin_settings(id)) {
+                    self.shared.migrate_settings(&managed, &conn, range).await;
+                }
+            }
+        }
+        let stored = services.plugin_settings(id);
+        let next = settings::apply(&fields, &stored.values, &change)?;
+        let before = kotone_core::config::effective_values(&fields, &stored.values);
+        let after = kotone_core::config::effective_values(&fields, &next);
+        let secret_set = |short: &str| match change.secrets.get(short) {
+            Some(value) => value.is_some(),
+            None => services
+                .secret_get(&secret_entry(id, short))
+                .is_ok_and(|v| v.is_some_and(|v| !v.is_empty())),
+        };
+        settings::check_required(&fields, &after, secret_set)?;
+        // 3. 保存前测试：起得来就试，插件说不行就什么都不存；起不来不为试去起它
+        let mut untested = false;
+        if let Some(test) = &declared.test {
+            if !managed.runnable() {
+                untested = true;
+            } else {
+                let meta = crate::bridge::SettingsTestMeta {
+                    values: after.clone(),
+                    secrets: change
+                        .secrets
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone().map_or(Value::Null, Value::String)))
+                        .collect(),
+                };
+                let meta = json!({ crate::bridge::SETTINGS_TEST_META: meta });
+                let outcome = match self.shared.clone().ready(&managed).await {
+                    Ok(conn) => {
+                        conn.call_tool_meta(
+                            managed.wire_name(&test.tool),
+                            json!({}),
+                            Some(meta),
+                            &self.shared.config.limits,
+                        )
+                        .await
+                    }
+                    Err(e) => Err(e),
+                };
+                match outcome {
+                    Ok(out) if !out.is_error => {}
+                    Ok(out) => {
+                        let said = managed.log.scrub(out.text.trim());
+                        return Err(SaveError::Test {
+                            message: if said.is_empty() {
+                                "插件说这样不能用".into()
+                            } else {
+                                said
+                            },
+                        });
+                    }
+                    Err(e) => {
+                        return Err(SaveError::Test {
+                            message: managed.log.scrub(&e.to_string()),
+                        })
+                    }
+                }
+            }
+        }
+        // 4. 写回：先设置（重新读最新的，只合进这次改的），再凭据
+        let latest = services.plugin_settings(id);
+        let merged = settings::apply(&fields, &latest.values, &change)?;
+        let version = if pending(&latest).is_some() {
+            latest.version
+        } else {
+            declared.version
+        };
+        services
+            .save_plugin_settings(
+                id,
+                &settings::StoredSettings {
+                    version,
+                    values: merged,
+                },
+            )
+            .map_err(|message| SaveError::Store { message })?;
+        let mut written: Vec<(String, Option<String>)> = Vec::new();
+        for (short, value) in &change.secrets {
+            let entry = secret_entry(id, short);
+            let old = services.secret_get(&entry).ok().flatten();
+            if services.secret_set(&entry, value.as_deref()).is_err() {
+                // 恢复原样：这次已经存了的凭据、设置
+                for (entry, old) in written.iter().rev() {
+                    let _ = services.secret_set(entry, old.as_deref());
+                }
+                let _ = services.save_plugin_settings(id, &latest);
+                return Err(SaveError::Store {
+                    message: format!("「{short}」存不进 Windows 的安全存储，这次什么都没存"),
+                });
+            }
+            written.push((entry, old));
+        }
+        for (short, value) in &change.secrets {
+            if value.is_some() {
+                remember_secret_name(&managed.dir, short);
+            }
+            managed
+                .invalid
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(short);
+        }
+        // 5. 通知插件：改了哪几个（值真变了的、碰过的 secret）
+        let mut changed: Vec<String> = fields
+            .iter()
+            .filter(|f| !f.is_secret() && before.get(f.short()) != after.get(f.short()))
+            .map(|f| f.short().to_string())
+            .collect();
+        changed.extend(change.secrets.keys().cloned());
+        if !changed.is_empty() {
+            if let Some(conn) = managed
+                .conn()
+                .filter(|_| managed.life().status == Status::Running)
+            {
+                conn.notify(
+                    crate::bridge::notification::SETTINGS_CHANGED,
+                    serde_json::to_value(crate::bridge::SettingsChanged { changed })
+                        .unwrap_or_default(),
+                )
+                .await;
+            }
+        }
+        let mut form = self.settings_form(id).ok_or_else(no_settings)?;
+        form.untested = untested;
+        Ok(form)
     }
 
     /// 宿主管着的插件 id。
@@ -1291,6 +1549,43 @@ pub fn catalog_entries(manifest: &Manifest, builtin: bool) -> Vec<CatalogEntry> 
 }
 
 impl Shared {
+    /// 插件现在的设置值（`kotone/settings.get`）。
+    pub(crate) fn settings_values(
+        &self,
+        managed: &Managed,
+    ) -> Option<crate::bridge::SettingsValues> {
+        let declared = managed.manifest.settings.as_ref()?;
+        let fields = settings::fields(managed.id(), declared);
+        let stored = self.services.plugin_settings(managed.id());
+        Some(crate::bridge::SettingsValues {
+            version: declared.version,
+            values: kotone_core::config::effective_values(&fields, &stored.values),
+        })
+    }
+
+    /// 插件报某个 `secret` 设置失效了（`kotone/settings.invalid`）。
+    pub(crate) fn mark_invalid(&self, managed: &Managed, field: &str, reason: Option<String>) {
+        managed
+            .invalid
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(field.to_string(), reason.unwrap_or_default());
+        self.services.settings_changed(managed.id());
+    }
+
+    /// 插件自己存了某条凭据：同名的 `secret` 设置不再算失效。
+    pub(crate) fn secret_renewed(&self, managed: &Managed, name: &str) {
+        let removed = managed
+            .invalid
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(name)
+            .is_some();
+        if removed {
+            self.services.settings_changed(managed.id());
+        }
+    }
+
     fn lock_plugins(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<Managed>>> {
         self.plugins.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -1372,11 +1667,33 @@ impl Shared {
                 life.generation
             };
             self.notify(&managed);
+            // 凭据失效只算这一次运行报的（插件标准 3.9）：重启以后要插件再报
+            let had_invalid = {
+                let mut invalid = managed.invalid.lock().unwrap_or_else(|p| p.into_inner());
+                let had = !invalid.is_empty();
+                invalid.clear();
+                had
+            };
+            if had_invalid {
+                self.services.settings_changed(managed.id());
+            }
             for sub in ["data", "cache", "logs"] {
                 let _ = std::fs::create_dir_all(managed.dir.join(sub));
             }
-            match connection::connect(self.clone(), managed.clone(), generation).await {
+            // 设置格式升了版本（ADR 066 第 2 期）：握手时告诉插件，连上以后先迁，迁完才算起来了
+            let migrate = if managed.tools_only {
+                None
+            } else {
+                settings::pending_migrate(
+                    managed.manifest.settings.as_ref(),
+                    &self.services.plugin_settings(managed.id()),
+                )
+            };
+            match connection::connect(self.clone(), managed.clone(), generation, migrate).await {
                 Ok(conn) => {
+                    if let Some(range) = migrate {
+                        self.migrate_settings(&managed, &conn, range).await;
+                    }
                     let current = managed.life().generation == generation;
                     if !current {
                         // 起的时候被停了
@@ -1397,6 +1714,70 @@ impl Shared {
                 }
             }
         })
+    }
+
+    /// 迁设置格式：发 `kotone/settings.migrate`、按新清单查回来的值、存成新版本。没迁成（插件不认、出错、超时）照旧存着，
+    /// 不丢；插件照常起（它读到的是按新清单还放得进的那些）。
+    async fn migrate_settings(
+        &self,
+        managed: &Arc<Managed>,
+        conn: &Arc<connection::Connection>,
+        range: crate::bridge::MigrateRange,
+    ) {
+        let Some(declared) = managed.manifest.settings.as_ref() else {
+            return;
+        };
+        let stored = self.services.plugin_settings(managed.id());
+        let fields = settings::fields(managed.id(), declared);
+        let old: serde_json::Map<String, Value> = stored
+            .values
+            .iter()
+            .filter(|(k, _)| !crate::naming::RESERVED_SETTING_IDS.contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let params = crate::bridge::MigrateParams {
+            from: range.from,
+            to: range.to,
+            values: old,
+        };
+        let answer = conn
+            .request(
+                crate::bridge::host_method::SETTINGS_MIGRATE,
+                serde_json::to_value(params).unwrap_or_default(),
+                self.config.limits.tool_timeout,
+            )
+            .await
+            .and_then(|value| {
+                serde_json::from_value::<crate::bridge::MigrateResult>(value)
+                    .map_err(|e| format!("插件回的东西看不懂：{e}"))
+            });
+        match answer {
+            Ok(result) => {
+                let next = settings::StoredSettings {
+                    version: range.to,
+                    values: settings::migrated(&fields, &stored.values, result.values),
+                };
+                match self.services.save_plugin_settings(managed.id(), &next) {
+                    Ok(()) => {
+                        managed.log.line(
+                            "kotone",
+                            &format!("设置从第 {} 版迁到了第 {} 版", range.from, range.to),
+                        );
+                        self.services.settings_changed(managed.id());
+                    }
+                    Err(why) => managed
+                        .log
+                        .line("kotone", &format!("迁好的设置存不进去：{why}")),
+                }
+            }
+            Err(why) => managed.log.line(
+                "kotone",
+                &format!(
+                    "设置没迁成（第 {} 版 → 第 {} 版），照旧存着：{why}",
+                    range.from, range.to
+                ),
+            ),
+        }
     }
 
     /// 连接断了（不是宿主关的）：插件崩了。

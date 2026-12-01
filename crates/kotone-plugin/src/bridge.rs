@@ -7,6 +7,8 @@
 //! - **插件调宿主**：服务器发给客户端的请求，方法名都以 `kotone/` 开头（[`method`]）。结果是 JSON 对象；没什么可回的回 `{}`。
 //!   （MCP 2026-07-28 起不许服务器主动发请求，到时桥要换走法；现在宿主固定用 `initialize` 握手。）
 //! - **宿主通知插件**：[`notification`]。
+//! - **宿主调插件**（ADR 066 第 2 期）：设置格式升了版本时，宿主在握手之后、用这个插件之前先发 [`host_method::SETTINGS_MIGRATE`]；
+//!   保存设置前调 `[settings.test]` 的工具时，`tools/call` 的 `_meta` 里带 [`SETTINGS_TEST_META`]（还没存的那份设置）。
 //! - **入口回调**（插件标准第 6 节）：宿主回调插件登记的工具方法时，在 `tools/call` 的 `_meta` 里带 [`ENTRY_META`]
 //!   （[`EntryMeta`]：这一次的令牌、入口、游戏）；这一次调用期间插件拿令牌调 `kotone/input.*`、`kotone/voice.synthesize`。
 //! - **错误**：JSON-RPC 错误，`code` 见 [`ErrorKind`]，`data` 是 `{"kotone": "<种类>"}`，`message` 是给人看的一句话。
@@ -39,6 +41,18 @@ pub struct HostInfo {
     pub plugin: String,
     /// 宿主分配的目录。
     pub dirs: Dirs,
+    /// 设置格式要迁（ADR 066 第 2 期）：存着的是 `from` 版，清单是 `to` 版。有它时宿主握手以后紧接着发
+    /// [`host_method::SETTINGS_MIGRATE`]，迁完才用这个插件（调工具、发 `settings_changed`、观察项）；SDK 也等迁完才跑
+    /// `on_start`。没有 = 不用迁。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_migrate: Option<MigrateRange>,
+}
+
+/// 设置格式从第几版迁到第几版。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrateRange {
+    pub from: u32,
+    pub to: u32,
 }
 
 /// 宿主分配给插件的目录：`<KOTONE_HOME>/plugins/<id>/{data,cache,logs}`。
@@ -108,9 +122,15 @@ pub mod method {
     pub const INPUT_FOREGROUND: &str = "kotone/input.foreground";
     /// Kotone 这会儿在不在用麦克风（要在清单里声明 `microphone`）：`{}` → [`super::MicrophoneState`]。
     pub const MICROPHONE_STATE: &str = "kotone/microphone.state";
+    /// 读自己现在的设置（清单 `[[settings.fields]]`，ADR 066 第 2 期）：`{}` → [`super::SettingsValues`]。`secret` 不在里面，
+    /// 用 [`SECRET_GET`] 按字段的短名读。
+    pub const SETTINGS_GET: &str = "kotone/settings.get";
+    /// 报一个 `secret` 设置失效了（登录过期、Key 被吊销）：[`super::SettingsInvalidParams`] → `{}`。插件页显示“重新登录”，
+    /// 玩家重新填了（或者你自己 [`SECRET_SET`] 存了新的）就不再显示。
+    pub const SETTINGS_INVALID: &str = "kotone/settings.invalid";
 
     /// 全部（宿主认的就这些）。
-    pub const ALL: [&str; 20] = [
+    pub const ALL: [&str; 22] = [
         EVENT_EMIT,
         STATE_PUT,
         STATE_PATCH,
@@ -131,6 +151,8 @@ pub mod method {
         INPUT_WAIT,
         INPUT_FOREGROUND,
         MICROPHONE_STATE,
+        SETTINGS_GET,
+        SETTINGS_INVALID,
     ];
 
     /// 只在入口回调里能用的（要带这一次的令牌）。
@@ -238,6 +260,74 @@ pub mod notification {
     /// 玩家按了“停下”（ADR 062）：停掉正在替玩家做的事（没念完的话、正在发的消息）。玩家自己开的（放着的歌）不停。
     /// 参数 `{"reason": "<为什么>"}`。
     pub const STOP: &str = "notifications/kotone/stop";
+    /// 设置改了（ADR 066 第 2 期）：[`super::SettingsChanged`]（改了哪几个字段的短名，`secret` 也在里面）。新的值用
+    /// `kotone/settings.get`、`kotone/secret.get` 读。插件没在运行时不发（下次启动时读到的就是新的）。
+    pub const SETTINGS_CHANGED: &str = "notifications/kotone/settings_changed";
+}
+
+/// 宿主发给插件的请求（客户端 → 服务器的 JSON-RPC 请求，方法名也以 `kotone/` 开头；插件不认的回 `method_not_found`）。
+pub mod host_method {
+    /// 迁设置格式（ADR 066 第 2 期）：[`super::MigrateParams`] → [`super::MigrateResult`]。只在握手里
+    /// [`super::HostInfo::settings_migrate`] 有值时发，发完、回了才用这个插件。
+    pub const SETTINGS_MIGRATE: &str = "kotone/settings.migrate";
+}
+
+/// 保存设置前调 `[settings.test]` 的工具时，`tools/call` 的 `_meta` 里的键（值是 [`SettingsTestMeta`]）。
+pub const SETTINGS_TEST_META: &str = "kotone/settingsTest";
+
+/// `kotone/settings.get` 的结果。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SettingsValues {
+    /// 清单 `[settings] version`。
+    pub version: u32,
+    /// 字段短名 → 现在的值（玩家存过的；没存过的是清单的 `default`；没有默认值又没存过的不在里面）。`secret` 不在里面。
+    pub values: Map<String, Value>,
+}
+
+/// `kotone/settings.invalid` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsInvalidParams {
+    /// 清单里一个 `secret` 字段的短名。
+    pub field: String,
+    /// 给玩家看的一句话（“登录过期了”）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// `notifications/kotone/settings_changed` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SettingsChanged {
+    /// 改了的字段（短名）。
+    pub changed: Vec<String>,
+}
+
+/// `kotone/settings.migrate` 的参数。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MigrateParams {
+    /// 存着的是第几版。
+    pub from: u32,
+    /// 清单现在是第几版。
+    pub to: u32,
+    /// 存着的值（短名 → 值，照 `from` 版存的；`secret` 不在里面，要搬凭据自己用 `kotone/secret.*`）。
+    pub values: Map<String, Value>,
+}
+
+/// `kotone/settings.migrate` 的结果。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MigrateResult {
+    /// 照 `to` 版的新值（短名 → 值）。宿主按新清单逐个查，放不进的丢掉（用默认值）。
+    pub values: Map<String, Value>,
+}
+
+/// 保存前测试时 `_meta.kotone/settingsTest` 里的东西：这次要存、还没存的设置。
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SettingsTestMeta {
+    /// 存了以后的全部值（同 [`SettingsValues::values`]）。
+    pub values: Map<String, Value>,
+    /// 这次改了的 `secret`（短名 → 新值；null = 这次清掉）。没改的照旧用 `kotone/secret.get` 读。
+    #[serde(default)]
+    pub secrets: Map<String, Value>,
 }
 
 /// `kotone/event.emit` 的参数。

@@ -151,3 +151,95 @@ fn hello_depends_on_the_bridge_only() {
     assert!(entry.contains("\"kotone-plugin\""), "{entry}");
     assert!(!entry.contains("\"kotone-core\""), "{entry}");
 }
+
+/// 设置（ADR 066 第 2 期）：招呼语、语气取现在的设置；改了收到 `settings_changed`；保存前测试口令是 wrong 就不行；
+/// 平时口令是 expired 报失效；第 1 版（布尔 formal）存着的先迁成第 2 版（tone）。
+#[tokio::test]
+async fn settings_are_read_tested_and_migrated() {
+    use std::collections::BTreeMap;
+    use std::time::{Duration, Instant};
+    let host = FakeHost::start_with(
+        hello::server(),
+        Fake {
+            settings: json!({"formal": true, "greeting": "嗨"})
+                .as_object()
+                .cloned()
+                .unwrap(),
+            settings_version: 1,
+            secrets: BTreeMap::from([("token".to_string(), "expired".to_string())]),
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let (stored, version) = host.stored_settings();
+    assert_eq!(version, 2);
+    assert_eq!(
+        stored,
+        *json!({"tone": "正式", "greeting": "嗨"})
+            .as_object()
+            .unwrap()
+    );
+    let out = host
+        .call_tool("hello.greet", json!({"name": "琴音"}))
+        .await
+        .unwrap();
+    assert_eq!(out.text, "嗨，琴音。");
+
+    // 保存前测试：wrong 不行，别的行（没改口令时看存着的）
+    let values = json!({"greeting": "嗨", "tone": "随意"})
+        .as_object()
+        .cloned()
+        .unwrap();
+    let wrong = BTreeMap::from([("token".to_string(), Some("wrong".to_string()))]);
+    assert!(
+        host.test_settings(values.clone(), wrong)
+            .await
+            .unwrap()
+            .is_error
+    );
+    assert!(
+        !host
+            .test_settings(values, BTreeMap::new())
+            .await
+            .unwrap()
+            .is_error
+    );
+
+    // 平时调到、口令过期：报失效
+    let checked = host
+        .call_tool("hello.check_token", json!({}))
+        .await
+        .unwrap();
+    assert!(checked.is_error);
+    assert_eq!(
+        host.invalid_settings().get("token"),
+        Some(&Some("口令过期了".to_string()))
+    );
+
+    // 改了设置：插件读一遍、记进状态；存了新口令就不算失效
+    host.set_settings(
+        json!({"tone": "随意"}).as_object().cloned().unwrap(),
+        BTreeMap::from([("token".to_string(), Some("fresh".to_string()))]),
+    )
+    .await;
+    let start = Instant::now();
+    while host
+        .state()
+        .and_then(|s| s.get("settings").cloned())
+        .is_none()
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "没收到 settings_changed"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        host.state().unwrap()["settings"],
+        json!({"changed": ["tone", "token"], "greeting": "嗨", "tone": "随意"})
+    );
+    assert!(host.invalid_settings().is_empty());
+    assert!(host.refused().is_empty(), "{:?}", host.refused());
+    host.close().await;
+}

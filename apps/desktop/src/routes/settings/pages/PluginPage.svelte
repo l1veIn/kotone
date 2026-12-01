@@ -8,6 +8,9 @@
   // 这一版还没看过、又看到它有风险的开关开着（默认就开着的，或者刚在这里打开的）时自己弹一次。只是提示，不动开关。
   // 第三方插件也有这个弹窗（“它是别人写的程序”和它清单里的 `risk`，ADR 047）；写了 `risk` 的第一次点开时弹一次。
   // 名字旁边一个“ⓘ”打开「插件信息」（ADR 049 D7：只读，作者、仓库、版本、它能做什么、它会运行什么），App 和设置里都在。
+  // 设置由清单声明（ADR 066 第 2 期）：走插件桥、清单里有 `[[settings.fields]]` 的插件，「设置」最上面是 Kotone 照清单画的表单
+  // （PluginSettingsForm，所有插件同一种）；下面给“这个插件带的自动化”（ADR 067）留的位置（这一期空着）；再下面是插件原来的
+  // 设置（第三方的连接 / Key / 信任 / 数据开关……）和推送。还在老宿主里的内置插件没有表单，照旧。
   // App 的位置是通用的：现在放内置插件的页面（plugins/<id>/ui，登记在 lib/pluginUi.ts）；以后的第三方插件
   // （别的仓库的 MCP App）在这里用沙盒 iframe 显示它的 `ui://` 资源，宿主不给它套样式。
   import { onMount } from "svelte";
@@ -16,9 +19,12 @@
   import { openTarget } from "$lib/stores/navigation";
   import { hasRiskNotes, listPlugins, pluginClicks, pluginName, pluginsStore, riskUnseen, riskyOn, thirdPartyRisk } from "$lib/plugins";
   import { PLUGIN_UI } from "$lib/pluginUi";
+  import { isRemote } from "$lib/mcpServers";
   import PluginPushes from "$lib/components/plugins/PluginPushes.svelte";
   import PluginRiskDialog from "$lib/components/plugins/PluginRiskDialog.svelte";
   import PluginInfoDialog from "$lib/components/plugins/PluginInfoDialog.svelte";
+  import PluginSettingsForm from "$lib/components/plugins/PluginSettingsForm.svelte";
+  import { loadSettingsForm, onSettingsFormChanged, type SettingsForm } from "$lib/pluginSettings";
   import { m } from "$lib/paraglide/messages.js";
 
   let { id, open = null }: { id: string; open?: { params: Record<string, unknown>; n: number } | null } = $props();
@@ -29,14 +35,30 @@
   const Icon = $derived(ui?.icon);
   /** 有内置推送：设置里有宿主画的“推送”一节。 */
   const hasPushes = $derived((plugin?.manifest.pushes?.length ?? 0) > 0);
-  const hasSettings = $derived(!!Settings || hasPushes);
+  /** 清单声明的设置表单（没有是 null）。 */
+  let form = $state<SettingsForm | null>(null);
+  const hasSettings = $derived(!!Settings || hasPushes || !!form);
+  async function reloadForm(plugin: string) {
+    try {
+      const next = await loadSettingsForm(plugin);
+      if (plugin === id) form = next;
+    } catch {
+      if (plugin === id) form = null;
+    }
+  }
+  $effect(() => {
+    void reloadForm(id);
+  });
   let loaded = $state(false);
   /** 正在看插件的设置（不是 App）。 */
   let showSettings = $state(false);
 
   onMount(() => {
-    if ($pluginsStore.length) { loaded = true; return; }
-    void listPlugins().catch((error) => toast(false, errText(error))).finally(() => (loaded = true));
+    // 插件报了凭据失效、迁了格式：表单重新读
+    const unlisten = onSettingsFormChanged((plugin) => { if (plugin === id) void reloadForm(plugin); });
+    if ($pluginsStore.length) loaded = true;
+    else void listPlugins().catch((error) => toast(false, errText(error))).finally(() => (loaded = true));
+    return () => void unlisten.then((off) => off());
   });
 
   // 「去看看」的位置、App 里的“去设置”（`openTarget({ page: "plugin", id, params: { view: "settings" } })`）
@@ -111,6 +133,13 @@
       </div>
       {#if showSettings && hasSettings}
         <div data-testid="plugin-settings">
+          {#if form}
+            <!-- 清单声明的设置（最上面），下面是“这个插件带的自动化”的位置（ADR 067，这一期空着） -->
+            <div class="ui-scope mx-auto w-full max-w-3xl px-6 pt-6 text-foreground">
+              <PluginSettingsForm {form} name={pluginName(plugin.manifest)} thirdParty={isRemote(plugin)} onsaved={(next) => (form = next)} />
+            </div>
+          {/if}
+          <div data-testid="plugin-automations-slot" hidden></div>
           {#if Settings}<Settings {plugin} {open} />{/if}
           {#if hasPushes}
             <!-- 宿主画的“推送”（和设置页同一列宽） -->

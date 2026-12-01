@@ -1,0 +1,54 @@
+{
+  "plugin": "hello",
+  "version": 2,
+  "fields": [
+    {
+      "key": "plugin.hello.greeting",
+      "kind": "string",
+      "label": "招呼语",
+      "description": "打招呼时说的开头，例如“你好”“嗨”；改了以后下一次招呼就用新的",
+      "default": "你好",
+      "required": false,
+      "common": true
+    },
+    {
+      "key": "plugin.hello.tone",
+      "kind": "enum",
+      "label": "语气",
+      "description": "随意：句末用感叹号；正式：句末用句号",
+      "options": [
+        "随意",
+        "正式"
+      ],
+      "default": "随意",
+      "required": false,
+      "common": true
+    },
+    {
+      "key": "plugin.hello.token",
+      "kind": "secret",
+      "label": "口令",
+      "description": "演示用的登录口令：存在 Windows 的安全存储里，不进设置文件和诊断包；填 wrong 存不上（保存前的测试不过）",
+      "required": false,
+      "group": "account",
+      "common": true
+    }
+  ],
+  "groups": [
+    {
+      "id": "account",
+      "label": "账号",
+      "description": "演示用：口令存在 Windows 的安全存储里，表单里遮住"
+    }
+  ],
+  "values": {
+    "greeting": "你好",
+    "tone": "随意"
+  },
+  "secrets": {
+    "token": {
+      "set": false
+    }
+  },
+  "test": "hello.check_token"
+}
