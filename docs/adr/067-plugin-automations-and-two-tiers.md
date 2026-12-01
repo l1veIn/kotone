@@ -44,7 +44,7 @@ if args.scope == "key" and args.kind ~= "key" then return end
 say{ text = args.champion .. " 出了 " .. args.item, urgency = 2, expires = 8 }   -- 排队、打断与合并由说话队列自己做（ADR 061）
 ```
 
-- 触发照现在的 `on` / `schedule`，加 ADR 063 的热键（`hotkey = { press = "hold" }`，玩家在热键页绑键）。
+- 触发照现在的 `on`（事件 `on.event`、状态边沿 `on.when` 见 ADR 075）/ `schedule`，加 ADR 063 的热键（`hotkey = { press = "hold" }`，玩家在热键页绑键）。
 - 参数类型和 ADR 066 的设置表单共用同一个 `FieldSpec`（含给玩家和伙伴读的 `description`），Kotone 用同一个表单画，并在 ADR 073 中一并接入统一配置目录。
 - 源码在插件的文件夹里，玩家和伙伴都能读（「自动化」页点开就是源码；伙伴用 `automation.get` 读）。
 

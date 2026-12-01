@@ -28,6 +28,7 @@
 | [072](072-upgrade-to-0-2-0.md) | 0.2.0 的升级搬迁（一次性断点） | 地基 | （查漏：一次性断点） | 2–4 跟着做，4 收尾验收 |
 | [073](073-config-registry.md) | 一份配置目录（地基、插件、自动化共用，伙伴代调） | 地基 | （0.2.0 新增：配置目录） | 3 · 第 4 期（067 后） |
 | [074](074-overlay-foundation.md) | 覆盖层归地基（弹幕、悬浮窗、屏幕标注与避让区共底） | 地基 | （0.2.0 新增：覆盖层） | 2 · 第 10 期（056 第 4 期后） |
+| [075](075-world-state-and-edge-triggers.md) | 共享世界状态表与 `on.when` 边沿触发 | 地基·自动化 | （0.2.0 新增：状态表与边沿触发） | 3 · 第 5 期（073 后、重写插件前） |
 
 ### 第 2 步：地基（一个分支）
 
@@ -46,7 +47,7 @@
 ### 第 3 步：插件桥（一个分支）
 
 ```
-065 标准和 SDK（hello 小插件跑通、Steam 插件不用 SDK 升级）→ 066 界面 → 067 自带的自动化和两档授权 → 073 一份配置目录
+065 标准和 SDK（hello 小插件跑通、Steam 插件不用 SDK 升级）→ 066 界面 → 067 自带的自动化和两档授权 → 073 一份配置目录 → 075 共享世界状态表与边沿触发
 ```
 
 ### 第 4 步：所有插件统一重做（每做完一个出一个 rc）
@@ -78,3 +79,4 @@
 | `kotone-cli` 依赖音乐和语音输入、`kotone-core` 和 `kotone-agent` 的测试依赖插件 | 断开，搬进插件文件夹 | 056、068 |
 | `kotone-core/src/settings_guide.rs`（静态表） | `kotone-core::config`（地基、插件、自动化统一配置目录） | 073 |
 | `floating/`、`screen_corner.rs`、弹幕窗（`routes/danmaku/`） | `kotone-core::overlay`、`foundation/overlay/`、`routes/overlay/` | 074 |
+| `kotone-core/src/catalog/state.rs`（只管 `kotone.state`） | `kotone-core::state`（共享世界状态表与只读条件求值）+ `kotone-script` 的 `on.when` | 075 |
