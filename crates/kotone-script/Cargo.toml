@@ -17,3 +17,6 @@ serde_json.workspace = true
 # 测试内置自动化（本体的定义在 kotone-core 的自动化库里，内置插件的在各自 plugin.toml 的 [[automations]]，
 # 用插件契约的清单解析读）真的能跑：只在测试里用。kotone-core 已经是正式依赖。
 kotone-plugin-api.workspace = true
+# “听一句”（ADR 056 第 4 期）的验收：热键触发的程序 listen("release") 经真的地基·听（假麦克风 + mock-stream 引擎）拿到原话。
+kotone-stt.workspace = true
+tokio.workspace = true

@@ -26,7 +26,7 @@ use kotone_tools::host::HostError;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 /// 工具服务用的限制：目录里工具服务的那些照它合成，工具服务也照它跑（`exits::tool_service`；对不上工具服务直接报错）。
 pub(crate) fn service_limits() -> kotone_tools::ServiceLimits {
@@ -47,6 +47,8 @@ pub(crate) fn assemble(limits: &kotone_tools::ServiceLimits) -> CapabilityCatalo
     caps.extend(kotone_core::computer::catalog::capabilities());
     // 出口这一期都关着的输出（ADR 061）：叫伙伴、问玩家、说到游戏语音里；程序里有简写
     caps.extend(kotone_core::catalog::output::not_exposed());
+    // 地基·听的“听一句”（ADR 056 第 4 期）：只读；出口都关着，程序里的 `listen` 是它的简写
+    caps.push(kotone_core::listen_once::capability());
     caps.extend(kotone_agent::catalog::capabilities());
     CapabilityCatalog::new(caps).expect("能力目录里的名字不重复")
 }
@@ -67,6 +69,13 @@ pub(crate) fn state(app: &AppHandle) -> Value {
     }
     for (session, program) in super::hearing::app_audio::active(app) {
         listening.push(json!({"by": "companion", "session": session, "app": program}));
+    }
+    // 自动化的“听一句”（ADR 056 第 4 期）：谁在听（“自动化：名字”）
+    if let Some(who) = app
+        .try_state::<crate::SharedState>()
+        .and_then(|state| state.orchestrator.listener())
+    {
+        listening.push(json!({"by": "automation", "who": who}));
     }
     let hearing = json!({
         "ready": super::hearing::ready(app),

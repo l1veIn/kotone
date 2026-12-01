@@ -2921,8 +2921,10 @@ version = "0.1.0"
 dependencies = [
  "kotone-core",
  "kotone-plugin-api",
+ "kotone-stt",
  "mlua",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

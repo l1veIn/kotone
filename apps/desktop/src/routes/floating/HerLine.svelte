@@ -2,8 +2,13 @@
   // 悬浮窗里她的那句话（ADR 043 D6；原来是单独的对话气泡窗口 routes/companion，ADR 018）：状态行 + 正文，是贴着头像的
   // 气泡（头像在 Avatar.svelte）。状态由后端 bubble.rs 推送（kotone://bubble）。
   // `compact`：聊天小窗最下面的一行（在听、听清了、等你回答、收尾、出错——对话里还没有的），不画气泡底。
+  // 自动化的“听一句”在听（`snap.listener`，ADR 056 第 4 期）：状态行写明是谁在听，几根小竖条照真的音量（`kotone://hearing/level`，
+  // 地基直接画、不经过脚本）；她在听时照旧是动画。
   import { onMount } from "svelte";
+  import { listen } from "@tauri-apps/api/event";
   import { askRemaining, bubbleBody, bubbleLook, type BubbleSnapshot } from "../../lib/bubble";
+  import { isTauri } from "../../lib/ipc";
+  import { HEARING_LEVEL } from "../../lib/stores/state";
 
   let { snap, compact = false }: { snap: BubbleSnapshot; compact?: boolean } = $props();
 
@@ -11,6 +16,26 @@
   const look = $derived(snap.phase !== "hidden" ? bubbleLook[snap.phase] : null);
   const body = $derived(bubbleBody(snap));
   const remaining = $derived(askRemaining(snap, now));
+  /** 几根竖条各自的高低（同一个音量，看起来不一样高）。 */
+  const BARS = [0.7, 1, 0.85, 0.6];
+  const live = $derived(snap.phase === "listening" && !!snap.listener);
+  let level = $state(0);
+  const barScale = (i: number) => Math.max(0.2, Math.min(1, level * 8 * BARS[i]));
+
+  $effect(() => {
+    if (!live || !isTauri) return;
+    let stop: (() => void) | undefined;
+    let gone = false;
+    void listen<{ rms: number }>(HEARING_LEVEL, (e) => { level = e.payload.rms; }).then((unlisten) => {
+      if (gone) unlisten();
+      else stop = unlisten;
+    });
+    return () => {
+      gone = true;
+      stop?.();
+      level = 0;
+    };
+  });
 
   onMount(() => {
     const timer = setInterval(() => { if (snap.phase === "asking") now = Date.now(); }, 100);
@@ -24,6 +49,10 @@
     <div class="label">
       {#if snap.phase === "thinking" || snap.phase === "recognizing"}
         <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+      {:else if live}
+        <span class="bars live" aria-hidden="true" data-testid="listen-level" data-level={level}>
+          {#each BARS as _, i (i)}<i style="transform: scaleY({barScale(i)})"></i>{/each}
+        </span>
       {:else if snap.phase === "listening"}
         <span class="bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       {/if}
@@ -80,6 +109,7 @@
   .bars i:nth-child(2) { animation-delay: .2s; }
   .bars i:nth-child(3) { animation-delay: .4s; }
   .bars i:nth-child(4) { animation-delay: .1s; }
+  .bars.live i { animation: none; transform-origin: center; transition: transform .08s linear; }
 
   @keyframes hop { 0%, 100% { transform: translateY(0); opacity: .5; } 50% { transform: translateY(-3px); opacity: 1; } }
   @keyframes eq { 0%, 100% { transform: scaleY(.35); } 50% { transform: scaleY(1); } }

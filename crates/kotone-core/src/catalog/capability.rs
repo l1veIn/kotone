@@ -363,6 +363,9 @@ pub enum Route {
     /// `foundation/computer/` 执行。这一期只经自动化 Lua 的内置函数用（[`Capability::lua`] 列出的 `key`、`click`、`ocr`……
     /// 是它们的简写）、`game.act` 在里面用；程序里 `tool()` 调不了，也不给她和外部 Agent（出口都关着）。
     Computer,
+    /// 地基·听的“听一句”（ADR 056 第 4 期：`hearing.listen`，`kotone_core::listen_once`）：这一期只经自动化 Lua 的全局函数
+    /// `listen` 用（[`Capability::lua`]），出口都关着；不给她、外部 Agent、插件桥，程序里 `tool()` 也调不了。
+    Hearing,
 }
 
 /// 目录里的一条。

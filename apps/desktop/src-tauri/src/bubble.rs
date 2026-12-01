@@ -56,6 +56,8 @@ pub struct Snapshot {
     pub ask_seconds: Option<u64>,
     pub ask_started_ms: Option<u64>,
     pub corner: BubbleCorner,
+    /// 在听的不是她、是自动化的“听一句”（ADR 056 第 4 期）：谁在听（“自动化：名字”）。在听时界面照它把音量画出来。
+    pub listener: Option<String>,
 }
 
 /// 纯状态（不碰窗口，便于测试）。
@@ -82,6 +84,7 @@ impl Default for Model {
                 ask_seconds: None,
                 ask_started_ms: None,
                 corner: BubbleCorner::default(),
+                listener: None,
             },
             holding: false,
             follow_up: false,
@@ -108,6 +111,7 @@ impl Model {
         self.snap.phase = phase;
         self.snap.label = label.to_string();
         self.snap.text = text.to_string();
+        self.snap.listener = None;
         if !matches!(phase, Phase::Asking) {
             self.snap.ask_seconds = None;
             self.snap.ask_started_ms = None;
@@ -132,6 +136,28 @@ impl Model {
         self.holding = false;
         self.snap.heard.clear();
         self.set(Phase::Listening, label, "")
+    }
+
+    /// 自动化的“听一句”在听（ADR 056 第 4 期）：写明是谁在听（谁在听都显示在悬浮窗这同一个地方）。她正在念的、在等回答的
+    /// 也让开：开麦前本来就停了她的播报，麦克风同一时间只有一个人在用。
+    pub fn listening_for(&mut self, who: &str) -> &Snapshot {
+        self.holding = false;
+        self.snap.heard.clear();
+        self.set(Phase::Listening, &format!("{who} · 在听…"), "");
+        self.snap.listener = Some(who.to_string());
+        &self.snap
+    }
+
+    /// 自动化的“听一句”说完了、正在识别。
+    pub fn recognizing_for(&mut self, who: &str) -> Option<&Snapshot> {
+        if self.snap.phase != Phase::Listening {
+            return None;
+        }
+        let heard = self.snap.heard.clone();
+        self.set(Phase::Recognizing, &format!("{who} · 听清了…"), "");
+        self.snap.heard = heard;
+        self.snap.listener = Some(who.to_string());
+        Some(&self.snap)
     }
 
     pub fn heard(&mut self, text: &str) -> Option<&Snapshot> {
@@ -375,6 +401,18 @@ pub fn enabled(app: &AppHandle) -> bool {
     config(app).is_some_and(|c| c.enabled)
 }
 
+/// 自动化的“听一句”的状态事件：谁在听（`who`，没写就是“自动化”）。
+pub fn automation_listener(payload: &Value) -> Option<String> {
+    (payload.pointer("/payload/purpose").and_then(Value::as_str) == Some("automation")).then(|| {
+        payload
+            .pointer("/payload/who")
+            .and_then(Value::as_str)
+            .filter(|who| !who.trim().is_empty())
+            .unwrap_or("自动化")
+            .to_string()
+    })
+}
+
 /// 这次录音会话归气泡管吗：琴音的会话（呼叫键、唤醒、聊天页的呼叫按钮）。
 pub fn owns_session(app: &AppHandle, payload: &Value) -> bool {
     enabled(app) && payload.pointer("/payload/purpose").and_then(Value::as_str) == Some("assistant")
@@ -417,9 +455,22 @@ pub fn snapshot(app: &AppHandle) -> Option<Snapshot> {
     Some(snap)
 }
 
-/// 录音状态（`kotone://hearing/state`）。只处理归气泡管的会话。
+/// 录音状态（`kotone://hearing/state`）。只处理归气泡管的会话；自动化的“听一句”（`purpose: "automation"`）写明是谁在听，
+/// 不看“显示悬浮窗”开关（谁在听一定看得见，ADR 056 第 4 期），收尾（idle）和她的一样收起。
 pub fn on_state(app: &AppHandle, payload: &Value) {
     let state = payload.get("state").and_then(Value::as_str).unwrap_or("");
+    if let Some(who) = automation_listener(payload) {
+        match state {
+            "listening" => {
+                update(app, |m| Some(m.listening_for(&who).clone()));
+            }
+            "transcribing" => {
+                update(app, |m| m.recognizing_for(&who).cloned());
+            }
+            _ => {}
+        }
+        return;
+    }
     if state != "idle" && !owns_session(app, payload) {
         return;
     }
@@ -765,6 +816,52 @@ mod tests {
             (Phase::Listening, PRESS_TO_END_LABEL)
         );
         assert_eq!(m.listening().label, "在听…");
+    }
+
+    /// 自动化的“听一句”（ADR 056 第 4 期）：悬浮窗写明“自动化：名字”在听，边说边出字照常；识别完收起（收尾和她的一样）。
+    /// 她的那一句不带 `listener`。
+    #[test]
+    fn an_automation_listening_says_who_is_listening() {
+        let mut m = Model::default();
+        // 她正在念：让开（开麦前播报已经停了）
+        m.speaking("好的");
+        let snap = m.listening_for("自动化：语音输入").clone();
+        assert_eq!(snap.phase, Phase::Listening);
+        assert_eq!(snap.label, "自动化：语音输入 · 在听…");
+        assert_eq!(snap.listener.as_deref(), Some("自动化：语音输入"));
+        assert!(m.active(), "在听：头像外面的进度条不走");
+        let snap = m.heard("对面打野").unwrap().clone();
+        assert_eq!(snap.heard, "对面打野");
+        assert_eq!(snap.listener.as_deref(), Some("自动化：语音输入"));
+        let snap = m.recognizing_for("自动化：语音输入").unwrap().clone();
+        assert_eq!(snap.phase, Phase::Recognizing);
+        assert_eq!(snap.label, "自动化：语音输入 · 听清了…");
+        assert_eq!(snap.heard, "对面打野");
+        // 收尾（idle）：和她的一样，还在听 / 听清了就收起，不带着“谁在听”
+        let snap = m.hide().clone();
+        assert_eq!(snap.phase, Phase::Hidden);
+        assert_eq!(snap.listener, None);
+        // 她的那一句
+        assert_eq!(m.listening().listener, None);
+    }
+
+    /// 状态事件里认出自动化的“听一句”（`purpose: "automation"` + `who`）；她的会话不是。
+    #[test]
+    fn automation_listening_is_told_apart_by_purpose() {
+        use serde_json::json;
+        let auto = json!({"state": "listening", "payload": {"purpose": "automation", "who": "自动化：语音输入"}});
+        assert_eq!(
+            automation_listener(&auto).as_deref(),
+            Some("自动化：语音输入")
+        );
+        let unnamed = json!({"state": "listening", "payload": {"purpose": "automation"}});
+        assert_eq!(automation_listener(&unnamed).as_deref(), Some("自动化"));
+        let hers = json!({"state": "listening", "payload": {"purpose": "assistant"}});
+        assert_eq!(automation_listener(&hers), None);
+        assert_eq!(
+            automation_listener(&json!({"state": "idle", "payload": null})),
+            None
+        );
     }
 
     #[test]

@@ -26,6 +26,8 @@ export interface BubbleSnapshot {
   askSeconds: number | null;
   askStartedMs: number | null;
   corner: BubbleCorner;
+  /** 在听的不是她、是自动化的“听一句”（ADR 056 第 4 期）：谁在听（“自动化：名字”）；在听时把音量画出来。 */
+  listener?: string | null;
 }
 
 /** 每个状态用哪张表情、光环什么颜色；fx/fy 是贴纸里脸的中心（比例），头像按它对准。 */

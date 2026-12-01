@@ -46,7 +46,8 @@ export interface ProcessingStepInfo {
 
 export interface AppState {
   state: KotoneState;
-  purpose: "dictation" | "assistant";
+  /** 谁的会话：她的（assistant）、自动化的“听一句”（automation，ADR 056 第 4 期）；dictation 是空闲时的旧缺省值。 */
+  purpose: "dictation" | "assistant" | "automation";
   /** 流式引擎的 partial 文本（录音中实时上屏；非流式引擎为空） */
   partialText: string;
   /** 最终/预览文本（preview / sending / success 的 payload.text） */
@@ -105,7 +106,9 @@ interface StateEventPayload {
     displayName?: string | null;
     index?: number | null;
     total?: number | null;
-    purpose?: "dictation" | "assistant";
+    purpose?: "dictation" | "assistant" | "automation";
+    /** 自动化的“听一句”：谁在听（“自动化：名字”）。 */
+    who?: string | null;
   } | null;
 }
 

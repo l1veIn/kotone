@@ -462,8 +462,8 @@ async fn cmd_listen(
     }
 }
 
-/// 会话模式：跳过热键，开始一次“听一句”（录音笔：不判停）→ 等待（wav 时长或 --duration）→ 结束 → 打印听到的话，
-/// 按结果给退出码。听到的话不交给她、不往任何窗口打字（语音输入删了，ADR 056 第 2 期；`listen_once` 在第 4 期）。
+/// 会话模式：跳过热键，开始一次“听一句”（`Hearing::listen_once`，ADR 056 第 4 期；录音笔 `until = "again"`：不判停）→ 等待
+/// （wav 时长或 --duration）→ “再按一次”结束 → 打印听到的话，按结果给退出码。听到的话不交给她、不往任何窗口打字。
 /// wav 直灌用 WavFileBackend；--no-hotkey 无 wav 时用配置采集设备（可指向虚拟声卡 CABLE Output）。
 /// 默认用户配置/日志仅在此生产入口加载；测试通过下方 helper 注入隔离配置。
 #[cfg(windows)]
@@ -494,59 +494,47 @@ struct ListenSessionConfig {
     settings: Settings,
 }
 
-/// `listen` 听到一句以后：打印出来（`{"event":"heard","payload":{"text":…}}`），记下来给退出码用；不交给她。
-/// 编排器的会话只有她的一种（ADR 056 第 2 期），这里接上一个只打印的“她”。
+/// `listen` 用的地基·听（ADR 056 第 4 期）：照给定的设置、引擎、麦克风建好“听”和识别会话，本地模型先加载（在线识别有 Key
+/// 就直接就绪）。听到的话由 [`Hearing::listen_once`](kotone_stt::hearing::Hearing::listen_once) 交回，不交给她（没接她）。
 #[cfg(windows)]
-struct PrintHeard {
-    heard: std::sync::Arc<std::sync::Mutex<Option<String>>>,
-}
-
-#[cfg(windows)]
-impl kotone_core::assistant::AssistantHandler for PrintHeard {
-    fn handle<'a>(
-        &'a self,
-        request: kotone_core::assistant::AssistantRequest,
-        _cancel: kotone_core::cancel::CancellationToken,
-    ) -> kotone_core::assistant::AssistantFuture<'a> {
-        Box::pin(async move {
-            println!(
-                "{}",
-                serde_json::json!({ "event": "heard", "payload": { "text": request.text } })
-            );
-            *self.heard.lock().unwrap() = Some(request.text.clone());
-            Ok(kotone_core::assistant::AssistantPlan {
-                message: request.text,
-                reminders: Vec::new(),
-            })
-        })
-    }
-}
-
-/// 只打印、不落提醒的那份“她”的提醒队列：记录文件放在临时目录（没有提醒就不写）。
-#[cfg(windows)]
-fn listen_orchestrator(
+async fn listen_hearing(
     settings: std::sync::Arc<std::sync::RwLock<Settings>>,
     registry: EngineRegistry,
     audio: std::sync::Arc<dyn kotone_stt::hearing::audio::AudioBackend>,
     emitter: std::sync::Arc<dyn kotone_stt::hearing::orchestrator::Emitter>,
-    heard: std::sync::Arc<std::sync::Mutex<Option<String>>>,
-) -> Result<std::sync::Arc<kotone_stt::hearing::orchestrator::Orchestrator>, String> {
+) -> Result<std::sync::Arc<kotone_stt::hearing::Hearing>, String> {
     use std::sync::Arc;
-    let runs = std::env::temp_dir().join(format!(
-        "kotone-cli-listen-{}-runs.json",
-        std::process::id()
-    ));
-    let scheduler = kotone_core::automation::AutomationScheduler::open(runs)?;
-    let mut orchestrator = kotone_stt::hearing::orchestrator::Orchestrator::new(
-        settings,
-        Arc::new(registry),
-        audio,
+    let engines = Arc::new(registry);
+    let orchestrator = kotone_stt::hearing::orchestrator::Orchestrator::new(
+        settings.clone(),
+        engines.clone(),
+        audio.clone(),
         emitter,
-    )
-    .with_assistant(Arc::new(PrintHeard { heard }), scheduler);
-    // 听到的那句话留在 Success 上，等命令行读完退出码
-    orchestrator.toast_dwell = std::time::Duration::from_secs(60);
-    Ok(wire_vad(orchestrator))
+    );
+    let hearing = Arc::new(kotone_stt::hearing::Hearing::new(settings, engines, audio));
+    hearing.attach_sessions(wire_vad(orchestrator));
+    hearing.load(&|_| {}).await?;
+    Ok(hearing)
+}
+
+/// 听到的一句（或没听成）打印成 JSONL：`{"event":"heard","payload":{"text":…,"cancelled":…,"durationMs":…,"reason":…}}`。
+#[cfg(windows)]
+fn print_heard(heard: &kotone_core::listen_once::Heard) {
+    println!(
+        "{}",
+        serde_json::json!({ "event": "heard", "payload": {
+            "text": heard.text,
+            "cancelled": heard.cancelled,
+            "durationMs": heard.duration_ms,
+            "reason": heard.reason,
+        } })
+    );
+}
+
+/// 会话模式的“听一句”最多听多久：等的时间再加 30 秒余量（识别、收尾），不超过“听一句”的上限。
+#[cfg(windows)]
+fn session_timeout_secs(wait_ms: u64) -> f64 {
+    (wait_ms / 1000 + 30).min(kotone_core::listen_once::MAX_TIMEOUT_SECS) as f64
 }
 
 #[cfg(windows)]
@@ -558,12 +546,15 @@ async fn cmd_listen_session_with_config(
     speed: Option<f64>,
     config: ListenSessionConfig,
 ) -> i32 {
-    use std::sync::{Arc, Mutex, RwLock};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, RwLock};
 
+    use kotone_core::hotkey_hold::{Press, ThisKey};
+    use kotone_core::listen_once::ListenArgs;
     use kotone_platform_windows::audio::CpalBackend;
     use kotone_platform_windows::wav_audio::WavFileBackend;
     use kotone_stt::hearing::audio::AudioBackend;
-    use kotone_stt::hearing::orchestrator::{Emitter, OrchestratorState};
+    use kotone_stt::hearing::orchestrator::{Emitter, ListenRequest};
 
     let ListenSessionConfig { mut settings } = config;
     settings.stt_engine = kotone_core::stt_ids::canonical_stt_engine(engine).to_string();
@@ -586,7 +577,7 @@ async fn cmd_listen_session_with_config(
             let auto_wait = if speed > 0.0 {
                 (audio_ms as f64 / speed) as u64 + 500
             } else {
-                1000 // 全速喂入很快，finalize 耗时在 end() 内等待
+                1000 // 全速喂入很快，finalize 耗时在结束以后等
             };
             (
                 Arc::new(backend),
@@ -611,64 +602,78 @@ async fn cmd_listen_session_with_config(
     }
 
     let emitter: Arc<dyn Emitter> = Arc::new(JsonlEmitter { hotkey: None });
-    let heard = Arc::new(Mutex::new(None));
-    let orchestrator =
-        match listen_orchestrator(settings, registry, audio_backend, emitter, heard.clone()) {
-            Ok(orchestrator) => orchestrator,
-            Err(error) => {
-                eprintln!("准备会话失败: {error}");
-                return 2;
-            }
-        };
+    let hearing = match listen_hearing(settings, registry, audio_backend, emitter).await {
+        Ok(hearing) => hearing,
+        Err(error) => {
+            println!(
+                "{}",
+                serde_json::json!({ "event": "cli", "payload": { "result": "error", "message": error } })
+            );
+            return 1;
+        }
+    };
 
-    // 录音笔：不判停，到时手动结束（wav 回归不依赖 VAD）
-    orchestrator.call_assistant_dictation(None).await;
-    if orchestrator.state() != OrchestratorState::Listening {
-        println!(
-            "{}",
-            serde_json::json!({ "event": "cli", "payload": { "result": "error", "state": format!("{:?}", orchestrator.state()) } })
-        );
-        return 1;
-    }
-
-    // 等到时间（播完 / --duration），再结束这一句；Ctrl+C 中断
+    // “听一句”的录音笔（until = "again"）：到时间（播完 / --duration）由这里“再按一次”结束；Ctrl+C 停下
+    let args = match ListenArgs::check(
+        Some("again"),
+        Some(session_timeout_secs(wait_ms)),
+        Vec::new(),
+    ) {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("{error}");
+            return 2;
+        }
+    };
+    let key = ThisKey::pressed_now(Press::Tap);
+    let stopped = Arc::new(AtomicBool::new(false));
+    let flag = stopped.clone();
+    let request = ListenRequest::new(&args, "命令行")
+        .with_key(Some(key.clone()))
+        .with_stopped(Arc::new(move || flag.load(Ordering::SeqCst)));
+    let listening = {
+        let hearing = hearing.clone();
+        tokio::spawn(async move { hearing.listen_once(request).await })
+    };
     let interrupted = tokio::select! {
         _ = tokio::signal::ctrl_c() => true,
         _ = tokio::time::sleep(std::time::Duration::from_millis(wait_ms)) => false,
     };
     if interrupted {
-        orchestrator.cancel().await;
+        stopped.store(true, Ordering::SeqCst);
+    } else {
+        key.press_again();
+    }
+    let heard = match listening.await {
+        Ok(Ok(heard)) => heard,
+        Ok(Err(message)) => {
+            println!(
+                "{}",
+                serde_json::json!({ "event": "cli", "payload": { "result": "error", "message": message } })
+            );
+            return 1;
+        }
+        Err(error) => {
+            let message = error.to_string();
+            println!(
+                "{}",
+                serde_json::json!({ "event": "cli", "payload": { "result": "error", "message": message } })
+            );
+            return 1;
+        }
+    };
+    if interrupted {
         println!(
             "{}",
             serde_json::json!({ "event": "cli", "payload": { "result": "interrupted" } })
         );
         return 2;
     }
-    if orchestrator.state() == OrchestratorState::Listening {
-        if let Err(e) = orchestrator.end().await {
-            println!(
-                "{}",
-                serde_json::json!({ "event": "cli", "payload": { "result": "error", "message": e } })
-            );
-            return 1;
-        }
-    }
-    // 结束后等终态（finalize 有 10s 超时兜底，给 15s 余量）
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
-    while matches!(
-        orchestrator.state(),
-        OrchestratorState::Transcribing | OrchestratorState::Processing
-    ) && tokio::time::Instant::now() < deadline
-    {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-
-    let state = orchestrator.state();
-    let text = heard.lock().unwrap().clone();
-    let ok = state == OrchestratorState::Success && text.is_some();
+    print_heard(&heard);
+    let ok = !heard.cancelled && !heard.text.is_empty();
     println!(
         "{}",
-        serde_json::json!({ "event": "cli", "payload": { "result": if ok { "ok" } else { "error" }, "state": format!("{state:?}"), "text": text } })
+        serde_json::json!({ "event": "cli", "payload": { "result": if ok { "ok" } else { "error" }, "text": (!heard.text.is_empty()).then_some(&heard.text), "reason": heard.reason } })
     );
     if ok {
         0
@@ -677,10 +682,10 @@ async fn cmd_listen_session_with_config(
     }
 }
 
-/// 热键模式：LL 钩子热键 → “听一句” → 打印听到的话（JSONL 事件流）。
+/// 热键模式：LL 钩子热键 → “听一句”（`Hearing::listen_once`）→ 打印听到的话（JSONL 事件流）。
 /// 证明 core + stt + platform 三个 crate 无 Tauri 可跑通全链路。Ctrl+C 退出（码 2）。
-/// 键缺省用热键表里的呼叫键（`--key` 覆盖）；`--mode hold` 按住说、松开结束，缺省 `toggle` 按一下开始、再按一下结束。
-/// 听到的话不交给她、不往游戏里打字（语音输入删了，ADR 056 第 2 期）。
+/// 键缺省用热键表里的呼叫键（`--key` 覆盖）；`--mode hold` 按住说、松开结束（`until = "release"`），缺省 `toggle` 按一下开始、
+/// 再按一下结束（`until = "again"`）；Esc 取消这一句。听到的话不交给她、不往游戏里打字。
 #[cfg(windows)]
 async fn cmd_listen_hotkey(
     engine: &str,
@@ -691,9 +696,11 @@ async fn cmd_listen_hotkey(
     use std::sync::{Arc, Mutex, RwLock};
 
     use kotone_core::hotkey::{HookEvent, HotkeyMode, HotkeySource};
+    use kotone_core::hotkey_hold::{Press, ThisKey};
+    use kotone_core::listen_once::ListenArgs;
     use kotone_platform_windows::audio::CpalBackend;
     use kotone_platform_windows::hotkey_ll::LlHookSource;
-    use kotone_stt::hearing::orchestrator::Emitter;
+    use kotone_stt::hearing::orchestrator::{Emitter, ListenRequest};
 
     kotone_core::log::init();
 
@@ -731,7 +738,7 @@ async fn cmd_listen_hotkey(
         return 2;
     }
 
-    // 热键事件：sink → tokio channel → pump 任务调 orchestrator
+    // 热键事件：sink → tokio channel → pump 任务
     let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<HookEvent>();
     let hotkey = Arc::new(LlHookSource::new(Box::new(move |ev| {
         let _ = ev_tx.send(ev);
@@ -740,16 +747,10 @@ async fn cmd_listen_hotkey(
     let emitter: Arc<dyn Emitter> = Arc::new(JsonlEmitter {
         hotkey: Some(hotkey.clone()),
     });
-    let orchestrator = match listen_orchestrator(
-        settings,
-        registry,
-        Arc::new(CpalBackend),
-        emitter,
-        Arc::new(Mutex::new(None)),
-    ) {
-        Ok(orchestrator) => orchestrator,
+    let hearing = match listen_hearing(settings, registry, Arc::new(CpalBackend), emitter).await {
+        Ok(hearing) => hearing,
         Err(error) => {
-            eprintln!("准备会话失败: {error}");
+            eprintln!("准备“听”失败: {error}");
             return 2;
         }
     };
@@ -772,16 +773,55 @@ async fn cmd_listen_hotkey(
         })
     );
 
-    // 热键事件泵
+    // 热键事件泵：按下开始一次“听一句”（带这一次的键），松开 / 再按交给那个键；正在听时按下 = 再按一次
     let pump = {
-        let orch = orchestrator.clone();
+        let hearing = hearing.clone();
         tokio::spawn(async move {
+            let current: Arc<Mutex<Option<ThisKey>>> = Arc::new(Mutex::new(None));
+            let listen = |press: Press| {
+                let key = ThisKey::pressed_now(press);
+                *current.lock().unwrap() = Some(key.clone());
+                let until = if press == Press::Hold {
+                    "release"
+                } else {
+                    "again"
+                };
+                let args = ListenArgs::check(Some(until), None, Vec::new()).expect("固定参数");
+                let request = ListenRequest::new(&args, "命令行").with_key(Some(key.clone()));
+                let hearing = hearing.clone();
+                let current = current.clone();
+                tokio::spawn(async move {
+                    match hearing.listen_once(request).await {
+                        Ok(heard) => print_heard(&heard),
+                        Err(error) => eprintln!("听一句失败: {error}"),
+                    }
+                    let mut slot = current.lock().unwrap();
+                    if slot.as_ref() == Some(&key) {
+                        *slot = None;
+                    }
+                });
+            };
             while let Some(ev) = ev_rx.recv().await {
+                let running = current.lock().unwrap().clone();
                 match ev {
-                    HookEvent::HoldPressed => orch.call_assistant_hold_press(None).await,
-                    HookEvent::HoldReleased => orch.call_assistant_release(None, None).await,
-                    HookEvent::Toggle => orch.call_assistant_dictation(None).await,
-                    HookEvent::Cancel => orch.cancel().await,
+                    HookEvent::HoldPressed => match running {
+                        Some(key) => key.press_again(),
+                        None => listen(Press::Hold),
+                    },
+                    HookEvent::HoldReleased => {
+                        if let Some(key) = running {
+                            key.release();
+                        }
+                    }
+                    HookEvent::Toggle => match running {
+                        Some(key) => key.press_again(),
+                        None => listen(Press::Tap),
+                    },
+                    HookEvent::Cancel => {
+                        if let Some(sessions) = hearing.sessions() {
+                            sessions.cancel().await;
+                        }
+                    }
                     // 没登记具名热键；诊断事件（修饰键失配）consumer 已记日志，业务不处理
                     HookEvent::NamedHotkey { .. }
                     | HookEvent::MainKeyMissed { .. }
@@ -799,7 +839,9 @@ async fn cmd_listen_hotkey(
     );
     pump.abort();
     hotkey.shutdown();
-    orchestrator.cancel().await;
+    if let Some(sessions) = hearing.sessions() {
+        sessions.cancel().await;
+    }
     2
 }
 

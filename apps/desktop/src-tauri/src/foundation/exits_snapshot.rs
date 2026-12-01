@@ -14,7 +14,8 @@
 //! 的参数、外部 Agent 多了 `danmaku` / `card`、程序里的输出函数改名）逐项写在 [`as_before_061_2`] 里，还原回去再比。
 //! ADR 062 第 2 期 `agent.start` 多了可选的 `playerStarted`（[`as_before_062_2`]）；第 3 期 `event.read` 的说明里多了
 //! `kotone.stopped`（[`as_before_062_3`]）。ADR 063 第 1 期 `automation.run` 的说明里多了一句热键的“这个键”
-//! （[`HOLD_KEY_063_1`]，在 [`before_061`] 里去掉）。
+//! （[`HOLD_KEY_063_1`]，在 [`before_061`] 里去掉）；ADR 056 第 4 期跟着多了一句“听一句”（[`LISTEN_056_4`]，同样去掉）。
+//! “听一句”在目录里的那一条（`hearing.listen`）出口都关着，哪个出口都不列。
 //! 快照只在登记前生成过一次，不重新生成：出口以后再变，就在这里写明变了什么。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -309,8 +310,12 @@ fn as_before_061_2(mut current: Value, before: &Value) -> Value {
 /// 别的一字不变。写死在这里（不从目录推），目录改了这里要跟着改。
 const HOLD_KEY_063_1: &str = "A run started by a hotkey carries that key: pressed() → the key was pressed again since this run started (a press while that run is still running starts nothing new; a delayed run still waiting to start does not count). Only a hold hotkey (a hotkey entry with press = \"hold\") reports the release: held() → still held, wait_release() waits until it is let go, wait_release{timeout_ms = n} → true when let go, false if still held after n ms. For a tap hotkey held() is false and wait_release() returns true at once; in runs not started by a hotkey (▶, schedules, game events, 琴音 or an Agent) held() and pressed() are false and wait_release() returns true at once. ";
 
-/// 这条说明在 ADR 061 第 2 期改名以前的样子（先去掉 ADR 063 第 1 期加的那一句 [`HOLD_KEY_063_1`]，再照 `REWORDED_IN_061`
-/// 还原）。
+/// ADR 056 第 4 期有意的变化：`automation.run` 的说明里，热键那一句后面多了一句“听一句”（`listen`），别的一字不变。写死在
+/// 这里（不从目录推），目录改了这里要跟着改。
+const LISTEN_056_4: &str = "listen(\"release\" | \"silence\" | \"again\" | \"auto\", {timeout = seconds, hotwords = {…}}) — or listen{[\"until\"] = …, timeout = …} (until is a Lua keyword, so write it as [\"until\"]) — hears the player say one sentence and returns {text, cancelled, durationMs, reason}; text is the player's own words. release listens while the hotkey is held (a hold hotkey only), silence stops when they finish speaking (the default), again stops at the next press of the same key, auto is silence for a tap and release for a hold longer than hotkeys.holdMs; with a key, pressing it again always ends the sentence. release / again / auto need a run started by a hotkey (an error otherwise). timeout 1-600 s (default 60) ends it with what was heard. It waits while her own voice session uses the microphone, and without a key it also waits until queued speech is done (counted in timeout); pressing the call key cancels it (calls come first). cancelled = true with a reason when the player is holding or presses the call key, the run is stopped, Esc is pressed or hearing is not ready (local model not loaded); with silence / auto and nothing said it ends early with empty text. The floating window shows which automation is listening. ";
+
+/// 这条说明在 ADR 061 第 2 期改名以前的样子（先去掉 ADR 063 第 1 期加的那一句 [`HOLD_KEY_063_1`] 和 ADR 056 第 4 期加的
+/// [`LISTEN_056_4`]，再照 `REWORDED_IN_061` 还原）。
 fn before_061(tool: &str) -> String {
     let mut text = super::catalog::catalog()
         .get(tool)
@@ -320,6 +325,8 @@ fn before_061(tool: &str) -> String {
     if tool == "automation.run" {
         assert_eq!(text.matches(HOLD_KEY_063_1).count(), 1, "063 第 1 期那一句");
         text = text.replacen(HOLD_KEY_063_1, "", 1);
+        assert_eq!(text.matches(LISTEN_056_4).count(), 1, "056 第 4 期那一句");
+        text = text.replacen(LISTEN_056_4, "", 1);
     }
     for (t, now, before) in kotone_core::catalog::host::REWORDED_IN_061 {
         if *t == tool {

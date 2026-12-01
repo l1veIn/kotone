@@ -133,7 +133,7 @@ async fn listen_once(app: &AppHandle, seconds: u32, question: &str) {
         "follow-up: she asked a question, listening {seconds}s more"
     ));
     crate::bubble::question_follow_up(app, u64::from(seconds), question);
-    if let Err(e) = orchestrator.begin_assistant_wake(seconds * 1_000).await {
+    if let Err(e) = orchestrator.begin_assistant_answer(seconds * 1_000).await {
         log::log(&format!("follow-up: could not listen again: {e}"));
         crate::bubble::follow_up_done(app);
     }

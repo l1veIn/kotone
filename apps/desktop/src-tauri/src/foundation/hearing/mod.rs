@@ -313,11 +313,20 @@ pub fn not_ready_text(
 /// 没就绪时按了要听的热键（键照常传给游戏）：在气泡里提示（呼叫键、快捷指令、插件登记的要听的命令）。
 /// 气泡关着时就不提示。
 pub fn not_ready_hint(app: &AppHandle) {
+    let Some((title, detail)) = not_ready_message(app) else {
+        return;
+    };
+    kotone_core::log::log(&format!("not-ready hint: {title}"));
+    crate::bubble::hint(app, &title, &detail);
+}
+
+/// 没就绪时的提示：(标题, 说明)；就绪时 None。
+fn not_ready_message(app: &AppHandle) -> Option<(String, String)> {
     let (Some(manager), Some(state)) = (
         app.try_state::<HearingManager>(),
         app.try_state::<SharedState>(),
     ) else {
-        return;
+        return None;
     };
     let settings = state.settings.read().unwrap().clone();
     let hearing = &manager.hearing;
@@ -333,17 +342,59 @@ pub fn not_ready_hint(app: &AppHandle) {
         hearing.phase()
     };
     let error = hearing.not_ready_reason(&settings);
-    let Some((title, detail)) = not_ready_text(
+    not_ready_text(
         phase,
         remote,
         error.as_deref(),
         // “启动 / 停止本地语音识别”的热键 ADR 063 第 2 期删了：提示只说托盘和模型页
         "",
-    ) else {
-        return;
-    };
-    kotone_core::log::log(&format!("not-ready hint: {title}"));
-    crate::bubble::hint(app, &title, &detail);
+    )
+}
+
+/// 自动化的“听一句”（ADR 056 第 4 期，程序里的 `listen`）：交给地基·听（[`Hearing::listen_once`]），阻塞到听完。
+/// - 方式要的键不对（不是热键触发的那一次用 `release` / `again` / `auto`，`release` 碰上按一下的热键）：Err，程序出错；
+/// - “听”没就绪：照呼叫键现在的做法在气泡里提示怎么加载，返回 cancelled、`reason` 是那句提示；
+/// - 没有键的等说话队列空了再开麦（不掐她正在说的话）；有键的照呼叫键那样开麦就掐；
+/// - 悬浮窗上写明是谁在听（“自动化：名字”，状态事件带 `who`，`bubble.rs` 照它画）；程序被停（“停下”）时正在听的返回 cancelled。
+pub fn listen_once(
+    app: &AppHandle,
+    args: &kotone_core::listen_once::ListenArgs,
+    automation: &str,
+    key: Option<kotone_core::hotkey_hold::ThisKey>,
+    stopped: kotone_stt::hearing::orchestrator::Stopped,
+) -> Result<kotone_core::listen_once::Heard, String> {
+    kotone_stt::hearing::orchestrator::check_listen_key(args.until, key.as_ref())?;
+    let manager = app
+        .try_state::<HearingManager>()
+        .ok_or_else(|| "“听”还没准备好".to_string())?;
+    if !manager.hearing.ready() {
+        let reason = match not_ready_message(app) {
+            Some((title, detail)) => format!("{title}：{detail}"),
+            None => kotone_stt::hearing::orchestrator::NOT_READY_BEGIN.to_string(),
+        };
+        not_ready_hint(app);
+        return Ok(kotone_core::listen_once::Heard::cancelled(reason));
+    }
+    // 没有键的（定时、游戏事件、她或外部 Agent 运行的）等说话队列空了再开麦：开麦会掐掉她正在说的话和排着的 `say()`
+    let speech = app.clone();
+    let request = kotone_stt::hearing::orchestrator::ListenRequest::new(args, who(automation))
+        .with_key(key)
+        .with_stopped(stopped)
+        .with_quiet(std::sync::Arc::new(move || {
+            !crate::foundation::output::speech_runtime(&speech).is_some_and(|s| s.busy())
+        }));
+    let hearing = manager.hearing.clone();
+    tauri::async_runtime::block_on(async move { hearing.listen_once(request).await })
+}
+
+/// 悬浮窗上“谁在听”：自动化的名字（锚点：谁在听都显示在这同一个地方）。
+pub fn who(automation: &str) -> String {
+    let name = automation.trim();
+    if name.is_empty() {
+        "自动化".to_string()
+    } else {
+        format!("自动化：{name}")
+    }
 }
 
 /// 在线识别不许手动卸下（工具 `hearing.unload`）：它没有加载这一步。

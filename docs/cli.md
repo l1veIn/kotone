@@ -10,9 +10,9 @@
 | 命令 | 说明 |
 |------|------|
 | `send --text <文本> [--profile lol] [--clipboard] [--delay-ms N]` | 一次性注入文本到前台窗口 |
-| `listen [--engine <id>]` | 热键模式：LL 钩子 → orchestrator → JSONL 事件流（Ctrl+C 退出，码 2）。登记语音输入的说话、切换频道、重发上一句三个热键，照热键表（`hotkeys.bindings`）和桌面端同一个登记计划：被前面的占了键、撞了 Esc 的不登记并告警；`--key` / `--mode` 只覆盖说话那一个 |
+| `listen [--engine <id>] [--key <键>] [--mode toggle\|hold]` | 热键模式：LL 钩子 → 地基·听的“听一句”（`Hearing::listen_once`，ADR 056 第 4 期）→ JSONL 事件流（Ctrl+C 退出，码 2）。键缺省是热键表里的呼叫键；`--mode toggle`（缺省）按一下开始、再按一下结束（`until = "again"`），`hold` 按住说、松开结束（`until = "release"`）；Esc 取消这一句。听到的一句打印成 `{"event":"heard","payload":{text, cancelled, durationMs, reason}}`，不交给她、不往任何窗口打字；本地模型先加载 |
 | `listen --wav <file> [--speed N] [--engine <id>] [--profile <id>]` | wav 直灌会话模式（可固定音频 A/B 对比 profile 热词，见下） |
-| `listen --no-hotkey --duration <秒> [--engine <id>] [--send]` | 无热键会话模式（配合虚拟声卡）；缺省只识别到预览、不碰任何窗口，加 `--send` 才往前台窗口打字 |
+| `listen --no-hotkey --duration <秒> [--engine <id>]` | 无热键会话模式（配合虚拟声卡）：“听一句”（录音笔）到时结束，只打印听到的话、不碰任何窗口 |
 | `download <模型id>` | 下载模型（清单内任意 id，如 `x-asr-480ms-streaming-zh-en-punct-int8-2026-06-05` / `silero-vad`；镜像策略见 download.source） |
 | `config show` | 打印当前完整配置（JSON，含默认值合并） |
 | `config get <key>` | 读单个配置项（点路径，如 `hotkey.key`） |
@@ -116,11 +116,11 @@ capped 模式超上限自动裁剪最旧记录（联动删除其音频）。`log
 
 | 码 | 含义 |
 |----|------|
-| 0 | 会话成功（到达 Preview 或 Success） |
-| 1 | 错误（引擎未就绪 / wav 读失败 / finalize 失败） |
+| 0 | 听到了一句（`heard` 的 `text` 不空、没取消） |
+| 1 | 错误（“听”没就绪 / wav 读失败 / 识别失败 / 没听到话） |
 | 2 | 中断（Ctrl+C）或用法错误（如 --no-hotkey 缺 --duration） |
 
-`--wav` 模式**强制预览收尾**（autoSend 视为 false），绝不触发真实注入——无人值守安全。
+会话模式（`--wav` / `--no-hotkey`）走“听一句”（`Hearing::listen_once`，录音笔：到时间由命令行“再按一次”结束），听到的话只打印，不交给她、不往任何窗口打字——无人值守安全。
 `--speed` 为喂入倍率：1.0 实时（默认），0 全速。
 
 ## 自动化测试路径一：wav 直灌（零音频设备依赖）
@@ -161,9 +161,8 @@ play 播到 `CABLE Input`（输出设备），listen 从 `CABLE Output`（输入
 # 1. 找到虚拟声卡（devices 输出第 2 列是设备 id）
 cargo run -p kotone-cli -- devices
 
-# 2. 采集指向 CABLE Output，关 autoSend
+# 2. 采集指向 CABLE Output（listen 只打印听到的话，不往窗口打字）
 cargo run -p kotone-cli -- config set audioDeviceId "CABLE Output (VB-Audio Virtual Cable)"
-cargo run -p kotone-cli -- config set autoSend false
 
 # 3. 后台 listen，前台 play
 cargo run -p kotone-cli -- listen --no-hotkey --duration 6 \

@@ -603,8 +603,8 @@ fn entry_of(cap: &Capability) -> Option<ToolEntry> {
         Route::Companion if name == TOOL_FIND => Source::Meta,
         // 地基的输出（`say`）：她这一头照她的内置动作念
         Route::Companion | Route::CompanionHost | Route::Output => Source::Builtin,
-        // 电脑操作的原语（ADR 060）：她经 game.look / game.act 用，不单独给
-        Route::Computer => return None,
+        // 电脑操作的原语（ADR 060）：她经 game.look / game.act 用，不单独给；“听一句”（ADR 056 第 4 期）只给自动化的 Lua
+        Route::Computer | Route::Hearing => return None,
     };
     Some(ToolEntry {
         name: cap.name.clone(),
@@ -627,7 +627,7 @@ fn section(route: Route) -> u8 {
         Route::Companion | Route::CompanionHost | Route::Body | Route::Output => 0,
         Route::ToolService | Route::Host => 1,
         Route::Exec => 2,
-        Route::Computer => 3,
+        Route::Computer | Route::Hearing => 3,
     }
 }
 

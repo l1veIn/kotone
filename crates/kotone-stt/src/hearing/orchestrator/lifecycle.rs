@@ -31,6 +31,22 @@ impl Orchestrator {
             if let Some(token) = inner.processing_cancel.take() {
                 token.cancel();
             }
+            // 自动化的“听一句”：不在她的气泡上报错，回空闲，把原因交回给它（ADR 056 第 4 期）
+            if let Some(slot) = inner.listen.take() {
+                self.key_held.store(false, Ordering::SeqCst);
+                inner.state = OrchestratorState::Idle;
+                drop(inner);
+                if let Some(a) = active.as_mut() {
+                    a.stop();
+                }
+                self.emit_state(OrchestratorState::Idle, None);
+                self.emit_process(
+                    "session_aborted",
+                    json!({ "outcome": "error", "errorCode": error_code }),
+                );
+                slot.fail(message);
+                return;
+            }
             inner.state = OrchestratorState::Error;
             drop(inner);
             if let Some(a) = active.as_mut() {
@@ -74,6 +90,11 @@ impl Orchestrator {
         let mut active = inner.active.take();
         if let Some(token) = inner.processing_cancel.take() {
             token.cancel();
+        }
+        // 自动化的“听一句”被取消（Esc、卸下、停下、她要用麦克风……）：丢掉交回的那一头，等着的拿到“取消了”
+        if inner.listen.take().is_some() {
+            // “听一句”的自动按着时让静音判停不算数的那个开关，跟着它收掉（下一个会话不带着它）
+            self.key_held.store(false, Ordering::SeqCst);
         }
         inner.state = OrchestratorState::Idle;
         drop(inner);

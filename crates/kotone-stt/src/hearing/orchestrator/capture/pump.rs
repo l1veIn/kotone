@@ -202,10 +202,11 @@ impl CapturePump {
                 crate::hearing::streams::VAD_NO_SPEECH,
                 json!({ "elapsedMs": tracker.elapsed_ms() }),
             );
+            // 她的会话照旧安静取消；自动化的“听一句”收起、交回空的话（ADR 056 第 4 期）
             if let Some(me) = self.orchestrator() {
                 let capture_gen = self.capture_gen;
                 tokio::spawn(async move {
-                    me.cancel_inner(None, Some(capture_gen)).await;
+                    me.end_without_speech(capture_gen).await;
                 });
             }
             true

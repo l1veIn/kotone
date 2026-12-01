@@ -27,7 +27,13 @@
 //!   `held()` 现在还按着没有、`pressed()` 从这次开始跑以后又按过没有；`wait_release{timeout_ms = n}` 最多等 n 毫秒，
 //!   返回松开了没有。只有按住的热键（`press = "hold"`）知道松开；按一下的热键和不是热键触发的（▶、定时、游戏事件、她和
 //!   外部 Agent 运行的）`held()` 是 false、`wait_release()` 马上返回 true；`pressed()` 热键触发的（按一下的也算）才会是 true。
-//!   ADR 056 第 4 期的 `listen{until = "release"}` 从同一个句柄等松开（[`ThisKey::wait_release`]）。
+//!   ADR 056 第 4 期的“听一句”（`listen("release")`）从同一个句柄等松开。
+//! - **听一句**（ADR 056 第 4 期，[`ScriptHost::listen`]）：`listen("release" | "silence" | "again" | "auto", {timeout = 秒,
+//!   hotwords = {…}})`，或者 `listen{["until"] = "release", timeout = …, hotwords = …}`（`until` 是 Lua 的关键字，表里要写成
+//!   `["until"]`），不写方式是 `"silence"` → `{text, cancelled, durationMs, reason}`。听到的是玩家自己说的话，程序拿得到原文
+//!   （不是别人写的字，不像 `ocr()`、读游戏聊天那样只给不透明的句柄）。怎么听、谁在听的显示、和呼叫抢麦克风、停下都在宿主
+//!   （地基·听，`kotone_stt::hearing::Hearing::listen_once`）；方式要的键不对（不是热键触发的那一次用 `release` / `again` /
+//!   `auto`）宿主报错，程序出错结束。
 //! - **入参**：调用时固定、已由调用方按声明校验的值，在程序里是只读全局表 `args`（区域是
 //!   `{x, y, w, h}`，颜色是 `{r, g, b}`，可直接交给 `brightness` / `ocr`）。
 
@@ -49,6 +55,8 @@ pub use kotone_core::output::args::{AskPlayer, Card, Say};
 pub use kotone_core::automation::ChatMessage;
 // 热键触发的那一次运行带的“这个键”（ADR 063）。
 pub use kotone_core::hotkey_hold::ThisKey;
+// 听一句（ADR 056 第 4 期）：参数和结果，和能力目录里的 `hearing.listen` 同一份。
+pub use kotone_core::listen_once::{Heard, ListenArgs, Until as ListenUntil};
 
 /// 程序里 `tool()` 调一个工具的结果（ADR 046 D1）。
 #[derive(Debug, Clone, PartialEq)]
@@ -122,9 +130,16 @@ pub trait ScriptHost: Send + Sync {
         Err("这里调不了工具".into())
     }
     /// 热键触发的这一次带的“这个键”（ADR 063）；不是热键触发的为 None（默认）。`wait_release()` / `held()` / `pressed()`
-    /// 照它；ADR 056 第 4 期的 `listen{until = "release"}` 也从这里拿。
+    /// 照它；ADR 056 第 4 期的“听一句”（`listen("release")`）也从这里拿。
     fn this_key(&self) -> Option<ThisKey> {
         None
+    }
+    /// 听一句（ADR 056 第 4 期）：阻塞到听完。宿主负责：方式要的键（[`Self::this_key`]）对不对（不对返回 Err，程序出错）、
+    /// “听”没就绪、和呼叫抢麦克风、玩家按着呼叫键、停下（`cancel`）——这些返回 `cancelled = true` 和原因；悬浮窗上写明谁在听。
+    /// 默认：这里听不了。
+    fn listen(&self, args: &ListenArgs, cancel: &Cancel) -> Result<Heard, String> {
+        let _ = (args, cancel);
+        Err("这里听不了".into())
     }
 }
 
@@ -906,6 +921,40 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
                     return Ok(true);
                 }
             }
+        })?,
+    )?;
+    // 听一句（ADR 056 第 4 期）：listen("release", {timeout = 秒, hotwords = {…}}) / listen{["until"] = …, …} →
+    // {text, cancelled, durationMs, reason}。程序被停时听着的那一句返回以后这里记成已取消；Esc 取消、玩家按了呼叫键的照旧交回 {cancelled = true}。
+    let s = state.clone();
+    g.set(
+        "listen",
+        lua.create_function(move |lua, (first, opts): (Value, Option<Table>)| {
+            let (until, opts): (Option<String>, Option<Table>) = match first {
+                Value::Nil => (None, opts),
+                Value::String(until) => (Some(until.to_str()?.to_string()), opts),
+                Value::Table(table) => (table.get::<Option<String>>("until")?, Some(table)),
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "listen 的第一个参数是方式（\"release\" / \"silence\" / \"again\" / \"auto\"），或者 listen{[\"until\"] = …, timeout = …}",
+                    ))
+                }
+            };
+            let timeout: Option<f64> = opt(&opts, "timeout")?;
+            let hotwords: Option<Vec<String>> = opt(&opts, "hotwords")?;
+            let args = ListenArgs::check(until.as_deref(), timeout, hotwords.unwrap_or_default())
+                .map_err(mlua::Error::runtime)?;
+            s.deadline_check()?;
+            let heard = s.host_result(s.host.listen(&args, &s.cancel))?;
+            // 程序被停：听着的那一句返回了 cancelled，程序到这里就记成已取消（Esc 取消的照旧把 {cancelled = true} 交给程序）
+            s.deadline_check()?;
+            let result = lua.create_table()?;
+            result.set("text", heard.text)?;
+            result.set("cancelled", heard.cancelled)?;
+            result.set("durationMs", heard.duration_ms)?;
+            if let Some(reason) = heard.reason {
+                result.set("reason", reason)?;
+            }
+            Ok(result)
         })?,
     )?;
     let s = state.clone();

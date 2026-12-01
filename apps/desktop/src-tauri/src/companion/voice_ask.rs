@@ -125,7 +125,7 @@ pub async fn ask(
     let orchestrator = app.state::<SharedState>().orchestrator.clone();
     if !super::call::active() {
         orchestrator
-            .begin_assistant_wake((wait * 1000) as u32)
+            .begin_assistant_answer((wait * 1000) as u32)
             .await
             .map_err(|e| format!("没法开始听你回答：{e}"))?;
     }

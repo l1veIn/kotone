@@ -756,6 +756,23 @@ impl ScriptHost for DesktopHost {
         ))
     }
 
+    /// 听一句（ADR 056 第 4 期）：交给地基·听，带上热键触发的那一次的“这个键”（ADR 063）和这个程序的停下；悬浮窗上写明
+    /// “自动化：名字”在听。见 [`crate::foundation::hearing::listen_once`]。
+    fn listen(
+        &self,
+        args: &kotone_script::ListenArgs,
+        cancel: &Cancel,
+    ) -> Result<kotone_script::Heard, String> {
+        let cancel = cancel.clone();
+        crate::foundation::hearing::listen_once(
+            &self.app,
+            args,
+            &self.action.name,
+            self.action.hotkey.clone(),
+            Arc::new(move || cancel.is_cancelled()),
+        )
+    }
+
     /// 窗口懒绑定（ADR 045 D4）：没绑游戏窗口的执行，窗口函数一调用就报错，不进暂停等待。
     fn require_window(&self) -> Result<(), String> {
         self.win.require_window()

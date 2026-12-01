@@ -39,6 +39,7 @@ pub mod hotkey_options;
 pub mod hotkey_table;
 pub mod inject;
 pub mod input_lock;
+pub mod listen_once;
 pub mod log;
 pub mod model_catalog;
 pub mod model_secrets;

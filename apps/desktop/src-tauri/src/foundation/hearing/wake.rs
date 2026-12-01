@@ -462,6 +462,9 @@ fn listen(
     let handoff = rt.handoff();
     let mut noise: VecDeque<f32> = VecDeque::with_capacity(NOISE_WINDOW);
     let mut phase = Phase::Listening;
+    // 从命中唤醒词（或通话里开口）到会话开始，在编排器上占着“呼叫要开始”的位置：这期间自动化的“听一句”不开麦，不会拿走交接
+    // 给会话的那段音频（ADR 056 第 4 期审查后）。“听一句”已经在听时会话开始会被拒（走出错那一路：收回交接、进冷却）。
+    let mut reservation: Option<kotone_stt::hearing::orchestrator::CallReservation> = None;
     let mut beat = Instant::now();
     let mut chunks_seen = 0u64;
     let mut ack_index = 0usize;
@@ -525,6 +528,7 @@ fn listen(
                     match call.accept(app, chunk) {
                         Some(prefill) => {
                             crate::companion::call::touch();
+                            reservation.get_or_insert_with(|| orchestrator.reserve_call());
                             begin_session(app, &handoff, prefill, config)
                         }
                         None => Phase::Listening,
@@ -532,6 +536,7 @@ fn listen(
                 } else if let Some(keyword) = detector.as_mut().and_then(|d| d.accept(&chunk)) {
                     let n = rt.detections.fetch_add(1, Ordering::SeqCst) + 1;
                     log::log(&format!("wake: detected {keyword} (#{n})"));
+                    reservation.get_or_insert_with(|| orchestrator.reserve_call());
                     crate::bubble::woke(app);
                     // 喊唤醒词：选了通话就接通（ADR 033）；说一句就走、录音笔照说一句就走听这一句
                     crate::companion::call::start(app);
@@ -695,6 +700,13 @@ fn listen(
                 }
             }
         };
+        // 会话开始了（交接中）、没开成（冷却）或回到监听：放开“呼叫要开始”的位置
+        if !matches!(
+            phase,
+            Phase::Probing { .. } | Phase::Acking { .. } | Phase::Starting { .. }
+        ) {
+            reservation = None;
+        }
     }
     drop(handle);
     Ok(())

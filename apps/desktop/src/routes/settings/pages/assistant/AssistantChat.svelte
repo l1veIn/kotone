@@ -68,7 +68,8 @@
   const browserPreview = !isTauri;
   /** 打开模型菜单的请求：跳过来的（modelRequest）+ 上面“没准备好”那条里的「换模型」。 */
   let localModelRequest = $state(0);
-  const inputBusy = $derived(!["idle", "success", "error"].includes($appState.state));
+  // 自动化在“听一句”（ADR 056 第 4 期）时照样能打字：那不是她的会话
+  const inputBusy = $derived(!["idle", "success", "error"].includes($appState.state) && $appState.purpose !== "automation");
   /** 有 Key 但 Agent 仍报没准备好（例如选的模型不对）：顶部一条说明。没有 Key 时显示 Key 卡片。 */
   const notReady = $derived(ready ? (chat.state?.notReadyReason ?? null) : null);
   // 连接或角色的 AI 设置变了（填 Key、换连接、0.1.x 用户启用角色）：重新读一次 Agent 的状态，

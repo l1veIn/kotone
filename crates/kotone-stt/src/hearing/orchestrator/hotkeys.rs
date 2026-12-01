@@ -5,7 +5,8 @@ impl Orchestrator {
     /// 这一下按下开始了新会话（代际变了、正在听）：记下来，按着的时候静音判停不算数。
     pub(super) fn remember_press(&self, before_gen: u64, at: std::time::Instant) {
         let (state, gen) = self.hotkey_session_snapshot();
-        if gen != before_gen && state == OrchestratorState::Listening {
+        // 只认她的那一句（自动化的“听一句”不是这一下按下开始的，ADR 056 第 4 期）
+        if gen != before_gen && state == OrchestratorState::Listening && self.listener().is_none() {
             self.key_held.store(true, Ordering::SeqCst);
             *self.key_press.lock().unwrap() = Some((gen, at));
         }
@@ -23,7 +24,8 @@ impl Orchestrator {
             return None;
         }
         let (state, current) = self.hotkey_session_snapshot();
-        (current == gen && state == OrchestratorState::Listening).then_some(gen)
+        (current == gen && state == OrchestratorState::Listening && self.listener().is_none())
+            .then_some(gen)
     }
 
     pub(super) fn hotkey_session_snapshot(&self) -> (OrchestratorState, u64) {

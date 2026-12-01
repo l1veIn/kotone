@@ -1,19 +1,40 @@
 use super::capture::SessionOrigin;
+use super::listen::LISTEN_IN_PROGRESS;
 use super::*;
+use kotone_core::listen_once::REASON_CALL_KEY_PRESSED;
 
 impl Orchestrator {
     /// 语音唤醒后的收音（ADR 017）：她的会话，说完（VAD 静音）直接提交；一直没开口超过 `no_speech_timeout_ms` 就安静取消。会话 ID 以
     /// `assistant-wake-` 开头，宿主据此把它记为唤醒来源。只在空闲时开始。
+    ///
+    /// 自动化的“听一句”（ADR 056 第 4 期）在听时不接：直接返回 Err（[`LISTEN_IN_PROGRESS`]；唤醒线程走出错那一路，收回交接的
+    /// 音频、进冷却）。从进来到会话开始，占着“呼叫要开始”的位置，这期间“听一句”不开麦。
     pub async fn begin_assistant_wake(&self, no_speech_timeout_ms: u32) -> Result<(), String> {
+        let _call = self.hold_call();
         self.begin_assistant_call(SessionOrigin::Wake {
             no_speech_timeout_ms,
         })
         .await
     }
 
-    /// 呼叫来的助手会话（唤醒 / 说一句就走 / 呼叫键的录音笔）。只在空闲时开始。
+    /// 她问了一句、等玩家回答（追问、语音提问）：和 [`Self::begin_assistant_wake`] 一样的会话，但自动化的“听一句”在听时等它
+    /// 结束再听（等着的时候新的“听一句”不开麦）。
+    pub async fn begin_assistant_answer(&self, no_speech_timeout_ms: u32) -> Result<(), String> {
+        let _call = self.hold_call();
+        self.wait_for_listen().await;
+        self.begin_assistant_call(SessionOrigin::Wake {
+            no_speech_timeout_ms,
+        })
+        .await
+    }
+
+    /// 呼叫来的助手会话（唤醒 / 说一句就走 / 呼叫键的录音笔）。只在空闲时开始；拿到 `op` 以后还有自动化的“听一句”在
+    /// （不该发生：调用方占着“呼叫要开始”的位置，又先取消或等过了它）就不开始，返回 [`LISTEN_IN_PROGRESS`]。
     async fn begin_assistant_call(&self, origin: SessionOrigin) -> Result<(), String> {
         let _op = self.op.lock().await;
+        if self.listener().is_some() {
+            return Err(LISTEN_IN_PROGRESS.into());
+        }
         // 上一次会话停在“成功 / 出错”的提示上：与热键一样，新会话先清掉它。
         if matches!(
             self.state(),
@@ -89,18 +110,33 @@ impl Orchestrator {
         if !self.input_ticket_is_current(ticket) {
             return;
         }
-        let (state, gen) = self.hotkey_session_snapshot();
-        match state {
-            OrchestratorState::Idle | OrchestratorState::Success | OrchestratorState::Error => {
-                if let Err(e) = self.begin_assistant_call(origin).await {
-                    kotone_core::log::log(&format!("呼叫琴音没有开始：{e}"));
+        // 从这里起到会话开始（或放弃）占着“呼叫要开始”的位置：“听一句”不再开麦（ADR 056 第 4 期审查后）
+        let _call = self.hold_call();
+        for _ in 0..3 {
+            // 呼叫优先：自动化的“听一句”正在听，取消它（它返回 cancelled，reason“玩家按了呼叫键”），再照常。没有它时什么都不变
+            if self.listener().is_some() {
+                self.cancel_listen_with(None, REASON_CALL_KEY_PRESSED).await;
+            }
+            let (state, gen) = self.hotkey_session_snapshot();
+            match state {
+                OrchestratorState::Idle | OrchestratorState::Success | OrchestratorState::Error => {
+                    match self.begin_assistant_call(origin).await {
+                        // 拿到 op 时又有“听一句”在（不该发生）：放锁，取消它再来
+                        Err(e) if e == LISTEN_IN_PROGRESS => continue,
+                        Err(e) => kotone_core::log::log(&format!("呼叫琴音没有开始：{e}")),
+                        Ok(()) => {}
+                    }
                 }
+                // 只结束她的那一句（自动化的“听一句”上面已经取消了）
+                OrchestratorState::Listening if self.listener().is_none() => {
+                    let _ = self.end_inner(Some(gen), ticket).await;
+                }
+                OrchestratorState::Listening => continue,
+                _ => self.cancel_inner(ticket, Some(gen)).await,
             }
-            OrchestratorState::Listening => {
-                let _ = self.end_inner(Some(gen), ticket).await;
-            }
-            _ => self.cancel_inner(ticket, Some(gen)).await,
+            return;
         }
+        kotone_core::log::log("呼叫琴音没有开始：自动化的“听一句”一直在");
     }
 
     pub(super) async fn run_assistant(

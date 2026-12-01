@@ -1,8 +1,9 @@
 //! orchestrator：识别会话的唯一状态所有者。串联 呼叫 / 唤醒 → audio → stt → 她（助手处理器），
 //! partial 转发、取消与超时（docs/development.md §4、§4.1、§5.1）
 //!
-//! 状态迁移全部在 Rust 侧完成，UI 只渲染 emit 的状态事件。听到的一句只交给她（ADR 056 第 2 期删掉了
-//! 语音输入的“听到以后”；以后的语音输入用“听一句”，ADR 070）。
+//! 状态迁移全部在 Rust 侧完成，UI 只渲染 emit 的状态事件。听到的一句交给她（ADR 056 第 2 期删掉了
+//! 语音输入的“听到以后”）；自动化的“听一句”（[`Orchestrator::listen_once`]，ADR 056 第 4 期）听到的一句交回给它，
+//! 不交给她。麦克风只有一个：两种会话同一时间只有一个，后来的等前一个结束。
 //!
 //! 并发模型：
 //! - `inner`（std Mutex）只存状态与句柄，**绝不跨 await 持有**；
@@ -31,8 +32,14 @@ mod capture;
 mod finalize;
 mod hotkeys;
 mod lifecycle;
+mod listen;
 
 use self::capture::ActiveSession;
+use self::listen::ListenSlot;
+pub use self::listen::{
+    check_key as check_listen_key, CallReservation, ListenRequest, Quiet, Stopped,
+    LISTEN_IN_PROGRESS,
+};
 
 #[cfg(test)]
 use self::capture::build_session_config;
@@ -79,6 +86,9 @@ struct Inner {
     processing_cancel: Option<ProcessingCancelToken>,
     /// 本地诊断流程的 case id；每次 begin 都生成。
     process_case_id: Option<String>,
+    /// 正在进行的会话是自动化的“听一句”（Listening / Transcribing 期间都在）：听到的一句交回给它、不交给她；状态事件写明
+    /// 是谁在听。取消时丢掉（等着的那一头拿到“取消了”）。
+    listen: Option<ListenSlot>,
 }
 
 pub struct Orchestrator {
@@ -93,6 +103,12 @@ pub struct Orchestrator {
     key_press: Mutex<Option<(u64, std::time::Instant)>>,
     /// 热键队列代际独立于逐句会话代际；Esc / 重注册同步废弃旧票据。
     hotkey_epoch: AtomicU64,
+    /// “呼叫要开始”的位置（ADR 056 第 4 期审查后）：有几个呼叫（呼叫键、呼叫按钮、唤醒、追问）占着（从进来到会话开始或放弃），
+    /// 自动化的“听一句”是不是正在开麦。占着的时候“听一句”不开麦；“听一句”开麦期间新来的占位等它开完（[`listen::Calls`]）。
+    /// 这把锁只在判断和登记的那一下拿着，开麦期间不拿；拿锁一律不怕中毒。
+    calls: Mutex<listen::Calls>,
+    /// [`Self::calls`] 的“开完麦了”通知。
+    calls_changed: std::sync::Condvar,
     settings: Arc<RwLock<Settings>>,
     /// 本地模型加载时的 STT 配置快照（[`Self::lock_session_settings`]）。设置页在加载以后
     /// 仍可编辑下次加载的引擎/模型/参数，但会话必须继续使用已预热配置。
@@ -138,12 +154,15 @@ impl Orchestrator {
                 active: None,
                 processing_cancel: None,
                 process_case_id: None,
+                listen: None,
             })),
             op: tokio::sync::Mutex::new(()),
             hold_input: tokio::sync::Mutex::new(()),
             key_held: Arc::new(AtomicBool::new(false)),
             key_press: Mutex::new(None),
             hotkey_epoch: AtomicU64::new(0),
+            calls: Mutex::new(listen::Calls::default()),
+            calls_changed: std::sync::Condvar::new(),
             settings,
             session_settings: RwLock::new(None),
             ready_probe: RwLock::new(None),
@@ -322,13 +341,28 @@ impl Orchestrator {
         });
     }
 
-    /// 状态事件。不是 Idle 的都带 `purpose: "assistant"`：会话都是她的（界面照它认出是呼叫）。
+    /// 状态事件。不是 Idle 的都带 `purpose`：她的会话是 `"assistant"`（界面照它认出是呼叫）；自动化的“听一句”是
+    /// `"automation"`，另带 `who`（悬浮窗上写明是谁在听，例如“自动化：语音输入”）。
     pub fn emit_state(&self, state: OrchestratorState, mut payload: Option<serde_json::Value>) {
-        let case_id = self.inner.lock().unwrap().process_case_id.clone();
+        let (case_id, who) = {
+            let inner = self.inner.lock().unwrap();
+            (
+                inner.process_case_id.clone(),
+                inner.listen.as_ref().map(|slot| slot.who.clone()),
+            )
+        };
         if state != OrchestratorState::Idle {
             let data = payload.get_or_insert_with(|| json!({}));
             if let Some(data) = data.as_object_mut() {
-                data.insert("purpose".into(), json!("assistant"));
+                match who {
+                    Some(who) => {
+                        data.insert("purpose".into(), json!("automation"));
+                        data.insert("who".into(), json!(who));
+                    }
+                    None => {
+                        data.insert("purpose".into(), json!("assistant"));
+                    }
+                }
             }
         }
         self.emitter.emit(

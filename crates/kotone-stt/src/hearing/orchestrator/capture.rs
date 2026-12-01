@@ -4,9 +4,9 @@ mod pump;
 
 use self::pump::{spawn_level_forwarder, CapturePump, VadDegradeSignal, VadStop};
 
-struct SessionBeginError {
-    code: &'static str,
-    message: String,
+pub(super) struct SessionBeginError {
+    pub(super) code: &'static str,
+    pub(super) message: String,
 }
 
 impl SessionBeginError {
@@ -129,7 +129,7 @@ impl Orchestrator {
                 NEXT_PROCESS_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             ));
         }
-        match self.begin_locked(settings, policy, no_speech_timeout_ms, manual_stop) {
+        match self.begin_locked(settings, policy, no_speech_timeout_ms, manual_stop, None) {
             Ok(()) => Ok(()),
             Err(e) => {
                 // 开始失败（如引擎/麦克风未就绪）：Error 保持到用户关闭或重试
@@ -143,21 +143,27 @@ impl Orchestrator {
         }
     }
 
-    /// 副作用顺序固定：建 STT session → before_capture → 开录音 → 发布会话（代际 +1）。
-    fn begin_locked(
+    /// 副作用顺序固定：建 STT session → before_capture → 开录音 → 发布会话（代际 +1）。`listen` 是自动化的“听一句”
+    /// （ADR 056 第 4 期）：听到的一句交回给它，不要求接了她；它带的热词接在这一句的会话配置里。
+    pub(super) fn begin_locked(
         &self,
         settings: Settings,
         policy: InteractionPolicy,
         no_speech_timeout_ms: Option<u32>,
         manual_stop: bool,
+        listen: Option<ListenSlot>,
     ) -> Result<(), SessionBeginError> {
-        if self.assistant.is_none() {
+        if self.assistant.is_none() && listen.is_none() {
             return Err(SessionBeginError::new(
                 "ASSISTANT_NOT_CONFIGURED",
                 "助手尚未配置，请先设置助手连接",
             ));
         }
-        let SttStart { session, stt_rx } = self.start_stt_session(&settings)?;
+        let extra_hotwords = listen
+            .as_ref()
+            .map(|slot| slot.hotwords.as_slice())
+            .unwrap_or_default();
+        let SttStart { session, stt_rx } = self.start_stt_session(&settings, extra_hotwords)?;
         let (session, capture_completion, mut handle) = self.open_microphone(&settings, session)?;
         let pcm_rx = handle.pcm_rx.take().expect("audio handle pcm channel");
         let level_rx = handle.level_rx.take().expect("audio handle level channel");
@@ -216,12 +222,17 @@ impl Orchestrator {
             vad_degrade,
             vad_warning_code,
             manual_stop,
+            listen,
         });
         Ok(())
     }
 
-    /// 查引擎、组会话配置（热词、远程连接）、建 STT session。
-    fn start_stt_session(&self, settings: &Settings) -> Result<SttStart, SessionBeginError> {
+    /// 查引擎、组会话配置（热词、远程连接）、建 STT session。`extra_hotwords`（“听一句”带的）接在游戏配置的热词后面。
+    fn start_stt_session(
+        &self,
+        settings: &Settings,
+        extra_hotwords: &[String],
+    ) -> Result<SttStart, SessionBeginError> {
         let stt_settings = self
             .session_settings
             .read()
@@ -252,6 +263,11 @@ impl Orchestrator {
             .and_then(profile::get)
             .unwrap_or_else(GameProfile::builtin_generic);
         let mut cfg = build_session_config(&stt_settings, &engine_id, &active_profile);
+        for word in extra_hotwords {
+            if !cfg.hotwords.contains(word) {
+                cfg.hotwords.push(word.clone());
+            }
+        }
         crate::hearing::stt::add_remote_connection(
             &stt_settings,
             &engine_id,
@@ -352,12 +368,14 @@ impl Orchestrator {
             vad_degrade,
             vad_warning_code,
             manual_stop,
+            listen,
         } = capture;
         let mut inner = self.inner.lock().unwrap();
         inner.gen += 1;
         inner.state = OrchestratorState::Listening;
         inner.processing_cancel = None;
         inner.active = Some(active);
+        inner.listen = listen;
         drop(inner);
         let listening_payload = match vad_warning_code {
             Some(_) => Some(json!({
@@ -428,6 +446,8 @@ struct PreparedCapture {
     vad_warning_code: Option<&'static str>,
     /// 要玩家再按一下才结束（呼叫键的录音笔）：Listening 事件带 `manualStop`。
     manual_stop: bool,
+    /// 自动化的“听一句”（ADR 056 第 4 期）。
+    listen: Option<ListenSlot>,
 }
 
 /// 会话配置组装（纯函数，可单测）：profile 热词 → SessionConfig.hotwords，

@@ -674,6 +674,8 @@ pub const PLAIN_FUNCTIONS: &[&str] = &[
     "wait_release",
     "held",
     "pressed",
+    // 听一句（ADR 056 第 4 期）：读麦克风，不碰游戏窗口
+    "listen",
     "region",
     "say",
     "danmaku",

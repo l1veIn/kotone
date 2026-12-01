@@ -182,3 +182,60 @@ fn session_config_options_fallback_null() {
     let cfg2 = build_session_config(&settings, "mock-stream", &generic);
     assert!(cfg2.options.as_object().is_some_and(|o| o.is_empty()));
 }
+
+/// “呼叫要开始”的位置（ADR 056 第 4 期审查后）：占位计数的锁中毒了，呼叫照样能占位、放开（`Drop` 里不 panic）；“听一句”
+/// 开麦里 panic 了，“正在开麦”的登记也跟着撤掉，之后的占位不会一直等。
+#[test]
+fn a_poisoned_call_lock_still_lets_calls_take_and_release_the_place() {
+    let orch = admission_test_orchestrator();
+    let poisoner = orch.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoner.calls.lock().unwrap();
+        panic!("拿着占位计数的锁时出错");
+    })
+    .join();
+    assert!(orch.calls.is_poisoned());
+    {
+        let _hold = orch.hold_call();
+        let _reserved = orch.reserve_call();
+        assert_eq!(orch.calls().waiting, 2);
+        assert!(orch.start_opening().is_none(), "有人占着：“听一句”不开麦");
+    }
+    assert_eq!(orch.calls().waiting, 0, "放开了");
+    // 开麦里 panic：登记撤掉、等着的被叫醒
+    let opener = orch.clone();
+    let _ = std::thread::spawn(move || {
+        let _opening = opener.start_opening().expect("没人占位，可以开麦");
+        panic!("开麦里出错");
+    })
+    .join();
+    assert!(!orch.calls().opening);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let caller = orch.clone();
+    std::thread::spawn(move || {
+        let reserved = caller.reserve_call();
+        drop(reserved);
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("占位不会一直等");
+    // 正在开麦时来的占位等它开完
+    let opening = orch.start_opening().unwrap();
+    let caller = orch.clone();
+    let (took_tx, took_rx) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let _reserved = caller.reserve_call();
+        let _ = took_tx.send(());
+    });
+    assert!(
+        took_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+        "开麦期间占不上"
+    );
+    drop(opening);
+    took_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("开完麦就占上了");
+    waiter.join().unwrap();
+    assert_eq!(orch.calls().waiting, 0);
+}

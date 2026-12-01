@@ -23,7 +23,7 @@ pub const NAME: &str = "kotone.state";
 pub fn capability() -> Capability {
     Capability::new(
         NAME,
-        "What Kotone is doing right now (ADR 058, read-only): playing = the games running now (from the game events on the event bus: game, focused, phase, match, sinceUnixMs; details of a game come from game.state); hearing = whether hearing (speech recognition) is ready and who is listening now (wake word, a conversation listening to a program); working = who is working right now (empty until ADR 064); plugins = each plugin's state and data sources (empty until ADR 065).",
+        "What Kotone is doing right now (ADR 058, read-only): playing = the games running now (from the game events on the event bus: game, focused, phase, match, sinceUnixMs; details of a game come from game.state); hearing = whether hearing (speech recognition) is ready and who is listening now (wake word, a conversation listening to a program, an automation hearing one sentence); working = who is working right now (empty until ADR 064); plugins = each plugin's state and data sources (empty until ADR 065).",
         json!({"type": ["object", "null"], "additionalProperties": false, "properties": {}}),
         &[],
         Route::Host,
@@ -49,7 +49,7 @@ pub fn capability() -> Capability {
                 "required": ["ready", "listening"],
                 "properties": {
                     "ready": {"type": "boolean"},
-                    "listening": {"type": "array", "items": {"type": "object"}, "description": "谁在听：{by: wake} / {by: companion, session, app}"}
+                    "listening": {"type": "array", "items": {"type": "object"}, "description": "谁在听：{by: wake} / {by: companion, session, app} / {by: automation, who}"}
                 }
             },
             "working": {"type": "array", "description": "谁在干活（ADR 064 以前是空的）"},

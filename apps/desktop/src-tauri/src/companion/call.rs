@@ -136,7 +136,8 @@ pub fn end(app: &AppHandle, reason: &str) -> bool {
 pub async fn hang_up_by_key(app: &AppHandle) {
     end(app, "呼叫键");
     let orchestrator = app.state::<SharedState>().orchestrator.clone();
-    if orchestrator.state() == OrchestratorState::Listening {
+    // 只看她的那一句（自动化的“听一句”在听时不算，ADR 056 第 4 期；没有它时和以前一样）
+    if orchestrator.her_listening() {
         let timeout = app
             .state::<SharedState>()
             .settings

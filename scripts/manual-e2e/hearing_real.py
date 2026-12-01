@@ -26,7 +26,14 @@ D. wake word (the copied wake model; the wake word “琴音琴音” is synthes
    D1–D2 online recognition (mock DeepSeek ASR): wake listens right after launch; wake word + command → she gets it
    D3–D4 local X-ASR not loaded: wake does not listen (waitingRuntime), wake word + command → nothing
    D5–D6 after hearing.load: wake listens; wake word + command → she gets the recognised text
-usage: python -X utf8 -I scripts/manual-e2e/hearing_real.py [--only A,B,C,D]
+E. an automation hears one sentence (ADR 056 phase 4): online recognition (mock DeepSeek ASR) + the copied silero VAD;
+   automation.run with `local t = listen("silence"); log(t.text); log(tostring(t.cancelled))`, then the Chinese fixture
+   into VB-CABLE:
+   E1 while it listens kotone.state's hearing.listening has {by: automation, who: "自动化：…"}
+   E2 her floating-window line says “自动化：… · 在听…” (bubble_snapshot, phase listening, listener set)
+   E3 the silence stop ends it: the run finishes and its log is ["对面打野在下路", "false"]
+   E4 what was heard is not handed to her (no new user message), the microphone is free afterwards (nobody listening)
+usage: python -X utf8 -I scripts/manual-e2e/hearing_real.py [--only A,B,C,D,E]
        (needs VB-CABLE, numpy + sounddevice, node + @playwright/test; C / D need the local models in ~/.kotone/models)
 """
 import importlib.util
@@ -200,7 +207,7 @@ def call_and_speak(label):
 def main():
     import shutil
     import subprocess
-    only = set("ABCD")
+    only = set("ABCDE")
     if "--only" in sys.argv:
         only = set(sys.argv[sys.argv.index("--only") + 1].upper().split(","))
     os.makedirs(os.path.join(ia.WORK, "bin"), exist_ok=True)
@@ -215,13 +222,15 @@ def main():
             phase_online(models_empty)
         if "B" in only:
             phase_mock_local(models_empty)
-        models = copy_player_models() if only & {"C", "D"} else None
-        if only & {"C", "D"} and not models:
-            ia.info(f"SKIP C / D: the local models are not all in {PLAYER_MODELS}")
+        models = copy_player_models() if only & {"C", "D", "E"} else None
+        if only & {"C", "D", "E"} and not models:
+            ia.info(f"SKIP C / D / E: the local models are not all in {PLAYER_MODELS}")
         if models and "C" in only:
             phase_x_asr(models)
         if models and "D" in only:
             phase_wake(models)
+        if models and "E" in only:
+            phase_listen(models)
     finally:
         mock.terminate()
     failed = [r for r in ia.RESULTS if not r[1]]
@@ -382,6 +391,62 @@ def phase_wake(models):
         text = (msg or {}).get("text", "")
         ia.check("D6 loaded: wake word + command reaches her with recognised text", bool(msg) and has_chinese(text),
                  f"detections={ws.get('detections')}; {text[:80]!r}")
+    finally:
+        ia.stop_app(app)
+
+
+LISTEN_SOURCE = 'local t = listen("silence"); log(t.text); log(tostring(t.cancelled))'
+
+
+def find_run(run_id):
+    """The run record with this id from automation.runs (None while it is not there yet)."""
+    runs = ia.call("automation.runs").get("runs", [])
+    return next((r for r in runs if r.get("id") == run_id), None)
+
+
+def automation_listening():
+    """kotone.state's hearing.listening entry for an automation (or None)."""
+    state = ia.call("kotone.state")
+    listening = (state.get("hearing") or {}).get("listening") or []
+    return next((l for l in listening if l.get("by") == "automation"), None)
+
+
+def phase_listen(models):
+    print("\n== E. an automation listens: listen(\"silence\") ==", flush=True)
+    ia.set_home("listen")
+    ia.write_config(models)
+    cfg_path = os.path.join(ia.HOME, "config.json")
+    cfg = json.load(open(cfg_path, encoding="utf-8"))
+    rules = dict(cfg["agent"]["permissions"]["rules"])
+    rules.pop("automation.run", None)  # this phase runs one program (it only listens and logs)
+    cfg["agent"]["permissions"]["rules"] = rules
+    json.dump(cfg, open(cfg_path, "w", encoding="utf-8"))
+    app = ia.start_app()
+    try:
+        ia.setup_connections(True)
+        ia.call("settings.update", {"patch": {"audioDeviceId": cable_id()}})
+        ia.call("models.activate", {"category": "asr", "engineId": "deepseek-asr", "modelId": "deepseek-asr"})
+        ia.wait_until(lambda: (lambda s: s if s.get("ready") else None)(ia.call("hearing.status")), 15)
+        conv = current_conversation()
+        seen = len(users(conv)) if conv else 0
+        run = ia.call("automation.run", {"source": LISTEN_SOURCE, "name": "听一句试试"})
+        run_id = run.get("id")
+        who = ia.wait_until(automation_listening, 15)
+        ia.check("E1 kotone.state says an automation is listening", bool(who) and "自动化" in (who or {}).get("who", ""),
+                 json.dumps(who, ensure_ascii=False))
+        bubble = ia.invoke("bubble_snapshot", {}).get("ok") or {}
+        ia.check("E2 the floating window says which automation is listening",
+                 bubble.get("phase") == "listening" and "自动化" in bubble.get("label", "") and bool(bubble.get("listener")),
+                 json.dumps(bubble, ensure_ascii=False)[:240])
+        ia.play_into_cable(CHINESE)
+        done = ia.wait_until(lambda: (lambda r: r if r and r.get("status") not in ("pending", "running") else None)(find_run(run_id)), 45)
+        log = ((done or {}).get("report") or {}).get("log") or []
+        ia.check("E3 the silence stop ends it and the log has what was said", (done or {}).get("status") == "finished"
+                 and log == ["对面打野在下路", "false"], json.dumps(done, ensure_ascii=False)[:400])
+        c = current_conversation()
+        now = len(users(c)) if c else 0
+        ia.check("E4 not handed to her, nobody listening afterwards", now == (seen if c == conv else 0)
+                 and automation_listening() is None, f"user messages {seen} → {now}")
     finally:
         ia.stop_app(app)
 

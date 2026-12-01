@@ -3,8 +3,9 @@
 //! - 热键表里运行自动化的那一条写 `press = "hold"`：钩子报按下和松开（`HookEvent::NamedHold`），按下时开始跑，松开时给
 //!   它发“松开”信号；`press = "tap"`（不写就是它）：只报按下，“现在还按着没有”不知道，当没按着。
 //! - 程序里（kotone-script）：`wait_release()` 等到松开、`held()` 现在还按着没有、`pressed()` 从这次开始跑以后这个键有没有
-//!   被再按过一次。`listen{until = "release"}`（ADR 056 第 4 期）接 [`ThisKey::wait_release`]：脚本宿主
-//!   （`ScriptHost::this_key`）把这一次的句柄交出去，“听一句”等到它松开为止。
+//!   被再按过一次。“听一句”的 `listen("release")`（ADR 056 第 4 期；表的写法是 `listen{["until"] = "release"}`，`until` 是
+//!   Lua 的关键字）也用这一次的句柄：脚本宿主（`ScriptHost::this_key`）把它交给地基·听，听的那一头每 20ms 看一眼
+//!   [`ThisKey::held`]（松开就结束）和 [`ThisKey::presses`]（再按了一次就结束）。
 //! - 同一个键同一时间只跑一次（[`KeyRuns`]）：上一次还没跑完（还在安排、正在跑，[`still_running`]）又按下，这一下不跑，
 //!   只记成“再按了一次”（`pressed()` 看得到），只写一行日志。带延迟、还在等着开始的不算没跑完（不然最长 7 天里再按都没反应）。
 //! - 松开信号发给已经停了 / 跑完的程序（“停下”、权限被拒、程序自己结束）：直接丢掉，不报错。程序跑完了键还按着，什么都不做。
@@ -92,6 +93,11 @@ impl ThisKey {
     /// 从这次开始跑以后，这个键有没有被再按过一次。
     pub fn pressed_again(&self) -> bool {
         self.0.state.lock().unwrap().presses > 0
+    }
+
+    /// 从这次开始跑以后又按了几次（“听一句”记下开始听时的数，变多了就是“再按了一次”）。
+    pub fn presses(&self) -> u64 {
+        self.0.state.lock().unwrap().presses
     }
 
     /// 这一次还没跑完时又按下了（这一下不另跑）。按住的又按着了。

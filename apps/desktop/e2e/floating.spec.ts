@@ -276,6 +276,31 @@ test("bubble: her avatar in the corner and her line listening → thinking → s
   await expect(floating).toHaveAttribute("data-mode", "hidden");
 });
 
+test("bubble: an automation listening (ADR 056 phase 4) says who is listening, shows what is heard, and its bars follow the volume; her listening keeps the animation", async ({ page }) => {
+  await open(page, { width: 400, height: 160 });
+  await page.evaluate(() => window.floatingTest.view({ revision: 1, her: true, since: Date.now(), ring: null }));
+  // i18n-ignore-start：示例
+  await page.evaluate(() => window.floatingTest.her({ revision: 1, phase: "listening", label: "自动化：语音输入 · 在听…",
+    heard: "对面打野", listener: "自动化：语音输入" }));
+  await expect(page.getByTestId("companion-label")).toHaveText("自动化：语音输入 · 在听…");
+  await expect(page.getByTestId("companion-text")).toHaveText("“对面打野”");
+  // i18n-ignore-end
+  const bars = page.getByTestId("listen-level");
+  await expect(bars).toHaveAttribute("data-level", "0");
+  // 音量（地基直接发的 kotone://hearing/level）：竖条跟着变
+  await expect.poll(async () => {
+    await page.evaluate(async () => {
+      const { emit } = await import("/node_modules/@tauri-apps/api/event.js");
+      await emit("kotone://hearing/level", { rms: 0.1 });
+    });
+    return bars.getAttribute("data-level");
+  }).toBe("0.1");
+  // 她在听：照旧是动画的竖条，不画音量
+  await page.evaluate(() => window.floatingTest.her({ revision: 2, phase: "listening", label: "在听…" })); // i18n-ignore
+  await expect(page.getByRole("status")).toHaveAttribute("data-phase", "listening");
+  await expect(page.getByTestId("listen-level")).toHaveCount(0);
+});
+
 test("bubble: one push line; the ring runs, hovering stops it and tells the backend, the backend hides it when the ring completes; click opens Kotone, × and drag go to the backend", async ({ page }) => {
   await open(page, { width: 440, height: 160 });
   await page.evaluate(() => window.floatingTest.view({

@@ -1,6 +1,15 @@
 use super::*;
 
 impl Orchestrator {
+    /// 结束前就出错了（录音线程异常、句柄缺失）：她的会话报错；自动化的“听一句”回空闲、原因交回给它。
+    async fn fail_session(&self, gen: u64, listen: bool, message: &str) {
+        if listen {
+            self.finish_listen(gen, Err(message.to_string())).await;
+        } else {
+            self.fail(gen, message);
+        }
+    }
+
     /// 结束会话：finalize → 交给她（§6 时序上半段）
     pub async fn end(&self) -> Result<(), String> {
         self.end_inner(None, None).await
@@ -12,7 +21,7 @@ impl Orchestrator {
         expected_gen: Option<u64>,
         input_ticket: Option<u64>,
     ) -> Result<(), String> {
-        let (gen, mut active) = {
+        let (gen, mut active, listen) = {
             let _op = self.op.lock().await;
             if !self.input_ticket_is_current(input_ticket) {
                 return Ok(());
@@ -30,10 +39,16 @@ impl Orchestrator {
                 .take()
                 .ok_or_else(|| "会话句柄缺失（内部错误）".to_string())?;
             inner.state = OrchestratorState::Transcribing;
+            // 自动化的“听一句”：听到的一句交回给它（不交给她），这一刻记下听了多久
+            let listen = inner
+                .listen
+                .as_mut()
+                .map(|slot| slot.stop_listening())
+                .is_some();
             let gen = inner.gen;
             drop(inner);
             self.emit_state(OrchestratorState::Transcribing, None);
-            (gen, active)
+            (gen, active, listen)
         };
         self.emit_process("capture_stopped", json!({}));
 
@@ -48,12 +63,13 @@ impl Orchestrator {
             Some(rx) => match rx.await {
                 Ok(s) => s,
                 Err(_) => {
-                    self.fail(gen, "录音线程异常结束");
+                    self.fail_session(gen, listen, "录音线程异常结束").await;
                     return Err("录音线程异常结束".into());
                 }
             },
             None => {
-                self.fail(gen, "会话句柄缺失（内部错误）");
+                self.fail_session(gen, listen, "会话句柄缺失（内部错误）")
+                    .await;
                 return Err("会话句柄缺失".into());
             }
         };
@@ -74,6 +90,22 @@ impl Orchestrator {
         // 期间被取消 → 丢弃过期结果
         if self.inner.lock().unwrap().gen != gen {
             return Ok(());
+        }
+
+        // 自动化的“听一句”：识别结果（空的也是）交回给它，回空闲；不交给她、不在她的气泡上报错
+        if listen {
+            if result.is_err() {
+                self.emit_process(
+                    "recognize_failed",
+                    json!({ "outcome": "error", "errorCode": "STT_FINALIZE_FAILED" }),
+                );
+            }
+            let failed = result.as_ref().err().cloned();
+            self.finish_listen(gen, result.map(|t| t.text)).await;
+            return match failed {
+                Some(error) => Err(error),
+                None => Ok(()),
+            };
         }
 
         match result {

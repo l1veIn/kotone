@@ -33,9 +33,11 @@ use std::time::Duration;
 use kotone_core::profile::GameProfile;
 use kotone_core::settings::Settings;
 
+use kotone_core::listen_once::Heard;
+
 use self::audio::AudioBackend;
 use self::local_model::LocalModelPhase;
-use self::orchestrator::Orchestrator;
+use self::orchestrator::{ListenRequest, Orchestrator, NOT_READY_BEGIN};
 use self::stt::{EngineRegistry, SessionConfig};
 use crate::model;
 
@@ -217,6 +219,24 @@ impl Hearing {
     /// 识别会话（编排器）；还没接上时 None。
     pub fn sessions(&self) -> Option<&Arc<Orchestrator>> {
         self.sessions.get()
+    }
+
+    /// 听一句（ADR 056 第 4 期，自动化的 `listen`）：返回听到的话。方式要的键不对（`release` / `again` / `auto` 不是热键触发的、
+    /// `release` 碰上按一下的热键）返回 Err（程序出错，说明要热键触发）；“听”没就绪（本地模型没加载、在线识别没 Key）时
+    /// `cancelled = true`、`reason` 是没就绪的原因（和呼叫键一样：先加载）。别的见 [`Orchestrator::listen_once`]。
+    pub async fn listen_once(&self, request: ListenRequest) -> Result<Heard, String> {
+        orchestrator::check_listen_key(request.until, request.key.as_ref())?;
+        let settings = self.settings.read().unwrap().clone();
+        if !self.ready() {
+            let reason = self
+                .not_ready_reason(&settings)
+                .unwrap_or_else(|| NOT_READY_BEGIN.to_string());
+            return Ok(Heard::cancelled(reason));
+        }
+        let Some(sessions) = self.sessions() else {
+            return Ok(Heard::cancelled(NOT_READY_BEGIN));
+        };
+        Ok(sessions.listen_once(request).await)
     }
 
     pub fn engines(&self) -> &Arc<EngineRegistry> {
