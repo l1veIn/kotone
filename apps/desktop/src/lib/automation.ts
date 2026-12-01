@@ -6,6 +6,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isTauri } from "./ipc";
 import { onBus } from "./bus";
 import type { DeliveryKind } from "./assistant";
+import type { FieldSpec } from "./pluginSettings";
 import { m } from "./paraglide/messages.js";
 
 export type RunStatus = "pending" | "running" | "finished" | "failed" | "cancelled" | "missed";
@@ -119,7 +120,38 @@ export interface Automation {
   tools: ProgramTool[];
   /** 有要你在「自动化」页点“允许”的工具：允许之前它完全不运行（ADR 046 D3）。 */
   needsConfirm: boolean;
+  /** 插件带的自动化（ADR 067 第 2 期）：能开关、能调参数，不能改、不能删。普通自动化没有。 */
+  instance?: AutomationInstance | null;
+  /** 从插件带的哪条自动化复制来的：界面写“不再跟着插件更新”。 */
+  forkedFrom?: ForkedFrom | null;
 }
+
+/** 插件带的自动化现在为什么不跑：插件关着 / 第三方插件要等权限里允许（ADR 067 第 3 期）。 */
+export type InstanceBlocked = "pluginOff" | "needsPermission";
+
+/** 插件带的自动化（实例，后端 `kotone_script::bundled::InstanceView`）：源码在插件里，这里只有开关和参数。 */
+export interface AutomationInstance {
+  plugin: string;
+  pluginName: string;
+  automation: string;
+  pluginVersion: string;
+  enabled: boolean;
+  blocked?: InstanceBlocked | string | null;
+  /** 参数（和插件设置同一种字段定义，表单照它画）。 */
+  fields: FieldSpec[];
+  /** 现在用的值（短名 → 值）。 */
+  values: Record<string, unknown>;
+  /** 改过的（短名）。 */
+  changed: string[];
+  /** 插件升级后重置了哪些参数（`params` 是参数的名字）：那一条上写一行字，再调参数就没了。 */
+  notice?: { version: string; params: string[] } | null;
+  hotkey?: { press: "tap" | "hold" } | null;
+  defaultEnabled: boolean;
+  /** 整个 .luau 文件（说明 + 程序）：只在 getAutomation 里有。 */
+  file?: string;
+}
+
+export interface ForkedFrom { plugin: string; automation: string; pluginVersion: string }
 
 /** 程序里调的一个工具现在怎么样：ready 能调；confirm 要你允许；off 插件或数据开关关着；blocked 调不了。 */
 export type ToolState = "ready" | "confirm" | "off" | "blocked";
@@ -415,6 +447,22 @@ previewAutomations = [...previewAutomations, ...(Array.isArray(seeds) ? seeds : 
   createdAtMs: t0, updatedAtMs: t0, params: [], action: { kind: "program", source: seed.source }, ...previewUses(seed.source),
 }))];
 
+/** 测试和演示可以在页面加载前放 `window.__kotonePluginAutomationSeed`（后端 `automation_get` 给的插件带的自动化，带
+ * `instance`，例如 hello 的样本 `crates/kotone-plugin/examples/hello/automation-instance.json`）：当作装着的插件带的自动化。 */
+let previewInstances: Automation[] = (() => {
+  const seeded = typeof window === "undefined" ? undefined
+    : (window as unknown as { __kotonePluginAutomationSeed?: Automation[] }).__kotonePluginAutomationSeed;
+  return Array.isArray(seeded) ? structuredClone(seeded) : [];
+})();
+const previewInstance = (id: string) => previewInstances.find((a) => a.id === id);
+/** 列表里的样子：不带源码和整个文件。 */
+function listedInstance(a: Automation): Automation {
+  const copy = structuredClone(a);
+  copy.action = { kind: "program" };
+  if (copy.instance) delete copy.instance.file;
+  return copy;
+}
+
 /** 预览里玩家点过“允许”的：自动化 id → 允许时的那份程序和允许的工具（真实应用记在定义上；程序一改就作废，ADR 046 D3）。 */
 const previewAllowed = new Map<string, { source: string; tools: string[] }>();
 function describePreview(a: PreviewAutomation): Automation {
@@ -473,7 +521,7 @@ export async function stopRuns(id?: string): Promise<number> {
 /** 已保存的自动化、上限和新建用的模板。 */
 export async function listSaved(): Promise<SavedList> {
   if (isTauri) return invoke("automation_saved_list");
-  return { automations: previewAutomations.map(listed), max: 200, templates: structuredClone(previewTemplates) };
+  return { automations: [...previewAutomations.map(listed), ...previewInstances.map(listedInstance)], max: 200, templates: structuredClone(previewTemplates) };
 }
 
 export async function listAutomations(): Promise<Automation[]> {
@@ -482,6 +530,8 @@ export async function listAutomations(): Promise<Automation[]> {
 
 export async function getAutomation(id: string): Promise<Automation> {
   if (isTauri) return invoke("automation_get", { id });
+  const instance = previewInstance(id);
+  if (instance) return structuredClone(instance);
   const found = previewAutomations.find((a) => a.id === id);
   if (!found) throw new Error(`找不到自动化 ${id}`); // i18n-ignore：预览里模拟后端的错误
   return describePreview(found);
@@ -498,6 +548,8 @@ export async function saveAutomation(draft: AutomationDraft, confirm = false): P
   if (!draft.action.source?.trim()) throw new Error("自动化内容为空或超过 8000 字");
   // i18n-ignore-end
   const now = Date.now();
+  const instance = draft.id ? previewInstance(draft.id) : undefined;
+  if (instance) return previewFork(instance, draft, now);
   const existing = draft.id ? previewAutomations.find((a) => a.id === draft.id) : undefined;
   const source = draft.action.source.trim();
   const { error } = previewToolNames(source);
@@ -538,8 +590,93 @@ export async function programTools(source: string, id?: string | null): Promise<
   return previewToolStates(source, allowed && allowed.source === source.trim() ? allowed.tools : []);
 }
 
+/** 预览里改了插件带的自动化的程序：复制成一条普通自动化（记着从哪来），原来的关掉；程序没改就不收（和后端一样）。 */
+function previewFork(instance: Automation, draft: AutomationDraft, now: number): Automation {
+  const source = (draft.action.source ?? "").trim();
+  // i18n-ignore-start：预览里模拟后端的错误
+  if (source === (instance.action.source ?? "").trim()) {
+    throw new Error(`「${instance.name}」是插件带的自动化：开关、调参数在「自动化」页或用 automation.set_params；改了程序才会复制成一条自己的自动化（不再跟着插件更新）`);
+  }
+  // i18n-ignore-end
+  const view = instance.instance!;
+  const copy: PreviewAutomation = {
+    id: `preview-auto-${now}`, name: draft.name.trim(), description: draft.description.trim(),
+    params: draft.params, action: { kind: "program", source }, createdBy: "user", createdAtMs: now, updatedAtMs: now,
+    schedule: draft.schedule ?? null, on: draft.on ?? null,
+    forkedFrom: { plugin: view.plugin, automation: view.automation, pluginVersion: view.pluginVersion },
+    ...previewUses(source),
+  };
+  previewAutomations = [...previewAutomations, copy];
+  setPreviewInstance(instance.id, { enabled: false });
+  notify();
+  return describePreview(copy);
+}
+
+/** 预览里开关、调参数（后端 `Instance::set_params` 的规矩：不认识的参数、放不进的值整份不改；null = 恢复默认；改了参数清掉那行字）。 */
+function setPreviewInstance(id: string, change: { enabled?: boolean; params?: Record<string, unknown> }): Automation {
+  const found = previewInstance(id);
+  // i18n-ignore-start：预览里模拟后端的错误
+  if (!found?.instance) throw new Error(`找不到插件带的自动化 ${id}（插件可能没装上）`);
+  const view = found.instance;
+  const values = { ...view.values };
+  const changed = new Set(view.changed);
+  for (const [name, value] of Object.entries(change.params ?? {})) {
+    const field = view.fields.find((f) => f.key.split(".").pop() === name);
+    if (!field) throw new Error(`「${found.name}」没有名为 ${name} 的参数`);
+    if (value === null) { values[name] = field.default; changed.delete(name); continue; }
+    const fits = field.kind === "enum" ? typeof value === "string" && (field.options ?? []).includes(value)
+      : field.kind === "number" ? typeof value === "number" && (field.min === undefined || value >= field.min) && (field.max === undefined || value <= field.max)
+      : field.kind === "boolean" ? typeof value === "boolean" : typeof value === "string";
+    if (!fits) throw new Error(`「${field.label}」放不进 ${JSON.stringify(value)}`);
+    values[name] = value;
+    changed.add(name);
+  }
+  // i18n-ignore-end
+  view.values = values;
+  view.changed = [...changed].sort();
+  if (change.params) view.notice = null;
+  if (change.enabled !== undefined) view.enabled = change.enabled;
+  const runs = view.enabled && !view.blocked;
+  if (found.on) found.on.enabled = runs;
+  if (found.schedule) found.schedule.enabled = runs;
+  found.params = found.params.map((p) => ({ ...p, default: values[p.name] ?? p.default }));
+  return structuredClone(found);
+}
+
+/** 开关插件带的自动化、调它的参数（ADR 067 第 2 期；`params` 里 null = 恢复插件的默认值）。返回改好的样子（带源码）。 */
+export async function setPluginAutomation(id: string, change: { enabled?: boolean; params?: Record<string, unknown> }): Promise<Automation> {
+  if (isTauri) return invoke("automation_instance_set", { id, enabled: change.enabled ?? null, params: change.params ?? null });
+  const updated = setPreviewInstance(id, change);
+  notify();
+  return updated;
+}
+
+/** 从某个插件带的自动化复制出来的普通自动化（卸载那个插件时问你留不留）。 */
+export async function pluginAutomationCopies(plugin: string): Promise<{ id: string; name: string }[]> {
+  if (isTauri) return invoke("automation_plugin_copies", { plugin });
+  return previewAutomations.filter((a) => a.forkedFrom?.plugin === plugin).map((a) => ({ id: a.id, name: a.name }));
+}
+
+/** 预览里卸载插件：它带的自动化没了；`keepCopies` 是 false 时连复制出来的也删。 */
+export function previewPluginRemoved(plugin: string, keepCopies: boolean) {
+  previewInstances = previewInstances.filter((a) => a.instance?.plugin !== plugin);
+  if (!keepCopies) previewAutomations = previewAutomations.filter((a) => a.forkedFrom?.plugin !== plugin);
+  notify();
+}
+
+/** 插件带的自动化（按插件分组用）：`plugin` 给了就只要那个插件的。 */
+export function pluginAutomations(automations: Automation[], plugin?: string): Automation[] {
+  return automations.filter((a) => a.instance && (!plugin || a.instance.plugin === plugin));
+}
+
 export async function deleteAutomation(id: string): Promise<boolean> {
   if (isTauri) return invoke("automation_delete", { id });
+  // 插件带的自动化删不掉：删就是关（和后端一样回 false）
+  if (previewInstance(id)) {
+    setPreviewInstance(id, { enabled: false });
+    notify();
+    return false;
+  }
   const before = previewAutomations.length;
   previewAutomations = previewAutomations.filter((a) => a.id !== id);
   previewAllowed.delete(id);

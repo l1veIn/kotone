@@ -8,6 +8,8 @@
   // - 点“保存”只送改了的：后端逐个查、必填、保存前测试（`[settings.test]`）——不行就把原因写在表单下面，什么都不存；
   // - 插件报了某个 secret 失效：表单上面一条“重新登录”，点了清空那一项让你重新填。
   // 第三方插件的字是它自己写的：表单上标出来源（ADR 066“国际化”）。
+  // 插件带的自动化的参数（ADR 067 第 2 期）用的也是这个表单（同一个字段定义）：传 `save` 换掉存的那一步、`title` / `testid`
+  // 换掉标题和测试名（PluginAutomationItem）。
   import { tick } from "svelte";
   import { FolderOpen, KeyRound, RotateCcw } from "@lucide/svelte";
   import { Button } from "$lib/components/ui/button";
@@ -22,12 +24,17 @@
   } from "$lib/pluginSettings";
   import { m } from "$lib/paraglide/messages.js";
 
-  let { form, name, thirdParty = false, onsaved }: {
+  let { form, name, thirdParty = false, onsaved, save: store = null, title = "", testid = "plugin-settings-form" }: {
     form: SettingsForm;
     /** 插件的名字（第三方插件标来源用）。 */
     name: string;
     thirdParty?: boolean;
     onsaved: (form: SettingsForm) => void;
+    /** 换掉“存”的那一步（插件带的自动化的参数）：回存好以后的表单；不传 = 存插件的设置。 */
+    save?: ((change: SettingsChange) => Promise<SettingsForm>) | null;
+    /** 标题（不传 = “插件设置”）。 */
+    title?: string;
+    testid?: string;
   } = $props();
 
   /** 正在改的值（非 secret，短名 → 值）。 */
@@ -92,7 +99,7 @@
     failure = null;
     untested = false;
     try {
-      const saved = await saveSettingsForm(id, change);
+      const saved = store ? await store(change) : await saveSettingsForm(id, change);
       untested = !!saved.untested;
       if (!untested) toast(true, m.system_plugin_settings_saved());
       onsaved(saved);
@@ -188,8 +195,8 @@
   {/if}
 {/snippet}
 
-<section class="space-y-2" data-testid="plugin-settings-form" data-plugin-id={id}>
-  <h2 class="m-0 text-sm font-semibold text-foreground">{m.system_plugin_settings_title()}</h2>
+<section class="space-y-2" data-testid={testid} data-plugin-id={id}>
+  <h2 class="m-0 text-sm font-semibold text-foreground">{title || m.system_plugin_settings_title()}</h2>
   {#if thirdParty}
     <p class="m-0 text-[11px] text-muted-foreground" data-testid="plugin-settings-form-source">{m.system_plugin_settings_from({ name })}</p>
   {/if}

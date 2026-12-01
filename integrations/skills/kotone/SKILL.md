@@ -218,6 +218,7 @@ Generated from Kotone's capability catalog (the tools an external Agent gets, in
 | `ui.open` | local | false |
 | `game.look` | read | true |
 | `game.act` | game | false |
+| `automation.set_params` | local | false |
 | `kotone.state` | read | true |
 | `game_chat.send` | external | false |
 <!-- 生成的表到这里 -->

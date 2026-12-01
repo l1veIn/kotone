@@ -752,5 +752,10 @@
   "system_plugin_sidebar_blocked": "It has a small page for the bottom of the sidebar: turn it on and trust it first.",
   "system_plugin_sidebar_choose": "Put it at the bottom of the sidebar",
   "system_plugin_sidebar_chosen": "Put at the bottom of the sidebar",
-  "system_plugin_sidebar_offline": "It has a small page for the bottom of the sidebar, but the plugin can't connect right now; it can go there once it connects."
+  "system_plugin_sidebar_offline": "It has a small page for the bottom of the sidebar, but the plugin can't connect right now; it can go there once it connects.",
+  "system_plugin_automations_title": "Automations that come with this plugin",
+  "system_plugin_automations_hint": "They come with the plugin; turn each on or off and adjust its params. To view or edit the source, go to Automation.",
+  "system_plugin_automations_open": "Open in Automation",
+  "system_mcp_remove_keep_copies": "Keep the {count} copies made from its automations (they're yours now)",
+  "system_mcp_remove_automations": "The automations that come with it go too."
 }

@@ -43,6 +43,14 @@ struct AutomationIdArgs {
     id: String,
 }
 
+/// `automation.set_params`（ADR 067 第 2 期）：插件带的自动化的参数。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AutomationSetParamsArgs {
+    id: String,
+    params: serde_json::Map<String, Value>,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AutomationStopArgs {
@@ -155,6 +163,10 @@ pub(crate) async fn invoke(
             crate::automation::delete(app, &id)
                 .map(|deleted| json!({"deleted": deleted}))
                 .map_err(automation_error)
+        }
+        c::TOOL_AUTOMATION_SET_PARAMS => {
+            let AutomationSetParamsArgs { id, params } = parse(tool, args)?;
+            crate::automation::set_instance(app, &id, None, Some(&params)).map_err(automation_error)
         }
         c::TOOL_AUTOMATION_STOP => {
             let AutomationStopArgs { id } = if args.is_null() {

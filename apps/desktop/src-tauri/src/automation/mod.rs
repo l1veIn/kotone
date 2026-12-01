@@ -19,6 +19,7 @@
 //!   调不了的不运行（▶ 和热键说原因、她拿到错误、游戏事件和定时只记日志）；运行中每次 `tool()` 再判一次
 //!   （[`program::DesktopHost`]）。对外的定义不带确认的原文，带每个工具现在的状态（`tools[]`、`needsConfirm`）。
 
+pub(crate) mod bundled;
 pub(crate) mod host_tools;
 mod hotkeys;
 pub(crate) mod live;
@@ -320,13 +321,18 @@ pub struct ProgramRequest<'a> {
     pub args: serde_json::Map<String, Value>,
 }
 
+/// 查程序（长度、语法），交回要跑的那份：去掉末尾的空白和开头那一行前面的空格，**开头的空行留着**——插件带的自动化在程序前面
+/// 补了和说明一样多的空行（ADR 067 第 2 期审查），报错的行号要和插件文件里的对得上。
 fn check_source(source: &str) -> Result<&str, String> {
-    let source = source.trim();
-    if source.is_empty() || source.chars().count() > MAX_SOURCE_CHARS {
+    let trimmed = source.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_SOURCE_CHARS {
         return Err(format!("自动化内容为空或超过 {MAX_SOURCE_CHARS} 字"));
     }
-    kotone_script::check_syntax(source).map_err(|e| format!("自动化语法错误：{e}"))?;
-    Ok(source)
+    let kept = source
+        .trim_end()
+        .trim_start_matches(|c: char| c.is_whitespace() && c != '\n');
+    kotone_script::check_syntax(kept).map_err(|e| format!("自动化语法错误：{e}"))?;
+    Ok(kept)
 }
 
 // ---------- 程序里调的工具（ADR 046 D1–D3、D9） ----------
@@ -712,10 +718,15 @@ fn run_saved_on(
     let automation = library(app)?
         .get(id)
         .ok_or_else(|| format!("找不到自动化 {id}"))?;
-    let args = validate_args(
-        &automation.params,
-        &store_arg_images(&automation.params, args)?,
-    )?;
+    instance_runs(&automation)?;
+    let args = match (&automation.instance, &event) {
+        // 插件带的自动化由事件触发（ADR 067 第 2 期审查）：参数（玩家调的值）加上事件 data 的全部字段，同名的以参数为准
+        (Some(_), Some(event)) => library::instance_event_args(&automation.params, event)?,
+        _ => validate_args(
+            &automation.params,
+            &store_arg_images(&automation.params, args)?,
+        )?,
+    };
     let due = due_at_ms.saturating_add(library::delay_ms(&automation.params, &args));
     schedule(
         app,
@@ -731,6 +742,24 @@ fn run_saved_on(
         hotkey,
         due,
     )
+}
+
+/// 插件带的自动化（实例，ADR 067 第 2 期）现在跑不跑得了：关着的、插件关着的、第三方插件要等授权的（第 3 期）一律不跑——不管是
+/// 触发、定时、热键、▶ 还是她、外部 Agent 调的。普通自动化总是 Ok。
+fn instance_runs(automation: &Automation) -> Result<(), String> {
+    let Some(instance) = &automation.instance else {
+        return Ok(());
+    };
+    if let Some(code) = &instance.blocked {
+        return Err(bundled::Blocked::reason(code, &instance.plugin_name));
+    }
+    if !instance.enabled {
+        return Err(format!(
+            "「{}」关着：先在「自动化」页或插件的设置里打开它",
+            automation.name
+        ));
+    }
+    Ok(())
 }
 
 /// ▶ 要不要先倒数（让玩家切到游戏）：只有用到游戏窗口的才要（ADR 045 D9）。
@@ -908,8 +937,16 @@ pub fn automation_json(automation: &Automation, with_source: bool) -> Value {
             if let Some(action) = object.get_mut("action").and_then(Value::as_object_mut) {
                 action.remove("source");
             }
+            // 插件带的自动化的整个文件（说明 + 程序）也只在看一条时给
+            if let Some(instance) = object.get_mut("instance").and_then(Value::as_object_mut) {
+                instance.remove("file");
+            }
         }
         object.remove("confirmed");
+        // 插件带的自动化（实例）：谁带来的看 `instance`，不给 `createdBy`（ADR 067 第 2 期审查）
+        if automation.instance.is_some() {
+            object.remove("createdBy");
+        }
         object.insert("usesWindow".into(), json!(uses.window));
         object.insert("asks".into(), json!(uses.asks));
     }
@@ -1061,14 +1098,34 @@ pub fn list_saved(app: &AppHandle) -> Result<Value, String> {
     }))
 }
 
+/// 删掉一条普通自动化。插件带的自动化（实例，ADR 067 第 2 期）删不掉：**删就是关**，返回 false。
 pub fn delete(app: &AppHandle, id: &str) -> Result<bool, String> {
-    let deleted = library(app)?.delete(id)?;
+    let library = library(app)?;
+    if library.is_instance(id) {
+        set_instance(app, id, Some(false), None)?;
+        return Ok(false);
+    }
+    let deleted = library.delete(id)?;
     if deleted {
         // 「自动化」页订阅总线上的 `automation.deleted` 刷新
         crate::foundation::bus::publish_kotone("automation.deleted", json!({"id": id}));
         hotkeys_follow(app);
     }
     Ok(deleted)
+}
+
+/// 开关插件带的自动化、改它的参数（ADR 067 第 2 期；「自动化」页、插件页、工具 `automation.set_params`）。返回改好的样子（[`describe`]，
+/// 带源码）。
+pub fn set_instance(
+    app: &AppHandle,
+    id: &str,
+    enabled: Option<bool>,
+    params: Option<&serde_json::Map<String, Value>>,
+) -> Result<Value, String> {
+    let updated = library(app)?.set_instance(id, enabled, params)?;
+    let _ = app.emit("kotone://automations-updated", ());
+    hotkeys_follow(app);
+    Ok(describe(&updated, true, &ToolRules::now(app)))
 }
 
 /// 记下这段程序可以调现在要确认的工具（[`ToolRules::to_confirm`]；核对的是 `automation` 这份程序，期间被改了就不认）。
@@ -1406,6 +1463,42 @@ pub fn automation_tools(app: AppHandle, source: String, id: Option<String>) -> V
 #[tauri::command]
 pub fn automation_delete(app: AppHandle, id: String) -> Result<bool, String> {
     delete(&app, &id)
+}
+
+/// 「自动化」页、插件页上开关插件带的自动化、调它的参数（ADR 067 第 2 期）：`params` 是短名 → 值（null = 恢复默认），放不进的整份
+/// 不改。返回改好的样子（和 [`automation_get`] 一样）。
+#[tauri::command]
+pub fn automation_instance_set(
+    app: AppHandle,
+    id: String,
+    enabled: Option<bool>,
+    params: Option<serde_json::Map<String, Value>>,
+) -> Result<Value, String> {
+    set_instance(&app, &id, enabled, params.as_ref())
+}
+
+/// 从某个插件带的自动化复制出来的普通自动化（卸载那个插件时问玩家留不留，ADR 067 第 2 期）：`[{id, name}]`。
+#[tauri::command]
+pub fn automation_plugin_copies(app: AppHandle, plugin: String) -> Result<Value, String> {
+    Ok(json!(library(&app)?
+        .copies_of(&plugin)
+        .iter()
+        .map(|a| json!({"id": a.id, "name": a.name}))
+        .collect::<Vec<_>>()))
+}
+
+/// 卸载插件以后（ADR 067 第 2 期）：它的实例全部去掉；`keep_copies` 是 false（玩家选了不留）时连复制出来的普通自动化也删。
+pub(crate) fn plugin_removed(app: &AppHandle, plugin: &str, keep_copies: bool) {
+    match library(app).and_then(|library| library.remove_plugin(plugin, !keep_copies)) {
+        Ok(dropped) => {
+            for id in dropped {
+                crate::foundation::bus::publish_kotone("automation.deleted", json!({"id": id}));
+            }
+            let _ = app.emit("kotone://automations-updated", ());
+            hotkeys_follow(app);
+        }
+        Err(why) => kotone_core::log::log(&format!("卸载插件 {plugin} 时自动化没清干净：{why}")),
+    }
 }
 
 /// 设置页“运行”（▶）：点按钮时前台是 Kotone 自己，所以用到游戏窗口的先倒数 `switch_seconds` 秒

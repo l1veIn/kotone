@@ -5,10 +5,13 @@
   // 给作者看的小字：不认识的字段、清单的问题、标准比这一版新）、删掉。
   // 清单里有 `[sidebar]` 的（ADR 066 第 3 期）：“左侧栏底部”一节，说现在放的是谁，能放就给“放到左侧栏底部”（同一时间一个插件）。
   // 风险不在这里摆（ADR 043：一个插件一个弹窗）：顶栏的“风险和许可”里是“它是别人写的程序”和它清单里的 `risk`。
+  // 删掉时（ADR 067 第 2 期）：它带的自动化一起去掉；从它们复制出来的普通自动化问一句留不留，默认留下。
   import { Trash2 } from "@lucide/svelte";
   import * as Dialog from "$lib/components/ui/dialog";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
+  import { Switch } from "$lib/components/ui/switch";
+  import { pluginAutomationCopies } from "$lib/automation";
   import McpTrustFacts from "./McpTrustFacts.svelte";
   import PluginSwitches from "./PluginSwitches.svelte";
   import RemotePluginEvents from "./RemotePluginEvents.svelte";
@@ -26,6 +29,15 @@
   let values = $state<Record<string, string>>({});
   let busy = $state(false);
   let confirmingRemove = $state(false);
+  /** 从它带的自动化复制出来的普通自动化（删的时候问留不留）。 */
+  let copies = $state<{ id: string; name: string }[]>([]);
+  let keepCopies = $state(true);
+  $effect(() => {
+    if (!confirmingRemove) return;
+    keepCopies = true;
+    const plugin = id;
+    void pluginAutomationCopies(plugin).then((found) => { if (plugin === id) copies = found; }).catch(() => { copies = []; });
+  });
   const kotone = $derived(remote?.kotoneManifest ?? null);
   /** 有清单，或者有要给作者看的（给了但读不出来、本地文件坏了）：才有“Kotone 清单”这一节。 */
   const showManifest = $derived(!!kotone && (kotone.source !== "none" || kotone.unknown.length > 0 || kotone.problems.length > 0));
@@ -65,7 +77,7 @@
   });
 
   const remove = () => run(async () => {
-    await removeServer(id);
+    await removeServer(id, keepCopies);
     confirmingRemove = false;
     toast(true, m.system_mcp_removed({ name: id }));
     openTarget({ page: "plugins" });
@@ -191,8 +203,14 @@
   <Dialog.Content class="ui-scope" data-testid="remote-plugin-remove-dialog">
     <Dialog.Header>
       <Dialog.Title>{m.system_mcp_remove()}</Dialog.Title>
-      <Dialog.Description>{m.system_mcp_remove_confirm({ name: id })}</Dialog.Description>
+      <Dialog.Description>{m.system_mcp_remove_confirm({ name: id })} {m.system_mcp_remove_automations()}</Dialog.Description>
     </Dialog.Header>
+    {#if copies.length}
+      <label class="flex items-center gap-2 text-xs text-foreground" data-testid="remote-plugin-remove-copies">
+        <Switch size="sm" data-testid="remote-plugin-remove-keep-copies" bind:checked={keepCopies} />
+        {m.system_mcp_remove_keep_copies({ count: copies.length })}
+      </label>
+    {/if}
     <Dialog.Footer>
       <Button variant="ghost" disabled={busy} onclick={() => (confirmingRemove = false)}>{m.system_mcp_cancel()}</Button>
       <Button variant="destructive" disabled={busy} data-testid="remote-plugin-remove-confirm" onclick={() => void remove()}>{m.system_mcp_remove()}</Button>

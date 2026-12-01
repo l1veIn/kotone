@@ -6,6 +6,8 @@
   // “打小龙”）挂在它那一项下面，一条一条能取消；■ 只停正在跑的。
   // 程序里调的工具（ADR 046 D9）：要你允许的标“等你确认”、调不了的标“用不了”；点开是和编辑器同一块，等你确认的带上
   // 你允许的那份程序和“允许”（核对的就是这份：这期间被她改了就不认）。等你确认的 ▶ 直接点开这一块。
+  // 插件带的自动化（ADR 067 第 2 期）不在上面的列表里，在下面按插件分组（PluginAutomationItem：开关、调参数、看源码、改源码）；
+  // 从它们复制出来的普通自动化标“不再跟着插件更新”。
   import { companionName } from "$lib/stores/companion";
   import { ChevronRight, CircleAlert, Clock, Gamepad2, LoaderCircle, MessageSquare, Play, Plus, Square, Zap } from "@lucide/svelte";
   import { Button } from "$lib/components/ui/button";
@@ -16,7 +18,7 @@
   } from "../../../../lib/automation";
   import { agentSetAutomationHidden } from "../../../../lib/agent";
   import { describeTrigger, eventCatalog, triggerOff } from "../../../../lib/gameEvents";
-  import { pluginsStore } from "../../../../lib/plugins";
+  import { pluginName, pluginsStore } from "../../../../lib/plugins";
   import { listProfiles } from "../../../../lib/ipc";
   import { onMount } from "svelte";
   import { errText, settingsStore, toast } from "../../../../lib/stores/ui";
@@ -24,6 +26,7 @@
   import ArgsForm from "./ArgsForm.svelte";
   import RunList from "./RunList.svelte";
   import ProgramTools from "./ProgramTools.svelte";
+  import PluginAutomationItem from "$lib/components/plugins/PluginAutomationItem.svelte";
   import { m } from "$lib/paraglide/messages.js";
   import { listSeparator } from "$lib/locale";
   import { getLocale } from "$lib/paraglide/runtime.js";
@@ -74,8 +77,24 @@
   /** 不属于已保存自动化的、还没结束的执行。 */
   const loose = $derived(runs.filter((r) => open(r)
     && !automations.some((a) => a.id === automationOf(r))).sort((a, b) => a.dueAtMs - b.dueAtMs));
-  const sorted = $derived([...automations].sort((a, b) => Number(b.id === BUILTIN_REMIND_ID) - Number(a.id === BUILTIN_REMIND_ID)
+  /** 玩家库里的普通自动化（插件带的在下面按插件分组）。 */
+  const ordinary = $derived(automations.filter((a) => !a.instance));
+  const sorted = $derived([...ordinary].sort((a, b) => Number(b.id === BUILTIN_REMIND_ID) - Number(a.id === BUILTIN_REMIND_ID)
     || a.name.localeCompare(b.name, getLocale())));
+  /** 插件带的自动化，按插件分组（插件名、版本）。 */
+  const byPlugin = $derived.by(() => {
+    const groups = new Map<string, Automation[]>();
+    for (const item of automations) {
+      if (!item.instance) continue;
+      groups.set(item.instance.plugin, [...(groups.get(item.instance.plugin) ?? []), item]);
+    }
+    return [...groups.entries()].map(([plugin, items]) => ({ plugin, items }));
+  });
+  const pluginLabel = (items: Automation[]) => {
+    const view = items[0].instance!;
+    const known = $pluginsStore.find((p) => p.manifest.id === view.plugin);
+    return m.auto_plugin_group({ plugin: known ? pluginName(known.manifest) : view.pluginName, version: view.pluginVersion });
+  };
 
   /** 正在跑的（■ 停的就是这些）。 */
   function activeRuns(item: Automation): AutomationRun[] {
@@ -196,7 +215,7 @@
   <section class="min-w-0" data-testid="automation-list">
     <div class="mb-2.5 flex items-end justify-between gap-3 px-1">
       <div>
-        <h2 class="m-0 text-sm font-semibold text-foreground">{m.auto_list_title({ count: automations.length })}</h2>
+        <h2 class="m-0 text-sm font-semibold text-foreground">{m.auto_list_title({ count: ordinary.length })}</h2>
         <p class="mt-1 mb-0 text-xs text-muted-foreground">{m.auto_list_hint({ companion: $companionName })}</p>
       </div>
       <Button size="sm" onclick={() => { editing = { mode: "new" }; }} data-testid="automation-new"><Plus class="size-3.5" />{m.auto_list_new()}</Button>
@@ -241,6 +260,8 @@
               <p class="m-0 flex items-center gap-1.5 truncate text-[13px] font-medium text-foreground">
                 {item.name}
                 {#if item.id === BUILTIN_REMIND_ID || item.id === BUILTIN_LOL_SCOUT_ID || item.id === BUILTIN_LOL_GAME_END_ID}<span class="rounded bg-muted px-1 text-[10px] font-normal text-muted-foreground">{m.auto_list_builtin()}</span>{/if}
+                {#if item.forkedFrom}<span class="rounded bg-muted px-1 text-[10px] font-normal text-muted-foreground" data-testid="automation-item-forked"
+                  title={m.auto_plugin_forked_title({ plugin: item.forkedFrom.plugin })}>{m.auto_plugin_forked_badge()}</span>{/if}
                 {#if item.asks}<span class="rounded bg-brand-pink/12 px-1 text-[10px] font-normal text-brand-pink" title={m.auto_list_asks_cost()}
                   data-testid="automation-item-asks">{m.auto_list_asks_badge({ name: $companionName })}</span>{/if}
                 {#if item.needsConfirm}<span class="rounded bg-warning/12 px-1 text-[10px] font-normal text-warning"
@@ -335,9 +356,27 @@
           {/if}
         </li>
       {/each}
-      {#if !automations.length && !loose.length}
+      {#if !ordinary.length && !loose.length}
         <li class="px-4 py-8 text-center text-[13px] text-muted-foreground"><CircleAlert class="mx-auto mb-1 size-4" />{m.auto_list_empty()}</li>
       {/if}
     </ul>
   </section>
+  {#if byPlugin.length}
+    <section class="mt-6 min-w-0" data-testid="automation-plugin-section">
+      <div class="mb-2.5 px-1">
+        <h2 class="m-0 text-sm font-semibold text-foreground">{m.auto_plugin_section_title()}</h2>
+        <p class="mt-1 mb-0 text-xs text-muted-foreground">{m.auto_plugin_section_hint()}</p>
+      </div>
+      {#each byPlugin as group (group.plugin)}
+        <div class="mb-3" data-testid="automation-plugin-group" data-plugin={group.plugin}>
+          <h3 class="m-0 mb-1.5 px-1 text-xs font-medium text-muted-foreground">{pluginLabel(group.items)}</h3>
+          <ul class="m-0 list-none divide-y divide-hairline overflow-hidden rounded-2xl border border-hairline bg-card/70 p-0">
+            {#each group.items as item (item.id)}
+              <PluginAutomationItem {item} onEdit={(target) => void edit(target, "edit")} {onChanged} />
+            {/each}
+          </ul>
+        </div>
+      {/each}
+    </section>
+  {/if}
 {/if}

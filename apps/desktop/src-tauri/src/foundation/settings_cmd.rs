@@ -195,6 +195,10 @@ fn apply_update(
     if old.browser.enabled && !updated.browser.enabled {
         crate::companion::browser::switched_off(&app);
     }
+    // 插件开了、关了（ADR 067 第 2 期）：它带的自动化跟着跑或不跑
+    if old.plugins != updated.plugins {
+        crate::automation::bundled::refresh_soon(&app);
+    }
     // 当前角色（名字、声音、唤醒词跟着它）
     roles::remember(&updated.agent.role_id);
     // 换了声音 / 角色 / 引擎：填充话按新声音重新合成（ADR 029 §四；没变就只是过一遍缓存）。

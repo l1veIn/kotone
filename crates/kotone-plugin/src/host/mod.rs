@@ -22,6 +22,7 @@
 //!
 //! 桥**不提供**：直接让伙伴开口、弹卡片、按键、插件互调、`player_says`、`sampling`、`roots`（客户端都不声明）。
 
+pub mod automations;
 mod connection;
 mod entry;
 pub mod log;
@@ -735,6 +736,8 @@ pub(crate) struct Shared {
     playing: Mutex<BTreeMap<String, Option<Instant>>>,
     /// 下一次登记的编号。
     serial: std::sync::atomic::AtomicU64,
+    /// 外壳明说的插件文件夹（[`PluginHost::set_folder`]，ADR 067 第 2 期读自带的自动化）。
+    folders: Mutex<BTreeMap<String, PathBuf>>,
 }
 
 /// 插件宿主。进程里一份（外壳）；测试各建各的。
@@ -768,6 +771,7 @@ impl PluginHost {
                 input: Mutex::new(None),
                 playing: Mutex::new(BTreeMap::new()),
                 serial: std::sync::atomic::AtomicU64::new(1),
+                folders: Mutex::new(BTreeMap::new()),
             }),
         }
     }

@@ -67,6 +67,7 @@ pub use kotone_core::hotkey_hold::ThisKey;
 // 听一句（ADR 056 第 4 期）：参数和结果，和能力目录里的 `hearing.listen` 同一份。
 pub use kotone_core::listen_once::{Heard, ListenArgs, Until as ListenUntil};
 
+pub mod bundled;
 pub mod library;
 pub mod reminders;
 pub mod runs;

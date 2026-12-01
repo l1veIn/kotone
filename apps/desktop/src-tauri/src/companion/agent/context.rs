@@ -103,6 +103,8 @@ pub(super) fn offered_automations(
     crate::automation::saved_list(app)
         .into_iter()
         .filter(|a| !hidden.contains(&a.id))
+        // 插件带的自动化（ADR 067 第 2 期）不当 `saved.*` 工具给她：她要用经 automation.run / set_params
+        .filter(|a| a.instance.is_none())
         // 这里只看给不给，和工具清单无关，所以传空清单；`saved.*` 的副作用（按程序调的工具算，ADR 046 D5）在
         // `Catalog::build` 里按她这段对话的工具清单算
         .filter(|a| saved_entry(a, &[]).is_some())

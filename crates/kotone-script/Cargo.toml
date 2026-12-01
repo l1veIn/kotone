@@ -19,6 +19,8 @@ serde_json.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # 调度器到点唤醒（`AutomationScheduler::start`）
 tokio.workspace = true
+# 插件自带自动化（ADR 067 第 2 期，`bundled`）开头的 `--[[kotone … ]]` 说明是 TOML；和 kotone-plugin 同一个版本（工作区锁文件里有）
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
 
 [dev-dependencies]
 # 测试内置自动化（本体的定义在这里的自动化库里，内置插件的在各自 plugin.toml 的 [[automations]]，

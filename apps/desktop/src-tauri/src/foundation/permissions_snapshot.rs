@@ -541,6 +541,16 @@ fn added_in_074_2(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
     new.get(&format!("/tools/danmaku/{rest}")).cloned()
 }
 
+/// ADR 067 第 2 期新加的 `automation.set_params`（改插件带的自动化的参数）那几格：和 `automation.save` 同一格的决定一样（同一个副作用
+/// 标记 `writes-automations`，影响“动本机”，照权限表）。返回 `automation.save` 那一格的决定（不是它的格子返回 None）。
+fn added_in_067_2(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
+    let name = kotone_core::catalog::host::TOOL_AUTOMATION_SET_PARAMS;
+    let rest = key.strip_prefix(&format!("/tools/{name}/"))?;
+    let save = kotone_core::catalog::host::TOOL_AUTOMATION_SAVE;
+    new.get(&format!("/tools/{save}/{rest}"))
+        .map(|decision| decision.replace(save, name))
+}
+
 fn flatten(prefix: &str, value: &Value, out: &mut BTreeMap<String, String>) {
     match value {
         Value::Object(map) => {
@@ -654,10 +664,16 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     // ADR 061 第 4 期：读游戏聊天程序那几格（6 种权限设置 × 程序 3 格 + 「自动化」页 3 格）照写明的变了，别的一格没动
     assert_eq!(read_opened.len(), 36, "{read_opened:#?}");
     let mut drawing = 0;
+    let mut set_params = 0;
     for key in new.keys().filter(|k| !old.contains_key(*k)) {
         if let Some(like_danmaku) = added_in_074_2(&new, key) {
             assert_eq!(new[key], like_danmaku, "{key}：和弹幕那一格一样");
             drawing += 1;
+            continue;
+        }
+        if let Some(like_save) = added_in_067_2(&new, key) {
+            assert_eq!(new[key], like_save, "{key}：和 automation.save 那一格一样");
+            set_params += 1;
             continue;
         }
         changed.push(format!("{key}: <之前没有> → {}", new[key]));
@@ -665,6 +681,15 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     // 2 条 × 6 种权限设置 × 她、后台的事（程序里调不了，没有热键、程序那几格）
     assert_eq!(drawing, 24, "ADR 074 第 2 期的屏幕标注");
     assert_eq!(new["/tools/overlay.clear/default/companion"], "allow");
+    // ADR 067 第 2 期：automation.set_params 每一格都和 automation.save 一样（至少她那一行的六种设置都有）；默认直接做
+    assert!(
+        set_params >= 6,
+        "ADR 067 第 2 期的 automation.set_params：{set_params}"
+    );
+    assert_eq!(
+        new["/tools/automation.set_params/default/companion"],
+        "allow"
+    );
     assert!(
         loosened_rows.is_empty(),
         "从先问变成了允许（{} 条）：\n{}",

@@ -140,7 +140,13 @@
         <div class="min-w-0 flex-1">
           <SelectField ariaLabel={m.hotkeys_custom_automation_label()} testid="custom-automation" value={automationId}
             options={automations.map((a) => ({ value: a.id, label: a.name }))}
-            onchange={(id) => { automationId = id; automationArgs = {}; }} />
+            onchange={(id) => {
+              automationId = id;
+              automationArgs = {};
+              // 插件带的自动化在说明里写了热键怎么按（ADR 067 第 2 期 `hotkey = { press = … }`）：选它时照它填，玩家还能改
+              const declared = automations.find((a) => a.id === id)?.instance?.hotkey?.press;
+              if (declared) press = declared;
+            }} />
         </div>
       </div>
       {#if automation?.params.length}

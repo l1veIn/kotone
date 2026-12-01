@@ -1,0 +1,66 @@
+{
+  "id": "hello.greet-aloud",
+  "name": "打完招呼告诉你一声",
+  "description": "hello 每打一次招呼，就照你选的方式告诉你一声（演示插件自带的自动化：能开关、能调参数）",
+  "params": [
+    {
+      "name": "how",
+      "label": "怎么告诉你",
+      "description": "say：说出来；line：只在聊天里记一行、悬浮窗显示一行，不出声",
+      "type": "choice",
+      "options": [
+        "say",
+        "line"
+      ],
+      "default": "say"
+    }
+  ],
+  "action": {
+    "kind": "program",
+    "source": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nif args.how == \"line\" then\n  line(\"hello 打了个招呼\")\nelse\n  say(\"hello 打了个招呼\")\nend"
+  },
+  "instance": {
+    "plugin": "hello",
+    "pluginName": "你好",
+    "automation": "greet-aloud",
+    "pluginVersion": "0.1.0",
+    "enabled": true,
+    "fields": [
+      {
+        "key": "automation.hello.greet-aloud.how",
+        "kind": "enum",
+        "label": "怎么告诉你",
+        "description": "say：说出来；line：只在聊天里记一行、悬浮窗显示一行，不出声",
+        "options": [
+          "say",
+          "line"
+        ],
+        "default": "say",
+        "required": false,
+        "common": true
+      }
+    ],
+    "values": {
+      "how": "say"
+    },
+    "changed": [],
+    "defaultEnabled": true,
+    "file": "--[[kotone\nid = \"greet-aloud\"\nname = \"打完招呼告诉你一声\"\ndescription = \"hello 每打一次招呼，就照你选的方式告诉你一声（演示插件自带的自动化：能开关、能调参数）\"\non = { event = [\"hello.greeted\"] }\ndefault_enabled = true\n\n[[params]]\nid = \"how\"\ntype = \"enum\"\nlabel = \"怎么告诉你\"\ndescription = \"say：说出来；line：只在聊天里记一行、悬浮窗显示一行，不出声\"\noptions = [\"say\", \"line\"]\ndefault = \"say\"\n]]\nif args.how == \"line\" then\n  line(\"hello 打了个招呼\")\nelse\n  say(\"hello 打了个招呼\")\nend\n"
+  },
+  "createdAtMs": 0,
+  "updatedAtMs": 0,
+  "on": {
+    "event": [
+      "hello.greeted"
+    ],
+    "for": 0,
+    "mode": "single",
+    "oncePerMatch": false,
+    "cooldownSeconds": 0,
+    "enabled": true
+  },
+  "usesWindow": false,
+  "asks": false,
+  "tools": [],
+  "needsConfirm": false
+}

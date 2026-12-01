@@ -635,6 +635,51 @@ fn as_before_074_2(mut current: Value) -> Value {
     current
 }
 
+/// ADR 067 第 2 期有意的变化：多了 `automation.set_params`（改插件带的自动化的参数）。她的清单、外部 Agent 的列表里有它，样子和
+/// `automation.save` 一样（同一组、同一个副作用标记、影响“动本机”、主会话和后台拿不拿也一样），只有名字、参数、说明、结果是它自己的
+/// （照目录）；程序里和 `automation.save` 一样调不了（自动化自己的工具）。先查是这个样子，再拿掉。
+fn as_before_067_2(mut current: Value) -> Value {
+    let name = kotone_core::catalog::host::TOOL_AUTOMATION_SET_PARAMS;
+    let save = kotone_core::catalog::host::TOOL_AUTOMATION_SAVE;
+    let cap = super::catalog::catalog().get(name).unwrap().clone();
+    // 她的清单
+    let list = current["companion"].as_array_mut().unwrap();
+    let mut like_save = list[position(list, save)].clone();
+    let mut parameters = cap.input.clone();
+    parameters["type"] = json!("object");
+    like_save["name"] = json!(name);
+    like_save["parameters"] = parameters;
+    like_save["description"] = json!(fingerprint(&cap.description));
+    let at = position(list, name);
+    assert_eq!(list[at], like_save, "她的清单里的 {name}");
+    list.remove(at);
+    // 外部 Agent
+    let list = current["external"].as_array_mut().unwrap();
+    let mut like_save = list[position(list, save)].clone();
+    like_save["name"] = json!(name);
+    like_save["inputSchema"] = cap.input.clone();
+    like_save["description"] = json!(fingerprint(&cap.description));
+    like_save["outputSchema"] = json!(fingerprint_json(cap.output.as_ref().unwrap()));
+    let at = position(list, name);
+    assert_eq!(list[at], like_save, "外部 Agent 的列表里的 {name}");
+    assert_eq!(list[at]["effect"], "local");
+    list.remove(at);
+    // 程序里
+    let programs = current["automation"].as_object_mut().unwrap();
+    let like_save = serde_json::to_string(&programs[save])
+        .unwrap()
+        .replace(save, name);
+    let program = programs
+        .remove(name)
+        .unwrap_or_else(|| panic!("程序里查得到 {name}"));
+    assert_eq!(
+        serde_json::to_string(&program).unwrap(),
+        like_save,
+        "程序里的 {name}"
+    );
+    current
+}
+
 #[test]
 fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let settings = Settings::default();
@@ -642,7 +687,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
-    let current = as_before_062_3(as_before_062_2(as_before_074_2(current)));
+    let current = as_before_062_3(as_before_062_2(as_before_074_2(as_before_067_2(current))));
     let current = as_before_061_2(without_new_state(current), &before);
     let current = as_before_061_4(current, &before);
     let current = as_before_the_merge(current, &before);
@@ -1391,5 +1436,6 @@ fn every_host_capability_has_a_handler_in_its_block() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 67, "66 个交给宿主的，加 kotone.state");
+    // ADR 067 第 2 期加了 automation.set_params（67 → 68）
+    assert_eq!(checked, 68, "67 个交给宿主的，加 kotone.state");
 }

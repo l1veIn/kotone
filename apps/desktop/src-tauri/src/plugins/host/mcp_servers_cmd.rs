@@ -108,10 +108,17 @@ pub async fn mcp_server_add(app: AppHandle, id: String, entry: Value) -> Result<
 /// 删掉一个：从宿主里拿掉、从 `mcp.json` 删掉、删掉它的 Key、记着的工具清单、装进来的包和它经桥存的凭据，清掉开关、信任和
 /// “总是允许”。插件的 `data/` 留着（ADR 065 没写删插件时删不删，待玩家定）。
 ///
+/// 它带的自动化（ADR 067 第 2 期）：实例都去掉（不再跑）；从它们复制出来的普通自动化默认留下，`keep_copies` 是 false（玩家在
+/// 卸载时选了不留）才一起删。
+///
 /// 没加进来的项（名字和内置插件撞了，例如手抄来的 `lol`、`music`）**只从 `mcp.json` 删掉这一项**：
 /// Key、工具清单、开关、规则都是同名的内置插件的，一样都不碰。
 #[tauri::command]
-pub async fn mcp_server_remove(app: AppHandle, id: String) -> Result<(), String> {
+pub async fn mcp_server_remove(
+    app: AppHandle,
+    id: String,
+    keep_copies: Option<bool>,
+) -> Result<(), String> {
     // 没加进来的（读文件时就被挡下的）只从文件里删这一项；和读文件是同一条规矩（`check_existing_id`）
     if third_party::check_existing_id(&id).is_err() {
         let path = third_party::mcp_path();
@@ -161,6 +168,7 @@ pub async fn mcp_server_remove(app: AppHandle, id: String) -> Result<(), String>
         json!({"plugins": {&id: {"enabled": null, "settings": {TRUST_KEY: null}}}}),
     )?;
     third_party::forget_rules(&app, &id);
+    crate::automation::plugin_removed(&app, &id, keep_copies.unwrap_or(true));
     third_party::reload(&app).await?;
     kotone_core::log::log(&format!("删掉了第三方插件 {id}"));
     Ok(())

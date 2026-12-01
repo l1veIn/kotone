@@ -1904,3 +1904,59 @@ fn a_program_s_cancel_is_the_token_its_chat_uses() {
     other.token().cancel();
     assert!(other.is_cancelled(), "同一个标记，哪边置位都一样");
 }
+
+/// ADR 067 第 2 期审查：插件带的自动化由事件触发时，事件 `data` 的字段也进 `args`，和参数同名的以参数为准。照 ADR 的示例写法：
+/// 事件带 side、champion，参数是 whose，程序两样都读得到（用一个假想的插件 farm：本体代码里不写真插件登记的事件名）。
+#[test]
+fn a_plugin_automation_reads_event_fields_and_its_params() {
+    let file = "--[[kotone\nid = \"enemy-item\"\nname = \"对面出关键装备时提醒\"\non = { event = [\"farm.item\"] }\ndefault_enabled = true\n[[params]]\nid = \"whose\"\ntype = \"enum\"\nlabel = \"报谁\"\ndescription = \"enemy 只报对面；all 队友出装也报\"\noptions = [\"enemy\", \"all\"]\ndefault = \"enemy\"\n]]\nif args.side ~= \"enemy\" and args.whose == \"enemy\" then return end\nsay{ text = args.champion .. \" 出了 \" .. args.item, urgency = 2, expires = 8 }\n";
+    let bundled = crate::bundled::parse("farm", "enemy-item", file, true).unwrap();
+    let params: Vec<_> = bundled
+        .params
+        .iter()
+        .map(|f| crate::bundled::param_spec(f, f.default.as_ref()))
+        .collect();
+    let event = |side: &str| {
+        kotone_core::bus::Event::new("farm.item", kotone_core::catalog::Caller::plugin("farm"))
+            .with_data(
+                serde_json::json!({"side": side, "champion": "亚索", "item": "中娅沙漏", "whose": "all"})
+                    .as_object()
+                    .cloned()
+                    .unwrap(),
+            )
+    };
+    // 事件里也有个 whose：以参数为准（玩家调的是 enemy），队友的不报
+    let args = crate::library::instance_event_args(&params, &event("ally")).unwrap();
+    assert_eq!(args["whose"], "enemy");
+    assert_eq!(args["side"], "ally");
+    let host = Fake::new();
+    let report = run_with_args(
+        &bundled.body,
+        &args,
+        host.clone(),
+        Limits::default(),
+        Cancel::default(),
+    );
+    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+    assert!(host.said.lock().unwrap().is_empty());
+    // 对面的：读到事件的 champion、item
+    let args = crate::library::instance_event_args(&params, &event("enemy")).unwrap();
+    let host = Fake::new();
+    let report = run_with_args(
+        &bundled.body,
+        &args,
+        host.clone(),
+        Limits::default(),
+        Cancel::default(),
+    );
+    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+    assert_eq!(
+        host.said
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(t, _)| t.clone())
+            .collect::<Vec<_>>(),
+        ["亚索 出了 中娅沙漏"]
+    );
+}

@@ -752,5 +752,10 @@
   "system_plugin_sidebar_blocked": "它有一个能放在左侧栏底部的小页面：打开它、信任它以后才放得上去。",
   "system_plugin_sidebar_choose": "放到左侧栏底部",
   "system_plugin_sidebar_chosen": "已放到左侧栏底部",
-  "system_plugin_sidebar_offline": "它有一个能放在左侧栏底部的小页面，但插件现在连不上，连上以后才放得上去。"
+  "system_plugin_sidebar_offline": "它有一个能放在左侧栏底部的小页面，但插件现在连不上，连上以后才放得上去。",
+  "system_plugin_automations_title": "这个插件带的自动化",
+  "system_plugin_automations_hint": "装上就带着；每条能开关、能调参数。看源码、改源码去「自动化」页。",
+  "system_plugin_automations_open": "去「自动化」页看",
+  "system_mcp_remove_keep_copies": "留下从它带的自动化复制出来的 {count} 条（已经是你自己的了）",
+  "system_mcp_remove_automations": "它带的自动化会一起去掉。"
 }

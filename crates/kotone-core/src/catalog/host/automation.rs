@@ -14,6 +14,8 @@ pub const TOOL_AUTOMATION_SAVE: &str = "automation.save";
 pub const TOOL_AUTOMATION_GET: &str = "automation.get";
 pub const TOOL_AUTOMATION_LIST: &str = "automation.list";
 pub const TOOL_AUTOMATION_DELETE: &str = "automation.delete";
+/// 改插件带的自动化的参数（ADR 067 第 2 期）。
+pub const TOOL_AUTOMATION_SET_PARAMS: &str = "automation.set_params";
 
 /// 这一块的定义（`order` 是在 `system.capabilities` 里的位置，[`super::host_capabilities`] 照它排）。
 pub(super) fn defs() -> (Block, Vec<Def>) {
@@ -125,6 +127,21 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
                 input: object(&["id"], json!({"id": id("自动化 ID")})),
                 output: object(&["deleted"], json!({"deleted": {"type": "boolean"}})),
                 order: 56,
+                ..Def::default()
+            },
+            // ADR 067 第 2 期：插件带的自动化（实例）能调参数、能开关，不能改、不能删。影响“动本机”（和 automation.save 同一个
+            // 副作用标记），照权限表（ADR 059）走；程序里调不了（自动化自己的工具）
+            Def {
+                name: TOOL_AUTOMATION_SET_PARAMS,
+                description: "Change the params of an automation that came with a plugin. Such automations have the id <plugin>.<automation> and an instance field in automation.list / automation.get: fields (each param with label, description, type, options, min / max, default), values (what it uses now), changed, enabled, blocked (why it does not run right now) and notice (a param the player had set was reset when the plugin was upgraded). params maps a param id to its new value; null puts it back to the plugin's default. Each value is checked against its field (type, options, range, text up to 200 characters without newlines); if one does not fit, nothing changes. Only for these plugin automations — ordinary automations change through automation.save. A plugin's automation cannot be deleted: automation.delete only turns it off (it returns deleted: false). Saving it through automation.save with a changed program makes an ordinary copy written by you that no longer follows the plugin's updates, and turns the plugin's one off. Returns the automation in the automation.get shape.",
+                side_effects: &["writes-automations"],
+                egress: "none",
+                input: object(&["id", "params"], json!({
+                    "id": id("插件带的自动化的 ID（<插件>.<自动化>）"),
+                    "params": {"type": "object", "description": "参数 id → 新的值；null = 恢复插件的默认值"}
+                })),
+                output: open("改好以后的自动化（同 automation.get 的结果；instance.values 是现在用的值）"),
+                order: 66,
                 ..Def::default()
             },
         ],

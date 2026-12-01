@@ -276,6 +276,8 @@ impl Services for DesktopServices {
 
     fn status_changed(&self, status: &PluginStatus) {
         let _ = self.app.emit(STATUS_EVENT, status);
+        // 插件装上、连上、重启（升级以后）：它带的自动化重新读一遍（ADR 067 第 2 期）
+        crate::automation::bundled::refresh_soon(&self.app);
     }
 
     /// `config.json` 的 `plugins.<id>.settings` 和 `settingsVersion`（ADR 066 第 2 期）。
@@ -372,6 +374,8 @@ pub fn init(app: &AppHandle) {
     }
     // 第三方插件（ADR 065 第 5 期）：读 KOTONE_HOME/mcp.json，在新宿主里登记；开着、还不知道有哪些工具的去连
     third_party::init(app);
+    // 插件带的自动化（ADR 067 第 2 期）：装着的插件的 automations/*.luau 记成实例
+    crate::automation::bundled::refresh_soon(app);
     tauri::async_runtime::spawn(async {
         if let Some(host) = host() {
             // 先接上游戏事件，再按地基记着的“现在在玩什么”补一遍等游戏的插件

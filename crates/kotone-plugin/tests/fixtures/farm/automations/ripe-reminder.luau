@@ -16,5 +16,5 @@ default = "say"
 if args.how == "say" then
   say{ text = "地熟了，可以收了", urgency = 1, expires = 30 }
 else
-  line{ text = "地熟了" }
+  line("地熟了")
 end

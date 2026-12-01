@@ -243,6 +243,8 @@ fn saved(id: &str, params: Vec<ParamSpec>) -> Automation {
         on: None,
         confirmed: Default::default(),
         renamed_in: None,
+        forked_from: None,
+        instance: None,
     }
 }
 

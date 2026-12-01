@@ -112,10 +112,19 @@ pub(super) fn caller_of(
 ) -> Caller {
     match automation_id {
         Some(id) => {
+            // 插件带的自动化（实例，ADR 067 第 2 期）：作者是那个插件
             let author = super::library(app)
                 .ok()
                 .and_then(|l| l.get(id))
-                .map_or_else(|| Author::of(by), |a| a.created_by.author());
+                .map_or_else(
+                    || Author::of(by),
+                    |a| match &a.instance {
+                        Some(instance) => Author::Plugin {
+                            id: instance.plugin.clone(),
+                        },
+                        None => a.created_by.author(),
+                    },
+                );
             Caller::automation(id, author)
         }
         None => Caller::automation(run_id, Author::of(by)),

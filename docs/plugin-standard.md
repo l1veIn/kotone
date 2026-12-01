@@ -9,7 +9,7 @@
 0.x 的标准允许不兼容。改标准时这一页、迁移说明和 `kotone-cli plugin validate` 一起改。
 0.1 → 0.2 的迁移说明是 [`docs/plugin-standard-0.1-to-0.2.md`](plugin-standard-0.1-to-0.2.md)。
 
-**实现进度**：标为“第 N 期”的部分，Kotone 还没做完，格式可能在那一期微调。0.2.0 里清单、命名和 `plugin validate` 已经能用（ADR 065 第 1 期）；桥的线上格式（第 5.2 节）、Rust SDK、宿主的生命周期和时限也有了（ADR 065 第 2 期），入口回调（第 6 节）是第 3 期；第 4 期跑通了两个例子（见 [15](#15-最小例子)）、加了插件测试用的假宿主；第 5 期起玩家 `mcp.json` 里的第三方插件全部由新宿主起（三种第三方见 [14](#14-01-的插件和没有清单的-mcp)），宿主替插件跑观察项（3.14），`plugin validate --run` 真起服务器检查，能从文件夹或 zip 装插件（第 2 节“包的格式”）。界面（3.9）的宿主那一边是 ADR 066 第 1 期：页面拿到的宿主信息、换主题通知、关前 teardown、页面调工具的规矩、CSP、卡片在聊天里和悬浮窗里怎么显示都有了；设置表单是 066 第 2 期；侧栏固定位置和 `messages/` 的文字是 066 第 3–4 期。
+**实现进度**：标为“第 N 期”的部分，Kotone 还没做完，格式可能在那一期微调。0.2.0 里清单、命名和 `plugin validate` 已经能用（ADR 065 第 1 期）；桥的线上格式（第 5.2 节）、Rust SDK、宿主的生命周期和时限也有了（ADR 065 第 2 期），入口回调（第 6 节）是第 3 期；第 4 期跑通了两个例子（见 [15](#15-最小例子)）、加了插件测试用的假宿主；第 5 期起玩家 `mcp.json` 里的第三方插件全部由新宿主起（三种第三方见 [14](#14-01-的插件和没有清单的-mcp)），宿主替插件跑观察项（3.14），`plugin validate --run` 真起服务器检查，能从文件夹或 zip 装插件（第 2 节“包的格式”）。界面（3.9）的宿主那一边是 ADR 066 第 1 期：页面拿到的宿主信息、换主题通知、关前 teardown、页面调工具的规矩、CSP、卡片在聊天里和悬浮窗里怎么显示都有了；设置表单是 066 第 2 期；侧栏固定位置和 `messages/` 的文字是 066 第 3–4 期。自带的自动化（第 9 节）：说明的格式、实例、升级、复制成普通自动化是 ADR 067 第 2 期；第三方插件的实例要等第 3 期的两档授权才跑。
 
 ---
 
@@ -583,15 +583,15 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 
 ## 9. 自带的自动化（ADR 067）
 
-每条一个文件 `automations/<名字>.luau`，开头一段说明，**说明的内容是 TOML**（一行一个键）：
+每条一个文件 `automations/<名字>.luau`，开头一段说明，**说明的内容是 TOML**（一行一个键），后面是程序：
 
 ```lua
 --[[kotone
-id = "ripe-reminder"            # 和文件名同名
+id = "ripe-reminder"            # 和文件名同名（小写字母开头，小写字母、数字、-、_）
 name = "地熟了提醒"
 description = "有地可以收了，说一句。"
-on = { event = ["farm.ripe"] }  # 触发：on.event / on.when（状态边沿，ADR 075）/ schedule / hotkey
-default_enabled = true
+on = { event = ["farm.ripe"] }  # 触发：on.event / schedule / hotkey（on.when 见下）
+default_enabled = true          # 装上以后开不开；不写 = 关
 
 [[params]]                      # 参数：和 [[settings.fields]] 同一个样子
 id = "how"
@@ -604,15 +604,49 @@ default = "say"
 if args.how == "say" then
   say{ text = "地熟了，可以收了", urgency = 1, expires = 30 }
 else
-  line{ text = "地熟了" }
+  line("地熟了")
 end
 ```
 
-- 说明以单独一行的 `--[[kotone` 开头、单独一行的 `]]` 收尾。
-- 玩家装上插件后，每条自动化是一个**实例**：记参数、开关，源码运行时从插件取。插件升级，源码跟着变；参数按名字迁移。玩家或伙伴一改源码，就复制成一条普通自动化，不再跟着插件升级。
-- **第三方插件的输出分两档**：
-  - 第一档（装插件时一起允许）：说一句、弹幕、卡片 / 一行字、问玩家、屏幕标注（有面积 / 数量 / 频率上限）。
-  - 第二档（默认关，玩家单独打开）：发到游戏聊天、说到游戏语音里、叫伙伴（会花钱，每个插件每天有上限，默认 20 次）。
+**说明里的键**（不认识的键一律 ✗，和清单一样不悄悄忽略）：
+
+| 键 | 必填 | 写法 |
+|---|---|---|
+| `id` | ✓ | 和文件名同名，最长 48 个字符 |
+| `name` | ✓ | 给玩家看的名字，最多 40 个字 |
+| `description` | | 一句话（最多 200 字），装插件时和「自动化」页给玩家看；不写 `plugin validate` 提醒 |
+| `on` | | 事件触发，和 Kotone 自动化的 `on` 一样：`event`（一个名字或一组，“或”；也可以写前缀 `farm.*`）、`game`、`match`（对事件 `data` 的子集匹配，数组表示“或”）、`for`、`mode`（`single` / `restart` / `queued`）、`once_per_match`、`cooldown_seconds` |
+| `schedule` | | 定时：五段 cron（`分 时 日 月 周`，本地时间）或 `@hourly` / `@daily` / `@weekly` / `@monthly` |
+| `hotkey` | | `{ press = "tap" }` 或 `{ press = "hold" }`：玩家在热键页给它绑键（选它时“按一下 / 按住”默认照这里填）；清单 `[[resources]]` 里要声明 `kind = "hotkey"`，没声明的 `plugin validate` 报 ✗、Kotone 不读这一条 |
+| `default_enabled` | | 装上以后开不开，不写 = 关 |
+| `[[params]]` | | 参数，最多 16 个；每个都要有 `default` |
+
+- 说明以单独一行的 `--[[kotone` 开头、单独一行的 `]]` 收尾。**说明不是程序**：TOML 的 `[[params]]` 里有 `]]`，当成 Luau 的长注释会提前收尾，所以 Kotone 运行的只有说明后面那段（前面补上和说明一样多的空行，报错的行号就是文件里的行号）；玩家和伙伴看源码时看到的是整个文件。
+- **`on.when`（按状态变化触发，ADR 075）**：格式留了位置（`on = { state = "<命名空间>", when = "…", for_secs = n, reset_when = "…" }`），Kotone 还不认：现在写了 `plugin validate` 报 ✗，Kotone 也不读这一条（Kotone 的日志里写为什么）。ADR 075 做完以后放开。
+- **参数**和 `[[settings.fields]]` 同一个样子（3.9），Kotone 用同一种表单画、同一个字段定义（配置目录的键是 `automation.<插件 id>.<自动化 id>.<参数 id>`）。多四条规矩：`id` 在程序里是 `args.<id>`，只能用小写字母、数字、下划线（不能有 `-`）；不能是 `secret`（参数存在玩家的自动化库里，不进凭据库）；不分组（不写 `group`）；**每个都要写 `default`**（玩家没调过时用它，插件升级重置时也回到它）。`string` 的值最多 200 字、不能有换行。
+- 程序拿到的 `args`：声明了的参数（值是玩家调的，没调过的是 `default`）；**按事件触发时，再加上事件 `data` 的全部字段**（camelCase 字段写成 snake_case，例如 `alliesAlive` → `args.allies_alive`）；**和参数同名的以参数为准**（玩家调的不会被事件盖掉）。例如 `lol.item` 带 `side`、`champion`，参数是 `whose`：程序里 `args.side`、`args.champion`、`args.whose` 都读得到。事件里的字可能是别人起的名字：`say` / `line` 里能用，`ask()` 的话里出现就报错。手动、定时、热键运行时只有参数。`plugin validate` 对程序读了“既不是参数、也不是触发它的（这个插件自己登记的）事件的字段”的 `args.<名字>` 提醒（!）。
+- 程序里不能调自动化自己的工具（`automation.*`、`saved.*`），程序不能为空、最多 8000 字。
+
+**插件怎么交这些文件**：Kotone 从插件的文件夹读 `automations/*.luau`（按文件名排，最多 32 个，每个不超过 64 KB）：
+
+- 装进来的包：`<KOTONE_HOME>/plugins/<id>/package/automations/`（第 2 节“包的格式”）；
+- 开发时（`KOTONE_DEV_PLUGINS`，调试版）：开发配置里 `dir` 那个文件夹；
+- Kotone 自己带的进程内插件：Kotone 自己知道文件夹。
+- **只经 `mcp.json` 连、没有包的服务器（清单是 `kotone://manifest` 给的）现在交不了自带的自动化**，读不到就是没有。以后要不要加一个 MCP 资源来交，待定。
+
+**实例**（照 Home Assistant 蓝图）：
+
+- 玩家装上插件，它带的每条自动化在玩家的自动化库里记成一个实例 `{plugin, automation, pluginVersion, params, enabled}`，id 是 `<插件 id>.<自动化 id>`。**源码不复制**，运行时从插件取。
+- 玩家（「自动化」页按插件分组那一块、插件页「设置」里“这个插件带的自动化”）和伙伴（`automation.set_params`）能开关、能调参数；**不能删**（删就是关）。参数只记玩家改过的那几个。
+- 插件升级：源码跟着变；参数按名字迁移——同名、同类型、值还放得进的留着，新加的用 `default`；**类型变了、值放不进了（选项删了、范围变了）就重置成默认值**，「自动化」页那一条上写一行字告诉玩家。宁可重置不猜：改了参数的意思，就换个 `id`。
+- 玩家或伙伴一改源码，就**复制成一条普通自动化**（作者是改的那一方），界面写明“不再跟着插件更新”，原来的实例关掉。
+- 插件关掉：它的实例都不跑。卸载：实例都去掉；Kotone 问玩家要不要留下已经复制出来的那些普通自动化（默认留下）。
+- **第三方插件的实例**：两档授权（ADR 067 第 3 期）做好以前一律不跑，「自动化」页和插件页写“要先在权限里允许”。程序里调了要玩家允许的工具的实例也写这一句（允许在第 3 期）。Kotone 自己带的进程内插件照现在的调度和触发跑。
+
+**第三方插件的输出分两档**（ADR 067 第 3 期）：
+
+- 第一档（装插件时一起允许）：说一句、弹幕、卡片 / 一行字、问玩家、屏幕标注（有面积 / 数量 / 频率上限）。
+- 第二档（默认关，玩家单独打开）：发到游戏聊天、说到游戏语音里、叫伙伴（会花钱，每个插件每天有上限，默认 20 次）。
 - 自动化里调 `tool("…")`：只读的直接允许；动本机、动游戏、对外的，装插件时一条条列给玩家确认。
 - 所有插件说话都排 Kotone 的同一个说话队列（`urgency` 管先后和打断，`expires` 过时就改弹幕）。
 
@@ -653,7 +687,8 @@ kotone-cli plugin validate --run (--command <程序> [-- 参数…] | --url <网
 - 静态检查，不连你的服务器、不跑代码：
   - 清单：读得进来、命名空间、引用（`needs`、方法 / 观察项 / 设置测试 / `cleanup` 指向的工具）、取值范围、二选一 / 三选一；
   - 清单里的 JSON Schema（工具参数、事件、状态）是合法的 Schema；
-  - `skills/<名字>/SKILL.md`、`automations/*.luau`、`messages/*.json` 的基本格式。
+  - `skills/<名字>/SKILL.md`、`messages/*.json` 的基本格式；
+  - `automations/*.luau` 的说明（第 9 节）：`id` 和文件名、`name`、触发的写法、参数（和设置同一种检查，加上自动化参数自己的三条），`on.when` 和不认识的键报 ✗。Kotone 读文件时的规矩和它一样，另外还查 cron 算不算得出来、程序是不是空的、事件名在不在 Kotone 的事件目录里。
 - 三级：✓ 没问题；! 提醒（Kotone 照样能用）；✗ 要先改。
 - 退出码：有 ✗ 是 1；只有 ! 是 0（`--strict` 时是 1）；路径不对是 2。
 - `--builtin` 只给 Kotone 自己带的内置插件用（可以用内置插件的 id）。
@@ -692,6 +727,7 @@ kotone-cli plugin validate --run (--command <程序> [-- 参数…] | --url <网
 | 入口方法 `hello.chat`（`game_chat.send`，只给假游戏 `hello-game`）：借来的打字、按键 | `[[methods]]`，`send_chat` 里 `ctx.entry()` |
 | 页面 `ui://hello/main` 和卡片 `ui://hello/cards/greeting`（同一份 HTML：跟宿主握手、跟着主题变、关前回 teardown、整页上“再打个招呼”调 `hello.greet`） | `[[pages]]`、`[[cards]]`，`app/greeting.html`，`PluginServer::app(...)` |
 | 设置：`greeting`（文字）、`tone`（选项）、`token`（`secret`，分组“账号”）；读设置、`settings_changed` 记进状态、保存前测试 `hello.check_token`（口令 `wrong` 不让存，平时口令 `expired` 报失效）、第 1 版（布尔 `formal`）迁到第 2 版（`tone`） | `[settings]`、`[settings.test]`，`bridge.settings()`、`on_settings_changed`、`ctx.settings_test()`、`bridge.settings_invalid(...)`、`on_migrate` |
+| 自带的自动化 `greet-aloud`（ADR 067）：每打一次招呼（`hello.greeted`）照参数 `how`（选项：`say` 说出来 / `line` 只记一行）告诉你一声；Kotone 的测试拿它验实例、开关、调参数、升级迁移、改源码复制成普通自动化 | `automations/greet-aloud.luau` |
 
 - 同一份代码两种跑法：`hello.exe`（`src/main.rs`，第三方那样独立进程）和编进 Kotone（宿主给内存里的一对管道）。Kotone 的 `crates/kotone-plugin/tests/hello.rs` 两种各跑一遍同一份测试。
 - 插件自己的测试用**假宿主**（`kotone-plugin` 的 `testing` 特性，`kotone_plugin::testing::FakeHost`）：不起 Kotone，装上插件、调工具、调方法（借出假原语，不发任何系统输入）、读页面、发“停下”，看它发了什么事件、写了什么状态和日志。规矩和真宿主一样、不比它宽（默认按第三方插件；命名空间、登记、Schema、每秒 20 件、令牌只在这一次有效、持锁 3 秒、工具 10 / 60 秒、第三方问玩家回 `denied`，问玩家和键名的规矩是两边共用的同一份代码）；不得不不一样的（凭据在内存里、没有下载和登录小窗这些服务）写在 `src/testing.rs` 开头。见 `examples/hello/tests/hello.rs`。

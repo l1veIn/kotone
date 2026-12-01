@@ -248,3 +248,82 @@ fn a_hotkey_automation_needs_a_declared_hotkey() {
     let report = validate_path(dir.path(), &Rules::default()).unwrap();
     assert_eq!(report.count(Level::Fail), 0, "{:#?}", report.sections);
 }
+
+/// 自带自动化的说明（ADR 067 第 2 期）：`on.when`（ADR 075）还不能用、不认识的键、参数 id 里有 `-`、`secret` 参数、触发写错，都是 ✗，
+/// 不悄悄忽略；写对的过。
+#[test]
+fn automation_headers_follow_the_standard() {
+    let dir = copy();
+    let write = |name: &str, header: &str| {
+        std::fs::write(
+            dir.path().join(format!("automations/{name}.luau")),
+            format!("--[[kotone\nid = \"{name}\"\nname = \"试试\"\ndescription = \"试试\"\n{header}\n]]\nsay(\"x\")\n"),
+        )
+        .unwrap();
+    };
+    let cases = [
+        ("gold", "on = { state = \"farm\", when = \"gold >= 3000\" }", "ADR 075"),
+        ("colour", "colour = \"red\"", "不认识的键 colour"),
+        ("typo", "on = { evnt = [\"farm.ripe\"] }", "on 里不认识的键 evnt"),
+        ("empty", "on = { event = [] }", "至少要写一种事件"),
+        ("mode", "on = { event = [\"farm.ripe\"], mode = \"twice\" }", "on.mode"),
+        ("cron", "schedule = 8", "schedule"),
+        ("press", "hotkey = { press = \"double\" }", "hotkey"),
+        (
+            "dash",
+            "[[params]]\nid = \"how-to\"\ntype = \"string\"\nlabel = \"怎么\"\ndescription = \"说明\"",
+            "args.<id>",
+        ),
+        (
+            "token",
+            "[[params]]\nid = \"token\"\ntype = \"secret\"\nlabel = \"口令\"\ndescription = \"说明\"",
+            "不能是 secret",
+        ),
+        (
+            "nodefault",
+            "[[params]]\nid = \"n\"\ntype = \"number\"\nlabel = \"几\"\ndescription = \"几次\"",
+            "要写 default",
+        ),
+    ];
+    for (name, header, _) in &cases {
+        write(name, header);
+    }
+    let report = validate_path(dir.path(), &Rules::default()).unwrap();
+    let fails = lines(&report, Level::Fail).join("\n");
+    for (name, _, want) in &cases {
+        assert!(
+            fails
+                .lines()
+                .any(|l| l.contains(&format!("automations/{name}.luau")) && l.contains(want)),
+            "{name}: {want}\n{fails}"
+        );
+    }
+    // 写对的（一个事件直接写字符串、定时、按住的热键要声明热键资源——这里只写定时）过
+    let dir = copy();
+    std::fs::write(
+        dir.path().join("automations/morning.luau"),
+        "--[[kotone\nid = \"morning\"\nname = \"早上提醒\"\ndescription = \"每天早上说一句\"\nschedule = \"0 8 * * *\"\non = { event = \"farm.ripe\", once_per_match = true }\n]]\nsay(\"早\")\n",
+    )
+    .unwrap();
+    let report = validate_path(dir.path(), &Rules::default()).unwrap();
+    assert_eq!(report.count(Level::Fail), 0, "{:#?}", report.sections);
+}
+
+/// 事件触发时事件 `data` 的字段也在 `args` 里（ADR 067 第 2 期审查）：程序读事件的字段、读参数都不提醒；读了两样都不是的提醒（!）。
+#[test]
+fn reading_args_that_are_neither_params_nor_event_fields_is_a_warning() {
+    let dir = copy();
+    // 样例插件的 farm.ripe 带 to、from 两个字段
+    let field = "to";
+    std::fs::write(
+        dir.path().join("automations/ripe-reminder.luau"),
+        format!("--[[kotone\nid = \"ripe-reminder\"\nname = \"地熟了提醒\"\ndescription = \"说一句\"\non = {{ event = [\"farm.ripe\"] }}\n[[params]]\nid = \"how\"\ntype = \"enum\"\nlabel = \"怎么提醒\"\ndescription = \"说还是弹\"\noptions = [\"say\", \"line\"]\ndefault = \"say\"\n]]\nif args.how == \"say\" then say(tostring(args.{field})) end\nlog(args.nope)\n"),
+    )
+    .unwrap();
+    let report = validate_path(dir.path(), &Rules::default()).unwrap();
+    assert_eq!(report.count(Level::Fail), 0, "{:#?}", report.sections);
+    let warns = lines(&report, Level::Warn).join("\n");
+    assert!(warns.contains("args.nope"), "{warns}");
+    assert!(!warns.contains(&format!("args.{field}")), "{warns}");
+    assert!(!warns.contains("args.how"), "{warns}");
+}

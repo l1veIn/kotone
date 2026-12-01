@@ -45,7 +45,8 @@
   let picked = $state<AutomationTemplate | null>(null);
   let name = $state(initial?.name ?? (base ? [...m.auto_editor_copy_name({ name: base.name })].slice(0, NAME_MAX).join("") : ""));
   let description = $state(base?.description ?? "");
-  let source = $state(base?.action.source ?? "");
+  // 插件带的自动化的程序前面补了和说明一样多的空行（报错行号对得上插件文件），编辑时去掉
+  let source = $state(initial?.instance ? (base?.action.source ?? "").trimStart() : (base?.action.source ?? ""));
   // 传进来的定义可能是上层 $state 的代理，structuredClone 会抛错：用 $state.snapshot 取普通对象。
   let params = $state<ParamSpec[]>($state.snapshot(base?.params ?? []) as ParamSpec[]);
   // 程序默认折叠（玩家多半只填参数）；没有参数的没什么可填，直接展开
@@ -63,7 +64,8 @@
   // 游戏事件触发（ADR 036）：界面编辑第一种事件；她用工具写的多种事件不动它就原样保存
   const initialOn: EventTrigger | null = base?.on ? ($state.snapshot(base.on) as EventTrigger) : null;
   const initialMatch = (initialOn?.match ?? {}) as Record<string, unknown>;
-  let triggered = $state(initialOn?.enabled ?? false);
+  // 插件带的自动化：触发开不开照它自己的开关（插件关着、要等权限这些“挡住”的不算，和复制时后端的规矩一样）
+  let triggered = $state(initial?.instance ? initial.instance.enabled : (initialOn?.enabled ?? false));
   let onGame = $state(initialOn?.game ?? "");
   let onEvent = $state(initialOn?.event[0] ?? "game.phase_changed");
   let onPhase = $state(typeof initialMatch.to === "string" ? initialMatch.to : "loading");
@@ -211,6 +213,11 @@
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (saving) return;
+    // 插件带的自动化：程序没改就不存（只想开关、调参数在列表里改；改了程序才复制成自己的）。先在这里拦，给你看的话不带工具名
+    if (initial?.instance && source.trim() === (initial.action.source ?? "").trim()) {
+      error = m.auto_editor_fork_unchanged();
+      return;
+    }
     saving = true;
     error = "";
     try {
@@ -314,6 +321,11 @@
 {:else}
 <form class="rounded-2xl border border-hairline bg-card/70 p-5 text-foreground" onsubmit={save} data-testid="automation-editor" aria-label={initial ? m.auto_editor_title_edit() : m.auto_editor_title_new()}>
   <h2 class="m-0 text-[15px] font-semibold">{initial ? m.auto_editor_title_edit() : m.auto_editor_title_new()}</h2>
+  {#if automation?.instance}
+    <!-- 插件带的自动化（ADR 067 第 2 期）：改了程序就复制成一条自己的，原来的关掉 -->
+    <p class="mt-2 mb-0 rounded-lg bg-warning/8 px-3 py-2 text-xs text-warning" data-testid="automation-editor-fork-note">
+      {m.auto_editor_fork_note({ plugin: automation.instance.pluginName })}</p>
+  {/if}
   {#if picked}
     {@const text = templateText(picked)}
     <p class="mt-1 mb-0 text-xs text-muted-foreground" data-testid="automation-template-note">{text.name} · {text.description}</p>

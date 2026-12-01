@@ -175,6 +175,8 @@ pub fn two_kinds_of_hotkeys(
                 // 不继承热键上的确认（见上）
                 confirmed: std::collections::BTreeMap::new(),
                 renamed_in: None,
+                forked_from: None,
+                instance: None,
             });
         }
         let mut new = Map::new();

@@ -18,6 +18,7 @@ use kotone_core::catalog::EventCatalog;
 use kotone_core::clock::now_ms;
 use kotone_core::output::DeliveryKind;
 
+use crate::bundled::{param_spec, Bundled, ForkedFrom, Instance, InstanceView, PluginBundle};
 use crate::runs::{reminder_source, SpeakAction};
 use crate::schedule::{write_atomic, MAX_NAME_CHARS, MAX_SOURCE_CHARS};
 use crate::triggers::{validate_trigger, EventTrigger, TriggerNotes};
@@ -326,6 +327,21 @@ pub struct Automation {
     /// 一次，程序就是新写的了）就清掉。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renamed_in: Option<String>,
+    /// 从插件自带的哪条自动化复制来的（ADR 067 第 2 期：玩家或伙伴改了实例的源码，就复制成这样一条普通自动化，界面写“不再跟着插件
+    /// 更新”）。rc 版读到这个字段会忽略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<ForkedFrom>,
+    /// 插件自带自动化的实例（ADR 067 第 2 期）：库按插件现在的文件现算出来的（[`AutomationLibrary::list`] / [`AutomationLibrary::get`]），
+    /// **不存盘**（实例在存盘文件的 `instances` 里，只记参数和开关）。普通自动化是 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<InstanceView>,
+}
+
+impl Automation {
+    /// 是插件自带自动化的实例（不是玩家库里的普通自动化）。
+    pub fn is_instance(&self) -> bool {
+        self.instance.is_some()
+    }
 }
 
 /// 存盘里的自动化：和 [`Automation`] 一样，只是动作还可能是旧写法。
@@ -350,6 +366,8 @@ struct StoredAutomation {
     confirmed: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     renamed_in: Option<String>,
+    #[serde(default)]
+    forked_from: Option<ForkedFrom>,
 }
 
 impl StoredAutomation {
@@ -388,6 +406,8 @@ impl StoredAutomation {
             } else {
                 self.renamed_in
             },
+            forked_from: self.forked_from,
+            instance: None,
         };
         (automation, upgraded || renamed)
     }
@@ -640,6 +660,21 @@ pub fn event_args(params: &[ParamSpec], event: &Event) -> Map<String, Value> {
                 .map(|(_, v)| (p.name.clone(), v.clone()))
         })
         .collect()
+}
+
+/// 插件带的自动化（实例，ADR 067 第 2 期）由事件触发时程序拿到的 `args`：声明过的参数（玩家调的值，没调过的是默认值），加上
+/// 事件 `data` 的**全部**字段（camelCase 字段写成 snake_case，和 [`event_args`] 同一个规矩）；和参数同名的以参数为准（玩家调的
+/// 不会被事件盖掉）。照 ADR 067 的示例：`args.side`、`args.champion` 是事件的，`args.whose` 是参数。事件里别人起的名字照样
+/// 进不了 `ask()` 的话（[`crate::runs::ProgramAction::check_ask`] 看的是所有等于事件字段的值）。
+pub fn instance_event_args(
+    params: &[ParamSpec],
+    event: &Event,
+) -> Result<Map<String, Value>, String> {
+    let mut args = validate_args(params, &Map::new())?;
+    for (key, value) in event.fields() {
+        args.entry(snake(key)).or_insert_with(|| value.clone());
+    }
+    Ok(args)
 }
 
 // ---------- 程序里用到了什么（ADR 045 D4） ----------
@@ -1480,6 +1515,10 @@ struct StoredAutomations {
     automations: Vec<Automation>,
     /// 已经装过的内置自动化（删了也记着，不再装回）。
     builtin: Vec<String>,
+    /// 插件自带自动化的实例（ADR 067 第 2 期）：只记参数和开关，源码运行时从插件取。没有时不写（没装带自动化的插件的玩家，
+    /// 文件和以前逐字节一样）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    instances: Vec<Instance>,
 }
 
 /// 存盘文件（读）：自动化可能还是旧写法。
@@ -1491,6 +1530,8 @@ struct StoredAutomationsFile {
     automations: Vec<StoredAutomation>,
     #[serde(default)]
     builtin: Vec<String>,
+    #[serde(default)]
+    instances: Vec<Instance>,
 }
 
 /// “X 秒之后提醒我 xxx”：到点用语音和弹幕说一句（提醒的固定程序，ADR 045 D3）。
@@ -1529,6 +1570,8 @@ fn builtin_remind(now: u64) -> Automation {
         on: None,
         confirmed: BTreeMap::new(),
         renamed_in: None,
+        forked_from: None,
+        instance: None,
     }
 }
 
@@ -1573,6 +1616,8 @@ fn program(
         on: None,
         confirmed: BTreeMap::new(),
         renamed_in: None,
+        forked_from: None,
+        instance: None,
     }
 }
 
@@ -1610,6 +1655,8 @@ fn builtin_lol_scout(now: u64) -> Automation {
         }),
         confirmed: BTreeMap::new(),
         renamed_in: None,
+        forked_from: None,
+        instance: None,
     }
 }
 
@@ -1665,6 +1712,8 @@ impl BuiltinAutomation {
             on: draft.on,
             confirmed: BTreeMap::new(),
             renamed_in: None,
+            forked_from: None,
+            instance: None,
         })
     }
 }
@@ -1914,6 +1963,7 @@ impl Default for StoredAutomations {
             next_id: 1,
             automations: vec![],
             builtin: vec![],
+            instances: vec![],
         }
     }
 }
@@ -1922,6 +1972,8 @@ impl Default for StoredAutomations {
 pub struct AutomationLibrary {
     path: PathBuf,
     state: Mutex<StoredAutomations>,
+    /// 宿主交来的、现在装着的插件带的自动化（[`AutomationLibrary::set_bundles`]；不存盘）。锁的先后：先 `state` 再它。
+    bundles: Mutex<Vec<PluginBundle>>,
 }
 
 impl AutomationLibrary {
@@ -1953,6 +2005,7 @@ impl AutomationLibrary {
                     next_id: file.next_id,
                     automations,
                     builtin: file.builtin,
+                    instances: file.instances,
                 };
                 (stored, upgraded)
             }
@@ -1964,6 +2017,7 @@ impl AutomationLibrary {
         let library = Self {
             path,
             state: Mutex::new(stored),
+            bundles: Mutex::new(Vec::new()),
         };
         if upgraded {
             if let Err(e) = library.persist(&library.state.lock().unwrap()) {
@@ -1973,21 +2027,147 @@ impl AutomationLibrary {
         Ok(library)
     }
 
-    /// 全部定义，按名字排序。
+    /// 全部定义，按名字排序：玩家库里的普通自动化，加上现在装着的插件带的自动化的实例（[`Automation::instance`]，ADR 067
+    /// 第 2 期；实例关着、插件关着、要等授权的，触发和定时的 `enabled` 是 false）。
     pub fn list(&self) -> Vec<Automation> {
-        let mut list = self.state.lock().unwrap().automations.clone();
+        let state = self.state.lock().unwrap();
+        let mut list = state.automations.clone();
+        let bundles = self.bundles.lock().unwrap();
+        list.extend(materialize_all(&state, &bundles));
         list.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
         list
     }
 
     pub fn get(&self, id: &str) -> Option<Automation> {
+        let state = self.state.lock().unwrap();
+        if let Some(found) = state.automations.iter().find(|a| a.id == id) {
+            return Some(found.clone());
+        }
+        let bundles = self.bundles.lock().unwrap();
+        let (bundle, bundled) = find_bundled(&bundles, id)?;
+        let instance = instance_in(&state, &bundle.plugin, &bundled.id)?;
+        Some(materialize(bundle, bundled, instance))
+    }
+
+    /// 这个 id 是不是现在装着的插件带的自动化的实例。
+    pub fn is_instance(&self, id: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        !state.automations.iter().any(|a| a.id == id)
+            && find_bundled(&self.bundles.lock().unwrap(), id).is_some()
+    }
+
+    /// 宿主交来现在装着的插件带的自动化（ADR 067 第 2 期：启动时、插件装上 / 卸掉 / 开关 / 升级以后）。每条对上一个实例：没有的
+    /// 新建（参数全是默认值，开不开照说明的 `default_enabled`）；有的按名字迁移参数（[`Instance::migrate`]：类型变了的重置并记一行
+    /// 字）。没交来的插件的实例照留着（插件只是这会儿没装上，参数不丢；卸载时 [`AutomationLibrary::remove_plugin`] 才清掉），但
+    /// 它们不出现在列表里、不跑。返回实例有没有变（变了已经存盘）。
+    pub fn set_bundles(&self, bundles: Vec<PluginBundle>) -> Result<bool, String> {
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.clone();
+        let mut changed = false;
+        for bundle in &bundles {
+            for bundled in &bundle.automations {
+                match next
+                    .instances
+                    .iter_mut()
+                    .find(|i| i.plugin == bundle.plugin && i.automation == bundled.id)
+                {
+                    Some(instance) => changed |= instance.migrate(&bundle.version, bundled),
+                    None => {
+                        next.instances.push(Instance::new(
+                            &bundle.plugin,
+                            &bundle.version,
+                            bundled,
+                        ));
+                        changed = true;
+                    }
+                }
+            }
+        }
+        *self.bundles.lock().unwrap() = bundles;
+        if changed {
+            self.persist(&next)?;
+            *state = next;
+        }
+        Ok(changed)
+    }
+
+    /// 开关一个实例、改它的参数（`params`：短名 → 值，null = 恢复默认；放不进的整份不改）。玩家在「自动化」页、插件页，伙伴经
+    /// `automation.set_params`。返回改好的样子。
+    pub fn set_instance(
+        &self,
+        id: &str,
+        enabled: Option<bool>,
+        params: Option<&Map<String, Value>>,
+    ) -> Result<Automation, String> {
+        let mut state = self.state.lock().unwrap();
+        if state.automations.iter().any(|a| a.id == id) {
+            return Err(format!(
+                "{id} 是普通自动化，不是插件带的：改它的参数用 automation.save"
+            ));
+        }
+        let bundles = self.bundles.lock().unwrap();
+        let (bundle, bundled) = find_bundled(&bundles, id)
+            .ok_or_else(|| format!("找不到插件带的自动化 {id}（插件可能没装上）"))?;
+        let mut next = state.clone();
+        let at = match next
+            .instances
+            .iter()
+            .position(|i| i.plugin == bundle.plugin && i.automation == bundled.id)
+        {
+            Some(at) => at,
+            None => {
+                next.instances
+                    .push(Instance::new(&bundle.plugin, &bundle.version, bundled));
+                next.instances.len() - 1
+            }
+        };
+        let instance = &mut next.instances[at];
+        if let Some(params) = params {
+            instance.set_params(bundled, params)?;
+        }
+        if let Some(enabled) = enabled {
+            instance.enabled = enabled;
+        }
+        let view = materialize(bundle, bundled, instance);
+        self.persist(&next)?;
+        *state = next;
+        Ok(view)
+    }
+
+    /// 卸载插件（ADR 067 第 2 期）：它的实例全部去掉（不再跑；参数不留）。`drop_copies`：玩家选了“不留”时，连从它的实例复制出来的
+    /// 普通自动化也删（默认留：它们已经是玩家自己的了）。返回删掉的复制品 id。
+    pub fn remove_plugin(&self, plugin: &str, drop_copies: bool) -> Result<Vec<String>, String> {
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.clone();
+        next.instances.retain(|i| i.plugin != plugin);
+        let mut dropped = Vec::new();
+        if drop_copies {
+            next.automations.retain(|a| {
+                let copy = a.forked_from.as_ref().is_some_and(|f| f.plugin == plugin);
+                if copy {
+                    dropped.push(a.id.clone());
+                }
+                !copy
+            });
+        }
+        self.bundles.lock().unwrap().retain(|b| b.plugin != plugin);
+        if next.instances.len() != state.instances.len() || !dropped.is_empty() {
+            self.persist(&next)?;
+            *state = next;
+        }
+        Ok(dropped)
+    }
+
+    /// 从这个插件的实例复制出来的普通自动化（卸载时问玩家留不留）。
+    pub fn copies_of(&self, plugin: &str) -> Vec<Automation> {
         self.state
             .lock()
             .unwrap()
             .automations
             .iter()
-            .find(|a| a.id == id)
+            .filter(|a| a.forked_from.as_ref().is_some_and(|f| f.plugin == plugin))
             .cloned()
+            .collect()
     }
 
     /// 新建（`draft.id` 为空）或覆盖已有定义。覆盖时保留创建者与创建时间；程序变了，玩家对它调工具的确认清掉
@@ -2003,7 +2183,71 @@ impl AutomationLibrary {
         let mut state = self.state.lock().unwrap();
         let mut next = state.clone();
         let now = now_ms();
-        let saved = match draft.id.as_deref().filter(|id| !id.is_empty()) {
+        let id = draft.id.as_deref().filter(|id| !id.is_empty());
+        // 插件带的自动化的实例（ADR 067 第 2 期）：一改源码就复制成一条普通自动化（作者是改的那一方），原来的实例关掉
+        if let Some(id) = id.filter(|id| !next.automations.iter().any(|a| a.id == *id)) {
+            let bundles = self.bundles.lock().unwrap();
+            if let Some((bundle, bundled)) = find_bundled(&bundles, id) {
+                if draft.action.source().trim() == bundled.body.trim() {
+                    return Err(format!(
+                        "「{}」是插件带的自动化：开关、调参数在「自动化」页或用 automation.set_params；改了程序才会复制成一条自己的自动化（不再跟着插件更新）",
+                        bundled.name
+                    ));
+                }
+                if next.automations.len() >= MAX_AUTOMATIONS {
+                    return Err(format!("最多保存 {MAX_AUTOMATIONS} 个自动化，请先删除一些"));
+                }
+                let copy_id = format!("auto-{}", next.next_id);
+                next.next_id = next.next_id.checked_add(1).ok_or("自动化编号超出范围")?;
+                // 复制出来的触发、定时开不开照实例自己开没开（插件关着、要等权限这些“挡住”的状态不带过去）
+                let was_enabled = instance_in(&next, &bundle.plugin, &bundled.id)
+                    .map_or(bundled.default_enabled, |i| i.enabled);
+                let copy = Automation {
+                    id: copy_id,
+                    name: draft.name,
+                    description: draft.description,
+                    params: draft.params,
+                    action: draft.action,
+                    created_by: by,
+                    created_at_ms: now,
+                    updated_at_ms: now,
+                    schedule: draft.schedule.map(|mut schedule| {
+                        schedule.enabled = was_enabled;
+                        schedule
+                    }),
+                    on: draft.on.map(|mut on| {
+                        on.enabled = was_enabled;
+                        on
+                    }),
+                    confirmed: BTreeMap::new(),
+                    renamed_in: None,
+                    forked_from: Some(ForkedFrom {
+                        plugin: bundle.plugin.clone(),
+                        automation: bundled.id.clone(),
+                        plugin_version: bundle.version.clone(),
+                    }),
+                    instance: None,
+                };
+                match next
+                    .instances
+                    .iter_mut()
+                    .find(|i| i.plugin == bundle.plugin && i.automation == bundled.id)
+                {
+                    Some(instance) => instance.enabled = false,
+                    None => {
+                        let mut instance = Instance::new(&bundle.plugin, &bundle.version, bundled);
+                        instance.enabled = false;
+                        next.instances.push(instance);
+                    }
+                }
+                next.automations.push(copy.clone());
+                drop(bundles);
+                self.persist(&next)?;
+                *state = next;
+                return Ok(copy);
+            }
+        }
+        let saved = match id {
             Some(id) => {
                 let existing = next
                     .automations
@@ -2042,6 +2286,8 @@ impl AutomationLibrary {
                     on: draft.on,
                     confirmed: BTreeMap::new(),
                     renamed_in: None,
+                    forked_from: None,
+                    instance: None,
                 };
                 next.automations.push(automation.clone());
                 automation
@@ -2226,6 +2472,99 @@ impl AutomationLibrary {
     fn persist(&self, stored: &StoredAutomations) -> Result<(), String> {
         let bytes = serde_json::to_vec(stored).map_err(|e| e.to_string())?;
         write_atomic(&self.path, &bytes, "自动化")
+    }
+}
+
+/// 实例 id 对上的那个插件和它的那条自动化（插件现在装着、那个文件读得进来）。
+fn find_bundled<'a>(
+    bundles: &'a [PluginBundle],
+    id: &str,
+) -> Option<(&'a PluginBundle, &'a Bundled)> {
+    let (plugin, automation) = crate::bundled::split_instance_id(id)?;
+    let bundle = bundles.iter().find(|b| b.plugin == plugin)?;
+    let bundled = bundle.automations.iter().find(|a| a.id == automation)?;
+    Some((bundle, bundled))
+}
+
+fn instance_in<'a>(
+    state: &'a StoredAutomations,
+    plugin: &str,
+    automation: &str,
+) -> Option<&'a Instance> {
+    state
+        .instances
+        .iter()
+        .find(|i| i.plugin == plugin && i.automation == automation)
+}
+
+/// 现在装着的插件带的自动化，一条一个实例（和普通自动化同一个形状，[`materialize`]）。
+fn materialize_all(state: &StoredAutomations, bundles: &[PluginBundle]) -> Vec<Automation> {
+    let mut out = Vec::new();
+    for bundle in bundles {
+        for bundled in &bundle.automations {
+            // 普通自动化里有同名的（不会：普通的 id 里没有点）就让给它
+            let id = crate::bundled::instance_id(&bundle.plugin, &bundled.id);
+            if state.automations.iter().any(|a| a.id == id) {
+                continue;
+            }
+            if let Some(instance) = instance_in(state, &bundle.plugin, &bundled.id) {
+                out.push(materialize(bundle, bundled, instance));
+            }
+        }
+    }
+    out
+}
+
+/// 一个实例照普通自动化的样子交出去：程序是插件文件里说明后面那段，参数的缺省值是这个实例现在的值（事件、定时、热键触发时程序
+/// 拿到的就是它），触发和定时照说明，开不开看实例开没开、插件能不能跑（[`PluginBundle::blocked`]）。创建者记成玩家（这一期插件带的
+/// 自动化在权限上和玩家写的一样借她那一行；运行时的调用方是插件，见桌面端的 `caller_of`；ADR 067 第 3 期按两档授权分开）。
+fn materialize(bundle: &PluginBundle, bundled: &Bundled, instance: &Instance) -> Automation {
+    let values = instance.values(bundled);
+    let runs = instance.enabled && bundle.blocked.is_none();
+    let mut changed: Vec<String> = instance.params.keys().cloned().collect();
+    changed.sort();
+    Automation {
+        id: instance.id(),
+        name: bundled.name.clone(),
+        description: bundled.description.clone(),
+        params: bundled
+            .params
+            .iter()
+            .map(|f| param_spec(f, values.get(f.short())))
+            .collect(),
+        action: AutomationBody::Program(ProgramBody {
+            source: bundled.body.clone(),
+        }),
+        created_by: CreatedBy::User,
+        created_at_ms: 0,
+        updated_at_ms: 0,
+        schedule: bundled.schedule.as_ref().map(|cron| Schedule {
+            cron: cron.clone(),
+            enabled: runs,
+            args: Map::new(),
+        }),
+        on: bundled.on.clone().map(|mut on| {
+            on.enabled = runs;
+            on
+        }),
+        confirmed: BTreeMap::new(),
+        renamed_in: None,
+        forked_from: None,
+        instance: Some(InstanceView {
+            plugin: bundle.plugin.clone(),
+            plugin_name: bundle.name.clone(),
+            automation: bundled.id.clone(),
+            plugin_version: bundle.version.clone(),
+            enabled: instance.enabled,
+            blocked: bundle.blocked.clone(),
+            fields: bundled.params.clone(),
+            values,
+            changed,
+            notice: instance.notice.clone(),
+            hotkey: bundled.hotkey,
+            default_enabled: bundled.default_enabled,
+            file: Some(bundled.file.clone()),
+        }),
     }
 }
 
@@ -2633,6 +2972,7 @@ mod tests {
                 next_id: 1,
                 automations: vec![a],
                 builtin: all_ids.clone(),
+                instances: vec![],
             };
             std::fs::write(path, serde_json::to_vec(&stored).unwrap()).unwrap();
         };
@@ -3554,5 +3894,7 @@ end"
     }
 }
 
+#[cfg(test)]
+mod bundled_tests;
 #[cfg(test)]
 mod output_tests;

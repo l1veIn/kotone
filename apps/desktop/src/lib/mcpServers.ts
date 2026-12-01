@@ -26,6 +26,7 @@ import { PLUGIN_UI, type PluginPageProps } from "./pluginUi";
 import { settingsStore } from "./stores/ui";
 import RemotePluginPage from "./components/plugins/RemotePluginPage.svelte";
 import RemotePluginSettings from "./components/plugins/RemotePluginSettings.svelte";
+import { previewPluginRemoved } from "./automation";
 
 /** 信任提示要给玩家看的事实（后端 `ServerSpec::trust_facts`；环境变量、请求头只有名字）。 */
 export interface TrustFacts {
@@ -305,9 +306,13 @@ export async function addServer(id: string, entry: Record<string, unknown>): Pro
   await refresh();
 }
 
-export async function removeServer(id: string): Promise<void> {
-  if (isTauri) await invoke("mcp_server_remove", { id });
-  else await mock.remove(id);
+/** 删掉一个第三方插件。它带的自动化（ADR 067 第 2 期）一起去掉；从它们复制出来的普通自动化默认留下，`keepCopies` 是 false 才一起删。 */
+export async function removeServer(id: string, keepCopies = true): Promise<void> {
+  if (isTauri) await invoke("mcp_server_remove", { id, keepCopies });
+  else {
+    await mock.remove(id);
+    previewPluginRemoved(id, keepCopies);
+  }
   await refresh();
 }
 

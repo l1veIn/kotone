@@ -3,7 +3,10 @@
 //! - `plugin.toml`：读得进来（[`Manifest::from_toml`]）、[`Manifest::validate`] 没有错；
 //! - `skills/<名字>/SKILL.md`（有就查）：开头的 frontmatter 有 `name`（和文件夹同名）和 `description`；
 //! - `automations/*.luau`（有就查）：开头的 `--[[kotone … ]]` 说明是 TOML，`id`（和文件名同名）、`name` 有，
-//!   `[[params]]` 和设置共用同一种字段检查（[`check_fields`]）；
+//!   `[[params]]` 和设置共用同一种字段检查（[`check_fields`]），另加自动化参数自己的规矩（id 是 `args.<id>`：不能有 `-`；不能是
+//!   `secret`、不分组，每个都要有 `default`）；触发 `on` / `schedule` / `hotkey` 的写法；`on.when`（ADR 075）还不能用，报 ✗；
+//!   不认识的键报 ✗；程序读的 `args.<名字>` 既不是参数、也不是触发它的事件 `data` 里的字段时提醒（!）。
+//!   Kotone 读这些文件的那一份在自动化那一块（`kotone_script::bundled`），两边的规矩由外壳的测试对拍。
 //! - `messages/*.json`（有就查）：每个是“键 → 字”的 JSON 对象；写了 `[i18n] default` 就要有那个语言的文件。
 //!
 //! 也可以直接给一份 `kotone://manifest` 的 JSON 文件（`.json`），那就只查清单。
@@ -437,8 +440,185 @@ pub struct AutomationHeader {
 /// 说明开头那一行。
 pub const AUTOMATION_HEADER_OPEN: &str = "--[[kotone";
 
-/// 自动化说明里认识的触发键（其余的键报提醒）。
+/// 自动化说明里认识的触发键（其余的键报 ✗：和清单一样，写错的键不悄悄忽略）。
 pub const AUTOMATION_TRIGGER_KEYS: [&str; 3] = ["on", "schedule", "hotkey"];
+
+/// `on` 里认识的键（事件触发，照 Kotone 自动化的 `on`）。
+pub const AUTOMATION_ON_KEYS: [&str; 7] = [
+    "event",
+    "game",
+    "match",
+    "for",
+    "mode",
+    "once_per_match",
+    "cooldown_seconds",
+];
+
+/// `on` 里属于 ADR 075 状态边沿触发（`on.when`）的键：格式留了位置，Kotone 还不认，报 ✗。
+pub const AUTOMATION_WHEN_KEYS: [&str; 4] = ["state", "when", "for_secs", "reset_when"];
+
+/// 自动化的触发写法有什么不对（`on`、`schedule`、`hotkey`），一条一句。
+fn trigger_problems(rest: &BTreeMap<String, Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    for key in rest.keys() {
+        if !AUTOMATION_TRIGGER_KEYS.contains(&key.as_str()) {
+            out.push(format!("不认识的键 {key}"));
+        }
+    }
+    if let Some(on) = rest.get("on") {
+        match on.as_object() {
+            None => out.push("on 要是一张表，例如 on = { event = [\"farm.ripe\"] }".into()),
+            Some(on) => {
+                if on
+                    .keys()
+                    .any(|k| AUTOMATION_WHEN_KEYS.contains(&k.as_str()))
+                {
+                    out.push(
+                        "on.when（按状态变化触发）要等 ADR 075 做好才能用，现在先写 on.event / schedule / hotkey"
+                            .into(),
+                    );
+                }
+                for key in on.keys() {
+                    if !AUTOMATION_ON_KEYS.contains(&key.as_str())
+                        && !AUTOMATION_WHEN_KEYS.contains(&key.as_str())
+                    {
+                        out.push(format!("on 里不认识的键 {key}"));
+                    }
+                }
+                let events = match on.get("event") {
+                    Some(Value::String(e)) => vec![e.as_str()],
+                    Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).collect(),
+                    _ => Vec::new(),
+                };
+                let has_when = on
+                    .keys()
+                    .any(|k| AUTOMATION_WHEN_KEYS.contains(&k.as_str()));
+                if events.iter().all(|e| e.trim().is_empty()) && !has_when {
+                    out.push("on.event 至少要写一种事件".into());
+                }
+                if let Some(mode) = on.get("mode") {
+                    if !matches!(mode.as_str(), Some("single" | "restart" | "queued")) {
+                        out.push("on.mode 只能是 single、restart、queued".into());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(schedule) = rest.get("schedule") {
+        if schedule.as_str().is_none_or(|s| s.trim().is_empty()) {
+            out.push("schedule 要是一段 cron，例如 \"0 8 * * *\" 或 \"@daily\"".into());
+        }
+    }
+    if let Some(hotkey) = rest.get("hotkey") {
+        let ok = hotkey.as_object().is_some_and(|h| {
+            h.keys().all(|k| k == "press")
+                && h.get("press")
+                    .is_none_or(|p| matches!(p.as_str(), Some("tap" | "hold")))
+        });
+        if !ok {
+            out.push("hotkey 要写成 { press = \"tap\" } 或 { press = \"hold\" }".into());
+        }
+    }
+    out
+}
+
+/// 自动化参数在字段检查（[`check_fields`]）之外的规矩：程序里是 `args.<id>`（不能有 `-`），不能是 `secret`（参数存在自动化库里，
+/// 不进凭据库）。
+fn param_problems(params: &[FieldSpec]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, field) in params.iter().enumerate() {
+        if field.id.contains('-') {
+            out.push(format!(
+                "params[{i}].id：程序里是 args.<id>，只能用小写字母、数字、下划线（{} 里有 -）",
+                field.id
+            ));
+        }
+        if field.kind == crate::manifest::FieldKind::Secret {
+            out.push(format!(
+                "params[{i}]：自动化的参数不能是 secret（参数存在自动化库里，不进凭据库）"
+            ));
+        } else if field.default.is_none() {
+            out.push(format!(
+                "params[{i}]：要写 default（玩家没调过时用它，插件升级重置时也回到它）"
+            ));
+        }
+    }
+    out
+}
+
+/// `--[[kotone … ]]` 说明后面的程序（读不出来的是空的）。
+fn body_of(text: &str) -> String {
+    let text = text.replace("\r\n", "\n");
+    let mut lines = text.lines();
+    for line in lines.by_ref() {
+        if line.trim() == "]]" {
+            break;
+        }
+    }
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// 程序里读的 `args.<名字>`（粗看：不管注释和字符串）。
+fn args_read(body: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = body;
+    while let Some(at) = rest.find("args.") {
+        let before = rest[..at].chars().next_back();
+        let after = &rest[at + 5..];
+        let name: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+            && !name.is_empty()
+            && !out.contains(&name)
+        {
+            out.push(name);
+        }
+        rest = after;
+    }
+    out
+}
+
+/// `elapsedSeconds` → `elapsed_seconds`（Kotone 把事件字段放进 `args` 时的写法）。
+fn snake(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        if c.is_ascii_uppercase() {
+            out.push('_');
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// 程序读了既不是参数、也不是触发它的事件 `data` 字段的 `args.<名字>`（提醒）。只在触发的事件都是这个插件自己登记的（清单里有
+/// Schema）时查；别的事件 Kotone 这里不知道有哪些字段，不查。
+fn unknown_args(header: &AutomationHeader, body: &str, manifest: Option<&Manifest>) -> Vec<String> {
+    let Some(manifest) = manifest else {
+        return Vec::new();
+    };
+    let events: Vec<&str> = match header.rest.get("on").and_then(|on| on.get("event")) {
+        Some(Value::String(e)) => vec![e.as_str()],
+        Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    let mut fields: Vec<String> = Vec::new();
+    for name in &events {
+        let Some(event) = manifest.events.iter().find(|e| e.name == *name) else {
+            return Vec::new();
+        };
+        if let Some(properties) = event.schema.get("properties").and_then(Value::as_object) {
+            fields.extend(properties.keys().map(|k| snake(k)));
+        }
+    }
+    args_read(body)
+        .into_iter()
+        .filter(|name| !header.params.iter().any(|p| p.id == *name) && !fields.contains(name))
+        .collect()
+}
 
 /// 读 `.luau` 开头的说明。
 pub fn parse_automation(text: &str) -> Result<AutomationHeader, String> {
@@ -517,10 +697,18 @@ fn automations(dir: &Path, manifest: Option<&Manifest>) -> Option<Section> {
                 format!("{at}：写一句 description，装插件时和「自动化」页给玩家看"),
             );
         }
-        for key in header.rest.keys() {
-            if !AUTOMATION_TRIGGER_KEYS.contains(&key.as_str()) {
-                section.push(Level::Warn, format!("{at}：不认识的键 {key}"));
-            }
+        for problem in trigger_problems(&header.rest)
+            .into_iter()
+            .chain(param_problems(&header.params))
+        {
+            section.fail(format!("{at}：{problem}"));
+        }
+        // 事件触发时，事件 data 的字段也在 args 里（camelCase 写成 snake_case，和参数同名的以参数为准）
+        for name in unknown_args(&header, &body_of(&text), manifest) {
+            section.push(
+                Level::Warn,
+                format!("{at}：程序读了 args.{name}，它不是参数，也不是触发它的事件 data 里的字段"),
+            );
         }
         if header.rest.contains_key("hotkey") && !hotkey_declared {
             section.fail(format!(

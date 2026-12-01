@@ -175,7 +175,8 @@ mod tests {
         let names: std::collections::BTreeSet<&str> =
             caps.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names.len(), caps.len(), "有名字定义了两次");
-        assert_eq!(caps.len(), 66);
+        // ADR 067 第 2 期加了 automation.set_params（66 → 67）
+        assert_eq!(caps.len(), 67);
         assert!(caps.iter().all(|c| c.route == crate::catalog::Route::Host));
     }
 

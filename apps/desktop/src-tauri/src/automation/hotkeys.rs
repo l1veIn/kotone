@@ -140,6 +140,8 @@ mod tests {
             on: None,
             confirmed: Default::default(),
             renamed_in: None,
+            forked_from: None,
+            instance: None,
         };
         let mut settings = Settings::default();
         let catalog = catalog(&settings);

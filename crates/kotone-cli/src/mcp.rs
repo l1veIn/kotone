@@ -987,7 +987,14 @@ mod tests {
         let catalog =
             kotone_tools::catalog::default_catalog(&kotone_tools::ServiceLimits::default());
         // ADR 074 第 2 期：屏幕标注 overlay.draw / overlay.clear 也给外部 Agent（能力表“四出口”），同样照目录列、拿掉比
-        for name in ["danmaku", "card", "overlay.draw", "overlay.clear"] {
+        // ADR 067 第 2 期：改插件带的自动化的参数 automation.set_params（影响“动本机”），同样照目录列、拿掉比
+        for name in [
+            "danmaku",
+            "card",
+            "overlay.draw",
+            "overlay.clear",
+            "automation.set_params",
+        ] {
             let at_new = at(&listed, &mcp_name(name));
             let cap = catalog.get(name).unwrap();
             assert_eq!(
