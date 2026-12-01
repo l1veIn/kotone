@@ -10,7 +10,6 @@
   import { LOCAL_ASR_LABELS } from "$lib/ipc/contracts";
   import { asrStore, runtimeStore } from "$lib/stores/runtime";
   import { errText, patchSettings, settingsStore, toast } from "$lib/stores/ui";
-  import HotkeyLink from "$lib/components/HotkeyLink.svelte";
   import ToggleField from "$lib/components/settings/ToggleField.svelte";
   import { Button } from "$lib/components/ui/button";
   import { m } from "$lib/paraglide/messages.js";
@@ -77,11 +76,7 @@
     </div>
 
     {#if local}
-      <div class="py-3.5" data-testid="asr-toggle-hotkey">
-        <p class="m-0 text-[13px] font-medium text-foreground">{m.voice_asr_toggle_hotkey_title()}</p>
-        <p class="mt-0.5 mb-0 text-xs text-muted-foreground">{m.voice_asr_toggle_hotkey_desc()}</p>
-        <div class="mt-1.5"><HotkeyLink id="kotone.speech-toggle" value={$settingsStore?.runtimeToggleHotkey ?? ""} /></div>
-      </div>
+      <!-- “启动 / 停止本地语音识别”的热键 ADR 063 第 2 期删了：加载 / 卸下本地识别在这里和托盘上点 -->
       <div class="py-3.5">
         <ToggleField checked={$settingsStore?.ui.autoStart ?? false} label={m.voice_asr_autostart_label()} testid="asr-autostart"
           desc={m.voice_asr_autostart_desc()}

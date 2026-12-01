@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::assistant::QuickMessage;
-use crate::hotkey::{HK_ASSISTANT, HK_AUTOMATION_STOP, HK_RUNTIME_TOGGLE};
+use crate::hotkey::{HK_ASSISTANT, HK_AUTOMATION_STOP};
 use crate::hotkey_bindings::Binding;
 use crate::hotkey_custom::CustomState;
 use crate::profile::ConsoleChat;
@@ -228,8 +228,8 @@ fn against_quick_messages() {
 fn custom_rows_say_what_they_do() {
     let mut settings = Settings::default();
     settings.hotkeys.bindings.extend([
-        Binding(serde_json::json!({"key": "F6", "say": "一句很长很长很长很长很长很长的话呀", "id": "a"})),
-        Binding(serde_json::json!({"key": "F7", "tool": "automation.run", "args": {"id": "auto-1"}, "id": "b", "label": "连发"})),
+        Binding(serde_json::json!({"key": "F6", "command": "kotone.call", "say": "一句很长很长很长很长很长很长的话呀", "id": "a"})),
+        Binding(serde_json::json!({"key": "F7", "automation": "auto-1", "id": "b", "label": "连发"})),
         Binding(serde_json::json!({"key": "F9", "tool": "game_chat.send", "args": {"text": "gg"}, "id": "c"})),
     ]);
     // 直接改了表就照表写回旧字段（不然算“代码直接改了旧字段”，照旧字段对齐）
@@ -258,17 +258,19 @@ fn custom_rows_say_what_they_do() {
     assert_eq!((tool.always, tool.error.as_deref()), (true, None));
 }
 
-/// 调工具、打开页面能不能按由宿主算（工具目录、插件开关、权限，ADR 040 D9）：插件关着的不登记也不占键；要确认的、
-/// 按不了的不登记，写原因（玩家看得到要去哪确认）；说一句不问宿主。
+/// 运行自动化、调工具能不能按由宿主算（工具目录、插件开关、权限，ADR 040 D9）：插件关着的不登记也不占键；按不了的不登记，
+/// 写原因；权限里设成每次问的热键上没法问（ADR 063 删了绑的时候确认），也按不了、写去哪改；说一句不问宿主。
 #[test]
 fn custom_rows_follow_what_the_host_says() {
     let mut settings = Settings::default();
     settings.hotkeys.bindings.extend([
-        Binding(serde_json::json!({"key": "F5", "say": "一句", "id": "say"})),
+        Binding(
+            serde_json::json!({"key": "F5", "command": "kotone.call", "say": "一句", "id": "say"}),
+        ),
         Binding(serde_json::json!({"key": "F6", "tool": "x.ready", "id": "ready"})),
-        Binding(serde_json::json!({"key": "F7", "tool": "x.ask", "id": "ask"})),
+        Binding(serde_json::json!({"key": "F7", "automation": "x-ask", "id": "ask"})),
         Binding(serde_json::json!({"key": "F8", "tool": "x.denied", "id": "denied"})),
-        Binding(serde_json::json!({"key": "F9", "page": "ui://kotone/off/page", "id": "off"})),
+        Binding(serde_json::json!({"key": "F9", "tool": "off.tool", "id": "off"})),
     ]);
     settings.sync_hotkey_mirrors();
     let host = |b: &Binding| match b.id() {
@@ -287,8 +289,8 @@ fn custom_rows_follow_what_the_host_says() {
     let rows = bindings(&src);
     let find = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
     assert_eq!(
-        find("custom.ask").confirm.as_deref(),
-        Some("会修改设置（x.ask）")
+        find("custom.ask").blocked.as_deref(),
+        Some("会修改设置（x.ask）：热键上没法每次问，去「设置 → 权限」里改成允许")
     );
     assert_eq!(
         find("custom.denied").blocked.as_deref(),
@@ -301,7 +303,7 @@ fn custom_rows_follow_what_the_host_says() {
     assert!(planned(&plan, "custom.ready").error.is_none());
     assert_eq!(
         planned(&plan, "custom.ask").error.as_deref(),
-        Some("要先在「设置 → 热键」确认一次：会修改设置（x.ask）")
+        Some("会修改设置（x.ask）：热键上没法每次问，去「设置 → 权限」里改成允许")
     );
     assert_eq!(
         planned(&plan, "custom.denied").error.as_deref(),
@@ -309,7 +311,7 @@ fn custom_rows_follow_what_the_host_says() {
     );
     // 没登记的不占键：后面同一个键的照样拿得到
     settings.hotkeys.bindings.push(Binding(
-        serde_json::json!({"key": "F7", "say": "同一个键", "id": "later"}),
+        serde_json::json!({"key": "F7", "command": "kotone.call", "say": "同一个键", "id": "later"}),
     ));
     settings.sync_hotkey_mirrors();
     let src = Sources {
@@ -403,13 +405,14 @@ fn against_escape() {
         check_ids(&settings, "Shift+Esc", Some(HK_AUTOMATION_STOP)),
         vec![KEY_ESCAPE]
     );
+    // （以前用“启动 / 停止本地语音识别”的键举例，ADR 063 第 2 期删了它，换成停下热键）
     let bad = Settings {
-        runtime_toggle_hotkey: "Ctrl+Escape".into(),
+        automation_stop_hotkey: "Ctrl+Escape".into(),
         ..Default::default()
     };
     let table = table_of(&bad);
-    assert_eq!(row(&table, HK_RUNTIME_TOGGLE).conflicts, vec![KEY_ESCAPE]);
-    assert_eq!(row(&table, KEY_ESCAPE).conflicts, vec![HK_RUNTIME_TOGGLE]);
+    assert_eq!(row(&table, HK_AUTOMATION_STOP).conflicts, vec![KEY_ESCAPE]);
+    assert_eq!(row(&table, KEY_ESCAPE).conflicts, vec![HK_AUTOMATION_STOP]);
     assert_eq!(row(&table, KEY_ESCAPE).source, KeySource::Fixed);
     assert!(
         row(&table, KEY_ESCAPE).page.is_empty(),
@@ -428,7 +431,6 @@ fn lists_every_hotkey_with_its_source_in_page_order() {
         vec![
             HK_ASSISTANT,
             HK_AUTOMATION_STOP,
-            HK_RUNTIME_TOGGLE,
             KEY_ESCAPE,
             CMD_TALK,
             CMD_CHANNEL_CYCLE,
@@ -442,7 +444,7 @@ fn lists_every_hotkey_with_its_source_in_page_order() {
     use KeySource::*;
     assert_eq!(
         sources,
-        vec![Core, Core, Core, Fixed, Plugin, Plugin, Plugin, Plugin, Plugin, Custom]
+        vec![Core, Core, Fixed, Plugin, Plugin, Plugin, Plugin, Plugin, Custom]
     );
     // 没设的键也列出来（玩家看得到还能设什么）；规范写法和录键得到的一样
     assert_eq!(row(&table, CMD_RESEND_LAST).key, "");
@@ -564,10 +566,13 @@ fn the_plan_follows_the_table_order_and_says_when_each_key_registers() {
 fn the_first_one_keeps_a_shared_key_and_esc_is_never_taken() {
     let mut settings = with_plugin_keys(Settings {
         automation_stop_hotkey: "Ctrl+Backquote".into(),
-        runtime_toggle_hotkey: "Ctrl+Escape".into(),
         ..Default::default()
     });
     settings.assistant.companion.quick_messages = vec![quick("CapsLock", "集合")];
+    // 撞 Esc 的（以前用“启动 / 停止本地语音识别”的键举例，ADR 063 第 2 期删了它，换成一条以前加的调工具）
+    settings.hotkeys.bindings.push(Binding(
+        serde_json::json!({"key": "Ctrl+Escape", "tool": "x.y", "id": "esc"}),
+    ));
     let plan = plan_of(&settings);
     assert!(
         planned(&plan, HK_ASSISTANT).error.is_none(),
@@ -578,7 +583,7 @@ fn the_first_one_keeps_a_shared_key_and_esc_is_never_taken() {
         Some("和「呼叫键」用的是同一个键，没生效")
     );
     assert_eq!(
-        planned(&plan, HK_RUNTIME_TOGGLE).error.as_deref(),
+        planned(&plan, "custom.esc").error.as_deref(),
         Some(ESC_REASON)
     );
     assert!(planned(&plan, CMD_TALK).error.is_none());
@@ -600,7 +605,7 @@ fn plugin_off_and_unknown_commands_in_the_plan() {
         .bindings
         .push(Binding::command("F7", "someone.new-thing"));
     settings.hotkeys.bindings.push(Binding(
-        serde_json::json!({"key": "F6", "page": "ui://kotone/lol/tier"}),
+        serde_json::json!({"key": "F6", "tool": "lol.tier"}),
     ));
     let off = [voice(false)];
     let plan = registration_plan(&Sources {
@@ -619,7 +624,7 @@ fn plugin_off_and_unknown_commands_in_the_plan() {
         .collect();
     assert_eq!(unknown.len(), 1);
     assert!(unknown.iter().all(|p| p.error.is_some()));
-    // 打开页面是自己加的（第 3 期）：还没补 id 的行 id 是 `custom.#<下标>`
+    // 以前加的调工具是自己加的（第 3 期）：还没补 id 的行 id 是 `custom.#<下标>`（以前这里举的是“打开页面”，ADR 063 第 2 期删了）
     assert!(plan
         .iter()
         .any(|p| p.id.starts_with("custom.#") && p.combo == "F6"));
@@ -659,7 +664,7 @@ fn saving_a_new_conflict_is_refused_with_what_to_do_next() {
     );
     // 和 Esc 撞
     assert_eq!(
-        changed(&|s| s.runtime_toggle_hotkey = "Shift+Escape".into()).as_deref(),
+        changed(&|s| s.automation_stop_hotkey = "Shift+Escape".into()).as_deref(),
         Some("「Shift+Escape」：Esc 留给停下她和取消收音，换一个键。")
     );
     // 和游戏的聊天键撞
@@ -712,7 +717,7 @@ fn an_existing_conflict_does_not_block_other_edits() {
 /// 改键前查冲突时，`except` 写命令名、表里的 id、第 1 期的 id 都认（外部 Agent 照旧文档写 `assistant`）。
 #[test]
 fn rows_are_named_by_command_and_old_ids_still_work() {
-    use crate::hotkey_bindings::{CMD_CALL, CMD_SPEECH_TOGGLE, CMD_STOP};
+    use crate::hotkey_bindings::{CMD_CALL, CMD_STOP};
     let settings = with_plugin_keys(Settings::default());
     let profiles = profiles();
     let src = Sources {
@@ -723,7 +728,8 @@ fn rows_are_named_by_command_and_old_ids_still_work() {
     };
     let rows = bindings(&src);
     let ids: Vec<&str> = rows.iter().take(3).map(|r| r.id.as_str()).collect();
-    assert_eq!(ids, vec![CMD_CALL, CMD_STOP, CMD_SPEECH_TOGGLE]);
+    // ADR 063 第 2 期：本体只剩呼叫键和停下，后面是 Esc
+    assert_eq!(ids, vec![CMD_CALL, CMD_STOP, KEY_ESCAPE]);
     let talk = rows.iter().find(|r| r.id == CMD_TALK).unwrap();
     assert_eq!(
         (talk.page.as_str(), talk.default_key.as_str()),
@@ -807,15 +813,11 @@ fn plugin_tool_commands_are_listed_and_run_without_listening() {
     assert_eq!(flash.label, "喊flash");
     assert_eq!(flash.detail, "把flash发到队伍聊天");
     assert_eq!(flash.owner_name.as_deref(), Some("英雄联盟"));
-    assert!(flash.enabled && flash.blocked.is_none() && flash.confirm.is_none());
+    assert!(flash.enabled && flash.blocked.is_none());
     assert!(find("lol.shout-records")
         .blocked
         .as_deref()
         .is_some_and(|b| b.contains("热键上没法每次问")));
-    assert!(
-        find("lol.shout-records").confirm.is_none(),
-        "预设没有确认这一步"
-    );
     let plan = registration_plan(&src);
     let flash = planned(&plan, "lol.shout-flash");
     assert!(flash.error.is_none(), "{:?}", flash.error);
@@ -870,14 +872,14 @@ fn plugin_tool_commands_are_listed_and_run_without_listening() {
 fn a_held_automation_hotkey_registers_press_and_release() {
     let mut settings = Settings::default();
     for (id, key, press) in [("h", "F8", Some("hold")), ("t", "F7", None)] {
-        let mut entry = serde_json::json!({"key": key, "tool": "automation.run", "args": {"id": "a1"}, "id": id});
+        let mut entry = serde_json::json!({"key": key, "automation": "a1", "id": id});
         if let Some(press) = press {
             entry["press"] = press.into();
         }
         settings.hotkeys.bindings.push(Binding(entry));
     }
     settings.hotkeys.bindings.push(Binding(
-        serde_json::json!({"key": "F6", "say": "一句", "id": "s"}),
+        serde_json::json!({"key": "F6", "command": "kotone.call", "say": "一句", "id": "s"}),
     ));
     settings.sync_hotkey_mirrors();
     let plan = plan_of(&settings);
@@ -907,4 +909,34 @@ fn a_held_automation_hotkey_registers_press_and_release() {
         custom: Some(&confirm),
     });
     assert!(planned(&plan, "custom.h").error.is_some());
+}
+
+/// 固定的系统键（ADR 063）：停止热键和 Esc 标“固定”（`fixed`，界面照它标），别的不标；停止热键照旧能改键。
+#[test]
+fn the_stop_hotkey_and_esc_are_fixed() {
+    let mut settings = Settings::default();
+    settings.hotkeys.bindings.push(Binding(
+        serde_json::json!({"key": "F8", "automation": "a", "id": "a"}),
+    ));
+    settings.sync_hotkey_mirrors();
+    let table = table_of(&settings);
+    let fixed: Vec<&str> = table
+        .bindings
+        .iter()
+        .filter(|r| r.fixed)
+        .map(|r| r.id.as_str())
+        .collect();
+    assert_eq!(fixed, vec![HK_AUTOMATION_STOP, KEY_ESCAPE]);
+    let stop = row(&table, HK_AUTOMATION_STOP);
+    assert_eq!(
+        (stop.page.as_str(), stop.source),
+        (HOTKEYS_PAGE, KeySource::Core),
+        "能改键"
+    );
+    let json = serde_json::to_value(stop).unwrap();
+    assert_eq!(json["fixed"], true);
+    assert!(serde_json::to_value(row(&table, "custom.a"))
+        .unwrap()
+        .get("fixed")
+        .is_none());
 }

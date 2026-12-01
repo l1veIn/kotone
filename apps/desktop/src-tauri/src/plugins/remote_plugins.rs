@@ -610,8 +610,8 @@ fn manifest_view(
     out
 }
 
-/// 权限里这个第三方插件的工具的规则（`<id>.<工具>`，“总是允许这个工具”记在这里）、绑热键时的确认（ADR 040 D9）和
-/// 自动化上的确认（ADR 046 D3）全部清掉：删掉插件、配置变了的时候（信任记的是指纹，配置一变就失效；规则和确认也一样，
+/// 权限里这个第三方插件的工具的规则（`<id>.<工具>`，“总是允许这个工具”记在这里）和自动化上的确认（ADR 046 D3）全部
+/// 清掉（热键上的确认 ADR 063 删了）：删掉插件、配置变了的时候（信任记的是指纹，配置一变就失效；规则和确认也一样，
 /// 不留给换上来的那份配置）。
 /// 只对真的第三方插件用：id 和内置插件、本体工具的前缀不会撞（`check_new_id`），清不到别人的规则。
 pub fn forget_rules(app: &AppHandle, id: &str) {
@@ -626,9 +626,7 @@ pub fn forget_rules(app: &AppHandle, id: &str) {
         .rules
         .keys()
         .any(|tool| tool.starts_with(&prefix));
-    // 绑热键时的确认（ADR 040 D9）也一样作废：配置换了，确认的就不是现在这个服务器的工具了
-    let has_confirmation = current.clone().forget_confirmations(&prefix);
-    if !has_rule && !has_confirmation {
+    if !has_rule {
         return;
     }
     let updated = app
@@ -639,13 +637,12 @@ pub fn forget_rules(app: &AppHandle, id: &str) {
                 .permissions
                 .rules
                 .retain(|tool, _| !tool.starts_with(&prefix));
-            next.forget_confirmations(&prefix);
             Ok(())
         });
     match updated {
         Ok(next) => {
-            // 这些热键从“能按”变成“要先确认”：重新算谁登记（它们随应用登记）
-            if has_confirmation {
+            // 以前加的调它的工具的热键可能从“能按”变成“按不了”：重新算谁登记（它们随应用登记）
+            if crate::foundation::hotkey_bind::has_tool_bindings(&next) {
                 if let Some(manager) = app.try_state::<crate::foundation::hotkey::HotkeyManager>() {
                     manager.apply_app_hotkeys(&next);
                 }

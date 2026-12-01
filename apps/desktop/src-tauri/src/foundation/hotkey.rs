@@ -16,7 +16,6 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use kotone_core::hotkey::{
     parse_hotkey, HookEvent, HotkeySource, KeyGate, HK_ASSISTANT, HK_AUTOMATION_STOP,
-    HK_RUNTIME_TOGGLE,
 };
 use kotone_core::hotkey_bindings::CMD_CALL;
 use kotone_core::hotkey_commands::Edge;
@@ -288,26 +287,13 @@ fn route_named_hotkey(app: &AppHandle, orch: &Arc<Orchestrator>, id: &str) {
     // 每个具名热键都留一行日志：热键「配置了但按下没反应」时，
     // 这行决定问题在输入链路（无日志）还是在业务侧（有日志没效果）。
     kotone_core::log::log(&format!("named hotkey fired: {id}"));
-    // 应用级热键需要 AppHandle 才能加载 / 卸下本地识别，故与其它热键分开走：
-    // 它不依赖“听”就绪没有。
+    // 停下热键（固定的系统键，ADR 063）：不依赖“听”就绪没有。
     if id == HK_AUTOMATION_STOP {
         // 「停下」：停掉一切正在碰玩家的事（ADR 062）。另起线程：停下要等自动化程序松开按着的键（有上限），不占着热键回调
         // 的线程（RegisterHotKey 那一路在主线程上，程序收尾时可能要用主线程收起弹幕）。
         let app = app.clone();
         std::thread::spawn(move || {
             super::stop::stop_everything(&app, "停下热键");
-        });
-        return;
-    }
-    if id == HK_RUNTIME_TOGGLE {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            match super::hearing::toggle(&app).await {
-                Ok(status) => {
-                    kotone_core::log::log(&format!("hearing toggle hotkey: -> {}", status.phase))
-                }
-                Err(e) => kotone_core::log::log(&format!("hearing toggle hotkey: {e}")),
-            }
         });
         return;
     }
@@ -492,7 +478,7 @@ struct HotkeyInputTicket {
 /// `hotkeys.status` 的 `named[]` 和设置页按 id 查状态的顺序（第 1 期起的 id）。
 /// 登记计划里不在这里的（插件新加的命令、自己加的 `custom.<id>`）接在后面。第 3 期以前快捷指令的
 /// `quick-message-1`…`8` 固定在这里，现在每条用自己的 id（ADR 040 第 3 期，`docs/tool-service.md`）。
-const KNOWN_NAMED_HOTKEYS: &[&str] = &[HK_ASSISTANT, HK_RUNTIME_TOGGLE, HK_AUTOMATION_STOP];
+const KNOWN_NAMED_HOTKEYS: &[&str] = &[HK_ASSISTANT, HK_AUTOMATION_STOP];
 
 /// 一个应用级热键登记成了什么：(键, 门, 模式)。
 type Registration = (String, KeyGate, HotkeyMode);
@@ -553,7 +539,7 @@ fn runtime_entries(plan: &[Planned]) -> Vec<Entry> {
     plan.iter().filter(|p| !p.always).map(entry).collect()
 }
 
-/// 不用“听”的（停下热键、加载 / 卸下本地识别、运行自动化……）：“听”没就绪也吞、也照常按。
+/// 不用“听”的（停下热键、运行自动化……）：“听”没就绪也吞、也照常按。
 fn app_entries(plan: &[Planned]) -> Vec<Entry> {
     plan.iter().filter(|p| p.always).map(entry).collect()
 }
@@ -659,7 +645,7 @@ fn named_list_from(
 ) -> Vec<(String, String, HotkeyMode)> {
     let plan = plan_from(settings);
     let runtime = runtime_entries(&plan);
-    let always: Vec<&str> = [HK_RUNTIME_TOGGLE, HK_AUTOMATION_STOP].to_vec();
+    let always: Vec<&str> = [HK_AUTOMATION_STOP].to_vec();
     let mut list: Vec<(String, String, HotkeyMode)> = KNOWN_NAMED_HOTKEYS
         .iter()
         .filter(|id| !always.contains(id))
@@ -1206,7 +1192,7 @@ mod tests {
             .hotkeys
             .bindings
             .push(kotone_core::hotkey_bindings::Binding(serde_json::json!({
-                "key": "F8", "tool": "automation.run", "args": {"id": "a1"}, "id": "h", "press": "hold"
+                "key": "F8", "automation": "a1", "id": "h", "press": "hold"
             })));
         settings.sync_hotkey_mirrors();
         let entries = app_entries(&plan_from(&settings));
@@ -1268,13 +1254,10 @@ mod tests {
 
     /// 计划里要登记的每个具名热键都在状态清单里：设置页按 id 查注册状态，
     /// 漏一个就会出现「配置了但看不到状态」的静默失效（自己加的接在后面，id 是 `custom.<id>`）。
-    /// 识别没跑也登记的正好是停下、启停识别和不用听的自己加的（运行自动化）。
+    /// 识别没跑也登记的正好是停下和不用听的自己加的（运行自动化；启停识别 ADR 063 第 2 期删了）。
     #[test]
     fn every_planned_hotkey_has_a_status_slot() {
-        let mut settings = kotone_core::settings::Settings {
-            runtime_toggle_hotkey: "Ctrl+Alt+K".into(),
-            ..Default::default()
-        };
+        let mut settings = kotone_core::settings::Settings::default();
         settings.assistant.companion.quick_messages = quick_messages(8);
         settings.assistant.companion.quick_messages[7].automation_id = "auto-1".into();
         let plan = plan_from(&settings);
@@ -1288,14 +1271,11 @@ mod tests {
             );
         }
         let app: Vec<String> = app_entries(&plan).into_iter().map(|e| e.id).collect();
-        assert_eq!(
-            app,
-            vec![HK_AUTOMATION_STOP, HK_RUNTIME_TOGGLE, "custom.q7"]
-        );
+        assert_eq!(app, vec![HK_AUTOMATION_STOP, "custom.q7"]);
         assert_eq!(
             runtime_entries(&plan).len(),
-            KNOWN_NAMED_HOTKEYS.len() - 2 + 7,
-            "不含两个应用级；7 条跟她说一句要听（没就绪时放行）"
+            KNOWN_NAMED_HOTKEYS.len() - 1 + 7,
+            "不含应用级的停下；7 条跟她说一句要听（没就绪时放行）"
         );
     }
 
@@ -1489,8 +1469,11 @@ mod tests {
         }
     }
 
-    /// 后端上登记了呼叫键、一条快捷指令（要听的）和停下（不用听的），其中加载 / 卸下本地识别撞了键。
+    /// 后端上登记了呼叫键、一条快捷指令（要听的）和停下（不用听的），其中一条运行自动化撞了键（以前这里用加载 / 卸下本地
+    /// 识别的键举例，ADR 063 第 2 期删了它）。
     /// 主键位不再登记（原来是语音输入的“说话”，ADR 056 第 2 期）。
+    const APP_SAMPLE: &str = "custom.run";
+
     fn registered_sample() -> Registered {
         let named: HashMap<String, Option<String>> = [
             (HK_ASSISTANT.to_string(), Some("Ctrl+F9".to_string())),
@@ -1512,16 +1495,13 @@ mod tests {
             named_errors,
             app_named: [
                 (HK_AUTOMATION_STOP.to_string(), Some("F10".to_string())),
-                (HK_RUNTIME_TOGGLE.to_string(), None),
+                (APP_SAMPLE.to_string(), None),
             ]
             .into_iter()
             .collect(),
-            app_errors: [(
-                HK_RUNTIME_TOGGLE.to_string(),
-                Some("被呼叫键占了".to_string()),
-            )]
-            .into_iter()
-            .collect(),
+            app_errors: [(APP_SAMPLE.to_string(), Some("被呼叫键占了".to_string()))]
+                .into_iter()
+                .collect(),
         }
     }
 
@@ -1539,7 +1519,7 @@ mod tests {
         let call = named_status(&status, HK_ASSISTANT).unwrap();
         assert_eq!(call.key.as_deref(), Some("Ctrl+F9"));
         assert_eq!(call.error, None);
-        let toggle = named_status(&status, HK_RUNTIME_TOGGLE).unwrap();
+        let toggle = named_status(&status, APP_SAMPLE).unwrap();
         assert_eq!(toggle.key, None);
         assert_eq!(toggle.error.as_deref(), Some("被呼叫键占了"));
         assert_eq!(
@@ -1556,11 +1536,15 @@ mod tests {
         // 顺序：旧清单在前，新加的接在后面
         let ids: Vec<&str> = status.named.iter().map(|n| n.id.as_str()).collect();
         assert_eq!(&ids[..KNOWN_NAMED_HOTKEYS.len()], KNOWN_NAMED_HOTKEYS);
-        assert_eq!(ids.last(), Some(&"custom.q0"));
+        assert_eq!(
+            &ids[KNOWN_NAMED_HOTKEYS.len()..],
+            ["custom.q0", APP_SAMPLE],
+            "要听的在前、应用级的在后"
+        );
     }
 
     /// “听”没就绪：要听的键虽然登记着（钩子放行），对玩家还没生效——要听的具名热键报成没键、没错误，
-    /// 自己加的要听的不列，后端报 none；不用听的（停下、加载 / 卸下本地识别）照常报，连错误一起。
+    /// 自己加的要听的不列，后端报 none；不用听的（停下、运行自动化）照常报，连错误一起。
     #[test]
     fn hotkey_status_when_not_ready_hides_the_listening_keys_only() {
         let status = status_from(&registered_sample(), false);
@@ -1570,10 +1554,7 @@ mod tests {
         let call = named_status(&status, HK_ASSISTANT).unwrap();
         assert_eq!((call.key.as_deref(), call.error.as_deref()), (None, None));
         assert_eq!(
-            named_status(&status, HK_RUNTIME_TOGGLE)
-                .unwrap()
-                .error
-                .as_deref(),
+            named_status(&status, APP_SAMPLE).unwrap().error.as_deref(),
             Some("被呼叫键占了"),
             "不用听的错误照常报"
         );
@@ -1586,9 +1567,10 @@ mod tests {
             Some("F10"),
             "不用听的照常报"
         );
-        // 旧清单里的 id 一个不少（设置页按 id 查）
+        // 旧清单里的 id 一个不少（设置页按 id 查），不用听的接在后面
         let ids: Vec<&str> = status.named.iter().map(|n| n.id.as_str()).collect();
-        assert_eq!(ids, KNOWN_NAMED_HOTKEYS);
+        assert_eq!(&ids[..KNOWN_NAMED_HOTKEYS.len()], KNOWN_NAMED_HOTKEYS);
+        assert_eq!(&ids[KNOWN_NAMED_HOTKEYS.len()..], [APP_SAMPLE]);
         // 注册失败的原因不随“听”藏起来
         let mut failed = registered_sample();
         failed.error = Some("被占用".into());

@@ -95,8 +95,7 @@ fn hold_hotkey_on_the_hook() -> (String, HookMatcher, u32) {
     let mut settings = Settings::default();
     settings.hotkeys.bindings.push(Binding(json!({
         "key": "F8",
-        "tool": "automation.run",
-        "args": {"id": "hold-demo"},
+        "automation": "hold-demo",
         "press": "hold",
         "id": "hold-1",
         "label": "按住试试",

@@ -190,6 +190,15 @@ impl DesktopHost {
         )
     }
 
+    /// 这一次是不是 0.2.0 以前的“打开页面”热键升级成的自动化、由热键触发的（[`kotone_core::upgrade::HOTKEY_AUTOMATION_PREFIX`]）。
+    fn opens_like_the_old_page_hotkey(&self) -> bool {
+        upgraded_page_hotkey(
+            self.action.hotkey.is_some(),
+            self.action.automation_id.as_deref(),
+            &self.caller,
+        )
+    }
+
     /// 程序结束时松开按住的键和鼠标键（没绑窗口时什么都没按着）。
     /// 绑定的游戏窗口关掉了（程序因此被取消）。
     pub(super) fn window_gone(&self) -> bool {
@@ -200,6 +209,25 @@ impl DesktopHost {
     pub(super) fn session(&self) -> Option<Arc<GameSession>> {
         self.win.session()
     }
+}
+
+/// 热键触发的（`by_hotkey`）、升级生成的（id 以 `hotkey-` 开头）、玩家写的那几条自动化，程序里的 `ui.open` 照以前“打开页面”
+/// 热键的样子打开（ADR 063 第 2 期审查后：只对它们）。
+pub(super) fn upgraded_page_hotkey(
+    by_hotkey: bool,
+    automation_id: Option<&str>,
+    caller: &Caller,
+) -> bool {
+    by_hotkey
+        && automation_id
+            .is_some_and(|id| id.starts_with(kotone_core::upgrade::HOTKEY_AUTOMATION_PREFIX))
+        && matches!(
+            caller,
+            Caller::Automation {
+                author: Author::Player,
+                ..
+            }
+        )
 }
 
 /// 时钟：程序里的 `now()`、等待（真的用单调时钟和线程睡眠；测试用假的）。
@@ -739,6 +767,18 @@ impl ScriptHost for DesktopHost {
         let rules = ToolRules::now(&self.app);
         let confirmed = self.confirmed_now();
         let entry = program_tool(&self.tools, &rules, name, confirmed.as_ref())?;
+        // 热键触发的这一次打开页面，只对 0.2.0 以前的“打开页面”热键升级成的那几条（`hotkey-` 开头、玩家写的，ADR 063）：照以前
+        // 玩家自己按的样子打开——窗口拿到前面（`ui.open` 平常不打断玩家）。别的自动化照 `ui.open` 平常的规矩。权限上面已经判过。
+        if name == kotone_core::catalog::host::foundation::TOOL_UI_OPEN
+            && self.opens_like_the_old_page_hotkey()
+        {
+            return Ok(
+                match crate::foundation::hotkey_run::open_page_for_player(&self.app, args) {
+                    Ok(value) => ToolReply::Value(value),
+                    Err(reason) => ToolReply::Failed(reason),
+                },
+            );
+        }
         if name == kotone_core::permissions::GAME_ACT {
             game_act_in_scope(
                 &self.caller,
@@ -782,6 +822,27 @@ mod tests {
             assert!(super::focused(game, || true), "{game:?}");
             assert!(!super::focused(game, || false), "{game:?}");
         }
+    }
+
+    /// ADR 063 第 2 期审查后：程序里 `ui.open` 拿窗口到前面的特例只对升级生成的、玩家写的、由热键触发的那几条。
+    #[test]
+    fn only_upgraded_page_hotkeys_open_like_the_old_ones() {
+        let player = Caller::automation("hotkey-p1", Author::Player);
+        assert!(upgraded_page_hotkey(true, Some("hotkey-p1"), &player));
+        assert!(
+            !upgraded_page_hotkey(false, Some("hotkey-p1"), &player),
+            "不是热键触发的"
+        );
+        assert!(
+            !upgraded_page_hotkey(true, Some("auto-1"), &player),
+            "别的自动化"
+        );
+        assert!(!upgraded_page_hotkey(true, None, &player), "临时程序");
+        let hers = Caller::automation("hotkey-p1", Author::Companion);
+        assert!(
+            !upgraded_page_hotkey(true, Some("hotkey-p1"), &hers),
+            "她写的"
+        );
     }
 
     /// ADR 062 第 7 件：程序 `chat()` 发到游戏聊天用程序自己的取消——停下程序，入口看到的取消标记就置位（还没发的几行不发）；

@@ -7,7 +7,6 @@ import { m } from "./paraglide/messages.js";
 const NAMES: Record<string, () => string> = {
   "kotone.call": m.voice_hotkey_name_call,
   "kotone.stop": m.voice_hotkey_name_automation_stop,
-  "kotone.speech-toggle": m.voice_hotkey_name_runtime_toggle,
   escape: m.hotkeys_escape,
 };
 

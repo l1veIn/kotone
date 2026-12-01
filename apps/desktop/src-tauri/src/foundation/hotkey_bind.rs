@@ -1,26 +1,25 @@
-//! 自己加的调工具、运行自动化、打开页面现在能不能按，和「设置 → 热键」的确认（ADR 040 第 3 期 D9）。
+//! 自己加的热键现在能不能按，和「设置 → 热键」的“加一个热键”（ADR 040 第 3 期；ADR 063：只剩两种）。
 //!
-//! - 能不能按（[`state`]）：照她的工具目录（工具服务的说明、开着的插件的工具、本体 ToolSpec 的）、插件开关和她那张
-//!   权限表（ADR 059：`kotone_core::permissions::Table::standing`，经 `kotone_agent::permissions::hotkey_standing`）算。热键表、登记计划、按下时都用它（本体不认识工具，
-//!   由宿主经 `hotkey_table::Sources::custom` 交给它）。插件关着的不登记也不占键；要确认、按不了的不登记，写原因。
-//! - 确认（[`confirm_hotkey`]）：**`confirmed` 只有这一条路能写**。照浏览器扩展装的时候问权限：玩家在「设置 → 热键」点了
-//!   确认，记下这个工具这时的副作用；按的时候不再问。补丁（界面的通用保存、她和外部 Agent 的 `settings.update`、
-//!   命令行）写进来的确认会被抹掉（`Settings::drop_unconfirmed`）。这个命令不进工具服务，外部 Agent 调不到。
-//! - 「设置 → 热键」的“加一个”（第 3 期第 3 步）：能选的工具和页面（[`hotkey_binding_options`]，每个工具带这时的权限：
-//!   直接能按 / 要确认 / 不能绑，界面照它写“保存”还是“允许并保存”），加 / 改（[`save_custom_hotkey`]，要确认的同一次确认）、
-//!   删（[`remove_custom_hotkey`]）——都走设置页保存的那条路（冲突、校验、登记）。
+//! - 能不能按（[`state`]）：叫她带一句话总能按；运行一条自动化照她那张权限表里 `automation.run` 的规则（ADR 059：
+//!   `kotone_core::permissions::Table::standing`，经 `kotone_agent::permissions::hotkey_standing`）——允许的能按，每次问、禁止的
+//!   按不了（热键上没法问；ADR 063 删了绑的时候确认，自动化调的工具在「自动化」页确认）；以前加的“调一个工具”和插件登记的
+//!   调工具的命令照这个工具的规则判，同样要问的按不了。热键表、登记计划、按下时都用它（本体不认识工具，由宿主经
+//!   `hotkey_table::Sources::custom` 交给它）。插件关着的不登记也不占键；按不了的不登记，写原因。
+//! - “加一个热键” / 改一条（[`save_custom_hotkey`]：叫她带一句话、运行一条自动化，按一下 / 按住）、删（[`remove_custom_hotkey`]）
+//!   ——都走设置页保存的那条路（冲突、校验、登记）。
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use crate::plugins::{plugins, remote_plugins};
 
-use kotone_agent::catalog::{Catalog, Source};
+use kotone_agent::catalog::Catalog;
 use kotone_agent::permissions::{hotkey_standing, Standing};
 use kotone_core::catalog::CapabilityCatalog;
 use kotone_core::hotkey_bindings::Binding;
 use kotone_core::hotkey_custom::{find_row, resolve_row, Action, CustomState};
 use kotone_core::settings::Settings;
+use kotone_core::upgrade::ToolInProgram;
 
 /// 能绑的工具的目录：能力目录里给她的（ADR 058，和她、外部 Agent 同一份；不等工具服务起来）、开着的插件的（含第三方）。
 /// 已保存的自动化不在里面（经 `automation.run` 绑）。只读内存，不读磁盘。自动化程序里的 `tool()` 也照它
@@ -76,18 +75,11 @@ pub(crate) fn sources_off(settings: &Settings, tool: &str) -> Option<String> {
     })
 }
 
-/// 自己加的那一条现在能不能按（说一句总能按；按下时宿主还会再判一次，规则可能刚改过）。
+/// 自己加的那一条现在能不能按（叫她带一句话总能按；按下时宿主还会再判一次，规则可能刚改过）。
 pub(crate) fn state(settings: &Settings, catalog: &Catalog, binding: &Binding) -> CustomState {
     let Some(action) = binding.action() else {
         return CustomState::Blocked("读不懂这一条：去「设置 → 热键」删掉重加".into());
     };
-    if let Action::Page(uri) = action {
-        return match plugins::hotkey_page(settings, uri) {
-            Ok(_) => CustomState::Ready,
-            Err(None) => CustomState::Off,
-            Err(Some(reason)) => CustomState::Blocked(reason),
-        };
-    }
     let Some((tool, args)) = action.tool_call() else {
         return CustomState::Ready;
     };
@@ -108,13 +100,18 @@ pub(crate) fn state(settings: &Settings, catalog: &Catalog, binding: &Binding) -
     if !entry.bindable() {
         return CustomState::Blocked(format!("{tool} 不能绑热键（只在和她的对话里用）"));
     }
-    let confirmed = binding.confirmed();
-    match hotkey_standing(
-        &settings.agent.permissions,
-        entry,
-        &args,
-        confirmed.as_deref(),
-    ) {
+    // 热键上不再单独确认（ADR 063）：要问的就是按不了（[`CustomState::NeedsConfirm`]，表里写去「设置 → 权限」改）
+    match hotkey_standing(&settings.agent.permissions, entry, &args, None) {
+        // 运行一条自动化：再看它的程序里调的工具现在调得了调不了（按了做不成的不登记、键照常给游戏）
+        Standing::Run if matches!(action, Action::Automation { .. }) => {
+            let Action::Automation { id, .. } = action else {
+                unreachable!()
+            };
+            match crate::automation::saved_get(id) {
+                Some(automation) => automation_state(settings, catalog, &automation),
+                None => CustomState::Ready,
+            }
+        }
         Standing::Run => CustomState::Ready,
         Standing::Confirm { reason } => CustomState::NeedsConfirm(format!("{reason}（{tool}）")),
         Standing::Refused { reason } => {
@@ -123,7 +120,52 @@ pub(crate) fn state(settings: &Settings, catalog: &Catalog, binding: &Binding) -
     }
 }
 
-/// 表里有没有调工具、打开页面的热键（权限、插件开关变了要不要重新登记）：自己加的，和绑了键的插件预设
+/// 运行一条自动化的热键：照它的程序里调的工具现在的样子（`automation::ToolRules`，和「自动化」页、运行前那一道是同一份）——
+/// 插件 / 数据开关关着的算 `Off`（不登记、不占键）；调不了的算 `Blocked`；要在「自动化」页允许、还没允许的算
+/// `NeedsAllow`（不登记，键照常给游戏，写去「自动化」页允许）。都能调的 `Ready`。
+pub(crate) fn automation_state(
+    settings: &Settings,
+    catalog: &Catalog,
+    automation: &kotone_core::automation::library::Automation,
+) -> CustomState {
+    use crate::automation::ToolState;
+    let rules = crate::automation::ToolRules::from_parts(settings.clone(), catalog.clone());
+    let Ok(tools) = kotone_core::automation::library::tools_called(automation.action.source())
+    else {
+        return CustomState::Ready;
+    };
+    let states: Vec<(String, ToolState)> = tools
+        .into_iter()
+        .map(|tool| {
+            let state = rules.state(&tool, Some(&automation.confirmed));
+            (tool, state)
+        })
+        .collect();
+    if states.iter().any(|(_, s)| matches!(s, ToolState::Off(_))) {
+        return CustomState::Off;
+    }
+    if let Some((tool, ToolState::Blocked(reason))) = states
+        .iter()
+        .find(|(_, s)| matches!(s, ToolState::Blocked(_)))
+    {
+        return CustomState::Blocked(format!(
+            "自动化「{}」调用 {tool} 调不了：{reason}",
+            automation.name
+        ));
+    }
+    if let Some((tool, ToolState::Confirm(reason))) = states
+        .iter()
+        .find(|(_, s)| matches!(s, ToolState::Confirm(_)))
+    {
+        return CustomState::NeedsAllow(format!(
+            "自动化「{}」调用 {tool} 要先在「自动化」页点“允许”（{reason}）",
+            automation.name
+        ));
+    }
+    CustomState::Ready
+}
+
+/// 表里有没有要看权限的热键（权限、插件开关变了要不要重新登记）：运行自动化、以前加的调工具，和绑了键的插件预设
 /// （英雄联盟的“喊对面闪现”这类调工具的命令）。
 pub(crate) fn has_tool_bindings(settings: &Settings) -> bool {
     settings.hotkeys.bindings.iter().any(|b| {
@@ -145,40 +187,114 @@ pub(crate) fn tool_command(command: &str) -> Option<(String, Binding)> {
     Some((spec.name.clone(), binding))
 }
 
-/// 「设置 → 热键」的确认（D9）：这一条（`id` 是 `custom.<id>`，第 1、2 期的 `quick-message-n` 也认）调的工具现在要问，
-/// 就记下它这时的副作用；不用问的什么都不改；禁止的不能确认。走和设置页保存同一条路（冲突、登记、通知各窗口）。
-#[tauri::command]
-pub(crate) fn confirm_hotkey(app: AppHandle, id: String) -> Result<Settings, String> {
-    let current = app
-        .state::<crate::SharedState>()
-        .settings
-        .read()
-        .unwrap()
-        .clone();
-    let row = resolve_row(&current, &id).ok_or_else(|| format!("「{id}」不是自己加的热键"))?;
-    let index =
-        find_row(&current.hotkeys, &row).ok_or("这条自己加的热键已经没有了，刷新一下再确认")?;
-    let binding = current.hotkeys.bindings[index].clone();
-    let (tool, args) = binding
-        .action()
-        .and_then(|a| a.tool_call().map(|(t, a)| (t.to_string(), a)))
-        .ok_or("只有调工具、运行自动化的热键要确认")?;
-    let catalog = catalog(&current);
-    let entry = catalog
-        .get(&tool)
-        .ok_or_else(|| format!("找不到工具 {tool}，确认不了"))?;
-    if !entry.bindable() {
-        return Err(format!("{tool} 不能绑热键"));
+/// 这个工具在保存的自动化的程序里调得了调不了（ADR 063 第 2 期升级时，以前的“调一个工具”热键能不能变成一条自动化）：
+/// 工具目录里没有的（第三方插件还没连上、插件关着）说不准（`Unknown`，原样留着，下次启动再看）；不能绑、`program_callable`
+/// 过不了的调不了（`Refused`）；能调的照她那一行的权限看要不要在「自动化」页允许（`NeedsAllow`，没确认过的保存的自动化）。
+/// 权限里禁止的也算能调（变成自动化以后照样被拒，和原来的热键一样）。
+pub(crate) fn program_kind(settings: &Settings, catalog: &Catalog, tool: &str) -> ToolInProgram {
+    let Some(entry) = catalog.get(tool) else {
+        return ToolInProgram::Unknown;
+    };
+    if !entry.bindable() || kotone_agent::permissions::program_callable(entry).is_err() {
+        return ToolInProgram::Refused;
     }
-    match hotkey_standing(&current.agent.permissions, entry, &args, None) {
-        Standing::Run => return Ok(current),
-        Standing::Refused { reason } => {
-            return Err(format!("{reason}：先去「设置 → 权限」里改，再回来确认"))
+    match kotone_agent::permissions::program_standing(
+        &settings.agent.permissions,
+        entry,
+        None,
+        true,
+    ) {
+        Standing::Confirm { .. } => ToolInProgram::NeedsAllow,
+        Standing::Run | Standing::Refused { .. } => ToolInProgram::Runs,
+    }
+}
+
+/// 启动时（ADR 063 第 2 期，ADR 072 搬迁表的第一版）：热键只剩两种——以前的“调一个工具”“打开一个页面”热键各生成一条玩家写的
+/// 自动化、键指向它，“启动 / 停止本地语音识别”的热键丢掉（`kotone_core::upgrade::two_kinds_of_hotkeys`）。先存自动化、再存
+/// 热键表；自动化库没收的那几条（过不了存的规矩）热键换回原来的、记一笔，下次启动再搬。给 ADR 072“0.2.0 变了什么”那一页记的
+/// 几笔写进日志和 `<KOTONE_HOME>/upgrade-notes.json`。没什么要改的什么都不做。
+pub(crate) fn upgrade_on_start(app: &AppHandle) {
+    let settings = current(app);
+    let catalog = catalog(&settings);
+    let program = |tool: &str| program_kind(&settings, &catalog, tool);
+    let exists = |id: &str| crate::automation::saved_exists(app, id);
+    let Some(mut upgrade) = kotone_core::upgrade::two_kinds_of_hotkeys(
+        &settings.hotkeys,
+        &program,
+        &exists,
+        kotone_core::automation::now_ms(),
+    ) else {
+        return;
+    };
+    let skipped = match crate::automation::adopt_upgraded(app, upgrade.automations.clone()) {
+        Ok((_, skipped)) => skipped,
+        Err(error) => {
+            kotone_core::log::log(&format!(
+                "热键升级：生成的自动化没存上，下次启动再搬：{error}"
+            ));
+            return;
         }
-        Standing::Confirm { .. } => {}
+    };
+    for (id, why) in &skipped {
+        // 这一条没收进去：热键换回原来的样子，下次启动再搬
+        if let Some((_, original)) = upgrade.originals.iter().find(|(a, _)| a == id) {
+            for binding in &mut upgrade.bindings {
+                if binding
+                    .0
+                    .get(kotone_core::hotkey_custom::AUTOMATION_FIELD)
+                    .and_then(Value::as_str)
+                    == Some(id.as_str())
+                {
+                    *binding = original.clone();
+                }
+            }
+        }
+        upgrade.notes.push(format!(
+            "自动化 {id} 没建成（{why}）：那个热键照旧留着，下次启动再搬"
+        ));
     }
-    let effects = entry.side_effects.clone();
-    super::settings_cmd::confirm_from_backend(&app, &row, (tool, args), effects)
+    let bindings = upgrade.bindings.clone();
+    let before = settings.hotkeys.clone();
+    let updated = app
+        .state::<crate::SharedState>()
+        .settings_repository
+        .update(|next| {
+            // 读的那一刻以后热键表又被改过：这次不搬，下次启动再看
+            if next.hotkeys != before {
+                return Err("热键表刚被改过".into());
+            }
+            next.hotkeys.bindings = bindings;
+            next.sync_hotkey_mirrors();
+            Ok(())
+        });
+    if let Err(error) = updated {
+        kotone_core::log::log(&format!("热键升级：热键表没存上，下次启动再搬：{error}"));
+        return;
+    }
+    for note in &upgrade.notes {
+        kotone_core::log::log(&format!("热键升级（ADR 063）：{note}"));
+    }
+    remember_upgrade_notes(&upgrade.notes);
+}
+
+/// 给 ADR 072“0.2.0 变了什么”那一页记下来（`<KOTONE_HOME>/upgrade-notes.json`：`[{atMs, what}]`，接着往后加）。
+fn remember_upgrade_notes(notes: &[String]) {
+    if notes.is_empty() {
+        return;
+    }
+    let path = kotone_core::settings::kotone_dir().join("upgrade-notes.json");
+    let mut all: Vec<Value> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let at = kotone_core::automation::now_ms();
+    all.extend(notes.iter().map(|what| json!({"atMs": at, "what": what})));
+    if let Err(error) = serde_json::to_vec_pretty(&all)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()))
+    {
+        kotone_core::log::log(&format!("热键升级：没记下“变了什么”：{error}"));
+    }
 }
 
 fn current(app: &AppHandle) -> Settings {
@@ -207,93 +323,27 @@ pub(crate) fn title_of(description: &str) -> String {
     out
 }
 
-/// 插件 id → 名字（内置的照清单，第三方的就是 id）。
-fn plugin_name(id: &str) -> String {
-    plugins::registry()
-        .iter()
-        .map(|p| p.manifest())
-        .find(|m| m.id == id)
-        .map_or_else(|| id.to_string(), |m| m.name.clone())
-}
-
-/// 「设置 → 热键」的“加一个”能选什么：工具（`game_chat.send` 在最前，P3；然后 Kotone 的、内置插件的、第三方的），每个带
-/// 参数的 JSON Schema 和这时的权限（`run` 直接能按 / `confirm` 要确认，`reason` 是会做什么 / `refused` 不能绑）；页面（设置的
-/// 一页、开着的插件的页面）。运行自动化在界面上单独一种（自动化列表在 `automation_saved_list`）。
+/// 「设置 → 热键」的“加一个热键” / 改一条（ADR 063：只剩两种）：`entry` 是表里的一条——叫她带一句话
+/// `{key, say, label?}`（存成 `command: "kotone.call"` + `say`）或运行一条自动化 `{key, automation, args?, press?, label?}`，
+/// 改的时候带 `id`。走设置页保存的那条路（冲突、校验、登记）。“调一个工具”“打开一个页面”不收。返回存好的设置。
 #[tauri::command]
-pub(crate) fn hotkey_binding_options(app: AppHandle) -> Value {
-    let settings = current(&app);
-    let catalog = catalog(&settings);
-    let mut tools: Vec<(u8, Value)> = catalog
-        .entries()
-        .iter()
-        .filter(|e| e.bindable() && e.name != kotone_core::hotkey_custom::TOOL_AUTOMATION_RUN)
-        .map(|e| {
-            let (decision, reason) =
-                match hotkey_standing(&settings.agent.permissions, e, &json!({}), None) {
-                    Standing::Run => ("run", String::new()),
-                    Standing::Confirm { reason } => ("confirm", reason),
-                    Standing::Refused { reason } => ("refused", reason),
-                };
-            let (rank, plugin) = match &e.source {
-                _ if e.name == kotone_agent::body::TOOL_GAME_CHAT => (0, None),
-                Source::Plugin { plugin } if remote_plugins::is_remote(plugin) => {
-                    (3, Some(plugin.clone()))
-                }
-                Source::Plugin { plugin } => (2, Some(plugin.clone())),
-                _ => (1, None),
-            };
-            (
-                rank,
-                json!({
-                    "name": e.name,
-                    "title": title_of(&e.description),
-                    "description": e.description.chars().take(400).collect::<String>(),
-                    "plugin": plugin,
-                    "pluginName": plugin.as_deref().map(plugin_name),
-                    "thirdParty": rank == 3,
-                    "sideEffects": e.side_effects,
-                    "decision": decision,
-                    "reason": reason,
-                    "parameters": e.parameters,
-                }),
-            )
-        })
-        .collect();
-    tools.sort_by_key(|(rank, _)| *rank);
-    let mut pages: Vec<Value> = plugins::SETTINGS_SECTIONS
-        .iter()
-        .filter(|s| **s != "plugins")
-        .map(|s| json!({"uri": format!("ui://kotone/settings/{s}"), "section": s}))
-        .collect();
-    for plugin in plugins::registry() {
-        let m = plugin.manifest();
-        if !plugins::enabled(&settings, m) {
-            continue;
-        }
-        for page in &m.pages {
-            pages.push(
-                json!({"uri": page.uri, "title": page.title, "plugin": m.id, "pluginName": m.name}),
-            );
-        }
-    }
-    json!({"tools": tools.into_iter().map(|(_, t)| t).collect::<Vec<_>>(), "pages": pages})
-}
-
-/// 「设置 → 热键」的“加一个” / 改一条：`entry` 是表里的一条（`say` / `tool` + `args` / `page`，可选 `label`，改的时候带 `id`）。
-/// 走设置页保存的那条路（冲突、校验、登记）；`confirm` = 玩家按了“允许并保存”，同一次确认（[`confirm_hotkey`]）。
-/// 传进来的 `confirmed` 不算；改的时候做的事没变，原来的确认留着（变了就要重新确认）。返回存好的设置。
-#[tauri::command]
-pub(crate) fn save_custom_hotkey(
-    app: AppHandle,
-    entry: Value,
-    confirm: bool,
-) -> Result<Settings, String> {
+pub(crate) fn save_custom_hotkey(app: AppHandle, entry: Value) -> Result<Settings, String> {
     let settings = current(&app);
     let Value::Object(mut object) = entry else {
         return Err("要存的热键不对：要是一个对象".into());
     };
     object.remove("confirmed");
     object.remove("command");
+    if object.contains_key("tool") || object.contains_key("page") {
+        return Err("热键只能叫她或者运行一条自动化：要做的事先写成一条自动化，再给它绑键".into());
+    }
+    // 叫她带一句话就是呼叫键带 `say`（ADR 063）
+    if object.contains_key("say") {
+        object.insert(
+            "command".into(),
+            kotone_core::hotkey_bindings::CMD_CALL.into(),
+        );
+    }
     let key = object
         .get("key")
         .and_then(Value::as_str)
@@ -320,10 +370,6 @@ pub(crate) fn save_custom_hotkey(
         .and_then(|id| find_row(&settings.hotkeys, &format!("custom.{id}")));
     let id = match existing {
         Some(index) => {
-            // 做的事没变时确认留着（[`Settings::drop_unconfirmed`] 会把做的事变了的抹掉）
-            if let Some(confirmed) = bindings[index].0.get("confirmed") {
-                object.insert("confirmed".into(), confirmed.clone());
-            }
             keep_options(&bindings[index], &mut object);
             let id = bindings[index].id().unwrap_or_default().to_string();
             bindings[index] = Binding(Value::Object(object));
@@ -336,25 +382,18 @@ pub(crate) fn save_custom_hotkey(
             id
         }
     };
-    let row = format!("custom.{id}");
     if bindings
         .iter()
         .find(|b| b.id() == Some(id.as_str()))
         .and_then(Binding::action)
         .is_none()
     {
-        return Err(
-            "要做的事只能是一种：跟她说一句、调一个工具（运行自动化也是）、打开一个页面".into(),
-        );
+        return Err("要做的事只能是一种：叫她带一句话，或者运行一条自动化".into());
     }
-    let saved = super::settings_cmd::update_settings_from_backend(
+    super::settings_cmd::update_settings_from_backend(
         &app,
         json!({"hotkeys": {"bindings": bindings}}),
-    )?;
-    if !confirm {
-        return Ok(saved);
-    }
-    confirm_hotkey(app, row).map_err(|error| format!("已经存了，但没确认成：{error}"))
+    )
 }
 
 /// 「设置 → 热键」改一条时表单没带、原来写着的选项带过去（表单整条替换，不认识它们）：`when`（什么时候管用，ADR 054）；
@@ -391,14 +430,6 @@ pub(crate) fn remove_custom_hotkey(app: AppHandle, id: String) -> Result<Setting
     )
 }
 
-/// 玩家确认的就是这一条：工具和参数和他看到的一样（中间被别处改了就不确认）。
-pub(crate) fn same_call(binding: &Binding, tool: &str, args: &Value) -> bool {
-    binding
-        .action()
-        .and_then(|a| a.tool_call())
-        .is_some_and(|(t, a)| t == tool && a == *args)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,11 +446,11 @@ mod tests {
             keep_options(&Binding(old), &mut new);
             Value::Object(new)
         };
-        let held = json!({"key": "F8", "tool": "automation.run", "args": {"id": "a1"}, "id": "h",
+        let held = json!({"key": "F8", "automation": "a1", "id": "h",
             "press": "hold", "when": "game:lol"});
         let renamed = edit(
             held.clone(),
-            json!({"key": "F9", "tool": "automation.run", "args": {"id": "a2"}, "id": "h", "label": "新名字"}),
+            json!({"key": "F9", "automation": "a2", "id": "h", "label": "新名字"}),
         );
         assert_eq!(renamed["press"], "hold");
         assert_eq!(renamed["when"], "game:lol");
@@ -432,14 +463,14 @@ mod tests {
         assert_eq!(to_say["when"], "game:lol");
         let explicit = edit(
             held,
-            json!({"key": "F8", "tool": "automation.run", "args": {"id": "a1"}, "id": "h",
+            json!({"key": "F8", "automation": "a1", "id": "h",
                 "press": "tap", "when": "always"}),
         );
         assert_eq!(explicit["press"], "tap");
         assert_eq!(explicit["when"], "always");
         let plain = edit(
             json!({"key": "F8", "say": "一句", "id": "s"}),
-            json!({"key": "F8", "tool": "automation.run", "args": {"id": "a1"}, "id": "s"}),
+            json!({"key": "F8", "automation": "a1", "id": "s"}),
         );
         assert!(plain.get("press").is_none() && plain.get("when").is_none());
     }
@@ -448,14 +479,18 @@ mod tests {
         Binding(value)
     }
 
-    /// 能不能按：只读、默认允许的能；要问的确认前不能、确认后能；禁止、找不到、不能绑的说原因；页面看地址。
+    /// 能不能按：只读、默认允许的能；要问的不能（热键上不再单独确认，ADR 063：带着以前的 `confirmed` 也不算）；禁止、找不到、
+    /// 不能绑的说原因。运行自动化照 `automation.run` 判。
     #[test]
     fn what_can_be_pressed() {
         let mut settings = Settings::default();
         let catalog = catalog(&settings);
         let state_of = |s: &Settings, v: Value| state(s, &catalog, &binding(v));
         assert_eq!(
-            state_of(&settings, json!({"key": "F1", "say": "一句", "id": "a"})),
+            state_of(
+                &settings,
+                json!({"key": "F1", "command": "kotone.call", "say": "一句", "id": "a"})
+            ),
             CustomState::Ready
         );
         assert_eq!(
@@ -468,7 +503,7 @@ mod tests {
         assert_eq!(
             state_of(
                 &settings,
-                json!({"key": "F1", "tool": "automation.run", "args": {"id": "x"}, "id": "a"})
+                json!({"key": "F1", "automation": "x", "id": "a"})
             ),
             CustomState::Ready
         );
@@ -481,7 +516,10 @@ mod tests {
         let effects: Vec<String> = catalog.get("settings.update").unwrap().side_effects.clone();
         let mut confirmed = update.clone();
         confirmed["confirmed"] = json!(effects);
-        assert_eq!(state_of(&settings, confirmed), CustomState::Ready);
+        assert!(
+            matches!(state_of(&settings, confirmed), CustomState::NeedsConfirm(_)),
+            "热键上的确认 ADR 063 删了：带着也不算"
+        );
         assert!(matches!(
             state_of(&settings, json!({"key": "F1", "tool": "say", "args": {}, "id": "a"})),
             CustomState::Blocked(r) if r.contains("不能绑")
@@ -490,20 +528,21 @@ mod tests {
             state_of(&settings, json!({"key": "F1", "tool": "nobody.thing", "id": "a"})),
             CustomState::Blocked(r) if r.contains("找不到")
         ));
+        // 运行自动化：权限里 automation.run 设成每次问的按不了（热键上没法问）
+        let mut asked = settings.clone();
+        asked
+            .agent
+            .permissions
+            .rules
+            .insert("automation.run".into(), kotone_core::agent::Rule::Ask);
         assert!(matches!(
-            state_of(
-                &settings,
-                json!({"key": "F1", "page": "ui://kotone/settings/nope", "id": "a"})
+            state(
+                &asked,
+                &catalog,
+                &binding(json!({"key": "F1", "automation": "x", "id": "a"}))
             ),
-            CustomState::Blocked(_)
+            CustomState::NeedsConfirm(_)
         ));
-        assert_eq!(
-            state_of(
-                &settings,
-                json!({"key": "F1", "page": "ui://kotone/settings/models", "id": "a"})
-            ),
-            CustomState::Ready
-        );
         // 玩家在权限里设成禁止
         settings
             .agent
@@ -516,7 +555,8 @@ mod tests {
         ));
     }
 
-    /// 插件关着：插件的工具、页面的热键不登记也不占键（和插件的命令一样），不是“找不到”。
+    /// 插件关着：以前加的调插件工具的热键不登记也不占键（和插件的命令一样），不是“找不到”。（以前这里还有一条“打开插件的页面”，
+    /// ADR 063 第 2 期删了这一种。）
     #[test]
     fn a_switched_off_plugin_is_off_not_missing() {
         let Some(plugin) = crate::plugins::plugins::registry()
@@ -532,7 +572,6 @@ mod tests {
             .find(|t| t.for_model())
             .unwrap()
             .name;
-        let page = manifest.pages[0].uri.clone();
         let mut settings = Settings::default();
         settings
             .plugins
@@ -540,16 +579,12 @@ mod tests {
             .or_default()
             .enabled = Some(false);
         let catalog = catalog(&settings);
-        for b in [
-            json!({"key": "F1", "tool": tool, "id": "a"}),
-            json!({"key": "F1", "page": page, "id": "b"}),
-        ] {
-            assert_eq!(
-                state(&settings, &catalog, &binding(b.clone())),
-                CustomState::Off,
-                "{b}"
-            );
-        }
+        let b = json!({"key": "F1", "tool": tool, "id": "a"});
+        assert_eq!(
+            state(&settings, &catalog, &binding(b.clone())),
+            CustomState::Off,
+            "{b}"
+        );
     }
 
     #[test]
@@ -574,7 +609,7 @@ mod tests {
         assert_eq!(name, "喊对面闪现");
         assert_eq!(preset.tool(), Some("lol.shout"));
         assert_eq!(preset.args().unwrap()["what"], "flash");
-        assert!(preset.id().is_none() && preset.confirmed().is_none());
+        assert!(preset.id().is_none() && preset.0.get("confirmed").is_none());
         for id in ["shout-enemy-records", "shout-ally-records", "shout-premade"] {
             assert!(tool_command(&format!("lol.{id}")).is_some(), "{id}");
         }
@@ -616,21 +651,109 @@ mod tests {
         assert!(matches!(state_now(&settings), CustomState::Blocked(r) if r.contains("权限")));
     }
 
+    /// ADR 063 第 2 期：以前的“调一个工具”热键升级时只有程序里能调的变成自动化——工具目录里有、能绑、`program_callable` 过得了
+    /// （要不要在「自动化」页允许照权限）；发到游戏聊天、喊话、结果是别人写的字的、自动化自己的工具、不能绑的调不了；这一次目录
+    /// 里没有的说不准（下次启动再看）。
     #[test]
-    fn confirming_only_counts_for_the_call_the_player_saw() {
-        let b = binding(
-            json!({"key": "F1", "tool": "settings.update", "args": {"patch": {}}, "id": "a"}),
+    fn only_tools_a_program_can_call_become_automations() {
+        let settings = Settings::default();
+        let catalog = catalog(&settings);
+        let kind = |tool: &str| program_kind(&settings, &catalog, tool);
+        for tool in ["ui.open", "music"] {
+            assert_eq!(kind(tool), ToolInProgram::Runs, "{tool}");
+        }
+        assert_eq!(kind("settings.update"), ToolInProgram::NeedsAllow);
+        for tool in [
+            "game_chat.send",
+            "lol.shout",
+            "lol.scout",
+            "automation.run",
+            "ocr.recognize",
+            "say",
+        ] {
+            assert_eq!(kind(tool), ToolInProgram::Refused, "{tool}");
+        }
+        assert_eq!(kind("nobody.thing"), ToolInProgram::Unknown);
+    }
+
+    /// 审查后补：运行一条自动化的热键照它的程序里调的工具算能不能按——都能调的能按；插件关着的不登记、不占键（`Off`）；要在
+    /// 「自动化」页允许、还没允许的不登记、键照常给游戏（`NeedsAllow`，说去「自动化」页允许）；允许以后能按；调不了的写原因。
+    #[test]
+    fn an_automation_hotkey_follows_the_tools_its_program_calls() {
+        use kotone_core::automation::library::{
+            Automation, AutomationBody, CreatedBy, ProgramBody,
+        };
+        let automation = |source: &str| Automation {
+            id: "a".into(),
+            name: "试试".into(),
+            description: String::new(),
+            params: Vec::new(),
+            action: AutomationBody::Program(ProgramBody {
+                source: source.into(),
+            }),
+            created_by: CreatedBy::User,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            schedule: None,
+            on: None,
+            confirmed: Default::default(),
+            renamed_in: None,
+        };
+        let mut settings = Settings::default();
+        let catalog = catalog(&settings);
+        let state = |s: &Settings, a: &Automation| automation_state(s, &catalog, a);
+        assert_eq!(
+            state(&settings, &automation(r#"say("好")"#)),
+            CustomState::Ready
         );
-        assert!(same_call(&b, "settings.update", &json!({"patch": {}})));
-        assert!(!same_call(
-            &b,
-            "settings.update",
-            &json!({"patch": {"x": 1}})
+        assert_eq!(
+            state(
+                &settings,
+                &automation(r#"tool("ui.open", {page = "ui://kotone/settings/models"})"#)
+            ),
+            CustomState::Ready
+        );
+        // 要允许、还没允许
+        let update = automation(r#"tool("settings.update", {patch = {language = "en"}})"#);
+        let CustomState::NeedsAllow(why) = state(&settings, &update) else {
+            panic!("要先允许")
+        };
+        assert!(
+            why.contains("「自动化」页") && why.contains("settings.update"),
+            "{why}"
+        );
+        // 允许以后能按
+        let mut allowed = update.clone();
+        allowed.confirmed.insert(
+            "settings.update".into(),
+            catalog.get("settings.update").unwrap().side_effects.clone(),
+        );
+        assert_eq!(state(&settings, &allowed), CustomState::Ready);
+        // 调不了
+        assert!(matches!(
+            state(&settings, &automation(r#"tool("game_chat.send", {text = "gg"})"#)),
+            CustomState::Blocked(r) if r.contains("game_chat.send")
         ));
-        assert!(!same_call(
-            &binding(json!({"key": "F1", "say": "x"})),
-            "settings.update",
-            &json!({})
-        ));
+        // 插件关着：不登记、不占键
+        let Some(plugin) = crate::plugins::plugins::registry()
+            .iter()
+            .find(|p| p.manifest().id == "music")
+        else {
+            return;
+        };
+        settings
+            .plugins
+            .entry(plugin.manifest().id.clone())
+            .or_default()
+            .enabled = Some(false);
+        let off_catalog = super::catalog(&settings);
+        assert_eq!(
+            automation_state(
+                &settings,
+                &off_catalog,
+                &automation(r#"tool("music", {action = "next"})"#)
+            ),
+            CustomState::Off
+        );
     }
 }

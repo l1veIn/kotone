@@ -73,7 +73,8 @@ impl CommandSpec {
     }
 }
 
-/// 本体自己的命令（来源 `kotone`）。快捷指令（第 3 期，D5）还不是命令；Esc 固定，不能绑。
+/// 本体自己的命令（来源 `kotone`）：只剩呼叫键和停下（ADR 063 第 2 期删了“启动 / 停止本地语音识别”，加载 / 卸下本地识别在
+/// 托盘和模型页上点）。叫她带一句话（快捷指令）是呼叫键带 `say`（[`crate::hotkey_custom`]）；停下热键和 Esc 是固定的系统键。
 pub fn core_commands() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new(
@@ -86,12 +87,6 @@ pub fn core_commands() -> Vec<CommandSpec> {
             "stop",
             "停下热键",
             "立刻停下她正在做的事和所有自动化，按住的键一起松开",
-            false,
-        ),
-        CommandSpec::new(
-            "speech-toggle",
-            "启动 / 停止本地语音识别热键",
-            "按一下启动本地语音识别，再按一下停止",
             false,
         ),
     ]
@@ -117,7 +112,7 @@ pub fn valid_command_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hotkey_bindings::{CMD_CALL, CMD_SPEECH_TOGGLE, CMD_STOP};
+    use crate::hotkey_bindings::{CMD_CALL, CMD_STOP};
 
     #[test]
     fn core_commands_are_the_kotone_ones_in_the_legacy_table() {
@@ -125,11 +120,11 @@ mod tests {
             .iter()
             .map(|c| format!("{CORE_SOURCE}.{}", c.id))
             .collect();
-        assert_eq!(names, vec![CMD_CALL, CMD_STOP, CMD_SPEECH_TOGGLE]);
+        assert_eq!(names, vec![CMD_CALL, CMD_STOP], "ADR 063：启停本地识别删了");
         assert!(core_commands().iter().all(|c| valid_command_id(&c.id)));
-        // 呼叫要听；停下、启停识别在识别没跑时也要能用
+        // 呼叫要听；停下在识别没跑时也要能用
         let listens: Vec<bool> = core_commands().iter().map(|c| c.listens).collect();
-        assert_eq!(listens, vec![true, false, false]);
+        assert_eq!(listens, vec![true, false]);
     }
 
     #[test]

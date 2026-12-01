@@ -1151,8 +1151,12 @@ fn apply_config_value(current: &Settings, key: &str, raw: &str) -> Result<Settin
         serde_json::from_value(merged).map_err(|e| format!("值「{raw}」对 {key} 不合法: {e}"))?;
     // 热键的旧字段（hotkey.key……）是热键表的镜像：改了它就改表（ADR 040 D8）
     next.reconcile_hotkeys(current);
-    // 绑热键时的确认只能在「设置 → 热键」里点（ADR 040 D9）：命令行写进来的不算
-    next.drop_unconfirmed(current);
+    // 热键只剩两种（ADR 063）：新写进来的“调一个工具”“打开一个页面”不收
+    if let Some(error) =
+        kotone_core::hotkey_custom::retired_kind_error(&current.hotkeys, &next.hotkeys)
+    {
+        return Err(error);
+    }
     Ok(next)
 }
 

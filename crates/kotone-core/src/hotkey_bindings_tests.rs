@@ -75,7 +75,8 @@ fn a_new_install_has_exactly_the_two_default_keys() {
     let written: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(written["assistant"]["hotkey"], "Ctrl+Backquote");
     assert_eq!(written["automationStopHotkey"], "Ctrl+Shift+F12");
-    assert_eq!(written["runtimeToggleHotkey"], "");
+    // ADR 063 第 2 期：“启动 / 停止本地语音识别”删了，它的旧字段不再写
+    assert!(written.get("runtimeToggleHotkey").is_none());
 }
 
 #[test]
@@ -89,9 +90,9 @@ fn an_old_config_moves_every_key_into_the_table() {
             (CMD_SPEECH_TOGGLE, "Ctrl+Alt+K"),
         ])
     );
-    // 旧字段照旧读得到（登记、界面这一步还读它们）
+    // 旧字段照旧读得到（登记、界面这一步还读它们）；“启动 / 停止本地语音识别”照旧造进表，宿主启动时升级丢掉、记一笔
+    // （ADR 063 第 2 期，`upgrade::two_kinds_of_hotkeys`），它的旧字段不再有
     assert_eq!(settings.call_hotkey(), "Ctrl+F9");
-    assert_eq!(settings.runtime_toggle_hotkey, "Ctrl+Alt+K");
     // 语音输入的几个键（ADR 056 第 2 期删了语音输入）不进表，留在插件设置里原样写回，给 ADR 072 升级时搬
     let saved = saved_json(&settings);
     assert_eq!(
@@ -225,7 +226,6 @@ fn empty_old_fields_mean_unbound() {
             "{unbound} 应该没绑"
         );
     }
-    assert_eq!(settings.runtime_toggle_hotkey, "");
     assert_eq!(settings.automation_stop_hotkey, "");
 }
 
@@ -275,7 +275,6 @@ fn an_existing_table_wins_over_old_fields() {
     assert_eq!(table(&settings), pairs(&[(CMD_STOP, "F9")]));
     // 旧字段跟着表：停下热键是 F9，其余没绑的写空
     assert_eq!(settings.automation_stop_hotkey, "F9");
-    assert_eq!(settings.runtime_toggle_hotkey, "");
     assert_eq!(settings.call_hotkey(), "");
 
     // 空表也是表：玩家把键全清了，不从旧字段补回来
@@ -316,7 +315,8 @@ fn saving_writes_every_old_field_so_old_versions_keep_the_keys() {
             {"key": "F9", "command": CMD_CALL}
         ])
     );
-    assert_eq!(saved["runtimeToggleHotkey"], "F8");
+    // ADR 063 第 2 期：“启动 / 停止本地语音识别”删了，没有旧字段可写（这一条由宿主启动时的升级丢掉）
+    assert!(saved.get("runtimeToggleHotkey").is_none());
     assert_eq!(saved["assistant"]["hotkey"], "F9");
     // 没绑的写空串：旧版本读到缺字段会用它自己的默认补上（例如会把停下热键补成 Ctrl+Shift+F12）
     assert_eq!(saved["automationStopHotkey"], "");
@@ -417,19 +417,15 @@ fn repository(settings: Settings) -> (SettingsRepository, tempfile::TempDir) {
 #[test]
 fn old_style_writes_change_the_table() {
     let (repo, _dir) = repository(Settings::default());
-    // 旧写法：清掉停下热键、设呼叫键、设一个加载 / 卸下本地识别的键
+    // 旧写法：清掉停下热键、设呼叫键（“加载 / 卸下本地识别的键”的旧字段 ADR 063 第 2 期删了）
     let next = repo
         .update(|s| {
             s.automation_stop_hotkey = String::new();
             s.assistant.hotkey = "Ctrl+F9".into();
-            s.runtime_toggle_hotkey = "Alt+C".into();
             Ok(())
         })
         .unwrap();
-    assert_eq!(
-        table(&next),
-        pairs(&[(CMD_CALL, "Ctrl+F9"), (CMD_SPEECH_TOGGLE, "Alt+C")])
-    );
+    assert_eq!(table(&next), pairs(&[(CMD_CALL, "Ctrl+F9")]));
     assert_eq!(table(&repo.snapshot()), table(&next));
     // 别的设置改了、热键没动：表不变
     let same = repo
@@ -470,11 +466,12 @@ fn settings_update_accepts_the_old_field_names() {
     let current = Settings::default();
     let next = patch(&current, json!({"automationStopHotkey": "F8"}));
     assert_eq!(next.binding_key(CMD_STOP), "F8");
+    // “加载 / 卸下本地识别的键”的旧字段（ADR 063 第 2 期删了）写了也不进表
     let next = patch(
         &next,
         json!({"runtimeToggleHotkey": "Alt+C", "assistant": {"hotkey": ""}}),
     );
-    assert_eq!(next.binding_key(CMD_SPEECH_TOGGLE), "Alt+C");
+    assert_eq!(next.binding_key(CMD_SPEECH_TOGGLE), "");
     assert_eq!(next.binding_key(CMD_CALL), "");
     // 新写法：整组替换
     let next = patch(
@@ -483,7 +480,6 @@ fn settings_update_accepts_the_old_field_names() {
     );
     assert_eq!(table(&next), pairs(&[(CMD_STOP, "F4")]));
     assert_eq!(next.automation_stop_hotkey, "F4");
-    assert_eq!(next.runtime_toggle_hotkey, "");
     // 调两次和调一次一样
     let mut twice = next.clone();
     twice.reconcile_hotkeys(&next);
@@ -543,13 +539,11 @@ fn code_that_writes_an_old_field_and_saves_directly_keeps_the_change() {
     let path = dir.path().join("config.json");
     let settings = Settings {
         automation_stop_hotkey: "Alt+V".into(),
-        runtime_toggle_hotkey: "Alt+C".into(),
         ..Settings::default()
     };
     save_to(&path, &settings).unwrap();
     let loaded = load_from(&path);
     assert_eq!(loaded.binding_key(CMD_STOP), "Alt+V");
-    assert_eq!(loaded.binding_key(CMD_SPEECH_TOGGLE), "Alt+C");
     // 对得上时原样存
     assert!(with_direct_edits(&loaded).is_none());
 }

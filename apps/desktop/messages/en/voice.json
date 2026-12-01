@@ -1,7 +1,6 @@
 {
   "$schema": "https://inlang.com/schema/inlang-message-format",
   "voice_hotkey_name_call": "Call key",
-  "voice_hotkey_name_runtime_toggle": "Start / Stop local speech recognition hotkey",
   "voice_hotkey_name_automation_stop": "Stop hotkey",
   "voice_capture_busy": "Already setting a hotkey. Finish it first or press Esc to cancel.",
   "voice_capture_stop_failed": "Couldn't finish setting the hotkey: {error}",
@@ -49,8 +48,6 @@
   "voice_asr_stopped": "Local speech recognition stopped",
   "voice_asr_stop": "Stop",
   "voice_asr_not_downloaded": "{name} isn't downloaded yet. Download it under Switch model below.",
-  "voice_asr_toggle_hotkey_title": "Start hotkey",
-  "voice_asr_toggle_hotkey_desc": "Start or stop local speech recognition, even from inside a game. Works even when it isn't started.",
   "voice_asr_autostart_label": "Start automatically when Kotone opens",
   "voice_asr_autostart_desc": "Loads the local recognition model automatically, so you don't have to click Start every time.",
   "voice_asr_autostart_on": "Local recognition will start automatically when Kotone opens",

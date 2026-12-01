@@ -37,8 +37,8 @@
 | Key | 凭据库、`connections` | 不动 | — |
 | 网易云登录 | 凭据库 | 不动（条目名不变） | ADR 068 |
 | 呼叫键（含方式、`when`）、停止热键、快捷指令 | `hotkeys.bindings`、`assistant.callMode` | 不动 | ADR 063 |
-| `tool + args`、`page` 热键 | `hotkeys.bindings` | 各生成一条玩家写的自动化，键指向它 | ADR 063 |
-| 启停本地识别的热键 | `runtimeToggleHotkey` | 丢掉，告诉玩家 | ADR 063 |
+| `tool + args`、`page` 热键 | `hotkeys.bindings` | 各生成一条玩家写的自动化（`hotkey-<条目 id>`，名字“热键：……”，源码 `tool("<工具>", <参数>)` / `tool("ui.open", {page = …})`），键、名字、`when` 不变，热键指向它。**生成的自动化要在「自动化」页重新允许**（热键上的确认不继承：那份确认只对玩家按这个键有效，挂到保存的自动化上她和外部 Agent 也能不问就跑；要不要继承待玩家定），没允许之前按了不运行、键照常给游戏，“变了什么”里写一笔去「自动化」页点允许。**程序里调不了的工具**（发到游戏聊天、喊话、结果是别人写的字的查询……）和参数写不进程序原样回来的：现在照旧留着能按（去掉热键上的确认，不能再加、不能改成别的），记一笔——**怎么处理待玩家定**（第 4 步收尾时）。这一次启动工具目录里没有的（插件关着、第三方插件没连上）原样留着，下次启动再看。快捷指令、运行自动化的旧写法（`{say}`、`{tool: "automation.run"}`）读配置时改成新写法（`{command: "kotone.call", say}`、`{automation}`）。第一版已实现：`upgrade::two_kinds_of_hotkeys`，宿主启动时跑，记的几笔在 `upgrade-notes.json` | ADR 063 |
+| 启停本地识别的热键 | `runtimeToggleHotkey`、`hotkeys.bindings` 里的 `kotone.speech-toggle` | 丢掉，告诉玩家（第一版已实现：同上，记一笔） | ADR 063 |
 | 说话键（含方式）和频道切换、重发、文字处理的键 | `hotkey`、`interactionMode`、`*Hotkey` | 绑到语音输入插件自带的对应自动化 | ADR 070 |
 | 英雄联盟一键喊话的键 | `hotkeys.bindings` 里的 `lol.shout-*` | 绑到英雄联盟自带的对应自动化 | ADR 068 |
 | 玩家自己写的自动化 | `automations.json` 里 `created_by = User` 的 | 照搬；源码里旧函数名按对照表改写（`toast` → `danmaku`、`push` → `line`），那条标“已按新名字改写” | ADR 058、061 |

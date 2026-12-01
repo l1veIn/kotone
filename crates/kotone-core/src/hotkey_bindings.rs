@@ -29,7 +29,8 @@ use crate::settings::Settings;
 pub const CMD_CALL: &str = "kotone.call";
 /// 停下（停下热键）。
 pub const CMD_STOP: &str = "kotone.stop";
-/// 启动 / 停止本地语音识别。
+/// 以前的“启动 / 停止本地语音识别”（ADR 063 第 2 期删掉；加载 / 卸下本地识别在托盘和模型页上点）。这一版只在读旧配置时
+/// 认它：没有热键表的旧配置从 `runtimeToggleHotkey` 造出这一条，升级时丢掉并记一笔（`crate::upgrade::two_kinds_of_hotkeys`）。
 pub const CMD_SPEECH_TOGGLE: &str = "kotone.speech-toggle";
 
 /// 一个有旧字段的命令：命令名、第 1 期起热键表 / `hotkeys.status` 用的 id、旧版本缺这个字段时的默认。
@@ -55,12 +56,6 @@ pub const LEGACY: &[Legacy] = &[
         id: "automation-stop",
         old_default: "Ctrl+Shift+F12",
         field: "automationStopHotkey",
-    },
-    Legacy {
-        command: CMD_SPEECH_TOGGLE,
-        id: "runtime-toggle",
-        old_default: "",
-        field: "runtimeToggleHotkey",
     },
 ];
 
@@ -132,8 +127,12 @@ impl Binding {
         self.str_field("key").unwrap_or("")
     }
 
-    /// 绑的命令（`<来源>.<命令 id>`）；绑的是工具、页面或者读不懂时为 None。
+    /// 绑的命令（`<来源>.<命令 id>`）；自己加的（叫伙伴带一句话也算，它是 `kotone.call` + `say`，不是又一个呼叫键，
+    /// [`crate::hotkey_custom`]）、读不懂的为 None。
     pub fn command_name(&self) -> Option<&str> {
+        if self.0.get("say").is_some() {
+            return None;
+        }
         self.str_field("command")
     }
 
@@ -218,6 +217,8 @@ impl Settings {
             // 她的「唤醒」页改了方式：第一个键跟着（ADR 054）
             self.follow_global_voice_modes(previous);
         }
+        // 照旧写法写进来的快捷指令、运行自动化（`{say}`、`{tool: "automation.run"}`）改成 0.2.0 的写法（ADR 063）
+        crate::upgrade::custom_hotkey_forms(&mut self.hotkeys.bindings);
         self.number_custom_entries();
         self.sync_hotkey_mirrors();
     }
@@ -255,7 +256,6 @@ fn mirror<'a>(settings: &'a Settings, command: &str) -> Option<&'a str> {
     Some(match command {
         CMD_CALL => &settings.assistant.hotkey,
         CMD_STOP => &settings.automation_stop_hotkey,
-        CMD_SPEECH_TOGGLE => &settings.runtime_toggle_hotkey,
         _ => return None,
     })
 }
@@ -264,7 +264,6 @@ fn set_mirror(settings: &mut Settings, command: &str, key: String) {
     match command {
         CMD_CALL => settings.assistant.hotkey = key,
         CMD_STOP => settings.automation_stop_hotkey = key,
-        CMD_SPEECH_TOGGLE => settings.runtime_toggle_hotkey = key,
         _ => {}
     }
 }
@@ -292,7 +291,6 @@ pub fn migrate_hotkeys_json(user: &mut Value) {
             // （`settings::migrate_legacy_upgrade_json` 先跑）
             CMD_CALL => text("/assistant/hotkey"),
             CMD_STOP => text("/automationStopHotkey"),
-            CMD_SPEECH_TOGGLE => text("/runtimeToggleHotkey"),
             _ => None,
         };
         let key = found.unwrap_or_else(|| legacy.old_default.to_string());
@@ -300,6 +298,10 @@ pub fn migrate_hotkeys_json(user: &mut Value) {
         if !key.is_empty() {
             bindings.push(Binding::command(key, legacy.command).0);
         }
+    }
+    // 以前的“启动 / 停止本地语音识别”热键（ADR 063 第 2 期删掉）：照旧造出来，升级时丢掉、记一笔
+    if let Some(key) = text("/runtimeToggleHotkey").filter(|k| !k.trim().is_empty()) {
+        bindings.push(Binding::command(key.trim(), CMD_SPEECH_TOGGLE).0);
     }
     let Some(object) = user.as_object_mut() else {
         return;

@@ -55,11 +55,6 @@ pub struct Settings {
     /// 先不重开，窗口里先说明再弹 UAC；防循环见 elevation::should_auto_elevate。
     #[serde(default = "default_true")]
     pub run_as_admin_on_start: bool,
-    /// 启动 / 停止 Kotone 热键（默认空 = 关闭）。**应用级**热键：runtime 未运行时
-    /// 也保持注册（其余热键随 runtime 启停），因此它是唯一能在停止状态下把
-    /// Kotone 拉起来的热键；与其它热键冲突时拒绝注册。
-    #[serde(default)]
-    pub runtime_toggle_hotkey: String,
     /// 停止全部自动化（应用级热键，runtime 未运行时也有效；默认 Ctrl+Shift+F12，留空 = 关闭）。
     #[serde(default = "default_automation_stop_hotkey")]
     pub automation_stop_hotkey: String,
@@ -134,8 +129,8 @@ pub struct Settings {
     /// 旧的 `lol.enabled`（ADR 035）读进来时搬到 `plugins.lol.sources.client`（[`migrate_plugins_json`]）。
     #[serde(default)]
     pub plugins: std::collections::BTreeMap<String, PluginConfig>,
-    /// 热键表（ADR 040 D8）：`hotkeys.bindings`，每条 键 + 命令，或者玩家自己加的（跟她说一句、运行自动化、调工具、
-    /// 打开页面，第 3 期）。新字段，旧版本会忽略；热键的旧字段（呼叫键、`automationStopHotkey`、`runtimeToggleHotkey`、快捷指令
+    /// 热键表（ADR 040 D8）：`hotkeys.bindings`，每条 键 + 命令，或者玩家自己加的（叫她带一句话、运行一条自动化，ADR 063
+    /// 只剩两种）。新字段，旧版本会忽略；热键的旧字段（呼叫键、`automationStopHotkey`、快捷指令
     /// `assistant.companion.quickMessages`）是它的镜像，每次保存照表写全（[`crate::hotkey_bindings`]、
     /// [`crate::hotkey_custom`]：读旧写新、旧写法照样能改）。
     #[serde(default)]
@@ -542,7 +537,6 @@ impl Default for Settings {
             eval_recording: false,
             vad_silence_ms: default_vad_silence_ms(),
             run_as_admin_on_start: true,
-            runtime_toggle_hotkey: String::new(), // 默认关闭（设置里录入）
             automation_stop_hotkey: default_automation_stop_hotkey(),
             admin_prompt_dismissed: false,
             auto_admin_prompt_dismissed: false,

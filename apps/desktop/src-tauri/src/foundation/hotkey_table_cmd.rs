@@ -304,7 +304,7 @@ mod tests {
             let patch = hotkey_patch(&settings, id, "F8").unwrap();
             assert_eq!(
                 patch["hotkeys"]["bindings"][2],
-                json!({"key": "F8", "say": "集合", "id": "q1"}),
+                json!({"key": "F8", "command": CMD_CALL, "say": "集合", "id": "q1"}),
                 "{id}"
             );
         }

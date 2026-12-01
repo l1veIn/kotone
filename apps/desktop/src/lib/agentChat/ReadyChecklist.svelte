@@ -57,7 +57,7 @@
   const callKeyChosen = $derived.by(() => {
     const settings = $settingsStore;
     if (!settings || !callKey) return false;
-    const calls = (settings.hotkeys?.bindings ?? []).filter((b) => b.command === "kotone.call").length;
+    const calls = (settings.hotkeys?.bindings ?? []).filter((b) => b.command === "kotone.call" && !("say" in b)).length;
     return !!settings.ui.callKeyChosen || calls > 1 || normalizeHotkeyCombo(callKey) !== normalizeHotkeyCombo(DEFAULT_CALL_KEY);
   });
 

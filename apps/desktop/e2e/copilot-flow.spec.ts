@@ -194,13 +194,8 @@ test("7 · online ↔ local in 设置 → 模型 → 语音识别: the start UI 
   await expect(card).toHaveAttribute("data-asr-state", "local-running");
   await expect(page.getByTestId("titlebar-asr")).toHaveAttribute("data-asr", "local-running");
   await expect.poll(async () => (await settingsOf(page)).ui.autoStart).toBe(true);
-  // 启动热键在「设置 → 热键」改（ADR 040 D3），这里只显示
-  await page.evaluate(async () => {
-    const [{ setHotkey }, { settingsStore }] = await Promise.all([import("/src/lib/ipc.ts"), import("/src/lib/stores/ui.ts")]);
-    settingsStore.set(await setHotkey("kotone.speech-toggle", "Ctrl+Alt+K"));
-  });
-  await expect.poll(async () => (await settingsOf(page)).runtimeToggleHotkey).toBe("Ctrl+Alt+K");
-  await expect(page.getByTestId("hotkey-link-key-kotone.speech-toggle")).toHaveText("Ctrl + Alt + K");
+  // 启动 / 停止本地语音识别的热键 ADR 063 第 2 期删了：这里只有加载 / 卸下的按钮
+  await expect(page.getByTestId("asr-toggle-hotkey")).toHaveCount(0);
   await screenshot(page, { path: testInfo.outputPath("w9-local.png") });
 
   for (let round = 0; round < 2; round++) {
@@ -208,10 +203,9 @@ test("7 · online ↔ local in 设置 → 模型 → 语音识别: the start UI 
     await expect(card).toHaveAttribute("data-asr-state", "online-ready");
     await expect(page.getByTestId("titlebar-asr")).toHaveCount(0);
     await expect(page.getByTestId("asr-toggle-hotkey")).toHaveCount(0);
-    expect((await settingsOf(page)).runtimeToggleHotkey).toBe("Ctrl+Alt+K");
     await page.getByTestId(`model-row-${xAsr}`).click();
     await expect(card).toHaveAttribute("data-asr-state", "local-running");
-    await expect(page.getByTestId("hotkey-link-key-kotone.speech-toggle")).toHaveText("Ctrl + Alt + K");
+    await expect(page.getByTestId("asr-stop")).toBeVisible();
   }
 });
 

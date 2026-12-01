@@ -1,23 +1,22 @@
-//! 按下自己加的热键（ADR 040 第 3 期，D5、D9）：热键表里不绑命令、写着“要做什么”的条目（[`kotone_core::hotkey_custom`]）。
+//! 按下自己加的热键（ADR 040 第 3 期；ADR 063：只剩两种）：热键表里写着“要做什么”的条目（[`kotone_core::hotkey_custom`]）。
 //!
-//! - 跟她说一句（快捷指令）：交给她并接通通话（[`crate::companion::companion::say`]）。要语音识别：一直登记着（ADR 056），“听”没就绪时
-//!   只看不吞、按了气泡提示（第 2 期主会话定的第 2 条），所以经 `dispatch_runtime_hotkey`（“听”的入场票）到这里。
-//! - 运行自动化、调工具：不用听，“听”没就绪也照样吞、照样按（P4），在 `route_named_hotkey` 里直接到这里。按的时候
-//!   **不问**（绑的时候问过了，D9），但照现在的权限、插件开关再判一次（[`super::hotkey_bind::state`]，规则可能刚改过）。
-//!   运行自动化跑那个已保存的自动化（发起方是玩家，`Caller::Player`）；调工具和自动化程序里的 `tool()` 走同一份
-//!   （[`super::tool_call`]：调用方是 `Caller::hotkey()`，照玩家写的自动化的规矩：工具服务的经进程内的工具服务，插件的
-//!   第三方的也能调，`game_chat.send` 照“替玩家发言”的前台规矩，前台要是游戏）。调工具的成了弹幕一行
-//!   工具回的结果、不出声（P2）；运行自动化的成了不出声也不弹（2026-11-27 玩家：播报、弹幕、发到聊天都是程序里的函数，
-//!   要不要通知由程序自己决定），只记下结果。没成都照快捷指令以前的做法说一句原因（原则 21：程序根本没跑起来，它没法自己说）。
-//!   同一条上一次还没做完时再按，这次不做（不排队、不补发，ADR 032）。
-//! - 运行自动化可以选按一下或按住（`press`，ADR 063）：按住的钩子报按下和松开（`HookEvent::NamedHold`），按下时开始跑、
-//!   松开时给它发“松开”信号（[`release`]）；热键触发的那一次带着“这个键”（[`ThisKey`]，程序里 `wait_release()` /
-//!   `held()` / `pressed()`）。**同一个键同一时间只跑一次**：上一次还在跑（带延迟还在等着开始的不算）又按下，这一下不跑，
-//!   只记成“再按了一次”、写一行日志（[`KeyRuns`]）。按住期间程序被停（停下、权限被拒）：松开信号直接丢掉，不报错。
-//! - 打开页面：打开 Kotone 窗口到这一页，窗口拿到前面（玩家自己按的）；游戏独占全屏时不拿、放在后面闪任务栏，用语音
-//!   说一句（P1，[`super::attention::show_for_player`]）。第三方插件的页面打开左侧栏「插件」里那个插件的页面。
-//!
-//! - 插件登记的调工具的命令（英雄联盟的一键喊话，[`press_command`]）：和调工具一样，随应用登记、照工具的权限再判一次。
+//! - 叫她带一句话（快捷指令）：交给她并接通通话（[`crate::companion::companion::say`]）。要语音识别：一直登记着（ADR 056），
+//!   “听”没就绪时只看不吞、按了气泡提示，所以经 `dispatch_runtime_hotkey`（“听”的入场票）到这里。
+//! - 运行一条自动化：不用听，“听”没就绪也照样吞、照样按（P4），在 `route_named_hotkey` / `route_named_hold` 里直接到这里。
+//!   按的时候不问，照现在的权限、插件开关判一次 `automation.run`（[`super::hotkey_bind::state`]：允许的跑，每次问、禁止的
+//!   按不了——热键上没法问，ADR 063 删了绑的时候确认），然后跑那个已保存的自动化（发起方是玩家，`Caller::Player`；它调的
+//!   工具照「自动化」页的确认）。成了不出声也不弹（播报、弹幕、发到聊天都是程序里的函数，2026-11-27 玩家），只记下结果；
+//!   没成说一句原因（原则 21：程序根本没跑起来，它没法自己说）。
+//!   可以选按一下或按住（`press`）：按住的钩子报按下和松开（`HookEvent::NamedHold`），按下时开始跑、松开时给它发“松开”
+//!   信号（[`release`]）；热键触发的那一次带着“这个键”（[`ThisKey`]，程序里 `wait_release()` / `held()` / `pressed()`）。
+//!   **同一个键同一时间只跑一次**：上一次还在跑（带延迟还在等着开始的不算）又按下，这一下不跑，只记成“再按了一次”、
+//!   写一行日志（[`KeyRuns`]）。按住期间程序被停（停下、权限被拒）：松开信号直接丢掉，不报错。
+//!   0.2.0 以前的“打开页面”热键升级成了自动化 `tool("ui.open", {page = …})`：热键触发的这一次打开页面照以前玩家自己按的
+//!   样子（窗口拿到前面，[`open_page_for_player`]，`automation::program` 里转过来）。
+//! - 调一个工具：0.2.0 以前加的、程序里调不了的（升级时留着，`kotone_core::upgrade::two_kinds_of_hotkeys`），和插件登记的
+//!   调工具的命令（英雄联盟的一键喊话，[`press_command`]，ADR 068 改成插件自带的自动化）：照这个工具现在的权限再判一次
+//!   （要问的按不了），和自动化程序里的 `tool()` 走同一份（`Caller::hotkey()`），成了弹幕一行工具回的结果、不出声（P2），
+//!   没成说原因；同一条上一次还没做完时再按，这次不做（不排队、不补发，ADR 032）。
 //!
 //! 每条最近一次的结果记在内存里（[`last_run`]），`hotkeys.status` 的 `bindings[].lastRun` 给她和外部 Agent 看。
 
@@ -127,7 +126,6 @@ pub(crate) fn press(app: &AppHandle, id: &str, press: Press) {
     let name = name_of(binding.label(), binding.key());
     match binding.action() {
         Some(Action::Say(text)) => companion::say(app, text.to_string()),
-        Some(Action::Page(uri)) => open_page(app, id, &name, uri),
         Some(Action::Automation { .. }) => run_automation(app, id, name, binding, press),
         Some(Action::Tool { .. }) => run_tool(app, id, name, binding),
         None => kotone_core::log::log(&format!("hotkey {id}: 读不懂这一条")),
@@ -207,14 +205,12 @@ pub(crate) fn press_command(app: &AppHandle, command: &str) -> bool {
     true
 }
 
-/// 调工具 / 运行自动化：后台跑，上一次没做完不叠加，做完记结果；调工具的成了弹一行结果，运行自动化的成了不出声也不弹
-/// （要不要通知由那个程序自己决定）；都是没成才说原因。
+/// 调工具（以前加的、插件登记的预设）：后台跑，上一次没做完不叠加，做完记结果；成了弹一行结果，没成说原因。
 fn run_tool(app: &AppHandle, id: &str, name: String, binding: Binding) {
     if !running().lock().unwrap().insert(id.to_string()) {
         kotone_core::log::log(&format!("hotkey {id}: 上一次还没做完，这次不做"));
         return;
     }
-    let automation = matches!(binding.action(), Some(Action::Automation { .. }));
     let app = app.clone();
     let id = id.to_string();
     tauri::async_runtime::spawn(async move {
@@ -224,10 +220,6 @@ fn run_tool(app: &AppHandle, id: &str, name: String, binding: Binding) {
             Ok(line) => {
                 kotone_core::log::log(&format!("hotkey {id}: ok: {line}"));
                 record(&id, true, &line);
-                // 运行自动化：程序跑起来了就够了，播报、弹幕、发到聊天都是程序里的事（2026-11-27 玩家）
-                if automation {
-                    return;
-                }
                 // 调工具：弹幕一行、不出声（P2），那是工具回的结果，查询类的没有它就什么都看不到
                 let _ = super::output::deliver::deliver(
                     &app,
@@ -249,24 +241,13 @@ fn fail(app: &AppHandle, id: &str, name: &str, error: &str) {
     companion::tell(app, format!("{name}没成：{error}"));
 }
 
-/// 调这一条的工具，返回给玩家看的一句。先照现在的权限、插件开关再判一次（按的时候不问，D9）。
+/// 调这一条的工具（以前加的、插件登记的预设），返回给玩家看的一句。先照现在的权限、插件开关再判一次（按的时候不问）。
 async fn call(app: &AppHandle, binding: &Binding) -> Result<String, String> {
     let settings = settings(app);
     let action = binding.action().ok_or("读不懂这一条")?;
     let (tool, args) = action.tool_call().ok_or("这一条不是调工具")?;
     let catalog = super::hotkey_bind::catalog(&settings);
     allowed(&settings, &catalog, binding)?;
-    if let Action::Automation { id, args } = action {
-        let args = args.cloned().unwrap_or_default();
-        let value = crate::automation::run_saved(
-            app,
-            &kotone_core::catalog::Caller::Player,
-            id,
-            &args,
-            kotone_core::automation::now_ms(),
-        )?;
-        return Ok(summary(&value).unwrap_or_else(|| format!("开始运行自动化 {id}")));
-    }
     let entry = catalog
         .get(tool)
         .ok_or_else(|| format!("找不到工具 {tool}"))?;
@@ -275,7 +256,7 @@ async fn call(app: &AppHandle, binding: &Binding) -> Result<String, String> {
     Ok(summary(&reply.content).unwrap_or_else(|| format!("{tool} 做完了")))
 }
 
-/// 按的时候不问（D9）：照现在的权限、插件开关判这一条能不能按，不能的给原因。
+/// 按的时候不问：照现在的权限、插件开关判这一条能不能按，不能的给原因。
 fn allowed(
     settings: &Settings,
     catalog: &kotone_agent::catalog::Catalog,
@@ -284,34 +265,31 @@ fn allowed(
     match super::hotkey_bind::state(settings, catalog, binding) {
         CustomState::Ready => Ok(()),
         CustomState::Off => Err("它用的插件关着（在左侧栏的「插件」里可以打开）".into()),
-        // 插件登记的预设没有确认这一步（条目里没有 id）
-        CustomState::NeedsConfirm(reason) if binding.id().is_none() => Err(format!(
+        // 热键上没法每次问（ADR 063 删了绑的时候确认）
+        CustomState::NeedsConfirm(reason) => Err(format!(
             "{reason}：热键上没法每次问，去「设置 → 权限」里改成允许"
         )),
-        CustomState::NeedsConfirm(reason) => {
-            Err(format!("要先在「设置 → 热键」确认一次：{reason}"))
-        }
-        CustomState::Blocked(reason) => Err(reason),
+        CustomState::Blocked(reason) | CustomState::NeedsAllow(reason) => Err(reason),
     }
 }
 
-/// 打开页面（P1）：窗口拿到前面（游戏独占全屏时不拿，用语音说一句），页面交给界面（标着是玩家自己要看的）。
-fn open_page(app: &AppHandle, id: &str, name: &str, uri: &str) {
+/// 热键触发的自动化里 `tool("ui.open", {page, params?})`（0.2.0 以前的“打开页面”热键升级成的，ADR 063）：照以前玩家自己按的
+/// 样子打开（P1）——窗口拿到前面（游戏独占全屏时不拿，用语音说一句），页面交给界面、标着是玩家自己要看的；第三方插件的
+/// 页面打开左侧栏「插件」里那个插件的页面。权限由程序的 `tool()` 先判过。返回给程序的结果（`ui.open` 的样子）。
+pub(crate) fn open_page_for_player(app: &AppHandle, args: &Value) -> Result<Value, String> {
+    let uri = args
+        .get("page")
+        .and_then(Value::as_str)
+        .ok_or("ui.open 要写 page")?;
+    let params = args.get("params").cloned().unwrap_or(Value::Null);
     let page = match plugins::hotkey_page(&settings(app), uri) {
         Ok(page) => page,
-        Err(None) => {
-            return fail(
-                app,
-                id,
-                name,
-                "它的插件关着（在左侧栏的「插件」里可以打开）",
-            )
-        }
-        Err(Some(reason)) => return fail(app, id, name, &reason),
+        Err(None) => return Err("它的插件关着（在左侧栏的「插件」里可以打开）".into()),
+        Err(Some(reason)) => return Err(reason),
     };
     let payload = match &page {
         plugins::HotkeyPage::Kotone { uri, title, plugin } => {
-            json!({"uri": uri, "params": null, "title": title, "plugin": plugin, "byPlayer": true})
+            json!({"uri": uri, "params": params, "title": title, "plugin": plugin, "byPlayer": true})
         }
         plugins::HotkeyPage::ThirdParty { plugin } => {
             json!({"uri": uri, "plugin": plugin, "thirdParty": true, "byPlayer": true})
@@ -323,21 +301,19 @@ fn open_page(app: &AppHandle, id: &str, name: &str, uri: &str) {
     let _ = app.emit(plugins::UI_OPEN_EVENT, payload);
     if front == Some(false) {
         let hint = "页面在 Kotone 窗口里打开了；游戏是独占全屏，没把窗口拿到前面（游戏改成无边框窗口就能直接看到）";
-        record(id, true, hint);
         let app = app.clone();
-        let text = format!("{}：{hint}", name.trim_end());
         tauri::async_runtime::spawn(async move {
             let _ = super::output::deliver::deliver(
                 &app,
-                text,
+                hint.to_string(),
                 vec![DeliveryKind::Voice],
                 super::output::deliver::By::kotone(),
             )
             .await;
         });
-    } else {
-        record(id, true, "打开了");
+        return Ok(json!({"opened": true, "status": "shown", "uri": uri, "note": hint}));
     }
+    Ok(json!({"opened": true, "status": "shown", "uri": uri}))
 }
 
 #[cfg(test)]

@@ -75,8 +75,11 @@ impl AutomationManager {
         let library =
             AutomationLibrary::open(kotone_core::settings::kotone_dir().join("automations.json"))
                 .map(Arc::new);
-        if let Err(e) = &library {
-            kotone_core::log::log(&format!("automation library unavailable: {e}"));
+        match &library {
+            Ok(library) => {
+                let _ = shared_library().set(library.clone());
+            }
+            Err(e) => kotone_core::log::log(&format!("automation library unavailable: {e}")),
         }
         Self {
             programs: Arc::default(),
@@ -87,6 +90,18 @@ impl AutomationManager {
 
 fn library(app: &AppHandle) -> Result<Arc<AutomationLibrary>, String> {
     app.state::<AutomationManager>().library.clone()
+}
+
+/// 进程里那一份自动化库（[`AutomationManager::open`] 打开时记下）：热键表算“这个键按了做得成做不成”时只有设置在手
+/// （`hotkey_bind::state`），从这里查自动化。还没打开（测试）时是 None。
+fn shared_library() -> &'static std::sync::OnceLock<Arc<AutomationLibrary>> {
+    static LIBRARY: std::sync::OnceLock<Arc<AutomationLibrary>> = std::sync::OnceLock::new();
+    &LIBRARY
+}
+
+/// 已保存的自动化（进程里那一份库；还没打开时 None）。
+pub(crate) fn saved_get(id: &str) -> Option<Automation> {
+    shared_library().get().and_then(|library| library.get(id))
 }
 
 /// 旧用户只有在启用琴音后才安装内置程序；既有删除记录继续有效。本体自己的内置自动化，加上内置插件在清单
@@ -333,6 +348,11 @@ pub(crate) struct ToolRules {
 impl ToolRules {
     pub(crate) fn of(settings: Settings) -> Self {
         let catalog = crate::foundation::hotkey_bind::catalog(&settings);
+        Self { settings, catalog }
+    }
+
+    /// 已经有设置和工具目录时（热键表一行一行算，`hotkey_bind::automation_state`）。
+    pub(crate) fn from_parts(settings: Settings, catalog: Catalog) -> Self {
         Self { settings, catalog }
     }
 
@@ -585,6 +605,23 @@ fn window_target(
     let (target, window) = foreground()?;
     input_allowed(window.process_name.as_deref())?;
     Ok(Some(target))
+}
+
+/// 升级时由热键生成的玩家写的自动化收进自动化库（ADR 063 第 2 期，[`AutomationLibrary::adopt_upgraded`]）。返回收了几条。
+pub(crate) fn adopt_upgraded(
+    app: &AppHandle,
+    automations: Vec<Automation>,
+) -> Result<library::Adopted, String> {
+    let adopted = library(app)?.adopt_upgraded(automations)?;
+    if !adopted.0.is_empty() {
+        let _ = app.emit("kotone://automations-updated", ());
+    }
+    Ok(adopted)
+}
+
+/// 自动化库里有没有这个 id。
+pub(crate) fn saved_exists(app: &AppHandle, id: &str) -> bool {
+    library(app).is_ok_and(|library| library.get(id).is_some())
 }
 
 /// 运行一个已保存的自动化：校验入参 → 算延迟（声明了 `delay_seconds` 的晚这么多秒开始，和 `due_at_ms` 相加，
@@ -928,7 +965,29 @@ fn store(
         .map(|on| events.notes(on))
         .unwrap_or_default();
     notes.extend(library::trigger_hints(&saved, &events));
+    hotkeys_follow(app);
     Ok((saved, notes))
+}
+
+/// 自动化存了、删了、允许了、确认作废了：运行它的热键按了做得成做不成可能变了（`hotkey_bind::automation_state`，ADR 063
+/// 第 2 期审查后：做不成的不登记、键照常给游戏），重新算一遍谁登记。表里没有运行自动化的热键什么都不做。
+fn hotkeys_follow(app: &AppHandle) {
+    let Some(state) = app.try_state::<crate::SharedState>() else {
+        return;
+    };
+    let settings = state.settings.read().unwrap().clone();
+    let runs_automations = settings.hotkeys.bindings.iter().any(|b| {
+        matches!(
+            b.action(),
+            Some(kotone_core::hotkey_custom::Action::Automation { .. })
+        )
+    });
+    if !runs_automations {
+        return;
+    }
+    if let Some(manager) = app.try_state::<crate::foundation::hotkey::HotkeyManager>() {
+        manager.apply_app_hotkeys(&settings);
+    }
 }
 
 pub fn get(app: &AppHandle, id: &str) -> Result<Value, String> {
@@ -964,6 +1023,7 @@ pub fn delete(app: &AppHandle, id: &str) -> Result<bool, String> {
     if deleted {
         // 「自动化」页订阅总线上的 `automation.deleted` 刷新
         crate::foundation::bus::publish_kotone("automation.deleted", json!({"id": id}));
+        hotkeys_follow(app);
     }
     Ok(deleted)
 }
@@ -981,6 +1041,7 @@ fn confirm_tools(
     }
     let confirmed = library(app)?.confirm(&automation.id, automation.action.source(), map)?;
     let _ = app.emit("kotone://automations-updated", ());
+    hotkeys_follow(app);
     kotone_core::log::log(&format!(
         "automation {}: 玩家允许了 {}",
         confirmed.id,
@@ -1007,6 +1068,7 @@ pub fn forget_confirmations(app: &AppHandle, prefix: &str) {
         Ok(true) => {
             kotone_core::log::log(&format!("automation: 清掉了对 {prefix}* 的确认"));
             let _ = app.emit("kotone://automations-updated", ());
+            hotkeys_follow(app);
         }
         Ok(false) => {}
         Err(error) => {
@@ -1275,8 +1337,8 @@ pub fn automation_save(
 /// 「自动化」页列表上点“允许”（ADR 046 D3）：`source` 是玩家看到的那份程序，和现在存的不一样（这期间被她、外部 Agent
 /// 或另一个窗口改了）就不认。返回确认后的定义（带源码）。
 ///
-/// **确认只有这条路和“允许并保存”（[`automation_save`] 带 `confirm`）能写**：和热键的 `confirm_hotkey` 一样是 Kotone
-/// 窗口的命令，不进工具服务（她和外部 Agent 调不到）；插件的页面在回环代理的另一个源里，没有 Kotone 的命令可调；
+/// **确认只有这条路和“允许并保存”（[`automation_save`] 带 `confirm`）能写**（以前热键也有一条确认命令，ADR 063 删了）：
+/// 是 Kotone 窗口的命令，不进工具服务（她和外部 Agent 调不到）；插件的页面在回环代理的另一个源里，没有 Kotone 的命令可调；
 /// `automation.save` 的草稿带 `confirmed` 直接拒。
 #[tauri::command]
 pub fn automation_confirm(app: AppHandle, id: String, source: String) -> Result<Value, String> {

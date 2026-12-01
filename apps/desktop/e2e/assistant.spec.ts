@@ -152,12 +152,13 @@ test("assistant shares connections and saves voice/delivery settings with an ind
   expect(saved.output.defaultDelivery).toEqual(["voice"]);
   expect(saved.assistant.connectionId).not.toBe("");
 
-  // 别的热键和呼叫键互相做冲突检测（都在「设置 → 热键」；以前拿语音输入的文字处理开关热键试，随 ADR 056 删掉了）
+  // 别的热键和呼叫键互相做冲突检测（都在「设置 → 热键」；以前拿语音输入的文字处理开关热键试，随 ADR 056 删掉了；后来拿“启动 /
+  // 停止本地语音识别”的热键试，随 ADR 063 第 2 期删掉了，换成停下热键）
   await openSettingsTab(page, "hotkeys");
-  const named = page.getByTestId("hotkey-input-kotone.speech-toggle");
+  const named = page.getByTestId("hotkey-input-kotone.stop");
   await named.fill("Ctrl+F9");
   await named.press("Enter");
-  await expect(page.getByText("启动 / 停止本地语音识别热键与呼叫键（Ctrl+F9）冲突，请换一个", { exact: true })).toBeVisible();
+  await expect(page.getByText("停下热键与呼叫键（Ctrl+F9）冲突，请换一个", { exact: true })).toBeVisible();
 });
 
 test("settings modal traps Tab and restores focus after Escape", async ({ page }) => {

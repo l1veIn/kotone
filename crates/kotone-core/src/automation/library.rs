@@ -1453,6 +1453,9 @@ impl AutomationDraft {
     }
 }
 
+/// [`AutomationLibrary::adopt_upgraded`] 的结果：（收了的 id，跳过的 (id, 原因)）。
+pub type Adopted = (Vec<String>, Vec<(String, String)>);
+
 /// 自动化自己的工具（运行、改、停自动化，`saved.<id>` 也是运行自动化）：程序里不能调（ADR 046 D2）。
 pub fn is_automation_tool(name: &str) -> bool {
     name.starts_with("automation.") || name.starts_with("saved.")
@@ -2155,6 +2158,58 @@ impl AutomationLibrary {
         self.persist(&next)?;
         *state = next;
         Ok(true)
+    }
+
+    /// 升级时生成的玩家写的自动化（ADR 063 第 2 期：以前的“调一个工具”“打开一个页面”热键，`crate::upgrade::two_kinds_of_hotkeys`）
+    /// 收进来——**只给升级用**。已经有这个 id 的不动（上一次搬到一半，算收了）。每一条照存的规矩查（名字、说明、程序的长度，
+    /// 工具名要直接写、不能调自动化自己的工具，最多 [`MAX_AUTOMATIONS`] 个）：一条过不了只跳过那一条（交回 id 和原因），
+    /// 其余照收。返回（收了的 id，跳过的 (id, 原因)）。只有存盘失败才是 Err（那就一条都没收）。
+    pub fn adopt_upgraded(&self, automations: Vec<Automation>) -> Result<Adopted, String> {
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.clone();
+        let mut adopted = Vec::new();
+        let mut skipped = Vec::new();
+        let mut added = false;
+        for automation in automations {
+            if next.automations.iter().any(|a| a.id == automation.id) {
+                adopted.push(automation.id);
+                continue;
+            }
+            let problem = if next.automations.len() >= MAX_AUTOMATIONS {
+                Some(format!("最多保存 {MAX_AUTOMATIONS} 个自动化"))
+            } else if automation.name.trim().is_empty()
+                || automation.name.chars().count() > MAX_NAME_CHARS
+            {
+                Some(format!("名字要 1 到 {MAX_NAME_CHARS} 字"))
+            } else if automation.description.chars().count() > MAX_DESCRIPTION_CHARS {
+                Some(format!("说明最多 {MAX_DESCRIPTION_CHARS} 字"))
+            } else {
+                let chars = automation.action.source().trim().chars().count();
+                if chars == 0 || chars > MAX_SOURCE_CHARS {
+                    Some(format!("程序为空或超过 {MAX_SOURCE_CHARS} 字"))
+                } else {
+                    match tools_called(automation.action.source()) {
+                        Err(why) => Some(why),
+                        Ok(tools) => tools
+                            .iter()
+                            .find(|t| is_automation_tool(t))
+                            .map(|tool| format!("程序里不能调自动化自己的工具（{tool}）")),
+                    }
+                }
+            };
+            if let Some(why) = problem {
+                skipped.push((automation.id, why));
+                continue;
+            }
+            adopted.push(automation.id.clone());
+            next.automations.push(automation);
+            added = true;
+        }
+        if added {
+            self.persist(&next)?;
+            *state = next;
+        }
+        Ok((adopted, skipped))
     }
 
     fn persist(&self, stored: &StoredAutomations) -> Result<(), String> {

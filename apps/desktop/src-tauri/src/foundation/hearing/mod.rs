@@ -337,7 +337,8 @@ pub fn not_ready_hint(app: &AppHandle) {
         phase,
         remote,
         error.as_deref(),
-        &settings.runtime_toggle_hotkey,
+        // “启动 / 停止本地语音识别”的热键 ADR 063 第 2 期删了：提示只说托盘和模型页
+        "",
     ) else {
         return;
     };
@@ -345,38 +346,7 @@ pub fn not_ready_hint(app: &AppHandle) {
     crate::bubble::hint(app, &title, &detail);
 }
 
-/// 热键触发的加载 / 卸下切换（「启动 / 停止本地语音识别」那个热键）。
-/// 语义与设置页的按钮一致：没加载 → 加载；加载着 → 卸下；加载着且要重新加载 → 重新加载；过渡态忽略，
-/// 避免热键连按把状态机推到非法相位。
-pub async fn toggle(app: &AppHandle) -> Result<HearingStatus, String> {
-    {
-        let state = app.state::<SharedState>();
-        if asr_is_remote(&state.settings.read().unwrap()) {
-            return Err(ONLINE_HAS_NO_LOAD.into());
-        }
-    }
-    match phase(app) {
-        LocalModelPhase::Unloaded => load(app).await,
-        LocalModelPhase::Loaded => {
-            let reload = {
-                let state = app.state::<SharedState>();
-                let settings = state.settings.read().unwrap();
-                app.state::<HearingManager>()
-                    .hearing
-                    .reload_needed(&settings)
-            };
-            if reload {
-                load(app).await // 与按钮一致：重新加载生效
-            } else {
-                unload(app).await
-            }
-        }
-        LocalModelPhase::Loading => Err("本地识别正在加载，请稍候".into()),
-        LocalModelPhase::Unloading => Err("本地识别正在卸下，请稍候".into()),
-    }
-}
-
-/// 在线识别不许手动卸下（工具 `hearing.unload`、切换热键）：它没有加载这一步。
+/// 在线识别不许手动卸下（工具 `hearing.unload`）：它没有加载这一步。
 pub const ONLINE_HAS_NO_LOAD: &str = "在线识别没有加载 / 卸下：打开 Kotone 就能用";
 
 /// 一条流程记录（发到总线上的 `kotone.process`，流程日志订阅）。

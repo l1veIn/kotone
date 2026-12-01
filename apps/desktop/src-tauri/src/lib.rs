@@ -321,6 +321,8 @@ pub fn run() {
             automation::start_triggers(app.handle());
             // 插件（ADR 038）：各自开后台循环（英雄联盟：客户端开着时盯对局阶段，进加载界面先查这局的战绩）
             plugins::plugins::init(app.handle());
+            // 热键只剩两种（ADR 063 第 2 期）：以前的“调一个工具”“打开一个页面”热键变成自动化，在登记热键以前
+            foundation::hotkey_bind::upgrade_on_start(app.handle());
             // 琴音原来的名字和头像记进她的角色卡（只做一次）。
             companion::roles::migrate(app.handle());
             // 填充话（“我看看”“稍等哈”……）先合成好（ADR 029 §四）。等启动的事忙完再做。
@@ -447,8 +449,6 @@ pub fn run() {
             foundation::hotkey_table_cmd::set_hotkey,
             foundation::hotkey_table_cmd::set_hotkey_options,
             foundation::hotkey_table_cmd::add_hotkey,
-            foundation::hotkey_bind::confirm_hotkey,
-            foundation::hotkey_bind::hotkey_binding_options,
             foundation::hotkey_bind::save_custom_hotkey,
             foundation::hotkey_bind::remove_custom_hotkey,
             start_hotkey_capture,

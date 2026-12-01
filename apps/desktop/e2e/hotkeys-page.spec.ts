@@ -23,7 +23,7 @@ async function addConsoleProfile(page: Page) {
 async function addCustom(page: Page, entry: Record<string, unknown>) {
   await page.evaluate(async (e) => {
     const [{ saveCustomHotkey }, { settingsStore }] = await Promise.all([import("/src/lib/ipc.ts"), import("/src/lib/stores/ui.ts")]);
-    settingsStore.set(await saveCustomHotkey(e as never, false));
+    settingsStore.set(await saveCustomHotkey(e as never));
   }, entry);
 }
 
@@ -66,8 +66,9 @@ test("设置 → 热键 lists every hotkey with its source and edits them in pla
   await addCustom(page, { key: "F8", say: "集合打小龙" });
   await openSettingsTab(page, "hotkeys");
   const list = page.getByTestId("hotkeys-page");
-  // 本体 3 + Esc + 英雄联盟的一键喊话 4（ADR 041 第 3 期）+ 自己加的 1（语音输入的 5 个随 ADR 056 删掉了）
-  await expect(list.locator("[data-testid^='hotkeys-row-']")).toHaveCount(9);
+  // 本体 2 + Esc + 英雄联盟的一键喊话 4（ADR 041 第 3 期）+ 自己加的 1（语音输入的 5 个随 ADR 056 删掉了；
+  // “启动 / 停止本地语音识别”随 ADR 063 第 2 期删掉了）
+  await expect(list.locator("[data-testid^='hotkeys-row-']")).toHaveCount(8);
   const expectRow = async (id: string, name: string, source: string, key: string) => {
     await expect(page.getByTestId(`hotkeys-row-${id}`), id).toContainText(name);
     await expect(page.getByTestId(`hotkeys-source-${id}`), id).toHaveText(source);
@@ -75,7 +76,7 @@ test("设置 → 热键 lists every hotkey with its source and edits them in pla
   };
   await expectRow("kotone.call", "呼叫键", "Kotone", "Ctrl+Backquote");
   await expectRow("kotone.stop", "停下热键", "Kotone", "Ctrl+Shift+F12");
-  await expectRow("kotone.speech-toggle", "启动 / 停止本地语音识别热键", "Kotone", "");
+  await expect(page.getByTestId("hotkeys-row-kotone.speech-toggle")).toHaveCount(0);
   await expect(page.locator("[data-testid^='hotkeys-row-voice-input.']")).toHaveCount(0);
   // 快捷指令搬进了热键表（第 3 期），行 id 是 `custom.<它的 id>`；没起名字时名字就是那句话
   await expectRow("custom.qm-1", "快捷指令「集合打小龙」", "自己加的", "F8");
@@ -99,7 +100,6 @@ test("设置 → 热键 lists every hotkey with its source and edits them in pla
   // 恢复默认：只有 D4 的默认键有（语音输入的说话键随 ADR 056 删掉了，剩呼叫键和停下热键）
   await openSettingsTab(page, "hotkeys");
   await expect(page.getByTestId("hotkeys-reset-kotone.call")).toHaveCount(0);
-  await expect(page.getByTestId("hotkeys-reset-kotone.speech-toggle")).toHaveCount(0);
   const call = page.getByTestId("hotkey-input-kotone.call");
   await call.fill("Alt+F8");
   await call.press("Enter");
@@ -170,21 +170,23 @@ test("conflicts are marked red, including a game's chat key and Esc", async ({ p
   await page.goto("/#/settings?onboarding=never");
   await addConsoleProfile(page);
   // 已经冲突着的旧配置（以前前端不查游戏的键和 Esc；或者别的地方改的）：表里标出来
-  // （以前和呼叫键、控制台触发键撞的是语音输入的重发 / 文字处理开关热键，语音输入随 ADR 056 删掉了，换成两条自己加的快捷指令）
+  // （以前和呼叫键、控制台触发键撞的是语音输入的重发 / 文字处理开关热键，语音输入随 ADR 056 删掉了，换成两条自己加的快捷指令；
+  // 撞 Esc 的以前是“启动 / 停止本地语音识别”的键，ADR 063 第 2 期删了，换成一条运行自动化）
   const bindings = (await mockSettings(page)).hotkeys?.bindings ?? [];
   await patchMock(page, {
-    automationStopHotkey: "Enter", runtimeToggleHotkey: "Ctrl+Escape",
-    hotkeys: { bindings: [...bindings, { key: "Ctrl+Backquote", say: "集合", id: "qm-1" }, { key: "F23", say: "打龙", id: "qm-2" }] },
+    automationStopHotkey: "Enter",
+    hotkeys: { bindings: [...bindings, { key: "Ctrl+Backquote", command: "kotone.call", say: "集合", id: "qm-1" },
+      { key: "F23", command: "kotone.call", say: "打龙", id: "qm-2" }, { key: "Ctrl+Escape", automation: "preview-auto-1", id: "qm-3" }] },
   });
   await openSettingsTab(page, "hotkeys");
   const red = (id: string) => expect(page.getByTestId(`hotkeys-row-${id}`), id).toHaveAttribute("data-conflict", "true");
-  for (const id of ["kotone.stop", "kotone.call", "custom.qm-1", "kotone.speech-toggle", "escape", "custom.qm-2"]) await red(id);
+  for (const id of ["kotone.stop", "kotone.call", "custom.qm-1", "custom.qm-3", "escape", "custom.qm-2"]) await red(id);
   await expect(page.getByTestId("hotkeys-conflict-kotone.stop")).toHaveText(
     "和《League of Legends》的打开聊天框键、《通用（任意前台窗口）》的打开聊天框键、《Dota 2》的打开聊天框键冲突");
   await expect(page.getByTestId("hotkeys-conflict-kotone.call")).toHaveText("和快捷指令「集合」冲突");
   await expect(page.getByTestId("hotkeys-conflict-custom.qm-1")).toHaveText("和呼叫键冲突");
-  await expect(page.getByTestId("hotkeys-conflict-kotone.speech-toggle")).toHaveText("和Esc冲突");
-  await expect(page.getByTestId("hotkeys-conflict-escape")).toHaveText("和启动 / 停止本地语音识别热键冲突");
+  await expect(page.getByTestId("hotkeys-conflict-custom.qm-3")).toHaveText("和Esc冲突");
+  await expect(page.getByTestId("hotkeys-conflict-escape")).toHaveText("和运行自动化「preview-auto-1」冲突");
   await expect(page.getByTestId("hotkeys-conflict-custom.qm-2")).toHaveText("和《Dota 2》的控制台触发键冲突");
   await screenshot(page, { path: testInfo.outputPath("hotkeys-conflicts.png"), fullPage: true, animations: "disabled" });
   // 在表里改掉：标红跟着消失
@@ -222,9 +224,9 @@ test("other pages show the current key and 去改 opens its row in 设置 → �
   await openSettingsTab(page, "system");
   await expect(page.getByTestId("hotkey-link-key-kotone.stop")).toHaveText("Ctrl + Shift + F12");
   await goTo("kotone.stop");
-  // 设置 → 模型 → 语音识别（本地识别时）
+  // 设置 → 模型 → 语音识别：“启动 / 停止本地语音识别”的热键 ADR 063 第 2 期删了（加载 / 卸下在这里和托盘上点）
   await openSettingsTab(page, "models");
-  await goTo("kotone.speech-toggle");
+  await expect(page.getByTestId("hotkey-link-goto-kotone.speech-toggle")).toHaveCount(0);
   // （语音输入页的说话、其他热键随 ADR 056 删掉了）
 });
 
@@ -236,8 +238,8 @@ test("a 0.1.x user has no old reminder-assistant key; call (not set yet) and sto
   await expect(page.getByTestId("hotkeys-row-kotone.call")).toBeVisible();
   await expect(page.getByTestId("hotkeys-row-kotone.stop")).toBeVisible();
   expect((await mockSettings(page)).assistant.hotkey).toBe("");
-  // 说话键随语音输入删掉了（ADR 056）
-  await expect(page.getByTestId("hotkeys-row-kotone.speech-toggle")).toBeVisible();
+  // 说话键随语音输入删掉了（ADR 056）；“启动 / 停止本地语音识别”随 ADR 063 第 2 期删掉了
+  await expect(page.getByTestId("hotkeys-row-kotone.speech-toggle")).toHaveCount(0);
   await expect(page.locator("[data-testid^='hotkeys-row-voice-input.']")).toHaveCount(0);
 });
 

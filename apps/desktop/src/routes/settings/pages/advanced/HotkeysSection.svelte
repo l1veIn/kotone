@@ -7,9 +7,9 @@
    * 控制台触发键不进表，但参与冲突检查。表和冲突都是后端给的（`get_hotkey_table`），这里只显示。
    * 照 VS Code 的“键盘快捷方式”、Obsidian 的“设置 → 快捷键”。
    *
-   * “自己加的”那一组（第 3 期，D5、D9）：顶上“加一个”就地展开表单（`CustomHotkeyForm`：跟她说一句、运行自动化、
-   * 调一个工具、打开一个页面）；每一行能改、能删；调的工具要问、还没确认的标“等你确认”，点“确认”写清会做什么、
-   * 调哪个工具带什么参数，玩家点“允许”才登记（`confirm_hotkey`，只有这里能确认）；运行自动化那行写自动化的名字。
+   * “自己加的”那一组（ADR 063：只剩两种）：顶上“加一个热键”就地展开表单（`CustomHotkeyForm`：叫{名字}（可以带一句话）、
+   * 运行一条自动化（按一下 / 按住））；每一行能改、能删；按不了的（权限里设成禁止 / 每次问……）写原因；运行自动化那行写
+   * 自动化的名字，按住的标“按住”。0.2.0 以前加的、程序里调不了的“调一个工具”只能删。停下热键和 Esc 是固定的系统键，标“固定”。
    * 别的页面（唤醒页的“快捷指令”）点“去加”过来：锚点 `hotkeys-add-<种类>`，打开表单。
    */
   import { onMount, tick } from "svelte";
@@ -22,18 +22,19 @@
   import SelectField from "$lib/components/settings/SelectField.svelte";
   import CustomHotkeyForm from "./CustomHotkeyForm.svelte";
   import {
-    addHotkey, checkHotkey, confirmHotkey, getHotkeyBindingOptions, getHotkeyTable, removeCustomHotkey, setHotkey, setHotkeyOptions,
+    addHotkey, checkHotkey, getHotkeyTable, removeCustomHotkey, setHotkey, setHotkeyOptions,
     VOICE_KEY_MODES,
-    type HotkeyBinding, type HotkeyBindingOptions, type HotkeyTable, type KeyUse, type Settings,
+    type HotkeyBinding, type HotkeyTable, type KeyUse, type Settings,
   } from "../../../../lib/ipc";
   import { listAutomations, subscribeAutomations, type Automation } from "../../../../lib/automation";
   import { hotkeyLabel } from "../../../../lib/hotkeyCombo";
   import { firstConflictName, keyUseDetail, keyUseName, keyUseNames, keyUseSource, voiceModeName, whenName } from "../../../../lib/hotkeyNames";
   import { openLocation } from "../../../../lib/stores/navigation";
+  import { companionName } from "../../../../lib/stores/companion";
   import { errText, settingsStore, toast } from "../../../../lib/stores/ui";
   import { m } from "$lib/paraglide/messages.js";
 
-  type Kind = "say" | "automation" | "tool" | "page";
+  type Kind = "say" | "automation";
 
   let { focus = null }: {
     /** 别的页面点“去改”过来的那一行（`hotkey-<行 id>`）：高亮，搜索框清空；`hotkeys-add-<种类>` 打开“加一个”。 */
@@ -44,12 +45,10 @@
   let loadError = $state("");
   let query = $state("");
   let resetting = $state("");
-  /** 正在加一个（种类）/ 正在改的那一行 / 正在确认的那一行。 */
+  /** 正在加一个（种类）/ 正在改的那一行。 */
   let adding = $state<Kind | null>(null);
   let editing = $state<string | null>(null);
-  let confirming = $state<string | null>(null);
   let busy = $state("");
-  let options = $state<HotkeyBindingOptions | null>(null);
   let automations = $state<Automation[]>([]);
 
   // 设置变了（这里改了键、她改了键、别的窗口改了）就重读
@@ -74,16 +73,11 @@
     return () => { disposed = true; unlisten?.(); };
   });
 
-  /** 能选的工具和页面：打开表单时读（权限、插件开关可能刚改过）。 */
-  async function loadOptions() {
-    try { options = await getHotkeyBindingOptions(); } catch (error) { toast(false, errText(error)); }
-  }
-
   // 从别的页面点“去改”过来：清掉搜索，表读好以后滚到那一行；“去加”过来：打开“加一个”
   $effect(() => { if (focus) query = ""; });
   $effect(() => {
     const target = focus;
-    const add = /^hotkeys-add(?:-(say|automation|tool|page))?$/.exec(target ?? "");
+    const add = /^hotkeys-add(?:-(say|automation))?$/.exec(target ?? "");
     if (add) { void startAdding((add[1] as Kind | undefined) ?? "say"); return; }
     if (!target || !table) return;
     void tick().then(() => document.getElementById(target)?.scrollIntoView({ block: "center" }));
@@ -103,7 +97,7 @@
 
   /** 运行自动化那一行：写自动化的名字（后端只知道 id）。 */
   function automationText(binding: HotkeyBinding | null): { name: string | null; id: string } {
-    const id = String((binding?.args as { id?: string } | undefined)?.id ?? "");
+    const id = String(binding?.automation ?? "");
     return { name: automations.find((a) => a.id === id)?.name ?? null, id };
   }
 
@@ -242,18 +236,14 @@
 
   async function startAdding(kind: Kind) {
     editing = null;
-    confirming = null;
     adding = kind;
-    await loadOptions();
     await tick();
     document.getElementById("hotkeys-custom")?.scrollIntoView({ block: "start" });
   }
 
-  async function startEditing(row: Row) {
+  function startEditing(row: Row) {
     adding = null;
-    confirming = null;
     editing = row.use.id;
-    await loadOptions();
   }
 
   function done(settings: Settings, name: string) {
@@ -274,17 +264,6 @@
     } finally { busy = ""; }
   }
 
-  async function confirm(row: Row) {
-    if (busy) return;
-    busy = row.use.id;
-    try {
-      settingsStore.set(await confirmHotkey(row.use.id));
-      confirming = null;
-      toast(true, m.hotkeys_custom_confirmed({ name: row.name }));
-    } catch (error) {
-      toast(false, errText(error));
-    } finally { busy = ""; }
-  }
 </script>
 
 {#snippet hotkeyRow(row: Row)}
@@ -293,7 +272,7 @@
   {@const isCustom = row.use.source === "custom"}
   <div id={`hotkey-${row.use.id}`} data-testid={`hotkeys-row-${row.use.id}`} data-source={row.use.source}
     data-conflict={conflict ? "true" : "false"} data-focused={focused ? "true" : "false"}
-    data-confirm={row.use.confirm ? "true" : "false"}
+    data-fixed={row.use.fixed ? "true" : "false"}
     class="scroll-mt-16 px-4 py-3 {conflict ? 'bg-destructive/5' : ''} {focused ? 'ring-2 ring-inset ring-primary/50' : ''}">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
       <div class="min-w-0 flex-1">
@@ -303,8 +282,11 @@
           {#if !row.use.enabled && (row.use.source === "plugin" || isCustom)}
             <span class="rounded-md border border-hairline px-1.5 py-px text-[11px] text-muted-foreground">{m.hotkeys_plugin_off()}</span>
           {/if}
-          {#if row.use.confirm}
-            <span class="rounded-md border border-warning/40 px-1.5 py-px text-[11px] text-warning" data-testid={`hotkeys-waiting-${row.use.id}`}>{m.hotkeys_custom_waiting()}</span>
+          {#if row.use.fixed}
+            <span class="rounded-md border border-hairline px-1.5 py-px text-[11px] text-muted-foreground" data-testid={`hotkeys-fixed-${row.use.id}`}>{m.hotkeys_fixed()}</span>
+          {/if}
+          {#if row.use.press === "hold"}
+            <span class="rounded-md border border-hairline px-1.5 py-px text-[11px] text-muted-foreground" data-testid={`hotkeys-press-${row.use.id}`}>{m.hotkeys_custom_press_hold()}</span>
           {/if}
           {#if row.use.blocked}
             <span class="rounded-md border border-hairline px-1.5 py-px text-[11px] text-muted-foreground">{m.hotkeys_custom_blocked()}</span>
@@ -321,12 +303,11 @@
       </div>
       {#if isCustom}
         <div class="flex items-center gap-1">
-          {#if row.use.confirm}
-            <Button size="sm" variant="outline" data-testid={`hotkeys-confirm-${row.use.id}`} disabled={!!busy}
-              onclick={() => (confirming = confirming === row.use.id ? null : row.use.id)}>{m.hotkeys_custom_confirm()}</Button>
+          <!-- 0.2.0 以前加的“调一个工具”不能再加、也不在表单里改，只能删（ADR 063） -->
+          {#if row.use.action !== "tool"}
+            <Button size="sm" variant="ghost" data-testid={`hotkeys-edit-${row.use.id}`} disabled={!!busy}
+              onclick={() => startEditing(row)}><Pencil class="size-3.5" />{m.hotkeys_custom_edit()}</Button>
           {/if}
-          <Button size="sm" variant="ghost" data-testid={`hotkeys-edit-${row.use.id}`} disabled={!!busy}
-            onclick={() => void startEditing(row)}><Pencil class="size-3.5" />{m.hotkeys_custom_edit()}</Button>
           <Button size="sm" variant="ghost" class="text-destructive hover:bg-destructive/10 hover:text-destructive"
             data-testid={`hotkeys-remove-${row.use.id}`} disabled={!!busy}
             onclick={() => void remove(row)}><Trash2 class="size-3.5" />{m.hotkeys_custom_remove()}</Button>
@@ -350,20 +331,9 @@
           onclick={() => void resetToDefault(row)}>{m.hotkeys_reset_default({ key: hotkeyLabel(row.use.defaultKey) })}</button>
       {/if}
     </div>
-    {#if confirming === row.use.id && row.use.confirm}
-      <div class="mt-2 rounded-lg border border-warning/40 bg-warning/8 px-3 py-2 text-xs leading-relaxed text-foreground" data-testid={`hotkeys-confirm-box-${row.use.id}`}>
-        <p class="m-0">{m.hotkeys_custom_will_do({ reason: row.use.confirm })}</p>
-        <p class="m-0 font-mono text-[11px] text-muted-foreground">{m.hotkeys_custom_args_shown({ tool: String(row.binding?.tool ?? ""), args: JSON.stringify(row.binding?.args ?? {}) })}</p>
-        <p class="m-0 text-muted-foreground">{m.hotkeys_custom_no_ask_later()}</p>
-        <div class="mt-2 flex gap-2">
-          <Button size="sm" data-testid={`hotkeys-allow-${row.use.id}`} disabled={!!busy} onclick={() => void confirm(row)}>{m.hotkeys_custom_confirm_allow()}</Button>
-          <Button size="sm" variant="ghost" disabled={!!busy} onclick={() => (confirming = null)}>{m.hotkeys_custom_cancel()}</Button>
-        </div>
-      </div>
-    {/if}
     {#if isCustom && editing === row.use.id}
       <div class="mt-2">
-        <CustomHotkeyForm entry={row.binding} {options} {automations} onDone={done} onCancel={() => (editing = null)} />
+        <CustomHotkeyForm entry={row.binding} {automations} onDone={done} onCancel={() => (editing = null)} />
       </div>
     {:else if row.editable}
       <HotkeyField id={row.use.id} statusId={row.use.statusId} title={row.name} value={row.use.key} compact when={row.use.when}
@@ -414,7 +384,7 @@
       <div class="flex flex-wrap items-center gap-2">
         <div class="min-w-0 flex-1">
           <p class="m-0 text-[13px] font-semibold text-foreground">{m.hotkeys_custom_group()}</p>
-          <p class="mt-0.5 mb-0 text-xs text-muted-foreground">{m.hotkeys_custom_group_desc()}</p>
+          <p class="mt-0.5 mb-0 text-xs text-muted-foreground">{m.hotkeys_custom_group_desc({ name: $companionName })}</p>
         </div>
         {#if !adding}
           <Button size="sm" variant="outline" data-testid="hotkeys-add" onclick={() => void startAdding("say")}>
@@ -425,7 +395,7 @@
       {#if adding}
         {#key adding}
           <div class="mt-3">
-            <CustomHotkeyForm kind={adding} {options} {automations} onDone={done} onCancel={() => (adding = null)} />
+            <CustomHotkeyForm kind={adding} {automations} onDone={done} onCancel={() => (adding = null)} />
           </div>
         {/key}
       {/if}

@@ -1,20 +1,17 @@
-//! 自己加的热键（ADR 040 第 3 期，D5）：热键表 `hotkeys.bindings` 里不绑命令、写着“要做什么”的条目。
+//! 自己加的热键（ADR 040 第 3 期，D5；ADR 063 第 2 期：只剩两种）：热键表 `hotkeys.bindings` 里写着“要做什么”的条目。
 //!
-//! 四种，每条都有自己的 `id`（行 id 是 `custom.<id>`）和可选的 `label`（玩家起的名字）：
-//! - 跟她说一句（快捷指令）：`{"key", "say": "帮我看看队友说了什么", "id", "label"?}`；
-//! - 运行自动化：`{"key", "tool": "automation.run", "args": {"id": "auto-1", "args": {…}}, "id", "label"?, "press"?}`
-//!   ——就是调工具 `automation.run`（一种东西一种登记，原则 15）；`press` 是 `"tap"`（按一下，不写就是它）或 `"hold"`
-//!   （按住：按下时开始跑、松开时给它发“松开”信号，ADR 063，[`crate::hotkey_hold`]）；
-//! - 调一个工具：`{"key", "tool", "args"?, "id", "label"?, "confirmed"?}`；
-//! - 打开一个页面：`{"key", "page": "ui://…", "id", "label"?}`。
+//! 玩家能自己加的只有两种（ADR 063），每条都有自己的 `id`（行 id 是 `custom.<id>`）和可选的 `label`（玩家起的名字）、
+//! `when`（什么时候管用，ADR 054）：
+//! - 叫伙伴带一句话（快捷指令）：`{"key", "command": "kotone.call", "say": "帮我看看队友说了什么", "id", "label"?}`。不带
+//!   `say` 的 `kotone.call` 就是又一个呼叫键（[`crate::hotkey_options`]），不在这里；
+//! - 运行一条自动化：`{"key", "automation": "auto-1", "args"?: {…}, "press"?: "tap" | "hold", "id", "label"?}`。`press`
+//!   不写是按一下；按住是按下时开始跑、松开时给它发“松开”信号（[`crate::hotkey_hold`]）。
 //!
-//! **绑的时候问权限（D9）**：调工具（运行自动化也是）照这个工具在她那张权限表里的规则判一次
-//! （权限表 `kotone_core::permissions::Table::standing`，ADR 059）：允许的不问；要问的，玩家在「设置 → 热键」确认一次，确认时这个工具的
-//! 副作用记进这一条的 `confirmed`（[`Settings::confirm_custom`]），按键时不再问；工具后来多了没确认过的副作用就要重新确认
-//! （照浏览器扩展更新多要权限时先停用）。**`confirmed` 只有那个确认命令能写**：补丁（界面的通用保存、她和外部 Agent 的
-//! `settings.update`、命令行）写进来的，只要这一条做的事（工具、参数）和改之前不一样、或者确认是这次才写上的，就抹掉
-//! （[`Settings::drop_unconfirmed`]，两条补丁的路都调）。第三方插件的配置变了，它的工具的确认清掉（信任也一起作废）。
-//! 现在能不能按由宿主照工具目录和权限算（[`CustomState`]，本体不认识工具）。
+//! **调一个工具**（`{"key", "tool", "args"?, "id"}`）不能再加了：0.2.0 以前加的，升级时能变成自动化的都变了
+//! （[`crate::upgrade::two_kinds_of_hotkeys`]：生成一条玩家写的自动化 `tool("<工具>", <参数>)`，键指向它）；程序里调不了的
+//! （发到游戏聊天、喊话、查询类……）照旧能按（[`Action::Tool`]，和插件登记的预设一样照权限判、要问的按不了），留给 ADR 072。
+//! “打开一个页面”（`page`）升级时都变成了自动化 `tool("ui.open", {page = …})`。热键那一行的 `confirmed`（绑的时候确认一次）
+//! 删掉了：热键只叫伙伴（她自己有权限）或者跑自动化（自动化调的工具在「自动化」页确认）。
 //!
 //! **快捷指令的旧字段 `assistant.companion.quickMessages` 是镜像**（照第 2 期别的热键旧字段，原则 19）：表里前
 //! [`MAX_QUICK_MESSAGES`] 条“说一句 / 运行已保存的自动化”每次保存都写回去（只写过得了旧版本 `CompanionConfig::validate`
@@ -33,13 +30,15 @@ use serde_json::{Map, Value};
 
 use crate::assistant::{QuickMessage, MAX_QUICK_MESSAGES};
 use crate::hotkey::quick_message_slot;
-use crate::hotkey_bindings::{Binding, HotkeysConfig};
+use crate::hotkey_bindings::{Binding, HotkeysConfig, CMD_CALL};
 use crate::hotkey_commands::CommandSpec;
 use crate::hotkey_hold::Press;
 use crate::settings::Settings;
 
 /// 运行已保存的自动化的工具。
 pub const TOOL_AUTOMATION_RUN: &str = "automation.run";
+/// 运行一条自动化的热键写自动化 id 的字段（ADR 063）。
+pub const AUTOMATION_FIELD: &str = "automation";
 /// 自己加的那一行在热键表里的 id 前缀：`custom.<条目 id>`。
 pub const ROW_PREFIX: &str = "custom.";
 /// 自己加的条目最多几条（只防配置文件失控；快捷指令的旧写法照旧最多 8 条）。
@@ -56,20 +55,19 @@ pub const MAX_ARGS_BYTES: usize = 4_096;
 /// 自己加的一条要做的事。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Action<'a> {
-    /// 跟她说一句（快捷指令）。
+    /// 叫伙伴带一句话（快捷指令）。
     Say(&'a str),
-    /// 运行一个已保存的自动化（`automation.run {id, args}`）。
+    /// 运行一个已保存的自动化（照 `automation.run {id, args}`）。
     Automation {
         id: &'a str,
         args: Option<&'a Map<String, Value>>,
     },
-    /// 调一个工具，带固定参数。
+    /// 调一个工具，带固定参数：0.2.0 以前加的、升级时变不成自动化的（程序里调不了），和插件登记的预设
+    /// （[`command_binding`]）。不能再加。
     Tool {
         tool: &'a str,
         args: Option<&'a Value>,
     },
-    /// 打开一个页面。
-    Page(&'a str),
 }
 
 impl Action<'_> {
@@ -79,13 +77,12 @@ impl Action<'_> {
             Action::Say(_) => "say",
             Action::Automation { .. } => "automation",
             Action::Tool { .. } => "tool",
-            Action::Page(_) => "page",
         }
     }
 }
 
 impl<'a> Action<'a> {
-    /// 调的是哪个工具、带什么参数（运行自动化就是 `automation.run {id, args}`）；说一句、打开页面为 None。
+    /// 调的是哪个工具、带什么参数（运行自动化就是 `automation.run {id, args}`）；说一句为 None。
     pub fn tool_call(&self) -> Option<(&'a str, Value)> {
         match self {
             Action::Automation { id, args } => {
@@ -100,41 +97,25 @@ impl<'a> Action<'a> {
                 *tool,
                 args.cloned().unwrap_or_else(|| Value::Object(Map::new())),
             )),
-            Action::Say(_) | Action::Page(_) => None,
+            Action::Say(_) => None,
         }
     }
 }
 
-/// 自己加的调工具、打开页面现在能不能按（宿主照工具目录、插件开关和权限算；本体不认识工具）。
+/// 自己加的运行自动化、调工具现在能不能按（宿主照工具目录、插件开关和权限算；本体不认识工具）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CustomState {
     /// 能按。
     Ready,
     /// 插件关着：不登记、也不占键（和插件的命令一样，打开插件就回来）。
     Off,
-    /// 要玩家在「设置 → 热键」确认一次（D9）：确认之前不登记。里面是这个工具会做什么（权限的原因）。
+    /// 权限里设成了每次问：热键上没法问（ADR 063 删掉了绑的时候确认），不登记。里面是权限的原因。
     NeedsConfirm(String),
+    /// 运行一条自动化：它的程序调的工具要先在「自动化」页允许、还没允许（ADR 063 第 2 期审查后），不登记、键照常给游戏。
+    /// 里面是给玩家的整句话（去「自动化」页允许哪一个）。
+    NeedsAllow(String),
     /// 按不了（找不到、不能绑、权限里设成了禁止、只读模式）：不登记，里面是原因和下一步。
     Blocked(String),
-}
-
-/// `automation.run` 的参数是不是“运行一个已保存的自动化”：只有 `id`（非空的字）和可选的 `args`（对象）。
-fn saved_automation(args: Option<&Value>) -> Option<(&str, Option<&Map<String, Value>>)> {
-    let object = args?.as_object()?;
-    if object.keys().any(|k| k != "id" && k != "args") {
-        return None;
-    }
-    let id = object
-        .get("id")?
-        .as_str()
-        .map(str::trim)
-        .filter(|id| !id.is_empty())?;
-    let inner = match object.get("args") {
-        None => None,
-        Some(Value::Object(map)) => Some(map),
-        Some(_) => return None,
-    };
-    Some((id, inner))
 }
 
 impl Binding {
@@ -170,37 +151,11 @@ impl Binding {
         }
     }
 
-    /// 绑的时候玩家确认过的副作用（D9）；没确认过为 None（确认过、工具没有副作用的是空的）。
-    pub fn confirmed(&self) -> Option<Vec<&str>> {
-        self.0
-            .get("confirmed")?
-            .as_array()?
-            .iter()
-            .map(Value::as_str)
-            .collect()
-    }
-
-    /// 这一条做的事：去掉键、名字、确认以后的样子（命令、工具 + 参数、页面、说的话，还有 id）。
-    fn what(&self) -> Value {
-        match &self.0 {
-            Value::Object(object) => Value::Object(
-                object
-                    .iter()
-                    .filter(|(k, _)| !matches!(k.as_str(), "key" | "label" | "confirmed"))
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect(),
-            ),
-            other => other.clone(),
-        }
-    }
-
-    /// 自己加的条目要做的事；绑命令的、读不懂的（种类不止一个、值的类型不对、不是对象）为 None。
+    /// 自己加的条目要做的事；绑命令的（叫伙伴带一句话除外）、读不懂的（种类不止一个、值的类型不对、不是对象、0.2.0 以前的
+    /// “打开一个页面”）为 None。
     pub fn action(&self) -> Option<Action<'_>> {
         let object = self.0.as_object()?;
-        if object.contains_key("command") {
-            return None;
-        }
-        let kinds = ["say", "tool", "page"]
+        let kinds = ["say", "tool", "page", AUTOMATION_FIELD]
             .iter()
             .filter(|k| object.contains_key(**k))
             .count();
@@ -208,19 +163,29 @@ impl Binding {
             return None;
         }
         if let Some(text) = object.get("say") {
+            // 叫伙伴带一句话：`command` 是呼叫键
+            if object.get("command").and_then(Value::as_str) != Some(CMD_CALL) {
+                return None;
+            }
             return text.as_str().map(Action::Say);
         }
-        if let Some(page) = object.get("page") {
-            return page.as_str().map(Action::Page);
+        if object.contains_key("command") || object.contains_key("page") {
+            return None;
+        }
+        if let Some(id) = object.get(AUTOMATION_FIELD) {
+            let id = id.as_str().map(str::trim).filter(|id| !id.is_empty())?;
+            let args = match object.get("args") {
+                None => None,
+                Some(Value::Object(map)) => Some(map),
+                Some(_) => return None,
+            };
+            return Some(Action::Automation { id, args });
         }
         let tool = object.get("tool")?.as_str()?;
-        let args = object.get("args");
-        if tool == TOOL_AUTOMATION_RUN {
-            if let Some((id, args)) = saved_automation(args) {
-                return Some(Action::Automation { id, args });
-            }
-        }
-        Some(Action::Tool { tool, args })
+        Some(Action::Tool {
+            tool,
+            args: object.get("args"),
+        })
     }
 }
 
@@ -296,8 +261,6 @@ pub fn registration_view(hotkeys: &HotkeysConfig) -> Value {
                 "kind": action.kind(),
                 // 按一下 / 按住（ADR 063）：按住的钩子要报松开
                 "press": binding.press().as_str(),
-                // 确认了 / 确认作废了：从不登记变成登记，或者反过来
-                "confirmed": binding.confirmed(),
                 // 什么时候管用（ADR 054）：门跟着登记
                 "when": binding.when().as_string(),
             })),
@@ -341,7 +304,7 @@ pub fn quick_message_of(binding: &Binding) -> Option<QuickMessage> {
             message.automation_id = id.to_string();
             message.args = args;
         }
-        Action::Tool { .. } | Action::Page(_) => return None,
+        Action::Tool { .. } => return None,
     }
     Some(message)
 }
@@ -351,14 +314,12 @@ pub fn binding_of(message: &QuickMessage) -> Binding {
     let mut object = Map::new();
     object.insert("key".into(), message.hotkey.clone().into());
     if message.runs_automation() {
-        let mut args = Map::new();
-        args.insert("id".into(), message.automation_id.trim().into());
+        object.insert(AUTOMATION_FIELD.into(), message.automation_id.trim().into());
         if !message.args.is_empty() {
-            args.insert("args".into(), Value::Object(message.args.clone()));
+            object.insert("args".into(), Value::Object(message.args.clone()));
         }
-        object.insert("tool".into(), TOOL_AUTOMATION_RUN.into());
-        object.insert("args".into(), Value::Object(args));
     } else {
+        object.insert("command".into(), CMD_CALL.into());
         object.insert("say".into(), message.text.clone().into());
     }
     object.insert("id".into(), message.id.clone().into());
@@ -437,7 +398,9 @@ fn replace_content(binding: &mut Binding, message: &QuickMessage) {
         Some(object) => {
             for field in [
                 "key",
+                "command",
                 "say",
+                AUTOMATION_FIELD,
                 "tool",
                 "args",
                 "page",
@@ -563,63 +526,6 @@ impl Settings {
         }
     }
 
-    /// 补丁写进来的确认不算（D9，见模块说明）：这次以后带 `confirmed` 的条目，改之前要有一条做的事一样、确认也一样的，
-    /// 不然抹掉。界面的通用保存、她和外部 Agent 的 `settings.update`、命令行 `config set` 在对齐以后调；
-    /// 「设置 → 热键」的确认命令在这之后才写确认（[`Settings::confirm_custom`]）。
-    pub fn drop_unconfirmed(&mut self, previous: &Settings) {
-        let before: Vec<(Value, Value)> = previous
-            .hotkeys
-            .bindings
-            .iter()
-            .filter_map(|b| b.0.get("confirmed").map(|c| (b.what(), c.clone())))
-            .collect();
-        for binding in &mut self.hotkeys.bindings {
-            let Some(confirmed) = binding.0.get("confirmed").cloned() else {
-                continue;
-            };
-            let what = binding.what();
-            if before.iter().any(|(w, c)| *w == what && *c == confirmed) {
-                continue;
-            }
-            if let Some(object) = binding.0.as_object_mut() {
-                object.remove("confirmed");
-            }
-        }
-    }
-
-    /// 玩家在「设置 → 热键」确认了这一条（`row` 是 `custom.<id>`）：记下确认时这个工具的副作用（D9）。
-    /// 只给确认命令用（它先查过这个工具现在确实要问）；补丁写进来的确认会被 [`Settings::drop_unconfirmed`] 抹掉。
-    pub fn confirm_custom(&mut self, row: &str, effects: &[String]) -> Result<(), String> {
-        let index =
-            find_row(&self.hotkeys, row).ok_or("这条自己加的热键已经没有了，刷新一下再确认")?;
-        let binding = &mut self.hotkeys.bindings[index];
-        if binding.action().and_then(|a| a.tool_call()).is_none() {
-            return Err("只有调工具、运行自动化的热键要确认".into());
-        }
-        if let Some(object) = binding.0.as_object_mut() {
-            object.insert("confirmed".into(), effects.to_vec().into());
-        }
-        Ok(())
-    }
-
-    /// 这些工具（名字以 `prefix` 开头，例如第三方插件 `everything.`）的热键确认作废（插件的配置变了、删了）。
-    /// 返回有没有改。
-    pub fn forget_confirmations(&mut self, prefix: &str) -> bool {
-        let mut changed = false;
-        for binding in &mut self.hotkeys.bindings {
-            let calls_it = binding
-                .action()
-                .and_then(|a| a.tool_call().map(|(tool, _)| tool.starts_with(prefix)))
-                .unwrap_or(false);
-            if calls_it {
-                if let Some(object) = binding.0.as_object_mut() {
-                    changed |= object.remove("confirmed").is_some();
-                }
-            }
-        }
-        changed
-    }
-
     /// 把表写回快捷指令的旧字段（镜像）。
     pub(crate) fn sync_quick_message_mirror(&mut self) {
         self.assistant.companion.quick_messages = quick_message_mirror(&self.hotkeys);
@@ -635,6 +541,45 @@ impl Settings {
         }
         Ok(())
     }
+}
+
+/// 一次修改（`before` → `after`）新写进来的“调一个工具”“打开一个页面”（ADR 063：热键只剩两种）：说怎么办。以前加的、
+/// 这次没动的（升级时程序里调不了、留着的）不拦——要原来就有同一个 id、做的事一样（只能改键、名字、`when`）：换了参数、
+/// 补丁加了 `confirmed`、换个 id 复制一份都算新写进来的。没有返回 None。
+pub fn retired_kind_error(before: &HotkeysConfig, after: &HotkeysConfig) -> Option<String> {
+    let what = |b: &Binding| {
+        let mut object = b.0.as_object()?.clone();
+        for field in ["key", "label", "when", "id"] {
+            object.remove(field);
+        }
+        Some(Value::Object(object))
+    };
+    for binding in &after.bindings {
+        let Some(object) = binding.0.as_object() else {
+            continue;
+        };
+        if object.contains_key("command") {
+            continue;
+        }
+        if object.contains_key("page") {
+            return Some(format!(
+                "「打开一个页面」的热键在 0.2.0 去掉了（键 {}）：热键只能叫她或者运行一条自动化。先写一条自动化 tool(\"ui.open\", {{page = \"…\"}})，再给它绑键",
+                binding.key()
+            ));
+        }
+        // 原来就有这一条：同一个 id（原来没有 id 的，这次补上了，也算），做的事一样
+        let kept = before
+            .bindings
+            .iter()
+            .any(|b| (b.id().is_none() || b.id() == binding.id()) && what(b) == what(binding));
+        if matches!(binding.action(), Some(Action::Tool { .. })) && !kept {
+            return Some(format!(
+                "「调一个工具」的热键在 0.2.0 去掉了（键 {}）：热键只能叫她或者运行一条自动化。先写一条自动化 tool(\"名字\", 参数)，再给它绑键",
+                binding.key()
+            ));
+        }
+    }
+    None
 }
 
 impl HotkeysConfig {
@@ -699,7 +644,7 @@ impl HotkeysConfig {
                         return Err("运行自动化的入参太大（最多 4 KB）".into());
                     }
                 }
-                Action::Tool { .. } | Action::Page(_) => {}
+                Action::Tool { .. } => {}
             }
         }
         if count > MAX_CUSTOM {

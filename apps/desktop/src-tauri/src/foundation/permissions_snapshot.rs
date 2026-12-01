@@ -661,3 +661,93 @@ fn every_caller_and_tool_decides_as_before_the_table() {
             .join("\n")
     );
 }
+
+/// ADR 063 第 2 期：以前的“调一个工具”热键升级成一条玩家写的自动化 `tool("<工具>", <参数>)`（只有程序里能调的，
+/// `hotkey_bind::program_kind`）——**生成的自动化不能比原来的热键更放行**。审查后：生成的自动化**不继承**热键上的确认（那份确认只对
+/// 玩家按这个键有效），所以谁来运行它都一样：玩家按热键、她的 `saved.<id>`（这里用她调 `automation.run {id}` 那一格）、外部 Agent
+/// 的 `automation.run`——能运行它的，程序里这个工具也照“保存的、没确认过的”判。每个能变成自动化的工具 × 六种权限设置 × 热键上
+/// 确认过 / 没确认 × 三种发起方：原来的热键（没确认时）不是“跑”的，生成的自动化也不是“跑”；热键上确认过的，生成的自动化照样
+/// 要在「自动化」页允许（要问的不会因为升级就不问）。“打开页面”变成的 `ui.open` 在里面。
+#[test]
+fn hotkeys_turned_into_automations_never_run_what_the_hotkey_would_not() {
+    use kotone_core::upgrade::ToolInProgram;
+    let base = settings_with("default", "");
+    let bindable = crate::foundation::hotkey_bind::catalog(&base);
+    let run_entry = bindable
+        .get("automation.run")
+        .expect("automation.run 能绑")
+        .clone();
+    let run_args = json!({"id": "hotkey-t"});
+    let mut checked = 0;
+    let mut loosened = Vec::new();
+    for entry in bindable.entries().iter().filter(|e| e.bindable()) {
+        if matches!(
+            crate::foundation::hotkey_bind::program_kind(&base, &bindable, &entry.name),
+            ToolInProgram::Refused | ToolInProgram::Unknown
+        ) {
+            continue;
+        }
+        for policy in POLICIES {
+            let settings = settings_with(policy, &entry.name);
+            // 谁能把这条自动化跑起来
+            let starters = [
+                (
+                    "玩家按热键",
+                    words::standing(&hotkey_standing(
+                        &table(&settings),
+                        &run_entry,
+                        &run_args,
+                        None,
+                    )),
+                ),
+                (
+                    "她的 saved.<id>",
+                    hers(&settings, &run_entry, &run_args, false),
+                ),
+                (
+                    "外部 Agent",
+                    words::decision(&table(&settings).decide(
+                        &Caller::ExternalAgent {
+                            name: "test".into(),
+                            connection: None,
+                        },
+                        &request(&run_entry, &run_args),
+                    )),
+                ),
+            ];
+            // 生成的自动化没有确认：程序里这个工具照“保存的、没确认过的”判，和谁跑起来的无关
+            let after = program(&settings, entry, false, true);
+            for confirmed_on_hotkey in [false, true] {
+                let before = hotkey(&settings, entry, false);
+                for (starter, may_start) in &starters {
+                    checked += 1;
+                    let starts = may_start == "run" || may_start == "allow";
+                    if starts && before != "run" && after == "run" {
+                        loosened.push(format!(
+                            "{} {policy} 热键上确认过={confirmed_on_hotkey} {starter}: {before} → {after}"
+                            , entry.name
+                        ));
+                    }
+                    // 热键上确认过、原来要问的：升级以后照样要问（不继承）
+                    if confirmed_on_hotkey
+                        && starts
+                        && before.starts_with("confirm")
+                        && !after.starts_with("confirm")
+                    {
+                        loosened.push(format!(
+                            "{} {policy} {starter}: 继承了确认？{after}",
+                            entry.name
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 300, "能变成自动化的工具不该没几个：{checked}");
+    assert!(loosened.is_empty(), "比原来的热键放行了：{loosened:#?}");
+    assert_eq!(
+        crate::foundation::hotkey_bind::program_kind(&base, &bindable, "ui.open"),
+        ToolInProgram::Runs,
+        "打开页面变成的 ui.open 程序里能调、不用问"
+    );
+}

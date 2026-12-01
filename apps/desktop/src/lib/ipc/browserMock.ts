@@ -35,7 +35,6 @@ import type {
   HotkeyCheck,
   HotkeyTable,
   HotkeyBinding,
-  HotkeyBindingOptions,
   InputEnvironmentCheck,
   ResourceUsage,
   DiagnosticExportResult,
@@ -44,7 +43,7 @@ import type {
 import { defaultPostProcessing, modelsDirPathError } from "./contracts";
 import type { BrowserAction, BrowserBounds, BrowserExtension, BrowserState, BrowserTab } from "../browser";
 import {
-  addHotkey as addHotkeyInMock, bindingOptions, checkHotkey as checkHotkeyInMock, confirmCustom, customStatus, extraStatus, hotkeyTable, presetStatus,
+  addHotkey as addHotkeyInMock, checkHotkey as checkHotkeyInMock, customStatus, extraStatus, hotkeyTable, presetStatus,
   removeCustom, saveCustom, setHotkey as setHotkeyInMock, setHotkeyOptions as setHotkeyOptionsInMock, type HotkeySources,
 } from "./hotkeysMock";
 
@@ -80,7 +79,6 @@ const mock: MockStore = {
     adminPromptDismissed: false,
     autoAdminPromptDismissed: false,
     adminPromptRevision: 0,
-    runtimeToggleHotkey: "",
     automationStopHotkey: "Ctrl+Shift+F12",
     vadSilenceMs: 700,
     vad: { threshold: 0.5, minSpeechMs: 50, minSilenceMs: 50 },
@@ -926,11 +924,6 @@ export async function getHotkeyStatus(): Promise<HotkeyStatus> {
       named: [
         { id: "assistant", key: mock.settings.assistant.hotkey || null, error: null },
         {
-          id: "runtime-toggle",
-          key: mock.settings.runtimeToggleHotkey || null,
-          error: null,
-        },
-        {
           id: "automation-stop",
           key: mock.settings.automationStopHotkey || null,
           error: null,
@@ -1032,22 +1025,13 @@ export async function addHotkey(command: string, key: string, options: { mode?: 
   return clone(mock.settings);
 }
 
-export async function getHotkeyBindingOptions(): Promise<HotkeyBindingOptions> {
-  return clone(bindingOptions(mock.settings));
-}
-
-export async function saveCustomHotkey(entry: HotkeyBinding, confirm: boolean): Promise<Settings> {
-  saveCustom(hotkeySources(), clone(entry), confirm);
+export async function saveCustomHotkey(entry: HotkeyBinding): Promise<Settings> {
+  saveCustom(hotkeySources(), clone(entry));
   return clone(mock.settings);
 }
 
 export async function removeCustomHotkey(id: string): Promise<Settings> {
   removeCustom(hotkeySources(), id);
-  return clone(mock.settings);
-}
-
-export async function confirmHotkey(id: string): Promise<Settings> {
-  confirmCustom(hotkeySources(), id);
   return clone(mock.settings);
 }
 

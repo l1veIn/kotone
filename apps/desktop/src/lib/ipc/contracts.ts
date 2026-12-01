@@ -131,8 +131,6 @@ export interface Settings {
   autoAdminPromptDismissed: boolean;
   /** 管理员身份的说明用第几版说法问过（0 = 没问过）；比 ElevationStatus.adminPromptRevision 小就弹说明 */
   adminPromptRevision: number;
-  /** 启动 / 停止 Kotone 热键（默认空 = 关闭；应用级热键，runtime 停止时也生效） */
-  runtimeToggleHotkey: string;
   /** 停止全部自动化（应用级热键；默认 Ctrl+Shift+F12，空 = 关闭） */
   automationStopHotkey: string;
   /** VAD 静音判停阈值 ms（one-shot 生效，200-5000） */
@@ -183,16 +181,19 @@ export interface Settings {
   hotkeys?: HotkeysConfig;
 }
 
-/** 表里的一条：`key` 加上 `command`（`<来源>.<命令 id>`）/ `tool` + `args` / `page` 三选一；读不懂的字段原样保留。 */
-/** `hotkeys.bindings` 的一条：键 + 命令，或者自己加的（ADR 040 第 3 期，带 id、可选的名字）：跟她说一句（`say`，快捷指令）、
- * 运行自动化（`tool: "automation.run"`, `args: {id, args}`）、调工具（`tool` + `args`）、打开页面（`page`）。 */
+/** `hotkeys.bindings` 的一条：键 + 命令（`<来源>.<命令 id>`），或者自己加的（带 id、可选的名字）——ADR 063 只剩两种：叫她带
+ * 一句话（`command: "kotone.call"` + `say`，快捷指令）、运行一条自动化（`automation` + 可选的 `args`、`press`：tap 按一下 /
+ * hold 按住）。0.2.0 以前加的、程序里调不了的“调一个工具”（`tool` + `args`）照旧能按、不能再加。读不懂的字段原样保留。 */
 export interface HotkeyBinding {
   key: string;
   command?: string;
   say?: string;
+  /** 运行一条自动化：自动化的 id（ADR 063） */
+  automation?: string;
+  /** 按一下（tap，不写就是它）/ 按住（hold：按下时开始跑，松开时程序里的 wait_release() 返回） */
+  press?: "tap" | "hold";
   tool?: string;
   args?: Record<string, unknown>;
-  page?: string;
   id?: string;
   label?: string;
   /** 呼叫键、说话这一条的方式（ADR 054）；不写 = 跟着全局 */
@@ -859,8 +860,12 @@ export interface KeyUse {
   id: string;
   /** 绑的命令（`kotone.call`、`kotone.stop`）；自己加的、Esc、游戏的键没有 */
   command?: string;
-  /** 自己加的要做什么：跟她说一句（快捷指令）、运行自动化、调工具、打开页面 */
-  action?: "say" | "automation" | "tool" | "page";
+  /** 自己加的要做什么：叫她带一句话（快捷指令）、运行一条自动化；以前加的调工具（不能再加） */
+  action?: "say" | "automation" | "tool";
+  /** 运行自动化的那一行：按一下（tap）/ 按住（hold） */
+  press?: "tap" | "hold";
+  /** 固定的系统键（ADR 063：停止热键、Esc）：不能删，表里标“固定” */
+  fixed?: boolean;
   /** 设置里写的键；空 = 没设 */
   key: string;
   /** 规范写法（和录键得到的一样，Ctrl+Alt+Shift+主键）；没设 / 认不出为空 */
@@ -886,9 +891,7 @@ export interface KeyUse {
   statusId?: string;
   /** 和谁冲突（别的项的 id，可能是 gameKeys 里的） */
   conflicts?: string[];
-  /** 自己加的调工具要先在这一页确认一次（ADR 040 D9）：这个工具会做什么；确认之前不登记 */
-  confirm?: string;
-  /** 自己加的调工具、打开页面按不了的原因（找不到、权限里设成了禁止……）；不登记 */
+  /** 自己加的按不了的原因（找不到、权限里设成了禁止或每次问……）；不登记 */
   blocked?: string;
   /** 自己加的最近一次按下的结果（这次启动以后） */
   lastRun?: { atMs: number; ok: boolean; message: string };
@@ -905,28 +908,6 @@ export interface KeyUse {
 /** 说话键 / 呼叫键的方式（ADR 054）：自动 / 按住说话 / 说一句就走 / 录音笔 / 一直听。 */
 export type VoiceKeyMode = "auto" | "hold" | "one-shot" | "dictation" | "continuous";
 export const VOICE_KEY_MODES: VoiceKeyMode[] = ["auto", "hold", "one-shot", "dictation", "continuous"];
-
-/** hotkey_binding_options 的一个工具：「设置 → 热键」“加一个 → 调一个工具”能选的（ADR 040 第 3 期）。 */
-export interface BindableTool {
-  name: string;
-  /** 说明的第一句 */
-  title: string;
-  description: string;
-  plugin: string | null;
-  pluginName: string | null;
-  thirdParty: boolean;
-  sideEffects: string[];
-  /** run = 直接能按；confirm = 绑的时候要确认一次（reason 是会做什么）；refused = 不能绑（reason 是原因） */
-  decision: "run" | "confirm" | "refused";
-  reason: string;
-  /** 参数的 JSON Schema（顶层 object） */
-  parameters: Record<string, unknown>;
-}
-
-/** hotkey_binding_options 的一个页面：设置的一页（section）或插件的页面（title、plugin）。 */
-export interface BindablePage { uri: string; section?: string; title?: string; plugin?: string; pluginName?: string }
-
-export interface HotkeyBindingOptions { tools: BindableTool[]; pages: BindablePage[] }
 
 /** get_hotkey_table：「设置 → 热键」那一页 */
 export interface HotkeyTable {

@@ -121,9 +121,9 @@ pub struct KeyUse {
     /// 要语音识别（“听”没就绪时只看不吞、按了提示，ADR 056）；登记用，不给界面。
     #[serde(skip)]
     pub listens: bool,
-    /// 自己加的调工具要玩家在「设置 → 热键」确认一次（D9）：这个工具会做什么。确认之前不登记。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub confirm: Option<String>,
+    /// 固定的系统键（ADR 063：停止热键、Esc）：不算玩家能加的两种，不能删（停止热键能改键）。界面上标“固定”。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fixed: bool,
     /// 自己加的调工具、打开页面按不了的原因和下一步（找不到、权限里设成了禁止……）。不登记。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
@@ -250,7 +250,7 @@ fn row(id: &str, key: &str, label: &str, source: KeySource) -> KeyUse {
         status_id: String::new(),
         hold: false,
         listens: false,
-        confirm: None,
+        fixed: false,
         blocked: None,
         last_run: None,
         when: KeyWhen::Always,
@@ -302,6 +302,8 @@ fn command_row(
             String::new()
         },
         status_id: nth_id(legacy.map_or(name, |l| l.id), nth),
+        // 停止热键是固定的系统键（ADR 063）：能改键、不能删，不在“加一个热键”里
+        fixed: name == crate::hotkey_bindings::CMD_STOP && nth <= 1,
         when: binding.map(Binding::when).unwrap_or_default(),
         mode: mode.map(VoiceKeyMode::as_str),
         own_mode: is_voice_command(name) && binding.and_then(Binding::mode).is_some(),
@@ -344,6 +346,7 @@ pub fn bindings(src: &Sources<'_>) -> Vec<KeyUse> {
     }
     out.push(KeyUse {
         detail: "取消这次录音；她操作游戏时让她停下".into(),
+        fixed: true,
         ..row(KEY_ESCAPE, "Escape", "Esc", KeySource::Fixed)
     });
     for plugin in src.plugins {
@@ -401,8 +404,9 @@ fn short(text: &str) -> String {
     out
 }
 
-/// 自己加的那一行（快捷指令、运行自动化、调工具、打开页面）：名字是玩家起的，没起就用要做的事；在「设置 → 热键」改，
-/// 存在热键表里。`state` 是现在能不能按（插件关着的不登记也不占键；要确认、按不了的不登记，写原因）。
+/// 自己加的那一行（叫她带一句话、运行一条自动化；0.2.0 以前加的、程序里调不了的“调一个工具”）：名字是玩家起的，没起就用
+/// 要做的事；在「设置 → 热键」改，存在热键表里。`state` 是现在能不能按（插件关着的不登记也不占键；按不了的不登记，写原因；
+/// 权限里设成每次问的热键上没法问，也算按不了，ADR 063 删掉了绑的时候确认）。
 fn custom_row(index: usize, binding: &Binding, action: Action<'_>, state: CustomState) -> KeyUse {
     let id = row_id(index, binding);
     let (name, detail) = match action {
@@ -414,7 +418,6 @@ fn custom_row(index: usize, binding: &Binding, action: Action<'_>, state: Custom
             (format!("运行自动化「{id}」"), format!("运行自动化 {id}"))
         }
         Action::Tool { tool, .. } => (format!("调用 {tool}"), tool.to_string()),
-        Action::Page(page) => (format!("打开 {page}"), page.to_string()),
     };
     let label = match binding.label().trim() {
         "" => name,
@@ -432,12 +435,12 @@ fn custom_row(index: usize, binding: &Binding, action: Action<'_>, state: Custom
         press: matches!(action, Action::Automation { .. }).then(|| binding.press().as_str()),
         status_id: id.clone(),
         enabled: state != CustomState::Off,
-        confirm: match &state {
-            CustomState::NeedsConfirm(reason) => Some(reason.clone()),
-            _ => None,
-        },
         blocked: match state {
             CustomState::Blocked(reason) => Some(reason),
+            CustomState::NeedsConfirm(reason) => Some(format!(
+                "{reason}：热键上没法每次问，去「设置 → 权限」里改成允许"
+            )),
+            CustomState::NeedsAllow(reason) => Some(reason),
             _ => None,
         },
         when: binding.when(),
@@ -463,7 +466,9 @@ fn tool_command(
                 "{reason}：热键上没法每次问，去「设置 → 权限」里改成允许"
             ))
         }
-        CustomState::Blocked(reason) => row.blocked = Some(reason),
+        CustomState::Blocked(reason) | CustomState::NeedsAllow(reason) => {
+            row.blocked = Some(reason)
+        }
     }
 }
 
@@ -564,7 +569,7 @@ pub fn game_keys(profiles: &[GameProfile], active_profile_id: Option<&str>) -> V
                 status_id: String::new(),
                 hold: false,
                 listens: false,
-                confirm: None,
+                fixed: false,
                 blocked: None,
                 last_run: None,
                 // 游戏配置里的键只在那个游戏里按（ADR 054：只在别的游戏里管用的热键不和它冲突）
@@ -690,9 +695,6 @@ pub fn registration_plan(src: &Sources<'_>) -> Vec<Planned> {
             Some("这个版本找不到这个命令（插件没装或被删了，或者是更新的版本加的）".to_string())
         } else if let Some(reason) = &row.blocked {
             Some(reason.clone())
-        } else if let Some(reason) = &row.confirm {
-            // 绑的时候问权限（D9）：玩家确认之前不登记，键照常给游戏
-            Some(format!("要先在「{HOTKEYS_PAGE}」确认一次：{reason}"))
         } else if escape.as_ref().is_some_and(|esc| esc.collides(&row.key)) {
             Some(ESC_REASON.to_string())
         } else {

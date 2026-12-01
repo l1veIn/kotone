@@ -2,8 +2,7 @@
 // 真正的冲突检查只在后端一处（ADR 040 D6）；这里只是预览用的假后端，界面不自己判断冲突。
 // 预览的设置是“老用户”的样子：热键的旧字段（`hotkey.key`……）当作存放处，改键时旧字段和 `hotkeys.bindings` 一起改。
 import type {
-  BindablePage, BindableTool, GameKeyKind, GameProfile, HotkeyBinding, HotkeyBindingOptions, HotkeyCheck, HotkeyTable, KeySource,
-  KeyUse, NamedHotkeyStatus, Settings,
+  GameKeyKind, GameProfile, HotkeyBinding, HotkeyCheck, HotkeyTable, KeySource, KeyUse, NamedHotkeyStatus, Settings,
 } from "./contracts";
 
 const MAIN_KEYS: Record<string, string> = {
@@ -87,8 +86,9 @@ function globalMode(settings: Settings, command: string): Mode | null {
   return parseMode(mode) ?? "one-shot";
 }
 
+/** 这个命令的键（同后端 `Binding::command_name`：叫她带一句话的 `kotone.call` + `say` 不是又一个呼叫键，ADR 063）。 */
 function commandBindings(settings: Settings, command: string): HotkeyBinding[] {
-  return (settings.hotkeys?.bindings ?? []).filter((b) => b.command === command);
+  return (settings.hotkeys?.bindings ?? []).filter((b) => b.command === command && !("say" in b));
 }
 
 /** 同后端 `split_nth`：`kotone.call~2` → [`kotone.call`, 2]。 */
@@ -117,13 +117,12 @@ export interface HotkeySources {
   lol?: { id: string; name: string; enabled: boolean; client: boolean };
 }
 
-type MirrorKey = "automationStopHotkey" | "runtimeToggleHotkey";
+type MirrorKey = "automationStopHotkey";
 
 /** 命令 ↔ 第 1 期的 id ↔ 旧字段（同后端 `hotkey_bindings::LEGACY`）。 */
 const COMMANDS: { command: string; statusId: string; field: MirrorKey | "call"; defaultKey?: string }[] = [
   { command: "kotone.call", statusId: "assistant", field: "call", defaultKey: "Ctrl+Backquote" },
   { command: "kotone.stop", statusId: "automation-stop", field: "automationStopHotkey", defaultKey: "Ctrl+Shift+F12" },
-  { command: "kotone.speech-toggle", statusId: "runtime-toggle", field: "runtimeToggleHotkey" },
 ];
 
 function commandOf(id: string) {
@@ -142,7 +141,7 @@ function setMirror(settings: Settings, field: (typeof COMMANDS)[number]["field"]
 
 // i18n-ignore-start：后端给 Agent 的中文名和设置位置（同 hotkey_table.rs / hotkey_commands.rs / plugin.toml）；界面用 messages 里的名字
 const NAMES: Record<string, string> = {
-  "kotone.call": "呼叫键", "kotone.stop": "停下热键", "kotone.speech-toggle": "启动 / 停止本地语音识别热键",
+  "kotone.call": "呼叫键", "kotone.stop": "停下热键",
 };
 const PAGE = "设置 → 热键";
 
@@ -152,6 +151,8 @@ function commandRow(settings: Settings, c: (typeof COMMANDS)[number], plugin?: {
   return entry(c.command, mirror(settings, c.field), plugin ? "plugin" : "core", NAMES[c.command], PAGE, field, {
     command: c.command, statusId: c.statusId, ...(c.defaultKey ? { defaultKey: c.defaultKey } : {}), ...(plugin ?? {}),
     ...voiceExtra(settings, c.command, binding),
+    // 停止热键是固定的系统键（ADR 063）：能改键、不能删
+    ...(c.command === "kotone.stop" ? { fixed: true } : {}),
   });
 }
 
@@ -199,90 +200,49 @@ function bindings({ settings, lol }: HotkeySources): KeyUse[] {
   for (const c of COMMANDS.filter((c) => c.command.startsWith("kotone."))) {
     out.push(commandRow(settings, c), ...extraRows(settings, c));
   }
-  out.push(entry("escape", "Escape", "fixed", "Esc", "", "", { detail: "取消这次录音；她操作游戏时让她停下" }));
+  out.push(entry("escape", "Escape", "fixed", "Esc", "", "", { detail: "取消这次录音；她操作游戏时让她停下", fixed: true }));
   if (lol) for (const p of LOL_PRESETS) out.push(presetRow(settings, p, lol));
   // 自己加的（第 3 期，后端 `hotkey_custom`）：在热键表里，每条一行，行 id 是 `custom.<id>`
   for (const b of customEntries(settings)) out.push(customRow(settings, b));
   return out;
 }
 
-// ---------- 自己加的（ADR 040 第 3 期：说一句、运行自动化、调工具、打开页面；绑的时候问权限） ----------
+// ---------- 自己加的（ADR 063：只剩两种——叫她带一句话、运行一条自动化；以前加的调工具照旧能按、不能再加） ----------
 
-type CustomKind = "say" | "automation" | "tool" | "page";
+type CustomKind = "say" | "automation" | "tool";
 
-/** 同后端 `Binding::action`：种类只能有一个，带 command 的不算；`automation.run` 只带 id / args 的是运行自动化。 */
+/** 同后端 `Binding::action`：种类只能有一个；叫她带一句话是 `kotone.call` + `say`；运行自动化写 `automation`；“打开一个页面”
+ * 不认（升级时变成了自动化）。 */
 export function customKind(b: HotkeyBinding): CustomKind | null {
-  if (!b || typeof b !== "object" || "command" in b) return null;
-  const kinds = (["say", "tool", "page"] as const).filter((k) => k in b);
+  if (!b || typeof b !== "object") return null;
+  const kinds = (["say", "tool", "page", "automation"] as const).filter((k) => k in b);
   if (kinds.length !== 1) return null;
-  if (kinds[0] !== "tool") return kinds[0];
-  const args = b.args as Record<string, unknown> | undefined;
-  const saved = b.tool === "automation.run" && !!args && typeof args.id === "string" && !!args.id.trim()
-    && Object.keys(args).every((k) => k === "id" || k === "args");
-  return saved ? "automation" : "tool";
+  if (kinds[0] === "say") return b.command === "kotone.call" && typeof b.say === "string" ? "say" : null;
+  if ("command" in b || kinds[0] === "page") return null;
+  if (kinds[0] === "automation") return typeof b.automation === "string" && b.automation.trim() ? "automation" : null;
+  return typeof b.tool === "string" ? "tool" : null;
 }
 
 function customEntries(settings: Settings): HotkeyBinding[] {
   return (settings.hotkeys?.bindings ?? []).filter((b) => customKind(b) !== null);
 }
 
-function toolCall(b: HotkeyBinding): [string, Record<string, unknown>] | null {
-  const kind = customKind(b);
-  return kind === "tool" || kind === "automation" ? [String(b.tool), (b.args as Record<string, unknown>) ?? {}] : null;
-}
+/** 以前加的调工具（预览里只认这几个）：允许的能按；要问的热键上没法问（ADR 063 删了绑的时候确认）。 */
+const LEGACY_TOOLS: Record<string, "run" | "ask"> = { "game_chat.send": "run", "music": "run", "settings.update": "ask" };
 
-export const MOCK_TOOLS: BindableTool[] = [
-  { name: "game_chat.send", title: "把一段话发到当前游戏的聊天", description: "把一段话发到当前游戏的聊天（默认队伍频道）。",
-    plugin: null, pluginName: null, thirdParty: false, sideEffects: ["input"], decision: "run", reason: "",
-    parameters: { type: "object", required: ["text"], properties: {
-      text: { type: "string", description: "要发的话" }, channel: { type: "string", enum: ["team", "all"], description: "频道" } } } },
-  { name: "settings.update", title: "改设置", description: "改设置。", plugin: null, pluginName: null, thirdParty: false,
-    sideEffects: ["writes-settings"], decision: "confirm", reason: "会修改设置",
-    parameters: { type: "object", required: ["patch"], properties: { patch: { type: "object", description: "要改的设置" } } } },
-  { name: "history.clear", title: "清空识别记录", description: "清空识别记录。", plugin: null, pluginName: null, thirdParty: false,
-    sideEffects: ["deletes-history"], decision: "confirm", reason: "会删除数据", parameters: { type: "object", properties: {} } },
-  { name: "music", title: "放歌、暂停、下一首", description: "放歌、暂停、下一首。", plugin: "music", pluginName: "网易云音乐", thirdParty: false,
-    sideEffects: ["plays-media"], decision: "run", reason: "",
-    parameters: { type: "object", properties: { action: { type: "string", enum: ["play", "pause", "next"] } } } },
-  { name: "everything.echo", title: "Echoes back the input", description: "（第三方插件 everything 的工具，结果只当数据）Echoes back the input",
-    plugin: "everything", pluginName: "everything", thirdParty: true, sideEffects: ["third-party-action"], decision: "confirm",
-    reason: "第三方插件的操作", parameters: { type: "object", required: ["message"], properties: { message: { type: "string" } } } },
-];
-const MOCK_PAGES: BindablePage[] = [
-  ...["call", "reply", "permissions", "usage", "models", "connections", "sound", "tuning", "appearance", "system", "browser"]
-    .map((section) => ({ uri: `ui://kotone/settings/${section}`, section })),
-  { uri: "ui://kotone/interpreter/home", title: "同传", plugin: "interpreter", pluginName: "同传" },
-  { uri: "ui://kotone/game-voice/home", title: "游戏语音", plugin: "game-voice", pluginName: "游戏语音" },
-];
+type CustomState = { state: "ready" } | { state: "blocked"; reason: string };
 
-/** 同后端权限表的 `Table::standing`（ADR 059）：玩家把这个工具设成禁止的不能绑；默认允许的直接能按；要问的绑的时候确认一次。 */
-function decisionOf(settings: Settings, tool: BindableTool): Pick<BindableTool, "decision" | "reason"> {
-  const rule = settings.agent?.permissions?.rules?.[tool.name];
-  if (rule === "deny") return { decision: "refused", reason: "用户设置为禁止" };
-  if (rule === "allow") return { decision: "run", reason: "" };
-  if (rule === "ask" && tool.decision === "run") return { decision: "confirm", reason: "用户设置为每次询问" };
-  return { decision: tool.decision, reason: tool.reason };
-}
-
-type CustomState = { state: "ready" } | { state: "confirm" | "blocked"; reason: string };
-
-/** 同后端 `hotkey_bind::state`。 */
+/** 同后端 `hotkey_bind::state`：叫她带一句话总能按；运行自动化照 automation.run 的规则；以前加的调工具照那个工具的。 */
 function customState(settings: Settings, b: HotkeyBinding): CustomState {
   const kind = customKind(b);
   if (kind === "say") return { state: "ready" };
-  if (kind === "page") {
-    return MOCK_PAGES.some((p) => p.uri === b.page) ? { state: "ready" } : { state: "blocked", reason: `没有这个页面：${b.page}` };
-  }
-  const call = toolCall(b);
-  if (!call) return { state: "blocked", reason: "读不懂这一条：去「设置 → 热键」删掉重加" };
-  if (call[0] === "automation.run") return { state: "ready" };
-  const tool = MOCK_TOOLS.find((t) => t.name === call[0]);
-  if (!tool) return { state: "blocked", reason: `找不到工具 ${call[0]}（插件没装或被删了）：去「设置 → 热键」换一个或删掉` };
-  const { decision, reason } = decisionOf(settings, tool);
-  if (decision === "refused") return { state: "blocked", reason: `${reason}：去「设置 → 权限」里改（${tool.name}）` };
-  const confirmed = Array.isArray(b.confirmed) ? (b.confirmed as string[]) : null;
-  if (decision === "confirm" && !(confirmed && tool.sideEffects.every((e) => confirmed.includes(e)))) {
-    return { state: "confirm", reason: `${reason}（${tool.name}）` };
+  const tool = kind === "automation" ? "automation.run" : String(b.tool);
+  const known = kind === "automation" ? "run" : LEGACY_TOOLS[tool];
+  if (!known) return { state: "blocked", reason: `找不到工具 ${tool}（插件没装或被删了）：去「设置 → 热键」换一个或删掉` };
+  const rule = settings.agent?.permissions?.rules?.[tool];
+  if (rule === "deny") return { state: "blocked", reason: `用户设置为禁止：去「设置 → 权限」里改（${tool}）` };
+  if (rule === "ask" || (rule !== "allow" && known === "ask")) {
+    return { state: "blocked", reason: `用户设置为每次询问（${tool}）：热键上没法每次问，去「设置 → 权限」里改成允许` };
   }
   return { state: "ready" };
 }
@@ -293,23 +253,24 @@ function customRow(settings: Settings, b: HotkeyBinding): KeyUse {
   const id = `custom.${b.id}`;
   const text = String(b.say ?? "").trim();
   const short = [...text].length > 16 ? `${[...text].slice(0, 16).join("")}…` : text;
-  const automation = kind === "automation" ? String((b.args as { id: string }).id) : "";
-  const name = { say: `快捷指令「${short}」`, automation: `运行自动化「${automation}」`, tool: `调用 ${b.tool}`, page: `打开 ${b.page}` }[kind];
-  const detail = { say: text, automation: `运行自动化 ${automation}`, tool: String(b.tool), page: String(b.page) }[kind];
+  const automation = kind === "automation" ? String(b.automation).trim() : "";
+  const name = { say: `快捷指令「${short}」`, automation: `运行自动化「${automation}」`, tool: `调用 ${b.tool}` }[kind];
+  const detail = { say: text, automation: `运行自动化 ${automation}`, tool: String(b.tool) }[kind];
   const st = customState(settings, b);
   return entry(id, b.key ?? "", "custom", String(b.label ?? "").trim() || name, PAGE, "hotkeys.bindings", {
-    detail, statusId: id, action: kind,
-    ...(st.state === "confirm" ? { confirm: st.reason } : {}), ...(st.state === "blocked" ? { blocked: st.reason } : {}),
+    detail, statusId: id, action: kind, when: normWhen(b.when),
+    ...(kind === "automation" ? { press: b.press === "hold" ? "hold" : "tap" } : {}),
+    ...(st.state === "blocked" ? { blocked: st.reason } : {}),
   });
 }
 
-/** 登记状态里自己加的那几条（同后端：能按的登记在键上；要确认、按不了的不登记，写原因）。 */
+/** 登记状态里自己加的那几条（同后端：能按的登记在键上；按不了的不登记，写原因）。 */
 export function customStatus(settings: Settings): NamedHotkeyStatus[] {
   return customEntries(settings)
     .filter((b) => String(b.key ?? "").trim())
     .map((b) => {
       const st = customState(settings, b);
-      const error = st.state === "confirm" ? `要先在「设置 → 热键」确认一次：${st.reason}` : st.state === "blocked" ? st.reason : null;
+      const error = st.state === "blocked" ? st.reason : null;
       return { id: `custom.${b.id}`, key: error ? null : String(b.key), error };
     });
 }
@@ -330,11 +291,6 @@ export function extraStatus(src: HotkeySources, running: boolean): NamedHotkeySt
     .map((row) => ({ id: row.statusId!, key: running ? row.key : null, error: null }));
 }
 
-/** 同后端 `hotkey_binding_options`。 */
-export function bindingOptions(settings: Settings): HotkeyBindingOptions {
-  return { tools: MOCK_TOOLS.map((t) => ({ ...t, ...decisionOf(settings, t) })), pages: MOCK_PAGES };
-}
-
 /** `custom.<id>`，或第 1、2 期的 `quick-message-n`（前 8 条“说一句 / 运行自动化”的第 n 条）→ 那一条。 */
 function customOf(settings: Settings, id: string): HotkeyBinding | undefined {
   const slot = /^quick-message-(\d+)$/.exec(id);
@@ -344,22 +300,27 @@ function customOf(settings: Settings, id: string): HotkeyBinding | undefined {
   return id.startsWith("custom.") ? customEntries(settings).find((b) => `custom.${b.id}` === id) : undefined;
 }
 
-/** 同后端 `save_custom_hotkey`：加 / 改一条；传进来的确认不算，做的事没变时原来的确认留着；新造成的冲突不让存。 */
-export function saveCustom(src: HotkeySources, input: HotkeyBinding, confirm: boolean): void {
+/** 同后端 `save_custom_hotkey`：加 / 改一条（叫她带一句话、运行一条自动化）；“调一个工具”“打开一个页面”不收；改的时候表单
+ * 没带的 `press`（原来是运行自动化、新的也是）和 `when` 照原来的；新造成的冲突不让存。 */
+export function saveCustom(src: HotkeySources, input: HotkeyBinding): void {
   const { settings } = src;
   const next: HotkeyBinding = { ...input, key: String(input.key ?? "").trim() };
   delete next.confirmed;
   delete next.command;
+  if ("tool" in next || "page" in next) throw new Error("热键只能叫她或者运行一条自动化：要做的事先写成一条自动化，再给它绑键");
+  if ("say" in next) next.command = "kotone.call";
   if (!String(next.label ?? "").trim()) delete next.label;
-  if (!customKind(next)) throw new Error("要做的事只能是一种：跟她说一句、调一个工具（运行自动化也是）、打开一个页面");
+  if (!customKind(next)) throw new Error("要做的事只能是一种：叫她带一句话，或者运行一条自动化");
   if (next.key && !canonicalCombo(next.key)) throw new Error(`认不出「${next.key}」这个键：写成 F8、Ctrl+Alt+K、Mouse4 这样，或者点“录入”直接按`);
   if (customKind(next) === "say" && ![...String(next.say).trim()].length) throw new Error("快捷指令跟她说的话要 1 到 200 字");
   const list = settings.hotkeys?.bindings ?? [];
   const index = next.id ? list.findIndex((b) => customKind(b) && b.id === next.id) : -1;
   if (index >= 0) {
     const old = list[index];
-    const same = JSON.stringify(toolCall(old)) === JSON.stringify(toolCall(next));
-    if (same && old.confirmed) next.confirmed = old.confirmed;
+    if (!("when" in next) && old.when !== undefined) next.when = old.when;
+    if (!("press" in next) && customKind(old) === "automation" && customKind(next) === "automation" && old.press !== undefined) {
+      next.press = old.press;
+    }
   } else {
     const taken = new Set(customEntries(settings).map((b) => String(b.id)));
     let n = 1;
@@ -374,26 +335,12 @@ export function saveCustom(src: HotkeySources, input: HotkeyBinding, confirm: bo
   if (index >= 0) bindings[index] = next;
   else bindings.push(next);
   settings.hotkeys = { ...(settings.hotkeys ?? {}), bindings };
-  if (confirm) confirmCustom(src, `custom.${next.id}`);
 }
 
 export function removeCustom(src: HotkeySources, id: string): void {
   const target = customOf(src.settings, id);
   if (!target) throw new Error("这条已经没有了");
   src.settings.hotkeys = { ...src.settings.hotkeys, bindings: (src.settings.hotkeys?.bindings ?? []).filter((b) => b !== target) };
-}
-
-/** 同后端 `confirm_hotkey`：要问的记下这个工具会做的事；不用问的不改；禁止的不能确认。 */
-export function confirmCustom(src: HotkeySources, id: string): void {
-  const target = customOf(src.settings, id);
-  if (!target) throw new Error("这条自己加的热键已经没有了，刷新一下再确认");
-  const call = toolCall(target);
-  if (!call) throw new Error("只有调工具、运行自动化的热键要确认");
-  const tool = MOCK_TOOLS.find((t) => t.name === call[0]);
-  if (!tool) return;
-  const { decision, reason } = decisionOf(src.settings, tool);
-  if (decision === "refused") throw new Error(`${reason}：先去「设置 → 权限」里改，再回来确认`);
-  if (decision === "confirm") target.confirmed = [...tool.sideEffects];
 }
 
 function gameKeys(profiles: GameProfile[], activeProfileId: string | null | undefined): KeyUse[] {

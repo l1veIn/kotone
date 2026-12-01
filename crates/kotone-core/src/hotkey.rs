@@ -28,9 +28,6 @@ pub enum HotkeyMode {
 /// 具名辅助热键的稳定 id。上层声明集合与路由；交通层对清单保持开放。
 /// 独立语音助手入口，不向游戏注入助手命令。
 pub const HK_ASSISTANT: &str = "assistant";
-/// 应用级热键：启动 / 停止 Kotone 运行时。与其它具名热键不同，它在 runtime
-/// 未运行（主热键未注册）时也必须生效——否则「启动」永远按不到。
-pub const HK_RUNTIME_TOGGLE: &str = "runtime-toggle";
 /// 应用级热键：立即停止全部自动化（自动化按住的键随之松开）。
 pub const HK_AUTOMATION_STOP: &str = "automation-stop";
 /// 被动提示（只观察、不吞键）：语音识别没准备好时按了呼叫键，气泡提示怎么启动。
@@ -1453,17 +1450,17 @@ mod tests {
 
     #[test]
     fn named_hotkey_fires_while_main_key_disabled() {
-        // 具名热键不受主键使能约束：应用级热键（启动/停止 Kotone）必须在
-        // runtime 未运行、主热键未注册时依然能触发。
+        // 具名热键不受主键使能约束：应用级热键（停下、运行自动化）必须在主热键未注册时依然能触发。
+        // （以前拿“启动 / 停止本地语音识别”的热键举例，ADR 063 第 2 期删了它，换成停下热键）
         let mut m = matcher("CapsLock", HotkeyMode::Toggle);
-        m.set_named_spec(HK_RUNTIME_TOGGLE, parse_hotkey("Shift+CapsLock"));
+        m.set_named_spec(HK_AUTOMATION_STOP, parse_hotkey("Shift+CapsLock"));
         m.set_enabled(false);
         down(&mut m, VK_LSHIFT);
         let r = down(&mut m, VK_CAPITAL);
         assert_eq!(
             r.event,
             Some(HookEvent::NamedHotkey {
-                id: HK_RUNTIME_TOGGLE.into()
+                id: HK_AUTOMATION_STOP.into()
             })
         );
         assert!(r.swallow);

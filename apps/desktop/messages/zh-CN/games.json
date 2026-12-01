@@ -276,7 +276,7 @@
   "auto_editor_source_show": "展开程序和参数",
   "auto_editor_source_hide": "收起程序",
   "auto_editor_ask_cost": "每运行一次都会调用一次 AI 模型（按你用的模型计费）；按游戏事件运行时每局最多 {max} 次，触发它的事会一起交给{name}。",
-  "auto_editor_source_help": "能用的函数：操作游戏窗口的 key / key_down / key_up / type_text / chat、click / mouse_move / mouse_down / mouse_up / scroll、brightness / color_at / find_color / find_image / find_text / ocr / game_focused（用到它们的 ▶ 先倒数，让你切到游戏）；不碰窗口的 wait / every / wait_until、say / danmaku / line / card / ask_player / ask、调工具的 tool(\"名字\", 参数)、log、stop。要通知就写 say / danmaku / line / card，不写就安静；要问你就写 ask_player。参数在程序里是",
+  "auto_editor_source_help": "能用的函数：操作游戏窗口的 key / key_down / key_up / type_text / chat、click / mouse_move / mouse_down / mouse_up / scroll、brightness / color_at / find_color / find_image / find_text / ocr / game_focused（用到它们的 ▶ 先倒数，让你切到游戏）；不碰窗口的 wait / every / wait_until、say / danmaku / line / card / ask_player / ask、调工具的 tool(\"名字\", 参数)、log、stop；热键触发的还有 wait_release / held / pressed（按住的热键：等到松开、还按着没有、又按过没有）。要通知就写 say / danmaku / line / card，不写就安静；要问你就写 ask_player。参数在程序里是",
   "auto_editor_source_help_args": "args.名字",
   "auto_editor_source_help_tail": "。坐标一律是窗口比例 0–1。完整说明见文档。",
   "auto_editor_schedule_enabled": "定时运行",

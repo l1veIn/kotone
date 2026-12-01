@@ -67,12 +67,12 @@ fn three_quick() -> Value {
     ])
 }
 
-/// 它们在表里的样子。
+/// 它们在表里的样子（ADR 063：叫她带一句话是 `kotone.call` + `say`，运行自动化是 `automation`）。
 fn three_entries() -> Vec<Value> {
     vec![
-        json!({"key": "F7", "say": "帮我看看队友说了什么", "id": "q1", "label": "看队友"}),
-        json!({"key": "F8", "tool": "automation.run", "args": {"id": "auto-1", "args": {"n": 3}}, "id": "q2", "label": "连发"}),
-        json!({"key": "", "say": "我们推塔", "id": "q3"}),
+        json!({"key": "F7", "command": CMD_CALL, "say": "帮我看看队友说了什么", "id": "q1", "label": "看队友"}),
+        json!({"key": "F8", "automation": "auto-1", "args": {"n": 3}, "id": "q2", "label": "连发"}),
+        json!({"key": "", "command": CMD_CALL, "say": "我们推塔", "id": "q3"}),
     ]
 }
 
@@ -90,7 +90,7 @@ fn phase2_config(quick: Value) -> Value {
 }
 
 fn say_entry(id: &str, key: &str, text: &str) -> Binding {
-    Binding(json!({"key": key, "say": text, "id": id}))
+    Binding(json!({"key": key, "command": CMD_CALL, "say": text, "id": id}))
 }
 
 /// （1）第 2 期的配置读进来：三条快捷指令进表，id、名字、键、话、自动化、入参一字不差；存盘后旧字段和原来逐字段相同。
@@ -132,7 +132,8 @@ fn an_old_config_without_a_table_moves_quick_commands_too() {
     );
 }
 
-/// （3）镜像是表里前 8 条“说一句 / 运行自动化”，过得了旧版本的校验；工具、页面、第 9 条以后、写不进旧字段的不进镜像。
+/// （3）镜像是表里前 8 条“说一句 / 运行自动化”，过得了旧版本的校验；工具（以前这里还有一个页面，ADR 063 第 2 期删了“打开页面”，
+/// 换成第二个工具）、第 9 条以后、写不进旧字段的不进镜像。
 #[test]
 fn the_mirror_is_the_first_eight_that_old_versions_can_read() {
     let mut settings = Settings::default();
@@ -140,7 +141,7 @@ fn the_mirror_is_the_first_eight_that_old_versions_can_read() {
         json!({"key": "F1", "tool": "game_chat.send", "args": {"text": "gg"}, "id": "t1"}),
     ));
     settings.hotkeys.bindings.push(Binding(
-        json!({"key": "F2", "page": "ui://kotone/lol/match", "id": "p1"}),
+        json!({"key": "F2", "tool": "lol.scout", "id": "p1"}),
     ));
     settings
         .hotkeys
@@ -180,12 +181,12 @@ fn the_mirror_is_the_first_eight_that_old_versions_can_read() {
     let odd = round_trip(&odd);
     assert_eq!(
         customs(&odd),
-        vec![json!({"key": "F9", "tool": "automation.run", "args": {"id": "auto-1"}, "id": "q"})]
+        vec![json!({"key": "F9", "automation": "auto-1", "id": "q"})]
     );
     assert_eq!(odd.assistant.companion.quick_messages[0].text, "");
 }
 
-/// 一张有 10 条“说一句”、一个工具、一个页面的表（第 3 期以后的样子）。
+/// 一张有 10 条“说一句”、两个工具的表（第 3 期以后的样子；以前第二个是页面，ADR 063 第 2 期删了“打开页面”）。
 fn big_table() -> Settings {
     let mut settings = Settings::default();
     for n in 1..=10 {
@@ -199,7 +200,7 @@ fn big_table() -> Settings {
         json!({"key": "F1", "tool": "game_chat.send", "args": {"text": "gg"}, "id": "t1"}),
     ));
     settings.hotkeys.bindings.push(Binding(
-        json!({"key": "F2", "page": "ui://kotone/lol/match", "id": "p1"}),
+        json!({"key": "F2", "tool": "lol.scout", "id": "p1"}),
     ));
     settings.sync_hotkey_mirrors();
     settings
@@ -436,7 +437,7 @@ fn custom_entries_are_validated() {
         .contains("最多 100 条"));
     let mut long = Settings::default();
     long.hotkeys.bindings.push(Binding(
-        json!({"key": "", "say": "一句", "id": "a", "label": "名".repeat(41)}),
+        json!({"key": "", "command": CMD_CALL, "say": "一句", "id": "a", "label": "名".repeat(41)}),
     ));
     assert!(long.hotkeys.validate_custom().is_err());
 }
@@ -469,34 +470,58 @@ fn quick_message_ids_still_point_at_the_mirror() {
     assert!(settings.set_custom_key("custom.gone", "F1").is_err());
 }
 
-/// 条目要做什么：种类只能有一个，绑命令的不算；`automation.run` 只有 id / args 时是“运行已保存的自动化”。
+/// 条目要做什么（ADR 063：只剩两种，加上以前加的、程序里调不了的“调一个工具”）：种类只能有一个；叫她带一句话是 `kotone.call`
+/// 带 `say`（不带 `command` 的旧写法读配置时改过来，这里不认）；运行自动化写 `automation`；“打开一个页面”不认（升级时变成了
+/// 自动化）；别的命令不算。
 #[test]
 fn what_an_entry_does() {
     let action = |v: Value| Binding(v).action().map(|a| a.kind());
-    assert_eq!(action(json!({"key": "F1", "say": "一句"})), Some("say"));
     assert_eq!(
-        action(json!({"key": "F1", "tool": "automation.run", "args": {"id": "a"}})),
-        Some("automation")
+        action(json!({"key": "F1", "command": "kotone.call", "say": "一句"})),
+        Some("say")
+    );
+    assert_eq!(action(json!({"key": "F1", "say": "一句"})), None, "旧写法");
+    assert_eq!(
+        action(json!({"key": "F1", "command": "kotone.stop", "say": "一句"})),
+        None,
+        "只有呼叫键能带一句话"
     );
     assert_eq!(
-        action(json!({"key": "F1", "tool": "automation.run", "args": {"source": "key('Q')"}})),
-        Some("tool"),
-        "带程序源码的是调工具（第 2 步按权限问）"
+        action(json!({"key": "F1", "automation": "a", "args": {"n": 1}})),
+        Some("automation")
+    );
+    assert_eq!(action(json!({"key": "F1", "automation": " "})), None);
+    assert_eq!(
+        action(json!({"key": "F1", "automation": "a", "args": 3})),
+        None
+    );
+    assert_eq!(
+        action(json!({"key": "F1", "tool": "game_chat.send", "args": {"text": "gg"}})),
+        Some("tool")
     );
     assert_eq!(
         action(json!({"key": "F1", "page": "ui://kotone/lol/match"})),
-        Some("page")
-    );
-    assert_eq!(
-        action(json!({"key": "F1", "say": "一句", "page": "ui://x"})),
         None
     );
     assert_eq!(
-        action(json!({"key": "F1", "command": "kotone.call", "say": "x"})),
+        action(json!({"key": "F1", "command": "kotone.call", "say": "一句", "automation": "a"})),
+        None,
+        "种类只能有一个"
+    );
+    assert_eq!(
+        action(json!({"key": "F1", "command": "kotone.call"})),
+        None,
+        "呼叫键本身"
+    );
+    assert_eq!(
+        action(json!({"key": "F1", "command": "kotone.call", "say": 3})),
         None
     );
-    assert_eq!(action(json!({"key": "F1", "say": 3})), None);
-    assert_eq!(action(json!("not an object")), None);
+    // 带一句话的不是又一个呼叫键
+    assert_eq!(
+        Binding(json!({"key": "F1", "command": "kotone.call", "say": "一句"})).command_name(),
+        None
+    );
 }
 
 /// 调工具的一条（还没确认）。
@@ -504,109 +529,10 @@ fn tool_entry(id: &str, tool: &str, args: Value) -> Binding {
     Binding(json!({"key": "F6", "tool": tool, "args": args, "id": id}))
 }
 
-/// 绑的时候问权限（D9）：确认只有确认命令能写。补丁（界面的通用保存、她和外部 Agent 的 `settings.update`、命令行）
-/// 写进来的确认抹掉——新加的条目自带确认、给已有的条目加确认、改了参数还留着原来的确认，都不算；只改键、名字不动确认。
+/// 调的是哪个工具：运行自动化就是 `automation.run {id, args}`（按的时候照它的权限判），调工具就是那个工具，叫她说一句没有。
 #[test]
-fn only_the_confirm_command_can_confirm() {
-    let mut current = Settings::default();
-    current
-        .hotkeys
-        .bindings
-        .push(tool_entry("t", "settings.update", json!({"patch": {}})));
-    current.sync_hotkey_mirrors();
-    // 确认命令：记下这时的副作用
-    let mut confirmed = current.clone();
-    confirmed
-        .confirm_custom("custom.t", &["writes-settings".to_string()])
-        .unwrap();
-    let index = find_row(&confirmed.hotkeys, "custom.t").unwrap();
-    assert_eq!(
-        confirmed.hotkeys.bindings[index].confirmed(),
-        Some(vec!["writes-settings"])
-    );
-    // 补丁给已有的条目加确认（外部 Agent 伪造）：抹掉
-    let mut forged = current.clone();
-    forged.hotkeys.bindings[index].0["confirmed"] = json!(["writes-settings"]);
-    let mut after = patch(
-        &current,
-        json!({"hotkeys": {"bindings": forged.hotkeys.bindings}}),
-    );
-    after.drop_unconfirmed(&current);
-    assert_eq!(after.hotkeys.bindings[index].confirmed(), None);
-    // 补丁加一条自带确认的新条目：抹掉
-    let mut bindings = current.hotkeys.bindings.clone();
-    let mut new = tool_entry("n", "everything.echo", json!({"message": "hi"}));
-    new.0["confirmed"] = json!(["third-party-action"]);
-    bindings.push(new);
-    let mut after = patch(&current, json!({"hotkeys": {"bindings": bindings}}));
-    after.drop_unconfirmed(&current);
-    assert!(after
-        .hotkeys
-        .bindings
-        .iter()
-        .all(|b| b.confirmed().is_none()));
-    // 确认过的：只改键、名字，确认留着；改了参数，确认抹掉（要重新问）
-    let mut bindings = confirmed.hotkeys.bindings.clone();
-    bindings[index].0["key"] = json!("F9");
-    bindings[index].0["label"] = json!("改设置");
-    let mut keyed = patch(
-        &confirmed,
-        json!({"hotkeys": {"bindings": bindings.clone()}}),
-    );
-    keyed.drop_unconfirmed(&confirmed);
-    assert!(keyed.hotkeys.bindings[index].confirmed().is_some());
-    bindings[index].0["args"] = json!({"patch": {"language": "en"}});
-    let mut changed = patch(&confirmed, json!({"hotkeys": {"bindings": bindings}}));
-    changed.drop_unconfirmed(&confirmed);
-    assert_eq!(changed.hotkeys.bindings[index].confirmed(), None);
-    // 别的设置改了：确认不动
-    let mut other = patch(&confirmed, json!({"language": "en"}));
-    other.drop_unconfirmed(&confirmed);
-    assert!(other.hotkeys.bindings[index].confirmed().is_some());
-    // 存盘读回来还在（配置文件是玩家自己的，读的时候不抹）
-    assert!(round_trip(&confirmed).hotkeys.bindings[index]
-        .confirmed()
-        .is_some());
-    // 确认了、作废了都要重新登记（从不登记变成登记，或者反过来）
-    assert_ne!(
-        registration_view(&confirmed.hotkeys),
-        registration_view(&current.hotkeys)
-    );
-}
-
-/// 只有调工具、运行自动化的能确认；第三方插件的配置变了，它的工具的确认清掉，别的不动。
-#[test]
-fn confirmations_belong_to_tool_calls_and_follow_the_plugin() {
-    let mut settings = Settings::default();
-    settings.hotkeys.bindings.extend([
-        tool_entry("a", "everything.echo", json!({"message": "hi"})),
-        tool_entry("b", "everything-http.echo", json!({})),
-        tool_entry("c", "settings.update", json!({"patch": {}})),
-        say_entry("s", "F1", "一句"),
-    ]);
-    settings.sync_hotkey_mirrors();
-    for row in ["custom.a", "custom.b", "custom.c"] {
-        settings.confirm_custom(row, &["x".to_string()]).unwrap();
-    }
-    assert!(
-        settings.confirm_custom("custom.s", &[]).is_err(),
-        "说一句不用确认"
-    );
-    assert!(settings.confirm_custom("custom.gone", &[]).is_err());
-    assert!(settings.forget_confirmations("everything."));
-    let confirmed: Vec<bool> = settings
-        .hotkeys
-        .bindings
-        .iter()
-        .filter(|b| b.action().is_some())
-        .map(|b| b.confirmed().is_some())
-        .collect();
-    assert_eq!(confirmed, vec![false, true, true, false]);
-    assert!(!settings.forget_confirmations("everything."), "没有可清的");
-    // 调的是哪个工具：运行自动化就是 automation.run {id, args}
-    let auto = Binding(
-        json!({"key": "", "tool": "automation.run", "args": {"id": "auto-1", "args": {"n": 3}}, "id": "x"}),
-    );
+fn what_each_entry_calls() {
+    let auto = Binding(json!({"key": "", "automation": "auto-1", "args": {"n": 3}, "id": "x"}));
     assert_eq!(
         auto.action().unwrap().tool_call(),
         Some(("automation.run", json!({"id": "auto-1", "args": {"n": 3}})))
@@ -624,13 +550,89 @@ fn confirmations_belong_to_tool_calls_and_follow_the_plugin() {
     );
 }
 
+/// ADR 063 第 2 期：补丁新写进来的“调一个工具”“打开一个页面”不收（说怎么办）；以前加的、这次没动的（只改了键、名字）照收。
+#[test]
+fn new_tool_and_page_hotkeys_are_refused() {
+    let mut before = Settings::default();
+    before
+        .hotkeys
+        .bindings
+        .push(tool_entry("t", "game_chat.send", json!({"text": "gg"})));
+    let mut after = before.clone();
+    after.hotkeys.bindings[2].0["key"] = json!("F9");
+    after.hotkeys.bindings[2].0["label"] = json!("喊 gg");
+    assert_eq!(retired_kind_error(&before.hotkeys, &after.hotkeys), None);
+    let mut changed = before.clone();
+    changed.hotkeys.bindings[2].0["args"] = json!({"text": "wp"});
+    assert!(retired_kind_error(&before.hotkeys, &changed.hotkeys)
+        .unwrap()
+        .contains("调一个工具"));
+    // 补丁给留下的调工具热键加确认：不收（热键上不再确认）
+    let mut confirmed = before.clone();
+    confirmed.hotkeys.bindings[2].0["confirmed"] = json!(["input"]);
+    assert!(retired_kind_error(&before.hotkeys, &confirmed.hotkeys)
+        .unwrap()
+        .contains("调一个工具"));
+    // 换个键、换个 id 复制一份：不收
+    let mut copied = before.clone();
+    let mut copy = copied.hotkeys.bindings[2].clone();
+    copy.0["id"] = json!("copy");
+    copy.0["key"] = json!("F10");
+    copied.hotkeys.bindings.push(copy);
+    assert!(retired_kind_error(&before.hotkeys, &copied.hotkeys)
+        .unwrap()
+        .contains("调一个工具"));
+    // 原来没有 id、这次补上了的，照收
+    let mut no_id = Settings::default();
+    no_id.hotkeys.bindings.push(Binding(
+        json!({"key": "F6", "tool": "game_chat.send", "args": {"text": "gg"}}),
+    ));
+    let mut numbered = no_id.clone();
+    numbered.hotkeys.bindings[2].0["id"] = json!("qm-1");
+    assert_eq!(retired_kind_error(&no_id.hotkeys, &numbered.hotkeys), None);
+    let mut page = before.clone();
+    page.hotkeys.bindings.push(Binding(
+        json!({"key": "F2", "page": "ui://kotone/lol/match", "id": "p"}),
+    ));
+    assert!(retired_kind_error(&before.hotkeys, &page.hotkeys)
+        .unwrap()
+        .contains("打开一个页面"));
+    let mut fine = before.clone();
+    fine.hotkeys.bindings.push(say_entry("s", "F3", "一句"));
+    fine.hotkeys
+        .bindings
+        .push(Binding(json!({"key": "F4", "automation": "a", "id": "a"})));
+    assert_eq!(retired_kind_error(&before.hotkeys, &fine.hotkeys), None);
+}
+
+/// 她和外部 Agent 照旧写法写进来的快捷指令、运行自动化（`{say}`、`{tool: "automation.run"}`）：一次修改以后变成新写法
+/// （ADR 063），热键那一行的 `confirmed` 去掉。
+#[test]
+fn old_style_entries_in_a_patch_take_the_new_form() {
+    let current = Settings::default();
+    let next = patch(
+        &current,
+        json!({"hotkeys": {"bindings": [
+            {"key": "F1", "command": CMD_CALL},
+            {"key": "F2", "say": "一句", "id": "s"},
+            {"key": "F3", "tool": "automation.run", "args": {"id": "a1"}, "id": "a", "press": "hold", "confirmed": []}
+        ]}}),
+    );
+    assert_eq!(
+        customs(&next),
+        vec![
+            json!({"key": "F2", "say": "一句", "id": "s", "command": CMD_CALL}),
+            json!({"key": "F3", "id": "a", "press": "hold", "automation": "a1"}),
+        ]
+    );
+}
+
 /// 运行自动化可以选按一下 / 按住（`press`，ADR 063 第 1 期）：只有运行自动化能写、只认 `tap` / `hold`；不写是按一下；
-/// 换了要重新登记（按住的钩子要报松开）；改了也算“做的事变了”，补丁写进来的确认照样抹掉。
+/// 换了要重新登记（按住的钩子要报松开）。
 #[test]
 fn an_automation_hotkey_can_be_held() {
     let auto = |press: Option<&str>| {
-        let mut entry =
-            json!({"key": "F8", "tool": TOOL_AUTOMATION_RUN, "args": {"id": "a1"}, "id": "h"});
+        let mut entry = json!({"key": "F8", "automation": "a1", "id": "h"});
         if let Some(press) = press {
             entry["press"] = press.into();
         }
@@ -648,13 +650,12 @@ fn an_automation_hotkey_can_be_held() {
     assert!(check(auto(Some("tap"))).is_ok());
     assert!(check(auto(Some("long"))).unwrap_err().contains("tap"));
     assert!(check(Binding(
-        json!({"key": "F8", "tool": TOOL_AUTOMATION_RUN, "args": {"id": "a1"}, "press": true})
+        json!({"key": "F8", "automation": "a1", "press": true})
     ))
     .unwrap_err()
     .contains("hold"));
     for other in [
-        json!({"key": "F8", "say": "一句", "id": "s", "press": "hold"}),
-        json!({"key": "F8", "page": "ui://automation", "id": "p", "press": "hold"}),
+        json!({"key": "F8", "command": CMD_CALL, "say": "一句", "id": "s", "press": "hold"}),
         json!({"key": "F8", "tool": "music", "id": "t", "press": "hold"}),
     ] {
         let binding = Binding(other);
@@ -669,14 +670,4 @@ fn an_automation_hotkey_can_be_held() {
     };
     assert_ne!(view(auto(None)), view(auto(Some("hold"))));
     assert_eq!(view(auto(None)), view(auto(Some("tap"))));
-    // 补丁改了按一下 / 按住：这一条做的事变了，补丁里带着的确认不算
-    let mut before = Settings::default();
-    let mut confirmed = auto(None);
-    confirmed.0["confirmed"] = json!([]);
-    before.hotkeys.bindings.push(confirmed.clone());
-    let mut after = Settings::default();
-    confirmed.0["press"] = "hold".into();
-    after.hotkeys.bindings.push(confirmed);
-    after.drop_unconfirmed(&before);
-    assert_eq!(after.hotkeys.bindings[0].confirmed(), None);
 }

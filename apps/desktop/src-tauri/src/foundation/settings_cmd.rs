@@ -22,7 +22,6 @@ fn touches_hotkeys(patch: &serde_json::Value) -> bool {
         "assistant",
         "plugins",
         "ui",
-        "runtimeToggleHotkey",
         "automationStopHotkey",
     ];
     patch
@@ -47,23 +46,15 @@ fn hotkey_table_changed(old: &Settings, next: &Settings) -> bool {
     registration_view(&old.hotkeys) != registration_view(&next.hotkeys)
 }
 
-/// 应用级热键（启动 / 停止 Kotone）变化：与 runtime 是否运行无关，必须重注册。
+/// 应用级热键（停下、不用听的自己加的）变化：与“听”就绪没有无关，必须重注册。
 fn app_hotkey_changed(old: &Settings, next: &Settings) -> bool {
-    old.runtime_toggle_hotkey != next.runtime_toggle_hotkey
-        || old.automation_stop_hotkey != next.automation_stop_hotkey
+    old.automation_stop_hotkey != next.automation_stop_hotkey
         // 谁先拿到键按表的顺序算（ADR 040 D6）：呼叫键变了，停下热键可能从“被占了”变成能登记；
-        // 自己加的不用听的（运行自动化、调工具、打开页面，第 3 期）也随应用登记
+        // 自己加的不用听的（运行自动化、以前加的调工具）也随应用登记
         || hotkey_table_changed(old, next)
         // 它们能不能按看权限和插件开关（含第三方插件的信任）：变了重新算谁登记
         || (super::hotkey_bind::has_tool_bindings(next)
             && (old.agent.permissions != next.agent.permissions || old.plugins != next.plugins))
-}
-
-/// 「设置 → 热键」的确认（ADR 040 D9）：哪一条、玩家看到的工具和参数、这个工具这时的副作用。
-pub(crate) struct Confirmation<'a> {
-    pub row: &'a str,
-    pub call: (String, serde_json::Value),
-    pub effects: Vec<String>,
 }
 
 /// 局部更新配置；热键变化时触发重注册
@@ -73,16 +64,15 @@ pub(crate) fn update_settings(
     state: tauri::State<SharedState>,
     patch: serde_json::Value,
 ) -> Result<Settings, String> {
-    apply_update(app, state, patch, None)
+    apply_update(app, state, patch)
 }
 
-/// 补丁（界面的通用保存、她和外部 Agent 的 `settings.update`）和「设置 → 热键」的确认共用这一条路：校验、对齐热键表、
-/// 冲突、登记。补丁写进来的热键确认一律抹掉（D9）；只有 `confirmation`（确认命令）在那之后写确认。
+/// 补丁（界面的通用保存、她和外部 Agent 的 `settings.update`、「设置 → 热键」的加 / 改 / 删）走这一条路：校验、对齐热键表、
+/// 冲突、登记。
 fn apply_update(
     app: AppHandle,
     state: tauri::State<SharedState>,
     patch: serde_json::Value,
-    confirmation: Option<Confirmation<'_>>,
 ) -> Result<Settings, String> {
     let hearing_manager = app.try_state::<runtime::HearingManager>();
     let configuration_guard = hearing_manager.as_ref().map(|m| m.configuration_guard());
@@ -124,16 +114,11 @@ fn apply_update(
             }
             // 热键：旧字段（hotkey.key、快捷指令……）改了就改表，再照表写回（ADR 040 D8）；下面的检查看的是对齐以后的值
             next.reconcile_hotkeys(&previous);
-            // 绑的时候问权限（ADR 040 D9）：补丁写进来的确认不算，只有「设置 → 热键」的确认命令能写
-            next.drop_unconfirmed(&previous);
-            if let Some(confirm) = &confirmation {
-                let index = kotone_core::hotkey_custom::find_row(&next.hotkeys, confirm.row)
-                    .ok_or("这条自己加的热键已经没有了，刷新一下再确认")?;
-                let (tool, args) = &confirm.call;
-                if !super::hotkey_bind::same_call(&next.hotkeys.bindings[index], tool, args) {
-                    return Err("这条热键刚被改过，刷新一下再确认".into());
-                }
-                next.confirm_custom(confirm.row, &confirm.effects)?;
+            // 热键只剩两种（ADR 063）：新写进来的“调一个工具”“打开一个页面”不收，说怎么办
+            if let Some(error) =
+                kotone_core::hotkey_custom::retired_kind_error(&previous.hotkeys, &next.hotkeys)
+            {
+                return Err(error);
             }
             next.hotkeys.validate_custom()?;
             next.assistant.normalize_voices();
@@ -220,24 +205,6 @@ pub(crate) fn update_settings_from_backend(
     Ok(updated)
 }
 
-/// 「设置 → 热键」的确认命令（[`super::hotkey_bind::confirm_hotkey`]）：记下确认，重新登记，通知各窗口刷新。
-pub(crate) fn confirm_from_backend(
-    app: &AppHandle,
-    row: &str,
-    call: (String, serde_json::Value),
-    effects: Vec<String>,
-) -> Result<Settings, String> {
-    use tauri::Emitter as _;
-    let updated = apply_update(
-        app.clone(),
-        app.state(),
-        serde_json::json!({}),
-        Some(Confirmation { row, call, effects }),
-    )?;
-    let _ = app.emit("kotone://settings-changed", &updated);
-    Ok(updated)
-}
-
 #[tauri::command]
 pub(crate) fn list_audio_devices() -> Vec<AudioDevice> {
     platform_audio::list_devices()
@@ -305,13 +272,13 @@ mod hotkey_settings_tests {
     use super::{app_hotkey_changed, hotkey_registration_changed};
     use kotone_core::settings::Settings;
 
-    /// 启动 / 停止热键是应用级热键：它变化时不该触发 runtime 作用域的重注册，
-    /// 但仍必须被识别为「需要重新落键」。
+    /// 停下热键是应用级热键：它变化时必须被识别为「需要重新落键」（以前用“启动 / 停止本地语音识别”的键举例，ADR 063 第 2 期
+    /// 删了它，换成停下热键的旧字段）。
     #[test]
     fn runtime_toggle_hotkey_tracked_separately_from_runtime_hotkeys() {
         let old = Settings::default();
         let mut next = old.clone();
-        next.runtime_toggle_hotkey = "Alt+F10".into();
+        next.automation_stop_hotkey = "Alt+F10".into();
         assert!(app_hotkey_changed(&old, &next));
         assert!(!hotkey_registration_changed(&old, &next));
 

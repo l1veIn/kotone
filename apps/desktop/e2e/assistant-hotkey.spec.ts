@@ -47,13 +47,14 @@ test("leaving the hotkeys page during capture cannot save a later key or leave c
   await page.keyboard.press("F9");
   await openSettingsTab(page, "hotkeys");
   await expect(page.getByTestId("hotkey-input-kotone.call")).toHaveValue("Ctrl+Backquote");
-  // 别的热键照常能录（以前拿语音输入的文字处理开关热键试，随 ADR 056 删掉了，换成启动 / 停止本地语音识别热键）
-  await page.getByTestId("hotkey-capture-kotone.speech-toggle").click();
+  // 别的热键照常能录（以前拿语音输入的文字处理开关热键试，随 ADR 056 删掉了，换成启动 / 停止本地语音识别热键；它又随 ADR 063
+  // 第 2 期删掉了，换成停下热键）
+  await page.getByTestId("hotkey-capture-kotone.stop").click();
   await page.keyboard.press("F10");
-  await expect(page.getByTestId("hotkey-input-kotone.speech-toggle")).toHaveValue("F10");
+  await expect(page.getByTestId("hotkey-input-kotone.stop")).toHaveValue("F10");
   const saved = await page.evaluate(async () => (await import("/src/lib/ipc.ts")).getSettings());
   expect(saved.assistant.hotkey).toBe("Ctrl+Backquote");
-  expect(saved.runtimeToggleHotkey).toBe("F10");
+  expect(saved.automationStopHotkey).toBe("F10");
   // 再录一次呼叫键照常
   await page.getByTestId("hotkey-capture-kotone.call").click();
   await page.keyboard.press("F11");
@@ -63,13 +64,14 @@ test("leaving the hotkeys page during capture cannot save a later key or leave c
 test("one capture owner receives input when another hotkey row tries to record", async ({ page }) => {
   await page.goto("/#/settings?onboarding=never");
   await openSettingsTab(page, "hotkeys");
-  // （以前拿语音输入的文字处理开关 / 切换流程两个热键试，随 ADR 056 删掉了，换成停下热键和启动 / 停止本地语音识别热键）
+  // （以前拿语音输入的文字处理开关 / 切换流程两个热键试，随 ADR 056 删掉了，换成停下热键和启动 / 停止本地语音识别热键；后者又随
+  // ADR 063 第 2 期删掉了，换成英雄联盟的一键喊话“喊对面闪现”）
   await page.getByTestId("hotkey-capture-kotone.stop").click();
-  await page.getByTestId("hotkey-capture-kotone.speech-toggle").click();
+  await page.getByTestId("hotkey-capture-lol.shout-enemy-flash").click();
   await expect(page.getByText("已有热键录入进行中，请先完成或按 Esc 取消", { exact: true })).toBeVisible();
   await page.keyboard.press("F9");
   await expect(page.getByTestId("hotkey-input-kotone.stop")).toHaveValue("F9");
-  await expect(page.getByTestId("hotkey-input-kotone.speech-toggle")).toHaveValue("");
+  await expect(page.getByTestId("hotkey-input-lol.shout-enemy-flash")).toHaveValue("");
 });
 
 test("aborting while the native capture starts waits for cleanup before accepting a new owner", async ({ page }) => {

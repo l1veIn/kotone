@@ -1,7 +1,6 @@
 {
   "$schema": "https://inlang.com/schema/inlang-message-format",
   "voice_hotkey_name_call": "呼叫键",
-  "voice_hotkey_name_runtime_toggle": "启动 / 停止本地语音识别热键",
   "voice_hotkey_name_automation_stop": "停下热键",
   "voice_capture_busy": "已有热键录入进行中，请先完成或按 Esc 取消",
   "voice_capture_stop_failed": "结束热键录入失败：{error}",
@@ -49,8 +48,6 @@
   "voice_asr_stopped": "本地语音识别已停止",
   "voice_asr_stop": "停止",
   "voice_asr_not_downloaded": "{name} 还没下载：在下面的「模型切换」里下载",
-  "voice_asr_toggle_hotkey_title": "启动热键",
-  "voice_asr_toggle_hotkey_desc": "在游戏里也能启动 / 停止本地语音识别；没启动时也有效。",
   "voice_asr_autostart_label": "打开 Kotone 时自动启动",
   "voice_asr_autostart_desc": "自动加载本地识别模型，不用每次点「启动」。",
   "voice_asr_autostart_on": "打开 Kotone 时会自动启动本地识别",
