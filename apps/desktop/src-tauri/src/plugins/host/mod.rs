@@ -5,8 +5,14 @@
 //! 数据源、“停下”通知插件、诊断包里有一份。宿主服务的真实实现（[`DesktopServices`]）复用老宿主的那几样
 //! （凭据库、下载、网页登录小窗、合成、她在不在出声、问玩家）。
 //!
+//! 第 3 期（入口回调和共享资源）：插件清单的 `[[methods]]` 经 [`methods`] 接进地基的方法挑选（`game_chat.send` 的入口
+//! 在 `lib.rs` 里接 [`methods`] 和 [`EntryCallback`]，`game_voice.say`、`game_chat.read` 经 `foundation::output::methods::current`）；
+//! 工具类方法经 [`call_method`] 在输入锁下回调（电脑操作是地基那一份：同一把输入锁、`WindowsInject`、前台）；声明的屏幕区域经
+//! [`avoid_zones`] 成为覆盖层的默认避让区。
+//!
 //! **现在新宿主里一个插件都没有**（[`builtin_plugins`] 是空的）：7 个内置插件第 4 步（ADR 068）才迁过来，第三方插件
-//! 第 5 期才从 `remote_plugins` 并过来。所以玩家看到的一切不变（插件页、`kotone.state` 的 `plugins` 还是空的）。
+//! 第 5 期才从 `remote_plugins` 并过来。所以玩家看到的一切不变（插件页、`kotone.state` 的 `plugins` 还是空的，方法登记、
+//! 避让区里没有新宿主的东西）。
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -14,9 +20,11 @@ use std::time::Duration;
 use kotone_core::bus::Tap;
 use kotone_core::catalog::{Caller, CatalogEntry};
 use kotone_core::output::args::AskPlayer;
+use kotone_core::output::method::{Method, MethodCall, MethodCallback, MethodFailure, MethodReply};
+use kotone_core::overlay::AvoidZone;
 use kotone_plugin::bridge::{LocalOcr, ScreenText};
 use kotone_plugin::host::{
-    CancellationToken, HostConfig, Launch, PluginHost, PluginStatus, Services,
+    CancellationToken, HostConfig, InputPorts, Launch, PluginHost, PluginStatus, Services,
 };
 use kotone_plugin::sdk::BoxFuture;
 use kotone_plugin::Manifest;
@@ -195,6 +203,29 @@ impl Services for DesktopServices {
         crate::companion::assistant::she_is_audible(&self.app)
     }
 
+    /// 入口回调里借的按键、打字：权限表的同一个判断（ADR 060：插件 × `input.*` × 这个游戏；插件这一期没有自己的一行，
+    /// 只看游戏范围，例如玩家禁止了这个游戏里的自动化输入）。
+    fn permit_input(
+        &self,
+        plugin: &str,
+        capability: &str,
+        game: Option<&str>,
+    ) -> Result<(), String> {
+        use kotone_core::permissions::{decide, Decision, Request, Scope};
+        let request =
+            Request::named(capability, &[]).with_effect(kotone_core::catalog::Effect::Game);
+        let scope = game.map(Scope::game);
+        match decide(&Caller::plugin(plugin), &request, scope.as_ref()) {
+            Decision::Allow => Ok(()),
+            Decision::Ask { reason } | Decision::Deny { reason } => Err(reason),
+        }
+    }
+
+    /// 麦克风在不在用：说话队列记着的“正在收音”（玩家按着呼叫键、说话键，通话里，自动化在听）。
+    fn microphone_in_use(&self) -> bool {
+        crate::foundation::output::speech_runtime(&self.app).is_some_and(|s| s.player_talking())
+    }
+
     /// 问玩家（ADR 061 的 `ask_player`，来源“插件 · id”）：和自动化问的同一张卡片；玩家在通话里时也念出来。
     /// `cancel`：插件停了、崩了、玩家按了“停下”，卡片收掉。
     fn ask_player(
@@ -244,6 +275,17 @@ pub fn init(app: &AppHandle) {
             Err(why) => kotone_core::log::log(&format!("插件桥：内置插件 {id} 没装上：{why}")),
         }
     }
+    // 入口回调借的电脑操作：地基那一份（同一把输入锁、唯一一处发键、前台）
+    plugin_host.set_input(InputPorts {
+        lock: crate::foundation::game_chat::input_lock(app),
+        inject: Arc::new(crate::foundation::computer::session::WindowsInject),
+        foreground: Arc::new(|| {
+            use kotone_core::inject::FocusBackend;
+            kotone_platform_windows::inject::WinFocusBackend.foreground_info()
+        }),
+        // ADR 032 的发送窗口：发游戏聊天的回调按键、打字时挡住玩家的按下（和按键发法同一个）
+        send_window: Arc::new(|| Box::new(kotone_platform_windows::input_gate::SendWindow::open())),
+    });
     if HOST.set(plugin_host).is_err() {
         return;
     }
@@ -291,9 +333,56 @@ pub fn kotone_state() -> Value {
     host().map_or_else(|| json!([]), PluginHost::kotone_state)
 }
 
-/// “停下”（ADR 062 第 5 件）：通知在跑的插件。返回通知了几个。
+/// 新宿主里的插件现在登记着的方法（地基的方法登记合它们；插件停了、出错了、被关了就没有）。只放对局中和没写场景的：选人阶段
+/// 在 ADR 068 迁英雄联盟以前只认老的客户端发法，不让新宿主的方法挤掉它（065 第 3 期审查）。
+pub fn methods() -> Vec<Method> {
+    live_only(host().map(PluginHost::methods).unwrap_or_default())
+}
+
+/// [`methods`] 的筛法：去掉写了选人阶段的。
+fn live_only(methods: Vec<Method>) -> Vec<Method> {
+    methods
+        .into_iter()
+        .filter(|m| m.scene != Some(kotone_core::output::method::Scene::ChampSelect))
+        .collect()
+}
+
+/// 新宿主里的插件声明的默认避让区（覆盖层合它们，ADR 074）。
+pub fn avoid_zones() -> Vec<(Option<String>, AvoidZone)> {
+    host().map(PluginHost::avoid_zones).unwrap_or_default()
+}
+
+/// 这个插件在不在新宿主里（入口挑中它的方法时走 [`call_method`]，不走老宿主）。
+pub fn hosts(plugin: &str) -> bool {
+    host().is_some_and(|h| h.manifest(plugin).is_some())
+}
+
+/// 入口回调（ADR 065）：拿输入锁、回调插件的工具方法，3 秒硬上限。
+pub async fn call_method(call: MethodCall) -> Result<MethodReply, MethodFailure> {
+    match host() {
+        Some(host) => host.call_method(call).await,
+        None => Err(MethodFailure::NotRunning("插件桥还没起来".into())),
+    }
+}
+
+/// `game_chat.send` 的入口（`GameChat`，在阻塞线程里跑）挑中插件的工具方法时回调它。
+pub struct EntryCallback;
+
+impl MethodCallback for EntryCallback {
+    /// 调用方可能是任何线程（入口的阻塞线程、自动化程序的线程）：交给运行时去跑，这边阻塞着等回执。
+    fn call(&self, call: MethodCall) -> Result<MethodReply, MethodFailure> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tauri::async_runtime::spawn(async move {
+            let _ = tx.send(call_method(call).await);
+        });
+        rx.recv()
+            .unwrap_or_else(|_| Err(MethodFailure::Failed("插件桥的回调中途没了".into())))
+    }
+}
+
+/// “停下”（ADR 062 第 5 件）：取消正在进行的入口回调、通知在跑的插件。返回取消了几个入口回调（进回执的“插件方法”个数）。
 pub fn stop_methods(reason: &str) -> usize {
-    host().map_or(0, |h| h.stop_methods(reason))
+    host().map_or(0, |h| h.stop_methods(reason).callbacks)
 }
 
 /// 诊断包里的一份（没有插件时是 None，诊断包里就不加这个文件）：照诊断包的时间窗（`since_unix_secs` 以后的日志），
@@ -341,6 +430,29 @@ mod tests {
     #[test]
     fn no_plugin_is_on_the_new_host_yet() {
         assert!(builtin_plugins().is_empty());
+    }
+
+    /// 065 第 3 期审查：新宿主的方法只放对局中和没写场景的（选人阶段 068 以前只认老的客户端发法）。
+    #[test]
+    fn champ_select_methods_stay_off_until_lol_moves_over() {
+        use kotone_core::output::method::{Scene, GAME_CHAT_SEND};
+        let tool = |scene: Option<Scene>| {
+            let m = Method::plugin_tool(GAME_CHAT_SEND, "farm", "farm.send").for_games(&["lol"]);
+            match scene {
+                Some(scene) => m.in_scene(scene),
+                None => m,
+            }
+        };
+        let kept = live_only(vec![
+            tool(Some(Scene::ChampSelect)),
+            tool(Some(Scene::InGame)),
+            tool(None),
+        ]);
+        assert_eq!(
+            kept.iter().map(|m| m.scene).collect::<Vec<_>>(),
+            [Some(Scene::InGame), None]
+        );
+        assert!(methods().is_empty(), "新宿主里现在一个插件都没有");
     }
 
     /// 诊断里每个字符串的用户目录都换掉（日志行、状态快照、原因）。

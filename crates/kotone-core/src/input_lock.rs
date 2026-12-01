@@ -213,6 +213,8 @@ pub struct Lease {
     /// 收回一开始就记下（[`RevokeReason::code`]，0 = 没收回）：正在发的那一下发完以前，新的一下已经不让发了。
     revoking: AtomicU8,
     state: Mutex<LeaseState>,
+    /// 收回做完（按着的都松开了）时叫醒等着的（[`InputGuard::finish`]）。
+    released: Condvar,
 }
 
 type Release = Arc<dyn Fn() + Send + Sync>;
@@ -269,7 +271,20 @@ impl Lease {
         for release in &state.releases {
             release();
         }
+        drop(state);
+        self.released.notify_all();
         true
+    }
+
+    /// 等到收回做完（`revoked` 记下了、按着的都松开了：两件事在同一把小锁里做完才放）。
+    fn wait_released(&self) {
+        let mut state = locked(&self.state);
+        while state.revoked.is_none() {
+            state = self
+                .released
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
     }
 }
 
@@ -359,6 +374,16 @@ impl InputGuard {
     /// 只收回这一次（`game.act` 时玩家按 Esc）：松开按着的键，锁让给排在后面的。
     pub fn revoke(&self) {
         self.lock.revoke_ticket(self.ticket, RevokeReason::Revoked);
+    }
+
+    /// 这一次做完了（插件方法的入口回调结束，ADR 065）：松开经这一次按着的键（在路上的那一下按完才松），之后经这一次再按
+    /// 都失败，再放开锁。正常结束，不算收回、不记日志。
+    pub fn finish(self) {
+        if !self.lease.revoke(RevokeReason::Revoked) {
+            // 已经在收回（到点、停下）：等那边把按着的键松完再放锁——下一位拿到锁之前，按着的键一定已经松开
+            self.lease.wait_released();
+        }
+        drop(self);
     }
 }
 

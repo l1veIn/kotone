@@ -220,10 +220,13 @@ pub fn run() {
             );
             // 前台是插件登记的窗口时交给插件的发法（ADR 041 D3：英雄联盟客户端，选英雄、房间里不按键）
             let providers = crate::foundation::game_chat::providers(app.handle());
-            // 方法登记（ADR 061 第 4 期）：三个入口共用那一份
+            // 方法登记（ADR 061 第 4 期）：三个入口共用那一份；插件桥新宿主里的方法每次挑时现取，挑中工具方法就回调
+            // 插件（ADR 065 第 3 期）
             let game_chat = Arc::new(
                 game_chat
                     .with_methods(foundation::output::methods::table().clone())
+                    .with_live_methods(plugins::host::methods)
+                    .with_method_callback(Arc::new(plugins::host::EntryCallback))
                     .with_providers(providers),
             );
             // 语音唤醒（ADR 017）：唤醒后的那次会话改用唤醒线程转来的音频，其余照常开麦克风。

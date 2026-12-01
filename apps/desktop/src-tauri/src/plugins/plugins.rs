@@ -768,9 +768,9 @@ pub fn stop_all() {
 /// - `stop` 钩子：内置插件是 `Plugin::stop`（现在只有游戏语音实现了：掐掉还没念完的话）；桥做好以后对每个接了桥的插件调
 ///   它在桥上声明的 stop 钩子，第三方插件（`remote_plugins`）现在没有这个钩子，留给 065。
 pub fn stop_plugin_methods() -> usize {
-    // 插件桥的新宿主管的插件（ADR 065 第 2 期）：给每个在跑、没标“玩家开的”插件发“停下”通知（不算进返回的入口回调数）
-    super::host::stop_methods("玩家让她停下");
-    stop_plugin_methods_in(gate::entry_calls(), registry(), gate::player_started())
+    // 插件桥的新宿主管的插件（ADR 065）：取消正在进行的入口回调（算进返回的个数），给每个在跑、没标“玩家开的”插件发“停下”通知
+    let bridged = super::host::stop_methods("玩家让她停下");
+    bridged + stop_plugin_methods_in(gate::entry_calls(), registry(), gate::player_started())
 }
 
 /// [`stop_plugin_methods`]：`entry_calls` 里正在执行的入口回调全部取消，`plugins` 里没标着“玩家开的”的调一遍 `stop` 钩子。

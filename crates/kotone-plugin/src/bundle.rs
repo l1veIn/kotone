@@ -215,7 +215,7 @@ pub fn validate_path(path: &Path, rules: &Rules) -> Result<Report, String> {
     let mut sections = vec![section];
     if let Some(dir) = &dir {
         sections.extend(skills(dir));
-        sections.extend(automations(dir));
+        sections.extend(automations(dir, manifest.as_ref()));
         sections.extend(messages(dir, manifest.as_ref()));
     }
     Ok(Report {
@@ -464,7 +464,13 @@ pub fn parse_automation(text: &str) -> Result<AutomationHeader, String> {
     toml::from_str(&header).map_err(|e| format!("说明不是合法的 TOML：{e}"))
 }
 
-fn automations(dir: &Path) -> Option<Section> {
+fn automations(dir: &Path, manifest: Option<&Manifest>) -> Option<Section> {
+    // 共享资源（ADR 065 类 3）：自带自动化用热键触发，清单里要声明热键，没声明的拿不到
+    let hotkey_declared = manifest.is_none_or(|m| {
+        m.resources
+            .iter()
+            .any(|r| r.kind == crate::manifest::ResourceKind::Hotkey)
+    });
     let list = entries(&dir.join("automations"))?;
     let mut section = Section::new("自动化");
     for path in list {
@@ -515,6 +521,11 @@ fn automations(dir: &Path) -> Option<Section> {
             if !AUTOMATION_TRIGGER_KEYS.contains(&key.as_str()) {
                 section.push(Level::Warn, format!("{at}：不认识的键 {key}"));
             }
+        }
+        if header.rest.contains_key("hotkey") && !hotkey_declared {
+            section.fail(format!(
+                "{at}：用热键触发，清单 [[resources]] 里要声明 kind = \"hotkey\"（玩家在热键页给它绑键；没声明的拿不到）"
+            ));
         }
         for problem in check_fields(&header.params, &[], "params") {
             section.problem(&Problem {

@@ -12,12 +12,23 @@
 //!   （[`Source`]）；同一档里只给某些游戏、某个场景的先于“哪个都行”的，再按登记的先后。
 //! - **选中的方法失败了只回执失败，不自动换下一个重发**：`pick` 只交回一个方法，入口照它做（锚点“开工前查漏”）。
 //! - “玩家按游戏改方法”这一期只有数据（设置 `gameMethods`）和判断，界面位置 ADR 069 定。
-//! - 插件桥做好以后（ADR 065），插件经桥的 `[[methods]]` 登记；现在由宿主从内置插件表照现在的来源登记（桌面端
-//!   `foundation/output/methods.rs`）。
+//! - 插件经桥的 `[[methods]]` 登记（ADR 065 第 3 期）：插件桥的宿主把清单里的方法换成 [`Method`]（按键数据是
+//!   [`ChatKeys`]，工具是 [`Method::tool`]），插件停了、出错时撤掉；内置插件的老来源照旧由桌面端从内置插件表登记
+//!   （`foundation/output/methods.rs`）。
+//! - **工具类方法 = 入口回调**（ADR 065“入口回调”）：入口挑中插件的一个工具时，交给 [`MethodCallback`]——宿主拿到输入锁
+//!   以后回调它，这一次调用期间借给它按键、打字、等待、检查前台这几个原语，持锁硬上限 3 秒，到时收回、按着的键松开，
+//!   回执“插件方法超时”（[`MethodFailure::TimedOut`]）。失败只回执，不换下一个方法。
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::catalog::Caller;
+use crate::inject::CancelToken;
+use crate::input_lock::InputBusy;
+use crate::profile::{GameProfile, ProfileChannel};
 
 /// 入口：发到游戏聊天。
 pub const GAME_CHAT_SEND: &str = crate::catalog::output::GAME_CHAT;
@@ -78,6 +89,42 @@ pub struct Method {
     pub source: Source,
     /// 插件的方法是它的一个工具时：工具名（入口执行时回调它，这一次调用期间借给它入口的本事，例如合成她的声音）。
     pub tool: Option<String>,
+    /// 插件的方法是一段按键数据时（只给 `game_chat.send`）：地基照着按，插件不参与（[`ChatKeys::apply`]）。
+    pub keys: Option<ChatKeys>,
+}
+
+/// 插件清单 `[[methods]]` 里的按键数据（发一行聊天的按键顺序，和游戏配置里的聊天键同一套时序）：地基照着按，插件不参与。
+/// 插件标准那一侧的类型是 `kotone_plugin::KeySequence`（同形状，宿主一对一转换）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatKeys {
+    /// 开聊天框的键；空 = 不按。
+    pub open: String,
+    /// 发送键；空 = 不按。
+    pub send: String,
+    pub pre_open_ms: u32,
+    pub pre_paste_ms: u32,
+    pub pre_send_ms: u32,
+    /// true = 剪贴板粘贴；false = 逐字打。
+    pub paste: bool,
+    /// 频道（空 = 只有一个频道）。
+    pub channels: Vec<ProfileChannel>,
+}
+
+impl ChatKeys {
+    /// 照这段按键数据发：游戏配置的聊天键、时序、频道换成插件给的（认游戏、窗口那几样照旧用游戏配置的）。控制台通道不走
+    /// （插件给的是按键数据）。
+    pub fn apply(&self, game: &GameProfile) -> GameProfile {
+        let mut wire = game.clone();
+        wire.open_chat_key = self.open.clone();
+        wire.send_key = self.send.clone();
+        wire.pre_open_delay_ms = self.pre_open_ms;
+        wire.pre_paste_delay_ms = self.pre_paste_ms;
+        wire.pre_send_delay_ms = self.pre_send_ms;
+        wire.prefer_clipboard_paste = self.paste;
+        wire.channels = self.channels.clone();
+        wire.console_chat = None;
+        wire
+    }
 }
 
 impl Method {
@@ -90,6 +137,7 @@ impl Method {
             scene: None,
             source: Source::Builtin,
             tool: None,
+            keys: None,
         }
     }
 
@@ -107,6 +155,14 @@ impl Method {
         Self {
             tool: Some(tool.to_string()),
             ..Self::plugin(entry, plugin, tool)
+        }
+    }
+
+    /// 插件的一段按键数据当方法（只给 `game_chat.send`；id 是 `插件/名字`）。
+    pub fn plugin_keys(plugin: &str, name: &str, keys: ChatKeys) -> Self {
+        Self {
+            keys: Some(keys),
+            ..Self::plugin(GAME_CHAT_SEND, plugin, name)
         }
     }
 
@@ -143,13 +199,15 @@ impl Method {
         }
     }
 
-    /// 同一档里的先后：只给某些游戏的、只给某个场景的在前。
+    /// 先后：专门插件 > 游戏库 > 内置默认；同一档里只给某些游戏的、只给某个场景的在前。**插件给的、没写游戏的方法排在内置
+    /// 默认后面**（065 第 3 期审查：一个插件不能靠“哪个游戏都行”接管所有游戏的入口；游戏语音这种跨游戏的插件方法在没有
+    /// 内置默认的入口里照样挑得到）。
     fn order(&self) -> (u8, bool, bool) {
-        (
-            self.source.rank(),
-            self.games.is_empty(),
-            self.scene.is_none(),
-        )
+        let rank = match &self.source {
+            Source::Plugin(_) if self.games.is_empty() => 3,
+            source => source.rank(),
+        };
+        (rank, self.games.is_empty(), self.scene.is_none())
     }
 }
 
@@ -238,6 +296,91 @@ impl MethodTable {
             .find(|m| m.plugin_id() == Some(plugin) && m.tool.as_deref() == Some(tool))
             .map(|m| m.entry.as_str())
     }
+
+    /// 再登记一批（插件桥的宿主现在登记着的方法，ADR 065）：同一个入口里 id 已经有的跳过（先登记的算数）。
+    pub fn with(mut self, more: impl IntoIterator<Item = Method>) -> Self {
+        for method in more {
+            if self.get(&method.entry, &method.id).is_none() {
+                self.methods.push(method);
+            }
+        }
+        self
+    }
+}
+
+// ---------------------------------------------------------------- 入口回调（ADR 065 第 3 期）
+
+/// 入口回调一次（入口挑中了插件的一个工具）。
+#[derive(Debug, Clone)]
+pub struct MethodCall {
+    /// 挑中的方法（[`Method::tool`] 是要回调的工具）。
+    pub method: Method,
+    /// 谁在用这个入口（锁的占用者写它；排不上时告诉玩家是谁占着）。
+    pub caller: Caller,
+    /// 哪个游戏（游戏配置 id；入口知道的话）。
+    pub game: Option<String>,
+    /// 给工具的参数（每个入口的样子见插件标准第 6 节）。
+    pub args: Value,
+    /// 排输入锁最多排到什么时候（到了还没轮到就 [`MethodFailure::Busy`]）。
+    pub wait_until: Instant,
+    /// 调用方自己的取消（ADR 062 第 7 件：自动化 `chat()` 跟着程序停）：取消了就和“停下”一样收回这一次（松开按着的键），
+    /// 回执“被停下”。
+    pub cancel: CancelToken,
+}
+
+/// 入口回调成了：插件工具的结果。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MethodReply {
+    pub text: String,
+    pub structured: Option<Value>,
+}
+
+/// 入口回调没成。只回执，不换下一个方法（ADR 061）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MethodFailure {
+    /// 持锁到了硬上限（3 秒），锁被收回、按着的键松开（ADR 065）。
+    TimedOut,
+    /// 被“停下”收回（ADR 062）。
+    Stopped,
+    /// 排输入锁排到时候还没轮到。
+    Busy(InputBusy),
+    /// 插件没在运行、没有这个工具、方法不是插件的工具。
+    NotRunning(String),
+    /// 插件的工具说失败了，或者别的（连接断了）。
+    Failed(String),
+}
+
+/// 回执里的那句话（ADR 065：“插件方法超时”）。
+pub const METHOD_TIMED_OUT: &str = "插件方法超时";
+
+impl MethodFailure {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::TimedOut => "methodTimedOut",
+            Self::Stopped => "methodStopped",
+            Self::Busy(_) => "busy",
+            Self::NotRunning(_) => "methodNotRunning",
+            Self::Failed(_) => "methodFailed",
+        }
+    }
+}
+
+impl std::fmt::Display for MethodFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TimedOut => f.write_str(METHOD_TIMED_OUT),
+            Self::Stopped => f.write_str("插件方法被停下了（按着的键已经松开，没做完的不补）"),
+            Self::Busy(busy) => write!(f, "{busy}"),
+            Self::NotRunning(why) | Self::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for MethodFailure {}
+
+/// 回调插件的工具方法（宿主实现：插件桥，`kotone_plugin::host`）。阻塞；异步的调用方放进 `spawn_blocking`。
+pub trait MethodCallback: Send + Sync {
+    fn call(&self, call: MethodCall) -> Result<MethodReply, MethodFailure>;
 }
 
 #[cfg(test)]
@@ -310,6 +453,49 @@ mod tests {
         // 同一个入口里 id 不能重复
         assert!(t.register(Method::builtin(GAME_CHAT_SEND, KEYS)).is_err());
         assert!(t.register(Method::builtin(GAME_CHAT_READ, KEYS)).is_ok());
+    }
+
+    /// 065 第 3 期审查：插件给的、没写游戏的方法排在内置默认后面（不接管所有游戏的入口）；没有内置默认的入口（游戏语音）里
+    /// 照样挑得到；写了游戏的照旧在内置前面。
+    #[test]
+    fn an_unscoped_plugin_method_ranks_after_the_builtin_default() {
+        let mut t = MethodTable::builtin();
+        t.register(Method::plugin_tool(GAME_CHAT_SEND, "farm", "farm.send"))
+            .unwrap();
+        t.register(Method::plugin_tool(GAME_CHAT_READ, "farm", "farm.read"))
+            .unwrap();
+        assert_eq!(
+            ids(t.candidates(GAME_CHAT_SEND, Some("lol"), Some(Scene::InGame), any)),
+            [CONSOLE, KEYS, "farm/farm.send"]
+        );
+        assert_eq!(
+            ids(t.candidates(GAME_CHAT_READ, Some("lol"), None, any)),
+            [SCREEN, "farm/farm.read"]
+        );
+        t.register(Method::plugin_tool(GAME_CHAT_SEND, "farm", "farm.lol").for_games(&["lol"]))
+            .unwrap();
+        assert_eq!(
+            ids(t.candidates(GAME_CHAT_SEND, Some("lol"), Some(Scene::InGame), any)),
+            ["farm/farm.lol", CONSOLE, KEYS, "farm/farm.send"]
+        );
+        // 游戏语音：只有插件给的，没写游戏照样挑到
+        t.register(Method::plugin_tool(
+            GAME_VOICE_SAY,
+            "game-voice",
+            "voice_chat.say",
+        ))
+        .unwrap();
+        assert_eq!(
+            t.pick(
+                GAME_VOICE_SAY,
+                Some("lol"),
+                None,
+                &MethodChoices::new(),
+                any
+            )
+            .map(|m| m.id.as_str()),
+            Some("game-voice/voice_chat.say")
+        );
     }
 
     /// 玩家按游戏改的方法（只有数据和判断）：选的那个在这里能用就用它，否则照先后；只交回一个，失败了不换下一个。

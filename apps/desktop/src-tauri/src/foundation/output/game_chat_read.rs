@@ -377,20 +377,85 @@ pub async fn read_frame(app: &AppHandle, frame: Frame) -> Result<ChatSnapshot, S
     })
 }
 
-/// 入口 `game_chat.read`：照方法登记挑方法（这一期只有截屏识别），读一次。
-pub async fn read(app: &AppHandle) -> Result<ChatSnapshot, String> {
-    let choices = settings(app).game_methods;
-    let game = active_profile(&settings(app)).id;
-    let picked = crate::foundation::output::methods::table()
-        .pick(method::GAME_CHAT_READ, Some(&game), None, &choices, |_| {
-            true
-        })
-        .map(|m| m.id.clone());
-    match picked.as_deref() {
-        Some(method::SCREEN) => read_chat(app).await,
-        Some(other) => Err(format!("读游戏聊天的方法 {other} 这一期还没有")),
+/// 入口 `game_chat.read`：照方法登记挑方法（内置的截屏识别；插件桥新宿主里插件登记的工具方法走入口回调，ADR 065 第 3 期），
+/// 读一次。挑中的失败只回执，不换下一个。
+pub async fn read(
+    app: &AppHandle,
+    caller: &kotone_core::catalog::Caller,
+) -> Result<ChatSnapshot, String> {
+    let settings = settings(app);
+    let profile = active_profile(&settings);
+    let picked = crate::foundation::output::methods::current()
+        .pick(
+            method::GAME_CHAT_READ,
+            Some(&profile.id),
+            None,
+            &settings.game_methods,
+            |_| true,
+        )
+        .cloned();
+    match picked {
+        Some(m) if m.id == method::SCREEN => read_chat(app).await,
+        Some(m) if m.tool.is_some() && m.plugin_id().is_some_and(crate::plugins::host::hosts) => {
+            read_via_plugin(m, &profile, caller).await
+        }
+        Some(other) => Err(format!("读游戏聊天的方法 {} 这一期还没有", other.id)),
         None => Err("没有能读游戏聊天的方法".into()),
     }
+}
+
+/// 插件的工具方法读聊天（入口回调）：插件回 `structuredContent.lines`（字符串数组）。读到的是别人写的字，和截屏识别的一样
+/// 当不可信的数据交出去。
+async fn read_via_plugin(
+    picked: method::Method,
+    profile: &GameProfile,
+    caller: &kotone_core::catalog::Caller,
+) -> Result<ChatSnapshot, String> {
+    let started = Instant::now();
+    let plugin = picked.plugin_id().unwrap_or_default().to_string();
+    let id = picked.id.clone();
+    let reply = crate::plugins::host::call_method(method::MethodCall {
+        method: picked,
+        caller: caller.clone(),
+        game: Some(profile.id.clone()),
+        args: json!({}),
+        wait_until: Instant::now() + kotone_core::input_lock::INPUT_LOCK_WAIT,
+        cancel: Default::default(),
+    })
+    .await
+    .map_err(|failure| format!("{plugin}：{failure}"))?;
+    let lines = reply
+        .structured
+        .as_ref()
+        .and_then(|s| s.get("lines"))
+        .and_then(Value::as_array)
+        .map(|lines| {
+            lines
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|text| OcrLine {
+                    text: text.to_string(),
+                    bbox: None,
+                    confidence: None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(ChatSnapshot {
+        window_title: String::new(),
+        process_name: None,
+        image_size: (0, 0),
+        ocr_region: None,
+        ocr_model: id,
+        ocr_lines: lines,
+        tracked: Vec::new(),
+        profile_name: profile.display_name.clone(),
+        profile_notes: profile.companion_notes.clone(),
+        phases: vec![("plugin", started.elapsed().as_millis() as u64)],
+        ocr_backend: format!("plugin:{plugin}"),
+        data_egress: "插件".into(),
+        warnings: Vec::new(),
+    })
 }
 
 #[cfg(test)]

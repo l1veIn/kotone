@@ -290,6 +290,23 @@ impl OverlayConfig {
             .chain(own)
             .collect()
     }
+
+    /// 同 [`Self::zones_for`]，再加上游戏插件在清单里声明的默认避让区（ADR 074 / 065：`(只给哪个游戏, 避让区)`，`None` =
+    /// 哪个游戏都算）。玩家设了同 id 的以玩家的为准。
+    pub fn zones_with_defaults<'a>(
+        &'a self,
+        game: Option<&str>,
+        defaults: &'a [(Option<String>, AvoidZone)],
+    ) -> Vec<&'a AvoidZone> {
+        let mut zones = self.zones_for(game);
+        for (only, zone) in defaults {
+            let here = only.is_none() || only.as_deref() == game;
+            if here && !zones.iter().any(|z| z.id == zone.id) {
+                zones.push(zone);
+            }
+        }
+        zones
+    }
 }
 
 #[cfg(test)]
@@ -388,6 +405,68 @@ mod tests {
             ]
         );
         assert_eq!(ids(Some("dota2")), ids(None));
+    }
+
+    /// 游戏插件清单里声明的默认避让区（ADR 065 第 3 期）：只给它那个游戏的只在那个游戏前台时算；玩家设了同 id 的以玩家的为准。
+    #[test]
+    fn plugin_defaults_join_unless_the_player_set_the_same_id() {
+        let config = OverlayConfig {
+            avoid_zones: vec![zone("top-bar", Space::Screen, [0.0, 0.0, 1.0, 0.05])],
+            game_avoid_zones: BTreeMap::from([(
+                "lol".to_string(),
+                vec![zone("lol.minimap", Space::Game, [0.8, 0.7, 1.0, 1.0])],
+            )]),
+        };
+        let defaults = vec![
+            (
+                Some("lol".to_string()),
+                zone("lol.minimap", Space::Game, [0.82, 0.72, 1.0, 1.0]),
+            ),
+            (
+                Some("farmsim".to_string()),
+                zone("farm.minimap", Space::Game, [0.82, 0.72, 1.0, 1.0]),
+            ),
+            (
+                None,
+                zone("farm.banner", Space::Screen, [0.0, 0.9, 1.0, 1.0]),
+            ),
+        ];
+        let zones = |game| {
+            config
+                .zones_with_defaults(game, &defaults)
+                .iter()
+                .map(|z| (z.id.clone(), z.rect[0]))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            zones(Some("farmsim")),
+            [
+                ("top-bar".to_string(), 0.0),
+                ("farm.minimap".to_string(), 0.82),
+                ("farm.banner".to_string(), 0.0),
+            ]
+        );
+        // 玩家给英雄联盟设了同 id 的：用玩家的
+        assert_eq!(
+            zones(Some("lol")),
+            [
+                ("top-bar".to_string(), 0.0),
+                ("lol.minimap".to_string(), 0.8),
+                ("farm.banner".to_string(), 0.0),
+            ]
+        );
+        assert_eq!(
+            zones(None),
+            [
+                ("top-bar".to_string(), 0.0),
+                ("farm.banner".to_string(), 0.0)
+            ]
+        );
+        // 没有默认的：和 zones_for 一样
+        assert_eq!(
+            config.zones_with_defaults(Some("lol"), &[]),
+            config.zones_for(Some("lol"))
+        );
     }
 
     /// 手改 config.json 写坏了：读的时候坏的那几块丢掉，好的留下；整份不是对象也只当没设（不会让别的设置跟着恢复默认）。

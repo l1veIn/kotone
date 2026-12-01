@@ -146,6 +146,11 @@ fn receipt(outcome: &ChatOutcome, send: bool) -> String {
             outcome.channel_name,
             if total > 1 { "，连成一条" } else { "" }
         ),
+        (SendRoute::Method, _) => format!(
+            "已经交给{}插件的方法发到{}（{n}/{total} 行）；只证明插件说做完了，不证明服务器已收到",
+            outcome.plugin.as_deref().unwrap_or(""),
+            outcome.channel_name
+        ),
         (_, false) => {
             format!("已打进聊天框，未按发送键（{n}/{total} 行）；只证明本机按键已执行，不证明服务器已收到")
         }

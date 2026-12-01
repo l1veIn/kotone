@@ -117,6 +117,8 @@ pub enum SendRoute {
     Console,
     /// 游戏客户端自己的聊天接口（ADR 041 第 2 期：游戏插件提供的发法，例如英雄联盟选英雄、房间里），不按键
     Client,
+    /// 插件桥登记的工具方法（ADR 065 第 3 期，入口回调）：地基拿锁、回调插件，按键由插件经桥借的原语按
+    Method,
 }
 
 impl SendRoute {
@@ -125,6 +127,7 @@ impl SendRoute {
             Self::Keys => "keys",
             Self::Console => "console",
             Self::Client => "client",
+            Self::Method => "method",
         }
     }
 }

@@ -16,9 +16,10 @@ use kotone_core::output::args::{
     AskPlayer, DEFAULT_ASK_TIMEOUT_SECS, MAX_ASK_PLAYER_CHARS, MAX_CHOICES, MAX_CHOICE_CHARS,
 };
 use rmcp::model::{
-    CallToolRequest, CallToolRequestParams, ClientCapabilities, ClientConfig, ClientRequest,
-    CustomNotification, CustomRequest, CustomResult, ElicitRequestParams, ElicitResult, ErrorCode,
-    Implementation, LoggingLevel, LoggingMessageNotificationParam, ProtocolVersion, ServerResult,
+    CallToolRequest, CallToolRequestParams, CancelledNotification, CancelledNotificationParam,
+    ClientCapabilities, ClientConfig, ClientRequest, CustomNotification, CustomRequest,
+    CustomResult, ElicitRequestParams, ElicitResult, ErrorCode, Implementation, LoggingLevel,
+    LoggingMessageNotificationParam, ProtocolVersion, RequestMetaObject, ServerResult,
     SetLevelRequest, SetLevelRequestParams,
 };
 use rmcp::service::{PeerRequestOptions, RequestContext, RoleClient};
@@ -27,13 +28,18 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
+use super::entry::{self, Callback};
 use super::{CallError, Launch, Limits, Managed, Shared, SourceState, ToolOutcome};
 use crate::bridge::{
     self, method, CompanionAudible, Cookie, Dirs, DownloadParams, DownloadResult, EmitParams,
-    EmitResult, ErrorKind, HostInfo, ScreenOcrParams, ScreenTexts, SecretName, SecretSetParams,
-    SecretValue, SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams,
-    Synthesized, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams, WebWindowState,
+    EmitResult, ErrorKind, Foreground, HostInfo, InputKeyParams, InputToken, InputTypeParams,
+    InputWaitParams, KeyAction, MicrophoneState, ScreenOcrParams, ScreenTexts, SecretName,
+    SecretSetParams, SecretValue, SourceStatusParams, StatePatchParams, StatePutParams,
+    SynthesizeParams, Synthesized, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams,
+    WebWindowState,
 };
+use crate::manifest::ResourceKind;
+use kotone_core::computer::input::Input;
 
 /// 一条连上的插件。
 pub(crate) struct Connection {
@@ -307,14 +313,20 @@ impl BridgeHandler {
         })
     }
 
-    /// 用当前角色的声音合成：**只在入口回调里能用**（ADR 065 / 061）。入口回调第 3 期才接，这一期没有“在入口回调里”的
-    /// 调用，一律拒绝。判断点就是这里：第 3 期按这次请求带的入口回调令牌放行。
+    /// 用当前角色的声音合成：**只在入口回调里能用**（ADR 065 / 061）：带着 `game_voice.say` 的方法这一次回调的令牌才放行，
+    /// 别的时候（没令牌、令牌作废了、别的入口）一律拒绝，免得插件拿她的声音绕过说话队列。
     async fn synthesize(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
         let p: SynthesizeParams = params(request)?;
-        if !in_entry_callback(request) {
+        // 只放行 game_voice.say 这一次要说的那一句、只放行一次（065 第 3 期审查：不能借这一次的令牌合成别的话）
+        let allowed = p
+            .token
+            .as_deref()
+            .and_then(|token| entry::callback_of(&self.managed, token))
+            .is_some_and(|c| c.take_say(&p.text));
+        if !allowed {
             return Err(bridge_error(
                 ErrorKind::NotHere,
-                "用她的声音合成只在入口回调（game_voice.say 的方法）里能用",
+                "用她的声音合成只在入口回调（game_voice.say 的方法）里能用，只能合成这一次要说的那一句、只能合成一次",
             ));
         }
         let (pcm, sample_rate) = self
@@ -361,6 +373,124 @@ impl BridgeHandler {
             .await
             .map_err(|why| bridge_error(ErrorKind::Unavailable, why))?;
         reply(ScreenTexts { texts })
+    }
+
+    /// 共享资源（ADR 065 类 3）：清单 `[[resources]]` 里声明了这一种才给。
+    fn needs_resource(&self, kind: ResourceKind, what: &str) -> Result<(), ErrorData> {
+        if entry::declares(&self.managed, kind) {
+            return Ok(());
+        }
+        Err(bridge_error(
+            ErrorKind::NotDeclared,
+            format!(
+                "{what}要在清单 [[resources]] 里声明 kind = \"{}\"，没声明的拿不到",
+                kind.as_str()
+            ),
+        ))
+    }
+
+    /// 入口回调这一次（令牌）：是自己正在进行的、还没结束（没调用完、没超时、没被停下）的才算。
+    fn callback(&self, token: &str) -> Result<Arc<Callback>, ErrorData> {
+        entry::callback_of(&self.managed, token).ok_or_else(|| {
+            bridge_error(
+                ErrorKind::NotHere,
+                "按键、打字这些只在入口回调这一次调用期间能用：令牌不对，或者这一次已经结束、超时（3 秒）、被停下了",
+            )
+        })
+    }
+
+    /// 借给入口回调的按键原语的结果：被收回（超时、停下）以后再按是 `not_here`，发不出去是 `unavailable`。
+    fn pressed(callback: &Callback, result: Result<(), String>) -> Result<CustomResult, ErrorData> {
+        match result {
+            Ok(()) => empty(),
+            Err(why) if callback.lease.revoked().is_some() => Err(bridge_error(
+                ErrorKind::NotHere,
+                format!("这一次入口回调的键盘{why}，没按出去的不补"),
+            )),
+            Err(why) => Err(bridge_error(ErrorKind::Unavailable, why)),
+        }
+    }
+
+    fn permit_input(&self, callback: &Callback, capability: &str) -> Result<(), ErrorData> {
+        self.shared
+            .services
+            .permit_input(self.id(), capability, callback.game.as_deref())
+            .map_err(|why| bridge_error(ErrorKind::Denied, why))
+    }
+
+    fn input_key(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
+        let p: InputKeyParams = params(request)?;
+        let callback = self.callback(&p.token)?;
+        if p.keys.trim().is_empty()
+            || p.keys.trim() != p.keys
+            || p.keys.chars().count() > bridge::MAX_KEY_NAME_CHARS
+            || !callback.hands.key_known(&p.keys)
+        {
+            return Err(bridge_error(
+                ErrorKind::InvalidParams,
+                format!(
+                    "不认识的键 “{}”（写法和游戏配置里的聊天键一样：Enter、Shift+Enter）",
+                    p.keys
+                ),
+            ));
+        }
+        self.permit_input(&callback, "input.key")?;
+        callback.guard_send();
+        let hands = &callback.hands;
+        let result = match p.action {
+            KeyAction::Press => hands.send(Input::KeyPress { keys: p.keys }),
+            KeyAction::Down => hands.key_down(&p.keys),
+            KeyAction::Up => hands.key_up(&p.keys),
+        };
+        Self::pressed(&callback, result)
+    }
+
+    fn input_type(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
+        let p: InputTypeParams = params(request)?;
+        let callback = self.callback(&p.token)?;
+        if p.text.is_empty() || p.text.chars().count() > bridge::MAX_TYPE_CHARS {
+            return Err(bridge_error(
+                ErrorKind::InvalidParams,
+                format!("一次打 1–{} 个字", bridge::MAX_TYPE_CHARS),
+            ));
+        }
+        self.permit_input(&callback, "input.type")?;
+        callback.guard_send();
+        let result = callback.hands.send(Input::Type { text: p.text });
+        Self::pressed(&callback, result)
+    }
+
+    async fn input_wait(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
+        let p: InputWaitParams = params(request)?;
+        let callback = self.callback(&p.token)?;
+        if p.ms > bridge::MAX_WAIT_MS {
+            return Err(bridge_error(
+                ErrorKind::InvalidParams,
+                format!("一次最多等 {} 毫秒", bridge::MAX_WAIT_MS),
+            ));
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(p.ms)) => {}
+            _ = callback.done.cancelled() => {}
+        }
+        if callback.live() {
+            empty()
+        } else {
+            Err(bridge_error(
+                ErrorKind::NotHere,
+                "等的时候这一次入口回调结束了（超时、被停下）",
+            ))
+        }
+    }
+
+    fn input_foreground(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
+        let p: InputToken = params(request)?;
+        let callback = self.callback(&p.token)?;
+        let front = (callback.foreground)();
+        reply(Foreground {
+            process: front.as_ref().and_then(|f| f.process.clone()),
+            is_kotone: front.is_some_and(|f| f.own_process),
+        })
     }
 
     async fn dispatch(&self, request: CustomRequest) -> Result<CustomResult, ErrorData> {
@@ -426,9 +556,22 @@ impl BridgeHandler {
                 empty()
             }
             method::VOICE_SYNTHESIZE => self.synthesize(&request).await,
-            method::COMPANION_AUDIBLE => reply(CompanionAudible {
-                audible: services.companion_audible(),
-            }),
+            method::COMPANION_AUDIBLE => {
+                self.needs_resource(ResourceKind::Speaker, "伙伴在不在出声（共用扬声器）")?;
+                reply(CompanionAudible {
+                    audible: services.companion_audible(),
+                })
+            }
+            method::MICROPHONE_STATE => {
+                self.needs_resource(ResourceKind::Microphone, "麦克风在不在用")?;
+                reply(MicrophoneState {
+                    in_use: services.microphone_in_use(),
+                })
+            }
+            method::INPUT_KEY => self.input_key(&request),
+            method::INPUT_TYPE => self.input_type(&request),
+            method::INPUT_WAIT => self.input_wait(&request).await,
+            method::INPUT_FOREGROUND => self.input_foreground(&request),
             method::SCREEN_OCR => self.screen_ocr(&request).await,
             method::OCR_LOCAL => {
                 self.may_read("ocr.local")?;
@@ -440,11 +583,6 @@ impl BridgeHandler {
             )),
         }
     }
-}
-
-/// 这次请求是不是在入口回调里（第 3 期：入口回调借出原语时带一个令牌，同一次调用的才有效）。这一期没有入口回调。
-fn in_entry_callback(_request: &CustomRequest) -> bool {
-    false
 }
 
 /// 问玩家的表单里不许出现的（ADR 065：表单里不许要密码和 Key）。
@@ -711,42 +849,95 @@ impl Connection {
             )
             .await
             .map_err(|e| CallError::Failed(format!("插件断开了：{e}")))?;
-        let result = handle.await_response().await.map_err(|e| match e {
-            ServiceError::Timeout { timeout } => CallError::Timeout(timeout),
-            ServiceError::McpError(data) => CallError::Failed(data.message.to_string()),
-            ServiceError::TransportClosed => CallError::Failed("插件断开了".into()),
-            other => CallError::Failed(other.to_string()),
-        })?;
-        let raw = match result {
-            ServerResult::CallToolResult(result) => {
-                serde_json::to_value(result).unwrap_or_default()
-            }
-            other => {
-                return Err(CallError::Failed(format!(
-                    "插件回的不是工具结果：{}",
-                    serde_json::to_value(other).unwrap_or_default()
-                )))
-            }
-        };
-        let text = raw
-            .get("content")
-            .and_then(Value::as_array)
-            .map(|blocks| {
-                blocks
-                    .iter()
-                    .filter_map(|b| b.get("text").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default();
-        Ok(ToolOutcome {
-            is_error: raw.get("isError").and_then(Value::as_bool).unwrap_or(false),
-            text,
-            structured: raw.get("structuredContent").cloned(),
-            raw,
-        })
+        tool_outcome(handle.await_response().await)
     }
 
+    /// 入口回调调插件的工具（[`super::PluginHost::call_method`]）：`_meta` 里带这一次的令牌；`revoked`（锁被收回）、`stop`
+    /// （停下）、`max` 任何一个先到，就给插件发 `notifications/cancelled`、返回 None（不等插件）。
+    pub(crate) async fn call_tool_until(
+        &self,
+        name: &str,
+        arguments: Value,
+        meta: Value,
+        revoked: &CancellationToken,
+        stop: &CancellationToken,
+        max: Duration,
+    ) -> Option<Result<ToolOutcome, CallError>> {
+        let mut params = CallToolRequestParams::new(name.to_string());
+        match arguments {
+            Value::Null => {}
+            Value::Object(map) => params = params.with_arguments(map),
+            _ => {
+                return Some(Err(CallError::Failed(
+                    "工具的参数要是一个 JSON 对象".into(),
+                )))
+            }
+        }
+        let meta: RequestMetaObject = serde_json::from_value(meta).unwrap_or_default();
+        let handle = match self
+            .peer
+            .send_request_with_option(
+                ClientRequest::CallToolRequest(CallToolRequest::new(params)),
+                PeerRequestOptions::no_options().with_meta(meta),
+            )
+            .await
+        {
+            Ok(handle) => handle,
+            Err(e) => return Some(Err(CallError::Failed(format!("插件断开了：{e}")))),
+        };
+        let id = handle.id.clone();
+        let reason = tokio::select! {
+            result = handle.await_response() => return Some(tool_outcome(result)),
+            _ = revoked.cancelled() => "入口回调的输入锁被收回了（超时或者停下）",
+            _ = stop.cancelled() => "玩家按了停下",
+            _ = tokio::time::sleep(max) => "入口回调超时",
+        };
+        let note = CancelledNotification::new(CancelledNotificationParam::new(
+            Some(id),
+            Some(reason.to_string()),
+        ));
+        let _ = self.peer.send_notification(note.into()).await;
+        None
+    }
+}
+
+/// 工具调用的回应 → [`ToolOutcome`]。
+fn tool_outcome(response: Result<ServerResult, ServiceError>) -> Result<ToolOutcome, CallError> {
+    let result = response.map_err(|e| match e {
+        ServiceError::Timeout { timeout } => CallError::Timeout(timeout),
+        ServiceError::McpError(data) => CallError::Failed(data.message.to_string()),
+        ServiceError::TransportClosed => CallError::Failed("插件断开了".into()),
+        other => CallError::Failed(other.to_string()),
+    })?;
+    let raw = match result {
+        ServerResult::CallToolResult(result) => serde_json::to_value(result).unwrap_or_default(),
+        other => {
+            return Err(CallError::Failed(format!(
+                "插件回的不是工具结果：{}",
+                serde_json::to_value(other).unwrap_or_default()
+            )))
+        }
+    };
+    let text = raw
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter_map(|b| b.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    Ok(ToolOutcome {
+        is_error: raw.get("isError").and_then(Value::as_bool).unwrap_or(false),
+        text,
+        structured: raw.get("structuredContent").cloned(),
+        raw,
+    })
+}
+
+impl Connection {
     /// 发一个通知（“停下”）。
     pub(crate) async fn notify(&self, method: &str, params: Value) {
         let note = CustomNotification::new(method, Some(params));

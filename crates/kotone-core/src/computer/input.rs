@@ -172,6 +172,16 @@ impl Hands {
         out
     }
 
+    /// 一双一直经 `lease` 这一次锁按的手（插件方法在入口回调里借原语，ADR 065：一次回调里桥上来好几次请求，都经这一次）。
+    /// 锁被收回时统一松开它按着的；之后再按都失败。
+    pub fn leased(inject: Arc<dyn Inject>, lease: &Arc<Lease>) -> Self {
+        let hands = Self::new(inject);
+        let inner = hands.inner.clone();
+        lease.on_revoke(Arc::new(move || inner.release_all()));
+        *hands.inner.lease.lock().unwrap() = Some(lease.clone());
+        hands
+    }
+
     /// 经现在这一次锁做 `f`（被收回了就失败，说“被收回” / “超时被收回”）；没拿锁时直接做。
     fn guarded(&self, f: impl FnOnce(&Inner) -> Result<(), String>) -> Result<(), String> {
         let lease = self.inner.lease.lock().unwrap().clone();
@@ -324,5 +334,119 @@ mod tests {
         // 锁外（松开键不拿锁）照常
         hands.send(Input::KeyPress { keys: key("E") }).unwrap();
         assert_eq!(fake.0.lock().unwrap().len(), 5);
+    }
+
+    /// ADR 065 第 3 期：入口回调借出去的手一直经这一次锁按；这一次做完（`finish`）时松开还按着的、放开锁，之后再按都失败。
+    #[test]
+    fn leased_hands_release_when_the_call_finishes() {
+        use crate::catalog::Caller;
+        use crate::input_lock::{InputHolder, InputLock, InputUse};
+        let fake = Arc::new(Fake::default());
+        let lock = InputLock::new();
+        let guard = lock
+            .acquire_for(InputHolder::new(
+                Caller::plugin("demo"),
+                InputUse::PluginMethod,
+            ))
+            .unwrap();
+        let hands = Hands::leased(fake.clone(), guard.lease());
+        hands.key_down("Shift").unwrap();
+        hands
+            .send(Input::KeyPress {
+                keys: "Enter".into(),
+            })
+            .unwrap();
+        guard.finish();
+        assert_eq!(lock.holder(), None);
+        assert_eq!(
+            hands.send(Input::KeyPress { keys: "Q".into() }),
+            Err("被收回".to_string())
+        );
+        assert_eq!(
+            *fake.0.lock().unwrap(),
+            [
+                Input::KeyDown {
+                    keys: "Shift".into()
+                },
+                Input::KeyPress {
+                    keys: "Enter".into()
+                },
+                Input::KeyUp {
+                    keys: "Shift".into()
+                },
+            ]
+        );
+    }
+
+    /// 065 第 3 期审查：看守到点收回（松键很慢）和这一次自己 `finish` 同时发生——`finish` 等收回松完键才放锁，下一位拿到锁
+    /// 之前 KeyUp 一定已经发出去了。
+    #[test]
+    fn finish_racing_the_watcher_releases_before_the_next_holder() {
+        use crate::catalog::Caller;
+        use crate::input_lock::{InputHolder, InputLock, InputUse};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        /// 松键时先举手、慢慢松（看守正在收回的那一刻）。
+        struct Slow {
+            log: Arc<Mutex<Vec<String>>>,
+            releasing: Arc<AtomicBool>,
+        }
+        impl Inject for Slow {
+            fn send(&self, input: &Input) -> Result<(), InjectError> {
+                if let Input::KeyUp { keys } = input {
+                    self.releasing.store(true, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(300));
+                    self.log.lock().unwrap().push(format!("up {keys}"));
+                } else {
+                    self.log.lock().unwrap().push(format!("{input:?}"));
+                }
+                Ok(())
+            }
+            fn key_known(&self, _: &str) -> bool {
+                true
+            }
+        }
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let releasing = Arc::new(AtomicBool::new(false));
+        let lock = InputLock::new();
+        let guard = lock
+            .acquire_limited(
+                InputHolder::new(Caller::plugin("demo"), InputUse::PluginMethod),
+                Instant::now() + Duration::from_secs(1),
+                &|| false,
+                Duration::from_millis(50),
+            )
+            .unwrap();
+        let hands = Hands::leased(
+            Arc::new(Slow {
+                log: log.clone(),
+                releasing: releasing.clone(),
+            }),
+            guard.lease(),
+        );
+        hands.key_down("W").unwrap();
+        // 等看守到点、正在松 W
+        let start = Instant::now();
+        while !releasing.load(Ordering::SeqCst) {
+            assert!(start.elapsed() < Duration::from_secs(5), "看守没到点收回");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let next = {
+            let lock = lock.clone();
+            let log = log.clone();
+            std::thread::spawn(move || {
+                let _g = lock
+                    .acquire_for(InputHolder::new(Caller::companion(), InputUse::Keys))
+                    .unwrap();
+                log.lock().unwrap().push("next".into());
+            })
+        };
+        guard.finish();
+        next.join().unwrap();
+        let log = log.lock().unwrap().clone();
+        assert_eq!(log.len(), 3, "{log:?}");
+        assert!(log[0].contains("KeyDown"), "{log:?}");
+        assert_eq!(&log[1..], ["up W", "next"]);
     }
 }

@@ -7,6 +7,8 @@
 //! - **插件调宿主**：服务器发给客户端的请求，方法名都以 `kotone/` 开头（[`method`]）。结果是 JSON 对象；没什么可回的回 `{}`。
 //!   （MCP 2026-07-28 起不许服务器主动发请求，到时桥要换走法；现在宿主固定用 `initialize` 握手。）
 //! - **宿主通知插件**：[`notification`]。
+//! - **入口回调**（插件标准第 6 节）：宿主回调插件登记的工具方法时，在 `tools/call` 的 `_meta` 里带 [`ENTRY_META`]
+//!   （[`EntryMeta`]：这一次的令牌、入口、游戏）；这一次调用期间插件拿令牌调 `kotone/input.*`、`kotone/voice.synthesize`。
 //! - **错误**：JSON-RPC 错误，`code` 见 [`ErrorKind`]，`data` 是 `{"kotone": "<种类>"}`，`message` 是给人看的一句话。
 
 use serde::{Deserialize, Serialize};
@@ -96,9 +98,19 @@ pub mod method {
     pub const SCREEN_OCR: &str = "kotone/screen.ocr";
     /// 本地文字识别能不能用：`{}` → [`super::LocalOcr`]。
     pub const OCR_LOCAL: &str = "kotone/ocr.local";
+    /// 入口回调里借的原语：按一个键（按一下 / 按下 / 松开）：[`super::InputKeyParams`] → `{}`。
+    pub const INPUT_KEY: &str = "kotone/input.key";
+    /// 入口回调里借的原语：打字：[`super::InputTypeParams`] → `{}`。
+    pub const INPUT_TYPE: &str = "kotone/input.type";
+    /// 入口回调里借的原语：等一会儿（被收回就提前回错）：[`super::InputWaitParams`] → `{}`。
+    pub const INPUT_WAIT: &str = "kotone/input.wait";
+    /// 入口回调里借的原语：看前台是谁：[`super::InputToken`] → [`super::Foreground`]。
+    pub const INPUT_FOREGROUND: &str = "kotone/input.foreground";
+    /// Kotone 这会儿在不在用麦克风（要在清单里声明 `microphone`）：`{}` → [`super::MicrophoneState`]。
+    pub const MICROPHONE_STATE: &str = "kotone/microphone.state";
 
     /// 全部（宿主认的就这些）。
-    pub const ALL: [&str; 15] = [
+    pub const ALL: [&str; 20] = [
         EVENT_EMIT,
         STATE_PUT,
         STATE_PATCH,
@@ -114,7 +126,111 @@ pub mod method {
         COMPANION_AUDIBLE,
         SCREEN_OCR,
         OCR_LOCAL,
+        INPUT_KEY,
+        INPUT_TYPE,
+        INPUT_WAIT,
+        INPUT_FOREGROUND,
+        MICROPHONE_STATE,
     ];
+
+    /// 只在入口回调里能用的（要带这一次的令牌）。
+    pub const IN_ENTRY_CALLBACK: [&str; 5] = [
+        INPUT_KEY,
+        INPUT_TYPE,
+        INPUT_WAIT,
+        INPUT_FOREGROUND,
+        VOICE_SYNTHESIZE,
+    ];
+}
+
+/// 入口回调时 `tools/call` 的 `_meta` 里的键（值是 [`EntryMeta`]）。
+pub const ENTRY_META: &str = "kotone/entry";
+
+/// 入口回调的那一次（宿主放在 `tools/call` 的 `_meta.kotone/entry` 里）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryMeta {
+    /// 这一次的令牌：调 `kotone/input.*`、`kotone/voice.synthesize` 时带上。调用结束、超时（持锁 3 秒）、玩家按“停下”以后作废。
+    pub token: String,
+    /// 哪个入口（`game_chat.send` / `game_chat.read` / `game_voice.say`）。
+    pub entry: String,
+    /// 哪个游戏（游戏 id；入口不知道时没有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<String>,
+}
+
+/// 入口回调里一次按键最多几个字（键名，例如 `Shift+Enter`）。
+pub const MAX_KEY_NAME_CHARS: usize = 32;
+/// 入口回调里一次打字最多几个字（和自动化的 `type_text` 一样）。
+pub const MAX_TYPE_CHARS: usize = 200;
+/// 入口回调里一次最多等多久（毫秒；持锁本来就只有 3 秒）。
+pub const MAX_WAIT_MS: u64 = 3000;
+
+/// 按键的动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyAction {
+    /// 按一下（按下再松开）。
+    #[default]
+    Press,
+    /// 按下不松（这一次调用结束、超时、停下时宿主一定替你松开）。
+    Down,
+    /// 松开。
+    Up,
+}
+
+/// `kotone/input.key` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputKeyParams {
+    /// 入口回调这一次的令牌（[`EntryMeta::token`]）。
+    pub token: String,
+    /// 键名，组合键用 `+`（`Enter`、`Shift+Enter`、`Ctrl+V`），和游戏配置里的聊天键同一个写法。
+    pub keys: String,
+    #[serde(default)]
+    pub action: KeyAction,
+}
+
+/// `kotone/input.type` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputTypeParams {
+    pub token: String,
+    /// 要打的字（Unicode 逐字，不碰剪贴板），最多 [`MAX_TYPE_CHARS`] 个字。
+    pub text: String,
+}
+
+/// `kotone/input.wait` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputWaitParams {
+    pub token: String,
+    /// 等几毫秒（最多 [`MAX_WAIT_MS`]）。
+    pub ms: u64,
+}
+
+/// 只带令牌的参数（`kotone/input.foreground`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputToken {
+    pub token: String,
+}
+
+/// `kotone/input.foreground` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Foreground {
+    /// 前台窗口的程序名（`League of Legends.exe`）；拿不到、没有前台是 null。
+    pub process: Option<String>,
+    /// 前台是 Kotone 自己的窗口。
+    pub is_kotone: bool,
+}
+
+/// `kotone/microphone.state` 的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MicrophoneState {
+    /// Kotone 这会儿在用麦克风（玩家按着呼叫键、说话键，在通话里，或者自动化在听）。
+    pub in_use: bool,
 }
 
 /// 宿主发给插件的通知。
@@ -279,6 +395,9 @@ pub struct WebWindowCookies {
 #[serde(deny_unknown_fields)]
 pub struct SynthesizeParams {
     pub text: String,
+    /// 入口回调这一次的令牌（只有 `game_voice.say` 的方法在回调里能合成；没有令牌一律 `not_here`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 /// `kotone/voice.synthesize` 的结果：单声道 PCM。
@@ -351,7 +470,7 @@ pub enum ErrorKind {
     InvalidParams,
     /// 宿主不认这个方法（JSON-RPC 标准的 -32601）。
     MethodNotFound,
-    /// 清单里没登记（事件、`[state]`、数据源）。
+    /// 清单里没登记（事件、`[state]`、数据源、共享资源）。
     NotDeclared,
     /// 数据不合清单里的 Schema。
     Schema,
@@ -361,7 +480,7 @@ pub enum ErrorKind {
     NotYours,
     /// 太大了（状态快照超过上限）。
     TooLarge,
-    /// 这里不能用（合成只在入口回调里能用）。
+    /// 这里不能用：只在入口回调里能用的（`input.*`、合成），令牌不对、这一次已经结束、超时或者被停下了。
     NotHere,
     /// 要的数据开关关着。
     SourceOff,

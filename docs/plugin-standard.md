@@ -138,7 +138,7 @@ schema = { type = "object", properties = { gold = { type = "integer", descriptio
 [[methods]]
 name = "farm.chat_keys"
 entry = "game_chat.send"
-games = ["farmsim"]           # 可选：给哪些游戏；空 = 都行
+games = ["farmsim"]           # 给哪些游戏：game_chat.send / game_chat.read 必填；game_voice.say 可以不写（= 都行）
 scene = "inGame"              # 可选：champSelect（选人阶段）| inGame（对局中）
 keys = { open = "Enter", send = "Enter", pre_open_ms = 50, pre_send_ms = 80, paste = false, channels = [{ id = "all", label = "所有人", prefix = "/all ", default = true }] }
 
@@ -146,18 +146,23 @@ keys = { open = "Enter", send = "Enter", pre_open_ms = 50, pre_send_ms = 80, pas
 [[methods]]
 name = "farm.chat_client"
 entry = "game_chat.send"
+games = ["farmsim"]
 scene = "champSelect"
 tool = "farm.send_chat"
 ```
 
 - `entry` 只有三个：`game_chat.send`（发到游戏聊天）、`game_chat.read`（读游戏聊天）、`game_voice.say`（说到游戏语音里）。
+- **发聊天、读聊天的方法必须写 `games`**（“这个游戏怎么做”是按游戏的；`plugin validate` 不写就报错）。`game_voice.say` 可以不写；不写游戏的插件方法排在 Kotone 内置的默认做法后面（不会接管所有游戏）。
 - 内容是 `keys` 或 `tool`，**二选一**。`keys` 只给 `game_chat.send`；另外两个入口给 `tool`。
 - `keys` 的顺序（和 Kotone 的按键发法一样）：
   1. 按 `open`（空字符串就不按，也不等）→ 等 `pre_open_ms`；
   2. 逐字打；或者 `paste = true` 时：写进剪贴板 → 等 `pre_paste_ms` → 按 Ctrl+V（之后恢复玩家原来的剪贴板）；
   3. 等 `pre_send_ms` → 按 `send`（空字符串就不按，也不等）。
 - 每个等待最多 2000 毫秒，三个加起来少于 3000 毫秒。`channels[].open` / `prefix` 覆盖这个频道的开框键 / 前缀。
+- 按键数据由 Kotone 照着按：游戏配置里认游戏、认窗口的那几样照旧，聊天键、时序、频道换成你给的；不走控制台通道。
 - 同一个入口有几个方法时：玩家给这个游戏选过的 > 专门插件 > 游戏库 > 内置默认。**选中的方法失败只回执，不换下一个重发。**
+- 你的方法在插件装着、开着的时候就登记着（按需启动、等游戏的插件还没起来也算，被挑中时再起）；玩家把插件关了、插件停了、出错了，方法撤掉，Kotone 照先后挑别的。
+- **场景**：现在 Kotone 只放出 `scene = "inGame"` 和没写场景的方法，发游戏聊天时按“对局中”挑；写了 `champSelect` 的方法**暂时不登记**（选人阶段照旧走 Kotone 原来的英雄联盟客户端发法），等英雄联盟插件迁到桥上（ADR 068）时再放开。
 - 工具类方法怎么被回调见 [6](#6-入口回调)。
 
 ### 3.6 `[[resources]]` 共享资源
@@ -178,7 +183,15 @@ space = "game"                # game（游戏窗口）| screen（显示器）
 rect = [0.82, 0.72, 1.0, 1.0] # [左, 上, 右, 下]，0 到 1
 ```
 
-- 没声明的拿不到。地基统一协调（两个插件都要麦克风时谁先用、热键冲突……）。
+- **没声明的拿不到**，地基统一协调。现在每一种给的是：
+
+  | 种类 | 声明了才给 | 没声明 |
+  |---|---|---|
+  | `screen_region` | 成为覆盖层的**默认避让区**（ADR 074）：弹幕、悬浮窗、标注让开它；写了 `game` 的只在那个游戏前台时算。避让区的 id 是 `<插件 id>.<资源 id>`，玩家在设置里设了同 id 的以玩家的为准；插件被玩家关了就不算 | 插件没有别的办法登记避让区 |
+  | `speaker` | `kotone/companion.audible`（伙伴在不在出声：放声音的插件靠它让着她） | 回 `not_declared` |
+  | `microphone` | `kotone/microphone.state`（Kotone 在不在用麦克风：玩家按着呼叫键、说话键，在通话里，或者自动化在听） | 回 `not_declared` |
+  | `hotkey` | 自带的自动化可以用热键触发（`hotkey = {…}`，玩家在热键页绑键，ADR 067） | `plugin validate` 报错：用热键触发的自动化要声明 |
+
 - `game`、`space`、`rect` 只给 `screen_region`。热键和屏幕区域写 `label`。
 
 ### 3.7 `activation` 什么时候启动
@@ -370,14 +383,14 @@ to = ["ripe"]                 # changed：只在变成这些值之一时发；�
 |---|---|---|
 | 1 | 发事件、更新状态 | 只能发清单里登记过的事件（按 Schema 校验）；状态只能写自己的命名空间（见 5.1） |
 | 1 | 读“听和看” | `screen.ocr`（截前台窗口的一块、识别文字）、本地 OCR 的状态（`ocr.local`）。都按权限表的“只读”查；插件被玩家关了就拒绝。`listen_app`（录某个程序的声音，一句一句给文字）**还没有**：随第 4 步同传插件（ADR 071）接上，到时这一页一起改 |
-| 2 | 注册方法 | 清单 `[[methods]]`，见 [6](#6-入口回调) |
-| 3 | 共享资源 | 清单 `[[resources]]`；没声明的拿不到 |
+| 2 | 注册方法 | 清单 `[[methods]]`，见 [6](#6-入口回调)：入口回调这一次调用期间借按键、打字、等待、检查前台（`input.*`） |
+| 3 | 共享资源 | 清单 `[[resources]]`；没声明的拿不到（每一种给什么见 [3.6](#36-resources-共享资源)） |
 | 服务 | 凭据 | `secret.get` / `secret.set`：只能读写自己那份（Windows 凭据管理器，条目名 `plugin:<id>:<名字>`，和 Kotone 自己的条目永远不撞），永远不进日志和诊断 |
 | 服务 | 数据目录 | 宿主分配 `<KOTONE_HOME>/plugins/<id>/{data,cache,logs}`，经环境变量告诉你 |
 | 服务 | 下载 | 和 Kotone 的模型下载共用一个队列 |
 | 服务 | 网页登录小窗 | 打开 / 是否开着 / 读这个窗口的 Cookie / 关闭（扫码登录用） |
 | 服务 | 用当前角色的声音合成 | 返回 PCM。**只在入口回调里能用**（`game_voice.say` 的方法），其余时候拒绝 |
-| 服务 | 伙伴在不在出声 | 一个状态（例如放音乐的插件靠它压低音量） |
+| 服务 | 伙伴在不在出声 | 一个状态（例如放音乐的插件靠它压低音量）。要声明扬声器（`speaker`） |
 | 服务 | 数据源状态 | `source.status(源, 可用 \| 不可用, 原因)`：进 Kotone 的“现在的状态”（`kotone.state`），伙伴和自动化都读得到，免得伙伴编数据 |
 
 **桥不提供的**：直接让伙伴开口、弹卡片、按键；调别的插件的工具；冒充“玩家点了”（页面上的点击由宿主记，ADR 066）；提权。
@@ -432,8 +445,13 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 | `kotone/web_window.state` | `{}` | `{ "isOpen": true }` |
 | `kotone/web_window.cookies` | `url` | `{ "cookies": [{ "name": "…", "value": "…" }] }` |
 | `kotone/web_window.close` | `{}` | `{}` |
-| `kotone/voice.synthesize` | `text` | `{ "sampleRate": 24000, "pcm": "<base64：32 位浮点小端、单声道>" }`；**只在入口回调里能用**，别的时候回 `not_here` |
-| `kotone/companion.audible` | `{}` | `{ "audible": false }` |
+| `kotone/voice.synthesize` | `text`、`token`（入口回调这一次的令牌） | `{ "sampleRate": 24000, "pcm": "<base64：32 位浮点小端、单声道>" }`；**只在 `game_voice.say` 的方法被回调的那一次里、只合成那一句（入口给的 `text`）、只合成一次**，别的时候（没带令牌、令牌作废了、别的入口、别的话、第二次）回 `not_here` |
+| `kotone/companion.audible` | `{}` | `{ "audible": false }`；要声明 `speaker`，没声明回 `not_declared` |
+| `kotone/microphone.state` | `{}` | `{ "inUse": false }`；要声明 `microphone`，没声明回 `not_declared` |
+| `kotone/input.key` | `token`、`keys`（`Enter`、`Shift+Enter`，和游戏配置的聊天键同一个写法，最多 32 个字）、可选 `action`（`press` 按一下，默认 / `down` 按下不松 / `up` 松开） | `{}`；只在入口回调里（见 [6](#6-入口回调)） |
+| `kotone/input.type` | `token`、`text`（1–200 个字，Unicode 逐字，不碰剪贴板） | `{}`；只在入口回调里 |
+| `kotone/input.wait` | `token`、`ms`（最多 3000） | `{}`；这一次被收回（超时、停下）就提前回 `not_here` |
+| `kotone/input.foreground` | `token` | `{ "process": "League of Legends.exe" \| null, "isKotone": false }`；只在入口回调里 |
 | `kotone/screen.ocr` | `process`（只截这个进程的窗口，前台不是它就不截）、`region`（客户区比例 `[x, y, w, h]`）、可选 `localOnly`（固定用本地模型） | `{ "texts": [{ "text": "…", "rect": [x, y, w, h] }] }` |
 | `kotone/ocr.local` | `{}` | `{ "state": "ready", "model": "…", "name": "…" }`；或 `"missing"`（再带推荐的 `model`、`name`、`bytes`，玩家在 Kotone 里下）；或 `"failed"`（带 `reason`） |
 
@@ -461,29 +479,49 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 |---|---|---|
 | -32602 | `invalid_params` | 参数不对（少字段、类型不对、凭据名不是短名） |
 | -32601 | `method_not_found` | 桥没有这个方法 |
-| -32051 | `not_declared` | 清单里没登记（事件、`[state]`、数据源） |
+| -32051 | `not_declared` | 清单里没登记（事件、`[state]`、数据源、共享资源） |
 | -32052 | `schema` | 事件数据、状态不合清单里的 Schema |
 | -32053 | `rate_limited` | 太快了（每个插件每秒 20 件事），这件丢了 |
 | -32054 | `not_yours` | 不是你的：别人的命名空间、事件名、凭据，下载到插件目录外面 |
 | -32055 | `too_large` | 状态快照超过 256 KB |
-| -32056 | `not_here` | 这里不能用（合成只在入口回调里） |
+| -32056 | `not_here` | 这里不能用：`input.*`、合成只在入口回调这一次里；令牌不对，或者这一次已经结束、超时、被停下 |
 | -32057 | `source_off` | 事件要的数据开关（`needs`）被玩家关了 |
 | -32058 | `unavailable` | Kotone 这边做不了（下载失败、窗口打不开、凭据库读不了） |
-| -32059 | `denied` | 不让做：权限表不允许、插件被玩家关了、还没开放（第三方插件问玩家）、已经有一个问题在等回答 |
+| -32059 | `denied` | 不让做：权限表不允许（包括入口回调里按键：玩家禁止了这个游戏里的自动化输入）、插件被玩家关了、还没开放（第三方插件问玩家）、已经有一个问题在等回答 |
 | -32060 | `stale` | 这条连接已经作废（插件停了、崩了以后还在路上的请求） |
 
 **工具调用**：照 MCP 的 `tools/call`。Kotone 发请求时带 `progressToken`：你每发一次 `notifications/progress`，这次调用的时限从那时起再算 10 秒，总上限 60 秒；超时 Kotone 发 `notifications/cancelled`。
 
-**Rust SDK**：`kotone-plugin` crate（默认特性，不依赖 Kotone 本体）的 `sdk` 模块包好了这些——`PluginServer`（按清单列工具、给 `kotone://manifest`、`serve_stdio()` / 进程内的 `serve(read, write)`）、`Bridge`（上表每个方法一个函数，例如 `emit`、`state_patch`、`screen_ocr`，外加 `ask_player`、`log`、`exit`）、工具里的 `Context`（`progress`、取消）。
+**入口回调的那一次**：Kotone 回调你登记的工具方法时，`tools/call` 的 `_meta` 里多一项：
+
+```json
+{ "_meta": { "kotone/entry": { "token": "9f2c…", "entry": "game_chat.send", "game": "farmsim" } } }
+```
+
+`token` 只在这一次调用期间有效（见 [6](#6-入口回调)），调 `kotone/input.*`、`kotone/voice.synthesize` 时带上。这一次不报进度、不延长：持锁 3 秒到了 Kotone 发 `notifications/cancelled`，令牌作废。
+
+**Rust SDK**：`kotone-plugin` crate（默认特性，不依赖 Kotone 本体）的 `sdk` 模块包好了这些——`PluginServer`（按清单列工具、给 `kotone://manifest`、`serve_stdio()` / 进程内的 `serve(read, write)`）、`Bridge`（上表每个方法一个函数，例如 `emit`、`state_patch`、`screen_ocr`、`companion_audible`、`microphone_in_use`，外加 `ask_player`、`log`、`exit`）、工具里的 `Context`（`progress`、取消、`entry()`：入口回调时拿到 `EntryCall`，有 `key` / `key_down` / `key_up` / `type_text` / `wait` / `foreground` / `synthesize`，令牌它替你带）。
 
 ## 6. 入口回调
 
-- 你在清单 `[[methods]]` 登记方法。
+- 你在清单 `[[methods]]` 登记方法（见 [3.5](#35-methods-入口方法)）。
 - 按键数据：Kotone 照着按，不回调你。
-- 工具类方法：Kotone 拿到**输入锁**以后回调你登记的工具。**这一次调用期间**，桥把这几个原语借给你：按键、打字、等待、检查前台（`input.*`）。只有同一次调用的令牌有效，调用结束就失效。
-- 持锁**硬上限 3 秒**。到时 Kotone 强制收回锁、松开按着的键，这次算失败，回执写“插件方法超时”。
+- 工具类方法：入口挑中它时，Kotone 先拿到**输入锁**（和发游戏聊天、伙伴操作游戏、自动化按键共用的那一把：前面有人在按就排队，最多排 5 秒，排不上回执“键盘被占着”，不回调你），再回调你登记的工具（`tools/call`，`_meta.kotone/entry` 里带这一次的令牌，见 [5.2](#52-线上格式)）。
+- **这一次调用期间**，桥把这几个原语借给你：按键（`input.key`：按一下 / 按下 / 松开）、打字（`input.type`）、等待（`input.wait`）、检查前台（`input.foreground`）。只有同一次调用的令牌有效；调用结束、超时、玩家按“停下”以后**立刻作废**，再用回 `not_here`（后台任务留着令牌也没用）。实际的按键走 Kotone 的同一套电脑操作和权限（ADR 060）：玩家禁止了这个游戏里的自动化输入，按键回 `denied`。
+- 持锁**硬上限 3 秒**（从拿到锁算起）。到时 Kotone 强制收回锁、**松开你按着的键**，给你发 `notifications/cancelled`，这次算失败，回执写“插件方法超时”。正常结束时你没松开的键，Kotone 也替你松开。没按出去的键不补。
+- 玩家按“停下”、或者用这个入口的一方自己取消了这一次（例如自动化程序停了，它的 `chat()` 跟着停）：正在进行的回调同样收回（松开按着的键、发 `notifications/cancelled`），回执“被停下”；排着队等锁的也不排了。
+- **发游戏聊天的回调**第一次借按键、打字时，Kotone 打开发送窗口（和按键数据那条路同一个，ADR 032）：挡住玩家这时的按下（不补），免得玩家按的键混进聊天框；这一次结束时关上。但这个窗口从打开起**最多挡 600 毫秒**，而你每按一下都要经桥来回一趟，一句话分好几次按、打的话很容易超过——超出的部分玩家的按键可能混进聊天框。所以**打字类的发聊天优先写成按键数据**（Kotone 一口气按完），只有按键数据做不到的（例如经客户端接口发）才写成工具方法。说到游戏语音里的回调不开这个窗口（按住说话键时不能吞玩家在游戏里的按键）。
 - 失败只回执，Kotone 不自动换下一个方法重发。
-- 用当前角色的声音合成只在 `game_voice.say` 的回调里能用。
+- 用当前角色的声音合成只在 `game_voice.say` 的回调里能用（`voice.synthesize` 带这一次的令牌），而且**只能合成这一次入口给你的那一句（参数里的 `text`）、只能合成一次**；合成别的话、合成第二次都回 `not_here`（免得插件借这一次拿她的声音说别的、绕过说话队列）。
+- 每个入口给工具的参数、要你回的：
+
+  | 入口 | 参数 | 回什么 |
+  |---|---|---|
+  | `game_chat.send` | `{ "text": "整理好的几行，\n 隔开", "lines": ["…"], "channel": "team", "send": true }`（`channel` 是频道 id；`send = false` 是只打进聊天框不发） | 成功就行；只发了一部分时 `structuredContent` 写 `{ "sentLines": 1 }`。没做成回 `isError: true`，那句话就是回执 |
+  | `game_chat.read` | `{}` | `structuredContent` 写 `{ "lines": ["…"] }`（聊天里的字；Kotone 当别人写的、不可信的数据交出去） |
+  | `game_voice.say` | `{ "text": "…" }` | 成功就行 |
+
+- 回执里写“插件方法超时”“被停下”“插件没在运行”或你给的那句话。
 
 ## 7. MCP 自带的几样
 
@@ -552,7 +590,7 @@ end
 - **六种状态**（宿主维护，显示在插件页）：未启动 / 启动中 / 运行中 / 重试中 / 出错 / 已停止。
 - **崩了**：10 分钟内第 1 次崩，等 1 秒重启；第 2 次，等 5 秒重启；**第 3 次就标“出错”并停下**，等玩家手动点“重启”（所以 ADR 写的“1、5、30 秒”里 30 秒那一档实际用不到：10 分钟以前的崩溃不算数，过了 10 分钟又从 1 秒算起）。起不来（程序找不到、10 秒内没握手）也算崩一次。插件不在线时，它的工具立刻返回“插件没在运行”。
 - **数据源暂时不可用**：用 `source.status` 报（见 5）。
-- **关闭**：先关输入（独立进程：关它的标准输入；入口回调借出的按键第 3 期一起收回），等 3 秒，再强杀（连同它启动的进程，Job Object）。
+- **关闭**：先关输入（独立进程：关它的标准输入；正在进行的入口回调跟着结束，借出的按键收回、按着的键松开），等 3 秒，再强杀（连同它启动的进程，Job Object）。
 - **权限**：插件进程一律降到普通权限启动，标准里没有提权的口子。Kotone 以管理员运行时也一样；降不下来就不启动。
 - 子进程只拿到白名单里的环境变量（数据目录等由宿主给，见 5.2）。
 - **按游戏启动的**（`on_game`）：等 Kotone 总线上的“游戏开了”（现在是 `game.started`，游戏库插件做好以后是 `game-library.started`），这些游戏都关了过 60 秒停，回到“未启动”。
@@ -561,7 +599,8 @@ end
 
 | 什么 | 上限 |
 |---|---|
-| 入口回调持锁 | 3 秒，硬上限 |
+| 入口回调持锁 | 3 秒，硬上限（到时收回、松开按着的键，回执“插件方法超时”） |
+| 入口回调排锁 | 最多 5 秒（不超过入口自己的期限） |
 | 工具调用 | 默认 10 秒；插件报进度可以延长，总上限 60 秒；超时转成后台的事 |
 | 发事件、更新卡片 | 每个插件每秒 20 条 |
 | 写状态 | 见 5.1 |

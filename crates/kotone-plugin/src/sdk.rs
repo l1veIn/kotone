@@ -2,7 +2,9 @@
 //!
 //! - 按清单 `[[tools]]` 列工具（`tools/list`），把 `tools/call` 交给你注册的处理函数（参数先按 `input_schema` 查）；
 //! - 经资源 `kotone://manifest` 给出清单（JSON）；
-//! - 调桥（[`Bridge`]）：发事件、写状态、报数据源、凭据、下载、登录小窗、合成、伙伴出声状态、问玩家、写日志；
+//! - 调桥（[`Bridge`]）：发事件、写状态、报数据源、凭据、下载、登录小窗、伙伴出声状态、麦克风状态、问玩家、写日志；
+//! - 入口回调（[`Context::entry`] → [`EntryCall`]）：Kotone 拿着输入锁回调你登记的工具方法时，这一次调用期间借给你按键、
+//!   打字、等待、检查前台，`game_voice.say` 的方法还能用她的声音合成；
 //! - 收宿主的通知：“停下”（[`PluginServer::on_stop`]）。
 //!
 //! 两种跑法，插件代码一样：[`PluginServer::serve_stdio`]（第三方，独立进程，经标准输入输出）和 [`PluginServer::serve`]
@@ -50,9 +52,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::bridge::{
     self, method, notification, BridgeError, CompanionAudible, Dirs, DownloadParams,
-    DownloadResult, EmitParams, EmitResult, ErrorKind, HostInfo, SecretName, SecretSetParams,
-    SecretValue, SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams,
-    Synthesized, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams, WebWindowState,
+    DownloadResult, EmitParams, EmitResult, EntryMeta, ErrorKind, Foreground, HostInfo,
+    InputKeyParams, InputToken, InputTypeParams, InputWaitParams, KeyAction, MicrophoneState,
+    SecretName, SecretSetParams, SecretValue, SourceStatusParams, StatePatchParams, StatePutParams,
+    SynthesizeParams, Synthesized, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams,
+    WebWindowState,
 };
 use crate::{Effect, Manifest, MANIFEST_URI};
 
@@ -394,11 +398,16 @@ impl ServerHandler for Handler {
                 return Ok(failed(format!("参数不对：{why}")));
             }
         }
+        let meta: &rmcp::model::JsonObject = &context.meta;
+        let entry = meta
+            .get(bridge::ENTRY_META)
+            .and_then(|v| serde_json::from_value::<EntryMeta>(v.clone()).ok());
         let ctx = Context {
             bridge: self.bridge(context.peer.clone()),
             progress_token: context.meta.get_progress_token(),
             ct: context.ct.clone(),
             step: Arc::new(AtomicU64::new(0)),
+            entry,
         };
         let run = handler.call(ctx, args);
         let outcome = tokio::select! {
@@ -490,11 +499,22 @@ pub struct Context {
     progress_token: Option<ProgressToken>,
     ct: CancellationToken,
     step: Arc<AtomicU64>,
+    /// 这次调用是入口回调时宿主给的（`_meta.kotone/entry`）。
+    entry: Option<EntryMeta>,
 }
 
 impl Context {
     pub fn bridge(&self) -> &Bridge {
         &self.bridge
+    }
+
+    /// 这次调用是入口回调（Kotone 拿着输入锁回调你在 `[[methods]]` 里登记的工具）时，借给你的原语；别的调用是 None。
+    /// 只有这一次调用期间有效：调用结束、超时（持锁硬上限 3 秒）、玩家按“停下”以后再用一律 [`ErrorKind::NotHere`]。
+    pub fn entry(&self) -> Option<EntryCall> {
+        self.entry.clone().map(|meta| EntryCall {
+            bridge: self.bridge.clone(),
+            meta,
+        })
     }
 
     /// 报一次进度（宿主每收到一次，这次调用的时限从现在起再算 10 秒）。
@@ -527,6 +547,107 @@ impl Context {
     /// 等到调用方取消。
     pub async fn cancelled(&self) {
         self.ct.cancelled().await
+    }
+}
+
+/// 入口回调这一次借给你的原语（[`Context::entry`]）。按下没松的键，这一次结束、超时、停下时宿主一定替你松开；没送出去的
+/// 按键不补。
+#[derive(Clone)]
+pub struct EntryCall {
+    bridge: Bridge,
+    meta: EntryMeta,
+}
+
+impl EntryCall {
+    /// 哪个入口（`game_chat.send` / `game_chat.read` / `game_voice.say`）。
+    pub fn entry(&self) -> &str {
+        &self.meta.entry
+    }
+
+    /// 哪个游戏（游戏 id；入口不知道时 None）。
+    pub fn game(&self) -> Option<&str> {
+        self.meta.game.as_deref()
+    }
+
+    /// 这一次的令牌（不用 SDK 时自己带在 `kotone/input.*` 的参数里）。
+    pub fn token(&self) -> &str {
+        &self.meta.token
+    }
+
+    async fn key_action(&self, keys: &str, action: KeyAction) -> Result<(), BridgeError> {
+        self.bridge
+            .call::<_, Value>(
+                method::INPUT_KEY,
+                InputKeyParams {
+                    token: self.meta.token.clone(),
+                    keys: keys.to_string(),
+                    action,
+                },
+            )
+            .await
+            .map(drop)
+    }
+
+    /// 按一下（按下再松开）：`Enter`、`Shift+Enter`、`Ctrl+V`。
+    pub async fn key(&self, keys: &str) -> Result<(), BridgeError> {
+        self.key_action(keys, KeyAction::Press).await
+    }
+
+    /// 按下不松（按住说话键）。
+    pub async fn key_down(&self, keys: &str) -> Result<(), BridgeError> {
+        self.key_action(keys, KeyAction::Down).await
+    }
+
+    /// 松开。
+    pub async fn key_up(&self, keys: &str) -> Result<(), BridgeError> {
+        self.key_action(keys, KeyAction::Up).await
+    }
+
+    /// 打字（Unicode 逐字，不碰剪贴板），一次最多 200 个字。
+    pub async fn type_text(&self, text: &str) -> Result<(), BridgeError> {
+        self.bridge
+            .call::<_, Value>(
+                method::INPUT_TYPE,
+                InputTypeParams {
+                    token: self.meta.token.clone(),
+                    text: text.to_string(),
+                },
+            )
+            .await
+            .map(drop)
+    }
+
+    /// 等一会儿（最多 3 秒）；这一次被收回（超时、停下）就提前回错。
+    pub async fn wait(&self, duration: std::time::Duration) -> Result<(), BridgeError> {
+        self.bridge
+            .call::<_, Value>(
+                method::INPUT_WAIT,
+                InputWaitParams {
+                    token: self.meta.token.clone(),
+                    ms: duration.as_millis().min(u128::from(u64::MAX)) as u64,
+                },
+            )
+            .await
+            .map(drop)
+    }
+
+    /// 前台是谁（程序名、是不是 Kotone 自己）：按键前看一眼，前台不是游戏就别按。
+    pub async fn foreground(&self) -> Result<Foreground, BridgeError> {
+        self.bridge
+            .call(
+                method::INPUT_FOREGROUND,
+                InputToken {
+                    token: self.meta.token.clone(),
+                },
+            )
+            .await
+    }
+
+    /// 用当前角色的声音合成（单声道 PCM、采样率）：只有 `game_voice.say` 的方法在回调里能用，别的入口回 `not_here`。
+    pub async fn synthesize(&self, text: &str) -> Result<(Vec<f32>, u32), BridgeError> {
+        self.bridge
+            .synthesize_with(text, Some(self.meta.token.clone()))
+            .await
     }
 }
 
@@ -752,13 +873,23 @@ impl Bridge {
             .map(drop)
     }
 
-    /// 用当前角色的声音合成：单声道 PCM 和采样率。只在入口回调里能用，别的时候宿主拒绝（[`ErrorKind::NotHere`]）。
+    /// 用当前角色的声音合成：单声道 PCM 和采样率。只在入口回调里能用（用 [`EntryCall::synthesize`]，它带着这一次的令牌）；
+    /// 这里不带令牌，宿主一律拒绝（[`ErrorKind::NotHere`]）。
     pub async fn synthesize(&self, text: &str) -> Result<(Vec<f32>, u32), BridgeError> {
+        self.synthesize_with(text, None).await
+    }
+
+    async fn synthesize_with(
+        &self,
+        text: &str,
+        token: Option<String>,
+    ) -> Result<(Vec<f32>, u32), BridgeError> {
         let out: Synthesized = self
             .call(
                 method::VOICE_SYNTHESIZE,
                 SynthesizeParams {
                     text: text.to_string(),
+                    token,
                 },
             )
             .await?;
@@ -774,11 +905,20 @@ impl Bridge {
         Ok((samples, out.sample_rate))
     }
 
-    /// 伙伴这会儿在不在出声（放声音的插件用它压低自己）。
+    /// 伙伴这会儿在不在出声（放声音的插件用它压低自己）。要在清单 `[[resources]]` 里声明扬声器（`speaker`），没声明的
+    /// 宿主回 [`ErrorKind::NotDeclared`]。
     pub async fn companion_audible(&self) -> Result<bool, BridgeError> {
         self.call::<_, CompanionAudible>(method::COMPANION_AUDIBLE, json!({}))
             .await
             .map(|a| a.audible)
+    }
+
+    /// Kotone 这会儿在不在用麦克风（玩家按着呼叫键、说话键，在通话里，或者自动化在听）。要在清单 `[[resources]]` 里声明
+    /// 麦克风（`microphone`），没声明的宿主回 [`ErrorKind::NotDeclared`]。
+    pub async fn microphone_in_use(&self) -> Result<bool, BridgeError> {
+        self.call::<_, MicrophoneState>(method::MICROPHONE_STATE, json!({}))
+            .await
+            .map(|m| m.in_use)
     }
 
     /// 截前台窗口（要是 `process` 这个进程的）的一块区域、识别文字（读“看”：按权限表的只读查，插件被关了就拒绝）。

@@ -2,12 +2,18 @@
 //! 只有游戏语音插件的工具 `voice_chat.say`（用她的声音合成一次、送进虚拟麦克风）；调它的那一次宿主借给它合成她的声音
 //! （`Host::synthesize`，只在入口回调里放行，`plugins/gate.rs`）。选中的方法失败了只回执失败，不换下一个。
 //!
+//! 插件桥新宿主里的插件登记的方法（ADR 065 第 3 期）走入口回调（`plugins::host::call_method`：输入锁下回调、借原语、合成只在
+//! 这一次里放行、3 秒硬上限）；老宿主的内置插件照旧走 `plugins::call`，行为不变。
+//!
 //! 出口照第 2 期关着（目录里 `game_voice.say` 不给任何出口）：她、外部 Agent、热键、插件页面照旧直接调方法 `voice_chat.say`，
 //! 宿主认得出那是这个入口登记的方法（`methods::table().entry_of_tool`）。名字什么时候对外露、她的工具清单换不换成入口的名字，
 //! 出口延到 065 / 068 方法经桥注册时再定（会改她的工具清单，玩家看得到；待玩家定）。
 
+use std::time::Instant;
+
 use kotone_core::catalog::Caller;
-use kotone_core::output::method::{MethodChoices, MethodTable, GAME_VOICE_SAY};
+use kotone_core::input_lock::INPUT_LOCK_WAIT;
+use kotone_core::output::method::{Method, MethodCall, MethodChoices, MethodTable, GAME_VOICE_SAY};
 use kotone_plugin_api::ToolResult;
 use serde_json::json;
 use tauri::{AppHandle, Manager};
@@ -21,19 +27,46 @@ pub async fn say(app: &AppHandle, text: &str, caller: Caller) -> Result<ToolResu
         .unwrap()
         .clone();
     let game = super::game_chat_read::active_profile(&settings).id;
-    let tool = method_tool(super::methods::table(), &settings.game_methods, &game)?;
+    let method = pick(&super::methods::current(), &settings.game_methods, &game)?;
+    if let Some(plugin) = method
+        .plugin_id()
+        .filter(|p| crate::plugins::host::hosts(p))
+    {
+        // 插件桥新宿主里的插件：入口回调（只回执，不换下一个方法）
+        let plugin = plugin.to_string();
+        let reply = crate::plugins::host::call_method(MethodCall {
+            method,
+            caller,
+            game: Some(game),
+            args: json!({ "text": text }),
+            wait_until: Instant::now() + INPUT_LOCK_WAIT,
+            cancel: Default::default(),
+        })
+        .await
+        .map_err(|failure| format!("{plugin}：{failure}"))?;
+        let mut result = ToolResult::content(json!(reply.text));
+        result.structured_content = reply.structured;
+        return Ok(result);
+    }
+    let tool = method.tool.expect("pick 只交回工具方法");
     crate::plugins::plugins::call(app, &tool, &json!({ "text": text }), caller).await
 }
 
-/// 挑中的方法是哪个插件工具（[`say`] 的判断那一半，测试直接调）。没有方法、挑中的不是工具都说清楚；只交回一个，不换下一个。
-fn method_tool(table: &MethodTable, choices: &MethodChoices, game: &str) -> Result<String, String> {
+/// 挑中的方法（要是插件的工具）。
+fn pick(table: &MethodTable, choices: &MethodChoices, game: &str) -> Result<Method, String> {
     let method = table
         .pick(GAME_VOICE_SAY, Some(game), None, choices, |_| true)
         .ok_or("没有能说到游戏语音里的方法（游戏语音插件没装）")?;
-    method
-        .tool
-        .clone()
-        .ok_or_else(|| format!("{} 不是插件的工具", method.id))
+    if method.tool.is_none() {
+        return Err(format!("{} 不是插件的工具", method.id));
+    }
+    Ok(method.clone())
+}
+
+/// 挑中的方法是哪个插件工具（[`say`] 的判断那一半，测试直接调）。没有方法、挑中的不是工具都说清楚；只交回一个，不换下一个。
+#[cfg(test)]
+fn method_tool(table: &MethodTable, choices: &MethodChoices, game: &str) -> Result<String, String> {
+    pick(table, choices, game).map(|m| m.tool.unwrap_or_default())
 }
 
 #[cfg(test)]

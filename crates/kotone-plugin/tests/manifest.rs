@@ -307,7 +307,13 @@ fn methods_rejections() {
         } else {
             ""
         };
-        format!("{tool}\n[[methods]]\nname = \"farm.chat\"\nentry = \"{entry}\"\n{body}\n")
+        // 发聊天、读聊天的方法要写 games（065 第 3 期审查）：没写的这里补上，下面单独测没写的
+        let games = if entry.starts_with("game_chat") && !body.contains("games") {
+            "games = [\"farmsim\"]"
+        } else {
+            ""
+        };
+        format!("{tool}\n[[methods]]\nname = \"farm.chat\"\nentry = \"{entry}\"\n{games}\n{body}\n")
     };
     // 正例：按键给 game_chat.send，工具给三个入口都行
     for text in [
@@ -366,6 +372,20 @@ fn methods_rejections() {
     rejects(
         &with(&method("game_chat.send", keys).replace("farm.chat", "chat")),
         "methods[0].name",
+    );
+    // 发聊天、读聊天的方法没写 games：报错；游戏语音（跨游戏）不用写
+    for entry in ["game_chat.send", "game_chat.read"] {
+        let body = if entry == "game_chat.send" {
+            format!("{keys}\ngames = []")
+        } else {
+            "tool = \"farm.send\"\ngames = []".to_string()
+        };
+        rejects(&with(&method(entry, &body)), "methods[0].games");
+    }
+    assert!(
+        parse(&with(&method("game_voice.say", "tool = \"farm.send\"")))
+            .validate(&Rules::default())
+            .is_empty()
     );
     unreadable(&with(&method("game_chat.write", keys)), "game_chat.write");
     unreadable(

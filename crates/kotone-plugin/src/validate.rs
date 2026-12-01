@@ -298,6 +298,15 @@ impl Manifest {
             naming::check_full_name(&self.id, &method.name, "方法"),
         );
         check_games(&method.games, &format!("{at}.games"), out);
+        // 发聊天、读聊天是“这个游戏怎么做”：要写给哪些游戏，一个插件不能靠“哪个游戏都行”接管所有游戏（065 第 3 期审查）
+        if method.games.is_empty()
+            && matches!(method.entry, Entry::GameChatSend | Entry::GameChatRead)
+        {
+            out.error(
+                format!("{at}.games"),
+                format!("{} 的方法要写 games（给哪些游戏）", method.entry.as_str()),
+            );
+        }
         match (&method.keys, &method.tool) {
             (Some(_), Some(_)) | (None, None) => out.error(
                 at,

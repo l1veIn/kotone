@@ -224,3 +224,27 @@ fn multi_line_skill_descriptions() {
     let fails = lines(&report, Level::Fail).join("\n");
     assert!(fails.contains("要写 description"), "{fails}");
 }
+
+/// 共享资源（ADR 065 第 3 期）：自带自动化用热键触发，清单里要声明热键；声明了就过。
+#[test]
+fn a_hotkey_automation_needs_a_declared_hotkey() {
+    let dir = copy();
+    std::fs::write(
+        dir.path().join("automations/harvest-key.luau"),
+        "--[[kotone\nid = \"harvest-key\"\nname = \"一键收菜\"\ndescription = \"按热键收菜\"\nhotkey = { press = \"tap\" }\n]]\nlog(\"收\")\n",
+    )
+    .unwrap();
+    let report = validate_path(dir.path(), &Rules::default()).unwrap();
+    let fails = lines(&report, Level::Fail).join("\n");
+    assert!(
+        fails.contains("automations/harvest-key.luau：用热键触发") && fails.contains("hotkey"),
+        "{fails}"
+    );
+    // 声明了热键：过
+    let manifest = dir.path().join("plugin.toml");
+    let mut text = std::fs::read_to_string(&manifest).unwrap();
+    text.push_str("\n[[resources]]\nkind = \"hotkey\"\nid = \"harvest\"\nlabel = \"收菜\"\ndescription = \"按一下收菜\"\n");
+    std::fs::write(&manifest, text).unwrap();
+    let report = validate_path(dir.path(), &Rules::default()).unwrap();
+    assert_eq!(report.count(Level::Fail), 0, "{:#?}", report.sections);
+}

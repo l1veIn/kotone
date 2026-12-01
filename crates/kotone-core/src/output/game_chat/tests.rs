@@ -1406,3 +1406,209 @@ fn a_console_game_picks_the_console_only_when_it_is_usable() {
         SendRoute::Keys
     );
 }
+
+// ---------- 插件桥登记的方法（ADR 065 第 3 期） ----------
+
+/// 插件桥现在登记着的方法（测试里可以改：插件停了就撤掉）。
+fn live_methods(rig: Rig, methods: Arc<Mutex<Vec<Method>>>) -> Rig {
+    let live = methods.clone();
+    Rig {
+        chat: rig
+            .chat
+            .with_live_methods(move || live.lock().unwrap().clone()),
+        ..rig
+    }
+}
+
+fn farm_keys() -> Method {
+    Method::plugin_keys(
+        "farm",
+        "farm.chat_keys",
+        method::ChatKeys {
+            open: "Shift+Enter".into(),
+            send: "Enter".into(),
+            pre_open_ms: 0,
+            pre_paste_ms: 0,
+            pre_send_ms: 0,
+            paste: false,
+            channels: vec![crate::profile::ProfileChannel {
+                id: "team".into(),
+                display_name: "农场队伍".into(),
+                open_chat_key: Some("Y".into()),
+                text_prefix: Some("/t ".into()),
+                default: true,
+                console_command: None,
+            }],
+        },
+    )
+    .for_games(&["lol"])
+    .in_scene(Scene::InGame)
+}
+
+/// 按键数据类方法：地基照着按（开框键、发送键、频道换成插件给的），插件不参与；插件的方法撤掉以后照旧按游戏配置。
+#[test]
+fn a_plugin_s_key_data_is_pressed_by_the_foundation() {
+    let methods = Arc::new(Mutex::new(vec![farm_keys()]));
+    let rig = live_methods(Rig::new(Some("lol"), fg(LOL)), methods.clone());
+    let out = rig.chat.send(ask("gg", Caller::companion())).unwrap();
+    assert_eq!(rig.events(), ["Y|/t gg|Enter"]);
+    assert_eq!(out.route, SendRoute::Keys);
+    assert_eq!(out.plugin.as_deref(), Some("farm"));
+    assert_eq!(out.channel_name, "农场队伍");
+    // 只给英雄联盟：Dota 2 照游戏配置
+    rig.events.lock().unwrap().clear();
+    *rig.screen.fg.lock().unwrap() = fg("dota2.exe");
+    let out = rig.chat.send(ask("gg", Caller::companion())).unwrap();
+    assert_eq!(out.plugin, None);
+    assert_eq!(rig.events(), ["Enter|gg|Enter"]);
+    // 插件停了：方法撤掉，英雄联盟也照游戏配置
+    rig.events.lock().unwrap().clear();
+    *rig.screen.fg.lock().unwrap() = fg(LOL);
+    methods.lock().unwrap().clear();
+    let out = rig.chat.send(ask("gg", Caller::companion())).unwrap();
+    assert_eq!(out.plugin, None);
+    assert_eq!(rig.events(), ["Enter|gg|Enter"]);
+    // 玩家给英雄联盟选了按键：插件的按键数据不用
+    methods.lock().unwrap().push(farm_keys());
+    rig.choose("lol", method::KEYS);
+    rig.events.lock().unwrap().clear();
+    rig.chat.send(ask("gg", Caller::companion())).unwrap();
+    assert_eq!(rig.events(), ["Enter|gg|Enter"]);
+}
+
+/// 假的插件桥：记下每次回调，按预设回。
+struct FakeCallback {
+    calls: Mutex<Vec<MethodCall>>,
+    reply: Mutex<Result<method::MethodReply, MethodFailure>>,
+}
+
+impl MethodCallback for FakeCallback {
+    fn call(&self, call: MethodCall) -> Result<method::MethodReply, MethodFailure> {
+        self.calls.lock().unwrap().push(call);
+        self.reply.lock().unwrap().clone()
+    }
+}
+
+/// 工具类方法 = 入口回调：挑中了就交给插件桥（它拿锁、回调插件），入口自己不按键；失败只回执（“插件方法超时”），不换按键。
+#[test]
+fn a_plugin_tool_method_is_called_back_and_its_failure_is_only_reported() {
+    let tool =
+        Method::plugin_tool(method::GAME_CHAT_SEND, "farm", "farm.send_chat").for_games(&["lol"]);
+    let methods = Arc::new(Mutex::new(vec![tool]));
+    let callback = Arc::new(FakeCallback {
+        calls: Mutex::new(Vec::new()),
+        reply: Mutex::new(Ok(method::MethodReply {
+            text: "发了".into(),
+            structured: None,
+        })),
+    });
+    let rig = live_methods(Rig::new(Some("lol"), fg(LOL)), methods.clone());
+    let rig = Rig {
+        chat: rig.chat.with_method_callback(callback.clone()),
+        ..rig
+    };
+    let out = rig
+        .chat
+        .send(ask("中路没了\n小心", Caller::companion()))
+        .unwrap();
+    assert!(rig.events().is_empty(), "入口自己不按键");
+    assert_eq!(out.route, SendRoute::Method);
+    assert_eq!(out.to_json()["route"], "method");
+    assert_eq!(out.plugin.as_deref(), Some("farm"));
+    assert_eq!((out.sent, out.sent_lines), (true, 2));
+    {
+        let calls = callback.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let call = &calls[0];
+        assert_eq!(call.method.tool.as_deref(), Some("farm.send_chat"));
+        assert_eq!(call.caller, Caller::companion());
+        assert_eq!(call.game.as_deref(), Some("lol"));
+        assert_eq!(
+            call.args,
+            json!({"text": "中路没了\n小心", "lines": ["中路没了", "小心"], "channel": "team", "send": true})
+        );
+        assert!(call.wait_until <= Instant::now() + INPUT_LOCK_WAIT);
+    }
+    // 超时：回执“插件方法超时”，不换按键
+    *callback.reply.lock().unwrap() = Err(MethodFailure::TimedOut);
+    let error = rig.chat.send(ask("gg", Caller::companion())).unwrap_err();
+    assert_eq!(error.to_string(), "插件方法超时");
+    assert_eq!(error.code(), "methodTimedOut");
+    assert!(rig.events().is_empty(), "失败了也不退回按键");
+    // 没有插件桥（没接回调）：只回执，不按键
+    let bare = live_methods(Rig::new(Some("lol"), fg(LOL)), methods.clone());
+    let error = bare.chat.send(ask("gg", Caller::companion())).unwrap_err();
+    assert_eq!(error.code(), "methodNotRunning");
+    assert!(bare.events().is_empty());
+    // 方法撤掉了：照旧按键
+    methods.lock().unwrap().clear();
+    let out = rig.chat.send(ask("gg", Caller::companion())).unwrap();
+    assert_eq!(out.route, SendRoute::Keys);
+    assert_eq!(rig.events(), ["Enter|gg|Enter"]);
+    assert_eq!(callback.calls.lock().unwrap().len(), 2);
+}
+
+/// 065 第 3 期审查：插件桥的方法 068 以前不进选人阶段（不挤掉英雄联盟老的客户端发法）；没写游戏的插件方法排在内置默认
+/// 后面（不接管所有游戏）；调用方自己取消了这一次，回“已取消”。
+#[test]
+fn bridge_methods_stay_out_of_champ_select_and_unscoped_ones_do_not_take_over() {
+    let callback = Arc::new(FakeCallback {
+        calls: Mutex::new(Vec::new()),
+        reply: Mutex::new(Ok(method::MethodReply {
+            text: "发了".into(),
+            structured: None,
+        })),
+    });
+    // 选人阶段：插件桥登记了给英雄联盟选人阶段的工具方法，照旧走老的客户端发法
+    let champ = Method::plugin_tool(method::GAME_CHAT_SEND, "farm", "farm.send_chat")
+        .for_games(&["lol"])
+        .in_scene(Scene::ChampSelect);
+    let methods = Arc::new(Mutex::new(vec![champ]));
+    let (rig, client) = client_rig(fg(CLIENT));
+    let rig = live_methods(rig, methods.clone());
+    let rig = Rig {
+        chat: rig.chat.with_method_callback(callback.clone()),
+        ..rig
+    };
+    let out = rig.chat.send(ask("gg", Caller::companion())).unwrap();
+    assert_eq!(out.route, SendRoute::Client);
+    assert_eq!(asked(&client), 1);
+    assert!(callback.calls.lock().unwrap().is_empty());
+    // 插件桥的选人阶段方法不进现在的登记（老的客户端发法 `lol/client` 照旧在）
+    let current = rig.chat.current_methods();
+    assert!(current.get(method::GAME_CHAT_SEND, "lol/client").is_some());
+    assert!(current.all().iter().all(|m| m.plugin_id() != Some("farm")));
+    // 对局中：没写游戏的插件工具方法不接管，照旧按键（内置默认在前）
+    *methods.lock().unwrap() = vec![Method::plugin_tool(
+        method::GAME_CHAT_SEND,
+        "farm",
+        "farm.send_chat",
+    )];
+    *rig.screen.fg.lock().unwrap() = fg(LOL);
+    let out = rig.chat.send(ask("gg", Caller::companion())).unwrap();
+    assert_eq!(out.route, SendRoute::Keys);
+    assert!(callback.calls.lock().unwrap().is_empty());
+    // 写了游戏的：挑中，调用方的取消令牌跟着交过去；被调用方取消时回“已取消”
+    *methods.lock().unwrap() =
+        vec![
+            Method::plugin_tool(method::GAME_CHAT_SEND, "farm", "farm.send_chat")
+                .for_games(&["lol"]),
+        ];
+    *callback.reply.lock().unwrap() = Err(MethodFailure::Stopped);
+    let request = ask("gg", Caller::companion());
+    let cancel = request.cancel.clone();
+    let error = rig.chat.send(request).unwrap_err();
+    assert_eq!(error.code(), "methodStopped", "被“停下”收回");
+    {
+        let calls = callback.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(!calls[0].cancel.is_cancelled());
+        cancel.cancel();
+        assert!(calls[0].cancel.is_cancelled(), "交过去的是调用方那一个令牌");
+    }
+    // 调用方自己取消了：回“已取消”，不再回调
+    let request = ask("gg", Caller::companion());
+    request.cancel.cancel();
+    assert_eq!(rig.chat.send(request).unwrap_err().code(), "cancelled");
+    assert_eq!(callback.calls.lock().unwrap().len(), 1);
+}

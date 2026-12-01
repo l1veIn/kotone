@@ -8,7 +8,9 @@
 use std::time::Duration;
 
 use kotone_plugin::bridge::{method, BridgeError};
-use kotone_plugin::sdk::{Bridge, Context, LogLevel, PluginServer, ToolError, ToolOutput};
+use kotone_plugin::sdk::{
+    Bridge, Context, EntryCall, LogLevel, PluginServer, ToolError, ToolOutput,
+};
 use serde_json::{json, Value};
 
 pub const ID: &str = "bridge-test";
@@ -102,6 +104,57 @@ name = "bridge-test.ocr"
 description = "读屏幕上的字、看本地识别能不能用"
 effect = "read"
 visible_to = ["automation"]
+
+[[tools]]
+name = "bridge-test.method"
+description = "入口回调：照 steps 一步步用借来的原语"
+effect = "game"
+visible_to = []
+
+[[tools]]
+name = "bridge-test.mic"
+description = "麦克风在不在用"
+effect = "read"
+visible_to = ["automation"]
+
+[[methods]]
+name = "bridge-test.chat_tool"
+entry = "game_chat.send"
+games = ["farmsim"]
+tool = "bridge-test.method"
+
+[[methods]]
+name = "bridge-test.voice"
+entry = "game_voice.say"
+tool = "bridge-test.method"
+
+[[methods]]
+name = "bridge-test.chat_keys"
+entry = "game_chat.send"
+games = ["farmsim"]
+scene = "inGame"
+keys = { open = "Shift+Enter", send = "Enter", pre_send_ms = 20, channels = [{ id = "team", label = "队伍", open = "Y", default = true }] }
+
+#resources
+[[resources]]
+kind = "speaker"
+id = "out"
+description = "放声音时让着她"
+
+[[resources]]
+kind = "microphone"
+id = "mic"
+description = "玩家说话时不抢麦"
+
+[[resources]]
+kind = "screen_region"
+id = "minimap"
+label = "小地图"
+description = "弹幕和标注让开小地图"
+game = "farmsim"
+space = "game"
+rect = [0.82, 0.72, 1.0, 1.0]
+#end-resources
 
 [[events]]
 name = "bridge-test.live_ping"
@@ -330,12 +383,139 @@ async fn raw(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
     ))
 }
 
-/// 清单：`id` 换掉 `bridge-test`（凭据隔离要两个插件），`activation` 换掉 `"on_demand"`（写 TOML 的值）。
+/// 清单：`id` 换掉 `bridge-test`（凭据隔离要两个插件），`activation` 换掉 `"on_demand"`（写 TOML 的值）。id 以 `-bare`
+/// 结尾的不声明共享资源（测“没声明的拿不到”）。
 pub fn manifest_text(id: &str, activation: &str) -> String {
-    MANIFEST.replace("bridge-test", id).replace(
+    let mut text = MANIFEST.to_string();
+    if id.ends_with("-bare") {
+        let start = text.find("#resources").unwrap();
+        let end = text.find("#end-resources").unwrap();
+        text.replace_range(start..end, "");
+    }
+    text.replace("bridge-test", id).replace(
         r#"activation = "on_demand""#,
         &format!("activation = {activation}"),
     )
+}
+
+/// 入口回调里的一步（`steps` 里的一项）：用借来的原语，结果（或错误种类）原样记下。不在入口回调里时，拿 `args.token`
+/// （没有就是 `nope`）自己发桥的请求，看宿主拒不拒。
+async fn step(ctx: &Context, entry: Option<&EntryCall>, token: &str, step: &Value) -> Value {
+    let op = text(step, "op");
+    let keys = text(step, "keys");
+    let ms = arg(step, "ms").as_u64().unwrap_or(0);
+    let done = |r: Result<(), BridgeError>| match r {
+        Ok(()) => json!({"ok": true}),
+        Err(e) => kind(&e),
+    };
+    let Some(entry) = entry else {
+        // 回调外：自己带令牌发
+        let (name, params) = match op.as_str() {
+            "type" => (
+                method::INPUT_TYPE,
+                json!({"token": token, "text": text(step, "text")}),
+            ),
+            "synth" => (
+                method::VOICE_SYNTHESIZE,
+                json!({"token": token, "text": text(step, "text")}),
+            ),
+            "fg" => (method::INPUT_FOREGROUND, json!({"token": token})),
+            _ => (
+                method::INPUT_KEY,
+                json!({"token": token, "keys": keys, "action": "press"}),
+            ),
+        };
+        return match ctx.bridge().request(name, params).await {
+            Ok(value) => json!({"ok": true, "result": value}),
+            Err(e) => kind(&e),
+        };
+    };
+    match op.as_str() {
+        "press" => done(entry.key(&keys).await),
+        "down" => done(entry.key_down(&keys).await),
+        "up" => done(entry.key_up(&keys).await),
+        "type" => done(entry.type_text(&text(step, "text")).await),
+        "wait" => done(entry.wait(Duration::from_millis(ms)).await),
+        "fg" => match entry.foreground().await {
+            Ok(front) => json!({"ok": true, "process": front.process, "isKotone": front.is_kotone}),
+            Err(e) => kind(&e),
+        },
+        "synth" => match entry.synthesize(&text(step, "text")).await {
+            Ok((pcm, rate)) => json!({"ok": true, "samples": pcm.len(), "rate": rate}),
+            Err(e) => kind(&e),
+        },
+        // 插件自己睡（卡住不回）
+        "sleep" => {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            json!({"ok": true})
+        }
+        // 卡住、不理取消（不走 SDK 的取消）：一个脱离这次调用的任务睡 ms 毫秒以后拿这一次的原语按键，结果写进日志
+        // （`stall: <种类>`）；这一步一直等它（这次调用被取消时这一步被丢掉，任务照样按）
+        "stall" => {
+            let entry = entry.clone();
+            let bridge = ctx.bridge().clone();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                let what = match entry.key(&keys).await {
+                    Ok(()) => "ok".to_string(),
+                    Err(e) => e.kind.map_or("other", |k| k.name()).to_string(),
+                };
+                bridge
+                    .log(LogLevel::Warning, format!("stall: {what}"))
+                    .await;
+                let _ = tx.send(());
+            });
+            let _ = rx.await;
+            json!({"ok": true})
+        }
+        // 留一个后台任务，回调结束 ms 毫秒以后还拿这一次的原语按键：结果写进日志
+        "late" => {
+            let entry = entry.clone();
+            let bridge = ctx.bridge().clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                let outcome = entry.key(&keys).await;
+                let what = match outcome {
+                    Ok(()) => "ok".to_string(),
+                    Err(e) => e.kind.map_or("other", |k| k.name()).to_string(),
+                };
+                bridge.log(LogLevel::Warning, format!("late: {what}")).await;
+            });
+            json!({"ok": true})
+        }
+        other => json!({"error": "unknown", "message": other}),
+    }
+}
+
+async fn entry_method(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
+    let entry = ctx.entry();
+    let token = args
+        .get("token")
+        .and_then(Value::as_str)
+        .unwrap_or("nope")
+        .to_string();
+    let mut results = Vec::new();
+    for item in arg(&args, "steps").as_array().cloned().unwrap_or_default() {
+        results.push(step(&ctx, entry.as_ref(), &token, &item).await);
+    }
+    Ok(ToolOutput::json(json!({
+        "inEntry": entry.is_some(),
+        "entry": entry.as_ref().map(|e| e.entry().to_string()),
+        "game": entry.as_ref().and_then(|e| e.game().map(str::to_string)),
+        "token": entry.as_ref().map(|e| e.token().to_string()),
+        "args": args,
+        "results": results,
+    })))
+}
+
+async fn mic(ctx: Context, _args: Value) -> Result<ToolOutput, ToolError> {
+    Ok(ToolOutput::json(
+        match ctx.bridge().microphone_in_use().await {
+            Ok(in_use) => json!({"inUse": in_use}),
+            Err(e) => kind(&e),
+        },
+    ))
 }
 
 /// 这个小插件（id 是 [`ID`]，按需启动）。
@@ -361,6 +541,8 @@ pub fn server_with(id: &str, activation: &str) -> PluginServer {
         .tool(&tool("ask"), ask)
         .tool(&tool("raw"), raw)
         .tool(&tool("ocr"), ocr)
+        .tool(&tool("method"), entry_method)
+        .tool(&tool("mic"), mic)
         .on_stop(|bridge: Bridge, reason: String| async move {
             bridge
                 .log(LogLevel::Warning, format!("停下了：{reason}"))

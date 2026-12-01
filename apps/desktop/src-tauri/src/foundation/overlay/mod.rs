@@ -181,18 +181,20 @@ fn current_game() -> Option<String> {
         .map(|s| s.game)
 }
 
-/// 现在要避开的几块（物理像素）：全局的避让区，加上前台游戏的；`game` 空间的按前台游戏窗口的取景区域换算，没有前台游戏时
-/// 不算。没设避让区（默认）时直接返回空的，不问系统。
+/// 现在要避开的几块（物理像素）：全局的避让区，加上前台游戏的，再加上游戏插件在清单里声明的默认避让区（ADR 065 第 3 期，
+/// 插件桥新宿主里的插件；玩家设了同 id 的以玩家的为准）；`game` 空间的按前台游戏窗口的取景区域换算，没有前台游戏时不算。
+/// 没设避让区、也没有插件声明（默认）时直接返回空的，不问系统。
 pub fn avoid_rects(app: &AppHandle, monitor: &Monitor) -> Vec<Rect> {
     let config = match app.try_state::<crate::SharedState>() {
         Some(shared) => shared.settings.read().unwrap().output.overlay.clone(),
         None => return Vec::new(),
     };
-    if config.is_empty() {
+    let defaults = crate::plugins::host::avoid_zones();
+    if config.is_empty() && defaults.is_empty() {
         return Vec::new();
     }
     let game = current_game();
-    let zones = config.zones_for(game.as_deref());
+    let zones = config.zones_with_defaults(game.as_deref(), &defaults);
     let view = (game.is_some() && zones.iter().any(|z| z.space == Space::Game))
         .then(monitor::foreground_view)
         .flatten();

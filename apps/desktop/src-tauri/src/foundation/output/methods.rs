@@ -7,6 +7,9 @@
 //! - 游戏语音插件的工具 `voice_chat.say`：`game_voice.say` 的方法（[`PLUGIN_TOOL_METHODS`]）。入口回调期间（调这个工具的
 //!   那一次）宿主借给它合成她的声音（`plugins/gate.rs`，ADR 061 第 3 期）。
 //!
+//! - 插件桥新宿主里插件清单的 `[[methods]]`（ADR 065 第 3 期，[`current`]）：按键数据由地基照着按，工具由宿主在输入锁下
+//!   回调（`plugins::host::call_method`）。
+//!
 //! “玩家按游戏改方法”这一期只有数据（设置 `gameMethods`）和判断，没有界面（位置 ADR 069 定）。
 
 use std::sync::{Arc, OnceLock};
@@ -42,10 +45,16 @@ pub fn build(plugins: &[Arc<dyn Plugin>]) -> MethodTable {
     table
 }
 
-/// 全进程一份。
+/// 全进程一份（本体内置的、老来源登记的）。
 pub fn table() -> &'static MethodTable {
     static TABLE: OnceLock<MethodTable> = OnceLock::new();
     TABLE.get_or_init(|| build(crate::plugins::plugins::registry()))
+}
+
+/// 现在的方法登记：[`table`] 加上插件桥新宿主里插件现在登记着的（ADR 065 第 3 期：插件停了、出错了、被关了就撤掉，
+/// 所以每次挑方法时现取）。同一个入口里 id 已经有的以先登记的为准。
+pub fn current() -> MethodTable {
+    table().clone().with(crate::plugins::host::methods())
 }
 
 #[cfg(test)]
@@ -54,6 +63,12 @@ mod tests {
     use kotone_core::output::method::{
         MethodChoices, Scene, Source, CONSOLE, GAME_CHAT_READ, GAME_CHAT_SEND, KEYS, SCREEN,
     };
+
+    /// ADR 065 第 3 期：新宿主里现在一个插件都没有（内置插件第 4 步才迁），现在的方法登记和以前一样（玩家看到的不变）。
+    #[test]
+    fn the_current_table_is_today_s_while_the_new_host_is_empty() {
+        assert_eq!(current(), *table());
+    }
 
     /// 照现在的来源登记：三个入口各有方法；英雄联盟客户端（选人阶段）是英雄联盟插件的；游戏语音的方法是插件的真工具。
     #[test]

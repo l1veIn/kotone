@@ -29,7 +29,7 @@ pub const MAX_PROFILE_DELAY_MS: u32 = 5_000;
 
 /// 聊天频道（ADR-008）：一个游戏可有多个聊天频道，各有独立发送策略。
 /// 频道切换热键按声明顺序循环；`default` 标记默认频道（缺省取第一个）。
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileChannel {
     /// 语义 id（如 "team" / "all"）：跨游戏复用，切换热键与悬浮窗都按 id 工作

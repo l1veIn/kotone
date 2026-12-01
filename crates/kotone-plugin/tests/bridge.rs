@@ -75,6 +75,9 @@ struct TestServices {
     plugin_off: Mutex<bool>,
     deny_reads: Mutex<bool>,
     player_started: Mutex<bool>,
+    /// 权限表不让入口回调按键。
+    deny_input: Mutex<bool>,
+    mic_in_use: Mutex<bool>,
 }
 
 impl Services for TestServices {
@@ -124,6 +127,25 @@ impl Services for TestServices {
     fn companion_audible(&self) -> bool {
         *self.audible.lock().unwrap()
     }
+    fn microphone_in_use(&self) -> bool {
+        *self.mic_in_use.lock().unwrap()
+    }
+    fn permit_input(
+        &self,
+        _plugin: &str,
+        capability: &str,
+        game: Option<&str>,
+    ) -> Result<(), String> {
+        if *self.deny_input.lock().unwrap() {
+            Err(format!("权限表不让在 {game:?} 里 {capability}"))
+        } else {
+            Ok(())
+        }
+    }
+    fn synthesize(&self, _plugin: &str, text: &str) -> BoxFuture<Result<(Vec<f32>, u32), String>> {
+        let samples = vec![0.25; text.chars().count() * 10];
+        Box::pin(async move { Ok((samples, 24_000)) })
+    }
     fn ask_player(
         &self,
         _plugin: &str,
@@ -157,6 +179,8 @@ fn limits() -> Limits {
         on_game_linger: Duration::from_millis(100),
         state_max_bytes: 1024,
         log_max_bytes: 64 * 1024,
+        // 入口回调的硬上限照 ADR：3 秒（“一个方法故意卡 5 秒，3 秒时锁被收回”）
+        method_hold: Duration::from_secs(3),
     }
 }
 
@@ -779,12 +803,12 @@ async fn logs_and_dirs(transport: Transport) {
     assert_eq!(windowed["plugins"][0]["log"], json!([]), "{windowed}");
     // 停下（ADR 062）：标着“玩家开的”插件不通知
     *rig.services.player_started.lock().unwrap() = true;
-    assert_eq!(rig.host.stop_methods("玩家开的不停"), 0);
+    assert_eq!(rig.host.stop_methods("玩家开的不停").notified, 0);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!rig.log().contains("停下了：玩家开的不停"));
     *rig.services.player_started.lock().unwrap() = false;
     // 没标的收到通知
-    assert_eq!(rig.host.stop_methods("测试按了停下"), 1);
+    assert_eq!(rig.host.stop_methods("测试按了停下").notified, 1);
     rig.wait_log("停下了：测试按了停下").await;
     rig.close().await;
 }
@@ -1096,3 +1120,577 @@ async fn a_plugin_cannot_take_a_model_category_as_its_id() {
         .unwrap_err();
     assert!(error.contains("tts"), "{error}");
 }
+
+// ---------------------------------------------------------------- 入口回调和共享资源（ADR 065 第 3 期）
+
+use kotone_core::computer::input::{Inject, Input};
+use kotone_core::inject::{ForegroundInfo, InjectError, TargetWindow};
+use kotone_core::input_lock::{InputHolder, InputLock, InputUse};
+use kotone_core::output::method::{
+    Method, MethodCall, MethodFailure, Scene, GAME_CHAT_SEND, GAME_VOICE_SAY,
+};
+use kotone_plugin::host::InputPorts;
+
+/// 假的发键（不发真系统输入）：记下宿主经借出去的原语发了什么。`Nope` 这个键不认识。也记发送窗口（ADR 032）开了几次、
+/// 关了几次。
+#[derive(Default)]
+struct FakeInject(
+    Mutex<Vec<Input>>,
+    Arc<std::sync::atomic::AtomicUsize>,
+    Arc<std::sync::atomic::AtomicUsize>,
+);
+
+/// 假的发送窗口：丢掉时记一次“关上”。
+struct FakeWindow(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for FakeWindow {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Inject for FakeInject {
+    fn send(&self, input: &Input) -> Result<(), InjectError> {
+        self.0.lock().unwrap().push(input.clone());
+        Ok(())
+    }
+    fn key_known(&self, keys: &str) -> bool {
+        keys != "Nope"
+    }
+}
+
+impl FakeInject {
+    fn sent(&self) -> Vec<Input> {
+        self.0.lock().unwrap().clone()
+    }
+
+    /// 发送窗口（开了几次，关了几次）。
+    fn windows(&self) -> (usize, usize) {
+        use std::sync::atomic::Ordering::SeqCst;
+        (self.1.load(SeqCst), self.2.load(SeqCst))
+    }
+}
+
+fn key(kind: &str, keys: &str) -> Input {
+    let keys = keys.to_string();
+    match kind {
+        "down" => Input::KeyDown { keys },
+        "up" => Input::KeyUp { keys },
+        _ => Input::KeyPress { keys },
+    }
+}
+
+/// 给宿主接上假的电脑操作：一把真的输入锁、假的发键、前台是 farmsim.exe。
+fn wire_input(rig: &Rig) -> (Arc<InputLock>, Arc<FakeInject>) {
+    let lock = InputLock::new();
+    let inject = Arc::new(FakeInject::default());
+    let (opened, closed) = (inject.1.clone(), inject.2.clone());
+    rig.host.set_input(InputPorts {
+        lock: lock.clone(),
+        inject: inject.clone(),
+        send_window: Arc::new(move || {
+            opened.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::new(FakeWindow(closed.clone()))
+        }),
+        foreground: Arc::new(|| {
+            Some(ForegroundInfo {
+                window: TargetWindow(1),
+                process: Some("farmsim.exe".into()),
+                own_process: false,
+            })
+        }),
+    });
+    (lock, inject)
+}
+
+fn method_named(rig: &Rig, id: &str) -> Method {
+    rig.host
+        .methods()
+        .into_iter()
+        .find(|m| m.id == id)
+        .unwrap_or_else(|| panic!("没有方法 {id}：{:?}", rig.host.methods()))
+}
+
+fn entry_call(method: Method, steps: Value) -> MethodCall {
+    MethodCall {
+        method,
+        caller: Caller::companion(),
+        game: Some("farmsim".into()),
+        args: json!({"steps": steps}),
+        wait_until: Instant::now() + Duration::from_secs(5),
+        cancel: kotone_core::inject::CancelToken::default(),
+    }
+}
+
+/// 说到游戏语音里的那一次：入口给的话是 `text`。
+fn voice_call(method: Method, text: &str, steps: Value) -> MethodCall {
+    MethodCall {
+        args: json!({"text": text, "steps": steps}),
+        ..entry_call(method, Value::Null)
+    }
+}
+
+/// 方法登记接上地基：清单 `[[methods]]` 变成地基的方法（入口 + 游戏 + 场景；按键数据 / 工具），插件停了、被关了就撤掉。
+async fn methods_register_and_withdraw(transport: Transport) {
+    let rig = rig(transport);
+    let ids = |rig: &Rig| {
+        let mut ids: Vec<String> = rig.host.methods().into_iter().map(|m| m.id).collect();
+        ids.sort();
+        ids
+    };
+    // 按需启动的插件还没起来：方法已经在（第一次被挑中时起）
+    assert_eq!(
+        ids(&rig),
+        [
+            "bridge-test/chat_keys",
+            "bridge-test/chat_tool",
+            "bridge-test/voice"
+        ]
+    );
+    let tool = method_named(&rig, "bridge-test/chat_tool");
+    assert_eq!(
+        (tool.entry.as_str(), tool.tool.as_deref(), tool.plugin_id()),
+        (
+            GAME_CHAT_SEND,
+            Some("bridge-test.method"),
+            Some(test_plugin::ID)
+        )
+    );
+    // 发聊天的方法要写游戏（065 第 3 期审查）
+    assert_eq!(tool.games, ["farmsim"]);
+    assert!(tool.scene.is_none() && tool.keys.is_none());
+    assert_eq!(
+        method_named(&rig, "bridge-test/voice").entry,
+        GAME_VOICE_SAY
+    );
+    let keys = method_named(&rig, "bridge-test/chat_keys");
+    assert_eq!(keys.tool, None);
+    assert_eq!(
+        (keys.games.as_slice(), keys.scene),
+        (&["farmsim".to_string()][..], Some(Scene::InGame))
+    );
+    let data = keys.keys.clone().unwrap();
+    assert_eq!(
+        (data.open.as_str(), data.send.as_str(), data.pre_send_ms),
+        ("Shift+Enter", "Enter", 20)
+    );
+    assert_eq!(data.channels[0].open_chat_key.as_deref(), Some("Y"));
+    assert_eq!(data.channels[0].display_name, "队伍");
+    // 按键数据照着按：地基把它套到游戏配置上（聊天键、时序、频道换成插件给的）
+    let wire = data.apply(&kotone_core::profile::GameProfile::builtin_generic());
+    assert_eq!(
+        (wire.open_chat_key.as_str(), wire.send_key.as_str()),
+        ("Shift+Enter", "Enter")
+    );
+    assert_eq!(wire.channel_strategy(None).open_chat_key, "Y");
+    // 跑起来以后照样在；停了撤掉；重启回来
+    rig.call("whoami", json!({})).await;
+    assert_eq!(ids(&rig).len(), 3);
+    rig.host.stop(test_plugin::ID).await;
+    assert!(ids(&rig).is_empty(), "停了就撤掉");
+    rig.host.restart(test_plugin::ID).await.unwrap();
+    assert_eq!(ids(&rig).len(), 3);
+    // 玩家把插件关了：撤掉
+    *rig.services.plugin_off.lock().unwrap() = true;
+    assert!(ids(&rig).is_empty(), "关了就撤掉");
+    *rig.services.plugin_off.lock().unwrap() = false;
+    // 撤掉了的方法回调不了（只回执，不换）
+    let (_lock, inject) = wire_input(&rig);
+    rig.host.stop(test_plugin::ID).await;
+    let error = rig
+        .host
+        .call_method(entry_call(tool, json!([{"op": "press", "keys": "Enter"}])))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, MethodFailure::NotRunning(_)), "{error:?}");
+    assert!(error.to_string().contains(NOT_RUNNING), "{error}");
+    assert!(inject.sent().is_empty());
+    rig.close().await;
+}
+both!(methods_register_and_withdraw);
+
+/// 工具方法 = 入口回调：拿到输入锁以后回调，这一次调用期间借按键、打字、等待、检查前台；结束时按着的键松开、锁放开；
+/// 回调外、令牌过期一律拒绝，没按出去的不补。
+async fn entry_callback_lends_primitives(transport: Transport) {
+    let rig = rig(transport);
+    let (lock, inject) = wire_input(&rig);
+    let chat = method_named(&rig, "bridge-test/chat_tool");
+    let reply = rig
+        .host
+        .call_method(entry_call(
+            chat.clone(),
+            json!([
+                {"op": "fg"},
+                {"op": "down", "keys": "Shift"},
+                {"op": "press", "keys": "Enter"},
+                {"op": "type", "text": "gg"},
+                {"op": "wait", "ms": 50},
+                {"op": "press", "keys": "Nope"},
+                {"op": "down", "keys": "W"},
+                {"op": "late", "keys": "Q", "ms": 300},
+            ]),
+        ))
+        .await
+        .unwrap();
+    let out = reply.structured.unwrap();
+    assert_eq!(out["inEntry"], true, "{out}");
+    assert_eq!(out["entry"], GAME_CHAT_SEND);
+    assert_eq!(out["game"], "farmsim");
+    let results = out["results"].as_array().unwrap();
+    assert_eq!(
+        results[0],
+        json!({"ok": true, "process": "farmsim.exe", "isKotone": false})
+    );
+    for i in [1, 2, 3, 4, 6, 7] {
+        assert_eq!(results[i]["ok"], true, "{i}: {out}");
+    }
+    assert_eq!(results[5]["error"], "invalid_params", "不认识的键：{out}");
+    // 发出去的：照顺序；结束时按着的 Shift、W 松开（倒着松）
+    assert_eq!(
+        inject.sent(),
+        [
+            key("down", "Shift"),
+            key("press", "Enter"),
+            Input::Type { text: "gg".into() },
+            key("down", "W"),
+            key("up", "W"),
+            key("up", "Shift"),
+        ]
+    );
+    assert_eq!(lock.holder(), None, "锁放开了");
+    // 回调结束以后，后台任务还拿这一次的原语按：拒绝（not_here），没按出去
+    rig.wait_log("late: not_here").await;
+    // 令牌过期：拿刚才那一次的令牌在回调外按，拒绝
+    let token = out["token"].as_str().unwrap().to_string();
+    let after = rig
+        .call(
+            "method",
+            json!({"token": token, "steps": [{"op": "press", "keys": "Enter"}, {"op": "fg"}]}),
+        )
+        .await;
+    assert_eq!(after["inEntry"], false);
+    assert_eq!(after["results"][0]["error"], "not_here", "{after}");
+    assert_eq!(after["results"][1]["error"], "not_here", "{after}");
+    // 回调外随便编一个令牌：拒绝
+    let outside = rig
+        .call("method", json!({"steps": [{"op": "type", "text": "x"}]}))
+        .await;
+    assert_eq!(outside["results"][0]["error"], "not_here", "{outside}");
+    assert_eq!(inject.sent().len(), 6, "回调外一下都没按出去");
+    // 权限表不让：拒绝，不按
+    *rig.services.deny_input.lock().unwrap() = true;
+    let reply = rig
+        .host
+        .call_method(entry_call(
+            chat.clone(),
+            json!([{"op": "press", "keys": "Enter"}]),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(reply.structured.unwrap()["results"][0]["error"], "denied");
+    *rig.services.deny_input.lock().unwrap() = false;
+    assert_eq!(inject.sent().len(), 6);
+    // 键盘被别人占着：排到时候还没轮到，回执“占着”，不回调插件
+    let other = lock
+        .acquire_for(InputHolder::new(
+            Caller::companion(),
+            InputUse::GameAct { actions: 1 },
+        ))
+        .unwrap();
+    let mut busy = entry_call(chat, json!([{"op": "press", "keys": "Enter"}]));
+    busy.wait_until = Instant::now() + Duration::from_millis(200);
+    let error = rig.host.call_method(busy).await.unwrap_err();
+    assert!(matches!(error, MethodFailure::Busy(_)), "{error:?}");
+    assert!(error.to_string().contains("她正在操作游戏"), "{error}");
+    drop(other);
+    assert_eq!(inject.sent().len(), 6);
+    rig.close().await;
+}
+both!(entry_callback_lends_primitives);
+
+/// ADR 065 验收：一个方法故意卡 5 秒——3 秒时锁被收回，回执“插件方法超时”，按着的键松开（假的发键，不发真系统输入）。
+async fn a_stalled_method_is_revoked_at_three_seconds(transport: Transport) {
+    let rig = rig(transport);
+    let (lock, inject) = wire_input(&rig);
+    // 先起好插件，计时只算回调
+    rig.call("whoami", json!({})).await;
+    let chat = method_named(&rig, "bridge-test/chat_tool");
+    let start = Instant::now();
+    let error = rig
+        .host
+        .call_method(entry_call(
+            chat.clone(),
+            json!([{"op": "down", "keys": "W"}, {"op": "stall", "ms": 5000, "keys": "Q"}]),
+        ))
+        .await
+        .unwrap_err();
+    let took = start.elapsed();
+    assert_eq!(error, MethodFailure::TimedOut);
+    assert_eq!(error.to_string(), "插件方法超时");
+    // 3.4 秒以内：低于宿主自己垫的闹钟（3.5 秒），测的是输入锁的看守到点收回
+    assert!(
+        took >= Duration::from_millis(2900) && took < Duration::from_millis(3400),
+        "3 秒时收回：{took:?}"
+    );
+    assert_eq!(
+        inject.sent(),
+        [key("down", "W"), key("up", "W")],
+        "按着的 W 松开了，卡完以后的 Q 没按出去"
+    );
+    assert_eq!(lock.holder(), None);
+    // 插件还在（超时不算崩），下一次照常
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.status(), Status::Running);
+    assert_eq!(inject.sent().len(), 2, "插件醒了以后也按不出去");
+    // 不理取消、卡满 5 秒的那个任务醒了拿旧令牌按 Q：拒绝
+    rig.wait_log("stall: not_here").await;
+    assert_eq!(inject.sent().len(), 2);
+    rig.host
+        .call_method(entry_call(chat, json!([{"op": "press", "keys": "Enter"}])))
+        .await
+        .unwrap();
+    assert_eq!(inject.sent().last(), Some(&key("press", "Enter")));
+    rig.close().await;
+}
+both!(a_stalled_method_is_revoked_at_three_seconds);
+
+/// “停下”时收回：宿主的 `stop_methods`（ADR 062 第 5 件）和地基收回输入锁（第 2 件）都让正在进行的回调马上结束，按着的键松开，
+/// 回执“被停下”。
+async fn stop_revokes_the_callback(transport: Transport) {
+    let rig = rig(transport);
+    let (lock, inject) = wire_input(&rig);
+    rig.call("whoami", json!({})).await;
+    let chat = method_named(&rig, "bridge-test/chat_tool");
+    for (round, how) in ["stop_methods", "lock.revoke"].into_iter().enumerate() {
+        let host = rig.host.clone();
+        let call = entry_call(
+            chat.clone(),
+            json!([{"op": "down", "keys": "W"}, {"op": "sleep", "ms": 5000}]),
+        );
+        let running = tokio::spawn(async move { host.call_method(call).await });
+        let start = Instant::now();
+        while inject.sent().len() < round * 2 + 1 {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{how}：等它按下 W"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let stopped_at = Instant::now();
+        match how {
+            "stop_methods" => {
+                rig.host.stop_methods("测试按了停下");
+            }
+            _ => {
+                lock.revoke();
+            }
+        }
+        let error = running.await.unwrap().unwrap_err();
+        assert_eq!(error, MethodFailure::Stopped, "{how}");
+        assert!(
+            stopped_at.elapsed() < Duration::from_secs(1),
+            "{how}：马上停"
+        );
+        assert_eq!(inject.sent().last(), Some(&key("up", "W")), "{how}：松开了");
+        assert_eq!(lock.holder(), None);
+    }
+    rig.close().await;
+}
+both!(stop_revokes_the_callback);
+
+/// 用她的声音合成：`game_voice.say` 的方法在回调里能用，只合成这一次要说的那一句、只合成一次；别的入口的回调里、回调外都拒绝。
+async fn synthesis_only_in_the_voice_callback(transport: Transport) {
+    let rig = rig(transport);
+    let (_lock, _inject) = wire_input(&rig);
+    let voice = method_named(&rig, "bridge-test/voice");
+    let reply = rig
+        .host
+        .call_method(voice_call(
+            voice,
+            "你好",
+            json!([
+                {"op": "synth", "text": "你好"},
+                {"op": "synth", "text": "你好"},
+                {"op": "synth", "text": "说点别的"},
+            ]),
+        ))
+        .await
+        .unwrap();
+    let out = reply.structured.unwrap();
+    assert_eq!(out["entry"], GAME_VOICE_SAY);
+    assert_eq!(
+        out["results"][0],
+        json!({"ok": true, "samples": 20, "rate": 24000})
+    );
+    // 只放行这一次要说的那一句、只放行一次
+    assert_eq!(out["results"][1]["error"], "not_here", "第二次：{out}");
+    assert_eq!(out["results"][2]["error"], "not_here", "别的话：{out}");
+    let token = out["token"].as_str().unwrap().to_string();
+    // 发到游戏聊天的回调里：拒绝
+    let chat = method_named(&rig, "bridge-test/chat_tool");
+    let reply = rig
+        .host
+        .call_method(entry_call(chat, json!([{"op": "synth", "text": "你好"}])))
+        .await
+        .unwrap();
+    assert_eq!(reply.structured.unwrap()["results"][0]["error"], "not_here");
+    // 回调外、拿过期的令牌：拒绝
+    let out = rig.call("synthesize", json!({"text": "你好"})).await;
+    assert_eq!(error_of(&out), Some("not_here"), "{out}");
+    let out = rig
+        .call(
+            "method",
+            json!({"token": token, "steps": [{"op": "synth", "text": "你好"}]}),
+        )
+        .await;
+    assert_eq!(out["results"][0]["error"], "not_here", "{out}");
+    rig.close().await;
+}
+both!(synthesis_only_in_the_voice_callback);
+
+/// 共享资源：清单 `[[resources]]` 声明了的才给——扬声器（伙伴在不在出声）、麦克风（在不在用）、屏幕区域（默认避让区）；
+/// 没声明的插件拿不到。
+async fn undeclared_resources_are_refused(transport: Transport) {
+    let rig = rig_with(transport, &["bridge-test", "bridge-bare"], r#""on_demand""#);
+    *rig.services.audible.lock().unwrap() = true;
+    *rig.services.mic_in_use.lock().unwrap() = true;
+    assert_eq!(
+        rig.call_in("bridge-test", "audible", json!({})).await,
+        json!({"audible": true})
+    );
+    assert_eq!(
+        rig.call_in("bridge-test", "mic", json!({})).await,
+        json!({"inUse": true})
+    );
+    for tool in ["audible", "mic"] {
+        let out = rig.call_in("bridge-bare", tool, json!({})).await;
+        assert_eq!(error_of(&out), Some("not_declared"), "{tool}: {out}");
+    }
+    // 屏幕区域：只有声明了的插件给出默认避让区（只给它那个游戏）
+    let zones = rig.host.avoid_zones();
+    assert_eq!(zones.len(), 1, "{zones:?}");
+    let (game, zone) = &zones[0];
+    assert_eq!(game.as_deref(), Some("farmsim"));
+    assert_eq!(zone.id, "bridge-test.minimap");
+    assert_eq!(zone.space, kotone_core::overlay::Space::Game);
+    assert_eq!(zone.rect, [0.82, 0.72, 1.0, 1.0]);
+    assert_eq!(zone.label, "小地图");
+    assert!(rig.host.resources("bridge-bare").is_empty());
+    assert_eq!(rig.host.resources("bridge-test").len(), 3);
+    // 插件被玩家关了：避让区也不算
+    *rig.services.plugin_off.lock().unwrap() = true;
+    assert!(rig.host.avoid_zones().is_empty());
+    rig.close().await;
+}
+both!(undeclared_resources_are_refused);
+
+/// 065 第 3 期审查：调用方自己取消这一次（自动化 `chat()` 跟着程序停，ADR 062 第 7 件）——马上收回，按着的松开，插件马上借不到键，
+/// 回执“被停下”。
+async fn the_caller_s_cancel_revokes_the_callback(transport: Transport) {
+    let rig = rig(transport);
+    let (lock, inject) = wire_input(&rig);
+    rig.call("whoami", json!({})).await;
+    let chat = method_named(&rig, "bridge-test/chat_tool");
+    let call = entry_call(
+        chat,
+        json!([
+            {"op": "down", "keys": "W"},
+            {"op": "late", "keys": "Q", "ms": 300},
+            {"op": "sleep", "ms": 5000},
+        ]),
+    );
+    let cancel = call.cancel.clone();
+    let host = rig.host.clone();
+    let running = tokio::spawn(async move { host.call_method(call).await });
+    let start = Instant::now();
+    while inject.sent().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(10), "等它按下 W");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let cancelled_at = Instant::now();
+    cancel.cancel();
+    let error = running.await.unwrap().unwrap_err();
+    assert_eq!(error, MethodFailure::Stopped);
+    assert!(
+        cancelled_at.elapsed() < Duration::from_millis(500),
+        "马上停"
+    );
+    assert_eq!(inject.sent(), [key("down", "W"), key("up", "W")]);
+    assert_eq!(lock.holder(), None);
+    // 后台留的那一下：借不到
+    rig.wait_log("late: not_here").await;
+    assert_eq!(inject.sent().len(), 2);
+    // 排着锁的时候就取消了：不回调插件，回执“被停下”
+    let other = lock
+        .acquire_for(InputHolder::new(
+            Caller::companion(),
+            InputUse::GameAct { actions: 1 },
+        ))
+        .unwrap();
+    let call = entry_call(
+        method_named(&rig, "bridge-test/chat_tool"),
+        json!([{"op": "press", "keys": "Enter"}]),
+    );
+    call.cancel.cancel();
+    let error = rig.host.call_method(call).await.unwrap_err();
+    assert_eq!(error, MethodFailure::Stopped);
+    drop(other);
+    assert_eq!(inject.sent().len(), 2);
+    rig.close().await;
+}
+both!(the_caller_s_cancel_revokes_the_callback);
+
+/// 065 第 3 期审查：发游戏聊天的回调借按键、打字时打开 ADR 032 的发送窗口（挡住玩家的按下），一次回调只开一次、结束时关上；
+/// 不按键的回调不开；说到游戏语音里的回调（按住说话键）不开。“停下”的个数里算上取消的回调。
+async fn the_send_window_guards_chat_callbacks(transport: Transport) {
+    let rig = rig(transport);
+    let (_lock, inject) = wire_input(&rig);
+    let chat = method_named(&rig, "bridge-test/chat_tool");
+    rig.host
+        .call_method(entry_call(chat.clone(), json!([{"op": "fg"}])))
+        .await
+        .unwrap();
+    assert_eq!(inject.windows(), (0, 0), "没按键：不开");
+    rig.host
+        .call_method(entry_call(
+            chat.clone(),
+            json!([
+                {"op": "press", "keys": "Enter"},
+                {"op": "type", "text": "gg"},
+                {"op": "press", "keys": "Enter"},
+            ]),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(inject.windows(), (1, 1), "开一次，结束时关上");
+    let voice = method_named(&rig, "bridge-test/voice");
+    rig.host
+        .call_method(voice_call(
+            voice,
+            "你好",
+            json!([{"op": "down", "keys": "V"}, {"op": "up", "keys": "V"}]),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(inject.windows(), (1, 1), "游戏语音不开");
+    // “停下”数得到正在进行的回调
+    let host = rig.host.clone();
+    let running = tokio::spawn(async move {
+        host.call_method(entry_call(
+            chat,
+            json!([{"op": "press", "keys": "Enter"}, {"op": "sleep", "ms": 5000}]),
+        ))
+        .await
+    });
+    let start = Instant::now();
+    while inject.sent().len() < 6 {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let stopped = rig.host.stop_methods("停下");
+    assert_eq!(stopped.callbacks, 1, "{stopped:?}");
+    assert_eq!(running.await.unwrap().unwrap_err(), MethodFailure::Stopped);
+    assert_eq!(inject.windows(), (2, 2), "被停下也关上");
+    rig.close().await;
+}
+both!(the_send_window_guards_chat_callbacks);

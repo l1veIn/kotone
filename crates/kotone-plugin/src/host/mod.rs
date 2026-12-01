@@ -6,8 +6,11 @@
 //! - **宿主服务**（[`connection`] 里的 `BridgeHandler`）：发事件（只能发清单登记过的、按 Schema 校验、每秒 20 件，接
 //!   ADR 057 的总线，来源是这个插件）；`state.put` / `state.patch`（[`StateStore`]，给 075 留口子）；`source.status`
 //!   （进 `kotone.state`，[`PluginHost::kotone_state`]）；凭据（`<id>:<名字>`，只能读写自己的）；数据目录；下载、登录小窗、
-//!   伙伴出声状态（经 [`Services`] 注入，外壳实现）；合成只在入口回调里能用（第 3 期接入口，这一期一律拒绝）；
-//!   `elicitation/create` 映射到“问玩家”；`notifications/message` 收进插件日志。
+//!   伙伴出声状态（经 [`Services`] 注入，外壳实现）；合成只在入口回调里能用；`elicitation/create` 映射到“问玩家”；
+//!   `notifications/message` 收进插件日志。
+//! - **入口回调和共享资源**（第 3 期，[`entry`]）：清单 `[[methods]]` 登记进地基的方法挑选（[`PluginHost::methods`]），
+//!   工具类方法在输入锁下回调、借原语、3 秒硬上限（[`PluginHost::call_method`]）；`[[resources]]` 声明了才给
+//!   （[`PluginHost::resources`]、[`PluginHost::avoid_zones`]）。
 //! - **生命周期**：启动时机三选一（[`crate::Start`]）；六种状态（[`Status`]）；崩了按 1、5、30 秒退避重启，10 分钟内崩
 //!   3 次标“出错”并停下；不在线时工具立刻返回“插件没在运行”；关闭先关输入、等 3 秒再强杀；接 ADR 062 的“停下”
 //!   （[`PluginHost::stop_methods`]）。
@@ -17,10 +20,11 @@
 //! 桥**不提供**：直接让伙伴开口、弹卡片、按键、插件互调、`player_says`、`sampling`、`roots`（客户端都不声明）。
 
 mod connection;
+mod entry;
 pub mod log;
 mod state;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -32,6 +36,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::runtime::Handle;
 
+pub use entry::InputPorts;
 pub use state::StateStore;
 /// 问玩家、下载用的取消令牌（[`Services::ask_player`]、[`Services::download`]）。
 pub use tokio_util::sync::CancellationToken;
@@ -63,6 +68,8 @@ pub struct Limits {
     pub state_max_bytes: usize,
     /// 插件日志写满多少字节轮转。
     pub log_max_bytes: u64,
+    /// 入口回调持输入锁的硬上限（ADR 065：默认 3 秒，到时收回，回执“插件方法超时”）。
+    pub method_hold: Duration,
 }
 
 impl Default for Limits {
@@ -82,6 +89,7 @@ impl Default for Limits {
             on_game_linger: Duration::from_secs(60),
             state_max_bytes: 256 * 1024,
             log_max_bytes: 1024 * 1024,
+            method_hold: kotone_core::input_lock::PLUGIN_METHOD_HOLD,
         }
     }
 }
@@ -205,6 +213,15 @@ pub struct PluginStatus {
     pub sources: Vec<SourceState>,
 }
 
+/// “停下”通知了几个插件、取消了几个正在进行（或排着锁）的入口回调（[`PluginHost::stop_methods`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MethodsStopped {
+    /// 发了 `notifications/kotone/stop` 的插件个数（标着“玩家开的”的不发）。
+    pub notified: usize,
+    /// 取消的入口回调个数（正在进行的，加上排着锁的）。
+    pub callbacks: usize,
+}
+
 /// 调插件的工具没调成。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallError {
@@ -324,7 +341,22 @@ pub trait Services: Send + Sync + 'static {
     fn web_window_close(&self, plugin: &str) {
         let _ = plugin;
     }
-    /// 用当前角色的声音合成（单声道 PCM、采样率）。只有入口回调里会调到（第 3 期）。
+    /// 入口回调里借的原语（`input.key`、`input.type`）这一下让不让按（ADR 060 的同一套权限：插件 × 能力 × 这个游戏）。
+    /// 不让的返回原因。
+    fn permit_input(
+        &self,
+        plugin: &str,
+        capability: &str,
+        game: Option<&str>,
+    ) -> Result<(), String> {
+        let _ = (plugin, capability, game);
+        Ok(())
+    }
+    /// Kotone 这会儿在不在用麦克风（玩家按着呼叫键、说话键，在通话里，自动化在听）。只给声明了麦克风的插件。
+    fn microphone_in_use(&self) -> bool {
+        false
+    }
+    /// 用当前角色的声音合成（单声道 PCM、采样率）。只有入口回调里会调到（`game_voice.say` 的方法）。
     fn synthesize(&self, plugin: &str, text: &str) -> BoxFuture<Result<(Vec<f32>, u32), String>> {
         let _ = (plugin, text);
         Box::pin(async { Err("这里没有语音合成".to_string()) })
@@ -390,6 +422,10 @@ pub(crate) struct Managed {
     games: Mutex<(Vec<String>, u64)>,
     /// 正在等玩家回答的问题（每个插件同一时间最多一个）：取消它就收起卡片。
     asking: Mutex<Option<CancellationToken>>,
+    /// 正在进行的入口回调（令牌 → 这一次）。
+    callbacks: Mutex<HashMap<String, Arc<entry::Callback>>>,
+    /// 正在排输入锁的入口回调（令牌 → 取消它就不排了）。
+    pending: Mutex<HashMap<String, CancellationToken>>,
 }
 
 impl Managed {
@@ -446,6 +482,8 @@ pub(crate) struct Shared {
     state: StateStore,
     plugins: Mutex<BTreeMap<String, Arc<Managed>>>,
     runtime: Handle,
+    /// 借给入口回调的电脑操作（外壳给，[`PluginHost::set_input`]）。
+    input: Mutex<Option<InputPorts>>,
 }
 
 /// 插件宿主。进程里一份（外壳）；测试各建各的。
@@ -476,6 +514,7 @@ impl PluginHost {
                 state: StateStore::default(),
                 plugins: Mutex::new(BTreeMap::new()),
                 runtime,
+                input: Mutex::new(None),
             }),
         }
     }
@@ -530,6 +569,8 @@ impl PluginHost {
             sources: Mutex::new(BTreeMap::new()),
             games: Mutex::new((Vec::new(), 0)),
             asking: Mutex::new(None),
+            callbacks: Mutex::new(HashMap::new()),
+            pending: Mutex::new(HashMap::new()),
             manifest,
         });
         plugins.insert(managed.manifest.id.clone(), managed);
@@ -666,9 +707,11 @@ impl PluginHost {
         while stops.join_next().await.is_some() {}
     }
 
-    /// “停下”的第 5 件（ADR 062，插件方法跟着停）：给每个在跑、没标着“玩家开的”插件发 `notifications/kotone/stop`。
-    /// 入口回调（第 3 期）做好以后，这里还要取消正在执行的入口回调。返回通知了几个。
-    pub fn stop_methods(&self, reason: &str) -> usize {
+    /// “停下”的第 5 件（ADR 062，插件方法跟着停）：正在执行的入口回调全部取消（收回锁、松开按着的键，给插件发 MCP 的
+    /// 取消通知，回执“被停下”；“玩家开的”插件的也取消——入口回调本来就在碰玩家），再给每个在跑、没标着“玩家开的”插件发
+    /// `notifications/kotone/stop`。返回通知了几个插件、取消了几个回调。
+    pub fn stop_methods(&self, reason: &str) -> MethodsStopped {
+        let callbacks = self.cancel_callbacks();
         // 问玩家的卡片都收起来（它在碰玩家）
         for managed in self.shared.lock_plugins().values() {
             if let Some(ask) = managed
@@ -699,7 +742,10 @@ impl PluginHost {
                 .await;
             });
         }
-        count
+        MethodsStopped {
+            notified: count,
+            callbacks,
+        }
     }
 
     /// 某个插件现在的状态快照（ADR 075 接共享状态表之前，只给宿主自己和测试看；不是 `state.get` 能力）。
