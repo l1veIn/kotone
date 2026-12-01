@@ -2693,7 +2693,6 @@ dependencies = [
  "kotone-platform-windows",
  "kotone-plugin",
  "kotone-plugin-music",
- "kotone-remote-plugin",
  "kotone-stt",
  "kotone-tools",
  "png 0.17.16",
@@ -2799,6 +2798,9 @@ version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "hello",
+ "http",
+ "hyper",
+ "hyper-util",
  "kotone-core",
  "kotone-mcp",
  "rmcp",
@@ -2806,11 +2808,14 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tokio-util",
  "toml 0.9.12+spec-1.1.0",
+ "tower-service",
  "windows 0.61.3",
+ "zip",
 ]
 
 [[package]]
@@ -2930,23 +2935,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kotone-remote-plugin"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "kotone-agent",
- "kotone-core",
- "kotone-mcp",
- "kotone-plugin-api",
- "rmcp",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "kotone-script"
 version = "0.1.0"
 dependencies = [
@@ -3006,7 +2994,6 @@ dependencies = [
  "kotone-plugin-lol",
  "kotone-plugin-music",
  "kotone-postprocess",
- "kotone-remote-plugin",
  "kotone-script",
  "kotone-stt",
  "kotone-tools",

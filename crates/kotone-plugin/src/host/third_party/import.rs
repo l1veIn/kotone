@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use crate::config::{placeholder, placeholders, valid_key_name};
+use super::config::{placeholder, placeholders, valid_key_name};
 
 /// 能从哪里导入。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,17 +209,17 @@ fn candidate(name: String, entry: &Value) -> Candidate {
 /// 一个服务器没有名字时猜一个：`npx -y @modelcontextprotocol/server-everything` → `everything`，
 /// `https://mcp.example.com/mcp` → `example`。
 pub fn suggest_name(entry: &Value) -> String {
-    let Some(spec) = crate::ServerSpec::parse(entry).ok() else {
+    let Some(spec) = super::ServerSpec::parse(entry).ok() else {
         return "mcp-server".into();
     };
     let raw = match &spec.launch {
-        crate::Launch::Stdio { command, .. } => spec.package().unwrap_or_else(|| {
+        super::config::Launch::Stdio { command, .. } => spec.package().unwrap_or_else(|| {
             Path::new(command)
                 .file_stem()
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_default()
         }),
-        crate::Launch::Http { url, .. } => {
+        super::config::Launch::Http { url, .. } => {
             let host = url
                 .split("://")
                 .nth(1)
@@ -271,7 +271,7 @@ pub fn suggest_id(name: &str, taken: &dyn Fn(&str) -> bool) -> String {
     if id.is_empty() {
         id = "mcp-server".into();
     }
-    let usable = |candidate: &str| crate::config::check_id(candidate).is_ok() && !taken(candidate);
+    let usable = |candidate: &str| super::config::check_id(candidate).is_ok() && !taken(candidate);
     if usable(&id) {
         return id;
     }
@@ -603,7 +603,7 @@ mod tests {
         let taken = |id: &str| id == "lol" || id == "lol-2";
         assert_eq!(suggest_id("LoL", &taken), "lol-3");
         let long = suggest_id(&"a".repeat(60), &none);
-        assert!(long.len() <= 32 && crate::config::check_id(&long).is_ok());
+        assert!(long.len() <= 32 && crate::host::third_party::check_id(&long).is_ok());
 
         assert_eq!(
             suggest_name(&json!({"url": "https://mcp-api.op.gg/mcp"})),
@@ -677,9 +677,9 @@ mod tests {
             secrets,
             vec![("token".to_string(), "abc123def456".to_string())]
         );
-        let spec = crate::ServerSpec::parse(&clean).unwrap();
+        let spec = crate::host::third_party::ServerSpec::parse(&clean).unwrap();
         assert!(!spec.summary().contains("abc123"));
-        let kotone_mcp::Transport::Http { url, .. } = spec
+        let crate::host::Launch::Http { url, .. } = spec
             .resolve(&|name| {
                 secrets
                     .iter()
@@ -687,7 +687,6 @@ mod tests {
                     .map(|(_, v)| v.clone())
             })
             .unwrap()
-            .transport
         else {
             panic!()
         };
@@ -736,7 +735,7 @@ mod tests {
                 ("API_TOKEN".to_string(), "xyz12345678".to_string()),
             ]
         );
-        let spec = crate::ServerSpec::parse(&clean).unwrap();
+        let spec = crate::host::third_party::ServerSpec::parse(&clean).unwrap();
         assert_eq!(spec.package().as_deref(), Some("@acme/mcp-server"));
         assert!(!spec.trust_facts().to_string().contains("sk-1234567890"));
     }

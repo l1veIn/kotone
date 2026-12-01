@@ -10,9 +10,11 @@
 //! 工具类方法经 [`call_method`] 在输入锁下回调（电脑操作是地基那一份：同一把输入锁、`WindowsInject`、前台）；声明的屏幕区域经
 //! [`avoid_zones`] 成为覆盖层的默认避让区。
 //!
-//! **正式版里新宿主一个插件都没有**（[`builtin_plugins`] 是空的）：7 个内置插件第 4 步（ADR 068）才迁过来，第三方插件
-//! 第 5 期才从 `remote_plugins` 并过来。所以玩家看到的一切不变（插件页、`kotone.state` 的 `plugins` 还是空的，方法登记、
-//! 避让区里没有新宿主的东西）。
+//! **内置插件还一个都不在新宿主里**（[`builtin_plugins`] 是空的）：7 个内置插件第 4 步（ADR 068）才迁过来。
+//!
+//! 第 5 期（并掉 `kotone-remote-plugin`）：玩家在 `mcp.json` 里加的第三方插件**全部由新宿主起**（[`third_party`]，原来的
+//! `remote_plugins.rs`；命令在 [`mcp_servers_cmd`]）：0.2 清单的完整走桥（事件、状态、方法、观察项），0.1 清单的只给工具、
+//! 插件页提示升级，没有清单的只给工具。它们的事件（[`catalog_entries_for`]）、状态、六种状态都从这里来。
 //!
 //! 第 4 期（跑通）：**调试版**认环境变量 `KOTONE_DEV_PLUGINS`（[`dev`]），按里面的开发配置往新宿主里装插件（`hello`、照
 //! 0.2 标准升级的 Steam 插件），开发和测试时在 Kotone 里跑通；装上以后插件页显示它们的状态（六种之一）、出错原因、“重启”。
@@ -42,6 +44,8 @@ pub const STATUS_EVENT: &str = "kotone://plugin-host";
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
 pub mod dev;
+pub mod mcp_servers_cmd;
+pub mod third_party;
 
 static HOST: OnceLock<PluginHost> = OnceLock::new();
 static GAMES: OnceLock<Tap> = OnceLock::new();
@@ -305,6 +309,8 @@ pub fn init(app: &AppHandle) {
         // 新插件的事件进事件目录（总线发之前）
         crate::foundation::bus::refresh_catalog(app);
     }
+    // 第三方插件（ADR 065 第 5 期）：读 KOTONE_HOME/mcp.json，在新宿主里登记；开着、还不知道有哪些工具的去连
+    third_party::init(app);
     tauri::async_runtime::spawn(async {
         if let Some(host) = host() {
             // 先接上游戏事件，再按地基记着的“现在在玩什么”补一遍等游戏的插件
@@ -335,9 +341,32 @@ pub fn shutdown() {
     });
 }
 
-/// 新宿主里的插件登记的事件（事件目录合它们，`game_library::games::event_catalog`）。
-pub fn catalog_entries() -> Vec<CatalogEntry> {
-    host().map(PluginHost::catalog_entries).unwrap_or_default()
+/// 新宿主里的插件登记的事件（事件目录合它们，`game_library::games::event_catalog`）：插件关着的还在（保存校验认得、旧的
+/// 自动化不报废），标着现在为什么不会发生。
+pub fn catalog_entries_for(settings: &kotone_core::settings::Settings) -> Vec<CatalogEntry> {
+    host()
+        .map(|h| catalog_entries_in(h, settings))
+        .unwrap_or_default()
+}
+
+/// [`catalog_entries_for`] 看的是哪个宿主（测试给自己建的）。
+pub(crate) fn catalog_entries_in(
+    host: &PluginHost,
+    settings: &kotone_core::settings::Settings,
+) -> Vec<CatalogEntry> {
+    let mut entries: Vec<CatalogEntry> = host
+        .catalog_entries()
+        .into_iter()
+        .map(|mut entry| {
+            if !settings.plugin_enabled(&entry.adapter, true) {
+                entry.off = Some(format!("「{}」插件关着", entry.adapter));
+            }
+            entry
+        })
+        .collect();
+    // 0.1 清单的第三方插件登记的事件：照样在目录里（已存的自动化不报“没有这种事件”），标着要升级、不会发生
+    entries.extend(third_party::legacy_catalog_entries());
+    entries
 }
 
 /// `kotone.state` 的 `plugins`。
@@ -347,8 +376,28 @@ pub fn kotone_state() -> Value {
 
 /// 新宿主里的插件现在登记着的方法（地基的方法登记合它们；插件停了、出错了、被关了就没有）。只放对局中和没写场景的：选人阶段
 /// 在 ADR 068 迁英雄联盟以前只认老的客户端发法，不让新宿主的方法挤掉它（065 第 3 期审查）。
+///
+/// **第三方插件（新宿主里不是 Kotone 自己带的）登记的方法一律不放**（065 第 5 期审查的保守做法，照第三方问玩家先拒）：入口方法
+/// 会在输入锁下按键、打字、用她的声音说话，要等 ADR 067 的两档授权做好、玩家允许了才开（[`THIRD_PARTY_METHODS`]）。
 pub fn methods() -> Vec<Method> {
-    live_only(host().map(PluginHost::methods).unwrap_or_default())
+    host().map(methods_in).unwrap_or_default()
+}
+
+/// 第三方插件登记的入口方法开没开（ADR 067 两档授权做好以后由授权决定；现在一律不开）。
+pub const THIRD_PARTY_METHODS: bool = false;
+
+/// [`methods`] 看的是哪个宿主（测试给自己建的）。
+pub(crate) fn methods_in(host: &PluginHost) -> Vec<Method> {
+    live_only(host.methods())
+        .into_iter()
+        .filter(|m| {
+            let plugin = match &m.source {
+                kotone_core::output::method::Source::Plugin(id) => id.as_str(),
+                _ => return true,
+            };
+            THIRD_PARTY_METHODS || host.transport(plugin) == Some("in_process")
+        })
+        .collect()
 }
 
 /// [`methods`] 的筛法：去掉写了选人阶段的。
@@ -510,6 +559,48 @@ mod tests {
             [Some(Scene::InGame), None]
         );
         assert!(methods().is_empty(), "新宿主里现在一个插件都没有");
+    }
+
+    /// 065 第 5 期审查：第三方插件（新宿主里不是进程内的）就算 0.2 清单里声明了 `game_chat.send` 的方法，也不排进方法表
+    /// （ADR 067 两档授权做好以前一律不开）；同一份清单进程内（Kotone 自己带的）照常登记。
+    #[test]
+    fn third_party_entry_methods_stay_out_of_the_table() {
+        use kotone_core::output::method::GAME_CHAT_SEND;
+        use kotone_plugin::host::NoServices;
+        let home = tempfile::tempdir().unwrap();
+        let host = PluginHost::with_runtime(
+            HostConfig::new(home.path(), "0.2.0-test"),
+            Arc::new(NoServices),
+            Arc::new(kotone_core::bus::Bus::default()),
+            tauri::async_runtime::handle().inner().clone(),
+        );
+        let manifest = Manifest::from_toml(hello::MANIFEST).unwrap();
+        assert!(manifest
+            .methods
+            .iter()
+            .any(|m| m.entry.as_str() == GAME_CHAT_SEND));
+        host.add(manifest.clone(), Launch::stdio("hello.exe", Vec::new()))
+            .unwrap();
+        assert!(!host.methods().is_empty(), "宿主照清单登记了");
+        assert!(
+            methods_in(&host).is_empty(),
+            "第三方插件的入口方法不进方法表"
+        );
+        let builtin = PluginHost::with_runtime(
+            HostConfig::new(home.path().join("b"), "0.2.0-test"),
+            Arc::new(NoServices),
+            Arc::new(kotone_core::bus::Bus::default()),
+            tauri::async_runtime::handle().inner().clone(),
+        );
+        builtin
+            .add(manifest, Launch::in_process(hello::server))
+            .unwrap();
+        assert!(
+            methods_in(&builtin)
+                .iter()
+                .any(|m| m.entry == GAME_CHAT_SEND),
+            "Kotone 自己带的照常"
+        );
     }
 
     /// 065 第 3 期审查留下的：从 `GameChat::send` 到插件方法的端到端——入口挑中新宿主里 `hello` 登记的工具方法（只给

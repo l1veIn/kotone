@@ -21,7 +21,7 @@ KOTONE_HOME=target/mcp-servers-real/home; host commands go through WebView2's De
    follow-up request to the model carries it inside the untrusted-data block ("含不可信内容", the ADR 030 marker —
    in the main session too). Permissions: the isolated config sets “always allow” (a rule `allow`) for exactly the
    two echo tools, which is what the player gets by choosing “always allow this tool”; the asking rules themselves
-   are unit tests (kotone-remote-plugin);
+   are unit tests (kotone-plugin host::third_party, shell plugins/host/third_party.rs);
 4. the HTTP one, pasted as a bare `{"url": ...}`, added as `everything-http`, connects; the cap: with both, more
    than 20 third-party tools → none of them in the main session (only the background, found with `tools.find`);
 5. external agents never see them: `kotone.exe tools call system.capabilities` (what `kotone.exe mcp` lists) has

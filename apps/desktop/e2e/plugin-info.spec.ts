@@ -149,6 +149,7 @@ test("a third-party plugin's info: what the server said, its homepage, where it 
   }
   await expect(dialog.getByTestId("plugin-info-games")).toHaveText("游戏：League of Legends");
   await expect(dialog.getByTestId("plugin-info-tools")).toHaveAttribute("data-count", "2");
+  // 0.1 清单的插件（ADR 065 第 5 期）：事件照样列出来（插件页写“要升级到新标准”，事件现在收不到）
   await expect(dialog.getByTestId("plugin-info-events")).toHaveAttribute("data-count", "1");
   await expect(dialog.getByTestId("plugin-info-pages")).toHaveCount(0);
   await expect(dialog.getByTestId("plugin-info-pushes")).toHaveCount(0);

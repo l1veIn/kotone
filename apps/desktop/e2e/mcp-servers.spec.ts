@@ -154,8 +154,9 @@ test("a third-party plugin opens to its status and tool list; settings fill the 
   await expect(page.getByTestId("plugins-card-weather")).toHaveCount(0);
 });
 
-// 插件标准 0.1（ADR 047 第 1 期）：第三方插件的 Kotone 清单。它自己写的风险说明进“风险和许可”弹窗（第一次点开时弹一次）；
-// 设置里“Kotone 清单”一节说清从哪来，给作者看的小字：不认识的字段、清单的问题、标准比这一版新、这台电脑上没有的游戏。
+// 第三方插件的 Kotone 清单（ADR 047 第 1 期起；ADR 065 第 5 期起“本地”的那份是装进来的插件包里的 plugin.toml，玩家自己写的
+// manifest.json 不再读）。它写的风险说明进“风险和许可”弹窗（第一次点开时弹一次）；设置里“Kotone 清单”一节说清从哪来，给作者
+// 看的小字：不认识的字段、清单的问题、标准比这一版新、这台电脑上没有的游戏。
 test("a third-party manifest's risk goes into the risk dialog and its unknown fields are listed for the author", async ({ page }, testInfo) => {
   await openPlugins(page, [{
     id: "zzz",
@@ -170,7 +171,8 @@ test("a third-party manifest's risk goes into the risk dialog and its unknown fi
       unknown: [{ from: "server", text: "colour" }, { from: "server", text: "watches[0].retry" }, { from: "local", text: "oops" }],
       problems: [{ from: "server", text: "events[1]：name 要是 snake_case（小写字母开头，小写字母、数字、下划线），丢掉" }],
       manifest: {
-        standard: "0.2",
+        // ADR 065 第 5 期审查：newerStandard 是真的了（清单格式比这一版新，读不了），这里的标准写成更新的格式 3
+        standard: "3",
         games: ["zzz"],
         events: [{ name: "run_finished", label: "一条龙跑完了", data: {} }],
         risk: "一条龙会替你操作游戏窗口，跑的时候别动鼠标。 https://example.com/zzz-od",
@@ -191,15 +193,15 @@ test("a third-party manifest's risk goes into the risk dialog and its unknown fi
   await page.getByTestId("plugin-settings-button").click();
   const section = page.getByTestId("remote-plugin-manifest");
   await expect(section).toHaveAttribute("data-source", "server");
-  await expect(section.getByTestId("remote-plugin-manifest-source")).toContainText("它自己给了一份 Kotone 清单（照插件标准 0.2 写的）");
-  await expect(section.getByTestId("remote-plugin-manifest-source")).toContainText("本地 manifest.json");
-  await expect(section.getByTestId("remote-plugin-manifest-newer")).toContainText("这一版 Kotone 照 0.1 读");
+  await expect(section.getByTestId("remote-plugin-manifest-source")).toContainText("它自己给了一份 Kotone 清单（照插件标准 3 写的）");
+  await expect(section.getByTestId("remote-plugin-manifest-source")).toContainText("插件包里的");
+  await expect(section.getByTestId("remote-plugin-manifest-newer")).toContainText("这一版 Kotone（照插件标准 0.2）读不了：先只给它的工具");
   await expect(section.getByTestId("remote-plugin-manifest-unknown-games")).toContainText("zzz");
   await expect(section.getByTestId("remote-plugin-manifest-unknown")).toHaveText(
-    "这份清单里 Kotone 不认识的字段：colour、watches[0].retry、oops（你的 manifest.json）（插件按更新的标准写的，或者拼错了），先不用。");
+    "这份清单里有 Kotone 不认识的字段：colour、watches[0].retry、oops（插件包里的）（插件按更新的标准写的，或者拼错了）。整份清单没用上，先只给它的工具。");
   await expect(section.getByTestId("remote-plugin-manifest-problem")).toHaveCount(1);
   await expect(section.getByTestId("remote-plugin-manifest-problem")).toContainText("服务器给的：events[1]");
-  await expect(section.getByTestId("remote-plugin-manifest-path")).toContainText("plugins\\zzz\\manifest.json");
+  await expect(section.getByTestId("remote-plugin-manifest-path")).toContainText("plugins\\zzz\\package\\plugin.toml");
   await screenshot(page, { path: testInfo.outputPath("mcp-manifest-notes.png"), animations: "disabled" });
 
   // 看过一次：再点开不再自己弹

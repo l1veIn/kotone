@@ -21,7 +21,9 @@ use kotone_plugin_api::Plugin;
 pub const PLUGIN_TOOL_METHODS: &[(&str, &str, &str)] =
     &[(GAME_VOICE_SAY, "game-voice", "voice_chat.say")];
 
-/// 从内置插件表建（只认内置插件：第三方插件拿不到入口的方法，ADR 041 D7）。插件没装的那一项不登记。
+/// 从内置插件表建（只认内置插件）。插件没装的那一项不登记。第三方插件（玩家 `mcp.json` 里的，ADR 065 第 5 期起在插件桥的
+/// 新宿主里）0.2 清单里声明的 `[[methods]]` 也不进方法表：在 ADR 067 的两档授权做好、玩家允许以前一律不开
+/// （`plugins::host::methods` 里筛掉，开关是 `plugins::host::THIRD_PARTY_METHODS`）。
 pub fn build(plugins: &[Arc<dyn Plugin>]) -> MethodTable {
     let mut table = MethodTable::builtin();
     for plugin in plugins {
@@ -52,7 +54,7 @@ pub fn table() -> &'static MethodTable {
 }
 
 /// 现在的方法登记：[`table`] 加上插件桥新宿主里插件现在登记着的（ADR 065 第 3 期：插件停了、出错了、被关了就撤掉，
-/// 所以每次挑方法时现取）。同一个入口里 id 已经有的以先登记的为准。
+/// 所以每次挑方法时现取；第三方插件的不在里面，见 [`build`]）。同一个入口里 id 已经有的以先登记的为准。
 pub fn current() -> MethodTable {
     table().clone().with(crate::plugins::host::methods())
 }

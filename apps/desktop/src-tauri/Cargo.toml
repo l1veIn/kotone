@@ -27,7 +27,7 @@ kotone-ai.workspace = true
 kotone-agent.workspace = true
 kotone-tts.workspace = true
 kotone-plugin-api.workspace = true
-# 插件桥（ADR 065 第 2 期）：新宿主在 plugins/host/，只有外壳打开 host 特性
+# 插件桥（ADR 065 第 2 期）：新宿主在 plugins/host/，只有外壳打开 host 特性（第 5 期起第三方插件也由它起，原 kotone-remote-plugin）
 kotone-plugin = { workspace = true, features = ["host"] }
 kotone-plugin-lol.workspace = true
 kotone-plugin-game-voice.workspace = true
@@ -35,8 +35,6 @@ kotone-plugin-music.workspace = true
 kotone-plugin-interpreter.workspace = true
 kotone-plugin-genshin.workspace = true
 kotone-plugin-cs2.workspace = true
-# 第三方插件（MCP 方案第 2 期）：一个第三方 MCP 服务器 = 一个远程插件（宿主那一半在 remote_plugins.rs）
-kotone-remote-plugin.workspace = true
 kotone-postprocess.workspace = true
 kotone-stt.workspace = true
 kotone-platform-windows.workspace = true

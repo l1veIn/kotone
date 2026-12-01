@@ -1,4 +1,5 @@
-//! 第三方插件（MCP 服务器）的命令（MCP 方案第 2 期，给插件页的“加 MCP 服务器”和卡片用）：
+//! 第三方插件（MCP 服务器）的命令（MCP 方案第 2 期，给插件页的“加 MCP 服务器”和卡片用；ADR 065 第 5 期挪到 `plugins/host/`，
+//! 第三方插件由插件桥的新宿主起）：
 //!
 //! - `mcp_servers_preview`：粘贴的配置 → 候选（建议的 id、信任提示要的事实、会搬进凭据库的 Key、提醒）；
 //! - `mcp_servers_import_sources`：Claude Desktop、VS Code 的配置文件里有哪些服务器（同样是候选）；
@@ -11,18 +12,18 @@
 use serde_json::{json, Value};
 use tauri::AppHandle;
 
-use kotone_remote_plugin::{import, McpFile, ServerSpec, TRUST_KEY};
+use kotone_plugin::host::third_party::{import, McpFile, ServerSpec, CACHE_FILE, TRUST_KEY};
 
-use super::remote_plugins;
+use super::third_party;
 
 /// id 已经被用了：别的第三方插件，或者本体、内置插件（`check_new_id`）。
 fn taken(id: &str) -> bool {
-    remote_plugins::is_remote(id) || remote_plugins::check_new_id(id).is_err()
+    third_party::is_remote(id) || third_party::check_new_id(id).is_err()
 }
 
 fn item(id: &str) -> Result<Value, String> {
-    let plugin = remote_plugins::find(id).ok_or_else(|| format!("没有第三方插件 {id}"))?;
-    Ok(json!({"id": id, "remote": remote_plugins::describe(&plugin)}))
+    let plugin = third_party::find(id).ok_or_else(|| format!("没有第三方插件 {id}"))?;
+    Ok(json!({"id": id, "remote": third_party::describe(&plugin)}))
 }
 
 /// 粘贴的配置里有哪些服务器（不改任何东西）。
@@ -34,7 +35,7 @@ pub fn mcp_servers_preview(text: String) -> Result<Value, String> {
         .iter()
         .map(|c| {
             // 同一次里建议的 id 也不能撞
-            let preview = remote_plugins::preview(&c.name, &c.entry, &c.warnings, &|id| {
+            let preview = third_party::preview(&c.name, &c.entry, &c.warnings, &|id| {
                 taken(id) || ids.iter().any(|i| i == id)
             });
             if let Some(id) = preview["id"].as_str() {
@@ -60,7 +61,7 @@ pub fn mcp_servers_import_sources() -> Value {
                 .map(|f| match &f.servers {
                     Ok(list) => json!({
                         "path": f.path.display().to_string(),
-                        "servers": list.iter().map(|c| remote_plugins::preview(&c.name, &c.entry, &c.warnings, &taken)).collect::<Vec<_>>(),
+                        "servers": list.iter().map(|c| third_party::preview(&c.name, &c.entry, &c.warnings, &taken)).collect::<Vec<_>>(),
                     }),
                     Err(error) => json!({"path": f.path.display().to_string(), "error": error, "servers": []}),
                 })
@@ -76,19 +77,19 @@ pub fn mcp_servers_import_sources() -> Value {
 #[tauri::command]
 pub async fn mcp_server_add(app: AppHandle, id: String, entry: Value) -> Result<Value, String> {
     let id = id.trim().to_string();
-    if remote_plugins::is_remote(&id) {
+    if third_party::is_remote(&id) {
         return Err(format!("已经有叫“{id}”的插件了，换一个名字"));
     }
-    remote_plugins::check_new_id(&id)?;
+    third_party::check_new_id(&id)?;
     let (clean, secrets) = import::split_secrets(&entry);
     let spec = ServerSpec::parse(&clean)?;
-    let path = remote_plugins::mcp_path();
+    let path = third_party::mcp_path();
     let mut file = McpFile::load(&path)?;
     if file.entry(&id).is_some() {
         return Err(format!("mcp.json 里已经有“{id}”了"));
     }
     for (name, value) in &secrets {
-        remote_plugins::set_secret(&id, name, value)?;
+        third_party::set_secret(&id, name, value)?;
     }
     file.set(&id, &spec);
     file.save(&path)?;
@@ -96,7 +97,7 @@ pub async fn mcp_server_add(app: AppHandle, id: String, entry: Value) -> Result<
         &app,
         json!({"plugins": {&id: {"enabled": true, "settings": {TRUST_KEY: spec.fingerprint()}}}}),
     )?;
-    remote_plugins::reload(&app)?;
+    third_party::reload(&app).await?;
     kotone_core::log::log(&format!(
         "加了第三方插件 {id}（{}）",
         if spec.is_stdio() { "子进程" } else { "HTTP" }
@@ -104,29 +105,31 @@ pub async fn mcp_server_add(app: AppHandle, id: String, entry: Value) -> Result<
     item(&id)
 }
 
-/// 删掉一个：断开、从 `mcp.json` 删掉、删掉它的 Key 和记着的工具清单、清掉开关、信任和“总是允许”。
+/// 删掉一个：从宿主里拿掉、从 `mcp.json` 删掉、删掉它的 Key、记着的工具清单、装进来的包和它经桥存的凭据，清掉开关、信任和
+/// “总是允许”。插件的 `data/` 留着（ADR 065 没写删插件时删不删，待玩家定）。
 ///
 /// 没加进来的项（名字和内置插件撞了，例如手抄来的 `lol`、`music`）**只从 `mcp.json` 删掉这一项**：
 /// Key、工具清单、开关、规则都是同名的内置插件的，一样都不碰。
 #[tauri::command]
 pub async fn mcp_server_remove(app: AppHandle, id: String) -> Result<(), String> {
     // 没加进来的（读文件时就被挡下的）只从文件里删这一项；和读文件是同一条规矩（`check_existing_id`）
-    if remote_plugins::check_existing_id(&id).is_err() {
-        let path = remote_plugins::mcp_path();
+    if third_party::check_existing_id(&id).is_err() {
+        let path = third_party::mcp_path();
         let mut file = McpFile::load(&path)?;
         if !file.remove(&id) {
             return Err(format!("mcp.json 里没有“{id}”"));
         }
         file.save(&path)?;
-        remote_plugins::reload(&app)?;
+        third_party::reload(&app).await?;
         kotone_core::log::log(&format!("从 mcp.json 删掉了没加进来的「{id}」"));
         return Ok(());
     }
-    let plugin = remote_plugins::find(&id);
+    let plugin = third_party::find(&id);
     if let Some(plugin) = &plugin {
-        plugin.server().disconnect().await;
+        // 从宿主里拿掉（打上“拆掉了”：正在换登记的不会再登记回去）
+        plugin.server().detach().await;
     }
-    let path = remote_plugins::mcp_path();
+    let path = third_party::mcp_path();
     let mut file = McpFile::load(&path)?;
     let keys: Vec<String> = file
         .entry(&id)
@@ -138,20 +141,27 @@ pub async fn mcp_server_remove(app: AppHandle, id: String) -> Result<(), String>
     }
     file.save(&path)?;
     for name in keys {
-        remote_plugins::delete_secret(&id, &name);
+        third_party::delete_secret(&id, &name);
     }
-    let _ = std::fs::remove_file(
-        kotone_core::settings::kotone_dir()
-            .join("plugins")
-            .join(&id)
-            .join(kotone_remote_plugin::CACHE_FILE),
-    );
+    // 装进来的包（同名再加时不会用到旧包里的清单和程序）、记着的工具清单、它经桥存的凭据（`plugin:<id>:*`）；
+    // 插件的 data/ 不动（ADR 065 没写，待玩家定）
+    match super::host() {
+        Some(host) => kotone_plugin::host::third_party::forget(host, &id),
+        None => {
+            let _ = std::fs::remove_file(
+                kotone_core::settings::kotone_dir()
+                    .join("plugins")
+                    .join(&id)
+                    .join(CACHE_FILE),
+            );
+        }
+    }
     crate::foundation::settings_cmd::update_settings_from_backend(
         &app,
         json!({"plugins": {&id: {"enabled": null, "settings": {TRUST_KEY: null}}}}),
     )?;
-    remote_plugins::forget_rules(&app, &id);
-    remote_plugins::reload(&app)?;
+    third_party::forget_rules(&app, &id);
+    third_party::reload(&app).await?;
     kotone_core::log::log(&format!("删掉了第三方插件 {id}"));
     Ok(())
 }
@@ -163,7 +173,7 @@ pub fn mcp_server_trust(
     id: String,
     trusted: Option<bool>,
 ) -> Result<Value, String> {
-    let plugin = remote_plugins::find(&id).ok_or_else(|| format!("没有第三方插件 {id}"))?;
+    let plugin = third_party::find(&id).ok_or_else(|| format!("没有第三方插件 {id}"))?;
     let fingerprint = plugin.server().fingerprint().to_string();
     if fingerprint.is_empty() {
         return Err("配置写错了，先改好再信任".into());
@@ -182,10 +192,9 @@ pub fn mcp_server_trust(
 
 /// 重新连接（不管上次失败后的等待）：连上以后工具清单也重新列一遍。
 #[tauri::command]
-pub async fn mcp_server_reconnect(app: AppHandle, id: String) -> Result<Value, String> {
-    let plugin = remote_plugins::find(&id).ok_or_else(|| format!("没有第三方插件 {id}"))?;
-    let host = remote_plugins::host(&app, &id);
-    let connected = plugin.server().connect(&host, true).await;
+pub async fn mcp_server_reconnect(id: String) -> Result<Value, String> {
+    let plugin = third_party::find(&id).ok_or_else(|| format!("没有第三方插件 {id}"))?;
+    let connected = plugin.server().connect(true).await;
     let mut out = item(&id)?;
     out["connected"] = json!(connected.is_ok());
     if let Err(error) = connected {
@@ -201,7 +210,7 @@ pub async fn mcp_server_set_key(
     name: String,
     value: Option<String>,
 ) -> Result<Value, String> {
-    let plugin = remote_plugins::find(&id).ok_or_else(|| format!("没有第三方插件 {id}"))?;
+    let plugin = third_party::find(&id).ok_or_else(|| format!("没有第三方插件 {id}"))?;
     let keys = plugin
         .server()
         .spec()
@@ -215,8 +224,8 @@ pub async fn mcp_server_set_key(
         ));
     }
     match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-        Some(v) => remote_plugins::set_secret(&id, &name, v)?,
-        None => remote_plugins::delete_secret(&id, &name),
+        Some(v) => third_party::set_secret(&id, &name, v)?,
+        None => third_party::delete_secret(&id, &name),
     }
     plugin.server().disconnect().await;
     item(&id)
@@ -224,14 +233,14 @@ pub async fn mcp_server_set_key(
 
 /// 重新读 `mcp.json`（玩家手改过）：配置没变的不断开。
 #[tauri::command]
-pub fn mcp_servers_reload(app: AppHandle) -> Result<Value, String> {
-    remote_plugins::reload(&app)?;
-    Ok(super::plugins::list(&app))
+pub async fn mcp_servers_reload(app: AppHandle) -> Result<Value, String> {
+    third_party::reload(&app).await?;
+    Ok(crate::plugins::plugins::list(&app))
 }
 
 /// `mcp.json` 的情况（插件页的第三方一组用）：文件在哪、读不出来的原因、没加进来的项和原因。
 /// 插件清单（`plugins_list`）还是一个数组（好几处在读它），这些另外给。
 #[tauri::command]
 pub fn mcp_servers_status() -> Value {
-    remote_plugins::status()
+    third_party::status()
 }

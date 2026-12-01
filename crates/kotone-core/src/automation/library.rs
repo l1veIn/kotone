@@ -1262,7 +1262,7 @@ pub struct Template {
     pub preset: Option<String>,
 }
 
-/// 绝区零一条龙的预设建议的插件 id（`kotone-remote-plugin` 的 `presets/zzz-onedragon.json`）。
+/// 绝区零一条龙的预设建议的插件 id（`kotone-plugin` 的 `presets/zzz-onedragon.json`，Kotone 带的适配清单）。
 pub const ONEDRAGON_PRESET: &str = "zzz-onedragon";
 
 /// “一条龙跑完推一行”的程序（ADR 045：通知是函数，写了才有）。`args.to` 由事件填（事件 `data.to`：`success` / `failed`）。

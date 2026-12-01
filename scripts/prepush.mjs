@@ -146,9 +146,25 @@ const why = (inputs, label) => {
 const always = { run: true, reason: "" };
 const playwright = why(PLAYWRIGHT_INPUTS, "前端和 spec 读的文件");
 // ADR 065 第 4 期：Steam 插件（单独的仓库，本机放在 target/kotone-plugin-steam）照插件标准 0.2、不用 SDK 写，装进新宿主能触发
-// 自动化。那条测试要本机有这个仓库（#[ignore]），有的时候带上它的路径、--ignored 只跑这一条
+// 自动化。第 5 期：它的 0.1 版（main 分支 fe30159，worktree 在 target/tmp/steam-0.1，没有就从那个仓库建一个）照玩家的 mcp.json
+// 以第三方方式起，工具能用、插件页提示升级。两条测试都要本机有这个仓库（#[ignore]），有的时候带上路径、--ignored 只跑这两条
 const steamPlugin = join(root, "target", "kotone-plugin-steam");
-const steamTest = "plugins::host::dev::tests::the_steam_plugin_on_0_2_triggers_an_automation";
+const steamPlugin01 = join(root, "target", "tmp", "steam-0.1");
+const steamTests = [
+  "plugins::host::dev::tests::the_steam_plugin_on_0_2_triggers_an_automation",
+  "plugins::host::dev::tests::the_steam_plugin_on_0_2_from_mcp_json_triggers_an_automation",
+  "plugins::host::dev::tests::the_steam_plugin_on_0_1_keeps_its_tools_and_is_told_to_upgrade",
+].join(" ");
+const steamV01 = "fe30159";
+/** Steam 插件 0.1 版的 worktree：没有就从 target/kotone-plugin-steam 建一个（只加 worktree，不切那个仓库的分支）。 */
+function ensureSteam01() {
+  if (existsSync(join(steamPlugin01, "Cargo.toml"))) return;
+  spawnSync("git", ["-C", steamPlugin, "worktree", "add", "--detach", steamPlugin01, steamV01], {
+    cwd: root,
+    encoding: "utf8",
+    windowsHide: true,
+  });
+}
 const audit = why(LOCKFILES, "锁文件");
 
 // 版本号校验和发版脚本测试加起来一两秒，不按“改没改版本号”挑，每次都跑（CI 的 Frontend job 也是每次跑）
@@ -176,8 +192,11 @@ const steps = [
   },
   {
     name: "Steam 插件",
-    cmd: (m) => `cargo test -p kotone-tauri --lib --locked -j ${m.test} -- --ignored --exact ${steamTest}`,
-    env: { KOTONE_STEAM_PLUGIN_DIR: steamPlugin },
+    cmd: (m) => {
+      ensureSteam01();
+      return `cargo test -p kotone-tauri --lib --locked -j ${m.test} -- --ignored --exact ${steamTests}`;
+    },
+    env: { KOTONE_STEAM_PLUGIN_DIR: steamPlugin, KOTONE_STEAM_PLUGIN_01_DIR: steamPlugin01 },
     cargo: true,
     heavy: true,
     ...(existsSync(join(steamPlugin, "Cargo.toml")) ? always : { run: false, reason: "本机没有 target/kotone-plugin-steam" }),

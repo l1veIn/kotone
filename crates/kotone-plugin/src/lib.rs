@@ -1,5 +1,6 @@
 //! Kotone 插件桥（ADR 065）：插件只有一种——照 Kotone 插件标准（`docs/plugin-standard.md`，0.2）写的 MCP 服务器。
-//! 这个 crate 是标准的官方 Rust 实现，以后替掉 `kotone-plugin-api` 和 `kotone-remote-plugin`。
+//! 这个 crate 是标准的官方 Rust 实现，以后替掉 `kotone-plugin-api`（第 4 步）；原来的 `kotone-remote-plugin` 第 5 期并进了
+//! `host::third_party`（玩家 `mcp.json` 里的第三方插件由新宿主起）。
 //!
 //! 现在（ADR 065 第 1 期）只有**标准里的类型**（默认特性）：
 //!
@@ -22,6 +23,13 @@
 //! - [`testing`]（`testing` 特性）：假宿主测试框架，插件自己的测试用它，不用起 Kotone；
 //! - SDK 能给页面、卡片的 `ui://` 资源（[`sdk::PluginServer::app`]），宿主能读（`host::PluginHost::read_resource`）；
 //! - 跑通桥的小插件 `examples/hello/`（独立的 package `hello`）。
+//!
+//! 第 5 期加了（`host` 特性）：
+//!
+//! - `host::third_party`：玩家 `mcp.json` 里的第三方插件由新宿主起——0.2 清单的完整走桥，0.1 清单的只给工具、提示升级，
+//!   没有清单的只给工具；`plugin validate --run` 用的 `host::third_party::probe`；
+//! - `host::watch`：清单 `[[watches]]` 由宿主替插件定时调只读工具、变了发事件、结果写进状态快照；
+//! - `host::package`：从文件夹或 zip 装插件（校验 sha256）。
 //!
 //! **默认特性和 `testing` 不依赖 `kotone-core`**（锚点文件夹规矩 2：插件只依赖插件桥）：`tests/boundaries.rs` 锁住。
 

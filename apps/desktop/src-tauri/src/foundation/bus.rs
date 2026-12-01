@@ -35,8 +35,8 @@ const PROCESS_LOG_CAPACITY: usize = 256;
 /// 合成一份事件目录装上（[`bus::set_lookup`]）：发的时候只查这一份，不再每件现读设置、现合成。
 ///
 /// 目录里总线要看的（有没有这种事、主版本、字段、能不能触发、给不给外部 Agent）只跟插件表和插件的清单有关；设置只管
-/// “现在为什么不会发生”（`off`），总线不看它，所以设置变了不用换。插件表、第三方插件的清单变了（`remote_plugins` 里
-/// 读 `mcp.json`、服务器给了新清单、玩家加 / 删了自己的观察项）时调这里。
+/// “现在为什么不会发生”（`off`），总线不看它，所以设置变了不用换。插件表、第三方插件的清单变了（`plugins::host::third_party`
+/// 里读 `mcp.json`、服务器给了新清单、换成完整走桥）时调这里。
 pub fn refresh_catalog(app: &AppHandle) {
     let settings = app
         .try_state::<crate::SharedState>()

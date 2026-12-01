@@ -43,7 +43,7 @@ pub const RESERVED_IDS: &[&str] = &[
 
 /// 插件 id 的写法和保留名。
 pub fn check_id(id: &str) -> Result<(), String> {
-    if !kotone_plugin_api::valid_id(id) {
+    if !crate::naming::valid_id(id) {
         return Err(format!(
             "名字“{id}”不能当插件 id：只能用小写字母、数字和连字符（-），1 到 32 个字，不以连字符开头或结尾"
         ));
@@ -218,8 +218,9 @@ impl ServerSpec {
     pub fn is_local(&self) -> bool {
         match &self.launch {
             Launch::Stdio { .. } => true,
-            Launch::Http { url, .. } => crate::manifest::url_host(url)
-                .is_some_and(|host| crate::manifest::local_host(&host)),
+            Launch::Http { url, .. } => {
+                super::url_host(url).is_some_and(|host| super::local_host(&host))
+            }
         }
     }
 
@@ -330,11 +331,11 @@ impl ServerSpec {
         }
     }
 
-    /// 连接用的配置：`${input:名字}` 换成凭据库里的 Key。缺的 Key 一起报出来（名字列表）。
+    /// 宿主起它用的 [`crate::host::Launch`]：`${input:名字}` 换成凭据库里的 Key。缺的 Key 一起报出来（名字列表）。
     pub fn resolve(
         &self,
         secret: &dyn Fn(&str) -> Option<String>,
-    ) -> Result<kotone_mcp::ServerConfig, Vec<String>> {
+    ) -> Result<crate::host::Launch, Vec<String>> {
         let mut missing = Vec::new();
         let mut fill = |text: &str| -> String {
             substitute(text, secret).unwrap_or_else(|names| {
@@ -342,33 +343,31 @@ impl ServerSpec {
                 String::new()
             })
         };
-        let config = match &self.launch {
+        let launch = match &self.launch {
             Launch::Stdio {
                 command,
                 args,
                 env,
                 cwd,
-            } => {
-                let mut config =
-                    kotone_mcp::ServerConfig::stdio(fill(command), args.iter().map(|a| fill(a)));
-                for (name, value) in env {
-                    config = config.env(name, fill(value));
-                }
-                if let Some(cwd) = cwd {
-                    config = config.cwd(fill(cwd));
-                }
-                config
-            }
-            Launch::Http { url, headers } => {
-                let mut config = kotone_mcp::ServerConfig::http(fill(url));
-                for (name, value) in headers {
-                    config = config.header(name, fill(value));
-                }
-                config
-            }
+            } => crate::host::Launch::Stdio {
+                command: fill(command),
+                args: args.iter().map(|a| fill(a)).collect(),
+                env: env
+                    .iter()
+                    .map(|(name, value)| (name.clone(), fill(value)))
+                    .collect(),
+                cwd: cwd.as_ref().map(|cwd| PathBuf::from(fill(cwd))),
+            },
+            Launch::Http { url, headers } => crate::host::Launch::Http {
+                url: fill(url),
+                headers: headers
+                    .iter()
+                    .map(|(name, value)| (name.clone(), fill(value)))
+                    .collect(),
+            },
         };
         if missing.is_empty() {
-            Ok(config)
+            Ok(launch)
         } else {
             missing.sort();
             missing.dedup();
@@ -458,7 +457,7 @@ impl McpFile {
         if text.trim().is_empty() {
             return Ok(Self::default());
         }
-        let value: Value = serde_json::from_str(&crate::import::strip_jsonc(text))
+        let value: Value = serde_json::from_str(&super::import::strip_jsonc(text))
             .map_err(|e| format!("mcp.json 不是合法的 JSON：{e}"))?;
         let Value::Object(root) = value else {
             return Err("mcp.json 的最外层要是一个对象（{\"mcpServers\": {…}}）".into());
@@ -653,8 +652,8 @@ mod tests {
         assert_eq!(spec.keys(), vec!["a", "token"]);
         let missing = spec.resolve(&|_| None).unwrap_err();
         assert_eq!(missing, vec!["a", "token"]);
-        let config = spec.resolve(&|name| Some(format!("<{name}>"))).unwrap();
-        let kotone_mcp::Transport::Stdio { args, env, .. } = config.transport else {
+        let launch = spec.resolve(&|name| Some(format!("<{name}>"))).unwrap();
+        let crate::host::Launch::Stdio { args, env, .. } = launch else {
             panic!()
         };
         assert_eq!(args, vec!["--token=<token>", "--x"]);

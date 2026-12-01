@@ -60,17 +60,12 @@ function eventOff(settings: Settings | null | undefined, plugin: PluginManifest,
   return m.game_event_off_source({ plugin: pluginName(plugin), source: source ? sourceName(plugin, source) : missing });
 }
 
-/** 第三方插件的这件事现在为什么不会发生：插件关着、没有观察项、观察项没打开 / 要确认 / 查不了（照后端 `Watcher::event_off`）。 */
-function remoteOff(settings: Settings | null | undefined, plugin: PluginManifest, remote: RemoteInfo, name: string, label: string): string | null {
+/** 第三方插件的这件事现在为什么不会发生：插件关着；它的观察项不能查（还没信任这个插件）、停下了（照后端）。ADR 065 第 5 期起
+ * 观察项由 Kotone 照插件的清单替它跑，不用一个个打开。 */
+function remoteOff(settings: Settings | null | undefined, plugin: PluginManifest, remote: RemoteInfo, name: string): string | null {
   if (!pluginEnabled(settings, plugin)) return m.game_event_off_plugin({ plugin: plugin.id });
-  const watch = remote.watches?.find((w) => w.event === name);
-  if (!watch) return m.game_event_off_no_watch({ plugin: plugin.id, event: label });
-  switch (watch.status.state) {
-    case "off": return m.game_event_off_watch({ plugin: plugin.id, event: label });
-    case "confirm": return m.game_event_off_watch_confirm({ plugin: plugin.id, event: label });
-    case "blocked": return watch.status.reason;
-    default: return null;
-  }
+  const status = remote.watches?.find((w) => w.event === name)?.status;
+  return status && "reason" in status ? status.reason : null;
 }
 
 /** 合并后的事件目录：本体的 game.*，加上每个插件登记的（关着的也在，标着为什么不会发生）。 */
@@ -85,7 +80,16 @@ export function eventCatalog(plugins: PluginInfo[] | null | undefined, settings:
       if (out.some((e) => e.type === type)) continue;
       out.push({
         type, label: event.label, plugin: info.manifest, team: "team" in (event.data ?? {}),
-        off: remoteOff(settings, info.manifest, remote, event.name, event.label), thirdParty: { games: kotone.manifest.games },
+        off: remoteOff(settings, info.manifest, remote, event.name), thirdParty: { games: kotone.manifest.games },
+      });
+    }
+    // 0.1 清单的事件：照样列着（已存的自动化编辑时认得），标着要升级、不会发生
+    for (const event of kotone.legacyEvents ?? []) {
+      const type = `${info.manifest.id}.${event.name}`;
+      if (out.some((e) => e.type === type)) continue;
+      out.push({
+        type, label: event.label, plugin: info.manifest, team: "team" in (event.data ?? {}),
+        off: m.game_event_off_upgrade({ plugin: info.manifest.id }), thirdParty: { games: kotone.manifest.games },
       });
     }
   }

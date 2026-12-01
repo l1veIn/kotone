@@ -1,0 +1,90 @@
+{
+  "about": "没有 Kotone 清单的普通 MCP 服务器（ADR 065 第 5 期 tests/third_party.rs）：只给工具。不是“老插件”快照，可以照测试改。",
+  "serverInfo": {
+    "name": "everything",
+    "version": "1.0.0"
+  },
+  "tools": [
+    {
+      "name": "echo",
+      "description": "回一句",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "refresh",
+      "description": "只给页面",
+      "inputSchema": {
+        "type": "object"
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ],
+          "resourceUri": "ui://everything/page"
+        }
+      }
+    },
+    {
+      "name": "bad name",
+      "description": "名字不合规矩",
+      "inputSchema": {
+        "type": "object"
+      }
+    }
+  ],
+  "resources": [],
+  "reads": {},
+  "calls": [
+    {
+      "tool": "echo",
+      "arguments": {
+        "text": "hi"
+      },
+      "results": [
+        {
+          "content": [
+            {
+              "type": "text",
+              "text": "hi"
+            }
+          ],
+          "structuredContent": {
+            "echo": "hi"
+          },
+          "isError": false
+        }
+      ]
+    },
+    {
+      "tool": "echo",
+      "arguments": {
+        "text": "again"
+      },
+      "results": [
+        {
+          "content": [
+            {
+              "type": "text",
+              "text": "again"
+            }
+          ],
+          "structuredContent": {
+            "echo": "again"
+          },
+          "isError": false
+        }
+      ]
+    }
+  ]
+}

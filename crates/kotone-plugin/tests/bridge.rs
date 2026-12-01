@@ -181,6 +181,7 @@ fn limits() -> Limits {
         log_max_bytes: 64 * 1024,
         // 入口回调的硬上限照 ADR：3 秒（“一个方法故意卡 5 秒，3 秒时锁被收回”）
         method_hold: Duration::from_secs(3),
+        ..Limits::default()
     }
 }
 

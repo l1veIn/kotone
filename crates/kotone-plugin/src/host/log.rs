@@ -21,6 +21,21 @@ pub struct PluginLog {
     max_bytes: u64,
     /// stderr 一块一块来，没收完的半行先攒着。
     pending: Mutex<Vec<u8>>,
+    /// 这次起插件时填进去的 Key（第三方 `mcp.json` 里的 `${input:名字}`）：写进日志前换成 `***`（[`scrub_secrets`]）。
+    secrets: Mutex<Vec<String>>,
+}
+
+/// 一段话里出现的 Key 换成 `***`（太短的不换：会把正常的字换掉，也不像 Key）。地址、命令行、报错里都可能带着它。
+pub fn scrub_secrets(text: &str, secrets: &[String]) -> String {
+    let mut out = text.to_string();
+    for secret in secrets.iter().filter(|s| s.trim().chars().count() >= 4) {
+        out = out.replace(secret.as_str(), "***");
+        let trimmed = secret.trim();
+        if trimmed != secret {
+            out = out.replace(trimmed, "***");
+        }
+    }
+    out
 }
 
 /// 日志文件名。
@@ -103,7 +118,21 @@ impl PluginLog {
             path: dir.join(FILE),
             max_bytes: max_bytes.max(1024),
             pending: Mutex::new(Vec::new()),
+            secrets: Mutex::new(Vec::new()),
         }
+    }
+
+    /// 换上这次起插件时填进去的 Key（之后写的每一行都先把它们换成 `***`）。
+    pub fn set_secrets(&self, secrets: Vec<String>) {
+        *self.secrets.lock().unwrap_or_else(|p| p.into_inner()) = secrets;
+    }
+
+    /// 一段话里去掉这个插件的 Key（[`scrub_secrets`]）。
+    pub fn scrub(&self, text: &str) -> String {
+        scrub_secrets(
+            text,
+            &self.secrets.lock().unwrap_or_else(|p| p.into_inner()),
+        )
     }
 
     pub fn path(&self) -> &Path {
@@ -112,7 +141,7 @@ impl PluginLog {
 
     /// 写一行：`[毫秒时间戳] <来源>: <内容>`（内容里的换行换成空格）。交给写日志线程，不等它写完。
     pub fn line(&self, source: &str, text: &str) {
-        let text = text.replace(['\r', '\n'], " ");
+        let text = self.scrub(text).replace(['\r', '\n'], " ");
         let line = format!("[{}] {source}: {}\n", now_ms(), text.trim_end());
         let job = Job::Line {
             path: self.path.clone(),

@@ -476,7 +476,7 @@ impl Default for EventCatalog {
 impl EventCatalog {
     /// 只有本体登记的：游戏中心的 `game.*`，加上 Kotone 自己发的 [`kotone_events`]（`automation.*`，工具服务和地基替外部
     /// Agent 报的 `app.*`、`hearing.status`、`user.request`、`agent.*`、`say.*`、`model.download.*`……），后者都不能触发自动化。
-    /// 这些事的第一段都是保留名，第三方插件不能拿来当 id（外壳 `remote_plugins::check_new_id`）。
+    /// 这些事的第一段都是保留名，第三方插件不能拿来当 id（外壳 `plugins::host::third_party::check_new_id`）。
     ///
     /// 都给外部 Agent（ADR 057 第 2 期起游戏事件也能读到）；插件登记的给不给看 [`EventSpec::external`]。
     pub fn generic() -> Self {

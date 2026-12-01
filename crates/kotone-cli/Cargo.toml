@@ -23,10 +23,9 @@ kotone-ocr.workspace = true
 # music 子命令：网易云音乐真网络冒烟（搜歌、取链接、扫码登录、放几秒）
 # 放歌插件的网易云接口和播放器（`kotone music`，开发时试用）
 kotone-plugin-music.workspace = true
-# plugin check 子命令：插件作者发布前的检查（和宿主读第三方插件用同一份代码，ADR 047 D4 第 7 条）
-kotone-remote-plugin.workspace = true
-# plugin validate 子命令：插件标准 0.2 的静态检查（清单、Schema、命名空间、技能和自带自动化的格式，ADR 065 第 1 期）
-kotone-plugin.workspace = true
+# plugin validate 子命令：插件标准 0.2 的静态检查（清单、Schema、命名空间、技能和自带自动化的格式，ADR 065 第 1 期）；
+# validate --run 真起服务器检查、plugin install 从文件夹或 zip 装（ADR 065 第 5 期）用宿主同一份代码（host 特性）
+kotone-plugin = { workspace = true, features = ["host"] }
 base64 = "0.22"
 serde.workspace = true
 clap = { version = "4", features = ["derive"] }

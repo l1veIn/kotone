@@ -1,0 +1,82 @@
+{
+  "id": "zzz-onedragon",
+  "match": {
+    "url": "http://127.0.0.1:23001/mcp",
+    "name": "zzz_od"
+  },
+  "games": ["zzz"],
+  "manifest": {
+    "manifest_version": 2,
+    "kotone": ">=0.2",
+    "bridge_api": 1,
+    "id": "zzz-onedragon",
+    "name": "绝区零一条龙",
+    "version": "0.0.0",
+    "description": "Kotone 带的适配清单：绝区零一条龙（ZenlessZoneZero-OneDragon）的 MCP 服务器没有 Kotone 清单，Kotone 替它查运行状态（绝区零开着、或者关了不到 3 分钟时），跑完或出错时发事件；它的工具随时能用",
+    "activation": "on_demand",
+    "tools": [
+      {
+        "name": "zzz-onedragon.get_run_status",
+        "description": "一条龙现在的运行状态（只读）",
+        "effect": "read",
+        "visible_to": ["companion", "automation"]
+      }
+    ],
+    "events": [
+      {
+        "name": "zzz-onedragon.run_finished",
+        "label": "一条龙跑完了",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "from": { "description": "之前的状态（一般是 running）" },
+            "to": { "description": "现在的状态：success" },
+            "app": { "description": "跑的是哪个（一条龙里的应用名，例如 OpenAndEnterGame）" },
+            "lastStatus": { "description": "它说的结果（可能为空）" },
+            "durationSeconds": { "description": "跑了多少秒" }
+          }
+        }
+      },
+      {
+        "name": "zzz-onedragon.run_failed",
+        "label": "一条龙出错了",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "from": { "description": "之前的状态（一般是 running）" },
+            "to": { "description": "现在的状态：failed" },
+            "app": { "description": "跑的是哪个（一条龙里的应用名）" },
+            "lastStatus": { "description": "它说的失败原因（可能为空）" },
+            "failedNode": { "description": "停在哪一步（可能为空）" },
+            "durationSeconds": { "description": "跑了多少秒" }
+          }
+        }
+      }
+    ],
+    "watches": [
+      {
+        "event": "zzz-onedragon.run_finished",
+        "tool": "zzz-onedragon.get_run_status",
+        "every_seconds": 30,
+        "compare": "changed",
+        "field": "state",
+        "to": ["success"]
+      },
+      {
+        "event": "zzz-onedragon.run_failed",
+        "tool": "zzz-onedragon.get_run_status",
+        "every_seconds": 30,
+        "compare": "changed",
+        "field": "state",
+        "to": ["failed"]
+      }
+    ],
+    "notices": [
+      {
+        "id": "risk",
+        "title": "风险说明",
+        "body": "绝区零一条龙（ZenlessZoneZero-OneDragon）是别人写的脚本，会替你操作游戏（点击、按键、自动战斗）。用脚本代替手动游玩可能违反米哈游的用户协议，有封号风险，由你自己决定。Kotone 只查它的运行状态（get_run_status，只读），不替它按键；它的其他工具（打开游戏、运行一条龙、点击）只有你或她明确要用时才会调，第一次会问你。"
+      }
+    ]
+  }
+}

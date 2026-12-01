@@ -1,4 +1,4 @@
-//! 测试用的第三方 stdio MCP 服务器（`src/tests.rs` 起它；`cargo test -p kotone-remote-plugin` 会先编译它）。
+//! 测试用的第三方 stdio MCP 服务器（`tests/third_party.rs` 起它；`cargo test -p kotone-plugin` 会先编译它）。
 //! 用 rmcp 自己的服务端，装成一个“别人写的”服务器：
 //!
 //! - 工具：`echo {text}`（标了只读，结果带 `structuredContent`，用 `ui://remote-test/page` 显示）、`add`（没标只读）、

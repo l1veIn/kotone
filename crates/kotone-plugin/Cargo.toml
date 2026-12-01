@@ -3,7 +3,7 @@ name = "kotone-plugin"
 version = "0.2.0"
 description = "Kotone 插件桥（ADR 065）：插件标准 0.2 的类型（清单 plugin.toml）、解析和检查、写插件用的官方 Rust SDK；host 特性是 Kotone 这边的宿主，testing 特性是插件测试用的假宿主"
 edition = "2021"
-# 和 kotone-remote-plugin 一样（用到 Option::is_none_or 等）
+# 用到 Option::is_none_or 等；rmcp 3.11 的最低版本
 rust-version = "1.88"
 
 # 依赖纪律（锚点文件夹规矩 2、ADR 065）：默认特性只放标准里的类型，**不依赖 kotone-core 或任何 kotone-* crate**——
@@ -33,9 +33,23 @@ base64 = "0.22"
 # 宿主（host 特性，只有外壳打开）：本体的总线、事件目录（kotone-core），起子进程和 HTTP 传输（kotone-mcp）
 kotone-core = { workspace = true, optional = true }
 kotone-mcp = { workspace = true, optional = true }
+# 第三方插件（ADR 065 第 5 期，原 kotone-remote-plugin）：配置的指纹（信任跟着配置走）、装 zip 包时校验 sha256
+sha2 = { version = "0.10", optional = true }
+# 从 zip 装插件（插件标准第 2 节“包的格式”）
+zip = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
+# 第三方插件走 Streamable HTTP 的测试（tests/third_party.rs 里起一个进程内的 HTTP 服务器）。不用 kotone-mcp 的
+# test-support：开发依赖也不许带本体的 crate（tests/boundaries.rs）
+rmcp = { version = "=3.11.0", default-features = false, features = [
+    "server",
+    "transport-streamable-http-server",
+] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tower-service = "0.3"
+http = "1"
 # 跑通桥用的小插件（ADR 065 第 4 期，examples/hello/，一个独立的 package）：tests/hello.rs 拿它在真宿主里两种方式各跑一遍。
 # 它只依赖这个 crate 的默认特性（cargo tree -p hello 里没有 kotone-core）。
 hello.workspace = true
@@ -54,7 +68,7 @@ windows = { workspace = true, features = [
 [features]
 default = []
 # 宿主那一半（ADR 065 第 2 期）：Kotone 这边的插件宿主，依赖 kotone-core、kotone-mcp（起子进程经它降权），只有外壳打开它。
-host = ["dep:kotone-core", "dep:kotone-mcp", "rmcp/client"]
+host = ["dep:kotone-core", "dep:kotone-mcp", "dep:sha2", "dep:zip", "rmcp/client"]
 # 假宿主测试框架（ADR 065 第 4 期，`src/testing.rs`）：插件自己的测试用它调工具、调方法（借出假原语）、记录它发的事件、
 # 状态、日志，不用起 Kotone。只要 rmcp 的客户端那一半，不带本体的 crate（tests/boundaries.rs 锁住）。
 testing = ["rmcp/client"]
@@ -68,3 +82,12 @@ path = "examples/hello/src/main.rs"
 # 测试用的小插件（两种传输跑同一份测试，tests/bridge.rs）：独立进程那一种起它
 [[example]]
 name = "bridge_test_plugin"
+
+# 照一份 JSON 快照回答的 MCP 服务器（ADR 065 第 5 期）：tests/old_plugins.rs 拿它装成按 0.1 标准写的“老插件”
+# （tests/old-plugins/<名字>/snapshot.json），tests/third_party.rs 拿它装成没有清单的普通 MCP 服务器
+[[example]]
+name = "old_plugin_server"
+
+# 测试用的“别人写的”stdio MCP 服务器（tests/third_party.rs）：只读工具带页面、只给页面的工具、藏字、改工具清单、自己退出
+[[example]]
+name = "remote_test_server"

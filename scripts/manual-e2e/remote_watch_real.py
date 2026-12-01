@@ -1,11 +1,16 @@
-"""ADR 047 phase 2 (2026-11-28): third-party events from watches, on the real Kotone, with a FAKE Zenless Zone Zero
-OneDragon (ZenlessZoneZero-OneDragon) MCP server written in this script.
+"""ADR 065 phase 5 (rewritten 2026-12-02 for the plugin bridge's new host; was ADR 047 phase 2): third-party events
+from watches, on the real Kotone, with a FAKE Zenless Zone Zero OneDragon (ZenlessZoneZero-OneDragon) MCP server
+written in this script. Since 065 phase 5 the player's `mcp.json` servers are started by `kotone_plugin`'s host; the
+bundled OneDragon preset is a 0.2 *adapter manifest* (presets/zzz-onedragon.json): the plugin itself starts on demand
+(its tools work any time), its two watches on `get_run_status` are run by the host only while 绝区零 runs or within
+3 minutes after it exits, only after the server is trusted, one call per round for both, and they stop after 5
+failures in a row (retry on the plugin page). There is no per-watch switch or confirmation any more.
 
 The fake server speaks Streamable HTTP (plain JSON replies) on a free 127.0.0.1 port — never 23001, so a OneDragon
 the player installed is not touched — and copies the real one's surface (docs/develop/zzz/backend/mcp.md and
 src/zzz_od/backend/schemas.py, commit f0975a64, 2026-11-25): server name `zzz_od`, `get_run_status`
 (readOnlyHint, returns `RunStatusResult` as structuredContent + the same JSON as text), `run_one_dragon`, `stop_run`;
-no `kotone://manifest` resource, so Kotone uses its bundled preset (recognised by the server name `zzz_od`).
+no `kotone://manifest` resource, so Kotone uses its bundled adapter manifest (recognised by the server name `zzz_od`).
 The run state is scripted: idle → running → success, later running → failed.
 
 The game is a FAKE process too: a copy of PING.EXE renamed `ZenlessZoneZero.exe` under target/ (pinging 127.0.0.1),
@@ -16,19 +21,21 @@ No AI key, no OS input, nothing typed, no sound. The real desktop app (debug bui
 port (`window.__TAURI_INTERNALS__.invoke` in the settings page), tools through `kotone.exe tools call`.
 
 Checks:
-W1 pasted as `{"mcpServers": {"zzz_od": {...}}}` → added as `zzz-od`, connects, the bundled OneDragon preset applies
-   (games zzz, two events, two watches on get_run_status, preset id zzz-onedragon), both watches off;
-W2 nothing is polled while the watches are off; turning one on without the digest is refused;
-W3 the template “一条龙跑完推一行” is in `automation_saved_list`; saved with its trigger mapped to `zzz-od.*`;
-W4 both watches on (confirmed with their digests) → waiting (绝区零 is not running), still no calls;
+W1 pasted as `{"mcpServers": {"zzz_od": {...}}}` → added as `zzz-od` (trusted on add); the first connection
+   recognises `zzz_od` and the adapter manifest applies (preset zzz-onedragon, games zzz, two events, two watches);
+W2 绝区零 is not running: the watches are waiting and nothing is polled, but the tool itself works (plugin page path
+   `plugin_call`) — the adapter's plugin is on demand;
+W3 untrusting the server blocks the watches (“信任以后才查”); trusting again unblocks them;
+W4 the template “一条龙跑完推一行” is in `automation_saved_list`; saved with its trigger mapped to `zzz-od.*`;
 W5 the fake 绝区零 starts → polling: the first call only records the baseline (no event);
-W6 running → success: kotone.log has the third-party event `zzz-od.run_finished` (game zzz, from running to success,
-   lastStatus with a marker) → the automation fired → the conversation has the push “绝区零一条龙跑完了”;
+W6 running → success: the automation fired on `zzz-od.run_finished` (game zzz) → the conversation has the push
+   “绝区零一条龙跑完了”; the watch's result is in the plugin's state snapshot (plugin page shows it polling);
 W7 her context never sees the event: game.state's recent events for zzz have no `zzz-od.*` (the catalog lists the group
    marked third-party), and the marker text is nowhere in the conversation files;
-W8 the fake 绝区零 exits, then running → failed within the 3-minute grace: `zzz-od.run_failed` still arrives (game zzz),
-   and the push “绝区零一条龙出错了，去看看”;
+W8 the fake 绝区零 exits, then running → failed within the 3-minute grace: the failure automation line arrives;
 W9 one call per round for the two watches on the same tool (calls ≈ rounds, not twice).
+Not covered here (unit / host tests): stopping after 5 failures and retrying (`watches_stop_after_five_failures_and_
+share_one_call_per_tool`), the 60-second floor for non-local URLs.
 
 Stops before starting if a game is running or in front. Takes target/tmp/real.lock. Prerequisites (README 准备):
 `pnpm -C apps/desktop build:web`, then `cargo build -p kotone-tauri --features tauri/custom-protocol`; the exe is
@@ -286,16 +293,9 @@ def log_text():
         return ""
 
 
-def third_party_events():
-    out = []
-    for line in log_text().splitlines():
-        m = re.search(r"game: 第三方 (\S+) (zzz-od\.[a-z_]+) (\{.*\})\s*$", line)
-        if m:
-            try:
-                out.append((m.group(1), m.group(2), json.loads(m.group(3))))
-            except json.JSONDecodeError:
-                pass
-    return out
+def fired(event):
+    """The automation saved in W4 fired on this third-party event (kotone.log)."""
+    return re.search(r"automation \S+: 游戏事件 " + re.escape(event) + r" 触发（zzz）", log_text())
 
 
 def conversation_text():
@@ -341,7 +341,7 @@ def main():
         if not wait_until(lambda: "ok" in invoke("agent_state"), 90):
             raise SystemExit("the settings page did not come up (DevTools)")
 
-        # W1 add it the Claude-Code way
+        # W1 add it the Claude-Code way (trusted on add)
         paste = json.dumps({"mcpServers": {"zzz_od": {"type": "http", "url": url}}})
         preview = invoke("mcp_servers_preview", {"text": paste}).get("ok") or {}
         cand = (preview.get("servers") or [{}])[0]
@@ -350,54 +350,56 @@ def main():
         check("W1 added", "ok" in added, json.dumps(added, ensure_ascii=False)[:200])
         r = wait_until(lambda: (lambda x: x if x and (x.get("kotoneManifest") or {}).get("source") == "preset"
                                 and len(x.get("watches") or []) == 2 else None)(remote()), 60)
-        if not check("W1 connected; the bundled OneDragon preset applies", r,
+        if not check("W1 connected; the bundled OneDragon adapter manifest applies", r,
                      json.dumps(remote(), ensure_ascii=False)[:600]):
             return
         km = r["kotoneManifest"]
         check("W1 games zzz, preset id zzz-onedragon, two events",
               km["manifest"]["games"] == ["zzz"] and km.get("preset") == "zzz-onedragon"
               and [e["name"] for e in km["manifest"]["events"]] == ["run_finished", "run_failed"], json.dumps(km)[:300])
-        check("W1 trusted on add, both watches off, tool read-only",
-              r.get("trusted") is True and all(w["status"]["state"] == "off" and w["readOnly"] is True
-                                               for w in r["watches"]),
-              json.dumps([(w["event"], w["status"], w["readOnly"]) for w in r["watches"]], ensure_ascii=False))
+        check("W1 trusted on add", r.get("trusted") is True)
 
-        # W2 nothing polled while off; turning on without the digest is refused
+        # W2 the game is not running: watches wait, no polling; the tool works anyway (the plugin starts on demand)
         time.sleep(5)
-        check("W2 no get_run_status calls while the watches are off", calls() == 0, str(calls()))
-        refused = invoke("remote_watch_set", {"id": "zzz-od", "event": "run_finished", "on": True})
-        check("W2 turning on without confirming is refused", "error" in refused, json.dumps(refused, ensure_ascii=False))
+        state = (watch("run_finished") or {}).get("status", {}).get("state")
+        check("W2 watches wait for the game", state == "waiting", str(state))
+        check("W2 nothing polled while 绝区零 is not running", calls() == 0, str(calls()))
+        res = invoke("plugin_call", {"plugin": "zzz-od", "tool": "zzz-od.get_run_status", "arguments": {}})
+        check("W2 the tool works without the game", "ok" in res, json.dumps(res, ensure_ascii=False)[:200])
+        manual_calls = calls()
 
-        # W3 the template
+        # W3 untrusting blocks the watches; trusting again unblocks them
+        invoke("mcp_server_trust", {"id": "zzz-od", "trusted": False})
+        blocked = wait_until(lambda: (lambda w: w if w and w["status"]["state"] == "blocked" else None)(
+            watch("run_finished")), 15)
+        check("W3 untrusted → the watches can't check", blocked and "信任" in blocked["status"].get("reason", ""),
+              json.dumps(watch("run_finished"), ensure_ascii=False)[:300])
+        invoke("mcp_server_trust", {"id": "zzz-od", "trusted": True})
+        check("W3 trusted again → waiting", wait_until(
+            lambda: (watch("run_finished") or {}).get("status", {}).get("state") == "waiting", 15))
+
+        # W4 the template
         saved_list = invoke("automation_saved_list").get("ok") or {}
         template = next((t for t in saved_list.get("templates") or [] if t.get("id") == "onedragon-push"), None)
-        if not check("W3 the template is listed", template, str([t.get("id") for t in saved_list.get("templates") or []])):
+        if not check("W4 the template is listed", template, str([t.get("id") for t in saved_list.get("templates") or []])):
             return
         on = dict(template["on"])
         on["event"] = [e.replace("zzz-onedragon.", "zzz-od.", 1) for e in on["event"]]
         draft = {"name": "一条龙跑完推一行", "description": template["description"], "params": template["params"],
                  "action": {"kind": "program", "source": template["source"]}, "schedule": None, "on": on}
         saved = invoke("automation_save", {"draft": draft, "confirm": False})
-        check("W3 saved with the trigger on zzz-od.*", "ok" in saved, json.dumps(saved, ensure_ascii=False)[:300])
-
-        # W4 both on → waiting (绝区零 not running)
-        for event in ("run_finished", "run_failed"):
-            w = watch(event)
-            res = invoke("remote_watch_set", {"id": "zzz-od", "event": event, "on": True, "digest": w["digest"]})
-            check(f"W4 {event} turned on", "ok" in res, json.dumps(res, ensure_ascii=False)[:200])
-        check("W4 waiting for the game", wait_until(lambda: (watch("run_finished") or {}).get("status", {}).get("state")
-                                                    == "waiting", 15), json.dumps(watch("run_finished"))[:300])
-        time.sleep(4)
-        check("W4 still no calls (the game is not running)", calls() == 0, str(calls()))
+        check("W4 saved with the trigger on zzz-od.*", "ok" in saved, json.dumps(saved, ensure_ascii=False)[:300])
 
         # W5 the fake game starts → polling, baseline only
         game = start_fake_game()
-        first = wait_until(lambda: calls() >= 1, 30, 0.5)
+        first = wait_until(lambda: calls() > manual_calls, 45, 0.5)
         check("W5 the game started → it polls", first, str(calls()))
-        state = (watch("run_finished") or {}).get("status", {}).get("state")
+        state = wait_until(lambda: (lambda st: st if st == "polling" else None)(
+            (watch("run_finished") or {}).get("status", {}).get("state")), 10)
         check("W5 the watch says polling", state == "polling", str(state))
         time.sleep(1)
-        check("W5 first call only records the baseline", not third_party_events(), str(third_party_events()))
+        check("W5 first call only records the baseline", not fired("zzz-od.run_finished"))
+        round_start = calls()
 
         # W6 running → success
         set_state("running")
@@ -406,16 +408,7 @@ def main():
         set_state("success")
         base = calls()
         wait_until(lambda: calls() > base, 45, 0.5)
-        finished = wait_until(lambda: next((e for e in third_party_events() if e[1] == "zzz-od.run_finished"), None), 10)
-        check("W6 the event reached the game hub (zzz, running → success, lastStatus)",
-              finished and finished[0] == "zzz" and finished[2].get("from") == "running"
-              and finished[2].get("to") == "success" and finished[2].get("lastStatus") == MARKER,
-              json.dumps(finished, ensure_ascii=False))
-        check("W6 only registered fields (no currentNode / startedAt)",
-              finished and set(finished[2]) <= {"from", "to", "app", "lastStatus", "durationSeconds"},
-              json.dumps(finished[2] if finished else None, ensure_ascii=False))
-        fired = wait_until(lambda: re.search(r"automation \S+: 游戏事件 zzz-od\.run_finished 触发（zzz）", log_text()), 10)
-        check("W6 the automation fired", fired)
+        check("W6 the automation fired on zzz-od.run_finished (zzz)", wait_until(lambda: fired("zzz-od.run_finished"), 15))
         check("W6 the template pushed a line", wait_until(lambda: pushed("绝区零一条龙跑完了"), 20))
 
         # W7 not in her context
@@ -443,17 +436,14 @@ def main():
         set_state("failed")
         base = calls()
         wait_until(lambda: calls() > base, 60, 0.5)
-        failed = wait_until(lambda: next((e for e in third_party_events() if e[1] == "zzz-od.run_failed"), None), 10)
-        check("W8 run_failed arrives in the grace period, on zzz",
-              failed and failed[0] == "zzz" and failed[2].get("failedNode") == "进入副本",
-              json.dumps(failed, ensure_ascii=False))
-        check("W8 the template pushed the failure line", wait_until(lambda: pushed("绝区零一条龙出错了，去看看"), 20))
+        check("W8 the failure automation line arrives in the grace period",
+              wait_until(lambda: fired("zzz-od.run_failed") and pushed("绝区零一条龙出错了，去看看"), 20))
 
         # W9 one call per round
-        rounds_note = f"{calls()} calls"
-        finished_events = [e for e in third_party_events() if e[1] == "zzz-od.run_finished"]
-        check("W9 run_finished once, calls not doubled by two watches", len(finished_events) == 1 and calls() <= 8,
-              rounds_note)
+        polled = calls() - round_start
+        finished_count = len(re.findall(r"游戏事件 zzz-od\.run_finished 触发", log_text()))
+        check("W9 run_finished once, calls not doubled by two watches", finished_count == 1 and polled <= 8,
+              f"{polled} calls since the game started")
     finally:
         if game:
             game.kill()

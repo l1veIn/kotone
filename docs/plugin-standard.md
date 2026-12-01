@@ -7,9 +7,9 @@
 > [`crates/kotone-plugin/schema/plugin-manifest-0.2.schema.json`](../crates/kotone-plugin/schema/plugin-manifest-0.2.schema.json)。
 
 0.x 的标准允许不兼容。改标准时这一页、迁移说明和 `kotone-cli plugin validate` 一起改。
-0.1 → 0.2 的迁移说明是 `docs/plugin-standard-0.1-to-0.2.md`（ADR 065 第 5 期写）。
+0.1 → 0.2 的迁移说明是 [`docs/plugin-standard-0.1-to-0.2.md`](plugin-standard-0.1-to-0.2.md)。
 
-**实现进度**：标为“第 N 期”的部分，Kotone 还没做完，格式可能在那一期微调。0.2.0 里清单、命名和 `plugin validate` 已经能用（ADR 065 第 1 期）；桥的线上格式（第 5.2 节）、Rust SDK、宿主的生命周期和时限也有了（ADR 065 第 2 期），入口回调（第 6 节）是第 3 期；第 4 期跑通了两个例子（见 [15](#15-最小例子)）、加了插件测试用的假宿主。宿主替插件跑观察项（3.14）、0.1 插件的“提示升级”是第 5 期。
+**实现进度**：标为“第 N 期”的部分，Kotone 还没做完，格式可能在那一期微调。0.2.0 里清单、命名和 `plugin validate` 已经能用（ADR 065 第 1 期）；桥的线上格式（第 5.2 节）、Rust SDK、宿主的生命周期和时限也有了（ADR 065 第 2 期），入口回调（第 6 节）是第 3 期；第 4 期跑通了两个例子（见 [15](#15-最小例子)）、加了插件测试用的假宿主；第 5 期起玩家 `mcp.json` 里的第三方插件全部由新宿主起（三种第三方见 [14](#14-01-的插件和没有清单的-mcp)），宿主替插件跑观察项（3.14），`plugin validate --run` 真起服务器检查，能从文件夹或 zip 装插件（第 2 节“包的格式”）。
 
 ---
 
@@ -41,7 +41,7 @@
 - 一个 zip。根目录直接放 `plugin.toml`（不要再套一层文件夹）。
 - 文件名建议 `<id>-<version>.zip`。
 - 同时发一个 `<文件名>.sha256`：一行，`<64 位小写十六进制>  <文件名>`（和 `sha256sum` 的输出一样）。
-- Kotone 0.2.0 只做：从文件夹或 zip 装、校验 sha256。
+- Kotone 0.2.0 只做：从文件夹或 zip 装、校验 sha256（`kotone-cli plugin install <文件夹 | zip> [--sha256 <值>] [--command <包里的程序>]`，见 `docs/cli.md`）。装 zip 一定校验 sha256（给出来的，或者旁边的 `.sha256` 文件），对不上不装；装之前照 `plugin validate` 查，有 ✗ 不装。装到 `<KOTONE_HOME>/plugins/<id>/package/`；怎么起它照旧是 `mcp.json` 里的一项（`command` 写包里的程序，工作目录缺省是包），包里的 `plugin.toml` 优先于服务器给的 `kotone://manifest`。
 - **签名**（0.2.0 不实现，只定格式）：照 MCPB 的做法，PKCS#7（CMS）分离签名附在 zip 末尾。字节级的格式等做签名那一期照 MCPB 当时的版本写进这里。
 - **吊销清单**（0.2.0 不实现，只定格式）：一个 JSON 文件，
 
@@ -361,9 +361,15 @@ to = ["ripe"]                 # changed：只在变成这些值之一时发；�
 ```
 
 - 每个事件最多一个观察项。第一次只记底，不发。
-- `changed` 发的事件里总带 `from`、`to` 两个字段（之前的值、现在的值），写进事件的 `schema`（没写 `plugin validate` 会提醒）。
-- 观察项的结果以后也会写进你的状态表命名空间（ADR 075 第 2 期）。
-- **“查一下、变了就发事件”推荐用 `[[watches]]`**：插件不用自己开循环，Kotone 统一管间隔、退避和开关。Kotone 的新宿主替插件跑观察项随 ADR 065 第 5 期接上；在那之前可以自己轮询、经桥发（`kotone/event.emit`）过渡（Steam 插件现在就是这样，第 5 期改回 `[[watches]]`），宿主接上以后改回来。同一个事件别两样一起用。
+- **什么时候查**：插件在跑（`activation` 照旧决定它什么时候起）、玩家没在插件页关掉它。起来以后马上查一次（记底），之后每 `every_seconds` 秒一次，不低于 Kotone 的下限（10 秒）。插件停了、崩了，这一轮就停，下次起来重新记底。
+- **第三方插件（玩家 `mcp.json` 里加的）多两条**：玩家**信任**了这个插件以后才查（插件页写“信任以后才查”）；连的不是本机的网址时，间隔不低于 60 秒。
+- 同一轮里几个观察项调同一个工具、同样的参数，只调一次。
+- **拿什么比**：工具结果的 `structuredContent`（没有时第一段文字是 JSON 也认，但请给 `structuredContent`）。`field`、`list`、`id` 都是点分隔的路径。
+- `changed` 发的事件里总带 `from`、`to` 两个字段（之前的值、现在的值），写进事件的 `schema`（没写 `plugin validate` 会提醒）；另外带上结果**顶层**里、事件 Schema 登记过的标量字段（`last_status` 这样的键也对得上登记的 `lastStatus`）。`new` 发的事件带元素里 Schema 登记过的字段。只要值变了就发（变回去也算一次）；写了 `to` 的只在变成其中一个值时发。
+- 发的事件和你经桥发的走同一条路：要登记过、`needs` 的数据开关要开着（关着的这一件就算了，不补发）、数据要合 `schema`、每秒 20 件。
+- **结果写进你的状态快照**：每查一次，宿主把那次的结果（剥过看不见的字符、限过长）放进你命名空间的 `watches.<事件全名>`（宿主写的，不按你的 `[state]` Schema 查；你自己 `state.put` 整块覆盖时会冲掉它，下一次查又写回来）。插件停了、崩了一起清空。
+- 查不成（工具出错、结果里找不到字段）记一次失败，按间隔 ×2、×4…… 退避（最多 10 分钟），写进插件日志；**连续 5 次查不成就停下**（插件页和卡片上写原因），等插件重新起来或者玩家点“重试”。
+- **“查一下、变了就发事件”用 `[[watches]]`**：插件不用自己开循环，Kotone 统一管间隔、退避和开关（ADR 065 第 5 期接上；Steam 插件就是这样写的）。同一个事件别两样（观察项和自己经桥发）一起用。
 
 ## 4. 命名
 
@@ -617,6 +623,7 @@ end
 
 ```
 kotone-cli plugin validate <插件文件夹 | plugin.toml | 清单.json> [--json] [--strict] [--builtin]
+kotone-cli plugin validate --run (--command <程序> [-- 参数…] | --url <网址> | --config <mcp.json>) [--id <名字>] [--json] [--strict]
 ```
 
 - 静态检查，不连你的服务器、不跑代码：
@@ -627,12 +634,23 @@ kotone-cli plugin validate <插件文件夹 | plugin.toml | 清单.json> [--json
 - 退出码：有 ✗ 是 1；只有 ! 是 0（`--strict` 时是 1）；路径不对是 2。
 - `--builtin` 只给 Kotone 自己带的内置插件用（可以用内置插件的 id）。
 - 0.1 的清单（没有 `manifest_version`）会报 ✗，提示升级到 0.2。
+- **`--run`**（原来的 `plugin check`，旧名字照样能用）：照 `mcp.json` 的一项真起你的服务器（stdio 或 Streamable HTTP），用 Kotone 宿主同一份代码看它会被当成哪一种（见 14）：0.2 的清单再过一遍上面的检查、`id` 对不对得上；`[[tools]]` 和 `tools/list` 对不对得上（清单里有、`tools/list` 里没有的是 ✗）；每个观察项真调一次，看 `structuredContent` 和 `field` / `list` / `id` 找不找得到。`${input:名字}` 从环境变量 `KOTONE_INPUT_<名字>` 读。
 
-## 14. 0.1 的插件
+## 14. 0.1 的插件和没有清单的 MCP
 
-- 0.1 清单的插件：工具照常能用，事件和观察项不加载，插件页写“这个插件要升级到新标准”（ADR 065 第 5 期）。
-- 0.1 的观察项搬到 0.2 清单的 `[[watches]]`；字段名改成 snake_case（`everySeconds` → `every_seconds`），`tool`、`event` 写全名。
-- 详细的迁移说明见 `docs/plugin-standard-0.1-to-0.2.md`（第 5 期写）。
+玩家在 Kotone 里加的第三方 MCP 服务器（`KOTONE_HOME/mcp.json`）都由插件桥起，分三种（ADR 065 第 5 期）：
+
+| 服务器给的清单（`kotone://manifest`，或者装进来的包里的 `plugin.toml`） | Kotone 怎么接 |
+|---|---|
+| 0.2 的清单（`manifest_version = 2`），`id` 和玩家给它起的名字一样、过得了检查 | **完整走桥**：工具、事件、状态、方法、观察项、页面 |
+| 0.1 的清单（没有 `manifest_version`） | **工具照常能用**（名字 `<名字>.<原名>`），事件和观察项不加载，插件页写“这个插件要升级到新标准” |
+| 没有清单（或者读不进来、`id` 对不上：插件页说为什么） | **只给工具**（原则 5）：没有事件、状态、界面、自动化 |
+
+- 后两种 Kotone 不在握手里声明 `experimental.kotone`，桥的请求一律拒绝。
+- Kotone 只在第一次连上时才读得到清单：先按“只给工具”起，读到 0.2 清单就换成完整走桥（同一个名字，工具名不变），以后记在磁盘上。
+- 0.1 清单登记的事件照样列在 Kotone 的事件目录里（玩家已存的自动化认得），标着“插件要升级到新标准”，不会发生。
+- 0.2 清单的第三方插件登记的入口方法（`[[methods]]`）**现在不进 Kotone 的方法表**：要等 ADR 067 的两档授权做好、玩家允许以后才开（入口方法会在输入锁下按键、打字、用她的声音说话）。别的（工具、事件、状态、页面、观察项）照常。
+- 0.1 的观察项搬到 0.2 清单的 `[[watches]]`；字段名改成 snake_case（`everySeconds` → `every_seconds`），`tool`、`event` 写全名。逐条对照见 [`docs/plugin-standard-0.1-to-0.2.md`](plugin-standard-0.1-to-0.2.md)。
 
 ## 15. 最小例子
 
@@ -660,13 +678,13 @@ kotone-cli plugin validate <插件文件夹 | plugin.toml | 清单.json> [--json
 [`l1veIn/kotone-plugin-steam`](https://github.com/l1veIn/kotone-plugin-steam)：普通的 rmcp 服务器，不依赖 Kotone 的任何代码，用来验证“照这份标准写也能用”。
 
 - 清单 `plugin.toml` 是唯一的一份：`kotone://manifest` 是它的 JSON，`tools/list` 也照它的 `[[tools]]` 生成（名字、说明、参数只写一遍，名字是全名 `steam.library`……）。
-- 握手时看 `capabilities.experimental.kotone`：有，才在后台每 2 分钟看一次本机文件，变了经桥发 `steam.recently_played` / `steam.achievement_unlocked`（`kotone/event.emit`）、写状态（`kotone/state.put`）；别的宿主一个桥的请求都不发。自己轮询是新宿主还不跑 `[[watches]]` 时的过渡（见 3.14），第 5 期改回观察项。
+- 事件靠清单里的两个 `[[watches]]`（3.14）：Kotone 每 2 分钟调一次只读工具 `steam.recent`、`steam.achievements`，最近玩的时间变了、有新解锁的成就就替它发 `steam.recently_played` / `steam.achievement_unlocked`，结果写进它的状态（`watches.<事件>`）。插件自己不开循环、一个桥的请求都不发。
 - 两个事件挂在数据开关 `activity` 上（`[[sources]]`，`enabled_by_default = false`）：玩家没打开时 Kotone 回 `source_off`。
-- 它自己的测试扮一个假的 Kotone（rmcp 客户端，握手里带 `experimental.kotone`，记下收到的桥请求，拿清单里的 Schema 查每一件事件、每一份状态）。Kotone 这边的测试把它以第三方方式装进新宿主，它的事件触发一条 `on.event` 的自动化（`#[ignore]`，要本机有那个仓库：`KOTONE_STEAM_PLUGIN_DIR`，`scripts/prepush.mjs` 在 `target/kotone-plugin-steam` 存在时带上）。
+- 它自己的测试扮一个假的 Kotone（rmcp 客户端，握手里带 `experimental.kotone`）：插件不发桥的请求；照观察项调工具、照 3.14 的算法算出事件数据，拿清单里的 Schema 查。Kotone 这边的测试把它以第三方方式装进新宿主，宿主照观察项发的事件触发一条 `on.event` 的自动化；它的 0.1 版（`main` 分支）照玩家的 `mcp.json` 起，工具能用、插件页提示升级（都是 `#[ignore]`，要本机有那个仓库：`KOTONE_STEAM_PLUGIN_DIR`、`KOTONE_STEAM_PLUGIN_01_DIR`，`scripts/prepush.mjs` 在 `target/kotone-plugin-steam` 存在时带上，0.1 版的 worktree 建在 `target/tmp/steam-0.1`）。
 
 **不用 SDK 写的时候要留意的**（写 Steam 插件时碰到的）：
 
-- `tools/list` 里的名字要和清单 `[[tools]]` 一字不差（全名），两边别各写一份：从 `plugin.toml` 生成。Kotone 现在不核对两边（`plugin validate` 只看清单）。
+- `tools/list` 里的名字要和清单 `[[tools]]` 一字不差（全名），两边别各写一份：从 `plugin.toml` 生成。`plugin validate --run` 会核对两边（清单里有、`tools/list` 里没有的报 ✗）。
 - 只对 Kotone 发桥的请求：先看握手里的 `experimental.kotone`。协议版本用 `2025-11-25`（Kotone 发的就是它；服务器主动发请求在更新的版本里不许了，见 5.2）。
 - 桥的参数不认识的字段一律报错，字段名照 5.2 的表写（camelCase）；事件数据不合 Schema 的只在运行时被拒（`schema`），插件自己的测试最好拿清单里的 Schema 核对一遍要发的数据。
 - 假宿主只有 Rust 的；别的语言的插件现在只能像 Steam 插件那样自己扮一个最小的“假 Kotone”来测。

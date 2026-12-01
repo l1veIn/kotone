@@ -47,7 +47,7 @@ pub fn plugin_page_clicked(plugin: String) {
 #[tauri::command]
 pub async fn plugin_resource(app: AppHandle, plugin: String, uri: String) -> Result<Value, String> {
     // 第三方插件（MCP 方案第 2 期）：只读它自己给的页面
-    if super::remote_plugins::is_remote(&plugin) {
+    if super::host::third_party::is_remote(&plugin) {
         return Ok(
             super::plugin_apps::read_remote(&app, &plugin, Some(&uri), None)
                 .await?
@@ -116,7 +116,7 @@ async fn remote_app(app: &AppHandle, uri: &str, plugin: Option<&str>) -> Result<
     Ok(json!({
         "plugin": id,
         "uri": uri,
-        "sandboxUrl": proxy.sandbox_url(&kotone_remote_plugin::page_slug(uri)),
+        "sandboxUrl": proxy.sandbox_url(&kotone_plugin::host::third_party::page_slug(uri)),
         "ui": resource.ui,
     }))
 }

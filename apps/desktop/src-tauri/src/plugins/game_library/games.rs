@@ -5,8 +5,8 @@
 //! - 发：只有 [`dispatch`] 一个口子 → `bus::publish`。谁要谁订阅：自动化的 `on`（`automation::on_event`）、界面
 //!   （`foundation::bus`）、对局复盘（`recap.rs`）。**游戏一启动就把当前游戏配置切过去**（D7，热词跟着变）在发之前
 //!   同步做完（ADR 057“风险·顺序”：触发的自动化看到的已经是切好的配置；ADR 069 再改）。
-//! - 第三方插件的事（ADR 047 D5，`remote_plugins::RemoteHost::game_event`）也直接发到总线上；不进最近几件事
-//!   （她看的 `game.state`），只带上这一局的编号（[`match_of`]）。
+//! - 第三方插件的事（ADR 065 第 5 期起走插件桥的新宿主，`plugins::host`）由宿主发到总线上；不进最近几件事
+//!   （她看的 `game.state`）。
 //! - 纯逻辑（状态机）在 `kotone_core::games`，事件触发在 `kotone_core::automation::triggers`，这里只管读进程和发。
 
 use std::collections::HashSet;
@@ -50,11 +50,6 @@ pub fn recent(game: &str, limit: usize) -> Vec<Event> {
     inner().lock().unwrap().hub.recent(game, limit)
 }
 
-/// 这个游戏这一局的编号（不在跑、不在一局里为空）。
-pub fn match_of(game: &str) -> String {
-    inner().lock().unwrap().hub.match_of(game)
-}
-
 /// 专门的适配器接手 / 放手这个游戏的阶段。放手前它自己先报一次 `Stopped`。
 pub fn claim(game: &str, claimed: bool) {
     let mut inner = inner().lock().unwrap();
@@ -96,26 +91,6 @@ pub fn push(
 /// 再发到总线上。
 fn dispatch(app: &AppHandle, events: Vec<Event>) {
     dispatch_on(bus::global(), events, |game| switch_profile(app, game));
-}
-
-/// 第三方插件的一件事（ADR 047 D5，`remote_plugins::RemoteHost::game_event` 核对过是它清单里登记的）：发到总线上，
-/// 来源是这个插件；不记进最近几件事（她看的 `game.state` 从那里取）。在跑的游戏带上这一局的编号。`game` 为空 = 这个
-/// 插件不挂在哪个游戏上。
-pub fn publish_third_party(plugin: &str, game: &str, kind: &str, data: Map<String, Value>) {
-    let event = Event::new(kind, Caller::plugin(plugin))
-        .in_game(game)
-        .in_match(match_of(game))
-        .at(now_ms())
-        .with_data(data);
-    log::log(&format!(
-        "game: 第三方 {} {} {}",
-        if game.is_empty() { "-" } else { game },
-        event.kind,
-        event.data
-    ));
-    if let Err(e) = bus::publish(event) {
-        log::log(&format!("game: 没发到总线上：{e}"));
-    }
 }
 
 /// D7：游戏一启动，当前游戏配置切过去（热词跟着变）；退出后不切回。
@@ -197,7 +172,7 @@ fn poll(app: &AppHandle) {
 /// 合并后的事件目录（ADR 036 D4、D5：一处合并）：本体的 `game.*`，加上每个插件 `[[events]]` 登记的。
 /// 插件关着、或它要的数据开关关着时，那几种事还在（保存校验认得、旧的自动化不报废），标着现在为什么不会发生。
 /// 自动化保存时的校验、`game.state` 都用它；界面照同样的规则从插件清单现算（`gameEvents.ts`）。
-/// 第三方插件清单里登记的事件（ADR 047 D5，`<插件 id>.<名字>`）排在内置插件的后面（`remote_plugins::catalog_entries`；
+/// 插件桥的新宿主管的插件（第三方插件 0.2 清单的事件、Kotone 带的适配清单的观察项发的事，ADR 065）排在内置插件的后面（
 /// 插件 id 不会和内置的撞，名字不会重）。
 pub fn event_catalog(settings: &kotone_core::settings::Settings) -> EventCatalog {
     let mut catalog = kotone_plugin_api::event_catalog(
@@ -206,11 +181,8 @@ pub fn event_catalog(settings: &kotone_core::settings::Settings) -> EventCatalog
             .map(|p| p.manifest()),
         settings,
     );
-    for entry in crate::plugins::remote_plugins::catalog_entries(settings) {
-        let _ = catalog.add(entry);
-    }
-    // 插件桥的新宿主管的插件（ADR 065 第 2 期）：清单 `[[events]]` 登记的
-    for entry in crate::plugins::host::catalog_entries() {
+    // 插件桥的新宿主管的插件（ADR 065）：清单 `[[events]]` 登记的；插件关着的标着为什么不会发生
+    for entry in crate::plugins::host::catalog_entries_for(settings) {
         let _ = catalog.add(entry);
     }
     catalog
@@ -218,7 +190,7 @@ pub fn event_catalog(settings: &kotone_core::settings::Settings) -> EventCatalog
 
 /// `game.state` 里事件目录的第三方插件那几组标上“别人写的、只给自动化”（说明是别人写的，她写自动化时别当指令）。
 fn mark_third_party(summary: &mut Value) {
-    let remote: Vec<String> = crate::plugins::remote_plugins::plugins()
+    let remote: Vec<String> = crate::plugins::host::third_party::plugins()
         .iter()
         .map(|p| kotone_plugin_api::Plugin::manifest(p.as_ref()).id.clone())
         .collect();

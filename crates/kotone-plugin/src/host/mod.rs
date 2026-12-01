@@ -22,7 +22,10 @@
 mod connection;
 mod entry;
 pub mod log;
+pub mod package;
 mod state;
+pub mod third_party;
+pub mod watch;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
@@ -40,6 +43,7 @@ pub use entry::InputPorts;
 pub use state::StateStore;
 /// 问玩家、下载用的取消令牌（[`Services::ask_player`]、[`Services::download`]）。
 pub use tokio_util::sync::CancellationToken;
+pub use watch::{interval as watch_interval, STATE_KEY as WATCH_STATE_KEY};
 
 use crate::sdk::{BoxFuture, PluginServer};
 use crate::{Manifest, Rules, Start};
@@ -70,6 +74,18 @@ pub struct Limits {
     pub log_max_bytes: u64,
     /// 入口回调持输入锁的硬上限（ADR 065：默认 3 秒，到时收回，回执“插件方法超时”）。
     pub method_hold: Duration,
+    /// 观察项（清单 `[[watches]]`）的“一秒”：`every_seconds` 乘它（测试里调小）。
+    pub watch_second: Duration,
+    /// 观察项间隔的下限（`every_seconds` 写得再小也不低于它）。
+    pub watch_floor: Duration,
+    /// 观察项连续失败以后退避（间隔 ×2^次数）的上限。
+    pub watch_max_backoff: Duration,
+    /// 观察项连续失败几次就停下（等插件重新起来，或者玩家点“重试”，[`PluginHost::retry_watch`]）。
+    pub watch_max_failures: u32,
+    /// 挂在游戏上的观察项（[`WatchPolicy::games`]）：游戏关了以后再查多久（很多工具跑完会关游戏）。
+    pub watch_game_grace: Duration,
+    /// 观察项没在查（游戏没开、还没信任）时，多久再看一次能不能查。
+    pub watch_idle: Duration,
 }
 
 impl Default for Limits {
@@ -90,9 +106,62 @@ impl Default for Limits {
             state_max_bytes: 256 * 1024,
             log_max_bytes: 1024 * 1024,
             method_hold: kotone_core::input_lock::PLUGIN_METHOD_HOLD,
+            watch_second: Duration::from_secs(1),
+            watch_floor: Duration::from_secs(WATCH_FLOOR_SECONDS),
+            watch_max_backoff: Duration::from_secs(10 * 60),
+            watch_max_failures: WATCH_MAX_FAILURES,
+            watch_game_grace: Duration::from_secs(180),
+            watch_idle: Duration::from_secs(2),
         }
     }
 }
+
+/// 观察项连续失败几次停下（照 0.1 时的做法）。
+pub const WATCH_MAX_FAILURES: u32 = 5;
+/// 第三方插件连的不是本机的网址时，观察项间隔的下限（秒，照 0.1 时）。
+pub const WATCH_REMOTE_FLOOR_SECONDS: u64 = 60;
+
+/// 一个插件的观察项什么时候能查（宿主替插件跑的，[`PluginHost::set_watch_policy`]）。内置插件、开发配置里的插件用缺省（照清单
+/// 跑）；第三方插件由第三方那一层定（ADR 065 第 5 期的保守做法：信任过才查、非本机网址 60 秒下限、适配清单挂在游戏上）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WatchPolicy {
+    /// 不能查的原因（None = 能查）。例如第三方插件还没被信任。
+    pub blocked: Option<String>,
+    /// 间隔的下限（None = [`Limits::watch_floor`]）。
+    pub floor: Option<Duration>,
+    /// 只在这些游戏开着、或者关了不到 [`Limits::watch_game_grace`] 时查；空 = 不限。这些游戏开了，插件也跟着起来（按需
+    /// 启动的插件：游戏关了不停）。
+    pub games: Vec<String>,
+}
+
+/// 一个观察项现在的样子（插件页显示）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "state", content = "reason")]
+pub enum WatchState {
+    /// 插件没在跑、游戏没开：等着。
+    Waiting,
+    /// 在查。
+    Polling,
+    /// 不能查（例如还没信任这个插件）。
+    Blocked(String),
+    /// 连续失败停下了（等插件重新起来或者“重试”）。
+    Stopped(String),
+}
+
+/// 一个观察项的运行情况。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchRun {
+    pub state: WatchState,
+    /// 连续失败了几次。
+    pub failures: u32,
+    pub last_error: Option<String>,
+    /// 发了几件事。
+    pub sent: u64,
+}
+
+/// 观察项间隔的下限（秒，照 0.1 时本机服务器的下限）。
+pub const WATCH_FLOOR_SECONDS: u64 = 10;
 
 /// 宿主的配置。
 #[derive(Debug, Clone)]
@@ -134,6 +203,44 @@ pub enum Launch {
         url: String,
         headers: BTreeMap<String, String>,
     },
+    /// 第三方（玩家 `mcp.json` 里的一项，ADR 065 第 5 期）：每次起的时候才定成 [`Launch::Stdio`] / [`Launch::Http`]
+    /// （`${input:名字}` 要现填凭据库里的 Key）。`kind` 是界面上的写法（`stdio` / `http`）。
+    Resolve {
+        kind: &'static str,
+        resolve: Arc<dyn Fn() -> Result<Resolved, String> + Send + Sync>,
+    },
+}
+
+/// [`Launch::Resolve`] 定下来的样子：怎么起，和这次填进去的 Key（宿主写状态原因、日志、诊断之前先把它们换成 `***`）。
+pub struct Resolved {
+    pub launch: Launch,
+    pub secrets: Vec<String>,
+}
+
+impl std::fmt::Debug for Launch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Launch::InProcess(_) => f.write_str("InProcess"),
+            // 环境变量、请求头里可能有 Key：只写名字
+            Launch::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            } => f
+                .debug_struct("Stdio")
+                .field("command", command)
+                .field("args", &args.len())
+                .field("env", &env.keys().collect::<Vec<_>>())
+                .field("cwd", cwd)
+                .finish(),
+            Launch::Http { headers, .. } => f
+                .debug_struct("Http")
+                .field("headers", &headers.keys().collect::<Vec<_>>())
+                .finish(),
+            Launch::Resolve { kind, .. } => write!(f, "Resolve({kind})"),
+        }
+    }
 }
 
 impl Launch {
@@ -156,6 +263,7 @@ impl Launch {
             Launch::InProcess(_) => "in_process",
             Launch::Stdio { .. } => "stdio",
             Launch::Http { .. } => "http",
+            Launch::Resolve { kind, .. } => kind,
         }
     }
 
@@ -273,7 +381,28 @@ pub struct ResourceText {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
     pub text: String,
+    /// 内容的 `_meta`（MCP Apps 的 `_meta.ui`：CSP、边框）。
+    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
 }
+
+/// 第三方插件连上时告诉宿主的东西（ADR 065 第 5 期）：`tools/list`、`resources/list`、握手时的 `serverInfo`、
+/// `kotone://manifest` 的原文。都是协议原样的 JSON（第三方那一层 [`third_party`] 再读成自己的类型、记在磁盘上）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Listing {
+    pub tools: Vec<Value>,
+    pub resources: Vec<Value>,
+    pub server: Option<Value>,
+    /// `kotone://manifest` 的原文（没给 = None）。
+    pub manifest: Option<String>,
+    /// 给了、但用不了的原因（太大、不是文字）。
+    pub manifest_error: Option<String>,
+}
+
+/// 宿主读 `kotone://manifest` 最多等多久：不认这个资源又不回话的服务器不能把启动拖到超时。
+pub const MANIFEST_READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// 服务器给的清单最多多大（字节）。
+pub const MANIFEST_MAX_BYTES: usize = 64 * 1024;
 
 /// 宿主服务里要外壳来做的（ADR 065“经一个 trait 注入，不让 `kotone-plugin` 依赖外壳”）。默认实现一律做不了。
 pub trait Services: Send + Sync + 'static {
@@ -406,6 +535,24 @@ pub fn secret_entry(plugin: &str, name: &str) -> String {
 /// [`secret_entry`] 的前缀。
 pub const SECRET_PREFIX: &str = "plugin";
 
+/// 插件经桥存过哪些凭据（只记名字，在插件目录里）：删插件时照着删（[`PluginHost::forget_secrets`]）。
+pub const SECRET_NAMES_FILE: &str = "secret-names.json";
+
+/// 记下插件存过这个名字的凭据。
+pub(crate) fn remember_secret_name(dir: &std::path::Path, name: &str) {
+    let path = dir.join(SECRET_NAMES_FILE);
+    let mut names: Vec<String> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    if names.iter().any(|n| n == name) {
+        return;
+    }
+    names.push(name.to_string());
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(&path, serde_json::to_string(&names).unwrap_or_default());
+}
+
 /// 什么都不做的服务（测试、命令行）。
 pub struct NoServices;
 impl Services for NoServices {}
@@ -421,6 +568,13 @@ struct Life {
 pub(crate) struct Managed {
     manifest: Manifest,
     launch: Launch,
+    /// 没接桥（ADR 065 第 5 期“三种第三方”：0.1 清单的、没有清单的普通 MCP）：**只给工具**——工具是服务器 `tools/list`
+    /// 里的（Kotone 里的名字 `<id>.<原名>`），不声明桥、桥的请求一律拒绝。清单只是宿主替它合成的（或者 Kotone 带的适配清单）。
+    tools_only: bool,
+    /// 第三方插件连上时列出来的（[`Listing`]）；内置插件没有。
+    listing: Mutex<Option<Listing>>,
+    /// [`Managed::listing`] 每变一次加一。
+    listing_tx: tokio::sync::watch::Sender<u64>,
     start: Start,
     dir: PathBuf,
     life: Mutex<Life>,
@@ -436,11 +590,60 @@ pub(crate) struct Managed {
     callbacks: Mutex<HashMap<String, Arc<entry::Callback>>>,
     /// 正在排输入锁的入口回调（令牌 → 取消它就不排了）。
     pending: Mutex<HashMap<String, CancellationToken>>,
+    /// 这一次登记的编号（同一个 id 拿掉再登记，编号不同：[`PluginHost::remove_registration`] 只拿掉自己那一份）。
+    serial: u64,
+    /// 观察项什么时候能查。
+    watch_policy: Mutex<WatchPolicy>,
+    /// 每个观察项（事件全名）的运行情况。
+    watch_runs: Mutex<BTreeMap<String, WatchRun>>,
+    /// 叫醒观察项（策略变了、玩家点了重试）。
+    watch_wake: tokio::sync::Notify,
+    /// 玩家点了重试的观察项（事件全名）。
+    watch_retry: Mutex<Vec<String>>,
 }
 
 impl Managed {
     fn id(&self) -> &str {
         &self.manifest.id
+    }
+
+    /// 观察项挂的游戏（[`WatchPolicy::games`]）。
+    fn watch_games(&self) -> Vec<String> {
+        self.watch_policy
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .games
+            .clone()
+    }
+
+    /// 这个全名的工具是不是它的：接桥的看清单 `[[tools]]`；只给工具的看前缀 `<id>.`。
+    fn owns_tool(&self, tool: &str) -> bool {
+        if self.tools_only {
+            self.raw_tool(tool).is_some()
+        } else {
+            self.manifest.tool(tool).is_some()
+        }
+    }
+
+    /// 只给工具的插件：Kotone 里的名字 `<id>.<原名>` → 服务器上的原名。
+    fn raw_tool<'a>(&self, tool: &'a str) -> Option<&'a str> {
+        tool.strip_prefix(self.id())
+            .and_then(|rest| rest.strip_prefix('.'))
+            .filter(|rest| !rest.is_empty())
+    }
+
+    /// 调工具时线上用的名字（接桥的就是全名；只给工具的去掉 `<id>.`）。
+    fn wire_name<'a>(&self, tool: &'a str) -> &'a str {
+        if self.tools_only {
+            self.raw_tool(tool).unwrap_or(tool)
+        } else {
+            tool
+        }
+    }
+
+    fn set_listing(&self, listing: Listing) {
+        *self.listing.lock().unwrap_or_else(|p| p.into_inner()) = Some(listing);
+        self.listing_tx.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     fn life(&self) -> std::sync::MutexGuard<'_, Life> {
@@ -494,6 +697,10 @@ pub(crate) struct Shared {
     runtime: Handle,
     /// 借给入口回调的电脑操作（外壳给，[`PluginHost::set_input`]）。
     input: Mutex<Option<InputPorts>>,
+    /// 总线上看到的游戏：开着的是 None，关了的记关的时刻（观察项的宽限、后登记的插件补游戏用）。
+    playing: Mutex<BTreeMap<String, Option<Instant>>>,
+    /// 下一次登记的编号。
+    serial: std::sync::atomic::AtomicU64,
 }
 
 /// 插件宿主。进程里一份（外壳）；测试各建各的。
@@ -525,12 +732,19 @@ impl PluginHost {
                 plugins: Mutex::new(BTreeMap::new()),
                 runtime,
                 input: Mutex::new(None),
+                playing: Mutex::new(BTreeMap::new()),
+                serial: std::sync::atomic::AtomicU64::new(1),
             }),
         }
     }
 
     pub fn config(&self) -> &HostConfig {
         &self.shared.config
+    }
+
+    /// 宿主跑在哪个运行时上（第三方那一层起后台的事用）。
+    pub fn runtime(&self) -> Handle {
+        self.shared.runtime.clone()
     }
 
     /// 插件的目录 `<home>/plugins/<id>`。
@@ -555,6 +769,31 @@ impl PluginHost {
                 problems.join("；")
             ));
         }
+        self.insert(manifest, launch, false)
+    }
+
+    /// 加一个**只给工具**的第三方插件（ADR 065 第 5 期：0.1 清单的、没有清单的普通 MCP，原则 5）：工具是服务器 `tools/list`
+    /// 里的，Kotone 里叫 `<id>.<原名>`；不声明桥。`manifest` 是宿主替它合成的（[`third_party::stub_manifest`]），或者 Kotone
+    /// 带的适配清单（只用它的事件和观察项，例如绝区零一条龙）。id 由第三方那一层按 `mcp.json` 的规矩查过（ADR 057 以前加的
+    /// `model`、`user` 照旧能用），这里不再按 0.2 的保留名查。
+    pub fn add_tools_only(&self, manifest: Manifest, launch: Launch) -> Result<(), String> {
+        let problems: Vec<String> = manifest
+            .validate(&Rules { builtin: false })
+            .into_iter()
+            .filter(|p| p.is_error() && p.at != "id")
+            .map(|p| format!("{}：{}", p.at, p.text))
+            .collect();
+        if !problems.is_empty() {
+            return Err(format!(
+                "插件 {} 的适配清单不对：{}",
+                manifest.id,
+                problems.join("；")
+            ));
+        }
+        self.insert(manifest, launch, true)
+    }
+
+    fn insert(&self, manifest: Manifest, launch: Launch, tools_only: bool) -> Result<(), String> {
         let start = manifest
             .start()
             .ok_or_else(|| format!("插件 {} 的 activation 写得不对", manifest.id))?;
@@ -567,6 +806,9 @@ impl PluginHost {
             log: log::PluginLog::new(&dir.join("logs"), self.shared.config.limits.log_max_bytes),
             dir,
             launch,
+            tools_only,
+            listing: Mutex::new(None),
+            listing_tx: tokio::sync::watch::channel(0).0,
             start,
             life: Mutex::new(Life {
                 status: Status::NotStarted,
@@ -581,10 +823,150 @@ impl PluginHost {
             asking: Mutex::new(None),
             callbacks: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
+            serial: self
+                .shared
+                .serial
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+            watch_policy: Mutex::new(WatchPolicy::default()),
+            watch_runs: Mutex::new(BTreeMap::new()),
+            watch_wake: tokio::sync::Notify::new(),
+            watch_retry: Mutex::new(Vec::new()),
             manifest,
         });
-        plugins.insert(managed.manifest.id.clone(), managed);
+        plugins.insert(managed.manifest.id.clone(), managed.clone());
+        drop(plugins);
+        // 后登记的、等游戏的插件：它等的游戏已经开着（总线上看到过），补上并照开关起来
+        self.shared.clone().catch_up_games(&managed);
         Ok(())
+    }
+
+    /// 这个插件这一次登记的编号（[`PluginHost::remove_registration`]）。
+    pub fn serial(&self, id: &str) -> Option<u64> {
+        self.shared.get(id).map(|m| m.serial)
+    }
+
+    /// 只拿掉编号是 `serial` 的那一份登记（同一个 id 已经换了一份新的就不动它）。返回拿掉了没有。
+    pub async fn remove_registration(&self, id: &str, serial: u64) -> bool {
+        let Some(managed) = self.shared.get(id).filter(|m| m.serial == serial) else {
+            return false;
+        };
+        self.shared
+            .clone()
+            .stop_plugin(&managed, Status::Stopped, None)
+            .await;
+        let mut plugins = self.shared.lock_plugins();
+        if plugins.get(id).is_some_and(|m| Arc::ptr_eq(m, &managed)) {
+            plugins.remove(id);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 定一个插件的观察项什么时候能查（第三方那一层用；内置插件不用调）。挂在游戏上的：那些游戏开着就把插件起来。
+    pub fn set_watch_policy(&self, id: &str, policy: WatchPolicy) {
+        let Some(managed) = self.shared.get(id) else {
+            return;
+        };
+        *managed
+            .watch_policy
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = policy;
+        managed.watch_wake.notify_one();
+        self.shared.clone().catch_up_games(&managed);
+    }
+
+    /// 每个观察项（事件全名）现在的样子。
+    pub fn watch_runs(&self, id: &str) -> Vec<(String, WatchRun)> {
+        self.shared
+            .get(id)
+            .map(|m| {
+                m.watch_runs
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// 连续失败停下的观察项再试（玩家点了“重试”）。
+    pub fn retry_watch(&self, id: &str, event: &str) {
+        if let Some(managed) = self.shared.get(id) {
+            managed
+                .watch_retry
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(event.to_string());
+            managed.watch_wake.notify_one();
+        }
+    }
+
+    /// 拿掉一个插件（第三方插件从 `mcp.json` 删了、配置变了要换一个）：先停（关连接、清状态），再从表里去掉。只拿掉调的时候
+    /// 登记着的那一份（停的半路别人换上的新登记不动，[`PluginHost::remove_registration`]）。
+    pub async fn remove(&self, id: &str) {
+        if let Some(serial) = self.serial(id) {
+            self.remove_registration(id, serial).await;
+        }
+    }
+
+    /// 是不是只给工具的插件（[`PluginHost::add_tools_only`]）。
+    pub fn tools_only(&self, id: &str) -> Option<bool> {
+        self.shared.get(id).map(|m| m.tools_only)
+    }
+
+    /// 怎么跑的（`in_process` / `stdio` / `http`）。
+    pub fn transport(&self, id: &str) -> Option<&'static str> {
+        self.shared.get(id).map(|m| m.launch.kind())
+    }
+
+    /// 第三方插件上次连上时列出来的东西（[`Listing`]）；没连上过是 None。
+    pub fn listing(&self, id: &str) -> Option<Listing> {
+        self.shared
+            .get(id)
+            .and_then(|m| m.listing.lock().unwrap_or_else(|p| p.into_inner()).clone())
+    }
+
+    /// [`PluginHost::listing`] 每变一次（连上、服务器说工具变了），这里的数加一。
+    pub fn listing_changes(&self, id: &str) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.shared.get(id).map(|m| m.listing_tx.subscribe())
+    }
+
+    /// 起来（已经在跑就不动）：按需的、一直开着还没起的、停了的都起；起不来的回原因。出错了的不起（等玩家点“重启”，
+    /// [`PluginHost::restart`]）；等游戏的游戏没开也不起。
+    pub async fn ensure_started(&self, id: &str) -> Result<(), CallError> {
+        let managed = self
+            .shared
+            .get(id)
+            .ok_or_else(|| CallError::Failed(format!("没有插件 {id}")))?;
+        if managed.life().status == Status::Stopped && !matches!(managed.start, Start::OnGame(_)) {
+            let _ = self.shared.clone().start_plugin(&managed).await;
+        }
+        self.shared.clone().ready(&managed).await.map(drop)
+    }
+
+    /// 删掉插件经桥存过的凭据（`plugin:<id>:<名字>`，照 [`SECRET_NAMES_FILE`] 记着的名字），删完把记录也删掉。插件不在表里
+    /// 也行（照目录找）。返回删了几条。
+    pub fn forget_secrets(&self, id: &str) -> usize {
+        let path = self.plugin_dir(id).join(SECRET_NAMES_FILE);
+        let names: Vec<String> = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let mut removed = 0;
+        for name in &names {
+            if self
+                .shared
+                .services
+                .secret_set(&secret_entry(id, name), None)
+                .is_ok()
+            {
+                removed += 1;
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+        removed
     }
 
     /// 宿主管着的插件 id。
@@ -602,7 +984,18 @@ impl PluginHost {
         self.shared
             .lock_plugins()
             .values()
-            .flat_map(|m| catalog_entries(&m.manifest, m.launch.builtin()))
+            .flat_map(|m| {
+                // 观察项挂在游戏上的（适配清单，插件本身按需启动）：事件也挂在那些游戏上
+                let games = m.watch_games();
+                catalog_entries(&m.manifest, m.launch.builtin())
+                    .into_iter()
+                    .map(move |mut entry| {
+                        if entry.games.is_empty() {
+                            entry.games = games.clone();
+                        }
+                        entry
+                    })
+            })
             .collect()
     }
 
@@ -617,11 +1010,12 @@ impl PluginHost {
                 Event::new(GAME_STARTED, kotone_core::catalog::Caller::Kotone).in_game(game);
             starts.spawn(async move { shared.on_game_event(&event).await });
         }
+        // 玩家在插件页关了的不起
         let always: Vec<Arc<Managed>> = self
             .shared
             .lock_plugins()
             .values()
-            .filter(|m| m.start == Start::Always)
+            .filter(|m| m.start == Start::Always && self.shared.services.plugin_enabled(m.id()))
             .cloned()
             .collect();
         for managed in always {
@@ -678,8 +1072,12 @@ impl PluginHost {
             .owner_of(tool)
             .ok_or_else(|| CallError::NoSuchTool(tool.to_string()))?;
         let conn = self.shared.clone().ready(&managed).await?;
-        conn.call_tool(tool, arguments, &self.shared.config.limits)
-            .await
+        conn.call_tool(
+            managed.wire_name(tool),
+            arguments,
+            &self.shared.config.limits,
+        )
+        .await
     }
 
     /// 读一个插件的资源（清单里的 `ui://<id>/…` 页面、卡片；`kotone://manifest`）。和调工具一样：没在运行的立刻返回
@@ -690,7 +1088,9 @@ impl PluginHost {
             .get(plugin)
             .ok_or_else(|| CallError::Failed(format!("没有插件 {plugin}")))?;
         let own = format!("ui://{plugin}/");
-        if !uri.starts_with(&own) && uri != crate::MANIFEST_URI {
+        // 只给工具的第三方插件：它的 `ui://` 地址什么样都有（归属由第三方那一层按“哪个服务器给的”查过）
+        let third_party_page = managed.tools_only && uri.starts_with("ui://");
+        if !uri.starts_with(&own) && uri != crate::MANIFEST_URI && !third_party_page {
             return Err(CallError::Failed(format!(
                 "资源 {uri} 不是插件 {plugin} 的（要以 {own} 开头）"
             )));
@@ -755,6 +1155,8 @@ impl PluginHost {
             .lock_plugins()
             .values()
             .filter(|m| !self.shared.services.player_started(m.id()))
+            // 没接桥的第三方（只给工具）不认桥的通知
+            .filter(|m| !m.tools_only)
             .filter_map(|m| m.conn())
             .collect();
         let count = running.len();
@@ -900,7 +1302,7 @@ impl Shared {
     fn owner_of(&self, tool: &str) -> Option<Arc<Managed>> {
         self.lock_plugins()
             .values()
-            .find(|m| m.manifest.tool(tool).is_some())
+            .find(|m| m.owns_tool(tool))
             .cloned()
     }
 
@@ -984,6 +1386,8 @@ impl Shared {
                     *managed.conn.lock().unwrap_or_else(|p| p.into_inner()) = Some(conn);
                     managed.log.line("kotone", "启动了");
                     self.set_status(&managed, Status::Running, None);
+                    // 清单 `[[watches]]`：宿主替插件定时调只读工具（ADR 065 第 5 期）
+                    watch::spawn(&self, &managed, generation);
                     Ok(())
                 }
                 Err(why) => {
@@ -1007,8 +1411,10 @@ impl Shared {
         self.crashed(managed, generation, why);
     }
 
-    /// 记一次崩溃：清空状态；10 分钟内崩够 3 次标“出错”，不然按退避重启。
+    /// 记一次崩溃：清空状态；10 分钟内崩够 3 次标“出错”，不然按退避重启。原因里的 Key 先换成 `***`（地址、命令行、报错都
+    /// 可能带着它，原因会进插件页、`kotone.state` 和诊断包）。
     fn crashed(self: Arc<Self>, managed: &Arc<Managed>, generation: u64, why: String) {
+        let why = managed.log.scrub(&why);
         self.forget(managed);
         let limits = &self.config.limits;
         let (count, delay) = {
@@ -1096,11 +1502,113 @@ impl Shared {
         })
     }
 
+    /// 现在开着的游戏（总线上看到的）。
+    fn running_games(&self) -> Vec<String> {
+        self.playing
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|(_, stopped)| stopped.is_none())
+            .map(|(g, _)| g.clone())
+            .collect()
+    }
+
+    /// 这些游戏里有开着的、或者关了不到 `grace` 的。
+    fn games_live(&self, games: &[String], grace: Duration) -> bool {
+        let playing = self.playing.lock().unwrap_or_else(|p| p.into_inner());
+        games.iter().any(|g| match playing.get(g) {
+            Some(None) => true,
+            Some(Some(stopped)) => stopped.elapsed() < grace,
+            None => false,
+        })
+    }
+
+    /// 后登记的插件（或者刚定了观察项挂哪个游戏）：它等的游戏已经开着，补上、照开关起来。
+    fn catch_up_games(self: Arc<Self>, managed: &Arc<Managed>) {
+        let running = self.running_games();
+        if running.is_empty() {
+            return;
+        }
+        let on_game: Vec<String> = match &managed.start {
+            Start::OnGame(games) => games
+                .iter()
+                .filter(|g| running.contains(g))
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        };
+        let for_watches = managed.watch_games().iter().any(|g| running.contains(g));
+        if on_game.is_empty() && !for_watches {
+            return;
+        }
+        if !on_game.is_empty() {
+            let mut games = managed.games.lock().unwrap_or_else(|p| p.into_inner());
+            for game in on_game {
+                if !games.0.contains(&game) {
+                    games.0.push(game);
+                }
+            }
+            games.1 += 1;
+        }
+        let managed = managed.clone();
+        let shared = self.clone();
+        self.runtime.spawn(async move {
+            if matches!(managed.start, Start::OnGame(_)) {
+                if managed.life().status == Status::NotStarted
+                    && shared.services.plugin_enabled(managed.id())
+                {
+                    let _ = shared.start_plugin(&managed).await;
+                }
+            } else {
+                shared.start_for_watches(&managed).await;
+            }
+        });
+    }
+
+    /// 观察项挂的游戏开了：按需启动的插件还没起（或者停着）就起（玩家关了的不起，观察项不让查的不起）。
+    async fn start_for_watches(self: Arc<Self>, managed: &Arc<Managed>) {
+        let blocked = managed
+            .watch_policy
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .blocked
+            .is_some();
+        if blocked || !self.services.plugin_enabled(managed.id()) {
+            return;
+        }
+        if matches!(managed.life().status, Status::NotStarted | Status::Stopped)
+            && !matches!(managed.start, Start::OnGame(_))
+        {
+            let _ = self.start_plugin(managed).await;
+        }
+    }
+
     /// 总线上的“游戏开了 / 关了”：等这个游戏的插件起来；游戏都关了过一会儿停。
     async fn on_game_event(self: Arc<Self>, event: &Event) {
         let Some(game) = event.game.as_deref() else {
             return;
         };
+        {
+            let mut playing = self.playing.lock().unwrap_or_else(|p| p.into_inner());
+            if event.kind == GAME_STARTED {
+                playing.insert(game.to_string(), None);
+            } else {
+                playing.insert(game.to_string(), Some(Instant::now()));
+            }
+        }
+        // 观察项挂在这个游戏上的（适配清单）：游戏开了把插件起来（按需启动的，游戏关了不停），叫醒它的观察项
+        let watching: Vec<Arc<Managed>> = self
+            .lock_plugins()
+            .values()
+            .filter(|m| m.watch_games().iter().any(|g| g == game))
+            .cloned()
+            .collect();
+        for managed in watching {
+            managed.watch_wake.notify_one();
+            if event.kind == GAME_STARTED {
+                self.clone().start_for_watches(&managed).await;
+            }
+        }
         let waiting: Vec<Arc<Managed>> = self
             .lock_plugins()
             .values()
@@ -1117,7 +1625,9 @@ impl Shared {
                     games.1 += 1;
                 }
                 let status = managed.life().status;
-                if matches!(status, Status::NotStarted) {
+                if matches!(status, Status::NotStarted)
+                    && self.services.plugin_enabled(managed.id())
+                {
                     let _ = self.clone().start_plugin(&managed).await;
                 }
             } else {

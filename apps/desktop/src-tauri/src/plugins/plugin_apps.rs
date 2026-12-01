@@ -111,7 +111,7 @@ pub async fn read_remote(
     uri: Option<&str>,
     slug: Option<&str>,
 ) -> Result<Resource, String> {
-    let plugin = super::remote_plugins::find(id).ok_or_else(|| format!("没有插件 {id}"))?;
+    let plugin = super::host::third_party::find(id).ok_or_else(|| format!("没有插件 {id}"))?;
     if !settings(app).plugin_enabled(id, true) {
         return Err(format!("「{id}」插件关着（在左侧栏的「插件」里可以打开）"));
     }
@@ -123,8 +123,7 @@ pub async fn read_remote(
             .ok_or_else(|| format!("「{id}」插件没有这个页面"))?,
         (None, None) => return Err("要写页面地址".into()),
     };
-    let host = super::remote_plugins::host(app, id);
-    server.read_app(&host, &uri).await
+    super::host::third_party::read_app(&plugin, &uri).await
 }
 
 /// 哪个开着的第三方插件给了这个 `ui://` 地址。`plugin` 写了就只看它；没写、又有两个插件给了同一个地址时不猜。
@@ -133,7 +132,7 @@ pub fn remote_owner(
     uri: &str,
     plugin: Option<&str>,
 ) -> Result<String, String> {
-    let owners: Vec<String> = super::remote_plugins::plugins()
+    let owners: Vec<String> = super::host::third_party::plugins()
         .iter()
         .filter(|p| plugin.map_or(true, |id| p.manifest().id == id))
         .filter(|p| settings.plugin_enabled(&p.manifest().id, true))

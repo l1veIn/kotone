@@ -1,5 +1,5 @@
-// 第三方插件（MCP 方案第 2 期）：玩家自己加的别人的 MCP 服务器，一个服务器就是一个插件（后端 `remote_plugins.rs`、
-// `mcp_servers_cmd.rs`，crate `kotone-remote-plugin`）。这里是界面那一半：
+// 第三方插件（MCP 方案第 2 期）：玩家自己加的别人的 MCP 服务器，一个服务器就是一个插件（后端 `plugins/host/third_party.rs`、
+// `plugins/host/mcp_servers_cmd.rs`，ADR 065 第 5 期起由插件桥的新宿主起，`kotone_plugin::host::third_party`）。这里是界面那一半：
 //
 // - 插件清单（`plugins_list`）里第三方插件多一个 `remote`：怎么连、要哪些 Key、信任没有、连接状态、服务器说的自己
 //   （名字、说明、图标，后端已剥掉看不见的字符）、它的 MCP App 页面、一页工具列表；
@@ -7,12 +7,13 @@
 // - 卡片和插件页：开关照旧是设置 `plugins.<id>.enabled`；点卡片进它的 MCP App（有 `ui://` 页面的）或一页工具列表，
 //   顶栏的“设置”里是连接、Key、信任、删除（[`REMOTE_UI`] 登记进 `PLUGIN_UI`，和内置插件同一个容器）；
 // - 确认卡片：第三方工具多一个“总是允许这个工具”（权限里这个工具一条“允许”）或“信任这个插件”（它说只读的工具不再问）；
-// - Kotone 清单（插件标准 0.1；0.1 标准见 git tag docs-before-reset 的 docs/plugin-standard.md）：`remote.kotoneManifest` 是生效的清单、从哪来、不认识的字段和
-//   问题；`risk` 和第三方插件本身的风险一起进它的“风险和许可”弹窗（ADR 043，一个插件一个弹窗），给作者看的提示在设置里；
+// - 清单（ADR 065 第 5 期“三种第三方”）：`remote.kotoneManifest` 是生效的清单、从哪来、问题；0.2 清单的完整走桥，0.1 清单的
+//   只给工具、`needsUpgrade` 时插件页写“这个插件要升级到新标准”，没有清单的只给工具；`risk` 和第三方插件本身的风险一起进它的
+//   “风险和许可”弹窗（ADR 043，一个插件一个弹窗），给作者看的提示在设置里；
 // - `mcp.json` 的情况（`mcp_servers_status`）：读不出来的原因、没加进来的项（名字和 Kotone 自带的撞了、不能当 id），
 //   插件页的第三方一组里说一句人话。插件清单本身还是一个数组，这些另外读。
-// - 观察项（ADR 047 D5，`remote.watches`）：插件设置里“事件”一块的开关（第一次打开要确认）、重试、自己加 / 删；
-//   它产生的第三方事件只进自动化的“当……的时候”（`gameEvents.ts` 并进事件目录）。
+// - 事件和观察项（ADR 065 第 5 期，`remote.watches`）：0.2 清单（和 Kotone 带的适配清单）里的观察项由 Kotone 替插件跑，插件设置
+//   里“事件”一块只显示；它们的事件只进自动化的“当……的时候”（`gameEvents.ts` 并进事件目录）。
 // 浏览器预览（dev:web、Playwright）用 ipc/mcpServersMock。
 import { invoke } from "@tauri-apps/api/core";
 import type { Component } from "svelte";
@@ -61,7 +62,7 @@ export interface RemoteTool {
   page?: string | null;
 }
 
-/** Kotone 清单从哪来：服务器自己给的、Kotone 带的预设、只有你本地的 manifest.json、没有。 */
+/** 清单从哪来：服务器自己给的（`kotone://manifest`）、Kotone 带的适配清单、装进来的包（`plugin.toml`）、没有。 */
 export type ManifestSource = "server" | "preset" | "local" | "none";
 
 /** 一条给作者看的提示和它出在哪一层（后端 `manifest::Note`）。 */
@@ -70,7 +71,7 @@ export interface ManifestNote {
   text: string;
 }
 
-/** 第三方插件的 Kotone 清单（后端 `remote_plugins::describe_manifest`，字段照标准 0.1）。 */
+/** 第三方插件的清单（后端 `Server::manifest_view`）。0.2 清单的事件名是短名（`<插件 id>.` 后面那段）。 */
 export interface KotoneManifestInfo {
   source: ManifestSource;
   manifest: {
@@ -94,8 +95,16 @@ export interface KotoneManifestInfo {
   /** 这台电脑上没有的游戏 id。 */
   unknownGames: string[];
   hostStandard: string;
-  /** 本地 manifest.json 在哪。 */
+  /** 装进来的包的清单在哪。 */
   localPath: string;
+  /** 0.1 清单：工具照常能用，事件和观察项不加载，插件页写“这个插件要升级到新标准”。 */
+  needsUpgrade?: boolean;
+  /** 0.2 清单：完整走插件桥。 */
+  bridge?: boolean;
+  /** 0.1 清单里登记的事件（升级以后才收得到；事件目录里照样列着，标着要升级）。 */
+  legacyEvents?: { name: string; label: string; data?: Record<string, string> }[];
+  /** 插件目录里还留着 0.1 时你自己写的 manifest.json（写了东西）：那里的事件不再生效。 */
+  staleLocal?: boolean;
 }
 
 /** 观察项现在的样子（后端 `watch::State`）。 */
@@ -136,23 +145,7 @@ export interface RemoteWatch {
   sent: number;
 }
 
-/** 玩家自己加的观察项（`remote_watch_add`）。 */
-export interface NewWatch {
-  name: string;
-  label: string;
-  tool: string;
-  arguments: Record<string, unknown>;
-  everySeconds: number;
-  compare: "changed" | "new";
-  field?: string;
-  /** 逗号分开的几个值（只在变成这些值时发）。 */
-  to?: string;
-  list?: string;
-  idField?: string;
-  allowUnmarked: boolean;
-}
-
-/** `plugins_list` 每项的 `remote`（后端 `remote_plugins::describe`）。 */
+/** `plugins_list` 每项的 `remote`（后端 `host::third_party::describe`）。 */
 export interface RemoteInfo {
   status: "notConnected" | "connecting" | "connected" | "failed";
   error?: string | null;
@@ -167,7 +160,11 @@ export interface RemoteInfo {
   fingerprint: string;
   toolList?: RemoteTool[];
   kotoneManifest?: KotoneManifestInfo;
-  /** 观察项（ADR 047 D5）。 */
+  /** 三种第三方的哪一种（ADR 065 第 5 期）。 */
+  kind?: "bridge" | "legacy" | "plain";
+  /** 0.1 清单：插件页写“这个插件要升级到新标准”。 */
+  needsUpgrade?: boolean;
+  /** 观察项（Kotone 替插件跑的，0.2 清单和适配清单的）。 */
   watches?: RemoteWatch[];
   /** 有观察项停下了：哪个、为什么（卡片上显示）。 */
   watchStopped?: { label: string; reason: string } | null;
@@ -175,7 +172,7 @@ export interface RemoteInfo {
 
 export type RemotePluginInfo = PluginInfo & { remote: RemoteInfo };
 
-/** `mcp.json` 里没加进来的一项（后端 `remote_plugins::Problem`）。 */
+/** `mcp.json` 里没加进来的一项（后端 `host::third_party::Problem`）。 */
 export interface McpProblem {
   /** `mcp.json` 里的键。 */
   id: string;
@@ -222,7 +219,7 @@ export async function reloadServers(): Promise<void> {
   await refresh();
 }
 
-/** 一个候选的服务器（粘贴的、导入的；后端 `remote_plugins::preview`）。 */
+/** 一个候选的服务器（粘贴的、导入的；后端 `host::third_party::preview`）。 */
 export interface McpCandidate {
   /** 原来的名字（没有时后端猜的）。 */
   name: string;
@@ -327,32 +324,10 @@ export async function setServerKey(id: string, name: string, value: string | nul
   await refresh();
 }
 
-/** 打开 / 关掉一个观察项。第一次打开（或者内容变了）要带上确认时看到的 `digest`；工具没标只读的还要 `allowUnmarked`。 */
-export async function setWatch(id: string, event: string, on: boolean, digest?: string, allowUnmarked?: boolean): Promise<void> {
-  if (isTauri) await invoke("remote_watch_set", { id, event, on, digest: digest ?? null, allowUnmarked: allowUnmarked ?? null });
-  else await mock.setWatch(id, event, on, digest, allowUnmarked);
-  await refresh();
-}
-
-/** 停下的观察项再试一次。 */
+/** 连续失败停下的观察项再试一次。 */
 export async function retryWatch(id: string, event: string): Promise<void> {
   if (isTauri) await invoke("remote_watch_retry", { id, event });
   else await mock.retryWatch(id, event);
-  await refresh();
-}
-
-/** 自己加一个观察项（写进本地的 manifest.json，加完就开）。 */
-export async function addWatch(id: string, spec: NewWatch): Promise<void> {
-  const plain = JSON.parse(JSON.stringify(spec)) as NewWatch;
-  if (isTauri) await invoke("remote_watch_add", { id, spec: plain });
-  else await mock.addWatch(id, plain);
-  await refresh();
-}
-
-/** 删掉自己加的观察项。 */
-export async function removeWatch(id: string, event: string): Promise<void> {
-  if (isTauri) await invoke("remote_watch_remove", { id, event });
-  else await mock.removeWatch(id, event);
   await refresh();
 }
 

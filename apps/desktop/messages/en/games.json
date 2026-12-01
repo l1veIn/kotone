@@ -380,9 +380,6 @@
   "game_event_any_plugin": "Anything in {plugin}",
   "game_event_off_plugin": "The {plugin} plugin is off",
   "game_event_third_party": "{event} (third-party plugin {plugin})",
-  "game_event_off_watch": "“{event}” of the {plugin} plugin is off (plugin page → Settings → Events)",
-  "game_event_off_watch_confirm": "“{event}” of the {plugin} plugin needs confirmation (plugin page → Settings → Events)",
-  "game_event_off_no_watch": "The {plugin} plugin can't send “{event}”",
   "auto_template_onedragon": "Push a line when OneDragon finishes",
   "auto_template_onedragon_desc": "When Zenless Zone Zero OneDragon finishes or fails, log a line in the Kotone chat and show a line in the floating window. Silent, no AI call.",
   "game_event_off_source": "The {plugin} plugin's \"{source}\" is off",
@@ -449,5 +446,6 @@
   "game_catalog_default": "No dedicated profile",
   "game_catalog_terms": "Custom vocabulary",
   "game_permissions_moved": "“Allow automation input” and “Let {companion} operate” moved to Settings → Permissions.",
-  "game_permissions_open": "Change them"
+  "game_permissions_open": "Change them",
+  "game_event_off_upgrade": "The {plugin} plugin needs to be upgraded to the new standard; this event can't arrive for now"
 }

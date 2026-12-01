@@ -49,7 +49,7 @@ pub trait Source: Send + Sync + 'static {
     fn plugin(&self) -> &str;
     /// 一个页面的资源；插件关着、页面不是 App 时给错误（代理回 404）。`page`：内置插件是
     /// `ui://kotone/<插件>/<page>` 的最后一段；第三方插件（MCP 方案第 2 期）是 `ui://` 地址的
-    /// `kotone_remote_plugin::page_slug`（别人的地址什么字都可能有，路径里只放这一段）。第三方的要经服务器的
+    /// `kotone_plugin::host::third_party::page_slug`（别人的地址什么字都可能有，路径里只放这一段）。第三方的要经服务器的
     /// `resources/read` 取，所以是异步的。
     fn resource(&self, page: &str) -> BoxFuture<'static, Result<Resource, String>>;
     /// 素材（路径已检查过）；没有给 `None`（代理回 404）。

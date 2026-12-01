@@ -11,7 +11,7 @@
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
-use crate::plugins::{plugins, remote_plugins};
+use crate::plugins::plugins;
 
 use kotone_agent::catalog::Catalog;
 use kotone_agent::permissions::{hotkey_standing, Standing};
@@ -43,7 +43,7 @@ pub(crate) fn owner_of(settings: &Settings, tool: &str) -> Option<(String, bool)
         .find(|m| m.id == prefix)
         .map(|m| (m.name.clone(), plugins::enabled(settings, m)))
         .or_else(|| {
-            remote_plugins::find(prefix)
+            crate::plugins::host::third_party::find(prefix)
                 .map(|_| (prefix.to_string(), settings.plugin_enabled(prefix, true)))
         })
 }

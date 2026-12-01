@@ -71,10 +71,10 @@ pub fn owner(tool: &str) -> Option<&'static Arc<dyn Plugin>> {
         .find(|p| p.tools().iter().any(|t| t.name == tool))
 }
 
-/// 这个工具是哪个插件的：内置的和第三方的（MCP 方案第 2 期，`remote_plugins.rs`）都看。
+/// 这个工具是哪个插件的：内置的和第三方的（MCP 方案第 2 期，`host/third_party.rs`）都看。
 fn any_owner(tool: &str) -> Option<Arc<dyn Plugin>> {
     owner(tool).cloned().or_else(|| {
-        super::remote_plugins::as_plugins()
+        super::host::third_party::as_plugins()
             .into_iter()
             .find(|p| p.tools().iter().any(|t| t.name == tool))
     })
@@ -89,8 +89,8 @@ fn third_party_refusal(remote: bool, caller: &Caller) -> Option<&'static str> {
     (remote && matches!(caller, Caller::ExternalAgent { .. })).then_some(NOT_SHARED)
 }
 
-/// 交给这个插件的宿主：第三方插件拿更窄的那一份（`remote_plugins::RemoteHost`）。**先看内置表**：内置插件
-/// 永远拿 `DesktopHost`（`mcp.json` 里写了同名的一项也一样，那一项不进插件表，见 `remote_plugins`）。
+/// 交给这个插件的宿主：第三方插件拿更窄的那一份（`host::third_party::RemoteHost`）。**先看内置表**：内置插件
+/// 永远拿 `DesktopHost`（`mcp.json` 里写了同名的一项也一样，那一项不进插件表，见 `host::third_party`）。
 /// `scope` 是这一次调用的范围（[`gate::CallScope`]）。
 fn host_for(
     app: &AppHandle,
@@ -99,10 +99,11 @@ fn host_for(
     scope: gate::CallScope,
 ) -> Arc<dyn Host> {
     let id = &plugin.manifest().id;
-    if registry().iter().any(|p| Arc::ptr_eq(p, plugin)) || !super::remote_plugins::is_remote(id) {
+    if registry().iter().any(|p| Arc::ptr_eq(p, plugin)) || !super::host::third_party::is_remote(id)
+    {
         DesktopHost::for_call(app, plugin, caller, scope)
     } else {
-        super::remote_plugins::host(app, id)
+        super::host::third_party::host(app, id)
     }
 }
 
@@ -749,7 +750,7 @@ pub fn settings_changed(app: &AppHandle) {
     for plugin in registry() {
         plugin.settings_changed(DesktopHost::for_plugin(app, plugin));
     }
-    super::remote_plugins::settings_changed(app);
+    super::host::third_party::settings_changed(app);
 }
 
 /// 玩家让她停下：每个插件停掉正在替她做的事（例如游戏语音里还没说完的话）。标着“玩家开的”的插件（音乐在放）不调它的
@@ -766,7 +767,7 @@ pub fn stop_all() {
 ///   桥做好以后，桥给插件进程发 MCP 的取消通知（`notifications/cancelled`，带那次请求的 id），由 [`gate::EntryCalls`]
 ///   登记的同一份名单驱动。
 /// - `stop` 钩子：内置插件是 `Plugin::stop`（现在只有游戏语音实现了：掐掉还没念完的话）；桥做好以后对每个接了桥的插件调
-///   它在桥上声明的 stop 钩子，第三方插件（`remote_plugins`）现在没有这个钩子，留给 065。
+///   它在桥上声明的 stop 钩子，第三方插件（`host::third_party`）的在新宿主里（`host::stop_methods` 通知它们）。
 pub fn stop_plugin_methods() -> usize {
     // 插件桥的新宿主管的插件（ADR 065）：取消正在进行的入口回调（算进返回的个数），给每个在跑、没标“玩家开的”插件发“停下”通知
     let bridged = super::host::stop_methods("玩家让她停下");
@@ -812,8 +813,7 @@ pub fn init(app: &AppHandle) {
         }
         plugin.clone().start(DesktopHost::for_plugin(app, plugin));
     }
-    // 第三方插件（MCP 方案第 2 期）：读 KOTONE_HOME/mcp.json 登记，开着、还不知道有哪些工具的去连
-    super::remote_plugins::init(app);
+    // 第三方插件（MCP 方案第 2 期）在插件桥的新宿主起来以后登记（ADR 065 第 5 期，`host::third_party::init`）
 }
 
 /// 开着的插件给她的东西（她的工具清单和系统提示）。一段对话开始时取一次，之后不变（ADR 024）。
@@ -823,10 +823,10 @@ pub fn offers(app: &AppHandle) -> Vec<Offer> {
 
 pub(crate) fn offers_for(settings: &kotone_core::settings::Settings) -> Vec<Offer> {
     let mut offers = builtin_offers(settings);
-    // 第三方插件：工具多了只给后台（`remote_plugins::offers`）
-    offers.extend(super::remote_plugins::offers(
+    // 第三方插件：工具多了只给后台（`host::third_party::offers`）
+    offers.extend(super::host::third_party::offers(
         settings,
-        &super::remote_plugins::as_plugins(),
+        &super::host::third_party::as_plugins(),
     ));
     offers
 }
@@ -898,9 +898,16 @@ pub async fn call_in_turn(
         .find(|t| t.name == tool)
         .ok_or_else(|| format!("没有叫 {tool} 的插件工具"))?;
     if let Some(refusal) =
-        third_party_refusal(super::remote_plugins::is_remote(&manifest.id), &caller)
+        third_party_refusal(super::host::third_party::is_remote(&manifest.id), &caller)
     {
         return Err(refusal.to_string());
+    }
+    // 第三方 0.2 清单里只给自动化的工具（`visible_to = ["automation"]`）：她调不了
+    if matches!(caller, Caller::Companion { .. })
+        && super::host::third_party::is_remote(&manifest.id)
+        && !super::host::third_party::for_companion(&manifest.id, tool)
+    {
+        return Err(format!("{tool} 只给自动化用"));
     }
     match &caller {
         Caller::Plugin { id: page_plugin } if *page_plugin != manifest.id => {
@@ -971,7 +978,7 @@ pub fn hotkey_page(
 ) -> Result<HotkeyPage, Option<String>> {
     let uri = uri.trim();
     if !uri.starts_with("ui://kotone/") {
-        let owner = super::remote_plugins::plugins()
+        let owner = super::host::third_party::plugins()
             .into_iter()
             .find(|p| p.server().owns_uri(uri));
         return match owner {
@@ -1018,7 +1025,7 @@ fn resolve_page(
     // 第三方插件的 MCP App（`ui://` 不限于 `ui://kotone/`）：界面的右侧栏只认 `ui://kotone/<插件>/<页面>`，
     // 这里说“打开了”界面却什么都不开。现在明说打不开、去哪打开（审查后改的，2026-11-25）
     if !uri.starts_with("ui://kotone/") {
-        let owner = super::remote_plugins::plugins()
+        let owner = super::host::third_party::plugins()
             .into_iter()
             .find(|p| p.server().owns_uri(uri));
         return Err(match owner {
@@ -1053,7 +1060,7 @@ fn resolve_page(
 }
 
 /// 界面用的插件清单：清单、开关、工具（名字、给谁、页面）。内置的在前，第三方的在后（多一个 `remote`：
-/// 怎么连、要哪些 Key、信任没有、连接状态、服务器说的自己，`remote_plugins::describe`）。
+/// 怎么连、要哪些 Key、信任没有、连接状态、服务器说的自己，`host::third_party::describe`）。
 /// Kotone 的代码仓库（内置插件的「插件信息」里“代码仓库”指向这里的 `plugins/<id>`）。
 const REPOSITORY: &str = "https://github.com/l1veIn/kotone";
 
@@ -1072,7 +1079,7 @@ pub(crate) fn builtin_about(id: &str, version: &str) -> Value {
 pub fn list(app: &AppHandle) -> Value {
     let settings = settings(app);
     let version = app.package_info().version.to_string();
-    let remote = super::remote_plugins::plugins();
+    let remote = super::host::third_party::plugins();
     let all: Vec<Arc<dyn Plugin>> = registry()
         .iter()
         .cloned()
@@ -1099,7 +1106,7 @@ pub fn list(app: &AppHandle) -> Value {
                     })).collect::<Vec<_>>(),
                 });
                 if let Some(r) = remote.iter().find(|r| r.manifest().id == m.id) {
-                    item["remote"] = super::remote_plugins::describe(r);
+                    item["remote"] = super::host::third_party::describe(r);
                 } else {
                     item["about"] = builtin_about(&m.id, &version);
                 }
@@ -1308,8 +1315,8 @@ mod tests {
     #[test]
     fn third_party_tools_stay_inside_kotone() {
         let id = "zz-remote-test";
-        crate::plugins::remote_plugins::insert_for_test(
-            crate::plugins::remote_plugins::test_plugin(id, 2),
+        crate::plugins::host::third_party::insert_for_test(
+            crate::plugins::host::third_party::test_plugin(id, 2),
         );
         let s = kotone_core::settings::Settings::default();
         let tool = format!("{id}.t0");
@@ -1351,7 +1358,7 @@ mod tests {
         assert!(crate::plugins::plugin_apps::list(&s)
             .iter()
             .all(|r| !r["uri"].as_str().unwrap_or("").contains(id)));
-        crate::plugins::remote_plugins::remove_for_test(id);
+        crate::plugins::host::third_party::remove_for_test(id);
     }
 
     #[test]
@@ -1379,15 +1386,15 @@ mod tests {
         assert!(resolve_page(&s, "https://example.com").is_err());
         // 第三方插件的页面：界面的右侧栏打不开，明说去插件页（不回“打开了”）
         let id = "zz-ui-open-test";
-        crate::plugins::remote_plugins::insert_for_test(
-            crate::plugins::remote_plugins::test_plugin(id, 1),
+        crate::plugins::host::third_party::insert_for_test(
+            crate::plugins::host::third_party::test_plugin(id, 1),
         );
         let refused = resolve_page(&s, "ui://zz-ui-open-test/app").unwrap_err();
         assert!(
             refused.contains("只能在插件页里打开") && refused.contains(id),
             "{refused}"
         );
-        crate::plugins::remote_plugins::remove_for_test(id);
+        crate::plugins::host::third_party::remove_for_test(id);
         let mut off = kotone_core::settings::Settings::default();
         off.plugins.entry("lol".into()).or_default().enabled = Some(false);
         assert!(resolve_page(&off, "ui://kotone/lol/settings")

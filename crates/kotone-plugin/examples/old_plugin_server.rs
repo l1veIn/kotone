@@ -1,5 +1,5 @@
-//! “老插件”的假服务器（`tests/old_plugins.rs` 起它；`cargo test -p kotone-remote-plugin` 会先编译它）：照一份 JSON 快照回答，
-//! 装成某个按旧标准写的插件。用法：`old_plugin_server <snapshot.json>`（stdio）。
+//! 照一份 JSON 快照回答的 MCP 服务器（`cargo test -p kotone-plugin` 会先编译它）：`tests/old_plugins.rs` 拿它装成某个按旧标准
+//! （0.1）写的“老插件”，`tests/third_party.rs` 拿它装成没有清单的普通 MCP 服务器。用法：`old_plugin_server <snapshot.json>`（stdio）。
 //!
 //! 快照（`tests/old-plugins/<名字>/snapshot.json`）里的字段，都是协议原样的 JSON：
 //!

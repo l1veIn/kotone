@@ -53,7 +53,7 @@ pnpm dev
 | 文本处理器 | `crates/kotone-postprocess/src` |
 | 她（工具目录、权限、提示词、角色、后台的事） | `crates/kotone-agent`；桌面端 `apps/desktop/src-tauri/src/companion/agent/`；后台的事用的命令和文件工具 `crates/kotone-exec` |
 | 自动化（Luau 沙盒、已保存的自动化、调度） | 沙盒 `crates/kotone-script`；库和调度 `crates/kotone-core/src/automation.rs`、`automation/`；桌面端 `apps/desktop/src-tauri/src/automation/` |
-| 插件 | 每个插件 `plugins/<id>/`（清单 `plugin.toml`、`src/`、页面 `ui/`、文案 `messages/`、测试 `e2e/`）；插件契约 `crates/kotone-plugin-api`；宿主 `apps/desktop/src-tauri/src/plugins/plugins.rs`、`plugins_cmd.rs`；第三方插件 `crates/kotone-remote-plugin`、`remote_plugins.rs` |
+| 插件 | 每个插件 `plugins/<id>/`（清单 `plugin.toml`、`src/`、页面 `ui/`、文案 `messages/`、测试 `e2e/`）；插件契约 `crates/kotone-plugin-api`；宿主 `apps/desktop/src-tauri/src/plugins/plugins.rs`、`plugins_cmd.rs`；第三方插件 `crates/kotone-plugin/src/host/third_party/`（由插件桥的新宿主起，ADR 065 第 5 期）、外壳 `plugins/host/third_party.rs`、`plugins/host/mcp_servers_cmd.rs` |
 | 游戏中心（阶段、游戏事件、自动化的 `on`） | 纯数据和匹配 `crates/kotone-core/src/games.rs`；分发和 `generic` 适配器 `apps/desktop/src-tauri/src/plugins/game_library/games.rs` |
 | 发到游戏（入口、输入锁） | `crates/kotone-core/src/output/game_chat.rs`、`output/game_chat/`（入口、插件的发法、本体的按键发法 `keys.rs`）、`output/method.rs`（方法登记，ADR 061）、`input_lock.rs`；桌面端 `apps/desktop/src-tauri/src/foundation/game_chat.rs`、`foundation/output/methods.rs`；读游戏聊天 `foundation/output/game_chat_read.rs`，说到游戏语音里 `foundation/output/game_voice.rs` |
 | 桌面组合与 IPC | `apps/desktop/src-tauri/src`；前端 `lib/ipc.ts` 命令封装、`lib/ipc/contracts.ts` 类型、`lib/ipc/browserMock.ts` 浏览器实现、`lib/assistant.ts` 助手命令 |
@@ -63,7 +63,7 @@ pnpm dev
 | 连外部 MCP 服务器（客户端） | `crates/kotone-mcp`（rmcp 上包一层：子进程 stdio、Streamable HTTP）；子进程的 Job Object `kotone-platform-windows/src/job.rs`；测试服务器 `kotone_mcp::testing`、`crates/kotone-mcp/examples/stdio_server.rs` |
 | 插件桥的 SDK、宿主、假宿主（ADR 065） | SDK `crates/kotone-plugin/src/sdk.rs`；宿主（`host` 特性）`src/host/`，外壳 `apps/desktop/src-tauri/src/plugins/host/`（开发配置 `dev.rs`）；假宿主测试框架（`testing` 特性）`src/testing.rs`；跑通桥的小插件 `crates/kotone-plugin/examples/hello/`（独立的 package `hello`，`cargo test -p hello`）；两种方式跑同一份测试 `crates/kotone-plugin/tests/hello.rs`、`tests/bridge.rs` |
 | 插件标准 0.2 的清单、检查（ADR 065） | 类型、解析、检查 `crates/kotone-plugin`（`manifest.rs`、`validate.rs`、`naming.rs`、`bundle.rs`）；给作者的 JSON Schema `crates/kotone-plugin/schema/plugin-manifest-0.2.schema.json`（从类型生成，`KOTONE_WRITE_PLUGIN_SCHEMA=1 cargo test -p kotone-plugin --test schema` 重写）；CLI `kotone-cli plugin validate`；标准正文 `docs/plugin-standard.md` |
-| 第三方插件的检查命令、兼容测试 | 检查 `crates/kotone-remote-plugin/src/check.rs`，CLI `kotone-cli plugin check`（`crates/kotone-cli/src/plugin.rs`）；老插件快照 `crates/kotone-remote-plugin/tests/old-plugins/`，测试 `tests/old_plugins.rs`（快照不许为了让测试过而改：它们代表已经发出去的插件） |
+| 第三方插件的检查命令、兼容测试 | 真起服务器检查 `crates/kotone-plugin/src/host/third_party/probe.rs`，CLI `kotone-cli plugin validate --run`（旧名字 `plugin check`，`crates/kotone-cli/src/plugin.rs`）；三种第三方的测试 `crates/kotone-plugin/tests/third_party.rs`；老插件快照 `crates/kotone-plugin/tests/old-plugins/`，测试 `tests/old_plugins.rs` 测“0.1 插件工具能用、提示升级”（快照不许为了让测试过而改：它们代表已经发出去的插件） |
 
 **配置兼容（2026-11-16 起）**：用户可能不升级，或升级后又装回旧版。旧版本读到某个字段里不认识的值时，会把整份 `config.json` 当作损坏、改名备份并恢复默认（0.1.13 即如此）。因此：已有字段只写旧版本认识的值，不扩展它的取值范围、不改变写法；新能力一律用新字段（旧版本会忽略未知字段）。例如在线语音写 `assistant.ttsModelId` 而不是给 `assistant.speechEngine` 加新值；声音编号在界面与接口上是 `提供方/声音`，落盘仍是 `kokoro:zf_001` 与不带前缀的 Windows 语音；陪玩路由落盘仍是 `reminders`。代价：旧版本保存配置时会丢掉它不认识的新字段。`kotone-core` 有对应的回归测试。
 

@@ -53,7 +53,8 @@
       ? remote.pages.map((p) => p.title?.trim() || p.uri)
       : manifest.pages.map((p) => p.title?.trim() || p.uri);
     const events = remote
-      ? (remote.kotoneManifest?.manifest.events ?? []).map((e) => e.label?.trim() || e.name)
+      ? (remote.kotoneManifest?.manifest.events?.length ? remote.kotoneManifest.manifest.events : (remote.kotoneManifest?.legacyEvents ?? []))
+          .map((e) => e.label?.trim() || e.name)
       : (manifest.events ?? []).map((e) => pluginText(id, `event_${e.type.slice(e.type.indexOf(".") + 1)}`, e.label));
     const pushes = remote ? [] : (manifest.pushes ?? []).map((p) => pushTitle(id, p));
     const all: Group[] = [

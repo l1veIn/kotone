@@ -55,7 +55,7 @@ rc.14 试玩反馈：
 - **第三方插件的事件**：第三方插件的设置页多一块“事件”，每个事件写明它怎么来（比如“每 30 秒调一次 get_run_status，state 变成 success 时算”），第一次打开要你确认，也能自己加。只在它挂的游戏开着时查（游戏退出后再查 3 分钟），连续失败就停，卡片上写明，能重试。这些事件**只给自动化用**：她看不到、也不推送，要推就在自动化里写 `push()`；自动化的“当……的时候”能选到它们。
 - **绝区零一条龙**：插件里加一条龙的地址（`http://127.0.0.1:23001/mcp`）时用上 Kotone 带的预设（跑完了 / 出错了两个事件），模板“一条龙跑完推一行”。游戏中心多了绝区零、原神（聊天键是资料值，还没在游戏里核对；删了不会随升级装回）。
 - **第三方插件的“Kotone 清单”和“风险和许可”**：插件自己声明属于哪些游戏、有哪些事件，设置页多一节“Kotone 清单”说明清单从哪来；第三方插件也有“风险和许可”弹窗，原来设置页里的风险框挪了进去。
-- 给插件作者：[Kotone 插件标准 0.1（草案）](docs/plugin-standard.md)——插件就是一个 MCP 服务器，加一份 MCP 资源 `kotone://manifest`；发布前用 `kotone-cli plugin check` 检查。示例插件 [kotone-plugin-steam](https://github.com/l1veIn/kotone-plugin-steam)（读本机 Steam 的库、时长、成就，暂时要自己编译）。
+- 给插件作者：Kotone 插件标准 0.1（草案；原文在 git tag `docs-before-reset` 的 `docs/plugin-standard.md`，现在那里是 [0.2](docs/plugin-standard.md)，0.1 → 0.2 见 [迁移说明](docs/plugin-standard-0.1-to-0.2.md)）——插件就是一个 MCP 服务器，加一份 MCP 资源 `kotone://manifest`；发布前用 `kotone-cli plugin check` 检查。示例插件 [kotone-plugin-steam](https://github.com/l1veIn/kotone-plugin-steam)（读本机 Steam 的库、时长、成就，暂时要自己编译）。
 - 外部 Agent 看到的变化：新工具 `cs2.state`、`cs2.rounds`、`cs2.status`、`cs2.cfg`、`genshin.list`、`genshin.status`、`genshin.run`、`genshin.stop`、`genshin.webhook`；新事件 `cs2.round_started` / `round_ended` / `bomb_planted` / `bomb_defused` / `bomb_exploded` / `halftime` / `match_point` / `match_ended` / `my_death`、`genshin.run_finished` / `run_failed`；第三方事件叫 `<插件 id>.<名字>`，只出现在自动化的触发里，不在 `game.state` 的最近事件里。
 
 ## 0.2.0-rc.14 — 2026-11-27

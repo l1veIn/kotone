@@ -1,57 +1,45 @@
-//! `kotone-cli plugin check`：插件作者发布前自己跑的检查（插件标准 0.1，0.1 标准见 git tag docs-before-reset 的 docs/plugin-standard.md；ADR 047 D4 第 7 条；
-//! 照 Cortico 的 `pnpm check:extension`、MCP Inspector）。
+//! `kotone-cli plugin`：插件作者用的检查，和玩家装插件的最小入口（插件标准 0.2，`docs/plugin-standard.md`；ADR 065）。
 //!
-//! 输入和 `mcp.json` 里的一条一样：`--command <程序> [-- 参数…]`（子进程）、`--url <网址>`（Streamable HTTP），或者
-//! `--config <文件> [--id <名字>]` 读 `mcpServers` 里的一条。`--id` 是插件 id（事件全名的前缀，缺省 `plugin`）。
-//! 检查本身在 `kotone_remote_plugin::check`（和宿主同一份代码），这里只管参数和输出。
+//! - `plugin validate <文件夹 | plugin.toml | 清单.json>`：静态检查——清单、Schema、命名空间，`skills/`、`automations/`、
+//!   `messages/` 的基本格式。不连服务器、不跑代码，检查本身在 `kotone_plugin::bundle`（宿主装插件时用同一份）。
+//! - `plugin validate --run`（ADR 065 第 5 期：原来 `plugin check` 的“真起服务器检查”并到这里）：照 `mcp.json` 的一项真起它，
+//!   **用宿主同一份代码**（`kotone_plugin::host::third_party::probe`）看 Kotone 会怎么待它——三种第三方的哪一种（0.2 完整走桥 /
+//!   0.1 只给工具、要升级 / 没有清单只给工具）、工具、观察项真调一次。服务器的给法和 `mcp.json` 的一条一样：
+//!   `--command <程序> [-- 参数…]`（子进程）、`--url <网址>`（Streamable HTTP），或者 `--config <文件> [--id <名字>]`。
+//! - `plugin check`：旧名字，照 `validate --run` 跑（参数一样），先在 stderr 说一句换名了。
+//! - `plugin install <文件夹 | zip> [--sha256 <值>] [--command <包里的程序> [-- 参数…]]`：从文件夹或 zip 装（zip 要校验 sha256），
+//!   装到 `<KOTONE_HOME>/plugins/<id>/package/`；给了 `--command` 就顺带在 `mcp.json` 里写一条怎么起它（`kotone_plugin::host::package`）。
 //!
-//! - 不碰凭据库、不读 `~/.kotone`：配置里的 `${input:名字}` 只从环境变量 `KOTONE_INPUT_<名字>` 读
-//!   （名字转大写，字母数字以外的换成 `_`），读不到就报错说明。
+//! 共同的：
+//!
+//! - 检查不碰凭据库、不读 `~/.kotone`：配置里的 `${input:名字}` 只从环境变量 `KOTONE_INPUT_<名字>` 读（名字转大写，字母数字
+//!   以外的换成 `_`），读不到就报错说明；填进去的 Key 不出现在输出里。
 //! - 输出：给人看的 ✓ / ! / ✗ 清单；`--json` 给机器。
-//! - 退出码：有 ✗ 是 1；只有 ! 是 0（`--strict` 时 ! 也算 1）；参数、配置不对是 2。
-//!
-//! `kotone-cli plugin validate <文件夹或 plugin.toml>`：照插件标准 0.2（`docs/plugin-standard.md`，ADR 065 第 1 期）做静态
-//! 检查——清单、Schema、命名空间，`skills/`、`automations/`、`messages/` 的基本格式。不连服务器、不跑代码，检查本身在
-//! `kotone_plugin::bundle`（宿主装插件时用同一份）。输出、`--json`、`--strict`、退出码和 `check` 一样。`check` 留到
-//! ADR 065 第 5 期并掉 `kotone-remote-plugin` 时再换掉。
+//! - 退出码：有 ✗ 是 1；只有 ! 是 0（`--strict` 时 ! 也算 1）；参数、配置、路径不对是 2。
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use clap::{Args, Subcommand};
-use kotone_core::profile::GameProfile;
-use kotone_remote_plugin::check::{self, Level, Report};
-use kotone_remote_plugin::{check_id, McpFile, ServerSpec};
+use kotone_plugin::host::third_party::{check_id, probe, McpFile, ServerSpec};
 use serde_json::{json, Map, Value};
 
-/// 不写 `--id` 时事件全名的前缀（占位）。
+/// 不写 `--id` 时插件 id 的占位。
 const DEFAULT_ID: &str = "plugin";
 
 #[derive(Subcommand, Debug)]
 pub enum PluginCommand {
-    /// 发布前检查一个第三方插件（MCP 服务器）：连上、读 Kotone 清单、看工具和页面、每个观察项真调一次
-    Check(CheckArgs),
-    /// 照插件标准 0.2 静态检查一个插件文件夹（或 plugin.toml、JSON 清单）：清单、Schema、命名空间、技能和自带自动化的格式
+    /// 照插件标准 0.2 检查一个插件：静态查文件夹（或 plugin.toml、JSON 清单）；加 --run 真起它的服务器看 Kotone 会怎么待它
     Validate(ValidateArgs),
+    /// 旧名字：照 `plugin validate --run` 跑（参数一样）
+    Check(CheckArgs),
+    /// 从文件夹或 zip 装一个插件（zip 要校验 sha256）到 KOTONE_HOME/plugins/<id>/package
+    Install(InstallArgs),
 }
 
-#[derive(Args, Debug)]
-pub struct ValidateArgs {
-    /// 插件文件夹（里面有 plugin.toml），或者 plugin.toml、kotone://manifest 的 JSON 文件
-    path: PathBuf,
-    /// 输出 JSON（给脚本、CI）
-    #[arg(long)]
-    json: bool,
-    /// ! 也算没过（退出码 1）
-    #[arg(long)]
-    strict: bool,
-    /// 检查的是 Kotone 自己带的内置插件（可以用内置插件的 id）
-    #[arg(long)]
-    builtin: bool,
-}
-
-#[derive(Args, Debug)]
-#[command(group(clap::ArgGroup::new("server").required(true).args(["command", "url", "config"])))]
-pub struct CheckArgs {
+/// 一个服务器怎么起（和 `mcp.json` 的一条一样）。
+#[derive(Args, Debug, Default, Clone)]
+pub struct ServerArgs {
     /// 子进程：要运行的程序（它的参数写在 -- 后面，如 `--command node -- server.js`）
     #[arg(long)]
     command: Option<String>,
@@ -73,32 +61,109 @@ pub struct CheckArgs {
     /// 读一个 mcp.json 格式的文件（{"mcpServers": {…}}），用 --id 那一条（只有一条时可以不写）
     #[arg(long)]
     config: Option<PathBuf>,
-    /// 插件 id：玩家在 mcp.json 里给的短名，事件全名是 <id>.<名字>（缺省 plugin，只是占位）
+    /// 插件 id：玩家在 mcp.json 里给的短名（不写 = 用它清单里的 id）
     #[arg(long)]
     id: Option<String>,
+}
+
+impl ServerArgs {
+    fn given(&self) -> usize {
+        [
+            self.command.is_some(),
+            self.url.is_some(),
+            self.config.is_some(),
+        ]
+        .into_iter()
+        .filter(|b| *b)
+        .count()
+    }
+}
+
+#[derive(Args, Debug)]
+pub struct ValidateArgs {
+    /// 插件文件夹（里面有 plugin.toml），或者 plugin.toml、kotone://manifest 的 JSON 文件（--run 时不写）
+    path: Option<PathBuf>,
+    /// 真起它的服务器检查（用 --command / --url / --config 给出怎么起）
+    #[arg(long)]
+    run: bool,
+    #[command(flatten)]
+    server: ServerArgs,
     /// 输出 JSON（给脚本、CI）
     #[arg(long)]
     json: bool,
     /// ! 也算没过（退出码 1）
     #[arg(long)]
     strict: bool,
-    /// 不再用 2026-07-28（server/discover）连一次
+    /// 检查的是 Kotone 自己带的内置插件（可以用内置插件的 id；只管静态检查）
     #[arg(long)]
+    builtin: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct CheckArgs {
+    #[command(flatten)]
+    server: ServerArgs,
+    /// 输出 JSON（给脚本、CI）
+    #[arg(long)]
+    json: bool,
+    /// ! 也算没过（退出码 1）
+    #[arg(long)]
+    strict: bool,
+    /// 旧参数，不再用（Kotone 的插件桥只用 2025-11-25 的握手）
+    #[arg(long, hide = true)]
     no_modern: bool,
 }
 
+#[derive(Args, Debug)]
+pub struct InstallArgs {
+    /// 插件文件夹（里面有 plugin.toml）或者 zip（根目录直接放 plugin.toml）
+    path: PathBuf,
+    /// zip 的 sha256（不写就读 zip 旁边的 <文件名>.sha256）
+    #[arg(long)]
+    sha256: Option<String>,
+    /// 怎么起它：包里的程序（相对包的目录）。写了就在 mcp.json 里加（或换掉）一条 <id>
+    #[arg(long)]
+    command: Option<String>,
+    /// 程序的参数（写在 -- 后面）
+    #[arg(last = true)]
+    args: Vec<String>,
+}
+
+/// 换名的那一句（`plugin check` 先说这个）。
+pub const CHECK_RENAMED: &str =
+    "plugin check 换成了 plugin validate --run（参数一样），这次照它跑。以后请用 plugin validate --run";
+
 pub async fn run(command: PluginCommand) -> i32 {
     match command {
-        PluginCommand::Check(args) => cmd_check(args).await,
+        PluginCommand::Validate(args) if args.run => {
+            if args.path.is_some() {
+                eprintln!("--run 是真起服务器检查：不写文件夹，用 --command / --url / --config 给出怎么起");
+                return 2;
+            }
+            cmd_run(&args.server, args.json, args.strict).await
+        }
         PluginCommand::Validate(args) => cmd_validate(&args),
+        PluginCommand::Check(args) => {
+            eprintln!("{CHECK_RENAMED}");
+            cmd_run(&args.server, args.json, args.strict).await
+        }
+        PluginCommand::Install(args) => cmd_install(&args),
     }
 }
 
 fn cmd_validate(args: &ValidateArgs) -> i32 {
+    let Some(path) = &args.path else {
+        eprintln!("要给插件文件夹（或 plugin.toml、JSON 清单）；真起服务器检查加 --run");
+        return 2;
+    };
+    if args.server.given() > 0 {
+        eprintln!("--command / --url / --config 要和 --run 一起用");
+        return 2;
+    }
     let rules = kotone_plugin::Rules {
         builtin: args.builtin,
     };
-    let report = match kotone_plugin::bundle::validate_path(&args.path, &rules) {
+    let report = match kotone_plugin::bundle::validate_path(path, &rules) {
         Ok(report) => report,
         Err(e) => {
             eprintln!("{e}");
@@ -180,8 +245,11 @@ fn pairs(items: &[String], what: &str) -> Result<Map<String, Value>, String> {
     Ok(out)
 }
 
-/// 参数 → 插件 id 和 `mcpServers` 里的一条（读法和宿主一样：[`ServerSpec::parse`]）。
-fn spec_of(args: &CheckArgs) -> Result<(String, ServerSpec), String> {
+/// 参数 → 插件 id（没写是 None）和 `mcpServers` 里的一条（读法和宿主一样：[`ServerSpec::parse`]）。
+fn spec_of(args: &ServerArgs) -> Result<(Option<String>, ServerSpec), String> {
+    if args.given() != 1 {
+        return Err("用 --command、--url、--config 里的一个给出怎么起它".into());
+    }
     let (id, entry) = if let Some(path) = &args.config {
         let file = McpFile::load(path)?;
         let ids = file.ids();
@@ -204,7 +272,7 @@ fn spec_of(args: &CheckArgs) -> Result<(String, ServerSpec), String> {
                 ids.join("、")
             )
         })?;
-        (id, entry)
+        (Some(id), entry)
     } else if let Some(command) = &args.command {
         let mut entry = json!({"command": command, "args": args.args});
         let env = pairs(&args.env, "--env")?;
@@ -214,7 +282,7 @@ fn spec_of(args: &CheckArgs) -> Result<(String, ServerSpec), String> {
         if let Some(cwd) = &args.cwd {
             entry["cwd"] = json!(cwd);
         }
-        (args.id.clone().unwrap_or_else(|| DEFAULT_ID.into()), entry)
+        (args.id.clone(), entry)
     } else {
         let url = args.url.clone().unwrap_or_default();
         let mut entry = json!({"type": "http", "url": url});
@@ -222,51 +290,33 @@ fn spec_of(args: &CheckArgs) -> Result<(String, ServerSpec), String> {
         if !headers.is_empty() {
             entry["headers"] = Value::Object(headers);
         }
-        (args.id.clone().unwrap_or_else(|| DEFAULT_ID.into()), entry)
+        (args.id.clone(), entry)
     };
-    // 缺省的 plugin 只是占位（它是 Kotone 自己用的名字，玩家起不了）：只查玩家会真的起的名字
-    if id != DEFAULT_ID || args.id.is_some() || args.config.is_some() {
-        check_id(&id)?;
+    if let Some(id) = &id {
+        check_id(id)?;
     }
     let spec = ServerSpec::parse(&entry)?;
     Ok((id, spec))
 }
 
-/// 这一版 Kotone 带的游戏（游戏 id；只看内置的，不读 `~/.kotone/profiles`）。
-fn known_games() -> Vec<String> {
-    [
-        GameProfile::builtin_lol(),
-        GameProfile::builtin_dota2(),
-        GameProfile::builtin_cs2(),
-        GameProfile::builtin_genshin(),
-        GameProfile::builtin_zzz(),
-        GameProfile::builtin_generic(),
-    ]
-    .into_iter()
-    .map(|p| p.id)
-    .collect()
-}
-
-async fn cmd_check(args: CheckArgs) -> i32 {
-    let (id, spec) = match spec_of(&args) {
+/// `validate --run`（和 `check`）：真起服务器检查。
+async fn cmd_run(args: &ServerArgs, json_out: bool, strict: bool) -> i32 {
+    let (id, spec) = match spec_of(args) {
         Ok(found) => found,
         Err(e) => {
             eprintln!("{e}");
             return 2;
         }
     };
-    let config = match spec.resolve(&|name: &str| std::env::var(input_env(name)).ok()) {
-        Ok(config) => config.client("kotone", env!("CARGO_PKG_VERSION")),
-        Err(missing) => {
-            let vars: Vec<String> = missing.iter().map(|n| input_env(n)).collect();
-            eprintln!(
-                "配置里要填 Key：{}。检查命令不读 Kotone 的凭据库，先设环境变量再跑：{}",
-                missing.join("、"),
-                vars.join("、")
-            );
-            return 2;
-        }
-    };
+    if let Err(missing) = spec.resolve(&|name: &str| std::env::var(input_env(name)).ok()) {
+        let vars: Vec<String> = missing.iter().map(|n| input_env(n)).collect();
+        eprintln!(
+            "配置里要填 Key：{}。检查不读 Kotone 的凭据库，先设环境变量再跑：{}",
+            missing.join("、"),
+            vars.join("、")
+        );
+        return 2;
+    }
     // 填进去的 Key 不出现在输出里（连不上时的错误可能带着网址、参数）：输出常被贴进 CI 日志、issue
     let secrets: Vec<String> = spec
         .keys()
@@ -274,53 +324,87 @@ async fn cmd_check(args: CheckArgs) -> i32 {
         .filter_map(|n| std::env::var(input_env(n)).ok())
         .filter(|v| v.trim().chars().count() >= 4)
         .collect();
-    let mut report = check::run(&check::Options {
+    let mut report = probe::run(&probe::Options {
         id,
         spec,
-        config,
-        known_games: Some(known_games()),
-        modern: !args.no_modern,
+        secret: Arc::new(|name: &str| std::env::var(input_env(name)).ok()),
+        // 照这一版 Kotone 实现的插件标准比清单的 `kotone`（kotone-cli 自己的版本号和 Kotone 的不是一回事）
+        kotone_version: format!("{}.0", kotone_plugin::STANDARD),
     })
     .await;
+    if report.plugin.is_empty() {
+        report.plugin = DEFAULT_ID.into();
+    }
     for line in report.sections.iter_mut().flat_map(|s| s.lines.iter_mut()) {
         for secret in &secrets {
             line.text = line.text.replace(secret.as_str(), "***");
         }
     }
-    if args.json {
-        let mut value = serde_json::to_value(&report).unwrap_or_else(|_| json!({}));
-        value["counts"] = json!({
-            "ok": report.count(Level::Ok),
-            "warn": report.count(Level::Warn),
-            "fail": report.count(Level::Fail),
-        });
-        value["exitCode"] = json!(report.exit_code(args.strict));
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&value).unwrap_or_default()
-        );
+    if json_out {
+        println!("{}", validate_json(&report, strict));
     } else {
-        print!("{}", human(&report, args.strict));
+        print!("{}", human_validate(&report, strict));
     }
-    report.exit_code(args.strict)
+    report.exit_code(strict)
 }
 
-/// 给人看的清单。
-pub fn human(report: &Report, strict: bool) -> String {
-    let mut out = format!("检查插件 {}（{}）\n", report.plugin, report.target);
-    for section in &report.sections {
-        out.push_str(&format!("\n{}\n", section.title));
-        for line in &section.lines {
-            out.push_str(&format!("  {} {}\n", line.level.mark(), line.text));
+/// `install`：从文件夹或 zip 装；给了 `--command` 就在 `mcp.json` 里写一条怎么起它。
+fn cmd_install(args: &InstallArgs) -> i32 {
+    let home = kotone_core::settings::kotone_dir();
+    let installed =
+        match kotone_plugin::host::package::install(&args.path, args.sha256.as_deref(), &home) {
+            Ok(installed) => installed,
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        };
+    let id = installed.manifest.id.clone();
+    println!(
+        "装好了：{id} {}（{}）{}",
+        installed.manifest.version,
+        installed.dir.display(),
+        installed
+            .sha256
+            .as_deref()
+            .map(|s| format!("，sha256 {s}"))
+            .unwrap_or_default()
+    );
+    let Some(command) = &args.command else {
+        println!("没写 --command：怎么起它要在 mcp.json 里的 \"{id}\" 一条写（command 可以写包里的程序）");
+        return 0;
+    };
+    let local = installed.dir.join(command);
+    let command = if local.is_file() {
+        local.to_string_lossy().into_owned()
+    } else {
+        command.clone()
+    };
+    let spec = match ServerSpec::parse(&json!({"command": command, "args": args.args})) {
+        Ok(spec) => spec,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
         }
+    };
+    let path = McpFile::path(&home);
+    let mut file = match McpFile::load(&path) {
+        Ok(file) => file,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    file.set(&id, &spec);
+    if let Err(e) = file.save(&path) {
+        eprintln!("{e}");
+        return 2;
     }
-    out.push_str(&verdict_line(
-        report.count(Level::Ok),
-        report.count(Level::Warn),
-        report.count(Level::Fail),
-        strict,
-    ));
-    out
+    println!(
+        "mcp.json 里写好了 \"{id}\"（{}）。Kotone 开着的话，在插件页点“重新读 mcp.json”",
+        spec.summary()
+    );
+    0
 }
 
 /// 最后一行：几个 ✓ / ! / ✗ 和结论（`check`、`validate` 共用）。
@@ -348,11 +432,11 @@ mod tests {
         command: PluginCommand,
     }
 
-    fn parse(args: &[&str]) -> CheckArgs {
+    fn parse(args: &[&str]) -> ServerArgs {
         let mut all = vec!["x", "check"];
         all.extend_from_slice(args);
         match Cli::try_parse_from(all).unwrap().command {
-            PluginCommand::Check(args) => args,
+            PluginCommand::Check(args) => args.server,
             other => panic!("{other:?}"),
         }
     }
@@ -378,12 +462,52 @@ mod tests {
     #[test]
     fn validate_takes_one_path_and_flags() {
         let args = parse_validate(&["some/dir"]).unwrap();
-        assert_eq!(args.path, PathBuf::from("some/dir"));
-        assert!(!args.json && !args.strict && !args.builtin);
+        assert_eq!(args.path, Some(PathBuf::from("some/dir")));
+        assert!(!args.json && !args.strict && !args.builtin && !args.run);
         let args = parse_validate(&["plugin.toml", "--json", "--strict", "--builtin"]).unwrap();
         assert!(args.json && args.strict && args.builtin);
-        assert!(parse_validate(&[]).is_err(), "要给一个路径");
+        assert_eq!(
+            cmd_validate(&parse_validate(&[]).unwrap()),
+            2,
+            "要给一个路径"
+        );
         assert!(parse_validate(&["a", "b"]).is_err(), "只给一个路径");
+        // --run：真起服务器，和 check 的参数一样
+        let args = parse_validate(&["--run", "--command", "node", "--", "server.js"]).unwrap();
+        assert!(args.run && args.path.is_none());
+        assert_eq!(args.server.command.as_deref(), Some("node"));
+        assert_eq!(args.server.args, ["server.js"]);
+        // 静态检查不收服务器参数
+        assert_eq!(
+            cmd_validate(&parse_validate(&["dir", "--url", "http://x/mcp"]).unwrap()),
+            2
+        );
+    }
+
+    /// ADR 065 第 5 期：`plugin check` 是 `validate --run` 的旧名字（参数一样，先在 stderr 说一句换名了）。
+    #[tokio::test]
+    async fn check_is_the_old_name_of_validate_run() {
+        assert!(CHECK_RENAMED.contains("plugin validate --run"));
+        // 参数不对时两个名字一样回 2
+        let check =
+            Cli::try_parse_from(["x", "check", "--url", "http://x/mcp", "--command", "y"]).unwrap();
+        assert_eq!(run(check.command).await, 2);
+        let validate = Cli::try_parse_from([
+            "x",
+            "validate",
+            "--run",
+            "--url",
+            "http://x/mcp",
+            "--command",
+            "y",
+        ])
+        .unwrap();
+        assert_eq!(run(validate.command).await, 2);
+        let with_path =
+            Cli::try_parse_from(["x", "validate", "dir", "--run", "--command", "y"]).unwrap();
+        assert_eq!(run(with_path.command).await, 2);
+        // 旧参数 --no-modern 照收
+        assert!(Cli::try_parse_from(["x", "check", "--command", "y", "--no-modern"]).is_ok());
     }
 
     #[test]
@@ -391,9 +515,11 @@ mod tests {
         let dir = plugin_dir(MINIMAL);
         let path = dir.path().to_string_lossy().into_owned();
         let args = parse_validate(&[&path]).unwrap();
-        let report =
-            kotone_plugin::bundle::validate_path(&args.path, &kotone_plugin::Rules::default())
-                .unwrap();
+        let report = kotone_plugin::bundle::validate_path(
+            args.path.as_ref().unwrap(),
+            &kotone_plugin::Rules::default(),
+        )
+        .unwrap();
         let text = human_validate(&report, false);
         assert!(text.starts_with("按插件标准 0.2 检查 farm（"), "{text}");
         assert!(
@@ -478,7 +604,7 @@ mod tests {
             "3",
         ]))
         .unwrap();
-        assert_eq!(id, "plugin", "缺省的占位 id 不查保留名");
+        assert_eq!(id, None, "没写 id：用它清单里的");
         assert_eq!(
             spec.to_entry(),
             json!({"command": "node", "args": ["server.js", "--port", "3"], "env": {"A": "1"}})
@@ -492,7 +618,7 @@ mod tests {
             "Authorization=Bearer ${input:token}",
         ]))
         .unwrap();
-        assert_eq!(id, "farm");
+        assert_eq!(id.as_deref(), Some("farm"));
         assert!(spec.is_local());
         assert_eq!(spec.keys(), ["token"]);
 
@@ -508,28 +634,52 @@ mod tests {
             .unwrap_err()
             .contains("--id"));
         let (id, spec) = spec_of(&parse(&["--config", &p, "--id", "steam"])).unwrap();
-        assert_eq!((id.as_str(), spec.summary()), ("steam", "steam.exe".into()));
+        assert_eq!(
+            (id.as_deref(), spec.summary()),
+            (Some("steam"), "steam.exe".into())
+        );
         assert!(spec_of(&parse(&["--config", &p, "--id", "nope"])).is_err());
         assert!(
             spec_of(&parse(&["--command", "x", "--id", "Bad Id"])).is_err(),
             "插件 id 照宿主的规矩"
         );
         assert!(spec_of(&parse(&["--command", "x", "--id", "plugin"])).is_err());
-        assert!(
-            Cli::try_parse_from(["x", "check"]).is_err(),
-            "要给一个服务器"
-        );
+        assert!(spec_of(&parse(&[])).is_err(), "要给一个服务器");
     }
 
     #[test]
     fn human_output_ends_with_a_verdict() {
-        let report: Report = Report {
+        let report = kotone_plugin::bundle::Report {
             plugin: "farm".into(),
             target: "farm.exe".into(),
             sections: Vec::new(),
             manifest: None,
         };
-        assert!(human(&report, false).contains("✓ 0  ! 0  ✗ 0：都没问题"));
+        assert!(human_validate(&report, false).contains("✓ 0  ! 0  ✗ 0：都没问题"));
+    }
+
+    /// `plugin install`：从 zip 装要 sha256；装到 KOTONE_HOME/plugins/<id>/package（这里只查参数，装的规矩在 kotone-plugin）。
+    #[test]
+    fn install_takes_a_path_a_sha256_and_a_command() {
+        let cli = Cli::try_parse_from([
+            "x",
+            "install",
+            "farm.zip",
+            "--sha256",
+            "ab",
+            "--command",
+            "bin/farm.exe",
+            "--",
+            "--stdio",
+        ])
+        .unwrap();
+        let PluginCommand::Install(args) = cli.command else {
+            panic!()
+        };
+        assert_eq!(args.path, PathBuf::from("farm.zip"));
+        assert_eq!(args.sha256.as_deref(), Some("ab"));
+        assert_eq!(args.command.as_deref(), Some("bin/farm.exe"));
+        assert_eq!(args.args, ["--stdio"]);
     }
 
     /// 插件标准（`kotone-plugin`，不依赖 `kotone-core`）和本体的叫法对拍（ADR 065 第 1 期审查 M2 / L8）：

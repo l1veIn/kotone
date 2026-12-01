@@ -16,8 +16,9 @@
 //! - `profile`：list / use / detect（游戏 profile 管理与前台匹配）
 //! - `log`：识别历史 list / clear（core history 模块的 CLI 出口）
 //! - `tools`：连接已运行桌面实例的本机工具服务（status / list / call / artifact get）
-//! - `plugin check`：插件作者发布前检查第三方插件（插件标准 0.1；0.1 标准见 git tag docs-before-reset 的 docs/plugin-standard.md）
-//! - `plugin validate`：照插件标准 0.2 静态检查一个插件文件夹（清单、Schema、命名空间，docs/plugin-standard.md）
+//! - `plugin validate`：照插件标准 0.2 检查一个插件（docs/plugin-standard.md）：静态查文件夹（清单、Schema、命名空间）；
+//!   `--run` 真起它的服务器看 Kotone 怎么待它（ADR 065 第 5 期，原来的 `plugin check`，旧名字照样能用）
+//! - `plugin install`：从文件夹或 zip 装一个插件（zip 校验 sha256）
 
 mod app;
 mod mcp;
@@ -171,7 +172,7 @@ enum Command {
         #[command(subcommand)]
         action: music::MusicCommand,
     },
-    /// 插件：check 发布前检查第三方插件（标准 0.1：连上、读清单、看工具和页面、试调观察项）；validate 照标准 0.2 静态检查插件文件夹
+    /// 插件：validate 照标准 0.2 检查插件（静态查文件夹；--run 真起服务器看 Kotone 怎么待它）；check 是 validate --run 的旧名字；install 从文件夹或 zip 装
     Plugin {
         #[command(subcommand)]
         action: plugin::PluginCommand,

@@ -109,12 +109,15 @@
     try { await setPluginEnabled(id, value); } catch (error) { toast(false, m.system_plugins_save_failed({ error: errText(error) })); }
   }
 
-  /** 第三方插件卡片上的一句状态（没有要说的 = null）。 */
+  /** 第三方插件卡片上的一句状态（没有要说的 = null）。ADR 065 第 5 期起第三方插件也在新宿主里，卡片照旧用这一句（要填 Key、
+   * 没信任、要升级、连上了……），不换成新宿主的六种状态；重新连接在它的设置里。 */
   function remoteStatus(plugin: PluginInfo, on: boolean): { text: string; warn: boolean } | null {
     const remote = remoteOf(plugin);
     if (!remote || !on) return null;
     if (remote.keys.some((k) => !k.filled)) return { text: m.system_mcp_needs_key(), warn: true };
     if (remote.status === "failed") return { text: m.system_mcp_status_failed(), warn: true };
+    // 0.1 清单的插件（ADR 065 第 5 期）：工具照常能用，事件和观察项不加载
+    if (remote.needsUpgrade) return { text: m.system_mcp_needs_upgrade(), warn: true };
     if (!remote.trusted) return { text: m.system_mcp_untrusted(), warn: true };
     // 有观察项连续失败停下了（ADR 047 D5）：卡片上也说
     if (remote.watchStopped) return { text: m.system_mcp_status_watch_stopped({ event: remote.watchStopped.label }), warn: true };
@@ -132,7 +135,7 @@
   {@const remote = isRemote(plugin)}
   {@const status = remoteStatus(plugin, on)}
   {@const subtitle = remote ? remoteTitle(plugin) : null}
-  {@const host = hostOf(manifest.id)}
+  {@const host = remote ? undefined : hostOf(manifest.id)}
   <div class="group relative flex min-h-36 flex-col rounded-2xl border border-hairline bg-card p-4 transition-[border-color,box-shadow,opacity]
       hover:border-primary/45 hover:shadow-sm {on ? '' : 'opacity-60 hover:opacity-90'}"
     data-testid={`plugins-card-${manifest.id}`} data-enabled={on} data-remote={remote}>

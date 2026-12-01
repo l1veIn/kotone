@@ -9,6 +9,7 @@
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
   import McpTrustFacts from "./McpTrustFacts.svelte";
+  import PluginSwitches from "./PluginSwitches.svelte";
   import RemotePluginEvents from "./RemotePluginEvents.svelte";
   import { reconnectServer, remoteOf, removeServer, setServerKey, trustServer, type ManifestNote } from "$lib/mcpServers";
   import type { PluginPageProps } from "$lib/pluginUi";
@@ -108,6 +109,14 @@
       <Button size="sm" class="h-7 text-xs" disabled={busy || !remote?.config} data-testid="remote-plugin-trust-button" onclick={() => void run(() => trustServer(id, true))}>{m.system_mcp_trust_button()}</Button>
     {/if}
   </section>
+
+  {#if plugin.manifest.sources.length}
+    <!-- 0.2 清单的数据开关（ADR 065 第 5 期审查）：和内置插件同一套，风险说明在“风险和许可”里 -->
+    <section class="space-y-1" data-testid="remote-plugin-sources">
+      <h2 class="m-0 text-sm font-semibold text-foreground">{m.system_mcp_settings_sources()}</h2>
+      <PluginSwitches {plugin} showPluginSwitch={false} />
+    </section>
+  {/if}
 
   {#if remote}
     <RemotePluginEvents {plugin} {remote} />

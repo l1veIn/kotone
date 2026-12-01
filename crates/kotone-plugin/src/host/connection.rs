@@ -54,6 +54,72 @@ pub(crate) struct Connection {
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
+/// 事件挂在哪个游戏、哪一局上（插件经桥发的才有；观察项发的由宿主定）。
+pub(crate) struct Placement {
+    pub game: Option<String>,
+    pub match_id: Option<String>,
+    pub game_time: Option<f64>,
+}
+
+/// 发一件插件的事（经桥的 `event.emit`，和宿主替插件跑的观察项共用）：只能是自己的、清单里登记过的；`needs` 的数据开关
+/// 要开着；数据合清单里的 Schema；进总线（来源是这个插件，每秒 20 件）。
+pub(crate) fn publish(
+    shared: &Shared,
+    managed: &Managed,
+    name: &str,
+    data: Value,
+    placement: Option<Placement>,
+) -> Result<Event, (ErrorKind, String)> {
+    let id = managed.manifest.id.as_str();
+    if !name
+        .strip_prefix(id)
+        .is_some_and(|rest| rest.starts_with('.'))
+    {
+        return Err((ErrorKind::NotYours, format!("事件只能是自己的（{id}）")));
+    }
+    let Some(declared) = managed.manifest.event(name) else {
+        return Err((
+            ErrorKind::NotDeclared,
+            format!("事件 {name} 没在清单 [[events]] 里登记"),
+        ));
+    };
+    if let Some(off) = declared
+        .needs
+        .iter()
+        .find(|s| !shared.services.source_enabled(id, s))
+    {
+        return Err((
+            ErrorKind::SourceOff,
+            format!("数据开关 {off} 关着，事件 {name} 不发"),
+        ));
+    }
+    if let Err(why) = crate::json_schema::validate(&declared.schema, &data) {
+        return Err((
+            ErrorKind::Schema,
+            format!("事件 {name} 的数据不合清单里的 Schema：{why}"),
+        ));
+    }
+    let mut event = Event::new(name.to_string(), Caller::plugin(id));
+    event.data = data;
+    if let Some(p) = placement {
+        event.game = p.game.filter(|g| !g.is_empty());
+        event.match_id = p.match_id.filter(|m| !m.is_empty());
+        event.game_time = p.game_time;
+    }
+    match shared.bus.publish(event) {
+        Ok(sent) => Ok(sent),
+        Err(PublishError::RateLimited { limit, .. }) => Err((
+            ErrorKind::RateLimited,
+            format!("每秒最多发 {limit} 件事，这件丢了"),
+        )),
+        Err(PublishError::Unregistered(kind)) => Err((
+            ErrorKind::NotDeclared,
+            format!("事件 {kind} 不在 Kotone 的事件目录里（插件刚装上，目录还没更新？）"),
+        )),
+        Err(PublishError::Schema(why)) => Err((ErrorKind::Schema, why)),
+    }
+}
+
 fn bridge_error(kind: ErrorKind, message: impl Into<String>) -> ErrorData {
     ErrorData::new(ErrorCode(kind.code()), message.into(), Some(kind.data()))
 }
@@ -109,55 +175,22 @@ impl BridgeHandler {
 
     fn emit(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
         let p: EmitParams = params(request)?;
-        if !p
-            .event
-            .strip_prefix(self.id())
-            .is_some_and(|rest| rest.starts_with('.'))
-        {
-            return Err(self.not_yours("事件"));
-        }
-        let Some(declared) = self.managed.manifest.event(&p.event) else {
-            return Err(bridge_error(
-                ErrorKind::NotDeclared,
-                format!("事件 {} 没在清单 [[events]] 里登记", p.event),
-            ));
-        };
-        if let Some(off) = declared
-            .needs
-            .iter()
-            .find(|s| !self.shared.services.source_enabled(self.id(), s))
-        {
-            return Err(bridge_error(
-                ErrorKind::SourceOff,
-                format!("数据开关 {off} 关着，事件 {} 不发", p.event),
-            ));
-        }
-        if let Err(why) = crate::json_schema::validate(&declared.schema, &p.data) {
-            return Err(bridge_error(
-                ErrorKind::Schema,
-                format!("事件 {} 的数据不合清单里的 Schema：{why}", p.event),
-            ));
-        }
-        let mut event = Event::new(p.event.clone(), Caller::plugin(self.id()));
-        event.data = p.data;
-        event.game = p.game.filter(|g| !g.is_empty());
-        event.match_id = p.match_id.filter(|m| !m.is_empty());
-        event.game_time = p.game_time;
-        match self.shared.bus.publish(event) {
-            Ok(sent) => reply(EmitResult {
-                id: sent.id,
-                seq: sent.seq,
+        let sent = publish(
+            &self.shared,
+            &self.managed,
+            &p.event,
+            p.data,
+            Some(Placement {
+                game: p.game,
+                match_id: p.match_id,
+                game_time: p.game_time,
             }),
-            Err(PublishError::RateLimited { limit, .. }) => Err(bridge_error(
-                ErrorKind::RateLimited,
-                format!("每秒最多发 {limit} 件事，这件丢了"),
-            )),
-            Err(PublishError::Unregistered(kind)) => Err(bridge_error(
-                ErrorKind::NotDeclared,
-                format!("事件 {kind} 不在 Kotone 的事件目录里（插件刚装上，目录还没更新？）"),
-            )),
-            Err(PublishError::Schema(why)) => Err(bridge_error(ErrorKind::Schema, why)),
-        }
+        )
+        .map_err(|(kind, why)| bridge_error(kind, why))?;
+        reply(EmitResult {
+            id: sent.id,
+            seq: sent.seq,
+        })
     }
 
     /// `state.put` / `state.patch`：只写自己的命名空间、按 `[state]` 的 Schema 查、不超过大小上限。
@@ -272,6 +305,10 @@ impl BridgeHandler {
             .services
             .secret_set(&key, p.value.as_deref())
             .map_err(|_| bridge_error(ErrorKind::Unavailable, format!("存不了凭据 {}", p.name)))?;
+        // 记下存过哪些名字（只记名字）：删插件时一起删掉（[`super::PluginHost::forget_secrets`]）
+        if p.value.is_some() {
+            super::remember_secret_name(&self.managed.dir, &p.name);
+        }
         empty()
     }
 
@@ -493,6 +530,13 @@ impl BridgeHandler {
         if !self.current() {
             return Err(Self::stale());
         }
+        // 没接桥的第三方（0.1 清单的、没有清单的普通 MCP）只给工具（原则 5）
+        if self.managed.tools_only {
+            return Err(bridge_error(
+                ErrorKind::MethodNotFound,
+                "这个插件没有接插件桥（没有 0.2 的清单），只给工具：要用桥，照插件标准 0.2 写清单",
+            ));
+        }
         match request.method.as_str() {
             method::EVENT_EMIT => self.emit(&request),
             method::STATE_PUT => {
@@ -594,6 +638,32 @@ fn ask_from_elicitation(request: &Value) -> Result<(AskPlayer, bridge::Question)
 impl ClientHandler for BridgeHandler {
     fn get_info(&self) -> ClientConfig {
         self.info.clone()
+    }
+
+    /// 服务器说工具变了（`notifications/tools/list_changed`）：第三方插件重新列一遍（[`super::Listing`]）。
+    async fn on_tool_list_changed(&self, context: rmcp::service::NotificationContext<RoleClient>) {
+        if self.managed.launch.builtin() || !self.current() {
+            return;
+        }
+        let peer = context.peer.clone();
+        let managed = self.managed.clone();
+        tokio::spawn(async move {
+            let Ok(Ok(tools)) = tokio::time::timeout(LIST_TIMEOUT, peer.list_all_tools()).await
+            else {
+                return;
+            };
+            let mut listing = managed
+                .listing
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+                .unwrap_or_default();
+            listing.tools = tools
+                .iter()
+                .filter_map(|t| serde_json::to_value(t).ok())
+                .collect();
+            managed.set_listing(listing);
+        });
     }
 
     async fn on_custom_request(
@@ -839,6 +909,7 @@ impl Connection {
                 .and_then(Value::as_str)
                 .map(str::to_string),
             text: text.to_string(),
+            meta: first.get("_meta").cloned(),
         })
     }
 
@@ -887,13 +958,19 @@ fn host_info(shared: &Shared, managed: &Managed) -> (HostInfo, Dirs) {
     )
 }
 
-fn client_config(info: &HostInfo) -> ClientConfig {
-    // 只声明问玩家（表单）；sampling、roots 不声明（ADR 065）
-    let capabilities: ClientCapabilities = serde_json::from_value(json!({
-        "elicitation": {"form": {}},
-        "experimental": {bridge::CAPABILITY: info},
-    }))
-    .expect("能力是合法的 JSON");
+fn client_config(info: &HostInfo, tools_only: bool) -> ClientConfig {
+    // 只声明问玩家（表单）；sampling、roots 不声明（ADR 065）。没接桥的第三方连桥也不声明（插件看不到 `experimental.kotone`，
+    // 就当普通 MCP 客户端）
+    let capabilities = if tools_only {
+        json!({})
+    } else {
+        json!({
+            "elicitation": {"form": {}},
+            "experimental": {bridge::CAPABILITY: info},
+        })
+    };
+    let capabilities: ClientCapabilities =
+        serde_json::from_value(capabilities).expect("能力是合法的 JSON");
     ClientConfig::new(
         capabilities,
         Implementation::new("kotone", info.kotone.clone()),
@@ -913,7 +990,7 @@ pub(crate) async fn connect(
     let handler = BridgeHandler {
         shared: shared.clone(),
         managed: managed.clone(),
-        info: client_config(&info),
+        info: client_config(&info, managed.tools_only),
         generation,
         live: live.clone(),
         ct: ct.clone(),
@@ -921,7 +998,22 @@ pub(crate) async fn connect(
     let limits = &shared.config.limits;
     let mut process = None;
     let mut task = None;
-    let started = match &managed.launch {
+    let resolved;
+    let launch = match &managed.launch {
+        Launch::Resolve { resolve, .. } => {
+            let super::Resolved { launch, secrets } = resolve()?;
+            // 先记下这次的 Key：之后的报错、stderr、原因都先换成 ***
+            managed.log.set_secrets(secrets);
+            resolved = launch;
+            if matches!(resolved, Launch::Resolve { .. } | Launch::InProcess(_)) {
+                return Err("第三方插件只能是独立进程或网址".into());
+            }
+            &resolved
+        }
+        other => other,
+    };
+    let started = match launch {
+        Launch::Resolve { .. } => unreachable!("上面换掉了"),
         Launch::InProcess(factory) => {
             let server = factory();
             let (client_io, server_io) = tokio::io::duplex(64 * 1024);
@@ -993,6 +1085,23 @@ pub(crate) async fn connect(
         }
     };
     let peer = running.peer().clone();
+    // 第三方插件：列出它有什么（只给工具的，列不出工具就算没起来）
+    if !managed.launch.builtin() {
+        let server = running
+            .peer_info()
+            .and_then(|info| serde_json::to_value(&info.server_info).ok());
+        match list(&peer, server, managed.tools_only).await {
+            Ok(listing) => managed.set_listing(listing),
+            Err(why) => {
+                live.store(false, Ordering::SeqCst);
+                ct.cancel();
+                if let Some(mut process) = process {
+                    process.kill().await;
+                }
+                return Err(why);
+            }
+        }
+    }
     // 默认只收 warning 以上的日志
     let declares_logging = running
         .peer_info()
@@ -1033,6 +1142,83 @@ pub(crate) async fn connect(
         shared.ended(&managed, generation, why);
     });
     Ok(conn)
+}
+
+/// 列工具、资源最多等多久。
+const LIST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 第三方插件连上以后列一遍（[`super::Listing`]）：工具（只给工具的列不出来算没起来）、资源（没有资源的回“方法不存在”，
+/// 当空的）、`kotone://manifest`（读不到、超时都当没给，不算出错）。
+async fn list(
+    peer: &Peer<RoleClient>,
+    server: Option<Value>,
+    tools_only: bool,
+) -> Result<super::Listing, String> {
+    let tools = match tokio::time::timeout(LIST_TIMEOUT, peer.list_all_tools()).await {
+        Ok(Ok(tools)) => tools
+            .iter()
+            .filter_map(|t| serde_json::to_value(t).ok())
+            .collect(),
+        Ok(Err(e)) if tools_only => return Err(format!("连上了，但列不出工具：{e}")),
+        Err(_) if tools_only => return Err("连上了，但列工具超时了".into()),
+        _ => Vec::new(),
+    };
+    let resources = match tokio::time::timeout(LIST_TIMEOUT, peer.list_all_resources()).await {
+        Ok(Ok(resources)) => resources
+            .iter()
+            .filter_map(|r| serde_json::to_value(r).ok())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let (manifest, manifest_error) = read_manifest(peer).await;
+    Ok(super::Listing {
+        tools,
+        resources,
+        server,
+        manifest,
+        manifest_error,
+    })
+}
+
+/// 读服务器给的清单（`resources/read kotone://manifest`）：`(原文, 用不了的原因)`。资源不存在、方法不存在、别的错、超时 =
+/// 没给（两个都是 None）。
+pub(crate) async fn read_manifest(peer: &Peer<RoleClient>) -> (Option<String>, Option<String>) {
+    let params: rmcp::model::ReadResourceRequestParams =
+        match serde_json::from_value(json!({ "uri": crate::MANIFEST_URI })) {
+            Ok(p) => p,
+            Err(_) => return (None, None),
+        };
+    let read = tokio::time::timeout(super::MANIFEST_READ_TIMEOUT, peer.read_resource(params)).await;
+    let Ok(Ok(result)) = read else {
+        return (None, None);
+    };
+    let raw = serde_json::to_value(result).unwrap_or_default();
+    let contents = raw
+        .get("contents")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let text = contents
+        .iter()
+        .find(|c| c.get("uri").and_then(Value::as_str) == Some(crate::MANIFEST_URI))
+        .and_then(|c| c.get("text"))
+        .or_else(|| contents.iter().find_map(|c| c.get("text")))
+        .and_then(Value::as_str);
+    match text {
+        Some(text) if text.len() > super::MANIFEST_MAX_BYTES => (
+            None,
+            Some(format!(
+                "服务器给的清单太大了（{} KiB，最多 64 KiB），当没给",
+                text.len().div_ceil(1024)
+            )),
+        ),
+        Some(text) => (Some(text.to_string()), None),
+        None if contents.is_empty() => (None, None),
+        None => (
+            None,
+            Some("服务器给的清单不是文字（要是 application/json 的文字内容），当没给".into()),
+        ),
+    }
 }
 
 #[cfg(test)]

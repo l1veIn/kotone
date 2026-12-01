@@ -1055,7 +1055,7 @@ fn confirm_tools(
     Ok(confirmed)
 }
 
-/// 第三方插件的配置变了、删掉了（`remote_plugins::forget_rules`）：自动化上对它的工具的确认也作废（ADR 046 D3，
+/// 第三方插件的配置变了、删掉了（`plugins::host::third_party::forget_rules`）：自动化上对它的工具的确认也作废（ADR 046 D3，
 /// 和热键一样）。`prefix` 带点（`demo.`）。
 pub fn forget_confirmations(app: &AppHandle, prefix: &str) {
     let Some(manager) = app.try_state::<AutomationManager>() else {
