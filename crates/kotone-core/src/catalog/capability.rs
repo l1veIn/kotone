@@ -417,6 +417,10 @@ pub struct Capability {
     /// 不是因为 ADR 046 D2 那几条规矩（[`program_refusal`]），是能力表这么定的。她的清单照它（`kotone_agent` 的
     /// `ToolEntry::bindable`）。
     pub not_for_programs: bool,
+    /// 只给自动化（程序里的 `tool()`、热键）：不给伙伴、不给外部 Agent（ADR 069 第 3 期审查：`companion.activity` 只是给程序数
+    /// 条数的）。出口照 [`Capability::programs_only`]。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub programs_only: bool,
 }
 
 impl Capability {
@@ -448,6 +452,7 @@ impl Capability {
             meta: None,
             lua: Vec::new(),
             not_for_programs: false,
+            programs_only: false,
         }
     }
 
@@ -516,6 +521,15 @@ impl Capability {
         self
     }
 
+    /// 只给自动化（见 [`Capability::programs_only`]）：伙伴、外部 Agent、插件的出口关掉；自动化那一项照 ADR 046 D2 算
+    /// （[`program_may_call`]），不要求给伙伴。
+    pub fn programs_only(mut self) -> Self {
+        self.programs_only = true;
+        self.exits = Exits::NONE;
+        self.refresh_automation();
+        self
+    }
+
     /// 插件桥以后给插件进程（ADR 065；第 1 期只登记）。
     pub fn for_plugins(mut self) -> Self {
         self.exits.plugin = true;
@@ -533,7 +547,7 @@ impl Capability {
     fn refresh_automation(&mut self) {
         let bindable = matches!(self.route, Route::ToolService | Route::Host | Route::Body);
         self.exits.automation = !self.not_for_programs
-            && self.exits.companion
+            && (self.exits.companion || self.programs_only)
             && bindable
             && program_may_call(&self.name, &self.side_effects, self.untrusted);
     }

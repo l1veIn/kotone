@@ -331,7 +331,6 @@ pub const FIELDS: &[Field] = &[
     f("ui.autoStart", "打开 Kotone 时自动启动本地语音识别", "设置 → 模型 → 语音识别", "只对本地语音识别有意义：true 时每次打开 Kotone 就把本地模型加载进内存，呼叫键和唤醒词马上能用；false 时要先手动启动（启动热键、标题栏、设置 → 模型 → 语音识别或托盘）。在线识别打开 Kotone 就能用，不看这一项；换成在线识别时值保留。这不是开机自启：开机自启是系统启动项，用 autostart.status / autostart.set。", NONE, NEXT),
     f("ui.updatePromptDisabled", "不再提醒升级", "关于", "true：启动时不再自动检查升级，也就不弹升级提示（关于页照样能手动检查）；false（默认）= 照常。玩家在升级提示里点“不再提醒”就是设成 true。", NONE, NOW),
     f("agent.identity.name", "琴音的名字", "琴音 → 角色", "空 = 默认“琴音”（或工作区 IDENTITY.md 里的名字）。改了以后她会用新名字介绍自己，界面上也跟着变；唤醒词要在语音唤醒里另外设。", NONE, NOW),
-    f("agent.matchRecap", "对局复盘", "琴音 → 权限", "true（默认）：游戏退出时，琴音把这一局的对话、提醒、自动化整理成复盘，写进这个游戏的记忆，并在聊天里留一条；只整理玩了 3 分钟以上、而且这一局里叫过她或跑过自动化的。每次一次 AI 调用。", NONE, NOW),
     f("agent.safetyCheck", "DeepSeek 内容审核", "琴音 → 权限", "true（默认）：用 DeepSeek 时请求带 safety_check，审核没通过的回答会撤回并说明；审核不另收费。只对 DeepSeek 生效。", NONE, NOW),
     f("agent.gameEffort", "通话里的思考强度", "琴音 → 权限", "只对 DeepSeek 生效。通话里空 = 不思考（ADR 029：开着思考实测一句回答要多等十几秒）；玩家明确选了 low / high / max 才思考。", GAME_EFFORTS, NOW),
     f("agent.chatEffort", "聊天窗口里的思考强度", "琴音 → 权限", "只对 DeepSeek 生效。空 = 服务商默认（high）。", EFFORTS, NOW),
@@ -1175,13 +1174,31 @@ mod tests {
 
     /// `settings.describe` 给出去的说明和迁进配置目录以前一样（`describe_before_073.json` 是迁之前 `settings_guide.rs` 的
     /// `describe(None)`、`INTERNAL`、`PLAYER_ONLY` 原样导出来的）：每一项的路径、名字、位置、可选值、生效方式一字不差，
-    /// 说明一字不差——只有以前说明是空的那 10 项补了说明（ADR 073 验收要求说明非空），补的不能是空的。
+    /// 说明一字不差——只有以前说明是空的那 10 项补了说明（ADR 073 验收要求说明非空），补的不能是空的。之后删掉的设置
+    /// （[`REMOVED_AFTER_073`]）从快照里拿掉再比，快照不重新生成。
+    /// 迁进配置目录以后删掉的设置：对局复盘的开关（ADR 069 第 3 期：复盘成了游戏库自带的自动化，开关就是那条自动化的开关）。
+    const REMOVED_AFTER_073: &[&str] = &["agent.matchRecap"];
+
     #[test]
     fn describe_is_the_same_as_before_the_registry() {
         let before: Value = serde_json::from_str(include_str!("describe_before_073.json")).unwrap();
         let fields = serde_json::to_value(describe(None)).unwrap();
-        let old = before["fields"].as_array().unwrap();
+        let old: Vec<Value> = before["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| !REMOVED_AFTER_073.contains(&f["path"].as_str().unwrap()))
+            .cloned()
+            .collect();
+        assert_eq!(
+            before["fields"].as_array().unwrap().len() - old.len(),
+            REMOVED_AFTER_073.len(),
+            "删掉的设置都在快照里"
+        );
         let new = fields.as_array().unwrap();
+        assert!(new
+            .iter()
+            .all(|f| !REMOVED_AFTER_073.contains(&f["path"].as_str().unwrap())));
         assert_eq!(old.len(), new.len());
         let mut filled = Vec::new();
         for (old, new) in old.iter().zip(new) {

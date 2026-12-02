@@ -57,7 +57,11 @@ pub enum Change {
     Stopped {
         game: String,
         name: String,
+        /// 这次开了多久（秒）：从 `started_at` 算到看到它关了。
         played_seconds: i64,
+        /// 这次是什么时候开的（Unix 毫秒）：游戏进程真正开始的时间（[`crate::system::System::started_ms`]，游戏库中途重启过也不变），
+        /// 读不到时是游戏库第一次看到它的时刻。
+        started_at: i64,
     },
     Focused {
         game: String,
@@ -95,7 +99,10 @@ impl Change {
                 game,
                 name,
                 played_seconds,
-            } => json!({"game": game, "name": name, "playedSeconds": played_seconds}),
+                started_at,
+            } => {
+                json!({"game": game, "name": name, "playedSeconds": played_seconds, "startedAt": started_at})
+            }
             Self::Focused { game } | Self::Unfocused { game } => json!({"game": game}),
         }
     }
@@ -165,12 +172,27 @@ impl Tracker {
             .unwrap_or_default()
     }
 
-    /// 看一轮：进程表、前台进程名、现在（Unix 毫秒）。
+    /// 看一轮：进程表、前台进程名、现在（Unix 毫秒）。刚开的游戏从这一刻算起（[`Tracker::step_with`] 能问进程真正开始的时间）。
     pub fn step(
         &mut self,
         processes: &[String],
         foreground: Option<&str>,
         now: i64,
+    ) -> Vec<Change> {
+        self.step_with(processes, foreground, now, &|_| None)
+    }
+
+    /// [`Tracker::step`]，刚开的游戏问一下它的进程真正是什么时候开始的（`started`：Unix 毫秒，读不到是 None）。
+    ///
+    /// 为什么要问（第 1a 期记下的坑）：游戏库重启（玩家关了又开、崩了被宿主拉起来）时，仍在跑的游戏会被当成“刚开”再报一次
+    /// `started`；只按“第一次看到”算，关的时候 `playedSeconds` 就从重启那一刻算，一局 30 分钟的会被当成几分钟（对局复盘就不整理）。
+    /// 问到了就用进程的开始时间（不会比现在晚），问不到才用现在。
+    pub fn step_with(
+        &mut self,
+        processes: &[String],
+        foreground: Option<&str>,
+        now: i64,
+        started: &dyn Fn(&KnownGame) -> Option<i64>,
     ) -> Vec<Change> {
         let foreground_game = foreground
             .and_then(|p| self.known.iter().find(|g| g.matches(p)))
@@ -195,6 +217,7 @@ impl Tracker {
                     game: game.clone(),
                     name: self.name_of(game),
                     played_seconds: ((now - since) / 1000).max(0),
+                    started_at: *since,
                 });
             }
         }
@@ -209,7 +232,12 @@ impl Tracker {
                     game: game.clone(),
                     name,
                 });
-                self.running.push((game, now));
+                let since = self
+                    .get(&game)
+                    .and_then(started)
+                    .filter(|t| *t > 0 && *t <= now)
+                    .unwrap_or(now);
+                self.running.push((game, since));
             }
         }
         if foreground_game.is_some() && self.foreground != foreground_game {
@@ -454,7 +482,8 @@ mod tests {
             [Change::Stopped {
                 game: "lol".into(),
                 name: "League of Legends".into(),
-                played_seconds: 60
+                played_seconds: 60,
+                started_at: 1_000
             }]
         );
         assert_eq!(
@@ -471,7 +500,8 @@ mod tests {
                 Change::Stopped {
                     game: "cs2".into(),
                     name: "Counter-Strike 2".into(),
-                    played_seconds: 59
+                    played_seconds: 59,
+                    started_at: 3_000
                 },
             ]
         );
@@ -489,6 +519,41 @@ mod tests {
             .collect();
         assert_eq!(events, ["started", "focused", "unfocused", "stopped"]);
         assert!(report["recent"].get("cs2").is_none());
+    }
+
+    /// 第 1a 期记下的坑（ADR 069 第 3 期要用）：游戏库重启时游戏已经开了很久——问得到进程真正开始的时间就从那时算，关的时候
+    /// `playedSeconds` / `startedAt` 是真的这一局（不是从重启算）；问不到才从第一次看到算；问到的比现在晚的不信。
+    #[test]
+    fn a_restarted_library_counts_from_when_the_game_process_started() {
+        let started = |game: &KnownGame| (game.id == "lol").then_some(10_000);
+        // 游戏库在第 30 分钟才（重新）起来
+        let mut t = Tracker::new(known_games());
+        let now = 10_000 + 30 * 60_000;
+        let c = t.step_with(&procs(&["League of Legends.exe"]), None, now, &started);
+        assert!(matches!(&c[..], [Change::Started { game, .. }] if game == "lol"));
+        assert_eq!(t.state()["startedAt"], json!({"lol": 10_000}));
+        let c = t.step_with(&procs(&[]), None, now + 60_000, &started);
+        assert_eq!(
+            c,
+            [Change::Stopped {
+                game: "lol".into(),
+                name: "League of Legends".into(),
+                played_seconds: 31 * 60,
+                started_at: 10_000
+            }]
+        );
+        assert_eq!(
+            c[0].data(),
+            json!({"game": "lol", "name": "League of Legends", "playedSeconds": 31 * 60, "startedAt": 10_000})
+        );
+        // 问不到：从第一次看到算
+        let c = t.step_with(&procs(&["cs2.exe"]), None, 5_000_000, &started);
+        assert_eq!(c.len(), 1);
+        assert_eq!(t.state()["startedAt"], json!({"cs2": 5_000_000}));
+        // 问到的比现在晚（时钟不对）：不信
+        let mut t = Tracker::new(known_games());
+        t.step_with(&procs(&["League of Legends.exe"]), None, 5_000, &started);
+        assert_eq!(t.state()["startedAt"], json!({"lol": 5_000}));
     }
 
     /// 玩家加了、改了、去掉了游戏：状态表的 `known` 整个换掉（patch 里只有它）。

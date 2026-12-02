@@ -1,5 +1,5 @@
 //! 交给桌面宿主执行的能力里，游戏库插件（ADR 069 搬走以前登记在这里）的那些（ADR 058 第 3 期：定义是纯数据，按 `owner` 分文件登记在地基的目录里；
-//! 实现在桌面端对应的块，`foundation/catalog.rs` 的 `invoke_from` 照 `owner` 交过去）：游戏配置（`profiles.*`）、在玩什么、列出 / 切过去 / 打开 / 关闭 / 装了哪些游戏（`game.*`）、复盘（`game.recap`）。
+//! 实现在桌面端对应的块，`foundation/catalog.rs` 的 `invoke_from` 照 `owner` 交过去）：游戏配置（`profiles.*`）、在玩什么、列出 / 切过去 / 打开 / 关闭 / 装了哪些游戏（`game.*`）。复盘（`game.recap`）ADR 069 第 3 期删了：成了游戏库自带的自动化，她用自己的 `memory.match_log` 读一局的记录。
 
 use serde_json::json;
 
@@ -9,7 +9,6 @@ use crate::catalog::capability::{Block, GAME_LIBRARY};
 pub const TOOL_PROFILES_LIST: &str = "profiles.list";
 pub const TOOL_PROFILES_SAVE: &str = "profiles.save";
 pub const TOOL_PROFILES_DELETE: &str = "profiles.delete";
-pub const TOOL_GAME_RECAP: &str = "game.recap";
 pub const TOOL_GAME_LIST: &str = "game.list";
 pub const TOOL_GAME_FOCUS: &str = "game.focus";
 pub const TOOL_GAME_LAUNCH: &str = "game.launch";
@@ -50,19 +49,6 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
                 input: object(&["id"], json!({"id": id("profile id")})),
                 output: open("删除结果"),
                 order: 22,
-                ..Def::default()
-            },
-            Def {
-                name: TOOL_GAME_RECAP,
-                description: "Recap a match now: the companion's conversation, tool calls, reminders and automation runs of the last sinceMinutes (default 60) for a game profile (default the active one) become a short recap posted in the chat and a merged update of that game's memory (<= 4000 characters). Kotone also does this by itself when a game process that ran 3+ minutes exits (agent.matchRecap). One AI call; skipped when nothing happened.",
-                side_effects: &["writes-files"],
-                egress: "connection-dependent",
-                input: json!({"type": ["object", "null"], "additionalProperties": false, "properties": {
-                    "game": {"type": "string", "maxLength": 64, "description": "game profile id (profiles.list); default the active one"},
-                    "sinceMinutes": {"type": "integer", "minimum": 1, "maximum": 1440}
-                }}),
-                output: open("复盘结果"),
-                order: 43,
                 ..Def::default()
             },
             Def {

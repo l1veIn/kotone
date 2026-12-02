@@ -233,7 +233,7 @@ def main():
                        "assistant": {"hotkey": "", "callHotkeyDefaulted": True, "speechVolume": 0,
                                      "wake": {"enabled": False}},
                        "output": {"bubble": {"enabled": False}},
-                       "agent": {"autoCards": {"popup": False}, "matchRecap": False}}, f)
+                       "agent": {"autoCards": {"popup": False}}}, f)
         # 占住默认端口：插件要换下一个
         holder = socket.socket()
         try:

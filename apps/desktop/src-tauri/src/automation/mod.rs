@@ -1852,6 +1852,8 @@ mod builtin_tests;
 #[cfg(test)]
 mod computer_record;
 #[cfg(test)]
+mod match_recap_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
 

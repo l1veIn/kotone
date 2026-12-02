@@ -654,7 +654,6 @@ fn only_the_allowlist_can_be_set_directly() {
             "kotone.download.gh_proxy",
             json!("https://example.invalid/"),
         ),
-        ("kotone.agent.match_recap", json!(false)),
         ("kotone.ui.update_prompt_disabled", json!(true)),
         ("kotone.diagnostics.recording", json!(true)),
         ("kotone.vad.threshold", json!(0.6)),

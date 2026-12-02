@@ -1,13 +1,15 @@
 """ADR 036 phase 1 real-machine check without opening the game: the game hub, LoL adapter, event-triggered automations
 (a program that calls ask() with the real DeepSeek model, and an old-style speak automation with event data as args,
-which ADR 045 saves as a program) and the match recap.
+which ADR 045 saves as a program). The match recap is not triggered here any more: since ADR 069 phase 3 it is the game
+library's bundled automation on `game-library.stopped` (a game process exits) and the fake client has no game process;
+recap_real.py checks it.
 
 The fake client from lol_tools_real.py (same recording, HTTPS, random token) plays a timeline instead of a frozen game:
   0 s  Lobby → 8 s ChampSelect → 16 s InProgress (in-game API answers 404: loading) → 22 s in-game data (game clock
   runs) → 40 s the enemy takes a fire dragon → 60 s EndOfGame (in-game API gone) → 70 s Lobby.
 Setup as lol_tools_real.py (debug build with the web UI embedded, `--background`, isolated
 KOTONE_HOME=target/game-events-real/home, real DeepSeek key in memory only, input tools and real-window tools denied,
-speech volume 0, KOTONE_RECAP_MIN_SECONDS=20). No OS input at all, so it may run while the player is in a match.
+speech volume 0). No OS input at all, so it may run while the player is in a match.
 Before the timeline starts: the built-in template “英雄联盟进加载界面播报突破口” (ADR 045: a program `ask("…")`) is
 switched on (the player's flow) and an automation “对面拿了{dragon_name}” is saved in the old speak form with
 on {lol.dragon_kill, team enemy} — ADR 045 D1 keeps accepting that form and saves it as the program
@@ -21,7 +23,7 @@ G2. loading → the template's ask() ran: a system message in the conversation, 
 G3. the dragon → the converted program ran with dragon_name = 火龙 (event data as args): a finished program run of
     that automation, not bound to a window (target null), with the triggering event {type lol.dragon_kill};
 G4. game.state lists the recent events (phase changes, lol.dragon_kill);
-G5. EndOfGame → game.match_ended → the recap ran for lol (she was asked something during the match).
+G5. EndOfGame → game.match_ended; no match recap runs from it (the recap waits for the game process to exit, ADR 069).
 G6. (ADR 043 D7) champion select → the champ-select card (push `champ-select`, page ui://kotone/lol/champ-select) is in
     the chat; at 12 s the synthetic session rerolls (my champion swaps with the first bench seat) and the same card is
     updated in place (same key, still one card, `updatedAtMs`, my row shows the new champion); when the game starts the
@@ -176,8 +178,7 @@ def main():
     os.environ.setdefault("KOTONE_AGENT_CONNECTION", __import__("secrets").token_hex(32))  # ADR 059: one CLI connection, trusted in debug isolated instances
     bt.ENV = dict(os.environ, KOTONE_HOME=bt.HOME, WEBVIEW2_USER_DATA_FOLDER=os.path.join(bt.WORK, "webview"),
                   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={bt.PORT}",
-                  KOTONE_LOL_LCU=f"{port}:{lt.TOKEN}", KOTONE_LOL_LIVE=f"https://127.0.0.1:{port}",
-                  KOTONE_RECAP_MIN_SECONDS="20")
+                  KOTONE_LOL_LCU=f"{port}:{lt.TOKEN}", KOTONE_LOL_LIVE=f"https://127.0.0.1:{port}")
     bt.ENV.pop("KOTONE_TOOL_SERVICE_DIR", None)
     with open(os.path.join(bt.HOME, "config.json"), "w", encoding="utf-8") as f:
         json.dump({"ui": {"firstRunCompleted": True}, "adminPromptDismissed": True, "toolService": {"enabled": True},
@@ -304,13 +305,13 @@ def main():
               any(GUARDIAN_ANGEL == (e.get("data") or {}).get("itemId") for e in items), json.dumps(items, ensure_ascii=False)[:300])
         print(f"   alerts: {ult and ult.get('said')} / {item and item.get('said')}; {len(levels)} level events, {len(items)} item events")
 
-        ended = bt.wait_until(lambda: "game.match_ended" in log_text() or "recap: lol" in log_text(), 40, 1)
+        ended = bt.wait_until(lambda: "game.match_ended" in log_text(), 40, 1)
         check("G5: EndOfGame → game.match_ended", ended, "")
-        recap = bt.wait_until(lambda: "recap: lol ended" in log_text(), 20, 1)
-        check("G5: the recap ran for lol", recap, "")
-        outcome = bt.wait_until(lambda: next((line for line in log_text().splitlines()
-                                              if "recap: lol" in line and "ended" not in line), None), 90, 2)
-        print(f"   recap: {outcome}")
+        # 对局复盘是游戏库自带的自动化，等游戏进程关掉（game-library.stopped），不跟 game.match_ended（ADR 069 第 3 期）
+        time.sleep(5)
+        recaps = [r for r in bt.call("automation.runs")["runs"]
+                  if (r.get("action") or {}).get("automationId") == "game-library.match-recap"]
+        check("G5: no match recap from game.match_ended", not recaps, json.dumps(recaps, ensure_ascii=False)[:300])
         lines = [line for line in log_text().splitlines() if "game: lol" in line or "automation" in line and "触发" in line]
         print("   hub log:\n     " + "\n     ".join(lines[:20]))
     finally:

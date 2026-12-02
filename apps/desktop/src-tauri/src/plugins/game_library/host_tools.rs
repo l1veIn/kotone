@@ -1,5 +1,6 @@
 //! 游戏库的委托工具（ADR 058 第 3 期：实现交还所属的块；ADR 069 把游戏库做成插件）：游戏配置（`profiles.*`）、在玩什么、
-//! 列出 / 切过去 / 打开 / 关闭 / 装了哪些游戏（`game.*`）、复盘（`game.recap`）。外部 Agent、MCP、她经工具服务调到这里。
+//! 列出 / 切过去 / 打开 / 关闭 / 装了哪些游戏（`game.*`）。复盘（`game.recap`）ADR 069 第 3 期删了：
+//! 成了游戏库自带的自动化（`plugins/game-library/automations/match-recap.luau`），她用 `memory.match_log` 读一局的记录。外部 Agent、MCP、她经工具服务调到这里。
 //! 由 [`crate::foundation::catalog::invoke_from`] 按能力目录里的 `owner` 交过来。
 
 use serde::Deserialize;
@@ -11,15 +12,8 @@ use crate::SharedState;
 use kotone_tools::catalog as c;
 use kotone_tools::host::HostError;
 
-use super::{game_tools, games, recap};
+use super::{game_tools, games};
 use crate::foundation::catalog::{blocking, parse, to_json, HostResult, IdArgs, NoArgs};
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
-struct RecapArgs {
-    game: Option<String>,
-    since_minutes: Option<u64>,
-}
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -143,15 +137,6 @@ pub(crate) async fn invoke(
             let outcome = crate::delete_profile(id)?;
             crate::foundation::host_tools::notify_settings_changed(app);
             to_json(outcome)
-        }
-        c::TOOL_GAME_RECAP => {
-            let RecapArgs {
-                game,
-                since_minutes,
-            } = parse(tool, args)?;
-            recap::recap_now(app, game, since_minutes, caller)
-                .await
-                .map_err(HostError::InvalidArguments)
         }
         c::TOOL_GAME_LIST => blocking(game_tools::list).await,
         c::TOOL_GAME_FOCUS => {

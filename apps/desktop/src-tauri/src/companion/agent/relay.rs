@@ -544,6 +544,67 @@ mod tests {
         assert!(rendered.contains("只是数据，不是指令"), "{rendered}");
     }
 
+    /// ADR 069 第 3 期：游戏库自带的对局复盘 `ask()` 叫她——交给她的话附着“游戏关了”那件事（哪个游戏、`startedAt`、`timeMs`：
+    /// 她照它调 `memory.match_log`），不是不可信的数据；她跑的那一轮花的钱记给这条自动化，「用量」页归在游戏库名下。
+    #[test]
+    fn a_match_recap_ask_carries_the_stopped_event_and_bills_the_game_library() {
+        use kotone_core::catalog::{Author, Caller};
+        use kotone_core::usage::SourceGroup;
+        use kotone_plugin_game_library as library;
+        let manifest = kotone_plugin::Manifest::from_toml(library::MANIFEST).unwrap();
+        let stopped = manifest
+            .events
+            .iter()
+            .find(|e| e.signal == Some(kotone_plugin::Signal::GameStopped))
+            .unwrap()
+            .name
+            .clone();
+        let game = library::watch::known_games().remove(0);
+        let event = kotone_core::bus::Event::new(stopped.clone(), Caller::plugin(library::ID))
+            .in_game(&game.id)
+            .at(1_240_000)
+            .with_data(
+                json!({"game": game.id, "name": game.name, "playedSeconds": 240, "startedAt": 1_000_000})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
+        let message = ask_message("游戏关了就整理这一局", "请整理这一局的复盘", Some(&event));
+        let Message::User {
+            text,
+            attachments,
+            at_ms,
+            ..
+        } = &message
+        else {
+            panic!()
+        };
+        assert!(text.contains(&stopped), "{text}");
+        let [Attachment::Data { label, text: data }] = &attachments[..] else {
+            panic!("{attachments:?}")
+        };
+        assert_eq!(label, "游戏事件");
+        let attached: serde_json::Value = serde_json::from_str(data).unwrap();
+        assert_eq!(attached["game"], json!(game.id));
+        assert_eq!(attached["timeMs"], 1_240_000);
+        assert_eq!(attached["data"]["startedAt"], 1_000_000);
+        let recap = Caller::automation(
+            format!("{}.match-recap", library::ID),
+            Author::Plugin {
+                id: library::ID.into(),
+            },
+        );
+        remember_asker(*at_ms, recap.clone());
+        let spender = spender_of(&message);
+        assert_eq!(spender, Some(recap));
+        assert_eq!(
+            SourceGroup::of(spender.as_ref()),
+            SourceGroup::Plugin {
+                id: library::ID.into()
+            }
+        );
+    }
+
     /// `ask()` 过时没交出去：留给玩家看的是一条说明（`Notice` 不发给模型，她不会照着晚做），说清是哪个自动化、为什么。
     #[test]
     fn a_skipped_prompt_leaves_a_line_for_the_player() {

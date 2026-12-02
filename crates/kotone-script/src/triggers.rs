@@ -381,10 +381,17 @@ impl Triggers {
             }
         }
         if matches!(event.kind.as_str(), "game.match_ended" | "game.stopped") {
-            self.counts.retain(|(_, game), _| game != event.game_id());
-            self.asks.retain(|(_, game), _| game != event.game_id());
+            self.match_over(event.game_id());
         }
         out
+    }
+
+    /// 这个游戏的一局完了（一局结束、游戏关了）：它的每局次数、每局叫她的次数清零。`game.match_ended` / `game.stopped` 在
+    /// [`Triggers::on_event`] 里自己清；插件声明成“游戏关了”的信号（清单 `signal = "game_stopped"`，例如游戏库的）由外壳认出来
+    /// 以后调它（本体不写插件的事件名，ADR 069 第 3 期）。
+    pub fn match_over(&mut self, game: &str) {
+        self.counts.retain(|(_, g), _| g != game);
+        self.asks.retain(|(_, g), _| g != game);
     }
 
     /// 到点的 `for`：阶段一直没变（等的时候变了会在 [`Triggers::on_event`] 作废）就运行。

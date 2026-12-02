@@ -11,6 +11,7 @@ pub mod follow_up;
 pub(crate) mod game_notes;
 pub mod host_tools;
 pub mod key_request;
+pub mod match_log;
 pub mod roles;
 pub mod speech_screen;
 pub mod voice_ask;

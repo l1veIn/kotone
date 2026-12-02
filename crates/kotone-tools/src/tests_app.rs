@@ -563,10 +563,29 @@ async fn configuration_tools_are_delegated_to_the_host() {
     use crate::host::HostError;
     let h = H::new(ServiceLimits::default()).await;
     let caps = h.running.service().capabilities();
-    let hosted: Vec<String> = crate::catalog::host_capabilities()
+    // 给外部 Agent 的都在；只给自动化的（`companion.activity`，ADR 069 第 3 期审查）不在
+    let (hosted, programs_only): (Vec<_>, Vec<_>) = crate::catalog::host_capabilities()
         .into_iter()
-        .map(|c| c.name)
-        .collect();
+        .partition(|c| c.exits.external);
+    assert_eq!(
+        programs_only
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["companion.activity"]
+    );
+    for name in &programs_only {
+        assert!(
+            !caps["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == name.name),
+            "{} 只给自动化",
+            name.name
+        );
+    }
+    let hosted: Vec<String> = hosted.into_iter().map(|c| c.name).collect();
     for name in &hosted {
         let spec = caps["tools"]
             .as_array()

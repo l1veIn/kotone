@@ -325,6 +325,22 @@ fn asks_are_capped_per_automation_game_and_match() {
     assert!(!take(&mut t, "scout", "lol"));
 }
 
+/// ADR 069 第 3 期：插件声明成“游戏关了”的信号由外壳认出来、调 `match_over`——这个游戏的每局次数、每局叫她的次数清零，
+/// 别的游戏不动（本体不写插件的事件名）。
+#[test]
+fn match_over_clears_one_games_counts() {
+    let mut t = Triggers::default();
+    let take = |t: &mut Triggers, a: &str, g: &str| t.take_ask(a, g, ASKS_PER_MATCH);
+    for _ in 0..ASKS_PER_MATCH {
+        assert!(take(&mut t, "recap", "lol"));
+        assert!(take(&mut t, "recap", "cs2"));
+    }
+    assert!(!take(&mut t, "recap", "lol"));
+    t.match_over("lol");
+    assert!(take(&mut t, "recap", "lol"), "这个游戏清零了");
+    assert!(!take(&mut t, "recap", "cs2"), "别的游戏不动");
+}
+
 #[test]
 fn for_waits_until_the_phase_has_held() {
     let t60 = trigger(json!({"event": ["game.phase_changed"], "game": "lol",

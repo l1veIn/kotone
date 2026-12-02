@@ -195,7 +195,6 @@ Generated from Kotone's capability catalog (the tools an external Agent gets, in
 | `roles.create` | local | false |
 | `roles.update` | local | false |
 | `roles.delete` | local | false |
-| `game.recap` | external | false |
 | `app.restart` | local | false |
 | `postprocess.processors` | read | true |
 | `postprocess.test` | external | false |

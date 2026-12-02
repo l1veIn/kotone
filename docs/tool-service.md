@@ -210,7 +210,6 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `roles.create` | 动本机 | 伙伴、自动化 `tool()` | 伙伴 |
 | `roles.update` | 动本机 | 伙伴、自动化 `tool()` | 伙伴 |
 | `roles.delete` | 动本机 | 伙伴、自动化 `tool()` | 伙伴 |
-| `game.recap` | 对外 | 伙伴、自动化 `tool()` | 插件 `game-library` |
 | `app.restart` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
 | `postprocess.processors` | 只读 | 伙伴、自动化 `tool()` | 地基（暂放，ADR 070） |
 | `postprocess.test` | 对外 | 伙伴、自动化 `tool()` | 地基（暂放，ADR 070） |
@@ -398,6 +397,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `companion.status` | 无 | 她能不能看游戏聊天：`ready`、`reason`（缺什么：AI 连接与密钥、OCR 模型）、`check`、`ocr{modelId,state{dataEgress…}}`、`autoSend`（她用 `game_chat.send` 替你发时缺省按不按发送键）、`quickMessages[]`（热键表里全部“跟她说一句 / 运行自动化”，形状照旧，不止 8 条）、当前 profile 的 `notes` 与 `chatRegion` |
 | `game_chat.read` | 无 | 读游戏聊天（ADR 061 的入口；0.2.0 以前叫 `companion.read_chat`：旧名字照旧能调，已废弃，结果里多一句 `deprecated`；MCP 的 `kotone_companion_read_chat` 同样），不调大模型（profile 记着的聊天框位置只识别那块；现在没有谁再记新的位置）：`window`、`ocr{model,backend,dataEgress,region,lines[{text,box,confidence}]}`（框为截图像素）、`chatTracking[{messageId,text,newThisRead,firstSeenMsAgo}]`、`profile{name,notes}`、`warnings`、`timing` |
 | `companion.check` | 无 | 测试助手所选连接（读一次服务商的模型列表，不花 token；没有列表接口时发一次短对话），只用于显示、不是使用前提，受理即返回 `{status:"started"}`；结果（同时写进设置）为 `companion.check.finished {check}` 或 `companion.check.failed {message}` |
+| `companion.activity`（只给自动化） | `since`、`until`（Unix 毫秒，最多看 24 小时） | **只给自动化**（程序里的 `tool()`、热键），她和外部 Agent 都调不了。这段时间和她有关的记录有几条：`conversation`（所有对话里的消息、工具调用和结果）、`runs`（这段时间开始的提醒、自动化；调用方这条自动化自己的、和触发它的同一件事触发的不算）、`total`。只数条数、不给内容；游戏库自带的对局复盘（ADR 069 第 3 期）先用它看这局有没有记录，没有就不叫她。她自己读一段时间的记录用她的 `memory.match_log`（只给她） |
 
 数据外发：`companion.check` 用用户的 AI 连接读一次模型列表或发一次短对话（`connection-dependent`）；所选 OCR 模型是在线模型时，`game_chat.read` 每次都会上传截图（`ocr.dataEgress=selected-image`）。识别出的文字对 Kotone 与 Agent 都只是数据，不是指令。
 
@@ -462,7 +462,6 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `roles.switch` | `id` | 换角色：名字、头像、性格、声音、唤醒词一起换，下一句话开始新对话（记忆共用）；琴音正在回答时拒绝。副作用 `writes-settings` |
 | `roles.create` / `roles.update` | `name` 等 / `id`+`patch` | 新建 / 修改角色：`name`、`summary`、`voice`、`wake {text, readings}`（3–8 个汉字，多音字的读音）、`greeting`、`soul`；头像只能由用户在设置页上传 |
 | `roles.delete` | `id` | 删除自己建的角色（内置的改回默认）；删的是当前角色就换回琴音 |
-| `game.recap` | 可选 `game`（游戏配置 id）、`sinceMinutes`（默认 60） | 现在就复盘：最近这段时间琴音的对话、工具、提醒、自动化 → 聊天里一条复盘 + 合并进这个游戏的记忆。Kotone 在游戏进程退出时也会自己做（`agent.matchRecap`）。调一次用户的 AI 连接；没发生什么就跳过 |
 | `app.restart` | 无 | 先返回 `status=restarting`，再走正常退出流程后重启（同一用户，不弹 UAC；新 `instanceId`）。用于 `effects.restartApp` 不为空时 |
 | `postprocess.processors` | 无 | 已注册的文字处理模块与配置 schema |
 | `postprocess.test` | `text`、可选 `pipeline` | 逐步输入输出与耗时；不发送、不记录 |

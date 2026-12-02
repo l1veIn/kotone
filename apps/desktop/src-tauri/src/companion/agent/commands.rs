@@ -50,7 +50,7 @@ pub fn active_conversation(app: &AppHandle) -> Option<(String, u64)> {
     Some((id, since))
 }
 
-/// 对话存储（对局复盘读这一局的对话用）。
+/// 对话存储（`memory.match_log` / `companion.activity` 读一段时间的对话用，`companion/match_log.rs`）。
 pub fn conversation_store(app: &AppHandle) -> Result<Arc<ConversationStore>, String> {
     store(app)
 }

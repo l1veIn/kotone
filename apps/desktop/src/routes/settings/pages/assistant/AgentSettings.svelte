@@ -1,5 +1,6 @@
 <script lang="ts">
-  // 角色页 → 权限：她做事时的几个习惯（执行中先接一句、对局复盘、思考强度、内容审核）。权限本身（模式、按工具的规则）挪到了
+  // 角色页 → 权限：她做事时的几个习惯（执行中先接一句、思考强度、内容审核；对局复盘 ADR 069 第 3 期成了游戏库自带的自动化，
+  // 开关在游戏库的插件页和「自动化」页）。权限本身（模式、按工具的规则）挪到了
   // 「设置 → 权限」（ADR 059 第 3 期），这里只留一句和一个跳转。
   import { m } from "$lib/paraglide/messages.js";
   import SettingsSection from "$lib/components/settings/SettingsSection.svelte";
@@ -10,7 +11,6 @@
   import { openTarget } from "../../../../lib/stores/navigation";
 
   const progressSpeech = $derived($settingsStore?.agent?.progressSpeech ?? true);
-  const matchRecap = $derived($settingsStore?.agent?.matchRecap ?? true);
   const safetyCheck = $derived($settingsStore?.agent?.safetyCheck ?? true);
   const gameEffort = $derived($settingsStore?.agent?.gameEffort ?? "");
   const chatEffort = $derived($settingsStore?.agent?.chatEffort ?? "");
@@ -32,11 +32,6 @@
     <SettingsRow label={m.companion_agent_progress_speech_label()} description={m.companion_agent_progress_speech_desc()}>
       {#snippet control()}
         <Switch data-testid="agent-progress-speech" bind:checked={() => progressSpeech, (checked) => void patchSettings({ agent: { progressSpeech: checked } }, checked ? m.companion_agent_progress_speech_on() : m.companion_agent_progress_speech_off())} aria-label={m.companion_agent_progress_speech_label()} />
-      {/snippet}
-    </SettingsRow>
-    <SettingsRow label={m.companion_agent_match_recap_label()} description={m.companion_agent_match_recap_desc()}>
-      {#snippet control()}
-        <Switch data-testid="agent-match-recap" bind:checked={() => matchRecap, (checked) => void patchSettings({ agent: { matchRecap: checked } }, checked ? m.companion_agent_match_recap_on() : m.companion_agent_match_recap_off())} aria-label={m.companion_agent_match_recap_label()} />
       {/snippet}
     </SettingsRow>
     <SettingsRow label={m.companion_agent_effort_label()} description={m.companion_agent_effort_desc()}>

@@ -270,7 +270,7 @@ def write_config():
         "toolService": {"enabled": True},
         "assistant": {"hotkey": "", "callHotkeyDefaulted": True, "speechVolume": 0, "wake": {"enabled": False}},
         "output": {"bubble": {"enabled": False}},
-        "agent": {"progressSpeech": False, "autoCards": {"popup": False}, "matchRecap": False},
+        "agent": {"progressSpeech": False, "autoCards": {"popup": False}},
     }
     with open(os.path.join(HOME, "config.json"), "w", encoding="utf-8") as f:
         json.dump(config, f, ensure_ascii=False, indent=1)
@@ -340,6 +340,11 @@ def main():
             raise SystemExit("the isolated instance's tool service did not come up")
         if not wait_until(lambda: "ok" in invoke("agent_state"), 90):
             raise SystemExit("the settings page did not come up (DevTools)")
+        # 对局复盘是游戏库自带的自动化（默认开；ADR 069 第 3 期以前是 agent.matchRecap）：关掉，假的绝区零关掉时不叫她。
+        # 和「自动化」页同一条路（automation_instance_set）
+        off = invoke("automation_instance_set", {"id": "game-library.match-recap", "enabled": False, "params": None})
+        if ((off.get("ok") or {}).get("instance") or {}).get("enabled") is not False:
+            raise SystemExit(f"could not turn off the match recap automation: {str(off)[:300]}")
 
         # W1 add it the Claude-Code way (trusted on add)
         paste = json.dumps({"mcpServers": {"zzz_od": {"type": "http", "url": url}}})

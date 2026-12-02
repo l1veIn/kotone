@@ -5,7 +5,6 @@ pub mod games;
 pub mod host_tools;
 pub mod library;
 pub mod profiles_cmd;
-pub mod recap;
 
 /// 启动时（插件开后台循环以前）：把游戏库插件找 Steam 游戏的那一份交给还在用它的旧路。找游戏的代码 ADR 069 第 1 期从系统适配层
 /// 搬进了游戏库插件（`kotone_plugin_game_library::find`），系统适配层和 CS2 插件都不依赖它（插件之间不直接依赖），由外壳交进去：

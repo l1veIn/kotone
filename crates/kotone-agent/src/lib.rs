@@ -24,6 +24,7 @@ pub mod background;
 pub mod body;
 pub mod browser;
 pub mod catalog;
+pub mod match_log;
 pub mod permissions;
 pub mod port;
 pub mod prompt;

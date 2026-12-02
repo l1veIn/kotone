@@ -27,6 +27,8 @@ windows = { workspace = true, features = [
     "Win32_Foundation",
     # 看进程（Toolhelp 快照）
     "Win32_System_Diagnostics_ToolHelp",
+    # 游戏进程是什么时候开始的（GetProcessTimes：游戏库重启过也知道一局真正的开始，ADR 069 第 3 期对局复盘用）
+    "Win32_System_Threading",
     # 前台窗口、窗口列表、请求关闭（WM_CLOSE）、程序图标
     "Win32_UI_WindowsAndMessaging",
     # 程序图标转成 RGBA（find/icon.rs）

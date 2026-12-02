@@ -138,29 +138,35 @@ pub fn run() {
             // 她的声音（ADR 048）：模型配置里的明文 Key（火山 Access Token、讯飞 APISecret）挪进凭据库，
             // 自定义语音接口以前的隐含默认值写明；改了就存盘。凭据库装给 kotone-core，引擎查“配好没有”时用。
             kotone_core::model_secrets::install(Arc::new(kotone_ai::secrets::KeyringSecretStore));
-            let secrets_moved = kotone_core::model_secrets::migrate(
+            // 启动时的设置升级只存一次（`upgrade_on_start` 先读配置文件原文：对局复盘的旧开关 `agent.matchRecap`，ADR 069
+            // 第 3 期删掉，复盘成了游戏库自带的自动化，开关就是那一条的开关——读进来时已经丢掉、照默认（开），玩家关过的给
+            // “变了什么”记一笔，ADR 072；前面哪样迁移先存了盘，原文里就看不到它了）
+            let upgraded = kotone_core::upgrade::upgrade_on_start(
+                &settings::config_path(),
                 &mut settings,
-                &kotone_ai::secrets::KeyringSecretStore,
+                |settings| {
+                    let secrets_moved = kotone_core::model_secrets::migrate(
+                        settings,
+                        &kotone_ai::secrets::KeyringSecretStore,
+                    );
+                    let voice_changed = foundation::tts_online::migrate_settings(settings);
+                    // 玩家按游戏选过的本体发聊天方法（`keys` / `console`，ADR 069 第 2 期下半删掉）换成游戏库的（ADR 072）
+                    let retired = kotone_core::output::method::retire_builtin_chat_methods(
+                        &mut settings.game_methods,
+                        plugins::game_library::library::chat_method_id,
+                    );
+                    (secrets_moved | voice_changed | !retired.is_empty(), retired)
+                },
             );
-            if (secrets_moved | foundation::tts_online::migrate_settings(&mut settings))
-                && settings::save(&settings).is_err()
-            {
-                log::log("迁移语音设置以后没能存盘，下次启动再试");
-            }
-            // 玩家按游戏选过的本体发聊天方法（`keys` / `console`，ADR 069 第 2 期下半删掉）换成游戏库的（ADR 072）
-            let retired = kotone_core::output::method::retire_builtin_chat_methods(
-                &mut settings.game_methods,
-                plugins::game_library::library::chat_method_id,
-            );
-            if !retired.is_empty() {
-                if settings::save(&settings).is_err() {
-                    log::log("换掉旧的发聊天方法以后没能存盘，下次启动再试");
-                } else {
-                    for note in &retired {
+            match upgraded {
+                Ok(notes) if !notes.is_empty() => {
+                    for note in &notes {
                         log::log(&format!("升级（ADR 072）：{note}"));
                     }
-                    foundation::hotkey_bind::remember_upgrade_notes(&retired);
+                    foundation::hotkey_bind::remember_upgrade_notes(&notes);
                 }
+                Ok(_) => {}
+                Err(_) => log::log("启动时迁移设置以后没能存盘，下次启动再试"),
             }
             process_log::set_recording_enabled(settings.diagnostics.recording);
             let mut app_started =
@@ -365,8 +371,6 @@ pub fn run() {
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 companion::fillers::refresh(&fillers_app);
             });
-            // 对局复盘：订阅总线上的“一局结束了”就整理（agent.matchRecap，默认开）。
-            plugins::game_library::recap::start(app.handle());
             // 游戏中心（ADR 036）：看进程和前台窗口，合成游戏状态，把游戏事件发到总线上。
             plugins::game_library::games::start(app.handle());
             // 只在游戏里管用的热键（ADR 054）：看最前面是不是认得的游戏

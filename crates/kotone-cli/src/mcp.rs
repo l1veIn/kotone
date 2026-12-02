@@ -1019,6 +1019,18 @@ mod tests {
             assert_eq!(listed[at_new]["inputSchema"], input, "{name}");
             listed.remove(at_new);
         }
+        // ADR 069 第 3 期：一段时间里有几条记录 companion.activity 只给自动化，外部 Agent 这里不列
+        assert!(!listed
+            .iter()
+            .any(|t| t["name"] == mcp_name("companion.activity")));
+        // ADR 069 第 3 期：复盘 game.recap 删了（对局复盘成了游戏库自带的自动化）：先查它没了，在快照里它的位置先占一个位
+        // （后面的位置照旧比），最后换回快照里的原样
+        assert!(!listed.iter().any(|t| t["name"] == "kotone_game_recap"));
+        let recap = at(old, "kotone_game_recap");
+        listed.insert(
+            recap,
+            json!({"name": "kotone_game_recap", "description": ""}),
+        );
         // ADR 058 第 2 期：外部 Agent 的 agent.reply 并进了 say（位置不变）。ADR 061 第 2 期统一了 say 的参数（有意的变化：
         // requestId / outputs / wait 去掉，和她、自动化同一份 text、urgency、expires、fallback 和同一段说明）：先查它照目录列、
         // 再整条换回以前的比
@@ -1132,6 +1144,8 @@ mod tests {
             })
             .collect();
         current[say] = old_reply.clone();
+        // 占的位置换回快照里 game.recap 的原样（见上）
+        current[recap] = old[recap].clone();
         assert_eq!(
             Value::Array(current),
             before,

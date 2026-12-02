@@ -347,8 +347,6 @@ export interface AgentConfig {
   compactAtTokens?: number;
   /** 当前角色（默认 kotone = 琴音）。换角色用 lib/roles.ts 的 rolesSwitch（同时换名字、头像）。 */
   roleId?: string;
-  /** 游戏退出时自动复盘（默认开）。 */
-  matchRecap?: boolean;
   /** DeepSeek 内容审核（默认开；ADR 026）。 */
   safetyCheck?: boolean;
   /** 游戏里 / 聊天窗口里的思考强度（只对 DeepSeek）：low / high / max / none；空 = 服务商默认。 */

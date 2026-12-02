@@ -156,7 +156,7 @@ def write_config():
         "toolService": {"enabled": True},
         "assistant": {"hotkey": "", "callHotkeyDefaulted": True, "speechVolume": 0, "wake": {"enabled": False}},
         "output": {"bubble": {"enabled": False}},
-        "agent": {"progressSpeech": False, "autoCards": {"popup": False}, "matchRecap": False},
+        "agent": {"progressSpeech": False, "autoCards": {"popup": False}},
     }
     with open(os.path.join(HOME, "config.json"), "w", encoding="utf-8") as f:
         json.dump(config, f, ensure_ascii=False, indent=1)

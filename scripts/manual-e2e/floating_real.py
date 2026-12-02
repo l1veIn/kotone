@@ -100,7 +100,7 @@ def write_config():
                    "hotkey": {"key": "F24", "mode": "toggle"}, "runtimeToggleHotkey": "", "automationStopHotkey": "",
                    "assistant": {"hotkey": "", "callHotkeyDefaulted": True, "speechVolume": 0,
                                  "wake": {"enabled": False}},
-                   "agent": {"permissions": {"mode": "allow-all", "rules": lt.DENIED}, "matchRecap": False},
+                   "agent": {"permissions": {"mode": "allow-all", "rules": lt.DENIED}},
                    "sttEngine": "deepseek-asr", "activeModelId": "deepseek-asr",
                    "connections": [{"id": "floating-real", "displayName": "floating-real",
                                     "provider": "deepseek", "baseUrl": "http://127.0.0.1:9/",

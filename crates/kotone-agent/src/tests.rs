@@ -142,6 +142,21 @@ impl BuiltinHost for FakeBuiltin {
         Ok(json!({"spoken": true}))
     }
 
+    /// 交给桌面执行的（`Route::CompanionHost`）：`memory.match_log` 回一段假记录（桌面那头怎么收集在 `match_log` 里测），
+    /// 别的照默认“不可用”。
+    async fn builtin(&self, tool: &str, arguments: &Value) -> Result<Value, String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(("builtin".into(), json!({"tool": tool, "args": arguments})));
+        if tool == crate::match_log::TOOL_MATCH_LOG {
+            return Ok(json!({"game": arguments["game"], "entries": 2,
+                "log": "[20:01] 玩家（语音）：提醒我四分钟买真眼
+[20:05] 提醒「买真眼」：Finished", "gameMemory": ""}));
+        }
+        Err(format!("{tool} 在这里不可用"))
+    }
+
     async fn danmaku(&self, text: String) -> Result<Value, String> {
         self.calls
             .lock()
@@ -1860,6 +1875,95 @@ async fn memory_tool_writes_the_workspace_and_rejects_injection() {
     assert!(out.is_error && out.content.contains("拒绝"));
 }
 
+/// ADR 069 第 3 期：对局复盘叫她以后，她在主会话里用 `memory.match_log` 读这一局（游戏 id、开始和结束的时刻照事件给）、在
+/// 聊天里写复盘、用 `memory`（target = game）改这个游戏的记忆——同一个记忆文件、同样的上限和截断规矩。
+#[tokio::test]
+async fn a_recap_turn_reads_the_match_log_then_writes_the_game_memory() {
+    use crate::catalog::main_offers;
+    use kotone_ai::agent::{FinishReason, ModelReply, ToolCall};
+    let dir = tempfile::tempdir().unwrap();
+    let ws = crate::workspace::Workspace::new(dir.path().join("ws"));
+    ws.ensure().unwrap();
+    let (port, builtin) = port_with(Policy::default());
+    let port = port.with_workspace(ws.clone());
+    // 主会话里有这两样（叫她的 ask() 落在主会话）
+    let catalog = Catalog::build(&catalog_of(&service().0), &[], &[]);
+    for tool in [crate::match_log::TOOL_MATCH_LOG, "memory"] {
+        assert!(
+            catalog
+                .entries()
+                .iter()
+                .any(|e| e.name == tool && main_offers(e)),
+            "{tool} 在主会话里"
+        );
+    }
+    let call = |id: &str, name: &str, args: Value| ModelReply {
+        text: String::new(),
+        reasoning: String::new(),
+        tool_calls: vec![ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments: args.to_string(),
+        }],
+        finish: FinishReason::ToolCalls,
+        usage: None,
+    };
+    let model = Scripted::new(vec![
+        call(
+            "c1",
+            crate::match_log::TOOL_MATCH_LOG,
+            json!({"game": "lol", "since": 1_000_000, "until": 1_240_000}),
+        ),
+        call(
+            "c2",
+            "memory",
+            json!({"target": "game", "game": "lol", "operations": [{"op": "add", "text": "玩家想在 4 分钟左右被提醒买真眼"}]}),
+        ),
+        model_reply("这局复盘：1. 4 分钟提醒了买真眼。", &[]),
+    ]);
+    let mut history = Vec::new();
+    let stop = kotone_ai::agent::run_turn(
+        &model,
+        &port,
+        &mut history,
+        kotone_ai::agent::Turn {
+            system: "",
+            user: kotone_ai::agent::Message::user("这一局刚打完，请整理这一局的复盘"),
+            limits: &kotone_ai::agent::AgentLimits::default(),
+            cancel: &CancellationToken::default(),
+            inbox: None,
+        },
+        &|_| {},
+    )
+    .await;
+    assert!(
+        matches!(stop, kotone_ai::agent::StopReason::Completed),
+        "{stop:?}"
+    );
+    assert_eq!(model.requests(), 3);
+    let calls = builtin.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls,
+        [(
+            "builtin".to_string(),
+            json!({"tool": "memory.match_log", "args": {"game": "lol", "since": 1_000_000, "until": 1_240_000}})
+        )],
+        "交给桌面读记录，游戏和时间段照她给的"
+    );
+    // 读到的记录只当数据
+    let log_result = history.iter().find_map(|m| match m {
+        kotone_ai::agent::Message::Tool {
+            name, untrusted, ..
+        } if name == "memory.match_log" => Some(*untrusted),
+        _ => None,
+    });
+    assert_eq!(log_result, Some(true));
+    let memory = ws
+        .read_memory(&crate::workspace::MemoryTarget::Game("lol".into()))
+        .unwrap();
+    assert!(memory.contains("买真眼"), "{memory}");
+}
+
 /// ADR 029 第二期：主会话只拿马上出结果的一小套（语音和打字共用），其余交给后台；
 /// 后台几乎什么都能用，只是不能再交给后台、不能直接问玩家、不能对队友说话。
 #[tokio::test]
@@ -2525,6 +2629,8 @@ const MAIN_TOOLS_ADDED: &[&str] = &[
     "config.diff",
     "config.revert",
     "output.recent",
+    // 读一局的记录（ADR 069 第 3 期，2026-12-03 新的能力）：游戏库自带的对局复盘叫她时，她在主会话里读这局的记录、改游戏记忆
+    "memory.match_log",
 ];
 
 /// 主会话拿哪些工具改成登记时自己标（`ToolEntry::main`、`ToolSpec::instant`、工具服务的看 `SERVICE_MAIN`）以后，

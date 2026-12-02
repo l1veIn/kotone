@@ -23,6 +23,11 @@ pub struct Window {
 pub trait System: Send + Sync + 'static {
     /// 在跑的进程名（可重复）。
     fn processes(&self) -> Vec<String>;
+    /// 在跑的、名字对得上（`matches`）的进程里最早的那个是什么时候开始的（Unix 毫秒）；一个都没有、读不到是 None。只在刚看到一个
+    /// 游戏开了时问一次（[`crate::watch::Tracker::step_with`]）：游戏库重启过也知道这一局真正是什么时候开的。
+    fn started_ms(&self, _matches: &dyn Fn(&str) -> bool) -> Option<i64> {
+        None
+    }
     /// 前台窗口所属进程的名字。
     fn foreground(&self) -> Option<String>;
     /// 看得见的顶层窗口（不含 Kotone 自己的）。
@@ -53,6 +58,9 @@ impl System for Windows {
     fn processes(&self) -> Vec<String> {
         imp::processes()
     }
+    fn started_ms(&self, matches: &dyn Fn(&str) -> bool) -> Option<i64> {
+        imp::started_ms(matches)
+    }
     fn foreground(&self) -> Option<String> {
         imp::foreground()
     }
@@ -81,6 +89,8 @@ impl System for Windows {
 #[derive(Default)]
 pub struct FakeSystem {
     pub processes: Mutex<Vec<String>>,
+    /// 进程名 → 什么时候开始的（Unix 毫秒）；没摆的问不到（[`System::started_ms`] 是 None）。
+    pub started: Mutex<Vec<(String, i64)>>,
     pub foreground: Mutex<Option<String>>,
     pub windows: Mutex<Vec<Window>>,
     pub installed: Mutex<Vec<InstalledGame>>,
@@ -113,6 +123,16 @@ impl System for FakeSystem {
     fn processes(&self) -> Vec<String> {
         self.polls.fetch_add(1, Ordering::SeqCst);
         self.processes.lock().unwrap().clone()
+    }
+    fn started_ms(&self, matches: &dyn Fn(&str) -> bool) -> Option<i64> {
+        let running = self.processes.lock().unwrap().clone();
+        self.started
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| matches(name) && running.contains(name))
+            .map(|(_, at)| *at)
+            .min()
     }
     fn foreground(&self) -> Option<String> {
         self.foreground.lock().unwrap().clone()
@@ -207,6 +227,37 @@ mod imp {
 
     pub fn processes() -> Vec<String> {
         snapshot().into_iter().map(|(_, name)| name).collect()
+    }
+
+    /// FILETIME（1601 年起的 100 纳秒）和 Unix 毫秒差多少个 100 纳秒。
+    const UNIX_EPOCH_FILETIME: u64 = 116_444_736_000_000_000;
+
+    /// 名字对得上的进程里最早开始的那个（`GetProcessTimes` 的创建时间）。打不开的（权限不够、刚退出）跳过；只要“查询有限信息”的
+    /// 权限，对管理员身份、受保护的游戏进程一般也读得到。
+    pub fn started_ms(matches: &dyn Fn(&str) -> bool) -> Option<i64> {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{
+            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        snapshot()
+            .into_iter()
+            .filter(|(pid, name)| *pid != 0 && matches(name))
+            .filter_map(|(pid, _)| unsafe {
+                let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+                let mut created = FILETIME::default();
+                let mut exited = FILETIME::default();
+                let mut kernel = FILETIME::default();
+                let mut user = FILETIME::default();
+                let read =
+                    GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user);
+                let _ = CloseHandle(handle);
+                read.ok()?;
+                let ticks =
+                    (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+                let ms = ticks.checked_sub(UNIX_EPOCH_FILETIME)? / 10_000;
+                i64::try_from(ms).ok().filter(|ms| *ms > 0)
+            })
+            .min()
     }
 
     fn pid_of(window: HWND) -> u32 {
@@ -308,6 +359,9 @@ mod imp {
 
     pub fn processes() -> Vec<String> {
         Vec::new()
+    }
+    pub fn started_ms(_matches: &dyn Fn(&str) -> bool) -> Option<i64> {
+        None
     }
     pub fn foreground() -> Option<String> {
         None

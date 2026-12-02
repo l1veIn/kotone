@@ -777,7 +777,8 @@ fn test_binary_tmp(exe: &Path, temp_dir: &Path) -> Option<PathBuf> {
     Some(profile.parent()?.join("tmp"))
 }
 
-fn config_path() -> PathBuf {
+/// 配置文件（`~/.kotone/config.json`）。
+pub fn config_path() -> PathBuf {
     kotone_dir().join("config.json")
 }
 

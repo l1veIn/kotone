@@ -620,7 +620,7 @@ test("compaction divider, match recap card and switch; usage shows hit rate and 
   await checkpoint.locator("summary").click();
   await expect(checkpoint.getByText("星河下的猫")).toBeVisible();
 
-  // 对局复盘：游戏退出后 Kotone 留在聊天里的一条（只给玩家看）
+  // 对局复盘：以前游戏退出后 Kotone 留在聊天里的一条（只给玩家看）；ADR 069 第 3 期起复盘是她自己在聊天里写，旧对话里的这种卡片照样显示
   await page.evaluate(async (T) => {
     await window.agentTest.event("c-old", { kind: "appended", message: { role: "notice", text: "对局复盘：测试游戏（32 分钟），已记进这个游戏的记忆", atMs: T + 9000, recap: "- 拿了两条龙\n- 你让我提醒买真眼" } });
   }, T);
@@ -630,9 +630,8 @@ test("compaction divider, match recap card and switch; usage shows hit rate and 
 
   // 权限、用量在角色页（交接第十一节第 8 条）
   await openSettingsTab(page, "permissions");
-  // 对局复盘可以关
-  await page.getByTestId("agent-match-recap").click();
-  await expect.poll(async () => page.evaluate(async () => (await import("/src/lib/ipc/browserMock.ts")).getSettings().then((s) => s.agent?.matchRecap))).toBe(false);
+  // 对局复盘的开关不在这里了（ADR 069 第 3 期：复盘成了游戏库自带的自动化，开关在插件页和「自动化」页）
+  await expect(page.getByTestId("agent-match-recap")).toHaveCount(0);
   // DeepSeek 内容审核（默认开）可以关；思考强度默认跟服务商
   await page.getByTestId("agent-safety-check").click();
   await expect.poll(async () => page.evaluate(async () => (await import("/src/lib/ipc/browserMock.ts")).getSettings().then((s) => s.agent?.safetyCheck))).toBe(false);

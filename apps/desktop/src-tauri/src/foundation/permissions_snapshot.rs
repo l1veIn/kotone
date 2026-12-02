@@ -21,7 +21,7 @@
 //! `kotone.state` 那一格一样（[`added_in_075_1`]）。ADR 069 第 1 期第一个走插件桥的内置插件（游戏库）的六个工具 `game-library.*`
 //! 进了她的清单：360 格是新的，每一格和本体同类的 `game.*` 那一格一样（[`added_in_069_1`]）。ADR 069 第 2 期游戏库多了导出、
 //! 导入两个工具，第 2 期下半又多了切频道：144 格是新的，每一格和本体同类的 `profiles.list` / `profiles.save` 那一格一样
-//! （[`added_in_069_2`]）。
+//! （[`added_in_069_2`]）。ADR 069 第 3 期删了 `game.recap`，多了 `memory.match_log`、`companion.activity`（[`added_in_069_3`]）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -633,6 +633,28 @@ fn added_in_069_2(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
         .map(|decision| decision.replace(like, name))
 }
 
+/// ADR 069 第 3 期（第 1d 期）：对局复盘成了游戏库自带的自动化。`game.recap` 删了（它的格子都没有了，[`REMOVED_IN_069_3`]）；
+/// 她多了 `memory.match_log`（读一段时间的记录，只给她，主会话也拿）：只读、没有副作用，每一格和她读技能的 `skill.view`（同样只给
+/// 她、没有副作用）那一格一样；多了 `companion.activity`（一段时间里有几条记录，只数条数）：只读、不对外，每一格和她的连接状态
+/// `companion.status`（同一块、同样只读）那一格一样。返回那一格应该是什么（不是这两条的格子返回 None）。
+fn added_in_069_3(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
+    let (name, like) = [
+        (kotone_agent::match_log::TOOL_MATCH_LOG, "skill.view"),
+        (
+            kotone_core::catalog::host::companion::TOOL_COMPANION_ACTIVITY,
+            "companion.status",
+        ),
+    ]
+    .into_iter()
+    .find(|(name, _)| key.starts_with(&format!("/tools/{name}/")))?;
+    let rest = key.strip_prefix(&format!("/tools/{name}/"))?;
+    new.get(&format!("/tools/{like}/{rest}"))
+        .map(|decision| decision.replace(like, name))
+}
+
+/// ADR 069 第 3 期删掉的工具（ADR 069“对局复盘……成了游戏库自带的自动化”）：快照里它的格子现在都没有了。
+const REMOVED_IN_069_3: &str = "/tools/game.recap/";
+
 fn flatten(prefix: &str, value: &Value, out: &mut BTreeMap<String, String>) {
     match value {
         Value::Object(map) => {
@@ -699,8 +721,14 @@ fn every_caller_and_tool_decides_as_before_the_table() {
             (key, now)
         })
         .collect();
+    let mut recap_removed = 0;
     for (key, was) in &old {
         let now = new.get(key).map(String::as_str).unwrap_or("<没有了>");
+        if key.starts_with(REMOVED_IN_069_3) {
+            assert_eq!(now, "<没有了>", "{key}：game.recap 删了");
+            recap_removed += 1;
+            continue;
+        }
         if was != now {
             if loosened(was, now) {
                 loosened_rows.push(format!("{key}: {was} → {now}"));
@@ -751,7 +779,20 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     let (mut state_get, mut state_schema) = (0, 0);
     let mut game_library = 0;
     let mut game_library_2 = 0;
+    let (mut match_log, mut activity) = (0, 0);
     for key in new.keys().filter(|k| !old.contains_key(*k)) {
+        if let Some(like) = added_in_069_3(&new, key) {
+            assert_eq!(new[key], like, "{key}：ADR 069 第 3 期写明的样子");
+            if key.starts_with(&format!(
+                "/tools/{}/",
+                kotone_agent::match_log::TOOL_MATCH_LOG
+            )) {
+                match_log += 1;
+            } else {
+                activity += 1;
+            }
+            continue;
+        }
         if let Some(like_game) = added_in_069_1(&new, key) {
             assert_eq!(new[key], like_game, "{key}：和本体同类的 game.* 那一格一样");
             game_library += 1;
@@ -838,6 +879,21 @@ fn every_caller_and_tool_decides_as_before_the_table() {
         new["/tools/game-library.launch/default/hotkey"],
         new["/tools/game.launch/default/hotkey"].replace("game.launch", "game-library.launch")
     );
+    // ADR 069 第 3 期：game.recap 的格子都没有了；memory.match_log 只给她（6 种权限设置 × 她、后台的事），程序里调不了；
+    // companion.activity 只给自动化（审查）：6 种权限设置 × 8 格（热键两格、程序三格、「自动化」页三格），没有她、后台的事那两格，
+    // 有的格子和 companion.status 一样，程序里直接能调
+    assert!(recap_removed > 0, "快照里有 game.recap");
+    assert_eq!(
+        (match_log, activity),
+        (12, 48),
+        "ADR 069 第 3 期的 memory.match_log / companion.activity"
+    );
+    assert_eq!(new["/tools/memory.match_log/default/companion"], "allow");
+    assert_eq!(new["/tools/companion.activity/default/adhoc"], "run");
+    assert!(new
+        .keys()
+        .filter(|k| k.starts_with("/tools/companion.activity/"))
+        .all(|k| !k.ends_with("/companion") && !k.ends_with("/background")));
     assert!(
         loosened_rows.is_empty(),
         "从先问变成了允许（{} 条）：\n{}",

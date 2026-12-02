@@ -20,6 +20,7 @@
 //! `automation.run` 的说明里多了一句 `draw` / `clear`（[`DRAW_074_2`]）——逐项写在 [`as_before_074_2`] 里。ADR 075 第 3 期
 //! 自动化多了状态条件触发和程序里的 `state(path)`（[`as_before_075_3`]）。ADR 069 第 1 期：第一个走插件桥的内置插件（游戏库）
 //! 的六个工具进了程序（和本体同类的 `game.*` 一样的询问规则；第 1d 期以前不进她的清单和外部 Agent，[`as_before_069_1`]）。
+//! ADR 069 第 3 期：删了 `game.recap`，她多了 `memory.match_log`，多了 `companion.activity`（[`as_before_069_3`]）。
 //! 快照只在登记前生成过一次，不重新生成：出口以后再变，就在这里写明变了什么。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -977,6 +978,87 @@ fn as_before_069_2(mut current: Value) -> Value {
     current
 }
 
+/// ADR 069 第 3 期（第 1d 期）有意的变化：对局复盘成了游戏库自带的自动化（`plugins/game-library/automations/match-recap.luau`）。
+/// - 删了 `game.recap`（以前一局结束时 Kotone 自己调一次模型整理，她和外部 Agent 也能叫它）：哪个出口都没有了，从快照里照原样
+///   放回去再比；
+/// - 她多了 `memory.match_log`（读一段时间的记录：对话、提醒、自动化，最多 3 万字，加这个游戏的记忆）：只给她（伙伴自己的东西），
+///   主会话也拿（复盘叫她的 `ask()` 落在主会话），结果只当数据；程序、外部 Agent 没有；
+/// - 多了 `companion.activity`（一段时间里有几条记录，只数条数）：她、外部 Agent、程序都能调，程序里不用确认（只读、不对外），
+///   复盘的自动化先用它看这局有没有记录。
+///
+/// 先查是这个样子，再还原。
+fn as_before_069_3(mut current: Value, before: &Value) -> Value {
+    let recap = "game.recap";
+    let log = kotone_agent::match_log::TOOL_MATCH_LOG;
+    let activity = kotone_core::catalog::host::companion::TOOL_COMPANION_ACTIVITY;
+    for exit in ["companion", "external"] {
+        assert!(
+            current[exit]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["name"] != recap),
+            "{recap} 删了，{exit} 里不该有"
+        );
+    }
+    assert!(current["automation"].get(recap).is_none());
+    // 她的 memory.match_log：主会话拿、结果不可信、不给程序和外部 Agent
+    let her = current["companion"].as_array_mut().unwrap();
+    let at = position(her, log);
+    let entry = her.remove(at);
+    assert_eq!(entry["main"], true, "{entry}");
+    assert_eq!(entry["untrusted"], true, "{entry}");
+    assert_eq!(entry["bindable"], false, "{entry}");
+    assert!(current["external"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|t| t["name"] != log));
+    if let Some(state) = current["automation"].as_object_mut().unwrap().remove(log) {
+        assert_ne!(state["adhoc"], "Ready", "程序调不到 {log}：{state}");
+    }
+    // companion.activity：只给自动化（审查），她和外部 Agent 那里没有，程序里直接能调
+    for exit in ["companion", "external"] {
+        assert!(
+            current[exit]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["name"] != activity),
+            "{activity} 只给自动化，{exit} 里不该有"
+        );
+    }
+    let state = current["automation"]
+        .as_object_mut()
+        .unwrap()
+        .remove(activity)
+        .expect("程序里查得到 companion.activity");
+    assert_eq!(state, json!({"saved": "Ready", "adhoc": "Ready"}));
+    // game.recap 照原样放回去（快照里它在 roles.delete 后面）。外部 Agent 那份照现在的样子带上 ADR 058 第 3 期的影响分级
+    // （`without_new_state` 查过再拿掉；它不在目录里了，照副作用标记算）
+    for exit in ["companion", "external"] {
+        let old = before[exit].as_array().unwrap();
+        let mut entry = old[position(old, recap)].clone();
+        if exit == "external" {
+            let labels: Vec<&str> = entry["sideEffects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            entry["effect"] = json!(kotone_core::catalog::effect_of(&labels).as_str());
+        }
+        let list = current[exit].as_array_mut().unwrap();
+        let at = position(list, "roles.delete") + 1;
+        list.insert(at, entry);
+    }
+    current["automation"]
+        .as_object_mut()
+        .unwrap()
+        .insert(recap.into(), before["automation"][recap].clone());
+    current
+}
+
 #[test]
 fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let settings = Settings::default();
@@ -986,7 +1068,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
     let current = as_before_062_3(as_before_062_2(as_before_074_2(as_before_067_2(
         as_before_073_2(as_before_075_1(as_before_075_3(as_before_069_1(
-            as_before_069_2(current),
+            as_before_069_2(as_before_069_3(current, &before)),
         )))),
     ))));
     let current = as_before_061_2(without_new_state(current), &before);

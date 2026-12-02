@@ -817,6 +817,9 @@ pub(crate) struct Shared {
     serial: std::sync::atomic::AtomicU64,
     /// 外壳明说的插件文件夹（[`PluginHost::set_folder`]，ADR 067 第 2 期读自带的自动化）。
     folders: Mutex<BTreeMap<String, PathBuf>>,
+    /// 编进 Kotone 的内置插件带的文件（[`PluginHost::embed_automations`]：插件 id → （文件名，文字））：进程内的插件没有文件夹，
+    /// 它带的 `automations/*.luau` 编译时嵌入，照插件文件夹同一套规矩读（[`PluginHost::automation_files`]）。
+    embedded: Mutex<BTreeMap<String, Vec<(String, String)>>>,
     /// 凭据库里哪些条目存着（条目名 → 存没存，[`Shared::secret_is_set`]）：第一次问到读一次，之后经宿主存、删的时候跟着改，
     /// 不再为看有没有每次读出明文（配置目录、插件页表单都要问）。
     secrets_known: Mutex<BTreeMap<String, bool>>,
@@ -856,6 +859,7 @@ impl PluginHost {
                 signals: Mutex::new(BTreeMap::new()),
                 serial: std::sync::atomic::AtomicU64::new(1),
                 folders: Mutex::new(BTreeMap::new()),
+                embedded: Mutex::new(BTreeMap::new()),
                 secrets_known: Mutex::new(BTreeMap::new()),
             }),
         }
@@ -1071,6 +1075,13 @@ impl PluginHost {
     /// 怎么跑的（`in_process` / `stdio` / `http`）。
     pub fn transport(&self, id: &str) -> Option<&'static str> {
         self.shared.get(id).map(|m| m.launch.kind())
+    }
+
+    /// 总线上的这件事（事件全名）是不是“游戏开了 / 关了”：Kotone 自己带的插件在清单里声明了信号就只认声明的（游戏库的），
+    /// 没有时认 [`GAME_STARTED`] / [`GAME_STOPPED`]——和等游戏的插件起停（`on_game`）同一个判断。外壳拿它给自动化的“每局”记账
+    /// 收尾（游戏关了，这个游戏的每局次数清零），本体不写插件的事件名。
+    pub fn game_signal(&self, kind: &str) -> Option<crate::Signal> {
+        self.shared.game_signal(kind)
     }
 
     /// 第三方插件上次连上时列出来的东西（[`Listing`]）；没连上过是 None。

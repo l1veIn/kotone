@@ -40,8 +40,44 @@ pub const MOVED_SETTINGS: &[(&str, &str)] = &[
     ("assistant.bubble", "output.bubble"),
 ];
 
-/// 不再要的设置（读的时候丢掉）。
-pub const DROPPED_SETTINGS: &[&str] = &["assistant.danmakuDurationMs"];
+/// 不再要的设置（读的时候丢掉）。`agent.matchRecap`（对局复盘的开关）：ADR 069 第 3 期复盘成了游戏库自带的自动化，开关就是
+/// 那条自动化的开关；玩家关过的，升级时恢复默认（开），“变了什么”那一页记一笔（[`match_recap_note`]）。
+pub const DROPPED_SETTINGS: &[&str] = &["assistant.danmakuDurationMs", MATCH_RECAP];
+
+/// 对局复盘以前的开关（ADR 069 第 3 期删掉）。
+pub const MATCH_RECAP: &str = "agent.matchRecap";
+
+/// 升级（ADR 072，ADR 069 第 3 期）：配置文件原文（读进来的设置里已经丢掉了这一项）里存过对局复盘的开关 `agent.matchRecap`
+/// 就返回 `Some`（存盘以后就没了，所以只记一次）：里面是给“0.2.0 变了什么”那一页的一笔（玩家关过它才有，开着的恢复默认
+/// 看不出变化），没关过是 `Some(None)`。没存过是 None。
+pub fn match_recap_note(raw_config: &serde_json::Value) -> Option<Option<String>> {
+    let value = get_path(raw_config, MATCH_RECAP)?;
+    Some((value == &serde_json::Value::Bool(false)).then(|| {
+        "对局复盘的开关恢复了默认（开）：复盘现在是游戏库自带的自动化“游戏关了就整理这一局”，不想要在游戏库的插件页或「自动化」页关掉它"
+            .to_string()
+    }))
+}
+
+/// 启动时的设置升级（ADR 072）：读进设置以后、任何一次存盘以前调。先读配置文件原文（对局复盘的旧开关只在原文里，读进来的
+/// 设置已经丢掉了它、存一次就没了，[`match_recap_note`]），再跑 `migrate`（别的几样迁移：改了设置返回 true，带上给“变了什么”
+/// 那一页的几笔），有改动就只存一次。存好了返回那几笔（调用方记进“变了什么”）；存不上返回 Err（这次不记，下次启动再试）。
+pub fn upgrade_on_start(
+    config: &std::path::Path,
+    settings: &mut crate::settings::Settings,
+    migrate: impl FnOnce(&mut crate::settings::Settings) -> (bool, Vec<String>),
+) -> Result<Vec<String>, String> {
+    let recap = std::fs::read(config)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|raw| match_recap_note(&raw));
+    let (changed, mut notes) = migrate(settings);
+    if !changed && recap.is_none() {
+        return Ok(notes);
+    }
+    crate::settings::save_to(config, settings)?;
+    notes.extend(recap.flatten());
+    Ok(notes)
+}
 
 /// 读配置（`settings::load_from`，合并默认值以前）：[`MOVED_SETTINGS`] 旧位置的值迁到新位置（新位置已经有的照新位置），
 /// 旧位置的去掉；[`DROPPED_SETTINGS`] 去掉。
@@ -455,6 +491,68 @@ mod tests {
         ] {
             assert_eq!(stale_setting_in_patch(&fine), None, "{fine}");
         }
+    }
+
+    /// ADR 069 第 3 期 / ADR 072：对局复盘的开关 `agent.matchRecap` 删掉了——读配置时丢掉、读进来的设置照默认（复盘就是游戏库
+    /// 自带的那条自动化，默认开）；玩家关过的（存的 false）给“变了什么”那一页记一笔，开着的不记；`settings.update` 写它不收。
+    #[test]
+    fn the_match_recap_switch_is_dropped_and_noted_once() {
+        let off = serde_json::json!({"agent": {"matchRecap": false, "safetyCheck": false}});
+        let note = match_recap_note(&off).unwrap().unwrap();
+        assert!(note.contains("恢复了默认") && note.contains("游戏关了就整理这一局"));
+        assert_eq!(
+            match_recap_note(&serde_json::json!({"agent": {"matchRecap": true}})),
+            Some(None),
+            "开着的看不出变化，不记"
+        );
+        assert_eq!(
+            match_recap_note(&serde_json::json!({"agent": {"safetyCheck": false}})),
+            None
+        );
+        let mut user = off.clone();
+        move_output_settings(&mut user);
+        assert_eq!(user, serde_json::json!({"agent": {"safetyCheck": false}}));
+        // 存回去以后就没有了：下次启动不再记
+        assert_eq!(match_recap_note(&user), None);
+        let refused =
+            stale_setting_in_patch(&serde_json::json!({"agent": {"matchRecap": true}})).unwrap();
+        assert!(refused.contains("agent.matchRecap") && refused.contains("已不再使用"));
+    }
+
+    /// 审查（ADR 069 第 3 期）：玩家关过对局复盘，同一次启动里别的迁移也要存盘——“变了什么”照样记上一笔（原文在存盘以前读），
+    /// 只存一次；存过以后再启动不再记。
+    #[test]
+    fn the_match_recap_note_survives_an_earlier_migration_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        std::fs::write(
+            &config,
+            r#"{"agent": {"matchRecap": false, "safetyCheck": false}}"#,
+        )
+        .unwrap();
+        let mut settings = crate::settings::load_from(&config);
+        let mut migrations = 0;
+        let notes = upgrade_on_start(&config, &mut settings, |s| {
+            migrations += 1;
+            // 前面一样迁移改了设置（以前它先存一次，把旧开关从文件里抹掉了）
+            s.agent.safety_check = true;
+            (true, vec!["换掉了旧的发聊天方法".to_string()])
+        })
+        .unwrap();
+        assert_eq!(migrations, 1);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert_eq!(notes[0], "换掉了旧的发聊天方法");
+        assert!(notes[1].contains("游戏关了就整理这一局"));
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        assert_eq!(get_path(&saved, MATCH_RECAP), None, "存过一次，旧开关没了");
+        assert!(crate::settings::load_from(&config).agent.safety_check);
+        // 再启动：没有要改的，不存、不记
+        let before = std::fs::read(&config).unwrap();
+        let mut again = crate::settings::load_from(&config);
+        let notes = upgrade_on_start(&config, &mut again, |_| (false, Vec::new())).unwrap();
+        assert!(notes.is_empty());
+        assert_eq!(std::fs::read(&config).unwrap(), before);
     }
 
     /// `settings.update` 写旧路径：认出来（不收、告诉新路径由调用方做）。

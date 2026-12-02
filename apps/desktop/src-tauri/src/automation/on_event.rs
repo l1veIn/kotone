@@ -60,9 +60,23 @@ fn on_event(app: &AppHandle, event: &Event) {
     let automations = super::saved_list(app);
     let fires = {
         let armed = armed(&automations);
-        triggers().lock().unwrap().on_event(&armed, event, now_ms())
+        let mut triggers = triggers().lock().unwrap();
+        let fires = triggers.on_event(&armed, event, now_ms());
+        // 插件声明成“游戏关了”的信号（清单 `signal = "game_stopped"`，例如游戏库的）：这个游戏的每局次数、每局叫她的次数
+        // 清零，和本体的 `game.stopped` 一样（ADR 069 第 3 期；本体不写插件的事件名，照清单认）
+        if game_stopped_signal(&event.kind) {
+            triggers.match_over(event.game_id());
+        }
+        fires
     };
     run(app, fires);
+}
+
+/// 这件事是不是某个插件声明成“游戏关了”的信号。
+fn game_stopped_signal(kind: &str) -> bool {
+    crate::plugins::host::host()
+        .and_then(|host| host.game_signal(kind))
+        .is_some_and(|signal| signal == kotone_plugin::Signal::GameStopped)
 }
 
 fn tick(app: &AppHandle) {

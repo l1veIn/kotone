@@ -10,10 +10,11 @@ Kotone 自己带的插件（ADR 069）：“电脑里有什么游戏”。走插
 | 热词 | 自带的在 `data/hotwords/<游戏 id>.txt`，玩家加的、删的自带词存在数据目录。清单 `[hotwords] tool = "game-library.hotwords"`：“听”开始识别时宿主按现在在玩的游戏问开着的插件要热词（各插件一起问，每个最多等 1 秒）；游戏库没在跑时同上经过渡口子读（待玩家定） |
 | 事件 | `game-library.started` / `stopped`（清单里声明成“游戏开了 / 关了”的信号，`on_game` 的插件照它们启动、停下）、`focused` / `unfocused`，都带游戏 id；先写状态表、再发事件（收到事件时状态表已经是新的） |
 | 状态 | 状态表 `game-library`：`known`（认得的游戏：id、名字、进程名、`needsElevatedInput`、`exclusiveFullscreen`）、`running`（在运行的游戏）、`foreground`（前台的游戏）、`startedAt`（每个游戏开的时间，毫秒）、`chat`（每个游戏的按键数据）、`channel`（`channel.next` 切到的频道：游戏 id → 频道 id）；变化时 `state.patch`，不发心跳 |
+| 自带的自动化 | `automations/match-recap.luau`（对局复盘，ADR 069 第 3 期）：`game-library.stopped` 时，一局至少 `min_minutes` 分钟（参数，默认 3）、这段时间有记录（`companion.activity` 只数条数）才 `ask(...)` 叫她整理：她用 `memory.match_log` 读这段时间的记录、在聊天里写复盘、用 `memory` 更新这个游戏的记忆。默认开，“叫她”是第二档（会花钱，每天有上限）。编进 Kotone：crate 的 `AUTOMATIONS` 由外壳交给宿主（`PluginHost::embed_automations`），和第三方插件文件夹里的同一套读法、实例、升级 |
 | 技能 | `skills/game-library/SKILL.md` |
 
 - 工具现在只给自动化（清单 `visible_to = ["automation"]`，热键也算自动化）：她和外部 Agent 还在用本体的 `game.installed` / `launch` / `close` / `focus` / `state`，两套一起给会重复。第 1e 期删掉本体那一套时，工具的 `visible_to` 改成 `["companion", "automation", "external"]`，外壳照清单分开给谁，不用另改。
-- 重启以后：游戏库重启（崩了自动重启，或者玩家在插件页关了又开）时不记得之前看到过什么，仍在跑的游戏会再报一次 `started`（状态表也重新写），`stopped` 里的 `playedSeconds` 从重启那一刻算起。
+- 重启以后：游戏库重启（崩了自动重启，或者玩家在插件页关了又开）时不记得之前看到过什么，仍在跑的游戏会再报一次 `started`（状态表也重新写）。开始时间问的是游戏进程真正开始的时间（`GetProcessTimes`，ADR 069 第 3 期），所以 `startedAt`、`stopped` 里的 `playedSeconds` 还是真的这一局；问不到（进程打不开）才从重启那一刻算。
 - 认游戏：每 2 秒看一次进程和前台窗口，对照游戏库认得的游戏（自带的加玩家自己加的，每轮读一次数据目录里的 `games.json`，玩家刚加的下一轮就认）。
 - **唯一的来源**（ADR 069 第 2 期）：认游戏、启动、图标、玩家自己加的游戏只存在这里。
   - 运行时地基经插件桥：读状态表里声明了游戏信号的内置插件（就是游戏库）命名空间的 `known`（`kotone_core::known_games::games`），照标记做提权提示、独占全屏保护，热键的“只在游戏里”认前台。**游戏库关了、崩了，宿主清空命名空间，这些都不生效**（热键的“只在游戏里”不触发）。权限表按游戏的“不许”、发聊天、热词、读聊天的聊天区、热键冲突里的游戏按键不跟着失效：游戏库没在跑时经过渡口子认游戏（`known_games::games_or_library`；后四样待玩家定，见上）。

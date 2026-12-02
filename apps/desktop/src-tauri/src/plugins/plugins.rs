@@ -1564,6 +1564,7 @@ visible_to = ["page"]
             side_effects: &[],
             slow: &[],
             enabled_by_default: true,
+            automations: &[],
         }];
         let audiences = Audiences::of(&builtins);
         let plugin: Arc<dyn Plugin> = Arc::new(BridgePlugin::new(&builtins[0]));

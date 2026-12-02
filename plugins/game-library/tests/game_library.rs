@@ -129,7 +129,7 @@ async fn reports_games_starting_focusing_and_stopping() {
     assert_eq!(events[3].event, "game-library.stopped");
     assert_eq!(
         events[3].data,
-        json!({"game": "lol", "name": "League of Legends", "playedSeconds": 90})
+        json!({"game": "lol", "name": "League of Legends", "playedSeconds": 90, "startedAt": 1000})
     );
     wait_until("状态表清掉", || {
         host.state() == with_known(json!({"running": [], "startedAt": {}}))
@@ -145,6 +145,39 @@ async fn reports_games_starting_focusing_and_stopping() {
     let polls = system.polls();
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(system.polls(), polls, "停了以后不再看进程");
+}
+
+/// ADR 069 第 3 期（第 1a 期记下的坑）：游戏库重启时游戏已经开了半小时——再报一次 `started`，但开始时间问的是游戏进程真正开始
+/// 的时间：状态表的 `startedAt`、关的时候 `stopped` 的 `startedAt` / `playedSeconds` 都是真的这一局，不从重启那一刻算（对局复盘
+/// 照它判“一局够不够长”、读哪段时间的记录）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restarted_library_still_reports_the_real_match_length() {
+    let system = Arc::new(FakeSystem::default());
+    // 游戏进程 1 000 毫秒时开的；游戏库到 1 801 000（第 30 分钟）才起来
+    system
+        .started
+        .lock()
+        .unwrap()
+        .push(("cs2.exe".into(), 1_000));
+    *system.now_ms.lock().unwrap() = Some(1_801_000);
+    system.set(&["explorer.exe", "cs2.exe"], None);
+    let host = host(&system).await;
+    wait_until("又报一次开了", || !host.events().is_empty()).await;
+    assert_eq!(host.events()[0].event, "game-library.started");
+    wait_until("状态表是真的开始时间", || {
+        host.state() == with_known(json!({"running": ["cs2"], "startedAt": {"cs2": 1000}}))
+    })
+    .await;
+    *system.now_ms.lock().unwrap() = Some(1_861_000);
+    system.set(&["explorer.exe"], None);
+    wait_until("关了", || host.events().len() >= 2).await;
+    let stopped = &host.events()[1];
+    assert_eq!(stopped.event, "game-library.stopped");
+    assert_eq!(
+        stopped.data,
+        json!({"game": "cs2", "name": "Counter-Strike 2", "playedSeconds": 1860, "startedAt": 1000})
+    );
+    host.close().await;
 }
 
 /// 先写状态表、再发事件：收到 started / stopped 的一方去读状态表，已经看得到这次变化。
@@ -391,4 +424,62 @@ fn the_manifest_is_a_clean_built_in_one() {
             ("game-library.stopped", "game_stopped")
         ]
     );
+}
+
+/// 真的这台电脑（只读）：问得到一个进程是什么时候开始的——拿测试自己这个进程问（不碰别的程序）；对不上名字的问不到。
+#[cfg(windows)]
+#[test]
+fn the_real_system_reads_when_a_process_started() {
+    use kotone_plugin_game_library::system::{System, Windows};
+    let me = std::env::current_exe()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let now = Windows.now_ms();
+    let started = Windows
+        .started_ms(&|p| p.eq_ignore_ascii_case(&me))
+        .expect("读得到测试进程自己的开始时间");
+    assert!(
+        started <= now && now - started < 3_600_000,
+        "{started} / {now}"
+    );
+    assert_eq!(Windows.started_ms(&|_| false), None);
+}
+
+/// 自带的自动化（ADR 069 第 3 期）：插件文件夹照 `plugin validate` 查没有 ✗（自动化那一段里有对局复盘）；编进 Kotone 的那份
+/// （`AUTOMATIONS`，外壳交给宿主）和 `automations/` 里的文件一个不少、一字不差——加了文件忘了嵌进来这里就红。
+#[test]
+fn the_bundled_automations_are_valid_and_all_embedded() {
+    use kotone_plugin::bundle::{validate_path, Level};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let report = validate_path(dir, &kotone_plugin::Rules { builtin: true }).unwrap();
+    let fails: Vec<String> = report
+        .sections
+        .iter()
+        .flat_map(|s| &s.lines)
+        .filter(|l| l.level == Level::Fail)
+        .map(|l| l.text.clone())
+        .collect();
+    assert!(fails.is_empty(), "{fails:?}");
+    let mut on_disk: Vec<(String, String)> = std::fs::read_dir(dir.join("automations"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "luau"))
+        .map(|p| {
+            (
+                p.file_name().unwrap().to_string_lossy().into_owned(),
+                std::fs::read_to_string(&p).unwrap(),
+            )
+        })
+        .collect();
+    on_disk.sort();
+    let mut embedded: Vec<(String, String)> = kotone_plugin_game_library::AUTOMATIONS
+        .iter()
+        .map(|(n, t)| (n.to_string(), t.to_string()))
+        .collect();
+    embedded.sort();
+    assert_eq!(embedded, on_disk);
+    assert_eq!(embedded[0].0, "match-recap.luau");
 }

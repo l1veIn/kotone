@@ -35,9 +35,6 @@ pub struct AgentConfig {
     /// 它会同时把名字、头像写进 `identity`，并开一段新对话。新字段。
     #[serde(default = "default_role_id")]
     pub role_id: String,
-    /// 对局复盘：游戏一退出，把这一局和琴音的对话、提醒、自动化整理成复盘，写进这个游戏的记忆（默认开）。新字段。
-    #[serde(default = "default_true")]
-    pub match_recap: bool,
     /// DeepSeek 内容审核（`safety_check`，ADR 026）：审核拒绝时撤回回答并说明（默认开）。别的服务商忽略。新字段。
     #[serde(default = "default_true")]
     pub safety_check: bool,
@@ -186,7 +183,6 @@ impl Default for AgentConfig {
             subagents: SubagentsConfig::default(),
             compact_at_tokens: DEFAULT_COMPACT_AT_TOKENS,
             role_id: default_role_id(),
-            match_recap: true,
             safety_check: true,
             game_effort: default_game_effort(),
             chat_effort: String::new(),

@@ -124,6 +124,10 @@ impl BuiltinHost for DesktopBuiltins {
             "web.search" => web_tools::search(&self.app, &caller, arguments).await,
             kotone_agent::catalog::TOOL_SCREEN_AT_SPEECH => speech_screen::tool(&self.app).await,
             "web.fetch" => web_tools::fetch(&self.app, &caller, arguments).await,
+            // 一段时间的记录（ADR 069 第 3 期，对局复盘叫她以后读这一局）
+            kotone_agent::match_log::TOOL_MATCH_LOG => {
+                crate::companion::match_log::read(&self.app, arguments)
+            }
             // 屏幕标注（ADR 074 第 2 期，地基的覆盖层）：调用方是她（前台）或后台的事，各算各的上限
             kotone_core::catalog::output::OVERLAY_DRAW => {
                 crate::foundation::overlay::annotations::draw(&self.app, &self.caller(), arguments)

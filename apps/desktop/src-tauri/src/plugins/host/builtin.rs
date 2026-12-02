@@ -35,6 +35,10 @@ pub struct Builtin {
     pub slow: &'static [&'static str],
     /// 玩家没动过开关时开不开（照它迁过来之前的老清单：游戏库开；以后的游戏语音、原神关）。
     pub enabled_by_default: bool,
+    /// 自带的自动化（插件文件夹里的 `automations/*.luau`，crate 用 `include_str!` 编进来：（文件名，文字））。编进 Kotone 的插件
+    /// 没有可读的文件夹，启动时交给宿主（`PluginHost::embed_automations`），和第三方插件文件夹里的走同一套读法、实例、升级
+    /// （ADR 067 / 069 第 3 期）。
+    pub automations: &'static [(&'static str, &'static str)],
 }
 
 /// 现在的内置插件（按插件页的顺序）。
@@ -55,6 +59,8 @@ pub const BUILTINS: &[Builtin] = &[Builtin {
     ],
     slow: &[],
     enabled_by_default: true,
+    // 对局复盘（ADR 069 第 3 期）
+    automations: kotone_plugin_game_library::AUTOMATIONS,
 }];
 
 fn parse(builtin: &Builtin) -> kotone_plugin::Manifest {
@@ -100,6 +106,15 @@ pub fn launches() -> Vec<(kotone_plugin::Manifest, Launch)> {
     BUILTINS
         .iter()
         .map(|b| (parse(b), Launch::in_process(b.server)))
+        .collect()
+}
+
+/// 每个内置插件自带的自动化：（插件 id，文件）。
+pub fn automations() -> Vec<(String, &'static [(&'static str, &'static str)])> {
+    BUILTINS
+        .iter()
+        .filter(|b| !b.automations.is_empty())
+        .map(|b| (parse(b).id, b.automations))
         .collect()
 }
 

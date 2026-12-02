@@ -67,6 +67,8 @@ pub(super) struct Def {
     pub(super) untrusted: bool,
     /// 不给她（她的清单里没有）。
     pub(super) not_for_companion: bool,
+    /// 只给自动化（程序里的 `tool()`、热键）：不给她、不给外部 Agent（[`Capability::programs_only`]）。
+    pub(super) programs_only: bool,
     /// 影响分级不照标记算、直接定。
     pub(super) effect: Option<Effect>,
     /// 在 `system.capabilities` 里的位置（几块合在一起时照它排，和以前一样）。
@@ -104,7 +106,9 @@ pub fn host_capabilities() -> Vec<Capability> {
                 Some(effect) => cap.effect(effect),
                 None => cap,
             };
-            if d.not_for_companion {
+            if d.programs_only {
+                cap.programs_only()
+            } else if d.not_for_companion {
                 cap.not_for_companion()
             } else {
                 cap

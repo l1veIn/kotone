@@ -4,7 +4,8 @@ The fake LoL client from game_events_real.py (same recording, HTTPS, random toke
   0 s Lobby → 8 s ChampSelect → 16 s InProgress (in-game API 404: loading) → 22 s in-game data → 60 s EndOfGame → 70 s Lobby.
 Setup as game_events_real.py (debug build with the web UI embedded, `--background`, isolated
 KOTONE_HOME=target/auto-card-real/home, the real DeepSeek key in memory only, input tools and real-window tools denied,
-speech volume 0) but no automations are switched on and the match recap is off, so the only thing the timeline can
+speech volume 0) but no automations are switched on and the match recap (the game library's bundled automation
+`game-library.match-recap`, ADR 069 phase 3) is turned off, so the only thing the timeline can
 do on its own is post auto cards. KOTONE_FLOATING_CAPTURABLE=1 lets this script screenshot the floating window that
 pops up (ADR 043 D6: the message pop-up merged into it; in normal use it is excluded from screen capture). No OS input at all, no clicks: clicking the pop-up is covered by Playwright
 (e2e/push.spec.ts) and the Rust unit tests.
@@ -99,6 +100,19 @@ def cards_in(cid):
     return msgs, out
 
 
+RECAP = "game-library.match-recap"
+
+
+def turn_off(automation):
+    """关掉一条插件带的自动化（automation.delete 对它只是关掉，返回 deleted: false）；关好了返回 automation.delete 的结果。"""
+    try:
+        result = bt.call("automation.delete", {"id": automation})
+        enabled = (bt.call("automation.get", {"id": automation}).get("instance") or {}).get("enabled")
+    except RuntimeError:
+        return None  # 游戏库还没把它登记好：下一秒再试
+    return result if enabled is False else None
+
+
 def main():
     shutil.rmtree(bt.WORK, ignore_errors=True)
     os.makedirs(bt.HOME)
@@ -119,13 +133,16 @@ def main():
                    "hotkey": {"key": "F24", "mode": "toggle"}, "runtimeToggleHotkey": "", "automationStopHotkey": "",
                    "assistant": {"hotkey": "", "callHotkeyDefaulted": True, "speechVolume": 0,
                                  "wake": {"enabled": False}},
-                   "agent": {"permissions": {"mode": "allow-all", "rules": lt.DENIED}, "matchRecap": False}}, f)
+                   "agent": {"permissions": {"mode": "allow-all", "rules": lt.DENIED}}}, f)
     print(f"   foreground before Kotone starts: {describe(user32.GetForegroundWindow())}")
     app = subprocess.Popen([bt.EXE, "--background"], env=bt.ENV)
     try:
         bt.wait_ui()
         cid = real_deepseek.add_connection(bt.EXE, bt.ENV, model="deepseek-flash")
         bt.call("settings.update", {"patch": {"assistant": {"connectionId": cid}}})
+        # 对局复盘是游戏库自带的自动化（默认开）：关掉这一条（插件带的自动化删不掉，automation.delete 只是关掉它）
+        off = bt.wait_until(lambda: turn_off(RECAP), 20, 1)
+        check("setup: the match recap automation is off", off and off.get("deleted") is False, str(off)[:200])
         bt.invoke("agent_new_conversation", {})
 
         # C0：先和她说一句，卡片发到这段对话（也用来看前缀）

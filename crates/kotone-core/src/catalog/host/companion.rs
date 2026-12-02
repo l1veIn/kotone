@@ -1,5 +1,5 @@
 //! 交给桌面宿主执行的能力里，伙伴的那些（ADR 058 第 3 期：定义是纯数据，按 `owner` 分文件登记在地基的目录里；
-//! 实现在桌面端对应的块，`foundation/catalog.rs` 的 `invoke_from` 照 `owner` 交过去）：角色（`roles.*`）、读游戏聊天和她的连接（`companion.*`）。
+//! 实现在桌面端对应的块，`foundation/catalog.rs` 的 `invoke_from` 照 `owner` 交过去）：角色（`roles.*`）、读游戏聊天和她的连接（`companion.*`），一段时间里有几条记录（`companion.activity`）。
 
 use serde_json::json;
 
@@ -14,6 +14,8 @@ pub const TOOL_ROLES_UPDATE: &str = "roles.update";
 pub const TOOL_ROLES_DELETE: &str = "roles.delete";
 pub const TOOL_COMPANION_STATUS: &str = "companion.status";
 pub const TOOL_COMPANION_CHECK: &str = "companion.check";
+/// 一段时间里和她有关的记录有几条（ADR 069 第 3 期：对局复盘的自动化先看这局有没有记录，没有就不叫她）。
+pub const TOOL_COMPANION_ACTIVITY: &str = "companion.activity";
 
 /// 这一块的定义（`order` 是在 `system.capabilities` 里的位置，[`super::host_capabilities`] 照它排）。
 pub(super) fn defs() -> (Block, Vec<Def>) {
@@ -88,6 +90,21 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
                 input: none(),
                 output: object(&["ready"], json!({"ready": {"type": "boolean"}, "reason": {"type": ["string", "null"]}, "check": {"type": ["object", "null"]}, "ocr": open("{modelId, state}"), "quickMessages": {"type": "array"}, "profile": open("{id, notes, chatRegion}")})),
                 order: 47,
+                ..Def::default()
+            },
+            Def {
+                name: TOOL_COMPANION_ACTIVITY,
+                description: "How much happened with the companion between since and until (Unix ms): the number of conversation entries (messages, tool calls and results, in any conversation) and of automation and reminder runs started in that time. Counts only, no text (programs use it to skip calling her when nothing happened, e.g. the game library's match recap). Runs of the calling automation, and runs triggered by the same event that started it, are not counted. Only for automations (programs and hotkeys). The window is at most 24 hours (an older since is moved up).",
+                side_effects: &[],
+                egress: "none",
+                input: object(&["since", "until"], json!({
+                    "since": {"type": "integer", "minimum": 0, "description": "开始（Unix 时间，毫秒）"},
+                    "until": {"type": "integer", "minimum": 0, "description": "结束（Unix 时间，毫秒）"}
+                })),
+                output: object(&["conversation", "runs", "total"], json!({"conversation": {"type": "integer"}, "runs": {"type": "integer"}, "total": {"type": "integer"}})),
+                // 只给程序（ADR 069 第 3 期审查，保守）：她和外部 Agent 有 memory.match_log、不用数条数
+                programs_only: true,
+                order: 43,
                 ..Def::default()
             },
             Def {

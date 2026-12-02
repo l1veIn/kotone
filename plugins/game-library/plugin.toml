@@ -2,6 +2,8 @@
 # 游戏库（ADR 069）：“电脑里有什么游戏”。找游戏、启动、关闭、切到前台、更新、查现在在玩什么；看进程报游戏开了 / 关了 / 前后台；
 # 在玩什么静默写进状态表。Kotone 自己带的插件，编进 Kotone、在 Kotone 进程里跑（插件桥的进程内传输），一直开着。
 # 给玩家看的字的英文在 messages/en.json（清单里写的中文就是键）。
+# 自带的自动化在 automations/（对局复盘 match-recap.luau，ADR 069 第 3 期）：内置插件没有可读的文件夹，外壳编译时把它们嵌进来交给宿主
+# （crate 的 AUTOMATIONS），和第三方插件文件夹里的走同一套读法、实例、升级。
 # 工具现在只给自动化（visible_to = ["automation"]）：本体的 game.installed / launch / close / focus / state 还在、她和外部 Agent
 # 用的是那一套，两套一起给会重复。第 1e 期删掉本体那一套时，这里的工具改成 ["companion", "automation", "external"]
 # （她、自动化、外部 Agent 都给），外壳不用另改（照清单分开给谁，apps/desktop/src-tauri/src/plugins/host/builtin.rs）。
@@ -116,7 +118,7 @@ schema = { type = "object", properties = { game = { type = "string", description
 name = "game-library.stopped"
 label = "游戏关了"
 signal = "game_stopped"
-schema = { type = "object", properties = { game = { type = "string", description = "游戏 id" }, name = { type = "string", description = "游戏的名字" }, playedSeconds = { type = "integer", description = "这次开了多久（秒）" } }, required = ["game", "name", "playedSeconds"] }
+schema = { type = "object", properties = { game = { type = "string", description = "游戏 id" }, name = { type = "string", description = "游戏的名字" }, playedSeconds = { type = "integer", description = "这次开了多久（秒），从 startedAt 算起" }, startedAt = { type = "integer", description = "这次是什么时候开的（Unix 时间，毫秒）：游戏进程真正开始的时间，游戏库中途重启过也不变；读不到时是游戏库第一次看到它的时刻" } }, required = ["game", "name", "playedSeconds", "startedAt"] }
 
 [[events]]
 name = "game-library.focused"

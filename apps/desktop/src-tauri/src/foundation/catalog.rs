@@ -390,7 +390,9 @@ pub async fn invoke_from(
         return output_tool(app, tool, &args, caller).await;
     }
     match catalog().get(tool).map(|c| host_block(&c.owner)) {
-        Some(HostBlock::Companion) => crate::companion::host_tools::invoke(app, tool, args).await,
+        Some(HostBlock::Companion) => {
+            crate::companion::host_tools::invoke(app, tool, args, caller).await
+        }
         Some(HostBlock::Automation) => {
             crate::automation::host_tools::invoke(app, tool, args, caller).await
         }

@@ -9,7 +9,8 @@
 //! - 事件：`started` / `stopped`（清单里声明成“游戏开了 / 关了”的信号，等游戏的插件照它们启动、停下）、`focused` /
 //!   `unfocused`；
 //! - 状态表：`known`（认得的游戏、两个兼容标记和聊天区，地基从这里读）、`running`、`foreground`、`startedAt`、`chat`、
-//!   `channel`（每个游戏现在选的频道），变化时 `state.patch`。
+//!   `channel`（每个游戏现在选的频道），变化时 `state.patch`；
+//! - 自带的自动化（[`AUTOMATIONS`]）：对局复盘 `match-recap`（游戏关了，一局够长、这局有记录就叫她整理，ADR 069 第 3 期）。
 //!
 //! 外壳拿 [`MANIFEST`] 和 [`server`] 登记成内置插件；测试用 [`server_with`] 换上假电脑（[`system::FakeSystem`]）。
 
@@ -34,6 +35,12 @@ use watch::{Change, Tracker};
 
 /// 清单（`plugin.toml`）。
 pub const MANIFEST: &str = include_str!("../plugin.toml");
+/// 自带的自动化（`automations/*.luau`，（文件名，文字））：编进 Kotone 的插件没有可读的文件夹，外壳把它们交给宿主
+/// （`PluginHost::embed_automations`），和第三方插件文件夹里的走同一套读法、实例、升级（ADR 067 / 069 第 3 期）。
+pub const AUTOMATIONS: &[(&str, &str)] = &[(
+    "match-recap.luau",
+    include_str!("../automations/match-recap.luau"),
+)];
 /// 插件 id。
 pub const ID: &str = "game-library";
 /// 多久看一次进程和前台（和本体游戏中心原来的轮询一样）。
@@ -177,9 +184,13 @@ async fn watch_loop(inner: Arc<Inner>, bridge: Bridge, poll: Duration) {
         let _ = tokio::task::spawn_blocking(move || refreshed.refresh_known()).await;
         let seen = blocking(&inner, |s| (s.processes(), s.foreground(), s.now_ms())).await;
         if let Ok((processes, foreground, now)) = seen {
+            // 刚开的游戏问一下它的进程真正是什么时候开始的（游戏库重启过也照真的算，`Tracker::step_with`）：只在看到“开了”
+            // 的那一轮问，读一次进程表、开几个进程句柄，很快
+            let system = inner.system.clone();
+            let started = move |game: &watch::KnownGame| system.started_ms(&|p| game.matches(p));
             let (changes, current) = {
                 let mut tracker = inner.tracker();
-                let changes = tracker.step(&processes, foreground.as_deref(), now);
+                let changes = tracker.step_with(&processes, foreground.as_deref(), now, &started);
                 (changes, tracker.state())
             };
             // 先写状态表、再发事件：收到 started 的自动化去读状态表，已经能看到这个游戏。

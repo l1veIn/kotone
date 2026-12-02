@@ -128,7 +128,7 @@ test("old settings addresses for wake-up, interaction and usage land on her page
     ["琴音 → 设置 → 快捷指令", "call", "companion-title"],
     ["设置 → 她怎么回答 → 气泡", "reply", "settings-reply-bubble"],
     ["琴音 → 交互 → 声音与弹幕", "reply", "settings-reply-output"],
-    // 角色页的「权限」分页只剩她做事的几个习惯（执行中先接一句、对局复盘……，设置说明里写的位置还是它）
+    // 角色页的「权限」分页只剩她做事的几个习惯（执行中先接一句……；对局复盘的开关搬去了游戏库自带的自动化，ADR 069 第 3 期），设置说明里写的位置还是它
     ["琴音 → 权限", "permissions", ""],
     ["琴音 → 用量", "usage", ""],
   ] as const) {

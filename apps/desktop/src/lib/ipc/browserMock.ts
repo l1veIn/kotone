@@ -100,7 +100,7 @@ const mock: MockStore = {
     ocr: { activeModelId: "" },
     search: { activeModelId: "" },
     browser: { enabled: true, extensions: [] },
-    agent: { permissions: { mode: "default", rules: {} }, hiddenAutomations: [], progressSpeech: true, identity: { name: "", avatar: "" }, subagents: { model: "" }, compactAtTokens: 64000, roleId: "kotone", matchRecap: true, safetyCheck: true, gameEffort: "", chatEffort: "" },
+    agent: { permissions: { mode: "default", rules: {} }, hiddenAutomations: [], progressSpeech: true, identity: { name: "", avatar: "" }, subagents: { model: "" }, compactAtTokens: 64000, roleId: "kotone", safetyCheck: true, gameEffort: "", chatEffort: "" },
     plugins: {},
     // 热键表（ADR 040 D8）：预览是老用户，旧字段里的键都在表里（语音输入的说话键、频道切换随语音输入删掉了，ADR 056）
     hotkeys: {

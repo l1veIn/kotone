@@ -400,6 +400,12 @@ pub fn init(app: &AppHandle) {
             Err(why) => kotone_core::log::log(&format!("插件桥：{kind} {id} 没装上：{why}")),
         }
     }
+    // 内置插件自带的自动化（编进 Kotone 的，ADR 069 第 3 期）：交给宿主，读法和插件文件夹里的一样（`automation/bundled.rs`）
+    for (id, files) in builtin::automations() {
+        if let Err(why) = plugin_host.embed_automations(&id, files) {
+            kotone_core::log::log(&format!("插件桥：内置插件 {id} 自带的自动化没交上：{why}"));
+        }
+    }
     // 入口回调借的电脑操作：地基那一份（同一把输入锁、唯一一处发键、前台）
     plugin_host.set_input(InputPorts {
         lock: crate::foundation::game_chat::input_lock(app),
