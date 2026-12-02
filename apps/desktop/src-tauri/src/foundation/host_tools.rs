@@ -201,6 +201,12 @@ pub(crate) async fn invoke(
             let snapshot = super::output::game_chat_read::read(app, caller).await?;
             Ok(snapshot.to_json())
         }
+        // 配置目录（ADR 073 第 2 期）：查、改、看偏离默认的、撤销、最近的输出
+        c::TOOL_CONFIG_SEARCH => super::config_cmd::invoke(app, tool, args, caller).await,
+        c::TOOL_CONFIG_SET => super::config_cmd::invoke(app, tool, args, caller).await,
+        c::TOOL_CONFIG_DIFF => super::config_cmd::invoke(app, tool, args, caller).await,
+        c::TOOL_CONFIG_REVERT => super::config_cmd::invoke(app, tool, args, caller).await,
+        c::TOOL_OUTPUT_RECENT => super::config_cmd::invoke(app, tool, args, caller).await,
         c::TOOL_SETTINGS_DESCRIBE => {
             let DescribeArgs { query } = if args.is_null() {
                 DescribeArgs::default()

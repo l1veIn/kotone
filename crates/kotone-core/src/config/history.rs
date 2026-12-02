@@ -187,6 +187,33 @@ impl History {
         Ok(change_id)
     }
 
+    /// 拿掉某一次修改的几行（先记了历史、设置却没存成时用）。读不懂的行原样留着。先写临时文件再换掉。
+    pub fn remove(&self, change_id: &str) -> Result<(), String> {
+        let _guard = lock();
+        let text = std::fs::read_to_string(&self.path).unwrap_or_default();
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .filter(|line| {
+                serde_json::from_str::<Value>(line)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("changeId")
+                            .and_then(Value::as_str)
+                            .map(|id| id != change_id)
+                    })
+                    .unwrap_or(true)
+            })
+            .collect();
+        let mut out = kept.join("\n");
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let tmp = self.path.with_extension("jsonl.tmp");
+        std::fs::write(&tmp, out).map_err(|e| format!("改变更历史失败: {e}"))?;
+        std::fs::rename(&tmp, &self.path).map_err(|e| format!("改变更历史失败: {e}"))
+    }
+
     /// 全部（旧的在前）。读不懂的行跳过。
     pub fn read(&self) -> Vec<Change> {
         let _guard = lock();

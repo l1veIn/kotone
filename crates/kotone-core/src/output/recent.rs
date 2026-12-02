@@ -232,6 +232,70 @@ impl SharedOutputs {
     }
 }
 
+/// `output.recent{caller}` 的过滤写法认不认这个调用方：和 [`Caller::label`] 一样（`companion`、`automation:<id>`、
+/// `plugin:<id>`、`agent:<名字>`），或者只写前面一段（`automation` = 所有自动化，`agent` = 所有外部 Agent）；`plugin:<id>`
+/// 也认这个插件带的自动化。不分大小写，空的认所有。
+pub fn caller_matches(caller: &Caller, filter: &str) -> bool {
+    let filter = filter.trim().to_lowercase();
+    if filter.is_empty() {
+        return true;
+    }
+    let label = caller.label().to_lowercase();
+    if label == filter || label.starts_with(&format!("{filter}:")) {
+        return true;
+    }
+    match caller {
+        Caller::Automation {
+            author: crate::catalog::Author::Plugin { id },
+            ..
+        } => filter == format!("plugin:{}", id.to_lowercase()),
+        _ => false,
+    }
+}
+
+/// `output.recent{minutes?, caller?}` 的结果（ADR 073 第 2 期）：最近几分钟（缺省 5，最多 [`KEEP_FOR`]）里的每一条（旧的在前：
+/// 时间、哪一种、谁发的（[`Caller`] 和它的短名）、摘要、结果），加上按来源数的条数和其中没发出去的条数。
+pub fn report(
+    outputs: &SharedOutputs,
+    now: Instant,
+    minutes: Option<u32>,
+    caller: Option<&str>,
+) -> serde_json::Value {
+    use serde_json::json;
+    let keep = (KEEP_FOR.as_secs() / 60) as u32;
+    let minutes = minutes.filter(|m| *m > 0).map(|m| m.min(keep));
+    let entries: Vec<RecentOutput> = outputs
+        .last_minutes(now, minutes, None)
+        .into_iter()
+        .filter(|e| caller.map_or(true, |f| caller_matches(&e.caller, f)))
+        .collect();
+    let mut by_source: Vec<(String, usize, usize)> = Vec::new();
+    for e in &entries {
+        let label = e.caller.label();
+        match by_source.iter_mut().find(|(l, _, _)| *l == label) {
+            Some(row) => {
+                row.1 += 1;
+                row.2 += usize::from(e.status.dropped());
+            }
+            None => by_source.push((label, 1, usize::from(e.status.dropped()))),
+        }
+    }
+    json!({
+        "minutes": minutes.unwrap_or((DEFAULT_WINDOW.as_secs() / 60) as u32),
+        "outputs": entries.iter().map(|e| json!({
+            "atMs": e.at_ms,
+            "kind": e.kind,
+            "caller": e.caller,
+            "from": e.caller.label(),
+            "summary": e.summary,
+            "status": e.status,
+        })).collect::<Vec<_>>(),
+        "bySource": by_source.iter().map(|(from, count, dropped)| json!({
+            "from": from, "count": count, "dropped": dropped,
+        })).collect::<Vec<_>>(),
+    })
+}
+
 /// 摘要：去掉首尾空白，换行换成空格，最多 [`SUMMARY_CHARS`] 字（截了加“…”）。
 pub fn summary(text: &str) -> String {
     let flat: String = text
@@ -458,5 +522,76 @@ mod tests {
             "unspoken"
         );
         assert!(SharedOutputs::default().is_empty());
+    }
+
+    /// `output.recent` 的结果（ADR 073 第 2 期）：每条带来源和结果、按来源数条数；`caller` 按短名过滤（只写前一段的认一类，
+    /// `plugin:<id>` 也认它带的自动化）；分钟数缺省 5、最多留多久就查多久。
+    #[test]
+    fn the_report_carries_sources_and_filters_by_caller() {
+        let now = Instant::now();
+        let shared = SharedOutputs::default();
+        for (n, status) in [
+            OutputStatus::Delivered,
+            OutputStatus::Merged,
+            OutputStatus::Expired,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            shared.record(
+                now,
+                OutputKind::Say,
+                enemy_item(),
+                &format!("对面出了第 {n} 件"),
+                status,
+            );
+        }
+        shared.record(
+            now,
+            OutputKind::Card,
+            Caller::external_agent("Claude"),
+            "改好了",
+            OutputStatus::Delivered,
+        );
+        let all = report(&shared, now, None, None);
+        assert_eq!(all["minutes"], 5);
+        assert_eq!(all["outputs"].as_array().unwrap().len(), 4);
+        assert_eq!(all["outputs"][0]["from"], "automation:lol.enemy-item");
+        assert_eq!(all["outputs"][0]["caller"]["kind"], "automation");
+        assert_eq!(all["outputs"][3]["kind"], "card");
+        assert_eq!(
+            all["bySource"][0],
+            serde_json::json!({"from": "automation:lol.enemy-item", "count": 3, "dropped": 1})
+        );
+        for filter in [
+            "automation",
+            "automation:lol.enemy-item",
+            "plugin:lol",
+            "PLUGIN:LOL",
+        ] {
+            let got = report(&shared, now, Some(3), Some(filter));
+            assert_eq!(got["outputs"].as_array().unwrap().len(), 3, "{filter}");
+        }
+        assert_eq!(
+            report(&shared, now, None, Some("agent"))["outputs"][0]["summary"],
+            "改好了"
+        );
+        assert_eq!(
+            report(&shared, now, None, Some("agent:claude"))["outputs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(report(&shared, now, None, Some("plugin:cs2"))["outputs"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(report(&shared, now, None, Some("auto"))["outputs"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert_eq!(report(&shared, now, Some(10_000), None)["minutes"], 30);
+        assert!(caller_matches(&Caller::companion(), " "));
     }
 }

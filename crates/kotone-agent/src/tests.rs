@@ -2441,6 +2441,12 @@ const MAIN_TOOLS_BEFORE: &[&str] = &[
 const MAIN_TOOLS_ADDED: &[&str] = &[
     // 请玩家粘贴 Key：她的规矩让她用，ADR 029 第二期起却没给她（2026-11-28 补）
     "connections.request_key",
+    // 配置目录（ADR 073 第 2 期，2026-12-02 新的能力）：玩家说“推送太频繁了”她当场查最近的输出、查配置、改、撤销
+    "config.search",
+    "config.set",
+    "config.diff",
+    "config.revert",
+    "output.recent",
 ];
 
 /// 主会话拿哪些工具改成登记时自己标（`ToolEntry::main`、`ToolSpec::instant`、工具服务的看 `SERVICE_MAIN`）以后，

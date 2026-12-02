@@ -79,6 +79,9 @@ impl Field {
                 except.join("、")
             ));
         }
+        let range = RANGES
+            .iter()
+            .find(|(path, _, _)| kind == FieldKind::Number && *path == self.path);
         let options = if kind == FieldKind::Enum {
             self.values.iter().map(|(v, _)| (*v).to_string()).collect()
         } else {
@@ -94,8 +97,8 @@ impl Field {
                 options,
                 default,
                 required: false,
-                min: None,
-                max: None,
+                min: range.map(|(_, min, _)| *min),
+                max: range.map(|(_, _, max)| *max),
                 show_if: None,
                 group: None,
                 common: true,
@@ -430,6 +433,63 @@ pub const INTERNAL: &[(&str, &str)] = &[
 ///
 /// 中间的 `*` 是任意一段（插件 id 里没有点）。
 pub const PLAYER_ONLY: &[&str] = &["agent.permissions", "plugins.*.settings.trusted"];
+
+/// 配置目录里有、但不能经 `config.set` / `config.revert` 改的地基设置（ADR 073“玩家定的”第一条：权限表本身、凭据、提权开关
+/// 一律不能经 `config.set` 改；凭据是 `secret` 种类、权限表是 [`PLAYER_ONLY`]，由 `super::ops::refusal` 另外查）。（路径，
+/// 为什么）。`settings.update` 照旧能改它们（她改要先问玩家，外部 Agent 也先问）。
+/// - `runAsAdminOnStart`：提权开关；
+/// - `toolService`：对外工具服务开不开，管外部 Agent 能不能连进来，和权限一类（ADR 073 没点名，选保守的）。
+pub const NOT_VIA_CONFIG_SET: &[(&str, &str)] = &[
+    (
+        "runAsAdminOnStart",
+        "提权开关（启动时以管理员身份运行）不能经 config.set 改：只能由玩家在「设置 → 系统」里改",
+    ),
+    (
+        "toolService",
+        "对外工具服务管外部 Agent 能不能连进来，和权限一类，不能经 config.set 改：只能由玩家在「设置 → 系统」里改",
+    ),
+];
+
+/// 伙伴、外部 Agent、自动化能经 `config.set` / `config.revert` **直接**改的配置（ADR 073 第 2 期审查后从黑名单改成白名单，最保守，
+/// 待玩家定）：只放明确不敏感、不花钱、不涉安全 / 对外 / 热键 / 她自己权限的外观、音量、语速、提醒合并这一类。不在这里的一律
+/// 拒绝，指她用 `settings.update`（她调要先问玩家，外部 Agent 也先问）。**新加的设置默认不在这里**：要放进来得在这张表上写一行，
+/// `config::ops` 的测试把能直接改的键整张锁住。数值项都要有范围（[`RANGES`]、说话队列自己登记的范围），测试查。
+pub const AGENT_SETTABLE: &[&str] = &[
+    // 说话队列（提醒怎么排、怎么合并；ADR 073 的场景本身）
+    "kotone.output.speech.interrupt_min_urgency",
+    "kotone.output.speech.merge_window_ms",
+    "kotone.output.speech.merge_max_items",
+    "kotone.output.speech.queue_max_len",
+    // 她说话的音量、语速
+    "kotone.assistant.speech_volume",
+    "kotone.assistant.speech_rate",
+    // 弹幕的样子
+    "kotone.output.danmaku.speed_px_per_sec",
+    "kotone.output.danmaku.font_size",
+    "kotone.output.danmaku.top_offset_px",
+    "kotone.output.danmaku.color",
+    "kotone.output.danmaku.emote",
+    // 开始录音的提示音（开关、音量、哪一声）
+    "kotone.sound_feedback.record.enabled",
+    "kotone.sound_feedback.record.volume",
+    "kotone.sound_feedback.record.sound_id",
+];
+
+/// 说明表里数值项的范围（点分路径，最小，最大）：照说明里写的、也是设置自己校验的范围；配置目录里这几项带 `min` / `max`，
+/// `config.set` 照它查。没写的数值项没有范围（不在 [`AGENT_SETTABLE`] 里，经 `config.set` 改不了）。
+pub const RANGES: &[(&str, f64, f64)] = &[
+    ("vad.threshold", 0.0, 1.0),
+    ("hotkeys.holdMs", 150.0, 1000.0),
+    ("soundFeedback.record.volume", 0.0, 100.0),
+    ("soundFeedback.send.volume", 0.0, 100.0),
+    ("assistant.followUpSeconds", 0.0, 30.0),
+    ("assistant.callIdleSeconds", 0.0, 600.0),
+    ("assistant.speechVolume", 0.0, 100.0),
+    ("assistant.speechRate", -10.0, 10.0),
+    ("output.danmaku.speedPxPerSec", 40.0, 600.0),
+    ("output.danmaku.fontSize", 16.0, 72.0),
+    ("output.danmaku.topOffsetPx", 0.0, 2160.0),
+];
 
 pub(crate) fn path_matches(pattern: &str, path: &str) -> bool {
     if let Some(prefix) = pattern.strip_suffix(".*") {

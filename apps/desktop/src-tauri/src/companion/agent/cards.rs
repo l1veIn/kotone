@@ -62,6 +62,12 @@ enum Sender {
         in_text: String,
         fresh: bool,
     },
+    /// 配置改动的回执（[`post_config_receipt`]，ADR 073 第 2 期）：记录里多一个 `receipt`（界面照它画摘要和「撤销」）；
+    /// `fresh` = 第一次放（`key` 是新的 `change_id`，不用去对话里找）。
+    Receipt {
+        receipt: Value,
+        fresh: bool,
+    },
 }
 
 /// 自动化卡片在聊天记录里的插件 id（界面按它显示本地化的“自动化”，ADR 045 D2）。
@@ -325,6 +331,9 @@ fn note_for(
         Sender::Card {
             source, in_text, ..
         } => card_note(in_text, source, summary, at_ms),
+        Sender::Receipt { .. } => {
+            card_note(CONFIG_RECEIPT_NAME, CONFIG_RECEIPT_NAME, summary, at_ms)
+        }
     }
 }
 
@@ -357,7 +366,13 @@ fn post_from(
     let previous = match remembered {
         Some(r) => Some(r),
         // 卡片没带 key 的每张都是新的（带执行记录 id / 新编号）：不用去对话里找
-        None if matches!(from, Sender::Card { fresh: true, .. }) => None,
+        None if matches!(
+            from,
+            Sender::Card { fresh: true, .. } | Sender::Receipt { fresh: true, .. }
+        ) =>
+        {
+            None
+        }
         // 内存里没有（Kotone 重启过）：看当前对话里有没有
         None => looked_up(app, &id)?,
     };
@@ -375,7 +390,10 @@ fn post_from(
             .map(|p| p.said.clone())
             .unwrap_or_default()
     };
-    let record = pushes::record(plugin, plugin_name, spec, &push, &said);
+    let mut record = pushes::record(plugin, plugin_name, spec, &push, &said);
+    if let Sender::Receipt { receipt, .. } = &from {
+        record["receipt"] = receipt.clone();
+    }
     let hash = pushes::content_hash(&record);
     let posted = match pushes::decide(previous, hash, push.alert) {
         Decision::Unchanged => return Ok(PushOutcome::Unchanged),
@@ -414,6 +432,21 @@ fn post_from(
             alert: push.alert,
         },
     );
+    // 最近的输出（ADR 073 第 2 期）：一行字、卡片记下是谁发的、摘要（念出来的那句由说话队列自己记）。配置改动的回执不记：
+    // 它是改设置的结果，不是谁在往外说话；记了她查“最近太吵”时会把自己的回执也算进去
+    if record_in_recent(&from) {
+        crate::foundation::output::remember(
+            app,
+            if push.card.is_some() {
+                kotone_core::output::OutputKind::Card
+            } else {
+                kotone_core::output::OutputKind::Line
+            },
+            by.clone(),
+            &output_summary(&push, &title),
+            kotone_core::output::OutputStatus::Delivered,
+        );
+    }
     if speak && !said.is_empty() {
         // 同一条推送的更新（说法变了）换掉还排着的旧说法：三选一刷新以后最好的那张变了，玩家在等新的判断
         speak_in_order(app, by, plugin, &id, spec.priority, said);
@@ -434,6 +467,141 @@ fn post_from(
         }
     ));
     Ok(posted.outcome)
+}
+
+/// 这条要不要记进最近的输出（`output.recent`）：插件推送、卡片记，配置改动的回执不记。
+fn record_in_recent(from: &Sender) -> bool {
+    !matches!(from, Sender::Receipt { .. })
+}
+
+/// 一行字、卡片在最近的输出里的摘要：卡片的 `summary`，没有就是那一行的几格，再没有就是名字。
+fn output_summary(push: &Push, title: &str) -> String {
+    let summary = push.summary.trim();
+    if !summary.is_empty() {
+        return summary.to_string();
+    }
+    let cells: Vec<&str> = push
+        .line
+        .iter()
+        .flat_map(|l| l.cells.iter().map(|c| c.text.trim()))
+        .filter(|t| !t.is_empty())
+        .collect();
+    if cells.is_empty() {
+        title.to_string()
+    } else {
+        cells.join(" · ")
+    }
+}
+
+// ---------- 配置改动的回执（ADR 073 第 2 期） ----------
+
+/// 回执在聊天记录里的插件 id：界面按它画成回执（摘要、谁改的、「撤销」），不当插件推送。
+pub const CONFIG_RECEIPT_PLUGIN: &str = "config";
+/// 回执的来源名（界面照 `messages/` 换语言；悬浮窗那一行的来源）。
+const CONFIG_RECEIPT_NAME: &str = "设置改动";
+
+/// 一张回执：哪次改动、谁改的、改了哪几项、撤销了没有。
+pub struct ConfigReceipt<'a> {
+    pub change_id: &'a str,
+    /// 谁改的（她、外部 Agent、自动化）。
+    pub by: &'a kotone_core::catalog::Caller,
+    pub items: &'a [kotone_core::config::ops::Item],
+    /// 一句话：“把低紧急度提醒合并等待 300 → 800 毫秒”。
+    pub summary: &'a str,
+    pub reason: &'a str,
+    /// 这次本身是撤销哪一次（`config.revert{change_id}`）。
+    pub reverts: Option<&'a str>,
+    /// 已经撤销了：谁撤销的、撤销那次的编号。
+    pub undone: Option<(&'a kotone_core::catalog::Caller, &'a str)>,
+}
+
+/// `config.set` / `config.revert` 改好以后在当前会话落一张回执（ADR 073“玩家定的”第一条：必出、带「撤销」）；撤销以后用同
+/// 一个 `change_id` 再放一次就是原地更新成“已撤销”（同一个 key，内容变了）。和卡片同一条路：聊天里一条（不叫模型、不给她
+/// 那句）、悬浮窗和游戏里只显示那一行摘要（ADR 066）。
+pub fn post_config_receipt(
+    app: &AppHandle,
+    receipt: &ConfigReceipt<'_>,
+) -> Result<PushOutcome, String> {
+    let (spec, push, extra) = config_receipt_push(receipt);
+    post_from(
+        app,
+        Sender::Receipt {
+            receipt: extra,
+            fresh: receipt.undone.is_none(),
+        },
+        CONFIG_RECEIPT_PLUGIN,
+        CONFIG_RECEIPT_NAME,
+        &spec,
+        push,
+        receipt.by,
+    )
+}
+
+/// 回执的样子：只有一行（摘要，撤销了前面写“已撤销”），记录里的 `receipt` 给界面画。
+fn config_receipt_push(receipt: &ConfigReceipt<'_>) -> (PushSpec, Push, Value) {
+    let spec = PushSpec {
+        id: CONFIG_RECEIPT_PLUGIN.to_string(),
+        title: CONFIG_RECEIPT_NAME.to_string(),
+        when: String::new(),
+        what: String::new(),
+        forms: vec![PushForm::Line],
+        until_done: false,
+        priority: PushPriority::Normal,
+        enabled_by_default: true,
+        needs: Vec::new(),
+    };
+    let line = match receipt.undone {
+        Some(_) => format!("已撤销：{}", receipt.summary),
+        None => receipt.summary.to_string(),
+    };
+    let push = Push {
+        trigger: CONFIG_RECEIPT_PLUGIN.to_string(),
+        key: receipt.change_id.to_string(),
+        line: Some(PushLine {
+            cells: vec![PushCell {
+                text: line,
+                tone: None,
+            }],
+        }),
+        tell_her: false,
+        ..Push::default()
+    }
+    .shaped(&spec);
+    let extra = json!({
+        "changeId": receipt.change_id,
+        "by": receipt.by,
+        "items": receipt.items,
+        "summary": receipt.summary,
+        "reason": receipt.reason,
+        "reverts": receipt.reverts,
+        "state": if receipt.undone.is_some() { "reverted" } else { "applied" },
+        "undoneBy": receipt.undone.map(|(by, _)| by),
+        "undoneChangeId": receipt.undone.map(|(_, id)| id),
+    });
+    let mut extra = extra;
+    if let Some(name) = caller_name(receipt.by) {
+        extra["byName"] = json!(name);
+    }
+    if let Some(name) = receipt.undone.and_then(|(by, _)| caller_name(by)) {
+        extra["undoneByName"] = json!(name);
+    }
+    (spec, push, extra)
+}
+
+/// 回执上“谁改的”要带的名字：自动化是它保存的名字（插件带的、临时程序找不到就是 id），插件是权限表里记的名字（没有就是
+/// id）。别的调用方不用（她、玩家、Kotone 自己；外部 Agent 的名字在 `by` 里）。
+fn caller_name(caller: &kotone_core::catalog::Caller) -> Option<String> {
+    use kotone_core::catalog::Caller;
+    match caller {
+        Caller::Automation { id, .. } => Some(
+            crate::automation::saved_get(id)
+                .map(|a| a.name.trim().to_string())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| id.clone()),
+        ),
+        Caller::Plugin { id } => Some(crate::automation::grants::plugin_name(id)),
+        _ => None,
+    }
 }
 
 /// 记进（或排进）对话以后的样子。
@@ -980,6 +1148,141 @@ mod tests {
             text.contains("英雄联盟插件发来一条推送「开局战绩」"),
             "{text}"
         );
+    }
+
+    /// 一行字、卡片记进最近的输出（ADR 073 第 2 期）的摘要：卡片的摘要，没有就是那一行的几格，再没有就是名字。
+    #[test]
+    fn lines_and_cards_are_remembered_by_their_summary() {
+        let line = |cells: &[&str]| PushLine {
+            cells: cells
+                .iter()
+                .map(|t| PushCell {
+                    text: (*t).into(),
+                    tone: None,
+                })
+                .collect(),
+        };
+        let with_summary = Push {
+            summary: "对面打野 6 级了".into(),
+            line: Some(line(&["别的"])),
+            ..Push::default()
+        };
+        assert_eq!(output_summary(&with_summary, "名字"), "对面打野 6 级了");
+        let cells = Push {
+            line: Some(line(&["大龙 30 秒", " ", "小龙刷新"])),
+            ..Push::default()
+        };
+        assert_eq!(output_summary(&cells, "名字"), "大龙 30 秒 · 小龙刷新");
+        assert_eq!(output_summary(&Push::default(), "开局战绩"), "开局战绩");
+    }
+
+    /// ADR 073 第 2 期的回执：记录里插件是 `config`、key 是 `change_id`、一行是那句摘要（悬浮窗、游戏里只显示它，ADR 066）、
+    /// `receipt` 给界面画「撤销」；不给她那句、不出声。撤销以后同一个 key 再放一次：内容变了（原地更新），一行前面写“已撤销”，
+    /// `receipt.state` 是 `reverted`、带谁撤销的。
+    #[test]
+    fn a_config_receipt_is_a_line_with_an_undo_and_updates_in_place_when_undone() {
+        use kotone_core::catalog::Caller;
+        use kotone_core::config::ops::Item;
+        let her = Caller::companion();
+        let items = [Item {
+            key: "kotone.output.speech.merge_window_ms".into(),
+            label: "低紧急度提醒合并等待".into(),
+            before: json!(300),
+            after: json!(800),
+        }];
+        let summary = "把低紧急度提醒合并等待 300 → 800 毫秒";
+        let receipt = ConfigReceipt {
+            change_id: "cfg-1",
+            by: &her,
+            items: &items,
+            summary,
+            reason: "玩家说推送太频繁了",
+            reverts: None,
+            undone: None,
+        };
+        let (spec, push, extra) = config_receipt_push(&receipt);
+        assert!(push.voice.is_empty() && !push.tell_her && push.card.is_none());
+        let mut record =
+            pushes::record(CONFIG_RECEIPT_PLUGIN, CONFIG_RECEIPT_NAME, &spec, &push, "");
+        record["receipt"] = extra;
+        assert_eq!(record["plugin"], "config");
+        assert_eq!(record["key"], "cfg-1");
+        assert_eq!(record["line"]["cells"][0]["text"], summary);
+        assert_eq!(record["receipt"]["state"], "applied");
+        assert_eq!(record["receipt"]["changeId"], "cfg-1");
+        assert_eq!(record["receipt"]["items"][0]["after"], 800);
+        assert_eq!(record["receipt"]["by"]["kind"], "companion");
+
+        let player = Caller::Player;
+        let undone = ConfigReceipt {
+            undone: Some((&player, "cfg-2")),
+            ..receipt
+        };
+        let (spec, push, extra) = config_receipt_push(&undone);
+        let mut again =
+            pushes::record(CONFIG_RECEIPT_PLUGIN, CONFIG_RECEIPT_NAME, &spec, &push, "");
+        again["receipt"] = extra;
+        assert_eq!(again["key"], "cfg-1");
+        assert_eq!(
+            again["line"]["cells"][0]["text"],
+            format!("已撤销：{summary}")
+        );
+        assert_eq!(again["receipt"]["state"], "reverted");
+        assert_eq!(again["receipt"]["undoneChangeId"], "cfg-2");
+        assert_ne!(pushes::content_hash(&record), pushes::content_hash(&again));
+        assert!(matches!(
+            pushes::decide(
+                Some(Record {
+                    conversation: "c".into(),
+                    at_ms: 1,
+                    hash: pushes::content_hash(&record),
+                    voice: Vec::new(),
+                    said: String::new(),
+                    legacy: false,
+                }),
+                pushes::content_hash(&again),
+                false
+            ),
+            Decision::Update(_)
+        ));
+        // 她改的不带名字（界面写“{名字}改的”）
+        assert!(record["receipt"].get("byName").is_none());
+    }
+
+    /// 回执上“谁改的”：自动化带名字（这里没有打开自动化库，找不到名字就是 id，不会落成“你改的”）；撤销的人也一样。
+    #[test]
+    fn a_config_receipt_names_the_automation_that_made_it() {
+        use kotone_core::catalog::{Author, Caller};
+        let by = Caller::automation("a-1", Author::Player);
+        let player = Caller::Player;
+        let receipt = ConfigReceipt {
+            change_id: "cfg-1",
+            by: &by,
+            items: &[],
+            summary: "把弹幕字号 28 → 32",
+            reason: "玩家说弹幕太小",
+            reverts: None,
+            undone: Some((&player, "cfg-2")),
+        };
+        let (_, _, extra) = config_receipt_push(&receipt);
+        assert_eq!(extra["by"]["kind"], "automation");
+        assert_eq!(extra["byName"], "a-1");
+        assert!(extra.get("undoneByName").is_none());
+    }
+
+    /// 配置改动的回执不记进最近的输出（`output.recent`）：它是改设置的结果，不是谁在往外说话；插件推送、卡片照记。
+    #[test]
+    fn config_receipts_stay_out_of_recent_outputs() {
+        assert!(!record_in_recent(&Sender::Receipt {
+            receipt: json!({}),
+            fresh: true
+        }));
+        assert!(record_in_recent(&Sender::Plugin));
+        assert!(record_in_recent(&Sender::Card {
+            source: "自动化 · 测试".into(),
+            in_text: "自动化 · 测试".into(),
+            fresh: true
+        }));
     }
 }
 

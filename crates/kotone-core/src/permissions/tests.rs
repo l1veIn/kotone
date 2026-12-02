@@ -971,3 +971,135 @@ fn plugin_rows_keep_what_the_player_set() {
     };
     assert_eq!(huge.ask_limit(), MAX_ASKS_PER_DAY);
 }
+
+/// ADR 073 第 2 期的五个能力照权限表（“玩家定的”第一条）：查、看偏离、最近输出只读，谁都直接给；`config.set` / `config.revert`
+/// 是动本机——她（主会话、后台的事）默认直接改（每次留带「撤销」的回执），玩家写的自动化程序里直接调，外部 Agent 照它的规矩
+/// 先问（完全信任的不问）；玩家把她那一行设成先问 / 禁止、只读模式照样管；插件带的自动化要玩家确认。
+#[test]
+fn config_tools_follow_the_table() {
+    use crate::catalog::host;
+    let caps = crate::catalog::host::host_capabilities();
+    let request = |name: &str| {
+        let cap = caps.iter().find(|c| c.name == name).unwrap();
+        (cap.side_effects.clone(), cap.effect)
+    };
+    let her = Caller::companion();
+    let background = Caller::Companion { background: true };
+    let claude = Caller::external_connection("claude", "c-1");
+    let mine = Caller::automation("a-1", Author::Player);
+    let farm = Caller::automation("farm.tidy", Author::Plugin { id: "farm".into() });
+    let table = Table::default();
+    for name in [
+        host::TOOL_CONFIG_SEARCH,
+        host::TOOL_CONFIG_DIFF,
+        host::TOOL_OUTPUT_RECENT,
+    ] {
+        let (effects, effect) = request(name);
+        assert_eq!(effect, crate::catalog::Effect::Read, "{name}");
+        let req = Request::new(name, &effects).with_effect(effect);
+        for caller in [&her, &background, &claude, &mine] {
+            assert_eq!(
+                table.decide(caller, &req),
+                Decision::Allow,
+                "{name} {caller:?}"
+            );
+        }
+        // 第三方插件带的自动化：没点过“好”只读的也不能用；点过的只读直接给
+        assert!(
+            matches!(table.decide(&farm, &req), Decision::Deny { .. }),
+            "{name}"
+        );
+        let mut accepted = Table::default();
+        accepted.plugin_automations.insert(
+            "farm".into(),
+            PluginAutomations {
+                accepted: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(accepted.decide(&farm, &req), Decision::Allow, "{name}");
+    }
+    for name in [host::TOOL_CONFIG_SET, host::TOOL_CONFIG_REVERT] {
+        let (effects, effect) = request(name);
+        assert_eq!(effects, [host::WRITES_CONFIG], "{name}");
+        assert_eq!(effect, crate::catalog::Effect::Local, "{name}");
+        let req = Request::new(name, &effects).with_effect(effect);
+        assert_eq!(table.decide(&her, &req), Decision::Allow, "{name}");
+        assert_eq!(table.decide(&background, &req), Decision::Allow, "{name}");
+        assert_eq!(table.standing(&mine, &req, None), Standing::Run, "{name}");
+        assert!(
+            matches!(table.decide(&claude, &req), Decision::Ask { ref reason } if reason.contains("动本机")),
+            "{name}"
+        );
+        // 插件带的自动化：第三方没点过“好”什么都不能用；点过的要玩家确认这一个工具
+        assert!(
+            matches!(table.decide(&farm, &req), Decision::Deny { .. }),
+            "{name}"
+        );
+        let mut accepted = Table::default();
+        accepted.plugin_automations.insert(
+            "farm".into(),
+            PluginAutomations {
+                accepted: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            matches!(accepted.decide(&farm, &req), Decision::Ask { .. }),
+            "{name}"
+        );
+        // 玩家设的规矩照样管
+        for (policy, want) in [
+            (
+                Policy {
+                    mode: Mode::ReadOnly,
+                    rules: Default::default(),
+                },
+                "deny",
+            ),
+            (
+                Policy {
+                    mode: Mode::Default,
+                    rules: [(name.to_string(), Rule::Ask)].into(),
+                },
+                "ask",
+            ),
+            (
+                Policy {
+                    mode: Mode::Default,
+                    rules: [(name.to_string(), Rule::Deny)].into(),
+                },
+                "deny",
+            ),
+        ] {
+            let got = Table::with_companion(policy).decide(&her, &req);
+            let word = match got {
+                Decision::Allow => "allow",
+                Decision::Ask { .. } => "ask",
+                Decision::Deny { .. } => "deny",
+            };
+            assert_eq!(word, want, "{name}");
+        }
+        // 外部 Agent 设成完全信任：不问
+        let mut trusted = Table::default();
+        trusted.external_agents.insert(
+            "c-1".into(),
+            ExternalAgentRow {
+                name: "claude".into(),
+                full_trust: true,
+            },
+        );
+        assert_eq!(trusted.decide(&claude, &req), Decision::Allow, "{name}");
+    }
+    // 改设置的老路照旧先问（没放宽）
+    assert!(matches!(
+        table.decide(
+            &her,
+            &Request::named(
+                "settings.update",
+                &["writes-settings", "may-register-hotkeys"]
+            )
+        ),
+        Decision::Ask { .. }
+    ));
+}

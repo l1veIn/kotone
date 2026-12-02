@@ -219,6 +219,11 @@ Generated from Kotone's capability catalog (the tools an external Agent gets, in
 | `game.look` | read | true |
 | `game.act` | game | false |
 | `automation.set_params` | local | false |
+| `config.search` | read | true |
+| `config.set` | local | false |
+| `config.diff` | read | true |
+| `config.revert` | local | false |
+| `output.recent` | read | true |
 | `kotone.state` | read | true |
 | `game_chat.send` | external | false |
 <!-- 生成的表到这里 -->

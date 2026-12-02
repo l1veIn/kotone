@@ -78,10 +78,23 @@ pub fn speech_runtime(app: &AppHandle) -> Option<Arc<SpeechRuntime>> {
     app.try_state::<Output>().map(|o| o.speech.clone())
 }
 
-/// 最近的输出（地基共用的那一份；还没建好时 None）。第 2 期 `output.recent` 读它，弹幕、一行字、卡片往里写。
-#[allow(dead_code)]
+/// 最近的输出（地基共用的那一份；还没建好时 None）。`output.recent` 读它（ADR 073 第 2 期）；说话队列自己往里写 `say`，
+/// 弹幕、一行字、卡片经 [`remember`] 写。
 pub fn recent_outputs(app: &AppHandle) -> Option<SharedOutputs> {
     app.try_state::<Output>().map(|o| o.outputs.clone())
+}
+
+/// 记一条弹幕、一行字、卡片进最近的输出（谁发的、摘要、发没发出去）。还没建好时什么都不做。
+pub fn remember(
+    app: &AppHandle,
+    kind: kotone_core::output::OutputKind,
+    caller: kotone_core::catalog::Caller,
+    text: &str,
+    status: kotone_core::output::OutputStatus,
+) {
+    if let Some(outputs) = recent_outputs(app) {
+        outputs.record(std::time::Instant::now(), kind, caller, text, status);
+    }
 }
 
 /// 外壳登记的“她刚念过一句”（还没建好时什么都不做）。

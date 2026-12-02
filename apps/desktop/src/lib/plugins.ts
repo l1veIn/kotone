@@ -316,7 +316,11 @@ export const sourceRisk = (m: PluginManifest, s: PluginSourceSpec) => (s.risk ? 
  * 也走推送，记成 plugin = "automation"，那是本体的“自动化”，不是插件，名字用本体的文案；外部 Agent 的卡片（ADR 061）记成
  * plugin = "external-agent"。聊天里卡片上面那一行另写名字（标题），这里只要“谁”。 */
 export const pushFromName = (id: string, fallback: string) =>
-  id === "automation" ? m.auto_push_from() : id === "external-agent" ? m.push_from_external_agent() : pluginText(id, "name", fallback);
+  id === "automation" ? m.auto_push_from()
+    : id === "external-agent" ? m.push_from_external_agent()
+    // 配置改动的回执（ADR 073 第 2 期）：悬浮窗那一行的来源
+    : id === "config" ? m.chat_config_receipt_from()
+    : pluginText(id, "name", fallback);
 /** 推送的来源写全（悬浮窗那一行只有这里写是谁发的，ADR 061：“自动化 · 连败安慰”“外部 Agent · Claude”“英雄联盟 · 成装提醒”）：
  * 后端记的 `pluginName` 带“ · ”的，后面那段（自动化名）照留；旧记录（只有“自动化”）只写“自动化”。 */
 export function pushSourceName(id: string, fallback: string): string {

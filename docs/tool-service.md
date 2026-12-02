@@ -234,6 +234,11 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `game.look` | 只读 | 伙伴 | 地基 |
 | `game.act` | 动游戏 | 伙伴、自动化 `tool()` | 地基 |
 | `automation.set_params` | 动本机 | 伙伴 | 自动化 |
+| `config.search` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `config.set` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `config.diff` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `config.revert` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `output.recent` | 只读 | 伙伴 | 地基 |
 | `kotone.state` | 只读 | 伙伴、自动化 `tool()`、插件桥（ADR 065） | 地基 |
 | `game_chat.send` | 对外 | 伙伴 | 地基 |
 <!-- 生成的表到这里 -->
@@ -432,6 +437,11 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `profiles.save` / `profiles.delete` | `profile` / `id` | 保存（内置 profile 记住被删的内置热词）/ 删除（内置恢复出厂，导入的永久删除） |
 | `hotkeys.status` | 无 | 热键注册状态（失败原因，如被其他程序占用）；`bindings[]`：全部热键（本体的、插件的、自己加的、固定的 Esc），每项有键、绑的命令（`command`，如 `kotone.call`、`kotone.stop`）或者自己加的要做什么（`action`：`say` 叫她带一句话即快捷指令、`automation` 运行一条自动化；`tool` 是 0.2.0 以前加的、程序里调不了的调工具，照旧能按、不能再加，ADR 063）、来源、字段、在哪改（`page`）和 `conflicts`（冲突的 id，可能指 `gameKeys[]` 里游戏配置的聊天键、控制台触发键）。**自己加的行 id 是 `custom.<条目 id>`**（`hotkeys.bindings[].id`；`named[]` 里快捷指令的登记 id 也从 `quick-message-1`…`8` 改成这个，没绑键的不在 `named[]` 里）；运行自动化的那一行有 `press`（`tap` 按一下，`hold` 按住：按下时开始跑、松开时给它发“松开”信号，热键表那一条写 `{"automation": "<自动化 id>", "press": "hold"}`，ADR 063）；固定的系统键（停下热键、Esc）有 `fixed: true`；按不了的有 `blocked`（原因：权限里设成了禁止，或者设成每次问——热键上不再单独确认，ADR 063），最近一次按下的结果在 `lastRun {atMs, ok, message}` |
 | `hotkeys.conflicts` | `key`、`except`（正在改的那一项的 id，可省；命令名、`custom.<id>`，第 1 期的 `assistant`、`record` 和快捷指令的 `quick-message-n` 也认） | `conflicts[]`：已经占着这个键的热键、Esc、游戏配置的聊天键和控制台触发键（有就别用这个键）；`warnings[]`：与常见游戏键位的冲突提示 |
+| `config.search` | `query`（关键词，空格分开，中文口语、键名、标签都行）、`scope?`（命名空间 `kotone` / `plugin` / `automation` 或键的前缀）、`only_modified?` | 配置目录（ADR 073）里命中的条目，按命中的词数排，最多 20 条（`total`、`truncated`）：完整键（`kotone.<路径>`）、名字、说明、种类、选项 / 范围、默认值、现在的值、`modified`、`settable`（不能经 `config.set` 改的带 `whyNot`）。`secret` 的值一律 `***`。插件设置、自动化参数第 3 期才进目录（查 `plugin` / `automation` 时 `note` 说明）。ADR 073 第 2 期 |
+| `config.set` | `changes`（`[{key, value}]`，1–10 项）、`reason`（必填，为什么改） | 整批先校验（键在目录里、能经这里改、类型 / 选项 / 范围），有一项不行一项都不改；全能改再经和设置页**同一个**保存事务存（热更新、只存非默认），记一条变更历史（`changeId`、调用方、`before`、`after`、`reason`），在当前会话落一张带「撤销」的回执卡片。返回 `changeId`、`changed[{key, label, before, after}]`、`unchanged`、`summary`（一句话）、`effects`（同 `settings.update`）、`receipt`。拒绝：`secret`、权限表、提权开关、对外工具服务的开关、结构化的值（用 `settings.update`）、`plugin.*` / `automation.*`（还不能改）。权限：她默认允许（必出回执），外部 Agent 先问。ADR 073 第 2 期 |
+| `config.diff` | `scope?` | 偏离默认的每一项：键、名字、现在的值、默认值，有变更历史的带 `lastChange {changeId, caller, reason, atMs}`。`secret` 的值 `***` |
+| `config.revert` | `change_id`（撤销那一次）或 `keys`（这几项恢复默认，最多 10 项）二选一，`reason?` | 撤销本身也是一次修改（新的 `changeId`、记进历史、`reverts` 是撤销的那一次、落一张新回执，原来那张回执原地变成“已撤销”），所以还能再撤销。那一次的某项之后又被改过就整批不撤，说是哪一项。玩家点回执上的「撤销」走的是同一条路（调用方记成玩家） |
+| `output.recent` | `minutes?`（1–30，默认 5）、`caller?`（`companion` / `automation:<id>` / `plugin:<id>` / `agent:<名字>`，或只写前一段） | 最近几分钟经地基的输出（ADR 061）发出的 `say` / `danmaku` / `line` / `card`：每条 `atMs`、`kind`、`caller`、`from`、`summary`（她边生成边念的回答记真念出来的字）、`status`（`delivered` / `merged` / `interrupted` / `expired` / `overflow` / `replaced` / …），加按来源的 `bySource[{from, count, dropped}]`。只在内存里，重启就没了。结果里有别人写的字（标不可信） |
 | `input.check` | 无 | 低级键盘钩子与模拟输入（SendInput）自检，不需要先启动运行时 |
 | `elevation.status` | 无 | 是否已提权、能否提权、前台游戏是否以管理员运行 / 独占全屏 |
 | `elevation.restart` | 无 | 先返回 `status=restarting`，再弹系统 UAC：用户同意后本实例退出、新的提权实例接替（新 `instanceId`，用 `app status` 重连）；拒绝则发布 `elevation.restart.failed`，本实例继续运行 |

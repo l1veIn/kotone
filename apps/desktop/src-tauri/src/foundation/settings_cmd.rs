@@ -64,15 +64,17 @@ pub(crate) fn update_settings(
     state: tauri::State<SharedState>,
     patch: serde_json::Value,
 ) -> Result<Settings, String> {
-    apply_update(app, state, patch)
+    apply_update(app, state, patch, &[])
 }
 
 /// 补丁（界面的通用保存、她和外部 Agent 的 `settings.update`、「设置 → 热键」的加 / 改 / 删）走这一条路：校验、对齐热键表、
-/// 冲突、登记。
+/// 冲突、登记。`expect`（`config.set` / `config.revert` 用）：这几个路径存之前应该是的值，在事务里再比一次，不一样整个不存
+/// （`kotone_core::config::ops::check_expected`）。
 fn apply_update(
     app: AppHandle,
     state: tauri::State<SharedState>,
     patch: serde_json::Value,
+    expect: &[(String, serde_json::Value)],
 ) -> Result<Settings, String> {
     let hearing_manager = app.try_state::<runtime::HearingManager>();
     let configuration_guard = hearing_manager.as_ref().map(|m| m.configuration_guard());
@@ -99,6 +101,11 @@ fn apply_update(
     let mut input_configuration = None;
     let (old, updated, ()) = state.settings_repository.update_with(
         |next| {
+            if !expect.is_empty() {
+                let current =
+                    serde_json::to_value(&*next).map_err(|e| format!("序列化配置失败: {e}"))?;
+                kotone_core::config::ops::check_expected(&current, expect)?;
+            }
             let previous = next.clone();
             let mut merged =
                 serde_json::to_value(&*next).map_err(|e| format!("序列化配置失败: {e}"))?;
@@ -224,8 +231,17 @@ pub(crate) fn update_settings_from_backend(
     app: &AppHandle,
     patch: serde_json::Value,
 ) -> Result<Settings, String> {
+    update_settings_expecting(app, patch, &[])
+}
+
+/// 和 [`update_settings_from_backend`] 一样，存之前在事务里再比一次这几个路径的值（`config.set` / `config.revert`）。
+pub(crate) fn update_settings_expecting(
+    app: &AppHandle,
+    patch: serde_json::Value,
+    expect: &[(String, serde_json::Value)],
+) -> Result<Settings, String> {
     use tauri::Emitter as _;
-    let updated = update_settings(app.clone(), app.state(), patch)?;
+    let updated = apply_update(app.clone(), app.state(), patch, expect)?;
     let _ = app.emit("kotone://settings-changed", &updated);
     Ok(updated)
 }

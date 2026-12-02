@@ -338,6 +338,8 @@ async fn play(reply: Arc<Reply>, bubble: bool) {
     // 这一轮怎么结束的（记进地基的最近输出，ADR 073）：玩家让她停下（停止、呼叫键打断）算停下；模型撤回了、一个字也没念出来
     // 算没念出来；念出来了算念了
     if let Some(turn) = guard {
+        // 排的时候字还没来：最近的输出里记真念出来的字（ADR 073 第 2 期）
+        turn.set_spoken_text(reply.stream.started_text().trim());
         let result = if turn.stop_token().is_cancelled() || reply.interrupted.load(Ordering::SeqCst)
         {
             Err(Unspoken::Stopped)

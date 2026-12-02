@@ -54,6 +54,8 @@ pub const EFFECT_OF: &[(&str, Effect)] = &[
     ("unloads-local-model", Effect::Local),
     ("mutates-agent-requests", Effect::Local),
     ("writes-settings", Effect::Local),
+    // ADR 073 第 2 期：config.set / config.revert
+    ("writes-config", Effect::Local),
     ("may-register-hotkeys", Effect::Local),
     ("writes-credentials", Effect::Local),
     ("deletes-credentials", Effect::Local),

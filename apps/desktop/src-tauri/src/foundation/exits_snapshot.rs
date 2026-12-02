@@ -680,6 +680,92 @@ fn as_before_067_2(mut current: Value) -> Value {
     current
 }
 
+/// ADR 073 第 2 期有意的变化：多了配置目录的四个能力（`config.search` / `config.set` / `config.diff` / `config.revert`）和
+/// `output.recent`。她的清单里在「设置」组，主会话和后台都拿（她当场查最近的输出、查配置、改、撤销）；`config.set` /
+/// `config.revert` 的副作用是 `writes-config`（影响“动本机”，她默认允许、必出回执），另外三个只读（`output.recent` 的结果里有
+/// 别人写的字，标不可信）。外部 Agent 的列表里参数、说明、结果照目录。程序里：四个配置目录的直接能调（玩家、她写的自动化
+/// 借她那一行，`writes-config` 她默认允许；每次改都留回执），`output.recent` 结果不可信、程序里调不了。先查是这个样子，再拿掉。
+fn as_before_073_2(mut current: Value) -> Value {
+    use kotone_core::catalog::host as h;
+    let catalog = super::catalog::catalog();
+    for (name, writes) in [
+        (h::TOOL_CONFIG_SEARCH, false),
+        (h::TOOL_CONFIG_SET, true),
+        (h::TOOL_CONFIG_DIFF, false),
+        (h::TOOL_CONFIG_REVERT, true),
+        (h::TOOL_OUTPUT_RECENT, false),
+    ] {
+        let cap = catalog.get(name).unwrap().clone();
+        let untrusted = name == h::TOOL_OUTPUT_RECENT;
+        let side_effects = if writes {
+            json!([h::WRITES_CONFIG])
+        } else {
+            json!([])
+        };
+        // 她的清单
+        let mut parameters = cap.input.clone();
+        parameters["type"] = json!("object");
+        let list = current["companion"].as_array_mut().unwrap();
+        let at = position(list, name);
+        assert_eq!(
+            list[at],
+            json!({
+                "name": name,
+                "group": "settings",
+                "source": "Service",
+                "untrusted": untrusted,
+                "main": true,
+                "background": true,
+                "ownWait": false,
+                "bindable": true,
+                "sideEffects": side_effects,
+                "parameters": parameters,
+                "description": fingerprint(&cap.description),
+            }),
+            "她的清单里的 {name}"
+        );
+        list.remove(at);
+        // 外部 Agent
+        let list = current["external"].as_array_mut().unwrap();
+        let at = position(list, name);
+        assert_eq!(
+            list[at],
+            json!({
+                "name": name,
+                "version": 1,
+                "status": "implemented",
+                "ready": true,
+                "notReadyReason": null,
+                "dataEgress": "none",
+                "sideEffects": side_effects,
+                "inputSchema": cap.input,
+                "outputSchema": fingerprint_json(cap.output.as_ref().unwrap()),
+                "description": fingerprint(&cap.description),
+                "effect": if writes { "local" } else { "read" },
+            }),
+            "外部 Agent 的列表里的 {name}"
+        );
+        list.remove(at);
+        // 程序里
+        let program = current["automation"]
+            .as_object_mut()
+            .unwrap()
+            .remove(name)
+            .unwrap_or_else(|| panic!("程序里查得到 {name}"));
+        let expected = if untrusted {
+            let blocked = format!(
+                "Blocked({:?})",
+                format!("{name} 的结果是别人写的字，程序拿不到（只回 status），调了也白调")
+            );
+            json!({"saved": blocked, "adhoc": blocked})
+        } else {
+            json!({"saved": "Ready", "adhoc": "Ready"})
+        };
+        assert_eq!(program, expected, "程序里的 {name}");
+    }
+    current
+}
+
 #[test]
 fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let settings = Settings::default();
@@ -687,7 +773,9 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
-    let current = as_before_062_3(as_before_062_2(as_before_074_2(as_before_067_2(current))));
+    let current = as_before_062_3(as_before_062_2(as_before_074_2(as_before_067_2(
+        as_before_073_2(current),
+    ))));
     let current = as_before_061_2(without_new_state(current), &before);
     let current = as_before_061_4(current, &before);
     let current = as_before_the_merge(current, &before);
@@ -1436,6 +1524,6 @@ fn every_host_capability_has_a_handler_in_its_block() {
         );
         checked += 1;
     }
-    // ADR 067 第 2 期加了 automation.set_params（67 → 68）
-    assert_eq!(checked, 68, "67 个交给宿主的，加 kotone.state");
+    // ADR 067 第 2 期加了 automation.set_params（67 → 68）；ADR 073 第 2 期加了配置目录的四个和 output.recent（68 → 73）
+    assert_eq!(checked, 73, "72 个交给宿主的，加 kotone.state");
 }

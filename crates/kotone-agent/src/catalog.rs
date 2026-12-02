@@ -76,6 +76,12 @@ pub const SERVICE_MAIN: &[&str] = &[
     "settings.describe",
     "settings.get",
     "settings.update",
+    // 配置目录（ADR 073 第 2 期）：查、直接改（留一张能撤销的回执）、看偏离默认的、撤销，和最近的输出（谁在刷屏）
+    "config.search",
+    "config.set",
+    "config.diff",
+    "config.revert",
+    "output.recent",
     // 换角色
     "roles.list",
     "roles.switch",
@@ -217,8 +223,8 @@ pub const GROUPS: &[(&str, &str, &str)] = &[
     ),
     (
         "settings",
-        "设置（游戏配置、热键、连接、声音、输入）",
-        "设置 配置 游戏配置 热键 连接 Key 麦克风 输入法 开机 管理员 settings profile hotkey",
+        "设置（游戏配置、热键、连接、声音、输入、提醒合并；最近说了什么、弹了什么）",
+        "设置 配置 游戏配置 热键 连接 Key 麦克风 输入法 开机 管理员 推送 提醒 太吵 太频繁 合并 撤销 改回去 最近 settings profile hotkey config undo recent",
     ),
     (
         "models",
@@ -253,6 +259,8 @@ pub fn group_of(name: &str) -> &'static str {
         "automation" | "saved" => "automation",
         "settings" | "profiles" | "hotkeys" | "connections" | "audio" | "input" | "postprocess"
         | "autostart" | "elevation" => "settings",
+        // 配置目录和最近的输出（ADR 073 第 2 期）
+        "config" | "output" => "settings",
         "models" | "speech" | "stt" | "wake" => "models",
         "shell" | "file" => "computer",
         "browser" => "browser",

@@ -209,6 +209,8 @@ test("words the glossary says not to use stay out of everything players see or s
     "crates/kotone-core/src/config/foundation.rs",
     // 地基各模块自己登记进配置目录的说明（说话队列 kotone.output.speech.*，ADR 073）
     "crates/kotone-core/src/output/settings.rs",
+    // 配置目录的四个能力给她和外部 Agent 的说法、回执卡片上那句摘要（ADR 073 第 2 期）
+    "crates/kotone-core/src/config/ops.rs",
     // 热键表里每个热键的名字和在哪改（hotkeys.status / hotkeys.conflicts 原样给她和外部 Agent，ADR 040）
     "crates/kotone-core/src/hotkey_table.rs",
     // 本体命令的名字和说明（热键表里那一行叫什么，ADR 040 D1）

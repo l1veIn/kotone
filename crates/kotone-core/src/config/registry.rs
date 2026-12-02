@@ -248,7 +248,33 @@ impl Registry {
             Store::AutomationParams { .. } => None,
         };
         let value = stored.or_else(|| entry.spec.default.clone())?;
-        Some(redact(&entry.spec, entry.without_excepted(value)))
+        let mut value = redact(&entry.spec, entry.without_excepted(value));
+        mask_key_fields(&mut value);
+        Some(value)
+    }
+}
+
+/// 结构化的值里夹着的 Key（`engineOptions.online-asr.accessToken` 这种：凭据库写不进去时明文留在配置里，ADR 048）：
+/// 字段名是 [`crate::model_secrets::FIELDS`] 里的，不管在第几层，值换成 `***`（空的不动）。
+pub fn mask_key_fields(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (name, inner) in map.iter_mut() {
+                let is_key = crate::model_secrets::FIELDS.iter().any(|f| f.field == name);
+                let filled = match inner {
+                    Value::Null => false,
+                    Value::String(s) => !s.is_empty(),
+                    _ => true,
+                };
+                if is_key && filled {
+                    *inner = Value::String(SECRET_MASK.into());
+                } else {
+                    mask_key_fields(inner);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(mask_key_fields),
+        _ => {}
     }
 }
 

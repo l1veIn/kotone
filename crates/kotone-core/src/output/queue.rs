@@ -634,6 +634,20 @@ impl SpeechQueue {
         events
     }
 
+    /// 边生成边念的那一路（排的时候字还没来，[`Offer`] 的 `text` 是空的）：把真念出来的字记到正在念的这一句上，结束时
+    /// 记进最近的输出的是它（ADR 073 第 2 期）。不是正在念的那句什么都不动；返回是不是。
+    pub fn set_spoken_text(&mut self, ticket: Ticket, text: &str) -> bool {
+        match self.speaking.as_mut() {
+            Some(speaking) if speaking.ticket == ticket => {
+                if let Some(leader) = speaking.members.first_mut() {
+                    leader.offer.text = text.to_string();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// 这一句结束了（念完、停下、没念出来，或者被掐掉以后桌面端停好了）：让出来，按 `how` 记进最近的输出（被掐掉的已经
     /// 记成“打断”，不再记）。别的票号什么都不动。返回是不是正在念的那句。
     pub fn finished(&mut self, ticket: Ticket, now: Instant, how: Finish) -> bool {

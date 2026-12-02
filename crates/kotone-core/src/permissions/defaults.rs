@@ -3,7 +3,7 @@
 //! - 默认需要询问：改设置与配置、删除、退出 / 重启、管理员提权、开机自启、下载模型、
 //!   **AI 新写的程序第一次运行**（`automation.run` 带 `source`）；读状态、截图、识别、播报、
 //!   提醒、打字、运行已保存的自动化、停止，直接执行；不认识的副作用标记一律询问。
-//! - 一共 61 条：默认允许的 30 种副作用、默认要问的 28 种，加上 `.delete` / `.clear` 结尾、AI 新写的程序、不认识的标记三条
+//! - 一共 61 条：默认允许的 30 种副作用（ADR 073 第 2 期加了第 31 种 `writes-config`：她经配置目录改非敏感配置，不在 059 的快照里）、默认要问的 28 种，加上 `.delete` / `.clear` 结尾、AI 新写的程序、不认识的标记三条
 //!   （快照 `apps/desktop/src-tauri/src/foundation/snapshots/059-permissions-before.json` 逐条锁住）。
 
 use super::{Decision, Request};
@@ -53,6 +53,9 @@ const ALLOWED_EFFECTS: &[&str] = &[
     "shows-ui",
     // ADR 046：她运行的已保存自动化里，玩家在「自动化」页允许过的工具（见 CONFIRMED_TOOL_EFFECT）。
     CONFIRMED_TOOL_EFFECT,
+    // ADR 073“玩家定的”第一条（2026-11-30）：她经配置目录改非敏感配置（config.set / config.revert）默认直接改，每次都在当前会话
+    // 留一张带「撤销」的回执；凭据、权限表、提权开关经它一律改不了（`config::ops::refusal`）。玩家设成先问 / 禁止照常生效。
+    crate::catalog::host::WRITES_CONFIG,
 ];
 
 /// 她运行已保存的自动化（`saved.<id>`）时，程序里玩家在「自动化」页允许过的工具，默认要问的那些副作用换成这一个

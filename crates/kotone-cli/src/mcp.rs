@@ -988,12 +988,18 @@ mod tests {
             kotone_tools::catalog::default_catalog(&kotone_tools::ServiceLimits::default());
         // ADR 074 第 2 期：屏幕标注 overlay.draw / overlay.clear 也给外部 Agent（能力表“四出口”），同样照目录列、拿掉比
         // ADR 067 第 2 期：改插件带的自动化的参数 automation.set_params（影响“动本机”），同样照目录列、拿掉比
+        // ADR 073 第 2 期：配置目录的四个能力和 output.recent，同样照目录列、拿掉比
         for name in [
             "danmaku",
             "card",
             "overlay.draw",
             "overlay.clear",
             "automation.set_params",
+            "config.search",
+            "config.set",
+            "config.diff",
+            "config.revert",
+            "output.recent",
         ] {
             let at_new = at(&listed, &mcp_name(name));
             let cap = catalog.get(name).unwrap();
@@ -1002,7 +1008,12 @@ mod tests {
                 json!(cap.description),
                 "{name}"
             );
-            assert_eq!(listed[at_new]["inputSchema"], cap.input, "{name}");
+            // MCP 的 inputSchema 顶层只写 object（目录里可以不带参数的写成 ["object", "null"]，配置目录那几个就是）
+            let mut input = cap.input.clone();
+            if input["type"] == json!(["object", "null"]) {
+                input["type"] = json!("object");
+            }
+            assert_eq!(listed[at_new]["inputSchema"], input, "{name}");
             listed.remove(at_new);
         }
         // ADR 058 第 2 期：外部 Agent 的 agent.reply 并进了 say（位置不变）。ADR 061 第 2 期统一了 say 的参数（有意的变化：

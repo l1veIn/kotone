@@ -13,7 +13,7 @@ use kotone_core::cancel::CancellationToken;
 use kotone_core::catalog::Caller;
 use kotone_core::output::args::Say;
 use kotone_core::output::settings::{DanmakuConfig, OutputConfig};
-use kotone_core::output::DeliveryKind;
+use kotone_core::output::{DeliveryKind, OutputKind, OutputStatus};
 use kotone_core::output::{Offer, DEFAULT_URGENCY};
 use kotone_core::speech::SpeechRequest;
 use tauri::{AppHandle, Manager};
@@ -65,6 +65,14 @@ impl By {
     /// 自动化程序里只给了话的 `say()`（ADR 061：缺省 urgency 1、10 秒不用说了、改弹幕）。`caller` 是这条自动化。
     pub fn automation(caller: Caller, name: &str) -> Self {
         Self::say(caller, automation_source(name), &Say::new(""))
+    }
+
+    /// 谁说的（记最近的输出用）：她的话算让她跑这一轮的那一方（[`her_caller`]）。
+    fn caller(&self) -> Caller {
+        match self {
+            By::Her => her_caller(),
+            By::Others { caller, .. } => caller.clone(),
+        }
     }
 
     /// 排进队列的那一句。只出声、由队列念的别人的话可以合并（`mergeable`）。
@@ -178,9 +186,16 @@ pub async fn deliver_with(
     };
     let use_voice = delivery.contains(&DeliveryKind::Voice);
     if !use_voice {
-        // 弹幕不排说话队列（它不出声）
+        // 弹幕不排说话队列（它不出声）；记进最近的输出（ADR 073 第 2 期：谁发的、发没发出去）
         if delivery.contains(&DeliveryKind::Danmaku) {
-            danmaku::deliver(app, &text, &current_style(app), &cancel).await?;
+            let shown = danmaku::deliver(app, &text, &current_style(app), &cancel).await;
+            let status = match &shown {
+                Ok(()) => OutputStatus::Delivered,
+                Err(_) if cancel.is_cancelled() => OutputStatus::Stopped,
+                Err(_) => OutputStatus::Unspoken,
+            };
+            super::remember(app, OutputKind::Danmaku, by.caller(), &text, status);
+            shown?;
         }
         return Ok(delivery);
     }

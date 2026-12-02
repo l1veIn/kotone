@@ -662,6 +662,31 @@ fn recent_outputs_are_remembered_with_their_source() {
     assert_eq!(texts, ["二", "三"], "环形缓冲只留最近的");
 }
 
+/// 她边生成边念的那一路排的时候字还没来：念的时候把真念出来的字记上，最近的输出里记的是它（ADR 073 第 2 期）；
+/// 不是正在念的那句什么都不动。
+#[test]
+fn a_streamed_reply_is_remembered_with_what_she_actually_said() {
+    let mut queue = SpeechQueue::new(SpeechQueueConfig {
+        merge_window: Duration::ZERO,
+        ..SpeechQueueConfig::default()
+    });
+    let now = Instant::now();
+    let (ticket, _) = queue.offer(her(""), now, false).unwrap();
+    let (waiting, _) = queue.offer(plugin(1, "大龙刷新了"), now, false).unwrap();
+    queue.poll(now, false);
+    assert!(!queue.set_spoken_text(waiting, "不是它"));
+    assert!(queue.set_spoken_text(ticket, "先出无尽"));
+    assert!(queue.set_spoken_text(ticket, "先出无尽，再出饮血"));
+    queue.finished(ticket, now, Finish::Spoke);
+    let said: Vec<String> = queue
+        .outputs()
+        .query(now, None, None)
+        .iter()
+        .map(|e| e.summary.clone())
+        .collect();
+    assert_eq!(said, ["先出无尽，再出饮血"]);
+}
+
 /// 正在念的、排着的都算忙；念完、清空以后不忙。别人的票号念完什么都不动。
 #[test]
 fn busy_covers_speaking_and_waiting() {

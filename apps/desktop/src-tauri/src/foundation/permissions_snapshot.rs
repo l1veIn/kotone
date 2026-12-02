@@ -15,7 +15,9 @@
 //! 16 格逐条认出来（[`refused_up_front`]）：游戏配置说不行的，她这一步就照权限表拒（原来先问 / 先放行，真按的时候再以同一个
 //! 原因拒）——没有一格从“先问”变成“允许”。ADR 060 第 3 期再加 36 格（[`opened_in_060_3`]）：程序里 `tool("game.act")` 从一律拒
 //! 改成照权限表判，每一格写明变成什么。ADR 074 第 2 期她的清单里多了屏幕标注两条（`overlay.draw` / `overlay.clear`，输出第一档）：
-//! 24 格是新的（之前没有），每一格和弹幕（`danmaku`）同一个设置、同一个调用方的那一格一样（[`added_in_074_2`]）。
+//! 24 格是新的（之前没有），每一格和弹幕（`danmaku`）同一个设置、同一个调用方的那一格一样（[`added_in_074_2`]）。ADR 073 第 2 期
+//! 多了配置目录的四个能力和 `output.recent`、一个新的副作用标记 `writes-config`：301 格是新的，每一格和同样样子的老工具那一格
+//! 一样（[`added_in_073_2`]）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -551,6 +553,33 @@ fn added_in_067_2(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
         .map(|decision| decision.replace(save, name))
 }
 
+/// ADR 073 第 2 期新加的配置目录四个能力和 `output.recent` 那几格，加上新的副作用标记 `writes-config` 默认那一格（ADR 073
+/// “玩家定的”第一条：她默认允许，必出回执）。每一格和一个同样样子的老工具同一格一样（名字换掉）：
+/// - `config.search` / `config.diff`：只读、没有副作用，和 `settings.describe` 一样；
+/// - `config.set` / `config.revert`：一个默认允许的“动本机”副作用（`writes-config`），和 `game.focus`（`focuses-window`）一样——
+///   她默认直接做、只读模式拒、玩家设成先问 / 禁止照常生效；
+/// - `output.recent`：只读、结果是别人写的字（不可信），和 `chat.track.read` 一样（程序里调不了）。
+///
+/// 返回那一格应该是什么（不是这几条的格子返回 None）。
+fn added_in_073_2(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
+    use kotone_core::catalog::host as h;
+    if key == format!("/defaults/{}", h::WRITES_CONFIG) {
+        return Some("allow".into());
+    }
+    let (name, like) = [
+        (h::TOOL_CONFIG_SEARCH, h::TOOL_SETTINGS_DESCRIBE),
+        (h::TOOL_CONFIG_DIFF, h::TOOL_SETTINGS_DESCRIBE),
+        (h::TOOL_CONFIG_SET, "game.focus"),
+        (h::TOOL_CONFIG_REVERT, "game.focus"),
+        (h::TOOL_OUTPUT_RECENT, "chat.track.read"),
+    ]
+    .into_iter()
+    .find(|(name, _)| key.starts_with(&format!("/tools/{name}/")))?;
+    let rest = key.strip_prefix(&format!("/tools/{name}/"))?;
+    new.get(&format!("/tools/{like}/{rest}"))
+        .map(|decision| decision.replace(like, name))
+}
+
 fn flatten(prefix: &str, value: &Value, out: &mut BTreeMap<String, String>) {
     match value {
         Value::Object(map) => {
@@ -665,6 +694,7 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     assert_eq!(read_opened.len(), 36, "{read_opened:#?}");
     let mut drawing = 0;
     let mut set_params = 0;
+    let mut config_tools = 0;
     for key in new.keys().filter(|k| !old.contains_key(*k)) {
         if let Some(like_danmaku) = added_in_074_2(&new, key) {
             assert_eq!(new[key], like_danmaku, "{key}：和弹幕那一格一样");
@@ -674,6 +704,11 @@ fn every_caller_and_tool_decides_as_before_the_table() {
         if let Some(like_save) = added_in_067_2(&new, key) {
             assert_eq!(new[key], like_save, "{key}：和 automation.save 那一格一样");
             set_params += 1;
+            continue;
+        }
+        if let Some(expected) = added_in_073_2(&new, key) {
+            assert_eq!(new[key], expected, "{key}：ADR 073 第 2 期写明的样子");
+            config_tools += 1;
             continue;
         }
         changed.push(format!("{key}: <之前没有> → {}", new[key]));
@@ -690,6 +725,15 @@ fn every_caller_and_tool_decides_as_before_the_table() {
         new["/tools/automation.set_params/default/companion"],
         "allow"
     );
+    // ADR 073 第 2 期：5 个能力 × 6 种权限设置 × 10 格（她、后台、热键两格、程序三格、「自动化」页三格），加默认那一格；
+    // 她默认直接改配置（必出回执），外部 Agent 不在这张快照里（`kotone-core` 的 config_tools_follow_the_table 管）
+    assert_eq!(config_tools, 301, "ADR 073 第 2 期的配置目录");
+    assert_eq!(new["/tools/config.set/default/companion"], "allow");
+    assert_eq!(
+        new["/tools/config.set/ask/companion"],
+        "ask:用户设置为每次询问"
+    );
+    assert!(new["/tools/output.recent/default/adhoc"].starts_with("refused:"));
     assert!(
         loosened_rows.is_empty(),
         "从先问变成了允许（{} 条）：\n{}",

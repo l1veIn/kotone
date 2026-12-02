@@ -5,6 +5,7 @@ pub mod bus;
 pub mod catalog;
 pub mod compatibility;
 pub mod computer;
+pub mod config_cmd;
 pub mod connections_cmd;
 pub mod diagnostics;
 pub mod diagnostics_cmd;

@@ -62,6 +62,40 @@ export interface PushRecord {
   summary?: string;
   /** 更新过才有。 */
   updatedAtMs?: number;
+  /** 配置改动的回执（ADR 073 第 2 期，插件 id 是 `config`）：聊天里画成摘要 + 「撤销」，撤销以后原地变成“已撤销”。 */
+  receipt?: ConfigReceipt;
+}
+
+/** 谁改的、谁撤销的（后端的 `Caller`）。 */
+export type ConfigCaller =
+  | { kind: "player" | "kotone" }
+  | { kind: "companion"; background?: boolean }
+  | { kind: "automation"; id: string }
+  | { kind: "plugin"; id: string }
+  | { kind: "externalAgent"; name: string; connection?: string | null };
+
+/** 配置改动的回执（后端 `companion/agent/cards.rs` 的 `config_receipt_push`）。 */
+export interface ConfigReceipt {
+  changeId: string;
+  by: ConfigCaller;
+  /** 自动化、插件的名字（`by` 是这两种时后端带上；找不到名字是 id）。 */
+  byName?: string | null;
+  items: { key: string; label: string; before: unknown; after: unknown }[];
+  /** 一句话：“把低紧急度提醒合并等待 300 → 800 毫秒”。 */
+  summary: string;
+  reason: string;
+  /** 这次本身是撤销哪一次。 */
+  reverts?: string | null;
+  state: "applied" | "reverted";
+  undoneBy?: ConfigCaller | null;
+  undoneByName?: string | null;
+  undoneChangeId?: string | null;
+}
+
+/** 回执上的「撤销」：玩家撤销那一次修改（后端 `config_undo` = 玩家调 `config.revert{change_id}`），回执原地更新成“已撤销”。 */
+export async function configUndo(changeId: string): Promise<unknown> {
+  if (!isTauri) throw new Error(PREVIEW_ERROR);
+  return invoke("config_undo", { changeId });
 }
 /**
  * 推送的界面事件（`kotone://push`，后端 `agent/cards.rs` 的 `emit_push`）：聊天页和悬浮窗都听。

@@ -645,6 +645,15 @@ impl SpeechRuntime {
         self.pump_locked(&mut inner);
     }
 
+    /// 边生成边念的那一路真念出来的字（[`Turn::set_spoken_text`]）。
+    fn set_spoken_text(&self, ticket: Ticket, text: &str) {
+        self.inner
+            .lock()
+            .unwrap()
+            .queue
+            .set_spoken_text(ticket, text);
+    }
+
     /// 排着的不等了：拿掉。
     fn withdraw(&self, ticket: Ticket) {
         let mut inner = self.inner.lock().unwrap();
@@ -734,6 +743,12 @@ impl Turn {
     /// 被掐掉了（更紧急的话、她的应答）：语音已经由队列停了。
     pub fn was_cut(&self) -> bool {
         self.cut.load(Ordering::SeqCst)
+    }
+
+    /// 边生成边念的那一路（[`Turn::text`] 是空的）：把真念出来的字记下，这一轮结束时最近的输出里记的是它（ADR 073 第 2 期：
+    /// `output.recent` 看得到她刚才说了什么）。
+    pub fn set_spoken_text(&self, text: &str) {
+        self.runtime.set_spoken_text(self.ticket, text);
     }
 
     /// 结果告诉合并在这一句里的几条（不说就按“没放完”）。

@@ -3,7 +3,7 @@
   // （宿主画，写明是哪个插件发的）；下面照样子画：一行（几格，带好坏的颜色）、语音（她说的那句）、卡片（插件页面的卡片——
   // 和工具结果的卡片同一个组件 PluginCard：点开在右侧栏打开完整页面）。同一个 key 再推一次时这一条原地重画，位置不动
   // （卡片里的 MCP App 收到新的数据、不重新加载）；带提醒的更新挪到聊天最下面（重新画一张，ADR 043 D5 修订）。
-  // 旧对话里的自动卡片也画成这个（只有卡片）。
+  // 旧对话里的自动卡片也画成这个（只有卡片）。配置改动的回执（`receipt`，ADR 073 第 2 期）画成 ConfigReceiptItem。
   // 玩家点了悬浮窗里的卡片（ADR 043 D6）：滚到这里，外圈闪一下主色。悬浮窗的小窗里也画它：给了 `onOpen`，
   // 卡片上面那一行就交给它（打开 Kotone、定位到这一条），不在右侧栏打开。
   import { Volume2 } from "@lucide/svelte";
@@ -12,6 +12,7 @@
   import { pushFromName, pushTitle } from "../plugins";
   import PluginLogo from "../components/plugins/PluginLogo.svelte";
   import PluginCard from "./PluginCard.svelte";
+  import ConfigReceiptItem from "./ConfigReceiptItem.svelte";
   import { tryAgentChat } from "./context";
 
   let { push, atMs, onOpen }: { push: PushRecord; atMs: number; onOpen?: () => void } = $props();
@@ -45,6 +46,10 @@
 
 <div bind:this={element} class="push-item min-w-0 rounded-xl" class:flashing data-testid="push-item" data-plugin={push.plugin}
   data-key={push.key} data-trigger={push.trigger} aria-label={m.chat_push_label({ plugin: name, title })}>
+  {#if push.receipt}
+    <!-- 配置改动的回执（ADR 073 第 2 期）：摘要 + 「撤销」，不画成插件推送；悬浮窗的小窗里（给了 onOpen）只显示摘要（ADR 066） -->
+    <ConfigReceiptItem receipt={push.receipt} {atMs} summaryOnly={!!onOpen} />
+  {:else}
   <p class="m-0 flex h-6 items-center gap-1.5 text-xs text-muted-foreground" data-testid="push-from">
     <PluginLogo id={push.plugin} {name} size={16} />
     <span class="shrink-0 font-medium text-foreground/85">{m.chat_push_from({ plugin: name })}</span>
@@ -71,6 +76,7 @@
   {/if}
   {#if display}
     <PluginCard {display} {onOpen} summary={push.summary ?? ""} title={push.card?.title ?? ""} plugin={push.plugin} />
+  {/if}
   {/if}
 </div>
 

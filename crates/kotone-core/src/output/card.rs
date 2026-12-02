@@ -66,7 +66,7 @@ pub fn find<'a, M: Entry>(messages: &'a [M], id: &str) -> Option<&'a M> {
 }
 
 /// 内容的指纹：比“同一个 key 这次和上次一样不一样”（[`decide`]）。算的是 `trigger`、卡片、一行、语音的说法、卡片的摘要
-/// （`summary`，ADR 066：悬浮窗和游戏里只显示它，只改了摘要也要更新），不算来源名、这次说的哪句（轮着用）、更新时间。
+/// （`summary`，ADR 066：悬浮窗和游戏里只显示它，只改了摘要也要更新）、配置改动的回执（`receipt`，ADR 073），不算来源名、这次说的哪句（轮着用）、更新时间。
 /// 没有摘要的记录不往里放这一项：以前存进对话的（没有摘要的）算出来和以前一样。FNV-1a
 /// （照 <http://www.isthe.com/chongo/tech/comp/fnv/>，公有领域）：换 Rust 版本也不变，存进对话的内容重启后算出来的还是同一个。
 pub fn content_hash(record: &Value) -> u64 {
@@ -78,6 +78,10 @@ pub fn content_hash(record: &Value) -> u64 {
     });
     if let Some(summary) = record.get("summary").filter(|s| !s.is_null()) {
         content["summary"] = summary.clone();
+    }
+    // 配置改动的回执（ADR 073 第 2 期）：撤销以后原地更新成“已撤销”。只有回执带它，别的卡片算出来和以前一样
+    if let Some(receipt) = record.get("receipt").filter(|r| !r.is_null()) {
+        content["receipt"] = receipt.clone();
     }
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in serde_json::to_string(&content).unwrap_or_default().bytes() {
