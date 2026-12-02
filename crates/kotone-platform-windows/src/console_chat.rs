@@ -340,14 +340,24 @@ mod imp {
         PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
+    /// 找 Steam 游戏安装目录的那一份（名字、进程名 → 目录）。找游戏的代码在游戏库插件里（ADR 069 第 1 期从 `games.rs` 搬走），
+    /// 这个 crate 不依赖插件：外壳启动时用 [`set_steam_finder`] 交进来；没交（测试、外壳以外）= 找不到。
+    type SteamFinder = dyn Fn(&str, &[String]) -> Option<PathBuf> + Send + Sync;
+    static STEAM_FINDER: std::sync::OnceLock<Box<SteamFinder>> = std::sync::OnceLock::new();
+
+    /// 外壳启动时交进“按名字、进程名找 Steam 游戏安装目录”的那一份（只认第一次）。
+    pub fn set_steam_finder(
+        finder: impl Fn(&str, &[String]) -> Option<PathBuf> + Send + Sync + 'static,
+    ) {
+        let _ = STEAM_FINDER.set(Box::new(finder));
+    }
+
     /// 这个 profile 对应的 Steam 安装目录（先比进程名，再比名字；ADR 032 决定 3 第 3 条）。
     pub fn install_dir(profile: &GameProfile) -> Option<PathBuf> {
         if profile.process_names.is_empty() {
             return None;
         }
-        let games = crate::games::steam_games();
-        crate::games::find_match(&games, &profile.display_name, &profile.process_names)
-            .map(|g| PathBuf::from(&g.install_dir))
+        STEAM_FINDER.get()?(&profile.display_name, &profile.process_names)
             .filter(|dir| dir.is_dir())
     }
 

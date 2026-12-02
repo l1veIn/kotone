@@ -468,6 +468,16 @@ pub trait Services: Send + Sync + 'static {
         let _ = (url, dest, sha256, cancel);
         Box::pin(async { Err("这里不能下载".to_string()) })
     }
+    /// 像在桌面上双击那样打开一个程序 / 链接（`kotone/desktop.open`，以玩家的普通权限；只给内置插件，桥那边先拦了）。
+    fn desktop_open(&self, plugin: &str, command: &str) -> Result<(), String> {
+        let _ = (plugin, command);
+        Err("这里不能打开程序".into())
+    }
+    /// 把一个顶层窗口切到前台（`kotone/window.focus`；只给内置插件，桥那边先拦了）。不是 Kotone 自己的窗口。
+    fn window_focus(&self, plugin: &str, window: u64) -> Result<(), String> {
+        let _ = (plugin, window);
+        Err("这里不能切前台窗口".into())
+    }
     /// 打开（或拿到前面）这个插件的网页登录小窗。
     fn web_window_open(&self, plugin: &str, url: &str, title: &str) -> Result<(), String> {
         let _ = (plugin, url, title);
@@ -654,6 +664,36 @@ pub(crate) struct Managed {
     /// 经桥写状态的窗口和待写槽（每秒最多直接写 [`crate::bridge::STATE_WRITES_PER_SECOND`] 次，超了只留最新一帧，ADR 075
     /// 第 2 期）。
     state_writes: state::Writes,
+    /// 正在进行的工具调用有几个（[`PluginHost::call_tool`]：她、自动化、外部 Agent、页面调的）。打开程序、切前台
+    /// （`kotone/desktop.open`、`kotone/window.focus`）只在有一个在进行时放行：插件自己的后台循环里调回 `denied`。
+    tool_calls: std::sync::atomic::AtomicUsize,
+}
+
+/// 一次工具调用在进行（[`Managed::tool_calls`] 加一，结束、被取消时减一）。
+struct ToolCallInFlight<'a>(&'a Managed);
+
+impl<'a> ToolCallInFlight<'a> {
+    fn new(managed: &'a Managed) -> Self {
+        managed
+            .tool_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(managed)
+    }
+}
+
+impl Drop for ToolCallInFlight<'_> {
+    fn drop(&mut self) {
+        self.0
+            .tool_calls
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Managed {
+    /// 有没有一次工具调用正在进行（[`Managed::tool_calls`]）。
+    pub(crate) fn in_tool_call(&self) -> bool {
+        self.tool_calls.load(std::sync::atomic::Ordering::SeqCst) > 0
+    }
 }
 
 impl Managed {
@@ -764,6 +804,9 @@ pub(crate) struct Shared {
     input: Mutex<Option<InputPorts>>,
     /// 总线上看到的游戏：开着的是 None，关了的记关的时刻（观察项的宽限、后登记的插件补游戏用）。
     playing: Mutex<BTreeMap<String, Option<Instant>>>,
+    /// Kotone 自己带的插件在清单里声明的“游戏开了 / 关了”信号（事件全名 → 信号，[`crate::Signal`]）。空的时候照旧认
+    /// [`GAME_STARTED`] / [`GAME_STOPPED`]（[`Shared::game_signal`]）。
+    signals: Mutex<BTreeMap<String, crate::Signal>>,
     /// 下一次登记的编号。
     serial: std::sync::atomic::AtomicU64,
     /// 外壳明说的插件文件夹（[`PluginHost::set_folder`]，ADR 067 第 2 期读自带的自动化）。
@@ -804,6 +847,7 @@ impl PluginHost {
                 runtime,
                 input: Mutex::new(None),
                 playing: Mutex::new(BTreeMap::new()),
+                signals: Mutex::new(BTreeMap::new()),
                 serial: std::sync::atomic::AtomicU64::new(1),
                 folders: Mutex::new(BTreeMap::new()),
                 secrets_known: Mutex::new(BTreeMap::new()),
@@ -906,6 +950,7 @@ impl PluginHost {
             watch_retry: Mutex::new(Vec::new()),
             invalid: Mutex::new(BTreeMap::new()),
             state_writes: state::Writes::default(),
+            tool_calls: std::sync::atomic::AtomicUsize::new(0),
             manifest,
         });
         // 清单 `[state]` 的字段说明注册进地基共享状态表（ADR 075 第 2 期，`state.schema` 查得到）；在登记表的锁里做，和拿掉时的
@@ -918,6 +963,15 @@ impl PluginHost {
         }
         plugins.insert(managed.manifest.id.clone(), managed.clone());
         drop(plugins);
+        // 内置插件声明的“游戏开了 / 关了”（第 4 步 ADR 069 第 1 期）：`on_game` 的插件从此只认它们
+        if managed.launch.builtin() {
+            let mut signals = self.shared.lock_signals();
+            for event in &managed.manifest.events {
+                if let Some(signal) = event.signal {
+                    signals.insert(event.name.clone(), signal);
+                }
+            }
+        }
         // 后登记的、等游戏的插件：它等的游戏已经开着（总线上看到过），补上并照开关起来
         self.shared.clone().catch_up_games(&managed);
         Ok(())
@@ -942,6 +996,13 @@ impl PluginHost {
             plugins.remove(id);
             // 卸载：注销 `[state]` 的说明、清空命名空间（ADR 075 第 2 期）
             state::unregister(&self.shared.state, id);
+            // 它声明的游戏信号也不认了
+            let mut signals = self.shared.lock_signals();
+            for event in &managed.manifest.events {
+                if event.signal.is_some() {
+                    signals.remove(&event.name);
+                }
+            }
             true
         } else {
             false
@@ -1375,7 +1436,8 @@ impl PluginHost {
     }
 
     /// 启动：先接上总线上的游戏事件（返回的把手 drop 了就不看了），再按 `playing`（现在已经开着的游戏，外壳给
-    /// `kotone_core::catalog::state::board()` 记着的）补一遍等游戏的插件，一直开着的一起起（并发）。
+    /// `kotone_core::catalog::state::board()` 记着的）补一遍等游戏的插件，一直开着的一起起（并发）。有内置插件声明了游戏信号时
+    /// `playing` 不算数（它是照 `game.started` 记的）：报信号的插件（游戏库）起来以后自己会报现在开着的游戏。
     pub async fn start(&self, playing: impl FnOnce() -> Vec<String>) -> Tap {
         let tap = self.watch_games();
         let mut starts = tokio::task::JoinSet::new();
@@ -1403,8 +1465,8 @@ impl PluginHost {
         tap
     }
 
-    /// 看总线上的游戏事件（`game.started` / `game.stopped`，ADR 069 以后是游戏库的 `game-library.started` /
-    /// `game-library.stopped`，到时一起改），给 `on_game` 的插件开、停。
+    /// 看总线上的“游戏开了 / 关了”，给 `on_game` 的插件开、停。认哪几件事看 [`Shared::game_signal`]：Kotone 自己带的插件在清单
+    /// 里声明了信号（[`crate::Signal`]，游戏库）就只认它们；一个都没有时认 `game.started` / `game.stopped`。
     pub fn watch_games(&self) -> Tap {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
         let shared = Arc::downgrade(&self.shared);
@@ -1416,10 +1478,17 @@ impl PluginHost {
                 shared.on_game_event(&event).await;
             }
         });
+        // 信号是插件清单声明的（装插件以后才知道）：总线上的事都看一眼，只转交是信号的（查一张小表）
+        let signals = Arc::downgrade(&self.shared);
         self.shared.bus.tap(
-            Filter::types([GAME_STARTED, GAME_STOPPED]),
+            Filter::all(),
             Box::new(move |event| {
-                let _ = tx.send(event.clone());
+                let is_signal = signals
+                    .upgrade()
+                    .is_some_and(|s| s.game_signal(&event.kind).is_some());
+                if is_signal {
+                    let _ = tx.send(event.clone());
+                }
             }),
         )
     }
@@ -1447,6 +1516,7 @@ impl PluginHost {
             .owner_of(tool)
             .ok_or_else(|| CallError::NoSuchTool(tool.to_string()))?;
         let conn = self.shared.clone().ready(&managed).await?;
+        let _in_flight = ToolCallInFlight::new(&managed);
         conn.call_tool(
             managed.wire_name(tool),
             arguments,
@@ -1649,7 +1719,8 @@ impl PluginHost {
 /// 诊断包里每个插件带日志的最后几行。
 const DIAGNOSTIC_LOG_LINES: usize = 200;
 
-/// 现在总线上的“游戏开了 / 关了”（ADR 069 以后叫 `game-library.started` / `game-library.stopped`）。
+/// 游戏中心（本体，ADR 069 第 4 期删）在总线上发的“游戏开了 / 关了”。没有内置插件在清单里声明游戏信号（[`crate::Signal`]）
+/// 时 `on_game` 认这两件；声明了（游戏库插件）就只认声明的。
 pub const GAME_STARTED: &str = "game.started";
 pub const GAME_STOPPED: &str = "game.stopped";
 
@@ -2003,6 +2074,7 @@ impl Shared {
     fn crashed(self: Arc<Self>, managed: &Arc<Managed>, generation: u64, why: String) {
         let why = managed.log.scrub(&why);
         self.forget(managed);
+        self.clone().release_games(managed);
         let limits = &self.config.limits;
         let (count, delay) = {
             let mut life = managed.life();
@@ -2085,6 +2157,7 @@ impl Shared {
                 managed.log.line("kotone", "停了");
             }
             self.forget(&managed);
+            self.clone().release_games(&managed);
             self.set_status(&managed, status, reason);
         })
     }
@@ -2170,14 +2243,71 @@ impl Shared {
         }
     }
 
-    /// 总线上的“游戏开了 / 关了”：等这个游戏的插件起来；游戏都关了过一会儿停。
+    /// 这件事是不是“游戏开了 / 关了”（[`PluginHost::watch_games`]）：有内置插件声明了信号就只认声明的；没有时认
+    /// [`GAME_STARTED`] / [`GAME_STOPPED`]。
+    fn game_signal(&self, kind: &str) -> Option<crate::Signal> {
+        let signals = self.lock_signals();
+        if signals.is_empty() {
+            return match kind {
+                GAME_STARTED => Some(crate::Signal::GameStarted),
+                GAME_STOPPED => Some(crate::Signal::GameStopped),
+                _ => None,
+            };
+        }
+        signals.get(kind).copied()
+    }
+
+    fn lock_signals(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, crate::Signal>> {
+        self.signals.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// 报游戏信号的插件（游戏库）停了、崩了、被关了：它报过“开了”的游戏一律当关了（等游戏的插件照常过 60 秒停；它马上又起来、
+    /// 又报“开了”的话不停）。
+    fn release_games(self: Arc<Self>, managed: &Managed) {
+        if !managed.launch.builtin() {
+            return;
+        }
+        let Some(stopped) = managed
+            .manifest
+            .events
+            .iter()
+            .find(|e| e.signal == Some(crate::Signal::GameStopped))
+            .map(|e| e.name.clone())
+        else {
+            return;
+        };
+        let games = self.running_games();
+        if games.is_empty() {
+            return;
+        }
+        let shared = self.clone();
+        let source = kotone_core::catalog::Caller::plugin(managed.id());
+        self.runtime.spawn(async move {
+            for game in games {
+                let event = Event::new(stopped.clone(), source.clone()).in_game(game);
+                shared.clone().on_game_event(&event).await;
+            }
+        });
+    }
+
+    /// 总线上的“游戏开了 / 关了”（[`Shared::game_signal`]；游戏是事件的 `game`，没有就看 `data.game`）：等这个游戏的插件
+    /// 起来；游戏都关了过一会儿停。
     async fn on_game_event(self: Arc<Self>, event: &Event) {
-        let Some(game) = event.game.as_deref() else {
+        let Some(signal) = self.game_signal(&event.kind) else {
+            return;
+        };
+        let started = signal == crate::Signal::GameStarted;
+        let Some(game) = event
+            .game
+            .as_deref()
+            .or_else(|| event.data.get("game").and_then(Value::as_str))
+            .filter(|g| !g.is_empty())
+        else {
             return;
         };
         {
             let mut playing = self.playing.lock().unwrap_or_else(|p| p.into_inner());
-            if event.kind == GAME_STARTED {
+            if started {
                 playing.insert(game.to_string(), None);
             } else {
                 playing.insert(game.to_string(), Some(Instant::now()));
@@ -2192,7 +2322,7 @@ impl Shared {
             .collect();
         for managed in watching {
             managed.watch_wake.notify_one();
-            if event.kind == GAME_STARTED {
+            if started {
                 self.clone().start_for_watches(&managed).await;
             }
         }
@@ -2203,7 +2333,7 @@ impl Shared {
             .cloned()
             .collect();
         for managed in waiting {
-            if event.kind == GAME_STARTED {
+            if started {
                 {
                     let mut games = managed.games.lock().unwrap_or_else(|p| p.into_inner());
                     if !games.0.iter().any(|g| g == game) {

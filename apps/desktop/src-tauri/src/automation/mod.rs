@@ -559,6 +559,12 @@ impl ToolRules {
         if page_only {
             return ToolState::Blocked(format!("{tool} 只给插件的页面用，程序里调不了"));
         }
+        // 走插件桥的内置插件：清单 `visible_to` 里没有 automation 的
+        if !crate::plugins::host::builtin::audiences()
+            .sees(tool, kotone_plugin::manifest::Audience::Automation)
+        {
+            return ToolState::Blocked(format!("{tool} 不给自动化用，程序里调不了"));
+        }
         if let Some(reason) = crate::foundation::hotkey_bind::sources_off(&self.settings, tool) {
             return ToolState::Off(reason);
         }

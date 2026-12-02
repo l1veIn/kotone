@@ -30,12 +30,13 @@ use tokio_util::sync::CancellationToken;
 use super::entry::{self, Callback};
 use super::{CallError, Launch, Limits, Managed, Shared, SourceState, ToolOutcome};
 use crate::bridge::{
-    self, method, CompanionAudible, Cookie, Dirs, DownloadParams, DownloadResult, EmitParams,
-    EmitResult, ErrorKind, Foreground, HostInfo, InputKeyParams, InputToken, InputTypeParams,
-    InputWaitParams, KeyAction, MicrophoneState, ScreenOcrParams, ScreenTexts, SecretName,
-    SecretSetParams, SecretValue, SettingsInvalidParams, SourceStatusParams, StatePatchParams,
-    StatePutParams, SynthesizeParams, Synthesized, WebWindowCookies, WebWindowCookiesParams,
-    WebWindowOpenParams, WebWindowState,
+    self, method, CompanionAudible, Cookie, DesktopOpenParams, Dirs, DownloadParams,
+    DownloadResult, EmitParams, EmitResult, ErrorKind, Foreground, HostInfo, InputKeyParams,
+    InputToken, InputTypeParams, InputWaitParams, KeyAction, MicrophoneState, ScreenOcrParams,
+    ScreenTexts, SecretName, SecretSetParams, SecretValue, SettingsInvalidParams,
+    SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams, Synthesized,
+    WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams, WebWindowState,
+    WindowFocusParams,
 };
 use crate::manifest::ResourceKind;
 use crate::state_writes::{Due, Offer, Write};
@@ -271,6 +272,45 @@ impl BridgeHandler {
             ErrorKind::NotYours,
             format!("{what}只能是自己的（{}）", self.id()),
         )
+    }
+
+    /// `desktop.open` / `window.focus`（第 4 步 ADR 069 第 1 期）：这一版只给 Kotone 自己带的插件（进程内的）——第三方插件以普通
+    /// 权限跑，自己打开程序就行；切前台要动玩家的前台，先不开放（**待玩家定**）。而且只在这个插件正有一次工具调用在进行时
+    /// 放行（[`Managed::in_tool_call`]：是她、自动化、外部 Agent、页面叫它做的，询问规则已经照工具的副作用标记过了）；插件
+    /// 自己的后台循环里调回 `denied`。
+    /// 打开程序、切前台：交给宿主服务，在阻塞线程上做（打开程序、等前台切过去都可能要几百毫秒，不占着异步线程）。
+    async fn desktop(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
+        if !self.managed.launch.builtin() {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "打开程序、切前台这一版只给 Kotone 自己带的插件",
+            ));
+        }
+        if !self.managed.in_tool_call() {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "打开程序、切前台只能在工具调用里做（插件自己的后台循环里不行）",
+            ));
+        }
+        let services = self.shared.services.clone();
+        let id = self.id().to_string();
+        let job: Box<dyn FnOnce() -> Result<(), String> + Send> =
+            if request.method == method::DESKTOP_OPEN {
+                let p: DesktopOpenParams = params(request)?;
+                let command = p.command.trim().to_string();
+                if command.is_empty() {
+                    return Err(bridge_error(ErrorKind::InvalidParams, "command 不能是空的"));
+                }
+                Box::new(move || services.desktop_open(&id, &command))
+            } else {
+                let p: WindowFocusParams = params(request)?;
+                Box::new(move || services.window_focus(&id, p.window))
+            };
+        tokio::task::spawn_blocking(job)
+            .await
+            .map_err(|e| bridge_error(ErrorKind::Unavailable, e.to_string()))?
+            .map_err(|why| bridge_error(ErrorKind::Unavailable, why))?;
+        empty()
     }
 
     fn emit(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
@@ -725,6 +765,7 @@ impl BridgeHandler {
             method::SECRET_GET => self.secret_get(&request),
             method::SECRET_SET => self.secret_set(&request),
             method::DOWNLOAD => self.download(&request).await,
+            method::DESKTOP_OPEN | method::WINDOW_FOCUS => self.desktop(&request).await,
             method::WEB_WINDOW_OPEN => {
                 let p: WebWindowOpenParams = params(&request)?;
                 if !p.url.to_ascii_lowercase().starts_with("https://") {

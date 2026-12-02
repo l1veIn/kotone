@@ -10,6 +10,7 @@
 //! - 写的是纯 ASCII（注释也是英文）：游戏读 cfg 的解析器不保证认得 UTF-8 的注释。
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// 文件名（游戏认 `gamestate_integration_*.cfg`）。
 pub const FILE: &str = "gamestate_integration_kotone.cfg";
@@ -56,17 +57,22 @@ pub fn locate_with(
     }
 }
 
+/// 按已安装游戏 id（`steam:730`）找 Steam 游戏安装目录的那一份。找游戏的代码 ADR 069 第 1 期从系统适配层搬进了游戏库插件，
+/// 插件之间不直接依赖：外壳启动时用 [`set_steam_finder`] 交进来（和原来同一份：注册表 → `libraryfolders.vdf` →
+/// `appmanifest_*.acf`）；没交 = 找不到。CS2 那一期重做时改成问游戏库。
+static STEAM_FINDER: OnceLock<fn(&str) -> Option<PathBuf>> = OnceLock::new();
+
+/// 外壳启动时交进“按已安装游戏 id 找 Steam 游戏安装目录”的那一份（只认第一次）。
+pub fn set_steam_finder(finder: fn(&str) -> Option<PathBuf>) {
+    let _ = STEAM_FINDER.set(finder);
+}
+
 /// 照这台电脑找。
 pub fn locate() -> Where {
     locate_with(
         std::env::var(DIR_ENV).ok(),
         std::env::var(HOME_ENV).ok(),
-        || {
-            kotone_platform_windows::games::steam_games()
-                .into_iter()
-                .find(|g| g.id == STEAM_ID)
-                .map(|g| PathBuf::from(g.install_dir))
-        },
+        || STEAM_FINDER.get()?(STEAM_ID),
     )
 }
 

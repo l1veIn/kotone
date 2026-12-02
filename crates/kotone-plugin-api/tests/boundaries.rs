@@ -70,7 +70,12 @@ const ALLOWED_CORE: &[&str] = &[
     // MCP 客户端（2026-11-25，MCP 方案第 1 期）：只是一个协议客户端库，连接归调用方自己，不碰本体的状态
     // （窗口、全进程只有一份的钩子、停下琴音、免问），放在哪个进程都一样能用；英雄联盟插件经它连 OP.GG。
     "kotone-mcp",
+    // 插件桥（ADR 065 / 068，第 4 步起）：新的插件契约。走桥的插件**只**依赖它（[`BRIDGE`]，下面的测试锁着）
+    BRIDGE,
 ];
+
+/// 插件桥的 crate：第 4 步起迁过来的插件只依赖它（锚点文件夹规矩 2、ADR 068），不碰本体。
+const BRIDGE: &str = "kotone-plugin";
 
 #[test]
 fn plugins_depend_only_on_the_contract_core_and_stateless_system_calls() {
@@ -99,6 +104,30 @@ fn plugins_depend_only_on_the_contract_core_and_stateless_system_calls() {
                     "插件 {dir} 依赖了本体的 {dep}：只能用插件契约、kotone-core、系统适配层和 MCP 客户端（ADR 038 D6）"
                 );
             }
+        }
+    }
+}
+
+/// 走插件桥的插件（第 4 步起，依赖 `kotone-plugin` 的；第一个是 ADR 069 的游戏库）只依赖插件桥：不依赖本体的任何 crate
+/// （`kotone-core`、系统适配层、老的插件契约），平台的那一小段在自己的 `src/` 里用通用的第三方库（ADR 068“插件只依赖
+/// kotone-plugin”）。
+#[test]
+fn bridge_plugins_depend_only_on_the_bridge() {
+    let bridged: Vec<(String, Vec<String>)> = plugins()
+        .into_iter()
+        .map(|(dir, table)| (dir, dependencies(&table)))
+        .filter(|(_, deps)| deps.iter().any(|d| d == BRIDGE))
+        .collect();
+    assert!(
+        bridged.iter().any(|(dir, _)| dir == "game-library"),
+        "游戏库走插件桥"
+    );
+    for (dir, deps) in bridged {
+        for dep in deps {
+            assert!(
+                dep == BRIDGE || !dep.starts_with("kotone-"),
+                "插件 {dir} 走插件桥，却依赖了本体的 {dep}：只能依赖 {BRIDGE}"
+            );
         }
     }
 }

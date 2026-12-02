@@ -782,3 +782,65 @@ async fn broken_plugins_do_not_start() {
     );
     host.close().await;
 }
+
+/// 打开程序、切前台（ADR 069 第 1 期）：和 Kotone 一样只给内置插件、只在工具调用里；插件自己的后台循环（`on_start`）里调回
+/// `denied`，什么也没打开。
+#[tokio::test]
+async fn desktop_only_inside_a_tool_call() {
+    use kotone_plugin::testing::Desktop;
+    let background = server().on_start(|bridge| async move {
+        let open = bridge.desktop_open("steam://open/main").await;
+        let focus = bridge.window_focus(7).await;
+        let kinds = [open, focus].map(|r| match r {
+            Ok(()) => "ok".to_string(),
+            Err(e) => e.kind.map_or("other", |k| k.name()).to_string(),
+        });
+        bridge
+            .log(LogLevel::Warning, format!("后台：{}", kinds.join(" ")))
+            .await;
+    });
+    let host = FakeHost::start_with(
+        background,
+        Fake {
+            builtin: true,
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let start = Instant::now();
+    while host.logs().is_empty() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "等不到后台的日志"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(host.logs()[0].message, "后台：denied denied");
+    assert!(host.desktop().is_empty());
+    // 工具调用里：放行（假宿主记下来）
+    let out = bridge_call(
+        &host,
+        method::DESKTOP_OPEN,
+        json!({"command": "steam://open/main"}),
+    )
+    .await;
+    assert_eq!(out, json!({"ok": {}}), "{out}");
+    let out = bridge_call(&host, method::WINDOW_FOCUS, json!({"window": 7})).await;
+    assert_eq!(out, json!({"ok": {}}), "{out}");
+    assert_eq!(
+        host.desktop(),
+        [Desktop::Open("steam://open/main".into()), Desktop::Focus(7)]
+    );
+    host.close().await;
+    // 第三方：工具调用里也不让
+    let host = FakeHost::start(server()).await.unwrap();
+    let out = bridge_call(
+        &host,
+        method::DESKTOP_OPEN,
+        json!({"command": "steam://open/main"}),
+    )
+    .await;
+    assert_eq!(out, json!({"error": "denied"}), "{out}");
+    host.close().await;
+}

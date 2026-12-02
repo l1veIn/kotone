@@ -1,11 +1,11 @@
-//! 游戏列表的图标：找到游戏的主程序（.exe），取它的图标（和资源管理器显示的一样），编码成 PNG。
+//! 游戏列表的图标（ADR 069 第 1 期从 `kotone-platform-windows/src/game_icon.rs` 搬过来，测试跟着搬）：找到游戏的主程序（.exe），取它的图标（和资源管理器显示的一样），编码成 PNG。
 //!
 //! 主程序按这个顺序找：启动命令里带引号的 .exe → 安装目录（或下一层）里与进程名同名的 .exe →
 //! 安装目录里第一个不像安装 / 卸载 / 崩溃上报程序的 .exe。
 
 use std::path::{Path, PathBuf};
 
-use crate::games::InstalledGame;
+use super::InstalledGame;
 
 /// 不是游戏本体的程序（卸载、安装、崩溃上报、运行库）。
 fn is_helper(name: &str) -> bool {
@@ -102,7 +102,7 @@ pub fn steam_cached_icon(steam_root: &Path, game: &InstalledGame) -> Option<Vec<
 pub fn game_icon(game: &InstalledGame, size: u32) -> Option<Vec<u8>> {
     main_exe(game)
         .and_then(|exe| icon_png(&exe, size))
-        .or_else(|| crate::games::steam_root().and_then(|root| steam_cached_icon(&root, game)))
+        .or_else(|| super::steam_root().and_then(|root| steam_cached_icon(&root, game)))
 }
 
 /// 程序图标（`size`×`size`，RGBA）编码成 PNG。取不到返回 None。
@@ -198,8 +198,8 @@ fn icon_rgba(exe: &Path, size: u32) -> Option<(u32, u32, Vec<u8>)> {
             return None;
         }
         // BGRA → RGBA；老图标没有透明通道（全 0）时当作不透明。
-        let has_alpha = pixels.chunks_exact(4).any(|p| p[3] != 0);
-        for p in pixels.chunks_exact_mut(4) {
+        let has_alpha = pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
+        for p in pixels.as_chunks_mut::<4>().0 {
             p.swap(0, 2);
             if !has_alpha {
                 p[3] = 255;

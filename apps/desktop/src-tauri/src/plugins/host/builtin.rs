@@ -1,0 +1,607 @@
+//! Kotone 自己带的、走插件桥的插件（第 4 步起，ADR 068 / 069）：编进 Kotone、在 Kotone 进程里跑（进程内传输）。
+//!
+//! 一个内置插件在这里登记一行 [`Builtin`]（清单、怎么建它的服务、工具的副作用标记），其余都是通用的：
+//!
+//! - **宿主**：[`launches`] 交给 `super::builtin_plugins`，新宿主照清单的 `activation` 起停（一直开着的启动时起；玩家关了的不起），
+//!   事件进事件目录、`[state]` 进状态表、`signal` 进“等游戏的插件”那一套——都是宿主的事。
+//! - **老插件表的那些路**（她的工具清单、自动化的 `tool()`、热键、工具服务给外部 Agent、插件页的卡片和开关）：每个内置插件包成
+//!   一个老 `Plugin`（[`BridgePlugin`]，和第三方插件的 `RemotePlugin` 一个思路），`plugins.rs` 把 [`adapters`] 和内置表
+//!   `registry()` 一起看。调工具就是调新宿主里的那个工具。第 4 步迁完、`kotone-plugin-api` 删掉时这一层跟着删。
+//! - **给谁**：老表只有“给模型”“给页面”两种，新清单的 `visible_to` 分四种。老表里给模型的那一种照旧当总闸，再按
+//!   [`Audiences`] 分开：她的清单只收 `companion`，自动化的 `tool()` 和热键只收 `automation`，工具服务（外部 Agent）只收
+//!   `external`，页面只收 `page`（`plugins.rs` 的 `offers_among`、`specs_among`、`audience_refusal`）。
+//! - **默认开不开**：[`Builtin::enabled_by_default`]，插件页的开关和新宿主（`DesktopServices::plugin_enabled`）都照它。
+//! - **询问规则**：新清单只有四档 `effect`，老的权限表认的是副作用标记（能力目录的 `EFFECT_OF`）。每个不是只读的工具在
+//!   [`Builtin::side_effects`] 里写它的标记（和本体同类工具一样，例如开游戏 `launches-program`），测试锁住标记都认得、档位对得上。
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
+
+use kotone_plugin::host::{CallError, Launch};
+use kotone_plugin::manifest::Audience;
+use kotone_plugin::sdk::PluginServer;
+use kotone_plugin_api::{AgentText, BoxFuture, Host, Plugin, ToolResult, ToolSpec, Visibility};
+use serde_json::{json, Value};
+
+/// 一个编进 Kotone 的、走插件桥的内置插件。
+pub struct Builtin {
+    /// 清单（`include_str!("…/plugin.toml")`）。
+    pub manifest: &'static str,
+    /// 建它的服务（每次起插件建一个新的）。
+    pub server: fn() -> PluginServer,
+    /// 不是只读的工具 → 副作用标记（能力目录 `EFFECT_OF` 里的；询问规则照它）。只读的不用写。
+    pub side_effects: &'static [(&'static str, &'static [&'static str])],
+    /// 不马上返回的工具（几秒以上）：只给后台，不进主会话（ADR 029）。别的都算马上返回。
+    pub slow: &'static [&'static str],
+    /// 玩家没动过开关时开不开（照它迁过来之前的老清单：游戏库开；以后的游戏语音、原神关）。
+    pub enabled_by_default: bool,
+}
+
+/// 现在的内置插件（按插件页的顺序）。
+pub const BUILTINS: &[Builtin] = &[Builtin {
+    manifest: kotone_plugin_game_library::MANIFEST,
+    server: kotone_plugin_game_library::server,
+    // 和本体的 game.launch / game.close / game.focus 一样（ADR 058 / 059）：开、关游戏默认先问，切前台默认直接做；
+    // 去更新会打开启动器，算“开程序”
+    side_effects: &[
+        ("game-library.launch", &["launches-program"]),
+        ("game-library.update", &["launches-program"]),
+        ("game-library.close", &["closes-program"]),
+        ("game-library.focus", &["focuses-window"]),
+    ],
+    slow: &[],
+    enabled_by_default: true,
+}];
+
+fn parse(builtin: &Builtin) -> kotone_plugin::Manifest {
+    kotone_plugin::Manifest::from_toml(builtin.manifest).expect("内置插件的清单写对了（测试锁着）")
+}
+
+/// 这个插件是不是走插件桥的内置插件；是的话玩家没动过开关时开不开（[`Builtin::enabled_by_default`]）。
+pub fn enabled_by_default(plugin: &str) -> Option<bool> {
+    BUILTINS
+        .iter()
+        .find(|b| parse(b).id == plugin)
+        .map(|b| b.enabled_by_default)
+}
+
+/// 走插件桥的内置插件的工具给谁（清单的 `visible_to`）：工具名 → 给谁。
+pub struct Audiences(BTreeMap<String, Vec<Audience>>);
+
+impl Audiences {
+    pub fn of(builtins: &[Builtin]) -> Self {
+        Self(
+            builtins
+                .iter()
+                .flat_map(|b| parse(b).tools)
+                .map(|t| (t.name, t.visible_to))
+                .collect(),
+        )
+    }
+
+    /// `tool` 给不给 `audience`。不是走插件桥的内置插件的工具（老内置插件、第三方、本体）不归这里管：回 true，照别处的规矩。
+    pub fn sees(&self, tool: &str, audience: Audience) -> bool {
+        self.0.get(tool).map_or(true, |a| a.contains(&audience))
+    }
+}
+
+/// 现在的内置插件的 [`Audiences`]。
+pub fn audiences() -> &'static Audiences {
+    static AUDIENCES: OnceLock<Audiences> = OnceLock::new();
+    AUDIENCES.get_or_init(|| Audiences::of(BUILTINS))
+}
+
+/// 新宿主要装的（清单 + 进程内跑）。
+pub fn launches() -> Vec<(kotone_plugin::Manifest, Launch)> {
+    BUILTINS
+        .iter()
+        .map(|b| (parse(b), Launch::in_process(b.server)))
+        .collect()
+}
+
+/// 每个内置插件在老插件表里的样子（插件页、开关、她的工具清单、工具服务这些现有的路不另开一套）。
+pub fn adapters() -> &'static [Arc<dyn Plugin>] {
+    static ADAPTERS: OnceLock<Vec<Arc<dyn Plugin>>> = OnceLock::new();
+    ADAPTERS.get_or_init(|| {
+        BUILTINS
+            .iter()
+            .map(|b| Arc::new(BridgePlugin::new(b)) as Arc<dyn Plugin>)
+            .collect()
+    })
+}
+
+/// 一个走插件桥的内置插件包成的老 `Plugin`：清单照新清单合成，工具调新宿主。
+pub struct BridgePlugin {
+    manifest: kotone_plugin_api::Manifest,
+    tools: Vec<ToolSpec>,
+}
+
+impl BridgePlugin {
+    pub(crate) fn new(builtin: &Builtin) -> Self {
+        let bridge = parse(builtin);
+        let manifest = serde_json::from_value(json!({
+            "id": bridge.id,
+            "name": bridge.name,
+            "description": bridge.description,
+            "enabled_by_default": builtin.enabled_by_default,
+            // 技能（`skills/`）还没有进她上下文的那条路（第 4 步后面统一接）：先给一句概览
+            "agent": AgentText {
+                overview: format!("{}：{}", bridge.name, bridge.description),
+                rule: String::new(),
+            },
+        }))
+        .expect("合成的清单字段都对");
+        let tools = bridge
+            .tools
+            .iter()
+            .map(|tool| tool_spec(builtin, tool))
+            .collect();
+        Self { manifest, tools }
+    }
+}
+
+/// 新清单的一个工具 → 老的工具说明：给她、自动化、外部 Agent 任何一个的算“给模型”（老表的总闸；具体给谁照 [`Audiences`]
+/// 再分），给页面的算“给页面”；副作用标记照 [`Builtin::side_effects`]。
+fn tool_spec(builtin: &Builtin, tool: &kotone_plugin::manifest::Tool) -> ToolSpec {
+    let effects = builtin
+        .side_effects
+        .iter()
+        .find(|(name, _)| *name == tool.name)
+        .map_or(&[][..], |(_, effects)| *effects);
+    let mut spec = ToolSpec::new(&tool.name, &tool.description, tool.input_schema.clone())
+        .side_effects(effects);
+    if !builtin.slow.contains(&tool.name.as_str()) {
+        spec = spec.instant();
+    }
+    let mut visibility = Vec::new();
+    if tool.visible_to.iter().any(|a| {
+        matches!(
+            a,
+            Audience::Companion | Audience::Automation | Audience::External
+        )
+    }) {
+        visibility.push(Visibility::Model);
+    }
+    if tool.visible_to.contains(&Audience::Page) {
+        visibility.push(Visibility::App);
+    }
+    spec.visibility = visibility;
+    spec
+}
+
+/// 新宿主回的 → 老的工具结果：文字给她，`structuredContent` 原样给页面；插件说没做成的给 Err（她看到的是失败）。
+fn to_result(outcome: kotone_plugin::host::ToolOutcome) -> Result<ToolResult, String> {
+    if outcome.is_error {
+        return Err(if outcome.text.trim().is_empty() {
+            "插件说没做成，没说原因".to_string()
+        } else {
+            outcome.text
+        });
+    }
+    let mut out = ToolResult::content(Value::String(outcome.text));
+    out.structured_content = outcome.structured;
+    Ok(out)
+}
+
+impl Plugin for BridgePlugin {
+    fn manifest(&self) -> &kotone_plugin_api::Manifest {
+        &self.manifest
+    }
+
+    fn tools(&self) -> Vec<ToolSpec> {
+        self.tools.clone()
+    }
+
+    fn call<'a>(
+        &'a self,
+        _host: Arc<dyn Host>,
+        tool: &'a str,
+        arguments: &'a Value,
+    ) -> BoxFuture<'a, Result<ToolResult, String>> {
+        Box::pin(async move {
+            let host = super::host().ok_or("插件桥还没起来")?;
+            match host.call_tool(tool, arguments.clone()).await {
+                Ok(outcome) => to_result(outcome),
+                Err(CallError::NotRunning { status, .. }) => Err(format!(
+                    "「{}」{}（{status:?}）",
+                    self.manifest.name,
+                    kotone_plugin::host::NOT_RUNNING
+                )),
+                Err(e) => Err(e.to_string()),
+            }
+        })
+    }
+
+    /// 宿主自己起一直开着的（玩家关了的不起），这里不用做什么。
+    fn start(self: Arc<Self>, _host: Arc<dyn Host>) {}
+
+    /// 玩家在插件页开、关了它：关了就停（它报过开着的游戏当关了，等游戏的插件过一会儿停）；开了、一直开着的就起。
+    fn settings_changed(&self, host: Arc<dyn Host>) {
+        let id = self.manifest.id.clone();
+        let on = host.enabled();
+        host.spawn(Box::pin(async move {
+            // 宿主还没开始（启动时一直开着的由 `PluginHost::start` 起，先接上游戏事件再起）：不抢在它前面起，免得报信号的插件
+            // 头一轮报的“游戏开了”没人接
+            if super::GAMES.get().is_none() {
+                return;
+            }
+            let Some(plugin_host) = super::host() else {
+                return;
+            };
+            let Some(status) = plugin_host.status(&id) else {
+                return;
+            };
+            use kotone_plugin::host::Status;
+            let running = matches!(status.status, Status::Running | Status::Starting);
+            if !on && running {
+                plugin_host.stop(&id).await;
+            } else if on && !running && status.status != Status::Error {
+                let always = plugin_host
+                    .manifest(&id)
+                    .and_then(|m| m.start())
+                    .is_some_and(|s| s == kotone_plugin::manifest::Start::Always);
+                if always {
+                    let _ = plugin_host.ensure_started(&id).await;
+                }
+            }
+        }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kotone_plugin::manifest::Effect;
+
+    /// 每个内置插件的清单按内置插件查没有错误；不是只读的工具都写了副作用标记，标记能力目录都认得、档位和清单的 `effect`
+    /// 一样（老表的询问规则照标记走，对不上就会多问或少问）；只读的工具不带标记。
+    #[test]
+    fn builtin_tools_carry_side_effects_matching_their_effect() {
+        use kotone_core::catalog::EFFECT_OF;
+        assert!(!BUILTINS.is_empty());
+        for builtin in BUILTINS {
+            let manifest = parse(builtin);
+            let errors: Vec<_> = manifest
+                .validate(&kotone_plugin::Rules { builtin: true })
+                .into_iter()
+                .filter(|p| p.is_error())
+                .collect();
+            assert!(errors.is_empty(), "{}：{errors:?}", manifest.id);
+            for (name, _) in builtin.side_effects {
+                assert!(
+                    manifest.tools.iter().any(|t| t.name == *name),
+                    "{name} 不是 {} 的工具",
+                    manifest.id
+                );
+            }
+            for tool in &manifest.tools {
+                let spec = tool_spec(builtin, tool);
+                if tool.effect == Effect::Read {
+                    assert!(spec.side_effects.is_empty(), "{}", tool.name);
+                    continue;
+                }
+                assert!(
+                    !spec.side_effects.is_empty(),
+                    "{} 没写副作用标记",
+                    tool.name
+                );
+                for label in &spec.side_effects {
+                    let (_, effect) = EFFECT_OF
+                        .iter()
+                        .find(|(l, _)| l == label)
+                        .unwrap_or_else(|| panic!("{}：能力目录不认得 {label}", tool.name));
+                    assert_eq!(
+                        effect.as_str(),
+                        tool.effect.as_str(),
+                        "{}：{label}",
+                        tool.name
+                    );
+                }
+            }
+        }
+    }
+
+    /// 游戏库在老表里的样子：id、名字、默认开；六个工具在老表里是“给模型”的、马上返回，但第 1d 期以前只给自动化（她和外部
+    /// Agent 还用本体的 game.*，免得两套重复）；开关游戏要问的标记和本体的 game.launch / game.close 一样，切前台和 game.focus 一样。
+    #[test]
+    fn the_game_library_adapter_mirrors_the_old_game_tools() {
+        let adapter = adapters()
+            .iter()
+            .find(|p| p.manifest().id == "game-library")
+            .expect("游戏库包成了老插件");
+        let m = adapter.manifest();
+        assert_eq!(m.name, "游戏库");
+        assert!(m.enabled_by_default);
+        let tools = adapter.tools();
+        let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "game-library.find",
+                "game-library.launch",
+                "game-library.close",
+                "game-library.focus",
+                "game-library.update",
+                "game-library.state"
+            ]
+        );
+        assert!(tools
+            .iter()
+            .all(|t| t.for_model() && !t.for_app() && t.instant));
+        for tool in &tools {
+            assert!(audiences().sees(&tool.name, Audience::Automation));
+            assert!(!audiences().sees(&tool.name, Audience::Companion));
+            assert!(!audiences().sees(&tool.name, Audience::External));
+            assert!(!audiences().sees(&tool.name, Audience::Page));
+        }
+        let effects = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap()
+                .side_effects
+                .clone()
+        };
+        let catalog = crate::foundation::catalog::catalog();
+        let old_effects = |name: &str| {
+            catalog
+                .entries()
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("本体没有 {name}"))
+                .side_effects
+                .clone()
+        };
+        assert_eq!(effects("game-library.launch"), old_effects("game.launch"));
+        assert_eq!(effects("game-library.close"), old_effects("game.close"));
+        assert_eq!(effects("game-library.focus"), old_effects("game.focus"));
+        assert!(effects("game-library.find").is_empty());
+        assert!(effects("game-library.state").is_empty());
+    }
+
+    /// 玩家没动过开关时开不开：照那个插件迁过来之前的老清单（游戏库是新的、默认开；以后迁的游戏语音、原神老清单是关，迁过来
+    /// 也关）。插件页的开关（老表的清单）和新宿主（`DesktopServices::plugin_enabled`）都照 [`Builtin::enabled_by_default`]。
+    #[test]
+    fn builtins_keep_their_old_default_switch() {
+        let expected: &[(&str, bool)] = &[("game-library", true)];
+        let actual: Vec<(String, bool)> = BUILTINS
+            .iter()
+            .map(|b| (parse(b).id, b.enabled_by_default))
+            .collect();
+        assert_eq!(
+            actual,
+            expected
+                .iter()
+                .map(|(id, on)| (id.to_string(), *on))
+                .collect::<Vec<_>>()
+        );
+        for (builtin, adapter) in BUILTINS.iter().zip(adapters()) {
+            let id = &adapter.manifest().id;
+            assert_eq!(
+                adapter.manifest().enabled_by_default,
+                builtin.enabled_by_default,
+                "{id}"
+            );
+            assert_eq!(enabled_by_default(id), Some(builtin.enabled_by_default));
+            // 迁过来的（老表里有同名的）：和老清单一样
+            if let Some(old) = crate::plugins::plugins::registry()
+                .iter()
+                .find(|p| p.manifest().id == *id)
+            {
+                assert_eq!(
+                    old.manifest().enabled_by_default,
+                    builtin.enabled_by_default,
+                    "{id} 迁过来以后默认开关变了"
+                );
+            }
+        }
+        assert_eq!(enabled_by_default("someone-elses"), None);
+    }
+
+    /// 新宿主的结果 → 老的：文字给她、结构化的给页面；插件说没做成的是失败。
+    #[test]
+    fn outcomes_become_old_tool_results() {
+        let ok = to_result(kotone_plugin::host::ToolOutcome {
+            is_error: false,
+            text: "好".into(),
+            structured: Some(json!({"a": 1})),
+            raw: Value::Null,
+        })
+        .unwrap();
+        assert_eq!(ok.content, json!("好"));
+        assert_eq!(ok.structured_content, Some(json!({"a": 1})));
+        let failed = to_result(kotone_plugin::host::ToolOutcome {
+            is_error: true,
+            text: String::new(),
+            structured: None,
+            raw: Value::Null,
+        });
+        assert!(failed.unwrap_err().contains("没做成"));
+    }
+
+    /// 游戏库自带的游戏表（`plugins/game-library/data/games.json`）和本体内置的游戏配置一致：同样的 id、同样的进程名（第 1 期
+    /// 照抄成插件自己的数据；第 2 期游戏配置拆开以前，两边改一边这里就红）。通用配置不对应具体游戏，不在表里。
+    #[test]
+    fn the_game_library_knows_the_built_in_profiles() {
+        use kotone_core::profile::GameProfile;
+        let profiles = [
+            GameProfile::builtin_lol(),
+            GameProfile::builtin_dota2(),
+            GameProfile::builtin_cs2(),
+            GameProfile::builtin_genshin(),
+            GameProfile::builtin_zzz(),
+        ];
+        let known = kotone_plugin_game_library::watch::known_games();
+        assert_eq!(known.len(), profiles.len());
+        for (game, profile) in known.iter().zip(&profiles) {
+            assert_eq!(game.id, profile.id);
+            assert_eq!(game.process_names, profile.process_names, "{}", game.id);
+        }
+        assert!(GameProfile::builtin_generic().process_names.is_empty());
+    }
+
+    /// ADR 069 第 1 期验收：游戏库（真的清单和代码，换上假电脑：假进程表）看到一个它认得的游戏（游戏库自带的游戏表里第一个，
+    /// 外壳里不写游戏 id）的进程，报“游戏开了”，等这个游戏的插件起来；进程没了过一会儿停。本体游戏中心的 `game.started` 不再
+    /// 算数。玩家关了游戏库：等游戏的插件不起（游戏中心照样发 `game.started` 也不起），别的插件不受影响。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn on_game_plugins_follow_the_game_library() {
+        use kotone_core::bus::{Bus, Event};
+        use kotone_core::catalog::{Caller, EventCatalog};
+        use kotone_plugin::host::{HostConfig, Limits, PluginHost, Services, Status};
+        use kotone_plugin::sdk::ToolOutput;
+        use kotone_plugin_game_library::system::FakeSystem;
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+
+        /// 玩家在插件页开关游戏库。
+        #[derive(Default)]
+        struct Switch(Mutex<bool>);
+        impl Services for Switch {
+            fn plugin_enabled(&self, plugin: &str) -> bool {
+                plugin != kotone_plugin_game_library::ID || !*self.0.lock().unwrap()
+            }
+        }
+        let game = kotone_plugin_game_library::watch::known_games()
+            .into_iter()
+            .next()
+            .expect("游戏库认得几个游戏");
+        let process = game.process_names[0].clone();
+        let waiter: &'static str = Box::leak(
+            format!(
+                r#"
+manifest_version = 2
+kotone = ">=0.2"
+bridge_api = 1
+id = "waiter"
+name = "等游戏"
+version = "0.2.0"
+activation = {{ on_game = ["{}"] }}
+
+[[tools]]
+name = "waiter.ping"
+description = "在不在"
+effect = "read"
+visible_to = ["automation"]
+"#,
+                game.id
+            )
+            .into_boxed_str(),
+        );
+        const ALWAYS: &str = r#"
+manifest_version = 2
+kotone = ">=0.2"
+bridge_api = 1
+id = "always-on"
+name = "一直开着"
+version = "0.2.0"
+activation = "always"
+
+[[tools]]
+name = "always-on.ping"
+description = "在不在"
+effect = "read"
+visible_to = ["automation"]
+"#;
+        fn ping(manifest: &'static str, tool: &'static str) -> PluginServer {
+            PluginServer::from_toml(manifest)
+                .unwrap()
+                .tool(tool, |_, _| async { Ok(ToolOutput::text("在")) })
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let bus = Arc::new(Bus::default().checking_schema(true));
+        let switch = Arc::new(Switch::default());
+        let mut config = HostConfig::new(home.path(), "0.2.0-test");
+        config.limits = Limits {
+            on_game_linger: Duration::from_millis(100),
+            ..Limits::default()
+        };
+        let host = PluginHost::new(config, switch.clone(), bus.clone());
+        let system = Arc::new(FakeSystem::default());
+        let fake = system.clone();
+        host.add(
+            kotone_plugin::Manifest::from_toml(kotone_plugin_game_library::MANIFEST).unwrap(),
+            Launch::in_process(move || {
+                kotone_plugin_game_library::server_with(fake.clone(), Duration::from_millis(20))
+            }),
+        )
+        .unwrap();
+        host.add(
+            kotone_plugin::Manifest::from_toml(waiter).unwrap(),
+            Launch::in_process(move || ping(waiter, "waiter.ping")),
+        )
+        .unwrap();
+        host.add(
+            kotone_plugin::Manifest::from_toml(ALWAYS).unwrap(),
+            Launch::in_process(|| ping(ALWAYS, "always-on.ping")),
+        )
+        .unwrap();
+        let mut catalog = EventCatalog::generic();
+        for entry in host.catalog_entries() {
+            catalog.add(entry).unwrap();
+        }
+        bus.set_lookup(Arc::new(move |kind: &str| catalog.info(kind)));
+        let status = |id: &str| host.status(id).unwrap().status;
+        async fn wait(what: &str, ok: impl Fn() -> bool) {
+            let start = Instant::now();
+            while !ok() {
+                assert!(start.elapsed() < Duration::from_secs(20), "等不到：{what}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        let game_center = |kind: &str| {
+            bus.publish(Event::new(kind, Caller::Kotone).in_game(&game.id))
+                .unwrap();
+        };
+
+        let _games = host.start(Vec::new).await;
+        assert_eq!(status(kotone_plugin_game_library::ID), Status::Running);
+        assert_eq!(status("waiter"), Status::NotStarted);
+        // 游戏中心的 game.started 不算数了
+        game_center("game.started");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(status("waiter"), Status::NotStarted);
+        // 游戏开了（假进程表）：游戏库报“游戏开了”，等它的插件起来；状态表里有它
+        system.set(&[process.as_str()], None);
+        wait("等这个游戏的插件起来", || {
+            status("waiter") == Status::Running
+        })
+        .await;
+        wait("状态表里有它", || {
+            host.config()
+                .state
+                .get(kotone_plugin_game_library::ID, Some("running"))
+                .ok()
+                .flatten()
+                == Some(json!([game.id]))
+        })
+        .await;
+        // 关了：过一会儿停
+        system.set(&[], None);
+        wait("等这个游戏的插件停", || {
+            status("waiter") == Status::NotStarted
+        })
+        .await;
+
+        // 玩家关了游戏库（插件页的开关：外壳的 settings_changed 停它）
+        *switch.0.lock().unwrap() = true;
+        host.stop(kotone_plugin_game_library::ID).await;
+        assert_eq!(status(kotone_plugin_game_library::ID), Status::Stopped);
+        // 停了的游戏库不再看进程（后台循环跟着连接收手）
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let polls = system.polls();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(system.polls(), polls, "停了以后不再看进程");
+        system.set(&[process.as_str()], Some(process.as_str()));
+        game_center("game.started");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(
+            status("waiter"),
+            Status::NotStarted,
+            "游戏库关着，等游戏的插件不起"
+        );
+        // 别的插件不受影响
+        assert_eq!(status("always-on"), Status::Running);
+        host.shutdown().await;
+    }
+}

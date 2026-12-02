@@ -21,7 +21,8 @@ use kotone_core::hotkey_custom::{find_row, resolve_row, Action, CustomState};
 use kotone_core::settings::Settings;
 use kotone_core::upgrade::ToolInProgram;
 
-/// 能绑的工具的目录：能力目录里给她的（ADR 058，和她、外部 Agent 同一份；不等工具服务起来）、开着的插件的（含第三方）。
+/// 能绑的工具的目录：能力目录里给她的（ADR 058，和她、外部 Agent 同一份；不等工具服务起来）、开着的插件给自动化的（含第三方；
+/// 走插件桥的内置插件照清单 `visible_to` 里的 `automation`，`plugins::automation_offers_for`）。
 /// 已保存的自动化不在里面（经 `automation.run` 绑）。只读内存，不读磁盘。自动化程序里的 `tool()` 也照它
 /// （`automation::ToolRules`）。
 pub(crate) fn catalog(settings: &Settings) -> Catalog {
@@ -30,15 +31,14 @@ pub(crate) fn catalog(settings: &Settings) -> Catalog {
 
 /// [`catalog`]，照给定的能力目录（测试：删掉目录里一条，出口跟着少）。
 pub(crate) fn catalog_from(settings: &Settings, capabilities: &CapabilityCatalog) -> Catalog {
-    Catalog::build(capabilities, &[], &plugins::offers_for(settings))
+    Catalog::build(capabilities, &[], &plugins::automation_offers_for(settings))
 }
 
 /// 这个工具是哪个插件的、那个插件开着没有（目录里找不到时分清“插件关着”和“没有这个工具”）。自动化程序里调的工具
 /// 也用它和 [`sources_off`] 说原因（`automation::ToolRules`，ADR 046）。
 pub(crate) fn owner_of(settings: &Settings, tool: &str) -> Option<(String, bool)> {
     let prefix = tool.split_once('.').map_or(tool, |(p, _)| p);
-    plugins::registry()
-        .iter()
+    plugins::builtins()
         .map(|p| p.manifest())
         .find(|m| m.id == prefix)
         .map(|m| (m.name.clone(), plugins::enabled(settings, m)))

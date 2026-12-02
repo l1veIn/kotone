@@ -129,7 +129,7 @@ impl Manifest {
         self.check_top(rules, &mut out);
         let sources: BTreeSet<&str> = self.sources.iter().map(|s| s.id.as_str()).collect();
         self.check_tools(&mut out);
-        self.check_events(&sources, &mut out);
+        self.check_events(rules, &sources, &mut out);
         self.check_state(&mut out);
         self.check_methods(&mut out);
         self.check_resources(&mut out);
@@ -233,7 +233,7 @@ impl Manifest {
         }
     }
 
-    fn check_events(&self, sources: &BTreeSet<&str>, out: &mut Out) {
+    fn check_events(&self, rules: &Rules, sources: &BTreeSet<&str>, out: &mut Out) {
         let mut seen = BTreeSet::new();
         for (i, event) in self.events.iter().enumerate() {
             let at = format!("events[{i}]");
@@ -245,6 +245,44 @@ impl Manifest {
                 );
             }
             check_needs(&event.needs, sources, &format!("{at}.needs"), out);
+        }
+        self.check_signals(rules, out);
+    }
+
+    /// 事件的 `signal`（[`crate::Signal`]）：每种信号最多一件事；声明了的 `schema` 里要有必填的字符串字段 `game`；第三方插件
+    /// 声明了不算数（地基只认 Kotone 自己带的插件的），提醒一句。
+    fn check_signals(&self, rules: &Rules, out: &mut Out) {
+        let mut seen = BTreeSet::new();
+        for (i, event) in self.events.iter().enumerate() {
+            let Some(signal) = event.signal else {
+                continue;
+            };
+            let at = format!("events[{i}].signal");
+            if !seen.insert(signal) {
+                out.error(&at, format!("信号 {} 只能由一件事来报", signal.as_str()));
+            }
+            let game_is_string = event
+                .schema
+                .pointer("/properties/game/type")
+                .and_then(Value::as_str)
+                == Some("string");
+            let game_required = event
+                .schema
+                .get("required")
+                .and_then(Value::as_array)
+                .is_some_and(|r| r.iter().any(|f| f.as_str() == Some("game")));
+            if !game_is_string || !game_required {
+                out.error(
+                    &at,
+                    "报游戏开了 / 关了的事件，schema 里要有必填的字符串字段 game（游戏 id）",
+                );
+            }
+            if !rules.builtin {
+                out.warn(
+                    &at,
+                    "Kotone 只认自己带的插件报的游戏开了 / 关了：第三方插件写了也不会让等游戏的插件启动",
+                );
+            }
         }
     }
 

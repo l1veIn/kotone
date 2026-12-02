@@ -407,7 +407,25 @@ async fn ocr(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
     })))
 }
 
+/// 直接发一个桥请求。带 `laterMs` 时不在这次调用里发：留一个后台任务，调用结束 `laterMs` 毫秒以后再发，结果写进日志
+/// （`raw later: <种类或 ok>`）——像插件自己的后台循环。
 async fn raw(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
+    if let Some(ms) = arg(&args, "laterMs").as_u64() {
+        let bridge = ctx.bridge().clone();
+        let method = text(&args, "method");
+        let params = arg(&args, "params").clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            let what = match bridge.request(&method, params).await {
+                Ok(_) => "ok".to_string(),
+                Err(e) => e.kind.map_or("other", |k| k.name()).to_string(),
+            };
+            bridge
+                .log(LogLevel::Warning, format!("raw later: {method} {what}"))
+                .await;
+        });
+        return Ok(ToolOutput::json(json!({"later": true})));
+    }
     Ok(ToolOutput::json(
         match ctx
             .bridge()

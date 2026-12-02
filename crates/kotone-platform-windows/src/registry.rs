@@ -1,4 +1,4 @@
-//! 读注册表（只读）：游戏库扫描（`games.rs`）和录音设备当默认的先后（`default_order.rs`）共用。
+//! 读注册表（只读）：录音设备当默认的先后（`default_order.rs`）用。游戏库扫描原来也用它，ADR 069 第 1 期搬进游戏库插件（用 winreg）。
 //! 64 位、32 位两个视图都试。
 
 use windows::core::{PCWSTR, PWSTR};
@@ -7,7 +7,7 @@ use windows::Win32::System::Registry::{
     KEY_WOW64_64KEY, REG_DWORD, REG_EXPAND_SZ, REG_QWORD, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
 };
 
-pub use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+pub use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()

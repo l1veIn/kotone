@@ -118,6 +118,18 @@ schema = { type = "object", properties = { plot = { type = "integer", descriptio
 - `data` 的字段用 camelCase，每个写 `description`。
 - **同一个主版本里只许加字段。** 删字段、改字段的意思要升 `version`。
 - 事件只进自动化（和外部 Agent，按权限）。伙伴不订阅事件。
+- 可选 `signal`：这件事在地基那边当什么信号用（第 4 步 ADR 069 第 1 期加的）。现在有两种：`"game_started"`（游戏开了）、`"game_stopped"`（游戏关了），游戏库插件用它们报，等游戏的插件（3.7 的 `on_game`）照它们启动、停下——Kotone 里不写死哪个插件的哪个事件名。规矩：
+  - 写了 `signal` 的事件，`schema` 里要有**必填的字符串字段 `game`**（游戏 id），发的时候也在 `kotone/event.emit` 里带上 `game`；
+  - 一种信号只能由一件事报；
+  - **只认 Kotone 自己带的插件声明的**（第三方写了 `plugin validate` 提醒，Kotone 也不认）。一个内置插件都没声明时（没有游戏库的宿主），`on_game` 照旧认本体游戏中心的 `game.started` / `game.stopped`。
+
+```toml
+[[events]]
+name = "game-library.started"
+label = "游戏开了"
+signal = "game_started"
+schema = { type = "object", properties = { game = { type = "string", description = "游戏 id" } }, required = ["game"] }
+```
 
 ### 3.4 `[state]` 状态（ADR 075）
 
@@ -469,6 +481,8 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 | `kotone/download` | `url`（`https://`）、`dest`（`data/…` 或 `cache/…`，相对你的插件目录，不许 `..`）、可选 `sha256` | `{ "path": "完整路径" }`。插件的下载排插件自己的队（一次一个），不占玩家下模型的名额；插件停了、崩了就取消（下了一半的留着，下次接着下） |
 | `kotone/web_window.open` | `url`（`https://`）、`title` | `{}` |
 | `kotone/web_window.state` | `{}` | `{ "isOpen": true }` |
+| `kotone/desktop.open` | `command`（程序路径——以引号开头时引号里是程序、后面是参数——、快捷方式，或启动器链接如 `steam://rungameid/570`） | `{}`；像在桌面上双击那样、以玩家的普通权限打开（Kotone 以管理员运行时也是），工作目录是程序所在的文件夹。**这一版只给 Kotone 自己带的插件**（第三方插件本来就以普通权限跑，自己打开就行），第三方回 `denied`；而且只在这个插件正有一次工具调用在进行时放行，插件自己的后台循环（`on_start`）里调回 `denied` |
+| `kotone/window.focus` | `window`（顶层窗口句柄 HWND 的数值） | `{}`；把这个窗口切到前台（最小化的先还原），切不过去回 `unavailable`。不是 Kotone 自己的窗口。**这一版只给 Kotone 自己带的插件**，第三方回 `denied`；和 `desktop.open` 一样只在工具调用里放行 |
 | `kotone/web_window.cookies` | `url` | `{ "cookies": [{ "name": "…", "value": "…" }] }` |
 | `kotone/web_window.close` | `{}` | `{}` |
 | `kotone/voice.synthesize` | `text`、`token`（入口回调这一次的令牌） | `{ "sampleRate": 24000, "pcm": "<base64：32 位浮点小端、单声道>" }`；**只在 `game_voice.say` 的方法被回调的那一次里、只合成那一句（入口给的 `text`）、只合成一次**，别的时候（没带令牌、令牌作废了、别的入口、别的话、第二次）回 `not_here` |
@@ -535,7 +549,7 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 
 `token` 只在这一次调用期间有效（见 [6](#6-入口回调)），调 `kotone/input.*`、`kotone/voice.synthesize` 时带上。这一次不报进度、不延长：持锁 3 秒到了 Kotone 发 `notifications/cancelled`，令牌作废。
 
-**Rust SDK**：`kotone-plugin` crate（默认特性，不依赖 Kotone 本体）的 `sdk` 模块包好了这些——`PluginServer`（按清单列工具、给 `kotone://manifest`、给页面和卡片 `app(uri, html)`（清单里的每个 `ui://` 都要注册）、`serve_stdio()` / 进程内的 `serve(read, write)`）、`Bridge`（上表每个方法一个函数，例如 `emit`、`state_patch`、`screen_ocr`、`companion_audible`、`microphone_in_use`，外加 `ask_player`、`log`、`exit`）、工具里的 `Context`（`progress`、取消、`entry()`：入口回调时拿到 `EntryCall`，有 `key` / `key_down` / `key_up` / `type_text` / `wait` / `foreground` / `synthesize`，令牌它替你带）。
+**Rust SDK**：`kotone-plugin` crate（默认特性，不依赖 Kotone 本体）的 `sdk` 模块包好了这些——`PluginServer`（按清单列工具、给 `kotone://manifest`、给页面和卡片 `app(uri, html)`（清单里的每个 `ui://` 都要注册）、`serve_stdio()` / 进程内的 `serve(read, write)`）、`Bridge`（上表每个方法一个函数，例如 `emit`、`state_patch`、`screen_ocr`、`companion_audible`、`microphone_in_use`、`desktop_open`、`window_focus`，外加 `ask_player`、`log`、`exit`，以及 `is_closed`：和宿主的连接断了没有，`on_start` 里开的后台循环靠它收手）、工具里的 `Context`（`progress`、取消、`entry()`：入口回调时拿到 `EntryCall`，有 `key` / `key_down` / `key_up` / `type_text` / `wait` / `foreground` / `synthesize`，令牌它替你带）。
 
 ## 6. 入口回调
 
@@ -672,7 +686,7 @@ end
 - **关闭**：先关输入（独立进程：关它的标准输入；正在进行的入口回调跟着结束，借出的按键收回、按着的键松开），等 3 秒，再强杀（连同它启动的进程，Job Object）。
 - **权限**：插件进程一律降到普通权限启动，标准里没有提权的口子。Kotone 以管理员运行时也一样；降不下来就不启动。
 - 子进程只拿到白名单里的环境变量（数据目录等由宿主给，见 5.2）。
-- **按游戏启动的**（`on_game`）：等 Kotone 总线上的“游戏开了”（现在是 `game.started`，游戏库插件做好以后是 `game-library.started`），这些游戏都关了过 60 秒停，回到“未启动”。
+- **按游戏启动的**（`on_game`）：等 Kotone 总线上的“游戏开了”——Kotone 自己带的插件在清单里用 `signal = "game_started"` / `"game_stopped"` 声明的那两件事（游戏库插件的 `game-library.started` / `game-library.stopped`，见 3.3）；一个都没声明时认本体游戏中心的 `game.started` / `game.stopped`。这些游戏都关了过 60 秒停，回到“未启动”。报信号的插件停了、崩了、被玩家关了，它报过开着的游戏一律当关了（游戏库关着时，等游戏的插件不会启动）。
 
 ## 11. 时限和频率
 

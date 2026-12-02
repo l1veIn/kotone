@@ -17,6 +17,7 @@ use crate::plugins::gate;
 
 use kotone_core::catalog::Caller;
 use kotone_core::games::Observation;
+use kotone_plugin::manifest::Audience;
 use kotone_plugin_api::{BoxFuture, Host, Manifest, Offer, Plugin, ToolResult, ToolSpec};
 use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Emitter, Manager};
@@ -59,6 +60,15 @@ pub fn registry() -> &'static [Arc<dyn Plugin>] {
     })
 }
 
+/// 内置插件：还在老表里的（[`registry`]）和走插件桥的（`host::builtin`，ADR 069 起一个个迁过来，包成老 `Plugin`）。她的工具
+/// 清单、工具服务、插件页、开关这些路两种一起看；按老插件的规矩办的那些（自带的自动化、热键、入口方法、页面调工具算谁）只看
+/// [`registry`]。
+pub fn builtins() -> impl Iterator<Item = &'static Arc<dyn Plugin>> {
+    registry()
+        .iter()
+        .chain(super::host::builtin::adapters().iter())
+}
+
 #[cfg(test)]
 fn find(id: &str) -> Option<&'static Arc<dyn Plugin>> {
     registry().iter().find(|p| p.manifest().id == id)
@@ -66,9 +76,7 @@ fn find(id: &str) -> Option<&'static Arc<dyn Plugin>> {
 
 /// 这个工具是哪个内置插件的（不管开没开）。工具服务只认这些（第三方的不转给外部 Agent）。
 pub fn owner(tool: &str) -> Option<&'static Arc<dyn Plugin>> {
-    registry()
-        .iter()
-        .find(|p| p.tools().iter().any(|t| t.name == tool))
+    builtins().find(|p| p.tools().iter().any(|t| t.name == tool))
 }
 
 /// 这个工具是哪个插件的：内置的和第三方的（MCP 方案第 2 期，`host/third_party.rs`）都看。
@@ -99,8 +107,7 @@ fn host_for(
     scope: gate::CallScope,
 ) -> Arc<dyn Host> {
     let id = &plugin.manifest().id;
-    if registry().iter().any(|p| Arc::ptr_eq(p, plugin)) || !super::host::third_party::is_remote(id)
-    {
+    if builtins().any(|p| Arc::ptr_eq(p, plugin)) || !super::host::third_party::is_remote(id) {
         DesktopHost::for_call(app, plugin, caller, scope)
     } else {
         super::host::third_party::host(app, id)
@@ -761,7 +768,7 @@ pub(crate) fn download_file(
 
 /// 设置保存了（运行时状态推送点，设置保存的最后一步也经过这里）：告诉每个插件，跟着设置启停的东西自己对一下。
 pub fn settings_changed(app: &AppHandle) {
-    for plugin in registry() {
+    for plugin in builtins() {
         plugin.settings_changed(DesktopHost::for_plugin(app, plugin));
     }
     super::host::third_party::settings_changed(app);
@@ -818,6 +825,8 @@ pub(crate) fn stop_all_in(
 
 /// 启动时：每个插件开它的后台循环（循环里自己看开关）。
 pub fn init(app: &AppHandle) {
+    // 找游戏的代码在游戏库插件里（ADR 069 第 1 期）：先交给还在用它的旧路（控制台通道、CS2 插件找游戏目录）
+    super::game_library::link_game_finders();
     for plugin in registry() {
         if let Err(error) = plugin.manifest().check_tools(&plugin.tools()) {
             kotone_core::log::log(&format!(
@@ -836,7 +845,22 @@ pub fn offers(app: &AppHandle) -> Vec<Offer> {
 }
 
 pub(crate) fn offers_for(settings: &kotone_core::settings::Settings) -> Vec<Offer> {
-    let mut offers = builtin_offers(settings);
+    offers_to(settings, Audience::Companion)
+}
+
+/// 开着的插件给自动化的（程序里的 `tool()`、玩家设下的热键：[`crate::foundation::hotkey_bind::catalog`]）。和
+/// [`offers_for`] 只差在走插件桥的内置插件照清单的 `visible_to` 分开（只给自动化的在这里、不在她那里，反过来也一样）。
+pub(crate) fn automation_offers_for(settings: &kotone_core::settings::Settings) -> Vec<Offer> {
+    offers_to(settings, Audience::Automation)
+}
+
+fn offers_to(settings: &kotone_core::settings::Settings, audience: Audience) -> Vec<Offer> {
+    let mut offers = offers_among(
+        settings,
+        builtins(),
+        super::host::builtin::audiences(),
+        audience,
+    );
     // 第三方插件：工具多了只给后台（`host::third_party::offers`）
     offers.extend(super::host::third_party::offers(
         settings,
@@ -845,9 +869,15 @@ pub(crate) fn offers_for(settings: &kotone_core::settings::Settings) -> Vec<Offe
     offers
 }
 
-fn builtin_offers(settings: &kotone_core::settings::Settings) -> Vec<Offer> {
-    registry()
-        .iter()
+/// 开着的这些插件给 `audience` 的工具（她 / 自动化）：老表里“给模型”的，走插件桥的内置插件再照清单的 `visible_to`
+/// （[`super::host::builtin::Audiences`]）。
+fn offers_among<'a>(
+    settings: &kotone_core::settings::Settings,
+    plugins: impl Iterator<Item = &'a Arc<dyn Plugin>>,
+    audiences: &super::host::builtin::Audiences,
+    audience: Audience,
+) -> Vec<Offer> {
+    plugins
         .filter(|p| enabled(settings, p.manifest()))
         .map(|p| {
             let m = p.manifest();
@@ -858,7 +888,11 @@ fn builtin_offers(settings: &kotone_core::settings::Settings) -> Vec<Offer> {
                 tools: p
                     .tools()
                     .into_iter()
-                    .filter(|t| t.for_model() && tool_available(settings, m, t))
+                    .filter(|t| {
+                        t.for_model()
+                            && audiences.sees(&t.name, audience)
+                            && tool_available(settings, m, t)
+                    })
                     .collect(),
             }
         })
@@ -867,17 +901,43 @@ fn builtin_offers(settings: &kotone_core::settings::Settings) -> Vec<Offer> {
 
 /// 工具服务 `system.capabilities` 里开着的插件的工具（给外部 Agent、MCP；带 `visibility`）。
 pub fn service_specs(settings: &kotone_core::settings::Settings) -> Vec<Value> {
-    registry()
-        .iter()
+    specs_among(settings, builtins(), super::host::builtin::audiences())
+}
+
+/// [`service_specs`]，照给定的插件：走插件桥的内置插件只列清单 `visible_to` 里有 `external` 的。
+fn specs_among<'a>(
+    settings: &kotone_core::settings::Settings,
+    plugins: impl Iterator<Item = &'a Arc<dyn Plugin>>,
+    audiences: &super::host::builtin::Audiences,
+) -> Vec<Value> {
+    plugins
         .flat_map(|p| {
             let m = p.manifest();
             p.tools()
                 .into_iter()
-                .filter(|t| tool_available(settings, m, t))
+                .filter(|t| {
+                    audiences.sees(&t.name, Audience::External) && tool_available(settings, m, t)
+                })
                 .map(|t| t.service_spec(&m.id))
                 .collect::<Vec<_>>()
         })
         .collect()
+}
+
+/// 走插件桥的内置插件的工具：调用方不在清单 `visible_to` 里时的拒绝（她 → `companion`；自动化、热键 → `automation`；外部
+/// Agent → `external`；页面另由 [`page_caller`] 管）。别的插件的工具、别的调用方（玩家、地基）不归这里管。
+fn audience_refusal(
+    audiences: &super::host::builtin::Audiences,
+    caller: &Caller,
+    tool: &str,
+) -> Option<String> {
+    let (audience, who) = match caller {
+        Caller::Companion { .. } => (Audience::Companion, "她"),
+        Caller::Automation { .. } => (Audience::Automation, "自动化和热键"),
+        Caller::ExternalAgent { .. } => (Audience::External, "外部 Agent"),
+        _ => return None,
+    };
+    (!audiences.sees(tool, audience)).then(|| format!("{tool} 不给{who}用"))
 }
 
 /// 调一个插件的工具。
@@ -910,6 +970,9 @@ pub async fn call_in_turn(
         third_party_refusal(super::host::third_party::is_remote(&manifest.id), &caller)
     {
         return Err(refusal.to_string());
+    }
+    if let Some(refusal) = audience_refusal(super::host::builtin::audiences(), &caller, tool) {
+        return Err(refusal);
     }
     // 第三方 0.2 清单里只给自动化的工具（`visible_to = ["automation"]`）：她调不了
     if matches!(caller, Caller::Companion { .. })
@@ -1167,8 +1230,7 @@ pub fn list(app: &AppHandle) -> Value {
     let settings = settings(app);
     let version = app.package_info().version.to_string();
     let remote = super::host::third_party::plugins();
-    let all: Vec<Arc<dyn Plugin>> = registry()
-        .iter()
+    let all: Vec<Arc<dyn Plugin>> = builtins()
         .cloned()
         .chain(remote.iter().map(|p| p.clone() as Arc<dyn Plugin>))
         .collect();
@@ -1446,6 +1508,114 @@ mod tests {
             .iter()
             .all(|r| !r["uri"].as_str().unwrap_or("").contains(id)));
         crate::plugins::host::third_party::remove_for_test(id);
+    }
+
+    /// 走插件桥的内置插件照清单的 `visible_to` 分开给谁（069 第 1 期审查）：只给自动化的不在她的清单、不在外部 Agent 的
+    /// 列表里，她、外部 Agent 调也被拒；只给她的、只给外部 Agent 的反过来；只给页面的谁的清单里都没有。拿一个假的内置插件。
+    #[test]
+    fn bridge_builtins_split_tools_by_visible_to() {
+        use super::super::host::builtin::{Audiences, BridgePlugin, Builtin};
+        const FAKE: &str = r#"
+manifest_version = 2
+kotone = ">=0.2"
+bridge_api = 1
+id = "fake-builtin"
+name = "假内置"
+version = "0.2.0"
+activation = "always"
+
+[[tools]]
+name = "fake-builtin.auto"
+description = "只给自动化"
+effect = "read"
+visible_to = ["automation"]
+
+[[tools]]
+name = "fake-builtin.her"
+description = "只给她"
+effect = "read"
+visible_to = ["companion"]
+
+[[tools]]
+name = "fake-builtin.ext"
+description = "只给外部 Agent"
+effect = "read"
+visible_to = ["external"]
+
+[[tools]]
+name = "fake-builtin.page"
+description = "只给页面"
+effect = "read"
+visible_to = ["page"]
+"#;
+        fn fake_server() -> kotone_plugin::sdk::PluginServer {
+            kotone_plugin::sdk::PluginServer::from_toml(FAKE).unwrap()
+        }
+        let builtins = [Builtin {
+            manifest: FAKE,
+            server: fake_server,
+            side_effects: &[],
+            slow: &[],
+            enabled_by_default: true,
+        }];
+        let audiences = Audiences::of(&builtins);
+        let plugin: Arc<dyn Plugin> = Arc::new(BridgePlugin::new(&builtins[0]));
+        let plugins = [plugin];
+        let settings = kotone_core::settings::Settings::default();
+        let offered = |audience: Audience| -> Vec<String> {
+            offers_among(&settings, plugins.iter(), &audiences, audience)
+                .into_iter()
+                .flat_map(|o| o.tools)
+                .map(|t| t.name)
+                .collect()
+        };
+        assert_eq!(offered(Audience::Companion), ["fake-builtin.her"]);
+        assert_eq!(offered(Audience::Automation), ["fake-builtin.auto"]);
+        let external: Vec<Value> = specs_among(&settings, plugins.iter(), &audiences)
+            .into_iter()
+            .map(|s| s["name"].clone())
+            .collect();
+        assert_eq!(external, [json!("fake-builtin.ext")]);
+        // 调的时候也照它拒
+        let her = Caller::companion();
+        let program = Caller::automation("a", kotone_core::catalog::Author::Player);
+        let agent = Caller::ExternalAgent {
+            name: "x".into(),
+            connection: None,
+        };
+        let refused = |caller: &Caller, tool: &str| audience_refusal(&audiences, caller, tool);
+        assert_eq!(refused(&program, "fake-builtin.auto"), None);
+        assert_eq!(refused(&Caller::hotkey(), "fake-builtin.auto"), None);
+        assert!(refused(&her, "fake-builtin.auto").is_some());
+        assert!(refused(&agent, "fake-builtin.auto").is_some());
+        assert_eq!(refused(&her, "fake-builtin.her"), None);
+        assert!(refused(&program, "fake-builtin.her").is_some());
+        assert!(refused(&agent, "fake-builtin.her").is_some());
+        assert_eq!(refused(&agent, "fake-builtin.ext"), None);
+        assert!(refused(&her, "fake-builtin.ext").is_some());
+        assert!(refused(&program, "fake-builtin.ext").is_some());
+        for caller in [&her, &program, &agent] {
+            assert!(refused(caller, "fake-builtin.page").is_some());
+        }
+        // 页面：只有给页面的那个
+        let tools = plugins[0].tools();
+        let page = |name: &str| tools.iter().find(|t| t.name == name).unwrap().clone();
+        assert!(page_caller(
+            "fake-builtin",
+            "fake-builtin",
+            false,
+            &page("fake-builtin.page")
+        )
+        .is_ok());
+        assert!(page_caller(
+            "fake-builtin",
+            "fake-builtin",
+            false,
+            &page("fake-builtin.auto")
+        )
+        .is_err());
+        // 不是走插件桥的内置插件的工具不归这里管
+        assert_eq!(refused(&her, "music.play"), None);
     }
 
     /// ADR 066 第 1 期：页面（MCP App 的 `tools/call`）只能调同一个插件、`visible_to` 里有“页面”的工具，调了记为玩家。

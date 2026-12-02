@@ -214,6 +214,35 @@ pub struct Event {
     /// 要哪些数据开关（`[[sources]]` 的 id）开着才会发。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<String>,
+    /// 这件事在地基那边当什么信号用（可选，见 [`Signal`]）：例如游戏库的“游戏开了”就是 `game_started`，等游戏的插件
+    /// （`activation = { on_game = [...] }`）照它启动、停下。只认 Kotone 自己带的插件声明的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<Signal>,
+}
+
+/// 事件当什么信号用（[`Event::signal`]，第 4 步 ADR 069 第 1 期加的）：地基照清单里的声明认“游戏开了 / 关了”，不在 Kotone
+/// 里写死哪个插件的哪个事件名（本体源码里不许出现插件的事件名）。**只认 Kotone 自己带的插件声明的**（第三方声明了不算数，
+/// `plugin validate` 提醒）；声明了的事件 `schema` 里要有必填的字符串字段 `game`（游戏 id），发的时候也带上 `game`。
+/// 有内置插件声明了这两种信号以后，`on_game` 的插件只认它们；一个都没有时（测试、没有游戏库的宿主）照旧认 `game.started` /
+/// `game.stopped`。
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Signal {
+    /// 游戏开了（`data.game` 是哪个游戏）。
+    GameStarted,
+    /// 游戏关了（`data.game` 是哪个游戏）。
+    GameStopped,
+}
+
+impl Signal {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Signal::GameStarted => "game_started",
+            Signal::GameStopped => "game_stopped",
+        }
+    }
 }
 
 /// 本插件在共享状态表里的那一份（ADR 075）。插件经桥 `state.put` / `state.patch` 写，只能写自己的命名空间。

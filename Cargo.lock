@@ -2780,7 +2780,6 @@ dependencies = [
  "chrono",
  "clipboard-win",
  "cpal",
- "image",
  "kotone-core",
  "kotone-stt",
  "kotone-tools",
@@ -2834,12 +2833,25 @@ name = "kotone-plugin-cs2"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.2.17",
- "kotone-platform-windows",
  "kotone-plugin-api",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "kotone-plugin-game-library"
+version = "0.2.0"
+dependencies = [
+ "image",
+ "kotone-plugin",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "windows 0.61.3",
+ "winreg",
 ]
 
 [[package]]
@@ -2993,6 +3005,7 @@ dependencies = [
  "kotone-plugin",
  "kotone-plugin-api",
  "kotone-plugin-cs2",
+ "kotone-plugin-game-library",
  "kotone-plugin-game-voice",
  "kotone-plugin-genshin",
  "kotone-plugin-interpreter",

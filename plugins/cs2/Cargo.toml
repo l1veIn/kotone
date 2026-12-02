@@ -8,8 +8,6 @@ rust-version = "1.77.2"
 # 插件只依赖插件契约、kotone-core 的纯数据类型、系统适配层里没有状态的系统调用和自己的第三方库（ADR 038 D6），不碰 Tauri。
 [dependencies]
 kotone-plugin-api.workspace = true
-# 找 Steam 库里的 CS2（注册表 + libraryfolders.vdf + appmanifest，和 games.installed 同一套）
-kotone-platform-windows.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # GSI 的本机 HTTP 接收（只听 127.0.0.1）

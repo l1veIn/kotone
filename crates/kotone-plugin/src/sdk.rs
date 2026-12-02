@@ -55,13 +55,13 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 
 use crate::bridge::{
-    self, method, notification, BridgeError, CompanionAudible, Dirs, DownloadParams,
-    DownloadResult, EmitParams, EmitResult, EntryMeta, ErrorKind, Foreground, HostInfo,
-    InputKeyParams, InputToken, InputTypeParams, InputWaitParams, KeyAction, MicrophoneState,
-    MigrateParams, MigrateResult, SecretName, SecretSetParams, SecretValue, SettingsChanged,
-    SettingsInvalidParams, SettingsTestMeta, SettingsValues, SourceStatusParams, StatePatchParams,
-    StatePutParams, SynthesizeParams, Synthesized, WebWindowCookies, WebWindowCookiesParams,
-    WebWindowOpenParams, WebWindowState,
+    self, method, notification, BridgeError, CompanionAudible, DesktopOpenParams, Dirs,
+    DownloadParams, DownloadResult, EmitParams, EmitResult, EntryMeta, ErrorKind, Foreground,
+    HostInfo, InputKeyParams, InputToken, InputTypeParams, InputWaitParams, KeyAction,
+    MicrophoneState, MigrateParams, MigrateResult, SecretName, SecretSetParams, SecretValue,
+    SettingsChanged, SettingsInvalidParams, SettingsTestMeta, SettingsValues, SourceStatusParams,
+    StatePatchParams, StatePutParams, SynthesizeParams, Synthesized, WebWindowCookies,
+    WebWindowCookiesParams, WebWindowOpenParams, WebWindowState, WindowFocusParams,
 };
 use crate::{Effect, Manifest, MANIFEST_URI};
 
@@ -1064,6 +1064,31 @@ impl Bridge {
         )
         .await
         .map(drop)
+    }
+
+    /// 像在桌面上双击那样打开一个程序、快捷方式或启动器链接（以玩家的普通权限，`kotone/desktop.open`）。这一版只给 Kotone 自己
+    /// 带的插件；第三方插件回 `denied`（自己打开就行）。
+    pub async fn desktop_open(&self, command: &str) -> Result<(), BridgeError> {
+        self.call::<_, Value>(
+            method::DESKTOP_OPEN,
+            DesktopOpenParams {
+                command: command.to_string(),
+            },
+        )
+        .await
+        .map(drop)
+    }
+
+    /// 把一个顶层窗口（HWND 的数值）切到前台（`kotone/window.focus`）。这一版只给 Kotone 自己带的插件。
+    pub async fn window_focus(&self, window: u64) -> Result<(), BridgeError> {
+        self.call::<_, Value>(method::WINDOW_FOCUS, WindowFocusParams { window })
+            .await
+            .map(drop)
+    }
+
+    /// 和宿主的连接断了没有（插件被停下、崩了、Kotone 关了）：自己开的后台循环（`on_start` 里的）靠它收手。
+    pub fn is_closed(&self) -> bool {
+        self.peer.is_transport_closed()
     }
 
     /// 登录小窗还开着没有。

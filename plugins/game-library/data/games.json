@@ -1,0 +1,7 @@
+[
+  { "id": "lol", "name": "League of Legends", "processNames": ["League of Legends.exe"] },
+  { "id": "dota2", "name": "Dota 2", "processNames": ["dota2.exe"] },
+  { "id": "cs2", "name": "Counter-Strike 2", "processNames": ["cs2.exe"] },
+  { "id": "genshin", "name": "原神", "processNames": ["YuanShen.exe", "GenshinImpact.exe"] },
+  { "id": "zzz", "name": "绝区零", "processNames": ["ZenlessZoneZero.exe"] }
+]

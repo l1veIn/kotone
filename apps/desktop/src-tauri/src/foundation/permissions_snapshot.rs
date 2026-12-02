@@ -18,7 +18,8 @@
 //! 24 格是新的（之前没有），每一格和弹幕（`danmaku`）同一个设置、同一个调用方的那一格一样（[`added_in_074_2`]）。ADR 073 第 2 期
 //! 多了配置目录的四个能力和 `output.recent`、一个新的副作用标记 `writes-config`：301 格是新的，每一格和同样样子的老工具那一格
 //! 一样（[`added_in_073_2`]）。ADR 075 第 1 期多了读共享世界状态表的 `state.get` / `state.schema`：72 格是新的，每一格和
-//! `kotone.state` 那一格一样（[`added_in_075_1`]）。
+//! `kotone.state` 那一格一样（[`added_in_075_1`]）。ADR 069 第 1 期第一个走插件桥的内置插件（游戏库）的六个工具 `game-library.*`
+//! 进了她的清单：360 格是新的，每一格和本体同类的 `game.*` 那一格一样（[`added_in_069_1`]）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -594,6 +595,26 @@ fn added_in_075_1(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
         .map(|decision| decision.replace(state::NAME, name))
 }
 
+/// ADR 069 第 1 期游戏库（`plugins::host::builtin`）的六个工具那几格（第 1d 期以前只给自动化：热键、程序、「自动化」页那几格，
+/// 没有她、后台的事）：副作用标记和本体同类的工具一样，所以每一格和它同一个设置、同一个调用方的那一格一样（名字换掉）——开游戏、去更新和 `game.launch` 一样（默认先问），关游戏和 `game.close` 一样，
+/// 切前台和 `game.focus` 一样，找游戏和 `game.installed` 一样，在玩什么和 `game.state` 一样（只读）。返回那一格应该是什么
+/// （不是这几条的格子返回 None）。
+fn added_in_069_1(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
+    let (name, like) = [
+        ("game-library.find", "game.installed"),
+        ("game-library.launch", "game.launch"),
+        ("game-library.update", "game.launch"),
+        ("game-library.close", "game.close"),
+        ("game-library.focus", "game.focus"),
+        ("game-library.state", "game.state"),
+    ]
+    .into_iter()
+    .find(|(name, _)| key.starts_with(&format!("/tools/{name}/")))?;
+    let rest = key.strip_prefix(&format!("/tools/{name}/"))?;
+    new.get(&format!("/tools/{like}/{rest}"))
+        .map(|decision| decision.replace(like, name))
+}
+
 fn flatten(prefix: &str, value: &Value, out: &mut BTreeMap<String, String>) {
     match value {
         Value::Object(map) => {
@@ -710,7 +731,13 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     let mut set_params = 0;
     let mut config_tools = 0;
     let (mut state_get, mut state_schema) = (0, 0);
+    let mut game_library = 0;
     for key in new.keys().filter(|k| !old.contains_key(*k)) {
+        if let Some(like_game) = added_in_069_1(&new, key) {
+            assert_eq!(new[key], like_game, "{key}：和本体同类的 game.* 那一格一样");
+            game_library += 1;
+            continue;
+        }
         if let Some(like_danmaku) = added_in_074_2(&new, key) {
             assert_eq!(new[key], like_danmaku, "{key}：和弹幕那一格一样");
             drawing += 1;
@@ -768,6 +795,17 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     assert_eq!(new["/tools/state.get/default/companion"], "allow");
     assert_eq!(new["/tools/state.get/default/adhoc"], "run");
     assert_eq!(new["/tools/state.schema/default/companion"], "allow");
+    // ADR 069 第 1 期：6 个工具 × 6 种权限设置 × 8 格（热键两格、程序三格、「自动化」页三格）。第 1d 期以前只给自动化：
+    // 没有她、后台的事那两格（她还用本体的 game.*）
+    assert_eq!(game_library, 288, "ADR 069 第 1 期的游戏库工具");
+    assert!(new
+        .keys()
+        .filter(|k| k.starts_with("/tools/game-library."))
+        .all(|k| !k.ends_with("/companion") && !k.ends_with("/background")));
+    assert_eq!(
+        new["/tools/game-library.launch/default/hotkey"],
+        new["/tools/game.launch/default/hotkey"].replace("game.launch", "game-library.launch")
+    );
     assert!(
         loosened_rows.is_empty(),
         "从先问变成了允许（{} 条）：\n{}",

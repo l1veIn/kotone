@@ -44,7 +44,7 @@
 #![allow(deprecated)]
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -63,11 +63,12 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::bridge::{
-    self, method, CompanionAudible, Dirs, DownloadParams, EmitParams, EmitResult, EntryMeta,
-    ErrorKind, Foreground, HostInfo, InputKeyParams, InputToken, InputTypeParams, InputWaitParams,
-    KeyAction, LocalOcr, MicrophoneState, ScreenOcrParams, SecretName, SecretSetParams,
-    SecretValue, SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams,
-    Synthesized, WebWindowCookiesParams, WebWindowOpenParams, WebWindowState,
+    self, method, CompanionAudible, DesktopOpenParams, Dirs, DownloadParams, EmitParams,
+    EmitResult, EntryMeta, ErrorKind, Foreground, HostInfo, InputKeyParams, InputToken,
+    InputTypeParams, InputWaitParams, KeyAction, LocalOcr, MicrophoneState, ScreenOcrParams,
+    SecretName, SecretSetParams, SecretValue, SourceStatusParams, StatePatchParams, StatePutParams,
+    SynthesizeParams, Synthesized, WebWindowCookiesParams, WebWindowOpenParams, WebWindowState,
+    WindowFocusParams,
 };
 use crate::sdk::PluginServer;
 use crate::state_writes::{Due, Offer, Write};
@@ -205,6 +206,8 @@ struct Callback {
 #[derive(Default)]
 struct Recorded {
     events: Vec<Emitted>,
+    /// 每件事发出那一刻状态表的样子（和 `events` 一一对应）。
+    states_at_events: Vec<Option<Value>>,
     state: Option<Value>,
     logs: Vec<Logged>,
     lent: Vec<Lent>,
@@ -212,6 +215,8 @@ struct Recorded {
     secrets: BTreeMap<String, String>,
     asks: Vec<String>,
     refused: Vec<(String, ErrorKind)>,
+    /// 插件经桥打开的程序 / 链接（`desktop.open`）、切到前台的窗口（`window.focus`）。
+    desktop: Vec<Desktop>,
     callback: Option<Callback>,
     /// 这一秒从什么时候起算、发了几件（[`bridge::EVENTS_PER_SECOND`]）。
     window: Option<(std::time::Instant, usize)>,
@@ -224,6 +229,15 @@ struct Recorded {
     invalid: BTreeMap<String, Option<String>>,
 }
 
+/// 插件经桥碰桌面的一下（[`FakeHost::desktop`]）。假宿主只记下来，不真的打开、不真的切前台。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Desktop {
+    /// `kotone/desktop.open`：打开的命令。
+    Open(String),
+    /// `kotone/window.focus`：切到前台的窗口。
+    Focus(u64),
+}
+
 /// 状态快照的上限（和 Kotone 一样）。
 const STATE_MAX_BYTES: usize = 256 * 1024;
 
@@ -232,6 +246,8 @@ struct Shared {
     fake: Fake,
     recorded: Mutex<Recorded>,
     seq: AtomicU64,
+    /// 正在进行的工具调用（[`FakeHost::call_tool`]）有几个：打开程序、切前台只在有一个在进行时放行，和 Kotone 一样。
+    tool_calls: AtomicUsize,
 }
 
 impl Shared {
@@ -381,13 +397,17 @@ impl FakeClient {
             }
         }
         let seq = self.shared.seq.fetch_add(1, Ordering::SeqCst) + 1;
-        self.shared.lock().events.push(Emitted {
+        let mut recorded = self.shared.lock();
+        let state = recorded.state.clone();
+        recorded.states_at_events.push(state);
+        recorded.events.push(Emitted {
             event: p.event,
             data: p.data,
             game: p.game,
             match_id: p.match_id,
             game_time: p.game_time,
         });
+        drop(recorded);
         reply(EmitResult {
             id: format!("evt_fake_{seq}"),
             seq,
@@ -623,6 +643,33 @@ impl FakeClient {
                     ));
                 }
                 Err(refuse(ErrorKind::Unavailable, "假宿主没有截图识字"))
+            }
+            // 打开程序、切前台（第 4 步 ADR 069 第 1 期）：和 Kotone 一样只给内置插件、只在工具调用里；假宿主只记下来
+            method::DESKTOP_OPEN | method::WINDOW_FOCUS => {
+                if !fake.builtin {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "打开程序、切前台这一版只给 Kotone 自己带的插件",
+                    ));
+                }
+                if self.shared.tool_calls.load(Ordering::SeqCst) == 0 {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "打开程序、切前台只能在工具调用里做（插件自己的后台循环里不行）",
+                    ));
+                }
+                let done = if request.method == method::DESKTOP_OPEN {
+                    let p: DesktopOpenParams = params(&request)?;
+                    if p.command.trim().is_empty() {
+                        return Err(refuse(ErrorKind::InvalidParams, "command 不能是空的"));
+                    }
+                    Desktop::Open(p.command.trim().to_string())
+                } else {
+                    let p: WindowFocusParams = params(&request)?;
+                    Desktop::Focus(p.window)
+                };
+                self.shared.lock().desktop.push(done);
+                empty()
             }
             method::WEB_WINDOW_STATE => reply(WebWindowState { is_open: false }),
             method::WEB_WINDOW_CLOSE => empty(),
@@ -904,6 +951,7 @@ impl FakeHost {
                 ..Recorded::default()
             }),
             seq: AtomicU64::new(0),
+            tool_calls: AtomicUsize::new(0),
         });
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let plugin = tokio::spawn(async move {
@@ -999,6 +1047,15 @@ impl FakeHost {
 
     /// 调一个工具（全名）。`Err` = 协议层面没调成（没有这个工具、插件断了）；插件自己说没做成是 `is_error`。
     pub async fn call_tool(&self, name: &str, args: Value) -> Result<ToolResult, String> {
+        /// 一次工具调用在进行（结束、被取消时减一）。
+        struct InFlight<'a>(&'a AtomicUsize);
+        impl Drop for InFlight<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.shared.tool_calls.fetch_add(1, Ordering::SeqCst);
+        let _in_flight = InFlight(&self.shared.tool_calls);
         self.call(name, args, None, false).await.map_err(|e| e.0)?
     }
 
@@ -1264,6 +1321,12 @@ impl FakeHost {
         self.shared.lock().events.clone()
     }
 
+    /// 每件事发出那一刻状态表的样子（和 [`FakeHost::events`] 一一对应）：查“先写状态、再发事件”——收到事件的一方去读
+    /// 状态表时已经看得到这次变化。
+    pub fn states_at_events(&self) -> Vec<Option<Value>> {
+        self.shared.lock().states_at_events.clone()
+    }
+
     /// 插件现在的状态快照（没写过、或者报了数据源不可用以后是 None）。
     pub fn state(&self) -> Option<Value> {
         self.shared.lock().state.clone()
@@ -1272,6 +1335,11 @@ impl FakeHost {
     /// 插件写的日志（warning 以上，和 Kotone 一样；按先后）。
     pub fn logs(&self) -> Vec<Logged> {
         self.shared.lock().logs.clone()
+    }
+
+    /// 插件经桥打开的程序、切到前台的窗口（先后顺序）。
+    pub fn desktop(&self) -> Vec<Desktop> {
+        self.shared.lock().desktop.clone()
     }
 
     /// 入口回调里插件用了的假原语（按先后）。
@@ -1303,10 +1371,12 @@ impl FakeHost {
     pub fn clear(&self) {
         let mut recorded = self.shared.lock();
         recorded.events.clear();
+        recorded.states_at_events.clear();
         recorded.logs.clear();
         recorded.lent.clear();
         recorded.refused.clear();
         recorded.asks.clear();
+        recorded.desktop.clear();
     }
 
     /// 关掉（断开连接，等插件结束）。

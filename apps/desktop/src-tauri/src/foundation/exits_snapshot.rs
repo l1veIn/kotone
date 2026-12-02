@@ -18,7 +18,8 @@
 //! “听一句”在目录里的那一条（`hearing.listen`）出口都关着，哪个出口都不列。ADR 074 第 2 期：她的清单里多了屏幕标注
 //! `overlay.draw` / `overlay.clear`（外部 Agent 也有），程序里 `tool()` 找不到它们（程序用 `draw{}` / `clear()`），
 //! `automation.run` 的说明里多了一句 `draw` / `clear`（[`DRAW_074_2`]）——逐项写在 [`as_before_074_2`] 里。ADR 075 第 3 期
-//! 自动化多了状态条件触发和程序里的 `state(path)`（[`as_before_075_3`]）。
+//! 自动化多了状态条件触发和程序里的 `state(path)`（[`as_before_075_3`]）。ADR 069 第 1 期：第一个走插件桥的内置插件（游戏库）
+//! 的六个工具进了程序（和本体同类的 `game.*` 一样的询问规则；第 1d 期以前不进她的清单和外部 Agent，[`as_before_069_1`]）。
 //! 快照只在登记前生成过一次，不重新生成：出口以后再变，就在这里写明变了什么。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -889,6 +890,47 @@ fn as_before_075_3(mut current: Value) -> Value {
     current
 }
 
+/// ADR 069 第 1 期有意的变化：游戏库（第一个走插件桥、编进 Kotone 的内置插件，`plugins::host::builtin`）的六个工具
+/// `game-library.*` 进了程序（自动化的 `tool()`、热键）。第 1d 期删掉本体的 `game.*` 以前只给自动化（清单 `visible_to =
+/// ["automation"]`）：她的清单、外部 Agent 的列表里没有（免得和本体的 `game.*` 两套重复）。程序里调它们怎么样（存下的要不要
+/// 确认、临时程序能不能调）和本体同类的工具一样（开游戏、去更新 = `game.launch`，关游戏 = `game.close`，切前台 =
+/// `game.focus`，找游戏 = `game.installed`，在玩什么 = `game.state`）。先查是这个样子，再拿掉。
+fn as_before_069_1(mut current: Value) -> Value {
+    let manifest =
+        kotone_plugin::Manifest::from_toml(kotone_plugin_game_library::MANIFEST).unwrap();
+    let like = |name: &str| match name {
+        "game-library.find" => "game.installed",
+        "game-library.launch" | "game-library.update" => "game.launch",
+        "game-library.close" => "game.close",
+        "game-library.focus" => "game.focus",
+        "game-library.state" => "game.state",
+        other => panic!("没想到的工具 {other}"),
+    };
+    assert_eq!(manifest.tools.len(), 6);
+    for tool in &manifest.tools {
+        let name = tool.name.as_str();
+        let old = like(name);
+        // 她的清单、外部 Agent 的列表里没有（第 1d 期放开）
+        for exit in ["companion", "external"] {
+            assert!(
+                current[exit]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|t| t["name"] != name),
+                "{name} 第 1d 期以前不该在 {exit} 里"
+            );
+        }
+        // 程序里
+        let programs = current["automation"].as_object_mut().unwrap();
+        let state = programs
+            .remove(name)
+            .unwrap_or_else(|| panic!("程序里查得到 {name}"));
+        assert_eq!(state, programs[old], "{name} 和 {old}");
+    }
+    current
+}
+
 #[test]
 fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let settings = Settings::default();
@@ -897,7 +939,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
     let current = as_before_062_3(as_before_062_2(as_before_074_2(as_before_067_2(
-        as_before_073_2(as_before_075_1(as_before_075_3(current))),
+        as_before_073_2(as_before_075_1(as_before_075_3(as_before_069_1(current)))),
     ))));
     let current = as_before_061_2(without_new_state(current), &before);
     let current = as_before_061_4(current, &before);

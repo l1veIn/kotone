@@ -35,6 +35,9 @@ kotone-plugin-music.workspace = true
 kotone-plugin-interpreter.workspace = true
 kotone-plugin-genshin.workspace = true
 kotone-plugin-cs2.workspace = true
+# 游戏库（ADR 069 第 1 期）：第一个走插件桥、编进 Kotone 在进程里跑的内置插件（plugins/host/builtin.rs 登记）；旧路（游戏中心的
+# game.* 工具、设置页“本机游戏”）这一期也经它找游戏，第 4 期删旧路
+kotone-plugin-game-library.workspace = true
 kotone-postprocess.workspace = true
 kotone-stt.workspace = true
 kotone-platform-windows.workspace = true

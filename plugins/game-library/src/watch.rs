@@ -1,0 +1,398 @@
+//! 看进程认游戏（ADR 069 第 1 期从本体游戏中心的 2 秒轮询搬进来）：每一轮拿进程表和前台进程，对照游戏库认得的游戏
+//! （`data/games.json`），算出“开了 / 关了 / 切到前台 / 切到后台”和状态表里的那一份。纯逻辑，假进程表就能测。
+
+use std::collections::{BTreeMap, VecDeque};
+
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+
+/// 每个游戏最近的事最多记几条。
+pub const RECENT_PER_GAME: usize = 20;
+
+/// 游戏库认得的一个游戏（`data/games.json`：第 1 期照本体内置的游戏配置抄的进程名）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnownGame {
+    pub id: String,
+    pub name: String,
+    pub process_names: Vec<String>,
+}
+
+impl KnownGame {
+    pub fn matches(&self, process: &str) -> bool {
+        self.process_names
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(process))
+    }
+}
+
+/// 自带的游戏表。
+pub fn known_games() -> Vec<KnownGame> {
+    serde_json::from_str(include_str!("../data/games.json")).expect("data/games.json")
+}
+
+/// 一轮看出来的变化（按这个顺序发：先切到后台、再关、再开、再切到前台）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    Started {
+        game: String,
+        name: String,
+    },
+    Stopped {
+        game: String,
+        name: String,
+        played_seconds: i64,
+    },
+    Focused {
+        game: String,
+    },
+    Unfocused {
+        game: String,
+    },
+}
+
+impl Change {
+    pub fn game(&self) -> &str {
+        match self {
+            Self::Started { game, .. }
+            | Self::Stopped { game, .. }
+            | Self::Focused { game }
+            | Self::Unfocused { game } => game,
+        }
+    }
+
+    /// 事件短名（`game-library.<短名>`）。
+    pub fn short(&self) -> &'static str {
+        match self {
+            Self::Started { .. } => "started",
+            Self::Stopped { .. } => "stopped",
+            Self::Focused { .. } => "focused",
+            Self::Unfocused { .. } => "unfocused",
+        }
+    }
+
+    /// 事件数据（照清单里的 schema）。
+    pub fn data(&self) -> Value {
+        match self {
+            Self::Started { game, name } => json!({"game": game, "name": name}),
+            Self::Stopped {
+                game,
+                name,
+                played_seconds,
+            } => json!({"game": game, "name": name, "playedSeconds": played_seconds}),
+            Self::Focused { game } | Self::Unfocused { game } => json!({"game": game}),
+        }
+    }
+}
+
+/// 现在在玩什么、每个游戏最近的事。
+#[derive(Debug, Clone)]
+pub struct Tracker {
+    known: Vec<KnownGame>,
+    /// 在运行的（游戏 id，开始的时间），按开始的先后。
+    running: Vec<(String, i64)>,
+    foreground: Option<String>,
+    recent: BTreeMap<String, VecDeque<(&'static str, i64)>>,
+}
+
+impl Tracker {
+    pub fn new(known: Vec<KnownGame>) -> Self {
+        Self {
+            known,
+            running: Vec::new(),
+            foreground: None,
+            recent: BTreeMap::new(),
+        }
+    }
+
+    pub fn known(&self) -> &[KnownGame] {
+        &self.known
+    }
+
+    pub fn get(&self, id: &str) -> Option<&KnownGame> {
+        self.known.iter().find(|g| g.id == id)
+    }
+
+    fn name_of(&self, id: &str) -> String {
+        self.get(id).map(|g| g.name.clone()).unwrap_or_default()
+    }
+
+    /// 看一轮：进程表、前台进程名、现在（Unix 毫秒）。
+    pub fn step(
+        &mut self,
+        processes: &[String],
+        foreground: Option<&str>,
+        now: i64,
+    ) -> Vec<Change> {
+        let foreground_game = foreground
+            .and_then(|p| self.known.iter().find(|g| g.matches(p)))
+            .map(|g| g.id.clone());
+        let now_running: Vec<String> = self
+            .known
+            .iter()
+            .filter(|g| {
+                processes.iter().any(|p| g.matches(p)) || foreground_game.as_ref() == Some(&g.id)
+            })
+            .map(|g| g.id.clone())
+            .collect();
+        let mut changes = Vec::new();
+        if self.foreground.is_some() && self.foreground != foreground_game {
+            changes.push(Change::Unfocused {
+                game: self.foreground.clone().unwrap_or_default(),
+            });
+        }
+        for (game, since) in &self.running {
+            if !now_running.contains(game) {
+                changes.push(Change::Stopped {
+                    game: game.clone(),
+                    name: self.name_of(game),
+                    played_seconds: ((now - since) / 1000).max(0),
+                });
+            }
+        }
+        self.running.retain(|(g, _)| now_running.contains(g));
+        for game in now_running {
+            if !self.running.iter().any(|(g, _)| *g == game) {
+                changes.push(Change::Started {
+                    game: game.clone(),
+                    name: self.name_of(&game),
+                });
+                self.running.push((game, now));
+            }
+        }
+        if foreground_game.is_some() && self.foreground != foreground_game {
+            changes.push(Change::Focused {
+                game: foreground_game.clone().unwrap_or_default(),
+            });
+        }
+        self.foreground = foreground_game;
+        for change in &changes {
+            let list = self.recent.entry(change.game().to_string()).or_default();
+            list.push_back((change.short(), now));
+            while list.len() > RECENT_PER_GAME {
+                list.pop_front();
+            }
+        }
+        changes
+    }
+
+    /// 在运行的游戏（id，开始的时间）。
+    pub fn running(&self) -> &[(String, i64)] {
+        &self.running
+    }
+
+    pub fn is_running(&self, id: &str) -> bool {
+        self.running.iter().any(|(g, _)| g == id)
+    }
+
+    pub fn foreground(&self) -> Option<&str> {
+        self.foreground.as_deref()
+    }
+
+    /// 状态表里游戏库那一份（清单 `[state]`）。
+    pub fn state(&self) -> Value {
+        let mut value = json!({
+            "running": self.running.iter().map(|(g, _)| g.clone()).collect::<Vec<_>>(),
+            "startedAt": self.running.iter().map(|(g, t)| (g.clone(), json!(t))).collect::<Map<_, _>>(),
+        });
+        if let Some(fg) = &self.foreground {
+            value["foreground"] = json!(fg);
+        }
+        value
+    }
+
+    /// 工具 `game-library.state` 回的。
+    pub fn report(&self, only: Option<&str>) -> Value {
+        let recent: Map<String, Value> = self
+            .recent
+            .iter()
+            .filter(|(g, _)| only.is_none_or(|o| o == g.as_str()))
+            .map(|(g, list)| {
+                (
+                    g.clone(),
+                    list.iter()
+                        .map(|(e, t)| json!({"event": e, "atMs": t}))
+                        .collect(),
+                )
+            })
+            .collect();
+        json!({
+            "running": self.running.iter().map(|(g, t)| json!({
+                "game": g,
+                "name": self.name_of(g),
+                "sinceMs": t,
+                "focused": self.foreground.as_deref() == Some(g.as_str()),
+            })).collect::<Vec<_>>(),
+            "foreground": self.foreground,
+            "known": self.known.iter().map(|g| json!({
+                "id": g.id, "name": g.name, "processNames": g.process_names,
+            })).collect::<Vec<_>>(),
+            "recent": recent,
+        })
+    }
+}
+
+/// 状态从 `old` 变成 `new` 的合并补丁（RFC 7386：去掉的字段写 null；`running` 整个换）。没变返回 None。
+pub fn state_patch(old: &Value, new: &Value) -> Option<Value> {
+    if old == new {
+        return None;
+    }
+    let mut patch = Map::new();
+    for key in ["running", "foreground"] {
+        if old.get(key) != new.get(key) {
+            patch.insert(key.into(), new.get(key).cloned().unwrap_or(Value::Null));
+        }
+    }
+    let empty = Map::new();
+    let before = old["startedAt"].as_object().unwrap_or(&empty);
+    let after = new["startedAt"].as_object().unwrap_or(&empty);
+    let mut started = Map::new();
+    for (game, at) in after {
+        if before.get(game) != Some(at) {
+            started.insert(game.clone(), at.clone());
+        }
+    }
+    for game in before.keys() {
+        if !after.contains_key(game) {
+            started.insert(game.clone(), Value::Null);
+        }
+    }
+    if !started.is_empty() {
+        patch.insert("startedAt".into(), Value::Object(started));
+    }
+    Some(Value::Object(patch))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn procs(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    /// 自带的游戏表和本体内置的游戏配置的进程名一致（第 1 期照抄；通用配置不算游戏）。
+    #[test]
+    fn known_games_carry_the_built_in_process_names() {
+        let known = known_games();
+        let ids: Vec<&str> = known.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["lol", "dota2", "cs2", "genshin", "zzz"]);
+        let lol = &known[0];
+        assert!(lol.matches("league of legends.EXE"));
+        assert_eq!(
+            known[3].process_names,
+            ["YuanShen.exe", "GenshinImpact.exe"]
+        );
+    }
+
+    /// 开了 → 切到前台 → 切走 → 关了；最近的事、状态表那一份跟着变。
+    #[test]
+    fn follows_processes_and_the_foreground() {
+        let mut t = Tracker::new(known_games());
+        assert!(t
+            .step(&procs(&["explorer.exe"]), Some("explorer.exe"), 0)
+            .is_empty());
+        assert_eq!(t.state(), json!({"running": [], "startedAt": {}}));
+        let c = t.step(
+            &procs(&["League of Legends.exe"]),
+            Some("explorer.exe"),
+            1_000,
+        );
+        assert_eq!(
+            c,
+            [Change::Started {
+                game: "lol".into(),
+                name: "League of Legends".into()
+            }]
+        );
+        let before = t.state();
+        let c = t.step(
+            &procs(&["League of Legends.exe"]),
+            Some("League of Legends.exe"),
+            2_000,
+        );
+        assert_eq!(c, [Change::Focused { game: "lol".into() }]);
+        assert_eq!(
+            t.state(),
+            json!({"running": ["lol"], "startedAt": {"lol": 1000}, "foreground": "lol"})
+        );
+        assert_eq!(
+            state_patch(&before, &t.state()),
+            Some(json!({"foreground": "lol"}))
+        );
+        // 第二个游戏开着、切到它
+        let c = t.step(
+            &procs(&["League of Legends.exe", "cs2.exe"]),
+            Some("cs2.exe"),
+            3_000,
+        );
+        assert_eq!(
+            c,
+            [
+                Change::Unfocused { game: "lol".into() },
+                Change::Started {
+                    game: "cs2".into(),
+                    name: "Counter-Strike 2".into()
+                },
+                Change::Focused { game: "cs2".into() },
+            ]
+        );
+        // 英雄联盟关了：玩了 60 秒
+        let before = t.state();
+        let c = t.step(&procs(&["cs2.exe"]), Some("cs2.exe"), 61_000);
+        assert_eq!(
+            c,
+            [Change::Stopped {
+                game: "lol".into(),
+                name: "League of Legends".into(),
+                played_seconds: 60
+            }]
+        );
+        assert_eq!(
+            state_patch(&before, &t.state()),
+            Some(json!({"running": ["cs2"], "startedAt": {"lol": null}}))
+        );
+        // 前台的游戏关了：先切到后台再关；状态表去掉 foreground
+        let before = t.state();
+        let c = t.step(&procs(&[]), None, 62_000);
+        assert_eq!(
+            c,
+            [
+                Change::Unfocused { game: "cs2".into() },
+                Change::Stopped {
+                    game: "cs2".into(),
+                    name: "Counter-Strike 2".into(),
+                    played_seconds: 59
+                },
+            ]
+        );
+        assert_eq!(
+            state_patch(&before, &t.state()),
+            Some(json!({"running": [], "foreground": null, "startedAt": {"cs2": null}}))
+        );
+        assert_eq!(state_patch(&t.state(), &t.state()), None);
+        let report = t.report(Some("lol"));
+        let events: Vec<&str> = report["recent"]["lol"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["event"].as_str().unwrap())
+            .collect();
+        assert_eq!(events, ["started", "focused", "unfocused", "stopped"]);
+        assert!(report["recent"].get("cs2").is_none());
+    }
+
+    /// 最近的事每个游戏最多留 20 条（最旧的先丢）。
+    #[test]
+    fn recent_events_are_capped() {
+        let mut t = Tracker::new(known_games());
+        for i in 0..30 {
+            t.step(&procs(&["dota2.exe"]), None, i * 2);
+            t.step(&procs(&[]), None, i * 2 + 1);
+        }
+        let report = t.report(None);
+        let list = report["recent"]["dota2"].as_array().unwrap();
+        assert_eq!(list.len(), RECENT_PER_GAME);
+        assert_eq!(list.last().unwrap()["atMs"], 59);
+    }
+}

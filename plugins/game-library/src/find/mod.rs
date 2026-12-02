@@ -1,4 +1,6 @@
-//! 检测本机装了哪些游戏、装在哪、怎么启动（工具 `games.installed`）。
+//! 检测本机装了哪些游戏、装在哪、怎么启动（工具 `game-library.find`）。ADR 069 第 1 期从 `kotone-platform-windows/src/games.rs`
+//! 搬过来（测试跟着搬），加了战网；本体里还在用它的旧路（游戏中心的 `game.installed`、设置页“本机游戏”、CS2 插件找 Steam 目录）
+//! 这一期经这个 crate 调同一份代码，第 4 期整块删旧路。
 //!
 //! 照成熟开源项目的做法（MIT：Playnite 库插件、steamlocate、LeagueAkari、Starward；GPL 的
 //! SCSKiller 只参考思路），**只读注册表、平台自己的清单文件和少量固定目录**，不扫全盘：
@@ -11,12 +13,22 @@
 //! | 米哈游（HoYoPlay） | `HKCU\Software\miHoYo\HYP\*\<biz>`、`Cognosphere\HYP\*\<biz>` 的 `GameInstallPath` | 游戏程序本身 |
 //! | Epic | `%ProgramData%\Epic\EpicGamesLauncher\Data\Manifests\*.item` | `com.epicgames.launcher://apps/…?action=launch` |
 //! | WeGame | 各盘根目录 `WeGameApps\rail_apps\<名称>(<id>)`（有 `rail_game_identify.json` 和 `WeGameLauncher\launcher.exe`） | WeGame 启动器 |
+//! | 战网 | 系统“卸载程序”列表里卸载命令是 `Battle.net\Agent\Blizzard Uninstaller.exe … --uid=<产品>` 的（照 Playnite 的战网库插件） | `Battle.net.exe --exec="launch <代号>"`，找不到战网就 `battlenet://<代号>` |
 //! | 兜底 | 系统“卸载程序”列表（只在按名字搜时用） | 程序图标指向的 exe |
 //!
 //! 有反作弊的游戏（Riot、腾讯）一律走平台的启动器，不直接运行游戏程序。注册表里的路径可能是卸载残留或
 //! 拔掉的硬盘：目录不存在的一律丢弃。
 
 use serde::Serialize;
+
+mod battlenet;
+pub mod icon;
+#[cfg(windows)]
+mod registry;
+pub mod steam;
+
+pub use battlenet::{battlenet_product, parse_blizzard_uninstall, BattleNetProduct};
+pub use steam::{steam_update_state, SteamUpdate};
 
 /// 一个检测到的游戏。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -25,7 +37,7 @@ pub struct InstalledGame {
     /// 稳定的 ID：`steam:730`、`tencent:lol`、`riot:valorant.live`、`hoyo:hk4e_cn`、`epic:<AppName>`……
     pub id: String,
     pub name: String,
-    /// `steam` / `tencent` / `riot` / `hoyoplay` / `epic` / `wegame` / `uninstall`
+    /// `steam` / `tencent` / `riot` / `hoyoplay` / `epic` / `wegame` / `battlenet` / `uninstall`
     pub source: String,
     pub install_dir: String,
     /// 可以直接填进游戏配置“启动路径”的命令（带引号的程序路径 + 参数，或启动器链接）；None = 不知道怎么启动。
@@ -149,7 +161,7 @@ pub fn parse_epic_item(json: &serde_json::Value) -> Option<InstalledGame> {
     let is_game = json
         .get("AppCategories")
         .and_then(|v| v.as_array())
-        .map_or(true, |c| c.iter().any(|x| x.as_str() == Some("games")));
+        .is_none_or(|c| c.iter().any(|x| x.as_str() == Some("games")));
     let (name, dir, app) = (s("DisplayName"), s("InstallLocation"), s("AppName"));
     if !is_game || name.is_empty() || dir.is_empty() || app.is_empty() {
         return None;
@@ -193,22 +205,6 @@ pub fn command(exe: &str, args: &[&str]) -> String {
     out
 }
 
-/// 把启动路径拆成（程序 / 链接，参数）。以引号开头时引号里是程序，后面是参数；否则整串是程序或链接
-/// （兼容用户手填的、没加引号的带空格路径）。
-pub fn split_command(launch: &str) -> (String, Option<String>) {
-    let launch = launch.trim();
-    if let Some(rest) = launch.strip_prefix('"') {
-        if let Some(end) = rest.find('"') {
-            let args = rest[end + 1..].trim();
-            return (
-                rest[..end].to_string(),
-                (!args.is_empty()).then(|| args.to_string()),
-            );
-        }
-    }
-    (launch.to_string(), None)
-}
-
 /// 用名字 / 进程名找检测到的游戏（给“打开游戏”用）：先比进程名，再比名字互相包含。
 pub fn find_match<'a>(
     games: &'a [InstalledGame],
@@ -244,7 +240,7 @@ fn normalize(name: &str) -> String {
 // ---------- 读本机（Windows） ----------
 
 #[cfg(windows)]
-use crate::registry as reg;
+use registry as reg;
 
 #[cfg(windows)]
 mod scan {
@@ -280,21 +276,10 @@ mod scan {
         .map(|r| PathBuf::from(r.replace('/', "\\")))
     }
 
-    pub fn steam(out: &mut Vec<InstalledGame>) {
-        let root = reg::string(
-            reg::HKEY_CURRENT_USER,
-            "Software\\Valve\\Steam",
-            "SteamPath",
-        )
-        .or_else(|| {
-            reg::string(
-                reg::HKEY_LOCAL_MACHINE,
-                "SOFTWARE\\Valve\\Steam",
-                "InstallPath",
-            )
-        });
-        let Some(root) = root.map(|r| PathBuf::from(r.replace('/', "\\"))) else {
-            return;
+    /// Steam 的各个库（安装目录和 `libraryfolders.vdf` 里登记的）。
+    pub fn steam_libraries() -> Vec<PathBuf> {
+        let Some(root) = steam_root() else {
+            return Vec::new();
         };
         let mut libraries = vec![root.clone()];
         if let Ok(text) = std::fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf"))
@@ -309,7 +294,11 @@ mod scan {
                 }
             }
         }
-        for library in libraries {
+        libraries
+    }
+
+    pub fn steam(out: &mut Vec<InstalledGame>) {
+        for library in steam_libraries() {
             let apps = library.join("steamapps");
             let Ok(entries) = std::fs::read_dir(&apps) else {
                 continue;
@@ -536,6 +525,65 @@ mod scan {
         }
     }
 
+    /// 战网装的游戏：卸载列表里卸载命令指向战网的卸载程序的（照 Playnite 的战网库插件）。
+    pub fn battlenet(out: &mut Vec<InstalledGame>) {
+        const PATH: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
+        let client = battlenet_client();
+        for root in [reg::HKEY_LOCAL_MACHINE, reg::HKEY_CURRENT_USER] {
+            for sub in reg::subkeys(root, PATH) {
+                let key = format!("{PATH}\\{sub}");
+                let Some(uninstall) = reg::string(root, &key, "UninstallString") else {
+                    continue;
+                };
+                let name = reg::string(root, &key, "DisplayName").unwrap_or_default();
+                let dir = reg::string(root, &key, "InstallLocation").unwrap_or_default();
+                let Some(game) =
+                    parse_blizzard_uninstall(&name, &uninstall, &dir, client.as_deref())
+                else {
+                    continue;
+                };
+                if !dir_ok(Path::new(&game.install_dir)) || out.iter().any(|g| g.id == game.id) {
+                    continue;
+                }
+                out.push(game);
+            }
+        }
+    }
+
+    /// 战网客户端（`Battle.net.exe`）：卸载列表里 `Battle.net` 那一项的安装目录，没有就看默认目录。
+    pub fn battlenet_client() -> Option<String> {
+        const KEY: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Battle.net";
+        let dir = reg::string(reg::HKEY_LOCAL_MACHINE, KEY, "InstallLocation")
+            .or_else(|| reg::string(reg::HKEY_CURRENT_USER, KEY, "InstallLocation"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(
+                    std::env::var("ProgramFiles(x86)")
+                        .unwrap_or_else(|_| "C:\\Program Files (x86)".into()),
+                )
+                .join("Battle.net")
+            });
+        let exe = dir.join("Battle.net.exe");
+        exe.is_file().then(|| display(&exe))
+    }
+
+    /// 米哈游启动器（HoYoPlay）的程序：注册表里它自己的安装目录下的 `launcher.exe`。
+    pub fn hoyoplay_launcher() -> Option<String> {
+        for root in ["Software\\miHoYo\\HYP", "Software\\Cognosphere\\HYP"] {
+            for version in reg::subkeys(reg::HKEY_CURRENT_USER, root) {
+                let key = format!("{root}\\{version}");
+                let Some(dir) = reg::string(reg::HKEY_CURRENT_USER, &key, "InstallPath") else {
+                    continue;
+                };
+                let exe = PathBuf::from(dir.replace('/', "\\")).join("launcher.exe");
+                if exe.is_file() {
+                    return Some(display(&exe));
+                }
+            }
+        }
+        None
+    }
+
     /// 系统“卸载程序”列表里名字包含 query 的（不区分大小写），最多 20 个。
     pub fn uninstall(query: &str, out: &mut Vec<InstalledGame>) {
         let query = query.trim().to_lowercase();
@@ -605,7 +653,7 @@ mod scan {
     }
 }
 
-/// 检测已安装的游戏（Steam、英雄联盟国服、Riot、米哈游、Epic、WeGame）。每个来源互不影响；
+/// 检测已安装的游戏（Steam、英雄联盟国服、Riot、米哈游、Epic、WeGame、战网）。每个来源互不影响；
 /// 只读注册表和清单文件，通常 0.1 秒内完成。`query` 非空时再从系统“卸载程序”列表按名字搜。
 #[cfg(windows)]
 pub fn detect(query: Option<&str>) -> Vec<InstalledGame> {
@@ -616,6 +664,7 @@ pub fn detect(query: Option<&str>) -> Vec<InstalledGame> {
     scan::steam(&mut out);
     scan::epic(&mut out);
     scan::wegame(&mut out);
+    scan::battlenet(&mut out);
     // 同一个目录只留第一个（国服 LoL 也会出现在 WeGameApps 里）
     let mut seen: Vec<String> = Vec::new();
     out.retain(|g| {
@@ -648,12 +697,45 @@ pub fn steam_root() -> Option<std::path::PathBuf> {
     scan::steam_root()
 }
 
-/// 只扫 Steam 库（控制台通道找游戏的 cfg 目录用，ADR 032 决定 3）。
+/// 只扫 Steam 库（控制台通道找游戏的 cfg 目录用，ADR 032 决定 3；CS2 插件找游戏目录）。
 #[cfg(windows)]
 pub fn steam_games() -> Vec<InstalledGame> {
     let mut out = Vec::new();
     scan::steam(&mut out);
     out
+}
+
+/// Steam 的各个库（`update` 找 `appmanifest_<appid>.acf` 用）。
+#[cfg(windows)]
+pub fn steam_libraries() -> Vec<std::path::PathBuf> {
+    scan::steam_libraries()
+}
+
+/// 战网客户端的程序（打开战网去更新用）。
+#[cfg(windows)]
+pub fn battlenet_client() -> Option<String> {
+    scan::battlenet_client()
+}
+
+/// 米哈游启动器的程序（打开它去更新用）。
+#[cfg(windows)]
+pub fn hoyoplay_launcher() -> Option<String> {
+    scan::hoyoplay_launcher()
+}
+
+#[cfg(not(windows))]
+pub fn steam_libraries() -> Vec<std::path::PathBuf> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+pub fn battlenet_client() -> Option<String> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn hoyoplay_launcher() -> Option<String> {
+    None
 }
 
 #[cfg(not(windows))]
@@ -676,7 +758,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// 诊断：打印这台电脑检测到的游戏（`cargo test -p kotone-platform-windows games::tests::this_machine -- --ignored --nocapture`）。
+    /// 诊断：打印这台电脑检测到的游戏（`cargo test -p kotone-plugin-game-library find::tests::this_machine -- --ignored --nocapture`）。
     #[test]
     #[ignore]
     fn this_machine() {
@@ -694,32 +776,6 @@ mod tests {
                 println!("query {q}: {} | {} | {:?}", g.id, g.name, g.launch);
             }
         }
-    }
-
-    /// 诊断：带引号的程序 + 参数真的按参数传下去、在程序所在目录运行（用 cmd.exe 写一个临时文件）。
-    #[cfg(windows)]
-    #[test]
-    #[ignore]
-    fn launch_passes_arguments() {
-        // 每次新建的空目录：上次失败留下的 ok.txt 不会被当成这次的结果
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("ok.txt");
-        let cmd = command(
-            r"C:\Windows\System32\cmd.exe",
-            &["/c", &format!("cd > \"{}\"", out.display())],
-        );
-        crate::game_window::launch(&cmd).unwrap();
-        for _ in 0..50 {
-            if out.is_file() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        let cwd = std::fs::read_to_string(&out).unwrap();
-        assert!(
-            cwd.trim().eq_ignore_ascii_case(r"C:\Windows\System32"),
-            "{cwd}"
-        );
     }
 
     #[test]
@@ -798,28 +854,19 @@ mod tests {
         assert!(parse_epic_item(&plugin).is_none());
     }
 
+    /// 启动命令的写法：带引号的程序 + 参数（拆开它的是 Kotone 打开程序的那一处，`kotone/desktop.open`：
+    /// `kotone-platform-windows::game_window::split_command`，那边有同一个例子拆回来的测试）。
     #[test]
-    fn commands_round_trip() {
+    fn commands_quote_the_program() {
         let c = command(
             "C:\\Riot Games\\Riot Client\\RiotClientServices.exe",
             &["--launch-product=valorant", "--launch-patchline=live"],
         );
         assert_eq!(
-            split_command(&c),
-            (
-                "C:\\Riot Games\\Riot Client\\RiotClientServices.exe".into(),
-                Some("--launch-product=valorant --launch-patchline=live".into())
-            )
+            c,
+            "\"C:\\Riot Games\\Riot Client\\RiotClientServices.exe\" --launch-product=valorant --launch-patchline=live"
         );
-        assert_eq!(
-            split_command("steam://rungameid/570"),
-            ("steam://rungameid/570".into(), None)
-        );
-        // 用户手填、没加引号的带空格路径：整串当程序
-        assert_eq!(
-            split_command("D:\\Games\\My Game\\game.exe"),
-            ("D:\\Games\\My Game\\game.exe".into(), None)
-        );
+        assert_eq!(command("C:\\a b\\x.exe", &[]), "\"C:\\a b\\x.exe\"");
     }
 
     #[test]

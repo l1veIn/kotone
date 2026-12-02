@@ -66,7 +66,8 @@ mod tests {
         MethodChoices, Scene, Source, CONSOLE, GAME_CHAT_READ, GAME_CHAT_SEND, KEYS, SCREEN,
     };
 
-    /// ADR 065 第 3 期：新宿主里现在一个插件都没有（内置插件第 4 步才迁），现在的方法登记和以前一样（玩家看到的不变）。
+    /// ADR 065 第 3 期：新宿主里还没有登记方法的插件（内置插件第 4 步才迁；ADR 069 第 1 期迁过来的游戏库没有方法），现在的方法
+    /// 登记和以前一样（玩家看到的不变）。
     #[test]
     fn the_current_table_is_today_s_while_the_new_host_is_empty() {
         assert_eq!(current(), *table());

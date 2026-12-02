@@ -104,6 +104,11 @@ pub mod method {
     pub const WEB_WINDOW_COOKIES: &str = "kotone/web_window.cookies";
     /// 关掉登录小窗：`{}` → `{}`。
     pub const WEB_WINDOW_CLOSE: &str = "kotone/web_window.close";
+    /// 像在桌面上双击那样打开一个程序、快捷方式或启动器链接（以玩家的普通权限）：[`super::DesktopOpenParams`] → `{}`。
+    /// 第 4 步（ADR 069 第 1 期）加的，这一版只给 Kotone 自己带的插件（第三方插件本来就以普通权限跑，自己打开就行）。
+    pub const DESKTOP_OPEN: &str = "kotone/desktop.open";
+    /// 把一个顶层窗口切到前台（最小化的先还原）：[`super::WindowFocusParams`] → `{}`。同上，这一版只给 Kotone 自己带的插件。
+    pub const WINDOW_FOCUS: &str = "kotone/window.focus";
     /// 用当前角色的声音合成（只在入口回调里能用）：[`super::SynthesizeParams`] → [`super::Synthesized`]。
     pub const VOICE_SYNTHESIZE: &str = "kotone/voice.synthesize";
     /// 伙伴现在在不在出声：`{}` → [`super::CompanionAudible`]。
@@ -440,6 +445,23 @@ pub struct DownloadParams {
 pub struct DownloadResult {
     /// 下好的文件的完整路径。
     pub path: String,
+}
+
+/// `kotone/desktop.open` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopOpenParams {
+    /// 要打开的：程序路径（以引号开头时引号里是程序、后面是参数，例如 `"C:\Riot\RiotClientServices.exe" --launch-product=x`）、
+    /// 快捷方式，或启动器链接（`steam://rungameid/570`）。工作目录是程序所在的文件夹。
+    pub command: String,
+}
+
+/// `kotone/window.focus` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowFocusParams {
+    /// 窗口句柄（`EnumWindows` 拿到的 HWND 的数值）。不能是 Kotone 自己的窗口。
+    pub window: u64,
 }
 
 /// `kotone/web_window.open` 的参数。

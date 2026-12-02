@@ -14,15 +14,40 @@ fn repo() -> PathBuf {
         .unwrap()
 }
 
-/// 每个插件清单（`plugins/*/plugin.toml`）。
-fn manifests() -> Vec<Manifest> {
+/// 每个插件清单（`plugins/*/plugin.toml`）登记的事件：（事件名要以什么开头，登记的事件名）。老清单照
+/// `kotone-plugin-api` 的解析（带适配器的以适配器 id 开头，没有适配器的以插件 id 开头）；插件桥的清单（`manifest_version = 2`，
+/// 第 4 步起迁过来的插件，ADR 068 / 069，第一个是游戏库）照 TOML 读 `id` 和 `[[events]]` 的 `name`（以插件 id 开头）。
+fn plugin_events() -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(repo().join("plugins")).unwrap() {
         let file = entry.unwrap().path().join("plugin.toml");
-        if file.is_file() {
-            let text = std::fs::read_to_string(&file).unwrap();
-            out.push(Manifest::parse(&text).unwrap_or_else(|e| panic!("{}：{e}", file.display())));
+        if !file.is_file() {
+            continue;
         }
+        let text = std::fs::read_to_string(&file).unwrap();
+        let table: toml::Table = text
+            .parse()
+            .unwrap_or_else(|e| panic!("{}：{e}", file.display()));
+        if table.get("manifest_version").and_then(|v| v.as_integer()) == Some(2) {
+            let id = table["id"].as_str().unwrap().to_string();
+            let kinds = table
+                .get("events")
+                .and_then(|e| e.as_array())
+                .map(|events| {
+                    events
+                        .iter()
+                        .map(|e| e["name"].as_str().unwrap().to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            out.push((id, kinds));
+            continue;
+        }
+        let m = Manifest::parse(&text).unwrap_or_else(|e| panic!("{}：{e}", file.display()));
+        out.push((
+            m.event_scope().to_string(),
+            m.events.iter().map(|e| e.kind.clone()).collect(),
+        ));
     }
     out
 }
@@ -82,9 +107,9 @@ fn mentions(files: &[PathBuf], kinds: &[String]) -> Vec<(PathBuf, String)> {
 }
 
 fn plugin_event_names() -> Vec<String> {
-    manifests()
-        .iter()
-        .flat_map(|m| m.events.iter().map(|e| e.kind.clone()))
+    plugin_events()
+        .into_iter()
+        .flat_map(|(_, kinds)| kinds)
         .collect()
 }
 
@@ -110,12 +135,16 @@ fn plugin_event_names_never_appear_in_the_body() {
 #[test]
 fn every_plugin_event_name_is_unique_and_under_its_scope() {
     let mut seen = std::collections::HashSet::new();
-    for m in manifests() {
-        for e in &m.events {
-            // 带适配器的以适配器 id 开头，没有适配器的（语音输入）以插件 id 开头
-            let scope = m.event_scope();
-            assert!(e.kind.starts_with(&format!("{scope}.")), "{}", e.kind);
-            assert!(seen.insert(e.kind.clone()), "两个插件都登记了 {}", e.kind);
+    let all = plugin_events();
+    // 插件桥的清单也读到了（游戏库登记了游戏开了 / 关了……）
+    assert!(all
+        .iter()
+        .any(|(scope, kinds)| scope == "game-library" && !kinds.is_empty()));
+    for (scope, kinds) in all {
+        for kind in kinds {
+            // 带适配器的以适配器 id 开头，没有适配器的（语音输入）、走插件桥的以插件 id 开头
+            assert!(kind.starts_with(&format!("{scope}.")), "{kind}");
+            assert!(seen.insert(kind.clone()), "两个插件都登记了 {kind}");
         }
     }
 }

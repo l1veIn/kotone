@@ -3,15 +3,18 @@
 //!
 //! - 游戏 = 一个有 `processNames` 的游戏配置；通用配置匹配任何进程，不算“在运行”；
 //! - 从不操作 Kotone 自己的窗口；关闭只发普通的关闭请求，从不强制结束进程；
-//! - 打开用游戏配置里的启动路径；没填时用检测到的已安装游戏（`games.rs`：注册表与启动器清单）。
+//! - 打开用游戏配置里的启动路径；没填时用检测到的已安装游戏（游戏库插件的 `find`：注册表与启动器清单）。
+//!
+//! ADR 069 第 1 期：找游戏、取图标的代码搬进了游戏库插件（`plugins/game-library`，`kotone_plugin_game_library::find`），这里的
+//! 旧路（`game.*` 工具、设置页“本机游戏”、游戏列表的图标）这一期调同一份代码，第 4 期删旧路。
 
 use std::time::Duration;
 
 use kotone_core::profile::{self, GameProfile};
 use kotone_core::tools::{WindowInfo, WindowObserver};
 use kotone_platform_windows::game_window;
-use kotone_platform_windows::games::{self, InstalledGame};
 use kotone_platform_windows::window_tools::WindowsWindowObserver;
+use kotone_plugin_game_library::find::{self as games, InstalledGame};
 use serde_json::{json, Value};
 
 /// 切到前台后等游戏重绘一下，紧接着的截图 / 识别才拿得到画面。
@@ -180,7 +183,7 @@ pub async fn game_icon(id: String) -> Result<Option<Vec<u8>>, String> {
         return Ok(None);
     };
     let png = tauri::async_runtime::spawn_blocking(move || {
-        kotone_platform_windows::game_icon::game_icon(&game, 64)
+        kotone_plugin_game_library::find::icon::game_icon(&game, 64)
     })
     .await
     .map_err(|e| e.to_string())?;

@@ -1,0 +1,14 @@
+{
+  "游戏库": "Game library",
+  "找到电脑里装了的游戏，帮你启动、切到前台、关掉、去更新；游戏开了、关了、切前后台时告诉自动化和别的插件": "Finds the games installed on this PC and launches, focuses, closes or updates them; tells automations and other plugins when a game starts, stops, or comes to the front",
+  "找本机的游戏": "Find installed games",
+  "启动游戏": "Launch a game",
+  "关掉游戏": "Close a game",
+  "切到游戏": "Bring a game to the front",
+  "更新游戏": "Update a game",
+  "现在在玩什么": "What's being played",
+  "游戏开了": "A game started",
+  "游戏关了": "A game stopped",
+  "游戏切到了前台": "A game came to the front",
+  "游戏切到了后台": "A game went to the background"
+}

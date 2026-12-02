@@ -7,7 +7,8 @@
 //! - 打开：`ShellExecuteW("open")`，支持程序、快捷方式和启动器链接（如 `steam://`）；
 //!   启动路径以引号开头时，引号里是程序、后面是参数（Riot 客户端要 `--launch-product=…`）；
 //!   工作目录设为程序所在文件夹（腾讯的启动器要求）；要管理员权限的程序由 Windows 弹授权。
-//!   路径来自用户在游戏配置里填写的“启动路径”，或检测到的已安装游戏（`games.rs`）。
+//!   路径来自用户在游戏配置里填写的“启动路径”，或检测到的已安装游戏（游戏库插件的 `find`，ADR 069 第 1 期从这个 crate 的
+//!   `games.rs` 搬走；游戏库经插件桥的 `kotone/desktop.open` 让外壳用这里打开）。
 //!   Kotone 以管理员身份运行时（ADR 044 D2）让桌面替我们打开（`unelevated::open_via_desktop`），
 //!   游戏和启动器跟桌面一样是普通权限起的（它们自己要管理员时照样由 Windows 弹授权）。
 //!
@@ -123,7 +124,7 @@ mod imp {
         if path.is_empty() {
             return Err("启动路径为空".into());
         }
-        let (program, args) = crate::games::split_command(path);
+        let (program, args) = super::split_command(path);
         let folder = std::path::Path::new(&program)
             .parent()
             .filter(|dir| dir.is_dir());
@@ -188,3 +189,72 @@ mod imp {
 }
 
 pub use imp::{close_window, focus_window, launch, process_at};
+
+/// 把启动路径拆成（程序 / 链接，参数）。以引号开头时引号里是程序，后面是参数；否则整串是程序或链接
+/// （兼容用户手填的、没加引号的带空格路径）。（ADR 069 第 1 期从 `games.rs` 挪来：游戏库搬走了，拆命令的是打开程序的这一处。）
+pub fn split_command(launch: &str) -> (String, Option<String>) {
+    let launch = launch.trim();
+    if let Some(rest) = launch.strip_prefix('"') {
+        if let Some(end) = rest.find('"') {
+            let args = rest[end + 1..].trim();
+            return (
+                rest[..end].to_string(),
+                (!args.is_empty()).then(|| args.to_string()),
+            );
+        }
+    }
+    (launch.to_string(), None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 带引号的程序 + 参数、启动器链接、没加引号的带空格路径（ADR 069 第 1 期跟着 `split_command` 从 `games.rs` 挪来）。
+    #[test]
+    fn commands_round_trip() {
+        let c = r#""C:\Riot Games\Riot Client\RiotClientServices.exe" --launch-product=valorant --launch-patchline=live"#;
+        assert_eq!(
+            split_command(c),
+            (
+                r"C:\Riot Games\Riot Client\RiotClientServices.exe".into(),
+                Some("--launch-product=valorant --launch-patchline=live".into())
+            )
+        );
+        assert_eq!(
+            split_command("steam://rungameid/570"),
+            ("steam://rungameid/570".into(), None)
+        );
+        // 用户手填、没加引号的带空格路径：整串当程序
+        assert_eq!(
+            split_command(r"D:\Games\My Game\game.exe"),
+            (r"D:\Games\My Game\game.exe".into(), None)
+        );
+    }
+
+    /// 诊断：带引号的程序 + 参数真的按参数传下去、在程序所在目录运行（用 cmd.exe 写一个临时文件）。（ADR 069 第 1 期从 `games.rs` 挪来）
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn launch_passes_arguments() {
+        // 每次新建的空目录：上次失败留下的 ok.txt 不会被当成这次的结果
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("ok.txt");
+        let cmd = format!(
+            r#""C:\Windows\System32\cmd.exe" /c cd > "{}""#,
+            out.display()
+        );
+        launch(&cmd).unwrap();
+        for _ in 0..50 {
+            if out.is_file() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let cwd = std::fs::read_to_string(&out).unwrap();
+        assert!(
+            cwd.trim().eq_ignore_ascii_case(r"C:\Windows\System32"),
+            "{cwd}"
+        );
+    }
+}

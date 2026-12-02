@@ -1,0 +1,39 @@
+[package]
+name = "kotone-plugin-game-library"
+version = "0.2.0"
+description = "Kotone 游戏库插件（ADR 069）：找本机装了的游戏（Steam、英雄联盟国服、Riot、米哈游、Epic、WeGame、战网、系统卸载列表）、启动 / 关闭 / 切到前台 / 更新，看进程报游戏开了 / 关了 / 前后台，把在玩什么写进状态表。走插件桥，编进 Kotone、在 Kotone 进程里跑"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+
+# 插件只依赖插件桥（锚点文件夹规矩 2、ADR 068）：kotone-plugin 的默认特性，不带 Kotone 本体
+# （`cargo tree -p kotone-plugin-game-library` 里没有 kotone-core、kotone-platform-windows）。平台的那一小段（读注册表、看进程和
+# 窗口、取程序图标）在自己的 src/ 里，用通用的第三方库。
+[dependencies]
+kotone-plugin.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+# 游戏列表的图标编码成 PNG（同一个 image 版本已在工作区里）
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+# 读注册表（Steam、腾讯、米哈游、战网、卸载列表），64 位、32 位两个视图都试（版本已在工作区锁文件里）
+winreg = "0.55"
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    # 看进程（Toolhelp 快照）
+    "Win32_System_Diagnostics_ToolHelp",
+    # 前台窗口、窗口列表、请求关闭（WM_CLOSE）、程序图标
+    "Win32_UI_WindowsAndMessaging",
+    # 程序图标转成 RGBA（find/icon.rs）
+    "Win32_Graphics_Gdi",
+    # 隐藏（cloaked）的窗口不算游戏窗口
+    "Win32_Graphics_Dwm",
+] }
+
+# 测试用假宿主（kotone-plugin 的 testing 特性，也不带本体）
+[dev-dependencies]
+kotone-plugin = { workspace = true, features = ["testing"] }
+tempfile.workspace = true

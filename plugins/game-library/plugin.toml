@@ -1,0 +1,89 @@
+#:schema ../../crates/kotone-plugin/schema/plugin-manifest-0.2.schema.json
+# 游戏库（ADR 069）：“电脑里有什么游戏”。找游戏、启动、关闭、切到前台、更新、查现在在玩什么；看进程报游戏开了 / 关了 / 前后台；
+# 在玩什么静默写进状态表。Kotone 自己带的插件，编进 Kotone、在 Kotone 进程里跑（插件桥的进程内传输），一直开着。
+# 给玩家看的字的英文在 messages/en.json（清单里写的中文就是键）。
+# 工具现在只给自动化（visible_to = ["automation"]）：本体的 game.installed / launch / close / focus / state 还在、她和外部 Agent
+# 用的是那一套，两套一起给会重复。第 1d 期删掉本体那一套时，这里六个工具改成 ["companion", "automation", "external"]
+# （她、自动化、外部 Agent 都给），外壳不用另改（照清单分开给谁，apps/desktop/src-tauri/src/plugins/host/builtin.rs）。
+manifest_version = 2
+kotone = ">=0.2"
+bridge_api = 1
+id = "game-library"
+name = "游戏库"
+version = "0.2.0"
+description = "找到电脑里装了的游戏，帮你启动、切到前台、关掉、去更新；游戏开了、关了、切前后台时告诉自动化和别的插件"
+activation = "always"
+
+[[tools]]
+name = "game-library.find"
+title = "找本机的游戏"
+description = "List the games installed on this PC (Steam, League of Legends CN, Riot, HoYoPlay, Epic, WeGame, Battle.net; with query also the Windows uninstall list, matched by name). Each: id (e.g. steam:570, tencent:lol, riot:valorant.live, hoyo:hk4e_cn, epic:<AppName>, wegame:<folder>, battlenet:<uid>), name, source, installDir, launch (null = unknown), processNames, needsAdmin. Only reads the registry and launchers' manifests (well under a second)."
+effect = "read"
+visible_to = ["automation"]
+input_schema = { type = "object", additionalProperties = false, properties = { query = { type = "string", maxLength = 100, description = "只要名字里有这几个字的（也从系统卸载列表里按名字找）" } } }
+
+[[tools]]
+name = "game-library.launch"
+title = "启动游戏"
+description = "Open a game. game is a game id the library knows (lol, dota2, cs2, genshin, zzz; see game-library.state) or an installed id from game-library.find (steam:570, tencent:lol, battlenet:prometheus…). Anti-cheat games go through their launcher; some launchers make Windows ask for administrator permission. Does nothing when the game is already running (alreadyRunning=true). Returns at once; the game may take a while to show a window."
+effect = "local"
+visible_to = ["automation"]
+input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 200, description = "游戏 id（lol、cs2……）或 game-library.find 给的已安装游戏 id（steam:570……）" } }, required = ["game"] }
+
+[[tools]]
+name = "game-library.close"
+title = "关掉游戏"
+description = "Ask a running game to close: posts a normal close request to each of its windows (like clicking the window's X; the game may ask to confirm or save). Never kills the process and never touches Kotone's own windows. game: a known game id or an installed id with process names."
+effect = "local"
+visible_to = ["automation"]
+input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 200, description = "游戏 id 或已安装游戏 id" } }, required = ["game"] }
+
+[[tools]]
+name = "game-library.focus"
+title = "切到游戏"
+description = "Bring a running game's window to the front (restored if minimized), so that typing into the game chat or reading its screen acts on it. Fails instead of guessing when the game has no window or Windows refuses the switch. Never targets Kotone's own windows."
+effect = "local"
+visible_to = ["automation"]
+input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 200, description = "游戏 id 或已安装游戏 id" } }, required = ["game"] }
+
+[[tools]]
+name = "game-library.update"
+title = "更新游戏"
+description = "Update a game. Steam games: reads the game's appmanifest to see whether an update is pending (needsUpdate) and, only when one is, opens the game's page in Steam to update it. Other launchers (Riot, WeGame, Tencent, Epic, HoYoPlay, Battle.net): opens that launcher (needsUpdate = null: Kotone can't tell). Games from the uninstall list have no launcher to update them."
+effect = "local"
+visible_to = ["automation"]
+input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 200, description = "游戏 id 或已安装游戏 id" } }, required = ["game"] }
+
+[[tools]]
+name = "game-library.state"
+title = "现在在玩什么"
+description = "What is being played now and what happened lately: running [{game, name, sinceMs, focused}] (games the library knows, by their process), foreground (the game in front, or null), known [{id, name, processNames}] (the games it watches), recent {game: [{event, atMs}]} (the last started / stopped / focused / unfocused of each game, oldest first, at most 20 each)."
+effect = "read"
+visible_to = ["automation"]
+input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", maxLength = 64, description = "只看这个游戏最近的事" } } }
+
+[[events]]
+name = "game-library.started"
+label = "游戏开了"
+signal = "game_started"
+schema = { type = "object", properties = { game = { type = "string", description = "游戏 id（lol、cs2……）" }, name = { type = "string", description = "游戏的名字" } }, required = ["game", "name"] }
+
+[[events]]
+name = "game-library.stopped"
+label = "游戏关了"
+signal = "game_stopped"
+schema = { type = "object", properties = { game = { type = "string", description = "游戏 id" }, name = { type = "string", description = "游戏的名字" }, playedSeconds = { type = "integer", description = "这次开了多久（秒）" } }, required = ["game", "name", "playedSeconds"] }
+
+[[events]]
+name = "game-library.focused"
+label = "游戏切到了前台"
+schema = { type = "object", properties = { game = { type = "string", description = "游戏 id" } }, required = ["game"] }
+
+[[events]]
+name = "game-library.unfocused"
+label = "游戏切到了后台"
+schema = { type = "object", properties = { game = { type = "string", description = "游戏 id" } }, required = ["game"] }
+
+# 状态表里游戏库那一份（ADR 075）：变化时 state.patch，不往总线塞心跳
+[state]
+schema = { type = "object", properties = { running = { type = "array", items = { type = "string" }, description = "在运行的游戏 id（游戏库认得的游戏，按开始的先后）" }, foreground = { type = "string", description = "在前台的游戏 id；没有游戏在前台时没有这个字段" }, startedAt = { type = "object", additionalProperties = { type = "integer" }, description = "每个在运行的游戏是什么时候开的（游戏 id → Unix 时间，毫秒）" } } }

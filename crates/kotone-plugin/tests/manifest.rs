@@ -271,6 +271,60 @@ fn events_rejections() {
     unreadable(&with(&EVENT.replace("schema = ", "data = ")), "data");
 }
 
+/// 事件的 `signal`（第 4 步 ADR 069 第 1 期）：报“游戏开了 / 关了”的事件 `schema` 里要有必填的字符串 `game`；一种信号只能一件事
+/// 报；第三方插件写了只提醒（地基只认 Kotone 自己带的插件的）。
+#[test]
+fn signals_need_a_game_field_and_only_count_for_built_in_plugins() {
+    const STARTED: &str = r#"
+[[events]]
+name = "farm.opened"
+label = "开了"
+signal = "game_started"
+schema = { type = "object", properties = { game = { type = "string", description = "哪个游戏" } }, required = ["game"] }
+"#;
+    // 报信号的插件一直开着（不然会多一条“发事件却按需启动”的提醒）
+    let ok = parse(&with(&format!(
+        "[activation]
+always = true
+{STARTED}"
+    )));
+    assert_eq!(
+        ok.events[0].signal,
+        Some(kotone_plugin::Signal::GameStarted)
+    );
+    let builtin = ok.validate(&Rules { builtin: true });
+    assert!(builtin.is_empty(), "{builtin:#?}");
+    let third_party = ok.validate(&Rules::default());
+    assert!(
+        third_party
+            .iter()
+            .any(|p| p.severity == Severity::Warning && p.at == "events[0].signal"),
+        "{third_party:#?}"
+    );
+    assert!(third_party.iter().all(|p| p.severity != Severity::Error));
+    // 没有必填的 game
+    rejects(
+        &with(&STARTED.replace(", required = [\"game\"]", "")),
+        "events[0].signal",
+    );
+    rejects(
+        &with(&STARTED.replace("game = { type = \"string\"", "game = { type = \"integer\"")),
+        "events[0].signal",
+    );
+    // 同一种信号两件事报
+    rejects(
+        &with(&format!(
+            "{STARTED}{}",
+            STARTED.replace("farm.opened", "farm.opened_again")
+        )),
+        "events[1].signal",
+    );
+    unreadable(
+        &with(&STARTED.replace("game_started", "game_paused")),
+        "game_paused",
+    );
+}
+
 #[test]
 fn state_rejections() {
     rejects(

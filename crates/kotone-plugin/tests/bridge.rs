@@ -1316,6 +1316,30 @@ async fn services(transport: Transport) {
         )
         .await;
     assert_eq!(error_of(&out), Some("method_not_found"), "{out}");
+    // 打开程序、切前台（ADR 069 第 1 期）：这一版只给内置插件（进程内），而且只在工具调用里；内置的交给宿主服务（这里的服务
+    // 做不了），第三方的不让；插件自己的后台任务里（工具调用结束以后）发的不让
+    for (method, params) in [
+        (
+            "kotone/desktop.open",
+            json!({"command": "steam://open/main"}),
+        ),
+        ("kotone/window.focus", json!({"window": 1})),
+    ] {
+        let out = rig
+            .call("raw", json!({"method": method, "params": params}))
+            .await;
+        let want = match transport {
+            Transport::InProcess => "unavailable",
+            Transport::Stdio => "denied",
+        };
+        assert_eq!(error_of(&out), Some(want), "{method}: {out}");
+        rig.call(
+            "raw",
+            json!({"method": method, "params": params, "laterMs": 50}),
+        )
+        .await;
+        rig.wait_log(&format!("raw later: {method} denied")).await;
+    }
     rig.close().await;
 }
 both!(services);
@@ -1426,6 +1450,157 @@ async fn on_game(transport: Transport) {
     rig.close().await;
 }
 both!(on_game);
+
+/// 报“游戏开了 / 关了”的内置插件（第 4 步 ADR 069 第 1 期的游戏库那样，清单 `[[events]] signal`）：工具 `games.open` /
+/// `games.close` 发信号。只在进程内跑（信号只认 Kotone 自己带的插件的）。
+const GAMES: &str = r#"
+manifest_version = 2
+kotone = ">=0.2"
+bridge_api = 1
+id = "games"
+name = "游戏"
+version = "0.2.0"
+activation = "always"
+
+[[tools]]
+name = "games.open"
+description = "报游戏开了"
+effect = "read"
+visible_to = ["automation"]
+input_schema = { type = "object", properties = { game = { type = "string" } }, required = ["game"] }
+
+[[tools]]
+name = "games.close"
+description = "报游戏关了"
+effect = "read"
+visible_to = ["automation"]
+input_schema = { type = "object", properties = { game = { type = "string" } }, required = ["game"] }
+
+[[events]]
+name = "games.started"
+label = "游戏开了"
+signal = "game_started"
+schema = { type = "object", properties = { game = { type = "string", description = "哪个游戏" } }, required = ["game"] }
+
+[[events]]
+name = "games.stopped"
+label = "游戏关了"
+signal = "game_stopped"
+schema = { type = "object", properties = { game = { type = "string", description = "哪个游戏" } }, required = ["game"] }
+"#;
+
+fn games_server() -> kotone_plugin::sdk::PluginServer {
+    async fn report(
+        ctx: kotone_plugin::sdk::Context,
+        args: Value,
+        event: &'static str,
+    ) -> Result<kotone_plugin::sdk::ToolOutput, kotone_plugin::sdk::ToolError> {
+        let game = args["game"].as_str().unwrap_or_default().to_string();
+        ctx.bridge()
+            .emit_with(kotone_plugin::bridge::EmitParams {
+                event: event.into(),
+                data: json!({ "game": game }),
+                game: Some(game),
+                match_id: None,
+                game_time: None,
+            })
+            .await?;
+        Ok(kotone_plugin::sdk::ToolOutput::text("好"))
+    }
+    kotone_plugin::sdk::PluginServer::from_toml(GAMES)
+        .unwrap()
+        .tool("games.open", |ctx, args| report(ctx, args, "games.started"))
+        .tool("games.close", |ctx, args| {
+            report(ctx, args, "games.stopped")
+        })
+}
+
+/// 内置插件在清单里声明了游戏信号（ADR 069 第 1 期，游戏库那样）：等游戏的插件从此只认它报的“游戏开了 / 关了”，不再认
+/// `game.started`；报信号的插件停了（玩家关了游戏库、它崩了），它报过开着的游戏当关了，等游戏的插件过一会儿停。
+async fn on_game_follows_declared_signals(transport: Transport) {
+    let home = tempfile::tempdir().unwrap();
+    let bus = Arc::new(Bus::default().checking_schema(true));
+    let services = Arc::new(TestServices::default());
+    let mut config = HostConfig::new(home.path(), "0.2.0-test");
+    config.limits = limits();
+    let host = PluginHost::new(config, services.clone(), bus.clone());
+    let activation = r#"{ on_game = ["farmsim"] }"#;
+    host.add(
+        Manifest::from_toml(&test_plugin::manifest_text(test_plugin::ID, activation)).unwrap(),
+        launch(transport, test_plugin::ID, activation),
+    )
+    .unwrap();
+    host.add(
+        Manifest::from_toml(GAMES).unwrap(),
+        Launch::in_process(games_server),
+    )
+    .unwrap();
+    let mut catalog = EventCatalog::generic();
+    for entry in host.catalog_entries() {
+        catalog.add(entry).unwrap();
+    }
+    bus.set_lookup(Arc::new(move |kind: &str| catalog.info(kind)));
+    let rig = Rig {
+        host,
+        bus,
+        services,
+        home,
+    };
+    let _watch = rig.host.start(Vec::new).await;
+    assert_eq!(rig.host.status("games").unwrap().status, Status::Running);
+    // 游戏中心的 game.started 不算数了
+    rig.bus
+        .publish(kotone_core::bus::Event::new("game.started", Caller::Kotone).in_game("farmsim"))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(rig.status(), Status::NotStarted);
+    // 报信号的插件说开了：起来
+    rig.call_in("games", "open", json!({"game": "farmsim"}))
+        .await;
+    rig.wait_for(Status::Running).await;
+    rig.call("whoami", json!({})).await;
+    // 它说关了：过一会儿停
+    rig.call_in("games", "close", json!({"game": "farmsim"}))
+        .await;
+    rig.wait_for(Status::NotStarted).await;
+    // 又开了、然后报信号的插件被停下（玩家关了它）：它报过开着的当关了
+    rig.call_in("games", "open", json!({"game": "farmsim"}))
+        .await;
+    rig.wait_for(Status::Running).await;
+    rig.host.stop("games").await;
+    rig.wait_for(Status::NotStarted).await;
+    // 报信号的插件关着：game.started 照样不算数，等游戏的插件不起
+    rig.bus
+        .publish(kotone_core::bus::Event::new("game.started", Caller::Kotone).in_game("farmsim"))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.status(), Status::NotStarted);
+    rig.close().await;
+}
+both!(on_game_follows_declared_signals);
+
+/// 第三方插件声明了信号不算数：`game.started` 照旧管用。
+async fn third_party_signals_do_not_count(transport: Transport) {
+    let rig = rig_with(
+        transport,
+        &[test_plugin::ID],
+        r#"{ on_game = ["farmsim"] }"#,
+    );
+    // 同一份清单当第三方装（独立进程那样登记，不起它）
+    rig.host
+        .add(
+            Manifest::from_toml(&GAMES.replace("\"always\"", "\"on_demand\"")).unwrap(),
+            Launch::stdio("games.exe", Vec::new()),
+        )
+        .unwrap();
+    let _watch = rig.host.start(Vec::new).await;
+    rig.bus
+        .publish(kotone_core::bus::Event::new("game.started", Caller::Kotone).in_game("farmsim"))
+        .unwrap();
+    rig.wait_for(Status::Running).await;
+    rig.close().await;
+}
+both!(third_party_signals_do_not_count);
 
 /// 一直开着的：`start` 时就起来；关闭以后是“已停止”，工具不在线。
 async fn always(transport: Transport) {

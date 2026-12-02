@@ -10,7 +10,9 @@
 //! 工具类方法经 [`call_method`] 在输入锁下回调（电脑操作是地基那一份：同一把输入锁、`WindowsInject`、前台）；声明的屏幕区域经
 //! [`avoid_zones`] 成为覆盖层的默认避让区。
 //!
-//! **内置插件还一个都不在新宿主里**（[`builtin_plugins`] 是空的）：7 个内置插件第 4 步（ADR 068）才迁过来。
+//! **内置插件**第 4 步（ADR 068 / 069）一个个迁过来：登记在 [`builtin`]（清单、怎么建服务、工具的副作用标记），编进 Kotone、
+//! 在进程里跑；老插件表的那些路（她的工具清单、自动化、工具服务、插件页的卡片和开关）经 [`builtin::adapters`] 接上。第一个是
+//! 游戏库（ADR 069 第 1 期），打开程序、切前台这两样宿主服务（`kotone/desktop.open`、`kotone/window.focus`）只给它们。
 //!
 //! 第 5 期（并掉 `kotone-remote-plugin`）：玩家在 `mcp.json` 里加的第三方插件**全部由新宿主起**（[`third_party`]，原来的
 //! `remote_plugins.rs`；命令在 [`mcp_servers_cmd`]）：0.2 清单的完整走桥（事件、状态、方法、观察项），0.1 清单的只给工具、
@@ -58,6 +60,7 @@ const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
 pub mod apps;
 pub mod apps_proxy;
+pub mod builtin;
 pub mod dev;
 pub mod mcp_servers_cmd;
 pub mod third_party;
@@ -70,9 +73,9 @@ pub fn host() -> Option<&'static PluginHost> {
     HOST.get()
 }
 
-/// Kotone 自己带的、走插件桥的插件（清单 + 怎么跑）。第 4 步（ADR 068）内置插件一个个迁过来时加在这里。
+/// Kotone 自己带的、走插件桥的插件（清单 + 怎么跑）。第 4 步（ADR 068）内置插件一个个迁过来时登记在 [`builtin::BUILTINS`]。
 fn builtin_plugins() -> Vec<(Manifest, Launch)> {
-    Vec::new()
+    builtin::launches()
 }
 
 /// 外壳给宿主的服务：复用老宿主（`plugins.rs` 的 `DesktopHost`）那几样的实现。
@@ -87,6 +90,13 @@ impl DesktopServices {
             .map(|state| state.settings.read().unwrap().clone())
             .unwrap_or_default()
     }
+}
+
+/// 新宿主问“这个插件开着没有”：玩家没动过开关时，走插件桥的内置插件照它那一行的 `enabled_by_default`
+/// （[`builtin::Builtin`]，和插件页的开关同一个），别的（第三方）算开。
+fn plugin_enabled_in(settings: &kotone_core::settings::Settings, plugin: &str) -> bool {
+    let by_default = builtin::enabled_by_default(plugin).unwrap_or(true);
+    settings.plugin_enabled(plugin, by_default)
 }
 
 impl Services for DesktopServices {
@@ -105,7 +115,7 @@ impl Services for DesktopServices {
     }
 
     fn plugin_enabled(&self, plugin: &str) -> bool {
-        self.settings().plugin_enabled(plugin, true)
+        plugin_enabled_in(&self.settings(), plugin)
     }
 
     /// 读“听和看”按权限表的只读查（ADR 059：插件进程这一期没有自己的一行，照表里的规矩判）。
@@ -197,6 +207,27 @@ impl Services for DesktopServices {
             .await
             .map_err(|e| e.to_string())?
         })
+    }
+
+    /// 内置插件（游戏库）打开游戏、启动器：和旧的 `game.launch` 同一处（Kotone 以管理员运行时交给桌面、以玩家的普通权限打开，
+    /// ADR 044 D2）。
+    fn desktop_open(&self, _plugin: &str, command: &str) -> Result<(), String> {
+        kotone_platform_windows::game_window::launch(command)
+    }
+
+    /// 内置插件（游戏库）把游戏窗口切到前台：和旧的 `game.focus` 同一处（前台锁时那一下 Alt 带 Kotone 的标记，ADR 019）。
+    /// 不切 Kotone 自己的窗口。
+    fn window_focus(&self, _plugin: &str, window: u64) -> Result<(), String> {
+        use kotone_core::tools::WindowObserver;
+        let own = kotone_platform_windows::window_tools::WindowsWindowObserver
+            .list_windows()
+            .unwrap_or_default()
+            .into_iter()
+            .any(|w| w.identity.handle == window && w.identity.pid == std::process::id());
+        if own {
+            return Err("不切 Kotone 自己的窗口".into());
+        }
+        kotone_platform_windows::game_window::focus_window(window)
     }
 
     fn web_window_open(&self, plugin: &str, url: &str, title: &str) -> Result<(), String> {
@@ -340,7 +371,7 @@ fn store_settings(
     entry.settings_version = stored.version;
 }
 
-/// 启动时：建宿主、装上内置的（现在没有），起一直开着的，开始看游戏事件。要在事件总线装好以后调（`foundation::bus::start`）。
+/// 启动时：建宿主、装上内置的（[`builtin`]，现在是游戏库），起一直开着的，开始看游戏事件。要在事件总线装好以后调（`foundation::bus::start`）。
 pub fn init(app: &AppHandle) {
     let mut config = HostConfig::new(
         kotone_core::settings::kotone_dir(),
@@ -627,7 +658,8 @@ pub async fn plugin_settings_save(
 }
 
 /// 调试版：调新宿主里一个插件的工具（真机脚本 `scripts/manual-e2e/plugin_host_real.py` 用，ADR 065 第 4 期）。新宿主的工具
-/// 还没进能力目录（伙伴、自动化、外部 Agent 现在都调不到），这个命令只给开发时验收。正式版一律回错误。
+/// 还没进能力目录：内置的（[`builtin`]）经老插件表那条路给伙伴、自动化、外部 Agent，开发配置里的（[`dev`]）谁都调不到，这个命令
+/// 只给开发时验收。正式版一律回错误。
 #[tauri::command]
 pub async fn plugin_host_call_dev(tool: String, arguments: Option<Value>) -> Result<Value, String> {
     #[cfg(debug_assertions)]
@@ -654,10 +686,30 @@ pub async fn plugin_host_call_dev(tool: String, arguments: Option<Value>) -> Res
 mod tests {
     use super::*;
 
-    /// 新宿主里一个内置插件都没有：玩家看到的一切不变（内置插件第 4 步、第三方第 5 期才迁过来；开发配置只在调试版认）。
+    /// 新宿主里的内置插件（ADR 069 第 1 期起）：现在只有游戏库，进程内跑、一直开着；清单按内置插件查没有错误。（原来的
+    /// `no_plugin_is_on_the_new_host_yet` 断言这里是空的——第 4 步开始迁内置插件，这条随之改成锁住迁过来的是哪些。）
     #[test]
-    fn no_plugin_is_on_the_new_host_yet() {
-        assert!(builtin_plugins().is_empty());
+    fn builtin_plugins_on_the_new_host() {
+        let plugins = builtin_plugins();
+        let ids: Vec<&str> = plugins.iter().map(|(m, _)| m.id.as_str()).collect();
+        assert_eq!(ids, ["game-library"]);
+        // 玩家没动过开关：新宿主和插件页一样照那一行的 enabled_by_default（游戏库开）；第三方算开；玩家关了就关
+        let mut settings = kotone_core::settings::Settings::default();
+        assert!(plugin_enabled_in(&settings, "game-library"));
+        assert!(plugin_enabled_in(&settings, "someone-elses"));
+        settings
+            .plugins
+            .entry("game-library".into())
+            .or_default()
+            .enabled = Some(false);
+        assert!(!plugin_enabled_in(&settings, "game-library"));
+        for (manifest, launch) in &plugins {
+            assert!(launch.builtin(), "{} 在进程里跑", manifest.id);
+            assert_eq!(
+                manifest.start(),
+                Some(kotone_plugin::manifest::Start::Always)
+            );
+        }
     }
 
     /// 065 第 3 期审查：新宿主的方法只放对局中和没写场景的（选人阶段 068 以前只认老的客户端发法）。
@@ -680,7 +732,10 @@ mod tests {
             kept.iter().map(|m| m.scene).collect::<Vec<_>>(),
             [Some(Scene::InGame), None]
         );
-        assert!(methods().is_empty(), "新宿主里现在一个插件都没有");
+        assert!(
+            methods().is_empty(),
+            "测试里没有起全局宿主；内置的游戏库（ADR 069 第 1 期）也没有方法"
+        );
     }
 
     /// 065 第 5 期审查：第三方插件（新宿主里不是进程内的）就算 0.2 清单里声明了 `game_chat.send` 的方法，也不排进方法表；
