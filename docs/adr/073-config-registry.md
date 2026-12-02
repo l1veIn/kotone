@@ -7,7 +7,7 @@
 ## 玩家能看到什么变化
 
 - 你可以直接跟她说“现在的推送有点频繁了”“对面出普通成装别报了，只报复活甲和水银”“低紧急度提醒多的时候合并一下”，她能查到最近触发的提醒和对应配置，帮你改好并给出一张带「撤销」按钮的回执卡片。
-- 设置页依然保持克制，只露高频常用项；所有细粒度参数（说话队列打断/合并/队列上限、各插件设置、每条自动化的参数）都沉在统一配置目录里，由搜索框和她操作。
+- 设置页依然保持克制，只露高频常用项；所有细粒度参数（说话队列打断/合并/队列上限、各插件设置、每条自动化的参数）都沉在统一配置目录里，由搜索框和她操作。搜索框是「设置」分页那一排右边的“查找设置”：一个只读弹窗，能查 Kotone、插件、自动化三类设置的说明、当前值、默认值、是否改过，“去改”跳到这一项原来所在的位置。
 - 随时能看“我一共偏离默认改过哪些配置”，或者让她一键撤销刚才的改动，不怕改着改着变成黑盒。
 
 ## 现状（照代码核实，2026-11-30）
@@ -40,7 +40,7 @@
 ADR 066 的 `[settings.fields]`、ADR 067 的 `[[params]]` 与地基自身的配置注册，全部共用 `kotone-core::config::FieldSpec`：
 
 - `key`：完整键名（如 `kotone.output.speech.interrupt_min_urgency`、`automation.lol.enemy-item.scope`）
-- `kind`：`string | number | boolean | enum | secret | directory | file | rect_list`（覆盖避让区等结构）
+- `kind`：`string | number | boolean | enum | secret | directory | file | rect_list`（覆盖避让区等结构），另有地基专用的 `json`（热键表、回答方式这类地基结构值）
 - `label`：给玩家看的短名（国际化）
 - `description`：**必填**，写给玩家和伙伴看的语义说明（“调大了会怎样、调小了会怎样”）
 - `default`、校验约束（`min` / `max` / `options` / `required`）
@@ -55,7 +55,7 @@ ADR 066 的 `[settings.fields]`、ADR 067 的 `[[params]]` 与地基自身的配
 | 能力 | 影响 | 说明 |
 |---|---|---|
 | `config.search{query, scope?, only_modified?}` | 只读 | 按关键词、命名空间或标签检索配置项，返回匹配的 `FieldSpec`、当前值、默认值和是否被改过；限制单次返回条数（默认最多 20 条），防止撑爆上下文 |
-| `config.set{changes: [{key, value}], reason}` | 动本机 | 原子校验整批改动（类型、范围、权限），写入并记录一条变更历史（含 `change_id`、`Caller`、`before`、`after`、`reason`），返回可读回执 |
+| `config.set{changes: [{key, value}], reason}` | 动本机 | 原子校验整批改动（类型、范围、权限），写入并记录一条变更历史（含 `change_id`、`Caller`、`before`、`after`、`reason`），返回可读回执。能改哪些见文末“玩家定的”和“第 3 步施工后修订” |
 | `config.diff{scope?}` | 只读 | 列出所有偏离默认值的配置项（含上次谁改的、为什么改），防“黑盒漂移” |
 | `config.revert{change_id? \| keys?}` | 动本机 | 按某次变更或指定键一键恢复到改之前的值（或默认值） |
 | `output.recent{minutes?, caller?}` | 只读 | 查最近 N 分钟（默认 5 分钟，内存环形缓冲）经 ADR 061 发出的 `say` / `danmaku` / `line` / `card` 及被合并/打断/过期丢弃的记录，每条带来源 `Caller`、摘要、时间、状态 |
@@ -87,7 +87,7 @@ ADR 061 的说话队列参数不再写死在代码里，登记到 `kotone.output
 | 现在 | 之后 |
 |---|---|
 | `kotone-core/src/settings_guide.rs`（996 行，静态表） | 演进为 `kotone-core/src/config/{mod,registry,spec,history}.rs`；地基静态表变成 `kotone.*` 注册源，保留叶子完备性测试 |
-| `foundation/settings_cmd.rs` | 接入统一配置目录，暴露前端搜索和「撤销」命令 |
+| `foundation/settings_cmd.rs` | 接入统一配置目录；回执卡片的「撤销」和前端“查找设置”的命令放在新文件 `foundation/config_cmd.rs` |
 | `kotone-core/src/output/`（ADR 061） | 补内存环形缓冲 `RecentOutputs` 给 `output.recent`；说话队列参数从 `kotone.output.speech.*` 读 |
 | 插件 `[settings]`（ADR 066）、自动化 `[[params]]`（ADR 067） | 复用 `kotone_core::config::FieldSpec` 并向目录注册 |
 
@@ -102,6 +102,7 @@ ADR 061 的说话队列参数不再写死在代码里，登记到 `kotone.output
 - 完备性测试：默认 `Settings` 的每个非 `INTERNAL` 叶子都在目录里，且 `description` 非空；`secret` 字段经 `config.search` / `config.diff` 永不返回明文。
 - 端到端测试：模拟最近 5 分钟触发 5 条 `lol.enemy-item` 提醒 → `output.recent` 返回 5 条带来源的记录 → `config.search` 能同时命中 `kotone.output.speech.*`、`plugin.lol.*`、`automation.lol.*` → `config.set` 改两项 → `config.diff` 只显示这两项 → `config.revert` 后两项完全恢复原值。
 - 真机：跟她说“现在推送太频繁了”，她先查最近输出再调配置，聊天里出现带「撤销」的回执，点「撤销」恢复。
+- **英雄联盟那一段挪到第 4 步**：英雄联盟还没走插件桥、它带的自动化还没有参数，第 3 步端到端里 `plugin.lol.*` 用 hello、`automation.lol.*` 用 ADR 067 里 `enemy-item` 的原文当替身；“推送太吵了 → 改英雄联盟出装提醒”的端到端和真机验收挪到第 4 步 ADR 068（英雄联盟带上参数以后）。
 
 ## 风险
 
@@ -110,6 +111,21 @@ ADR 061 的说话队列参数不再写死在代码里，登记到 `kotone.output
 
 ## 玩家定的（2026-11-30）
 
-✅ **伙伴调 `config.set` 的默认权限**：非敏感配置（排除 `secret`、权限表本身、提权开关）**默认允许 + 必出带「撤销」按钮的回执卡片**；涉及权限表和凭据的配置一律禁止经 `config.set` 改。
+✅ **伙伴调 `config.set` 的默认权限**：**白名单里的非敏感项**（2026-12-02 改，原文是“非敏感配置，排除 `secret`、权限表本身、提权开关”）**默认允许 + 必出带「撤销」按钮的回执卡片**；涉及权限表和凭据的配置一律禁止经 `config.set` 改。
+- **白名单**（以代码 `crates/kotone-core/src/config/foundation.rs` 的 `AGENT_SETTABLE` 为准）现在是：说话队列 4 项（多紧急才打断、合并等待、一次最多合并几条、排队最多几条）、她说话的音量和语速、弹幕的速度 / 字号 / 距顶 / 颜色 / 表情、开始录音提示音的开关 / 音量 / 哪一声。
+- **其余地基项**走先问玩家的 `settings.update`（包括内容审核、热键、呼叫方式、替你打字后直接发、引擎和模型、复盘、思考强度、下载和代理、提权、开机自启、插件、工具服务、内置浏览器）。
+- **插件设置和插件带的自动化参数**（`plugin.<id>.*`、`automation.<插件>.<自动化>.*`）不进地基白名单，照 `automation.set_params` 的权限判、和 `config.set` 自己的取严的（伙伴默认允许、外部 Agent 先问、第三方插件带的自动化照两档），“这段对话都允许”分开记；程序里不能改。
+- **一律不能经 `config.set` 改**：权限表、凭据（`secret`）、提权、`toolService.*`（对外工具服务）、文件夹 / 文件路径类的设置和参数（可能是要运行的程序；`automation.set_params` 也一起拒）。
 
 ✅ **说话队列去掉 20 秒硬冷却，改为紧急度覆盖打断 + 低紧急度队列合并**：紧急度只管排序与高紧急度打断低紧急度（默认 `interrupt_min_urgency = 2`），不因硬冷却丢弃真实信息；低紧急度扎堆时进队列依次播报或合并播报（已同步更新 ADR 061）。
+
+## 第 3 步施工后修订（2026-12-02，玩家已定）
+
+照第 3 步施工的实际做法和玩家 2026-12-02 的决定改了上面几处文字，决定方向不变：
+
+1. **能直接改的是白名单，不是黑名单**：原文“非敏感配置默认允许”按字面是黑名单。审查实测黑名单下伙伴能关掉内容审核、把停止热键改成空，所以改成白名单（见“玩家定的”第一条）；先这样，用一段时间再按需往白名单里加。
+2. **插件设置、自动化参数的权限**：照 `automation.set_params` 的权限、取严的；文件夹 / 文件路径类一律不能改。
+3. **字段种类多一个 `json`**：地基结构值（热键表、回答方式这类）要一个种类，只给地基用。
+4. **回执和「撤销」的命令在 `foundation/config_cmd.rs`**，不在 `settings_cmd.rs`。
+5. **“查找设置”**：「设置」分页那一排右边的只读弹窗，“去改”跳到原来的位置。
+6. **英雄联盟相关的端到端 / 真机验收挪到第 4 步 ADR 068**：英雄联盟带上参数以后才通，第 3 步用 hello 和 `enemy-item` 原文当替身。

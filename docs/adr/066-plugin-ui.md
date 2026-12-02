@@ -28,6 +28,7 @@
   - `inline`：聊天里的卡片（小、是她那一刻的快照）；
   - `fullscreen`：插件页（能操作、会刷新）。
 - 第一版只开这两个位置。**悬浮窗和游戏里一律不放 iframe**，那里显示卡片的摘要。
+- **过渡**：还走老宿主的内置插件（英雄联盟等）的卡片在悬浮窗里照旧整块显示（海克斯选择、开局战绩），ADR 068 重做每个插件时再换成只显示摘要，英雄联盟放最后。第 3 步只有走插件桥的插件照上面这条做。
 
 ### 卡片和摘要
 
@@ -43,7 +44,7 @@
 - `hostContext`：`theme`、`locale`、`displayMode`、`containerDimensions`、`styles.variables`（MCP Apps 的标准 CSS 变量名，Kotone 承诺长期不改名）。切主题、切语言时发 `host-context-changed`；关掉前一定先发 `ui/resource-teardown`。
 - 页面调工具（`tools/call`）只能调同一个插件的工具，`visible_to` 里有“页面”的才行。页面也能跑同一个插件自带的自动化（例如同传页的“开始”，ADR 071）。页面发起的这两种调用，宿主都记为“玩家在页面上点的”（`Caller::Player`），这就替掉了 `Host::player_says`（ADR 061）。
 - 页面要连外网，在资源的 `csp.connectDomains` 里声明，没声明的拦掉（MCP Apps 默认 `connect-src 'none'`）。
-- `ui/message`、`ui/update-model-context` 第一版不支持；`ui/open-link` 打开系统浏览器前先问玩家（`ask_player`）。
+- `ui/message`、`ui/update-model-context` 第一版不支持；`ui/open-link` 打开系统浏览器前先在 Kotone 窗口里弹确认框问玩家（写明哪个插件、哪个网址），不走 `ask_player`（那是聊天区的问题，玩家在插件页时看不到）。
 
 ### 设置由清单声明
 
@@ -68,7 +69,7 @@ tool = "music.login_status"   # 保存前调一下，看能不能用
 ```
 
 - 类型照 MCPB 的那几种，加 `enum` 和 `secret`；支持 `required`、`default`、`min` / `max`、`description`（给玩家和伙伴看的语义说明）、按条件显示、分组。**接缝（ADR 073）**：字段定义与 ADR 067 的 `[[params]]` 共用同一个 Rust 类型（`FieldSpec`），方便 ADR 073 收拢进统一配置目录。
-- Kotone 画表单，存进 `plugins.<id>.settings`（`secret` 进凭据库），改了以后通知插件（`settings_changed`）。设置的格式带版本，升级时宿主先调插件的 `migrate` 再启动它（ADR 065）。
+- Kotone 画表单，存进 `plugins.<id>.settings`（`secret` 进凭据库），改了以后通知插件（`settings_changed`）。设置的格式带版本，格式升了版本时，宿主在握手以后、标“运行中”以前先调插件的 `migrate`，回了（或者 10 秒没回）才算起来（ADR 065，标准 3.9）。
 - 插件页的「设置」里，表单下面是 ADR 067 的“这个插件带的自动化”，再下面是数据开关和“风险和许可”（照现在）。
 - 插件返回“凭据失效”时，插件页显示“重新登录”。
 
@@ -91,7 +92,7 @@ tool = "music.login_status"   # 保存前调一下，看能不能用
 
 ### 国际化
 
-清单里只写键或默认语言；给玩家看的字放 `messages/<BCP47>.json`，回退顺序 `zh-CN → zh → 清单默认`。`e2e/terminology.spec.ts` 只查内置插件。宿主显示第三方插件的文字时标出来源。
+清单里只写键或默认语言（清单里写的原话就是键）；给玩家看的字放 `messages/<BCP47>.json`，回退顺序：界面语言（例如 `zh-CN`）→ 主语言（`zh`）→ 清单默认 → 原样。`e2e/terminology.spec.ts` 只查内置插件。宿主显示第三方插件的文字时标出来源。`messages/` 只从装进来的包里读。
 
 ## 文件挪到哪
 
@@ -120,3 +121,12 @@ tool = "music.login_status"   # 保存前调一下，看能不能用
 
 - **内置插件的界面全部改成 iframe**：这是第 4 步工作量最大的部分（英雄联盟有 12 个页面）。每个插件重做时一起改，英雄联盟放最后（锚点）。
 - **iframe 里的页面看起来和 Kotone 不一致**：靠 MCP Apps 的标准 CSS 变量。内置插件的 App 共用一份变量表和一套小组件（放在 `plugins/_shared/app/`），不进本体。
+
+## 第 3 步施工后修订（2026-12-02，玩家已定）
+
+照第 3 步施工的实际做法和玩家 2026-12-02 的决定改了上面几处文字，决定方向不变：
+
+1. **`ui/open-link`**：原文“先问玩家（`ask_player`）”。实际是在 Kotone 窗口里弹确认框（写明哪个插件、哪个网址）——`ask_player` 是聊天区的问题，玩家在插件页时看不到。
+2. **`migrate` 的时机**：原文“升级时宿主先调插件的 `migrate` 再启动它（ADR 065）”，ADR 065 里原来没有这个约定。实际是握手以后、标“运行中”以前（标准 3.9），ADR 065 也补上了。
+3. **内置插件的卡片在悬浮窗里**：还走老宿主的内置插件照旧整块显示，ADR 068 重做时再换；补了一条过渡说明。
+4. **插件文字的回退顺序**：原文写死 `zh-CN → zh → 清单默认`，实际按界面语言 → 主语言 → 清单默认 → 原样；第三方插件的文字标出来源（照原文）。
