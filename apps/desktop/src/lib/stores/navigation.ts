@@ -1,5 +1,5 @@
 // 跳到某个设置的位置（聊天里的工具卡片“琴音改了 xxx → 去看看”）。
-// 位置用设置说明（crates/kotone-core/src/settings_guide.rs）里的写法：
+// 位置用设置说明（crates/kotone-core/src/config/foundation.rs）里的写法：
 // 「琴音 → 唤醒 → 呼叫键」「设置 → 模型 → 语音识别」「聊天页 → 她用的模型」……
 // 旧版本写进对话里的位置（「琴音 → 设置 → 呼叫」「设置 → 其他热键」「设置 → 怎么叫她」等）也认，跳到它们的新位置（ADR 028）。
 // 设置窗口（Settings.svelte）订阅这里的请求并切页面 / 分页 / 滚到分组。
@@ -42,7 +42,7 @@ export const sidebarPagesOpen = writable(false);
 
 /** 「设置」的分页（页面 ID 不变）。 */
 export const ADVANCED_TABS: Record<string, string> = {
-  // i18n-ignore-start：设置位置的词：要和后端 settings_guide.rs 写的位置一字不差（玩家点“去看看”时据此跳转），不是界面文字
+  // i18n-ignore-start：设置位置的词：要和后端 config/foundation.rs（设置说明表）写的位置一字不差（玩家点“去看看”时据此跳转），不是界面文字
   "模型": "models", "API 连接": "connections", "声音": "sound", "调参": "tuning", "外观": "appearance", "系统": "system",
   "浏览器": "browser", "热键": "hotkeys",
   // 「设置 → 权限」（ADR 059 第 3 期：权限只有一张表）

@@ -27,7 +27,8 @@ pub mod voice;
 
 use std::sync::Arc;
 
-use kotone_core::output::SpeechQueueConfig;
+use kotone_core::output::settings::SpeechSettings;
+use kotone_core::output::SharedOutputs;
 use tauri::{AppHandle, Manager};
 
 use crate::foundation::overlay::danmaku;
@@ -36,24 +37,51 @@ use speech::SpeechRuntime;
 /// 输出的状态（全进程一份）。
 pub struct Output {
     pub speech: Arc<SpeechRuntime>,
+    /// 最近的输出（ADR 073 `output.recent` 的底座）：地基只有这一份，说话队列往里写；弹幕、一行字、卡片第 2 期接进来。
+    pub outputs: SharedOutputs,
     /// 各语音引擎的扬声器。
     pub speakers: voice::Speakers,
     /// 她刚念过（或马上要念）的一句：通话里认回声用（外壳登记）。
     spoken: fn(&str),
 }
 
-/// 建好输出。`spoken` 是外壳给的“她刚念过一句”（通话里认回声用）。
-pub fn init(spoken: fn(&str)) -> Output {
+/// 建好输出。`spoken` 是外壳给的“她刚念过一句”（通话里认回声用）；`speech` 是设置里说话队列的参数（`output.speech`，
+/// 配置目录 `kotone.output.speech.*`，ADR 073）。
+pub fn init(spoken: fn(&str), speech: SpeechSettings) -> Output {
+    let outputs = SharedOutputs::default();
     Output {
-        speech: SpeechRuntime::new(SpeechQueueConfig::default()),
+        speech: SpeechRuntime::with_outputs(speech.queue_config(), outputs.clone()),
+        outputs,
         speakers: voice::Speakers::new(),
         spoken,
+    }
+}
+
+/// 设置要存了（ADR 073：`kotone.output.speech.*` 改了马上生效）：说话队列的参数变了就换进去，下一句起照新的排。在存设置的
+/// 事务里调（`settings_cmd::apply_update` 的 apply / rollback，和热键一样）：几处同时存时，队列换的顺序和存的顺序一样，
+/// 最后用的就是存下来的那份。
+pub fn settings_changed(app: &AppHandle, old: &SpeechSettings, new: &SpeechSettings) {
+    if let Some(speech) = speech_runtime(app) {
+        swap_speech(&speech, old, new);
+    }
+}
+
+/// [`settings_changed`] 换队列参数的那一步（测试直接对着一个队列调）。
+pub(crate) fn swap_speech(speech: &SpeechRuntime, old: &SpeechSettings, new: &SpeechSettings) {
+    if old != new {
+        speech.set_config(new.queue_config());
     }
 }
 
 /// 说话队列（还没建好时 None）。
 pub fn speech_runtime(app: &AppHandle) -> Option<Arc<SpeechRuntime>> {
     app.try_state::<Output>().map(|o| o.speech.clone())
+}
+
+/// 最近的输出（地基共用的那一份；还没建好时 None）。第 2 期 `output.recent` 读它，弹幕、一行字、卡片往里写。
+#[allow(dead_code)]
+pub fn recent_outputs(app: &AppHandle) -> Option<SharedOutputs> {
+    app.try_state::<Output>().map(|o| o.outputs.clone())
 }
 
 /// 外壳登记的“她刚念过一句”（还没建好时什么都不做）。

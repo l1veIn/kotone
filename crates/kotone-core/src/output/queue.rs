@@ -21,13 +21,19 @@
 //!    最不要紧、最早来的那条丢掉（`fallback` 改弹幕）。同一个 `key` 的新一条换掉还排着的旧的（推送的更新）。
 //! 6. **“停下”清空整个队列**（[`SpeechQueue::clear`]，ADR 062）。
 //!
-//! 另记一份最近的输出（念完的、被掐掉的、丢掉的，[`SpeechQueue::recent`]），给 ADR 073 的 `output.recent`；
-//! 这一期不对外。
+//! 另记一份最近的输出（念完的、被掐掉的、丢掉的，[`SpeechQueue::recent`]）；ADR 073 的 `output.recent` 用的那一份带来源
+//! [`Caller`] 和结果（合并、打断、过期、停下、没念出来……）不在队列里：是地基共用的那一份
+//! （[`crate::output::recent::SharedOutputs`]，[`SpeechQueue::with_outputs`] 交进来），队列只往里写。
+//! 一句念完（或者没念完）时由桌面端说清楚怎么结束的（[`SpeechQueue::finished`] 的 [`Finish`]）。
+//!
+//! 门槛、合并窗口、合并上限、队列上限是配置（`kotone.output.speech.*`，ADR 073，`crate::output::settings::SpeechSettings`）：
+//! 改了由宿主换进来（[`SpeechQueue::set_config`]），下一句起照新的排。
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crate::catalog::caller::Caller;
+use crate::output::recent::{OutputKind, OutputStatus, SharedOutputs};
 
 /// 排上的一条的票号（同一个队列里不重复，越大越晚来）。
 pub type Ticket = u64;
@@ -39,7 +45,7 @@ pub const MAX_URGENCY: u8 = 3;
 /// `expires` 缺省 10 秒（ADR 061）：多少秒以后就不用说了。
 pub const DEFAULT_EXPIRES: Duration = Duration::from_secs(10);
 
-/// 说话队列的参数（ADR 073 以后登记成 `kotone.output.speech.*`）。不写死在规则里。
+/// 说话队列的参数（前四项登记在配置目录 `kotone.output.speech.*`，ADR 073；`config.json` 的 `output.speech`）。不写死在规则里。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpeechQueueConfig {
     /// 达到这个 `urgency`、且严格高于正在念的那条时，可以掐掉它（`interrupt_min_urgency`，默认 2）。
@@ -290,6 +296,18 @@ pub enum Event {
     },
 }
 
+/// 轮到的那一句是怎么结束的（桌面端念完、停下、没念出来时告诉队列，[`SpeechQueue::finished`]）。被掐掉的队列自己知道
+/// （记“打断”），这里给什么都一样。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Finish {
+    /// 念完了：领头的那条算发出去了，合并进来的几条算合并。
+    Spoke,
+    /// 念到一半（或者开口前）玩家让她停下了。
+    Stopped,
+    /// 没念出来：调用方不等了、语音合成或播放出错、轮到时调用方不说了。
+    Unspoken,
+}
+
 /// 最近的一条输出怎么样了。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecentWhat {
@@ -338,6 +356,8 @@ pub struct SpeechQueue {
     /// 玩家从什么时候开始一直在说话。
     player_since: Option<Instant>,
     recent: VecDeque<Recent>,
+    /// 最近的输出写到哪（地基共用的那一份，给 ADR 073 的 `output.recent`）。
+    outputs: SharedOutputs,
 }
 
 impl Default for SpeechQueue {
@@ -355,11 +375,29 @@ impl SpeechQueue {
             speaking: None,
             player_since: None,
             recent: VecDeque::new(),
+            outputs: SharedOutputs::default(),
         }
+    }
+
+    /// 最近的输出写进地基共用的那一份（[`SharedOutputs`]）。不给就写自己的一份（测试）。
+    pub fn with_outputs(mut self, outputs: SharedOutputs) -> Self {
+        self.outputs = outputs;
+        self
     }
 
     pub fn config(&self) -> &SpeechQueueConfig {
         &self.config
+    }
+
+    /// 换参数（玩家或伙伴改了 `kotone.output.speech.*`）：排着的、正在念的不动，之后的排法、掐不掐、合不合并照新的。
+    /// 队列上限调小了，多出来的下一次有人排进来时按老规矩丢最不要紧、最早的。
+    pub fn set_config(&mut self, config: SpeechQueueConfig) {
+        self.config = config;
+    }
+
+    /// 最近的输出写到的那一份（带来源 [`Caller`]、摘要、时间、结果：念了、合并、打断、过时、排不下、停下、没念出来……）。
+    pub fn outputs(&self) -> &SharedOutputs {
+        &self.outputs
     }
 
     /// 有一句在念，或者有排着的。
@@ -596,8 +634,9 @@ impl SpeechQueue {
         events
     }
 
-    /// 这一句念完了（或者被掐掉以后桌面端停好了、出错了）：让出来。别的票号什么都不动。返回是不是正在念的那句。
-    pub fn finished(&mut self, ticket: Ticket, now: Instant) -> bool {
+    /// 这一句结束了（念完、停下、没念出来，或者被掐掉以后桌面端停好了）：让出来，按 `how` 记进最近的输出（被掐掉的已经
+    /// 记成“打断”，不再记）。别的票号什么都不动。返回是不是正在念的那句。
+    pub fn finished(&mut self, ticket: Ticket, now: Instant, how: Finish) -> bool {
         if self.speaking.as_ref().map(|s| s.ticket) != Some(ticket) {
             return false;
         }
@@ -605,8 +644,23 @@ impl SpeechQueue {
             return false;
         };
         if !speaking.cut {
-            for member in &speaking.members {
-                self.remember(now, member, RecentWhat::Spoken);
+            for (i, member) in speaking.members.iter().enumerate() {
+                let status = match how {
+                    // 领头的那条念了；跟着的几条是合并进这一句念的
+                    Finish::Spoke if i == 0 => OutputStatus::Delivered,
+                    Finish::Spoke => OutputStatus::Merged,
+                    Finish::Stopped => OutputStatus::Stopped,
+                    Finish::Unspoken => OutputStatus::Unspoken,
+                };
+                match how {
+                    Finish::Spoke => self.remember_only(now, member, RecentWhat::Spoken),
+                    Finish::Stopped => {
+                        self.remember_only(now, member, RecentWhat::Dropped(Dropped::Stopped))
+                    }
+                    // 旧的那份没有“没念出来”：不记
+                    Finish::Unspoken => {}
+                }
+                self.note(now, member, status);
             }
         }
         true
@@ -679,6 +733,23 @@ impl SpeechQueue {
     }
 
     fn remember(&mut self, now: Instant, w: &Waiting, what: RecentWhat) {
+        let status = match what {
+            RecentWhat::Spoken => OutputStatus::Delivered,
+            RecentWhat::Cut => OutputStatus::Interrupted,
+            RecentWhat::Dropped(why) => match why {
+                Dropped::Expired => OutputStatus::Expired,
+                Dropped::PlayerKeptTalking => OutputStatus::PlayerKeptTalking,
+                Dropped::Overflow => OutputStatus::Overflow,
+                Dropped::Replaced => OutputStatus::Replaced,
+                Dropped::Stopped => OutputStatus::Stopped,
+            },
+        };
+        self.note(now, w, status);
+        self.remember_only(now, w, what);
+    }
+
+    /// 只记进旧的那份最近输出（[`SpeechQueue::recent`]）。
+    fn remember_only(&mut self, now: Instant, w: &Waiting, what: RecentWhat) {
         if self.config.recent_len == 0 {
             return;
         }
@@ -691,6 +762,22 @@ impl SpeechQueue {
             text: w.offer.text.clone(),
             what,
         });
+    }
+}
+
+impl SpeechQueue {
+    /// 记进带来源的最近输出（[`SpeechQueue::outputs`]）。独占（换模型目录）不是输出，不记。
+    fn note(&mut self, now: Instant, w: &Waiting, status: OutputStatus) {
+        if w.offer.who == Who::Exclusive {
+            return;
+        }
+        self.outputs.record(
+            now,
+            OutputKind::Say,
+            w.offer.caller.clone(),
+            &w.offer.text,
+            status,
+        );
     }
 }
 

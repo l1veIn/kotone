@@ -1059,10 +1059,9 @@ impl ToolService {
             ToolError::new(ErrorCode::PermissionDenied, message).with_details(json!({"why": why}))
         };
         if tool == catalog::TOOL_SETTINGS_UPDATE {
-            if let Some(reason) = arguments
-                .get("patch")
-                .and_then(|patch| kotone_core::settings_guide::player_only_violation(caller, patch))
-            {
+            if let Some(reason) = arguments.get("patch").and_then(|patch| {
+                kotone_core::config::foundation::player_only_violation(caller, patch)
+            }) {
                 return Err(denied(format!("没有执行：{reason}"), "player-only"));
             }
         }

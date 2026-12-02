@@ -740,7 +740,7 @@ impl<H: BuiltinHost + 'static, A: Asker> ToolPort for KotonePort<H, A> {
         if entry.name == "settings.update" {
             if let Some(reason) = arguments
                 .get("patch")
-                .and_then(kotone_core::settings_guide::agent_protected_violation)
+                .and_then(kotone_core::config::foundation::agent_protected_violation)
             {
                 return ToolOutcome::error(format!("没有执行：{reason}"));
             }

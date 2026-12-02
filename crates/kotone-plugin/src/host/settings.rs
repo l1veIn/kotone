@@ -42,9 +42,9 @@ pub fn kind_to_core(kind: FieldKind) -> core::FieldKind {
     }
 }
 
-/// Kotone 的种类 → 标准侧的。
-pub fn kind_from_core(kind: core::FieldKind) -> FieldKind {
-    match kind {
+/// Kotone 的种类 → 标准侧的。`rect_list`、`json` 只有地基自己的配置用（ADR 073），标准里没有：None。
+pub fn kind_from_core(kind: core::FieldKind) -> Option<FieldKind> {
+    Some(match kind {
         core::FieldKind::String => FieldKind::String,
         core::FieldKind::Number => FieldKind::Number,
         core::FieldKind::Boolean => FieldKind::Boolean,
@@ -52,7 +52,8 @@ pub fn kind_from_core(kind: core::FieldKind) -> FieldKind {
         core::FieldKind::Secret => FieldKind::Secret,
         core::FieldKind::Directory => FieldKind::Directory,
         core::FieldKind::File => FieldKind::File,
-    }
+        core::FieldKind::RectList | core::FieldKind::Json => return None,
+    })
 }
 
 /// 清单里的一个字段 → Kotone 的（`plugin` 是插件 id）。
@@ -90,12 +91,15 @@ pub fn to_core(plugin: &str, field: &FieldSpec) -> core::FieldSpec {
         group: group.clone(),
         common: *common,
         tags: tags.clone(),
+        // 插件设置改了一律经 `settings_changed` 马上通知插件：标准侧不写生效方式
+        effect: core::Effect::Immediate,
     }
 }
 
 /// Kotone 的一个字段 → 标准侧的（键只留最后一段短名）。插件设置只往 Kotone 那边换；这一半给测试来回比对，以后自动化参数
-/// （ADR 067）写回清单样子时也用。
-pub fn from_core(field: &core::FieldSpec) -> FieldSpec {
+/// （ADR 067）写回清单样子时也用。标准里没有的种类（`rect_list`、`json`，只有地基用）换不过去：None。`effect` 标准侧没有
+/// （插件设置、自动化参数都马上生效），不带过去。
+pub fn from_core(field: &core::FieldSpec) -> Option<FieldSpec> {
     let core::FieldSpec {
         key,
         kind,
@@ -110,11 +114,12 @@ pub fn from_core(field: &core::FieldSpec) -> FieldSpec {
         group,
         common,
         tags,
+        effect: _,
     } = field;
     let short = |k: &str| k.rsplit('.').next().unwrap_or(k).to_string();
-    FieldSpec {
+    Some(FieldSpec {
         id: short(key),
-        kind: kind_from_core(*kind),
+        kind: kind_from_core(*kind)?,
         label: label.clone(),
         description: description.clone(),
         options: options.clone(),
@@ -129,7 +134,7 @@ pub fn from_core(field: &core::FieldSpec) -> FieldSpec {
         group: group.clone(),
         common: *common,
         tags: tags.clone(),
-    }
+    })
 }
 
 /// 清单里的分组 → Kotone 的。
@@ -391,7 +396,8 @@ mod tests {
         assert_eq!(core.key, "plugin.farm.remind_minutes");
         assert_eq!(core.kind, core::FieldKind::Number);
         assert_eq!(core.show_if.as_ref().unwrap().field, "plugin.farm.region");
-        assert_eq!(from_core(&core), field);
+        assert_eq!(from_core(&core), Some(field.clone()));
+        assert_eq!(core.effect, core::Effect::Immediate, "插件设置一律马上生效");
         // 每一种类型都来回换得回来
         for kind in [
             FieldKind::String,
@@ -402,8 +408,15 @@ mod tests {
             FieldKind::Directory,
             FieldKind::File,
         ] {
-            assert_eq!(kind_from_core(kind_to_core(kind)), kind);
+            assert_eq!(kind_from_core(kind_to_core(kind)), Some(kind));
             assert_eq!(kind_to_core(kind).as_str(), kind.as_str());
+        }
+        // 地基专用的两种（ADR 073）标准里没有，换不过去
+        for kind in [core::FieldKind::RectList, core::FieldKind::Json] {
+            assert_eq!(kind_from_core(kind), None);
+            let mut only_ours = core.clone();
+            only_ours.kind = kind;
+            assert_eq!(from_core(&only_ours), None);
         }
         // JSON 里除了 id/type ↔ key/kind 以外，同名的字段写法一样（show_if ↔ showIf 是两边各自的写法）
         let standard = serde_json::to_value(&field).unwrap();

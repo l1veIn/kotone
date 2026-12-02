@@ -38,7 +38,7 @@ const GAMES = [
 ];
 
 // Playwright 的输入：页面、e2e、文案，以及 spec 直接读的源文件（terminology.spec 读术语表、助手手册、
-// 官网文案、几个 Rust 文件里玩家看得到的字；copilot-flow.spec 读 settings_guide.rs）。
+// 官网文案、几个 Rust 文件里玩家看得到的字；copilot-flow.spec 读 kotone-core 的 config/foundation.rs，以前的 settings_guide.rs）。
 // 新 spec 读了别的文件，要加到这里。
 const PLAYWRIGHT_INPUTS = [
   "apps/desktop/",

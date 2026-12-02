@@ -9,7 +9,7 @@
 //! 不继承。没带连接凭证的（一次性的 `kotone-cli tools call`）每次调用算一条新连接。
 //!
 //! 外部 Agent 自己的收件箱（[`EXTERNAL_OWN`]）不问。只有玩家能改的设置（权限、插件信任）谁调 `settings.update` 都拒，不问
-//! （[`kotone_core::settings_guide::player_only_violation`]）。
+//! （[`kotone_core::config::foundation::player_only_violation`]）。
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;

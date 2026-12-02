@@ -522,7 +522,7 @@ mod tests {
         assert!(spec.enabled_by_default && spec.needs.is_empty());
         assert!(m.page(PAGE_LOGIN).is_some());
         assert!(m.events.is_empty());
-        let guide = kotone_core::settings_guide::FIELDS
+        let guide = kotone_core::config::foundation::FIELDS
             .iter()
             .find(|f| f.path == "plugins.*")
             .unwrap()

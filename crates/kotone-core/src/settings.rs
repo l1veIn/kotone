@@ -909,13 +909,24 @@ pub fn load_from_with_diagnostic(path: &Path) -> SettingsLoadResult {
         Ok(s) => s,
         Err(error) => return recover_invalid_config(path, format!("读取失败: {error}")),
     };
-    // 以默认值为底、用户配置覆盖，实现缺失字段合并
-    let mut merged = serde_json::to_value(Settings::default()).unwrap_or_default();
     let user = match serde_json::from_str::<serde_json::Value>(&raw) {
         Ok(user) => user,
         Err(error) => return recover_invalid_config(path, format!("JSON 解析失败: {error}")),
     };
-    let mut user = user;
+    match settings_from_file_json(user) {
+        Ok(settings) => SettingsLoadResult {
+            settings,
+            warning: None,
+        },
+        Err(error) => recover_invalid_config(path, error),
+    }
+}
+
+/// 文件里的 JSON → 设置：先跑读旧写新的迁移，再以默认值为底、文件盖上去（缺的字段用默认，所以只存覆写的文件和旧的完整
+/// 文件一样读，ADR 073），最后跑设置上的整理。`save_to` 也用它核对只存覆写的那份读回来一样。
+fn settings_from_file_json(mut user: serde_json::Value) -> Result<Settings, String> {
+    // 以默认值为底、用户配置覆盖，实现缺失字段合并
+    let mut merged = serde_json::to_value(Settings::default()).unwrap_or_default();
     lift_voice_input_json(&mut user);
     park_retired_voice_input_json(&mut user);
     migrate_legacy_post_processing_json(&mut user);
@@ -927,11 +938,17 @@ pub fn load_from_with_diagnostic(path: &Path) -> SettingsLoadResult {
     crate::hotkey_bindings::migrate_hotkeys_json(&mut user);
     // 输出设置从 `assistant.*` 挪到 `output.*`（ADR 061 第 5 期）：旧位置的值迁过来
     crate::upgrade::move_output_settings(&mut user);
+    // 说话队列的参数（ADR 073）手改出了范围：夹回去（不然之后每次存设置都过不了校验）
+    let clamped = crate::output::settings::clamp_speech_json(&mut user);
+    if !clamped.is_empty() {
+        crate::log::log(&format!(
+            "settings: output.speech 的 {} 超出范围，读的时候夹回范围了",
+            clamped.join("、")
+        ));
+    }
     merge_json(&mut merged, &user);
-    let mut settings: Settings = match serde_json::from_value(merged) {
-        Ok(settings) => settings,
-        Err(error) => return recover_invalid_config(path, format!("配置项不合法: {error}")),
-    };
+    let mut settings: Settings =
+        serde_json::from_value(merged).map_err(|error| format!("配置项不合法: {error}"))?;
     settings.assistant.normalize_voices();
     migrate_legacy_engine_ids(&mut settings);
     // 改了名的工具（ADR 058 第 2 期，ADR 072 的对照表）：玩家给旧名字设的权限规则跟到新名字上
@@ -940,10 +957,7 @@ pub fn load_from_with_diagnostic(path: &Path) -> SettingsLoadResult {
     // 快捷指令搬进热键表（ADR 040 第 3 期）：表里没有这个 id 的加进去，有的以表为准；再照表写回旧字段
     settings.adopt_quick_messages_on_load();
     settings.sync_hotkey_mirrors();
-    SettingsLoadResult {
-        settings,
-        warning: None,
-    }
+    Ok(settings)
 }
 
 /// 0.1.x 从未写过 Agent、工具服务或呼叫键迁移标记。已试用过 0.2 的配置保留现状。
@@ -1440,13 +1454,58 @@ pub fn save_to(path: &Path, settings: &Settings) -> Result<(), String> {
     // 热键的旧字段是表的镜像：有代码直接改了旧字段（没经过 reconcile）时，先算进表里（ADR 040 D8）
     let fixed = crate::hotkey_bindings::with_direct_edits(settings);
     let settings = fixed.as_ref().unwrap_or(settings);
-    let mut value = serde_json::to_value(settings).map_err(|e| format!("序列化配置失败: {e}"))?;
-    stash_voice_input_json(&mut value);
+    let value = file_json(settings)?;
     let json = serde_json::to_string_pretty(&value).map_err(|e| format!("序列化配置失败: {e}"))?;
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, json).map_err(|e| format!("写入配置失败: {e}"))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("落盘配置失败: {e}"))?;
     Ok(())
+}
+
+/// 写进 `config.json` 的样子：只有相对默认值的覆写（ADR 073，[`crate::config::overrides`]），语音输入的两段寄存在插件设置下
+/// （[`stash_voice_input_json`]）。兜底：只存覆写的那份照读配置的路子读回来，和完整的那份读回来不一样（读配置时有迁移看
+/// “有没有这一项”，没列进 `PINNED` 的），就整份照旧写，记一笔日志——玩家下次打开看到的一定和现在一样。
+fn file_json(settings: &Settings) -> Result<serde_json::Value, String> {
+    file_json_with(settings, crate::config::overrides::prune)
+}
+
+fn file_json_with(
+    settings: &Settings,
+    prune: impl Fn(&serde_json::Value, &serde_json::Value) -> serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let full = serde_json::to_value(settings).map_err(|e| format!("序列化配置失败: {e}"))?;
+    let defaults =
+        serde_json::to_value(Settings::default()).map_err(|e| format!("序列化配置失败: {e}"))?;
+    let mut pruned = prune(&full, &defaults);
+    stash_voice_input_json(&mut pruned);
+    let mut whole = full;
+    stash_voice_input_json(&mut whole);
+    let read_back = |value: &serde_json::Value| {
+        settings_from_file_json(value.clone())
+            .ok()
+            .and_then(|s| serde_json::to_value(s).ok())
+            .map(comparable)
+    };
+    let expected = read_back(&whole);
+    if expected.is_some() && read_back(&pruned) == expected {
+        return Ok(pruned);
+    }
+    crate::log::log(
+        "settings: only-overrides copy would read back differently; writing the whole file",
+    );
+    Ok(whole)
+}
+
+/// 比较两份读回来的设置时不算的差别：空的插件条目（`plugins.<id>` 什么都没写，和没有这一条一样——语音输入那两段寄存在
+/// `plugins.voice-input.settings` 下，读的时候搬回顶层，留下一条空的 `voice-input`）。
+fn comparable(mut value: serde_json::Value) -> serde_json::Value {
+    if let Some(plugins) = value
+        .get_mut("plugins")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        plugins.retain(|_, entry| entry.as_object().map_or(true, |e| !e.is_empty()));
+    }
+    value
 }
 
 fn settings_file_lock(path: &Path) -> Arc<Mutex<()>> {
@@ -2897,5 +2956,238 @@ mod tests {
             .resolve("missing")
             .unwrap_err()
             .contains("未找到连接"));
+    }
+
+    /// 以前的 `save_to`：整份写（ADR 073 以前的完整文件就是这个样子）。
+    fn write_old_full_file(path: &Path, settings: &Settings) {
+        let mut value = serde_json::to_value(settings).unwrap();
+        stash_voice_input_json(&mut value);
+        std::fs::write(path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    }
+
+    fn read_raw(path: &Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// ADR 073 只存非默认：旧的完整文件照常读；再写出去只剩覆写（和默认一样的不写，读配置时的迁移要看的几项照写）；
+    /// 再读回来值一样。
+    /// 手改 `config.json` 把说话队列的四项写出范围（太大、太小、负数、小数、`u8` 装不下的数）：读的时候夹回范围，别的项照样
+    /// 读进来（不把整份当坏的恢复默认），之后存设置照常过得了校验。
+    #[test]
+    fn out_of_range_speech_parameters_are_clamped_on_load() {
+        use crate::output::settings::SpeechSettings;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"vadSilenceMs": 1234, "output": {"speech": {"interruptMinUrgency": 9, "mergeWindowMs": 99999, "mergeMaxItems": 0, "queueMaxLen": -3}}}"#,
+        )
+        .unwrap();
+        let loaded = load_from_with_diagnostic(&path);
+        assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
+        let loaded = loaded.settings;
+        assert_eq!(loaded.vad_silence_ms, 1234);
+        assert_eq!(
+            loaded.output.speech,
+            SpeechSettings {
+                interrupt_min_urgency: 3,
+                merge_window_ms: 3000,
+                merge_max_items: 1,
+                queue_max_len: 2,
+            }
+        );
+        assert_eq!(loaded.output.validate(), Ok(()));
+        // u8 装不下的数、小数
+        std::fs::write(
+            &path,
+            r#"{"vadSilenceMs": 1234, "output": {"speech": {"interruptMinUrgency": 300, "mergeWindowMs": 450.6}}}"#,
+        )
+        .unwrap();
+        let loaded = load_from_with_diagnostic(&path);
+        assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
+        let loaded = loaded.settings;
+        assert_eq!(loaded.vad_silence_ms, 1234);
+        assert_eq!(loaded.output.speech.interrupt_min_urgency, 3);
+        assert_eq!(loaded.output.speech.merge_window_ms, 451);
+        // 之后存别的设置照常能存（存的时候校验整份输出设置）
+        let repository = SettingsRepository::new_at(Arc::new(RwLock::new(loaded)), path.clone());
+        let (_, next, ()) = repository
+            .update_with(
+                |next| {
+                    next.vad_silence_ms = 900;
+                    next.output.validate()
+                },
+                |_, _| Ok(()),
+                |_, _| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(next.vad_silence_ms, 900);
+        assert_eq!(load_from(&path).output.speech, next.output.speech);
+        // 范围里的不动，不是数的照旧由读配置的校验管
+        let mut json =
+            serde_json::json!({"output": {"speech": {"mergeWindowMs": 300, "queueMaxLen": "8"}}});
+        assert!(crate::output::settings::clamp_speech_json(&mut json).is_empty());
+        assert_eq!(json["output"]["speech"]["queueMaxLen"], "8");
+    }
+
+    #[test]
+    fn old_full_file_reads_then_writes_only_overrides_and_reads_back_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let mut settings = Settings {
+            hotkey_backend: HotkeyBackend::Llhook,
+            ..Settings::default()
+        };
+        settings.output.danmaku.font_size = 40;
+        settings.output.speech.merge_window_ms = 800;
+        settings.tool_service.enabled = true;
+        settings.post_processing.enabled = false;
+        settings.plugins.entry("lol".into()).or_default().enabled = Some(false);
+        write_old_full_file(&path, &settings);
+        let old = read_raw(&path);
+        assert!(old.get("vadSilenceMs").is_some(), "旧文件是整份的");
+
+        let loaded = load_from(&path);
+        assert_eq!(loaded.hotkey_backend, HotkeyBackend::Llhook);
+        assert_eq!(loaded.output.danmaku.font_size, 40);
+        assert_eq!(loaded.output.speech.merge_window_ms, 800);
+        assert!(!loaded.post_processing.enabled);
+        save_to(&path, &loaded).unwrap();
+        let written = read_raw(&path);
+        // 只剩覆写
+        for absent in [
+            "vadSilenceMs",
+            "language",
+            "audioDeviceId",
+            "sttEngine",
+            "ui",
+            "vad",
+            "download",
+        ] {
+            assert!(
+                written.get(absent).is_none(),
+                "{absent} 和默认一样，不该写：{written}"
+            );
+        }
+        assert_eq!(written["hotkeyBackend"], "llhook");
+        assert_eq!(
+            written["output"],
+            serde_json::json!({"danmaku": {"fontSize": 40}, "speech": {"mergeWindowMs": 800}})
+        );
+        assert_eq!(written["toolService"], serde_json::json!({"enabled": true}));
+        assert_eq!(written["plugins"]["lol"]["enabled"], false);
+        // 读配置时的迁移看的几项照写（和默认一样也写）
+        for pinned in crate::config::overrides::PINNED {
+            let found = pinned
+                .split('.')
+                .try_fold(&written, |node, part| node.get(part));
+            assert!(found.is_some(), "{pinned} 要一直写：{written}");
+        }
+        // 文字处理改了一项：整段写（寄存在语音输入插件的设置下）
+        let post = &written["plugins"]["voice-input"]["settings"]["postProcessing"];
+        assert_eq!(post["enabled"], false);
+        assert!(post.get("pipelines").is_some(), "整段写：{post}");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.len() * 3 < serde_json::to_string_pretty(&old).unwrap().len(),
+            "只存覆写的文件小得多"
+        );
+
+        // 再读回来值一样
+        let again = load_from(&path);
+        assert_eq!(
+            serde_json::to_value(&again).unwrap(),
+            serde_json::to_value(&loaded).unwrap()
+        );
+        // 再存一次、再读：稳定
+        save_to(&path, &again).unwrap();
+        assert_eq!(read_raw(&path), written);
+    }
+
+    /// 新装的默认配置只写那几项要一直写的；读回来就是默认。
+    #[test]
+    fn a_default_config_is_tiny_and_reads_back_as_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let first = load_from(&path);
+        let written = read_raw(&path);
+        let mut keys: Vec<&String> = written.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            ["assistant", "automationStopHotkey", "hotkeys"],
+            "{written}"
+        );
+        let again = load_from(&path);
+        assert_eq!(
+            serde_json::to_value(&again).unwrap(),
+            serde_json::to_value(&first).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&again).unwrap(),
+            serde_json::to_value(Settings::default()).unwrap()
+        );
+    }
+
+    /// 0.1.x 那种很老的配置（没有呼叫键的迁移标记、没有热键表、没有 callMode）：读进来迁好，只存覆写以后再读一样——迁移看
+    /// “有没有这一项”的几处不会因为不写默认值而再迁一次。
+    #[test]
+    fn migrated_old_configs_survive_only_overrides() {
+        for old in [
+            serde_json::json!({"hotkey": "F2", "assistant": {"hotkey": "`", "followUpSeconds": 0}}),
+            serde_json::json!({"ui": {"legacyUpgrade": "optedIn"}, "assistant": {"companionBindings": {"hotkey": "F9", "connectionId": "ds"}}}),
+            serde_json::json!({"agent": {"progressSpeech": false}, "assistant": {"hotkey": "`", "callHotkeyRevision": 1}}),
+            serde_json::json!({"postProcessing": {"enabled": true, "pipeline": {"steps": [{"kind": "blocklist"}]}}}),
+            serde_json::json!({"music": {"volume": 40}, "voiceChat": {"enabled": true}, "lol": {"enabled": false}}),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.json");
+            std::fs::write(&path, old.to_string()).unwrap();
+            let loaded = load_from(&path);
+            save_to(&path, &loaded).unwrap();
+            let again = load_from(&path);
+            let same = |s: &Settings| comparable(serde_json::to_value(s).unwrap());
+            assert_eq!(same(&again), same(&loaded), "{old}");
+            assert!(
+                read_raw(&path).get("vadSilenceMs").is_none(),
+                "只存覆写：{old}"
+            );
+            save_to(&path, &again).unwrap();
+            assert_eq!(same(&load_from(&path)), same(&loaded), "{old}");
+        }
+    }
+
+    /// 兜底：只存覆写的那份读回来会不一样（读配置时有迁移看“有没有这一项”、又没列进 `PINNED` 的）就整份照旧写。这里用
+    /// 一个不钉 `assistant.callIdleSeconds` 的去默认来演：把“接着听”关了（`followUpSeconds: 0`）、通话超时还是缺省 30 秒时，
+    /// 不写 `callIdleSeconds` 读回来会被迁成 0（不通话）。
+    #[test]
+    fn overrides_that_would_read_back_differently_fall_back_to_the_whole_file() {
+        let mut settings = Settings::default();
+        settings.assistant.follow_up_seconds = 0;
+        assert_eq!(settings.assistant.call_idle_seconds, 30);
+        let without_pin = |full: &serde_json::Value, default: &serde_json::Value| {
+            let mut pruned = crate::config::overrides::prune(full, default);
+            pruned["assistant"]
+                .as_object_mut()
+                .unwrap()
+                .remove("callIdleSeconds");
+            pruned
+        };
+        let written = file_json_with(&settings, without_pin).unwrap();
+        assert_eq!(written["assistant"]["callIdleSeconds"], 30, "整份写");
+        assert!(written.get("vadSilenceMs").is_some(), "整份写");
+        let back = settings_from_file_json(written).unwrap();
+        assert_eq!(back.assistant.call_idle_seconds, 30);
+        // 照常（钉着）只写覆写，读回来一样
+        let written = file_json(&settings).unwrap();
+        assert!(written.get("vadSilenceMs").is_none());
+        assert_eq!(written["assistant"]["callIdleSeconds"], 30);
+        assert_eq!(
+            settings_from_file_json(written)
+                .unwrap()
+                .assistant
+                .call_idle_seconds,
+            30
+        );
     }
 }

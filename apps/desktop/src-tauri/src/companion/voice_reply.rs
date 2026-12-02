@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::foundation::output::speech::Unspoken;
 use kotone_core::log;
 use kotone_core::output::DeliveryKind;
 use kotone_core::usage::Owner;
@@ -334,7 +335,21 @@ async fn play(reply: Arc<Reply>, bubble: bool) {
         }
         tokio::time::sleep(POLL).await;
     }
-    drop(guard);
+    // 这一轮怎么结束的（记进地基的最近输出，ADR 073）：玩家让她停下（停止、呼叫键打断）算停下；模型撤回了、一个字也没念出来
+    // 算没念出来；念出来了算念了
+    if let Some(turn) = guard {
+        let result = if turn.stop_token().is_cancelled() || reply.interrupted.load(Ordering::SeqCst)
+        {
+            Err(Unspoken::Stopped)
+        } else if reply.discarded.load(Ordering::SeqCst) {
+            Err(Unspoken::Failed("模型撤回了这一步".into()))
+        } else if reply.stream.started_text().trim().is_empty() {
+            Err(Unspoken::Failed("一个字也没念出来".into()))
+        } else {
+            Ok(())
+        };
+        turn.finish(&result);
+    }
     // 4. 念完：气泡按字数停一会儿再收（被打断时已经收起了）
     let quiet = reply.interrupted.load(Ordering::SeqCst) || reply.discarded.load(Ordering::SeqCst);
     if let Some(revision) = revision.filter(|_| !quiet) {

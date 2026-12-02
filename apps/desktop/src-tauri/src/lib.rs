@@ -252,8 +252,11 @@ pub fn run() {
             // 地基的输出（ADR 061）：唯一的说话队列和弹幕位置（开麦前后要记“玩家在说话”，先建好）
             // 当前会话（锚点地基表）：现在是哪段会话、它的角色是谁由伙伴登记（对话归伙伴；输出用它的角色的声音）
             app.manage(foundation::session::init(companion::roles::current_session));
+            // 说话队列的参数照设置（`kotone.output.speech.*`，ADR 073）；改了在设置保存时换进去
+            let speech_settings = settings.read().unwrap().output.speech;
             app.manage(foundation::output::init(
                 companion::voice_reply::remember_spoken,
+                speech_settings,
             ));
             // 覆盖层（ADR 074）：穿透层上的弹幕位置、哪几层有内容
             app.manage(foundation::overlay::init());

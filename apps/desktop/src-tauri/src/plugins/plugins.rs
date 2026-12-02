@@ -1346,7 +1346,7 @@ mod tests {
     /// 改了清单忘了改说明她就不知道）。插件只依赖插件契约，所以在宿主这里对所有插件一起查。
     #[test]
     fn every_push_switch_is_in_her_settings_guide() {
-        let guide = kotone_core::settings_guide::FIELDS
+        let guide = kotone_core::config::foundation::FIELDS
             .iter()
             .find(|f| f.path == "plugins.*")
             .expect("设置说明里要有 plugins.*")

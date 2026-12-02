@@ -198,7 +198,7 @@ mod tests {
         assert!(entry.spec.data.contains_key("text"));
         assert!(!entry.spec.untrusted, "她自己说的话：她本来就知道");
         assert!(!entry.external, "先不给外部 Agent（ADR 057）");
-        let guide = kotone_core::settings_guide::FIELDS
+        let guide = kotone_core::config::foundation::FIELDS
             .iter()
             .find(|f| f.path == "plugins.*")
             .unwrap()

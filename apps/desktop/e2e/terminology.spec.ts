@@ -206,7 +206,9 @@ test("words the glossary says not to use stay out of everything players see or s
     toml.split(/\r?\n/).forEach((line, index) => { if (!line.trimStart().startsWith("#")) check(`plugins/${id}/plugin.toml:${index + 1}`, line); });
   }
   const rust = [
-    "crates/kotone-core/src/settings_guide.rs",
+    "crates/kotone-core/src/config/foundation.rs",
+    // 地基各模块自己登记进配置目录的说明（说话队列 kotone.output.speech.*，ADR 073）
+    "crates/kotone-core/src/output/settings.rs",
     // 热键表里每个热键的名字和在哪改（hotkeys.status / hotkeys.conflicts 原样给她和外部 Agent，ADR 040）
     "crates/kotone-core/src/hotkey_table.rs",
     // 本体命令的名字和说明（热键表里那一行叫什么，ADR 040 D1）

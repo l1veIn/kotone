@@ -128,7 +128,7 @@ fn run(config: SpeechQueueConfig, steps: Vec<Step>) -> (Vec<String>, SpeechQueue
                 record(events, &names, &mut log);
             }
             Done(ms, name) => {
-                queue.finished(tickets[name], at(ms));
+                queue.finished(tickets[name], at(ms), Finish::Spoke);
             }
             Clear(ms) => {
                 let events = queue.clear(at(ms));
@@ -656,7 +656,7 @@ fn recent_outputs_are_remembered_with_their_source() {
     for text in ["一", "二", "三"] {
         let (ticket, _) = queue.offer(her(text), now, false).unwrap();
         queue.poll(now, false);
-        queue.finished(ticket, now);
+        queue.finished(ticket, now, Finish::Spoke);
     }
     let texts: Vec<&str> = queue.recent().map(|r| r.text.as_str()).collect();
     assert_eq!(texts, ["二", "三"], "环形缓冲只留最近的");
@@ -674,8 +674,11 @@ fn busy_covers_speaking_and_waiting() {
     assert_eq!(queue.speaking(), Some(Who::Her));
     assert!(queue.is_speaking(her_ticket));
     let (other, _) = queue.offer(plugin(1, "大龙刷新了"), now, false).unwrap();
-    assert!(!queue.finished(other, now), "不是正在念的那句");
-    assert!(queue.finished(her_ticket, now));
+    assert!(
+        !queue.finished(other, now, Finish::Spoke),
+        "不是正在念的那句"
+    );
+    assert!(queue.finished(her_ticket, now, Finish::Spoke));
     assert!(queue.busy());
     queue.withdraw(other);
     assert!(!queue.busy());
@@ -724,4 +727,219 @@ fn the_speaking_turn_knows_who_says_what() {
     assert_eq!(ack("嗯？").caller, Caller::companion());
     assert_eq!(her("试听").by(Caller::Player).caller, Caller::Player);
     assert_eq!(Offer::exclusive("换模型目录").caller, Caller::Kotone);
+}
+
+/// ADR 073 `output.recent` 的底座：队列把念了的、合并进一句的、被打断的、过时丢掉的、排不下丢掉的、被同一条更新换掉的、
+/// 停下清掉的都记进 [`SpeechQueue::outputs`]，每条带来源 [`Caller`]；按来源查得出来。
+#[test]
+fn recent_outputs_carry_caller_and_status() {
+    use crate::output::recent::{OutputKind, OutputStatus};
+    let (_, queue) = run(
+        SpeechQueueConfig {
+            queue_max_len: 2,
+            ..SpeechQueueConfig::default()
+        },
+        vec![
+            // 两条低紧急度的在窗口里合并成一句
+            Say(0, "甲", plugin(1, "对面出了无尽")),
+            Say(10, "乙", automation("对面出了帽子")),
+            Poll(300),
+            // 正在念时来了更紧急的：打断
+            Say(400, "急", plugin(3, "对面打野来下路了")),
+            Done(410, "甲"),
+            Poll(410),
+            // 同一个 key 的更新换掉旧的
+            Say(510, "旧", plugin(1, "大龙 60 秒").key("push:lol:baron")),
+            Say(520, "新", plugin(1, "大龙 30 秒").key("push:lol:baron")),
+            // 排不下（上限 2）：最不要紧、最早来的丢掉
+            Say(530, "挤", plugin(1, "小龙刷新了")),
+            Say(540, "又挤", plugin(1, "先锋刷新了")),
+            // 过时
+            Say(
+                550,
+                "过时",
+                automation("该买眼了").expires(Some(Duration::from_secs(1))),
+            ),
+            Poll(1_600),
+            Done(2_000, "急"),
+            Clear(2_100),
+        ],
+    );
+    let outputs = queue.outputs();
+    let now = Instant::now() + Duration::from_secs(3);
+    let all: Vec<(String, OutputStatus)> = outputs
+        .query(now, None, None)
+        .iter()
+        .map(|e| {
+            assert_eq!(e.kind, OutputKind::Say);
+            (e.summary.clone(), e.status)
+        })
+        .collect();
+    for expected in [
+        ("对面出了无尽", OutputStatus::Interrupted),
+        ("对面出了帽子", OutputStatus::Interrupted),
+        ("对面打野来下路了", OutputStatus::Delivered),
+        ("该买眼了", OutputStatus::Expired),
+        ("大龙 60 秒", OutputStatus::Replaced),
+    ] {
+        assert!(
+            all.contains(&(expected.0.to_string(), expected.1)),
+            "{expected:?} 不在 {all:?}"
+        );
+    }
+    assert!(
+        all.iter().any(|(_, s)| *s == OutputStatus::Overflow),
+        "{all:?}"
+    );
+    assert!(
+        all.iter().any(|(_, s)| *s == OutputStatus::Stopped),
+        "{all:?}"
+    );
+    // 按来源查：自动化 a-1 说的两句（被打断的那句、过时的那句）
+    let automation_caller = Caller::automation("a-1", crate::catalog::caller::Author::Player);
+    let by_automation = outputs.query(now, None, Some(&automation_caller));
+    assert_eq!(by_automation.len(), 2);
+    assert!(by_automation.iter().all(|e| e.caller == automation_caller));
+
+    // 合并念完：领头的算发出去了，跟着的算合并
+    let t0 = Instant::now();
+    let mut queue = SpeechQueue::new(SpeechQueueConfig {
+        merge_window: Duration::ZERO,
+        ..SpeechQueueConfig::default()
+    });
+    let (lead, _) = queue.offer(plugin(1, "大龙刷新了"), t0, false).unwrap();
+    queue.offer(automation("该买眼了"), t0, false).unwrap();
+    queue.poll(t0, false);
+    queue.finished(lead, t0, Finish::Spoke);
+    let statuses: Vec<(String, OutputStatus)> = queue
+        .outputs()
+        .query(t0, None, None)
+        .iter()
+        .map(|e| (e.summary.clone(), e.status))
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            ("大龙刷新了".to_string(), OutputStatus::Delivered),
+            ("该买眼了".to_string(), OutputStatus::Merged),
+        ]
+    );
+    // 念到一半被停下（玩家按停下，不是被更紧急的掐掉）：记“停下”，不是“发出去了”；合并在这一句里的也一样
+    let config = SpeechQueueConfig {
+        merge_window: Duration::ZERO,
+        ..SpeechQueueConfig::default()
+    };
+    let statuses = |queue: &SpeechQueue| -> Vec<(String, OutputStatus)> {
+        queue
+            .outputs()
+            .query(t0, None, None)
+            .iter()
+            .map(|e| (e.summary.clone(), e.status))
+            .collect()
+    };
+    let mut queue = SpeechQueue::new(config.clone());
+    let (lead, _) = queue.offer(plugin(1, "大龙刷新了"), t0, false).unwrap();
+    queue.offer(automation("该买眼了"), t0, false).unwrap();
+    queue.poll(t0, false);
+    assert!(queue.finished(lead, t0, Finish::Stopped));
+    assert_eq!(
+        statuses(&queue),
+        [
+            ("大龙刷新了".to_string(), OutputStatus::Stopped),
+            ("该买眼了".to_string(), OutputStatus::Stopped),
+        ]
+    );
+    assert!(queue
+        .recent()
+        .all(|r| r.what == RecentWhat::Dropped(Dropped::Stopped)));
+    // 调用方不等了（轮到了却没开口）、语音合成失败：都是“没念出来”
+    let mut queue = SpeechQueue::new(config);
+    let (gone, _) = queue.offer(plugin(1, "小龙刷新了"), t0, false).unwrap();
+    queue.poll(t0, false);
+    assert!(queue.finished(gone, t0, Finish::Unspoken), "调用方不等");
+    let (failed, _) = queue.offer(automation("该买眼了"), t0, false).unwrap();
+    queue.poll(t0, false);
+    assert!(queue.finished(failed, t0, Finish::Unspoken), "合成失败");
+    assert_eq!(
+        statuses(&queue),
+        [
+            ("小龙刷新了".to_string(), OutputStatus::Unspoken),
+            ("该买眼了".to_string(), OutputStatus::Unspoken),
+        ]
+    );
+    assert!(queue.recent().all(|r| r.what != RecentWhat::Spoken));
+    // 写的是交进来的那一份（地基共用的）
+    let shared = crate::output::recent::SharedOutputs::default();
+    let mut queue = SpeechQueue::default().with_outputs(shared.clone());
+    let (one, _) = queue.offer(her("好的"), t0, false).unwrap();
+    queue.poll(t0, false);
+    queue.finished(one, t0, Finish::Spoke);
+    assert_eq!(shared.len(), 1);
+    // 换模型目录（独占）不是输出，不记
+    let mut queue = SpeechQueue::default();
+    let (ticket, _) = queue
+        .offer(Offer::exclusive("换模型目录"), t0, false)
+        .unwrap();
+    queue.poll(t0, false);
+    queue.finished(ticket, t0, Finish::Spoke);
+    assert!(queue.outputs().is_empty());
+}
+
+/// 参数热更新（ADR 073：`kotone.output.speech.*` 改了马上生效）：同一个队列换了门槛、合并窗口以后，下一句照新的排。
+#[test]
+fn changed_settings_take_effect_on_the_running_queue() {
+    use crate::output::settings::SpeechSettings;
+    let t0 = Instant::now();
+    let at = |ms: u64| t0 + Duration::from_millis(ms);
+    let mut queue = SpeechQueue::new(SpeechSettings::default().queue_config());
+    // 缺省门槛 2：urgency 2 打断正在念的 urgency 1
+    let (one, _) = queue.offer(plugin(1, "一"), at(0), false).unwrap();
+    assert!(
+        queue.poll(at(100), false).is_empty(),
+        "缺省窗口 300 毫秒还没到"
+    );
+    queue.poll(at(300), false);
+    assert!(queue.is_speaking(one));
+    let (two, events) = queue.offer(plugin(2, "二"), at(310), false).unwrap();
+    assert!(matches!(&events[..], [Event::Cut { .. }]), "{events:?}");
+    queue.finished(one, at(320), Finish::Spoke);
+    queue.poll(at(320), false);
+    assert!(queue.is_speaking(two));
+    queue.finished(two, at(330), Finish::Spoke);
+    assert!(!queue.busy());
+    // 换成门槛 3、合并窗口 0：低紧急度不等，来了就说；urgency 2 不再打断
+    queue.set_config(
+        SpeechSettings {
+            interrupt_min_urgency: 3,
+            merge_window_ms: 0,
+            ..SpeechSettings::default()
+        }
+        .queue_config(),
+    );
+    assert_eq!(queue.config().interrupt_min_urgency, 3);
+    let (three, _) = queue.offer(plugin(1, "三"), at(500), false).unwrap();
+    let events = queue.poll(at(500), false);
+    assert!(
+        matches!(&events[..], [Event::Start { ticket, .. }] if *ticket == three),
+        "窗口 0：不等 {events:?}"
+    );
+    let (four, events) = queue.offer(plugin(2, "四"), at(510), false).unwrap();
+    assert!(events.is_empty(), "门槛 3：urgency 2 不打断 {events:?}");
+    queue.finished(three, at(600), Finish::Spoke);
+    queue.poll(at(600), false);
+    queue.finished(four, at(700), Finish::Spoke);
+    // 合并窗口调大到 2 秒：低紧急度的多等一会儿
+    queue.set_config(
+        SpeechSettings {
+            merge_window_ms: 2_000,
+            ..SpeechSettings::default()
+        }
+        .queue_config(),
+    );
+    queue.offer(plugin(1, "五"), at(700), false).unwrap();
+    assert!(queue.poll(at(1_000), false).is_empty(), "2 秒的窗口还没到");
+    assert!(matches!(
+        &queue.poll(at(2_700), false)[..],
+        [Event::Start { .. }]
+    ));
 }

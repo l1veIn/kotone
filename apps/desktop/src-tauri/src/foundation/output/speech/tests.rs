@@ -794,3 +794,101 @@ async fn a_turn_knows_who_says_each_line() {
         .unwrap();
     assert_eq!(preview.by(), [(Caller::Player, "试听".to_string())]);
 }
+
+/// 说话队列的参数照设置（ADR 073 `kotone.output.speech.*`）：缺省和以前写死的一样；改了换进正在用的队列。
+#[test]
+fn queue_parameters_come_from_settings_and_can_be_swapped() {
+    use kotone_core::output::settings::SpeechSettings;
+    let runtime = SpeechRuntime::new(SpeechSettings::default().queue_config());
+    assert_eq!(runtime.config(), SpeechQueueConfig::default());
+    let changed = SpeechSettings {
+        interrupt_min_urgency: 3,
+        merge_window_ms: 800,
+        merge_max_items: 5,
+        queue_max_len: 4,
+    };
+    runtime.set_config(changed.queue_config());
+    let config = runtime.config();
+    assert_eq!(config.interrupt_min_urgency, 3);
+    assert_eq!(config.merge_window, Duration::from_millis(800));
+    assert_eq!(config.merge_max_items, 5);
+    assert_eq!(config.queue_max_len, 4);
+}
+
+// ---------- 最近的输出（ADR 073 output.recent 的底座） ----------
+
+/// 最近的输出照这一句怎么结束的记：念到一半玩家按停下算“停下”；调用方不等了、语音合成失败算“没念出来”；念完了才算
+/// 发出去了。
+#[tokio::test]
+async fn recent_outputs_record_how_each_line_ended() {
+    use kotone_core::output::OutputStatus;
+    let speaker = Arc::new(PlayingSpeaker::default());
+    let runtime = runtime_for(&speaker);
+    let statuses = |runtime: &Arc<SpeechRuntime>| -> Vec<OutputStatus> {
+        runtime
+            .outputs()
+            .query(std::time::Instant::now(), None, None)
+            .iter()
+            .map(|e| e.status)
+            .collect()
+    };
+    // 念到一半被停下（玩家按停下，不是被更紧急的掐掉）
+    let playing = plugin_says(&runtime, &speaker);
+    eventually("第一句开始放", || speaker.started() == 1).await;
+    drop(runtime.stop_current());
+    assert_eq!(playing.await.unwrap(), Err(Unspoken::Stopped));
+    eventually("这一轮让出来", || !runtime.busy()).await;
+    assert_eq!(statuses(&runtime), [OutputStatus::Stopped]);
+    // 调用方不等了（future 被丢掉）
+    let playing = plugin_says(&runtime, &speaker);
+    eventually("第二句开始放", || speaker.started() == 2).await;
+    playing.abort();
+    eventually("这一轮让出来", || !runtime.busy()).await;
+    assert_eq!(
+        statuses(&runtime),
+        [OutputStatus::Stopped, OutputStatus::Unspoken]
+    );
+    // 语音合成失败
+    let failing = PlayingSpeaker::queue_full_for(usize::MAX);
+    let failed = plugin_says(&runtime, &failing).await.unwrap();
+    assert!(matches!(failed, Err(Unspoken::Failed(_))), "{failed:?}");
+    eventually("这一轮让出来", || !runtime.busy()).await;
+    assert_eq!(
+        statuses(&runtime),
+        [
+            OutputStatus::Stopped,
+            OutputStatus::Unspoken,
+            OutputStatus::Unspoken
+        ]
+    );
+    // 念完了：发出去了
+    let done = plugin_says(&runtime, &speaker);
+    eventually("第四句开始放", || speaker.started() == 3).await;
+    speaker.release();
+    assert_eq!(done.await.unwrap(), Ok(()));
+    eventually("这一轮让出来", || !runtime.busy()).await;
+    assert_eq!(
+        statuses(&runtime),
+        [
+            OutputStatus::Stopped,
+            OutputStatus::Unspoken,
+            OutputStatus::Unspoken,
+            OutputStatus::Delivered
+        ]
+    );
+}
+
+/// 地基只有一份最近输出：说话队列写的就是地基建好时的那一份（弹幕、一行字、卡片第 2 期也写它）。
+#[test]
+fn the_speech_queue_writes_into_the_foundation_buffer() {
+    use kotone_core::output::{OutputKind, OutputStatus};
+    let output = crate::foundation::output::init(|_| {}, Default::default());
+    output.outputs.record(
+        std::time::Instant::now(),
+        OutputKind::Danmaku,
+        Caller::plugin("lol"),
+        "大龙还有 30 秒",
+        OutputStatus::Delivered,
+    );
+    assert_eq!(output.speech.outputs().len(), 1);
+}

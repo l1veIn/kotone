@@ -158,9 +158,20 @@ fn apply_update(
                     manager.apply_app_hotkeys(next);
                 }
             }
+            // 说话队列的参数（`kotone.output.speech.*`，ADR 073）：在事务里换（几处同时存时不会让晚到的旧值盖掉新值）
+            crate::foundation::output::settings_changed(
+                &app,
+                &old.output.speech,
+                &next.output.speech,
+            );
             Ok(())
         },
         |old, next| {
+            crate::foundation::output::settings_changed(
+                &app,
+                &next.output.speech,
+                &old.output.speech,
+            );
             if hotkey_registration_changed(old, next) {
                 if let Some(manager) = manager.as_ref() {
                     manager.register_with_settings(&app, old)?;
@@ -363,5 +374,80 @@ mod hotkey_settings_tests {
         assert_ne!(next.hotkeys, old.hotkeys, "话在表里改了");
         assert!(!hotkey_registration_changed(&old, &next), "只改了话");
         assert!(!app_hotkey_changed(&old, &next));
+    }
+}
+
+#[cfg(test)]
+mod speech_settings_tests {
+    use std::sync::{Arc, RwLock};
+
+    use kotone_core::output::settings::SpeechSettings;
+    use kotone_core::settings::{Settings, SettingsRepository};
+
+    use crate::foundation::output::speech::SpeechRuntime;
+    use crate::foundation::output::swap_speech;
+
+    /// 说话队列的参数在存设置的事务里换（apply 里换、rollback 里换回，和热键一样）：几处同时存，队列最后用的就是存下来的
+    /// 那份（以前在事务外换，读的是自己那次存的值，晚到的旧值会盖掉别人刚存的新值）。
+    #[test]
+    fn speech_parameters_follow_the_saved_settings_under_concurrent_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = Arc::new(SettingsRepository::new_at(
+            Arc::new(RwLock::new(Settings::default())),
+            dir.path().join("config.json"),
+        ));
+        let runtime = SpeechRuntime::new(SpeechSettings::default().queue_config());
+        let savers: Vec<_> = (0..6u32)
+            .map(|saver| {
+                let repository = repository.clone();
+                let runtime = runtime.clone();
+                std::thread::spawn(move || {
+                    for round in 0..10u32 {
+                        repository
+                            .update_with(
+                                |next| {
+                                    next.output.speech.merge_window_ms = 100 * saver + round;
+                                    next.output.speech.queue_max_len = 2 + (saver + round) % 18;
+                                    Ok(())
+                                },
+                                |old, next| {
+                                    swap_speech(&runtime, &old.output.speech, &next.output.speech);
+                                    Ok(())
+                                },
+                                |old, next| {
+                                    swap_speech(&runtime, &next.output.speech, &old.output.speech);
+                                    Ok(())
+                                },
+                            )
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for saver in savers {
+            saver.join().unwrap();
+        }
+        assert_eq!(
+            runtime.config(),
+            repository.snapshot().output.speech.queue_config()
+        );
+        // apply 失败回滚：队列换回存之前的
+        let before = repository.snapshot().output.speech;
+        let failed = repository.update_with(
+            |next| {
+                next.output.speech.interrupt_min_urgency = 3;
+                Ok(())
+            },
+            |old, next| {
+                swap_speech(&runtime, &old.output.speech, &next.output.speech);
+                Err::<(), _>("热键登记不上".to_string())
+            },
+            |old, next| {
+                swap_speech(&runtime, &next.output.speech, &old.output.speech);
+                Ok(())
+            },
+        );
+        assert!(failed.is_err());
+        assert_eq!(runtime.config(), before.queue_config());
     }
 }

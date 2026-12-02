@@ -211,8 +211,8 @@ test("7 · online ↔ local in 设置 → 模型 → 语音识别: the start UI 
 
 // ---------- 8 · 设置说明里的每个位置都能跳过去（含旧写法） ----------
 
-const guideSource = readFileSync(here("../../../crates/kotone-core/src/settings_guide.rs"), "utf8");
-/** settings_guide.rs 里 `f(path, label, page, …)` 的第三个参数。 */
+const guideSource = readFileSync(here("../../../crates/kotone-core/src/config/foundation.rs"), "utf8");
+/** config/foundation.rs（以前的 settings_guide.rs）里 `f(path, label, page, …)` 的第三个参数。 */
 const guidePages = [...new Set([...guideSource.matchAll(/\bf\(\s*"[^"]*",\s*"[^"]*",\s*"([^"]*)"/g)].map((m) => m[1]))];
 
 test("8 · every location in settings_guide (and the old wording) opens the right place", async ({ page }) => {

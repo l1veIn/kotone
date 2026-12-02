@@ -207,8 +207,8 @@ pub(crate) async fn invoke(
             } else {
                 parse(tool, args)?
             };
-            let fields = kotone_core::settings_guide::describe(query.as_deref());
-            let dedicated: Vec<Value> = kotone_core::settings_guide::INTERNAL
+            let fields = kotone_core::config::foundation::describe(query.as_deref());
+            let dedicated: Vec<Value> = kotone_core::config::foundation::INTERNAL
                 .iter()
                 .map(|(path, how)| json!({"path": path, "how": how}))
                 .collect();
@@ -249,8 +249,8 @@ pub(crate) async fn invoke(
             settings_changed(app);
             let after = serde_json::to_value(&updated).unwrap_or(Value::Null);
             let hearing = hearing_snapshot(app);
-            let effects = kotone_core::settings_guide::effects(
-                kotone_core::settings_guide::changed_paths(&before, &after),
+            let effects = kotone_core::config::foundation::effects(
+                kotone_core::config::foundation::changed_paths(&before, &after),
                 hearing["restartNeeded"] == true,
             );
             Ok(json!({"settings": updated, "hearing": hearing, "effects": effects}))

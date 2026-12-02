@@ -15,6 +15,7 @@
 //! - `postprocess`：TextProcessor/ProcessorFactory 端口 + 注册表 + 有序 pipeline runner
 //! - `tools`：外部工具服务的窗口观察/捕获/实例发现端口（实现由平台层注入）
 //! - `settings`/`profile`/`log`：配置 schema 与存储（唯一写入口）、游戏 profile、文件日志
+//! - `config`：配置目录（ADR 073：字段定义、三个命名空间的注册表、地基设置的说明表、只存非默认、变更历史）
 //! - `stop`：“停下”的七件事和先后（ADR 062；每一件怎么停由宿主给）
 //! - `clock`/`wav`/`stt_ids`：时间和 id、wav 编解码、识别引擎 id 的别名（设置和识别记录也用）
 //!
@@ -53,7 +54,6 @@ pub mod postprocess;
 pub mod process_log;
 pub mod profile;
 pub mod settings;
-pub mod settings_guide;
 pub mod speech;
 pub mod stop;
 pub mod stt_ids;

@@ -1,5 +1,6 @@
 //! 输出的设置（ADR 061 第 5 期，`config.json` 的 `output.*`）：回答方式（语音 / 弹幕）、弹幕的样子、悬浮窗（气泡、小窗）、
-//! 覆盖层的避让区（ADR 074，`output.overlay`，[`crate::overlay::OverlayConfig`]）。
+//! 覆盖层的避让区（ADR 074，`output.overlay`，[`crate::overlay::OverlayConfig`]）、说话队列的参数（ADR 073，`output.speech`，
+//! 配置目录里是 `kotone.output.speech.*`，不在设置页上，[`speech_entries`]）。
 //! 以前挂在伙伴的设置下（`assistant.defaultDelivery`、`assistant.danmaku*`、`assistant.bubble`）；读旧配置时照旧位置的值
 //! 迁过来（`crate::upgrade::move_output_settings`，玩家看到的不变）。界面位置照旧在角色页「交互」。
 //!
@@ -27,6 +28,8 @@ pub struct OutputConfig {
         deserialize_with = "crate::overlay::model::lenient"
     )]
     pub overlay: OverlayConfig,
+    /// 说话队列的参数（ADR 073 第 1 期从写死的常量开放成配置）。新字段，缺省和以前写死的一样。
+    pub speech: SpeechSettings,
 }
 
 impl Default for OutputConfig {
@@ -36,8 +39,215 @@ impl Default for OutputConfig {
             danmaku: DanmakuConfig::default(),
             bubble: BubbleConfig::default(),
             overlay: OverlayConfig::default(),
+            speech: SpeechSettings::default(),
         }
     }
+}
+
+/// 说话队列的参数（`output.speech`，配置目录 `kotone.output.speech.*`，ADR 073“地基硬编码参数借此开放为配置”）。缺省就是
+/// ADR 061 以来写死的那几个数（[`crate::output::SpeechQueueConfig::default`]），玩家听到的不变。改了马上生效（宿主把新的
+/// 换进说话队列）。不在设置页上（常用 = false），由搜索和伙伴调。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SpeechSettings {
+    /// 达到这个紧急度、且严格高于正在念的那条时，可以打断它（1–3）。
+    pub interrupt_min_urgency: u8,
+    /// 低紧急度的提醒先等多久，凑一起合并（毫秒，0–3000）。
+    pub merge_window_ms: u32,
+    /// 一次最多合并几条（1–6）。
+    pub merge_max_items: u32,
+    /// 别人的话最多排几条（2–20），再多丢最不要紧、最早的。
+    pub queue_max_len: u32,
+}
+
+/// `interrupt_min_urgency` 的范围。
+pub const INTERRUPT_MIN_URGENCY_RANGE: std::ops::RangeInclusive<u8> = 1..=3;
+/// `merge_window_ms` 的范围。
+pub const MERGE_WINDOW_MS_RANGE: std::ops::RangeInclusive<u32> = 0..=3_000;
+/// `merge_max_items` 的范围。
+pub const MERGE_MAX_ITEMS_RANGE: std::ops::RangeInclusive<u32> = 1..=6;
+/// `queue_max_len` 的范围。
+pub const QUEUE_MAX_LEN_RANGE: std::ops::RangeInclusive<u32> = 2..=20;
+
+impl Default for SpeechSettings {
+    fn default() -> Self {
+        let queue = crate::output::SpeechQueueConfig::default();
+        Self {
+            interrupt_min_urgency: queue.interrupt_min_urgency,
+            merge_window_ms: queue.merge_window.as_millis() as u32,
+            merge_max_items: queue.merge_max_items as u32,
+            queue_max_len: queue.queue_max_len as u32,
+        }
+    }
+}
+
+impl SpeechSettings {
+    pub fn validate(&self) -> Result<(), String> {
+        if !INTERRUPT_MIN_URGENCY_RANGE.contains(&self.interrupt_min_urgency) {
+            return Err("说话队列的打断门槛必须在 1 到 3 之间".into());
+        }
+        if !MERGE_WINDOW_MS_RANGE.contains(&self.merge_window_ms) {
+            return Err("说话队列的合并等待窗口必须在 0 到 3000 毫秒之间".into());
+        }
+        if !MERGE_MAX_ITEMS_RANGE.contains(&self.merge_max_items) {
+            return Err("说话队列一次最多合并的条数必须在 1 到 6 之间".into());
+        }
+        if !QUEUE_MAX_LEN_RANGE.contains(&self.queue_max_len) {
+            return Err("说话队列最多排的条数必须在 2 到 20 之间".into());
+        }
+        Ok(())
+    }
+
+    /// 换成说话队列的参数（超出范围的夹回范围里：手改 `config.json` 写坏了也不至于让队列不说话）。其余几项（玩家一直在说话
+    /// 时等多久、合并以后最多多少字、最近的输出记几条）照 [`crate::output::SpeechQueueConfig::default`]。
+    pub fn queue_config(&self) -> crate::output::SpeechQueueConfig {
+        let clamp = |v: u32, r: &std::ops::RangeInclusive<u32>| v.clamp(*r.start(), *r.end());
+        crate::output::SpeechQueueConfig {
+            interrupt_min_urgency: self.interrupt_min_urgency.clamp(
+                *INTERRUPT_MIN_URGENCY_RANGE.start(),
+                *INTERRUPT_MIN_URGENCY_RANGE.end(),
+            ),
+            merge_window: std::time::Duration::from_millis(u64::from(clamp(
+                self.merge_window_ms,
+                &MERGE_WINDOW_MS_RANGE,
+            ))),
+            merge_max_items: clamp(self.merge_max_items, &MERGE_MAX_ITEMS_RANGE) as usize,
+            queue_max_len: clamp(self.queue_max_len, &QUEUE_MAX_LEN_RANGE) as usize,
+            ..crate::output::SpeechQueueConfig::default()
+        }
+    }
+}
+
+/// 读 `config.json` 时把 `output.speech` 里超出范围的数夹回范围（小数取整）。手改写坏了的不夹的话，之后玩家每次存设置
+/// 都过不了 [`SpeechSettings::validate`]（存的是整份）；`u8` 装不下的数还会让整份配置读不进来、被当成坏的恢复默认。不是数的
+/// 不动（照别的字段一样由读配置的校验管）。返回夹了哪几项。
+pub fn clamp_speech_json(user: &mut serde_json::Value) -> Vec<&'static str> {
+    let Some(speech) = user
+        .get_mut("output")
+        .and_then(|o| o.get_mut("speech"))
+        .and_then(|s| s.as_object_mut())
+    else {
+        return Vec::new();
+    };
+    let ranges: [(&'static str, u32, u32); 4] = [
+        (
+            "interruptMinUrgency",
+            u32::from(*INTERRUPT_MIN_URGENCY_RANGE.start()),
+            u32::from(*INTERRUPT_MIN_URGENCY_RANGE.end()),
+        ),
+        (
+            "mergeWindowMs",
+            *MERGE_WINDOW_MS_RANGE.start(),
+            *MERGE_WINDOW_MS_RANGE.end(),
+        ),
+        (
+            "mergeMaxItems",
+            *MERGE_MAX_ITEMS_RANGE.start(),
+            *MERGE_MAX_ITEMS_RANGE.end(),
+        ),
+        (
+            "queueMaxLen",
+            *QUEUE_MAX_LEN_RANGE.start(),
+            *QUEUE_MAX_LEN_RANGE.end(),
+        ),
+    ];
+    let mut clamped = Vec::new();
+    for (name, min, max) in ranges {
+        let Some(value) = speech.get_mut(name) else {
+            continue;
+        };
+        let Some(number) = value.as_f64() else {
+            continue;
+        };
+        let fixed = number.round().clamp(f64::from(min), f64::from(max)) as u32;
+        let fixed = serde_json::Value::from(fixed);
+        if *value != fixed {
+            *value = fixed;
+            clamped.push(name);
+        }
+    }
+    clamped
+}
+
+/// 说话队列的四项在配置目录里的样子（`kotone.output.speech.*`；地基的模块自己登记，ADR 073）。不在设置页上、不算常用，
+/// 改了马上生效。
+pub fn speech_entries() -> Vec<crate::config::registry::Entry> {
+    use crate::config::registry::{settings_key, Entry};
+    use crate::config::{Effect, FieldKind, FieldSpec};
+    let defaults = SpeechSettings::default();
+    let tags = |extra: &[&str]| -> Vec<String> {
+        ["推送", "提醒", "频率", "语音", "说话队列"]
+            .iter()
+            .chain(extra)
+            .map(|t| t.to_string())
+            .collect()
+    };
+    let field = |path: &str,
+                 label: &str,
+                 description: &str,
+                 default: u32,
+                 min: u32,
+                 max: u32,
+                 extra: &[&str]| {
+        Entry::settings(
+            path,
+            FieldSpec {
+                key: settings_key(path),
+                kind: FieldKind::Number,
+                label: label.into(),
+                description: description.into(),
+                options: Vec::new(),
+                default: Some(default.into()),
+                required: false,
+                min: Some(f64::from(min)),
+                max: Some(f64::from(max)),
+                show_if: None,
+                group: None,
+                common: false,
+                tags: tags(extra),
+                effect: Effect::Immediate,
+            },
+            None,
+        )
+    };
+    vec![
+        field(
+            "output.speech.interruptMinUrgency",
+            "打断正在说的话的紧急度门槛",
+            "1–3，缺省 2。新来的一句提醒紧急度达到它、而且比正在念的那句更紧急时，打断正在念的那句（被打断的不再重念，能改弹幕的改弹幕）。只有紧急度低于它的提醒才先等一会儿、和同一批来的合并成一句（见 kotone.output.speech.merge_window_ms）；设成 1 = 没有低于它的，提醒都不等也不合并。调高了更少打断、合并得更多，要紧的提醒可能晚一点才说；调低了更容易打断。她自己的话不会被提醒打断。",
+            u32::from(defaults.interrupt_min_urgency),
+            u32::from(*INTERRUPT_MIN_URGENCY_RANGE.start()),
+            u32::from(*INTERRUPT_MIN_URGENCY_RANGE.end()),
+            &["打断", "紧急"],
+        ),
+        field(
+            "output.speech.mergeWindowMs",
+            "低紧急度提醒合并等待",
+            "毫秒，0–3000，缺省 300。紧急度低于打断门槛（kotone.output.speech.interrupt_min_urgency）的提醒先等这么久，同一批来的合并成一句念；达到门槛的不等。调大了更容易合并、提醒更少更集中，但每条晚一点说；0 = 不等，来了就说（前面有话在念时排着的几条，轮到时照样合并）。",
+            defaults.merge_window_ms,
+            *MERGE_WINDOW_MS_RANGE.start(),
+            *MERGE_WINDOW_MS_RANGE.end(),
+            &["合并", "等待", "太吵", "刷屏"],
+        ),
+        field(
+            "output.speech.mergeMaxItems",
+            "一次最多合并几条",
+            "1–6，缺省 3。合并时一句里最多放几条提醒（只合并紧急度低于打断门槛的）；1 = 不合并。调大了一句更长、总条数更少。",
+            defaults.merge_max_items,
+            *MERGE_MAX_ITEMS_RANGE.start(),
+            *MERGE_MAX_ITEMS_RANGE.end(),
+            &["合并", "太吵", "刷屏"],
+        ),
+        field(
+            "output.speech.queueMaxLen",
+            "提醒最多排几条",
+            "2–20，缺省 8。插件、自动化这些要说的话最多排几条，再多就丢掉最不要紧、最早来的那条（能改弹幕的改弹幕）。调小了扎堆时丢得更多、更安静；调大了说得更全，但旧提醒可能过时才轮到。",
+            defaults.queue_max_len,
+            *QUEUE_MAX_LEN_RANGE.start(),
+            *QUEUE_MAX_LEN_RANGE.end(),
+            &["排队", "队列", "丢弃", "太吵"],
+        ),
+    ]
 }
 
 /// 弹幕的样子（`output.danmaku`）：从右往左飘，按距离和速度算时间。
@@ -165,7 +375,8 @@ impl OutputConfig {
             return Err("默认回答方式不能重复".into());
         }
         self.danmaku.validate()?;
-        self.bubble.validate()
+        self.bubble.validate()?;
+        self.speech.validate()
     }
 }
 
@@ -393,5 +604,60 @@ mod tests {
             y: 0,
         });
         assert!(config.validate().is_err());
+    }
+
+    /// 说话队列的参数（ADR 073）：新字段，旧配置没有时和以前写死的一样（打断门槛 2、合并窗口 300 毫秒、最多合并 3 条、
+    /// 最多排 8 条）；范围以外不收；换成队列的参数时夹回范围里。
+    #[test]
+    fn speech_settings_default_to_the_old_constants() {
+        let old = output(serde_json::json!({"danmaku": {"fontSize": 40}}));
+        assert_eq!(old.speech, SpeechSettings::default());
+        assert_eq!(
+            old.speech,
+            SpeechSettings {
+                interrupt_min_urgency: 2,
+                merge_window_ms: 300,
+                merge_max_items: 3,
+                queue_max_len: 8,
+            }
+        );
+        assert_eq!(
+            old.speech.queue_config(),
+            crate::output::SpeechQueueConfig::default()
+        );
+        let json = serde_json::to_value(&old).unwrap();
+        assert_eq!(json["speech"]["mergeWindowMs"], 300);
+        assert_eq!(json["speech"]["interruptMinUrgency"], 2);
+        for (speech, ok) in [
+            (
+                serde_json::json!({"interruptMinUrgency": 1, "mergeWindowMs": 0, "mergeMaxItems": 1, "queueMaxLen": 2}),
+                true,
+            ),
+            (
+                serde_json::json!({"interruptMinUrgency": 3, "mergeWindowMs": 3000, "mergeMaxItems": 6, "queueMaxLen": 20}),
+                true,
+            ),
+            (serde_json::json!({"interruptMinUrgency": 0}), false),
+            (serde_json::json!({"interruptMinUrgency": 4}), false),
+            (serde_json::json!({"mergeWindowMs": 3001}), false),
+            (serde_json::json!({"mergeMaxItems": 0}), false),
+            (serde_json::json!({"mergeMaxItems": 7}), false),
+            (serde_json::json!({"queueMaxLen": 1}), false),
+            (serde_json::json!({"queueMaxLen": 21}), false),
+        ] {
+            let config = output(serde_json::json!({ "speech": speech }));
+            assert_eq!(config.validate().is_ok(), ok, "{speech}");
+        }
+        let wild = SpeechSettings {
+            interrupt_min_urgency: 9,
+            merge_window_ms: 99_999,
+            merge_max_items: 0,
+            queue_max_len: 100,
+        };
+        let queue = wild.queue_config();
+        assert_eq!(queue.interrupt_min_urgency, 3);
+        assert_eq!(queue.merge_window, std::time::Duration::from_millis(3_000));
+        assert_eq!(queue.merge_max_items, 1);
+        assert_eq!(queue.queue_max_len, 20);
     }
 }

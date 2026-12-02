@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use kotone_core::config::{FieldKind, FieldSpec, ShowIf};
+use kotone_core::config::{Effect, FieldKind, FieldSpec, ShowIf};
 
 use crate::library::{is_automation_tool, tools_called, ParamKind, ParamSpec, MAX_PARAMS};
 use crate::schedule::{MAX_NAME_CHARS, MAX_SOURCE_CHARS};
@@ -408,6 +408,13 @@ fn params(owner: &str, decls: Vec<ParamDecl>) -> Result<Vec<FieldSpec>, String> 
                 "{at}：自动化的参数不能是 secret（参数存在自动化库里，不进凭据库）"
             ));
         }
+        // rect_list、json 只有地基自己的配置用（ADR 073），插件标准里没有
+        if !decl.kind.in_standard() {
+            return Err(format!(
+                "{at}：自动化的参数不能是 {}（只有 string、number、boolean、enum、directory、file）",
+                decl.kind.as_str()
+            ));
+        }
         if decl.group.is_some() {
             return Err(format!("{at}：自动化的参数不分组（不能写 group）"));
         }
@@ -473,6 +480,8 @@ fn params(owner: &str, decls: Vec<ParamDecl>) -> Result<Vec<FieldSpec>, String> 
             group: None,
             common: decl.common,
             tags: decl.tags,
+            // 自动化参数改了马上生效（实例参数热更新）
+            effect: Effect::Immediate,
         };
         match &field.default {
             Some(default) => {
@@ -531,6 +540,10 @@ pub fn param_spec(field: &FieldSpec, value: Option<&Value>) -> ParamSpec {
                 max_length: MAX_TEXT_CHARS,
             }
         }
+        // 参数里不收这两种（`params` 拦了）；万一来了按文字算
+        FieldKind::RectList | FieldKind::Json => ParamKind::Text {
+            max_length: MAX_TEXT_CHARS,
+        },
     };
     ParamSpec {
         name: field.short().to_string(),
@@ -802,6 +815,14 @@ mod tests {
             (
                 with_header("[[params]]\nid = \"how\"\ntype = \"enum\"\nlabel = \"怎么\"\noptions = [\"a\"]"),
                 "description",
+            ),
+            (
+                with_header("[[params]]\nid = \"zones\"\ntype = \"rect_list\"\nlabel = \"避让区\"\ndescription = \"说明\""),
+                "rect_list",
+            ),
+            (
+                with_header("[[params]]\nid = \"raw\"\ntype = \"json\"\nlabel = \"原样\"\ndescription = \"说明\""),
+                "json",
             ),
             (
                 with_header("[[params]]\nid = \"how\"\ntype = \"enum\"\nlabel = \"怎么\"\ndescription = \"说明\"\noptions = [\"a\"]\ndefault = \"b\""),

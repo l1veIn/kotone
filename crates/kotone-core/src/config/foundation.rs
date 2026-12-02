@@ -1,37 +1,19 @@
-//! 设置项说明表：给内置琴音 Agent 和外部 Agent 看的“每个配置是什么、能填什么、在哪、怎么生效”。
+//! 地基设置的说明表（`kotone.*` 的注册源，ADR 073 第 1 期从 `settings_guide.rs` 迁进配置目录）：给伙伴和外部 Agent 看的
+//! “每个配置是什么、能填什么、在哪、怎么生效”。
 //!
-//! 设置是一个嵌套的 JSON 对象（camelCase）。这里按点分路径（如 `assistant.callMode`）列出用户能改的项；
-//! 不给 Agent 改、或要用专用工具改的项列在 [`INTERNAL`] 里。测试保证默认设置里的每个叶子
-//! 路径要么有说明、要么在 `INTERNAL` 里，新增设置忘了写说明会直接失败；有可选值的项，
-//! 每个可选值都能被设置反序列化接受。
+//! 设置是一个嵌套的 JSON 对象（camelCase，`config.json`）。这里按点分路径（如 `assistant.callMode`）列出玩家能改的项；
+//! 不给 Agent 改、或要用专用工具改的项列在 [`INTERNAL`] 里。配置目录（[`super::registry`]）把这张表的每一行登记成一个
+//! `kotone.<路径的 snake_case>` 键；地基各模块自己的项（例如说话队列 `kotone.output.speech.*`）由模块自己登记，不在这张表
+//! 里（它们不在设置页上，`settings.describe` 也照以前不列）。
+//!
+//! 测试保证默认设置里的每个叶子路径要么在配置目录里、要么在 `INTERNAL` 里，新增设置忘了写说明会直接失败；有可选值的项，
+//! 每个可选值都能被设置反序列化接受。`settings.describe` / `settings.update` 给出去的说明和迁进来以前一样
+//! （`describe_before_073.json` 是迁之前的样子，测试逐条比对）。
 
 use serde::Serialize;
 use serde_json::Value;
 
-/// 改了以后怎么生效。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Effect {
-    /// 保存后立即生效。
-    Immediate,
-    /// 本地识别加载着时，要重新加载才生效（`hearing.load`；没加载则下次加载时生效；在线识别下一句就生效）。
-    RestartVoice,
-    /// 要重启 Kotone 才生效（`app.restart`）。
-    RestartApp,
-    /// 下次启动 Kotone 时生效，不必现在重启。
-    NextLaunch,
-}
-
-impl Effect {
-    pub fn label(self) -> &'static str {
-        match self {
-            Effect::Immediate => "立即生效",
-            Effect::RestartVoice => "要重启语音识别",
-            Effect::RestartApp => "要重启 Kotone",
-            Effect::NextLaunch => "下次启动生效",
-        }
-    }
-}
+pub use super::spec::Effect;
 
 /// 一个设置项。`path` 以 `.*` 结尾表示一组同类的键（映射）。
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -64,6 +46,77 @@ const fn f(
         values,
         effect,
     }
+}
+
+impl Field {
+    /// 这一行在配置目录里的样子（`kotone.*`）。种类按默认设置里这个路径的值推：开关、数、有可选值的文字是选一项、
+    /// 文字；映射（`.*`）、数组、对象、缺省是 null 的是结构化的值（由设置自己的校验管）。默认值就是默认设置里的值。
+    /// 这张表上的都在设置页上，算常用。
+    pub fn entry(&self, defaults: &Value) -> super::registry::Entry {
+        use super::spec::{FieldKind, FieldSpec};
+        let default = self
+            .path
+            .trim_end_matches(".*")
+            .split('.')
+            .try_fold(defaults, |node, part| node.get(part))
+            .cloned();
+        let kind = match &default {
+            _ if self.path.ends_with(".*") => FieldKind::Json,
+            Some(Value::Bool(_)) => FieldKind::Boolean,
+            Some(Value::Number(_)) => FieldKind::Number,
+            Some(Value::String(_)) if !self.values.is_empty() => FieldKind::Enum,
+            Some(Value::String(_)) => FieldKind::String,
+            _ => FieldKind::Json,
+        };
+        let except = NOT_IN_KOTONE
+            .iter()
+            .find(|(path, _)| *path == self.path)
+            .map_or(&[][..], |(_, fields)| *fields);
+        let mut description = self.description.to_string();
+        if !except.is_empty() {
+            description.push_str(&format!(
+                "（配置目录里这一项不含各成员的 {}：插件自己的设置归 plugin.<插件 id>.*。）",
+                except.join("、")
+            ));
+        }
+        let options = if kind == FieldKind::Enum {
+            self.values.iter().map(|(v, _)| (*v).to_string()).collect()
+        } else {
+            Vec::new()
+        };
+        super::registry::Entry::settings(
+            self.path,
+            FieldSpec {
+                key: super::registry::settings_key(self.path),
+                kind,
+                label: self.label.into(),
+                description,
+                options,
+                default,
+                required: false,
+                min: None,
+                max: None,
+                show_if: None,
+                group: None,
+                common: true,
+                tags: Vec::new(),
+                effect: self.effect,
+            },
+            Some(self.page),
+        )
+        .except(except)
+    }
+}
+
+/// 整组映射里不归 `kotone.*` 管的字段（[`super::registry::Entry::except`]）：插件自己的设置（`plugins.<id>.settings`）可能有
+/// 秘密（令牌、密钥），只归 `plugin.<id>.*`（第 3 期接进来，那里有 `secret` 脱敏），不能从 `kotone.plugins.*` 整份读出去。
+const NOT_IN_KOTONE: &[(&str, &[&str])] = &[("plugins.*", &["settings"])];
+
+/// 说明表每一行在配置目录里的样子（[`Field::entry`]），给 [`super::registry::kotone`]。
+pub fn entries() -> Vec<super::registry::Entry> {
+    let defaults =
+        serde_json::to_value(crate::settings::Settings::default()).unwrap_or(Value::Null);
+    FIELDS.iter().map(|field| field.entry(&defaults)).collect()
 }
 
 use Effect::{Immediate as NOW, NextLaunch as NEXT, RestartApp as APP, RestartVoice as VOICE};
@@ -111,12 +164,12 @@ pub const FIELDS: &[Field] = &[
     f("hotkeyBackend", "热键实现方式", "设置 → 系统", "游戏里热键不灵时可以换。", &[("auto", "自动"), ("llhook", "低层键盘钩子"), ("register", "系统热键注册")], NOW),
     f("hotkeys.bindings", "热键表", "设置 → 热键", "全部热键存在这里：数组。玩家能绑的只有两种（0.2.0 起）：叫她（kotone.call）和运行一条自动化。命令的一条 {key, command}：kotone.call 呼叫、kotone.stop 停下（固定的系统键，能改键、不能删）；英雄联盟的一键喊话（插件登记的预设，调 lol.shout，发队伍频道，默认没有键）lol.shout-enemy-flash 喊对面闪现、lol.shout-enemy-records 喊对面战绩、lol.shout-ally-records 喊我方战绩、lol.shout-premade 喊开黑情况。玩家自己加的带 id（不写会补上）和可选的 label（名字）：快捷指令（叫她带一句话）{key, command: \"kotone.call\", say: \"帮我看看队友说了什么\", id, label}；运行一条已保存的自动化 {key, automation: \"自动化 id\", args: {…}, press: \"tap\" | \"hold\", id, label}（press 不写是按一下；hold 是按住：按下时开始跑，松开时程序里的 wait_release() 返回）。“调一个工具”“打开一个页面”不能再加了：要做的事先写成一条自动化（tool(\"名字\", 参数) / tool(\"ui.open\", {page = \"…\"})），再绑它；以前加的升级时已经变成了自动化。运行自动化照她的权限里 automation.run 的规则：允许的写进来就生效，设成每次问、禁止的按不了（热键上没法问）；自动化调的工具要问的，玩家在「自动化」页允许。同一个命令可以有几条（第一条是 assistant.hotkey、automationStopHotkey 这些字段的镜像；第二条起在「设置 → 热键」里行 id 是 <命令>~2）。每条可选 when：不写或 always = 一直管用；game = 认得的游戏窗口在最前面时才管用（不在游戏里时这个键原样给别的程序，鼠标侧键在桌面上照样是“后退”）；game:<游戏配置 id>（如 game:lol）= 只在这个游戏里。呼叫键（kotone.call）的一条可选 mode：auto 自动（点一下 = 说一句就走，按住超过 hotkeys.holdMs = 按住说话）、hold 按住说话（按住说，松开交出去）、one-shot 说一句就走、dictation 录音笔、continuous 一直听（接通通话）；不写就用全局的 assistant.callMode。玩家说“把呼叫键改成侧键，按住说话”：加一条 {key: \"Mouse5\", command: \"kotone.call\", mode: \"hold\", when: \"game\"}（侧键只在游戏里管用，原来的 Ctrl+~ 留着），或者把第一条的 key 换成 Mouse5、写 mode 和 when；只说“按住说话”就改 assistant.callMode。整组替换；只改一个键时照旧写 assistant.hotkey、automationStopHotkey 这些字段也行，会改进表里（改的是第一条）。改成和别的热键、Esc、游戏配置的聊天键一样的键会被拒绝（已经冲突着、这次没动的不拦）。看全部热键和冲突用 hotkeys.status，改之前用 hotkeys.conflicts 查。", NONE, NOW),
     // ---- 声音 ----
-    f("soundFeedback.record.enabled", "开始录音提示音", "设置 → 声音", "", NONE, NOW),
+    f("soundFeedback.record.enabled", "开始录音提示音", "设置 → 声音", "true（默认）：开始听玩家说一句话时（呼叫以后开始收音）放一声提示音，全屏游戏里没开悬浮窗也知道她在听；false = 不放。音量、声音见 soundFeedback.record.volume / soundFeedback.record.soundId。", NONE, NOW),
     f("soundFeedback.record.volume", "开始录音提示音音量", "设置 → 声音", "0–100。", NONE, NOW),
-    f("soundFeedback.record.soundId", "开始录音提示音", "设置 → 声音", "", RECORD_SOUNDS, NOW),
-    f("soundFeedback.send.enabled", "发送提示音", "设置 → 声音", "", NONE, NOW),
+    f("soundFeedback.record.soundId", "开始录音提示音", "设置 → 声音", "开始听时放哪一声（内置音效的 id），缺省 rise（上扬）。", RECORD_SOUNDS, NOW),
+    f("soundFeedback.send.enabled", "发送提示音", "设置 → 声音", "语音输入的字发出去（打进游戏或别的程序成功）时放的提示音：true（默认）= 放，false = 不放。语音输入删掉以后（ADR 056）现在没有地方发这一声，暂时不会响；语音输入重写（ADR 070）后才会用到。音量、声音见 soundFeedback.send.volume / soundFeedback.send.soundId。", NONE, NOW),
     f("soundFeedback.send.volume", "发送提示音音量", "设置 → 声音", "0–100。", NONE, NOW),
-    f("soundFeedback.send.soundId", "发送提示音", "设置 → 声音", "", RECORD_SOUNDS, NOW),
+    f("soundFeedback.send.soundId", "发送提示音", "设置 → 声音", "发送提示音放哪一声（内置音效的 id），缺省 fall（下落）。现在暂时不会响，见 soundFeedback.send.enabled。", RECORD_SOUNDS, NOW),
     // ---- 游戏陪玩（角色 / Agent）：呼叫 = 呼叫键、唤醒词、聊天页的呼叫按钮 ----
     f("assistant.hotkey", "呼叫键", "设置 → 热键", "呼叫键，新用户默认 Ctrl+Backquote（Ctrl + ~；单独的 ~ 是英雄联盟的“只攻击英雄”键，别设成它）：在游戏里按一下，她就在悬浮窗里听你说（怎么听看 assistant.callMode，新装是自动：点一下说完自动交给她，按住就是按住说话）。可以再加几个呼叫键、只在游戏里管用（鼠标侧键），见 hotkeys.bindings。空 = 不用。", NONE, NOW),
     f("assistant.connectionId", "API 连接", "聊天页 → 她用的模型", "她用哪条连接（连接 ID，用 connections.list 查）。", NONE, NOW),
@@ -124,7 +177,7 @@ pub const FIELDS: &[Field] = &[
     f("assistant.followUpSeconds", "她问了一句以后再听几秒", "琴音 → 唤醒", "秒，0–30，缺省 8。说一句就走和录音笔里，她这次最后一句以问号结尾时，答完再听这么久，你直接回答就行；0 = 问了也不再听。通话里一直在听，不看这一项。", NONE, NOW),
     f("assistant.callIdleSeconds", "通话多久没人说话挂断", "琴音 → 唤醒", "秒，0–600，缺省 30。只在 assistant.callMode 是 call（通话）时有用：通话里她一直在听，开口就是下一句，不用再按键或喊唤醒词；说“退下 / 安静 / 挂了 / 没事了 / 拜拜”、再按一次呼叫键、或这么久没人说话（她在说、在做、在等确认时不算）就挂断。0 = 不通话（旧的写法），按说一句就走。", NONE, NOW),
     f("assistant.echoCancellation", "开着音箱也能打断她（回声消除）", "琴音 → 唤醒", "true（缺省）时通话里消掉音箱放出来的声音（她的声音、游戏声），玩家直接开口就能打断她；false 时她说话时不听，要打断就按呼叫键。戴耳机开着也没坏处。", NONE, NOW),
-    f("assistant.route", "呼叫交给谁", "琴音 → 唤醒", "", &[("reminders", "她（内置的琴音）"), ("agent", "转交外部 Agent（需开启工具服务）")], NOW),
+    f("assistant.route", "呼叫交给谁", "琴音 → 唤醒", "呼叫（呼叫键、唤醒词、呼叫按钮）和快捷指令说的那一句交给谁：她自己（默认），或者原文转交玩家接进来的外部 Agent（要开着工具服务 toolService.enabled，没开时转交不了）。", &[("reminders", "她（内置的琴音）"), ("agent", "转交外部 Agent（需开启工具服务）")], NOW),
     f("output.defaultDelivery", "回答方式", "琴音 → 交互 → 声音与弹幕", "数组，元素 voice（语音）/ danmaku（弹幕），1–2 个不重复。", NONE, NOW),
     f("assistant.speechEngine", "本地语音合成", "琴音 → 交互 → 声音与弹幕", "assistant.ttsModelId 为空时使用。", &[("system", "Windows 系统语音"), ("kokoro", "Kokoro 本地中文语音（需下载）")], NOW),
     f("assistant.ttsModelId", "她的声音用哪家", "琴音 → 交互 → 声音与弹幕", "空 = 自动（默认）：跟着她用的模型走——她的 API 连接是 DeepSeek / MiniMax / 阿里云百炼、那家有 Key 时用那家的声音，否则用本地的 assistant.speechEngine。在线声音按字数计费，怎么计费见 speech.status。Key 不写在这里：DeepSeek、MiniMax、百炼的声音自动用同一家 API 连接的 Key，其余请玩家在声音与弹幕页填。声音、模型写 modelConfigs.<ID>.voice / model。一般用 models.activate {category: tts}。", &[("", "自动（默认）"), ("local", "本地（assistant.speechEngine）"), ("deepseek-tts", "DeepSeek（在线）"), ("minimax-tts", "MiniMax（在线）"), ("dashscope-tts", "阿里云百炼（在线）"), ("siliconflow-tts", "硅基流动（在线）"), ("volcano-tts", "火山引擎（在线）"), ("openai-compat-tts", "自定义（OpenAI 兼容接口，在线；地址、模型、声音名要自己填）")], NOW),
@@ -136,7 +189,7 @@ pub const FIELDS: &[Field] = &[
     f("output.danmaku.fontSize", "弹幕字号", "琴音 → 交互 → 声音与弹幕", "16–72。", NONE, NOW),
     f("output.danmaku.topOffsetPx", "弹幕距顶部", "琴音 → 交互 → 声音与弹幕", "像素，0–2160。", NONE, NOW),
     f("output.danmaku.color", "弹幕颜色", "琴音 → 交互 → 声音与弹幕", "#RRGGBB。", NONE, NOW),
-    f("output.danmaku.emote", "弹幕琴音表情", "琴音 → 交互 → 声音与弹幕", "", &[("none", "不显示"), ("hello", "打招呼"), ("cheering", "加油"), ("pointing", "指"), ("amazed", "惊讶")], NOW),
+    f("output.danmaku.emote", "弹幕琴音表情", "琴音 → 交互 → 声音与弹幕", "弹幕前面带不带她的表情、带哪一个；none（默认）= 不带。", &[("none", "不显示"), ("hello", "打招呼"), ("cheering", "加油"), ("pointing", "指"), ("amazed", "惊讶")], NOW),
     f("assistant.companion.autoSend", "替你打字后直接发送", "琴音 → 唤醒 → 快捷指令", "false 时只把字打进聊天框，由你按回车。", NONE, NOW),
     f("assistant.companion.quickMessages", "快捷指令", "设置 → 热键", "旧写法（热键表 hotkeys.bindings 前 8 条“跟她说一句 / 运行自动化”的镜像）：数组，每条 {id, label, text, hotkey} 或 {id, label, hotkey, automationId, args}，最多 8 条。整组替换，会按 id 改进热键表（加、删、改）；第 9 条以后请直接写 hotkeys.bindings。", NONE, NOW),
     f(
@@ -239,7 +292,7 @@ pub const FIELDS: &[Field] = &[
         "assistant.wake.phrase",
         "唤醒词",
         "琴音 → 唤醒 → 语音唤醒",
-        "",
+        "喊哪一句叫醒她（要先开 assistant.wake.enabled），缺省“琴音琴音”。",
         &[("qinyin-qinyin", "琴音琴音"), ("nihao-qinyin", "你好琴音")],
         NOW,
     ),
@@ -247,7 +300,7 @@ pub const FIELDS: &[Field] = &[
         "assistant.wake.sensitivity",
         "唤醒灵敏度",
         "琴音 → 唤醒 → 语音唤醒",
-        "",
+        "越高越容易叫醒她，也越容易被别的声音误叫醒；缺省 normal（中）。常被误叫醒就调低，喊了没反应就调高。",
         &[("low", "低：不容易误唤醒"), ("normal", "中"), ("high", "高：更容易唤醒，也更容易误触发")],
         NOW,
     ),
@@ -272,11 +325,11 @@ pub const FIELDS: &[Field] = &[
     f("ocr.activeModelId", "文字识别模型", "设置 → 模型 → 文字识别", "看游戏聊天用。用 models.activate {category: ocr} 选择。", NONE, NOW),
     // ---- 系统与其他 ----
     f("diagnostics.recording", "记录诊断信息", "设置 → 系统", "出问题时导出诊断用（diagnostics.export）。", NONE, NOW),
-    f("download.source", "模型下载源", "设置 → 模型", "", &[("auto", "自动（魔搭优先，回退官方）"), ("official", "官方"), ("mirror", "镜像")], NOW),
+    f("download.source", "模型下载源", "设置 → 模型", "下载模型从哪里下：auto（默认）先用镜像（大模型用魔搭，其余用 hf-mirror / GitHub 代理），不行再回退官方；official 只用官方（huggingface.co / github.com）；mirror 只用镜像、不回退。下载慢或失败时可以换。", &[("auto", "自动（魔搭优先，回退官方）"), ("official", "官方"), ("mirror", "镜像")], NOW),
     f("download.ghProxy", "GitHub 下载代理", "设置 → 模型", "形如 https://ghfast.top/ 的前缀；空 = 不用。", NONE, NOW),
     f("runAsAdminOnStart", "启动时以管理员身份运行", "设置 → 系统", "默认开：英雄联盟这类游戏是以管理员身份运行的，Kotone 不是管理员时，游戏在前面时呼叫键、说话键、Esc 停下、快捷指令、一键喊话和往游戏里打字都用不了。每次打开 Kotone 时 Windows 会问一次。现在就要管理员身份用 elevation.restart。", NONE, NEXT),
     f("ui.autoStart", "打开 Kotone 时自动启动本地语音识别", "设置 → 模型 → 语音识别", "只对本地语音识别有意义：true 时每次打开 Kotone 就把本地模型加载进内存，呼叫键和唤醒词马上能用；false 时要先手动启动（启动热键、标题栏、设置 → 模型 → 语音识别或托盘）。在线识别打开 Kotone 就能用，不看这一项；换成在线识别时值保留。这不是开机自启：开机自启是系统启动项，用 autostart.status / autostart.set。", NONE, NEXT),
-    f("ui.updatePromptDisabled", "不再提醒升级", "关于", "", NONE, NOW),
+    f("ui.updatePromptDisabled", "不再提醒升级", "关于", "true：启动时不再自动检查升级，也就不弹升级提示（关于页照样能手动检查）；false（默认）= 照常。玩家在升级提示里点“不再提醒”就是设成 true。", NONE, NOW),
     f("agent.identity.name", "琴音的名字", "琴音 → 角色", "空 = 默认“琴音”（或工作区 IDENTITY.md 里的名字）。改了以后她会用新名字介绍自己，界面上也跟着变；唤醒词要在语音唤醒里另外设。", NONE, NOW),
     f("agent.matchRecap", "对局复盘", "琴音 → 权限", "true（默认）：游戏退出时，琴音把这一局的对话、提醒、自动化整理成复盘，写进这个游戏的记忆，并在聊天里留一条；只整理玩了 3 分钟以上、而且这一局里叫过她或跑过自动化的。每次一次 AI 调用。", NONE, NOW),
     f("agent.safetyCheck", "DeepSeek 内容审核", "琴音 → 权限", "true（默认）：用 DeepSeek 时请求带 safety_check，审核没通过的回答会撤回并说明；审核不另收费。只对 DeepSeek 生效。", NONE, NOW),
@@ -378,7 +431,7 @@ pub const INTERNAL: &[(&str, &str)] = &[
 /// 中间的 `*` 是任意一段（插件 id 里没有点）。
 pub const PLAYER_ONLY: &[&str] = &["agent.permissions", "plugins.*.settings.trusted"];
 
-fn path_matches(pattern: &str, path: &str) -> bool {
+pub(crate) fn path_matches(pattern: &str, path: &str) -> bool {
     if let Some(prefix) = pattern.strip_suffix(".*") {
         return path == prefix || path.starts_with(&format!("{prefix}."));
     }
@@ -397,7 +450,7 @@ pub fn field_for(path: &str) -> Option<&'static Field> {
     FIELDS.iter().find(|f| path_matches(f.path, path))
 }
 
-fn internal_for(path: &str) -> Option<&'static (&'static str, &'static str)> {
+pub(crate) fn internal_for(path: &str) -> Option<&'static (&'static str, &'static str)> {
     INTERNAL.iter().find(|(p, _)| path_matches(p, path))
 }
 
@@ -639,11 +692,12 @@ pub fn agent_protected_violation(patch: &Value) -> Option<String> {
     None
 }
 
-/// 说明里没写、也不在 INTERNAL 里的路径（测试与诊断用）。
+/// 配置目录里没有（这张表和地基各模块都没登记）、也不在 INTERNAL 里的路径（测试与诊断用）。
 pub fn undocumented(paths: &[String]) -> Vec<String> {
+    let registry = super::registry::kotone();
     paths
         .iter()
-        .filter(|p| field_for(p).is_none() && internal_for(p).is_none())
+        .filter(|p| registry.by_path(p).is_none() && internal_for(p).is_none())
         .cloned()
         .collect()
 }
@@ -999,5 +1053,110 @@ mod tests {
                 "{reason}"
             );
         }
+    }
+
+    /// ADR 073 验收的完备性：默认设置的每个不在 INTERNAL 里的叶子都在配置目录（`kotone.*`）里，目录里每一项的说明都不空。
+    #[test]
+    fn every_leaf_is_in_the_registry_with_a_description() {
+        let registry = super::super::registry::kotone();
+        let mut paths = Vec::new();
+        leaves(&default_json(), "", &mut paths);
+        for path in &paths {
+            if internal_for(path).is_some() {
+                continue;
+            }
+            let entry = registry
+                .by_path(path)
+                .unwrap_or_else(|| panic!("{path} 不在配置目录里"));
+            assert!(
+                !entry.spec.description.trim().is_empty(),
+                "{} 的说明是空的",
+                entry.key()
+            );
+        }
+        for entry in registry.entries() {
+            assert!(!entry.spec.description.trim().is_empty(), "{}", entry.key());
+            assert!(!entry.spec.label.trim().is_empty(), "{}", entry.key());
+        }
+        // 说明表里每一行都登记了，键是 kotone. + 路径的 snake_case，种类、生效方式、位置照这一行
+        for field in FIELDS {
+            let entry = registry.by_path(field.path).expect(field.path);
+            assert_eq!(entry.settings_path(), Some(field.path));
+            assert_eq!(
+                entry.key(),
+                super::super::registry::settings_key(field.path)
+            );
+            assert_eq!(entry.spec.effect, field.effect, "{}", field.path);
+            assert_eq!(entry.page.as_deref(), Some(field.page));
+            assert!(entry.spec.common, "说明表上的都在设置页上");
+            if !field.values.is_empty() && entry.spec.kind == super::super::FieldKind::Enum {
+                let options: Vec<&str> = field.values.iter().map(|(v, _)| *v).collect();
+                assert_eq!(entry.spec.options, options, "{}", field.path);
+            }
+        }
+        assert_eq!(
+            registry.get("kotone.hotkey_backend").unwrap().spec.kind,
+            super::super::FieldKind::Enum
+        );
+        assert_eq!(
+            registry.get("kotone.vad_silence_ms").unwrap().spec.kind,
+            super::super::FieldKind::Number
+        );
+        assert_eq!(
+            registry
+                .get("kotone.tool_service.enabled")
+                .unwrap()
+                .spec
+                .effect,
+            Effect::RestartApp
+        );
+        assert_eq!(
+            registry.get("kotone.hotkeys.bindings").unwrap().spec.kind,
+            super::super::FieldKind::Json
+        );
+    }
+
+    /// `settings.describe` 给出去的说明和迁进配置目录以前一样（`describe_before_073.json` 是迁之前 `settings_guide.rs` 的
+    /// `describe(None)`、`INTERNAL`、`PLAYER_ONLY` 原样导出来的）：每一项的路径、名字、位置、可选值、生效方式一字不差，
+    /// 说明一字不差——只有以前说明是空的那 10 项补了说明（ADR 073 验收要求说明非空），补的不能是空的。
+    #[test]
+    fn describe_is_the_same_as_before_the_registry() {
+        let before: Value = serde_json::from_str(include_str!("describe_before_073.json")).unwrap();
+        let fields = serde_json::to_value(describe(None)).unwrap();
+        let old = before["fields"].as_array().unwrap();
+        let new = fields.as_array().unwrap();
+        assert_eq!(old.len(), new.len());
+        let mut filled = Vec::new();
+        for (old, new) in old.iter().zip(new) {
+            let mut old_rest = old.clone();
+            let mut new_rest = new.clone();
+            let old_description = old_rest.as_object_mut().unwrap().remove("description");
+            let new_description = new_rest.as_object_mut().unwrap().remove("description");
+            assert_eq!(old_rest, new_rest);
+            if old_description == Some(Value::String(String::new())) {
+                assert!(
+                    new_description
+                        .as_ref()
+                        .and_then(Value::as_str)
+                        .is_some_and(|d| !d.trim().is_empty()),
+                    "{}",
+                    new["path"]
+                );
+                filled.push(new["path"].as_str().unwrap().to_string());
+            } else {
+                assert_eq!(old_description, new_description, "{}", new["path"]);
+            }
+        }
+        assert_eq!(filled.len(), 10, "{filled:?}");
+        let dedicated: Vec<Value> = INTERNAL
+            .iter()
+            .map(|(path, how)| serde_json::json!({"path": path, "how": how}))
+            .collect();
+        assert_eq!(before["dedicated"], Value::Array(dedicated));
+        assert_eq!(before["playerOnly"], serde_json::json!(PLAYER_ONLY));
+        // 说话队列这几项不在设置页上：`settings.describe` 照以前不列（第 2 期的 config.search 能搜到）
+        assert!(describe(Some("合并"))
+            .iter()
+            .all(|f| !f.path.starts_with("output.speech")));
     }
 }

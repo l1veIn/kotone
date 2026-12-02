@@ -26,7 +26,7 @@
 //! （[`MOVED_SETTINGS`]）或不再用的路径（[`DROPPED_SETTINGS`]）的，现在运行时被拒（报错里有新路径，[`stale_setting_in_patch`]）；
 //! 072 改写玩家源码时要不要顺手把这些路径改成新的，到时候定。
 
-/// 挪了位置的设置（ADR 061 第 5 期）：（旧路径，新路径），点分、camelCase（和 `settings_guide` 一样）。
+/// 挪了位置的设置（ADR 061 第 5 期）：（旧路径，新路径），点分、camelCase（和 `config::foundation` 的说明表一样）。
 pub const MOVED_SETTINGS: &[(&str, &str)] = &[
     ("assistant.defaultDelivery", "output.defaultDelivery"),
     (

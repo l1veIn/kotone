@@ -26,7 +26,8 @@ use std::time::{Duration, Instant};
 use kotone_core::cancel::CancellationToken;
 use kotone_core::catalog::Caller;
 use kotone_core::output::{
-    Dropped, Event, Offer, Recent, Refused, SpeechQueue, SpeechQueueConfig, Ticket, Who,
+    Dropped, Event, Finish, Offer, Recent, Refused, SharedOutputs, SpeechQueue, SpeechQueueConfig,
+    Ticket, Who,
 };
 use kotone_core::speech::{SpeechOutput, SpeechRequest};
 use tokio::sync::{oneshot, watch};
@@ -195,10 +196,17 @@ pub struct SpeechRuntime {
 }
 
 impl SpeechRuntime {
+    /// 一个自己记最近输出的队列（测试）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(config: SpeechQueueConfig) -> Arc<Self> {
+        Self::with_outputs(config, SharedOutputs::default())
+    }
+
+    /// 最近的输出写进 `outputs`（地基共用的那一份，[`super::Output::outputs`]）。
+    pub fn with_outputs(config: SpeechQueueConfig, outputs: SharedOutputs) -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(Inner {
-                queue: SpeechQueue::new(config),
+                queue: SpeechQueue::new(config).with_outputs(outputs),
                 waiters: HashMap::new(),
                 current: None,
                 cutting: None,
@@ -207,6 +215,19 @@ impl SpeechRuntime {
             stopping: Mutex::new(()),
             closed: AtomicUsize::new(0),
         })
+    }
+
+    /// 换参数（设置里 `kotone.output.speech.*` 改了，ADR 073）：排着的、正在念的不动，之后照新的排；换完看一眼排着的
+    /// （窗口调小了可能现在就该说了）。
+    pub fn set_config(&self, config: SpeechQueueConfig) {
+        self.inner.lock().unwrap().queue.set_config(config);
+        self.pump();
+    }
+
+    /// 现在的参数。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn config(&self) -> SpeechQueueConfig {
+        self.inner.lock().unwrap().queue.config().clone()
     }
 
     /// 玩家在说话吗（麦克风正在收音）——“玩家在说话时不插嘴”只看这一处。
@@ -245,6 +266,12 @@ impl SpeechRuntime {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn recent(&self) -> Vec<Recent> {
         self.inner.lock().unwrap().queue.recent().cloned().collect()
+    }
+
+    /// 最近的输出写到的那一份（带来源和结果；地基建好时交进来的是 [`super::Output::outputs`]）。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn outputs(&self) -> SharedOutputs {
+        self.inner.lock().unwrap().queue.outputs().clone()
     }
 
     /// 排上一句，等轮到（或者不说了）。调用方不等了（future 被丢掉）就从队里拿掉。
@@ -527,7 +554,10 @@ impl SpeechRuntime {
                         });
                     } else {
                         outcome.send_replace(Some(Err(Unspoken::Failed("调用方不等了".into()))));
-                        inner.queue.finished(ticket, Instant::now());
+                        // 轮到时调用方已经不等了：没开口，没念出来
+                        inner
+                            .queue
+                            .finished(ticket, Instant::now(), Finish::Unspoken);
                     }
                 }
                 Event::Cut { ticket, .. } => {
@@ -561,7 +591,10 @@ impl SpeechRuntime {
         if inner.current.as_ref().is_some_and(|c| c.ticket == ticket) {
             inner.current = None;
         }
-        inner.queue.finished(ticket, Instant::now());
+        // 被掐掉的队列已经记成“打断”，这里给的结果不再记
+        inner
+            .queue
+            .finished(ticket, Instant::now(), Finish::Unspoken);
         self.pump_locked(&mut inner);
     }
 
@@ -598,8 +631,8 @@ impl SpeechRuntime {
         }
     }
 
-    /// 这一轮念完了（丢掉 [`Turn`]）：让出来，下一句开口。
-    fn release(&self, ticket: Ticket) {
+    /// 这一轮结束了（丢掉 [`Turn`]，或者轮到时调用方不等了）：照 `how` 记下怎么结束的，让出来，下一句开口。
+    fn release(&self, ticket: Ticket, how: Finish) {
         let mut inner = self.inner.lock().unwrap();
         if inner.current.as_ref().is_some_and(|c| c.ticket == ticket) {
             inner.current = None;
@@ -608,7 +641,7 @@ impl SpeechRuntime {
             // 被掐掉的：停好语音以后由 cut_done 让出来
             return;
         }
-        inner.queue.finished(ticket, Instant::now());
+        inner.queue.finished(ticket, Instant::now(), how);
         self.pump_locked(&mut inner);
     }
 
@@ -647,7 +680,7 @@ impl Drop for Waiting {
         match rx.try_recv() {
             Ok(Grant::Go { outcome, .. }) => {
                 outcome.send_replace(Some(Err(Unspoken::Failed("调用方不等了".into()))));
-                self.runtime.release(self.ticket);
+                self.runtime.release(self.ticket, Finish::Unspoken);
             }
             _ => self.runtime.withdraw(self.ticket),
         }
@@ -764,7 +797,21 @@ impl Drop for Turn {
             *o = Some(Err(Unspoken::Failed("这一句没有放完".into())));
             true
         });
-        self.runtime.release(self.ticket);
+        let how = self.how_it_ended();
+        self.runtime.release(self.ticket, how);
+    }
+}
+
+impl Turn {
+    /// 这一轮怎么结束的（记进最近的输出）：念完了；玩家让她停下（念到一半、或者开口前）；别的（调用方不等了、合成或播放
+    /// 出错、轮到时不说了）都是没念出来。被掐掉的队列自己记“打断”。
+    fn how_it_ended(&self) -> Finish {
+        match &*self.outcome.borrow() {
+            Some(Ok(())) => Finish::Spoke,
+            Some(Err(Unspoken::Stopped)) => Finish::Stopped,
+            _ if self.stop.is_cancelled() => Finish::Stopped,
+            _ => Finish::Unspoken,
+        }
     }
 }
 

@@ -473,7 +473,7 @@ fn fields_and_pages_match_the_settings_guide() {
     settings.assistant.companion.quick_messages = vec![quick("F8", "集合")];
     let rows = table_of(&settings).bindings;
     for row in rows.iter().filter(|r| r.source != KeySource::Fixed) {
-        let field = crate::settings_guide::field_for(&row.field)
+        let field = crate::config::foundation::field_for(&row.field)
             .unwrap_or_else(|| panic!("{} 的字段 {} 不在设置说明里", row.id, row.field));
         let options: Vec<&str> = field.page.split("，或").map(str::trim).collect();
         assert!(
