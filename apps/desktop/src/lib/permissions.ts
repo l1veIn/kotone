@@ -11,7 +11,7 @@ export const EFFECTS: readonly Effect[] = ["read", "local", "game", "external"];
 export type CallerRow = "companion" | "automationPlayer" | "automationCompanion" | "automationPlugin" | "externalAgent";
 /** 这一档里有几个能力照真实判断是允许 / 先问（自动化：保存时确认）/ 禁止 / 要看按游戏、按网站的规则（`scoped`）。 */
 export interface EffectCounts { allow: number; ask: number; deny: number; scoped: number }
-export interface OverviewRow { caller: CallerRow; effects: Record<Effect, EffectCounts>; note: "saved" | null }
+export interface OverviewRow { caller: CallerRow; effects: Record<Effect, EffectCounts>; note: "saved" | "plugin" | null }
 export interface GamePermissions { id: string; name: string; automationInput: boolean; act: PermissionRule }
 export interface PermissionsOverview { rows: OverviewRow[]; companion: Permissions; games: GamePermissions[]; sites: string[] }
 export interface ExternalAgentRow { connection: string; agent: string; fullTrust: boolean; lastSeenMs: number | null; kept?: boolean }

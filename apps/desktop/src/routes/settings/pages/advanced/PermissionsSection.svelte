@@ -21,6 +21,8 @@
   } from "../../../../lib/permissions";
   import { errText, settingsStore, toast } from "../../../../lib/stores/ui";
   import { pluginToolLabel } from "$lib/pluginUi";
+  import PluginGrantPanel from "$lib/components/plugins/PluginGrantPanel.svelte";
+  import { allPluginGrants, setPluginGrant, type PluginGrants } from "$lib/pluginGrants";
 
   const name = $derived($companionName);
   /** 工具的名字：插件的工具用插件给的。 */
@@ -57,20 +59,22 @@
   let games = $state<GamePermissions[]>([]);
   let sites = $state<string[]>([]);
   let agents = $state<ExternalAgentRow[]>([]);
+  /** 插件带的自动化，每个插件一行（ADR 067 第 3 期；和插件页弹出来的说明同一份）。 */
+  let pluginRows = $state<PluginGrants[]>([]);
   let tools = $state<AgentTool[]>([]);
   let loadError = $state("");
   let toolsError = $state("");
   let saving = $state(false);
 
-  /** 一格怎么写：都一样就是那个结论；混着的写“按工具”（悬停看数）；没有能力的写“—”。自动化要问的是“保存时问”。 */
-  function cell(counts: EffectCounts, saved: boolean): { text: string; kind: string } {
+  /** 一格怎么写：都一样就是那个结论；混着的写“按工具”（悬停看数）；没有能力的写“—”。自动化要问的是“保存时问”，插件带的是“要你确认”。 */
+  function cell(counts: EffectCounts, saved: boolean, plugin = false): { text: string; kind: string } {
     const scoped = counts.scoped ?? 0;
     const kinds = [counts.allow > 0, counts.ask > 0, counts.deny > 0, scoped > 0].filter(Boolean).length;
     if (kinds === 0) return { text: m.system_permissions_cell_none(), kind: "none" };
     if (kinds > 1) return { text: m.system_permissions_cell_mixed(), kind: "mixed" };
     if (scoped > 0) return { text: m.system_permissions_cell_scoped(), kind: "scoped" };
     if (counts.allow > 0) return { text: m.system_permissions_cell_allow(), kind: "allow" };
-    if (counts.ask > 0) return { text: saved ? m.system_permissions_cell_saved() : m.system_permissions_cell_ask(), kind: "ask" };
+    if (counts.ask > 0) return { text: plugin ? m.system_permissions_cell_plugin() : saved ? m.system_permissions_cell_saved() : m.system_permissions_cell_ask(), kind: "ask" };
     return { text: m.system_permissions_cell_deny(), kind: "deny" };
   }
 
@@ -100,6 +104,7 @@
       games = overview.games;
       sites = overview.sites;
       agents = await externalAgents();
+      pluginRows = await allPluginGrants();
       loadError = "";
     } catch (error) {
       loadError = m.companion_agent_permissions_load_failed({ error: errText(error) });
@@ -196,7 +201,7 @@
             <tr class="border-t border-hairline" data-testid={`permissions-row-${row.caller}`}>
               <th scope="row" class="py-2 pr-3 font-medium text-foreground">{callerName(row.caller)}</th>
               {#each EFFECTS as effect (effect)}
-                {@const c = cell(row.effects[effect], row.note === "saved")}
+                {@const c = cell(row.effects[effect], row.note === "saved", row.note === "plugin")}
                 <td class="px-2 py-2" data-testid={`permissions-cell-${row.caller}-${effect}`} data-kind={c.kind}
                   title={m.system_permissions_cell_counts({ allow: row.effects[effect].allow, ask: row.effects[effect].ask, deny: row.effects[effect].deny, scoped: row.effects[effect].scoped ?? 0 })}>
                   <span class={c.kind === "deny" ? "text-destructive" : c.kind === "allow" ? "text-foreground" : "text-muted-foreground"}>{c.text}</span>
@@ -298,6 +303,29 @@
       <div class="flex items-center justify-between gap-3 py-2" data-testid="permissions-site" data-site={site}>
         <span class="font-mono text-[13px] text-foreground">{site}</span>
         <Button size="sm" variant="ghost" class="text-muted-foreground" data-testid="permissions-site-revoke" onclick={() => void revoke(site)}>{m.system_permissions_site_revoke()}</Button>
+      </div>
+    {/each}
+  </SettingsSection>
+
+  <SettingsSection title={m.system_permissions_plugins_title()} description={m.system_permissions_plugins_desc({ name })} id="permissions-plugins">
+    {#if pluginRows.length === 0}
+      <p class="my-3 text-xs text-muted-foreground" data-testid="permissions-plugins-empty">{m.system_permissions_plugins_empty()}</p>
+    {/if}
+    {#each pluginRows as row, i (row.plugin)}
+      <div class="space-y-2 py-3" data-testid="permissions-plugin" data-plugin-id={row.plugin}>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="m-0 text-[13px] font-medium text-foreground">
+            {row.name}
+            <span class="ml-1 text-[11px] font-normal text-muted-foreground">{row.builtin ? m.system_grants_builtin() : m.system_grants_third_party()}{#if row.automations.length} · {m.system_grants_count({ count: row.automations.length })}{/if}</span>
+          </p>
+          {#if !row.accepted && !row.builtin}
+            <Button size="sm" class="h-7 px-2 text-xs" data-testid="permissions-plugin-accept"
+              onclick={() => void setPluginGrant(row.plugin, { accept: true }).then((next) => (pluginRows[i] = next)).catch((error) => toast(false, m.system_grants_failed({ error: errText(error) })))}>{m.system_grants_accept()}</Button>
+          {:else if !row.builtin}
+            <span class="text-[11px] text-muted-foreground">{m.system_grants_accepted()}</span>
+          {/if}
+        </div>
+        <PluginGrantPanel grants={row} compact onchange={(next) => (pluginRows[i] = next)} />
       </div>
     {/each}
   </SettingsSection>

@@ -68,6 +68,7 @@ pub use kotone_core::hotkey_hold::ThisKey;
 pub use kotone_core::listen_once::{Heard, ListenArgs, Until as ListenUntil};
 
 pub mod bundled;
+pub mod daily_asks;
 pub mod library;
 pub mod reminders;
 pub mod runs;
@@ -87,6 +88,15 @@ pub enum ToolReply {
     /// 读游戏聊天（`game_chat.read`，ADR 061 第 4 期审查后）读到的消息：脚本引擎做成不透明的 [`GameChatText`]——程序只拿到
     /// 条数和布尔、数字的判断，拿不到字（和 `ocr()` 同一条规矩）。
     Chat(Vec<ChatMessage>),
+}
+
+/// 程序里一次 `ask()` 的结果（[`ScriptHost::ask_checked`]）：交出去了 → `true`；没交出去 → `false`；被拒了 → `false, 代号`
+/// （`LIMIT_REACHED`：插件叫伙伴到了今天的上限；`PERMISSION_DENIED`：没打开“叫她”，ADR 067）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    Sent,
+    NotSent,
+    Refused(String),
 }
 
 /// 脚本能用到的全部外部能力。实现必须只作用于启动脚本时的游戏窗口。
@@ -145,6 +155,16 @@ pub trait ScriptHost: Send + Sync {
     /// “只在保存的自动化里能用”“话里不能带从游戏事件填进来的参数值”由宿主查（
     /// [`runs::ProgramAction::check_ask`]），不通过就返回 Err。
     fn ask(&self, text: &str) -> Result<bool, String>;
+    /// 交给她，带上没交出去的原因代号（ADR 067 第 3 期）：插件带的自动化叫伙伴到了今天的上限是
+    /// [`Asked::Refused`]`("LIMIT_REACHED")`，没打开“叫她”是 `"PERMISSION_DENIED"`——程序里 `ask()` 拿到 `false, 代号`。默认照
+    /// [`Self::ask`]（没有代号）。
+    fn ask_checked(&self, text: &str) -> Result<Asked, String> {
+        Ok(if self.ask(text)? {
+            Asked::Sent
+        } else {
+            Asked::NotSent
+        })
+    }
     /// 这次执行绑没绑游戏窗口。没绑时返回 Err（说清楚为什么），窗口函数（按键、打字、发到游戏聊天、鼠标、
     /// 看屏幕）一调用就报这个错，不进“游戏不在前台就暂停”的等待；`game_focused()` 返回 false。默认绑了。
     fn require_window(&self) -> Result<(), String> {
@@ -1281,7 +1301,9 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
             s.host_result(s.host.danmaku(&text))
         })?,
     )?;
-    // card{summary = …, key = …, tell_her = true}：落进当前会话、悬浮窗显示一行；不调用模型、不出声（ADR 061 的 `card`）。
+    // card{summary = …, key = …, tell_her = true, ui = {uri = "ui://<插件>/<页面>", params = {…}, data = {…}}}：落进当前会话、
+    // 悬浮窗显示一行；不调用模型、不出声（ADR 061 的 `card`）。带 `ui` 的是插件的页面（聊天里 inline 显示，悬浮窗只显示摘要，
+    // ADR 066）：只有插件带的自动化能带、只能是它自己插件的页面（宿主核对，ADR 067 第 3 期）。
     let s = state.clone();
     g.set(
         "card",
@@ -1292,12 +1314,22 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
                     "card 要写 summary，例如 card{ summary = \"对面打野 6 级了\" }",
                 )
             })?;
+            let ui = match opt::<Value>(&opts, "ui")? {
+                None | Some(Value::Nil) => None,
+                Some(ui @ Value::Table(_)) => Some(card_ui(&ui)?),
+                Some(_) => {
+                    return Err(mlua::Error::runtime(
+                        "card 的 ui 要写成表：ui = { uri = \"ui://<插件>/<页面>\", params = {…}, data = {…} }",
+                    ))
+                }
+            };
             let card = Card {
                 summary: line_text(&summary)?,
                 key: opt::<String>(&opts, "key")?
                     .map(|k| output_arg(kotone_core::output::args::card_key(&k)))
                     .transpose()?,
                 tell_her: opt::<bool>(&opts, "tell_her")?.unwrap_or(false),
+                ui,
             };
             s.post_card(&card)
         })?,
@@ -1311,6 +1343,7 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
                 summary: line_text(&text)?,
                 key: None,
                 tell_her: false,
+                ui: None,
             };
             s.post_card(&card)
         })?,
@@ -1346,14 +1379,19 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
             Ok(answer)
         })?,
     )?;
-    // ask(text) → true（交给她了）/ false（没交出去）：每次花一次 AI 调用。
+    // ask(text) → true（交给她了）/ false（没交出去）/ false, 代号（被拒：LIMIT_REACHED 今天叫满了、PERMISSION_DENIED 没打开
+    // “叫她”，ADR 067）：每次花一次 AI 调用。
     let s = state.clone();
     g.set(
         "ask",
         lua.create_function(move |_, text: String| {
             let text = words(&text, MAX_ASK_CHARS, "交给她的话")?;
             s.deadline_check()?;
-            s.host_result(s.host.ask(&text))
+            Ok(match s.host_result(s.host.ask_checked(&text))? {
+                Asked::Sent => (true, None),
+                Asked::NotSent => (false, None),
+                Asked::Refused(code) => (false, Some(code)),
+            })
         })?,
     )?;
     // draw{shapes = {…}, space = "screen", key = …, ttl_ms = …, color = …, allow_in_avoid_zone = …} → key / nil, 原因
@@ -1584,6 +1622,25 @@ fn number_json(n: f64) -> mlua::Result<serde_json::Value> {
         return Ok(serde_json::Value::from(n as i64));
     }
     Ok(serde_json::Number::from_f64(n).map_or(serde_json::Value::Null, serde_json::Value::Number))
+}
+
+/// `card{ui = {...}}` 的那张表 → [`kotone_core::output::args::CardUi`]（地址和大小的规矩在地基，`card_ui`）。
+fn card_ui(ui: &Value) -> mlua::Result<kotone_core::output::args::CardUi> {
+    let Value::Table(table) = ui else {
+        return Err(mlua::Error::runtime("card 的 ui 要写成表"));
+    };
+    let uri: Option<String> = table.get("uri")?;
+    let uri =
+        uri.ok_or_else(|| mlua::Error::runtime("card 的 ui 要写 uri（ui://<插件>/<页面>）"))?;
+    let part = |name: &str| -> mlua::Result<serde_json::Value> {
+        let value: Value = table.get(name)?;
+        match value {
+            Value::Nil => Ok(serde_json::Value::Null),
+            other => json_from_lua(&other, 1),
+        }
+    };
+    let (params, data) = (part("params")?, part("data")?);
+    output_arg(kotone_core::output::args::card_ui(&uri, params, data))
 }
 
 /// Luau 值 → JSON（`tool()` 的参数用）：空表是 `{}`；键都是 1..n 的表是数组；键都是名字的是对象。

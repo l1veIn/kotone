@@ -67,6 +67,62 @@ pub struct Card {
     pub key: Option<String>,
     /// 摘要也进伙伴的上下文。
     pub tell_her: bool,
+    /// 卡片的界面（ADR 066：插件的 MCP App 页面 `ui://<插件>/…`，聊天里 inline 显示、悬浮窗只显示摘要）。只有插件带的自动化
+    /// 能带、只能指向它自己插件的页面（宿主核对，ADR 067 第 3 期）；外部 Agent 的 `card` 不收它。
+    pub ui: Option<CardUi>,
+}
+
+/// 卡片带的界面：页面地址、给页面的参数和数据（MCP Apps 的 `structuredContent`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardUi {
+    pub uri: String,
+    pub params: Value,
+    pub data: Value,
+}
+
+/// `ui://` 地址最长多少字。
+pub const MAX_CARD_UI_URI_CHARS: usize = 200;
+/// 卡片带的参数和数据（JSON）合起来最多多少字节。
+pub const MAX_CARD_UI_BYTES: usize = 16 * 1024;
+
+/// 查卡片带的界面：地址是 `ui://<插件>/<路径>`、不能是 Kotone 自己的（`ui://kotone/`）；参数和数据不太大。插件那一段由宿主
+/// 再核对（只能是这条自动化所属的插件）。
+pub fn card_ui(uri: &str, params: Value, data: Value) -> Result<CardUi, String> {
+    let uri = uri.trim();
+    let rest = uri
+        .strip_prefix("ui://")
+        .filter(|rest| !rest.is_empty() && !rest.starts_with("kotone/"))
+        .ok_or_else(|| "卡片的 ui.uri 要写成 ui://<插件 id>/<页面>".to_string())?;
+    if uri.chars().count() > MAX_CARD_UI_URI_CHARS
+        || !rest.contains('/')
+        || uri.contains(char::is_whitespace)
+    {
+        return Err(format!(
+            "卡片的 ui.uri 要写成 ui://<插件 id>/<页面>（最多 {MAX_CARD_UI_URI_CHARS} 字、不能有空格）"
+        ));
+    }
+    let size = params.to_string().len() + data.to_string().len();
+    if size > MAX_CARD_UI_BYTES {
+        return Err(format!(
+            "卡片的 ui.params 和 ui.data 合起来超过 {} KB",
+            MAX_CARD_UI_BYTES / 1024
+        ));
+    }
+    Ok(CardUi {
+        uri: uri.to_string(),
+        params,
+        data,
+    })
+}
+
+impl CardUi {
+    /// 页面地址里的插件 id（`ui://<插件>/…` 的那一段）。
+    pub fn plugin(&self) -> &str {
+        self.uri
+            .strip_prefix("ui://")
+            .and_then(|rest| rest.split('/').next())
+            .unwrap_or_default()
+    }
 }
 
 /// 问玩家一句。
@@ -232,6 +288,7 @@ pub fn parse_card(args: &Value) -> Result<Card, String> {
         summary: summary(string(args, "summary")?.unwrap_or(""))?,
         key: string(args, "key")?.map(card_key).transpose()?,
         tell_her: boolean(args, "tell_her")?.unwrap_or(false),
+        ui: None,
     })
 }
 
@@ -303,6 +360,26 @@ mod tests {
         }
     }
 
+    /// ADR 067 第 3 期：卡片带的界面只能是插件的 `ui://<插件>/<页面>`（不是 Kotone 自己的），参数和数据不太大。
+    #[test]
+    fn a_card_ui_is_a_plugin_page() {
+        let ui = card_ui(" ui://hello/cards/greeting ", json!({"a": 1}), json!(null)).unwrap();
+        assert_eq!(ui.uri, "ui://hello/cards/greeting");
+        assert_eq!(ui.plugin(), "hello");
+        for bad in [
+            "",
+            "hello/x",
+            "ui://",
+            "ui://hello",
+            "ui://kotone/lol/match",
+            "ui://a b/c",
+        ] {
+            assert!(card_ui(bad, json!(null), json!(null)).is_err(), "{bad}");
+        }
+        let big = json!("长".repeat(MAX_CARD_UI_BYTES));
+        assert!(card_ui("ui://hello/x", json!(null), big).is_err());
+    }
+
     #[test]
     fn a_card_needs_a_one_line_summary() {
         assert_eq!(
@@ -310,7 +387,8 @@ mod tests {
             Card {
                 summary: "对面打野 6 级了".into(),
                 key: None,
-                tell_her: true
+                tell_her: true,
+                ui: None,
             }
         );
         assert_eq!(

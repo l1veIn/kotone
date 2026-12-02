@@ -10,6 +10,7 @@ import gameVoiceZh from "../../../../../plugins/game-voice/messages/zh-CN.json";
 import musicZh from "../../../../../plugins/music/messages/zh-CN.json";
 import interpreterZh from "../../../../../plugins/interpreter/messages/zh-CN.json";
 import type { PluginInfo, PluginManifest, PluginToolResult, PluginVisibility } from "../plugins";
+import type { GrantChange, PluginGrants } from "../pluginGrants";
 import { getSettings, updateSettings } from "./browserMock";
 import { remoteCall, remotePage, remotePlugins } from "./mcpServersMock";
 import { gameVoiceCall } from "./gameVoiceMock";
@@ -511,4 +512,50 @@ export async function pluginResource(plugin: string, uri: string): Promise<Recor
   const page = uri.slice(uri.lastIndexOf("/") + 1);
   const text = await (await fetch(`/__kotone/app-html/lol/${page}`)).text();
   return { uri, mimeType: "text/html;profile=mcp-app", text, _meta: { ui: { csp: { resourceDomains: ["https://raw.communitydragon.org"] } } } };
+}
+
+// ---------- 插件带的自动化能做什么（ADR 067 第 3 期，浏览器预览 / Playwright） ----------
+// 测试在页面加载前放 `window.__kotonePluginGrantsSeed`（后端 `plugin_automation_grants` 给的样子，一个插件一份）；改动照后端
+// `automation::grants::apply` 的规矩落在这份上。
+
+
+const grantsSeed: PluginGrants[] = typeof window !== "undefined"
+  ? ((window as unknown as { __kotonePluginGrantsSeed?: PluginGrants[] }).__kotonePluginGrantsSeed ?? [])
+  : [];
+
+export async function pluginGrants(plugin: string): Promise<PluginGrants | null> {
+  const found = grantsSeed.find((g) => g.plugin === plugin);
+  return found ? structuredClone(found) : null;
+}
+
+export async function allPluginGrants(): Promise<PluginGrants[]> {
+  return structuredClone(grantsSeed);
+}
+
+export async function setPluginGrant(plugin: string, change: GrantChange): Promise<PluginGrants> {
+  const grants = grantsSeed.find((g) => g.plugin === plugin);
+  if (!grants) throw new Error(`no plugin ${plugin}`);
+  if (change.accept) grants.accepted = true;
+  if (change.output) {
+    const item = grants.secondTier.find((s) => s.output === change.output);
+    if (!item || change.on === undefined) throw new Error(`${change.output} is not a second-tier output`);
+    item.on = change.on;
+  }
+  if (change.asksPerDay !== undefined) {
+    if (change.asksPerDay > grants.asks.max) throw new Error(`at most ${grants.asks.max} a day`);
+    grants.asks.limit = change.asksPerDay;
+  }
+  if (change.confirmTool) {
+    const tool = grants.tools.find((t) => t.name === change.confirmTool);
+    if (tool) tool.state = "confirmed";
+  }
+  if (change.methods !== undefined) {
+    if (!grants.methods) throw new Error("no entry methods");
+    grants.methods.on = change.methods;
+  }
+  if (change.revokeTool) {
+    const tool = grants.tools.find((t) => t.name === change.revokeTool);
+    if (tool && tool.state === "confirmed") tool.state = "confirm";
+  }
+  return structuredClone(grants);
 }

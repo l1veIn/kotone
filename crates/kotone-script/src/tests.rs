@@ -16,6 +16,8 @@ struct Fake {
     /// `card{}` / `line()`：(时刻, 卡片)
     carded: Mutex<Vec<(u64, Card)>>,
     asked: Mutex<Vec<String>>,
+    /// `ask()` 被拒时的代号（ADR 067：LIMIT_REACHED、PERMISSION_DENIED）；None = 交出去了。
+    ask_refused: Option<String>,
     /// `ask_player()`：问过的；玩家怎么答（没设 = 超时）。
     asked_player: Mutex<Vec<AskPlayer>>,
     player_answer: Option<String>,
@@ -113,6 +115,7 @@ impl Fake {
             danmakus: Mutex::default(),
             carded: Mutex::default(),
             asked: Mutex::default(),
+            ask_refused: None,
             asked_player: Mutex::default(),
             player_answer: None,
             window: true,
@@ -236,6 +239,12 @@ impl ScriptHost for Fake {
     fn ask(&self, text: &str) -> Result<bool, String> {
         self.asked.lock().unwrap().push(text.into());
         Ok(true)
+    }
+    fn ask_checked(&self, text: &str) -> Result<Asked, String> {
+        match &self.ask_refused {
+            Some(code) => Ok(Asked::Refused(code.clone())),
+            None => self.ask(text).map(|_| Asked::Sent),
+        }
     }
     fn draw(&self, args: &serde_json::Value) -> Result<serde_json::Value, String> {
         self.draw_reply(args)
@@ -1298,12 +1307,14 @@ fn outputs_take_the_catalog_parameters() {
             Card {
                 summary: "对面打野 6 级了".into(),
                 key: Some("jungle-6".into()),
-                tell_her: true
+                tell_her: true,
+                ui: None,
             },
             Card {
                 summary: "买眼".into(),
                 key: None,
-                tell_her: false
+                tell_her: false,
+                ui: None,
             }
         ]
     );
@@ -1959,4 +1970,54 @@ fn a_plugin_automation_reads_event_fields_and_its_params() {
             .collect::<Vec<_>>(),
         ["亚索 出了 中娅沙漏"]
     );
+}
+
+/// ADR 067 第 3 期：`ask()` 被拒（插件叫伙伴到了今天的上限）时程序拿到 `false, "LIMIT_REACHED"`，接着跑；交出去了是 `true`。
+#[test]
+fn ask_returns_the_refusal_code() {
+    let host = Fake::with(|f| f.ask_refused = Some("LIMIT_REACHED".into()));
+    let report = go(
+        r#"
+        local ok, why = ask("帮我看看")
+        log(tostring(ok) .. " " .. tostring(why))
+        "#,
+        &host,
+    );
+    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+    assert_eq!(report.log, ["false LIMIT_REACHED"]);
+    let host = Fake::new();
+    let report = go(
+        r#"local ok, why = ask("帮我看看") log(tostring(ok) .. " " .. tostring(why))"#,
+        &host,
+    );
+    assert_eq!(report.log, ["true nil"]);
+}
+
+/// ADR 067 第 3 期：`card{ui = {...}}` 带插件的页面（地址、参数、数据交给宿主）；地址不对程序出错结束、说哪里错。
+#[test]
+fn a_card_can_carry_a_plugin_page() {
+    let host = Fake::new();
+    let report = go(
+        r#"card{ summary = "跟小明打了招呼", ui = { uri = "ui://hello/cards/greeting", params = { n = 2 }, data = { name = "小明" } } }"#,
+        &host,
+    );
+    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+    let cards = host.carded.lock().unwrap();
+    let ui = cards[0].1.ui.as_ref().expect("带了界面");
+    assert_eq!(ui.uri, "ui://hello/cards/greeting");
+    assert_eq!(ui.params, serde_json::json!({"n": 2}));
+    assert_eq!(ui.data, serde_json::json!({"name": "小明"}));
+    drop(cards);
+    for bad in [
+        r#"card{ summary = "x", ui = { uri = "https://example.com" } }"#,
+        r#"card{ summary = "x", ui = { uri = "ui://kotone/lol/match" } }"#,
+        r#"card{ summary = "x", ui = "ui://hello/x" }"#,
+        r#"card{ summary = "x", ui = { params = {} } }"#,
+    ] {
+        let report = go(bad, &Fake::new());
+        assert!(
+            matches!(report.outcome, Outcome::Error(_)),
+            "{bad}: {report:?}"
+        );
+    }
 }

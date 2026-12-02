@@ -168,6 +168,8 @@ pub async fn mcp_server_remove(
         json!({"plugins": {&id: {"enabled": null, "settings": {TRUST_KEY: null}}}}),
     )?;
     third_party::forget_rules(&app, &id);
+    // 权限表“插件带的自动化”里它那一行（点过的“好”、第二档、确认过的工具、接管入口方法）一起去掉：同名再装要重新点“好”
+    kotone_core::permissions::store::forget_plugin(&id);
     crate::automation::plugin_removed(&app, &id, keep_copies.unwrap_or(true));
     third_party::reload(&app).await?;
     kotone_core::log::log(&format!("删掉了第三方插件 {id}"));

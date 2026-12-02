@@ -11,7 +11,9 @@
   // 设置由清单声明（ADR 066 第 2 期）：走插件桥、清单里有 `[[settings.fields]]` 的插件，「设置」最上面是 Kotone 照清单画的表单
   // （PluginSettingsForm，所有插件同一种）；下面是“这个插件带的自动化”（ADR 067 第 2 期，PluginAutomations：每条能开关、能调参数，
   // 不带自动化的插件不显示）；再下面是插件原来的设置（第三方的连接 / Key / 信任 / 数据开关……）和推送。还在老宿主里的内置插件没有
-  // 表单，照旧。
+  // 表单，照旧。插件带了自动化时，它们能做什么（两档、叫她每天的上限、要确认的工具）在“这个插件带的自动化”那一块下面，第三方没点过
+  // “好”时（信任连上就弹，不等打开插件页）、内置第一次打开时另外弹一次说明（全局的 PluginGrantDialog，ADR 067 第 3 期），
+  // 说明弹完才弹“风险和许可”。
   // App 的位置是通用的：现在放内置插件的页面（plugins/<id>/ui，登记在 lib/pluginUi.ts）；以后的第三方插件
   // （别的仓库的 MCP App）在这里用沙盒 iframe 显示它的 `ui://` 资源，宿主不给它套样式。
   import { onMount } from "svelte";
@@ -26,6 +28,8 @@
   import PluginInfoDialog from "$lib/components/plugins/PluginInfoDialog.svelte";
   import PluginSettingsForm from "$lib/components/plugins/PluginSettingsForm.svelte";
   import PluginAutomations from "$lib/components/plugins/PluginAutomations.svelte";
+  import { grantsUnseen, pluginGrants } from "$lib/pluginGrants";
+  import { grantsPending, grantsPrompt, grantsQueue, promptGrants } from "$lib/stores/pluginGrantsPrompt";
   import { loadSettingsForm, onSettingsFormChanged, type SettingsForm } from "$lib/pluginSettings";
   import { listSaved, pluginAutomations, subscribeAutomations } from "$lib/automation";
   import { m } from "$lib/paraglide/messages.js";
@@ -90,9 +94,21 @@
   let infoOpen = $state(false);
   /** 这次打开插件页已经自己弹过一次（记“看过”没存上时也不再弹第二次）。 */
   let riskShown = false;
+  // 插件带的自动化的说明（ADR 067 第 3 期，全局的 PluginGrantDialog 弹）：内置插件第一次打开插件页时排上；第三方的信任连上时
+  // 就排上了。看完说明（或者确定不用弹）以后才轮到“风险和许可”，两个不叠在一起
+  let grantsChecked = $state(false);
+  $effect(() => {
+    const plugin = id;
+    grantsChecked = false;
+    void pluginGrants(plugin)
+      .then((g) => { if (g && grantsUnseen(g)) promptGrants(plugin); })
+      .catch(() => {})
+      .finally(() => { if (plugin === id) grantsChecked = true; });
+  });
   // 第一次看到有风险的开关开着（默认开着的、刚打开的；设置读到了才算）：弹一次，弹窗自己记下看过
   $effect(() => {
     if (riskShown || !plugin || !$settingsStore) return;
+    if (!grantsChecked || grantsPending($grantsPrompt, $grantsQueue)) return;
     // 第三方插件自己写了风险说明：第一次点开它时弹一次（只有“别人写的程序”那一段的不弹：加的时候信任提示里说过）
     const declared = !!thirdPartyRisk(plugin).risk;
     if (riskUnseen($settingsStore, plugin.manifest, declared) && (riskyOn($settingsStore, plugin.manifest) || declared)) {
@@ -172,3 +188,4 @@
 
 {#if plugin && hasRisk}<PluginRiskDialog {plugin} bind:open={riskOpen} />{/if}
 {#if plugin}<PluginInfoDialog {plugin} bind:open={infoOpen} />{/if}
+

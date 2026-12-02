@@ -90,11 +90,17 @@ export function toCallToolResult(result: PluginToolResult): CallToolResult {
   return out;
 }
 
+/** 页面跑本插件自带的自动化时调的名字（和后端 `automation::grants::PAGE_RUN` 一样；`kotone.` 开头插件起不了）。 */
+export const PAGE_RUN_AUTOMATION = "kotone.automation.run";
+
 /**
  * App 调工具：只调宿主绑定的插件（`plugin`，按 iframe 记的）的、给页面的工具。后端还会再查一遍
  * （调用方是这个插件 `Caller::Plugin`：别的插件的、不给页面的都拒）。不认识的名字抛错（App 收到 JSON-RPC 错误）。
  */
 export async function callAppTool(plugin: string, name: string, args: Record<string, unknown>): Promise<CallToolResult> {
+  // 跑本插件自带的一条自动化（ADR 066 / 067：`{automation: "<id>"}`，后端核对是不是这个插件带的；记为玩家在页面上点的，两档和
+  // 每天的上限照插件那一行）
+  if (name === PAGE_RUN_AUTOMATION) return toCallToolResult(await pluginCall(plugin, name, args));
   const info = await pluginInfo(plugin);
   const tool = info ? resolveAppTool(name, info) : null;
   if (!tool) throw new Error(`the ${plugin} app cannot call ${name}`);

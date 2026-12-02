@@ -1,0 +1,586 @@
+//! 插件带的自动化能用什么（ADR 067 第 3 期：两档、输出以外的工具、叫伙伴每天的上限），外壳这一半。
+//!
+//! **规矩只有一份**，在权限表（`kotone_core::permissions`，“插件带的自动化”每个插件一行 [`PluginAutomations`]）；这里管：
+//!
+//! - **运行时的检查**：插件带的自动化每次说一句、弹幕、卡片、问玩家、画标注、发到游戏聊天、说到游戏语音里、叫她，先照这一刻
+//!   的表判一次（[`gate_now`]，玩家刚改过也算数）；被拒的在程序里是一个明确的错（第二档没打开：`PERMISSION_DENIED`）。
+//!   `ask()` 另过每天的上限（[`ask_gate`]：`LIMIT_REACHED`），每局 3 次照旧，两个都要满足。别的作者的自动化不走这里（照旧）。
+//! - **“这个插件能做什么”**（[`view`]）：插件页的弹窗和「设置 → 权限」那一行用**同一份**数据画（内容一致）：带几条自动化、会用到
+//!   哪些输出（第一档 / 第二档每一样开没开、默认是什么）、叫她每天最多几次和今天叫了几次、要确认的工具、带的技能、会连的网站。
+//! - **玩家改**（[`plugin_automation_grant_set`]）：点“好”、打开 / 关第二档的一样、调上限、确认 / 撤销一个工具。只有界面的命令能改
+//!   （不在设置里，`settings.update` 碰不到，ADR 059）。
+//!
+//! **页面上点的（`Caller::Player`，ADR 066）**：插件页面里点了、跑这个插件自带的一条自动化（[`page_run`]，页面调
+//! `kotone.automation.run`）——这一次记成玩家发起的，但**两档和每天的上限照插件那一行算**（最保守，待玩家定）：页面里的点击
+//! Kotone 核实不了（iframe 里的点击外面看不到），不能让页面借“玩家点的”多花钱或者打开第二档。热键、别的触发也一样照算。
+
+use kotone_core::catalog::{Author, Caller};
+use kotone_core::permissions::{
+    self, Decision, PluginAutomations, Request, Table, DEFAULT_ASKS_PER_DAY, LIMIT_REACHED,
+    PERMISSION_DENIED, PROGRAM_INPUT,
+};
+use kotone_script::daily_asks::{DailyAsks, Take};
+use kotone_script::library::{self, Automation};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter};
+
+/// 页面跑本插件自带的一条自动化时调的“工具”名（`kotone.` 开头是保留的，插件起不了这个名字）。
+pub const PAGE_RUN: &str = "kotone.automation.run";
+
+/// 这段程序是哪个插件带的（不是插件带的是 None）。
+pub(crate) fn plugin_of(caller: &Caller) -> Option<&str> {
+    match caller {
+        Caller::Automation {
+            author: Author::Plugin { id },
+            ..
+        } => Some(id.as_str()),
+        _ => None,
+    }
+}
+
+/// 插件的名字（权限表那一行记的；没有就是 id）。
+pub(crate) fn plugin_name(plugin: &str) -> String {
+    permissions::store::table()
+        .plugin_automations
+        .get(plugin)
+        .map(|row| row.name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| plugin.to_string())
+}
+
+/// 这个插件带的自动化第一档能不能用（内置、或者玩家在弹窗里点过“好”）。第三方插件的“问玩家”（elicitation）也照它。
+pub(crate) fn first_tier_on(plugin: &str) -> bool {
+    permissions::store::table()
+        .plugin_automations
+        .get(plugin)
+        .is_some_and(PluginAutomations::first_tier_on)
+}
+
+/// 照这张表判插件带的自动化能不能用这个输出（ADR 067 两档）。不是插件带的自动化：不管（照旧）。
+pub(crate) fn gate(table: &Table, caller: &Caller, output: &str) -> Result<(), String> {
+    if plugin_of(caller).is_none() {
+        return Ok(());
+    }
+    match table.decide(caller, &Request::named(output, &[])) {
+        Decision::Deny { reason } => Err(if reason.starts_with(PERMISSION_DENIED) {
+            reason
+        } else {
+            format!("{PERMISSION_DENIED}：{reason}")
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// [`gate`]，照这一刻存着的表（玩家刚改过也算数）。
+pub(crate) fn gate_now(caller: &Caller, output: &str) -> Result<(), String> {
+    if plugin_of(caller).is_none() {
+        return Ok(());
+    }
+    gate(&permissions::store::table(), caller, output)
+}
+
+/// 这个工具是不是“说到游戏语音里”（入口 `game_voice.say`、游戏语音插件的 `voice_chat.say` 这类用麦克风对队友说话的）。
+pub(crate) fn speaks_in_game_voice(entry: &kotone_agent::catalog::ToolEntry) -> bool {
+    entry.name == kotone_core::catalog::output::GAME_VOICE
+        || entry
+            .side_effects
+            .iter()
+            .any(|effect| effect == "speaks-to-teammates")
+}
+
+/// 插件带的自动化叫她之前（ADR 067“叫伙伴会花钱”）：第二档“叫她”打开没有 → 今天叫满了没有 → 每局 3 次（`per_match`，按游戏
+/// 事件触发的才数）→ 记一次。`Ok(true)` 叫；`Ok(false)` 这局叫过 3 次了（不交，照旧）；`Err(代号)` 被拒（`PERMISSION_DENIED` /
+/// `LIMIT_REACHED`）。不是插件带的：只看每局 3 次（照旧）。
+pub(crate) fn ask_gate(
+    table: &Table,
+    caller: &Caller,
+    asks: &DailyAsks,
+    today: &str,
+    per_match: impl FnOnce() -> bool,
+) -> Result<bool, String> {
+    let Some(plugin) = plugin_of(caller) else {
+        return Ok(per_match());
+    };
+    if gate(table, caller, kotone_core::catalog::output::ASK).is_err() {
+        return Err(PERMISSION_DENIED.to_string());
+    }
+    let limit = table
+        .plugin_automations
+        .get(plugin)
+        .map_or(DEFAULT_ASKS_PER_DAY, PluginAutomations::ask_limit);
+    if asks.count(plugin, today) >= limit {
+        return Err(LIMIT_REACHED.to_string());
+    }
+    if !per_match() {
+        return Ok(false);
+    }
+    match asks.take(plugin, limit, today) {
+        Take::Taken(_) => Ok(true),
+        Take::LimitReached(_) => Err(LIMIT_REACHED.to_string()),
+    }
+}
+
+/// 插件带的自动化安排之前（ADR 067）：程序自己按键、点鼠标的（[`library::presses_keys`]），第三方要玩家确认过这一条。别的作者不管。
+pub(crate) fn input_allowed(table: &Table, caller: &Caller, source: &str) -> Result<(), String> {
+    if plugin_of(caller).is_none() || !library::presses_keys(source) {
+        return Ok(());
+    }
+    match table.decide(caller, &Request::program_builtin()) {
+        Decision::Deny { reason } => Err(reason),
+        _ => Ok(()),
+    }
+}
+
+// ---------- 页面上点的（ADR 066 的 `Caller::Player`） ----------
+
+/// 页面调 [`PAGE_RUN`]：`{automation: "<自动化 id>"}` → 要跑的实例 id（`<插件>.<自动化>`，只能是页面所属插件自己带的）。
+pub(crate) fn page_run_target(page_plugin: &str, arguments: &Value) -> Result<String, String> {
+    let automation = arguments
+        .get("automation")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| format!("{PAGE_RUN} 要写 automation（这个插件带的自动化的 id）"))?;
+    if automation.contains('.') || !kotone_script::bundled::valid_id(automation) {
+        return Err(format!(
+            "{page_plugin} 的页面只能跑它自己带的自动化（automation 写 id，不带插件名）"
+        ));
+    }
+    Ok(kotone_script::bundled::instance_id(page_plugin, automation))
+}
+
+/// 插件的页面跑它自带的一条自动化（ADR 066：页面发起的记为玩家，`Caller::Player`）。实例要存在、是这个插件的、开着、能跑；
+/// 两档和每天的上限照插件那一行算（见模块说明）。返回安排的结果（和 ▶ 一样）。
+pub(crate) fn page_run(
+    app: &AppHandle,
+    page_plugin: &str,
+    arguments: &Value,
+) -> Result<Value, String> {
+    let id = page_run_target(page_plugin, arguments)?;
+    let library = super::library(app)?;
+    let automation = library
+        .get(&id)
+        .filter(|a| {
+            a.instance
+                .as_ref()
+                .is_some_and(|instance| instance.plugin == page_plugin)
+        })
+        .ok_or_else(|| format!("「{page_plugin}」没有带 {id} 这条自动化"))?;
+    kotone_core::log::log(&format!(
+        "automation: 「{page_plugin}」的页面上玩家点了，跑 {}",
+        automation.id
+    ));
+    super::run_saved(
+        app,
+        &Caller::Player,
+        &automation.id,
+        &serde_json::Map::new(),
+        0,
+    )
+}
+
+// ---------- “这个插件能做什么”：弹窗和「设置 → 权限」那一行同一份 ----------
+
+/// 第一档的输出（ADR 067 的表，原则 8 还有屏幕标注），按显示的先后。
+const FIRST_TIER: &[&str] = &[
+    kotone_core::catalog::output::SAY,
+    kotone_core::catalog::output::DANMAKU,
+    kotone_core::catalog::output::CARD,
+    kotone_core::catalog::output::ASK_PLAYER,
+    kotone_core::catalog::output::OVERLAY_DRAW,
+];
+
+/// 一个工具在弹窗里的样子：名字、显示名、影响、副作用。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ToolInfo {
+    pub name: String,
+    pub title: String,
+    pub effect: kotone_core::catalog::Effect,
+    pub side_effects: Vec<String>,
+}
+
+/// 插件包里带的技能（`skills/<名字>/SKILL.md`）、会连的网站（清单 `[declares] network`）、登记的入口方法（第三方的：入口 +
+/// 游戏，例如 `game_chat.send` · `hello-game`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Package {
+    pub skills: Vec<(String, String)>,
+    pub network: Vec<String>,
+    pub methods: Vec<(String, Vec<String>)>,
+}
+
+/// 一个插件的“这个插件能做什么”（纯函数，测试直接调）。`automations` 是库里这个插件的实例；`tool` 查一个工具的样子（查不到
+/// 的当“动本机”，宁可多确认）；`today` 是今天叫了她几次。
+pub(crate) fn view(
+    plugin: &str,
+    row: &PluginAutomations,
+    automations: &[Automation],
+    tool: &dyn Fn(&str) -> Option<ToolInfo>,
+    today: u32,
+    package: &Package,
+) -> Value {
+    use kotone_core::catalog::{output, Effect};
+    let mut used: Vec<(&'static str, Vec<String>)> = Vec::new();
+    let mut note =
+        |output: &'static str, name: &str| match used.iter_mut().find(|(o, _)| *o == output) {
+            Some((_, names)) => {
+                if !names.iter().any(|n| n == name) {
+                    names.push(name.to_string());
+                }
+            }
+            None => used.push((output, vec![name.to_string()])),
+        };
+    let mut tools: Vec<(String, Vec<String>)> = Vec::new();
+    let mut presses = Vec::new();
+    for automation in automations {
+        let source = automation.action.source();
+        for output in library::outputs_used(source) {
+            note(output, &automation.name);
+        }
+        for name in library::tools_called(source).unwrap_or_default() {
+            let info = tool(&name);
+            let voice = info
+                .as_ref()
+                .is_some_and(|i| i.side_effects.iter().any(|e| e == "speaks-to-teammates"))
+                || name == output::GAME_VOICE;
+            if voice {
+                note(output::GAME_VOICE, &automation.name);
+            }
+            match tools.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, names)) => names.push(automation.name.clone()),
+                None => tools.push((name, vec![automation.name.clone()])),
+            }
+        }
+        if library::presses_keys(source) {
+            presses.push(automation.name.clone());
+        }
+    }
+    let names_of = |o: &str| {
+        used.iter()
+            .find(|(u, _)| *u == o)
+            .map(|(_, names)| names.clone())
+    };
+    let first: Vec<Value> = FIRST_TIER
+        .iter()
+        .filter_map(|o| names_of(o).map(|names| json!({"output": o, "automations": names})))
+        .collect();
+    let second: Vec<Value> = permissions::SECOND_TIER_OUTPUTS
+        .iter()
+        .filter_map(|o| {
+            names_of(o).map(|names| {
+                json!({
+                    "output": o,
+                    "on": row.second_tier_on(o),
+                    "default": row.builtin,
+                    "automations": names,
+                })
+            })
+        })
+        .collect();
+    let mut confirm: Vec<Value> = Vec::new();
+    if !presses.is_empty() {
+        confirm.push(json!({
+            "name": PROGRAM_INPUT,
+            "title": "",
+            "effect": Effect::Game.as_str(),
+            "state": tool_state(row, PROGRAM_INPUT, &[]),
+            "automations": presses,
+        }));
+    }
+    for (name, by) in &tools {
+        let info = tool(name).unwrap_or(ToolInfo {
+            name: name.clone(),
+            title: String::new(),
+            effect: Effect::Local,
+            side_effects: Vec::new(),
+        });
+        if info.effect == Effect::Read {
+            continue;
+        }
+        confirm.push(json!({
+            "name": name,
+            "title": info.title,
+            "effect": info.effect.as_str(),
+            "state": tool_state(row, name, &info.side_effects),
+            "automations": by,
+        }));
+    }
+    let asks = names_of(output::ASK).is_some();
+    // 不带自动化的第三方插件（ADR 067 第 3 期审查后）：也有一行，只有第一档里的“问你”（它经 MCP 问玩家），点了“好”才能问
+    let first = if automations.is_empty() {
+        vec![json!({"output": output::ASK_PLAYER, "automations": []})]
+    } else {
+        first
+    };
+    // 接管入口方法（第三方登记了 `[[methods]]` 的）：单独一个开关，默认关
+    let methods = (!row.builtin && !package.methods.is_empty()).then(|| {
+        json!({
+            "on": row.methods,
+            "entries": package.methods.iter().map(|(entry, games)| json!({"entry": entry, "games": games})).collect::<Vec<_>>(),
+        })
+    });
+    json!({
+        "plugin": plugin,
+        "name": if row.name.trim().is_empty() { plugin } else { row.name.as_str() },
+        "builtin": row.builtin,
+        "accepted": row.accepted,
+        "automations": automations.iter().map(|a| json!({
+            "id": a.id,
+            "name": a.name,
+            "enabled": a.instance.as_ref().is_some_and(|i| i.enabled),
+            "defaultEnabled": a.instance.as_ref().is_some_and(|i| i.default_enabled),
+        })).collect::<Vec<_>>(),
+        "firstTier": first,
+        "secondTier": second,
+        "asks": {
+            "used": asks,
+            "limit": row.ask_limit(),
+            "default": DEFAULT_ASKS_PER_DAY,
+            "max": permissions::MAX_ASKS_PER_DAY,
+            // 次数文件读不懂时当今天叫满了（数是最大值）：界面不写叫了几次，写“次数记录坏了”
+            "today": today.min(permissions::MAX_ASKS_PER_DAY),
+            "broken": today == u32::MAX,
+        },
+        "methods": methods,
+        "tools": confirm,
+        "skills": package.skills.iter().map(|(name, description)| json!({"name": name, "description": description})).collect::<Vec<_>>(),
+        "network": package.network,
+    })
+}
+
+/// 一个要确认的工具现在怎么样：`allowed`（内置插件清单里声明过的；程序自己按键内置也允许）、`confirmed`（玩家确认过、副作用
+/// 没多）、`confirm`（要玩家确认）。
+fn tool_state(row: &PluginAutomations, name: &str, side_effects: &[String]) -> &'static str {
+    if row.builtin && (name == PROGRAM_INPUT || row.declares(name)) {
+        return "allowed";
+    }
+    match row.tools.get(name) {
+        Some(seen) if side_effects.iter().all(|e| seen.contains(e)) => "confirmed",
+        _ => "confirm",
+    }
+}
+
+/// 插件包里的技能、会连的网站、登记的入口方法。
+fn package(plugin: &str) -> Package {
+    match crate::plugins::host::host() {
+        Some(host) => package_in(host, plugin),
+        None => Package::default(),
+    }
+}
+
+/// [`package`]，看给的这个宿主（测试）。
+pub(crate) fn package_in(host: &kotone_plugin::host::PluginHost, plugin: &str) -> Package {
+    let manifest = host.manifest(plugin);
+    let network = manifest
+        .as_ref()
+        .and_then(|m| m.declares.clone())
+        .map(|d| d.network)
+        .unwrap_or_default();
+    let methods = manifest
+        .map(|m| {
+            m.methods
+                .iter()
+                .map(|method| (method.entry.as_str().to_string(), method.games.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut skills = Vec::new();
+    if let Some(dir) = host.folder(plugin) {
+        if let Ok(entries) = std::fs::read_dir(dir.join("skills")) {
+            let mut paths: Vec<_> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+            paths.sort();
+            for path in paths {
+                let Ok(text) = std::fs::read_to_string(path.join("SKILL.md")) else {
+                    continue;
+                };
+                if let Ok(skill) = kotone_plugin::bundle::parse_skill(&text) {
+                    skills.push((skill.name, skill.description));
+                }
+            }
+        }
+    }
+    Package {
+        skills,
+        network,
+        methods,
+    }
+}
+
+/// 这一刻能调的工具里查一个（和程序里 `tool()` 同一份目录）。
+fn tool_info(rules: &super::ToolRules, name: &str) -> Option<ToolInfo> {
+    let entry = rules.catalog_entry(name)?;
+    let derived = kotone_core::catalog::effect_of(&entry.side_effects);
+    let effect = crate::foundation::catalog::catalog()
+        .get(&entry.name)
+        .map_or(derived, |cap| cap.effect.max(derived));
+    Some(ToolInfo {
+        name: entry.name.clone(),
+        title: rules.title_of(name),
+        effect,
+        side_effects: entry.side_effects.clone(),
+    })
+}
+
+/// 库里每个插件带的自动化（按插件分组，插件按第一次出现的先后）。
+fn instances_by_plugin(app: &AppHandle) -> Vec<(String, Vec<Automation>)> {
+    let Ok(library) = super::library(app) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, Vec<Automation>)> = Vec::new();
+    for automation in library.list() {
+        let Some(plugin) = automation.instance.as_ref().map(|i| i.plugin.clone()) else {
+            continue;
+        };
+        match out.iter_mut().find(|(p, _)| *p == plugin) {
+            Some((_, list)) => list.push(automation),
+            None => out.push((plugin, vec![automation])),
+        }
+    }
+    out
+}
+
+fn views(app: &AppHandle, only: Option<&str>) -> Vec<Value> {
+    let table = permissions::store::table();
+    let rules = super::ToolRules::now(app);
+    let asks = kotone_script::daily_asks::current();
+    let today = kotone_script::daily_asks::today();
+    let mut plugins = instances_by_plugin(app);
+    // 不带自动化的第三方插件也有一行（只有第一档，点了“好”它才能问玩家）
+    if let Some(host) = crate::plugins::host::host() {
+        for id in host.ids() {
+            if host.transport(&id) != Some("in_process") && !plugins.iter().any(|(p, _)| *p == id) {
+                plugins.push((id, Vec::new()));
+            }
+        }
+    }
+    plugins
+        .into_iter()
+        .filter(|(plugin, _)| only.map_or(true, |o| o == plugin))
+        .map(|(plugin, automations)| {
+            let mut row = table
+                .plugin_automations
+                .get(&plugin)
+                .cloned()
+                .unwrap_or_default();
+            if row.name.trim().is_empty() {
+                row.name = automations
+                    .first()
+                    .and_then(|a| a.instance.as_ref())
+                    .map(|i| i.plugin_name.clone())
+                    .unwrap_or_default();
+            }
+            view(
+                &plugin,
+                &row,
+                &automations,
+                &|name| tool_info(&rules, name),
+                asks.count(&plugin, &today),
+                &package(&plugin),
+            )
+        })
+        .collect()
+}
+
+/// 插件带的自动化能用什么：`plugin` 给了只要那一个（没带自动化是 null），没给是全部（「设置 → 权限」）。
+#[tauri::command]
+pub fn plugin_automation_grants(app: AppHandle, plugin: Option<String>) -> Value {
+    let all = views(&app, plugin.as_deref());
+    match plugin {
+        Some(_) => all.into_iter().next().unwrap_or(Value::Null),
+        None => Value::Array(all),
+    }
+}
+
+/// 玩家改一处（一次只改一样）。
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GrantChange {
+    /// 弹窗里点了“好”（第三方插件的第一档跟着允许；内置记下“弹过了”）。
+    #[serde(default)]
+    pub accept: bool,
+    /// 第二档的一样（`game_chat.send` / `game_voice.say` / `ask`）打开或关。
+    #[serde(default)]
+    pub output: Option<String>,
+    #[serde(default)]
+    pub on: Option<bool>,
+    /// 叫她每天最多几次。
+    #[serde(default)]
+    pub asks_per_day: Option<u32>,
+    /// 确认一个工具（照它这一刻的副作用记），或者撤销确认。
+    #[serde(default)]
+    pub confirm_tool: Option<String>,
+    #[serde(default)]
+    pub revoke_tool: Option<String>,
+    /// 接管入口方法（第三方登记的“这个游戏怎么发聊天 / 读聊天 / 说到游戏语音里”）打开或关。
+    #[serde(default)]
+    pub methods: Option<bool>,
+}
+
+/// 把一处改动落到那一行上（纯函数，测试直接调）。`side_effects`：要确认的那个工具这一刻的副作用。
+pub(crate) fn apply(
+    row: &mut PluginAutomations,
+    change: &GrantChange,
+    side_effects: Option<Vec<String>>,
+) -> Result<(), String> {
+    if change.accept {
+        row.accepted = true;
+    }
+    if let Some(output) = &change.output {
+        if !permissions::SECOND_TIER_OUTPUTS.contains(&output.as_str()) {
+            return Err(format!("{output} 不是第二档的输出"));
+        }
+        let on = change.on.ok_or("要写 on（打开 true / 关 false）")?;
+        row.outputs.insert(output.clone(), on);
+    }
+    if let Some(n) = change.asks_per_day {
+        if n > permissions::MAX_ASKS_PER_DAY {
+            return Err(format!("每天最多 {} 次", permissions::MAX_ASKS_PER_DAY));
+        }
+        row.asks_per_day = (n != DEFAULT_ASKS_PER_DAY).then_some(n);
+    }
+    if let Some(tool) = &change.confirm_tool {
+        row.tools
+            .insert(tool.clone(), side_effects.unwrap_or_default());
+    }
+    if let Some(tool) = &change.revoke_tool {
+        row.tools.remove(tool);
+    }
+    if let Some(on) = change.methods {
+        if row.builtin {
+            return Err("Kotone 自带的插件没有这个开关".into());
+        }
+        row.methods = on;
+    }
+    Ok(())
+}
+
+/// 玩家在插件的弹窗或「设置 → 权限」里改插件带的自动化那一行（只有界面调它）。改完重新交一遍插件带的自动化（第三方点了“好”就不再
+/// 挡它的实例）、界面刷新。返回改完的“这个插件能做什么”。
+#[tauri::command]
+pub fn plugin_automation_grant_set(
+    app: AppHandle,
+    plugin: String,
+    change: GrantChange,
+) -> Result<Value, String> {
+    let side_effects = match change.confirm_tool.as_deref() {
+        Some(PROGRAM_INPUT) => Some(Vec::new()),
+        Some(tool) => Some(
+            super::ToolRules::now(&app)
+                .catalog_entry(tool)
+                .map(|e| e.side_effects.clone())
+                .ok_or_else(|| format!("现在没有 {tool} 这个工具（插件没连上或者关着）"))?,
+        ),
+        None => None,
+    };
+    // 先在副本上改，改成了才写；没登记过的插件报错（不建这一行）
+    permissions::store::set_plugin_automations(&plugin, |row| apply(row, &change, side_effects))?;
+    kotone_core::log::log(&format!(
+        "permissions: 玩家改了「{plugin}」带的自动化能用的：{change:?}"
+    ));
+    super::bundled::refresh(&app);
+    let _ = app.emit("kotone://automations-updated", ());
+    Ok(plugin_automation_grants(app, Some(plugin)))
+}
+
+#[cfg(test)]
+mod tests;

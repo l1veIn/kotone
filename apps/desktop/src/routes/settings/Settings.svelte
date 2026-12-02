@@ -29,6 +29,7 @@
   import type { ElevationNoticeReason } from "../../lib/ipc/contracts";
   import InjectionBlockedDialog from "../../lib/components/InjectionBlockedDialog.svelte";
   import UpdateDialog from "../../lib/components/UpdateDialog.svelte";
+  import PluginGrantDialog from "../../lib/components/plugins/PluginGrantDialog.svelte";
   import { appState } from "../../lib/stores/state";
   import Onboarding from "./Onboarding.svelte";
   import type { DeepSeekSetupResult } from "../../lib/deepseekSetup";
@@ -379,4 +380,6 @@
   <!-- 右上角 toast 堆叠（fixed 定位，z 高于向导） -->
   <Sonner theme={$resolvedTheme} />
   <UpdateDialog />
+  <!-- 插件带的自动化能做什么（ADR 067 第 3 期）：全 Kotone 一个，第三方信任连上时、内置第一次打开时弹 -->
+  <PluginGrantDialog />
 </div>

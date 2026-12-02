@@ -1024,3 +1024,16 @@ test("settings 交互 → 悬浮窗: show, pop up the mini chat for pushes, how 
   await expect(page.getByTestId("bubble-reset")).toBeDisabled();
   expect(await page.evaluate(() => (window as unknown as { floatingSettings: { calls: string[] } }).floatingSettings.calls)).toContain("floating_reposition");
 });
+
+test("bubble: a card from a plugin's own automation keeps the automation name (插件名 · 自动化名)", async ({ page }) => {
+  await open(page, { width: 460, height: 200 });
+  // i18n-ignore-start：示例（hello 插件带的自动化的卡片，ADR 067 第 3 期）
+  await page.evaluate(() => window.floatingTest.view({
+    revision: 41, since: Date.now(), ring: { totalMs: 6_000, leftMs: 6_000, running: true, atMs: Date.now() },
+    lines: [{ id: "hello:run-1-1", plugin: "hello", pluginName: "你好 · 打完招呼放一张卡片", key: "run-1-1", conversationId: "c1", untilDone: false, cells: [{ text: "hello 打了个招呼" }] }],
+  }));
+  const lines = page.getByTestId("floating-line");
+  await expect(lines).toHaveCount(1);
+  await expect(lines.first()).toHaveAttribute("aria-label", "你好 · 打完招呼放一张卡片的推送");
+  // i18n-ignore-end
+});

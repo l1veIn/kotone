@@ -129,6 +129,9 @@ fn tally(count: impl Fn(kotone_core::catalog::Effect) -> Counts) -> Tally {
     EFFECTS.iter().map(|e| (e.as_str(), count(*e))).collect()
 }
 
+/// 总表“插件带的自动化”那一行照的那个假想插件（第三方、点过“好”）。
+const OVERVIEW_PLUGIN: &str = "overview-plugin";
+
 /// 总表的每一行（她、你写的 / 她写的 / 插件带的自动化、外部 Agent 的默认）：照真调用时的判断数（纯函数，测试对照真调用的结果）。
 pub(crate) fn overview_rows(
     policy: &kotone_core::permissions::Policy,
@@ -170,6 +173,47 @@ pub(crate) fn overview_rows(
         }
         c
     });
+    // 插件带的自动化（ADR 067 第 3 期，每个插件一行；总表这一格是“第三方插件、玩家点过‘好’、什么都还没打开”的默认）：只读的允许，
+    // 别的要玩家在插件页或这一页确认；程序自己按键也要确认（再看按游戏的规则）
+    let plugin_table = {
+        let mut t = table.clone();
+        t.plugin_automations.insert(
+            OVERVIEW_PLUGIN.into(),
+            kotone_core::permissions::PluginAutomations {
+                accepted: true,
+                ..Default::default()
+            },
+        );
+        t
+    };
+    let plugin_program = Caller::automation(
+        format!("{OVERVIEW_PLUGIN}.x"),
+        kotone_core::catalog::Author::Plugin {
+            id: OVERVIEW_PLUGIN.into(),
+        },
+    );
+    let plugin = tally(|effect| {
+        let mut c = Counts::default();
+        for entry in bindable.entries().iter().filter(|e| effect_of(e) == effect) {
+            if kotone_agent::permissions::program_callable(entry).is_err() {
+                continue;
+            }
+            match plugin_table.program_standing(
+                &plugin_program,
+                &request(entry, &empty),
+                None,
+                true,
+            ) {
+                Standing::Run => c.allow += 1,
+                Standing::Confirm { .. } => c.ask += 1,
+                Standing::Refused { .. } => c.deny += 1,
+            }
+        }
+        if effect == kotone_core::catalog::Effect::Game {
+            c.scoped += 1;
+        }
+        c
+    });
     // 外部 Agent 的默认（没设完全信任的连接）：工具服务给它的能力，照权限表
     let stranger = Caller::external_connection("", "c-overview");
     let external = tally(|effect| {
@@ -193,7 +237,7 @@ pub(crate) fn overview_rows(
         ("companion", companion),
         ("automationPlayer", automation.clone()),
         ("automationCompanion", automation.clone()),
-        ("automationPlugin", automation),
+        ("automationPlugin", plugin),
         ("externalAgent", external),
     ]
 }
@@ -226,7 +270,12 @@ pub(crate) fn permissions_overview(app: AppHandle) -> Value {
                 .iter()
                 .map(|(effect, counts)| (effect.to_string(), counts.json()))
                 .collect();
-            let note = caller.starts_with("automation").then_some("saved");
+            // 自动化要问的是“保存时问”；插件带的是“要你确认”（插件页的弹窗、下面那几行，ADR 067）
+            let note = match caller {
+                "automationPlugin" => Some("plugin"),
+                c if c.starts_with("automation") => Some("saved"),
+                _ => None,
+            };
             json!({"caller": caller, "effects": effects, "note": note})
         })
         .collect();

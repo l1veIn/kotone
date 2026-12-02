@@ -82,6 +82,16 @@ pub enum CardFrom {
         run: String,
         n: u32,
     },
+    /// 插件带的自动化（ADR 067 第 3 期）：记在那个插件下面（聊天里的插件页面按插件读，`ui://<插件>/…` 在聊天里 inline、
+    /// 悬浮窗只显示摘要，ADR 066），来源“插件名 · 自动化名”。`id` 是实例 id（`<插件>.<自动化>`）。
+    PluginAutomation {
+        plugin: String,
+        plugin_name: String,
+        id: String,
+        name: String,
+        run: String,
+        n: u32,
+    },
     /// 外部 Agent：它自报的名字、这条连接的编号（工具服务按连接凭证算的，`Caller::ExternalAgent.connection`）。带 key 的
     /// 卡片按连接分（名字是自报的，别的连接冒用同名改不了这一张）。
     ExternalAgent {
@@ -91,12 +101,27 @@ pub enum CardFrom {
 }
 
 impl CardFrom {
-    /// 记录里的插件 id、`pluginName`（“自动化 · 名字”“外部 Agent · 名字”）、清单那一条的 id、标题。
-    fn shape(&self) -> (&'static str, String, String, String) {
+    /// 记录里的插件 id、`pluginName`（“自动化 · 名字”“插件名 · 自动化名”“外部 Agent · 名字”）、清单那一条的 id、标题。
+    fn shape(&self) -> (String, String, String, String) {
         use crate::foundation::output::deliver::{automation_source, external_agent_source};
         match self {
+            CardFrom::PluginAutomation {
+                plugin,
+                plugin_name,
+                id,
+                name,
+                ..
+            } => (
+                plugin.clone(),
+                plugin_automation_source(plugin_name, name),
+                id.clone(),
+                match name.trim() {
+                    "" => plugin_name.clone(),
+                    name => name.to_string(),
+                },
+            ),
             CardFrom::Automation { id, name, .. } => (
-                AUTOMATION_PUSH_PLUGIN,
+                AUTOMATION_PUSH_PLUGIN.to_string(),
                 automation_source(name),
                 id.clone().unwrap_or_else(|| ADHOC_TRIGGER.to_string()),
                 match name.trim() {
@@ -105,7 +130,7 @@ impl CardFrom {
                 },
             ),
             CardFrom::ExternalAgent { name, .. } => (
-                EXTERNAL_AGENT_PUSH_PLUGIN,
+                EXTERNAL_AGENT_PUSH_PLUGIN.to_string(),
                 external_agent_source(name),
                 EXTERNAL_AGENT_PUSH_PLUGIN.to_string(),
                 match name.trim() {
@@ -123,6 +148,9 @@ impl CardFrom {
             CardFrom::Automation { name, .. } => {
                 crate::foundation::output::deliver::automation_source(name)
             }
+            CardFrom::PluginAutomation {
+                plugin_name, name, ..
+            } => plugin_automation_source(plugin_name, name),
             CardFrom::ExternalAgent { .. } => "外部 Agent".to_string(),
         }
     }
@@ -135,6 +163,8 @@ impl CardFrom {
                 (format!("{}:{key}", id.as_deref().unwrap_or(run)), false)
             }
             (CardFrom::Automation { run, n, .. }, None) => (format!("{run}-{n}"), true),
+            (CardFrom::PluginAutomation { id, .. }, Some(key)) => (format!("{id}:{key}"), false),
+            (CardFrom::PluginAutomation { run, n, .. }, None) => (format!("{run}-{n}"), true),
             (CardFrom::ExternalAgent { name, connection }, Some(key)) => (
                 format!("{}:{key}", connection.as_deref().unwrap_or(name)),
                 false,
@@ -162,28 +192,71 @@ pub fn post_card(
             in_text: from.in_text(),
             fresh,
         },
-        plugin,
+        &plugin,
         &plugin_name,
         &spec,
         push,
     )
 }
 
-/// 卡片的样子：插件 `automation`（外部 Agent 是 `external-agent`），清单里那一条的 id = 自动化 id（临时程序 `adhoc`）、
-/// 名字 = 自动化的名字（外部 Agent 的名字），只有一行（显示几秒就收起），一格就是 `summary`（最多 40 字，
-/// [`PushCell::ONE_CELL_MAX_CHARS`]）；`tell_her` 才给她那句（就是这句摘要）。
+/// 测试：照 [`post_card`] 新放一张卡片的那条路记进这份对话存储（同一个 key、样子、记录、给她的那句、挑哪段对话、记进对话都是
+/// 同一份代码；只是不经 `AppHandle`：不发界面事件、不弹悬浮窗）。返回记进的那段对话。
+#[cfg(test)]
+pub(crate) fn post_card_in(
+    store: &ConversationStore,
+    from: &CardFrom,
+    card: &kotone_core::output::args::Card,
+) -> Result<String, String> {
+    let (key, fresh) = from.key(card.key.as_deref());
+    let (spec, push) = card_push(from, &key, card);
+    let (plugin, plugin_name, _, _) = from.shape();
+    let sender = Sender::Card {
+        source: plugin_name.clone(),
+        in_text: from.in_text(),
+        fresh,
+    };
+    let record = pushes::record(&plugin, &plugin_name, &spec, &push, "");
+    let messages = new_messages(&sender, &plugin_name, &push, record, now_ms());
+    let conversation = target_conversation(store)?;
+    super::when_free::post_locked(
+        &Mutex::new(Inner::default()),
+        store,
+        &mut kotone_agent::push::Desk::default(),
+        &conversation,
+        &messages,
+        IfBusy::Wait,
+        // 她空着（测试里没有在跑的一轮）：马上记进对话
+        true,
+    );
+    Ok(conversation)
+}
+
+/// 卡片的样子：插件 `automation`（外部 Agent 是 `external-agent`，插件带的自动化是那个插件），清单里那一条的 id = 自动化 id
+/// （临时程序 `adhoc`）、名字 = 自动化的名字（外部 Agent 的名字），只有一行（显示几秒就收起），一格就是 `summary`（最多 40 字，
+/// [`PushCell::ONE_CELL_MAX_CHARS`]）；`tell_her` 才给她那句（就是这句摘要）。**带了界面**（`ui`，只有插件带的自动化能带，
+/// ADR 067 第 3 期）：是一张插件页面的卡片（聊天里 inline，悬浮窗只显示 `summary`，ADR 066），不另写一行。
 fn card_push(
     from: &CardFrom,
     key: &str,
     card: &kotone_core::output::args::Card,
 ) -> (PushSpec, Push) {
     let (_, _, id, title) = from.shape();
+    let page = card.ui.as_ref().map(|ui| kotone_plugin_api::PushCard {
+        title: title.clone(),
+        uri: ui.uri.clone(),
+        params: ui.params.clone(),
+        data: ui.data.clone(),
+    });
     let spec = PushSpec {
         id: id.clone(),
         title,
         when: String::new(),
         what: String::new(),
-        forms: vec![PushForm::Line],
+        forms: vec![if page.is_some() {
+            PushForm::Card
+        } else {
+            PushForm::Line
+        }],
         until_done: false,
         priority: PushPriority::Normal,
         enabled_by_default: true,
@@ -198,12 +271,22 @@ fn card_push(
                 tone: None,
             }],
         }),
+        card: page,
         summary: card.summary.clone(),
         tell_her: card.tell_her,
         ..Push::default()
     }
     .shaped(&spec);
     (spec, push)
+}
+
+/// 插件带的自动化的卡片、给她那句里的来源：“插件名 · 自动化名”（ADR 061：“英雄联盟 · 成装提醒”）。
+fn plugin_automation_source(plugin_name: &str, name: &str) -> String {
+    match (plugin_name.trim(), name.trim()) {
+        ("", name) => crate::foundation::output::deliver::automation_source(name),
+        (plugin, "") => plugin.to_string(),
+        (plugin, name) => format!("{plugin} · {name}"),
+    }
 }
 
 /// 自动化、外部 Agent 的卡片给她的那句（带了 `tell_her` 才有；不叫模型，她之后在对话里看得到）：说法照插件推送（“系统消息，
@@ -663,6 +746,7 @@ mod tests {
             summary: summary.into(),
             key: key.map(str::to_string),
             tell_her,
+            ui: None,
         }
     }
 
@@ -686,7 +770,7 @@ mod tests {
         assert_eq!((key.as_str(), fresh), ("run-7-2", true));
         let (spec, push) = card_push(&from, &key, &card(" 记得买真眼 ", None, false));
         let (plugin, plugin_name, _, _) = from.shape();
-        let record = pushes::record(plugin, &plugin_name, &spec, &push, "");
+        let record = pushes::record(&plugin, &plugin_name, &spec, &push, "");
         assert_eq!(
             record,
             json!({
@@ -743,7 +827,7 @@ mod tests {
         for tell_her in [true, false] {
             let (spec, push) =
                 card_push(&from, "run-3-1", &card("对面打野 6 级了", None, tell_her));
-            let record = pushes::record(plugin, &plugin_name, &spec, &push, "");
+            let record = pushes::record(&plugin, &plugin_name, &spec, &push, "");
             assert_eq!(record["pluginName"], "自动化 · 打野提醒");
             let messages = new_messages(&sender, &plugin_name, &push, record, 7);
             assert!(
@@ -785,7 +869,12 @@ mod tests {
         };
         let (plugin, plugin_name, id, title) = from.shape();
         assert_eq!(
-            (plugin, plugin_name.as_str(), id.as_str(), title.as_str()),
+            (
+                plugin.as_str(),
+                plugin_name.as_str(),
+                id.as_str(),
+                title.as_str()
+            ),
             (
                 "external-agent",
                 "外部 Agent · Claude",

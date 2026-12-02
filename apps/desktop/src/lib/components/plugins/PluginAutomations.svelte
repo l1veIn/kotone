@@ -7,11 +7,16 @@
   import { Button } from "$lib/components/ui/button";
   import PluginAutomationItem from "$lib/components/plugins/PluginAutomationItem.svelte";
   import { listSaved, pluginAutomations, subscribeAutomations, type Automation } from "$lib/automation";
+  import PluginGrantPanel from "$lib/components/plugins/PluginGrantPanel.svelte";
+  import { pluginGrants, setPluginGrant, type PluginGrants } from "$lib/pluginGrants";
+  import { errText, toast } from "$lib/stores/ui";
   import { openTarget } from "$lib/stores/navigation";
   import { m } from "$lib/paraglide/messages.js";
 
   let { plugin }: { plugin: string } = $props();
   let items = $state<Automation[]>([]);
+  /** 它带的自动化能做什么（ADR 067 第 3 期：和弹出来的说明、「设置 → 权限」那一行同一份）。 */
+  let grants = $state<PluginGrants | null>(null);
   let version = 0;
 
   async function refresh() {
@@ -21,6 +26,21 @@
       if (current === version) items = pluginAutomations(saved.automations, plugin);
     } catch {
       if (current === version) items = [];
+    }
+    try {
+      const next = await pluginGrants(plugin);
+      if (current === version) grants = next;
+    } catch {
+      if (current === version) grants = null;
+    }
+  }
+
+  async function accept() {
+    if (!grants) return;
+    try {
+      grants = await setPluginGrant(grants.plugin, { accept: true });
+    } catch (error) {
+      toast(false, m.system_grants_failed({ error: errText(error) }));
     }
   }
 
@@ -53,6 +73,18 @@
           <PluginAutomationItem {item} onChanged={() => void refresh()} />
         {/each}
       </ul>
+      {#if grants}
+        <!-- 它们能做什么：两档、叫她每天最多几次 · 今天叫了几次、要确认的工具（和「设置 → 权限」那一行一样） -->
+        <div class="rounded-2xl border border-hairline bg-card/70 px-4 py-3" data-testid="plugin-automations-grants">
+          <div class="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span data-testid="plugin-grants-state">{grants.accepted || grants.builtin ? m.system_grants_accepted() : m.system_grants_not_accepted()}</span>
+            {#if !grants.accepted && !grants.builtin}
+              <Button size="sm" class="h-7 px-2 text-xs" data-testid="plugin-grants-accept" onclick={() => void accept()}>{m.system_grants_accept()}</Button>
+            {/if}
+          </div>
+          <PluginGrantPanel {grants} onchange={(next) => (grants = next)} />
+        </div>
+      {/if}
     </section>
   {/if}
 </div>

@@ -22,8 +22,8 @@ pub const PLUGIN_TOOL_METHODS: &[(&str, &str, &str)] =
     &[(GAME_VOICE_SAY, "game-voice", "voice_chat.say")];
 
 /// 从内置插件表建（只认内置插件）。插件没装的那一项不登记。第三方插件（玩家 `mcp.json` 里的，ADR 065 第 5 期起在插件桥的
-/// 新宿主里）0.2 清单里声明的 `[[methods]]` 也不进方法表：在 ADR 067 的两档授权做好、玩家允许以前一律不开
-/// （`plugins::host::methods` 里筛掉，开关是 `plugins::host::THIRD_PARTY_METHODS`）。
+/// 新宿主里）0.2 清单里声明的 `[[methods]]` 不在这里：玩家给它打开了“接管入口方法”才进方法表（ADR 067 第 3 期，
+/// `plugins::host::third_party_method_open`，单独一个开关，不跟第二档绑）。
 pub fn build(plugins: &[Arc<dyn Plugin>]) -> MethodTable {
     let mut table = MethodTable::builtin();
     for plugin in plugins {

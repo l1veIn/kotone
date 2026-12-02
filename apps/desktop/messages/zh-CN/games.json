@@ -456,7 +456,7 @@
   "auto_plugin_turned_off": "已关掉「{name}」",
   "auto_plugin_change_failed": "没改成：{error}",
   "auto_plugin_blocked_plugin_off": "「{plugin}」插件关着，它带的自动化不跑",
-  "auto_plugin_blocked_needs_permission": "第三方插件带的自动化，要先在权限里允许才会运行（这一版还不能允许）",
+  "auto_plugin_blocked_needs_permission": "第三方插件带的自动化，要先在权限里允许才会运行：在插件页弹出来的说明里点“好”，或者去「设置 → 权限」",
   "auto_plugin_blocked_other": "现在不跑：{reason}",
   "auto_plugin_notice": "插件升级到 {version} 以后，{params}对不上新版本，已恢复默认",
   "auto_plugin_notice_param": "「{label}」",

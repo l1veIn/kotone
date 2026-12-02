@@ -131,6 +131,49 @@ pub(super) fn caller_of(
     }
 }
 
+/// 卡片是谁放的（ADR 061：卡片上写来源）。插件带的自动化（ADR 067 第 3 期）记在那个插件下面（聊天里的插件页面要按插件读），
+/// 来源“插件名 · 自动化名”；带界面（`ui`）的只能是插件带的自动化、只能是它自己插件的页面。别的自动化照旧“自动化 · 名字”，
+/// 不能带界面。
+pub(super) fn card_from(
+    caller: &Caller,
+    automation_id: Option<String>,
+    name: &str,
+    run: &str,
+    n: u32,
+    card: &kotone_script::Card,
+) -> Result<crate::companion::agent::CardFrom, String> {
+    use crate::companion::agent::CardFrom;
+    match (super::grants::plugin_of(caller), &card.ui) {
+        (Some(plugin), ui) => {
+            if let Some(ui) = ui {
+                if ui.plugin() != plugin {
+                    return Err(format!(
+                        "卡片的界面只能是「{plugin}」自己的页面（ui://{plugin}/…），不能是 {}",
+                        ui.uri
+                    ));
+                }
+            }
+            Ok(CardFrom::PluginAutomation {
+                plugin: plugin.to_string(),
+                plugin_name: super::grants::plugin_name(plugin),
+                id: automation_id.unwrap_or_default(),
+                name: name.to_string(),
+                run: run.to_string(),
+                n,
+            })
+        }
+        (None, Some(_)) => {
+            Err("卡片带界面（ui）只给插件带的自动化用：要给玩家看，写 summary".to_string())
+        }
+        (None, None) => Ok(CardFrom::Automation {
+            id: automation_id,
+            name: name.to_string(),
+            run: run.to_string(),
+            n,
+        }),
+    }
+}
+
 /// 绑定的窗口是哪个游戏：照地基的“现在的状态”（`kotone.state`）认——绑窗口时它就是前台窗口，地基记着的在前台的那个
 /// 游戏就是它。地基没记着（游戏库不认识的游戏、只有通用配置的；刚开、游戏库还没报）时是 None。
 fn bound_game(session: &GameSession) -> Option<String> {
@@ -534,21 +577,46 @@ pub(super) fn game_act_in_scope(
     confirmed: Option<&Confirmed>,
     scope: Option<&kotone_core::permissions::Scope>,
 ) -> Result<(), String> {
-    use kotone_core::permissions::{store, Standing};
+    game_act_in_scope_with(
+        &kotone_core::permissions::store::table(),
+        caller,
+        entry,
+        confirmed,
+        scope,
+    )
+}
+
+/// [`game_act_in_scope`]，照给的这张表（测试）。插件带的自动化（ADR 067 第 3 期）：确认记在权限表那个插件的一行
+/// （`plugin_confirmed`），不看自动化自己的 `confirmed`；要确认时说去插件页或「设置 → 权限」。
+pub(super) fn game_act_in_scope_with(
+    table: &kotone_core::permissions::ScopedTable,
+    caller: &Caller,
+    entry: &ToolEntry,
+    confirmed: Option<&Confirmed>,
+    scope: Option<&kotone_core::permissions::Scope>,
+) -> Result<(), String> {
+    use kotone_core::permissions::Standing;
     let tool = entry.name.as_str();
-    let seen: Option<Vec<&str>> = confirmed
-        .and_then(|map| map.get(tool))
-        .map(|effects| effects.iter().map(String::as_str).collect());
+    let plugin = super::grants::plugin_of(caller);
+    let seen: Option<Vec<&str>> = match plugin {
+        Some(plugin) => table.plugin_confirmed(plugin, tool),
+        None => confirmed
+            .and_then(|map| map.get(tool))
+            .map(|effects| effects.iter().map(String::as_str).collect()),
+    };
     let args = serde_json::Value::Object(Default::default());
     let request = kotone_agent::permissions::request(entry, &args);
-    match store::table().program_standing_in(
+    match table.program_standing_in(
         caller,
         &request,
         seen.as_deref(),
-        confirmed.is_some(),
+        confirmed.is_some() || plugin.is_some(),
         scope,
     ) {
         Standing::Run => Ok(()),
+        Standing::Confirm { reason } if plugin.is_some() => Err(format!(
+            "要先在插件页或「设置 → 权限」里确认，才能调用 {tool}（{reason}）"
+        )),
         Standing::Confirm { reason } => Err(format!(
             "要先在「自动化」页点“允许”，才能调用 {tool}（{reason}）"
         )),
@@ -626,6 +694,8 @@ impl ScriptHost for DesktopHost {
 
     /// 经本体的“发到游戏”入口（ADR 041 D1）：游戏配置的聊天键和频道、等修饰键、排队都在入口里。
     fn chat(&self, text: &str, channel: Option<&str>) -> Result<(), String> {
+        // 插件带的自动化：“发到游戏聊天”是第二档（ADR 067），没打开就拒（程序出错结束，执行记录写 PERMISSION_DENIED 和去哪打开）
+        super::grants::gate_now(&self.caller, kotone_core::catalog::output::GAME_CHAT)?;
         self.win.require_window()?;
         let request = chat_request(text, channel, self.caller.clone(), &self.cancel);
         let outcome = crate::foundation::game_chat::entry(&self.app)
@@ -671,6 +741,7 @@ impl ScriptHost for DesktopHost {
     /// [`SAY_LIMIT`]；停下就跟着停，等投递收尾最多 [`SAY_GRACE`]。
     fn say(&self, say: &kotone_script::Say, danmaku: bool) -> Result<(), String> {
         use crate::foundation::output::deliver::{automation_source, By};
+        super::grants::gate_now(&self.caller, kotone_core::catalog::output::SAY)?;
         let kinds = if danmaku {
             vec![DeliveryKind::Voice, DeliveryKind::Danmaku]
         } else {
@@ -693,6 +764,7 @@ impl ScriptHost for DesktopHost {
 
     /// 弹幕，不阻塞（不排说话队列，只出弹幕的一次一条）。弹不出来（例如独占全屏）只记日志，不算程序出错（ADR 045“代价”）。
     fn danmaku(&self, text: &str) -> Result<(), String> {
+        super::grants::gate_now(&self.caller, kotone_core::catalog::output::DANMAKU)?;
         let app = self.app.clone();
         let text = text.to_string();
         let run_id = self.run_id.clone();
@@ -716,19 +788,23 @@ impl ScriptHost for DesktopHost {
     /// 悬浮窗显示一行，不调用模型、不出声；来源“自动化 · 名字”；同一个 key 原地更新，没带 key 的每张都是新的
     /// （`<执行记录 id>-<第几张>`）；带了 `tell_her` 才附一条给她的那句（不叫模型，她之后在对话里看得到）。
     fn card(&self, card: &kotone_script::Card) -> Result<(), String> {
+        super::grants::gate_now(&self.caller, kotone_core::catalog::output::CARD)?;
         let n = self.cards.fetch_add(1, Ordering::SeqCst) + 1;
-        let from = crate::companion::agent::CardFrom::Automation {
-            id: self.action.automation_id.clone(),
-            name: self.action.name.clone(),
-            run: self.run_id.clone(),
+        let from = card_from(
+            &self.caller,
+            self.action.automation_id.clone(),
+            &self.action.name,
+            &self.run_id,
             n,
-        };
+            card,
+        )?;
         crate::companion::agent::post_card(&self.app, &from, card).map(|_| ())
     }
 
     /// 问玩家（ADR 061 的 `ask_player`）：卡片上的按钮（窗口右下角，哪一页都看得到），玩家在通话里时问题也念出来、说出来的
     /// 回答也算；返回选中的那一项，超时 None；停下就不等了（记成已取消）。
     fn ask_player(&self, ask: &kotone_script::AskPlayer) -> Result<Option<String>, String> {
+        super::grants::gate_now(&self.caller, kotone_core::catalog::output::ASK_PLAYER)?;
         let source = crate::foundation::output::deliver::automation_source(&self.action.name);
         let speak = crate::companion::call::active();
         let cancel = self.cancel.clone();
@@ -742,11 +818,13 @@ impl ScriptHost for DesktopHost {
     /// 画屏幕标注（ADR 074 的 `overlay.draw`，程序里 `draw{}`）：调用方是这段程序（每个调用方各算各的上限）；画不了
     /// （满了、太快、独占全屏、全压在避让区上）返回原因，程序拿到 `nil, 原因`。
     fn draw(&self, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+        super::grants::gate_now(&self.caller, kotone_core::catalog::output::OVERLAY_DRAW)?;
         crate::foundation::overlay::annotations::draw(&self.app, &self.caller, args)
     }
 
     /// 清掉这段程序自己画的标注（ADR 074 的 `overlay.clear`，程序里 `clear(key?)`）。
     fn clear_drawing(&self, key: Option<&str>) -> Result<usize, String> {
+        super::grants::gate_now(&self.caller, kotone_core::catalog::output::OVERLAY_CLEAR)?;
         Ok(crate::foundation::overlay::annotations::clear_own(
             &self.app,
             &self.caller,
@@ -758,16 +836,46 @@ impl ScriptHost for DesktopHost {
     /// 事件填进来的值）；按游戏事件触发的每个自动化每局最多叫她 3 次（超了不交、返回 false）；然后等她空下来
     /// （最多 2 分钟，期间停下就什么都不发）交给主会话，附上触发它的事件。
     fn ask(&self, text: &str) -> Result<bool, String> {
+        Ok(self.ask_checked(text)? == kotone_script::Asked::Sent)
+    }
+
+    /// 交给她，插件带的自动化先过两道（ADR 067 第 3 期，[`super::grants::ask_gate`]）：第二档“叫她”打开没有（没打开
+    /// `false, "PERMISSION_DENIED"`）、这个插件今天叫满了没有（`false, "LIMIT_REACHED"`）；每局 3 次照旧，两个都要满足。
+    fn ask_checked(&self, text: &str) -> Result<kotone_script::Asked, String> {
         self.action.check_ask(text)?;
         let automation = self.action.automation_id.as_deref().unwrap_or_default();
-        if let Some(event) = &self.action.event {
-            if !super::on_event::take_ask(automation, event.game_id()) {
-                kotone_core::log::log(&format!(
-                    "automation {automation}: 这局已经叫过她 {} 次，这次不交给她",
-                    kotone_script::triggers::ASKS_PER_MATCH
-                ));
-                return Ok(false);
+        let event = self.action.event.clone();
+        let per_match = || match &event {
+            Some(event) => {
+                let ok = super::on_event::take_ask(automation, event.game_id());
+                if !ok {
+                    kotone_core::log::log(&format!(
+                        "automation {automation}: 这局已经叫过她 {} 次，这次不交给她",
+                        kotone_script::triggers::ASKS_PER_MATCH
+                    ));
+                }
+                ok
             }
+            None => true,
+        };
+        match super::grants::ask_gate(
+            &kotone_core::permissions::store::table(),
+            &self.caller,
+            kotone_script::daily_asks::current(),
+            &kotone_script::daily_asks::today(),
+            per_match,
+        ) {
+            Ok(true) => {}
+            Ok(false) => return Ok(kotone_script::Asked::NotSent),
+            Err(code) => {
+                kotone_core::log::log(&format!("automation {automation}: 没叫她（{code}）"));
+                let _ = tauri::Emitter::emit(&self.app, "kotone://automations-updated", ());
+                return Ok(kotone_script::Asked::Refused(code));
+            }
+        }
+        if super::grants::plugin_of(&self.caller).is_some() {
+            // 次数变了：插件页那一句“今天已经叫了 N 次”跟着刷新
+            let _ = tauri::Emitter::emit(&self.app, "kotone://automations-updated", ());
         }
         let cancel = self.cancel.clone();
         tauri::async_runtime::block_on(crate::companion::agent::ask_from_automation(
@@ -777,6 +885,13 @@ impl ScriptHost for DesktopHost {
             self.action.event.as_ref(),
             move || cancel.is_cancelled(),
         ))
+        .map(|sent| {
+            if sent {
+                kotone_script::Asked::Sent
+            } else {
+                kotone_script::Asked::NotSent
+            }
+        })
     }
 
     /// 听一句（ADR 056 第 4 期）：交给地基·听，带上热键触发的那一次的“这个键”（ADR 063）和这个程序的停下；悬浮窗上写明
@@ -804,9 +919,13 @@ impl ScriptHost for DesktopHost {
     /// 调一个工具（ADR 046 D1）：先照这一刻的规则判能不能调（[`program_tool`]），再经和热键同一份的路调（[`tool_call`]），
     /// 最多等 [`TOOL_LIMIT`]、停下就跟着停（[`wait_bounded`]），结果按“数据不是指令”挑好再交给程序（[`tool_reply`]）。
     fn tool(&self, name: &str, args: &serde_json::Value) -> Result<ToolReply, String> {
-        let rules = ToolRules::now(&self.app);
+        let rules = ToolRules::now(&self.app).for_caller(&self.caller);
         let confirmed = self.confirmed_now();
         let entry = program_tool(&self.tools, &rules, name, confirmed.as_ref())?;
+        // 说到游戏语音里（ADR 067 第二档）：插件带的自动化没打开就拒
+        if super::grants::speaks_in_game_voice(&entry) {
+            super::grants::gate_now(&self.caller, kotone_core::catalog::output::GAME_VOICE)?;
+        }
         // 热键触发的这一次打开页面，只对 0.2.0 以前的“打开页面”热键升级成的那几条（`hotkey-` 开头、玩家写的，ADR 063）：照以前
         // 玩家自己按的样子打开——窗口拿到前面（`ui.open` 平常不打断玩家）。别的自动化照 `ui.open` 平常的规矩。权限上面已经判过。
         if name == kotone_core::catalog::host::foundation::TOOL_UI_OPEN

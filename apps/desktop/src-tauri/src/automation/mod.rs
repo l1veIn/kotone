@@ -20,6 +20,7 @@
 //!   （[`program::DesktopHost`]）。对外的定义不带确认的原文，带每个工具现在的状态（`tools[]`、`needsConfirm`）。
 
 pub(crate) mod bundled;
+pub(crate) mod grants;
 pub(crate) mod host_tools;
 mod hotkeys;
 pub(crate) mod live;
@@ -347,6 +348,8 @@ pub(crate) enum ToolState {
     Ready,
     /// 要玩家在「自动化」页点“允许”（保存的自动化）：这个工具会做什么（权限的原因）。
     Confirm(String),
+    /// 插件带的自动化（ADR 067 第 3 期）：要玩家在插件页或「设置 → 权限」里确认（原因里写着去哪）。
+    PluginConfirm(String),
     /// 插件或它要的数据开关关着：说要打开哪个。
     Off(String),
     /// 调不了：不在程序能调的范围（D2）、权限里禁止、只读模式、找不到、临时程序遇到要确认的。
@@ -358,7 +361,7 @@ impl ToolState {
     fn word(&self) -> &'static str {
         match self {
             ToolState::Ready => "ready",
-            ToolState::Confirm(_) => "confirm",
+            ToolState::Confirm(_) | ToolState::PluginConfirm(_) => "confirm",
             ToolState::Off(_) => "off",
             ToolState::Blocked(_) => "blocked",
         }
@@ -368,7 +371,10 @@ impl ToolState {
     fn reason(&self) -> &str {
         match self {
             ToolState::Ready => "",
-            ToolState::Confirm(r) | ToolState::Off(r) | ToolState::Blocked(r) => r,
+            ToolState::Confirm(r)
+            | ToolState::PluginConfirm(r)
+            | ToolState::Off(r)
+            | ToolState::Blocked(r) => r,
         }
     }
 
@@ -379,6 +385,7 @@ impl ToolState {
             ToolState::Confirm(reason) => {
                 format!("要先在「自动化」页点“允许”，才能调用 {tool}（{reason}）")
             }
+            ToolState::PluginConfirm(reason) => format!("{tool}：{reason}"),
             ToolState::Off(reason) | ToolState::Blocked(reason) if reason.contains(tool) => {
                 reason.clone()
             }
@@ -392,17 +399,75 @@ impl ToolState {
 pub(crate) struct ToolRules {
     settings: Settings,
     catalog: Catalog,
+    /// 插件带的自动化（ADR 067 第 3 期）：按那个插件的一行判（插件 id、这一刻的权限表），不借她那一行。None = 别的作者。
+    plugin: Option<(String, kotone_core::permissions::Table)>,
 }
 
 impl ToolRules {
     pub(crate) fn of(settings: Settings) -> Self {
         let catalog = crate::foundation::hotkey_bind::catalog(&settings);
-        Self { settings, catalog }
+        Self {
+            settings,
+            catalog,
+            plugin: None,
+        }
     }
 
     /// 已经有设置和工具目录时（热键表一行一行算，`hotkeys::automation_state`）。
     pub(crate) fn from_parts(settings: Settings, catalog: Catalog) -> Self {
-        Self { settings, catalog }
+        Self {
+            settings,
+            catalog,
+            plugin: None,
+        }
+    }
+
+    /// 这段程序是插件带的（调用方的作者是插件）：照这一刻存着的权限表里那个插件的一行判（[`Self::for_plugin`]）。别的照旧。
+    pub(crate) fn for_caller(self, caller: &Caller) -> Self {
+        match grants::plugin_of(caller) {
+            Some(plugin) => {
+                let plugin = plugin.to_string();
+                self.for_plugin(
+                    &plugin,
+                    kotone_core::permissions::store::table().into_table(),
+                )
+            }
+            None => self,
+        }
+    }
+
+    /// 这条自动化是插件带的（实例）：照那个插件的一行判（这一刻存着的表）。别的照旧。
+    pub(crate) fn for_automation(self, automation: &Automation) -> Self {
+        match &automation.instance {
+            Some(instance) => {
+                let plugin = instance.plugin.clone();
+                self.for_plugin(
+                    &plugin,
+                    kotone_core::permissions::store::table().into_table(),
+                )
+            }
+            None => self,
+        }
+    }
+
+    /// 按插件带的自动化那一行判（`table` 是那一刻的权限表；测试直接给）。
+    pub(crate) fn for_plugin(
+        mut self,
+        plugin: &str,
+        table: kotone_core::permissions::Table,
+    ) -> Self {
+        self.plugin = Some((plugin.to_string(), table));
+        self
+    }
+
+    /// 能调的工具目录里的这一条（和程序里 `tool()` 同一份）。
+    pub(crate) fn catalog_entry(&self, tool: &str) -> Option<&ToolEntry> {
+        self.catalog.get(tool)
+    }
+
+    /// 工具的显示名（[`Self::title`]）。
+    pub(crate) fn title_of(&self, tool: &str) -> String {
+        self.title(tool)
     }
 
     /// [`Self::of`]，照给定的能力目录（测试：删掉目录里一条，程序里就找不到它）。
@@ -412,7 +477,11 @@ impl ToolRules {
         capabilities: &kotone_core::catalog::CapabilityCatalog,
     ) -> Self {
         let catalog = crate::foundation::hotkey_bind::catalog_from(&settings, capabilities);
-        Self { settings, catalog }
+        Self {
+            settings,
+            catalog,
+            plugin: None,
+        }
     }
 
     pub(crate) fn now(app: &AppHandle) -> Self {
@@ -432,10 +501,24 @@ impl ToolRules {
         tool: &str,
         confirmed: Option<&Confirmed>,
     ) -> Result<&ToolEntry, ToolState> {
+        let plugin = self.plugin.as_ref().map(|(p, t)| (p.as_str(), t));
+        self.entry_as(tool, confirmed, plugin)
+    }
+
+    /// [`Self::entry`]，插件带的自动化照 `plugin`（插件 id、权限表）判。
+    fn entry_as(
+        &self,
+        tool: &str,
+        confirmed: Option<&Confirmed>,
+        plugin: Option<(&str, &kotone_core::permissions::Table)>,
+    ) -> Result<&ToolEntry, ToolState> {
         let Some(entry) = self.catalog.get(tool) else {
             return Err(self.missing(tool));
         };
         program_callable(entry).map_err(ToolState::Blocked)?;
+        if let Some((plugin, table)) = plugin {
+            return plugin_tool_state(plugin, table, entry).map(|()| entry);
+        }
         let policy = &self.settings.agent.permissions;
         let seen: Option<Vec<&str>> = confirmed
             .and_then(|map| map.get(tool))
@@ -509,7 +592,26 @@ impl ToolRules {
     }
 
     /// 界面上“会调用：…”那一行（D9）：程序里每个工具（按出现的先后）现在怎么样。
+    /// 插件带的自动化（实例）照那个插件的一行（ADR 067 第 3 期：要确认的去插件页或「设置 → 权限」）。
     pub(crate) fn lines(&self, automation: &Automation) -> Vec<ToolLine> {
+        if let (None, Some(instance)) = (&self.plugin, &automation.instance) {
+            let table = kotone_core::permissions::store::table().into_table();
+            return library::tools_called(automation.action.source())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|name| ToolLine {
+                    title: self.title(&name),
+                    state: self
+                        .entry_as(
+                            &name,
+                            Some(&automation.confirmed),
+                            Some((&instance.plugin, &table)),
+                        )
+                        .map_or_else(|state| state, |_| ToolState::Ready),
+                    name,
+                })
+                .collect();
+        }
         self.lines_of(automation.action.source(), &automation.confirmed)
             .unwrap_or_default()
     }
@@ -559,6 +661,29 @@ impl ToolRules {
                 .then(|| (tool, entry.side_effects.clone()))
             })
             .collect()
+    }
+}
+
+/// 插件带的自动化调这个工具（ADR 067 第 3 期）：照那个插件的一行——只读的、内置插件的直接调；第三方动本机 / 动游戏 / 对外的要玩家
+/// 在插件页或「设置 → 权限」里确认过（确认记在那一行，副作用多了要重新确认）；没点过“好”的什么都调不了。
+fn plugin_tool_state(
+    plugin: &str,
+    table: &kotone_core::permissions::Table,
+    entry: &ToolEntry,
+) -> Result<(), ToolState> {
+    let caller = Caller::automation(
+        format!("{plugin}.tool"),
+        kotone_core::catalog::Author::Plugin {
+            id: plugin.to_string(),
+        },
+    );
+    let empty = Value::Object(Default::default());
+    let request = kotone_agent::permissions::request(entry, &empty);
+    let seen = table.plugin_confirmed(plugin, &entry.name);
+    match table.program_standing(&caller, &request, seen.as_deref(), true) {
+        Standing::Run => Ok(()),
+        Standing::Confirm { reason } => Err(ToolState::PluginConfirm(reason)),
+        Standing::Refused { reason } => Err(ToolState::Blocked(reason)),
     }
 }
 
@@ -616,11 +741,15 @@ fn schedule(
     due_at_ms: u64,
 ) -> Result<Value, String> {
     let source = check_source(request.source)?;
-    if !library::tools_called(source)?.is_empty() {
-        ToolRules::now(app).check(source, confirmed)?;
-    }
     // 这条程序自己算谁（临时程序还没有执行记录 id，先用占位的；谁写的照实）
     let program = program::caller_of(app, request.automation_id.as_deref(), "new-run", caller);
+    if !library::tools_called(source)?.is_empty() {
+        ToolRules::now(app)
+            .for_caller(&program)
+            .check(source, confirmed)?;
+    }
+    // 插件带的自动化自己按键、点鼠标：第三方要玩家确认过（ADR 067 第 3 期）
+    grants::input_allowed(&kotone_core::permissions::store::table(), &program, source)?;
     let target = window_target(source, foreground_target_info, |process| {
         crate::plugins::game_library::game_tools::input_allowed(&program, process)
     })?;
@@ -1527,7 +1656,9 @@ pub fn automation_run_saved(
         );
     }
     // 等你确认的、调不了的不用倒数就说（ADR 046 D3）；倒数完安排时还会再查一次
-    ToolRules::now(&app).check(automation.action.source(), Some(&automation.confirmed))?;
+    ToolRules::now(&app)
+        .for_automation(&automation)
+        .check(automation.action.source(), Some(&automation.confirmed))?;
     let seconds = switch_seconds.clamp(1, 30);
     std::thread::Builder::new()
         .name("kotone-automation-countdown".into())

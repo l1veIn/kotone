@@ -721,11 +721,13 @@ impl ClientHandler for BridgeHandler {
         request: ElicitRequestParams,
         _context: RequestContext<RoleClient>,
     ) -> Result<ElicitResult, ErrorData> {
-        // ADR 067 的两档授权做好以前：第三方插件的问玩家一律拒绝（保守）；内置插件按“问玩家属第一档、允许”
-        if !self.managed.launch.builtin() {
+        // “问玩家”是第一档（ADR 067）：内置插件允许；第三方插件要玩家在它的弹窗里点过“好”（外壳照权限表那一行答）
+        if !self.managed.launch.builtin()
+            && !self.shared.services.third_party_may_ask_player(self.id())
+        {
             return Err(bridge_error(
                 ErrorKind::Denied,
-                "第三方插件问玩家要等授权（ADR 067）做好以后才开放",
+                "第三方插件问玩家要先在它的插件页弹出来的说明里点“好”",
             ));
         }
         if !self.current() {

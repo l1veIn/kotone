@@ -251,6 +251,11 @@ impl Services for DesktopServices {
         crate::foundation::output::speech_runtime(&self.app).is_some_and(|s| s.player_talking())
     }
 
+    /// 第三方插件能不能问玩家（`elicitation/create` → 问玩家，第一档，ADR 067）：玩家在这个插件的弹窗里点过“好”（权限表
+    /// “插件带的自动化”那一行）。
+    fn third_party_may_ask_player(&self, plugin: &str) -> bool {
+        crate::automation::grants::first_tier_on(plugin)
+    }
     /// 问玩家（ADR 061 的 `ask_player`，来源“插件 · id”）：和自动化问的同一张卡片；玩家在通话里时也念出来。
     /// `cancel`：插件停了、崩了、玩家按了“停下”，卡片收掉。
     fn ask_player(
@@ -442,17 +447,38 @@ pub fn kotone_state() -> Value {
 /// 新宿主里的插件现在登记着的方法（地基的方法登记合它们；插件停了、出错了、被关了就没有）。只放对局中和没写场景的：选人阶段
 /// 在 ADR 068 迁英雄联盟以前只认老的客户端发法，不让新宿主的方法挤掉它（065 第 3 期审查）。
 ///
-/// **第三方插件（新宿主里不是 Kotone 自己带的）登记的方法一律不放**（065 第 5 期审查的保守做法，照第三方问玩家先拒）：入口方法
-/// 会在输入锁下按键、打字、用她的声音说话，要等 ADR 067 的两档授权做好、玩家允许了才开（[`THIRD_PARTY_METHODS`]）。
+/// **第三方插件（新宿主里不是 Kotone 自己带的）登记的方法**照玩家给它开的第二档放（ADR 067 第 3 期，[`third_party_method_open`]）：
+/// 入口方法会在输入锁下按键、打字、用她的声音说话。
 pub fn methods() -> Vec<Method> {
     host().map(methods_in).unwrap_or_default()
 }
 
-/// 第三方插件登记的入口方法开没开（ADR 067 两档授权做好以后由授权决定；现在一律不开）。
-pub const THIRD_PARTY_METHODS: bool = false;
+/// 第三方插件登记的这个入口方法进不进方法表（ADR 067 第 3 期，最保守的接法，**待玩家定**）：单独一个开关“接管这个游戏怎么发
+/// 聊天 / 说到游戏语音”（权限表那一行的 `methods`，默认关），不跟第二档绑——打开以后这个游戏里谁（她、你写的自动化）发聊天、
+/// 读聊天（`game_chat.read`）、说到游戏语音都经过它。没在弹窗里点过“好”的、别的入口一律不进。
+pub fn third_party_method_open(
+    table: &kotone_core::permissions::Table,
+    plugin: &str,
+    entry: &str,
+) -> bool {
+    let Some(row) = table.plugin_automations.get(plugin) else {
+        return false;
+    };
+    (entry.starts_with("game_chat.") || entry.starts_with("game_voice."))
+        && row.accepted
+        && row.methods
+}
 
-/// [`methods`] 看的是哪个宿主（测试给自己建的）。
+/// [`methods`] 看的是哪个宿主（测试给自己建的）。第三方插件的方法照这一刻的权限表筛（[`third_party_method_open`]）。
 pub(crate) fn methods_in(host: &PluginHost) -> Vec<Method> {
+    methods_with(host, &kotone_core::permissions::store::table())
+}
+
+/// [`methods_in`]，照给的这张权限表筛（测试）。
+pub(crate) fn methods_with(
+    host: &PluginHost,
+    table: &kotone_core::permissions::Table,
+) -> Vec<Method> {
     live_only(host.methods())
         .into_iter()
         .filter(|m| {
@@ -460,7 +486,8 @@ pub(crate) fn methods_in(host: &PluginHost) -> Vec<Method> {
                 kotone_core::output::method::Source::Plugin(id) => id.as_str(),
                 _ => return true,
             };
-            THIRD_PARTY_METHODS || host.transport(plugin) == Some("in_process")
+            host.transport(plugin) == Some("in_process")
+                || third_party_method_open(table, plugin, m.entry.as_str())
         })
         .collect()
 }
@@ -646,8 +673,8 @@ mod tests {
         assert!(methods().is_empty(), "新宿主里现在一个插件都没有");
     }
 
-    /// 065 第 5 期审查：第三方插件（新宿主里不是进程内的）就算 0.2 清单里声明了 `game_chat.send` 的方法，也不排进方法表
-    /// （ADR 067 两档授权做好以前一律不开）；同一份清单进程内（Kotone 自己带的）照常登记。
+    /// 065 第 5 期审查：第三方插件（新宿主里不是进程内的）就算 0.2 清单里声明了 `game_chat.send` 的方法，也不排进方法表；
+    /// ADR 067 第 3 期起玩家打开了这个插件的“接管入口方法”才进（游戏聊天、游戏语音一个开关）。同一份清单进程内（Kotone 自己带的）照常登记。
     #[test]
     fn third_party_entry_methods_stay_out_of_the_table() {
         use kotone_core::output::method::GAME_CHAT_SEND;
@@ -671,6 +698,40 @@ mod tests {
             methods_in(&host).is_empty(),
             "第三方插件的入口方法不进方法表"
         );
+        // ADR 067 第 3 期（审查后）：单独一个开关“接管入口方法”（methods），不跟第二档绑。点过“好”、打开了这个开关才进；
+        // 只打开第二档“发到游戏聊天”不进；读聊天、游戏语音也归它管
+        use kotone_core::permissions::{PluginAutomations, Table};
+        let mut table = Table::default();
+        let row = |accepted: bool, methods: bool, output: &str| PluginAutomations {
+            accepted,
+            methods,
+            outputs: [(output.to_string(), true)].into(),
+            ..PluginAutomations::default()
+        };
+        table.plugin_automations.insert(
+            "hello".into(),
+            row(true, false, kotone_core::catalog::output::GAME_CHAT),
+        );
+        assert!(methods_with(&host, &table).is_empty(), "只开了第二档");
+        table.plugin_automations.insert(
+            "hello".into(),
+            row(false, true, kotone_core::catalog::output::GAME_CHAT),
+        );
+        assert!(methods_with(&host, &table).is_empty(), "没点过“好”");
+        table.plugin_automations.insert(
+            "hello".into(),
+            row(true, true, kotone_core::catalog::output::ASK),
+        );
+        assert!(
+            methods_with(&host, &table)
+                .iter()
+                .any(|m| m.entry == GAME_CHAT_SEND),
+            "打开了“接管入口方法”"
+        );
+        assert!(third_party_method_open(&table, "hello", "game_chat.read"));
+        assert!(third_party_method_open(&table, "hello", "game_voice.say"));
+        assert!(!third_party_method_open(&table, "hello", "other.entry"));
+        assert!(!third_party_method_open(&table, "other", "game_chat.send"));
         let builtin = PluginHost::with_runtime(
             HostConfig::new(home.path().join("b"), "0.2.0-test"),
             Arc::new(NoServices),

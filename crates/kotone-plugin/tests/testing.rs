@@ -372,7 +372,7 @@ async fn synthesis_only_for_the_voice_line() {
     host.close().await;
 }
 
-/// 问玩家：第三方插件（默认）和 Kotone 现在一样回 `denied`；内置插件按设定回答，问了什么记下来。
+/// 问玩家：第三方插件（默认，没点过“好”）和 Kotone 一样回 `denied`；内置插件、点过“好”的第三方按设定回答，问了什么记下来。
 #[tokio::test]
 async fn asks_follow_the_real_host() {
     let host = FakeHost::start_with(
@@ -395,6 +395,21 @@ async fn asks_follow_the_real_host() {
         Fake {
             answer: Some("下路".into()),
             builtin: true,
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let out = host.call_tool("probe.ask", json!({})).await.unwrap();
+    assert_eq!(out.structured.unwrap()["choice"], "下路");
+    assert_eq!(host.asks(), ["选一个"]);
+    host.close().await;
+    // 第三方插件、玩家在弹窗里点过“好”（ADR 067：问玩家是第一档）：和内置的一样问
+    let host = FakeHost::start_with(
+        server(),
+        Fake {
+            answer: Some("下路".into()),
+            accepted: true,
             ..Fake::default()
         },
     )

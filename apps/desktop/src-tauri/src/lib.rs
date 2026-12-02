@@ -515,6 +515,8 @@ pub fn run() {
             automation::automation_tools,
             automation::automation_delete,
             automation::automation_instance_set,
+            automation::grants::plugin_automation_grants,
+            automation::grants::plugin_automation_grant_set,
             automation::automation_plugin_copies,
             automation::automation_run_saved,
             automation::automation_stop,

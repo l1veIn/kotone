@@ -935,6 +935,15 @@ pub async fn call_from_page(
     tool: &str,
     arguments: &Value,
 ) -> Result<ToolResult, String> {
+    // 页面跑本插件自带的一条自动化（ADR 066：记为玩家在页面上点的；两档、每天的上限照插件那一行，ADR 067 第 3 期）。只给走插件桥的
+    // 插件（内置老插件还没有自带的自动化）
+    if tool == crate::automation::grants::PAGE_RUN {
+        if !super::host::hosts(page_plugin) {
+            return Err(format!("{page_plugin} 的页面不能调 {tool}"));
+        }
+        let scheduled = crate::automation::grants::page_run(app, page_plugin, arguments)?;
+        return Ok(ToolResult::content(scheduled));
+    }
     let (plugin, caller) = page_call(page_plugin, tool)?;
     run_call(app, &plugin, tool, arguments, caller, false).await
 }

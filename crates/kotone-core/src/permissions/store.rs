@@ -302,6 +302,84 @@ pub fn set_external_trust_in(
     });
 }
 
+/// 宿主刷新插件时登记一个插件那一行（ADR 067）：名字、是不是 Kotone 自己带的、清单里声明的工具。玩家改的（点没点过“好”、
+/// 第二档、上限、确认过的工具、接管入口方法）不动；和上次一样就不写。
+pub fn note_plugin(id: &str, name: &str, builtin: bool, declared_tools: Vec<String>) {
+    note_plugin_in(
+        &crate::settings::kotone_dir(),
+        id,
+        name,
+        builtin,
+        declared_tools,
+        &crate::profile::list(),
+    );
+}
+
+/// [`note_plugin`]，记在这个目录的新表里（测试用临时目录）。
+pub fn note_plugin_in(
+    dir: &Path,
+    id: &str,
+    name: &str,
+    builtin: bool,
+    declared_tools: Vec<String>,
+    profiles: &[GameProfile],
+) {
+    update_in(dir, None, profiles, |table| {
+        let row = table.plugin_automations.entry(id.to_string()).or_default();
+        row.name = name.to_string();
+        row.builtin = builtin;
+        row.declared_tools = declared_tools;
+    });
+}
+
+/// 卸载第三方插件时去掉它那一行（点过的“好”、第二档、上限、确认过的工具、接管入口方法一起去掉）：同名再装回来要重新点“好”。
+pub fn forget_plugin(id: &str) {
+    forget_plugin_in(&crate::settings::kotone_dir(), id, &crate::profile::list());
+}
+
+/// [`forget_plugin`]，改这个目录的新表（测试用临时目录）。
+pub fn forget_plugin_in(dir: &Path, id: &str, profiles: &[GameProfile]) {
+    update_in(dir, None, profiles, |table| {
+        table.plugin_automations.remove(id);
+    });
+}
+
+/// 玩家在插件的弹窗或「设置 → 权限」里改插件带的自动化那一行（ADR 067）。只有界面的命令调它：它不在设置里，`settings.update`
+/// 碰不到（ADR 059“这张权限表本身谁都改不了”）。**先在副本上改**，改成了才写（不会只写一半）；表里没有这个插件（宿主没登记过）
+/// 直接报错，不建这一行。返回改完的那一行。
+pub fn set_plugin_automations(
+    id: &str,
+    change: impl FnOnce(&mut super::PluginAutomations) -> Result<(), String>,
+) -> Result<super::PluginAutomations, String> {
+    set_plugin_automations_in(
+        &crate::settings::kotone_dir(),
+        id,
+        change,
+        &crate::profile::list(),
+    )
+}
+
+/// [`set_plugin_automations`]，改这个目录的新表（测试用临时目录）。
+pub fn set_plugin_automations_in(
+    dir: &Path,
+    id: &str,
+    change: impl FnOnce(&mut super::PluginAutomations) -> Result<(), String>,
+    profiles: &[GameProfile],
+) -> Result<super::PluginAutomations, String> {
+    let mut result = Err(format!("没有插件 {id}"));
+    update_in(dir, None, profiles, |table| {
+        let Some(row) = table.plugin_automations.get(id) else {
+            return;
+        };
+        let mut copy = row.clone();
+        result = change(&mut copy).map(|()| copy.clone());
+        if result.is_ok() {
+            table.plugin_automations.insert(id.to_string(), copy);
+        }
+    });
+    result
+}
+
 /// 同意一个网站（玩家自己打开的、她问过玩家同意的）：只记在新表里。
 pub fn approve_site(site: &str) {
     approve_site_in(

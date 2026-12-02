@@ -69,6 +69,8 @@ struct TestServices {
     answer: Mutex<Option<String>>,
     /// 问玩家时一直不回答，等到被取消（看卡片会不会收掉）。
     hold_ask: Mutex<bool>,
+    /// 第三方插件的“问玩家”（第一档）放没放开（ADR 067：玩家在弹窗里点过“好”）。
+    first_tier: Mutex<bool>,
     cancelled_asks: Arc<std::sync::atomic::AtomicUsize>,
     audible: Mutex<bool>,
     sources_off: Mutex<Vec<String>>,
@@ -145,6 +147,9 @@ impl Services for TestServices {
     fn synthesize(&self, _plugin: &str, text: &str) -> BoxFuture<Result<(Vec<f32>, u32), String>> {
         let samples = vec![0.25; text.chars().count() * 10];
         Box::pin(async move { Ok((samples, 24_000)) })
+    }
+    fn third_party_may_ask_player(&self, _plugin: &str) -> bool {
+        *self.first_tier.lock().unwrap()
     }
     fn ask_player(
         &self,
@@ -673,11 +678,24 @@ async fn services(transport: Transport) {
         rig.call("audible", json!({})).await,
         json!({"audible": true})
     );
-    // 问玩家：第三方（独立进程）插件在 ADR 067 的授权做好以前一律拒绝；内置的按选择题问
+    // 问玩家：第三方（独立进程）插件没在弹窗里点过“好”时拒绝；点过以后（ADR 067 第 3 期：问玩家是第一档）和内置的一样按选择题问
     if transport == Transport::Stdio {
         let out = rig.call("ask", json!({"message": "现在开始吗"})).await;
         assert_eq!(error_of(&out), Some("denied"), "{out}");
         assert!(rig.services.asks.lock().unwrap().is_empty(), "没问玩家");
+        *rig.services.first_tier.lock().unwrap() = true;
+        *rig.services.answer.lock().unwrap() = Some("下路".into());
+        let out = rig
+            .call(
+                "ask",
+                json!({"message": "去哪一路", "choices": ["上路", "下路"]}),
+            )
+            .await;
+        assert_eq!(out, json!({"choice": "下路"}), "点过“好”以后走问玩家");
+        let asks = rig.services.asks.lock().unwrap();
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks[0].text, "去哪一路");
+        assert_eq!(asks[0].choices, vec!["上路", "下路"]);
     } else {
         *rig.services.answer.lock().unwrap() = Some("下路".into());
         let out = rig

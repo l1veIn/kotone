@@ -520,6 +520,12 @@ pub trait Services: Send + Sync + 'static {
         let _ = (plugin, ask, cancel);
         Box::pin(async { None })
     }
+    /// 第三方插件能不能问玩家（MCP `elicitation/create` 映射成“问玩家”，ADR 065 / 067）：“问玩家”是第一档，玩家在这个插件的
+    /// 弹窗里点过“好”才能用（外壳照权限表那一行答）。内置插件不问这里（第一档允许）。默认不能（最保守）。
+    fn third_party_may_ask_player(&self, plugin: &str) -> bool {
+        let _ = plugin;
+        false
+    }
     /// 这个插件正在做的事标着“玩家开的”（ADR 062：“停下”时不通知它）。
     fn player_started(&self, plugin: &str) -> bool {
         let _ = plugin;

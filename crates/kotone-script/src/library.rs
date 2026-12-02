@@ -771,6 +771,50 @@ impl ProgramUses {
     }
 }
 
+/// 程序自己往游戏里按键、打字、点鼠标的函数（[`kotone_core::permissions::PROGRAM_INPUT`]）。
+pub const INPUT_FUNCTIONS: &[&str] = &[
+    "key",
+    "key_down",
+    "key_up",
+    "type_text",
+    "click",
+    "mouse_move",
+    "mouse_down",
+    "mouse_up",
+    "scroll",
+];
+
+/// 程序里有没有自己按键、打字、点鼠标（[`INPUT_FUNCTIONS`]）：插件带的自动化要玩家确认这一条（ADR 067 第 3 期）。
+pub fn presses_keys(source: &str) -> bool {
+    used_names(source)
+        .into_iter()
+        .any(|name| INPUT_FUNCTIONS.contains(&name))
+}
+
+/// 程序里用到了哪些输出（ADR 061 的名字，`kotone_core::catalog::output`），按先后、不重复：`say`、`danmaku`、`card`（`card{}` /
+/// `line()`）、`ask_player`、`overlay.draw`（`draw{}` / `clear()`）、`game_chat.send`（`chat()`）、`ask`。插件带的自动化的
+/// 弹窗、权限表照它列“会用到”（ADR 067 第 3 期）。说到游戏语音里是调工具（`tool("voice_chat.say")` 这类），宿主按工具认。
+pub fn outputs_used(source: &str) -> Vec<&'static str> {
+    use kotone_core::catalog::output as o;
+    let mut out: Vec<&'static str> = Vec::new();
+    for name in used_names(source) {
+        let output = match name {
+            "say" => o::SAY,
+            "danmaku" => o::DANMAKU,
+            "card" | "line" => o::CARD,
+            "ask_player" => o::ASK_PLAYER,
+            "draw" | "clear" => o::OVERLAY_DRAW,
+            "chat" => o::GAME_CHAT,
+            "ask" => o::ASK,
+            _ => continue,
+        };
+        if !out.contains(&output) {
+            out.push(output);
+        }
+    }
+    out
+}
+
 // ---------- 程序里调哪些工具（ADR 046 D1） ----------
 
 /// 工具名的格式：字母开头，只有字母、数字、`_`、`-`、`.`，最多 64 个字符，不以 `.` 结尾、没有连着的 `..`

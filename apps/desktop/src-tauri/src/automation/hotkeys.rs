@@ -37,7 +37,13 @@ fn automation_state(
     catalog: &Catalog,
     automation: &Automation,
 ) -> CustomState {
-    let rules = ToolRules::from_parts(settings.clone(), catalog.clone());
+    // 插件带的自动化（实例）照那个插件的一行判（ADR 067 第 3 期审查后）
+    let rules = ToolRules::from_parts(settings.clone(), catalog.clone()).for_automation(automation);
+    automation_state_in(&rules, automation)
+}
+
+/// [`automation_state`]，照给的规矩（测试给插件那一行的表）。要在插件页确认的（`PluginConfirm`）也算 `NeedsAllow`，写去插件页确认。
+pub(super) fn automation_state_in(rules: &ToolRules, automation: &Automation) -> CustomState {
     let Ok(tools) = tools_called(automation.action.source()) else {
         return CustomState::Ready;
     };
@@ -57,6 +63,15 @@ fn automation_state(
     {
         return CustomState::Blocked(format!(
             "自动化「{}」调用 {tool} 调不了：{reason}",
+            automation.name
+        ));
+    }
+    if let Some((tool, ToolState::PluginConfirm(reason))) = states
+        .iter()
+        .find(|(_, s)| matches!(s, ToolState::PluginConfirm(_)))
+    {
+        return CustomState::NeedsAllow(format!(
+            "自动化「{}」调用 {tool} 要先去插件页（或「设置 → 权限」）确认（{reason}）",
             automation.name
         ));
     }

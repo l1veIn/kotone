@@ -1864,7 +1864,7 @@ const mockCounts = (allow: number, ask: number, deny = 0, scoped = 0) => ({ allo
 export async function permissionsOverview() {
   const companion = mock.settings.agent?.permissions ?? { mode: "default", rules: {} };
   const automation = (caller: string) => ({
-    caller, note: "saved",
+    caller, note: caller === "automationPlugin" ? "plugin" : "saved",
     effects: { read: mockCounts(20, 0), local: mockCounts(14, 9), game: mockCounts(0, 0, 0, 1), external: mockCounts(3, 5) },
   });
   return clone({

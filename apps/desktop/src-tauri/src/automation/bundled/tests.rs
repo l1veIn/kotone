@@ -23,7 +23,7 @@ use super::{blocked, bundles_in, Blocked};
 
 const ID: &str = "hello.greet-aloud";
 
-fn hello_dir() -> PathBuf {
+pub(crate) fn hello_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../crates/kotone-plugin/examples/hello")
 }
 
@@ -45,7 +45,7 @@ fn hello_copy() -> tempfile::TempDir {
 }
 
 /// 一个宿主，hello 像 Kotone 自己带的那样进程内装上，文件夹是 `folder`。
-fn host_with_hello(home: &Path, folder: &Path, in_process: bool) -> PluginHost {
+pub(crate) fn host_with_hello(home: &Path, folder: &Path, in_process: bool) -> PluginHost {
     let host = PluginHost::with_runtime(
         HostConfig::new(home, "0.2.0-test"),
         Arc::new(NoServices),
@@ -65,7 +65,7 @@ fn host_with_hello(home: &Path, folder: &Path, in_process: bool) -> PluginHost {
 }
 
 /// 合并后的事件目录（本体的 + 宿主里插件登记的）。
-fn events(host: &PluginHost, settings: &Settings) -> EventCatalog {
+pub(crate) fn events(host: &PluginHost, settings: &Settings) -> EventCatalog {
     let mut catalog = EventCatalog::generic();
     for entry in crate::plugins::host::catalog_entries_in(host, settings) {
         catalog.add(entry).unwrap();
@@ -290,7 +290,8 @@ fn editing_hellos_source_copies_it_and_turns_the_instance_off() {
     tauri::async_runtime::block_on(host.shutdown());
 }
 
-/// 第三方插件（开发配置那样独立进程装的 hello）带的自动化：第 3 期授权做好以前不跑，界面上写为什么；插件关着的也不跑。
+/// 第三方插件（开发配置那样独立进程装的 hello）带的自动化：玩家没在弹窗里点过“好”不跑（ADR 067 第 3 期），界面上写为什么；
+/// 插件关着的也不跑。
 #[test]
 fn third_party_and_switched_off_plugins_do_not_run_their_automations() {
     let home = tempfile::tempdir().unwrap();
@@ -309,7 +310,7 @@ fn third_party_and_switched_off_plugins_do_not_run_their_automations() {
     );
     assert!(!item.on.as_ref().unwrap().enabled);
     let why = super::super::instance_runs(&item).unwrap_err();
-    assert!(why.contains("权限里允许"), "{why}");
+    assert!(why.contains("点“好”"), "{why}");
 
     let in_process = tempfile::tempdir().unwrap();
     let builtin = host_with_hello(in_process.path(), &hello_dir(), true);

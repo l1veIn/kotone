@@ -89,7 +89,8 @@ pub struct Fake {
     /// 一开始就有的凭据（短名 → 值）。
     pub secrets: BTreeMap<String, String>,
     /// 问玩家时玩家点哪个按钮（None = 没回答，回 `cancel`；没给选项时 `"可以"` 回 `accept`、别的回 `decline`；布尔字段
-    /// 点 `"是"` / `"否"`）。只有 [`Fake::builtin`] 的插件问得了（第三方的回 `denied`，和 Kotone 现在一样）。
+    /// 点 `"是"` / `"否"`）。[`Fake::builtin`] 的插件问得了；第三方的要 [`Fake::accepted`]（玩家在它的弹窗里点过“好”），没有回
+    /// `denied`，和 Kotone 一样（ADR 067：问玩家是第一档）。
     pub answer: Option<String>,
     /// 入口回调持锁的硬上限（默认 3 秒，和 Kotone 一样）。
     pub method_hold: Duration,
@@ -99,6 +100,8 @@ pub struct Fake {
     pub tool_max: Duration,
     /// 按 Kotone 自己带的内置插件装（默认 false，按第三方）：内置插件的 id 能用、问玩家放行。
     pub builtin: bool,
+    /// 第三方插件：玩家在它的弹窗里点过“好”（ADR 067 第一档，问玩家放行）。默认 false。
+    pub accepted: bool,
     /// 一开始存着的设置（短名 → 值，不含 `secret`；`secret` 放 [`Fake::secrets`]）。
     pub settings: serde_json::Map<String, Value>,
     /// [`Fake::settings`] 是照第几版存的（0 = 没存过）。比清单 `[settings] version` 旧就先迁。
@@ -120,6 +123,7 @@ impl Default for Fake {
             tool_timeout: Duration::from_secs(10),
             tool_max: Duration::from_secs(60),
             builtin: false,
+            accepted: false,
             settings: serde_json::Map::new(),
             settings_version: 0,
         }
@@ -697,15 +701,15 @@ impl ClientHandler for FakeClient {
             .unwrap_or_default()
             .to_string();
         self.shared.lock().asks.push(message);
-        // 和 Kotone 一样：两档授权（ADR 067）做好以前第三方插件问玩家一律拒绝
-        if !self.shared.fake.builtin {
+        // 和 Kotone 一样（ADR 067）：问玩家是第一档——内置插件放行；第三方要玩家在弹窗里点过“好”
+        if !self.shared.fake.builtin && !self.shared.fake.accepted {
             self.shared
                 .lock()
                 .refused
                 .push(("elicitation/create".into(), ErrorKind::Denied));
             return Err(refuse(
                 ErrorKind::Denied,
-                "第三方插件问玩家要等授权（ADR 067）做好以后才开放",
+                "第三方插件问玩家要先在它的插件页弹出来的说明里点“好”",
             ));
         }
         let question = bridge::question_from_elicitation(&value).map_err(|why| {

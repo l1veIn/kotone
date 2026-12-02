@@ -456,7 +456,7 @@
   "auto_plugin_turned_off": "Turned off “{name}”",
   "auto_plugin_change_failed": "Couldn't change it: {error}",
   "auto_plugin_blocked_plugin_off": "The {plugin} plugin is off, so its automations don't run",
-  "auto_plugin_blocked_needs_permission": "Automations from third-party plugins run only after you allow them under permissions (not available in this version yet)",
+  "auto_plugin_blocked_needs_permission": "Automations from third-party plugins run only after you allow them under permissions: click OK in the note on the plugin page, or go to Settings → Permissions",
   "auto_plugin_blocked_other": "Not running right now: {reason}",
   "auto_plugin_notice": "After the plugin was upgraded to {version}, {params} no longer fit and went back to the default",
   "auto_plugin_notice_param": "“{label}”",

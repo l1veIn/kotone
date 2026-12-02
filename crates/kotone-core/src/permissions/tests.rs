@@ -631,7 +631,8 @@ fn automation_game_act_follows_the_table() {
     ];
     let request = act().with_bindable(true);
     let effects = ["sends-game-input"];
-    // 四种作者（你写的、她写的、外部 Agent 写的、插件带的）这一期都借她那一行，结果一样（锁住现状，ADR 067 以后按作者分）
+    // 三种作者（你写的、她写的、外部 Agent 写的）都借她那一行，结果一样。插件带的从 ADR 067 第 3 期起按它自己那一行（两档），
+    // 在下面单独锁
     for (author, id) in [
         (Author::Player, "a-1"),
         (Author::Companion, "a-2"),
@@ -641,7 +642,6 @@ fn automation_game_act_follows_the_table() {
             },
             "a-3",
         ),
-        (Author::Plugin { id: "lol".into() }, "a-4"),
     ] {
         let program = Caller::automation(id, author.clone());
         for (word, row) in rows {
@@ -687,6 +687,51 @@ fn automation_game_act_follows_the_table() {
             }
         }
     }
+    // 插件带的（ADR 067 第 3 期）：不看她那一行，看插件那一行——第三方点过“好”、没确认 game.act → 要确认（确认过 → 跑；临时程序
+    // 不存在：插件带的都是保存的）；没点过“好”→ 拒；内置 → 跑。游戏范围拒的照样拒。
+    let plugin = Caller::automation("lol.x", Author::Plugin { id: "lol".into() });
+    for (game, game_denies) in games {
+        // 内置：清单里没声明 game.act 的照样要确认，声明了的直接跑（ADR 067“内置的照清单里声明的”，审查后）
+        for (builtin, accepted, declared, unconfirmed, confirmed) in [
+            (false, true, false, Confirm, Run),
+            (false, false, false, Refused, Refused),
+            (true, false, false, Confirm, Run),
+            (true, false, true, Run, Run),
+        ] {
+            let mut table = Table::default();
+            table.plugin_automations.insert(
+                "lol".into(),
+                PluginAutomations {
+                    builtin,
+                    accepted,
+                    declared_tools: if declared {
+                        vec![GAME_ACT.into()]
+                    } else {
+                        Vec::new()
+                    },
+                    ..PluginAutomations::default()
+                },
+            );
+            let table = match game {
+                Some(json) => table.import_games(&[lol(json)]),
+                None => table.with_games(&[]),
+            };
+            let scope = game.map(|_| Scope::game("lol"));
+            for (seen, want) in [(None, unconfirmed), (Some(&effects[..]), confirmed)] {
+                let got = table.program_standing_in(&plugin, &request, seen, true, scope.as_ref());
+                let kind = match &got {
+                    Standing::Confirm { .. } => Confirm,
+                    Standing::Run => Run,
+                    Standing::Refused { .. } => Refused,
+                };
+                let want = if *game_denies { Refused } else { want };
+                assert_eq!(
+                    kind, want,
+                    "plugin builtin={builtin} accepted={accepted} {game:?}: {got:?}"
+                );
+            }
+        }
+    }
     // 默认（她那一行先问）：要确认的原因说的是“动游戏”那一条
     let Standing::Confirm { reason } = Table::default().with_games(&[]).program_standing_in(
         &Caller::automation("a-1", Author::Player),
@@ -698,4 +743,231 @@ fn automation_game_act_follows_the_table() {
         panic!("默认要确认")
     };
     assert!(!reason.is_empty());
+}
+
+// ---------- 插件带的自动化那一行（ADR 067 第 3 期） ----------
+
+fn plugin_program(plugin: &str) -> Caller {
+    Caller::automation(format!("{plugin}.x"), Author::Plugin { id: plugin.into() })
+}
+
+fn plugin_row(builtin: bool, accepted: bool) -> Table {
+    let mut table = Table::default();
+    table.plugin_automations.insert(
+        "hello".into(),
+        PluginAutomations {
+            name: "你好".into(),
+            builtin,
+            accepted,
+            ..PluginAutomations::default()
+        },
+    );
+    table
+}
+
+/// ADR 067 两档：第三方插件没点过“好”什么都不能用；点过以后第一档允许、第二档默认关（拒，带 PERMISSION_DENIED）、打开了允许；
+/// 内置插件第二档默认开（每条自动化自己的开关管它）。表里还没有的插件按第三方没点过算。
+#[test]
+fn plugin_automations_follow_the_two_tiers() {
+    let program = plugin_program("hello");
+    let say = Request::named(crate::catalog::output::SAY, &[]);
+    let card = Request::named(crate::catalog::output::CARD, &[]);
+    let ask_player = Request::named(crate::catalog::output::ASK_PLAYER, &[]);
+    let chat = Request::named(crate::catalog::output::GAME_CHAT, &[]);
+    let voice = Request::named(crate::catalog::output::GAME_VOICE, &[]);
+    let ask = Request::named(crate::catalog::output::ASK, &[]);
+
+    // 表里还没有、或者第三方没点过“好”：一样都不能用
+    for table in [Table::default(), plugin_row(false, false)] {
+        for request in [&say, &card, &chat, &ask] {
+            assert!(
+                matches!(table.decide(&program, request), Decision::Deny { .. }),
+                "{}",
+                request.name
+            );
+        }
+    }
+
+    // 第三方点过“好”：第一档允许，第二档默认关
+    let mut table = plugin_row(false, true);
+    for request in [&say, &card, &ask_player] {
+        assert_eq!(
+            table.decide(&program, request),
+            Decision::Allow,
+            "{}",
+            request.name
+        );
+    }
+    for request in [&chat, &voice, &ask] {
+        let Decision::Deny { reason } = table.decide(&program, request) else {
+            panic!("{} 默认关", request.name)
+        };
+        assert!(reason.starts_with(PERMISSION_DENIED), "{reason}");
+        assert!(reason.contains("你好"), "{reason}");
+    }
+    // 打开“发到游戏聊天”：它能用，别的第二档照旧关
+    table
+        .plugin_automations
+        .get_mut("hello")
+        .unwrap()
+        .outputs
+        .insert(crate::catalog::output::GAME_CHAT.into(), true);
+    assert_eq!(table.decide(&program, &chat), Decision::Allow);
+    assert!(matches!(
+        table.decide(&program, &ask),
+        Decision::Deny { .. }
+    ));
+
+    // 内置：第二档默认开，玩家可以关
+    let mut builtin = plugin_row(true, false);
+    for request in [&say, &chat, &voice, &ask] {
+        assert_eq!(
+            builtin.decide(&program, request),
+            Decision::Allow,
+            "{}",
+            request.name
+        );
+    }
+    builtin
+        .plugin_automations
+        .get_mut("hello")
+        .unwrap()
+        .outputs
+        .insert(crate::catalog::output::ASK.into(), false);
+    assert!(matches!(
+        builtin.decide(&program, &ask),
+        Decision::Deny { .. }
+    ));
+
+    // 只有插件带的自动化走这一行：玩家写的自动化照旧借她那一行
+    let player = Caller::automation("p", Author::Player);
+    assert_eq!(Table::default().decide(&player, &chat), Decision::Allow);
+}
+
+/// ADR 067：输出以外的工具——只读的直接允许；第三方动本机 / 动游戏 / 对外的要确认（确认记在这一行，副作用多了要重新确认）；
+/// 内置照清单允许。程序自己按键：内置允许，第三方确认过才允许。
+#[test]
+fn plugin_automation_tools_need_the_players_confirmation() {
+    let program = plugin_program("hello");
+    let read = Request::named("hello.greet", &[]).with_effect(Effect::Read);
+    let local = Request::named("hello.quit", &["writes-settings"]).with_bindable(true);
+    let mut table = plugin_row(false, true);
+    assert_eq!(table.decide(&program, &read), Decision::Allow);
+    assert!(matches!(
+        table.decide(&program, &local),
+        Decision::Ask { .. }
+    ));
+    assert!(matches!(
+        table.standing(&program, &local, None),
+        Standing::Confirm { .. }
+    ));
+    assert!(matches!(
+        table.decide(&program, &Request::program_builtin()),
+        Decision::Deny { .. }
+    ));
+    // 玩家确认了
+    {
+        let row = table.plugin_automations.get_mut("hello").unwrap();
+        row.tools
+            .insert("hello.quit".into(), vec!["writes-settings".into()]);
+        row.tools.insert(PROGRAM_INPUT.into(), Vec::new());
+    }
+    let seen = table.plugin_confirmed("hello", "hello.quit");
+    assert_eq!(
+        table.standing(&program, &local, seen.as_deref()),
+        Standing::Run
+    );
+    assert_eq!(
+        table.decide(&program, &Request::program_builtin()),
+        Decision::Allow
+    );
+    // 工具后来多了副作用：要重新确认
+    let more = Request::named("hello.quit", &["writes-settings", "deletes-files"]);
+    assert!(matches!(
+        table.standing(&program, &more, seen.as_deref()),
+        Standing::Confirm { .. }
+    ));
+    // 内置：清单里声明过的才直接允许（ADR 067“内置的照清单里声明的”），没声明的照样要确认
+    let mut builtin = plugin_row(true, false);
+    assert!(matches!(
+        builtin.decide(&program, &local),
+        Decision::Ask { .. }
+    ));
+    builtin
+        .plugin_automations
+        .get_mut("hello")
+        .unwrap()
+        .declared_tools = vec!["hello.quit".into()];
+    assert_eq!(builtin.decide(&program, &local), Decision::Allow);
+    builtin
+        .plugin_automations
+        .get_mut("hello")
+        .unwrap()
+        .declared_tools = vec!["hello.*".into()];
+    assert_eq!(builtin.decide(&program, &local), Decision::Allow);
+    let other = Request::named("helloworld.quit", &["writes-settings"]);
+    assert!(
+        matches!(builtin.decide(&program, &other), Decision::Ask { .. }),
+        "前缀要到点为止"
+    );
+    assert_eq!(
+        builtin.decide(&program, &Request::program_builtin()),
+        Decision::Allow
+    );
+}
+
+/// ADR 067：叫伙伴每天默认 20 次，玩家能调（有上限）；宿主登记名字和“内置”不动玩家改的。改的时候先在副本上改：没改成的不写一半；
+/// 没登记过的插件报错、不建这一行。卸载时去掉这一行，同名再装回来要重新点“好”。
+#[test]
+fn plugin_rows_keep_what_the_player_set() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(store::set_plugin_automations_in(dir.path(), "nobody", |_| Ok(()), &[]).is_err());
+    assert!(!store::load_in(dir.path(), None, &[])
+        .plugin_automations
+        .contains_key("nobody"));
+    store::note_plugin_in(dir.path(), "hello", "你好", false, Vec::new(), &[]);
+    let row = store::set_plugin_automations_in(
+        dir.path(),
+        "hello",
+        |row| {
+            row.accepted = true;
+            row.asks_per_day = Some(5);
+            Ok(())
+        },
+        &[],
+    )
+    .unwrap();
+    assert_eq!(row.ask_limit(), 5);
+    // 改到一半出错：什么都不写
+    assert!(store::set_plugin_automations_in(
+        dir.path(),
+        "hello",
+        |row| {
+            row.asks_per_day = Some(9);
+            Err("坏了".into())
+        },
+        &[],
+    )
+    .is_err());
+    store::note_plugin_in(dir.path(), "hello", "你好呀", false, Vec::new(), &[]);
+    let table = store::load_in(dir.path(), None, &[]);
+    let row = &table.plugin_automations["hello"];
+    assert!(row.accepted && row.ask_limit() == 5 && row.name == "你好呀");
+    store::forget_plugin_in(dir.path(), "hello", &[]);
+    store::note_plugin_in(dir.path(), "hello", "你好", false, Vec::new(), &[]);
+    let again = &store::load_in(dir.path(), None, &[]).plugin_automations["hello"];
+    assert!(
+        !again.accepted && again.ask_limit() == DEFAULT_ASKS_PER_DAY,
+        "重装要重新点“好”"
+    );
+    assert_eq!(
+        PluginAutomations::default().ask_limit(),
+        DEFAULT_ASKS_PER_DAY
+    );
+    assert_eq!(DEFAULT_ASKS_PER_DAY, 20);
+    let huge = PluginAutomations {
+        asks_per_day: Some(1_000_000),
+        ..PluginAutomations::default()
+    };
+    assert_eq!(huge.ask_limit(), MAX_ASKS_PER_DAY);
 }

@@ -8,7 +8,7 @@
 //! - 自动化（所有作者）、玩家设下的热键：**照现在借伙伴那一行**，要问的在保存 / 绑的时候确认一次（[`Table::standing`]）。
 //!   ADR 059 默认值表里“玩家写的自动化全部允许”会把现在要确认的放宽，这一期不做（风险一节：先问变允许算失败）。
 //!   程序自己的内置动作（按键、点鼠标、绑窗口发字，[`Request::program_builtin`]）照现在不看工具规则，只看游戏范围。
-//! - 插件带的自动化：每个插件一行（[`Table::plugin_automations`]），ADR 067 的两档；这一期只留位置。
+//! - 插件带的自动化：每个插件一行（[`Table::plugin_automations`]、[`PluginAutomations`]），ADR 067 的两档（第 3 期接上）。
 //! - 外部 Agent：每个连进来过的一行（[`Table::external_agents`]，完全信任）；默认只读允许、输出第一档允许、别的先问。
 //!   这一期工具服务还不经这张表（第 2 期接上）。
 //! - 玩家自己、地基自己：允许。插件进程这一期没有自己的一行（ADR 065 / 067），只看范围规则。
@@ -294,13 +294,115 @@ impl GameRules {
     }
 }
 
-/// 插件带的自动化那一行（ADR 067 的两档）：第一档装插件时一起允许；第二档（发到游戏聊天、说到游戏语音里、叫伙伴）默认关。
+/// 输出的第二档（ADR 067、原则 8）：发到游戏聊天、说到游戏语音里、叫伙伴。插件带的自动化用它们，第三方默认关、玩家单独打开；
+/// 内置插件默认开（每条自动化自己的开关管它开不开，弹窗里写明）。
+pub const SECOND_TIER_OUTPUTS: &[&str] = &[
+    crate::catalog::output::GAME_CHAT,
+    crate::catalog::output::GAME_VOICE,
+    crate::catalog::output::ASK,
+];
+
+/// 插件带的自动化叫伙伴：每个插件每天默认最多几次（ADR 067，玩家 2026-11-29 定的 20 次）。
+pub const DEFAULT_ASKS_PER_DAY: u32 = 20;
+/// 玩家能调到的最多几次（插件页、「设置 → 权限」）。
+pub const MAX_ASKS_PER_DAY: u32 = 500;
+
+/// 插件带的自动化那一行（ADR 067 的两档，每个插件一行）：
+///
+/// - **第一档**（说一句、弹幕、卡片 / 一行字、问玩家、屏幕标注，[`FIRST_TIER_OUTPUTS`]）：第三方插件玩家在弹窗里点了“好”
+///   （[`Self::accepted`]，装上或第一次信任时弹）就一起允许；内置插件允许。
+/// - **第二档**（[`SECOND_TIER_OUTPUTS`]）：每一样单独开关（[`Self::outputs`]）；没写的照默认——第三方关、内置开。
+/// - **叫伙伴每天的上限**（[`Self::asks_per_day`]），默认 [`DEFAULT_ASKS_PER_DAY`]；次数记在自动化那一块（`kotone_script`）。
+/// - **输出以外的工具**（`tool("…")`）：只读的直接允许；动本机、动游戏、对外的，第三方要玩家在弹窗或「设置 → 权限」里一条条
+///   确认（[`Self::tools`]：工具 → 确认时它的副作用，和“伙伴写的自动化保存时确认”同一种记法；副作用多了要重新确认）；
+///   内置插件**照清单里声明的**（ADR 067）：它自己 `[[tools]]` 里的、`requires` / `uses` 里那些插件的工具直接允许
+///   （[`Self::declared_tools`]），没声明的和第三方一样要确认。程序自己按键、点鼠标（[`PROGRAM_INPUT`]）也算一条（内置允许）。
+/// - **接管入口方法**（[`Self::methods`]，第三方，默认关）：它清单里登记的“这个游戏怎么发聊天 / 读聊天 / 说到游戏语音里”进不进
+///   Kotone 的方法表，单独一个开关，不跟第二档绑（打开以后这个游戏里谁发聊天都经过它）。
+///
+/// [`Self::builtin`]、[`Self::name`]、[`Self::declared_tools`] 是宿主每次刷新时写的（不由玩家改）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginAutomations {
+    /// 插件的名字（说原因时用）。
     #[serde(default)]
-    pub second_tier: bool,
+    pub name: String,
+    /// Kotone 自己带的插件（进程内）。
+    #[serde(default)]
+    pub builtin: bool,
+    /// 玩家在弹窗里点过“好”（第三方：装上或第一次信任时；内置：第一次打开时）。第三方没点过，它的自动化一样都不能用。
+    #[serde(default)]
+    pub accepted: bool,
+    /// 第二档每一样（[`SECOND_TIER_OUTPUTS`] 里的名字）打开没有；没写的照默认（[`Self::second_tier_on`]）。
+    #[serde(default)]
+    pub outputs: BTreeMap<String, bool>,
+    /// 叫伙伴每天最多几次；None = [`DEFAULT_ASKS_PER_DAY`]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks_per_day: Option<u32>,
+    /// 玩家确认过的工具：工具名 → 确认时它的副作用。
+    #[serde(default)]
+    pub tools: BTreeMap<String, Vec<String>>,
+    /// 内置插件清单里声明的工具：工具全名，或者 `<插件 id>.*`（`requires` / `uses` 里的插件）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared_tools: Vec<String>,
+    /// 第三方插件登记的入口方法接管这个游戏怎么发聊天 / 读聊天 / 说到游戏语音里（默认关，待玩家定）。
+    #[serde(default)]
+    pub methods: bool,
 }
+
+impl PluginAutomations {
+    /// 第二档的这一样现在开着没有（没写的：内置开、第三方关）。
+    pub fn second_tier_on(&self, output: &str) -> bool {
+        self.outputs.get(output).copied().unwrap_or(self.builtin)
+    }
+
+    /// 叫伙伴每天最多几次。
+    pub fn ask_limit(&self) -> u32 {
+        self.asks_per_day
+            .unwrap_or(DEFAULT_ASKS_PER_DAY)
+            .min(MAX_ASKS_PER_DAY)
+    }
+
+    /// 这个工具是不是内置插件清单里声明过的（[`Self::declared_tools`]）。
+    pub fn declares(&self, tool: &str) -> bool {
+        self.declared_tools
+            .iter()
+            .any(|d| match d.strip_suffix(".*") {
+                Some(prefix) => tool
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('.')),
+                None => d == tool,
+            })
+    }
+
+    /// 第一档能不能用（内置、或者玩家在弹窗里点过“好”）。
+    pub fn first_tier_on(&self) -> bool {
+        self.builtin || self.accepted
+    }
+
+    fn shown_name<'a>(&'a self, id: &'a str) -> &'a str {
+        if self.name.trim().is_empty() {
+            id
+        } else {
+            self.name.as_str()
+        }
+    }
+}
+
+/// 第二档的一样给玩家看的名字（说原因、日志用；界面上照 `messages/` 的说法）。
+pub fn second_tier_label(output: &str) -> &'static str {
+    match output {
+        crate::catalog::output::GAME_CHAT => "发到游戏聊天",
+        crate::catalog::output::GAME_VOICE => "说到游戏语音里",
+        crate::catalog::output::ASK => "叫她",
+        _ => "这个输出",
+    }
+}
+
+/// 第二档的这一样被拒时的代号（自动化里能认出来）：没打开。
+pub const PERMISSION_DENIED: &str = "PERMISSION_DENIED";
+/// 叫伙伴到了今天的上限（ADR 067：自动化里 `ask()` 返回它）。
+pub const LIMIT_REACHED: &str = "LIMIT_REACHED";
 
 /// 一个外部 Agent 那一行：按**连接**记（[`Table::external_agents`] 的键是连接编号 `catalog::connection_id`），不按它自己报的
 /// 名字——换一条连接冒用同一个名字不继承（ADR 059 第 2 期；怎么认出“同一个外部 Agent 的下一次连接”是 ADR 064 的事）。
@@ -339,7 +441,7 @@ pub struct Table {
     /// 同意过的网站（`site:<域名>` → 允许）。
     #[serde(default)]
     pub sites: BTreeSet<String>,
-    /// 插件带的自动化，每个插件一行（ADR 067，这一期空着）。
+    /// 插件带的自动化，每个插件一行（ADR 067 第 3 期：两档、确认过的工具、叫伙伴每天的上限）。
     #[serde(default)]
     pub plugin_automations: BTreeMap<String, PluginAutomations>,
     /// 外部 Agent，每条连进来过、玩家设过的连接一行（键是连接编号，ADR 059 第 2 期）。
@@ -575,7 +677,12 @@ impl Table {
         match caller {
             Caller::Player | Caller::Kotone => Decision::Allow,
             Caller::Companion { .. } => self.companion_row(request),
-            // 这一期照现在：自动化（不分作者）和热键借她那一行，要问的在设下的时候确认；程序自己按键只看游戏范围
+            // 插件带的自动化：每个插件一行，ADR 067 的两档（[`Self::plugin_automation_row`]）
+            Caller::Automation {
+                author: crate::catalog::Author::Plugin { id },
+                ..
+            } => self.plugin_automation_row(id, request),
+            // 玩家、伙伴、外部 Agent 写的照现在：借她那一行，要问的在设下的时候确认；程序自己按键只看游戏范围
             Caller::Automation { .. } if request.builtin => Decision::Allow,
             Caller::Automation { .. } => self.companion_row(request),
             // 插件进程这一期没有自己的一行（ADR 065 / 067）：照现在不拦，只看范围
@@ -607,6 +714,78 @@ impl Table {
             _ if policy.mode == Mode::AllowAll => Decision::Allow,
             _ => default_decision(request),
         }
+    }
+
+    /// 插件带的自动化那一行（ADR 067 的两档，[`PluginAutomations`]）。表里还没有这个插件的（宿主还没登记过）按第三方、没点过
+    /// “好”算：什么都不能用（最保守）。
+    ///
+    /// - 第三方没点过“好” → 拒；
+    /// - 第一档输出 → 允许；第二档 → 这一样打开了才允许，没打开拒（[`PERMISSION_DENIED`]）；
+    /// - 程序自己按键、点鼠标（[`PROGRAM_INPUT`]）：内置允许（再看游戏范围）；第三方确认过才允许，没确认拒；
+    /// - 别的工具：只读的允许；内置插件清单里声明过的允许；别的要问——确认记在这一行（[`Self::plugin_confirmed`]），
+    ///   [`Self::standing`] 照确认过没有判（和伙伴写的自动化保存时确认同一种做法，运行时不问）。
+    fn plugin_automation_row(&self, plugin: &str, request: &Request) -> Decision {
+        let fallback = PluginAutomations::default();
+        let row = self.plugin_automations.get(plugin).unwrap_or(&fallback);
+        let name = row.shown_name(plugin);
+        if !row.first_tier_on() {
+            return Decision::Deny {
+                reason: format!(
+                    "「{name}」是第三方插件：它带的自动化要先在插件页弹出来的说明里点“好”才能用"
+                ),
+            };
+        }
+        if FIRST_TIER_OUTPUTS.contains(&request.name) {
+            return Decision::Allow;
+        }
+        if SECOND_TIER_OUTPUTS.contains(&request.name) {
+            return if row.second_tier_on(request.name) {
+                Decision::Allow
+            } else {
+                Decision::Deny {
+                    reason: format!(
+                        "{PERMISSION_DENIED}：「{name}」带的自动化没打开“{}”（在插件页或「设置 → 权限」里打开）",
+                        second_tier_label(request.name)
+                    ),
+                }
+            };
+        }
+        if request.builtin {
+            return if row.builtin || row.tools.contains_key(PROGRAM_INPUT) {
+                Decision::Allow
+            } else {
+                Decision::Deny {
+                    reason: format!(
+                        "「{name}」带的自动化要在游戏里按键、点鼠标：要你先在插件页或「设置 → 权限」里确认"
+                    ),
+                }
+            };
+        }
+        if request.effect() == Effect::Read || (row.builtin && row.declares(request.name)) {
+            return Decision::Allow;
+        }
+        let what = match request.effect() {
+            Effect::Read => "读东西",
+            Effect::Local => "动本机",
+            Effect::Game => "动游戏",
+            Effect::External => "对外做事",
+        };
+        Decision::Ask {
+            reason: format!(
+                "「{name}」带的自动化要{what}（{}）：要你在插件页或「设置 → 权限」里确认",
+                request.name
+            ),
+        }
+    }
+
+    /// 插件带的自动化那一行里，玩家确认过的工具 → 确认时它的副作用（交给 [`Self::standing`] / [`Self::program_standing`] 当
+    /// `confirmed`）。没确认过是 None。
+    pub fn plugin_confirmed(&self, plugin: &str, tool: &str) -> Option<Vec<&str>> {
+        self.plugin_automations
+            .get(plugin)?
+            .tools
+            .get(tool)
+            .map(|effects| effects.iter().map(String::as_str).collect())
     }
 
     /// 外部 Agent 那一行（ADR 059 默认值：只读允许、输出第一档允许、别的先问；玩家设成完全信任的**这条连接**都允许）。

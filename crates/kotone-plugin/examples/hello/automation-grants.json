@@ -1,0 +1,87 @@
+{
+  "plugin": "hello",
+  "name": "你好",
+  "builtin": false,
+  "accepted": false,
+  "automations": [
+    {
+      "id": "hello.greet-ask",
+      "name": "打完招呼叫她说一句",
+      "enabled": false,
+      "defaultEnabled": false
+    },
+    {
+      "id": "hello.greet-aloud",
+      "name": "打完招呼告诉你一声",
+      "enabled": true,
+      "defaultEnabled": true
+    },
+    {
+      "id": "hello.greet-chat",
+      "name": "打完招呼在游戏聊天里说一声",
+      "enabled": false,
+      "defaultEnabled": false
+    },
+    {
+      "id": "hello.greet-card",
+      "name": "打完招呼放一张卡片",
+      "enabled": true,
+      "defaultEnabled": true
+    }
+  ],
+  "firstTier": [
+    {
+      "output": "say",
+      "automations": [
+        "打完招呼告诉你一声"
+      ]
+    },
+    {
+      "output": "card",
+      "automations": [
+        "打完招呼告诉你一声",
+        "打完招呼放一张卡片"
+      ]
+    }
+  ],
+  "secondTier": [
+    {
+      "output": "game_chat.send",
+      "on": false,
+      "default": false,
+      "automations": [
+        "打完招呼在游戏聊天里说一声"
+      ]
+    },
+    {
+      "output": "ask",
+      "on": false,
+      "default": false,
+      "automations": [
+        "打完招呼叫她说一句"
+      ]
+    }
+  ],
+  "asks": {
+    "used": true,
+    "limit": 20,
+    "default": 20,
+    "max": 500,
+    "today": 0,
+    "broken": false
+  },
+  "methods": {
+    "on": false,
+    "entries": [
+      {
+        "entry": "game_chat.send",
+        "games": [
+          "hello-game"
+        ]
+      }
+    ]
+  },
+  "tools": [],
+  "skills": [],
+  "network": []
+}
