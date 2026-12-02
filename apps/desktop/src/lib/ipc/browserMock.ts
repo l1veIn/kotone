@@ -21,7 +21,6 @@ import type {
   Connection,
   ConnectionInfo,
   ConnectionPreset,
-  GameProfile,
   ModelInfo,
   ModelInstallGuide,
   CatalogModel,
@@ -44,6 +43,7 @@ import type { BrowserAction, BrowserBounds, BrowserExtension, BrowserState, Brow
 import {
   addHotkey as addHotkeyInMock, checkHotkey as checkHotkeyInMock, customStatus, extraStatus, hotkeyTable, presetStatus,
   removeCustom, saveCustom, setHotkey as setHotkeyInMock, setHotkeyOptions as setHotkeyOptionsInMock, type HotkeySources,
+  type MockGame,
 } from "./hotkeysMock";
 
 // ================================================================
@@ -54,7 +54,7 @@ interface MockStore {
   settings: Settings;
   devices: AudioDevice[];
   engines: EngineInfo[];
-  profiles: GameProfile[];
+  profiles: MockGame[];
   models: ModelInfo[];
   /** 识别记录（诊断包里数条数用；识别记录页随语音输入删掉了，ADR 056） */
   history: unknown[];
@@ -71,7 +71,6 @@ const mock: MockStore = {
     engineOptions: {
       "sherpa-streaming": { provider: "cpu" },
     },
-    activeProfileId: "lol",
     language: "zh",
     evalRecording: false,
     runAsAdminOnStart: true,
@@ -145,19 +144,8 @@ const mock: MockStore = {
       isReady: false,
     },
   ],
+  // 预览里热键表“游戏的按键”的假数据（以前的游戏配置的样子）；以前选中的是英雄联盟，排在前面
   profiles: [
-    {
-      id: "generic",
-      displayName: "通用（任意前台窗口）",
-      processNames: [],
-      openChatKey: "Enter",
-      sendKey: "Enter",
-      preOpenDelayMs: 20,
-      prePasteDelayMs: 20,
-      preSendDelayMs: 100,
-      preferClipboardPaste: false,
-      hotwords: [],
-    },
     {
       id: "lol",
       displayName: "League of Legends",
@@ -176,6 +164,18 @@ const mock: MockStore = {
         { id: "team", displayName: "队伍", default: true },
         { id: "all", displayName: "所有人", openChatKey: "Shift+Enter" },
       ],
+    },
+    {
+      id: "generic",
+      displayName: "通用（任意前台窗口）",
+      processNames: [],
+      openChatKey: "Enter",
+      sendKey: "Enter",
+      preOpenDelayMs: 20,
+      prePasteDelayMs: 20,
+      preSendDelayMs: 100,
+      preferClipboardPaste: false,
+      hotwords: [],
     },
   ],
   models: [
@@ -729,7 +729,7 @@ export async function knownGames(): Promise<import("../ipc").KnownGame[]> {
 
 /** 只给测试放数据用（游戏库的页面另有它自己的预览数据，`plugins/game-library/ui/mock.ts`）：热键表里“游戏的按键”还从这份读
  * （e2e/hotkeys-page.spec.ts 加一个带控制台通道的游戏）。 */
-export async function saveProfile(profile: GameProfile): Promise<void> {
+export async function saveProfile(profile: MockGame): Promise<void> {
   const i = mock.profiles.findIndex((p) => p.id === profile.id);
   if (i >= 0) mock.profiles[i] = clone(profile);
   else mock.profiles.push(clone(profile));
@@ -1418,11 +1418,10 @@ export async function companionStatus(): Promise<CompanionStatus> {
     ocr: { modelId: ocr, state: { ready: !!ocr, dataEgress: ocr === "deepseek-ocr" ? "selected-image" : "none" } },
     autoSend: assistant.companion.autoSend,
     quickMessages: clone(assistant.companion.quickMessages),
-    profile: { id: mock.settings.activeProfileId ?? "generic", notes: "", chatRegion: null },
+    profile: { id: null, chatRegion: null },
   };
 }
 
-export async function companionClearChatRegion(): Promise<void> {}
 
 
 // ---------- 内置浏览器（ADR 031，聊天页右侧栏） ----------

@@ -122,7 +122,6 @@ export interface Settings {
   /** 各模型 configSchema 的用户值（密钥不进这里） */
   modelConfigs: Record<string, Record<string, unknown>>;
   engineOptions: Record<string, unknown>;
-  activeProfileId: string | null;
   language: string;
   evalRecording: boolean;
   /** 启动时以管理员身份运行（ADR 044 D1：默认开；还没问过时启动先不重开，窗口里先说明再弹 UAC） */
@@ -322,7 +321,8 @@ export interface CompanionStatus {
   ocr: { modelId: string | null; state: { ready: boolean; reason?: string | null; backend?: string; dataEgress?: string } };
   autoSend: boolean;
   quickMessages: QuickMessage[];
-  profile: { id: string; notes: string; chatRegion: ChatRegion | null };
+  /** 现在在玩的游戏（游戏库的状态；没在玩游戏时 id 是 null）和它的聊天框位置（ADR 069 第 4 期：游戏配置删了，陪玩说明不再从这里给）。 */
+  profile: { id: string | null; chatRegion: ChatRegion | null };
 }
 
 export interface ChatRegion {
@@ -614,64 +614,6 @@ export interface ConnectionPreset {
   models: string[];
   /** 控制台里创建 API key 的页面；null = 不确定，不显示“获取密钥”。 */
   apiKeyUrl?: string | null;
-}
-
-// ---------- 游戏 profile ----------
-/** 聊天频道声明（ADR-008）：按键策略与前缀策略正交，可同时设置 */
-export interface ProfileChannel {
-  id: string;
-  displayName: string;
-  /** 该频道专属的开聊天框按键（缺省沿用 profile.openChatKey） */
-  openChatKey?: string;
-  /** 发送时拼在文本前的前缀（如 "/all "；不污染用户原文） */
-  textPrefix?: string;
-  /** 默认频道（每 profile 恰好一个；缺省取第一个） */
-  default?: boolean;
-  /** 走控制台通道时这个频道的命令（ADR 032）：say_team 队伍 / say 所有人；缺省 = 只走键盘 */
-  consoleCommand?: "say_team" | "say";
-}
-
-/** Source 2 控制台通道（ADR 032 决定 3）：只有实测通过的游戏，内置配置才带这一段 */
-export interface ConsoleChat {
-  /** 游戏的 cfg 目录，相对 Steam 安装目录（如 game/dota/cfg） */
-  cfgDir: string;
-  /** 游戏里绑了 exec kotone_say 的键（F13–F23，缺省 F23） */
-  triggerKey?: string;
-}
-
-export interface GameProfile {
-  id: string;
-  displayName: string;
-  processNames: string[];
-  openChatKey: string;
-  sendKey: string;
-  preOpenDelayMs: number;
-  prePasteDelayMs: number;
-  preSendDelayMs: number;
-  preferClipboardPaste: boolean;
-  /** 图标文件名（相对 ~/.kotone/profiles/icons/；null = 无图标，UI 用占位） */
-  icon?: string | null;
-  hotwords: string[];
-  /** 用户从内置热词中移除的词条（保留内置集，仅记录差集；可选） */
-  removedBuiltinHotwords?: string[];
-  /** 聊天频道列表（ADR-008；缺省/空 = 单频道，行为与旧版一致） */
-  channels?: ProfileChannel[];
-  /** 陪玩的游戏说明（可选，写进提示词），如“聊天在左下角，[队伍] 前缀是队友” */
-  companionNotes?: string;
-  /** 陪玩说明已经搬进她的游戏记忆（ADR 072 升级时搬过）：这一栏只读，去角色页「记忆」改。后端列游戏配置时填，不存。 */
-  notesInMemory?: boolean;
-  /** 陪玩记录的聊天框位置（窗口客户区比例）；缺省 = 整窗识别 */
-  chatRegion?: ChatRegion | null;
-  /** 允许自动化程序对这个游戏按键、点鼠标（缺省 true；新字段，旧版本忽略） */
-  allowAutomationInput?: boolean;
-  /** 打开这个游戏用的程序、快捷方式或 steam:// 之类的链接（空 = 琴音不能打开它） */
-  launchPath?: string;
-  /**
-   * 让琴音一步一步操作这个游戏（game.act，ADR 019）：ask 先问（缺省）/ allow 一直允许 / deny 不允许。
-   */
-  computerUse?: "ask" | "allow" | "deny";
-  /** 支持 Source 2 控制台通道（ADR 032）；缺省 = 只走键盘 */
-  consoleChat?: ConsoleChat | null;
 }
 
 // ---------- 模型 ----------

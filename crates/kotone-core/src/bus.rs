@@ -46,7 +46,7 @@ pub struct Event {
     /// 发生时间（毫秒）；没填时总线发的时候填现在。
     #[serde(alias = "time")]
     pub time_ms: u64,
-    /// 哪个游戏配置（和游戏有关的事才有）。
+    /// 哪个游戏（游戏 id，和游戏有关的事才有）。
     #[serde(
         default,
         deserialize_with = "empty_is_none",
@@ -71,6 +71,10 @@ pub struct Event {
     /// （ADR 057 第 4 期；能不能给她看由 ADR 059 的权限表定）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untrusted: bool,
+    /// 这件事是一局的开始（事件目录里 `starts_match`，游戏插件在清单里声明；总线发的时候填）：自动化的“每局一次”、
+    /// 每局叫她的次数、状态条件触发照它把这个游戏清零（ADR 069 第 4 期以前是游戏中心合成的 `game.match_started`）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starts_match: bool,
 }
 
 fn first_version() -> u32 {
@@ -115,6 +119,7 @@ impl Event {
             game_time: None,
             data: empty_object(),
             untrusted: false,
+            starts_match: false,
         }
     }
 
@@ -145,7 +150,7 @@ impl Event {
         self
     }
 
-    /// 游戏配置 id；不挂在游戏上为空。
+    /// 游戏 id；不挂在游戏上为空。
     pub fn game_id(&self) -> &str {
         self.game.as_deref().unwrap_or("")
     }
@@ -441,6 +446,7 @@ impl Bus {
         }
         event.version = info.version;
         event.untrusted = info.untrusted;
+        event.starts_match = info.starts_match;
         let mut inner = self
             .inner
             .lock()

@@ -1,6 +1,6 @@
 ---
 name: kotone
-description: Drive Kotone (local Windows voice-input / game-agent app) from an Agent — launch or quit it in the background, set it up and configure it for the user (models, microphone, hotkeys, game profiles, connections, elevation), read the requests the user speaks to the Agent through Kotone, claim them, and answer by speech or danmaku; read teammates' chat, type into game chat, run and save sandboxed automations (key presses, clicks, find color/image/text), switch to / open / close games, and capture/OCR game windows. Use when the user mentions Kotone, wants it installed/configured, wants spoken/danmaku replies, wants you to handle requests they say into Kotone, wants something done inside a game on this PC, or needs window screenshots/OCR of a game.
+description: Drive Kotone (local Windows voice-input / game-agent app) from an Agent — launch or quit it in the background, set it up and configure it for the user (models, microphone, hotkeys, connections, elevation), read the requests the user speaks to the Agent through Kotone, claim them, and answer by speech or danmaku; read teammates' chat, type into game chat, run and save sandboxed automations (key presses, clicks, find color/image/text), switch to / open / close games, and capture/OCR game windows. Use when the user mentions Kotone, wants it installed/configured, wants spoken/danmaku replies, wants you to handle requests they say into Kotone, wants something done inside a game on this PC, or needs window screenshots/OCR of a game.
 ---
 
 # Kotone
@@ -22,7 +22,7 @@ When the answer is no, the tool returns `PERMISSION_DENIED` (`details.why`):
 - `denied` — the user said no. Do not retry the same thing another way; ask the user what they want.
 - `no-answer` — nobody answered within 60 seconds (the user is probably in a game), or Kotone could not ask right now. Tell the user what you wanted to do and try again when they are there, or ask them to trust this connection in Kotone.
 - `rule` — the permission table forbids it (for example the game's "let her operate" is off). Tell the user; only they can change it.
-- `player-only` — you tried to change something only the user may change (the permission table, a plugin's trust, a game profile's `computerUse` / `allowAutomationInput`). Never retry; tell the user where to change it.
+- `player-only` — you tried to change something only the user may change (the permission table, a plugin's trust). Never retry; tell the user where to change it.
 
 You still follow the confirmation guidance in this skill: say what you are about to do before you do something with an effect, so the card is not a surprise.
 
@@ -69,8 +69,8 @@ Everything the onboarding wizard and settings window can do is a tool, using the
 1. `models.list` — pick a speech model (local ones need a download). **Ask the user where large models should go** before `models.dir.set {"dir": "D:\\Kotone\\models"}` (models can be hundreds of MB; the default is `~/.kotone/models`).
 2. `models.download {"id": "…"}` returns `started` immediately; wait for the `model.download.finished` / `model.download.failed` event (`kotone-cli tools events --follow --types model.download.*`). One download at a time (`BUSY`); `models.download.cancel` stops it. Then `models.activate {"engineId": "…", "modelId": "…"}`.
 3. `audio.devices` → `settings.update {"patch": {"audioDeviceId": "…"}}` for the microphone.
-4. Hotkey (the call key): `hotkeys.conflicts {"key": "F8", "except": "kotone.call"}` first — `conflicts` lists what already uses the key (other Kotone hotkeys, Esc, game profiles' chat / console keys; pick another key if it isn't empty), `warnings` flags common game keys — then `settings.update {"patch": {"assistant": {"hotkey": "F8"}}}`. Confirm with `hotkeys.status`, whose `bindings` lists every hotkey, its source and where to change it.
-5. `profiles.list` → `settings.update {"patch": {"activeProfileId": "lol"}}` (or `null` for automatic).
+4. Hotkey (the call key): `hotkeys.conflicts {"key": "F8", "except": "kotone.call"}` first — `conflicts` lists what already uses the key (other Kotone hotkeys, Esc, games' chat / console keys; pick another key if it isn't empty), `warnings` flags common game keys — then `settings.update {"patch": {"assistant": {"hotkey": "F8"}}}`. Confirm with `hotkeys.status`, whose `bindings` lists every hotkey, its source and where to change it.
+5. Games need no setup: the game library plugin recognizes the game in front (or the one opened first) by itself.
 6. Online features need a connection: `connections.presets` → ask the user for their API key → `connections.upsert {"connection": {...}, "apiKey": "…"}`. Keys are write-only; `connections.list` only shows `hasApiKey`. Never invent or log a key.
 7. `input.check` and `elevation.status`: if the game runs as administrator, Kotone must too — tell the user, then `elevation.restart` (Windows shows a UAC prompt; on accept Kotone restarts with a new instance id, so reconnect with `app status`; a refusal arrives as `elevation.restart.failed`).
 8. `hearing.load` (local recognition only; online recognition is ready as soon as its key is set), then `settings.update {"patch": {"ui": {"firstRunCompleted": true}}}` so the wizard does not appear again.
@@ -87,24 +87,24 @@ The companion tools are still yours to use:
 - `game_chat.read` — (renamed in 0.2.0) capture the foreground window + OCR + chat tracking (no LLM): OCR lines with boxes, tracked messages flagged `newThisRead`, profile notes. Use it to read teammates' chat yourself.
 - `game_chat.send {"text": "…"}` — send to the foreground game's chat with its profile's keys (optional `channel` `team` / `all`, several lines allowed); without `send` it follows the user's auto-send setting (on by default), `"send": false` only types it. Only when the user asked you to say something for them. The receipt only proves the keys were pressed.
 
-Game knowledge lives in the profile's `companionNotes` (e.g. "[队伍] 前缀是队友"), editable with `profiles.save`; the chat-box region is `chatRegion`. Models: `models.list {"category": "ocr"}` / `{"category": "tts"}`; `models.download` / `models.activate` take the same `category`. An online OCR model uploads every screenshot — tell the user before selecting it.
+Game knowledge lives in her game memory (`memory {target: game}`) and in the game plugins' own text; the chat-box region is the game library's data. Models: `models.list {"category": "ocr"}` / `{"category": "tts"}`; `models.download` / `models.activate` take the same `category`. An online OCR model uploads every screenshot — tell the user before selecting it.
 
 ## Automations: key presses, clicks and screen checks in a sandbox
 
-An automation is a small sandboxed Luau program (or a delayed speak = a reminder) run against **the foreground window at the time you call** — switch to the game first (`game.focus`). Details and the function list: `tools list` description of `automation.run`.
+An automation is a small sandboxed Luau program (or a delayed speak = a reminder) run against **the foreground window at the time you call** — switch to the game first (`game-library.focus`). Details and the function list: `tools list` description of `automation.run`.
 
 - `automation.list` / `automation.get` — the user's saved automations (with typed `params`). **Prefer running a saved one** over writing a new program: `automation.run {"id": "auto-3", "args": {…}}`.
 - `automation.run {"source": "every(1000, function() key(\"Q\") end)", "name": "连按Q"}` — an ad-hoc program. **Explain what it will do and get the user's OK before running a program you wrote**; then offer to save it with `automation.save`.
 - Optional `delaySeconds` / `at` schedule it (≤ 7 days); runs happen at most once, are never retried, missed runs are dropped, and a run bound to a window that has closed fails.
 - `automation.runs` (pending, running, recent), `automation.stop {"id": …}` (or no id: stop all programs). The user can always stop with the stop hotkey (default Ctrl+Shift+F12) or the tray menu. The end of every run arrives as an `automation.finished` event.
-- Programs cannot read files, use the network or copy screen text into input. `tool("game_chat.read")` works in a program but, like `ocr()`, only answers questions about the chat (`:has(text)`, `:count(text)`, `:find(text)`, `.messages`, `.new`, `:fresh()`) — never the text itself; it binds the game window like key presses do. A game the user set to no automation input in Settings → Permissions (`allowAutomationInput: false` in `game.list`) refuses programs, `game.act` and you.
+- Programs cannot read files, use the network or copy screen text into input. `tool("game_chat.read")` works in a program but, like `ocr()`, only answers questions about the chat (`:has(text)`, `:count(text)`, `:find(text)`, `.messages`, `.new`, `:fresh()`) — never the text itself; it binds the game window like key presses do. A game the user set to no automation input in Settings → Permissions refuses programs, `game.act` and you.
 
 ## Games
 
-- `kotone.state` — what Kotone is doing right now, read-only: `playing` (games running: `game`, `focused`, `phase`, `match`, `sinceUnixMs`), `hearing` (`ready`, who is `listening`); `working` and `plugins` are empty for now. Details of a game come from `game.state`.
-- `game.list` — game profiles with `running`, `foreground`, windows, `allowAutomationInput` (from Settings → Permissions), `canLaunch`.
-- `game.focus {"profileId": "lol"}` (or `processName` / `titleContains`) — bring the game to the front before reading the screen, running an automation or typing.
-- `game.launch {"profileId": …}` — open it with the launch path the user set in the profile; **ask first**. `game.close {"profileId": …}` — a normal close request (the game may ask to confirm); **ask first**.
+- `kotone.state` — what Kotone is doing right now, read-only: `playing` (games running: `game`, `focused`, `phase`, `match`, `sinceUnixMs`), `hearing` (`ready`, who is `listening`); `working` and `plugins` are empty for now. Details of a game come from `game-library.state`.
+- The game library plugin's tools (in 0.2.0 they replaced the old game.list / focus / launch / close / installed / state): `game-library.state` — the games it knows and which are running / in front; `game-library.find {"query": …}` — games installed on this PC.
+- `game-library.focus {"game": "lol"}` — bring the game to the front before reading the screen, running an automation or typing.
+- `game-library.launch {"game": …}` — open it (a game id or an installed id from `game-library.find`); **ask first**. `game-library.close {"game": …}` — a normal close request (the game may ask to confirm); **ask first**.
 - Look and act step by step (screens that change every time, so no program can be written in advance): `game.look` (optional `zoom`) → numbered screenshot of the foreground game + `elements [{id, text, box}]`; then `game.act {"observationId": …, "actions": [{"action": "left_click", "element": 3}, {"action": "key", "text": "i"}, …]}` (1-20 Anthropic computer-use actions, coordinates in screenshot pixels; pass `--timeout-ms 30000`). The player can stop it with Esc (or the stop hotkey / voice): `stopReason: cancelled` — **do not retry then; wait for the user**. **Ask the user before acting in their game**; games set to "不让琴音操作" refuse (which games may be operated is the user\'s call).
 
 ## Game voice chat
@@ -172,9 +172,6 @@ Generated from Kotone's capability catalog (the tools an external Agent gets, in
 | `connections.list` | read | true |
 | `connections.upsert` | local | false |
 | `connections.delete` | local | false |
-| `profiles.list` | read | true |
-| `profiles.save` | local | false |
-| `profiles.delete` | local | false |
 | `hotkeys.status` | read | true |
 | `hotkeys.conflicts` | read | true |
 | `input.check` | read | true |
@@ -208,12 +205,6 @@ Generated from Kotone's capability catalog (the tools an external Agent gets, in
 | `automation.get` | read | true |
 | `automation.list` | read | true |
 | `automation.delete` | local | false |
-| `game.list` | read | true |
-| `game.focus` | local | false |
-| `game.launch` | local | false |
-| `game.close` | local | false |
-| `game.installed` | read | true |
-| `game.state` | read | true |
 | `ui.open` | local | false |
 | `game.look` | read | true |
 | `game.act` | game | false |
@@ -231,7 +222,7 @@ Generated from Kotone's capability catalog (the tools an external Agent gets, in
 
 ## Events
 
-`kotone-cli tools events [--cursor C | --from oldest|latest] [--types user.request,agent.*,say.*,companion.*,automation.*,hearing.status,app.*,game.*,lol.*] [--wait-ms N] [--follow]`. Game events are here too: `game.*` (a game started / stopped / focused, its phase changed, a match started / ended) and the events plugins register as `<plugin id>.<name>` (`lol.*`, `cs2.*`, `genshin.*`…; `game.state` lists what each game can report); they carry `game` and, inside a match, `match`. Keep the returned cursor; a stale or expired cursor is an error (`EVENT_CURSOR_STALE` / `EVENT_CURSOR_EXPIRED`), never silently skipped — restart from `--from oldest` and dedupe by request ID.
+`kotone-cli tools events [--cursor C | --from oldest|latest] [--types user.request,agent.*,say.*,companion.*,automation.*,hearing.status,app.*,game.*,lol.*] [--wait-ms N] [--follow]`. Game events are here too, all registered by plugins as `<plugin id>.<name>`: the game library's `game-library.started` / `stopped` / `focused` / `unfocused` (a game started, stopped, came to the front or went to the back) and each game plugin's own (`lol.*`, `cs2.*`, `genshin.*`…); they carry `game`. The old `game.*` events (phases, matches) no longer happen since 0.2.0. Keep the returned cursor; a stale or expired cursor is an error (`EVENT_CURSOR_STALE` / `EVENT_CURSOR_EXPIRED`), never silently skipped — restart from `--from oldest` and dedupe by request ID.
 
 ## Isolation
 

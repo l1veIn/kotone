@@ -135,7 +135,7 @@ impl Caller {
             return Self::plugin(id);
         }
         match source.split('/').next().unwrap_or("") {
-            "" | "process" => Self::plugin(crate::games::GAME_LIBRARY),
+            "" | "process" => Self::plugin(super::capability::GAME_LIBRARY),
             id => Self::plugin(id),
         }
     }

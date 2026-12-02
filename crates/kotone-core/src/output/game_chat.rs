@@ -37,8 +37,9 @@ use crate::input_lock::{
 };
 use crate::known_games::{self, KnownGame, NO_GAME_ID, NO_GAME_NAME};
 use crate::process_log::EventData;
-use crate::profile::{ChannelStrategy, GameProfile};
+pub mod target;
 use crate::settings::Settings;
+pub use target::{ChannelSpec, ChannelStrategy, ChatTarget, ConsoleChat};
 
 pub mod keys;
 pub mod provider;
@@ -67,7 +68,7 @@ const LINE_MARGIN_MS: u64 = 100;
 /// 剪贴板粘贴后恢复原内容前的等待（`inject.rs` 的 `CLIPBOARD_RESTORE_DELAY_MS`）。
 const CLIPBOARD_RESTORE_MS: u64 = 100;
 
-/// 频道 id：游戏配置里的语义 id（跨游戏通用，`ProfileChannel.id`）。
+/// 频道 id：游戏配置里的语义 id（跨游戏通用，`ChannelSpec.id`）。
 pub const CHANNEL_TEAM: &str = "team";
 pub const CHANNEL_ALL: &str = "all";
 
@@ -358,8 +359,8 @@ type RunningSource = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 type Note = Arc<dyn Fn(&str, EventData) + Send + Sync>;
 type LiveMethods = Arc<dyn Fn() -> Vec<Method> + Send + Sync>;
 
-/// 旧的游戏配置当游戏库数据时（[`GameChat::with_profiles`]）方法记在谁名下。
-const PROFILES: &str = "profiles";
+/// 测试拿 [`ChatTarget`] 样例当游戏库数据时（[`GameChat::with_targets`]）方法记在谁名下。
+const SAMPLES: &str = "samples";
 
 /// 本体的实现：照方法的按键数据发（开聊天框 → 逐字 Unicode → 发送，D2），聊天键、频道和时序是插件给的（ADR 069 第 2 期）。
 pub struct GameChat {
@@ -371,8 +372,8 @@ pub struct GameChat {
     games: GameSource,
     /// 在运行的游戏（生产：游戏库的状态，[`known_games::running`]）：前台不是游戏时替玩家发言的照它拦。
     running: RunningSource,
-    /// [`Self::with_profiles`] 给的按键数据（过渡 / 测试）。
-    profile_methods: LiveMethods,
+    /// [`Self::with_targets`] 给的按键数据（测试）。
+    sample_methods: LiveMethods,
     clock: Arc<dyn Clock>,
     note: Note,
     /// 游戏插件提供的发法（D3，第 2 期；桌面端从内置插件表建）。
@@ -401,7 +402,7 @@ impl GameChat {
             settings,
             games: Arc::new(known_games::games_or_library),
             running: Arc::new(known_games::running),
-            profile_methods: Arc::new(Vec::new),
+            sample_methods: Arc::new(Vec::new),
             clock: Arc::new(RealClock),
             note: Arc::new(|activity, data| crate::process_log::record_activity(activity, data)),
             providers: Vec::new(),
@@ -459,15 +460,14 @@ impl GameChat {
         )
     }
 
-    /// 插件桥现在登记着的；里面没有游戏库的按键数据时，才去取 [`Self::with_profiles`] 给的那一份（过渡 / 测试：用不着时不列游戏
-    /// 配置）。
+    /// 插件桥现在登记着的；里面没有游戏库的按键数据时，才去取 [`Self::with_targets`] 给的那一份（测试：用不着时不列样例）。
     fn live_methods(&self) -> Vec<Method> {
         let mut live = (self.live)();
         let library = live
             .iter()
             .any(|m| m.entry == method::GAME_CHAT_SEND && m.source == method::Source::GameLibrary);
         if !library {
-            live.extend((self.profile_methods)());
+            live.extend((self.sample_methods)());
         }
         live
     }
@@ -510,7 +510,7 @@ impl GameChat {
     }
 
     /// 这个游戏的频道怎么看（按键数据拼成的一行发法；没有按键数据时只有一个默认频道）。
-    fn channel_view(&self, game: &ChatGame) -> GameProfile {
+    fn channel_view(&self, game: &ChatGame) -> ChatTarget {
         self.keys_for(&game.id)
             .unwrap_or(ChatKeys {
                 open: String::new(),
@@ -655,11 +655,12 @@ impl GameChat {
         self
     }
 
-    /// **过渡 / 测试**（第 1e 期删）：拿旧的游戏配置当游戏库的数据——认游戏照它们的进程名，聊天键当游戏库给的按键数据（id 是
-    /// [`NO_GAME_ID`] 的那一份是没对上游戏时的默认）。生产不用它（游戏和按键数据经插件桥从游戏库来）。
-    pub fn with_profiles(
+    /// **测试**：拿 [`ChatTarget`] 样例当游戏库的数据——认游戏照它们的进程名，聊天键当游戏库给的按键数据（id 是
+    /// [`NO_GAME_ID`] 的那一份是没对上游戏时的默认）。生产不用它（游戏和按键数据经插件桥从游戏库来）。以前是“旧的游戏配置”
+    /// （ADR 069 第 4 期删）。
+    pub fn with_targets(
         mut self,
-        profiles: impl Fn() -> Vec<GameProfile> + Send + Sync + 'static,
+        profiles: impl Fn() -> Vec<ChatTarget> + Send + Sync + 'static,
     ) -> Self {
         let profiles = Arc::new(profiles);
         let listed = profiles.clone();
@@ -671,23 +672,23 @@ impl GameChat {
                     id: p.id.clone(),
                     name: p.display_name.clone(),
                     process_names: p.process_names.clone(),
-                    launch_path: p.launch_path.clone(),
+                    launch_path: String::new(),
                     icon: None,
                     needs_elevated_input: false,
                     exclusive_fullscreen: false,
-                    chat_region: p.chat_region,
+                    chat_region: None,
                 })
                 .collect()
         });
-        self.profile_methods = Arc::new(move || {
+        self.sample_methods = Arc::new(move || {
             profiles()
                 .iter()
                 .map(|p| {
-                    let keys = ChatKeys::of_profile(p);
+                    let keys = ChatKeys::of_target(p);
                     if p.id == NO_GAME_ID {
-                        Method::library_keys(PROFILES, "chat:*", keys)
+                        Method::library_keys(SAMPLES, "chat:*", keys)
                     } else {
-                        Method::library_keys(PROFILES, &format!("chat:{}", p.id), keys)
+                        Method::library_keys(SAMPLES, &format!("chat:{}", p.id), keys)
                             .for_games(&[p.id.as_str()])
                     }
                 })
@@ -966,7 +967,7 @@ impl SendToGame for GameChat {
         }
         // 按键数据声明了控制台通道：这一行走不走得通每行问一次（[`Injector::console`]）：走得通就走它，走不通照按键发
         let wants_console = wire.console_chat.is_some();
-        let keys_wire = GameProfile {
+        let keys_wire = ChatTarget {
             console_chat: None,
             ..wire.clone()
         };
@@ -1177,7 +1178,7 @@ pub fn pick_game(
 /// 要“队伍”而没有 → 默认频道（单频道的游戏都是这样）；要“所有人”或别的而没有 → 不发。
 /// 返回 (频道, 是否因为 `for_game` 不是这个游戏而退回了默认频道)。
 pub fn pick_channel(
-    game: &GameProfile,
+    game: &ChatTarget,
     pick: Option<&ChannelPick>,
 ) -> Result<(ChannelStrategy, bool), ChatFailure> {
     let default = game.channel_strategy(None);
@@ -1208,7 +1209,7 @@ pub fn pick_channel(
 /// 交给插件的发法时要哪个频道（id）：缺省 = 游戏配置的默认频道；语音输入选的频道属于别的游戏 → 默认频道
 /// （和 [`pick_channel`] 前两条一样）。插件那边只有“这里有这个频道就发、没有就不发”（不退，ADR 041 第 2 期）。
 /// 返回 (频道 id, 是否因为 `for_game` 不是这个游戏而退回了默认频道)。
-pub fn requested_channel(game: &GameProfile, pick: Option<&ChannelPick>) -> (String, bool) {
+pub fn requested_channel(game: &ChatTarget, pick: Option<&ChannelPick>) -> (String, bool) {
     let default = game.channel_strategy(None).id;
     match pick {
         None => (default, false),
@@ -1229,7 +1230,7 @@ fn channel_label(id: &str) -> &str {
 }
 
 /// 估一行要多久（用来判断截止时间前来不来得及）：按键时长、配置里的延时、打字、挡键尾巴、余量。
-pub fn estimate_line(profile: &GameProfile, text: &str) -> Duration {
+pub fn estimate_line(profile: &ChatTarget, text: &str) -> Duration {
     let mut ms = LINE_TAIL_MS + LINE_MARGIN_MS;
     if !profile.open_chat_key.trim().is_empty() {
         ms += KEY_PRESS_MS + u64::from(profile.pre_open_delay_ms);

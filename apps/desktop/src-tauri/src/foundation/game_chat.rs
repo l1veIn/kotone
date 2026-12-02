@@ -380,19 +380,15 @@ mod tests {
         assert!(v.get("plugin").is_none());
     }
 
-    /// 内置插件登记的发法（ADR 041 D3）：窗口不重复（入口不用排先后）；第 2 期不能是游戏配置里的进程（还没有按键的
-    /// 发法，对局里归本体；以后加 `keys` 时删掉这一条）；英雄联盟登记了客户端。
+    /// 内置插件登记的发法（ADR 041 D3）：窗口不重复（入口不用排先后）；第 2 期不能是游戏自己的进程（还没有按键的
+    /// 发法，对局里归本体；以后加 `keys` 时删掉这一条）；英雄联盟登记了客户端。游戏的进程以前看内置的游戏配置，ADR 069 第 4 期
+    /// 起看游戏库自带的游戏（同一份数据，第 2 期搬过去的）。
     #[test]
     fn plugins_register_their_own_windows_and_never_a_game_window() {
-        use kotone_core::profile::GameProfile;
-        let games: Vec<String> = [
-            GameProfile::builtin_lol(),
-            GameProfile::builtin_dota2(),
-            GameProfile::builtin_cs2(),
-        ]
-        .into_iter()
-        .flat_map(|g| g.process_names)
-        .collect();
+        let games: Vec<String> = kotone_plugin_game_library::library::builtin_games()
+            .into_iter()
+            .flat_map(|g| g.process_names)
+            .collect();
         let mut seen: Vec<String> = Vec::new();
         for plugin in crate::plugins::plugins::registry() {
             let m = plugin.manifest();

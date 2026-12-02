@@ -60,6 +60,7 @@
   "plugin_lol_event_my_respawn": "I respawned",
   "plugin_lol_event_level": "Leveled up",
   "plugin_lol_event_item": "Finished an item",
+  "plugin_lol_event_loading": "Loading screen started",
   "plugin_lol_event_game_end": "Match result is in",
   "plugin_lol_game_section_plugin_off": "The League of Legends plugin is off: turn it on first under Plugins in the left sidebar.",
   "plugin_lol_page_home": "Home",

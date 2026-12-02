@@ -13,7 +13,7 @@
 // - `mcp.json` 的情况（`mcp_servers_status`）：读不出来的原因、没加进来的项（名字和 Kotone 自带的撞了、不能当 id），
 //   插件页的第三方一组里说一句人话。插件清单本身还是一个数组，这些另外读。
 // - 事件和观察项（ADR 065 第 5 期，`remote.watches`）：0.2 清单（和 Kotone 带的适配清单）里的观察项由 Kotone 替插件跑，插件设置
-//   里“事件”一块只显示；它们的事件只进自动化的“当……的时候”（`gameEvents.ts` 并进事件目录）。
+//   里“事件”一块只显示；它们的事件只进自动化的“当……的时候”（`automationTriggers.ts` 并进事件目录）。
 // 浏览器预览（dev:web、Playwright）用 ipc/mcpServersMock。
 import { invoke } from "@tauri-apps/api/core";
 import type { Component } from "svelte";

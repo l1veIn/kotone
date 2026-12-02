@@ -345,6 +345,7 @@ mod tests {
                     needs: Vec::new(),
                     untrusted: true,
                     external: false,
+                    starts_match: false,
                 },
                 adapter: "demo".into(),
                 plugin: Some(("demo".into(), "示例".into())),

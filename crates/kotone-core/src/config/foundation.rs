@@ -158,7 +158,6 @@ pub const FIELDS: &[Field] = &[
     f("activeModelId", "语音识别模型", "设置 → 模型 → 语音识别", "用 models.activate 选择（会同时校验模型已下载）。", NONE, VOICE),
     f("engineOptions.*", "引擎选项", "设置 → 模型", "各引擎的附加选项，如 sherpa-streaming 的 provider（cpu）。", NONE, VOICE),
     f("hotwordsScore", "热词加权", "设置 → 调参", "游戏配置里热词的识别加权，常用 1–5。", NONE, VOICE),
-    f("activeProfileId", "当前游戏配置", "游戏列表", "游戏配置 ID，用 profiles.list 查。热词随游戏配置变化。", NONE, VOICE),
     f("automationStopHotkey", "停下热键", "设置 → 热键", "停下：立刻停止她正在做的事（操作游戏、后台的事）和所有自动化，按住的键一起松开。也可以按 Esc（她操作游戏时）、说“停下”或用托盘菜单「停下」。空 = 不用（托盘仍能停）。", NONE, NOW),
     f("hotkeys.holdMs", "自动里按住多久算按住说话", "设置 → 热键", "毫秒，150–1000，缺省 300。呼叫键选了“自动”时：按下松开短于它 = 点了一下（说一句就走，说完自动停）；按住超过它 = 按住说话（松开就交出去）。", NONE, NOW),
     f("hotkeyBackend", "热键实现方式", "设置 → 系统", "游戏里热键不灵时可以换。", &[("auto", "自动"), ("llhook", "低层键盘钩子"), ("register", "系统热键注册")], NOW),
@@ -1177,7 +1176,8 @@ mod tests {
     /// 说明一字不差——只有以前说明是空的那 10 项补了说明（ADR 073 验收要求说明非空），补的不能是空的。之后删掉的设置
     /// （[`REMOVED_AFTER_073`]）从快照里拿掉再比，快照不重新生成。
     /// 迁进配置目录以后删掉的设置：对局复盘的开关（ADR 069 第 3 期：复盘成了游戏库自带的自动化，开关就是那条自动化的开关）。
-    const REMOVED_AFTER_073: &[&str] = &["agent.matchRecap"];
+    /// 当前游戏配置（ADR 069 第 4 期：游戏配置删了，当前在玩的游戏由游戏库的状态回答）。
+    const REMOVED_AFTER_073: &[&str] = &["agent.matchRecap", "activeProfileId"];
 
     #[test]
     fn describe_is_the_same_as_before_the_registry() {

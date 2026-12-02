@@ -351,7 +351,7 @@ test("game events: the LoL template is off, and an 'ask her' automation saves wi
   await expect(template.getByTestId("automation-item-asks")).toHaveText("会叫琴音");
   await expect(template.getByTestId("automation-item-trigger")).toHaveCount(0);
   await template.getByTestId("automation-item-toggle").click();
-  await expect(template.getByTestId("automation-detail-trigger")).toHaveText("已暂停（League of Legends · 进入加载 · 每局一次）");
+  await expect(template.getByTestId("automation-detail-trigger")).toHaveText("已暂停（League of Legends · 阶段变化 · 每局一次）");
   // 会叫她的不交给她当工具
   await expect(template.getByTestId("saved-automation-agent")).toBeHidden();
 
@@ -365,26 +365,23 @@ test("game events: the LoL template is off, and an 'ask her' automation saves wi
   await editor.getByTestId("automation-trigger-enabled").check();
   await editor.getByTestId("automation-trigger-game").click();
   await page.getByRole("option", { name: "League of Legends", exact: true }).click();
-  await editor.getByTestId("automation-trigger-phase").click();
-  await page.getByRole("option", { name: "对局中", exact: true }).click();
-  await editor.getByTestId("automation-trigger-hold").fill("60");
-  // 英雄联盟专用的事带“哪一边”
+  // 英雄联盟专用的事带“哪一边”。“阶段变化”（和“进入某阶段满多少秒”）是游戏中心发的，ADR 069 第 4 期删了：不在选择里，
+  // 游戏开了 / 关了这些是游戏库的事
   await editor.getByTestId("automation-trigger-event").click();
+  await expect(page.getByRole("option", { name: "阶段变化", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("option", { name: "游戏关了", exact: true })).toHaveCount(1);
   await page.getByRole("option", { name: "三杀以上", exact: true }).click();
   await expect(editor.getByTestId("automation-trigger-team")).toBeVisible();
   await expect(editor.getByTestId("automation-trigger-phase")).toHaveCount(0);
-  await editor.getByTestId("automation-trigger-event").click();
-  await page.getByRole("option", { name: "阶段变化", exact: true }).click();
-  await expect(editor.getByTestId("automation-trigger-team")).toHaveCount(0);
   await screenshot(page, { path: testInfo.outputPath("automation-trigger.png"), fullPage: true });
   await editor.getByRole("button", { name: "保存", exact: true }).click();
 
   const saved = automation.getByTestId("automation-item").filter({ hasText: "进对局一分钟提醒买眼" });
-  await expect(saved.getByTestId("automation-item-trigger")).toHaveText("League of Legends · 进入对局中满 60 秒 · 每局一次");
+  await expect(saved.getByTestId("automation-item-trigger")).toHaveText("League of Legends · 三杀以上 · 每局一次");
   await saved.getByTestId("automation-item-toggle").click();
   await expect(saved.getByTestId("automation-detail-does")).toContainText("会叫琴音");
   await saved.getByTestId("automation-edit").click();
-  await expect(editor.getByTestId("automation-trigger-hold")).toHaveValue("60");
+  await expect(editor.getByTestId("automation-trigger-event")).toContainText("三杀以上");
   await expect(editor.getByLabel("让她做什么", { exact: true })).toHaveValue("提醒我买真眼，一句话");
 });
 

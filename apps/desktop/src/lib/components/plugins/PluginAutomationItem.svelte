@@ -8,7 +8,7 @@
   import { Switch } from "$lib/components/ui/switch";
   import PluginSettingsForm from "$lib/components/plugins/PluginSettingsForm.svelte";
   import { getAutomation, setPluginAutomation, type Automation, type AutomationInstance } from "$lib/automation";
-  import { describeTrigger, eventCatalog } from "$lib/gameEvents";
+  import { describeTrigger, eventCatalog } from "$lib/automationTriggers";
   import { pluginsStore } from "$lib/plugins";
   import { localizeSettingsForm, pluginMessagesOf, thirdPartyText } from "$lib/pluginI18n";
   import type { SettingsChange, SettingsForm } from "$lib/pluginSettings";

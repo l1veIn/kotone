@@ -15,7 +15,7 @@ use serde_json::{json, Map, Value};
 use crate::gsi::{MatchStats, PlayerState, Side, Snapshot};
 use crate::rules::{self, C4_SECONDS};
 
-/// 游戏配置 id（和 `crates/kotone-core/resources/profiles/cs2.json` 一样）。
+/// 游戏 id（和游戏库 `plugins/game-library/data/games.json` 里的一样；以前的游戏配置 ADR 069 第 4 期删了）。
 pub const GAME: &str = "cs2";
 /// 报给游戏中心的来源。
 pub const SOURCE: &str = "cs2/gsi";

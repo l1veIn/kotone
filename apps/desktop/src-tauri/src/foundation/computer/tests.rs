@@ -552,10 +552,24 @@ const CHANGED_IN_060_2: &[fakes::Change] = &[("060-1 审查后追加 · act_on.e
     now
 })];
 
+/// ADR 069 第 4 期审查 4：`game.focus` 删了，“游戏一直不在前台”的提示改说先用游戏库的 `game-library.focus`（别的一字不差）。
+const CHANGED_IN_069_4: &[fakes::Change] =
+    &[("060-1 审查后追加 · act_on.not_foreground", |was| {
+        let text = serde_json::to_string(was)
+            .unwrap()
+            .replace("先用 game.focus。", "先用 game-library.focus。");
+        serde_json::from_str(&text).unwrap()
+    })];
+
 #[test]
 fn game_act_sends_the_same_events_as_before() {
     let now = record();
-    check_snapshot_except(&now, CHANGED_IN_060_2);
+    let changes: Vec<fakes::Change> = CHANGED_IN_060_2
+        .iter()
+        .chain(CHANGED_IN_069_4)
+        .copied()
+        .collect();
+    check_snapshot_except(&now, &changes);
     // 快照里的每一条都有人比：这里的 game.act，加上自动化那边的 Lua 和上限
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(fakes::SNAPSHOT);
     let file: Map<String, Value> =
@@ -1086,14 +1100,14 @@ fn the_game_space_is_the_same_view_game_look_uses() {
 
 // ---------- 游戏库关着时按游戏的“不许”（ADR 069 第 2 期下半审查） ----------
 
-/// 游戏库关着、崩了（状态表里没有它写的认得的游戏）时，认游戏退回过渡口子读游戏库的数据：权限表里这个游戏“不许”，真按之前
+/// 游戏库关着、崩了（状态表里没有它写的认得的游戏）时，认游戏退回游戏库关着时的数据退路（待玩家定），读游戏库的数据：权限表里这个游戏“不许”，真按之前
 /// 照样拒（不会因为认不出游戏就整段跳过、放行）。游戏 id、进程名从游戏库的数据取，这里不写游戏。
 #[test]
 fn a_game_s_deny_holds_while_the_game_library_is_off() {
     use kotone_core::known_games::{games_or_library_in, library_running_in};
     use kotone_core::permissions::{Rule, Table};
     let dir = tempfile::tempdir().unwrap();
-    let port = crate::plugins::game_library::library::Port(
+    let port = crate::plugins::game_library::library::DataFallback(
         kotone_plugin_game_library::library::Library::open(dir.path()),
     );
     let store = kotone_core::state::StateStore::new();

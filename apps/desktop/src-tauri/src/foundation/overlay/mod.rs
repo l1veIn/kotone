@@ -172,13 +172,10 @@ pub fn on_exclusive_fullscreen(app: &AppHandle) {
     ));
 }
 
-/// 前台的游戏（游戏配置 id）：按游戏的避让区、`game` 坐标空间看它。
-/// 现在直接读游戏库插件的状态（和 `attention::popup_blocked` 一样）；ADR 069：改成从总线读前台游戏。
+/// 前台的游戏（游戏 id）：按游戏的避让区、`game` 坐标空间看它。读游戏库的状态（`kotone_core::known_games::foreground`，和
+/// `attention::popup_blocked` 一样；ADR 069 第 4 期以前读游戏中心）。
 fn current_game() -> Option<String> {
-    crate::plugins::game_library::games::states()
-        .into_iter()
-        .find(|s| s.focused)
-        .map(|s| s.game)
+    kotone_core::known_games::foreground()
 }
 
 /// 现在要避开的几块（物理像素）：全局的避让区，加上前台游戏的，再加上游戏插件在清单里声明的默认避让区（ADR 065 第 3 期，

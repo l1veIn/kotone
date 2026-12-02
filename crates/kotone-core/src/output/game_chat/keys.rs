@@ -19,7 +19,7 @@ use crate::inject::{
     send_sequence, CancelToken, ClipboardTransaction, ConsoleSend, InjectError, Injector, SendOps,
     SendRoute,
 };
-use crate::profile::GameProfile;
+use crate::output::game_chat::ChatTarget;
 
 /// 发一行要的、不是按键的那几样（平台给；测试用假的）。
 pub trait KeyPorts: Send + Sync {
@@ -30,7 +30,7 @@ pub trait KeyPorts: Send + Sync {
     /// 声明了控制台通道的游戏，这次走不走（每行都问）；Err = 走键盘的原因。
     fn console_route(
         &self,
-        profile: &GameProfile,
+        profile: &ChatTarget,
     ) -> Result<Box<dyn ConsoleLine + '_>, &'static str>;
     fn sleep_ms(&self, ms: u64);
 }
@@ -89,7 +89,7 @@ impl Injector for KeysMethod {
     fn send(
         &self,
         text: &str,
-        profile: &GameProfile,
+        profile: &ChatTarget,
         cancel: CancelToken,
     ) -> Result<(), InjectError> {
         self.send_line(text, profile, cancel).map(|_| ())
@@ -99,7 +99,7 @@ impl Injector for KeysMethod {
     fn send_line(
         &self,
         text: &str,
-        profile: &GameProfile,
+        profile: &ChatTarget,
         cancel: CancelToken,
     ) -> Result<SendRoute, InjectError> {
         if cancel.is_cancelled() {
@@ -112,7 +112,7 @@ impl Injector for KeysMethod {
 
     /// 方法 `console`：声明了 Source 2 控制台通道、这一行条件都满足（ADR 032 决定 3）就交回“写一行、经地基原语按触发键”；
     /// 条件不满足交回原因，入口照它把 `console` 筛掉、挑按键（ADR 061 第 4 期审查后：不是“控制台失败了换按键”）。
-    fn console(&self, profile: &GameProfile) -> Result<ConsoleSend<'_>, &'static str> {
+    fn console(&self, profile: &ChatTarget) -> Result<ConsoleSend<'_>, &'static str> {
         if profile.console_chat.is_none() {
             return Err("没有声明控制台通道");
         }

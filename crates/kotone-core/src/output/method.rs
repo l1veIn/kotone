@@ -32,7 +32,7 @@ use serde_json::Value;
 use crate::catalog::Caller;
 use crate::inject::CancelToken;
 use crate::input_lock::InputBusy;
-use crate::profile::{ConsoleChat, GameProfile, ProfileChannel};
+use crate::output::game_chat::{ChannelSpec, ChatTarget, ConsoleChat};
 
 /// 入口：发到游戏聊天。
 pub const GAME_CHAT_SEND: &str = crate::catalog::output::GAME_CHAT;
@@ -107,7 +107,7 @@ pub struct ChatKeys {
     /// true = 剪贴板粘贴；false = 逐字打。
     pub paste: bool,
     /// 频道（空 = 只有一个频道）。
-    pub channels: Vec<ProfileChannel>,
+    pub channels: Vec<ChannelSpec>,
     /// Source 2 控制台通道（可选）：走得通就走，走不通照按键发。
     pub console: Option<ConsoleChat>,
 }
@@ -123,8 +123,8 @@ pub struct ChatGame {
 
 impl ChatKeys {
     /// 照这段按键数据拼成注入器要的一行发法（聊天键、时序、频道、控制台通道是插件给的；游戏的名字、进程名是认出来的那个游戏的）。
-    pub fn wire(&self, game: &ChatGame) -> GameProfile {
-        GameProfile {
+    pub fn wire(&self, game: &ChatGame) -> ChatTarget {
+        ChatTarget {
             id: game.id.clone(),
             display_name: game.name.clone(),
             process_names: game.process_names.clone(),
@@ -134,31 +134,22 @@ impl ChatKeys {
             pre_paste_delay_ms: self.pre_paste_ms,
             pre_send_delay_ms: self.pre_send_ms,
             prefer_clipboard_paste: self.paste,
-            icon: None,
-            hotwords: Vec::new(),
             channels: self.channels.clone(),
-            removed_builtin_hotwords: Vec::new(),
-            companion_notes: String::new(),
-            chat_region: None,
-            allow_automation_input: true,
-            launch_path: String::new(),
-            computer_use: Default::default(),
             console_chat: self.console.clone(),
-            notes_in_memory: false,
         }
     }
 
-    /// 旧的游戏配置里的聊天键（过渡 / 测试：拿旧配置当游戏库的数据，第 1e 期删）。
-    pub fn of_profile(profile: &GameProfile) -> Self {
+    /// 一行发法里的按键数据（测试：拿 [`ChatTarget`] 样例当插件给的按键数据）。
+    pub fn of_target(target: &ChatTarget) -> Self {
         Self {
-            open: profile.open_chat_key.clone(),
-            send: profile.send_key.clone(),
-            pre_open_ms: profile.pre_open_delay_ms,
-            pre_paste_ms: profile.pre_paste_delay_ms,
-            pre_send_ms: profile.pre_send_delay_ms,
-            paste: profile.prefer_clipboard_paste,
-            channels: profile.channels.clone(),
-            console: profile.console_chat.clone(),
+            open: target.open_chat_key.clone(),
+            send: target.send_key.clone(),
+            pre_open_ms: target.pre_open_delay_ms,
+            pre_paste_ms: target.pre_paste_delay_ms,
+            pre_send_ms: target.pre_send_delay_ms,
+            paste: target.prefer_clipboard_paste,
+            channels: target.channels.clone(),
+            console: target.console_chat.clone(),
         }
     }
 }
@@ -679,7 +670,7 @@ mod tests {
             ("U", "Enter")
         );
         assert!(wire.prefer_clipboard_paste && wire.console_chat.is_some());
-        assert_eq!(ChatKeys::of_profile(&wire), data);
+        assert_eq!(ChatKeys::of_target(&wire), data);
     }
 
     /// 入口回调：游戏语音插件的 `voice_chat.say` 是 `game_voice.say` 的方法；别的工具、别的插件不是。

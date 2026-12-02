@@ -33,6 +33,7 @@ mod kprofile;
 pub mod library;
 mod page;
 pub mod system;
+pub mod upgrade;
 pub mod watch;
 
 use find::InstalledGame;

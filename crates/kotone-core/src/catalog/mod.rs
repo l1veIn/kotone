@@ -19,5 +19,5 @@ pub use capability::{
 };
 pub use events::{
     generic_events, kotone_events, CatalogEntry, EventCatalog, EventInfo, EventSpec, FIRST_VERSION,
-    GENERIC_ADAPTER, GENERIC_SCOPE, KOTONE_ADAPTER, UNTRUSTED_NOTE,
+    GENERIC_ADAPTER, GENERIC_SCOPE, KOTONE_ADAPTER, RETIRED_GAME_EVENTS, UNTRUSTED_NOTE,
 };

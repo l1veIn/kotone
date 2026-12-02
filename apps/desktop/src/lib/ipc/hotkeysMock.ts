@@ -2,8 +2,67 @@
 // 真正的冲突检查只在后端一处（ADR 040 D6）；这里只是预览用的假后端，界面不自己判断冲突。
 // 预览的设置是“老用户”的样子：热键的旧字段（`hotkey.key`……）当作存放处，改键时旧字段和 `hotkeys.bindings` 一起改。
 import type {
-  GameKeyKind, GameProfile, HotkeyBinding, HotkeyCheck, HotkeyTable, KeySource, KeyUse, NamedHotkeyStatus, Settings,
+  ChatRegion, GameKeyKind, HotkeyBinding, HotkeyCheck, HotkeyTable, KeySource, KeyUse, NamedHotkeyStatus, Settings,
 } from "./contracts";
+
+// ---------- 预览里的游戏按键数据 ----------
+// 以前是后端“游戏配置”的样子（ADR 069 第 4 期删了）；预览后端还拿它当热键表里“游戏的按键”的假数据（真的由游戏库和游戏插件给）。
+/** 聊天频道声明（ADR-008）：按键策略与前缀策略正交，可同时设置 */
+export interface MockChannel {
+  id: string;
+  displayName: string;
+  /** 该频道专属的开聊天框按键（缺省沿用 profile.openChatKey） */
+  openChatKey?: string;
+  /** 发送时拼在文本前的前缀（如 "/all "；不污染用户原文） */
+  textPrefix?: string;
+  /** 默认频道（每 profile 恰好一个；缺省取第一个） */
+  default?: boolean;
+  /** 走控制台通道时这个频道的命令（ADR 032）：say_team 队伍 / say 所有人；缺省 = 只走键盘 */
+  consoleCommand?: "say_team" | "say";
+}
+
+/** Source 2 控制台通道（ADR 032 决定 3）：只有实测通过的游戏，内置配置才带这一段 */
+export interface ConsoleChat {
+  /** 游戏的 cfg 目录，相对 Steam 安装目录（如 game/dota/cfg） */
+  cfgDir: string;
+  /** 游戏里绑了 exec kotone_say 的键（F13–F23，缺省 F23） */
+  triggerKey?: string;
+}
+
+export interface MockGame {
+  id: string;
+  displayName: string;
+  processNames: string[];
+  openChatKey: string;
+  sendKey: string;
+  preOpenDelayMs: number;
+  prePasteDelayMs: number;
+  preSendDelayMs: number;
+  preferClipboardPaste: boolean;
+  /** 图标文件名（相对 ~/.kotone/profiles/icons/；null = 无图标，UI 用占位） */
+  icon?: string | null;
+  hotwords: string[];
+  /** 用户从内置热词中移除的词条（保留内置集，仅记录差集；可选） */
+  removedBuiltinHotwords?: string[];
+  /** 聊天频道列表（ADR-008；缺省/空 = 单频道，行为与旧版一致） */
+  channels?: MockChannel[];
+  /** 陪玩的游戏说明（可选，写进提示词），如“聊天在左下角，[队伍] 前缀是队友” */
+  companionNotes?: string;
+  /** 陪玩说明已经搬进她的游戏记忆（ADR 072 升级时搬过）：这一栏只读，去角色页「记忆」改。后端列游戏配置时填，不存。 */
+  notesInMemory?: boolean;
+  /** 陪玩记录的聊天框位置（窗口客户区比例）；缺省 = 整窗识别 */
+  chatRegion?: ChatRegion | null;
+  /** 允许自动化程序对这个游戏按键、点鼠标（缺省 true；新字段，旧版本忽略） */
+  allowAutomationInput?: boolean;
+  /** 打开这个游戏用的程序、快捷方式或 steam:// 之类的链接（空 = 琴音不能打开它） */
+  launchPath?: string;
+  /**
+   * 让琴音一步一步操作这个游戏（game.act，ADR 019）：ask 先问（缺省）/ allow 一直允许 / deny 不允许。
+   */
+  computerUse?: "ask" | "allow" | "deny";
+  /** 支持 Source 2 控制台通道（ADR 032）；缺省 = 只走键盘 */
+  consoleChat?: ConsoleChat | null;
+}
 
 const MAIN_KEYS: Record<string, string> = {
   mouse4: "Mouse4", xbutton1: "Mouse4", mouse5: "Mouse5", xbutton2: "Mouse5", space: "Space", tab: "Tab",
@@ -112,7 +171,7 @@ function entry(id: string, key: string, source: KeySource, label: string, page: 
 
 export interface HotkeySources {
   settings: Settings;
-  profiles: GameProfile[];
+  profiles: MockGame[];
   /** 英雄联盟插件（一键喊话的四条预设）：开没开、“读客户端数据”开没开。 */
   lol?: { id: string; name: string; enabled: boolean; client: boolean };
 }
@@ -343,10 +402,10 @@ export function removeCustom(src: HotkeySources, id: string): void {
   src.settings.hotkeys = { ...src.settings.hotkeys, bindings: (src.settings.hotkeys?.bindings ?? []).filter((b) => b !== target) };
 }
 
-function gameKeys(profiles: GameProfile[], activeProfileId: string | null | undefined): KeyUse[] {
-  const ordered = [...profiles].sort((a, b) => Number(b.id === activeProfileId) - Number(a.id === activeProfileId));
+/** 预览里没有游戏在玩：照数据的顺序（后端把现在在玩的游戏排最前）。 */
+function gameKeys(profiles: MockGame[]): KeyUse[] {
   const out: KeyUse[] = [];
-  for (const profile of ordered) {
+  for (const profile of profiles) {
     const keys: [string, GameKeyKind, string, string][] = [[`game.${profile.id}.open-chat`, "open-chat", profile.openChatKey, ""]];
     for (const channel of profile.channels ?? []) {
       if (channel.openChatKey != null) keys.push([`game.${profile.id}.channel.${channel.id}`, "channel", channel.openChatKey, channel.displayName]);
@@ -377,7 +436,7 @@ function conflictError(key: string, other: KeyUse): string {
 // i18n-ignore-end
 
 export function hotkeyTable(src: HotkeySources): HotkeyTable {
-  const game = gameKeys(src.profiles, src.settings.activeProfileId);
+  const game = gameKeys(src.profiles);
   const rows = bindings(src);
   for (const row of rows) {
     const conflicts = [...rows, ...game]
@@ -402,7 +461,7 @@ function isSelf(settings: Settings, use: KeyUse, except?: string): boolean {
 
 export function checkHotkey(src: HotkeySources, key: string, except?: string, when?: string): HotkeyCheck {
   const trimmed = key.trim();
-  const conflicts = [...bindings(src), ...gameKeys(src.profiles, src.settings.activeProfileId)]
+  const conflicts = [...bindings(src), ...gameKeys(src.profiles)]
     .filter((use) => !isSelf(src.settings, use, except) && collidesAt(use, trimmed, when));
   const warnings = COMMON_GAME_KEYS.some((k) => k.toLowerCase() === trimmed.toLowerCase())
     ? [`「${trimmed}」是常见游戏/系统键位，可能与游戏内操作冲突`] // i18n-ignore：后端原样给的提示（预览用假数据）

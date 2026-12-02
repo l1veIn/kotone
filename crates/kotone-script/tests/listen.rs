@@ -73,7 +73,6 @@ fn ear() -> Ear {
         .unwrap();
     let settings = Arc::new(RwLock::new(Settings {
         stt_engine: "mock-stream".into(),
-        active_profile_id: None,
         ..Settings::default()
     }));
     let mut engines = EngineRegistry::new();

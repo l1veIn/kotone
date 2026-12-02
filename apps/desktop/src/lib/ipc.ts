@@ -451,9 +451,4 @@ export async function companionStatus(): Promise<CompanionStatus> {
   return invoke<CompanionStatus>("companion_status");
 }
 
-/** 清除当前 profile 记录的聊天框位置（回到整窗识别） */
-export async function companionClearChatRegion(): Promise<void> {
-  if (!isTauri) return browserMock.companionClearChatRegion();
-  return invoke<void>("companion_clear_chat_region");
-}
 

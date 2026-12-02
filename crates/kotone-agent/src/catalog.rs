@@ -61,12 +61,8 @@ pub const TOOL_SCREEN_AT_SPEECH: &str = "screen.at_speech";
 pub const SERVICE_MAIN: &[&str] = &[
     // 前台窗口
     "window.active",
-    // 游戏：现在在玩什么、在哪个阶段（ADR 036）；列出、切过去、打开
-    "game.state",
-    "game.list",
-    "game.focus",
-    "game.installed",
-    "game.launch",
+    // 游戏：现在在玩什么、列出、切过去、打开——游戏中心的 game.* 删了（ADR 069 第 4 期），游戏库插件的工具接替：插件工具马上
+    // 出结果的（`ToolSpec::instant`）照插件登记进主会话，不写在这里
     // 已有的自动化：看、运行、停
     "automation.list",
     "automation.run",
@@ -226,7 +222,7 @@ pub const GROUPS: &[(&str, &str, &str)] = &[
     ),
     (
         "settings",
-        "设置（游戏配置、热键、连接、声音、输入、提醒合并；最近说了什么、弹了什么）",
+        "设置（热键、连接、声音、输入、提醒合并；最近说了什么、弹了什么）",
         "设置 配置 游戏配置 热键 连接 Key 麦克风 输入法 开机 管理员 推送 提醒 太吵 太频繁 合并 撤销 改回去 最近 settings profile hotkey config undo recent",
     ),
     (
@@ -368,10 +364,10 @@ pub fn agent_capabilities() -> Vec<Capability> {
         entry(
             TOOL_MEMORY,
             "meta",
-            "写长期记忆（照 Hermes 的 memory 工具）。target：user = 关于玩家的稳定事实与偏好（称呼、常玩的游戏、习惯）；memory = 你自己需要长期记住的事；game = 某个游戏的记忆（界面在哪、按什么键、报点黑话、学到的规则；要给 game = 游戏配置 id，看 game.list）。operations 整批生效：add {text} 加一条；patch {old, new} 把包含 old 的那一条里的 old 换成 new；remove {old} 删掉包含 old 的那一条。写满会报错：先删掉或合并旧的。只记以后用得上的事实，不记一次性的闲聊；学到的通用做法写成技能（skill.manage）。记忆在下一段对话开始时生效。",
+            "写长期记忆（照 Hermes 的 memory 工具）。target：user = 关于玩家的稳定事实与偏好（称呼、常玩的游戏、习惯）；memory = 你自己需要长期记住的事；game = 某个游戏的记忆（界面在哪、按什么键、报点黑话、学到的规则；要给 game = 游戏 id，看游戏库的 game-library.state）。operations 整批生效：add {text} 加一条；patch {old, new} 把包含 old 的那一条里的 old 换成 new；remove {old} 删掉包含 old 的那一条。写满会报错：先删掉或合并旧的。只记以后用得上的事实，不记一次性的闲聊；学到的通用做法写成技能（skill.manage）。记忆在下一段对话开始时生效。",
             json!({"type": "object", "additionalProperties": false, "required": ["target", "operations"], "properties": {
                 "target": {"enum": ["user", "memory", "game"]},
-                "game": {"type": "string", "description": "target = game 时的游戏配置 id"},
+                "game": {"type": "string", "description": "target = game 时的游戏 id"},
                 "operations": {"type": "array", "minItems": 1, "maxItems": 10, "items": {"type": "object", "required": ["op"], "properties": {
                     "op": {"enum": ["add", "patch", "remove"]},
                     "text": {"type": "string", "maxLength": 500},

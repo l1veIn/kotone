@@ -134,7 +134,7 @@ const lol: PluginManifest = {
   events: ([
     ["first_blood", true], ["dragon_kill", true], ["herald_kill", true], ["baron_kill", true], ["turret_killed", true],
     ["inhib_killed", true], ["ace", true], ["multikill", true], ["my_death", false], ["my_respawn", false],
-    ["level", true], ["item", true],
+    ["level", true], ["item", true], ["loading", false],
   ] as [string, boolean][]).map(([name, team]) => ({
     type: `lol.${name}`,
     label: (lolZh as Record<string, string>)[`plugin_lol_event_${name}`],

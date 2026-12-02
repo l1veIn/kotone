@@ -23,7 +23,7 @@ pub(super) type TurnTaint = Arc<Mutex<Option<String>>>;
 
 // ---------- 后台执行命令、读写文件（ADR 030） ----------
 
-/// kotone-exec 的配置：Kotone 的 agent 目录；游戏目录来自游戏配置里填的程序路径
+/// kotone-exec 的配置：Kotone 的 agent 目录；游戏目录来自游戏库里填的程序路径
 /// （`.exe` 所在的文件夹；启动器链接、快捷方式不算），正在运行的不写。
 fn exec_config() -> kotone_agent::exec::ExecConfig {
     use kotone_agent::exec::{ExecConfig, GameDir};
@@ -32,7 +32,8 @@ fn exec_config() -> kotone_agent::exec::ExecConfig {
             .into_iter()
             .map(|(_, _, name)| name.to_lowercase())
             .collect();
-    let game_dirs = kotone_core::profile::list()
+    // 认得的游戏（游戏库的数据；游戏库关着时的数据退路，待玩家定）。ADR 069 第 4 期以前读游戏配置
+    let game_dirs = kotone_core::known_games::games_or_library()
         .into_iter()
         .filter_map(|game| {
             let path = std::path::Path::new(game.launch_path.trim());
@@ -50,7 +51,7 @@ fn exec_config() -> kotone_agent::exec::ExecConfig {
                 .any(|p| running.contains(&p.to_lowercase()));
             Some(GameDir {
                 game_id: game.id,
-                display: game.display_name,
+                display: game.name,
                 dir,
                 running,
             })

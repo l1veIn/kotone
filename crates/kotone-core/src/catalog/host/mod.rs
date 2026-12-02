@@ -1,19 +1,17 @@
 //! 交给桌面宿主执行的能力（ADR 058 第 3 期从 `kotone-tools` 的 `host_tools.rs` 挪进地基的目录）：人在引导页与设置页里能做的
-//! 配置，Agent 都能通过这些工具完成；伙伴、自动化、游戏库、语音输入的那几样也在这里登记。定义是纯数据（名字、说明、参数、
-//! 结果 Schema、影响分级），按 `owner` 分文件：[`foundation`]、[`companion`]、[`automation`]、[`game_library`]、
-//! [`voice_input`]。工具服务只负责照目录列出、参数必须是对象、期限与取消；具体解析、校验与状态变更由桌面宿主按 `owner`
+//! 配置，Agent 都能通过这些工具完成；伙伴、自动化、语音输入的那几样也在这里登记。定义是纯数据（名字、说明、参数、
+//! 结果 Schema、影响分级），按 `owner` 分文件：[`foundation`]、[`companion`]、[`automation`]、
+//! [`voice_input`]（游戏库的 `game.*` / `profiles.*` ADR 069 第 4 期删了：游戏库是插件，工具经插件桥）。工具服务只负责照目录列出、参数必须是对象、期限与取消；具体解析、校验与状态变更由桌面宿主按 `owner`
 //! 交给那一块的处理函数（和设置页同一个实现）。
 
 pub mod automation;
 pub mod companion;
 pub mod foundation;
-pub mod game_library;
 pub mod voice_input;
 
 pub use automation::*;
 pub use companion::*;
 pub use foundation::*;
-pub use game_library::*;
 pub use voice_input::*;
 
 use serde_json::{json, Value};
@@ -82,7 +80,6 @@ fn all_defs() -> Vec<(Block, Def)> {
         foundation::defs(),
         companion::defs(),
         automation::defs(),
-        game_library::defs(),
         voice_input::defs(),
     ] {
         all.extend(list.into_iter().map(|d| (owner.clone(), d)));
@@ -116,6 +113,43 @@ pub fn host_capabilities() -> Vec<Capability> {
         })
         .collect()
 }
+
+/// ADR 069 第 4 期（审查 4）：游戏中心的 `game.*`、游戏配置的 `profiles.*` 删了，说明里提到它们的地方换成游戏库插件的工具、
+/// 各插件的清单，`kotone.state` 的 phase / match 照实说一直是空的。（工具，现在的一段，以前的一段）：四个出口的快照测试（桌面端
+/// `foundation/exits_snapshot.rs`、`kotone-cli` 的 MCP 快照）照它还原回去再比，快照不重新生成。
+pub static REWORDED_IN_069_4: &[(&str, &str, &str)] = &[
+    (
+        "automation.save",
+        "game?: game id, match?: {data field: value or [values] meaning or}, for?: seconds a phase must hold (kept for old automations: nothing reports phases since 0.2.0, so it never fires), mode?:",
+        "game?: profile id, match?: {data field: value or [values] meaning or}, for?: seconds a phase must hold (game.phase_changed only), mode?:",
+    ),
+    (
+        "automation.save",
+        "(ADR 036; the events each plugin registers, with their data fields, are listed in its manifest)",
+        "(ADR 036; event names and data fields from game.state)",
+    ),
+    (
+        "game.look",
+        "when Kotone itself is in front (use game-library.focus first)",
+        "when Kotone itself is in front (use game.focus first)",
+    ),
+    (
+        "memory",
+        "要给 game = 游戏 id，看游戏库的 game-library.state）",
+        "要给 game = 游戏配置 id，看 game.list）",
+    ),
+    (
+        "kotone.state",
+        "playing = the games running now (from the game library plugin's state: game, focused, sinceUnixMs; phase and match are always empty since 0.2.0 — each game's plugin reports its own events; details of a game come from game-library.state);",
+        "playing = the games running now (from the game events on the event bus: game, focused, phase, match, sinceUnixMs; details of a game come from game.state);",
+    ),
+];
+
+/// [`REWORDED_IN_069_4`] 那一期 `automation.save` 的 `on.event` 参数说明：（现在的，以前的）。
+pub static ON_EVENT_069_4: (&str, &str) = (
+    "游戏事件类型（各插件在清单里登记的），或某个插件的前缀如 lol.*",
+    "游戏事件类型，如 game.phase_changed，或某个游戏的前缀如 lol.*（全部名字见 game.state 的事件目录）",
+);
 
 /// ADR 061 第 2 期：自动化的几条说明里，程序里的输出函数改了名（第 4 期：`companion.read_chat` 改名 `game_chat.read`，几条说明里
 /// 跟着改）（`toast` → `danmaku`、`push` → `line` / `card`，加了
@@ -163,11 +197,7 @@ pub static REWORDED_IN_061: &[(&str, &str, &str)] = &[
         "(game_chat.read and the screen at speech;",
         "(companion.read_chat and the screen at speech;",
     ),
-    (
-        "game.focus",
-        "so that automation.run, game_chat.read and typing",
-        "so that automation.run, companion.read_chat and typing",
-    ),
+    // （`game.focus` 那一段随工具删了：ADR 069 第 4 期 `game.*` 交给游戏库插件）
 ];
 
 #[cfg(test)]
@@ -180,8 +210,9 @@ mod tests {
             caps.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names.len(), caps.len(), "有名字定义了两次");
         // ADR 067 第 2 期加了 automation.set_params（66 → 67）；ADR 073 第 2 期加了 config.search / set / diff / revert、
-        // output.recent（67 → 72）
-        assert_eq!(caps.len(), 72);
+        // output.recent（67 → 72）；ADR 069 第 4 期删了游戏中心的 game.list / focus / launch / close / installed / state 和
+        // profiles.list / save / delete（72 → 63，游戏库的工具经插件桥）
+        assert_eq!(caps.len(), 63);
         assert!(caps.iter().all(|c| c.route == crate::catalog::Route::Host));
     }
 

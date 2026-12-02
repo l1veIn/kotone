@@ -153,7 +153,7 @@ pub fn retire_builtins(app: &AppHandle) {
         .read()
         .unwrap()
         .clone();
-    let events = crate::plugins::game_library::games::event_catalog(&settings);
+    let events = crate::foundation::bus::event_catalog(&settings);
     let bundles = bundled::builtin_bundles(crate::plugins::plugins::registry(), &settings, &events);
     let on_a_hotkey = |id: &str| bound_to_a_hotkey(&settings, id);
     let plugins: Vec<&str> = crate::plugins::plugins::registry()
@@ -176,6 +176,82 @@ pub fn retire_builtins(app: &AppHandle) {
         Ok(None) => {}
         Err(e) => kotone_core::log::log(&format!(
             "自动化升级（ADR 067）：以前内置的自动化没处理完，下次启动再来：{e}"
+        )),
+    }
+}
+
+/// 启动时（ADR 069 第 4 期、ADR 072）：游戏中心删了，它发的 `game.*` 不会再发生。玩家写的自动化里拿它们当触发的，和游戏库的事件
+/// 一一对应的（游戏开了、关了、切到前台、切到后台）照游戏库给的对照表改写（`kotone_plugin_game_library::upgrade::RENAMED_EVENTS`，
+/// 本体不写插件的事件名），标“已按新名字改写”；没有对应的（阶段变了、一局开始 / 结束，ADR 069：游戏库不再合成阶段和局）**不改**，
+/// 记一笔“这条触发不会再发生”（ADR 072 没写，按保守做，待玩家定）。只做一次；记的几笔写进日志和 `upgrade-notes.json`。
+pub fn rename_retired_events(app: &AppHandle) {
+    let Ok(library) = library(app) else {
+        return;
+    };
+    let renames = kotone_plugin_game_library::upgrade::RENAMED_EVENTS;
+    let retired: Vec<String> = kotone_core::catalog::EventCatalog::generic()
+        .entries()
+        .iter()
+        .filter(|e| e.plugin.is_none())
+        .map(|e| e.spec.kind.clone())
+        .filter(|kind| kind.starts_with("game."))
+        .collect();
+    let gone = |kind: &str| {
+        // 前缀（`game.*`）也算：一个对应不上
+        retired.iter().any(|k| k == kind) || kind == "game.*"
+    };
+    match library.rename_events(renames, &gone) {
+        Ok(Some(done)) => {
+            let mut notes = Vec::new();
+            for (name, renamed) in &done.renamed {
+                let pairs: Vec<String> = renamed
+                    .iter()
+                    .map(|(old, new)| format!("{old} → {new}"))
+                    .collect();
+                notes.push(format!(
+                    "自动化「{name}」的触发已按新名字改写（游戏中心删了，游戏开了、关了这些事改由游戏库发）：{}",
+                    pairs.join("、")
+                ));
+            }
+            for (name, events) in &done.gone {
+                notes.push(format!(
+                    "自动化「{name}」的触发里的 {} 不会再发生（游戏中心删了，游戏库不再报阶段和一局；各游戏插件有自己的事件），触发没改",
+                    events.join("、")
+                ));
+            }
+            for (name, tools) in &done.tools_gone {
+                let gone: Vec<String> = tools
+                    .iter()
+                    .filter_map(|t| kotone_core::upgrade::removed_tool_note(t))
+                    .collect();
+                notes.push(format!(
+                    "自动化「{name}」的程序里调的 {}，程序没改，跑到那一句会出错：去「自动化」页改",
+                    gone.join("；")
+                ));
+            }
+            // 热键表里绑了删掉的工具的：不删、不登记，记一笔（和改写触发同一次，只记一次）
+            let bindings = app
+                .state::<crate::SharedState>()
+                .settings
+                .read()
+                .unwrap()
+                .hotkeys
+                .bindings
+                .clone();
+            notes.extend(kotone_core::upgrade::removed_tool_hotkey_notes(&bindings));
+            for name in &done.reads_elapsed {
+                notes.push(format!(
+                    "自动化「{name}」的程序读了 elapsedSeconds：游戏库的“游戏关了”里这个数现在叫 playedSeconds（elapsedSeconds 照旧带着、同一个数，以后可能去掉）；一局结束的那个不会再有。程序没改"
+                ));
+            }
+            for note in &notes {
+                kotone_core::log::log(&format!("自动化升级（ADR 069 / 072）：{note}"));
+            }
+            crate::foundation::hotkey_bind::remember_upgrade_notes(&notes);
+        }
+        Ok(None) => {}
+        Err(e) => kotone_core::log::log(&format!(
+            "自动化升级（ADR 069 / 072）：触发里的旧事件名没改写完，下次启动再来：{e}"
         )),
     }
 }
@@ -803,7 +879,7 @@ fn prepare(
     // 插件带的自动化自己按键、点鼠标：第三方要玩家确认过（ADR 067 第 3 期）
     grants::input_allowed(table, program, source)?;
     let target = window_target(source, foreground, |process| {
-        crate::plugins::game_library::game_tools::input_allowed(program, process)
+        crate::foundation::computer::input_allowed(program, process)
     })?;
     Ok(ProgramAction {
         name: request.name.to_string(),
@@ -1292,7 +1368,7 @@ fn store(
             .read()
             .unwrap()
             .clone();
-        crate::plugins::game_library::games::event_catalog(&settings)
+        crate::foundation::bus::event_catalog(&settings)
     };
     let saved = library(app)?.save(draft, by, &events)?;
     // 「自动化」页订阅总线上的 `automation.saved` 刷新（ADR 057 第 3 期；以前另发 `kotone://automations-updated`）
@@ -1497,10 +1573,7 @@ fn bind_window(
     let window = WindowsWindowObserver
         .inspect(&identity)
         .map_err(|_| format!("游戏窗口已关闭（{}），自动化没有启动", target.label))?;
-    crate::plugins::game_library::game_tools::input_allowed(
-        &owner,
-        window.process_name.as_deref(),
-    )?;
+    crate::foundation::computer::input_allowed(&owner, window.process_name.as_deref())?;
     Ok((GameSession::new(identity), presence))
 }
 
@@ -2218,7 +2291,7 @@ mod tests {
     pub(super) fn saved(draft: Value) -> (tempfile::TempDir, AutomationLibrary, Automation) {
         let dir = tempfile::tempdir().unwrap();
         let library = AutomationLibrary::open(dir.path().join("automations.json")).unwrap();
-        let mut events = crate::plugins::game_library::games::event_catalog(&Settings::default());
+        let mut events = crate::foundation::bus::event_catalog(&Settings::default());
         events
             .add(kotone_core::catalog::CatalogEntry {
                 spec: kotone_core::catalog::EventSpec {
@@ -2228,6 +2301,7 @@ mod tests {
                     needs: Vec::new(),
                     untrusted: false,
                     external: true,
+                    starts_match: false,
                 },
                 adapter: "demo".into(),
                 plugin: Some(("demo".into(), "示例".into())),

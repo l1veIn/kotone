@@ -107,7 +107,7 @@ fn capture(at_ms: u64) -> Shot {
         return empty(
             "Kotone".into(),
             None,
-            Err("玩家开口时前台是 Kotone 自己的窗口，没有截游戏画面；要看游戏先用 game.focus 切过去，再用 game.look".into()),
+            Err("玩家开口时前台是 Kotone 自己的窗口，没有截游戏画面；要看游戏先用 game-library.focus 切过去，再用 game.look".into()),
         );
     }
     match crate::foundation::output::game_chat_read::capture_frame() {

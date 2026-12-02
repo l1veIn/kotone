@@ -325,7 +325,7 @@ pub fn refresh(app: &AppHandle) {
         crate::plugins::plugins::registry(),
         &library,
         &settings,
-        &crate::plugins::game_library::games::event_catalog,
+        &crate::foundation::bus::event_catalog,
         &|| {},
     ) {
         kotone_core::log::log(&format!("插件带的自动化没存上：{why}"));

@@ -94,10 +94,7 @@ fn apply_update(
         return Err(refusal);
     }
     // 改到热键的补丁要查新冲突（和往游戏里按的键也比：发聊天的方法登记里的按键数据，ADR 063 / 069），在设置事务外先取好
-    let profiles = touches_hotkeys(&patch).then(|| {
-        let active = state.settings.read().unwrap().active_profile_id.clone();
-        super::hotkey_table_cmd::game_chat_keys(active.as_deref())
-    });
+    let profiles = touches_hotkeys(&patch).then(super::hotkey_table_cmd::game_chat_keys);
     // Drop the core admission lock before accepting fresh source events, including
     // error/rollback exits. The runtime pause owns no mutex and may outlive apply.
     let mut input_pause = None;

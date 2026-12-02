@@ -1672,6 +1672,19 @@ impl AutomationDraft {
     }
 }
 
+/// [`AutomationLibrary::rename_events`] 改了什么：按新名字改写了的（自动化的名字，[(旧名字, 新名字)]）、写着不会再发生的事件
+/// 没改的（自动化的名字，[事件]）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EventRenames {
+    pub renamed: Vec<(String, Vec<(String, String)>)>,
+    pub gone: Vec<(String, Vec<String>)>,
+    /// 程序里调了删掉的工具的（自动化的名字，[工具]，[`kotone_core::upgrade::REMOVED_TOOLS`]）：程序没改，记一笔。
+    pub tools_gone: Vec<(String, Vec<String>)>,
+    /// 程序里读了 `elapsedSeconds`（参数 `elapsed_seconds`）的自动化的名字：游戏库的“游戏关了”叫 `playedSeconds`，
+    /// 兼容带着 `elapsedSeconds`；一局结束（`game.match_ended`）的那个不会再有。程序没改，记一笔。
+    pub reads_elapsed: Vec<String>,
+}
+
 /// [`AutomationLibrary::adopt_upgraded`] 的结果：（收了的 id，跳过的 (id, 原因)）。
 pub type Adopted = (Vec<String>, Vec<(String, String)>);
 
@@ -1719,6 +1732,10 @@ struct StoredAutomations {
     /// 文件和以前逐字节一样）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     instances: Vec<Instance>,
+    /// 升级时改写过触发里改了名的事件（[`AutomationLibrary::rename_events`]，ADR 069 第 4 期 / ADR 072）：记的是哪个版本做的，
+    /// 做过就不再做。没做过时不写（文件和以前逐字节一样）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    events_renamed_in: Option<String>,
 }
 
 /// 存盘文件（读）：自动化可能还是旧写法。
@@ -1732,6 +1749,8 @@ struct StoredAutomationsFile {
     builtin: Vec<String>,
     #[serde(default)]
     instances: Vec<Instance>,
+    #[serde(default)]
+    events_renamed_in: Option<String>,
 }
 
 impl Default for StoredAutomations {
@@ -1742,6 +1761,7 @@ impl Default for StoredAutomations {
             automations: vec![],
             builtin: vec![],
             instances: vec![],
+            events_renamed_in: None,
         }
     }
 }
@@ -1784,6 +1804,7 @@ impl AutomationLibrary {
                     automations,
                     builtin: file.builtin,
                     instances: file.instances,
+                    events_renamed_in: file.events_renamed_in,
                 };
                 (stored, upgraded)
             }
@@ -2166,6 +2187,61 @@ impl AutomationLibrary {
         Ok(Some(done))
     }
 
+    /// 升级时改写触发里改了名的事件（ADR 072；对照表由宿主给，本体不写插件的事件名——游戏中心的 `game.*` 换成游戏库的，ADR 069
+    /// 第 4 期）。玩家库里每条自动化的事件触发（`on.event`）：写着 `renames` 里的旧名字的换成新名字，标 `renamedIn`（界面写“已按
+    /// 新名字改写”）；写着 `gone` 认的（不会再发生、也没有一一对应的新名字）不改，列出来。插件带的自动化的实例不在玩家库里，不动。
+    /// **只做一次**（做过记在存盘文件里，再调返回 None）；改过才存盘（只有存盘失败是 Err，那就一条都没改，下次启动再来）。
+    pub fn rename_events(
+        &self,
+        renames: &[(&str, &str)],
+        gone: &dyn Fn(&str) -> bool,
+    ) -> Result<Option<EventRenames>, String> {
+        let mut state = self.state.lock().unwrap();
+        if state.events_renamed_in.is_some() {
+            return Ok(None);
+        }
+        let mut next = state.clone();
+        next.events_renamed_in = Some(kotone_core::upgrade::RENAMED_IN.to_string());
+        let mut out = EventRenames::default();
+        for automation in &mut next.automations {
+            let source = automation.action.source();
+            let removed: Vec<String> = tools_called(source)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|t| kotone_core::upgrade::removed_tool(t).is_some())
+                .collect();
+            if !removed.is_empty() {
+                out.tools_gone.push((automation.name.clone(), removed));
+            }
+            if source.contains("elapsedSeconds") || source.contains("elapsed_seconds") {
+                out.reads_elapsed.push(automation.name.clone());
+            }
+            let Some(crate::triggers::Trigger::Event(trigger)) = automation.on.as_mut() else {
+                continue;
+            };
+            let mut renamed = Vec::new();
+            let mut lost = Vec::new();
+            for event in &mut trigger.event {
+                if let Some((_, new)) = renames.iter().find(|(old, _)| old == event) {
+                    renamed.push((event.clone(), new.to_string()));
+                    *event = new.to_string();
+                } else if gone(event) {
+                    lost.push(event.clone());
+                }
+            }
+            if !renamed.is_empty() {
+                automation.renamed_in = Some(kotone_core::upgrade::RENAMED_IN.to_string());
+                out.renamed.push((automation.name.clone(), renamed));
+            }
+            if !lost.is_empty() {
+                out.gone.push((automation.name.clone(), lost));
+            }
+        }
+        self.persist(&next)?;
+        *state = next;
+        Ok(Some(out))
+    }
+
     /// 玩家在「自动化」页点“允许”（编辑器里是“允许并保存”，ADR 046 D3）：记下这段程序可以调这些工具，`map` 是
     /// 工具 → 这时它的副作用（宿主先按权限算好哪些要确认）。**只给 Kotone 窗口的命令用**，工具服务里没有这条路。
     /// `source_seen` 是玩家看到的那份程序：和现在存的不一样（这期间被她、外部 Agent 或另一个窗口改了）就不认。
@@ -2511,6 +2587,7 @@ mod tests {
             automations,
             builtin: builtin.iter().map(|s| s.to_string()).collect(),
             instances: vec![],
+            events_renamed_in: None,
         };
         std::fs::write(path, serde_json::to_vec(&stored).unwrap()).unwrap();
     }
@@ -2738,6 +2815,107 @@ mod tests {
         assert_eq!(
             again.get("auto-1").unwrap().renamed_in.as_deref(),
             Some("0.2.0")
+        );
+    }
+
+    /// ADR 069 第 4 期 + ADR 072：升级时触发里改了名的事件照对照表改写（一一对应的才改，标 `renamedIn`），不会再发生的不改、
+    /// 列出来；别的事件、定时的、状态条件的不动；只做一次。事件名是测试用的（对照表由宿主给）。
+    #[test]
+    fn trigger_events_are_renamed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("automations.json");
+        let old = json!({
+            "version": 1, "nextId": 4,
+            "automations": [
+                {"id": "auto-1", "name": "开了", "params": [],
+                 "action": {"kind": "program", "source": "say('开了')"},
+                 "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1,
+                 "on": {"event": ["old.started", "old.match"], "game": "farm"}},
+                {"id": "auto-2", "name": "一局", "params": [],
+                 "action": {"kind": "program", "source": "say('一局')"},
+                 "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1,
+                 "on": {"event": ["old.match"]}},
+                {"id": "auto-3", "name": "别的", "params": [],
+                 "action": {"kind": "program", "source": "say('别的')"},
+                 "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1,
+                 "on": {"event": ["farm.harvest"]}}
+            ]
+        });
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let library = AutomationLibrary::open(path.clone()).unwrap();
+        let gone = |kind: &str| kind == "old.match";
+        let done = library
+            .rename_events(&[("old.started", "new.started")], &gone)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            done.renamed,
+            [(
+                "开了".to_string(),
+                vec![("old.started".to_string(), "new.started".to_string())]
+            )]
+        );
+        assert_eq!(
+            done.gone,
+            [
+                ("开了".to_string(), vec!["old.match".to_string()]),
+                ("一局".to_string(), vec!["old.match".to_string()])
+            ]
+        );
+        let first = library.get("auto-1").unwrap();
+        let Some(crate::triggers::Trigger::Event(on)) = first.on else {
+            panic!("还是事件触发");
+        };
+        assert_eq!(on.event, ["new.started", "old.match"]);
+        assert_eq!(on.game.as_deref(), Some("farm"));
+        assert_eq!(first.renamed_in.as_deref(), Some("0.2.0"));
+        assert_eq!(library.get("auto-2").unwrap().renamed_in, None);
+        assert_eq!(library.get("auto-3").unwrap().renamed_in, None);
+        // 只做一次：再打开、再调什么都不做
+        drop(library);
+        let again = AutomationLibrary::open(path).unwrap();
+        assert!(again
+            .rename_events(&[("old.started", "new.started")], &gone)
+            .unwrap()
+            .is_none());
+    }
+
+    /// ADR 069 第 4 期审查 5：升级时（同一次）还列出程序里调了删掉的工具（`game.*` / `profiles.*`）的、读了 `elapsedSeconds`
+    /// 的自动化（程序不改，宿主记一笔）；还在的 `game.look`、别的工具不算。
+    #[test]
+    fn programs_using_removed_tools_or_elapsed_seconds_are_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("automations.json");
+        let old = json!({
+            "version": 1, "nextId": 4,
+            "automations": [
+                {"id": "auto-1", "name": "切过去", "params": [],
+                 "action": {"kind": "program", "source": "tool('game.focus', {id = 'x'}) tool('game.look') tool(\"profiles.list\")"},
+                 "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1},
+                {"id": "auto-2", "name": "玩了多久", "params": [],
+                 "action": {"kind": "program", "source": "say(tostring(args.elapsed_seconds))"},
+                 "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1,
+                 "on": {"event": ["old.stopped"]}},
+                {"id": "auto-3", "name": "别的", "params": [],
+                 "action": {"kind": "program", "source": "tool('game.look') say('x')"},
+                 "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1}
+            ]
+        });
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let library = AutomationLibrary::open(path).unwrap();
+        let done = library.rename_events(&[], &|_| false).unwrap().unwrap();
+        assert_eq!(
+            done.tools_gone,
+            [(
+                "切过去".to_string(),
+                vec!["game.focus".to_string(), "profiles.list".to_string()]
+            )]
+        );
+        assert_eq!(done.reads_elapsed, ["玩了多久"]);
+        assert_eq!(
+            library.get("auto-1").unwrap().action.source(),
+            "tool('game.focus', {id = 'x'}) tool('game.look') tool(\"profiles.list\")",
+            "程序不改"
         );
     }
 
@@ -3322,6 +3500,7 @@ end
                     needs: Vec::new(),
                     untrusted: false,
                     external: true,
+                    starts_match: false,
                 },
                 adapter: "demo".into(),
                 plugin: Some(("demo".into(), "示例".into())),
@@ -3608,6 +3787,7 @@ end",
                         needs: Vec::new(),
                         untrusted: false,
                         external: true,
+                        starts_match: false,
                     },
                     adapter: ONEDRAGON_PRESET.into(),
                     plugin: Some((ONEDRAGON_PRESET.into(), ONEDRAGON_PRESET.into())),
@@ -3950,6 +4130,7 @@ end",
                     needs: Vec::new(),
                     untrusted: false,
                     external: true,
+                    starts_match: false,
                 },
                 adapter: "demo".into(),
                 plugin: Some(("demo".into(), "示例".into())),

@@ -118,7 +118,8 @@ struct RuntimeSnapshot {
     hotkey_registered_backend: String,
     hotkey_error_code: Option<String>,
     audio_device_name: Option<String>,
-    active_profile_id: Option<String>,
+    /// 现在在玩的游戏（游戏库的状态；ADR 069 第 4 期以前是设置里的“当前游戏配置”）
+    current_game: Option<String>,
     elevated: bool,
     run_as_admin_on_start: bool,
     /// 管理员身份的说明用第几版说法问过（ADR 044，0 = 没问过）
@@ -239,7 +240,7 @@ pub fn export(
             .to_string(),
         hotkey_error_code: hotkey.error.as_deref().map(classify_error),
         audio_device_name,
-        active_profile_id: settings.active_profile_id.clone(),
+        current_game: kotone_core::known_games::current(),
         elevated: kotone_platform_windows::elevation::is_elevated(),
         run_as_admin_on_start: settings.run_as_admin_on_start,
         admin_prompt_revision: settings.admin_prompt_revision,

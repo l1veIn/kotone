@@ -25,6 +25,13 @@ export const gameLibraryManifest: PluginManifest = {
   sources: [],
   pages: [],
   agent: { overview: "", rule: "" },
+  // 清单 [[events]]（后端 `builtin::event_specs` 放进 `plugins_list` 的清单里）
+  events: [
+    { type: "game-library.started", label: "游戏开了", data: { game: "游戏 id（lol、cs2……）", name: "游戏的名字" }, needs: [] },
+    { type: "game-library.stopped", label: "游戏关了", data: { game: "游戏 id", name: "游戏的名字", playedSeconds: "这次开了多久（秒），从 startedAt 算起", elapsedSeconds: "同 playedSeconds", startedAt: "这次是什么时候开的" }, needs: [] },
+    { type: "game-library.focused", label: "游戏切到了前台", data: { game: "游戏 id" }, needs: [] },
+    { type: "game-library.unfocused", label: "游戏切到了后台", data: { game: "游戏 id" }, needs: [] },
+  ],
 };
 
 /** `plugins_list` 里走插件桥的内置插件多出来的那些（后端 `builtin::describe`）。 */
@@ -57,6 +64,7 @@ interface Game {
   builtin: boolean;
   chat: Keys;
   hotwords: string[];
+  chatRegion?: { x: number; y: number; width: number; height: number };
 }
 interface Installed {
   id: string;
@@ -253,6 +261,7 @@ export function gameLibraryCall(tool: string, args: Record<string, unknown>): Pl
       if (typeof args.exclusiveFullscreen === "boolean") game.exclusiveFullscreen = args.exclusiveFullscreen;
       if (args.chat) game.chat = structuredClone(args.chat as Keys);
       if (Array.isArray(args.hotwords)) game.hotwords = [...(args.hotwords as string[])];
+      if (args.chatRegion === null) delete game.chatRegion;
       if (args.icon === null) { game.icon = null; s.icons[id] = null; }
       else if (args.icon && typeof args.icon === "object") {
         const icon = args.icon as { extension: string; data: string };

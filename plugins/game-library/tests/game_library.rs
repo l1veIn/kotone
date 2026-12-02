@@ -129,7 +129,7 @@ async fn reports_games_starting_focusing_and_stopping() {
     assert_eq!(events[3].event, "game-library.stopped");
     assert_eq!(
         events[3].data,
-        json!({"game": "lol", "name": "League of Legends", "playedSeconds": 90, "startedAt": 1000})
+        json!({"game": "lol", "name": "League of Legends", "playedSeconds": 90, "elapsedSeconds": 90, "startedAt": 1000})
     );
     wait_until("状态表清掉", || {
         host.state() == with_known(json!({"running": [], "startedAt": {}}))
@@ -175,7 +175,7 @@ async fn a_restarted_library_still_reports_the_real_match_length() {
     assert_eq!(stopped.event, "game-library.stopped");
     assert_eq!(
         stopped.data,
-        json!({"game": "cs2", "name": "Counter-Strike 2", "playedSeconds": 1860, "startedAt": 1000})
+        json!({"game": "cs2", "name": "Counter-Strike 2", "playedSeconds": 1860, "elapsedSeconds": 1860, "startedAt": 1000})
     );
     host.close().await;
 }

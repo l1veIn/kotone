@@ -14,7 +14,7 @@
     ASKS_PER_MATCH, isStateTrigger, PARAM_TYPES, programTools, saveAutomation, type Automation, type AutomationTemplate, type EventTrigger, type ParamSpec, type ParamType,
     type StateTrigger, type ToolsPreview, type Trigger,
   } from "../../../../lib/automation";
-  import { describeStateTrigger, eventCatalog, eventLabel, eventsFor, phaseLabel, TRIGGER_PHASES } from "../../../../lib/gameEvents";
+  import { describeStateTrigger, eventCatalog, eventLabel, eventsFor } from "../../../../lib/automationTriggers";
   import { pluginsStore } from "../../../../lib/plugins";
   import { pluginForPreset } from "../../../../lib/mcpServers";
   import { knownGames, type KnownGame } from "../../../../lib/ipc";
@@ -68,10 +68,9 @@
   // 插件带的自动化：触发开不开照它自己的开关（插件关着、要等权限这些“挡住”的不算，和复制时后端的规矩一样）
   let triggered = $state(initial?.instance ? initial.instance.enabled : ((initialState ?? initialOn)?.enabled ?? false));
   let onGame = $state(initialOn?.game ?? "");
-  let onEvent = $state(initialOn?.event[0] ?? "game.phase_changed");
-  let onPhase = $state(typeof initialMatch.to === "string" ? initialMatch.to : "loading");
+  // 新建时选第一种现在会发生的事（以前缺省“阶段变化”：游戏中心删了，它不会再发生，ADR 069 第 4 期；见下面的 $effect）
+  let onEvent = $state(initialOn?.event[0] ?? "");
   let onTeam = $state(typeof initialMatch.team === "string" ? initialMatch.team : "");
-  let onHold = $state(initialOn?.for ?? 0);
   let onOnce = $state(initialOn?.oncePerMatch ?? true);
   let onCooldown = $state(initialOn?.cooldownSeconds ?? 0);
   // 选的模板带的触发（事件名已换成玩家的插件 id）：和存着的触发一样，界面只编辑第一种事件，其余原样保存
@@ -171,26 +170,32 @@
     try { profiles = await knownGames(); } catch { profiles = []; }
   });
 
+  // 还没选事（新建）：插件清单到了就选第一种能选的
+  $effect(() => {
+    if (!onEvent && eventOptions.length) onEvent = eventOptions[0].value;
+  });
+
   function pickGame(game: string) {
     onGame = game;
-    // 换了游戏，这个游戏给不了的事换回“阶段变化”
-    if (!eventsFor(catalog, game).some((e) => e.type === onEvent)) onEvent = "game.phase_changed";
+    // 换了游戏，这个游戏给不了的事换成它能给的第一种
+    if (!eventsFor(catalog, game).some((e) => e.type === onEvent)) onEvent = eventsFor(catalog, game)[0]?.type ?? "";
   }
 
   function trigger(): Trigger | null {
     if (initialState) return { ...initialState, enabled: triggered };
     if (!triggered && !initialOn && !pickedOn) return null;
     const match: Record<string, unknown> = {};
+    // 存着的条件照留（老的 game.phase_changed 的 to 也是：阶段选择随游戏中心删了，ADR 069 第 4 期），哪一边照界面选的
     for (const [key, value] of Object.entries(initialMatch)) {
-      if (key !== "to" && key !== "team") match[key] = value;
+      if (key !== "team") match[key] = value;
     }
-    if (onEvent === "game.phase_changed") match.to = onPhase;
     if (teamEvent && onTeam) match.team = onTeam;
     const multi = initialOn ?? pickedOn;
     const keepEvents = multi && multi.event[0] === onEvent ? multi.event : [onEvent];
     return {
       event: keepEvents, game: onGame || null, match,
-      for: onEvent === "game.phase_changed" ? Math.max(0, Math.round(Number(onHold) || 0)) : 0,
+      // “进入某阶段满几秒”只对 game.phase_changed 有用（不会再发生）：界面删了，存着的照留、换了事就不要了
+      for: initialOn && initialOn.event[0] === onEvent ? (initialOn.for ?? 0) : 0,
       mode: multi?.mode ?? "single", oncePerMatch: onOnce,
       cooldownSeconds: Math.max(0, Math.round(Number(onCooldown) || 0)), enabled: triggered,
     };
@@ -449,16 +454,6 @@
           </div>
           {#if eventOff}
             <p class="m-0 text-xs text-warning" data-testid="automation-trigger-off">{m.auto_editor_on_event_off({ reason: eventOff })}</p>
-          {/if}
-          {#if onEvent === "game.phase_changed"}
-            <div class="row"><span>{m.auto_editor_on_phase()}</span>
-              <div class="w-40"><SelectField ariaLabel={m.auto_editor_on_phase()} value={onPhase} testid="automation-trigger-phase"
-                options={TRIGGER_PHASES.map((p) => ({ value: p, label: phaseLabel(p) }))}
-                onchange={(value) => { onPhase = String(value); }} /></div>
-              <span class="!w-auto">{m.auto_editor_on_hold()}</span>
-              <input class="field w-16" type="number" min="0" max="3600" bind:value={onHold} aria-label={m.auto_editor_on_hold()} data-testid="automation-trigger-hold" />
-              <span class="!w-auto">{m.auto_editor_on_hold_unit()}</span>
-            </div>
           {/if}
           {#if teamEvent}
             <div class="row"><span>{m.auto_editor_on_team()}</span>

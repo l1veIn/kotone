@@ -112,9 +112,16 @@ pub(crate) async fn save(
         Some(Value::Null) => Some(None),
         Some(value) => Some(Some(icon_arg(value)?)),
     };
+    // chatRegion: null 清掉记着的聊天区（读聊天时又整窗识别）；页面只能清，不能设（ADR 069 第 4 期审查 7：伙伴设置里那一行
+    // 删了以后玩家在这里清）
+    let clear_region = match args.get("chatRegion") {
+        None => false,
+        Some(Value::Null) => true,
+        Some(_) => return Err(ToolError::new("chatRegion 只能给 null（清掉记着的聊天区）")),
+    };
     let saved = blocking(&inner, move |_| -> Result<Value, String> {
         let save_chat = |library: &Library, id: &str| -> Result<(), String> {
-            if keys.is_none() && hotwords.is_none() {
+            if keys.is_none() && hotwords.is_none() && !clear_region {
                 return Ok(());
             }
             let current = library
@@ -124,7 +131,11 @@ pub(crate) async fn save(
                 id,
                 keys.as_ref().unwrap_or(&current.keys),
                 hotwords.as_deref().unwrap_or(&current.hotwords),
-                current.chat_region,
+                if clear_region {
+                    None
+                } else {
+                    current.chat_region
+                },
             )
         };
         if id == ANY {

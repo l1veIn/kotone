@@ -87,7 +87,7 @@ fn resource_uri(query: &str) -> Result<String, String> {
             other => return Err(format!("未知查询参数 {other}")),
         }
     }
-    let uri = uri.ok_or("要写 uri（例如 ui://kotone/lol/tier）")?;
+    let uri = uri.ok_or("要写 uri（例如 ui://kotone/<插件 id>/<页面>）")?;
     if !uri.starts_with("ui://") || uri.len() > 300 || uri.chars().any(char::is_whitespace) {
         return Err(format!("uri 要是 ui:// 地址：{uri}"));
     }

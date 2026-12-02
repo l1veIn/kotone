@@ -325,7 +325,8 @@ impl Block {
     }
 }
 
-/// 游戏库插件的 id（ADR 069；现在游戏相关的工具还在本体里，`owner` 先记到它名下）。
+/// 游戏库插件的 id：只给 ADR 057 以前存下的旧事件认来源用（那时进程那一路的事写 `process`，[`super::Caller::from_legacy_source`]）。
+/// 游戏库的工具 ADR 069 第 4 期起都经插件桥，本体不再登记。
 pub const GAME_LIBRARY: &str = "game-library";
 
 /// 时限（锚点“时限和频率”：工具默认 10 秒，最长 60 秒，超时转成后台的事）。第 1 期只登记，执行还照各出口原来的期限。

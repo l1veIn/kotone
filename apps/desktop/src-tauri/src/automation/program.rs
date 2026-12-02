@@ -175,17 +175,14 @@ pub(super) fn card_from(
     }
 }
 
-/// 绑定的窗口是哪个游戏：照地基的“现在的状态”（`kotone.state`）认——绑窗口时它就是前台窗口，地基记着的在前台的那个
-/// 游戏就是它。地基没记着（游戏库不认识的游戏、只有通用配置的；刚开、游戏库还没报）时是 None。
+/// 绑定的窗口是哪个游戏：照游戏库的状态认（`known_games::foreground`）——绑窗口时它就是前台窗口，游戏库报的在前台的那个
+/// 游戏就是它。游戏库没报（不认识的游戏；刚开、游戏库还没报；游戏库关着）时是 None。ADR 069 第 4 期以前读地基照游戏中心的
+/// `game.*` 记的“现在在玩什么”。
 fn bound_game(session: &GameSession) -> Option<String> {
     if !session.focused_now() {
         return None;
     }
-    kotone_core::catalog::state::board()
-        .playing()
-        .into_iter()
-        .find(|p| p.focused)
-        .map(|p| p.game)
+    kotone_core::known_games::foreground()
 }
 
 /// `game_focused()`：绑的是哪个游戏从 `kotone.state` 认（`game`，可能没有），**在不在前台照这一刻绑定的窗口查**

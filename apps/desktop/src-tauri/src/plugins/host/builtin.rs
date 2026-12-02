@@ -31,8 +31,9 @@ pub struct Builtin {
     pub server: fn() -> PluginServer,
     /// 不是只读的工具 → 副作用标记（能力目录 `EFFECT_OF` 里的；询问规则照它）。只读的不用写。
     pub side_effects: &'static [(&'static str, &'static [&'static str])],
-    /// 不马上返回的工具（几秒以上）：只给后台，不进主会话（ADR 029）。别的都算马上返回。
-    pub slow: &'static [&'static str],
+    /// 不进主会话的工具（ADR 029：主会话只给一小套马上返回、常用的；不马上返回的、不常用的只给后台的事）。自动化、外部 Agent
+    /// 照清单的 `visible_to` 照旧给。别的都算马上返回、进主会话。
+    pub background_only: &'static [&'static str],
     /// 玩家没动过开关时开不开（照它迁过来之前的老清单：游戏库开；以后的游戏语音、原神关）。
     pub enabled_by_default: bool,
     /// 自带的自动化（插件文件夹里的 `automations/*.luau`，crate 用 `include_str!` 编进来：（文件名，文字））。编进 Kotone 的插件
@@ -68,7 +69,13 @@ pub const BUILTINS: &[Builtin] = &[Builtin {
         ("game-library.remove", &["writes-profiles"]),
         ("game-library.console", &["writes-files"]),
     ],
-    slow: &[],
+    // 主会话只给找、看、开、切、关（ADR 029）；导入导出、去更新、切频道不常用，给后台的事（ADR 069 第 4 期审查 8）
+    background_only: &[
+        "game-library.import",
+        "game-library.export",
+        "game-library.update",
+        "game-library.channel.next",
+    ],
     enabled_by_default: true,
     // 对局复盘（ADR 069 第 3 期）
     automations: kotone_plugin_game_library::AUTOMATIONS,
@@ -180,6 +187,14 @@ pub fn describe(builtin: &Builtin) -> Value {
     })
 }
 
+/// 走插件桥的内置插件登记的事件（清单 `[[events]]`，事件全名、名字、数据字段），给插件页和界面的事件目录（`plugins_list`）。
+pub fn event_specs(builtin: &Builtin) -> Vec<kotone_core::catalog::EventSpec> {
+    kotone_plugin::host::catalog_entries(&parse(builtin), true)
+        .into_iter()
+        .map(|entry| entry.spec)
+        .collect()
+}
+
 /// 每个内置插件在老插件表里的样子（插件页、开关、她的工具清单、工具服务这些现有的路不另开一套）。
 pub fn adapters() -> &'static [Arc<dyn Plugin>] {
     static ADAPTERS: OnceLock<Vec<Arc<dyn Plugin>>> = OnceLock::new();
@@ -233,7 +248,7 @@ fn tool_spec(builtin: &Builtin, tool: &kotone_plugin::manifest::Tool) -> ToolSpe
         .map_or(&[][..], |(_, effects)| *effects);
     let mut spec = ToolSpec::new(&tool.name, &tool.description, tool.input_schema.clone())
         .side_effects(effects);
-    if !builtin.slow.contains(&tool.name.as_str()) {
+    if !builtin.background_only.contains(&tool.name.as_str()) {
         spec = spec.instant();
     }
     let mut visibility = Vec::new();
@@ -387,7 +402,8 @@ mod tests {
     /// 游戏库在老表里的样子：id、名字、默认开；六个工具在老表里是“给模型”的、马上返回，但第 1d 期以前只给自动化（她和外部
     /// Agent 还用本体的 game.*，免得两套重复）；开关游戏要问的标记和本体的 game.launch / game.close 一样，切前台和 game.focus 一样。
     /// 第 1e 期（ADR 069 第 4 期）「游戏库」页搬进插件：除了关游戏、切频道，这些工具也给页面；另有五个只给页面的（列游戏、存、
-    /// 删 / 恢复、图标、控制台通道），在老表里只“给页面”。
+    /// 删 / 恢复、图标、控制台通道），在老表里只“给页面”。第 1f 期（ADR 069 第 4 期下半）删了本体的 game.* 和 profiles.*：
+    /// 不是只给页面的工具也给她和外部 Agent（她的主会话也有：都是马上返回的）；副作用标记照删以前本体那几个工具的（写死在这里）。
     #[test]
     fn the_game_library_adapter_mirrors_the_old_game_tools() {
         let adapter = adapters()
@@ -420,7 +436,16 @@ mod tests {
                 "game-library.console"
             ]
         );
-        assert!(tools.iter().all(|t| t.instant));
+        // 主会话（ADR 029）只拿找、看、开、切、关和只给页面的那几个；导入导出、去更新、切频道只给后台的事（审查 8）
+        for t in &tools {
+            assert_eq!(
+                t.instant,
+                !BUILTINS[0].background_only.contains(&t.name.as_str()),
+                "{}",
+                t.name
+            );
+        }
+        assert_eq!(BUILTINS[0].background_only.len(), 4);
         let page_only = [
             "game-library.games",
             "game-library.save",
@@ -431,14 +456,16 @@ mod tests {
         let automation_only = ["game-library.close", "game-library.channel.next"];
         for tool in &tools {
             let name = tool.name.as_str();
-            assert!(!audiences().sees(name, Audience::Companion), "{name}");
-            assert!(!audiences().sees(name, Audience::External), "{name}");
             if page_only.contains(&name) {
                 assert!(!tool.for_model() && tool.for_app(), "{name}");
+                assert!(!audiences().sees(name, Audience::Companion), "{name}");
+                assert!(!audiences().sees(name, Audience::External), "{name}");
                 assert!(!audiences().sees(name, Audience::Automation), "{name}");
                 assert!(audiences().sees(name, Audience::Page), "{name}");
             } else {
                 assert!(tool.for_model(), "{name}");
+                assert!(audiences().sees(name, Audience::Companion), "{name}");
+                assert!(audiences().sees(name, Audience::External), "{name}");
                 assert!(audiences().sees(name, Audience::Automation), "{name}");
                 let page = !automation_only.contains(&name);
                 assert_eq!(tool.for_app(), page, "{name}");
@@ -453,15 +480,16 @@ mod tests {
                 .side_effects
                 .clone()
         };
-        let catalog = crate::foundation::catalog::catalog();
-        let old_effects = |name: &str| {
-            catalog
-                .entries()
-                .iter()
-                .find(|c| c.name == name)
-                .unwrap_or_else(|| panic!("本体没有 {name}"))
-                .side_effects
-                .clone()
+        // 删以前本体那几个工具的副作用标记（game.launch / close / focus、profiles.save）
+        let old_effects = |name: &str| -> Vec<String> {
+            let effects: &[&str] = match name {
+                "game.launch" => &["launches-program"],
+                "game.close" => &["closes-program"],
+                "game.focus" => &["focuses-window"],
+                "profiles.save" => &["writes-profiles"],
+                _ => panic!("{name}"),
+            };
+            effects.iter().map(|e| e.to_string()).collect()
         };
         assert_eq!(effects("game-library.launch"), old_effects("game.launch"));
         assert_eq!(effects("game-library.close"), old_effects("game.close"));
@@ -609,35 +637,6 @@ mod tests {
             raw: Value::Null,
         });
         assert!(failed.unwrap_err().contains("没做成"));
-    }
-
-    /// 游戏库自带的游戏表（`plugins/game-library/data/games.json`）和本体内置的游戏配置一致：同样的 id、名字、进程名、图标（第 2 期
-    /// 起认游戏、启动、图标唯一的来源是游戏库，本体内置游戏配置里的这几项只剩旧文件和没登记游戏库时（命令行）用，第 1e 期连
-    /// 游戏配置一起删；删以前两边改一边这里就红）。通用配置不对应具体游戏，不在表里。
-    #[test]
-    fn the_game_library_knows_the_built_in_profiles() {
-        use kotone_core::profile::GameProfile;
-        let profiles = [
-            GameProfile::builtin_lol(),
-            GameProfile::builtin_dota2(),
-            GameProfile::builtin_cs2(),
-            GameProfile::builtin_genshin(),
-            GameProfile::builtin_zzz(),
-        ];
-        let known = kotone_plugin_game_library::watch::known_games();
-        assert_eq!(known.len(), profiles.len());
-        for (game, profile) in known.iter().zip(&profiles) {
-            assert_eq!(game.id, profile.id);
-            assert_eq!(game.process_names, profile.process_names, "{}", game.id);
-        }
-        for (game, profile) in kotone_plugin_game_library::library::builtin_games()
-            .iter()
-            .zip(&profiles)
-        {
-            assert_eq!(game.name, profile.display_name, "{}", game.id);
-            assert_eq!(game.icon, profile.icon, "{}", game.id);
-        }
-        assert!(GameProfile::builtin_generic().process_names.is_empty());
     }
 
     /// ADR 069 第 1 期验收：游戏库（真的清单和代码，换上假电脑：假进程表）看到一个它认得的游戏（游戏库自带的游戏表里第一个，

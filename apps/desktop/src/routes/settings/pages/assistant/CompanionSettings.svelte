@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { companionClearChatRegion, companionStatus, type CompanionStatus } from "../../../../lib/ipc";
+  import { companionStatus, type CompanionStatus } from "../../../../lib/ipc";
   import { errText, patchSettings, settingsStore, toast } from "../../../../lib/stores/ui";
   import { m } from "$lib/paraglide/messages.js";
   import { openTarget } from "../../../../lib/stores/navigation";
@@ -43,13 +43,7 @@
             bind:checked={() => config.companion.autoSend, (checked) => void patchSettings({ assistant: { companion: { autoSend: checked } } }, m.companion_saved())} />
         {/snippet}
       </SettingsRow>
-      {#if status?.profile.chatRegion}
-        <SettingsRow label={m.companion_quick_chat_region_label()} description={m.companion_quick_chat_region_desc()}>
-          {#snippet control()}
-            <Button variant="outline" size="sm" onclick={() => companionClearChatRegion().then(refresh).catch((error) => toast(false, errText(error)))}>{m.companion_quick_chat_region_reset()}</Button>
-          {/snippet}
-        </SettingsRow>
-      {/if}
+      <!-- “聊天框位置：重置”随游戏配置删了（ADR 069 第 4 期）：聊天框位置是游戏库的数据，游戏库页面还不能改它（待玩家定） -->
     </SettingsSection>
 
     <!-- 快捷指令在「设置 → 热键」里加、改（ADR 040 第 3 期 D3、D5）：这里只说一句、给“去加” -->

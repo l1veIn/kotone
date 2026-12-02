@@ -1303,7 +1303,7 @@ pub fn check_icon(extension: &str, bytes: &[u8]) -> Result<&'static str, String>
     Ok(actual)
 }
 
-// 下面两个照 kotone-core 的游戏配置导入（第 1e 期删）原样搬来：只读文件头拿尺寸。
+// 下面两个照 kotone-core 的游戏配置导入（ADR 069 第 4 期删了）原样搬来：只读文件头拿尺寸。
 fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
     if !bytes.starts_with(&[0xff, 0xd8]) {
         return None;

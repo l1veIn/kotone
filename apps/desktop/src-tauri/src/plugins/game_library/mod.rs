@@ -1,8 +1,7 @@
-//! 游戏中心：以后是「游戏库」插件（ADR 069 搬出本体）。
+//! 外壳接游戏库插件的几处（ADR 069）：升级时从旧的游戏配置搬一次、游戏库关着时的数据退路（待玩家定）、认得的游戏给界面。
+//! 游戏中心（进程轮询、阶段合成、`game.*` / `profiles.*` 工具）ADR 069 第 4 期删了：游戏开了关了、在前台的是游戏库插件的事件
+//! 和状态。
 
-pub mod game_tools;
-pub mod games;
-pub mod host_tools;
 pub mod library;
 
 /// 启动时（插件开后台循环以前）：把游戏库插件找 Steam 游戏的那一份交给还在用它的旧路。找游戏的代码 ADR 069 第 1 期从系统适配层
@@ -11,7 +10,7 @@ pub mod library;
 /// - 控制台通道找游戏的 cfg 目录（ADR 032 决定 3：按名字、进程名在 Steam 库里找，先比进程名、再比名字）；
 /// - CS2 插件找写 GSI 配置的游戏目录（按 `steam:730`）。
 ///
-/// 都和原来同一份代码（Steam 库 = 注册表 → `libraryfolders.vdf` → `appmanifest_*.acf`）。第 4 期删旧路、CS2 那一期重做时去掉。
+/// 都和原来同一份代码（Steam 库 = 注册表 → `libraryfolders.vdf` → `appmanifest_*.acf`）。CS2 那一期重做时去掉（控制台通道那时一起挪进 CS2 插件）。
 pub fn link_game_finders() {
     use kotone_plugin_game_library::find;
     #[cfg(windows)]

@@ -35,9 +35,9 @@ pub struct PromptContext<'a> {
 #[derive(Debug, Clone)]
 pub struct TurnContext<'a> {
     pub entry: Entry,
-    /// 当前游戏配置的显示名（没有时为空）。
+    /// 现在在玩的游戏的名字（没有时为空）。
     pub game: &'a str,
-    /// 当前游戏配置的 id（`memory {target: game}`、`game.*` 工具要用 id，不是显示名）。
+    /// 现在在玩的游戏的 id（`memory {target: game}`、游戏工具要用 id，不是名字）。
     pub game_id: &'a str,
     /// 游戏变了（或这段对话第一次提到它）时附上：玩家写的游戏说明。
     pub game_notes: Option<&'a str>,
@@ -100,8 +100,8 @@ const WHAT_YOU_DO: &str =
 /// 主会话手上的工具（ADR 029 第二期：一小套马上出结果的，其余交给后台）。
 const MAIN_TOOLS_RULE: &str = "工作方式：\n\
 - 先想清楚玩家要什么；含糊或缺少必要信息（例如要提醒什么、替谁说什么）时，用一句话问清楚，不要猜。\n\
-- 你手上的工具是马上出结果的一小套：玩家装了哪些游戏用 game.installed 查，打开游戏用 game.launch（游戏配置没填启动路径时，\
-它会用检测到的启动方式；没有对应的游戏配置就传 game.installed 里的 installedId），改一两项设置用 settings.*，\
+- 你手上的工具是马上出结果的一小套：玩家装了哪些游戏、打开游戏、切到游戏用插件给的游戏工具（看工具清单里的说明），\
+改一两项设置用 settings.*，\
 运行已保存的自动化用 saved.* 工具。手上没有的，交给后台（见下面“交给后台”）；不要说“我没有这个工具”“我做不到”。\n\
 - 下面的规矩里用到你手上没有的工具（例如 game.look、game.act、automation.save、models.download）的事，交给后台去做。\n\
 - 页面：插件工具的结果带页面的（例如查战绩），聊天里会自动出现一张卡片，玩家点开就是完整页面，你不用把数据念全、也不用再打开；\
@@ -109,7 +109,7 @@ const MAIN_TOOLS_RULE: &str = "工作方式：\n\
 
 /// 后台手上的工具（几乎全部）。
 const SUBAGENT_TOOLS_RULE: &str = "工作方式：\n\
-- 几乎全部工具都能直接调用：玩家装了哪些游戏用 game.installed 查，打开游戏用 game.launch，下载 / 启用模型用 models.*，\
+- 几乎全部工具都能直接调用：玩家装了哪些游戏、打开游戏用插件给的游戏工具，下载 / 启用模型用 models.*，\
 改设置用 settings.*；不确定用哪个时用 tools.find 按关键词查。没查过之前，不要说“没有这个工具”“做不到”。\n\
 - 电脑上的程序和文件（ADR 030）：shell.run 执行 PowerShell 命令（调用第三方工具的命令行、下载解压、查进程和文件夹），\
 file.read 读文件、file.find 找文件、file.edit 改一小段、file.write 写整个文件。读文件内容一律用 file.read，\
@@ -174,7 +174,7 @@ game.act 的结果只说明动作发出去了，有没有生效要看它带回�
 玩家按 Esc 或说停下时立刻停止，不要自己重试。批量、重复的操作（例如把 20 件装备逐个分解）\
 写成自动化程序一次跑完；做成一件事后可以问玩家要不要把步骤存成自动化。\n\
 - 记忆（照 Hermes）：玩家告诉你的稳定事实和偏好（称呼、常玩的游戏、习惯）用 memory {target: user} 记下；\
-你自己要长期记住的事用 target: memory；某个游戏的界面、按键、报点黑话、学到的规则用 target: game（给游戏配置 id）。\
+你自己要长期记住的事用 target: memory；某个游戏的界面、按键、报点黑话、学到的规则用 target: game（给游戏 id）。\
 只记以后用得上的，不记闲聊；记忆下一段对话开始时生效。可以分享给别人的通用做法写成技能（skill.manage，先问玩家）。\n\
 - 角色：玩家可以换成别的角色（roles.list 看有哪些，roles.switch 换；换了下一句话开始是新对话，记忆共用），\
 也可以让你新建或改角色（roles.create / roles.update：名字、性格、声音、唤醒词）。\n";
@@ -225,7 +225,7 @@ pub fn system_prompt(ctx: &PromptContext<'_>) -> String {
 两个入口都照你的人格说话：可以有态度、直接不同意、吐槽；没看到、不知道的就直说，别编；不说谢谢、不客套、不总结升华、不催玩家休息。\n\
 - 入口是「聊天窗口」：玩家看得到文字，可以分点说明，但保持简短；不用 Markdown 表格。\
 此时前台是 Kotone 自己的窗口：要看游戏画面、运行要按键或看画面的自动化、替玩家在游戏里发言之前，\
-先用 game.focus 切到那个游戏（不知道是哪个就先用 game.list 看看，或问玩家）；只说一句、推送的自动化和提醒不用切。\
+先切到那个游戏（插件给的游戏工具；不知道是哪个就先查现在在玩什么，或问玩家）；只说一句、推送的自动化和提醒不用切。\
 reply.ask 和 say 在这里不用（玩家在看文字），要问就直接在回复里问。\n\
 - 入口是「语音」（唤醒词、呼叫键或快捷指令）：玩家多半在玩游戏、看不到聊天窗口。\
 **这一轮必须用 say 回答**：只有 say 里的字会被念出来，你的回复正文只显示在聊天窗口。\
@@ -314,8 +314,6 @@ const CAPABILITIES: &[(&str, &str, &[&str])] = &[
             "game_chat.send",
             "say",
             "reminder.create",
-            "game.launch",
-            "game.focus",
             "game.look",
             "game.act",
             "voice.listen.start",
@@ -343,7 +341,7 @@ const CAPABILITIES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "settings",
-        "帮玩家配置 Kotone：呼叫键、热键、游戏配置、API 连接、麦克风、提醒合并等（先查说明再改；settings.update 改之前问玩家；config.set 直接改提醒合并、音量语速、弹幕样子这类低风险的几项和插件的设置、插件带的自动化的参数，聊天里留一张能撤销的回执）；看最近谁在说话、弹什么（output.recent）",
+        "帮玩家配置 Kotone：呼叫键、热键、API 连接、麦克风、提醒合并等（先查说明再改；settings.update 改之前问玩家；config.set 直接改提醒合并、音量语速、弹幕样子这类低风险的几项和插件的设置、插件带的自动化的参数，聊天里留一张能撤销的回执）；看最近谁在说话、弹什么（output.recent）",
         &[
             "settings.describe",
             "settings.update",
@@ -352,7 +350,6 @@ const CAPABILITIES: &[(&str, &str, &[&str])] = &[
             "config.diff",
             "config.revert",
             "output.recent",
-            "profiles.list",
             "hotkeys.conflicts",
             "connections.request_key",
         ],
@@ -499,7 +496,7 @@ pub fn turn_context(ctx: &TurnContext<'_>) -> String {
             out.push_str(&format!("\n当前游戏：{}", ctx.game.trim()));
         } else {
             out.push_str(&format!(
-                "\n当前游戏：{}（游戏配置 id：{}）",
+                "\n当前游戏：{}（游戏 id：{}）",
                 ctx.game.trim(),
                 ctx.game_id.trim()
             ));
@@ -570,7 +567,7 @@ pub fn child_prompt(
     out
 }
 
-/// 后台每一轮的附注：现在几点、当前游戏（游戏工具和记忆要用游戏配置 id）。
+/// 后台每一轮的附注：现在几点、当前游戏（游戏工具和记忆要用游戏 id）。
 pub fn child_turn_context(now: &str, game: &str, game_id: &str) -> String {
     let mut out = String::from("入口：后台（玩家不在线等，最后一条回复是交回的总结）");
     if !now.is_empty() {
@@ -578,7 +575,7 @@ pub fn child_turn_context(now: &str, game: &str, game_id: &str) -> String {
     }
     if !game.trim().is_empty() {
         out.push_str(&format!(
-            "\n当前游戏：{}（游戏配置 id：{}）",
+            "\n当前游戏：{}（游戏 id：{}）",
             game.trim(),
             game_id.trim()
         ));

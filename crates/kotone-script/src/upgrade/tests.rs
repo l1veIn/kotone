@@ -96,6 +96,37 @@ say('a')",
     assert_eq!(program_source(&once), None);
 }
 
+/// ADR 069 第 4 期（审查 5，保守）：绑了删掉的 `game.*` / `profiles.*` 的热键不删、不变成自动化，原样留在热键表里（连确认）；
+/// 不登记、热键页的原因和升级记的那一笔由宿主给（`kotone_core::upgrade::removed_tool_hotkey_notes`、`hotkey_bind::state`）。
+#[test]
+fn hotkeys_bound_to_removed_tools_stay_as_they_are() {
+    let old = table(json!([
+        {"key": "F5", "tool": "game.focus", "id": "g1"},
+        {"key": "F6", "tool": "profiles.save", "args": {"id": "x"}, "id": "g2", "confirmed": true},
+        {"key": "F7", "tool": "nobody.thing", "id": "n1"}
+    ]));
+    // 宿主的目录里当然也没有它们（这里故意说 Unknown：删掉的工具不看目录）
+    assert!(
+        two_kinds_of_hotkeys(&old, &|_| ToolInProgram::Unknown, &|_| false, 42).is_none(),
+        "什么都不改"
+    );
+    // 和别的要改的在一起时：它们照样原样在原来的位置
+    let mut mixed = old.clone();
+    mixed.bindings.push(
+        table(json!([{"key": "F8", "page": "ui://kotone/settings/permissions", "id": "p1"}]))
+            .bindings[0]
+            .clone(),
+    );
+    let up = two_kinds_of_hotkeys(&mixed, &callable, &|_| false, 42).unwrap();
+    assert_eq!(up.bindings[..3], old.bindings[..]);
+    assert_eq!(up.automations.len(), 1, "只有打开页面那条变成自动化");
+    assert!(
+        up.notes.iter().all(|n| !n.contains("这个工具没了")),
+        "{:?}",
+        up.notes
+    );
+}
+
 /// 验收（ADR 063“怎么验收”第 2 条的升级部分）：一条“打开页面”的热键升级以后变成一条玩家写的自动化
 /// `tool("ui.open", {page = …})`，键、名字、`when` 不变，热键指向它。
 #[test]

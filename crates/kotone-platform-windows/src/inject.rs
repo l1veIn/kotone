@@ -51,8 +51,8 @@ mod windows_imp {
     use kotone_core::inject::{
         ClipboardTransaction, FocusBackend, ForegroundInfo, InjectError, TargetWindow,
     };
+    use kotone_core::output::game_chat::ChatTarget;
     use kotone_core::output::game_chat::{ConsoleLine, KeyPorts};
-    use kotone_core::profile::GameProfile;
 
     /// 游戏可能在低帧率下迟于输入流处理按键；50ms 保持让最终 Enter 更可靠。
     const KEY_HOLD_MS: u64 = 50;
@@ -73,7 +73,7 @@ mod windows_imp {
     }
 
     type ConsoleRouting = std::sync::Arc<
-        dyn Fn(&GameProfile) -> Result<crate::console_chat::Route, &'static str> + Send + Sync,
+        dyn Fn(&ChatTarget) -> Result<crate::console_chat::Route, &'static str> + Send + Sync,
     >;
 
     impl WindowsKeyPorts {
@@ -83,7 +83,7 @@ mod windows_imp {
 
         /// 控制台通道的选路换成给定的（录制测试：临时 cfg 目录，不碰游戏目录）；写文件、按触发键照旧是真的。
         pub fn with_route(
-            route: impl Fn(&GameProfile) -> Result<crate::console_chat::Route, &'static str>
+            route: impl Fn(&ChatTarget) -> Result<crate::console_chat::Route, &'static str>
                 + Send
                 + Sync
                 + 'static,
@@ -111,7 +111,7 @@ mod windows_imp {
 
         fn console_route(
             &self,
-            profile: &GameProfile,
+            profile: &ChatTarget,
         ) -> Result<Box<dyn ConsoleLine + '_>, &'static str> {
             (self.route)(profile).map(|route| Box::new(WinConsole(route)) as Box<dyn ConsoleLine>)
         }
@@ -996,8 +996,8 @@ pub use windows_imp::*;
 mod fallback {
     use kotone_core::computer::input::{Inject, Input};
     use kotone_core::inject::{ClipboardTransaction, FocusBackend, InjectError, TargetWindow};
+    use kotone_core::output::game_chat::ChatTarget;
     use kotone_core::output::game_chat::{ConsoleLine, KeyPorts};
-    use kotone_core::profile::GameProfile;
 
     pub fn send_unicode(_text: &str) -> Result<(), InjectError> {
         Err(InjectError::new(
@@ -1115,7 +1115,7 @@ mod fallback {
         }
         fn console_route(
             &self,
-            _profile: &GameProfile,
+            _profile: &ChatTarget,
         ) -> Result<Box<dyn ConsoleLine + '_>, &'static str> {
             Err("控制台通道仅 Windows 实现")
         }

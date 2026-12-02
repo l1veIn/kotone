@@ -220,7 +220,7 @@ fn every_builtin_plugin_automation_converts() {
                 .or_default()
                 .enabled = Some(!off);
         }
-        let events = crate::plugins::game_library::games::event_catalog(&settings);
+        let events = crate::foundation::bus::event_catalog(&settings);
         let bundles = builtin_bundles(registry, &settings, &events);
         total = 0;
         for plugin in registry {

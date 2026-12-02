@@ -914,6 +914,20 @@ mod tests {
         assert!(by("kotone_screen_capture").get("_meta").is_none());
     }
 
+    /// 058 快照以后删掉的工具（MCP 名字）：ADR 069 第 3 期的复盘，第 4 期的游戏中心和游戏配置。
+    const REMOVED_SINCE_058: &[&str] = &[
+        "kotone_profiles_list",
+        "kotone_profiles_save",
+        "kotone_profiles_delete",
+        "kotone_game_recap",
+        "kotone_game_list",
+        "kotone_game_focus",
+        "kotone_game_launch",
+        "kotone_game_close",
+        "kotone_game_installed",
+        "kotone_game_state",
+    ];
+
     /// ADR 058 第 1 期的快照：MCP 列出来的工具（名字、参数、`_meta`，说明只存指纹）登记进能力目录前后一样，只多了
     /// 地基的 `kotone.state`（ADR 058 新加的，四个出口都有）。照独立跑的工具服务的那份目录（全部就绪；插件的、本体
     /// ToolSpec 的由桌面宿主加，桌面端的快照里有）。
@@ -1023,14 +1037,20 @@ mod tests {
         assert!(!listed
             .iter()
             .any(|t| t["name"] == mcp_name("companion.activity")));
-        // ADR 069 第 3 期：复盘 game.recap 删了（对局复盘成了游戏库自带的自动化）：先查它没了，在快照里它的位置先占一个位
-        // （后面的位置照旧比），最后换回快照里的原样
-        assert!(!listed.iter().any(|t| t["name"] == "kotone_game_recap"));
-        let recap = at(old, "kotone_game_recap");
-        listed.insert(
-            recap,
-            json!({"name": "kotone_game_recap", "description": ""}),
-        );
+        // ADR 069 第 3 期：复盘 game.recap 删了（对局复盘成了游戏库自带的自动化）；第 4 期：游戏中心的 game.list / focus /
+        // launch / close / installed / state 和游戏配置的 profiles.list / save / delete 删了（游戏库插件的工具接替）。先查它们没了，
+        // 在快照里它们的位置先占一个位（照快照里的先后插，后面的位置照旧比），最后换回快照里的原样
+        let mut removed: Vec<usize> = REMOVED_SINCE_058
+            .iter()
+            .map(|name| {
+                assert!(!listed.iter().any(|t| t["name"] == *name), "{name} 删了");
+                at(old, name)
+            })
+            .collect();
+        removed.sort_unstable();
+        for &i in &removed {
+            listed.insert(i, json!({"name": old[i]["name"], "description": ""}));
+        }
         // ADR 058 第 2 期：外部 Agent 的 agent.reply 并进了 say（位置不变）。ADR 061 第 2 期统一了 say 的参数（有意的变化：
         // requestId / outputs / wait 去掉，和她、自动化同一份 text、urgency、expires、fallback 和同一段说明）：先查它照目录列、
         // 再整条换回以前的比
@@ -1128,13 +1148,28 @@ mod tests {
         let text = listed[open]["description"].as_str().unwrap().to_string();
         assert!(text.contains(now));
         listed[open]["description"] = json!(text.replace(now, then));
-        let list = at(&listed, "kotone_game_list");
-        let now = "allowAutomationInput (the game's row in Settings → Permissions: false = automation programs, her game.act and external Agents can't press keys in this game)";
-        let then =
-            "allowAutomationInput (false = automation programs refuse to press keys in this game)";
-        let text = listed[list]["description"].as_str().unwrap().to_string();
-        assert!(text.contains(now));
-        listed[list]["description"] = json!(text.replace(now, then));
+        // ADR 069 第 4 期：companion.status 的说明里“当前游戏配置的说明和聊天区”换成了“现在在玩的游戏（游戏库）和它的聊天区”
+        // （游戏配置删了，陪玩说明不再从这里给；桌面端的快照测试同样还原）
+        let status = at(&listed, "kotone_companion_status");
+        let now = "the game being played now (from the game library) with its chat region";
+        let then = "the active game profile's notes and remembered chat region";
+        let text = listed[status]["description"].as_str().unwrap().to_string();
+        assert_eq!(text.matches(now).count(), 1, "069 第 4 期那一句");
+        listed[status]["description"] = json!(text.replace(now, then));
+        // ADR 069 第 4 期审查 4：说明里删掉的工具名换成了游戏库插件的工具、各插件的清单（桌面端的快照测试同样还原）
+        for (tool, now, was) in kotone_core::catalog::host::REWORDED_IN_069_4 {
+            let Some(at_tool) = listed.iter().position(|t| t["name"] == mcp_name(tool)) else {
+                continue;
+            };
+            let text = listed[at_tool]["description"].as_str().unwrap().to_string();
+            assert_eq!(text.matches(now).count(), 1, "{tool}");
+            listed[at_tool]["description"] = json!(text.replacen(now, was, 1));
+        }
+        let (now, was) = kotone_core::catalog::host::ON_EVENT_069_4;
+        let event = &mut listed[save]["inputSchema"]["properties"]["on"]["properties"]["event"]
+            ["description"];
+        assert_eq!(*event, now);
+        *event = json!(was);
         let mut current: Vec<Value> = listed
             .into_iter()
             .map(|mut t| {
@@ -1144,8 +1179,10 @@ mod tests {
             })
             .collect();
         current[say] = old_reply.clone();
-        // 占的位置换回快照里 game.recap 的原样（见上）
-        current[recap] = old[recap].clone();
+        // 占的位置换回快照里删掉的那几个的原样（见上）
+        for &i in &removed {
+            current[i] = old[i].clone();
+        }
         assert_eq!(
             Value::Array(current),
             before,

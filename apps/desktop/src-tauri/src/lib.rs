@@ -32,7 +32,6 @@ use foundation::hearing::HearingManager;
 use foundation::hotkey::{HotkeyManager, HotkeyStatus, InputEnvironmentCheck};
 use kotone_core::connection::{Connection, ConnectionResolver, SecretStore};
 use kotone_core::inject::{FocusBackend, Injector};
-use kotone_core::profile;
 use kotone_core::settings::{self, Settings, SettingsRepository};
 use kotone_core::{log, process_log};
 use kotone_platform_windows::inject::{WinFocusBackend, WindowsKeyPorts};
@@ -128,7 +127,7 @@ pub fn run() {
             tray::setup_tray(app.handle())?;
             app.manage(startup_options.clone());
 
-            // 首次运行：默认配置 + 内置 profile 落盘（~/.kotone/）
+            // 首次运行：默认配置（~/.kotone/）
             let loaded_settings = settings::load_with_diagnostic();
             let settings_load_warning = loaded_settings.warning;
             let mut settings = loaded_settings.settings;
@@ -171,7 +170,8 @@ pub fn run() {
             app_started.context.engine_id = Some(settings.stt_engine.clone());
             app_started.context.model_id =
                 Some(model::active_model_from(&settings, &settings.stt_engine));
-            app_started.context.profile_id = settings.active_profile_id.clone();
+            // 现在在玩的游戏（游戏库的状态；启动时一般还没有，ADR 069 第 4 期以前记“当前游戏配置”）
+            app_started.context.profile_id = kotone_core::known_games::current();
             app_started.context.elevated = Some(elevation::is_elevated());
             let _ = process_log::record(app_started);
 
@@ -179,19 +179,19 @@ pub fn run() {
             // 单实例插件初始化早于 setup，父进程若在此才 runas 退出，提权子进程
             // 会被单实例锁误判为第二实例而自杀，导致「双击无反应」。
 
-            if let Err(e) = profile::ensure_bundled_profiles() {
-                eprintln!("[kotone] 内置 profile 落盘失败: {e}");
-            }
-            // 认游戏、启动、图标、自己加的游戏只认游戏库的（ADR 069 第 2 期）：第一次从旧的游戏配置搬一次，登记给地基和旧的游戏配置
+            // 认游戏、启动、图标、自己加的游戏只认游戏库的（ADR 069 第 2 期）：第一次从旧的游戏配置搬一次（旧目录不删）；登记
+            // 游戏库关着时的数据退路（待玩家定）。内置的游戏配置不再落盘（ADR 069 第 4 期删了）
             plugins::game_library::library::init();
             // 她的游戏记忆：旧的游戏配置里玩家写的陪玩说明搬一次（ADR 072，伙伴那一块）
             companion::game_notes::upgrade();
-            foundation::output::game_chat_read::notes_from(companion::game_notes::notes_of);
             // 识别时的热词经桥向插件要（ADR 069 第 2 期下半）
-            plugins::host::install_hotwords(app.handle().clone());
+            plugins::host::install_hotwords();
             // 权限表（ADR 059）：第一次从原来的地方导入（她的权限、两个开关、browser-sites.json，旧文件不删）；以后以表为准，
             // 她那一行照 config.json 刷新（「设置 → 权限」页改的就是它）
-            kotone_core::permissions::store::current(&settings.agent.permissions, &profile::list());
+            kotone_core::permissions::store::current(
+                &settings.agent.permissions,
+                &kotone_core::known_games::games_or_library(),
+            );
 
             // silero VAD 模型随二进制打包，首次启动解压到模型目录；
             // 失败仅记日志不阻断启动（one-shot 判停缺失时 begin 会报清晰错误）
@@ -340,6 +340,8 @@ pub fn run() {
             app.manage(automation::AutomationManager::open());
             // 本体不再内置任何自动化（ADR 067 第 5 期）：以前装进玩家库里的那几条处理一次（升级，只做一次）
             automation::retire_builtins(app.handle());
+            // 游戏中心的 `game.*` 不会再发生（ADR 069 第 4 期）：玩家写的自动化的触发照游戏库的对照表改写一次（升级，只做一次）
+            automation::rename_retired_events(app.handle());
             automation::start_schedules(app.handle());
             // 内置琴音 Agent：对话存储与运行状态（ADR 014 / 015）
             app.manage(companion::agent::AgentRuntime::open());
@@ -368,8 +370,7 @@ pub fn run() {
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 companion::fillers::refresh(&fillers_app);
             });
-            // 游戏中心（ADR 036）：看进程和前台窗口，合成游戏状态，把游戏事件发到总线上。
-            plugins::game_library::games::start(app.handle());
+            // 游戏中心（ADR 036）ADR 069 第 4 期删了：看进程和前台窗口、游戏开了关了的事件是游戏库插件的
             // 只在游戏里管用的热键（ADR 054）：看最前面是不是认得的游戏
             foundation::hotkey_gate::start();
             // 先接上程序执行端口，再启动调度器（到点的程序才有人执行）。
@@ -528,7 +529,6 @@ pub fn run() {
             foundation::speech_models::cancel_speech_model_download,
             automation::automation_runs,
             automation::automation_saved_list,
-            plugins::game_library::games::game_state,
             automation::automation_get,
             automation::automation_save,
             automation::automation_confirm,
@@ -630,7 +630,6 @@ pub fn run() {
             companion::companion::connection_self_check,
             companion::companion::connection_models,
             companion::companion::companion_status,
-            companion::companion::companion_clear_chat_region,
             foundation::model_catalog::list_catalog_models,
             foundation::model_catalog::download_catalog_model,
             foundation::model_catalog::import_catalog_model,

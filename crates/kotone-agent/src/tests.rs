@@ -517,9 +517,9 @@ async fn both_entries_share_one_tool_list_and_ask_only_works_by_voice() {
     let voice_port = f.port.with_scope(crate::Scope::Game);
     let voice = names(&voice_port);
     assert_eq!(chat, voice, "同一段对话两个入口用同一份清单");
-    // 玩家最常让琴音做的事一开始就能用（实测：语音里让她下载模型、打开游戏，她说没有这个工具）
+    // 玩家最常让琴音做的事一开始就能用（实测：语音里让她下载模型、打开游戏，她说没有这个工具）。打开游戏以前是本体的
+    // game.launch，ADR 069 第 4 期删了，换成游戏库插件的工具（外壳 plugins/host/builtin.rs 的测试查它进主会话）
     for name in [
-        "game.launch",
         "models.download",
         "models.activate",
         "settings.update",
@@ -637,8 +637,6 @@ fn default_rules_follow_side_effects() {
         ("game_chat.send", json!({})),
         ("saved.auto-1", json!({})),
         ("settings.get", json!({})),
-        ("game.list", json!({})),
-        ("game.focus", json!({"profileId": "lol"})),
     ];
     for (name, args) in allow {
         assert_eq!(
@@ -656,8 +654,6 @@ fn default_rules_follow_side_effects() {
         ("elevation.restart", json!({})),
         ("autostart.set", json!({})),
         ("history.clear", json!({})),
-        ("game.launch", json!({"profileId": "lol"})),
-        ("game.close", json!({"profileId": "lol"})),
     ];
     for (name, args) in ask {
         assert!(
@@ -824,7 +820,6 @@ fn programs_can_call_what_hotkeys_can_bind_minus_three_kinds() {
         "lol.match",
         "settings.get",
         "settings.update",
-        "game.state",
         "demo.write",
         // ADR 060 第 3 期：game.act 放开，照权限表判（默认要确认，见 program_standing）；别的打字按键的照旧拦
         "game.act",
@@ -1419,7 +1414,7 @@ fn prompt_is_one_text_for_both_entries_and_the_turn_context_carries_the_rest() {
         plugin_rules: "",
     });
     // 两个入口的说明都在系统提示里（一段对话里不变，前缀缓存才命中）。
-    assert!(prompt.contains("reply.ask") && prompt.contains("game.focus"));
+    assert!(prompt.contains("reply.ask") && prompt.contains("先切到那个游戏"));
     assert!(prompt.contains("<kotone-context>"));
     assert!(prompt.contains("saved.auto-1"));
     assert!(!prompt.contains("聊天在左下角"));
@@ -1440,7 +1435,7 @@ fn prompt_is_one_text_for_both_entries_and_the_turn_context_carries_the_rest() {
     });
     assert!(game.starts_with("入口：通话"));
     assert!(game.contains("英雄联盟") && game.contains("聊天在左下角") && game.contains("14:05"));
-    assert!(game.contains("游戏配置 id：lol"), "记忆工具要用 id");
+    assert!(game.contains("游戏 id：lol"), "记忆工具要用 id");
     // 通话的附注最后一句是风格提醒（越靠后影响越大；在用户消息里，不动系统提示）。
     assert!(game.ends_with("\n说话照你人格里的口气，短。"), "{game}");
     assert!(!prompt.contains("说话照你人格里的口气"));
@@ -2105,7 +2100,7 @@ fn prompt_carries_soul_memory_game_memory_and_skills_and_child_prompt_is_minimal
     }
     assert!(!child.contains("agent.start"), "后台不能再交给后台");
     let ctx = crate::prompt::child_turn_context("2026-11-20 周五 14:05", "英雄联盟", "lol");
-    assert!(ctx.contains("后台") && ctx.contains("14:05") && ctx.contains("游戏配置 id：lol"));
+    assert!(ctx.contains("后台") && ctx.contains("14:05") && ctx.contains("游戏 id：lol"));
     // 放歌不在后台做了（ADR 034）
     assert!(!ctx.contains("放歌"));
 }
@@ -2586,6 +2581,16 @@ async fn browser_off_drops_browser_tools_and_old_conversations_hear_why() {
 
 // ---------- 主会话拿哪些工具：登记时自己标（MCP 方案第 1.5 期） ----------
 
+/// [`MAIN_TOOLS_BEFORE`] 里后来删掉的工具：游戏中心的 `game.*`（ADR 069 第 4 期；游戏库插件的工具接替，马上出结果的照插件登记
+/// 进主会话）。
+const MAIN_TOOLS_REMOVED: &[&str] = &[
+    "game.state",
+    "game.list",
+    "game.focus",
+    "game.installed",
+    "game.launch",
+];
+
 /// 1.5 期以前写死的主会话名单（`catalog::MAIN_TOOLS`，2026-11-25 删掉）。
 const MAIN_TOOLS_BEFORE: &[&str] = &[
     "say",
@@ -2671,7 +2676,11 @@ fn the_main_session_gets_the_same_tools_as_before_1_5() {
         &offers,
     );
     for name in MAIN_TOOLS_BEFORE {
-        assert!(catalog.get(name).is_some(), "{name} 不在清单里");
+        if MAIN_TOOLS_REMOVED.contains(name) {
+            assert!(catalog.get(name).is_none(), "{name} 删了");
+        } else {
+            assert!(catalog.get(name).is_some(), "{name} 不在清单里");
+        }
     }
     let instant: Vec<String> = offers
         .iter()

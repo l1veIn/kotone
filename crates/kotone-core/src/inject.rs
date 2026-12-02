@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use crate::profile::GameProfile;
+use crate::output::game_chat::ChatTarget;
 
 /// 注入错误
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -83,7 +83,7 @@ pub trait Injector: Send + Sync {
     fn send(
         &self,
         text: &str,
-        profile: &GameProfile,
+        profile: &ChatTarget,
         cancel: CancelToken,
     ) -> Result<(), InjectError>;
 
@@ -91,7 +91,7 @@ pub trait Injector: Send + Sync {
     fn send_line(
         &self,
         text: &str,
-        profile: &GameProfile,
+        profile: &ChatTarget,
         cancel: CancelToken,
     ) -> Result<SendRoute, InjectError> {
         self.send(text, profile, cancel).map(|()| SendRoute::Keys)
@@ -99,7 +99,7 @@ pub trait Injector: Send + Sync {
 
     /// Source 2 控制台通道这一行走得通吗（ADR 032 决定 3；ADR 061 第 4 期审查后：入口挑方法时问，走得通 `console` 才算一个
     /// 能用的方法，挑中了就不再换）。走得通交回发这一行的办法（写文件、按触发键），走不通交回原因。默认：没有控制台通道。
-    fn console(&self, profile: &GameProfile) -> Result<ConsoleSend<'_>, &'static str> {
+    fn console(&self, profile: &ChatTarget) -> Result<ConsoleSend<'_>, &'static str> {
         let _ = profile;
         Err("没有控制台通道")
     }
@@ -196,7 +196,7 @@ impl Injector for StubInjector {
     fn send(
         &self,
         text: &str,
-        profile: &GameProfile,
+        profile: &ChatTarget,
         cancel: CancelToken,
     ) -> Result<(), InjectError> {
         let _ = (text, profile);
@@ -258,7 +258,7 @@ fn cancellable_sleep(ops: &dyn SendOps, ms: u32, cancel: &CancelToken) -> Result
 /// 每个 sleep 前后检查取消令牌；取消则安全中止（无悬键，剪贴板尽量恢复）。
 pub fn send_sequence(
     text: &str,
-    profile: &GameProfile,
+    profile: &ChatTarget,
     cancel: &CancelToken,
     ops: &dyn SendOps,
 ) -> Result<(), InjectError> {
@@ -283,7 +283,7 @@ pub fn send_sequence(
 /// → 延迟后恢复用户原剪贴板内容。任何一步取消/失败都尽量恢复原内容。
 fn send_clipboard_path(
     text: &str,
-    profile: &GameProfile,
+    profile: &ChatTarget,
     cancel: &CancelToken,
     ops: &dyn SendOps,
 ) -> Result<(), InjectError> {
@@ -400,8 +400,8 @@ mod tests {
         }
     }
 
-    fn test_profile() -> GameProfile {
-        GameProfile::builtin_generic()
+    fn test_profile() -> ChatTarget {
+        sample_generic()
     }
 
     #[test]
@@ -576,5 +576,10 @@ mod tests {
         send_sequence("hi", &profile, &cancel, &ops).unwrap();
 
         assert_eq!(ops.log(), vec!["unicode:hi"]);
+    }
+
+    /// 测试样例：以前内置游戏配置里的聊天键（ADR 069 第 4 期删了内置的游戏配置，数据在游戏库插件；这里只当测试数据）。
+    fn sample_generic() -> crate::output::game_chat::ChatTarget {
+        crate::output::game_chat::ChatTarget::plain("generic", "通用（任意前台窗口）", &[])
     }
 }

@@ -40,6 +40,9 @@ pub struct HotkeyUpgrade {
 ///   有效；挂到保存的自动化上，她的 `saved.<id>`、外部 Agent 的 `automation.run` 也能不问就跑——要不要继承待玩家定）：要问的
 ///   记一笔“去「自动化」页点允许”。程序里调不了的（`Refused`，发到游戏聊天、喊话、结果是别人写的字的查询……）和参数写不进
 ///   程序的，照旧留着能按（去掉热键上的确认），记一笔；这一次目录里没有的（`Unknown`）原样留着（连确认），下次启动再看；
+///   调的是删掉了、不会再回来的工具（[`kotone_core::upgrade::REMOVED_TOOLS`]，ADR 069 第 4 期的 `game.*` / `profiles.*`）的
+///   原样留着（不删、不变成自动化）：热键表里照旧在，宿主不登记、热键页写原因“这个工具没了”（`hotkey_bind::state`）；
+///   升级时记的那一笔在宿主改写自动化触发的那一次（[`kotone_core::upgrade::removed_tool_hotkey_notes`]，只记一次）；
 /// - **`kotone.speech-toggle`**（启动 / 停止本地语音识别）丢掉，记一笔；别的条目上的 `confirmed` 去掉。
 ///
 /// 生成的自动化 id 是 `hotkey-<条目 id>`：`exists(id)` 说自动化库里已经有了（上一次搬到一半）就不再建，热键照样指向它。
@@ -110,6 +113,10 @@ pub fn two_kinds_of_hotkeys(
                 Some(serde_json::json!({ "page": page })),
                 format!("打开页面 {page}"),
             ),
+            (None, Some(tool)) if kotone_core::upgrade::removed_tool(tool).is_some() => {
+                bindings.push(binding.clone());
+                continue;
+            }
             (None, Some(tool)) => match program(tool) {
                 // 这一次说不准：原样留着（连确认），下次启动再看
                 ToolInProgram::Unknown => {
@@ -278,7 +285,14 @@ struct Shipped {
     description: &'static str,
     source: String,
     params: Vec<crate::library::ParamSpec>,
+    /// 最后发行时的触发，和插件现在那条不一样时才写（JSON，`automations.json` 里的样子）：玩家的那条照它或者照插件现在那条
+    /// （都只差开关）都算没改过。
+    trigger: Option<&'static str>,
 }
+
+/// 0.2.0 以前最后发行的那份突破口的触发：游戏中心合成的“阶段变成加载”。ADR 069 第 4 期游戏中心删了，插件带的那条照 ADR 068
+/// 推送表改成插件自己报的“进加载界面了”；没改过的照样整条搬到插件实例上（审查 1）。
+const OLD_LOL_SCOUT_TRIGGER: &str = r#"{"event": ["game.phase_changed"], "game": "lol", "match": {"to": "loading"}, "oncePerMatch": true}"#;
 
 fn shipped(id: &str) -> Option<Shipped> {
     match id {
@@ -287,12 +301,14 @@ fn shipped(id: &str) -> Option<Shipped> {
             description: "进加载界面时她查一下这局 10 个人的战绩，用一句话告诉你对面谁是突破口。每次花一次 AI 调用，默认关。",
             source: format!("ask({})", crate::library::lua_string(OLD_LOL_SCOUT_ASK)),
             params: Vec::new(),
+            trigger: Some(OLD_LOL_SCOUT_TRIGGER),
         }),
         "builtin-lol-game-end-cheer" => Some(Shipped {
             name: "英雄联盟这局打得特别好或特别差时她说几句",
             description: "一局结束时，赢了而且伤害全队第一、拿了五杀，或者今天已经三连败，她接着这局总结卡片上那句再说一两句。只在这样的局才叫她，每次花一次 AI 调用；不想要就关掉。",
             source: OLD_LOL_GAME_END_SOURCE.to_string(),
             params: serde_json::from_str(OLD_LOL_GAME_END_PARAMS).expect("冻结的参数"),
+            trigger: None,
         }),
         // 测试用的示例插件（`library` 的测试；本体不写插件的事件名，也就不拿英雄联盟那两条在这一层测）
         #[cfg(test)]
@@ -305,6 +321,7 @@ end".into(),
             params: serde_json::from_value(serde_json::json!([{"name": "rank", "label": "第几",
                 "description": "", "type": "number", "min": 0, "max": 10, "integer": true, "default": 0}]))
             .expect("示例的参数"),
+            trigger: None,
         }),
         _ => None,
     }
@@ -471,11 +488,18 @@ fn moves_as_is(
     let Some(shipped) = shipped(id) else {
         return false;
     };
+    let was: Option<crate::triggers::Trigger> = shipped
+        .trigger
+        .map(|json| serde_json::from_str(json).expect("冻结的触发"));
     let same_trigger = match (&old.on, &bundled.on) {
         (Some(mine), Some(now)) => {
             let mut mine = mine.clone();
             mine.set_enabled(now.enabled());
             &mine == now
+                || was.is_some_and(|mut was| {
+                    was.set_enabled(now.enabled());
+                    mine == was
+                })
         }
         (None, None) => true,
         _ => false,

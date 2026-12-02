@@ -1,37 +1,20 @@
-// 游戏状态和事件（ADR 036）：界面里的事件名、阶段名，自动化“游戏事件触发”的说明（“现在在玩什么”随旧「游戏」页删了，
-// 游戏库自己的页面问它的工具，ADR 069 第 4 期）。
-// 事件目录只有一种登记方式（插件重构第 7 步）：本体的 game.* 在这里；游戏专用的事由插件在 plugin.toml 的
+// 自动化的触发（ADR 036 / 075）：“当……的时候”能选的事、事件名、触发的说明。ADR 069 第 4 期由 gameEvents.ts 改名挪到自动化
+// 这一块：游戏中心删了，阶段名、阶段选择、“进入某阶段满几秒”这些只为老触发留的界面一起删了（“现在在玩什么”随旧「游戏」页
+// 删了，游戏库自己的页面问它的工具）。
+// 事件目录只有一种登记方式（插件重构第 7 步）：本体的 game.* 在这里（ADR 069 第 4 期删了游戏中心，它们不会再发生：还认得、
+// 标着为什么不会发生；游戏开了 / 关了 / 前后台用游戏库插件的事件——走插件桥的内置插件的清单也带 `events`）；游戏专用的事由插件在 plugin.toml 的
 // [[events]] 里登记（带适配器的以适配器 id 开头；没有适配器的插件——语音输入——以插件 id 开头，挂在所有游戏上，ADR 043 D10），
 // 界面从插件清单读（`manifest.events`），名字用插件自己的文案（plugin_<id>_event_<名字>）。
 // 插件关着（或它要的数据开关关着）时它的事不在选择里，但还认得（已经保存的照样显示、能保存）。
 // 第三方插件（ADR 047 D5）的事从它的 Kotone 清单来（`remote.kotoneManifest`，`<插件 id>.<名字>`），挂在清单的 games 上
 // （空 = 只在“任何游戏”下能选）；名字后面标着是第三方插件的；它的观察项没打开、要确认时标着为什么不会发生（`remote.watches`）。
-// 规则和后端 games::event_catalog 一致（保存时后端还会再校验一次）。
+// 规则和后端 foundation::bus::event_catalog 一致（保存时后端还会再校验一次）。
 import { get } from "svelte/store";
 import type { Settings } from "./ipc/contracts";
 import { isStateTrigger, type StateTrigger, type Trigger } from "./automation";
 import { pluginEnabled, pluginName, pluginsStore, pluginText, sourceEnabled, sourceName, type PluginInfo, type PluginManifest, type PluginEventSpec } from "./plugins";
 import { remoteOf, type RemoteInfo } from "./mcpServers";
 import { m } from "./paraglide/messages.js";
-
-export type GamePhase = "stopped" | "running" | "menu" | "queue" | "pre_match" | "loading" | "in_match" | "post_match";
-
-/** 触发器里能选的阶段（stopped / running 用“游戏启动 / 退出”更直接，不列）。 */
-export const TRIGGER_PHASES: GamePhase[] = ["menu", "queue", "pre_match", "loading", "in_match", "post_match"];
-
-export function phaseLabel(phase: string): string {
-  switch (phase) {
-    case "stopped": return m.game_phase_stopped();
-    case "running": return m.game_phase_running();
-    case "menu": return m.game_phase_menu();
-    case "queue": return m.game_phase_queue();
-    case "pre_match": return m.game_phase_pre_match();
-    case "loading": return m.game_phase_loading();
-    case "in_match": return m.game_phase_in_match();
-    case "post_match": return m.game_phase_post_match();
-    default: return phase;
-  }
-}
 
 export interface GameEventInfo {
   type: string;
@@ -47,7 +30,7 @@ export interface GameEventInfo {
   thirdParty?: { games: string[] };
 }
 
-/** 本体登记的（和 kotone_core::games::generic_events 一致）。 */
+/** 本体登记的（和 kotone_core::catalog::generic_events 一致）：游戏中心删了，都不会再发生（ADR 069 第 4 期）。 */
 const GENERIC_EVENTS = [
   "game.started", "game.stopped", "game.phase_changed", "game.match_started", "game.match_ended", "game.focused", "game.unfocused",
 ];
@@ -68,9 +51,9 @@ function remoteOff(settings: Settings | null | undefined, plugin: PluginManifest
   return status && "reason" in status ? status.reason : null;
 }
 
-/** 合并后的事件目录：本体的 game.*，加上每个插件登记的（关着的也在，标着为什么不会发生）。 */
+/** 合并后的事件目录：本体的 game.*（不会再发生），加上每个插件登记的（关着的也在，标着为什么不会发生）。 */
 export function eventCatalog(plugins: PluginInfo[] | null | undefined, settings: Settings | null | undefined): GameEventInfo[] {
-  const out: GameEventInfo[] = GENERIC_EVENTS.map((type) => ({ type, label: type, plugin: null, team: false, off: null }));
+  const out: GameEventInfo[] = GENERIC_EVENTS.map((type) => ({ type, label: type, plugin: null, team: false, off: m.game_event_off_retired() }));
   for (const info of plugins ?? []) {
     const remote = remoteOf(info);
     const kotone = remote?.kotoneManifest;
@@ -102,7 +85,7 @@ export function eventCatalog(plugins: PluginInfo[] | null | undefined, settings:
   return out;
 }
 
-/** 这个游戏配置现在能选的事（不选游戏 = 通用的，加上不是游戏插件的，例如语音输入的）：插件关着的不在里面。
+/** 这个游戏现在能选的事（不选游戏 = 通用的，加上不是游戏插件的，例如语音输入的）：插件关着的不在里面。
  * 第三方插件的放在它挂的游戏下；不挂在哪个游戏上的只在“任何游戏”下（它发的事没有游戏）。 */
 export function eventsFor(catalog: GameEventInfo[], game: string | null | undefined): GameEventInfo[] {
   return catalog.filter((e) => {
@@ -156,15 +139,12 @@ function values(value: unknown): string[] {
   return (Array.isArray(value) ? value : [value]).map(String);
 }
 
-/** 给人看的触发说明：“英雄联盟 · 阶段变成加载 · 每局一次”。`gameName` 把游戏配置 id 换成名字；事件名从目录来。 */
+/** 给人看的触发说明：“英雄联盟 · 进加载界面了 · 每局一次”。`gameName` 把游戏 id 换成名字；事件名从目录来（老的
+ *  `game.phase_changed` 只写“阶段变化”，它不会再发生，旁边标着为什么）。 */
 export function describeTrigger(on: Trigger, catalog: GameEventInfo[], gameName: (id: string) => string = (id) => id): string {
   if (isStateTrigger(on)) return describeStateTrigger(on);
   const match = on.match ?? {};
   const events = on.event.map((type) => {
-    if (type === "game.phase_changed" && values(match.to).length) {
-      const phases = values(match.to).map(phaseLabel).join(" / ");
-      return on.for ? m.game_event_phase_to_hold({ phase: phases, seconds: on.for }) : m.game_event_phase_to({ phase: phases });
-    }
     const team = values(match.team);
     const side = team.length === 1 ? (team[0] === "ally" ? m.game_event_team_ally() : m.game_event_team_enemy()) : "";
     return side ? m.game_event_with_team({ event: eventLabel(type, catalog), team: side }) : eventLabel(type, catalog);

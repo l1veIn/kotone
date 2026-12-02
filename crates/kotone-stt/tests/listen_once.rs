@@ -173,7 +173,6 @@ const WHO: &str = "自动化：测试";
 fn settings_for(engine: &str) -> Settings {
     let mut settings = Settings::default();
     settings.stt_engine = engine.into();
-    settings.active_profile_id = None; // 不碰真的 ~/.kotone
     settings.vad_silence_ms = 210; // 7 帧静音即判停（测试快进）
     settings.hotkeys.hold_ms = 300;
     settings

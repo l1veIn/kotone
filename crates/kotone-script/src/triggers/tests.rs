@@ -8,14 +8,6 @@ use kotone_core::catalog::{
     generic_events, kotone_events, Caller, CatalogEntry, EventSpec, FIRST_VERSION, GENERIC_ADAPTER,
     GENERIC_SCOPE, KOTONE_ADAPTER,
 };
-use kotone_core::games::{Hub, Observation, Phase};
-
-fn seen(phase: Phase) -> Observation {
-    Observation {
-        phase,
-        ..Observation::default()
-    }
-}
 
 fn data(pairs: &[(&str, Value)]) -> Map<String, Value> {
     pairs
@@ -35,6 +27,7 @@ fn demo_spec(kind: &str, label: &str, fields: &[&str]) -> EventSpec {
         needs: vec!["live".into()],
         untrusted: false,
         external: true,
+        starts_match: false,
     }
 }
 
@@ -137,20 +130,39 @@ fn a_closed_plugins_events_still_validate_with_a_note() {
     // 前缀也一样
     let any = trigger(json!({"event": ["demo.*"]}));
     assert_eq!(closed.notes(&any).len(), 1);
-    // 和通用的事混着写：只说不会发生的那几种
+    // 和通用的事混着写：只说不会发生的那几种。ADR 069 第 4 期删了游戏中心，本体的 `game.*` 也不会再发生了（原来这里只有
+    // 示例插件那一条）
     let mixed = trigger(json!({"event": ["game.match_ended", "demo.ace"]}));
     assert_eq!(
         closed.notes(&mixed),
-        ["示例插件关着，其中“团灭”不会发生；到「插件」里打开以后照常触发"]
+        [
+            format!(
+                "{}：这个触发不会再发生",
+                kotone_core::catalog::RETIRED_GAME_EVENTS
+            ),
+            "示例插件关着，这个触发不会发生；到「插件」里打开以后照常触发".to_string(),
+        ]
+    );
+    let mixed_open = trigger(json!({"event": ["game.match_ended", "demo.ace"]}));
+    assert_eq!(
+        open.notes(&mixed_open),
+        [format!(
+            "{}：其中“一局结束了”不会再发生",
+            kotone_core::catalog::RETIRED_GAME_EVENTS
+        )]
     );
     // 触发关着：不用提醒
     let mut paused = only_demo.clone();
     paused.enabled = false;
     assert!(closed.notes(&paused).is_empty());
-    // 本体的事从不提醒
-    assert!(closed
-        .notes(&trigger(json!({"event": ["game.phase_changed"]})))
-        .is_empty());
+    // 本体的事：ADR 069 第 4 期以前从不提醒；删了游戏中心以后提醒“不会再发生”，不叫人去「插件」里打开
+    assert_eq!(
+        closed.notes(&trigger(json!({"event": ["game.phase_changed"]}))),
+        [format!(
+            "{}：这个触发不会再发生",
+            kotone_core::catalog::RETIRED_GAME_EVENTS
+        )]
+    );
 }
 
 /// `game.state` 的事件目录：按适配器分组；插件关着时不列它的事，只说为什么、怎么办。
@@ -158,7 +170,7 @@ fn a_closed_plugins_events_still_validate_with_a_note() {
 fn the_summary_lists_what_can_happen_now() {
     let open = demo_catalog(None).summary();
     assert_eq!(open[0]["adapter"], "generic");
-    assert_eq!(open[0]["games"], "所有有进程名的游戏配置");
+    assert_eq!(open[0]["games"], "所有认得的游戏");
     assert!(open[0].get("plugin").is_none());
     assert_eq!(open[1]["adapter"], "demo");
     assert_eq!(open[1]["plugin"], "示例");
@@ -174,11 +186,13 @@ fn the_summary_lists_what_can_happen_now() {
         closed[1]["off"],
         "示例插件关着：这些事现在都不会发生；到「插件」里打开以后才有"
     );
-    // 本体的照常
-    assert_eq!(
-        closed[0]["events"].as_array().unwrap().len(),
-        generic_events().len()
-    );
+    // 本体的：ADR 069 第 4 期以前照常列出；删了游戏中心以后都不会再发生，和关着的插件一样只说为什么
+    assert_eq!(closed[0]["events"], json!([]));
+    assert!(closed[0]["off"]
+        .as_str()
+        .unwrap()
+        .starts_with(kotone_core::catalog::RETIRED_GAME_EVENTS));
+    assert_eq!(open[0]["events"], json!([]));
 }
 
 #[test]
@@ -341,6 +355,43 @@ fn match_over_clears_one_games_counts() {
     assert!(!take(&mut t, "recap", "cs2"), "别的游戏不动");
 }
 
+/// ADR 069 第 4 期（审查 1）：游戏中心删了，`game.match_started` 不再发生；一局开始由游戏插件在清单里声明
+/// （`starts_match`，总线照事件目录填 `Event::starts_match`，例如英雄联盟的“进加载界面了”）。这件事先清零这个游戏的
+/// 每局次数、每局叫她的次数，再判它触发谁：同一个客户端开着打第二局，“每局一次”的照样触发，叫她的次数重新算。
+#[test]
+fn a_declared_match_start_begins_a_new_match() {
+    let once = trigger(json!({"event": ["demo.loading"], "oncePerMatch": true}));
+    let armed = [Armed {
+        id: "scout",
+        trigger: &once,
+    }];
+    let mut loading = event("demo.loading", "demo", json!({}));
+    loading.starts_match = true;
+    let mut t = Triggers::default();
+    let take = |t: &mut Triggers, a: &str, g: &str| t.take_ask(a, g, ASKS_PER_MATCH);
+    for round in 0..3u64 {
+        assert_eq!(
+            t.on_event(&armed, &loading, round * 1000).len(),
+            1,
+            "第 {round} 局"
+        );
+        for _ in 0..ASKS_PER_MATCH {
+            assert!(take(&mut t, "scout", "demo"));
+        }
+        assert!(!take(&mut t, "scout", "demo"));
+    }
+    // 没声明的同一件事（同一局里又来一次）：不清零，“每局一次”不再触发
+    let mut again = loading.clone();
+    again.starts_match = false;
+    assert!(t.on_event(&armed, &again, 9_000).is_empty());
+    assert!(!take(&mut t, "scout", "demo"));
+    // 别的游戏的一局开始不动这个游戏
+    let mut other = event("demo.loading", "other", json!({}));
+    other.starts_match = true;
+    t.on_event(&[], &other, 10_000);
+    assert!(!take(&mut t, "scout", "demo"));
+}
+
 #[test]
 fn for_waits_until_the_phase_has_held() {
     let t60 = trigger(json!({"event": ["game.phase_changed"], "game": "lol",
@@ -402,10 +453,10 @@ fn catalog_names_follow_the_naming_rule() {
         generic.entries().len(),
         generic_events().len() + kotone_events().len()
     );
-    assert!(generic
-        .entries()
-        .iter()
-        .all(|e| e.plugin.is_none() && e.off.is_none() && e.version == FIRST_VERSION));
+    // 本体的 `game.*`：ADR 069 第 4 期删了游戏中心，标着不会再发生（原来断言都会发生）；Kotone 自己发的照常
+    assert!(generic.entries().iter().all(|e| e.plugin.is_none()
+        && e.version == FIRST_VERSION
+        && e.off.is_some() == (e.adapter == GENERIC_ADAPTER)));
     for e in generic.entries() {
         if e.spec.kind.starts_with("game.") {
             assert!(
@@ -450,10 +501,6 @@ fn catalog_names_follow_the_naming_rule() {
     demo_spec("demo.boss_down", "打掉了首领", &["bossName"])
         .check("demo")
         .unwrap();
-    for p in kotone_core::games::Phase::ALL {
-        let text = serde_json::to_value(p).unwrap();
-        assert_eq!(text, p.as_str());
-    }
 }
 
 /// ADR 057 第 4 期：私有字段删了（伙伴能不能看由权限定，ADR 059）。别人说的原话登记成“不可信”：总线发的时候记在
@@ -469,19 +516,15 @@ fn untrusted_events_carry_the_whole_data_and_a_mark() {
     assert!(catalog.info("demo.said").unwrap().untrusted);
     assert!(!catalog.info("game.started").unwrap().untrusted);
 
-    let mut hub = Hub::default();
+    // 插件报的事由宿主直接发到总线上（ADR 069 第 4 期删了游戏中心，不再经 Hub）
     let demo = Caller::plugin("demo");
-    hub.observe("demo", seen(Phase::InMatch), &demo, 0);
-    let event = hub
-        .push(
-            "demo",
-            "demo.said",
-            &demo,
-            data(&[("text", json!("打野来中路")), ("channel", json!("team"))]),
-            None,
-            1,
-        )
-        .unwrap();
+    let event = Event::new("demo.said", demo)
+        .in_game("demo")
+        .at(1)
+        .with_data(data(&[
+            ("text", json!("打野来中路")),
+            ("channel", json!("team")),
+        ]));
     let bus = kotone_core::bus::Bus::default().checking_schema(true);
     let lookup = catalog.clone();
     bus.set_lookup(std::sync::Arc::new(move |kind: &str| lookup.info(kind)));

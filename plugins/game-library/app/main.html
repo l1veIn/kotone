@@ -473,6 +473,7 @@
         args.exclusiveFullscreen = !!d.exclusiveFullscreen;
         if (d.newIcon) args.icon = d.newIcon;
         else if (d.removeIcon) args.icon = null;
+        if (d.clearChatRegion) args.chatRegion = null;
       }
       state.busy = true; render();
       call("game-library.save", args).then(function () {
@@ -866,6 +867,18 @@
             !!(status && status.enabled), toggleConsole, "game-console-toggle",
             !status || state.consoleBusy || status.gameRunning || !status.installDir),
           el("p", { class: "muted tiny", "data-testid": "game-console-status", text: statusText }),
+        ]));
+      }
+      // 读聊天时只识别的那一块（以前在伙伴设置里清，那一行删了，ADR 069 第 4 期）：记着的才显示，“重置”保存后清掉
+      if (!any && (d.chatRegion || d.clearChatRegion)) {
+        var region = d.chatRegion;
+        var pct = function (v) { return Math.round(Number(v) * 100); };
+        chatBox.appendChild(el("div", { class: "row", style: "margin-top:10px", "data-testid": "game-chat-region" }, [
+          el("span", { class: "grow muted tiny", "data-testid": "game-chat-region-text", text: region
+            ? t("读聊天时只识别窗口里记着的那一块（左 {x}%、上 {y}%、宽 {width}%、高 {height}%）", { x: pct(region.x), y: pct(region.y), width: pct(region.width), height: pct(region.height) })
+            : t("保存后忘掉记着的聊天区：读聊天时又识别整个窗口") }),
+          region ? button(t("重置"), function () { d.chatRegion = null; d.clearChatRegion = true; render(); },
+            { class: "ghost", "data-testid": "game-chat-region-reset", title: t("忘掉记着的聊天区，读聊天时识别整个窗口") }) : null,
         ]));
       }
       chatBox.appendChild(el("div", { class: "row", style: "margin-top:10px" }, [

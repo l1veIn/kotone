@@ -159,7 +159,6 @@ test("an upgraded user picks a call key; her connection and call key are the sam
   expect(next.connections).toContainEqual(original.connections[0]);
   // 语音识别和新用户一样换成 DeepSeek（没有下好的本地模型；以前升级用户“不动识别”的规矩随老用户模式删了，ADR 056）
   expect(next.activeModelId).toBe("deepseek-asr");
-  expect(next.activeProfileId).toBe(original.activeProfileId);
   // 没有「提醒助手」页了
   await expect(page.getByTestId("settings-nav-legacy-reminders")).toHaveCount(0);
 });

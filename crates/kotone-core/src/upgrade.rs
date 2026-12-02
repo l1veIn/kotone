@@ -41,8 +41,13 @@ pub const MOVED_SETTINGS: &[(&str, &str)] = &[
 ];
 
 /// 不再要的设置（读的时候丢掉）。`agent.matchRecap`（对局复盘的开关）：ADR 069 第 3 期复盘成了游戏库自带的自动化，开关就是
-/// 那条自动化的开关；玩家关过的，升级时恢复默认（开），“变了什么”那一页记一笔（[`match_recap_note`]）。
-pub const DROPPED_SETTINGS: &[&str] = &["assistant.danmakuDurationMs", MATCH_RECAP];
+/// 那条自动化的开关；玩家关过的，升级时恢复默认（开），“变了什么”那一页记一笔（[`match_recap_note`]）。`activeProfileId`（“当前
+/// 游戏配置”）：ADR 069 第 4 期游戏配置删了，“当前在玩哪个游戏”由游戏库的状态回答（前台认得的游戏，没有就最早开的那个），
+/// 不用搬、不记“变了什么”（玩家原来改它只为切热词、聊天键，现在跟着游戏自动切）。
+pub const DROPPED_SETTINGS: &[&str] = &["assistant.danmakuDurationMs", MATCH_RECAP, ACTIVE_PROFILE];
+
+/// 当前游戏配置以前的设置（ADR 069 第 4 期删掉）。
+pub const ACTIVE_PROFILE: &str = "activeProfileId";
 
 /// 对局复盘以前的开关（ADR 069 第 3 期删掉）。
 pub const MATCH_RECAP: &str = "agent.matchRecap";
@@ -152,6 +157,60 @@ pub const RENAMED_TOOLS: &[(&str, &str)] = &[
     // ADR 061 第 4 期：读游戏聊天成了地基输出的入口
     ("companion.read_chat", "game_chat.read"),
 ];
+
+/// 删掉了、不会再回来的本体工具（ADR 069 第 4 期：游戏中心的 `game.*`、游戏配置的 `profiles.*`）：（旧名，现在去哪儿）。
+/// 和插件关着、第三方插件还没连上不一样（那些下次启动可能就有了）：绑了它们的热键升级时去掉、记一笔“这个工具没了”
+/// （`kotone_script::upgrade::two_kinds_of_hotkeys`），玩家存下的程序里调它们的记一笔（`AutomationLibrary::rename_events`）。
+/// 参数和结果都不一样，不自动改成新工具。
+pub const REMOVED_TOOLS: &[(&str, &str)] = &[
+    ("game.list", "游戏库插件的 game-library.state"),
+    ("game.state", "游戏库插件的 game-library.state"),
+    ("game.focus", "游戏库插件的 game-library.focus"),
+    ("game.launch", "游戏库插件的 game-library.launch"),
+    ("game.close", "游戏库插件的 game-library.close"),
+    ("game.installed", "游戏库插件的 game-library.find"),
+    ("profiles.list", "游戏库插件（左侧栏「游戏库」）"),
+    ("profiles.save", "游戏库插件（左侧栏「游戏库」）"),
+    ("profiles.delete", "游戏库插件（左侧栏「游戏库」）"),
+];
+
+/// 这个工具删掉了的话，现在去哪儿（[`REMOVED_TOOLS`]）。
+pub fn removed_tool(name: &str) -> Option<&'static str> {
+    REMOVED_TOOLS
+        .iter()
+        .find(|(old, _)| *old == name)
+        .map(|(_, now)| *now)
+}
+
+/// 删掉了的工具那一笔怎么说（热键表里的、程序里的都用它）。
+pub fn removed_tool_note(name: &str) -> Option<String> {
+    removed_tool(name).map(|now| {
+        format!("{name} 这个工具没了（Kotone 0.2.0 删了游戏中心和游戏配置；现在是{now}）")
+    })
+}
+
+/// 热键表里绑了删掉的工具（[`REMOVED_TOOLS`]）的那几条，升级时各记一笔（宿主在改写自动化触发的那一次记，只记一次）。热键不删，
+/// 留在表里、不登记，热键页写原因“这个工具没了”。
+pub fn removed_tool_hotkey_notes(bindings: &[crate::hotkey_bindings::Binding]) -> Vec<String> {
+    bindings
+        .iter()
+        .filter_map(|binding| {
+            let object = binding.0.as_object()?;
+            if object.contains_key("command") || object.contains_key("page") {
+                return None;
+            }
+            let tool = object.get("tool")?.as_str()?;
+            let note = removed_tool_note(tool)?;
+            let key = match binding.key().trim() {
+                "" => "没设键".to_string(),
+                key => key.to_string(),
+            };
+            Some(format!(
+                "热键「{key}」调的 {note}：这条热键还在，但按不了（不登记）；去「设置 → 热键」换一个或删掉"
+            ))
+        })
+        .collect()
+}
 
 /// 改了名的自动化 Lua 函数：（旧名，新名）。ADR 061 第 2 期：弹幕、一行字和能力目录用同一个名字。
 pub const RENAMED_LUA_FUNCTIONS: &[(&str, &str)] = &[("toast", "danmaku"), ("push", "line")];
@@ -596,6 +655,28 @@ mod tests {
             serde_json::json!({"key": "F7", "tool": "game_chat.read"})
         );
         assert_eq!(&bindings[1..], &before[1..]);
+    }
+
+    /// ADR 069 第 4 期（审查 5）：绑了删掉的工具的热键各记一笔“这个工具没了”（键、现在去哪儿、热键还在但按不了）；别的不记。
+    #[test]
+    fn hotkeys_bound_to_removed_tools_get_a_note() {
+        use crate::hotkey_bindings::Binding;
+        let bindings = vec![
+            Binding(
+                serde_json::json!({"key": "F5", "tool": "game.focus", "args": {"game": "lol"}}),
+            ),
+            Binding(serde_json::json!({"key": "", "tool": "profiles.list"})),
+            Binding(serde_json::json!({"key": "F8", "tool": "game.look"})),
+            Binding(serde_json::json!({"key": "F9", "tool": "nobody.thing"})),
+            Binding::command("F10", "call"),
+        ];
+        let notes = removed_tool_hotkey_notes(&bindings);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].contains("热键「F5」") && notes[0].contains("game.focus 这个工具没了"));
+        assert!(notes[0].contains("game-library.focus") && notes[0].contains("这条热键还在"));
+        assert!(
+            notes[1].contains("热键「没设键」") && notes[1].contains("profiles.list 这个工具没了")
+        );
     }
 
     /// 外部调用方的旧名字解析到新名字，带一句已改名；别的名字不动。

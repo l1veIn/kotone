@@ -44,6 +44,7 @@ fn catalog() -> EventCatalog {
                 needs: Vec::new(),
                 untrusted: true,
                 external: true,
+                starts_match: false,
             },
             adapter: "farm".into(),
             plugin: Some(("farm".into(), "农场".into())),

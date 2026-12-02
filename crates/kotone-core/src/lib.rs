@@ -1,4 +1,4 @@
-//! kotone-core：域模型 + ports + 状态机 + 事件 + 配置/profile/eval/log。
+//! kotone-core：域模型 + ports + 状态机 + 事件 + 配置/eval/log。
 //!
 //! 依赖纪律：只允许 serde/serde_json/tokio/dirs 等轻依赖；
 //! 不得依赖 cpal / windows / tauri / 任何 STT 引擎 SDK（见 docs/adr/001）。
@@ -12,10 +12,10 @@
 //! - `hotkey`：HotkeySource 端口 + 键名解析/匹配状态机（纯逻辑）
 //! - `hotkey_bindings`：热键表怎么存（`hotkeys.bindings`）、从旧字段造、旧字段照表写回（ADR 040 D8）
 //! - `hotkey_commands`：命令（能绑热键的一件事，本体的和插件 `[[commands]]` 的同一个结构，ADR 040 D1）
-//! - `hotkey_table`：全部热键、Esc 和游戏配置里的键列成一张表，冲突只在这里查（ADR 040 D6）
+//! - `hotkey_table`：全部热键、Esc 和游戏聊天方法里的键列成一张表，冲突只在这里查（ADR 040 D6）
 //! - `postprocess`：TextProcessor/ProcessorFactory 端口 + 注册表 + 有序 pipeline runner
 //! - `tools`：外部工具服务的窗口观察/捕获/实例发现端口（实现由平台层注入）
-//! - `settings`/`profile`/`log`：配置 schema 与存储（唯一写入口）、游戏 profile、文件日志
+//! - `settings`/`log`：配置 schema 与存储（唯一写入口）、文件日志（游戏配置 ADR 069 第 4 期删了：认游戏、聊天方法在游戏库插件）
 //! - `config`：配置目录（ADR 073：字段定义、三个命名空间的注册表、地基设置的说明表、只存非默认、变更历史）
 //! - `stop`：“停下”的七件事和先后（ADR 062；每一件怎么停由宿主给）
 //! - `clock`/`wav`/`stt_ids`：时间和 id、wav 编解码、识别引擎 id 的别名（设置和识别记录也用）
@@ -32,7 +32,6 @@ pub mod clock;
 pub mod computer;
 pub mod config;
 pub mod connection;
-pub mod games;
 pub mod history;
 pub mod hotkey;
 pub mod hotkey_bindings;
@@ -55,7 +54,6 @@ pub mod overlay;
 pub mod permissions;
 pub mod postprocess;
 pub mod process_log;
-pub mod profile;
 pub mod settings;
 pub mod speech;
 pub mod state;

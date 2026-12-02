@@ -91,7 +91,7 @@ pub enum RunningInstance {
 /// 单个命令行参数 → lpParameters 片段（MSVC / CommandLineToArgvW 解析规则，
 /// 纯逻辑可单测）：不含空白与引号的非空参数原样透传；其余包双引号，
 /// 内部 `"` 转义为 `\"`，且紧邻引号的连续反斜杠翻倍（其余 `\` 原样）。
-/// 这样 `listen --profile "lol oce"` 经 shell 去引号后能原样还原给提权副本。
+/// 这样 `listen --wav "my clip.wav"` 经 shell 去引号后能原样还原给提权副本。
 fn quote_arg(arg: &str) -> String {
     if !arg.is_empty() && !arg.chars().any(|c| c.is_whitespace() || c == '"') {
         return arg.to_string();
@@ -127,32 +127,6 @@ fn build_params(args: &[String]) -> String {
         .map(|a| quote_arg(a))
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// 「激活 profile → 目标游戏 pid」纯逻辑链路（进程枚举注入，可单测）。
-///
-/// 断链修复：activeProfileId 指向的 profile 文件缺失/损坏时回退同 id 的内置
-/// profile，不再因单点文件问题让 get_elevation_status 静默返回 null。
-/// generic（无进程名）/ 未指定 profile / 进程未运行 → None（无法判断，不误报）。
-pub fn resolve_active_game_pid(
-    active_profile_id: Option<&str>,
-    available: &[kotone_core::profile::GameProfile],
-    find_pid: &mut dyn FnMut(&str) -> Option<u32>,
-) -> Option<u32> {
-    let id = active_profile_id?;
-    let profile = available
-        .iter()
-        .find(|p| p.id == id)
-        .cloned()
-        .or_else(|| match id {
-            "lol" => Some(kotone_core::profile::GameProfile::builtin_lol()),
-            "generic" => Some(kotone_core::profile::GameProfile::builtin_generic()),
-            _ => None,
-        })?;
-    if profile.process_names.is_empty() {
-        return None;
-    }
-    profile.process_names.iter().find_map(|n| find_pid(n))
 }
 
 /// 当前进程命令行是否带有 runas 重启标记
@@ -718,47 +692,6 @@ mod tests {
             1542,
             "x"
         ));
-    }
-
-    #[test]
-    fn resolve_active_game_pid_chain() {
-        use kotone_core::profile::GameProfile;
-        let available = vec![GameProfile::builtin_lol(), GameProfile::builtin_generic()];
-
-        // 命中：激活 lol 且进程在运行（进程枚举 mock 大小写不敏感）
-        let pid = resolve_active_game_pid(Some("lol"), &available, &mut |n| {
-            if n.eq_ignore_ascii_case("league of legends.exe") {
-                Some(42)
-            } else {
-                None
-            }
-        });
-        assert_eq!(pid, Some(42));
-
-        // profile 文件缺失（available 为空）→ 回退内置 lol，链路不断
-        let pid = resolve_active_game_pid(Some("lol"), &[], &mut |_| Some(7));
-        assert_eq!(pid, Some(7));
-
-        // 进程未运行 → None（无法判断，不误报）
-        assert_eq!(
-            resolve_active_game_pid(Some("lol"), &available, &mut |_| None),
-            None
-        );
-        // 未指定 profile → None
-        assert_eq!(
-            resolve_active_game_pid(None, &available, &mut |_| Some(1)),
-            None
-        );
-        // generic 无进程名 → None
-        assert_eq!(
-            resolve_active_game_pid(Some("generic"), &available, &mut |_| Some(1)),
-            None
-        );
-        // 未知 profile id（磁盘与内置都没有）→ None
-        assert_eq!(
-            resolve_active_game_pid(Some("ghost"), &available, &mut |_| Some(1)),
-            None
-        );
     }
 
     #[cfg(windows)]

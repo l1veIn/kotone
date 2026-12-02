@@ -532,11 +532,6 @@ impl Host for RemoteHost {
         None
     }
 
-    /// 不给第三方报游戏的阶段。
-    fn game_observe(&self, _game: &str, _observation: kotone_core::games::Observation) {}
-
-    fn game_claim(&self, _game: &str, _claimed: bool) {}
-
     /// 第三方插件的事件走新宿主（0.2 清单），不经老宿主。
     fn game_event(
         &self,
@@ -731,9 +726,10 @@ fn watch_manifest(app: &AppHandle, plugin: &Arc<RemotePlugin>) {
 
 /// 给插件页的清单（`Server::manifest_view`）：再加上这台电脑上没有的游戏（`unknownGames`）和装进来的包的清单在哪。
 fn describe_manifest(plugin: &RemotePlugin) -> Value {
-    let games: Vec<String> = kotone_core::profile::list()
+    // 这台电脑认得的游戏：游戏库的数据（游戏库关着时的数据退路，待玩家定；ADR 069 第 4 期以前读游戏配置）
+    let games: Vec<String> = kotone_core::known_games::games_or_library()
         .into_iter()
-        .map(|p| p.id)
+        .map(|g| g.id)
         .collect();
     manifest_view(plugin.server(), &games)
 }
@@ -898,6 +894,7 @@ pub fn legacy_catalog_entries() -> Vec<kotone_core::catalog::CatalogEntry> {
                         needs: Vec::new(),
                         external: true,
                         untrusted: true,
+                        starts_match: false,
                     },
                     adapter: id.clone(),
                     plugin: Some((id.clone(), id.clone())),

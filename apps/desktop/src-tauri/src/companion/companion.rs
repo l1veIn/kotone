@@ -12,13 +12,11 @@
 
 use kotone_core::assistant::CompanionCheck;
 use kotone_core::cancel::CancellationToken;
-use kotone_core::profile;
 use kotone_core::settings::Settings;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use crate::foundation::ocr_engines::ocr_backend;
-use crate::foundation::output::game_chat_read::active_profile;
 use crate::SharedState;
 
 fn now_ms() -> u64 {
@@ -71,6 +69,7 @@ pub fn status(app: &AppHandle) -> Value {
         Err(reason) => (None, json!({"ready": false, "reason": reason})),
     };
     let ocr_ready = ocr["ready"].as_bool().unwrap_or(false);
+    let playing = crate::foundation::output::game_chat_read::playing();
     let reason = connection.as_ref().err().cloned().or_else(|| {
         (!ocr_ready).then(|| {
             ocr["reason"]
@@ -89,7 +88,9 @@ pub fn status(app: &AppHandle) -> Value {
         "autoSend": s.assistant.companion.auto_send,
         // 快捷指令在热键表里（ADR 040 第 3 期）：全部“说一句 / 运行自动化”，形状和以前一样
         "quickMessages": kotone_core::hotkey_custom::quick_messages(&s.hotkeys),
-        "profile": {"id": active_profile(&s).id, "notes": crate::companion::game_notes::notes_of(&active_profile(&s)), "chatRegion": active_profile(&s).chat_region},
+        // 现在在玩的游戏（游戏库的状态）和游戏库里它的聊天区；陪玩说明在她的游戏记忆里（游戏配置 ADR 069 第 4 期删了）
+        // 没在玩游戏时 id 是 null（审查 3：“没对上游戏”的占位不当游戏给她）
+        "profile": {"id": playing.as_ref().map(|g| g.id.clone()), "chatRegion": playing.and_then(|g| g.chat_region)},
     })
 }
 
@@ -219,12 +220,4 @@ pub async fn connection_models(app: AppHandle, id: String) -> Result<Value, Stri
 #[tauri::command]
 pub fn companion_status(app: AppHandle) -> Value {
     status(&app)
-}
-
-#[tauri::command]
-pub async fn companion_clear_chat_region(app: AppHandle) -> Result<(), String> {
-    let s = settings(&app);
-    let mut profile = active_profile(&s);
-    profile.chat_region = None;
-    profile::save(&profile)
 }

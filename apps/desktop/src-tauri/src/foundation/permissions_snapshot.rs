@@ -27,7 +27,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
-use kotone_core::profile::{ComputerUse, GameProfile};
+use kotone_core::known_games::KnownGame;
+use kotone_core::permissions::GameRules;
 use kotone_core::settings::Settings;
 
 const SNAPSHOT: &str = "src/foundation/snapshots/059-permissions-before.json";
@@ -151,7 +152,7 @@ mod words {
 use kotone_agent::catalog::ToolEntry;
 use kotone_agent::permissions::{hotkey_standing, program_standing, request};
 use kotone_core::catalog::Caller;
-use kotone_core::permissions::{Decision, Request, Scope, Table};
+use kotone_core::permissions::{Decision, Request, Rule, Scope, Table};
 
 fn table(settings: &Settings) -> Table {
     Table::with_companion(settings.agent.permissions.clone())
@@ -182,11 +183,30 @@ fn program(settings: &Settings, entry: &ToolEntry, confirmed: bool, saved: bool)
     words::standing(&program_standing(&table(settings), entry, confirmed, saved))
 }
 
+/// 一个游戏的样子：认它的进程名（空 = 以前的“通用”游戏配置，匹配任何进程）和权限表里它的两个开关。快照的输入以前是游戏配置
+/// （`kotone_core::profile`，ADR 069 第 4 期删了）：同样的 id、名字、进程名、两个开关，照以前游戏配置的认法（有进程名的先，
+/// 再是“通用”）认，快照不变。
+type Game = (KnownGame, GameRules);
+
+fn find_game<'a>(games: &'a [Game], process: &str) -> Option<&'a Game> {
+    games
+        .iter()
+        .find(|(g, _)| !g.process_names.is_empty() && g.matches(process))
+        .or_else(|| games.iter().find(|(g, _)| g.process_names.is_empty()))
+}
+
+fn rules_of(games: &[Game]) -> Vec<(String, GameRules)> {
+    games
+        .iter()
+        .map(|(g, rules)| (g.id.clone(), rules.clone()))
+        .collect()
+}
+
 /// `game.act` 在某个游戏里：她这一步（照权限表 + 这个游戏的规则），和真按的时候（谁调都查，`computer::prepare`）。
-fn game_act(settings: &Settings, entry: &ToolEntry, profiles: &[GameProfile]) -> (String, String) {
-    let game = kotone_core::profile::find_by_process(profiles, "League of Legends.exe");
-    let scope = game.map(|g| Scope::game(g.id));
-    let table = table(settings).import_games(profiles);
+fn game_act(settings: &Settings, entry: &ToolEntry, games: &[Game]) -> (String, String) {
+    let game = find_game(games, "League of Legends.exe");
+    let scope = game.map(|(g, _)| Scope::game(&g.id));
+    let table = table(settings).import_games(&rules_of(games));
     let hers = table.decide(
         &Caller::companion(),
         &request(entry, &json!({})),
@@ -204,8 +224,18 @@ fn game_act(settings: &Settings, entry: &ToolEntry, profiles: &[GameProfile]) ->
     (words::decision(&hers), run)
 }
 
-fn automation_input(profiles: &[GameProfile]) -> String {
-    match crate::plugins::game_library::game_tools::check_input(profiles, "League of Legends.exe") {
+/// 自动化程序对这个游戏按键（表里只有这几个游戏的规则；以前是游戏中心的 `game_tools::check_input`，ADR 069 第 4 期挪进
+/// `foundation::computer`）。
+fn automation_input(games: &[Game]) -> String {
+    let table = Table::default().import_games(&rules_of(games));
+    let known: Vec<KnownGame> = games.iter().map(|(g, _)| g.clone()).collect();
+    let program = Caller::automation("program", kotone_core::catalog::Author::Player);
+    match crate::foundation::computer::check_input_in(
+        &table,
+        &known,
+        "League of Legends.exe",
+        &program,
+    ) {
         Ok(()) => "ok".into(),
         Err(e) => format!("err:{e}"),
     }
@@ -368,21 +398,41 @@ fn games() -> Value {
         &crate::plugins::plugins::offers_for(&base),
     );
     let entry = her.get("game.act").expect("她有 game.act");
-    let mut variants: Vec<(String, Vec<GameProfile>)> =
-        vec![("noProfile".into(), vec![GameProfile::builtin_generic()])];
+    let generic = || -> Game {
+        (
+            KnownGame {
+                id: kotone_core::known_games::NO_GAME_ID.into(),
+                name: kotone_core::known_games::NO_GAME_NAME.into(),
+                ..KnownGame::default()
+            },
+            GameRules {
+                name: kotone_core::known_games::NO_GAME_NAME.into(),
+                automation_input: true,
+                act: Rule::Ask,
+            },
+        )
+    };
+    let mut variants: Vec<(String, Vec<Game>)> = vec![("noProfile".into(), vec![generic()])];
     for input in [true, false] {
         for (word, act) in [
-            ("ask", ComputerUse::Ask),
-            ("allow", ComputerUse::Allow),
-            ("deny", ComputerUse::Deny),
+            ("ask", Rule::Ask),
+            ("allow", Rule::Allow),
+            ("deny", Rule::Deny),
         ] {
-            let mut lol = GameProfile::builtin_lol();
-            lol.allow_automation_input = input;
-            lol.computer_use = act;
-            variants.push((
-                format!("input={input},act={word}"),
-                vec![lol, GameProfile::builtin_generic()],
-            ));
+            let lol = (
+                KnownGame {
+                    id: "lol".into(),
+                    name: "League of Legends".into(),
+                    process_names: vec!["League of Legends.exe".into()],
+                    ..KnownGame::default()
+                },
+                GameRules {
+                    name: "League of Legends".into(),
+                    automation_input: input,
+                    act,
+                },
+            );
+            variants.push((format!("input={input},act={word}"), vec![lol, generic()]));
         }
     }
     let mut out = serde_json::Map::new();
@@ -565,7 +615,11 @@ fn added_in_067_2(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
 /// - `output.recent`：只读、结果是别人写的字（不可信），和 `chat.track.read` 一样（程序里调不了）。
 ///
 /// 返回那一格应该是什么（不是这几条的格子返回 None）。
-fn added_in_073_2(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
+fn added_in_073_2(
+    old: &BTreeMap<String, String>,
+    new: &BTreeMap<String, String>,
+    key: &str,
+) -> Option<String> {
     use kotone_core::catalog::host as h;
     if key == format!("/defaults/{}", h::WRITES_CONFIG) {
         return Some("allow".into());
@@ -580,7 +634,7 @@ fn added_in_073_2(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
     .into_iter()
     .find(|(name, _)| key.starts_with(&format!("/tools/{name}/")))?;
     let rest = key.strip_prefix(&format!("/tools/{name}/"))?;
-    new.get(&format!("/tools/{like}/{rest}"))
+    like_cell(old, new, &format!("/tools/{like}/{rest}"))
         .map(|decision| decision.replace(like, name))
 }
 
@@ -601,7 +655,11 @@ fn added_in_075_1(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
 /// 没有她、后台的事）：副作用标记和本体同类的工具一样，所以每一格和它同一个设置、同一个调用方的那一格一样（名字换掉）——开游戏、去更新和 `game.launch` 一样（默认先问），关游戏和 `game.close` 一样，
 /// 切前台和 `game.focus` 一样，找游戏和 `game.installed` 一样，在玩什么和 `game.state` 一样（只读）。返回那一格应该是什么
 /// （不是这几条的格子返回 None）。
-fn added_in_069_1(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
+fn added_in_069_1(
+    old: &BTreeMap<String, String>,
+    new: &BTreeMap<String, String>,
+    key: &str,
+) -> Option<String> {
     let (name, like) = [
         ("game-library.find", "game.installed"),
         ("game-library.launch", "game.launch"),
@@ -613,14 +671,18 @@ fn added_in_069_1(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
     .into_iter()
     .find(|(name, _)| key.starts_with(&format!("/tools/{name}/")))?;
     let rest = key.strip_prefix(&format!("/tools/{name}/"))?;
-    new.get(&format!("/tools/{like}/{rest}"))
+    like_cell(old, new, &format!("/tools/{like}/{rest}"))
         .map(|decision| decision.replace(like, name))
 }
 
 /// ADR 069 第 2 期游戏库多的两个工具那几格（同样只给自动化）：导出游戏（只读）和本体列游戏配置的 `profiles.list` 一样，导入游戏
 /// （改游戏库，副作用标记 `writes-profiles`）和本体存游戏配置的 `profiles.save` 一样；第 2 期下半的切频道（改这个游戏选的频道，
 /// 也标 `writes-profiles`）也和 `profiles.save` 一样。返回那一格应该是什么（不是这几条的格子返回 None）。
-fn added_in_069_2(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
+fn added_in_069_2(
+    old: &BTreeMap<String, String>,
+    new: &BTreeMap<String, String>,
+    key: &str,
+) -> Option<String> {
     let (name, like) = [
         ("game-library.export", "profiles.list"),
         ("game-library.import", "profiles.save"),
@@ -629,7 +691,7 @@ fn added_in_069_2(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
     .into_iter()
     .find(|(name, _)| key.starts_with(&format!("/tools/{name}/")))?;
     let rest = key.strip_prefix(&format!("/tools/{name}/"))?;
-    new.get(&format!("/tools/{like}/{rest}"))
+    like_cell(old, new, &format!("/tools/{like}/{rest}"))
         .map(|decision| decision.replace(like, name))
 }
 
@@ -654,6 +716,29 @@ fn added_in_069_3(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
 
 /// ADR 069 第 3 期删掉的工具（ADR 069“对局复盘……成了游戏库自带的自动化”）：快照里它的格子现在都没有了。
 const REMOVED_IN_069_3: &str = "/tools/game.recap/";
+
+/// ADR 069 第 4 期下半删掉的本体工具（游戏中心的 `game.*`、游戏配置的 `profiles.*`，游戏库插件的工具接替）：快照里它们的格子
+/// 现在都没有了。
+const REMOVED_IN_069_4: [&str; 9] = [
+    "/tools/game.list/",
+    "/tools/game.focus/",
+    "/tools/game.launch/",
+    "/tools/game.close/",
+    "/tools/game.installed/",
+    "/tools/game.state/",
+    "/tools/profiles.list/",
+    "/tools/profiles.save/",
+    "/tools/profiles.delete/",
+];
+
+/// 拿来比的那个老工具同一格现在的决定；老工具 ADR 069 第 4 期删了（[`REMOVED_IN_069_4`]）的，照快照里它那一格。
+fn like_cell(
+    old: &BTreeMap<String, String>,
+    new: &BTreeMap<String, String>,
+    key: &str,
+) -> Option<String> {
+    new.get(key).or_else(|| old.get(key)).cloned()
+}
 
 fn flatten(prefix: &str, value: &Value, out: &mut BTreeMap<String, String>) {
     match value {
@@ -722,11 +807,17 @@ fn every_caller_and_tool_decides_as_before_the_table() {
         })
         .collect();
     let mut recap_removed = 0;
+    let mut hub_removed = 0;
     for (key, was) in &old {
         let now = new.get(key).map(String::as_str).unwrap_or("<没有了>");
         if key.starts_with(REMOVED_IN_069_3) {
             assert_eq!(now, "<没有了>", "{key}：game.recap 删了");
             recap_removed += 1;
+            continue;
+        }
+        if REMOVED_IN_069_4.iter().any(|p| key.starts_with(p)) {
+            assert_eq!(now, "<没有了>", "{key}：ADR 069 第 4 期删了");
+            hub_removed += 1;
             continue;
         }
         if was != now {
@@ -793,12 +884,12 @@ fn every_caller_and_tool_decides_as_before_the_table() {
             }
             continue;
         }
-        if let Some(like_game) = added_in_069_1(&new, key) {
+        if let Some(like_game) = added_in_069_1(&old, &new, key) {
             assert_eq!(new[key], like_game, "{key}：和本体同类的 game.* 那一格一样");
             game_library += 1;
             continue;
         }
-        if let Some(like_profiles) = added_in_069_2(&new, key) {
+        if let Some(like_profiles) = added_in_069_2(&old, &new, key) {
             assert_eq!(
                 new[key], like_profiles,
                 "{key}：和本体同类的 profiles.* 那一格一样"
@@ -816,7 +907,7 @@ fn every_caller_and_tool_decides_as_before_the_table() {
             set_params += 1;
             continue;
         }
-        if let Some(expected) = added_in_073_2(&new, key) {
+        if let Some(expected) = added_in_073_2(&old, &new, key) {
             assert_eq!(new[key], expected, "{key}：ADR 073 第 2 期写明的样子");
             config_tools += 1;
             continue;
@@ -863,22 +954,31 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     assert_eq!(new["/tools/state.get/default/companion"], "allow");
     assert_eq!(new["/tools/state.get/default/adhoc"], "run");
     assert_eq!(new["/tools/state.schema/default/companion"], "allow");
-    // ADR 069 第 1 期：6 个工具 × 6 种权限设置 × 8 格（热键两格、程序三格、「自动化」页三格）。第 1d 期以前只给自动化：
-    // 没有她、后台的事那两格（她还用本体的 game.*）
-    assert_eq!(game_library, 288, "ADR 069 第 1 期的游戏库工具");
-    // ADR 069 第 2 期：导出、导入、切频道（第 2 期下半）3 个工具 × 6 种权限设置 × 8 格，同样只给自动化；热词工具谁都不给，没有格子
-    assert_eq!(game_library_2, 144, "ADR 069 第 2 期的游戏库工具");
+    // ADR 069 第 1 期：6 个工具 × 6 种权限设置 × 8 格（热键两格、程序三格、「自动化」页三格）；第 4 期下半（第 1f 期）删了本体的
+    // game.*，它们也给她：再加她、后台的事两格（6 × 6 × 10），每一格和删以前本体那个工具同一格一样（照快照）
+    assert_eq!(game_library, 360, "ADR 069 第 1 期的游戏库工具");
+    // ADR 069 第 2 期：导出、导入、切频道（第 2 期下半）3 个工具 × 6 种权限设置 × 8 格，第 1f 期同样加她、后台的事两格（3 × 6 × 10）；
+    // 热词工具谁都不给，没有格子
+    assert_eq!(game_library_2, 180, "ADR 069 第 2 期的游戏库工具");
     assert!(!new
         .keys()
         .any(|k| k.starts_with("/tools/game-library.hotwords/")));
-    assert!(new
-        .keys()
-        .filter(|k| k.starts_with("/tools/game-library."))
-        .all(|k| !k.ends_with("/companion") && !k.ends_with("/background")));
+    // 只给页面的那几个哪一格都没有（[`crate::foundation::exits_snapshot`] 的 PAGE_ONLY_069_4）
+    for page_only in ["games", "save", "remove", "icon", "console"] {
+        assert!(!new
+            .keys()
+            .any(|k| k.starts_with(&format!("/tools/game-library.{page_only}/"))));
+    }
     assert_eq!(
         new["/tools/game-library.launch/default/hotkey"],
-        new["/tools/game.launch/default/hotkey"].replace("game.launch", "game-library.launch")
+        old["/tools/game.launch/default/hotkey"].replace("game.launch", "game-library.launch")
     );
+    assert_eq!(
+        new["/tools/game-library.launch/default/companion"],
+        old["/tools/game.launch/default/companion"].replace("game.launch", "game-library.launch")
+    );
+    // ADR 069 第 4 期下半：game.*、profiles.* 的格子都没有了
+    assert!(hub_removed > 0, "快照里有 game.* / profiles.*");
     // ADR 069 第 3 期：game.recap 的格子都没有了；memory.match_log 只给她（6 种权限设置 × 她、后台的事），程序里调不了；
     // companion.activity 只给自动化（审查）：6 种权限设置 × 8 格（热键两格、程序三格、「自动化」页三格），没有她、后台的事那两格，
     // 有的格子和 companion.status 一样，程序里直接能调

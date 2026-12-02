@@ -17,7 +17,7 @@
     isStateTrigger, runAutomation, runTitle, unusableTools, type Automation, type AutomationRun, type AutomationTemplate,
   } from "../../../../lib/automation";
   import { agentSetAutomationHidden } from "../../../../lib/agent";
-  import { describeTrigger, eventCatalog, triggerOff } from "../../../../lib/gameEvents";
+  import { describeTrigger, eventCatalog, triggerOff } from "../../../../lib/automationTriggers";
   import { pluginName, pluginsStore } from "../../../../lib/plugins";
   import { knownGames } from "../../../../lib/ipc";
   import { onMount } from "svelte";

@@ -658,7 +658,10 @@ pub(super) async fn turn(
     } else {
         port
     };
-    let profile = crate::foundation::output::game_chat_read::active_profile(&settings);
+    // 现在在玩的游戏（游戏库的状态），没有就是最近一次在玩的（ADR 069 第 4 期以前一直记着的“当前游戏配置”，审查 3）；都没有时
+    // 附注里不写游戏、不附游戏记忆
+    let profile = kotone_core::known_games::playing_or_last().unwrap_or_default();
+    let profile_game = Some(profile.id.as_str()).filter(|id| !id.is_empty());
     let session_state = runtime(app).ok().and_then(|rt| {
         rt.inner
             .lock()
@@ -670,9 +673,9 @@ pub(super) async fn turn(
     let snapshot = match &session_state {
         Some(session) => session
             .snapshot
-            .get_or_init(|| ws.snapshot(&settings.agent.identity.name, Some(&profile.id)))
+            .get_or_init(|| ws.snapshot(&settings.agent.identity.name, profile_game))
             .clone(),
-        None => ws.snapshot(&settings.agent.identity.name, Some(&profile.id)),
+        None => ws.snapshot(&settings.agent.identity.name, profile_game),
     };
     // 系统提示在这段对话第一次用时生成、之后不变（照 DeepSeek Harness，前缀缓存才命中）；
     // 每轮会变的（入口、当前游戏、时间）写进这条消息前面的附注。
@@ -710,7 +713,7 @@ pub(super) async fn turn(
                 ),
                 Some(_) => child_turn_context(
                     &kotone_core::agent::now_label(),
-                    profile.display_name.trim(),
+                    profile.name.trim(),
                     &profile.id,
                 ),
             };

@@ -37,7 +37,6 @@ async function openNative(page: Page) {
     mockIPC(async (command, args) => {
       bridge.calls.push(command);
       if (command === "get_startup_options") return { onboarding: "never" };
-      if (command === "game_state") return { playing: [], events: [] };
       if (command === "automation_saved_list") return { automations: [], max: 100, templates: [] };
       if (command === "automation_runs") return { running: 0, pending: 0, maxRunning: 3, runs: [] };
       if (command === "update_settings") return browser.updateSettings(args.patch);

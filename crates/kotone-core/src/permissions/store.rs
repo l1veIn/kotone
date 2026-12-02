@@ -1,11 +1,12 @@
 //! 权限表存在哪（ADR 059 第 1 期）：`<KOTONE_HOME>/permissions.json`。
 //!
 //! - **读旧的、写新的、旧文件不删**：新表文件没有（或读不懂）时，从原来的地方导入——她的权限（config.json 的
-//!   `agent.permissions`，第三方插件工具的“总是允许”就是里面的一条“允许”）、游戏配置的“允许自动化输入”“让她操作”、
+//!   `agent.permissions`，第三方插件工具的“总是允许”就是里面的一条“允许”）、旧游戏配置的“允许自动化输入”“让她操作”、
 //!   浏览器同意过的网站（`browser-sites.json`）——写成新表；原来的文件一个都不删、不改。
 //! - **以新表为准**（第 3 期：「设置 → 权限」页）：按游戏的两个开关、同意过的网站、外部 Agent 的完全信任都只在新表里改
-//!   （[`set_game`]、[`revoke_site`]、[`set_external_trust`]）。游戏配置里的旧字段（`allowAutomationInput`、`computerUse`）不再
-//!   读，只在表里还没有这个游戏时导入一次（新建的、从没导入过的），文件里留着不删（降级回旧版本还读得到）。
+//!   （[`set_game`]、[`revoke_site`]、[`set_external_trust`]）。旧游戏配置里的两个字段（`allowAutomationInput`、`computerUse`）
+//!   只在第一次建表时导入一次（[`OLD_PROFILES_DIR`]），文件里留着不删（降级回旧版本还读得到）。表里的游戏照游戏库认得的刷新名字、
+//!   补上新游戏（[`Table::with_games`]，游戏库关着时读它的数据退路，`crate::known_games::games_or_library`）。
 //! - 伙伴那一行（模式、按工具的规则）的存放处还是 config.json 的 `agent.permissions`：「设置 → 权限」页改的就是它
 //!   （`agent_set_permissions`），每次取表（[`current`]）照它刷新、写回新表——新表里这一行是跟着走的副本。
 //! - 同意过的网站只记在新表里（[`approve_site`]）：旧的 `browser-sites.json` 只在第一次导入时读，以后不再写。
@@ -18,7 +19,7 @@ use std::sync::Mutex;
 use serde_json::Value;
 
 use super::{Policy, ScopedTable, Table};
-use crate::profile::GameProfile;
+use crate::known_games::KnownGame;
 
 /// 新表的文件名。
 pub const FILE: &str = "permissions.json";
@@ -43,11 +44,41 @@ fn path_in(dir: &Path) -> PathBuf {
     dir.join(FILE)
 }
 
-/// 从原来的地方导入（读旧的）：她的权限、游戏配置的两个开关、旧的同意过的网站。
-pub fn import(companion: &Policy, profiles: &[GameProfile], old_sites: &Path) -> ScopedTable {
+/// 旧的游戏配置目录（rc.17 及以前，`<KOTONE_HOME>/profiles/*.json`）：第一次建表时读里面的“允许自动化输入”“让她操作”，留着不删。
+/// 游戏配置 ADR 069 第 4 期删了，这里只认这两个旧字段（和 id、名字），别的不读。
+pub const OLD_PROFILES_DIR: &str = "profiles";
+
+/// 从原来的地方导入（读旧的）：她的权限、旧游戏配置里的两个开关、旧的同意过的网站；再装上认得的游戏（[`Table::with_games`]）。
+pub fn import(
+    companion: &Policy,
+    games: &[KnownGame],
+    old_sites: &Path,
+    old_profiles: &Path,
+) -> ScopedTable {
     Table::with_companion(companion.clone())
         .with_sites(read_old_sites(old_sites))
-        .import_games(profiles)
+        .import_games(&read_old_profiles(old_profiles))
+        .into_table()
+        .with_games(games)
+}
+
+/// 旧游戏配置目录里每个 `*.json` 的两个旧字段（读不懂的跳过；按文件名排）。
+pub fn read_old_profiles(dir: &Path) -> Vec<(String, super::GameRules)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    paths.sort();
+    paths
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter_map(|v| super::GameRules::from_old_profile(&v))
+        .collect()
 }
 
 fn read_old_sites(path: &Path) -> Vec<String> {
@@ -78,16 +109,16 @@ fn read_old_companion(dir: &Path) -> Policy {
 
 /// 读这个目录的新表（按游戏的规则是上次写进去的）；没有或读不懂就从旧的位置导入（`companion` 是她这一刻的权限，没给就读
 /// config.json），写成新表。读不懂的旧表先改名成 `permissions.json.bad`（已经有了就 `.bad.1`、`.bad.2`……），不覆盖。
-pub fn load_in(dir: &Path, companion: Option<&Policy>, profiles: &[GameProfile]) -> ScopedTable {
+pub fn load_in(dir: &Path, companion: Option<&Policy>, games: &[KnownGame]) -> ScopedTable {
     let mut written = WRITTEN.lock().unwrap();
-    ScopedTable(read_or_import(&mut written, dir, companion, profiles))
+    ScopedTable(read_or_import(&mut written, dir, companion, games))
 }
 
 fn read_or_import(
     written: &mut BTreeMap<PathBuf, Table>,
     dir: &Path,
     companion: Option<&Policy>,
-    profiles: &[GameProfile],
+    games: &[KnownGame],
 ) -> Table {
     let path = path_in(dir);
     if let Ok(text) = std::fs::read_to_string(&path) {
@@ -102,7 +133,13 @@ fn read_or_import(
     let companion = companion
         .cloned()
         .unwrap_or_else(|| read_old_companion(dir));
-    let table = import(&companion, profiles, &dir.join(OLD_SITES_FILE)).into_table();
+    let table = import(
+        &companion,
+        games,
+        &dir.join(OLD_SITES_FILE),
+        &dir.join(OLD_PROFILES_DIR),
+    )
+    .into_table();
     // 文件没了或刚改了名：不管上次写过什么，都写一份
     written.remove(dir);
     write(written, dir, &table);
@@ -159,16 +196,16 @@ fn write(written: &mut BTreeMap<PathBuf, Table>, dir: &Path, table: &Table) {
 fn update_in(
     dir: &Path,
     companion: Option<&Policy>,
-    profiles: &[GameProfile],
+    games: &[KnownGame],
     change: impl FnOnce(&mut Table),
 ) -> ScopedTable {
     let mut written = WRITTEN.lock().unwrap();
     let mut table = match written.get(dir) {
         Some(table) => table.clone(),
-        None => read_or_import(&mut written, dir, companion, profiles),
+        None => read_or_import(&mut written, dir, companion, games),
     };
     change(&mut table);
-    let mut scoped = table.with_games(profiles);
+    let mut scoped = table.with_games(games);
     write(&mut written, dir, &scoped);
     // 只在这次运行里有效的完全信任叠在上面（不写盘）
     if let Some(session) = SESSION_TRUST.lock().unwrap().get(dir) {
@@ -183,27 +220,27 @@ fn update_in(
 }
 
 /// 这个目录的表：新表（第一次从旧的导入），她那一行照 config.json 刷新（页面改的就是它），变了写回新表。
-pub fn current_in(dir: &Path, companion: &Policy, profiles: &[GameProfile]) -> ScopedTable {
-    update_in(dir, Some(companion), profiles, |table| {
+pub fn current_in(dir: &Path, companion: &Policy, games: &[KnownGame]) -> ScopedTable {
+    update_in(dir, Some(companion), games, |table| {
         table.companion = companion.clone();
     })
 }
 
-/// 带范围规则的表：`companion` 是她这一刻的权限（设置里的），`profiles` 是这一刻的游戏配置。
-pub fn current(companion: &Policy, profiles: &[GameProfile]) -> ScopedTable {
-    current_in(&crate::settings::kotone_dir(), companion, profiles)
+/// 带范围规则的表：`companion` 是她这一刻的权限（设置里的），`games` 是这一刻认得的游戏。
+pub fn current(companion: &Policy, games: &[KnownGame]) -> ScopedTable {
+    current_in(&crate::settings::kotone_dir(), companion, games)
 }
 
 /// 照存着的她那一行（设置保存时刷新，[`sync_companion`]）和这一刻的游戏配置（地基自己的检查：真按之前、浏览器第一次打开
 /// 某个网站）。
 pub fn table() -> ScopedTable {
-    let profiles = crate::profile::list();
-    update_in(&crate::settings::kotone_dir(), None, &profiles, |_| {})
+    let games = crate::known_games::games_or_library();
+    update_in(&crate::settings::kotone_dir(), None, &games, |_| {})
 }
 
 /// 她的权限在设置里改了（「设置 → 权限」页改的就是它）：写回新表里的副本。
 pub fn sync_companion(companion: &Policy) {
-    current(companion, &crate::profile::list());
+    current(companion, &crate::known_games::games_or_library());
 }
 
 /// 玩家在「设置 → 权限」里改一个游戏的两个开关（只写新表，ADR 059 第 3 期）。
@@ -214,7 +251,7 @@ pub fn set_game(id: &str, name: &str, automation_input: bool, act: super::Rule) 
         name,
         automation_input,
         act,
-        &crate::profile::list(),
+        &crate::known_games::games_or_library(),
     );
 }
 
@@ -225,9 +262,9 @@ pub fn set_game_in(
     name: &str,
     automation_input: bool,
     act: super::Rule,
-    profiles: &[GameProfile],
+    games: &[KnownGame],
 ) {
-    update_in(dir, None, profiles, |table| {
+    update_in(dir, None, games, |table| {
         table.set_game(id, name, automation_input, act)
     });
 }
@@ -237,7 +274,7 @@ pub fn revoke_site(site: &str) {
     update_in(
         &crate::settings::kotone_dir(),
         None,
-        &crate::profile::list(),
+        &crate::known_games::games_or_library(),
         |table| {
             table.revoke_site(site);
         },
@@ -275,7 +312,7 @@ pub fn set_external_trust(connection: &str, agent: &str, trusted: bool) {
         connection,
         agent,
         trusted,
-        &crate::profile::list(),
+        &crate::known_games::games_or_library(),
     );
 }
 
@@ -285,9 +322,9 @@ pub fn set_external_trust_in(
     connection: &str,
     agent: &str,
     trusted: bool,
-    profiles: &[GameProfile],
+    games: &[KnownGame],
 ) {
-    update_in(dir, None, profiles, |table| {
+    update_in(dir, None, games, |table| {
         if trusted {
             table.external_agents.insert(
                 connection.to_string(),
@@ -311,7 +348,7 @@ pub fn note_plugin(id: &str, name: &str, builtin: bool, declared_tools: Vec<Stri
         name,
         builtin,
         declared_tools,
-        &crate::profile::list(),
+        &crate::known_games::games_or_library(),
     );
 }
 
@@ -322,9 +359,9 @@ pub fn note_plugin_in(
     name: &str,
     builtin: bool,
     declared_tools: Vec<String>,
-    profiles: &[GameProfile],
+    games: &[KnownGame],
 ) {
-    update_in(dir, None, profiles, |table| {
+    update_in(dir, None, games, |table| {
         let row = table.plugin_automations.entry(id.to_string()).or_default();
         row.name = name.to_string();
         row.builtin = builtin;
@@ -334,12 +371,16 @@ pub fn note_plugin_in(
 
 /// 卸载第三方插件时去掉它那一行（点过的“好”、第二档、上限、确认过的工具、接管入口方法一起去掉）：同名再装回来要重新点“好”。
 pub fn forget_plugin(id: &str) {
-    forget_plugin_in(&crate::settings::kotone_dir(), id, &crate::profile::list());
+    forget_plugin_in(
+        &crate::settings::kotone_dir(),
+        id,
+        &crate::known_games::games_or_library(),
+    );
 }
 
 /// [`forget_plugin`]，改这个目录的新表（测试用临时目录）。
-pub fn forget_plugin_in(dir: &Path, id: &str, profiles: &[GameProfile]) {
-    update_in(dir, None, profiles, |table| {
+pub fn forget_plugin_in(dir: &Path, id: &str, games: &[KnownGame]) {
+    update_in(dir, None, games, |table| {
         table.plugin_automations.remove(id);
     });
 }
@@ -355,7 +396,7 @@ pub fn set_plugin_automations(
         &crate::settings::kotone_dir(),
         id,
         change,
-        &crate::profile::list(),
+        &crate::known_games::games_or_library(),
     )
 }
 
@@ -364,10 +405,10 @@ pub fn set_plugin_automations_in(
     dir: &Path,
     id: &str,
     change: impl FnOnce(&mut super::PluginAutomations) -> Result<(), String>,
-    profiles: &[GameProfile],
+    games: &[KnownGame],
 ) -> Result<super::PluginAutomations, String> {
     let mut result = Err(format!("没有插件 {id}"));
-    update_in(dir, None, profiles, |table| {
+    update_in(dir, None, games, |table| {
         let Some(row) = table.plugin_automations.get(id) else {
             return;
         };
@@ -385,11 +426,11 @@ pub fn approve_site(site: &str) {
     approve_site_in(
         &crate::settings::kotone_dir(),
         site,
-        &crate::profile::list(),
+        &crate::known_games::games_or_library(),
     );
 }
 
 /// [`approve_site`]，记在这个目录的新表里（测试用临时目录）。
-pub fn approve_site_in(dir: &Path, site: &str, profiles: &[GameProfile]) {
-    update_in(dir, None, profiles, |table| table.approve_site(site));
+pub fn approve_site_in(dir: &Path, site: &str, games: &[KnownGame]) {
+    update_in(dir, None, games, |table| table.approve_site(site));
 }

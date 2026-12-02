@@ -84,7 +84,7 @@ export interface EventTrigger {
   game?: string | null;
   /** 对事件数据的子集匹配，数组表示“或” */
   match?: Record<string, unknown>;
-  /** 阶段保持多少秒才触发（只用于 game.phase_changed） */
+  /** 阶段保持多少秒才触发（只用于 game.phase_changed：ADR 069 第 4 期起它不会再发生，界面不再编辑，存着的照留） */
   for?: number;
   mode?: "single" | "restart" | "queued";
   oncePerMatch?: boolean;
@@ -431,6 +431,8 @@ let previewAutomations: PreviewAutomation[] = [
     description: "进加载界面时她查一下这局 10 个人的战绩，用一句话告诉你对面谁是突破口。每次花一次 AI 调用。",
     createdBy: "user", createdAtMs: t0, updatedAtMs: t0, params: [],
     action: { kind: "program", source: "ask(\"这局进加载界面了。用 lol.scout 看看对面谁是突破口，用一句话告诉我原因（说成信息，不贴标签）。\")" },
+    // 老用户以前存的样子：游戏中心的“阶段变化”（ADR 069 第 4 期删了，不会再发生；本体不写插件的事件名，进加载界面现在是英雄联盟插件
+    // 自己登记的事）。阶段选择随游戏中心删了，说明只写“阶段变化”
     on: { event: ["game.phase_changed"], game: "lol", match: { to: "loading" }, oncePerMatch: true, enabled: false },
     usesWindow: false, asks: true,
   },

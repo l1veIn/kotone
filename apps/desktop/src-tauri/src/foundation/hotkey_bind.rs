@@ -85,6 +85,10 @@ pub(crate) fn state(settings: &Settings, catalog: &Catalog, binding: &Binding) -
         return CustomState::Ready;
     };
     let Some(entry) = catalog.get(tool) else {
+        // 删掉了、不会再回来的（ADR 069 第 4 期的 game.* / profiles.*）：热键留在表里、不登记，写原因（不当成插件关着）
+        if let Some(note) = kotone_core::upgrade::removed_tool_note(tool) {
+            return CustomState::Blocked(format!("{note}：去「设置 → 热键」换一个或删掉"));
+        }
         if let Some(reason) = sources_off(settings, tool) {
             return CustomState::Blocked(reason);
         }
@@ -453,6 +457,11 @@ mod tests {
         assert!(matches!(
             state_of(&settings, json!({"key": "F1", "tool": "nobody.thing", "id": "a"})),
             CustomState::Blocked(r) if r.contains("找不到")
+        ));
+        // ADR 069 第 4 期删掉的工具（审查 5）：按不了（不登记），原因是“这个工具没了”，不是插件关着
+        assert!(matches!(
+            state_of(&settings, json!({"key": "F1", "tool": "game.focus", "id": "a"})),
+            CustomState::Blocked(r) if r.contains("game.focus 这个工具没了") && r.contains("game-library.focus")
         ));
         // 运行自动化：权限里 automation.run 设成每次问的按不了（热键上没法问）
         let mut asked = settings.clone();

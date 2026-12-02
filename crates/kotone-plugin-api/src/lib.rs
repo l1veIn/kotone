@@ -32,7 +32,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 pub use kotone_core::catalog::EventSpec;
-pub use kotone_core::games::{Observation, Phase};
 pub use kotone_core::hotkey_commands::{CommandKind, CommandSpec};
 pub use kotone_core::inject::CancelToken;
 pub use kotone_core::output::game_chat::provider::{
@@ -745,12 +744,93 @@ pub trait Plugin: Send + Sync + 'static {
     }
 }
 
-/// 游戏中心里现在在玩的那个游戏（[`Host::playing_game`]）。
+/// 所有游戏共用的阶段（老插件 api 报阶段用，[`Host::game_observe`]）。ADR 069 第 4 期删了游戏中心（本体不再合成阶段、不再让
+/// 插件认领阶段），宿主收到也无事可做；类型从 `kotone_core::games` 挪来，英雄联盟、CS2 插件重做时连调用一起删。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// 没在跑。
+    #[default]
+    Stopped,
+    /// 在跑，不知道细节。
+    Running,
+    /// 大厅、主界面。
+    Menu,
+    /// 排队、确认。
+    Queue,
+    /// 选英雄、选角色、热身。
+    PreMatch,
+    /// 加载。
+    Loading,
+    /// 对局中。
+    InMatch,
+    /// 结算。
+    PostMatch,
+}
+
+impl Phase {
+    pub const ALL: [Phase; 8] = [
+        Phase::Stopped,
+        Phase::Running,
+        Phase::Menu,
+        Phase::Queue,
+        Phase::PreMatch,
+        Phase::Loading,
+        Phase::InMatch,
+        Phase::PostMatch,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Phase::Stopped => "stopped",
+            Phase::Running => "running",
+            Phase::Menu => "menu",
+            Phase::Queue => "queue",
+            Phase::PreMatch => "pre_match",
+            Phase::Loading => "loading",
+            Phase::InMatch => "in_match",
+            Phase::PostMatch => "post_match",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Phase::Stopped => "没在跑",
+            Phase::Running => "在跑",
+            Phase::Menu => "大厅",
+            Phase::Queue => "排队",
+            Phase::PreMatch => "选英雄",
+            Phase::Loading => "加载",
+            Phase::InMatch => "对局中",
+            Phase::PostMatch => "结算",
+        }
+    }
+
+    /// 算不算在“一局”里：选英雄、加载、对局中；只看进程的游戏在跑就算。
+    pub fn in_match(self) -> bool {
+        matches!(
+            self,
+            Phase::Running | Phase::PreMatch | Phase::Loading | Phase::InMatch
+        )
+    }
+}
+
+/// 老插件 api 每一轮对一个游戏的观察（[`Host::game_observe`]；同 [`Phase`]，宿主无事可做）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Observation {
+    pub phase: Phase,
+    pub native_phase: String,
+    pub attrs: Map<String, Value>,
+    /// 谁报的（`lol/client`……），只是说明。
+    pub source: String,
+}
+
+/// 现在在玩的那个游戏（[`Host::playing_game`]）：游戏库的状态里前台认得的游戏，没有就最早开的那个。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Playing {
-    /// 游戏配置 id（报事件时用它）。
+    /// 游戏 id（游戏库认的；报事件时用它）。
     pub game: String,
-    /// 这一局的编号（游戏中心起的，一局里不变）；不在一局里、或者这个游戏分不出局（只看进程的游戏）时为空。
+    /// 这一局的编号：ADR 069 第 4 期删了游戏中心（不再合成阶段、分局），一直是空的；插件接口只加不改，留着。
     pub match_id: String,
 }
 
@@ -884,11 +964,17 @@ pub trait Host: Send + Sync {
     fn process_ids(&self, exe: &str) -> Vec<u32>;
     /// 某个进程的命令行（不用管理员；读不到时 None）。英雄联盟客户端的端口和令牌在这里（ADR 035）。
     fn process_command_line(&self, pid: u32) -> Option<String>;
-    /// 游戏中心（ADR 036）：报某个游戏现在的阶段和状态。
-    fn game_observe(&self, game: &str, observation: Observation);
-    /// 游戏中心：认领（true）或交回（false）某个游戏的阶段。认领了以后进程那一路不再报阶段。
-    fn game_claim(&self, game: &str, claimed: bool);
-    /// 游戏中心：报一件游戏专用的事（`<适配器>.<名字>`）。`kind` 要是清单 `[[events]]` 里登记过的，宿主不收没登记的。
+    /// 以前报给游戏中心（ADR 036）的某个游戏现在的阶段和状态。ADR 069 第 4 期删了游戏中心：别的游戏插件的阶段由那个插件
+    /// 自己发事件，宿主不再收（无事可做）；英雄联盟、CS2 插件重做时连调用一起删。
+    fn game_observe(&self, game: &str, observation: Observation) {
+        let _ = (game, observation);
+    }
+    /// 以前向游戏中心认领（true）或交回（false）某个游戏的阶段。同 [`Host::game_observe`]：无事可做。
+    fn game_claim(&self, game: &str, claimed: bool) {
+        let _ = (game, claimed);
+    }
+    /// 报一件游戏专用的事（`<适配器>.<名字>`），宿主直接发到总线上（ADR 069 第 4 期起不再经游戏中心）。`kind` 要是清单
+    /// `[[events]]` 里登记过的，宿主不收没登记的。
     fn game_event(
         &self,
         game: &str,
@@ -897,7 +983,7 @@ pub trait Host: Send + Sync {
         data: Map<String, Value>,
         game_time: Option<f64>,
     );
-    /// 游戏中心里现在在玩的游戏：在跑的游戏里窗口在前台的那个；没有在前台的、只有一个在跑时就是它；都不是 = None。
+    /// 现在在玩的游戏（游戏库的状态）：前台认得的游戏，没有就最早开的那个；都没有（或游戏库关着）= None。
     /// 不是游戏插件、自己不知道是哪个游戏的插件（同传、游戏语音）报事件（[`Host::game_event`]）、按局分卡片时用。
     fn playing_game(&self) -> Option<Playing> {
         None

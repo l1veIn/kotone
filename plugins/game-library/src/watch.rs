@@ -101,7 +101,9 @@ impl Change {
                 played_seconds,
                 started_at,
             } => {
-                json!({"game": game, "name": name, "playedSeconds": played_seconds, "startedAt": started_at})
+                // elapsedSeconds：同 playedSeconds。0.2.0 以前游戏中心的 game.stopped 叫这个名字，玩家的自动化升级时触发改名成
+                // 游戏库的 stopped（ADR 069 第 4 期），读 elapsedSeconds 的（参数 elapsed_seconds）照旧拿得到（审查 5，保守）
+                json!({"game": game, "name": name, "playedSeconds": played_seconds, "elapsedSeconds": played_seconds, "startedAt": started_at})
             }
             Self::Focused { game } | Self::Unfocused { game } => json!({"game": game}),
         }
@@ -542,9 +544,10 @@ mod tests {
                 started_at: 10_000
             }]
         );
+        // ADR 069 第 4 期审查 5：同时带 elapsedSeconds（以前游戏中心 game.stopped 的名字），和 playedSeconds 一样
         assert_eq!(
             c[0].data(),
-            json!({"game": "lol", "name": "League of Legends", "playedSeconds": 31 * 60, "startedAt": 10_000})
+            json!({"game": "lol", "name": "League of Legends", "playedSeconds": 31 * 60, "elapsedSeconds": 31 * 60, "startedAt": 10_000})
         );
         // 问不到：从第一次看到算
         let c = t.step_with(&procs(&["cs2.exe"]), None, 5_000_000, &started);

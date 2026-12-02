@@ -64,7 +64,7 @@ impl StopReason {
             }
             Self::WindowChanged => "游戏窗口尺寸变了，旧坐标和编号已作废：先 game.look 再操作。",
             Self::WindowClosed => "游戏窗口已经关闭。",
-            Self::NotForeground => "游戏一直不在前台：请玩家切回游戏，或先用 game.focus。",
+            Self::NotForeground => "游戏一直不在前台：请玩家切回游戏，或先用 game-library.focus。",
             Self::PointCovered => {
                 "要点的位置被别的程序窗口盖住了，没有点：请玩家把它移开，或换个位置。"
             }

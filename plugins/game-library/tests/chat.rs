@@ -14,10 +14,11 @@ use kotone_plugin_game_library::library::{Edit, Library};
 use kotone_plugin_game_library::system::FakeSystem;
 use serde_json::{json, Value};
 
-/// 以前本体自带的游戏配置（`kotone-core` 的 `resources/profiles`，第 1e 期随旧的游戏配置一起删）。
+/// 以前本体自带的游戏配置（`kotone-core` 的 `resources/profiles`，ADR 069 第 4 期随旧的游戏配置一起删了）：删以前原样拷进
+/// `tests/fixtures/old-profiles/`，对拍和升级测试照它（老用户磁盘上的就是这个样子）。
 fn old_builtin(id: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../crates/kotone-core/resources/profiles")
+        .join("tests/fixtures/old-profiles")
         .join(format!("{id}.json"));
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }

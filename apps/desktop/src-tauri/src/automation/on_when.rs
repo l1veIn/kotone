@@ -14,7 +14,9 @@
 //! - **`for_secs`**：状态表写同样的值不发帧，等满 N 秒靠这里自己到点再求一次（`WhenEdges::next_due`）。
 //! - **复位**：命名空间清空（`Cleared` 帧：插件停了、崩了、数据源不可用）由 `WhenEdges` 照帧复位，`ask()` 的次数一起清零；
 //!   对局切换由游戏事件触发的线程转过来（[`match_switched`]：`game.match_started` / `game.stopped` 复位管这个游戏的插件的
-//!   命名空间——照插件清单写的游戏，[`game_plugins`]——插件 id 和游戏 id 不同名也认）。
+//!   命名空间——照插件清单写的游戏，[`game_plugins`]——插件 id 和游戏 id 不同名也认）。游戏中心 ADR 069 第 4 期删了，这两件
+//!   不再发生：游戏关了改认插件声明的“游戏关了”信号（游戏库的，[`game_stopped`]，和以前的 `game.stopped` 一样复位）；一局开始
+//!   游戏库不再合成（ADR 069），各游戏插件自己的“开局”事件要不要复位**待玩家定**，这一期不复位。
 //! - **超时太多次的先停掉**：`WhenEdges` 停掉的写日志；再存一次时保存结果里提一句。
 
 use std::sync::{Condvar, Mutex, OnceLock};
@@ -103,6 +105,18 @@ impl Shared {
     /// 对局切换：这件事是一局开始或游戏退出，就复位管这个游戏的插件的命名空间下的 `on.when` 和 `ask()` 次数。
     pub(crate) fn match_switched(&mut self, event: &Event) {
         for namespace in kotone_script::triggers::match_switched(event, &self.games) {
+            self.edges.reset(&namespace);
+            self.asks.reset(&namespace);
+        }
+    }
+
+    /// 这个游戏关了（插件声明成“游戏关了”的信号，例如游戏库的）：复位管这个游戏的插件的命名空间下的 `on.when` 和 `ask()`
+    /// 次数，和以前游戏中心的 `game.stopped` 一样（ADR 069 第 4 期）。
+    pub(crate) fn game_stopped(&mut self, game: &str) {
+        if game.is_empty() {
+            return;
+        }
+        for namespace in self.games.namespaces(game) {
             self.edges.reset(&namespace);
             self.asks.reset(&namespace);
         }
@@ -325,6 +339,11 @@ pub(crate) fn saved(automation: &Automation, store: &StateStore) -> Vec<String> 
 /// 对局切换（游戏事件触发的线程转过来）。
 pub fn match_switched(event: &Event) {
     lock().match_switched(event);
+}
+
+/// 游戏关了（插件声明的“游戏关了”信号，游戏事件触发的线程转过来）。
+pub fn game_stopped(game: &str) {
+    lock().game_stopped(game);
 }
 
 /// 状态条件触发的执行要叫她一次（`DesktopHost::ask_checked`）：到了上限返回为什么。

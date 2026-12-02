@@ -243,7 +243,7 @@ test("a 0.1 plugin's events are not offered for new automations (they can't arri
   const editor = automation.getByTestId("automation-editor");
   await editor.getByTestId("automation-trigger-enabled").check();
   // 要升级的插件的事不在能选的里面（不会发生）；事件目录里照样有它（标着要升级），已存的自动化编辑时认得（后端
-  // `legacy_events_stay_in_the_catalog_marked_off`、gameEvents.ts 的 legacyEvents）
+  // `legacy_events_stay_in_the_catalog_marked_off`、automationTriggers.ts 的 legacyEvents）
   await editor.getByTestId("automation-trigger-event").click();
   await expect(page.getByRole("option", { name: /体力用完了/ })).toHaveCount(0);
 });

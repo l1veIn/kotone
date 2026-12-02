@@ -12,11 +12,9 @@ use std::sync::{Arc, OnceLock};
 use crate::companion::{agent, assistant};
 use crate::foundation::hearing::app_audio as voice_listen;
 use crate::foundation::{attention, computer, game_chat, model_catalog, ocr_engines, settings_cmd};
-use crate::plugins::game_library::games;
 use crate::plugins::gate;
 
 use kotone_core::catalog::Caller;
-use kotone_core::games::Observation;
 use kotone_plugin::manifest::Audience;
 use kotone_plugin_api::{BoxFuture, Host, Manifest, Offer, Plugin, ToolResult, ToolSpec};
 use serde_json::{json, Map, Value};
@@ -231,18 +229,22 @@ impl DesktopHost {
     }
 }
 
-/// 现在在玩的游戏（[`Host::playing_game`]）：在跑的游戏里窗口在前台的那个；没有在前台的、只有一个在跑时就是它。
-fn playing_of(
-    playing: &[kotone_core::catalog::state::Playing],
-) -> Option<kotone_plugin_api::Playing> {
-    let state = playing
-        .iter()
-        .find(|s| s.focused)
-        .or_else(|| (playing.len() == 1).then(|| &playing[0]))?;
-    Some(kotone_plugin_api::Playing {
-        game: state.game.clone(),
-        match_id: state.match_id.clone().unwrap_or_default(),
-    })
+/// 老插件 api 报的一件游戏专用的事（`<插件>.<名字>`，清单里登记过的）成为总线上的事件：在这个游戏里、来源是报它的插件
+/// （ADR 057）。以前经游戏中心（`game_library::games`，ADR 069 第 4 期删了）补上“这一局”的编号；游戏库不再合成阶段和局，
+/// 事件不带局（`match`），一局里的事由报它的插件自己说清楚。
+pub(crate) fn game_event_of(
+    plugin: &str,
+    game: &str,
+    kind: &str,
+    data: Map<String, Value>,
+    game_time: Option<f64>,
+    now_ms: u64,
+) -> kotone_core::bus::Event {
+    kotone_core::bus::Event::new(kind, Caller::plugin(plugin))
+        .in_game(game)
+        .at(now_ms)
+        .at_game_time(game_time)
+        .with_data(data)
 }
 
 /// 谁调了插件的工具 → 插件经入口发话时算谁在发（入口按它判前台规矩、记占用者）。页面调的不算：玩家点页面时
@@ -296,15 +298,6 @@ impl Host for DesktopHost {
         kotone_platform_windows::process_cmdline::command_line(pid)
     }
 
-    /// 事件算这个插件发的（ADR 057：来源按报它的插件记，`Observation::source` 只是说明）。
-    fn game_observe(&self, game: &str, observation: Observation) {
-        games::observe(&self.app, game, observation, &Caller::plugin(&self.id));
-    }
-
-    fn game_claim(&self, game: &str, claimed: bool) {
-        games::claim(game, claimed);
-    }
-
     fn game_event(
         &self,
         game: &str,
@@ -322,19 +315,26 @@ impl Host for DesktopHost {
             return;
         }
         let _ = source; // 来源按报它的插件记（ADR 057）
-        games::push(
-            &self.app,
+        let event = game_event_of(
+            &self.id,
             game,
             kind,
-            &Caller::plugin(&self.id),
             data,
             game_time,
+            kotone_ai::agent::now_ms(),
         );
+        if let Err(e) = kotone_core::bus::publish(event) {
+            kotone_core::log::log(&format!("插件 {} 的游戏事件 {kind} 没发出去：{e}", self.id));
+        }
     }
 
-    /// 现在在玩的游戏：读地基的“现在的状态”（`kotone.state`，ADR 058 第 2 期；地基照总线上的游戏事件记）。
+    /// 现在在玩的游戏：游戏库的状态（`kotone_core::known_games::current`：在前台的认得的游戏，没有就是最早开的那个，1c 定的）。
+    /// 游戏库不再合成局，`match_id` 总是空的（ADR 069 第 4 期）。
     fn playing_game(&self) -> Option<kotone_plugin_api::Playing> {
-        playing_of(&kotone_core::catalog::state::board().playing())
+        kotone_core::known_games::current().map(|game| kotone_plugin_api::Playing {
+            game,
+            match_id: String::new(),
+        })
     }
 
     fn app_version(&self) -> String {
@@ -1101,7 +1101,7 @@ pub fn open_page(app: &AppHandle, args: &Value) -> Result<Value, String> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|u| !u.is_empty())
-        .ok_or("要写 page（页面地址，如 ui://kotone/lol/match）")?;
+        .ok_or("要写 page（页面地址，如 ui://kotone/<插件 id>/<页面>）")?;
     let params = args.get("params").cloned().unwrap_or(Value::Null);
     if !params.is_null() && !params.is_object() {
         return Err("params 要是对象".into());
@@ -1265,9 +1265,13 @@ pub fn list(app: &AppHandle) -> Value {
                     item["remote"] = super::host::third_party::describe(r);
                 } else {
                     item["about"] = builtin_about(&m.id, &version);
-                    // 走插件桥的内置插件：翻译、页面（MCP App）、是不是游戏库（ADR 069 第 4 期）
+                    // 走插件桥的内置插件：翻译、页面（MCP App）、是不是游戏库（ADR 069 第 4 期）；它登记的事件也放进清单的
+                    // `events`（和老插件同一个样子：`type`、`label`、`data`、`needs`），界面的事件目录照它显示“游戏关了”，不显示
+                    // 原始的事件名（ADR 069 第 4 期，1e 留下的）。老插件表里的清单不带（事件目录从新宿主合，不重复）
                     if let Some(builtin) = super::host::builtin::find(&m.id) {
                         item["bridge"] = super::host::builtin::describe(builtin);
+                        item["manifest"]["events"] =
+                            json!(super::host::builtin::event_specs(builtin));
                     }
                 }
                 item
@@ -1279,6 +1283,181 @@ pub fn list(app: &AppHandle) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR 057“怎么验收”：一局里英雄联盟插件报的“买了装备”（宿主 `DesktopHost::game_event` → [`game_event_of`]）发到总线上，
+    /// 外部 Agent 的 `event.read {"types": ["lol.*"]}` 读得到（工具服务挂在同一条总线上，对外事件流是它上面的筛子）。事件名从
+    /// 合并后的事件目录里找（本体的代码里不写插件登记的事件名，kotone-plugin-api 的 tests/event_boundaries.rs）。以前经游戏中心
+    /// （`games::push`，ADR 069 第 4 期删了）：事件不再带“这一局”（`match`），游戏中心合成的 `game.*` 也没有了。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn external_agents_read_the_lol_item_event() {
+        use kotone_core::bus::Bus;
+        use kotone_platform_windows::window_tools::{GdiForegroundCapturer, WindowsWindowObserver};
+        use kotone_tools::{EventReadArgs, ServiceDeps, ServiceLimits, ToolService};
+
+        let catalog = Arc::new(crate::foundation::bus::event_catalog(
+            &kotone_core::settings::Settings::default(),
+        ));
+        let item = catalog
+            .entries()
+            .iter()
+            .find(|e| {
+                e.plugin.as_ref().is_some_and(|(id, _)| id == "lol")
+                    && e.spec.kind.ends_with(".item")
+            })
+            .expect("英雄联盟插件登记了买装备的事")
+            .clone();
+        assert!(item.external);
+        let lookup = catalog.clone();
+        let bus = Arc::new(Bus::default().checking_schema(true));
+        bus.set_lookup(Arc::new(move |kind: &str| lookup.info(kind)));
+        let service = ToolService::new_on(
+            ServiceDeps {
+                instance_id: "inst-bus-test".into(),
+                app_version: "0.0.0-test".into(),
+                observer: Arc::new(WindowsWindowObserver),
+                capturer: Arc::new(GdiForegroundCapturer),
+                local_model_phase: Arc::new(|| "unloaded".into()),
+                limits: ServiceLimits::default(),
+                clock: Arc::new(kotone_tools::artifacts::SystemClock),
+                ocr_backends: vec![],
+                host: Arc::new(kotone_tools::host::NoAppHost),
+            },
+            bus.clone(),
+        );
+
+        let data: Map<String, Value> = item
+            .spec
+            .data
+            .keys()
+            .map(|field| (field.clone(), Value::from("示例")))
+            .collect();
+        let event = game_event_of("lol", "lol", &item.spec.kind, data, Some(612.0), 2_000);
+        assert_eq!(event.source, Caller::plugin("lol"), "来源按报它的插件记");
+        bus.publish(event).unwrap();
+
+        let read = service
+            .read_events(
+                EventReadArgs {
+                    types: Some(vec!["lol.*".into()]),
+                    ..EventReadArgs::default()
+                },
+                0,
+            )
+            .await
+            .unwrap();
+        let got = read["events"].as_array().unwrap();
+        assert_eq!(got.len(), 1, "{read}");
+        assert_eq!(got[0]["type"], item.spec.kind.as_str());
+        assert_eq!(got[0]["game"], "lol");
+        service.close();
+    }
+
+    /// ADR 057“怎么验收”：CS2 录下来的几帧 GSI（`plugins/cs2/tests/fixtures`：主菜单、热身、第 7 回合下了包、我死了在看
+    /// 队友、比赛结束）喂给 CS2 插件的引擎，它报的事经宿主（[`game_event_of`]）发到总线上，自动化的触发从总线上收，和不经总线
+    /// 直接交给 `Triggers` 的一样；一件都没丢、没被限流。事件名用插件自己的常量（本体的代码里不写插件登记的事件名）。以前经游戏
+    /// 中心合成阶段（`Hub`，ADR 069 第 4 期删了）：引擎报的阶段（`Action::Observe`）没人收了，`game.started` / “每局一次”的
+    /// `game.match_started` 不再发生，那条触发删了。
+    #[test]
+    fn recorded_cs2_frames_fire_the_same_automations_through_the_bus() {
+        use kotone_core::bus::{Bus, Event, Filter};
+        use kotone_plugin_cs2::engine::{
+            Action, Engine, EV_BOMB_PLANTED, EV_MATCH_ENDED, EV_MY_DEATH, GAME,
+        };
+        use kotone_script::triggers::{validate_trigger, Armed, EventTrigger, Fire, Triggers};
+
+        let catalog = Arc::new(crate::foundation::bus::event_catalog(
+            &kotone_core::settings::Settings::default(),
+        ));
+        let trigger = |value: Value| -> EventTrigger {
+            validate_trigger(&serde_json::from_value(value).unwrap(), &catalog).unwrap()
+        };
+        let triggers = [
+            ("any", trigger(json!({"event": [format!("{GAME}.*")]}))),
+            (
+                "planted",
+                trigger(json!({"event": [EV_BOMB_PLANTED], "game": GAME})),
+            ),
+            (
+                "died",
+                trigger(json!({"event": [EV_MY_DEATH], "game": GAME})),
+            ),
+            ("over", trigger(json!({"event": [EV_MATCH_ENDED]}))),
+        ];
+        let armed: Vec<Armed> = triggers
+            .iter()
+            .map(|(id, trigger)| Armed { id, trigger })
+            .collect();
+
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../plugins")
+            .join(GAME)
+            .join("tests/fixtures");
+        let mut engine = Engine::default();
+        let mut frames: Vec<Vec<Event>> = Vec::new();
+        for (n, name) in [
+            "menu",
+            "warmup",
+            "live_bomb_planted",
+            "dead_spectating_teammate",
+            "gameover",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let text = std::fs::read_to_string(fixtures.join(format!("{name}.json"))).unwrap();
+            let post: Value = serde_json::from_str(&text).unwrap();
+            let at = 1_000 + 60_000 * n as u64;
+            let mut frame = Vec::new();
+            for action in engine.feed(kotone_plugin_cs2::gsi::parse(&post), at) {
+                if let Action::Event { kind, data } = action {
+                    frame.push(game_event_of(GAME, GAME, kind, data, None, at));
+                }
+            }
+            frames.push(frame);
+        }
+        let all: Vec<String> = frames.iter().flatten().map(|e| e.kind.clone()).collect();
+        assert!(all.iter().any(|k| k == EV_BOMB_PLANTED), "{all:?}");
+        let biggest = frames.iter().map(Vec::len).max().unwrap();
+        assert!(biggest <= kotone_core::bus::RATE_LIMIT, "一帧 {biggest} 件");
+
+        type Fired = (String, String, Value);
+        let fired = |fires: Vec<Fire>| -> Vec<Fired> {
+            fires
+                .into_iter()
+                .map(|f| (f.automation, f.event.kind, f.event.data))
+                .collect()
+        };
+        let mut direct = Triggers::default();
+        let mut through_bus = Triggers::default();
+        let mut total = 0;
+        for (n, frame) in frames.into_iter().enumerate() {
+            let now = 10_000 * (n as u64 + 1);
+            let want: Vec<Fired> = frame
+                .iter()
+                .flat_map(|e| fired(direct.on_event(&armed, e, now)))
+                .collect();
+            // 一帧是 CS2 推来的一次 GSI：每帧一条新总线，等于隔开了限流的那一秒
+            let lookup = catalog.clone();
+            let bus = Bus::default().checking_schema(true);
+            bus.set_lookup(Arc::new(move |kind: &str| lookup.info(kind)));
+            let on = bus.subscribe("automation.on", Filter::triggerable(), 1024);
+            let sent = frame.len();
+            let failed: Vec<String> = frame
+                .into_iter()
+                .filter_map(|e| bus.publish(e).err().map(|err| err.to_string()))
+                .collect();
+            assert!(failed.is_empty(), "第 {n} 帧没发出去：{failed:?}");
+            let received: Vec<Event> = std::iter::from_fn(|| on.try_recv()).collect();
+            assert_eq!(received.len(), sent, "第 {n} 帧丢了");
+            let got: Vec<Fired> = received
+                .iter()
+                .flat_map(|e| fired(through_bus.on_event(&armed, e, now)))
+                .collect();
+            assert_eq!(got, want, "第 {n} 帧");
+            total += want.len();
+        }
+        assert!(total >= 3, "这几帧确实触发了好几条自动化：{total}");
+    }
 
     /// 内置插件的「插件信息」（ADR 049 D7）：作者 Kotone、仓库指向 l1veIn/kotone 里这个插件的目录、MIT、版本是 Kotone 的；
     /// 每个内置插件都有 plugins/<id>（仓库链接点得开）。
@@ -1317,33 +1496,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// 同传、游戏语音报事件、按局分卡片时问“现在在玩哪个游戏”：前台的那个；都不在前台时只有一个在跑才算。
-    #[test]
-    fn the_playing_game_is_the_focused_one_or_the_only_one() {
-        use kotone_core::catalog::state::Playing;
-        let state = |game: &str, focused: bool, match_id: &str| Playing {
-            game: game.into(),
-            focused,
-            phase: Some("in_match".into()),
-            match_id: Some(match_id.to_string()).filter(|m| !m.is_empty()),
-            since_ms: 0,
-        };
-        assert_eq!(playing_of(&[]), None);
-        let only = playing_of(&[state("pubg", false, "")]).unwrap();
-        assert_eq!((only.game.as_str(), only.match_id.as_str()), ("pubg", ""));
-        let two = [state("pubg", false, ""), state("lol", true, "m3")];
-        let front = playing_of(&two).unwrap();
-        assert_eq!(
-            (front.game.as_str(), front.match_id.as_str()),
-            ("lol", "m3")
-        );
-        assert_eq!(
-            playing_of(&[state("pubg", false, ""), state("lol", false, "m3")]),
-            None,
-            "两个都在跑、都不在前台：不知道是哪个"
-        );
     }
 
     /// 插件经入口发话（ADR 041 第 3 期）照调它的人的规矩：她、外部 Agent、玩家设下的（热键、自动化）；页面调的不能发。
@@ -1566,7 +1718,7 @@ visible_to = ["page"]
             manifest: FAKE,
             server: fake_server,
             side_effects: &[],
-            slow: &[],
+            background_only: &[],
             enabled_by_default: true,
             automations: &[],
             messages: &[],

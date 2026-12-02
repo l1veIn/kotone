@@ -22,6 +22,8 @@
 //! 的六个工具进了程序（和本体同类的 `game.*` 一样的询问规则；第 1d 期以前不进她的清单和外部 Agent，[`as_before_069_1`]）。
 //! ADR 069 第 3 期：删了 `game.recap`，她多了 `memory.match_log`，多了 `companion.activity`（[`as_before_069_3`]）。
 //! ADR 069 第 4 期：游戏库多了五个只给它自己页面的工具，哪个出口都没有（[`as_before_069_4`]）。
+//! ADR 069 第 4 期下半：删了本体的 `game.*`、`profiles.*`，游戏库的工具给她和外部 Agent（[`as_before_069_4_removed`]、
+//! [`restore_removed_069_4`]）。
 //! 快照只在登记前生成过一次，不重新生成：出口以后再变，就在这里写明变了什么。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -292,7 +294,7 @@ fn as_before_061_2(mut current: Value, before: &Value) -> Value {
             let at = position(list, tool);
             assert_eq!(
                 list[at]["description"],
-                json!(fingerprint(&catalog.get(tool).unwrap().description)),
+                json!(fingerprint(&catalog_description(tool))),
                 "{exit} {tool}"
             );
             list[at]["description"] = json!(fingerprint(&before_061(tool)));
@@ -335,12 +337,25 @@ const RUNS_WHEN_075_3: &str = ", when {state, when, forSecs} when a state condit
 
 /// 这条说明在 ADR 061 第 2 期改名以前的样子（先去掉 ADR 063 第 1 期加的那一句 [`HOLD_KEY_063_1`] 和 ADR 056 第 4 期加的
 /// [`LISTEN_056_4`]，再照 `REWORDED_IN_061` 还原）。
-fn before_061(tool: &str) -> String {
+/// 目录里这个工具现在的说明，ADR 069 第 4 期审查 4 改的那几句（`kotone_core::catalog::host::REWORDED_IN_069_4`）还原回去：
+/// 往前还原的每一步都从这里取（kotone-cli 的 MCP 快照测试同样还原）。
+fn catalog_description(tool: &str) -> String {
     let mut text = super::catalog::catalog()
         .get(tool)
         .unwrap()
         .description
         .clone();
+    for (t, now, was) in kotone_core::catalog::host::REWORDED_IN_069_4 {
+        if *t == tool {
+            assert_eq!(text.matches(now).count(), 1, "{tool}：069 第 4 期那一句");
+            text = text.replacen(now, was, 1);
+        }
+    }
+    text
+}
+
+fn before_061(tool: &str) -> String {
+    let mut text = catalog_description(tool);
     if tool == "automation.run" {
         assert_eq!(text.matches(HOLD_KEY_063_1).count(), 1, "063 第 1 期那一句");
         text = text.replacen(HOLD_KEY_063_1, "", 1);
@@ -415,6 +430,12 @@ fn as_before_the_merge(mut current: Value, before: &Value) -> Value {
         .unwrap()
         .description
         .replacen(", kotone.stopped", "", 1)
+        // ADR 069 第 4 期：game.state 删了，说明里“看 game.state”换成“登记在各插件的清单里”
+        .replacen(
+            "each plugin lists them in its manifest, e.g. the game library's game started / stopped",
+            "game.state lists what each game can report",
+            1,
+        )
         .replace(
             "say.delivered, say.failed",
             "agent.reply.delivered, agent.reply.failed",
@@ -457,18 +478,9 @@ fn as_before_the_merge(mut current: Value, before: &Value) -> Value {
         let at = position(list, "ui.open");
         list[at]["description"] = open.clone();
     }
-    // 同上：game.list 的说明里 allowAutomationInput 改成读「设置 → 权限」
-    let list_text = catalog.get("game.list").unwrap().description.clone();
-    let now = "allowAutomationInput (the game's row in Settings → Permissions: false = automation programs, her game.act and external Agents can't press keys in this game)";
-    let then =
-        "allowAutomationInput (false = automation programs refuse to press keys in this game)";
-    assert!(list_text.contains(now));
-    let list_text = json!(fingerprint(&list_text.replace(now, then)));
-    for exit in ["companion", "external"] {
-        let list = current[exit].as_array_mut().unwrap();
-        let at = position(list, "game.list");
-        list[at]["description"] = list_text.clone();
-    }
+    // 同上：game.list 的说明里 allowAutomationInput 改成读「设置 → 权限」。ADR 069 第 4 期删了 game.list：它已经由
+    // [`restore_removed_069_4`] 照快照原样放回去，这里不用再还原
+    assert!(catalog.get("game.list").is_none());
     current
 }
 
@@ -489,12 +501,14 @@ fn as_before_061_4(mut current: Value, before: &Value) -> Value {
         assert_eq!(at, position(old_list, OLD), "{exit} 位置不变");
         list[at]["name"] = json!(OLD);
         for tool in ["models.activate", "game.focus"] {
+            // game.focus 删了（ADR 069 第 4 期）：[`restore_removed_069_4`] 已经照快照原样放回去
+            if super::catalog::catalog().get(tool).is_none() {
+                continue;
+            }
             let at = position(list, tool);
             assert_eq!(
                 list[at]["description"],
-                json!(fingerprint(
-                    &super::catalog::catalog().get(tool).unwrap().description
-                )),
+                json!(fingerprint(&catalog_description(tool))),
                 "{exit} {tool}"
             );
             list[at]["description"] = json!(fingerprint(&before_061(tool)));
@@ -851,7 +865,13 @@ fn as_before_075_3(mut current: Value) -> Value {
     use kotone_core::catalog::host as h;
     let catalog = super::catalog::catalog();
     let save = catalog.get(h::TOOL_AUTOMATION_SAVE).unwrap();
-    let mut before = save.input.clone();
+    // ADR 069 第 4 期审查 4：on.event 的说明去掉了 game.phase_changed 的例子（ON_EVENT_069_4）：先还原，下面照它比
+    let mut save_input = save.input.clone();
+    let (now, was) = h::ON_EVENT_069_4;
+    let event = &mut save_input["properties"]["on"]["properties"]["event"]["description"];
+    assert_eq!(*event, now);
+    *event = json!(was);
+    let mut before = save_input.clone();
     let on = before["properties"]["on"].as_object_mut().unwrap();
     assert!(on.remove("description").is_some(), "on 上多了一句说明");
     let properties = on["properties"].as_object_mut().unwrap();
@@ -897,7 +917,7 @@ fn as_before_075_3(mut current: Value) -> Value {
 /// ["automation"]`）：她的清单、外部 Agent 的列表里没有（免得和本体的 `game.*` 两套重复）。程序里调它们怎么样（存下的要不要
 /// 确认、临时程序能不能调）和本体同类的工具一样（开游戏、去更新 = `game.launch`，关游戏 = `game.close`，切前台 =
 /// `game.focus`，找游戏 = `game.installed`，在玩什么 = `game.state`）。先查是这个样子，再拿掉。
-fn as_before_069_1(mut current: Value) -> Value {
+fn as_before_069_1(mut current: Value, before: &Value) -> Value {
     let manifest =
         kotone_plugin::Manifest::from_toml(kotone_plugin_game_library::MANIFEST).unwrap();
     let like = |name: &str| match name {
@@ -937,7 +957,12 @@ fn as_before_069_1(mut current: Value) -> Value {
         let state = programs
             .remove(name)
             .unwrap_or_else(|| panic!("程序里查得到 {name}"));
-        assert_eq!(state, programs[old], "{name} 和 {old}");
+        // 本体那个工具 ADR 069 第 4 期删了：和快照里它的样子比
+        let like = programs
+            .get(old)
+            .cloned()
+            .unwrap_or_else(|| before["automation"][old].clone());
+        assert_eq!(state, like, "{name} 和 {old}");
     }
     current
 }
@@ -948,7 +973,7 @@ fn as_before_069_1(mut current: Value) -> Value {
 ///
 /// 第 2 期下半（没有专门插件的游戏的聊天搬进游戏库）又多了切频道（`game-library.channel.next`，改这个游戏选的频道，副作用标记
 /// `writes-profiles`）：同样只给自动化，程序里和 `profiles.save` 一样；热词（`game-library.hotwords`）谁都不给，哪个出口都没有。
-fn as_before_069_2(mut current: Value) -> Value {
+fn as_before_069_2(mut current: Value, before: &Value) -> Value {
     for exit in ["companion", "external"] {
         assert!(current[exit]
             .as_array()
@@ -976,7 +1001,12 @@ fn as_before_069_2(mut current: Value) -> Value {
         let state = programs
             .remove(name)
             .unwrap_or_else(|| panic!("程序里查得到 {name}"));
-        assert_eq!(state, programs[old], "{name} 和 {old}");
+        // 本体那个工具 ADR 069 第 4 期删了：和快照里它的样子比
+        let like = programs
+            .get(old)
+            .cloned()
+            .unwrap_or_else(|| before["automation"][old].clone());
+        assert_eq!(state, like, "{name} 和 {old}");
     }
     current
 }
@@ -1009,6 +1039,152 @@ fn as_before_069_4(current: Value) -> Value {
             current["automation"].get(name).is_none(),
             "{name} 只给页面，程序里不该有"
         );
+    }
+    current
+}
+
+/// ADR 069 第 4 期下半（第 1f 期）删掉的本体工具：游戏中心的 `game.*` 和游戏配置的 `profiles.*`（游戏库插件的工具接替）。
+const REMOVED_069_4: [&str; 9] = [
+    "profiles.list",
+    "profiles.save",
+    "profiles.delete",
+    "game.list",
+    "game.focus",
+    "game.launch",
+    "game.close",
+    "game.installed",
+    "game.state",
+];
+
+/// ADR 069 第 4 期下半（第 1f 期）有意的变化：
+/// - 本体的 [`REMOVED_069_4`] 删了：哪个出口都没有（先查；还原时由 [`restore_removed_069_4`] 照快照原样放回去）；
+/// - 游戏库不是只给页面的九个工具（清单 `visible_to` 加了 `companion`、`external`）也给她和外部 Agent：她那里结果可信，主会话只拿
+///   找、看、开、切、关五个，导入导出、去更新、切频道只给后台的事（ADR 029，审查 8）；外部 Agent 那里照插件的副作用标记算影响
+///   分级。先查是这个样子，再从她和外部 Agent 那里拿掉（程序里的照旧由 [`as_before_069_1`] / [`as_before_069_2`] 查）。
+fn as_before_069_4_removed(mut current: Value) -> Value {
+    for name in REMOVED_069_4 {
+        for exit in ["companion", "external"] {
+            assert!(
+                current[exit]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|t| t["name"] != name),
+                "{name} 删了，{exit} 里不该有"
+            );
+        }
+        assert!(
+            current["automation"].get(name).is_none(),
+            "{name} 删了，程序里不该有"
+        );
+    }
+    let manifest =
+        kotone_plugin::Manifest::from_toml(kotone_plugin_game_library::MANIFEST).unwrap();
+    let opened: Vec<&str> = manifest
+        .tools
+        .iter()
+        .map(|t| t.name.as_str())
+        .filter(|name| !PAGE_ONLY_069_4.contains(name) && *name != "game-library.hotwords")
+        .collect();
+    assert_eq!(opened.len(), 9, "{opened:?}");
+    // companion.status 的说明：“当前游戏配置的说明和聊天区”换成“现在在玩的游戏（游戏库）和它的聊天区”（陪玩说明不再从这里给，
+    // kotone-cli 的 MCP 快照测试同样还原）
+    let status = super::catalog::catalog()
+        .get("companion.status")
+        .unwrap()
+        .description
+        .clone();
+    let now = "the game being played now (from the game library) with its chat region";
+    let then = "the active game profile's notes and remembered chat region";
+    assert_eq!(status.matches(now).count(), 1, "069 第 4 期那一句");
+    let status = json!(fingerprint(&status.replace(now, then)));
+    for exit in ["companion", "external"] {
+        let list = current[exit].as_array_mut().unwrap();
+        let at = position(list, "companion.status");
+        list[at]["description"] = status.clone();
+    }
+    // 外部 Agent 看到的结果 Schema：profile 里不再有 notes（陪玩说明）
+    let mut output = super::catalog::catalog()
+        .get("companion.status")
+        .unwrap()
+        .output
+        .clone()
+        .unwrap();
+    let profile = &mut output["properties"]["profile"]["description"];
+    assert_eq!(*profile, "{id, chatRegion}");
+    *profile = json!("{id, notes, chatRegion}");
+    let external = current["external"].as_array_mut().unwrap();
+    let at = position(external, "companion.status");
+    external[at]["outputSchema"] = json!(fingerprint_json(&output));
+    // 审查 4：说明里删掉的工具名换成了游戏库插件的工具、各插件的清单（REWORDED_IN_069_4）：还原回去。automation.save 的 on.event
+    // 的说明去掉了 game.phase_changed 的例子（ON_EVENT_069_4），在 [`as_before_075_3`] 还原（它照目录的参数比）
+    for (tool, _, _) in kotone_core::catalog::host::REWORDED_IN_069_4 {
+        let was = json!(fingerprint(&catalog_description(tool)));
+        for exit in ["companion", "external"] {
+            let list = current[exit].as_array_mut().unwrap();
+            if let Some(at) = list.iter().position(|t| t["name"] == *tool) {
+                list[at]["description"] = was.clone();
+            }
+        }
+    }
+    // 她的 memory：参数 game 的说明里“游戏配置 id”改成“游戏 id”（游戏配置删了）
+    let her = current["companion"].as_array_mut().unwrap();
+    let at = position(her, "memory");
+    let game = &mut her[at]["parameters"]["properties"]["game"]["description"];
+    assert_eq!(*game, "target = game 时的游戏 id");
+    *game = json!("target = game 时的游戏配置 id");
+    for name in opened {
+        let her = current["companion"].as_array_mut().unwrap();
+        let entry = her.remove(position(her, name));
+        // 主会话只给找、看、开、切、关（ADR 029，审查 8）；导入导出、去更新、切频道只给后台的事
+        let main = !matches!(
+            name,
+            "game-library.import"
+                | "game-library.export"
+                | "game-library.update"
+                | "game-library.channel.next"
+        );
+        assert_eq!(entry["main"], main, "{name} 主会话拿不拿：{entry}");
+        assert_ne!(entry["untrusted"], true, "{name}：{entry}");
+        let external = current["external"].as_array_mut().unwrap();
+        let entry = external.remove(position(external, name));
+        let labels: Vec<&str> = entry["sideEffects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            entry["effect"],
+            json!(kotone_core::catalog::effect_of(&labels).as_str()),
+            "{name}"
+        );
+    }
+    current
+}
+
+/// [`as_before_069_4_removed`] 查过删了的 [`REMOVED_069_4`] 照快照原样放回去（她和外部 Agent 那里照快照里的位置，从前往后插；
+/// 程序里照快照里的判断）。在 [`as_before_061_2`] 以后、[`as_before_061_4`] 以前调：那时她和外部 Agent 的清单除了这几个都和
+/// 快照里同一个位置（后面几步要比位置）；快照里是 061 以前的样子，后面几步碰到它们时跳过（[`as_before_061_4`] 的
+/// `game.focus` 说明、[`as_before_the_merge`] 的 `game.list` 说明）。
+fn restore_removed_069_4(mut current: Value, before: &Value) -> Value {
+    for exit in ["companion", "external"] {
+        let old = before[exit].as_array().unwrap();
+        let mut at: Vec<usize> = REMOVED_069_4
+            .iter()
+            .filter_map(|name| old.iter().position(|t| t["name"] == *name))
+            .collect();
+        at.sort_unstable();
+        let list = current[exit].as_array_mut().unwrap();
+        for i in at {
+            list.insert(i, old[i].clone());
+        }
+    }
+    let programs = current["automation"].as_object_mut().unwrap();
+    for name in REMOVED_069_4 {
+        if let Some(state) = before["automation"].get(name) {
+            programs.insert(name.into(), state.clone());
+        }
     }
     current
 }
@@ -1101,12 +1277,15 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
+    let current = as_before_069_4_removed(current);
     let current = as_before_062_3(as_before_062_2(as_before_074_2(as_before_067_2(
         as_before_073_2(as_before_075_1(as_before_075_3(as_before_069_1(
-            as_before_069_2(as_before_069_3(as_before_069_4(current), &before)),
+            as_before_069_2(as_before_069_3(as_before_069_4(current), &before), &before),
+            &before,
         )))),
     ))));
     let current = as_before_061_2(without_new_state(current), &before);
+    let current = restore_removed_069_4(current, &before);
     let current = as_before_061_4(current, &before);
     let current = as_before_the_merge(current, &before);
     let current = as_before_060_3(current, &before);
@@ -1298,7 +1477,11 @@ fn every_capability_has_an_effect_from_the_table() {
     assert_eq!(effect("settings.update"), Effect::Local);
     assert_eq!(effect("automation.save"), Effect::Local);
     assert_eq!(effect("models.download"), Effect::Local);
-    assert_eq!(effect("game.launch"), Effect::Local);
+    // 开游戏（以前本体的 game.launch，ADR 069 第 4 期删了；游戏库的 game-library.launch 标着同一个副作用）
+    assert_eq!(
+        kotone_core::catalog::effect_of(&["launches-program"]),
+        Effect::Local
+    );
     assert_eq!(effect("game.act"), Effect::Game);
     // 往高归的（UNSURE）：程序能发到游戏聊天、叫她、调任意工具；命令能联网花钱；在线识别上传计费
     assert_eq!(effect("automation.run"), Effect::External);
@@ -1678,12 +1861,11 @@ fn the_tool_tables_in_the_docs_come_from_the_catalog() {
         .iter()
         .filter_map(|n| n.split_once('.').map(|(p, _)| p))
         .collect();
-    let events: BTreeSet<String> =
-        crate::plugins::game_library::games::event_catalog(&Settings::default())
-            .entries()
-            .iter()
-            .map(|e| e.spec.kind.clone())
-            .collect();
+    let events: BTreeSet<String> = crate::foundation::bus::event_catalog(&Settings::default())
+        .entries()
+        .iter()
+        .map(|e| e.spec.kind.clone())
+        .collect();
     let settings = serde_json::to_value(Settings::default()).unwrap();
     let is_setting = |path: &str| {
         path.split('.')
@@ -1729,6 +1911,10 @@ fn known_tool_names() -> BTreeSet<String> {
     for plugin in crate::plugins::plugins::registry() {
         names.extend(plugin.tools().into_iter().map(|t| t.name));
     }
+    // 走插件桥的内置插件（游戏库，ADR 069）
+    for plugin in crate::plugins::host::builtin::adapters() {
+        names.extend(plugin.tools().into_iter().map(|t| t.name));
+    }
     names
 }
 
@@ -1766,6 +1952,15 @@ fn frontend_tool_tables_name_real_tools() {
         ("session.history", "同上，后台的事的记录"),
         ("session.stop", "同上，现在是 agent.stop"),
         ("ask", "早期的问玩家，现在是 reply.ask"),
+        (
+            "game.list",
+            "游戏中心的，ADR 069 第 4 期删了，现在是游戏库插件的 game-library.state",
+        ),
+        ("game.focus", "同上，现在是 game-library.focus"),
+        ("game.launch", "同上，现在是 game-library.launch"),
+        ("game.close", "同上，现在是 game-library.close"),
+        ("game.installed", "同上，现在是 game-library.find"),
+        ("game.state", "同上，现在是 game-library.state"),
     ];
     let known = known_tool_names();
     let locations = keys(
@@ -1850,10 +2045,6 @@ fn every_host_capability_has_a_handler_in_its_block() {
         (HostBlock::Foundation, arms("foundation/host_tools.rs")),
         (HostBlock::Companion, arms("companion/host_tools.rs")),
         (HostBlock::Automation, arms("automation/host_tools.rs")),
-        (
-            HostBlock::GameLibrary,
-            arms("plugins/game_library/host_tools.rs"),
-        ),
     ]);
     let mut checked = 0;
     for cap in super::catalog::catalog()
@@ -1871,9 +2062,9 @@ fn every_host_capability_has_a_handler_in_its_block() {
         checked += 1;
     }
     // ADR 067 第 2 期加了 automation.set_params（67 → 68）；ADR 073 第 2 期加了配置目录的四个和 output.recent（68 → 73）；
-    // ADR 075 第 1 期加了 state.get、state.schema（73 → 75）
+    // ADR 075 第 1 期加了 state.get、state.schema（73 → 75）；ADR 069 第 4 期下半删了 game.* 六个、profiles.* 三个（75 → 66）
     assert_eq!(
-        checked, 75,
-        "72 个交给宿主的，加 kotone.state、state.get、state.schema"
+        checked, 66,
+        "63 个交给宿主的，加 kotone.state、state.get、state.schema"
     );
 }

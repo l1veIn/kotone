@@ -558,7 +558,7 @@ fn a_refresh_without_the_host_keeps_the_hosts_plugins() {
     let registry = crate::plugins::plugins::registry();
     let events = |s: &Settings| {
         let mut catalog = events(&host, s);
-        for entry in crate::plugins::game_library::games::event_catalog(s).entries() {
+        for entry in crate::foundation::bus::event_catalog(s).entries() {
             let _ = catalog.add(entry.clone());
         }
         catalog

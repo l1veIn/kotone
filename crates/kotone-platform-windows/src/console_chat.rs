@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset, Local};
 use kotone_core::inject::InjectError;
-use kotone_core::profile::{ConsoleChat, GameProfile};
+use kotone_core::output::game_chat::{ChatTarget, ConsoleChat};
 
 /// 每次发送写的文件（在游戏的 cfg 目录里）。
 pub const SAY_FILE: &str = "kotone_say.cfg";
@@ -139,7 +139,7 @@ pub struct ForegroundProcess {
 
 /// 选路的输入（都由调用方采集好）。
 pub struct RouteInputs<'a> {
-    pub profile: &'a GameProfile,
+    pub profile: &'a ChatTarget,
     /// Steam 安装目录（没找到 = None）。
     pub install_dir: Option<&'a Path>,
     /// `autoexec.cfg` 的内容（不存在 = None）。
@@ -353,7 +353,7 @@ mod imp {
     }
 
     /// 这个 profile 对应的 Steam 安装目录（先比进程名，再比名字；ADR 032 决定 3 第 3 条）。
-    pub fn install_dir(profile: &GameProfile) -> Option<PathBuf> {
+    pub fn install_dir(profile: &ChatTarget) -> Option<PathBuf> {
         if profile.process_names.is_empty() {
             return None;
         }
@@ -408,7 +408,7 @@ mod imp {
     }
 
     /// 发送时选路：采集输入再交给 [`decide`]。只在 profile 声明了控制台通道时有开销。
-    pub fn route(profile: &GameProfile) -> Result<Route, &'static str> {
+    pub fn route(profile: &ChatTarget) -> Result<Route, &'static str> {
         let console = profile.console_chat.as_ref().ok_or("没有声明控制台通道")?;
         // 便宜的条件先判：不是这个游戏在前台就不扫 Steam 库、不读文件
         let fg = foreground();
@@ -507,7 +507,7 @@ mod imp {
     }
 
     /// 游戏在运行吗（任一进程名对上）。
-    pub fn game_running(profile: &GameProfile) -> bool {
+    pub fn game_running(profile: &ChatTarget) -> bool {
         crate::inject::process_list().iter().any(|(_, _, exe)| {
             profile
                 .process_names
@@ -517,7 +517,7 @@ mod imp {
     }
 
     /// 最早启动的那个游戏进程的启动时间（判断“开关之后才启动”用）。
-    fn game_started_ms(profile: &GameProfile) -> Option<i64> {
+    fn game_started_ms(profile: &ChatTarget) -> Option<i64> {
         crate::inject::process_list()
             .iter()
             .filter(|(_, _, exe)| {
@@ -531,7 +531,7 @@ mod imp {
     }
 
     /// 设置页的状态。
-    pub fn status(profile: &GameProfile) -> Status {
+    pub fn status(profile: &ChatTarget) -> Status {
         let console = profile.console_chat.as_ref();
         let trigger_key = console.map(|c| c.trigger_key.clone()).unwrap_or_default();
         let mut status = Status {
@@ -579,7 +579,7 @@ mod imp {
     /// `backups`（`<KOTONE_HOME>/agent/backups`）。打开 = 追加那一行（没有文件就新建）+ 建空的
     /// `kotone_say.cfg`；关闭 = 删掉那一行和 `kotone_say.cfg`。
     pub fn set_enabled(
-        profile: &GameProfile,
+        profile: &ChatTarget,
         enabled: bool,
         backups: &Path,
     ) -> Result<Status, String> {
@@ -692,13 +692,13 @@ mod tests {
             executed: Mutex<Vec<String>>,
         }
         impl Injector for Console {
-            fn send(&self, _: &str, _: &GameProfile, _: CancelToken) -> Result<(), InjectError> {
+            fn send(&self, _: &str, _: &ChatTarget, _: CancelToken) -> Result<(), InjectError> {
                 unreachable!("入口调 send_line")
             }
             fn send_line(
                 &self,
                 text: &str,
-                _: &GameProfile,
+                _: &ChatTarget,
                 _: CancelToken,
             ) -> Result<SendRoute, InjectError> {
                 let text = sanitize(text).unwrap();
@@ -729,7 +729,7 @@ mod tests {
                 InputLock::new(),
                 Arc::new(RwLock::new(Settings::default())),
             )
-            .with_profiles(|| vec![GameProfile::builtin_dota2()])
+            .with_targets(|| vec![sample_dota2()])
             .with_note(|_, _| {}),
         );
         let start = Arc::new(Barrier::new(2));
@@ -815,7 +815,7 @@ mod tests {
         assert!(write_switch(&missing, "F23", true, &backups, t1).is_err());
         assert!(!missing.exists());
     }
-    use kotone_core::profile::ConsoleChat;
+    use kotone_core::output::game_chat::ConsoleChat;
 
     fn at(s: &str) -> DateTime<FixedOffset> {
         DateTime::parse_from_str(s, STAMP_FORMAT).unwrap()
@@ -903,8 +903,8 @@ mod tests {
         );
     }
 
-    fn dota() -> GameProfile {
-        let mut p = GameProfile::builtin_dota2();
+    fn dota() -> ChatTarget {
+        let mut p = sample_dota2();
         p.console_chat = Some(ConsoleChat {
             cfg_dir: "game/dota/cfg".into(),
             trigger_key: "F23".into(),
@@ -935,7 +935,7 @@ mod tests {
         }
     }
 
-    fn run(p: &GameProfile, f: &Fixture) -> Result<Route, &'static str> {
+    fn run(p: &ChatTarget, f: &Fixture) -> Result<Route, &'static str> {
         decide(&RouteInputs {
             profile: p,
             install_dir: Some(&f.install),
@@ -1012,7 +1012,7 @@ mod tests {
     fn profile_without_the_section_or_command_stays_on_the_keyboard() {
         let f = fixture();
         assert!(
-            run(&GameProfile::builtin_dota2(), &f).is_err(),
+            run(&sample_dota2(), &f).is_err(),
             "builtin has no consoleChat"
         );
         let mut p = dota();
@@ -1056,5 +1056,10 @@ mod tests {
                 r"C:\home\agent\backups\42\D\SteamLibrary\steamapps\common\dota 2 beta\game\dota\cfg\autoexec.cfg"
             )
         );
+    }
+
+    /// 测试样例：以前内置游戏配置里的聊天键（ADR 069 第 4 期删了内置的游戏配置，数据在游戏库插件；这里只当测试数据）。
+    fn sample_dota2() -> kotone_core::output::game_chat::ChatTarget {
+        kotone_core::output::game_chat::ChatTarget::two_channels("dota2", "Dota 2", &["dota2.exe"])
     }
 }

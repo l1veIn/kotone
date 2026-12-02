@@ -6,8 +6,8 @@
 //!   `exits.plugin` 先标上；插件的工具还照原来那条路（开着的插件按开关算，ADR 065 以后也进目录）。合成的顺序就是登记的顺序：
 //!   工具服务的（自己实现的、交给宿主的）、地基的 `kotone.state`、`state.get`、`state.schema` 和电脑操作的原语（`input.*`、`screen.*`，ADR 060）、伙伴自己的和本体的（`kotone_agent::catalog::capabilities`）。
 //! - **每块的处理函数**（[`invoke_from`]）：工具服务交给宿主执行的工具，按目录里的 `owner` 交给那一块——地基的
-//!   [`super::host_tools`]、伙伴的 `companion::host_tools`、自动化的 `automation::host_tools`、游戏库的
-//!   `plugins::game_library::host_tools`；本体的 `game_chat.send` 和插件的工具照原来的路。
+//!   [`super::host_tools`]、伙伴的 `companion::host_tools`、自动化的 `automation::host_tools`（游戏库的 `game.*`、`profiles.*`
+//!   ADR 069 第 4 期删了，游戏库的工具是插件的 `game-library.*`）；本体的 `game_chat.send` 和插件的工具照原来的路。
 //! - **按来源调一个工具**（[`call`]）：玩家设下的热键（ADR 040 第 3 期）和自动化程序里的 `tool()`（ADR 046 D1）共用。能不能
 //!   调由调用方先判（热键 [`super::hotkey_bind::state`]，程序 `automation::ToolRules`），这里只管经哪条路调：工具服务的经进程内
 //!   的工具服务；本体的（`game_chat.send`）照“替玩家发言”的前台规矩；插件的照自动化的规矩（第三方的也能调：是玩家在 Kotone
@@ -23,9 +23,9 @@ use super::game_chat;
 use crate::exits::tool_service;
 use crate::plugins::plugins;
 use kotone_agent::catalog::{Source, ToolEntry};
+use kotone_core::catalog::Block;
 use kotone_core::catalog::Caller;
 use kotone_core::catalog::{state as now, CapabilityCatalog};
-use kotone_core::catalog::{Block, GAME_LIBRARY};
 use kotone_tools::host::HostError;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -59,9 +59,28 @@ pub(crate) fn assemble(limits: &kotone_tools::ServiceLimits) -> CapabilityCatalo
     CapabilityCatalog::new(caps).expect("能力目录里的名字不重复")
 }
 
-/// 开始记“现在在玩什么”（挂到进程里那一条总线上）：启动时调，免得第一次查的时候才开始记、漏掉已经开着的游戏。
+/// 开始记“现在在玩什么”：启动时调。状态表一变（游戏库报了在跑的、在前台的游戏）就照游戏库的状态重记一遍
+/// （`now::Board::sync_known`，和现在一样的不写；ADR 069 第 4 期以前照总线上游戏中心发的 `game.*` 记），也记下最近一次在玩的
+/// 游戏（`known_games::remember_played`）。
 pub(crate) fn start() {
-    let _ = now::board();
+    let board = now::board().clone();
+    let changes = kotone_core::state::global().subscribe("kotone.playing", &[], 64);
+    let _ = std::thread::Builder::new()
+        .name("kotone-playing".into())
+        .spawn(move || loop {
+            // 等一帧（隔一会儿也对一次表，没变不写），攒着的几帧并成一次
+            let _ = changes.recv_timeout(std::time::Duration::from_secs(5));
+            while changes.try_recv().is_some() {}
+            board.sync_known(
+                &kotone_core::known_games::running(),
+                kotone_core::known_games::foreground().as_deref(),
+                kotone_ai::agent::now_ms(),
+            );
+            // 记着最近一次在玩的游戏（以前一直记着的“当前游戏配置”，ADR 069 第 4 期删了；没在玩时她的附注照它，审查 3）
+            if let Some(game) = kotone_core::known_games::current() {
+                kotone_core::known_games::remember_played(&game);
+            }
+        });
 }
 
 /// “听”现在的样子：就绪没有、谁在听（唤醒词在听、哪段对话在听哪个程序、哪条自动化在“听一句”）。
@@ -396,9 +415,6 @@ pub async fn invoke_from(
         Some(HostBlock::Automation) => {
             crate::automation::host_tools::invoke(app, tool, args, caller).await
         }
-        Some(HostBlock::GameLibrary) => {
-            crate::plugins::game_library::host_tools::invoke(app, tool, args, caller).await
-        }
         Some(HostBlock::Foundation) | None => {
             super::host_tools::invoke(app, tool, args, caller).await
         }
@@ -487,8 +503,6 @@ pub(crate) enum HostBlock {
     Companion,
     /// `automation/host_tools.rs`
     Automation,
-    /// `plugins/game_library/host_tools.rs`
-    GameLibrary,
 }
 
 /// 目录里的 `owner` → 哪一块的处理函数。文字处理（`postprocess.*`，归语音输入插件）在它重写以前（ADR 070）暂放地基。
@@ -496,7 +510,6 @@ pub(crate) fn host_block(owner: &Block) -> HostBlock {
     match owner {
         Block::Companion => HostBlock::Companion,
         Block::Automation => HostBlock::Automation,
-        Block::Plugin { id } if id == GAME_LIBRARY => HostBlock::GameLibrary,
         Block::Foundation | Block::Plugin { .. } => HostBlock::Foundation,
     }
 }

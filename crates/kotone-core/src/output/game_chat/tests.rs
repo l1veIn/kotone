@@ -97,13 +97,13 @@ struct Keys {
 }
 
 impl Injector for Keys {
-    fn send(&self, _: &str, _: &GameProfile, _: CancelToken) -> Result<(), InjectError> {
+    fn send(&self, _: &str, _: &ChatTarget, _: CancelToken) -> Result<(), InjectError> {
         unreachable!("入口调 send_line")
     }
     fn send_line(
         &self,
         text: &str,
-        profile: &GameProfile,
+        profile: &ChatTarget,
         _cancel: CancelToken,
     ) -> Result<SendRoute, InjectError> {
         let n = {
@@ -173,7 +173,7 @@ impl Rig {
         let settings = Settings::default();
         let clock = FakeClock::new();
         let settings = Arc::new(RwLock::new(settings));
-        // “选中的游戏”（以前设置里的 activeProfileId）现在是游戏库状态里在运行的游戏（ADR 069）
+        // “选中的游戏”（以前设置里的“当前游戏配置”）现在是游戏库状态里在运行的游戏（ADR 069）
         let running: Vec<String> = active
             .filter(|id| *id != crate::known_games::NO_GAME_ID)
             .map(String::from)
@@ -185,7 +185,7 @@ impl Rig {
             InputLock::new(),
             settings.clone(),
         )
-        .with_profiles(games)
+        .with_targets(games)
         .with_running(move || running.clone())
         .with_clock(clock.clone())
         .with_note(|_, _| {})
@@ -221,15 +221,10 @@ impl Rig {
 }
 
 /// 游戏库里英雄联盟那一份按键数据（测试拿旧配置当游戏库的数据，[`GameChat::with_profiles`]）。
-const LOL_KEYS: &str = "profiles/chat:lol";
+const LOL_KEYS: &str = "samples/chat:lol";
 
-fn games() -> Vec<GameProfile> {
-    vec![
-        GameProfile::builtin_lol(),
-        GameProfile::builtin_dota2(),
-        GameProfile::builtin_cs2(),
-        GameProfile::builtin_generic(),
-    ]
+fn games() -> Vec<ChatTarget> {
+    vec![sample_lol(), sample_dota2(), sample_cs2(), sample_generic()]
 }
 
 fn fg(process: &str) -> Option<ForegroundInfo> {
@@ -353,7 +348,7 @@ fn foreground_refusals_are_the_old_rules() {
 }
 
 /// 认得的游戏（游戏库的状态）。
-fn known(profiles: &[GameProfile]) -> Vec<crate::known_games::KnownGame> {
+fn known(profiles: &[ChatTarget]) -> Vec<crate::known_games::KnownGame> {
     profiles
         .iter()
         .filter(|p| p.id != crate::known_games::NO_GAME_ID)
@@ -391,7 +386,7 @@ fn the_game_comes_from_the_library_state_and_profiles_are_not_listed() {
     let flag = listed.clone();
     let Rig { chat, events, .. } = Rig::new(None, None);
     let chat = chat
-        .with_profiles(move || {
+        .with_targets(move || {
             flag.store(true, Ordering::SeqCst);
             games()
         })
@@ -401,7 +396,7 @@ fn the_game_comes_from_the_library_state_and_profiles_are_not_listed() {
             vec![Method::library_keys(
                 "lib",
                 "chat:*",
-                ChatKeys::of_profile(&GameProfile::builtin_generic()),
+                ChatKeys::of_target(&sample_generic()),
             )]
         });
     let out = chat.send(ask("hi", Caller::Player)).unwrap();
@@ -495,7 +490,7 @@ fn all_uses_the_all_channel_key_and_a_game_without_all_sends_nothing() {
 
 #[test]
 fn team_is_not_replaced_by_a_default_that_is_all() {
-    let mut game = GameProfile::builtin_lol();
+    let mut game = sample_lol();
     game.channels.retain(|c| c.id == CHANNEL_ALL);
     game.channels[0].default = true;
     let pick = ChannelPick {
@@ -511,14 +506,14 @@ fn team_is_not_replaced_by_a_default_that_is_all() {
 #[test]
 fn a_voice_channel_chosen_in_another_game_falls_back_to_the_default() {
     // 原来语音输入 resolve_send_strategy 的规则（插件的测试搬过来）
-    let lol = GameProfile::builtin_lol();
+    let lol = sample_lol();
     let (s, fell_back) = pick_channel(&lol, all(Some("lol")).as_ref()).unwrap();
     assert_eq!(
         (s.id.as_str(), s.open_chat_key.as_str()),
         ("all", "Shift+Enter")
     );
     assert!(!fell_back);
-    let generic = GameProfile::builtin_generic();
+    let generic = sample_generic();
     let (s, fell_back) = pick_channel(&generic, all(Some("lol")).as_ref()).unwrap();
     assert!(s.is_default && fell_back);
     assert_eq!(s.open_chat_key, generic.open_chat_key);
@@ -530,14 +525,14 @@ fn a_voice_channel_chosen_in_another_game_falls_back_to_the_default() {
         id: CHANNEL_TEAM.into(),
         for_game: Some("lol".into()),
     };
-    let (s, fell_back) = pick_channel(&GameProfile::builtin_dota2(), Some(&team_in_lol)).unwrap();
+    let (s, fell_back) = pick_channel(&sample_dota2(), Some(&team_in_lol)).unwrap();
     assert_eq!(s.id, "team");
     assert!(!fell_back);
 }
 
 #[test]
 fn the_chosen_channel_picks_the_console_command() {
-    let mut dota = GameProfile::builtin_dota2();
+    let mut dota = sample_dota2();
     dota.channels[0].console_command = Some("say_team".into());
     dota.channels[1].console_command = Some("say".into());
     let (s, _) = pick_channel(&dota, all(None).as_ref()).unwrap();
@@ -679,7 +674,7 @@ fn no_line_is_started_that_cannot_finish_before_the_deadline() {
     let rig = Rig::new(Some("lol"), fg(LOL));
     let clock = rig.clock.clone();
     rig.after_line(move |_| clock.advance(300));
-    let estimate = estimate_line(&GameProfile::builtin_lol(), "一");
+    let estimate = estimate_line(&sample_lol(), "一");
     assert!(estimate < Duration::from_millis(600), "{estimate:?}");
     let mut request = ask("一\n二", Caller::tool_service());
     request.deadline = Some(rig.clock.now() + Duration::from_millis(600));
@@ -846,7 +841,7 @@ fn someone_else_holding_the_lock_past_the_deadline_is_busy_and_nothing_is_presse
 fn two_speakers_at_the_same_time_never_interleave() {
     struct Slow(Arc<Mutex<Vec<String>>>);
     impl Injector for Slow {
-        fn send(&self, text: &str, _: &GameProfile, _: CancelToken) -> Result<(), InjectError> {
+        fn send(&self, text: &str, _: &ChatTarget, _: CancelToken) -> Result<(), InjectError> {
             for step in ["open", "text", "send"] {
                 self.0.lock().unwrap().push(format!("{step}:{text}"));
                 std::thread::sleep(Duration::from_millis(15));
@@ -863,7 +858,6 @@ fn two_speakers_at_the_same_time_never_interleave() {
         windows: Mutex::new(Vec::new()),
     });
     let settings = Settings {
-        active_profile_id: Some("lol".into()),
         ..Settings::default()
     };
     let chat = Arc::new(
@@ -873,7 +867,7 @@ fn two_speakers_at_the_same_time_never_interleave() {
             InputLock::new(),
             Arc::new(RwLock::new(settings)),
         )
-        .with_profiles(games)
+        .with_targets(games)
         .with_note(|_, _| {}),
     );
     let start = Arc::new(std::sync::Barrier::new(2));
@@ -1210,7 +1204,7 @@ fn the_channel_handed_to_the_plugin_is_already_worked_out() {
     assert_eq!(send(all(Some("lol"))), ("all".to_string(), false));
     // 语音输入记的是 Dota 2 的“所有人”：在英雄联盟里退回默认频道
     assert_eq!(send(all(Some("dota2"))), ("team".to_string(), true));
-    let lol = GameProfile::builtin_lol();
+    let lol = sample_lol();
     assert_eq!(requested_channel(&lol, None), ("team".to_string(), false));
 }
 
@@ -1355,13 +1349,13 @@ fn a_console_game_picks_the_console_only_when_it_is_usable() {
         fails: bool,
     }
     impl Injector for Seen {
-        fn send(&self, _: &str, _: &GameProfile, _: CancelToken) -> Result<(), InjectError> {
+        fn send(&self, _: &str, _: &ChatTarget, _: CancelToken) -> Result<(), InjectError> {
             unreachable!("入口调 send_line")
         }
         fn send_line(
             &self,
             text: &str,
-            profile: &GameProfile,
+            profile: &ChatTarget,
             _: CancelToken,
         ) -> Result<SendRoute, InjectError> {
             self.events.lock().unwrap().push(format!(
@@ -1370,7 +1364,7 @@ fn a_console_game_picks_the_console_only_when_it_is_usable() {
             ));
             Ok(SendRoute::Keys)
         }
-        fn console(&self, _: &GameProfile) -> Result<crate::inject::ConsoleSend<'_>, &'static str> {
+        fn console(&self, _: &ChatTarget) -> Result<crate::inject::ConsoleSend<'_>, &'static str> {
             self.events.lock().unwrap().push("问控制台".into());
             if !self.reachable {
                 return Err("autoexec.cfg 里没有 Kotone 那一行");
@@ -1385,8 +1379,8 @@ fn a_console_game_picks_the_console_only_when_it_is_usable() {
             }))
         }
     }
-    let mut dota = GameProfile::builtin_dota2();
-    dota.console_chat = Some(crate::profile::ConsoleChat {
+    let mut dota = sample_dota2();
+    dota.console_chat = Some(crate::output::game_chat::ConsoleChat {
         cfg_dir: "game/dota/cfg".into(),
         trigger_key: "F23".into(),
     });
@@ -1411,14 +1405,14 @@ fn a_console_game_picks_the_console_only_when_it_is_usable() {
                 .or_default()
                 .insert(method::GAME_CHAT_SEND.into(), choice.into());
         }
-        let profiles = vec![dota.clone(), GameProfile::builtin_generic()];
+        let profiles = vec![dota.clone(), sample_generic()];
         let chat = GameChat::new(
             seen.clone(),
             screen,
             InputLock::new(),
             Arc::new(RwLock::new(settings)),
         )
-        .with_profiles(move || profiles.clone())
+        .with_targets(move || profiles.clone())
         .with_clock(FakeClock::new())
         .with_note(|_, _| {});
         let result = chat.send(ask("推中", Caller::companion()));
@@ -1431,7 +1425,7 @@ fn a_console_game_picks_the_console_only_when_it_is_usable() {
     assert_eq!(events, ["问控制台", "console:推中"]);
     // 玩家选了这个游戏那一份按键数据也一样（控制台通道是按键数据里的一段，ADR 069 第 2 期）
     assert_eq!(
-        run(Some("profiles/chat:dota2"), true, false).1,
+        run(Some("samples/chat:dota2"), true, false).1,
         ["问控制台", "console:推中"]
     );
     // 走不通：筛掉，挑按键（游戏配置不带控制台通道）
@@ -1444,12 +1438,12 @@ fn a_console_game_picks_the_console_only_when_it_is_usable() {
     assert_eq!(events, ["问控制台", "console:推中"]);
     // 玩家选了一份没有控制台通道的按键数据：不问控制台通道
     assert_eq!(
-        run(Some("profiles/chat:*"), true, false).1,
+        run(Some("samples/chat:*"), true, false).1,
         ["keys:推中:console=false"]
     );
     // 没声明控制台通道的游戏：选了别的游戏的那份也只按自己的键（这里用不了，照先后）
     let rig = Rig::new(Some("lol"), fg(LOL));
-    rig.choose("lol", "profiles/chat:dota2");
+    rig.choose("lol", "samples/chat:dota2");
     assert_eq!(
         rig.chat.send(ask("gg", Caller::companion())).unwrap().route,
         SendRoute::Keys
@@ -1480,7 +1474,7 @@ fn farm_keys() -> Method {
             pre_paste_ms: 0,
             pre_send_ms: 0,
             paste: false,
-            channels: vec![crate::profile::ProfileChannel {
+            channels: vec![crate::output::game_chat::ChannelSpec {
                 id: "team".into(),
                 display_name: "农场队伍".into(),
                 open_chat_key: Some("Y".into()),
@@ -1661,4 +1655,31 @@ fn bridge_methods_stay_out_of_champ_select_and_unscoped_ones_do_not_take_over() 
     request.cancel.cancel();
     assert_eq!(rig.chat.send(request).unwrap_err().code(), "cancelled");
     assert_eq!(callback.calls.lock().unwrap().len(), 1);
+}
+
+/// 测试样例：以前内置游戏配置里的聊天键（ADR 069 第 4 期删了内置的游戏配置，数据在游戏库插件；这里只当测试数据）。
+fn sample_cs2() -> crate::output::game_chat::ChatTarget {
+    {
+        let mut g = crate::output::game_chat::ChatTarget::two_channels(
+            "cs2",
+            "Counter-Strike 2",
+            &["cs2.exe"],
+        );
+        g.open_chat_key = "U".into();
+        g.channels[1].open_chat_key = Some("Y".into());
+        g
+    }
+}
+fn sample_dota2() -> crate::output::game_chat::ChatTarget {
+    crate::output::game_chat::ChatTarget::two_channels("dota2", "Dota 2", &["dota2.exe"])
+}
+fn sample_generic() -> crate::output::game_chat::ChatTarget {
+    crate::output::game_chat::ChatTarget::plain("generic", "通用（任意前台窗口）", &[])
+}
+fn sample_lol() -> crate::output::game_chat::ChatTarget {
+    crate::output::game_chat::ChatTarget::two_channels(
+        "lol",
+        "League of Legends",
+        &["League of Legends.exe"],
+    )
 }

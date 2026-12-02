@@ -20,8 +20,8 @@ use crate::hotkey_custom::{
 };
 use crate::hotkey_hold::Press;
 use crate::hotkey_options::{is_voice_command, nth_id, KeyWhen, VoiceKeyMode};
+use crate::output::game_chat::ChatTarget;
 use crate::output::method::{self, ChatKeys, Method, MethodTable, Scene};
-use crate::profile::GameProfile;
 use crate::settings::Settings;
 
 /// Esc：固定的键，不能改。
@@ -551,16 +551,16 @@ impl GameChatKeys {
             .collect()
     }
 
-    /// **过渡**（第 1e 期删）：旧的游戏配置里的聊天键（命令行还读旧文件；测试）。`first` 排在最前。
-    pub fn from_profiles(profiles: &[GameProfile], first: Option<&str>) -> Vec<Self> {
-        let mut ordered: Vec<&GameProfile> = profiles.iter().collect();
+    /// 测试用：拿 [`ChatTarget`] 样例当游戏的聊天键。`first` 排在最前。
+    pub fn from_targets(profiles: &[ChatTarget], first: Option<&str>) -> Vec<Self> {
+        let mut ordered: Vec<&ChatTarget> = profiles.iter().collect();
         ordered.sort_by_key(|p| Some(p.id.as_str()) != first);
         ordered
             .into_iter()
             .map(|p| Self {
                 game: p.id.clone(),
                 name: p.display_name.clone(),
-                keys: ChatKeys::of_profile(p),
+                keys: ChatKeys::of_target(p),
             })
             .collect()
     }

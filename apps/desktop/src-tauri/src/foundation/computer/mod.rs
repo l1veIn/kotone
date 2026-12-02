@@ -88,7 +88,7 @@ pub fn latest_scope(app: &AppHandle) -> Option<kotone_core::permissions::Scope> 
         .and_then(|s| s.inner.lock().unwrap().latest.as_ref().map(|l| l.target))?;
     let window = WindowsWindowObserver.inspect(&target).ok()?;
     let process = window.process_name.unwrap_or_default();
-    // 认游戏：游戏库在跑时照它的状态，没在跑时退回过渡口子（游戏库关着时按游戏的“不许”照样算，ADR 069 第 2 期下半审查）
+    // 认游戏：游戏库在跑时照它的状态，没在跑时退回“游戏库关着时的数据退路”（留不留待玩家定；游戏库关着时按游戏的“不许”照样算，ADR 069 第 2 期下半审查）
     kotone_core::known_games::by_process(&kotone_core::known_games::games_or_library(), &process)
         .map(|game| kotone_core::permissions::Scope::game(&game.id))
 }
@@ -122,9 +122,9 @@ pub(crate) fn game_in_front(
     let window = port
         .foreground_window()
         .map_err(|e| format!("找不到前台窗口：{e}"))?
-        .ok_or("当前没有前台窗口：先用 game.focus 切到游戏")?;
+        .ok_or("当前没有前台窗口：先用 game-library.focus 切到游戏")?;
     if window.identity.pid == own_pid {
-        return Err("前台是 Kotone 自己的窗口：先用 game.focus 切到游戏".into());
+        return Err("前台是 Kotone 自己的窗口：先用 game-library.focus 切到游戏".into());
     }
     Ok(window)
 }
@@ -442,6 +442,50 @@ pub(crate) fn game_rule_refusal(
     match decide(&request, &Scope::game(&game.id)) {
         Decision::Deny { reason } => Some(format!("没有操作：{reason}")),
         _ => None,
+    }
+}
+
+/// 自动化程序（`program`：这条程序自己）能不能对这个进程按键：照权限表这个游戏的规则（`game:<id>` 的“允许自动化输入”，
+/// ADR 059）。认游戏用 `games_or_library`（游戏库关着时的数据退路，待玩家定）：游戏库关了、崩了也认得出，“不许”不会因此放行。
+/// 以前在游戏中心的 `game_tools.rs`（ADR 069 第 4 期删了），照旧读的是旧的游戏配置。
+pub fn input_allowed(
+    program: &kotone_core::catalog::Caller,
+    process_name: Option<&str>,
+) -> Result<(), String> {
+    let Some(name) = process_name else {
+        return Ok(());
+    };
+    check_input_in(
+        &kotone_core::permissions::store::table(),
+        &kotone_core::known_games::games_or_library(),
+        name,
+        program,
+    )
+}
+
+/// 照这张权限表（按游戏的规则以表为准，ADR 059 第 3 期）判自动化程序（`program`：真实的调用方，ADR 060 第 3 期审查后）能不能
+/// 对这个进程按键。认不出的进程不管。
+pub(crate) fn check_input_in(
+    table: &kotone_core::permissions::ScopedTable,
+    games: &[kotone_core::known_games::KnownGame],
+    process_name: &str,
+    program: &kotone_core::catalog::Caller,
+) -> Result<(), String> {
+    use kotone_core::permissions::{Decision, Request, Scope};
+    let Some(game) = kotone_core::known_games::by_process(games, process_name) else {
+        return Ok(());
+    };
+    // 程序自己按键只看游戏范围（不看调用方那一行），谁的程序都一样；调用方照实给（以后按调用方分的规则用得上）
+    match table.decide(
+        program,
+        &Request::program_builtin(),
+        Some(&Scope::game(&game.id)),
+    ) {
+        Decision::Deny { .. } => Err(format!(
+            "「{}」设置为不允许自动化输入，自动化没有启动（去「设置 → 权限」里改）",
+            game.name
+        )),
+        _ => Ok(()),
     }
 }
 

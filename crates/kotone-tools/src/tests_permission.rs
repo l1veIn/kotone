@@ -261,8 +261,8 @@ async fn allow_for_this_connection_only_covers_this_connection() {
     assert!(call(&first, "game.act", act_args()).await.ok);
     assert!(call(&first, "game.act", act_args()).await.ok);
     assert_eq!(h.host.asks().len(), 1, "同一条连接、同一个工具不再问");
-    // 别的工具照样问（按工具算，和她的“本段对话都允许”一样）
-    assert!(call(&first, "game.close", json!({"id": "lol"})).await.ok);
+    // 别的工具照样问（按工具算，和她的“本段对话都允许”一样；以前拿游戏中心的 game.close 试，ADR 069 第 4 期删了）
+    assert!(call(&first, "history.clear", json!({})).await.ok);
     assert_eq!(h.host.asks().len(), 2);
     // 另一条连接（同一个名字）要重新问
     h.host.set_player(FakePlayer::Answers(AskAnswer::AllowOnce));
@@ -423,26 +423,28 @@ async fn page_only_plugin_tools_are_asked_about_even_with_no_side_effects() {
     assert_eq!(h.invoked("music.play"), 1);
 }
 
-/// 宿主说“只有玩家能改”（游戏配置里的两个开关）：`PERMISSION_DENIED`（`player-only`）。
+/// 宿主说“只有玩家能改”：`PERMISSION_DENIED`（`player-only`）。以前拿游戏配置的 `profiles.save` / `profiles.delete` 试（游戏配置
+/// 里的两个开关；ADR 069 第 4 期删了），换成同样交给宿主的 `settings.update` / `automation.delete`（要查的是宿主说了“只有
+/// 玩家能改”以后的回法，和哪个工具无关）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_host_refusing_a_player_only_change_is_permission_denied() {
     let h = H::new(ServiceLimits::default()).await;
     h.host.set_invoke_result(
-        "profiles.save",
+        "settings.update",
         Err(crate::host::HostError::PlayerOnly(
             "没有保存：只能由玩家改".into(),
         )),
     );
     let (claude, _) = h.connection("Claude Code");
-    let envelope = call(&claude, "profiles.save", json!({"profile": {}})).await;
+    let envelope = call(&claude, "settings.update", json!({"patch": {}})).await;
     assert_eq!(denied(&envelope).0, "player-only");
     // 宿主在问之前就认得出来的：不弹卡片
     let asked = h.host.asks().len();
-    h.host.set_player_only("profiles.delete");
-    let envelope = call(&claude, "profiles.delete", json!({"id": "lol"})).await;
+    h.host.set_player_only("automation.delete");
+    let envelope = call(&claude, "automation.delete", json!({"id": "auto-1"})).await;
     assert_eq!(denied(&envelope).0, "player-only");
     assert_eq!(h.host.asks().len(), asked, "不问");
-    assert_eq!(h.invoked("profiles.delete"), 0);
+    assert_eq!(h.invoked("automation.delete"), 0);
 }
 
 /// 先查请求本身再问；一条连接同时最多挂 2 张卡片，再多的 `BUSY`；没法问玩家（还没准备好）算没回答。

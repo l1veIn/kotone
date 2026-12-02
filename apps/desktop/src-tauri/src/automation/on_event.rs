@@ -63,9 +63,11 @@ fn on_event(app: &AppHandle, event: &Event) {
         let mut triggers = triggers().lock().unwrap();
         let fires = triggers.on_event(&armed, event, now_ms());
         // 插件声明成“游戏关了”的信号（清单 `signal = "game_stopped"`，例如游戏库的）：这个游戏的每局次数、每局叫她的次数
-        // 清零，和本体的 `game.stopped` 一样（ADR 069 第 3 期；本体不写插件的事件名，照清单认）
+        // 清零，和以前游戏中心的 `game.stopped` 一样（ADR 069 第 3 期；本体不写插件的事件名，照清单认）；状态条件触发也照
+        // 这个复位（ADR 075“退出游戏复位”，ADR 069 第 4 期游戏中心删了以后改认这个信号）
         if game_stopped_signal(&event.kind) {
             triggers.match_over(event.game_id());
+            super::on_when::game_stopped(event.game_id());
         }
         fires
     };
@@ -109,4 +111,83 @@ pub fn start(app: &AppHandle) {
                 }
             }
         });
+}
+
+/// 总线上的事交到自动化的触发（ADR 057）。这两条以前在游戏中心（ADR 069 第 4 期删了）、挪到 `foundation/bus.rs` 又不行
+/// （地基不引用脚本引擎，`foundation/computer/tests.rs`），放在自动化这边。
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kotone_core::bus::Bus;
+    use kotone_core::catalog::Caller;
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+
+    /// ADR 047 D5、ADR 057：第三方插件的事发到总线上，自动化照样触发、拿到整份数据，来源是那个插件。以前在游戏中心
+    /// （ADR 069 第 4 期删了），“不进她看的最近几件事（`game.state`）”那半随 `game.state` 删了。
+    #[test]
+    fn third_party_events_reach_automations() {
+        use kotone_script::triggers::EventTrigger;
+        let mut data = serde_json::Map::new();
+        data.insert("to".into(), Value::from("success"));
+        data.insert("lastStatus".into(), Value::from("全部完成"));
+        let event = Event::new("zzz-od.run_finished", Caller::plugin("zzz-od"))
+            .in_game("zzz")
+            .at(1_000)
+            .with_data(data);
+        let on: EventTrigger =
+            serde_json::from_value(json!({"event": ["zzz-od.run_finished"], "game": "zzz"}))
+                .unwrap();
+        let fires = Triggers::default().on_event(
+            &[Armed {
+                id: "a",
+                trigger: &on,
+            }],
+            &event,
+            2_000,
+        );
+        assert_eq!(fires.len(), 1);
+        assert_eq!(fires[0].event.data["lastStatus"], "全部完成");
+        assert_eq!(fires[0].event.source, Caller::plugin("zzz-od"));
+    }
+
+    /// ADR 057 第 4 期（“怎么验收”：私有字段删了）：同传翻好的一句经总线发出去，事件上带着不可信的标记，自动化触发时拿到
+    /// 整份数据。以前在游戏中心（ADR 069 第 4 期删了），“她看的 `game.state` 里包成数据块”那半随 `game.state` 删了。
+    #[test]
+    fn interpreted_lines_reach_automations_as_untrusted_data() {
+        use kotone_plugin_interpreter::pushes::{event_kind, EVENT_LINE};
+        use kotone_script::triggers::EventTrigger;
+        let kind = event_kind(EVENT_LINE);
+        let catalog = Arc::new(crate::foundation::bus::event_catalog(
+            &kotone_core::settings::Settings::default(),
+        ));
+        assert!(catalog.knows(&kind));
+        let entry = catalog.get(&kind).unwrap();
+        assert!(entry.spec.untrusted && !entry.external);
+        let mut data = serde_json::Map::new();
+        data.insert("text".into(), Value::from("打野来中路"));
+        data.insert("heard".into(), Value::from("jungle coming mid"));
+        data.insert("app".into(), Value::from("Discord.exe"));
+        let event = Event::new(&kind, Caller::plugin("interpreter"))
+            .in_game("lol")
+            .at(1_000)
+            .with_data(data);
+        let bus = Bus::default().checking_schema(true);
+        let lookup = catalog.clone();
+        bus.set_lookup(Arc::new(move |kind: &str| lookup.info(kind)));
+        let sent = bus.publish(event).unwrap();
+        assert!(sent.untrusted);
+        let on: EventTrigger = serde_json::from_value(json!({"event": [kind.clone()]})).unwrap();
+        let fires = Triggers::default().on_event(
+            &[Armed {
+                id: "a",
+                trigger: &on,
+            }],
+            &sent,
+            2_000,
+        );
+        assert_eq!(fires.len(), 1);
+        assert_eq!(fires[0].event.data["text"], "打野来中路");
+        assert!(fires[0].event.untrusted);
+    }
 }

@@ -304,17 +304,36 @@ impl Default for GameRules {
 }
 
 impl GameRules {
-    /// 照一份游戏配置（第 1 期两个开关还在游戏配置里改）。
-    pub fn of(profile: &crate::profile::GameProfile) -> Self {
-        Self {
-            name: profile.display_name.clone(),
-            automation_input: profile.allow_automation_input,
-            act: match profile.computer_use {
-                crate::profile::ComputerUse::Ask => Rule::Ask,
-                crate::profile::ComputerUse::Allow => Rule::Allow,
-                crate::profile::ComputerUse::Deny => Rule::Deny,
-            },
+    /// 旧游戏配置文件（rc.17 及以前的 `profiles/<id>.json`）里的两个旧字段（`allowAutomationInput` 默认允许、`computerUse`
+    /// 默认先问）和 id、名字：只在第一次建表时导入（[`store::import`]）。读不懂（没有 id）是 None。
+    pub fn from_old_profile(profile: &serde_json::Value) -> Option<(String, Self)> {
+        let id = profile.get("id")?.as_str()?.trim();
+        if id.is_empty() {
+            return None;
         }
+        let name = profile
+            .get("displayName")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(id);
+        let act = match profile
+            .get("computerUse")
+            .and_then(serde_json::Value::as_str)
+        {
+            Some("allow") => Rule::Allow,
+            Some("deny") => Rule::Deny,
+            _ => Rule::Ask,
+        };
+        Some((
+            id.to_string(),
+            Self {
+                name: name.to_string(),
+                automation_input: profile
+                    .get("allowAutomationInput")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true),
+                act,
+            },
+        ))
     }
 }
 
@@ -511,9 +530,9 @@ impl ScopedTable {
         &mut self.0
     }
 
-    /// 换上这一刻游戏配置的规则（第 1 期两个开关还在游戏配置里改）。
-    pub fn with_games(self, profiles: &[crate::profile::GameProfile]) -> Self {
-        self.0.with_games(profiles)
+    /// 照这一刻认得的游戏刷新（[`Table::with_games`]）。
+    pub fn with_games(self, games: &[crate::known_games::KnownGame]) -> Self {
+        self.0.with_games(games)
     }
 
     /// 加上一个游戏的规则。
@@ -574,29 +593,29 @@ impl Table {
         }
     }
 
-    /// 装上这几份游戏配置（`game:<id>`），成了能判带范围调用的表。**以表为准**（ADR 059 第 3 期：两个开关挪进「设置 → 权限」）：
-    /// 表里已经有这个游戏的规则就照表，只刷新名字；表里还没有的（新建的、导入别人的配置包的）按默认（允许自动化输入、先问）——
-    /// 游戏配置里的旧字段不再读（只在第一次建表时导入一次，[`Self::import_games`]）。表里有、游戏配置已经删了的规则留着。
-    pub fn with_games(mut self, profiles: &[crate::profile::GameProfile]) -> ScopedTable {
-        for profile in profiles {
+    /// 装上认得的游戏（游戏库的，`game:<id>`），成了能判带范围调用的表。**以表为准**（ADR 059 第 3 期：两个开关在「设置 →
+    /// 权限」）：表里已经有这个游戏的规则就照表，只刷新名字；表里还没有的（新加的游戏）按默认（允许自动化输入、先问）。表里有、
+    /// 游戏库里已经没有的规则留着。
+    pub fn with_games(mut self, games: &[crate::known_games::KnownGame]) -> ScopedTable {
+        for game in games {
             self.games
-                .entry(profile.id.clone())
-                .and_modify(|rules| rules.name = profile.display_name.clone())
+                .entry(game.id.clone())
+                .and_modify(|rules| rules.name = game.name.clone())
                 .or_insert_with(|| GameRules {
-                    name: profile.display_name.clone(),
+                    name: game.name.clone(),
                     ..GameRules::default()
                 });
         }
         ScopedTable(self)
     }
 
-    /// 第一次建表时（[`store::import`]）：照这几份游戏配置里的旧字段（“允许自动化输入”“让她操作”）导入按游戏的规则。表里已经有的
-    /// 不动。测试里也用它把游戏配置的样子变成表。
-    pub fn import_games(mut self, profiles: &[crate::profile::GameProfile]) -> ScopedTable {
-        for profile in profiles {
+    /// 第一次建表时（[`store::import`]）：照旧游戏配置里的两个旧字段（“允许自动化输入”“让她操作”，[`GameRules::from_old_profile`]）
+    /// 导入按游戏的规则。表里已经有的不动。测试里也用它把按游戏的规则放进表。
+    pub fn import_games(mut self, old: &[(String, GameRules)]) -> ScopedTable {
+        for (id, rules) in old {
             self.games
-                .entry(profile.id.clone())
-                .or_insert_with(|| GameRules::of(profile));
+                .entry(id.clone())
+                .or_insert_with(|| rules.clone());
         }
         ScopedTable(self)
     }
@@ -932,34 +951,6 @@ pub fn program_callable(request: &Request) -> Result<(), String> {
             "{name} 的结果是别人写的字，程序拿不到（只回 status），调了也白调"
         )),
     }
-}
-
-/// 游戏配置里还留着的两个旧字段（“允许自动化输入”“让她操作”，`allowAutomationInput` / `computerUse`）：规则以权限表为准（ADR 059
-/// 第 3 期），旧字段只在第一次建表时导入一次，之后不再读。除了玩家，谁经 `profiles.save` 把它们**改成**既不是存着的、也不是
-/// 表里的值，就拒（不让人以为改了它就改了权限；原样带回、改成和表一样的照常存）。`profiles.delete` 不拦：删了配置，表里那个
-/// 游戏的规则还在，规则一点没变。有则返回原因。
-pub fn profile_change_violation(
-    caller: &Caller,
-    table: &Table,
-    before: Option<&crate::profile::GameProfile>,
-    after: Option<&crate::profile::GameProfile>,
-) -> Option<String> {
-    if caller.is_player() {
-        return None;
-    }
-    let after = after?;
-    let wanted = GameRules::of(after);
-    let in_table = table.games.get(&after.id).cloned().unwrap_or_default();
-    let stored = before.map(GameRules::of);
-    let same =
-        |a: &GameRules, b: &GameRules| a.automation_input == b.automation_input && a.act == b.act;
-    if same(&wanted, &in_table) || stored.as_ref().is_some_and(|s| same(&wanted, s)) {
-        return None;
-    }
-    Some(format!(
-        "「{}」的“允许自动化输入”“让她操作”是权限，只能由玩家自己在「设置 → 权限」里改",
-        after.display_name
-    ))
 }
 
 // ---------- 不可信数据 ----------

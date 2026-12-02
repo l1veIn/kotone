@@ -8,7 +8,6 @@ use super::*;
 use crate::hotkey::{parse_hotkey, HookEvent, HookMatcher, HotkeyMode, KeyAction, HK_ASSISTANT};
 use crate::hotkey_commands::{CommandKind, CommandSpec};
 use crate::hotkey_table::{self, GameChatKeys, PluginInfo, Sources};
-use crate::profile::GameProfile;
 
 /// 测试插件登记的一个要听的按住命令（插件命令的“什么时候管用”和冲突，跟哪个插件无关）。
 const TEST_TALK: &str = "test-plugin.talk";
@@ -304,9 +303,9 @@ fn a_command_can_have_several_keys_each_with_its_own_way_and_when() {
 
 #[test]
 fn same_key_conflicts_only_when_both_work_at_the_same_time() {
-    let lol = GameProfile::builtin_lol();
-    let dota = GameProfile::builtin_dota2();
-    let profiles = GameChatKeys::from_profiles(&[lol.clone(), dota.clone()], None);
+    let lol = sample_lol();
+    let dota = sample_dota2();
+    let profiles = GameChatKeys::from_targets(&[lol.clone(), dota.clone()], None);
     let only = |id: &str| KeyWhen::Profile(id.to_string());
     let mut before = Settings::default();
     before.set_binding(CMD_CALL, "F7");
@@ -492,4 +491,16 @@ mod interaction_mode {
         assert_eq!(m, InteractionMode::Solo);
         assert_eq!(serde_json::to_string(&m).unwrap(), "\"solo\"");
     }
+}
+
+/// 测试样例：以前内置游戏配置里的聊天键（ADR 069 第 4 期删了内置的游戏配置，数据在游戏库插件；这里只当测试数据）。
+fn sample_dota2() -> crate::output::game_chat::ChatTarget {
+    crate::output::game_chat::ChatTarget::two_channels("dota2", "Dota 2", &["dota2.exe"])
+}
+fn sample_lol() -> crate::output::game_chat::ChatTarget {
+    crate::output::game_chat::ChatTarget::two_channels(
+        "lol",
+        "League of Legends",
+        &["League of Legends.exe"],
+    )
 }

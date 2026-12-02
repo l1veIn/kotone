@@ -1,14 +1,44 @@
 use super::*;
 use crate::catalog::Author;
-use crate::profile::{ComputerUse, GameProfile};
+use crate::known_games::KnownGame;
 
-fn lol(json: &str) -> GameProfile {
-    let mut v = serde_json::to_value(GameProfile::builtin_lol()).unwrap();
+/// 旧游戏配置文件（rc.17 的 `profiles/<id>.json`）的样子：`json` 盖在 id、名字上，读成按游戏的规则（[`GameRules::from_old_profile`]）。
+fn old_profile(id: &str, name: &str, json: &str) -> serde_json::Value {
+    let mut v = serde_json::json!({"id": id, "displayName": name});
     let patch: serde_json::Value = serde_json::from_str(json).unwrap();
     for (k, val) in patch.as_object().unwrap() {
         v[k] = val.clone();
     }
-    serde_json::from_value(v).unwrap()
+    v
+}
+
+fn lol(json: &str) -> (String, GameRules) {
+    GameRules::from_old_profile(&old_profile("lol", "League of Legends", json)).unwrap()
+}
+
+/// 写一份旧游戏配置文件进 `<dir>/profiles/`（第一次建表时导入）。
+fn write_old_profile(dir: &std::path::Path, id: &str, name: &str, json: &str) {
+    let profiles = dir.join(store::OLD_PROFILES_DIR);
+    std::fs::create_dir_all(&profiles).unwrap();
+    std::fs::write(
+        profiles.join(format!("{id}.json")),
+        old_profile(id, name, json).to_string(),
+    )
+    .unwrap();
+}
+
+/// 游戏库认得的一个游戏（权限表只看 id 和名字）。
+fn known(id: &str, name: &str) -> KnownGame {
+    KnownGame {
+        id: id.into(),
+        name: name.into(),
+        process_names: Vec::new(),
+        launch_path: String::new(),
+        icon: None,
+        needs_elevated_input: false,
+        exclusive_fullscreen: false,
+        chat_region: None,
+    }
 }
 
 fn act() -> Request<'static> {
@@ -25,7 +55,7 @@ fn in_lol(table: &ScopedTable, caller: &Caller) -> Decision {
 fn the_player_decides_per_game() {
     let her = Caller::companion();
     let ask = Table::default().import_games(&[lol("{}")]);
-    assert_eq!(lol("{}").computer_use, ComputerUse::Ask);
+    assert_eq!(lol("{}").1.act, Rule::Ask, "旧字段没写 = 先问");
     // 先问：她照她那一行（默认要问“会在游戏里操作鼠标键盘”）
     assert_eq!(
         in_lol(&ask, &her),
@@ -314,12 +344,22 @@ fn existing_settings_are_read_into_the_new_table() {
     std::fs::write(dir.join("config.json"), config).unwrap();
     let sites = r#"{"sites": ["music.163.com", "www.cn.bing.com"]}"#;
     std::fs::write(dir.join(store::OLD_SITES_FILE), sites).unwrap();
-    let mut cs2 = GameProfile::builtin_cs2();
-    cs2.computer_use = ComputerUse::Allow;
+    write_old_profile(
+        dir,
+        "lol",
+        "League of Legends",
+        r#"{"allowAutomationInput": false}"#,
+    );
+    write_old_profile(
+        dir,
+        "cs2",
+        "Counter-Strike 2",
+        r#"{"computerUse": "allow"}"#,
+    );
     let profiles = vec![
-        lol(r#"{"allowAutomationInput": false}"#),
-        cs2,
-        GameProfile::builtin_generic(),
+        known("lol", "League of Legends"),
+        known("cs2", "Counter-Strike 2"),
+        known("generic", "通用（任意前台窗口）"),
     ];
 
     let table = store::load_in(dir, None, &profiles);
@@ -384,9 +424,14 @@ fn existing_settings_are_read_into_the_new_table() {
     // 原来这里断言“照游戏配置刷新”：页面挪好以后游戏配置里的旧字段不再读）
     let mut changed = table.companion.clone();
     changed.rules.insert("settings.update".into(), Rule::Ask);
-    let mut zzz = GameProfile::builtin_zzz();
-    zzz.computer_use = ComputerUse::Deny;
-    let profiles = vec![lol("{}"), GameProfile::builtin_generic(), zzz];
+    // 旧游戏配置文件后来又改了（或者新来了一份）：不再读
+    write_old_profile(dir, "lol", "League of Legends", "{}");
+    write_old_profile(dir, "zzz", "绝区零", r#"{"computerUse": "deny"}"#);
+    let profiles = vec![
+        known("lol", "League of Legends"),
+        known("generic", "通用（任意前台窗口）"),
+        known("zzz", "绝区零"),
+    ];
     let now = store::current_in(dir, &changed, &profiles);
     assert_eq!(now.companion.rules["settings.update"], Rule::Ask);
     assert!(
@@ -478,73 +523,34 @@ fn untrusted_sources_are_written_down_and_marked() {
         .any(|(what, _)| what.contains("第三方插件")));
 }
 
-/// 游戏配置里的两个旧字段：她、外部 Agent、自动化经 `profiles.save` 把它们改成既不是存着的、也不是表里的值都拒；原样带回、
-/// 改成和表一样的照常；玩家自己改照旧；删配置不拦（表里的规则还在）。规则对照的是表（ADR 059 第 3 期审查后）。
-#[test]
-fn only_the_player_changes_the_per_game_switches() {
-    let others = [
-        Caller::companion(),
-        Caller::external_connection("claude", "c-1"),
-        Caller::automation("a-1", Author::Companion),
-        Caller::hotkey(),
-    ];
-    let stored = lol("{}");
-    let allowed = lol(r#"{"computerUse": "allow"}"#);
-    let no_input = lol(r#"{"allowAutomationInput": false}"#);
-    let mut renamed = stored.clone();
-    renamed.companion_notes = "聊天在左下角".into();
-    // 表里英雄联盟是默认（先问、允许输入）
-    let table = Table::default()
-        .import_games(std::slice::from_ref(&stored))
-        .into_table();
-    for caller in &others {
-        for changed in [&allowed, &no_input] {
-            assert!(
-                profile_change_violation(caller, &table, Some(&stored), Some(changed)).is_some(),
-                "{caller:?}"
-            );
-            // 新建一份写着非默认值的配置也拒（表里没有这个游戏 = 默认）
-            assert!(
-                profile_change_violation(caller, &Table::default(), None, Some(changed)).is_some()
-            );
-        }
-        assert!(profile_change_violation(caller, &table, Some(&stored), Some(&renamed)).is_none());
-        // 删配置不拦：表里的规则还在
-        assert!(profile_change_violation(caller, &table, Some(&allowed), None).is_none());
-        assert!(profile_change_violation(caller, &table, None, Some(&stored)).is_none());
-    }
-    // 玩家在页面上把英雄联盟设成“一直允许”以后：游戏配置里的旧字段还写着“先问”，原样带回照常存；写成和表一样的也照常
-    let mut page = table.clone();
-    page.set_game("lol", "League of Legends", true, Rule::Allow);
-    for caller in &others {
-        assert!(profile_change_violation(caller, &page, Some(&stored), Some(&renamed)).is_none());
-        assert!(profile_change_violation(caller, &page, Some(&stored), Some(&allowed)).is_none());
-        assert!(profile_change_violation(caller, &page, Some(&stored), Some(&no_input)).is_some());
-    }
-    assert!(
-        profile_change_violation(&Caller::Player, &table, Some(&stored), Some(&allowed)).is_none()
-    );
-}
-
-/// 导入别人的配置包、新建配置：旧字段不导进权限表，新游戏按默认（只在第一次建表时导入一次）。
+/// 后来才出现的旧游戏配置文件（导入别人的配置包、新建配置）：旧字段不导进权限表，游戏库认得的新游戏按默认（只在第一次建表时
+/// 导入一次）。
 #[test]
 fn a_new_profile_never_brings_its_old_switches_into_the_table() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path();
+    write_old_profile(
+        dir,
+        "lol",
+        "League of Legends",
+        r#"{"computerUse": "allow"}"#,
+    );
     let first = vec![
-        GameProfile::builtin_generic(),
-        lol(r#"{"computerUse": "allow"}"#),
+        known("generic", "通用（任意前台窗口）"),
+        known("lol", "League of Legends"),
     ];
     // 第一次建表：照旧字段导入一次
     let table = store::current_in(dir, &Policy::default(), &first);
     assert_eq!(table.games["lol"].act, Rule::Allow);
-    // 之后来了一份带 computerUse: allow、不许自动化输入的新配置（导入的配置包）
-    let mut imported = GameProfile::builtin_zzz();
-    imported.id = "imported-pack".into();
-    imported.computer_use = ComputerUse::Allow;
-    imported.allow_automation_input = false;
+    // 之后来了一份带 computerUse: allow、不许自动化输入的新配置（导入的配置包），游戏库也认得了这个游戏
+    write_old_profile(
+        dir,
+        "imported-pack",
+        "绝区零",
+        r#"{"computerUse": "allow", "allowAutomationInput": false}"#,
+    );
     let mut now = first.clone();
-    now.push(imported);
+    now.push(known("imported-pack", "绝区零"));
     let table = store::current_in(dir, &Policy::default(), &now);
     assert_eq!(table.games["imported-pack"].act, Rule::Ask, "新游戏按默认");
     assert!(table.games["imported-pack"].automation_input);

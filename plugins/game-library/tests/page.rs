@@ -215,6 +215,58 @@ async fn saving_a_game_from_the_page() {
     host.close().await;
 }
 
+/// 聊天区（ADR 069 第 4 期审查 7）：页面上的“重置”是存的时候给 `chatRegion: null`，记着的聊天区清掉；不给的存照留；
+/// 页面不能设聊天区（给别的值整个拒掉）。
+#[tokio::test]
+async fn the_page_can_forget_a_games_chat_region() {
+    let root = tempfile::tempdir().unwrap();
+    let system = Arc::new(FakeSystem::default());
+    let host = host_in(&system, root.path()).await;
+    let region = json!({"x": 0.0, "y": 0.5, "width": 0.4, "height": 0.3});
+    let file =
+        json!({"kotoneGame": 1, "id": "cs2", "name": "Counter-Strike 2", "chatRegion": region});
+    call(
+        &host,
+        "import",
+        json!({"data": base64(file.to_string().as_bytes())}),
+    )
+    .await;
+    let list = call(&host, "games", json!({})).await;
+    assert_eq!(game(&list, "cs2")["chatRegion"], region);
+    // 不给 chatRegion 的存（改热词）：照留
+    call(
+        &host,
+        "save",
+        json!({"game": "cs2", "hotwords": ["烟雾弹"]}),
+    )
+    .await;
+    let list = call(&host, "games", json!({})).await;
+    assert_eq!(game(&list, "cs2")["chatRegion"], region);
+    // 给别的值：拒掉，什么都不写
+    let refused = fails(
+        &host,
+        "save",
+        json!({"game": "cs2", "chatRegion": {"x": 0, "y": 0, "width": 1, "height": 1}}),
+    )
+    .await;
+    assert!(refused.contains("chatRegion"), "{refused}");
+    assert_eq!(
+        game(&call(&host, "games", json!({})).await, "cs2")["chatRegion"],
+        region
+    );
+    // 重置
+    let saved = call(&host, "save", json!({"game": "cs2", "chatRegion": null})).await;
+    assert!(saved["saved"].get("chatRegion").is_none(), "{saved}");
+    let list = call(&host, "games", json!({})).await;
+    assert!(game(&list, "cs2").get("chatRegion").is_none());
+    assert_eq!(
+        game(&list, "cs2")["hotwords"],
+        json!(["烟雾弹"]),
+        "热词照留"
+    );
+    host.close().await;
+}
+
 /// 删：玩家自己加的删掉，自带的恢复原样（名字、进程名、标记、按键、热词）。
 #[tokio::test]
 async fn removing_deletes_own_games_and_resets_built_in_ones() {

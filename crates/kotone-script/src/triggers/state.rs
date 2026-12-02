@@ -173,15 +173,15 @@ impl GamePlugins {
     }
 }
 
-/// 对局切换（ADR 075 第 3 期）：这件事要复位哪些命名空间下的 `on.when`。照现有的通用游戏事件判：一局开始
-/// （`game.match_started`）、游戏退出（`game.stopped`）复位管这个游戏的插件的命名空间（[`GamePlugins::namespaces`]）。
-/// 一局结束（`game.match_ended`）不复位：局后结算的快照多半还满足条件，复位了局后会多报一次；下一局开始时再复位。
+/// 对局切换（ADR 075 第 3 期）：这件事要复位哪些命名空间下的 `on.when`。一局开始（游戏插件在清单里声明的
+/// [`Event::starts_match`]；ADR 069 第 4 期以前是游戏中心合成的 `game.match_started`）复位管这个游戏的插件的命名空间
+/// （[`GamePlugins::namespaces`]）；游戏退出由外壳照游戏库的“游戏关了”信号另外复位（本体不写插件的事件名）。
+/// 一局结束不复位：局后结算的快照多半还满足条件，复位了局后会多报一次；下一局开始时再复位。
 pub fn match_switched(event: &Event, games: &GamePlugins) -> Vec<String> {
-    match event.kind.as_str() {
-        "game.match_started" | "game.stopped" if !event.game_id().is_empty() => {
-            games.namespaces(event.game_id())
-        }
-        _ => Vec::new(),
+    if event.starts_match && !event.game_id().is_empty() {
+        games.namespaces(event.game_id())
+    } else {
+        Vec::new()
     }
 }
 

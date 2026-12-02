@@ -1,7 +1,7 @@
 //! 读游戏聊天（ADR 061 的入口 `game_chat.read`，以前伙伴的工具 `companion.read_chat`）：地基的输出那一块。
 //!
 //! 方法这一期只有一个（`kotone_core::output::method::SCREEN`，照 `companion.read_chat` 的做法）：截前台窗口（地基的截屏，
-//! GDI 前台可见客户区；游戏配置记有聊天框区域时只识别那块）→ 选定的 OCR 模型识别、每行带截图坐标 → 写进聊天跟踪，标出这次
+//! GDI 前台可见客户区；游戏库里这个游戏记有聊天区时只识别那块）→ 选定的 OCR 模型识别、每行带截图坐标 → 写进聊天跟踪，标出这次
 //! 新出现的消息。只读，不调模型。识别出来的是别人写的字：目录里标不可信（伙伴、外部 Agent 当数据对待；自动化程序拿到的
 //! 见 `kotone-script` 的 `runs::ChatMessage`：不透明的句柄，拿不到字）。
 //!
@@ -10,9 +10,9 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use kotone_core::known_games::{ChatRegion, KnownGame, NO_GAME_ID};
 use kotone_core::ocr::{OcrBackendKind, OcrCancel, OcrInput, OcrParams};
 use kotone_core::output::method;
-use kotone_core::profile::{self, ChatRegion, GameProfile};
 use kotone_core::settings::Settings;
 use kotone_tools::tracking::{
     IngestInput, IngestLine, OnSourceChange, Region, SourceTag, TrackLimits, Tracker,
@@ -50,13 +50,15 @@ fn settings(app: &AppHandle) -> Settings {
     app.state::<SharedState>().settings.read().unwrap().clone()
 }
 
-/// 当前选中的游戏配置（没选、选的没了 = 通用）。
-pub(crate) fn active_profile(settings: &Settings) -> GameProfile {
-    settings
-        .active_profile_id
-        .as_deref()
-        .and_then(profile::get)
-        .unwrap_or_else(GameProfile::builtin_generic)
+/// 现在在玩的游戏（`kotone_core::known_games::current_game`：游戏库的状态，在前台的认得的游戏，没有就是最早开的那个，1c 定的；
+/// 游戏库没在跑时按前台进程认）。都没有是 None：不是一个游戏，不交给她（审查 3）。ADR 069 第 4 期以前是设置里的“当前游戏配置”。
+pub(crate) fn playing() -> Option<KnownGame> {
+    kotone_core::known_games::current_game()
+}
+
+/// 挑方法、按游戏取数据时用的游戏 id：现在在玩的，没有就是“没对上游戏时”那一份（[`NO_GAME_ID`]，只在里面用，不给她看）。
+pub(crate) fn method_game(game: Option<&KnownGame>) -> String {
+    game.map_or_else(|| NO_GAME_ID.to_string(), |g| g.id.clone())
 }
 
 /// OCR 识别出的一行（截图像素坐标；没有几何时为 None）。
@@ -89,8 +91,8 @@ pub struct ChatSnapshot {
     pub ocr_model: String,
     pub ocr_lines: Vec<OcrLine>,
     pub tracked: Vec<TrackedMessage>,
-    pub profile_name: String,
-    pub profile_notes: String,
+    /// 现在在玩的游戏的名字（[`playing`]）；没在玩游戏是 None。
+    pub profile_name: Option<String>,
     pub phases: Vec<(&'static str, u64)>,
     pub ocr_backend: String,
     pub data_egress: String,
@@ -109,7 +111,7 @@ impl ChatSnapshot {
                 "lines": self.ocr_lines.iter().map(|l| json!({"text": l.text, "box": l.bbox, "confidence": l.confidence})).collect::<Vec<_>>(),
             },
             "chatTracking": self.tracked.iter().map(|m| json!({"messageId": m.id, "text": m.text, "newThisRead": m.new, "firstSeenMsAgo": m.first_seen_ago_ms})).collect::<Vec<_>>(),
-            "profile": {"name": self.profile_name, "notes": self.profile_notes},
+            "profile": {"name": self.profile_name},
             "warnings": self.warnings,
             "timing": self.phases.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<serde_json::Map<_, _>>(),
         })
@@ -180,7 +182,7 @@ pub async fn read_frame(
     let s = settings(app);
     let (ocr_model, backend) = ready_ocr_backend(app, &s)?;
     let info = backend.info();
-    let profile = active_profile(&s);
+    let game = playing();
     let Frame {
         window,
         image,
@@ -381,28 +383,12 @@ pub async fn read_frame(
         ocr_model,
         ocr_lines: lines,
         tracked,
-        profile_name: profile.display_name.clone(),
-        profile_notes: notes_of(&profile),
+        profile_name: game.as_ref().map(|g| g.name.clone()),
         phases,
         ocr_backend: backend.id().to_string(),
         data_egress: info.data_egress,
         warnings,
     })
-}
-
-/// 游戏配置里的陪玩说明给不给（伙伴启动时登记：搬进了她的游戏记忆的游戏不给，一份数据，ADR 072；没登记照给）。地基不引用伙伴。
-static NOTES: std::sync::OnceLock<fn(&kotone_core::profile::GameProfile) -> String> =
-    std::sync::OnceLock::new();
-
-/// 伙伴登记：读聊天的结果里带哪份陪玩说明。
-pub fn notes_from(notes: fn(&kotone_core::profile::GameProfile) -> String) {
-    let _ = NOTES.set(notes);
-}
-
-fn notes_of(profile: &kotone_core::profile::GameProfile) -> String {
-    NOTES
-        .get()
-        .map_or_else(|| profile.companion_notes.clone(), |notes| notes(profile))
 }
 
 /// 入口 `game_chat.read`：照方法登记挑方法（内置的截屏识别；插件桥新宿主里插件登记的工具方法走入口回调，ADR 065 第 3 期），
@@ -412,11 +398,11 @@ pub async fn read(
     caller: &kotone_core::catalog::Caller,
 ) -> Result<ChatSnapshot, String> {
     let settings = settings(app);
-    let profile = active_profile(&settings);
+    let game = playing();
     let picked = crate::foundation::output::methods::current()
         .pick(
             method::GAME_CHAT_READ,
-            Some(&profile.id),
+            Some(&method_game(game.as_ref())),
             None,
             &settings.game_methods,
             |_| true,
@@ -425,7 +411,7 @@ pub async fn read(
     match picked {
         Some(m) if m.id == method::SCREEN => read_chat(app, caller).await,
         Some(m) if m.tool.is_some() && m.plugin_id().is_some_and(crate::plugins::host::hosts) => {
-            read_via_plugin(m, &profile, caller).await
+            read_via_plugin(m, game.as_ref(), caller).await
         }
         Some(other) => Err(format!("读游戏聊天的方法 {} 这一期还没有", other.id)),
         None => Err("没有能读游戏聊天的方法".into()),
@@ -436,7 +422,7 @@ pub async fn read(
 /// 当不可信的数据交出去。
 async fn read_via_plugin(
     picked: method::Method,
-    profile: &GameProfile,
+    game: Option<&KnownGame>,
     caller: &kotone_core::catalog::Caller,
 ) -> Result<ChatSnapshot, String> {
     let started = Instant::now();
@@ -445,7 +431,7 @@ async fn read_via_plugin(
     let reply = crate::plugins::host::call_method(method::MethodCall {
         method: picked,
         caller: caller.clone(),
-        game: Some(profile.id.clone()),
+        game: Some(method_game(game)),
         args: json!({}),
         wait_until: Instant::now() + kotone_core::input_lock::INPUT_LOCK_WAIT,
         cancel: Default::default(),
@@ -477,8 +463,7 @@ async fn read_via_plugin(
         ocr_model: id,
         ocr_lines: lines,
         tracked: Vec::new(),
-        profile_name: profile.display_name.clone(),
-        profile_notes: notes_of(profile),
+        profile_name: game.map(|g| g.name.clone()),
         phases: vec![("plugin", started.elapsed().as_millis() as u64)],
         ocr_backend: format!("plugin:{plugin}"),
         data_egress: "插件".into(),

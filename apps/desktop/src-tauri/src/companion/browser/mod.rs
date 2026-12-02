@@ -676,7 +676,11 @@ fn media_of(value: &Value) -> Option<Media> {
 fn approve_site(dir: &std::path::Path, url: &url::Url) {
     let site = kotone_agent::browser::site_of(url);
     if !site.is_empty() {
-        kotone_core::permissions::store::approve_site_in(dir, &site, &kotone_core::profile::list());
+        kotone_core::permissions::store::approve_site_in(
+            dir,
+            &site,
+            &kotone_core::known_games::games_or_library(),
+        );
     }
 }
 

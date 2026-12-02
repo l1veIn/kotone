@@ -44,7 +44,7 @@ export function pluginMessagesOf(plugin: PluginInfo | null | undefined): PluginM
 type Remote = { i18n?: PluginMessages | null; pages?: { title: string }[]; toolList?: { title?: string | null; description?: string | null }[];
   kotoneManifest?: { manifest?: { events?: { label: string }[] } }; watches?: { label: string }[]; watchStopped?: { label: string } | null };
 
-/** 插件清单里第三方插件（带了文字的）给玩家看的字：名字、说明、数据开关、许可、页面标题、工具名字和说明、事件（含卡片上“观察项停下了”
+/** 插件清单里第三方插件（带了文字的）给玩家看的字（走插件桥的内置插件：名字、说明、页面标题、事件名）：名字、说明、数据开关、许可、页面标题、工具名字和说明、事件（含卡片上“观察项停下了”
  * 那句里的事件名）。原地换。 */
 export function localizePlugins(list: PluginInfo[], locale: string = currentLocale()): PluginInfo[] {
   for (const plugin of list) {
@@ -56,6 +56,8 @@ export function localizePlugins(list: PluginInfo[], locale: string = currentLoca
       plugin.manifest.name = t(plugin.manifest.name);
       plugin.manifest.description = t(plugin.manifest.description);
       for (const page of bridge.pages ?? []) page.title = t(page.title);
+      // 事件的名字（自动化的触发选择、触发说明里的“游戏关了”，后端 `plugins_list` 给走桥插件的清单带上的 `events`）
+      for (const event of plugin.manifest.events ?? []) event.label = t(event.label);
     }
     const remote = (plugin as { remote?: Remote }).remote;
     const i18n = remote?.i18n;

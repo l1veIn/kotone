@@ -34,10 +34,10 @@ fn games() -> Vec<KnownGame> {
     known_games::games()
 }
 
-/// 当前在玩的游戏（设置里的 `activeProfileId`，游戏中心开游戏时切过去）。
-fn active_game(state: &SharedState) -> Option<KnownGame> {
-    let active = state.settings.read().unwrap().active_profile_id.clone();
-    active_in(games(), active.as_deref())
+/// 当前在玩的游戏（游戏库的状态：在前台的认得的游戏，没有就是最早开的那个，`known_games::current`；ADR 069 第 4 期以前是
+/// 设置里的“当前游戏配置”，游戏中心开游戏时切过去）。
+fn active_game(_state: &SharedState) -> Option<KnownGame> {
+    active_in(games(), known_games::current().as_deref())
 }
 
 fn active_in(games: Vec<KnownGame>, active: Option<&str>) -> Option<KnownGame> {

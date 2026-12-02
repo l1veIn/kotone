@@ -291,26 +291,34 @@ fn event(kind: &str, game: &str) -> Event {
     Event::new(kind, Caller::plugin("test")).in_game(game)
 }
 
-/// 对局切换：`game.match_started` / `game.stopped` 复位和游戏 id 同名的命名空间；`game.match_ended` 不复位（局后结算的
-/// 快照多半还成立，复位了局后会多报一次）。第 3 期审查后换局要复位哪些由宿主给的 [`GamePlugins`] 定（这里没有插件登记
+/// 一局开始：游戏插件在清单里声明了 `starts_match` 的事（总线发的时候照事件目录填 [`Event::starts_match`]）。ADR 069
+/// 第 4 期以前是游戏中心合成的 `game.match_started`。
+fn match_start(game: &str) -> Event {
+    let mut event = event("farm.loading", game);
+    event.starts_match = true;
+    event
+}
+
+/// 对局切换：一局开始（[`match_start`]）复位和游戏 id 同名的命名空间；别的事不复位——一局结束不复位（局后结算的
+/// 快照多半还成立，复位了局后会多报一次），游戏关了由外壳照游戏库的“游戏关了”信号另外复位（ADR 069 第 4 期：游戏中心的
+/// `game.stopped` / `game.match_*` 不再发生）。第 3 期审查后换局要复位哪些由宿主给的 [`GamePlugins`] 定（这里没有插件登记
 /// 游戏，只剩同名的那一个，结果和以前一样）。
 #[test]
 fn a_new_match_resets_the_game_namespace() {
     let none = GamePlugins::default();
-    assert_eq!(
-        match_switched(&event("game.match_started", "farm"), &none),
-        ["farm"]
-    );
-    assert_eq!(
-        match_switched(&event("game.stopped", "farm"), &none),
-        ["farm"]
-    );
-    assert!(match_switched(&event("game.match_ended", "farm"), &none).is_empty());
-    assert!(match_switched(&event("game.phase_changed", "farm"), &none).is_empty());
-    assert!(match_switched(&event("game.started", "farm"), &none).is_empty());
-    assert!(match_switched(&event("game.match_started", ""), &none).is_empty());
+    assert_eq!(match_switched(&match_start("farm"), &none), ["farm"]);
+    // 没声明 starts_match 的事不复位（名字像也不算；以前的 game.* 名字不再认）
+    assert!(match_switched(&event("farm.loading", "farm"), &none).is_empty());
+    assert!(match_switched(&event("farm.game_end", "farm"), &none).is_empty());
+    assert!(match_switched(&event("game.match_started", "farm"), &none).is_empty());
+    assert!(match_switched(&event("game.stopped", "farm"), &none).is_empty());
+    assert!(match_switched(&match_start(""), &none).is_empty());
     assert!(match_switched(
-        &Event::new("game.match_started", Caller::plugin("test")),
+        &{
+            let mut e = Event::new("farm.loading", Caller::plugin("test"));
+            e.starts_match = true;
+            e
+        },
         &none
     )
     .is_empty());
@@ -319,7 +327,7 @@ fn a_new_match_resets_the_game_namespace() {
     bench.gold(0, 3050);
     assert_eq!(bench.fired(), 1);
     // 上一局最后的样子还成立；新的一局开始
-    for namespace in match_switched(&event("game.match_started", "farm"), &none) {
+    for namespace in match_switched(&match_start("farm"), &none) {
         bench.edges.reset(&namespace);
     }
     bench.gold(1, 3100);
@@ -584,21 +592,21 @@ fn a_new_match_resets_plugins_whose_id_is_not_the_game() {
         ("music".to_string(), Vec::new()),
     ]);
     assert_eq!(
-        match_switched(&event("game.match_started", "lol"), &games),
+        match_switched(&match_start("lol"), &games),
         ["lol", "lol-helper"]
     );
     assert_eq!(
-        match_switched(&event("game.stopped", "dota2"), &games),
+        match_switched(&match_start("dota2"), &games),
         ["dota2", "steam"]
     );
-    assert!(match_switched(&event("game.match_ended", "lol"), &games).is_empty());
+    assert!(match_switched(&event("lol.match_over", "lol"), &games).is_empty());
     assert!(games.per_match("lol-helper") && games.per_match("steam") && games.per_match("lol"));
     assert!(!games.per_match("music") && !games.per_match("kotone"));
 
     let mut bench = Bench::new(&[("rich", when("farm", "me.gold >= 3000"))]);
     let games = GamePlugins::new([("farm".to_string(), vec!["harvest-moon".to_string()])]);
     bench.gold(0, 3050);
-    for namespace in match_switched(&event("game.match_started", "harvest-moon"), &games) {
+    for namespace in match_switched(&match_start("harvest-moon"), &games) {
         bench.edges.reset(&namespace);
     }
     bench.gold(1, 3100);
@@ -630,7 +638,7 @@ fn after_release_the_condition_must_turn_false_first() {
     assert_eq!(bench.fired(), 2);
 }
 
-/// 第 3 期审查 9：新一局的第一帧比 `game.match_started` 先到：那一帧照上一局的状态算（不触发），换局事件复位，下一帧成立
+/// 第 3 期审查 9：新一局的第一帧比一局开始的事（[`match_start`]）先到：那一帧照上一局的状态算（不触发），换局事件复位，下一帧成立
 /// 才触发；事件先到的照常。两种先后都是这一局触发一次。
 #[test]
 fn a_new_match_frame_before_the_event_fires_on_the_next_frame() {
@@ -640,7 +648,7 @@ fn a_new_match_frame_before_the_event_fires_on_the_next_frame() {
         bench.gold(0, 100);
         assert_eq!(bench.fired(), 1, "上一局");
         let switch = |bench: &mut Bench| {
-            for namespace in match_switched(&event("game.match_started", "farm"), &none) {
+            for namespace in match_switched(&match_start("farm"), &none) {
                 bench.edges.reset(&namespace);
             }
         };

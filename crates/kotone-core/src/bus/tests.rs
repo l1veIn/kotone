@@ -43,6 +43,7 @@ fn the_host_installs_the_merged_catalog() {
                 needs: Vec::new(),
                 untrusted: false,
                 external: true,
+                starts_match: false,
             },
             adapter: "demo".into(),
             plugin: Some(("demo".into(), "示例".into())),
@@ -64,6 +65,47 @@ fn the_host_installs_the_merged_catalog() {
         )
         .unwrap();
     assert_eq!(sent.field("item"), Some(&json!("长剑")));
+}
+
+/// ADR 069 第 4 期（审查 1）：游戏插件在清单里声明“这件事是一局的开始”（`starts_match`），总线发的时候照目录填上，
+/// 自动化的触发照它清零每局次数（以前是游戏中心合成的 `game.match_started`）；没声明的不填。
+#[test]
+fn a_declared_match_start_is_marked_when_published() {
+    let bus = Bus::default();
+    let mut catalog = EventCatalog::generic();
+    for (kind, starts_match) in [("demo.loading", true), ("demo.item", false)] {
+        catalog
+            .add(crate::catalog::CatalogEntry {
+                spec: crate::catalog::EventSpec {
+                    kind: kind.into(),
+                    label: "示例".into(),
+                    data: Default::default(),
+                    needs: Vec::new(),
+                    untrusted: false,
+                    external: true,
+                    starts_match,
+                },
+                adapter: "demo".into(),
+                plugin: Some(("demo".into(), "示例".into())),
+                games: vec!["demo".into()],
+                off: None,
+                version: FIRST_VERSION,
+                external: true,
+                triggers: true,
+            })
+            .unwrap();
+    }
+    bus.set_lookup(Arc::new(move |kind| catalog.info(kind)));
+    let send = |kind: &str| {
+        bus.publish(Event::new(kind, Caller::plugin("demo")).in_game("demo"))
+            .unwrap()
+    };
+    // 发的一方填了也不算：照目录
+    let mut forged = Event::new("demo.item", Caller::plugin("demo")).in_game("demo");
+    forged.starts_match = true;
+    assert!(send("demo.loading").starts_match);
+    assert!(!send("demo.item").starts_match);
+    assert!(!bus.publish(forged).unwrap().starts_match);
 }
 
 /// 开发模式下 `data` 要合 Schema：要是对象、字段都登记过。

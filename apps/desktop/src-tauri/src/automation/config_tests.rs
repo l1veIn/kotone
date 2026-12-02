@@ -214,7 +214,7 @@ impl Rig {
         let mut builtin = crate::automation::bundled::builtin_bundles(
             crate::plugins::plugins::registry(),
             &settings,
-            &crate::plugins::game_library::games::event_catalog(&settings),
+            &crate::foundation::bus::event_catalog(&settings),
         );
         let lol: &mut PluginBundle = builtin.iter_mut().find(|b| b.plugin == "lol").unwrap();
         assert_eq!(lol.automations.len(), 2, "英雄联盟现在带的两条都读进来了");

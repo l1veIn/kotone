@@ -1,5 +1,4 @@
 use super::*;
-use kotone_core::profile::GameProfile;
 
 struct NoopPorts;
 
@@ -131,13 +130,10 @@ fn input_configuration_guard_rejects_all_active_phases() {
 #[test]
 fn session_config_carries_profile_hotwords() {
     let settings = Settings::default();
-    let profile = GameProfile::builtin_lol();
-    let cfg = build_session_config(
-        &settings,
-        "sherpa-onnx-x-asr-zh-en",
-        profile.hotwords.clone(),
-    );
-    assert_eq!(cfg.hotwords, profile.hotwords);
+    // 游戏的热词（以前是内置游戏配置里的，ADR 069 第 4 期起由游戏库 / 游戏插件经桥给）
+    let hotwords: Vec<String> = ["打野", "大龙", "闪现"].map(String::from).to_vec();
+    let cfg = build_session_config(&settings, "sherpa-onnx-x-asr-zh-en", hotwords.clone());
+    assert_eq!(cfg.hotwords, hotwords);
     assert!(cfg.hotwords.contains(&"打野".to_string()));
     assert_eq!(cfg.language, "zh");
     assert_eq!(

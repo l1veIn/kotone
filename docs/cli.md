@@ -9,9 +9,9 @@
 
 | 命令 | 说明 |
 |------|------|
-| `send --text <文本> [--profile lol] [--clipboard] [--delay-ms N]` | 一次性注入文本到前台窗口 |
+| `send --text <文本> [--clipboard] [--delay-ms N]` | 一次性注入文本到前台窗口（调试：回车 → 逐字 → 回车；按游戏的聊天键在游戏库等插件里，命令行不读） |
 | `listen [--engine <id>] [--key <键>] [--mode toggle\|hold]` | 热键模式：LL 钩子 → 地基·听的“听一句”（`Hearing::listen_once`，ADR 056 第 4 期）→ JSONL 事件流（Ctrl+C 退出，码 2）。键缺省是热键表里的呼叫键；`--mode toggle`（缺省）按一下开始、再按一下结束（`until = "again"`），`hold` 按住说、松开结束（`until = "release"`）；Esc 取消这一句。听到的一句打印成 `{"event":"heard","payload":{text, cancelled, durationMs, reason}}`，不交给她、不往任何窗口打字；本地模型先加载 |
-| `listen --wav <file> [--speed N] [--engine <id>] [--profile <id>]` | wav 直灌会话模式（可固定音频 A/B 对比 profile 热词，见下） |
+| `listen --wav <file> [--speed N] [--engine <id>]` | wav 直灌会话模式 |
 | `listen --no-hotkey --duration <秒> [--engine <id>]` | 无热键会话模式（配合虚拟声卡）：“听一句”（录音笔）到时结束，只打印听到的话、不碰任何窗口 |
 | `download <模型id>` | 下载模型（清单内任意 id，如 `x-asr-480ms-streaming-zh-en-punct-int8-2026-06-05` / `silero-vad`；镜像策略见 download.source） |
 | `config show` | 打印当前完整配置（JSON，含默认值合并） |
@@ -23,9 +23,8 @@
 | `eval replay <id> [--engine <id>] [--model <id>]` | 回放指定本地模型；缺省对比所有已安装本地模型 |
 | `eval label <id> --text <正确文本>` | 回填标注；旧 CER 缓存自动失效 |
 | `eval report` | 已标注录档 × 已安装本地模型，含目标身份及配置指纹 |
-| `doctor` | 环境自检：设备/引擎/profile/提权/VAD/history 逐项 ✓/⚠/✗ + 修复建议（有 ✗ 退出码 1） |
+| `doctor` | 环境自检：设备/引擎/提权/VAD/history 逐项 ✓/⚠/✗ + 修复建议（有 ✗ 退出码 1） |
 | `elevate <command> [args...]` | sudo 式提权：以管理员权限在新控制台执行子命令（典型 `elevate listen`；裸 elevate 报用法错误） |
-| `profile list / use <id> / detect` | 游戏 profile 列表 / 激活 / 前台进程匹配检测 |
 | `log list [--limit N] [--json] / clear [--yes] / delete --session-id <id> --ts <ts> [--yes]` | 识别历史查看 / 清空 / 单条删除（~/.kotone/history/） |
 | `tools status [--json] / list [--json]` | 连接**已运行**的桌面实例，查看工具服务状态 / 实际实现的工具与 schema |
 | `tools call <tool> [--args-file <json文件\|->] [--timeout-ms N] [--request-id ID]` | 调用工具服务的工具，输出 JSON 信封 |
@@ -49,7 +48,7 @@
 热键存在热键表 `hotkeys.bindings` 里，`hotkey.key` 这类旧字段是它的镜像：`config set hotkey.key F8` 照旧能用，写进表里；`config get` 读到的是表里的值。改成和别的热键、Esc、游戏配置的聊天键一样的键不写入（退出码 2，说明撞了谁）。
 
 `hotkey.key`、`hotkey.mode`(hold/toggle)、`hotkeyBackend`(auto/llhook/register)、
-`sttEngine`（校验已注册）、`activeProfileId`、`autoSend`(true/false)、
+`sttEngine`（校验已注册）、`autoSend`(true/false)、
 `audioDeviceId`、`language`、`evalRecording`、`runAsAdminOnStart`、
 `interactionMode`(push-to-talk/dictation/one-shot/solo)、`vadSilenceMs`(200-5000)、
 `hotwordsScore`、`vad.threshold`、`vad.minSpeechMs`、`vad.minSilenceMs`、
@@ -106,13 +105,13 @@ capped 模式超上限自动裁剪最旧记录（联动删除其音频）。`log
 
 ### doctor 与提权（elevate）
 
-`doctor` 启动自检六项：音频输入设备（标注虚拟声卡）、STT 引擎就绪、
-激活 profile 存在性、提权链路（目标进程已提权而自身未提权 → ✗ 并提示
-`kotone-cli elevate listen`）、VAD 模型、eval/history 配置摘要。
+`doctor` 启动自检五项：音频输入设备（标注虚拟声卡）、STT 引擎就绪、
+提权（命令行不是管理员身份 → ⚠ 并提示 `kotone-cli elevate listen`；哪个游戏以管理员身份运行由运行中的 Kotone
+照游戏库的数据提示）、VAD 模型、eval/history 配置摘要。
 `listen`（热键模式）启动时也会做同样的提权预检，命中即 stderr 警告（不阻断）。
 `elevate <command> [args...]` 是 sudo 式语义：ShellExecuteExW runas 拉起提权副本，
 在新控制台窗口执行给定子命令（参数按 MSVC/CommandLineToArgvW 规则转义透传，
-带空格的参数如 `--profile "lol oce"` 原样还原），UAC 确认后新进程接管；
+带空格的参数如 `--wav "my clip.wav"` 原样还原），UAC 确认后新进程接管；
 裸 `elevate` 无参数报用法错误；已是管理员时直接提示无需提权。
 
 ### listen 退出码
@@ -137,23 +136,10 @@ cargo run -p kotone-cli -- listen --wav crates/kotone-stt/tests/fixtures/zh-game
 grep -F '"text":"对面打野在下路"' out.jsonl && echo PASS
 ```
 
-### 热词 A/B 验证
+### 热词
 
-对同一个包含稀有词的 WAV 分别使用无热词 `generic` 和 LOL profile 回放，排除
-两次说话内容、语速和麦克风噪声不同造成的干扰：
-
-```powershell
-cargo run -p kotone-cli -- listen --engine sherpa-onnx-x-asr-zh-en `
-  --profile generic --wav "C:\path\lol-hotword.wav" --speed 0 > without-hotwords.jsonl
-cargo run -p kotone-cli -- listen --engine sherpa-onnx-x-asr-zh-en `
-  --profile lol --wav "C:\path\lol-hotword.wav" --speed 0 > with-hotwords.jsonl
-```
-
-建议语料包含容易写成同音常用词的专名，例如“悠米跟打野去大龙”或
-“璐璐辅助去插真眼”。第二次运行的控制台或 `~/.kotone/kotone.log` 应出现
-“已向本次会话提交 N 条热词（modeling_unit=bpe）”，且不得出现 `Cannot find ID` /
-`Encode hotwords failed`；JSONL 最终文本中目标专名的命中率应高于无热词对照。
-热词是解码偏置而非强制替换，单句两边都正确不能证明无效，应使用多条或多次回放统计。
+游戏库删了游戏配置以后（ADR 069 第 4 期），热词由运行中的 Kotone 按当前游戏向游戏库和游戏插件要（经插件桥）；命令行没有插件桥，
+`listen` 不带热词，`--profile` 选项删了。验证热词改在桌面端里做（真机测试清单）。
 
 ## 自动化测试路径二：虚拟声卡回路（全系统音频栈）
 

@@ -1840,6 +1840,7 @@ pub fn catalog_entries(manifest: &Manifest, builtin: bool) -> Vec<CatalogEntry> 
                     needs: event.needs.clone(),
                     external: true,
                     untrusted: !builtin,
+                    starts_match: false,
                 },
                 adapter: manifest.id.clone(),
                 plugin: Some((manifest.id.clone(), manifest.name.clone())),

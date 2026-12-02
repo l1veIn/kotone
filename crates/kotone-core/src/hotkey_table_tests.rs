@@ -5,7 +5,7 @@ use crate::assistant::QuickMessage;
 use crate::hotkey::{HK_ASSISTANT, HK_AUTOMATION_STOP};
 use crate::hotkey_bindings::Binding;
 use crate::hotkey_custom::CustomState;
-use crate::profile::ConsoleChat;
+use crate::output::game_chat::ConsoleChat;
 
 /// 一个测试插件登记的 5 个要听的命令（照原来语音输入插件清单的样子：一个按住的、四个按一下的）。
 /// 表对插件是开放的：插件命令的行、冲突、开关跟是哪个插件无关。
@@ -59,18 +59,13 @@ fn plugins_on() -> &'static [PluginInfo<'static>] {
 
 /// 发到游戏聊天的方法的按键数据（ADR 063：冲突检查读方法登记；这里照内置游戏的旧配置给）。
 fn profiles() -> Vec<GameChatKeys> {
-    let mut dota = GameProfile::builtin_dota2();
+    let mut dota = sample_dota2();
     dota.console_chat = Some(ConsoleChat {
         cfg_dir: "game/dota/cfg".into(),
         trigger_key: "F23".into(),
     });
-    GameChatKeys::from_profiles(
-        &[
-            GameProfile::builtin_generic(),
-            GameProfile::builtin_lol(),
-            dota,
-            GameProfile::builtin_cs2(),
-        ],
+    GameChatKeys::from_targets(
+        &[sample_generic(), sample_lol(), dota, sample_cs2()],
         // 现在在玩的游戏排最前（以前是设置里选中的游戏配置，缺省英雄联盟）
         Some("lol"),
     )
@@ -384,7 +379,7 @@ fn game_keys_come_from_the_method_registry() {
     let keys = |open: &str, send: &str| ChatKeys {
         open: open.into(),
         send: send.into(),
-        ..ChatKeys::of_profile(&GameProfile::builtin_generic())
+        ..ChatKeys::of_target(&sample_generic())
     };
     let methods = vec![
         Method::library_keys("lib", "chat:*", keys("Enter", "Enter")),
@@ -440,10 +435,7 @@ fn against_the_console_trigger_key() {
         vec!["game.dota2.console"]
     );
     // 没有控制台通道的游戏配置不占 F23（内置的都不带，ADR 032）
-    let builtin = GameChatKeys::from_profiles(
-        &[GameProfile::builtin_lol(), GameProfile::builtin_dota2()],
-        None,
-    );
+    let builtin = GameChatKeys::from_targets(&[sample_lol(), sample_dota2()], None);
     let src = Sources {
         settings: &settings,
         games: &builtin,
@@ -1003,4 +995,31 @@ fn the_stop_hotkey_and_esc_are_fixed() {
         .unwrap()
         .get("fixed")
         .is_none());
+}
+
+/// 测试样例：以前内置游戏配置里的聊天键（ADR 069 第 4 期删了内置的游戏配置，数据在游戏库插件；这里只当测试数据）。
+fn sample_cs2() -> crate::output::game_chat::ChatTarget {
+    {
+        let mut g = crate::output::game_chat::ChatTarget::two_channels(
+            "cs2",
+            "Counter-Strike 2",
+            &["cs2.exe"],
+        );
+        g.open_chat_key = "U".into();
+        g.channels[1].open_chat_key = Some("Y".into());
+        g
+    }
+}
+fn sample_dota2() -> crate::output::game_chat::ChatTarget {
+    crate::output::game_chat::ChatTarget::two_channels("dota2", "Dota 2", &["dota2.exe"])
+}
+fn sample_generic() -> crate::output::game_chat::ChatTarget {
+    crate::output::game_chat::ChatTarget::plain("generic", "通用（任意前台窗口）", &[])
+}
+fn sample_lol() -> crate::output::game_chat::ChatTarget {
+    crate::output::game_chat::ChatTarget::two_channels(
+        "lol",
+        "League of Legends",
+        &["League of Legends.exe"],
+    )
 }

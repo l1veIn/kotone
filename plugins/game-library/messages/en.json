@@ -153,5 +153,9 @@
   "至少打了几分钟才整理": "Minimum minutes played before a recap",
   "游戏开着不到这么多分钟就关了，不整理、不叫她（只开了客户端没打、开一下就关的不算一局）。调大了整理得少、花得少；调小了短局也整理。": "If the game closes before this many minutes, there's no recap and she isn't called (opening just the client, or opening and closing right away, isn't a match). Higher means fewer recaps and lower cost; lower means short matches get recaps too.",
   "高级输入设置": "Advanced input settings",
-  "收起高级输入设置": "Hide advanced input settings"
+  "收起高级输入设置": "Hide advanced input settings",
+  "读聊天时只识别窗口里记着的那一块（左 {x}%、上 {y}%、宽 {width}%、高 {height}%）": "Reading the chat looks only at the remembered part of the window (left {x}%, top {y}%, width {width}%, height {height}%)",
+  "保存后忘掉记着的聊天区：读聊天时又识别整个窗口": "After saving, the remembered chat region is forgotten: reading the chat looks at the whole window again",
+  "重置": "Reset",
+  "忘掉记着的聊天区，读聊天时识别整个窗口": "Forget the remembered chat region and read the whole window"
 }

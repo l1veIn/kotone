@@ -5,7 +5,7 @@
     describeSchedule, listRuns, listSaved, stopRuns, subscribeAutomations, toolReason, unusableTools,
     type Automation, type AutomationRun, type AutomationTemplate, type RunsSnapshot,
   } from "../../../lib/automation";
-  import { describeTrigger, eventCatalog, triggerOff } from "$lib/gameEvents";
+  import { describeTrigger, eventCatalog, triggerOff } from "$lib/automationTriggers";
   import { pluginsStore } from "$lib/plugins";
   import { getLocale } from "$lib/paraglide/runtime.js";
   import { isTauri, knownGames } from "../../../lib/ipc";

@@ -6,10 +6,12 @@
 //!   [`KnownGame::exclusive_fullscreen`] → 独占全屏保护），认前台是不是游戏（热键的“只在游戏里”）也看这一份。读的是共享世界
 //!   状态表里**声明了游戏信号的内置插件**的命名空间的 `known`（和 `on_game` 认“游戏开了 / 关了”同一个机制，外壳登记从哪几个
 //!   命名空间读，[`read_from`]）：游戏库插件关了、崩了，宿主清空它的命名空间，这些就不生效（ADR 069、锚点原则 5：能力经插件桥）。
-//! - **过渡（[`install`] / [`library`]，第 4 步第 1e 期删）**：外壳把游戏库插件的 crate 直接登记进来，只给 1e 要删的旧东西用——
-//!   旧的游戏配置（`crate::profile`）读的时候把认游戏那几项盖上游戏库的、存的时候写穿到游戏库，所以旧游戏中心、旧设置页「游戏」
-//!   页、`game.*` 旧工具读到的也是游戏库的。命令行 `kotone-cli` 没登记，照旧读文件。
+//! - **游戏库关着时的数据退路（[`install_fallback`] / [`fallback`]，待玩家定）**：外壳把游戏库插件的数据（只读）登记进来。
+//!   游戏库没在跑（玩家关了、崩了、还没起）时，权限表按游戏的“不许”、发聊天、读聊天的聊天区、热键冲突检查、热词照旧认得游戏
+//!   （[`games_or_library`]）。这是锚点第 68 行（关掉游戏库只影响靠它的事件触发的东西）与原则 6（无专门插件的游戏由游戏库给默认
+//!   数据）的取舍，**待玩家定**（进度日志第 4 步 1c）；定之前取“玩家看到的不变”。只读：游戏库的数据只有游戏库自己改。
 
+use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use crate::state::StateStore;
@@ -52,7 +54,7 @@ impl ChatRegion {
 }
 
 /// 游戏库里的一个游戏（地基要用的那几项）。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KnownGame {
     pub id: String,
@@ -63,7 +65,7 @@ pub struct KnownGame {
     /// 玩家填的启动路径（程序、快捷方式或启动器链接；空 = 由游戏库按本机装了的游戏找）。
     #[serde(default)]
     pub launch_path: String,
-    /// 图标文件名（游戏库存着；字节用 [`Library::icon`] 拿，扩展名就是格式）。
+    /// 图标文件名（游戏库存着，扩展名就是格式）。
     #[serde(default)]
     pub icon: Option<String>,
     /// 这个游戏可能以管理员身份运行：Kotone 不是管理员身份时往里打字、按键会被 Windows 拦下（UIPI），地基看到它在前面就提示。
@@ -86,64 +88,26 @@ impl KnownGame {
     }
 }
 
-/// 一个游戏的聊天方法和热词（过渡：旧的游戏配置读的时候盖上、存的时候写穿，第 1e 期删）。游戏 id 是 [`NO_GAME_ID`] 时是
-/// 游戏库里“没对上游戏时”的那一份。
-#[derive(Debug, Clone, PartialEq)]
-pub struct GameChatData {
-    pub keys: crate::output::method::ChatKeys,
-    /// 生效的热词（自带的去掉玩家删的，加上玩家加的）。
-    pub hotwords: Vec<String>,
-    /// 玩家删掉的自带热词。
-    pub removed_builtin_hotwords: Vec<String>,
-    pub chat_region: Option<ChatRegion>,
-}
-
-/// 玩家在旧页面上改的那几项（写穿到游戏库）：标记不在这里，游戏库照原来的（新游戏用默认）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GameEdit {
-    pub id: String,
-    pub name: String,
-    pub process_names: Vec<String>,
-    pub launch_path: String,
-    /// 图标文件名：和游戏库里的一样 = 不动；None = 去掉图标；别的名字不认（照原来的）。要换图标给 `icon` 参数。
-    pub icon: Option<String>,
-}
-
-/// 新图标：扩展名（`png` / `jpg` / `webp`）和字节（调用方验过是这种图）。
-#[derive(Debug, Clone, Copy)]
-pub struct IconFile<'a> {
-    pub extension: &'a str,
-    pub bytes: &'a [u8],
-}
-
-/// 游戏库（外壳登记的实现调游戏库插件的 crate）。**过渡**：只给第 1e 期要删的旧游戏配置那一套用（见模块说明）。
-pub trait Library: Send + Sync {
+/// 游戏库关着时的数据退路（外壳登记的实现只读游戏库插件的数据，见模块说明；待玩家定）。
+pub trait Fallback: Send + Sync {
     /// 认得的全部游戏：游戏库自带的（玩家去掉的不算、玩家改过的照改过的）加上玩家自己加的。
     fn games(&self) -> Vec<KnownGame>;
-    /// 一个游戏的图标字节。
-    fn icon(&self, id: &str) -> Option<Vec<u8>>;
-    /// 改一个游戏（没有就加成玩家自己的游戏）。
-    fn save(&self, edit: &GameEdit, icon: Option<IconFile<'_>>) -> Result<(), String>;
-    /// 去掉一个游戏：玩家自己加的删掉；游戏库自带的不再认（不再出现）。
-    fn remove(&self, id: &str) -> Result<(), String>;
-    /// 游戏库自带的游戏恢复原样（玩家改过的、去掉的都恢复）。
-    fn reset(&self, id: &str) -> Result<(), String>;
-    /// 一个游戏的聊天方法和热词（[`NO_GAME_ID`] = 没对上游戏时那一份；没有这个游戏是 None）。
-    fn chat(&self, id: &str) -> Option<GameChatData>;
-    /// 存一个游戏的聊天方法和热词（热词给生效的整张表，游戏库自己算玩家加了、删了哪些）。
-    fn save_chat(&self, id: &str, data: &GameChatData) -> Result<(), String>;
+    /// 前台窗口的进程名（[`current_game`] 在游戏库没在跑时按它认游戏，和 1c 的退路一致）；问不到是 None。
+    fn foreground_process(&self) -> Option<String> {
+        None
+    }
 }
 
-static LIBRARY: RwLock<Option<Arc<dyn Library>>> = RwLock::new(None);
+static FALLBACK: RwLock<Option<Arc<dyn Fallback>>> = RwLock::new(None);
 
-/// 外壳启动时登记游戏库（过渡，第 1e 期删）。
-pub fn install(library: Arc<dyn Library>) {
-    *LIBRARY.write().unwrap_or_else(|e| e.into_inner()) = Some(library);
+/// 外壳启动时登记游戏库关着时的数据退路（待玩家定，见模块说明）。
+pub fn install_fallback(fallback: Arc<dyn Fallback>) {
+    *FALLBACK.write().unwrap_or_else(|e| e.into_inner()) = Some(fallback);
 }
 
-/// 登记了的游戏库（过渡，第 1e 期删；没登记是 None：命令行、单元测试）。
-pub fn library() -> Option<Arc<dyn Library>> {
-    LIBRARY.read().unwrap_or_else(|e| e.into_inner()).clone()
+/// 登记了的数据退路（没登记是 None：命令行、单元测试）。
+pub fn fallback() -> Option<Arc<dyn Fallback>> {
+    FALLBACK.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 type Sources = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
@@ -192,26 +156,26 @@ pub fn library_running_in(store: &StateStore, namespaces: &[String]) -> bool {
 }
 
 /// 认得的游戏，游戏库没在跑时也认（ADR 069 第 2 期下半审查）：游戏库在跑时读状态表（[`games`]），没在跑（关掉、崩了、还没起）
-/// 时退回过渡口子（[`library`]，插件关着也在）。权限表按游戏的“不许”、发聊天、读聊天的聊天区、热键冲突里的游戏按键用这一份
+/// 时退回数据退路（[`fallback`]，插件关着也在）。权限表按游戏的“不许”、发聊天、读聊天的聊天区、热键冲突里的游戏按键用这一份
 /// ——“不许”不能因为游戏库关了就放行；后几样是**锚点第 68 行（关掉游戏库只影响靠它的事件触发的东西）与原则 6（地基不写游戏
 /// 知识）的取舍，待玩家定（进度日志 1c）**，定之前取“玩家看到的不变”。热键的“只在游戏里”、提权提示、独占全屏保护照 [`games`]
-/// （ADR 069 明写它们随游戏库关掉）。第 1f 期删过渡口子时一起定。
+/// （ADR 069 明写它们随游戏库关掉）。
 pub fn games_or_library() -> Vec<KnownGame> {
     let sources = SOURCES.read().unwrap_or_else(|e| e.into_inner()).clone();
     let namespaces = sources.map(|n| n()).unwrap_or_default();
-    games_or_library_in(crate::state::global(), &namespaces, library().as_deref())
+    games_or_library_in(crate::state::global(), &namespaces, fallback().as_deref())
 }
 
-/// [`games_or_library`]：这张表、这几个命名空间、这个过渡口子。
+/// [`games_or_library`]：这张表、这几个命名空间、这个数据退路。
 pub fn games_or_library_in(
     store: &StateStore,
     namespaces: &[String],
-    library: Option<&dyn Library>,
+    fallback: Option<&dyn Fallback>,
 ) -> Vec<KnownGame> {
     if library_running_in(store, namespaces) {
         return games_in(store, namespaces);
     }
-    library.map(|l| l.games()).unwrap_or_default()
+    fallback.map(|l| l.games()).unwrap_or_default()
 }
 
 /// 在运行的游戏（状态表里登记的命名空间的 `running`，按开始的先后；插件关着时是空的）。
@@ -249,7 +213,109 @@ pub fn foreground_in(store: &StateStore, namespaces: &[String]) -> Option<String
 
 /// “现在在玩的游戏”：在前台的，没有就是最早开的那个在运行的（识别要热词时按它，ADR 069）。都没有是 None。
 pub fn current() -> Option<String> {
-    foreground().or_else(|| running().into_iter().next())
+    let sources = SOURCES.read().unwrap_or_else(|e| e.into_inner()).clone();
+    sources.and_then(|namespaces| current_in(crate::state::global(), &namespaces()))
+}
+
+/// [`current`]：这张表、这几个命名空间。
+pub fn current_in(store: &StateStore, namespaces: &[String]) -> Option<String> {
+    foreground_in(store, namespaces).or_else(|| running_in(store, namespaces).into_iter().next())
+}
+
+/// 现在在玩的游戏的数据。游戏库在跑：照它的状态（[`current`]），在 [`games_or_library`] 里查（游戏库报了、数据里查不到时只有
+/// id，名字也是 id）。游戏库没在跑（关掉、崩了、还没起）：前台窗口的进程在数据退路认得的游戏里找（和发聊天、热词同一条 1c 的
+/// 退路，待玩家定）。都没有是 None——不是一个游戏，不要拿 [`NO_GAME_ID`] 当游戏交给她（审查 3）。ADR 069 第 4 期以前这里是
+/// 设置里的“当前游戏配置”（删了）。
+pub fn current_game() -> Option<KnownGame> {
+    let sources = SOURCES.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let namespaces = sources.map(|n| n()).unwrap_or_default();
+    current_game_in(crate::state::global(), &namespaces, fallback().as_deref())
+}
+
+/// [`current_game`]：这张表、这几个命名空间、这个数据退路。
+pub fn current_game_in(
+    store: &StateStore,
+    namespaces: &[String],
+    fallback: Option<&dyn Fallback>,
+) -> Option<KnownGame> {
+    let games = games_or_library_in(store, namespaces, fallback);
+    if library_running_in(store, namespaces) {
+        let id = current_in(store, namespaces)?;
+        return Some(
+            games
+                .into_iter()
+                .find(|g| g.id == id)
+                .unwrap_or_else(|| KnownGame {
+                    name: id.clone(),
+                    id,
+                    ..KnownGame::default()
+                }),
+        );
+    }
+    let process = fallback?.foreground_process()?;
+    by_process(&games, &process).cloned()
+}
+
+/// 记着最近一次在玩的游戏的文件（Kotone 目录下，`{"id": "<游戏 id>"}`）。以前设置里的“当前游戏配置”一直
+/// 记着，没在玩游戏时她的附注和这个游戏的记忆照它附上；ADR 069 第 4 期删了它，改记这里（审查 3，保守：玩家看到的不变）。
+pub const LAST_PLAYED_FILE: &str = "last-game.json";
+
+/// 最近一次在玩的游戏（[`LAST_PLAYED_FILE`]）；没记过是 None。
+pub fn last_played() -> Option<String> {
+    last_played_in(&crate::settings::kotone_dir())
+}
+
+/// [`last_played`]：这个目录。
+pub fn last_played_in(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join(LAST_PLAYED_FILE)).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && *id != NO_GAME_ID)
+        .map(str::to_string)
+}
+
+/// 记下现在在玩的游戏（和记着的一样不写）。返回写没写。
+pub fn remember_played(id: &str) -> bool {
+    remember_played_in(&crate::settings::kotone_dir(), id)
+}
+
+/// [`remember_played`]：这个目录。
+pub fn remember_played_in(dir: &Path, id: &str) -> bool {
+    let id = id.trim();
+    if id.is_empty() || id == NO_GAME_ID || last_played_in(dir).as_deref() == Some(id) {
+        return false;
+    }
+    let _ = std::fs::create_dir_all(dir);
+    match std::fs::write(
+        dir.join(LAST_PLAYED_FILE),
+        serde_json::json!({ "id": id }).to_string(),
+    ) {
+        Ok(()) => true,
+        Err(error) => {
+            crate::log::log(&format!("known_games: 记最近在玩的游戏失败：{error}"));
+            false
+        }
+    }
+}
+
+/// 现在在玩的游戏（[`current_game`]），没有就是最近一次在玩的（[`last_played`]，在 [`games_or_library`] 里查，查不到只有
+/// id）。她的附注（“当前游戏”）和附上的这个游戏的记忆用它（以前一直记着的“当前游戏配置”）；都没有是 None。
+pub fn playing_or_last() -> Option<KnownGame> {
+    current_game().or_else(|| {
+        let id = last_played()?;
+        Some(
+            games_or_library()
+                .into_iter()
+                .find(|g| g.id == id)
+                .unwrap_or_else(|| KnownGame {
+                    name: id.clone(),
+                    id,
+                    ..KnownGame::default()
+                }),
+        )
+    })
 }
 
 /// 这个进程是哪个游戏的（按游戏库的顺序，第一个对上的）。
@@ -339,10 +405,113 @@ mod tests {
             )
             .unwrap();
         assert_eq!(running_in(&store, &ns), ["a", "b"]);
+        assert_eq!(current_in(&store, &ns).as_deref(), Some("b"), "在前台的");
         assert_eq!(foreground_in(&store, &ns).as_deref(), Some("b"));
+        // 没有在前台的：最早开的那个（1c 定的“现在在玩的游戏”）
+        store
+            .put(
+                &Owner::plugin("games-plugin"),
+                "games-plugin",
+                serde_json::json!({"known": [], "running": ["a", "b"]}),
+            )
+            .unwrap();
+        assert_eq!(current_in(&store, &ns).as_deref(), Some("a"), "最早开的");
         store.clear("games-plugin");
+        assert_eq!(current_in(&store, &ns), None);
         assert!(running_in(&store, &ns).is_empty());
         assert_eq!(foreground_in(&store, &ns), None);
+    }
+
+    struct Data {
+        games: Vec<KnownGame>,
+        front: Option<&'static str>,
+    }
+
+    impl Fallback for Data {
+        fn games(&self) -> Vec<KnownGame> {
+            self.games.clone()
+        }
+        fn foreground_process(&self) -> Option<String> {
+            self.front.map(str::to_string)
+        }
+    }
+
+    /// ADR 069 第 4 期审查 3：现在在玩的游戏。游戏库在跑时照它的状态（前台的，没有就最早开的；数据里查不到只有 id）；
+    /// 没在跑时按前台进程在数据退路里找（1c 的退路）；都没有是 None，不拿“没对上游戏”的占位当游戏。
+    #[test]
+    fn the_current_game_follows_the_library_or_the_front_window() {
+        use crate::state::Owner;
+        let store = StateStore::new();
+        let ns = vec!["games-plugin".to_string()];
+        let data = Data {
+            games: vec![game("a", &["a.exe"]), game("b", &["b.exe"])],
+            front: Some("B.exe"),
+        };
+        // 游戏库没在跑：前台是 b 的进程
+        assert_eq!(current_game_in(&store, &ns, Some(&data)).unwrap().id, "b");
+        let elsewhere = Data {
+            games: data.games.clone(),
+            front: Some("notepad.exe"),
+        };
+        assert_eq!(current_game_in(&store, &ns, Some(&elsewhere)), None);
+        assert_eq!(
+            current_game_in(&store, &ns, None),
+            None,
+            "没登记退路（命令行）"
+        );
+        // 游戏库在跑：照它的状态，前台窗口不算
+        store
+            .put(
+                &Owner::plugin("games-plugin"),
+                "games-plugin",
+                serde_json::json!({"known": [{"id": "a", "name": "A", "processNames": ["a.exe"]}], "running": ["a"]}),
+            )
+            .unwrap();
+        assert_eq!(current_game_in(&store, &ns, Some(&data)).unwrap().name, "A");
+        store
+            .put(
+                &Owner::plugin("games-plugin"),
+                "games-plugin",
+                serde_json::json!({"known": [], "running": ["c"]}),
+            )
+            .unwrap();
+        let c = current_game_in(&store, &ns, Some(&data)).unwrap();
+        assert_eq!(
+            (c.id.as_str(), c.name.as_str()),
+            ("c", "c"),
+            "数据里查不到：只有 id"
+        );
+        store
+            .put(
+                &Owner::plugin("games-plugin"),
+                "games-plugin",
+                serde_json::json!({"known": [], "running": []}),
+            )
+            .unwrap();
+        assert_eq!(
+            current_game_in(&store, &ns, Some(&data)),
+            None,
+            "游戏库在跑、没有游戏"
+        );
+    }
+
+    /// 审查 3：最近一次在玩的游戏记在 Kotone 目录下，和记着的一样不写；“没对上游戏”的占位、空的不记。
+    #[test]
+    fn the_last_played_game_is_remembered() {
+        let dir = std::env::temp_dir().join(format!("kotone-last-game-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(last_played_in(&dir), None);
+        assert!(!remember_played_in(&dir, NO_GAME_ID));
+        assert!(!remember_played_in(&dir, "  "));
+        assert_eq!(last_played_in(&dir), None);
+        assert!(remember_played_in(&dir, "a"));
+        assert!(!remember_played_in(&dir, "a"), "一样的不写");
+        assert_eq!(last_played_in(&dir).as_deref(), Some("a"));
+        assert!(remember_played_in(&dir, "b"));
+        assert_eq!(last_played_in(&dir).as_deref(), Some("b"));
+        std::fs::write(dir.join(LAST_PLAYED_FILE), "坏的").unwrap();
+        assert_eq!(last_played_in(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 存的样子：camelCase，标记缺省是 false（老数据没有这两项）。

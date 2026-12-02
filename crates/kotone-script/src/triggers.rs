@@ -207,7 +207,7 @@ pub fn validate_trigger(
     }
     if let Some(bad) = out.event.iter().find(|e| !events.knows(e)) {
         return Err(format!(
-            "没有“{bad}”这种游戏事件（用 game.state 看每个游戏能给哪些事）"
+            "没有“{bad}”这种游戏事件（各插件能给哪些事登记在它的清单里，自动化编辑的触发选择里列着）"
         ));
     }
     // Kotone 替自动化发的 `automation.*` 不能触发自动化（ADR 057“玩家定的”：不会互相触发转圈）
@@ -361,6 +361,10 @@ impl Triggers {
 
     /// 一件事来了：返回马上要运行的；有 `for` 的先记下等着（[`Triggers::tick`]）。
     pub fn on_event(&mut self, armed: &[Armed], event: &Event, now: u64) -> Vec<Fire> {
+        if event.starts_match {
+            // 一局开始（报它的游戏插件在清单里声明的，[`Event::starts_match`]）：先清零这个游戏的每局次数，再判这件事触发谁
+            self.match_over(event.game_id());
+        }
         if event.kind == "game.phase_changed" {
             // 阶段又变了：这个游戏还在等的都作废
             self.waiting.retain(|w| w.event.game != event.game);
@@ -470,6 +474,14 @@ impl TriggerNotes for EventCatalog {
         }
         off.into_iter()
             .map(|(reason, list)| {
+                // 本体的 `game.*`（ADR 069 第 4 期删了游戏中心）：不是插件关着，打开什么也不会再有
+                if reason == kotone_core::catalog::RETIRED_GAME_EVENTS {
+                    return if some_on {
+                        format!("{reason}：其中“{}”不会再发生", list.join("”“"))
+                    } else {
+                        format!("{reason}：这个触发不会再发生")
+                    };
+                }
                 if some_on {
                     format!(
                         "{reason}，其中“{}”不会发生；到「插件」里打开以后照常触发",

@@ -50,12 +50,12 @@ fn with_sources<T>(
 }
 
 /// 往游戏里按的键（ADR 063：冲突检查读方法登记）：`game_chat.send` 现在登记着的每个游戏对局中的那份按键数据（游戏库、专门
-/// 插件给的；游戏库关着时没有）。现在在玩的游戏排最前（冲突提示先说它；没有游戏在玩时照设置里选中的游戏，过渡，第 1e 期随
-/// `activeProfileId` 删）。
-pub(crate) fn game_chat_keys(active: Option<&str>) -> Vec<GameChatKeys> {
+/// 插件给的；游戏库关着时是游戏库关着时的数据退路登记的，待玩家定）。现在在玩的游戏排最前（冲突提示先说它，游戏库的状态；
+/// ADR 069 第 4 期以前没有游戏在玩时照设置里选中的游戏，删了）。
+pub(crate) fn game_chat_keys() -> Vec<GameChatKeys> {
     let methods = crate::foundation::output::methods::current();
     let games = kotone_core::known_games::games_or_library();
-    let first = kotone_core::known_games::current().or_else(|| active.map(str::to_string));
+    let first = kotone_core::known_games::current();
     GameChatKeys::from_methods(
         methods.all(),
         |id| games.iter().find(|g| g.id == id).map(|g| g.name.clone()),
@@ -66,7 +66,7 @@ pub(crate) fn game_chat_keys(active: Option<&str>) -> Vec<GameChatKeys> {
 /// 照当前设置和往游戏里按的键查。锁里只复制设置，方法登记在锁外取。
 fn with_current<T>(app: &AppHandle, f: impl FnOnce(&Sources<'_>) -> T) -> T {
     let settings = app.state::<SharedState>().settings.read().unwrap().clone();
-    let games = game_chat_keys(settings.active_profile_id.as_deref());
+    let games = game_chat_keys();
     with_sources(&settings, &games, f)
 }
 

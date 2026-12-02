@@ -11,9 +11,8 @@
 //! - `config`：show / get / set（点路径写入 ~/.kotone/config.json）
 //! - `devices` / `play`：设备枚举 / wav 播放（虚拟声卡回路）
 //! - `eval`：引擎评测——录档列表 / 语料回放（多引擎对比）/ 人工标注 / CER 报告
-//! - `doctor`：环境自检（设备/引擎/profile/提权/VAD/history，逐项 ✓/⚠/✗）
+//! - `doctor`：环境自检（设备/引擎/提权/VAD/history，逐项 ✓/⚠/✗）
 //! - `elevate <command> [args...]`：sudo 式——以管理员权限执行子命令（UIPI 提权，§10 R-1）
-//! - `profile`：list / use / detect（游戏 profile 管理与前台匹配）
 //! - `log`：识别历史 list / clear（core history 模块的 CLI 出口）
 //! - `tools`：连接已运行桌面实例的本机工具服务（status / list / call / artifact get）
 //! - `plugin validate`：照插件标准 0.2 检查一个插件（docs/plugin-standard.md）：静态查文件夹（清单、Schema、命名空间）；
@@ -32,7 +31,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 
 #[cfg(windows)]
 use kotone_core::hotkey::HotkeySource;
-use kotone_core::profile::{self, GameProfile};
+use kotone_core::output::game_chat::ChatTarget;
 use kotone_core::settings::{self, HotkeyBackend, Settings};
 use kotone_stt::hearing::stt::EngineRegistry;
 
@@ -58,14 +57,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// 一次性注入文本到前台窗口（默认 generic profile：Enter → Unicode 逐字 → Enter）
+    /// 一次性注入文本到前台窗口（调试用：Enter → Unicode 逐字 → Enter；按游戏的聊天键由游戏库等插件给，命令行不读，
+    /// ADR 069 第 4 期删了游戏配置和 `--profile`）
     Send {
         /// 要发送的文本
         #[arg(long)]
         text: String,
-        /// ~/.kotone/profiles 中的 profile id（默认 generic，通配任意前台窗口）
-        #[arg(long, default_value = "generic")]
-        profile: String,
         /// 改走剪贴板 + Ctrl+V 备选路径
         #[arg(long)]
         clipboard: bool,
@@ -80,9 +77,6 @@ enum Command {
         /// STT 引擎 id
         #[arg(long, default_value = "mock-stream")]
         engine: String,
-        /// 游戏 profile id（缺省用配置文件值）
-        #[arg(long)]
-        profile: Option<String>,
         /// 热键（缺省用热键表里的呼叫键，如 Ctrl+Backquote / Alt+V）
         #[arg(long)]
         key: Option<String>,
@@ -129,7 +123,7 @@ enum Command {
         #[command(subcommand)]
         action: EvalCommand,
     },
-    /// 环境自检：音频设备 / 引擎就绪 / 激活 profile / 提权链路 / VAD / history，
+    /// 环境自检：音频设备 / 引擎就绪 / 提权 / VAD / history，
     /// 逐项 ✓/⚠/✗ 并给修复建议；有 ✗ 项时退出码 1
     Doctor,
     /// sudo 式提权：以管理员权限在新控制台执行子命令（UIPI：目标游戏提权
@@ -138,11 +132,6 @@ enum Command {
         /// 提权执行的子命令与全部参数（如 listen --engine mock-stream）
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
-    },
-    /// 游戏 profile：list 列表 / use 激活 / detect 前台进程匹配
-    Profile {
-        #[command(subcommand)]
-        action: ProfileCommand,
     },
     /// 识别历史：list 列表 / clear 清空（~/.kotone/history/）
     Log {
@@ -185,7 +174,7 @@ enum ConfigCommand {
     Show,
     /// 读取单个配置项（点路径，如 hotkeyBackend / language）
     Get { key: String },
-    /// 写入配置项（点路径；支持 hotkeyBackend / sttEngine / activeProfileId / audioDeviceId /
+    /// 写入配置项（点路径；支持 hotkeyBackend / sttEngine / audioDeviceId /
     /// language / evalRecording / runAsAdminOnStart / vadSilenceMs /
     /// history.mode / history.maxRecords / history.includeAudio / toolService.enabled 等，
     /// 完整白名单见 docs/cli.md）
@@ -217,19 +206,6 @@ enum EvalCommand {
     },
     /// 已标注会话 × 已安装本地模型的 CER / 延迟报告（Markdown 表）
     Report,
-}
-
-#[derive(Subcommand)]
-enum ProfileCommand {
-    /// 列出全部 profile（激活项标 *）
-    List,
-    /// 激活指定 profile（写入 activeProfileId）
-    Use {
-        /// profile id（profile list 可查）
-        id: String,
-    },
-    /// 检测当前前台进程命中的 profile（调试匹配规则用）
-    Detect,
 }
 
 #[derive(Subcommand)]
@@ -293,20 +269,18 @@ async fn dispatch(cli: Cli) -> i32 {
     match cli.command {
         Command::Send {
             text,
-            profile,
             clipboard,
             delay_ms,
-        } => cmd_send(&text, &profile, clipboard, delay_ms),
+        } => cmd_send(&text, clipboard, delay_ms),
         Command::Listen {
             engine,
-            profile,
             key,
             mode,
             wav,
             no_hotkey,
             duration,
             speed,
-        } => cmd_listen(&engine, profile, key, mode, wav, no_hotkey, duration, speed).await,
+        } => cmd_listen(&engine, key, mode, wav, no_hotkey, duration, speed).await,
         Command::Download { target } => cmd_download(&target).await,
         Command::Config { action } => match action {
             ConfigCommand::Show => cmd_config_show(),
@@ -327,11 +301,6 @@ async fn dispatch(cli: Cli) -> i32 {
         },
         Command::Doctor => cmd_doctor(),
         Command::Elevate { args } => cmd_elevate(&args),
-        Command::Profile { action } => match action {
-            ProfileCommand::List => cmd_profile_list(),
-            ProfileCommand::Use { id } => cmd_profile_use(&id),
-            ProfileCommand::Detect => cmd_profile_detect(),
-        },
         Command::Log { action } => match action {
             LogCommand::List { limit, json } => cmd_log_list(limit, json),
             LogCommand::Clear { yes } => cmd_log_clear(yes),
@@ -394,22 +363,14 @@ async fn cmd_download(target: &str) -> i32 {
 }
 
 /// send：一次性注入。退出码 0 = 成功（INJECT_OK）；1 = 失败（INJECT_ERR）
-fn cmd_send(text: &str, profile_id: &str, clipboard: bool, delay_ms: u64) -> i32 {
+fn cmd_send(text: &str, clipboard: bool, delay_ms: u64) -> i32 {
     use kotone_core::inject::{CancelToken, Injector};
+    use kotone_core::known_games::{NO_GAME_ID, NO_GAME_NAME};
     use kotone_core::output::game_chat::KeysMethod;
     use kotone_platform_windows::inject::{PlatformInject, WindowsKeyPorts};
 
-    let mut profile = if profile_id == "generic" {
-        GameProfile::builtin_generic()
-    } else {
-        match profile::get(profile_id) {
-            Some(p) => p,
-            None => {
-                eprintln!("INJECT_ERR: profile 「{profile_id}」不存在");
-                return 2;
-            }
-        }
-    };
+    // 调试发法：回车 → 逐字 → 回车（以前内置“通用”游戏配置的值；按游戏的聊天键在游戏库等插件里，命令行不读）
+    let mut profile = ChatTarget::plain(NO_GAME_ID, NO_GAME_NAME, &[]);
     if clipboard {
         profile.prefer_clipboard_paste = true;
     }
@@ -449,7 +410,6 @@ fn cmd_send(text: &str, profile_id: &str, clipboard: bool, delay_ms: u64) -> i32
 #[allow(clippy::too_many_arguments)]
 async fn cmd_listen(
     engine: &str,
-    profile_id: Option<String>,
     key: Option<String>,
     mode: Option<String>,
     wav: Option<String>,
@@ -458,9 +418,9 @@ async fn cmd_listen(
     speed: Option<f64>,
 ) -> i32 {
     if wav.is_some() || no_hotkey {
-        cmd_listen_session(engine, profile_id, wav, duration, speed).await
+        cmd_listen_session(engine, wav, duration, speed).await
     } else {
-        cmd_listen_hotkey(engine, profile_id, key, mode).await
+        cmd_listen_hotkey(engine, key, mode).await
     }
 }
 
@@ -471,7 +431,6 @@ async fn cmd_listen(
 #[cfg(windows)]
 async fn cmd_listen_session(
     engine: &str,
-    profile_id: Option<String>,
     wav: Option<String>,
     duration: Option<u64>,
     speed: Option<f64>,
@@ -479,7 +438,6 @@ async fn cmd_listen_session(
     kotone_core::log::init();
     cmd_listen_session_with_config(
         engine,
-        profile_id,
         wav,
         duration,
         speed,
@@ -542,7 +500,6 @@ fn session_timeout_secs(wait_ms: u64) -> f64 {
 #[cfg(windows)]
 async fn cmd_listen_session_with_config(
     engine: &str,
-    profile_id: Option<String>,
     wav: Option<String>,
     duration: Option<u64>,
     speed: Option<f64>,
@@ -560,9 +517,6 @@ async fn cmd_listen_session_with_config(
 
     let ListenSessionConfig { mut settings } = config;
     settings.stt_engine = kotone_core::stt_ids::canonical_stt_engine(engine).to_string();
-    if let Some(profile_id) = profile_id {
-        settings.active_profile_id = Some(profile_id);
-    }
     let speed = speed.unwrap_or(1.0);
 
     // 音频后端 / 等待时长：wav 直灌按音频时长（/倍速）；否则用配置采集设备
@@ -689,12 +643,7 @@ async fn cmd_listen_session_with_config(
 /// 键缺省用热键表里的呼叫键（`--key` 覆盖）；`--mode hold` 按住说、松开结束（`until = "release"`），缺省 `toggle` 按一下开始、
 /// 再按一下结束（`until = "again"`）；Esc 取消这一句。听到的话不交给她、不往游戏里打字。
 #[cfg(windows)]
-async fn cmd_listen_hotkey(
-    engine: &str,
-    profile_id: Option<String>,
-    key: Option<String>,
-    mode: Option<String>,
-) -> i32 {
+async fn cmd_listen_hotkey(engine: &str, key: Option<String>, mode: Option<String>) -> i32 {
     use std::sync::{Arc, Mutex, RwLock};
 
     use kotone_core::hotkey::{HookEvent, HotkeyMode, HotkeySource};
@@ -708,9 +657,6 @@ async fn cmd_listen_hotkey(
 
     let mut settings = settings::load();
     settings.stt_engine = kotone_core::stt_ids::canonical_stt_engine(engine).to_string();
-    if let Some(p) = profile_id {
-        settings.active_profile_id = Some(p);
-    }
     let hotkey_mode = match mode.as_deref().unwrap_or("toggle") {
         "hold" => HotkeyMode::Hold,
         "toggle" => HotkeyMode::Toggle,
@@ -874,7 +820,6 @@ impl kotone_stt::hearing::orchestrator::Emitter for JsonlEmitter {
 #[allow(clippy::too_many_arguments)]
 async fn cmd_listen(
     _engine: &str,
-    _profile_id: Option<String>,
     _key: Option<String>,
     _mode: Option<String>,
     _wav: Option<String>,
@@ -1064,7 +1009,6 @@ async fn cmd_eval_report() -> i32 {
 const CONFIG_SETTABLE_KEYS: &[&str] = &[
     "hotkeyBackend",
     "sttEngine",
-    "activeProfileId",
     "audioDeviceId",
     "language",
     "evalRecording",
@@ -1088,34 +1032,25 @@ const CONFIG_SETTABLE_KEYS: &[&str] = &[
 /// 纯逻辑可单测；文件 IO 在 cmd 包装层。
 #[cfg(test)]
 fn apply_config_set(current: &Settings, key: &str, raw: &str) -> Result<Settings, String> {
-    apply_config_set_with(current, key, raw, &[])
+    apply_config_set_with(current, key, raw)
 }
 
-/// `config set`：和桌面端保存一样，热键的旧写法改进热键表，新造成的热键冲突不让写（和别的热键、Esc、
-/// `profiles` 里游戏配置的聊天键比，ADR 040 D6）。
-fn apply_config_set_with(
-    current: &Settings,
-    key: &str,
-    raw: &str,
-    profiles: &[GameProfile],
-) -> Result<Settings, String> {
+/// `config set`：和桌面端保存一样，热键的旧写法改进热键表，新造成的热键冲突不让写（和别的热键、Esc 比，ADR 040 D6）。
+/// 往游戏里按的聊天键不在这里比：它们是游戏库等插件登记的方法，命令行没有插件桥读不到（以前读游戏配置文件，ADR 069 第 4 期
+/// 删了），运行中的 Kotone 保存热键时照方法登记比。
+fn apply_config_set_with(current: &Settings, key: &str, raw: &str) -> Result<Settings, String> {
     let next = apply_config_value(current, key, raw)?;
-    // 往游戏里按的键：命令行没有插件桥（读不到游戏库登记的方法），过渡照旧读游戏配置文件里的聊天键（第 1e 期随旧命令删）
-    let games = kotone_core::hotkey_table::GameChatKeys::from_profiles(
-        profiles,
-        current.active_profile_id.as_deref(),
-    );
     // 命令行不认任何插件的命令（以前只认语音输入的，ADR 056 第 2 期删了）
     match kotone_core::hotkey_table::new_conflict_error(
         &kotone_core::hotkey_table::Sources {
             settings: current,
-            games: &games,
+            games: &[],
             plugins: &[],
             custom: None,
         },
         &kotone_core::hotkey_table::Sources {
             settings: &next,
-            games: &games,
+            games: &[],
             plugins: &[],
             custom: None,
         },
@@ -1254,7 +1189,7 @@ fn cmd_config_get(key: &str) -> i32 {
 
 fn cmd_config_set(key: &str, value: &str) -> i32 {
     let current = settings::load();
-    let mut next = match apply_config_set_with(&current, key, value, &profile::list()) {
+    let mut next = match apply_config_set_with(&current, key, value) {
         Ok(n) => n,
         Err(e) => {
             eprintln!("{e}");
@@ -1392,53 +1327,14 @@ fn cmd_doctor() -> i32 {
         }
     }
 
-    // 3. 激活 profile
-    match settings.active_profile_id.as_deref() {
-        Some(id) => match profile::get(id) {
-            Some(p) => {
-                let procs = if p.process_names.is_empty() {
-                    "通配任意前台窗口".to_string()
-                } else {
-                    format!("processNames: {}", p.process_names.join(", "))
-                };
-                println!("✓ 激活 profile「{}」：{}（{procs}）", p.id, p.display_name);
-            }
-            None => {
-                println!("✗ 激活 profile「{id}」不存在 → kotone-cli profile use <id>");
-                failures += 1;
-            }
-        },
-        None => println!("⚠ 未设置 activeProfileId（按内置 generic 通配；profile use <id> 激活）"),
-    }
-
-    // 4. 提权链路（UIPI §10 R-1）：目标进程提权 + 自身未提权 → 注入会被丢弃
-    {
-        use kotone_platform_windows::elevation;
-        let self_elevated = elevation::is_elevated();
-        let profiles = profile::list();
-        let pid = elevation::resolve_active_game_pid(
-            settings.active_profile_id.as_deref(),
-            &profiles,
-            &mut kotone_platform_windows::inject::find_pid_by_name,
+    // 3. 提权（UIPI §10 R-1）：游戏以管理员身份运行而 Kotone 不是时注入会被丢弃。哪个游戏在前面、要不要提权由运行中的
+    // Kotone 照游戏库的数据提示（「兼容提示」）；命令行读不到游戏库（ADR 069 第 4 期删了游戏配置和“激活 profile”这一项）
+    if kotone_platform_windows::elevation::is_elevated() {
+        println!("✓ 提权：Kotone 命令行以管理员身份运行（往管理员身份的游戏里打字不会被拦）");
+    } else {
+        println!(
+            "⚠ 提权：命令行不是管理员身份；游戏以管理员身份运行时注入会被 UIPI 丢弃 → kotone-cli elevate listen（或以管理员身份重开终端）"
         );
-        match pid {
-            Some(pid) => {
-                let target = elevation::is_process_elevated(pid);
-                if elevation::decide_needs_elevation(target, self_elevated) {
-                    println!(
-                        "✗ 目标游戏进程（pid {pid}）已提权而 Kotone 未提权：注入将被 UIPI 丢弃 → kotone-cli elevate listen（或以管理员身份重开终端）"
-                    );
-                    failures += 1;
-                } else if target == Some(true) {
-                    println!("✓ 提权链路：目标进程（pid {pid}）已提权，Kotone 同为管理员");
-                } else {
-                    println!("✓ 提权链路：目标进程（pid {pid}）未提权，无需 elevate");
-                }
-            }
-            None => println!(
-                "⚠ 提权链路：激活 profile 的目标进程未运行，无法判断（游戏启动后用 doctor 复查）"
-            ),
-        }
     }
 
     // 5. VAD 模型（one-shot 静音判停，ADR-007）
@@ -1518,61 +1414,6 @@ fn cmd_elevate(args: &[String]) -> i32 {
         Err(e) => {
             eprintln!("提权失败: {e}");
             1
-        }
-    }
-}
-
-// ---------- profile：list / use / detect ----------
-
-fn cmd_profile_list() -> i32 {
-    let settings = settings::load();
-    let profiles = profile::list();
-    if profiles.is_empty() {
-        println!("暂无 profile（~/.kotone/profiles/ 为空；内置 lol/generic 会在首次运行时落盘）");
-        return 0;
-    }
-    for p in &profiles {
-        let active = if settings.active_profile_id.as_deref() == Some(p.id.as_str()) {
-            "*"
-        } else {
-            " "
-        };
-        let procs = if p.process_names.is_empty() {
-            "通配任意前台窗口".to_string()
-        } else {
-            p.process_names.join(", ")
-        };
-        println!("{active} {:<10} {:<24} {procs}", p.id, p.display_name);
-    }
-    println!("\n* = 当前激活（config set activeProfileId / profile use 切换）");
-    0
-}
-
-fn cmd_profile_use(id: &str) -> i32 {
-    if profile::get(id).is_none() {
-        eprintln!("profile「{id}」不存在（kotone-cli profile list 查看可用 id）");
-        return 2;
-    }
-    cmd_config_set("activeProfileId", id)
-}
-
-fn cmd_profile_detect() -> i32 {
-    let name = match kotone_platform_windows::inject::foreground_process_name() {
-        Some(n) => n,
-        None => {
-            eprintln!("无法读取前台进程（非 Windows 或无前台窗口）");
-            return 1;
-        }
-    };
-    println!("前台进程：{name}");
-    match profile::find_by_process(&profile::list(), &name) {
-        Some(p) => {
-            println!("命中 profile「{}」：{}", p.id, p.display_name);
-            0
-        }
-        None => {
-            println!("未命中任何 profile（将按内置 generic 通配处理）");
-            0
         }
     }
 }
@@ -1767,8 +1608,6 @@ mod tests {
         assert_eq!(s.stt_engine, "mock-stream");
         let s = apply_config_set(&Settings::default(), "audioDeviceId", "CABLE Output").unwrap();
         assert_eq!(s.audio_device_id, "CABLE Output");
-        let s = apply_config_set(&Settings::default(), "activeProfileId", "lol").unwrap();
-        assert_eq!(s.active_profile_id.as_deref(), Some("lol"));
         let s = apply_config_set(&Settings::default(), "language", "en").unwrap();
         assert_eq!(s.language, "en");
     }
@@ -1914,15 +1753,15 @@ mod tests {
             "listen",
             "--engine",
             "mock-stream",
-            "--profile",
-            "lol oce",
+            "--wav",
+            "my clip.wav",
         ])
         .unwrap();
         match cli.command {
             Command::Elevate { args } => {
                 assert_eq!(
                     args,
-                    ["listen", "--engine", "mock-stream", "--profile", "lol oce"]
+                    ["listen", "--engine", "mock-stream", "--wav", "my clip.wav"]
                 )
             }
             _ => panic!("expect Elevate"),
@@ -1985,10 +1824,9 @@ mod tests {
     #[cfg(windows)]
     fn isolated_listen_config() -> (tempfile::TempDir, ListenSessionConfig) {
         let directory = tempfile::tempdir().unwrap();
-        // No user profile lookup, connection/keyring resolver, online processing or
+        // No connection/keyring resolver, online processing or
         // persistence is allowed in the default WAV mock regression fixture.
         let settings = Settings {
-            active_profile_id: None,
             post_processing: kotone_core::postprocess::PostProcessingConfig {
                 enabled: false,
                 pipelines: Vec::new(),
@@ -2019,7 +1857,6 @@ mod tests {
         let (directory, config) = isolated_listen_config();
         let code = cmd_listen_session_with_config(
             "mock-stream",
-            None,
             Some(fixture_wav().to_string_lossy().into_owned()),
             None,
             Some(0.0),
@@ -2036,7 +1873,6 @@ mod tests {
         let (directory, config) = isolated_listen_config();
         let code = cmd_listen_session_with_config(
             "no-such-engine",
-            None,
             Some(fixture_wav().to_string_lossy().into_owned()),
             None,
             Some(0.0),
@@ -2053,7 +1889,6 @@ mod tests {
         let (directory, config) = isolated_listen_config();
         let code = cmd_listen_session_with_config(
             "mock-stream",
-            None,
             Some("no/such/file.wav".into()),
             None,
             Some(0.0),
@@ -2068,8 +1903,7 @@ mod tests {
     #[tokio::test]
     async fn listen_session_no_hotkey_requires_duration() {
         let (directory, config) = isolated_listen_config();
-        let code =
-            cmd_listen_session_with_config("mock-stream", None, None, None, None, config).await;
+        let code = cmd_listen_session_with_config("mock-stream", None, None, None, config).await;
         assert_eq!(code, 2);
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     }

@@ -469,7 +469,7 @@ pub fn shutdown() {
     });
 }
 
-/// 新宿主里的插件登记的事件（事件目录合它们，`game_library::games::event_catalog`）：插件关着的还在（保存校验认得、旧的
+/// 新宿主里的插件登记的事件（事件目录合它们，`foundation::bus::event_catalog`）：插件关着的还在（保存校验认得、旧的
 /// 自动化不报废），标着现在为什么不会发生。
 pub fn catalog_entries_for(settings: &kotone_core::settings::Settings) -> Vec<CatalogEntry> {
     host()
@@ -562,12 +562,12 @@ fn live_only(methods: Vec<Method>) -> Vec<Method> {
 /// 只问 Kotone 自己带的插件（第三方插件给热词要不要、怎么给玩家开，**待玩家定**，先不问）。识别可能在任何线程上要，这里另起
 /// 一个线程等插件桥，最多等 [`HOTWORDS_WAIT`]（各插件一起问，每个最多 1 秒），等不到就当没有热词。
 ///
-/// 游戏库没在跑（关了、崩了、还没起来）时照旧有热词：经过渡口子读游戏库的数据，游戏是前台认得的那个、没有就是设置里选中的
+/// 游戏库没在跑（关了、崩了、还没起来）时照旧有热词：游戏库关着时的数据退路，读游戏库的数据，游戏是前台认得的那个
 /// （**锚点第 68 行与原则 6 的取舍待玩家定，进度日志 1c**；定之前取“玩家看到的不变”）。
-pub fn install_hotwords(app: tauri::AppHandle) {
+pub fn install_hotwords() {
     kotone_core::hotwords::install(move |game| {
         if !kotone_core::known_games::library_running() {
-            return crate::plugins::game_library::library::fallback_hotwords(&fallback_game(&app));
+            return crate::plugins::game_library::library::fallback_hotwords(&fallback_game());
         }
         let Some(host) = host() else {
             return Vec::new();
@@ -588,23 +588,17 @@ pub fn install_hotwords(app: tauri::AppHandle) {
 const HOTWORDS_WAIT: std::time::Duration =
     kotone_plugin::host::HOTWORDS_TIMEOUT.saturating_add(std::time::Duration::from_millis(200));
 
-/// 游戏库没在跑时热词按哪个游戏：前台认得的游戏（过渡口子的游戏数据），没有就是设置里选中的游戏（过渡，第 1e 期随
-/// `activeProfileId` 删），都没有是“没对上游戏时”那一份。
-fn fallback_game(app: &tauri::AppHandle) -> String {
+/// 游戏库没在跑时热词按哪个游戏：前台认得的游戏（游戏库关着时的数据退路，待玩家定），没有是“没对上游戏时”那一份。ADR 069
+/// 第 4 期以前前台不是游戏时退到设置里选中的游戏（删了）。
+fn fallback_game() -> String {
     use kotone_core::inject::FocusBackend;
-    use tauri::Manager;
     let games = kotone_core::known_games::games_or_library();
     let front = kotone_platform_windows::inject::WinFocusBackend
         .foreground_process_name()
         .and_then(|process| {
             kotone_core::known_games::by_process(&games, &process).map(|g| g.id.clone())
         });
-    front
-        .or_else(|| {
-            app.try_state::<crate::SharedState>()
-                .and_then(|s| s.settings.read().unwrap().active_profile_id.clone())
-        })
-        .unwrap_or_else(|| kotone_core::hotwords::ANY_GAME.to_string())
+    front.unwrap_or_else(|| kotone_core::hotwords::ANY_GAME.to_string())
 }
 
 /// 新宿主里的插件声明的默认避让区（覆盖层合它们，ADR 074）。
@@ -944,14 +938,12 @@ mod tests {
             foreground: Arc::new(front),
             send_window: Arc::new(|| Box::new(()) as Box<dyn std::any::Any + Send>),
         });
-        let mut game = kotone_core::profile::GameProfile::builtin_generic();
-        game.id = "hello-game".into();
-        game.display_name = "Hello Game".into();
-        game.process_names = vec!["hello-game.exe".into()];
-        let settings = kotone_core::settings::Settings {
-            active_profile_id: Some("hello-game".into()),
-            ..Default::default()
-        };
+        let game = kotone_core::output::game_chat::ChatTarget::plain(
+            "hello-game",
+            "Hello Game",
+            &["hello-game.exe"],
+        );
+        let settings = kotone_core::settings::Settings::default();
         let live = host.clone();
         let chat = GameChat::new(
             Arc::new(kotone_core::inject::StubInjector),
@@ -959,7 +951,7 @@ mod tests {
             lock,
             Arc::new(std::sync::RwLock::new(settings)),
         )
-        .with_profiles(move || vec![game.clone()])
+        .with_targets(move || vec![game.clone()])
         .with_note(|_, _| {})
         .with_live_methods(move || live_only(live.methods()))
         .with_method_callback(Arc::new(EntryCallback::for_host(host.clone())));

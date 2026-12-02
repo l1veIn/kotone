@@ -1,8 +1,12 @@
-//! 发到游戏聊天的按键发法的录制快照（ADR 061 第 4 期的必须测试）：同一条消息、同一个游戏配置 → 发出的按键、打字、剪贴板、
+//! 发到游戏聊天的按键发法的录制快照（ADR 061 第 4 期的必须测试）：同一条消息、同一份聊天键 → 发出的按键、打字、剪贴板、
 //! 每一次等待、挡键窗口、控制台通道写的那一行，和回执（给她 / 外部 Agent 的结果、没发出去的原因）。改走地基的电脑操作原语
 //! 之前先存成快照（`snapshots/061-game-chat-before.json`），改完照同一份比——行为不变。
 //!
 //! 原语、前台、时钟都是假的：不发任何系统输入、不写游戏目录、不真睡。
+//!
+//! 游戏和聊天键以前是本体自带的游戏配置（`kotone_core::profile`，ADR 069 第 4 期删了）；第 2 期搬进游戏库时逐个游戏对拍过发的
+//! 一模一样（`every_game_the_library_manages_sends_the_same_as_its_old_profile`，随游戏配置删了），现在照游戏库自带的数据拼
+//! （[`builtin`]），快照不变。
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, RwLock};
@@ -18,7 +22,7 @@ use kotone_core::input_lock::InputLock;
 use kotone_core::output::game_chat::{
     ChannelPick, ChatRequest, Clock, ConsoleLine, GameChat, KeyPorts, KeysMethod, SendToGame,
 };
-use kotone_core::profile::{ConsoleChat, GameProfile};
+use kotone_core::output::game_chat::{ChatTarget, ConsoleChat};
 use kotone_core::settings::Settings;
 use kotone_platform_windows::console_chat::{sanitize, say_line, Route, SAY_FILE};
 use kotone_platform_windows::inject::WindowsKeyPorts;
@@ -153,7 +157,7 @@ impl Prims {
         Ok(Box::new(FakeClipboard { prims: self, old }))
     }
 
-    fn console_route(&self, profile: &GameProfile) -> Result<Route, &'static str> {
+    fn console_route(&self, profile: &ChatTarget) -> Result<Route, &'static str> {
         let setup = self
             .setup
             .console
@@ -266,7 +270,7 @@ impl KeyPorts for Ports {
     }
     fn console_route(
         &self,
-        profile: &GameProfile,
+        profile: &ChatTarget,
     ) -> Result<Box<dyn ConsoleLine + '_>, &'static str> {
         if let Some(real) = &self.1 {
             return real.console_route(profile);
@@ -355,7 +359,7 @@ impl Clock for Ticks {
 
 struct Case {
     name: &'static str,
-    profile: GameProfile,
+    profile: ChatTarget,
     process: &'static str,
     text: &'static str,
     channel: Option<&'static str>,
@@ -367,7 +371,7 @@ struct Case {
 
 fn case(
     name: &'static str,
-    profile: GameProfile,
+    profile: ChatTarget,
     process: &'static str,
     text: &'static str,
 ) -> Case {
@@ -384,9 +388,42 @@ fn case(
     }
 }
 
+/// 游戏库自带的这个游戏的聊天键拼成的一行发法（游戏库关着时的数据退路读的同一份；[`NO_GAME_ID`] 是没对上游戏时那一份）。
+/// 以前是本体自带的同 id 的游戏配置（ADR 069 第 4 期删了）。
+///
+/// [`NO_GAME_ID`]: kotone_core::known_games::NO_GAME_ID
+fn builtin(id: &str) -> ChatTarget {
+    use kotone_core::known_games::{NO_GAME_ID, NO_GAME_NAME};
+    use kotone_core::output::method::ChatGame;
+    use kotone_plugin_game_library::{chat::ANY, library::Library};
+    let library = Library::builtin_only();
+    let (key, game) = if id == NO_GAME_ID {
+        (
+            ANY,
+            ChatGame {
+                id: NO_GAME_ID.into(),
+                name: NO_GAME_NAME.into(),
+                process_names: Vec::new(),
+            },
+        )
+    } else {
+        let known = library.get(id).expect("游戏库自带这个游戏");
+        (
+            id,
+            ChatGame {
+                id: known.id,
+                name: known.name,
+                process_names: known.process_names,
+            },
+        )
+    };
+    let chat = library.chat(key).expect("游戏库有这个游戏的聊天键");
+    kotone_plugin::host::chat_keys(&chat.keys).wire(&game)
+}
+
 /// Dota 2 声明了控制台通道（队伍 `say_team`、所有人 `say`）。
-fn dota_with_console() -> GameProfile {
-    let mut dota = GameProfile::builtin_dota2();
+fn dota_with_console() -> ChatTarget {
+    let mut dota = builtin("dota2");
     dota.console_chat = Some(ConsoleChat {
         cfg_dir: "game/dota/cfg".into(),
         trigger_key: "F23".into(),
@@ -405,10 +442,10 @@ fn dota_with_console() -> GameProfile {
 }
 
 fn cases() -> Vec<Case> {
-    let lol = GameProfile::builtin_lol;
+    let lol = || builtin("lol");
     let mut paste = lol();
     paste.prefer_clipboard_paste = true;
-    let mut slow = GameProfile::builtin_genshin();
+    let mut slow = builtin("genshin");
     slow.prefer_clipboard_paste = true;
     let blocked = InjectError::with_input_blocked("SendInput 被系统拦截（0/2 成功）");
     let elevation =
@@ -468,20 +505,10 @@ fn cases() -> Vec<Case> {
             "YuanShen.exe",
             "一起打周本吗",
         ),
-        case(
-            "CS2 · 一行",
-            GameProfile::builtin_cs2(),
-            "cs2.exe",
-            "rush B",
-        ),
+        case("CS2 · 一行", builtin("cs2"), "cs2.exe", "rush B"),
         Case {
             channel: Some("all"),
-            ..case(
-                "CS2 · 所有人",
-                GameProfile::builtin_cs2(),
-                "cs2.exe",
-                "nice try",
-            )
+            ..case("CS2 · 所有人", builtin("cs2"), "cs2.exe", "nice try")
         },
         Case {
             setup: Setup {
@@ -627,7 +654,7 @@ fn cases() -> Vec<Case> {
             caller: Caller::Player,
             ..case(
                 "玩家在记事本里（通用）",
-                GameProfile::builtin_generic(),
+                builtin(kotone_core::known_games::NO_GAME_ID),
                 "notepad.exe",
                 "记事本里也能发",
             )
@@ -701,27 +728,8 @@ impl Case {
     }
 }
 
-/// 游戏和发法从哪来。
-#[derive(Clone, Copy, PartialEq)]
-enum Source {
-    /// 改之前：游戏配置（`with_profiles`，选中的那一个在运行）。
-    Profiles,
-    /// ADR 069 第 2 期下半起：游戏库的数据（认得的游戏、状态表 `chat` 经宿主登记成的方法）。
-    Library,
-}
-
+/// 照这个游戏的聊天键当样例发一次（`with_targets`，它在运行）。以前是游戏配置（ADR 069 第 4 期删了）。
 fn run(case: &Case) -> Value {
-    run_from(case, Source::Profiles)
-}
-
-/// 游戏库插件的数据经宿主的登记（`kotone_plugin::host::state_methods`，和插件桥一样）成为方法；认得的游戏照游戏库的。
-fn library_methods() -> Vec<kotone_core::output::method::Method> {
-    crate::plugins::game_library::library::methods_from(
-        &kotone_plugin_game_library::library::Library::builtin_only(),
-    )
-}
-
-fn run_from(case: &Case, source: Source) -> Value {
     let log = Arc::new(Log::default());
     let prims = Arc::new(Prims::new(log.clone(), case.setup.clone()));
     let front = Arc::new(Front {
@@ -733,10 +741,7 @@ fn run_from(case: &Case, source: Source) -> Value {
         modifiers: Mutex::new(case.modifiers.iter().copied().collect()),
     });
     let profile = case.profile.clone();
-    let settings = Settings {
-        active_profile_id: Some(profile.id.clone()),
-        ..Settings::default()
-    };
+    let settings = Settings::default();
     // 以前设置里“选中的游戏配置”现在是游戏库状态里在运行的游戏（“通用”不是游戏）
     let running: Vec<String> = (profile.id != kotone_core::known_games::NO_GAME_ID)
         .then(|| profile.id.clone())
@@ -748,26 +753,19 @@ fn run_from(case: &Case, source: Source) -> Value {
         InputLock::new(),
         Arc::new(RwLock::new(settings)),
     );
-    let chat = match source {
-        Source::Profiles => {
-            chat.with_profiles(move || vec![profile.clone(), GameProfile::builtin_generic()])
-        }
-        Source::Library => chat
-            .with_games(|| {
-                kotone_plugin_game_library::library::Library::builtin_only()
-                    .games()
-                    .into_iter()
-                    .map(crate::plugins::game_library::library::known)
-                    .collect()
-            })
-            .with_live_methods(library_methods),
-    }
-    .with_running(move || running.clone())
-    .with_clock(Arc::new(Ticks {
-        now: Mutex::new(Instant::now()),
-        log: log.clone(),
-    }))
-    .with_note(|_, _| {});
+    let chat = chat
+        .with_targets(move || {
+            vec![
+                profile.clone(),
+                builtin(kotone_core::known_games::NO_GAME_ID),
+            ]
+        })
+        .with_running(move || running.clone())
+        .with_clock(Arc::new(Ticks {
+            now: Mutex::new(Instant::now()),
+            log: log.clone(),
+        }))
+        .with_note(|_, _| {});
     let mut request = ChatRequest::new(case.text, case.caller.clone());
     request.send = case.send;
     request.channel = case.channel.map(|id| ChannelPick {
@@ -842,82 +840,16 @@ fn the_keys_method_sends_the_same_as_before() {
     }
 }
 
-/// ADR 069 第 2 期下半：发聊天的按键数据从游戏库来（地基不写死按键）以后，游戏库管的每个游戏（和没对上游戏时那一份）照
-/// 游戏库的数据发的，和照以前本体自带的游戏配置发的一模一样：按键、打字、等待、频道、回执。游戏和以前的游戏配置都从数据里
-/// 列（这里不写游戏 id）：游戏库自带的每个游戏，配上以前自带的同 id 的游戏配置；每个游戏、每个频道各发一次（一行、两行），
-/// 加上前台不是游戏时玩家自己说的那一句（没对上游戏时那一份）。
-#[test]
-fn every_game_the_library_manages_sends_the_same_as_its_old_profile() {
-    let dir = tempfile::tempdir().unwrap();
-    kotone_core::profile::ensure_bundled_profiles_in(dir.path()).unwrap();
-    let old = kotone_core::profile::list_in(dir.path());
-    let games = kotone_plugin_game_library::library::Library::builtin_only().games();
-    assert!(!games.is_empty());
-    let mut compared = 0;
-    for game in &games {
-        let profile = old
-            .iter()
-            .find(|p| p.id == game.id)
-            .unwrap_or_else(|| panic!("以前没有 {} 的游戏配置", game.id))
-            .clone();
-        let process: &'static str = Box::leak(game.process_names[0].clone().into_boxed_str());
-        let mut channels: Vec<Option<&'static str>> = vec![None];
-        channels.extend(
-            profile
-                .channels
-                .iter()
-                .map(|c| Some(&*Box::leak(c.id.clone().into_boxed_str()))),
-        );
-        for channel in channels {
-            for text in [
-                "对面打野在下路",
-                "第一行
-第二行",
-            ] {
-                let case = Case {
-                    channel,
-                    ..case("游戏库对拍", profile.clone(), process, text)
-                };
-                let before = run_from(&case, Source::Profiles);
-                let after = run_from(&case, Source::Library);
-                assert_eq!(after, before, "{} · {channel:?} · {text}", game.id);
-                assert!(
-                    before["result"]["sentLines"].as_u64().unwrap_or(0) > 0,
-                    "{}：{before}",
-                    game.id
-                );
-                compared += 1;
-            }
-        }
-    }
-    // 没对上游戏（前台是记事本）：玩家自己说的照没对上游戏时那一份发
-    let generic = old
-        .iter()
-        .find(|p| p.id == kotone_core::known_games::NO_GAME_ID)
-        .unwrap()
-        .clone();
-    let case = Case {
-        caller: Caller::Player,
-        ..case("游戏库对拍", generic, "notepad.exe", "随便一句")
-    };
-    let before = run_from(&case, Source::Profiles);
-    assert_eq!(run_from(&case, Source::Library), before);
-    assert_eq!(
-        before["result"]["game"],
-        kotone_core::known_games::NO_GAME_ID
-    );
-    assert!(compared >= games.len() * 2);
-}
-
-/// 游戏库停着（关掉、崩了、还没起：状态表里没有它写的认得的游戏，插件桥也没登记它的按键方法）时，发聊天退回经过渡口子读
-/// 游戏库的数据（ADR 069 第 2 期下半审查：**锚点第 68 行与原则 6 的取舍待玩家定**，定之前“玩家看到的不变”）：认游戏照游戏库的
-/// 数据，按键和以前照游戏配置发的一模一样；热词也还在。游戏库在跑时不退回（插件桥登记着，不会两份）。
+/// 游戏库停着（关掉、崩了、还没起：状态表里没有它写的认得的游戏，插件桥也没登记它的按键方法）时，发聊天退回游戏库关着时的
+/// 数据退路，读游戏库的数据（ADR 069 第 2 期下半审查：**锚点第 68 行与原则 6 的取舍待玩家定**，定之前“玩家看到的不变”）：认游戏
+/// 照游戏库的数据，按键和照这个游戏的聊天键直接发的一模一样（以前比的是旧的游戏配置，ADR 069 第 4 期删了）；热词也还在。游戏库
+/// 在跑时不退回（插件桥登记着，不会两份）。
 ///
 /// 这条原来叫 `without_the_game_library_nothing_is_pressed`（游戏库关着时回执“没有方法”、一个键都不按）：审查按锚点第 68 行改成
 /// 现在的退回行为，不是放宽。
 #[test]
 fn with_the_game_library_stopped_chat_falls_back_to_its_data() {
-    use crate::plugins::game_library::library::{fallback_methods_with, hotwords_of, Port};
+    use crate::plugins::game_library::library::{fallback_methods_with, hotwords_of, DataFallback};
     use kotone_core::known_games::{games_or_library_in, library_running_in};
     use kotone_plugin_game_library::library::Library;
     let dir = tempfile::tempdir().unwrap();
@@ -929,13 +861,14 @@ fn with_the_game_library_stopped_chat_falls_back_to_its_data() {
         fallback_methods_with(true, Some(&Library::open(&data))).is_empty(),
         "游戏库在跑时不退回"
     );
-    let profiles_dir = dir.path().join("profiles");
-    kotone_core::profile::ensure_bundled_profiles_in(&profiles_dir).unwrap();
-    let old = kotone_core::profile::list_in(&profiles_dir);
-    let games = games_or_library_in(&store, &namespaces, Some(&Port(Library::open(&data))));
-    assert!(!games.is_empty(), "过渡口子认得游戏库的游戏");
+    let games = games_or_library_in(
+        &store,
+        &namespaces,
+        Some(&DataFallback(Library::open(&data))),
+    );
+    assert!(!games.is_empty(), "数据退路认得游戏库的游戏");
     for game in &games {
-        let profile = old.iter().find(|p| p.id == game.id).unwrap().clone();
+        let profile = builtin(&game.id);
         let process: &'static str = Box::leak(game.process_names[0].clone().into_boxed_str());
         let case = case(
             "游戏库停着",
@@ -944,7 +877,7 @@ fn with_the_game_library_stopped_chat_falls_back_to_its_data() {
             "对面打野在下路
 第二行",
         );
-        let before = run_from(&case, Source::Profiles);
+        let before = run(&case);
         let log = Arc::new(Log::default());
         let prims = Arc::new(Prims::new(log.clone(), case.setup.clone()));
         let front = Arc::new(Front {
@@ -1029,11 +962,8 @@ fn a_program_s_chat_stops_before_the_next_line_when_the_program_is_stopped() {
         }),
         modifiers: Mutex::default(),
     });
-    let profile = GameProfile::builtin_lol();
-    let settings = Settings {
-        active_profile_id: Some(profile.id.clone()),
-        ..Settings::default()
-    };
+    let profile = builtin("lol");
+    let settings = Settings::default();
     let (request, stop_program) = crate::automation::program_chat_for_test(
         "第一行\n第二行\n第三行",
         Caller::automation("喊话", kotone_core::catalog::Author::Player),
@@ -1044,7 +974,12 @@ fn a_program_s_chat_stops_before_the_next_line_when_the_program_is_stopped() {
         InputLock::new(),
         Arc::new(RwLock::new(settings)),
     )
-    .with_profiles(move || vec![profile.clone(), GameProfile::builtin_generic()])
+    .with_targets(move || {
+        vec![
+            profile.clone(),
+            builtin(kotone_core::known_games::NO_GAME_ID),
+        ]
+    })
     .with_clock(Arc::new(StopsTheProgram {
         now: Mutex::new(Instant::now()),
         log: log.clone(),

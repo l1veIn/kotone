@@ -1,7 +1,7 @@
 //! 地基·事件总线的外壳这一边（ADR 057）：
 //!
 //! - 给 `kotone_core::bus` 装上合成好的事件目录（本体的 + 内置插件和第三方插件登记的，
-//!   `game_library::games::event_catalog`；变了才换，[`refresh_catalog`]）；
+//!   [`event_catalog`]；变了才换，[`refresh_catalog`]）；
 //! - **界面出口**：每件事转成一个 Tauri 事件 [`UI_EVENT`]（`kotone://bus`，载荷就是总线上的事件），界面按 `type`
 //!   自己挑（「游戏列表」看游戏的事刷新、“听”的状态看 `hearing.status`、「自动化」看 `automation.*`）。用总线的直接收
 //!   （[`Bus::tap`]，发的那一下交给 `app.emit`，不阻塞、不往总线上发）：**一件都不丢**——`hearing.status` 只在变的
@@ -42,10 +42,28 @@ pub fn refresh_catalog(app: &AppHandle) {
         .try_state::<crate::SharedState>()
         .map(|state| state.settings.read().unwrap().clone())
         .unwrap_or_default();
-    let catalog = Arc::new(crate::plugins::game_library::games::event_catalog(
-        &settings,
-    ));
+    let catalog = Arc::new(event_catalog(&settings));
     bus::set_lookup(Arc::new(move |kind: &str| catalog.info(kind)));
+}
+
+/// 合并后的事件目录（ADR 036 D4、D5：一处合并）：本体的（`game.*` 0.2.0 起不再发生、标着为什么，ADR 069 第 4 期），加上每个
+/// 插件 `[[events]]` 登记的。插件关着、或它要的数据开关关着时，那几种事还在（保存校验认得、旧的自动化不报废），标着现在为什么
+/// 不会发生。自动化保存时的校验、总线（[`refresh_catalog`]）都用它；界面照同样的规则从插件清单现算。插件桥的新宿主管的插件
+/// （游戏库、第三方插件 0.2 清单的事件、Kotone 带的适配清单的观察项发的事，ADR 065）排在内置插件的后面（插件 id 不会和内置的
+/// 撞，名字不会重）。以前在游戏中心（`game_library::games`，ADR 069 第 4 期删了）。
+pub fn event_catalog(
+    settings: &kotone_core::settings::Settings,
+) -> kotone_core::catalog::EventCatalog {
+    let mut catalog = kotone_plugin_api::event_catalog(
+        crate::plugins::plugins::registry()
+            .iter()
+            .map(|p| p.manifest()),
+        settings,
+    );
+    for entry in crate::plugins::host::catalog_entries_for(settings) {
+        let _ = catalog.add(entry);
+    }
+    catalog
 }
 
 /// 地基和外壳替外部 Agent 报的一件事（`hearing.status`、`automation.finished`、模型下载……，ADR 057 第 2 期以前是直接
@@ -205,7 +223,8 @@ fn record_process_event(app: &AppHandle, payload: &serde_json::Value) {
         let settings = state.settings.read().unwrap();
         event.context.engine_id = Some(settings.stt_engine.clone());
         event.context.model_id = Some(model::active_model_from(&settings, &settings.stt_engine));
-        event.context.profile_id = settings.active_profile_id.clone();
+        // 现在在玩的游戏（游戏库的状态；ADR 069 第 4 期以前记“当前游戏配置”）
+        event.context.profile_id = kotone_core::known_games::current();
     }
     event.context.elevated = Some(elevation::is_elevated());
     if let Some(data) = payload.get("data") {
@@ -230,6 +249,64 @@ fn record_process_event(app: &AppHandle, payload: &serde_json::Value) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// 插件重构第 7 步：事件目录 = 本体的 `game.*` + 内置插件 `[[events]]` 登记的；两个插件不登记同一种事；插件关着时它的事
+    /// 还认得、只说为什么。以前在游戏中心（`game_library::games`，ADR 069 第 4 期删了），挪来时去掉了“`game.state` 里不列”那半
+    /// （`game.state` 随游戏中心删了），目录的摘要（`summary`）照旧查。
+    #[test]
+    fn the_event_catalog_merges_what_plugins_register() {
+        use kotone_core::catalog::EventCatalog;
+        use kotone_core::settings::Settings;
+        let registered: Vec<(String, String)> = crate::plugins::plugins::registry()
+            .iter()
+            .flat_map(|p| {
+                let m = p.manifest();
+                m.events
+                    .iter()
+                    .map(|e| (m.id.clone(), e.kind.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert!(!registered.is_empty(), "英雄联盟插件登记了自己的事");
+        let generic = EventCatalog::generic().entries().len();
+        let on = event_catalog(&Settings::default());
+        // 只数本体和内置插件的（别的测试可能同时往插件表里放了第三方插件）
+        let builtin = on
+            .entries()
+            .iter()
+            .filter(|e| {
+                e.plugin.as_ref().map_or(true, |(id, _)| {
+                    crate::plugins::plugins::registry()
+                        .iter()
+                        .any(|p| &p.manifest().id == id)
+                })
+            })
+            .count();
+        assert_eq!(builtin, generic + registered.len(), "插件之间重名了");
+        for (plugin, kind) in &registered {
+            let entry = on.get(kind).unwrap();
+            assert_eq!(entry.plugin.as_ref().map(|(id, _)| id), Some(plugin));
+        }
+
+        // 英雄联盟插件关着：它的事还在目录里（保存校验认得），标着“英雄联盟插件关着”；摘要里不列
+        let (lol, lol_kind) = registered.iter().find(|(p, _)| p == "lol").unwrap();
+        let mut off = Settings::default();
+        off.plugins.entry(lol.clone()).or_default().enabled = Some(false);
+        let closed = event_catalog(&off);
+        assert!(closed.knows(lol_kind));
+        let reason = closed.get(lol_kind).unwrap().off.clone().unwrap();
+        assert!(reason.contains("英雄联盟插件关着"), "{reason}");
+        let summary = closed.summary();
+        let group = summary
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["adapter"] == "lol")
+            .unwrap();
+        assert_eq!(group["events"], json!([]));
+        assert!(group["off"].as_str().unwrap().contains("英雄联盟插件关着"));
+        assert!(!summary.to_string().contains(lol_kind.as_str()));
+    }
 
     /// ADR 057 第 3 期：“听”的流都在 `kotone://hearing/*` 下，不和 `kotone://bus` 混；界面出口只有一个名字。
     #[test]

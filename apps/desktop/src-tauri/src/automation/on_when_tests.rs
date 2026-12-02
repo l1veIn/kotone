@@ -207,6 +207,13 @@ fn switching_subscriptions_keeps_queued_frames() {
     assert_eq!(each.namespaces(), ["farm", "pond"]);
 }
 
+/// 一局开始的事：游戏插件在清单里声明了 `starts_match`，总线发的时候填上（ADR 069 第 4 期以前是游戏中心的 `game.match_started`）。
+fn match_start(game: &str) -> Event {
+    let mut event = Event::new("test.loading", Caller::plugin("test")).in_game(game);
+    event.starts_match = true;
+    event
+}
+
 /// 一轮：`for_secs` 到点（状态表写同样的值不发帧，靠这里自己到点）；等多久照下一个到点和对表。
 #[test]
 fn a_held_condition_fires_when_due() {
@@ -272,15 +279,14 @@ fn a_new_match_resets_namespaces_of_the_games_plugins() {
         [dead.id.as_str()]
     );
     // 新一局开始：复位；新一局的第一帧还是 dead（上一局的结算）也算刚成立
-    shared.match_switched(&Event::new("game.match_started", Caller::plugin("test")).in_game("lol"));
+    shared.match_switched(&match_start("lol"));
     put(&store, "lol-helper", json!({"dead": true, "round": 2}));
     assert_eq!(
         ids(&each.turn(&mut shared, &store, None, 200)),
         [dead.id.as_str()]
     );
     // 别的游戏换局不管它
-    shared
-        .match_switched(&Event::new("game.match_started", Caller::plugin("test")).in_game("dota"));
+    shared.match_switched(&match_start("dota"));
     put(&store, "lol-helper", json!({"dead": true, "round": 3}));
     assert!(each.turn(&mut shared, &store, None, 300).is_empty());
 }
@@ -315,9 +321,16 @@ fn asks_are_counted_per_match_or_per_hour() {
         shared.take_ask_at("a", "lol-helper", 10).unwrap();
     }
     assert!(shared.take_ask_at("a", "lol-helper", 10).is_err());
-    // 换局：清零
-    shared.match_switched(&Event::new("game.stopped", Caller::plugin("test")).in_game("lol"));
+    // 换局：清零（ADR 069 第 4 期：一局开始由游戏插件在清单里声明，`Event::starts_match`；游戏中心的 game.* 不再发生）
+    shared.match_switched(&match_start("lol"));
     assert!(shared.take_ask_at("a", "lol-helper", 20).is_ok());
+    for _ in 0..2 {
+        shared.take_ask_at("a", "lol-helper", 20).unwrap();
+    }
+    assert!(shared.take_ask_at("a", "lol-helper", 20).is_err());
+    // ADR 069 第 4 期：游戏中心删了，游戏关了改认插件声明的“游戏关了”信号（游戏库的），照样清零
+    shared.game_stopped("lol");
+    assert!(shared.take_ask_at("a", "lol-helper", 30).is_ok());
 
     // 不分局的（kotone、音乐这类）：每小时 3 次，过了一小时又能叫
     for _ in 0..3 {

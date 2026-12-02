@@ -84,11 +84,11 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
             },
             Def {
                 name: TOOL_COMPANION_STATUS,
-                description: "Whether 琴音 can read the game chat: her AI connection and its last connection test, the selected OCR model and whether it uploads screenshots, auto-send for what she types into the game chat, quick commands and the active game profile's notes and remembered chat region. reason says what the user must configure.",
+                description: "Whether 琴音 can read the game chat: her AI connection and its last connection test, the selected OCR model and whether it uploads screenshots, auto-send for what she types into the game chat, quick commands and the game being played now (from the game library) with its chat region. reason says what the user must configure.",
                 side_effects: &[],
                 egress: "none",
                 input: none(),
-                output: object(&["ready"], json!({"ready": {"type": "boolean"}, "reason": {"type": ["string", "null"]}, "check": {"type": ["object", "null"]}, "ocr": open("{modelId, state}"), "quickMessages": {"type": "array"}, "profile": open("{id, notes, chatRegion}")})),
+                output: object(&["ready"], json!({"ready": {"type": "boolean"}, "reason": {"type": ["string", "null"]}, "check": {"type": ["object", "null"]}, "ocr": open("{modelId, state}"), "quickMessages": {"type": "array"}, "profile": open("{id, chatRegion}")})),
                 order: 47,
                 ..Def::default()
             },

@@ -114,8 +114,7 @@ async fn a_listen_stops_being_billed_to_the_automation_once_idle() {
 
     let settings = Settings {
         stt_engine: "billed".into(),
-        active_profile_id: None, // 不碰真的 ~/.kotone
-        vad_silence_ms: 210,     // 7 帧静音即判停（测试快进）
+        vad_silence_ms: 210, // 7 帧静音即判停（测试快进）
         ..Settings::default()
     };
     let settings = Arc::new(RwLock::new(settings));

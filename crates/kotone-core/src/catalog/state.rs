@@ -2,9 +2,10 @@
 //!
 //! - `kotone.state`（只读，四个出口都有）：原则 4 说伙伴不订阅总线，要么被 `ask()` 叫起来，要么用它自己去查。ADR 075 起
 //!   它读的是共享世界状态表（[`crate::state`]）里地基自己的 `kotone` 命名空间（[`read`]），给出的东西和以前一样：
-//!   - 现在在玩什么（`playing`）：地基记着总线上最近的游戏库事件（`game.started` / `game.stopped` / `game.focused` /
-//!     `game.unfocused` / `game.phase_changed`，[`Board`]），一变就写进 `kotone` 命名空间。游戏的细节（阶段说明、最近的事）
-//!     由游戏库自己的 `game.state` 给（ADR 069 以后叫 `game-library.state`），这里不去调别的插件。
+//!   - 现在在玩什么（`playing`）：地基照游戏库报在状态表里的在跑的、在前台的游戏记（[`Board::sync_known`]；ADR 069 第 4 期
+//!     游戏中心删了，总线上不再有 `game.started` / `game.stopped` / `game.focused` / `game.unfocused` / `game.phase_changed`，
+//!     照这些事件记的那一路 [`Board::observe`] 还在、没人发），一变就写进 `kotone` 命名空间。游戏的细节（最近的事）由游戏库
+//!     自己的 `game-library.state` 给，这里不去调别的插件。
 //!   - 听在不在、谁在听（`hearing`）、每个插件的状态和数据源（`plugins`，ADR 065）：宿主（外壳）一变就写进去
 //!     （[`write_live`]，和现在的一样就不写，`updatedAtMs` 不动；ADR 075 第 3 期起读的时候不再写表，[`current`]）。
 //!   - 谁在干活（`working`，ADR 064）：现在还没有数据，先给空列表。
@@ -77,7 +78,7 @@ fn output_schema() -> Value {
 pub fn capability() -> Capability {
     Capability::new(
         NAME,
-        "What Kotone is doing right now (ADR 058, read-only): playing = the games running now (from the game events on the event bus: game, focused, phase, match, sinceUnixMs; details of a game come from game.state); hearing = whether hearing (speech recognition) is ready and who is listening now (wake word, a conversation listening to a program, an automation hearing one sentence); working = who is working right now (empty until ADR 064); plugins = each plugin on the plugin bridge: id, name, status (not_started / starting / running / retrying / error / stopped), reason, and the data sources it reported (source, available, reason) — when a source is unavailable, do not make up its data.",
+        "What Kotone is doing right now (ADR 058, read-only): playing = the games running now (from the game library plugin's state: game, focused, sinceUnixMs; phase and match are always empty since 0.2.0 — each game's plugin reports its own events; details of a game come from game-library.state); hearing = whether hearing (speech recognition) is ready and who is listening now (wake word, a conversation listening to a program, an automation hearing one sentence); working = who is working right now (empty until ADR 064); plugins = each plugin on the plugin bridge: id, name, status (not_started / starting / running / retrying / error / stopped), reason, and the data sources it reported (source, available, reason) — when a source is unavailable, do not make up its data.",
         json!({"type": ["object", "null"], "additionalProperties": false, "properties": {}}),
         &[],
         Route::Host,
@@ -258,7 +259,37 @@ impl Board {
         }
     }
 
-    /// 现在在玩的（按游戏配置 id 排）。
+    /// 照游戏库报在状态表里的（`known_games::running` / `foreground`，ADR 069）重记“现在在玩什么”：在跑的一个一条，在前台的
+    /// 标 `focused`；原来记着的保留开始的时间，新的从 `now_ms` 算。游戏中心 ADR 069 第 4 期删了以后总线上没有 `game.*`，外壳在
+    /// 状态表一变时调这里（`foundation::catalog::start`）。和现在记着的一样就什么都不写；变了才写进状态表。
+    pub fn sync_known(&self, running: &[String], foreground: Option<&str>, now_ms: u64) {
+        let mut games = self.games.lock().unwrap_or_else(|p| p.into_inner());
+        let next: BTreeMap<String, Playing> = running
+            .iter()
+            .map(|game| {
+                let before = games.get(game);
+                let playing = Playing {
+                    game: game.clone(),
+                    focused: foreground == Some(game.as_str()),
+                    phase: before.and_then(|p| p.phase.clone()),
+                    match_id: before.and_then(|p| p.match_id.clone()),
+                    since_ms: before.map_or(now_ms, |p| p.since_ms),
+                };
+                (game.clone(), playing)
+            })
+            .collect();
+        if *games == next {
+            return;
+        }
+        *games = next;
+        if let Some(store) = &self.store {
+            let playing: Vec<&Playing> = games.values().collect();
+            let playing = serde_json::to_value(playing).unwrap_or_else(|_| json!([]));
+            write_field(store, "playing", playing);
+        }
+    }
+
+    /// 现在在玩的（按游戏 id 排）。
     pub fn playing(&self) -> Vec<Playing> {
         self.games
             .lock()
@@ -303,7 +334,7 @@ pub fn initial() -> Value {
 pub fn kotone_schema() -> NamespaceSchema {
     let mut schema = output_schema();
     let properties = &mut schema["properties"];
-    properties["playing"]["description"] = json!("现在在跑的游戏（地基照总线上的游戏事件记）");
+    properties["playing"]["description"] = json!("现在在跑的游戏（地基照游戏库的状态记）");
     properties["playing"]["items"]["properties"]["sinceUnixMs"]["unit"] = json!("Unix 时间，毫秒");
     properties["hearing"]["description"] = json!("听（语音识别）准备好没有、谁在听");
     properties["hearing"]["properties"]["ready"]["description"] = json!("听准备好了");
@@ -515,6 +546,34 @@ mod tests {
 
     fn event(kind: &str, game: &str, at: u64) -> Event {
         Event::new(kind, Caller::Kotone).in_game(game).at(at)
+    }
+
+    /// ADR 069 第 4 期：游戏中心删了，“现在在玩什么”照游戏库报在状态表里的记（在跑的、在前台的）；一样的不写，开始的时间保留，
+    /// 写进状态表的 `kotone` 命名空间。
+    #[test]
+    fn the_board_follows_the_game_library_state() {
+        let store = StateStore::new();
+        install(&store);
+        let board = Board::with_store(store.clone());
+        board.sync_known(&["a".into(), "b".into()], Some("b"), 100);
+        let playing = board.playing();
+        assert_eq!(playing.len(), 2);
+        assert!(!playing[0].focused && playing[1].focused);
+        assert_eq!(current(&store)["playing"][1]["game"], "b");
+        let version = store.snapshot(KOTONE).unwrap().version;
+        board.sync_known(&["a".into(), "b".into()], Some("b"), 200);
+        assert_eq!(
+            store.snapshot(KOTONE).unwrap().version,
+            version,
+            "一样的不写"
+        );
+        board.sync_known(&["a".into()], None, 300);
+        let playing = board.playing();
+        assert_eq!(playing.len(), 1);
+        assert_eq!(playing[0].since_ms, 100, "开始的时间保留");
+        assert!(!playing[0].focused);
+        board.sync_known(&[], None, 400);
+        assert_eq!(current(&store)["playing"], json!([]));
     }
 
     #[test]

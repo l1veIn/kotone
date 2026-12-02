@@ -125,6 +125,8 @@ pub(crate) struct State {
     tracker: SpellTracker,
     /// 已经向游戏中心认领了英雄联盟的阶段（客户端开着）。
     claimed: bool,
+    /// 上一轮的通用阶段（[`events::generic_phase`]）：进加载界面报 `lol.loading` 只报一次。
+    generic: &'static str,
     /// 局内接口里已经报过的最大 `EventID`（第一次连上时取当时最新的，之前的不补）。
     live_seen: Option<i64>,
     /// 推送过哪局的哪种卡片（[`auto_cards`]）。
@@ -308,15 +310,18 @@ impl LolPlugin {
         true
     }
 
-    /// 报给游戏中心：现在的阶段（`InProgress` 要局内接口有游戏时间才算“对局中”，之前是“加载”）和几项状态。
+    /// 报给游戏中心（以前）：现在的阶段（`InProgress` 要局内接口有游戏时间才算“对局中”，之前是“加载”）和几项状态。
     fn report_phase(&self, host: &dyn Host, native: &str, live: Option<&LiveGame>) {
         let ready = live.is_some_and(|g| g.time > 0.0);
-        let phase: Phase = serde_json::from_value(json!(events::generic_phase(native, ready)))
-            .unwrap_or(Phase::Menu);
+        let generic = events::generic_phase(native, ready);
+        let phase: Phase = serde_json::from_value(json!(generic)).unwrap_or(Phase::Menu);
         let mut attrs = Map::new();
+        let loading;
         {
             let mut s = self.state();
             s.claimed = true;
+            let previous = std::mem::replace(&mut s.generic, generic);
+            loading = loading_event(previous, generic, s.current.as_ref().map(|m| m.game_id));
             if let Some(m) = s.current.as_ref().filter(|_| in_game_phase(native)) {
                 attrs.insert("lol.gameId".into(), json!(m.game_id));
                 attrs.insert("lol.queueId".into(), json!(m.queue_id));
@@ -326,6 +331,9 @@ impl LolPlugin {
         if let Some(game) = live {
             attrs.insert("lol.gameTime".into(), json!(game.time.round()));
             attrs.insert("lol.mode".into(), json!(game.mode));
+        }
+        if let Some((_, data)) = loading {
+            host.game_event(LOL, "lol.loading", "lol/client", data, None);
         }
         host.game_claim(LOL, true);
         host.game_observe(
@@ -1462,9 +1470,49 @@ fn encode(value: &str) -> String {
         .collect()
 }
 
+/// 进加载界面了（ADR 068 推送表“builtin-lol-scout-on-loading → ✚ lol.loading”，ADR 069 第 4 期）：通用阶段（
+/// [`events::generic_phase`]）从别的阶段变成 `loading` 时报一件（类型，数据）；一直在加载、局内接口一时没有游戏时间
+/// （对局中）不算。`game_id` 是客户端的这局编号（还没读到、是 0 时不给）。插件每轮报阶段时发的就是这一件。
+pub fn loading_event(
+    previous: &str,
+    now: &str,
+    game_id: Option<i64>,
+) -> Option<(&'static str, Map<String, Value>)> {
+    if now != "loading" || matches!(previous, "loading" | "in_match") {
+        return None;
+    }
+    let mut data = Map::new();
+    if let Some(id) = game_id.filter(|id| *id != 0) {
+        data.insert("gameId".into(), json!(id));
+    }
+    Some(("lol.loading", data))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR 068 推送表 ✚ `lol.loading`（ADR 069 第 4 期）：从别的阶段进加载报一次，带这局编号；一直在加载、对局中一时
+    /// 没有游戏时间、别的阶段都不报。
+    #[test]
+    fn loading_is_reported_once_when_the_match_starts_loading() {
+        let (kind, data) = loading_event("pre_match", "loading", Some(42)).unwrap();
+        assert_eq!(kind, "lol.loading");
+        assert_eq!(data.get("gameId"), Some(&json!(42)));
+        assert!(
+            loading_event("", "loading", None).unwrap().1.is_empty(),
+            "Kotone 开着时刚连上"
+        );
+        assert!(loading_event("menu", "loading", Some(0))
+            .unwrap()
+            .1
+            .is_empty());
+        assert!(loading_event("loading", "loading", Some(42)).is_none());
+        assert!(loading_event("in_match", "loading", Some(42)).is_none());
+        for now in ["menu", "queue", "pre_match", "in_match", "post_match"] {
+            assert!(loading_event("pre_match", now, Some(42)).is_none(), "{now}");
+        }
+    }
 
     /// “这局”页面的四种状态（设计第三节 1）从客户端阶段、局内接口有没有游戏时间、这局进没进过加载来。
     #[test]

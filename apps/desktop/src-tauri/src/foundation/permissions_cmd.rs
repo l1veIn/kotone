@@ -279,14 +279,15 @@ pub(crate) fn permissions_overview(app: AppHandle) -> Value {
             json!({"caller": caller, "effects": effects, "note": note})
         })
         .collect();
-    let profiles = kotone_core::profile::list();
-    let games: Vec<Value> = profiles
+    // 认得的游戏：游戏库的数据（游戏库关着时的数据退路，待玩家定；ADR 069 第 4 期以前列游戏配置）
+    let known = kotone_core::known_games::games_or_library();
+    let games: Vec<Value> = known
         .iter()
         .map(|p| {
             let rules = table.games.get(&p.id).cloned().unwrap_or_default();
             json!({
                 "id": p.id,
-                "name": p.display_name,
+                "name": p.name,
                 "automationInput": rules.automation_input,
                 "act": rules.act,
             })
@@ -307,11 +308,14 @@ pub(crate) fn permissions_set_game(
     automation_input: bool,
     act: kotone_core::permissions::Rule,
 ) -> Result<(), String> {
-    let profile = kotone_core::profile::get(&id).ok_or_else(|| format!("没有游戏配置 {id}"))?;
-    kotone_core::permissions::store::set_game(&id, &profile.display_name, automation_input, act);
+    let game = kotone_core::known_games::games_or_library()
+        .into_iter()
+        .find(|g| g.id == id)
+        .ok_or_else(|| format!("游戏库里没有 {id}"))?;
+    kotone_core::permissions::store::set_game(&id, &game.name, automation_input, act);
     kotone_core::log::log(&format!(
         "permissions: 玩家把「{}」设成 自动化按键 {automation_input}、她操作 {act:?}",
-        profile.display_name
+        game.name
     ));
     Ok(())
 }
@@ -326,8 +330,8 @@ pub(crate) fn permissions_revoke_site(site: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use kotone_core::catalog::{Author, Caller};
+    use kotone_core::known_games::KnownGame;
     use kotone_core::permissions::{store, Decision, Policy, Request, Rule, Scope, GAME_ACT};
-    use kotone_core::profile::GameProfile;
 
     /// ADR 059 验收第 3 条：在权限页把英雄联盟那一行“动游戏”设成禁止（自动化按键 关、她操作 禁止）——她调 `game.act` 被拒，
     /// 外部 Agent 调 `game.act` 同样被拒，她写的自动化往英雄联盟里按键同样被拒（`automation.run` 安排时、到点绑窗口时都查）。
@@ -335,7 +339,13 @@ mod tests {
     fn denying_game_actions_for_lol_on_the_page_stops_her_external_agents_and_her_automations() {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path();
-        let profiles = vec![GameProfile::builtin_lol(), GameProfile::builtin_generic()];
+        // 认得的游戏（游戏库的数据；ADR 069 第 4 期以前是游戏配置）
+        let profiles = vec![KnownGame {
+            id: "lol".into(),
+            name: "League of Legends".into(),
+            process_names: vec!["League of Legends.exe".into()],
+            ..KnownGame::default()
+        }];
         let before = store::current_in(dir, &Policy::default(), &profiles);
         let act = Request::named(GAME_ACT, &["sends-game-input"]);
         let lol = Scope::game("lol");
@@ -350,7 +360,7 @@ mod tests {
             before.decide(&claude, &act, Some(&lol)),
             Decision::Ask { .. }
         ));
-        assert!(crate::plugins::game_library::game_tools::check_input_in(
+        assert!(crate::foundation::computer::check_input_in(
             &before,
             &profiles,
             "League of Legends.exe",
@@ -386,7 +396,7 @@ mod tests {
             ),
             "她写的自动化"
         );
-        let refused = crate::plugins::game_library::game_tools::check_input_in(
+        let refused = crate::foundation::computer::check_input_in(
             &after,
             &profiles,
             "League of Legends.exe",
@@ -404,14 +414,16 @@ mod tests {
             lenient.decide(&her, &act, Some(&lol)),
             Decision::Deny { .. }
         ));
-        // 游戏配置里的旧字段不再算数（以表为准）
-        let mut old = GameProfile::builtin_lol();
-        old.computer_use = kotone_core::profile::ComputerUse::Allow;
-        let ignored = store::current_in(
-            dir,
-            &Policy::default(),
-            &[old, GameProfile::builtin_generic()],
-        );
+        // 旧的游戏配置文件里的旧字段不再算数（以表为准；只在第一次建表时导入过一次。游戏配置 ADR 069 第 4 期删了，旧文件还在）
+        let old = dir.join("profiles");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(
+            old.join("lol.json"),
+            serde_json::json!({"id": "lol", "displayName": "League of Legends", "computerUse": "allow", "allowAutomationInput": true})
+                .to_string(),
+        )
+        .unwrap();
+        let ignored = store::current_in(dir, &Policy::default(), &profiles);
         assert!(matches!(
             ignored.decide(&her, &act, Some(&lol)),
             Decision::Deny { .. }

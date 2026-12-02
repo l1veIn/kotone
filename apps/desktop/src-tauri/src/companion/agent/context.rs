@@ -182,12 +182,13 @@ pub(super) fn main_turn_context(
     app: &AppHandle,
     settings: &kotone_core::settings::Settings,
     entry: Entry,
-    profile: &kotone_core::profile::GameProfile,
+    game: &kotone_core::known_games::KnownGame,
     snapshot: &kotone_agent::workspace::Snapshot,
     session: Option<&kotone_agent::port::Session>,
     ws: &Workspace,
 ) -> String {
-    let game = profile.display_name.trim().to_string();
+    let profile = game;
+    let game = profile.name.trim().to_string();
     let changed = match session {
         Some(session) => {
             let mut last = session.last_game.lock().unwrap();
@@ -202,11 +203,9 @@ pub(super) fn main_turn_context(
         .then(|| ws.game_memory(&profile.id))
         .flatten()
         .filter(|m| !m.trim().is_empty());
-    // 系统提示或附注里已经有这个游戏的记忆时，不再附旧的“陪玩说明”。
-    let has_memory = snapshot_game == Some(profile.id.as_str()) || other_memory.is_some();
-    let notes = (changed && !has_memory)
-        .then_some(profile.companion_notes.as_str())
-        .filter(|n| !n.trim().is_empty());
+    // 旧的“陪玩说明”（游戏配置里的）ADR 069 第 4 期随游戏配置删了：玩家写的升级时搬进了她的游戏记忆，自带的挪进了那个游戏的
+    // 插件给她的文字
+    let notes = None;
     let now = kotone_core::agent::now_label();
     // 聊天窗口里才写“怎么叫她”（回答“你能做什么”、给下一步建议用）；语音入口玩家已经在叫她了。
     let hotkey = display_hotkey(settings.call_hotkey());

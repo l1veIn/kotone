@@ -365,7 +365,7 @@ fn empty_args() -> Value {
 }
 
 /// `event.read` 的说明（ADR 057）：从事件目录生成，不手写。列出本体登记的、给外部 Agent 的每一种（目录里的顺序），
-/// 再说插件登记的游戏事件也在这里（类型 `<插件 id>.<名字>`，每个游戏能给哪些看 `game.state`）。
+/// 再说插件登记的游戏事件也在这里（类型 `<插件 id>.<名字>`，登记在各插件的清单里；以前说“看 `game.state`”，ADR 069 第 4 期删了）。
 pub fn event_read_description() -> String {
     let catalog = kotone_core::catalog::EventCatalog::generic();
     let types: Vec<&str> = catalog
@@ -375,7 +375,7 @@ pub fn event_read_description() -> String {
         .map(|e| e.spec.kind.as_str())
         .collect();
     format!(
-        "Read events Kotone publishes for Agents ({}; plus the game events plugins register, typed <plugin id>.<name> — game.state lists what each game can report). Pass the returned cursor next time; waitMs long-polls without using an execution slot (GET /v1/events offers the same with query parameters). Stale or expired cursors are errors, never silently skipped.",
+        "Read events Kotone publishes for Agents ({}; plus the game events plugins register, typed <plugin id>.<name> — each plugin lists them in its manifest, e.g. the game library's game started / stopped). Pass the returned cursor next time; waitMs long-polls without using an execution slot (GET /v1/events offers the same with query parameters). Stale or expired cursors are errors, never silently skipped.",
         types.join(", ")
     )
 }

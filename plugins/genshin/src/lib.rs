@@ -325,7 +325,7 @@ impl GenshinPlugin {
             "recent": tracker.recent.iter().take(10).collect::<Vec<_>>(),
             "log": bgi::log_tail(&install, 12),
             "stop": Self::stop_text(&bits.cancel_hotkey),
-            "automation": match launch::automation_allowed(&kotone_core::profile::list()) {
+            "automation": match launch::automation_allowed(&kotone_core::known_games::games_or_library()) {
                 Ok(()) => json!({"allowed": true}),
                 Err(text) => json!({"allowed": false, "text": text}),
             },
@@ -351,7 +351,8 @@ impl GenshinPlugin {
     /// `genshin.run`
     fn run(&self, host: &dyn Host, args: &Value) -> Result<Value, String> {
         let request = launch::Request::from_args(args)?;
-        if let Err(text) = launch::automation_allowed(&kotone_core::profile::list()) {
+        if let Err(text) = launch::automation_allowed(&kotone_core::known_games::games_or_library())
+        {
             return Ok(json!({"status": "not_allowed", "text": text}));
         }
         let (install, _) = match Self::locate(host) {

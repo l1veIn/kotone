@@ -120,6 +120,27 @@ test("a game's page saves the launch path without dropping other fields; the two
   expect((await calls(page)).filter((c) => c.tool === "game-library.save").every((c) => c.plugin === "game-library")).toBe(true);
 });
 
+test("a game's remembered chat region shows on its page and 重置 forgets it when saved; games without one show nothing", async ({ page }) => {
+  // 伙伴设置里清聊天区的那一行删了（ADR 069 第 4 期），玩家在游戏库的页面上清
+  const app = await openLibrary(page, { seed: { games: [{ id: "cs2", chatRegion: { x: 0, y: 0.5, width: 0.4, height: 0.3 } }] } });
+  await app.locator('[data-testid="library-game"][data-game-id="lol"]').getByTestId("library-game-open").click();
+  await expect(app.getByTestId("game-page")).toHaveAttribute("data-game-id", "lol");
+  await expect(app.getByTestId("game-chat-region")).toHaveCount(0);
+  await app.getByTestId("back-to-games").click();
+  await app.locator('[data-testid="library-game"][data-game-id="cs2"]').getByTestId("library-game-open").click();
+  const editor = app.getByTestId("game-page");
+  await expect(editor.getByTestId("game-chat-region-text")).toHaveText("读聊天时只识别窗口里记着的那一块（左 0%、上 50%、宽 40%、高 30%）");
+  await editor.getByTestId("game-chat-region-reset").click();
+  await expect(editor.getByTestId("game-chat-region-text")).toHaveText("保存后忘掉记着的聊天区：读聊天时又识别整个窗口");
+  await expect(editor.getByTestId("game-chat-region-reset")).toHaveCount(0);
+  // 还没保存：游戏库里还记着
+  expect((await libraryGame(page, "cs2"))?.chatRegion).toEqual({ x: 0, y: 0.5, width: 0.4, height: 0.3 });
+  await editor.getByTestId("game-save").click();
+  await expect(app.getByTestId("library-toast")).toContainText("已保存");
+  expect((await libraryGame(page, "cs2"))?.chatRegion).toBeUndefined();
+  await expect(app.getByTestId("game-chat-region")).toHaveCount(0);
+});
+
 test("auto-detect lists installed games, matching ones first, and fills the launch path", async ({ page }, testInfo) => {
   const app = await openLibrary(page);
   await app.locator('[data-testid="library-game"][data-game-id="lol"]').getByTestId("library-game-open").click();

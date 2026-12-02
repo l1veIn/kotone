@@ -99,9 +99,8 @@ pub fn popup_blocked() -> Option<&'static str> {
     if kotone_in_front() {
         return Some("Kotone 的窗口在前台");
     }
-    let game_in_front = crate::plugins::game_library::games::states()
-        .iter()
-        .any(|s| s.focused);
+    // 认得的游戏在前台：游戏库的状态（ADR 069 第 4 期以前读游戏中心）
+    let game_in_front = kotone_core::known_games::foreground().is_some();
     match kotone_platform_windows::fullscreen::notification_state() {
         Some(code) if kotone_platform_windows::fullscreen::popup_blocked(code, game_in_front) => {
             Some(match code {

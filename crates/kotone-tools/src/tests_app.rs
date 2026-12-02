@@ -807,6 +807,7 @@ async fn event_read_sees_game_events_published_on_the_bus() {
                     needs: Vec::new(),
                     untrusted: false,
                     external,
+                    starts_match: false,
                 },
                 adapter: "demo".into(),
                 plugin: Some(("demo".into(), "示例".into())),
@@ -907,19 +908,20 @@ async fn events_with_other_peoples_words_are_marked_untrusted() {
 }
 
 /// ADR 057：宿主分得出调用是外部 Agent 经 HTTP（CLI、MCP）来的，还是进程里调的（她、热键、自动化的 `tool()`），
-/// 据此给外部 Agent 的那份去掉不给它的（`game.state` 里同传翻好的一句……）。
+/// 据此给外部 Agent 的那份去掉不给它的。以前拿游戏中心的 `game.state` 试（ADR 069 第 4 期删了），换成同样交给宿主的只读工具
+/// `companion.status`（要查的是“分得出谁调的”，和哪个工具无关）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_host_knows_calls_from_external_agents() {
     let h = H::new(ServiceLimits::default()).await;
     h.host
-        .set_invoke_result("game.state", Ok(json!({"playing": [], "events": []})));
-    h.ok("game.state", Value::Null).await;
+        .set_invoke_result("companion.status", Ok(json!({"ready": true})));
+    h.ok("companion.status", Value::Null).await;
     let envelope = h
         .running
         .service()
         .call(ToolCallRequest {
             request_id: None,
-            tool: "game.state".into(),
+            tool: "companion.status".into(),
             arguments: Value::Null,
             timeout_ms: None,
         })
@@ -928,8 +930,8 @@ async fn the_host_knows_calls_from_external_agents() {
     assert_eq!(
         h.host.origins(),
         [
-            ("game.state".to_string(), true),
-            ("game.state".to_string(), false)
+            ("companion.status".to_string(), true),
+            ("companion.status".to_string(), false)
         ],
         "经 HTTP 的是外部 Agent，进程里调的不是"
     );
@@ -942,11 +944,11 @@ async fn the_host_knows_her_calls_from_external_agents_calls() {
     use kotone_core::catalog::Caller;
     let h = H::new(ServiceLimits::default()).await;
     h.host
-        .set_invoke_result("game.state", Ok(json!({"playing": [], "events": []})));
-    h.ok("game.state", Value::Null).await;
+        .set_invoke_result("companion.status", Ok(json!({"ready": true})));
+    h.ok("companion.status", Value::Null).await;
     let request = || ToolCallRequest {
         request_id: None,
-        tool: "game.state".into(),
+        tool: "companion.status".into(),
         arguments: Value::Null,
         timeout_ms: None,
     };

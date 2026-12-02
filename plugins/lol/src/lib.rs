@@ -42,7 +42,7 @@ mod watcher;
 pub use chat::SOURCE_CHAT;
 pub use control::SOURCE_CONTROL;
 pub use stats_tools::{SOURCE_OPGG, SOURCE_STATS};
-pub use watcher::SOURCE_CLIENT;
+pub use watcher::{loading_event, SOURCE_CLIENT};
 
 /// 自带的自动化（`automations/*.luau`，[`Plugin::automations`]）。
 pub const AUTOMATIONS: &[(&str, &str)] = &[

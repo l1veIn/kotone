@@ -328,7 +328,6 @@ impl kotone_core::assistant::AssistantHandler for AssistantTestHandler {
 fn test_settings() -> Settings {
     let mut settings = Settings::default();
     settings.stt_engine = "mock-stream".into();
-    settings.active_profile_id = None; // 测试不依赖真实 ~/.kotone
     settings
 }
 

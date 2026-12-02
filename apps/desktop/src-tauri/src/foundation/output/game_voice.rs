@@ -26,7 +26,8 @@ pub async fn say(app: &AppHandle, text: &str, caller: Caller) -> Result<ToolResu
         .read()
         .unwrap()
         .clone();
-    let game = super::game_chat_read::active_profile(&settings).id;
+    // 现在在玩的游戏（游戏库的状态；ADR 069 第 4 期以前是“当前游戏配置”）
+    let game = super::game_chat_read::method_game(super::game_chat_read::playing().as_ref());
     let method = pick(&super::methods::current(), &settings.game_methods, &game)?;
     // 方法用她的声音合成这一句：合成费用记给要说这句的那一方（ADR 067）
     kotone_core::usage::claim_speech_by(text, caller.clone());

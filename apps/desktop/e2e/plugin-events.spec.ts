@@ -51,7 +51,9 @@ test("LoL events come from the plugin; with the plugin off they leave the picker
   await editor.getByTestId("automation-trigger-event").click();
   // 别的英雄联盟的事不在选择里
   await expect(page.getByRole("option", { name: "推掉一座塔", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("option", { name: "阶段变化", exact: true })).toHaveCount(1);
+  // 游戏中心的“阶段变化”删了（ADR 069 第 4 期）；游戏库的事任何游戏都有
+  await expect(page.getByRole("option", { name: "阶段变化", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("option", { name: "游戏开了", exact: true })).toHaveCount(1);
   await page.keyboard.press("Escape");
   await screenshot(page, { path: testInfo.outputPath("plugin-events-off.png"), fullPage: true });
   await editor.getByLabel("自动化名字").fill("对面拿龙提醒我（改）");
@@ -59,14 +61,15 @@ test("LoL events come from the plugin; with the plugin off they leave the picker
   const renamed = automation.getByTestId("automation-item").filter({ hasText: "对面拿龙提醒我（改）" });
   await expect(renamed.getByTestId("automation-item-trigger")).toHaveText("League of Legends · 拿了小龙（对面） · 每局一次");
 
-  // 新建：插件关着时英雄联盟只剩通用的事
+  // 新建：插件关着时英雄联盟只剩通用的事（游戏库的；游戏中心的“一局结束”ADR 069 第 4 期删了）
   await automation.getByTestId("automation-new").click();
   await automation.locator('[data-template="blank"]').click();
   await editor.getByTestId("automation-trigger-enabled").check();
   await editor.getByTestId("automation-trigger-game").click();
   await page.getByRole("option", { name: "League of Legends", exact: true }).click();
   await editor.getByTestId("automation-trigger-event").click();
-  await expect(page.getByRole("option", { name: "一局结束", exact: true })).toHaveCount(1);
+  await expect(page.getByRole("option", { name: "游戏关了", exact: true })).toHaveCount(1);
+  await expect(page.getByRole("option", { name: "一局结束", exact: true })).toHaveCount(0);
   await expect(page.getByRole("option", { name: "拿了小龙", exact: true })).toHaveCount(0);
   await page.keyboard.press("Escape");
 

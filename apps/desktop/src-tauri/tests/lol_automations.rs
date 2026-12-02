@@ -493,7 +493,10 @@ fn the_builtin_game_end_automation_fits_the_registered_event() {
 
 /// 英雄联盟进加载界面播报突破口（以前本体写的 `builtin-lol-scout-on-loading`，ADR 067 第 5 期起是英雄联盟插件带的
 /// `automations/scout-on-loading.luau`）：装上就是关着的（每次花一次 AI 调用，ADR 036 D8）、一局一次、进加载界面时触发、会叫她
-/// 不绑窗口、交给她的那句话和以前一字不差；触发照合并后的事件目录有效；进加载界面的那件事触发它，进对局的不触发。
+/// 不绑窗口、交给她的那句话和以前一字不差；触发照合并后的事件目录有效。ADR 069 第 4 期（审查 1）：游戏中心合成的
+/// `game.phase_changed`（to = loading）不再发生，照 ADR 068 推送表改成英雄联盟插件自己报的 `lol.loading`——这里发的就是插件
+/// 发的那一件（[`kotone_plugin_lol::loading_event`]），经总线（照合并后的事件目录，清单里声明了它是一局的开始）交给触发：
+/// 进加载触发它，进对局不报、不触发；客户端不关接着打第二局，“每局一次”照样再触发一次。
 #[test]
 fn the_lol_scout_template_is_installed_switched_off_and_valid() {
     const ID: &str = "lol.scout-on-loading";
@@ -508,9 +511,9 @@ fn the_lol_scout_template_is_installed_switched_off_and_valid() {
     let on = a.on.clone().unwrap().as_event().unwrap().clone();
     assert!(!on.enabled, "每次花一次 AI 调用：默认关（ADR 036 D8）");
     assert!(on.once_per_match);
-    assert_eq!(on.event, ["game.phase_changed"]);
+    assert_eq!(on.event, ["lol.loading"]);
     assert_eq!(on.game.as_deref(), Some("lol"));
-    assert_eq!(on.matches.get("to"), Some(&json!("loading")));
+    assert!(on.matches.is_empty());
     assert_eq!(
         a.action.source().trim(),
         "ask(\"这局进加载界面了。用 lol.scout 看看对面谁是突破口，用一句话告诉我原因（说成信息，不贴标签）。\")"
@@ -525,15 +528,31 @@ fn the_lol_scout_template_is_installed_switched_off_and_valid() {
         id: &a.id,
         trigger: &armed_on,
     }];
-    let phase = |to: &str| {
-        Event::new("game.phase_changed", Caller::plugin("game-library"))
-            .in_game("lol")
-            .at(1)
-            .with_data(serde_json::from_value(json!({"from": "lobby", "to": to})).unwrap())
+    // 插件发的（宿主经 `Host::game_event` 发到总线：在这个游戏里、来源是英雄联盟插件）
+    let bus = kotone_core::bus::Bus::default();
+    bus.set_lookup(std::sync::Arc::new(move |kind| events.info(kind)));
+    let published = |from: &str, to: &str, game_id: i64| {
+        kotone_plugin_lol::loading_event(from, to, Some(game_id)).map(|(kind, data)| {
+            bus.publish(
+                Event::new(kind, Caller::plugin("lol"))
+                    .in_game("lol")
+                    .with_data(data),
+            )
+            .unwrap()
+        })
     };
+    assert!(published("loading", "in_match", 1).is_none(), "进对局不报");
+    let first = published("pre_match", "loading", 1).unwrap();
+    assert!(first.starts_match, "清单里声明了它是一局的开始");
+    assert_eq!(first.field("gameId"), Some(&json!(1)));
     let mut triggers = Triggers::default();
-    assert!(triggers.on_event(&armed, &phase("in_game"), 1).is_empty());
-    assert_eq!(triggers.on_event(&armed, &phase("loading"), 1).len(), 1);
+    assert_eq!(triggers.on_event(&armed, &first, 1).len(), 1);
+    let second = published("post_match", "loading", 2).unwrap();
+    assert_eq!(
+        triggers.on_event(&armed, &second, 3).len(),
+        1,
+        "客户端不关，第二局照样触发"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -736,12 +755,13 @@ fn edited_old_lol_builtins_stay_the_players_and_the_plugin_ones_start_off() {
 }
 
 /// ADR 057 验收“回放里同一串事件触发的自动化和以前一样”：录的海斗里一帧一帧的事（进对局、拿龙、团灭、队友一个个倒下、
-/// 十个人同一帧全倒）经游戏中心发事件的口子（`games::dispatch_on`）发到总线上，自动化的触发从总线上收（只要能触发
-/// 自动化的），和不经总线直接交给 `Triggers` 的结果一样；一件都没丢、没被限流（每个来源每秒 20 件，一帧就是一次轮询）。
+/// 十个人同一帧全倒）发到总线上（英雄联盟插件报的事，在这个游戏里、来源是它；以前经游戏中心发事件的口子
+/// `games::dispatch_on` 补上“这一局”，ADR 069 第 4 期游戏中心删了，宿主直接发），自动化的触发从总线上收（只要能触发自动化的），
+/// 和不经总线直接交给 `Triggers` 的结果一样；一件都没丢、没被限流（每个来源每秒 20 件，一帧就是一次轮询）。游戏中心合成的
+/// `game.match_started`（“每局一次”的那一条触发）不再发生，这条触发删了（ADR 069：游戏库不再合成阶段和局）。
 #[test]
 fn the_recorded_match_fires_the_same_automations_through_the_bus() {
     use kotone_core::bus::{Bus, Filter};
-    use kotone_core::games::{dispatch_on, Hub, Observation, Phase};
 
     let catalog = std::sync::Arc::new(event_catalog([manifest()], &Settings::default()));
     // ADR 057 第 2 期：英雄联盟的事都给外部 Agent（`event.read` 读得到）
@@ -778,10 +798,6 @@ fn the_recorded_match_fires_the_same_automations_through_the_bus() {
             trigger(json!({"event": ["lol.death"], "game": "lol",
             "match": {"team": "ally", "meAlive": true, "alliesAlive": 1}, "cooldownSeconds": 60})),
         ),
-        (
-            "match",
-            trigger(json!({"event": ["game.match_started"], "game": "lol", "oncePerMatch": true})),
-        ),
     ];
     let armed: Vec<Armed> = triggers
         .iter()
@@ -789,17 +805,7 @@ fn the_recorded_match_fires_the_same_automations_through_the_bus() {
         .collect();
 
     let lol = Caller::plugin("lol");
-    let mut hub = Hub::default();
-    let mut frames: Vec<Vec<Event>> = vec![hub.observe(
-        "lol",
-        Observation {
-            phase: Phase::InMatch,
-            native_phase: "InProgress".into(),
-            ..Observation::default()
-        },
-        &lol,
-        1_000,
-    )];
+    let mut frames: Vec<Vec<Event>> = Vec::new();
     let live = |events: &[(&str, &str)]| {
         let mut v = l::sample_json();
         v["events"]["Events"] = Value::Array(
@@ -872,8 +878,12 @@ fn the_recorded_match_fires_the_same_automations_through_the_bus() {
         frames.push(
             frame
                 .into_iter()
-                .filter_map(|(kind, data, time)| {
-                    hub.push("lol", kind, &lol, data, Some(time), 2_000 + n as u64)
+                .map(|(kind, data, time)| {
+                    Event::new(kind, lol.clone())
+                        .in_game("lol")
+                        .at(2_000 + n as u64)
+                        .at_game_time(Some(time))
+                        .with_data(data)
                 })
                 .collect(),
         );
@@ -907,7 +917,10 @@ fn the_recorded_match_fires_the_same_automations_through_the_bus() {
         bus.set_lookup(std::sync::Arc::new(move |kind: &str| lookup.info(kind)));
         let on = bus.subscribe("automation.on", Filter::triggerable(), 1024);
         let sent = frame.len();
-        let failed = dispatch_on(&bus, frame, |_| {});
+        let failed: Vec<String> = frame
+            .into_iter()
+            .filter_map(|e| bus.publish(e).err().map(|err| err.to_string()))
+            .collect();
         assert!(failed.is_empty(), "第 {n} 帧没发出去：{failed:?}");
         let received: Vec<Event> = std::iter::from_fn(|| on.try_recv()).collect();
         assert_eq!(received.len(), sent, "第 {n} 帧丢了");

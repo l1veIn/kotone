@@ -42,7 +42,6 @@ pub struct Settings {
     pub model_configs: std::collections::HashMap<String, serde_json::Value>,
     /// 引擎专有配置项
     pub engine_options: serde_json::Value,
-    pub active_profile_id: Option<String>,
     pub language: String,
     /// 评测录档开关（默认关；需要留语料复现时手动开）
     pub eval_recording: bool,
@@ -541,7 +540,6 @@ impl Default for Settings {
             engine_options: serde_json::json!({
                 "sherpa-streaming": { "provider": "cpu" }
             }),
-            active_profile_id: Some("lol".into()),
             language: "zh".into(),
             eval_recording: false,
             vad_silence_ms: default_vad_silence_ms(),
@@ -914,12 +912,28 @@ pub fn load_from_with_diagnostic(path: &Path) -> SettingsLoadResult {
         Ok(user) => user,
         Err(error) => return recover_invalid_config(path, format!("JSON 解析失败: {error}")),
     };
+    remember_old_active_game(path, &user);
     match settings_from_file_json(user) {
         Ok(settings) => SettingsLoadResult {
             settings,
             warning: None,
         },
         Err(error) => recover_invalid_config(path, error),
+    }
+}
+
+/// 以前设置里的“当前游戏配置”（`activeProfileId`，ADR 069 第 4 期删了，读的时候丢掉）：还没记过最近在玩的游戏时，照它记一次
+/// （`known_games::LAST_PLAYED_FILE`，和配置文件同一个目录）——升级以后没在玩游戏时她照旧知道是哪个游戏（审查 3）。
+fn remember_old_active_game(path: &Path, user: &serde_json::Value) {
+    let (Some(id), Some(dir)) = (
+        user.get(crate::upgrade::ACTIVE_PROFILE)
+            .and_then(serde_json::Value::as_str),
+        path.parent(),
+    ) else {
+        return;
+    };
+    if crate::known_games::last_played_in(dir).is_none() {
+        crate::known_games::remember_played_in(dir, id);
     }
 }
 
@@ -1641,6 +1655,28 @@ mod tests {
         assert_eq!(rules.get("web.search"), Some(&crate::agent::Rule::Ask));
     }
 
+    /// ADR 069 第 4 期审查 3：老配置里的“当前游戏配置”读的时候丢掉，但还没记过最近在玩的游戏时照它记一次；记过了不盖，
+    /// “通用”不算游戏。
+    #[test]
+    fn the_old_active_game_becomes_the_last_played_one_once() {
+        use crate::known_games::{last_played_in, remember_played_in};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, r#"{"activeProfileId":"generic"}"#).unwrap();
+        let _ = load_from(&path);
+        assert_eq!(last_played_in(dir.path()), None, "通用不是游戏");
+        std::fs::write(&path, r#"{"activeProfileId":"minesim"}"#).unwrap();
+        let _ = load_from(&path);
+        assert_eq!(last_played_in(dir.path()).as_deref(), Some("minesim"));
+        remember_played_in(dir.path(), "farmsim");
+        let _ = load_from(&path);
+        assert_eq!(
+            last_played_in(dir.path()).as_deref(),
+            Some("farmsim"),
+            "记过了不盖"
+        );
+    }
+
     #[test]
     fn admin_prompt_revision_is_a_new_field_and_old_answers_are_kept() {
         // ADR 044 D1：旧配置没有 adminPromptRevision = 0（还没用新说法问过）；写过的 runAsAdminOnStart 照原样读，
@@ -1656,7 +1692,7 @@ mod tests {
         assert!(!s.run_as_admin_on_start);
         assert_eq!(s.admin_prompt_revision, 0);
         assert!(s.admin_prompt_dismissed && s.auto_admin_prompt_dismissed);
-        std::fs::write(&path, r#"{"activeProfileId":"lol"}"#).unwrap();
+        std::fs::write(&path, r#"{"language":"zh"}"#).unwrap();
         let s = load_from(&path);
         assert!(s.run_as_admin_on_start, "没写的按新默认");
         assert_eq!(s.admin_prompt_revision, 0);
@@ -2176,7 +2212,6 @@ mod tests {
         assert_eq!(s.stt_engine, "sherpa-streaming");
         assert!(s.active_model_id.is_empty());
         assert!(s.model_configs.is_empty());
-        assert_eq!(s.active_profile_id.as_deref(), Some("lol"));
         assert_eq!(s.language, "zh");
         assert!(!s.eval_recording);
         assert_eq!(s.vad_silence_ms, 700);

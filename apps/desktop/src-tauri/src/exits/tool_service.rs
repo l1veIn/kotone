@@ -147,12 +147,11 @@ fn ocr_backends(app: &AppHandle) -> Vec<Arc<dyn OcrBackend>> {
     engines.all(&settings)
 }
 
-/// 除了玩家谁做都一定被拒的，工具服务在问玩家之前就拒（不弹一张权限卡片、玩家点了允许再失败）：
-/// - 游戏配置里的两个开关是权限表里的规则（ADR 059）：除了玩家谁经 `profiles.save` / `profiles.delete` 改它们；
-/// - 插件页面上替玩家对她说话的按钮（ADR 061 第 3 期，`plugins::gate::PLAYER_CLICK_ONLY`：同传的开始 / 停止）。
-fn player_only(caller: &kotone_core::catalog::Caller, tool: &str, args: &Value) -> Option<String> {
-    crate::plugins::game_library::host_tools::profile_player_only(caller, tool, args)
-        .or_else(|| crate::plugins::gate::click_only_refusal(caller, tool))
+/// 除了玩家谁做都一定被拒的，工具服务在问玩家之前就拒（不弹一张权限卡片、玩家点了允许再失败）：插件页面上替玩家对她说话的
+/// 按钮（ADR 061 第 3 期，`plugins::gate::PLAYER_CLICK_ONLY`：同传的开始 / 停止）。以前还有游戏配置里的两个开关
+/// （`profiles.save` / `profiles.delete`，ADR 069 第 4 期随 `profiles.*` 删了；这两个开关只在「设置 → 权限」里改）。
+fn player_only(caller: &kotone_core::catalog::Caller, tool: &str, _args: &Value) -> Option<String> {
+    crate::plugins::gate::click_only_refusal(caller, tool)
 }
 
 #[cfg(test)]

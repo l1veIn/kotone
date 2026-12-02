@@ -2,14 +2,13 @@
 //! 游戏记忆 `memory/games/<游戏 id>.md`，放在最前面一条。这是伙伴那一块的事（她的记忆），不在游戏库插件里。
 //!
 //! - 只搬一次（搬完在工作区的 `memory/` 下记一个标记，里面是搬过的游戏 id）；
-//! - 一份数据（审查）：搬过的游戏，旧「游戏」页这一栏只读（“去角色页「记忆」改”），读聊天的结果、陪玩状态不再带游戏配置里的
-//!   说明（[`moved`]），她的回合照“有记忆就不附”；
+//! - 一份数据（审查）：游戏配置 ADR 069 第 4 期删了，说明只在她的游戏记忆里（角色页「记忆」改）；
 //! - 不覆盖：记忆里原来有的一条不动，说明放在它们前面；已经有同样一条的不再加；加了超过游戏记忆的上限就不搬、说一声；
-//! - 只搬玩家写的：和以前自带的说明一样的不搬（英雄联盟自带的那句随英雄联盟插件重做时进插件的技能，ADR 068）；
+//! - 只搬玩家写的：和以前自带的说明一样的不搬（以前自带的说明 ADR 069 第 4 期原样挪进了那个游戏的插件给她的文字，[`builtin_note`]
+//!   照那里认；随那个插件重做时进插件的技能，ADR 068）；
 //! - 记几笔给“0.2.0 变了什么”那一页。
 //!
-//! 第 1e 期删旧的游戏配置以前，她的回合在这个游戏没有记忆时照旧附上游戏配置里的说明（`agent/context.rs`）；搬了以后记忆里
-//! 有了，就不再附（不会重复）。
+//! 旧的游戏配置目录（`~/.kotone/profiles/`）不删：没搬过的下次启动照样能搬。
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -48,25 +47,19 @@ pub(crate) fn upgrade() {
     crate::foundation::hotkey_bind::remember_upgrade_notes(&notes);
 }
 
-/// 以前自带的陪玩说明：kotone-core 自带的游戏配置里按 id 查（外壳不写游戏 id；过渡，第 1e 期随旧的游戏配置删）。
+/// 以前自带的陪玩说明：内置的游戏配置 ADR 069 第 4 期删了，自带的那句原样挪进了这个游戏的插件给她的文字（清单 `[agent]` 的
+/// `rule`，自己一行）。按插件清单里的 `games` 找这个游戏的插件，给它的 `rule`（外壳不写游戏 id）；和其中一行一样的说明不搬。
 fn builtin_note(id: &str) -> Option<String> {
-    kotone_core::profile::builtin_by_id(id).map(|p| p.companion_notes)
+    crate::plugins::plugins::registry()
+        .iter()
+        .map(|p| p.manifest())
+        .find(|m| m.games.iter().any(|g| g == id))
+        .map(|m| m.agent.rule.clone())
+        .filter(|rule| !rule.trim().is_empty())
 }
 
-/// 陪玩说明已经搬进她的游戏记忆的游戏（升级时搬过的、记忆里本来就有这一条的）。没搬过是空的。
-pub(crate) fn moved() -> BTreeSet<String> {
-    moved_in(&workspace_dir())
-}
-
-/// 游戏配置里的陪玩说明，搬进了她的游戏记忆的游戏不再给（一份数据：在记忆里改，读聊天的结果、陪玩状态不带旧的那份）。
-pub(crate) fn notes_of(profile: &kotone_core::profile::GameProfile) -> String {
-    if profile.companion_notes.is_empty() || moved().contains(&profile.id) {
-        return String::new();
-    }
-    profile.companion_notes.clone()
-}
-
-/// [`moved`]：这个工作区。
+/// 搬过的游戏（这个工作区的标记；测试看搬了哪些）。
+#[cfg(test)]
 pub(crate) fn moved_in(workspace: &Path) -> BTreeSet<String> {
     std::fs::read_to_string(workspace.join("memory").join(MARKER))
         .ok()
@@ -113,10 +106,12 @@ pub(crate) fn import_old_notes(
         if note.is_empty() {
             continue;
         }
+        // 和自带的一样的不搬（自带的那份可能是好几行：和其中一行一样也算）
         let default = builtin(&old.id).unwrap_or_default();
-        if note == default.split_whitespace().collect::<Vec<_>>().join(" ")
-            || note == default.trim()
-        {
+        let same = |text: &str| {
+            note == text.split_whitespace().collect::<Vec<_>>().join(" ") || note == text.trim()
+        };
+        if same(&default) || default.lines().any(same) {
             continue;
         }
         let name = if old.display_name.trim().is_empty() {

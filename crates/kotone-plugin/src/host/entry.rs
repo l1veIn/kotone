@@ -27,12 +27,12 @@ use kotone_core::inject::ForegroundInfo;
 use kotone_core::input_lock::{
     InputBusy, InputHolder, InputLock, InputUse, Lease, LockError, RevokeReason,
 };
+use kotone_core::output::game_chat::{ChannelSpec, ConsoleChat};
 use kotone_core::output::method::{
     ChatKeys, Method, MethodCall, MethodFailure, MethodReply, Scene, Source, GAME_CHAT_SEND,
     GAME_VOICE_SAY,
 };
 use kotone_core::overlay::{AvoidZone, Space as OverlaySpace};
-use kotone_core::profile::{ConsoleChat, ProfileChannel};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -133,7 +133,7 @@ pub fn chat_keys(keys: &crate::manifest::KeySequence) -> ChatKeys {
         channels: keys
             .channels
             .iter()
-            .map(|c| ProfileChannel {
+            .map(|c| ChannelSpec {
                 id: c.id.clone(),
                 display_name: c.label.clone(),
                 open_chat_key: c.open.clone(),
