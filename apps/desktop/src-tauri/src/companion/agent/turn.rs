@@ -55,13 +55,13 @@ pub fn send(app: &AppHandle, outgoing: Outgoing) -> Result<Value, String> {
         && crate::companion::voice_ask::parse_confirmation(&text).is_none();
     // 琴音刚用语音问了一句、正在等回答：这句语音就是回答，交回那次提问。
     if voice && !exit && crate::companion::voice_ask::deliver_answer(app, &text) {
-        kotone_core::usage::release_asr(kotone_core::usage::current_turn());
+        kotone_core::usage::release_asr(players_words_owner());
         return Ok(json!({"status": "answered"}));
     }
     // 问完那几秒已经过了、确认还在等：这句只是“可以 / 不要”就交给它（rc3 真人测试：说了
     // “允许”还卡在确认上，只能去窗口里点）。
     if voice && super::answer_by_voice(app, &text) {
-        kotone_core::usage::release_asr(kotone_core::usage::current_turn());
+        kotone_core::usage::release_asr(players_words_owner());
         crate::foundation::voice_timing::discard();
         if !is_running(app) {
             // 回答的是后台那件事：主会话没在跑，识别成功后显示的“在想”稍后收起。
@@ -80,7 +80,7 @@ pub fn send(app: &AppHandle, outgoing: Outgoing) -> Result<Value, String> {
         && is_stop_command(&text, &name)
         && crate::foundation::stop::stop_everything(app, "语音“停下”")
     {
-        kotone_core::usage::release_asr(kotone_core::usage::current_turn());
+        kotone_core::usage::release_asr(players_words_owner());
         crate::foundation::voice_timing::discard();
         return Ok(json!({"status": "stopped"}));
     }
@@ -129,10 +129,7 @@ pub fn send(app: &AppHandle, outgoing: Outgoing) -> Result<Value, String> {
         let owner = result.as_ref().ok().and_then(|v| {
             v["conversationId"]
                 .as_str()
-                .map(|id| kotone_core::usage::Owner {
-                    conversation: id.to_string(),
-                    turn: Some(at_ms),
-                })
+                .map(|id| kotone_core::usage::Owner::companion(id, Some(at_ms)))
         });
         kotone_core::usage::release_asr(owner);
     }
@@ -748,6 +745,9 @@ pub(super) async fn turn(
     let conversation_id = conversation.id.clone();
     let shared = Mutex::new(conversation.clone());
     let tool_names: Mutex<HashMap<String, String>> = Mutex::default();
+    // 这一轮算谁花的（ADR 067）：玩家的话是她自己，自动化 `ask()` 交给她的是那条自动化……插进来的话认得出就换成它的。
+    let spender =
+        Mutex::new(spender_of(&user).unwrap_or_else(kotone_core::catalog::Caller::companion));
     // 后台的费用记到派它出去的那段对话、那一轮（玩家在聊天里看得到这件事花了多少）。
     let record_usage = |kind, usage: &kotone_ai::agent::TokenUsage| match child {
         Some(spec) => crate::foundation::usage::record_model_for(
@@ -762,6 +762,7 @@ pub(super) async fn turn(
             &provider,
             &model_id,
             &conversation_id,
+            &spender.lock().unwrap().clone(),
             usage,
         ),
     };
@@ -825,10 +826,18 @@ pub(super) async fn turn(
                         ..
                     },
             } if child.is_none() => {
-                kotone_core::usage::set_turn(Some(kotone_core::usage::Owner {
-                    conversation: conversation_id.clone(),
-                    turn: Some(*at_ms),
-                }));
+                let spent_by = {
+                    let mut spender = spender.lock().unwrap();
+                    if let Some(now) = spender_from(source, *at_ms) {
+                        *spender = now;
+                    }
+                    spender.clone()
+                };
+                kotone_core::usage::set_turn(Some(kotone_core::usage::Owner::new(
+                    conversation_id.clone(),
+                    Some(*at_ms),
+                    spent_by,
+                )));
                 note_latest_user(&latest_from_player, source);
                 if kotone_agent::subagents::is_player_source(source) {
                     *player.lock().unwrap() = Some((text.clone(), *at_ms));
@@ -994,6 +1003,19 @@ pub fn submit_from_assistant(
         Some("steered") => "正在处理，已把这句话交给她".into(),
         Some("answered") => "已回答".into(),
         _ => "已交给她".into(),
+    })
+}
+
+/// 玩家亲口说的一句不进对话（回答她的提问、语音确认、“停下”）：识别费用照旧记到正在跑的那一轮（那段对话、那一轮），但算
+/// 伙伴的（ADR 067）——那一轮可能是自动化 `ask()`、外部 Agent 交给她的，玩家开口说的话不算它们花的。
+fn players_words_owner() -> Option<kotone_core::usage::Owner> {
+    players_words(kotone_core::usage::current_turn())
+}
+
+fn players_words(turn: Option<kotone_core::usage::Owner>) -> Option<kotone_core::usage::Owner> {
+    turn.map(|t| kotone_core::usage::Owner {
+        source: kotone_core::catalog::Caller::companion(),
+        ..t
     })
 }
 
@@ -1287,10 +1309,7 @@ mod tests {
                 parent: "c-main".into(),
                 name: "x".into(),
                 label: "x".into(),
-                owner: kotone_core::usage::Owner {
-                    conversation: "c-main".into(),
-                    turn: None,
-                },
+                owner: kotone_core::usage::Owner::background("c-main", None),
             },
             running: Some(Running {
                 conversation_id: child.id.clone(),
@@ -1323,5 +1342,24 @@ mod tests {
             Appended::Busy
         );
         assert!(store.load(&child.id).unwrap().unwrap().messages.is_empty());
+    }
+
+    /// ADR 067：玩家在别人（自动化 `ask()`、外部 Agent）交给她的那一轮里开口说“停下”、回答、确认：识别费用还记在那一轮上，
+    /// 但算伙伴的，不算那一方的。
+    #[test]
+    fn the_players_own_words_are_hers_even_in_someone_elses_turn() {
+        use kotone_core::catalog::caller::{Author, Caller};
+        let asked = kotone_core::usage::Owner::new(
+            "c-main",
+            Some(42),
+            Caller::automation("a-1", Author::Player),
+        );
+        let owner = players_words(Some(asked)).unwrap();
+        assert_eq!(
+            (owner.conversation.as_str(), owner.turn),
+            ("c-main", Some(42))
+        );
+        assert_eq!(owner.source, Caller::companion());
+        assert_eq!(players_words(None), None);
     }
 }

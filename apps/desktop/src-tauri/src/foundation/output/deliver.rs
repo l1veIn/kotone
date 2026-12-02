@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use kotone_core::assistant::TtsEngine;
 use kotone_core::cancel::CancellationToken;
+use kotone_core::catalog::Caller;
 use kotone_core::output::args::Say;
 use kotone_core::output::settings::{DanmakuConfig, OutputConfig};
 use kotone_core::output::DeliveryKind;
@@ -24,10 +25,13 @@ use crate::foundation::overlay::danmaku::{self, HideOnDrop, SlotGuard};
 /// 谁要说（决定在说话队列里排哪、能不能被掐掉、多久不用说了）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum By {
-    /// 伙伴自己的话（回答、填充话、“交给我”、“没听清”）：排在别人前面，不被别人掐掉，不过期。
+    /// 伙伴自己的话（回答、填充话、“交给我”、“没听清”）：排在别人前面，不被别人掐掉，不过期。合成费用记给让她跑这一轮的
+    /// 那一方（[`her_caller`]）。
     Her,
-    /// 别人：来源、多要紧（0–3）、多久以后不用说了（None 不过期）、念不出来 / 过时了改不改弹幕（ADR 061 的 `fallback`）。
+    /// 别人：谁说的（合成费用记给它，ADR 067）、来源、多要紧（0–3）、多久以后不用说了（None 不过期）、念不出来 / 过时了
+    /// 改不改弹幕（ADR 061 的 `fallback`）。
     Others {
+        caller: Caller,
         source: String,
         urgency: u8,
         expires: Option<Duration>,
@@ -39,6 +43,7 @@ impl By {
     /// Kotone 自己的提示（“自动化没能运行”、热键的结果）：和以前一样不过期。
     pub fn kotone() -> Self {
         By::Others {
+            caller: Caller::Kotone,
             source: "Kotone".into(),
             urgency: DEFAULT_URGENCY,
             expires: None,
@@ -46,9 +51,10 @@ impl By {
         }
     }
 
-    /// 别人的一句 `say`（ADR 061 的参数：urgency、expires、fallback），来源写调用方（[`source_of`]）。
-    pub fn say(source: String, say: &Say) -> Self {
+    /// 别人的一句 `say`（ADR 061 的参数：urgency、expires、fallback）：`caller` 说的，来源写 `source`（[`source_of`]）。
+    pub fn say(caller: Caller, source: String, say: &Say) -> Self {
         By::Others {
+            caller,
             source,
             urgency: say.urgency,
             expires: Some(say.expires),
@@ -56,26 +62,33 @@ impl By {
         }
     }
 
-    /// 自动化程序里只给了话的 `say()`（ADR 061：缺省 urgency 1、10 秒不用说了、改弹幕）。
-    pub fn automation(name: &str) -> Self {
-        Self::say(automation_source(name), &Say::new(""))
+    /// 自动化程序里只给了话的 `say()`（ADR 061：缺省 urgency 1、10 秒不用说了、改弹幕）。`caller` 是这条自动化。
+    pub fn automation(caller: Caller, name: &str) -> Self {
+        Self::say(caller, automation_source(name), &Say::new(""))
     }
 
     /// 排进队列的那一句。只出声、由队列念的别人的话可以合并（`mergeable`）。
     fn offer(&self, text: String, mergeable: bool) -> Offer {
         match self {
-            By::Her => Offer::her(text),
+            By::Her => Offer::her(text).by(her_caller()),
             By::Others {
+                caller,
                 source,
                 urgency,
                 expires,
                 fallback,
-            } => Offer::others(source.clone(), text, *urgency)
+            } => Offer::others(caller.clone(), source.clone(), text, *urgency)
                 .expires(*expires)
                 .fallback(*fallback)
                 .mergeable(mergeable),
         }
     }
+}
+
+/// 她现在的话算谁说的（合成费用记给谁，ADR 067）：正在跑的那一轮是谁让她跑的（玩家说的是她自己，自动化 `ask()` 叫她的
+/// 是那条自动化，外部 Agent 交给她的是那个外部 Agent）；没有在跑的一轮是她自己。
+pub fn her_caller() -> Caller {
+    kotone_core::usage::current_turn().map_or_else(Caller::companion, |turn| turn.source)
 }
 
 /// 自动化的来源（ADR 061：卡片、说话队列里都写“自动化 · 名字”）。
@@ -221,13 +234,15 @@ pub async fn deliver_in_turn(
 /// 排她的一轮（整段念的话先拿到再显示气泡）。
 pub async fn her_turn(app: &AppHandle, text: &str) -> Result<Turn, Unspoken> {
     let runtime = runtime(app).map_err(Unspoken::Failed)?;
-    runtime.hold(Offer::her(text)).await
+    runtime.hold(Offer::her(text).by(her_caller())).await
 }
 
 /// 排她边生成边念的那一路（字还没来）：轮到了才放出声音。念不出来她自己停（不改弹幕）。
 pub async fn her_stream_turn(app: &AppHandle) -> Result<Turn, Unspoken> {
     let runtime = runtime(app).map_err(Unspoken::Failed)?;
-    runtime.hold(Offer::her("").fallback(false)).await
+    runtime
+        .hold(Offer::her("").fallback(false).by(her_caller()))
+        .await
 }
 
 /// 说（拿到一轮的话）、显示弹幕（在拿好的弹幕位置上）、说不出来改弹幕（排弹幕位置；调用方标了 `fallback` 才改，ADR 061）、
@@ -360,7 +375,7 @@ pub fn cut_in(
     let runtime = runtime(app)?;
     let spoken = super::spoken(app);
     let turn = runtime
-        .take_now(Offer::cut_in(text), before)
+        .take_now(Offer::cut_in(text).by(her_caller()), before)
         .map_err(|unspoken| cut_in_error(&unspoken))?;
     let (speaker, request) = voice::speaker_and_request(app, text)?;
     spoken(text);
@@ -485,7 +500,7 @@ pub async fn plugin_says(
 
 /// 插件 `Host::say` 的那一句：别人的话、默认紧急度，不合并（轮到时要能单独撤回，[`plugin_says`]）。
 pub fn plugin_offer(caller: &kotone_core::catalog::Caller, text: &str) -> Offer {
-    Offer::others(source_of(caller), text, DEFAULT_URGENCY).mergeable(false)
+    Offer::others(caller.clone(), source_of(caller), text, DEFAULT_URGENCY).mergeable(false)
 }
 
 fn unspoken_text(unspoken: Unspoken) -> String {
@@ -515,8 +530,12 @@ pub async fn preview_reminder(app: AppHandle, kind: String) -> Result<(), String
         return Err("未知回答方式".into());
     }
     let text = "打野有闪了。该打小龙了。";
+    // 玩家点的试听：用她的声音，合成费用记成玩家的（ADR 067）
     let turn = runtime(&app)?
-        .take_now(Offer::her(text).only_if_idle(), || Ok(()))
+        .take_now(
+            Offer::her(text).only_if_idle().by(Caller::Player),
+            || Ok(()),
+        )
         .map_err(|_| BUSY.to_string())?;
     let engine = voice::engine(&app);
     let started = Instant::now();
@@ -555,7 +574,10 @@ pub async fn try_voice(
         return Err(BUSY.into());
     }
     let turn = runtime(app)?
-        .take_now(Offer::her(text).only_if_idle(), || Ok(()))
+        .take_now(
+            Offer::her(text).only_if_idle().by(Caller::Player),
+            || Ok(()),
+        )
         .map_err(|_| BUSY.to_string())?;
     let config = app
         .state::<crate::SharedState>()

@@ -177,10 +177,13 @@ impl CardFrom {
 /// 放一张卡片（ADR 061 的输出 `card`：程序里的 `card{}` / `line()`、外部 Agent 的 `card`）：和插件推送同一条路，Kotone
 /// 聊天里记一条、悬浮窗显示一行（`summary`），不调用模型、不出声；同一个 key 原地更新；带了 `tell_her` 才附一条给她的那句
 /// （不叫模型，她之后在对话里看得到）。她正忙时先排着，界面照样马上显示。合成的样子见 [`card_push`]。
+///
+/// `caller` 是放卡片的那一方（那条自动化、那个外部 Agent）：卡片要念出来时合成费用记给它（ADR 067）。
 pub fn post_card(
     app: &AppHandle,
     from: &CardFrom,
     card: &kotone_core::output::args::Card,
+    caller: &kotone_core::catalog::Caller,
 ) -> Result<PushOutcome, String> {
     let (key, fresh) = from.key(card.key.as_deref());
     let (spec, push) = card_push(from, &key, card);
@@ -196,6 +199,7 @@ pub fn post_card(
         &plugin_name,
         &spec,
         push,
+        caller,
     )
 }
 
@@ -333,9 +337,11 @@ pub fn post_push(
     spec: &PushSpec,
     push: Push,
 ) -> Result<PushOutcome, String> {
-    post_from(app, Sender::Plugin, plugin, plugin_name, spec, push)
+    let by = kotone_core::catalog::Caller::plugin(plugin);
+    post_from(app, Sender::Plugin, plugin, plugin_name, spec, push, &by)
 }
 
+/// `by`：念出来时算谁说的（合成费用记给它，ADR 067）。
 fn post_from(
     app: &AppHandle,
     from: Sender,
@@ -343,6 +349,7 @@ fn post_from(
     plugin_name: &str,
     spec: &PushSpec,
     push: Push,
+    by: &kotone_core::catalog::Caller,
 ) -> Result<PushOutcome, String> {
     let _one = serial().lock().unwrap();
     let id = pushes::id(plugin, &push.key);
@@ -409,7 +416,7 @@ fn post_from(
     );
     if speak && !said.is_empty() {
         // 同一条推送的更新（说法变了）换掉还排着的旧说法：三选一刷新以后最好的那张变了，玩家在等新的判断
-        speak_in_order(app, plugin, &id, spec.priority, said);
+        speak_in_order(app, by, plugin, &id, spec.priority, said);
     }
     log::log(&format!(
         "push: {plugin} {}「{title}」（{}，对话 {}{}）",
@@ -650,23 +657,37 @@ pub fn push_urgency(priority: PushPriority) -> u8 {
 
 /// 推送的语音在说话队列里的那一句：来源“插件 · <插件>”、urgency 照 `priority`、5 秒过时、念不出来不改弹幕（一行和聊天里
 /// 的记录照旧）、能和别的不那么要紧的合并、key `push:<插件:key>`（同一条推送的更新换掉还排着的旧说法）。
+/// `by` 是谁说的（插件的推送是那个插件；自动化、外部 Agent 放的卡片是放卡片的那一方）：合成费用记给它（ADR 067）。
 pub fn push_offer(
+    by: &kotone_core::catalog::Caller,
     plugin: &str,
     id: &str,
     priority: PushPriority,
     text: String,
 ) -> kotone_core::output::Offer {
-    kotone_core::output::Offer::others(format!("插件 · {plugin}"), text, push_urgency(priority))
-        .expires(Some(PUSH_VOICE_EXPIRES))
-        .fallback(false)
-        .mergeable(true)
-        .key(format!("push:{id}"))
+    kotone_core::output::Offer::others(
+        by.clone(),
+        format!("插件 · {plugin}"),
+        text,
+        push_urgency(priority),
+    )
+    .expires(Some(PUSH_VOICE_EXPIRES))
+    .fallback(false)
+    .mergeable(true)
+    .key(format!("push:{id}"))
 }
 
 /// 推送的语音排进地基唯一的说话队列（ADR 061），轮到了用她的声音说；过时了、被更新换掉了就不说，被更要紧的掐掉了不再念
 /// （只记日志：一行和聊天里的记录照旧）。放不出来（出错）时和以前一样改用弹幕显示这句。
-fn speak_in_order(app: &AppHandle, plugin: &str, id: &str, priority: PushPriority, text: String) {
-    let offer = push_offer(plugin, id, priority, text.clone());
+fn speak_in_order(
+    app: &AppHandle,
+    by: &kotone_core::catalog::Caller,
+    plugin: &str,
+    id: &str,
+    priority: PushPriority,
+    text: String,
+) {
+    let offer = push_offer(by, plugin, id, priority, text.clone());
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         use crate::foundation::output::speech::Unspoken;
@@ -975,13 +996,20 @@ mod voice_tests {
         assert_eq!(push_urgency(PushPriority::Normal), 1);
         assert_eq!(push_urgency(PushPriority::High), 2);
         let id = pushes::id("lol", "augment");
-        let offer = push_offer("lol", &id, PushPriority::High, "选中间那个".into());
+        let offer = push_offer(
+            &kotone_core::catalog::Caller::plugin("lol"),
+            "lol",
+            &id,
+            PushPriority::High,
+            "选中间那个".into(),
+        );
         assert_eq!(
             offer,
             Offer {
                 who: Who::Others { urgency: 2 },
                 text: "选中间那个".into(),
                 source: "插件 · lol".into(),
+                caller: kotone_core::catalog::Caller::plugin("lol"),
                 expires: Some(std::time::Duration::from_secs(5)),
                 fallback: false,
                 mergeable: true,
@@ -990,5 +1018,20 @@ mod voice_tests {
             }
         );
         assert_eq!(PUSH_VOICE_EXPIRES, std::time::Duration::from_secs(5));
+    }
+
+    /// ADR 067：自动化、外部 Agent 放的卡片念出来时，合成费用算放卡片的那一方，不算成叫“automation”的插件。
+    #[test]
+    fn a_card_read_aloud_is_spoken_by_whoever_posted_it() {
+        use kotone_core::catalog::caller::{Author, Caller};
+        let by = Caller::automation("a-1", Author::Companion);
+        let offer = push_offer(
+            &by,
+            AUTOMATION_PUSH_PLUGIN,
+            "automation:k",
+            PushPriority::Normal,
+            "该买眼了".into(),
+        );
+        assert_eq!(offer.caller, by);
     }
 }

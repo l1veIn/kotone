@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kotone_core::cancel::CancellationToken;
+use kotone_core::catalog::Caller;
 use kotone_core::output::{Offer, Refused, SpeechQueueConfig};
 use kotone_core::speech::{SpeechOutput, SpeechRequest};
 
@@ -50,7 +51,7 @@ fn says(
 }
 
 fn plugin(text: &str) -> Offer {
-    Offer::others("插件 · voice-chat", text, 1).mergeable(true)
+    Offer::others(Caller::plugin("voice-chat"), "插件 · voice-chat", text, 1).mergeable(true)
 }
 
 fn plugin_says(
@@ -383,7 +384,6 @@ async fn capture_prevents_voice_admission_without_stopping_visual_output() {
 #[tokio::test]
 async fn a_queued_plugin_line_is_withdrawn_when_the_plugin_is_switched_off() {
     use crate::foundation::output::deliver::plugin_offer;
-    use kotone_core::catalog::Caller;
     let caller = Caller::plugin("game-voice");
     let offer = plugin_offer(&caller, "我去拿龙了");
     assert!(!offer.mergeable, "插件的话不和别人的合并");
@@ -395,7 +395,12 @@ async fn a_queued_plugin_line_is_withdrawn_when_the_plugin_is_switched_off() {
     let first = says(
         &runtime,
         &speaker,
-        Offer::others("自动化 · 报时", "十点了", 1),
+        Offer::others(
+            Caller::automation("报时", kotone_core::catalog::caller::Author::Player),
+            "自动化 · 报时",
+            "十点了",
+            1,
+        ),
     );
     eventually("别人那句开始放", || speaker.started() == 1).await;
     let plugin_on = Arc::new(AtomicBool::new(true));
@@ -447,7 +452,7 @@ async fn an_urgent_line_cuts_a_low_plugin_line_which_falls_back() {
     let urgent = says(
         &runtime,
         &speaker,
-        Offer::others("插件 · lol", "对面打野来下路了", 3),
+        Offer::others(Caller::plugin("lol"), "插件 · lol", "对面打野来下路了", 3),
     );
     let low = low.await.unwrap();
     assert_eq!(low.result, Err(Unspoken::Cut));
@@ -490,7 +495,7 @@ async fn her_words_and_low_lines_are_never_cut() {
     let urgent = says(
         &runtime,
         &speaker,
-        Offer::others("插件 · lol", "对面打野来下路了", 3),
+        Offer::others(Caller::plugin("lol"), "插件 · lol", "对面打野来下路了", 3),
     );
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!her.was_cut() && !her.stop_token().is_cancelled());
@@ -514,7 +519,7 @@ async fn a_wake_answer_still_cuts_whatever_is_speaking() {
     let plugin = says(
         &runtime,
         &speaker,
-        Offer::others("插件 · lol", "大龙刷新了", 2),
+        Offer::others(Caller::plugin("lol"), "插件 · lol", "大龙刷新了", 2),
     );
     eventually("插件的话开始放", || speaker.started() == 1).await;
     let silenced = speaker.clone();
@@ -566,12 +571,22 @@ async fn her_words_wait_at_most_for_the_line_being_spoken() {
     let second = says(
         &runtime,
         &speaker,
-        Offer::others("自动化 · 买眼", "该买眼了", 1),
+        Offer::others(
+            Caller::automation("买眼", kotone_core::catalog::caller::Author::Player),
+            "自动化 · 买眼",
+            "该买眼了",
+            1,
+        ),
     );
     let third = says(
         &runtime,
         &speaker,
-        Offer::others("自动化 · 回城", "该回城了", 1),
+        Offer::others(
+            Caller::automation("回城", kotone_core::catalog::caller::Author::Player),
+            "自动化 · 回城",
+            "该回城了",
+            1,
+        ),
     );
     tokio::time::sleep(Duration::from_millis(100)).await;
     let her = {
@@ -687,7 +702,7 @@ async fn a_cut_stops_only_the_speaker_of_the_cut_line() {
     let urgent = says(
         &runtime,
         &theirs,
-        Offer::others("插件 · lol", "对面打野来下路了", 3),
+        Offer::others(Caller::plugin("lol"), "插件 · lol", "对面打野来下路了", 3),
     );
     assert_eq!(low.await.unwrap().result, Err(Unspoken::Cut));
     assert!(theirs.generation() > 0, "被掐那句的扬声器停了");
@@ -707,7 +722,7 @@ async fn a_wake_answer_during_a_cut_waits_for_it() {
     let urgent = says(
         &runtime,
         &speaker,
-        Offer::others("插件 · lol", "对面打野来下路了", 3),
+        Offer::others(Caller::plugin("lol"), "插件 · lol", "对面打野来下路了", 3),
     );
     // 掐掉开始了（停语音要 500 毫秒）
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -739,4 +754,43 @@ async fn lines_with_different_fallbacks_are_not_merged() {
     let (quiet, shown) = (quiet.await.unwrap(), shown.await.unwrap());
     assert!(quiet.led && shown.led, "各念各的");
     assert_eq!(speaker.texts(), ["大龙刷新了", "该买眼了"]);
+}
+
+/// ADR 067：念的这一轮知道这句是谁说的，合并念的几条各是谁、各说了哪句（合成费用照它分开记，`claim_turn_speech`）。
+/// 她的话算正在跑的那一轮的那一方，玩家点的试听算玩家。
+#[tokio::test]
+async fn a_turn_knows_who_says_each_line() {
+    let speaker = Arc::new(PlayingSpeaker::default());
+    let runtime = runtime_for(&speaker);
+    let her = runtime.hold(Offer::her("我看一下")).await.unwrap();
+    assert_eq!(her.by(), [(Caller::companion(), "我看一下".to_string())]);
+    let take = |offer: Offer| {
+        let runtime = runtime.clone();
+        tokio::spawn(async move { runtime.take_turn(offer).await })
+    };
+    let automation = Caller::automation("a-1", kotone_core::catalog::caller::Author::Player);
+    let first = take(plugin("大龙刷新了"));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let second =
+        take(Offer::others(automation.clone(), "自动化 · 买眼", "该买眼了", 1).mergeable(true));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(her);
+    let (first, second) = (first.await.unwrap(), second.await.unwrap());
+    let turn = match (first, second) {
+        (Ok(Granted::Turn(turn)), Ok(Granted::Merged(_))) => turn,
+        _ => panic!("两条应该合并成一句、第一条领头"),
+    };
+    assert_eq!(
+        turn.by(),
+        [
+            (Caller::plugin("voice-chat"), "大龙刷新了".to_string()),
+            (automation, "该买眼了".to_string()),
+        ]
+    );
+    drop(turn);
+    let preview = runtime
+        .hold(Offer::her("试听").by(Caller::Player))
+        .await
+        .unwrap();
+    assert_eq!(preview.by(), [(Caller::Player, "试听".to_string())]);
 }

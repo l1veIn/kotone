@@ -186,6 +186,7 @@ fn start_listener(
     let worker_owner = owner.to_string();
     let worker_name = app_name.clone();
     let worker_model = model.clone();
+    let by = listener_source(app, owner);
     let recognize_worker = std::thread::Builder::new()
         .name("kotone-listen".into())
         .spawn(move || {
@@ -220,7 +221,11 @@ fn start_listener(
             }
             let (mut sentences, mut errors) = (0usize, 0usize);
             while let Ok(segment) = segments_rx.recv() {
-                match kotone_stt::listen::recognize(engine, &model.config, &segment) {
+                // 在线识别的费用记给开这个监听的（ADR 067；识别在这个线程里同步做完）
+                let heard = kotone_core::usage::with_source(&by, || {
+                    kotone_stt::listen::recognize(engine, &model.config, &segment)
+                });
+                match heard {
                     Ok(Some(heard)) => {
                         sentences += 1;
                         publish(&worker_app, &worker_owner, &worker_name, &heard);
@@ -284,6 +289,18 @@ fn start_listener(
         "online": !model.local,
         "note": note,
     }))
+}
+
+/// 开这个监听的是谁（识别费用记给它，ADR 067）：`voice.listen.start` 只有她调，后台的事开的算“伙伴 · 后台的事”，别的算
+/// 伙伴自己（监听一直开着，后面每一句都不属于开它的那一轮）。
+#[cfg(feature = "vad-silero")]
+fn listener_source(app: &AppHandle, owner: &str) -> kotone_core::catalog::Caller {
+    match crate::companion::agent::cost_owner(app, owner).map(|o| o.source) {
+        Some(kotone_core::catalog::Caller::Companion { background: true }) => {
+            kotone_core::catalog::Caller::Companion { background: true }
+        }
+        _ => kotone_core::catalog::Caller::companion(),
+    }
 }
 
 #[cfg(not(feature = "vad-silero"))]

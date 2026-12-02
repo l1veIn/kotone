@@ -27,6 +27,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::catalog::caller::Caller;
+
 /// 排上的一条的票号（同一个队列里不重复，越大越晚来）。
 pub type Ticket = u64;
 
@@ -110,6 +112,8 @@ pub struct Offer {
     pub text: String,
     /// 来源（“伙伴”“插件 · lol”“自动化 · 连败安慰”“外部 Agent”），记进最近的输出。
     pub source: String,
+    /// 谁说的（ADR 057 的 [`Caller`]）：念这句的语音合成费用记给它（ADR 067“用量按来源记”）。
+    pub caller: Caller,
     /// 从排上算，多久以后还没轮到就不说了。None = 不过期（她的话）。
     pub expires: Option<Duration>,
     /// 念不出来（过时、被掐掉、排不下、玩家一直在说话）时改弹幕。
@@ -129,6 +133,7 @@ impl Offer {
             who: Who::Her,
             text: text.into(),
             source: "伙伴".into(),
+            caller: Caller::companion(),
             expires: None,
             fallback: true,
             mergeable: false,
@@ -146,14 +151,21 @@ impl Offer {
         }
     }
 
-    /// 别人的话（`urgency` 0–3，超过按 3 算；`expires` 缺省 10 秒；`fallback` 缺省是）。
-    pub fn others(source: impl Into<String>, text: impl Into<String>, urgency: u8) -> Self {
+    /// 别人的话（`urgency` 0–3，超过按 3 算；`expires` 缺省 10 秒；`fallback` 缺省是）。`caller` 是谁说的（合成费用记给它），
+    /// `source` 是写进最近的输出的来源。
+    pub fn others(
+        caller: Caller,
+        source: impl Into<String>,
+        text: impl Into<String>,
+        urgency: u8,
+    ) -> Self {
         Self {
             who: Who::Others {
                 urgency: urgency.min(MAX_URGENCY),
             },
             text: text.into(),
             source: source.into(),
+            caller,
             expires: Some(DEFAULT_EXPIRES),
             fallback: true,
             mergeable: false,
@@ -168,6 +180,7 @@ impl Offer {
             who: Who::Exclusive,
             text: String::new(),
             source: source.into(),
+            caller: Caller::Kotone,
             expires: None,
             fallback: false,
             mergeable: false,
@@ -198,6 +211,12 @@ impl Offer {
 
     pub fn only_if_idle(mut self) -> Self {
         self.only_if_idle = true;
+        self
+    }
+
+    /// 换成另一方说的（玩家点的试听：用她的声音、记成玩家的）。
+    pub fn by(mut self, caller: Caller) -> Self {
+        self.caller = caller;
         self
     }
 }
@@ -351,6 +370,19 @@ impl SpeechQueue {
     /// 正在念的是谁的话。
     pub fn speaking(&self) -> Option<Who> {
         self.speaking.as_ref().map(|s| s.who)
+    }
+
+    /// 正在念的这一句里有谁、各说了哪句（领头的在前；合并念的几条各一项）：念的时候按这个认领合成费用（ADR 067）。
+    pub fn speaking_by(&self) -> Vec<(Caller, String)> {
+        self.speaking
+            .as_ref()
+            .map(|s| {
+                s.members
+                    .iter()
+                    .map(|m| (m.offer.caller.clone(), m.offer.text.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// 这张票正在念（还没念完、没被掐掉）。

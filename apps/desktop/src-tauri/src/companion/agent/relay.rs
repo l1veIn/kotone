@@ -172,9 +172,11 @@ fn ask_message(name: &str, text: &str, event: Option<&kotone_core::bus::Event>) 
 /// 当前对话，让她跑一轮。阻塞到交出去为止：交出去返回 true；等过 [`PROMPT_WAIT`] 还不空就不交了（事件已经过去了），
 /// 在聊天里留一句（照 `when_free.rs` 排着，不悄悄丢；共享资源评估第二节第 9 条），返回 false。等的时候程序被停下
 /// （`stopped`）就什么都不发，返回错误（脚本引擎记成“已取消”）。0.1 旧助手没有她：报错。
-/// 两道护栏和每局 3 次由调用方（`DesktopHost::ask`）先查。
+/// 两道护栏和每局 3 次由调用方（`DesktopHost::ask`）先查。`caller` 是这条自动化：她这一轮花的钱记给它（ADR 067，
+/// [`asked_by`]）。
 pub async fn ask_from_automation(
     app: &AppHandle,
+    caller: &kotone_core::catalog::Caller,
     name: &str,
     text: &str,
     event: Option<&kotone_core::bus::Event>,
@@ -198,9 +200,39 @@ pub async fn ask_from_automation(
         }
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     }
-    send_message(app, ask_message(name, text, event))?;
+    let message = ask_message(name, text, event);
+    if let Message::User { at_ms, .. } = &message {
+        remember_asker(*at_ms, caller.clone());
+    }
+    send_message(app, message)?;
     log::log(&format!("automation {name}: 交给她了"));
     Ok(true)
+}
+
+/// 最近几次 `ask()` 交给她的那句话（按它的时刻）是哪条自动化交的：她跑那一轮花的钱记给它（ADR 067）。只记最近
+/// [`ASKERS_KEPT`] 条（交出去以后很快就会跑）。
+static ASKERS: std::sync::Mutex<std::collections::VecDeque<(u64, kotone_core::catalog::Caller)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+const ASKERS_KEPT: usize = 32;
+
+fn remember_asker(at_ms: u64, caller: kotone_core::catalog::Caller) {
+    let mut askers = ASKERS.lock().unwrap();
+    askers.retain(|(at, _)| *at != at_ms);
+    askers.push_back((at_ms, caller));
+    while askers.len() > ASKERS_KEPT {
+        askers.pop_front();
+    }
+}
+
+/// 在 `at_ms` 交给她的那句话是哪条自动化 `ask()` 的（不是、或者早忘了：None）。
+pub(super) fn asked_by(at_ms: u64) -> Option<kotone_core::catalog::Caller> {
+    ASKERS
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|(at, _)| *at == at_ms)
+        .map(|(_, caller)| caller.clone())
 }
 
 /// 只把一条消息记进某段对话（不调用模型）；那段对话恰好在跑就作为插话交给它，她正忙就排着（`when_free.rs`）。
@@ -436,6 +468,43 @@ mod tests {
         };
         assert!(text.contains("「突破口」被运行，请照下面这句做"), "{text}");
         assert!(attachments.is_empty());
+    }
+
+    /// ADR 067：自动化 `ask()` 交给她的那句话让她跑的一轮算那条自动化花的；认不出的（忘了、别的系统消息）不猜。
+    #[test]
+    fn a_turn_asked_by_an_automation_is_spent_by_it() {
+        use kotone_core::catalog::caller::{Author, Caller};
+        let asker = Caller::automation("lol.enemy-item", Author::Plugin { id: "lol".into() });
+        let Message::User { at_ms, .. } = ask_message("敌方出装", "看看对面出了什么", None)
+        else {
+            panic!()
+        };
+        remember_asker(at_ms, asker.clone());
+        let asked = Message::User {
+            text: String::new(),
+            attachments: Vec::new(),
+            source: "automation".into(),
+            at_ms,
+            context: String::new(),
+        };
+        assert_eq!(spender_of(&asked), Some(asker.clone()));
+        assert_eq!(turn_owner("c1", &asked).unwrap().source, asker);
+        let notice = Message::User {
+            text: String::new(),
+            attachments: Vec::new(),
+            source: "automation".into(),
+            at_ms: at_ms + 1_000_000,
+            context: String::new(),
+        };
+        assert_eq!(spender_of(&notice), None);
+        assert_eq!(
+            turn_owner("c1", &notice).unwrap().source,
+            Caller::companion()
+        );
+        for i in 0..ASKERS_KEPT as u64 {
+            remember_asker(at_ms + 1 + i, Caller::companion());
+        }
+        assert_eq!(asked_by(at_ms), None, "只记最近几条");
     }
 
     /// ADR 057 第 4 期：同传翻好的一句触发的自动化 `ask()` 交给她时，附件带着原话和译文（私有字段删了），事件上标着

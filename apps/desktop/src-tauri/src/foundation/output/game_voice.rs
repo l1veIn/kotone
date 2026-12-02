@@ -28,6 +28,8 @@ pub async fn say(app: &AppHandle, text: &str, caller: Caller) -> Result<ToolResu
         .clone();
     let game = super::game_chat_read::active_profile(&settings).id;
     let method = pick(&super::methods::current(), &settings.game_methods, &game)?;
+    // 方法用她的声音合成这一句：合成费用记给要说这句的那一方（ADR 067）
+    kotone_core::usage::claim_speech_by(text, caller.clone());
     if let Some(plugin) = method
         .plugin_id()
         .filter(|p| crate::plugins::host::hosts(p))

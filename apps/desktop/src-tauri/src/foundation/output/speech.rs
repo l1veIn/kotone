@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use kotone_core::cancel::CancellationToken;
+use kotone_core::catalog::Caller;
 use kotone_core::output::{
     Dropped, Event, Offer, Recent, Refused, SpeechQueue, SpeechQueueConfig, Ticket, Who,
 };
@@ -130,6 +131,8 @@ enum Grant {
     /// 轮到你了：念 `text`。
     Go {
         text: String,
+        /// 这一句里有谁、各说了哪句（合成费用按它认领，ADR 067）。
+        by: Vec<(Caller, String)>,
         stop: CancellationToken,
         cut: Arc<AtomicBool>,
         speaker: SpeakerSlot,
@@ -493,6 +496,7 @@ impl SpeechRuntime {
                     followers,
                     text,
                 } => {
+                    let by = inner.queue.speaking_by();
                     let stop = CancellationToken::default();
                     let cut_flag = Arc::new(AtomicBool::new(false));
                     let speaker: SpeakerSlot = Arc::default();
@@ -504,6 +508,7 @@ impl SpeechRuntime {
                     }
                     let grant = Grant::Go {
                         text,
+                        by,
                         stop: stop.clone(),
                         cut: cut_flag.clone(),
                         speaker: speaker.clone(),
@@ -568,6 +573,7 @@ impl SpeechRuntime {
         match grant {
             Some(Grant::Go {
                 text,
+                by,
                 stop,
                 cut,
                 speaker,
@@ -579,6 +585,7 @@ impl SpeechRuntime {
                     runtime: self.clone(),
                     ticket,
                     text,
+                    by,
                     stop,
                     cut,
                     speaker,
@@ -671,6 +678,8 @@ pub struct Turn {
     runtime: Arc<SpeechRuntime>,
     ticket: Ticket,
     text: String,
+    /// 这一句里有谁、各说了哪句（领头的在前；合并念的几条各一项）。
+    by: Vec<(Caller, String)>,
     stop: CancellationToken,
     cut: Arc<AtomicBool>,
     /// 开口用的扬声器：被掐掉时队列只停它。
@@ -699,13 +708,20 @@ impl Turn {
         self.outcome.send_replace(Some(result.clone()));
     }
 
+    /// 这一句里有谁、各说了哪句（测试看）。
+    #[cfg(test)]
+    pub(crate) fn by(&self) -> &[(Caller, String)] {
+        &self.by
+    }
+
     /// 在这一轮里念一句（`request.text` 由调用方定；合并了的用 [`Turn::text`]）：放完才返回。玩家让她停下、被掐掉、
-    /// 调用方不等了（future 被丢掉）时这句也停。
+    /// 调用方不等了（future 被丢掉）时这句也停。合成之前按说话的那一方认领合成费用（ADR 067，[`claim_turn_speech`]）。
     pub async fn speak(
         &self,
         speaker: Arc<dyn SpeechOutput>,
         request: SpeechRequest,
     ) -> Result<(), Unspoken> {
+        claim_turn_speech(&self.by, &request.text);
         // 记下这一轮用哪个扬声器（先记再领票据：被掐掉时队列停的就是它，领过的票据一起作废）
         *self.speaker.lock().unwrap() = Some(speaker.clone());
         let result = until_output_stopped(&self.stop, async {
@@ -749,6 +765,20 @@ impl Drop for Turn {
             true
         });
         self.runtime.release(self.ticket);
+    }
+}
+
+/// 念这一轮之前认领合成费用（ADR 067“语音合成也按说话的那一方记”）：一条的按要念的字记给它；几条合并成一句的各句记给
+/// 各自的一方（`kotone_core::usage` 按各句的字数分开记）。
+pub fn claim_turn_speech(by: &[(Caller, String)], text: &str) {
+    match by {
+        [] => kotone_core::usage::claim_speech_by(text, Caller::Kotone),
+        [(caller, _)] => kotone_core::usage::claim_speech_by(text, caller.clone()),
+        members => {
+            for (caller, said) in members {
+                kotone_core::usage::claim_speech_by(said, caller.clone());
+            }
+        }
     }
 }
 

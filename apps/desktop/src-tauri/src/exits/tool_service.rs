@@ -284,7 +284,7 @@ impl AppHost for DesktopHost {
         caller: &kotone_core::catalog::Caller,
     ) -> HostFuture<'_, Value> {
         use crate::foundation::output::deliver::{self, By};
-        let by = By::say(deliver::source_of(caller), &say);
+        let by = By::say(caller.clone(), deliver::source_of(caller), &say);
         Box::pin(async move {
             deliver::deliver(
                 &self.app,

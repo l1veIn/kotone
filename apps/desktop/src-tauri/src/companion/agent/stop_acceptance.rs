@@ -206,10 +206,7 @@ fn child(name: &str, running_now: bool) -> Child {
             parent: "c-main".into(),
             name: name.into(),
             label: name.into(),
-            owner: kotone_core::usage::Owner {
-                conversation: "c-main".into(),
-                turn: None,
-            },
+            owner: kotone_core::usage::Owner::background("c-main", None),
         },
         running: running_now.then(|| running(&format!("c-{name}"))),
         waiters: HashMap::new(),
@@ -275,7 +272,7 @@ async fn the_stop_ends_everything_touching_the_player() {
             let speaker: Arc<dyn SpeechOutput> = speaker;
             speech
                 .say(
-                    Offer::others("插件 · lol", "大龙刷新了", 1),
+                    Offer::others(Caller::plugin("lol"), "插件 · lol", "大龙刷新了", 1),
                     speaker,
                     request("大龙刷新了"),
                     |_| {},

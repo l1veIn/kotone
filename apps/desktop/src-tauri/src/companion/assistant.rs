@@ -401,7 +401,13 @@ mod tests {
                 };
                 runtime
                     .say(
-                        Offer::others("插件 · voice-chat", "我去拿龙了", 1).mergeable(true),
+                        Offer::others(
+                            kotone_core::catalog::Caller::plugin("voice-chat"),
+                            "插件 · voice-chat",
+                            "我去拿龙了",
+                            1,
+                        )
+                        .mergeable(true),
                         speaker,
                         request,
                         |_| {},

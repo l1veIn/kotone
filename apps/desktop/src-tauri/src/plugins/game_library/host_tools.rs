@@ -149,7 +149,7 @@ pub(crate) async fn invoke(
                 game,
                 since_minutes,
             } = parse(tool, args)?;
-            recap::recap_now(app, game, since_minutes)
+            recap::recap_now(app, game, since_minutes, caller)
                 .await
                 .map_err(HostError::InvalidArguments)
         }

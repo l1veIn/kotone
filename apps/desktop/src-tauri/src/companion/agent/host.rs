@@ -259,9 +259,12 @@ impl BuiltinHost for DesktopBuiltins {
         // 合成费用记到这一轮。
         let owner = kotone_core::usage::current_turn()
             .filter(|t| t.conversation == self.conversation_id())
-            .unwrap_or(kotone_core::usage::Owner {
-                conversation: self.conversation_id(),
-                turn: None,
+            .unwrap_or_else(|| {
+                kotone_core::usage::Owner::new(
+                    self.conversation_id(),
+                    None,
+                    crate::foundation::output::deliver::her_caller(),
+                )
             });
         // 已经边生成边念了：补上最后的字，等念完（或被打断）。
         if let Some(reply) = self.speech.as_ref().and_then(|v| v.take(call_id, &text)) {

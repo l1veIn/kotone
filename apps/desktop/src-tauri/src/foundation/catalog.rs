@@ -317,6 +317,7 @@ async fn output_tool(app: &AppHandle, tool: &str, args: &Value, caller: &Caller)
             let text = args::parse_danmaku(args).map_err(HostError::InvalidArguments)?;
             let app = app.clone();
             let by = super::output::deliver::By::say(
+                caller.clone(),
                 super::output::deliver::source_of(caller),
                 &args::Say::new(""),
             );
@@ -350,8 +351,8 @@ async fn output_tool(app: &AppHandle, tool: &str, args: &Value, caller: &Caller)
                     )))
                 }
             };
-            let outcome =
-                crate::companion::agent::post_card(app, &from, &card).map_err(HostError::Failed)?;
+            let outcome = crate::companion::agent::post_card(app, &from, &card, caller)
+                .map_err(HostError::Failed)?;
             Ok(json!({"outcome": outcome}))
         }
         // 屏幕标注（ADR 074 第 2 期）：外部 Agent 画的、清的，调用方是它自己（各算各的上限，只清自己画的）

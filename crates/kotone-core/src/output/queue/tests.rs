@@ -33,12 +33,18 @@ fn ack(text: &str) -> Offer {
 
 /// 插件推送的语音（能合并，`expires` 照缺省）。
 fn plugin(urgency: u8, text: &str) -> Offer {
-    Offer::others("插件 · lol", text, urgency).mergeable(true)
+    Offer::others(Caller::plugin("lol"), "插件 · lol", text, urgency).mergeable(true)
 }
 
 /// 自动化的 `say()`（只出声，能合并）。
 fn automation(text: &str) -> Offer {
-    Offer::others("自动化 · 连败安慰", text, 1).mergeable(true)
+    Offer::others(
+        Caller::automation("a-1", crate::catalog::caller::Author::Player),
+        "自动化 · 连败安慰",
+        text,
+        1,
+    )
+    .mergeable(true)
 }
 
 /// 照步骤走一遍，返回队列做了什么（一行一件事）。
@@ -688,4 +694,34 @@ fn merged_text_is_joined_simply() {
         "一样的只留一次"
     );
     assert_eq!(merge_texts(&[]), "");
+}
+
+/// 合并念的一句里有谁、各说了哪句（ADR 067：合成费用按说话的那一方分开记）。
+#[test]
+fn the_speaking_turn_knows_who_says_what() {
+    let t0 = Instant::now();
+    let mut queue = SpeechQueue::new(SpeechQueueConfig {
+        merge_window: Duration::ZERO,
+        ..SpeechQueueConfig::default()
+    });
+    assert!(queue.speaking_by().is_empty());
+    queue.offer(plugin(1, "大龙刷新了"), t0, false).unwrap();
+    queue.offer(automation("该买眼了"), t0, false).unwrap();
+    let events = queue.poll(t0, false);
+    assert!(matches!(&events[..], [Event::Start { followers, .. }] if followers.len() == 1));
+    assert_eq!(
+        queue.speaking_by(),
+        vec![
+            (Caller::plugin("lol"), "大龙刷新了".to_string()),
+            (
+                Caller::automation("a-1", crate::catalog::caller::Author::Player),
+                "该买眼了".to_string()
+            ),
+        ]
+    );
+    // 她的话、唤醒应答是伙伴的，试听可以换成玩家的
+    assert_eq!(her("好").caller, Caller::companion());
+    assert_eq!(ack("嗯？").caller, Caller::companion());
+    assert_eq!(her("试听").by(Caller::Player).caller, Caller::Player);
+    assert_eq!(Offer::exclusive("换模型目录").caller, Caller::Kotone);
 }

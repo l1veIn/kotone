@@ -2124,22 +2124,24 @@ impl ToolService {
             png: &record.png,
         };
         let started = Instant::now();
-        let output = backend
-            .recognize(&input, &params, &ctx.cancel, ctx.deadline)
-            .map_err(|e| {
-                if matches!(e, OcrError::NotReady { .. }) {
-                    // 就绪快照随失败更新，capabilities 不继续报告过时的“就绪”
-                    self.ocr_ready
-                        .lock()
-                        .unwrap()
-                        .insert(backend.id().to_string(), false);
-                }
-                if self.store.is_closed() {
-                    closed_error()
-                } else {
-                    ocr_error(backend.id(), e, tool, timeout_ms)
-                }
-            })?;
+        // 在线识别的费用记给调用方（ADR 067；识别在这个线程里同步做完）
+        let output = kotone_core::usage::with_source(&ctx.caller, || {
+            backend.recognize(&input, &params, &ctx.cancel, ctx.deadline)
+        })
+        .map_err(|e| {
+            if matches!(e, OcrError::NotReady { .. }) {
+                // 就绪快照随失败更新，capabilities 不继续报告过时的“就绪”
+                self.ocr_ready
+                    .lock()
+                    .unwrap()
+                    .insert(backend.id().to_string(), false);
+            }
+            if self.store.is_closed() {
+                closed_error()
+            } else {
+                ocr_error(backend.id(), e, tool, timeout_ms)
+            }
+        })?;
         let ocr_ms = ms_since(started);
         self.ocr_ready
             .lock()

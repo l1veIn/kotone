@@ -175,10 +175,12 @@ fn floating_line(text: &str) -> kotone_plugin_api::PushLine {
 }
 
 /// 问一句、等玩家回答（最多 `ask.timeout`）：返回选中的那一项，超时、停下（`stopped()` 变真）返回 None。`source` 是卡片上写
-/// 的来源（“自动化 · 名字”）；`speak`：玩家在通话里，问题也念出来，念出来以后说出来的回答也算。
+/// 的来源（“自动化 · 名字”），`caller` 是问的那一方（念出来的合成费用记给它，ADR 067）；`speak`：玩家在通话里，问题也
+/// 念出来，念出来以后说出来的回答也算。
 pub async fn ask(
     app: &AppHandle,
     ask: &AskPlayer,
+    caller: &kotone_core::catalog::Caller,
     source: &str,
     speak: bool,
     stopped: impl Fn() -> bool,
@@ -212,7 +214,7 @@ pub async fn ask(
         let (app, text, by, id) = (
             app.clone(),
             ask.text.clone(),
-            super::deliver::By::say(source.to_string(), &Say::new("")),
+            super::deliver::By::say(caller.clone(), source.to_string(), &Say::new("")),
             id.clone(),
         );
         tauri::async_runtime::spawn(async move {

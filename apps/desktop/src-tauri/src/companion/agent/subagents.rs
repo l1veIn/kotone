@@ -124,11 +124,19 @@ pub fn cost_owner(app: &AppHandle, caller: &str) -> Option<kotone_core::usage::O
     Some(
         kotone_core::usage::current_turn()
             .filter(|t| t.conversation == caller)
-            .unwrap_or(kotone_core::usage::Owner {
-                conversation: caller.to_string(),
-                turn: None,
-            }),
+            .unwrap_or_else(|| kotone_core::usage::Owner::companion(caller, None)),
     )
+}
+
+/// 后台的事的费用记到派它出去的那一轮（ADR 067）：那一轮是她自己的（玩家说的），记成“伙伴 · 后台的事”；是自动化 `ask()`、
+/// 外部 Agent 交给她的，后台接着做的也算那一方的。
+fn background_owner(conversation: &str, turn: Option<u64>) -> kotone_core::usage::Owner {
+    let source = kotone_core::usage::current_turn()
+        .filter(|t| t.conversation == conversation)
+        .map(|t| t.source)
+        .filter(|s| !matches!(s, kotone_core::catalog::Caller::Companion { .. }))
+        .unwrap_or(kotone_core::catalog::Caller::Companion { background: true });
+    kotone_core::usage::Owner::new(conversation, turn, source)
 }
 
 fn new_tag(app: &AppHandle) -> String {
@@ -270,10 +278,7 @@ pub(super) async fn agent_start(
                     parent: caller.to_string(),
                     name: name.clone(),
                     label: label.clone(),
-                    owner: kotone_core::usage::Owner {
-                        conversation: caller.to_string(),
-                        turn: Some(at_ms),
-                    },
+                    owner: background_owner(caller, Some(at_ms)),
                 },
                 running: None,
                 waiters: HashMap::new(),
@@ -380,10 +385,7 @@ pub(super) async fn resume(
                 sa::MAX_RUNNING
             ));
         }
-        let owner = kotone_core::usage::Owner {
-            conversation: main.to_string(),
-            turn: Some(at_ms),
-        };
+        let owner = background_owner(main, Some(at_ms));
         match inner.children.get_mut(&child_id) {
             Some(child) => child.spec.owner = owner,
             None => {
@@ -757,10 +759,7 @@ pub(super) fn move_tool(
                     parent: caller.to_string(),
                     name: name.clone(),
                     label: moved.tool.clone(),
-                    owner: kotone_core::usage::Owner {
-                        conversation: caller.to_string(),
-                        turn,
-                    },
+                    owner: background_owner(caller, turn),
                 },
                 // 没有模型在跑：收件箱不会有人读（resume 不往这里插话），不占后台的名额（running_count）
                 running: Some(Running {
@@ -1101,10 +1100,7 @@ mod tests {
                 parent: "c-main".into(),
                 name: name.into(),
                 label: name.into(),
-                owner: kotone_core::usage::Owner {
-                    conversation: "c-main".into(),
-                    turn: None,
-                },
+                owner: kotone_core::usage::Owner::background("c-main", None),
             },
             running: running.map(|moved_tool| Running {
                 conversation_id: format!("c-{name}"),

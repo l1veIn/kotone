@@ -343,13 +343,22 @@ impl Orchestrator {
     /// 状态事件。不是 Idle 的都带 `purpose`：她的会话是 `"assistant"`（界面照它认出是呼叫）；自动化的“听一句”是
     /// `"automation"`，另带 `who`（悬浮窗上写明是谁在听，例如“自动化：语音输入”）。
     pub fn emit_state(&self, state: OrchestratorState, mut payload: Option<serde_json::Value>) {
-        let (case_id, who) = {
+        let (case_id, who, source) = {
             let inner = self.inner.lock().unwrap();
             (
                 inner.process_case_id.clone(),
                 inner.listen.as_ref().map(|slot| slot.who.clone()),
+                inner.listen.as_ref().and_then(|slot| slot.source.clone()),
             )
         };
+        match state {
+            // 开始收音：这一句的在线识别记给谁（ADR 067）——自动化的“听一句”记给那条自动化；她的会话不在这里记（外壳开始
+            // 收音时先扣住，交给对话时归那一轮，`usage::hold_asr`）
+            OrchestratorState::Listening => kotone_core::usage::listening_for(source),
+            // 回到空闲：“听一句”结束了（识别已经在这之前做完），之后的识别（同传、她的耳朵……）不再记给那条自动化
+            OrchestratorState::Idle => kotone_core::usage::listening_for(None),
+            _ => {}
+        }
         if state != OrchestratorState::Idle {
             let data = payload.get_or_insert_with(|| json!({}));
             if let Some(data) = data.as_object_mut() {

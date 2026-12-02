@@ -141,7 +141,7 @@ async fn stop_everything_is_wired_to_the_real_queue_lock_and_programs() {
             let speaker: Arc<dyn SpeechOutput> = speaker;
             speech
                 .say(
-                    Offer::others("插件 · lol", "大龙刷新了", 1),
+                    Offer::others(Caller::plugin("lol"), "插件 · lol", "大龙刷新了", 1),
                     speaker,
                     request("大龙刷新了"),
                     |_| {},

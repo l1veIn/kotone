@@ -170,6 +170,8 @@ impl VoiceTurn {
         options.owner = kotone_core::usage::current_turn()
             .filter(|t| t.conversation == self.conversation)
             .or_else(|| self.owner.clone());
+        // 没有这一轮时也记成她说的（ADR 067：每一笔合成都有来源）
+        options.source = Some(crate::foundation::output::deliver::her_caller());
         SpeechStream::start(engine, options)
     }
 

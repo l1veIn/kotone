@@ -141,13 +141,37 @@ pub(super) fn effort_for(entry: Entry, child: bool, game: &str, chat: &str) -> O
     }
 }
 
-/// 这句话的费用归属：这段对话、这句话开始的那一轮。
+/// 这句话的费用归属：这段对话、这句话开始的那一轮，算谁花的（[`spender_of`]，认不出的算她自己）。
 pub(super) fn turn_owner(conversation: &str, user: &Message) -> Option<kotone_core::usage::Owner> {
     match user {
-        Message::User { at_ms, .. } => Some(kotone_core::usage::Owner {
-            conversation: conversation.to_string(),
-            turn: Some(*at_ms),
-        }),
+        Message::User { at_ms, .. } => Some(kotone_core::usage::Owner::new(
+            conversation,
+            Some(*at_ms),
+            spender_of(user).unwrap_or_else(kotone_core::catalog::Caller::companion),
+        )),
+        _ => None,
+    }
+}
+
+/// 这句话让她跑的一轮算谁花的钱（ADR 067“用量按来源记”）：玩家亲口说的、打的字是她自己（伙伴）；自动化 `ask()` 交给她
+/// 的是那条自动化（[`super::relay::asked_by`]）；外部 Agent 经 `assistant.submit` 交给她的是外部 Agent（工具服务这一路
+/// 还分不出名字，ADR 064 接上真名）。别的（后台交回的结果、执行结果的系统消息、旁听到的话……）认不出：None，调用方接着算
+/// 原来那一方。
+pub(super) fn spender_of(message: &Message) -> Option<kotone_core::catalog::Caller> {
+    match message {
+        Message::User { source, at_ms, .. } => spender_from(source, *at_ms),
+        _ => None,
+    }
+}
+
+/// 同 [`spender_of`]：按这句话的来源和时刻认。
+pub(super) fn spender_from(source: &str, at_ms: u64) -> Option<kotone_core::catalog::Caller> {
+    if kotone_agent::subagents::is_player_source(source) {
+        return Some(kotone_core::catalog::Caller::companion());
+    }
+    match source {
+        "tool" => Some(kotone_core::catalog::Caller::tool_service()),
+        "automation" => super::relay::asked_by(at_ms),
         _ => None,
     }
 }
@@ -420,6 +444,12 @@ mod tests {
         let owner = turn_owner("c1", &user("voice")).unwrap();
         assert_eq!((owner.conversation.as_str(), owner.turn), ("c1", Some(0)));
         assert!(turn_owner("c1", &assistant("", &[])).is_none());
+        // ADR 067：玩家的话算她自己；外部 Agent 交给她的算外部 Agent
+        assert_eq!(owner.source, kotone_core::catalog::Caller::companion());
+        assert_eq!(
+            turn_owner("c1", &user("tool")).unwrap().source,
+            kotone_core::catalog::Caller::tool_service()
+        );
     }
 
     #[test]

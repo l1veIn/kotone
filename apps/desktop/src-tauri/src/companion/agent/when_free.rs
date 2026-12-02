@@ -494,10 +494,7 @@ mod tests {
                         parent: "c-main".into(),
                         name: "x".into(),
                         label: "x".into(),
-                        owner: kotone_core::usage::Owner {
-                            conversation: "c-main".into(),
-                            turn: None,
-                        },
+                        owner: kotone_core::usage::Owner::background("c-main", None),
                     },
                     running: Some(running(&child.id, true)),
                     waiters: HashMap::new(),

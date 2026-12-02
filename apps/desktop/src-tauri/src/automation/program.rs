@@ -732,7 +732,10 @@ impl ScriptHost for DesktopHost {
     }
 
     fn ocr(&self, region: Region) -> Result<Vec<TextLine>, String> {
-        self.win.ocr(region, |crop| ocr_image(&self.app, crop))
+        // 在线识别的费用记给这条自动化（ADR 067）
+        self.win.ocr(region, |crop| {
+            kotone_core::usage::with_source(&self.caller, || ocr_image(&self.app, crop))
+        })
     }
 
     /// 说一句（ADR 045 D2、D3；ADR 061 的 `say`）：排进地基唯一的说话队列（她在说话、玩家按着呼叫键时等着；urgency 高的
@@ -749,7 +752,11 @@ impl ScriptHost for DesktopHost {
         };
         let app = self.app.clone();
         let text = say.text.clone();
-        let by = By::say(automation_source(&self.action.name), say);
+        let by = By::say(
+            self.caller.clone(),
+            automation_source(&self.action.name),
+            say,
+        );
         tauri::async_runtime::block_on(say_bounded(
             &self.cancel,
             SAY_LIMIT,
@@ -768,7 +775,10 @@ impl ScriptHost for DesktopHost {
         let app = self.app.clone();
         let text = text.to_string();
         let run_id = self.run_id.clone();
-        let by = crate::foundation::output::deliver::By::automation(&self.action.name);
+        let by = crate::foundation::output::deliver::By::automation(
+            self.caller.clone(),
+            &self.action.name,
+        );
         tauri::async_runtime::spawn(async move {
             if let Err(e) = crate::foundation::output::deliver::deliver(
                 &app,
@@ -798,7 +808,7 @@ impl ScriptHost for DesktopHost {
             n,
             card,
         )?;
-        crate::companion::agent::post_card(&self.app, &from, card).map(|_| ())
+        crate::companion::agent::post_card(&self.app, &from, card, &self.caller).map(|_| ())
     }
 
     /// 问玩家（ADR 061 的 `ask_player`）：卡片上的按钮（窗口右下角，哪一页都看得到），玩家在通话里时问题也念出来、说出来的
@@ -809,9 +819,14 @@ impl ScriptHost for DesktopHost {
         let speak = crate::companion::call::active();
         let cancel = self.cancel.clone();
         Ok(tauri::async_runtime::block_on(
-            crate::foundation::output::ask_player::ask(&self.app, ask, &source, speak, move || {
-                cancel.is_cancelled()
-            }),
+            crate::foundation::output::ask_player::ask(
+                &self.app,
+                ask,
+                &self.caller,
+                &source,
+                speak,
+                move || cancel.is_cancelled(),
+            ),
         ))
     }
 
@@ -880,6 +895,7 @@ impl ScriptHost for DesktopHost {
         let cancel = self.cancel.clone();
         tauri::async_runtime::block_on(crate::companion::agent::ask_from_automation(
             &self.app,
+            &self.caller,
             &self.action.name,
             text,
             self.action.event.as_ref(),
@@ -905,6 +921,7 @@ impl ScriptHost for DesktopHost {
         crate::foundation::hearing::listen_once(
             &self.app,
             args,
+            &self.caller,
             &self.action.name,
             self.action.hotkey.clone(),
             Arc::new(move || cancel.is_cancelled()),

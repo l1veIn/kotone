@@ -10,7 +10,7 @@
 //!   `<KOTONE_HOME>/cache/tts/<缓存键的哈希>.wav`，重启后直接读文件，不再请求在线语音、不再花钱。
 //!   只存这里登记的短句（`kotone_tts::cache::disk`），模型的回答不落盘。
 //! - 只播已经合成好的：没准备好就这一轮不说（宁可不说，也不比回答还晚）。系统语音不用合成，随时能说。
-//! - 预先合成的费用不归任何对话（`kotone_core::usage::claim_speech` 没有登记）。
+//! - 预先合成的费用不归哪段对话，记成她的（ADR 067：每一笔都有来源，`kotone_core::usage::claim_speech_by`）。
 
 use std::sync::Mutex;
 
@@ -118,7 +118,11 @@ pub fn refresh(app: &AppHandle) {
 fn synthesize(app: &AppHandle, text: &str) -> Result<(), String> {
     let mut last = String::new();
     for _ in 0..5 {
-        match crate::foundation::output::voice::synthesize_cached(app, text) {
+        match crate::foundation::output::voice::synthesize_cached(
+            app,
+            text,
+            kotone_core::catalog::Caller::companion(),
+        ) {
             Ok(()) => return Ok(()),
             Err(e) if e.contains("队列已满") => {
                 last = e;

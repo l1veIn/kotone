@@ -580,9 +580,29 @@ export interface UsageSummary {
   today: UsageTotals; month: UsageTotals;
   byKind: { kind: string; label: string; totals: UsageTotals }[];
   byModel: { model: string; totals: UsageTotals }[];
+  /** 本月按来源（ADR 067）；旧版本的后端没有这一项。 */
+  bySource?: UsageSourceGroup[];
   /** 最近 60 天，每天的合计、按用途、按模型（旧的在前）。 */
   days: { day: string; totals: UsageTotals; byKind: { kind: string; label: string; totals: UsageTotals }[]; byModel: { model: string; totals: UsageTotals }[] }[];
   priceSource: string; note: string; ledger: string | null;
+}
+
+/** 谁花的（ADR 057 的调用方，后端 `kotone_core::catalog::Caller`）。 */
+export type UsageCaller =
+  | { kind: "player" }
+  | { kind: "kotone" }
+  | { kind: "companion"; background: boolean }
+  | { kind: "automation"; id: string; author: { kind: "player" } | { kind: "companion" } | { kind: "plugin"; id: string } | { kind: "externalAgent"; name: string } }
+  | { kind: "plugin"; id: string }
+  | { kind: "externalAgent"; name: string };
+/** 「用量」页按来源的一组（后端 `kotone_core::usage::SourceGroup`）：伙伴、每个插件（含它带的自动化）、你写的 / 她写的自动化、
+ * 每个外部 Agent、你自己、Kotone 自己、以前的（没记来源，`source` 是 null）。 */
+export interface UsageSourceGroup {
+  group:
+    | { kind: "companion" } | { kind: "plugin"; id: string } | { kind: "playerAutomations" } | { kind: "companionAutomations" }
+    | { kind: "externalAgent"; name: string } | { kind: "player" } | { kind: "kotone" } | { kind: "legacy" };
+  totals: UsageTotals;
+  items: { source: UsageCaller | null; totals: UsageTotals }[];
 }
 
 /** 一段对话的费用按类别（ADR 029 / 玩家要求：语音合成与识别、读屏、联网搜索也记到对话上）。 */
@@ -629,6 +649,10 @@ export async function usageSummary(): Promise<UsageSummary> {
     today, month: { ...today, requests: 230, inputTokens: 3_600_000, cacheHitTokens: 3_350_000, outputTokens: 51_000, characters: 9_800, audioMs: 420_000, images: 35, hitRate: 3_350_000 / 3_600_000, cost: { CNY: 0.92 } },
     byKind: [{ kind: "chat", label: "对话", totals: today }],
     byModel: [{ model: "deepseek/deepseek-flash", totals: today }],
+    bySource: [
+      { group: { kind: "companion" }, totals: today, items: [{ source: { kind: "companion", background: false }, totals: today }] },
+      { group: { kind: "plugin", id: "lol" }, totals: today, items: [{ source: { kind: "plugin", id: "lol" }, totals: today }] },
+    ],
     days: [3, 2, 1, 0].map((ago) => {
       const day = new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10);
       const totals = { ...today, requests: 10 + ago, cost: { CNY: 0.02 + ago * 0.01 } };

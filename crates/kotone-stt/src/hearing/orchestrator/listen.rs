@@ -91,6 +91,8 @@ pub struct ListenRequest {
     pub hotwords: Vec<String>,
     /// 谁在听（悬浮窗上照写，例如“自动化：语音输入”）。
     pub who: String,
+    /// 谁在听（ADR 057 的调用方）：这一句的在线识别费用记给它（ADR 067）。None = 没说（记成她的会话）。
+    pub source: Option<kotone_core::catalog::Caller>,
     /// 热键触发的那一次带的“这个键”（ADR 063）；`release` / `again` / `auto` 要它。
     pub key: Option<ThisKey>,
     /// 调用方停下了没有。
@@ -107,10 +109,17 @@ impl ListenRequest {
             timeout: Duration::from_secs(args.timeout_secs),
             hotwords: args.hotwords.clone(),
             who: who.into(),
+            source: None,
             key: None,
             stopped: Arc::new(|| false),
             quiet: None,
         }
+    }
+
+    /// 谁在听（识别费用记给它，ADR 067）。
+    pub fn with_source(mut self, source: kotone_core::catalog::Caller) -> Self {
+        self.source = Some(source);
+        self
     }
 
     /// 没有键的“听一句”开麦前要等到它说可以（说话队列空了）。有键的不看它。
@@ -149,6 +158,8 @@ type Reply = Result<(String, u64), String>;
 pub(super) struct ListenSlot {
     id: u64,
     pub(super) who: String,
+    /// 谁在听（识别费用记给它，ADR 067）。
+    pub(super) source: Option<kotone_core::catalog::Caller>,
     pub(super) hotwords: Vec<String>,
     started: Instant,
     /// 停止收音的时候听了多久（结束那一刻记下，识别花的时间不算）。
@@ -157,10 +168,16 @@ pub(super) struct ListenSlot {
 }
 
 impl ListenSlot {
-    fn new(who: String, hotwords: Vec<String>, reply: oneshot::Sender<Reply>) -> Self {
+    fn new(
+        who: String,
+        source: Option<kotone_core::catalog::Caller>,
+        hotwords: Vec<String>,
+        reply: oneshot::Sender<Reply>,
+    ) -> Self {
         Self {
             id: NEXT_LISTEN.fetch_add(1, Ordering::Relaxed),
             who,
+            source,
             hotwords,
             started: Instant::now(),
             listened_ms: None,
@@ -196,6 +213,7 @@ impl Orchestrator {
             timeout,
             hotwords,
             who,
+            source,
             key,
             stopped,
             quiet,
@@ -215,7 +233,7 @@ impl Orchestrator {
             }
             if quiet.as_ref().map_or(true, |quiet| quiet()) {
                 match self
-                    .try_begin_listen(&who, &hotwords, until.uses_silence())
+                    .try_begin_listen(&who, source.as_ref(), &hotwords, until.uses_silence())
                     .await
                 {
                     Some(Ok(started)) => break started,
@@ -391,6 +409,7 @@ impl Orchestrator {
     async fn try_begin_listen(
         &self,
         who: &str,
+        source: Option<&kotone_core::catalog::Caller>,
         hotwords: &[String],
         silence: bool,
     ) -> Option<Result<(u64, u64, oneshot::Receiver<Reply>), String>> {
@@ -405,7 +424,7 @@ impl Orchestrator {
             _ => return None,
         }
         let (tx, rx) = oneshot::channel();
-        let slot = ListenSlot::new(who.to_string(), hotwords.to_vec(), tx);
+        let slot = ListenSlot::new(who.to_string(), source.cloned(), hotwords.to_vec(), tx);
         let id = slot.id;
         let started = self
             .begin_listen_admitted(slot, silence)

@@ -153,7 +153,14 @@ async fn recognize(app: &AppHandle, shot: &Shot) -> Value {
         .get_or_init(|| async {
             let frame = shot.frame.lock().unwrap().take();
             let mut value = match frame {
-                Some(Ok(frame)) => match crate::foundation::output::game_chat_read::read_frame(app, frame).await {
+                // 她这一轮看的（在线识别的费用记到这一轮，ADR 067）
+                Some(Ok(frame)) => match crate::foundation::output::game_chat_read::read_frame(
+                    app,
+                    frame,
+                    &kotone_core::catalog::Caller::companion(),
+                )
+                .await
+                {
                     Ok(snapshot) => snapshot_json(&snapshot),
                     Err(e) => {
                         json!({"window": window_json(shot), "error": format!("没能识别画面：{e}")})

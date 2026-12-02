@@ -198,11 +198,15 @@ pub(super) async fn deliver_voice_reply(
     let mut turn = None;
     let mut slot = None;
     if wanted.contains(&DeliveryKind::Voice) {
+        // 合成费用记给这一轮的那一方（ADR 067），没有这一轮的算她现在替谁说
+        let by = owner
+            .as_ref()
+            .map_or_else(output::her_caller, |o| o.source.clone());
         if let Some(owner) = owner {
             kotone_core::usage::claim_speech(&text, owner);
         }
         let epoch = follow_up::epoch();
-        crate::foundation::output::voice::prepare_speech(app, &text).await;
+        crate::foundation::output::voice::prepare_speech(app, &text, by).await;
         // 要出弹幕的先等弹幕位置（前一条弹幕飘完），字和声音一起出来
         slot = output::reserve_danmaku(app, &turn_kinds, &Default::default()).await?;
         // 前面还在念（填充话、工具前那句、正在念的别的话）：排说话队列，轮到她再念（她的话排在别人前面，ADR 061）。

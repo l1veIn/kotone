@@ -593,7 +593,7 @@ pub(crate) async fn invoke(
         }
         c::TOOL_USAGE_SUMMARY => {
             let _: NoArgs = parse(tool, args)?;
-            let mut summary = usage::summary();
+            let mut summary = usage::summary(app);
             // 本段对话：模型、语音、读屏、搜索分开（正在回答的对话，没有就是当前对话）。
             if let Some((id, since)) = agent::active_conversation(app) {
                 summary["conversation"] = usage::conversation(&id, since);
@@ -628,7 +628,10 @@ pub(crate) async fn invoke(
                 }
             };
             let app = app.clone();
-            blocking(move || computer::look(&app, zoom)).await
+            // 在线读屏的费用记给看的那一方（ADR 067）
+            let by = caller.clone();
+            blocking(move || kotone_core::usage::with_source(&by, || computer::look(&app, zoom)))
+                .await
         }
         c::TOOL_GAME_ACT => {
             let a: GameActArgs = parse(tool, args)?;

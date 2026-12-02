@@ -210,13 +210,15 @@ pub fn speech_request(
     }
 }
 
-/// 先把这些短句合成进缓存（唤醒应答“嗯？/我在”），用时立刻出声、不用现场请求在线语音。
+/// 先把这些短句合成进缓存（唤醒应答“嗯？/我在”），用时立刻出声、不用现场请求在线语音。都是她的话：合成费用记成她的
+/// （ADR 067）。
 pub fn prefetch(app: &AppHandle, texts: &[&str]) {
     let engine = engine(app);
     let Ok(speaker) = speaker_for_engine(app, engine) else {
         return;
     };
     for text in texts {
+        kotone_core::usage::claim_speech_by(text, kotone_core::catalog::Caller::companion());
         speaker.prefetch(request(app, engine, text));
     }
 }
@@ -235,22 +237,27 @@ pub fn speech_signature(app: &AppHandle) -> Option<String> {
     ))
 }
 
-/// 用当前语音把一句话合成进缓存，不播（阻塞，从普通线程调用）。之后播这句时直接出声。
-/// 系统语音不需要合成，直接返回。
-pub fn synthesize_cached(app: &AppHandle, text: &str) -> Result<(), String> {
+/// 用当前语音把一句话合成进缓存，不播（阻塞，从普通线程调用）。之后播这句时直接出声。合成费用算 `by` 的（ADR 067；
+/// 同一方已经带着对话登记过这一句的，记到那段对话）。系统语音不需要合成，直接返回。
+pub fn synthesize_cached(
+    app: &AppHandle,
+    text: &str,
+    by: kotone_core::catalog::Caller,
+) -> Result<(), String> {
     let engine = engine(app);
     if engine == TtsEngine::System {
         return Ok(());
     }
     let speaker = speaker_for_engine(app, engine)?;
+    kotone_core::usage::claim_speech_by(text, by);
     speaker.synthesize(request(app, engine, text)).map(|_| ())
 }
 
-/// 先把要念的话合成好（不阻塞异步线程）。失败不要紧：播的时候还会再合成。
-pub async fn prepare_speech(app: &AppHandle, text: &str) {
+/// 先把要念的话合成好（不阻塞异步线程），合成费用算 `by` 的。失败不要紧：播的时候还会再合成。
+pub async fn prepare_speech(app: &AppHandle, text: &str, by: kotone_core::catalog::Caller) {
     let app = app.clone();
     let text = text.to_string();
-    let _ = tauri::async_runtime::spawn_blocking(move || synthesize_cached(&app, &text)).await;
+    let _ = tauri::async_runtime::spawn_blocking(move || synthesize_cached(&app, &text, by)).await;
 }
 
 /// 边生成边念（ADR 029 §六）用的合成方式与声音：DeepSeek 用流式接口，Kokoro / 在线语音逐句合成，

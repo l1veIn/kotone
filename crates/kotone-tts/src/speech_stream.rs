@@ -12,7 +12,8 @@
 //!
 //! 前面还有别的话在播（填充话、提醒）时，用 [`StreamOptions::held`] 先只合成、不出声，轮到它了再
 //! [`release_playback`](SpeechStream::release_playback)。[`StreamOptions::owner`] 让每句合成的费用
-//! 记到这一轮（合成前按这句的文字认领，`kotone_core::usage::claim_speech`）。
+//! 记到这一轮（合成前按这句的文字认领，`kotone_core::usage::claim_speech`）；没有这一轮时按 [`StreamOptions::source`]
+//! 认领谁说的（ADR 067：每一笔合成都有来源）。
 //!
 //! 合成方式：
 //! - **DeepSeek**：实测（2026-11-20，`stream::tests::real_deepseek_stream_when_does_audio_start`）
@@ -81,6 +82,8 @@ pub struct StreamOptions {
     pub held: bool,
     /// 每句合成的费用记到哪一轮（合成前按这句的文字认领）。
     pub owner: Option<kotone_core::usage::Owner>,
+    /// 没有 `owner` 时，每句合成的费用算谁的（ADR 067）。
+    pub source: Option<kotone_core::catalog::Caller>,
 }
 
 impl Default for StreamOptions {
@@ -91,6 +94,7 @@ impl Default for StreamOptions {
             rate: 0,
             held: false,
             owner: None,
+            source: None,
         }
     }
 }
@@ -707,12 +711,18 @@ impl Coordinator {
             let index = self.waiting.pop_front().unwrap();
             // 合成费用归这一轮：DeepSeek 按发出去的文字记账，其他在线引擎按请求的文字记账，
             // 都是这句的 `speak`，整句认领。
-            if let Some(owner) = &self.options.owner {
+            if self.options.owner.is_some() || self.options.source.is_some() {
                 let text = self.shared.state.lock().unwrap().entries[index]
                     .sentence
                     .speak
                     .clone();
-                kotone_core::usage::claim_speech(&text, owner.clone());
+                match (&self.options.owner, &self.options.source) {
+                    (Some(owner), _) => kotone_core::usage::claim_speech(&text, owner.clone()),
+                    (None, Some(source)) => {
+                        kotone_core::usage::claim_speech_by(&text, source.clone())
+                    }
+                    (None, None) => {}
+                }
             }
             let mut item = InFlight {
                 index,
@@ -1557,10 +1567,7 @@ mod tests {
         kotone_core::usage::enable(ledger);
         let ledger = kotone_core::usage::global().unwrap().path().to_path_buf();
         let (base, _) = fake_server(Script::echo(240));
-        let owner = kotone_core::usage::Owner {
-            conversation: "stream-billing-test".into(),
-            turn: Some(42),
-        };
+        let owner = kotone_core::usage::Owner::companion("stream-billing-test", Some(42));
         let stream = SpeechStream::with_device(
             StreamEngine::Deepseek(config(&base)),
             StreamOptions {
@@ -1592,6 +1599,12 @@ mod tests {
         assert!(ours
             .iter()
             .all(|r| r.turn == Some(42) && r.kind == Some(kotone_core::usage::UsageKind::Tts)));
+        // ADR 067：每一行都记了谁说的（这一轮的那一方）
+        assert!(
+            ours.iter()
+                .all(|r| r.source == Some(kotone_core::catalog::Caller::companion())),
+            "{ours:?}"
+        );
     }
 
     #[test]

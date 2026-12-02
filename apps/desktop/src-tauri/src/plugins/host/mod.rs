@@ -121,12 +121,12 @@ impl Services for DesktopServices {
 
     fn screen_text(
         &self,
-        _plugin: &str,
+        plugin: &str,
         process: &str,
         region: [f64; 4],
         local_only: bool,
     ) -> BoxFuture<Result<Vec<ScreenText>, String>> {
-        let task = super::plugins::screen_text_task(&self.app, process, region, local_only);
+        let task = super::plugins::screen_text_task(&self.app, plugin, process, region, local_only);
         Box::pin(async move {
             Ok(task
                 .await?
@@ -221,7 +221,7 @@ impl Services for DesktopServices {
 
     /// 只有入口回调里会调到（桥那边先拦了：第 3 期接入口时放开）。
     fn synthesize(&self, _plugin: &str, text: &str) -> BoxFuture<Result<(Vec<f32>, u32), String>> {
-        super::plugins::synthesize_pcm(&self.app, text)
+        super::plugins::synthesize_pcm(&self.app, text, None)
     }
 
     fn companion_audible(&self) -> bool {
@@ -265,12 +265,18 @@ impl Services for DesktopServices {
         cancel: CancellationToken,
     ) -> BoxFuture<Option<String>> {
         let app = self.app.clone();
-        let source = crate::foundation::output::deliver::source_of(&Caller::plugin(plugin));
+        let caller = Caller::plugin(plugin);
+        let source = crate::foundation::output::deliver::source_of(&caller);
         Box::pin(async move {
             let speak = crate::companion::call::active();
-            crate::foundation::output::ask_player::ask(&app, &ask, &source, speak, move || {
-                cancel.is_cancelled()
-            })
+            crate::foundation::output::ask_player::ask(
+                &app,
+                &ask,
+                &caller,
+                &source,
+                speak,
+                move || cancel.is_cancelled(),
+            )
             .await
         })
     }

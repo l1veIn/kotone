@@ -2,9 +2,13 @@
   // 「琴音 → 用量」：今天 / 本月花了多少 token 和钱、前缀缓存命中多少（usage.jsonl）。
   // 命中率的算法与显示照 DeepSeek Harness（MIT）的 StatsPills / token-format：命中 ÷ 输入，没全中不显示 100%。
   // 费用是 Kotone 按价格表估的（DeepSeek 分高峰 / 空闲），以服务商账单为准。
+  // 本月按来源（ADR 067）：伙伴、每个插件（含它带的自动化）、你写的 / 她写的自动化、每个外部 Agent……没记来源的旧记录单独一组。
   import { onMount } from "svelte";
   import { RefreshCw } from "@lucide/svelte";
-  import { usageSummary, type UsageSummary, type UsageTotals } from "../../../../lib/agent";
+  import { usageSummary, type UsageCaller, type UsageSourceGroup, type UsageSummary, type UsageTotals } from "../../../../lib/agent";
+  import { listAutomations } from "../../../../lib/automation";
+  import { pluginName, pluginsStore, pluginText } from "../../../../lib/plugins";
+  import { companionName } from "$lib/stores/companion";
   import { formatCost, formatHitRate, formatTokens } from "../../../../lib/agentChat/timeline";
   import { errText, patchSettings, settingsStore } from "../../../../lib/stores/ui";
   import { m } from "$lib/paraglide/messages.js";
@@ -16,10 +20,15 @@
   let error = $state("");
   let loading = $state(false);
   let savingCompact = $state(false);
+  /** 自动化的 id → 名字（按来源那一节显示名字；读不到就显示 id）。 */
+  let automationNames = $state<Record<string, string>>({});
   const compactAt = $derived($settingsStore?.agent?.compactAtTokens ?? 64000);
 
   async function load() {
     loading = true;
+    listAutomations()
+      .then((list) => { automationNames = Object.fromEntries(list.map((a) => [a.id, a.name])); })
+      .catch(() => {});
     try { summary = await usageSummary(); error = ""; }
     catch (e) { error = m.companion_usage_load_failed({ error: errText(e) }); }
     finally { loading = false; }
@@ -41,6 +50,61 @@
     if (t.images) parts.push(m.companion_usage_ocr({ images: t.images }));
     return parts.join(" · ") || m.companion_usage_none();
   }
+  /** 分不出是哪个外部 Agent 的两种写法：工具服务这一路（后端 `Caller::tool_service()`）、没报名字（`UNKNOWN_EXTERNAL_AGENT`）。 */
+  const UNNAMED_AGENTS = new Set(["tool-service", "未知外部 Agent"]); // i18n-ignore：和后端记下的名字比对，不是界面文字
+  /** 玩家设的热键直接调工具时记成的自动化（后端 `HOTKEY_AUTOMATION`）。 */
+  const HOTKEY_AUTOMATION = "hotkey";
+  /** 自动化库里没有的（临时程序、删掉了的）按作者合成的那一项（后端 `usage::ADHOC_AUTOMATION`）。 */
+  const ADHOC_AUTOMATION = "adhoc";
+
+  function pluginLabel(id: string): string {
+    const plugin = $pluginsStore.find((p) => p.manifest.id === id);
+    return plugin ? pluginName(plugin.manifest) : pluginText(id, "name", id);
+  }
+  function automationLabel(id: string): string {
+    if (id === HOTKEY_AUTOMATION) return m.companion_usage_source_hotkey();
+    if (id === ADHOC_AUTOMATION) return m.companion_usage_source_adhoc();
+    return automationNames[id] ?? id;
+  }
+  function agentLabel(name: string): string {
+    return UNNAMED_AGENTS.has(name) ? m.companion_usage_source_external_unnamed() : m.companion_usage_source_external({ agent: name });
+  }
+  function groupLabel(group: UsageSourceGroup["group"]): string {
+    switch (group.kind) {
+      case "companion": return m.companion_usage_source_companion({ name: $companionName });
+      case "plugin": return m.companion_usage_source_plugin({ plugin: pluginLabel(group.id) });
+      case "playerAutomations": return m.companion_usage_source_player_automations();
+      case "companionAutomations": return m.companion_usage_source_companion_automations({ name: $companionName });
+      case "externalAgent": return agentLabel(group.name);
+      case "player": return m.companion_usage_source_player();
+      case "kotone": return m.companion_usage_source_kotone();
+      case "legacy": return m.companion_usage_source_legacy();
+    }
+  }
+  /** 组里的一方（组里不止一方时列出来）。 */
+  function itemLabel(group: UsageSourceGroup["group"], source: UsageCaller | null): string {
+    if (!source) return m.companion_usage_source_legacy();
+    switch (source.kind) {
+      case "companion": return source.background ? m.companion_usage_source_companion_background() : m.companion_usage_source_companion_main();
+      case "automation":
+        return group.kind === "playerAutomations" || group.kind === "companionAutomations"
+          ? automationLabel(source.id)
+          : m.companion_usage_source_automation({ automation: automationLabel(source.id) });
+      case "plugin":
+      case "externalAgent":
+        return m.companion_usage_source_itself();
+      default: return groupLabel(group);
+    }
+  }
+  const groupKey = (g: UsageSourceGroup["group"]) => JSON.stringify(g);
+  /** 用量明细加费用；只有费用（例如只有搜索）时不写“还没有用量”。 */
+  function withDetails(t: UsageTotals): string {
+    const parts: string[] = [];
+    if (t.inputTokens || t.outputTokens || t.characters || t.audioMs || t.images) parts.push(details(t));
+    parts.push(money(t));
+    return parts.join(" · ");
+  }
+
   async function saveCompact(value: number) {
     if (savingCompact || !Number.isFinite(value) || value < 0) return;
     savingCompact = true;
@@ -80,6 +144,26 @@
           <ul class="m-0 list-none space-y-1 p-0 text-xs tabular-nums text-muted-foreground" data-testid="usage-by-kind">
             {#each summary.byKind as item (item.kind)}
               <li class="flex flex-wrap justify-between gap-2"><span class="text-foreground/85">{item.label}</span><span>{details(item.totals)}{item.totals.inputTokens ? ` · ${m.companion_usage_hit({ rate: formatHitRate(item.totals.cacheHitTokens, item.totals.inputTokens) })}` : ""} · {money(item.totals)}</span></li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
+      {#if summary.bySource?.length}
+        <div class="py-2">
+          <p class="m-0 mb-1.5 text-xs font-medium text-foreground/80">{m.companion_usage_by_source()}</p>
+          <ul class="m-0 list-none space-y-1.5 p-0 text-xs tabular-nums text-muted-foreground" data-testid="usage-by-source">
+            {#each summary.bySource as source (groupKey(source.group))}
+              <li data-testid={`usage-source-${source.group.kind}`}>
+                <div class="flex flex-wrap justify-between gap-2"><span class="text-foreground/85">{groupLabel(source.group)}</span><span>{withDetails(source.totals)}</span></div>
+                {#if source.group.kind === "legacy"}<p class="m-0 text-[11px] text-muted-foreground/80">{m.companion_usage_source_legacy_note()}</p>{/if}
+                {#if source.items.length > 1}
+                  <ul class="m-0 mt-0.5 list-none space-y-0.5 border-l border-border/70 py-0 pl-3 pr-0">
+                    {#each source.items as item (JSON.stringify(item.source))}
+                      <li class="flex flex-wrap justify-between gap-2"><span>{itemLabel(source.group, item.source)}</span><span>{money(item.totals)}</span></li>
+                    {/each}
+                  </ul>
+                {/if}
+              </li>
             {/each}
           </ul>
         </div>

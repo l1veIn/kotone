@@ -158,18 +158,25 @@ pub fn capture_frame() -> Result<Frame, String> {
     })
 }
 
-/// 截前台窗口、识别、写入跟踪。
-pub async fn read_chat(app: &AppHandle) -> Result<ChatSnapshot, String> {
+/// 截前台窗口、识别、写入跟踪。在线识别的费用记给 `by`（ADR 067）。
+pub async fn read_chat(
+    app: &AppHandle,
+    by: &kotone_core::catalog::Caller,
+) -> Result<ChatSnapshot, String> {
     let s = settings(app);
     ready_ocr_backend(app, &s)?;
     let frame = tauri::async_runtime::spawn_blocking(capture_frame)
         .await
         .map_err(|e| format!("截图线程异常：{e}"))??;
-    read_frame(app, frame).await
+    read_frame(app, frame, by).await
 }
 
-/// 识别一张已经截好的前台窗口、写入聊天跟踪。
-pub async fn read_frame(app: &AppHandle, frame: Frame) -> Result<ChatSnapshot, String> {
+/// 识别一张已经截好的前台窗口、写入聊天跟踪。在线识别的费用记给 `by`（ADR 067）。
+pub async fn read_frame(
+    app: &AppHandle,
+    frame: Frame,
+    by: &kotone_core::catalog::Caller,
+) -> Result<ChatSnapshot, String> {
     let s = settings(app);
     let (ocr_model, backend) = ready_ocr_backend(app, &s)?;
     let info = backend.info();
@@ -222,14 +229,15 @@ pub async fn read_frame(app: &AppHandle, frame: Frame) -> Result<ChatSnapshot, S
     let ocr_started = Instant::now();
     let language = info.default_language.clone();
     let ocr_backend = backend.clone();
+    let by = by.clone();
     let output = tauri::async_runtime::spawn_blocking(move || {
         let png = if online {
             kotone_tools::image::encode_png(&target).map_err(|e| e.to_string())?
         } else {
             Vec::new()
         };
-        ocr_backend
-            .recognize(
+        kotone_core::usage::with_source(&by, || {
+            ocr_backend.recognize(
                 &OcrInput {
                     width: target.width(),
                     height: target.height(),
@@ -243,7 +251,8 @@ pub async fn read_frame(app: &AppHandle, frame: Frame) -> Result<ChatSnapshot, S
                 &OcrCancel::new(),
                 Instant::now() + OCR_DEADLINE,
             )
-            .map_err(|e| format!("文字识别失败：{e}"))
+        })
+        .map_err(|e| format!("文字识别失败：{e}"))
     })
     .await
     .map_err(|e| format!("文字识别线程异常：{e}"))??;
@@ -395,7 +404,7 @@ pub async fn read(
         )
         .cloned();
     match picked {
-        Some(m) if m.id == method::SCREEN => read_chat(app).await,
+        Some(m) if m.id == method::SCREEN => read_chat(app, caller).await,
         Some(m) if m.tool.is_some() && m.plugin_id().is_some_and(crate::plugins::host::hosts) => {
             read_via_plugin(m, &profile, caller).await
         }

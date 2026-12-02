@@ -340,7 +340,7 @@ impl Host for DesktopHost {
         region: [f64; 4],
         local_only: bool,
     ) -> BoxFuture<'static, Result<Vec<kotone_plugin_api::ScreenText>, String>> {
-        screen_text_task(&self.app, process, region, local_only)
+        screen_text_task(&self.app, &self.id, process, region, local_only)
     }
 
     /// 本地文字识别能不能用（ADR 043 D7：海斗三选一固定用本地识别，`ocr_engines::local_status`）。
@@ -487,7 +487,12 @@ impl Host for DesktopHost {
         if let Err(refusal) = self.gate.synthesize() {
             return Box::pin(async move { Err(refusal) });
         }
-        synthesize_pcm(&self.app, text)
+        // 谁调了这个工具就是谁要说的（她、外部 Agent、自动化）；插件自己（页面、后台）调的算插件
+        let by = self
+            .speaker
+            .clone()
+            .unwrap_or_else(|| Caller::plugin(&self.id));
+        synthesize_pcm(&self.app, text, Some(by))
     }
 
     /// 说一句（地基的 `say`，调用方 `Caller::Plugin{id}`；ADR 058 第 2 期以前叫 `Host::speak`）：插件关着就拒绝
@@ -610,19 +615,23 @@ impl Host for DesktopHost {
 // ---------- 宿主服务的实现：老宿主（DesktopHost）和插件桥的新宿主（`plugins::host`）共用 ----------
 
 /// 截前台窗口（要是 `process` 的）的一块区域、识别文字：在后台线程里用低于正常的优先级跑（照 aramhex：不用最低，
-/// 低配机器上会饿死）。
+/// 低配机器上会饿死）。在线识别的费用记给插件 `plugin`（ADR 067）。
 pub(crate) fn screen_text_task(
     app: &AppHandle,
+    plugin: &str,
     process: &str,
     region: [f64; 4],
     local_only: bool,
 ) -> BoxFuture<'static, Result<Vec<kotone_plugin_api::ScreenText>, String>> {
     let app = app.clone();
     let process = process.to_string();
+    let by = Caller::plugin(plugin);
     Box::pin(async move {
         tauri::async_runtime::spawn_blocking(move || {
             let _priority = BelowNormalThread::enter();
-            computer::screen_text(&app, &process, region, local_only)
+            kotone_core::usage::with_source(&by, || {
+                computer::screen_text(&app, &process, region, local_only)
+            })
         })
         .await
         .map_err(|e| e.to_string())?
@@ -630,9 +639,11 @@ pub(crate) fn screen_text_task(
 }
 
 /// 用她现在的声音合成 PCM（调用方先查过能不能用：老宿主是 [`gate::HostGate::synthesize`]，新宿主只在入口回调里）。
+/// 合成费用记给 `by`（ADR 067：说到游戏语音里的那一方）；None：入口那边已经按调用方认领过（`game_voice::say`）。
 pub(crate) fn synthesize_pcm(
     app: &AppHandle,
     text: &str,
+    by: Option<Caller>,
 ) -> BoxFuture<'static, Result<(Vec<f32>, u32), String>> {
     let app = app.clone();
     let text = text.to_string();
@@ -640,6 +651,9 @@ pub(crate) fn synthesize_pcm(
         tauri::async_runtime::spawn_blocking(move || {
             let (speaker, request) =
                 crate::foundation::output::voice::speaker_and_request(&app, &text)?;
+            if let Some(by) = by {
+                kotone_core::usage::claim_speech_by(&request.text, by);
+            }
             speaker.synthesize(request)
         })
         .await
