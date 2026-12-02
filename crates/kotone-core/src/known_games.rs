@@ -195,7 +195,7 @@ pub fn library_running_in(store: &StateStore, namespaces: &[String]) -> bool {
 /// 时退回过渡口子（[`library`]，插件关着也在）。权限表按游戏的“不许”、发聊天、读聊天的聊天区、热键冲突里的游戏按键用这一份
 /// ——“不许”不能因为游戏库关了就放行；后几样是**锚点第 68 行（关掉游戏库只影响靠它的事件触发的东西）与原则 6（地基不写游戏
 /// 知识）的取舍，待玩家定（进度日志 1c）**，定之前取“玩家看到的不变”。热键的“只在游戏里”、提权提示、独占全屏保护照 [`games`]
-/// （ADR 069 明写它们随游戏库关掉）。第 1e 期删过渡口子时一起定。
+/// （ADR 069 明写它们随游戏库关掉）。第 1f 期删过渡口子时一起定。
 pub fn games_or_library() -> Vec<KnownGame> {
     let sources = SOURCES.read().unwrap_or_else(|e| e.into_inner()).clone();
     let namespaces = sources.map(|n| n()).unwrap_or_default();

@@ -200,6 +200,21 @@ test("words the glossary says not to use stay out of everything players see or s
     const messages = JSON.parse(readFileSync(p.zh, "utf8"));
     for (const [key, value] of Object.entries(messages)) check(`plugins/${p.id}/messages ${key}`, String(value));
   }
+  // 走插件桥的内置插件（游戏库，ADR 069 第 4 期）没有 zh-CN.json：清单和页面里写的中文就是键，英文在 messages/en.json；
+  // 键就是玩家看到的中文。它带给她的技能（skills/<id>/SKILL.md，她照着说）也查
+  for (const id of pluginIds) {
+    if (pluginCatalogs.some((p) => p.id === id)) continue;
+    let en: Record<string, unknown> = {};
+    try { en = JSON.parse(readFileSync(join(pluginsDir, id, "messages", "en.json"), "utf8")); } catch { continue; }
+    for (const key of Object.keys(en)) check(`plugins/${id}/messages/en.json 的键`, key);
+    let skills: string[] = [];
+    try { skills = readdirSync(join(pluginsDir, id, "skills")); } catch { /* 没带技能 */ }
+    for (const skill of skills) {
+      let text = "";
+      try { text = readFileSync(join(pluginsDir, id, "skills", skill, "SKILL.md"), "utf8"); } catch { continue; }
+      text.split(/\r?\n/).forEach((line, index) => check(`plugins/${id}/skills/${skill}/SKILL.md:${index + 1}`, line));
+    }
+  }
   for (const id of pluginIds) {
     let toml = "";
     try { toml = readFileSync(join(pluginsDir, id, "plugin.toml"), "utf8"); } catch { continue; }

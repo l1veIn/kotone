@@ -11,7 +11,7 @@ import type { PluginMessages } from "./mcpServers";
 import { m } from "./paraglide/messages.js";
 import { pluginsStore } from "./plugins";
 import { openLocation, openTarget } from "./stores/navigation";
-import { thirdPartyText } from "./pluginI18n";
+import { pluginMessagesOf, thirdPartyText } from "./pluginI18n";
 
 /** 目录里的一项（后端 `kotone_core::config::ops::describe`）。 */
 export interface ConfigField {
@@ -55,11 +55,10 @@ export function namespaceOf(key: string): { namespace: ConfigNamespace; plugin: 
   return { namespace: "kotone", plugin: null };
 }
 
-/** 插件自己的文字（`messages/<语言>.json`，经插件清单的 `remote.i18n`）。 */
+/** 插件自己的文字（`messages/<语言>.json`，经插件清单的 `remote.i18n`；走插件桥的内置插件经 `bridge.i18n`）。 */
 function pluginMessages(plugin: string | null): PluginMessages | null {
   if (!plugin) return null;
-  const info = get(pluginsStore).find((p) => p.manifest.id === plugin) as { remote?: { i18n?: PluginMessages | null } } | undefined;
-  return info?.remote?.i18n ?? null;
+  return pluginMessagesOf(get(pluginsStore).find((p) => p.manifest.id === plugin));
 }
 
 /** 这一项给玩家看的字换成界面语言的：插件的设置、插件带的自动化的参数照插件自己的文字；Kotone 自己的照原样。 */

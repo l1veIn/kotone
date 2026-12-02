@@ -4,6 +4,9 @@
   /** 有 App 框正在问玩家开不开外部链接（全部 App 框共用：同一时间只问一个）。 */
   let linkAsking = false;
 
+  /** 有 App 正在存文件（`ui/download-file`，全部 App 框共用：同一时间只认一个，保存对话框开着时再来的回 isError）。 */
+  let downloading = false;
+
   /** 关掉前等 App 回 `ui/resource-teardown` 最多多久（App 不回就照样关）。 */
   const TEARDOWN_MS = 1_500;
 
@@ -108,6 +111,11 @@
   //   确认框：自定义连接器一律先问，正在问时再来的不弹框、直接回 isError，claude.com/docs/connectors/building/mcp-apps/external-links）。
   //   App 不一定是玩家点了才请求（聊天卡片在后台加载着，第三方 App 想调就调），直接打开会把浏览器弹到游戏上面（共享资源评估
   //   第二节第 5 条）。`ui://kotone/<本插件>/<页面>?参数` 是 Kotone 里面的页面，直接打开；
+  // - 存文件（`ui/download-file`，游戏库的导出）：宿主弹保存对话框（文件名是 App 给的），玩家选了地方才写，取消回 isError；
+  //   只认内嵌的内容，不替 App 去取链接（$lib/mcpApps 的 saveAppDownload）。保守起见（第 1e 期审查）**先只开给走插件桥的内置
+  //   插件的完整页面**（fullscreen；第三方 App、聊天卡片和小页面（inline）一律回 isError），同一时间只认一个请求，其余回 isError；
+  // - 走插件桥的内置插件（游戏库）的宿主信息里多一项 `kotoneCompanion`：伙伴现在的名字（页面上的字写名字，不写死“她”；改名时
+  //   发 host-context-changed）。第三方 App 不给；
   // - 请求换显示方式：聊天卡片请求 fullscreen 时在右侧栏打开完整页面，自己还是 inline；pip 先不支持（方案第 4 期映射到覆盖层）；
   // - `ui/message`（替玩家往聊天里发话）：先不给，回 isError（往聊天和她的上下文里放东西是大权力，ADR 039 D3）；
   // - `ui/update-model-context`：第一版不支持（ADR 066），回 JSON-RPC 错误、不存、不进她的上下文（宿主能力里也不声明它）；
@@ -128,10 +136,11 @@
   import { appearancePreferences } from "$lib/appearance/appearancePreferences";
   import { currentLocale } from "$lib/locale";
   import { registerOpenApp } from "$lib/mcpAppTeardown";
-  import { callAppTool, mcpToolName, openApp, parseAppLink, pluginInfo, readAppResource, toCallToolResult, type CallToolResult } from "$lib/mcpApps";
+  import { callAppTool, mcpToolName, openApp, parseAppLink, pluginInfo, readAppResource, saveAppDownload, toCallToolResult, type AppDownload, type CallToolResult } from "$lib/mcpApps";
   import { pluginCall } from "$lib/plugins";
+  import { companionName } from "$lib/stores/companion";
   import { FLOATING_CARD_MAX, type FloatingCardMax } from "$lib/floating";
-  import { FLOATING_PLUGIN_APP, FROM_PAGE } from "$lib/pluginUi";
+  import { bridgeOf, FLOATING_PLUGIN_APP, FROM_PAGE } from "$lib/pluginUi";
   import { PAGE_MATCH } from "$plugins/lol/ui/types";
   import { m } from "$lib/paraglide/messages.js";
   import * as Dialog from "$lib/components/ui/dialog";
@@ -306,7 +315,10 @@
       // 推了结果就告诉 App 是哪个工具开的它（App 等结果，不自己再取一遍）
       const args = Object.fromEntries(Object.entries(plain(params) as Record<string, unknown>).filter(([key]) => key !== FROM_PAGE));
       const withArgs = data == null && Object.keys(args).length > 0;
-      const info = data != null || withArgs ? await pluginInfo(app.plugin) : null;
+      const owner = await pluginInfo(app.plugin);
+      // 走插件桥的内置插件（游戏库）：编进 Kotone 的、Kotone 自己的；第三方插件（remote）不算
+      const builtinBridge = !!bridgeOf(owner) && !(owner as { remote?: unknown } | null)?.remote;
+      const info = data != null || withArgs ? owner : null;
       // 这一页的工具（她调的、或只给页面用的，例如单局详情的 lol.game）
       const pageTool = info?.tools.find((t) => t.page === uri && (data != null || t.visibility.includes("app")))?.name;
       let pushed: CallToolResult | null = data != null ? { content: [], structuredContent: plain(data) as Record<string, unknown> } : null;
@@ -342,11 +354,12 @@
         styles: { variables: hostStyles() },
         ...(inFloating && displayMode === "inline" && app.plugin === "lol" && uri === PAGE_MATCH ? { kotoneSurface: "floating" } : {}),
         ...(tool ? { toolInfo: { tool: { name: mcpToolName(tool), inputSchema: { type: "object" } } } } : {}),
+        ...(builtinBridge ? { kotoneCompanion: get(companionName) } : {}),
       };
       const b = new AppBridge(
         null,
         { name: "Kotone", version: __APP_VERSION__ },
-        { openLinks: {}, serverTools: {}, serverResources: {}, logging: {} },
+        { openLinks: {}, serverTools: {}, serverResources: {}, logging: {}, downloadFile: {} },
         { hostContext: context },
       );
       bridge = b;
@@ -369,6 +382,20 @@
           return { isError: true };
         }
         return {};
+      };
+      // App 要存文件（导出）：宿主弹保存对话框，玩家选了地方才写；取消了 App 收到 isError。只给走插件桥的内置插件的完整页面，
+      // 同一时间只认一个
+      b.ondownloadfile = async ({ contents }) => {
+        if (!builtinBridge || displayMode !== "fullscreen" || downloading) return { isError: true };
+        downloading = true;
+        try {
+          return (await saveAppDownload(app.plugin, contents as unknown as AppDownload[])) ? {} : { isError: true };
+        } catch (e) {
+          console.debug("[mcp app] download", e);
+          return { isError: true };
+        } finally {
+          downloading = false;
+        }
       };
       b.onmessage = async () => ({ isError: true });
       b.onupdatemodelcontext = async () => {
@@ -412,6 +439,11 @@
         if (initialized) b.setHostContext(context);
       };
       cleanups.push(resolvedTheme.subscribe((theme) => update({ theme, styles: { variables: hostStyles() } })));
+      if (builtinBridge) {
+        cleanups.push(companionName.subscribe((name) => {
+          if (name !== context.kotoneCompanion) update({ kotoneCompanion: name });
+        }));
+      }
       // 只换配色（明暗没变）：等这一轮把新配色写到 <html> 上以后再量
       cleanups.push(appearancePreferences.subscribe(() => queueMicrotask(() => {
         if (!disposed) update({ styles: { variables: hostStyles() } });

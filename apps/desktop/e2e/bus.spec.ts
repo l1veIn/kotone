@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 // ADR 057 第 3 期：表示“发生了一件事”的都走一个 Tauri 事件 `kotone://bus`（载荷是总线上的事件），界面按 `type` 自己挑：
-// 「游戏列表」看游戏的事刷新（以前是 `kotone://game`）、“听”的状态看 `hearing.status`（以前是 `kotone://hearing`）、
+// “听”的状态看 `hearing.status`（以前是 `kotone://hearing`）、
 // 「自动化」看 `automation.saved` / `automation.deleted`（以前另发 `kotone://automations-updated`）。界面行为和以前一样。
 
 declare global {
@@ -53,25 +53,8 @@ async function openNative(page: Page) {
 const count = (page: Page, command: string) =>
   page.evaluate((c) => window.busTest.calls.filter((x) => x === c).length, command);
 
-test("the game list refreshes on game events from the bus, not on Kotone's own", async ({ page }) => {
-  await openNative(page);
-  await page.getByTestId("settings-nav-game").click();
-  await expect.poll(() => count(page, "game_state")).toBeGreaterThan(0);
-  const before = await count(page, "game_state");
-  await page.evaluate(() => window.busTest.bus("game.started", { kind: "plugin", id: "game-library" }, {}, "lol"));
-  await expect.poll(() => count(page, "game_state")).toBe(before + 1);
-  // 第三方插件、游戏插件报的也算游戏的事
-  await page.evaluate(() => window.busTest.bus("zzz-od.run_finished", { kind: "plugin", id: "zzz-od" }, { to: "success" }, "zzz"));
-  await expect.poll(() => count(page, "game_state")).toBe(before + 2);
-  // Kotone 自己报的（下载进度、听的状态……）不让游戏列表刷新
-  await page.evaluate(() => window.busTest.bus("model.download.progress", { kind: "kotone" }, { id: "m" }));
-  await page.waitForTimeout(300);
-  expect(await count(page, "game_state")).toBe(before + 2);
-  // 旧名字不再有人听
-  await page.evaluate(() => window.busTest.legacy("kotone://game"));
-  await page.waitForTimeout(300);
-  expect(await count(page, "game_state")).toBe(before + 2);
-});
+// 「游戏列表」收到游戏的事就刷新那一条删了（ADR 069 第 4 期）：那一页成了游戏库插件的页面（MCP App），自己每 5 秒问游戏库在玩什么，
+// 宿主不再替它听总线。
 
 test("the automation page reloads when the bus says an automation was saved or deleted", async ({ page }) => {
   await openNative(page);

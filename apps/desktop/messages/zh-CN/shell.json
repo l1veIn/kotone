@@ -3,7 +3,6 @@
   "shell_assistant_speech_download_desktop_only": "请在桌面应用中下载语音模型。",
   "shell_assistant_preview_output_desktop_only": "浏览器预览不播放语音或显示系统弹幕；请在桌面应用中测试。",
   "shell_assistant_call_desktop_only": "呼叫仅限桌面版",
-  "shell_ipc_launch_game_preview": "浏览器预览不能打开游戏",
   "shell_asr_state_stopped": "未启动",
   "shell_asr_state_starting": "准备中",
   "shell_asr_state_running": "已启动",

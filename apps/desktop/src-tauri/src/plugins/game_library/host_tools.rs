@@ -104,7 +104,7 @@ pub(crate) async fn invoke(
                 .unwrap()
                 .active_profile_id
                 .clone();
-            Ok(json!({"profiles": crate::list_profiles(), "activeProfileId": active}))
+            Ok(json!({"profiles": list_profiles(), "activeProfileId": active}))
         }
         c::TOOL_PROFILES_SAVE => {
             let ProfileArgs { profile } = parse(tool, args)?;
@@ -119,7 +119,7 @@ pub(crate) async fn invoke(
             ) {
                 return Err(HostError::PlayerOnly(format!("没有保存：{reason}")));
             }
-            crate::save_profile(profile)?;
+            save_profile(profile)?;
             crate::foundation::host_tools::notify_settings_changed(app);
             Ok(json!({"saved": id}))
         }
@@ -134,7 +134,7 @@ pub(crate) async fn invoke(
             ) {
                 return Err(HostError::PlayerOnly(format!("没有删除：{reason}")));
             }
-            let outcome = crate::delete_profile(id)?;
+            let outcome = kotone_core::profile::delete_profile(&id)?;
             crate::foundation::host_tools::notify_settings_changed(app);
             to_json(outcome)
         }
@@ -182,4 +182,44 @@ pub(crate) async fn invoke(
         }
         other => Err(HostError::Failed(format!("桌面端未实现工具 {other}"))),
     }
+}
+
+/// 旧的游戏配置（`profiles.list`，第 1f 期跟 `profiles.*` 一起删）：陪玩说明搬进了她的游戏记忆的游戏标出来（ADR 072，一份数据）。
+fn list_profiles() -> Vec<kotone_core::profile::GameProfile> {
+    let moved = crate::companion::game_notes::moved();
+    let mut profiles = kotone_core::profile::list();
+    for profile in &mut profiles {
+        profile.notes_in_memory = moved.contains(&profile.id);
+    }
+    profiles
+}
+
+/// 存一个旧的游戏配置（`profiles.save`，第 1f 期删）。陪玩说明搬进了她的记忆的游戏，这一栏照原来的（在角色页「记忆」改）；
+/// 内置的（lol / dota2 / cs2 / genshin / zzz / generic）同步推导 removedBuiltinHotwords：内置热词 − 传入的热词 = 玩家删掉的
+/// 内置热词。
+fn save_profile(mut profile: kotone_core::profile::GameProfile) -> Result<(), String> {
+    use kotone_core::profile::GameProfile;
+    if crate::companion::game_notes::moved().contains(&profile.id) {
+        profile.companion_notes = kotone_core::profile::get(&profile.id)
+            .map(|p| p.companion_notes)
+            .unwrap_or_default();
+    }
+    let builtin = match profile.id.as_str() {
+        "lol" => Some(GameProfile::builtin_lol()),
+        "dota2" => Some(GameProfile::builtin_dota2()),
+        "cs2" => Some(GameProfile::builtin_cs2()),
+        "genshin" => Some(GameProfile::builtin_genshin()),
+        "zzz" => Some(GameProfile::builtin_zzz()),
+        "generic" => Some(GameProfile::builtin_generic()),
+        _ => None,
+    };
+    if let Some(builtin) = builtin {
+        profile.removed_builtin_hotwords = builtin
+            .hotwords
+            .iter()
+            .filter(|w| !profile.hotwords.contains(w))
+            .cloned()
+            .collect();
+    }
+    kotone_core::profile::save(&profile)
 }

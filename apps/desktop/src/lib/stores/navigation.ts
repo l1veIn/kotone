@@ -129,7 +129,7 @@ const PLUGIN_NAMES: Record<string, string> = {
 
 // 「提醒助手」退掉了（ADR 052）：提醒在「自动化」里，旧写法跳到那里
 const PAGES: Record<string, "automation" | "game" | "about"> = {
-  "自动化": "automation", "游戏列表": "game", "游戏": "game", "游戏适配": "game", "关于": "about", "提醒助手": "automation",
+  "自动化": "automation", "游戏库": "game", "游戏列表": "game", "游戏": "game", "游戏适配": "game", "关于": "about", "提醒助手": "automation",
 };
 
 /** 旧版「设置 → 其他热键」里的热键现在分散在几处（「设置 → 热键」一页列出全部，ADR 040）；按第三段（热键名）分，认不出就去「设置 → 热键」。 */

@@ -52,25 +52,8 @@ test("the League of Legends plugin opens from 插件 with the client-data switch
   await expect(client).toHaveAttribute("aria-checked", "false");
   expect((await settings(page)).plugins?.lol?.sources?.client).toBe(false);
 
-  // 游戏配置页：英雄联盟那一节是插件给的，开关是同一个；游戏事件只剩通用的
-  await page.getByTestId("settings-nav-game").click();
-  await page.locator('[data-game-id="tencent:lol"]').getByTestId("installed-game-detail").click();
-  const lol = page.getByTestId("game-profile-lol");
-  await lol.getByRole("button", { name: "编辑", exact: true }).click();
-  const section = page.getByTestId("game-related-plugins").getByTestId("game-profile-lol-data");
-  await expect(section).toContainText("英雄联盟插件");
-  await expect(section.getByTestId("profile-lol-data")).toHaveAttribute("aria-checked", "false");
-  const events = lol.getByTestId("game-profile-events");
-  await expect(events.getByTestId("game-profile-events-list")).not.toContainText("拿了大龙");
-  await expect(events.getByTestId("game-profile-events-off")).toContainText("读客户端数据");
-  // 在游戏配置页打开回来，插件页上也变了
-  await section.getByTestId("profile-lol-data").click();
-  await expect(section.getByTestId("profile-lol-data")).toHaveAttribute("aria-checked", "true");
-  expect((await settings(page)).plugins?.lol?.sources?.client).toBe(true);
-  await expect(events.getByTestId("game-profile-events-list")).toContainText("拿了大龙");
-  await section.getByTestId("game-profile-lol-open").click();
-  await page.getByTestId("plugin-settings-button").click();
-  await expect(page.getByTestId("plugin-settings").getByTestId("plugin-lol-source-client")).toHaveAttribute("aria-checked", "true");
+  // 以前这里接着看游戏配置页里英雄联盟那一节（同一个开关、游戏事件）：游戏配置页删了，游戏库的页面不再嵌别的插件的东西
+  // （ADR 066 的表：gameSection 挪进英雄联盟自己的设置；ADR 069 第 4 期），那一段删了。
 });
 
 test("插件 lists the plugin as a card; turning the whole plugin off greys out its data switch", async ({ page }, testInfo) => {

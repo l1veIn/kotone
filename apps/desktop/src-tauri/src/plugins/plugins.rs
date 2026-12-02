@@ -1265,6 +1265,10 @@ pub fn list(app: &AppHandle) -> Value {
                     item["remote"] = super::host::third_party::describe(r);
                 } else {
                     item["about"] = builtin_about(&m.id, &version);
+                    // 走插件桥的内置插件：翻译、页面（MCP App）、是不是游戏库（ADR 069 第 4 期）
+                    if let Some(builtin) = super::host::builtin::find(&m.id) {
+                        item["bridge"] = super::host::builtin::describe(builtin);
+                    }
                 }
                 item
             })
@@ -1565,6 +1569,8 @@ visible_to = ["page"]
             slow: &[],
             enabled_by_default: true,
             automations: &[],
+            messages: &[],
+            skills: &[],
         }];
         let audiences = Audiences::of(&builtins);
         let plugin: Arc<dyn Plugin> = Arc::new(BridgePlugin::new(&builtins[0]));
@@ -1689,6 +1695,50 @@ visible_to = ["page"]
         assert!(check("lol", "nope.tool")
             .unwrap_err()
             .contains("没有叫 nope.tool"));
+    }
+
+    /// ADR 069 第 4 期：走插件桥的内置插件（游戏库）的页面调它给页面的工具，记为玩家（ADR 066），和第三方的一样；只给自动化的
+    /// （关游戏、切频道）页面调不了；别的插件的页面不能调游戏库的工具，游戏库的页面也不能调别人的。
+    #[test]
+    fn the_game_library_page_counts_as_the_player() {
+        let check = |page: &str, tool: &str| -> Result<Caller, String> {
+            page_call(page, tool).map(|(plugin, caller)| {
+                assert_eq!(plugin.manifest().id, "game-library");
+                caller
+            })
+        };
+        for tool in [
+            "game-library.games",
+            "game-library.save",
+            "game-library.remove",
+            "game-library.icon",
+            "game-library.console",
+            "game-library.find",
+            "game-library.launch",
+            "game-library.focus",
+            "game-library.update",
+            "game-library.state",
+            "game-library.export",
+            "game-library.import",
+        ] {
+            assert_eq!(check("game-library", tool), Ok(Caller::Player), "{tool}");
+        }
+        for tool in ["game-library.close", "game-library.channel.next"] {
+            let refused = check("game-library", tool).unwrap_err();
+            assert!(refused.contains("不给页面用"), "{tool}：{refused}");
+        }
+        let other = check("lol", "game-library.save").unwrap_err();
+        assert!(other.contains("lol 的页面不能调"), "{other}");
+        let lol_page_tool = find("lol")
+            .unwrap()
+            .tools()
+            .into_iter()
+            .find(|t| t.for_app())
+            .expect("英雄联盟有给页面的工具");
+        let cross = page_call("game-library", &lol_page_tool.name)
+            .map(|(_, caller)| caller)
+            .unwrap_err();
+        assert!(cross.contains("game-library 的页面不能调"), "{cross}");
     }
 
     #[test]

@@ -556,6 +556,51 @@ impl Workspace {
         std::fs::read_to_string(&file).map_err(|_| format!("技能 {name} 里没有 {rel}"))
     }
 
+    /// 她看得到的全部技能：工作区里的，加上开着的插件带来的（[`crate::plugin_skills`]；和工作区里重名的不算，玩家自己的优先），
+    /// 按名字排序。
+    pub fn all_skills(&self) -> Vec<SkillInfo> {
+        self.all_skills_with(&crate::plugin_skills::current())
+    }
+
+    /// 同 [`Workspace::all_skills`]，插件的技能由调用方给。
+    pub fn all_skills_with(&self, plugin: &[crate::plugin_skills::PluginSkill]) -> Vec<SkillInfo> {
+        let mut out = self.skills();
+        for skill in plugin {
+            if !out.iter().any(|s| s.name == skill.info.name) {
+                out.push(skill.info.clone());
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
+    /// 读技能（`skill.view`）：工作区里有的读工作区的（见 [`Workspace::skill_view`]）；没有的再看开着的插件带来的（只有
+    /// `SKILL.md` 一份全文，没有附件）。
+    pub fn skill_view_all(&self, name: &str, path: Option<&str>) -> Result<String, String> {
+        self.skill_view_with(&crate::plugin_skills::current(), name, path)
+    }
+
+    /// 同 [`Workspace::skill_view_all`]，插件的技能由调用方给。
+    pub fn skill_view_with(
+        &self,
+        plugin: &[crate::plugin_skills::PluginSkill],
+        name: &str,
+        path: Option<&str>,
+    ) -> Result<String, String> {
+        let own = self.skill_view(name, path);
+        if own.is_ok() || self.skills().iter().any(|s| s.name == name) {
+            return own;
+        }
+        match plugin.iter().find(|s| s.info.name == name) {
+            Some(skill) if path.is_none_or(|p| p == SKILL_FILE) => Ok(skill.content.clone()),
+            Some(_) => Err(format!(
+                "技能 {name} 是插件带来的，只有 {SKILL_FILE}，没有 {}",
+                path.unwrap_or_default()
+            )),
+            None => own,
+        }
+    }
+
     /// 改 Skill 前留一份旧版本（`skills/.versions/<name>/<毫秒>/`，OpenClaw：改动可撤销）。
     fn backup(&self, name: &str) -> Result<(), String> {
         let dir = self.skill_dir(name)?;
@@ -647,7 +692,7 @@ impl Workspace {
             user: read(&self.dir.join(USER)),
             memory: read(&self.dir.join(MEMORY)),
             game,
-            skills: self.skills(),
+            skills: self.all_skills(),
         }
     }
 }

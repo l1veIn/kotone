@@ -10,6 +10,7 @@
   import { getAutomation, setPluginAutomation, type Automation, type AutomationInstance } from "$lib/automation";
   import { describeTrigger, eventCatalog } from "$lib/gameEvents";
   import { pluginsStore } from "$lib/plugins";
+  import { localizeSettingsForm, pluginMessagesOf, thirdPartyText } from "$lib/pluginI18n";
   import type { SettingsChange, SettingsForm } from "$lib/pluginSettings";
   import { companionName } from "$lib/stores/companion";
   import { errText, settingsStore, toast } from "$lib/stores/ui";
@@ -24,22 +25,27 @@
   } = $props();
 
   const view = $derived(item.instance as AutomationInstance);
+  // 给玩家看的字（名字、说明、参数）照插件自己的文字换成界面语言的（第三方的 remote.i18n、走插件桥的内置插件的 bridge.i18n）
+  const i18n = $derived(pluginMessagesOf($pluginsStore.find((p) => p.manifest.id === view.plugin)));
+  const tr = (text: string) => thirdPartyText(i18n, text);
+  const name = $derived(tr(item.name));
   const catalog = $derived(eventCatalog($pluginsStore, $settingsStore));
   let busy = $state(false);
   let paramsOpen = $state(false);
   let sourceOpen = $state(false);
   let file = $state<string | null>(null);
 
-  /** 参数照插件设置的表单画（同一个字段定义）。 */
+  /** 参数照插件设置的表单画（同一个字段定义），字换成界面语言的。 */
   function formOf(automation: Automation): SettingsForm {
     const instance = automation.instance as AutomationInstance;
-    return { plugin: automation.id, version: 0, fields: instance.fields, groups: [], values: instance.values, secrets: {} };
+    const form = { plugin: automation.id, version: 0, fields: instance.fields.map((f) => ({ ...f })), groups: [], values: instance.values, secrets: {} };
+    return localizeSettingsForm(form, i18n);
   }
   const form = $derived(formOf(item));
 
   function blockedText(instance: AutomationInstance): string {
     switch (instance.blocked) {
-      case "pluginOff": return m.auto_plugin_blocked_plugin_off({ plugin: instance.pluginName });
+      case "pluginOff": return m.auto_plugin_blocked_plugin_off({ plugin: tr(instance.pluginName) });
       case "needsPermission": return m.auto_plugin_blocked_needs_permission();
       default: return m.auto_plugin_blocked_other({ reason: String(instance.blocked) });
     }
@@ -50,7 +56,7 @@
     busy = true;
     try {
       await setPluginAutomation(item.id, { enabled });
-      toast(true, enabled ? m.auto_plugin_turned_on({ name: item.name }) : m.auto_plugin_turned_off({ name: item.name }));
+      toast(true, enabled ? m.auto_plugin_turned_on({ name }) : m.auto_plugin_turned_off({ name }));
       onChanged();
     } catch (error) {
       toast(false, m.auto_plugin_change_failed({ error: errText(error) }));
@@ -81,13 +87,13 @@
   data-blocked={view.blocked ?? ""}>
   <div class="flex items-start gap-3 px-4 py-3">
     <Switch class="mt-0.5" data-testid="plugin-automation-toggle" checked={view.enabled} disabled={busy}
-      aria-label={m.auto_plugin_toggle_aria({ name: item.name })} onCheckedChange={(checked) => void toggle(checked)} />
+      aria-label={m.auto_plugin_toggle_aria({ name })} onCheckedChange={(checked) => void toggle(checked)} />
     <div class="min-w-0 flex-1">
-      <p class="m-0 truncate text-[13px] font-medium text-foreground" data-testid="plugin-automation-name">{item.name}</p>
-      {#if item.description}<p class="m-0 mt-0.5 text-xs text-muted-foreground">{item.description}</p>{/if}
+      <p class="m-0 truncate text-[13px] font-medium text-foreground" data-testid="plugin-automation-name">{name}</p>
+      {#if item.description}<p class="m-0 mt-0.5 text-xs text-muted-foreground" data-testid="plugin-automation-description">{tr(item.description)}</p>{/if}
       <p class="m-0 mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
         {#if item.on}<span class="flex items-center gap-1" data-testid="plugin-automation-trigger"><Gamepad2 class="size-3" />{describeTrigger(item.on, catalog)}</span>{/if}
-        {#if view.fields.length}<span data-testid="plugin-automation-values">{view.fields.map((f) => {
+        {#if view.fields.length}<span data-testid="plugin-automation-values">{form.fields.map((f) => {
           const short = f.key.split(".").pop() ?? f.key;
           const value = view.values[short];
           return m.auto_plugin_value({ label: f.label, value: typeof value === "string" ? (f.optionLabels?.[value] ?? value) : JSON.stringify(value ?? "") });
@@ -103,7 +109,7 @@
       {#if view.notice}
         <p class="m-0 mt-1 text-xs text-warning" data-testid="plugin-automation-notice">{m.auto_plugin_notice({
           version: view.notice.version,
-          params: view.notice.params.map((label) => m.auto_plugin_notice_param({ label })).join(listSeparator()),
+          params: view.notice.params.map((label) => m.auto_plugin_notice_param({ label: tr(label) })).join(listSeparator()),
         })}</p>
       {/if}
     </div>
@@ -123,7 +129,7 @@
   </div>
   {#if paramsOpen}
     <div class="mx-4 mb-3 rounded-xl border border-hairline bg-background/40 px-3 pb-3">
-      <PluginSettingsForm {form} name={view.pluginName} title={m.auto_plugin_params_title()} testid="plugin-automation-params"
+      <PluginSettingsForm {form} name={tr(view.pluginName)} title={m.auto_plugin_params_title()} testid="plugin-automation-params"
         save={saveParams} onsaved={() => {}} />
     </div>
   {/if}

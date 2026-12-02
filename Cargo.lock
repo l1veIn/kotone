@@ -2844,6 +2844,7 @@ dependencies = [
 name = "kotone-plugin-game-library"
 version = "0.2.0"
 dependencies = [
+ "chrono",
  "image",
  "kotone-plugin",
  "serde",

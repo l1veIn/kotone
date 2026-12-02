@@ -9,7 +9,7 @@
 //! 发聊天的方法、热词、读聊天的区域（ADR 069 第 2 期下半，[`crate::chat`]）也记在同一个 `games.json` 里：自带游戏上玩家改了的
 //! 按键整份记、热词只记加了删了哪些；“没对上游戏时”那一份记在 `defaultChat` / `defaultHotwords`。
 //!
-//! 插件自己（看进程、工具）和外壳（经 crate 直接读，旧游戏中心、旧设置页、`game.*` 旧工具、地基的兼容标记）都用这一份；同一个
+//! 插件自己（看进程、工具、页面）和外壳（经 crate 直接读，旧游戏中心、`game.*` 旧工具、游戏库关着时地基退回的数据）都用这一份；同一个
 //! 进程里改文件时拿 [`WRITE`] 这把锁，每次读都读文件（文件很小），两边看到的总是一样的。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,6 +40,8 @@ const MAX_LAUNCH_PATH: usize = 1024;
 pub const MAX_JSON_BYTES: u64 = 1024 * 1024;
 /// 图标最大多大。
 pub const MAX_ICON_BYTES: u64 = 2 * 1024 * 1024;
+/// 页面交过来导入的文件最大多大（和 `.kprofile` 包的上限一样）。
+pub const MAX_IMPORT_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_ICON_SIDE: u32 = 2048;
 
 /// 游戏库里的一个游戏。
@@ -114,7 +116,7 @@ fn builtin_icon(name: &str) -> Option<&'static [u8]> {
     }
 }
 
-/// 玩家改一个游戏（旧页面写穿过来、导入）：名字、进程名、启动路径、图标。标记不在这里：照原来的，新游戏用默认。
+/// 玩家改一个游戏（游戏库的页面、导入）：名字、进程名、启动路径、图标。标记不在这里：照原来的，新游戏用默认。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Edit {
     pub id: String,
@@ -456,6 +458,67 @@ impl Library {
             ));
         }
         self.save(&edit, icon)
+    }
+
+    /// 改一个游戏的两个兼容标记（ADR 069 第 4 期，玩家在游戏库的页面上逐个开关）：自带的游戏只记和自带数据不一样的。
+    pub fn set_flags(
+        &self,
+        id: &str,
+        needs_elevated_input: bool,
+        exclusive_fullscreen: bool,
+    ) -> Result<(), String> {
+        if self.get(id).is_none() {
+            return Err(format!("游戏库里没有 {id}"));
+        }
+        let builtin = builtin_games().into_iter().find(|g| g.id == id);
+        self.update(|stored| {
+            let at = match stored.games.iter().position(|e| e.id == id) {
+                Some(at) => at,
+                None => {
+                    stored.games.push(Entry {
+                        id: id.to_string(),
+                        ..Entry::default()
+                    });
+                    stored.games.len() - 1
+                }
+            };
+            let entry = &mut stored.games[at];
+            match &builtin {
+                Some(base) => {
+                    entry.needs_elevated_input = (needs_elevated_input
+                        != base.needs_elevated_input)
+                        .then_some(needs_elevated_input);
+                    entry.exclusive_fullscreen = (exclusive_fullscreen
+                        != base.exclusive_fullscreen)
+                        .then_some(exclusive_fullscreen);
+                    if entry.is_empty_override() {
+                        stored.games.remove(at);
+                    }
+                }
+                None => {
+                    entry.needs_elevated_input = Some(needs_elevated_input);
+                    entry.exclusive_fullscreen = Some(exclusive_fullscreen);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// 导入一个文件的内容（游戏库的页面在沙盒里，拿不到文件路径，只拿得到玩家选的文件的字节）：先写进数据目录里的临时文件，
+    /// 再照 [`Library::import_file`] 导入，导完删掉临时文件。
+    pub fn import_bytes(&self, bytes: &[u8]) -> Result<Game, String> {
+        let dir = self.dir.as_ref().ok_or("游戏库没有数据目录，存不了")?;
+        if bytes.len() as u64 > MAX_IMPORT_BYTES {
+            return Err(format!("文件不能超过 {}MB", MAX_IMPORT_BYTES / 1024 / 1024));
+        }
+        std::fs::create_dir_all(dir).map_err(|e| format!("建游戏库的数据目录失败：{e}"))?;
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = dir.join(format!("import-{}-{n}.tmp", std::process::id()));
+        std::fs::write(&tmp, bytes).map_err(|e| format!("写临时文件失败：{e}"))?;
+        let out = self.import_file(&tmp);
+        let _ = std::fs::remove_file(&tmp);
+        out
     }
 
     /// 去掉一个游戏：玩家自己加的删掉（连图标）；自带的不再认。

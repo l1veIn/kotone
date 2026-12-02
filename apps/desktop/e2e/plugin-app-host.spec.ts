@@ -38,8 +38,9 @@ const PUSH = {
 };
 // i18n-ignore-end
 
-/** 设置窗口（聊天页）：hello 装好了，对话里有一张它的卡片。`light`：先用浅色主题（默认是深色）；`servers`：装了哪些第三方插件。 */
-async function openChat(page: Page, { light = false, servers = [HELLO] as unknown[] } = {}) {
+/** 设置窗口（聊天页）：hello 装好了，对话里有一张它的卡片。`light`：先用浅色主题（默认是深色）；`servers`：装了哪些第三方插件；
+ * `push`：换成哪一条推送（默认 hello 的卡片）。 */
+async function openChat(page: Page, { light = false, servers = [HELLO] as unknown[], push = PUSH as typeof PUSH | typeof LIBRARY_PUSH } = {}) {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.route("**/__plugin-app-host-test", (route) => route.fulfill({
     contentType: "text/html", body: '<!doctype html><html><body><div id="app"></div></body></html>',
@@ -83,7 +84,7 @@ async function openChat(page: Page, { light = false, servers = [HELLO] as unknow
       return typeof fn === "function" ? (fn as () => unknown)() : null;
     }, { shouldMockEvents: true });
     await import("/src/main.ts");
-  }, { T, servers, PUSH, light });
+  }, { T, servers, PUSH: push, light });
   await expect(page.getByTestId("assistant-chat")).toBeVisible();
 }
 
@@ -229,6 +230,39 @@ test("ui/update-model-context is not supported in the first version: the page ge
   expect(reply.error?.message ?? "").toContain("not supported");
 });
 
+// 存文件（ui/download-file）先只开给走插件桥的内置插件的完整页面（第 1e 期审查）：第三方 App 的卡片和完整页面、内置插件的卡片
+// 一律回 isError，什么都不存。内置插件完整页面上同一时间只认一个在 plugins/game-library/e2e/game-library.spec.ts。
+const DOWNLOAD = { contents: [{ type: "resource", resource: { uri: "file:///hello.txt", mimeType: "text/plain", text: "hi" } }] };
+const downloaded = (page: Page) => page.evaluate(() => (window as unknown as { __kotoneAppDownloads?: unknown[] }).__kotoneAppDownloads ?? []);
+
+test("ui/download-file from a third-party App gets isError, on its card and on its full page", async ({ page }) => {
+  await openChat(page);
+  const card = page.locator(`[data-testid="push-item"][data-key="${KEY}"] [data-testid="plugin-card"]`);
+  await card.scrollIntoViewIfNeeded();
+  await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  const small = await helloApp(page, "inline");
+  expect((await rpc(small, 9401, "ui/download-file", DOWNLOAD)).result?.isError).toBe(true);
+  await card.getByTestId("plugin-card-open").click();
+  await expect(page.getByTestId("sidebar-plugin-page").getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  const big = await helloApp(page, "fullscreen");
+  expect((await rpc(big, 9402, "ui/download-file", DOWNLOAD)).result?.isError).toBe(true);
+  expect(await downloaded(page)).toEqual([]);
+});
+
+test("ui/download-file from a built-in bridge plugin's card (the game library, inline) gets isError too", async ({ page }) => {
+  await openChat(page, { push: LIBRARY_PUSH });
+  const card = page.locator(`[data-testid="plugin-card"][data-uri="${LIBRARY_PAGE}"]`);
+  await card.scrollIntoViewIfNeeded();
+  const frame = card.getByTestId("mcp-app-frame");
+  await expect(frame).toHaveAttribute("data-display", "inline");
+  await expect(frame).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  const pattern = /\/app\/game-library\/main$/;
+  await expect.poll(() => page.frames().some((f) => pattern.test(f.url())), { timeout: 15_000 }).toBe(true);
+  const app = page.frames().find((f) => pattern.test(f.url()))!;
+  expect((await rpc(app, 9403, "ui/download-file", DOWNLOAD)).result?.isError).toBe(true);
+  expect(await downloaded(page)).toEqual([]);
+});
+
 test("ui/open-link from hello's page asks the player in Kotone first: nothing opens until they say open", async ({ page }) => {
   // 预览里打开外部网址是 window.open：记下来，不真的开
   await page.addInitScript(() => {
@@ -320,14 +354,14 @@ test("two servers giving the same ui:// address: the card carries which plugin i
   expect(refused).toContain("hello-twin");
 });
 
-/** 悬浮窗（游戏里看到的就是它）：同一段对话，后端让小窗弹出来、定位到 hello 的那张卡片。 */
-async function openFloating(page: Page) {
+/** 悬浮窗（游戏里看到的就是它）：同一段对话，后端让小窗弹出来、定位到 hello 的那张卡片（`push` 给了就换成那一条推送）。 */
+async function openFloating(page: Page, push: typeof PUSH | typeof LIBRARY_PUSH = PUSH) {
   await page.setViewportSize({ width: 460, height: 640 });
   await page.route("**/__plugin-app-floating-test", (route) => route.fulfill({
     contentType: "text/html", body: '<!doctype html><html><body><div id="app"></div></body></html>',
   }));
   await page.goto("/__plugin-app-floating-test#/floating");
-  await page.evaluate(async ({ T, HELLO, PUSH, KEY }) => {
+  await page.evaluate(async ({ T, HELLO, PUSH }) => {
     (window as unknown as { __kotoneMcpSeed: unknown }).__kotoneMcpSeed = [HELLO];
     const { mockIPC, mockWindows } = await import("/node_modules/@tauri-apps/api/mocks.js");
     const { emit } = await import("/node_modules/@tauri-apps/api/event.js");
@@ -363,9 +397,9 @@ async function openFloating(page: Page) {
     await import("/src/main.ts");
     // 后端：弹出小窗、定位到这张卡片
     const show = () => emit("kotone://floating", { shown: true, her: false, lines: [], since: T, ring: null, corner: "bottom-right", maxHeight: 420,
-      revision: 2, mini: { conversationId: "c1", focus: `hello:${KEY}`, key: KEY } });
+      revision: 2, mini: { conversationId: "c1", focus: `${PUSH.push.plugin}:${PUSH.push.key}`, key: PUSH.push.key } });
     (window as unknown as { showHello: () => Promise<void> }).showHello = show;
-  }, { T, HELLO, PUSH, KEY });
+  }, { T, HELLO, PUSH: push });
   await expect(page.getByTestId("floating")).toBeAttached();
   await page.evaluate(() => (window as unknown as { showHello: () => Promise<void> }).showHello());
 }
@@ -384,4 +418,30 @@ test("in the floating window (and so in game) a hello card is only its summary: 
   await expect(card.getByTestId("mcp-app-frame")).toHaveCount(0);
   await expect(page.locator("iframe")).toHaveCount(0);
   expect(page.frames().some((f) => /\/app\/hello\//.test(f.url()))).toBe(false);
+});
+
+// 走插件桥的内置插件（游戏库，ADR 069 第 4 期：它的页面 `ui://game-library/main` 在插件 crate 里，不在宿主的静态表里）的卡片也一样：
+// 悬浮窗里只显示摘要和卡片的标题，不放页面。
+const LIBRARY_PAGE = "ui://game-library/main";
+// i18n-ignore-start：示例卡片
+const LIBRARY_SUMMARY = "刚装好了一个游戏";
+const LIBRARY_PUSH = {
+  role: "notice", text: "游戏库推送", atMs: T - 500,
+  push: { plugin: "game-library", pluginName: "游戏库", trigger: "installed", title: "游戏库", key: "library:1", summary: LIBRARY_SUMMARY,
+    card: { title: "游戏库", ui: { uri: LIBRARY_PAGE }, structuredContent: {} } },
+};
+// i18n-ignore-end
+
+test("in the floating window a built-in bridge plugin's card (the game library) is only its summary too", async ({ page }) => {
+  await openFloating(page, LIBRARY_PUSH);
+  const turn = page.locator('[data-testid="floating-turn"][data-push="game-library:library:1"]');
+  await expect(turn).toBeVisible();
+  const card = turn.locator(`[data-testid="plugin-card"][data-uri="${LIBRARY_PAGE}"]`);
+  await expect(card).toBeVisible();
+  await expect(card).toHaveAttribute("data-bridge", "true");
+  await expect(card.getByTestId("plugin-card-summary")).toHaveText(LIBRARY_SUMMARY);
+  await expect(card.getByTestId("plugin-card-open")).toContainText("游戏库");
+  await expect(card.getByTestId("mcp-app-frame")).toHaveCount(0);
+  await expect(page.locator("iframe")).toHaveCount(0);
+  expect(page.frames().some((f) => /\/app\/game-library\//.test(f.url()))).toBe(false);
 });

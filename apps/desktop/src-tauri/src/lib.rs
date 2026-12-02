@@ -20,7 +20,6 @@ pub(crate) use foundation::connections_cmd::*;
 pub(crate) use foundation::diagnostics_cmd::*;
 pub(crate) use foundation::models_cmd::*;
 pub(crate) use foundation::settings_cmd::*;
-pub(crate) use plugins::game_library::profiles_cmd::*;
 pub(crate) use startup::*;
 pub(crate) use system_cmd::*;
 pub(crate) use window::*;
@@ -33,9 +32,7 @@ use foundation::hearing::HearingManager;
 use foundation::hotkey::{HotkeyManager, HotkeyStatus, InputEnvironmentCheck};
 use kotone_core::connection::{Connection, ConnectionResolver, SecretStore};
 use kotone_core::inject::{FocusBackend, Injector};
-use kotone_core::profile::{
-    self, format_hotwords_export, GameProfile, HotwordMergeReport, ProfileDeleteOutcome,
-};
+use kotone_core::profile;
 use kotone_core::settings::{self, Settings, SettingsRepository};
 use kotone_core::{log, process_log};
 use kotone_platform_windows::inject::{WinFocusBackend, WindowsKeyPorts};
@@ -468,17 +465,6 @@ pub fn run() {
             list_stt_engines,
             set_stt_engine,
             get_engine_options,
-            list_profiles,
-            save_profile,
-            export_hotwords,
-            export_builtin_blocklist,
-            import_hotwords,
-            export_profile,
-            import_profile,
-            delete_profile,
-            get_profile_icon,
-            console_chat_status,
-            console_chat_set,
             get_elevation_status,
             get_hotkey_status,
             check_input_environment,
@@ -570,8 +556,6 @@ pub fn run() {
             companion::workspace_cmd::workspace_overview,
             companion::key_request::agent_submit_key,
             ui_open::ui_open_reply,
-            plugins::game_library::game_tools::game_icon,
-            plugins::game_library::game_tools::launch_installed_game,
             companion::workspace_cmd::workspace_read,
             companion::workspace_cmd::workspace_write,
             companion::workspace_cmd::workspace_delete_game,
@@ -614,6 +598,8 @@ pub fn run() {
             plugins::plugins_cmd::plugin_page_clicked,
             plugins::plugins_cmd::plugin_app,
             plugins::plugins_cmd::plugin_resource,
+            plugins::plugins_cmd::plugin_save_download,
+            plugins::game_library::known_games,
             plugins::host::mcp_servers_cmd::mcp_servers_preview,
             plugins::host::mcp_servers_cmd::mcp_servers_import_sources,
             plugins::host::mcp_servers_cmd::mcp_server_add,
@@ -643,7 +629,6 @@ pub fn run() {
             companion::companion::companion_self_check,
             companion::companion::connection_self_check,
             companion::companion::connection_models,
-            plugins::game_library::game_tools::installed_games,
             companion::companion::companion_status,
             companion::companion::companion_clear_chat_region,
             foundation::model_catalog::list_catalog_models,

@@ -130,39 +130,8 @@ test("turning the plugin on (its risky switches with it) shows the dialog once; 
   expect((await lolConfig(page)).sources?.control).toBe(true);
 });
 
-test("the game profile's 读客户端数据 shows the dialog the first time it is turned on, not the second time", async ({ page }) => {
-  await open(page);
-  await page.getByTestId("settings-nav-game").click();
-  await page.locator('[data-game-id="tencent:lol"]').getByTestId("installed-game-detail").click();
-  const lol = page.getByTestId("game-profile-lol");
-  await lol.getByRole("button", { name: "编辑", exact: true }).click();
-  const box = page.getByTestId("game-related-plugins").getByTestId("game-profile-lol-data");
-  // 风险提示不摆在这里
-  await expect(box).not.toContainText("可能违反腾讯的用户协议");
-  await expect(box.getByTestId("game-profile-lol-risk")).toHaveCount(0);
-  const toggle = box.getByTestId("profile-lol-data");
-  await expect(toggle).toHaveAttribute("aria-checked", "true");
-
-  // 关掉：不弹；再打开：弹一次，关掉弹窗后开关还是开的
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
-  await page.waitForTimeout(300);
-  await expect(page.getByTestId("plugin-risk-dialog-lol")).toHaveCount(0);
-  await toggle.click();
-  const dialog = page.getByTestId("plugin-risk-dialog-lol");
-  await expect(dialog).toBeVisible();
-  await dialog.getByTestId("plugin-risk-ok").click();
-  await expect(dialog).toHaveCount(0);
-  await expect(toggle).toHaveAttribute("aria-checked", "true");
-  expect(await lolConfig(page)).toMatchObject({ sources: { client: true }, riskSeen: 1 });
-
-  // 第二次：不弹
-  await toggle.click();
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", "true");
-  await page.waitForTimeout(300);
-  await expect(dialog).toHaveCount(0);
-});
+// “游戏配置页里的读客户端数据第一次打开弹一次”那一条删了：游戏配置页删了，游戏库的页面不再嵌别的插件的东西（ADR 066 的表：
+// gameSection 挪进英雄联盟自己的设置；ADR 069 第 4 期）。插件设置里第一次打开弹一次在上面那条。
 
 test("after it was seen, 风险和许可 in the plugin's 设置 opens it; the settings have no risk boxes left", async ({ page }) => {
   await open(page, false);

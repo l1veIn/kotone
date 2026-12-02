@@ -566,13 +566,13 @@ impl<H: BuiltinHost> Runner<H> {
                 )
             }
             TOOL_SKILL_VIEW if s("name").is_empty() => Ok(json!({"skills": ws
-                .skills()
+                .all_skills()
                 .into_iter()
                 .map(|k| json!({"name": k.name, "description": k.description}))
                 .collect::<Vec<_>>()})),
             TOOL_SKILL_VIEW => {
                 let path = arguments.get("path").and_then(Value::as_str);
-                Ok(json!({"name": s("name"), "content": ws.skill_view(&s("name"), path)?}))
+                Ok(json!({"name": s("name"), "content": ws.skill_view_all(&s("name"), path)?}))
             }
             TOOL_SKILL_MANAGE => {
                 let skill = s("name");

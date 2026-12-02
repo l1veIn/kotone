@@ -137,14 +137,27 @@ export function isBridgeAppUri(uri: string): boolean {
   return uri.startsWith("ui://") && !uri.startsWith("ui://kotone/") && uri.length > "ui://".length;
 }
 
-/** 走插件桥的插件的页面标题：插件列表里它给的页面（第三方插件是服务器 `resources/list` 里的）；找不到时 null。 */
+/** 走插件桥的插件的页面标题：插件列表里它给的页面（第三方插件是服务器 `resources/list` 里的，走插件桥的内置插件是 `bridge.pages`）；
+ * 找不到时 null。 */
 export function bridgeAppTitle(uri: string, plugins: PluginInfo[]): string | null {
   for (const plugin of plugins ?? []) {
-    const remote = (plugin as { remote?: { pages?: { uri: string; title: string }[] } }).remote;
-    const page = remote?.pages?.find((p) => p.uri === uri);
+    const own = plugin as { remote?: { pages?: { uri: string; title: string }[] }; bridge?: { pages?: { uri: string; title: string }[] } };
+    const page = (own.remote?.pages ?? own.bridge?.pages)?.find((p) => p.uri === uri);
     if (page?.title) return page.title;
   }
   return null;
+}
+
+/** 走插件桥的内置插件（`plugins_list` 每项的 `bridge`，后端 `builtin::describe`）：翻译、清单里的页面、是不是游戏库。 */
+export interface BuiltinBridge {
+  i18n?: { default?: string | null; messages?: Record<string, Record<string, string>> } | null;
+  pages: { uri: string; title: string }[];
+  /** 声明了游戏信号的那个（游戏库）：侧栏「游戏列表」放它的页面。 */
+  library: boolean;
+}
+
+export function bridgeOf(plugin: PluginInfo | null | undefined): BuiltinBridge | null {
+  return (plugin as { bridge?: BuiltinBridge } | null | undefined)?.bridge ?? null;
 }
 
 /** 插件工具在聊天里的名字；不是插件的工具（或没写）时 null。工具名的前缀不一定是插件 id（游戏语音沿用 `voice_chat.*`）。 */

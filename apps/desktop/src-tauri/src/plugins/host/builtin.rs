@@ -39,6 +39,12 @@ pub struct Builtin {
     /// 没有可读的文件夹，启动时交给宿主（`PluginHost::embed_automations`），和第三方插件文件夹里的走同一套读法、实例、升级
     /// （ADR 067 / 069 第 3 期）。
     pub automations: &'static [(&'static str, &'static str)],
+    /// 给玩家看的字的翻译（插件文件夹里的 `messages/<语言>.json`，`include_str!` 编进来：（语言，文字））：清单里写的中文就是键
+    /// （ADR 066“国际化”）。插件页的名字、说明、卡片和页面标题照它显示，外壳交给界面（`plugins_list` 的 `bridge.i18n`）。
+    pub messages: &'static [(&'static str, &'static str)],
+    /// 技能（插件文件夹里的 `skills/<id>/SKILL.md`：（技能 id，全文））：插件开着时她的上下文里有技能名和一句说明，要用时读全文
+    /// （锚点原则 5；`kotone_agent::plugin_skills`）。
+    pub skills: &'static [(&'static str, &'static str)],
 }
 
 /// 现在的内置插件（按插件页的顺序）。
@@ -56,11 +62,18 @@ pub const BUILTINS: &[Builtin] = &[Builtin {
         ("game-library.import", &["writes-profiles"]),
         // 切频道改的是游戏库里这个游戏现在选的频道（ADR 069 第 2 期下半）：和改游戏配置同一类
         ("game-library.channel.next", &["writes-profiles"]),
+        // 只给「游戏库」页的（ADR 069 第 4 期，页面上玩家点的）：存一个游戏、删 / 恢复改的是游戏库；控制台通道的开关往游戏
+        // 目录写 autoexec.cfg / kotone_say.cfg（和本体的 console_chat_set 一样是写文件）
+        ("game-library.save", &["writes-profiles"]),
+        ("game-library.remove", &["writes-profiles"]),
+        ("game-library.console", &["writes-files"]),
     ],
     slow: &[],
     enabled_by_default: true,
     // 对局复盘（ADR 069 第 3 期）
     automations: kotone_plugin_game_library::AUTOMATIONS,
+    messages: kotone_plugin_game_library::MESSAGES,
+    skills: kotone_plugin_game_library::SKILLS,
 }];
 
 fn parse(builtin: &Builtin) -> kotone_plugin::Manifest {
@@ -118,6 +131,55 @@ pub fn automations() -> Vec<(String, &'static [(&'static str, &'static str)])> {
         .collect()
 }
 
+/// 开着的内置插件带来的技能（[`Builtin::skills`]；`SKILL.md` 开头不合法的不算，测试锁着都合法）。
+pub fn skills(
+    settings: &kotone_core::settings::Settings,
+) -> Vec<kotone_agent::plugin_skills::PluginSkill> {
+    BUILTINS
+        .iter()
+        .zip(adapters())
+        .filter(|(_, adapter)| crate::plugins::plugins::enabled(settings, adapter.manifest()))
+        .flat_map(|(builtin, adapter)| {
+            let id = adapter.manifest().id.clone();
+            builtin.skills.iter().filter_map(move |(_, text)| {
+                kotone_agent::plugin_skills::PluginSkill::parse(&id, text)
+            })
+        })
+        .collect()
+}
+
+/// 内置插件的翻译（[`Builtin::messages`]）：`{"default": "zh-CN", "messages": {"en": {原文: 译文}}}`，和第三方插件的
+/// `remote.i18n` 一个样子（界面同一套读法，`pluginI18n.ts`）。
+pub fn i18n(builtin: &Builtin) -> Value {
+    let messages: serde_json::Map<String, Value> = builtin
+        .messages
+        .iter()
+        .filter_map(|(lang, text)| {
+            serde_json::from_str::<Value>(text)
+                .ok()
+                .map(|v| (lang.to_string(), v))
+        })
+        .collect();
+    json!({"default": "zh-CN", "messages": messages})
+}
+
+/// 这个插件是不是走插件桥的内置插件；是的话给它那一行。
+pub fn find(plugin: &str) -> Option<&'static Builtin> {
+    BUILTINS.iter().find(|b| parse(b).id == plugin)
+}
+
+/// 插件页要的、走插件桥的内置插件多出来的那些（`plugins_list` 的 `bridge`）：翻译、清单里的页面（MCP App），和它是不是
+/// 声明了游戏信号的那个（游戏库：侧栏「游戏列表」显示它的页面，ADR 069 第 4 期）。
+pub fn describe(builtin: &Builtin) -> Value {
+    let manifest = parse(builtin);
+    let library = manifest.events.iter().any(|e| e.signal.is_some());
+    json!({
+        "i18n": i18n(builtin),
+        "pages": manifest.pages.iter().map(|p| json!({"uri": p.uri, "title": p.title})).collect::<Vec<_>>(),
+        "library": library,
+    })
+}
+
 /// 每个内置插件在老插件表里的样子（插件页、开关、她的工具清单、工具服务这些现有的路不另开一套）。
 pub fn adapters() -> &'static [Arc<dyn Plugin>] {
     static ADAPTERS: OnceLock<Vec<Arc<dyn Plugin>>> = OnceLock::new();
@@ -143,7 +205,7 @@ impl BridgePlugin {
             "name": bridge.name,
             "description": bridge.description,
             "enabled_by_default": builtin.enabled_by_default,
-            // 技能（`skills/`）还没有进她上下文的那条路（第 4 步后面统一接）：先给一句概览
+            // 一句概览（插件页、工具清单用）；技能（`skills/`）另走 `kotone_agent::plugin_skills`（[`skills`]）
             "agent": AgentText {
                 overview: format!("{}：{}", bridge.name, bridge.description),
                 rule: String::new(),
@@ -324,6 +386,8 @@ mod tests {
 
     /// 游戏库在老表里的样子：id、名字、默认开；六个工具在老表里是“给模型”的、马上返回，但第 1d 期以前只给自动化（她和外部
     /// Agent 还用本体的 game.*，免得两套重复）；开关游戏要问的标记和本体的 game.launch / game.close 一样，切前台和 game.focus 一样。
+    /// 第 1e 期（ADR 069 第 4 期）「游戏库」页搬进插件：除了关游戏、切频道，这些工具也给页面；另有五个只给页面的（列游戏、存、
+    /// 删 / 恢复、图标、控制台通道），在老表里只“给页面”。
     #[test]
     fn the_game_library_adapter_mirrors_the_old_game_tools() {
         let adapter = adapters()
@@ -347,17 +411,39 @@ mod tests {
                 "game-library.export",
                 "game-library.import",
                 // ADR 069 第 2 期下半新加（没有专门插件的游戏切频道，只给自动化）；热词工具谁都不给（宿主问），不进老表
-                "game-library.channel.next"
+                "game-library.channel.next",
+                // ADR 069 第 4 期：只给「游戏库」页的
+                "game-library.games",
+                "game-library.save",
+                "game-library.remove",
+                "game-library.icon",
+                "game-library.console"
             ]
         );
-        assert!(tools
-            .iter()
-            .all(|t| t.for_model() && !t.for_app() && t.instant));
+        assert!(tools.iter().all(|t| t.instant));
+        let page_only = [
+            "game-library.games",
+            "game-library.save",
+            "game-library.remove",
+            "game-library.icon",
+            "game-library.console",
+        ];
+        let automation_only = ["game-library.close", "game-library.channel.next"];
         for tool in &tools {
-            assert!(audiences().sees(&tool.name, Audience::Automation));
-            assert!(!audiences().sees(&tool.name, Audience::Companion));
-            assert!(!audiences().sees(&tool.name, Audience::External));
-            assert!(!audiences().sees(&tool.name, Audience::Page));
+            let name = tool.name.as_str();
+            assert!(!audiences().sees(name, Audience::Companion), "{name}");
+            assert!(!audiences().sees(name, Audience::External), "{name}");
+            if page_only.contains(&name) {
+                assert!(!tool.for_model() && tool.for_app(), "{name}");
+                assert!(!audiences().sees(name, Audience::Automation), "{name}");
+                assert!(audiences().sees(name, Audience::Page), "{name}");
+            } else {
+                assert!(tool.for_model(), "{name}");
+                assert!(audiences().sees(name, Audience::Automation), "{name}");
+                let page = !automation_only.contains(&name);
+                assert_eq!(tool.for_app(), page, "{name}");
+                assert_eq!(audiences().sees(name, Audience::Page), page, "{name}");
+            }
         }
         let effects = |name: &str| {
             tools
@@ -385,6 +471,11 @@ mod tests {
         assert!(effects("game-library.state").is_empty());
         assert!(effects("game-library.export").is_empty());
         assert_eq!(effects("game-library.channel.next"), ["writes-profiles"]);
+        assert_eq!(effects("game-library.save"), old_effects("profiles.save"));
+        assert_eq!(effects("game-library.remove"), ["writes-profiles"]);
+        assert_eq!(effects("game-library.console"), ["writes-files"]);
+        assert!(effects("game-library.games").is_empty());
+        assert!(effects("game-library.icon").is_empty());
     }
 
     /// 玩家没动过开关时开不开：照那个插件迁过来之前的老清单（游戏库是新的、默认开；以后迁的游戏语音、原神老清单是关，迁过来
@@ -424,6 +515,79 @@ mod tests {
             }
         }
         assert_eq!(enabled_by_default("someone-elses"), None);
+    }
+
+    /// 内置插件的技能和翻译（ADR 069 第 4 期，锚点原则 5）：编进来的 `SKILL.md` 开头都合法、技能名就是文件夹名；插件开着时她
+    /// 有游戏库的技能，关了就没有；翻译是 JSON、给插件页的样子和第三方的 `remote.i18n` 一样；游戏库带着它的页面、标着是游戏库。
+    #[test]
+    fn builtin_skills_and_messages_reach_her_and_the_ui() {
+        for builtin in BUILTINS {
+            let id = parse(builtin).id;
+            for (name, text) in builtin.skills {
+                let skill = kotone_agent::plugin_skills::PluginSkill::parse(&id, text)
+                    .unwrap_or_else(|| panic!("{id} 的技能 {name} 开头不对"));
+                assert_eq!(skill.info.name, *name, "{id}");
+            }
+            for (lang, text) in builtin.messages {
+                let parsed: Value = serde_json::from_str(text)
+                    .unwrap_or_else(|e| panic!("{id} 的 messages/{lang}.json 不是 JSON：{e}"));
+                assert!(parsed.is_object(), "{id} {lang}");
+            }
+        }
+        let mut settings = kotone_core::settings::Settings::default();
+        let names = |s: &kotone_core::settings::Settings| -> Vec<(String, String)> {
+            skills(s)
+                .into_iter()
+                .map(|k| (k.plugin, k.info.name))
+                .collect()
+        };
+        assert_eq!(
+            names(&settings),
+            [("game-library".to_string(), "game-library".to_string())]
+        );
+        settings
+            .plugins
+            .entry("game-library".into())
+            .or_default()
+            .enabled = Some(false);
+        assert!(names(&settings).is_empty());
+
+        let library = describe(find("game-library").unwrap());
+        assert_eq!(library["i18n"]["default"], "zh-CN");
+        assert_eq!(library["i18n"]["messages"]["en"]["游戏库"], "Game library");
+        assert_eq!(
+            library["pages"],
+            json!([{"uri": "ui://game-library/main", "title": "游戏库"}])
+        );
+        assert_eq!(library["library"], true);
+        assert!(find("lol").is_none());
+    }
+
+    /// 控制台通道的开关搬进了游戏库（ADR 069 第 4 期）：游戏库往 autoexec.cfg 写的那一行，发聊天时地基照旧认得（同一个格式，
+    /// 写入时间读得回来，用来判断游戏是不是在打开之前启动的）。
+    #[test]
+    fn the_foundation_reads_the_console_line_the_game_library_writes() {
+        use kotone_platform_windows::console_chat;
+        use kotone_plugin_game_library::console;
+        let at = 1_796_263_445_000;
+        let line = console::bind_line("F23", at);
+        let bind = console_chat::find_bind(format!("fps_max 240\n{line}\n").as_bytes())
+            .expect("地基认得游戏库写的那一行");
+        assert_eq!(bind.key, "F23");
+        assert_eq!(bind.written_at.map(|t| t.timestamp_millis()), Some(at));
+        // 反过来：以前本体写的那一行（本地时间带时区）游戏库也认得（玩家升级前打开过的，页面上照旧显示开着，关得掉）
+        let old = "bind \"F22\" \"exec kotone_say\" // Kotone 2026-12-03 10:04:05 +08:00";
+        assert_eq!(
+            console_chat::find_bind(old.as_bytes())
+                .and_then(|b| b.written_at)
+                .map(|t| t.timestamp_millis()),
+            Some(at),
+            "和本体写的格式一样"
+        );
+        let mine = console::find_bind(old.as_bytes()).expect("游戏库认得旧的那一行");
+        assert_eq!(mine.key, "F22");
+        assert_eq!(mine.written_at.map(|(_, ms)| ms), Some(at));
+        assert!(console::without_bind(old.as_bytes()).is_empty());
     }
 
     /// 新宿主的结果 → 老的：文字给她、结构化的给页面；插件说没做成的是失败。

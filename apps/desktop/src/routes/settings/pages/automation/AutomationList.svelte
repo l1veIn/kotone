@@ -19,7 +19,7 @@
   import { agentSetAutomationHidden } from "../../../../lib/agent";
   import { describeTrigger, eventCatalog, triggerOff } from "../../../../lib/gameEvents";
   import { pluginName, pluginsStore } from "../../../../lib/plugins";
-  import { listProfiles } from "../../../../lib/ipc";
+  import { knownGames } from "../../../../lib/ipc";
   import { onMount } from "svelte";
   import { errText, settingsStore, toast } from "../../../../lib/stores/ui";
   import AutomationEditor from "./AutomationEditor.svelte";
@@ -56,7 +56,7 @@
   let profileNames = $state<Record<string, string>>({});
   onMount(async () => {
     if (expanded) document.getElementById(`program-toggle-${expanded}`)?.focus();
-    try { profileNames = Object.fromEntries((await listProfiles()).map((p) => [p.id, p.displayName])); } catch { profileNames = {}; }
+    try { profileNames = Object.fromEntries((await knownGames()).map((p) => [p.id, p.name])); } catch { profileNames = {}; }
   });
   const gameName = (id: string) => profileNames[id] ?? id;
   // 事件目录（本体的 game.* + 插件登记的）：事件的名字、插件关着时“这个触发不会发生”

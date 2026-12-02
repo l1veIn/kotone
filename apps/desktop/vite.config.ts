@@ -18,6 +18,7 @@ const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), 
  * 预览的前端从 `/__kotone/app-proxy` 问到它的地址（src/lib/ipc/pluginsMock.ts）。沙盒代理页就是桌面端那一个
  * （app_sandbox.html）；App 是 plugins/<插件>/app/dist/index.html（先 `pnpm build:apps`，test:e2e 会先跑）；插件桥的例子 `hello`
  * （预览里当作第三方插件，ADR 066）的页面和卡片是同一份 crates/kotone-plugin/examples/hello/app/greeting.html，侧栏小页面是 mini.html；
+ * 走插件桥的内置插件（游戏库）的页面是插件文件夹里的 app/<页面>.html（一个文件，不用打包）；
  * 素材一律回一个 1×1 的透明 PNG（预览不上网）。
  */
 function mcpAppsDevServer(): Plugin {
@@ -31,8 +32,17 @@ function mcpAppsDevServer(): Plugin {
       const file = page === "mini" ? "mini.html" : "greeting.html";
       return readFileSync(fileURLToPath(new URL(`../../crates/kotone-plugin/examples/hello/app/${file}`, import.meta.url)), "utf8");
     }
+    if (!/^[a-z0-9-]+$/.test(plugin) || !/^[a-z0-9-]+$/.test(page)) return null;
+    // 走插件桥的内置插件（游戏库，ADR 069 第 4 期）：一个页面一个文件 app/<页面>.html，翻译嵌进 `/*KOTONE_MESSAGES*/{}`
+    // （和插件 crate 的 `app_html` 一样：`{"en": messages/en.json}`，`</` 写成 `<\/`）
+    const single = fileURLToPath(new URL(`../../plugins/${plugin}/app/${page}.html`, import.meta.url));
+    if (existsSync(single)) {
+      const en = fileURLToPath(new URL(`../../plugins/${plugin}/messages/en.json`, import.meta.url));
+      const messages = existsSync(en) ? { en: JSON.parse(readFileSync(en, "utf8")) } : {};
+      return readFileSync(single, "utf8").replace("/*KOTONE_MESSAGES*/{}", () => JSON.stringify(messages).replaceAll("</", "<\\/"));
+    }
     const dist = fileURLToPath(new URL(`../../plugins/${plugin}/app/dist/index.html`, import.meta.url));
-    if (!/^[a-z0-9-]+$/.test(plugin) || !/^[a-z0-9-]+$/.test(page) || !existsSync(dist)) return null;
+    if (!existsSync(dist)) return null;
     return readFileSync(dist, "utf8").replace("<head>", `<head><meta name="kotone:page" content="${page}">`);
   };
   const handle = (req: IncomingMessage, res: ServerResponse) => {

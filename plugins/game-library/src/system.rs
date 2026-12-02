@@ -42,6 +42,10 @@ pub trait System: Send + Sync + 'static {
     fn battlenet_client(&self) -> Option<String>;
     /// 米哈游启动器的程序。
     fn hoyoplay_launcher(&self) -> Option<String>;
+    /// 装了的游戏的图标（主程序的图标，没有就用 Steam 缓存的；PNG / JPEG 字节）。取不到是 None。
+    fn installed_icon(&self, _game: &InstalledGame) -> Option<Vec<u8>> {
+        None
+    }
     /// 现在（Unix 毫秒）。
     fn now_ms(&self) -> i64 {
         std::time::SystemTime::now()
@@ -82,6 +86,9 @@ impl System for Windows {
     }
     fn hoyoplay_launcher(&self) -> Option<String> {
         find::hoyoplay_launcher()
+    }
+    fn installed_icon(&self, game: &InstalledGame) -> Option<Vec<u8>> {
+        find::icon::game_icon(game, 64)
     }
 }
 

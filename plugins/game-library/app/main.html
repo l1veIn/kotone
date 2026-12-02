@@ -1,0 +1,972 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>游戏库</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 20px 24px 40px;
+    font: var(--font-text-sm-size, 14px)/1.5 var(--font-sans, system-ui, sans-serif);
+    color: var(--color-text-primary, CanvasText);
+    background: transparent;
+  }
+  main { max-width: 860px; margin: 0 auto; }
+  h1 { margin: 0; font-size: 20px; font-weight: 600; }
+  h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+  p { margin: 0; }
+  .muted { color: var(--color-text-secondary, GrayText); }
+  .small { font-size: 12px; }
+  .tiny { font-size: 11px; }
+  .row { display: flex; align-items: center; gap: 10px; }
+  .wrap { flex-wrap: wrap; }
+  .grow { flex: 1; min-width: 0; }
+  .spacer { margin-left: auto; }
+  header { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 18px; }
+  section { margin-top: 22px; }
+  .section-head { display: flex; align-items: center; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--color-border-secondary, ButtonBorder); }
+  ul.list { list-style: none; margin: 0; padding: 0; }
+  ul.list > li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--color-border-secondary, ButtonBorder); }
+  .link { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; padding: 6px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .link:hover { background: var(--color-background-tertiary, ButtonFace); }
+  .cover { width: 44px; height: 44px; flex: none; display: grid; place-items: center; overflow: hidden; border-radius: 10px; background: var(--color-background-tertiary, ButtonFace); color: var(--color-text-secondary, GrayText); font-size: 18px; font-weight: 600; }
+  .cover.large { width: 60px; height: 60px; font-size: 24px; }
+  .cover img { width: 100%; height: 100%; object-fit: contain; }
+  .name { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; background: var(--color-background-tertiary, ButtonFace); color: var(--color-text-secondary, GrayText); }
+  .chip.on { background: var(--color-background-info, ButtonFace); color: var(--color-text-info, Highlight); }
+  button.btn {
+    padding: 4px 12px; min-height: 30px;
+    border: 1px solid var(--color-border-primary, ButtonBorder);
+    border-radius: var(--border-radius-md, 6px);
+    background: var(--color-background-secondary, ButtonFace);
+    color: inherit; font: inherit; font-size: 12.5px; cursor: pointer; white-space: nowrap;
+  }
+  button.btn:hover:not(:disabled) { background: var(--color-background-tertiary, ButtonFace); }
+  button.btn:disabled { opacity: .5; cursor: default; }
+  button.primary { background: var(--color-background-inverse, Highlight); color: var(--color-text-inverse, HighlightText); border-color: transparent; }
+  button.primary:hover:not(:disabled) { background: var(--color-background-inverse, Highlight); opacity: .9; }
+  button.danger { color: var(--color-text-danger, red); }
+  button.ghost { border-color: transparent; background: transparent; }
+  .box { margin-top: 14px; padding: 14px; border: 1px solid var(--color-border-secondary, ButtonBorder); border-radius: 12px; }
+  label.field { display: block; margin-top: 10px; }
+  label.field > span { display: block; font-size: 12px; font-weight: 500; }
+  input[type=text], textarea {
+    width: 100%; margin-top: 6px; padding: 6px 10px;
+    border: 1px solid var(--color-border-primary, ButtonBorder); border-radius: 8px;
+    background: var(--color-background-primary, Field); color: inherit; font: inherit; font-size: 12.5px;
+  }
+  textarea { font-family: var(--font-mono, ui-monospace, monospace); resize: vertical; }
+  .switch-row { display: flex; align-items: flex-start; gap: 12px; padding: 8px 0; }
+  .switch { position: relative; width: 36px; height: 20px; flex: none; margin-top: 2px; border: 0; border-radius: 999px; background: var(--color-border-primary, GrayText); cursor: pointer; }
+  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--color-background-primary, Canvas); transition: left .15s; }
+  .switch[aria-checked="true"] { background: var(--color-background-inverse, Highlight); }
+  .switch[aria-checked="true"]::after { left: 18px; }
+  .switch:disabled { opacity: .5; cursor: default; }
+  .keys { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; }
+  .key { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+  input[type=range] { width: 100%; }
+  .detected { list-style: none; margin: 8px 0 0; padding: 0; max-height: 220px; overflow: auto; }
+  .detected button { width: 100%; display: flex; align-items: center; gap: 8px; margin-top: 4px; padding: 6px 10px; border: 1px solid var(--color-border-secondary, ButtonBorder); border-radius: 8px; background: transparent; color: inherit; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+  .detected button:hover { background: var(--color-background-tertiary, ButtonFace); }
+  #toast { min-height: 20px; margin-top: 8px; font-size: 12.5px; }
+  #toast.error { color: var(--color-text-danger, red); }
+  #toast.ok { color: var(--color-text-success, green); }
+  .hidden { display: none !important; }
+  dl.facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 0; font-size: 12px; }
+  dl.facts dt { color: var(--color-text-secondary, GrayText); }
+  dl.facts dd { margin: 0; word-break: break-all; }
+  .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+</style>
+</head>
+<body>
+<!--
+  游戏库的页面（ADR 069 第 4 期；原来本体的「游戏列表」页，ADR 066 的 MCP App）。照 MCP Apps（协议 2026-01-26）跟宿主说话，
+  不用任何库、不连任何网址（照 hello 的 greeting.html）：
+  - 握手：ui/initialize → 宿主信息（主题、标准 CSS 变量、语言 locale）→ ui/notifications/initialized；
+  - 调游戏库的工具（tools/call）：宿主只放行这个插件给页面的工具，记为玩家在页面上点的；
+  - 导出（游戏的小 JSON、热词）：ui/download-file（宿主弹保存对话框）；导入：玩家选文件，字节交给 game-library.import；
+  - 给玩家看的字：中文写在这里（就是键），别的语言的在 messages/<语言>.json，送页面时嵌进 MESSAGES；
+    按宿主给的语言挑（语言 → 主语言 → 中文原文，和插件标准 3.12 一样）。
+  - 看得到的：本机装了的游戏（启动、切到前台、更新），游戏库里的游戏（每个游戏一页：怎么认它、启动路径、图标、两个兼容
+    标记、聊天键、频道、热词、控制台通道），没对上游戏时那一份按键和热词；导入游戏、导出游戏。
+-->
+<main id="app">
+  <header>
+    <div class="grow">
+      <h1 id="title"></h1>
+      <p id="subtitle" class="muted small"></p>
+    </div>
+    <div id="header-actions" class="row wrap"></div>
+  </header>
+  <p id="toast" role="status" data-testid="library-toast"></p>
+  <div id="view"></div>
+</main>
+<input id="import-file" type="file" accept=".json,.kprofile,.zip,application/json,application/zip" class="hidden" data-testid="library-import-file">
+<input id="hotwords-file" type="file" accept=".txt,text/plain" class="hidden" data-testid="game-hotwords-file">
+<input id="icon-file" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" class="hidden" data-testid="game-icon-file">
+<script>
+  (function () {
+    "use strict";
+    var MESSAGES = /*KOTONE_MESSAGES*/{};
+    var ANY = "*";
+    var root = document.documentElement;
+    var nextId = 1;
+    var waiting = {};
+    var context = {};
+
+    // ------------------------------------------------------------ 文字
+
+    /** 要找的语言：界面语言、它的主语言（小写）。都没有就用中文原文。 */
+    function chain() {
+      var locale = String(context.locale || "").toLowerCase();
+      var out = [];
+      if (locale) out.push(locale);
+      if (locale.indexOf("-") > 0) out.push(locale.split("-")[0]);
+      return out;
+    }
+    /** 一句给玩家看的字（中文原文就是键），`{名字}` 换成参数。 */
+    function t(text, params) {
+      var tags = chain();
+      var out = text;
+      for (var i = 0; i < tags.length; i++) {
+        var table = MESSAGES[tags[i]];
+        if (table && typeof table[text] === "string") { out = table[text]; break; }
+      }
+      if (params) {
+        out = out.replace(/\{([a-zA-Z]+)\}/g, function (all, name) {
+          return params[name] === undefined ? all : String(params[name]);
+        });
+      }
+      return out;
+    }
+
+    // ------------------------------------------------------------ 和宿主说话
+
+    function send(message) {
+      message.jsonrpc = "2.0";
+      window.parent.postMessage(message, "*");
+    }
+    function request(method, params) {
+      return new Promise(function (resolve, reject) {
+        var id = nextId++;
+        waiting[id] = { resolve: resolve, reject: reject };
+        send({ id: id, method: method, params: params || {} });
+      });
+    }
+    function notify(method, params) {
+      send({ method: method, params: params || {} });
+    }
+    /** 调游戏库的一个工具：回结构化的结果；没做成抛出它说的那句话。 */
+    function call(name, args) {
+      return request("tools/call", { name: name, arguments: args || {} }).then(function (result) {
+        if (result && result.isError) {
+          var text = (result.content || []).map(function (c) { return c.text || ""; }).join("");
+          throw new Error(text || name);
+        }
+        if (result && result.structuredContent) return result.structuredContent;
+        var raw = result && result.content && result.content[0] && result.content[0].text;
+        try { return JSON.parse(raw); } catch (e) { return {}; }
+      });
+    }
+    function applyContext(patch) {
+      for (var key in patch) context[key] = patch[key];
+      if (context.theme) {
+        root.setAttribute("data-theme", context.theme);
+        root.style.colorScheme = context.theme;
+      }
+      if (context.locale) root.lang = context.locale;
+      var variables = context.styles && context.styles.variables;
+      if (variables) {
+        for (var name in variables) {
+          if (typeof variables[name] === "string" && variables[name]) root.style.setProperty(name, variables[name]);
+        }
+      }
+    }
+    function reportSize() {
+      notify("ui/notifications/size-changed", {
+        width: Math.ceil(root.scrollWidth),
+        height: Math.ceil(document.body.getBoundingClientRect().height),
+      });
+    }
+    /** 宿主弹保存对话框把一段文字存成文件（MCP Apps ui/download-file）。 */
+    function download(name, mimeType, text) {
+      return request("ui/download-file", {
+        contents: [{ type: "resource", resource: { uri: "file:///" + encodeURIComponent(name), mimeType: mimeType, text: text } }],
+      }).then(function (result) { return !(result && result.isError); });
+    }
+
+    window.addEventListener("message", function (event) {
+      if (event.source !== window.parent) return;
+      var message = event.data;
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.method === undefined && message.id !== undefined) {
+        var pending = waiting[message.id];
+        if (!pending) return;
+        delete waiting[message.id];
+        if (message.error) pending.reject(new Error(message.error.message || "error"));
+        else pending.resolve(message.result);
+        return;
+      }
+      switch (message.method) {
+        case "ui/notifications/host-context-changed":
+          var before = context.locale;
+          var beforeName = context.kotoneCompanion;
+          applyContext(message.params || {});
+          if (context.locale !== before || context.kotoneCompanion !== beforeName) render();
+          break;
+        case "ui/resource-teardown":
+          stopPolling();
+          send({ id: message.id, result: {} });
+          break;
+        case "ping":
+          send({ id: message.id, result: {} });
+          break;
+        default:
+          if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "not supported" } });
+      }
+    });
+
+    // ------------------------------------------------------------ 状态
+
+    var state = {
+      view: { kind: "home" },
+      installed: null,      // find 给的（null = 还没读到）
+      detecting: false,
+      library: null,        // games 给的 {games, default, running, foreground}
+      icons: {},            // id → data: 地址（"" = 没有）
+      draft: null,          // 正在改的游戏
+      hotwordsText: "",
+      detected: null,       // 启动路径的“自动检测”
+      capturing: null,      // "open" / "send"
+      console: null,        // 控制台通道的状态
+      consoleBusy: false,
+      confirmRemove: null,
+      busy: false,
+      advanced: false,      // “高级输入设置”展开着（聊天键、剪贴板粘贴、发送时序；平常只改热词）
+    };
+
+    /** 伙伴现在的名字（宿主信息的 kotoneCompanion，Kotone 给走插件桥的内置插件；改名时宿主发 host-context-changed）。 */
+    function companion() {
+      return (typeof context.kotoneCompanion === "string" && context.kotoneCompanion.trim()) || "Kotone";
+    }
+
+    /** 标出一句以后才翻的字（用的时候再 t()），好让检查翻译的测试找得到。 */
+    function N(text) { return text; }
+    var SOURCE = {
+      steam: "Steam", tencent: N("腾讯"), riot: "Riot", hoyoplay: N("米哈游"), epic: "Epic", wegame: "WeGame",
+      battlenet: N("战网"), uninstall: N("系统已安装程序"),
+    };
+    /** 有启动器能去更新的来源（Steam 先看要不要更新）。 */
+    var UPDATABLE = ["steam", "riot", "tencent", "wegame", "epic", "hoyoplay", "battlenet"];
+
+    function sourceName(source) { return SOURCE[source] ? t(SOURCE[source]) : source; }
+    function games() { return (state.library && state.library.games) || []; }
+    function gameById(id) { return games().filter(function (g) { return g.id === id; })[0] || null; }
+    function running(id) { return ((state.library && state.library.running) || []).indexOf(id) >= 0; }
+
+    function norm(s) { return String(s || "").split(/[（(]/)[0].toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""); }
+    /** 装了的游戏对应游戏库里的哪个（先比进程名，再比名字）。 */
+    function libraryGameOf(installed) {
+      var procs = (installed.processNames || []).map(function (p) { return p.toLowerCase(); });
+      var list = games();
+      var byProcess = list.filter(function (g) {
+        return (g.processNames || []).some(function (p) { return procs.indexOf(p.toLowerCase()) >= 0; });
+      })[0];
+      if (byProcess) return byProcess;
+      return list.filter(function (g) {
+        return (g.processNames || []).length > 0 && norm(g.name) && norm(installed.name).indexOf(norm(g.name)) >= 0;
+      })[0] || null;
+    }
+    /** “自动检测”的结果：和这个游戏对得上的排前面（先比进程名，再比名字），只要知道怎么启动的。 */
+    function rankDetected(list, game) {
+      var procs = (game.processNames || []).map(function (p) { return p.toLowerCase(); });
+      var name = norm(game.name);
+      function score(g) {
+        if ((g.processNames || []).some(function (p) { return procs.indexOf(p.toLowerCase()) >= 0; })) return 2;
+        return name && (norm(g.name).indexOf(name) >= 0 || name.indexOf(norm(g.name)) >= 0) ? 1 : 0;
+      }
+      return list.filter(function (g) { return g.launch; }).sort(function (a, b) { return score(b) - score(a); });
+    }
+
+    var toastTimer = null;
+    function toast(ok, text) {
+      var el = document.getElementById("toast");
+      el.textContent = text;
+      el.className = ok ? "ok" : "error";
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () { el.textContent = ""; el.className = ""; reportSize(); }, 6000);
+      reportSize();
+    }
+    function errText(error) { return (error && error.message) || String(error); }
+
+    // ------------------------------------------------------------ 读数据
+
+    function loadLibrary() {
+      return call("game-library.games").then(function (data) {
+        state.library = data;
+        games().forEach(function (g) { ensureIcon(g.id); });
+      });
+    }
+    function detect() {
+      if (state.detecting) return Promise.resolve();
+      state.detecting = true;
+      render();
+      return call("game-library.find").then(function (data) {
+        state.installed = data.games || [];
+        state.installed.forEach(function (g) { ensureIcon(g.id); });
+      }).catch(function (error) {
+        toast(false, t("检测失败：{error}", { error: errText(error) }));
+      }).then(function () {
+        state.detecting = false;
+        render();
+      });
+    }
+    function ensureIcon(id) {
+      if (state.icons[id] !== undefined) return;
+      state.icons[id] = "";
+      call("game-library.icon", { game: id }).then(function (data) {
+        if (data && data.dataUrl) {
+          state.icons[id] = data.dataUrl;
+          render();
+        }
+      }).catch(function () { /* 没有图标就用占位 */ });
+    }
+    /** 在玩什么：页面开着时每 5 秒看一次（游戏开了、关了，按钮跟着变）。 */
+    var poll = null;
+    function startPolling() {
+      stopPolling();
+      poll = setInterval(function () {
+        call("game-library.games").then(function (data) {
+          if (!state.library) return;
+          var changed = JSON.stringify(data.running) !== JSON.stringify(state.library.running);
+          state.library.running = data.running;
+          state.library.foreground = data.foreground;
+          if (changed && !state.draft) render();
+        }).catch(function () {});
+      }, 5000);
+    }
+    function stopPolling() { if (poll) clearInterval(poll); poll = null; }
+
+    // ------------------------------------------------------------ 做事
+
+    function launch(id, name) {
+      state.busy = true; render();
+      return call("game-library.launch", { game: id }).then(function (r) {
+        toast(true, r.alreadyRunning ? t("「{name}」已经开着了", { name: r.game || name }) : t("正在打开 {name}", { name: r.game || name }));
+      }).catch(function (error) {
+        toast(false, t("打开失败：{error}", { error: errText(error) }));
+      }).then(function () { state.busy = false; render(); });
+    }
+    function focus(id) {
+      return call("game-library.focus", { game: id }).catch(function (error) {
+        toast(false, t("切到前台失败：{error}", { error: errText(error) }));
+      });
+    }
+    function update(id, name) {
+      state.busy = true; render();
+      return call("game-library.update", { game: id }).then(function (r) {
+        if (r.needsUpdate === false) toast(true, t("「{name}」已经是最新的", { name: r.game || name }));
+        else if (r.needsUpdate === true) toast(true, t("「{name}」要更新：打开了 Steam 里它的页面", { name: r.game || name }));
+        else toast(true, t("打开了「{name}」的启动器：在启动器里点更新", { name: r.game || name }));
+      }).catch(function (error) {
+        toast(false, t("去更新失败：{error}", { error: errText(error) }));
+      }).then(function () { state.busy = false; render(); });
+    }
+    function fileName(name) { return String(name || "game").replace(/[\\/:*?"<>|]/g, "_").trim() || "game"; }
+    function exportGame(game) {
+      return call("game-library.export", { game: game.id }).then(function (data) {
+        return download(fileName(game.name) + ".json", "application/json", JSON.stringify(data, null, 2) + "\n");
+      }).then(function (saved) {
+        if (saved) toast(true, t("已导出「{name}」", { name: game.name }));
+      }).catch(function (error) {
+        toast(false, t("导出失败：{error}", { error: errText(error) }));
+      });
+    }
+    function bytesToBase64(buffer) {
+      var bytes = new Uint8Array(buffer);
+      var binary = "";
+      for (var i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      return btoa(binary);
+    }
+    function importFile(file) {
+      state.busy = true; render();
+      return file.arrayBuffer().then(function (buffer) {
+        return call("game-library.import", { data: bytesToBase64(buffer) });
+      }).then(function (r) {
+        var game = r.imported || {};
+        delete state.icons[game.id];
+        toast(true, t("已导入「{name}」", { name: game.name || "" }));
+        return loadLibrary();
+      }).catch(function (error) {
+        toast(false, t("导入失败：{error}", { error: errText(error) }));
+      }).then(function () { state.busy = false; render(); });
+    }
+
+    // ---------- 一个游戏的一页
+
+    function openGame(id, installed) {
+      var game = id === ANY ? anyGame() : gameById(id);
+      if (!game) return;
+      state.view = { kind: "game", id: id, installed: installed || null };
+      state.draft = JSON.parse(JSON.stringify(game));
+      state.hotwordsText = (game.hotwords || []).join("\n");
+      state.detected = null;
+      state.console = null;
+      state.confirmRemove = null;
+      state.advanced = false;
+      render();
+      window.scrollTo(0, 0);
+      if (game.chat && game.chat.console) loadConsole(id);
+    }
+    function anyGame() {
+      var d = (state.library && state.library.default) || {};
+      return { id: ANY, name: t("没对上游戏时"), chat: d.chat, hotwords: d.hotwords || [], processNames: [] };
+    }
+    function openInstalled(game) {
+      var own = libraryGameOf(game);
+      if (own) return openGame(own.id, game);
+      state.view = { kind: "installed", installed: game };
+      state.draft = null;
+      render();
+      window.scrollTo(0, 0);
+    }
+    function back() {
+      var from = state.view;
+      cancelCapture();
+      state.view = { kind: "home" };
+      state.draft = null;
+      render();
+      var target = from.installed ? document.querySelector('[data-game-id="' + cssEscape(from.installed.id) + '"] [data-testid="installed-game-detail"]')
+        : from.id ? document.querySelector('[data-testid="library-game"][data-game-id="' + cssEscape(from.id) + '"] button') : null;
+      if (target) target.focus();
+    }
+    function cssEscape(s) { return window.CSS && CSS.escape ? CSS.escape(s) : String(s).replace(/"/g, '\\"'); }
+
+    function hotwordList(text) {
+      var seen = {};
+      var out = [];
+      String(text).split(/\r?\n/).forEach(function (line) {
+        var w = line.trim();
+        if (!w || seen[w]) return;
+        seen[w] = true;
+        out.push(w);
+      });
+      return out;
+    }
+    function hotwordCount() { return String(state.hotwordsText).split(/\r?\n/).filter(function (l) { return l.trim() !== ""; }).length; }
+
+    function save() {
+      var d = state.draft;
+      if (!d || state.busy) return;
+      var words = hotwordList(state.hotwordsText);
+      var duplicates = hotwordCount() - words.length;
+      var args = { game: d.id, chat: d.chat, hotwords: words };
+      if (d.id !== ANY) {
+        args.name = d.name;
+        args.processNames = (d.processText !== undefined ? d.processText.split(/\r?\n/) : d.processNames).map(function (p) { return p.trim(); }).filter(Boolean);
+        args.launchPath = d.launchPath || "";
+        args.needsElevatedInput = !!d.needsElevatedInput;
+        args.exclusiveFullscreen = !!d.exclusiveFullscreen;
+        if (d.newIcon) args.icon = d.newIcon;
+        else if (d.removeIcon) args.icon = null;
+      }
+      state.busy = true; render();
+      call("game-library.save", args).then(function () {
+        delete state.icons[d.id];
+        return loadLibrary();
+      }).then(function () {
+        toast(true, duplicates > 0 ? t("已保存，合并了 {count} 个重复的热词（下次识别生效）", { count: duplicates }) : t("已保存（热词下次识别生效）"));
+        state.busy = false;
+        var id = d.id;
+        openGame(id, state.view.installed);
+      }).catch(function (error) {
+        state.busy = false;
+        toast(false, t("保存失败：{error}", { error: errText(error) }));
+        render();
+      });
+    }
+    function remove() {
+      var d = state.draft;
+      if (!d) return;
+      if (state.confirmRemove !== d.id) {
+        state.confirmRemove = d.id;
+        render();
+        setTimeout(function () { if (state.confirmRemove === d.id) { state.confirmRemove = null; render(); } }, 3000);
+        return;
+      }
+      state.confirmRemove = null;
+      call("game-library.remove", { game: d.id }).then(function (r) {
+        delete state.icons[d.id];
+        toast(true, r.result === "reset" ? t("「{name}」恢复了默认", { name: d.name }) : t("已删除「{name}」", { name: d.name }));
+        return loadLibrary().then(function () {
+          if (r.result === "reset") openGame(d.id, state.view.installed);
+          else back();
+        });
+      }).catch(function (error) {
+        toast(false, t("操作失败：{error}", { error: errText(error) }));
+      });
+    }
+    function detectForLaunch() {
+      call("game-library.find").then(function (data) {
+        state.detected = rankDetected(data.games || [], state.draft);
+        if (!state.detected.length) toast(false, t("没有检测到已安装的游戏，可以手动填写启动路径"));
+        render();
+      }).catch(function (error) {
+        toast(false, t("检测失败：{error}", { error: errText(error) }));
+      });
+    }
+    function loadConsole(id) {
+      call("game-library.console", { game: id }).then(function (status) {
+        if (state.draft && state.draft.id === id) { state.console = status; render(); }
+      }).catch(function (error) {
+        toast(false, t("读取控制台通道状态失败：{error}", { error: errText(error) }));
+      });
+    }
+    function toggleConsole(enabled) {
+      var id = state.draft.id;
+      state.consoleBusy = true; render();
+      call("game-library.console", { game: id, enabled: enabled }).then(function (status) {
+        state.console = status;
+        toast(true, enabled ? t("已打开：启动游戏后先发一条测试消息，确认能发出去") : t("已关闭：游戏目录里 Kotone 写的那一行和 kotone_say.cfg 已删除"));
+      }).catch(function (error) {
+        toast(false, errText(error));
+        loadConsole(id);
+      }).then(function () { state.consoleBusy = false; render(); });
+    }
+
+    // ---------- 录聊天键
+
+    var CODE_NAMES = {
+      Enter: "Enter", NumpadEnter: "Enter", Escape: "Esc", Tab: "Tab", Space: "Space", Backspace: "Backspace", Delete: "Delete",
+      ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", Home: "Home", End: "End", PageUp: "PageUp",
+      PageDown: "PageDown", Insert: "Insert", Backquote: "`", Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]",
+      Backslash: "\\", Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/",
+    };
+    /** 键盘事件 → 按键名（和地基认的一样：Ctrl+Shift+Enter、U、F23……）；只按了修饰键是 null。 */
+    function comboOf(event) {
+      var code = event.code || "";
+      var main = null;
+      if (/^Key[A-Z]$/.test(code)) main = code.slice(3);
+      else if (/^Digit[0-9]$/.test(code)) main = code.slice(5);
+      else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) main = code;
+      else if (CODE_NAMES[code]) main = CODE_NAMES[code];
+      if (!main) return null;
+      var parts = [];
+      if (event.ctrlKey) parts.push("Ctrl");
+      if (event.shiftKey) parts.push("Shift");
+      if (event.altKey) parts.push("Alt");
+      parts.push(main);
+      return parts.join("+");
+    }
+    var captureTimer = null;
+    function onCaptureKey(event) {
+      if (!state.capturing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.code === "Escape" && !event.ctrlKey && !event.shiftKey && !event.altKey) { cancelCapture(); render(); return; }
+      var combo = comboOf(event);
+      if (!combo) return;
+      state.draft.chat[state.capturing] = combo;
+      cancelCapture();
+      render();
+    }
+    function startCapture(field) {
+      if (state.capturing) return;
+      state.capturing = field;
+      window.addEventListener("keydown", onCaptureKey, true);
+      captureTimer = setTimeout(function () {
+        if (!state.capturing) return;
+        cancelCapture();
+        toast(false, t("按键录入超时，请重试"));
+        render();
+      }, 8000);
+      render();
+    }
+    function cancelCapture() {
+      state.capturing = null;
+      clearTimeout(captureTimer);
+      window.removeEventListener("keydown", onCaptureKey, true);
+    }
+
+    // ------------------------------------------------------------ 画页面（一点 DOM 小工具）
+
+    function el(tag, attrs, children) {
+      var node = document.createElement(tag);
+      for (var key in attrs || {}) {
+        var value = attrs[key];
+        if (value === undefined || value === null || value === false) continue;
+        if (key === "text") node.textContent = value;
+        else if (key === "class") node.className = value;
+        else if (key.indexOf("on") === 0) node.addEventListener(key.slice(2), value);
+        else if (key === "value") node.value = value;
+        else node.setAttribute(key, value === true ? "" : value);
+      }
+      (children || []).forEach(function (child) {
+        if (child === null || child === undefined || child === false) return;
+        node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+      });
+      return node;
+    }
+    function button(text, onclick, attrs) {
+      var a = attrs || {};
+      a.type = "button";
+      a.class = "btn " + (a.class || "");
+      a.onclick = onclick;
+      a.text = text;
+      return el("button", a);
+    }
+    function cover(id, name, large) {
+      var url = state.icons[id];
+      return el("span", { class: "cover" + (large ? " large" : ""), "aria-hidden": "true" }, [
+        url ? el("img", { src: url, alt: "", "data-testid": "installed-game-icon" }) : Array.from(String(name || "?").trim())[0] || "?",
+      ]);
+    }
+    function toggle(checked, onchange, attrs) {
+      var a = attrs || {};
+      a.type = "button";
+      a.role = "switch";
+      a.class = "switch";
+      a["aria-checked"] = checked ? "true" : "false";
+      a.onclick = function () { onchange(!checked); };
+      return el("button", a);
+    }
+    function switchRow(label, desc, checked, onchange, testid, disabled) {
+      return el("div", { class: "switch-row" }, [
+        toggle(checked, onchange, { "data-testid": testid, "aria-label": label, disabled: !!disabled }),
+        el("div", { class: "grow" }, [el("p", { class: "small", text: label }), desc ? el("p", { class: "muted tiny", text: desc }) : null]),
+      ]);
+    }
+
+    function render() {
+      cancelCaptureIfGone();
+      var view = document.getElementById("view");
+      var actions = document.getElementById("header-actions");
+      view.textContent = "";
+      actions.textContent = "";
+      document.title = t("游戏库");
+      if (state.view.kind === "game" && state.draft) renderGame(view, actions);
+      else if (state.view.kind === "installed") renderInstalled(view, actions);
+      else renderHome(view, actions);
+      reportSize();
+    }
+    function cancelCaptureIfGone() { if (state.capturing && !state.draft) cancelCapture(); }
+
+    function renderHome(view, actions) {
+      document.getElementById("title").textContent = t("游戏库");
+      document.getElementById("subtitle").textContent = t("本机装了的游戏，和 Kotone 认得的游戏：怎么认它、怎么启动、怎么发到它的聊天。");
+      actions.appendChild(button(state.busy ? t("导入中…") : t("导入游戏"), function () { document.getElementById("import-file").click(); },
+        { "data-testid": "library-import", disabled: state.busy, title: t("导入导出的游戏（.json）或旧版 Kotone 的游戏配置包（.kprofile / .zip）") }));
+
+      // 本机的游戏
+      var installedHead = el("div", { class: "section-head" }, [
+        el("h2", {}, [t("本机的游戏"), state.installed ? el("span", { class: "muted small", text: "  " + state.installed.length }) : null]),
+        button(state.detecting ? t("正在检测…") : t("重新检测"), function () { void detect(); },
+          { class: "ghost spacer", disabled: state.detecting, "data-testid": "installed-games-detect", title: t("Steam、英雄联盟、Riot、米哈游、Epic、WeGame、战网里装了的游戏。只读启动器的记录，不扫硬盘。") }),
+      ]);
+      var installed = el("section", { "data-testid": "installed-games" }, [installedHead]);
+      if (state.installed === null) {
+        installed.appendChild(el("p", { class: "muted small", style: "padding:14px 0", text: state.detecting ? t("正在检测…") : t("暂时读不到本机的游戏，可以重新检测。") }));
+      } else if (!state.installed.length) {
+        installed.appendChild(el("p", { class: "muted small", style: "padding:14px 0", "data-testid": "installed-games-empty", text: t("没有检测到本机的游戏。可以导入游戏，或者在游戏库里的游戏上填启动路径。") }));
+      } else {
+        var list = el("ul", { class: "list" });
+        state.installed.forEach(function (game) {
+          var own = libraryGameOf(game);
+          var playing = own && running(own.id);
+          list.appendChild(el("li", { "data-testid": "installed-game", "data-game-id": game.id }, [
+            el("button", { type: "button", class: "link", "data-testid": "installed-game-detail", onclick: function () { openInstalled(game); } }, [
+              cover(game.id, game.name),
+              el("span", { class: "grow" }, [el("strong", { class: "name", text: game.name }), el("span", { class: "muted small", text: sourceName(game.source) })]),
+              playing ? el("span", { class: "chip on", text: t("在玩") }) : own ? el("span", { class: "chip", text: t("游戏库认得") }) : null,
+            ]),
+            playing ? button(t("切到前台"), function () { void focus(own.id); }, { "data-testid": "installed-game-focus" }) : null,
+            !playing && game.launch ? button(t("打开"), function () { void launch(game.id, game.name); },
+              { "data-testid": "installed-game-launch", disabled: state.busy, "aria-label": t("打开 {name}", { name: game.name }) }) : null,
+            UPDATABLE.indexOf(game.source) >= 0 ? button(t("更新"), function () { void update(game.id, game.name); },
+              { class: "ghost", "data-testid": "installed-game-update", disabled: state.busy }) : null,
+          ]));
+        });
+        installed.appendChild(list);
+      }
+      view.appendChild(installed);
+
+      // 游戏库里的游戏
+      var library = el("section", { "data-testid": "library-games" }, [
+        el("div", { class: "section-head" }, [el("h2", { text: t("游戏库里的游戏") })]),
+        el("p", { class: "muted tiny", style: "margin-top:6px", text: t("Kotone 认得这些游戏：开了、关了会告诉自动化和别的插件。点开一个游戏，改怎么认它、怎么启动、怎么发到它的聊天。") }),
+      ]);
+      var rows = el("ul", { class: "list" });
+      games().concat(state.library ? [anyGame()] : []).forEach(function (game) {
+        var playing = running(game.id);
+        var detail = game.id === ANY ? t("游戏都对不上时用这一份按键和热词")
+          : (game.processNames.length ? t("认 {count} 个进程", { count: game.processNames.length }) : t("没写进程名")) + " · " + t("热词 {count} 个", { count: (game.hotwords || []).length });
+        rows.appendChild(el("li", { "data-testid": "library-game", "data-game-id": game.id }, [
+          el("button", { type: "button", class: "link", "data-testid": "library-game-open", onclick: function () { openGame(game.id); } }, [
+            cover(game.id, game.id === ANY ? "*" : game.name),
+            el("span", { class: "grow" }, [el("strong", { class: "name", text: game.name }), el("span", { class: "muted small", text: detail })]),
+            playing ? el("span", { class: "chip on", text: t("在玩") }) : null,
+          ]),
+        ]));
+      });
+      library.appendChild(rows);
+      view.appendChild(library);
+    }
+
+    function renderInstalled(view, actions) {
+      var game = state.view.installed;
+      document.getElementById("title").textContent = game.name;
+      document.getElementById("subtitle").textContent = sourceName(game.source);
+      actions.appendChild(button("← " + t("返回游戏库"), back, { class: "ghost", "data-testid": "back-to-games" }));
+      view.appendChild(el("section", { "data-testid": "installed-game-page", "data-game-id": game.id }, [
+        el("div", { class: "row" }, [
+          cover(game.id, game.name, true),
+          el("dl", { class: "facts grow" }, [
+            el("dt", { text: t("来自") }), el("dd", { text: sourceName(game.source) }),
+            game.installDir ? el("dt", { text: t("装在") }) : null, game.installDir ? el("dd", { text: game.installDir }) : null,
+          ]),
+          game.launch ? button(t("打开"), function () { void launch(game.id, game.name); }, { class: "primary", "data-testid": "installed-game-launch", disabled: state.busy }) : null,
+          UPDATABLE.indexOf(game.source) >= 0 ? button(t("更新"), function () { void update(game.id, game.name); }, { "data-testid": "installed-game-update", disabled: state.busy }) : null,
+        ]),
+        el("p", { class: "muted small", style: "margin-top:16px", "data-testid": "installed-game-unmatched",
+          text: t("游戏库里还没有这个游戏：开了、关了不会告诉自动化。有别人导出的这个游戏的文件，可以在游戏库首页导入。") }),
+      ]));
+    }
+
+    function renderGame(view, actions) {
+      var d = state.draft;
+      var any = d.id === ANY;
+      var installed = state.view.installed;
+      var playing = !any && running(d.id);
+      // 从“本机的游戏”点进来的：标题是本机装的那个的名字（和以前的「游戏列表」一样），游戏库里的名字在下面“名字”里改
+      document.getElementById("title").textContent = any ? t("没对上游戏时") : installed ? installed.name : (d.name || d.id);
+      document.getElementById("subtitle").textContent = any ? t("前台的程序不是游戏库里的游戏时，发聊天照这一份按键，识别用这一份热词。")
+        : installed ? sourceName(installed.source) + (installed.installDir ? " · " + installed.installDir : "") : (d.builtin ? t("游戏库自带的游戏") : t("你加的游戏"));
+      actions.appendChild(button("← " + t("返回游戏库"), back, { class: "ghost", "data-testid": "back-to-games" }));
+      if (!any) {
+        if (playing) actions.appendChild(button(t("切到前台"), function () { void focus(d.id); }, { "data-testid": "game-focus" }));
+        else actions.appendChild(button(t("打开"), function () { void launch(d.id, d.name); }, { class: "primary", "data-testid": "game-launch", disabled: state.busy }));
+        if (installed && UPDATABLE.indexOf(installed.source) >= 0) actions.appendChild(button(t("更新"), function () { void update(installed.id, installed.name); }, { "data-testid": "game-update", disabled: state.busy }));
+        actions.appendChild(button(t("导出"), function () { void exportGame(d); }, { "data-testid": "game-export", title: t("导出成一个小 JSON 文件（怎么认它、怎么启动、聊天键、热词），在别的电脑上导入") }));
+        var confirming = state.confirmRemove === d.id;
+        actions.appendChild(button(confirming ? (d.builtin ? t("再点确认恢复") : t("再点确认删除")) : (d.builtin ? t("恢复默认") : t("删除")), remove,
+          { class: confirming ? "danger" : "ghost danger", "data-testid": "game-remove", title: d.builtin ? t("恢复成游戏库自带的样子（名字、进程名、启动路径、图标、聊天键、热词）") : t("从游戏库里删掉这个游戏") }));
+      }
+      var page = el("div", { "data-testid": "game-page", "data-game-id": d.id });
+      view.appendChild(page);
+
+      if (!any) {
+        // 怎么认它
+        var iconUrl = d.newIcon ? "data:image/" + (d.newIcon.extension === "jpg" ? "jpeg" : d.newIcon.extension) + ";base64," + d.newIcon.data
+          : d.removeIcon ? "" : state.icons[d.id];
+        page.appendChild(el("div", { class: "box", "data-testid": "game-identity" }, [
+          el("h3", { text: t("怎么认它") }),
+          el("div", { class: "row" }, [
+            el("span", { class: "cover large" }, [iconUrl ? el("img", { src: iconUrl, alt: "", "data-testid": "game-icon" }) : Array.from(String(d.name || "?").trim())[0] || "?"]),
+            el("div", { class: "row wrap" }, [
+              button(t("换图标"), function () { document.getElementById("icon-file").click(); }, { "data-testid": "game-icon-change" }),
+              iconUrl ? button(t("去掉图标"), function () { d.newIcon = null; d.removeIcon = true; render(); }, { class: "ghost", "data-testid": "game-icon-remove" }) : null,
+            ]),
+          ]),
+          el("label", { class: "field" }, [el("span", { text: t("名字") }),
+            el("input", { type: "text", value: d.name, maxlength: "128", "data-testid": "game-name", oninput: function (e) { d.name = e.target.value; } })]),
+          el("label", { class: "field" }, [el("span", { text: t("进程名（每行一个）") }),
+            el("textarea", { rows: "3", spellcheck: "false", "data-testid": "game-process-names", oninput: function (e) { d.processText = e.target.value; } }, [
+              d.processText !== undefined ? d.processText : d.processNames.join("\n")]),
+            el("p", { class: "muted tiny", style: "margin-top:4px", text: t("这些程序在跑，就算这个游戏开着（例如 League of Legends.exe）。一个程序只能算一个游戏。") })]),
+        ]));
+
+        // 启动
+        var detected = state.detected;
+        page.appendChild(el("div", { class: "box", "data-testid": "game-launch-box" }, [
+          el("div", { class: "row" }, [el("h3", { class: "grow", text: t("启动路径") }),
+            button(t("自动检测"), detectForLaunch, { "data-testid": "game-detect" })]),
+          el("p", { class: "muted tiny", text: t("程序、快捷方式或 steam:// 之类的链接。点“自动检测”可以从本机装的游戏里选；留空时按本机装了的游戏找。") }),
+          el("input", { type: "text", value: d.launchPath || "", spellcheck: "false", placeholder: t("例如：C:\\Games\\Game.exe 或 steam://rungameid/570"),
+            "data-testid": "game-launch-path", oninput: function (e) { d.launchPath = e.target.value; } }),
+          detected && detected.length ? el("ul", { class: "detected", "data-testid": "game-detected" }, detected.map(function (g) {
+            return el("li", {}, [el("button", { type: "button", "data-testid": "game-detected-" + g.id, onclick: function () {
+              d.launchPath = g.launch;
+              state.detected = null;
+              toast(true, t("已填入「{name}」的启动方式，记得保存", { name: g.name }));
+              render();
+            } }, [
+              el("span", { class: "grow" }, [el("strong", { class: "name", text: g.name }), el("span", { class: "muted tiny", text: g.installDir })]),
+              el("span", { class: "chip", text: sourceName(g.source) }),
+              g.needsAdmin ? el("span", { class: "tiny", title: t("启动时 Windows 会请你确认"), text: t("需确认") }) : null,
+            ])]);
+          })) : null,
+        ]));
+
+        // 兼容
+        page.appendChild(el("div", { class: "box", "data-testid": "game-compat" }, [
+          el("h3", { text: t("兼容") }),
+          switchRow(t("可能以管理员身份运行"), t("这个游戏在前面、Kotone 又不是以管理员身份运行时提醒你：Windows 会拦下往游戏里的打字和按键。"),
+            !!d.needsElevatedInput, function (v) { d.needsElevatedInput = v; render(); }, "game-needs-elevated-input"),
+          switchRow(t("可能用独占全屏"), t("这个游戏独占全屏时收起 Kotone 盖在上面的东西，提醒你一次（独占全屏时它们看不到）。"),
+            !!d.exclusiveFullscreen, function (v) { d.exclusiveFullscreen = v; render(); }, "game-exclusive-fullscreen"),
+        ]));
+      }
+
+      // 发到游戏聊天
+      var chat = d.chat || {};
+      var channels = chat.channels || [];
+      var chatBox = el("div", { class: "box", "data-testid": "game-chat" }, [el("h3", { text: t("发到游戏聊天") })]);
+      if (channels.length > 1) {
+        chatBox.appendChild(el("div", { class: "row wrap", "data-testid": "game-channels" }, [el("span", { class: "muted tiny", text: t("聊天频道") })].concat(channels.map(function (ch) {
+          return el("span", { class: "chip" + (ch.default ? " on" : ""), title: ch.prefix ? t("发送前缀 {prefix}", { prefix: ch.prefix }) : ch.open ? t("开聊天框按 {key}", { key: ch.open }) : t("沿用默认开聊天框按键"),
+            text: t(ch.label) + (ch.default ? t("（默认）") : "") });
+        }))));
+      }
+      // 聊天键、剪贴板粘贴、发送时序收在“高级输入设置”里（和以前的「游戏列表」一样：平常只改热词）
+      var advanced = el("div", { class: "box", "data-testid": "game-advanced" });
+      advanced.appendChild(el("p", { class: "muted tiny", text: t("点按键名后直接按下键盘组合；清空表示跳过这一步。") }));
+      var keyItems = [
+        { field: "open", label: t("打开聊天框"), empty: t("不打开聊天框"), clear: t("清空：发送时不按打开聊天框键"), testid: "game-open-key" },
+        { field: "send", label: t("发送消息"), empty: t("不发送消息"), clear: t("清空：发送时不按发送键"), testid: "game-send-key" },
+      ];
+      advanced.appendChild(el("div", { class: "keys" }, keyItems.map(function (item) {
+        return el("div", {}, [
+          el("span", { class: "muted tiny", text: item.label }),
+          el("div", { class: "row" }, [
+            button(state.capturing === item.field ? t("请按下按键…") : chat[item.field] || item.empty, function () { startCapture(item.field); },
+              { class: "key", "data-testid": item.testid, disabled: state.capturing !== null }),
+            button(t("清空"), function () { chat[item.field] = ""; render(); }, { class: "ghost", title: item.clear, disabled: state.capturing !== null || !chat[item.field] }),
+          ]),
+        ]);
+      })));
+      advanced.appendChild(switchRow(t("使用剪贴板粘贴"), t("仅在目标游戏无法正常接收逐字输入时开启"), !!chat.paste, function (v) { chat.paste = v; render(); }, "game-paste"));
+      advanced.appendChild(el("p", { class: "small", style: "margin-top:6px", text: t("发送时序") }));
+      advanced.appendChild(el("p", { class: "muted tiny", text: t("聊天框还没打开就开始打字时，把「打开聊天后等待」调到 50–100ms。") }));
+      [["pre_open_ms", t("打开聊天后等待"), "game-pre-open"], ["pre_paste_ms", t("粘贴前等待"), "game-pre-paste"], ["pre_send_ms", t("发送前等待"), "game-pre-send"]].forEach(function (s) {
+        var value = Number(chat[s[0]] || 0);
+        var label = el("span", { class: "muted tiny", text: value + " ms" });
+        advanced.appendChild(el("label", { class: "field" }, [
+          el("div", { class: "row" }, [el("span", { class: "grow tiny", text: s[1] }), label]),
+          el("input", { type: "range", min: "0", max: String(Math.max(300, value)), step: "10", value: String(value), "data-testid": s[2],
+            oninput: function (e) { chat[s[0]] = Number(e.target.value); label.textContent = e.target.value + " ms"; } }),
+        ]));
+      });
+      if (chat.console) {
+        var status = state.console;
+        var statusText;
+        if (!status) statusText = t("正在读取游戏目录…");
+        else if (!status.installDir) statusText = t("没找到这个游戏的 Steam 安装目录（只支持 Steam 版），发消息照常打开聊天框。");
+        else if (status.gameRunning && !status.enabled) statusText = t("游戏开着：先退出游戏再打开。");
+        else if (status.gameRunning) statusText = t("游戏开着：要关闭先退出游戏。") + (status.needsRestart ? t("游戏是在打开之前启动的，重启游戏后才生效，这之前发消息照常打开聊天框。") : "");
+        else if (status.enabled) statusText = t("已打开（{time}，按键 {key}）。", { time: status.writtenAt || t("时间认不出来"), key: status.triggerKey })
+          + (status.keyMismatch ? t("autoexec.cfg 里那一行的按键被改过了，发消息会照常打开聊天框；关掉再打开可以修好。") : "") + t("游戏目录：{dir}", { dir: status.cfgDir || "" });
+        else statusText = t("游戏目录：{dir}", { dir: status.cfgDir || "" });
+        chatBox.appendChild(el("div", { class: "box", "data-testid": "game-console" }, [
+          switchRow(t("不开聊天框，直接发到聊天"),
+            t("{companion}或自动化往这个游戏发消息时，不再打开聊天框，你同时按键也不会打断（用游戏的控制台命令 say_team / say）。打开时会往游戏目录写两个文件：cfg 里的 autoexec.cfg 末尾加一行按键绑定（改之前先备份到游戏库的备份文件夹），新建 kotone_say.cfg；关闭时删掉这两处。这样做有没有封号风险，请你自己判断。只能在游戏没开时切换，重启游戏后生效；打开后先发一条测试消息确认能发出去。", { companion: companion() }),
+            !!(status && status.enabled), toggleConsole, "game-console-toggle",
+            !status || state.consoleBusy || status.gameRunning || !status.installDir),
+          el("p", { class: "muted tiny", "data-testid": "game-console-status", text: statusText }),
+        ]));
+      }
+      chatBox.appendChild(el("div", { class: "row", style: "margin-top:10px" }, [
+        button(state.advanced ? t("收起高级输入设置") : t("高级输入设置"), function () { state.advanced = !state.advanced; render(); },
+          { class: "ghost", "data-testid": "game-advanced-toggle", "aria-expanded": state.advanced ? "true" : "false" }),
+      ]));
+      if (state.advanced) chatBox.appendChild(advanced);
+      page.appendChild(chatBox);
+
+      // 热词
+      page.appendChild(el("div", { class: "box", "data-testid": "game-hotwords-box" }, [
+        el("div", { class: "row" }, [
+          el("h3", { class: "grow", text: t("热词（{count} 个，下次识别生效）", { count: hotwordCount() }) }),
+          button(t("导出"), function () {
+            var words = hotwordList(state.hotwordsText);
+            void download(fileName(d.id === ANY ? "hotwords" : d.id + "-hotwords") + ".txt", "text/plain", words.length ? words.join("\n") + "\n" : "").then(function (saved) {
+              if (saved) toast(true, t("已导出 {count} 个热词", { count: words.length }));
+            }).catch(function (error) { toast(false, t("导出失败：{error}", { error: errText(error) })); });
+          }, { "data-testid": "game-hotwords-export" }),
+          button(t("导入"), function () { document.getElementById("hotwords-file").click(); }, { "data-testid": "game-hotwords-import" }),
+        ]),
+        el("textarea", { rows: "8", spellcheck: "false", "data-testid": "game-hotwords", placeholder: t("每行一个词条，保存时自动去重"),
+          oninput: function (e) { state.hotwordsText = e.target.value; } }, [state.hotwordsText]),
+        el("p", { class: "muted tiny", style: "margin-top:4px", text: t("识别语音时更容易认出这些词。每行一个，保存时自动去重；导入是合并（UTF-8 文本，每行一个，跳过空行和重复），导入马上保存。") }),
+      ]));
+
+      if (!any) {
+        page.appendChild(el("p", { class: "muted tiny", style: "margin-top:14px", "data-testid": "game-permissions-note",
+          text: t("“允许自动化输入”“让{companion}操作”在「设置 → 权限」里按游戏改。", { companion: companion() }) }));
+      }
+      page.appendChild(el("div", { class: "actions" }, [
+        button(t("取消"), back, { "data-testid": "game-cancel" }),
+        button(state.busy ? t("保存中…") : t("保存"), save, { class: "primary", "data-testid": "game-save", disabled: state.busy }),
+      ]));
+    }
+
+    // ------------------------------------------------------------ 文件
+
+    document.getElementById("import-file").addEventListener("change", function (e) {
+      var file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (file) void importFile(file);
+    });
+    document.getElementById("hotwords-file").addEventListener("change", function (e) {
+      var file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      var d = state.draft;
+      if (!file || !d) return;
+      file.text().then(function (text) {
+        var current = (d.id === ANY ? anyGame() : gameById(d.id) || d).hotwords || [];
+        var incoming = hotwordList(text);
+        var merged = current.slice();
+        var added = 0;
+        incoming.forEach(function (w) { if (merged.indexOf(w) < 0) { merged.push(w); added++; } });
+        return call("game-library.save", { game: d.id, hotwords: merged }).then(function () {
+          toast(true, t("导入完成：新增 {added} 条，跳过 {duplicates} 条重复", { added: added, duplicates: incoming.length - added }));
+          return loadLibrary();
+        }).then(function () {
+          var fresh = d.id === ANY ? anyGame() : gameById(d.id);
+          if (fresh && state.draft && state.draft.id === d.id) {
+            state.draft.hotwords = fresh.hotwords;
+            state.hotwordsText = (fresh.hotwords || []).join("\n");
+            render();
+          }
+        });
+      }).catch(function (error) {
+        toast(false, t("导入失败：{error}", { error: errText(error) }));
+      });
+    });
+    document.getElementById("icon-file").addEventListener("change", function (e) {
+      var file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      var d = state.draft;
+      if (!file || !d) return;
+      var extension = (file.name.split(".").pop() || "").toLowerCase();
+      file.arrayBuffer().then(function (buffer) {
+        d.newIcon = { extension: extension, data: bytesToBase64(buffer) };
+        d.removeIcon = false;
+        render();
+      });
+    });
+
+    if (typeof ResizeObserver === "function") new ResizeObserver(reportSize).observe(document.body);
+
+    request("ui/initialize", {
+      appInfo: { name: "game-library", version: "0.2.0" },
+      appCapabilities: { availableDisplayModes: ["fullscreen"] },
+      protocolVersion: "2026-01-26",
+    }).then(function (result) {
+      applyContext((result && result.hostContext) || {});
+      notify("ui/notifications/initialized");
+      render();
+      loadLibrary().catch(function (error) {
+        toast(false, t("读游戏库失败：{error}", { error: errText(error) }));
+      }).then(function () {
+        render();
+        startPolling();
+        return detect();
+      });
+    });
+  })();
+</script>
+</body>
+</html>

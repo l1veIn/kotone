@@ -10,7 +10,12 @@
 //!   `unfocused`；
 //! - 状态表：`known`（认得的游戏、两个兼容标记和聊天区，地基从这里读）、`running`、`foreground`、`startedAt`、`chat`、
 //!   `channel`（每个游戏现在选的频道），变化时 `state.patch`；
-//! - 自带的自动化（[`AUTOMATIONS`]）：对局复盘 `match-recap`（游戏关了，一局够长、这局有记录就叫她整理，ADR 069 第 3 期）。
+//! - 自带的自动化（[`AUTOMATIONS`]）：对局复盘 `match-recap`（游戏关了，一局够长、这局有记录就叫她整理，ADR 069 第 3 期）；
+//! - 「游戏库」页（ADR 069 第 4 期）：MCP App `ui://game-library/main`（`app/main.html`，不用任何库、不连网），本机装了的游戏、
+//!   启动 / 切到前台 / 更新，每个游戏一页（怎么认它、启动路径、图标、两个兼容标记、聊天键、频道、热词、控制台通道），导出导入。
+//!   页面经桥调标了 `page` 的工具（只给页面的：`games`、`save`、`remove`、`icon`、`console`）；给玩家看的字的英文在
+//!   `messages/en.json`，送页面时嵌进去（[`app_html`]），页面按宿主给的语言挑；
+//! - 技能（[`SKILLS`]）、文字（[`MESSAGES`]）：编进 Kotone 的插件没有可读的文件夹，外壳把它们交给她的上下文和插件页（ADR 066）。
 //!
 //! 外壳拿 [`MANIFEST`] 和 [`server`] 登记成内置插件；测试用 [`server_with`] 换上假电脑（[`system::FakeSystem`]）。
 
@@ -22,9 +27,11 @@ use kotone_plugin::sdk::{Bridge, Context, LogLevel, PluginServer, ToolError, Too
 use serde_json::{json, Value};
 
 pub mod chat;
+pub mod console;
 pub mod find;
 mod kprofile;
 pub mod library;
+mod page;
 pub mod system;
 pub mod watch;
 
@@ -41,6 +48,19 @@ pub const AUTOMATIONS: &[(&str, &str)] = &[(
     "match-recap.luau",
     include_str!("../automations/match-recap.luau"),
 )];
+/// 技能（`skills/<名字>/SKILL.md`，（名字，文字））：她的上下文里只放名字和一句描述，要用时读全文（锚点原则 5）。
+pub const SKILLS: &[(&str, &str)] = &[(
+    "game-library",
+    include_str!("../skills/game-library/SKILL.md"),
+)];
+/// 给玩家看的字的翻译（`messages/<语言>.json`，（语言，文字））：清单里写的中文就是键（ADR 066“国际化”）。
+pub const MESSAGES: &[(&str, &str)] = &[("en", include_str!("../messages/en.json"))];
+/// 「游戏库」页的地址（清单 `[[pages]]`）。
+pub const PAGE: &str = "ui://game-library/main";
+/// 「游戏库」页（MCP App）的 HTML，文字还没嵌进去（[`app_html`]）。
+pub const APP: &str = include_str!("../app/main.html");
+/// 页面里放文字的那个位置：`const MESSAGES = /*KOTONE_MESSAGES*/{};`。
+pub const MESSAGES_SLOT: &str = "/*KOTONE_MESSAGES*/{}";
 /// 插件 id。
 pub const ID: &str = "game-library";
 /// 多久看一次进程和前台（和本体游戏中心原来的轮询一样）。
@@ -58,6 +78,8 @@ struct Inner {
     tracker: Mutex<Tracker>,
     /// 游戏库（宿主给了数据目录以后换成数据目录里的，[`Inner::library_for`]）。
     library: Mutex<Library>,
+    /// 页面要过的图标（已安装游戏的 id → 字节；None = 取不到），取一次就记住。
+    icons: Mutex<std::collections::HashMap<String, Option<Vec<u8>>>>,
 }
 
 impl Inner {
@@ -100,6 +122,7 @@ pub fn server_with(system: Arc<dyn System>, poll: Duration) -> PluginServer {
         system,
         tracker: Mutex::new(Tracker::new(watch::known_games())),
         library: Mutex::new(Library::builtin_only()),
+        icons: Mutex::new(Default::default()),
     });
     let tool = |f: fn(Arc<Inner>, Context, Value) -> ToolFuture| {
         let inner = inner.clone();
@@ -148,10 +171,46 @@ pub fn server_with(system: Arc<dyn System>, poll: Duration) -> PluginServer {
             "game-library.hotwords",
             tool(|i, c, a| Box::pin(hotwords(i, c, a))),
         )
+        .tool(
+            "game-library.games",
+            tool(|i, c, a| Box::pin(page::games(i, c, a))),
+        )
+        .tool(
+            "game-library.save",
+            tool(|i, c, a| Box::pin(page::save(i, c, a))),
+        )
+        .tool(
+            "game-library.remove",
+            tool(|i, c, a| Box::pin(page::remove(i, c, a))),
+        )
+        .tool(
+            "game-library.icon",
+            tool(|i, c, a| Box::pin(page::icon(i, c, a))),
+        )
+        .tool(
+            "game-library.console",
+            tool(|i, c, a| Box::pin(page::console(i, c, a))),
+        )
+        .app(PAGE, app_html())
         .on_start(move |bridge| watch_loop(watcher.clone(), bridge, poll))
 }
 
 type ToolFuture = kotone_plugin::sdk::BoxFuture<Result<ToolOutput, ToolError>>;
+
+/// 「游戏库」页的 HTML：把 `messages/` 里的翻译嵌进 [`MESSAGES_SLOT`]（`{"en": {"原文": "译文"}}`；`</` 写成 `<\/`，
+/// 字里有 `</script>` 也关不掉脚本）。浏览器预览（`apps/desktop/vite.config.ts`）照同样的规矩嵌。
+pub fn app_html() -> String {
+    let messages: serde_json::Map<String, Value> = MESSAGES
+        .iter()
+        .map(|(lang, text)| {
+            let parsed: Value =
+                serde_json::from_str(text).expect("messages/*.json 是 JSON（测试锁着）");
+            (lang.to_string(), parsed)
+        })
+        .collect();
+    let json = Value::Object(messages).to_string().replace("</", "<\\/");
+    APP.replacen(MESSAGES_SLOT, &json, 1)
+}
 
 /// 在后台线程上问电脑（读注册表、枚举窗口可能要几百毫秒）。
 async fn blocking<T: Send + 'static>(
@@ -527,15 +586,26 @@ async fn export(inner: Arc<Inner>, ctx: Context, args: Value) -> Result<ToolOutp
 
 /// 导入一个游戏（导出的小 JSON 或旧的 `.kprofile`）：已经有这个 id 的改它，没有的加成玩家自己的游戏（[`Library::import`]）。
 async fn import(inner: Arc<Inner>, ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
-    let path = text_arg(&args, "path")
-        .ok_or_else(|| ToolError::new("要给 path：文件的完整路径"))?
-        .to_string();
+    let path = text_arg(&args, "path").map(str::to_string);
+    let data = match text_arg(&args, "data") {
+        Some(data) => {
+            Some(page::base64_decode(data).ok_or_else(|| ToolError::new("data 不是 base64"))?)
+        }
+        None => None,
+    };
+    if path.is_some() == data.is_some() {
+        return Err(ToolError::new(
+            "要给 path（文件的完整路径）或 data（文件的内容），给一个",
+        ));
+    }
     let library = inner.library_for(ctx.bridge());
     if library.dir().is_none() {
         return Err(ToolError::new("宿主没给游戏库数据目录，存不了"));
     }
-    let game = blocking(&inner, move |_| {
-        library.import_file(std::path::Path::new(&path))
+    let game = blocking(&inner, move |_| match (&path, &data) {
+        (Some(path), _) => library.import_file(std::path::Path::new(path)),
+        (_, Some(bytes)) => library.import_bytes(bytes),
+        _ => unreachable!(),
     })
     .await?
     .map_err(ToolError::new)?;

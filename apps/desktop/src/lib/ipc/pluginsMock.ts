@@ -4,6 +4,8 @@
  * （插件的 Rust 测试对过）。英雄联盟的工具返回示例数据（lolMock.ts），页面和聊天卡片照真的显示；
  * 游戏语音（默认关）的驱动、默认麦克风是模拟的（gameVoiceMock.ts）；放歌（默认开）是模拟的网易云和播放器（musicMock.ts），
  * 状态照真的作为插件事件发出（[`subscribe`]）；同传（默认开）的“开始 / 停止”只模拟她的耳朵在不在听（interpreterMock.ts）。
+ * 游戏库（走插件桥的内置插件，ADR 069 第 4 期）的清单、工具和页面照插件 crate（plugins/game-library/ui/mock.ts），列表里多一个
+ * `bridge`（翻译、页面、是不是游戏库），和桌面端 `builtin::describe` 一样。
  */
 import lolZh from "../../../../../plugins/lol/messages/zh-CN.json";
 import gameVoiceZh from "../../../../../plugins/game-voice/messages/zh-CN.json";
@@ -17,6 +19,7 @@ import { gameVoiceCall } from "./gameVoiceMock";
 import { interpreterCall } from "./interpreterMock";
 import { cs2Call, cs2Manifest, cs2Tools } from "$plugins/cs2/ui/mock";
 import { genshinCall, genshinManifest, genshinTools } from "$plugins/genshin/ui/mock";
+import { GAME_LIBRARY_PAGE, gameLibraryBridge, gameLibraryCall, gameLibraryManifest, gameLibraryTools } from "$plugins/game-library/ui/mock";
 import { musicCall, pluginTurnedOff as musicTurnedOff, subscribe as subscribeMusic } from "./musicMock";
 import { findSamplePlayer, sampleGame, sampleHistory, sampleMatch, samplePlayer, type SamplePhase } from "./lolMock";
 import {
@@ -264,6 +267,7 @@ const TOOLS: Record<string, MockTool[]> = {
   ],
   cs2: cs2Tools,
   genshin: genshinTools,
+  "game-library": gameLibraryTools,
   interpreter: [
     { name: "interpreter.status", needs: [], visibility: ["app"], page: null },
     { name: "interpreter.start", needs: [], visibility: ["app"], page: null },
@@ -272,7 +276,7 @@ const TOOLS: Record<string, MockTool[]> = {
   ],
 };
 
-const MANIFESTS: PluginManifest[] = [lol, cs2Manifest, genshinManifest, gameVoice, music, interpreter];
+const MANIFESTS: PluginManifest[] = [lol, cs2Manifest, genshinManifest, gameVoice, music, interpreter, gameLibraryManifest];
 
 /** 插件开着没有（设置里写了按设置，没写按清单的默认）。 */
 async function enabled(manifest: PluginManifest): Promise<boolean> {
@@ -298,7 +302,9 @@ export async function listPlugins(): Promise<PluginInfo[]> {
     const config = settings.plugins?.[manifest.id] ?? {};
     const enabled = config.enabled ?? manifest.enabledByDefault;
     const sources = Object.fromEntries(manifest.sources.map((s) => [s.id, enabled && (config.sources?.[s.id] ?? s.enabledByDefault)]));
+    const bridge = manifest.id === gameLibraryManifest.id ? { bridge: structuredClone(gameLibraryBridge) } : {};
     return {
+      ...bridge,
       manifest: structuredClone(manifest),
       // 「插件信息」里宿主统一填的（和桌面端 plugins::builtin_about 一样）
       about: {
@@ -342,6 +348,12 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
     if (!tool.startsWith(`${plugin}.`)) throw new Error(`${plugin}: ${tool}`);
     const remote = await remoteCall(plugin, tool, args);
     if (remote) return remote;
+    throw new Error(`${plugin}: ${tool}`);
+  }
+  if (plugin === gameLibraryManifest.id) {
+    if (!(await enabled(gameLibraryManifest))) throw new Error(`${plugin} is off`);
+    const result = gameLibraryCall(tool, args);
+    if (result) return result;
     throw new Error(`${plugin}: ${tool}`);
   }
   if (plugin === "game-voice") {
@@ -483,6 +495,10 @@ async function appBase(): Promise<string> {
 /** `plugin_app`：和真的一样，插件或页面要的数据开关关着、页面不是 App 时报错。第三方插件（不是 `ui://kotone/` 的地址）的
  * 页面按“哪个服务器给的”认（`plugin` 写了就只看它），代理路径里放它的 slug。 */
 export async function pluginApp(uri: string, plugin?: string | null): Promise<{ plugin: string; uri: string; sandboxUrl: string; ui: Record<string, unknown> }> {
+  if (uri === GAME_LIBRARY_PAGE && (!plugin || plugin === gameLibraryManifest.id)) {
+    if (!(await enabled(gameLibraryManifest))) throw new Error(`${uri} is off`);
+    return { plugin: gameLibraryManifest.id, uri, sandboxUrl: `${await appBase()}/sandbox/game-library/main`, ui: {} };
+  }
   if (!uri.startsWith("ui://kotone/")) {
     const remote = await remotePage(uri, plugin);
     if (!remote) throw new Error(`${uri} is not an app`);
@@ -502,6 +518,11 @@ export async function pluginApp(uri: string, plugin?: string | null): Promise<{ 
 
 /** `plugin_resource`：App 读自己插件的资源。 */
 export async function pluginResource(plugin: string, uri: string): Promise<Record<string, unknown>> {
+  if (plugin === gameLibraryManifest.id) {
+    if (uri !== GAME_LIBRARY_PAGE) throw new Error(`${plugin} cannot read ${uri}`);
+    const text = await (await fetch("/__kotone/app-html/game-library/main")).text();
+    return { uri, mimeType: "text/html;profile=mcp-app", text };
+  }
   if (plugin !== "lol") {
     const remote = await remotePage(uri, plugin);
     if (!remote) throw new Error(`${plugin} cannot read ${uri}`);

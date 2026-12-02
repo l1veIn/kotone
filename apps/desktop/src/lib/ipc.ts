@@ -3,7 +3,6 @@
  * 契约定义在 ipc/contracts，dev:web 的内存实现位于 ipc/browserMock。
  */
 import { invoke } from "@tauri-apps/api/core";
-import defaultLolBlocklistCsv from "../../../../crates/kotone-postprocess/assets/lol-zh-cn-starter.csv?raw";
 import * as browserMock from "./ipc/browserMock";
 import type {
   PipelineConfig,
@@ -21,8 +20,6 @@ import type {
   Connection,
   ConnectionInfo,
   ConnectionPreset,
-  GameProfile,
-  ConsoleChatStatus,
   ModelInfo,
   ModelInstallGuide,
   CatalogModel,
@@ -30,7 +27,6 @@ import type {
   ModelCategory,
   CompanionCheck,
   CompanionStatus,
-  HotwordMergeReport,
   ElevationStatus,
   HotkeyStatus,
   HotkeyCheck,
@@ -42,7 +38,6 @@ import type {
   DiagnosticWindow,
 } from "./ipc/contracts";
 import { modelsDirPathError } from "./ipc/contracts";
-import { m } from "./paraglide/messages.js";
 
 export * from "./ipc/contracts";
 
@@ -153,78 +148,20 @@ export async function getEngineOptions(id: string): Promise<unknown> {
   return invoke<unknown>("get_engine_options", { id });
 }
 
-export async function listProfiles(): Promise<GameProfile[]> {
-  if (!isTauri) return browserMock.listProfiles();
-  return invoke<GameProfile[]>("list_profiles");
+/** 游戏库认得的游戏（自动化“哪个游戏”的选择、插件信息里的游戏名用）：id、名字、进程名。游戏库自己的页面（插件的 MCP App）
+ * 另调它的工具，不走这里（ADR 069 第 4 期）。 */
+export interface KnownGame {
+  id: string;
+  name: string;
+  processNames: string[];
 }
 
-export async function saveProfile(profile: GameProfile): Promise<void> {
-  if (!isTauri) return browserMock.saveProfile(profile);
-  return invoke<void>("save_profile", { profile });
+export async function knownGames(): Promise<KnownGame[]> {
+  if (!isTauri) return browserMock.knownGames();
+  return invoke<KnownGame[]>("known_games");
 }
 
 // ---------- 提权（UIPI 方案） ----------
-
-/** 导出 profile 热词到 UTF-8 文本（每行一词条），返回条数 */
-export async function exportHotwords(profileId: string, path: string): Promise<number> {
-  if (!isTauri) return browserMock.exportHotwords(profileId, path);
-  return invoke<number>("export_hotwords", { profileId, path });
-}
-
-/** 导出内置屏蔽词表到 UTF-8 CSV（两列：屏蔽词,替换词），返回规则条数。 */
-export async function exportBuiltinBlocklist(path: string): Promise<number> {
-  if (!isTauri) return browserMock.exportBuiltinBlocklist(path);
-  return invoke<number>("export_builtin_blocklist", { path });
-}
-
-/** 内置屏蔽词表 CSV 原文（用于浏览器端 mock 下载导出）。 */
-export function builtinBlocklistCsv(): string {
-  return defaultLolBlocklistCsv;
-}
-
-/** 从 UTF-8 文本导入热词（合并去重），返回合并报告 */
-export async function importHotwords(profileId: string, path: string): Promise<HotwordMergeReport> {
-  if (!isTauri) return browserMock.importHotwords(profileId, path);
-  return invoke<HotwordMergeReport>("import_hotwords", { profileId, path });
-}
-
-/** 导出整包 profile 为 .zip 配置包（profile.json + icon.*） */
-export async function exportProfile(profileId: string, path: string): Promise<void> {
-  if (!isTauri) return browserMock.exportProfile(profileId, path);
-  return invoke<void>("export_profile", { profileId, path });
-}
-
-/** 导入 .zip 配置包：后端生成新随机 id 落盘，返回导入后的 profile */
-export async function importProfile(path: string): Promise<GameProfile> {
-  if (!isTauri) return browserMock.importProfile(path);
-  return invoke<GameProfile>("import_profile", { path });
-}
-
-/** 删除 profile：内置 = 恢复出厂；导入的 = 永久删除。返回动作类型 */
-export async function deleteProfile(profileId: string): Promise<"reset" | "deleted"> {
-  if (!isTauri) return browserMock.deleteProfile(profileId);
-  const out = await invoke<{ kind: "reset" | "deleted" }>("delete_profile", { profileId });
-  return out.kind;
-}
-
-/** 读取 profile 图标字节（无图标 → 空）；前端按 icon 扩展名推断 mime 建 Blob URL */
-export async function getProfileIcon(profileId: string): Promise<Uint8Array> {
-  if (!isTauri) return browserMock.getProfileIcon(profileId);
-  const bytes = await invoke<number[]>("get_profile_icon", { profileId });
-  return new Uint8Array(bytes);
-}
-
-/** 控制台通道（ADR 032）开关的状态：找不找得到游戏目录、autoexec.cfg 里有没有那一行、游戏开没开 */
-export async function consoleChatStatus(profileId: string): Promise<ConsoleChatStatus> {
-  if (!isTauri) return browserMock.consoleChatStatus(profileId);
-  return invoke<ConsoleChatStatus>("console_chat_status", { profileId });
-}
-
-/** 打开 / 关闭控制台通道：往游戏 cfg 目录写 autoexec.cfg 那一行和 kotone_say.cfg（游戏开着时拒绝） */
-export async function consoleChatSet(profileId: string, enabled: boolean): Promise<ConsoleChatStatus> {
-  if (!isTauri) return browserMock.consoleChatSet(profileId, enabled);
-  return invoke<ConsoleChatStatus>("console_chat_set", { profileId, enabled });
-}
 
 /** 游戏兼容状态：自身/游戏提权状态 + 激活 profile 的独占全屏状态 */
 export async function getElevationStatus(): Promise<ElevationStatus> {
@@ -498,34 +435,6 @@ export async function companionSelfCheck(): Promise<CompanionCheck> {
 export async function connectionSelfCheck(id: string): Promise<CompanionCheck> {
   if (!isTauri) return browserMock.connectionSelfCheck(id);
   return invoke<CompanionCheck>("connection_self_check", { id });
-}
-
-/** 本机检测到的游戏（注册表与启动器清单，不扫全盘）。 */
-export interface InstalledGame {
-  id: string;
-  name: string;
-  source: "steam" | "tencent" | "riot" | "hoyoplay" | "epic" | "wegame" | "uninstall" | string;
-  installDir: string;
-  /** 可以填进启动路径的命令；null = 不知道怎么启动 */
-  launch: string | null;
-  processNames: string[];
-  needsAdmin: boolean;
-}
-
-export async function installedGames(query?: string): Promise<InstalledGame[]> {
-  if (!isTauri) return browserMock.installedGames(query);
-  return invoke<InstalledGame[]>("installed_games", { query: query ?? null });
-}
-/** 游戏的图标（主程序的图标，PNG 字节）；先调过 installedGames 才认得 id。 */
-export async function gameIcon(id: string): Promise<Uint8Array | null> {
-  if (!isTauri) return null;
-  const bytes = await invoke<number[] | null>("game_icon", { id });
-  return bytes ? new Uint8Array(bytes) : null;
-}
-/** 用检测到的启动方式打开游戏。 */
-export async function launchInstalledGame(id: string): Promise<void> {
-  if (!isTauri) throw new Error(m.shell_ipc_launch_game_preview());
-  await invoke("launch_installed_game", { id });
 }
 
 /** 服务商的模型列表（`GET /models`，不花 token）；supported=false 表示服务商没有列表接口。 */

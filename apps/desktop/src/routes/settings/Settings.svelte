@@ -41,7 +41,7 @@
   import AutomationPage from "./pages/AutomationPage.svelte";
   import AdvancedPage from "./pages/AdvancedPage.svelte";
   import { isAdvancedSection, type AdvancedSection } from "./pages/advanced/types";
-  import GamePage from "./pages/GamePage.svelte";
+  import GameLibraryPage from "./pages/GameLibraryPage.svelte";
   import SidebarPagesDialog from "./SidebarPagesDialog.svelte";
   import AboutPage from "./pages/AboutPage.svelte";
   import CharacterPage from "./pages/CharacterPage.svelte";
@@ -338,7 +338,8 @@
     {:else if page === "automation"}
       <AutomationPage onOpenHotkeys={() => openAdvanced("system", "system-stop")} />
     {:else if page === "game"}
-      <GamePage />
+      <!-- 左侧栏的「游戏列表」：游戏库插件的页面（ADR 069 第 4 期） -->
+      <GameLibraryPage onOpenPlugins={() => navigate("plugins")} />
     {:else if page === "character"}
       <CharacterPage onBack={() => (page = "about")} />
     {:else if page === "plugins"}

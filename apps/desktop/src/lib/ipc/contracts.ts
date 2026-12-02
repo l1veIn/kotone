@@ -639,24 +639,6 @@ export interface ConsoleChat {
   triggerKey?: string;
 }
 
-/** 控制台通道开关的状态（开关就是游戏 autoexec.cfg 里 Kotone 的那一行） */
-export interface ConsoleChatStatus {
-  supported: boolean;
-  /** Steam 安装目录；null = 没找到 */
-  installDir: string | null;
-  cfgDir: string | null;
-  /** autoexec.cfg 里有 Kotone 那一行 */
-  enabled: boolean;
-  writtenAt: string | null;
-  /** 玩家把那一行绑的键改成了别的 */
-  keyMismatch: boolean;
-  triggerKey: string;
-  /** 游戏开着（这时不能切换） */
-  gameRunning: boolean;
-  /** 游戏是在打开开关之前启动的，重启游戏后生效 */
-  needsRestart: boolean;
-}
-
 export interface GameProfile {
   id: string;
   displayName: string;
@@ -796,13 +778,6 @@ export function isDownloadCancelled(error: unknown): boolean {
 }
 
 // ---------- 提权（UIPI 方案，docs/development.md §10 R-1） ----------
-
-/** import_hotwords 返回值（合并报告） */
-export interface HotwordMergeReport {
-  added: number;
-  duplicates: number;
-  total: number;
-}
 
 /** get_elevation_status 返回值 */
 export interface ElevationStatus {

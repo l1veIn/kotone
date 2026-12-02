@@ -21,6 +21,7 @@
 //! 自动化多了状态条件触发和程序里的 `state(path)`（[`as_before_075_3`]）。ADR 069 第 1 期：第一个走插件桥的内置插件（游戏库）
 //! 的六个工具进了程序（和本体同类的 `game.*` 一样的询问规则；第 1d 期以前不进她的清单和外部 Agent，[`as_before_069_1`]）。
 //! ADR 069 第 3 期：删了 `game.recap`，她多了 `memory.match_log`，多了 `companion.activity`（[`as_before_069_3`]）。
+//! ADR 069 第 4 期：游戏库多了五个只给它自己页面的工具，哪个出口都没有（[`as_before_069_4`]）。
 //! 快照只在登记前生成过一次，不重新生成：出口以后再变，就在这里写明变了什么。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -909,9 +910,11 @@ fn as_before_069_1(mut current: Value) -> Value {
         "game-library.export" | "game-library.import" | "game-library.channel.next" => "",
         // ADR 069 第 2 期下半：识别时的热词，宿主自己问，谁都不给（[`as_before_069_2`] 查它哪儿都没有）
         "game-library.hotwords" => "",
+        // ADR 069 第 4 期：只给游戏库自己的页面的五个（[`as_before_069_4`] 查它们哪个出口都没有）
+        name if PAGE_ONLY_069_4.contains(&name) => "",
         other => panic!("没想到的工具 {other}"),
     };
-    assert_eq!(manifest.tools.len(), 10);
+    assert_eq!(manifest.tools.len(), 15);
     for tool in &manifest.tools {
         let name = tool.name.as_str();
         if like(name).is_empty() {
@@ -974,6 +977,38 @@ fn as_before_069_2(mut current: Value) -> Value {
             .remove(name)
             .unwrap_or_else(|| panic!("程序里查得到 {name}"));
         assert_eq!(state, programs[old], "{name} 和 {old}");
+    }
+    current
+}
+
+/// ADR 069 第 4 期（第 1e 期）多的、只给游戏库自己的页面（`visible_to = ["page"]`）的工具：列游戏库、存一个游戏、删 / 恢复、
+/// 图标、控制台通道的开关。
+const PAGE_ONLY_069_4: [&str; 5] = [
+    "game-library.games",
+    "game-library.save",
+    "game-library.remove",
+    "game-library.icon",
+    "game-library.console",
+];
+
+/// ADR 069 第 4 期（第 1e 期）有意的变化：「游戏库」页成了游戏库插件的 MCP App，页面经桥调的五个工具只给页面
+/// （[`PAGE_ONLY_069_4`]）：她的清单、外部 Agent 的列表、程序里都没有。这里只查是这个样子，快照里本来就没有它们。
+fn as_before_069_4(current: Value) -> Value {
+    for name in PAGE_ONLY_069_4 {
+        for exit in ["companion", "external"] {
+            assert!(
+                current[exit]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|t| t["name"] != name),
+                "{name} 只给页面，{exit} 里不该有"
+            );
+        }
+        assert!(
+            current["automation"].get(name).is_none(),
+            "{name} 只给页面，程序里不该有"
+        );
     }
     current
 }
@@ -1068,7 +1103,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
     let current = as_before_062_3(as_before_062_2(as_before_074_2(as_before_067_2(
         as_before_073_2(as_before_075_1(as_before_075_3(as_before_069_1(
-            as_before_069_2(as_before_069_3(current, &before)),
+            as_before_069_2(as_before_069_3(as_before_069_4(current), &before)),
         )))),
     ))));
     let current = as_before_061_2(without_new_state(current), &before);

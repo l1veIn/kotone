@@ -119,3 +119,58 @@ export function parseAppLink(url: string, plugin: string): { kind: "external"; u
   }
   return null;
 }
+
+/** App 要下载的一项（MCP Apps `ui/download-file` 的 `contents` 一项：内嵌的资源，文字或 base64）。 */
+export interface AppDownload {
+  type: string;
+  resource?: { uri?: string; mimeType?: string; text?: string; blob?: string };
+}
+
+/** 浏览器预览里 App 下载过的文件（测试看导出了什么）：`window.__kotoneAppDownloads`。 */
+const downloads: { plugin: string; name: string; text: string | null; base64: string | null }[] = typeof window !== "undefined"
+  ? ((window as unknown as { __kotoneAppDownloads?: typeof downloads }).__kotoneAppDownloads ??= [])
+  : [];
+
+/**
+ * App 要把文件存下来（`ui/download-file`）：桌面端弹保存对话框（文件名是 App 给的），玩家选了地方才写（`plugin_save_download`，
+ * App 自己碰不到路径）；浏览器预览里照浏览器的下载。只认内嵌的资源（`resource`），链接（`resource_link`）不替 App 去取。
+ * 玩家取消了、有认不得的项时回 false（App 收到 `isError`）。
+ */
+export async function saveAppDownload(plugin: string, contents: AppDownload[]): Promise<boolean> {
+  if (!contents.length) return false;
+  for (const item of contents) {
+    const res = item.type === "resource" ? item.resource : undefined;
+    if (!res || (typeof res.text !== "string" && typeof res.blob !== "string")) return false;
+  }
+  for (const item of contents) {
+    const res = item.resource!;
+    const raw = (res.uri ?? "").split("/").pop() ?? "";
+    let name = raw;
+    try { name = decodeURIComponent(raw); } catch { /* 照原样 */ }
+    name = name.replace(/[\\/:*?"<>|]/g, "_").trim() || "download";
+    const text = typeof res.text === "string" ? res.text : null;
+    const base64 = text === null ? (res.blob ?? "") : null;
+    if (!isTauri) {
+      // 测试可以放 `window.__kotoneAppDownloadHold`（一个 Promise）：当作保存对话框还开着，等它好了才存（测“同一时间只认一个”）
+      const hold = (window as unknown as { __kotoneAppDownloadHold?: Promise<unknown> }).__kotoneAppDownloadHold;
+      if (hold) await hold;
+      downloads.push({ plugin, name, text, base64 });
+      const blob = text !== null
+        ? new Blob([text], { type: res.mimeType ?? "text/plain" })
+        : new Blob([Uint8Array.from(atob(base64 ?? ""), (c) => c.charCodeAt(0))], { type: res.mimeType ?? "application/octet-stream" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1_000);
+      continue;
+    }
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const extension = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : "";
+    const path = await save({ defaultPath: name, filters: extension ? [{ name: extension.toUpperCase(), extensions: [extension] }] : undefined });
+    if (!path) return false;
+    await invoke<number>("plugin_save_download", text !== null ? { path, text } : { path, base64 });
+  }
+  return true;
+}

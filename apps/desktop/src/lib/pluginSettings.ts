@@ -14,7 +14,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { get } from "svelte/store";
 import { isTauri } from "./ipc";
-import { localizeSettingsForm } from "./pluginI18n";
+import { localizeSettingsForm, pluginMessagesOf } from "./pluginI18n";
 import { pluginsStore } from "./plugins";
 
 export type FieldKind = "string" | "number" | "boolean" | "enum" | "secret" | "directory" | "file";
@@ -189,10 +189,10 @@ export async function saveSettingsForm(id: string, change: SettingsChange): Prom
   return localized(id, await invoke<SettingsForm>("plugin_settings_save", { id, change }));
 }
 
-/** 第三方插件表单上的字换成界面语言的（ADR 066“国际化”：插件自己的 messages/<语言>.json，经插件清单的 `remote.i18n`）。 */
+/** 第三方插件表单上的字换成界面语言的（ADR 066“国际化”：插件自己的 messages/<语言>.json，经插件清单的 `remote.i18n`；走插件桥的
+ * 内置插件经 `bridge.i18n`）。 */
 function localized(id: string, form: SettingsForm): SettingsForm {
-  const plugin = get(pluginsStore).find((p) => p.manifest.id === id) as { remote?: { i18n?: import("./mcpServers").PluginMessages | null } } | undefined;
-  return localizeSettingsForm(form, plugin?.remote?.i18n);
+  return localizeSettingsForm(form, pluginMessagesOf(get(pluginsStore).find((p) => p.manifest.id === id)));
 }
 
 /** 表单要重新读（插件报了凭据失效、迁了格式）；返回取消订阅。 */

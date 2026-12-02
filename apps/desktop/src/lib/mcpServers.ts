@@ -22,10 +22,11 @@ import { Blocks } from "@lucide/svelte";
 import { isTauri, updateSettings } from "./ipc";
 import * as mock from "./ipc/mcpServersMock";
 import { listPlugins, pluginsStore, type PluginInfo, type PluginVisibility } from "./plugins";
-import { PLUGIN_UI, type PluginPageProps } from "./pluginUi";
+import { PLUGIN_UI, bridgeOf, type PluginPageProps } from "./pluginUi";
 import { settingsStore } from "./stores/ui";
 import RemotePluginPage from "./components/plugins/RemotePluginPage.svelte";
 import RemotePluginSettings from "./components/plugins/RemotePluginSettings.svelte";
+import BridgePluginPage from "./components/plugins/BridgePluginPage.svelte";
 import { previewPluginRemoved } from "./automation";
 
 /** 信任提示要给玩家看的事实（后端 `ServerSpec::trust_facts`；环境变量、请求头只有名字）。 */
@@ -373,13 +374,23 @@ export const REMOTE_UI = {
   settings: RemotePluginSettings as unknown as Component<PluginPageProps>,
 };
 
-/** 第三方插件登记进 `PLUGIN_UI`（内置的编译时登记，第三方的读到清单时登记；删掉的拿掉）。 */
+/** 走插件桥的内置插件（游戏库，ADR 069 第 4 期）在「插件」里点开：放它清单里的页面（MCP App）。 */
+export const BRIDGE_UI = {
+  icon: Blocks as unknown as Component,
+  page: BridgePluginPage as unknown as Component<PluginPageProps>,
+};
+
+/** 第三方插件登记进 `PLUGIN_UI`（内置的编译时登记，第三方的读到清单时登记；删掉的拿掉）。走插件桥、清单里有页面的内置插件
+ * （`bridge.pages`）也这样登记（它们的界面不编进宿主）。 */
 function register(list: PluginInfo[]): void {
+  const bridged = (p: PluginInfo) => !isRemote(p) && (bridgeOf(p)?.pages.length ?? 0) > 0;
   for (const [id, ui] of Object.entries(PLUGIN_UI)) {
     if (ui === REMOTE_UI && !list.some((p) => p.manifest.id === id && isRemote(p))) delete PLUGIN_UI[id];
+    if (ui === BRIDGE_UI && !list.some((p) => p.manifest.id === id && bridged(p))) delete PLUGIN_UI[id];
   }
   for (const plugin of list) {
     if (isRemote(plugin) && !PLUGIN_UI[plugin.manifest.id]) PLUGIN_UI[plugin.manifest.id] = REMOTE_UI;
+    else if (bridged(plugin) && !PLUGIN_UI[plugin.manifest.id]) PLUGIN_UI[plugin.manifest.id] = BRIDGE_UI;
   }
 }
 pluginsStore.subscribe(register);

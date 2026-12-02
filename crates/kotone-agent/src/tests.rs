@@ -3145,3 +3145,80 @@ fn export_humanlike_eval_prompts() {
         .unwrap();
     }
 }
+
+/// 锚点原则 5：插件带来的技能（`skills/<id>/SKILL.md`）到她那里——上下文里只有名字和一句说明，要用时 `skill.view` 读全文；
+/// 工作区里有同名的以工作区的为准；插件的技能只有 SKILL.md，没有附件；开头不合法的不算。
+#[test]
+fn plugin_skills_reach_her_as_name_and_one_line_then_full_text_on_demand() {
+    use crate::plugin_skills::PluginSkill;
+    let dir = tempfile::tempdir().unwrap();
+    let ws = crate::workspace::Workspace::new(dir.path().join("ws"));
+    ws.ensure().unwrap();
+    let library = "---\nname: game-library\ndescription: 用游戏库的工具找本机的游戏、启动\n---\n\n# 游戏库\n\n- 全文里才有的一句\n";
+    let plugin = vec![
+        PluginSkill::parse("game-library", library).expect("合法的 SKILL.md"),
+        // 和工作区里内置的 kotone-config 重名：不顶掉玩家工作区里的
+        PluginSkill::parse(
+            "someone",
+            "---\nname: kotone-config\ndescription: 插件的同名技能\n---\n插件版全文",
+        )
+        .unwrap(),
+    ];
+    assert!(PluginSkill::parse("x", "没有开头").is_none());
+    assert!(PluginSkill::parse("x", "---\nname: Bad Name\ndescription: d\n---\n").is_none());
+    assert!(PluginSkill::parse("x", "---\nname: no-description\n---\n").is_none());
+
+    let all = ws.all_skills_with(&plugin);
+    let names: Vec<&str> = all.iter().map(|s| s.name.as_str()).collect();
+    assert!(names.contains(&"game-library"), "{names:?}");
+    assert_eq!(
+        names.iter().filter(|n| **n == "kotone-config").count(),
+        1,
+        "{names:?}"
+    );
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted);
+    let config = all.iter().find(|s| s.name == "kotone-config").unwrap();
+    assert_ne!(config.description, "插件的同名技能");
+    // 工作区自己的列表（角色页「技能」）不混进插件的
+    assert!(!ws.skills().iter().any(|s| s.name == "game-library"));
+
+    // 全文：要时才读
+    assert_eq!(
+        ws.skill_view_with(&plugin, "game-library", None).unwrap(),
+        library
+    );
+    assert_eq!(
+        ws.skill_view_with(&plugin, "game-library", Some("SKILL.md"))
+            .unwrap(),
+        library
+    );
+    let attachment = ws
+        .skill_view_with(&plugin, "game-library", Some("notes.md"))
+        .unwrap_err();
+    assert!(attachment.contains("插件带来的"), "{attachment}");
+    assert!(!ws
+        .skill_view_with(&plugin, "kotone-config", None)
+        .unwrap()
+        .contains("插件版全文"));
+    assert!(ws.skill_view_with(&plugin, "nope", None).is_err());
+
+    // 系统提示里只有名字和那一句说明，没有全文
+    let snap = crate::workspace::Snapshot {
+        name: "星野".into(),
+        skills: all,
+        ..Default::default()
+    };
+    let prompt = system_prompt(&PromptContext {
+        automations: &[],
+        workspace: Some(&snap),
+        capabilities: "",
+        plugin_rules: "",
+    });
+    assert!(prompt.contains("- game-library：用游戏库的工具找本机的游戏、启动"));
+    assert!(!prompt.contains("全文里才有的一句"));
+    let child = crate::prompt::child_prompt("星野", "整理", &snap.skills, false);
+    assert!(child.contains("- game-library：用游戏库的工具找本机的游戏、启动"));
+    assert!(!child.contains("全文里才有的一句"));
+}

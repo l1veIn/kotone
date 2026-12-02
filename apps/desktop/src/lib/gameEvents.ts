@@ -1,4 +1,5 @@
-// 游戏状态和事件（ADR 036）：界面里的事件名、阶段名，自动化“游戏事件触发”的说明，现在在玩什么。
+// 游戏状态和事件（ADR 036）：界面里的事件名、阶段名，自动化“游戏事件触发”的说明（“现在在玩什么”随旧「游戏」页删了，
+// 游戏库自己的页面问它的工具，ADR 069 第 4 期）。
 // 事件目录只有一种登记方式（插件重构第 7 步）：本体的 game.* 在这里；游戏专用的事由插件在 plugin.toml 的
 // [[events]] 里登记（带适配器的以适配器 id 开头；没有适配器的插件——语音输入——以插件 id 开头，挂在所有游戏上，ADR 043 D10），
 // 界面从插件清单读（`manifest.events`），名字用插件自己的文案（plugin_<id>_event_<名字>）。
@@ -6,9 +7,7 @@
 // 第三方插件（ADR 047 D5）的事从它的 Kotone 清单来（`remote.kotoneManifest`，`<插件 id>.<名字>`），挂在清单的 games 上
 // （空 = 只在“任何游戏”下能选）；名字后面标着是第三方插件的；它的观察项没打开、要确认时标着为什么不会发生（`remote.watches`）。
 // 规则和后端 games::event_catalog 一致（保存时后端还会再校验一次）。
-import { invoke } from "@tauri-apps/api/core";
 import { get } from "svelte/store";
-import { isTauri } from "./ipc";
 import type { Settings } from "./ipc/contracts";
 import { isStateTrigger, type StateTrigger, type Trigger } from "./automation";
 import { pluginEnabled, pluginName, pluginsStore, pluginText, sourceEnabled, sourceName, type PluginInfo, type PluginManifest, type PluginEventSpec } from "./plugins";
@@ -189,22 +188,4 @@ function stateNamespaceName(namespace: string): string {
   if (namespace === "kotone") return "Kotone";
   const plugin = get(pluginsStore).find((p) => p.manifest.id === namespace);
   return plugin ? pluginName(plugin.manifest) : namespace;
-}
-
-/** 一个在跑的游戏（`game_state`）。 */
-export interface PlayingGame {
-  game: string;
-  name: string;
-  phase: GamePhase;
-  nativePhase: string;
-  focused: boolean;
-  runningSeconds: number;
-  matchSeconds: number | null;
-}
-
-/** 现在在玩什么（浏览器预览里没有游戏在跑）。 */
-export async function playingGames(): Promise<PlayingGame[]> {
-  if (!isTauri) return [];
-  const state = await invoke<{ playing: PlayingGame[] }>("game_state");
-  return state.playing;
 }

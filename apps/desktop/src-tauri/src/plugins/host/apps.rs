@@ -179,6 +179,110 @@ impl super::apps_proxy::Source for RemoteSource {
     }
 }
 
+/// 走插件桥的内置插件（ADR 069 第 4 期起，例如游戏库的「游戏库」页）的 MCP App：页面地址是它清单 `[[pages]]` 里的
+/// （`ui://<插件>/<页面>`），归属照清单认。
+pub fn builtin_owner(uri: &str) -> Option<String> {
+    super::builtin::BUILTINS.iter().find_map(|b| {
+        let manifest = kotone_plugin::Manifest::from_toml(b.manifest).ok()?;
+        manifest
+            .pages
+            .iter()
+            .any(|p| p.uri == uri)
+            .then_some(manifest.id)
+    })
+}
+
+/// 读走插件桥的内置插件的一个页面：插件开着、页面是它清单里的、页面要的数据开关开着；HTML 经插件桥从插件读
+/// （`resources/read`），CSP 照它声明的（和第三方一样过一遍公网地址的检查）。`uri` 和 `slug`（代理路径里的最后一段）给一个。
+pub async fn read_builtin(
+    app: &AppHandle,
+    id: &str,
+    uri: Option<&str>,
+    slug: Option<&str>,
+) -> Result<Resource, String> {
+    let builtin = super::builtin::find(id).ok_or_else(|| format!("没有内置插件 {id}"))?;
+    let manifest =
+        kotone_plugin::Manifest::from_toml(builtin.manifest).map_err(|e| e.to_string())?;
+    let page = manifest
+        .pages
+        .iter()
+        .find(|p| match (uri, slug) {
+            (Some(uri), _) => p.uri == uri,
+            (None, Some(slug)) => p.uri.rsplit('/').next() == Some(slug),
+            (None, None) => false,
+        })
+        .ok_or_else(|| format!("「{}」插件没有这个页面", manifest.name))?;
+    let settings = settings(app);
+    let adapter = super::builtin::adapters()
+        .iter()
+        .find(|p| p.manifest().id == id)
+        .ok_or_else(|| format!("没有内置插件 {id}"))?;
+    if !enabled(&settings, adapter.manifest()) {
+        return Err(format!(
+            "「{}」插件关着（在左侧栏的「插件」里可以打开）",
+            manifest.name
+        ));
+    }
+    let source_on = |source: &str| {
+        let by_default = manifest
+            .sources
+            .iter()
+            .find(|s| s.id == source)
+            .map_or(true, |s| s.enabled_by_default);
+        settings.plugin_source_enabled(id, source, by_default)
+    };
+    if let Some(off) = page.needs.iter().find(|s| !source_on(s)) {
+        return Err(format!(
+            "「{}」插件的“{off}”关着，{} 用不了",
+            manifest.name, page.uri
+        ));
+    }
+    let host = super::host().ok_or("插件桥还没起来")?;
+    let text = host
+        .read_resource(id, &page.uri)
+        .await
+        .map_err(|e| e.to_string())?;
+    if text.mime_type.as_deref() != Some(kotone_plugin_api::APP_MIME) {
+        return Err(format!("「{}」的“{}”不是 App", manifest.name, page.title));
+    }
+    Ok(Resource {
+        uri: page.uri.clone(),
+        mime_type: kotone_plugin_api::APP_MIME.to_string(),
+        text: text.text,
+        ui: super::third_party::resource_ui(text.meta.as_ref()).unwrap_or_default(),
+    })
+}
+
+/// 回环代理里一个走插件桥的内置插件的 App 从哪来（每次经插件桥读；没有素材，页面是一个文件）。
+pub struct BuiltinSource {
+    app: AppHandle,
+    id: String,
+}
+
+impl BuiltinSource {
+    pub fn new(app: &AppHandle, id: &str) -> Arc<Self> {
+        Arc::new(Self {
+            app: app.clone(),
+            id: id.to_string(),
+        })
+    }
+}
+
+impl super::apps_proxy::Source for BuiltinSource {
+    fn plugin(&self) -> &str {
+        &self.id
+    }
+
+    fn resource(&self, page: &str) -> BoxFuture<'static, Result<Resource, String>> {
+        let (app, id, page) = (self.app.clone(), self.id.clone(), page.to_string());
+        Box::pin(async move { read_builtin(&app, &id, None, Some(&page)).await })
+    }
+
+    fn asset(&self, _path: String) -> BoxFuture<'static, Option<Asset>> {
+        Box::pin(async { None })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

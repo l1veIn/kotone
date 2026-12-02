@@ -4,9 +4,11 @@
 # 给玩家看的字的英文在 messages/en.json（清单里写的中文就是键）。
 # 自带的自动化在 automations/（对局复盘 match-recap.luau，ADR 069 第 3 期）：内置插件没有可读的文件夹，外壳编译时把它们嵌进来交给宿主
 # （crate 的 AUTOMATIONS），和第三方插件文件夹里的走同一套读法、实例、升级。
-# 工具现在只给自动化（visible_to = ["automation"]）：本体的 game.installed / launch / close / focus / state 还在、她和外部 Agent
-# 用的是那一套，两套一起给会重复。第 1e 期删掉本体那一套时，这里的工具改成 ["companion", "automation", "external"]
-# （她、自动化、外部 Agent 都给），外壳不用另改（照清单分开给谁，apps/desktop/src-tauri/src/plugins/host/builtin.rs）。
+# 工具现在只给自动化和游戏库自己的页面（visible_to = ["automation", "page"]）：本体的 game.installed / launch / close / focus / state
+# 还在、她和外部 Agent 用的是那一套，两套一起给会重复。第 1f 期删掉本体那一套时，这里的工具加上 "companion"、"external"
+# （她、外部 Agent 也给），外壳不用另改（照清单分开给谁，apps/desktop/src-tauri/src/plugins/host/builtin.rs）。
+# 「游戏库」页（ADR 069 第 4 期）是这个插件的 MCP App（app/main.html，[[pages]]）：左侧栏的「游戏库」打开它；页面经桥调上面
+# 标了 "page" 的工具和下面几个只给页面的工具（列游戏库、存一个游戏、删 / 恢复、图标、控制台通道的开关），调用记为玩家在页面上点的。
 manifest_version = 2
 kotone = ">=0.2"
 bridge_api = 1
@@ -21,7 +23,7 @@ name = "game-library.find"
 title = "找本机的游戏"
 description = "List the games installed on this PC (Steam, League of Legends CN, Riot, HoYoPlay, Epic, WeGame, Battle.net; with query also the Windows uninstall list, matched by name). Each: id (e.g. steam:570, tencent:lol, riot:valorant.live, hoyo:hk4e_cn, epic:<AppName>, wegame:<folder>, battlenet:<uid>), name, source, installDir, launch (null = unknown), processNames, needsAdmin. Only reads the registry and launchers' manifests (well under a second)."
 effect = "read"
-visible_to = ["automation"]
+visible_to = ["automation", "page"]
 input_schema = { type = "object", additionalProperties = false, properties = { query = { type = "string", maxLength = 100, description = "只要名字里有这几个字的（也从系统卸载列表里按名字找）" } } }
 
 [[tools]]
@@ -29,7 +31,7 @@ name = "game-library.launch"
 title = "启动游戏"
 description = "Open a game. game is a game id the library knows (lol, dota2, cs2, genshin, zzz and the ones the player added; see game-library.state) or an installed id from game-library.find (steam:570, tencent:lol, battlenet:prometheus…). A game with a launch path set by the player opens that; otherwise the matching installed game. Anti-cheat games go through their launcher; some launchers make Windows ask for administrator permission. Does nothing when the game is already running (alreadyRunning=true). Returns at once; the game may take a while to show a window."
 effect = "local"
-visible_to = ["automation"]
+visible_to = ["automation", "page"]
 input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 200, description = "游戏 id（lol、cs2……）或 game-library.find 给的已安装游戏 id（steam:570……）" } }, required = ["game"] }
 
 [[tools]]
@@ -45,7 +47,7 @@ name = "game-library.focus"
 title = "切到游戏"
 description = "Bring a running game's window to the front (restored if minimized), so that typing into the game chat or reading its screen acts on it. Fails instead of guessing when the game has no window or Windows refuses the switch. Never targets Kotone's own windows."
 effect = "local"
-visible_to = ["automation"]
+visible_to = ["automation", "page"]
 input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 200, description = "游戏 id 或已安装游戏 id" } }, required = ["game"] }
 
 [[tools]]
@@ -53,7 +55,7 @@ name = "game-library.update"
 title = "更新游戏"
 description = "Update a game. Steam games: reads the game's appmanifest to see whether an update is pending (needsUpdate) and, only when one is, opens the game's page in Steam to update it. Other launchers (Riot, WeGame, Tencent, Epic, HoYoPlay, Battle.net): opens that launcher (needsUpdate = null: Kotone can't tell). Games from the uninstall list have no launcher to update them."
 effect = "local"
-visible_to = ["automation"]
+visible_to = ["automation", "page"]
 input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 200, description = "游戏 id 或已安装游戏 id" } }, required = ["game"] }
 
 [[tools]]
@@ -61,7 +63,7 @@ name = "game-library.state"
 title = "现在在玩什么"
 description = "What is being played now and what happened lately: running [{game, name, sinceMs, focused}] (games the library knows, by their process), foreground (the game in front, or null), known [{id, name, processNames}] (the games it watches: its own and the ones the player added), recent {game: [{event, atMs}]} (the last started / stopped / focused / unfocused of each game, oldest first, at most 20 each)."
 effect = "read"
-visible_to = ["automation"]
+visible_to = ["automation", "page"]
 input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", maxLength = 64, description = "只看这个游戏最近的事" } } }
 
 [[tools]]
@@ -69,16 +71,16 @@ name = "game-library.export"
 title = "导出游戏"
 description = "Export one game of the library as a small JSON: how Kotone recognizes it and launches it, how it sends to the game chat and which words speech recognition favors: {kotoneGame: 1, id, name, processNames, launchPath, chat: {open, send, pre_open_ms, pre_paste_ms, pre_send_ms, paste?, channels?: [{id, label, open?, prefix?, default?, console?}], console?: {cfg_dir, trigger_key}}, hotwords: [...], chatRegion?: {x, y, width, height}}. Give it to game-library.import on another PC. game: a game id the library knows (see game-library.state)."
 effect = "read"
-visible_to = ["automation"]
+visible_to = ["automation", "page"]
 input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 64, description = "游戏 id" } }, required = ["game"] }
 
 [[tools]]
 name = "game-library.import"
 title = "导入游戏"
-description = "Add a game to the library from a file: a JSON exported by game-library.export, or an old Kotone game profile package (.kprofile / .zip with profile.json and an icon). Reads the name, process names, launch path, icon, chat keys, channels, hotwords and chat region (what the file leaves out keeps the library's current value; old packages' delays are brought within the limits: each wait at most 2000 ms, all together under 3000 ms). Chat keys or hotwords that are not valid refuse the whole file. When the library already has a game with the file's id (a built-in one included), that game is updated instead of adding a second one; a new game whose process names already belong to another game is refused; the id generic is reserved. An invalid or missing id gets a new one. Returns the game."
+description = "Add a game to the library from a file: a JSON exported by game-library.export, or an old Kotone game profile package (.kprofile / .zip with profile.json and an icon). Reads the name, process names, launch path, icon, chat keys, channels, hotwords and chat region (what the file leaves out keeps the library's current value; old packages' delays are brought within the limits: each wait at most 2000 ms, all together under 3000 ms). Chat keys or hotwords that are not valid refuse the whole file. When the library already has a game with the file's id (a built-in one included), that game is updated instead of adding a second one; a new game whose process names already belong to another game is refused; the id generic is reserved. An invalid or missing id gets a new one. Returns the game. Give path (a file on this PC) or data (the file's bytes as base64, what the library's own page sends)."
 effect = "local"
-visible_to = ["automation"]
-input_schema = { type = "object", additionalProperties = false, properties = { path = { type = "string", minLength = 1, maxLength = 1024, description = "文件的完整路径（.json 或 .kprofile）" } }, required = ["path"] }
+visible_to = ["automation", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = { path = { type = "string", minLength = 1, maxLength = 1024, description = "文件的完整路径（.json 或 .kprofile）" }, data = { type = "string", minLength = 1, maxLength = 5600000, description = "文件的内容（base64）：游戏库的页面在沙盒里拿不到路径，交玩家选的文件的字节；和 path 给一个" } } }
 
 [[tools]]
 name = "game-library.channel.next"
@@ -95,6 +97,51 @@ description = "The words speech recognition favors for a game: the library's own
 effect = "read"
 visible_to = []
 input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 64, description = "游戏 id，* 是没有游戏在玩" } }, required = ["game"] }
+
+[[tools]]
+name = "game-library.games"
+title = "游戏库里的游戏"
+description = "Every game in the library with everything the library's page shows: id, name, processNames, launchPath, icon (file name or null), needsElevatedInput, exclusiveFullscreen, builtin, chatRegion?, chat (the key data for sending to its chat) and hotwords (the effective list); default {chat, hotwords} is the copy used when no game is matched; running and foreground are what is being played."
+effect = "read"
+visible_to = ["page"]
+input_schema = { type = "object", additionalProperties = false, properties = {} }
+
+[[tools]]
+name = "game-library.save"
+title = "保存游戏"
+description = "Save one game from the library's page. game is its id (* = the copy used when no game is matched: only chat and hotwords). Fields left out keep their value: name, processNames, launchPath, needsElevatedInput, exclusiveFullscreen, chat (key data), hotwords (the whole effective list). icon: null removes it, {extension, data(base64)} replaces it (PNG, JPEG or WebP, at most 2 MB, 1-2048 px). Process names that already belong to another game are refused. Returns the saved game."
+effect = "local"
+visible_to = ["page"]
+input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 64, description = "游戏 id；* 是没对上游戏时那一份" }, name = { type = "string", maxLength = 128, description = "游戏的名字" }, processNames = { type = "array", maxItems = 64, items = { type = "string", maxLength = 260 }, description = "认这个游戏的进程名" }, launchPath = { type = "string", maxLength = 1024, description = "启动路径" }, needsElevatedInput = { type = "boolean", description = "可能以管理员身份运行" }, exclusiveFullscreen = { type = "boolean", description = "可能用独占全屏" }, icon = { type = ["object", "null"], description = "null 去掉图标；{extension, data} 换图标", additionalProperties = false, properties = { extension = { type = "string", maxLength = 8 }, data = { type = "string", maxLength = 2900000 } }, required = ["extension", "data"] }, chat = { type = "object", description = "发聊天的按键数据（插件标准的 keys）" }, hotwords = { type = "array", maxItems = 2000, items = { type = "string", maxLength = 64 }, description = "生效的整张热词表" } }, required = ["game"] }
+
+[[tools]]
+name = "game-library.remove"
+title = "删掉或恢复游戏"
+description = "From the library's page: a game the player added is deleted (with its icon); a built-in game is restored to how the library ships it. Returns {result: deleted | reset}."
+effect = "local"
+visible_to = ["page"]
+input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 64, description = "游戏 id" } }, required = ["game"] }
+
+[[tools]]
+name = "game-library.icon"
+title = "游戏的图标"
+description = "A game's icon for the library's page: a game id of the library (its icon) or an installed id from game-library.find (the program's icon). Returns {dataUrl} (null when there is none)."
+effect = "read"
+visible_to = ["page"]
+input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 200, description = "游戏 id 或已安装游戏 id" } }, required = ["game"] }
+
+[[tools]]
+name = "game-library.console"
+title = "控制台通道"
+description = "The console channel switch of a game whose key data declares console (Source 2 games; ADR 032): without enabled, the status {supported, installDir, cfgDir, enabled, writtenAt, keyMismatch, triggerKey, gameRunning, needsRestart}; with enabled, adds or removes Kotone's line in the game's autoexec.cfg (only while the game is not running; the old file is backed up in the library's data folder first) and returns the new status."
+effect = "local"
+visible_to = ["page"]
+input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 64, description = "游戏 id" }, enabled = { type = "boolean", description = "打开 / 关掉；不给是只看状态" } }, required = ["game"] }
+
+# 「游戏库」页（ADR 069 第 4 期）：左侧栏的「游戏库」打开它
+[[pages]]
+uri = "ui://game-library/main"
+title = "游戏库"
 
 # 发到游戏聊天（ADR 069 第 2 期下半，原则 6）：没有专门插件的游戏怎么发聊天是游戏库的数据。每个游戏一份按键数据写在状态表
 # `chat` 里（`*` 是没对上游戏时那一份，地基不写死“回车 → 打字 → 回车”），宿主照着给每个游戏登记一个 game_chat.send 的方法，

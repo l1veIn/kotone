@@ -8,7 +8,7 @@
   import { describeTrigger, eventCatalog, triggerOff } from "$lib/gameEvents";
   import { pluginsStore } from "$lib/plugins";
   import { getLocale } from "$lib/paraglide/runtime.js";
-  import { isTauri, listProfiles } from "../../../lib/ipc";
+  import { isTauri, knownGames } from "../../../lib/ipc";
   import { errText, settingsStore, toast } from "../../../lib/stores/ui";
   import RunList from "./automation/RunList.svelte";
   import AutomationList from "./automation/AutomationList.svelte";
@@ -70,7 +70,7 @@
     void subscribeAutomations(() => { void refresh(); })
       .then((fn) => { if (disposed) fn(); else unlisten = fn; })
       .catch((error) => { loadError = m.auto_page_subscribe_failed({ error: errText(error) }); });
-    void listProfiles().then(profiles => { if (!disposed) profileNames = Object.fromEntries(profiles.map(p => [p.id, p.displayName])); }).catch(() => {});
+    void knownGames().then(games => { if (!disposed) profileNames = Object.fromEntries(games.map(g => [g.id, g.name])); }).catch(() => {});
     void refresh();
     const timer = setInterval(() => { now = Date.now(); }, 1000);
     return () => { disposed = true; version++; clearInterval(timer); unlisten?.(); };

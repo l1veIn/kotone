@@ -5,7 +5,7 @@
 // 照 Rust 那边的参考实现 `kotone_plugin::i18n::resolve`（同一个顺序；两边由测试对拍：Rust 的
 // falls_back_zh_cn_then_zh_then_the_manifest_default 和 e2e/plugin-sidebar.spec.ts 的 messageChain / thirdPartyText 那条用同一组例子）。换界面语言整个窗口重新加载，插件清单重新读，所以只在读进来时换一次：
 // 插件清单（`listPlugins`）和设置表单（`pluginSettings.ts`）。
-// 内置插件的字走 Kotone 自己的文案（`plugins.ts` 的 `pluginText`），不走这里。
+// 内置插件的字走 Kotone 自己的文案（`plugins.ts` 的 `pluginText`），不走这里；走插件桥的内置插件（`bridge.i18n`）例外，和第三方的一样。
 // 宿主显示第三方插件的文字时标出来源（插件卡片的“第三方”、设置表单上面那一句、事件后面的“第三方插件 …”、侧栏小页面上的名字）。
 import { currentLocale } from "./locale";
 import type { PluginMessages } from "./mcpServers";
@@ -35,6 +35,12 @@ export function thirdPartyText(i18n: PluginMessages | null | undefined, text: st
   return text;
 }
 
+/** 一个插件自己的文字：第三方的 `remote.i18n`；走插件桥的内置插件（游戏库，ADR 069 第 4 期）的 `bridge.i18n`。都没有是 null。 */
+export function pluginMessagesOf(plugin: PluginInfo | null | undefined): PluginMessages | null {
+  const p = plugin as { remote?: { i18n?: PluginMessages | null } | null; bridge?: { i18n?: PluginMessages | null } | null } | null | undefined;
+  return p?.remote?.i18n ?? p?.bridge?.i18n ?? null;
+}
+
 type Remote = { i18n?: PluginMessages | null; pages?: { title: string }[]; toolList?: { title?: string | null; description?: string | null }[];
   kotoneManifest?: { manifest?: { events?: { label: string }[] } }; watches?: { label: string }[]; watchStopped?: { label: string } | null };
 
@@ -42,6 +48,15 @@ type Remote = { i18n?: PluginMessages | null; pages?: { title: string }[]; toolL
  * 那句里的事件名）。原地换。 */
 export function localizePlugins(list: PluginInfo[], locale: string = currentLocale()): PluginInfo[] {
   for (const plugin of list) {
+    // 走插件桥的内置插件（游戏库，ADR 069 第 4 期）：翻译在 `bridge.i18n`（插件自己的 messages/，和第三方的一个样子），
+    // 名字、说明、页面标题照同一套换
+    const bridge = (plugin as { bridge?: { i18n?: PluginMessages | null; pages?: { title: string }[] } }).bridge;
+    if (bridge?.i18n && Object.keys(bridge.i18n.messages ?? {}).length) {
+      const t = (text: string) => thirdPartyText(bridge.i18n, text, locale);
+      plugin.manifest.name = t(plugin.manifest.name);
+      plugin.manifest.description = t(plugin.manifest.description);
+      for (const page of bridge.pages ?? []) page.title = t(page.title);
+    }
     const remote = (plugin as { remote?: Remote }).remote;
     const i18n = remote?.i18n;
     if (!remote || !i18n || !Object.keys(i18n.messages ?? {}).length) continue;

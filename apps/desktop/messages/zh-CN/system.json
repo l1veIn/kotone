@@ -595,7 +595,7 @@
   "system_mcp_problem_removed": "从 mcp.json 删掉了「{id}」",
   "hotkeys_tab": "热键",
   "hotkeys_title": "全部热键",
-  "hotkeys_description": "Kotone 里所有的热键都在这里改：Kotone 自己的、插件的、你自己加的（快捷指令、运行自动化、调工具、打开页面）；Esc 是固定的。每一行都能录一个新键（或者在框里打），和别的热键、Esc、游戏配置里的聊天键撞了就不存，会说清楚和谁撞了。游戏的聊天键不是热键，不列在这里。",
+  "hotkeys_description": "Kotone 里所有的热键都在这里改：Kotone 自己的、插件的、你自己加的（快捷指令、运行自动化、调工具、打开页面）；Esc 是固定的。每一行都能录一个新键（或者在框里打），和别的热键、Esc、「游戏列表」里游戏的聊天键撞了就不存，会说清楚和谁撞了。游戏的聊天键不是热键，不列在这里。",
   "hotkeys_search": "搜索热键（名字、键、来源）",
   "hotkeys_search_empty": "没有和“{query}”对得上的热键",
   "hotkeys_source_core": "Kotone",

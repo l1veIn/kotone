@@ -14,7 +14,7 @@
   import { ShieldAlert } from "@lucide/svelte";
   import * as Dialog from "$lib/components/ui/dialog";
   import { Button } from "$lib/components/ui/button";
-  import { listProfiles, openExternal } from "$lib/ipc";
+  import { knownGames, openExternal } from "$lib/ipc";
   import { hasRiskNotes, pluginDescription, pluginName, pluginText, pushTitle, thirdPartyRisk, type PluginInfo } from "$lib/plugins";
   import { remoteIcon, remoteOf, remoteTitle } from "$lib/mcpServers";
   import PluginLogo from "./PluginLogo.svelte";
@@ -71,8 +71,8 @@
   let gameNames = $state<Record<string, string>>({});
   $effect(() => {
     if (!open || !manifest.games.length) return;
-    void listProfiles()
-      .then((profiles) => { gameNames = Object.fromEntries((profiles ?? []).map((p) => [p.id, p.displayName])); })
+    void knownGames()
+      .then((games) => { gameNames = Object.fromEntries((games ?? []).map((g) => [g.id, g.name])); })
       .catch(() => {});
   });
   const games = $derived(manifest.games.map((g) => gameNames[g] || g));

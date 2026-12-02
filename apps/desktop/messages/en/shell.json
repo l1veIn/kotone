@@ -3,7 +3,6 @@
   "shell_assistant_speech_download_desktop_only": "Download speech models in the desktop app.",
   "shell_assistant_preview_output_desktop_only": "The browser preview doesn't play voice or show floating text. Test it in the desktop app.",
   "shell_assistant_call_desktop_only": "Calls only work in the desktop app",
-  "shell_ipc_launch_game_preview": "The browser preview can't launch games",
   "shell_asr_state_stopped": "Not started",
   "shell_asr_state_starting": "Starting",
   "shell_asr_state_running": "Running",

@@ -406,6 +406,17 @@ pub fn init(app: &AppHandle) {
             kotone_core::log::log(&format!("插件桥：内置插件 {id} 自带的自动化没交上：{why}"));
         }
     }
+    // 内置插件带来的技能（锚点原则 5）：开着的插件的 `skills/` 进她的上下文（名字和一句说明，要用时读全文）
+    let skills_app = app.clone();
+    kotone_agent::plugin_skills::set_provider(move || {
+        let settings = skills_app
+            .state::<crate::SharedState>()
+            .settings
+            .read()
+            .unwrap()
+            .clone();
+        builtin::skills(&settings)
+    });
     // 入口回调借的电脑操作：地基那一份（同一把输入锁、唯一一处发键、前台）
     plugin_host.set_input(InputPorts {
         lock: crate::foundation::game_chat::input_lock(app),

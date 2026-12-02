@@ -29,7 +29,6 @@ import type {
   ModelCategory,
   CompanionCheck,
   CompanionStatus,
-  HotwordMergeReport,
   ElevationStatus,
   HotkeyStatus,
   HotkeyCheck,
@@ -723,110 +722,18 @@ export async function getEngineOptions(id: string): Promise<unknown> {
   return mock.settings.engineOptions[id] ?? null;
 }
 
-export async function listProfiles(): Promise<GameProfile[]> {
-  return clone(mock.profiles);
+/** 认得的游戏（`known_games`）：预览里是下面这份旧的游戏配置（自动化、插件信息里的游戏名照旧）。 */
+export async function knownGames(): Promise<import("../ipc").KnownGame[]> {
+  return mock.profiles.map((p) => ({ id: p.id, name: p.displayName, processNames: [...p.processNames] }));
 }
 
+/** 只给测试放数据用（游戏库的页面另有它自己的预览数据，`plugins/game-library/ui/mock.ts`）：热键表里“游戏的按键”还从这份读
+ * （e2e/hotkeys-page.spec.ts 加一个带控制台通道的游戏）。 */
 export async function saveProfile(profile: GameProfile): Promise<void> {
   const i = mock.profiles.findIndex((p) => p.id === profile.id);
   if (i >= 0) mock.profiles[i] = clone(profile);
   else mock.profiles.push(clone(profile));
   return;
-}
-
-// ---------- 提权（UIPI 方案） ----------
-
-/** 导出 profile 热词到 UTF-8 文本（每行一词条），返回条数 */
-export async function exportHotwords(profileId: string, path: string): Promise<number> {
-  const p = mock.profiles.find((x) => x.id === profileId);
-  console.info(`[mock] export_hotwords: ${p?.hotwords.length ?? 0} 条 → ${path}`);
-  return p?.hotwords.length ?? 0;
-}
-
-/** 导出内置屏蔽词表到 UTF-8 CSV（两列：屏蔽词,替换词），返回规则条数。 */
-export async function exportBuiltinBlocklist(path: string): Promise<number> {
-  console.info(`[mock] export_builtin_blocklist → ${path}`);
-  return defaultLolBlocklistCsv
-    .replace(/^\uFEFF/, "")
-    .split(/\r?\n/)
-    .slice(1)
-    .filter((row) => row.trim() !== "").length;
-}
-
-/** 从 UTF-8 文本导入热词（合并去重），返回合并报告 */
-export async function importHotwords(profileId: string, path: string): Promise<HotwordMergeReport> {
-  return { added: 0, duplicates: 0, total: 0 };
-}
-
-/** 导出整包 profile 为 .zip 配置包（profile.json + icon.*） */
-export async function exportProfile(profileId: string, path: string): Promise<void> {
-  console.info(`[mock] export_profile: ${profileId} → ${path}`);
-  return;
-}
-
-/** 导入 .zip 配置包：后端生成新随机 id 落盘，返回导入后的 profile */
-export async function importProfile(path: string): Promise<GameProfile> {
-  // dev:web 模拟：从文件名造一条带随机 id 的 profile
-  const name = path.split(/[\\/]/).pop() ?? "imported.zip";
-  const profile: GameProfile = {
-    id: `p-mock-${Math.floor(Math.random() * 1e9)}`,
-    displayName: name.replace(/\.zip$/i, "") || "导入的 profile",
-    processNames: [],
-    openChatKey: "Enter",
-    sendKey: "Enter",
-    preOpenDelayMs: 20,
-    prePasteDelayMs: 20,
-    preSendDelayMs: 100,
-    preferClipboardPaste: false,
-    icon: null,
-    hotwords: [],
-  };
-  mock.profiles.push(clone(profile));
-  return profile;
-}
-
-/** 删除 profile：内置 = 恢复出厂；导入的 = 永久删除。返回动作类型 */
-export async function deleteProfile(profileId: string): Promise<"reset" | "deleted"> {
-  const i = mock.profiles.findIndex((p) => p.id === profileId);
-  if (i >= 0) mock.profiles.splice(i, 1);
-  return "deleted";
-}
-
-/** 读取 profile 图标字节（无图标 → 空）；前端按 icon 扩展名推断 mime 建 Blob URL */
-const profileIcons = import.meta.glob<string>("../../../../../crates/kotone-core/resources/profiles/icons/*.webp", { query: "?url", import: "default", eager: true });
-export async function getProfileIcon(profileId: string): Promise<Uint8Array> {
-  const name = mock.profiles.find(p => p.id === profileId)?.icon;
-  const url = profileIcons[`../../../../../crates/kotone-core/resources/profiles/icons/${name}`];
-  if (!url) return new Uint8Array(0);
-  return new Uint8Array(await (await fetch(url)).arrayBuffer());
-}
-
-/** 控制台通道（ADR 032）：浏览器预览里只记在内存，假装游戏装在 Steam 库、没在运行 */
-const mockConsoleChat: Record<string, string | null> = {};
-
-export async function consoleChatStatus(profileId: string): Promise<import("../ipc").ConsoleChatStatus> {
-  const profile = mock.profiles.find((p) => p.id === profileId);
-  const cc = profile?.consoleChat ?? null;
-  const installDir = cc ? `D:\\SteamLibrary\\steamapps\\common\\${profile!.displayName}` : null;
-  const writtenAt = mockConsoleChat[profileId] ?? null;
-  return {
-    supported: cc !== null,
-    installDir,
-    cfgDir: installDir && cc ? `${installDir}\\${cc.cfgDir.replaceAll("/", "\\")}` : null,
-    enabled: writtenAt !== null,
-    writtenAt,
-    keyMismatch: false,
-    triggerKey: cc?.triggerKey ?? "F23",
-    gameRunning: false,
-    needsRestart: false,
-  };
-}
-
-export async function consoleChatSet(profileId: string, enabled: boolean): Promise<import("../ipc").ConsoleChatStatus> {
-  const profile = mock.profiles.find((p) => p.id === profileId);
-  if (!profile?.consoleChat) throw new Error("这个游戏配置不支持控制台通道");
-  mockConsoleChat[profileId] = enabled ? "2026-11-22 01:00:00 +08:00" : null;
-  return consoleChatStatus(profileId);
 }
 
 /**
@@ -1469,15 +1376,6 @@ export async function companionSelfCheck(): Promise<CompanionCheck> {
   const id = mock.settings.assistant.connectionId;
   if (!id) throw new Error("还没有选 API 连接：请在聊天页输入框旁的「她用的模型」里选一个");
   return connectionSelfCheck(id);
-}
-
-export async function installedGames(query?: string): Promise<import("../ipc").InstalledGame[]> {
-  const all = [
-    { id: "tencent:lol", name: "英雄联盟（国服）", source: "tencent", installDir: "C:\\WeGameApps\\英雄联盟", launch: "\"C:\\WeGameApps\\英雄联盟\\WeGameLauncher\\launcher.exe\"", processNames: ["League of Legends.exe"], needsAdmin: true },
-    { id: "hoyo:hk4e_cn", name: "原神", source: "hoyoplay", installDir: "D:\\miHoYo Launcher\\games\\Genshin Impact Game", launch: "\"D:\\miHoYo Launcher\\games\\Genshin Impact Game\\YuanShen.exe\"", processNames: ["YuanShen.exe"], needsAdmin: true },
-    { id: "steam:570", name: "Dota 2", source: "steam", installDir: "D:\\SteamLibrary\\steamapps\\common\\dota 2 beta", launch: "steam://rungameid/570", processNames: [], needsAdmin: false },
-  ];
-  return query ? all.filter((g) => g.name.includes(query)) : all;
 }
 
 export async function connectionModels(id: string): Promise<{ supported: boolean; models: string[] }> {

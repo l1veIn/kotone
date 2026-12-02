@@ -595,7 +595,7 @@
   "system_mcp_problem_removed": "Removed “{id}” from mcp.json",
   "hotkeys_tab": "Hotkeys",
   "hotkeys_title": "All hotkeys",
-  "hotkeys_description": "Change every hotkey in Kotone here: Kotone's own, each plugin's, and the ones you added (quick commands, automations, tools, pages); Esc is fixed. Record a new key on any row (or type it); a key that matches another hotkey, Esc or a game profile's chat key isn't saved, and you're told what it clashes with. Game chat keys aren't hotkeys and aren't listed here.",
+  "hotkeys_description": "Change every hotkey in Kotone here: Kotone's own, each plugin's, and the ones you added (quick commands, automations, tools, pages); Esc is fixed. Record a new key on any row (or type it); a key that matches another hotkey, Esc or a game's chat key in Games isn't saved, and you're told what it clashes with. Game chat keys aren't hotkeys and aren't listed here.",
   "hotkeys_search": "Search hotkeys (name, key, source)",
   "hotkeys_search_empty": "No hotkey matches “{query}”",
   "hotkeys_source_core": "Kotone",

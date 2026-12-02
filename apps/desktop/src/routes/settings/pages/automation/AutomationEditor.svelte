@@ -17,8 +17,7 @@
   import { describeStateTrigger, eventCatalog, eventLabel, eventsFor, phaseLabel, TRIGGER_PHASES } from "../../../../lib/gameEvents";
   import { pluginsStore } from "../../../../lib/plugins";
   import { pluginForPreset } from "../../../../lib/mcpServers";
-  import { listProfiles } from "../../../../lib/ipc";
-  import type { GameProfile } from "../../../../lib/ipc/contracts";
+  import { knownGames, type KnownGame } from "../../../../lib/ipc";
   import { companionName } from "$lib/stores/companion";
   import { errText, settingsStore, toast } from "../../../../lib/stores/ui";
   import ParamInput from "./ParamInput.svelte";
@@ -77,7 +76,7 @@
   let onCooldown = $state(initialOn?.cooldownSeconds ?? 0);
   // 选的模板带的触发（事件名已换成玩家的插件 id）：和存着的触发一样，界面只编辑第一种事件，其余原样保存
   let pickedOn = $state<EventTrigger | null>(null);
-  let profiles = $state<GameProfile[]>([]);
+  let profiles = $state<KnownGame[]>([]);
   const games = $derived(profiles.filter((p) => p.processNames.length > 0));
   // 事件目录：本体的 game.* + 插件登记的（插件关着的不在选择里；已经选了的照样显示，旁边说清楚不会发生）
   const catalog = $derived(eventCatalog($pluginsStore, $settingsStore));
@@ -169,7 +168,7 @@
   }
 
   onMount(async () => {
-    try { profiles = await listProfiles(); } catch { profiles = []; }
+    try { profiles = await knownGames(); } catch { profiles = []; }
   });
 
   function pickGame(game: string) {
@@ -440,7 +439,7 @@
         <div class="mt-2.5 flex flex-col gap-2 text-[13px]">
           <div class="row"><span>{m.auto_editor_on_game()}</span>
             <div class="w-52"><SelectField ariaLabel={m.auto_editor_on_game()} value={onGame} testid="automation-trigger-game"
-              options={[{ value: "", label: m.game_event_any_game() }, ...games.map((g) => ({ value: g.id, label: g.displayName }))]}
+              options={[{ value: "", label: m.game_event_any_game() }, ...games.map((g) => ({ value: g.id, label: g.name }))]}
               onchange={(value) => pickGame(String(value))} /></div>
           </div>
           <div class="row"><span>{m.auto_editor_on_event()}</span>
