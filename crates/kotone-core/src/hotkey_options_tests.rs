@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::*;
 use crate::hotkey::{parse_hotkey, HookEvent, HookMatcher, HotkeyMode, KeyAction, HK_ASSISTANT};
 use crate::hotkey_commands::{CommandKind, CommandSpec};
-use crate::hotkey_table::{self, PluginInfo, Sources};
+use crate::hotkey_table::{self, GameChatKeys, PluginInfo, Sources};
 use crate::profile::GameProfile;
 
 /// 测试插件登记的一个要听的按住命令（插件命令的“什么时候管用”和冲突，跟哪个插件无关）。
@@ -37,10 +37,10 @@ fn talk_plugin() -> &'static [PluginInfo<'static>] {
     })
 }
 
-fn sources<'a>(settings: &'a Settings, profiles: &'a [GameProfile]) -> Sources<'a> {
+fn sources<'a>(settings: &'a Settings, games: &'a [GameChatKeys]) -> Sources<'a> {
     Sources {
         settings,
-        profiles,
+        games,
         plugins: talk_plugin(),
         custom: None,
     }
@@ -306,7 +306,7 @@ fn a_command_can_have_several_keys_each_with_its_own_way_and_when() {
 fn same_key_conflicts_only_when_both_work_at_the_same_time() {
     let lol = GameProfile::builtin_lol();
     let dota = GameProfile::builtin_dota2();
-    let profiles = vec![lol.clone(), dota.clone()];
+    let profiles = GameChatKeys::from_profiles(&[lol.clone(), dota.clone()], None);
     let only = |id: &str| KeyWhen::Profile(id.to_string());
     let mut before = Settings::default();
     before.set_binding(CMD_CALL, "F7");

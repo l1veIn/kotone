@@ -1587,7 +1587,7 @@ mod tests {
         let plugins: [PluginInfo<'_>; 0] = [];
         let ids: Vec<String> = bindings(&Sources {
             settings: &settings,
-            profiles: &[],
+            games: &[],
             plugins: &plugins,
             custom: None,
         })

@@ -42,8 +42,13 @@ fn parse(text: &str) -> Manifest {
 
 /// 读得进来，检查出错误；错误的位置以 `at` 开头。
 fn rejects(text: &str, at: &str) {
+    rejects_with(text, at, Rules::default());
+}
+
+/// 同 [`rejects`]，按给的规矩查（内置插件才能用的写法，按内置插件查）。
+fn rejects_with(text: &str, at: &str, rules: Rules) {
     let manifest = parse(text);
-    let problems = manifest.validate(&Rules::default());
+    let problems = manifest.validate(&rules);
     assert!(
         problems
             .iter()
@@ -449,6 +454,135 @@ fn methods_rejections() {
         )),
         "lobby",
     );
+}
+
+/// ADR 069 第 2 期下半：按键数据可以写在状态表里（`keys_in_state`，按游戏给）、带 Source 2 控制台通道；`[hotwords]` 给识别
+/// 时的热词。
+#[test]
+fn key_data_in_state_console_and_hotwords() {
+    let state = "\n[activation]\nalways = true\n\n[state]\nschema = { type = \"object\", properties = { chat = { type = \"object\", description = \"按键\" } } }\n";
+    let in_state = |body: &str| {
+        with(&format!(
+            "
+[[methods]]
+name = \"farm.chat\"
+entry = \"game_chat.send\"
+{body}
+{state}"
+        ))
+    };
+    // keys_in_state、控制台通道只给 Kotone 自己带的插件（ADR 069 第 2 期下半审查）：下面按内置插件查，第三方插件写了报错
+    let builtin = Rules { builtin: true };
+    let rejects = |text: &str, at: &str| rejects_with(text, at, builtin);
+    // 正例：不写 games（给哪些游戏由状态表里那一项的键决定）
+    let ok = in_state("keys_in_state = \"chat\"");
+    rejects_with(&ok, "methods[0].keys_in_state", Rules::default());
+    let problems = parse(&ok).validate(&builtin);
+    assert!(
+        problems.is_empty(),
+        "{problems:#?}
+{ok}"
+    );
+    // 状态表里没声明那一项、又写 games、又给 keys、给了别的入口：都不行
+    rejects(
+        &in_state("keys_in_state = \"nope\""),
+        "methods[0].keys_in_state",
+    );
+    rejects(
+        &in_state(
+            "keys_in_state = \"chat\"
+games = [\"farmsim\"]",
+        ),
+        "methods[0].games",
+    );
+    rejects(
+        &in_state(
+            "keys_in_state = \"chat\"
+keys = { open = \"Enter\", send = \"Enter\" }",
+        ),
+        "methods[0]",
+    );
+    rejects(
+        &with(&format!(
+            "
+[[methods]]
+name = \"farm.chat\"
+entry = \"game_voice.say\"
+keys_in_state = \"chat\"
+{state}"
+        )),
+        "methods[0].keys",
+    );
+    // 控制台通道：cfg 目录相对、以 cfg 结尾；触发键 F13–F23；频道的命令只有 say / say_team
+    let console = |console: &str, channel: &str| {
+        with(&format!(
+            "
+[[methods]]
+name = \"farm.chat\"
+entry = \"game_chat.send\"
+games = [\"farmsim\"]
+keys = {{ open = \"Enter\", send = \"Enter\", console = {{ {console} }}, channels = [{{ id = \"team\", label = \"队伍\", default = true{channel} }}] }}
+"
+        ))
+    };
+    let ok = console("cfg_dir = \"game/farm/cfg\"", ", console = \"say_team\"");
+    assert!(parse(&ok).validate(&builtin).is_empty(), "{ok}");
+    rejects_with(&ok, "methods[0].keys.console", Rules::default());
+    // 只在频道上写了控制台命令也一样
+    let channel_only = with(
+        "
+[[methods]]
+name = \"farm.chat\"
+entry = \"game_chat.send\"
+games = [\"farmsim\"]
+keys = { open = \"Enter\", send = \"Enter\", channels = [{ id = \"team\", label = \"队伍\", default = true, console = \"say_team\" }] }
+",
+    );
+    assert!(parse(&channel_only).validate(&builtin).is_empty());
+    rejects_with(&channel_only, "methods[0].keys.console", Rules::default());
+    for (bad, at) in [
+        (
+            console("cfg_dir = \"C:/farm/cfg\"", ""),
+            "methods[0].keys.console.cfg_dir",
+        ),
+        (
+            console("cfg_dir = \"game/../cfg\"", ""),
+            "methods[0].keys.console.cfg_dir",
+        ),
+        (
+            console("cfg_dir = \"game/farm\"", ""),
+            "methods[0].keys.console.cfg_dir",
+        ),
+        (
+            console("cfg_dir = \"game/cfg\", trigger_key = \"F24\"", ""),
+            "methods[0].keys.console.trigger_key",
+        ),
+        (
+            console("cfg_dir = \"game/cfg\"", ", console = \"exec x\""),
+            "methods[0].keys.channels[0].console",
+        ),
+    ] {
+        rejects(&bad, at);
+    }
+    // 热词：工具要在 [[tools]] 里、只读；用到了就不算“没人用的工具”
+    let hotwords = |effect: &str, tool: &str| {
+        with(&format!(
+            "
+[[tools]]
+name = \"farm.words\"
+description = \"热词\"
+effect = \"{effect}\"
+visible_to = []
+
+[hotwords]
+tool = \"{tool}\"
+"
+        ))
+    };
+    let ok = hotwords("read", "farm.words");
+    assert!(parse(&ok).validate(&Rules::default()).is_empty(), "{ok}");
+    rejects(&hotwords("read", "farm.nope"), "hotwords.tool");
+    rejects(&hotwords("local", "farm.words"), "hotwords.tool");
 }
 
 #[test]

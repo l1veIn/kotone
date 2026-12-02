@@ -20,7 +20,8 @@
 //! 一样（[`added_in_073_2`]）。ADR 075 第 1 期多了读共享世界状态表的 `state.get` / `state.schema`：72 格是新的，每一格和
 //! `kotone.state` 那一格一样（[`added_in_075_1`]）。ADR 069 第 1 期第一个走插件桥的内置插件（游戏库）的六个工具 `game-library.*`
 //! 进了她的清单：360 格是新的，每一格和本体同类的 `game.*` 那一格一样（[`added_in_069_1`]）。ADR 069 第 2 期游戏库多了导出、
-//! 导入两个工具：96 格是新的，每一格和本体同类的 `profiles.list` / `profiles.save` 那一格一样（[`added_in_069_2`]）。
+//! 导入两个工具，第 2 期下半又多了切频道：144 格是新的，每一格和本体同类的 `profiles.list` / `profiles.save` 那一格一样
+//! （[`added_in_069_2`]）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -617,12 +618,13 @@ fn added_in_069_1(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
 }
 
 /// ADR 069 第 2 期游戏库多的两个工具那几格（同样只给自动化）：导出游戏（只读）和本体列游戏配置的 `profiles.list` 一样，导入游戏
-/// （改游戏库，副作用标记 `writes-profiles`）和本体存游戏配置的 `profiles.save` 一样。返回那一格应该是什么（不是这两条的格子
-/// 返回 None）。
+/// （改游戏库，副作用标记 `writes-profiles`）和本体存游戏配置的 `profiles.save` 一样；第 2 期下半的切频道（改这个游戏选的频道，
+/// 也标 `writes-profiles`）也和 `profiles.save` 一样。返回那一格应该是什么（不是这几条的格子返回 None）。
 fn added_in_069_2(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
     let (name, like) = [
         ("game-library.export", "profiles.list"),
         ("game-library.import", "profiles.save"),
+        ("game-library.channel.next", "profiles.save"),
     ]
     .into_iter()
     .find(|(name, _)| key.starts_with(&format!("/tools/{name}/")))?;
@@ -823,8 +825,11 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     // ADR 069 第 1 期：6 个工具 × 6 种权限设置 × 8 格（热键两格、程序三格、「自动化」页三格）。第 1d 期以前只给自动化：
     // 没有她、后台的事那两格（她还用本体的 game.*）
     assert_eq!(game_library, 288, "ADR 069 第 1 期的游戏库工具");
-    // ADR 069 第 2 期：导出、导入 2 个工具 × 6 种权限设置 × 8 格，同样只给自动化
-    assert_eq!(game_library_2, 96, "ADR 069 第 2 期的游戏库工具");
+    // ADR 069 第 2 期：导出、导入、切频道（第 2 期下半）3 个工具 × 6 种权限设置 × 8 格，同样只给自动化；热词工具谁都不给，没有格子
+    assert_eq!(game_library_2, 144, "ADR 069 第 2 期的游戏库工具");
+    assert!(!new
+        .keys()
+        .any(|k| k.starts_with("/tools/game-library.hotwords/")));
     assert!(new
         .keys()
         .filter(|k| k.starts_with("/tools/game-library."))

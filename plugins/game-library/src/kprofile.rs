@@ -1,5 +1,5 @@
 //! 读旧的 `.kprofile` 游戏配置包（ZIP：`profile.json` + `icon.<扩展名>`，ADR 069 第 2 期）：游戏库只读它认的那几项（名字、进程名、
-//! 启动路径、图标），聊天键、热词这些忽略（聊天方法、热词第 1c 期再说）。包的上限和旧的导入一样（`kotone-core` 的游戏配置，
+//! 启动路径、图标；第 1c 期起加上聊天键、频道、热词、聊天区），别的忽略。包的上限和旧的导入一样（`kotone-core` 的游戏配置，
 //! 第 1e 期删）。
 
 use std::io::Read as _;
@@ -17,6 +17,8 @@ pub struct Package {
     pub edit: Edit,
     /// 图标：扩展名和字节（验过了）。
     pub icon: Option<(String, Vec<u8>)>,
+    /// 聊天键、频道、热词、聊天区（还没查，[`crate::library`] 导入前查）。
+    pub chat: crate::chat::OldChat,
 }
 
 /// 读一个 `.kprofile`。
@@ -107,6 +109,7 @@ pub fn read(path: &Path) -> Result<Package, String> {
             icon: None,
         },
         icon,
+        chat: old.chat,
     })
 }
 

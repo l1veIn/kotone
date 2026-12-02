@@ -209,6 +209,7 @@ mod tests {
             icon: None,
             needs_elevated_input: elevated,
             exclusive_fullscreen: fullscreen,
+            chat_region: None,
         }
     }
 

@@ -1083,3 +1083,39 @@ fn the_game_space_is_the_same_view_game_look_uses() {
     let err = super::game_view(Arc::new(Nobody), std::process::id()).unwrap_err();
     assert!(err.contains("没有前台窗口"), "{err}");
 }
+
+// ---------- 游戏库关着时按游戏的“不许”（ADR 069 第 2 期下半审查） ----------
+
+/// 游戏库关着、崩了（状态表里没有它写的认得的游戏）时，认游戏退回过渡口子读游戏库的数据：权限表里这个游戏“不许”，真按之前
+/// 照样拒（不会因为认不出游戏就整段跳过、放行）。游戏 id、进程名从游戏库的数据取，这里不写游戏。
+#[test]
+fn a_game_s_deny_holds_while_the_game_library_is_off() {
+    use kotone_core::known_games::{games_or_library_in, library_running_in};
+    use kotone_core::permissions::{Rule, Table};
+    let dir = tempfile::tempdir().unwrap();
+    let port = crate::plugins::game_library::library::Port(
+        kotone_plugin_game_library::library::Library::open(dir.path()),
+    );
+    let store = kotone_core::state::StateStore::new();
+    let namespaces = vec![kotone_plugin_game_library::ID.to_string()];
+    assert!(!library_running_in(&store, &namespaces), "游戏库没在跑");
+    let games = games_or_library_in(&store, &namespaces, Some(&port));
+    let game = games
+        .iter()
+        .find(|g| !g.process_names.is_empty())
+        .expect("游戏库的数据里有认得出进程的游戏");
+    let process = game.process_names[0].clone();
+    let mut table = Table::default();
+    table.set_game(&game.id, &game.name, true, Rule::Deny);
+    let table = table.with_games(&[]);
+    let decide = |request: &kotone_core::permissions::Request,
+                  scope: &kotone_core::permissions::Scope| {
+        table.decide(&Caller::companion(), request, Some(scope))
+    };
+    let refused = super::game_rule_refusal(&games, &process, decide);
+    assert!(refused.is_some_and(|r| r.starts_with("没有操作")));
+    // 对照：以前（只读状态表）游戏库关着时认不出，整段跳过
+    assert!(super::game_rule_refusal(&[], &process, decide).is_none());
+    // 认不出的进程没有范围
+    assert!(super::game_rule_refusal(&games, "notepad.exe", decide).is_none());
+}

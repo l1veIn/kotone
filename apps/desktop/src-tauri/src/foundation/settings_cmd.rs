@@ -93,8 +93,11 @@ fn apply_update(
     if let Some(refusal) = kotone_core::upgrade::stale_setting_in_patch(&patch) {
         return Err(refusal);
     }
-    // 改到热键的补丁要查新冲突（和游戏配置的聊天键也比），游戏配置在设置事务外先读好（锁里不读磁盘）
-    let profiles = touches_hotkeys(&patch).then(kotone_core::profile::list);
+    // 改到热键的补丁要查新冲突（和往游戏里按的键也比：发聊天的方法登记里的按键数据，ADR 063 / 069），在设置事务外先取好
+    let profiles = touches_hotkeys(&patch).then(|| {
+        let active = state.settings.read().unwrap().active_profile_id.clone();
+        super::hotkey_table_cmd::game_chat_keys(active.as_deref())
+    });
     // Drop the core admission lock before accepting fresh source events, including
     // error/rollback exits. The runtime pause owns no mutex and may outlive apply.
     let mut input_pause = None;
@@ -138,7 +141,7 @@ fn apply_update(
             }
             next.assistant.validate()?;
             next.output.validate()?;
-            // 新造成的热键冲突不让存（和别的热键、Esc、游戏配置的聊天键；已经冲突着、这次没动的不拦，ADR 040 D6）
+            // 新造成的热键冲突不让存（和别的热键、Esc、往游戏里按的键；已经冲突着、这次没动的不拦，ADR 040 D6）
             if let Some(error) = super::hotkey_table_cmd::new_conflict(
                 &previous,
                 next,

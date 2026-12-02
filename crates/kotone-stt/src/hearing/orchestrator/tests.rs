@@ -1,4 +1,5 @@
 use super::*;
+use kotone_core::profile::GameProfile;
 
 struct NoopPorts;
 
@@ -125,13 +126,17 @@ fn input_configuration_guard_rejects_all_active_phases() {
     }
 }
 
-/// 热词端到端链路的 core 段：profile.hotwords 原样进 SessionConfig
+/// 热词端到端链路的 core 段：游戏的热词（经桥向插件要来的）原样进 SessionConfig
 /// （stt 段见 online_transducer 的 format_hotwords 测试）
 #[test]
 fn session_config_carries_profile_hotwords() {
     let settings = Settings::default();
     let profile = GameProfile::builtin_lol();
-    let cfg = build_session_config(&settings, "sherpa-onnx-x-asr-zh-en", &profile);
+    let cfg = build_session_config(
+        &settings,
+        "sherpa-onnx-x-asr-zh-en",
+        profile.hotwords.clone(),
+    );
     assert_eq!(cfg.hotwords, profile.hotwords);
     assert!(cfg.hotwords.contains(&"打野".to_string()));
     assert_eq!(cfg.language, "zh");
@@ -147,8 +152,7 @@ fn session_config_carries_custom_hotwords_score() {
         hotwords_score: 1.5,
         ..Settings::default()
     };
-    let generic = GameProfile::builtin_generic();
-    let cfg = build_session_config(&settings, "sherpa-onnx-x-asr-zh-en", &generic);
+    let cfg = build_session_config(&settings, "sherpa-onnx-x-asr-zh-en", Vec::new());
     assert_eq!(cfg.hotwords_score, 1.5);
 }
 
@@ -162,11 +166,7 @@ fn session_config_merges_model_schema_values() {
         "sense-voice-zh-en-ja-ko-yue-2024-07-17".into(),
         serde_json::json!({ "language": "yue" }),
     );
-    let cfg = build_session_config(
-        &settings,
-        "sherpa-onnx-sensevoice",
-        &GameProfile::builtin_generic(),
-    );
+    let cfg = build_session_config(&settings, "sherpa-onnx-sensevoice", Vec::new());
     assert_eq!(cfg.options["language"], "yue");
 }
 
@@ -174,12 +174,11 @@ fn session_config_merges_model_schema_values() {
 fn session_config_options_fallback_null() {
     let mut settings = Settings::default();
     settings.engine_options["sherpa-onnx-x-asr-zh-en"]["provider"] = serde_json::json!("cpu");
-    let generic = GameProfile::builtin_generic();
-    let cfg = build_session_config(&settings, "sherpa-onnx-x-asr-zh-en", &generic);
+    let cfg = build_session_config(&settings, "sherpa-onnx-x-asr-zh-en", Vec::new());
     assert_eq!(cfg.options["provider"], "cpu");
     assert!(cfg.hotwords.is_empty(), "generic 无热词");
     // 未配置的引擎 → 空对象（可再合并模型 configSchema）
-    let cfg2 = build_session_config(&settings, "mock-stream", &generic);
+    let cfg2 = build_session_config(&settings, "mock-stream", Vec::new());
     assert!(cfg2.options.as_object().is_some_and(|o| o.is_empty()));
 }
 

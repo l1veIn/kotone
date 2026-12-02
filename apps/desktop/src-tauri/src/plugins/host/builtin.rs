@@ -50,6 +50,8 @@ pub const BUILTINS: &[Builtin] = &[Builtin {
         ("game-library.focus", &["focuses-window"]),
         // 导入游戏改的是游戏库（认游戏、启动、图标）：和本体改游戏配置的 profiles.save 一样
         ("game-library.import", &["writes-profiles"]),
+        // 切频道改的是游戏库里这个游戏现在选的频道（ADR 069 第 2 期下半）：和改游戏配置同一类
+        ("game-library.channel.next", &["writes-profiles"]),
     ],
     slow: &[],
     enabled_by_default: true,
@@ -133,9 +135,11 @@ impl BridgePlugin {
             },
         }))
         .expect("合成的清单字段都对");
+        // 谁都不给的工具（`visible_to = []`，例如宿主自己问的热词）不进老表
         let tools = bridge
             .tools
             .iter()
+            .filter(|tool| !tool.visible_to.is_empty())
             .map(|tool| tool_spec(builtin, tool))
             .collect();
         Self { manifest, tools }
@@ -326,7 +330,9 @@ mod tests {
                 "game-library.update",
                 "game-library.state",
                 "game-library.export",
-                "game-library.import"
+                "game-library.import",
+                // ADR 069 第 2 期下半新加（没有专门插件的游戏切频道，只给自动化）；热词工具谁都不给（宿主问），不进老表
+                "game-library.channel.next"
             ]
         );
         assert!(tools
@@ -363,6 +369,7 @@ mod tests {
         assert!(effects("game-library.find").is_empty());
         assert!(effects("game-library.state").is_empty());
         assert!(effects("game-library.export").is_empty());
+        assert_eq!(effects("game-library.channel.next"), ["writes-profiles"]);
     }
 
     /// 玩家没动过开关时开不开：照那个插件迁过来之前的老清单（游戏库是新的、默认开；以后迁的游戏语音、原神老清单是关，迁过来

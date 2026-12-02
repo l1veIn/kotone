@@ -11,8 +11,10 @@
 //! 3. 拿宿主那一把输入锁（[`crate::input_lock`]），排队最多 5 秒、不超过调用方的截止时间；
 //! 4. 等修饰键松开（每行最多 1 秒）；按住 Shift 时开聊天框的回车会变成 Shift+Enter（全体频道）；
 //! 5. 有 `restore` 就拿到锁以后再切回那个窗口（语音输入：回到开始收音时的窗口，D5）；
-//! 6. 按**前台检测到的游戏**挑游戏配置（[`pick_game`]），再挑频道（[`pick_channel`]）；对局中的方法：游戏配置声明了
-//!    控制台通道就是 `console`，否则（或玩家给这个游戏选了按键）是本体的按键发法 `keys`（[`keys`]：只用地基的原语）；
+//! 6. 按**前台检测到的游戏**认游戏（[`pick_game`]：游戏库认得的游戏，ADR 069 第 2 期从游戏库的状态读），挑对局中的方法：
+//!    插件给的按键数据（没有专门插件的游戏是游戏库里这个游戏的一份，前台不是认得的游戏时是游戏库里“没对上游戏时”的那一份；
+//!    地基不写死按键，原则 6），再挑频道（[`pick_channel`]）；按键数据声明了 Source 2 控制台通道的，这一行走得通就走它，
+//!    走不通照按键发（[`keys`]：只用地基的原语）；
 //! 7. 逐行发：每行之前看取消、截止时间、前台还是不是同一个窗口；一行一个 ADR 032 的挡键窗口；行间 65 毫秒；
 //! 8. 结果说清楚（[`ChatOutcome`]）：走了哪条路、哪个频道、发了几行、没发完的原因。
 //!
@@ -24,15 +26,18 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::method::{self, Method, MethodCall, MethodCallback, MethodFailure, MethodTable, Scene};
+use super::method::{
+    self, ChatGame, ChatKeys, Method, MethodCall, MethodCallback, MethodFailure, MethodTable, Scene,
+};
 use crate::catalog::Caller;
 use crate::inject::{CancelToken, FocusBackend, InjectError, Injector, TargetWindow};
 pub use crate::inject::{ForegroundInfo, SendRoute};
 use crate::input_lock::{
     InputBusy, InputHolder, InputLock, InputUse, LockError, RevokeReason, INPUT_LOCK_WAIT,
 };
+use crate::known_games::{self, KnownGame, NO_GAME_ID, NO_GAME_NAME};
 use crate::process_log::EventData;
-use crate::profile::{self, ChannelStrategy, GameProfile};
+use crate::profile::{ChannelStrategy, GameProfile};
 use crate::settings::Settings;
 
 pub mod keys;
@@ -206,6 +211,10 @@ pub enum ChatFailure {
     ModifiersHeld,
     /// 发到一半前台换了窗口
     ForegroundChanged,
+    /// 这个游戏没有发聊天的方法（地基不写死按键：游戏库关着、出错了，又没有别的插件给方法）
+    NoMethod {
+        game: String,
+    },
     /// 排队排到截止时间还没轮到
     Busy(InputBusy),
     /// 输入锁被收回了（ADR 060：“停下”、拿得比上限久）：没发的不补
@@ -244,6 +253,7 @@ impl ChatFailure {
             Self::NoSuchChannel { .. } => "noSuchChannel",
             Self::ModifiersHeld => "modifiersHeld",
             Self::ForegroundChanged => "foregroundChanged",
+            Self::NoMethod { .. } => "noMethod",
             Self::Busy(_) => "busy",
             Self::Revoked(RevokeReason::Revoked) => "revoked",
             Self::Revoked(RevokeReason::TimedOut) => "timedOutRevoked",
@@ -290,13 +300,17 @@ impl std::fmt::Display for ChatFailure {
             }
             Self::NoSuchChannel { channel, game } => write!(
                 f,
-                "「{game}」的游戏配置里没有「{channel}」频道，这次没发：可以在游戏列表里给它加一个"
+                "「{game}」的聊天设置里没有「{channel}」频道，这次没发：可以在游戏列表里给它加一个"
             ),
             Self::ModifiersHeld => write!(
                 f,
                 "Ctrl、Alt、Shift 或 Win 一直按着（等了 1 秒），这次没发：松开再发"
             ),
             Self::ForegroundChanged => write!(f, "前台换了窗口，没往新窗口里发"),
+            Self::NoMethod { game } => write!(
+                f,
+                "「{game}」没有发聊天的方法（游戏库插件关着或出错了），这次没发：在插件页打开游戏库"
+            ),
             Self::Busy(busy) => write!(f, "{busy}"),
             Self::Revoked(reason) => write!(f, "键盘{reason}了，没发的不补"),
             Self::TimeUp => write!(f, "时间不够了（调用的期限快到了），没开始发"),
@@ -339,17 +353,26 @@ impl Clock for RealClock {
     }
 }
 
-type ProfileSource = Arc<dyn Fn() -> Vec<GameProfile> + Send + Sync>;
+type GameSource = Arc<dyn Fn() -> Vec<KnownGame> + Send + Sync>;
+type RunningSource = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 type Note = Arc<dyn Fn(&str, EventData) + Send + Sync>;
 type LiveMethods = Arc<dyn Fn() -> Vec<Method> + Send + Sync>;
 
-/// 本体的实现：通用发法（开聊天框 → 逐字 Unicode → 发送，D2），用游戏配置里的聊天键、频道和时序。
+/// 旧的游戏配置当游戏库数据时（[`GameChat::with_profiles`]）方法记在谁名下。
+const PROFILES: &str = "profiles";
+
+/// 本体的实现：照方法的按键数据发（开聊天框 → 逐字 Unicode → 发送，D2），聊天键、频道和时序是插件给的（ADR 069 第 2 期）。
 pub struct GameChat {
     injector: Arc<dyn Injector>,
     focus: Arc<dyn FocusBackend>,
     lock: Arc<InputLock>,
     settings: Arc<RwLock<Settings>>,
-    profiles: ProfileSource,
+    /// 认得的游戏（生产：游戏库的状态，[`known_games::games`]）。
+    games: GameSource,
+    /// 在运行的游戏（生产：游戏库的状态，[`known_games::running`]）：前台不是游戏时替玩家发言的照它拦。
+    running: RunningSource,
+    /// [`Self::with_profiles`] 给的按键数据（过渡 / 测试）。
+    profile_methods: LiveMethods,
     clock: Arc<dyn Clock>,
     note: Note,
     /// 游戏插件提供的发法（D3，第 2 期；桌面端从内置插件表建）。
@@ -376,7 +399,9 @@ impl GameChat {
             focus,
             lock,
             settings,
-            profiles: Arc::new(profile::list),
+            games: Arc::new(known_games::games_or_library),
+            running: Arc::new(known_games::running),
+            profile_methods: Arc::new(Vec::new),
             clock: Arc::new(RealClock),
             note: Arc::new(|activity, data| crate::process_log::record_activity(activity, data)),
             providers: Vec::new(),
@@ -428,19 +453,36 @@ impl GameChat {
     /// 选人阶段在 ADR 068 迁英雄联盟以前只认老的客户端发法（065 第 3 期审查）。
     pub fn current_methods(&self) -> MethodTable {
         self.methods.clone().with(
-            (self.live)()
+            self.live_methods()
                 .into_iter()
                 .filter(|m| m.scene != Some(Scene::ChampSelect)),
         )
     }
 
-    /// 挑 `game_chat.send` 的方法（玩家给这个游戏选过的 > 专门插件 > 游戏库 > 内置默认）。`console_declared`：游戏配置
-    /// 声明了控制台通道（没声明时 `console` 不算）。
-    fn pick_method(&self, game: &str, scene: Scene, console_declared: bool) -> Option<Method> {
+    /// 插件桥现在登记着的；里面没有游戏库的按键数据时，才去取 [`Self::with_profiles`] 给的那一份（过渡 / 测试：用不着时不列游戏
+    /// 配置）。
+    fn live_methods(&self) -> Vec<Method> {
+        let mut live = (self.live)();
+        let library = live
+            .iter()
+            .any(|m| m.entry == method::GAME_CHAT_SEND && m.source == method::Source::GameLibrary);
+        if !library {
+            live.extend((self.profile_methods)());
+        }
+        live
+    }
+
+    /// 挑 `game_chat.send` 的方法（玩家给这个游戏选过的 > 专门插件 > 游戏库 > 内置默认）。
+    fn pick_method(&self, game: &str, scene: Scene) -> Option<Method> {
         let choices = self.settings.read().unwrap().game_methods.clone();
-        // 选人阶段（交给插件的客户端发法那条路）只看登记时给的那一份：插件桥的方法 068 以前不进选人阶段
+        // 选人阶段（交给插件的客户端发法那条路）只看登记时给的那一份和游戏库的按键数据（玩家给这个游戏选了按键时照按键发）：
+        // 别的插件桥的方法 068 以前不进选人阶段
         let table = match scene {
-            Scene::ChampSelect => self.methods.clone(),
+            Scene::ChampSelect => self.methods.clone().with(
+                self.live_methods()
+                    .into_iter()
+                    .filter(|m| m.source == method::Source::GameLibrary),
+            ),
             Scene::InGame => self.current_methods(),
         };
         table
@@ -449,9 +491,38 @@ impl GameChat {
                 Some(game),
                 Some(scene),
                 &choices,
-                |m| m.id != method::CONSOLE || console_declared,
+                |_| true,
             )
             .cloned()
+    }
+
+    /// 这个游戏的按键数据（对局中排第一的那份；不看玩家的选择）：交给工具方法、插件发法时算默认频道、频道名用。
+    fn keys_for(&self, game: &str) -> Option<ChatKeys> {
+        self.current_methods()
+            .candidates(
+                method::GAME_CHAT_SEND,
+                Some(game),
+                Some(Scene::InGame),
+                |m| m.keys.is_some(),
+            )
+            .first()
+            .and_then(|m| m.keys.clone())
+    }
+
+    /// 这个游戏的频道怎么看（按键数据拼成的一行发法；没有按键数据时只有一个默认频道）。
+    fn channel_view(&self, game: &ChatGame) -> GameProfile {
+        self.keys_for(&game.id)
+            .unwrap_or(ChatKeys {
+                open: String::new(),
+                send: String::new(),
+                pre_open_ms: 0,
+                pre_paste_ms: 0,
+                pre_send_ms: 0,
+                paste: false,
+                channels: Vec::new(),
+                console: None,
+            })
+            .wire(game)
     }
 
     /// 插件桥登记的工具方法（ADR 065 第 3 期，入口回调）：按前台挑游戏、挑方法（对局中），挑中的是插件的工具就交给
@@ -474,9 +545,9 @@ impl GameChat {
             .restore
             .and_then(|r| self.focus.window_info(r.window))
             .or_else(|| self.focus.foreground_info());
-        let (active, profiles) = self.games(fg.as_ref());
-        let game = pick_game(fg.as_ref(), &profiles, &active, &request.caller).ok()?;
-        let picked = self.pick_method(&game.id, Scene::InGame, game.console_chat.is_some())?;
+        let (games, running) = self.games();
+        let game = pick_game(fg.as_ref(), &games, &running, &request.caller).ok()?;
+        let picked = self.pick_method(&game.id, Scene::InGame)?;
         picked.tool.as_ref()?;
         Some(self.call_tool_method(picked, &game, request, lines, deadline))
     }
@@ -484,7 +555,7 @@ impl GameChat {
     fn call_tool_method(
         &self,
         picked: Method,
-        game: &GameProfile,
+        game: &ChatGame,
         request: &ChatRequest,
         lines: &[String],
         deadline: Instant,
@@ -498,8 +569,9 @@ impl GameChat {
         if request.cancel.is_cancelled() {
             return Err(ChatFailure::Cancelled);
         }
-        let (channel, channel_fell_back) = requested_channel(game, request.channel.as_ref());
-        let channel_name = game
+        let view = self.channel_view(game);
+        let (channel, channel_fell_back) = requested_channel(&view, request.channel.as_ref());
+        let channel_name = view
             .channels_effective()
             .into_iter()
             .find(|c| c.id == channel)
@@ -553,7 +625,7 @@ impl GameChat {
             route: SendRoute::Method,
             plugin,
             game: game.id.clone(),
-            game_name: game.display_name.clone(),
+            game_name: game.name.clone(),
             channel,
             channel_name,
             channel_fell_back,
@@ -565,12 +637,62 @@ impl GameChat {
         })
     }
 
-    /// 游戏配置从哪来（测试给固定的；生产是 `profile::list`）。
+    /// 认得的游戏从哪来（测试给固定的；生产是游戏库的状态 [`known_games::games`]）。
+    pub fn with_games(
+        mut self,
+        games: impl Fn() -> Vec<KnownGame> + Send + Sync + 'static,
+    ) -> Self {
+        self.games = Arc::new(games);
+        self
+    }
+
+    /// 在运行的游戏从哪来（测试给固定的；生产是游戏库的状态 [`known_games::running`]）。
+    pub fn with_running(
+        mut self,
+        running: impl Fn() -> Vec<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.running = Arc::new(running);
+        self
+    }
+
+    /// **过渡 / 测试**（第 1e 期删）：拿旧的游戏配置当游戏库的数据——认游戏照它们的进程名，聊天键当游戏库给的按键数据（id 是
+    /// [`NO_GAME_ID`] 的那一份是没对上游戏时的默认）。生产不用它（游戏和按键数据经插件桥从游戏库来）。
     pub fn with_profiles(
         mut self,
         profiles: impl Fn() -> Vec<GameProfile> + Send + Sync + 'static,
     ) -> Self {
-        self.profiles = Arc::new(profiles);
+        let profiles = Arc::new(profiles);
+        let listed = profiles.clone();
+        self.games = Arc::new(move || {
+            listed()
+                .iter()
+                .filter(|p| p.id != NO_GAME_ID && !p.process_names.is_empty())
+                .map(|p| KnownGame {
+                    id: p.id.clone(),
+                    name: p.display_name.clone(),
+                    process_names: p.process_names.clone(),
+                    launch_path: p.launch_path.clone(),
+                    icon: None,
+                    needs_elevated_input: false,
+                    exclusive_fullscreen: false,
+                    chat_region: p.chat_region,
+                })
+                .collect()
+        });
+        self.profile_methods = Arc::new(move || {
+            profiles()
+                .iter()
+                .map(|p| {
+                    let keys = ChatKeys::of_profile(p);
+                    if p.id == NO_GAME_ID {
+                        Method::library_keys(PROFILES, "chat:*", keys)
+                    } else {
+                        Method::library_keys(PROFILES, &format!("chat:{}", p.id), keys)
+                            .for_games(&[p.id.as_str()])
+                    }
+                })
+                .collect()
+        });
         self
     }
 
@@ -640,19 +762,9 @@ impl GameChat {
         }
     }
 
-    /// 当前选中的游戏配置和挑游戏要的配置列表（只在用得上时才读盘）。
-    fn games(&self, fg: Option<&ForegroundInfo>) -> (GameProfile, Vec<GameProfile>) {
-        let active_id = self.settings.read().unwrap().active_profile_id.clone();
-        let need_list = active_id.is_some() || fg.is_some_and(|f| f.process.is_some());
-        let profiles = if need_list {
-            (self.profiles)()
-        } else {
-            Vec::new()
-        };
-        let active = active_id
-            .and_then(|id| profiles.iter().find(|p| p.id == id).cloned())
-            .unwrap_or_else(GameProfile::builtin_generic);
-        (active, profiles)
+    /// 认得的游戏和在运行的游戏（游戏库的状态，都在内存里）。
+    fn games(&self) -> (Vec<KnownGame>, Vec<String>) {
+        ((self.games)(), (self.running)())
     }
 
     /// 这次的话归不归某个插件的发法（D3）：看语音输入开始收音的那个窗口（窗口没了就看现在的前台），否则看
@@ -690,7 +802,10 @@ impl GameChat {
             return Err(ChatFailure::Cancelled);
         }
         let spec = provider.spec();
-        let game = (self.profiles)().into_iter().find(|p| p.id == spec.game);
+        let game = (self.games)()
+            .into_iter()
+            .find(|g| g.id == spec.game)
+            .map(|g| self.channel_view(&chat_game(&g)));
         let (channel, channel_fell_back) = match &game {
             Some(game) => requested_channel(game, request.channel.as_ref()),
             None => (
@@ -761,7 +876,7 @@ impl SendToGame for GameChat {
         // 挑方法（D3，第 2 期；ADR 061）：前台是插件登记的窗口（选人阶段）、挑中的是插件的方法 → 交给插件，不按键
         if let Some((provider, process)) = self.provider_for(&request).filter(|(provider, _)| {
             let own = method::Method::chat_client(provider.plugin(), &provider.spec().game).id;
-            self.pick_method(&provider.spec().game, Scene::ChampSelect, false)
+            self.pick_method(&provider.spec().game, Scene::ChampSelect)
                 .is_some_and(|picked| picked.id == own)
         }) {
             match provider.off() {
@@ -823,34 +938,34 @@ impl SendToGame for GameChat {
         if request.strict_target {
             strict_front(fg.as_ref(), restored)?;
         }
-        let (active, profiles) = self.games(fg.as_ref());
-        let game = pick_game(fg.as_ref(), &profiles, &active, &request.caller)?;
-        // 对局中的方法：玩家给这个游戏选过的 > 专门插件（清单里的按键数据，地基照着按，ADR 065）> 内置（控制台通道 /
-        // 按键）。声明了控制台通道的游戏缺省是 `console`（玩家给这个游戏选了按键就不是）
-        let picked = self.pick_method(&game.id, Scene::InGame, game.console_chat.is_some());
+        let (games, running) = self.games();
+        let chat_game = pick_game(fg.as_ref(), &games, &running, &request.caller)?;
+        // 对局中的方法：玩家给这个游戏选过的 > 专门插件（清单里的按键数据，地基照着按，ADR 065）> 游戏库（这个游戏的一份；
+        // 没对上游戏时“哪个游戏都行”的那一份）。地基不写死按键（ADR 069 第 2 期）：没有方法就不发
+        let picked = self.pick_method(&chat_game.id, Scene::InGame);
         if picked.as_ref().is_some_and(|m| m.tool.is_some()) {
             // 工具方法本该在拿锁以前就交给插件桥（[`Self::send_via_tool_method`]）；走到这里是没有插件桥：只回执，不换按键
             drop(guard);
             let picked = picked.expect("刚看过");
-            return self.call_tool_method(picked, &game, &request, &lines, deadline);
+            return self.call_tool_method(picked, &chat_game, &request, &lines, deadline);
         }
+        let Some(keys) = picked.as_ref().and_then(|m| m.keys.clone()) else {
+            drop(guard);
+            return Err(ChatFailure::NoMethod {
+                game: chat_game.name,
+            });
+        };
         let keys_plugin = picked
             .as_ref()
-            .filter(|m| m.keys.is_some())
             .and_then(|m| m.plugin_id().map(str::to_string));
-        let game = match picked.as_ref().and_then(|m| m.keys.as_ref()) {
-            Some(keys) => keys.apply(&game),
-            None => game,
-        };
+        let game = keys.wire(&chat_game);
         let (strategy, channel_fell_back) = pick_channel(&game, request.channel.as_ref())?;
         let mut wire = game.for_channel(&strategy);
         if !request.send {
             wire.send_key.clear();
         }
-        // 控制台通道这一行走不走得通每行问一次（[`Injector::console`]）：走得通才算能用、挑中就走它；走不通就筛掉，挑按键
-        // （ADR 061 第 4 期审查后：挑中的不再换）
-        let wants_console = wire.console_chat.is_some()
-            && picked.as_ref().map(|m| m.id.as_str()) == Some(method::CONSOLE);
+        // 按键数据声明了控制台通道：这一行走不走得通每行问一次（[`Injector::console`]）：走得通就走它，走不通照按键发
+        let wants_console = wire.console_chat.is_some();
         let keys_wire = GameProfile {
             console_chat: None,
             ..wire.clone()
@@ -994,19 +1109,38 @@ pub fn split_lines(text: &str, send: bool) -> Result<Vec<String>, ChatFailure> {
     Ok(lines)
 }
 
-/// 按前台挑游戏配置（ADR 041 D3 / D5）：
+/// 认出来的游戏 → 发到哪个游戏。
+fn chat_game(game: &KnownGame) -> ChatGame {
+    ChatGame {
+        id: game.id.clone(),
+        name: game.name.clone(),
+        process_names: game.process_names.clone(),
+    }
+}
+
+/// 前台不是认得的游戏时：游戏库里“没对上游戏时”的那一份按键数据（回执里写“通用”）。
+fn no_game() -> ChatGame {
+    ChatGame {
+        id: NO_GAME_ID.into(),
+        name: NO_GAME_NAME.into(),
+        process_names: Vec::new(),
+    }
+}
+
+/// 按前台认游戏（ADR 041 D3 / D5；ADR 069 第 2 期起认得的游戏、在运行的游戏都是游戏库的状态）：
 ///
-/// 1. 前台程序对得上某个**具体**游戏配置（`processNames` 不空）→ 用它（选中英雄联盟、前台是 Dota 2 时按 Dota 2 的键发）；
-/// 2. 对不上 → 用当前选中的；
-/// 3. 替玩家发言的（她、外部 Agent、自动化）再拦一道：前台是 Kotone 自己、桌面 / 资源管理器，或者选中的是具体游戏
-///    而前台不是它 → 不发（2026-11-18 她往桌面打字的教训）。选中“通用（任意前台窗口）”时照旧什么前台都行；
-/// 4. 玩家自己的语音输入不拦（玩家拍板：前台是什么窗就往哪发，记事本里测英雄联盟的配置也要能发）。
+/// 1. 前台程序是游戏库认得的某个游戏 → 用它；
+/// 2. 不是 → “现在在玩的游戏”（在运行的，最早开的那个；以前是设置里“选中的游戏配置”，游戏开了就切过去，ADR 069 起由游戏库
+///    的状态回答）；也没有 → 没对上游戏（[`NO_GAME_ID`]，游戏库里“没对上游戏时”的按键数据）；
+/// 3. 替玩家发言的（她、外部 Agent、自动化）再拦一道：前台是 Kotone 自己、桌面 / 资源管理器，或者有游戏在玩而前台不是它
+///    → 不发（2026-11-18 她往桌面打字的教训）。没有游戏在玩时照旧什么前台都行；
+/// 4. 玩家自己的语音输入不拦（玩家拍板：前台是什么窗就往哪发，用在玩的那个游戏的按键）。
 pub fn pick_game(
     fg: Option<&ForegroundInfo>,
-    profiles: &[GameProfile],
-    active: &GameProfile,
+    games: &[KnownGame],
+    running: &[String],
     caller: &Caller,
-) -> Result<GameProfile, ChatFailure> {
+) -> Result<ChatGame, ChatFailure> {
     let process = fg.and_then(|f| f.process.as_deref()).unwrap_or("");
     let on_behalf = !caller.is_player();
     if on_behalf {
@@ -1019,20 +1153,24 @@ pub fn pick_game(
         }
     }
     if !process.is_empty() {
-        if let Some(game) = profiles
+        if let Some(game) = games
             .iter()
-            .find(|p| !p.process_names.is_empty() && profile::matches_process(p, process))
+            .find(|g| !g.process_names.is_empty() && g.matches(process))
         {
-            return Ok(game.clone());
+            return Ok(chat_game(game));
         }
     }
-    if on_behalf && !profile::matches_process(active, process) {
-        return Err(ChatFailure::NotAGame {
+    match running
+        .iter()
+        .find_map(|id| games.iter().find(|g| &g.id == id))
+    {
+        Some(game) if on_behalf => Err(ChatFailure::NotAGame {
             process: process.to_string(),
-            game: active.display_name.clone(),
-        });
+            game: game.name.clone(),
+        }),
+        Some(game) => Ok(chat_game(game)),
+        None => Ok(no_game()),
     }
-    Ok(active.clone())
 }
 
 /// 挑频道（ADR 041 D1）：缺省 = 游戏配置的默认频道。要的频道没有时**发给更多人不退、发给更少人可以退**：

@@ -117,6 +117,12 @@ description = "麦克风在不在用"
 effect = "read"
 visible_to = ["automation"]
 
+[[tools]]
+name = "bridge-test.hotwords"
+description = "识别时的热词：game 的词"
+effect = "read"
+visible_to = []
+
 [[methods]]
 name = "bridge-test.chat_tool"
 entry = "game_chat.send"
@@ -134,6 +140,9 @@ entry = "game_chat.send"
 games = ["farmsim"]
 scene = "inGame"
 keys = { open = "Shift+Enter", send = "Enter", pre_send_ms = 20, channels = [{ id = "team", label = "队伍", open = "Y", default = true }] }
+
+[hotwords]
+tool = "bridge-test.hotwords"
 
 #resources
 [[resources]]
@@ -168,7 +177,7 @@ label = "测试的一件事"
 schema = { type = "object", properties = { n = { type = "integer", description = "第几件" } }, required = ["n"], additionalProperties = false }
 
 [state]
-schema = { type = "object", properties = { hp = { type = "integer", description = "血量（点）" }, name = { type = "string", description = "名字" } } }
+schema = { type = "object", properties = { hp = { type = "integer", description = "血量（点）" }, name = { type = "string", description = "名字" }, chat = { type = "object", description = "每个游戏发聊天的按键数据" } } }
 
 [[sources]]
 id = "live"
@@ -573,6 +582,14 @@ async fn mic(ctx: Context, _args: Value) -> Result<ToolOutput, ToolError> {
     ))
 }
 
+/// 热词：`{game}的词`，带一个要去掉的空词和一个前后有空白的。
+async fn hotwords(_ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
+    let game = text(&args, "game");
+    Ok(ToolOutput::json(
+        json!({"words": [format!("{game}的词"), "", "  补刀  ", "补刀"]}),
+    ))
+}
+
 /// 这个小插件（id 是 [`ID`]，按需启动）。
 pub fn server() -> PluginServer {
     server_with(ID, r#""on_demand""#)
@@ -598,6 +615,7 @@ pub fn server_with(id: &str, activation: &str) -> PluginServer {
         .tool(&tool("ocr"), ocr)
         .tool(&tool("method"), entry_method)
         .tool(&tool("mic"), mic)
+        .tool(&tool("hotwords"), hotwords)
         .on_stop(|bridge: Bridge, reason: String| async move {
             bridge
                 .log(LogLevel::Warning, format!("停下了：{reason}"))

@@ -214,8 +214,12 @@ pub async fn read_frame(
     );
     let full = kotone_tools::image::RgbaImage::new(image.width, image.height, image.rgba)
         .map_err(|e| e.to_string())?;
-    let crop = profile
-        .chat_region
+    // 聊天区是游戏库里截到的那个游戏的数据（ADR 069 第 2 期下半；认不出是哪个游戏、游戏库关着时整窗识别）
+    let chat_region = window.process_name.as_deref().and_then(|process| {
+        kotone_core::known_games::by_process(&kotone_core::known_games::games_or_library(), process)
+            .and_then(|game| game.chat_region)
+    });
+    let crop = chat_region
         .as_ref()
         .and_then(|r| region_px(r, full.width(), full.height()));
     let target = match crop {
@@ -378,12 +382,27 @@ pub async fn read_frame(
         ocr_lines: lines,
         tracked,
         profile_name: profile.display_name.clone(),
-        profile_notes: profile.companion_notes.clone(),
+        profile_notes: notes_of(&profile),
         phases,
         ocr_backend: backend.id().to_string(),
         data_egress: info.data_egress,
         warnings,
     })
+}
+
+/// 游戏配置里的陪玩说明给不给（伙伴启动时登记：搬进了她的游戏记忆的游戏不给，一份数据，ADR 072；没登记照给）。地基不引用伙伴。
+static NOTES: std::sync::OnceLock<fn(&kotone_core::profile::GameProfile) -> String> =
+    std::sync::OnceLock::new();
+
+/// 伙伴登记：读聊天的结果里带哪份陪玩说明。
+pub fn notes_from(notes: fn(&kotone_core::profile::GameProfile) -> String) {
+    let _ = NOTES.set(notes);
+}
+
+fn notes_of(profile: &kotone_core::profile::GameProfile) -> String {
+    NOTES
+        .get()
+        .map_or_else(|| profile.companion_notes.clone(), |notes| notes(profile))
 }
 
 /// 入口 `game_chat.read`：照方法登记挑方法（内置的截屏识别；插件桥新宿主里插件登记的工具方法走入口回调，ADR 065 第 3 期），
@@ -459,7 +478,7 @@ async fn read_via_plugin(
         ocr_lines: lines,
         tracked: Vec::new(),
         profile_name: profile.display_name.clone(),
-        profile_notes: profile.companion_notes.clone(),
+        profile_notes: notes_of(profile),
         phases: vec![("plugin", started.elapsed().as_millis() as u64)],
         ocr_backend: format!("plugin:{plugin}"),
         data_egress: "插件".into(),

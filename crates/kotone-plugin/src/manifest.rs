@@ -115,6 +115,9 @@ pub struct Manifest {
     /// `secret` 类型的设置不用写，自动脱敏。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redact: Vec<String>,
+    /// 热词：“听”识别时按当前游戏向插件要热词（ADR 069），调这里写的那个只读工具。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hotwords: Option<Hotwords>,
     /// 可选：指向清单 JSON Schema 的地址（给编辑器用，Kotone 不读）。
     #[serde(rename = "$schema", default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
@@ -306,10 +309,18 @@ pub struct Method {
     /// 按键数据（只给 `game_chat.send`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keys: Option<KeySequence>,
+    /// 按键数据在本插件状态表（`[state]`）的这一项里，按游戏给（只给 `game_chat.send`）：`{ "<游戏 id>": <和 keys 一样的
+    /// 按键数据>, "*": <没对上游戏时的默认> }`。插件随时改（玩家改了聊天键、加了游戏），Kotone 每次挑方法时现读；插件停了、
+    /// 崩了状态清空，这些方法跟着撤掉。写了它就不写 `games`（给哪些游戏由那一项的键决定）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys_in_state: Option<String>,
     /// 插件自己的一个工具（`[[tools]]` 里的全名）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
 }
+
+/// `keys_in_state` 那一项里“没对上游戏时的默认”用的键。
+pub const ANY_GAME: &str = "*";
 
 /// 发一行聊天的按键顺序（和 Kotone 的按键发法一样）：按开聊天框键 → 等 `pre_open_ms` → 逐字打，或者（`paste = true`）写剪贴板 →
 /// 等 `pre_paste_ms` → Ctrl+V → 等 `pre_send_ms` → 按发送键。
@@ -335,6 +346,34 @@ pub struct KeySequence {
     /// 频道（队伍 / 所有人……）。空 = 只有一个频道。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels: Vec<ChatChannel>,
+    /// 可选：Source 2 控制台通道（不开聊天框，把 `say_team "…"` 写进游戏 cfg 目录里的 `kotone_say.cfg`，再按触发键；玩家在
+    /// 游戏的 `autoexec.cfg` 里打开了才走得通，走不通照上面的按键发）。频道的 `console` 写这个频道用 `say_team` 还是 `say`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console: Option<ConsoleKeys>,
+}
+
+/// Source 2 控制台通道（[`KeySequence::console`]）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConsoleKeys {
+    /// 游戏的 cfg 目录，相对游戏安装目录（例如 "game/dota/cfg"），以 cfg 结尾。
+    pub cfg_dir: String,
+    /// 游戏里绑了 `exec kotone_say` 的键：F13–F23。不写是 F23。
+    #[serde(default = "default_console_trigger")]
+    pub trigger_key: String,
+}
+
+fn default_console_trigger() -> String {
+    "F23".into()
+}
+
+/// 热词（[`Manifest::hotwords`]）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Hotwords {
+    /// 给热词的工具（`[[tools]]` 里的全名，`effect = "read"`）。Kotone 开始识别时调它，参数 `{ "game": "<当前游戏 id>" }`
+    /// （没有游戏时是 "*"），回 `structuredContent` `{ "words": ["…"] }`；要快（超过 1 秒这一次不用它的）。插件没在运行时不调。
+    pub tool: String,
 }
 
 /// 一个聊天频道。
@@ -354,6 +393,9 @@ pub struct ChatChannel {
     /// 默认频道。
     #[serde(default, skip_serializing_if = "is_false")]
     pub default: bool,
+    /// 走控制台通道时这个频道用的命令：`say_team`（队伍）或 `say`（所有人）。不写 = 这个频道只按键。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console: Option<String>,
 }
 
 // ---------------------------------------------------------------- 共享资源

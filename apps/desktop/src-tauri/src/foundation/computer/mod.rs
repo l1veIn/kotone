@@ -31,7 +31,6 @@ use kotone_core::computer::{elements_json, report_json};
 use kotone_core::input_lock::{
     InputGuard, InputHolder, InputLock, InputUse, LockError, RevokeReason,
 };
-use kotone_core::profile;
 use kotone_core::tools::{WindowIdentity, WindowInfo, WindowObserver};
 use kotone_platform_windows::hotkey_ll;
 use kotone_platform_windows::window_tools::WindowsWindowObserver;
@@ -89,8 +88,9 @@ pub fn latest_scope(app: &AppHandle) -> Option<kotone_core::permissions::Scope> 
         .and_then(|s| s.inner.lock().unwrap().latest.as_ref().map(|l| l.target))?;
     let window = WindowsWindowObserver.inspect(&target).ok()?;
     let process = window.process_name.unwrap_or_default();
-    profile::find_by_process(&profile::list(), &process)
-        .map(|game| kotone_core::permissions::Scope::game(game.id))
+    // 认游戏：游戏库在跑时照它的状态，没在跑时退回过渡口子（游戏库关着时按游戏的“不许”照样算，ADR 069 第 2 期下半审查）
+    kotone_core::known_games::by_process(&kotone_core::known_games::games_or_library(), &process)
+        .map(|game| kotone_core::permissions::Scope::game(&game.id))
 }
 
 /// 停止正在进行的操作（停止热键、语音“停下”、本轮停止）。返回是否有操作被停下。
@@ -407,15 +407,13 @@ fn prepare(app: &AppHandle, who: &Caller, observation_id: &str) -> Result<Prepar
         .inspect(&target)
         .map_err(|_| "游戏窗口已经关闭".to_string())?;
     let process = window.process_name.clone().unwrap_or_default();
-    // 真按之前，谁调都照权限表再判一次这个游戏的规则（ADR 059：“允许自动化输入”关了、“让她操作”不许，谁调都拒）
-    let profiles = profile::list();
-    if let Some(game) = profile::find_by_process(&profiles, &process) {
-        use kotone_core::permissions::{self, Decision, Request, Scope};
-        let request = Request::named(permissions::GAME_ACT, &["sends-game-input"]);
-        let scope = Scope::game(&game.id);
-        if let Decision::Deny { reason } = permissions::decide(who, &request, Some(&scope)) {
-            return Err(format!("没有操作：{reason}"));
-        }
+    // 真按之前，谁调都照权限表再判一次这个游戏的规则（ADR 059：“允许自动化输入”关了、“让她操作”不许，谁调都拒）。认游戏用
+    // games_or_library：游戏库关了、崩了也认得出，“不许”不会因此放行
+    let games = kotone_core::known_games::games_or_library();
+    if let Some(reason) = game_rule_refusal(&games, &process, |request, scope| {
+        kotone_core::permissions::decide(who, request, Some(scope))
+    }) {
+        return Err(reason);
     }
     let flag = Arc::new(AtomicBool::new(false));
     {
@@ -426,6 +424,25 @@ fn prepare(app: &AppHandle, who: &Caller, observation_id: &str) -> Result<Prepar
         inner.active = Some(flag.clone());
     }
     Ok((observation, target, client, flag))
+}
+
+/// 这个进程是认得的游戏、权限表里这个游戏的规则不许往里按时，说为什么（`decide` 照权限表判这一次）。认不出的游戏没有范围，
+/// 只照调用方那一行（在 `game.act` 自己的权限检查里判过）。
+pub(crate) fn game_rule_refusal(
+    games: &[kotone_core::known_games::KnownGame],
+    process: &str,
+    decide: impl Fn(
+        &kotone_core::permissions::Request,
+        &kotone_core::permissions::Scope,
+    ) -> kotone_core::permissions::Decision,
+) -> Option<String> {
+    use kotone_core::permissions::{self, Decision, Request, Scope};
+    let game = kotone_core::known_games::by_process(games, process)?;
+    let request = Request::named(permissions::GAME_ACT, &["sends-game-input"]);
+    match decide(&request, &Scope::game(&game.id)) {
+        Decision::Deny { reason } => Some(format!("没有操作：{reason}")),
+        _ => None,
+    }
 }
 
 /// `game.act` 的那一批怎么落到游戏窗口上（[`batch::ActHost`]）：按键鼠标都经同一个 [`GameSession`] 发（和 Lua 的

@@ -904,11 +904,13 @@ fn as_before_069_1(mut current: Value) -> Value {
         "game-library.close" => "game.close",
         "game-library.focus" => "game.focus",
         "game-library.state" => "game.state",
-        // ADR 069 第 2 期多的两个（[`as_before_069_2`] 另说）
-        "game-library.export" | "game-library.import" => "",
+        // ADR 069 第 2 期多的（[`as_before_069_2`] 另说）
+        "game-library.export" | "game-library.import" | "game-library.channel.next" => "",
+        // ADR 069 第 2 期下半：识别时的热词，宿主自己问，谁都不给（[`as_before_069_2`] 查它哪儿都没有）
+        "game-library.hotwords" => "",
         other => panic!("没想到的工具 {other}"),
     };
-    assert_eq!(manifest.tools.len(), 8);
+    assert_eq!(manifest.tools.len(), 10);
     for tool in &manifest.tools {
         let name = tool.name.as_str();
         if like(name).is_empty() {
@@ -939,10 +941,22 @@ fn as_before_069_1(mut current: Value) -> Value {
 /// ADR 069 第 2 期有意的变化：游戏库多了导出游戏（`game-library.export`，只读）、导入游戏（`game-library.import`，改游戏库）两个
 /// 工具，同样只给自动化（第 1e 期以前她和外部 Agent 还用本体的游戏配置那一套）。程序里调它们怎么样和本体同类的工具一样：导出 =
 /// 列游戏配置的 `profiles.list`，导入 = 存游戏配置的 `profiles.save`。先查是这个样子，再拿掉。
+///
+/// 第 2 期下半（没有专门插件的游戏的聊天搬进游戏库）又多了切频道（`game-library.channel.next`，改这个游戏选的频道，副作用标记
+/// `writes-profiles`）：同样只给自动化，程序里和 `profiles.save` 一样；热词（`game-library.hotwords`）谁都不给，哪个出口都没有。
 fn as_before_069_2(mut current: Value) -> Value {
+    for exit in ["companion", "external"] {
+        assert!(current[exit]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["name"] != "game-library.hotwords"));
+    }
+    assert!(current["automation"].get("game-library.hotwords").is_none());
     for (name, old) in [
         ("game-library.export", "profiles.list"),
         ("game-library.import", "profiles.save"),
+        ("game-library.channel.next", "profiles.save"),
     ] {
         for exit in ["companion", "external"] {
             assert!(

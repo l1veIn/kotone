@@ -2,7 +2,8 @@
 //! `kotone_core::output::method`；这里照**现在的来源**登记（第 2 步，插件桥做好以后改由插件经桥的 `[[methods]]` 登记，
 //! ADR 065）：
 //!
-//! - 本体内置的：按键发法 `keys`、控制台通道 `console`（`game_chat.send`），截屏识别 `screen`（`game_chat.read`）；
+//! - 本体内置的：截屏识别 `screen`（`game_chat.read`）。发聊天的按键（以前本体的按键发法 `keys`、控制台通道 `console`）
+//!   ADR 069 第 2 期下半起是游戏库插件经桥登记的按键数据（下面的 [`current`]；地基不写死“回车 → 打字 → 回车”，原则 6）；
 //! - 内置插件清单里的 `[[send_to_game]]`：那个游戏客户端的聊天接口（英雄联盟，选人阶段；`lol/client`）；
 //! - 游戏语音插件的工具 `voice_chat.say`：`game_voice.say` 的方法（[`PLUGIN_TOOL_METHODS`]）。入口回调期间（调这个工具的
 //!   那一次）宿主借给它合成她的声音（`plugins/gate.rs`，ADR 061 第 3 期）。
@@ -56,14 +57,22 @@ pub fn table() -> &'static MethodTable {
 /// 现在的方法登记：[`table`] 加上插件桥新宿主里插件现在登记着的（ADR 065 第 3 期：插件停了、出错了、被关了就撤掉，
 /// 所以每次挑方法时现取；第三方插件的不在里面，见 [`build`]）。同一个入口里 id 已经有的以先登记的为准。
 pub fn current() -> MethodTable {
-    table().clone().with(crate::plugins::host::methods())
+    table().clone().with(live())
+}
+
+/// 每次挑方法时现取的那几个：插件桥新宿主里登记着的，加上游戏库没在跑时经过渡口子读的游戏库按键数据（`fallback_methods`：
+/// 锚点第 68 行与原则 6 的取舍待玩家定，进度日志 1c；游戏库在跑时是空的，不会两份）。
+pub fn live() -> Vec<Method> {
+    let mut methods = crate::plugins::host::methods();
+    methods.extend(crate::plugins::game_library::library::fallback_methods());
+    methods
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use kotone_core::output::method::{
-        MethodChoices, Scene, Source, CONSOLE, GAME_CHAT_READ, GAME_CHAT_SEND, KEYS, SCREEN,
+        MethodChoices, Scene, Source, GAME_CHAT_READ, GAME_CHAT_SEND, SCREEN,
     };
 
     /// ADR 065 第 3 期：新宿主里还没有登记方法的插件（内置插件第 4 步才迁；ADR 069 第 1 期迁过来的游戏库没有方法），现在的方法
@@ -84,7 +93,8 @@ mod tests {
                 .map(|m| m.id.as_str())
                 .collect()
         };
-        assert_eq!(ids(GAME_CHAT_SEND), [KEYS, CONSOLE, "lol/client"]);
+        // 发聊天的按键不是本体的了（游戏库经桥登记，ADR 069 第 2 期下半）
+        assert_eq!(ids(GAME_CHAT_SEND), ["lol/client"]);
         assert_eq!(ids(GAME_CHAT_READ), [SCREEN]);
         assert_eq!(ids(GAME_VOICE_SAY), ["game-voice/voice_chat.say"]);
         let client = t.get(GAME_CHAT_SEND, "lol/client").unwrap();
@@ -106,20 +116,18 @@ mod tests {
                 "{method:?}"
             );
         }
-        // 缺省（玩家没改）：选人阶段的英雄联盟走客户端接口，对局里按键；游戏语音走游戏语音插件
+        // 缺省（玩家没改）：选人阶段的英雄联盟走客户端接口，对局里没有本体的方法（按键数据在游戏库，插件桥登记）；游戏语音走
+        // 游戏语音插件
         let none = MethodChoices::new();
         let pick = |entry, game, scene| {
-            t.pick(entry, game, scene, &none, |m| m.id != CONSOLE)
+            t.pick(entry, game, scene, &none, |_| true)
                 .map(|m| m.id.as_str())
         };
         assert_eq!(
             pick(GAME_CHAT_SEND, Some("lol"), Some(Scene::ChampSelect)),
             Some("lol/client")
         );
-        assert_eq!(
-            pick(GAME_CHAT_SEND, Some("lol"), Some(Scene::InGame)),
-            Some(KEYS)
-        );
+        assert_eq!(pick(GAME_CHAT_SEND, Some("lol"), Some(Scene::InGame)), None);
         assert_eq!(
             pick(GAME_VOICE_SAY, None, None),
             Some("game-voice/voice_chat.say")

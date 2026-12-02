@@ -14,7 +14,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use kotone_core::known_games::{GameEdit, IconFile, KnownGame};
+use kotone_core::known_games::{GameChatData, GameEdit, IconFile, KnownGame};
+use kotone_plugin::manifest::{ChatChannel, ConsoleKeys, KeySequence};
+use kotone_plugin_game_library::chat::{Region, ANY};
 use kotone_plugin_game_library::library::{Edit, Icon, Library};
 
 /// 游戏库的数据目录：宿主给插件分配的 `<KOTONE_HOME>/plugins/<id>/data`（`PluginHost::plugin_dir` 同一个规矩，测试锁着）。
@@ -59,8 +61,98 @@ pub(crate) fn init() {
             "游戏库升级（ADR 069 / 072）：旧的游戏配置没搬完，下次启动再来：{error}"
         )),
     }
-    // 过渡，第 1e 期删（旧游戏中心、旧「游戏」页写穿、game.* 旧工具）
+    // 聊天键、频道、控制台、等待、粘贴、热词、聊天区（ADR 069 第 2 期下半，搬迁表那一行；和上面分开记，只搬一次）
+    match library.import_old_chat(&profiles) {
+        Ok(Some(notes)) => {
+            for note in &notes {
+                kotone_core::log::log(&format!("游戏库升级（ADR 069 / 072）：{note}"));
+            }
+            crate::foundation::hotkey_bind::remember_upgrade_notes(&notes);
+        }
+        Ok(None) => {}
+        Err(error) => kotone_core::log::log(&format!(
+            "游戏库升级（ADR 069 / 072）：旧的聊天键、热词没搬完，下次启动再来：{error}"
+        )),
+    }
+    // 过渡，第 1e 期删（旧游戏中心、旧「游戏」页写穿、game.* 旧工具；游戏库没在跑时的退回）
+    let _ = OPENED.set(data_dir());
     kotone_core::known_games::install(Arc::new(Port(library)));
+}
+
+/// 启动时登记的游戏库数据目录（[`fallback_methods`]、[`fallback_hotwords`] 用；测试、命令行里没有）。
+static OPENED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// 游戏库的按键数据经宿主的登记规矩（`kotone_plugin::host::state_methods`，清单里 `keys_in_state` 的那个方法）成为方法：和游戏库
+/// 在跑时插件桥登记的一模一样（同 id、同游戏、记成游戏库的方法）。
+pub(crate) fn methods_from(library: &Library) -> Vec<kotone_core::output::method::Method> {
+    use kotone_core::output::method::{Method, Source};
+    use kotone_plugin_game_library as plugin;
+    let manifest =
+        kotone_plugin::Manifest::from_toml(plugin::MANIFEST).expect("游戏库的清单写对了");
+    let state = serde_json::to_value(library.chat_methods()).unwrap_or_default();
+    manifest
+        .methods
+        .iter()
+        .filter(|m| m.keys_in_state.is_some())
+        .flat_map(|m| kotone_plugin::host::state_methods(plugin::ID, m, Some(&state)))
+        .map(|m| Method {
+            source: Source::GameLibrary,
+            ..m
+        })
+        .collect()
+}
+
+/// 游戏库给这个游戏（旧的“通用” = 没对上游戏时那一份）登记的按键方法的 id（和插件桥登记的同一个规矩，`gameMethods` 升级用）。
+pub(crate) fn chat_method_id(game: &str) -> String {
+    use kotone_plugin_game_library as plugin;
+    let manifest =
+        kotone_plugin::Manifest::from_toml(plugin::MANIFEST).expect("游戏库的清单写对了");
+    let method = manifest
+        .methods
+        .iter()
+        .find(|m| m.keys_in_state.is_some())
+        .expect("游戏库登记了状态表里的按键数据");
+    let short = method
+        .name
+        .strip_prefix(plugin::ID)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .unwrap_or(&method.name);
+    format!("{}/{short}:{}", plugin::ID, library_id(game))
+}
+
+/// 游戏库没在跑（玩家关了、崩了、还没起来）时发聊天的方法：经过渡口子直接读游戏库的数据（[`methods_from`]）；在跑时是空的
+/// （插件桥登记着）。**锚点第 68 行（关掉游戏库只影响靠它的事件触发的东西）与原则 6（地基不写游戏知识）的取舍待玩家定（进度
+/// 日志 1c）**：定之前取“玩家看到的不变”，关了游戏库发聊天照旧。第 1e 期删过渡口子时一起定。
+pub(crate) fn fallback_methods() -> Vec<kotone_core::output::method::Method> {
+    let library = OPENED.get().map(Library::open);
+    fallback_methods_with(
+        kotone_core::known_games::library_running(),
+        library.as_ref(),
+    )
+}
+
+/// [`fallback_methods`]：游戏库在不在跑、过渡口子读的哪一份数据。
+pub(crate) fn fallback_methods_with(
+    running: bool,
+    library: Option<&Library>,
+) -> Vec<kotone_core::output::method::Method> {
+    match library {
+        Some(library) if !running => methods_from(library),
+        _ => Vec::new(),
+    }
+}
+
+/// 游戏库没在跑时识别的热词（同 [`fallback_methods`]，待玩家定）：这个游戏（[`ANY`] / 旧的“通用” = 没对上游戏时）游戏库里的热词。
+pub(crate) fn fallback_hotwords(game: &str) -> Vec<String> {
+    OPENED
+        .get()
+        .map(|dir| hotwords_of(&Library::open(dir), game))
+        .unwrap_or_default()
+}
+
+/// [`fallback_hotwords`]：这一份数据。
+pub(crate) fn hotwords_of(library: &Library, game: &str) -> Vec<String> {
+    library.hotwords(library_id(game))
 }
 
 /// 旧的游戏配置那一套的口子 → 游戏库（过渡，第 1e 期删）。
@@ -75,6 +167,53 @@ pub(crate) fn known(game: kotone_plugin_game_library::library::Game) -> KnownGam
         icon: game.icon,
         needs_elevated_input: game.needs_elevated_input,
         exclusive_fullscreen: game.exclusive_fullscreen,
+        chat_region: game.chat_region.map(region),
+    }
+}
+
+fn region(r: kotone_plugin_game_library::chat::Region) -> kotone_core::known_games::ChatRegion {
+    kotone_core::known_games::ChatRegion {
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+    }
+}
+
+/// 地基的按键数据 → 插件标准的按键数据（旧页面写穿用；反过来是 `kotone_plugin::host::chat_keys`）。
+fn key_sequence(keys: &kotone_core::output::method::ChatKeys) -> KeySequence {
+    KeySequence {
+        open: keys.open.clone(),
+        send: keys.send.clone(),
+        pre_open_ms: keys.pre_open_ms,
+        pre_paste_ms: keys.pre_paste_ms,
+        pre_send_ms: keys.pre_send_ms,
+        paste: keys.paste,
+        channels: keys
+            .channels
+            .iter()
+            .map(|c| ChatChannel {
+                id: c.id.clone(),
+                label: c.display_name.clone(),
+                open: c.open_chat_key.clone().filter(|k| !k.is_empty()),
+                prefix: c.text_prefix.clone().filter(|p| !p.is_empty()),
+                default: c.default,
+                console: c.console_command.clone().filter(|c| !c.is_empty()),
+            })
+            .collect(),
+        console: keys.console.as_ref().map(|c| ConsoleKeys {
+            cfg_dir: c.cfg_dir.clone(),
+            trigger_key: c.trigger_key.clone(),
+        }),
+    }
+}
+
+/// 旧的游戏配置里“通用”那一份 = 游戏库里没对上游戏时那一份。
+fn library_id(id: &str) -> &str {
+    if id == kotone_core::known_games::NO_GAME_ID {
+        ANY
+    } else {
+        id
     }
 }
 
@@ -108,6 +247,34 @@ impl kotone_core::known_games::Library for Port {
 
     fn reset(&self, id: &str) -> Result<(), String> {
         self.0.reset(id)
+    }
+
+    fn chat(&self, id: &str) -> Option<GameChatData> {
+        let chat = self.0.chat(library_id(id))?;
+        Some(GameChatData {
+            keys: kotone_plugin::host::chat_keys(&chat.keys),
+            hotwords: chat.hotwords,
+            removed_builtin_hotwords: chat.removed_builtin_hotwords,
+            chat_region: chat.chat_region.map(region),
+        })
+    }
+
+    fn save_chat(&self, id: &str, data: &GameChatData) -> Result<(), String> {
+        let region = data.chat_region.map(|r| Region {
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            height: r.height,
+        });
+        self.0.save_chat(
+            library_id(id),
+            &key_sequence(&data.keys),
+            &data.hotwords,
+            region,
+        )?;
+        // 识别时的热词记一小会儿：改了就清掉
+        kotone_core::hotwords::forget();
+        Ok(())
     }
 }
 
@@ -168,5 +335,62 @@ mod tests {
         assert!(port.games().iter().any(|g| g.id == first));
         port.remove("mine").unwrap();
         assert!(!port.games().iter().any(|g| g.id == "mine"));
+    }
+
+    /// ADR 069 第 2 期下半：旧页面（游戏配置）读写的聊天键、热词、聊天区经这个口子读写游戏库；以前的“通用”那一份是游戏库里
+    /// 没对上游戏时那一份（`*`）。按键数据来回转一遍不变。
+    #[test]
+    fn the_port_reads_and_writes_chat_data() {
+        use kotone_core::known_games::{ChatRegion, NO_GAME_ID};
+        let dir = tempfile::tempdir().unwrap();
+        let port = Port(Library::open(dir.path()));
+        let library = Library::open(dir.path());
+        for game in library.games() {
+            let chat = port.chat(&game.id).unwrap();
+            assert_eq!(
+                key_sequence(&chat.keys),
+                library.chat(&game.id).unwrap().keys,
+                "{}",
+                game.id
+            );
+        }
+        let generic = port.chat(NO_GAME_ID).expect("通用那一份");
+        assert_eq!(key_sequence(&generic.keys), library.chat(ANY).unwrap().keys);
+
+        let mut edited = generic.clone();
+        edited.keys.pre_send_ms = 120;
+        edited.hotwords = vec!["自己加的词".into()];
+        port.save_chat(NO_GAME_ID, &edited).unwrap();
+        let again = Library::open(dir.path()).chat(ANY).unwrap();
+        assert_eq!(again.keys.pre_send_ms, 120);
+        assert_eq!(again.hotwords, ["自己加的词"]);
+
+        // 一个游戏的聊天区（读聊天时只识别的那一块）
+        let first = library.games()[0].id.clone();
+        let mut game = port.chat(&first).unwrap();
+        game.chat_region = Some(ChatRegion {
+            x: 0.0,
+            y: 0.5,
+            width: 0.4,
+            height: 0.5,
+        });
+        port.save_chat(&first, &game).unwrap();
+        assert_eq!(port.chat(&first).unwrap(), game);
+        let known = port.games().into_iter().find(|g| g.id == first).unwrap();
+        assert_eq!(known.chat_region, game.chat_region);
+    }
+
+    /// `gameMethods` 升级换成的方法 id 就是游戏库登记的那个（每个游戏、旧的“通用” = `*`）。
+    #[test]
+    fn the_upgraded_method_id_is_the_one_the_library_registers() {
+        let methods = methods_from(&Library::builtin_only());
+        assert!(!methods.is_empty());
+        for method in &methods {
+            let game = method
+                .games
+                .first()
+                .map_or(kotone_core::known_games::NO_GAME_ID, String::as_str);
+            assert_eq!(chat_method_id(game), method.id);
+        }
     }
 }

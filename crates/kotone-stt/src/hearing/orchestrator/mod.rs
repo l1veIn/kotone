@@ -23,7 +23,6 @@ use crate::hearing::interaction::{EndTrigger, InteractionPolicy};
 use crate::hearing::stt::{EngineRegistry, SessionConfig, SttEvent, SttSession};
 use kotone_core::assistant::{AssistantHandler, AssistantRequest, ReminderScheduler};
 use kotone_core::postprocess::ProcessingCancelToken;
-use kotone_core::profile::{self, GameProfile};
 use kotone_core::settings::Settings;
 
 mod assistant_input;

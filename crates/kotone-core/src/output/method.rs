@@ -1,15 +1,19 @@
 //! 入口和方法（ADR 061“入口和方法”，锚点原则 6）：地基管入口（一个名字、一套权限、一把输入锁、一份回执）和原语，“这个游戏
 //! 怎么做”是方法。三个入口共用这一份登记：
 //!
-//! | 入口 | 方法（第 2 步，照现在的来源接上） |
+//! | 入口 | 方法 |
 //! |---|---|
-//! | `game_chat.send` | 英雄联盟插件的客户端接口（选人阶段，清单 `[[send_to_game]]`）；本体的按键发法 `keys`（读游戏配置）；Source 2 控制台通道 `console`（游戏配置声明了、这一行走得通才算） |
-//! | `game_chat.read` | `screen`：截前台、有 `chat_region` 就只识别那块（以前的 `companion.read_chat`） |
+//! | `game_chat.send` | 插件经桥登记的按键数据（清单 `keys`，或者写在插件状态表里、按游戏给的 `keys_in_state`：游戏库给每个游戏和“没对上游戏时”的那一份，ADR 069 第 2 期）、插件的工具；英雄联盟插件的客户端接口（选人阶段，清单 `[[send_to_game]]`） |
+//! | `game_chat.read` | `screen`：截前台、游戏数据里有聊天区就只识别那块（以前的 `companion.read_chat`） |
 //! | `game_voice.say` | 游戏语音插件的工具 `voice_chat.say` |
 //!
 //! - 方法登记成“入口 + 游戏 + 场景（选人阶段 / 对局中）”（[`Method`]）。
 //! - 同一个入口有几个方法时（[`MethodTable::pick`]）：玩家给这个游戏选过的（[`MethodChoices`]）> 专门插件 > 游戏库 > 内置默认
 //!   （[`Source`]）；同一档里只给某些游戏、某个场景的先于“哪个都行”的，再按登记的先后。
+//! - **地基不再写死“回车 → 打字 → 回车”**（ADR 069 第 2 期、原则 6）：发聊天的按键数据都是插件给的（没有专门插件的游戏由游戏库
+//!   给，连“没对上游戏时”的默认也是游戏库里的一份数据）；地基只照着按（[`ChatKeys::wire`]）。游戏库关着、又没有别的插件给方法时，
+//!   `game_chat.send` 回执“没有发这个游戏聊天的方法”。Source 2 控制台通道是按键数据里可选的一段（[`ChatKeys::console`]），走得通
+//!   就走、走不通照按键发。
 //! - **选中的方法失败了只回执失败，不自动换下一个重发**：`pick` 只交回一个方法，入口照它做（锚点“开工前查漏”）。
 //! - “玩家按游戏改方法”这一期只有数据（设置 `gameMethods`）和判断，界面位置 ADR 069 定。
 //! - 插件经桥的 `[[methods]]` 登记（ADR 065 第 3 期）：插件桥的宿主把清单里的方法换成 [`Method`]（按键数据是
@@ -28,7 +32,7 @@ use serde_json::Value;
 use crate::catalog::Caller;
 use crate::inject::CancelToken;
 use crate::input_lock::InputBusy;
-use crate::profile::{GameProfile, ProfileChannel};
+use crate::profile::{ConsoleChat, GameProfile, ProfileChannel};
 
 /// 入口：发到游戏聊天。
 pub const GAME_CHAT_SEND: &str = crate::catalog::output::GAME_CHAT;
@@ -37,11 +41,6 @@ pub const GAME_CHAT_READ: &str = crate::catalog::output::GAME_CHAT_READ;
 /// 入口：说到游戏语音里。
 pub const GAME_VOICE_SAY: &str = crate::catalog::output::GAME_VOICE;
 
-/// 内置的按键发法：读游戏配置（开聊天框键、频道、延时、打字还是粘贴）。
-pub const KEYS: &str = "keys";
-/// 内置的 Source 2 控制台通道：游戏配置声明了 `consoleChat`、这一行走得通（打开了开关、这次要发送……）才算能用的方法——入口
-/// 挑方法时照这个筛（ADR 061 第 4 期审查后），走不通就挑按键；挑中了就不再换。
-pub const CONSOLE: &str = "console";
 /// 内置的读聊天：截前台窗口、有 `chat_region` 就只识别那块。
 pub const SCREEN: &str = "screen";
 
@@ -60,7 +59,7 @@ pub enum Scene {
 pub enum Source {
     /// 专门插件（插件 id）。
     Plugin(String),
-    /// 游戏库插件（ADR 069；这一期还没有它给的方法）。
+    /// 游戏库插件（ADR 069 第 2 期：声明了游戏信号的内置插件，宿主照这个认，本体不写插件 id）。
     GameLibrary,
     /// 本体内置的默认做法。
     Builtin,
@@ -79,7 +78,8 @@ impl Source {
 /// 一个方法：给哪个入口、哪些游戏、哪个场景，谁给的。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Method {
-    /// 在这个入口里唯一（玩家按游戏改选的就是它）：`keys`、`console`、`screen`、`lol/client`、`game-voice/voice_chat.say`。
+    /// 在这个入口里唯一（玩家按游戏改选的就是它）：`screen`、`lol/client`、`game-voice/voice_chat.say`、
+    /// `game-library/chat:dota2`。
     pub id: String,
     pub entry: String,
     /// 给哪些游戏（游戏配置 id）；空 = 哪个游戏都行。
@@ -93,8 +93,8 @@ pub struct Method {
     pub keys: Option<ChatKeys>,
 }
 
-/// 插件清单 `[[methods]]` 里的按键数据（发一行聊天的按键顺序，和游戏配置里的聊天键同一套时序）：地基照着按，插件不参与。
-/// 插件标准那一侧的类型是 `kotone_plugin::KeySequence`（同形状，宿主一对一转换）。
+/// 插件给的按键数据（清单 `[[methods]]` 的 `keys`，或者插件状态表里按游戏给的 `keys_in_state`）：发一行聊天的按键顺序，地基
+/// 照着按，插件不参与。插件标准那一侧的类型是 `kotone_plugin::KeySequence`（同形状，宿主一对一转换）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatKeys {
     /// 开聊天框的键；空 = 不按。
@@ -108,22 +108,58 @@ pub struct ChatKeys {
     pub paste: bool,
     /// 频道（空 = 只有一个频道）。
     pub channels: Vec<ProfileChannel>,
+    /// Source 2 控制台通道（可选）：走得通就走，走不通照按键发。
+    pub console: Option<ConsoleChat>,
+}
+
+/// 发到哪个游戏（游戏库认出来的，或者没对上游戏时的“通用”）：按键数据照它拼成注入器要的样子。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatGame {
+    pub id: String,
+    pub name: String,
+    /// 认这个游戏的进程名（控制台通道按它找游戏的安装目录）。
+    pub process_names: Vec<String>,
 }
 
 impl ChatKeys {
-    /// 照这段按键数据发：游戏配置的聊天键、时序、频道换成插件给的（认游戏、窗口那几样照旧用游戏配置的）。控制台通道不走
-    /// （插件给的是按键数据）。
-    pub fn apply(&self, game: &GameProfile) -> GameProfile {
-        let mut wire = game.clone();
-        wire.open_chat_key = self.open.clone();
-        wire.send_key = self.send.clone();
-        wire.pre_open_delay_ms = self.pre_open_ms;
-        wire.pre_paste_delay_ms = self.pre_paste_ms;
-        wire.pre_send_delay_ms = self.pre_send_ms;
-        wire.prefer_clipboard_paste = self.paste;
-        wire.channels = self.channels.clone();
-        wire.console_chat = None;
-        wire
+    /// 照这段按键数据拼成注入器要的一行发法（聊天键、时序、频道、控制台通道是插件给的；游戏的名字、进程名是认出来的那个游戏的）。
+    pub fn wire(&self, game: &ChatGame) -> GameProfile {
+        GameProfile {
+            id: game.id.clone(),
+            display_name: game.name.clone(),
+            process_names: game.process_names.clone(),
+            open_chat_key: self.open.clone(),
+            send_key: self.send.clone(),
+            pre_open_delay_ms: self.pre_open_ms,
+            pre_paste_delay_ms: self.pre_paste_ms,
+            pre_send_delay_ms: self.pre_send_ms,
+            prefer_clipboard_paste: self.paste,
+            icon: None,
+            hotwords: Vec::new(),
+            channels: self.channels.clone(),
+            removed_builtin_hotwords: Vec::new(),
+            companion_notes: String::new(),
+            chat_region: None,
+            allow_automation_input: true,
+            launch_path: String::new(),
+            computer_use: Default::default(),
+            console_chat: self.console.clone(),
+            notes_in_memory: false,
+        }
+    }
+
+    /// 旧的游戏配置里的聊天键（过渡 / 测试：拿旧配置当游戏库的数据，第 1e 期删）。
+    pub fn of_profile(profile: &GameProfile) -> Self {
+        Self {
+            open: profile.open_chat_key.clone(),
+            send: profile.send_key.clone(),
+            pre_open_ms: profile.pre_open_delay_ms,
+            pre_paste_ms: profile.pre_paste_delay_ms,
+            pre_send_ms: profile.pre_send_delay_ms,
+            paste: profile.prefer_clipboard_paste,
+            channels: profile.channels.clone(),
+            console: profile.console_chat.clone(),
+        }
     }
 }
 
@@ -166,6 +202,14 @@ impl Method {
         }
     }
 
+    /// 游戏库给的一段按键数据（id 是 `插件/名字`，排在专门插件后面、内置默认前面）。
+    pub fn library_keys(plugin: &str, name: &str, keys: ChatKeys) -> Self {
+        Self {
+            source: Source::GameLibrary,
+            ..Self::plugin_keys(plugin, name, keys)
+        }
+    }
+
     /// 发到游戏聊天：插件清单 `[[send_to_game]]` 登记的游戏客户端的聊天接口（选人阶段；id 是 `插件/client`）。
     pub fn chat_client(plugin: &str, game: &str) -> Self {
         Self::plugin(GAME_CHAT_SEND, plugin, "client")
@@ -191,7 +235,7 @@ impl Method {
         self.entry == entry && game_ok && scene_ok
     }
 
-    /// 是哪个插件给的（内置、游戏库的是 None）。
+    /// 是哪个插件给的（内置、游戏库的是 None：游戏库的按键数据和以前本体的按键发法一样，回执里不写插件）。
     pub fn plugin_id(&self) -> Option<&str> {
         match &self.source {
             Source::Plugin(id) => Some(id),
@@ -214,6 +258,38 @@ impl Method {
 /// 玩家按游戏改的方法：游戏配置 id → 入口 → 方法 id（设置 `gameMethods`）。这一期只有数据和判断，界面位置 ADR 069 定。
 pub type MethodChoices = BTreeMap<String, BTreeMap<String, String>>;
 
+/// 0.2.0 以前本体的两个发聊天方法（ADR 069 第 2 期下半删掉）：玩家在 `gameMethods` 里存过的这两个 id 升级时换掉。
+const RETIRED_KEYS: &str = "keys";
+const RETIRED_CONSOLE: &str = "console";
+
+/// 升级（ADR 072）：`gameMethods` 里存过的本体按键发法 `keys` 换成这个游戏在游戏库里的按键方法（`library_method(游戏)` 给 id），
+/// 控制台通道 `console` 删掉（控制台现在是按键数据的一部分，走不了就按键发）。返回给“0.2.0 变了什么”那一页的几笔（没存过是空的）。
+pub fn retire_builtin_chat_methods(
+    choices: &mut MethodChoices,
+    library_method: impl Fn(&str) -> String,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (game, entries) in choices.iter_mut() {
+        let Some(id) = entries.get(GAME_CHAT_SEND).cloned() else {
+            continue;
+        };
+        if id == RETIRED_KEYS {
+            let now = library_method(game);
+            notes.push(format!(
+                "「{game}」发游戏聊天选的“按键”换成了游戏库里这个游戏的按键数据（{now}）"
+            ));
+            entries.insert(GAME_CHAT_SEND.to_string(), now);
+        } else if id == RETIRED_CONSOLE {
+            entries.remove(GAME_CHAT_SEND);
+            notes.push(format!(
+                "「{game}」发游戏聊天选的“控制台通道”去掉了：控制台通道现在是游戏库按键数据的一部分，走不了时按键发"
+            ));
+        }
+    }
+    choices.retain(|_, entries| !entries.is_empty());
+    notes
+}
+
 /// 登记的方法（三个入口共用一份）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MethodTable {
@@ -221,16 +297,12 @@ pub struct MethodTable {
 }
 
 impl MethodTable {
-    /// 本体内置的方法：按键发法、控制台通道、截屏读聊天。
+    /// 本体内置的方法：只有截屏读聊天（聊天区是游戏的数据）。发聊天的按键数据都是插件给的（ADR 069 第 2 期）。
     pub fn builtin() -> Self {
         let mut table = Self::default();
-        for method in [
-            Method::builtin(GAME_CHAT_SEND, KEYS),
-            Method::builtin(GAME_CHAT_SEND, CONSOLE).in_scene(Scene::InGame),
-            Method::builtin(GAME_CHAT_READ, SCREEN),
-        ] {
-            table.register(method).expect("内置方法不重复");
-        }
+        table
+            .register(Method::builtin(GAME_CHAT_READ, SCREEN))
+            .expect("内置方法不重复");
         table
     }
 
@@ -387,8 +459,35 @@ pub trait MethodCallback: Send + Sync {
 mod tests {
     use super::*;
 
+    fn keys(open: &str) -> ChatKeys {
+        ChatKeys {
+            open: open.into(),
+            send: "Enter".into(),
+            pre_open_ms: 20,
+            pre_paste_ms: 20,
+            pre_send_ms: 100,
+            paste: false,
+            channels: Vec::new(),
+            console: None,
+        }
+    }
+
+    /// 游戏库给的：没对上游戏时的默认（哪个游戏都行）和 Dota 2 自己的一份（ADR 069 第 2 期）。
+    const DEFAULT: &str = "game-library/chat:*";
+    const DOTA: &str = "game-library/chat:dota2";
+
     fn table() -> MethodTable {
         let mut t = MethodTable::builtin();
+        t.register(Method::library_keys(
+            "game-library",
+            "chat:*",
+            keys("Enter"),
+        ))
+        .unwrap();
+        t.register(
+            Method::library_keys("game-library", "chat:dota2", keys("Enter")).for_games(&["dota2"]),
+        )
+        .unwrap();
         t.register(Method::chat_client("lol", "lol")).unwrap();
         t.register(Method::plugin_tool(
             GAME_VOICE_SAY,
@@ -407,42 +506,57 @@ mod tests {
         true
     }
 
+    /// 地基不写死发聊天的按键（ADR 069 第 2 期）：内置的只剩截屏读聊天。
+    #[test]
+    fn the_foundation_has_no_chat_keys_of_its_own() {
+        let t = MethodTable::builtin();
+        assert!(t
+            .candidates(GAME_CHAT_SEND, Some("dota2"), Some(Scene::InGame), any)
+            .is_empty());
+        assert_eq!(ids(t.candidates(GAME_CHAT_READ, None, None, any)), [SCREEN]);
+    }
+
     /// ADR 061：方法登记成“入口 + 游戏 + 场景”；专门插件 > 游戏库 > 内置默认。
     #[test]
     fn methods_are_registered_by_entry_game_and_scene_and_ranked() {
         let mut t = table();
-        // 选人阶段的英雄联盟：插件的客户端接口在前，按键垫底（玩家自己的语音输入在插件关着时照旧按键）
+        // 选人阶段的英雄联盟：插件的客户端接口在前，游戏库的默认按键垫底（玩家自己的语音输入在插件关着时照旧按键）
         assert_eq!(
             ids(t.candidates(GAME_CHAT_SEND, Some("lol"), Some(Scene::ChampSelect), any)),
-            ["lol/client", KEYS]
+            ["lol/client", DEFAULT]
         );
-        // 对局中：没有插件的方法；控制台通道（只给对局中）先于“哪里都行”的按键
+        // 对局中：没有插件的方法；游戏库里这个游戏自己的一份先于“哪个都行”的默认
         assert_eq!(
-            ids(t.candidates(GAME_CHAT_SEND, Some("lol"), Some(Scene::InGame), any)),
-            [CONSOLE, KEYS]
+            ids(t.candidates(GAME_CHAT_SEND, Some("dota2"), Some(Scene::InGame), any)),
+            [DOTA, DEFAULT]
         );
-        // 控制台通道要游戏配置声明了才算
         assert_eq!(
             ids(
-                t.candidates(GAME_CHAT_SEND, Some("lol"), Some(Scene::InGame), |m| m.id
-                    != CONSOLE)
+                t.candidates(GAME_CHAT_SEND, Some("dota2"), Some(Scene::InGame), |m| m.id
+                    != DOTA)
             ),
-            [KEYS]
+            [DEFAULT]
         );
         // 别的游戏的选人阶段：插件的方法只给英雄联盟
         assert_eq!(
-            ids(t.candidates(GAME_CHAT_SEND, Some("dota2"), Some(Scene::ChampSelect), any)),
-            [KEYS]
+            ids(t.candidates(GAME_CHAT_SEND, Some("cs2"), Some(Scene::ChampSelect), any)),
+            [DEFAULT]
         );
-        // 游戏库给的排在专门插件后面、内置前面
-        t.register(Method {
-            source: Source::GameLibrary,
-            ..Method::builtin(GAME_CHAT_SEND, "library-keys").for_games(&["lol"])
-        })
+        // 专门插件给的按键数据排在游戏库前面
+        t.register(
+            Method::plugin_keys("dota-plugin", "chat", keys("Shift+Enter")).for_games(&["dota2"]),
+        )
         .unwrap();
         assert_eq!(
-            ids(t.candidates(GAME_CHAT_SEND, Some("lol"), Some(Scene::ChampSelect), any)),
-            ["lol/client", "library-keys", KEYS]
+            ids(t.candidates(GAME_CHAT_SEND, Some("dota2"), Some(Scene::InGame), any)),
+            ["dota-plugin/chat", DOTA, DEFAULT]
+        );
+        // 内置的排在游戏库后面
+        t.register(Method::builtin(GAME_CHAT_SEND, "builtin-keys"))
+            .unwrap();
+        assert_eq!(
+            ids(t.candidates(GAME_CHAT_SEND, Some("cs2"), Some(Scene::InGame), any)),
+            [DEFAULT, "builtin-keys"]
         );
         // 读聊天、游戏语音各一个
         assert_eq!(ids(t.candidates(GAME_CHAT_READ, None, None, any)), [SCREEN]);
@@ -451,22 +565,22 @@ mod tests {
             ["game-voice/voice_chat.say"]
         );
         // 同一个入口里 id 不能重复
-        assert!(t.register(Method::builtin(GAME_CHAT_SEND, KEYS)).is_err());
-        assert!(t.register(Method::builtin(GAME_CHAT_READ, KEYS)).is_ok());
+        assert!(t.register(Method::builtin(GAME_CHAT_READ, SCREEN)).is_err());
+        assert!(t.register(Method::builtin(GAME_CHAT_SEND, SCREEN)).is_ok());
     }
 
-    /// 065 第 3 期审查：插件给的、没写游戏的方法排在内置默认后面（不接管所有游戏的入口）；没有内置默认的入口（游戏语音）里
-    /// 照样挑得到；写了游戏的照旧在内置前面。
+    /// 065 第 3 期审查：插件给的、没写游戏的方法排在默认后面（不接管所有游戏的入口）；没有默认的入口（游戏语音）里
+    /// 照样挑得到；写了游戏的照旧在前面。
     #[test]
     fn an_unscoped_plugin_method_ranks_after_the_builtin_default() {
-        let mut t = MethodTable::builtin();
+        let mut t = table();
         t.register(Method::plugin_tool(GAME_CHAT_SEND, "farm", "farm.send"))
             .unwrap();
         t.register(Method::plugin_tool(GAME_CHAT_READ, "farm", "farm.read"))
             .unwrap();
         assert_eq!(
-            ids(t.candidates(GAME_CHAT_SEND, Some("lol"), Some(Scene::InGame), any)),
-            [CONSOLE, KEYS, "farm/farm.send"]
+            ids(t.candidates(GAME_CHAT_SEND, Some("dota2"), Some(Scene::InGame), any)),
+            [DOTA, DEFAULT, "farm/farm.send"]
         );
         assert_eq!(
             ids(t.candidates(GAME_CHAT_READ, Some("lol"), None, any)),
@@ -476,15 +590,9 @@ mod tests {
             .unwrap();
         assert_eq!(
             ids(t.candidates(GAME_CHAT_SEND, Some("lol"), Some(Scene::InGame), any)),
-            ["farm/farm.lol", CONSOLE, KEYS, "farm/farm.send"]
+            ["farm/farm.lol", DEFAULT, "farm/farm.send"]
         );
         // 游戏语音：只有插件给的，没写游戏照样挑到
-        t.register(Method::plugin_tool(
-            GAME_VOICE_SAY,
-            "game-voice",
-            "voice_chat.say",
-        ))
-        .unwrap();
         assert_eq!(
             t.pick(
                 GAME_VOICE_SAY,
@@ -513,26 +621,26 @@ mod tests {
         );
         assert_eq!(
             pick(&choices, "dota2", Scene::InGame).as_deref(),
-            Some(CONSOLE)
+            Some(DOTA)
         );
-        // 玩家给 Dota 2 选了按键：不走控制台通道；别的游戏不受影响
+        // 玩家给 Dota 2 选了默认那一份：不用 Dota 2 自己的；别的游戏不受影响
         choices
             .entry("dota2".into())
             .or_default()
-            .insert(GAME_CHAT_SEND.into(), KEYS.into());
+            .insert(GAME_CHAT_SEND.into(), DEFAULT.into());
         assert_eq!(
             pick(&choices, "dota2", Scene::InGame).as_deref(),
-            Some(KEYS)
+            Some(DEFAULT)
         );
         assert_eq!(
-            pick(&choices, "cs2", Scene::InGame).as_deref(),
-            Some(CONSOLE)
+            pick(&choices, "lol", Scene::ChampSelect).as_deref(),
+            Some("lol/client")
         );
         // 选的在这里用不了（给英雄联盟选了别的游戏的方法 / 没有的方法）：照先后
         choices
             .entry("lol".into())
             .or_default()
-            .insert(GAME_CHAT_SEND.into(), "nope".into());
+            .insert(GAME_CHAT_SEND.into(), DOTA.into());
         assert_eq!(
             pick(&choices, "lol", Scene::ChampSelect).as_deref(),
             Some("lol/client")
@@ -541,6 +649,37 @@ mod tests {
         assert!(t
             .pick(GAME_VOICE_SAY, None, None, &choices, |_| false)
             .is_none());
+    }
+
+    /// 按键数据照认出来的游戏拼成注入器的一行发法：键、时序、频道、控制台通道是插件给的，名字、进程名是游戏的。
+    #[test]
+    fn key_data_becomes_the_wire_for_the_recognised_game() {
+        let mut data = keys("U");
+        data.paste = true;
+        data.console = Some(ConsoleChat {
+            cfg_dir: "game/x/cfg".into(),
+            trigger_key: "F23".into(),
+        });
+        let game = ChatGame {
+            id: "x".into(),
+            name: "X".into(),
+            process_names: vec!["x.exe".into()],
+        };
+        let wire = data.wire(&game);
+        assert_eq!(
+            (
+                wire.id.as_str(),
+                wire.display_name.as_str(),
+                wire.process_names.as_slice()
+            ),
+            ("x", "X", &["x.exe".to_string()][..])
+        );
+        assert_eq!(
+            (wire.open_chat_key.as_str(), wire.send_key.as_str()),
+            ("U", "Enter")
+        );
+        assert!(wire.prefer_clipboard_paste && wire.console_chat.is_some());
+        assert_eq!(ChatKeys::of_profile(&wire), data);
     }
 
     /// 入口回调：游戏语音插件的 `voice_chat.say` 是 `game_voice.say` 的方法；别的工具、别的插件不是。
@@ -563,5 +702,24 @@ mod tests {
             serde_json::to_value([Scene::ChampSelect, Scene::InGame]).unwrap(),
             serde_json::json!(["champSelect", "inGame"])
         );
+    }
+
+    /// ADR 072 升级：存过的本体按键发法换成游戏库的按键方法，控制台通道删掉，别的不动；记几笔。
+    #[test]
+    fn retired_chat_method_choices_are_upgraded() {
+        let mut choices = MethodChoices::new();
+        let pick = |id: &str| BTreeMap::from([(GAME_CHAT_SEND.to_string(), id.to_string())]);
+        choices.insert("farmsim".into(), pick("keys"));
+        choices.insert("dotalike".into(), pick("console"));
+        choices.insert("other".into(), pick("someone/client"));
+        let notes = retire_builtin_chat_methods(&mut choices, |game| format!("lib/chat:{game}"));
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert_eq!(choices["farmsim"][GAME_CHAT_SEND], "lib/chat:farmsim");
+        assert!(
+            !choices.contains_key("dotalike"),
+            "只选了控制台的那一项整个去掉"
+        );
+        assert_eq!(choices["other"][GAME_CHAT_SEND], "someone/client");
+        assert!(retire_builtin_chat_methods(&mut choices, |g| g.to_string()).is_empty());
     }
 }

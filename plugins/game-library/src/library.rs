@@ -6,15 +6,21 @@
 //!   （只记改了的；去掉了的记 `removed`）、玩家自己加的游戏（全记），图标在旁边的 `icons/`。存在数据目录而不是插件设置：这是一列
 //!   游戏、带图标文件，不是设置表单里的一个个字段（插件设置照 `FieldSpec` 一项一项给玩家改，也会进配置目录给她代调）。
 //!
+//! 发聊天的方法、热词、读聊天的区域（ADR 069 第 2 期下半，[`crate::chat`]）也记在同一个 `games.json` 里：自带游戏上玩家改了的
+//! 按键整份记、热词只记加了删了哪些；“没对上游戏时”那一份记在 `defaultChat` / `defaultHotwords`。
+//!
 //! 插件自己（看进程、工具）和外壳（经 crate 直接读，旧游戏中心、旧设置页、`game.*` 旧工具、地基的兼容标记）都用这一份；同一个
 //! 进程里改文件时拿 [`WRITE`] 这把锁，每次读都读文件（文件很小），两边看到的总是一样的。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use kotone_plugin::manifest::KeySequence;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+use crate::chat::{self, GameChat, Region, ANY};
 
 /// 玩家的那一份在数据目录里的文件名。
 pub const FILE: &str = "games.json";
@@ -37,7 +43,7 @@ pub const MAX_ICON_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_ICON_SIDE: u32 = 2048;
 
 /// 游戏库里的一个游戏。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Game {
     pub id: String,
@@ -59,6 +65,9 @@ pub struct Game {
     /// 游戏库自带的（不是玩家加的）。
     #[serde(default)]
     pub builtin: bool,
+    /// 读游戏聊天时只识别的那一块（没有 = 整窗）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_region: Option<Region>,
 }
 
 /// 标记缺省开着：Kotone 不知道一个游戏会不会这样时照旧检查（和有标记以前一样，地基对所有认得的游戏都查）。
@@ -81,6 +90,7 @@ impl Game {
             process_names: self.process_names.clone(),
             needs_elevated_input: self.needs_elevated_input,
             exclusive_fullscreen: self.exclusive_fullscreen,
+            chat_region: self.chat_region,
         }
     }
 }
@@ -123,7 +133,7 @@ pub struct Icon<'a> {
 }
 
 /// 玩家那一份里的一条：自带游戏上改了的几项（没改的是 None），或者玩家自己加的游戏（都有）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Entry {
     id: String,
@@ -143,6 +153,18 @@ struct Entry {
     /// 自带的游戏玩家去掉了（不再认）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     removed: bool,
+    /// 发聊天的按键（整份；自带游戏上和自带的一样时不记）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat: Option<KeySequence>,
+    /// 玩家加的热词。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hotwords_added: Vec<String>,
+    /// 玩家删掉的自带热词。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hotwords_removed: Vec<String>,
+    /// 读聊天时只识别的那一块。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat_region: Option<Region>,
 }
 
 impl Entry {
@@ -165,6 +187,20 @@ impl Entry {
         if let Some(on) = self.exclusive_fullscreen {
             game.exclusive_fullscreen = on;
         }
+        if self.chat_region.is_some() {
+            game.chat_region = self.chat_region;
+        }
+    }
+
+    /// 换掉认游戏那几项时留着的：聊天方法、热词、聊天区（不是 [`Edit`] 里的）。
+    fn keep_chat_of(mut self, previous: Option<&Entry>) -> Self {
+        if let Some(previous) = previous {
+            self.chat = previous.chat.clone();
+            self.hotwords_added = previous.hotwords_added.clone();
+            self.hotwords_removed = previous.hotwords_removed.clone();
+            self.chat_region = previous.chat_region;
+        }
+        self
     }
 
     /// 玩家自己加的游戏。
@@ -178,6 +214,7 @@ impl Entry {
             needs_elevated_input: true,
             exclusive_fullscreen: true,
             builtin: false,
+            chat_region: None,
         };
         self.apply(&mut game);
         game
@@ -199,8 +236,17 @@ struct Stored {
     /// 升级到 0.2.0 时从旧的游戏配置（`profiles/`）搬过了（只搬一次，ADR 072）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     imported_profiles: bool,
+    /// 升级到 0.2.0 时从旧的游戏配置搬过聊天键、频道、热词了（第 1c 期加的，和上面分开记：只搬一次）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    imported_chat: bool,
     #[serde(default)]
     games: Vec<Entry>,
+    /// 没对上游戏时那一份按键（和自带的一样时不记）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_chat: Option<KeySequence>,
+    /// 没对上游戏时的热词（玩家加的；自带的没有）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    default_hotwords: Vec<String>,
 }
 
 /// 游戏库（自带的 + 玩家的）。
@@ -346,7 +392,9 @@ impl Library {
                     needs_elevated_input: previous.as_ref().and_then(|p| p.needs_elevated_input),
                     exclusive_fullscreen: previous.as_ref().and_then(|p| p.exclusive_fullscreen),
                     removed: false,
-                },
+                    ..Entry::default()
+                }
+                .keep_chat_of(previous.as_ref()),
                 None => Entry {
                     id: id.clone(),
                     name: Some(edit.name.clone()),
@@ -356,7 +404,9 @@ impl Library {
                     needs_elevated_input: previous.as_ref().and_then(|p| p.needs_elevated_input),
                     exclusive_fullscreen: previous.as_ref().and_then(|p| p.exclusive_fullscreen),
                     removed: false,
-                },
+                    ..Entry::default()
+                }
+                .keep_chat_of(previous.as_ref()),
             };
             if builtin.is_none() || !entry.is_empty_override() {
                 stored
@@ -451,21 +501,171 @@ impl Library {
         }
     }
 
-    /// 导出成一个小 JSON（认游戏、启动；聊天方法 `chat`、热词 `hotwords` 第 1c 期加，导入时不认得的项一律忽略）。
+    /// 导出成一个小 JSON：认游戏、启动，加上发聊天的方法 `chat`（插件标准的按键数据）、热词 `hotwords`（生效的整张表）、
+    /// 读聊天的区域 `chatRegion`（有才写）。导入时不认得的项一律忽略。
     pub fn export(&self, id: &str) -> Result<Value, String> {
         let game = self.get(id).ok_or_else(|| format!("游戏库里没有 {id}"))?;
-        Ok(json!({
+        let chat = self.chat(id).ok_or_else(|| format!("游戏库里没有 {id}"))?;
+        let mut out = json!({
             "kotoneGame": EXPORT_VERSION,
             "id": game.id,
             "name": game.name,
             "processNames": game.process_names,
             "launchPath": game.launch_path,
-        }))
+            "chat": chat.keys,
+            "hotwords": chat.hotwords,
+        });
+        if let Some(region) = chat.chat_region {
+            out["chatRegion"] = json!(region);
+        }
+        Ok(out)
+    }
+
+    // ------------------------------------------------------------ 聊天方法、热词（ADR 069 第 2 期下半）
+
+    /// 一个游戏现在的聊天方法、热词、聊天区（[`ANY`] = 没对上游戏时那一份；游戏库里没有这个游戏是 None）。玩家自己加的游戏没
+    /// 设过按键时是没对上游戏时那一份（实际发的时候也是它）。
+    pub fn chat(&self, id: &str) -> Option<GameChat> {
+        let stored = self.load();
+        let builtin = chat::builtin_chat();
+        let any_keys = stored
+            .default_chat
+            .clone()
+            .or_else(|| builtin.get(ANY).cloned())
+            .expect("data/chat.json 里有 *");
+        if id == ANY {
+            return Some(GameChat {
+                keys: any_keys,
+                hotwords: stored.default_hotwords.clone(),
+                removed_builtin_hotwords: Vec::new(),
+                chat_region: None,
+            });
+        }
+        let game = self.get(id)?;
+        let entry = stored.games.iter().find(|e| e.id == id);
+        let base_words = chat::builtin_hotwords(id);
+        let (added, removed) = entry
+            .map(|e| (e.hotwords_added.clone(), e.hotwords_removed.clone()))
+            .unwrap_or_default();
+        Some(GameChat {
+            keys: entry
+                .and_then(|e| e.chat.clone())
+                .or_else(|| builtin.get(id).cloned())
+                .unwrap_or(any_keys),
+            hotwords: chat::effective_hotwords(&base_words, &added, &removed),
+            removed_builtin_hotwords: removed,
+            chat_region: game.chat_region,
+        })
+    }
+
+    /// 写进状态表 `chat` 的那一份：每个有自己按键的游戏（自带的、玩家设过的）一份，加上 [`ANY`]。宿主照它给每个游戏登记一个
+    /// `game_chat.send` 的方法（插件标准 `keys_in_state`）。
+    pub fn chat_methods(&self) -> BTreeMap<String, KeySequence> {
+        let stored = self.load();
+        let builtin = chat::builtin_chat();
+        let mut out = BTreeMap::new();
+        for game in self.games() {
+            let own = stored
+                .games
+                .iter()
+                .find(|e| e.id == game.id)
+                .and_then(|e| e.chat.clone())
+                .or_else(|| builtin.get(&game.id).cloned());
+            if let Some(keys) = own {
+                out.insert(game.id, keys);
+            }
+        }
+        if let Some(any) = self.chat(ANY) {
+            out.insert(ANY.to_string(), any.keys);
+        }
+        out
+    }
+
+    /// 一个游戏的热词（[`ANY`] = 没对上游戏时；没有这个游戏是空的）。
+    pub fn hotwords(&self, id: &str) -> Vec<String> {
+        self.chat(id).map(|c| c.hotwords).unwrap_or_default()
+    }
+
+    /// 存一个游戏的聊天方法、热词（生效的整张表，游戏库自己算玩家加了、删了哪些）、聊天区。按键照插件标准的规矩查。
+    pub fn save_chat(
+        &self,
+        id: &str,
+        keys: &KeySequence,
+        hotwords: &[String],
+        chat_region: Option<Region>,
+    ) -> Result<(), String> {
+        chat::check_keys(keys)?;
+        let hotwords = chat::tidy_hotwords(hotwords)?;
+        if let Some(region) = &chat_region {
+            region.check()?;
+        }
+        let builtin_keys = chat::builtin_keys(id);
+        if id == ANY {
+            return self.update(|stored| {
+                stored.default_chat = (Some(keys) != builtin_keys.as_ref()).then(|| keys.clone());
+                stored.default_hotwords = hotwords;
+                Ok(())
+            });
+        }
+        if self.get(id).is_none() {
+            return Err(format!("游戏库里没有 {id}"));
+        }
+        let base_words = chat::builtin_hotwords(id);
+        let (added, removed) = chat::hotword_changes(&base_words, &hotwords);
+        let is_builtin = builtin_games().iter().any(|g| g.id == id);
+        self.update(|stored| {
+            let at = match stored.games.iter().position(|e| e.id == id) {
+                Some(at) => at,
+                None => {
+                    stored.games.push(Entry {
+                        id: id.to_string(),
+                        ..Entry::default()
+                    });
+                    stored.games.len() - 1
+                }
+            };
+            let entry = &mut stored.games[at];
+            entry.chat = (!is_builtin || Some(keys) != builtin_keys.as_ref()).then(|| keys.clone());
+            entry.hotwords_added = added;
+            entry.hotwords_removed = removed;
+            entry.chat_region = chat_region;
+            if is_builtin && entry.is_empty_override() {
+                stored.games.remove(at);
+            }
+            Ok(())
+        })
     }
 
     /// 导入一个文件：导出的小 JSON，或者旧的 `.kprofile`（ZIP：`profile.json` + 图标）。能认的读进来（名字、进程名、启动路径、
-    /// 图标），聊天键、热词下一期（1c）读进来，其余忽略。怎么算改、怎么算加见 [`Library::import`]。
+    /// 图标，聊天键、频道、热词、聊天区），其余忽略。怎么算改、怎么算加见 [`Library::import`]；聊天键、热词先查过再导入，不对的
+    /// 整个文件不导入。文件里没写聊天键 / 热词的，照游戏库里原来的。
     pub fn import_file(&self, path: &Path) -> Result<Game, String> {
+        let (edit, icon, chat) = self.read_import(path)?;
+        let icon = icon
+            .as_ref()
+            .map(|(extension, bytes)| Icon { extension, bytes });
+        let game = self.import(edit, icon)?;
+        if !chat.is_empty() {
+            let current = self
+                .chat(&game.id)
+                .ok_or_else(|| format!("导入了但读不回 {}", game.id))?;
+            self.save_chat(
+                &game.id,
+                chat.keys.as_ref().unwrap_or(&current.keys),
+                chat.hotwords.as_deref().unwrap_or(&current.hotwords),
+                chat.chat_region.or(current.chat_region),
+            )?;
+        }
+        self.get(&game.id)
+            .ok_or_else(|| format!("导入了但读不回 {}", game.id))
+    }
+
+    /// 读要导入的文件：认游戏那几项、图标、聊天那几项（查过了）。
+    #[allow(clippy::type_complexity)]
+    fn read_import(
+        &self,
+        path: &Path,
+    ) -> Result<(Edit, Option<(String, Vec<u8>)>, ChatImport), String> {
         let mut head = [0u8; 4];
         {
             use std::io::Read as _;
@@ -475,11 +675,8 @@ impl Library {
         }
         if head.starts_with(b"PK") {
             let package = crate::kprofile::read(path)?;
-            let icon = package
-                .icon
-                .as_ref()
-                .map(|(extension, bytes)| Icon { extension, bytes });
-            return self.import(package.edit, icon);
+            let chat = ChatImport::from_old(&package.chat)?;
+            return Ok((package.edit, package.icon, chat));
         }
         let size = std::fs::metadata(path)
             .map_err(|e| format!("读 {} 失败：{e}", path.display()))?
@@ -491,7 +688,8 @@ impl Library {
             .map_err(|e| format!("读 {} 失败（要是 UTF-8 文本）：{e}", path.display()))?;
         let value: Value = serde_json::from_str(&text).map_err(|e| format!("不是 JSON：{e}"))?;
         let edit = edit_from_export(&value)?;
-        self.import(edit, None)
+        let chat = ChatImport::from_export(&value)?;
+        Ok((edit, None, chat))
     }
 
     /// 升级到 0.2.0（ADR 072 搬迁表“自己加的游戏”那一行，加上自带游戏玩家改过的启动路径 / 进程名 / 名字 / 图标、删掉的）：从旧的
@@ -634,6 +832,153 @@ impl Library {
         })?;
         Ok(Some(notes))
     }
+
+    /// 升级到 0.2.0（ADR 072 搬迁表“聊天键、频道、控制台、延时、粘贴、热词”那一行，ADR 069 第 2 期下半）：从旧的游戏配置目录
+    /// 搬聊天方法、热词、聊天区进来——自带游戏玩家改过的、玩家自己加的游戏的、“通用”的（进没对上游戏时那一份）。只搬一次（搬完
+    /// 在 `games.json` 记 `importedChat`，和认游戏那几项分开记：第 1b 期已经搬过认游戏的也会搬这一次）；返回给“0.2.0 变了什么”
+    /// 那一页的几笔（None = 以前搬过了）。旧文件不动。
+    ///
+    /// - 旧的等待收得宽（每个最多 5 秒）：压进插件标准的规矩（每个最多 2 秒、加起来少于 3 秒），压过的说一声；
+    /// - 自带游戏的热词只记玩家加的（文件里有、自带的没有）和明说删掉的（`removedBuiltinHotwords`）：旧文件里缺的自带热词是
+    ///   后来自带的加的，不算玩家删的；
+    /// - 游戏库里没有的游戏（删掉了的自带游戏、没搬进来的自己加的游戏）不搬。
+    pub fn import_old_chat(&self, profiles: &Path) -> Result<Option<Vec<String>>, String> {
+        if self.load().imported_chat {
+            return Ok(None);
+        }
+        let mut notes = Vec::new();
+        let mut files: Vec<PathBuf> = std::fs::read_dir(profiles)
+            .map(|dir| {
+                dir.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        for file in files {
+            let Some(old) = std::fs::read_to_string(&file)
+                .ok()
+                .and_then(|text| serde_json::from_str::<OldProfile>(&text).ok())
+            else {
+                continue;
+            };
+            if !valid_id(&old.id) {
+                continue;
+            }
+            let id = if old.id == OLD_GENERIC {
+                ANY.to_string()
+            } else {
+                old.id.clone()
+            };
+            let Some(current) = self.chat(&id) else {
+                continue;
+            };
+            let builtin = id == ANY || builtin_games().iter().any(|g| g.id == id);
+            let name = if id == ANY {
+                "通用（没对上游戏时）".to_string()
+            } else {
+                self.get(&id).map(|g| g.name).unwrap_or_else(|| id.clone())
+            };
+            let mut what = Vec::new();
+            let mut clamped = false;
+            let keys = match chat::keys_from_old(&old.chat) {
+                Ok(Some((keys, was_clamped))) => {
+                    let base = chat::builtin_keys(&id);
+                    if !builtin || base.as_ref() != Some(&keys) {
+                        what.push("聊天键和频道");
+                        clamped = was_clamped;
+                    }
+                    keys
+                }
+                Ok(None) => current.keys.clone(),
+                Err(error) => {
+                    notes.push(format!(
+                        "「{name}」的聊天键没搬进游戏库（{error}），照游戏库的"
+                    ));
+                    current.keys.clone()
+                }
+            };
+            let hotwords = match &old.chat.hotwords {
+                Some(words) => {
+                    let words = chat::tidy_hotwords(words).unwrap_or_else(|_| {
+                        words
+                            .iter()
+                            .map(|w| w.trim().to_string())
+                            .filter(|w| {
+                                !w.is_empty() && w.chars().count() <= chat::MAX_HOTWORD_CHARS
+                            })
+                            .take(chat::MAX_HOTWORDS)
+                            .collect()
+                    });
+                    if builtin && id != ANY {
+                        let base = chat::builtin_hotwords(&id);
+                        let added: Vec<String> = words
+                            .iter()
+                            .filter(|w| !base.contains(w))
+                            .cloned()
+                            .collect();
+                        let removed: Vec<String> = old
+                            .chat
+                            .removed_builtin_hotwords
+                            .clone()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|w| base.contains(w))
+                            .collect();
+                        if !added.is_empty() || !removed.is_empty() {
+                            what.push("热词");
+                        }
+                        chat::effective_hotwords(&base, &added, &removed)
+                    } else {
+                        if !words.is_empty() {
+                            what.push("热词");
+                        }
+                        words
+                    }
+                }
+                None => current.hotwords.clone(),
+            };
+            let region = old.chat.chat_region.filter(|r| r.check().is_ok());
+            if region.is_some() && id != ANY {
+                what.push("聊天框区域");
+            }
+            if what.is_empty() {
+                continue;
+            }
+            let region = if id == ANY {
+                None
+            } else {
+                region.or(current.chat_region)
+            };
+            match self.save_chat(&id, &keys, &hotwords, region) {
+                Ok(()) => {
+                    let mut note = if builtin {
+                        format!("「{name}」你改过的{}搬进了游戏库", what.join("、"))
+                    } else {
+                        format!("你自己加的游戏「{name}」的{}搬进了游戏库", what.join("、"))
+                    };
+                    if clamped {
+                        note.push_str(&format!(
+                            "（按键之间的等待超出了新的上限，压到了每个最多 {} 毫秒、加起来少于 {} 毫秒）",
+                            chat::MAX_DELAY_MS,
+                            chat::MAX_TOTAL_MS
+                        ));
+                    }
+                    notes.push(note);
+                }
+                Err(error) => notes.push(format!(
+                    "「{name}」的{}没搬进游戏库：{error}",
+                    what.join("、")
+                )),
+            }
+        }
+        self.update(|stored| {
+            stored.imported_chat = true;
+            Ok(())
+        })?;
+        Ok(Some(notes))
+    }
 }
 
 /// 旧的游戏配置里“通用”那一份（不对应游戏，不搬；导入时也不能当游戏的 id）。
@@ -687,6 +1032,75 @@ pub(crate) struct OldProfile {
     pub launch_path: String,
     #[serde(default)]
     pub icon: Option<String>,
+    /// 聊天键、频道、热词、聊天区（第 1c 期起读）。
+    #[serde(flatten)]
+    pub chat: chat::OldChat,
+}
+
+/// 要导入的聊天那几项（没写的是 None：照游戏库里原来的）。
+#[derive(Debug, Clone, Default)]
+struct ChatImport {
+    keys: Option<KeySequence>,
+    hotwords: Option<Vec<String>>,
+    chat_region: Option<Region>,
+}
+
+impl ChatImport {
+    fn is_empty(&self) -> bool {
+        self.keys.is_none() && self.hotwords.is_none() && self.chat_region.is_none()
+    }
+
+    /// 导出的小 JSON 里的 `chat`、`hotwords`、`chatRegion`（写了就要对）。
+    fn from_export(value: &Value) -> Result<Self, String> {
+        let keys = match value.get("chat") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let keys: KeySequence = serde_json::from_value(v.clone())
+                    .map_err(|e| format!("chat（发聊天的按键）读不懂：{e}"))?;
+                chat::check_keys(&keys).map_err(|e| format!("chat（发聊天的按键）不对：{e}"))?;
+                Some(keys)
+            }
+        };
+        let hotwords = match value.get("hotwords") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let words: Vec<String> = serde_json::from_value(v.clone())
+                    .map_err(|e| format!("hotwords（热词）要是一列字：{e}"))?;
+                Some(chat::tidy_hotwords(&words)?)
+            }
+        };
+        let chat_region = match value.get("chatRegion") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let region: Region = serde_json::from_value(v.clone())
+                    .map_err(|e| format!("chatRegion（聊天区）读不懂：{e}"))?;
+                region.check()?;
+                Some(region)
+            }
+        };
+        Ok(Self {
+            keys,
+            hotwords,
+            chat_region,
+        })
+    }
+
+    /// 旧的 `.kprofile` 里的聊天键、频道、热词、聊天区（旧的收得宽：等待压进规矩，坏的频道去掉）。
+    fn from_old(old: &chat::OldChat) -> Result<Self, String> {
+        let keys = chat::keys_from_old(old)
+            .map_err(|e| format!("旧配置里的聊天键不对：{e}"))?
+            .map(|(keys, _)| keys);
+        let hotwords = match &old.hotwords {
+            Some(words) => Some(chat::tidy_hotwords(words)?),
+            None => None,
+        };
+        let chat_region = old.chat_region.filter(|r| r.check().is_ok());
+        Ok(Self {
+            keys,
+            hotwords,
+            chat_region,
+        })
+    }
 }
 
 /// 导出的小 JSON → 玩家的游戏。

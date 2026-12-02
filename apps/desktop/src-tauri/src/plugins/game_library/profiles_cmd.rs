@@ -5,7 +5,13 @@ use serde_json::Value;
 
 #[tauri::command]
 pub(crate) fn list_profiles() -> Vec<GameProfile> {
-    profile::list()
+    // 陪玩说明搬进了她的游戏记忆的游戏：旧页面这一栏只读（ADR 072，一份数据）
+    let moved = crate::companion::game_notes::moved();
+    let mut profiles = profile::list();
+    for profile in &mut profiles {
+        profile.notes_in_memory = moved.contains(&profile.id);
+    }
+    profiles
 }
 
 /// 保存 profile。内置 profile（lol / dota2 / cs2 / generic）会同步推导 removedBuiltinHotwords：
@@ -13,6 +19,12 @@ pub(crate) fn list_profiles() -> Vec<GameProfile> {
 /// 非内置 id 不触碰该字段。
 #[tauri::command]
 pub(crate) fn save_profile(mut profile: GameProfile) -> Result<(), String> {
+    // 陪玩说明搬进了她的游戏记忆的游戏：这一栏只读，存的时候照原来的（在角色页「记忆」改，一份数据）
+    if crate::companion::game_notes::moved().contains(&profile.id) {
+        profile.companion_notes = profile::get(&profile.id)
+            .map(|p| p.companion_notes)
+            .unwrap_or_default();
+    }
     let builtin = match profile.id.as_str() {
         "lol" => Some(GameProfile::builtin_lol()),
         "dota2" => Some(GameProfile::builtin_dota2()),

@@ -28,10 +28,11 @@ use kotone_core::input_lock::{
     InputBusy, InputHolder, InputLock, InputUse, Lease, LockError, RevokeReason,
 };
 use kotone_core::output::method::{
-    ChatKeys, Method, MethodCall, MethodFailure, MethodReply, Scene, GAME_CHAT_SEND, GAME_VOICE_SAY,
+    ChatKeys, Method, MethodCall, MethodFailure, MethodReply, Scene, Source, GAME_CHAT_SEND,
+    GAME_VOICE_SAY,
 };
 use kotone_core::overlay::{AvoidZone, Space as OverlaySpace};
-use kotone_core::profile::ProfileChannel;
+use kotone_core::profile::{ConsoleChat, ProfileChannel};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -120,40 +121,50 @@ fn new_token() -> String {
     format!("{:016x}{n:x}", hasher.finish())
 }
 
-/// 清单的方法 → 地基的方法（id 是 `插件/短名`）。
-pub(crate) fn method_of(plugin: &str, method: &crate::manifest::Method) -> Method {
-    let short = method
+/// 插件给的按键数据 → 地基的按键数据（同形状，一对一）。
+pub fn chat_keys(keys: &crate::manifest::KeySequence) -> ChatKeys {
+    ChatKeys {
+        open: keys.open.clone(),
+        send: keys.send.clone(),
+        pre_open_ms: keys.pre_open_ms,
+        pre_paste_ms: keys.pre_paste_ms,
+        pre_send_ms: keys.pre_send_ms,
+        paste: keys.paste,
+        channels: keys
+            .channels
+            .iter()
+            .map(|c| ProfileChannel {
+                id: c.id.clone(),
+                display_name: c.label.clone(),
+                open_chat_key: c.open.clone(),
+                text_prefix: c.prefix.clone(),
+                default: c.default,
+                console_command: c.console.clone(),
+            })
+            .collect(),
+        console: keys.console.as_ref().map(|c| ConsoleChat {
+            cfg_dir: c.cfg_dir.clone(),
+            trigger_key: c.trigger_key.clone(),
+        }),
+    }
+}
+
+/// 方法的短名（清单里的名字去掉 `插件.` 前缀）。
+fn short_name<'a>(plugin: &str, method: &'a crate::manifest::Method) -> &'a str {
+    method
         .name
         .strip_prefix(plugin)
         .and_then(|rest| rest.strip_prefix('.'))
-        .unwrap_or(&method.name);
+        .unwrap_or(&method.name)
+}
+
+/// 清单的方法 → 地基的方法（id 是 `插件/短名`）。`keys_in_state` 的方法不在这里（[`state_methods`]：按状态表里的游戏展开）。
+pub(crate) fn method_of(plugin: &str, method: &crate::manifest::Method) -> Method {
+    let short = short_name(plugin, method);
     let entry = method.entry.as_str();
     let games: Vec<&str> = method.games.iter().map(String::as_str).collect();
     let mut out = match (&method.keys, &method.tool) {
-        (Some(keys), _) => Method::plugin_keys(
-            plugin,
-            short,
-            ChatKeys {
-                open: keys.open.clone(),
-                send: keys.send.clone(),
-                pre_open_ms: keys.pre_open_ms,
-                pre_paste_ms: keys.pre_paste_ms,
-                pre_send_ms: keys.pre_send_ms,
-                paste: keys.paste,
-                channels: keys
-                    .channels
-                    .iter()
-                    .map(|c| ProfileChannel {
-                        id: c.id.clone(),
-                        display_name: c.label.clone(),
-                        open_chat_key: c.open.clone(),
-                        text_prefix: c.prefix.clone(),
-                        default: c.default,
-                        console_command: None,
-                    })
-                    .collect(),
-            },
-        ),
+        (Some(keys), _) => Method::plugin_keys(plugin, short, chat_keys(keys)),
         (None, Some(tool)) => Method {
             id: format!("{plugin}/{short}"),
             ..Method::plugin_tool(entry, plugin, tool)
@@ -171,6 +182,46 @@ pub(crate) fn method_of(plugin: &str, method: &crate::manifest::Method) -> Metho
     out
 }
 
+/// `keys_in_state` 的方法：插件状态表里那一项（`{ "<游戏 id>": 按键数据, "*": 默认 }`）每个游戏一个方法，id 是
+/// `插件/短名:游戏`；`*` 那一份不限游戏。每次挑方法时现读（插件改了就跟着变、清空了就撤掉）；哪个游戏的按键数据不对
+/// （照清单 `keys` 的规矩查，[`crate::validate::key_sequence_problems`]）、游戏 id 不合规矩的那个游戏不登记。
+///
+/// 只给 Kotone 自己带的、声明了游戏信号的插件（游戏库）展开（宿主的 `methods` 里筛；`plugin validate` 也不让第三方插件写
+/// `keys_in_state`）：`*` 等于接管所有没有专门插件的游戏。
+pub fn state_methods(
+    plugin: &str,
+    method: &crate::manifest::Method,
+    state: Option<&serde_json::Value>,
+) -> Vec<Method> {
+    let short = short_name(plugin, method);
+    let Some(games) = state.and_then(serde_json::Value::as_object) else {
+        return Vec::new();
+    };
+    games
+        .iter()
+        .filter_map(|(game, value)| {
+            if game != crate::manifest::ANY_GAME && !crate::naming::valid_game_id(game) {
+                return None;
+            }
+            let keys: crate::manifest::KeySequence = serde_json::from_value(value.clone()).ok()?;
+            if !crate::validate::key_sequence_problems(&keys).is_empty() {
+                return None;
+            }
+            let mut out = Method::plugin_keys(plugin, &format!("{short}:{game}"), chat_keys(&keys));
+            if game != crate::manifest::ANY_GAME {
+                out = out.for_games(&[game.as_str()]);
+            }
+            if let Some(scene) = method.scene {
+                out = out.in_scene(match scene {
+                    ManifestScene::ChampSelect => Scene::ChampSelect,
+                    ManifestScene::InGame => Scene::InGame,
+                });
+            }
+            Some(out)
+        })
+        .collect()
+}
+
 impl PluginHost {
     /// 外壳给电脑操作（输入锁、发键、前台）。不给的宿主里入口回调一律“这里没有电脑操作”。
     pub fn set_input(&self, ports: InputPorts) {
@@ -178,18 +229,54 @@ impl PluginHost {
     }
 
     /// 插件现在登记着的方法（和地基的方法登记一起挑）：被玩家关了、停了、出错了的插件不算（撤掉）。
+    ///
+    /// Kotone 自己带的、声明了游戏信号的插件（游戏库，ADR 069；和地基读认得的游戏是同一个认法）给的按键数据记成
+    /// [`Source::GameLibrary`]：排在专门插件后面，回执里不写插件（和以前本体的按键发法一样）。
     pub fn methods(&self) -> Vec<Method> {
         let services = &self.shared.services;
+        let state = &self.shared.state;
         self.shared
             .lock_plugins()
             .values()
             .filter(|m| services.plugin_enabled(m.id()))
             .filter(|m| !matches!(m.life().status, Status::Stopped | Status::Error))
             .flat_map(|m| {
+                let library =
+                    m.launch.builtin() && m.manifest.events.iter().any(|e| e.signal.is_some());
                 m.manifest
                     .methods
                     .iter()
-                    .map(|method| method_of(m.id(), method))
+                    .flat_map(|method| match &method.keys_in_state {
+                        // 只认游戏库的（见 [`state_methods`]）
+                        Some(_) if !library => Vec::new(),
+                        Some(key) => {
+                            let value = state.get(m.id(), Some(key)).ok().flatten();
+                            state_methods(m.id(), method, value.as_ref())
+                        }
+                        None => vec![method_of(m.id(), method)],
+                    })
+                    // 控制台通道只给 Kotone 自己带的插件（第三方插件的按键数据里写了也不认，照按键发）
+                    .map(|mut method| {
+                        if !m.launch.builtin() {
+                            if let Some(keys) = method.keys.as_mut() {
+                                keys.console = None;
+                                for channel in &mut keys.channels {
+                                    channel.console_command = None;
+                                }
+                            }
+                        }
+                        method
+                    })
+                    .map(|method| {
+                        if library && method.keys.is_some() {
+                            Method {
+                                source: Source::GameLibrary,
+                                ..method
+                            }
+                        } else {
+                            method
+                        }
+                    })
                     .collect::<Vec<_>>()
             })
             .collect()

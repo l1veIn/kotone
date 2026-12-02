@@ -80,6 +80,8 @@
   "game_companion_notes_placeholder": "这个游戏的说明，例如：聊天在左下角，[队伍] 前缀是队友，[全部] 是所有人",
   "game_companion_notes_help": "陪玩时会把这段说明连同聊天截图的文字一起交给 AI；游戏适配写在这里，不需要为每个游戏写规则。",
   "game_companion_notes_chat_region": "已记住聊天框位置，可在「{name} → 唤醒 → 快捷指令」里改回整窗识别。",
+  "game_companion_notes_moved": "这段说明已经搬进{name}的记忆，这里只能看：去角色页「记忆」改。",
+  "game_companion_notes_open_memory": "去「记忆」",
   "game_allow_automation_input": "允许自动化输入",
   "game_allow_automation_input_desc": "关掉后，谁都不能往这个游戏里按键、点鼠标：自动化程序、她看画面操作、外部 Agent 都不行。",
   "game_computer_use_label": "让{companion}操作",

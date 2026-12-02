@@ -20,6 +20,7 @@ use crate::hotkey_custom::{
 };
 use crate::hotkey_hold::Press;
 use crate::hotkey_options::{is_voice_command, nth_id, KeyWhen, VoiceKeyMode};
+use crate::output::method::{self, ChatKeys, Method, MethodTable, Scene};
 use crate::profile::GameProfile;
 use crate::settings::Settings;
 
@@ -198,7 +199,8 @@ pub struct PluginInfo<'a> {
 #[derive(Clone, Copy)]
 pub struct Sources<'a> {
     pub settings: &'a Settings,
-    pub profiles: &'a [GameProfile],
+    /// 往游戏里按的键（发到游戏聊天的方法的按键数据，[`GameChatKeys`]；现在在玩的游戏排在最前）。
+    pub games: &'a [GameChatKeys],
     pub plugins: &'a [PluginInfo<'a>],
     pub custom: Option<&'a dyn Fn(&Binding) -> CustomState>,
 }
@@ -495,23 +497,91 @@ fn unknown_row(index: usize, binding: &Binding) -> KeyUse {
     }
 }
 
-/// 全部游戏配置里往游戏里按的键：打开聊天框、各频道自己的开框键、发送、控制台触发键。
-/// 正在用的游戏配置排在最前（冲突提示先说它）；同一个游戏里键相同的只留一条（英雄联盟的开框和发送都是 Enter）。
-pub fn game_keys(profiles: &[GameProfile], active_profile_id: Option<&str>) -> Vec<KeyUse> {
-    let mut ordered: Vec<&GameProfile> = profiles.iter().collect();
-    ordered.sort_by_key(|p| Some(p.id.as_str()) != active_profile_id);
+/// 一个游戏往游戏里按的键：发到游戏聊天的方法的按键数据（ADR 063：聊天键的来源在 ADR 069 以后是各游戏插件和游戏库登记的
+/// 方法，冲突检查读方法登记）。`game` 是 [`crate::known_games::NO_GAME_ID`] 的那一条是“没对上游戏时”的默认。
+#[derive(Debug, Clone, PartialEq)]
+pub struct GameChatKeys {
+    pub game: String,
+    pub name: String,
+    pub keys: ChatKeys,
+}
+
+impl GameChatKeys {
+    /// 方法登记里每个游戏对局中排第一的那份按键数据（“哪个游戏都行”的记在“通用”名下）。按游戏 id 排；`name` 查游戏名，
+    /// 查不到用 id。`first` 排在最前（现在在玩的游戏：冲突提示先说它）。
+    pub fn from_methods(
+        methods: &[Method],
+        name: impl Fn(&str) -> Option<String>,
+        first: Option<&str>,
+    ) -> Vec<Self> {
+        let table = MethodTable::default().with(methods.iter().cloned());
+        let mut games: Vec<String> = methods
+            .iter()
+            .filter(|m| m.entry == method::GAME_CHAT_SEND && m.keys.is_some())
+            .flat_map(|m| {
+                if m.games.is_empty() {
+                    vec![crate::known_games::NO_GAME_ID.to_string()]
+                } else {
+                    m.games.clone()
+                }
+            })
+            .collect();
+        games.sort();
+        games.dedup();
+        games.sort_by_key(|g| Some(g.as_str()) != first);
+        games
+            .into_iter()
+            .filter_map(|game| {
+                let keys = table
+                    .candidates(
+                        method::GAME_CHAT_SEND,
+                        Some(&game),
+                        Some(Scene::InGame),
+                        |m| m.keys.is_some(),
+                    )
+                    .first()
+                    .and_then(|m| m.keys.clone())?;
+                let name = if game == crate::known_games::NO_GAME_ID {
+                    crate::known_games::NO_GAME_NAME.to_string()
+                } else {
+                    name(&game).unwrap_or_else(|| game.clone())
+                };
+                Some(Self { game, name, keys })
+            })
+            .collect()
+    }
+
+    /// **过渡**（第 1e 期删）：旧的游戏配置里的聊天键（命令行还读旧文件；测试）。`first` 排在最前。
+    pub fn from_profiles(profiles: &[GameProfile], first: Option<&str>) -> Vec<Self> {
+        let mut ordered: Vec<&GameProfile> = profiles.iter().collect();
+        ordered.sort_by_key(|p| Some(p.id.as_str()) != first);
+        ordered
+            .into_iter()
+            .map(|p| Self {
+                game: p.id.clone(),
+                name: p.display_name.clone(),
+                keys: ChatKeys::of_profile(p),
+            })
+            .collect()
+    }
+}
+
+/// 往游戏里按的键：打开聊天框、各频道自己的开框键、发送、控制台触发键（[`GameChatKeys`]，照给的先后）。同一个游戏里键相同的
+/// 只留一条（英雄联盟的开框和发送都是 Enter）。
+pub fn game_keys(games: &[GameChatKeys]) -> Vec<KeyUse> {
     let mut out = Vec::new();
-    for profile in ordered {
+    for game in games {
+        let keys_data = &game.keys;
         let mut keys: Vec<(String, GameKey, String, String)> = vec![(
-            format!("game.{}.open-chat", profile.id),
+            format!("game.{}.open-chat", game.game),
             GameKey::OpenChat,
-            profile.open_chat_key.clone(),
+            keys_data.open.clone(),
             String::new(),
         )];
-        for channel in &profile.channels {
+        for channel in &keys_data.channels {
             if let Some(key) = &channel.open_chat_key {
                 keys.push((
-                    format!("game.{}.channel.{}", profile.id, channel.id),
+                    format!("game.{}.channel.{}", game.game, channel.id),
                     GameKey::Channel,
                     key.clone(),
                     channel.display_name.clone(),
@@ -519,14 +589,14 @@ pub fn game_keys(profiles: &[GameProfile], active_profile_id: Option<&str>) -> V
             }
         }
         keys.push((
-            format!("game.{}.send", profile.id),
+            format!("game.{}.send", game.game),
             GameKey::Send,
-            profile.send_key.clone(),
+            keys_data.send.clone(),
             String::new(),
         ));
-        if let Some(console) = &profile.console_chat {
+        if let Some(console) = &keys_data.console {
             keys.push((
-                format!("game.{}.console", profile.id),
+                format!("game.{}.console", game.game),
                 GameKey::Console,
                 console.trigger_key.clone(),
                 String::new(),
@@ -554,8 +624,8 @@ pub fn game_keys(profiles: &[GameProfile], active_profile_id: Option<&str>) -> V
                 combo: combo_of(&key),
                 key,
                 source: KeySource::Game,
-                owner: Some(profile.id.clone()),
-                owner_name: Some(profile.display_name.clone()),
+                owner: Some(game.game.clone()),
+                owner_name: Some(game.name.clone()),
                 game_key: Some(game_key),
                 label,
                 detail,
@@ -573,7 +643,7 @@ pub fn game_keys(profiles: &[GameProfile], active_profile_id: Option<&str>) -> V
                 blocked: None,
                 last_run: None,
                 // 游戏配置里的键只在那个游戏里按（ADR 054：只在别的游戏里管用的热键不和它冲突）
-                when: KeyWhen::Profile(profile.id.clone()),
+                when: KeyWhen::Profile(game.game.clone()),
                 mode: None,
                 own_mode: false,
                 press: None,
@@ -586,7 +656,7 @@ pub fn game_keys(profiles: &[GameProfile], active_profile_id: Option<&str>) -> V
 
 /// 整张表：每个热键和谁冲突（别的热键、Esc、游戏配置里的键）。
 pub fn table(src: &Sources<'_>) -> HotkeyTable {
-    let game_keys = game_keys(src.profiles, src.settings.active_profile_id.as_deref());
+    let game_keys = game_keys(src.games);
     let mut rows = bindings(src);
     let conflicts: Vec<Vec<String>> = rows
         .iter()
@@ -620,10 +690,7 @@ pub fn check_at(src: &Sources<'_>, key: &str, when: &KeyWhen, except: Option<&st
     let except_row = except.and_then(|e| resolve_row(&normalized(src.settings), e));
     let conflicts = bindings(src)
         .into_iter()
-        .chain(game_keys(
-            src.profiles,
-            src.settings.active_profile_id.as_deref(),
-        ))
+        .chain(game_keys(src.games))
         .filter(|item| {
             // 正在改的那一项：表里的 id、命令名，或者第 1 期的 id（外部 Agent 照旧文档写 `assistant`、`record`、
             // `quick-message-2`）
@@ -744,7 +811,7 @@ pub fn new_conflict_error(before: &Sources<'_>, after: &Sources<'_>) -> Option<S
     }
     let old = bindings(before);
     let rows = bindings(after);
-    let games = game_keys(after.profiles, after.settings.active_profile_id.as_deref());
+    let games = game_keys(after.games);
     // 自己加的每条有自己的 id（第 3 期），删一条后面的不挪：按 id 认“这次没动”；“什么时候管用”改了也算动了
     let unchanged = |row: &KeyUse| {
         old.iter()

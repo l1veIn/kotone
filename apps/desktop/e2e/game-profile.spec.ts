@@ -51,6 +51,34 @@ test("game profile saves the launch path without dropping other fields; the two 
   await expect(page.getByTestId("permissions-game-lol")).toBeVisible();
 });
 
+test("notes moved into her memory are read-only on the old game page and point to Memory", async ({ page }, testInfo) => {
+  // ADR 072 升级：陪玩说明搬进了她的游戏记忆的游戏（后端列游戏配置时标 notesInMemory），旧页面这一栏只读，一句话指到角色页「记忆」
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await page.goto("/#/settings?onboarding=never");
+  await page.evaluate(async () => {
+    const ipc = await import("/src/lib/ipc.ts");
+    const lol = (await ipc.listProfiles()).find((p) => p.id === "lol");
+    if (lol) await ipc.saveProfile({ ...lol, companionNotes: "聊天在右下角", notesInMemory: true });
+  });
+  await page.getByTestId("settings-nav-game").click();
+  await page.getByTestId("manage-game-profiles").click();
+  // 没搬过的游戏照旧能写
+  const generic = page.getByTestId("game-profile-generic");
+  await generic.getByRole("button", { name: "编辑", exact: true }).click();
+  await expect(generic.getByTestId("profile-companion-notes")).not.toHaveAttribute("readonly", "");
+  await expect(generic.getByTestId("profile-companion-notes-moved")).toHaveCount(0);
+  await generic.getByRole("button", { name: "收起", exact: true }).click();
+  const lol = page.getByTestId("game-profile-lol");
+  await lol.getByRole("button", { name: "编辑", exact: true }).click();
+  const notes = lol.getByTestId("profile-companion-notes");
+  await expect(notes).toHaveValue("聊天在右下角");
+  await expect(notes).toHaveAttribute("readonly", "");
+  await expect(lol.getByTestId("profile-companion-notes-moved")).toContainText("去角色页「记忆」改");
+  await screenshot(lol, { path: testInfo.outputPath("game-profile-notes-moved.png") });
+  await lol.getByTestId("profile-open-memory").click();
+  await expect(page.getByTestId("memory-tab")).toBeVisible();
+});
+
 test("auto-detect lists installed games, matching ones first, and fills the launch path", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.goto("/#/settings?onboarding=never");

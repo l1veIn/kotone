@@ -714,13 +714,22 @@
                 bind:value={draft.companionNotes}
                 rows={3}
                 maxlength={500}
+                readonly={draft.notesInMemory === true}
                 data-testid="profile-companion-notes"
                 placeholder={m.game_companion_notes_placeholder()}
                 class="mt-2 w-full resize-y rounded-lg border border-input bg-background/60 px-3 py-2 text-xs leading-relaxed text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/40"
               ></textarea>
-              <p class="mt-1.5 mb-0 text-[11px] text-muted-foreground">
-                {m.game_companion_notes_help()}{draft.chatRegion ? m.game_companion_notes_chat_region({ name: $companionName }) : ""}
-              </p>
+              {#if draft.notesInMemory}
+                <!-- ADR 072：升级时搬进了她的游戏记忆，只在记忆里改（一份数据） -->
+                <p class="mt-1.5 mb-0 text-[11px] text-muted-foreground" data-testid="profile-companion-notes-moved">
+                  {m.game_companion_notes_moved({ name: $companionName })}<button type="button" class="ml-1 font-medium text-primary hover:underline"
+                    data-testid="profile-open-memory" onclick={() => openTarget({ page: "assistant", section: "memory" })}>{m.game_companion_notes_open_memory()}</button>
+                </p>
+              {:else}
+                <p class="mt-1.5 mb-0 text-[11px] text-muted-foreground">
+                  {m.game_companion_notes_help()}{draft.chatRegion ? m.game_companion_notes_chat_region({ name: $companionName }) : ""}
+                </p>
+              {/if}
             </div>
 
             <!-- 琴音与自动化（游戏配置的新字段；保存时整份 profile 原样带回） -->

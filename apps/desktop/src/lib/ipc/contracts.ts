@@ -678,6 +678,8 @@ export interface GameProfile {
   channels?: ProfileChannel[];
   /** 陪玩的游戏说明（可选，写进提示词），如“聊天在左下角，[队伍] 前缀是队友” */
   companionNotes?: string;
+  /** 陪玩说明已经搬进她的游戏记忆（ADR 072 升级时搬过）：这一栏只读，去角色页「记忆」改。后端列游戏配置时填，不存。 */
+  notesInMemory?: boolean;
   /** 陪玩记录的聊天框位置（窗口客户区比例）；缺省 = 整窗识别 */
   chatRegion?: ChatRegion | null;
   /** 允许自动化程序对这个游戏按键、点鼠标（缺省 true；新字段，旧版本忽略） */

@@ -1872,7 +1872,7 @@ use kotone_core::computer::input::{Inject, Input};
 use kotone_core::inject::{ForegroundInfo, InjectError, TargetWindow};
 use kotone_core::input_lock::{InputHolder, InputLock, InputUse};
 use kotone_core::output::method::{
-    Method, MethodCall, MethodFailure, Scene, GAME_CHAT_SEND, GAME_VOICE_SAY,
+    Method, MethodCall, MethodFailure, Scene, Source, GAME_CHAT_SEND, GAME_VOICE_SAY,
 };
 use kotone_plugin::host::InputPorts;
 
@@ -2021,8 +2021,12 @@ async fn methods_register_and_withdraw(transport: Transport) {
     );
     assert_eq!(data.channels[0].open_chat_key.as_deref(), Some("Y"));
     assert_eq!(data.channels[0].display_name, "队伍");
-    // 按键数据照着按：地基把它套到游戏配置上（聊天键、时序、频道换成插件给的）
-    let wire = data.apply(&kotone_core::profile::GameProfile::builtin_generic());
+    // 按键数据照着按：地基照它拼成注入器的一行发法（聊天键、时序、频道是插件给的）
+    let wire = data.wire(&kotone_core::output::method::ChatGame {
+        id: "farmsim".into(),
+        name: "农场".into(),
+        process_names: Vec::new(),
+    });
     assert_eq!(
         (wire.open_chat_key.as_str(), wire.send_key.as_str()),
         ("Shift+Enter", "Enter")
@@ -2053,6 +2057,151 @@ async fn methods_register_and_withdraw(transport: Transport) {
     rig.close().await;
 }
 both!(methods_register_and_withdraw);
+
+/// 状态表里的按键数据（`keys_in_state`）和报“游戏开了”的事件：只有 Kotone 自己带的插件写得了（游戏库那样的）。
+const KEYS_IN_STATE: &str = r#"
+[[methods]]
+name = "bridge-test.chat_state"
+entry = "game_chat.send"
+keys_in_state = "chat"
+
+[[events]]
+name = "bridge-test.game_on"
+label = "游戏开了"
+signal = "game_started"
+schema = { type = "object", properties = { game = { type = "string", description = "游戏 id" } }, required = ["game"] }
+"#;
+
+/// 状态表里的按键数据（`keys_in_state`，ADR 069 第 2 期下半）：Kotone 自己带的、声明了游戏信号的插件（游戏库）写了才登记，
+/// 每个游戏一个方法、`*` 不限游戏，记成游戏库的方法；按键数据不对、游戏 id 不合规矩的那个游戏不登记；插件改了跟着变，清掉了
+/// 就撤掉。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn key_data_in_state_is_registered_per_game() {
+    let rig = rig_extra(
+        Transport::InProcess,
+        &[test_plugin::ID],
+        r#""on_demand""#,
+        KEYS_IN_STATE,
+        limits(),
+    );
+    let ids = |rig: &Rig| {
+        let mut ids: Vec<String> = rig
+            .host
+            .methods()
+            .into_iter()
+            .map(|m| m.id)
+            .filter(|id| id.contains("chat_state"))
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert!(ids(&rig).is_empty(), "没写状态：没有");
+    let chat = json!({
+        "*": {"open": "Enter", "send": "Enter", "pre_send_ms": 100},
+        "farmsim": {"open": "U", "send": "Enter", "channels": [
+            {"id": "team", "label": "队伍", "default": true, "console": "say_team"}
+        ], "console": {"cfg_dir": "game/farm/cfg"}},
+        "bad": {"open": "", "send": ""},
+        "worse": {"open": "Enter", "send": "Enter", "pre_send_ms": 99999},
+        "Not A Game": {"open": "Enter", "send": "Enter"}
+    });
+    let out = rig
+        .call("state", json!({"op": "put", "value": {"chat": chat}}))
+        .await;
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(
+        ids(&rig),
+        ["bridge-test/chat_state:*", "bridge-test/chat_state:farmsim"]
+    );
+    let any = method_named(&rig, "bridge-test/chat_state:*");
+    assert!(any.games.is_empty());
+    assert_eq!(any.source, Source::GameLibrary);
+    let farm = method_named(&rig, "bridge-test/chat_state:farmsim");
+    assert_eq!(farm.games, ["farmsim"]);
+    assert_eq!(farm.source, Source::GameLibrary);
+    let keys = farm.keys.unwrap();
+    assert_eq!(keys.open, "U");
+    assert_eq!(
+        keys.channels[0].console_command.as_deref(),
+        Some("say_team")
+    );
+    let console = keys.console.unwrap();
+    assert_eq!(
+        (console.cfg_dir.as_str(), console.trigger_key.as_str()),
+        ("game/farm/cfg", "F23")
+    );
+    // 改了跟着变，清掉了撤掉
+    let out = rig
+        .call(
+            "state",
+            json!({"op": "put", "value": {"chat": {"*": {"open": "T", "send": "Enter"}}}}),
+        )
+        .await;
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(ids(&rig), ["bridge-test/chat_state:*"]);
+    assert_eq!(
+        method_named(&rig, "bridge-test/chat_state:*")
+            .keys
+            .unwrap()
+            .open,
+        "T"
+    );
+    rig.host.state_store().clear(test_plugin::ID);
+    assert!(ids(&rig).is_empty());
+    rig.close().await;
+}
+
+/// 第三方插件（独立进程）写不了 `keys_in_state`：清单查不过，装不上（`*` 等于接管所有没有专门插件的游戏）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn third_party_plugins_cannot_put_key_data_in_state() {
+    let home = tempfile::tempdir().unwrap();
+    let services = Arc::new(TestServices::default());
+    let host = PluginHost::new(
+        HostConfig::new(home.path(), "0.2.0-test"),
+        services,
+        Arc::new(Bus::default()),
+    );
+    let text = format!(
+        "{}{KEYS_IN_STATE}",
+        test_plugin::manifest_text(test_plugin::ID, r#""on_demand""#)
+    );
+    let error = host
+        .add(
+            Manifest::from_toml(&text).unwrap(),
+            launch(Transport::Stdio, test_plugin::ID, r#""on_demand""#),
+        )
+        .unwrap_err();
+    assert!(error.contains("keys_in_state"), "{error}");
+}
+
+/// 热词（清单 `[hotwords]`）：只问正在运行的插件，不为这个起插件；回的词去掉空的、首尾空白，去重。停了就没有。
+async fn hotwords_come_from_running_plugins_only(transport: Transport) {
+    let rig = rig(transport);
+    assert!(
+        rig.host.hotwords("farmsim", |_| true).await.is_empty(),
+        "按需启动的还没起：不问"
+    );
+    rig.call("whoami", json!({})).await;
+    assert_eq!(
+        rig.host.hotwords("farmsim", |_| true).await,
+        ["farmsim的词", "补刀"]
+    );
+    assert_eq!(rig.host.hotwords("*", |_| true).await, ["*的词", "补刀"]);
+    assert!(
+        rig.host
+            .hotwords("farmsim", |id| id != test_plugin::ID)
+            .await
+            .is_empty(),
+        "外壳不问的插件：没有"
+    );
+    rig.host.stop(test_plugin::ID).await;
+    assert!(
+        rig.host.hotwords("farmsim", |_| true).await.is_empty(),
+        "停了：没有"
+    );
+    rig.close().await;
+}
+both!(hotwords_come_from_running_plugins_only);
 
 /// 工具方法 = 入口回调：拿到输入锁以后回调，这一次调用期间借按键、打字、等待、检查前台；结束时按着的键松开、锁放开；
 /// 回调外、令牌过期一律拒绝，没按出去的不补。

@@ -6,8 +6,9 @@
 use kotone_core::hotkey_bindings::legacy_by_id;
 use kotone_core::hotkey_commands::split_command;
 use kotone_core::hotkey_options::{split_nth, KeyWhen, VoiceKeyMode};
-use kotone_core::hotkey_table::{self, HotkeyCheck, HotkeyTable, Planned, PluginInfo, Sources};
-use kotone_core::profile::{self, GameProfile};
+use kotone_core::hotkey_table::{
+    self, GameChatKeys, HotkeyCheck, HotkeyTable, Planned, PluginInfo, Sources,
+};
 use kotone_core::settings::Settings;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
@@ -32,7 +33,7 @@ fn plugin_infos(settings: &Settings) -> Vec<PluginInfo<'static>> {
 
 fn with_sources<T>(
     settings: &Settings,
-    profiles: &[GameProfile],
+    games: &[GameChatKeys],
     f: impl FnOnce(&Sources<'_>) -> T,
 ) -> T {
     let plugins = plugin_infos(settings);
@@ -42,17 +43,31 @@ fn with_sources<T>(
     };
     f(&Sources {
         settings,
-        profiles,
+        games,
         plugins: &plugins,
         custom: Some(&custom),
     })
 }
 
-/// 照当前设置和全部游戏配置查。锁里只复制设置，读游戏配置（磁盘）在锁外。
+/// 往游戏里按的键（ADR 063：冲突检查读方法登记）：`game_chat.send` 现在登记着的每个游戏对局中的那份按键数据（游戏库、专门
+/// 插件给的；游戏库关着时没有）。现在在玩的游戏排最前（冲突提示先说它；没有游戏在玩时照设置里选中的游戏，过渡，第 1e 期随
+/// `activeProfileId` 删）。
+pub(crate) fn game_chat_keys(active: Option<&str>) -> Vec<GameChatKeys> {
+    let methods = crate::foundation::output::methods::current();
+    let games = kotone_core::known_games::games_or_library();
+    let first = kotone_core::known_games::current().or_else(|| active.map(str::to_string));
+    GameChatKeys::from_methods(
+        methods.all(),
+        |id| games.iter().find(|g| g.id == id).map(|g| g.name.clone()),
+        first.as_deref(),
+    )
+}
+
+/// 照当前设置和往游戏里按的键查。锁里只复制设置，方法登记在锁外取。
 fn with_current<T>(app: &AppHandle, f: impl FnOnce(&Sources<'_>) -> T) -> T {
     let settings = app.state::<SharedState>().settings.read().unwrap().clone();
-    let profiles = profile::list();
-    with_sources(&settings, &profiles, f)
+    let games = game_chat_keys(settings.active_profile_id.as_deref());
+    with_sources(&settings, &games, f)
 }
 
 /// 整张表；自己加的那几行带最近一次按下的结果（`lastRun`，[`super::hotkey_run`]）。
@@ -80,24 +95,24 @@ pub(crate) fn registration_plan(settings: &Settings) -> Vec<Planned> {
     with_sources(settings, &[], hotkey_table::registration_plan)
 }
 
-/// 一次修改新造成的冲突（不让存；已经冲突着、这次没动的不拦）。`profiles` 在设置事务外读好。
+/// 一次修改新造成的冲突（不让存；已经冲突着、这次没动的不拦）。`games`（[`game_chat_keys`]）在设置事务外取好。
 pub(crate) fn new_conflict(
     before: &Settings,
     after: &Settings,
-    profiles: &[GameProfile],
+    games: &[GameChatKeys],
 ) -> Option<String> {
     let before_plugins = plugin_infos(before);
     let after_plugins = plugin_infos(after);
     hotkey_table::new_conflict_error(
         &Sources {
             settings: before,
-            profiles,
+            games,
             plugins: &before_plugins,
             custom: None,
         },
         &Sources {
             settings: after,
-            profiles,
+            games,
             plugins: &after_plugins,
             custom: None,
         },

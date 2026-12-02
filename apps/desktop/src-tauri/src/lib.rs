@@ -147,6 +147,21 @@ pub fn run() {
             {
                 log::log("迁移语音设置以后没能存盘，下次启动再试");
             }
+            // 玩家按游戏选过的本体发聊天方法（`keys` / `console`，ADR 069 第 2 期下半删掉）换成游戏库的（ADR 072）
+            let retired = kotone_core::output::method::retire_builtin_chat_methods(
+                &mut settings.game_methods,
+                plugins::game_library::library::chat_method_id,
+            );
+            if !retired.is_empty() {
+                if settings::save(&settings).is_err() {
+                    log::log("换掉旧的发聊天方法以后没能存盘，下次启动再试");
+                } else {
+                    for note in &retired {
+                        log::log(&format!("升级（ADR 072）：{note}"));
+                    }
+                    foundation::hotkey_bind::remember_upgrade_notes(&retired);
+                }
+            }
             process_log::set_recording_enabled(settings.diagnostics.recording);
             let mut app_started =
                 process_log::ProcessEvent::new(process_log::app_session_id(), "app_started");
@@ -166,6 +181,11 @@ pub fn run() {
             }
             // 认游戏、启动、图标、自己加的游戏只认游戏库的（ADR 069 第 2 期）：第一次从旧的游戏配置搬一次，登记给地基和旧的游戏配置
             plugins::game_library::library::init();
+            // 她的游戏记忆：旧的游戏配置里玩家写的陪玩说明搬一次（ADR 072，伙伴那一块）
+            companion::game_notes::upgrade();
+            foundation::output::game_chat_read::notes_from(companion::game_notes::notes_of);
+            // 识别时的热词经桥向插件要（ADR 069 第 2 期下半）
+            plugins::host::install_hotwords(app.handle().clone());
             // 权限表（ADR 059）：第一次从原来的地方导入（她的权限、两个开关、browser-sites.json，旧文件不删）；以后以表为准，
             // 她那一行照 config.json 刷新（「设置 → 权限」页改的就是它）
             kotone_core::permissions::store::current(&settings.agent.permissions, &profile::list());
@@ -227,7 +247,7 @@ pub fn run() {
             let game_chat = Arc::new(
                 game_chat
                     .with_methods(foundation::output::methods::table().clone())
-                    .with_live_methods(plugins::host::methods)
+                    .with_live_methods(foundation::output::methods::live)
                     .with_method_callback(Arc::new(plugins::host::EntryCallback::global()))
                     .with_providers(providers),
             );

@@ -701,7 +701,27 @@ impl Case {
     }
 }
 
+/// 游戏和发法从哪来。
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    /// 改之前：游戏配置（`with_profiles`，选中的那一个在运行）。
+    Profiles,
+    /// ADR 069 第 2 期下半起：游戏库的数据（认得的游戏、状态表 `chat` 经宿主登记成的方法）。
+    Library,
+}
+
 fn run(case: &Case) -> Value {
+    run_from(case, Source::Profiles)
+}
+
+/// 游戏库插件的数据经宿主的登记（`kotone_plugin::host::state_methods`，和插件桥一样）成为方法；认得的游戏照游戏库的。
+fn library_methods() -> Vec<kotone_core::output::method::Method> {
+    crate::plugins::game_library::library::methods_from(
+        &kotone_plugin_game_library::library::Library::builtin_only(),
+    )
+}
+
+fn run_from(case: &Case, source: Source) -> Value {
     let log = Arc::new(Log::default());
     let prims = Arc::new(Prims::new(log.clone(), case.setup.clone()));
     let front = Arc::new(Front {
@@ -717,13 +737,32 @@ fn run(case: &Case) -> Value {
         active_profile_id: Some(profile.id.clone()),
         ..Settings::default()
     };
+    // 以前设置里“选中的游戏配置”现在是游戏库状态里在运行的游戏（“通用”不是游戏）
+    let running: Vec<String> = (profile.id != kotone_core::known_games::NO_GAME_ID)
+        .then(|| profile.id.clone())
+        .into_iter()
+        .collect();
     let chat = GameChat::new(
         method(prims.clone()),
         front,
         InputLock::new(),
         Arc::new(RwLock::new(settings)),
-    )
-    .with_profiles(move || vec![profile.clone(), GameProfile::builtin_generic()])
+    );
+    let chat = match source {
+        Source::Profiles => {
+            chat.with_profiles(move || vec![profile.clone(), GameProfile::builtin_generic()])
+        }
+        Source::Library => chat
+            .with_games(|| {
+                kotone_plugin_game_library::library::Library::builtin_only()
+                    .games()
+                    .into_iter()
+                    .map(crate::plugins::game_library::library::known)
+                    .collect()
+            })
+            .with_live_methods(library_methods),
+    }
+    .with_running(move || running.clone())
     .with_clock(Arc::new(Ticks {
         now: Mutex::new(Instant::now()),
         log: log.clone(),
@@ -801,6 +840,160 @@ fn the_keys_method_sends_the_same_as_before() {
             std::fs::write(&path, text).unwrap();
         }
     }
+}
+
+/// ADR 069 第 2 期下半：发聊天的按键数据从游戏库来（地基不写死按键）以后，游戏库管的每个游戏（和没对上游戏时那一份）照
+/// 游戏库的数据发的，和照以前本体自带的游戏配置发的一模一样：按键、打字、等待、频道、回执。游戏和以前的游戏配置都从数据里
+/// 列（这里不写游戏 id）：游戏库自带的每个游戏，配上以前自带的同 id 的游戏配置；每个游戏、每个频道各发一次（一行、两行），
+/// 加上前台不是游戏时玩家自己说的那一句（没对上游戏时那一份）。
+#[test]
+fn every_game_the_library_manages_sends_the_same_as_its_old_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    kotone_core::profile::ensure_bundled_profiles_in(dir.path()).unwrap();
+    let old = kotone_core::profile::list_in(dir.path());
+    let games = kotone_plugin_game_library::library::Library::builtin_only().games();
+    assert!(!games.is_empty());
+    let mut compared = 0;
+    for game in &games {
+        let profile = old
+            .iter()
+            .find(|p| p.id == game.id)
+            .unwrap_or_else(|| panic!("以前没有 {} 的游戏配置", game.id))
+            .clone();
+        let process: &'static str = Box::leak(game.process_names[0].clone().into_boxed_str());
+        let mut channels: Vec<Option<&'static str>> = vec![None];
+        channels.extend(
+            profile
+                .channels
+                .iter()
+                .map(|c| Some(&*Box::leak(c.id.clone().into_boxed_str()))),
+        );
+        for channel in channels {
+            for text in [
+                "对面打野在下路",
+                "第一行
+第二行",
+            ] {
+                let case = Case {
+                    channel,
+                    ..case("游戏库对拍", profile.clone(), process, text)
+                };
+                let before = run_from(&case, Source::Profiles);
+                let after = run_from(&case, Source::Library);
+                assert_eq!(after, before, "{} · {channel:?} · {text}", game.id);
+                assert!(
+                    before["result"]["sentLines"].as_u64().unwrap_or(0) > 0,
+                    "{}：{before}",
+                    game.id
+                );
+                compared += 1;
+            }
+        }
+    }
+    // 没对上游戏（前台是记事本）：玩家自己说的照没对上游戏时那一份发
+    let generic = old
+        .iter()
+        .find(|p| p.id == kotone_core::known_games::NO_GAME_ID)
+        .unwrap()
+        .clone();
+    let case = Case {
+        caller: Caller::Player,
+        ..case("游戏库对拍", generic, "notepad.exe", "随便一句")
+    };
+    let before = run_from(&case, Source::Profiles);
+    assert_eq!(run_from(&case, Source::Library), before);
+    assert_eq!(
+        before["result"]["game"],
+        kotone_core::known_games::NO_GAME_ID
+    );
+    assert!(compared >= games.len() * 2);
+}
+
+/// 游戏库停着（关掉、崩了、还没起：状态表里没有它写的认得的游戏，插件桥也没登记它的按键方法）时，发聊天退回经过渡口子读
+/// 游戏库的数据（ADR 069 第 2 期下半审查：**锚点第 68 行与原则 6 的取舍待玩家定**，定之前“玩家看到的不变”）：认游戏照游戏库的
+/// 数据，按键和以前照游戏配置发的一模一样；热词也还在。游戏库在跑时不退回（插件桥登记着，不会两份）。
+///
+/// 这条原来叫 `without_the_game_library_nothing_is_pressed`（游戏库关着时回执“没有方法”、一个键都不按）：审查按锚点第 68 行改成
+/// 现在的退回行为，不是放宽。
+#[test]
+fn with_the_game_library_stopped_chat_falls_back_to_its_data() {
+    use crate::plugins::game_library::library::{fallback_methods_with, hotwords_of, Port};
+    use kotone_core::known_games::{games_or_library_in, library_running_in};
+    use kotone_plugin_game_library::library::Library;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let store = kotone_core::state::StateStore::new();
+    let namespaces = vec![kotone_plugin_game_library::ID.to_string()];
+    assert!(!library_running_in(&store, &namespaces), "游戏库停着");
+    assert!(
+        fallback_methods_with(true, Some(&Library::open(&data))).is_empty(),
+        "游戏库在跑时不退回"
+    );
+    let profiles_dir = dir.path().join("profiles");
+    kotone_core::profile::ensure_bundled_profiles_in(&profiles_dir).unwrap();
+    let old = kotone_core::profile::list_in(&profiles_dir);
+    let games = games_or_library_in(&store, &namespaces, Some(&Port(Library::open(&data))));
+    assert!(!games.is_empty(), "过渡口子认得游戏库的游戏");
+    for game in &games {
+        let profile = old.iter().find(|p| p.id == game.id).unwrap().clone();
+        let process: &'static str = Box::leak(game.process_names[0].clone().into_boxed_str());
+        let case = case(
+            "游戏库停着",
+            profile,
+            process,
+            "对面打野在下路
+第二行",
+        );
+        let before = run_from(&case, Source::Profiles);
+        let log = Arc::new(Log::default());
+        let prims = Arc::new(Prims::new(log.clone(), case.setup.clone()));
+        let front = Arc::new(Front {
+            fg: Some(ForegroundInfo {
+                window: TargetWindow(7),
+                process: Some(process.into()),
+                own_process: false,
+            }),
+            modifiers: Mutex::default(),
+        });
+        let (known, library) = (games.clone(), data.clone());
+        let chat = GameChat::new(
+            method(prims),
+            front,
+            InputLock::new(),
+            Arc::new(RwLock::new(Settings::default())),
+        )
+        .with_games(move || known.clone())
+        .with_running(Vec::new)
+        // 插件桥里没有游戏库的方法，只有退回的那一份
+        .with_live_methods(move || fallback_methods_with(false, Some(&Library::open(&library))))
+        .with_clock(Arc::new(Ticks {
+            now: Mutex::new(Instant::now()),
+            log: log.clone(),
+        }))
+        .with_note(|_, _| {});
+        let mut request = ChatRequest::new(case.text, case.caller.clone());
+        request.send = case.send;
+        let outcome = chat.send(request).unwrap();
+        let mut result = super::result_json(&outcome, case.send);
+        result.as_object_mut().unwrap().remove("waitedMs");
+        let after = json!({"events": log.take(), "result": result});
+        assert_eq!(after, before, "{}", game.id);
+        assert_eq!(outcome.sent_lines, 2, "{}", game.id);
+    }
+    // 热词还在（自带热词的游戏）
+    let library = Library::open(&data);
+    let with_words = games
+        .iter()
+        .find(|g| !library.hotwords(&g.id).is_empty())
+        .expect("游戏库自带热词");
+    assert_eq!(
+        hotwords_of(&library, &with_words.id),
+        library.hotwords(&with_words.id)
+    );
+    assert_eq!(
+        hotwords_of(&library, kotone_core::known_games::NO_GAME_ID),
+        library.hotwords(kotone_plugin_game_library::chat::ANY)
+    );
 }
 
 /// 入口的行间等待时把程序停下（“停下”第 3 件置位程序的取消）。

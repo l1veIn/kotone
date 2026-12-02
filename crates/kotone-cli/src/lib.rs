@@ -1100,17 +1100,22 @@ fn apply_config_set_with(
     profiles: &[GameProfile],
 ) -> Result<Settings, String> {
     let next = apply_config_value(current, key, raw)?;
+    // 往游戏里按的键：命令行没有插件桥（读不到游戏库登记的方法），过渡照旧读游戏配置文件里的聊天键（第 1e 期随旧命令删）
+    let games = kotone_core::hotkey_table::GameChatKeys::from_profiles(
+        profiles,
+        current.active_profile_id.as_deref(),
+    );
     // 命令行不认任何插件的命令（以前只认语音输入的，ADR 056 第 2 期删了）
     match kotone_core::hotkey_table::new_conflict_error(
         &kotone_core::hotkey_table::Sources {
             settings: current,
-            profiles,
+            games: &games,
             plugins: &[],
             custom: None,
         },
         &kotone_core::hotkey_table::Sources {
             settings: &next,
-            profiles,
+            games: &games,
             plugins: &[],
             custom: None,
         },

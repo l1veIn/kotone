@@ -170,12 +170,15 @@ impl Rig {
             calls: Mutex::new(0),
             after: Mutex::new(None),
         });
-        let settings = Settings {
-            active_profile_id: active.map(String::from),
-            ..Settings::default()
-        };
+        let settings = Settings::default();
         let clock = FakeClock::new();
         let settings = Arc::new(RwLock::new(settings));
+        // “选中的游戏”（以前设置里的 activeProfileId）现在是游戏库状态里在运行的游戏（ADR 069）
+        let running: Vec<String> = active
+            .filter(|id| *id != crate::known_games::NO_GAME_ID)
+            .map(String::from)
+            .into_iter()
+            .collect();
         let chat = GameChat::new(
             keys.clone(),
             screen.clone(),
@@ -183,6 +186,7 @@ impl Rig {
             settings.clone(),
         )
         .with_profiles(games)
+        .with_running(move || running.clone())
         .with_clock(clock.clone())
         .with_note(|_, _| {})
         .with_providers(providers);
@@ -215,6 +219,9 @@ impl Rig {
         self.events.lock().unwrap().clone()
     }
 }
+
+/// 游戏库里英雄联盟那一份按键数据（测试拿旧配置当游戏库的数据，[`GameChat::with_profiles`]）。
+const LOL_KEYS: &str = "profiles/chat:lol";
 
 fn games() -> Vec<GameProfile> {
     vec![
@@ -303,11 +310,12 @@ fn speaking_for_the_player_needs_a_game_in_front_but_the_player_is_never_refused
 #[test]
 fn foreground_refusals_are_the_old_rules() {
     // 原来桌面端 foreground_refusal / foreground_target_info 的规则（companion.rs 的测试搬过来）
-    let lol = GameProfile::builtin_lol();
-    let generic = GameProfile::builtin_generic();
-    let list = games();
-    let pick = |f: Option<ForegroundInfo>, active: &GameProfile| {
-        pick_game(f.as_ref(), &list, active, &Caller::companion())
+    // 认得的游戏、在运行的游戏（以前的“选中的游戏配置”）都是游戏库的状态（ADR 069）
+    let list = known(&games());
+    let lol = vec!["lol".to_string()];
+    let generic: Vec<String> = Vec::new();
+    let pick = |f: Option<ForegroundInfo>, running: &[String]| {
+        pick_game(f.as_ref(), &list, running, &Caller::companion())
     };
     assert!(matches!(
         pick(fg("explorer.exe"), &lol),
@@ -331,32 +339,76 @@ fn foreground_refusals_are_the_old_rules() {
         own_process: true,
     });
     assert!(matches!(pick(own, &generic), Err(ChatFailure::OwnWindow)));
-    // 选中“通用”：除了桌面和 Kotone 自己，前台是什么都行
+    // 没有游戏在玩：除了桌面和 Kotone 自己，前台是什么都行
     assert_eq!(pick(fg("SomeGame.exe"), &generic).unwrap().id, "generic");
     assert!(matches!(
         pick(fg("Explorer.EXE"), &generic),
         Err(ChatFailure::Desktop)
     ));
-    // 玩家：没有前台信息也照旧用选中的
+    // 玩家：没有前台信息也照旧用在玩的那个
     assert_eq!(
         pick_game(None, &list, &lol, &Caller::Player).unwrap().id,
         "lol"
     );
 }
 
+/// 认得的游戏（游戏库的状态）。
+fn known(profiles: &[GameProfile]) -> Vec<crate::known_games::KnownGame> {
+    profiles
+        .iter()
+        .filter(|p| p.id != crate::known_games::NO_GAME_ID)
+        .map(|p| crate::known_games::KnownGame {
+            id: p.id.clone(),
+            name: p.display_name.clone(),
+            process_names: p.process_names.clone(),
+            launch_path: String::new(),
+            icon: None,
+            needs_elevated_input: false,
+            exclusive_fullscreen: false,
+            chat_region: None,
+        })
+        .collect()
+}
+
 #[test]
-fn nothing_is_read_from_disk_when_nothing_needs_it() {
-    // 没选中游戏、不知道前台是谁：直接用通用配置，不列游戏配置（编排器测试不碰 ~/.kotone）
+fn the_game_comes_from_the_library_state_and_profiles_are_not_listed() {
+    // 没有游戏在玩、不知道前台是谁：用游戏库里“没对上游戏时”的那份按键数据。认得的游戏、在运行的游戏都从游戏库的状态
+    // （内存里）读，ADR 069 起不列游戏配置文件（编排器测试不碰 ~/.kotone）；在运行的游戏照样问一次
     let read = Arc::new(AtomicBool::new(false));
     let flag = read.clone();
     let rig = Rig::new(None, None);
-    let chat = rig.chat.with_profiles(move || {
+    let chat = rig.chat.with_running(move || {
         flag.store(true, Ordering::SeqCst);
-        games()
+        Vec::new()
     });
     let out = chat.send(ask("hi", Caller::Player)).unwrap();
     assert_eq!(out.game, "generic");
-    assert!(!read.load(Ordering::SeqCst));
+    assert_eq!(out.game_name, crate::known_games::NO_GAME_NAME);
+    assert!(read.load(Ordering::SeqCst));
+
+    // 不读盘：插件桥登记着游戏库的按键数据时，旧的游戏配置那一份（with_profiles 的来源，生产里是读盘列出来的）一次都不取
+    let listed = Arc::new(AtomicBool::new(false));
+    let flag = listed.clone();
+    let Rig { chat, events, .. } = Rig::new(None, None);
+    let chat = chat
+        .with_profiles(move || {
+            flag.store(true, Ordering::SeqCst);
+            games()
+        })
+        .with_games(Vec::new)
+        .with_running(Vec::new)
+        .with_live_methods(|| {
+            vec![Method::library_keys(
+                "lib",
+                "chat:*",
+                ChatKeys::of_profile(&GameProfile::builtin_generic()),
+            )]
+        });
+    let out = chat.send(ask("hi", Caller::Player)).unwrap();
+    assert!(out.sent, "{out:?}");
+    assert_eq!(out.game, "generic");
+    assert_eq!(*events.lock().unwrap(), ["Enter|hi|Enter"]);
+    assert!(!listed.load(Ordering::SeqCst), "旧的游戏配置被列了");
 }
 
 // ---------- 修饰键（评估 #2） ----------
@@ -1253,10 +1305,7 @@ fn the_plugin_s_client_is_registered_as_a_method() {
         .iter()
         .map(|m| m.id.as_str())
         .collect();
-    assert_eq!(
-        ids,
-        [method::KEYS, method::CONSOLE, method::SCREEN, "lol/client"]
-    );
+    assert_eq!(ids, [method::SCREEN, "lol/client"]);
     let client = rig
         .chat
         .methods()
@@ -1278,9 +1327,9 @@ fn the_player_s_choice_picks_the_method_and_a_failure_is_not_retried_another_way
     assert_eq!(asked(&client), 1);
     assert!(rig.events().is_empty(), "没换成按键：{:?}", rig.events());
 
-    // 玩家给英雄联盟选了按键：不交给插件，照按键发
+    // 玩家给英雄联盟选了按键（游戏库里英雄联盟那一份）：不交给插件，照按键发
     let (rig, client) = client_rig(fg(CLIENT));
-    rig.choose("lol", method::KEYS);
+    rig.choose("lol", LOL_KEYS);
     let out = rig.chat.send(ask("gg", Caller::Player)).unwrap();
     assert_eq!(out.route, SendRoute::Keys);
     assert_eq!(asked(&client), 0);
@@ -1362,7 +1411,7 @@ fn a_console_game_picks_the_console_only_when_it_is_usable() {
                 .or_default()
                 .insert(method::GAME_CHAT_SEND.into(), choice.into());
         }
-        let profiles = vec![dota.clone()];
+        let profiles = vec![dota.clone(), GameProfile::builtin_generic()];
         let chat = GameChat::new(
             seen.clone(),
             screen,
@@ -1380,9 +1429,9 @@ fn a_console_game_picks_the_console_only_when_it_is_usable() {
     let (out, events) = run(None, true, false);
     assert_eq!(out.unwrap().route, SendRoute::Console);
     assert_eq!(events, ["问控制台", "console:推中"]);
-    // 玩家选了控制台也一样
+    // 玩家选了这个游戏那一份按键数据也一样（控制台通道是按键数据里的一段，ADR 069 第 2 期）
     assert_eq!(
-        run(Some(method::CONSOLE), true, false).1,
+        run(Some("profiles/chat:dota2"), true, false).1,
         ["问控制台", "console:推中"]
     );
     // 走不通：筛掉，挑按键（游戏配置不带控制台通道）
@@ -1393,14 +1442,14 @@ fn a_console_game_picks_the_console_only_when_it_is_usable() {
     let (out, events) = run(None, true, true);
     assert_eq!(out.unwrap_err().code(), "inputBlocked");
     assert_eq!(events, ["问控制台", "console:推中"]);
-    // 玩家选了按键：不问控制台通道
+    // 玩家选了一份没有控制台通道的按键数据：不问控制台通道
     assert_eq!(
-        run(Some(method::KEYS), true, false).1,
+        run(Some("profiles/chat:*"), true, false).1,
         ["keys:推中:console=false"]
     );
-    // 没声明控制台通道的游戏：选了 console 也只按键（这里用不了，照先后）
+    // 没声明控制台通道的游戏：选了别的游戏的那份也只按自己的键（这里用不了，照先后）
     let rig = Rig::new(Some("lol"), fg(LOL));
-    rig.choose("lol", method::CONSOLE);
+    rig.choose("lol", "profiles/chat:dota2");
     assert_eq!(
         rig.chat.send(ask("gg", Caller::companion())).unwrap().route,
         SendRoute::Keys
@@ -1439,6 +1488,7 @@ fn farm_keys() -> Method {
                 default: true,
                 console_command: None,
             }],
+            console: None,
         },
     )
     .for_games(&["lol"])
@@ -1470,7 +1520,7 @@ fn a_plugin_s_key_data_is_pressed_by_the_foundation() {
     assert_eq!(rig.events(), ["Enter|gg|Enter"]);
     // 玩家给英雄联盟选了按键：插件的按键数据不用
     methods.lock().unwrap().push(farm_keys());
-    rig.choose("lol", method::KEYS);
+    rig.choose("lol", LOL_KEYS);
     rig.events.lock().unwrap().clear();
     rig.chat.send(ask("gg", Caller::companion())).unwrap();
     assert_eq!(rig.events(), ["Enter|gg|Enter"]);

@@ -57,25 +57,30 @@ fn plugins_on() -> &'static [PluginInfo<'static>] {
     ON.get_or_init(|| vec![voice(true)])
 }
 
-fn profiles() -> Vec<GameProfile> {
+/// 发到游戏聊天的方法的按键数据（ADR 063：冲突检查读方法登记；这里照内置游戏的旧配置给）。
+fn profiles() -> Vec<GameChatKeys> {
     let mut dota = GameProfile::builtin_dota2();
     dota.console_chat = Some(ConsoleChat {
         cfg_dir: "game/dota/cfg".into(),
         trigger_key: "F23".into(),
     });
-    vec![
-        GameProfile::builtin_generic(),
-        GameProfile::builtin_lol(),
-        dota,
-        GameProfile::builtin_cs2(),
-    ]
+    GameChatKeys::from_profiles(
+        &[
+            GameProfile::builtin_generic(),
+            GameProfile::builtin_lol(),
+            dota,
+            GameProfile::builtin_cs2(),
+        ],
+        // 现在在玩的游戏排最前（以前是设置里选中的游戏配置，缺省英雄联盟）
+        Some("lol"),
+    )
 }
 
 fn check_ids(settings: &Settings, key: &str, except: Option<&str>) -> Vec<String> {
     let profiles = profiles();
     let src = Sources {
         settings,
-        profiles: &profiles,
+        games: &profiles,
         plugins: plugins_on(),
         custom: None,
     };
@@ -95,7 +100,7 @@ fn table_of(settings: &Settings) -> HotkeyTable {
     let profiles = profiles();
     let mut table = table(&Sources {
         settings,
-        profiles: &profiles,
+        games: &profiles,
         plugins: plugins_on(),
         custom: None,
     });
@@ -188,7 +193,7 @@ fn core_against_plugin() {
     let off = [voice(false)];
     let src = Sources {
         settings: &settings,
-        profiles: &profiles,
+        games: &profiles,
         plugins: &off,
         custom: None,
     };
@@ -282,7 +287,7 @@ fn custom_rows_follow_what_the_host_says() {
     };
     let src = Sources {
         settings: &settings,
-        profiles: &[],
+        games: &[],
         plugins: plugins_on(),
         custom: Some(&host),
     };
@@ -316,7 +321,7 @@ fn custom_rows_follow_what_the_host_says() {
     settings.sync_hotkey_mirrors();
     let src = Sources {
         settings: &settings,
-        profiles: &[],
+        games: &[],
         plugins: plugins_on(),
         custom: Some(&host),
     };
@@ -351,7 +356,7 @@ fn against_game_chat_keys() {
     let profiles = profiles();
     let src = Sources {
         settings: &settings,
-        profiles: &profiles,
+        games: &profiles,
         plugins: plugins_on(),
         custom: None,
     };
@@ -371,6 +376,62 @@ fn against_game_chat_keys() {
         .contains(&"game.lol.open-chat".to_string()));
 }
 
+/// ADR 063：冲突检查读方法登记。游戏库经状态表登记的按键方法（每个游戏一个、`*` 记在“通用”名下）查得出冲突，专门插件的
+/// 排在游戏库前面；方法登记里没有按键方法时（游戏库没起来、也没有专门插件）没有游戏按键，什么都不冲突。
+#[test]
+fn game_keys_come_from_the_method_registry() {
+    use crate::output::method::{ChatKeys, Method};
+    let keys = |open: &str, send: &str| ChatKeys {
+        open: open.into(),
+        send: send.into(),
+        ..ChatKeys::of_profile(&GameProfile::builtin_generic())
+    };
+    let methods = vec![
+        Method::library_keys("lib", "chat:*", keys("Enter", "Enter")),
+        Method::library_keys("lib", "chat:farmsim", keys("T", "Enter")).for_games(&["farmsim"]),
+        // 专门插件给 farmsim 的按键排在游戏库前面
+        Method::plugin_keys("farm", "keys", keys("Y", "Enter")).for_games(&["farmsim"]),
+        Method::library_keys("lib", "chat:minesim", keys("K", "Enter")).for_games(&["minesim"]),
+    ];
+    let names = |id: &str| (id == "minesim").then(|| "挖矿模拟".to_string());
+    let games = GameChatKeys::from_methods(&methods, names, Some("minesim"));
+    let ids: Vec<&str> = games.iter().map(|g| g.game.as_str()).collect();
+    assert_eq!(ids, ["minesim", "farmsim", crate::known_games::NO_GAME_ID]);
+    assert_eq!(games[0].name, "挖矿模拟");
+    assert_eq!(games[1].keys.open, "Y", "专门插件的那一份");
+    let settings = Settings::default();
+    let src = Sources {
+        settings: &settings,
+        games: &games,
+        plugins: plugins_on(),
+        custom: None,
+    };
+    let ids = |key: &str| -> Vec<String> {
+        check(&src, key, Some(HK_ASSISTANT))
+            .conflicts
+            .into_iter()
+            .map(|c| c.id)
+            .collect()
+    };
+    assert_eq!(ids("K"), ["game.minesim.open-chat"]);
+    assert_eq!(ids("Y"), ["game.farmsim.open-chat"]);
+    assert!(ids("T").is_empty(), "被专门插件盖住的游戏库按键不算");
+    assert_eq!(
+        ids("Enter"),
+        [
+            "game.minesim.send",
+            "game.farmsim.send",
+            "game.generic.open-chat"
+        ]
+    );
+    // 方法登记里没有按键方法：没有游戏按键
+    assert!(GameChatKeys::from_methods(&[], names, None).is_empty());
+    let empty = Sources { games: &[], ..src };
+    assert!(check(&empty, "Enter", Some(HK_ASSISTANT))
+        .conflicts
+        .is_empty());
+}
+
 #[test]
 fn against_the_console_trigger_key() {
     let settings = Settings::default();
@@ -379,10 +440,13 @@ fn against_the_console_trigger_key() {
         vec!["game.dota2.console"]
     );
     // 没有控制台通道的游戏配置不占 F23（内置的都不带，ADR 032）
-    let builtin = vec![GameProfile::builtin_lol(), GameProfile::builtin_dota2()];
+    let builtin = GameChatKeys::from_profiles(
+        &[GameProfile::builtin_lol(), GameProfile::builtin_dota2()],
+        None,
+    );
     let src = Sources {
         settings: &settings,
-        profiles: &builtin,
+        games: &builtin,
         plugins: plugins_on(),
         custom: None,
     };
@@ -492,7 +556,7 @@ fn warnings_still_flag_common_game_keys() {
     let profiles = profiles();
     let src = Sources {
         settings: &settings,
-        profiles: &profiles,
+        games: &profiles,
         plugins: plugins_on(),
         custom: None,
     };
@@ -505,7 +569,7 @@ fn warnings_still_flag_common_game_keys() {
 fn plan_of(settings: &Settings) -> Vec<Planned> {
     registration_plan(&Sources {
         settings,
-        profiles: &[],
+        games: &[],
         plugins: plugins_on(),
         custom: None,
     })
@@ -610,7 +674,7 @@ fn plugin_off_and_unknown_commands_in_the_plan() {
     let off = [voice(false)];
     let plan = registration_plan(&Sources {
         settings: &settings,
-        profiles: &[],
+        games: &[],
         plugins: &off,
         custom: None,
     });
@@ -636,10 +700,10 @@ fn plugin_off_and_unknown_commands_in_the_plan() {
         .any(|b| b.source == KeySource::Unknown && b.label == "someone.new-thing"));
 }
 
-fn sources<'a>(settings: &'a Settings, profiles: &'a [GameProfile]) -> Sources<'a> {
+fn sources<'a>(settings: &'a Settings, games: &'a [GameChatKeys]) -> Sources<'a> {
     Sources {
         settings,
-        profiles,
+        games,
         plugins: plugins_on(),
         custom: None,
     }
@@ -722,7 +786,7 @@ fn rows_are_named_by_command_and_old_ids_still_work() {
     let profiles = profiles();
     let src = Sources {
         settings: &settings,
-        profiles: &profiles,
+        games: &profiles,
         plugins: plugins_on(),
         custom: None,
     };
@@ -801,7 +865,7 @@ fn plugin_tool_commands_are_listed_and_run_without_listening() {
     };
     let src = Sources {
         settings: &settings,
-        profiles: &[],
+        games: &[],
         plugins: &plugins,
         custom: Some(&host),
     };
@@ -840,7 +904,7 @@ fn plugin_tool_commands_are_listed_and_run_without_listening() {
     let plugins = [voice(true), off];
     let src = Sources {
         settings: &settings,
-        profiles: &[],
+        games: &[],
         plugins: &plugins,
         custom: Some(&host),
     };
@@ -851,7 +915,7 @@ fn plugin_tool_commands_are_listed_and_run_without_listening() {
     let plugins = [voice(true), lol];
     let src = Sources {
         settings: &empty,
-        profiles: &[],
+        games: &[],
         plugins: &plugins,
         custom: None,
     };
@@ -890,7 +954,7 @@ fn a_held_automation_hotkey_registers_press_and_release() {
     assert!(!planned(&plan, "custom.s").hold);
     let rows = bindings(&Sources {
         settings: &settings,
-        profiles: &[],
+        games: &[],
         plugins: plugins_on(),
         custom: None,
     });
@@ -904,7 +968,7 @@ fn a_held_automation_hotkey_registers_press_and_release() {
     let confirm = |_: &Binding| CustomState::NeedsConfirm("会操作".into());
     let plan = registration_plan(&Sources {
         settings: &settings,
-        profiles: &[],
+        games: &[],
         plugins: plugins_on(),
         custom: Some(&confirm),
     });

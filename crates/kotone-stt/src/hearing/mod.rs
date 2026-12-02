@@ -30,7 +30,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
-use kotone_core::profile::GameProfile;
 use kotone_core::settings::Settings;
 
 use kotone_core::listen_once::Heard;
@@ -127,16 +126,12 @@ pub fn asr_is_remote(settings: &Settings) -> bool {
     model::is_remote_model(&model::active_model_from(settings, &settings.stt_engine))
 }
 
-/// 会话配置：语言、当前游戏配置的热词、热词加分、引擎专有项。
+/// 会话配置：语言、现在在玩的游戏的热词（经桥向插件要，ADR 069 第 2 期下半：[`kotone_core::hotwords`]）、热词加分、
+/// 引擎专有项。
 pub fn session_config_for(settings: &Settings, engine_id: &str) -> SessionConfig {
-    let active_profile = settings
-        .active_profile_id
-        .as_deref()
-        .and_then(kotone_core::profile::get)
-        .unwrap_or_else(GameProfile::builtin_generic);
     SessionConfig {
         language: settings.language.clone(),
-        hotwords: active_profile.hotwords,
+        hotwords: kotone_core::hotwords::current(),
         hotwords_score: settings.hotwords_score,
         options: settings.session_options(engine_id),
     }
@@ -328,9 +323,18 @@ impl Hearing {
                 .map(|l| (l.engine_id.as_str(), l.model_id.as_str())),
             (engine_id, &model_id),
         );
+        // 热词不等插件（状态要马上回）：记着的比，没记着的当没变（下次再看）
         let session_config_changed = phase == LocalModelPhase::Loaded
             && loaded.as_ref().is_some_and(|loaded| {
-                loaded.session_config != session_config_for(settings, engine_id)
+                let mut now = SessionConfig {
+                    language: settings.language.clone(),
+                    hotwords: Vec::new(),
+                    hotwords_score: settings.hotwords_score,
+                    options: settings.session_options(engine_id),
+                };
+                now.hotwords = kotone_core::hotwords::current_cached()
+                    .unwrap_or_else(|| loaded.session_config.hotwords.clone());
+                loaded.session_config != now
             });
         engine_or_model_changed || session_config_changed
     }

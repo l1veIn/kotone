@@ -41,6 +41,7 @@ pub mod hotkey_custom;
 pub mod hotkey_hold;
 pub mod hotkey_options;
 pub mod hotkey_table;
+pub mod hotwords;
 pub mod inject;
 pub mod input_lock;
 pub mod known_games;

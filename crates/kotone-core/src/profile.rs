@@ -177,6 +177,10 @@ pub struct GameProfile {
     /// 开没开不存在这里：开关就是游戏 `autoexec.cfg` 里 Kotone 的那一行。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub console_chat: Option<ConsoleChat>,
+    /// 陪玩说明已经搬进了她的游戏记忆（ADR 072 升级时搬过，只给旧「游戏」页看：这一栏只读、去角色页「记忆」改）。外壳列游戏
+    /// 配置时填，不存进文件（[`save_with`] 写之前清掉）。过渡，第 1e 期随旧的游戏配置删。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notes_in_memory: bool,
 }
 
 /// 琴音能不能在某个游戏里操作鼠标键盘（`game.act`）。
@@ -206,30 +210,8 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
-/// 窗口客户区内的相对区域（左上原点，均为 0..=1 的比例）。
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatRegion {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
-impl ChatRegion {
-    pub fn validate(&self) -> Result<(), String> {
-        let ok = |v: f64| v.is_finite() && (0.0..=1.0).contains(&v);
-        if !(ok(self.x) && ok(self.y) && ok(self.width) && ok(self.height))
-            || self.width < 0.02
-            || self.height < 0.02
-            || self.x + self.width > 1.0001
-            || self.y + self.height > 1.0001
-        {
-            return Err("聊天框区域必须在窗口范围内（0 到 1 的比例）".into());
-        }
-        Ok(())
-    }
-}
+/// 聊天区（ADR 069 第 2 期起是游戏库的数据，类型在 [`crate::known_games`]）。
+pub use crate::known_games::ChatRegion;
 
 impl GameProfile {
     /// 内置 LOL profile。内容由 resources/profiles/lol.json 维护，
@@ -515,16 +497,26 @@ pub fn ensure_bundled_profiles() -> Result<(), String> {
     ensure_bundled_profiles_in(&profiles_dir())
 }
 
-pub fn ensure_bundled_profiles_in(dir: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("创建 profiles 目录失败: {e}"))?;
-    for p in [
+/// 自带的游戏配置（`resources/profiles/*.json`，过渡，第 1e 期删）。
+pub fn builtin_profiles() -> [GameProfile; 6] {
+    [
         GameProfile::builtin_lol(),
         GameProfile::builtin_dota2(),
         GameProfile::builtin_cs2(),
         GameProfile::builtin_genshin(),
         GameProfile::builtin_zzz(),
         GameProfile::builtin_generic(),
-    ] {
+    ]
+}
+
+/// 按 id 找自带的那一份（没有是 None）。
+pub fn builtin_by_id(id: &str) -> Option<GameProfile> {
+    builtin_profiles().into_iter().find(|p| p.id == id)
+}
+
+pub fn ensure_bundled_profiles_in(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("创建 profiles 目录失败: {e}"))?;
+    for p in builtin_profiles() {
         if builtin_is_deleted_in(dir, &p.id) {
             continue;
         }
@@ -599,9 +591,42 @@ pub fn list() -> Vec<GameProfile> {
     }
 }
 
-/// [`list`]：这个目录、这个游戏库。
+/// [`list`]：这个目录、这个游戏库。聊天键、频道、控制台通道、热词、聊天区也盖上游戏库的（ADR 069 第 2 期下半）。
 pub fn list_with(dir: &Path, library: &dyn known_games::Library) -> Vec<GameProfile> {
     merge_with_library(list_in(dir), &library.games())
+        .into_iter()
+        .map(|profile| match library.chat(&profile.id) {
+            Some(data) => with_chat(profile, &data),
+            None => profile,
+        })
+        .collect()
+}
+
+/// 聊天方法和热词照游戏库的（文件里存的不算）。
+fn with_chat(mut profile: GameProfile, data: &known_games::GameChatData) -> GameProfile {
+    let keys = &data.keys;
+    profile.open_chat_key = keys.open.clone();
+    profile.send_key = keys.send.clone();
+    profile.pre_open_delay_ms = keys.pre_open_ms;
+    profile.pre_paste_delay_ms = keys.pre_paste_ms;
+    profile.pre_send_delay_ms = keys.pre_send_ms;
+    profile.prefer_clipboard_paste = keys.paste;
+    profile.channels = keys.channels.clone();
+    profile.console_chat = keys.console.clone();
+    profile.hotwords = data.hotwords.clone();
+    profile.removed_builtin_hotwords = data.removed_builtin_hotwords.clone();
+    profile.chat_region = data.chat_region;
+    profile
+}
+
+/// 旧页面上改的聊天方法和热词（写穿到游戏库）。
+fn chat_of(profile: &GameProfile) -> known_games::GameChatData {
+    known_games::GameChatData {
+        keys: crate::output::method::ChatKeys::of_profile(profile),
+        hotwords: profile.hotwords.clone(),
+        removed_builtin_hotwords: profile.removed_builtin_hotwords.clone(),
+        chat_region: profile.chat_region,
+    }
 }
 
 // ---------- 认游戏、启动、图标经游戏库（ADR 069 第 2 期） ----------
@@ -729,20 +754,25 @@ pub fn save_with(
     library: &dyn known_games::Library,
     profile: &GameProfile,
 ) -> Result<(), String> {
-    if profile.id == GENERIC_ID {
-        return save_in(dir, profile);
-    }
     validate_profile(profile)?;
-    library.save(&edit_of(profile), None)?;
+    if profile.id != GENERIC_ID {
+        library.save(&edit_of(profile), None)?;
+    }
+    library.save_chat(&profile.id, &chat_of(profile))?;
     save_in(dir, &without_identity(profile))
 }
 
-/// 存进文件的样子（登记了游戏库时）：进程名、启动路径、图标只在游戏库里，文件里不留一份会过时的副本（第 1b 期审查）。
+/// 存进文件的样子（登记了游戏库时）：进程名、启动路径、图标、热词、聊天区只在游戏库里，文件里不留一份会过时的副本（第 1b 期
+/// 审查；聊天键几项是必填字段，照写一份，读的时候盖上游戏库的）。
 fn without_identity(profile: &GameProfile) -> GameProfile {
     GameProfile {
         process_names: Vec::new(),
         launch_path: String::new(),
         icon: None,
+        hotwords: Vec::new(),
+        removed_builtin_hotwords: Vec::new(),
+        chat_region: None,
+        notes_in_memory: false,
         ..profile.clone()
     }
 }
@@ -2614,6 +2644,7 @@ mod library_tests {
             icon: None,
             needs_elevated_input: true,
             exclusive_fullscreen: true,
+            chat_region: None,
         }
     }
 
@@ -2691,6 +2722,7 @@ mod library_tests {
     struct Memory(
         std::sync::Mutex<Vec<KnownGame>>,
         std::sync::Mutex<Vec<String>>,
+        std::sync::Mutex<std::collections::BTreeMap<String, known_games::GameChatData>>,
     );
 
     impl known_games::Library for Memory {
@@ -2717,6 +2749,13 @@ mod library_tests {
             self.1.lock().unwrap().push(format!("reset {id}"));
             Ok(())
         }
+        fn chat(&self, id: &str) -> Option<known_games::GameChatData> {
+            self.2.lock().unwrap().get(id).cloned()
+        }
+        fn save_chat(&self, id: &str, data: &known_games::GameChatData) -> Result<(), String> {
+            self.2.lock().unwrap().insert(id.to_string(), data.clone());
+            Ok(())
+        }
     }
 
     /// ADR 069 第 2 期：旧设置页「游戏」页改游戏照旧能改（待玩家定：写穿还是只读，先写穿），改的名字、进程名、启动路径写进
@@ -2732,18 +2771,36 @@ mod library_tests {
         mine.process_names = vec!["Mine.exe".into()];
         mine.launch_path = "D:/mine.exe".into();
         mine.open_chat_key = "F9".into();
+        mine.hotwords = vec!["我的词".into()];
         save_with(dir.path(), &library, &mine).unwrap();
         assert_eq!(library.games()[0].process_names, ["Mine.exe"]);
         assert_eq!(library.games()[0].launch_path, "D:/mine.exe");
         let read = get_with(dir.path(), &library, "mine").unwrap();
-        assert_eq!(read.open_chat_key, "F9", "聊天键照旧存文件");
+        assert_eq!(read.open_chat_key, "F9");
+        assert_eq!(read.hotwords, ["我的词"]);
         assert_eq!(read.process_names, ["Mine.exe"]);
-        // 文件里不留进程名、启动路径、图标的副本（只在游戏库里）
+        // ADR 069 第 2 期下半：聊天键、热词写穿到游戏库
+        let chat = known_games::Library::chat(&library, "mine").unwrap();
+        assert_eq!(chat.keys.open, "F9");
+        assert_eq!(chat.hotwords, ["我的词"]);
+        // 文件里不留进程名、启动路径、图标、热词的副本（只在游戏库里）
         let file = get_in(dir.path(), "mine").unwrap();
         assert!(
-            file.process_names.is_empty() && file.launch_path.is_empty() && file.icon.is_none()
+            file.process_names.is_empty()
+                && file.launch_path.is_empty()
+                && file.icon.is_none()
+                && file.hotwords.is_empty()
         );
-        assert_eq!(file.open_chat_key, "F9");
+        // 游戏库里的聊天键变了（导入、游戏库页面），旧页面读到的跟着变
+        let mut changed = chat.clone();
+        changed.keys.open = "Y".into();
+        known_games::Library::save_chat(&library, "mine", &changed).unwrap();
+        assert_eq!(
+            get_with(dir.path(), &library, "mine")
+                .unwrap()
+                .open_chat_key,
+            "Y"
+        );
 
         // 游戏库里改了（比如导入、游戏库页面），旧页面读到的跟着变
         known_games::Library::save(
@@ -2762,9 +2819,10 @@ mod library_tests {
         assert_eq!(read.display_name, "改了名");
         assert_eq!(read.process_names, ["New.exe"]);
 
-        // 通用不进游戏库
+        // 通用不进游戏库的游戏，它的聊天键进游戏库“没对上游戏时”的那一份
         save_with(dir.path(), &library, &GameProfile::builtin_generic()).unwrap();
         assert!(library.games().iter().all(|g| g.id != GENERIC_ID));
+        assert!(known_games::Library::chat(&library, GENERIC_ID).is_some());
 
         assert_eq!(
             delete_profile_with(dir.path(), &library, "mine").unwrap(),

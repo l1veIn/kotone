@@ -80,6 +80,8 @@
   "game_companion_notes_placeholder": "Notes about this game, e.g. chat is in the bottom left; [Team] is your team, [All] is everyone",
   "game_companion_notes_help": "While keeping you company, she hands these notes to the AI along with the text read from chat screenshots. Put game-specific details here; no need to write rules for each game. ",
   "game_companion_notes_chat_region": "Chat box position saved. You can switch back to reading the whole window in {name} → Wake-up → Quick commands.",
+  "game_companion_notes_moved": "These notes moved into {name}'s memory and are read-only here: change them on the character page under Memory.",
+  "game_companion_notes_open_memory": "Open Memory",
   "game_allow_automation_input": "Allow automation input",
   "game_allow_automation_input_desc": "When off, nothing may press keys or click in this game: not automation programs, not her operating it by looking at the screen, not external Agents.",
   "game_computer_use_label": "Let {companion} take control",

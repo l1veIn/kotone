@@ -108,7 +108,7 @@ fn hold_hotkey_on_the_hook() -> (String, HookMatcher, u32) {
         .expect("press = hold 写得对");
     let plan = registration_plan(&Sources {
         settings: &settings,
-        profiles: &[],
+        games: &[],
         plugins: &[],
         custom: None,
     });

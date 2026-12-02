@@ -44,7 +44,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::runtime::Handle;
 
-pub use entry::InputPorts;
+pub use entry::{chat_keys, state_methods, InputPorts};
 /// 问玩家、下载用的取消令牌（[`Services::ask_player`]、[`Services::download`]）。
 pub use tokio_util::sync::CancellationToken;
 pub use watch::{interval as watch_interval, STATE_KEY as WATCH_STATE_KEY};
@@ -368,6 +368,12 @@ impl std::fmt::Display for CallError {
 }
 
 impl std::error::Error for CallError {}
+
+/// 问一个插件要热词最多等多久（识别开始时问，不能拖慢开麦）。
+pub const HOTWORDS_TIMEOUT: Duration = Duration::from_secs(1);
+/// 热词最多几个、每个最多几个字（和旧的游戏配置一样）。
+pub const MAX_HOTWORDS: usize = 4096;
+pub const MAX_HOTWORD_CHARS: usize = 128;
 
 /// 工具调成了（插件自己说失败的 `is_error` 是 true）。
 #[derive(Debug, Clone, PartialEq)]
@@ -1523,6 +1529,63 @@ impl PluginHost {
             &self.shared.config.limits,
         )
         .await
+    }
+
+    /// 识别时要的热词（插件标准 `[hotwords]`，ADR 069 第 2 期下半）：问每个开着、正在运行的、声明了 `[hotwords]` 的插件
+    /// （`allow` 再筛一道：外壳只问哪些）这个游戏（`*` = 没对上游戏时）的热词，合在一起去重。每个插件最多等
+    /// [`HOTWORDS_TIMEOUT`]；没在运行的不为这个起、不等；出错、超时、回的不对的那个插件当没有。每个词去掉首尾空白、空的和
+    /// 超过 128 字的不要，最多 4096 个。
+    pub async fn hotwords(&self, game: &str, allow: impl Fn(&str) -> bool) -> Vec<String> {
+        let services = &self.shared.services;
+        let asks: Vec<String> = self
+            .shared
+            .lock_plugins()
+            .values()
+            .filter(|m| services.plugin_enabled(m.id()) && allow(m.id()))
+            .filter(|m| m.life().status == Status::Running)
+            .filter_map(|m| m.manifest.hotwords.as_ref().map(|h| h.tool.clone()))
+            .collect();
+        // 各插件一起问（一共最多等 HOTWORDS_TIMEOUT 左右，不是一个个加起来），合的时候照插件的先后
+        let calls: Vec<_> = asks
+            .into_iter()
+            .map(|tool| {
+                let host = self.clone();
+                let game = game.to_string();
+                tokio::spawn(async move {
+                    let call = host.call_tool(&tool, serde_json::json!({ "game": game }));
+                    tokio::time::timeout(HOTWORDS_TIMEOUT, call).await
+                })
+            })
+            .collect();
+        let mut words: Vec<String> = Vec::new();
+        for call in calls {
+            let Ok(Ok(Ok(outcome))) = call.await else {
+                continue;
+            };
+            if outcome.is_error {
+                continue;
+            }
+            let given = outcome
+                .structured
+                .as_ref()
+                .and_then(|v| v.get("words"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for word in given.iter().filter_map(Value::as_str) {
+                let word = word.trim();
+                if word.is_empty() || word.chars().count() > MAX_HOTWORD_CHARS {
+                    continue;
+                }
+                if words.len() >= MAX_HOTWORDS {
+                    break;
+                }
+                if !words.iter().any(|w| w == word) {
+                    words.push(word.to_string());
+                }
+            }
+        }
+        words
     }
 
     /// 读一个插件的资源（清单里的 `ui://<id>/…` 页面、卡片；`kotone://manifest`）。和调工具一样：没在运行的立刻返回

@@ -257,12 +257,9 @@ impl Orchestrator {
             ));
         }
 
-        let active_profile = settings
-            .active_profile_id
-            .as_deref()
-            .and_then(profile::get)
-            .unwrap_or_else(GameProfile::builtin_generic);
-        let mut cfg = build_session_config(&stt_settings, &engine_id, &active_profile);
+        // 现在在玩的游戏的热词：经桥向插件要（ADR 069 第 2 期下半）
+        let mut cfg =
+            build_session_config(&stt_settings, &engine_id, kotone_core::hotwords::current());
         for word in extra_hotwords {
             if !cfg.hotwords.contains(word) {
                 cfg.hotwords.push(word.clone());
@@ -450,16 +447,16 @@ struct PreparedCapture {
     listen: Option<ListenSlot>,
 }
 
-/// 会话配置组装（纯函数，可单测）：profile 热词 → SessionConfig.hotwords，
+/// 会话配置组装（纯函数，可单测）：游戏的热词 → SessionConfig.hotwords，
 /// 引擎专有配置取 engineOptions[engine_id]（缺省 Null）
 pub(super) fn build_session_config(
     settings: &Settings,
     engine_id: &str,
-    active_profile: &GameProfile,
+    hotwords: Vec<String>,
 ) -> SessionConfig {
     SessionConfig {
         language: settings.language.clone(),
-        hotwords: active_profile.hotwords.clone(),
+        hotwords,
         hotwords_score: settings.hotwords_score,
         options: settings.session_options(engine_id),
     }

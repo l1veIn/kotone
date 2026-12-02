@@ -131,7 +131,8 @@ impl Manifest {
         self.check_tools(&mut out);
         self.check_events(rules, &sources, &mut out);
         self.check_state(&mut out);
-        self.check_methods(&mut out);
+        self.check_methods(*rules, &mut out);
+        self.check_hotwords(&mut out);
         self.check_resources(&mut out);
         self.check_activation(&mut out);
         self.check_dependencies(&mut out);
@@ -204,6 +205,7 @@ impl Manifest {
     fn used_tools(&self) -> BTreeSet<&str> {
         let mut used: BTreeSet<&str> = BTreeSet::new();
         used.extend(self.methods.iter().filter_map(|m| m.tool.as_deref()));
+        used.extend(self.hotwords.iter().map(|h| h.tool.as_str()));
         used.extend(self.watches.iter().map(|w| w.tool.as_str()));
         used.extend(
             self.settings
@@ -316,7 +318,7 @@ impl Manifest {
         }
     }
 
-    fn check_methods(&self, out: &mut Out) {
+    fn check_methods(&self, rules: Rules, out: &mut Out) {
         let mut seen = BTreeSet::new();
         for (i, method) in self.methods.iter().enumerate() {
             let at = format!("methods[{i}]");
@@ -327,6 +329,24 @@ impl Manifest {
                 );
             }
             self.check_method(method, &at, out);
+            // 两样只给 Kotone 自己带的插件（ADR 069 第 2 期下半审查）：状态表里的按键数据（`keys_in_state`，含“没对上游戏时”的
+            // `*`，等于接管所有没有专门插件的游戏）和控制台通道（往游戏目录写 cfg 文件）。第三方插件写了不让装
+            if !rules.builtin {
+                if method.keys_in_state.is_some() {
+                    out.error(
+                        format!("{at}.keys_in_state"),
+                        "keys_in_state 只给 Kotone 自己带的插件（游戏库）用：第三方插件按游戏写 keys",
+                    );
+                }
+                if method.keys.as_ref().is_some_and(|k| {
+                    k.console.is_some() || k.channels.iter().any(|c| c.console.is_some())
+                }) {
+                    out.error(
+                        format!("{at}.keys.console"),
+                        "控制台通道（往游戏目录写 cfg）只给 Kotone 自己带的插件用",
+                    );
+                }
+            }
         }
     }
 
@@ -336,8 +356,10 @@ impl Manifest {
             naming::check_full_name(&self.id, &method.name, "方法"),
         );
         check_games(&method.games, &format!("{at}.games"), out);
-        // 发聊天、读聊天是“这个游戏怎么做”：要写给哪些游戏，一个插件不能靠“哪个游戏都行”接管所有游戏（065 第 3 期审查）
+        // 发聊天、读聊天是“这个游戏怎么做”：要写给哪些游戏，一个插件不能靠“哪个游戏都行”接管所有游戏（065 第 3 期审查）。
+        // 按键数据在状态表里的（`keys_in_state`）给哪些游戏由那一项的键决定
         if method.games.is_empty()
+            && method.keys_in_state.is_none()
             && matches!(method.entry, Entry::GameChatSend | Entry::GameChatRead)
         {
             out.error(
@@ -345,74 +367,86 @@ impl Manifest {
                 format!("{} 的方法要写 games（给哪些游戏）", method.entry.as_str()),
             );
         }
-        match (&method.keys, &method.tool) {
-            (Some(_), Some(_)) | (None, None) => out.error(
+        let given = [
+            method.keys.is_some(),
+            method.keys_in_state.is_some(),
+            method.tool.is_some(),
+        ];
+        if given.iter().filter(|g| **g).count() != 1 {
+            out.error(
                 at,
-                "方法的内容是按键数据（keys）或者一个工具（tool），二选一",
+                "方法的内容是按键数据（keys）、状态表里的按键数据（keys_in_state）或者一个工具（tool），三选一",
+            );
+            return;
+        }
+        if (method.keys.is_some() || method.keys_in_state.is_some())
+            && method.entry != Entry::GameChatSend
+        {
+            out.error(
+                format!("{at}.keys"),
+                format!(
+                    "按键数据只给 game_chat.send；{} 的方法要给一个工具",
+                    method.entry.as_str()
+                ),
+            );
+        }
+        if let Some(keys) = &method.keys {
+            for problem in key_sequence_problems(keys) {
+                let sub = if problem.at.is_empty() {
+                    String::new()
+                } else {
+                    format!(".{}", problem.at)
+                };
+                out.error(format!("{at}.keys{sub}"), problem.text);
+            }
+        }
+        if let Some(key) = &method.keys_in_state {
+            if !method.games.is_empty() {
+                out.error(
+                    format!("{at}.games"),
+                    "写了 keys_in_state 就不写 games：给哪些游戏由状态表里那一项的键决定",
+                );
+            }
+            let declared = self
+                .state
+                .as_ref()
+                .and_then(|s| s.schema.get("properties"))
+                .and_then(Value::as_object)
+                .is_some_and(|props| props.contains_key(key));
+            if !declared {
+                out.error(
+                    format!("{at}.keys_in_state"),
+                    format!("状态表里没有 {key} 这一项（要写进 [state] 的 properties）"),
+                );
+            }
+        }
+        if let Some(tool) = &method.tool {
+            if self.tool(tool).is_none() {
+                out.error(
+                    format!("{at}.tool"),
+                    format!("工具 {tool} 不在 [[tools]] 里"),
+                );
+            }
+        }
+    }
+
+    fn check_hotwords(&self, out: &mut Out) {
+        let Some(hotwords) = &self.hotwords else {
+            return;
+        };
+        match self.tool(&hotwords.tool) {
+            None => out.error(
+                "hotwords.tool",
+                format!("工具 {} 不在 [[tools]] 里", hotwords.tool),
             ),
-            (Some(keys), None) => {
-                if method.entry != Entry::GameChatSend {
-                    out.error(
-                        format!("{at}.keys"),
-                        format!(
-                            "按键数据只给 game_chat.send；{} 的方法要给一个工具",
-                            method.entry.as_str()
-                        ),
-                    );
-                }
-                for (field, key) in [("open", &keys.open), ("send", &keys.send)] {
-                    if chars(key) > MAX_KEY_NAME || key.trim() != key {
-                        out.error(
-                            format!("{at}.keys.{field}"),
-                            format!(
-                                "键名 “{key}” 不对（前后不能有空格，不超过 {MAX_KEY_NAME} 个字）"
-                            ),
-                        );
-                    }
-                }
-                if keys.open.is_empty() && keys.send.is_empty() {
-                    out.error(format!("{at}.keys"), "open 和 send 不能都空");
-                }
-                let delays = [keys.pre_open_ms, keys.pre_paste_ms, keys.pre_send_ms];
-                if delays.iter().any(|d| *d > MAX_KEY_DELAY_MS) {
-                    out.error(
-                        format!("{at}.keys"),
-                        format!("每个等待最多 {MAX_KEY_DELAY_MS} 毫秒"),
-                    );
-                }
-                if delays.iter().sum::<u32>() >= MAX_KEY_TOTAL_MS {
-                    out.error(
-                        format!("{at}.keys"),
-                        format!(
-                            "几个等待加起来要少于 {MAX_KEY_TOTAL_MS} 毫秒（入口持锁最多 3 秒）"
-                        ),
-                    );
-                }
-                let mut ids = BTreeSet::new();
-                for (j, channel) in keys.channels.iter().enumerate() {
-                    let cat = format!("{at}.keys.channels[{j}]");
-                    if !valid_key(&channel.id) {
-                        out.error(format!("{cat}.id"), key_rule(&channel.id));
-                    }
-                    if !ids.insert(channel.id.as_str()) {
-                        out.error(format!("{cat}.id"), format!("频道 {} 写了两次", channel.id));
-                    }
-                    if blank(&channel.label) {
-                        out.error(format!("{cat}.label"), "频道要有名字");
-                    }
-                }
-                if keys.channels.iter().filter(|c| c.default).count() > 1 {
-                    out.error(format!("{at}.keys.channels"), "只能有一个默认频道");
-                }
-            }
-            (None, Some(tool)) => {
-                if self.tool(tool).is_none() {
-                    out.error(
-                        format!("{at}.tool"),
-                        format!("工具 {tool} 不在 [[tools]] 里"),
-                    );
-                }
-            }
+            Some(tool) if tool.effect != crate::manifest::Effect::Read => out.error(
+                "hotwords.tool",
+                format!(
+                    "给热词的工具 {} 要是只读的（effect = \"read\"）",
+                    hotwords.tool
+                ),
+            ),
+            Some(_) => {}
         }
     }
 
@@ -756,6 +790,101 @@ impl Manifest {
             }
         }
     }
+}
+
+/// 一段按键数据（清单的 `keys`，或者插件写在状态表里的，`keys_in_state`）哪里不对：`at` 是相对这段数据的位置（`open`、
+/// `channels[0].id`；整段是空字符串）。宿主读状态表里的按键数据时也照这个查，不对的那个游戏不登记。
+pub fn key_sequence_problems(keys: &crate::manifest::KeySequence) -> Vec<Problem> {
+    let mut out = Out::default();
+    for (field, key) in [("open", &keys.open), ("send", &keys.send)] {
+        if chars(key) > MAX_KEY_NAME || key.trim() != key {
+            out.error(
+                field,
+                format!("键名 “{key}” 不对（前后不能有空格，不超过 {MAX_KEY_NAME} 个字）"),
+            );
+        }
+    }
+    if keys.open.is_empty() && keys.send.is_empty() {
+        out.error("", "open 和 send 不能都空");
+    }
+    let delays = [keys.pre_open_ms, keys.pre_paste_ms, keys.pre_send_ms];
+    if delays.iter().any(|d| *d > MAX_KEY_DELAY_MS) {
+        out.error("", format!("每个等待最多 {MAX_KEY_DELAY_MS} 毫秒"));
+    }
+    if delays.iter().sum::<u32>() >= MAX_KEY_TOTAL_MS {
+        out.error(
+            "",
+            format!("几个等待加起来要少于 {MAX_KEY_TOTAL_MS} 毫秒（入口持锁最多 3 秒）"),
+        );
+    }
+    let mut ids = BTreeSet::new();
+    for (j, channel) in keys.channels.iter().enumerate() {
+        let cat = format!("channels[{j}]");
+        if !valid_key(&channel.id) {
+            out.error(format!("{cat}.id"), key_rule(&channel.id));
+        }
+        if !ids.insert(channel.id.as_str()) {
+            out.error(format!("{cat}.id"), format!("频道 {} 写了两次", channel.id));
+        }
+        if blank(&channel.label) {
+            out.error(format!("{cat}.label"), "频道要有名字");
+        }
+        if let Some(open) = &channel.open {
+            if chars(open) > MAX_KEY_NAME || open.trim() != open {
+                out.error(format!("{cat}.open"), format!("键名 “{open}” 不对"));
+            }
+        }
+        if let Some(command) = &channel.console {
+            if !CONSOLE_COMMANDS.contains(&command.as_str()) {
+                out.error(
+                    format!("{cat}.console"),
+                    "控制台命令只能是 say_team（队伍）或 say（所有人）",
+                );
+            }
+        }
+    }
+    if keys.channels.iter().filter(|c| c.default).count() > 1 {
+        out.error("channels", "只能有一个默认频道");
+    }
+    if let Some(console) = &keys.console {
+        if !console_cfg_dir_ok(&console.cfg_dir) {
+            out.error(
+                "console.cfg_dir",
+                format!(
+                    "cfg 目录 “{}” 不对：要相对游戏安装目录、以 cfg 结尾（例如 game/dota/cfg）",
+                    console.cfg_dir
+                ),
+            );
+        }
+        let trigger = console.trigger_key.trim().to_ascii_lowercase();
+        let f_key = trigger
+            .strip_prefix('f')
+            .and_then(|n| n.parse::<u8>().ok())
+            .is_some_and(|n| (13..=23).contains(&n));
+        if !f_key || trigger.contains('+') {
+            out.error("console.trigger_key", "触发键只能是 F13–F23");
+        }
+    }
+    out.problems
+}
+
+/// 控制台通道允许的命令（写进游戏 cfg 的只有聊天）。
+pub const CONSOLE_COMMANDS: [&str; 2] = ["say_team", "say"];
+
+/// cfg 目录：相对路径、只有普通段、最后一段是 `cfg`（和 Kotone 写文件前的检查一样）。
+fn console_cfg_dir_ok(dir: &str) -> bool {
+    let parts: Vec<&str> = dir.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+    let normal = |p: &&str| {
+        !matches!(*p, "." | "..")
+            && !p.contains([':', '\r', '\n', '\0'])
+            && p.trim() == *p
+            && !p.ends_with('.')
+    };
+    !parts.is_empty()
+        && parts.len() <= 8
+        && !dir.starts_with(['/', '\\'])
+        && parts.iter().all(normal)
+        && parts.last().is_some_and(|p| p.eq_ignore_ascii_case("cfg"))
 }
 
 fn key_rule(key: &str) -> String {

@@ -25,6 +25,12 @@ async fn host(system: &Arc<FakeSystem>) -> FakeHost {
 fn with_known(mut state: Value) -> Option<Value> {
     state["known"] =
         serde_json::to_value(kotone_plugin_game_library::watch::known_games()).unwrap();
+    // 每个游戏发聊天的按键数据（自带的，ADR 069 第 2 期下半）、选的频道（没切过）
+    state["chat"] = serde_json::to_value(
+        kotone_plugin_game_library::library::Library::builtin_only().chat_methods(),
+    )
+    .unwrap();
+    state["channel"] = json!({});
     Some(state)
 }
 

@@ -140,7 +140,7 @@ fn a_page_hotkey_is_upgraded_and_pressing_it_opens_the_page() {
     // 登记：还是 F9、一直管用、不用听，按一下
     let plan = registration_plan(&Sources {
         settings: &settings,
-        profiles: &[],
+        games: &[],
         plugins: &[],
         custom: None,
     });

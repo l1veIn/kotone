@@ -89,7 +89,7 @@ pub fn status(app: &AppHandle) -> Value {
         "autoSend": s.assistant.companion.auto_send,
         // 快捷指令在热键表里（ADR 040 第 3 期）：全部“说一句 / 运行自动化”，形状和以前一样
         "quickMessages": kotone_core::hotkey_custom::quick_messages(&s.hotkeys),
-        "profile": {"id": active_profile(&s).id, "notes": active_profile(&s).companion_notes, "chatRegion": active_profile(&s).chat_region},
+        "profile": {"id": active_profile(&s).id, "notes": crate::companion::game_notes::notes_of(&active_profile(&s)), "chatRegion": active_profile(&s).chat_region},
     })
 }
 
