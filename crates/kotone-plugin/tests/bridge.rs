@@ -16,11 +16,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kotone_core::bus::{Bus, Filter};
+use kotone_core::catalog::state as now;
 use kotone_core::catalog::{Caller, EventCatalog};
 use kotone_core::output::args::AskPlayer;
+use kotone_core::state::{Change, ChangeKind, StateSubscription};
 use kotone_plugin::bridge::{LocalOcr, ScreenText};
 use kotone_plugin::host::{
-    CallError, HostConfig, Launch, Limits, PluginHost, Services, Status, NOT_RUNNING,
+    CallError, HostConfig, Launch, Limits, PluginHost, Services, Status, WatchState, NOT_RUNNING,
 };
 use kotone_plugin::sdk::BoxFuture;
 use kotone_plugin::Manifest;
@@ -219,14 +221,26 @@ fn launch(transport: Transport, id: &str, activation: &str) -> Launch {
 
 /// 一个宿主，装上 `ids` 这几个（同一个小插件换 id），按 `activation` 启动。
 fn rig_with(transport: Transport, ids: &[&str], activation: &str) -> Rig {
+    rig_extra(transport, ids, activation, "", limits())
+}
+
+/// 同 [`rig_with`]，宿主那边的清单末尾再接上 `extra`（例如观察项），用 `limits`。
+fn rig_extra(
+    transport: Transport,
+    ids: &[&str],
+    activation: &str,
+    extra: &str,
+    limits: Limits,
+) -> Rig {
     let home = tempfile::tempdir().unwrap();
     let bus = Arc::new(Bus::default().checking_schema(true));
     let services = Arc::new(TestServices::default());
     let mut config = HostConfig::new(home.path(), "0.2.0-test");
-    config.limits = limits();
+    config.limits = limits;
     let host = PluginHost::new(config, services.clone(), bus.clone());
     for id in ids {
-        let manifest = Manifest::from_toml(&test_plugin::manifest_text(id, activation)).unwrap();
+        let text = format!("{}{extra}", test_plugin::manifest_text(id, activation));
+        let manifest = Manifest::from_toml(&text).unwrap();
         host.add(manifest, launch(transport, id, activation))
             .unwrap();
     }
@@ -474,6 +488,524 @@ async fn state(transport: Transport) {
     rig.close().await;
 }
 both!(state);
+
+// ---------------------------------------------------------------- 状态进地基共享状态表（ADR 075 第 2 期）
+
+/// 读地基共享状态表（`state.get` 的那个函数）。
+fn read_state(rig: &Rig, namespace: &str, path: Option<&str>) -> Value {
+    now::get(
+        rig.host.state_store(),
+        &now::GetArgs {
+            namespace: namespace.into(),
+            path: path.map(str::to_string),
+        },
+    )
+    .unwrap()
+}
+
+/// 等到订阅方收到某一种帧（中间别的帧跳过）。
+async fn wait_frame(sub: &StateSubscription, kind: ChangeKind) -> Change {
+    let start = Instant::now();
+    loop {
+        if let Some(change) = sub.try_recv() {
+            if change.kind == kind {
+                return change;
+            }
+            continue;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "等 {kind:?} 帧没等到"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// `state.put` / `state.patch` 写进地基那张表：`state.get("<id>")` 读得到、订阅方收到帧、不产生任何总线事件；清单 `[state]`
+/// 装上就能在 `state.schema` 查到（含义、单位），卸载后查不到、命名空间清空；同一个 id 换一份清单（升级）又登记上新的。
+async fn state_goes_into_the_shared_table(transport: Transport) {
+    let rig = rig(transport);
+    let id = test_plugin::ID;
+    let store = rig.host.state_store().clone();
+    // 装上（还没起）就登记了说明
+    let schema = now::schema(
+        &store,
+        &now::SchemaArgs {
+            namespace: Some(id.into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(schema["owner"], format!("plugin:{id}"));
+    assert_eq!(schema["label"], "桥测试");
+    assert!(
+        schema["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "hp" && f["description"] == "血量（点）"),
+        "{schema}"
+    );
+    let everything = rig.bus.subscribe("everything", Filter::all(), 64);
+    let frames = store.subscribe("test", &[id], 64);
+    let ok = |v: &Value| v["ok"] == true;
+    assert!(ok(&rig
+        .call("state", json!({"op": "put", "value": {"hp": 10}}))
+        .await));
+    assert_eq!(read_state(&rig, id, Some("hp"))["value"], 10);
+    let frame = wait_frame(&frames, ChangeKind::Updated).await;
+    assert_eq!(frame.value.unwrap()["hp"], 10);
+    assert!(ok(&rig
+        .call("state", json!({"op": "patch", "value": {"name": "甲"}}))
+        .await));
+    assert_eq!(
+        read_state(&rig, id, None)["value"],
+        json!({"hp": 10, "name": "甲"})
+    );
+    assert!(read_state(&rig, id, None)["updatedAtMs"].as_u64().unwrap() > 0);
+    // 不合 Schema 的被拒，表里不变
+    let out = rig
+        .call("state", json!({"op": "patch", "value": {"hp": "满"}}))
+        .await;
+    assert_eq!(error_of(&out), Some("schema"), "{out}");
+    assert_eq!(read_state(&rig, id, Some("hp"))["value"], 10);
+    // 写状态不上总线
+    assert!(everything.try_recv().is_none(), "写状态不产生总线事件");
+    // 这一次读到的是谁写的：进程内的是 Kotone 自己带的，独立进程的按第三方（结果标不可信）
+    let marked = now::get_with(
+        &store,
+        &now::GetArgs {
+            namespace: id.into(),
+            path: None,
+        },
+        |p| rig.host.builtin(p).unwrap_or(false),
+    )
+    .unwrap();
+    assert_eq!(
+        marked["untrusted"],
+        transport == Transport::Stdio,
+        "{marked}"
+    );
+    // 卸载：说明注销、命名空间清空（订阅方马上收到“已清空”）
+    rig.host.remove(id).await;
+    assert!(store.schema(id).is_none());
+    assert!(now::schema(
+        &store,
+        &now::SchemaArgs {
+            namespace: Some(id.into())
+        }
+    )
+    .is_err());
+    assert_eq!(read_state(&rig, id, None)["value"], Value::Null);
+    wait_frame(&frames, ChangeKind::Cleared).await;
+    // 升级：同一个 id 换一份清单再装上，登记的是新的说明
+    let upgraded =
+        test_plugin::manifest_text(id, r#""on_demand""#).replace("血量（点）", "血量（点，新版）");
+    rig.host
+        .add(
+            Manifest::from_toml(&upgraded).unwrap(),
+            launch(transport, id, r#""on_demand""#),
+        )
+        .unwrap();
+    let fields = store.schema(id).expect("升级后又登记上").fields();
+    assert_eq!(
+        fields
+            .iter()
+            .find(|f| f.path == "hp")
+            .unwrap()
+            .description
+            .as_deref(),
+        Some("血量（点，新版）")
+    );
+    assert!(everything.try_recv().is_none());
+    rig.close().await;
+}
+both!(state_goes_into_the_shared_table);
+
+/// 插件停了、崩了、出错了、报数据源不可用：宿主立刻清空它的命名空间（`state.get` 读到空），订阅方收到“已清空”帧。
+async fn state_clears_reach_subscribers(transport: Transport) {
+    let rig = rig(transport);
+    let id = test_plugin::ID;
+    let frames = rig.host.state_store().subscribe("test", &[id], 64);
+    let ok = |v: &Value| v["ok"] == true;
+    let put = |hp: i64| {
+        let rig = &rig;
+        async move {
+            let out = rig
+                .call("state", json!({"op": "put", "value": {"hp": hp}}))
+                .await;
+            assert!(ok(&out), "{out}");
+            assert_eq!(read_state(rig, id, Some("hp"))["value"], hp);
+        }
+    };
+    let cleared = |why: &'static str| {
+        let (rig, frames) = (&rig, &frames);
+        async move {
+            assert_eq!(read_state(rig, id, None)["value"], Value::Null, "{why}");
+            wait_frame(frames, ChangeKind::Cleared).await;
+        }
+    };
+
+    // 数据源不可用
+    put(1).await;
+    let out = rig
+        .call("source", json!({"source": "live", "available": false}))
+        .await;
+    assert!(ok(&out), "{out}");
+    cleared("数据源不可用").await;
+
+    // 崩了
+    put(2).await;
+    rig.call("crash", json!({})).await;
+    rig.wait_for(Status::Retrying).await;
+    cleared("崩了").await;
+    rig.wait_for(Status::Running).await;
+
+    // 停了
+    put(3).await;
+    rig.host.stop(id).await;
+    assert_eq!(rig.status(), Status::Stopped);
+    cleared("停了").await;
+
+    // 出错：重启以后再崩够 3 次
+    rig.host.restart(id).await.unwrap();
+    for n in 0..3 {
+        put(10 + n).await;
+        rig.call("crash", json!({})).await;
+        if n < 2 {
+            rig.wait_for(Status::Retrying).await;
+            cleared("崩了").await;
+            rig.wait_for(Status::Running).await;
+        }
+    }
+    rig.wait_for(Status::Error).await;
+    cleared("出错").await;
+    rig.close().await;
+}
+both!(state_clears_reach_subscribers);
+
+/// 写的身份只从连接拿：参数里写别人的命名空间、`kotone`，或者多带“我是谁”的字段，都改不了拥有者；别人的、Kotone 的命名空间
+/// 一点没变。
+async fn state_owner_comes_from_the_connection(transport: Transport) {
+    let rig = rig_with(
+        transport,
+        &[test_plugin::ID, "bridge-two"],
+        r#""on_demand""#,
+    );
+    let id = test_plugin::ID;
+    let store = rig.host.state_store().clone();
+    let out = rig
+        .call_in(
+            "bridge-two",
+            "state",
+            json!({"op": "put", "value": {"hp": 2}}),
+        )
+        .await;
+    assert_eq!(out["ok"], true, "{out}");
+    for ns in ["bridge-two", "kotone"] {
+        for op in ["put", "patch"] {
+            let out = rig
+                .call(
+                    "state",
+                    json!({"op": op, "namespace": ns, "value": {"hp": 9}}),
+                )
+                .await;
+            assert_eq!(error_of(&out), Some("not_yours"), "{op} {ns}: {out}");
+        }
+    }
+    // 参数里自己报身份：桥不认这些字段（invalid_params），命名空间写别人的照样 not_yours
+    for (op, raw, kind) in [
+        (
+            "put",
+            json!({"owner": "bridge-two", "value": {"hp": 9}}),
+            "invalid_params",
+        ),
+        (
+            "put",
+            json!({"namespace": id, "plugin": "kotone", "value": {"hp": 9}}),
+            "invalid_params",
+        ),
+        (
+            "patch",
+            json!({"caller": "kotone", "patch": {"hp": 9}}),
+            "invalid_params",
+        ),
+        (
+            "put",
+            json!({"namespace": "bridge-two", "value": {"hp": 9}}),
+            "not_yours",
+        ),
+        (
+            "patch",
+            json!({"namespace": "kotone", "patch": {"hp": 9}}),
+            "not_yours",
+        ),
+    ] {
+        let out = rig
+            .call("state", json!({"op": op, "value": {}, "raw": raw}))
+            .await;
+        assert_eq!(error_of(&out), Some(kind), "{raw}: {out}");
+    }
+    assert_eq!(
+        store.get("bridge-two", None).unwrap(),
+        Some(json!({"hp": 2}))
+    );
+    assert_eq!(store.get(id, None).unwrap(), None);
+    assert_eq!(store.get("kotone", None).unwrap(), None);
+    // 自己的照常写（写明了自己的命名空间也行）
+    let out = rig
+        .call(
+            "state",
+            json!({"op": "put", "value": {}, "raw": {"namespace": id, "value": {"hp": 1}}}),
+        )
+        .await;
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(store.get(id, None).unwrap(), Some(json!({"hp": 1})));
+    assert_eq!(
+        store.get("bridge-two", None).unwrap(),
+        Some(json!({"hp": 2}))
+    );
+    rig.close().await;
+}
+both!(state_owner_comes_from_the_connection);
+
+/// 写入频率保护：每个插件每秒最多直接写 10 次状态（put、patch 一起算），超了照样回 ok、只留最新一帧（put 替换、patch 合并进
+/// 待写的那份），窗口到点写进去——不丢最新态（ADR 075；第 2 期审查：原来超了的回 rate_limited、停在前 10 次写的值，改成断言
+/// 最后是最后写的那一份）。订阅方的帧也不多于每秒 10 帧。
+async fn state_writes_are_rate_limited(transport: Transport) {
+    let rig = rig(transport);
+    let id = test_plugin::ID;
+    // 先起来（不写状态），再等一个新的一秒
+    let out = rig
+        .call("source", json!({"source": "live", "available": true}))
+        .await;
+    assert_eq!(out["ok"], true, "{out}");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let burst = rig
+        .call(
+            "state",
+            json!({"op": "put", "value": {"hp": 0}, "count": 30, "vary": true}),
+        )
+        .await;
+    assert_eq!(burst["written"], 30, "{burst}");
+    assert_eq!(burst["errors"], json!([]), "{burst}");
+    settle(&rig, id, json!({"hp": 29})).await;
+    // patch 合并进待写的那份：超了的 hp 和后来的 name 一起写进去
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let burst = rig
+        .call(
+            "state",
+            json!({"op": "patch", "value": {"hp": 0}, "count": 20, "vary": true}),
+        )
+        .await;
+    assert_eq!(burst["written"], 20, "{burst}");
+    let out = rig
+        .call("state", json!({"op": "patch", "value": {"name": "乙"}}))
+        .await;
+    assert_eq!(out["ok"], true, "{out}");
+    settle(&rig, id, json!({"hp": 19, "name": "乙"})).await;
+    rig.close().await;
+}
+both!(state_writes_are_rate_limited);
+
+/// 等到这个插件的状态变成 `want`（尾沿合并的那一份到点写进去）。
+async fn settle(rig: &Rig, id: &str, want: Value) {
+    let start = Instant::now();
+    while rig.host.state_of(id) != Some(want.clone()) {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "等 {want} 没等到：{:?}",
+            rig.host.state_of(id)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// 待写的那份在停了、崩了、报数据源不可用时丢掉：清空以后不会被它写回来（等过了到点的时刻，命名空间还是空的，订阅方在
+/// “已清空”之后没再收到帧）。
+async fn pending_state_writes_are_dropped_when_cleared(transport: Transport) {
+    let rig = rig(transport);
+    let id = test_plugin::ID;
+    let frames = rig.host.state_store().subscribe("test", &[id], 256);
+    let burst = || {
+        let rig = &rig;
+        async move {
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            let out = rig
+                .call(
+                    "state",
+                    json!({"op": "put", "value": {"hp": 0}, "count": 30, "vary": true}),
+                )
+                .await;
+            assert_eq!(out["written"], 30, "{out}");
+        }
+    };
+    let stays_empty = |why: &'static str| {
+        let (rig, frames) = (&rig, &frames);
+        async move {
+            wait_frame(frames, ChangeKind::Cleared).await;
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert_eq!(rig.host.state_of(id), None, "{why}");
+            while let Some(change) = frames.try_recv() {
+                assert_ne!(
+                    change.kind,
+                    ChangeKind::Updated,
+                    "{why}：清空以后又写回来了"
+                );
+            }
+        }
+    };
+
+    // 报数据源不可用
+    burst().await;
+    let out = rig
+        .call("source", json!({"source": "live", "available": false}))
+        .await;
+    assert_eq!(out["ok"], true, "{out}");
+    stays_empty("数据源不可用").await;
+    let out = rig
+        .call("source", json!({"source": "live", "available": true}))
+        .await;
+    assert_eq!(out["ok"], true, "{out}");
+
+    // 崩了（宿主过一会儿自己重启，新的一次启动不写）
+    burst().await;
+    rig.call("crash", json!({})).await;
+    rig.wait_for(Status::Retrying).await;
+    stays_empty("崩了").await;
+    rig.wait_for(Status::Running).await;
+
+    // 停了
+    burst().await;
+    rig.host.stop(id).await;
+    stays_empty("停了").await;
+    rig.close().await;
+}
+both!(pending_state_writes_are_dropped_when_cleared);
+
+/// `watches` 是宿主写观察项结果的地方：插件 put / patch 带这个键被拒（not_yours），表里不变。
+async fn plugins_cannot_write_watches(transport: Transport) {
+    let rig = rig(transport);
+    let id = test_plugin::ID;
+    let out = rig
+        .call("state", json!({"op": "put", "value": {"hp": 1}}))
+        .await;
+    assert_eq!(out["ok"], true, "{out}");
+    for op in ["put", "patch"] {
+        for value in [
+            json!({"watches": {"x.y": 1}}),
+            json!({"hp": 2, "watches": null}),
+        ] {
+            let out = rig.call("state", json!({"op": op, "value": value})).await;
+            assert_eq!(error_of(&out), Some("not_yours"), "{op} {value}: {out}");
+        }
+    }
+    assert_eq!(rig.host.state_of(id), Some(json!({"hp": 1})));
+    rig.close().await;
+}
+both!(plugins_cannot_write_watches);
+
+/// 观察项的结果在 `watches.<事件全名>` 下（ADR 075 第 2 期审查）：带点的键用方括号路径读得到，`state.schema` 里有宿主生成的
+/// `watches` 子树；插件 put 整份换掉时 `watches` 留着。插件报了有数据源不可用时观察项不写（清空以后不会被它写回来），报回
+/// 可用以后照常写。
+async fn watches_write_state_only_while_sources_are_up(transport: Transport) {
+    const EVENT: &str = "bridge-test.live_ping";
+    let watch = format!(
+        "
+[[watches]]
+event = \"{EVENT}\"
+tool = \"bridge-test.whoami\"
+every_seconds = 1
+compare = \"changed\"
+field = \"pid\"
+"
+    );
+    let rig = rig_extra(
+        transport,
+        &[test_plugin::ID],
+        r#""on_demand""#,
+        &watch,
+        Limits {
+            watch_second: Duration::from_millis(50),
+            watch_floor: Duration::from_millis(20),
+            watch_idle: Duration::from_millis(20),
+            ..limits()
+        },
+    );
+    let id = test_plugin::ID;
+    let pid_path = format!(r#"watches["{EVENT}"].pid"#);
+    let pid = |rig: &Rig| read_state(rig, id, Some(&pid_path))["value"].clone();
+    let until_pid = |why: &'static str| {
+        let rig = &rig;
+        let pid = &pid;
+        async move {
+            let start = Instant::now();
+            while !pid(rig).is_number() {
+                assert!(start.elapsed() < Duration::from_secs(10), "{why}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    // 宿主按观察项生成的 watches 子树（这个插件有 [state]，合在一起登记）
+    let schema = now::schema(
+        rig.host.state_store(),
+        &now::SchemaArgs {
+            namespace: Some(id.into()),
+        },
+    )
+    .unwrap();
+    let paths: Vec<&str> = schema["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["path"].as_str())
+        .collect();
+    assert!(paths.contains(&"hp"), "{paths:?}");
+    assert!(
+        paths.contains(&format!(r#"watches["{EVENT}"]"#).as_str()),
+        "{paths:?}"
+    );
+
+    let out = rig
+        .call("source", json!({"source": "live", "available": true}))
+        .await;
+    assert_eq!(out["ok"], true, "{out}");
+    until_pid("观察项写进来").await;
+    // put 整份换掉：watches 留着
+    let out = rig
+        .call("state", json!({"op": "put", "value": {"hp": 1}}))
+        .await;
+    assert_eq!(out["ok"], true, "{out}");
+    let now_state = rig.host.state_of(id).unwrap();
+    assert_eq!(now_state["hp"], 1);
+    assert!(
+        now_state["watches"][EVENT]["pid"].is_number(),
+        "{now_state}"
+    );
+
+    // 数据源不可用：清空，观察项照样在查，但不写回来
+    let out = rig
+        .call("source", json!({"source": "live", "available": false}))
+        .await;
+    assert_eq!(out["ok"], true, "{out}");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let runs = rig.host.watch_runs(id);
+    assert_eq!(
+        runs[0].1.state,
+        WatchState::Polling,
+        "观察项还在查：{runs:?}"
+    );
+    assert_eq!(runs[0].1.failures, 0, "{runs:?}");
+    assert_eq!(rig.host.state_of(id), None, "数据源不可用时观察项不写");
+
+    // 报回可用：照常写
+    let out = rig
+        .call("source", json!({"source": "live", "available": true}))
+        .await;
+    assert_eq!(out["ok"], true, "{out}");
+    until_pid("报回可用以后照常写").await;
+    rig.close().await;
+}
+both!(watches_write_state_only_while_sources_are_up);
 
 // ---------------------------------------------------------------- 凭据
 

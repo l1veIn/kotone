@@ -132,6 +132,79 @@ fn paths_index_arrays_and_reject_empty_segments() {
     assert!(store.get("farm", Some(&"a.".repeat(150))).is_err());
 }
 
+/// 键里有点（观察项的结果在 `watches.<事件全名>` 下，事件全名带点）：方括号带引号的写法走得进去，和点分可以混着用
+/// （ADR 075 第 2 期审查）。
+#[test]
+fn bracketed_quoted_segments_reach_keys_with_dots() {
+    let store = StateStore::new();
+    store
+        .put(
+            &Owner::plugin("farm"),
+            "farm",
+            json!({"watches": {"farm.ripe": {"status": "ripe", "plots": [3, 4]}}, "a": {"b": 1}}),
+        )
+        .unwrap();
+    let get = |path: &str| store.get("farm", Some(path)).unwrap();
+    assert_eq!(get(r#"watches["farm.ripe"].status"#), Some(json!("ripe")));
+    assert_eq!(get("watches['farm.ripe'].status"), Some(json!("ripe")));
+    assert_eq!(get(r#"watches["farm.ripe"].plots[1]"#), Some(json!(4)));
+    assert_eq!(get(r#"watches["farm.ripe"]["plots"][0]"#), Some(json!(3)));
+    assert_eq!(get(r#"["a"].b"#), Some(json!(1)));
+    assert_eq!(get("a.b"), Some(json!(1)), "点分照旧");
+    // 点分走不进带点的键
+    assert_eq!(get("watches.farm.ripe.status"), None);
+    assert_eq!(
+        parse_path(r#"watches["farm.ripe"].status"#).unwrap(),
+        ["watches", "farm.ripe", "status"]
+    );
+    for bad in [
+        r#"a[""]"#,
+        r#"a["x"#,
+        r#"a["x]"#,
+        r#"a["x"]b"#,
+        r#"a.["x"]"#,
+        "a[x]",
+        "a[]",
+        "a]",
+        "a[0",
+        r#"a["x"]."#,
+        r#"a["x"].."#,
+    ] {
+        assert!(
+            matches!(parse_path(bad), Err(StateError::BadPath(_))),
+            "{bad}"
+        );
+    }
+}
+
+/// 字段表里带点的键写成带引号的方括号，拿这个路径（去掉 `[]` 的数组那段）读得到。
+#[test]
+fn field_paths_bracket_keys_with_dots() {
+    let fields = super::schema::fields(&json!({"type": "object", "properties": {
+        "watches": {"type": "object", "properties": {
+            "farm.ripe": {"type": "object", "properties": {"plot": {"type": "integer", "description": "哪块地"}}}}},
+        "gold": {"type": "integer"}}}));
+    let paths: Vec<&str> = fields.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "watches",
+            r#"watches["farm.ripe"]"#,
+            r#"watches["farm.ripe"].plot"#,
+            "gold"
+        ]
+    );
+    let store = StateStore::new();
+    store
+        .put(
+            &Owner::plugin("farm"),
+            "farm",
+            json!({"watches": {"farm.ripe": {"plot": 3}}}),
+        )
+        .unwrap();
+    assert_eq!(store.get("farm", Some(paths[2])).unwrap(), Some(json!(3)));
+}
+
 /// ADR 075 验收：第三方插件写 `kotone` 或别的插件的命名空间被拒；地基也只能写自己的。
 #[test]
 fn only_the_owner_writes_a_namespace() {

@@ -96,17 +96,26 @@ pub(crate) fn state(app: &AppHandle) -> Value {
 }
 
 /// `state.get`（ADR 075）：读 `kotone` 命名空间前先把“听”和插件的现状填进去（和 `kotone.state` 一样），别的命名空间直接读。
+/// 读到第三方插件的命名空间时这一次的结果标 `untrusted`（ADR 075 第 2 期：插件桥里登记成 Kotone 自己带的不标，别的都标）。
 pub(crate) fn state_get(app: &AppHandle, args: &now::GetArgs) -> Result<Value, HostError> {
     if args.namespace == kotone_core::state::KOTONE {
         let _ = state(app);
     }
-    now::get(kotone_core::state::global(), args)
-        .map_err(|e| HostError::InvalidArguments(e.to_string()))
+    let host = crate::plugins::host::host();
+    now::get_with(kotone_core::state::global(), args, |id| {
+        host.and_then(|h| h.builtin(id)).unwrap_or(false)
+    })
+    .map_err(|e| HostError::InvalidArguments(e.to_string()))
 }
 
-/// `state.schema`（ADR 075）：有哪些命名空间、某个命名空间的字段说明。
+/// `state.schema`（ADR 075）：有哪些命名空间、某个命名空间的字段说明。第三方插件清单写的说明这一次标 `untrusted`
+/// （和 [`state_get`] 同一条）。
 pub(crate) fn state_schema(args: &now::SchemaArgs) -> Result<Value, HostError> {
-    now::schema(kotone_core::state::global(), args).map_err(HostError::InvalidArguments)
+    let host = crate::plugins::host::host();
+    now::schema_with(kotone_core::state::global(), args, |id| {
+        host.and_then(|h| h.builtin(id)).unwrap_or(false)
+    })
+    .map_err(HostError::InvalidArguments)
 }
 
 // ---------- 按来源调一个工具 ----------

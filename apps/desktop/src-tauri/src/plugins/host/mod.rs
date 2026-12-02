@@ -340,10 +340,12 @@ fn store_settings(
 
 /// 启动时：建宿主、装上内置的（现在没有），起一直开着的，开始看游戏事件。要在事件总线装好以后调（`foundation::bus::start`）。
 pub fn init(app: &AppHandle) {
-    let config = HostConfig::new(
+    let mut config = HostConfig::new(
         kotone_core::settings::kotone_dir(),
         app.package_info().version.to_string(),
     );
+    // 插件写的状态进进程里那一张地基共享状态表（ADR 075 第 2 期）：`state.get` / `state.schema` 读的就是它
+    config.state = kotone_core::state::global().clone();
     let services = Arc::new(DesktopServices { app: app.clone() });
     let plugin_host = PluginHost::with_runtime(
         config,

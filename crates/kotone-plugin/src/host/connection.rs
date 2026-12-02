@@ -13,6 +13,7 @@ use base64::Engine;
 use kotone_core::bus::{Event, PublishError};
 use kotone_core::catalog::Caller;
 use kotone_core::output::args::{AskPlayer, DEFAULT_ASK_TIMEOUT_SECS};
+use kotone_core::state::UpdateError;
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CancelledNotification, CancelledNotificationParam,
     ClientCapabilities, ClientConfig, ClientRequest, CustomNotification, CustomRequest,
@@ -37,6 +38,7 @@ use crate::bridge::{
     WebWindowOpenParams, WebWindowState,
 };
 use crate::manifest::ResourceKind;
+use crate::state_writes::{Due, Offer, Write};
 use kotone_core::computer::input::Input;
 
 /// 一条连上的插件。
@@ -140,6 +142,104 @@ fn empty() -> Result<CustomResult, ErrorData> {
     Ok(CustomResult::new(json!({})))
 }
 
+/// 替一条连接把状态写进表（直接写的那一次、到点的定时任务共用）。
+struct StateWriter {
+    shared: Arc<Shared>,
+    managed: Arc<Managed>,
+    live: Arc<AtomicBool>,
+    generation: u64,
+}
+
+impl StateWriter {
+    fn current(&self) -> bool {
+        self.live.load(Ordering::SeqCst) && self.managed.life().generation == self.generation
+    }
+
+    /// 写进表：查 Schema（插件写的那一半，不带 `watches`）、大小（连着表里现有的 `watches` 一起算）；在表的锁里查连接还算不
+    /// 算数（停 / 崩以后在路上的写不会把命名空间写回来），表里现有的 `watches` 留着。调用方拿着这个插件的写锁。
+    fn commit(&self, value: Value) -> Result<(), ErrorData> {
+        let Some(declared) = &self.managed.manifest.state else {
+            return Err(bridge_error(
+                ErrorKind::NotDeclared,
+                "清单里没有 [state]，不能写状态",
+            ));
+        };
+        if let Err(why) = crate::json_schema::validate(&declared.schema, &value) {
+            return Err(bridge_error(
+                ErrorKind::Schema,
+                format!("状态不合清单 [state] 的 Schema：{why}"),
+            ));
+        }
+        let max = self.shared.config.limits.state_max_bytes;
+        let id = self.managed.id();
+        let written = self
+            .shared
+            .state
+            .update(&super::state::owner(id), id, |current| {
+                if !self.current() {
+                    return Err(BridgeHandler::stale());
+                }
+                let mut value = value;
+                if let (Some(watches), Some(object)) = (
+                    current.and_then(|c| c.get(super::state::WATCHES)),
+                    value.as_object_mut(),
+                ) {
+                    object.insert(super::state::WATCHES.to_string(), watches.clone());
+                }
+                let size = serde_json::to_vec(&value).map_or(usize::MAX, |b| b.len());
+                if size > max {
+                    return Err(bridge_error(
+                        ErrorKind::TooLarge,
+                        format!("状态 {size} 字节，超过了上限 {max} 字节"),
+                    ));
+                }
+                Ok(value)
+            });
+        match written {
+            Ok(_) => Ok(()),
+            Err(UpdateError::Rejected(error)) => Err(error),
+            Err(UpdateError::State(error)) => Err(bridge_error(
+                super::state::bridge_kind(&error),
+                error.to_string(),
+            )),
+        }
+    }
+
+    /// 按需的定时任务：睡到窗口到点，把待写槽里的写进去（写完就结束；槽被丢掉了、被直接写带走了、连接作废了什么都不写）。
+    /// 到点时查不过的写进插件日志（插件那时已经拿到 ok 了）。
+    async fn flush_at(self, mut at: std::time::Instant) {
+        loop {
+            tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
+            let mut slot = self.managed.state_writes.lock();
+            match slot.due(
+                self.generation,
+                std::time::Instant::now(),
+                bridge::STATE_WRITES_PER_SECOND,
+            ) {
+                Due::Nothing => return,
+                Due::Wait(next) => at = next,
+                Due::Write(value) => {
+                    if !self.current() {
+                        return;
+                    }
+                    if let Err(error) = self.commit(value) {
+                        if self.current() {
+                            self.managed.log.line(
+                                "state",
+                                &format!(
+                                    "合并后到点写进去的状态没写成（之前写进去的不变）：{}",
+                                    error.message
+                                ),
+                            );
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+    }
+}
+
 /// 宿主这一侧：每个插件连接一个。
 pub(crate) struct BridgeHandler {
     shared: Arc<Shared>,
@@ -193,50 +293,78 @@ impl BridgeHandler {
         })
     }
 
-    /// `state.put` / `state.patch`：只写自己的命名空间、按 `[state]` 的 Schema 查、不超过大小上限。
+    /// `state.put` / `state.patch`（ADR 075 第 2 期）：写进地基共享状态表里**这条连接的插件**的命名空间（身份只从连接拿，
+    /// 参数里的 `namespace` 只拿来比对：不是自己的拒绝）；要有 `[state]`；不能带 `watches`（那是宿主写观察项结果的地方）。
+    /// 每秒最多直接写 [`bridge::STATE_WRITES_PER_SECOND`] 次，超了照样回 ok、只留最新一帧（尾沿合并，`crate::state_writes`），
+    /// 窗口到点时由一个按需的定时任务写进去。直接写的查不过 Schema、大小回错误；到点时写的查不过写进插件日志。
     fn write_state(
         &self,
         namespace: Option<&str>,
-        next: impl FnOnce(Option<&Value>) -> Value,
+        write: Write,
     ) -> Result<CustomResult, ErrorData> {
         if namespace.is_some_and(|ns| ns != self.id()) {
             return Err(self.not_yours("状态的命名空间"));
         }
-        let Some(declared) = &self.managed.manifest.state else {
+        if self.managed.manifest.state.is_none() {
             return Err(bridge_error(
                 ErrorKind::NotDeclared,
                 "清单里没有 [state]，不能写状态",
             ));
+        }
+        let (Write::Put(value) | Write::Patch(value)) = &write;
+        if !value.is_object() {
+            return Err(bridge_error(
+                ErrorKind::InvalidParams,
+                "状态要是一个 JSON 对象（patch 也是）",
+            ));
+        }
+        if value.get(super::state::WATCHES).is_some() {
+            return Err(bridge_error(
+                ErrorKind::NotYours,
+                "watches 是 Kotone 写观察项结果的地方，插件不能写",
+            ));
+        }
+        let writer = self.writer();
+        let mut slot = self.managed.state_writes.lock();
+        if !self.current() {
+            slot.drop_pending();
+            return Err(Self::stale());
+        }
+        // patch 的底：表里现在的那份去掉 watches（插件写的那一半）
+        let current = || {
+            self.shared
+                .state
+                .get(self.id(), None)
+                .ok()
+                .flatten()
+                .map(super::state::plugin_part)
         };
-        let max = self.shared.config.limits.state_max_bytes;
-        // 一把锁里读-合并-写，查“连接还算数”也在锁里：停 / 崩以后在路上的写不会把命名空间写回来
-        self.shared.state.update(self.id(), |current| {
-            if !self.current() {
-                return Err(Self::stale());
+        match slot.offer(
+            self.generation,
+            std::time::Instant::now(),
+            bridge::STATE_WRITES_PER_SECOND,
+            current,
+            write,
+        ) {
+            // 拿着这把锁写：同一个插件的写按先后进表
+            Offer::Now(value) => writer.commit(value).and_then(|()| empty()),
+            Offer::Later { at, schedule } => {
+                drop(slot);
+                if schedule {
+                    self.shared.runtime.spawn(writer.flush_at(at));
+                }
+                empty()
             }
-            let value = next(current);
-            if !value.is_object() {
-                return Err(bridge_error(
-                    ErrorKind::InvalidParams,
-                    "状态要是一个 JSON 对象",
-                ));
-            }
-            let size = serde_json::to_vec(&value).map_or(usize::MAX, |b| b.len());
-            if size > max {
-                return Err(bridge_error(
-                    ErrorKind::TooLarge,
-                    format!("状态 {size} 字节，超过了上限 {max} 字节"),
-                ));
-            }
-            if let Err(why) = crate::json_schema::validate(&declared.schema, &value) {
-                return Err(bridge_error(
-                    ErrorKind::Schema,
-                    format!("状态不合清单 [state] 的 Schema：{why}"),
-                ));
-            }
-            Ok(value)
-        })?;
-        empty()
+        }
+    }
+
+    fn writer(&self) -> StateWriter {
+        StateWriter {
+            shared: self.shared.clone(),
+            managed: self.managed.clone(),
+            live: self.live.clone(),
+            generation: self.generation,
+        }
     }
 
     fn source_status(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
@@ -253,10 +381,8 @@ impl BridgeHandler {
                 format!("数据源 {} 没在清单 [[sources]] 里", p.source),
             ));
         }
-        if !p.available {
-            // 数据源不可用：旧状态不能当真（插件标准 5.1）
-            self.shared.state.clear(self.id());
-        }
+        let available = p.available;
+        // 先记下不可用、再清空：观察项写状态时在表的锁里看这个（有数据源不可用就不写），清空以后不会被写回来
         self.managed
             .sources
             .lock()
@@ -265,10 +391,15 @@ impl BridgeHandler {
                 p.source.clone(),
                 SourceState {
                     source: p.source,
-                    available: p.available,
+                    available,
                     reason: p.reason.filter(|r| !r.trim().is_empty()),
                 },
             );
+        if !available {
+            // 数据源不可用：旧状态不能当真（插件标准 5.1）；待写的那份也丢掉
+            self.managed.state_writes.lock().drop_pending();
+            self.shared.state.clear(self.id());
+        }
         self.shared.notify(&self.managed);
         empty()
     }
@@ -552,21 +683,11 @@ impl BridgeHandler {
             method::EVENT_EMIT => self.emit(&request),
             method::STATE_PUT => {
                 let p: StatePutParams = params(&request)?;
-                self.write_state(p.namespace.as_deref(), |_| p.value)
+                self.write_state(p.namespace.as_deref(), Write::Put(p.value))
             }
             method::STATE_PATCH => {
                 let p: StatePatchParams = params(&request)?;
-                if !p.patch.is_object() {
-                    return Err(bridge_error(
-                        ErrorKind::InvalidParams,
-                        "patch 要是一个 JSON 对象",
-                    ));
-                }
-                self.write_state(p.namespace.as_deref(), |current| {
-                    let mut value = current.cloned().unwrap_or_else(|| json!({}));
-                    crate::json::merge_patch(&mut value, &p.patch);
-                    value
-                })
+                self.write_state(p.namespace.as_deref(), Write::Patch(p.patch))
             }
             method::SOURCE_STATUS => self.source_status(&request),
             method::SETTINGS_GET => match self.shared.settings_values(&self.managed) {

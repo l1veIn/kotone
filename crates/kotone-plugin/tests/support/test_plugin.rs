@@ -34,10 +34,10 @@ input_schema = { type = "object", properties = { event = { type = "string" }, da
 
 [[tools]]
 name = "bridge-test.state"
-description = "写状态：put / patch，可以指定命名空间"
+description = "写状态：put / patch，可以指定命名空间；count = 连写几次（vary = 第 i 次的 hp 写成 i）；raw = 原样当桥请求的参数发"
 effect = "read"
 visible_to = ["automation"]
-input_schema = { type = "object", properties = { op = { type = "string" }, namespace = { type = "string" }, value = { type = "object" } }, required = ["op", "value"] }
+input_schema = { type = "object", properties = { op = { type = "string" }, namespace = { type = "string" }, value = { type = "object" }, count = { type = "integer" }, vary = { type = "boolean" }, raw = { type = "object" } }, required = ["op", "value"] }
 
 [[tools]]
 name = "bridge-test.source"
@@ -207,6 +207,43 @@ async fn state(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
     let op = text(&args, "op");
     let value = arg(&args, "value").clone();
     let bridge = ctx.bridge();
+    // 原样发（看宿主认不认参数里多写的东西，比如自己报的身份）
+    if let Some(raw) = args.get("raw") {
+        let method = if op == "patch" {
+            method::STATE_PATCH
+        } else {
+            method::STATE_PUT
+        };
+        let outcome = bridge.request(method, raw.clone()).await.map(drop);
+        return Ok(ToolOutput::json(match outcome {
+            Ok(()) => json!({"ok": true}),
+            Err(e) => kind(&e),
+        }));
+    }
+    // 连写几次（看写入频率保护）
+    if let Some(count) = arg(&args, "count").as_u64() {
+        let mut written = 0;
+        let mut errors = Vec::new();
+        let vary = arg(&args, "vary") == &json!(true);
+        for i in 0..count {
+            let mut value = value.clone();
+            if vary {
+                value["hp"] = json!(i);
+            }
+            let outcome = if op == "patch" {
+                bridge.state_patch(value).await
+            } else {
+                bridge.state_put(value).await
+            };
+            match outcome {
+                Ok(()) => written += 1,
+                Err(e) => errors.push(kind(&e)),
+            }
+        }
+        return Ok(ToolOutput::json(
+            json!({"written": written, "errors": errors}),
+        ));
+    }
     let outcome = match (op.as_str(), args.get("namespace")) {
         ("put", None) => bridge.state_put(value).await,
         ("patch", None) => bridge.state_patch(value).await,

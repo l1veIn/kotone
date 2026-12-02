@@ -518,7 +518,8 @@ impl StateStore {
 
     // ---------------------------------------------------------------- 读
 
-    /// 读一个命名空间（`path` 是点分路径，数组用下标：`me.gold`、`players.0.name`；None = 整份）。没有这个命名空间、
+    /// 读一个命名空间（`path` 是点分路径，数组用下标：`me.gold`、`players.0.name`；键里有点的写成带引号的方括号：
+    /// `watches["farm.ripe"].status`，见 [`parse_path`]；None = 整份）。没有这个命名空间、
     /// 清空了、路径上没有这个字段都是 `Ok(None)`。
     pub fn get(&self, namespace: &str, path: Option<&str>) -> Result<Option<Value>, StateError> {
         check_namespace(namespace)?;
@@ -843,18 +844,97 @@ fn check_namespace(namespace: &str) -> Result<(), StateError> {
     }
 }
 
-/// 点分路径 → 一段一段（空段、太长的拒绝）。
-pub(super) fn parse_path(path: &str) -> Result<Vec<String>, StateError> {
+/// 路径 → 一段一段。两种写法可以混着用：
+/// - 点分：`me.gold`、`players.0.name`（数组用下标）；
+/// - 方括号带引号（键里有点的时候用）：`watches["farm.ripe"].status`、`watches['farm.ripe']`；方括号里也可以是下标 `players[0]`。
+///
+/// 空段（`a..b`、`.a`、`a.`、`a[""]`）、括号没配对、引号里再出现同一种引号、括号后面直接跟名字（`a["b"]c`）、太长（200 字以上）
+/// 的拒绝。`state.get` 和自动化里的 `state(...)`（ADR 075 第 3 期）共用这一个。
+pub fn parse_path(path: &str) -> Result<Vec<String>, StateError> {
     let path = path.trim();
     if path.is_empty() {
         return Ok(Vec::new());
     }
+    let bad = || StateError::BadPath(path.to_string());
     if path.len() > 200 {
-        return Err(StateError::BadPath(path.to_string()));
+        return Err(bad());
     }
-    let segments: Vec<String> = path.split('.').map(str::to_string).collect();
-    if segments.iter().any(|s| s.is_empty()) {
-        return Err(StateError::BadPath(path.to_string()));
+    let chars: Vec<char> = path.chars().collect();
+    let mut segments = Vec::new();
+    let mut i = 0;
+    // 下一段从哪种写法开始：开头和 `.` 后面要一个名字，`]` 后面只能是 `.`、`[` 或者结束
+    let mut need_name = true;
+    while i < chars.len() {
+        match chars[i] {
+            '[' => {
+                let close = chars[i + 1..]
+                    .iter()
+                    .position(|c| *c == ']')
+                    .map(|p| i + 1 + p);
+                let (segment, next) = match chars.get(i + 1) {
+                    Some(&quote) if quote == '"' || quote == '\'' => {
+                        let end = chars[i + 2..]
+                            .iter()
+                            .position(|c| *c == quote)
+                            .map(|p| i + 2 + p)
+                            .ok_or_else(bad)?;
+                        if chars.get(end + 1) != Some(&']') {
+                            return Err(bad());
+                        }
+                        (chars[i + 2..end].iter().collect::<String>(), end + 2)
+                    }
+                    _ => {
+                        let close = close.ok_or_else(bad)?;
+                        let inner: String = chars[i + 1..close].iter().collect();
+                        if inner.is_empty() || !inner.bytes().all(|b| b.is_ascii_digit()) {
+                            return Err(bad());
+                        }
+                        (inner, close + 1)
+                    }
+                };
+                if segment.is_empty() || (need_name && !segments.is_empty()) {
+                    return Err(bad());
+                }
+                segments.push(segment);
+                i = next;
+                need_name = false;
+                match chars.get(i) {
+                    None | Some('[') => {}
+                    Some('.') => {
+                        i += 1;
+                        need_name = true;
+                        if i == chars.len() {
+                            return Err(bad());
+                        }
+                    }
+                    Some(_) => return Err(bad()),
+                }
+            }
+            '.' | ']' => return Err(bad()),
+            _ => {
+                if !need_name {
+                    return Err(bad());
+                }
+                let end = chars[i..]
+                    .iter()
+                    .position(|c| *c == '.' || *c == '[' || *c == ']')
+                    .map_or(chars.len(), |p| i + p);
+                segments.push(chars[i..end].iter().collect());
+                i = end;
+                need_name = false;
+                match chars.get(i) {
+                    None | Some('[') => {}
+                    Some('.') => {
+                        i += 1;
+                        need_name = true;
+                        if i == chars.len() || chars[i] == '.' || chars[i] == '[' {
+                            return Err(bad());
+                        }
+                    }
+                    Some(_) => return Err(bad()),
+                }
+            }
+        }
     }
     Ok(segments)
 }

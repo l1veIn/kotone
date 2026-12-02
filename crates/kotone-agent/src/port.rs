@@ -421,8 +421,14 @@ impl<H: BuiltinHost> Runner<H> {
         if envelope.ok {
             let mut result = envelope.result.unwrap_or_else(|| json!({}));
             let images = take_images(&mut result);
+            // 这一次读到的是第三方插件写的状态或说明（`state.get` / `state.schema`，ADR 075 第 2 期）：能力不标不可信（自动化
+            // 要能读），这一次的结果标
+            let reads_state = tool == kotone_core::catalog::state::GET
+                || tool == kotone_core::catalog::state::SCHEMA;
+            let untrusted = reads_state && result["untrusted"] == true;
             let mut outcome = ToolOutcome::ok(result.to_string());
             outcome.images = images;
+            outcome.untrusted = untrusted;
             outcome
         } else {
             let error = envelope
@@ -648,7 +654,9 @@ impl<H: BuiltinHost> Runner<H> {
             // 由 `call` 直接交给桌面（要带上调用 id、取消和“每次询问”），不会走到这里。
             Source::Exec => ToolOutcome::error(format!("{} 在这里不可用", entry.name)),
         };
-        outcome.untrusted = entry.untrusted;
+        // 能力标了不可信的一律标；工具服务的结果这一次说是别人写的（`state.get` 读到第三方插件的命名空间）也标
+        let this_call = entry.source == Source::Service && outcome.untrusted;
+        outcome.untrusted = entry.untrusted || this_call;
         outcome
     }
 }

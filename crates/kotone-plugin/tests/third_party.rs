@@ -538,6 +538,44 @@ async fn watches_over_http_send_events_and_write_state() {
     })
     .await;
     assert_eq!(state[WATCH_STATE_KEY]["farm.ripe"]["plot"], 3);
+    // 观察项的结果就在地基共享状态表里这个插件的命名空间（ADR 075 第 2 期，和 state.put 同一份）：state.get 读得到；
+    // 第三方插件写的，这一次的结果标不可信。事件全名里有点：点分路径走不进 `farm.ripe` 这个键，方括号带引号的走得进（第 2 期
+    // 审查）。没有 [state]、只有观察项的插件也登记了 Schema（宿主生成的 watches 子树），state.schema 查得到、标不可信。
+    let store = rig.host.state_store().clone();
+    let frames = store.subscribe("test", &["farm"], 16);
+    let read = |path: &str| {
+        kotone_core::catalog::state::get_with(
+            &store,
+            &kotone_core::catalog::state::GetArgs {
+                namespace: "farm".into(),
+                path: Some(path.into()),
+            },
+            |p| rig.host.builtin(p).unwrap_or(false),
+        )
+        .unwrap()
+    };
+    let got = read(WATCH_STATE_KEY);
+    assert_eq!(got["value"]["farm.ripe"]["plot"], 3, "{got}");
+    assert_eq!(got["untrusted"], true, "{got}");
+    let got = read(r#"watches["farm.ripe"].plot"#);
+    assert_eq!(got["value"], 3, "{got}");
+    assert_eq!(read("watches.farm.ripe.plot")["value"], Value::Null);
+    let schema = kotone_core::catalog::state::schema_with(
+        &store,
+        &kotone_core::catalog::state::SchemaArgs {
+            namespace: Some("farm".into()),
+        },
+        |p| rig.host.builtin(p).unwrap_or(false),
+    )
+    .unwrap();
+    assert_eq!(schema["untrusted"], true, "{schema}");
+    let field = schema["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == r#"watches["farm.ripe"].plot"#)
+        .unwrap_or_else(|| panic!("{schema}"));
+    assert_eq!(field["description"], "哪块地");
     assert!(
         tokio::time::timeout(Duration::from_millis(300), seen.recv())
             .await
@@ -555,9 +593,14 @@ async fn watches_over_http_send_events_and_write_state() {
     assert_eq!(event.field("to"), Some(&json!("ripe")));
     assert_eq!(event.field("plot"), Some(&json!(3)));
     assert_eq!(server.watches_view()[0]["status"]["state"], "polling");
-    // 插件停了：状态清掉，不再调
+    // 插件停了：状态清掉（订阅方收到“已清空”），不再调
     server.disconnect().await;
     assert_eq!(rig.host.state_of("farm"), None);
+    until("订阅方收到已清空", || {
+        std::iter::from_fn(|| frames.try_recv())
+            .find(|c| c.kind == kotone_core::state::ChangeKind::Cleared)
+    })
+    .await;
     *farm.status.lock().unwrap() = "growing".into();
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(rig.host.state_of("farm"), None, "停了以后不再写");

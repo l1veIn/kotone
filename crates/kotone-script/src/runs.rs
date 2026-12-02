@@ -206,6 +206,67 @@ pub fn program_view(value: &Value, untrusted: bool) -> Value {
     serde_json::json!({ "status": status })
 }
 
+/// 别人写的字拿掉（ADR 046 D4，ADR 075 第 2 期审查）：字符串一律换成 null（程序里是 nil），数字、布尔、null 和对象、数组的
+/// 结构照旧。程序能拿第三方插件写的状态做判断（`gold >= 3000`、`alive`），但拿不到它写的字，没法把字拼进 `say` / `line` /
+/// `card` / `ask`。对象的键照旧（结构的一部分）。`state.get` 读到第三方插件命名空间时用（[`state_program_view`]），自动化里
+/// 的 `state(...)`（ADR 075 第 3 期）复用这一个。
+pub fn without_text(value: &Value) -> Value {
+    match value {
+        Value::String(_) => Value::Null,
+        Value::Array(items) => Value::Array(items.iter().map(without_text).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), without_text(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// 程序拿到的 `state.get` / `state.schema` 结果（ADR 075 第 2 期审查）。这一次结果标了 `untrusted`（读到第三方插件的命名空间）
+/// 时，别人写的字拿掉（[`without_text`]）：`state.get` 拿掉 `value` 里的字；`state.schema` 拿掉说明（`label`、Schema、字段表里的
+/// 字），命名空间名和 `owner`（地基查过格式的 id）照给。没标的（`kotone`、Kotone 自己带的插件）原样给；没写 `untrusted` 的当
+/// 不可信。`result` 是工具服务的结果（对象；是 JSON 文字也认）。
+pub fn state_program_view(result: &Value) -> Value {
+    let parsed;
+    let result = match result {
+        Value::String(text) => {
+            parsed = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+            &parsed
+        }
+        other => other,
+    };
+    if result.get("untrusted") == Some(&Value::Bool(false)) {
+        return result.clone();
+    }
+    // state.get：只有 value 是插件写的
+    if result.get("value").is_some() {
+        let mut out = result.clone();
+        if let Some(value) = out.get_mut("value") {
+            *value = without_text(value);
+        }
+        return out;
+    }
+    // state.schema：除了 id 都拿掉字
+    let keep_ids = |stripped: &mut Value, original: &Value| {
+        for key in ["namespace", "owner"] {
+            if let (Some(slot), Some(id)) = (stripped.get_mut(key), original.get(key)) {
+                *slot = id.clone();
+            }
+        }
+    };
+    let mut out = without_text(result);
+    keep_ids(&mut out, result);
+    if let (Some(Value::Array(items)), Some(Value::Array(originals))) =
+        (out.get_mut("namespaces"), result.get("namespaces"))
+    {
+        for (item, original) in items.iter_mut().zip(originals) {
+            keep_ids(item, original);
+        }
+    }
+    out
+}
+
 /// 不可信的工具没成时程序拿到的原因：只有“没成”，具体原因（可能带着别人写的字）只记进日志（D4）。
 pub const UNTRUSTED_FAILURE: &str = "没成";
 

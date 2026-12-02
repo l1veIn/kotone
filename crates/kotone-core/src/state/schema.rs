@@ -45,7 +45,8 @@ impl NamespaceSchema {
 /// 字段表里的一行。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Field {
-    /// 路径：对象的字段用点连，数组的每一项写 `[]`（例如 `playing[].game`）。
+    /// 路径：对象的字段用点连，数组的每一项写 `[]`（例如 `playing[].game`）；键里有点的写成带引号的方括号
+    /// （`watches["farm.ripe"].plot`）。
     pub path: String,
     /// JSON Schema 的 `type`（几种的用 ` | ` 连；没写是空）。
     #[serde(rename = "type")]
@@ -72,11 +73,7 @@ fn walk(schema: &Value, prefix: &str, depth: usize, out: &mut Vec<Field>) {
     }
     if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
         for (key, child) in properties {
-            let path = if prefix.is_empty() {
-                key.clone()
-            } else {
-                format!("{prefix}.{key}")
-            };
+            let path = join(prefix, key);
             out.push(Field {
                 path: path.clone(),
                 kind: type_of(child),
@@ -90,6 +87,20 @@ fn walk(schema: &Value, prefix: &str, depth: usize, out: &mut Vec<Field>) {
         let path = format!("{prefix}[]");
         if items.get("properties").is_some() {
             walk(items, &path, depth + 1, out);
+        }
+    }
+}
+
+/// 路径接上一个键：普通的用点连；键里有点、方括号、引号（或者是空的）时写成带引号的方括号（`watches["farm.ripe"]`），和
+/// `state.get` 的路径（[`super::parse_path`]）是同一种写法。
+fn join(prefix: &str, key: &str) -> String {
+    let plain = !key.is_empty() && !key.contains(['.', '[', ']', '"', '\'']);
+    match (prefix.is_empty(), plain) {
+        (true, true) => key.to_string(),
+        (false, true) => format!("{prefix}.{key}"),
+        (_, false) => {
+            let quote = if key.contains('"') { '\'' } else { '"' };
+            format!("{prefix}[{quote}{key}{quote}]")
         }
     }
 }

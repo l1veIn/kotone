@@ -44,6 +44,8 @@ pub mod manifest;
 pub mod naming;
 pub mod schema_check;
 pub mod sdk;
+#[cfg(any(feature = "host", feature = "testing"))]
+mod state_writes;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod validate;

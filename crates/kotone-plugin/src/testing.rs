@@ -17,7 +17,8 @@
 //! **规矩和真宿主一样**（`docs/plugin-standard.md` 第 5、6 节；同一份规矩的放在标准侧两边共用：问玩家
 //! [`bridge::question_from_elicitation`]、键名 [`bridge::key_known`]、每秒件数 [`bridge::EVENTS_PER_SECOND`]）：
 //! 清单有 ✗ 的装不上（默认按第三方查，[`Fake::builtin`]）；事件要登记、在自己的命名空间、合 Schema，每秒最多 20 件，要的
-//! 数据开关关着回 `source_off`；状态要有 `[state]`、只写自己的、合 Schema、不超过 256 KB；`input.*` 只认这一次的令牌；
+//! 数据开关关着回 `source_off`；状态要有 `[state]`、只写自己的、不带 `watches`、合 Schema、不超过 256 KB，每秒最多直接写 10 次、
+//! 超了只留最新一帧（到点写进去，查不过的记进日志）；`input.*` 只认这一次的令牌；
 //! 伙伴在不在出声、麦克风要声明共享资源；第三方插件问玩家回 `denied`；工具调用默认 10 秒、报进度延长、总上限 60 秒；
 //! 日志只收 warning 以上；参数不对的照样回 `invalid_params`、`not_yours`。
 //!
@@ -69,6 +70,7 @@ use crate::bridge::{
     Synthesized, WebWindowCookiesParams, WebWindowOpenParams, WebWindowState,
 };
 use crate::sdk::PluginServer;
+use crate::state_writes::{Due, Offer, Write};
 use crate::{Manifest, ResourceKind};
 
 /// 假宿主装插件时的设定（都有默认值）。
@@ -213,6 +215,8 @@ struct Recorded {
     callback: Option<Callback>,
     /// 这一秒从什么时候起算、发了几件（[`bridge::EVENTS_PER_SECOND`]）。
     window: Option<(std::time::Instant, usize)>,
+    /// 写状态的窗口和待写槽（[`bridge::STATE_WRITES_PER_SECOND`]，超了只留最新一帧，和真宿主同一份做法）。
+    state_writes: crate::state_writes::Coalescer,
     /// 存着的设置（短名 → 值）和版本。
     settings: serde_json::Map<String, Value>,
     settings_version: u32,
@@ -233,6 +237,65 @@ struct Shared {
 impl Shared {
     fn lock(&self) -> std::sync::MutexGuard<'_, Recorded> {
         self.recorded.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// 写进去之前查：对象、不超过 256 KB、合清单 `[state]` 的 Schema（和真宿主一样）。
+    fn check_state(&self, value: Value) -> Result<Value, ErrorData> {
+        let Some(declared) = &self.manifest.state else {
+            return Err(refuse(
+                ErrorKind::NotDeclared,
+                "清单里没有 [state]，不能写状态",
+            ));
+        };
+        if !value.is_object() {
+            return Err(refuse(ErrorKind::InvalidParams, "状态要是一个 JSON 对象"));
+        }
+        let size = serde_json::to_vec(&value).map_or(usize::MAX, |b| b.len());
+        if size > STATE_MAX_BYTES {
+            return Err(refuse(
+                ErrorKind::TooLarge,
+                format!("状态 {size} 字节，超过了上限 {STATE_MAX_BYTES} 字节"),
+            ));
+        }
+        if let Err(why) = crate::json_schema::validate(&declared.schema, &value) {
+            return Err(refuse(
+                ErrorKind::Schema,
+                format!("状态不合清单 [state] 的 Schema：{why}"),
+            ));
+        }
+        Ok(value)
+    }
+}
+
+/// 观察项结果的键（宿主写的，插件不能写；和真宿主一样）。
+const WATCHES: &str = "watches";
+
+/// 按需的定时任务（和真宿主一样）：睡到窗口到点，把待写槽里的写进去；查不过的记进日志（[`FakeHost::logs`]，`warning`）。
+async fn flush_state_at(shared: Arc<Shared>, mut at: std::time::Instant) {
+    loop {
+        tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
+        let mut recorded = shared.lock();
+        match recorded.state_writes.due(
+            0,
+            std::time::Instant::now(),
+            bridge::STATE_WRITES_PER_SECOND,
+        ) {
+            Due::Nothing => return,
+            Due::Wait(next) => at = next,
+            Due::Write(value) => {
+                match shared.check_state(value) {
+                    Ok(value) => recorded.state = Some(value),
+                    Err(error) => recorded.logs.push(Logged {
+                        level: "warning".into(),
+                        message: format!(
+                            "Kotone：合并后到点写进去的状态没写成（之前写进去的不变）：{}",
+                            error.message
+                        ),
+                    }),
+                }
+                return;
+            }
+        }
     }
 }
 
@@ -334,7 +397,7 @@ impl FakeClient {
     fn write_state(
         &self,
         namespace: Option<&str>,
-        next: impl FnOnce(Option<&Value>) -> Value,
+        write: Write,
     ) -> Result<CustomResult, ErrorData> {
         if namespace.is_some_and(|ns| ns != self.id()) {
             return Err(refuse(
@@ -342,32 +405,52 @@ impl FakeClient {
                 format!("状态的命名空间只能是自己的（{}）", self.id()),
             ));
         }
-        let Some(declared) = &self.shared.manifest.state else {
+        if self.shared.manifest.state.is_none() {
             return Err(refuse(
                 ErrorKind::NotDeclared,
                 "清单里没有 [state]，不能写状态",
             ));
-        };
-        let mut recorded = self.shared.lock();
-        let value = next(recorded.state.as_ref());
+        }
+        let (Write::Put(value) | Write::Patch(value)) = &write;
         if !value.is_object() {
-            return Err(refuse(ErrorKind::InvalidParams, "状态要是一个 JSON 对象"));
-        }
-        let size = serde_json::to_vec(&value).map_or(usize::MAX, |b| b.len());
-        if size > STATE_MAX_BYTES {
             return Err(refuse(
-                ErrorKind::TooLarge,
-                format!("状态 {size} 字节，超过了上限 {STATE_MAX_BYTES} 字节"),
+                ErrorKind::InvalidParams,
+                "状态要是一个 JSON 对象（patch 也是）",
             ));
         }
-        if let Err(why) = crate::json_schema::validate(&declared.schema, &value) {
+        if value.get(WATCHES).is_some() {
             return Err(refuse(
-                ErrorKind::Schema,
-                format!("状态不合清单 [state] 的 Schema：{why}"),
+                ErrorKind::NotYours,
+                "watches 是 Kotone 写观察项结果的地方，插件不能写",
             ));
         }
-        recorded.state = Some(value);
-        empty()
+        let mut recorded = self.shared.lock();
+        let Recorded {
+            state,
+            state_writes,
+            ..
+        } = &mut *recorded;
+        // 每秒最多直接写 10 次，超了照样回 ok、只留最新一帧，到点写进去（和真宿主一样）
+        match state_writes.offer(
+            0,
+            std::time::Instant::now(),
+            bridge::STATE_WRITES_PER_SECOND,
+            || state.clone(),
+            write,
+        ) {
+            Offer::Now(value) => {
+                let value = self.shared.check_state(value)?;
+                recorded.state = Some(value);
+                empty()
+            }
+            Offer::Later { at, schedule } => {
+                drop(recorded);
+                if schedule {
+                    tokio::spawn(flush_state_at(self.shared.clone(), at));
+                }
+                empty()
+            }
+        }
     }
 
     fn needs(&self, kind: ResourceKind, what: &str) -> Result<(), ErrorData> {
@@ -417,18 +500,11 @@ impl FakeClient {
             method::EVENT_EMIT => self.emit(&request),
             method::STATE_PUT => {
                 let p: StatePutParams = params(&request)?;
-                self.write_state(p.namespace.as_deref(), |_| p.value)
+                self.write_state(p.namespace.as_deref(), Write::Put(p.value))
             }
             method::STATE_PATCH => {
                 let p: StatePatchParams = params(&request)?;
-                if !p.patch.is_object() {
-                    return Err(refuse(ErrorKind::InvalidParams, "patch 要是一个 JSON 对象"));
-                }
-                self.write_state(p.namespace.as_deref(), |current| {
-                    let mut value = current.cloned().unwrap_or_else(|| json!({}));
-                    crate::json::merge_patch(&mut value, &p.patch);
-                    value
-                })
+                self.write_state(p.namespace.as_deref(), Write::Patch(p.patch))
             }
             method::SOURCE_STATUS => {
                 let p: SourceStatusParams = params(&request)?;
@@ -446,8 +522,9 @@ impl FakeClient {
                 }
                 let mut recorded = self.shared.lock();
                 if !p.available {
-                    // 数据源不可用：旧状态不能当真（插件标准 5.1）
+                    // 数据源不可用：旧状态不能当真（插件标准 5.1）；待写的那份也丢掉
                     recorded.state = None;
+                    recorded.state_writes.drop_pending();
                 }
                 recorded
                     .sources
@@ -1235,6 +1312,8 @@ impl FakeHost {
     /// 关掉（断开连接，等插件结束）。
     pub async fn close(self) {
         self.ct.cancel();
+        // 连接断了：待写的那份丢掉（和真宿主一样）
+        self.shared.lock().state_writes.drop_pending();
         if let Some(running) = self.running.lock().await.take() {
             let _ = running.cancel().await;
         }

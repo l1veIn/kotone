@@ -616,6 +616,70 @@ async fn every_refusal_of_the_real_host_is_kept() {
     }
     assert_eq!(kinds.iter().filter(|k| *k == "ok").count(), 20, "{kinds:?}");
     assert!(kinds[20..].iter().all(|k| k == "rate_limited"), "{kinds:?}");
+    // 写状态每秒最多直接写 10 次（put、patch 一起算，ADR 075 第 2 期）；超了照样回 ok、只留最新一帧，到点写进去——不丢最新态
+    // （第 2 期审查：原来超了的回 rate_limited、停在第 10 次的 {"hp": 9}，改成尾沿合并以后最后是最后写的 {"hp": 14}）
+    let settle = |want: Value| {
+        let host = &host;
+        async move {
+            let start = std::time::Instant::now();
+            while host.state() != Some(want.clone()) {
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "等 {want} 没等到：{:?}",
+                    host.state()
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let mut kinds = Vec::new();
+    for n in 0..15 {
+        let (name, params) = if n % 2 == 0 {
+            (method::STATE_PUT, json!({"value": {"hp": n}}))
+        } else {
+            (method::STATE_PATCH, json!({"patch": {"hp": n}}))
+        };
+        let out = bridge_call(&host, name, params).await;
+        kinds.push(out["error"].as_str().unwrap_or("ok").to_string());
+    }
+    assert_eq!(kinds, vec!["ok"; 15], "{kinds:?}");
+    settle(json!({"hp": 14})).await;
+    // 合并进槽的 patch 一起写进去；到点时查不过 Schema 的不写、记进日志（插件已经拿到 ok 了）
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    for n in 0..10 {
+        let out = bridge_call(&host, method::STATE_PUT, json!({"value": {"hp": n}})).await;
+        assert!(out["error"].is_null(), "{out}");
+    }
+    let out = bridge_call(&host, method::STATE_PATCH, json!({"patch": {"name": "乙"}})).await;
+    assert!(out["error"].is_null(), "{out}");
+    settle(json!({"hp": 9, "name": "乙"})).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    for _ in 0..10 {
+        let out = bridge_call(&host, method::STATE_PATCH, json!({"patch": {"hp": 1}})).await;
+        assert!(out["error"].is_null(), "{out}");
+    }
+    let out = bridge_call(&host, method::STATE_PATCH, json!({"patch": {"hp": "满血"}})).await;
+    assert!(out["error"].is_null(), "超了的先回 ok：{out}");
+    let start = std::time::Instant::now();
+    while !host.logs().iter().any(|l| l.message.contains("没写成")) {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            host.logs()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(host.state(), Some(json!({"hp": 1, "name": "乙"})));
+    // watches 是宿主的：插件写不了
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    for (name, params) in [
+        (method::STATE_PUT, json!({"value": {"watches": {}}})),
+        (method::STATE_PATCH, json!({"patch": {"watches": null}})),
+    ] {
+        let out = bridge_call(&host, name, params).await;
+        assert_eq!(out["error"], "not_yours", "{out}");
+    }
     host.close().await;
 
     // 没有 [state] 的插件不能写状态

@@ -564,7 +564,7 @@ pub enum ErrorKind {
     NotDeclared,
     /// 数据不合清单里的 Schema。
     Schema,
-    /// 太快了（每个插件每秒 20 件事）。
+    /// 太快了（每个插件每秒 20 件事）。写状态不用它：超频只留最新一帧（[`STATE_WRITES_PER_SECOND`]）。
     RateLimited,
     /// 不是自己的（别人的命名空间、凭据名里带别的插件）。
     NotYours,
@@ -688,6 +688,11 @@ pub fn valid_secret_name(name: &str) -> bool {
 /// 每个插件每秒最多发几件事（和 Kotone 总线每个来源的上限一样，`kotone_core::bus::RATE_LIMIT`；宿主的测试锁住）。按“从这一秒
 /// 的第一件起算 1 秒”数，超了的回 [`ErrorKind::RateLimited`]。
 pub const EVENTS_PER_SECOND: usize = 20;
+
+/// 每个插件每秒最多直接写几次状态（`state.put` 和 `state.patch` 一起算，ADR 075 第 2 期“插件写入频率保护”；宿主写的观察项
+/// 结果不算）。按“从这一秒的第一次起算 1 秒”数；超了**不拒绝**、照样回 ok，只留最新一帧（尾沿合并：`put` 替换、`patch`
+/// 合并进待写的那份，窗口到点时写进去；到点时查不过 Schema、大小的写进插件日志）。真宿主和假宿主用这同一个数和同一份做法。
+pub const STATE_WRITES_PER_SECOND: usize = 10;
 
 /// 入口回调里借的按键认得的键名（不分大小写）：组合键用 `+` 连（`Shift+Enter`、`Ctrl+V`），每一段是这里的一个，或者一个
 /// 字母 / 数字，或者 `F1`–`F24`。和 Kotone 发键那一处认的一样（外壳的测试锁住）。

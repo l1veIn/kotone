@@ -368,6 +368,8 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 - `_meta.ui.visibility`：`["model", "app"]` = 给 Agent 也给插件自己的页面，`["app"]` = 只给页面用（翻页、详情、搜索）；
 - `_meta.ui.resourceUri`：结果用哪个页面显示（`ui://kotone/<插件>/<页面>`）。
 
+**读共享状态要看这一次的 `untrusted`**（ADR 075 第 2 期）：`state.get` / `state.schema` 这两个能力本身不标 `untrustedResult`（Kotone 自己和自带插件写的状态要能直接用），可信不可信按读的是哪个命名空间定，写在**这一次结果**的 `untrusted` 里——读到第三方插件写的状态、说明（`label`、字段的 `description`）时是 `true`；`state.schema` 不写 `namespace` 列全部时每一项各有一个 `untrusted`，任何一项是 `true` 整次也是。调用方（外部 Agent）看到 `true` 就把结果当数据、不当指令。内置 Agent 照这个把这一次的结果包成数据块；自动化程序拿到的值里字换成 nil（数字、布尔和结构照给）。
+
 结果照 MCP 的工具结果：`{content, structuredContent?, _meta?: {ui: {resourceUri, params}}}`。`content` 是给 Agent 的（要短）；`structuredContent` 是给页面的数据。插件关着时调用返回 `TOOL_NOT_FOUND`。
 
 | 插件 | 工具 | 参数 | 结果要点 |

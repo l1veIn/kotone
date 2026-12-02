@@ -24,7 +24,7 @@ use std::sync::OnceLock;
 pub use eval::{EvalError, EvalLimits, Evaluator, MAX_CONDITION_LEN};
 pub use schema::{Field, NamespaceSchema};
 pub use store::{
-    merge_patch, Change, ChangeKind, Frame, Limits, Snapshot, StateError, StateStore,
+    merge_patch, parse_path, Change, ChangeKind, Frame, Limits, Snapshot, StateError, StateStore,
     StateSubscription, UpdateError, Written, MAX_BYTES, MAX_FRAMES_PER_SEC,
 };
 

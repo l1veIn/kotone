@@ -1,6 +1,6 @@
 //! 观察项（清单 `[[watches]]`，插件标准 3.14，ADR 065 第 5 期“观察项挪进插件桥”）：宿主替插件隔一阵子调一次它的只读工具，
 //! 比较结果，变了就发清单里登记的事件（只进自动化，和插件经桥发的同一条路：登记、数据开关、Schema、每秒 20 件），结果顺便
-//! 写进这个插件的状态快照（`watches.<事件全名>`，给 ADR 075 用，和 `state.put` 同一份）。
+//! 写进这个插件在地基共享状态表里的命名空间（`watches.<事件全名>`，ADR 075 第 2 期，和 `state.put` 同一份）。
 //!
 //! - **什么时候查**：插件在跑、玩家没在插件页关掉它，并且 [`WatchPolicy`] 允许（第三方插件：服务器被信任过；挂在游戏上的
 //!   观察项：那些游戏开着，或者关了不到 [`super::Limits::watch_game_grace`]）。能查时马上查一次（**第一次只记底，不发**），
@@ -354,12 +354,15 @@ fn apply(
 }
 
 /// 观察项的结果写进插件的状态快照 `watches.<事件全名>`（宿主写的，不按插件 `[state]` 的 Schema 查；大小上限照旧）。插件停了、
-/// 崩了以后在路上的写不会把快照写回来（和 `state.put` 一样在锁里查连接还算不算数）。
+/// 崩了以后在路上的写不会把快照写回来（和 `state.put` 一样在锁里查连接还算不算数）。插件报了有数据源不可用时不写（直到它
+/// 报回可用）：那时命名空间刚清空，旧结果不能当真（ADR 075 第 2 期审查）。也在表的锁里查——插件报不可用时先记下、再清空。
 fn write_state(shared: &Shared, managed: &Managed, generation: u64, event: &str, value: &Value) {
     let max = shared.config.limits.state_max_bytes;
     let clean_value = clean(value);
-    let _ = shared.state.update(managed.id(), |current| {
-        if !current_conn(managed, generation) {
+    // 用这个插件的身份写它自己的命名空间（地基共享状态表，ADR 075 第 2 期：和 `state.put` 同一份，`state.get` 读得到）
+    let owner = super::state::owner(managed.id());
+    let _ = shared.state.update(&owner, managed.id(), |current| {
+        if !current_conn(managed, generation) || source_down(managed) {
             return Err(());
         }
         let mut next = current
@@ -384,6 +387,16 @@ fn write_state(shared: &Shared, managed: &Managed, generation: u64, event: &str,
         }
         Ok(next)
     });
+}
+
+/// 插件报了有数据源不可用（还没报回可用）。
+fn source_down(managed: &Managed) -> bool {
+    managed
+        .sources
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .values()
+        .any(|s| !s.available)
 }
 
 /// 写状态时查连接：这一次启动的、还在跑。

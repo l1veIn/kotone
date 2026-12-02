@@ -4,10 +4,10 @@
 //!   `kotone_mcp::process::spawn_server`——Job Object、环境变量白名单、Kotone 是管理员时降到普通权限，降不下来就不启动）。
 //!   Streamable HTTP 也接上了（[`Launch::Http`]，用 `kotone-mcp` 现成的传输）。
 //! - **宿主服务**（[`connection`] 里的 `BridgeHandler`）：发事件（只能发清单登记过的、按 Schema 校验、每秒 20 件，接
-//!   ADR 057 的总线，来源是这个插件）；`state.put` / `state.patch`（[`StateStore`]，给 075 留口子）；`source.status`
-//!   （进 `kotone.state`，[`PluginHost::kotone_state`]）；凭据（`<id>:<名字>`，只能读写自己的）；数据目录；下载、登录小窗、
-//!   伙伴出声状态（经 [`Services`] 注入，外壳实现）；合成只在入口回调里能用；`elicitation/create` 映射到“问玩家”；
-//!   `notifications/message` 收进插件日志。
+//!   ADR 057 的总线，来源是这个插件）；`state.put` / `state.patch`（写进地基共享状态表里自己的命名空间，ADR 075 第 2 期，
+//!   [`state`]：表由 [`HostConfig::state`] 给）；`source.status`（进 `kotone.state`，[`PluginHost::kotone_state`]）；
+//!   凭据（`<id>:<名字>`，只能读写自己的）；数据目录；下载、登录小窗、伙伴出声状态（经 [`Services`] 注入，外壳实现）；
+//!   合成只在入口回调里能用；`elicitation/create` 映射到“问玩家”；`notifications/message` 收进插件日志。
 //! - **入口回调和共享资源**（第 3 期，[`entry`]）：清单 `[[methods]]` 登记进地基的方法挑选（[`PluginHost::methods`]），
 //!   工具类方法在输入锁下回调、借原语、3 秒硬上限（[`PluginHost::call_method`]）；`[[resources]]` 声明了才给
 //!   （[`PluginHost::resources`]、[`PluginHost::avoid_zones`]）。
@@ -45,7 +45,6 @@ use serde_json::{json, Value};
 use tokio::runtime::Handle;
 
 pub use entry::InputPorts;
-pub use state::StateStore;
 /// 问玩家、下载用的取消令牌（[`Services::ask_player`]、[`Services::download`]）。
 pub use tokio_util::sync::CancellationToken;
 pub use watch::{interval as watch_interval, STATE_KEY as WATCH_STATE_KEY};
@@ -176,6 +175,9 @@ pub struct HostConfig {
     /// Kotone 的版本（握手时告诉插件）。
     pub kotone_version: String,
     pub limits: Limits,
+    /// 插件写状态写进的那张地基共享状态表（ADR 075 第 2 期）：每个插件写自己的命名空间 `<id>`，`state.get` 读的就是它。
+    /// 外壳给进程里那一张（`kotone_core::state::global()`）；[`HostConfig::new`] 给一张新的（测试各用各的）。
+    pub state: kotone_core::state::StateStore,
 }
 
 impl HostConfig {
@@ -184,6 +186,7 @@ impl HostConfig {
             home: home.into(),
             kotone_version: kotone_version.into(),
             limits: Limits::default(),
+            state: kotone_core::state::StateStore::new(),
         }
     }
 }
@@ -648,6 +651,9 @@ pub(crate) struct Managed {
     watch_retry: Mutex<Vec<String>>,
     /// 插件报了失效的 `secret` 设置（短名 → 原因，插件没写原因是空的）：插件页显示“重新登录”。
     invalid: Mutex<BTreeMap<String, String>>,
+    /// 经桥写状态的窗口和待写槽（每秒最多直接写 [`crate::bridge::STATE_WRITES_PER_SECOND`] 次，超了只留最新一帧，ADR 075
+    /// 第 2 期）。
+    state_writes: state::Writes,
 }
 
 impl Managed {
@@ -750,7 +756,8 @@ pub(crate) struct Shared {
     config: HostConfig,
     services: Arc<dyn Services>,
     bus: Arc<Bus>,
-    state: StateStore,
+    /// 地基共享状态表（[`HostConfig::state`] 那一张）。
+    state: kotone_core::state::StateStore,
     plugins: Mutex<BTreeMap<String, Arc<Managed>>>,
     runtime: Handle,
     /// 借给入口回调的电脑操作（外壳给，[`PluginHost::set_input`]）。
@@ -786,12 +793,13 @@ impl PluginHost {
         bus: Arc<Bus>,
         runtime: Handle,
     ) -> Self {
+        let state = config.state.clone();
         Self {
             shared: Arc::new(Shared {
                 config,
                 services,
                 bus,
-                state: StateStore::default(),
+                state,
                 plugins: Mutex::new(BTreeMap::new()),
                 runtime,
                 input: Mutex::new(None),
@@ -897,8 +905,17 @@ impl PluginHost {
             watch_wake: tokio::sync::Notify::new(),
             watch_retry: Mutex::new(Vec::new()),
             invalid: Mutex::new(BTreeMap::new()),
+            state_writes: state::Writes::default(),
             manifest,
         });
+        // 清单 `[state]` 的字段说明注册进地基共享状态表（ADR 075 第 2 期，`state.schema` 查得到）；在登记表的锁里做，和拿掉时的
+        // 注销不会交错
+        if let Err(why) = state::register(&self.shared.state, &managed.manifest) {
+            managed.log.line(
+                "kotone",
+                &format!("清单 [state] 的说明没登记进状态表：{why}"),
+            );
+        }
         plugins.insert(managed.manifest.id.clone(), managed.clone());
         drop(plugins);
         // 后登记的、等游戏的插件：它等的游戏已经开着（总线上看到过），补上并照开关起来
@@ -923,6 +940,8 @@ impl PluginHost {
         let mut plugins = self.shared.lock_plugins();
         if plugins.get(id).is_some_and(|m| Arc::ptr_eq(m, &managed)) {
             plugins.remove(id);
+            // 卸载：注销 `[state]` 的说明、清空命名空间（ADR 075 第 2 期）
+            state::unregister(&self.shared.state, id);
             true
         } else {
             false
@@ -1533,9 +1552,19 @@ impl PluginHost {
         }
     }
 
-    /// 某个插件现在的状态快照（ADR 075 接共享状态表之前，只给宿主自己和测试看；不是 `state.get` 能力）。
+    /// 某个插件现在的状态快照：地基共享状态表里它的命名空间（ADR 075 第 2 期；和 `state.get{namespace: <id>}` 读的同一份）。
     pub fn state_of(&self, id: &str) -> Option<Value> {
-        self.shared.state.get(id)
+        self.shared.state.get(id, None).ok().flatten()
+    }
+
+    /// 插件写状态写进的那张地基共享状态表（[`HostConfig::state`]）。
+    pub fn state_store(&self) -> &kotone_core::state::StateStore {
+        &self.shared.state
+    }
+
+    /// 是不是 Kotone 自己带的插件（进程内）；没有这个插件是 None。第三方插件写的状态别人读到时当数据、不当指令（ADR 059）。
+    pub fn builtin(&self, id: &str) -> Option<bool> {
+        self.shared.get(id).map(|m| m.launch.builtin())
     }
 
     /// `kotone.state` 里的 `plugins`：每个插件的状态和数据源（ADR 058 / 065）。
@@ -1566,7 +1595,13 @@ impl PluginHost {
             .values()
             .map(|m| {
                 let keys = &m.manifest.redact;
-                let mut snapshot = self.shared.state.get(m.id()).unwrap_or(Value::Null);
+                let mut snapshot = self
+                    .shared
+                    .state
+                    .get(m.id(), None)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(Value::Null);
                 crate::json::redact(&mut snapshot, keys);
                 let tail: Vec<String> = m
                     .log
@@ -1756,6 +1791,8 @@ impl Shared {
 
     /// 插件停了、崩了：清空它的状态快照和数据源。
     fn forget(&self, managed: &Managed) {
+        // 待写的那份先丢掉（尾沿合并的槽，ADR 075 第 2 期审查）：清空以后不会被它写回来
+        managed.state_writes.lock().drop_pending();
         self.state.clear(managed.id());
         managed
             .sources

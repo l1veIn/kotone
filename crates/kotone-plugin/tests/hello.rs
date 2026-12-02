@@ -173,6 +173,33 @@ async fn hello_runs_the_same(transport: Transport) {
         rig.host.state_of(hello::ID),
         Some(json!({"greetings": 1, "last": "琴音"}))
     );
+    // 状态在地基共享状态表里 hello 的命名空间（ADR 075 第 2 期）：state.get 读得到、state.schema 查得到清单 [state] 的说明
+    let store = rig.host.state_store().clone();
+    let got = kotone_core::catalog::state::get(
+        &store,
+        &kotone_core::catalog::state::GetArgs {
+            namespace: hello::ID.into(),
+            path: Some("greetings".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(got["value"], 1, "{got}");
+    let schema = kotone_core::catalog::state::schema(
+        &store,
+        &kotone_core::catalog::state::SchemaArgs {
+            namespace: Some(hello::ID.into()),
+        },
+    )
+    .unwrap();
+    assert!(
+        schema["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "greetings"),
+        "{schema}"
+    );
+    let frames = store.subscribe("test", &[hello::ID], 16);
 
     // 卡片资源可读；不是它的读不到
     let card = rig
@@ -231,6 +258,11 @@ async fn hello_runs_the_same(transport: Transport) {
     rig.host.call_tool("hello.quit", json!({})).await.unwrap();
     rig.wait_for(Status::Retrying).await;
     assert_eq!(rig.host.state_of(hello::ID), None, "崩了清空状态");
+    assert!(
+        std::iter::from_fn(|| frames.try_recv())
+            .any(|c| c.kind == kotone_core::state::ChangeKind::Cleared),
+        "订阅方收到“已清空”"
+    );
     rig.wait_for(Status::Running).await;
     assert_eq!(rig.host.status(hello::ID).unwrap().crashes, 1);
     let again = rig
