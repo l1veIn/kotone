@@ -23,9 +23,6 @@ tokio.workspace = true
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
 
 [dev-dependencies]
-# 测试内置自动化（本体的定义在这里的自动化库里，内置插件的在各自 plugin.toml 的 [[automations]]，
-# 用插件契约的清单解析读，契约把每条读成不透明的值，这里转成 `BuiltinAutomation`）真的能跑：只在测试里用。
-kotone-plugin-api.workspace = true
 # “听一句”（ADR 056 第 4 期）的验收：热键触发的程序 listen("release") 经真的地基·听（假麦克风 + mock-stream 引擎）拿到原话。
 kotone-stt.workspace = true
 tempfile.workspace = true

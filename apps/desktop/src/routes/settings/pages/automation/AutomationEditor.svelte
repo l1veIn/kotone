@@ -1,13 +1,13 @@
 <script lang="ts">
-  // 新建 / 编辑一个已保存的自动化（ADR 045 D9）。动作只有程序：新建时先选模板（说一句 / 推送一条 / 让她做 / 空白程序），
+  // 新建 / 编辑一个已保存的自动化（ADR 045 D9）。动作只有程序：新建时先选样子（说一句 / 推送一条 / 让她做 / 空白程序 / 提醒 / 按键连点类），
   // 预填参数和程序；程序默认折叠，玩家多半只填参数（参数的缺省值就是平时运行用的值）；空白程序和没有参数的直接展开源码。
-  // 按键类不另做模板：在列表里复制内置的按键程序改。程序在后端检查语法，参数声明在后端校验；这里只做基本输入。
+  // 按键连点类也是选样子（ADR 067 第 5 期，以前是复制内置的按键程序）。程序在后端检查语法，参数声明在后端校验；这里只做基本输入。
   // 程序里调的工具（ADR 046 D9）：改程序时防抖查一次，程序下面一行“会调用：…”；有要你允许的，存的按钮变成“允许并保存”
   // （改了程序的要再允许一次）；调不了的写原因，照样能存。
   // 带触发的模板（“一条龙跑完推一行”，ADR 047 第 2 期）：要的第三方插件按 Kotone 预设认（`pluginForPreset`），没加这个插件不列；
   // 选了就照它填好“当……的时候”（事件名的插件 id 换成玩家起的那个）。
   import { untrack, onMount } from "svelte";
-  import { BellRing, Code, Sparkles, Volume2 } from "@lucide/svelte";
+  import { AlarmClock, BellRing, Code, Hand, Keyboard, ListOrdered, MessageSquareText, MousePointerClick, Pipette, ScanText, Sparkles, Volume2 } from "@lucide/svelte";
   import SelectField from "$lib/components/settings/SelectField.svelte";
   import { Button } from "$lib/components/ui/button";
   import {
@@ -30,7 +30,7 @@
   let { automation = null, copyOf = null, templates = [], onSaved, onCancel }: {
     /** 编辑这一个。 */
     automation?: Automation | null;
-    /** 照这一个新建一份（复制内置的按键程序改）。 */
+    /** 照这一个新建一份（列表里点“复制”，改一份自己的）。 */
     copyOf?: Automation | null;
     templates?: AutomationTemplate[];
     onSaved: (saved: Automation) => void; onCancel: () => void;
@@ -125,11 +125,24 @@
       case "push": return { name: m.auto_template_push(), description: m.auto_template_push_desc() };
       case "ask": return { name: m.auto_template_ask({ name: $companionName }), description: m.auto_template_ask_desc({ name: $companionName, max: ASKS_PER_MATCH }) };
       case "blank": return { name: m.auto_template_blank(), description: m.auto_template_blank_desc() };
+      // 以前本体装的提醒和按键连点类（ADR 067 第 5 期起是样子）
+      case "remind-later": return { name: m.auto_template_remind_later(), description: m.auto_template_remind_later_desc() };
+      case "key-repeat": return { name: m.auto_template_key_repeat(), description: m.auto_template_key_repeat_desc() };
+      case "auto-click": return { name: m.auto_template_auto_click(), description: m.auto_template_auto_click_desc() };
+      case "hold-key": return { name: m.auto_template_hold_key(), description: m.auto_template_hold_key_desc() };
+      case "key-sequence": return { name: m.auto_template_key_sequence(), description: m.auto_template_key_sequence_desc() };
+      case "chat-repeat": return { name: m.auto_template_chat_repeat(), description: m.auto_template_chat_repeat_desc() };
+      case "text-then-key": return { name: m.auto_template_text_then_key(), description: m.auto_template_text_then_key_desc() };
+      case "color-then-key": return { name: m.auto_template_color_then_key(), description: m.auto_template_color_then_key_desc() };
       case "onedragon-push": return { name: m.auto_template_onedragon(), description: m.auto_template_onedragon_desc() };
       default: return { name: t.name, description: t.description };
     }
   }
-  const ICONS: Record<string, typeof Code> = { say: Volume2, push: BellRing, ask: Sparkles, blank: Code, "onedragon-push": BellRing };
+  const ICONS: Record<string, typeof Code> = {
+    say: Volume2, push: BellRing, ask: Sparkles, blank: Code, "onedragon-push": BellRing, "remind-later": AlarmClock,
+    "key-repeat": Keyboard, "auto-click": MousePointerClick, "hold-key": Hand, "key-sequence": ListOrdered,
+    "chat-repeat": MessageSquareText, "text-then-key": ScanText, "color-then-key": Pipette,
+  };
 
   function pick(t: AutomationTemplate) {
     picked = t;
@@ -313,7 +326,6 @@
         </button>
       {/each}
     </div>
-    <p class="mt-3 mb-0 text-[11px] text-muted-foreground" data-testid="automation-template-keys">{m.auto_editor_template_keys_hint()}</p>
     <div class="mt-5 flex justify-end">
       <Button variant="outline" size="sm" onclick={onCancel}>{m.auto_action_cancel()}</Button>
     </div>

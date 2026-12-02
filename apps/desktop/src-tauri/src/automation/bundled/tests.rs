@@ -490,7 +490,8 @@ fn refreshes_do_not_overwrite_each_other() {
         std::thread::spawn(move || {
             let events = |s: &Settings| events(&host, s);
             super::refresh_in(
-                &host,
+                Some(&host),
+                &[],
                 &library,
                 &|| settings.read().unwrap().clone(),
                 &events,
@@ -513,7 +514,8 @@ fn refreshes_do_not_overwrite_each_other() {
         .enabled = Some(false);
     let events_now = |s: &Settings| events(&host, s);
     super::refresh_in(
-        &host,
+        Some(&host),
+        &[],
         &library,
         &|| settings.read().unwrap().clone(),
         &events_now,
@@ -526,6 +528,57 @@ fn refreshes_do_not_overwrite_each_other() {
         view.blocked.as_deref(),
         Some("pluginOff"),
         "最后存着的是新的"
+    );
+    tauri::async_runtime::block_on(host.shutdown());
+}
+
+/// 审查第 8 条：宿主不在时（还没起来、已经关了）的那次刷新只换旧插件表里内置插件那部分（英雄联盟带的两条），宿主里的插件
+/// （这里是 hello）照上一次交的留着：它的实例不从列表里消失。宿主回来以后照常整份换。
+#[test]
+fn a_refresh_without_the_host_keeps_the_hosts_plugins() {
+    let home = tempfile::tempdir().unwrap();
+    let host = host_with_hello(home.path(), &hello_dir(), true);
+    let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
+    let settings = Settings::default();
+    let registry = crate::plugins::plugins::registry();
+    let events = |s: &Settings| {
+        let mut catalog = events(&host, s);
+        for entry in crate::plugins::game_library::games::event_catalog(s).entries() {
+            let _ = catalog.add(entry.clone());
+        }
+        catalog
+    };
+    super::refresh_in(
+        Some(&host),
+        registry,
+        &library,
+        &|| settings.clone(),
+        &events,
+        &|| {},
+    )
+    .unwrap();
+    assert!(library.get(ID).is_some());
+    assert!(library.get("lol.game-end-cheer").is_some());
+    // 宿主不在：hello 照留，英雄联盟那部分照换（关了插件：标着插件关着）
+    let mut off = Settings::default();
+    off.plugins.entry("lol".into()).or_default().enabled = Some(false);
+    super::refresh_in(None, registry, &library, &|| off.clone(), &events, &|| {}).unwrap();
+    assert!(library.get(ID).is_some(), "宿主里的插件的实例不消失");
+    assert_eq!(
+        library
+            .get("lol.game-end-cheer")
+            .unwrap()
+            .instance
+            .unwrap()
+            .blocked
+            .as_deref(),
+        Some("pluginOff")
+    );
+    let plugins: Vec<String> = library.bundles().into_iter().map(|b| b.plugin).collect();
+    assert_eq!(
+        plugins.iter().filter(|p| *p == "lol").count(),
+        1,
+        "内置的不重复：{plugins:?}"
     );
     tauri::async_runtime::block_on(host.shutdown());
 }

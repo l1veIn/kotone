@@ -147,7 +147,7 @@ pub struct GameProfile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels: Vec<ProfileChannel>,
     /// 用户在内置 profile 里显式删除的内置词条：版本更新合并内置热词时
-    /// 尊重删除、不复活（见 ensure_builtin_in）
+    /// 尊重删除、不复活（见 ensure_bundled_profiles_in）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_builtin_hotwords: Vec<String>,
     /// 陪玩的游戏说明（可选自由文本，写进提示词），例如“LoL 聊天在左下角，[队伍] 前缀是队友”。
@@ -384,7 +384,7 @@ fn parse_builtin_profile(expected_id: &str, json: &str) -> GameProfile {
 }
 
 /// 内置 profile 的图标（字节 + 文件名；None = 该内置无图标）。
-/// 图标随本体编译打入，`ensure_builtin` 首次运行时物化到 profiles/icons/。
+/// 图标随本体编译打入，`ensure_bundled_profiles` 首次运行时物化到 profiles/icons/。
 fn builtin_icon(id: &str) -> Option<(&'static [u8], &'static str)> {
     match id {
         "lol" => Some((
@@ -505,11 +505,11 @@ pub fn profile_icon_bytes(id: &str) -> Option<Vec<u8>> {
 /// 确保内置 profile 已落盘（首次运行调用；不覆盖用户已有文件）。
 /// 文件已存在时做「版本更新合并」：把新版扩充的内置词条追加到用户文件末尾
 /// （尊重 removedBuiltinHotwords 里用户显式删除的词条，不复活）。
-pub fn ensure_builtin() -> Result<(), String> {
-    ensure_builtin_in(&profiles_dir())
+pub fn ensure_bundled_profiles() -> Result<(), String> {
+    ensure_bundled_profiles_in(&profiles_dir())
 }
 
-pub fn ensure_builtin_in(dir: &Path) -> Result<(), String> {
+pub fn ensure_bundled_profiles_in(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("创建 profiles 目录失败: {e}"))?;
     for p in [
         GameProfile::builtin_lol(),
@@ -1397,8 +1397,8 @@ mod dota2_upgrade_tests {
     fn bundled_dota2_is_unique_and_honors_the_maintenance_deletion_marker() {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path();
-        ensure_builtin_in(dir).unwrap();
-        ensure_builtin_in(dir).unwrap();
+        ensure_bundled_profiles_in(dir).unwrap();
+        ensure_bundled_profiles_in(dir).unwrap();
         assert_eq!(list_in(dir).iter().filter(|p| p.id == "dota2").count(), 1);
 
         assert!(matches!(
@@ -1413,7 +1413,7 @@ mod dota2_upgrade_tests {
             include_bytes!("../resources/profiles/dota2.json"),
         )
         .unwrap();
-        ensure_builtin_in(dir).unwrap();
+        ensure_bundled_profiles_in(dir).unwrap();
         assert!(get_in(dir, "dota2").is_none());
         assert!(list_in(dir).iter().all(|p| p.id != "dota2"));
         assert!(save_in(dir, &GameProfile::builtin_dota2()).is_err());
@@ -1424,15 +1424,15 @@ mod dota2_upgrade_tests {
     fn bundled_cs2_is_installed_once_and_stays_deleted() {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path();
-        ensure_builtin_in(dir).unwrap();
-        ensure_builtin_in(dir).unwrap();
+        ensure_bundled_profiles_in(dir).unwrap();
+        ensure_bundled_profiles_in(dir).unwrap();
         assert_eq!(list_in(dir).iter().filter(|p| p.id == "cs2").count(), 1);
         assert!(matches!(
             delete_profile_in(dir, "cs2").unwrap(),
             ProfileDeleteOutcome::Deleted
         ));
         assert!(dir.join(".cs2-deleted").exists());
-        ensure_builtin_in(dir).unwrap();
+        ensure_bundled_profiles_in(dir).unwrap();
         assert!(get_in(dir, "cs2").is_none());
         assert!(list_in(dir).iter().all(|p| p.id != "cs2"));
         assert!(save_in(dir, &GameProfile::builtin_cs2()).is_err());
@@ -1445,7 +1445,7 @@ mod dota2_upgrade_tests {
     fn bundled_genshin_is_installed_once_and_stays_deleted() {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path();
-        ensure_builtin_in(dir).unwrap();
+        ensure_bundled_profiles_in(dir).unwrap();
         let genshin = get_in(dir, "genshin").unwrap();
         validate_profile(&genshin).unwrap();
         assert!(matches_process(&genshin, "YuanShen.exe"));
@@ -1462,7 +1462,7 @@ mod dota2_upgrade_tests {
             delete_profile_in(dir, "genshin").unwrap(),
             ProfileDeleteOutcome::Deleted
         ));
-        ensure_builtin_in(dir).unwrap();
+        ensure_bundled_profiles_in(dir).unwrap();
         assert!(get_in(dir, "genshin").is_none());
         assert!(save_in(dir, &GameProfile::builtin_genshin()).is_err());
         assert!(get_in(dir, "cs2").is_some());
@@ -1473,7 +1473,7 @@ mod dota2_upgrade_tests {
     fn bundled_zzz_is_installed_once_and_stays_deleted() {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path();
-        ensure_builtin_in(dir).unwrap();
+        ensure_bundled_profiles_in(dir).unwrap();
         let zzz = get_in(dir, "zzz").unwrap();
         validate_profile(&zzz).unwrap();
         assert!(matches_process(&zzz, "ZenlessZoneZero.exe"));
@@ -1485,7 +1485,7 @@ mod dota2_upgrade_tests {
             delete_profile_in(dir, "zzz").unwrap(),
             ProfileDeleteOutcome::Deleted
         ));
-        ensure_builtin_in(dir).unwrap();
+        ensure_bundled_profiles_in(dir).unwrap();
         assert!(get_in(dir, "zzz").is_none());
         assert!(save_in(dir, &GameProfile::builtin_zzz()).is_err());
         assert!(get_in(dir, "cs2").is_some());
@@ -1689,7 +1689,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path().to_path_buf();
 
-        ensure_builtin_in(&dir).unwrap();
+        ensure_bundled_profiles_in(&dir).unwrap();
         let mut all = list_in(&dir);
         assert_eq!(
             all.len(),
@@ -1697,7 +1697,7 @@ mod tests {
             "首次运行落盘 lol + dota2 + cs2 + genshin + zzz + generic"
         );
         // 再跑一遍不重复、不覆盖
-        ensure_builtin_in(&dir).unwrap();
+        ensure_bundled_profiles_in(&dir).unwrap();
         all = list_in(&dir);
         assert_eq!(all.len(), 6);
 
@@ -1739,12 +1739,12 @@ mod tests {
     }
 
     #[test]
-    fn ensure_builtin_merges_new_hotwords_into_existing_file() {
+    fn ensure_bundled_profiles_merges_new_hotwords_into_existing_file() {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path().to_path_buf();
         write_legacy_lol(&dir, &["闪现"], &[]);
 
-        ensure_builtin_in(&dir).unwrap();
+        ensure_bundled_profiles_in(&dir).unwrap();
         let lol = get_in(&dir, "lol").unwrap();
         // 新版内置词条全部补齐，追加在末尾（旧词条「闪现」保持在最前）
         assert_eq!(lol.hotwords.first().map(String::as_str), Some("闪现"));
@@ -1753,18 +1753,18 @@ mod tests {
         }
         // 再跑一遍幂等：数量稳定不重复追加
         let n = lol.hotwords.len();
-        ensure_builtin_in(&dir).unwrap();
+        ensure_bundled_profiles_in(&dir).unwrap();
         assert_eq!(get_in(&dir, "lol").unwrap().hotwords.len(), n);
     }
 
     #[test]
-    fn ensure_builtin_respects_user_removed_hotwords() {
+    fn ensure_bundled_profiles_respects_user_removed_hotwords() {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path().to_path_buf();
         // 用户删掉了「提莫」「悠米」（记进 removedBuiltinHotwords）
         write_legacy_lol(&dir, &["闪现"], &["提莫", "悠米"]);
 
-        ensure_builtin_in(&dir).unwrap();
+        ensure_bundled_profiles_in(&dir).unwrap();
         let lol = get_in(&dir, "lol").unwrap();
         assert!(
             !lol.hotwords.contains(&"提莫".to_string()),
@@ -1778,12 +1778,12 @@ mod tests {
     }
 
     #[test]
-    fn ensure_builtin_keeps_user_custom_hotwords() {
+    fn ensure_bundled_profiles_keeps_user_custom_hotwords() {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path().to_path_buf();
         write_legacy_lol(&dir, &["闪现", "我的自定义词"], &[]);
 
-        ensure_builtin_in(&dir).unwrap();
+        ensure_bundled_profiles_in(&dir).unwrap();
         let lol = get_in(&dir, "lol").unwrap();
         assert!(
             lol.hotwords.contains(&"我的自定义词".to_string()),
@@ -1995,21 +1995,21 @@ mod tests {
     }
 
     #[test]
-    fn ensure_builtin_backfills_channels_into_legacy_file() {
+    fn ensure_bundled_profiles_backfills_channels_into_legacy_file() {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path().to_path_buf();
         // 真·旧版文件：无 channels（序列化时整个字段被跳过）
         let mut legacy = GameProfile::builtin_lol();
         legacy.channels.clear();
         save_in(&dir, &legacy).unwrap();
-        ensure_builtin_in(&dir).unwrap();
+        ensure_bundled_profiles_in(&dir).unwrap();
         let lol = get_in(&dir, "lol").unwrap();
         assert_eq!(lol.channels.len(), 2, "缺 channels 的旧文件应补入内置频道");
         // 幂等 + 尊重用户后续编辑：已有频道不被覆盖
         let mut edited = lol.clone();
         edited.channels[1].display_name = "全体（自定义）".into();
         save_in(&dir, &edited).unwrap();
-        ensure_builtin_in(&dir).unwrap();
+        ensure_bundled_profiles_in(&dir).unwrap();
         assert_eq!(
             get_in(&dir, "lol").unwrap().channels[1].display_name,
             "全体（自定义）"
@@ -2352,14 +2352,14 @@ mod tests {
     }
 
     #[test]
-    fn ensure_builtin_materializes_icons_and_backfills_legacy() {
+    fn ensure_bundled_profiles_materializes_icons_and_backfills_legacy() {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path().to_path_buf();
         // 老文件：无 icon 字段
         let mut legacy = GameProfile::builtin_lol();
         legacy.icon = None;
         save_in(&dir, &legacy).unwrap();
-        ensure_builtin_in(&dir).unwrap();
+        ensure_bundled_profiles_in(&dir).unwrap();
         let lol = get_in(&dir, "lol").unwrap();
         assert_eq!(
             lol.icon.as_deref(),

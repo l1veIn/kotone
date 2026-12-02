@@ -13,10 +13,9 @@
 //!   （[`Plugin::resource`]），Kotone 和外部宿主显示同一份；图片这类素材经 [`Plugin::asset`] 取；
 //! - **推送**（[`push`] 模块，ADR 043 D3–D5）：清单 `[[pushes]]` 声明的“时机 → 推送”（卡片 / 一行 / 语音），
 //!   插件经 [`Host::push`] 发，宿主按清单和玩家的开关执行；
-//! - **内置自动化**（清单 `[[automations]]`）：插件随清单带的自动化，本体照装自己的内置自动化的规矩装（ADR 050 第 6 条的
-//!   实现情况）。契约只把每条读成不透明的值、查 id / 名字 / 程序 / 触发的范围（[`Manifest::automations`]）；它的类型在自动化
-//!   这一块（`kotone-script` 的 `library::BuiltinAutomation`），外壳装的时候再转（ADR 067 第 1 期审查后：契约不依赖自动化的
-//!   crate；第 5 期连同 `ensure_builtin` 删掉）。
+//! - **自带的自动化**（[`Plugin::automations`]，ADR 067 第 5 期）：内置插件把自己的 `automations/<名字>.luau` 编译进来交给宿主，
+//!   宿主照插件桥那一套（`kotone_script::bundled`）读、记成实例。契约只交文字，不依赖自动化的 crate。以前清单里的
+//!   `[[automations]]` 去掉了（写了读不进来）。
 //!
 //! 插件 crate 只依赖这个 crate、`kotone-core` 的纯数据类型和自己的第三方库；可以用系统适配层
 //! （`kotone-platform-windows`）里没有状态的系统调用（音频设备、重采样、打字注入……），不碰 Tauri、桌面端、
@@ -112,17 +111,6 @@ pub struct Manifest {
     /// 可选，没写就不显示（只加不改：发给界面时没写的不带这个字段）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<ReferenceSpec>,
-    /// 内置自动化（ADR 050 第 6 条的实现情况，`[[automations]]`：id、名字、说明、参数、程序、触发 `on`，默认开不开写在
-    /// `on.enabled`）。本体照装自己的内置自动化的规矩装（按 id 只装一次、删了不装回、老用户也装上，装的时候按合并后的
-    /// 事件目录校验，`AutomationLibrary::ensure_builtin`）；插件的事件名只写在这里，本体不写。id 以 `builtin-<插件 id>-`
-    /// 开头；触发只写 `game.*` 和自己登记的事。**只给内置插件**：第三方插件的清单（ADR 047 外层）没有这个字段（免得别人
-    /// 默认开一个会花钱的 `ask()`）。不发给界面（「自动化」页从自动化库里看）。
-    ///
-    /// 每条是不透明的值（ADR 067 第 1 期审查后：契约不依赖自动化的 crate）：这里只查 id、名字、程序、触发的范围
-    /// （[`Self::check`]），字段的样子（拼错的字段、参数、触发的写法）由外壳装的时候转成 `kotone_script::library::BuiltinAutomation`
-    /// 时查，转不过的写明哪个插件、哪一条（外壳的测试保证内置插件的每一条都转得过）。
-    #[serde(default, skip_serializing)]
-    pub automations: Vec<Value>,
 }
 
 fn yes() -> bool {
@@ -290,66 +278,7 @@ impl Manifest {
         self.check_pushes()?;
         self.check_notices()?;
         self.check_references()?;
-        self.check_automations()?;
         self.check_events()
-    }
-
-    /// 内置自动化（`[[automations]]`）：id 以 `builtin-<插件 id>-` 开头（后面是小写字母、数字和连字符）、不重名；有名字和
-    /// 程序；触发里的事只能是 `game.*` 或自己登记的范围（[`Self::event_scope`]），`game` 写的是自己挂的游戏。程序、参数、
-    /// 事件在不在目录里，装的时候照玩家保存的规矩再查一遍（`AutomationLibrary::ensure_builtin`）。
-    fn check_automations(&self) -> Result<(), String> {
-        let prefix = format!("builtin-{}-", self.id);
-        let own = format!("{}.", self.event_scope());
-        let mut seen = std::collections::HashSet::new();
-        for a in &self.automations {
-            let text = |key: &str| a.get(key).and_then(Value::as_str).unwrap_or_default();
-            let id = text("id");
-            let rest = id.strip_prefix(&prefix).unwrap_or_default();
-            if !a.is_object()
-                || rest.is_empty()
-                || id.len() > 64
-                || !rest
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-                || !seen.insert(id)
-            {
-                return Err(format!(
-                    "插件 {} 的内置自动化 “{id}” 要以 {prefix} 开头（后面只用小写字母、数字和连字符），并且不重名",
-                    self.id
-                ));
-            }
-            if text("name").trim().is_empty() || text("source").trim().is_empty() {
-                return Err(format!(
-                    "插件 {} 的内置自动化 {id} 要写 name 和 source",
-                    self.id
-                ));
-            }
-            let Some(on) = a.get("on") else { continue };
-            if let Some(bad) = on
-                .get("event")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .find(|e| !e.starts_with("game.") && !e.starts_with(&own))
-            {
-                return Err(format!(
-                    "插件 {} 的内置自动化 {id} 的触发 “{bad}” 不是 game.* 也不是自己登记的事（{own}…）",
-                    self.id
-                ));
-            }
-            if let Some(game) = on
-                .get("game")
-                .and_then(Value::as_str)
-                .filter(|g| !self.games.iter().any(|own| own == g))
-            {
-                return Err(format!(
-                    "插件 {} 的内置自动化 {id} 的 game “{game}” 要写在 games 里",
-                    self.id
-                ));
-            }
-        }
-        Ok(())
     }
 
     /// 参考（`[[references]]`）：有名字，地址是 `https://` 开头、不带空白的完整地址。
@@ -789,6 +718,13 @@ pub trait Plugin: Send + Sync + 'static {
     fn asset<'a>(&'a self, host: Arc<dyn Host>, path: &'a str) -> BoxFuture<'a, Option<Asset>> {
         let _ = (host, path);
         Box::pin(async { None })
+    }
+
+    /// 自带的自动化（ADR 067 第 5 期）：插件文件夹里 `automations/<名字>.luau` 的（文件名不带 `.luau`，文件的文字），编译进来
+    /// （`include_str!`）。宿主照插件桥那一套读（开头的 `--[[kotone … ]]` 说明、参数、触发），在玩家库里记成实例：能开关、调参数，
+    /// 源码不复制。默认没有。
+    fn automations(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
     }
 
     /// 发到游戏（ADR 041 D3）：清单 `[[send_to_game]]` 登记过、前台是登记的窗口时宿主调这里。行已经整理好、频道已经

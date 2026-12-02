@@ -202,13 +202,6 @@ export type RunSavedResult =
   | { status: "countdown"; seconds: number }
   | { status: "started" | "scheduled"; id: string; target: null; dueAtUnixMs: number };
 
-/** 内置的“X 秒之后提醒我”。 */
-export const BUILTIN_REMIND_ID = "builtin-remind-later";
-/** 内置模板“英雄联盟进加载界面播报突破口”（默认关）。 */
-export const BUILTIN_LOL_SCOUT_ID = "builtin-lol-scout-on-loading";
-/** 内置的“英雄联盟这局打得特别好或特别差时她说几句”（按“这局结算了”触发，默认开，ADR 050）。 */
-export const BUILTIN_LOL_GAME_END_ID = "builtin-lol-game-end-cheer";
-
 /** 定时的常用写法（界面里选）；其余写 cron。 */
 export type SchedulePreset =
   | { kind: "daily"; time: string }
@@ -284,7 +277,7 @@ const REMINDER_SOURCES: Record<string, DeliveryKind[]> = {
   "say(args.text, { danmaku = true })": ["voice", "danmaku"],
 };
 
-/** 提醒形状的程序（三段固定源码之一、`args.text` 是文字）：她设的提醒、旧的播报、内置“X 秒之后提醒我”跑出来的都是。
+/** 提醒形状的程序（三段固定源码之一、`args.text` 是文字）：她设的提醒、旧的播报、“X 秒之后提醒我”（样子）跑出来的都是。
  * 和后端 `Run::as_reminder` 同一个认法；执行记录里带源码，所以不靠“有没有绑窗口”猜。 */
 export function reminderOf(run: AutomationRun): { text: string; delivery: DeliveryKind[] } | null {
   const delivery = REMINDER_SOURCES[run.action.source?.trim() ?? ""];
@@ -401,7 +394,9 @@ let previewAutomations: PreviewAutomation[] = [
     usesWindow: false, asks: false,
   },
   {
-    id: BUILTIN_REMIND_ID, name: "X 秒之后提醒我", description: "过一会儿用语音和弹幕提醒你一句话，例如 300 秒后提醒“打小龙”。",
+    // 本体不内置任何自动化（ADR 067 第 5 期）：这是玩家自己的一条（老用户以前装的“X 秒之后提醒我”升级后留下来的就是这样，“提醒什么”
+    // 没有缺省值）；新建时选样子“X 秒之后提醒我”得到的也是它
+    id: "preview-remind", name: "X 秒之后提醒我", description: "过一会儿用语音和弹幕提醒你一句话，例如 300 秒后提醒“打小龙”。",
     createdBy: "user", createdAtMs: t0, updatedAtMs: t0,
     params: [
       { name: "delay_seconds", label: "几秒之后", description: "最多一天（86400 秒）", type: "number", min: 1, max: 86400, integer: true, default: 60 },
@@ -411,15 +406,16 @@ let previewAutomations: PreviewAutomation[] = [
     usesWindow: false, asks: false,
   },
   {
-    id: BUILTIN_LOL_SCOUT_ID, name: "英雄联盟进加载界面播报突破口",
-    description: "进加载界面时她查一下这局 10 个人的战绩，用一句话告诉你对面谁是突破口。每次花一次 AI 调用，默认关。",
+    // 玩家自己写的一条“让她做”，按游戏事件触发、关着（英雄联盟插件带的那条“进加载界面播报突破口”是插件的实例，不在这里）
+    id: "preview-auto-3", name: "界面示例：进加载界面看对面",
+    description: "进加载界面时她查一下这局 10 个人的战绩，用一句话告诉你对面谁是突破口。每次花一次 AI 调用。",
     createdBy: "user", createdAtMs: t0, updatedAtMs: t0, params: [],
     action: { kind: "program", source: "ask(\"这局进加载界面了。用 lol.scout 看看对面谁是突破口，用一句话告诉我原因（说成信息，不贴标签）。\")" },
     on: { event: ["game.phase_changed"], game: "lol", match: { to: "loading" }, oncePerMatch: true, enabled: false },
     usesWindow: false, asks: true,
   },
 ];
-/** 和后端 `library::templates()` 一样的四个模板（名字和说明界面按 id 取文案，这里的只是后端给的原文）。 */
+/** 和后端 `library::templates()` 一样的模板（名字和说明界面按 id 取文案，这里的只是后端给的原文）。 */
 const previewTemplates: AutomationTemplate[] = [
   { id: "say", name: "说一句", description: "她开口说一句话。想同时弹幕就写 say(args.text, { danmaku = true })。",
     params: [{ name: "text", label: "说什么", description: "", type: "text", maxLength: 200, default: "该看小地图了" }], source: "say(args.text)\n" },
@@ -427,8 +423,17 @@ const previewTemplates: AutomationTemplate[] = [
     params: [{ name: "text", label: "推送什么", description: "", type: "text", maxLength: 40, default: "记得买真眼" }], source: "line(args.text)\n" },
   { id: "ask", name: "让她做", description: "把一句话交给她，她看着办（查战绩、说话、调工具都行）。每次花一次 AI 调用；按游戏事件触发时每局最多 3 次。",
     params: [{ name: "request", label: "让她做什么", description: "", type: "text", maxLength: 200, default: "看看现在的情况，用一句话告诉我该注意什么" }], source: "ask(args.request)\n" },
-  { id: "blank", name: "空白程序", description: "自己写一段程序。要通知就写 say / danmaku / line，不写就安静；按键类可以复制内置的程序。",
+  { id: "blank", name: "空白程序", description: "自己写一段程序。要通知就写 say / danmaku / line，不写就安静；按键、连点这类可以先选对应的样子再改。",
     params: [], source: "-- 在这里写程序，例如：\n-- say(\"该买眼了\")\n" },
+  // 以前本体装的提醒和按键连点类（ADR 067 第 5 期起是样子，`crates/kotone-script/templates/*.luau` 原样抄来）
+  {"id": "remind-later", "name": "X 秒之后提醒我", "description": "过一会儿用语音和弹幕提醒你一句话，例如 300 秒后提醒“打小龙”。", "params": [{"name": "delay_seconds", "label": "几秒之后", "description": "最多一天（86400 秒）", "type": "number", "min": 1, "max": 86400, "integer": true, "default": 60}, {"name": "text", "label": "提醒什么", "description": "", "type": "text", "maxLength": 100, "default": "打小龙"}], "source": "say(args.text, { danmaku = true })\n"},
+  {"id": "key-repeat", "name": "每隔几毫秒按一个键", "description": "连发：每隔一段时间按一次同一个键，按到时间为止（例如每 500 毫秒按一次 F 拾取）。", "params": [{"name": "key", "label": "按哪个键", "description": "例如 Q、F、Space、Ctrl+1", "type": "key", "default": "F"}, {"name": "interval_ms", "label": "每隔几毫秒", "description": "最快 50 毫秒", "type": "number", "min": 50, "max": 60000, "integer": true, "default": 500}, {"name": "seconds", "label": "一共按多少秒", "description": "最长 30 分钟", "type": "number", "min": 1, "max": 1800, "integer": true, "default": 60}], "source": "every(args.interval_ms, function()\n  key(args.key)\nend, { for_ms = args.seconds * 1000 })\n"},
+  {"id": "auto-click", "name": "连点鼠标", "description": "连点器：每隔一段时间在指定位置点一下鼠标（位置取区域的中心），点到时间为止。", "params": [{"name": "area", "label": "点哪里", "description": "在游戏窗口里框一块，点它的中心", "type": "region", "default": {"x": 0.45, "y": 0.45, "w": 0.1, "h": 0.1}}, {"name": "button", "label": "哪个键", "description": "", "type": "choice", "options": ["左键", "右键"], "default": "左键"}, {"name": "interval_ms", "label": "每隔几毫秒", "description": "最快 50 毫秒", "type": "number", "min": 50, "max": 60000, "integer": true, "default": 200}, {"name": "seconds", "label": "一共点多少秒", "description": "最长 30 分钟", "type": "number", "min": 1, "max": 1800, "integer": true, "default": 10}], "source": "local x = args.area.x + args.area.w / 2\nlocal y = args.area.y + args.area.h / 2\nlocal button = \"left\"\nif args.button == \"右键\" then button = \"right\" end\nevery(args.interval_ms, function()\n  click(x, y, { button = button })\nend, { for_ms = args.seconds * 1000 })\n"},
+  {"id": "hold-key", "name": "按住一个键几秒", "description": "按住不放（例如自动往前跑、蓄力），到时间松开；中途停止也会松开。", "params": [{"name": "key", "label": "按哪个键", "description": "例如 Q、F、Space、Ctrl+1", "type": "key", "default": "W"}, {"name": "seconds", "label": "按住几秒", "description": "最长 30 分钟", "type": "number", "min": 1, "max": 1800, "integer": true, "default": 10}], "source": "key_down(args.key)\nwait(args.seconds * 1000)\nkey_up(args.key)\n"},
+  {"id": "key-sequence", "name": "按一串键（连招）", "description": "按顺序按一串键，键之间等一会儿，可以重复几遍（例如 Q W E R 连招）。", "params": [{"name": "keys", "label": "按哪些键", "description": "用空格隔开，例如 Q W E R", "type": "text", "maxLength": 100, "default": "Q W E R"}, {"name": "interval_ms", "label": "每个键之间等几毫秒", "description": "", "type": "number", "min": 50, "max": 10000, "integer": true, "default": 150}, {"name": "times", "label": "重复几遍", "description": "", "type": "number", "min": 1, "max": 100, "integer": true, "default": 1}], "source": "for round = 1, args.times do\n  for k in string.gmatch(args.keys, \"%S+\") do\n    key(k)\n    wait(args.interval_ms)\n  end\nend\n"},
+  {"id": "chat-repeat", "name": "每隔几秒在聊天里发一句", "description": "定时喊话：往游戏聊天里发一句（聊天键和频道用游戏配置里的），隔一会儿再发，发够次数为止。别刷屏。", "params": [{"name": "text", "label": "发什么", "description": "", "type": "text", "maxLength": 100, "default": "组队来人"}, {"name": "interval_seconds", "label": "每隔几秒", "description": "", "type": "number", "min": 5, "max": 1800, "integer": true, "default": 60}, {"name": "times", "label": "发几次", "description": "", "type": "number", "min": 1, "max": 20, "integer": true, "default": 3}], "source": "for i = 1, args.times do\n  chat(args.text)\n  if i < args.times then\n    wait(args.interval_seconds * 1000)\n  end\nend\n"},
+  {"id": "text-then-key", "name": "看到某段文字就点它或按键", "description": "盯着画面上的一块区域，认出这段文字就点它（或按一个键），例如“接受”出现就点接受。每隔一会儿识别一次文字；用在线文字识别会按次计费。", "params": [{"name": "text", "label": "等哪段文字", "description": "", "type": "text", "maxLength": 40, "default": "接受"}, {"name": "area", "label": "在哪里找", "description": "框小一点识别更快", "type": "region", "default": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}}, {"name": "click_it", "label": "看到后点它", "description": "关掉就按下面的键", "type": "boolean", "default": true}, {"name": "key", "label": "按哪个键", "description": "例如 Q、F、Space、Ctrl+1", "type": "key", "default": "Enter"}, {"name": "check_ms", "label": "每隔几毫秒看一次", "description": "", "type": "number", "min": 500, "max": 60000, "integer": true, "default": 1500}, {"name": "minutes", "label": "最多等几分钟", "description": "", "type": "number", "min": 1, "max": 30, "integer": true, "default": 10}], "source": "local done = false\nevery(args.check_ms, function()\n  local x, y = find_text(args.area, args.text)\n  if x then\n    if args.click_it then\n      click(x, y)\n    else\n      key(args.key)\n    end\n    done = true\n    return false\n  end\nend, { for_ms = args.minutes * 60000 })\nif not done then\n  danmaku(\"没等到：\" .. args.text)\nend\n"},
+  {"id": "color-then-key", "name": "看到某个颜色就按键", "description": "盯着一块区域的颜色（例如血条），这个颜色出现（或消失）时按一个键（例如喝药），按完歇一会儿再看。", "params": [{"name": "area", "label": "看哪里", "description": "框住血条之类的一小块", "type": "region", "default": {"x": 0.05, "y": 0.9, "w": 0.2, "h": 0.04}}, {"name": "color", "label": "什么颜色", "description": "", "type": "color", "default": {"r": 200, "g": 30, "b": 30}}, {"name": "when", "label": "什么时候按", "description": "", "type": "choice", "options": ["颜色消失时", "颜色出现时"], "default": "颜色消失时"}, {"name": "key", "label": "按哪个键", "description": "例如 Q、F、Space、Ctrl+1", "type": "key", "default": "1"}, {"name": "variation", "label": "颜色容差", "description": "0 = 完全一样，越大越宽松", "type": "number", "min": 0, "max": 255, "integer": true, "default": 30}, {"name": "check_ms", "label": "每隔几毫秒看一次", "description": "", "type": "number", "min": 100, "max": 10000, "integer": true, "default": 500}, {"name": "cooldown_ms", "label": "按完歇几毫秒", "description": "", "type": "number", "min": 0, "max": 60000, "integer": true, "default": 3000}, {"name": "minutes", "label": "一共盯几分钟", "description": "最长 30 分钟", "type": "number", "min": 1, "max": 30, "integer": true, "default": 30}], "source": "local want_present = args.when == \"颜色出现时\"\nevery(args.check_ms, function()\n  local x = find_color(args.area, args.color, { variation = args.variation })\n  local present = x ~= nil\n  if present == want_present then\n    key(args.key)\n    if args.cooldown_ms > 0 then\n      wait(args.cooldown_ms)\n    end\n  end\nend, { for_ms = args.minutes * 60000 })\n"},
   { id: "onedragon-push", name: "一条龙跑完推一行",
     description: "绝区零一条龙跑完或出错时，在 Kotone 聊天里记一行、悬浮窗显示一行；不出声，不调用 AI。要先加绝区零一条龙插件，并在它的「设置 → 事件」里打开“跑完了”“出错了”。",
     params: [{ name: "to", label: "现在的状态（事件自动填）", description: "", type: "text", maxLength: 20, default: "success" }],

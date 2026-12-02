@@ -198,8 +198,9 @@ pub(crate) fn upgrade_on_start(app: &AppHandle) {
     remember_upgrade_notes(&notes);
 }
 
-/// 给 ADR 072“0.2.0 变了什么”那一页记下来（`<KOTONE_HOME>/upgrade-notes.json`：`[{atMs, what}]`，接着往后加）。
-fn remember_upgrade_notes(notes: &[String]) {
+/// 给 ADR 072“0.2.0 变了什么”那一页记下来（`<KOTONE_HOME>/upgrade-notes.json`：`[{atMs, what}]`，接着往后加）。热键升级、以前
+/// 内置的自动化（`crate::automation::retire_builtins`，ADR 067 第 5 期）都记在这一个文件里。
+pub(crate) fn remember_upgrade_notes(notes: &[String]) {
     if notes.is_empty() {
         return;
     }
@@ -214,7 +215,7 @@ fn remember_upgrade_notes(notes: &[String]) {
         .map_err(|e| e.to_string())
         .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()))
     {
-        kotone_core::log::log(&format!("热键升级：没记下“变了什么”：{error}"));
+        kotone_core::log::log(&format!("升级：没记下“变了什么”：{error}"));
     }
 }
 

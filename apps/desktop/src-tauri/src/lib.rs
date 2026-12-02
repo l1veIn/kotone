@@ -161,7 +161,7 @@ pub fn run() {
             // 单实例插件初始化早于 setup，父进程若在此才 runas 退出，提权子进程
             // 会被单实例锁误判为第二实例而自杀，导致「双击无反应」。
 
-            if let Err(e) = profile::ensure_builtin() {
+            if let Err(e) = profile::ensure_bundled_profiles() {
                 eprintln!("[kotone] 内置 profile 落盘失败: {e}");
             }
             // 权限表（ADR 059）：第一次从原来的地方导入（她的权限、两个开关、browser-sites.json，旧文件不删）；以后以表为准，
@@ -310,7 +310,8 @@ pub fn run() {
             app.manage(foundation::ocr_engines::OcrEngines::new(app.handle()));
             app.manage(foundation::output::game_chat_read::ChatTracking::default());
             app.manage(automation::AutomationManager::open());
-            automation::ensure_builtin(app.handle());
+            // 本体不再内置任何自动化（ADR 067 第 5 期）：以前装进玩家库里的那几条处理一次（升级，只做一次）
+            automation::retire_builtins(app.handle());
             automation::start_schedules(app.handle());
             // 内置琴音 Agent：对话存储与运行状态（ADR 014 / 015）
             app.manage(companion::agent::AgentRuntime::open());

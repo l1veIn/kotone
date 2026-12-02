@@ -1,8 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import { screenshot } from "./screenshot.cjs";
+import { BASE_TEMPLATE_COUNT } from "./nav";
 
 // 「自动化」页（ADR 013 §8、ADR 045）：浏览器预览用示例数据，不运行任何程序。动作只有程序一种：
-// 新建先选模板（说一句 / 推送一条 / 让她做 / 空白程序）；▶ 只对用到游戏窗口的先倒数。
+// 新建先选样子（说一句 / 推送一条 / 让她做 / 空白程序，和以前本体装的提醒、按键连点类，ADR 067 第 5 期）；▶ 只对用到游戏窗口的先倒数。
+// 本体不内置任何自动化：列表里都是玩家（和她）的，没有“内置”标。
 
 async function openAutomation(page: Page, library = true) {
   await page.goto("/#/settings?onboarding=never");
@@ -33,15 +35,16 @@ test("activity home and library share live runs, reminders and history", async (
   await automation.getByTestId("automation-library").click();
   const items = automation.getByTestId("automation-item");
   await expect(items).toHaveCount(4);
-  // 内置的“X 秒之后提醒我”排第一
-  await expect(items.first()).toContainText("X 秒之后提醒我");
-  await expect(items.first()).toContainText("内置");
+  // 本体不内置任何自动化（ADR 067 第 5 期）：没有“内置”标、不再把提醒排第一，都按名字排（“X 秒之后提醒我”是玩家自己的一条）
+  await expect(items.first()).toContainText("界面示例：喝水提醒");
+  await expect(items.last()).toContainText("X 秒之后提醒我");
+  await expect(automation.getByText("内置", { exact: true })).toHaveCount(0);
   // 动作不再分种类：没有“播报”“程序”的标签；用到游戏窗口的写出来，会叫她的带个小标记
   await expect(automation.getByText("播报", { exact: true })).toHaveCount(0);
   const pressQ = items.filter({ hasText: "界面示例：连按某键" });
   await expect(pressQ.getByTestId("automation-item-window")).toHaveText("操作游戏窗口");
   await expect(items.first().getByTestId("automation-item-window")).toHaveCount(0);
-  await expect(items.filter({ hasText: "英雄联盟进加载界面播报突破口" }).getByTestId("automation-item-asks")).toHaveText("会叫琴音");
+  await expect(items.filter({ hasText: "界面示例：进加载界面看对面" }).getByTestId("automation-item-asks")).toHaveText("会叫琴音");
   await expect(pressQ.getByTestId("automation-item-asks")).toHaveCount(0);
   // 运行中的自动化：■ 停止；定时的显示“每天 22:00 · 下次 …”
   await expect(pressQ.getByTestId("automation-item-running")).toBeVisible();
@@ -92,7 +95,8 @@ test("activity home and library share live runs, reminders and history", async (
   expect(external).toEqual([]);
 });
 
-test("the built-in reminder asks what and when, then waits under its own item", async ({ page }, testInfo) => {
+// 以前是本体装的“X 秒之后提醒我”；ADR 067 第 5 期起是玩家自己的一条（样子“X 秒之后提醒我”，或老用户升级后留下来的），▶ 照旧
+test("a reminder automation asks what and when, then waits under its own item", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1040, height: 900 });
   const automation = await openAutomation(page);
   const remind = automation.getByTestId("automation-item").filter({ hasText: "X 秒之后提醒我" });
@@ -110,7 +114,7 @@ test("the built-in reminder asks what and when, then waits under its own item", 
   await panel.getByLabel("X 秒之后提醒我 几秒之后").blur();
   await panel.getByTestId("automation-run-start").click();
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: "已安排" })).toBeVisible();
-  // 排上的提醒挂在内置提醒自己那一项下面，不再出现在“临时提醒”里；▶ 还能再排一条
+  // 排上的提醒挂在提醒自己那一项下面，不再出现在“临时提醒”里；▶ 还能再排一条
   const waiting = remind.getByTestId("automation-item-pending");
   await expect(waiting).toHaveCount(1);
   await expect(waiting).toContainText("打小龙");
@@ -129,19 +133,25 @@ test("the built-in reminder asks what and when, then waits under its own item", 
   await expect(runs).toContainText("已取消");
 });
 
-test("new automations start from a template: say, push, ask her, blank program", async ({ page }, testInfo) => {
-  await page.setViewportSize({ width: 1040, height: 1100 });
+test("new automations start from a template: say, push, ask her, blank program, reminder and key programs", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1040, height: 1400 });
   const automation = await openAutomation(page);
   await automation.getByTestId("automation-new").click();
   const templates = automation.getByTestId("automation-template");
-  await expect(templates).toHaveCount(4);
+  // 预览里没有用着一条龙预设的插件：只有总会列的那些
+  await expect(templates).toHaveCount(BASE_TEMPLATE_COUNT);
+  await expect(automation.locator('[data-template="onedragon-push"]')).toHaveCount(0);
   await expect(templates.nth(0)).toContainText("说一句");
   await expect(templates.nth(1)).toContainText("推送一条");
   await expect(templates.nth(2)).toContainText("让琴音做");
   await expect(templates.nth(2)).toContainText("每局最多 3 次");
   await expect(templates.nth(3)).toContainText("空白程序");
-  // 按键类不另做模板：复制内置的按键程序
-  await expect(automation.getByTestId("automation-template-keys")).toContainText("复制");
+  // 以前本体装的提醒和按键连点类现在是样子（ADR 067 第 5 期），不再“复制内置的按键程序”
+  for (const [at, name] of ["X 秒之后提醒我", "每隔几毫秒按一个键", "连点鼠标", "按住一个键几秒", "按一串键（连招）",
+    "每隔几秒在聊天里发一句", "看到某段文字就点它或按键", "看到某个颜色就按键"].entries()) {
+    await expect(templates.nth(4 + at)).toContainText(name);
+  }
+  await expect(automation.getByTestId("automation-template-keys")).toHaveCount(0);
   await screenshot(page, { path: testInfo.outputPath("automation-templates.png"), animations: "disabled", fullPage: true });
 
   // 说一句：只填参数，程序折叠着
@@ -214,6 +224,43 @@ test("new automations start from a template: say, push, ask her, blank program",
   await expect(editor.getByTestId("automation-source")).toHaveValue('danmaku("该喝水了")');
   await editor.getByRole("button", { name: "取消", exact: true }).click();
   await expect(automation.getByTestId("automation-item")).toHaveCount(8);
+});
+
+// ADR 067 第 5 期：「新建自动化」选一个按键连点类的样子，存下来是玩家自己的一条（不标“内置”，用到游戏窗口）；样子本身不装进库、
+// 不在列表里，选过之后还在“新建”里能再选。
+test("picking a key template makes your own automation and the template stays out of the list", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1040, height: 1400 });
+  const automation = await openAutomation(page);
+  const items = automation.getByTestId("automation-item");
+  await expect(items).toHaveCount(4);
+  for (const name of ["每隔几毫秒按一个键", "连点鼠标", "按住一个键几秒"]) await expect(items.filter({ hasText: name })).toHaveCount(0);
+
+  await automation.getByTestId("automation-new").click();
+  await automation.locator('[data-template="key-repeat"]').click();
+  const editor = automation.getByTestId("automation-editor");
+  await expect(editor.getByTestId("automation-template-note")).toContainText("每隔几毫秒按一个键");
+  await expect(editor.getByLabel("按哪个键", { exact: true })).toHaveValue("F");
+  await expect(editor.getByTestId("automation-source-preview")).toHaveText(/every\(args\.interval_ms/);
+  await editor.getByLabel("自动化名字").fill("连按 E 拾取");
+  await editor.getByLabel("按哪个键", { exact: true }).fill("E");
+  await editor.getByLabel("按哪个键", { exact: true }).blur();
+  await screenshot(page, { path: testInfo.outputPath("automation-template-keys.png"), animations: "disabled", fullPage: true });
+  await editor.getByRole("button", { name: "保存", exact: true }).click();
+
+  const mine = items.filter({ hasText: "连按 E 拾取" });
+  await expect(mine).toBeVisible();
+  await expect(mine.getByTestId("automation-item-window")).toHaveText("操作游戏窗口");
+  await expect(mine.getByText("内置", { exact: true })).toHaveCount(0);
+  await expect(items).toHaveCount(5);
+  // 样子本身不在列表里
+  await expect(items.filter({ hasText: "每隔几毫秒按一个键" })).toHaveCount(0);
+  await mine.getByTestId("automation-item-toggle").click();
+  await mine.getByTestId("automation-edit").click();
+  await expect(editor.getByLabel("按哪个键", { exact: true })).toHaveValue("E");
+  await editor.getByRole("button", { name: "取消", exact: true }).click();
+  // 还能再选同一个样子
+  await automation.getByTestId("automation-new").click();
+  await expect(automation.locator('[data-template="key-repeat"]')).toBeVisible();
 });
 
 test("a built-in key program can be copied and changed into your own", async ({ page }) => {
@@ -297,9 +344,10 @@ test("game events: the LoL template is off, and an 'ask her' automation saves wi
   await page.setViewportSize({ width: 1040, height: 1100 });
   const automation = await openAutomation(page);
 
-  // 内置模板：每次花一次 AI 调用，默认关（D8）——列表里不显示触发，详情里写“已暂停”
-  const template = automation.getByTestId("automation-item").filter({ hasText: "英雄联盟进加载界面播报突破口" });
-  await expect(template).toContainText("内置");
+  // 关着的事件触发：列表里不显示触发，详情里写“已暂停”（以前用本体装的“英雄联盟进加载界面播报突破口”看，ADR 067 第 5 期起它是
+  // 英雄联盟插件带的实例，这里换成玩家自己的同样一条）
+  const template = automation.getByTestId("automation-item").filter({ hasText: "界面示例：进加载界面看对面" });
+  await expect(template.getByText("内置", { exact: true })).toHaveCount(0);
   await expect(template.getByTestId("automation-item-asks")).toHaveText("会叫琴音");
   await expect(template.getByTestId("automation-item-trigger")).toHaveCount(0);
   await template.getByTestId("automation-item-toggle").click();

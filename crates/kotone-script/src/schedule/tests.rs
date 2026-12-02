@@ -678,6 +678,47 @@ fn schedule_reminder_makes_a_reminder_shaped_program() {
     assert!(other.as_reminder().is_none());
 }
 
+/// ADR 067 第 5 期：本体不再装“X 秒之后提醒我”（`builtin-remind-later`）以后，她的提醒照旧——她的 `remind` 工具从来不借那一条：
+/// 每次直接安排一条伙伴发起的“晚一会儿开始、只说一句”的程序（不进自动化库、不绑窗口、到点开始），玩家在执行记录里看到的
+/// （名字、正文、怎么说）和以前一样；语音加弹幕时的程序和样子 `remind-later` 一字不差。自动化库空着（新用户什么都没装）。
+#[test]
+fn her_reminder_does_not_need_the_old_builtin_automation() {
+    let dir = tempfile::tempdir().unwrap();
+    let library =
+        crate::library::AutomationLibrary::open(dir.path().join("automations.json")).unwrap();
+    assert!(library.list().is_empty());
+    let (queue, launcher, _) = open_with_launcher(dir.path().join("automation-runs.json"));
+    let now = now_ms();
+    let run = queue
+        .schedule_reminder(
+            &Caller::companion(),
+            Some("agent:c-1"),
+            "打小龙",
+            &[DeliveryKind::Voice, DeliveryKind::Danmaku],
+            now + 60_000,
+        )
+        .unwrap();
+    assert_eq!(run.caller, Caller::companion());
+    assert_eq!(run.conversation.as_deref(), Some("agent:c-1"));
+    assert_eq!(run.due_at_ms, now + 60_000);
+    assert_eq!(run.title(), "打小龙");
+    let program = run.program();
+    assert!(program.automation_id.is_none() && program.target.is_none());
+    assert_eq!(program.args.get("text"), Some(&serde_json::json!("打小龙")));
+    let template = crate::library::templates()
+        .into_iter()
+        .find(|t| t.id == "remind-later")
+        .unwrap();
+    assert_eq!(program.source, template.source.trim());
+    let shown = &queue.list()[0];
+    assert_eq!(
+        shown.delivery.as_slice(),
+        &[DeliveryKind::Voice, DeliveryKind::Danmaku][..]
+    );
+    assert!(launcher.launched.lock().unwrap().is_empty(), "到点才开始");
+    assert!(library.list().is_empty(), "不往自动化库里写东西");
+}
+
 /// 旧执行记录（ADR 045 D3）：播报全部换成提醒的程序（到期时间不变、已结束的作为历史、运行中的标失败、
 /// 过期的标错过、`legacy-reminder-` 前缀保留）；rc.13 及以前的发到游戏聊天去掉；换完存盘，编号接着往下。
 #[test]

@@ -765,55 +765,72 @@ fn bad_arguments_and_stop_are_reported_truthfully() {
     assert!(check_syntax("every(1000, function(").is_err());
 }
 
-// ---------- 内置的常用按键程序（自动化库 `crate::library`，ADR 013） ----------
+// ---------- 按键连点类的样子（以前本体装的常用按键程序，ADR 013；ADR 067 第 5 期起是新建时选的样子）、内置插件带的自动化 ----------
 
-/// 内置插件在清单 `[[automations]]` 里声明的内置自动化（`plugins/*/plugin.toml`，用插件契约的清单解析读）。
-/// 插件契约把每条读成不透明的值（ADR 067 第 1 期审查后：契约不依赖自动化的 crate），和外壳装的时候一样转成 `BuiltinAutomation`。
-fn plugin_builtins() -> Vec<crate::library::BuiltinAutomation> {
+/// 内置插件带的自动化（`plugins/*/automations/*.luau`，ADR 067 第 5 期起英雄联盟的两条在这里）：（插件 id，读好的那一条）。
+/// 直接读仓库里的文件（自动化这一块不依赖任何插件）。
+fn plugin_bundled() -> Vec<(String, crate::bundled::Bundled)> {
     let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
     let mut out = Vec::new();
     for entry in std::fs::read_dir(plugins).unwrap() {
-        let file = entry.unwrap().path().join("plugin.toml");
-        if file.is_file() {
-            let text = std::fs::read_to_string(&file).unwrap();
-            let manifest = kotone_plugin_api::Manifest::parse(&text)
-                .unwrap_or_else(|e| panic!("{}：{e}", file.display()));
-            out.extend(manifest.automations.into_iter().map(|a| {
-                serde_json::from_value(a).unwrap_or_else(|e| panic!("{}：{e}", file.display()))
-            }));
+        let dir = entry.unwrap().path();
+        let plugin = dir.file_name().unwrap().to_string_lossy().into_owned();
+        let Ok(files) = std::fs::read_dir(dir.join("automations")) else {
+            continue;
+        };
+        for file in files {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|e| e == "luau") {
+                let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+                let text = std::fs::read_to_string(&path).unwrap();
+                let bundled = crate::bundled::parse(&plugin, &stem, &text, false)
+                    .unwrap_or_else(|e| panic!("{}：{e}", path.display()));
+                out.push((plugin.clone(), bundled));
+            }
         }
     }
     out
 }
 
-/// 内置自动化（本体的，或内置插件清单里的）的源码，和按声明校验过的入参（`given` 之外的用缺省值）。
-fn builtin(
+/// 一个样子（`templates/*.luau`）或一条内置插件带的自动化（实例 id `<插件>.<名字>`）的源码，和跑它时程序拿到的入参：
+/// 样子按声明校验（`given` 之外的用缺省值）；插件带的照实例被事件触发时的规矩（[`crate::library::instance_event_args`]：参数
+/// 的值，加上事件 data 的全部字段，同名的以参数为准），`given` 当事件的 data。
+fn automation(
     id: &str,
     given: &serde_json::Map<String, serde_json::Value>,
 ) -> (String, serde_json::Map<String, serde_json::Value>) {
-    use crate::library::{validate_args, AutomationLibrary};
-    let (params, source) = match AutomationLibrary::builtin_programs_preview()
+    use crate::library::{instance_event_args, templates, validate_args};
+    if let Some(t) = templates().into_iter().find(|t| t.id == id) {
+        let args = validate_args(&t.params, given).unwrap();
+        return (t.source, args);
+    }
+    let (plugin, name) =
+        crate::bundled::split_instance_id(id).unwrap_or_else(|| panic!("没有 {id}"));
+    let (_, bundled) = plugin_bundled()
         .into_iter()
-        .find(|a| a.id == id)
-    {
-        Some(a) => (a.params.clone(), a.action.source().to_string()),
-        None => {
-            let a = plugin_builtins()
-                .into_iter()
-                .find(|a| a.id == id)
-                .unwrap_or_else(|| panic!("没有内置自动化 {id}"));
-            (a.params, a.source)
-        }
-    };
-    let args = validate_args(&params, given).unwrap();
-    (source, args)
+        .find(|(p, b)| p == plugin && b.id == name)
+        .unwrap_or_else(|| panic!("插件 {plugin} 没带 {name}"));
+    let params: Vec<_> = bundled
+        .params
+        .iter()
+        .map(|f| crate::bundled::param_spec(f, None))
+        .collect();
+    let kind = bundled
+        .on
+        .as_ref()
+        .and_then(|on| on.event.first().cloned())
+        .unwrap_or_else(|| "game.phase_changed".into());
+    let event = kotone_core::bus::Event::new(kind, kotone_core::catalog::Caller::plugin(plugin))
+        .with_data(given.clone());
+    let args = instance_event_args(&params, &event).unwrap();
+    (bundled.body, args)
 }
 
-fn go_builtin(id: &str, host: &Arc<Fake>, overrides: serde_json::Value) -> RunReport {
+fn go_automation(id: &str, host: &Arc<Fake>, overrides: serde_json::Value) -> RunReport {
     let serde_json::Value::Object(given) = overrides else {
         panic!("overrides 要是对象")
     };
-    let (source, args) = builtin(id, &given);
+    let (source, args) = automation(id, &given);
     run_with_args(
         &source,
         &args,
@@ -825,21 +842,21 @@ fn go_builtin(id: &str, host: &Arc<Fake>, overrides: serde_json::Value) -> RunRe
 
 #[test]
 fn every_builtin_program_compiles() {
-    for a in crate::library::AutomationLibrary::builtin_programs_preview() {
-        check_syntax(a.action.source()).unwrap_or_else(|e| panic!("{}: {e}", a.id));
+    for t in crate::library::templates() {
+        check_syntax(&t.source).unwrap_or_else(|e| panic!("{}: {e}", t.id));
     }
-    let from_plugins = plugin_builtins();
-    assert!(!from_plugins.is_empty(), "英雄联盟插件的清单里有内置自动化");
-    for a in from_plugins {
-        check_syntax(&a.source).unwrap_or_else(|e| panic!("{}: {e}", a.id));
+    let from_plugins = plugin_bundled();
+    assert!(!from_plugins.is_empty(), "英雄联盟插件带着自动化");
+    for (plugin, a) in from_plugins {
+        check_syntax(&a.body).unwrap_or_else(|e| panic!("{plugin}.{}: {e}", a.id));
     }
 }
 
 #[test]
 fn builtin_key_repeat_presses_on_the_beat() {
     let host = Fake::new();
-    let report = go_builtin(
-        "builtin-key-repeat",
+    let report = go_automation(
+        "key-repeat",
         &host,
         serde_json::json!({"key": "F", "interval_ms": 500, "seconds": 5}),
     );
@@ -855,8 +872,8 @@ fn builtin_key_repeat_presses_on_the_beat() {
 #[test]
 fn builtin_auto_click_hold_and_sequence() {
     let host = Fake::new();
-    let report = go_builtin(
-        "builtin-auto-click",
+    let report = go_automation(
+        "auto-click",
         &host,
         serde_json::json!({"seconds": 1, "button": "右键"}),
     );
@@ -868,8 +885,8 @@ fn builtin_auto_click_hold_and_sequence() {
     );
 
     let host = Fake::new();
-    go_builtin(
-        "builtin-hold-key",
+    go_automation(
+        "hold-key",
         &host,
         serde_json::json!({"key": "W", "seconds": 3}),
     );
@@ -879,8 +896,8 @@ fn builtin_auto_click_hold_and_sequence() {
     assert_eq!(keys[1].0 - keys[0].0, 3000);
 
     let host = Fake::new();
-    go_builtin(
-        "builtin-key-sequence",
+    go_automation(
+        "key-sequence",
         &host,
         serde_json::json!({"keys": "Q  W E", "times": 2}),
     );
@@ -892,8 +909,8 @@ fn builtin_auto_click_hold_and_sequence() {
 #[test]
 fn builtin_chat_repeat_sends_through_the_entry() {
     let host = Fake::new();
-    let report = go_builtin(
-        "builtin-chat-repeat",
+    let report = go_automation(
+        "chat-repeat",
         &host,
         serde_json::json!({"text": "来人", "times": 2, "interval_seconds": 5}),
     );
@@ -940,25 +957,21 @@ fn builtin_text_and_color_watchers() {
             line("接受", 0.45, 0.70, 0.10, 0.05),
         ]
     });
-    let report = go_builtin(
-        "builtin-text-then-key",
-        &host,
-        serde_json::json!({"minutes": 1}),
-    );
+    let report = go_automation("text-then-key", &host, serde_json::json!({"minutes": 1}));
     assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
     assert_eq!(host.mouse.lock().unwrap().len(), 1, "点了一下就结束");
     // 没等到：不点也不按
     let host = Fake::new();
-    go_builtin(
-        "builtin-text-then-key",
+    go_automation(
+        "text-then-key",
         &host,
         serde_json::json!({"minutes": 1, "text": "不存在"}),
     );
     assert!(host.mouse.lock().unwrap().is_empty() && host.keys().is_empty());
     // 测试画面右侧有一大块红：“颜色出现时”每次看都按，按完歇 3 秒
     let host = Fake::new();
-    let report = go_builtin(
-        "builtin-color-then-key",
+    let report = go_automation(
+        "color-then-key",
         &host,
         serde_json::json!({"area": {"x": 0.5, "y": 0.3, "w": 0.4, "h": 0.4}, "color": {"r": 200, "g": 30, "b": 30},
                            "when": "颜色出现时", "minutes": 1, "variation": 10}),
@@ -968,8 +981,8 @@ fn builtin_text_and_color_watchers() {
     assert!((10..=20).contains(&n), "{n}");
     // “颜色消失时”：红色一直在，就一直不按
     let host = Fake::new();
-    go_builtin(
-        "builtin-color-then-key",
+    go_automation(
+        "color-then-key",
         &host,
         serde_json::json!({"area": {"x": 0.5, "y": 0.3, "w": 0.4, "h": 0.4}, "color": {"r": 200, "g": 30, "b": 30}, "minutes": 1, "variation": 10}),
     );
@@ -1383,8 +1396,9 @@ fn every_template_compiles_and_runs_with_its_defaults() {
         check_syntax(&t.source).unwrap_or_else(|e| panic!("{}: {e}", t.id));
         let args = validate_args(&t.params, &serde_json::Map::new())
             .unwrap_or_else(|e| panic!("{}: {e}", t.id));
-        // 模板都不用游戏窗口：没绑窗口也要能跑
-        let host = Fake::with(|f| f.window = false);
+        // 不用游戏窗口的模板没绑窗口也要能跑；按键连点类（ADR 067 第 5 期加的样子）绑着窗口跑
+        let window = crate::library::ProgramUses::of(&t.source).window;
+        let host = Fake::with(|f| f.window = window);
         let report = run_with_args(
             &t.source,
             &args,
@@ -1399,7 +1413,7 @@ fn every_template_compiles_and_runs_with_its_defaults() {
             host.asked.lock().unwrap().len(),
         );
         let want = match t.id.as_str() {
-            "say" => (1, 0, 0),
+            "say" | "remind-later" => (1, 0, 0),
             "push" | "onedragon-push" => (0, 1, 0),
             "ask" => (0, 0, 1),
             _ => (0, 0, 0),
@@ -1408,15 +1422,12 @@ fn every_template_compiles_and_runs_with_its_defaults() {
     }
 }
 
-/// 内置的“X 秒之后提醒我”和突破口新装时就是程序（ADR 045 D1）：不用窗口也能跑。
+/// 以前内置的“X 秒之后提醒我”（ADR 067 第 5 期起是样子 remind-later）和突破口（英雄联盟插件带的 scout-on-loading）都是程序
+/// （ADR 045 D1）：不用窗口也能跑。
 #[test]
 fn builtin_reminder_and_scout_run_without_a_window() {
     let host = Fake::with(|f| f.window = false);
-    let report = go_builtin(
-        "builtin-remind-later",
-        &host,
-        serde_json::json!({"text": "打小龙"}),
-    );
+    let report = go_automation("remind-later", &host, serde_json::json!({"text": "打小龙"}));
     assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
     assert_eq!(
         *host.said.lock().unwrap(),
@@ -1424,18 +1435,19 @@ fn builtin_reminder_and_scout_run_without_a_window() {
         "语音和弹幕一次投递"
     );
     let host = Fake::with(|f| f.window = false);
-    let report = go_builtin("builtin-lol-scout-on-loading", &host, serde_json::json!({}));
+    let report = go_automation("lol.scout-on-loading", &host, serde_json::json!({}));
     assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
     assert!(host.asked.lock().unwrap()[0].contains("lol.scout"));
 }
 
-/// ADR 050 第 6 条：英雄联盟插件清单里的“这局打得特别好或特别差时她说几句”，这局打得特别好（赢了而且伤害第一、五杀）
-/// 或特别差（今天三连败）才交给她，别的局什么都不做。
+/// ADR 050 第 6 条：英雄联盟插件带的“这局打得特别好或特别差时她说几句”（ADR 067 第 5 期起是 `automations/game-end-cheer.luau`，
+/// 事件的字段照实例的规矩进 `args`），这局打得特别好（赢了而且伤害第一、五杀）或特别差（今天三连败）才交给她，别的局什么都不做；
+/// 事件里没给的字段（读不到今天的战绩、详情里没有五杀这一项）和以前参数的缺省值一样当 0 / 没有。
 #[test]
 fn builtin_game_end_cheer_asks_only_for_special_games() {
     let run = |args: serde_json::Value| {
         let host = Fake::with(|f| f.window = false);
-        let report = go_builtin("builtin-lol-game-end-cheer", &host, args);
+        let report = go_automation("lol.game-end-cheer", &host, args);
         assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
         let asked = host.asked.lock().unwrap().clone();
         asked

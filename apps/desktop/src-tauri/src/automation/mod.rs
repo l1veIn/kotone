@@ -51,8 +51,8 @@ use kotone_core::settings::Settings;
 use kotone_core::tools::{WindowIdentity, WindowInfo, WindowObserver};
 use kotone_platform_windows::window_tools::WindowsWindowObserver;
 use kotone_script::library::{
-    self, validate_args, Automation, AutomationBody, AutomationDraft, AutomationLibrary,
-    BuiltinAutomation, CreatedBy, ParamKind, ProgramUses,
+    self, validate_args, Automation, AutomationBody, AutomationDraft, AutomationLibrary, CreatedBy,
+    ParamKind, ProgramUses,
 };
 use kotone_script::runs::{ProgramAction, ProgramReport, Run, RunStatus, RunTarget};
 use kotone_script::schedule::{
@@ -110,65 +110,71 @@ pub(crate) fn saved_get(id: &str) -> Option<Automation> {
     shared_library().get().and_then(|library| library.get(id))
 }
 
-/// 旧用户只有在启用琴音后才安装内置程序；既有删除记录继续有效。本体自己的内置自动化，加上内置插件在清单
-/// `[[automations]]` 里声明的（只有内置插件的清单有这个字段，第三方插件没有），按合并后的事件目录校验。
-/// 插件契约把每条读成不透明的值，这里转成自动化库的 `BuiltinAutomation`；转不过的那一条不装，写日志（哪个插件、哪一条）。
-pub fn ensure_builtin(app: &AppHandle) {
-    let from_plugins: Vec<BuiltinAutomation> = crate::plugins::plugins::registry()
-        .iter()
-        .flat_map(|p| {
-            let manifest = p.manifest();
-            manifest
-                .automations
-                .iter()
-                .filter_map(|value| match builtin_automation(&manifest.id, value) {
-                    Ok(automation) => Some(automation),
-                    Err(e) => {
-                        kotone_core::log::log(&format!("automation: builtin not installed: {e}"));
-                        None
-                    }
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    let events = {
-        let settings = app
-            .state::<crate::SharedState>()
-            .settings
-            .read()
-            .unwrap()
-            .clone();
-        crate::plugins::game_library::games::event_catalog(&settings)
-    };
-    if let Err(e) = library(app).and_then(|library| library.ensure_builtin(&from_plugins, &events))
-    {
-        kotone_core::log::log(&format!("automation: builtin not installed: {e}"));
-    }
-}
-
-/// 内置插件清单里的一条 `[[automations]]`（插件契约读成的不透明的值）转成自动化库的 `BuiltinAutomation`（ADR 067 第 1 期审查后：
-/// 契约不依赖自动化的 crate，字段的样子在这里查——拼错的字段、参数、触发的写法）。转不过的说明哪个插件、哪一条。
-pub(crate) fn builtin_automation(plugin: &str, value: &Value) -> Result<BuiltinAutomation, String> {
-    serde_json::from_value(value.clone()).map_err(|e| {
-        let id = value
-            .get("id")
+/// 热键表里有没有键指向这条自动化（升级时算“在用的”，[`retire_builtins`]）。三种写法都认：运行一条自动化（`automation: id`，
+/// ADR 063）；以前调工具的 `saved.<id>`；以前调 `automation.run` 带 `args.id`（这两种自定义热键的表单认不出来，热键原样留着，
+/// 按下照样跑这一条）。
+fn bound_to_a_hotkey(settings: &Settings, id: &str) -> bool {
+    settings.hotkeys.bindings.iter().any(|binding| {
+        let direct = binding
+            .0
+            .get(kotone_core::hotkey_custom::AUTOMATION_FIELD)
             .and_then(Value::as_str)
-            .unwrap_or("（没写 id）");
-        format!("插件 {plugin} 的内置自动化 {id} 的写法不对：{e}")
+            == Some(id);
+        let by_tool = match binding.tool() {
+            Some("automation.run") => {
+                binding
+                    .args()
+                    .and_then(|a| a.get("id"))
+                    .and_then(Value::as_str)
+                    == Some(id)
+            }
+            Some(tool) => tool.strip_prefix("saved.") == Some(id),
+            None => false,
+        };
+        direct || by_tool
     })
 }
 
-/// 一个内置插件清单里的全部 `[[automations]]`（[`builtin_automation`]）；有一条转不过就报那一条（测试用：装的时候
-/// [`ensure_builtin`] 一条一条转，转不过的只跳过那一条）。
-#[cfg(test)]
-pub(crate) fn builtin_automations(
-    manifest: &kotone_plugin_api::Manifest,
-) -> Result<Vec<BuiltinAutomation>, String> {
-    manifest
-        .automations
+/// 启动时（ADR 067 第 5 期、ADR 072 搬迁表“本体自带的 9 条”那一行）：本体不再内置任何自动化，以前装进玩家库里的那几条处理一次
+/// ——改过参数、开着、绑了热键的变成玩家写的自动化，没碰过的去掉，现在由内置插件带的（英雄联盟的两条）把玩家的开关、改过的参数
+/// 带到插件实例上（规矩在 `kotone_script::upgrade::retire_builtin`）。只做一次（库里记着的 `builtin` 那一列处理完就清掉）；
+/// 记的几笔和热键升级一样写进日志和 `upgrade-notes.json`。存盘失败只记日志，下次启动再来。
+pub fn retire_builtins(app: &AppHandle) {
+    use kotone_script::upgrade::{retire_builtin, retire_notes, RetireContext};
+    let Ok(library) = library(app) else {
+        return;
+    };
+    let settings = app
+        .state::<crate::SharedState>()
+        .settings
+        .read()
+        .unwrap()
+        .clone();
+    let events = crate::plugins::game_library::games::event_catalog(&settings);
+    let bundles = bundled::builtin_bundles(crate::plugins::plugins::registry(), &settings, &events);
+    let on_a_hotkey = |id: &str| bound_to_a_hotkey(&settings, id);
+    let plugins: Vec<&str> = crate::plugins::plugins::registry()
         .iter()
-        .map(|value| builtin_automation(&manifest.id, value))
-        .collect()
+        .map(|p| p.manifest().id.as_str())
+        .collect();
+    let context = RetireContext {
+        bundles: &bundles,
+        plugins: &plugins,
+        on_a_hotkey: &on_a_hotkey,
+    };
+    match library.retire_builtins(&|id, before| retire_builtin(id, before, &context)) {
+        Ok(Some(done)) => {
+            let notes = retire_notes(&done, &bundles);
+            for note in &notes {
+                kotone_core::log::log(&format!("自动化升级（ADR 067）：{note}"));
+            }
+            crate::foundation::hotkey_bind::remember_upgrade_notes(&notes);
+        }
+        Ok(None) => {}
+        Err(e) => kotone_core::log::log(&format!(
+            "自动化升级（ADR 067）：以前内置的自动化没处理完，下次启动再来：{e}"
+        )),
+    }
 }
 
 /// 调度器的程序执行端口。
@@ -1700,14 +1706,32 @@ mod computer_record;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kotone_script::library::{BUILTIN_LOL_SCOUT_ID, BUILTIN_REMIND_ID};
 
-    fn builtin(id: &str) -> Automation {
-        AutomationLibrary::builtin_programs_preview()
+    /// 照一个样子（`kotone-script/templates/*.luau` 和代码里的几个）存下来的自动化。以前本体装进玩家库里的提醒、按键连点类
+    /// （ADR 067 第 5 期起是样子）就是这样。
+    fn from_template(id: &str) -> Automation {
+        let t = library::templates()
             .into_iter()
-            .find(|a| a.id == id)
-            .unwrap()
+            .find(|t| t.id == id)
+            .unwrap_or_else(|| panic!("没有样子 {id}"));
+        serde_json::from_value(json!({
+            "id": format!("auto-{id}"), "name": t.name, "description": t.description, "params": t.params,
+            "action": {"kind": "program", "source": t.source},
+            "createdBy": "user", "createdAtMs": 0, "updatedAtMs": 0,
+        }))
+        .unwrap()
     }
+
+    /// 按键连点类的七个样子（以前本体装的那七条按键程序）。
+    const KEY_TEMPLATES: &[&str] = &[
+        "key-repeat",
+        "auto-click",
+        "hold-key",
+        "key-sequence",
+        "chat-repeat",
+        "text-then-key",
+        "color-then-key",
+    ];
 
     /// 执行记录对外只露触发事件的 `type` 和 `game`（ADR 045 D8）：事件里别人起的名字只在 `ask()` 交给她时附上；
     /// 不绑窗口的 `target` 是 null。
@@ -1771,16 +1795,17 @@ mod tests {
             .is_ok());
     }
 
-    /// 界面要的 `usesWindow` / `asks` 由后端按源码算好（ADR 045 D9）；模板是 4 个，界面按 id 取文案。
+    /// 界面要的 `usesWindow` / `asks` 由后端按源码算好（ADR 045 D9）；模板（样子）界面按 id 取文案。以前用本体装的提醒、突破口、
+    /// 连发看，ADR 067 第 5 期起用同样程序的样子（突破口和“让她做”一样是一句 `ask(…)`）。
     #[test]
     fn automations_say_whether_they_use_the_game_window_and_ask_her() {
-        let remind = automation_json(&builtin(BUILTIN_REMIND_ID), false);
+        let remind = automation_json(&from_template("remind-later"), false);
         assert_eq!(
             (remind["usesWindow"].clone(), remind["asks"].clone()),
             (json!(false), json!(false))
         );
         assert!(remind["action"].get("source").is_none(), "列表不带源码");
-        let scout = automation_json(&builtin(BUILTIN_LOL_SCOUT_ID), true);
+        let scout = automation_json(&from_template("ask"), true);
         assert_eq!(
             (scout["usesWindow"].clone(), scout["asks"].clone()),
             (json!(false), json!(true))
@@ -1789,7 +1814,7 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("ask("));
-        let keys = automation_json(&builtin("builtin-key-repeat"), false);
+        let keys = automation_json(&from_template("key-repeat"), false);
         assert_eq!(
             (keys["usesWindow"].clone(), keys["asks"].clone()),
             (json!(true), json!(false))
@@ -1802,7 +1827,24 @@ mod tests {
             .iter()
             .map(|t| t["id"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, ["say", "push", "ask", "blank", "onedragon-push"]);
+        assert_eq!(
+            ids,
+            [
+                "say",
+                "push",
+                "ask",
+                "blank",
+                "remind-later",
+                "key-repeat",
+                "auto-click",
+                "hold-key",
+                "key-sequence",
+                "chat-repeat",
+                "text-then-key",
+                "color-then-key",
+                "onedragon-push"
+            ]
+        );
         for t in templates.as_array().unwrap() {
             for key in ["name", "description", "params", "source"] {
                 assert!(t.get(key).is_some(), "{key}");
@@ -1810,16 +1852,59 @@ mod tests {
         }
     }
 
+    /// ADR 067 第 5 期升级：有热键指向以前内置的那一条，就算玩家在用（留下来变成玩家的）。
+    #[test]
+    fn an_automation_on_a_hotkey_counts_as_in_use() {
+        let mut settings = Settings::default();
+        assert!(!bound_to_a_hotkey(&settings, "builtin-key-repeat"));
+        settings
+            .hotkeys
+            .bindings
+            .push(kotone_core::hotkey_bindings::Binding(json!({
+                "key": "F8",
+                (kotone_core::hotkey_custom::AUTOMATION_FIELD): "builtin-key-repeat"
+            })));
+        assert!(bound_to_a_hotkey(&settings, "builtin-key-repeat"));
+        assert!(!bound_to_a_hotkey(&settings, "builtin-auto-click"));
+        // 以前调工具的两种写法（自定义热键的表单认不出来、原样留着的）也算
+        settings
+            .hotkeys
+            .bindings
+            .push(kotone_core::hotkey_bindings::Binding(
+                json!({"key": "F9", "tool": "saved.builtin-auto-click"}),
+            ));
+        assert!(bound_to_a_hotkey(&settings, "builtin-auto-click"));
+        settings.hotkeys.bindings.push(kotone_core::hotkey_bindings::Binding(json!({
+            "key": "F10", "tool": "automation.run", "args": {"id": "builtin-lol-scout-on-loading"}
+        })));
+        assert!(bound_to_a_hotkey(&settings, "builtin-lol-scout-on-loading"));
+        // 调别的工具、args.id 不是它的不算
+        settings
+            .hotkeys
+            .bindings
+            .push(kotone_core::hotkey_bindings::Binding(json!({
+                "key": "F11", "tool": "automation.run", "args": {"id": "auto-7"}
+            })));
+        settings
+            .hotkeys
+            .bindings
+            .push(kotone_core::hotkey_bindings::Binding(
+                json!({"key": "F12", "tool": "lol.scout", "args": {"id": "builtin-hold-key"}}),
+            ));
+        assert!(!bound_to_a_hotkey(&settings, "builtin-hold-key"));
+        assert!(!bound_to_a_hotkey(&settings, "auto"));
+    }
+
     /// 测试清单 22、23：▶ 只对用到游戏窗口的先倒数；游戏事件触发的 `mode` 只管用到游戏窗口的，不用窗口的
     /// （提醒、只说话的、叫她的）每次触发都跑。
     #[test]
     fn only_programs_that_use_the_game_window_count_down_and_follow_the_mode() {
-        for id in kotone_script::library::BUILTIN_PROGRAM_IDS {
-            let a = builtin(id);
+        for id in KEY_TEMPLATES {
+            let a = from_template(id);
             assert!(needs_countdown(&a) && mode_applies(&a), "{id}");
         }
-        for id in [BUILTIN_REMIND_ID, BUILTIN_LOL_SCOUT_ID] {
-            let a = builtin(id);
+        for id in ["remind-later", "ask"] {
+            let a = from_template(id);
             assert!(!needs_countdown(&a) && !mode_applies(&a), "{id}");
         }
     }

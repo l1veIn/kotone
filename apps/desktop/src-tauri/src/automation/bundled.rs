@@ -11,6 +11,10 @@
 //!   权限表“插件带的自动化”那一行的 `accepted`）才跑；没点过的给 `NeedsPermission`，界面写“要先在插件页点‘好’”（术语表不让界面
 //!   说“授权”）。点过以后每一样输出、工具能不能用由权限表那一行判（`super::grants`）；
 //! - Kotone 自己带的、进程内的插件：照现在的调度和触发跑（第 4 步内置插件迁来以后就是它们）。
+//!
+//! **还在旧插件表里的内置插件**（`crate::plugins::plugins::registry()`，第 4 步才迁进插件桥的宿主）：它们没有宿主可问文件夹，
+//! 自带的自动化编译进插件（`kotone_plugin_api::Plugin::automations`，ADR 067 第 5 期：英雄联盟的两条），这里照同一套读、查触发，
+//! 和宿主里的插件一起交给自动化库（[`builtin_bundles`]）。它们是 Kotone 自己带的：只有插件关着时不跑，权限表那一行记成内置。
 
 use kotone_core::catalog::EventCatalog;
 use kotone_core::settings::Settings;
@@ -173,6 +177,96 @@ pub(crate) fn declared_tools(manifest: &kotone_plugin::Manifest) -> Vec<String> 
         .collect()
 }
 
+/// 旧插件表里的内置插件带的自动化（[`kotone_plugin_api::Plugin::automations`]，编译进插件的 `automations/*.luau`）：照宿主里的插件
+/// 同一套读（[`load_builtin`]），读不进来的那一条跳过、写日志（内置插件的每一条都读得进来由外壳的测试管着）。不带自动化的插件不在
+/// 里面。插件关着时它的实例不跑（[`Blocked::PluginOff`]）；它们是 Kotone 自己带的，不用等玩家点“好”。只读，不写权限表
+/// （[`note_builtin_rows`]）。
+pub fn builtin_bundles(
+    plugins: &[std::sync::Arc<dyn kotone_plugin_api::Plugin>],
+    settings: &Settings,
+    events: &EventCatalog,
+) -> Vec<PluginBundle> {
+    let mut out = Vec::new();
+    for plugin in plugins {
+        let files = plugin.automations();
+        if files.is_empty() {
+            continue;
+        }
+        let manifest = plugin.manifest();
+        let mut automations: Vec<kotone_script::bundled::Bundled> = Vec::new();
+        for (stem, text) in files.iter().take(kotone_script::bundled::MAX_PER_PLUGIN) {
+            match load_builtin(manifest, stem, text, events) {
+                Ok(bundled) if automations.iter().any(|a| a.id == bundled.id) => {
+                    kotone_core::log::log(&format!(
+                        "插件 {} 带的自动化 automations/{stem}.luau 重名，只认第一条",
+                        manifest.id
+                    ))
+                }
+                Ok(bundled) => automations.push(bundled),
+                Err(why) => kotone_core::log::log(&why),
+            }
+        }
+        let on = crate::plugins::plugins::enabled(settings, manifest);
+        out.push(PluginBundle {
+            plugin: manifest.id.clone(),
+            name: manifest.name.clone(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            blocked: (!on).then(|| Blocked::PluginOff.code().to_string()),
+            automations,
+        });
+    }
+    out
+}
+
+/// 读旧插件表里一个内置插件带的一条自动化：插件桥那一套（`kotone_script::bundled::parse`：说明的键、id 和文件名同名、参数、程序），
+/// 触发按合并后的事件目录查（目录里没有的事不认）；另外照以前清单 `[[automations]]` 的规矩（ADR 050 第 6 条）：触发的事只能是
+/// `game.*` 或自己登记的（[`kotone_plugin_api::Manifest::event_scope`]），`game` 写的是自己挂的游戏。读不进来的写明哪个插件、哪个文件。
+pub(crate) fn load_builtin(
+    manifest: &kotone_plugin_api::Manifest,
+    stem: &str,
+    text: &str,
+    events: &EventCatalog,
+) -> Result<kotone_script::bundled::Bundled, String> {
+    let id = &manifest.id;
+    let own = format!("{}.", manifest.event_scope());
+    let bundled = parse(id, stem, text, false).and_then(|mut bundled| {
+        let Some(on) = &bundled.on else {
+            return Ok(bundled);
+        };
+        if let Some(bad) = on
+            .event
+            .iter()
+            .find(|e| !e.starts_with("game.") && !e.starts_with(&own))
+        {
+            return Err(format!(
+                "触发 “{bad}” 不是 game.* 也不是自己登记的事（{own}…）"
+            ));
+        }
+        if let Some(game) = on.game.as_ref().filter(|g| !manifest.games.contains(g)) {
+            return Err(format!("game “{game}” 要写在清单的 games 里"));
+        }
+        bundled.on = Some(validate_trigger(on, events)?);
+        Ok(bundled)
+    });
+    bundled.map_err(|why| format!("插件 {id} 带的自动化 automations/{stem}.luau 没读进来：{why}"))
+}
+
+/// 权限表“插件带的自动化”给旧插件表里带自动化的内置插件记一行（名字、Kotone 自己带的、它的工具，ADR 067 第 3 期；玩家改的不动）。
+fn note_builtin_rows(plugins: &[std::sync::Arc<dyn kotone_plugin_api::Plugin>]) {
+    for plugin in plugins {
+        if plugin.automations().is_empty() {
+            continue;
+        }
+        let manifest = plugin.manifest();
+        kotone_core::permissions::store::note_plugin(
+            &manifest.id,
+            &manifest.name,
+            true,
+            plugin.tools().into_iter().map(|t| t.name).collect(),
+        );
+    }
+}
+
 /// 同一时间只有一次重新交（[`refresh_in`]）：读设置、读文件、查触发、存实例全在这把锁里。
 fn refreshing() -> &'static std::sync::Mutex<()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -181,9 +275,11 @@ fn refreshing() -> &'static std::sync::Mutex<()> {
 
 /// 重新交一遍的本体（审查：几次刷新一起来时不能互相覆盖）。**拿着 [`refreshing`] 这把锁**读设置（`settings`）、读插件的文件、
 /// 按事件目录（`events`）查触发、交给自动化库：后开始的一次一定在先开始的一次存完以后才读，旧的读数不会盖掉新的。
-/// `between`：读完、存之前调一下（只给测试用来拉开读和存的间隔）。
+/// `between`：读完、存之前调一下（只给测试用来拉开读和存的间隔）。`builtin`：还在旧插件表里的内置插件（[`builtin_bundles`]）；
+/// 宿主不在（`host` 是 None）时只换它们的，宿主里的插件照上一次交的留着。
 pub(crate) fn refresh_in(
-    host: &PluginHost,
+    host: Option<&PluginHost>,
+    builtin: &[std::sync::Arc<dyn kotone_plugin_api::Plugin>],
     library: &kotone_script::library::AutomationLibrary,
     settings: &dyn Fn() -> Settings,
     events: &dyn Fn(&Settings) -> EventCatalog,
@@ -191,16 +287,26 @@ pub(crate) fn refresh_in(
 ) -> Result<bool, String> {
     let _only_one = refreshing().lock().unwrap_or_else(|p| p.into_inner());
     let settings = settings();
-    let bundles = bundles_in(host, &settings, &events(&settings));
+    let events = events(&settings);
+    let ours: Vec<String> = builtin.iter().map(|p| p.manifest().id.clone()).collect();
+    let mut bundles = match host {
+        Some(host) => bundles_in(host, &settings, &events),
+        // 宿主这会儿不在：宿主里那些插件照上一次交的留着（整份换掉会让它们的实例暂时从列表里消失），只换内置的这部分
+        None => library
+            .bundles()
+            .into_iter()
+            .filter(|b| !ours.contains(&b.plugin))
+            .collect(),
+    };
+    note_builtin_rows(builtin);
+    bundles.extend(builtin_bundles(builtin, &settings, &events));
     between();
     library.set_bundles(bundles)
 }
 
 /// 重新交一遍（同步：读文件、查触发、存实例）。界面收到 `kotone://automations-updated` 刷新。
 pub fn refresh(app: &AppHandle) {
-    let Some(host) = crate::plugins::host::host() else {
-        return;
-    };
+    let host = crate::plugins::host::host();
     let Ok(library) = super::library(app) else {
         return;
     };
@@ -211,6 +317,7 @@ pub fn refresh(app: &AppHandle) {
     };
     if let Err(why) = refresh_in(
         host,
+        crate::plugins::plugins::registry(),
         &library,
         &settings,
         &crate::plugins::game_library::games::event_catalog,

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { screenshot } from "./screenshot.cjs";
+import { BASE_TEMPLATE_COUNT } from "./nav";
 
 // 第三方插件的“事件”（ADR 065 第 5 期：观察项挪进插件桥）：插件设置里的一块只显示——0.2 清单（和 Kotone 带的适配清单）的事件、
 // Kotone 照观察项替插件查的规则和样子；0.1 清单的插件写“这个插件要升级到新标准”（卡片上也说），事件不加载。自动化的
@@ -120,7 +121,9 @@ test("automations can pick third-party events, and the OneDragon template finds 
   const automation = page.getByTestId("automation-page");
   await automation.getByTestId("automation-new").click();
   const templates = automation.getByTestId("automation-template");
-  await expect(templates).toHaveCount(5);
+  // 有用着一条龙预设的插件：比总会列的样子多一个，多的就是“一条龙跑完推一行”
+  await expect(templates).toHaveCount(BASE_TEMPLATE_COUNT + 1);
+  await expect(templates.and(automation.locator('[data-template="onedragon-push"]'))).toHaveCount(1);
   const template = automation.locator('[data-template="onedragon-push"]');
   await expect(template).toContainText("一条龙跑完推一行");
   await template.click();
@@ -152,7 +155,9 @@ test("without a plugin using the OneDragon preset the template is not offered", 
   await page.getByTestId("automation-library").click();
   const automation = page.getByTestId("automation-page");
   await automation.getByTestId("automation-new").click();
-  await expect(automation.getByTestId("automation-template")).toHaveCount(4);
+  // 没有：只有总会列的那些，没有“一条龙跑完推一行”
+  await expect(automation.getByTestId("automation-template")).toHaveCount(BASE_TEMPLATE_COUNT);
+  await expect(automation.locator('[data-template="onedragon-push"]')).toHaveCount(0);
 });
 
 // ---------- 065 第 5 期审查补的 ----------

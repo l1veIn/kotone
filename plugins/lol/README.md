@@ -23,7 +23,7 @@
 ## 推送和自带的自动化
 
 - **推送**：清单 `plugin.toml` 里 11 条 `[[pushes]]`（上表“推送”一行），规则写死在 Rust 里，玩家只能在插件页「设置 → 推送」里整条开关。[锚点](../../docs/what-is-kotone.md)第 8 项定了要拆成三份：事实变成事件，规则变成插件自带的自动化，说话、弹卡片走地基的输出。
-- **自带的自动化**：清单里的 `[[automations]]`，现在有一条 `builtin-lol-game-end-cheer`（“英雄联盟这局打得特别好或特别差时她说几句”，默认开，按 `lol.game_end` 触发，见下面“这局结算了”）。本体按 id 只装一次，玩家删了不装回；在「自动化」页可以关。
+- **自带的自动化**：`automations/*.luau`（插件桥的说明块格式，编译进插件交给宿主，`Plugin::automations`；ADR 067 第 5 期），现在两条：`game-end-cheer`（“英雄联盟这局打得特别好或特别差时她说几句”，默认开，按 `lol.game_end` 触发，见下面“这局结算了”）、`scout-on-loading`（“英雄联盟进加载界面播报突破口”，默认关，进加载界面时一局一次）。玩家库里记成实例（`lol.game-end-cheer`、`lol.scout-on-loading`），在「自动化」页和插件页能开关、调参数，删不掉只能关；插件关着时不跑。
 
 ## 数据从哪来
 
@@ -74,7 +74,7 @@
   - 每局第一份数据只记样子、之前的不补；中间没读到接口那段死了又复活的不补；看不出自己在哪边（观战）时不报；最多晚约 2 秒。
   - `lol.my_death` / `lol.my_respawn` 字段不变，由同一处报：`lol.my_death` 紧跟在自己那件 `lol.death`（`me = true`）后面。
   - 还没在真机上核对：守护天使、基兰大招、赛恩被动、艾尼维亚的蛋、扎克被动时 `isDead` 会不会闪一下（录的那把海斗是每 20 秒一份）。
-- **这局结算了**（`watcher/auto_cards.rs`）：`lol.game_end` 和“这局总结”同一时刻、同一份数据（单局详情）报，这条推送关着也报；自定义、训练、观战、重开局、60 秒还拿不到结果的不报。字段 `win`、`queue`、`durationSeconds`、`champion`（短名字）、`kills`、`deaths`、`assists`、`damageRank`（1 = 全队第一）、`pentaKill`（详情里有这一项才给）、`todayWinStreak` / `todayLossStreak`（算上这局，今天现在几连胜 / 几连败，另一个是 0；结算时读一次自己的战绩，读不到两个都不给）。内置自动化“英雄联盟这局打得特别好或特别差时她说几句”（`builtin-lol-game-end-cheer`，默认开；写在 `plugin.toml` 的 `[[automations]]`，本体照内置自动化的规矩装：只装一次、删了不装回）按它触发：赢了而且伤害全队第一、五杀、今天三连败以上才 `ask()` 交给她。
+- **这局结算了**（`watcher/auto_cards.rs`）：`lol.game_end` 和“这局总结”同一时刻、同一份数据（单局详情）报，这条推送关着也报；自定义、训练、观战、重开局、60 秒还拿不到结果的不报。字段 `win`、`queue`、`durationSeconds`、`champion`（短名字）、`kills`、`deaths`、`assists`、`damageRank`（1 = 全队第一）、`pentaKill`（详情里有这一项才给）、`todayWinStreak` / `todayLossStreak`（算上这局，今天现在几连胜 / 几连败，另一个是 0；结算时读一次自己的战绩，读不到两个都不给）。插件带的自动化“英雄联盟这局打得特别好或特别差时她说几句”（`automations/game-end-cheer.luau`，默认开；事件的字段照实例的规矩进 `args`，没给的当 0 / 没有）按它触发：赢了而且伤害全队第一、五杀、今天三连败以上才 `ask()` 交给她。
 - **`lol.match` 的结构化数据**（`client/text.rs` 的 `match_data`，程序里 `tool("lol.match")` 拿到的就是它；字段名是约定，写在工具说明里）：`status`、`reason`（不是 `ok` 时：`loading` / `champ_select` / `not_in_game` / `client_closed`，或读不到的原因）、`mode`、`gameTime`（整数秒）、`score {ally, enemy}`、`alive {ally, enemy}`、`players[]`（我方在前）：`champion`、`alias`、`team`、`me`、`bot`、`level`、`kills`、`deaths`、`assists`、`cs`、`dead`、`respawnSeconds`、`position`、`spells[{key, name, readyAt?}]`、`items[{id, name}]`。接口给不出的不放：别人的金币、技能冷却、海克斯。没有页面，宿主不把它放进她的上下文、也不出卡片。
 
 ## 素材（图片）

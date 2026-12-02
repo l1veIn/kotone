@@ -44,6 +44,18 @@ pub use control::SOURCE_CONTROL;
 pub use stats_tools::{SOURCE_OPGG, SOURCE_STATS};
 pub use watcher::SOURCE_CLIENT;
 
+/// 自带的自动化（`automations/*.luau`，[`Plugin::automations`]）。
+pub const AUTOMATIONS: &[(&str, &str)] = &[
+    (
+        "game-end-cheer",
+        include_str!("../automations/game-end-cheer.luau"),
+    ),
+    (
+        "scout-on-loading",
+        include_str!("../automations/scout-on-loading.luau"),
+    ),
+];
+
 /// 清单（`plugin.toml`）。
 pub fn manifest() -> &'static Manifest {
     static MANIFEST: OnceLock<Manifest> = OnceLock::new();
@@ -94,6 +106,12 @@ impl Plugin for LolPlugin {
 
     fn resource(&self, uri: &str) -> Option<Resource> {
         app::resource(uri)
+    }
+
+    /// 自带的自动化（ADR 067 第 5 期）：进加载界面播报突破口（默认关）、这局打得特别好或特别差时她说几句（默认开）。以前一条写在
+    /// 本体里、一条写在清单 `[[automations]]`，现在都在 `automations/`，宿主记成实例。
+    fn automations(&self) -> &'static [(&'static str, &'static str)] {
+        AUTOMATIONS
     }
 
     /// 页面要的图（ADR 039 D6）：素材层 [`client::assets`]（缓存 → 客户端 → CommunityDragon），只放行三个前缀下的图片。

@@ -1,5 +1,7 @@
 //! 英雄联盟的事按自动化的触发、入参对得上（原则 19、21）：旧的自动化（配置里存着 `lol.*` 触发）照样读得进来、照样触发；插件
-//! 关着时保存照常，只是说清楚不会发生；内置的对局结束自动化对得上登记的事；录的一局经总线触发同样的自动化。
+//! 关着时保存照常，只是说清楚不会发生；插件带的对局结束、进加载界面播报突破口两条自动化（ADR 067 第 5 期起是
+//! `plugins/lol/automations/*.luau`，玩家库里记成实例）对得上登记的事，老用户以前装的那两条升级时搬到实例上；录的一局经总线
+//! 触发同样的自动化。
 //!
 //! ADR 067 第 1 期审查后从英雄联盟插件的 `event_catalog_tests.rs` 原样搬来（测试名和断言不变）：这几条要用自动化库
 //! （`kotone-script`），插件不依赖它（`kotone-plugin-api` 的 `tests/boundaries.rs`），外壳本来就同时依赖插件和自动化。放在外壳的
@@ -18,6 +20,7 @@ use kotone_plugin_api::event_catalog;
 use kotone_plugin_lol::client::events::{death_events, new_events, Roster};
 use kotone_plugin_lol::client::live::{parse_all_game_data, tests as l, LiveGame, LivePlayer};
 use kotone_plugin_lol::manifest;
+use kotone_script::bundled::{parse, PluginBundle};
 use kotone_script::library::{trigger_hints, AutomationDraft, AutomationLibrary, CreatedBy};
 use kotone_script::triggers::{
     trigger_matches, validate_trigger, Armed, EventTrigger, TriggerNotes, Triggers,
@@ -343,49 +346,76 @@ fn a_condition_left_in_the_program_spends_the_once_per_match() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// ADR 050 第 6 条：清单 `[[automations]]` 里的“这局打得特别好或特别差时她说几句”对得上插件登记的 `lol.game_end`：本体按
-/// 合并后的事件目录装上它（id 不变、默认开、不开一局一次、会叫她不绑窗口）；插件开着时触发是有效的、不会被标成“不会发生”，
-/// 保存时没有提醒；插件关着也装（事不来就不触发），删了不装回；程序里的参数都由事件的同名字段填上；这局结算的一件事触发它。
+/// 英雄联盟插件带的自动化（`plugins/lol/automations/*.luau`，ADR 067 第 5 期）照插件桥的规矩读成一份交给自动化库的插件（和外壳
+/// `automation::bundled::builtin_bundles` 同一套：`bundled::parse` 读、按合并后的事件目录查触发）。`off` = 插件关着。
+fn lol_bundle(settings: &Settings) -> PluginBundle {
+    let events = event_catalog([manifest()], settings);
+    let automations = kotone_plugin_lol::AUTOMATIONS
+        .iter()
+        .map(|(stem, text)| {
+            let mut bundled = parse("lol", stem, text, false).unwrap();
+            if let Some(on) = &bundled.on {
+                bundled.on = Some(validate_trigger(on, &events).unwrap());
+            }
+            bundled
+        })
+        .collect();
+    let off = settings
+        .plugins
+        .get("lol")
+        .and_then(|p| p.enabled)
+        .is_some_and(|on| !on);
+    PluginBundle {
+        plugin: "lol".into(),
+        name: "英雄联盟".into(),
+        version: "0.2.0-test".into(),
+        blocked: off.then(|| "pluginOff".into()),
+        automations,
+    }
+}
+
+fn lol_off() -> Settings {
+    let mut off = Settings::default();
+    off.plugins.insert(
+        "lol".into(),
+        serde_json::from_value(json!({"enabled": false})).unwrap(),
+    );
+    off
+}
+
+/// ADR 050 第 6 条：英雄联盟插件带的“这局打得特别好或特别差时她说几句”（以前清单 `[[automations]]`，ADR 067 第 5 期起是
+/// `automations/game-end-cheer.luau`，在玩家库里记成实例 `lol.game-end-cheer`）对得上插件登记的 `lol.game_end`：按合并后的
+/// 事件目录装上它（默认开、不开一局一次、会叫她不绑窗口）；插件开着时触发是有效的、不会被标成“不会发生”，保存时没有提醒；
+/// 插件关着也装（事不来就不触发，标着插件关着）；删不掉（插件带的只能关）；程序读的字段都由事件的同名字段填上；这局结算的一件事
+/// 触发它。
 #[test]
 fn the_builtin_game_end_automation_fits_the_registered_event() {
-    use kotone_script::library::{event_args, validate_args};
-    const ID: &str = "builtin-lol-game-end-cheer";
+    use kotone_script::library::{instance_event_args, validate_args};
+    const ID: &str = "lol.game-end-cheer";
     let dir = std::env::temp_dir().join(format!(
         "kotone-lol-game-end-builtin-{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    // 插件契约把 `[[automations]]` 读成不透明的值，外壳装的时候转（ADR 067 第 1 期审查后；和外壳的
-    // `automation::builtin_automation` 一样是 serde 转成 `BuiltinAutomation`）
-    let specs = &manifest()
-        .automations
+    let stems: Vec<&str> = kotone_plugin_lol::AUTOMATIONS
         .iter()
-        .map(|a| {
-            serde_json::from_value::<kotone_script::library::BuiltinAutomation>(a.clone()).unwrap()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        specs.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
-        [ID]
-    );
+        .map(|(stem, _)| *stem)
+        .collect();
+    assert_eq!(stems, ["game-end-cheer", "scout-on-loading"]);
     // 插件关着：目录里照样有这件事（标着不会发生），照样装
-    let mut off = Settings::default();
-    off.plugins.insert(
-        "lol".into(),
-        serde_json::from_value(json!({"enabled": false})).unwrap(),
-    );
     let library = AutomationLibrary::open(dir.join("automations.json")).unwrap();
-    assert!(library
-        .ensure_builtin(specs, &event_catalog([manifest()], &off))
-        .unwrap());
+    assert!(library.set_bundles(vec![lol_bundle(&lol_off())]).unwrap());
     let a = library.get(ID).unwrap();
     assert_eq!(a.name, "英雄联盟这局打得特别好或特别差时她说几句");
     assert!(!a.description.contains("  "), "{}", a.description);
     assert!(a.action.uses().asks && !a.action.uses().window);
+    // 插件带的程序是说明块后面那段（开头带着说明块后的换行）
     let source = a.action.source();
     assert!(
-        source.starts_with("-- 这局打得特别好或特别差才叫她"),
+        source
+            .trim_start()
+            .starts_with("-- 这局打得特别好或特别差才叫她"),
         "{source}"
     );
     assert!(source.contains("local LOSS_STREAK = 3"), "{source}");
@@ -393,18 +423,28 @@ fn the_builtin_game_end_automation_fits_the_registered_event() {
     assert!(source.contains("没什么特别想说的就不说"), "{source}");
     validate_args(&a.params, &Map::new()).unwrap();
     {
+        let instance = a.instance.as_ref().unwrap();
+        assert!(instance.enabled, "只在特别的局才叫她：默认开（ADR 050）");
+        assert_eq!(instance.blocked.as_deref(), Some("pluginOff"));
         let on = a.on.as_ref().unwrap();
-        assert!(on.enabled, "只在特别的局才叫她：默认开（ADR 050）");
+        assert!(
+            !on.enabled,
+            "插件关着：开关开着也不跑（实例的触发记成“不跑”）"
+        );
         assert_eq!(on.game.as_deref(), Some("lol"));
         assert!(on.matches.is_empty() && !on.once_per_match && on.cooldown_seconds == 0);
     }
-    // 删了不装回
-    library.delete(ID).unwrap();
-    assert!(!library
-        .ensure_builtin(specs, &event_catalog([manifest()], &off))
-        .unwrap());
-    assert!(library.get(ID).is_none());
+    // 删不掉（插件带的只能关）；再交一次不重复装
+    assert!(!library.delete(ID).unwrap());
+    assert!(!library.set_bundles(vec![lol_bundle(&lol_off())]).unwrap());
+    assert!(library.get(ID).is_some());
+    // 插件开着：照常跑
+    library
+        .set_bundles(vec![lol_bundle(&Settings::default())])
+        .unwrap();
+    let a = library.get(ID).unwrap();
     let on = a.on.clone().unwrap();
+    assert!(on.enabled, "只在特别的局才叫她：默认开（ADR 050）");
     let events = event_catalog([manifest()], &Settings::default());
     assert_eq!(validate_trigger(&on, &events).unwrap(), on);
     assert!(events.notes(&on).is_empty(), "{:?}", events.notes(&on));
@@ -420,9 +460,13 @@ fn the_builtin_game_end_automation_fits_the_registered_event() {
             )
             .unwrap(),
         );
-    // 每个参数都由这件事的同名字段填上（字段都是清单里登记过的，见 auto_cards 的测试）
-    let args = event_args(&a.params, &event);
-    assert_eq!(args.len(), a.params.len(), "{args:?}");
+    // 程序读的字段（以前是四个参数，现在照实例的规矩直接从事件来）都由这件事的同名字段填上（字段都是清单里登记过的，见
+    // auto_cards 的测试）
+    let args = instance_event_args(&a.params, &event).unwrap();
+    for field in ["win", "damage_rank", "penta_kill", "today_loss_streak"] {
+        assert!(source.contains(&format!("args.{field}")), "{field}");
+        assert!(args.contains_key(field), "{field}: {args:?}");
+    }
     let armed = [Armed {
         id: &a.id,
         trigger: &on,
@@ -430,6 +474,250 @@ fn the_builtin_game_end_automation_fits_the_registered_event() {
     let fired = Triggers::default().on_event(&armed, &event, 1);
     assert_eq!(fired.len(), 1);
     assert!(trigger_matches(&on, &event));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 英雄联盟进加载界面播报突破口（以前本体写的 `builtin-lol-scout-on-loading`，ADR 067 第 5 期起是英雄联盟插件带的
+/// `automations/scout-on-loading.luau`）：装上就是关着的（每次花一次 AI 调用，ADR 036 D8）、一局一次、进加载界面时触发、会叫她
+/// 不绑窗口、交给她的那句话和以前一字不差；触发照合并后的事件目录有效；进加载界面的那件事触发它，进对局的不触发。
+#[test]
+fn the_lol_scout_template_is_installed_switched_off_and_valid() {
+    const ID: &str = "lol.scout-on-loading";
+    let dir = std::env::temp_dir().join(format!("kotone-lol-scout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let library = AutomationLibrary::open(dir.join("automations.json")).unwrap();
+    library
+        .set_bundles(vec![lol_bundle(&Settings::default())])
+        .unwrap();
+    let a = library.get(ID).unwrap();
+    let on = a.on.clone().unwrap();
+    assert!(!on.enabled, "每次花一次 AI 调用：默认关（ADR 036 D8）");
+    assert!(on.once_per_match);
+    assert_eq!(on.event, ["game.phase_changed"]);
+    assert_eq!(on.game.as_deref(), Some("lol"));
+    assert_eq!(on.matches.get("to"), Some(&json!("loading")));
+    assert_eq!(
+        a.action.source().trim(),
+        "ask(\"这局进加载界面了。用 lol.scout 看看对面谁是突破口，用一句话告诉我原因（说成信息，不贴标签）。\")"
+    );
+    let uses = a.action.uses();
+    assert!(!uses.window && uses.asks && !uses.speaks, "{uses:?}");
+    let events = event_catalog([manifest()], &Settings::default());
+    assert_eq!(validate_trigger(&on, &events).unwrap(), on);
+    let mut armed_on = on.clone();
+    armed_on.enabled = true;
+    let armed = [Armed {
+        id: &a.id,
+        trigger: &armed_on,
+    }];
+    let phase = |to: &str| {
+        Event::new("game.phase_changed", Caller::plugin("game-library"))
+            .in_game("lol")
+            .at(1)
+            .with_data(serde_json::from_value(json!({"from": "lobby", "to": to})).unwrap())
+    };
+    let mut triggers = Triggers::default();
+    assert!(triggers.on_event(&armed, &phase("in_game"), 1).is_empty());
+    assert_eq!(triggers.on_event(&armed, &phase("loading"), 1).len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 0.2.0 以前装进玩家库里的英雄联盟两条，原样冻结：突破口是本体以前装的那份（`kotone-script` 的夹具），
+/// 这局打得特别好或特别差是英雄联盟清单 `[[automations]]` 装上的那份（`tests/fixtures/builtin-lol-game-end-cheer-0.1.json`，
+/// 照以前 `BuiltinAutomation::install` 校验过的样子）。都是从 1872e99a 的父提交生成的。
+fn shipped_lol() -> (Value, Value) {
+    let all: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../../crates/kotone-script/tests/fixtures/builtin-automations-0.1.json"
+    ))
+    .unwrap();
+    let scout = all
+        .into_iter()
+        .find(|a| a["id"] == "builtin-lol-scout-on-loading")
+        .unwrap();
+    let cheer =
+        serde_json::from_str(include_str!("fixtures/builtin-lol-game-end-cheer-0.1.json")).unwrap();
+    (scout, cheer)
+}
+
+/// 写一份老用户的库：这两条（`builtin` 里记着两条），升级一次，返回（这一次的结果、库、记的几笔）。
+fn retire_lol(
+    dir: &std::path::Path,
+    scout: Value,
+    cheer: Value,
+    on_a_hotkey: &dyn Fn(&str) -> bool,
+) -> (
+    Vec<kotone_script::library::Retired>,
+    AutomationLibrary,
+    Vec<String>,
+) {
+    use kotone_script::upgrade::{retire_builtin, retire_notes, RetireContext};
+    let path = dir.join("automations.json");
+    let _ = std::fs::remove_file(&path);
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&json!({
+            "version": 1, "nextId": 1,
+            "builtin": ["builtin-lol-scout-on-loading", "builtin-lol-game-end-cheer"],
+            "automations": [scout, cheer],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let library = AutomationLibrary::open(path.clone()).unwrap();
+    let bundles = [lol_bundle(&Settings::default())];
+    let context = RetireContext {
+        bundles: &bundles,
+        plugins: &["lol"],
+        on_a_hotkey,
+    };
+    let retire = |library: &AutomationLibrary| {
+        library
+            .retire_builtins(&|id, before| retire_builtin(id, before, &context))
+            .unwrap()
+    };
+    let done = retire(&library).unwrap();
+    let notes = retire_notes(&done, &bundles);
+    library.set_bundles(bundles.to_vec()).unwrap();
+    // 只做一次：再来、重开都不动
+    assert!(retire(&library).is_none());
+    assert!(retire(&AutomationLibrary::open(path).unwrap()).is_none());
+    (done, library, notes)
+}
+
+/// ADR 072 搬迁表“本体自带的 9 条”那一行里英雄联盟的两条（玩家 2026-11-29 定的），没改过的：老用户库里的
+/// `builtin-lol-scout-on-loading`（玩家打开了）和 `builtin-lol-game-end-cheer`（玩家关了）和最后发行的那份一样（只差开关），
+/// 升级时搬到英雄联盟插件的实例上——开关照带，原条目去掉，记一笔；只做一次。
+#[test]
+fn old_lol_builtins_move_to_the_plugin_instances_with_the_players_switches() {
+    use kotone_script::library::Retire;
+    let dir = std::env::temp_dir().join(format!("kotone-lol-retire-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut scout, mut cheer) = shipped_lol();
+    scout["on"]["enabled"] = json!(true);
+    cheer["on"]["enabled"] = json!(false);
+    let (done, library, notes) = retire_lol(&dir, scout, cheer, &|_| false);
+    assert!(
+        done.iter().all(|d| matches!(d.what, Retire::Move(_))),
+        "{done:?}"
+    );
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(
+        notes.iter().any(|n| n
+            .contains("「英雄联盟进加载界面播报突破口」现在是「英雄联盟」插件带的自动化（开着）")),
+        "{notes:?}"
+    );
+    assert!(notes.iter().any(|n| n.contains("（关着）")), "{notes:?}");
+    assert!(
+        library.get("builtin-lol-scout-on-loading").is_none(),
+        "原条目去掉"
+    );
+    assert!(library.get("builtin-lol-game-end-cheer").is_none());
+    let scout = library.get("lol.scout-on-loading").unwrap();
+    assert!(scout.instance.as_ref().unwrap().enabled, "玩家打开的照开");
+    let cheer = library.get("lol.game-end-cheer").unwrap();
+    assert!(!cheer.instance.as_ref().unwrap().enabled, "玩家关了的照关");
+    assert!(cheer.params.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 审查第 1、2 条：玩家改过的（程序、名字、说明、触发里除了开关的字段、加了定时、改了一个插件那条已经没有的参数的缺省值），或者有
+/// 热键指向它（三种写法由外壳认，这里只交“指着”）——不搬：原样留着当玩家自己的（`createdBy` 是玩家，改过的都在），插件带的那条
+/// 记成关着（免得同一局叫她两次），记一笔“你改过，留成你自己的；插件带的那条先关着”。只做一次。原来这条测试里的数据（程序改成
+/// `ask("x")` / `ask("y")`、“今天现在几连败”的缺省值改成 5）在这里，断言从“搬走”改成“留下、实例关着”。
+#[test]
+fn edited_old_lol_builtins_stay_the_players_and_the_plugin_ones_start_off() {
+    use kotone_script::library::{CreatedBy, Retire};
+    let dir = std::env::temp_dir().join(format!("kotone-lol-retire-edited-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let check = |scout: Value, cheer: Value, hotkey: &dyn Fn(&str) -> bool, what: &str| {
+        let (done, library, notes) = retire_lol(&dir, scout.clone(), cheer.clone(), hotkey);
+        assert!(
+            done.iter()
+                .all(|d| matches!(d.what, Retire::KeepBeside(..))),
+            "{what}：{done:?}"
+        );
+        for (old, instance) in [
+            (&scout, "lol.scout-on-loading"),
+            (&cheer, "lol.game-end-cheer"),
+        ] {
+            let id = old["id"].as_str().unwrap();
+            let mine = library
+                .get(id)
+                .unwrap_or_else(|| panic!("{what}：{id} 留着"));
+            assert_eq!(mine.created_by, CreatedBy::User, "{what}");
+            assert_eq!(
+                serde_json::to_value(&mine.action).unwrap(),
+                old["action"],
+                "{what}：程序照留"
+            );
+            assert_eq!(
+                serde_json::to_value(&mine.params).unwrap(),
+                old["params"],
+                "{what}：参数照留"
+            );
+            assert_eq!(mine.name, old["name"].as_str().unwrap(), "{what}");
+            assert_eq!(
+                serde_json::to_value(&mine.on).unwrap()["enabled"],
+                old["on"]["enabled"],
+                "{what}：玩家那条的开关不动"
+            );
+            assert!(
+                !library.get(instance).unwrap().instance.unwrap().enabled,
+                "{what}：插件带的 {instance} 先关着"
+            );
+        }
+        assert_eq!(notes.len(), 2, "{what}：{notes:?}");
+        assert!(
+            notes
+                .iter()
+                .all(|n| n.contains("你改过，留成你自己的；「英雄联盟」插件带的那条先关着")),
+            "{what}：{notes:?}"
+        );
+    };
+    let (shipped_scout, shipped_cheer) = shipped_lol();
+
+    // 原来这条测试的数据：程序都改了，“今天现在几连败”的缺省值改成 5（插件那条已经没有这个参数，带不过去）
+    let mut scout = shipped_scout.clone();
+    scout["on"]["enabled"] = json!(true);
+    scout["action"]["source"] = json!("ask(\"x\")");
+    let mut cheer = shipped_cheer.clone();
+    cheer["on"]["enabled"] = json!(false);
+    cheer["action"]["source"] = json!("ask(\"y\")");
+    cheer["params"][3]["default"] = json!(5);
+    check(scout, cheer, &|_| false, "改了程序");
+
+    // 程序没动，只改了别的：名字 / 说明 / 一局一次 / 冷却 / 定时 / 一个参数的缺省值
+    let mut scout = shipped_scout.clone();
+    scout["on"]["oncePerMatch"] = json!(false);
+    let mut cheer = shipped_cheer.clone();
+    cheer["params"][3]["default"] = json!(5);
+    check(scout, cheer, &|_| false, "改了一局一次、参数的缺省值");
+    let mut scout = shipped_scout.clone();
+    scout["name"] = json!("看对面谁好打");
+    let mut cheer = shipped_cheer.clone();
+    cheer["on"]["cooldownSeconds"] = json!(60);
+    check(scout, cheer, &|_| false, "改了名字、冷却");
+    let mut scout = shipped_scout.clone();
+    scout["description"] = json!("我自己的说明");
+    let mut cheer = shipped_cheer.clone();
+    cheer["schedule"] = json!({"cron": "0 8 * * *", "enabled": false, "args": {}});
+    check(scout, cheer, &|_| false, "改了说明、加了定时");
+    let mut scout = shipped_scout.clone();
+    scout["on"]["match"] = json!({"to": "in_game"});
+    let mut cheer = shipped_cheer.clone();
+    cheer.as_object_mut().unwrap().remove("on");
+    check(scout, cheer, &|_| false, "改了触发的条件、删了触发");
+
+    // 一个字都没改，但有热键指向它：也留下
+    check(
+        shipped_scout.clone(),
+        shipped_cheer.clone(),
+        &|id| id.starts_with("builtin-lol-"),
+        "有热键指向",
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

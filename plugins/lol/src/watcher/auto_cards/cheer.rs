@@ -1,6 +1,6 @@
 //! 推送卡片上那句预置的话（ADR 050 第 5 条：“预置为主，她补长的”）。插件按固定规则从预置的句子里挑一句短的放在
 //! 卡片上（ADR 043 D2 的“固定规则 + 固定说法”，插件分内的事）；打得特别好或特别差时她再说几句，那是自动化里的
-//! `ask()`（`lol.game_end`，内置自动化 `builtin-lol-game-end-cheer`）。
+//! `ask()`（`lol.game_end`，插件带的自动化 `automations/game-end-cheer.luau`）。
 //!
 //! - **句子在 messages 里**（中英文各一套，跟角色无关）：每档一条 `plugin_lol_cheer_<档>`，几句用 `|` 隔开。页面按
 //!   数据里的 `cheer: {tier, index}` 用界面的语言取；给她的那句说明用中文那套（`summary_note`）。两种语言每档句数一样。
