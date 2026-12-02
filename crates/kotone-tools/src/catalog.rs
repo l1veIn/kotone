@@ -27,10 +27,10 @@ pub fn capabilities(limits: &ServiceLimits) -> Vec<Capability> {
 }
 
 /// 没有桌面外壳合成的目录时（独立跑的工具服务、命令行测试、假宿主）用的目录：工具服务的能力，加地基的
-/// `kotone.state`（[`kotone_core::catalog::state`]）。
+/// `kotone.state` 和读共享世界状态表的 `state.get` / `state.schema`（[`kotone_core::catalog::state`]，ADR 075）。
 pub fn default_catalog(limits: &ServiceLimits) -> CapabilityCatalog {
     let mut caps = capabilities(limits);
-    caps.push(kotone_core::catalog::state::capability());
+    caps.extend(kotone_core::catalog::state::capabilities());
     CapabilityCatalog::new(caps).expect("工具服务的能力名字不重复")
 }
 

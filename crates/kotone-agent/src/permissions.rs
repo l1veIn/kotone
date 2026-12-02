@@ -38,6 +38,7 @@ pub fn request<'a>(entry: &'a ToolEntry, arguments: &'a Value) -> Request<'a> {
     Request::new(&entry.name, &entry.side_effects)
         .with_new_program(new_program(entry, arguments))
         .with_bindable(entry.bindable())
+        .with_not_for_programs(entry.not_for_programs)
         .with_untrusted(entry.untrusted)
         .with_also(also(entry, arguments))
 }

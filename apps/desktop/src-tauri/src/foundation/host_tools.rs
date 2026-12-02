@@ -175,7 +175,7 @@ fn settings_error(message: String) -> HostError {
     }
 }
 
-/// 地基的委托工具（设置、模型、听、声音、连接、热键、提权、开机启动、历史、诊断、用量、“现在的状态”、打开页面、
+/// 地基的委托工具（设置、模型、听、声音、连接、热键、提权、开机启动、历史、诊断、用量、“现在的状态”和共享世界状态表、打开页面、
 /// 看画面操作游戏；文字处理 `postprocess.*` 归语音输入插件，ADR 070 重写以前先放这里）。由 [`super::catalog::invoke_from`]
 /// 按能力目录里的 `owner` 交过来。
 /// `caller`：谁调的（ADR 059 第 1 期起她和外部 Agent 分得开）：`game.act` 拿输入锁、真按之前照权限表判都照它。
@@ -190,6 +190,15 @@ pub(crate) async fn invoke(
         kotone_core::catalog::state::NAME => {
             let _: NoArgs = parse(tool, args)?;
             Ok(crate::foundation::catalog::state(app))
+        }
+        // 读共享世界状态表（ADR 075）
+        kotone_core::catalog::state::GET => {
+            let args: kotone_core::catalog::state::GetArgs = parse(tool, args)?;
+            crate::foundation::catalog::state_get(app, &args)
+        }
+        kotone_core::catalog::state::SCHEMA => {
+            let args: kotone_core::catalog::state::SchemaArgs = parse(tool, args)?;
+            crate::foundation::catalog::state_schema(&args)
         }
         c::TOOL_SETTINGS_GET => {
             let _: NoArgs = parse(tool, args)?;

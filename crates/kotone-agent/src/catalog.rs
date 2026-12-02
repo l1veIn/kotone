@@ -178,6 +178,8 @@ pub struct ToolEntry {
     /// 能力目录里登记的谁来执行（[`Route`]）：她的内置动作里哪些交给桌面（`BuiltinHost::builtin`）照它分。插件的、已保存的
     /// 自动化不在目录里，是 None。
     pub route: Option<Route>,
+    /// 能力目录登记时就不给自动化（`Capability::not_for_programs`，ADR 075 的 `state.schema`）：不能绑热键，程序里也调不了。
+    pub not_for_programs: bool,
 }
 
 impl ToolEntry {
@@ -195,12 +197,13 @@ impl ToolEntry {
 
     /// 玩家能把它绑成热键吗（ADR 040 第 3 期）：工具服务的、插件的（含第三方）、本体用 ToolSpec 登记的。
     /// 一段对话里才有意义的内置动作（说话、问玩家、交给后台、`tools.find`）、只给后台的（执行命令、读写文件、浏览器）、
-    /// 已保存的自动化（经 `automation.run` 绑）都不行。
+    /// 已保存的自动化（经 `automation.run` 绑）都不行；能力目录登记时就不给自动化的（[`ToolEntry::not_for_programs`]）也不行。
     pub fn bindable(&self) -> bool {
-        matches!(
-            self.source,
-            Source::Service | Source::Plugin { .. } | Source::Body
-        )
+        !self.not_for_programs
+            && matches!(
+                self.source,
+                Source::Service | Source::Plugin { .. } | Source::Body
+            )
     }
 }
 
@@ -626,6 +629,7 @@ fn entry_of(cap: &Capability) -> Option<ToolEntry> {
         main: MAIN_OWN.contains(&name) || SERVICE_MAIN.contains(&name),
         own_wait: OWN_WAIT.contains(&name),
         route: Some(cap.route),
+        not_for_programs: cap.not_for_programs,
     })
 }
 
@@ -653,6 +657,7 @@ fn spec_entry(spec: &kotone_plugin_api::ToolSpec, source: Source) -> ToolEntry {
         main: spec.instant,
         own_wait: false,
         route: None,
+        not_for_programs: false,
     }
 }
 
@@ -812,6 +817,7 @@ pub fn saved_entry(automation: &Automation, tools: &[ToolEntry]) -> Option<ToolE
         main: true,
         own_wait: false,
         route: None,
+        not_for_programs: false,
     })
 }
 

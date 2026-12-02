@@ -131,6 +131,8 @@ pub struct Request<'a> {
     pub new_program: Option<&'a str>,
     /// 热键、程序里的 `tool()` 能不能绑（工具服务的、插件的、本体 ToolSpec 的；她对话里才有的不能）。
     pub bindable: bool,
+    /// 能力目录登记时就不给自动化（`Capability::not_for_programs`，ADR 075 的 `state.schema`：只给伙伴和外部 Agent）。
+    pub not_for_programs: bool,
     /// 结果是别人写的字。
     pub untrusted: bool,
     /// 程序自己的内置动作（[`PROGRAM_INPUT`]）。
@@ -150,6 +152,7 @@ impl<'a> Request<'a> {
             side_effects: side_effects.iter().map(AsRef::as_ref).collect(),
             new_program: None,
             bindable: false,
+            not_for_programs: false,
             untrusted: false,
             builtin: false,
             effect: None,
@@ -164,6 +167,7 @@ impl<'a> Request<'a> {
             side_effects: side_effects.to_vec(),
             new_program: None,
             bindable: false,
+            not_for_programs: false,
             untrusted: false,
             builtin: false,
             effect: None,
@@ -178,6 +182,7 @@ impl<'a> Request<'a> {
             side_effects: vec!["sends-game-input"],
             new_program: None,
             bindable: false,
+            not_for_programs: false,
             untrusted: false,
             builtin: true,
             effect: None,
@@ -192,6 +197,12 @@ impl<'a> Request<'a> {
 
     pub fn with_bindable(mut self, bindable: bool) -> Self {
         self.bindable = bindable;
+        self
+    }
+
+    /// 能力目录登记时就不给自动化（见 [`Request::not_for_programs`]）。
+    pub fn with_not_for_programs(mut self, not_for_programs: bool) -> Self {
+        self.not_for_programs = not_for_programs;
         self
     }
 
@@ -886,6 +897,11 @@ pub fn decide(caller: &Caller, request: &Request, scope: Option<&Scope>) -> Deci
     store::table().decide(caller, request, scope)
 }
 
+/// 能力目录登记时就不给自动化的（ADR 075 的 `state.schema`）：程序里调不了、不能绑热键的说法。
+pub fn not_for_programs(name: &str) -> String {
+    format!("{name} 只给她和外部 Agent 用（能力目录不给自动化），程序里调不了、也不能绑热键")
+}
+
 /// 程序里能不能调这个工具（ADR 046 D2）：热键能绑的（工具服务的、插件的、本体 ToolSpec 的）再去掉三类——
 /// - 自动化自己的工具（`automation.*`）：程序运行、改、停自动化会绕圈，也能绕过确认；
 /// - 往游戏里打字、按键的（副作用 `input` / `sends-game-input`）：`game_chat.send`、`lol.shout`（`game.act` 除外，ADR 060
@@ -896,6 +912,9 @@ pub fn decide(caller: &Caller, request: &Request, scope: Option<&Scope>) -> Deci
 /// 她对话里才有的（说话、问玩家、交给后台、联网搜索、浏览器、执行命令、记忆、`saved.*`）本来就不能绑。
 pub fn program_callable(request: &Request) -> Result<(), String> {
     let name = request.name;
+    if request.not_for_programs {
+        return Err(not_for_programs(name));
+    }
     if !request.bindable {
         return Err(format!("{name} 只在和她的对话里用，程序里调不了"));
     }

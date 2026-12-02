@@ -7,6 +7,7 @@
 //! - [`triggers`]：事件触发（`on`）的校验、匹配和记账；以后 ADR 075 的 `on.when` 也接在这里。
 //! - [`reminders`]：提醒（旧 `reminders.json` 导入、接到旧助手端口上）。
 //! - [`upgrade`]：升级到 0.2.0 时和自动化有关的改写（程序里改了名的函数、旧热键变成自动化，ADR 072 的一部分）。
+//! - [`when`]：`on.when` 的只读条件求值器（ADR 075：地基接口 `kotone_core::state::Evaluator` 的 Luau 实现；第 3 期接进触发器）。
 //!
 //! 下面是脚本引擎（docs/product-evolution-game-tools.md §12）：大模型写的 Luau 程序在沙盒里运行，只能调用这里注册的白名单函数。
 //!
@@ -75,6 +76,7 @@ pub mod runs;
 pub mod schedule;
 pub mod triggers;
 pub mod upgrade;
+pub mod when;
 
 /// 程序里 `tool()` 调一个工具的结果（ADR 046 D1）。
 #[derive(Debug, Clone, PartialEq)]

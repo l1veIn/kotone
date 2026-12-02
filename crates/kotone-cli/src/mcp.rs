@@ -989,6 +989,7 @@ mod tests {
         // ADR 074 第 2 期：屏幕标注 overlay.draw / overlay.clear 也给外部 Agent（能力表“四出口”），同样照目录列、拿掉比
         // ADR 067 第 2 期：改插件带的自动化的参数 automation.set_params（影响“动本机”），同样照目录列、拿掉比
         // ADR 073 第 2 期：配置目录的四个能力和 output.recent，同样照目录列、拿掉比
+        // ADR 075 第 1 期：读共享世界状态表的 state.get / state.schema（只读，给外部 Agent），同样照目录列、拿掉比
         for name in [
             "danmaku",
             "card",
@@ -1000,6 +1001,8 @@ mod tests {
             "config.diff",
             "config.revert",
             "output.recent",
+            "state.get",
+            "state.schema",
         ] {
             let at_new = at(&listed, &mcp_name(name));
             let cap = catalog.get(name).unwrap();
@@ -1138,6 +1141,9 @@ mod tests {
             json!({"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false})
         );
         assert_eq!(hints("kotone_kotone_state")["readOnlyHint"], true);
+        // ADR 075：读共享世界状态表
+        assert_eq!(hints("kotone_state_get")["readOnlyHint"], true);
+        assert_eq!(hints("kotone_state_schema")["readOnlyHint"], true);
         // 动本机：改设置（会不会删东西不写，宁可多问）
         assert_eq!(
             hints("kotone_settings_update"),

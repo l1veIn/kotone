@@ -413,6 +413,10 @@ pub struct Capability {
     /// 自动化 Lua 里它的简写（内置函数名，ADR 060：`key`、`click`……是 `input.*` 的简写）。`exits.automation` 说的是程序里
     /// `tool()` 能不能调它，和这里无关。
     pub lua: Vec<String>,
+    /// 登记时就不给自动化（ADR 075 能力表：`state.schema` 只给伙伴和外部 Agent）：程序里 `tool()` 调不了，也不能绑热键——
+    /// 不是因为 ADR 046 D2 那几条规矩（[`program_refusal`]），是能力表这么定的。她的清单照它（`kotone_agent` 的
+    /// `ToolEntry::bindable`）。
+    pub not_for_programs: bool,
 }
 
 impl Capability {
@@ -443,6 +447,7 @@ impl Capability {
             data_egress: "none",
             meta: None,
             lua: Vec::new(),
+            not_for_programs: false,
         }
     }
 
@@ -464,8 +469,10 @@ impl Capability {
         self
     }
 
+    /// 给哪几个出口。登记时就不给自动化的（[`Capability::not_for_programs`]）不会因此重新打开自动化出口。
     pub fn exits(mut self, exits: Exits) -> Self {
         self.exits = exits;
+        self.exits.automation = exits.automation && !self.not_for_programs;
         self
     }
 
@@ -502,6 +509,13 @@ impl Capability {
         self
     }
 
+    /// 登记时就不给自动化（见 [`Capability::not_for_programs`]）：程序里调不了、不能绑热键。
+    pub fn not_for_programs(mut self) -> Self {
+        self.not_for_programs = true;
+        self.exits.automation = false;
+        self
+    }
+
     /// 插件桥以后给插件进程（ADR 065；第 1 期只登记）。
     pub fn for_plugins(mut self) -> Self {
         self.exits.plugin = true;
@@ -518,7 +532,8 @@ impl Capability {
     /// 给自动化：只有给伙伴、经工具服务或本体执行的，再照 ADR 046 D2（[`program_may_call`]）。
     fn refresh_automation(&mut self) {
         let bindable = matches!(self.route, Route::ToolService | Route::Host | Route::Body);
-        self.exits.automation = self.exits.companion
+        self.exits.automation = !self.not_for_programs
+            && self.exits.companion
             && bindable
             && program_may_call(&self.name, &self.side_effects, self.untrusted);
     }
@@ -724,5 +739,25 @@ mod tests {
         wrong.exits = Exits::ALL;
         assert!(CapabilityCatalog::new(vec![wrong]).is_err());
         assert!(catalog.clone().without("a.read").get("a.read").is_none());
+    }
+
+    /// 登记时就不给自动化的（ADR 075 的 `state.schema`）：之后不管怎么改出口（`exits`、`open_to`、`untrusted`、`route`），
+    /// 自动化出口都不会重新打开；别的出口照给。
+    #[test]
+    fn not_for_programs_stays_closed_whatever_comes_after() {
+        let base = || {
+            Capability::new("a.schema", "x", json!({"type": "object"}), &[], Route::Host)
+                .not_for_programs()
+        };
+        let all = base().exits(Exits::ALL);
+        assert!(!all.exits.automation);
+        assert!(all.exits.companion && all.exits.external && all.exits.plugin);
+        assert!(!base().open_to(true, true, true).exits.automation);
+        assert!(!base().exits(Exits::ALL).untrusted(false).exits.automation);
+        assert!(!base().route(Route::ToolService).exits.automation);
+        // 没标的照旧：exits(ALL) 打开自动化出口
+        let open = Capability::new("a.get", "x", json!({"type": "object"}), &[], Route::Host)
+            .exits(Exits::ALL);
+        assert!(open.exits.automation && !open.not_for_programs);
     }
 }

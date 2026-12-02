@@ -17,7 +17,8 @@
 //! 改成照权限表判，每一格写明变成什么。ADR 074 第 2 期她的清单里多了屏幕标注两条（`overlay.draw` / `overlay.clear`，输出第一档）：
 //! 24 格是新的（之前没有），每一格和弹幕（`danmaku`）同一个设置、同一个调用方的那一格一样（[`added_in_074_2`]）。ADR 073 第 2 期
 //! 多了配置目录的四个能力和 `output.recent`、一个新的副作用标记 `writes-config`：301 格是新的，每一格和同样样子的老工具那一格
-//! 一样（[`added_in_073_2`]）。
+//! 一样（[`added_in_073_2`]）。ADR 075 第 1 期多了读共享世界状态表的 `state.get` / `state.schema`：72 格是新的，每一格和
+//! `kotone.state` 那一格一样（[`added_in_075_1`]）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -580,6 +581,19 @@ fn added_in_073_2(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
         .map(|decision| decision.replace(like, name))
 }
 
+/// ADR 075 第 1 期新加的 `state.get` / `state.schema`（读共享世界状态表）那几格：都只读、没有副作用、不标不可信，和
+/// `kotone.state` 同一个设置、同一个调用方的那一格一样（名字换掉）。`state.schema` 不给自动化（程序里调不了、不能绑热键），只有
+/// 她和后台的事那几格。返回那一格应该是什么（不是这两条的格子返回 None）。
+fn added_in_075_1(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
+    use kotone_core::catalog::state;
+    let name = [state::GET, state::SCHEMA]
+        .into_iter()
+        .find(|name| key.starts_with(&format!("/tools/{name}/")))?;
+    let rest = key.strip_prefix(&format!("/tools/{name}/"))?;
+    new.get(&format!("/tools/{}/{rest}", state::NAME))
+        .map(|decision| decision.replace(state::NAME, name))
+}
+
 fn flatten(prefix: &str, value: &Value, out: &mut BTreeMap<String, String>) {
     match value {
         Value::Object(map) => {
@@ -695,6 +709,7 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     let mut drawing = 0;
     let mut set_params = 0;
     let mut config_tools = 0;
+    let (mut state_get, mut state_schema) = (0, 0);
     for key in new.keys().filter(|k| !old.contains_key(*k)) {
         if let Some(like_danmaku) = added_in_074_2(&new, key) {
             assert_eq!(new[key], like_danmaku, "{key}：和弹幕那一格一样");
@@ -709,6 +724,15 @@ fn every_caller_and_tool_decides_as_before_the_table() {
         if let Some(expected) = added_in_073_2(&new, key) {
             assert_eq!(new[key], expected, "{key}：ADR 073 第 2 期写明的样子");
             config_tools += 1;
+            continue;
+        }
+        if let Some(like_state) = added_in_075_1(&new, key) {
+            assert_eq!(new[key], like_state, "{key}：和 kotone.state 那一格一样");
+            if key.starts_with(&format!("/tools/{}/", kotone_core::catalog::state::GET)) {
+                state_get += 1;
+            } else {
+                state_schema += 1;
+            }
             continue;
         }
         changed.push(format!("{key}: <之前没有> → {}", new[key]));
@@ -734,6 +758,16 @@ fn every_caller_and_tool_decides_as_before_the_table() {
         "ask:用户设置为每次询问"
     );
     assert!(new["/tools/output.recent/default/adhoc"].starts_with("refused:"));
+    // ADR 075 第 1 期：state.get 6 种权限设置 × 10 格（她、后台、热键两格、程序三格、「自动化」页三格）；state.schema 程序里
+    // 调不了、不能绑热键：6 种权限设置 × 她、后台的事
+    assert_eq!(
+        (state_get, state_schema),
+        (60, 12),
+        "ADR 075 第 1 期的 state.get / state.schema"
+    );
+    assert_eq!(new["/tools/state.get/default/companion"], "allow");
+    assert_eq!(new["/tools/state.get/default/adhoc"], "run");
+    assert_eq!(new["/tools/state.schema/default/companion"], "allow");
     assert!(
         loosened_rows.is_empty(),
         "从先问变成了允许（{} 条）：\n{}",

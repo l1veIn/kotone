@@ -1,35 +1,36 @@
-//! “现在的状态”（ADR 058）：地基提供的一个能力 `kotone.state`（只读，四个出口都有）。原则 4 说伙伴不订阅总线，
-//! 要么被 `ask()` 叫起来，要么用它自己去查。
+//! “现在的状态”（ADR 058）和读共享世界状态表的两个能力（ADR 075 第 1 期）。
 //!
-//! - 现在在玩什么：地基记着总线上最近的游戏库事件（`game.started` / `game.stopped` / `game.focused` /
-//!   `game.unfocused` / `game.phase_changed`，[`Board`]）。游戏的细节（阶段说明、最近的事）由游戏库自己的
-//!   `game.state` 给（ADR 069 以后叫 `game-library.state`），这里不去调别的插件。
-//! - 听在不在、谁在听：宿主（外壳）按“听”的现状填（[`state`] 的 `hearing`）。
-//! - 每个插件的状态和数据源（ADR 065）：宿主（外壳）按插件桥的状态填（[`state_with_plugins`]）。
-//! - 谁在干活（ADR 064）：现在还没有数据，先给空列表。
+//! - `kotone.state`（只读，四个出口都有）：原则 4 说伙伴不订阅总线，要么被 `ask()` 叫起来，要么用它自己去查。ADR 075 起
+//!   它读的是共享世界状态表（[`crate::state`]）里地基自己的 `kotone` 命名空间（[`read`]），给出的东西和以前一样：
+//!   - 现在在玩什么（`playing`）：地基记着总线上最近的游戏库事件（`game.started` / `game.stopped` / `game.focused` /
+//!     `game.unfocused` / `game.phase_changed`，[`Board`]），一变就写进 `kotone` 命名空间。游戏的细节（阶段说明、最近的事）
+//!     由游戏库自己的 `game.state` 给（ADR 069 以后叫 `game-library.state`），这里不去调别的插件。
+//!   - 听在不在、谁在听（`hearing`）、每个插件的状态和数据源（`plugins`，ADR 065）：宿主（外壳）读的时候按现状填进去
+//!     （[`read`]，变了才写）。
+//!   - 谁在干活（`working`，ADR 064）：现在还没有数据，先给空列表。
+//! - `state.get{namespace, path?}`（只读，四个出口）：零延迟读状态表里某个命名空间（或其中一个字段），不跨进程调插件（[`get`]）。
+//! - `state.schema{namespace?}`（只读，伙伴、外部 Agent）：有哪些命名空间、某个命名空间有哪些字段（含义、单位）（[`schema`]）。
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::capability::{Capability, Effect, Exits, Route};
 use crate::bus::{Bus, Event, Filter, Tap};
+use crate::state::{NamespaceSchema, Owner, StateError, StateStore, KOTONE};
 
 /// 能力的名字。
 pub const NAME: &str = "kotone.state";
+/// 读共享世界状态表（ADR 075）。
+pub const GET: &str = "state.get";
+/// 状态表里有哪些命名空间、字段（ADR 075）。
+pub const SCHEMA: &str = "state.schema";
 
-/// 目录里的那一条：只读、四个出口都有、地基实现（工具服务交给宿主执行，宿主填“听”的那部分）。
-pub fn capability() -> Capability {
-    Capability::new(
-        NAME,
-        "What Kotone is doing right now (ADR 058, read-only): playing = the games running now (from the game events on the event bus: game, focused, phase, match, sinceUnixMs; details of a game come from game.state); hearing = whether hearing (speech recognition) is ready and who is listening now (wake word, a conversation listening to a program, an automation hearing one sentence); working = who is working right now (empty until ADR 064); plugins = each plugin on the plugin bridge: id, name, status (not_started / starting / running / retrying / error / stopped), reason, and the data sources it reported (source, available, reason) — when a source is unavailable, do not make up its data.",
-        json!({"type": ["object", "null"], "additionalProperties": false, "properties": {}}),
-        &[],
-        Route::Host,
-    )
-    .output(json!({
+/// `kotone.state` 的结果 Schema（也是状态表里 `kotone` 命名空间的样子，[`kotone_schema`] 在它上面补上说明和单位）。
+fn output_schema() -> Value {
+    json!({
         "type": "object",
         "required": ["playing", "hearing", "working", "plugins"],
         "additionalProperties": false,
@@ -66,9 +67,88 @@ pub fn capability() -> Capability {
                 }
             }}
         }
+    })
+}
+
+/// 目录里的那一条：只读、四个出口都有、地基实现（工具服务交给宿主执行，宿主填“听”的那部分）。
+pub fn capability() -> Capability {
+    Capability::new(
+        NAME,
+        "What Kotone is doing right now (ADR 058, read-only): playing = the games running now (from the game events on the event bus: game, focused, phase, match, sinceUnixMs; details of a game come from game.state); hearing = whether hearing (speech recognition) is ready and who is listening now (wake word, a conversation listening to a program, an automation hearing one sentence); working = who is working right now (empty until ADR 064); plugins = each plugin on the plugin bridge: id, name, status (not_started / starting / running / retrying / error / stopped), reason, and the data sources it reported (source, available, reason) — when a source is unavailable, do not make up its data.",
+        json!({"type": ["object", "null"], "additionalProperties": false, "properties": {}}),
+        &[],
+        Route::Host,
+    )
+    .output(output_schema())
+    .exits(Exits::ALL)
+    .effect(Effect::Read)
+}
+
+/// `state.get`：只读、四个出口都有、地基实现（交给宿主：读 `kotone` 命名空间前宿主先把“听”和插件的现状填进去）。
+pub fn get_capability() -> Capability {
+    Capability::new(
+        GET,
+        "Read the shared world state table (ADR 075, read-only, in memory, zero delay; it never calls a plugin): the latest snapshot a namespace holds. namespace = kotone (Kotone itself: the same playing / hearing / working / plugins as kotone.state) or a plugin id (written only by that plugin; empty while the plugin is stopped, has crashed or its data source is unavailable). path picks one field (dot-separated, array items by index from 0, e.g. me.gold or players.0.name); without it the whole snapshot. value is null when the namespace holds nothing or the path does not exist; updatedAtMs is when it was last written (Unix ms, null when empty). Which namespaces and fields exist, and what they mean: state.schema.",
+        json!({"type": "object", "required": ["namespace"], "additionalProperties": false, "properties": {
+            "namespace": {"type": "string", "minLength": 1, "maxLength": crate::state::MAX_NAMESPACE_LEN, "description": "命名空间：kotone（Kotone 自己）或插件 id"},
+            "path": {"type": "string", "maxLength": 200, "description": "点分路径，数组用下标（me.gold、players.0.name）；不写 = 整份"}
+        }}),
+        &[],
+        Route::Host,
+    )
+    .output(json!({
+        "type": "object",
+        "required": ["namespace", "path", "value", "updatedAtMs"],
+        "additionalProperties": false,
+        "properties": {
+            "namespace": {"type": "string"},
+            "path": {"type": ["string", "null"]},
+            "value": {"description": "那个字段（或整份快照）现在的值；没有为 null"},
+            "updatedAtMs": {"type": ["integer", "null"], "description": "最后一次写的时间（Unix 毫秒）；空的为 null"}
+        }
     }))
     .exits(Exits::ALL)
     .effect(Effect::Read)
+}
+
+/// `state.schema`：只读、给伙伴和外部 Agent（ADR 075 能力表），地基实现。
+pub fn schema_capability() -> Capability {
+    Capability::new(
+        SCHEMA,
+        "Which namespaces the shared world state table (ADR 075) has, and what their fields mean. Without namespace: every namespace (namespace, owner: kotone or plugin:<id>, label, hasState = holds a snapshot right now). With namespace: its JSON Schema and a flat field list (path, type, description, unit; [] = every item of an array, e.g. playing[].game). Read a field's meaning and unit here before reading it with state.get.",
+        json!({"type": ["object", "null"], "additionalProperties": false, "properties": {
+            "namespace": {"type": "string", "minLength": 1, "maxLength": crate::state::MAX_NAMESPACE_LEN, "description": "命名空间；不写 = 列出全部命名空间"}
+        }}),
+        &[],
+        Route::Host,
+    )
+    .output(json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "namespaces": {"type": "array", "items": {"type": "object"}, "description": "不写 namespace 时：每个命名空间 {namespace, owner, label, hasState}"},
+            "namespace": {"type": "string"},
+            "owner": {"type": "string", "description": "kotone / plugin:<id>"},
+            "label": {"type": "string"},
+            "hasState": {"type": "boolean"},
+            "schema": {"type": "object", "description": "快照的 JSON Schema"},
+            "fields": {"type": "array", "items": {"type": "object"}, "description": "摊平的字段：{path, type, description, unit}"}
+        }
+    }))
+    .exits(Exits {
+        companion: true,
+        external: true,
+        automation: false,
+        plugin: false,
+    })
+    // 能力表只给伙伴和外部 Agent：程序里 tool() 调不了、也不能绑热键
+    .not_for_programs()
+    .effect(Effect::Read)
+}
+
+/// 地基这一组（`kotone.state`、`state.get`、`state.schema`），合成目录时接在一起。
+pub fn capabilities() -> Vec<Capability> {
+    vec![capability(), get_capability(), schema_capability()]
 }
 
 /// 一个正在跑的游戏。
@@ -85,15 +165,25 @@ pub struct Playing {
     pub since_ms: u64,
 }
 
-/// 地基记着的“现在在玩什么”：照总线上的游戏事件记。
+/// 地基记着的“现在在玩什么”：照总线上的游戏事件记。挂着状态表时（[`Board::with_store`]，进程里那一份就是），一变就把
+/// `playing` 写进状态表的 `kotone` 命名空间。
 #[derive(Debug, Default)]
 pub struct Board {
     games: Mutex<BTreeMap<String, Playing>>,
+    store: Option<StateStore>,
 }
 
 impl Board {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 一变就写进 `store` 的 `kotone` 命名空间。
+    pub fn with_store(store: StateStore) -> Self {
+        Self {
+            games: Mutex::default(),
+            store: Some(store),
+        }
     }
 
     /// 记一件事（不是游戏事件、没写是哪个游戏的不管）。
@@ -102,6 +192,16 @@ impl Board {
             return;
         };
         let mut games = self.games.lock().unwrap_or_else(|p| p.into_inner());
+        Self::apply(&mut games, game, event);
+        // 在同一把锁里写进状态表：几件事一起来时，状态表里的顺序和这里一样
+        if let Some(store) = &self.store {
+            let playing: Vec<&Playing> = games.values().collect();
+            let playing = serde_json::to_value(playing).unwrap_or_else(|_| json!([]));
+            write_field(store, "playing", playing);
+        }
+    }
+
+    fn apply(games: &mut BTreeMap<String, Playing>, game: &str, event: &Event) {
         let entry = |games: &mut BTreeMap<String, Playing>| {
             games
                 .entry(game.to_string())
@@ -132,12 +232,12 @@ impl Board {
                 return;
             }
             "game.focused" | "game.unfocused" => {
-                let mut playing = entry(&mut games);
+                let mut playing = entry(games);
                 playing.focused = event.kind == "game.focused";
                 games.insert(game.to_string(), playing);
             }
             "game.phase_changed" => {
-                let mut playing = entry(&mut games);
+                let mut playing = entry(games);
                 playing.phase = event
                     .data
                     .get("to")
@@ -173,28 +273,178 @@ impl Board {
     }
 }
 
-/// 进程里那一份（挂在进程里那一条总线上，第一次用时挂上）。
+/// 进程里那一份（挂在进程里那一条总线上，第一次用时挂上；写进进程里那一张状态表）。
 pub fn board() -> &'static Arc<Board> {
     static BOARD: OnceLock<Arc<Board>> = OnceLock::new();
     static TAP: OnceLock<Tap> = OnceLock::new();
-    let board = BOARD.get_or_init(|| Arc::new(Board::new()));
+    let board = BOARD.get_or_init(|| Arc::new(Board::with_store(crate::state::global().clone())));
     TAP.get_or_init(|| board.watch(crate::bus::global()));
     board
 }
 
-/// `kotone.state` 的结果：`hearing` 由宿主按“听”的现状填（`{ready, listening}`）。没有插件的那一份。
-pub fn state(playing: &[Playing], hearing: Value) -> Value {
-    state_with_plugins(playing, hearing, json!([]))
+// ---------------------------------------------------------------- 状态表里的 `kotone` 命名空间
+
+/// `kotone` 命名空间一开始的样子（还没有游戏事件、宿主还没填“听”和插件时）。
+pub fn initial() -> Value {
+    json!({
+        "playing": [],
+        "hearing": {"ready": false, "listening": []},
+        "working": [],
+        "plugins": [],
+    })
 }
 
-/// `kotone.state` 的结果，带上每个插件的状态和数据源（ADR 065：插件桥的宿主填，`[{id, name, status, reason, sources}]`）。
-pub fn state_with_plugins(playing: &[Playing], hearing: Value, plugins: Value) -> Value {
-    json!({
-        "playing": playing,
-        "hearing": hearing,
-        "working": [],
-        "plugins": plugins,
-    })
+/// `kotone` 命名空间的说明：就是 `kotone.state` 的结果 Schema，补上顶层字段的说明和时间的单位。
+pub fn kotone_schema() -> NamespaceSchema {
+    let mut schema = output_schema();
+    let properties = &mut schema["properties"];
+    properties["playing"]["description"] = json!("现在在跑的游戏（地基照总线上的游戏事件记）");
+    properties["playing"]["items"]["properties"]["sinceUnixMs"]["unit"] = json!("Unix 时间，毫秒");
+    properties["hearing"]["description"] = json!("听（语音识别）准备好没有、谁在听");
+    properties["hearing"]["properties"]["ready"]["description"] = json!("听准备好了");
+    NamespaceSchema::new(
+        KOTONE,
+        Owner::Kotone,
+        "Kotone 自己：在玩什么、听、谁在干活、插件的状态（和 kotone.state 一样）",
+        schema,
+    )
+}
+
+/// 给一张状态表装上 `kotone` 命名空间：登记说明、放进初始的样子（[`crate::state::global`] 建表时调）。
+pub fn install(store: &StateStore) {
+    store
+        .register_schema(kotone_schema())
+        .expect("kotone 命名空间的说明登记得进去");
+    let _ = store.update(&Owner::Kotone, KOTONE, |current| {
+        Ok::<_, std::convert::Infallible>(current.cloned().unwrap_or_else(initial))
+    });
+}
+
+/// 在一把锁里换掉 `kotone` 命名空间的一个顶层字段（没有这个命名空间时从初始的样子开始）；和现在一样时不算变化。
+fn write_field(store: &StateStore, field: &str, value: Value) {
+    let _ = store.update(&Owner::Kotone, KOTONE, |current| {
+        let mut next = current.cloned().unwrap_or_else(initial);
+        next[field] = value;
+        Ok::<_, std::convert::Infallible>(next)
+    });
+}
+
+/// `kotone.state` 的结果：先把宿主给的“听”（`{ready, listening}`）和每个插件的状态（ADR 065：`[{id, name, status, reason,
+/// sources}]`）填进状态表的 `kotone` 命名空间（变了才算一次变化），再整份读出来。
+pub fn read(store: &StateStore, hearing: Value, plugins: Value) -> Value {
+    let _ = store.update(&Owner::Kotone, KOTONE, |current| {
+        let mut next = current.cloned().unwrap_or_else(initial);
+        next["hearing"] = hearing;
+        next["working"] = json!([]);
+        next["plugins"] = plugins;
+        Ok::<_, std::convert::Infallible>(next)
+    });
+    store
+        .get(KOTONE, None)
+        .ok()
+        .flatten()
+        .unwrap_or_else(initial)
+}
+
+/// `state.get` 的参数。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GetArgs {
+    pub namespace: String,
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// `state.get` 的结果（`kotone` 命名空间要先由宿主 [`read`] 一遍，“听”和插件才是现在的）。
+pub fn get(store: &StateStore, args: &GetArgs) -> Result<Value, StateError> {
+    let path = args
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    let value = store.get(&args.namespace, path)?;
+    let updated = store
+        .snapshot(&args.namespace)
+        .map(|s| json!(s.updated_at_ms))
+        .unwrap_or(Value::Null);
+    Ok(json!({
+        "namespace": args.namespace,
+        "path": path,
+        "value": value,
+        "updatedAtMs": updated,
+    }))
+}
+
+/// `state.schema` 的参数。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SchemaArgs {
+    #[serde(default)]
+    pub namespace: Option<String>,
+}
+
+/// `state.schema` 的结果：不写命名空间列出全部（登记过说明的和现在有东西的），写了给那一个的 Schema 和字段表。没有这个
+/// 命名空间（没登记说明、也没有东西）时报错，带上有哪些。
+pub fn schema(store: &StateStore, args: &SchemaArgs) -> Result<Value, String> {
+    let with_state = store.namespaces();
+    let schemas = store.schemas();
+    let Some(namespace) = args.namespace.as_deref() else {
+        let mut all: BTreeMap<String, Value> = BTreeMap::new();
+        for s in &schemas {
+            all.insert(
+                s.namespace.clone(),
+                json!({
+                    "namespace": s.namespace,
+                    "owner": s.owner.label(),
+                    "label": s.label,
+                    "hasState": with_state.contains(&s.namespace),
+                }),
+            );
+        }
+        for ns in &with_state {
+            all.entry(ns.clone()).or_insert_with(|| {
+                json!({
+                    "namespace": ns,
+                    "owner": crate::state::owner_label(ns),
+                    "label": "",
+                    "hasState": true,
+                })
+            });
+        }
+        return Ok(json!({"namespaces": all.into_values().collect::<Vec<_>>()}));
+    };
+    if !crate::state::valid_namespace(namespace) {
+        return Err(StateError::BadNamespace(namespace.to_string()).to_string());
+    }
+    let has_state = with_state.iter().any(|ns| ns == namespace);
+    match store.schema(namespace) {
+        Some(s) => Ok(json!({
+            "namespace": s.namespace,
+            "owner": s.owner.label(),
+            "label": s.label,
+            "hasState": has_state,
+            "schema": s.schema,
+            "fields": s.fields(),
+        })),
+        None if has_state => Ok(json!({
+            "namespace": namespace,
+            "owner": crate::state::owner_label(namespace),
+            "label": "",
+            "hasState": true,
+            "schema": {"type": "object"},
+            "fields": [],
+        })),
+        None => {
+            let mut known: Vec<String> = schemas.into_iter().map(|s| s.namespace).collect();
+            known.extend(with_state);
+            known.sort();
+            known.dedup();
+            Err(format!(
+                "状态表里没有命名空间 {namespace}（现在有：{}）",
+                known.join("、")
+            ))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -261,9 +511,241 @@ mod tests {
         assert_eq!(cap.effect, Effect::Read);
         assert_eq!(cap.exits, Exits::ALL);
         assert!(!cap.companion_only && cap.visible_to_model);
-        let value = state(&[], json!({"ready": true, "listening": []}));
+        let store = StateStore::new();
+        install(&store);
+        let value = read(&store, json!({"ready": true, "listening": []}), json!([]));
         assert_eq!(value["working"], json!([]));
         assert_eq!(value["plugins"], json!([]));
         assert_eq!(value["hearing"]["ready"], true);
+    }
+
+    /// ADR 075 以前 `kotone.state` 的结果怎么拼（照抄一份当参照：改成读状态表以后，同样的游戏事件、同样的“听”和插件，
+    /// 读出来的要和它一字不差，包括键的顺序）。
+    fn before_075(playing: &[Playing], hearing: Value, plugins: Value) -> Value {
+        json!({
+            "playing": playing,
+            "hearing": hearing,
+            "working": [],
+            "plugins": plugins,
+        })
+    }
+
+    /// 对外行为不变：`kotone.state` 改读状态表的 `kotone` 命名空间以后，每一步给出的结果（序列化成文字比，键的顺序也算）
+    /// 和以前那样拼出来的一样；`state.get{namespace: kotone}` 的 `value` 也一样。
+    #[test]
+    fn kotone_state_reads_the_store_and_gives_what_it_gave_before() {
+        let bus = Bus::default();
+        let store = StateStore::new();
+        install(&store);
+        let board = Arc::new(Board::with_store(store.clone()));
+        let _tap = board.watch(&bus);
+        let same = |hearing: Value, plugins: Value| {
+            let now = read(&store, hearing.clone(), plugins.clone());
+            let before = before_075(&board.playing(), hearing, plugins);
+            assert_eq!(now.to_string(), before.to_string());
+            let got = get(
+                &store,
+                &GetArgs {
+                    namespace: KOTONE.into(),
+                    path: None,
+                },
+            )
+            .unwrap();
+            assert_eq!(got["value"].to_string(), before.to_string());
+        };
+        let idle = json!({"ready": false, "listening": []});
+        same(idle.clone(), json!([]));
+        bus.publish(event("game.started", "farm", 100)).unwrap();
+        bus.publish(event("game.focused", "farm", 200)).unwrap();
+        let mut phase = event("game.phase_changed", "farm", 300).in_match("farm-300");
+        phase.data = json!({"from": "running", "to": "in_match"});
+        bus.publish(phase).unwrap();
+        let listening = json!({"ready": true, "listening": [{"by": "wake"}, {"by": "automation", "who": "自动化：报时"}]});
+        let plugins = json!([{"id": "hello", "name": "Hello", "status": "running", "reason": null, "sources": [{"source": "api", "available": false, "reason": "没开"}]}]);
+        same(listening.clone(), plugins.clone());
+        bus.publish(event("game.started", "chess", 400)).unwrap();
+        same(listening, json!([]));
+        bus.publish(event("game.stopped", "farm", 500)).unwrap();
+        bus.publish(event("game.stopped", "chess", 600)).unwrap();
+        same(idle, json!([]));
+        // 一个字段：路径
+        let got = get(
+            &store,
+            &GetArgs {
+                namespace: KOTONE.into(),
+                path: Some("hearing.ready".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(got["value"], json!(false));
+        assert!(got["updatedAtMs"].as_u64().unwrap() > 0);
+    }
+
+    /// 读 `kotone.state` 时“听”和插件没变就不算一次变化（不给订阅方送帧）；游戏事件一来，订阅方马上收到新的 `playing`。
+    #[test]
+    fn reading_kotone_state_only_counts_real_changes() {
+        let store = StateStore::new();
+        install(&store);
+        let board = Arc::new(Board::with_store(store.clone()));
+        let sub = store.subscribe("test", &[KOTONE], 16);
+        let hearing = json!({"ready": true, "listening": []});
+        read(&store, hearing.clone(), json!([]));
+        assert!(sub.try_recv().is_some(), "第一次填“听”是一次变化");
+        for _ in 0..5 {
+            read(&store, hearing.clone(), json!([]));
+        }
+        assert!(sub.try_recv().is_none(), "没变不送帧");
+        board.observe(&event("game.started", "farm", 100));
+        let change = sub.try_recv().expect("游戏开了");
+        assert_eq!(change.value.unwrap()["playing"][0]["game"], "farm");
+        // 别的事（没变）不送
+        board.observe(&event("game.custom_thing", "farm", 200));
+        assert!(sub.try_recv().is_none());
+    }
+
+    #[test]
+    fn get_and_schema_are_read_only_and_on_their_exits() {
+        let get_cap = get_capability();
+        assert_eq!(get_cap.name, GET);
+        assert_eq!(get_cap.effect, Effect::Read);
+        assert_eq!(get_cap.exits, Exits::ALL);
+        // 现在不标不可信（和 kotone.state 一样）；第 2 期第三方插件能写自己的命名空间以后按命名空间判
+        assert!(get_cap.side_effects.is_empty() && !get_cap.untrusted);
+        let schema_cap = schema_capability();
+        assert_eq!(schema_cap.name, SCHEMA);
+        assert_eq!(schema_cap.effect, Effect::Read);
+        assert!(schema_cap.exits.companion && schema_cap.exits.external);
+        assert!(!schema_cap.exits.automation && !schema_cap.exits.plugin);
+        assert!(schema_cap.not_for_programs && !get_cap.not_for_programs);
+        assert_eq!(
+            capabilities()
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            [NAME, GET, SCHEMA]
+        );
+        assert!(crate::catalog::CapabilityCatalog::new(capabilities()).is_ok());
+    }
+
+    #[test]
+    fn schema_lists_namespaces_and_explains_fields_with_units() {
+        let store = StateStore::new();
+        install(&store);
+        let all = schema(&store, &SchemaArgs::default()).unwrap();
+        assert_eq!(
+            all["namespaces"],
+            json!([{"namespace": "kotone", "owner": "kotone", "label": kotone_schema().label, "hasState": true}])
+        );
+        let kotone = schema(
+            &store,
+            &SchemaArgs {
+                namespace: Some(KOTONE.into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(kotone["schema"], kotone_schema().schema);
+        let fields = kotone["fields"].as_array().unwrap();
+        let field = |path: &str| {
+            fields
+                .iter()
+                .find(|f| f["path"] == path)
+                .unwrap_or_else(|| panic!("{path}"))
+                .clone()
+        };
+        assert_eq!(
+            field("playing[].sinceUnixMs"),
+            json!({"path": "playing[].sinceUnixMs", "type": "integer", "description": "game.started 的时间", "unit": "Unix 时间，毫秒"})
+        );
+        assert_eq!(field("hearing.ready")["description"], "听准备好了");
+        assert!(field("playing")["description"].as_str().is_some());
+        // 每个顶层字段都有说明
+        for top in ["playing", "hearing", "working", "plugins"] {
+            assert!(field(top)["description"].as_str().is_some(), "{top}");
+        }
+        // 插件写了东西、还没登记说明（第 2 期接 [state]）：列得出来，说明是空的
+        store
+            .put(&Owner::plugin("hello"), "hello", json!({"n": 1}))
+            .unwrap();
+        let all = schema(&store, &SchemaArgs::default()).unwrap();
+        // 按名字排
+        assert_eq!(all["namespaces"][0]["namespace"], "hello");
+        assert_eq!(all["namespaces"][0]["owner"], "plugin:hello");
+        assert_eq!(all["namespaces"][1]["namespace"], "kotone");
+        let hello = schema(
+            &store,
+            &SchemaArgs {
+                namespace: Some("hello".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(hello["fields"], json!([]));
+        // 没有的命名空间：报错，带上有哪些
+        let missing = schema(
+            &store,
+            &SchemaArgs {
+                namespace: Some("nope".into()),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            missing.contains("hello") && missing.contains("kotone"),
+            "{missing}"
+        );
+        assert!(schema(
+            &store,
+            &SchemaArgs {
+                namespace: Some("Bad.Name".into()),
+            },
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn state_get_reads_a_plugin_namespace_and_is_empty_after_clear() {
+        let store = StateStore::new();
+        store
+            .put(
+                &Owner::plugin("farm"),
+                "farm",
+                json!({"me": {"gold": 3050, "alive": true}, "players": [{"name": "a"}, {"name": "b"}]}),
+            )
+            .unwrap();
+        let read_path = |path: Option<&str>| {
+            get(
+                &store,
+                &GetArgs {
+                    namespace: "farm".into(),
+                    path: path.map(str::to_string),
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(read_path(Some("me.gold"))["value"], 3050);
+        assert_eq!(read_path(Some("players.1.name"))["value"], "b");
+        assert_eq!(read_path(Some("me.nothing"))["value"], Value::Null);
+        assert_eq!(read_path(None)["value"]["me"]["alive"], true);
+        assert_eq!(read_path(Some(" "))["path"], Value::Null);
+        // 停了 / 崩了：宿主清空，读出来是空的
+        assert!(store.clear("farm"));
+        let empty = read_path(None);
+        assert_eq!(empty["value"], Value::Null);
+        assert_eq!(empty["updatedAtMs"], Value::Null);
+        // 路径、命名空间写得不对
+        assert!(get(
+            &store,
+            &GetArgs {
+                namespace: "farm".into(),
+                path: Some("me..gold".into())
+            }
+        )
+        .is_err());
+        assert!(get(
+            &store,
+            &GetArgs {
+                namespace: "Farm".into(),
+                path: None
+            }
+        )
+        .is_err());
     }
 }

@@ -5,6 +5,7 @@
 //!
 //! 模块即端口边界：
 //! - `bus` / `catalog`：一条事件总线和事件目录、调用方（ADR 057）
+//! - `state`：共享世界状态表（ADR 075：按命名空间隔离的内存快照，不上总线；字段说明；`on.when` 只读条件求值器的接口）
 //! - `inject`：Injector/FocusBackend/SendOps 端口 + 发送时序编排（send_sequence）
 //! - `output`（地基的输出，ADR 061：说话队列、发到游戏聊天的入口 `output::game_chat`、方法登记 `output::method`）/ `input_lock`：一把输入锁（实例由宿主建）
 //! - `overlay`：覆盖层（ADR 074：图层、坐标空间、避让区、摆位、TTL 和限流）
@@ -55,6 +56,7 @@ pub mod process_log;
 pub mod profile;
 pub mod settings;
 pub mod speech;
+pub mod state;
 pub mod stop;
 pub mod stt_ids;
 pub mod tools;

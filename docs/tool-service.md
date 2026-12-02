@@ -240,6 +240,8 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `config.revert` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
 | `output.recent` | 只读 | 伙伴 | 地基 |
 | `kotone.state` | 只读 | 伙伴、自动化 `tool()`、插件桥（ADR 065） | 地基 |
+| `state.get` | 只读 | 伙伴、自动化 `tool()`、插件桥（ADR 065） | 地基 |
+| `state.schema` | 只读 | 伙伴 | 地基 |
 | `game_chat.send` | 对外 | 伙伴 | 地基 |
 <!-- 生成的表到这里 -->
 

@@ -97,6 +97,9 @@ pub(crate) fn state(settings: &Settings, catalog: &Catalog, binding: &Binding) -
             )),
         };
     };
+    if entry.not_for_programs {
+        return CustomState::Blocked(kotone_core::permissions::not_for_programs(tool));
+    }
     if !entry.bindable() {
         return CustomState::Blocked(format!("{tool} 不能绑热键（只在和她的对话里用）"));
     }

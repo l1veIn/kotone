@@ -1103,3 +1103,57 @@ fn config_tools_follow_the_table() {
         Decision::Ask { .. }
     ));
 }
+
+/// ADR 075 第 1 期：`state.get` / `state.schema` 只读、没有副作用，照权限表和 `kotone.state` 一样判：她、后台的事、外部
+/// Agent、玩家写的自动化直接给；第三方插件带的自动化没点过“好”不能用、点过直接给（`state.schema` 程序里本来就调不了，
+/// 出口不给自动化）。
+#[test]
+fn state_tools_follow_the_table_like_kotone_state() {
+    use crate::catalog::state;
+    let her = Caller::companion();
+    let background = Caller::Companion { background: true };
+    let claude = Caller::external_connection("claude", "c-1");
+    let mine = Caller::automation("a-1", Author::Player);
+    let farm = Caller::automation("farm.tidy", Author::Plugin { id: "farm".into() });
+    let table = Table::default();
+    let mut accepted = Table::default();
+    accepted.plugin_automations.insert(
+        "farm".into(),
+        PluginAutomations {
+            accepted: true,
+            ..Default::default()
+        },
+    );
+    let like = state::capability();
+    let like_req = Request::new(&like.name, &like.side_effects).with_effect(like.effect);
+    for cap in [state::get_capability(), state::schema_capability()] {
+        assert!(cap.side_effects.is_empty(), "{}", cap.name);
+        assert_eq!(cap.effect, crate::catalog::Effect::Read, "{}", cap.name);
+        let req = Request::new(&cap.name, &cap.side_effects).with_effect(cap.effect);
+        for caller in [&her, &background, &claude, &mine] {
+            assert_eq!(
+                table.decide(caller, &req),
+                Decision::Allow,
+                "{} {caller:?}",
+                cap.name
+            );
+            assert_eq!(
+                table.decide(caller, &req),
+                table.decide(caller, &like_req),
+                "{} {caller:?}",
+                cap.name
+            );
+        }
+        assert!(
+            matches!(table.decide(&farm, &req), Decision::Deny { .. }),
+            "{}",
+            cap.name
+        );
+        assert_eq!(
+            accepted.decide(&farm, &req),
+            Decision::Allow,
+            "{}",
+            cap.name
+        );
+    }
+}

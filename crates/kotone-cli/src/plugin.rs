@@ -700,7 +700,7 @@ mod tests {
             .chain(kotone_core::catalog::output::all())
             .chain(kotone_core::catalog::output::overlay())
             .chain(kotone_core::computer::catalog::capabilities())
-            .chain(std::iter::once(kotone_core::catalog::state::capability()))
+            .chain(kotone_core::catalog::state::capabilities())
             .chain(kotone_agent::catalog::capabilities());
         names.extend(caps.map(|c| c.name));
         let events: Vec<String> = kotone_core::catalog::generic_events()

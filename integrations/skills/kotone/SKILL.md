@@ -225,6 +225,8 @@ Generated from Kotone's capability catalog (the tools an external Agent gets, in
 | `config.revert` | local | false |
 | `output.recent` | read | true |
 | `kotone.state` | read | true |
+| `state.get` | read | true |
+| `state.schema` | read | true |
 | `game_chat.send` | external | false |
 <!-- 生成的表到这里 -->
 

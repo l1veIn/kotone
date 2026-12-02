@@ -4,7 +4,7 @@
 //!   `her_catalog`）、自动化程序里的 `tool()` 和热键（[`super::hotkey_bind::catalog`]）、外部 Agent 的工具服务
 //!   （`exits::tool_service`，MCP 和 `kotone-cli tools list` 照它的 `system.capabilities`）。插件桥出口还没有（ADR 065），目录里
 //!   `exits.plugin` 先标上；插件的工具还照原来那条路（开着的插件按开关算，ADR 065 以后也进目录）。合成的顺序就是登记的顺序：
-//!   工具服务的（自己实现的、交给宿主的）、地基的 `kotone.state` 和电脑操作的原语（`input.*`、`screen.*`，ADR 060）、伙伴自己的和本体的（`kotone_agent::catalog::capabilities`）。
+//!   工具服务的（自己实现的、交给宿主的）、地基的 `kotone.state`、`state.get`、`state.schema` 和电脑操作的原语（`input.*`、`screen.*`，ADR 060）、伙伴自己的和本体的（`kotone_agent::catalog::capabilities`）。
 //! - **每块的处理函数**（[`invoke_from`]）：工具服务交给宿主执行的工具，按目录里的 `owner` 交给那一块——地基的
 //!   [`super::host_tools`]、伙伴的 `companion::host_tools`、自动化的 `automation::host_tools`、游戏库的
 //!   `plugins::game_library::host_tools`；本体的 `game_chat.send` 和插件的工具照原来的路。
@@ -13,7 +13,9 @@
 //!   的工具服务；本体的（`game_chat.send`）照“替玩家发言”的前台规矩；插件的照自动化的规矩（第三方的也能调：是玩家在 Kotone
 //!   里设下的，不是转给外部 Agent）。调用方（ADR 057 的 [`Caller`]）：程序里的是那条自动化，热键是 [`Caller::hotkey`]。结果整理
 //!   成一样的形状（[`Reply`]）：给她的那份，和插件给的结构化结果。等多久、停下怎么办由调用方管。
-//! - `kotone.state` 的宿主实现（[`state`]）：现在在玩什么照地基记着的总线上的游戏事件，“听”的那部分照外壳的现状。
+//! - `kotone.state` 的宿主实现（[`state`]）：现在在玩什么照地基记着的总线上的游戏事件，“听”的那部分照外壳的现状；ADR 075
+//!   起都在共享世界状态表的 `kotone` 命名空间里，读的时候先把“听”和插件的现状填进去。`state.get` / `state.schema`（ADR 075）
+//!   读同一张表（[`state_get`]、[`state_schema`]）。
 
 use super::game_chat;
 use crate::exits::tool_service;
@@ -42,7 +44,8 @@ pub(crate) fn catalog() -> &'static Arc<CapabilityCatalog> {
 /// 把每块的能力合成一份（名字重复直接报错：每个能力只定义一次）。工具服务那些的参数上下限照 `limits` 写。
 pub(crate) fn assemble(limits: &kotone_tools::ServiceLimits) -> CapabilityCatalog {
     let mut caps = kotone_tools::catalog::capabilities(limits);
-    caps.push(now::capability());
+    // 地基的“现在的状态”（ADR 058）和读共享世界状态表的 state.get / state.schema（ADR 075）
+    caps.extend(now::capabilities());
     // 电脑操作的原语（ADR 060）：这一期出口都关着，Lua 函数是它们的简写
     caps.extend(kotone_core::computer::catalog::capabilities());
     // 出口这一期都关着的输出（ADR 061）：叫伙伴、问玩家、说到游戏语音里；程序里有简写
@@ -58,7 +61,9 @@ pub(crate) fn start() {
     let _ = now::board();
 }
 
-/// `kotone.state` 的结果：在玩什么（地基记着的）、听在不在、谁在听（唤醒词在听、哪段对话在听哪个程序）。
+/// `kotone.state` 的结果：在玩什么（地基记着的）、听在不在、谁在听（唤醒词在听、哪段对话在听哪个程序）。ADR 075 起读的是
+/// 共享世界状态表的 `kotone` 命名空间：“听”和插件的现状先填进去（变了才算一次变化），再整份读出来（`state.get` 读
+/// `kotone` 命名空间前也调它）。
 pub(crate) fn state(app: &AppHandle) -> Value {
     let mut listening: Vec<Value> = Vec::new();
     if matches!(
@@ -82,11 +87,26 @@ pub(crate) fn state(app: &AppHandle) -> Value {
         "listening": listening,
     });
     // 每个插件的状态和数据源（ADR 065 第 2 期）：插件桥的新宿主管的那些；还走老路的内置插件第 4 步迁过来以后才有
-    now::state_with_plugins(
-        &now::board().playing(),
+    // 在玩什么由地基照总线上的游戏事件一变就写进去（`now::board()`，启动时 [`start`] 挂上）
+    now::read(
+        kotone_core::state::global(),
         hearing,
         crate::plugins::host::kotone_state(),
     )
+}
+
+/// `state.get`（ADR 075）：读 `kotone` 命名空间前先把“听”和插件的现状填进去（和 `kotone.state` 一样），别的命名空间直接读。
+pub(crate) fn state_get(app: &AppHandle, args: &now::GetArgs) -> Result<Value, HostError> {
+    if args.namespace == kotone_core::state::KOTONE {
+        let _ = state(app);
+    }
+    now::get(kotone_core::state::global(), args)
+        .map_err(|e| HostError::InvalidArguments(e.to_string()))
+}
+
+/// `state.schema`（ADR 075）：有哪些命名空间、某个命名空间的字段说明。
+pub(crate) fn state_schema(args: &now::SchemaArgs) -> Result<Value, HostError> {
+    now::schema(kotone_core::state::global(), args).map_err(HostError::InvalidArguments)
 }
 
 // ---------- 按来源调一个工具 ----------

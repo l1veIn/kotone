@@ -766,6 +766,64 @@ fn as_before_073_2(mut current: Value) -> Value {
     current
 }
 
+/// ADR 075 第 1 期有意的变化：多了读共享世界状态表的 `state.get`（只读，四个出口）和 `state.schema`（只读，伙伴、外部
+/// Agent）。和 `kotone.state` 一样交给宿主、没有副作用、不标不可信；她的清单里在「应用」组（和 `kotone.state` 同组），主会话
+/// 不拿（和 `kotone.state` 一样只给后台的事，待玩家定）。程序里 `tool("state.get")` 能调，`state.schema` 不给自动化（程序里
+/// 调不了、不能绑热键）。先查是这个样子，再拿掉。
+fn as_before_075_1(mut current: Value) -> Value {
+    use kotone_core::catalog::state;
+    let catalog = super::catalog::catalog();
+    let like = |list: &[Value]| list[position(list, state::NAME)].clone();
+    for name in [state::GET, state::SCHEMA] {
+        let cap = catalog.get(name).unwrap().clone();
+        let for_programs = name == state::GET;
+        // 她的清单：和 kotone.state 那一条只差名字、参数、说明（state.schema 程序里调不了，不能绑）
+        let mut parameters = cap.input.clone();
+        parameters["type"] = json!("object");
+        let list = current["companion"].as_array_mut().unwrap();
+        let mut expected = like(list);
+        expected["name"] = json!(name);
+        expected["parameters"] = parameters;
+        expected["description"] = json!(fingerprint(&cap.description));
+        expected["bindable"] = json!(for_programs);
+        let at = position(list, name);
+        assert_eq!(list[at], expected, "她的清单里的 {name}");
+        list.remove(at);
+        // 外部 Agent：和 kotone.state 那一条只差名字、参数、结果、说明
+        let list = current["external"].as_array_mut().unwrap();
+        let mut expected = like(list);
+        expected["name"] = json!(name);
+        expected["inputSchema"] = cap.input.clone();
+        expected["outputSchema"] = json!(fingerprint_json(cap.output.as_ref().unwrap()));
+        expected["description"] = json!(fingerprint(&cap.description));
+        let at = position(list, name);
+        assert_eq!(list[at], expected, "外部 Agent 的列表里的 {name}");
+        list.remove(at);
+        // 程序里
+        let programs = current["automation"].as_object_mut().unwrap();
+        let program = programs.remove(name);
+        if for_programs {
+            assert_eq!(
+                program,
+                Some(json!({"saved": "Ready", "adhoc": "Ready"})),
+                "程序里能调 {name}"
+            );
+        } else {
+            // 不给自动化：程序里调不了，说法是“只给她和外部 Agent 用”
+            let blocked = format!(
+                "Blocked({:?})",
+                kotone_core::permissions::not_for_programs(name)
+            );
+            assert_eq!(
+                program,
+                Some(json!({"saved": blocked, "adhoc": blocked})),
+                "程序里调不了 {name}"
+            );
+        }
+    }
+    current
+}
+
 #[test]
 fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let settings = Settings::default();
@@ -774,7 +832,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
     let current = as_before_062_3(as_before_062_2(as_before_074_2(as_before_067_2(
-        as_before_073_2(current),
+        as_before_073_2(as_before_075_1(current)),
     ))));
     let current = as_before_061_2(without_new_state(current), &before);
     let current = as_before_061_4(current, &before);
@@ -1494,8 +1552,24 @@ fn every_host_capability_has_a_handler_in_its_block() {
                     out.insert(tool.clone());
                 }
             }
-            if line.starts_with("kotone_core::catalog::state::NAME =>") {
-                out.insert(kotone_core::catalog::state::NAME.to_string());
+            // 地基的“现在的状态”和读共享世界状态表的两个（ADR 058、075）：常量在 kotone_core::catalog::state
+            for (arm, tool) in [
+                (
+                    "kotone_core::catalog::state::NAME =>",
+                    kotone_core::catalog::state::NAME,
+                ),
+                (
+                    "kotone_core::catalog::state::GET =>",
+                    kotone_core::catalog::state::GET,
+                ),
+                (
+                    "kotone_core::catalog::state::SCHEMA =>",
+                    kotone_core::catalog::state::SCHEMA,
+                ),
+            ] {
+                if line.starts_with(arm) {
+                    out.insert(tool.to_string());
+                }
             }
         }
         out
@@ -1524,6 +1598,10 @@ fn every_host_capability_has_a_handler_in_its_block() {
         );
         checked += 1;
     }
-    // ADR 067 第 2 期加了 automation.set_params（67 → 68）；ADR 073 第 2 期加了配置目录的四个和 output.recent（68 → 73）
-    assert_eq!(checked, 73, "72 个交给宿主的，加 kotone.state");
+    // ADR 067 第 2 期加了 automation.set_params（67 → 68）；ADR 073 第 2 期加了配置目录的四个和 output.recent（68 → 73）；
+    // ADR 075 第 1 期加了 state.get、state.schema（73 → 75）
+    assert_eq!(
+        checked, 75,
+        "72 个交给宿主的，加 kotone.state、state.get、state.schema"
+    );
 }
