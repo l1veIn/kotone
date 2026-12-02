@@ -5,10 +5,6 @@
     "YuanShen.exe",
     "GenshinImpact.exe"
   ],
-  "windowTitlePatterns": [
-    "^原神$",
-    "^Genshin Impact$"
-  ],
   "openChatKey": "Enter",
   "sendKey": "Enter",
   "preOpenDelayMs": 50,

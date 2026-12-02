@@ -48,6 +48,8 @@ pub const BUILTINS: &[Builtin] = &[Builtin {
         ("game-library.update", &["launches-program"]),
         ("game-library.close", &["closes-program"]),
         ("game-library.focus", &["focuses-window"]),
+        // 导入游戏改的是游戏库（认游戏、启动、图标）：和本体改游戏配置的 profiles.save 一样
+        ("game-library.import", &["writes-profiles"]),
     ],
     slow: &[],
     enabled_by_default: true,
@@ -322,7 +324,9 @@ mod tests {
                 "game-library.close",
                 "game-library.focus",
                 "game-library.update",
-                "game-library.state"
+                "game-library.state",
+                "game-library.export",
+                "game-library.import"
             ]
         );
         assert!(tools
@@ -355,8 +359,10 @@ mod tests {
         assert_eq!(effects("game-library.launch"), old_effects("game.launch"));
         assert_eq!(effects("game-library.close"), old_effects("game.close"));
         assert_eq!(effects("game-library.focus"), old_effects("game.focus"));
+        assert_eq!(effects("game-library.import"), old_effects("profiles.save"));
         assert!(effects("game-library.find").is_empty());
         assert!(effects("game-library.state").is_empty());
+        assert!(effects("game-library.export").is_empty());
     }
 
     /// 玩家没动过开关时开不开：照那个插件迁过来之前的老清单（游戏库是新的、默认开；以后迁的游戏语音、原神老清单是关，迁过来
@@ -419,8 +425,9 @@ mod tests {
         assert!(failed.unwrap_err().contains("没做成"));
     }
 
-    /// 游戏库自带的游戏表（`plugins/game-library/data/games.json`）和本体内置的游戏配置一致：同样的 id、同样的进程名（第 1 期
-    /// 照抄成插件自己的数据；第 2 期游戏配置拆开以前，两边改一边这里就红）。通用配置不对应具体游戏，不在表里。
+    /// 游戏库自带的游戏表（`plugins/game-library/data/games.json`）和本体内置的游戏配置一致：同样的 id、名字、进程名、图标（第 2 期
+    /// 起认游戏、启动、图标唯一的来源是游戏库，本体内置游戏配置里的这几项只剩旧文件和没登记游戏库时（命令行）用，第 1e 期连
+    /// 游戏配置一起删；删以前两边改一边这里就红）。通用配置不对应具体游戏，不在表里。
     #[test]
     fn the_game_library_knows_the_built_in_profiles() {
         use kotone_core::profile::GameProfile;
@@ -436,6 +443,13 @@ mod tests {
         for (game, profile) in known.iter().zip(&profiles) {
             assert_eq!(game.id, profile.id);
             assert_eq!(game.process_names, profile.process_names, "{}", game.id);
+        }
+        for (game, profile) in kotone_plugin_game_library::library::builtin_games()
+            .iter()
+            .zip(&profiles)
+        {
+            assert_eq!(game.name, profile.display_name, "{}", game.id);
+            assert_eq!(game.icon, profile.icon, "{}", game.id);
         }
         assert!(GameProfile::builtin_generic().process_names.is_empty());
     }
@@ -602,6 +616,171 @@ visible_to = ["automation"]
         );
         // 别的插件不受影响
         assert_eq!(status("always-on"), Status::Running);
+        host.shutdown().await;
+    }
+
+    /// ADR 069 第 2 期（修 1a 记下的过渡期回归）：等“玩家自己加的游戏”的插件（第三方 on_game 插件写的是玩家那个游戏的 id）
+    /// 照样跟着游戏库起停——玩家的游戏存在游戏库的数据目录里（宿主分配的那个），游戏库看进程认得它。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn on_game_plugins_follow_games_the_player_added() {
+        use kotone_core::bus::Bus;
+        use kotone_core::catalog::EventCatalog;
+        use kotone_plugin::host::{HostConfig, Limits, PluginHost, Services, Status};
+        use kotone_plugin::sdk::ToolOutput;
+        use kotone_plugin_game_library::library::{Edit, Library};
+        use kotone_plugin_game_library::system::FakeSystem;
+        use std::time::{Duration, Instant};
+
+        struct On;
+        impl Services for On {}
+        const WAITER: &str = r#"
+manifest_version = 2
+kotone = ">=0.2"
+bridge_api = 1
+id = "players-game"
+name = "等玩家的游戏"
+version = "0.2.0"
+activation = { on_game = ["my-game"] }
+
+[[tools]]
+name = "players-game.ping"
+description = "在不在"
+effect = "read"
+visible_to = ["automation"]
+"#;
+        let home = tempfile::tempdir().unwrap();
+        let bus = Arc::new(Bus::default().checking_schema(true));
+        let mut config = HostConfig::new(home.path(), "0.2.0-test");
+        config.limits = Limits {
+            on_game_linger: Duration::from_millis(100),
+            ..Limits::default()
+        };
+        let host = PluginHost::new(config, Arc::new(On), bus.clone());
+        // 玩家自己加的游戏（旧页面写穿、导入、升级搬来的都存在这里）
+        Library::open(host.plugin_dir(kotone_plugin_game_library::ID).join("data"))
+            .save(
+                &Edit {
+                    id: "my-game".into(),
+                    name: "我的游戏".into(),
+                    process_names: vec!["MyGame.exe".into()],
+                    launch_path: String::new(),
+                    icon: None,
+                },
+                None,
+            )
+            .unwrap();
+        let system = Arc::new(FakeSystem::default());
+        let fake = system.clone();
+        host.add(
+            kotone_plugin::Manifest::from_toml(kotone_plugin_game_library::MANIFEST).unwrap(),
+            Launch::in_process(move || {
+                kotone_plugin_game_library::server_with(fake.clone(), Duration::from_millis(20))
+            }),
+        )
+        .unwrap();
+        host.add(
+            kotone_plugin::Manifest::from_toml(WAITER).unwrap(),
+            Launch::in_process(|| {
+                PluginServer::from_toml(WAITER)
+                    .unwrap()
+                    .tool("players-game.ping", |_, _| async {
+                        Ok(ToolOutput::text("在"))
+                    })
+            }),
+        )
+        .unwrap();
+        let mut catalog = EventCatalog::generic();
+        for entry in host.catalog_entries() {
+            catalog.add(entry).unwrap();
+        }
+        bus.set_lookup(Arc::new(move |kind: &str| catalog.info(kind)));
+        let status = |id: &str| host.status(id).unwrap().status;
+        async fn wait(what: &str, ok: impl Fn() -> bool) {
+            let start = Instant::now();
+            while !ok() {
+                assert!(start.elapsed() < Duration::from_secs(20), "等不到：{what}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        let _games = host.start(Vec::new).await;
+        assert_eq!(status("players-game"), Status::NotStarted);
+        system.set(&["MyGame.exe"], None);
+        wait("等玩家的游戏的插件起来", || {
+            status("players-game") == Status::Running
+        })
+        .await;
+        system.set(&[], None);
+        wait("游戏关了，它停", || {
+            status("players-game") == Status::NotStarted
+        })
+        .await;
+        host.shutdown().await;
+    }
+
+    /// ADR 069 第 2 期（审查改的）：地基运行时认得的游戏从状态表里读——声明了游戏信号的内置插件（游戏库）的命名空间的 `known`，
+    /// 玩家自己加的游戏、两个兼容标记都在；游戏库被关掉，宿主清空它的命名空间，地基就什么都不认（热键的“只在游戏里”不触发、
+    /// 不做提权提示和独占全屏保护）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_foundation_reads_known_games_from_the_game_library_state() {
+        use kotone_core::bus::Bus;
+        use kotone_core::known_games::games_in;
+        use kotone_plugin::host::{HostConfig, PluginHost, Services, Status};
+        use kotone_plugin_game_library::library::{Edit, Library};
+        use kotone_plugin_game_library::system::FakeSystem;
+        use std::time::{Duration, Instant};
+
+        struct On;
+        impl Services for On {}
+        let home = tempfile::tempdir().unwrap();
+        let host = PluginHost::new(
+            HostConfig::new(home.path(), "0.2.0-test"),
+            Arc::new(On),
+            Arc::new(Bus::default()),
+        );
+        Library::open(host.plugin_dir(kotone_plugin_game_library::ID).join("data"))
+            .save(
+                &Edit {
+                    id: "my-game".into(),
+                    name: "我的游戏".into(),
+                    process_names: vec!["MyGame.exe".into()],
+                    launch_path: String::new(),
+                    icon: None,
+                },
+                None,
+            )
+            .unwrap();
+        let system = Arc::new(FakeSystem::default());
+        host.add(
+            kotone_plugin::Manifest::from_toml(kotone_plugin_game_library::MANIFEST).unwrap(),
+            Launch::in_process(move || {
+                kotone_plugin_game_library::server_with(system.clone(), Duration::from_millis(20))
+            }),
+        )
+        .unwrap();
+        let sources = crate::plugins::game_library::library::game_signal_plugins(&host);
+        assert_eq!(sources, [kotone_plugin_game_library::ID]);
+        let known = || games_in(host.state_store(), &sources);
+        assert!(known().is_empty(), "游戏库还没起来：什么都不认");
+        let _games = host.start(Vec::new).await;
+        let start = Instant::now();
+        while !known().iter().any(|g| g.id == "my-game") {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "等不到游戏库写状态表"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let games = known();
+        assert_eq!(games.len(), 6, "自带的五个加玩家的一个");
+        let mine = games.iter().find(|g| g.id == "my-game").unwrap();
+        assert!(mine.matches("mygame.EXE"));
+        assert!(mine.needs_elevated_input && mine.exclusive_fullscreen);
+        host.stop(kotone_plugin_game_library::ID).await;
+        assert_ne!(
+            host.status(kotone_plugin_game_library::ID).unwrap().status,
+            Status::Running
+        );
+        assert!(known().is_empty(), "游戏库关了：地基什么都不认");
         host.shutdown().await;
     }
 }

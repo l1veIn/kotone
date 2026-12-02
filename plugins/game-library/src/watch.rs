@@ -1,21 +1,31 @@
 //! 看进程认游戏（ADR 069 第 1 期从本体游戏中心的 2 秒轮询搬进来）：每一轮拿进程表和前台进程，对照游戏库认得的游戏
-//! （`data/games.json`），算出“开了 / 关了 / 切到前台 / 切到后台”和状态表里的那一份。纯逻辑，假进程表就能测。
+//! （自带的加玩家自己加的，[`crate::library`]；每一轮前换上最新的，[`Tracker::set_known`]），算出“开了 / 关了 / 切到前台 /
+//! 切到后台”和状态表里的那一份。纯逻辑，假进程表就能测。
+//!
+//! 状态表里还有一份 `known`：游戏库认得的游戏（id、名字、进程名、两个兼容标记）。地基从这里读（ADR 069 第 2 期：热键的“只在
+//! 游戏里”、提权提示、独占全屏保护），游戏库关了、崩了宿主清空这个命名空间，这些就不生效。
 
 use std::collections::{BTreeMap, VecDeque};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 /// 每个游戏最近的事最多记几条。
 pub const RECENT_PER_GAME: usize = 20;
 
-/// 游戏库认得的一个游戏（`data/games.json`：第 1 期照本体内置的游戏配置抄的进程名）。
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// 游戏库认得的一个游戏（看进程用的那几项和地基照着做的两个标记，[`crate::library::Game::known`]；状态表 `known` 里的一项）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KnownGame {
     pub id: String,
     pub name: String,
     pub process_names: Vec<String>,
+    /// [`crate::library::Game::needs_elevated_input`]
+    #[serde(default)]
+    pub needs_elevated_input: bool,
+    /// [`crate::library::Game::exclusive_fullscreen`]
+    #[serde(default)]
+    pub exclusive_fullscreen: bool,
 }
 
 impl KnownGame {
@@ -26,9 +36,12 @@ impl KnownGame {
     }
 }
 
-/// 自带的游戏表。
+/// 自带的游戏表（`data/games.json`）。
 pub fn known_games() -> Vec<KnownGame> {
-    serde_json::from_str(include_str!("../data/games.json")).expect("data/games.json")
+    crate::library::builtin_games()
+        .iter()
+        .map(crate::library::Game::known)
+        .collect()
 }
 
 /// 一轮看出来的变化（按这个顺序发：先切到后台、再关、再开、再切到前台）。
@@ -93,6 +106,8 @@ pub struct Tracker {
     running: Vec<(String, i64)>,
     foreground: Option<String>,
     recent: BTreeMap<String, VecDeque<(&'static str, i64)>>,
+    /// 开着的游戏开的时候叫什么（玩家这时去掉了它，关的时候照样报名字）。
+    names: BTreeMap<String, String>,
 }
 
 impl Tracker {
@@ -102,6 +117,7 @@ impl Tracker {
             running: Vec::new(),
             foreground: None,
             recent: BTreeMap::new(),
+            names: BTreeMap::new(),
         }
     }
 
@@ -109,12 +125,20 @@ impl Tracker {
         &self.known
     }
 
+    /// 换上游戏库现在认得的游戏（玩家加了、改了、去掉了游戏）。不再认得的游戏下一轮当关了。
+    pub fn set_known(&mut self, known: Vec<KnownGame>) {
+        self.known = known;
+    }
+
     pub fn get(&self, id: &str) -> Option<&KnownGame> {
         self.known.iter().find(|g| g.id == id)
     }
 
     fn name_of(&self, id: &str) -> String {
-        self.get(id).map(|g| g.name.clone()).unwrap_or_default()
+        self.get(id)
+            .map(|g| g.name.clone())
+            .or_else(|| self.names.get(id).cloned())
+            .unwrap_or_default()
     }
 
     /// 看一轮：进程表、前台进程名、现在（Unix 毫秒）。
@@ -151,11 +175,15 @@ impl Tracker {
             }
         }
         self.running.retain(|(g, _)| now_running.contains(g));
+        self.names
+            .retain(|g, _| self.running.iter().any(|(r, _)| r == g));
         for game in now_running {
             if !self.running.iter().any(|(g, _)| *g == game) {
+                let name = self.name_of(&game);
+                self.names.insert(game.clone(), name.clone());
                 changes.push(Change::Started {
                     game: game.clone(),
-                    name: self.name_of(&game),
+                    name,
                 });
                 self.running.push((game, now));
             }
@@ -192,6 +220,7 @@ impl Tracker {
     /// 状态表里游戏库那一份（清单 `[state]`）。
     pub fn state(&self) -> Value {
         let mut value = json!({
+            "known": self.known,
             "running": self.running.iter().map(|(g, _)| g.clone()).collect::<Vec<_>>(),
             "startedAt": self.running.iter().map(|(g, t)| (g.clone(), json!(t))).collect::<Map<_, _>>(),
         });
@@ -238,7 +267,7 @@ pub fn state_patch(old: &Value, new: &Value) -> Option<Value> {
         return None;
     }
     let mut patch = Map::new();
-    for key in ["running", "foreground"] {
+    for key in ["known", "running", "foreground"] {
         if old.get(key) != new.get(key) {
             patch.insert(key.into(), new.get(key).cloned().unwrap_or(Value::Null));
         }
@@ -271,6 +300,18 @@ mod tests {
         names.iter().map(|n| n.to_string()).collect()
     }
 
+    /// 状态表里的 `known`（自带的五个游戏，地基照它认游戏、做兼容检查）。
+    fn known_json() -> Value {
+        let game = |id: &str, name: &str, processes: &[&str]| json!({"id": id, "name": name, "processNames": processes, "needsElevatedInput": true, "exclusiveFullscreen": true});
+        json!([
+            game("lol", "League of Legends", &["League of Legends.exe"]),
+            game("dota2", "Dota 2", &["dota2.exe"]),
+            game("cs2", "Counter-Strike 2", &["cs2.exe"]),
+            game("genshin", "原神", &["YuanShen.exe", "GenshinImpact.exe"]),
+            game("zzz", "绝区零", &["ZenlessZoneZero.exe"]),
+        ])
+    }
+
     /// 自带的游戏表和本体内置的游戏配置的进程名一致（第 1 期照抄；通用配置不算游戏）。
     #[test]
     fn known_games_carry_the_built_in_process_names() {
@@ -292,7 +333,10 @@ mod tests {
         assert!(t
             .step(&procs(&["explorer.exe"]), Some("explorer.exe"), 0)
             .is_empty());
-        assert_eq!(t.state(), json!({"running": [], "startedAt": {}}));
+        assert_eq!(
+            t.state(),
+            json!({"known": known_json(), "running": [], "startedAt": {}})
+        );
         let c = t.step(
             &procs(&["League of Legends.exe"]),
             Some("explorer.exe"),
@@ -314,7 +358,7 @@ mod tests {
         assert_eq!(c, [Change::Focused { game: "lol".into() }]);
         assert_eq!(
             t.state(),
-            json!({"running": ["lol"], "startedAt": {"lol": 1000}, "foreground": "lol"})
+            json!({"known": known_json(), "running": ["lol"], "startedAt": {"lol": 1000}, "foreground": "lol"})
         );
         assert_eq!(
             state_patch(&before, &t.state()),
@@ -380,6 +424,28 @@ mod tests {
             .collect();
         assert_eq!(events, ["started", "focused", "unfocused", "stopped"]);
         assert!(report["recent"].get("cs2").is_none());
+    }
+
+    /// 玩家加了、改了、去掉了游戏：状态表的 `known` 整个换掉（patch 里只有它）。
+    #[test]
+    fn known_games_follow_the_library() {
+        let mut t = Tracker::new(known_games());
+        let before = t.state();
+        let mut known = known_games();
+        known.push(KnownGame {
+            id: "mine".into(),
+            name: "我的游戏".into(),
+            process_names: vec!["Mine.exe".into()],
+            needs_elevated_input: false,
+            exclusive_fullscreen: true,
+        });
+        t.set_known(known);
+        let mut expected = known_json();
+        expected.as_array_mut().unwrap().push(json!({"id": "mine", "name": "我的游戏", "processNames": ["Mine.exe"], "needsElevatedInput": false, "exclusiveFullscreen": true}));
+        assert_eq!(
+            state_patch(&before, &t.state()),
+            Some(json!({"known": expected}))
+        );
     }
 
     /// 最近的事每个游戏最多留 20 条（最旧的先丢）。

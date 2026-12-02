@@ -4,9 +4,6 @@
   "processNames": [
     "cs2.exe"
   ],
-  "windowTitlePatterns": [
-    ".*Counter-Strike 2.*"
-  ],
   "openChatKey": "U",
   "sendKey": "Enter",
   "preOpenDelayMs": 20,

@@ -1,7 +1,7 @@
 [
-  { "id": "lol", "name": "League of Legends", "processNames": ["League of Legends.exe"] },
-  { "id": "dota2", "name": "Dota 2", "processNames": ["dota2.exe"] },
-  { "id": "cs2", "name": "Counter-Strike 2", "processNames": ["cs2.exe"] },
-  { "id": "genshin", "name": "原神", "processNames": ["YuanShen.exe", "GenshinImpact.exe"] },
-  { "id": "zzz", "name": "绝区零", "processNames": ["ZenlessZoneZero.exe"] }
+  { "id": "lol", "name": "League of Legends", "processNames": ["League of Legends.exe"], "icon": "lol-kotone.webp", "needsElevatedInput": true, "exclusiveFullscreen": true },
+  { "id": "dota2", "name": "Dota 2", "processNames": ["dota2.exe"], "icon": "dota2-kotone.webp", "needsElevatedInput": true, "exclusiveFullscreen": true },
+  { "id": "cs2", "name": "Counter-Strike 2", "processNames": ["cs2.exe"], "needsElevatedInput": true, "exclusiveFullscreen": true },
+  { "id": "genshin", "name": "原神", "processNames": ["YuanShen.exe", "GenshinImpact.exe"], "needsElevatedInput": true, "exclusiveFullscreen": true },
+  { "id": "zzz", "name": "绝区零", "processNames": ["ZenlessZoneZero.exe"], "needsElevatedInput": true, "exclusiveFullscreen": true }
 ]

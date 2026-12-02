@@ -139,6 +139,8 @@ pub struct ToolInfo {
     pub visibility: Vec<Visible>,
     /// 伙伴看得到（进她的工具清单）。只写了 `visible_to = ["automation"]` 的只给自动化，她看不到、也调不了。
     pub companion: bool,
+    /// 自动化看得到（进自动化的 `tool()` 和热键的目录）。只写了 `visible_to = ["companion"]` 的只给她。
+    pub automation: bool,
     /// 结果用哪个页面显示（`_meta.ui.resourceUri`）。
     pub page: Option<String>,
 }
@@ -871,6 +873,7 @@ impl Server {
                         visibility.push(Visible::Model);
                     }
                     let companion = t.visible_to.contains(&Audience::Companion);
+                    let automation = t.visible_to.contains(&Audience::Automation);
                     if t.visible_to.contains(&Audience::Page) {
                         visibility.push(Visible::App);
                     }
@@ -881,6 +884,7 @@ impl Server {
                         read_only: t.effect == Effect::Read,
                         visibility,
                         companion,
+                        automation,
                         page: page_of(&t.name),
                     }
                 })
@@ -908,6 +912,7 @@ impl Server {
                     read_only: tools::read_only(t),
                     visibility,
                     companion,
+                    automation: companion,
                     page,
                 }
             })

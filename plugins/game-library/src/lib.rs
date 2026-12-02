@@ -1,9 +1,12 @@
 //! 游戏库插件（ADR 069）：“电脑里有什么游戏”。走插件桥（ADR 065），编进 Kotone、在 Kotone 进程里跑（进程内传输）。
 //!
-//! - 工具：`find`（找本机装了的游戏）、`launch`、`close`、`focus`、`update`、`state`；
+//! - 游戏：自带的（`data/games.json`）加玩家自己加的、改过的（插件数据目录，[`library`]）；认游戏、启动、图标唯一的来源，外壳
+//!   也经这个 crate 读（[`library::Library`]）；
+//! - 工具：`find`（找本机装了的游戏）、`launch`、`close`、`focus`、`update`、`state`、`export`（导出一个游戏的小 JSON）、
+//!   `import`（导入小 JSON 或旧的 `.kprofile`）；
 //! - 事件：`started` / `stopped`（清单里声明成“游戏开了 / 关了”的信号，等游戏的插件照它们启动、停下）、`focused` /
 //!   `unfocused`；
-//! - 状态表：`running`、`foreground`、`startedAt`，变化时 `state.patch`。
+//! - 状态表：`known`（认得的游戏和两个兼容标记，地基从这里读）、`running`、`foreground`、`startedAt`，变化时 `state.patch`。
 //!
 //! 外壳拿 [`MANIFEST`] 和 [`server`] 登记成内置插件；测试用 [`server_with`] 换上假电脑（[`system::FakeSystem`]）。
 
@@ -15,10 +18,13 @@ use kotone_plugin::sdk::{Bridge, Context, LogLevel, PluginServer, ToolError, Too
 use serde_json::{json, Value};
 
 pub mod find;
+mod kprofile;
+pub mod library;
 pub mod system;
 pub mod watch;
 
 use find::InstalledGame;
+use library::Library;
 use system::System;
 use watch::{Change, Tracker};
 
@@ -39,11 +45,42 @@ pub fn server() -> PluginServer {
 struct Inner {
     system: Arc<dyn System>,
     tracker: Mutex<Tracker>,
+    /// 游戏库（宿主给了数据目录以后换成数据目录里的，[`Inner::library_for`]）。
+    library: Mutex<Library>,
 }
 
 impl Inner {
     fn tracker(&self) -> std::sync::MutexGuard<'_, Tracker> {
         self.tracker.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn library(&self) -> Library {
+        self.library
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// 游戏库：还没接上数据目录就照宿主给的接上（握手里的 `dirs.data`）。
+    fn library_for(&self, bridge: &Bridge) -> Library {
+        let mut library = self.library.lock().unwrap_or_else(|e| e.into_inner());
+        if library.dir().is_none() {
+            if let Some(dirs) = bridge.dirs() {
+                *library = Library::open(dirs.data);
+            }
+        }
+        library.clone()
+    }
+
+    /// 看进程前换上游戏库现在认得的游戏。
+    fn refresh_known(&self) {
+        let known = self
+            .library()
+            .games()
+            .iter()
+            .map(library::Game::known)
+            .collect();
+        self.tracker().set_known(known);
     }
 }
 
@@ -52,6 +89,7 @@ pub fn server_with(system: Arc<dyn System>, poll: Duration) -> PluginServer {
     let inner = Arc::new(Inner {
         system,
         tracker: Mutex::new(Tracker::new(watch::known_games())),
+        library: Mutex::new(Library::builtin_only()),
     });
     let tool = |f: fn(Arc<Inner>, Context, Value) -> ToolFuture| {
         let inner = inner.clone();
@@ -68,7 +106,10 @@ pub fn server_with(system: Arc<dyn System>, poll: Duration) -> PluginServer {
             "game-library.launch",
             tool(|i, c, a| Box::pin(launch(i, c, a))),
         )
-        .tool("game-library.close", tool(|i, _, a| Box::pin(close(i, a))))
+        .tool(
+            "game-library.close",
+            tool(|i, c, a| Box::pin(close(i, c, a))),
+        )
         .tool(
             "game-library.focus",
             tool(|i, c, a| Box::pin(focus(i, c, a))),
@@ -77,7 +118,18 @@ pub fn server_with(system: Arc<dyn System>, poll: Duration) -> PluginServer {
             "game-library.update",
             tool(|i, c, a| Box::pin(update(i, c, a))),
         )
-        .tool("game-library.state", tool(|i, _, a| Box::pin(state(i, a))))
+        .tool(
+            "game-library.state",
+            tool(|i, c, a| Box::pin(state(i, c, a))),
+        )
+        .tool(
+            "game-library.export",
+            tool(|i, c, a| Box::pin(export(i, c, a))),
+        )
+        .tool(
+            "game-library.import",
+            tool(|i, c, a| Box::pin(import(i, c, a))),
+        )
         .on_start(move |bridge| watch_loop(watcher.clone(), bridge, poll))
 }
 
@@ -98,6 +150,10 @@ async fn blocking<T: Send + 'static>(
 
 /// 一直开着：每 `poll` 看一轮进程和前台，有变化就发事件、补状态表。和宿主断了（停下、崩了）就收手。
 async fn watch_loop(inner: Arc<Inner>, bridge: Bridge, poll: Duration) {
+    inner.library_for(&bridge);
+    // 第一次写状态表前换上数据目录里的游戏（玩家自己加的），`known` 一开始就全
+    let refreshed = inner.clone();
+    let _ = tokio::task::spawn_blocking(move || refreshed.refresh_known()).await;
     let mut last = inner.tracker().state();
     if let Err(e) = bridge.state_put(last.clone()).await {
         bridge
@@ -105,6 +161,9 @@ async fn watch_loop(inner: Arc<Inner>, bridge: Bridge, poll: Duration) {
             .await;
     }
     while !bridge.is_closed() {
+        // 玩家可能刚加了、改了、去掉了游戏（文件很小，每轮读一次）
+        let refreshed = inner.clone();
+        let _ = tokio::task::spawn_blocking(move || refreshed.refresh_known()).await;
         let seen = blocking(&inner, |s| (s.processes(), s.foreground(), s.now_ms())).await;
         if let Ok((processes, foreground, now)) = seen {
             let (changes, current) = {
@@ -164,23 +223,28 @@ async fn find_tool(inner: Arc<Inner>, args: Value) -> Result<ToolOutput, ToolErr
     Ok(ToolOutput::json(json!({ "games": games })))
 }
 
-/// 工具里说的一个游戏：游戏库认得的（`lol`……）或 `find` 给的已安装游戏（`steam:570`……）。
+/// 工具里说的一个游戏：游戏库认得的（`lol`、玩家自己加的……）或 `find` 给的已安装游戏（`steam:570`……）。
 struct Target {
     name: String,
     process_names: Vec<String>,
+    /// 玩家填的启动路径（有就照它启动）。
+    launch_path: String,
     /// 对应的已安装游戏（启动、更新要；认得的游戏按进程名、名字去 `find` 里对）。
     installed: Option<InstalledGame>,
 }
 
 async fn resolve(
     inner: &Arc<Inner>,
+    ctx: &Context,
     args: &Value,
     need_installed: bool,
 ) -> Result<Target, ToolError> {
     let id = text_arg(args, "game")
         .ok_or_else(|| ToolError::new("要给 game：游戏 id 或已安装游戏 id"))?
         .to_string();
-    let known = inner.tracker().get(&id).cloned();
+    let library = inner.library_for(ctx.bridge());
+    let lookup = id.clone();
+    let known = blocking(inner, move |_| library.get(&lookup)).await?;
     if let Some(game) = known {
         let installed = if need_installed {
             let (name, processes) = (game.name.clone(), game.process_names.clone());
@@ -194,6 +258,7 @@ async fn resolve(
         return Ok(Target {
             name: game.name,
             process_names: game.process_names,
+            launch_path: game.launch_path,
             installed,
         });
     }
@@ -206,8 +271,8 @@ async fn resolve(
         ToolError::new(format!(
             "不认得 {id}：游戏库认得的有 {}，装了的游戏用 game-library.find 看",
             inner
-                .tracker()
-                .known()
+                .library()
+                .games()
                 .iter()
                 .map(|g| g.id.as_str())
                 .collect::<Vec<_>>()
@@ -217,6 +282,7 @@ async fn resolve(
     Ok(Target {
         name: found.name.clone(),
         process_names: found.process_names.clone(),
+        launch_path: String::new(),
         installed: Some(found),
     })
 }
@@ -228,7 +294,7 @@ fn matches(process_names: &[String], process: &str) -> bool {
 }
 
 async fn launch(inner: Arc<Inner>, ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
-    let target = resolve(&inner, &args, true).await?;
+    let target = resolve(&inner, &ctx, &args, true).await?;
     let names = target.process_names.clone();
     let running = !names.is_empty()
         && blocking(&inner, move |s| {
@@ -239,6 +305,19 @@ async fn launch(inner: Arc<Inner>, ctx: Context, args: Value) -> Result<ToolOutp
         return Ok(ToolOutput::json(
             json!({"launched": false, "alreadyRunning": true, "game": target.name}),
         ));
+    }
+    // 玩家填了启动路径的照它（和旧的 game.launch 一样）
+    if !target.launch_path.trim().is_empty() {
+        ctx.bridge()
+            .desktop_open(target.launch_path.trim())
+            .await
+            .map_err(|e| ToolError::new(format!("打开「{}」失败：{}", target.name, e.message)))?;
+        return Ok(ToolOutput::json(json!({
+            "launched": true,
+            "alreadyRunning": false,
+            "game": target.name,
+            "via": "launchPath",
+        })));
     }
     let installed = target.installed.ok_or_else(|| {
         ToolError::new(format!(
@@ -295,8 +374,8 @@ fn window_json(window: &system::Window) -> Value {
     json!({"title": window.title, "process": window.process, "minimized": window.minimized})
 }
 
-async fn close(inner: Arc<Inner>, args: Value) -> Result<ToolOutput, ToolError> {
-    let target = resolve(&inner, &args, false).await?;
+async fn close(inner: Arc<Inner>, ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
+    let target = resolve(&inner, &ctx, &args, false).await?;
     let windows = game_windows(&inner, &target).await?;
     let handles: Vec<u64> = windows.iter().map(|w| w.handle).collect();
     let requested = blocking(&inner, move |s| {
@@ -309,7 +388,7 @@ async fn close(inner: Arc<Inner>, args: Value) -> Result<ToolOutput, ToolError> 
 }
 
 async fn focus(inner: Arc<Inner>, ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
-    let target = resolve(&inner, &args, false).await?;
+    let target = resolve(&inner, &ctx, &args, false).await?;
     let windows = game_windows(&inner, &target).await?;
     let window = &windows[0];
     ctx.bridge()
@@ -347,7 +426,7 @@ fn launcher(system: &dyn System, game: &InstalledGame) -> Option<String> {
 }
 
 async fn update(inner: Arc<Inner>, ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
-    let target = resolve(&inner, &args, true).await?;
+    let target = resolve(&inner, &ctx, &args, true).await?;
     let game = target.installed.ok_or_else(|| {
         ToolError::new(format!(
             "没在这台电脑上找到「{}」：用 game-library.find 看看装了哪些游戏",
@@ -404,7 +483,41 @@ async fn update(inner: Arc<Inner>, ctx: Context, args: Value) -> Result<ToolOutp
     })))
 }
 
-async fn state(inner: Arc<Inner>, args: Value) -> Result<ToolOutput, ToolError> {
+async fn state(inner: Arc<Inner>, ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
+    inner.library_for(ctx.bridge());
+    let refreshed = inner.clone();
+    blocking(&inner, move |_| refreshed.refresh_known()).await?;
     let only = text_arg(&args, "game");
     Ok(ToolOutput::json(inner.tracker().report(only)))
+}
+
+/// 导出一个游戏的小 JSON（认游戏、启动；`library::Library::export`）。
+async fn export(inner: Arc<Inner>, ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
+    let id = text_arg(&args, "game")
+        .ok_or_else(|| ToolError::new("要给 game：游戏 id"))?
+        .to_string();
+    let library = inner.library_for(ctx.bridge());
+    let out = blocking(&inner, move |_| library.export(&id))
+        .await?
+        .map_err(ToolError::new)?;
+    Ok(ToolOutput::json(out))
+}
+
+/// 导入一个游戏（导出的小 JSON 或旧的 `.kprofile`）：已经有这个 id 的改它，没有的加成玩家自己的游戏（[`Library::import`]）。
+async fn import(inner: Arc<Inner>, ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
+    let path = text_arg(&args, "path")
+        .ok_or_else(|| ToolError::new("要给 path：文件的完整路径"))?
+        .to_string();
+    let library = inner.library_for(ctx.bridge());
+    if library.dir().is_none() {
+        return Err(ToolError::new("宿主没给游戏库数据目录，存不了"));
+    }
+    let game = blocking(&inner, move |_| {
+        library.import_file(std::path::Path::new(&path))
+    })
+    .await?
+    .map_err(ToolError::new)?;
+    let refreshed = inner.clone();
+    blocking(&inner, move |_| refreshed.refresh_known()).await?;
+    Ok(ToolOutput::json(json!({ "imported": game })))
 }

@@ -164,6 +164,8 @@ pub fn run() {
             if let Err(e) = profile::ensure_bundled_profiles() {
                 eprintln!("[kotone] 内置 profile 落盘失败: {e}");
             }
+            // 认游戏、启动、图标、自己加的游戏只认游戏库的（ADR 069 第 2 期）：第一次从旧的游戏配置搬一次，登记给地基和旧的游戏配置
+            plugins::game_library::library::init();
             // 权限表（ADR 059）：第一次从原来的地方导入（她的权限、两个开关、browser-sites.json，旧文件不删）；以后以表为准，
             // 她那一行照 config.json 刷新（「设置 → 权限」页改的就是它）
             kotone_core::permissions::store::current(&settings.agent.permissions, &profile::list());

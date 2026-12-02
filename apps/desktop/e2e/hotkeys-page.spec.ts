@@ -12,7 +12,7 @@ async function addConsoleProfile(page: Page) {
   await page.evaluate(async () => {
     const mock = await import("/src/lib/ipc/browserMock.ts");
     await mock.saveProfile({
-      id: "dota2", displayName: "Dota 2", processNames: ["dota2.exe"], windowTitlePatterns: [],
+      id: "dota2", displayName: "Dota 2", processNames: ["dota2.exe"],
       openChatKey: "Enter", sendKey: "Enter", preOpenDelayMs: 20, prePasteDelayMs: 20, preSendDelayMs: 100,
       preferClipboardPaste: false, hotwords: [], consoleChat: { cfgDir: "game/dota/cfg", triggerKey: "F23" },
     });

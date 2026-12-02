@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::known_games::{self, GameEdit, IconFile, KnownGame};
 use crate::settings::kotone_dir;
 
 /// Profile 与导入文件的资源上限。所有限制同时用于普通保存与 `.kprofile`
@@ -129,8 +130,10 @@ impl ConsoleChat {
 pub struct GameProfile {
     pub id: String,
     pub display_name: String,
+    /// 认这个游戏的进程名。ADR 069 第 2 期起唯一的来源是游戏库（[`crate::known_games`]）：登记了游戏库时 [`list`] / [`get`]
+    /// 盖上游戏库的，文件里存的不算。
+    #[serde(default)]
     pub process_names: Vec<String>,
-    pub window_title_patterns: Vec<String>,
     pub open_chat_key: String,
     pub send_key: String,
     pub pre_open_delay_ms: u32,
@@ -138,7 +141,7 @@ pub struct GameProfile {
     pub pre_send_delay_ms: u32,
     /// false = Unicode 逐字（不污染剪贴板）；true = 剪贴板粘贴
     pub prefer_clipboard_paste: bool,
-    /// 图标文件名（相对 profiles/icons/ 目录；None = 无图标，UI 用占位）
+    /// 图标文件名（相对 profiles/icons/ 目录；None = 无图标，UI 用占位）。登记了游戏库时是游戏库里的（同上，ADR 069 第 2 期）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     pub hotwords: Vec<String>,
@@ -163,7 +166,7 @@ pub struct GameProfile {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub allow_automation_input: bool,
     /// 启动游戏用的程序、快捷方式或启动器链接（如 `steam://rungameid/…`）；空 = 不能由
-    /// Kotone 打开（工具 `game.launch`）。只由用户填写。
+    /// Kotone 打开（工具 `game.launch`）。只由用户填写。登记了游戏库时是游戏库里的（同上，ADR 069 第 2 期）。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub launch_path: String,
     /// 让琴音在这个游戏里一步一步操作鼠标键盘（ADR 019 `game.act`）：先问（默认）/ 一直允许 /
@@ -495,8 +498,11 @@ pub fn read_profile_icon_in(dir: &Path, name: &str) -> Option<Vec<u8>> {
     std::fs::read(icons_dir_in(dir).join(safe)).ok()
 }
 
-/// 读取指定 profile 的图标字节（无图标/读取失败 → None），默认目录版
+/// 读取指定 profile 的图标字节（无图标/读取失败 → None），默认目录版。登记了游戏库时是游戏库里的图标。
 pub fn profile_icon_bytes(id: &str) -> Option<Vec<u8>> {
+    if let Some(library) = known_games::library() {
+        return library.icon(id);
+    }
     let profile = get(id)?;
     let name = profile.icon.as_deref()?;
     read_profile_icon_in(&profiles_dir(), name)
@@ -585,9 +591,83 @@ fn merge_builtin_hotwords_in(dir: &Path, builtin: &GameProfile) {
     }
 }
 
-/// 列出全部 profile（按 id 排序，稳定输出）
+/// 列出全部 profile（按 id 排序，稳定输出）。登记了游戏库时认游戏、启动、图标盖上游戏库的（[`merge_with_library`]）。
 pub fn list() -> Vec<GameProfile> {
-    list_in(&profiles_dir())
+    match known_games::library() {
+        Some(library) => list_with(&profiles_dir(), library.as_ref()),
+        None => list_in(&profiles_dir()),
+    }
+}
+
+/// [`list`]：这个目录、这个游戏库。
+pub fn list_with(dir: &Path, library: &dyn known_games::Library) -> Vec<GameProfile> {
+    merge_with_library(list_in(dir), &library.games())
+}
+
+// ---------- 认游戏、启动、图标经游戏库（ADR 069 第 2 期） ----------
+
+/// 不对应游戏的那一份（前台是什么都用它的聊天键）：游戏库里没有它，照文件读。
+pub const GENERIC_ID: &str = "generic";
+
+/// 文件里的游戏配置 + 游戏库里的游戏 → 旧代码看到的游戏配置（ADR 069 第 2 期：认游戏、启动、图标、自己加的游戏唯一的来源是
+/// 游戏库，第 1e 期游戏配置整个删掉以前的过渡）：
+///
+/// - 游戏库里的每个游戏一份：有文件的用文件里的聊天键、热词这些，没有文件的（玩家在游戏库里加的）用通用那一份的；
+///   名字、进程名、启动路径、图标照游戏库的，文件里存的不算；
+/// - 通用那一份照文件；
+/// - 游戏库里没有的旧文件照文件列出：升级时没搬进游戏库的自己加的游戏（搬迁出错、那次启动搬迁没跑完）不能凭空消失，玩家在
+///   旧页面上存一次就写进游戏库（第 1b 期审查）。玩家删游戏时文件跟着删（[`delete_profile_with`]），删掉的自带游戏有删除
+///   标记（[`list_in`] 不列），所以这里不会把去掉了的游戏找回来。
+pub fn merge_with_library(files: Vec<GameProfile>, games: &[KnownGame]) -> Vec<GameProfile> {
+    let template = files
+        .iter()
+        .find(|p| p.id == GENERIC_ID)
+        .cloned()
+        .unwrap_or_else(GameProfile::builtin_generic);
+    let mut out: Vec<GameProfile> = games
+        .iter()
+        .filter(|game| game.id != GENERIC_ID)
+        .map(|game| {
+            let base = files
+                .iter()
+                .find(|p| p.id == game.id)
+                .cloned()
+                .unwrap_or_else(|| GameProfile {
+                    id: game.id.clone(),
+                    removed_builtin_hotwords: Vec::new(),
+                    companion_notes: String::new(),
+                    console_chat: None,
+                    ..template.clone()
+                });
+            with_identity(base, game)
+        })
+        .collect();
+    out.extend(
+        files
+            .into_iter()
+            .filter(|p| p.id == GENERIC_ID || !games.iter().any(|g| g.id == p.id)),
+    );
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+fn with_identity(mut profile: GameProfile, game: &KnownGame) -> GameProfile {
+    profile.display_name = game.name.clone();
+    profile.process_names = game.process_names.clone();
+    profile.launch_path = game.launch_path.clone();
+    profile.icon = game.icon.clone();
+    profile
+}
+
+/// 旧页面上改的那几项（写穿到游戏库）。
+fn edit_of(profile: &GameProfile) -> GameEdit {
+    GameEdit {
+        id: profile.id.clone(),
+        name: profile.display_name.clone(),
+        process_names: profile.process_names.clone(),
+        launch_path: profile.launch_path.clone(),
+        icon: profile.icon.clone(),
+    }
 }
 
 pub fn list_in(dir: &Path) -> Vec<GameProfile> {
@@ -613,9 +693,17 @@ pub fn list_in(dir: &Path) -> Vec<GameProfile> {
     out
 }
 
-/// 按 id 读取单个 profile
+/// 按 id 读取单个 profile（登记了游戏库时同 [`list`]，盖上游戏库的）
 pub fn get(id: &str) -> Option<GameProfile> {
-    get_in(&profiles_dir(), id)
+    match known_games::library() {
+        Some(library) => get_with(&profiles_dir(), library.as_ref(), id),
+        None => get_in(&profiles_dir(), id),
+    }
+}
+
+/// [`get`]：这个目录、这个游戏库。
+pub fn get_with(dir: &Path, library: &dyn known_games::Library, id: &str) -> Option<GameProfile> {
+    list_with(dir, library).into_iter().find(|p| p.id == id)
 }
 
 pub fn get_in(dir: &Path, id: &str) -> Option<GameProfile> {
@@ -627,9 +715,36 @@ pub fn get_in(dir: &Path, id: &str) -> Option<GameProfile> {
     serde_json::from_str(&raw).ok()
 }
 
-/// 保存 profile
+/// 保存 profile。登记了游戏库时名字、进程名、启动路径、图标写穿到游戏库（ADR 069 第 2 期：那几项只认游戏库的），其余照旧存文件。
 pub fn save(profile: &GameProfile) -> Result<(), String> {
-    save_in(&profiles_dir(), profile)
+    match known_games::library() {
+        Some(library) => save_with(&profiles_dir(), library.as_ref(), profile),
+        None => save_in(&profiles_dir(), profile),
+    }
+}
+
+/// [`save`]：这个目录、这个游戏库。
+pub fn save_with(
+    dir: &Path,
+    library: &dyn known_games::Library,
+    profile: &GameProfile,
+) -> Result<(), String> {
+    if profile.id == GENERIC_ID {
+        return save_in(dir, profile);
+    }
+    validate_profile(profile)?;
+    library.save(&edit_of(profile), None)?;
+    save_in(dir, &without_identity(profile))
+}
+
+/// 存进文件的样子（登记了游戏库时）：进程名、启动路径、图标只在游戏库里，文件里不留一份会过时的副本（第 1b 期审查）。
+fn without_identity(profile: &GameProfile) -> GameProfile {
+    GameProfile {
+        process_names: Vec::new(),
+        launch_path: String::new(),
+        icon: None,
+        ..profile.clone()
+    }
 }
 
 /// 校验 profile 的业务字段与资源上限。该函数是持久化的权威边界，导入包与
@@ -732,12 +847,6 @@ pub fn validate_profile(profile: &GameProfile) -> Result<(), String> {
     }
     for value in &profile.process_names {
         bounded("进程名", value, 260, false)?;
-    }
-    if profile.window_title_patterns.len() > 64 {
-        return Err("窗口标题规则不能超过 64 个".into());
-    }
-    for value in &profile.window_title_patterns {
-        bounded("窗口标题规则", value, 512, false)?;
     }
     for (label, key) in [
         ("打开聊天框按键", profile.open_chat_key.as_str()),
@@ -955,7 +1064,18 @@ pub fn import_hotwords_from_file(
     profile_id: &str,
     path: &Path,
 ) -> Result<HotwordMergeReport, String> {
-    import_hotwords_from_file_in(&profiles_dir(), profile_id, path)
+    let Some(library) = known_games::library() else {
+        return import_hotwords_from_file_in(&profiles_dir(), profile_id, path);
+    };
+    // 登记了游戏库：玩家在游戏库里加的游戏还没有文件，经 get / save（认游戏那几项照游戏库的）
+    let dir = profiles_dir();
+    let incoming = read_hotwords_file(path)?;
+    let mut profile = get_with(&dir, library.as_ref(), profile_id)
+        .ok_or_else(|| format!("profile 不存在：{profile_id}"))?;
+    let (merged, report) = merge_hotwords(&profile.hotwords, &incoming);
+    profile.hotwords = merged;
+    save_with(&dir, library.as_ref(), &profile)?;
+    Ok(report)
 }
 
 pub fn import_hotwords_from_file_in(
@@ -963,6 +1083,17 @@ pub fn import_hotwords_from_file_in(
     profile_id: &str,
     path: &Path,
 ) -> Result<HotwordMergeReport, String> {
+    let incoming = read_hotwords_file(path)?;
+    let mut profile =
+        get_in(dir, profile_id).ok_or_else(|| format!("profile 不存在：{profile_id}"))?;
+    let (merged, report) = merge_hotwords(&profile.hotwords, &incoming);
+    profile.hotwords = merged;
+    save_in(dir, &profile)?;
+    Ok(report)
+}
+
+/// 读热词文件（先限大小再解析）。
+fn read_hotwords_file(path: &Path) -> Result<Vec<String>, String> {
     use std::io::Read as _;
 
     let file =
@@ -988,13 +1119,7 @@ pub fn import_hotwords_from_file_in(
         ));
     }
     let text = String::from_utf8(bytes).map_err(|_| "热词文件必须是 UTF-8 文本".to_string())?;
-    let incoming = parse_hotwords_import_checked(&text)?;
-    let mut profile =
-        get_in(dir, profile_id).ok_or_else(|| format!("profile 不存在：{profile_id}"))?;
-    let (merged, report) = merge_hotwords(&profile.hotwords, &incoming);
-    profile.hotwords = merged;
-    save_in(dir, &profile)?;
-    Ok(report)
+    parse_hotwords_import_checked(&text)
 }
 
 /// 热词合并导入报告
@@ -1038,13 +1163,44 @@ pub fn merge_hotwords(
 /// 导出为 .kprofile ZIP 包：profile.json（清空 removed_builtin_hotwords——
 /// 用户本地删除状态不进分享包）+ icon.<ext>（若有图标）。
 pub fn export_profile(id: &str, out_path: &Path) -> Result<(), String> {
-    export_profile_in(&profiles_dir(), id, out_path)
+    match known_games::library() {
+        Some(library) => export_profile_with(&profiles_dir(), library.as_ref(), id, out_path),
+        None => export_profile_in(&profiles_dir(), id, out_path),
+    }
+}
+
+/// [`export_profile`]：这个目录、这个游戏库（认游戏那几项、图标照游戏库的）。
+pub fn export_profile_with(
+    dir: &Path,
+    library: &dyn known_games::Library,
+    id: &str,
+    out_path: &Path,
+) -> Result<(), String> {
+    let profile = get_with(dir, library, id).ok_or_else(|| format!("profile 不存在：{id}"))?;
+    let icon = profile
+        .icon
+        .clone()
+        .and_then(|name| library.icon(id).map(|bytes| (name, bytes)));
+    write_package(profile, icon, out_path)
 }
 
 pub fn export_profile_in(dir: &Path, id: &str, out_path: &Path) -> Result<(), String> {
+    let profile = get_in(dir, id).ok_or_else(|| format!("profile 不存在：{id}"))?;
+    let icon = profile
+        .icon
+        .clone()
+        .and_then(|name| read_profile_icon_in(dir, &name).map(|bytes| (name, bytes)));
+    write_package(profile, icon, out_path)
+}
+
+/// 写一个 .kprofile 包（`icon`：图标文件名和字节）。
+fn write_package(
+    mut profile: GameProfile,
+    icon: Option<(String, Vec<u8>)>,
+    out_path: &Path,
+) -> Result<(), String> {
     use std::io::Write as _;
 
-    let mut profile = get_in(dir, id).ok_or_else(|| format!("profile 不存在：{id}"))?;
     profile.removed_builtin_hotwords = Vec::new();
 
     let file = std::fs::File::create(out_path).map_err(|e| format!("创建导出文件失败: {e}"))?;
@@ -1059,18 +1215,16 @@ pub fn export_profile_in(dir: &Path, id: &str, out_path: &Path) -> Result<(), St
     zip.write_all(json.as_bytes())
         .map_err(|e| format!("写入 profile.json 失败: {e}"))?;
 
-    if let Some(name) = &profile.icon {
-        if let Some(bytes) = read_profile_icon_in(dir, name) {
-            let ext = Path::new(name)
-                .extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or("png");
-            let entry = format!("icon.{ext}");
-            zip.start_file(&entry, opts)
-                .map_err(|e| format!("写入 {entry} 失败: {e}"))?;
-            zip.write_all(&bytes)
-                .map_err(|e| format!("写入 {entry} 失败: {e}"))?;
-        }
+    if let Some((name, bytes)) = icon {
+        let ext = Path::new(&name)
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("png");
+        let entry = format!("icon.{ext}");
+        zip.start_file(&entry, opts)
+            .map_err(|e| format!("写入 {entry} 失败: {e}"))?;
+        zip.write_all(&bytes)
+            .map_err(|e| format!("写入 {entry} 失败: {e}"))?;
     }
     zip.finish().map_err(|e| format!("收尾导出文件失败: {e}"))?;
     Ok(())
@@ -1219,7 +1373,40 @@ fn validate_profile_icon(entry_name: &str, bytes: &[u8]) -> Result<&'static str,
 /// displayName 区分，永不与内置/既有 profile 冲突），icon.* 条目写入
 /// icons 目录。返回导入后的 profile。
 pub fn import_profile(zip_path: &Path) -> Result<GameProfile, String> {
-    import_profile_in(&profiles_dir(), zip_path)
+    match known_games::library() {
+        Some(library) => import_profile_with(&profiles_dir(), library.as_ref(), zip_path),
+        None => import_profile_in(&profiles_dir(), zip_path),
+    }
+}
+
+/// [`import_profile`]：这个目录、这个游戏库——这个游戏（认游戏、启动、图标）加进游戏库，聊天键这些照旧在文件里。
+pub fn import_profile_with(
+    dir: &Path,
+    library: &dyn known_games::Library,
+    zip_path: &Path,
+) -> Result<GameProfile, String> {
+    let profile = import_profile_in(dir, zip_path)?;
+    let icon = profile.icon.as_deref().and_then(|name| {
+        Some((
+            name.rsplit_once('.')?.1.to_string(),
+            read_profile_icon_in(dir, name)?,
+        ))
+    });
+    let saved = library.save(
+        &edit_of(&profile),
+        icon.as_ref()
+            .map(|(extension, bytes)| IconFile { extension, bytes }),
+    );
+    if let Err(error) = saved {
+        let _ = delete_profile_in(dir, &profile.id);
+        return Err(error);
+    }
+    // 图标、进程名、启动路径进了游戏库：文件里不留副本
+    save_in(dir, &without_identity(&profile))?;
+    if let Some(name) = profile.icon.as_deref().and_then(sanitize_icon_name) {
+        let _ = std::fs::remove_file(icons_dir_in(dir).join(name));
+    }
+    Ok(get_with(dir, library, &profile.id).unwrap_or(profile))
 }
 
 pub fn import_profile_in(dir: &Path, zip_path: &Path) -> Result<GameProfile, String> {
@@ -1346,9 +1533,42 @@ pub enum ProfileDeleteOutcome {
     Deleted,
 }
 
-/// 删除 profile：LOL 和通用恢复出厂；Dota 2 和导入配置删除文件与图标。
+/// 删除 profile：LOL 和通用恢复出厂；Dota 2 和导入配置删除文件与图标。登记了游戏库时游戏库跟着：恢复出厂的游戏恢复原样，
+/// 删掉的游戏从游戏库里去掉（玩家在游戏库里加、还没有文件的也能删）。
 pub fn delete_profile(id: &str) -> Result<ProfileDeleteOutcome, String> {
-    delete_profile_in(&profiles_dir(), id)
+    match known_games::library() {
+        Some(library) => delete_profile_with(&profiles_dir(), library.as_ref(), id),
+        None => delete_profile_in(&profiles_dir(), id),
+    }
+}
+
+/// [`delete_profile`]：这个目录、这个游戏库。
+pub fn delete_profile_with(
+    dir: &Path,
+    library: &dyn known_games::Library,
+    id: &str,
+) -> Result<ProfileDeleteOutcome, String> {
+    if id == GENERIC_ID {
+        return delete_profile_in(dir, id);
+    }
+    let known = library.games().iter().any(|g| g.id == id);
+    match delete_profile_in(dir, id) {
+        Ok(ProfileDeleteOutcome::Reset) => {
+            library.reset(id)?;
+            Ok(ProfileDeleteOutcome::Reset)
+        }
+        Ok(ProfileDeleteOutcome::Deleted) => {
+            if known {
+                library.remove(id)?;
+            }
+            Ok(ProfileDeleteOutcome::Deleted)
+        }
+        Err(_) if known => {
+            library.remove(id)?;
+            Ok(ProfileDeleteOutcome::Deleted)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub fn delete_profile_in(dir: &Path, id: &str) -> Result<ProfileDeleteOutcome, String> {
@@ -1927,7 +2147,7 @@ mod tests {
     #[test]
     fn console_chat_fields_round_trip_and_default_trigger() {
         let json = r#"{"id":"d","displayName":"Dota 2","processNames":["dota2.exe"],
-            "windowTitlePatterns":[],"openChatKey":"Enter","sendKey":"Enter","preOpenDelayMs":20,
+            "openChatKey":"Enter","sendKey":"Enter","preOpenDelayMs":20,
             "prePasteDelayMs":20,"preSendDelayMs":100,"preferClipboardPaste":false,"hotwords":[],
             "channels":[{"id":"team","displayName":"队伍","default":true,"consoleCommand":"say_team"}],
             "consoleChat":{"cfgDir":"game/dota/cfg"}}"#;
@@ -2378,5 +2598,183 @@ mod tests {
         assert_eq!(lol.icon.as_deref(), Some("lol-kotone.webp"));
         assert!(builtin_icon("lol").is_some());
         assert!(builtin_icon("generic").is_none());
+    }
+}
+
+#[cfg(test)]
+mod library_tests {
+    use super::*;
+
+    fn known(id: &str, name: &str, processes: &[&str], launch: &str) -> KnownGame {
+        KnownGame {
+            id: id.into(),
+            name: name.into(),
+            process_names: processes.iter().map(|p| p.to_string()).collect(),
+            launch_path: launch.into(),
+            icon: None,
+            needs_elevated_input: true,
+            exclusive_fullscreen: true,
+        }
+    }
+
+    /// ADR 069 第 2 期：认游戏、启动、图标、自己加的游戏只认游戏库的。文件里有的游戏照文件的聊天键、热词，名字、进程名、
+    /// 启动路径、图标盖上游戏库的；玩家在游戏库里加、还没有文件的游戏用通用那一份的聊天键；通用照留；游戏库里没有的旧文件
+    /// （升级时没搬进来的自己加的游戏）照文件列出，不凭空消失（第 1b 期审查改的）。
+    #[test]
+    fn the_game_library_is_the_only_source_of_recognizing_and_launching() {
+        let mut lol = GameProfile::builtin_lol();
+        lol.process_names = vec!["stale.exe".into()];
+        lol.launch_path = "C:/old/lol.exe".into();
+        lol.open_chat_key = "F9".into();
+        let mut generic = GameProfile::builtin_generic();
+        generic.open_chat_key = "Slash".into();
+        let mut gone = GameProfile::builtin_generic();
+        gone.id = "gone".into();
+        gone.process_names = vec!["gone.exe".into()];
+        let mut lol_game = known("lol", "League of Legends", &["League of Legends.exe"], "");
+        lol_game.icon = Some("lol-kotone.webp".into());
+        let games = [
+            lol_game,
+            known("mine", "我的游戏", &["Mine.exe"], "D:/mine/mine.exe"),
+        ];
+
+        let merged = merge_with_library(vec![gone, generic, lol], &games);
+        let ids: Vec<&str> = merged.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["generic", "gone", "lol", "mine"],
+            "游戏库里没有的旧文件照文件列出"
+        );
+        assert_eq!(merged[1].process_names, ["gone.exe"], "照文件的");
+        let lol = &merged[2];
+        assert_eq!(lol.process_names, ["League of Legends.exe"]);
+        assert_eq!(lol.launch_path, "", "文件里的启动路径不算");
+        assert_eq!(lol.icon.as_deref(), Some("lol-kotone.webp"));
+        assert_eq!(lol.open_chat_key, "F9", "聊天键照文件");
+        let mine = &merged[3];
+        assert_eq!(mine.display_name, "我的游戏");
+        assert_eq!(mine.process_names, ["Mine.exe"]);
+        assert_eq!(mine.launch_path, "D:/mine/mine.exe");
+        assert_eq!(
+            mine.open_chat_key, "Slash",
+            "没有文件的用通用那一份的聊天键"
+        );
+        assert!(mine.companion_notes.is_empty());
+        assert_eq!(merged[0].open_chat_key, "Slash");
+        assert!(merged[0].process_names.is_empty());
+        assert_eq!(
+            find_by_process(&merged, "mine.EXE").map(|p| p.id),
+            Some("mine".into())
+        );
+        assert_eq!(
+            find_by_process(&merged, "stale.exe").map(|p| p.id),
+            Some("generic".into()),
+            "文件里的旧进程名认不出游戏"
+        );
+    }
+
+    /// 老文件里的 `windowTitlePatterns`（ADR 069：没人读，删掉）照样读得进来，存的时候不再写。
+    #[test]
+    fn old_window_title_patterns_are_ignored() {
+        let json = r#"{"id":"x","displayName":"X","processNames":["x.exe"],"windowTitlePatterns":[".*X.*"],
+            "openChatKey":"Enter","sendKey":"Enter","preOpenDelayMs":20,"prePasteDelayMs":20,"preSendDelayMs":100,
+            "preferClipboardPaste":false,"hotwords":[]}"#;
+        let p: GameProfile = serde_json::from_str(json).unwrap();
+        assert_eq!(p.process_names, ["x.exe"]);
+        assert!(!serde_json::to_string(&p)
+            .unwrap()
+            .contains("windowTitlePatterns"));
+    }
+
+    /// 一个记在内存里的游戏库（测旧页面那几个入口写穿）。
+    #[derive(Default)]
+    struct Memory(
+        std::sync::Mutex<Vec<KnownGame>>,
+        std::sync::Mutex<Vec<String>>,
+    );
+
+    impl known_games::Library for Memory {
+        fn games(&self) -> Vec<KnownGame> {
+            self.0.lock().unwrap().clone()
+        }
+        fn icon(&self, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+        fn save(&self, edit: &GameEdit, _: Option<IconFile<'_>>) -> Result<(), String> {
+            let mut games = self.0.lock().unwrap();
+            games.retain(|g| g.id != edit.id);
+            games.push(known(&edit.id, &edit.name, &[], &edit.launch_path));
+            let last = games.last_mut().unwrap();
+            last.process_names = edit.process_names.clone();
+            Ok(())
+        }
+        fn remove(&self, id: &str) -> Result<(), String> {
+            self.0.lock().unwrap().retain(|g| g.id != id);
+            self.1.lock().unwrap().push(format!("remove {id}"));
+            Ok(())
+        }
+        fn reset(&self, id: &str) -> Result<(), String> {
+            self.1.lock().unwrap().push(format!("reset {id}"));
+            Ok(())
+        }
+    }
+
+    /// ADR 069 第 2 期：旧设置页「游戏」页改游戏照旧能改（待玩家定：写穿还是只读，先写穿），改的名字、进程名、启动路径写进
+    /// 游戏库，读回来是游戏库的；删玩家的游戏游戏库跟着去掉，LOL 恢复出厂游戏库跟着恢复；通用不进游戏库。
+    #[test]
+    fn the_old_page_writes_through_to_the_game_library() {
+        use known_games::Library as _;
+        let dir = tempfile::tempdir().unwrap();
+        let library = Memory::default();
+        let mut mine = GameProfile::builtin_generic();
+        mine.id = "mine".into();
+        mine.display_name = "我的游戏".into();
+        mine.process_names = vec!["Mine.exe".into()];
+        mine.launch_path = "D:/mine.exe".into();
+        mine.open_chat_key = "F9".into();
+        save_with(dir.path(), &library, &mine).unwrap();
+        assert_eq!(library.games()[0].process_names, ["Mine.exe"]);
+        assert_eq!(library.games()[0].launch_path, "D:/mine.exe");
+        let read = get_with(dir.path(), &library, "mine").unwrap();
+        assert_eq!(read.open_chat_key, "F9", "聊天键照旧存文件");
+        assert_eq!(read.process_names, ["Mine.exe"]);
+        // 文件里不留进程名、启动路径、图标的副本（只在游戏库里）
+        let file = get_in(dir.path(), "mine").unwrap();
+        assert!(
+            file.process_names.is_empty() && file.launch_path.is_empty() && file.icon.is_none()
+        );
+        assert_eq!(file.open_chat_key, "F9");
+
+        // 游戏库里改了（比如导入、游戏库页面），旧页面读到的跟着变
+        known_games::Library::save(
+            &library,
+            &GameEdit {
+                id: "mine".into(),
+                name: "改了名".into(),
+                process_names: vec!["New.exe".into()],
+                launch_path: String::new(),
+                icon: None,
+            },
+            None,
+        )
+        .unwrap();
+        let read = get_with(dir.path(), &library, "mine").unwrap();
+        assert_eq!(read.display_name, "改了名");
+        assert_eq!(read.process_names, ["New.exe"]);
+
+        // 通用不进游戏库
+        save_with(dir.path(), &library, &GameProfile::builtin_generic()).unwrap();
+        assert!(library.games().iter().all(|g| g.id != GENERIC_ID));
+
+        assert_eq!(
+            delete_profile_with(dir.path(), &library, "mine").unwrap(),
+            ProfileDeleteOutcome::Deleted
+        );
+        assert!(get_with(dir.path(), &library, "mine").is_none());
+        assert_eq!(
+            delete_profile_with(dir.path(), &library, "lol").unwrap(),
+            ProfileDeleteOutcome::Reset
+        );
+        assert_eq!(*library.1.lock().unwrap(), ["remove mine", "reset lol"]);
     }
 }

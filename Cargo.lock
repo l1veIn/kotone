@@ -2852,6 +2852,7 @@ dependencies = [
  "tokio",
  "windows 0.61.3",
  "winreg",
+ "zip",
 ]
 
 [[package]]

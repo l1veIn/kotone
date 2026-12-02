@@ -1,0 +1,899 @@
+//! 游戏库里的游戏（ADR 069 第 2 期）：怎么认（进程名）、怎么启动（启动路径）、图标，加上地基照着做的两个标记
+//! （`needsElevatedInput`、`exclusiveFullscreen`）。认游戏、启动、图标、玩家自己加的游戏**唯一的来源**就是这里。
+//!
+//! - **自带的游戏**：`data/games.json`（和 `data/icons/` 里的图标），随插件升级；
+//! - **玩家的**：插件数据目录（宿主分配的 `<KOTONE_HOME>/plugins/game-library/data`）里的 `games.json`：自带游戏上玩家改了的几项
+//!   （只记改了的；去掉了的记 `removed`）、玩家自己加的游戏（全记），图标在旁边的 `icons/`。存在数据目录而不是插件设置：这是一列
+//!   游戏、带图标文件，不是设置表单里的一个个字段（插件设置照 `FieldSpec` 一项一项给玩家改，也会进配置目录给她代调）。
+//!
+//! 插件自己（看进程、工具）和外壳（经 crate 直接读，旧游戏中心、旧设置页、`game.*` 旧工具、地基的兼容标记）都用这一份；同一个
+//! 进程里改文件时拿 [`WRITE`] 这把锁，每次读都读文件（文件很小），两边看到的总是一样的。
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+/// 玩家的那一份在数据目录里的文件名。
+pub const FILE: &str = "games.json";
+/// 玩家的图标在数据目录里的子目录。
+pub const ICONS: &str = "icons";
+/// 导出的小 JSON 的格式版本（`kotoneGame` 这一项）。
+pub const EXPORT_VERSION: u32 = 1;
+
+/// 同一个进程里改 `games.json` 的锁（插件和外壳是同一份代码、同一个进程）。
+static WRITE: Mutex<()> = Mutex::new(());
+
+const MAX_NAME: usize = 128;
+const MAX_PROCESS_NAMES: usize = 64;
+const MAX_PROCESS_NAME: usize = 260;
+const MAX_LAUNCH_PATH: usize = 1024;
+/// 导入的文件最大多大（小 JSON 和 `.kprofile` 里的 `profile.json`）。
+pub const MAX_JSON_BYTES: u64 = 1024 * 1024;
+/// 图标最大多大。
+pub const MAX_ICON_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_ICON_SIDE: u32 = 2048;
+
+/// 游戏库里的一个游戏。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Game {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub process_names: Vec<String>,
+    /// 玩家填的启动路径（程序、快捷方式或启动器链接）；空 = 按本机装了的游戏找（`find`）。
+    #[serde(default)]
+    pub launch_path: String,
+    /// 图标文件名（[`Library::icon`] 拿字节）。
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// 可能以管理员身份运行：地基看到它在前面而 Kotone 不是管理员身份时提示（打字、按键会被 Windows 拦下）。
+    #[serde(default = "yes")]
+    pub needs_elevated_input: bool,
+    /// 可能用独占全屏：地基看到它独占全屏时收起覆盖层、提示一次。
+    #[serde(default = "yes")]
+    pub exclusive_fullscreen: bool,
+    /// 游戏库自带的（不是玩家加的）。
+    #[serde(default)]
+    pub builtin: bool,
+}
+
+/// 标记缺省开着：Kotone 不知道一个游戏会不会这样时照旧检查（和有标记以前一样，地基对所有认得的游戏都查）。
+fn yes() -> bool {
+    true
+}
+
+impl Game {
+    pub fn matches(&self, process: &str) -> bool {
+        self.process_names
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(process))
+    }
+
+    /// 看进程用的那几项。
+    pub fn known(&self) -> crate::watch::KnownGame {
+        crate::watch::KnownGame {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            process_names: self.process_names.clone(),
+            needs_elevated_input: self.needs_elevated_input,
+            exclusive_fullscreen: self.exclusive_fullscreen,
+        }
+    }
+}
+
+/// 自带的游戏（`data/games.json`）。
+pub fn builtin_games() -> Vec<Game> {
+    let mut games: Vec<Game> =
+        serde_json::from_str(include_str!("../data/games.json")).expect("data/games.json");
+    for game in &mut games {
+        game.builtin = true;
+    }
+    games
+}
+
+/// 自带的图标（随插件编进来）。
+fn builtin_icon(name: &str) -> Option<&'static [u8]> {
+    match name {
+        "lol-kotone.webp" => Some(include_bytes!("../data/icons/lol-kotone.webp")),
+        "dota2-kotone.webp" => Some(include_bytes!("../data/icons/dota2-kotone.webp")),
+        _ => None,
+    }
+}
+
+/// 玩家改一个游戏（旧页面写穿过来、导入）：名字、进程名、启动路径、图标。标记不在这里：照原来的，新游戏用默认。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Edit {
+    pub id: String,
+    pub name: String,
+    pub process_names: Vec<String>,
+    pub launch_path: String,
+    /// 和现在的图标同名 = 不动；None = 去掉图标；别的名字不认（照原来的）。换图标给 [`Icon`]。
+    pub icon: Option<String>,
+}
+
+/// 新图标：扩展名和字节（存之前验是不是这种图、尺寸合不合适）。
+#[derive(Debug, Clone, Copy)]
+pub struct Icon<'a> {
+    pub extension: &'a str,
+    pub bytes: &'a [u8],
+}
+
+/// 玩家那一份里的一条：自带游戏上改了的几项（没改的是 None），或者玩家自己加的游戏（都有）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Entry {
+    id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    process_names: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    launch_path: Option<String>,
+    /// `Some("")` = 去掉了图标（自带游戏上）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    needs_elevated_input: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exclusive_fullscreen: Option<bool>,
+    /// 自带的游戏玩家去掉了（不再认）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    removed: bool,
+}
+
+impl Entry {
+    fn apply(&self, game: &mut Game) {
+        if let Some(name) = &self.name {
+            game.name = name.clone();
+        }
+        if let Some(processes) = &self.process_names {
+            game.process_names = processes.clone();
+        }
+        if let Some(path) = &self.launch_path {
+            game.launch_path = path.clone();
+        }
+        if let Some(icon) = &self.icon {
+            game.icon = (!icon.is_empty()).then(|| icon.clone());
+        }
+        if let Some(on) = self.needs_elevated_input {
+            game.needs_elevated_input = on;
+        }
+        if let Some(on) = self.exclusive_fullscreen {
+            game.exclusive_fullscreen = on;
+        }
+    }
+
+    /// 玩家自己加的游戏。
+    fn custom(&self) -> Game {
+        let mut game = Game {
+            id: self.id.clone(),
+            name: self.id.clone(),
+            process_names: Vec::new(),
+            launch_path: String::new(),
+            icon: None,
+            needs_elevated_input: true,
+            exclusive_fullscreen: true,
+            builtin: false,
+        };
+        self.apply(&mut game);
+        game
+    }
+
+    fn is_empty_override(&self) -> bool {
+        *self
+            == Entry {
+                id: self.id.clone(),
+                ..Entry::default()
+            }
+    }
+}
+
+/// `games.json`。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Stored {
+    /// 升级到 0.2.0 时从旧的游戏配置（`profiles/`）搬过了（只搬一次，ADR 072）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    imported_profiles: bool,
+    #[serde(default)]
+    games: Vec<Entry>,
+}
+
+/// 游戏库（自带的 + 玩家的）。
+#[derive(Debug, Clone)]
+pub struct Library {
+    /// 数据目录；None = 只有自带的游戏，改不了（宿主没给数据目录时）。
+    dir: Option<PathBuf>,
+}
+
+impl Library {
+    /// 数据目录里的游戏库。
+    pub fn open(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: Some(dir.into()),
+        }
+    }
+
+    /// 只有自带的游戏（没有数据目录）。
+    pub fn builtin_only() -> Self {
+        Self { dir: None }
+    }
+
+    pub fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
+    fn file(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join(FILE))
+    }
+
+    fn load(&self) -> Stored {
+        self.file()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    fn store(&self, stored: &Stored) -> Result<(), String> {
+        let (Some(dir), Some(file)) = (self.dir.as_ref(), self.file()) else {
+            return Err("游戏库没有数据目录，存不了".into());
+        };
+        std::fs::create_dir_all(dir).map_err(|e| format!("建游戏库的数据目录失败：{e}"))?;
+        let text = serde_json::to_string_pretty(stored).map_err(|e| e.to_string())?;
+        let tmp = file.with_extension("json.tmp");
+        std::fs::write(&tmp, text).map_err(|e| format!("写游戏库失败：{e}"))?;
+        std::fs::rename(&tmp, &file).map_err(|e| format!("写游戏库失败：{e}"))
+    }
+
+    /// 读改写（拿着锁）。
+    fn update<T>(
+        &self,
+        change: impl FnOnce(&mut Stored) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stored = self.load();
+        let out = change(&mut stored)?;
+        self.store(&stored)?;
+        Ok(out)
+    }
+
+    /// 认得的全部游戏：自带的（玩家去掉的不算、改过的照改过的）在前，按 `data/games.json` 的顺序；玩家自己加的在后。
+    pub fn games(&self) -> Vec<Game> {
+        let stored = self.load();
+        let mut out = Vec::new();
+        for mut game in builtin_games() {
+            match stored.games.iter().find(|e| e.id == game.id) {
+                Some(entry) if entry.removed => continue,
+                Some(entry) => entry.apply(&mut game),
+                None => {}
+            }
+            out.push(game);
+        }
+        let builtin: BTreeSet<String> = builtin_games().into_iter().map(|g| g.id).collect();
+        out.extend(
+            stored
+                .games
+                .iter()
+                .filter(|e| !builtin.contains(&e.id) && !e.removed)
+                .map(Entry::custom),
+        );
+        out
+    }
+
+    pub fn get(&self, id: &str) -> Option<Game> {
+        self.games().into_iter().find(|g| g.id == id)
+    }
+
+    /// 图标字节：玩家放的在数据目录里，自带的随插件编进来。
+    pub fn icon(&self, id: &str) -> Option<Vec<u8>> {
+        let name = self.get(id)?.icon?;
+        let name = safe_icon_name(&name)?;
+        if let Some(dir) = &self.dir {
+            if let Ok(bytes) = std::fs::read(dir.join(ICONS).join(&name)) {
+                return Some(bytes);
+            }
+        }
+        builtin_icon(&name).map(<[u8]>::to_vec)
+    }
+
+    /// 改一个游戏（没有就加成玩家自己的游戏）；返回改完的样子。
+    pub fn save(&self, edit: &Edit, icon: Option<Icon<'_>>) -> Result<Game, String> {
+        check_edit(edit)?;
+        let icon_file = match icon {
+            Some(icon) => Some((
+                format!("{}.{}", edit.id, check_icon(icon.extension, icon.bytes)?),
+                icon.bytes,
+            )),
+            None => None,
+        };
+        let builtin = builtin_games().into_iter().find(|g| g.id == edit.id);
+        let current = self.get(&edit.id);
+        let icon_name = match (&icon_file, &edit.icon) {
+            (Some((name, _)), _) => Some(name.clone()),
+            (None, None) => None,
+            // 同名不动；不认得的名字照原来的（去掉了的自带游戏照自带的）
+            (None, Some(_)) => current
+                .as_ref()
+                .or(builtin.as_ref())
+                .and_then(|g| g.icon.clone()),
+        };
+        if let Some((name, bytes)) = &icon_file {
+            let dir = self
+                .dir
+                .as_ref()
+                .ok_or("游戏库没有数据目录，存不了图标")?
+                .join(ICONS);
+            std::fs::create_dir_all(&dir).map_err(|e| format!("建图标目录失败：{e}"))?;
+            std::fs::write(dir.join(name), bytes).map_err(|e| format!("存图标失败：{e}"))?;
+        }
+        let id = edit.id.clone();
+        self.update(|stored| {
+            let old = stored.games.iter().position(|e| e.id == id);
+            let previous = old.map(|i| stored.games.remove(i));
+            let entry = match &builtin {
+                // 自带的：只记和自带的不一样的
+                Some(base) => Entry {
+                    id: id.clone(),
+                    name: (edit.name != base.name).then(|| edit.name.clone()),
+                    process_names: (edit.process_names != base.process_names)
+                        .then(|| edit.process_names.clone()),
+                    launch_path: (!edit.launch_path.is_empty()).then(|| edit.launch_path.clone()),
+                    icon: (icon_name != base.icon).then(|| icon_name.clone().unwrap_or_default()),
+                    needs_elevated_input: previous.as_ref().and_then(|p| p.needs_elevated_input),
+                    exclusive_fullscreen: previous.as_ref().and_then(|p| p.exclusive_fullscreen),
+                    removed: false,
+                },
+                None => Entry {
+                    id: id.clone(),
+                    name: Some(edit.name.clone()),
+                    process_names: Some(edit.process_names.clone()),
+                    launch_path: Some(edit.launch_path.clone()),
+                    icon: icon_name.clone(),
+                    needs_elevated_input: previous.as_ref().and_then(|p| p.needs_elevated_input),
+                    exclusive_fullscreen: previous.as_ref().and_then(|p| p.exclusive_fullscreen),
+                    removed: false,
+                },
+            };
+            if builtin.is_none() || !entry.is_empty_override() {
+                stored
+                    .games
+                    .insert(old.unwrap_or(stored.games.len()), entry);
+            }
+            Ok(())
+        })?;
+        self.get(&edit.id)
+            .ok_or_else(|| format!("存了但读不回 {}", edit.id))
+    }
+
+    /// 导入一个游戏：游戏库里已经有这个 id 的（自带的也算，玩家去掉了的自带游戏恢复回来）就是改这个游戏（照文件里的名字、
+    /// 进程名、启动路径；文件里没图标的照原来的图标），不另加一个；没有的加成玩家自己的游戏（`id` 是空的、不合规的换一个
+    /// 新的）。`generic` 留给通用设置，不能当游戏；进程名已经是别的游戏的拒掉（同一个进程认成两个游戏会报两次“开了”）。
+    pub fn import(&self, mut edit: Edit, icon: Option<Icon<'_>>) -> Result<Game, String> {
+        if edit.id == RESERVED_ID {
+            return Err(format!("「{RESERVED_ID}」留给通用设置，不能当游戏的 id"));
+        }
+        let games = self.games();
+        let builtin = builtin_games().into_iter().find(|g| g.id == edit.id);
+        let existing = games.iter().find(|g| g.id == edit.id).cloned().or(builtin);
+        match existing {
+            Some(current) => edit.icon = current.icon,
+            None => {
+                let taken: BTreeSet<String> = games
+                    .iter()
+                    .map(|g| g.id.clone())
+                    .chain(self.load().games.into_iter().map(|e| e.id))
+                    .chain([RESERVED_ID.to_string()])
+                    .collect();
+                if !valid_id(&edit.id) || taken.contains(&edit.id) {
+                    edit.id = new_id(&taken);
+                }
+                edit.icon = None;
+            }
+        }
+        if let Some((process, other)) = edit.process_names.iter().find_map(|p| {
+            games
+                .iter()
+                .find(|g| g.id != edit.id && g.matches(p))
+                .map(|g| (p, g))
+        }) {
+            return Err(format!(
+                "进程名 {process} 已经是「{}」的了（{}），同一个进程不能认成两个游戏",
+                other.name, other.id
+            ));
+        }
+        self.save(&edit, icon)
+    }
+
+    /// 去掉一个游戏：玩家自己加的删掉（连图标）；自带的不再认。
+    pub fn remove(&self, id: &str) -> Result<(), String> {
+        let builtin = builtin_games().iter().any(|g| g.id == id);
+        let icon = self.get(id).and_then(|g| g.icon);
+        self.update(|stored| {
+            stored.games.retain(|e| e.id != id);
+            if builtin {
+                stored.games.push(Entry {
+                    id: id.to_string(),
+                    removed: true,
+                    ..Entry::default()
+                });
+            }
+            Ok(())
+        })?;
+        if !builtin {
+            self.forget_icon(icon.as_deref());
+        }
+        Ok(())
+    }
+
+    /// 自带的游戏恢复原样（改过的、去掉的都恢复）。
+    pub fn reset(&self, id: &str) -> Result<(), String> {
+        if !builtin_games().iter().any(|g| g.id == id) {
+            return Err(format!("{id} 不是游戏库自带的游戏"));
+        }
+        let icon = self.get(id).and_then(|g| g.icon);
+        self.update(|stored| {
+            stored.games.retain(|e| e.id != id);
+            Ok(())
+        })?;
+        if icon.as_deref().is_some_and(|i| builtin_icon(i).is_none()) {
+            self.forget_icon(icon.as_deref());
+        }
+        Ok(())
+    }
+
+    fn forget_icon(&self, icon: Option<&str>) {
+        if let (Some(dir), Some(name)) = (&self.dir, icon.and_then(safe_icon_name)) {
+            let _ = std::fs::remove_file(dir.join(ICONS).join(name));
+        }
+    }
+
+    /// 导出成一个小 JSON（认游戏、启动；聊天方法 `chat`、热词 `hotwords` 第 1c 期加，导入时不认得的项一律忽略）。
+    pub fn export(&self, id: &str) -> Result<Value, String> {
+        let game = self.get(id).ok_or_else(|| format!("游戏库里没有 {id}"))?;
+        Ok(json!({
+            "kotoneGame": EXPORT_VERSION,
+            "id": game.id,
+            "name": game.name,
+            "processNames": game.process_names,
+            "launchPath": game.launch_path,
+        }))
+    }
+
+    /// 导入一个文件：导出的小 JSON，或者旧的 `.kprofile`（ZIP：`profile.json` + 图标）。能认的读进来（名字、进程名、启动路径、
+    /// 图标），聊天键、热词下一期（1c）读进来，其余忽略。怎么算改、怎么算加见 [`Library::import`]。
+    pub fn import_file(&self, path: &Path) -> Result<Game, String> {
+        let mut head = [0u8; 4];
+        {
+            use std::io::Read as _;
+            let mut file = std::fs::File::open(path)
+                .map_err(|e| format!("打开 {} 失败：{e}", path.display()))?;
+            let _ = file.read(&mut head);
+        }
+        if head.starts_with(b"PK") {
+            let package = crate::kprofile::read(path)?;
+            let icon = package
+                .icon
+                .as_ref()
+                .map(|(extension, bytes)| Icon { extension, bytes });
+            return self.import(package.edit, icon);
+        }
+        let size = std::fs::metadata(path)
+            .map_err(|e| format!("读 {} 失败：{e}", path.display()))?
+            .len();
+        if size > MAX_JSON_BYTES {
+            return Err(format!("文件不能超过 {}KB", MAX_JSON_BYTES / 1024));
+        }
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("读 {} 失败（要是 UTF-8 文本）：{e}", path.display()))?;
+        let value: Value = serde_json::from_str(&text).map_err(|e| format!("不是 JSON：{e}"))?;
+        let edit = edit_from_export(&value)?;
+        self.import(edit, None)
+    }
+
+    /// 升级到 0.2.0（ADR 072 搬迁表“自己加的游戏”那一行，加上自带游戏玩家改过的启动路径 / 进程名 / 名字 / 图标、删掉的）：从旧的
+    /// 游戏配置目录（`<KOTONE_HOME>/profiles`）搬进来。只搬一次（搬完在 `games.json` 记一笔）；返回给“0.2.0 变了什么”那一页的
+    /// 几笔（None = 以前搬过了）。旧文件不动。
+    pub fn import_old_profiles(&self, profiles: &Path) -> Result<Option<Vec<String>>, String> {
+        if self.load().imported_profiles {
+            return Ok(None);
+        }
+        let mut notes = Vec::new();
+        let mut files: Vec<PathBuf> = std::fs::read_dir(profiles)
+            .map(|dir| {
+                dir.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        let builtins = builtin_games();
+        for game in &builtins {
+            if profiles.join(format!(".{}-deleted", game.id)).exists() {
+                self.remove(&game.id)?;
+                notes.push(format!(
+                    "你删掉的游戏「{}」在游戏库里也不再认（想要回来，在游戏库里恢复）",
+                    game.name
+                ));
+            }
+        }
+        for file in files {
+            let Some(old) = std::fs::read_to_string(&file)
+                .ok()
+                .and_then(|text| serde_json::from_str::<OldProfile>(&text).ok())
+            else {
+                continue;
+            };
+            if old.id == OLD_GENERIC || !valid_id(&old.id) {
+                continue;
+            }
+            let icon_bytes = old.icon.as_deref().and_then(|name| {
+                let name = safe_icon_name(name)?;
+                let bytes = std::fs::read(profiles.join("icons").join(&name)).ok()?;
+                let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
+                Some((extension, bytes))
+            });
+            match builtins.iter().find(|g| g.id == old.id) {
+                Some(base) => {
+                    if self.get(&base.id).is_none() {
+                        continue; // 删掉了（上面）
+                    }
+                    let processes = tidy_processes(old.process_names.clone().unwrap_or_default());
+                    let changed_processes =
+                        old.process_names.is_some() && processes != base.process_names;
+                    let changed_launch = !tidy_launch_path(&old.launch_path).is_empty();
+                    let changed_name =
+                        !old.display_name.trim().is_empty() && old.display_name.trim() != base.name;
+                    let changed_icon =
+                        old.icon.is_some() && old.icon != base.icon && icon_bytes.is_some();
+                    if !(changed_processes || changed_launch || changed_name || changed_icon) {
+                        continue;
+                    }
+                    let edit = Edit {
+                        id: base.id.clone(),
+                        name: if changed_name {
+                            tidy_name(&old.display_name)
+                        } else {
+                            base.name.clone()
+                        },
+                        process_names: if changed_processes {
+                            processes
+                        } else {
+                            base.process_names.clone()
+                        },
+                        launch_path: tidy_launch_path(&old.launch_path),
+                        icon: base.icon.clone(),
+                    };
+                    let icon = changed_icon
+                        .then_some(icon_bytes.as_ref())
+                        .flatten()
+                        .map(|(extension, bytes)| Icon { extension, bytes });
+                    match self.save(&edit, icon).or_else(|_| self.save(&edit, None)) {
+                        Ok(_) => {
+                            let mut what = Vec::new();
+                            if changed_launch {
+                                what.push("启动路径");
+                            }
+                            if changed_processes {
+                                what.push("进程名");
+                            }
+                            if changed_name {
+                                what.push("名字");
+                            }
+                            if changed_icon {
+                                what.push("图标");
+                            }
+                            notes.push(format!(
+                                "「{}」你改过的{}搬进了游戏库",
+                                base.name,
+                                what.join("、")
+                            ));
+                        }
+                        Err(error) => notes.push(format!(
+                            "「{}」你改过的设置没搬进游戏库：{error}",
+                            base.name
+                        )),
+                    }
+                }
+                None => {
+                    let name = if old.display_name.trim().is_empty() {
+                        old.id.clone()
+                    } else {
+                        tidy_name(&old.display_name)
+                    };
+                    // 旧的游戏配置收得比游戏库宽（进程名可以带路径）：整理成游戏库收的样子，别让整个游戏搬不进来
+                    let edit = Edit {
+                        id: old.id.clone(),
+                        name: name.clone(),
+                        process_names: tidy_processes(
+                            old.process_names.clone().unwrap_or_default(),
+                        ),
+                        launch_path: tidy_launch_path(&old.launch_path),
+                        icon: None,
+                    };
+                    let icon = icon_bytes
+                        .as_ref()
+                        .map(|(extension, bytes)| Icon { extension, bytes });
+                    // 图标坏了的不带图标再试一次
+                    match self.save(&edit, icon).or_else(|_| self.save(&edit, None)) {
+                        Ok(_) => notes.push(format!("你自己加的游戏「{name}」搬进了游戏库")),
+                        Err(error) => {
+                            notes.push(format!("你自己加的游戏「{name}」没搬进游戏库：{error}"))
+                        }
+                    }
+                }
+            }
+        }
+        self.update(|stored| {
+            stored.imported_profiles = true;
+            Ok(())
+        })?;
+        Ok(Some(notes))
+    }
+}
+
+/// 旧的游戏配置里“通用”那一份（不对应游戏，不搬；导入时也不能当游戏的 id）。
+const RESERVED_ID: &str = "generic";
+const OLD_GENERIC: &str = RESERVED_ID;
+
+/// 旧的进程名整理成游戏库收的样子：带路径的取文件名，空的丢掉，重复的（不分大小写）只留一个，太长的丢掉，最多
+/// [`MAX_PROCESS_NAMES`] 个。
+fn tidy_processes(names: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
+        let file = name.trim().rsplit(['/', '\\']).next().unwrap_or("").trim();
+        if file.is_empty()
+            || file.chars().count() > MAX_PROCESS_NAME
+            || out.iter().any(|p| p.eq_ignore_ascii_case(file))
+        {
+            continue;
+        }
+        out.push(file.to_string());
+    }
+    out.truncate(MAX_PROCESS_NAMES);
+    out
+}
+
+/// 旧的名字：去掉两头空白，太长的截短。
+fn tidy_name(name: &str) -> String {
+    name.trim().chars().take(MAX_NAME).collect()
+}
+
+/// 旧的启动路径：游戏库不收的（太长、换行）当没填。
+fn tidy_launch_path(path: &str) -> String {
+    let path = path.trim();
+    if path.chars().count() > MAX_LAUNCH_PATH || path.contains(['\r', '\n', '\0']) {
+        String::new()
+    } else {
+        path.to_string()
+    }
+}
+
+/// 旧的游戏配置（`profiles/*.json`、`.kprofile` 里的 `profile.json`）里游戏库认的那几项；别的忽略。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OldProfile {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub process_names: Option<Vec<String>>,
+    #[serde(default)]
+    pub launch_path: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
+/// 导出的小 JSON → 玩家的游戏。
+fn edit_from_export(value: &Value) -> Result<Edit, String> {
+    let version = value.get("kotoneGame").and_then(Value::as_u64);
+    if version.is_none() {
+        return Err("不是游戏库导出的游戏（没有 kotoneGame）".into());
+    }
+    if version > Some(EXPORT_VERSION as u64) {
+        return Err("这个游戏是更新的 Kotone 导出的，先升级 Kotone".into());
+    }
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let name = text("name");
+    if name.is_empty() {
+        return Err("导出的游戏没有名字".into());
+    }
+    Ok(Edit {
+        id: text("id"),
+        name,
+        process_names: value
+            .get("processNames")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        launch_path: text("launchPath"),
+        icon: None,
+    })
+}
+
+/// 游戏 id：ASCII 字母、数字、连字符、下划线，1–64 个（和旧的游戏配置一样）。
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn new_id(taken: &BTreeSet<String>) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    (0u32..)
+        .map(|n| format!("game-{now}-{n}"))
+        .find(|id| !taken.contains(id))
+        .expect("总有一个没用过的")
+}
+
+fn check_edit(edit: &Edit) -> Result<(), String> {
+    if !valid_id(&edit.id) {
+        return Err(format!(
+            "游戏 id 只能是 1–64 个 ASCII 字母、数字、连字符和下划线：{}",
+            edit.id
+        ));
+    }
+    let name = edit.name.trim();
+    if name.is_empty() || name.chars().count() > MAX_NAME {
+        return Err(format!("游戏的名字要有，不能超过 {MAX_NAME} 个字"));
+    }
+    if edit.process_names.len() > MAX_PROCESS_NAMES {
+        return Err(format!("进程名不能超过 {MAX_PROCESS_NAMES} 个"));
+    }
+    if edit.process_names.iter().any(|p| {
+        p.trim().is_empty() || p.chars().count() > MAX_PROCESS_NAME || p.contains(['/', '\\'])
+    }) {
+        return Err("进程名要是程序文件名（例如 Game.exe），不能是空的、不能带路径".into());
+    }
+    if edit.launch_path.chars().count() > MAX_LAUNCH_PATH
+        || edit.launch_path.contains(['\r', '\n', '\0'])
+    {
+        return Err(format!("启动路径不能超过 {MAX_LAUNCH_PATH} 个字，不能换行"));
+    }
+    Ok(())
+}
+
+/// 图标文件名只认字母数字、点、下划线、连字符（不许 `..`、分隔符）。
+fn safe_icon_name(name: &str) -> Option<String> {
+    (!name.is_empty()
+        && name.len() <= 64
+        && !name.contains("..")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')))
+    .then(|| name.to_string())
+}
+
+/// 验图标：真的是 PNG / JPEG / WebP、和扩展名对得上、尺寸 1–2048。返回存的扩展名。
+pub fn check_icon(extension: &str, bytes: &[u8]) -> Result<&'static str, String> {
+    if bytes.len() as u64 > MAX_ICON_BYTES {
+        return Err(format!("图标不能超过 {}KB", MAX_ICON_BYTES / 1024));
+    }
+    let (actual, (width, height)) = if bytes.len() >= 24
+        && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        && &bytes[12..16] == b"IHDR"
+    {
+        (
+            "png",
+            (
+                u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]),
+                u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]),
+            ),
+        )
+    } else if let Some(size) = jpeg_size(bytes) {
+        ("jpg", size)
+    } else if let Some(size) = webp_size(bytes) {
+        ("webp", size)
+    } else {
+        return Err("图标要是 PNG、JPEG 或 WebP 图片".into());
+    };
+    let extension = extension.to_ascii_lowercase();
+    let same = match actual {
+        "jpg" => extension == "jpg" || extension == "jpeg",
+        other => extension == other,
+    };
+    if !same {
+        return Err(format!("图标扩展名 .{extension} 和实际的 {actual} 对不上"));
+    }
+    if width == 0 || height == 0 || width > MAX_ICON_SIDE || height > MAX_ICON_SIDE {
+        return Err(format!(
+            "图标尺寸要在 1×1 到 {MAX_ICON_SIDE}×{MAX_ICON_SIDE} 之间，这张是 {width}×{height}"
+        ));
+    }
+    Ok(actual)
+}
+
+// 下面两个照 kotone-core 的游戏配置导入（第 1e 期删）原样搬来：只读文件头拿尺寸。
+fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if !bytes.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    let mut i = 2usize;
+    while i + 1 < bytes.len() {
+        if bytes[i] != 0xff {
+            i += 1;
+            continue;
+        }
+        while i < bytes.len() && bytes[i] == 0xff {
+            i += 1;
+        }
+        let marker = *bytes.get(i)?;
+        i += 1;
+        if marker == 0xd8 || marker == 0xd9 || marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            continue;
+        }
+        let length = u16::from_be_bytes([*bytes.get(i)?, *bytes.get(i + 1)?]) as usize;
+        if length < 2 || i.checked_add(length)? > bytes.len() {
+            return None;
+        }
+        if matches!(
+            marker,
+            0xc0 | 0xc1
+                | 0xc2
+                | 0xc3
+                | 0xc5
+                | 0xc6
+                | 0xc7
+                | 0xc9
+                | 0xca
+                | 0xcb
+                | 0xcd
+                | 0xce
+                | 0xcf
+        ) {
+            if length < 7 {
+                return None;
+            }
+            let height = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
+            let width = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+            return Some((width, height));
+        }
+        i += length;
+    }
+    None
+}
+
+fn webp_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 30 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return None;
+    }
+    match &bytes[12..16] {
+        b"VP8X" => {
+            let width = 1 + u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]);
+            let height = 1 + u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]);
+            Some((width, height))
+        }
+        b"VP8L" if bytes[20] == 0x2f => {
+            let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+            Some(((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1))
+        }
+        b"VP8 " if bytes[23..26] == [0x9d, 0x01, 0x2a] => Some((
+            u16::from_le_bytes([bytes[26], bytes[27]]) as u32 & 0x3fff,
+            u16::from_le_bytes([bytes[28], bytes[29]]) as u32 & 0x3fff,
+        )),
+        _ => None,
+    }
+}

@@ -865,6 +865,7 @@ fn offers_to(settings: &kotone_core::settings::Settings, audience: Audience) -> 
     offers.extend(super::host::third_party::offers(
         settings,
         &super::host::third_party::as_plugins(),
+        audience,
     ));
     offers
 }
@@ -974,12 +975,18 @@ pub async fn call_in_turn(
     if let Some(refusal) = audience_refusal(super::host::builtin::audiences(), &caller, tool) {
         return Err(refusal);
     }
-    // 第三方 0.2 清单里只给自动化的工具（`visible_to = ["automation"]`）：她调不了
+    // 第三方 0.2 清单里只给自动化的工具（`visible_to = ["automation"]`）：她调不了；只给她的（`["companion"]`）：自动化、热键调不了
     if matches!(caller, Caller::Companion { .. })
         && super::host::third_party::is_remote(&manifest.id)
         && !super::host::third_party::for_companion(&manifest.id, tool)
     {
         return Err(format!("{tool} 只给自动化用"));
+    }
+    if matches!(caller, Caller::Automation { .. })
+        && super::host::third_party::is_remote(&manifest.id)
+        && !super::host::third_party::for_automation(&manifest.id, tool)
+    {
+        return Err(format!("{tool} 只给她用"));
     }
     match &caller {
         Caller::Plugin { id: page_plugin } if *page_plugin != manifest.id => {

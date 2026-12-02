@@ -17,6 +17,8 @@ serde_json.workspace = true
 tokio.workspace = true
 # 游戏列表的图标编码成 PNG（同一个 image 版本已在工作区里）
 image = { version = "0.25", default-features = false, features = ["png"] }
+# 导入旧的 .kprofile 游戏配置包（ZIP，ADR 069 第 2 期；工作区里同一个版本）
+zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # 读注册表（Steam、腾讯、米哈游、战网、卸载列表），64 位、32 位两个视图都试（版本已在工作区锁文件里）

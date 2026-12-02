@@ -4,10 +4,6 @@
   "processNames": [
     "ZenlessZoneZero.exe"
   ],
-  "windowTitlePatterns": [
-    "^绝区零$",
-    "^ZenlessZoneZero$"
-  ],
   "openChatKey": "Enter",
   "sendKey": "Enter",
   "preOpenDelayMs": 50,

@@ -3,7 +3,7 @@
 # 在玩什么静默写进状态表。Kotone 自己带的插件，编进 Kotone、在 Kotone 进程里跑（插件桥的进程内传输），一直开着。
 # 给玩家看的字的英文在 messages/en.json（清单里写的中文就是键）。
 # 工具现在只给自动化（visible_to = ["automation"]）：本体的 game.installed / launch / close / focus / state 还在、她和外部 Agent
-# 用的是那一套，两套一起给会重复。第 1d 期删掉本体那一套时，这里六个工具改成 ["companion", "automation", "external"]
+# 用的是那一套，两套一起给会重复。第 1e 期删掉本体那一套时，这里的工具改成 ["companion", "automation", "external"]
 # （她、自动化、外部 Agent 都给），外壳不用另改（照清单分开给谁，apps/desktop/src-tauri/src/plugins/host/builtin.rs）。
 manifest_version = 2
 kotone = ">=0.2"
@@ -25,7 +25,7 @@ input_schema = { type = "object", additionalProperties = false, properties = { q
 [[tools]]
 name = "game-library.launch"
 title = "启动游戏"
-description = "Open a game. game is a game id the library knows (lol, dota2, cs2, genshin, zzz; see game-library.state) or an installed id from game-library.find (steam:570, tencent:lol, battlenet:prometheus…). Anti-cheat games go through their launcher; some launchers make Windows ask for administrator permission. Does nothing when the game is already running (alreadyRunning=true). Returns at once; the game may take a while to show a window."
+description = "Open a game. game is a game id the library knows (lol, dota2, cs2, genshin, zzz and the ones the player added; see game-library.state) or an installed id from game-library.find (steam:570, tencent:lol, battlenet:prometheus…). A game with a launch path set by the player opens that; otherwise the matching installed game. Anti-cheat games go through their launcher; some launchers make Windows ask for administrator permission. Does nothing when the game is already running (alreadyRunning=true). Returns at once; the game may take a while to show a window."
 effect = "local"
 visible_to = ["automation"]
 input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 200, description = "游戏 id（lol、cs2……）或 game-library.find 给的已安装游戏 id（steam:570……）" } }, required = ["game"] }
@@ -57,10 +57,26 @@ input_schema = { type = "object", additionalProperties = false, properties = { g
 [[tools]]
 name = "game-library.state"
 title = "现在在玩什么"
-description = "What is being played now and what happened lately: running [{game, name, sinceMs, focused}] (games the library knows, by their process), foreground (the game in front, or null), known [{id, name, processNames}] (the games it watches), recent {game: [{event, atMs}]} (the last started / stopped / focused / unfocused of each game, oldest first, at most 20 each)."
+description = "What is being played now and what happened lately: running [{game, name, sinceMs, focused}] (games the library knows, by their process), foreground (the game in front, or null), known [{id, name, processNames}] (the games it watches: its own and the ones the player added), recent {game: [{event, atMs}]} (the last started / stopped / focused / unfocused of each game, oldest first, at most 20 each)."
 effect = "read"
 visible_to = ["automation"]
 input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", maxLength = 64, description = "只看这个游戏最近的事" } } }
+
+[[tools]]
+name = "game-library.export"
+title = "导出游戏"
+description = "Export one game of the library as a small JSON (how Kotone recognizes it and how it is launched): {kotoneGame: 1, id, name, processNames, launchPath}. Give it to game-library.import on another PC. game: a game id the library knows (see game-library.state)."
+effect = "read"
+visible_to = ["automation"]
+input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 64, description = "游戏 id" } }, required = ["game"] }
+
+[[tools]]
+name = "game-library.import"
+title = "导入游戏"
+description = "Add a game to the library from a file: a JSON exported by game-library.export, or an old Kotone game profile package (.kprofile / .zip with profile.json and an icon). Reads the name, process names, launch path and icon; chat keys and hotwords in an old package are not read yet (the next step, 1c, reads them). When the library already has a game with the file's id (a built-in one included), that game is updated instead of adding a second one; a new game whose process names already belong to another game is refused; the id generic is reserved. An invalid or missing id gets a new one. Returns the game."
+effect = "local"
+visible_to = ["automation"]
+input_schema = { type = "object", additionalProperties = false, properties = { path = { type = "string", minLength = 1, maxLength = 1024, description = "文件的完整路径（.json 或 .kprofile）" } }, required = ["path"] }
 
 [[events]]
 name = "game-library.started"
@@ -84,6 +100,7 @@ name = "game-library.unfocused"
 label = "游戏切到了后台"
 schema = { type = "object", properties = { game = { type = "string", description = "游戏 id" } }, required = ["game"] }
 
-# 状态表里游戏库那一份（ADR 075）：变化时 state.patch，不往总线塞心跳
+# 状态表里游戏库那一份（ADR 075）：变化时 state.patch，不往总线塞心跳。`known` 是认得的游戏：地基（热键的“只在游戏里”、
+# 提权提示、独占全屏保护）照声明了游戏信号的内置插件的命名空间读它（ADR 069 第 2 期），游戏库关了、崩了宿主清空，这些就不生效
 [state]
-schema = { type = "object", properties = { running = { type = "array", items = { type = "string" }, description = "在运行的游戏 id（游戏库认得的游戏，按开始的先后）" }, foreground = { type = "string", description = "在前台的游戏 id；没有游戏在前台时没有这个字段" }, startedAt = { type = "object", additionalProperties = { type = "integer" }, description = "每个在运行的游戏是什么时候开的（游戏 id → Unix 时间，毫秒）" } } }
+schema = { type = "object", properties = { known = { type = "array", description = "游戏库认得的游戏（自带的加玩家自己加的）", items = { type = "object", properties = { id = { type = "string", description = "游戏 id" }, name = { type = "string", description = "游戏的名字" }, processNames = { type = "array", items = { type = "string" }, description = "认这个游戏的进程名" }, needsElevatedInput = { type = "boolean", description = "可能以管理员身份运行：Kotone 不是管理员身份时往里打字、按键会被 Windows 拦下，地基看到它在前面就提示" }, exclusiveFullscreen = { type = "boolean", description = "可能用独占全屏：地基看到它独占全屏时收起覆盖层、提示一次" } }, required = ["id", "name", "processNames", "needsElevatedInput", "exclusiveFullscreen"] } }, running = { type = "array", items = { type = "string" }, description = "在运行的游戏 id（游戏库认得的游戏，按开始的先后）" }, foreground = { type = "string", description = "在前台的游戏 id；没有游戏在前台时没有这个字段" }, startedAt = { type = "object", additionalProperties = { type = "integer" }, description = "每个在运行的游戏是什么时候开的（游戏 id → Unix 时间，毫秒）" } } }

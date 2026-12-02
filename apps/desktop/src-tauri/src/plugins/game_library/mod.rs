@@ -3,6 +3,7 @@
 pub mod game_tools;
 pub mod games;
 pub mod host_tools;
+pub mod library;
 pub mod profiles_cmd;
 pub mod recap;
 

@@ -108,7 +108,7 @@ test("console chat switch shows only for profiles that declare it and reports th
   await page.evaluate(async () => {
     const ipc = await import("/src/lib/ipc.ts");
     await ipc.saveProfile({
-      id: "dota2", displayName: "Dota 2", processNames: ["dota2.exe"], windowTitlePatterns: [],
+      id: "dota2", displayName: "Dota 2", processNames: ["dota2.exe"],
       openChatKey: "Enter", sendKey: "Enter", preOpenDelayMs: 20, prePasteDelayMs: 20, preSendDelayMs: 100,
       preferClipboardPaste: false, hotwords: [],
       channels: [

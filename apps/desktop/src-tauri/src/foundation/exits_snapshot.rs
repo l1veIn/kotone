@@ -904,11 +904,16 @@ fn as_before_069_1(mut current: Value) -> Value {
         "game-library.close" => "game.close",
         "game-library.focus" => "game.focus",
         "game-library.state" => "game.state",
+        // ADR 069 第 2 期多的两个（[`as_before_069_2`] 另说）
+        "game-library.export" | "game-library.import" => "",
         other => panic!("没想到的工具 {other}"),
     };
-    assert_eq!(manifest.tools.len(), 6);
+    assert_eq!(manifest.tools.len(), 8);
     for tool in &manifest.tools {
         let name = tool.name.as_str();
+        if like(name).is_empty() {
+            continue;
+        }
         let old = like(name);
         // 她的清单、外部 Agent 的列表里没有（第 1d 期放开）
         for exit in ["companion", "external"] {
@@ -931,6 +936,33 @@ fn as_before_069_1(mut current: Value) -> Value {
     current
 }
 
+/// ADR 069 第 2 期有意的变化：游戏库多了导出游戏（`game-library.export`，只读）、导入游戏（`game-library.import`，改游戏库）两个
+/// 工具，同样只给自动化（第 1e 期以前她和外部 Agent 还用本体的游戏配置那一套）。程序里调它们怎么样和本体同类的工具一样：导出 =
+/// 列游戏配置的 `profiles.list`，导入 = 存游戏配置的 `profiles.save`。先查是这个样子，再拿掉。
+fn as_before_069_2(mut current: Value) -> Value {
+    for (name, old) in [
+        ("game-library.export", "profiles.list"),
+        ("game-library.import", "profiles.save"),
+    ] {
+        for exit in ["companion", "external"] {
+            assert!(
+                current[exit]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|t| t["name"] != name),
+                "{name} 第 1e 期以前不该在 {exit} 里"
+            );
+        }
+        let programs = current["automation"].as_object_mut().unwrap();
+        let state = programs
+            .remove(name)
+            .unwrap_or_else(|| panic!("程序里查得到 {name}"));
+        assert_eq!(state, programs[old], "{name} 和 {old}");
+    }
+    current
+}
+
 #[test]
 fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let settings = Settings::default();
@@ -939,7 +971,9 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
     let current = as_before_062_3(as_before_062_2(as_before_074_2(as_before_067_2(
-        as_before_073_2(as_before_075_1(as_before_075_3(as_before_069_1(current)))),
+        as_before_073_2(as_before_075_1(as_before_075_3(as_before_069_1(
+            as_before_069_2(current),
+        )))),
     ))));
     let current = as_before_061_2(without_new_state(current), &before);
     let current = as_before_061_4(current, &before);

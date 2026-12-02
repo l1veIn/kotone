@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use kotone_plugin::host::third_party::{
     self as tp, import, tools as tp_tools, McpFile, Server, ServerSpec, ToolInfo,
 };
+use kotone_plugin::manifest::Audience;
 use kotone_plugin_api::resource::{public_csp_source, Resource, ResourceUi};
 use kotone_plugin_api::{
     AgentText, BoxFuture, Host, Manifest, Offer, Plugin, ToolResult, ToolSpec, UiRef, Visibility,
@@ -813,11 +814,13 @@ pub fn settings_changed(app: &AppHandle) {
     }
 }
 
-/// 给她的（开着的第三方插件）：工具全部加起来不超过上限时主会话也拿（慢了自动转后台），超过了都只给后台、后台按关键词找
-/// （`tools.find`）。只给页面的、只给自动化的（0.2 清单 `visible_to = ["automation"]`）不进她的清单。
+/// 开着的第三方插件给 `audience`（她 / 自动化）的工具：0.2 清单照 `visible_to` 分开——只给自动化的（`["automation"]`）不进
+/// 她的清单，只给她的（`["companion"]`）不进自动化的 `tool()` 和热键的目录；只给页面的两边都不进。给她的工具全部加起来不超过
+/// 上限时主会话也拿（慢了自动转后台），超过了都只给后台、后台按关键词找（`tools.find`）。
 pub fn offers(
     settings: &kotone_core::settings::Settings,
     plugins: &[Arc<dyn Plugin>],
+    audience: Audience,
 ) -> Vec<Offer> {
     let mut offers: Vec<Offer> = plugins
         .iter()
@@ -831,7 +834,13 @@ pub fn offers(
                 tools: p
                     .tools()
                     .into_iter()
-                    .filter(|t| t.for_model() && for_companion(&m.id, &t.name))
+                    .filter(|t| {
+                        t.for_model()
+                            && match audience {
+                                Audience::Automation => for_automation(&m.id, &t.name),
+                                _ => for_companion(&m.id, &t.name),
+                            }
+                    })
                     .collect(),
             }
         })
@@ -853,6 +862,18 @@ pub fn for_companion(plugin: &str, tool: &str) -> bool {
             .iter()
             .find(|t| t.name == tool)
             .map_or(true, |t| t.companion)
+    })
+}
+
+/// 这个第三方工具自动化（程序里的 `tool()`、热键）看得到没有（0.2 清单只写了 `visible_to = ["companion"]` 的看不到；不是第三方
+/// 的、找不到的按看得到算，由别处的规矩管）。
+pub fn for_automation(plugin: &str, tool: &str) -> bool {
+    find(plugin).map_or(true, |p| {
+        p.server()
+            .tool_list()
+            .iter()
+            .find(|t| t.name == tool)
+            .map_or(true, |t| t.automation)
     })
 }
 
@@ -1238,14 +1259,14 @@ mod tests {
     fn offers_follow_the_cap_and_the_switch() {
         let mut settings = kotone_core::settings::Settings::default();
         let few = [remote("aa", 5), remote("bb", 10)];
-        let offers = offers(&settings, &few);
+        let offers = offers(&settings, &few, Audience::Companion);
         assert_eq!(offers.len(), 2);
         assert!(offers
             .iter()
             .all(|o| o.tools.iter().all(|t| t.for_model() && t.instant)));
         assert_eq!(offers[0].tools.len(), 5, "只给页面的不进她的清单");
         let many = [remote("aa", 5), remote("bb", tp_tools::MAX_MAIN_TOOLS)];
-        let offers_many = super::offers(&settings, &many);
+        let offers_many = super::offers(&settings, &many, Audience::Companion);
         assert!(
             offers_many
                 .iter()
@@ -1253,7 +1274,7 @@ mod tests {
             "超过上限都只给后台"
         );
         settings.plugins.entry("bb".into()).or_default().enabled = Some(false);
-        let offers_off = super::offers(&settings, &many);
+        let offers_off = super::offers(&settings, &many, Audience::Companion);
         assert_eq!(offers_off.len(), 1);
         assert!(
             offers_off[0].tools.iter().all(|t| t.instant),
@@ -1481,6 +1502,7 @@ mod tests {
             read_only,
             visibility: vec![tp_tools::Visible::Model, tp_tools::Visible::App],
             companion: true,
+            automation: true,
             page: None,
         };
         let offer = |trusted: bool| Offer {
@@ -1664,17 +1686,38 @@ mod review_tests {
                     {"name": format!("{id}.both"), "description": "都给", "effect": "read",
                      "visible_to": ["companion", "automation"]},
                     {"name": format!("{id}.auto"), "description": "只给自动化", "effect": "read",
-                     "visible_to": ["automation"]}
+                     "visible_to": ["automation"]},
+                    {"name": format!("{id}.her"), "description": "只给她", "effect": "read",
+                     "visible_to": ["companion"]}
                 ]
             }).to_string()}),
         );
         insert_for_test(plugin.clone());
         let settings = kotone_core::settings::Settings::default();
-        let offers = offers(&settings, &[plugin.clone() as Arc<dyn Plugin>]);
-        let names: Vec<&str> = offers[0].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, [format!("{id}.both")]);
+        let hers = offers(
+            &settings,
+            &[plugin.clone() as Arc<dyn Plugin>],
+            Audience::Companion,
+        );
+        let names: Vec<&str> = hers[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, [format!("{id}.both"), format!("{id}.her")]);
         assert!(for_companion(id, &format!("{id}.both")));
         assert!(!for_companion(id, &format!("{id}.auto")));
+        // 自动化的目录（程序里的 `tool()`、热键）：只给自动化的在，只给她的不在（第 3 步留下的旧问题：以前先按她的过滤，
+        // 只给自动化的反而进不了自动化）
+        let automation = offers(
+            &settings,
+            &[plugin.clone() as Arc<dyn Plugin>],
+            Audience::Automation,
+        );
+        let names: Vec<&str> = automation[0]
+            .tools
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(names, [format!("{id}.both"), format!("{id}.auto")]);
+        assert!(for_automation(id, &format!("{id}.auto")));
+        assert!(!for_automation(id, &format!("{id}.her")));
         // 自动化照样调得到：在老插件表里它是给“模型”的那一种
         assert!(plugin
             .tools()

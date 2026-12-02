@@ -43,6 +43,7 @@ pub mod hotkey_options;
 pub mod hotkey_table;
 pub mod inject;
 pub mod input_lock;
+pub mod known_games;
 pub mod listen_once;
 pub mod log;
 pub mod model_catalog;

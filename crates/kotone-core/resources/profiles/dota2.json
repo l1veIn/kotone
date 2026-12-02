@@ -4,9 +4,6 @@
   "processNames": [
     "dota2.exe"
   ],
-  "windowTitlePatterns": [
-    ".*Dota 2.*"
-  ],
   "openChatKey": "Enter",
   "sendKey": "Enter",
   "preOpenDelayMs": 20,

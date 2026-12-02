@@ -21,6 +21,13 @@ async fn host(system: &Arc<FakeSystem>) -> FakeHost {
     .expect("游戏库装得上")
 }
 
+/// 状态表里的样子：`known`（自带的游戏，内容 `watch` 的单元测试逐项写着）加上这几项。
+fn with_known(mut state: Value) -> Option<Value> {
+    state["known"] =
+        serde_json::to_value(kotone_plugin_game_library::watch::known_games()).unwrap();
+    Some(state)
+}
+
 async fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
     let start = Instant::now();
     while !ok() {
@@ -72,7 +79,10 @@ async fn reports_games_starting_focusing_and_stopping() {
     system.set(&["explorer.exe"], Some("explorer.exe"));
     let host = host(&system).await;
     wait_until("一开始整块写进状态表", || host.state().is_some()).await;
-    assert_eq!(host.state(), Some(json!({"running": [], "startedAt": {}})));
+    assert_eq!(
+        host.state(),
+        with_known(json!({"running": [], "startedAt": {}}))
+    );
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(host.events().is_empty(), "没游戏时不发事、不发心跳");
 
@@ -93,7 +103,9 @@ async fn reports_games_starting_focusing_and_stopping() {
     assert_eq!(events[1].game.as_deref(), Some("lol"));
     wait_until("状态表跟上", || {
         host.state()
-            == Some(json!({"running": ["lol"], "foreground": "lol", "startedAt": {"lol": 1000}}))
+            == with_known(
+                json!({"running": ["lol"], "foreground": "lol", "startedAt": {"lol": 1000}}),
+            )
     })
     .await;
     let now = call(&host, "state", json!({})).await;
@@ -114,7 +126,7 @@ async fn reports_games_starting_focusing_and_stopping() {
         json!({"game": "lol", "name": "League of Legends", "playedSeconds": 90})
     );
     wait_until("状态表清掉", || {
-        host.state() == Some(json!({"running": [], "startedAt": {}}))
+        host.state() == with_known(json!({"running": [], "startedAt": {}}))
     })
     .await;
     let recent = call(&host, "state", json!({"game": "lol"})).await;
@@ -146,13 +158,13 @@ async fn the_state_is_written_before_the_events() {
     assert_eq!(events[0].event, "game-library.started");
     assert_eq!(
         states[0],
-        Some(json!({"running": ["cs2"], "startedAt": {"cs2": 5000}})),
+        with_known(json!({"running": ["cs2"], "startedAt": {"cs2": 5000}})),
         "收到 started 时状态表已经带上这个游戏"
     );
     assert_eq!(events[1].event, "game-library.stopped");
     assert_eq!(
         states[1],
-        Some(json!({"running": [], "startedAt": {}})),
+        with_known(json!({"running": [], "startedAt": {}})),
         "收到 stopped 时状态表已经拿掉这个游戏"
     );
     host.close().await;

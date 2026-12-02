@@ -663,7 +663,6 @@ export interface GameProfile {
   id: string;
   displayName: string;
   processNames: string[];
-  windowTitlePatterns: string[];
   openChatKey: string;
   sendKey: string;
   preOpenDelayMs: number;

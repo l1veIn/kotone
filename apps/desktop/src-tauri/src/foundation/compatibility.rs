@@ -4,8 +4,8 @@ use std::sync::OnceLock;
 
 use tauri::{AppHandle, Emitter, Manager};
 
+use kotone_core::known_games::{self, KnownGame};
 use kotone_core::log;
-use kotone_core::profile::{self, GameProfile};
 use kotone_platform_windows::{elevation, fullscreen, inject as platform_inject};
 
 use crate::SharedState;
@@ -28,47 +28,46 @@ pub(crate) struct ElevationStatus {
     pub notice: Option<&'static str>,
 }
 
-/// 所有游戏配置（磁盘上的 + 没被删的内置的）。提权检查、独占全屏监控、“前面是不是游戏”共用这一份，
-/// 避免一边回退内置 profile、另一边漏掉。
-fn game_profiles() -> Vec<GameProfile> {
-    let mut available = profile::list();
-    for builtin in [
-        GameProfile::builtin_lol(),
-        GameProfile::builtin_dota2(),
-        GameProfile::builtin_cs2(),
-        GameProfile::builtin_genshin(),
-        GameProfile::builtin_zzz(),
-        GameProfile::builtin_generic(),
-    ] {
-        if (builtin.id == "dota2" && profile::builtin_dota2_is_deleted())
-            || (builtin.id == "cs2" && profile::builtin_cs2_is_deleted())
-            || (builtin.id == "genshin" && profile::builtin_genshin_is_deleted())
-            || (builtin.id == "zzz" && profile::builtin_zzz_is_deleted())
-        {
-            continue;
-        }
-        if !available.iter().any(|candidate| candidate.id == builtin.id) {
-            available.push(builtin);
-        }
-    }
-    available
+/// 认得的游戏（唯一的来源是游戏库，ADR 069 第 2 期）。提权检查、独占全屏监控、“前面是不是游戏”共用这一份；哪个游戏要查
+/// 照游戏数据上的标记（`needs_elevated_input`、`exclusive_fullscreen`），这里不写任何游戏。
+fn games() -> Vec<KnownGame> {
+    known_games::games()
 }
 
-/// 从当前激活 profile 解析正在运行的游戏 PID。提权检查与
-/// 独占全屏监控共用这一真源，避免一边回退内置 profile、另一边漏掉。
-pub(crate) fn active_game_pid(state: &SharedState) -> Option<u32> {
-    resolve_active_game_pid(state)
-}
-
-fn resolve_active_game_pid(state: &SharedState) -> Option<u32> {
+/// 当前在玩的游戏（设置里的 `activeProfileId`，游戏中心开游戏时切过去）。
+fn active_game(state: &SharedState) -> Option<KnownGame> {
     let active = state.settings.read().unwrap().active_profile_id.clone();
-    elevation::resolve_active_game_pid(active.as_deref(), &game_profiles(), &mut |name| {
-        platform_inject::find_pid_by_name(name)
-    })
+    active_in(games(), active.as_deref())
 }
 
+fn active_in(games: Vec<KnownGame>, active: Option<&str>) -> Option<KnownGame> {
+    let active = active?;
+    games.into_iter().find(|g| g.id == active)
+}
+
+/// 这个程序是不是要做提权提示的游戏：标了 `needs_elevated_input` 的游戏的进程。
+fn needs_elevated_input(games: &[KnownGame], process: &str) -> bool {
+    games
+        .iter()
+        .any(|g| g.needs_elevated_input && g.matches(process))
+}
+
+/// 这个游戏正在跑的进程（没有进程名的认不出：None，不误报）。
+fn pid_of(game: &KnownGame) -> Option<u32> {
+    game.process_names
+        .iter()
+        .find_map(|name| platform_inject::find_pid_by_name(name))
+}
+
+/// 当前游戏正在跑的进程。提权检查与独占全屏监控共用这一真源。
+pub(crate) fn active_game_pid(state: &SharedState) -> Option<u32> {
+    active_game(state).as_ref().and_then(pid_of)
+}
+
+/// 当前游戏是不是独占全屏：只看标了 `exclusive_fullscreen` 的游戏。
 fn active_game_fullscreen(state: &SharedState) -> Option<bool> {
-    resolve_active_game_pid(state).and_then(|pid| {
+    let game = active_game(state).filter(|g| g.exclusive_fullscreen)?;
+    pid_of(&game).and_then(|pid| {
         if platform_inject::foreground_pid() == Some(pid) {
             fullscreen::is_exclusive_fullscreen_active()
         } else {
@@ -78,7 +77,11 @@ fn active_game_fullscreen(state: &SharedState) -> Option<bool> {
 }
 
 pub(crate) fn elevation_status(state: &SharedState) -> ElevationStatus {
-    let active_game_pid = resolve_active_game_pid(state);
+    // 提权检查只看标了 `needs_elevated_input` 的游戏
+    let active_game_pid = active_game(state)
+        .filter(|g| g.needs_elevated_input)
+        .as_ref()
+        .and_then(pid_of);
     ElevationStatus {
         elevated: elevation::is_elevated(),
         active_game_elevated: active_game_pid.and_then(elevation::is_process_elevated),
@@ -117,11 +120,9 @@ fn notify_elevation_needed(app: &AppHandle, reason: &'static str) {
     }
 }
 
-/// 这个程序的窗口是不是游戏的：游戏配置里的进程，或者插件登记了要往里打字的窗口（英雄联盟客户端）。
+/// 这个程序的窗口是不是要提示的游戏的：标了 `needs_elevated_input` 的游戏的进程，或者插件登记了要往里打字的窗口（英雄联盟客户端）。
 fn is_game_window(process: &str) -> bool {
-    game_profiles()
-        .iter()
-        .any(|p| !p.process_names.is_empty() && profile::matches_process(p, process))
+    needs_elevated_input(&games(), process)
         || crate::plugins::plugins::registry().iter().any(|plugin| {
             plugin
                 .manifest()
@@ -193,4 +194,56 @@ pub(crate) fn start_fullscreen_monitor(app: AppHandle) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn game(id: &str, process: &str, elevated: bool, fullscreen: bool) -> KnownGame {
+        KnownGame {
+            id: id.into(),
+            name: id.into(),
+            process_names: vec![process.into()],
+            launch_path: String::new(),
+            icon: None,
+            needs_elevated_input: elevated,
+            exclusive_fullscreen: fullscreen,
+        }
+    }
+
+    /// ADR 069 第 2 期：哪个游戏要提权提示、独占全屏保护照游戏库数据上的标记，地基这里不写游戏。游戏库自带的游戏都标着（和
+    /// 有标记以前一样：地基对所有认得的游戏都查），玩家自己加的缺省也标着；去掉标记的不查。
+    #[test]
+    fn the_checks_follow_the_flags_on_the_game_data() {
+        let games = vec![
+            game("a", "A.exe", true, true),
+            game("b", "B.exe", false, false),
+        ];
+        assert!(needs_elevated_input(&games, "a.EXE"));
+        assert!(!needs_elevated_input(&games, "B.exe"), "没标的不提示");
+        assert!(!needs_elevated_input(&games, "C.exe"));
+        assert_eq!(
+            active_in(games.clone(), Some("b")).map(|g| g.exclusive_fullscreen),
+            Some(false)
+        );
+        assert!(active_in(games.clone(), None).is_none());
+        // 游戏库写进状态表的那一份（地基运行时读的）：自带的游戏都标着两个
+        let store = kotone_core::state::StateStore::new();
+        let tracker = kotone_plugin_game_library::watch::Tracker::new(
+            kotone_plugin_game_library::watch::known_games(),
+        );
+        let id = kotone_plugin_game_library::ID;
+        store
+            .put(&kotone_core::state::Owner::plugin(id), id, tracker.state())
+            .unwrap();
+        let builtin = known_games::games_in(&store, &[id.to_string()]);
+        assert_eq!(builtin.len(), 5);
+        for g in &builtin {
+            assert!(g.needs_elevated_input && g.exclusive_fullscreen, "{}", g.id);
+            for process in &g.process_names {
+                assert!(needs_elevated_input(&builtin, process));
+            }
+        }
+    }
 }
