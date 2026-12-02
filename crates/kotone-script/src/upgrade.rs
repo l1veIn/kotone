@@ -396,7 +396,7 @@ pub fn retire_builtin(
         instance.enabled = old
             .on
             .as_ref()
-            .map_or(bundled.default_enabled, |on| on.enabled);
+            .map_or(bundled.default_enabled, |on| on.enabled());
         if let Some(shipped) = shipped(id) {
             for param in &old.params {
                 let unchanged = shipped
@@ -474,7 +474,7 @@ fn moves_as_is(
     let same_trigger = match (&old.on, &bundled.on) {
         (Some(mine), Some(now)) => {
             let mut mine = mine.clone();
-            mine.enabled = now.enabled;
+            mine.set_enabled(now.enabled());
             &mine == now
         }
         (None, None) => true,

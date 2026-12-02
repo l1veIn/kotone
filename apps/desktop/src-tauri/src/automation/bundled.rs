@@ -137,7 +137,11 @@ pub(crate) fn bundles_with(
                 .and_then(|text| parse(&id, &file.stem, &text, hotkey_declared))
                 .and_then(|mut bundled| {
                     if let Some(on) = &bundled.on {
-                        bundled.on = Some(validate_trigger(on, events)?);
+                        bundled.on = Some(kotone_script::triggers::validate_on(
+                            on,
+                            events,
+                            &kotone_script::when::LuauConditions::default(),
+                        )?);
                     }
                     Ok(bundled)
                 });
@@ -230,7 +234,8 @@ pub(crate) fn load_builtin(
     let id = &manifest.id;
     let own = format!("{}.", manifest.event_scope());
     let bundled = parse(id, stem, text, false).and_then(|mut bundled| {
-        let Some(on) = &bundled.on else {
+        // 状态条件触发（ADR 075 第 3 期）：读的时候已经查过（命名空间的名字、条件）
+        let Some(on) = bundled.on.as_ref().and_then(|on| on.as_event()) else {
             return Ok(bundled);
         };
         if let Some(bad) = on
@@ -245,7 +250,7 @@ pub(crate) fn load_builtin(
         if let Some(game) = on.game.as_ref().filter(|g| !manifest.games.contains(g)) {
             return Err(format!("game “{game}” 要写在清单的 games 里"));
         }
-        bundled.on = Some(validate_trigger(on, events)?);
+        bundled.on = Some(validate_trigger(on, events)?.into());
         Ok(bundled)
     });
     bundled.map_err(|why| format!("插件 {id} 带的自动化 automations/{stem}.luau 没读进来：{why}"))

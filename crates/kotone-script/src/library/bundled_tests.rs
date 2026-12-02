@@ -55,11 +55,11 @@ fn installing_a_plugin_records_an_instance_that_lists_and_runs_like_an_automatio
     assert!(stored.contains("\"instances\""), "{stored}");
     // 运行的是说明后面那段，触发照说明、开着
     assert!(item.action.source().trim_start().starts_with("if args.how"));
-    assert!(item.on.as_ref().unwrap().enabled);
+    assert!(item.on.as_ref().unwrap().enabled());
     assert_eq!(item.params[0].default, Some(json!("say")));
     // 关掉：触发也关
     let off = library.set_instance(ID, Some(false), None).unwrap();
-    assert!(!off.on.as_ref().unwrap().enabled);
+    assert!(!off.on.as_ref().unwrap().enabled());
     assert!(!off.instance.as_ref().unwrap().enabled);
     // 插件要等授权（第三方）：开着也不跑
     library.set_instance(ID, Some(true), None).unwrap();
@@ -67,7 +67,7 @@ fn installing_a_plugin_records_an_instance_that_lists_and_runs_like_an_automatio
         .set_bundles(vec![bundle("0.1.0", GREET, Some("要先在授权里允许"))])
         .unwrap();
     let blocked = library.get(ID).unwrap();
-    assert!(!blocked.on.as_ref().unwrap().enabled);
+    assert!(!blocked.on.as_ref().unwrap().enabled());
     assert_eq!(
         blocked.instance.unwrap().blocked.as_deref(),
         Some("要先在授权里允许")
@@ -231,7 +231,7 @@ fn a_copy_takes_the_instances_own_switch_not_the_block() {
         library.set_instance(ID, Some(enabled), None).unwrap();
         let instance = library.get(ID).unwrap();
         assert!(
-            !instance.on.as_ref().unwrap().enabled,
+            !instance.on.as_ref().unwrap().enabled(),
             "挡住了：实例的触发是关的"
         );
         let copy = library
@@ -251,7 +251,7 @@ fn a_copy_takes_the_instances_own_switch_not_the_block() {
                 &events,
             )
             .unwrap();
-        assert_eq!(copy.on.unwrap().enabled, want, "实例 enabled = {enabled}");
+        assert_eq!(copy.on.unwrap().enabled(), want, "实例 enabled = {enabled}");
     }
 }
 

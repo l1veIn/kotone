@@ -480,3 +480,55 @@ test("an automation she saved waits for your OK; allowing clears it, and a chang
   await item.getByTestId("automation-item-play").click();
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: "lol.scout 的结果是别人写的字" })).toBeVisible();
 });
+
+test("a state-condition automation shows its condition, can be paused and keeps it on save (ADR 075)", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1040, height: 1100 });
+  // 她存的一条按状态条件触发的（条件是程序，界面只显示、能开关；措辞待玩家定）
+  await page.addInitScript(() => {
+    (window as unknown as { __kotoneAutomationSeed: unknown }).__kotoneAutomationSeed = [{
+      name: "存款够了提醒", source: 'say("钱够了")',
+      on: { state: "farm", when: "me.gold >= 3000 and me.alive", forSecs: 2, resetWhen: "me.gold < 2500", enabled: true },
+    }];
+  });
+  const automation = await openAutomation(page);
+  const rule = "状态条件 · farm · me.gold >= 3000 and me.alive · 连续 2 秒 · 等 me.gold < 2500 成立后才再触发";
+  const item = automation.getByTestId("automation-item").filter({ hasText: "存款够了提醒" });
+  await expect(item.getByTestId("automation-item-trigger")).toHaveText(rule);
+  // 不按事件目录猜“不会发生”
+  await expect(item.getByTestId("automation-item-trigger-off")).toHaveCount(0);
+  await item.getByTestId("automation-item-toggle").click();
+  await expect(item.getByTestId("automation-details")).toContainText("状态条件");
+  await expect(item.getByTestId("automation-detail-trigger")).toHaveText(rule);
+
+  // 编辑：没有游戏事件那一块，状态条件照原文显示、只能开关
+  await item.getByTestId("automation-edit").click();
+  const editor = automation.getByTestId("automation-editor");
+  await expect(editor.getByTestId("automation-trigger")).toHaveCount(0);
+  await expect(editor.getByTestId("automation-state-trigger")).toContainText("按状态条件运行");
+  await expect(editor.getByTestId("automation-state-trigger-rule")).toHaveText(rule);
+  await expect(editor.getByTestId("automation-state-trigger-enabled")).toBeChecked();
+  await screenshot(page, { path: testInfo.outputPath("automation-state-trigger.png"), fullPage: true });
+  await editor.getByTestId("automation-state-trigger-enabled").uncheck();
+  await editor.getByRole("button", { name: "保存", exact: true }).click();
+
+  // 存下来条件还在，只是暂停了
+  const paused = automation.getByTestId("automation-item").filter({ hasText: "存款够了提醒" });
+  await expect(paused.getByTestId("automation-item-trigger")).toHaveCount(0);
+  await expect(paused.getByTestId("automation-detail-trigger")).toHaveText(`已暂停（${rule}）`);
+  await paused.getByTestId("automation-edit").click();
+  await expect(editor.getByTestId("automation-state-trigger-enabled")).not.toBeChecked();
+  await expect(editor.getByTestId("automation-state-trigger-rule")).toHaveText(rule);
+});
+
+test("a state condition on a plugin's namespace shows the plugin's name, not its id (ADR 075 review)", async ({ page }) => {
+  // 装着的插件（预览里的音乐插件）显示插件名；没装的（上面的 farm）照 id
+  await page.addInitScript(() => {
+    (window as unknown as { __kotoneAutomationSeed: unknown }).__kotoneAutomationSeed = [{
+      name: "在放歌提醒", source: 'say("在放歌")',
+      on: { state: "music", when: "playing ~= nil", enabled: true },
+    }];
+  });
+  const automation = await openAutomation(page);
+  const item = automation.getByTestId("automation-item").filter({ hasText: "在放歌提醒" });
+  await expect(item.getByTestId("automation-item-trigger")).toHaveText("状态条件 · 网易云音乐 · playing ~= nil");
+});

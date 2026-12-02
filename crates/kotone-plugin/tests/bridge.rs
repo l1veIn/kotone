@@ -459,10 +459,21 @@ async fn state(transport: Transport) {
     let plugins = rig.host.kotone_state();
     assert_eq!(plugins[0]["id"], id);
     assert_eq!(plugins[0]["status"], "running");
-    assert_eq!(
-        plugins[0]["sources"],
-        json!([{"source": "live", "available": false, "reason": "客户端没开"}])
-    );
+    // 第三方插件（独立进程的这一种）报的原因是它写的字：不进可信的 kotone 命名空间（ADR 075 第 3 期审查），只留有没有
+    let expected = match transport {
+        Transport::InProcess => {
+            json!([{"source": "live", "available": false, "reason": "客户端没开"}])
+        }
+        Transport::Stdio => json!([{"source": "live", "available": false}]),
+    };
+    assert_eq!(plugins[0]["sources"], expected);
+    match transport {
+        Transport::InProcess => assert!(plugins[0].get("thirdParty").is_none()),
+        Transport::Stdio => {
+            assert_eq!(plugins[0]["thirdParty"], true);
+            assert_eq!(plugins[0]["name"], id, "名字是它写的：换成 id");
+        }
+    }
     let out = rig
         .call("source", json!({"source": "nope", "available": true}))
         .await;
@@ -476,6 +487,14 @@ async fn state(transport: Transport) {
     rig.wait_for(Status::Retrying).await;
     assert_eq!(rig.host.state_of(id), None, "崩了就清空");
     assert_eq!(rig.host.kotone_state()[0]["sources"], json!([]));
+    // 第三方插件崩了的原因（可能带它自己输出的字）：kotone 命名空间里只有固定的话
+    if let Transport::Stdio = transport {
+        let reason = rig.host.kotone_state()[0]["reason"].clone();
+        assert!(
+            reason.is_null() || reason == kotone_plugin::host::fixed_reason(Status::Retrying),
+            "{reason}"
+        );
+    }
     rig.wait_for(Status::Running).await;
 
     // 停了：清空

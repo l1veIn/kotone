@@ -1073,8 +1073,35 @@ mod tests {
         let draw = "draw{shapes = {{type = \"rect\" | \"circle\" | \"arrow\" | \"text\" | \"highlight\", …}}, space = \"game\" | \"screen\", key = k, ttl_ms = n, color = \"#RRGGBB\", allow_in_avoid_zone = true} draws marks on the player's screen like overlay.draw (0..1 coordinates of the game window like every other function — the foreground game, the same view game.look sees, so it needs a game in front; space = \"screen\" uses the whole screen instead; rect / highlight x, y, w, h, circle x, y, r, arrow x1, y1, x2, y2, text x, y, text; click-through, gone after ttl_ms (default 5000, at most 30000); at most 12 on screen per program (more are cut off), highlight fill at most a quarter of the screen, at most 20 draws a second; marks over an avoid zone such as the minimap are skipped unless allow_in_avoid_zone) → key, or nil, reason when nothing could be drawn; clear(key) / clear() removes this program's own marks → how many. ";
         assert_eq!(text.matches(draw).count(), 1, "074 第 2 期那一句");
         let text = text.replacen(draw, "", 1);
+        // ADR 075 第 3 期：draw 那一句后面多了一句程序里的 state(path)（桌面端的快照测试同样去掉，STATE_075_3）
+        let state = "state(path) reads Kotone's shared world state table at once (the same data and rules as the tool state.get, no wait): path is a namespace (kotone or a plugin id) then fields, e.g. state(\"kotone.playing\"), state(\"<plugin id>.me.gold\"), brackets for keys with dots: state('<plugin id>.watches[\"<event>\"].status') → a read-only copy (table, number, boolean or text), nil when nothing is there, or nil, reason; in a third-party plugin's namespace text values are nil and only the fields its [state] schema declares are there (look them up with state.schema). ";
+        assert_eq!(text.matches(state).count(), 1, "075 第 3 期那一句");
+        let text = text.replacen(state, "", 1);
 
         listed[run]["description"] = json!(text);
+        // ADR 075 第 3 期（桌面端的快照测试 as_before_075_3 同样还原）：automation.save 的说明多了状态条件触发那一段
+        // （WHEN_075_3），on 多了 state / when / forSecs / resetWhen 四个字段和一句说明、event 不再必写；automation.runs 的说明
+        // 多了执行记录的 when（RUNS_WHEN_075_3）。先查改的正是这几处，再还原
+        let save = at(&listed, "kotone_automation_save");
+        let when = " Or on {state: namespace (kotone or a plugin id; its fields from state.schema), when: a read-only Luau condition on that namespace's snapshot (top-level fields are globals, e.g. \"me.gold >= 3000 and me.alive\"; comparisons and the pure functions math, string, type, tonumber, tostring, pairs, ipairs, next, select, rawequal, rawlen, rawget only — calling anything else, or a condition that never ends, is refused when saving), forSecs?: seconds it must keep holding (0-3600), resetWhen?: a condition that must turn true before it can fire again (without it, it re-arms as soon as the condition turns false), enabled} runs it once at the moment the condition turns true (ADR 075): not again while it stays true; re-armed when the namespace is cleared (its plugin stopped or crashed) and when a match of a game its plugin covers starts or that game exits (the games in the plugin's manifest, even when the plugin id differs from the game id; not when a match ends); a condition that is already true when saved fires only after it turns false and true again; the run record carries the condition as when {state, when, forSecs}. Inside any program state(path) reads the table directly.";
+        let text = listed[save]["description"].as_str().unwrap().to_string();
+        assert_eq!(text.matches(when).count(), 1, "075 第 3 期那一段");
+        listed[save]["description"] = json!(text.replacen(when, "", 1));
+        let on = listed[save]["inputSchema"]["properties"]["on"]
+            .as_object_mut()
+            .unwrap();
+        assert!(on.remove("description").is_some(), "on 上多了一句说明");
+        let properties = on["properties"].as_object_mut().unwrap();
+        for field in ["state", "when", "forSecs", "resetWhen"] {
+            assert!(properties.remove(field).is_some(), "on 多了 {field}");
+        }
+        assert!(on.get("required").is_none(), "event 不再必写");
+        on.insert("required".into(), json!(["event"]));
+        let runs = at(&listed, "kotone_automation_runs");
+        let runs_when = ", when {state, when, forSecs} when a state condition triggered it";
+        let text = listed[runs]["description"].as_str().unwrap().to_string();
+        assert_eq!(text.matches(runs_when).count(), 1, "075 第 3 期那一句");
+        listed[runs]["description"] = json!(text.replacen(runs_when, "", 1));
         // kotone_call 说明里举的例子跟着改了名
         let call = at(&listed, "kotone_call");
         let text = listed[call]["description"]

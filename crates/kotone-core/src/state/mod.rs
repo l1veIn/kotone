@@ -24,8 +24,8 @@ use std::sync::OnceLock;
 pub use eval::{EvalError, EvalLimits, Evaluator, MAX_CONDITION_LEN};
 pub use schema::{Field, NamespaceSchema};
 pub use store::{
-    merge_patch, parse_path, Change, ChangeKind, Frame, Limits, Snapshot, StateError, StateStore,
-    StateSubscription, UpdateError, Written, MAX_BYTES, MAX_FRAMES_PER_SEC,
+    merge_patch, parse_path, split_path, Change, ChangeKind, Frame, Limits, Snapshot, StateError,
+    StateStore, StateSubscription, StateWaker, UpdateError, Written, MAX_BYTES, MAX_FRAMES_PER_SEC,
 };
 
 /// 地基自己的命名空间。

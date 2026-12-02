@@ -17,7 +17,8 @@
 //! （[`HOLD_KEY_063_1`]，在 [`before_061`] 里去掉）；ADR 056 第 4 期跟着多了一句“听一句”（[`LISTEN_056_4`]，同样去掉）。
 //! “听一句”在目录里的那一条（`hearing.listen`）出口都关着，哪个出口都不列。ADR 074 第 2 期：她的清单里多了屏幕标注
 //! `overlay.draw` / `overlay.clear`（外部 Agent 也有），程序里 `tool()` 找不到它们（程序用 `draw{}` / `clear()`），
-//! `automation.run` 的说明里多了一句 `draw` / `clear`（[`DRAW_074_2`]）——逐项写在 [`as_before_074_2`] 里。
+//! `automation.run` 的说明里多了一句 `draw` / `clear`（[`DRAW_074_2`]）——逐项写在 [`as_before_074_2`] 里。ADR 075 第 3 期
+//! 自动化多了状态条件触发和程序里的 `state(path)`（[`as_before_075_3`]）。
 //! 快照只在登记前生成过一次，不重新生成：出口以后再变，就在这里写明变了什么。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -320,6 +321,15 @@ const LISTEN_056_4: &str = "listen(\"release\" | \"silence\" | \"again\" | \"aut
 /// 不变。写死在这里（不从目录推），目录改了这里要跟着改。
 const DRAW_074_2: &str = "draw{shapes = {{type = \"rect\" | \"circle\" | \"arrow\" | \"text\" | \"highlight\", …}}, space = \"game\" | \"screen\", key = k, ttl_ms = n, color = \"#RRGGBB\", allow_in_avoid_zone = true} draws marks on the player's screen like overlay.draw (0..1 coordinates of the game window like every other function — the foreground game, the same view game.look sees, so it needs a game in front; space = \"screen\" uses the whole screen instead; rect / highlight x, y, w, h, circle x, y, r, arrow x1, y1, x2, y2, text x, y, text; click-through, gone after ttl_ms (default 5000, at most 30000); at most 12 on screen per program (more are cut off), highlight fill at most a quarter of the screen, at most 20 draws a second; marks over an avoid zone such as the minimap are skipped unless allow_in_avoid_zone) → key, or nil, reason when nothing could be drawn; clear(key) / clear() removes this program's own marks → how many. ";
 
+/// ADR 075 第 3 期 `automation.run` 的说明里多的一句：程序里的 `state(path)`。
+const STATE_075_3: &str = "state(path) reads Kotone's shared world state table at once (the same data and rules as the tool state.get, no wait): path is a namespace (kotone or a plugin id) then fields, e.g. state(\"kotone.playing\"), state(\"<plugin id>.me.gold\"), brackets for keys with dots: state('<plugin id>.watches[\"<event>\"].status') → a read-only copy (table, number, boolean or text), nil when nothing is there, or nil, reason; in a third-party plugin's namespace text values are nil and only the fields its [state] schema declares are there (look them up with state.schema). ";
+
+/// ADR 075 第 3 期 `automation.save` 的说明里多的一段：状态条件触发 `on {state, when, forSecs, resetWhen}`。
+const WHEN_075_3: &str = " Or on {state: namespace (kotone or a plugin id; its fields from state.schema), when: a read-only Luau condition on that namespace's snapshot (top-level fields are globals, e.g. \"me.gold >= 3000 and me.alive\"; comparisons and the pure functions math, string, type, tonumber, tostring, pairs, ipairs, next, select, rawequal, rawlen, rawget only — calling anything else, or a condition that never ends, is refused when saving), forSecs?: seconds it must keep holding (0-3600), resetWhen?: a condition that must turn true before it can fire again (without it, it re-arms as soon as the condition turns false), enabled} runs it once at the moment the condition turns true (ADR 075): not again while it stays true; re-armed when the namespace is cleared (its plugin stopped or crashed) and when a match of a game its plugin covers starts or that game exits (the games in the plugin's manifest, even when the plugin id differs from the game id; not when a match ends); a condition that is already true when saved fires only after it turns false and true again; the run record carries the condition as when {state, when, forSecs}. Inside any program state(path) reads the table directly.";
+
+/// ADR 075 第 3 期 `automation.runs` 的说明里多的一句：执行记录带着触发它的状态条件。
+const RUNS_WHEN_075_3: &str = ", when {state, when, forSecs} when a state condition triggered it";
+
 /// 这条说明在 ADR 061 第 2 期改名以前的样子（先去掉 ADR 063 第 1 期加的那一句 [`HOLD_KEY_063_1`] 和 ADR 056 第 4 期加的
 /// [`LISTEN_056_4`]，再照 `REWORDED_IN_061` 还原）。
 fn before_061(tool: &str) -> String {
@@ -335,6 +345,12 @@ fn before_061(tool: &str) -> String {
         text = text.replacen(LISTEN_056_4, "", 1);
         assert_eq!(text.matches(DRAW_074_2).count(), 1, "074 第 2 期那一句");
         text = text.replacen(DRAW_074_2, "", 1);
+        assert_eq!(text.matches(STATE_075_3).count(), 1, "075 第 3 期那一句");
+        text = text.replacen(STATE_075_3, "", 1);
+    }
+    if tool == "automation.save" {
+        assert_eq!(text.matches(WHEN_075_3).count(), 1, "075 第 3 期那一段");
+        text = text.replacen(WHEN_075_3, "", 1);
     }
     for (t, now, before) in kotone_core::catalog::host::REWORDED_IN_061 {
         if *t == tool {
@@ -824,6 +840,55 @@ fn as_before_075_1(mut current: Value) -> Value {
     current
 }
 
+/// ADR 075 第 3 期有意的变化：`automation.save` 的 `on` 多了状态条件触发的四个字段（`state`、`when`、`forSecs`、`resetWhen`），
+/// `event` 不再必写（两种写法二选一，`on` 上多了一句说明）；说明里多的一段在 [`before_061`] 里去掉（[`WHEN_075_3`]）。
+/// `automation.runs` 的说明里多了执行记录的 `when`（[`RUNS_WHEN_075_3`]）。`automation.run` 的说明里多的 `state(path)` 也在
+/// [`before_061`] 里去掉（[`STATE_075_3`]）。先查是这个样子，再还原。
+fn as_before_075_3(mut current: Value) -> Value {
+    use kotone_core::catalog::host as h;
+    let catalog = super::catalog::catalog();
+    let save = catalog.get(h::TOOL_AUTOMATION_SAVE).unwrap();
+    let mut before = save.input.clone();
+    let on = before["properties"]["on"].as_object_mut().unwrap();
+    assert!(on.remove("description").is_some(), "on 上多了一句说明");
+    let properties = on["properties"].as_object_mut().unwrap();
+    for field in ["state", "when", "forSecs", "resetWhen"] {
+        assert!(properties.remove(field).is_some(), "on 多了 {field}");
+    }
+    assert!(on.get("required").is_none(), "event 不再必写");
+    on.insert("required".into(), json!(["event"]));
+    let runs = catalog.get(h::TOOL_AUTOMATION_RUNS).unwrap();
+    assert_eq!(runs.description.matches(RUNS_WHEN_075_3).count(), 1);
+    let runs_before = runs.description.replacen(RUNS_WHEN_075_3, "", 1);
+    // 她的清单
+    let list = current["companion"].as_array_mut().unwrap();
+    let at = position(list, h::TOOL_AUTOMATION_SAVE);
+    let mut parameters = save.input.clone();
+    parameters["type"] = json!("object");
+    assert_eq!(list[at]["parameters"], parameters);
+    let mut parameters = before.clone();
+    parameters["type"] = json!("object");
+    list[at]["parameters"] = parameters;
+    let at = position(list, h::TOOL_AUTOMATION_RUNS);
+    assert_eq!(
+        list[at]["description"],
+        json!(fingerprint(&runs.description))
+    );
+    list[at]["description"] = json!(fingerprint(&runs_before));
+    // 外部 Agent
+    let list = current["external"].as_array_mut().unwrap();
+    let at = position(list, h::TOOL_AUTOMATION_SAVE);
+    assert_eq!(list[at]["inputSchema"], save.input);
+    list[at]["inputSchema"] = before;
+    let at = position(list, h::TOOL_AUTOMATION_RUNS);
+    assert_eq!(
+        list[at]["description"],
+        json!(fingerprint(&runs.description))
+    );
+    list[at]["description"] = json!(fingerprint(&runs_before));
+    current
+}
+
 #[test]
 fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let settings = Settings::default();
@@ -832,7 +897,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
     let current = as_before_062_3(as_before_062_2(as_before_074_2(as_before_067_2(
-        as_before_073_2(as_before_075_1(current)),
+        as_before_073_2(as_before_075_1(as_before_075_3(current))),
     ))));
     let current = as_before_061_2(without_new_state(current), &before);
     let current = as_before_061_4(current, &before);

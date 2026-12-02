@@ -229,6 +229,8 @@ fn set_state(app: &AppHandle, state: WakeState) {
         let changed = rt.state.lock().unwrap().replace(state.clone()) != Some(state);
         if changed {
             let _ = app.emit("kotone://wake-status", status(app));
+            // 唤醒词在不在听：写进状态表的 kotone 命名空间（ADR 075 第 3 期）
+            crate::foundation::catalog::live_changed();
         }
     }
 }

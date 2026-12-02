@@ -249,8 +249,8 @@ fn a_hotkey_automation_needs_a_declared_hotkey() {
     assert_eq!(report.count(Level::Fail), 0, "{:#?}", report.sections);
 }
 
-/// 自带自动化的说明（ADR 067 第 2 期）：`on.when`（ADR 075）还不能用、不认识的键、参数 id 里有 `-`、`secret` 参数、触发写错，都是 ✗，
-/// 不悄悄忽略；写对的过。
+/// 自带自动化的说明（ADR 067 第 2 期）：`on.when` 写错（ADR 075 第 3 期起能用，这一条以前是“还不能用”）、不认识的键、参数 id
+/// 里有 `-`、`secret` 参数、触发写错，都是 ✗，不悄悄忽略；写对的过（`on.when` 写对的也过）。
 #[test]
 fn automation_headers_follow_the_standard() {
     let dir = copy();
@@ -262,7 +262,16 @@ fn automation_headers_follow_the_standard() {
         .unwrap();
     };
     let cases = [
-        ("gold", "on = { state = \"farm\", when = \"gold >= 3000\" }", "ADR 075"),
+        ("gold", "on = { state = \"farm\" }", "on.when 要写一条条件"),
+        (
+            "mixed",
+            "on = { state = \"farm\", when = \"gold >= 3000\", event = [\"farm.ripe\"] }",
+            "不和 event",
+        ),
+        ("space", "on = { state = \"Farm Two\", when = \"gold >= 3000\" }", "on.state"),
+        ("under", "on = { state = \"my_plugin\", when = \"gold >= 3000\" }", "on.state"),
+        ("trail", "on = { state = \"farm-\", when = \"gold >= 3000\" }", "on.state"),
+        ("long", "on = { state = \"farm\", when = \"gold >= 3000\", for_secs = -1 }", "on.for_secs"),
         ("colour", "colour = \"red\"", "不认识的键 colour"),
         ("typo", "on = { evnt = [\"farm.ripe\"] }", "on 里不认识的键 evnt"),
         ("empty", "on = { event = [] }", "至少要写一种事件"),
@@ -303,6 +312,19 @@ fn automation_headers_follow_the_standard() {
     std::fs::write(
         dir.path().join("automations/morning.luau"),
         "--[[kotone\nid = \"morning\"\nname = \"早上提醒\"\ndescription = \"每天早上说一句\"\nschedule = \"0 8 * * *\"\non = { event = \"farm.ripe\", once_per_match = true }\n]]\nsay(\"早\")\n",
+    )
+    .unwrap();
+    // on.when 写对的（ADR 075 第 3 期）
+    std::fs::write(
+        dir.path().join("automations/rich.luau"),
+        "--[[kotone
+id = \"rich\"
+name = \"钱够了\"
+description = \"存款够了说一句\"
+on = { state = \"farm\", when = \"me.gold >= 3000\", for_secs = 3, reset_when = \"me.gold < 2500\" }
+]]
+say(\"钱够了\")
+",
     )
     .unwrap();
     let report = validate_path(dir.path(), &Rules::default()).unwrap();

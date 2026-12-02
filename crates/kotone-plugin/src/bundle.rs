@@ -4,7 +4,7 @@
 //! - `skills/<名字>/SKILL.md`（有就查）：开头的 frontmatter 有 `name`（和文件夹同名）和 `description`；
 //! - `automations/*.luau`（有就查）：开头的 `--[[kotone … ]]` 说明是 TOML，`id`（和文件名同名）、`name` 有，
 //!   `[[params]]` 和设置共用同一种字段检查（[`check_fields`]），另加自动化参数自己的规矩（id 是 `args.<id>`：不能有 `-`；不能是
-//!   `secret`、不分组，每个都要有 `default`）；触发 `on` / `schedule` / `hotkey` 的写法；`on.when`（ADR 075）还不能用，报 ✗；
+//!   `secret`、不分组，每个都要有 `default`）；触发 `on` / `schedule` / `hotkey` 的写法；`on.when`（ADR 075 第 3 期）只查写法；
 //!   不认识的键报 ✗；程序读的 `args.<名字>` 既不是参数、也不是触发它的事件 `data` 里的字段时提醒（!）。
 //!   Kotone 读这些文件的那一份在自动化那一块（`kotone_script::bundled`），两边的规矩由外壳的测试对拍。
 //! - `messages/*.json`（有就查）：每个是“键 → 字”的 JSON 对象；写了 `[i18n] default` 就要有那个语言的文件。
@@ -454,7 +454,8 @@ pub const AUTOMATION_ON_KEYS: [&str; 7] = [
     "cooldown_seconds",
 ];
 
-/// `on` 里属于 ADR 075 状态边沿触发（`on.when`）的键：格式留了位置，Kotone 还不认，报 ✗。
+/// `on` 里属于 ADR 075 状态边沿触发（`on.when`，第 3 期起能用）的键：`state`、`when` 必写，`for_secs`、`reset_when` 可选，
+/// 不和事件触发的键混着写。这里只查写法（条件是不是合法的只读表达式由 Kotone 装上时用求值器查）。
 pub const AUTOMATION_WHEN_KEYS: [&str; 4] = ["state", "when", "for_secs", "reset_when"];
 
 /// 自动化的触发写法有什么不对（`on`、`schedule`、`hotkey`），一条一句。
@@ -473,10 +474,7 @@ fn trigger_problems(rest: &BTreeMap<String, Value>) -> Vec<String> {
                     .keys()
                     .any(|k| AUTOMATION_WHEN_KEYS.contains(&k.as_str()))
                 {
-                    out.push(
-                        "on.when（按状态变化触发）要等 ADR 075 做好才能用，现在先写 on.event / schedule / hotkey"
-                            .into(),
-                    );
+                    out.extend(when_problems(on));
                 }
                 for key in on.keys() {
                     if !AUTOMATION_ON_KEYS.contains(&key.as_str())
@@ -517,6 +515,42 @@ fn trigger_problems(rest: &BTreeMap<String, Value>) -> Vec<String> {
         });
         if !ok {
             out.push("hotkey 要写成 { press = \"tap\" } 或 { press = \"hold\" }".into());
+        }
+    }
+    out
+}
+
+/// 状态条件触发（`on.when`，ADR 075 第 3 期）的写法。
+fn when_problems(on: &serde_json::Map<String, Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    if on.keys().any(|k| AUTOMATION_ON_KEYS.contains(&k.as_str())) {
+        out.push(
+            "on.when（按状态条件触发）只写 state、when、for_secs、reset_when，不和 event、game、match、for、mode、once_per_match、cooldown_seconds 混着写"
+                .into(),
+        );
+    }
+    let namespace = on.get("state").and_then(Value::as_str).map(str::trim);
+    // 命名空间就是 `kotone` 或插件 id：和插件 id 同一套写法（[`crate::naming::valid_id`]，Kotone 那边的
+    // `kotone_core::state::valid_namespace` 也是这一套），两边对拍的测试在外壳（automation/bundled/tests.rs）
+    let namespace_ok = namespace.is_some_and(crate::naming::valid_id);
+    if !namespace_ok {
+        out.push(format!(
+            "on.state 要写状态表里的命名空间：kotone 或插件 id（小写字母、数字和连字符 -，1 到 {} 个字，不以 - 开头或结尾）",
+            crate::naming::MAX_ID_LEN
+        ));
+    }
+    for key in ["when", "reset_when"] {
+        match on.get(key) {
+            None if key == "reset_when" => {}
+            Some(Value::String(c)) if !c.trim().is_empty() && c.len() <= 500 => {}
+            _ => out.push(format!(
+                "on.{key} 要写一条条件（Luau 表达式，例如 \"me.gold >= 3000\"，最多 500 字节）"
+            )),
+        }
+    }
+    if let Some(secs) = on.get("for_secs") {
+        if !secs.as_u64().is_some_and(|s| s <= 3600) {
+            out.push("on.for_secs 要写 0 到 3600 的整数（条件要连续成立几秒）".into());
         }
     }
     out

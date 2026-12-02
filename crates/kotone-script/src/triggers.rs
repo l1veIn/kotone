@@ -3,9 +3,9 @@
 //! ADR 067 第 1 期从 `kotone-core` 搬进 `kotone-script`；保存时“这个触发现在不会发生”的提醒（[`TriggerNotes`]）也跟着从事件目录
 //! 搬来（事件目录在地基，不认得触发的样子）。
 //!
-//! 以后（ADR 075 第 3 期）的第四种触发 `on.when`（状态边沿触发：`on = { state = "<命名空间>", when = "…", for_secs = n,
-//! reset_when = "…" }`）也接在这个文件：触发的样子挨着 [`EventTrigger`]，每条的边沿状态（`was_true`、`true_since`）挨着
-//! [`Triggers`] 的记账。这一期只留位置，不做任何行为。
+//! ADR 075 第 3 期的第四种触发 `on.when`（状态边沿触发：`on = { state = "<命名空间>", when = "…", for_secs = n,
+//! reset_when = "…" }`）在 [`state`]：触发的样子 [`StateTrigger`]、每条的边沿状态 [`WhenEdges`]、订阅 [`WhenWatch`]。
+//! 自动化的 `on` 是两种之一（[`Trigger`]）。
 //!
 //! 照搬的做法：`from` / `to` / `for`（Home Assistant）；事件数据的子集匹配、数组表示“或”（AWS EventBridge）。
 
@@ -16,6 +16,122 @@ use serde_json::{Map, Value};
 
 use kotone_core::bus::{type_matches, Event};
 use kotone_core::catalog::{CatalogEntry, EventCatalog};
+use kotone_core::state::Evaluator;
+
+pub mod state;
+
+pub use state::{
+    check_now, match_switched, validate_state_trigger, ArmedWhen, GamePlugins, SaveCheck,
+    StateTrigger, WhenAsks, WhenCause, WhenEdges, WhenFire, WhenWatch, ASK_WINDOW_MS, MAX_OVERRUNS,
+};
+
+/// 自动化的 `on`：事件触发（`on.event`，[`EventTrigger`]）或状态条件触发（`on.when`，[`StateTrigger`]，ADR 075 第 3 期）。
+/// JSON 里就是那个触发本身（不加标签）：写了 `state` / `when` / `forSecs` / `resetWhen`（或 `for_secs` / `reset_when`）的是
+/// 状态条件，别的按事件触发读（`automations.json` 里原来的样子一个字节都不变）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Trigger {
+    Event(EventTrigger),
+    State(StateTrigger),
+}
+
+/// 状态条件触发才有的键。
+const STATE_KEYS: &[&str] = &[
+    "state",
+    "when",
+    "forSecs",
+    "for_secs",
+    "resetWhen",
+    "reset_when",
+];
+
+impl<'de> Deserialize<'de> for Trigger {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let value = Value::deserialize(deserializer)?;
+        let state = value
+            .as_object()
+            .is_some_and(|map| map.keys().any(|k| STATE_KEYS.contains(&k.as_str())));
+        if state {
+            serde_json::from_value(value)
+                .map(Trigger::State)
+                .map_err(D::Error::custom)
+        } else {
+            serde_json::from_value(value)
+                .map(Trigger::Event)
+                .map_err(D::Error::custom)
+        }
+    }
+}
+
+impl From<EventTrigger> for Trigger {
+    fn from(trigger: EventTrigger) -> Self {
+        Trigger::Event(trigger)
+    }
+}
+
+impl From<StateTrigger> for Trigger {
+    fn from(trigger: StateTrigger) -> Self {
+        Trigger::State(trigger)
+    }
+}
+
+impl Trigger {
+    pub fn as_event(&self) -> Option<&EventTrigger> {
+        match self {
+            Trigger::Event(t) => Some(t),
+            Trigger::State(_) => None,
+        }
+    }
+
+    pub fn as_event_mut(&mut self) -> Option<&mut EventTrigger> {
+        match self {
+            Trigger::Event(t) => Some(t),
+            Trigger::State(_) => None,
+        }
+    }
+
+    pub fn as_state(&self) -> Option<&StateTrigger> {
+        match self {
+            Trigger::State(t) => Some(t),
+            Trigger::Event(_) => None,
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        match self {
+            Trigger::Event(t) => t.enabled,
+            Trigger::State(t) => t.enabled,
+        }
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) {
+        match self {
+            Trigger::Event(t) => t.enabled = enabled,
+            Trigger::State(t) => t.enabled = enabled,
+        }
+    }
+
+    /// 同一个自动化还在跑时又触发了怎么办（状态条件触发：正在跑就不管新的）。
+    pub fn mode(&self) -> RunMode {
+        match self {
+            Trigger::Event(t) => t.mode,
+            Trigger::State(_) => RunMode::Single,
+        }
+    }
+}
+
+/// 保存前检查并整理一个 `on`（两种都在这里）：事件触发照 [`validate_trigger`]，状态条件照 [`validate_state_trigger`]。
+pub fn validate_on(
+    trigger: &Trigger,
+    events: &EventCatalog,
+    evaluator: &dyn Evaluator,
+) -> Result<Trigger, String> {
+    match trigger {
+        Trigger::Event(t) => validate_trigger(t, events).map(Trigger::Event),
+        Trigger::State(t) => validate_state_trigger(t, evaluator).map(Trigger::State),
+    }
+}
 
 /// 同一个自动化还在跑时又触发了怎么办（照 Home Assistant 的 mode）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -30,11 +146,7 @@ pub enum RunMode {
     Queued,
 }
 
-/// 自动化的 `on`：哪些事发生时运行。
-///
-/// 现在只有事件触发（`on.event`）。ADR 075 第 3 期的 `on.when`（状态条件从假变真的那一刻触发，带 `for_secs` 防抖、`reset_when`
-/// 回差）接在这里：到时加它自己的字段（或者旁边一个 `StateTrigger`），校验接 [`validate_trigger`]，求值接地基的状态表
-/// （`kotone_core::state`，075 第 1 期）。这一期不加字段（`deny_unknown_fields`：`automations.json` 的格式一个字节都不变）。
+/// 自动化的事件触发（`on.event`）：哪些事发生时运行。状态条件触发（`on.when`）见 [`StateTrigger`]，两种合起来是 [`Trigger`]。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EventTrigger {
@@ -195,10 +307,8 @@ struct Waiting {
 /// 按游戏事件触发的执行里，每个自动化每局最多叫她几次（`ask()`，每次花一次 AI 调用，ADR 045 D2）。
 pub const ASKS_PER_MATCH: u32 = 3;
 
-/// `for` 的等待、每局次数、冷却、每局叫她几次的记账。一局结束（或游戏退出）时这个游戏的次数清零。
-///
-/// ADR 075 第 3 期 `on.when` 的边沿状态（每条一个 `{ was_true, true_since }`，命名空间清空 / 换局时复位）以后也记在这里，
-/// 和 `for` 的等待同一处；这一期没有。
+/// `for` 的等待、每局次数、冷却、每局叫她几次的记账。一局结束（或游戏退出）时这个游戏的次数清零。`on.when` 的边沿状态在
+/// [`WhenEdges`]（另一个线程，订阅的是状态表不是总线）。
 #[derive(Debug, Default)]
 pub struct Triggers {
     waiting: Vec<Waiting>,
@@ -368,6 +478,9 @@ impl TriggerNotes for EventCatalog {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod state_tests;
 
 #[cfg(test)]
 mod games_tests;

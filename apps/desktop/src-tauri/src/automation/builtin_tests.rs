@@ -111,7 +111,7 @@ fn builtin_automations_are_parsed_and_checked() {
     assert_eq!(a.body.trim(), "ask(\"x\")");
     assert_eq!(a.params[0].short(), "win");
     assert_eq!(a.params[0].default, Some(Value::Bool(false)));
-    let trigger = a.on.as_ref().unwrap();
+    let trigger = a.on.as_ref().unwrap().as_event().unwrap();
     assert_eq!(trigger.event, ["lol.done"]);
     assert!(
         !a.default_enabled,

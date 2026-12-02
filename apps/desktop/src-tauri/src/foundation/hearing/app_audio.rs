@@ -107,7 +107,10 @@ pub fn start(app: &AppHandle, owner: &str, arguments: &Value) -> Result<Value, S
     let model = listen_model(app)?;
     stop_owner(app, owner);
 
-    start_listener(app, owner, app_name, trees, model)
+    let started = start_listener(app, owner, app_name, trees, model);
+    // 谁在听变了：写进状态表的 kotone 命名空间（ADR 075 第 3 期）
+    crate::foundation::catalog::live_changed();
+    started
 }
 
 /// 本地模型没加载就先加载（和聊天页的呼叫按钮一样：玩家要用识别了，ADR 056）。在识别线程里调（会等）。
@@ -338,6 +341,7 @@ pub fn stop_owner(app: &AppHandle, owner: &str) -> bool {
         if active(app).is_empty() {
             crate::bubble::listening_to(app, None);
         }
+        crate::foundation::catalog::live_changed();
     }
     stopped
 }
@@ -368,6 +372,7 @@ pub fn stop_local(app: &AppHandle) {
     if active(app).is_empty() {
         crate::bubble::listening_to(app, None);
     }
+    crate::foundation::catalog::live_changed();
 }
 
 /// 全部停掉（Kotone 退出）。

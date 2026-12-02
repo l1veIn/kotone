@@ -26,6 +26,7 @@ pub(crate) mod host_tools;
 mod hotkeys;
 pub(crate) mod live;
 mod on_event;
+mod on_when;
 mod program;
 
 pub use live::{LaunchesClosed, Programs};
@@ -35,6 +36,7 @@ pub(crate) use hotkeys::{hotkeys_to_automations, saved_hotkey_state};
 pub(crate) use program::program_chat_for_test;
 
 pub use on_event::start as start_triggers;
+pub use on_when::start as start_state_triggers;
 
 use kotone_core::input_lock::{InputLock, ProgramPresence};
 use std::collections::BTreeMap;
@@ -59,7 +61,7 @@ use kotone_script::runs::{ProgramAction, ProgramReport, Run, RunStatus, RunTarge
 use kotone_script::schedule::{
     AutomationScheduler, ProgramLauncher, MAX_RUNNING_PROGRAMS, MAX_SOURCE_CHARS,
 };
-use kotone_script::triggers::TriggerNotes;
+use kotone_script::triggers::{TriggerNotes, WhenCause};
 use kotone_script::{Cancel, Limits, Outcome, ScriptHost};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
@@ -732,49 +734,81 @@ pub fn start(
     request: ProgramRequest<'_>,
     due_at_ms: u64,
 ) -> Result<Value, String> {
-    schedule(app, caller, request, None, None, None, due_at_ms)
+    schedule(app, caller, request, None, Cause::default(), due_at_ms)
 }
 
 /// [`start`]，带上保存的自动化对这份程序的确认（`confirmed`，临时程序是 None）和触发它的游戏事件（按事件触发的执行：
 /// 随执行记录保存，`ask()` 交给她时附上，ADR 045 D8）。程序里调的工具先查一遍（[`ToolRules::check`]）：等你确认的、
 /// 调不了的不安排，原因交给发起方。
+/// 这一次是怎么来的（随执行记录存）：游戏事件触发的带事件，状态条件触发的带条件（ADR 075 第 3 期），热键触发的带这个键；
+/// 手动、定时、她调的都没有。
+#[derive(Default)]
+pub(crate) struct Cause {
+    pub event: Option<Event>,
+    pub when: Option<WhenCause>,
+    pub hotkey: Option<ThisKey>,
+}
+
 fn schedule(
     app: &AppHandle,
     caller: &Caller,
     request: ProgramRequest<'_>,
     confirmed: Option<&Confirmed>,
-    event: Option<Event>,
-    hotkey: Option<ThisKey>,
+    cause: Cause,
     due_at_ms: u64,
 ) -> Result<Value, String> {
-    let source = check_source(request.source)?;
     // 这条程序自己算谁（临时程序还没有执行记录 id，先用占位的；谁写的照实）
     let program = program::caller_of(app, request.automation_id.as_deref(), "new-run", caller);
+    let action = prepare(
+        request,
+        confirmed,
+        cause,
+        &program,
+        ToolRules::now(app),
+        &kotone_core::permissions::store::table(),
+        foreground_target_info,
+    )?;
+    let label = action.target.as_ref().map(|t| t.label.clone());
+    let run = scheduler(app)?.schedule_program(caller, action, due_at_ms)?;
+    Ok(scheduled_json(&run, label.as_deref()))
+}
+
+/// 安排之前的那几道（[`schedule`] 和状态条件触发的 [`when_action`] 共用；不依赖 AppHandle）：程序先检查；程序里调的工具照
+/// `rules`（这条程序的作者那一行）查一遍（等你确认的、调不了的不排）；插件带的自动化自己按键要授权（`table`，ADR 067 第 3 期）；
+/// 用到游戏窗口的绑前台（`foreground`，前台要是允许自动化输入的游戏）。排得上的给要交给调度器的那一份。
+fn prepare(
+    request: ProgramRequest<'_>,
+    confirmed: Option<&Confirmed>,
+    cause: Cause,
+    program: &Caller,
+    rules: ToolRules,
+    table: &kotone_core::permissions::Table,
+    foreground: impl FnOnce() -> Result<(RunTarget, WindowInfo), String>,
+) -> Result<ProgramAction, String> {
+    let Cause {
+        event,
+        when,
+        hotkey,
+    } = cause;
+    let source = check_source(request.source)?;
     if !library::tools_called(source)?.is_empty() {
-        ToolRules::now(app)
-            .for_caller(&program)
-            .check(source, confirmed)?;
+        rules.for_caller(program).check(source, confirmed)?;
     }
     // 插件带的自动化自己按键、点鼠标：第三方要玩家确认过（ADR 067 第 3 期）
-    grants::input_allowed(&kotone_core::permissions::store::table(), &program, source)?;
-    let target = window_target(source, foreground_target_info, |process| {
-        crate::plugins::game_library::game_tools::input_allowed(&program, process)
+    grants::input_allowed(table, program, source)?;
+    let target = window_target(source, foreground, |process| {
+        crate::plugins::game_library::game_tools::input_allowed(program, process)
     })?;
-    let label = target.as_ref().map(|t| t.label.clone());
-    let run = scheduler(app)?.schedule_program(
-        caller,
-        ProgramAction {
-            name: request.name.to_string(),
-            source: source.to_string(),
-            automation_id: request.automation_id,
-            args: request.args,
-            target,
-            event,
-            hotkey,
-        },
-        due_at_ms,
-    )?;
-    Ok(scheduled_json(&run, label.as_deref()))
+    Ok(ProgramAction {
+        name: request.name.to_string(),
+        source: source.to_string(),
+        automation_id: request.automation_id,
+        args: request.args,
+        target,
+        event,
+        hotkey,
+        when,
+    })
 }
 
 /// 用到游戏窗口的程序（[`ProgramUses::of`]：窗口函数、`tool("game.act")`）安排时绑前台窗口：前台要是允许自动化输入的游戏
@@ -818,7 +852,7 @@ pub fn run_saved(
     args: &serde_json::Map<String, Value>,
     due_at_ms: u64,
 ) -> Result<Value, String> {
-    run_saved_on(app, caller, id, args, None, None, due_at_ms)
+    run_saved_on(app, caller, id, args, Cause::default(), due_at_ms)
 }
 
 /// [`run_saved`]，由热键触发：这一次带着“这个键”（ADR 063：程序里 `wait_release()` / `held()` / `pressed()`）。
@@ -830,7 +864,17 @@ pub fn run_saved_by_hotkey(
     due_at_ms: u64,
     key: ThisKey,
 ) -> Result<Value, String> {
-    run_saved_on(app, caller, id, args, None, Some(key), due_at_ms)
+    run_saved_on(
+        app,
+        caller,
+        id,
+        args,
+        Cause {
+            hotkey: Some(key),
+            ..Cause::default()
+        },
+        due_at_ms,
+    )
 }
 
 /// 热键上一次的那条执行（`id`）还在跑（[`kotone_script::runs::still_running`]：带延迟还在等着的不算，找不到的不算）。
@@ -847,15 +891,14 @@ fn run_saved_on(
     caller: &Caller,
     id: &str,
     args: &serde_json::Map<String, Value>,
-    event: Option<Event>,
-    hotkey: Option<ThisKey>,
+    cause: Cause,
     due_at_ms: u64,
 ) -> Result<Value, String> {
     let automation = library(app)?
         .get(id)
         .ok_or_else(|| format!("找不到自动化 {id}"))?;
     instance_runs(&automation)?;
-    let args = match (&automation.instance, &event) {
+    let args = match (&automation.instance, &cause.event) {
         // 插件带的自动化由事件触发（ADR 067 第 2 期审查）：参数（玩家调的值）加上事件 data 的全部字段，同名的以参数为准
         (Some(_), Some(event)) => library::instance_event_args(&automation.params, event)?,
         _ => validate_args(
@@ -874,8 +917,7 @@ fn run_saved_on(
             args,
         },
         Some(&automation.confirmed),
-        event,
-        hotkey,
+        cause,
         due,
     )
 }
@@ -942,7 +984,7 @@ pub fn run_on_event(app: &AppHandle, fire: &kotone_script::triggers::Fire) {
     ));
     let args = library::event_args(&automation.params, &fire.event);
     let event = fire.event.clone();
-    let mode = automation.on.as_ref().map(|t| t.mode).unwrap_or_default();
+    let mode = automation.on.as_ref().map(|t| t.mode()).unwrap_or_default();
     let running = if mode_applies(&automation) {
         open_program_runs(app, &id)
     } else {
@@ -986,9 +1028,86 @@ pub fn run_on_event(app: &AppHandle, fire: &kotone_script::triggers::Fire) {
 fn run_event_now(app: &AppHandle, id: &str, args: &serde_json::Map<String, Value>, event: Event) {
     let now = kotone_core::clock::now_ms();
     // 事件来了由地基启动（发起方是 Kotone；自动化自己是谁写的看定义）
-    if let Err(e) = run_saved_on(app, &Caller::Kotone, id, args, Some(event), None, now) {
+    let cause = Cause {
+        event: Some(event),
+        ..Cause::default()
+    };
+    if let Err(e) = run_saved_on(app, &Caller::Kotone, id, args, cause, now) {
         kotone_core::log::log(&format!("automation {id}: 游戏事件触发的运行失败：{e}"));
     }
+}
+
+/// 状态条件触发（`on.when`，ADR 075 第 3 期）：条件刚成立（满 `for_secs`）时运行一次，和游戏事件触发同样的几道（[`when_action`]：
+/// 插件带的实例跑不跑得了、程序里的工具要不要你确认、插件按键的授权、窗口）；执行记录里带着是哪个命名空间的哪条条件
+/// （[`ProgramAction::when`]）。用到游戏窗口的程序还在跑时这次不管（single，和事件触发的默认一样）；不用窗口的每次都跑。
+pub fn run_on_when(app: &AppHandle, fire: &kotone_script::triggers::WhenFire) {
+    let Some(automation) = library(app).ok().and_then(|l| l.get(&fire.automation)) else {
+        return;
+    };
+    let id = automation.id.clone();
+    kotone_core::log::log(&format!(
+        "automation {id}: 状态条件触发（{}：{}{}）",
+        fire.cause.state,
+        fire.cause.when,
+        if fire.cause.for_secs > 0 {
+            format!("，满 {} 秒", fire.cause.for_secs)
+        } else {
+            String::new()
+        }
+    ));
+    if mode_applies(&automation) && !open_program_runs(app, &id).is_empty() {
+        kotone_core::log::log(&format!("automation {id}: 还在跑，这次不管（single）"));
+        return;
+    }
+    let scheduled = when_action(
+        &automation,
+        fire,
+        ToolRules::now(app),
+        &kotone_core::permissions::store::table(),
+        foreground_target_info,
+    )
+    .and_then(|(action, delay)| {
+        let due = kotone_core::clock::now_ms().saturating_add(delay);
+        // 状态变了由地基启动（发起方是 Kotone；自动化自己是谁写的看定义）
+        scheduler(app)?.schedule_program(&Caller::Kotone, action, due)
+    });
+    if let Err(e) = scheduled {
+        kotone_core::log::log(&format!("automation {id}: 状态条件触发的运行失败：{e}"));
+    }
+}
+
+/// 状态条件触发的这一次要排的执行和要晚多少毫秒开始（不依赖 AppHandle：[`run_on_when`] 和测试共用）：插件带的实例关着、插件
+/// 关着、第三方插件要等授权的不排（[`instance_runs`]）；参数照缺省值（状态条件不带数据）；然后和别的运行同样的几道（[`prepare`]：
+/// 程序里要你确认的工具没确认不排、插件按键要授权、用到窗口的绑前台）。排得上的带着 `when`（执行记录里看得出是哪个条件）。
+pub(crate) fn when_action(
+    automation: &Automation,
+    fire: &kotone_script::triggers::WhenFire,
+    rules: ToolRules,
+    table: &kotone_core::permissions::Table,
+    foreground: impl FnOnce() -> Result<(RunTarget, WindowInfo), String>,
+) -> Result<(ProgramAction, u64), String> {
+    instance_runs(automation)?;
+    let args = validate_args(&automation.params, &serde_json::Map::new())?;
+    let delay = library::delay_ms(&automation.params, &args);
+    let program = Caller::automation(&automation.id, program::author_of(automation));
+    let action = prepare(
+        ProgramRequest {
+            name: &automation.name,
+            source: automation.action.source(),
+            automation_id: Some(automation.id.clone()),
+            args,
+        },
+        Some(&automation.confirmed),
+        Cause {
+            when: Some(fire.cause.clone()),
+            ..Cause::default()
+        },
+        &program,
+        rules,
+        table,
+        foreground,
+    )?;
+    Ok((action, delay))
 }
 
 /// 定时运行的自动化（类似 crontab）：每 20 秒看一次上次检查以来有没有到点的；
@@ -1175,12 +1294,17 @@ fn store(
         "automation.saved",
         json!({"id": saved.id, "name": saved.name}),
     );
-    let mut notes = saved
-        .on
-        .as_ref()
-        .map(|on| events.notes(on))
-        .unwrap_or_default();
+    let mut notes = match &saved.on {
+        Some(kotone_script::triggers::Trigger::Event(on)) => events.notes(on),
+        // 状态条件触发（ADR 075 第 3 期审查）：照保存这一刻的快照求一次，交给 on.when 的线程当初始状态（保存以后、装上以前
+        // 变真的照样触发），求不出来、已经成立的各提醒一句；然后马上叫醒线程对表
+        Some(kotone_script::triggers::Trigger::State(_)) => {
+            on_when::saved(&saved, kotone_core::state::global())
+        }
+        None => Vec::new(),
+    };
     notes.extend(library::trigger_hints(&saved, &events));
+    on_when::wake();
     hotkeys_follow(app);
     Ok((saved, notes))
 }
@@ -1780,6 +1904,36 @@ mod tests {
         let kotone_script::runs::RunAction::Program(program) = &mut manual.action;
         program.event = None;
         assert!(run_json(&manual, true)["action"].get("event").is_none());
+        assert!(run_json(&manual, true)["action"].get("when").is_none());
+    }
+
+    /// ADR 075 第 3 期：状态条件触发的执行记录里看得出是哪个条件触发的（`when {state, when, forSecs}`，存盘读回一样）。
+    #[test]
+    fn run_json_shows_which_state_condition_triggered_it() {
+        let run: Run = serde_json::from_value(json!({
+            "id": "run-9", "sessionId": "when", "createdAtMs": 1, "dueAtMs": 1, "status": "running",
+            "action": {
+                "kind": "program", "name": "钱够了", "source": "say(\"钱够了\")", "automationId": "a-2",
+                "when": {"state": "farm", "when": "me.gold >= 3000", "forSecs": 3},
+            },
+        }))
+        .unwrap();
+        let kotone_script::runs::RunAction::Program(program) = &run.action;
+        assert_eq!(
+            program.when,
+            Some(kotone_script::triggers::WhenCause {
+                state: "farm".into(),
+                when: "me.gold >= 3000".into(),
+                for_secs: 3
+            })
+        );
+        assert_eq!(
+            run_json(&run, false)["action"]["when"],
+            json!({"state": "farm", "when": "me.gold >= 3000", "forSecs": 3})
+        );
+        assert!(run_json(&run, false)["action"].get("event").is_none());
+        let back: Run = serde_json::from_value(serde_json::to_value(&run).unwrap()).unwrap();
+        assert_eq!(back, run);
     }
 
     /// ADR 057：跑完时发的 `automation.finished` 就是这条记录（`run_json`，省略源码），每个字段都在事件目录里登记了

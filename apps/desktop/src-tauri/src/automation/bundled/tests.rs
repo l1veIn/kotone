@@ -73,7 +73,7 @@ pub(crate) fn events(host: &PluginHost, settings: &Settings) -> EventCatalog {
     catalog
 }
 
-fn sync(library: &AutomationLibrary, host: &PluginHost, settings: &Settings) {
+pub(crate) fn sync(library: &AutomationLibrary, host: &PluginHost, settings: &Settings) {
     let bundles = bundles_in(host, settings, &events(host, settings));
     library.set_bundles(bundles).unwrap();
 }
@@ -131,6 +131,7 @@ fn hellos_automation_shows_up_toggles_and_takes_params() {
         let armed: Vec<Armed> = automation
             .on
             .iter()
+            .filter_map(|trigger| trigger.as_event())
             .map(|trigger| Armed {
                 id: &automation.id,
                 trigger,
@@ -280,9 +281,9 @@ fn editing_hellos_source_copies_it_and_turns_the_instance_off() {
     assert_eq!(saved["action"]["source"], "say(\"我自己改的\")");
     let original = library.get(ID).unwrap();
     assert!(!original.instance.as_ref().unwrap().enabled, "原实例关掉");
-    assert!(!original.on.unwrap().enabled);
+    assert!(!original.on.unwrap().enabled());
     // 复制出来的照普通自动化的规矩：它的触发开着
-    assert!(copy.on.unwrap().enabled);
+    assert!(copy.on.unwrap().enabled());
     // 卸载 hello：实例没了，复制出来的默认留下
     assert!(library.remove_plugin("hello", false).unwrap().is_empty());
     assert!(library.get(&copy.id).is_some());
@@ -308,7 +309,7 @@ fn third_party_and_switched_off_plugins_do_not_run_their_automations() {
         item.instance.as_ref().unwrap().blocked.as_deref(),
         Some("needsPermission")
     );
-    assert!(!item.on.as_ref().unwrap().enabled);
+    assert!(!item.on.as_ref().unwrap().enabled());
     let why = super::super::instance_runs(&item).unwrap_err();
     assert!(why.contains("点“好”"), "{why}");
 
@@ -403,7 +404,7 @@ fn set_params_goes_through_the_permission_table() {
 }
 
 /// 插件标准的检查（`kotone-plugin` 的 `plugin validate`）和 Kotone 读文件（`kotone_script::bundled::parse`）对得上：hello 带的
-/// 文件两边都过；标准写明的毛病（`on.when` 要等 075、不认识的键、参数 id 带 `-`、`secret` 参数、触发写错、id 和文件名不同名、
+/// 文件两边都过；标准写明的毛病（`on.when` 写错——ADR 075 第 3 期起写对的两边都收，这一条以前是“要等 075”、不认识的键、参数 id 带 `-`、`secret` 参数、触发写错、id 和文件名不同名、
 /// 没有 description 的参数）两边都不收。Kotone 这边多查的（cron 算不算得出来、程序是不是空的、程序里调自动化自己的工具）不在这里比。
 #[test]
 fn the_standard_check_and_kotone_agree_on_automation_files() {
@@ -426,7 +427,21 @@ fn the_standard_check_and_kotone_agree_on_automation_files() {
         // 热键：清单里声明了才收
         ("x", header("hotkey = { press = \"hold\" }"), true, true),
         ("x", header("hotkey = { press = \"hold\" }"), false, false),
-        ("x", header("on = { state = \"hello\", when = \"greetings >= 3\" }"), false, false),
+        ("x", header("on = { state = \"hello\", when = \"greetings >= 3\" }"), false, true),
+        ("x", header("on = { state = \"hello\", when = \"greetings >= 3\", for_secs = 3, reset_when = \"greetings < 1\" }"), false, true),
+        ("x", header("on = { state = \"hello\" }"), false, false),
+        ("x", header("on = { state = \"Hello There\", when = \"greetings >= 3\" }"), false, false),
+        ("x", header("on = { state = \"hello\", when = \"greetings >= 3\", event = [\"hello.greeted\"] }"), false, false),
+        ("x", header("on = { state = \"hello\", when = \"greetings >= 3\", for_secs = 99999 }"), false, false),
+        // 命名空间的写法两边同一套（插件 id 的规矩，第 3 期审查）：数字开头、kotone 收；下划线、- 结尾、- 开头、超过 32 个字不收
+        ("x", header("on = { state = \"9lives\", when = \"greetings >= 3\" }"), false, true),
+        ("x", header("on = { state = \"kotone\", when = \"playing ~= nil\" }"), false, true),
+        ("x", header("on = { state = \"my-plugin\", when = \"greetings >= 3\" }"), false, true),
+        ("x", header("on = { state = \"my_plugin\", when = \"greetings >= 3\" }"), false, false),
+        ("x", header("on = { state = \"plugin-\", when = \"greetings >= 3\" }"), false, false),
+        ("x", header("on = { state = \"-plugin\", when = \"greetings >= 3\" }"), false, false),
+        ("x", header(&format!("on = {{ state = \"{}\", when = \"greetings >= 3\" }}", "a".repeat(33))), false, false),
+        ("x", header(&format!("on = {{ state = \"{}\", when = \"greetings >= 3\" }}", "a".repeat(32))), false, true),
         ("x", header("colour = \"red\""), false, false),
         ("x", header("on = { evnt = [\"hello.greeted\"] }"), false, false),
         ("x", header("on = { event = [] }"), false, false),

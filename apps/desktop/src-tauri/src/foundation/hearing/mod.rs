@@ -178,6 +178,8 @@ pub fn snapshot_and_emit(app: &AppHandle, stage: Option<String>) -> Option<Heari
     }
     // 托盘「加载 / 卸下本地识别」：只在本地识别时出现，文案随相位变（加载、卸下完成都经过这里）
     crate::tray::sync(app, &status);
+    // “听”就绪没有：写进状态表的 kotone 命名空间（ADR 075 第 3 期；和现在一样的不写）
+    crate::foundation::catalog::live_changed();
     // 语音唤醒跟随“听”的就绪与设置（设置保存的最后一步也经过这里）。
     wake::sync(app);
     // 插件跟着设置启停（例如游戏语音的转发，ADR 020、038）。

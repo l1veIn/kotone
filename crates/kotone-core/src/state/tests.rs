@@ -524,6 +524,46 @@ fn subscribers_only_get_their_namespaces_and_nothing_happens_without_them() {
 }
 
 /// 接收端满了：落后的命名空间在腾出位置时补发最新快照；中间漏掉过清空的先补那一次清空；别的命名空间各补各的。
+/// ADR 075 第 3 期审查：等帧的一方能被叫醒（自动化存了一条新的 `on.when`，线程马上对表）：`recv_timeout` 马上返回 None，
+/// 帧照常收；`try_recv` 跳过叫醒的信号；订阅摘掉以后没有 waker。
+#[test]
+fn a_waiting_subscriber_can_be_woken() {
+    let clock = FakeClock::new();
+    let store = clock.store();
+    let sub = store.subscribe("when", &["farm"], 8);
+    let waker = sub.waker().expect("挂着就有");
+    let started = Instant::now();
+    let thread = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        waker.wake();
+    });
+    assert_eq!(sub.recv_timeout(Duration::from_secs(20)), None);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "叫醒了就不等满"
+    );
+    thread.join().unwrap();
+    // 叫醒在前、帧在后：try_recv 跳过叫醒，帧照收
+    sub.waker().unwrap().wake();
+    store.put(&farm(), "farm", json!({"gold": 1})).unwrap();
+    let got = drain(&sub);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].value.as_deref(), Some(&json!({"gold": 1})));
+    // 叫醒以后先拿到的是 None（醒了），再等就是帧
+    sub.waker().unwrap().wake();
+    store.put(&farm(), "farm", json!({"gold": 2})).unwrap();
+    assert_eq!(sub.recv_timeout(Duration::from_secs(5)), None);
+    assert_eq!(
+        sub.recv_timeout(Duration::from_secs(5))
+            .and_then(|c| c.value),
+        Some(Arc::new(json!({"gold": 2})))
+    );
+    let waker = sub.waker().unwrap();
+    drop(sub);
+    waker.wake(); // 摘掉了也不出错
+    assert_eq!(store.subscribers(), 0);
+}
+
 #[test]
 fn a_full_subscriber_catches_up_with_the_newest_state() {
     let clock = FakeClock::new();

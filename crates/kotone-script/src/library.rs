@@ -23,7 +23,7 @@ use kotone_core::output::DeliveryKind;
 use crate::bundled::{param_spec, Bundled, ForkedFrom, Instance, InstanceView, PluginBundle};
 use crate::runs::{reminder_source, SpeakAction};
 use crate::schedule::{write_atomic, MAX_NAME_CHARS, MAX_SOURCE_CHARS};
-use crate::triggers::{validate_trigger, EventTrigger, TriggerNotes};
+use crate::triggers::{validate_on, EventTrigger, Trigger, TriggerNotes};
 
 pub const MAX_AUTOMATIONS: usize = 200;
 pub const MAX_PARAMS: usize = 16;
@@ -314,9 +314,9 @@ pub struct Automation {
     /// 定时运行；None = 只手动 / 由琴音运行。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<Schedule>,
-    /// 游戏事件触发（ADR 036 D6）；None = 不按事件运行。
+    /// 游戏事件触发（ADR 036 D6）或状态条件触发（`on.when`，ADR 075 第 3 期）；None = 不按事件、状态运行。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<EventTrigger>,
+    pub on: Option<Trigger>,
     /// 玩家确认过这段程序可以调的工具（ADR 046 D3）：工具 → 确认时它的副作用。只有 Kotone 窗口能写
     /// （[`AutomationLibrary::confirm`]）；提交的草稿带它直接拒；程序一改就清掉（谁改的都算），只改名字、参数、
     /// 触发不动它。rc.13 读到这个字段会忽略。
@@ -361,7 +361,7 @@ struct StoredAutomation {
     #[serde(default)]
     schedule: Option<Schedule>,
     #[serde(default)]
-    on: Option<EventTrigger>,
+    on: Option<Trigger>,
     #[serde(default)]
     confirmed: BTreeMap<String, Vec<String>>,
     #[serde(default)]
@@ -435,7 +435,7 @@ pub struct AutomationDraft {
     #[serde(default)]
     pub schedule: Option<Schedule>,
     #[serde(default)]
-    pub on: Option<EventTrigger>,
+    pub on: Option<Trigger>,
 }
 
 /// 提交上来的样子（不认识的字段直接拒，打错字不会悄悄失效）。
@@ -453,7 +453,7 @@ struct DraftFields {
     #[serde(default)]
     schedule: Option<Schedule>,
     #[serde(default)]
-    on: Option<EventTrigger>,
+    on: Option<Trigger>,
     /// 只为认出来、说清楚再拒（ADR 046 D3）：确认只有玩家在 Kotone 窗口里能做。
     #[serde(default)]
     confirmed: Option<serde::de::IgnoredAny>,
@@ -728,9 +728,15 @@ pub const PLAIN_FUNCTIONS: &[&str] = &[
     "draw",
     "clear",
     "tool",
+    // 读共享世界状态（ADR 075 第 3 期：`state.get` 的简写，零延迟、只读，[`STATE_FUNCTION`]）
+    "state",
     "log",
     "stop",
 ];
+
+/// 程序里的 `state(path)`（ADR 075 第 3 期）：读状态表，等于调 `state.get`——权限、确认都按 `state.get` 算（[`tools_called`]
+/// 把它记成调了 `state.get`）。
+pub const STATE_FUNCTION: &str = "state";
 
 /// 说出或显示文字的函数（她开口说、弹幕、卡片 / 一行字、问玩家、画标注）：她运行这样的自动化，副作用是“显示或说出文字”（ADR 046 D5）。
 const SPEAK_FUNCTIONS: &[&str] = &["say", "danmaku", "line", "card", "ask_player", "draw"];
@@ -842,6 +848,14 @@ pub fn tools_called(source: &str) -> Result<Vec<String>, String> {
     let tokens = tokens(source);
     let mut out: Vec<String> = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
+        // `state(…)` 就是调 `state.get`（ADR 075 第 3 期）：用到全局 `state` 就算（保守：当值传来传去的也算）
+        if matches!(*token, Token::Name(STATE_FUNCTION) if global_use(&tokens, i)) {
+            let get = kotone_core::catalog::state::GET;
+            if !out.iter().any(|n| n == get) {
+                out.push(get.to_string());
+            }
+            continue;
+        }
         let name = match *token {
             Token::Quoted("tool") | Token::Interpolated("tool") => return Err(NOT_A_LITERAL.into()),
             Token::Name("tool") if global_use(&tokens, i) => {
@@ -1071,6 +1085,42 @@ fn used_names(source: &str) -> Vec<&str> {
     out
 }
 
+/// Luau 的关键字（后面跟括号的 `function (…)`、`not (…)` 不是调函数）。
+const KEYWORDS: &[&str] = &[
+    "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in", "local",
+    "nil", "not", "or", "repeat", "return", "then", "true", "until", "while", "continue",
+];
+
+/// 当全局函数调的名字（`f(…)`、`f{…}`、`f"…"`，按出现的先后、不重复）：字段、方法（`a.f()`、`a:f()`）、关键字、程序自己定义的
+/// （`local function f`、参数……）不算。`on.when` 的条件保存时查（ADR 075 第 3 期，[`crate::when`]）：条件里只能调纯函数。
+pub(crate) fn called_globals(source: &str) -> Vec<&str> {
+    let tokens = tokens(source);
+    let bound = bound_names(&tokens);
+    let mut out: Vec<&str> = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        let Token::Name(name) = *token else {
+            continue;
+        };
+        let called = matches!(
+            tokens.get(i + 1),
+            Some(Token::Open | Token::Str(_) | Token::LBrace)
+        );
+        let field = matches!(
+            i.checked_sub(1).map(|j| tokens[j]),
+            Some(Token::Dot | Token::Colon)
+        );
+        if called
+            && !field
+            && !KEYWORDS.contains(&name)
+            && !bound.contains(&name)
+            && !out.contains(&name)
+        {
+            out.push(name);
+        }
+    }
+    out
+}
+
 /// 程序自己定义的名字：`local a, b`、`local function f`、`function f(…)`（全局函数）、`for a, b in` / `for i =`、函数的参数、
 /// 语句里的全局赋值 `a = …` / `a, b = …` / `_G.a = …`（表构造 `{ a = 1 }` 里的键不算）。保守：认多了只是少改写一个名字。
 fn bound_names<'a>(tokens: &[Token<'a>]) -> Vec<&'a str> {
@@ -1287,7 +1337,12 @@ fn args_read(source: &str) -> Vec<&str> {
 /// 读事件的值只拿来说话（`say(args.champion .. "倒了")`）的也会提醒，所以话说成让她自己判断，不当错误。
 /// 触发关着、没开次数和冷却、没读事件填的参数时为空。桌面端放进保存结果的 `triggerNotes`。
 pub fn trigger_hints(automation: &Automation, events: &EventCatalog) -> Vec<String> {
-    let Some(on) = automation.on.as_ref().filter(|on| on.enabled) else {
+    let Some(on) = automation
+        .on
+        .as_ref()
+        .and_then(Trigger::as_event)
+        .filter(|on| on.enabled)
+    else {
         return Vec::new();
     };
     if !on.once_per_match && on.cooldown_seconds == 0 {
@@ -1594,7 +1649,11 @@ impl AutomationDraft {
             validate_args(&self.params, &schedule.args)?;
         }
         if let Some(on) = &self.on {
-            self.on = Some(validate_trigger(on, events)?);
+            self.on = Some(validate_on(
+                on,
+                events,
+                &crate::when::LuauConditions::default(),
+            )?);
         }
         let AutomationBody::Program(program) = &mut self.action;
         program.source = program.source.trim().to_string();
@@ -1965,7 +2024,7 @@ impl AutomationLibrary {
                         schedule
                     }),
                     on: draft.on.map(|mut on| {
-                        on.enabled = was_enabled;
+                        on.set_enabled(was_enabled);
                         on
                     }),
                     confirmed: BTreeMap::new(),
@@ -2319,7 +2378,7 @@ fn materialize(bundle: &PluginBundle, bundled: &Bundled, instance: &Instance) ->
             args: Map::new(),
         }),
         on: bundled.on.clone().map(|mut on| {
-            on.enabled = runs;
+            on.set_enabled(runs);
             on
         }),
         confirmed: BTreeMap::new(),
@@ -2602,7 +2661,7 @@ mod tests {
                 speaks: false
             }
         );
-        assert!(ok.on.as_ref().unwrap().once_per_match);
+        assert!(ok.on.as_ref().unwrap().as_event().unwrap().once_per_match);
         for (bad, want) in [
             (
                 json!({"name": "x", "action": {"kind": "prompt", "text": " "}}),
@@ -3249,7 +3308,11 @@ end
         .unwrap();
         let mut catalog = EventCatalog::generic();
         // 事件目录里没有这件事：触发不认
-        assert!(crate::triggers::validate_trigger(bundled.on.as_ref().unwrap(), &catalog).is_err());
+        assert!(crate::triggers::validate_trigger(
+            bundled.on.as_ref().unwrap().as_event().unwrap(),
+            &catalog
+        )
+        .is_err());
         catalog
             .add(kotone_core::catalog::CatalogEntry {
                 spec: kotone_core::catalog::EventSpec {
@@ -3270,7 +3333,11 @@ end
                 triggers: true,
             })
             .unwrap();
-        crate::triggers::validate_trigger(bundled.on.as_ref().unwrap(), &catalog).unwrap();
+        crate::triggers::validate_trigger(
+            bundled.on.as_ref().unwrap().as_event().unwrap(),
+            &catalog,
+        )
+        .unwrap();
         let bundle = PluginBundle {
             plugin: "demo".into(),
             name: "示例".into(),
@@ -3286,7 +3353,7 @@ end
         library.set_bundles(vec![bundle.clone()]).unwrap();
         let a = library.get("demo.cheer").unwrap();
         assert_eq!(a.name, "示例跑完了她说一句");
-        assert!(a.on.as_ref().unwrap().enabled, "default_enabled = true");
+        assert!(a.on.as_ref().unwrap().enabled(), "default_enabled = true");
         assert_eq!(
             a.action.source().trim(),
             "if args.rank == 1 then\n  ask(\"跑完了\")\nend"
@@ -3403,7 +3470,7 @@ end",
             mine.action.source().contains("args.rank <= 2"),
             "改过的程序照留"
         );
-        assert!(mine.on.as_ref().unwrap().enabled, "玩家的那条照开");
+        assert!(mine.on.as_ref().unwrap().enabled(), "玩家的那条照开");
         assert!(
             !library.get("demo.cheer").unwrap().instance.unwrap().enabled,
             "插件带的那条先关着"
@@ -3562,12 +3629,12 @@ end",
                     source: t.source.clone(),
                 }),
                 schedule: None,
-                on: t.on.clone(),
+                on: t.on.clone().map(Trigger::Event),
             }
             .normalized(&events)
             .unwrap_or_else(|e| panic!("{}: {e}", t.id));
             assert_eq!(t.on.is_some(), t.preset.is_some(), "{}", t.id);
-            if let Some(on) = &draft.on {
+            if let Some(on) = draft.on.as_ref().and_then(Trigger::as_event) {
                 assert!(on.enabled, "选了模板就是要它：触发开着");
                 let event = Event::new(
                     on.event[1].clone(),
@@ -3771,7 +3838,13 @@ end",
         renamed.id = Some(saved.id.clone());
         renamed.name = "最后一个队友倒下放歌".into();
         renamed.params[0].default = Some(json!("晴天"));
-        renamed.on.as_mut().unwrap().cooldown_seconds = 120;
+        renamed
+            .on
+            .as_mut()
+            .unwrap()
+            .as_event_mut()
+            .unwrap()
+            .cooldown_seconds = 120;
         let kept = library.save(renamed, CreatedBy::User, &catalog).unwrap();
         assert_eq!(kept.confirmed, both);
         // 存盘读回一样；文件里有 confirmed
@@ -3999,6 +4072,42 @@ end",
             checks,
         );
         assert!(trigger_hints(&off, &catalog).is_empty());
+    }
+
+    /// ADR 075 第 3 期：程序里的 `state(…)` 就是调 `state.get`（权限、确认照它算）；字段、方法、字符串里的不算。
+    /// 条件里调了什么全局函数（`on.when` 保存时查）：字段、方法、关键字、自己定义的不算。
+    #[test]
+    fn state_calls_count_as_state_get_and_called_globals_skip_fields() {
+        assert_eq!(
+            tools_called("if state(\"farm.me.alive\") then say(\"x\") end").unwrap(),
+            vec!["state.get"]
+        );
+        assert_eq!(
+            tools_called("local s = state; tool(\"music\", {}); s'farm'").unwrap(),
+            vec!["state.get", "music"]
+        );
+        for source in [
+            "local t = {}; t.state = 1",
+            "args.state = nil",
+            "x:state()",
+            "say(\"state(farm)\")",
+        ] {
+            assert!(tools_called(source).unwrap().is_empty(), "{source}");
+        }
+        // 保守：自己定义了叫 state 的变量也算（和 tool 一样，宁可多算；state.get 只读）
+        assert_eq!(
+            tools_called("local state = 1; say(tostring(state))").unwrap(),
+            vec!["state.get"]
+        );
+        assert!(ProgramUses::of("state(\"kotone.playing\")") == ProgramUses::default());
+        assert_eq!(
+            called_globals("say(x) or math.max(1, 2) or me:lower() or not (a) or f\"s\" or g{1}"),
+            vec!["say", "f", "g"]
+        );
+        assert_eq!(
+            called_globals("(function(p) local function h(q) return q end return h(p) end)(1)"),
+            Vec::<&str>::new()
+        );
     }
 }
 

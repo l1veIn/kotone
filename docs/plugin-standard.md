@@ -423,13 +423,13 @@ to = ["ripe"]                 # changed：只在变成这些值之一时发；�
 - **`state.put(value)`**：用 `value`（一个 JSON 对象）**整块覆盖**你命名空间里的状态。适合 1 秒拉一次全量数据的插件。
 - **`state.patch(partial)`**：把 `partial`（一个 JSON 对象）**合并**进现在的状态。合并照 JSON Merge Patch（RFC 7386）：对象逐层合并，值是 `null` 的键删掉。适合收到变化才推的插件。
 - 两个都**只能写自己的命名空间** `<id>`。写 `kotone` 或别的插件的会被拒绝。是谁写的由 Kotone 按这条连接定：参数里的 `namespace` 只拿来比对（不是你的就 `not_yours`），多带别的字段是 `invalid_params`，都改不了身份。
-- 写进去的就在地基的共享状态表里：自动化、伙伴、外部 Agent 用 `state.get{namespace = "<id>", path = "me.gold"}` 零延迟读到（不会调你的工具）。路径是点分的，数组用下标（`players.0.name`）；键里有点的放进带引号的方括号（`watches["farm.ripe"].status`，两种写法能混着用）。第三方插件写的，别人读到时当数据、不当指令（自动化程序读到的值里字是 nil，只有数字、布尔和结构）。
+- 写进去的就在地基的共享状态表里：自动化、伙伴、外部 Agent 用 `state.get{namespace = "<id>", path = "me.gold"}` 零延迟读到（不会调你的工具）。路径是点分的，数组用下标（`players.0.name`）；键里有点的放进带引号的方括号（`watches["farm.ripe"].status`，两种写法能混着用）。第三方插件写的，别人读到时当数据、不当指令（自动化程序读到的值里字是 nil，只有数字、布尔和结构；而且**只有 `[state]` Schema 里声明过的键**——`properties` 里写了的才留，数组照 `items` 往下走，没声明的键整个看不到，免得把字藏进键名。要让自动化读到的字段就在 Schema 里写清楚）。
 - `watches` 这个键是 Kotone 写观察项结果的地方：`put` / `patch` 里带它的被拒（`not_yours`）；你 `put` 整份覆盖时表里现有的 `watches` 留着，查 `[state]` Schema 时也不算它。
 - **不上事件总线**：写状态不会产生事件，不吵别人。要“条件刚成立时触发一次”，让自动化用 `on.when`。
 - **插件停了、崩了、出错了，或者你报了数据源不可用，宿主立刻清空你的命名空间**。不用发心跳保活，也不会留下“游戏关了还显示活着”的旧状态。
 - 上限：每个命名空间的快照不超过 256 KB（JSON），超了拒绝（`too_large`）。每秒写几次：**每个插件每秒最多写进去 10 次**（`put` 和 `patch` 一起算，从这一秒的第一次起算 1 秒），**超频只留最新一帧**——超了的照样回成功，Kotone 把它记成“待写的那一份”（`put` 换掉它，`patch` 合并进它），这一秒到点时写进去，不会丢最新的状态，不用你自己重发。到点写的那一份不合 Schema、太大的不写、记进你的插件日志（这时你已经拿到成功了，所以变化很密时更要守住 Schema）。插件停了、崩了、报数据源不可用时待写的那份丢掉。给订阅方（`on.when`）的通知每秒最多 10 次，超了合并成最新的一次。只放结构化 JSON，不放图片、音频。
 - 状态的样子要和清单 `[state]` 的 Schema 对上（不合的拒绝，`schema`）；清单里没有 `[state]` 的不能写（`not_declared`）。
-- 现在（ADR 075 第 2 期）：写进地基共享状态表、`state.get` / `state.schema` 读得到、停 / 崩 / 出错 / 数据源不可用时清空（订阅方马上收到“已清空”）、超频只留最新一帧、观察项的结果（`watches.<事件全名>`）也在同一份里。自动化里的 `state(...)` 和 `on.when` 由 ADR 075 第 3 期做。
+- 现在（ADR 075 第 3 期）：写进地基共享状态表、`state.get` / `state.schema` 读得到、停 / 崩 / 出错 / 数据源不可用时清空（订阅方马上收到“已清空”，依赖它的 `on.when` 复位）、超频只留最新一帧、观察项的结果（`watches.<事件全名>`）也在同一份里。自动化程序里用 `state("<id>.me.gold")` 零延迟读，用 `on.when` 等条件刚成立（第 9 节）。
 
 ### 5.2 线上格式
 
@@ -593,7 +593,7 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 id = "ripe-reminder"            # 和文件名同名（小写字母开头，小写字母、数字、-、_）
 name = "地熟了提醒"
 description = "有地可以收了，说一句。"
-on = { event = ["farm.ripe"] }  # 触发：on.event / schedule / hotkey（on.when 见下）
+on = { event = ["farm.ripe"] }  # 触发：on.event / on.when（见下）/ schedule / hotkey
 default_enabled = true          # 装上以后开不开；不写 = 关
 
 [[params]]                      # 参数：和 [[settings.fields]] 同一个样子
@@ -618,14 +618,21 @@ end
 | `id` | ✓ | 和文件名同名，最长 48 个字符 |
 | `name` | ✓ | 给玩家看的名字，最多 40 个字 |
 | `description` | | 一句话（最多 200 字），装插件时和「自动化」页给玩家看；不写 `plugin validate` 提醒 |
-| `on` | | 事件触发，和 Kotone 自动化的 `on` 一样：`event`（一个名字或一组，“或”；也可以写前缀 `farm.*`）、`game`、`match`（对事件 `data` 的子集匹配，数组表示“或”）、`for`、`mode`（`single` / `restart` / `queued`）、`once_per_match`、`cooldown_seconds` |
+| `on` | | 事件触发，和 Kotone 自动化的 `on` 一样：`event`（一个名字或一组，“或”；也可以写前缀 `farm.*`）、`game`、`match`（对事件 `data` 的子集匹配，数组表示“或”）、`for`、`mode`（`single` / `restart` / `queued`）、`once_per_match`、`cooldown_seconds`。**或者**状态条件触发：`state`、`when`、`for_secs`、`reset_when`（见下），两种不混着写 |
 | `schedule` | | 定时：五段 cron（`分 时 日 月 周`，本地时间）或 `@hourly` / `@daily` / `@weekly` / `@monthly` |
 | `hotkey` | | `{ press = "tap" }` 或 `{ press = "hold" }`：玩家在热键页给它绑键（选它时“按一下 / 按住”默认照这里填）；清单 `[[resources]]` 里要声明 `kind = "hotkey"`，没声明的 `plugin validate` 报 ✗、Kotone 不读这一条 |
 | `default_enabled` | | 装上以后开不开，不写 = 关 |
 | `[[params]]` | | 参数，最多 16 个；每个都要有 `default` |
 
 - 说明以单独一行的 `--[[kotone` 开头、单独一行的 `]]` 收尾。**说明不是程序**：TOML 的 `[[params]]` 里有 `]]`，当成 Luau 的长注释会提前收尾，所以 Kotone 运行的只有说明后面那段（前面补上和说明一样多的空行，报错的行号就是文件里的行号）；玩家和伙伴看源码时看到的是整个文件。
-- **`on.when`（按状态变化触发，ADR 075）**：格式留了位置（`on = { state = "<命名空间>", when = "…", for_secs = n, reset_when = "…" }`），Kotone 还不认：现在写了 `plugin validate` 报 ✗，Kotone 也不读这一条（Kotone 的日志里写为什么）。ADR 075 做完以后放开。
+- **`on.when`（按状态条件触发，ADR 075）**：`on = { state = "farm", when = "me.gold >= 3000 and me.alive", for_secs = 3, reset_when = "me.gold < 2500" }`。
+  - `state`：共享状态表里的命名空间（`kotone` 或插件 id，一般是你自己的 id）。`when`：一条**只读的 Luau 表达式**，那个命名空间快照的顶层字段直接当名字用；只能比较、用纯函数（`math`、`string`、`type`、`tonumber`、`tostring`、`pairs`、`ipairs`、`next`、`select`、`rawequal`、`rawlen`、`rawget`），调别的（`say`、`tool`……）、停不下来的条件，Kotone 读这个文件时就不收（日志里写为什么）；最多 500 字节。
+  - 条件**从不成立变成成立**的那一刻运行一次，一直成立不再运行。`for_secs`（0–3600，默认 0）：要连续成立这么多秒才算（中间变假就重新数；状态没变、你没再写也照样数到点）。`reset_when`：写了的话，运行以后要等它成立才能再运行（防止在临界值上下来回跳反复提醒）；不写就是条件一变假就能再运行。
+  - 复位：命名空间被清空（插件停了、崩了、报数据源不可用）、这个游戏新的一局开始（`game.match_started`，或游戏退出 `game.stopped`）都从头算——“这个游戏”照你清单写的 `games`（插件桥是 `[activation] on_game`），插件 id 和游戏不同名也认。刚装上（或刚打开）时条件已经成立的不算“刚成立”，要先变假再成立（Kotone 里新存的一条按保存那一刻算：保存以后才变真的照样运行）。`reset_when` 放开那一刻条件还成立的不运行，要先变假再变真。
+  - 条件每次求值有步数、时间、内存上限；同一条连续 5 次超限，Kotone 先停掉这一条（只停它，写日志），再存一次时重新算。
+  - 程序里 `ask()`（叫她）：按状态条件触发的，你的命名空间管某个游戏的每局最多 3 次，不管游戏的每小时最多 3 次；到了 `ask()` 返回 `false`，执行记录里写着为什么。
+  - 运行走的路和事件触发一样（两档授权、出口、执行记录）；执行记录里带着是哪个条件（`when {state, when, forSecs}`）。条件只在那个命名空间有新的状态时才算，没人用 `on.when` 时一点开销都没有。
+  - `plugin validate` 只查写法（`state` 是不是命名空间的样子——`kotone` 或插件 id 的写法：小写字母、数字和 `-`，不以 `-` 开头或结尾，最多 32 个字，和 Kotone 读文件时同一套、`when` 是不是一段字、`for_secs` 的范围、不和事件触发的键混着写）；条件本身由 Kotone 读文件时查。
 - **参数**和 `[[settings.fields]]` 同一个样子（3.9），Kotone 用同一种表单画、同一个字段定义（配置目录的键是 `automation.<插件 id>.<自动化 id>.<参数 id>`）。多四条规矩：`id` 在程序里是 `args.<id>`，只能用小写字母、数字、下划线（不能有 `-`）；不能是 `secret`（参数存在玩家的自动化库里，不进凭据库）；不分组（不写 `group`）；**每个都要写 `default`**（玩家没调过时用它，插件升级重置时也回到它）。`string` 的值最多 200 字、不能有换行。
 - 程序拿到的 `args`：声明了的参数（值是玩家调的，没调过的是 `default`）；**按事件触发时，再加上事件 `data` 的全部字段**（camelCase 字段写成 snake_case，例如 `alliesAlive` → `args.allies_alive`）；**和参数同名的以参数为准**（玩家调的不会被事件盖掉）。例如 `lol.item` 带 `side`、`champion`，参数是 `whose`：程序里 `args.side`、`args.champion`、`args.whose` 都读得到。事件里的字可能是别人起的名字：`say` / `line` 里能用，`ask()` 的话里出现就报错。手动、定时、热键运行时只有参数。`plugin validate` 对程序读了“既不是参数、也不是触发它的（这个插件自己登记的）事件的字段”的 `args.<名字>` 提醒（!）。
 - 程序里不能调自动化自己的工具（`automation.*`、`saved.*`），程序不能为空、最多 8000 字。
@@ -694,7 +701,7 @@ kotone-cli plugin validate --run (--command <程序> [-- 参数…] | --url <网
   - 清单：读得进来、命名空间、引用（`needs`、方法 / 观察项 / 设置测试 / `cleanup` 指向的工具）、取值范围、二选一 / 三选一；
   - 清单里的 JSON Schema（工具参数、事件、状态）是合法的 Schema；
   - `skills/<名字>/SKILL.md`、`messages/*.json` 的基本格式；
-  - `automations/*.luau` 的说明（第 9 节）：`id` 和文件名、`name`、触发的写法、参数（和设置同一种检查，加上自动化参数自己的三条），`on.when` 和不认识的键报 ✗。Kotone 读文件时的规矩和它一样，另外还查 cron 算不算得出来、程序是不是空的、事件名在不在 Kotone 的事件目录里。
+  - `automations/*.luau` 的说明（第 9 节）：`id` 和文件名、`name`、触发的写法、参数（和设置同一种检查，加上自动化参数自己的三条），`on.when` 写错、不认识的键报 ✗。Kotone 读文件时的规矩和它一样，另外还查 cron 算不算得出来、程序是不是空的、事件名在不在 Kotone 的事件目录里。
 - 三级：✓ 没问题；! 提醒（Kotone 照样能用）；✗ 要先改。
 - 退出码：有 ✗ 是 1；只有 ! 是 0（`--strict` 时是 1）；路径不对是 2。
 - `--builtin` 只给 Kotone 自己带的内置插件用（可以用内置插件的 id）。

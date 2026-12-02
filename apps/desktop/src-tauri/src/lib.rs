@@ -325,10 +325,14 @@ pub fn run() {
             // 能力目录（ADR 058）：“现在在玩什么”从这里开始记总线上的游戏事件（游戏中心开始发以前）
             foundation::catalog::start();
             automation::start_triggers(app.handle());
+            // 状态条件触发（ADR 075 第 3 期）：订阅状态表里开着的 on.when 用到的命名空间
+            automation::start_state_triggers(app.handle());
             // 插件（ADR 038）：各自开后台循环（英雄联盟：客户端开着时盯对局阶段，进加载界面先查这局的战绩）
             plugins::plugins::init(app.handle());
             // 插件桥的新宿主（ADR 065 第 2 期）：现在里面还没有插件，内置插件第 4 步迁过来
             plugins::host::init(app.handle());
+            // “听”和插件的现状一变就写进状态表的 kotone 命名空间（ADR 075 第 3 期）：插件宿主起来以后先写一次
+            foundation::catalog::start_live(app.handle());
             // 热键只剩两种（ADR 063 第 2 期）：以前的“调一个工具”“打开一个页面”热键变成自动化，在登记热键以前
             foundation::hotkey_bind::upgrade_on_start(app.handle());
             // 琴音原来的名字和头像记进她的角色卡（只做一次）。

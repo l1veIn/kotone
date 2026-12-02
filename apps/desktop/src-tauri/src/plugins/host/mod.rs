@@ -287,6 +287,8 @@ impl Services for DesktopServices {
 
     fn status_changed(&self, status: &PluginStatus) {
         let _ = self.app.emit(STATUS_EVENT, status);
+        // 插件的状态 / 数据源变了：写进状态表的 kotone 命名空间（ADR 075 第 3 期）
+        crate::foundation::catalog::live_changed();
         // 插件装上、连上、重启（升级以后）：它带的自动化重新读一遍（ADR 067 第 2 期）
         crate::automation::bundled::refresh_soon(&self.app);
     }

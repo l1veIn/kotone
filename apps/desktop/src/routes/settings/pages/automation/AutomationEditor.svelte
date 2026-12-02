@@ -11,10 +11,10 @@
   import SelectField from "$lib/components/settings/SelectField.svelte";
   import { Button } from "$lib/components/ui/button";
   import {
-    ASKS_PER_MATCH, PARAM_TYPES, programTools, saveAutomation, type Automation, type AutomationTemplate, type EventTrigger, type ParamSpec, type ParamType,
-    type ToolsPreview,
+    ASKS_PER_MATCH, isStateTrigger, PARAM_TYPES, programTools, saveAutomation, type Automation, type AutomationTemplate, type EventTrigger, type ParamSpec, type ParamType,
+    type StateTrigger, type ToolsPreview, type Trigger,
   } from "../../../../lib/automation";
-  import { eventCatalog, eventLabel, eventsFor, phaseLabel, TRIGGER_PHASES } from "../../../../lib/gameEvents";
+  import { describeStateTrigger, eventCatalog, eventLabel, eventsFor, phaseLabel, TRIGGER_PHASES } from "../../../../lib/gameEvents";
   import { pluginsStore } from "../../../../lib/plugins";
   import { pluginForPreset } from "../../../../lib/mcpServers";
   import { listProfiles } from "../../../../lib/ipc";
@@ -62,10 +62,12 @@
   let customCron = $state(initialPreset.kind === "cron" ? initialPreset.cron : (base?.schedule?.cron ?? "0 8 * * *"));
   let scheduleArgs = $state<Record<string, unknown>>($state.snapshot(base?.schedule?.args ?? {}) as Record<string, unknown>);
   // 游戏事件触发（ADR 036）：界面编辑第一种事件；她用工具写的多种事件不动它就原样保存
-  const initialOn: EventTrigger | null = base?.on ? ($state.snapshot(base.on) as EventTrigger) : null;
+  // 状态条件触发（ADR 075 第 3 期）：条件是她或插件写的程序，界面只显示、能开关，原样保存（待玩家定）
+  const initialState: StateTrigger | null = isStateTrigger(base?.on) ? ($state.snapshot(base.on) as StateTrigger) : null;
+  const initialOn: EventTrigger | null = base?.on && !initialState ? ($state.snapshot(base.on) as EventTrigger) : null;
   const initialMatch = (initialOn?.match ?? {}) as Record<string, unknown>;
   // 插件带的自动化：触发开不开照它自己的开关（插件关着、要等权限这些“挡住”的不算，和复制时后端的规矩一样）
-  let triggered = $state(initial?.instance ? initial.instance.enabled : (initialOn?.enabled ?? false));
+  let triggered = $state(initial?.instance ? initial.instance.enabled : ((initialState ?? initialOn)?.enabled ?? false));
   let onGame = $state(initialOn?.game ?? "");
   let onEvent = $state(initialOn?.event[0] ?? "game.phase_changed");
   let onPhase = $state(typeof initialMatch.to === "string" ? initialMatch.to : "loading");
@@ -176,7 +178,8 @@
     if (!eventsFor(catalog, game).some((e) => e.type === onEvent)) onEvent = "game.phase_changed";
   }
 
-  function trigger(): EventTrigger | null {
+  function trigger(): Trigger | null {
+    if (initialState) return { ...initialState, enabled: triggered };
     if (!triggered && !initialOn && !pickedOn) return null;
     const match: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(initialMatch)) {
@@ -419,6 +422,15 @@
       {/if}
     </div>
 
+    {#if initialState}
+    <div class="rounded-xl border border-hairline bg-muted/30 p-3" data-testid="automation-state-trigger">
+      <label class="flex items-center gap-2 text-[13px] font-medium">
+        <input type="checkbox" class="size-4 accent-[var(--color-primary)]" bind:checked={triggered} data-testid="automation-state-trigger-enabled" />{m.auto_editor_on_state_enabled()}
+        <span class="font-normal text-xs text-muted-foreground">{m.auto_editor_on_state_hint()}</span>
+      </label>
+      <p class="m-0 mt-2 break-all font-mono text-xs text-muted-foreground" data-testid="automation-state-trigger-rule">{describeStateTrigger(initialState)}</p>
+    </div>
+    {:else}
     <div class="rounded-xl border border-hairline bg-muted/30 p-3" data-testid="automation-trigger">
       <label class="flex items-center gap-2 text-[13px] font-medium">
         <input type="checkbox" class="size-4 accent-[var(--color-primary)]" bind:checked={triggered} data-testid="automation-trigger-enabled" />{m.auto_editor_on_enabled()}
@@ -464,6 +476,7 @@
         </div>
       {/if}
     </div>
+    {/if}
   </div>
   {#if error}<p class="mt-3 mb-0 text-xs text-destructive" role="alert">{error}</p>{/if}
   <div class="mt-5 flex justify-end gap-2">

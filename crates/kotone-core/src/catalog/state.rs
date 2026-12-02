@@ -5,8 +5,8 @@
 //!   - 现在在玩什么（`playing`）：地基记着总线上最近的游戏库事件（`game.started` / `game.stopped` / `game.focused` /
 //!     `game.unfocused` / `game.phase_changed`，[`Board`]），一变就写进 `kotone` 命名空间。游戏的细节（阶段说明、最近的事）
 //!     由游戏库自己的 `game.state` 给（ADR 069 以后叫 `game-library.state`），这里不去调别的插件。
-//!   - 听在不在、谁在听（`hearing`）、每个插件的状态和数据源（`plugins`，ADR 065）：宿主（外壳）读的时候按现状填进去
-//!     （[`read`]，变了才写）。
+//!   - 听在不在、谁在听（`hearing`）、每个插件的状态和数据源（`plugins`，ADR 065）：宿主（外壳）一变就写进去
+//!     （[`write_live`]，和现在的一样就不写，`updatedAtMs` 不动；ADR 075 第 3 期起读的时候不再写表，[`current`]）。
 //!   - 谁在干活（`working`，ADR 064）：现在还没有数据，先给空列表。
 //! - `state.get{namespace, path?}`（只读，四个出口）：零延迟读状态表里某个命名空间（或其中一个字段），不跨进程调插件（[`get`]）。
 //!   能力本身不标不可信（自动化要能读，ADR 075“四出口”）；**这一次**读到第三方插件的命名空间时，结果里 `untrusted` 是 true
@@ -62,10 +62,11 @@ fn output_schema() -> Value {
                 "required": ["id", "name", "status", "sources"],
                 "properties": {
                     "id": {"type": "string"},
-                    "name": {"type": "string"},
+                    "name": {"type": "string", "description": "插件名（第三方插件写的字不进这里：是它的 id）"},
+                    "thirdParty": {"type": "boolean", "description": "第三方插件（不是 Kotone 自己带的）才有，true"},
                     "status": {"type": "string", "description": "not_started / starting / running / retrying / error / stopped"},
-                    "reason": {"type": ["string", "null"], "description": "出错、重试、停下的原因"},
-                    "sources": {"type": "array", "items": {"type": "object"}, "description": "数据源：{source, available, reason}"}
+                    "reason": {"type": ["string", "null"], "description": "出错、重试、停下的原因（第三方插件的只有固定的话，它写的原因看插件页）"},
+                    "sources": {"type": "array", "items": {"type": "object"}, "description": "数据源：{source, available, reason}（第三方插件的没有 reason）"}
                 }
             }}
         }
@@ -86,7 +87,7 @@ pub fn capability() -> Capability {
     .effect(Effect::Read)
 }
 
-/// `state.get`：只读、四个出口都有、地基实现（交给宿主：读 `kotone` 命名空间前宿主先把“听”和插件的现状填进去）。
+/// `state.get`：只读、四个出口都有、地基实现（交给宿主：宿主按插件桥里的登记标第三方命名空间不可信）。
 pub fn get_capability() -> Capability {
     Capability::new(
         GET,
@@ -333,21 +334,40 @@ fn write_field(store: &StateStore, field: &str, value: Value) {
     });
 }
 
-/// `kotone.state` 的结果：先把宿主给的“听”（`{ready, listening}`）和每个插件的状态（ADR 065：`[{id, name, status, reason,
-/// sources}]`）填进状态表的 `kotone` 命名空间（变了才算一次变化），再整份读出来。
-pub fn read(store: &StateStore, hearing: Value, plugins: Value) -> Value {
-    let _ = store.update(&Owner::Kotone, KOTONE, |current| {
+/// 宿主一变就写（ADR 075 第 3 期，第 1 期审查）：“听”（`{ready, listening}`）或每个插件的状态（ADR 065：`[{id, name, status,
+/// reason, sources}]`）变了，宿主把现在的样子交进来，写进状态表的 `kotone` 命名空间。和现在的一样就**什么都不写**（版本号不变、
+/// 不送帧、`updatedAtMs` 也不动）；变了才算一次变化。返回这次写没写。
+pub fn write_live(store: &StateStore, hearing: Value, plugins: Value) -> bool {
+    /// 和现在的一样：不写（不碰 `updatedAtMs`）。
+    struct Same;
+    let written = store.update(&Owner::Kotone, KOTONE, |current| {
         let mut next = current.cloned().unwrap_or_else(initial);
         next["hearing"] = hearing;
         next["working"] = json!([]);
         next["plugins"] = plugins;
-        Ok::<_, std::convert::Infallible>(next)
+        if current == Some(&next) {
+            return Err(Same);
+        }
+        Ok(next)
     });
+    written.is_ok()
+}
+
+/// `kotone.state` 的结果：状态表里 `kotone` 命名空间现在的样子（只读，不写表——“听”和插件的状态由宿主一变就写，
+/// [`write_live`]；在玩什么由 [`Board`] 照总线上的游戏事件写）。
+pub fn current(store: &StateStore) -> Value {
     store
         .get(KOTONE, None)
         .ok()
         .flatten()
         .unwrap_or_else(initial)
+}
+
+/// 先把宿主给的“听”和每个插件的状态写进去（变了才写，[`write_live`]），再整份读出来（[`current`]）。宿主不再这样用（ADR 075
+/// 第 3 期起一变就写、读的时候只读）；留给对照测试：同样的游戏事件、“听”和插件，`kotone.state` 和 ADR 075 以前一字不差。
+pub fn read(store: &StateStore, hearing: Value, plugins: Value) -> Value {
+    write_live(store, hearing, plugins);
+    current(store)
 }
 
 /// `state.get` 的参数。
@@ -370,7 +390,7 @@ pub fn get(store: &StateStore, args: &GetArgs) -> Result<Value, StateError> {
     get_with(store, args, |_| false)
 }
 
-/// `state.get` 的结果（`kotone` 命名空间要先由宿主 [`read`] 一遍，“听”和插件才是现在的）。`builtin`：这个插件 id 是不是
+/// `state.get` 的结果（`kotone` 命名空间里“听”和插件的状态由宿主一变就写，[`write_live`]，这里只读）。`builtin`：这个插件 id 是不是
 /// Kotone 自己带的（宿主按插件桥里的登记答）；读到别的插件的命名空间时这一次的结果标 `untrusted`（[`untrusted_namespace`]）。
 pub fn get_with(
     store: &StateStore,
@@ -642,6 +662,48 @@ mod tests {
         // 别的事（没变）不送
         board.observe(&event("game.custom_thing", "farm", 200));
         assert!(sub.try_recv().is_none());
+    }
+
+    /// ADR 075 第 3 期（第 1 期审查留下的）：“听”和插件的状态一变就写，读的时候不写表。`updatedAtMs` 是最后一次**真的变了**的
+    /// 时间，不是最后一次被读的时间：一样的再交进来不写（不送帧、时间不动），读多少次都不动。
+    #[test]
+    fn hearing_and_plugins_are_written_when_they_change_not_when_read() {
+        let store = StateStore::new();
+        install(&store);
+        let sub = store.subscribe("test", &[KOTONE], 16);
+        let hearing = json!({"ready": true, "listening": []});
+        assert!(
+            write_live(&store, hearing.clone(), json!([])),
+            "第一次是变化"
+        );
+        assert!(sub.try_recv().is_some());
+        let first = store.snapshot(KOTONE).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        for _ in 0..3 {
+            assert!(
+                !write_live(&store, hearing.clone(), json!([])),
+                "一样的不写"
+            );
+            assert_eq!(current(&store)["hearing"], hearing);
+            get(
+                &store,
+                &GetArgs {
+                    namespace: KOTONE.into(),
+                    path: None,
+                },
+            )
+            .unwrap();
+        }
+        let after = store.snapshot(KOTONE).unwrap();
+        assert_eq!(after.version, first.version, "读不算变化");
+        assert_eq!(after.updated_at_ms, first.updated_at_ms, "读不改时间");
+        assert!(sub.try_recv().is_none(), "没变不送帧");
+        // 插件变了：写、送帧
+        let plugins = json!([{"id": "hello", "name": "Hello", "status": "running", "reason": null, "sources": []}]);
+        assert!(write_live(&store, hearing.clone(), plugins.clone()));
+        let change = sub.try_recv().expect("插件变了");
+        assert_eq!(change.value.unwrap()["plugins"], plugins);
+        assert!(store.snapshot(KOTONE).unwrap().version > first.version);
     }
 
     #[test]

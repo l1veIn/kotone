@@ -1568,17 +1568,37 @@ impl PluginHost {
     }
 
     /// `kotone.state` 里的 `plugins`：每个插件的状态和数据源（ADR 058 / 065）。
+    ///
+    /// `kotone` 命名空间是可信的（程序 `state("kotone.plugins")`、她读到的都原样用），所以**第三方插件写的字不进来**（ADR 075
+    /// 第 3 期审查）：第三方插件（不是 Kotone 自己带的）的名字换成它的 id（id 只有小写字母、数字和 `-`），`reason` 只留按状态
+    /// 给的固定的话（[`fixed_reason`]），数据源只留 `source` / `available`（`source.status` 报的原因是它写的）；另标
+    /// `thirdParty: true`。它写的名字、原因要看去插件页（或 `state.schema` 的标了 `untrusted` 的说明）。
     pub fn kotone_state(&self) -> Value {
         Value::Array(
             self.statuses()
                 .into_iter()
                 .map(|s| {
+                    if self.builtin(&s.id).unwrap_or(false) {
+                        return json!({
+                            "id": s.id,
+                            "name": s.name,
+                            "status": s.status,
+                            "reason": s.reason,
+                            "sources": s.sources,
+                        });
+                    }
+                    let sources: Vec<Value> = s
+                        .sources
+                        .iter()
+                        .map(|source| json!({"source": source.source, "available": source.available}))
+                        .collect();
                     json!({
                         "id": s.id,
-                        "name": s.name,
+                        "name": s.id,
+                        "thirdParty": true,
                         "status": s.status,
-                        "reason": s.reason,
-                        "sources": s.sources,
+                        "reason": s.reason.as_ref().map(|_| fixed_reason(s.status)),
+                        "sources": sources,
                     })
                 })
                 .collect(),
@@ -1632,6 +1652,16 @@ const DIAGNOSTIC_LOG_LINES: usize = 200;
 /// 现在总线上的“游戏开了 / 关了”（ADR 069 以后叫 `game-library.started` / `game-library.stopped`）。
 pub const GAME_STARTED: &str = "game.started";
 pub const GAME_STOPPED: &str = "game.stopped";
+
+/// 第三方插件进 `kotone` 命名空间时 `reason` 的固定说法（[`PluginHost::kotone_state`]：它自己写的原因不进可信的命名空间）。
+pub fn fixed_reason(status: Status) -> &'static str {
+    match status {
+        Status::Retrying => "崩了，等一会儿重启（原因看插件页）",
+        Status::Error => "出错了（原因看插件页）",
+        Status::Stopped => "停了",
+        Status::NotStarted | Status::Starting | Status::Running => "看插件页",
+    }
+}
 
 /// 清单 `[[events]]` 在事件目录里的样子。第三方插件给的事件一律当不可信（交给伙伴时包成数据，ADR 057 第 4 期）。
 pub fn catalog_entries(manifest: &Manifest, builtin: bool) -> Vec<CatalogEntry> {

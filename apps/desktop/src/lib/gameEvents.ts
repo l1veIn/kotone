@@ -7,10 +7,11 @@
 // （空 = 只在“任何游戏”下能选）；名字后面标着是第三方插件的；它的观察项没打开、要确认时标着为什么不会发生（`remote.watches`）。
 // 规则和后端 games::event_catalog 一致（保存时后端还会再校验一次）。
 import { invoke } from "@tauri-apps/api/core";
+import { get } from "svelte/store";
 import { isTauri } from "./ipc";
 import type { Settings } from "./ipc/contracts";
-import type { EventTrigger } from "./automation";
-import { pluginEnabled, pluginName, pluginText, sourceEnabled, sourceName, type PluginInfo, type PluginManifest, type PluginEventSpec } from "./plugins";
+import { isStateTrigger, type StateTrigger, type Trigger } from "./automation";
+import { pluginEnabled, pluginName, pluginsStore, pluginText, sourceEnabled, sourceName, type PluginInfo, type PluginManifest, type PluginEventSpec } from "./plugins";
 import { remoteOf, type RemoteInfo } from "./mcpServers";
 import { m } from "./paraglide/messages.js";
 
@@ -141,8 +142,9 @@ export function eventLabel(type: string, catalog: GameEventInfo[]): string {
 }
 
 /** 触发里有整种不会发生的事时，第一个原因（“英雄联盟插件关着”）；都会发生（或触发关着）时 null。 */
-export function triggerOff(on: EventTrigger, catalog: GameEventInfo[]): string | null {
-  if (!on.enabled) return null;
+export function triggerOff(on: Trigger, catalog: GameEventInfo[]): string | null {
+  // 状态条件触发：命名空间现在有没有状态，保存时后端提醒（triggerNotes），这里不猜
+  if (!on.enabled || isStateTrigger(on)) return null;
   for (const pattern of on.event) {
     const hits = matching(catalog, pattern);
     if (hits.length && hits.every((e) => e.off)) return hits[0].off;
@@ -156,7 +158,8 @@ function values(value: unknown): string[] {
 }
 
 /** 给人看的触发说明：“英雄联盟 · 阶段变成加载 · 每局一次”。`gameName` 把游戏配置 id 换成名字；事件名从目录来。 */
-export function describeTrigger(on: EventTrigger, catalog: GameEventInfo[], gameName: (id: string) => string = (id) => id): string {
+export function describeTrigger(on: Trigger, catalog: GameEventInfo[], gameName: (id: string) => string = (id) => id): string {
+  if (isStateTrigger(on)) return describeStateTrigger(on);
   const match = on.match ?? {};
   const events = on.event.map((type) => {
     if (type === "game.phase_changed" && values(match.to).length) {
@@ -170,6 +173,22 @@ export function describeTrigger(on: EventTrigger, catalog: GameEventInfo[], game
   const parts = [on.game ? gameName(on.game) : m.game_event_any_game(), events.join(" / ")];
   if (on.oncePerMatch) parts.push(m.game_event_once_per_match());
   return parts.join(" · ");
+}
+
+/** 状态条件触发的说明：“状态条件 · 音乐 · playing ~= nil · 连续 3 秒 · 等 … 成立后才再触发”。命名空间显示插件名（插件清单里
+ *  没有的——没装、第三方的——照 id），条件照原文显示（是程序）。 */
+export function describeStateTrigger(on: StateTrigger): string {
+  const parts = [m.game_event_state_trigger({ namespace: stateNamespaceName(on.state), when: on.when })];
+  if (on.forSecs) parts.push(m.game_event_state_for({ seconds: on.forSecs }));
+  if (on.resetWhen) parts.push(m.game_event_state_reset({ reset: on.resetWhen }));
+  return parts.join(" · ");
+}
+
+/** 状态表命名空间给人看的名字：`kotone` 是 Kotone，插件的是插件名（取不到再用 id）。 */
+function stateNamespaceName(namespace: string): string {
+  if (namespace === "kotone") return "Kotone";
+  const plugin = get(pluginsStore).find((p) => p.manifest.id === namespace);
+  return plugin ? pluginName(plugin.manifest) : namespace;
 }
 
 /** 一个在跑的游戏（`game_state`）。 */

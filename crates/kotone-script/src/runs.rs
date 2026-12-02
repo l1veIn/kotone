@@ -84,6 +84,7 @@ pub(crate) fn reminder_action(text: &str, delivery: &[DeliveryKind]) -> ProgramA
         args,
         target: None,
         event: None,
+        when: None,
         hotkey: None,
     }
 }
@@ -118,6 +119,9 @@ pub struct ProgramAction {
     /// rc.13 读到这个字段会忽略；ADR 057 以前存的（`source` 是一串字）照样读得进来。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<Event>,
+    /// 触发它的状态条件（`on.when` 触发的才有，ADR 075 第 3 期）：运行记录里看得出是哪个命名空间的哪条条件。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<crate::triggers::WhenCause>,
     /// 热键触发的这一次带的“这个键”（ADR 063：`wait_release()` / `held()` / `pressed()`、“听一句”的
     /// `listen("release")`，ADR 056 第 4 期）；
     /// 别的为 None。只在内存里（不存盘、不对外），Kotone 重开以后等着的那一次就没有了。
@@ -208,8 +212,8 @@ pub fn program_view(value: &Value, untrusted: bool) -> Value {
 
 /// 别人写的字拿掉（ADR 046 D4，ADR 075 第 2 期审查）：字符串一律换成 null（程序里是 nil），数字、布尔、null 和对象、数组的
 /// 结构照旧。程序能拿第三方插件写的状态做判断（`gold >= 3000`、`alive`），但拿不到它写的字，没法把字拼进 `say` / `line` /
-/// `card` / `ask`。对象的键照旧（结构的一部分）。`state.get` 读到第三方插件命名空间时用（[`state_program_view`]），自动化里
-/// 的 `state(...)`（ADR 075 第 3 期）复用这一个。
+/// `card` / `ask`。对象的键照旧（结构的一部分）。`state.schema` 读到第三方插件命名空间时用（[`state_program_view`]）；
+/// `state.get` 的值还要去掉没声明的键（[`untrusted_state`]）。
 pub fn without_text(value: &Value) -> Value {
     match value {
         Value::String(_) => Value::Null,
@@ -223,11 +227,58 @@ pub fn without_text(value: &Value) -> Value {
     }
 }
 
-/// 程序拿到的 `state.get` / `state.schema` 结果（ADR 075 第 2 期审查）。这一次结果标了 `untrusted`（读到第三方插件的命名空间）
-/// 时，别人写的字拿掉（[`without_text`]）：`state.get` 拿掉 `value` 里的字；`state.schema` 拿掉说明（`label`、Schema、字段表里的
-/// 字），命名空间名和 `owner`（地基查过格式的 id）照给。没标的（`kotone`、Kotone 自己带的插件）原样给；没写 `untrusted` 的当
-/// 不可信。`result` 是工具服务的结果（对象；是 JSON 文字也认）。
-pub fn state_program_view(result: &Value) -> Value {
+/// 第三方插件命名空间里给程序的那一份（ADR 075 第 3 期，第 2 期审查留下的“键名也能带字”）：字符串换成 null（[`without_text`]
+/// 的规矩），**对象只留 `[state]` Schema 声明过的键**（`properties` 里有的；数组照 `items` 往下走），没声明的键整个丢掉——第三方
+/// 插件就没法把字写进键名、让程序用 `pairs` 拿到。`schema` 是这一块对应的 Schema（[`schema_at`]）；没有 Schema（插件没写
+/// `[state]`、或这一块的 Schema 没写 `properties`）就一个键都不留。`additionalProperties` / `patternProperties` 不算声明（键名是
+/// 插件运行时起的，正是要堵的那种）。观察项的结果在 `watches` 下，宿主按清单的观察项生成了 Schema，照样能读。
+pub fn untrusted_state(value: &Value, schema: Option<&Value>) -> Value {
+    match value {
+        Value::String(_) => Value::Null,
+        Value::Array(items) => {
+            let item = schema
+                .and_then(|s| s.get("items"))
+                .filter(|i| i.is_object());
+            Value::Array(items.iter().map(|v| untrusted_state(v, item)).collect())
+        }
+        Value::Object(map) => {
+            let declared = schema
+                .and_then(|s| s.get("properties"))
+                .and_then(Value::as_object);
+            Value::Object(
+                map.iter()
+                    .filter_map(|(k, v)| {
+                        let sub = declared?.get(k)?;
+                        Some((k.clone(), untrusted_state(v, Some(sub))))
+                    })
+                    .collect(),
+            )
+        }
+        other => other.clone(),
+    }
+}
+
+/// 命名空间的 Schema 里，路径（[`kotone_core::state::parse_path`] 拆出来的段）那一块的 Schema：对象按 `properties` 往下走，
+/// 数组（段是下标）按 `items`。走不下去是 None（[`untrusted_state`] 就一个键都不留）。
+pub fn schema_at<'a>(schema: &'a Value, segments: &[String]) -> Option<&'a Value> {
+    let mut at = schema;
+    for segment in segments {
+        at = match at.get("properties").and_then(|p| p.get(segment)) {
+            Some(sub) => sub,
+            None if segment.bytes().all(|b| b.is_ascii_digit()) => at.get("items")?,
+            None => return None,
+        };
+    }
+    Some(at)
+}
+
+/// 程序拿到的 `state.get` / `state.schema` 结果（ADR 075 第 2 期审查，第 3 期补键名）。这一次结果标了 `untrusted`（读到第三方插件的
+/// 命名空间）时，别人写的字拿掉：`state.get` 的 `value` 走 [`untrusted_state`]（字换成 null，只留 Schema 声明过的键；
+/// `schema_of` 给命名空间登记的 Schema）；`state.schema` 拿掉说明（`label`、Schema、字段表里的字，[`without_text`]；键是 Schema
+/// 自己的结构），命名空间名和 `owner`（地基查过格式的 id）照给。没标的（`kotone`、Kotone 自己带的插件）原样给；没写
+/// `untrusted` 的当不可信。`result` 是工具服务的结果（对象；是 JSON 文字也认）。自动化里的 `state(path)` 也走这一个
+/// （[`state_for_program`]）。
+pub fn state_program_view(result: &Value, schema_of: &dyn Fn(&str) -> Option<Value>) -> Value {
     let parsed;
     let result = match result {
         Value::String(text) => {
@@ -241,9 +292,22 @@ pub fn state_program_view(result: &Value) -> Value {
     }
     // state.get：只有 value 是插件写的
     if result.get("value").is_some() {
+        let schema = result
+            .get("namespace")
+            .and_then(Value::as_str)
+            .and_then(schema_of);
+        let segments = result
+            .get("path")
+            .and_then(Value::as_str)
+            .map(kotone_core::state::parse_path);
+        let at = match (&schema, segments) {
+            (Some(schema), None) => Some(schema),
+            (Some(schema), Some(Ok(segments))) => schema_at(schema, &segments),
+            _ => None,
+        };
         let mut out = result.clone();
         if let Some(value) = out.get_mut("value") {
-            *value = without_text(value);
+            *value = untrusted_state(value, at);
         }
         return out;
     }
@@ -265,6 +329,28 @@ pub fn state_program_view(result: &Value) -> Value {
         }
     }
     out
+}
+
+/// 自动化里的 `state(path)`（ADR 075 第 3 期）：`state("farm.me.gold")`、`state("farm")`、`state('farm.watches["farm.ripe"].status')`。
+/// 和工具 `state.get` 同一份数据、同一套规矩：路径第一段是命名空间，后面照 `state.get` 的 `path`（同一个解析，方括号带引号的段也认）；
+/// 结果照 `state.get` 做（[`kotone_core::catalog::state::get_with`]，`builtin` 认 Kotone 自己带的插件），再走程序拿 `state.get` 结果的
+/// 同一个函数（[`state_program_view`]：第三方插件命名空间的字换成 nil、只留 Schema 声明过的键），返回其中的值（拷贝，程序改不了表）。
+/// 没有这个命名空间、路径上没有东西是 null（程序里 nil）；路径写错是错。权限（和 `state.get` 一样要不要确认）由宿主在调这个之前查。
+pub fn state_for_program(
+    store: &kotone_core::state::StateStore,
+    path: &str,
+    builtin: impl Fn(&str) -> bool,
+) -> Result<Value, String> {
+    let (namespace, _) = kotone_core::state::split_path(path).map_err(|e| e.to_string())?;
+    let rest = path.trim()[namespace.len()..].trim_start_matches('.');
+    let args = kotone_core::catalog::state::GetArgs {
+        namespace,
+        path: Some(rest.to_string()).filter(|p| !p.is_empty()),
+    };
+    let result =
+        kotone_core::catalog::state::get_with(store, &args, builtin).map_err(|e| e.to_string())?;
+    let view = state_program_view(&result, &|ns: &str| store.schema(ns).map(|s| s.schema));
+    Ok(view.get("value").cloned().unwrap_or(Value::Null))
 }
 
 /// 不可信的工具没成时程序拿到的原因：只有“没成”，具体原因（可能带着别人写的字）只记进日志（D4）。

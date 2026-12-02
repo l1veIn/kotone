@@ -14,7 +14,9 @@
 //!   里设下的，不是转给外部 Agent）。调用方（ADR 057 的 [`Caller`]）：程序里的是那条自动化，热键是 [`Caller::hotkey`]。结果整理
 //!   成一样的形状（[`Reply`]）：给她的那份，和插件给的结构化结果。等多久、停下怎么办由调用方管。
 //! - `kotone.state` 的宿主实现（[`state`]）：现在在玩什么照地基记着的总线上的游戏事件，“听”的那部分照外壳的现状；ADR 075
-//!   起都在共享世界状态表的 `kotone` 命名空间里，读的时候先把“听”和插件的现状填进去。`state.get` / `state.schema`（ADR 075）
+//!   起都在共享世界状态表的 `kotone` 命名空间里。“听”和插件的现状**一变就写**（[`live_changed`]：唤醒词、应用音频、自动化的
+//!   “听一句”、地基·听就绪、插件状态 / 数据源变的地方都叫它；后台一个线程合并着写，和现在一样的不写），读的时候只读
+//!   （ADR 075 第 3 期，第 1 期审查：以前读的时候写，`updatedAtMs` 成了“最后一次被读的时间”）。`state.get` / `state.schema`
 //!   读同一张表（[`state_get`]、[`state_schema`]）。
 
 use super::game_chat;
@@ -27,7 +29,8 @@ use kotone_core::catalog::{Block, GAME_LIBRARY};
 use kotone_tools::host::HostError;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
 /// 工具服务用的限制：目录里工具服务的那些照它合成，工具服务也照它跑（`exits::tool_service`；对不上工具服务直接报错）。
@@ -61,10 +64,8 @@ pub(crate) fn start() {
     let _ = now::board();
 }
 
-/// `kotone.state` 的结果：在玩什么（地基记着的）、听在不在、谁在听（唤醒词在听、哪段对话在听哪个程序）。ADR 075 起读的是
-/// 共享世界状态表的 `kotone` 命名空间：“听”和插件的现状先填进去（变了才算一次变化），再整份读出来（`state.get` 读
-/// `kotone` 命名空间前也调它）。
-pub(crate) fn state(app: &AppHandle) -> Value {
+/// “听”现在的样子：就绪没有、谁在听（唤醒词在听、哪段对话在听哪个程序、哪条自动化在“听一句”）。
+fn hearing_now(app: &AppHandle) -> Value {
     let mut listening: Vec<Value> = Vec::new();
     if matches!(
         super::hearing::wake::status(app).state,
@@ -82,40 +83,106 @@ pub(crate) fn state(app: &AppHandle) -> Value {
     {
         listening.push(json!({"by": "automation", "who": who}));
     }
-    let hearing = json!({
+    json!({
         "ready": super::hearing::ready(app),
         "listening": listening,
-    });
-    // 每个插件的状态和数据源（ADR 065 第 2 期）：插件桥的新宿主管的那些；还走老路的内置插件第 4 步迁过来以后才有
-    // 在玩什么由地基照总线上的游戏事件一变就写进去（`now::board()`，启动时 [`start`] 挂上）
-    now::read(
+    })
+}
+
+/// 把“听”和插件的现状写进 `kotone` 命名空间（和现在一样就不写，[`now::write_live`]）。每个插件的状态和数据源（ADR 065
+/// 第 2 期）：插件桥的新宿主管的那些；还走老路的内置插件第 4 步迁过来以后才有。在玩什么由地基照总线上的游戏事件一变就写
+/// （`now::board()`，启动时 [`start`] 挂上）。
+fn write_live(app: &AppHandle) -> bool {
+    now::write_live(
         kotone_core::state::global(),
-        hearing,
+        hearing_now(app),
         crate::plugins::host::kotone_state(),
     )
 }
 
-/// `state.get`（ADR 075）：读 `kotone` 命名空间前先把“听”和插件的现状填进去（和 `kotone.state` 一样），别的命名空间直接读。
-/// 读到第三方插件的命名空间时这一次的结果标 `untrusted`（ADR 075 第 2 期：插件桥里登记成 Kotone 自己带的不标，别的都标）。
-pub(crate) fn state_get(app: &AppHandle, args: &now::GetArgs) -> Result<Value, HostError> {
-    if args.namespace == kotone_core::state::KOTONE {
-        let _ = state(app);
-    }
-    let host = crate::plugins::host::host();
-    now::get_with(kotone_core::state::global(), args, |id| {
-        host.and_then(|h| h.builtin(id)).unwrap_or(false)
+/// 合并着写的那个线程：有变化（[`live_changed`]）就醒，稍等一下把紧挨着的几次变化合成一次再写；没人叫时每 [`LIVE_BACKSTOP`]
+/// 也对一遍（万一哪处变化没叫到；和现在一样的不写，不动 `updatedAtMs`）。
+struct Live {
+    dirty: Mutex<bool>,
+    wake: Condvar,
+}
+
+/// 紧挨着的变化合成一次写（毫秒）。
+const LIVE_COALESCE: Duration = Duration::from_millis(30);
+/// 没人叫时多久对一遍。
+const LIVE_BACKSTOP: Duration = Duration::from_secs(5);
+
+fn live() -> &'static Live {
+    static LIVE: OnceLock<Live> = OnceLock::new();
+    LIVE.get_or_init(|| Live {
+        dirty: Mutex::new(false),
+        wake: Condvar::new(),
     })
-    .map_err(|e| HostError::InvalidArguments(e.to_string()))
+}
+
+/// “听”或插件的状态变了（ADR 075 第 3 期）：叫后台线程把 `kotone` 命名空间写成现在的样子。不阻塞、不拿别的锁（变化的地方可能正
+/// 拿着自己的锁）；还没起线程（[`start_live`] 以前）时只记一笔，起来以后第一件事就写。
+pub(crate) fn live_changed() {
+    let live = live();
+    *live.dirty.lock().unwrap_or_else(|p| p.into_inner()) = true;
+    live.wake.notify_one();
+}
+
+/// 启动时：起合并着写的线程，先写一次现在的样子。
+static LIVE_STARTED: OnceLock<()> = OnceLock::new();
+
+pub(crate) fn start_live(app: &AppHandle) {
+    if LIVE_STARTED.set(()).is_err() {
+        return;
+    }
+    write_live(app);
+    let app = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("kotone-state-live".into())
+        .spawn(move || loop {
+            let live = live();
+            {
+                let dirty = live.dirty.lock().unwrap_or_else(|p| p.into_inner());
+                let (mut dirty, _) = live
+                    .wake
+                    .wait_timeout_while(dirty, LIVE_BACKSTOP, |dirty| !*dirty)
+                    .unwrap_or_else(|p| p.into_inner());
+                *dirty = false;
+            }
+            std::thread::sleep(LIVE_COALESCE);
+            *live.dirty.lock().unwrap_or_else(|p| p.into_inner()) = false;
+            write_live(&app);
+        });
+}
+
+/// `kotone.state` 的结果：在玩什么（地基记着的）、听在不在、谁在听、每个插件的状态。ADR 075 起读的是共享世界状态表的 `kotone`
+/// 命名空间；第 3 期起只读（“听”和插件的现状一变就写，[`live_changed`]）。合并线程还没起来（启动最早那一刻）时先写一次。
+pub(crate) fn state(app: &AppHandle) -> Value {
+    if LIVE_STARTED.get().is_none() {
+        write_live(app);
+    }
+    now::current(kotone_core::state::global())
+}
+
+/// `state.get`（ADR 075）：只读（`kotone` 命名空间里“听”和插件的现状一变就写，[`live_changed`]）。读到第三方插件的命名空间时
+/// 这一次的结果标 `untrusted`（ADR 075 第 2 期：插件桥里登记成 Kotone 自己带的不标，别的都标）。
+pub(crate) fn state_get(args: &now::GetArgs) -> Result<Value, HostError> {
+    now::get_with(kotone_core::state::global(), args, builtin_plugin)
+        .map_err(|e| HostError::InvalidArguments(e.to_string()))
+}
+
+/// 这个插件 id 是不是 Kotone 自己带的（插件桥里的登记；不认得的当不是，保守）。
+pub(crate) fn builtin_plugin(id: &str) -> bool {
+    crate::plugins::host::host()
+        .and_then(|h| h.builtin(id))
+        .unwrap_or(false)
 }
 
 /// `state.schema`（ADR 075）：有哪些命名空间、某个命名空间的字段说明。第三方插件清单写的说明这一次标 `untrusted`
 /// （和 [`state_get`] 同一条）。
 pub(crate) fn state_schema(args: &now::SchemaArgs) -> Result<Value, HostError> {
-    let host = crate::plugins::host::host();
-    now::schema_with(kotone_core::state::global(), args, |id| {
-        host.and_then(|h| h.builtin(id)).unwrap_or(false)
-    })
-    .map_err(HostError::InvalidArguments)
+    now::schema_with(kotone_core::state::global(), args, builtin_plugin)
+        .map_err(HostError::InvalidArguments)
 }
 
 // ---------- 按来源调一个工具 ----------

@@ -194,7 +194,7 @@ pub(crate) async fn invoke(
         // 读共享世界状态表（ADR 075）
         kotone_core::catalog::state::GET => {
             let args: kotone_core::catalog::state::GetArgs = parse(tool, args)?;
-            crate::foundation::catalog::state_get(app, &args)
+            crate::foundation::catalog::state_get(&args)
         }
         kotone_core::catalog::state::SCHEMA => {
             let args: kotone_core::catalog::state::SchemaArgs = parse(tool, args)?;

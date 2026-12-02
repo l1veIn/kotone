@@ -18,6 +18,8 @@ struct Fake {
     asked: Mutex<Vec<String>>,
     /// `ask()` 被拒时的代号（ADR 067：LIMIT_REACHED、PERMISSION_DENIED）；None = 交出去了。
     ask_refused: Option<String>,
+    /// `ask()` 被触发的次数上限挡下（[`Asked::Held`]）的原因。
+    ask_held: Option<String>,
     /// `ask_player()`：问过的；玩家怎么答（没设 = 超时）。
     asked_player: Mutex<Vec<AskPlayer>>,
     player_answer: Option<String>,
@@ -116,6 +118,7 @@ impl Fake {
             carded: Mutex::default(),
             asked: Mutex::default(),
             ask_refused: None,
+            ask_held: None,
             asked_player: Mutex::default(),
             player_answer: None,
             window: true,
@@ -241,6 +244,9 @@ impl ScriptHost for Fake {
         Ok(true)
     }
     fn ask_checked(&self, text: &str) -> Result<Asked, String> {
+        if let Some(why) = &self.ask_held {
+            return Ok(Asked::Held(why.clone()));
+        }
         match &self.ask_refused {
             Some(code) => Ok(Asked::Refused(code.clone())),
             None => self.ask(text).map(|_| Asked::Sent),
@@ -818,6 +824,7 @@ fn automation(
     let kind = bundled
         .on
         .as_ref()
+        .and_then(crate::triggers::Trigger::as_event)
         .and_then(|on| on.event.first().cloned())
         .unwrap_or_else(|| "game.phase_changed".into());
     let event = kotone_core::bus::Event::new(kind, kotone_core::catalog::Caller::plugin(plugin))
@@ -2003,6 +2010,19 @@ fn ask_returns_the_refusal_code() {
         &host,
     );
     assert_eq!(report.log, ["true nil"]);
+}
+
+/// ADR 075 第 3 期审查：`ask()` 被触发的次数上限挡下（状态条件触发每局 / 每小时最多 3 次）时程序拿到 `false`（和没交出去
+/// 一样，接着跑），原因写进这一次执行的日志。
+#[test]
+fn a_held_ask_says_why_in_the_run_log() {
+    let host = Fake::with(|f| f.ask_held = Some("没叫她：这一局已经叫过她 3 次".into()));
+    let report = go(
+        r#"local ok, why = ask("帮我看看") log(tostring(ok) .. " " .. tostring(why))"#,
+        &host,
+    );
+    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+    assert_eq!(report.log, ["没叫她：这一局已经叫过她 3 次", "false nil"]);
 }
 
 /// ADR 067 第 3 期：`card{ui = {...}}` 带插件的页面（地址、参数、数据交给宿主）；地址不对程序出错结束、说哪里错。

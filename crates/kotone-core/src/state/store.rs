@@ -172,9 +172,21 @@ pub enum ChangeKind {
 pub struct StateSubscription {
     name: String,
     id: u64,
-    rx: Receiver<Change>,
+    rx: Receiver<Option<Change>>,
     dropped: Arc<AtomicU64>,
     store: Weak<Inner>,
+}
+
+/// 订阅方不要了（接收端 drop）：马上摘掉（ADR 075 第 3 期：`on.when` 换订阅、全关掉时，没人订阅的命名空间立刻回到“连帧都
+/// 不记”的零开销，不等下一次送帧时才发现）。
+impl Drop for StateSubscription {
+    fn drop(&mut self) {
+        let Some(inner) = self.store.upgrade() else {
+            return;
+        };
+        let mut data = inner.data.lock().unwrap_or_else(|p| p.into_inner());
+        data.subscribers.retain(|s| s.id != self.id);
+    }
 }
 
 impl StateSubscription {
@@ -182,24 +194,60 @@ impl StateSubscription {
         &self.name
     }
 
-    /// 现在有没有（不等）。
+    /// 现在有没有（不等；叫醒的信号跳过）。
     pub fn try_recv(&self) -> Option<Change> {
-        if let Ok(change) = self.rx.try_recv() {
-            self.catch_up();
-            return Some(change);
+        loop {
+            match self.poll() {
+                Poll::Frame(change) => return Some(change),
+                Poll::Woken => continue,
+                Poll::Empty => return None,
+            }
         }
-        self.catch_up();
-        self.rx.try_recv().ok()
     }
 
-    /// 最多等 `wait`；表没了也返回 None。
+    /// 最多等 `wait`；表没了、被叫醒（[`StateWaker::wake`]）也返回 None。
     pub fn recv_timeout(&self, wait: Duration) -> Option<Change> {
-        if let Some(change) = self.try_recv() {
-            return Some(change);
+        match self.poll() {
+            Poll::Frame(change) => return Some(change),
+            Poll::Woken => return None,
+            Poll::Empty => {}
         }
-        let change = self.rx.recv_timeout(wait).ok()?;
+        match self.rx.recv_timeout(wait).ok()? {
+            Some(change) => {
+                self.catch_up();
+                Some(change)
+            }
+            None => None,
+        }
+    }
+
+    /// 取一样（不等）：先看攒着的，没有就补上落后了的再看一次。
+    fn poll(&self) -> Poll {
+        match self.rx.try_recv() {
+            Ok(Some(change)) => {
+                self.catch_up();
+                return Poll::Frame(change);
+            }
+            Ok(None) => return Poll::Woken,
+            Err(_) => {}
+        }
         self.catch_up();
-        Some(change)
+        match self.rx.try_recv() {
+            Ok(Some(change)) => Poll::Frame(change),
+            Ok(None) => Poll::Woken,
+            Err(_) => Poll::Empty,
+        }
+    }
+
+    /// 叫醒正在 [`Self::recv_timeout`] 里等着的那一方（ADR 075 第 3 期审查：自动化存了一条新的 `on.when`，等帧的线程马上醒来
+    /// 对表，不等下一帧或到点）。订阅已经被摘掉（表没了）时是 None。
+    pub fn waker(&self) -> Option<StateWaker> {
+        let inner = self.store.upgrade()?;
+        let data = inner.data.lock().unwrap_or_else(|p| p.into_inner());
+        data.subscribers
+            .iter()
+            .find(|s| s.id == self.id)
+            .map(|s| StateWaker { tx: s.tx.clone() })
     }
 
     /// 因为接收端满了合并掉了几帧（之后补发了最新的那份）。
@@ -241,6 +289,31 @@ impl StateSubscription {
     }
 }
 
+enum Poll {
+    Frame(Change),
+    Woken,
+    Empty,
+}
+
+/// 叫醒一个订阅方（[`StateSubscription::waker`]）：在 [`StateSubscription::recv_timeout`] 里等着的马上返回 None。接收端满着时
+/// 不用叫（它本来就不会等）。
+#[derive(Clone)]
+pub struct StateWaker {
+    tx: SyncSender<Option<Change>>,
+}
+
+impl StateWaker {
+    pub fn wake(&self) {
+        let _ = self.tx.try_send(None);
+    }
+}
+
+impl std::fmt::Debug for StateWaker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StateWaker")
+    }
+}
+
 /// 一个订阅方落后了的命名空间：中间漏掉过清空的话记着那一次清空的版本（补的时候先补清空）。
 #[derive(Debug, Clone, Copy, Default)]
 struct Behind {
@@ -251,7 +324,7 @@ struct Subscriber {
     id: u64,
     /// None = 全部命名空间。
     namespaces: Option<BTreeSet<String>>,
-    tx: SyncSender<Change>,
+    tx: SyncSender<Option<Change>>,
     dropped: Arc<AtomicU64>,
     /// 接收端满了没送到的命名空间（腾出位置时补发最新的）。
     behind: BTreeMap<String, Behind>,
@@ -273,7 +346,7 @@ enum Offer {
 }
 
 fn try_send(sub: &Subscriber, change: &Change) -> Offer {
-    match sub.tx.try_send(change.clone()) {
+    match sub.tx.try_send(Some(change.clone())) {
         Ok(()) => Offer::Sent,
         Err(TrySendError::Full(_)) => Offer::Full,
         Err(TrySendError::Disconnected(_)) => Offer::Gone,
@@ -527,11 +600,22 @@ impl StateStore {
             Some(path) => parse_path(path)?,
             None => Vec::new(),
         };
+        self.get_at(namespace, &segments)
+    }
+
+    /// [`StateStore::get`]，路径已经拆好了（[`parse_path`] / [`split_path`] 拆出来的段）。自动化里的 `state(...)`（ADR 075
+    /// 第 3 期）用它：`state("farm.me.gold")` 拆成命名空间 `farm` 和 `["me", "gold"]`。
+    pub fn get_at(
+        &self,
+        namespace: &str,
+        segments: &[String],
+    ) -> Result<Option<Value>, StateError> {
+        check_namespace(namespace)?;
         let data = self.lock();
         let Some(value) = data.spaces.get(namespace).and_then(|s| s.value.as_ref()) else {
             return Ok(None);
         };
-        Ok(pick(value, &segments).cloned())
+        Ok(pick(value, segments).cloned())
     }
 
     /// 一个命名空间现在的快照（带版本号和写的时间；没有、清空了是 None）。
@@ -589,7 +673,7 @@ impl StateStore {
         }
     }
 
-    /// 还挂着几个订阅方（接收端 drop 了的、下一次送帧前还没摘掉的也算）。
+    /// 还挂着几个订阅方（接收端 drop 时就摘掉）。
     pub fn subscribers(&self) -> usize {
         self.lock().subscribers.len()
     }
@@ -937,6 +1021,24 @@ pub fn parse_path(path: &str) -> Result<Vec<String>, StateError> {
         }
     }
     Ok(segments)
+}
+
+/// 带命名空间的整条路径 → （命名空间，后面的段）：`farm.me.gold` → `("farm", ["me", "gold"])`，`farm` → `("farm", [])`，
+/// `farm.watches["a.b"].status` → `("farm", ["watches", "a.b", "status"])`。和 [`parse_path`] 同一种写法，第一段就是命名空间
+/// （命名空间里没有点，[`super::valid_namespace`]），所以第一段要是普通的名字（不能是方括号）。自动化里的 `state(path)`
+/// （ADR 075 第 3 期）用它。
+pub fn split_path(path: &str) -> Result<(String, Vec<String>), StateError> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.starts_with('[') {
+        return Err(StateError::BadPath(path.to_string()));
+    }
+    let mut segments = parse_path(trimmed)?;
+    if segments.is_empty() {
+        return Err(StateError::BadPath(path.to_string()));
+    }
+    let namespace = segments.remove(0);
+    check_namespace(&namespace)?;
+    Ok((namespace, segments))
 }
 
 /// 照路径往下走：对象按键，数组按下标（从 0 数）。

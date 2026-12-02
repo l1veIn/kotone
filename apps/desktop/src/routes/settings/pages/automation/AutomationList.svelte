@@ -14,7 +14,7 @@
   import { Switch } from "$lib/components/ui/switch";
   import {
     ASKS_PER_MATCH, confirmAutomation, deleteAutomation, describeSchedule, getAutomation, reminderOf,
-    runAutomation, runTitle, unusableTools, type Automation, type AutomationRun, type AutomationTemplate,
+    isStateTrigger, runAutomation, runTitle, unusableTools, type Automation, type AutomationRun, type AutomationTemplate,
   } from "../../../../lib/automation";
   import { agentSetAutomationHidden } from "../../../../lib/agent";
   import { describeTrigger, eventCatalog, triggerOff } from "../../../../lib/gameEvents";
@@ -324,7 +324,7 @@
                 <dd class="m-0">{item.params.length ? item.params.map((p) => p.label || p.name).join(listSeparator()) : m.auto_list_params_none()}</dd>
                 <dt class="text-muted-foreground">{m.auto_field_schedule()}</dt>
                 <dd class="m-0">{#if item.schedule}{m.auto_list_schedule_detail({ schedule: item.schedule.enabled ? describeSchedule(item.schedule.cron) : m.auto_list_schedule_paused(), cron: item.schedule.cron })}{:else}{m.auto_list_unscheduled({ companion: $companionName })}{/if}</dd>
-                <dt class="text-muted-foreground">{m.auto_field_trigger()}</dt>
+                <dt class="text-muted-foreground">{isStateTrigger(item.on) ? m.auto_field_state_trigger() : m.auto_field_trigger()}</dt>
                 <dd class="m-0" data-testid="automation-detail-trigger">{#if item.on}{item.on.enabled ? describeTrigger(item.on, catalog, gameName) : m.auto_list_trigger_paused({ trigger: describeTrigger(item.on, catalog, gameName) })}{:else}{m.auto_list_no_trigger()}{/if}</dd>
                 <dt class="text-muted-foreground">{m.auto_list_created()}</dt>
                 <dd class="m-0">{by[item.createdBy]} · {new Date(item.createdAtMs).toLocaleDateString()}</dd>

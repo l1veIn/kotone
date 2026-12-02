@@ -133,6 +133,8 @@ impl kotone_stt::hearing::orchestrator::Emitter for HearingEmitter {
         }
         if event == streams::STATE {
             bubble::on_state(&self.app, &payload);
+            // 自动化的“听一句”占着 / 放开听（谁在听）：写进状态表的 kotone 命名空间（ADR 075 第 3 期；和现在一样的不写）
+            crate::foundation::catalog::live_changed();
         } else if event == streams::PARTIAL {
             if let Some(text) = payload.get("text").and_then(|t| t.as_str()) {
                 bubble::on_partial(&self.app, text);

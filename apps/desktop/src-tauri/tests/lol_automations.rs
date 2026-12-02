@@ -122,7 +122,7 @@ fn old_automations_with_lol_triggers_still_load_and_fire() {
         .iter()
         .map(|a| Armed {
             id: &a.id,
-            trigger: a.on.as_ref().unwrap(),
+            trigger: a.on.as_ref().unwrap().as_event().unwrap(),
         })
         .collect();
     // 触发了哪几个（按 id 排，列表的顺序不管）
@@ -188,13 +188,20 @@ fn old_automations_with_lol_triggers_still_load_and_fire() {
         .unwrap();
     assert_eq!(saved.on, first.on);
     assert_eq!(
-        events.notes(saved.on.as_ref().unwrap()),
+        events.notes(saved.on.as_ref().unwrap().as_event().unwrap()),
         ["英雄联盟插件关着，这个触发不会发生；到「插件」里打开以后照常触发"]
     );
     // 重新打开也还在
     let reopened = AutomationLibrary::open(path).unwrap();
     assert_eq!(
-        reopened.get("auto-1").unwrap().on.unwrap().event,
+        reopened
+            .get("auto-1")
+            .unwrap()
+            .on
+            .unwrap()
+            .as_event()
+            .unwrap()
+            .event,
         ["lol.dragon_kill"]
     );
     // 没装英雄联盟插件（只有本体的目录）：认不得，说“没有这种游戏事件”
@@ -321,7 +328,10 @@ fn a_condition_left_in_the_program_spends_the_once_per_match() {
     .enumerate()
     .map(|(n, e)| game_event(n, e))
     .collect();
-    let (wrong_on, right_on) = (wrong.on.clone().unwrap(), right.on.clone().unwrap());
+    let (wrong_on, right_on) = (
+        wrong.on.clone().unwrap().as_event().unwrap().clone(),
+        right.on.clone().unwrap().as_event().unwrap().clone(),
+    );
     let armed = [
         Armed {
             id: "wrong",
@@ -355,7 +365,11 @@ fn lol_bundle(settings: &Settings) -> PluginBundle {
         .map(|(stem, text)| {
             let mut bundled = parse("lol", stem, text, false).unwrap();
             if let Some(on) = &bundled.on {
-                bundled.on = Some(validate_trigger(on, &events).unwrap());
+                bundled.on = Some(
+                    validate_trigger(on.as_event().unwrap(), &events)
+                        .unwrap()
+                        .into(),
+                );
             }
             bundled
         })
@@ -426,7 +440,7 @@ fn the_builtin_game_end_automation_fits_the_registered_event() {
         let instance = a.instance.as_ref().unwrap();
         assert!(instance.enabled, "只在特别的局才叫她：默认开（ADR 050）");
         assert_eq!(instance.blocked.as_deref(), Some("pluginOff"));
-        let on = a.on.as_ref().unwrap();
+        let on = a.on.as_ref().unwrap().as_event().unwrap();
         assert!(
             !on.enabled,
             "插件关着：开关开着也不跑（实例的触发记成“不跑”）"
@@ -443,7 +457,7 @@ fn the_builtin_game_end_automation_fits_the_registered_event() {
         .set_bundles(vec![lol_bundle(&Settings::default())])
         .unwrap();
     let a = library.get(ID).unwrap();
-    let on = a.on.clone().unwrap();
+    let on = a.on.clone().unwrap().as_event().unwrap().clone();
     assert!(on.enabled, "只在特别的局才叫她：默认开（ADR 050）");
     let events = event_catalog([manifest()], &Settings::default());
     assert_eq!(validate_trigger(&on, &events).unwrap(), on);
@@ -491,7 +505,7 @@ fn the_lol_scout_template_is_installed_switched_off_and_valid() {
         .set_bundles(vec![lol_bundle(&Settings::default())])
         .unwrap();
     let a = library.get(ID).unwrap();
-    let on = a.on.clone().unwrap();
+    let on = a.on.clone().unwrap().as_event().unwrap().clone();
     assert!(!on.enabled, "每次花一次 AI 调用：默认关（ADR 036 D8）");
     assert!(on.once_per_match);
     assert_eq!(on.event, ["game.phase_changed"]);

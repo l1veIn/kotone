@@ -92,6 +92,26 @@ export interface EventTrigger {
   enabled: boolean;
 }
 
+/** 状态条件触发（`on.when`，ADR 075 第 3 期）：共享世界状态表里一个命名空间（`kotone` 或插件 id）的条件从不成立变成成立时
+ * 运行一次。条件由她或插件写，界面只显示、能开关（改条件跟她说，待玩家定）。 */
+export interface StateTrigger {
+  state: string;
+  /** 只读的 Luau 条件，快照顶层字段是全局名字 */
+  when: string;
+  /** 要连续成立几秒（没有 = 一成立就算） */
+  forSecs?: number;
+  /** 触发以后要等它成立才能再触发 */
+  resetWhen?: string | null;
+  enabled: boolean;
+}
+
+/** 自动化的 `on`：游戏事件触发或状态条件触发。 */
+export type Trigger = EventTrigger | StateTrigger;
+
+export function isStateTrigger(on: Trigger | null | undefined): on is StateTrigger {
+  return !!on && "state" in on;
+}
+
 /** 程序里的 ask()（交给她）按游戏事件触发时每个自动化每局最多几次（和后端 `games::ASKS_PER_MATCH` 一致）。 */
 export const ASKS_PER_MATCH = 3;
 
@@ -108,8 +128,8 @@ export interface Automation {
   createdAtMs: number;
   updatedAtMs: number;
   schedule?: Schedule | null;
-  /** 游戏事件触发。 */
-  on?: EventTrigger | null;
+  /** 游戏事件触发或状态条件触发。 */
+  on?: Trigger | null;
   /** 定时的下一次（列表里才有）。 */
   nextRunAtMs?: number | null;
   /** 程序里用到游戏窗口（按键、看屏幕……）：▶ 先倒数让你切到游戏，运行时绑那个窗口（ADR 045 D4）。 */
@@ -256,7 +276,7 @@ export interface AutomationDraft {
   params: ParamSpec[];
   action: AutomationBody;
   schedule?: Schedule | null;
-  on?: EventTrigger | null;
+  on?: Trigger | null;
 }
 
 export const PARAM_TYPES: { id: ParamType; label: string }[] = [
@@ -445,11 +465,12 @@ const previewTemplates: AutomationTemplate[] = [
 
 /** 测试和演示可以在页面加载前放 `window.__kotoneAutomationSeed`（`[{name, source, createdBy?, description?}]`）：当作她或
  * 外部 Agent 存的（默认 companion），加在示例数据后面。 */
-type PreviewSeed = { name: string; source: string; createdBy?: Automation["createdBy"]; description?: string };
+type PreviewSeed = { name: string; source: string; createdBy?: Automation["createdBy"]; description?: string; on?: Trigger };
 const seeds = typeof window === "undefined" ? undefined : (window as unknown as { __kotoneAutomationSeed?: PreviewSeed[] }).__kotoneAutomationSeed;
 previewAutomations = [...previewAutomations, ...(Array.isArray(seeds) ? seeds : []).map((seed, index): PreviewAutomation => ({
   id: `preview-seed-${index + 1}`, name: seed.name, description: seed.description ?? "", createdBy: seed.createdBy ?? "companion",
   createdAtMs: t0, updatedAtMs: t0, params: [], action: { kind: "program", source: seed.source }, ...previewUses(seed.source),
+  on: seed.on ?? null,
 }))];
 
 /** 测试和演示可以在页面加载前放 `window.__kotonePluginAutomationSeed`（后端 `automation_get` 给的插件带的自动化，带

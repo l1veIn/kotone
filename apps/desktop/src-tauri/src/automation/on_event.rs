@@ -32,7 +32,7 @@ fn armed(automations: &[Automation]) -> Vec<Armed<'_>> {
     automations
         .iter()
         .filter_map(|a| {
-            let trigger = a.on.as_ref()?;
+            let trigger = a.on.as_ref()?.as_event()?;
             Some(Armed { id: &a.id, trigger })
         })
         .collect()
@@ -55,6 +55,8 @@ fn run(app: &AppHandle, fires: Vec<Fire>) {
 }
 
 fn on_event(app: &AppHandle, event: &Event) {
+    // 对局切换：状态条件触发（ADR 075 第 3 期）复位这个游戏的命名空间
+    super::on_when::match_switched(event);
     let automations = super::saved_list(app);
     let fires = {
         let armed = armed(&automations);

@@ -39,7 +39,9 @@ use kotone_core::config::{Effect, FieldKind, FieldSpec, ShowIf};
 
 use crate::library::{is_automation_tool, tools_called, ParamKind, ParamSpec, MAX_PARAMS};
 use crate::schedule::{MAX_NAME_CHARS, MAX_SOURCE_CHARS};
-use crate::triggers::{EventTrigger, RunMode, MAX_TRIGGER_EVENTS};
+use crate::triggers::{
+    validate_state_trigger, EventTrigger, RunMode, StateTrigger, Trigger, MAX_TRIGGER_EVENTS,
+};
 
 /// 说明开头那一行。
 pub const HEADER_OPEN: &str = "--[[kotone";
@@ -56,10 +58,6 @@ pub const MAX_TEXT_CHARS: u32 = 200;
 const MAX_OPTIONS: usize = 16;
 const MAX_TAGS: usize = 16;
 const MAX_TAG_CHARS: usize = 16;
-
-/// `on.when` 还不能用时的话（ADR 075 做完之前）。
-pub const WHEN_NOT_YET: &str =
-    "on.when（按状态变化触发）要等 ADR 075 做好才能用，现在先写 on.event / schedule / hotkey";
 
 /// 热键触发（ADR 063）：玩家在热键页给它绑键；`hold` = 按住 / 松开都报给程序。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -85,9 +83,9 @@ pub struct Bundled {
     pub id: String,
     pub name: String,
     pub description: String,
-    /// 事件触发（`enabled` 一律 true；开不开看实例）。
+    /// 事件触发或状态条件触发（ADR 075 第 3 期；`enabled` 一律 true；开不开看实例）。
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub on: Option<EventTrigger>,
+    pub on: Option<Trigger>,
     /// 定时（五段 cron 或 `@daily` 这类）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schedule: Option<String>,
@@ -146,15 +144,15 @@ struct OnDecl {
     once_per_match: bool,
     #[serde(default)]
     cooldown_seconds: u32,
-    // ADR 075 的状态边沿触发：认得出来，报“要等 075”
+    // ADR 075 第 3 期的状态边沿触发：`on = { state = "<命名空间>", when = "…", for_secs = n, reset_when = "…" }`
     #[serde(default)]
-    state: Option<Value>,
+    state: Option<String>,
     #[serde(default)]
-    when: Option<Value>,
+    when: Option<String>,
     #[serde(default)]
-    for_secs: Option<Value>,
+    for_secs: Option<u32>,
     #[serde(default)]
-    reset_when: Option<Value>,
+    reset_when: Option<String>,
 }
 
 /// 标准里的字段写法（插件标准 3.9 `[[settings.fields]]`，和 `kotone_plugin::FieldSpec` 同形状）。
@@ -363,9 +361,9 @@ pub fn parse(
     })
 }
 
-fn on_trigger(on: OnDecl) -> Result<EventTrigger, String> {
+fn on_trigger(on: OnDecl) -> Result<Trigger, String> {
     if on.when.is_some() || on.state.is_some() || on.for_secs.is_some() || on.reset_when.is_some() {
-        return Err(WHEN_NOT_YET.into());
+        return state_trigger(on).map(Trigger::State);
     }
     let event: Vec<String> = match on.event {
         Some(OneOrMany::One(e)) => vec![e],
@@ -382,7 +380,7 @@ fn on_trigger(on: OnDecl) -> Result<EventTrigger, String> {
     if event.len() > MAX_TRIGGER_EVENTS {
         return Err(format!("on.event 最多 {MAX_TRIGGER_EVENTS} 种"));
     }
-    Ok(EventTrigger {
+    Ok(Trigger::Event(EventTrigger {
         event,
         game: on.game,
         matches: on.matches,
@@ -391,7 +389,36 @@ fn on_trigger(on: OnDecl) -> Result<EventTrigger, String> {
         once_per_match: on.once_per_match,
         cooldown_seconds: on.cooldown_seconds,
         enabled: true,
-    })
+    }))
+}
+
+/// `on.when`（ADR 075 第 3 期）：`state`、`when` 必写，`for_secs`、`reset_when` 可选；事件触发的字段不能混着写。条件用求值器
+/// 先查（[`validate_state_trigger`]：是一个表达式、只调纯函数、拿空快照试跑不被中止）。
+fn state_trigger(on: OnDecl) -> Result<StateTrigger, String> {
+    let event_fields = on.event.is_some()
+        || on.game.is_some()
+        || !on.matches.is_empty()
+        || on.for_seconds != 0
+        || on.mode != RunMode::default()
+        || on.once_per_match
+        || on.cooldown_seconds != 0;
+    if event_fields {
+        return Err(
+            "on.when（按状态条件触发）只写 state、when、for_secs、reset_when，不和 event、game、match、for、mode、once_per_match、cooldown_seconds 混着写"
+                .into(),
+        );
+    }
+    let (Some(state), Some(when)) = (on.state, on.when) else {
+        return Err("on.when 要同时写 state（状态表里的命名空间）和 when（条件）".into());
+    };
+    let trigger = StateTrigger {
+        state,
+        when,
+        for_secs: on.for_secs.unwrap_or(0),
+        reset_when: on.reset_when,
+        enabled: true,
+    };
+    validate_state_trigger(&trigger, &crate::when::LuauConditions::default())
 }
 
 fn params(owner: &str, decls: Vec<ParamDecl>) -> Result<Vec<FieldSpec>, String> {
@@ -772,8 +799,11 @@ mod tests {
         let bundled = ripe();
         assert_eq!(bundled.id, "ripe-reminder");
         assert!(bundled.default_enabled);
-        assert_eq!(bundled.on.as_ref().unwrap().event, ["farm.ripe"]);
-        assert!(bundled.on.as_ref().unwrap().enabled);
+        assert_eq!(
+            bundled.on.as_ref().unwrap().as_event().unwrap().event,
+            ["farm.ripe"]
+        );
+        assert!(bundled.on.as_ref().unwrap().enabled());
         assert_eq!(bundled.params.len(), 1);
         let how = &bundled.params[0];
         assert_eq!(how.key, "automation.farm.ripe-reminder.how");
@@ -796,22 +826,84 @@ mod tests {
             true,
         )
         .unwrap();
-        assert_eq!(one.on.as_ref().unwrap().event, ["farm.ripe"]);
-        assert!(one.on.unwrap().once_per_match);
+        assert_eq!(
+            one.on.as_ref().unwrap().as_event().unwrap().event,
+            ["farm.ripe"]
+        );
+        assert!(one.on.unwrap().as_event().unwrap().once_per_match);
         // 没写 default_enabled：默认关
         assert!(!one.default_enabled);
     }
 
     /// ADR 075 的 `on.when`：认得出来，明确说要等 075，不悄悄忽略。
+    /// ADR 075 第 3 期起 `on.when` 能用了（这条以前是“要等 ADR 075”：同样三种写法，现在第一种读成状态条件触发，后两种写错了
+    /// 报清楚的错）；条件保存时就用求值器查。
     #[test]
-    fn on_when_waits_for_adr_075() {
-        for on in [
-            "on = { state = \"lol\", when = \"me.gold >= 3000\" }",
-            "on = { when = \"me.gold >= 3000\", for_secs = 3 }",
-            "on = { event = [\"farm.ripe\"], reset_when = \"x < 1\" }",
+    fn on_when_is_read_from_the_header() {
+        let ok = parse(
+            "farm",
+            "a",
+            &with_header("on = { state = \"farm\", when = \"me.gold >= 3000\" }"),
+            true,
+        )
+        .unwrap();
+        let on = ok.on.unwrap();
+        let state = on.as_state().unwrap();
+        assert_eq!(
+            (
+                state.state.as_str(),
+                state.when.as_str(),
+                state.for_secs,
+                state.reset_when.as_deref()
+            ),
+            ("farm", "me.gold >= 3000", 0, None)
+        );
+        let full = parse(
+            "farm",
+            "a",
+            &with_header("on = { state = \"farm\", when = \"me.gold >= 3000 and me.alive\", for_secs = 3, reset_when = \"me.gold < 2500\" }"),
+            true,
+        )
+        .unwrap();
+        let state = full.on.unwrap();
+        let state = state.as_state().unwrap();
+        assert_eq!(
+            (state.for_secs, state.reset_when.as_deref()),
+            (3, Some("me.gold < 2500"))
+        );
+        for (on, why) in [
+            (
+                "on = { when = \"me.gold >= 3000\", for_secs = 3 }",
+                "同时写 state",
+            ),
+            (
+                "on = { event = [\"farm.ripe\"], reset_when = \"x < 1\" }",
+                "不和 event",
+            ),
+            (
+                "on = { state = \"farm\", when = \"me.gold >=\" }",
+                "on.when 写得不对",
+            ),
+            (
+                "on = { state = \"farm\", when = \"say('钱够了')\" }",
+                "不能调 say",
+            ),
+            (
+                "on = { state = \"farm\", when = \"(function() while true do end end)()\" }",
+                "on.when 写得不对",
+            ),
+            (
+                "on = { state = \"farm\", when = \"x\", reset_when = \"x = 1\" }",
+                "on.reset_when",
+            ),
+            ("on = { state = \"Farm Two\", when = \"x\" }", "命名空间"),
+            (
+                "on = { state = \"farm\", when = \"x\", for_secs = 7200 }",
+                "for_secs",
+            ),
         ] {
             let error = parse("farm", "a", &with_header(on), true).unwrap_err();
-            assert!(error.contains("ADR 075"), "{on}: {error}");
+            assert!(error.contains(why), "{on}: {error}");
         }
     }
 

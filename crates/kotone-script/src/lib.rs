@@ -93,12 +93,14 @@ pub enum ToolReply {
 }
 
 /// 程序里一次 `ask()` 的结果（[`ScriptHost::ask_checked`]）：交出去了 → `true`；没交出去 → `false`；被拒了 → `false, 代号`
-/// （`LIMIT_REACHED`：插件叫伙伴到了今天的上限；`PERMISSION_DENIED`：没打开“叫她”，ADR 067）。
+/// （`LIMIT_REACHED`：插件叫伙伴到了今天的上限；`PERMISSION_DENIED`：没打开“叫她”，ADR 067）；按触发的次数上限挡下了
+/// （[`Asked::Held`]）→ 和没交出去一样是 `false`，原因写进这一次执行的日志（ADR 075 第 3 期审查：执行记录里看得出为什么没叫她）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
     Sent,
     NotSent,
     Refused(String),
+    Held(String),
 }
 
 /// 脚本能用到的全部外部能力。实现必须只作用于启动脚本时的游戏窗口。
@@ -191,6 +193,14 @@ pub trait ScriptHost: Send + Sync {
     fn listen(&self, args: &ListenArgs, cancel: &Cancel) -> Result<Heard, String> {
         let _ = (args, cancel);
         Err("这里听不了".into())
+    }
+    /// 程序里的 `state(path)`（ADR 075 第 3 期）：读共享世界状态表，零延迟、只读。宿主负责：权限和 `state.get` 一样（程序调
+    /// `state.get` 要不要确认，[`library::tools_called`] 把 `state(…)` 记成调了 `state.get`）；数据照
+    /// [`runs::state_for_program`]（和程序调 `state.get` 同一个函数：第三方插件命名空间的字换成 nil、只留 Schema 声明过的键）。
+    /// 返回值的拷贝；没有是 null。默认：这里读不了。
+    fn state(&self, path: &str) -> Result<serde_json::Value, String> {
+        let _ = path;
+        Err("这里读不了共享状态".into())
     }
 }
 
@@ -1393,6 +1403,10 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
                 Asked::Sent => (true, None),
                 Asked::NotSent => (false, None),
                 Asked::Refused(code) => (false, Some(code)),
+                Asked::Held(why) => {
+                    s.push_log(why);
+                    (false, None)
+                }
             })
         })?,
     )?;
@@ -1442,6 +1456,38 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
         })?,
     )?;
     // tool(name, args) → 结果（只读的表）；工具自己说没成 → nil, 原因；调不了 → 程序出错结束（ADR 046 D1）。
+    // state(path)：读共享世界状态（ADR 075 第 3 期，`state.get` 的简写）。零延迟（不走工具的节拍）、只读：返回一份拷贝（只读的表），
+    // 没有是 nil；读不了（没确认、路径写错、结果太大）是 nil, 原因
+    let s = state.clone();
+    g.set(
+        "state",
+        lua.create_function(move |lua, path: Value| {
+            let Value::String(path) = &path else {
+                return Err(mlua::Error::runtime(
+                    "state() 要写路径，例如 state(\"kotone.playing\")、state(\"<插件 id>.me.gold\")",
+                ));
+            };
+            let path = path.to_str()?.to_string();
+            s.deadline_check()?;
+            let failed = |reason: &str| -> mlua::Result<(Value, Value)> {
+                let reason: String = reason.trim().chars().take(MAX_TOOL_REASON_CHARS).collect();
+                let reason = if reason.is_empty() { "没成".into() } else { reason };
+                Ok((Value::Nil, Value::String(lua.create_string(reason)?)))
+            };
+            match s.host.state(&path) {
+                Err(reason) => failed(&reason),
+                Ok(serde_json::Value::Null) => Ok((Value::Nil, Value::Nil)),
+                Ok(value) => match tool_result(lua, &value) {
+                    Some(result) => Ok((result?, Value::Nil)),
+                    None => failed(&format!(
+                        "state(\"{path}\") 的结果太大（超过 {} KB）或嵌套太深（超过 {MAX_TOOL_RESULT_DEPTH} 层），程序拿不到；路径写细一点",
+                        MAX_TOOL_RESULT_BYTES / 1024
+                    )),
+                },
+            }
+        })?,
+    )?;
+
     let s = state.clone();
     g.set(
         "tool",
