@@ -555,6 +555,23 @@ pub trait Services: Send + Sync + 'static {
     }
 }
 
+/// 通知插件这几项设置改了（`settings_changed`；一个都没有、插件没在跑就不发）。
+async fn notify_settings_changed(managed: &Managed, changed: Vec<String>) {
+    if changed.is_empty() {
+        return;
+    }
+    if let Some(conn) = managed
+        .conn()
+        .filter(|_| managed.life().status == Status::Running)
+    {
+        conn.notify(
+            crate::bridge::notification::SETTINGS_CHANGED,
+            serde_json::to_value(crate::bridge::SettingsChanged { changed }).unwrap_or_default(),
+        )
+        .await;
+    }
+}
+
 /// 凭据库里的条目名：`plugin:<插件 id>:<名字>`。带自己的前缀，和模型的 Key（`asr:…`、`tts:…`，`kotone_core::model_secrets`）、
 /// 老宿主的插件凭据（`<插件 id>:<名字>`）永远不撞（插件桥的新宿主没有存量数据）。
 pub fn secret_entry(plugin: &str, name: &str) -> String {
@@ -744,6 +761,9 @@ pub(crate) struct Shared {
     serial: std::sync::atomic::AtomicU64,
     /// 外壳明说的插件文件夹（[`PluginHost::set_folder`]，ADR 067 第 2 期读自带的自动化）。
     folders: Mutex<BTreeMap<String, PathBuf>>,
+    /// 凭据库里哪些条目存着（条目名 → 存没存，[`Shared::secret_is_set`]）：第一次问到读一次，之后经宿主存、删的时候跟着改，
+    /// 不再为看有没有每次读出明文（配置目录、插件页表单都要问）。
+    secrets_known: Mutex<BTreeMap<String, bool>>,
 }
 
 /// 插件宿主。进程里一份（外壳）；测试各建各的。
@@ -778,6 +798,7 @@ impl PluginHost {
                 playing: Mutex::new(BTreeMap::new()),
                 serial: std::sync::atomic::AtomicU64::new(1),
                 folders: Mutex::new(BTreeMap::new()),
+                secrets_known: Mutex::new(BTreeMap::new()),
             }),
         }
     }
@@ -1001,13 +1022,12 @@ impl PluginHost {
             .unwrap_or_default();
         let mut removed = 0;
         for name in &names {
-            if self
-                .shared
-                .services
-                .secret_set(&secret_entry(id, name), None)
-                .is_ok()
-            {
+            let entry = secret_entry(id, name);
+            if self.shared.services.secret_set(&entry, None).is_ok() {
+                self.shared.secret_written(&entry, None);
                 removed += 1;
+            } else {
+                self.shared.secret_unsure(&entry);
             }
         }
         let _ = std::fs::remove_file(&path);
@@ -1018,6 +1038,47 @@ impl PluginHost {
     pub fn settings_values(&self, id: &str) -> Option<crate::bridge::SettingsValues> {
         let managed = self.shared.get(id)?;
         self.shared.settings_values(&managed)
+    }
+
+    /// 配置目录里插件的设置（ADR 073 第 3 期）：宿主里每个清单写了 `[[settings.fields]]` 的插件，每个字段一项
+    /// （[`settings::config_entries`]）。插件装上、卸载、升级（清单换了）以后跟着变：外壳每次用的时候现拿。
+    pub fn config_entries(&self) -> Vec<kotone_core::config::registry::Entry> {
+        let plugins = self.shared.lock_plugins();
+        let mut out = Vec::new();
+        for (id, managed) in plugins.iter() {
+            if let Some(declared) = managed.manifest.settings.as_ref() {
+                out.extend(settings::config_entries(
+                    id,
+                    &managed.manifest.name,
+                    declared,
+                ));
+            }
+        }
+        out
+    }
+
+    /// 凭据库里存着的插件 `secret`（配置目录的键 `plugin.<id>.<短名>`，只有键）：配置目录说“存了 `***`”用。存没存记在宿主里
+    /// （[`Shared::secret_is_set`]），不为这个读明文。
+    pub fn secrets_set(&self) -> Vec<String> {
+        let fields: Vec<(String, String)> = {
+            let plugins = self.shared.lock_plugins();
+            plugins
+                .iter()
+                .filter_map(|(id, managed)| Some((id, managed.manifest.settings.as_ref()?)))
+                .flat_map(|(id, declared)| {
+                    declared
+                        .fields
+                        .iter()
+                        .filter(|f| f.kind == crate::manifest::FieldKind::Secret)
+                        .map(move |f| (id.clone(), f.id.clone()))
+                })
+                .collect()
+        };
+        fields
+            .into_iter()
+            .filter(|(id, short)| self.shared.secret_is_set(&secret_entry(id, short)))
+            .map(|(id, short)| settings::key(&id, &short))
+            .collect()
     }
 
     /// 插件页的设置表单（ADR 066 第 2 期）：字段（Kotone 的 `FieldSpec`）、分组、现在的值、每个 `secret` 存了没有、失效了没有。
@@ -1041,11 +1102,7 @@ impl PluginHost {
             .filter(|f| f.is_secret())
             .map(|f| {
                 let short = f.short().to_string();
-                let set = self
-                    .shared
-                    .services
-                    .secret_get(&secret_entry(id, &short))
-                    .is_ok_and(|v| v.is_some_and(|v| !v.is_empty()));
+                let set = self.shared.secret_is_set(&secret_entry(id, &short));
                 let state = settings::SecretState {
                     set,
                     invalid: invalid.get(&short).cloned(),
@@ -1117,9 +1174,7 @@ impl PluginHost {
         let after = kotone_core::config::effective_values(&fields, &next);
         let secret_set = |short: &str| match change.secrets.get(short) {
             Some(value) => value.is_some(),
-            None => services
-                .secret_get(&secret_entry(id, short))
-                .is_ok_and(|v| v.is_some_and(|v| !v.is_empty())),
+            None => self.shared.secret_is_set(&secret_entry(id, short)),
         };
         settings::check_required(&fields, &after, secret_set)?;
         // 3. 保存前测试：起得来就试，插件说不行就什么都不存；起不来不为试去起它
@@ -1192,14 +1247,17 @@ impl PluginHost {
             let old = services.secret_get(&entry).ok().flatten();
             if services.secret_set(&entry, value.as_deref()).is_err() {
                 // 恢复原样：这次已经存了的凭据、设置
+                self.shared.secret_unsure(&entry);
                 for (entry, old) in written.iter().rev() {
                     let _ = services.secret_set(entry, old.as_deref());
+                    self.shared.secret_unsure(entry);
                 }
                 let _ = services.save_plugin_settings(id, &latest);
                 return Err(SaveError::Store {
                     message: format!("「{short}」存不进 Windows 的安全存储，这次什么都没存"),
                 });
             }
+            self.shared.secret_written(&entry, value.as_deref());
             written.push((entry, old));
         }
         for (short, value) in &change.secrets {
@@ -1219,22 +1277,52 @@ impl PluginHost {
             .map(|f| f.short().to_string())
             .collect();
         changed.extend(change.secrets.keys().cloned());
-        if !changed.is_empty() {
-            if let Some(conn) = managed
-                .conn()
-                .filter(|_| managed.life().status == Status::Running)
-            {
-                conn.notify(
-                    crate::bridge::notification::SETTINGS_CHANGED,
-                    serde_json::to_value(crate::bridge::SettingsChanged { changed })
-                        .unwrap_or_default(),
-                )
-                .await;
-            }
-        }
+        notify_settings_changed(&managed, changed).await;
         let mut form = self.settings_form(id).ok_or_else(no_settings)?;
         form.untested = untested;
         Ok(form)
+    }
+
+    /// 一个插件存着的设置（格式版本 + 非默认的值，`secret` 不在里面）。
+    pub fn stored_settings(&self, id: &str) -> settings::StoredSettings {
+        self.shared.services.plugin_settings(id)
+    }
+
+    /// 按原样写回一个插件存着的设置（整份换掉，`secret` 不在里面）：**不查、不跑保存前测试**（`[settings.test]` 可能联网、可能这
+    /// 时候就是过不了）。给改到一半失败往回退用（ADR 073 第 3 期：`config.set` 存到一半失败，把已经存了的插件设置退回改之前的
+    /// 样子）。写回以后照样通知插件 `settings_changed`（值真变了的那几个），也让插件页开着的表单重新读。
+    pub async fn restore_settings(
+        &self,
+        id: &str,
+        stored: settings::StoredSettings,
+    ) -> Result<(), settings::SaveError> {
+        use settings::SaveError;
+        let no_settings = || SaveError::NoSettings {
+            message: format!("插件 {id} 没有设置"),
+        };
+        let managed = self.shared.get(id).ok_or_else(no_settings)?;
+        let declared = managed
+            .manifest
+            .settings
+            .as_ref()
+            .filter(|s| !s.fields.is_empty())
+            .ok_or_else(no_settings)?;
+        let services = &self.shared.services;
+        let fields = settings::fields(id, declared);
+        let before =
+            kotone_core::config::effective_values(&fields, &services.plugin_settings(id).values);
+        let after = kotone_core::config::effective_values(&fields, &stored.values);
+        services
+            .save_plugin_settings(id, &stored)
+            .map_err(|message| SaveError::Store { message })?;
+        let changed: Vec<String> = fields
+            .iter()
+            .filter(|f| !f.is_secret() && before.get(f.short()) != after.get(f.short()))
+            .map(|f| f.short().to_string())
+            .collect();
+        notify_settings_changed(&managed, changed).await;
+        services.settings_changed(id);
+        Ok(())
     }
 
     /// 宿主管着的插件 id。
@@ -1559,6 +1647,47 @@ pub fn catalog_entries(manifest: &Manifest, builtin: bool) -> Vec<CatalogEntry> 
 }
 
 impl Shared {
+    /// 凭据库里这一条存着没有（空的算没存）。记着的直接回；没记过的读一次记下（读不了不记，下次再读）。
+    pub(crate) fn secret_is_set(&self, entry: &str) -> bool {
+        let known = |s: &Self| {
+            s.secrets_known
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(entry)
+                .copied()
+        };
+        if let Some(set) = known(self) {
+            return set;
+        }
+        match self.services.secret_get(entry) {
+            Ok(value) => {
+                let set = value.is_some_and(|v| !v.is_empty());
+                self.secrets_known
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(entry.to_string(), set);
+                set
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// 经宿主存好（`Some`）、删掉（`None`）了一条凭据：记下存没存。存失败了、拿不准的用 [`Shared::secret_unsure`]。
+    pub(crate) fn secret_written(&self, entry: &str, value: Option<&str>) {
+        self.secrets_known
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(entry.to_string(), value.is_some_and(|v| !v.is_empty()));
+    }
+
+    /// 这一条拿不准了（存到一半失败、往回恢复）：不记，下次问到再读。
+    pub(crate) fn secret_unsure(&self, entry: &str) {
+        self.secrets_known
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(entry);
+    }
+
     /// 插件现在的设置值（`kotone/settings.get`）。
     pub(crate) fn settings_values(
         &self,

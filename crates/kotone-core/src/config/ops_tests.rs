@@ -69,7 +69,7 @@ fn spec(key: &str, kind: FieldKind) -> FieldSpec {
     }
 }
 
-/// 一份带凭据、权限、插件设置的目录（地基的目录里现在没有 `secret`，插件的第 3 期才登记）。
+/// 一份带凭据、权限、插件设置的目录（地基的目录里现在没有 `secret`；插件的 `secret` 第 3 期起由外壳拼进来，这里手写一个）。
 fn with_secrets() -> Registry {
     let mut registry = Registry::new();
     registry
@@ -135,10 +135,10 @@ fn search_finds_the_speech_queue_by_words_and_tags() {
     );
     assert_eq!(speech.total, 4);
     assert!(search(kotone(), &settings, "", Some("kotone.output.speech"), false).total == 4);
-    // 插件、自动化第 3 期才接：查不到，说明为什么
+    // 只有地基的目录（没装插件桥上的插件）：插件、自动化查不到，说明为什么（第 3 期起装了的查得到，见 plugin_and_automation_*）
     let plugin = search(kotone(), &settings, "成装", Some("plugin"), false);
     assert_eq!(plugin.total, 0);
-    assert!(plugin.note.unwrap().contains("第 3 期"));
+    assert!(plugin.note.unwrap().contains("现在装着的插件里没有"));
 }
 
 /// 一次最多给 20 条；只要改过的。
@@ -336,7 +336,8 @@ fn at_most_ten_changes_and_a_reason() {
     assert!(f.history.read().is_empty());
 }
 
-/// 权限表本身、凭据、提权开关、对外工具服务、结构化的值一律拒绝；插件、自动化的还不能改；凭据的明文不出现在报错里。
+/// 权限表本身、凭据、提权开关、对外工具服务、结构化的值一律拒绝；目录里没有的插件、自动化的键查不到就不改（第 3 期起在目录里的
+/// 能改，见 plugin_and_automation_*）；凭据的明文不出现在报错里。
 #[test]
 fn permissions_secrets_and_elevation_are_refused() {
     let f = fixture();
@@ -350,8 +351,13 @@ fn permissions_secrets_and_elevation_are_refused() {
             "结构化",
         ),
         ("kotone.hotkeys.bindings", json!([]), "结构化"),
-        ("plugin.lol.region", json!("hn1"), "还不能改"),
-        ("automation.lol.enemy-item.scope", json!("key"), "还不能改"),
+        // 第 3 期起插件的设置、自动化的参数在目录里，这一份目录里没有这两个插件：查不到就不改
+        ("plugin.lol.region", json!("hn1"), "配置目录里没有"),
+        (
+            "automation.lol.enemy-item.scope",
+            json!("key"),
+            "配置目录里没有",
+        ),
         (
             "kotone.agent.permissions",
             json!({"mode": "allow-all"}),
@@ -988,6 +994,44 @@ fn values_are_compared_and_shown_as_they_are_stored() {
 }
 
 /// 回执的那句话：选项写名字不写 id，英文、数字开头的名字和“把”之间空一格。
+/// 审查第 5 条：查出来的一项带选项的名字（界面上显示名字，不显示 `one-shot` 这种 id；和回执摘要同一份名字）；整组映射里不归它管的
+/// 成员只写给伙伴（`agentNote`），玩家看得到的说明里没有。
+#[test]
+fn described_fields_name_their_options_and_keep_agent_notes_apart() {
+    let registry = kotone();
+    let settings = json(&Settings::default());
+    let call_mode = describe(
+        registry,
+        registry.get("kotone.assistant.call_mode").unwrap(),
+        &settings,
+    );
+    assert_eq!(call_mode["optionNames"]["one-shot"], "说一句就走");
+    assert_eq!(call_mode["optionNames"]["auto"], "自动");
+    assert_eq!(
+        call_mode["optionNames"].as_object().unwrap().len(),
+        call_mode["options"].as_array().unwrap().len()
+    );
+    assert_eq!(
+        option_text("kotone.assistant.call_mode", &json!("one-shot")),
+        "「说一句就走」"
+    );
+    let plugins = describe(
+        registry,
+        registry.get("kotone.plugins.*").unwrap(),
+        &settings,
+    );
+    let description = plugins["description"].as_str().unwrap();
+    assert!(!description.contains("plugin.<"), "{description}");
+    assert!(!description.contains("settingsVersion"), "{description}");
+    let note = plugins["agentNote"].as_str().unwrap();
+    assert!(note.contains("settings、settingsVersion"), "{note}");
+    assert!(note.contains("plugin.<插件 id>.*"), "{note}");
+    // 没有选项名字、没有不归它管的成员的：不多给
+    let merge = describe(registry, registry.get(MERGE).unwrap(), &settings);
+    assert!(merge.get("optionNames").is_none());
+    assert!(merge.get("agentNote").is_none());
+}
+
 #[test]
 fn summaries_use_option_names_and_spacing() {
     let item = |key: &str, label: &str, before: Value, after: Value| Item {
@@ -1023,5 +1067,740 @@ fn summaries_use_option_names_and_spacing() {
             json!("wave")
         )]),
         "把弹幕琴音表情 「不显示」 → 「wave」"
+    );
+}
+
+// ---------- 第 3 期：插件的设置、自动化的参数 ----------
+
+const TONE: &str = "plugin.farm.tone";
+const GREETING: &str = "plugin.farm.greeting";
+const TOKEN: &str = "plugin.farm.token";
+const SCOPE: &str = "automation.lol.enemy-item.scope";
+const SECRET: &str = "sk-明文-4242";
+const MOOD: &str = "plugin.zoo.mood";
+const ZOO_HOME: &str = "plugin.zoo.home";
+const ZOO_LAUNCHER: &str = "plugin.zoo.launcher";
+
+/// 外壳那样的存放处：地基的设置在设置仓库里（插件的设置也在里面，`plugins.<id>.settings`），自动化实例改过的参数另放，
+/// 凭据库里存着哪些插件 `secret` 只给键。`fail_params`：自动化库存不进去（磁盘满了之类）。
+///
+/// 插件的设置照插件页那条路存（[`Store::apply_plugin`] = 先跑插件的保存前测试）：`test_fails` 里的插件测试不过；
+/// `net_down_after_test`：有一个测试不过以后，所有插件的测试都过不了（例如断网了）。往回退走 [`Store::restore_plugin`]（不跑测试），
+/// `fail_restore`：连按原样写回也写不进去。`calls` 按先后记下每一次存（`params:<实例>`、`settings`、`plugin:<插件>`、
+/// `restore:<插件>`）。
+struct Mixed {
+    f: Fixture,
+    params: std::sync::Mutex<Map<String, Value>>,
+    secrets_set: Vec<String>,
+    fail_params: std::sync::atomic::AtomicBool,
+    test_fails: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    net_down_after_test: std::sync::atomic::AtomicBool,
+    fail_restore: std::sync::atomic::AtomicBool,
+    calls: std::sync::Mutex<Vec<String>>,
+}
+
+impl Mixed {
+    /// 变更历史照整份目录判 `secret`（和外壳一样）。
+    fn new() -> Self {
+        let mut f = fixture();
+        f.history =
+            History::at(f._dir.path().join("config-history.jsonl")).with_registry(Arc::new(full()));
+        Self {
+            f,
+            params: Default::default(),
+            secrets_set: vec![TOKEN.into()],
+            fail_params: Default::default(),
+            test_fails: Default::default(),
+            net_down_after_test: Default::default(),
+            fail_restore: Default::default(),
+            calls: Default::default(),
+        }
+    }
+
+    fn plugin_values(&self) -> Map<String, Value> {
+        self.values_of("farm")
+    }
+
+    fn values_of(&self, plugin: &str) -> Map<String, Value> {
+        self.f
+            .store
+            .snapshot()
+            .plugins
+            .get(plugin)
+            .map(|p| p.settings.clone())
+            .unwrap_or_default()
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn call(&self, what: String) {
+        self.calls.lock().unwrap().push(what);
+    }
+}
+
+impl Store for Mixed {
+    fn settings(&self) -> Value {
+        registry::snapshot(
+            json(&self.f.store.snapshot()),
+            self.params.lock().unwrap().clone(),
+            self.secrets_set.clone(),
+        )
+    }
+    fn preview(&self, patch: &Value) -> Result<Value, String> {
+        self.f.store.preview(patch)
+    }
+    fn apply(&self, patch: &Value, expect: &[(String, Value)]) -> Result<Value, String> {
+        self.call("settings".into());
+        self.f.store.apply(patch, expect)
+    }
+    fn apply_plugin(&self, plugin: &str, values: &Map<String, Value>) -> Result<(), String> {
+        self.call(format!("plugin:{plugin}"));
+        let mut failing = self.test_fails.lock().unwrap();
+        if failing.contains(plugin) {
+            if self
+                .net_down_after_test
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                failing.extend(["farm".to_string(), "zoo".to_string()]);
+            }
+            return Err(format!("{plugin} 的保存前测试没过：连不上"));
+        }
+        drop(failing);
+        self.f.store.apply_plugin(plugin, values)
+    }
+    fn restore_plugin(&self, plugin: &str, values: &Map<String, Value>) -> Result<(), String> {
+        self.call(format!("restore:{plugin}"));
+        if self.fail_restore.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("设置文件写不进去".into());
+        }
+        self.f.store.apply_plugin(plugin, values)
+    }
+    fn apply_params(&self, automation: &str, params: &Map<String, Value>) -> Result<(), String> {
+        self.call(format!("params:{automation}"));
+        if self.fail_params.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("自动化库写不进去".into());
+        }
+        let mut all = self.params.lock().unwrap();
+        let mine = all
+            .entry(automation.to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        let map = mine.as_object_mut().unwrap();
+        for (short, value) in params {
+            if value.is_null() {
+                map.remove(short);
+            } else {
+                map.insert(short.clone(), value.clone());
+            }
+        }
+        if map.is_empty() {
+            all.remove(automation);
+        }
+        Ok(())
+    }
+}
+
+/// 地基的 + 两个插件（farm：问候语、语气、口令；zoo：心情、一个文件夹、一个文件）的设置 + 英雄联盟带的一条自动化（enemy-item）
+/// 的参数。
+fn full() -> Registry {
+    let mut greeting = spec(GREETING, FieldKind::String);
+    greeting.label = "问候语".into();
+    greeting.default = Some(json!("你好"));
+    let mut tone = spec(TONE, FieldKind::Enum);
+    tone.label = "语气".into();
+    tone.options = vec!["随意".into(), "正式".into()];
+    tone.default = Some(json!("随意"));
+    let token = spec(TOKEN, FieldKind::Secret);
+    let mut scope = spec(SCOPE, FieldKind::Enum);
+    scope.label = "报哪些装备".into();
+    scope.description = "全部装备还是只报关键装备".into();
+    scope.options = vec!["all".into(), "key".into()];
+    scope.default = Some(json!("all"));
+    let farm = |s: FieldSpec| Entry::plugin("farm", s, Some("插件 → 农场 → 设置".into()));
+    let mut mood = spec(MOOD, FieldKind::Enum);
+    mood.label = "心情".into();
+    mood.options = vec!["平静".into(), "开心".into()];
+    mood.default = Some(json!("平静"));
+    let mut home = spec(ZOO_HOME, FieldKind::Directory);
+    home.label = "园子在哪".into();
+    let mut launcher = spec(ZOO_LAUNCHER, FieldKind::File);
+    launcher.label = "启动程序".into();
+    let zoo = |s: FieldSpec| Entry::plugin("zoo", s, Some("插件 → 动物园 → 设置".into()));
+    registry::with_foundation(vec![
+        farm(greeting),
+        farm(tone),
+        farm(token),
+        zoo(mood),
+        zoo(home),
+        zoo(launcher),
+        Entry::automation(
+            "lol.enemy-item",
+            scope,
+            Some("自动化 → 英雄联盟 → 敌人出装".into()),
+        ),
+    ])
+}
+
+/// 验收（ADR 073 第 3 期）：插件的设置、自动化的参数查得到（现在的值、默认值、改没改过、能不能改）、改得了（各自的存放处，只存
+/// 非默认）、偏离里只有改了的、撤销完全恢复；和地基的一起改是一次修改。
+#[test]
+fn plugin_and_automation_entries_are_searched_set_diffed_and_reverted() {
+    let m = Mixed::new();
+    let registry = full();
+    let her = Caller::companion();
+    let found = search(&registry, &m.settings(), "语气", None, false);
+    let tone = found.fields.iter().find(|f| f["key"] == TONE).unwrap();
+    assert_eq!(tone["value"], "随意");
+    assert_eq!(tone["default"], "随意");
+    assert_eq!(tone["modified"], false);
+    assert_eq!(tone["settable"], true);
+    assert_eq!(tone["page"], "插件 → 农场 → 设置");
+    let items = search(
+        &registry,
+        &m.settings(),
+        "关键装备",
+        Some("automation"),
+        false,
+    );
+    assert_eq!(items.total, 1);
+    assert_eq!(items.fields[0]["key"], SCOPE);
+    assert_eq!(items.note, None);
+
+    let outcome = set(
+        &registry,
+        &m,
+        &m.f.history,
+        &her,
+        &[
+            change(MERGE, json!(800)),
+            change(TONE, json!("正式")),
+            change(SCOPE, json!("key")),
+        ],
+        "玩家说推送太吵",
+    )
+    .unwrap();
+    let id = outcome.change_id.clone().unwrap();
+    assert_eq!(outcome.changed.len(), 3);
+    assert!(outcome.summary.contains("语气"), "{}", outcome.summary);
+    assert_eq!(outcome.paths, ["output.speech.mergeWindowMs"]);
+    assert_eq!(
+        m.plugin_values(),
+        *json!({"tone": "正式"}).as_object().unwrap()
+    );
+    assert_eq!(
+        *m.params.lock().unwrap(),
+        *json!({"lol.enemy-item": {"scope": "key"}})
+            .as_object()
+            .unwrap()
+    );
+    let diff = diff(&registry, &m.settings(), &m.f.history, None);
+    let keys: Vec<&str> = diff["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["key"].as_str().unwrap())
+        .collect();
+    // 口令存着（`***`）也算偏离默认，但不是这次改的
+    assert_eq!(keys, [MERGE, TONE, TOKEN, SCOPE]);
+    let only_mine: Vec<&Value> = diff["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f.get("lastChange").is_some())
+        .collect();
+    assert_eq!(only_mine.len(), 3);
+    assert_eq!(diff["fields"][2]["value"], "***");
+
+    let back = revert(
+        &registry,
+        &m,
+        &m.f.history,
+        &Caller::Player,
+        &RevertTarget::Change(id.clone()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(back.reverts.as_deref(), Some(id.as_str()));
+    // 完全恢复：插件的设置、自动化的参数都不再存（只存非默认）
+    assert!(m.plugin_values().is_empty(), "{:?}", m.plugin_values());
+    assert!(m.params.lock().unwrap().is_empty());
+    assert_eq!(
+        json(&m.f.store.snapshot())["output"],
+        json(&Settings::default())["output"]
+    );
+    // 改成默认值也是不再存；按键恢复默认一样
+    set(
+        &registry,
+        &m,
+        &m.f.history,
+        &her,
+        &[change(SCOPE, json!("key"))],
+        "再改",
+    )
+    .unwrap();
+    revert(
+        &registry,
+        &m,
+        &m.f.history,
+        &her,
+        &RevertTarget::Keys(vec![SCOPE.into()]),
+        None,
+    )
+    .unwrap();
+    assert!(m.params.lock().unwrap().is_empty());
+    set(
+        &registry,
+        &m,
+        &m.f.history,
+        &her,
+        &[change(TONE, json!("正式"))],
+        "再改",
+    )
+    .unwrap();
+    set(
+        &registry,
+        &m,
+        &m.f.history,
+        &her,
+        &[change(TONE, json!("随意"))],
+        "改回",
+    )
+    .unwrap();
+    assert!(m.plugin_values().is_empty());
+    // 选项外的值、没有的参数：一项都不改
+    let error = set(
+        &registry,
+        &m,
+        &m.f.history,
+        &her,
+        &[change(MERGE, json!(900)), change(SCOPE, json!("most"))],
+        "试试",
+    )
+    .unwrap_err();
+    assert!(error.contains(SCOPE), "{error}");
+    let error = set(
+        &registry,
+        &m,
+        &m.f.history,
+        &her,
+        &[change("automation.lol.enemy-item.colour", json!("red"))],
+        "试试",
+    )
+    .unwrap_err();
+    assert!(error.contains("配置目录里没有"), "{error}");
+    assert_eq!(
+        json(&m.f.store.snapshot())["output"],
+        json(&Settings::default())["output"]
+    );
+}
+
+/// 插件的 `secret`：查、偏离、历史、回执里只有 `***`，不能经 config.set / config.revert 改，说明里也没有明文。
+#[test]
+fn plugin_secrets_never_show_and_cannot_be_set() {
+    let m = Mixed::new();
+    let registry = full();
+    let found = search(&registry, &m.settings(), "", Some("plugin.farm"), false);
+    let token = found.fields.iter().find(|f| f["key"] == TOKEN).unwrap();
+    assert_eq!(token["value"], "***");
+    assert_eq!(token["settable"], false);
+    assert!(token["whyNot"].as_str().unwrap().contains("秘密"));
+    for target in [
+        Err(change(TOKEN, json!(SECRET))),
+        Ok(RevertTarget::Keys(vec![TOKEN.into()])),
+    ] {
+        let error = match target {
+            Err(c) => set(
+                &registry,
+                &m,
+                &m.f.history,
+                &Caller::companion(),
+                &[c],
+                "试试",
+            ),
+            Ok(t) => revert(&registry, &m, &m.f.history, &Caller::companion(), &t, None),
+        }
+        .unwrap_err();
+        assert!(error.contains("秘密"), "{error}");
+        assert!(!error.contains(SECRET), "{error}");
+    }
+    assert!(m.f.history.read().is_empty());
+    let outcome = set(
+        &registry,
+        &m,
+        &m.f.history,
+        &Caller::companion(),
+        &[change(GREETING, json!("早"))],
+        "试试",
+    )
+    .unwrap();
+    let everything = format!(
+        "{} {} {} {}",
+        serde_json::to_string(&found).unwrap(),
+        diff(&registry, &m.settings(), &m.f.history, None),
+        serde_json::to_string(&outcome).unwrap(),
+        std::fs::read_to_string(m.f._dir.path().join("config-history.jsonl")).unwrap(),
+    );
+    assert!(!everything.contains(SECRET), "{everything}");
+    // 历史照目录判：目录里是普通设置的插件键照常记值（撤销要用），是 secret 的才遮；只有地基目录的历史拿不准，照旧当它是
+    let last = m.f.history.read().pop().unwrap();
+    assert_eq!(last.key, GREETING);
+    assert!(!last.secret);
+    assert_eq!(last.after, Some(json!("早")));
+    let unsure = History::at(m.f._dir.path().join("other.jsonl"));
+    unsure
+        .record(vec![Change::new(
+            Caller::companion(),
+            GREETING.to_string(),
+            None,
+            Some(json!("早")),
+            false,
+            "试试",
+        )])
+        .unwrap();
+    assert!(unsure.read()[0].secret);
+}
+
+/// 存到一半失败（自动化库写不进去；参数排第一个存，后面的地基的、插件的都还没动）：什么都没改，刚记的那次从历史里拿掉。
+#[test]
+fn a_failed_save_puts_everything_back() {
+    let m = Mixed::new();
+    m.fail_params
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let registry = full();
+    let error = set(
+        &registry,
+        &m,
+        &m.f.history,
+        &Caller::companion(),
+        &[
+            change(MERGE, json!(800)),
+            change(TONE, json!("正式")),
+            change(SCOPE, json!("key")),
+        ],
+        "试试",
+    )
+    .unwrap_err();
+    assert!(error.contains("自动化库写不进去"), "{error}");
+    assert!(m.plugin_values().is_empty());
+    assert!(m.params.lock().unwrap().is_empty());
+    assert_eq!(
+        json(&m.f.store.snapshot())["output"],
+        json(&Settings::default())["output"]
+    );
+    assert!(m.f.history.read().is_empty());
+}
+
+/// 存的先后：自动化的参数 → 地基的 → 插件（插件的保存前测试可能联网、可能不过，排最后）。第二个插件测试不过、这时候第一个插件
+/// 的测试也过不了了（断网）：第一个插件按原样写回（[`Store::restore_plugin`]，不再跑测试）退得回去，地基的、参数也退回去，
+/// 一项都没改，历史里没有这一次。
+#[test]
+fn the_plugins_go_last_and_roll_back_without_their_test() {
+    let m = Mixed::new();
+    m.test_fails.lock().unwrap().insert("zoo".into());
+    m.net_down_after_test
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let registry = full();
+    let error = set(
+        &registry,
+        &m,
+        &m.f.history,
+        &Caller::companion(),
+        &[
+            change(MOOD, json!("开心")),
+            change(TONE, json!("正式")),
+            change(MERGE, json!(800)),
+            change(SCOPE, json!("key")),
+        ],
+        "试试",
+    )
+    .unwrap_err();
+    assert!(error.starts_with(NOTHING_CHANGED), "{error}");
+    assert!(error.contains("zoo 的保存前测试没过"), "{error}");
+    assert_eq!(
+        m.calls(),
+        [
+            "params:lol.enemy-item",
+            "settings",
+            "plugin:farm",
+            "plugin:zoo",
+            // 往回退：倒着来，插件按原样写回
+            "restore:farm",
+            "settings",
+            "params:lol.enemy-item",
+        ]
+    );
+    // 这时候 farm 的测试确实也过不了：照存的那条路退不回去
+    assert!(m.apply_plugin("farm", &Map::new()).is_err());
+    assert!(m.plugin_values().is_empty(), "{:?}", m.plugin_values());
+    assert!(m.values_of("zoo").is_empty());
+    assert!(m.params.lock().unwrap().is_empty());
+    assert_eq!(
+        json(&m.f.store.snapshot())["output"],
+        json(&Settings::default())["output"]
+    );
+    assert!(m.f.history.read().is_empty());
+}
+
+/// 往回退也没退成（插件的设置写回不进去）：不说“一项都没改”，照实说哪几项停在了新值；历史里留着只有这几项的那一次，回执照常
+/// 出（有 `change_id`），撤销它就改回去。
+#[test]
+fn a_rollback_that_fails_says_what_stayed_and_can_be_undone() {
+    let m = Mixed::new();
+    m.test_fails.lock().unwrap().insert("zoo".into());
+    m.fail_restore
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let registry = full();
+    let outcome = set(
+        &registry,
+        &m,
+        &m.f.history,
+        &Caller::companion(),
+        &[
+            change(MOOD, json!("开心")),
+            change(TONE, json!("正式")),
+            change(MERGE, json!(800)),
+            change(SCOPE, json!("key")),
+        ],
+        "试试",
+    )
+    .unwrap();
+    let failed = outcome.failed.clone().expect("说了没存成");
+    assert!(!failed.contains(NOTHING_CHANGED), "{failed}");
+    assert!(failed.contains("zoo 的保存前测试没过"), "{failed}");
+    assert!(failed.contains("停在了新值：语气"), "{failed}");
+    let keys: Vec<&str> = outcome.changed.iter().map(|i| i.key.as_str()).collect();
+    assert_eq!(keys, [TONE]);
+    assert!(outcome.summary.contains("语气"), "{}", outcome.summary);
+    assert!(outcome.paths.is_empty());
+    let json_out = serde_json::to_value(&outcome).unwrap();
+    assert_eq!(json_out["failed"], failed.as_str());
+    // 真的停在新值；别的都退回去了
+    assert_eq!(
+        m.plugin_values(),
+        *json!({"tone": "正式"}).as_object().unwrap()
+    );
+    assert!(m.values_of("zoo").is_empty());
+    assert!(m.params.lock().unwrap().is_empty());
+    assert_eq!(
+        json(&m.f.store.snapshot())["output"],
+        json(&Settings::default())["output"]
+    );
+    // 历史里留着这一次，只有停在新值的那一项
+    let id = outcome.change_id.clone().expect("有 change_id：回执照常出");
+    let kept = m.f.history.find(&id);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].key, TONE);
+    assert_eq!(m.f.history.read().len(), 1);
+    // 写得进去了：撤销它就改回去
+    m.fail_restore
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    m.test_fails.lock().unwrap().clear();
+    let back = revert(
+        &registry,
+        &m,
+        &m.f.history,
+        &Caller::Player,
+        &RevertTarget::Change(id.clone()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(back.failed, None);
+    assert_eq!(back.reverts.as_deref(), Some(id.as_str()));
+    assert!(m.plugin_values().is_empty(), "{:?}", m.plugin_values());
+}
+
+/// 插件的设置、自动化的参数里的文件夹、文件路径（`directory` / `file`，例如外部程序的启动路径）：经 config.set / config.revert
+/// 一律不能改，说明里指她让玩家去插件页改（最保守、待玩家定）。别的同一个插件的设置照常能改。
+#[test]
+fn directory_and_file_settings_cannot_be_set() {
+    let m = Mixed::new();
+    let registry = full();
+    let found = search(&registry, &m.settings(), "", Some("plugin.zoo"), false);
+    for key in [ZOO_HOME, ZOO_LAUNCHER] {
+        let field = found.fields.iter().find(|f| f["key"] == key).unwrap();
+        assert_eq!(field["settable"], false, "{field}");
+        assert!(
+            field["whyNot"]
+                .as_str()
+                .unwrap()
+                .contains("「插件 → 动物园 → 设置」"),
+            "{field}"
+        );
+    }
+    let mood = found.fields.iter().find(|f| f["key"] == MOOD).unwrap();
+    assert_eq!(mood["settable"], true);
+    let error = set(
+        &registry,
+        &m,
+        &m.f.history,
+        &Caller::companion(),
+        &[
+            change(MOOD, json!("开心")),
+            change(ZOO_HOME, json!("C:/Games/Zoo")),
+        ],
+        "试试",
+    )
+    .unwrap_err();
+    assert!(error.contains("文件夹路径"), "{error}");
+    assert!(
+        error.contains("请玩家自己在「插件 → 动物园 → 设置」里改"),
+        "{error}"
+    );
+    let error = revert(
+        &registry,
+        &m,
+        &m.f.history,
+        &Caller::companion(),
+        &RevertTarget::Keys(vec![ZOO_LAUNCHER.into()]),
+        None,
+    )
+    .unwrap_err();
+    assert!(error.contains("文件路径"), "{error}");
+    assert!(m.values_of("zoo").is_empty());
+    assert!(m.f.history.read().is_empty());
+    // 自动化的参数一样
+    let mut exe = spec("automation.lol.enemy-item.exe", FieldKind::File);
+    exe.label = "外部程序".into();
+    let why = refusal(&Entry::automation("lol.enemy-item", exe, None)).unwrap();
+    assert!(
+        why.contains("文件路径") && why.contains("它的页面"),
+        "{why}"
+    );
+}
+
+/// `config.set` / `config.revert` 改到插件的设置、自动化的参数时顺带照 `automation.set_params` 判（[`also_for`]）；只改地基的
+/// 不带。同一张权限表下，改这些的结论和直接调 `automation.set_params` 一样（伙伴那一行的几种设置、外部 Agent、插件带的自动化
+/// 两档）；只改地基的不受 `automation.set_params` 的规则影响。
+#[test]
+fn config_set_on_plugins_and_automations_decides_like_set_params() {
+    use crate::catalog::host::{TOOL_CONFIG_REVERT, TOOL_CONFIG_SET, WRITES_CONFIG};
+    use crate::permissions::{Decision, Mode, Policy, Rule, Table};
+    let on = |keys: &[&str]| json!({"changes": keys.iter().map(|k| json!({"key": k, "value": 1})).collect::<Vec<_>>(), "reason": "x"});
+    assert!(also_for(TOOL_CONFIG_SET, &on(&[MERGE])).is_none());
+    assert!(also_for(TOOL_CONFIG_SET, &on(&[MERGE, TONE])).is_some());
+    assert!(also_for(TOOL_CONFIG_SET, &on(&[SCOPE])).is_some());
+    assert!(also_for(TOOL_CONFIG_REVERT, &json!({"keys": [SCOPE]})).is_some());
+    assert!(also_for(TOOL_CONFIG_REVERT, &json!({"keys": [MERGE]})).is_none());
+    assert!(also_for("automation.save", &on(&[SCOPE])).is_none());
+    // 和目录里 automation.set_params 的副作用一样
+    let cap = crate::catalog::host::host_capabilities()
+        .into_iter()
+        .find(|c| c.name == crate::catalog::host::TOOL_AUTOMATION_SET_PARAMS)
+        .unwrap();
+    assert_eq!(cap.side_effects, PARAMS_SIDE_EFFECTS);
+
+    let word = |d: Decision| match d {
+        Decision::Allow => "allow",
+        Decision::Ask { .. } => "ask",
+        Decision::Deny { .. } => "deny",
+    };
+    let effects = [WRITES_CONFIG];
+    let config_set = |also: bool| {
+        crate::permissions::Request::new(TOOL_CONFIG_SET, &effects)
+            .with_also(also.then(params_request))
+    };
+    let set_params = params_request();
+    let tables: Vec<Table> = [
+        Policy::default(),
+        Policy {
+            mode: Mode::ReadOnly,
+            ..Policy::default()
+        },
+        Policy {
+            rules: [(set_params.name.to_string(), Rule::Ask)].into(),
+            ..Policy::default()
+        },
+        Policy {
+            rules: [(set_params.name.to_string(), Rule::Deny)].into(),
+            ..Policy::default()
+        },
+    ]
+    .into_iter()
+    .map(|policy| {
+        let mut table = Table::from(policy);
+        // 插件带的自动化的两档：Kotone 自己带的插件（lol）、第三方插件（demo，玩家点过“好”）
+        table.plugin_automations = [
+            (
+                "lol".to_string(),
+                crate::permissions::PluginAutomations {
+                    name: "英雄联盟".into(),
+                    builtin: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "demo".to_string(),
+                crate::permissions::PluginAutomations {
+                    name: "演示".into(),
+                    accepted: true,
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into();
+        table
+    })
+    .collect();
+    let builtin_plugin = Caller::automation("lol.enemy-item", Author::Plugin { id: "lol".into() });
+    let third_party = Caller::automation("demo.ping", Author::Plugin { id: "demo".into() });
+    let callers = [
+        Caller::companion(),
+        Caller::external_agent("Claude"),
+        Caller::Player,
+        builtin_plugin.clone(),
+        third_party.clone(),
+    ];
+    let mut seen = Vec::new();
+    for table in &tables {
+        for caller in &callers {
+            let via_config = word(table.decide(caller, &config_set(true)));
+            let direct = word(table.decide(caller, &set_params));
+            let foundation_only = word(table.decide(caller, &config_set(false)));
+            seen.push((via_config, direct));
+            // config.set 自己默认允许（ADR 073 玩家定的）：改插件、自动化的结论就是 set_params 的
+            if foundation_only == "allow" {
+                assert_eq!(via_config, direct, "{caller:?} {:?}", table.companion);
+            } else {
+                assert_eq!(via_config, foundation_only, "{caller:?}");
+            }
+        }
+    }
+    // 伙伴那一行：默认直接做、只读拒、先问就问、禁止就拒（和 automation.set_params 一样）
+    let her: Vec<&str> = seen
+        .iter()
+        .step_by(callers.len())
+        .map(|(v, _)| *v)
+        .collect();
+    assert_eq!(her, ["allow", "deny", "ask", "deny"]);
+    // 插件带的自动化两档：内置的、第三方的，改插件、自动化的都和直接调 automation.set_params 一样要确认（程序里另由外壳拒）
+    for caller in [&builtin_plugin, &third_party] {
+        assert_eq!(
+            word(tables[0].decide(caller, &config_set(true))),
+            word(tables[0].decide(caller, &set_params)),
+            "{caller:?}"
+        );
+        assert_eq!(
+            word(tables[0].decide(caller, &config_set(true))),
+            "ask",
+            "{caller:?}"
+        );
+    }
+    // 第三方没点过“好”：都拒
+    let mut unaccepted = tables[0].clone();
+    unaccepted
+        .plugin_automations
+        .get_mut("demo")
+        .unwrap()
+        .accepted = false;
+    assert_eq!(
+        word(unaccepted.decide(&third_party, &config_set(true))),
+        "deny"
+    );
+    assert_eq!(word(unaccepted.decide(&third_party, &set_params)), "deny");
+    // 只改地基的：automation.set_params 设成禁止也不影响
+    assert_eq!(
+        word(tables[3].decide(&Caller::companion(), &config_set(false))),
+        "allow"
     );
 }

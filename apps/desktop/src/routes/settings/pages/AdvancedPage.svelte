@@ -18,6 +18,8 @@
   import TuningSection from "./advanced/TuningSection.svelte";
   import BrowserDataSettings from "./assistant/BrowserDataSettings.svelte";
   import PermissionsSection from "./advanced/PermissionsSection.svelte";
+  import ConfigSearchDialog from "./advanced/ConfigSearchDialog.svelte";
+  import { Search } from "@lucide/svelte";
   import { GENERAL_SECTIONS, type AdvancedSection } from "./advanced/types";
   import { m } from "$lib/paraglide/messages.js";
 
@@ -38,6 +40,8 @@
   } = $props();
 
   const name = $derived($companionName);
+  /** 查找设置（ADR 073 第 3 期，只读）。 */
+  let searching = $state(false);
 
   $effect(() => {
     const target = anchor;
@@ -56,6 +60,7 @@
           onclick={onOpenCompanion}>{m.system_advanced_companion_open({ name })}</button>
       </p>
     {/if}
+    <div class="flex flex-wrap items-center gap-2">
     <nav class="flex w-fit max-w-full flex-wrap gap-0.5 rounded-xl bg-muted/70 p-1" aria-label={m.system_advanced_nav_label()} data-testid="advanced-nav">
       {#each GENERAL_SECTIONS as tab (tab.id)}
         {@const active = section === tab.id}
@@ -71,7 +76,14 @@
         </button>
       {/each}
     </nav>
+    <!-- 查找设置：分页那一排右边一个小按钮，点开是只读的查找框（待玩家定） -->
+    <button type="button" class="ml-auto flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+      data-testid="config-search-button" onclick={() => (searching = true)}>
+      <Search class="size-3.5" aria-hidden="true" />{m.system_config_search_button()}
+    </button>
+    </div>
   </div>
+  <ConfigSearchDialog bind:open={searching} />
 
   <div>
     <!-- 模型清单会校验已下载 ONNX，保持挂载避免切 tab 重复哈希；其它页按需创建 -->

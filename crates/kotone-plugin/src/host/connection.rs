@@ -301,10 +301,19 @@ impl BridgeHandler {
     fn secret_set(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
         let p: SecretSetParams = params(request)?;
         let key = self.secret_key(&p.name)?;
-        self.shared
+        if self
+            .shared
             .services
             .secret_set(&key, p.value.as_deref())
-            .map_err(|_| bridge_error(ErrorKind::Unavailable, format!("存不了凭据 {}", p.name)))?;
+            .is_err()
+        {
+            self.shared.secret_unsure(&key);
+            return Err(bridge_error(
+                ErrorKind::Unavailable,
+                format!("存不了凭据 {}", p.name),
+            ));
+        }
+        self.shared.secret_written(&key, p.value.as_deref());
         // 记下存过哪些名字（只记名字）：删插件时一起删掉（[`super::PluginHost::forget_secrets`]）
         if p.value.is_some() {
             super::remember_secret_name(&self.managed.dir, &p.name);

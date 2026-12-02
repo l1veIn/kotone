@@ -76,6 +76,10 @@ struct Store {
     fail_settings: std::sync::atomic::AtomicBool,
     /// 存凭据失败（凭据库读不了之类）。
     fail_secrets: std::sync::atomic::AtomicBool,
+    /// 宿主叫外壳让哪几个插件的表单重新读（[`Services::settings_changed`]）。
+    forms: Mutex<Vec<String>>,
+    /// 读了几次凭据（读出明文）。
+    gets: std::sync::atomic::AtomicUsize,
 }
 
 impl Store {
@@ -88,7 +92,13 @@ impl Store {
             on_secret_get: Mutex::default(),
             fail_settings: Default::default(),
             fail_secrets: Default::default(),
+            forms: Mutex::default(),
+            gets: Default::default(),
         }
+    }
+
+    fn gets(&self) -> usize {
+        self.gets.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn stored(&self) -> StoredSettings {
@@ -113,6 +123,7 @@ impl Store {
 
 impl Services for Store {
     fn secret_get(&self, key: &str) -> Result<Option<String>, String> {
+        self.gets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Some(hook) = self.on_secret_get.lock().unwrap().take() {
             hook(&mut self.settings.lock().unwrap());
         }
@@ -158,6 +169,10 @@ impl Services for Store {
             .unwrap()
             .push(format!("save v{}", stored.version));
         Ok(())
+    }
+
+    fn settings_changed(&self, plugin: &str) {
+        self.forms.lock().unwrap().push(plugin.to_string());
     }
 
     fn status_changed(&self, status: &PluginStatus) {
@@ -593,6 +608,57 @@ async fn an_on_game_plugin_without_its_game_saves_untested_and_migrates_later() 
     rig.host.shutdown().await;
 }
 
+/// ADR 073 第 3 期审查第 1 条：按原样写回（`restore_settings`，`config.set` 存到一半失败往回退用）不跑保存前测试——这时候测试
+/// 就是过不了（存着的口令是 `wrong`，照插件页那条路存会被拦下）也写得回去；写回以后插件照样收到 `settings_changed`（值真变了的
+/// 那几个），插件页开着的表单也重新读。
+async fn restoring_skips_the_settings_test(transport: Transport) {
+    let rig = rig_with(transport, |store| {
+        store.put(2, json!({"tone": "正式", "greeting": "嗨"}));
+        store
+            .secrets
+            .lock()
+            .unwrap()
+            .insert("plugin:hello:token".into(), "wrong".into());
+    });
+    rig.running().await;
+    // 照插件页那条路：测试不过
+    let failed = rig
+        .host
+        .save_settings(hello::ID, change(json!({"tone": "随意"}), &[]))
+        .await
+        .unwrap_err();
+    assert!(matches!(failed, SaveError::Test { .. }), "{failed:?}");
+    assert_eq!(rig.host.state_of(hello::ID), None, "没发 settings_changed");
+    // 按原样写回：不跑测试，写得进去
+    let mut back = rig.host.stored_settings(hello::ID);
+    assert_eq!(back.version, 2);
+    back.values.remove("tone");
+    rig.host.restore_settings(hello::ID, back).await.unwrap();
+    assert_eq!(
+        rig.store.stored(),
+        StoredSettings {
+            version: 2,
+            values: json!({"greeting": "嗨"}).as_object().cloned().unwrap(),
+        }
+    );
+    let seen = rig
+        .settings_seen()
+        .await
+        .expect("插件收到了 settings_changed");
+    assert_eq!(
+        seen,
+        json!({"changed": ["tone"], "greeting": "嗨", "tone": "随意"})
+    );
+    assert_eq!(*rig.store.forms.lock().unwrap(), [hello::ID]);
+    assert_eq!(
+        rig.store.secrets.lock().unwrap()["plugin:hello:token"],
+        "wrong",
+        "凭据不碰"
+    );
+    rig.host.shutdown().await;
+}
+both!(restoring_skips_the_settings_test);
+
 /// 审查第 3 条：写回时重新读最新的 `plugins.<id>.settings`，只合进这次改的：保存期间（保存前测试那一刻）别处改了 `trusted`，
 /// 不会被冲掉。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -733,3 +799,93 @@ async fn the_hello_form_matches_the_sample() {
     );
     rig.host.shutdown().await;
 }
+
+/// ADR 073 第 3 期：配置目录拿到的插件设置和表单是同一份字段（键 `plugin.hello.<短名>`，位置是插件页的「设置」）；凭据库里存着的
+/// `secret` 只交出键，没有值。
+async fn the_config_catalog_gets_the_form_fields(transport: Transport) {
+    let rig = rig(transport);
+    rig.running().await;
+    let form = rig.host.settings_form(hello::ID).unwrap();
+    let entries = rig.host.config_entries();
+    let keys: Vec<&str> = entries.iter().map(|e| e.key()).collect();
+    let form_keys: Vec<&str> = form.fields.iter().map(|f| f.key.as_str()).collect();
+    assert_eq!(keys, form_keys);
+    assert!(entries
+        .iter()
+        .all(|e| e.page.as_deref() == Some("插件 → 你好 → 设置")));
+    assert_eq!(
+        entries.iter().map(|e| &e.spec).collect::<Vec<_>>(),
+        form.fields.iter().collect::<Vec<_>>()
+    );
+    assert!(rig.host.secrets_set().is_empty());
+    rig.host
+        .save_settings(hello::ID, change(json!({}), &[("token", Some(SECRET))]))
+        .await
+        .unwrap();
+    let set = rig.host.secrets_set();
+    assert_eq!(set, ["plugin.hello.token"]);
+    assert!(!format!("{set:?}").contains(SECRET));
+    rig.host.shutdown().await;
+}
+both!(the_config_catalog_gets_the_form_fields);
+
+/// ADR 073 第 3 期审查第 4 条：宿主记着哪些 `secret` 存着，配置目录、表单问“存了没有”不再每次读明文：第一次问到读一次，之后经
+/// 宿主存、删（表单保存、插件经桥存、删插件时 `forget_secrets`）跟着改。
+async fn the_host_remembers_which_secrets_are_set(transport: Transport) {
+    let rig = rig_with(transport, |store| {
+        store
+            .secrets
+            .lock()
+            .unwrap()
+            .insert("plugin:hello:token".into(), "ok".into());
+    });
+    rig.running().await;
+    let first = rig.store.gets();
+    assert_eq!(rig.host.secrets_set(), ["plugin.hello.token"]);
+    let read = rig.store.gets();
+    assert!(read - first <= 1, "第一次问到最多读一次");
+    for _ in 0..3 {
+        assert_eq!(rig.host.secrets_set(), ["plugin.hello.token"]);
+        assert!(rig.host.settings_form(hello::ID).unwrap().secrets["token"].set);
+    }
+    assert_eq!(rig.store.gets(), read, "之后不再读");
+    // 表单里删掉：跟着改
+    rig.host
+        .save_settings(hello::ID, change(json!({}), &[("token", None)]))
+        .await
+        .unwrap();
+    let after_delete = rig.store.gets();
+    assert!(rig.host.secrets_set().is_empty());
+    assert!(!rig.host.settings_form(hello::ID).unwrap().secrets["token"].set);
+    // 表单里存上：跟着改
+    rig.host
+        .save_settings(hello::ID, change(json!({}), &[("token", Some(SECRET))]))
+        .await
+        .unwrap();
+    let after_save = rig.store.gets();
+    assert_eq!(rig.host.secrets_set(), ["plugin.hello.token"]);
+    assert_eq!(rig.store.gets(), after_save, "问存没存没读");
+    assert!(after_save >= after_delete);
+    // 删插件时删掉它的凭据：跟着改
+    assert_eq!(rig.host.forget_secrets(hello::ID), 1);
+    assert!(rig.store.secrets.lock().unwrap().is_empty());
+    let after_forget = rig.store.gets();
+    assert!(rig.host.secrets_set().is_empty());
+    assert_eq!(rig.store.gets(), after_forget);
+    // 存凭据失败：拿不准，下次问到重新读
+    rig.store
+        .fail_secrets
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.host
+        .save_settings(hello::ID, change(json!({}), &[("token", Some(SECRET))]))
+        .await
+        .unwrap_err();
+    rig.store
+        .fail_secrets
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let before_ask = rig.store.gets();
+    assert!(rig.host.secrets_set().is_empty());
+    assert_eq!(rig.store.gets(), before_ask + 1, "拿不准的重新读了一次");
+    rig.host.shutdown().await;
+}
+both!(the_host_remembers_which_secrets_are_set);

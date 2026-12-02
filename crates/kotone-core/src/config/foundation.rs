@@ -72,13 +72,8 @@ impl Field {
             .iter()
             .find(|(path, _)| *path == self.path)
             .map_or(&[][..], |(_, fields)| *fields);
-        let mut description = self.description.to_string();
-        if !except.is_empty() {
-            description.push_str(&format!(
-                "（配置目录里这一项不含各成员的 {}：插件自己的设置归 plugin.<插件 id>.*。）",
-                except.join("、")
-            ));
-        }
+        // 不含哪几个成员是给伙伴看的（`ops::describe` 的 `agentNote`），不拼进玩家看得到的说明
+        let description = self.description.to_string();
         let range = RANGES
             .iter()
             .find(|(path, _, _)| kind == FieldKind::Number && *path == self.path);
@@ -112,8 +107,10 @@ impl Field {
 }
 
 /// 整组映射里不归 `kotone.*` 管的字段（[`super::registry::Entry::except`]）：插件自己的设置（`plugins.<id>.settings`）可能有
-/// 秘密（令牌、密钥），只归 `plugin.<id>.*`（第 3 期接进来，那里有 `secret` 脱敏），不能从 `kotone.plugins.*` 整份读出去。
-const NOT_IN_KOTONE: &[(&str, &[&str])] = &[("plugins.*", &["settings"])];
+/// 秘密（令牌、密钥），只归 `plugin.<id>.*`（ADR 073 第 3 期，那里有 `secret` 脱敏），不能从 `kotone.plugins.*` 整份读出去；
+/// 它的格式版本（`settingsVersion`，宿主迁格式用）也跟着它走。`kotone.plugins.*` 只剩插件的开关这一类（开关、数据开关、推送开关，
+/// 加上“风险和许可”看过第几版）。
+const NOT_IN_KOTONE: &[(&str, &[&str])] = &[("plugins.*", &["settings", "settingsVersion"])];
 
 /// 说明表每一行在配置目录里的样子（[`Field::entry`]），给 [`super::registry::kotone`]。
 pub fn entries() -> Vec<super::registry::Entry> {

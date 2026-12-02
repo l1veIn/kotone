@@ -32,12 +32,22 @@ pub use kotone_core::permissions::{
 /// 程序里的 `tool()` 这一期算谁（ADR 059 第 1 期自动化那一行不分作者，照现在借她那一行；ADR 063 / 067 分作者时换成真正的调用方）。
 const AN_AUTOMATION: &str = "program";
 
-/// 她的一个工具条目这一次调用要判断的东西（AI 新写的程序：工具服务的 `automation.run` 带 `source`）。
+/// 她的一个工具条目这一次调用要判断的东西（AI 新写的程序：工具服务的 `automation.run` 带 `source`；`config.set` /
+/// `config.revert` 改到插件的设置、自动化的参数时顺带照 `automation.set_params` 判，ADR 073 第 3 期）。
 pub fn request<'a>(entry: &'a ToolEntry, arguments: &'a Value) -> Request<'a> {
     Request::new(&entry.name, &entry.side_effects)
         .with_new_program(new_program(entry, arguments))
         .with_bindable(entry.bindable())
         .with_untrusted(entry.untrusted)
+        .with_also(also(entry, arguments))
+}
+
+/// 工具服务的 `config.set` / `config.revert` 顺带要判的（[`kotone_core::config::ops::also_for`]）。
+fn also(entry: &ToolEntry, arguments: &Value) -> Option<Request<'static>> {
+    if entry.source != Source::Service {
+        return None;
+    }
+    kotone_core::config::ops::also_for(&entry.name, arguments)
 }
 
 /// 权限表，或者只有她那一行（测试、只判不带范围的）。
@@ -146,7 +156,8 @@ impl Grants {
     }
 }
 
-/// AI 新写的程序（`automation.run` 带 `source`）的授权键：按源码区分。
+/// 授权键：AI 新写的程序（`automation.run` 带 `source`）按源码区分；顺带要照另一样判的（`config.set` 改插件的设置、自动化的
+/// 参数，[`also`]）和只改地基的分开记（“这段对话都允许改设置”不连带插件和自动化的）。
 fn grant_key(entry: &ToolEntry, arguments: &Value) -> String {
     match new_program(entry, arguments) {
         Some(source) => {
@@ -154,7 +165,10 @@ fn grant_key(entry: &ToolEntry, arguments: &Value) -> String {
             let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
             format!("{}#{hex}", entry.name)
         }
-        None => entry.name.clone(),
+        None => match also(entry, arguments) {
+            Some(also) => format!("{}+{}", entry.name, also.name),
+            None => entry.name.clone(),
+        },
     }
 }
 

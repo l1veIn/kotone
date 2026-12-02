@@ -1083,7 +1083,13 @@ impl ToolService {
             return Ok(());
         }
         let (side_effects, effect, description) = self.describe(tool);
-        let mut request = Request::new(tool, &side_effects);
+        // `config.set` / `config.revert` 改到插件的设置、自动化的参数：顺带照 `automation.set_params` 判（ADR 073 第 3 期）
+        let also = kotone_core::config::ops::also_for(tool, arguments);
+        let grant = match &also {
+            Some(also) => format!("{tool}+{}", also.name),
+            None => tool.to_string(),
+        };
+        let mut request = Request::new(tool, &side_effects).with_also(also);
         if let Some(effect) = effect {
             request = request.with_effect(effect);
         }
@@ -1098,7 +1104,7 @@ impl ToolService {
         let connection = connection
             .clone()
             .unwrap_or_else(|| permission::connection_of(None));
-        if self.grants.has(&connection, tool) {
+        if self.grants.has(&connection, &grant) {
             return Ok(());
         }
         // 一条连接同时最多挂着这么多张卡片等玩家，再多的直接 BUSY（不让一个外部 Agent 把屏幕铺满）
@@ -1123,7 +1129,7 @@ impl ToolService {
         match tokio::time::timeout(wait, self.host.ask_player(ask)).await {
             Ok(AskAnswer::AllowOnce) => Ok(()),
             Ok(AskAnswer::AllowForConnection) => {
-                self.grants.add(&connection, tool);
+                self.grants.add(&connection, &grant);
                 Ok(())
             }
             Ok(AskAnswer::Deny) => Err(denied(

@@ -4,10 +4,11 @@
 //!   `key`、`before`、`after`、`reason`、时间；
 //! - 按条数轮转：只留最近 [`KEEP`] 条（行），按整次修改（`change_id`）删，不删半批（最新的一次本身超过条数也整批留着）；
 //! - `secret` 字段只记“已修改”（`secret: true`，没有 `before` / `after`），不记值。是不是 `secret` 由 [`History::record`]
-//!   自己查配置目录（[`super::registry`]），不信调用方给的：调用方标了的照样算，目录里是 `secret` 的、目录里查不到的
-//!   `plugin.*` / `automation.*` 键（第 3 期才登记，现在查不到就当它是）也算。
+//!   自己查配置目录（[`super::registry`]），不信调用方给的：调用方标了的照样算，目录里是 `secret` 的也算。插件的设置、自动化的
+//!   参数（ADR 073 第 3 期）照目录判：记的时候交进来的是现拼的整份目录（[`History::with_registry`]），查得到就照它的种类；
+//!   查不到的 `plugin.*` / `automation.*` 键（插件卸载了、自动化没了，拿不准是什么）还是当它是，不记值。
 //!
-//! 这一期只有写和读的底座；谁来写（`config.set` / `config.revert`）是第 2 期。
+//! 谁来写：`config.set` / `config.revert`（[`super::ops`]，第 2 期起）。
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -118,13 +119,15 @@ impl History {
         }
     }
 
-    /// 查 `secret` 用这份目录（测试；第 3 期插件、自动化登记进来以后换成总目录）。
+    /// 查 `secret` 用这份目录：外壳交进来现拼的整份（地基 + 插件的设置 + 自动化的参数，`registry::with_foundation`），测试交
+    /// 自己的。没交的只认地基的。
     pub fn with_registry(mut self, registry: Arc<Registry>) -> Self {
         self.registry = Some(registry);
         self
     }
 
-    /// 这个键记的时候算不算 `secret`：目录里是 `secret`，或者是目录里查不到的 `plugin.*` / `automation.*` 键（拿不准就不记值）。
+    /// 这个键记的时候算不算 `secret`：照目录（查得到就看它是不是 `secret`）；目录里查不到的 `plugin.*` / `automation.*` 键拿不准，
+    /// 当它是（不记值）。
     fn is_secret(&self, key: &str) -> bool {
         let registry = self
             .registry

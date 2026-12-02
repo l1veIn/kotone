@@ -1,33 +1,84 @@
 //! 配置目录的五个能力（ADR 073 第 2 期）的桌面端：`config.search` / `config.set` / `config.diff` / `config.revert` /
 //! `output.recent`。逻辑都在 `kotone_core::config::ops`、`kotone_core::output::recent`（纯逻辑，有单元测试和端到端测试），
-//! 这里只做三件事：
+//! 这里只做这几件事：
 //!
-//! - 存设置交给设置页的**同一个**保存事务（[`Desktop`] → `update_settings_from_backend`：校验、热更新、热键重新登记、
-//!   说话队列换参数、只存非默认、通知打开着的设置窗口刷新）；
+//! - **拼这一刻的整份目录**（[`catalog`]，ADR 073 第 3 期）：地基的 + 插件桥里插件的设置（清单 `[[settings.fields]]`）+ 自动化库
+//!   里插件带的自动化的参数（`[[params]]`）。插件装上 / 卸载 / 升级、实例增删以后跟着变：每次用的时候现拼，不另存一份；
+//! - 存交给各自原来的保存路径（[`Desktop`]）：地基的是设置页的**同一个**保存事务（`update_settings_expecting`：校验、热更新、
+//!   热键重新登记、说话队列换参数、只存非默认、通知打开着的设置窗口刷新）；插件的设置是插件页「设置」表单那一条
+//!   （`PluginHost::save_settings`：保存前测试、写、通知插件 `settings_changed`）；自动化的参数是「自动化」页那一条
+//!   （`automation::set_instance`：库里存好、热更新）；
+//! - 插件的设置、自动化的参数的权限补一道（[`params_permitted`]，照 `automation.set_params`）；
 //! - 改好以后在当前会话落一张带「撤销」的回执（`companion::agent::post_config_receipt`，ADR 073“玩家定的”第一条：必出）；
-//! - 玩家点回执上的「撤销」（[`config_undo`]）= 玩家调 `config.revert{change_id}`（`Caller::Player`），回执原地更新成“已撤销”。
+//! - 玩家点回执上的「撤销」（[`config_undo`]）= 玩家调 `config.revert{change_id}`（`Caller::Player`），回执原地更新成“已撤销”；
+//! - `automation.set_params` 是 `config.set` 的薄封装（在自动化那一块：`automation::config::set_params`，[`set`]）；
+//! - 设置页的“查找设置”（[`config_catalog_search`]）：只读地查这一份目录。
+
+use std::sync::Arc;
 
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Manager};
 
 use kotone_core::catalog::Caller;
 use kotone_core::config::history::History;
 use kotone_core::config::ops::{self, Outcome, RevertTarget, SetChange};
-use kotone_core::config::registry::{self, Registry};
+use kotone_core::config::registry::{self, Entry, Registry};
+use kotone_plugin::host::PluginHost;
 use kotone_tools::catalog as c;
 use kotone_tools::host::HostError;
 
 use super::catalog::{parse, HostResult};
 
-/// 存进桌面端的设置：和设置页保存同一个事务。
-struct Desktop<'a> {
-    app: &'a AppHandle,
+/// 这一刻的整份配置目录（ADR 073 第 3 期“一份目录，三个命名空间”）：地基的 + 插件桥里每个插件的设置 + 自动化库里插件带的自动化
+/// 的参数。插件装上 / 卸载 / 升级、实例增删以后跟着变（每次用的时候现拼）。
+pub(crate) fn catalog_of(host: Option<&PluginHost>, automations: Vec<Entry>) -> Registry {
+    let mut more = host.map(PluginHost::config_entries).unwrap_or_default();
+    more.extend(automations);
+    registry::with_foundation(more)
 }
 
-impl ops::Store for Desktop<'_> {
+pub(crate) fn catalog(app: &AppHandle) -> Registry {
+    let (automations, _) = crate::automation::config_parts(app);
+    catalog_of(crate::plugins::host::host(), automations)
+}
+
+/// 变更历史：判 `secret` 照这一份整目录（插件的设置、自动化的参数照目录判，查不到的才当它是）。
+pub(crate) fn history(registry: &Registry) -> History {
+    History::open().with_registry(Arc::new(registry.clone()))
+}
+
+/// 现在的样子（[`registry::snapshot`]）：整份设置 + 自动化实例改过的参数 + 凭据库里存着的插件 `secret` 的键。
+pub(crate) fn snapshot_of(
+    settings: &kotone_core::settings::Settings,
+    host: Option<&PluginHost>,
+    params: Map<String, Value>,
+) -> Value {
+    registry::snapshot(
+        serde_json::to_value(settings).unwrap_or(Value::Null),
+        params,
+        host.map(PluginHost::secrets_set).unwrap_or_default(),
+    )
+}
+
+/// 存进桌面端：地基的和设置页同一个保存事务，插件的设置和插件页同一条路，自动化的参数和「自动化」页同一条路。
+struct Desktop {
+    app: AppHandle,
+}
+
+/// 桌面端的存放处（`config.set` 存进去的那几条路）。
+pub(crate) fn store(app: &AppHandle) -> impl ops::Store {
+    Desktop { app: app.clone() }
+}
+
+impl ops::Store for Desktop {
     fn settings(&self) -> Value {
-        serde_json::to_value(crate::get_settings(self.app.state())).unwrap_or(Value::Null)
+        let (_, params) = crate::automation::config_parts(&self.app);
+        snapshot_of(
+            &crate::get_settings(self.app.state()),
+            crate::plugins::host::host(),
+            params,
+        )
     }
 
     /// 试存：设置合上补丁、照助手和输出的规矩查一遍（`config.set` 能改的白名单都在这两块里），不存。
@@ -38,11 +89,103 @@ impl ops::Store for Desktop<'_> {
 
     fn apply(&self, patch: &Value, expect: &[(String, Value)]) -> Result<Value, String> {
         let updated = crate::foundation::settings_cmd::update_settings_expecting(
-            self.app,
+            &self.app,
             patch.clone(),
             expect,
         )?;
         serde_json::to_value(updated).map_err(|e| format!("序列化配置失败: {e}"))
+    }
+
+    fn apply_plugin(&self, plugin: &str, values: &Map<String, Value>) -> Result<(), String> {
+        let host = crate::plugins::host::host().ok_or("插件桥还没起来")?;
+        save_plugin_settings(host, plugin, values)
+    }
+
+    fn restore_plugin(&self, plugin: &str, values: &Map<String, Value>) -> Result<(), String> {
+        let host = crate::plugins::host::host().ok_or("插件桥还没起来")?;
+        restore_plugin_settings(host, plugin, values)
+    }
+
+    /// 「自动化」页那一条（库里存好、热更新、通知界面）。
+    fn apply_params(&self, automation: &str, params: &Map<String, Value>) -> Result<(), String> {
+        crate::automation::set_instance(&self.app, automation, None, Some(params)).map(|_| ())
+    }
+}
+
+/// 插件的几项设置经插件页「设置」表单那一条存（`PluginHost::save_settings`：查、保存前测试、写、通知插件 `settings_changed`、通知
+/// 插件页开着的表单重新读）。`secret` 不经这里（凭据只由玩家在表单里填）。要在阻塞线程里调（[`blocking`]），这里等它存完。
+pub(crate) fn save_plugin_settings(
+    host: &PluginHost,
+    plugin: &str,
+    values: &Map<String, Value>,
+) -> Result<(), String> {
+    let change = kotone_plugin::host::settings::SettingsChange {
+        values: values.clone(),
+        secrets: Default::default(),
+    };
+    tauri::async_runtime::block_on(host.save_settings(plugin, change))
+        .map_err(|e| e.to_string())
+        .map(|_| ())
+}
+
+/// 存到一半失败往回退：插件的这几项按原样写回改之前的值（短名 → 值，null = 不再存），合进它现在存着的那份。走
+/// `PluginHost::restore_settings`：不查、不跑保存前测试，照样通知插件 `settings_changed`。要在阻塞线程里调。
+pub(crate) fn restore_plugin_settings(
+    host: &PluginHost,
+    plugin: &str,
+    values: &Map<String, Value>,
+) -> Result<(), String> {
+    let mut stored = host.stored_settings(plugin);
+    for (short, value) in values {
+        if value.is_null() {
+            stored.values.remove(short);
+        } else {
+            stored.values.insert(short.clone(), value.clone());
+        }
+    }
+    tauri::async_runtime::block_on(host.restore_settings(plugin, stored)).map_err(|e| e.to_string())
+}
+
+/// 改配置的那一段（读 → 校验 → 记 → 存）放到阻塞线程里跑：插件的设置要等插件（保存前测试），不能卡住异步线程。
+pub(crate) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, HostError> + Send + 'static,
+) -> Result<T, HostError> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| HostError::Failed(format!("改配置没跑完：{e}")))?
+}
+
+/// 插件的设置、自动化的参数（ADR 073 第 3 期，最保守、待玩家定）：权限照 `automation.set_params` 再判一次。她的端口、工具服务在
+/// 问之前已经带着它判过（`Request::also`，要问的问过了）；这里补那两处看不到的：
+///
+/// - 程序里（自动化的 `tool()`）：`automation.set_params` 程序里调不了，所以程序也不能经 `config.set` / `config.revert` 改这些；
+/// - 规则在问完以后又改成禁止的：拒。
+///
+/// 玩家自己（回执上的「撤销」）、Kotone 自己不拦。
+pub(crate) fn params_permitted(
+    tool: &str,
+    caller: &Caller,
+    keys: &[String],
+) -> Result<(), HostError> {
+    if !ops::touches_plugins_or_automations(keys) || caller.is_player() {
+        return Ok(());
+    }
+    if matches!(caller, Caller::Kotone) {
+        return Ok(());
+    }
+    if matches!(caller, Caller::Automation { .. }) {
+        return Err(HostError::PlayerOnly(format!(
+            "程序里不能经 {tool} 改插件的设置和自动化的参数（和 automation.set_params 一样，程序里调不了）"
+        )));
+    }
+    let effects = [kotone_core::catalog::host::WRITES_CONFIG];
+    let request = kotone_core::permissions::Request::new(tool, &effects)
+        .with_also(Some(ops::params_request()));
+    match kotone_core::permissions::decide(caller, &request, None) {
+        kotone_core::permissions::Decision::Deny { reason } => Err(HostError::PlayerOnly(format!(
+            "没有执行：{reason}（插件的设置、自动化的参数照 automation.set_params 的规则）"
+        ))),
+        _ => Ok(()),
     }
 }
 
@@ -100,11 +243,6 @@ struct RecentArgs {
     caller: Option<String>,
 }
 
-/// 这一期的配置目录：地基的（插件设置、自动化参数第 3 期才登记）。
-fn catalog() -> &'static Registry {
-    registry::kotone()
-}
-
 /// 改好、撤销好的结果：一句摘要、哪几项、要不要重启才生效（和 `settings.update` 一样的 `effects`）、回执放没放上。
 fn outcome_json(app: &AppHandle, outcome: &Outcome, receipt: Result<(), String>) -> Value {
     let hearing = super::hearing::current_status(app, None)
@@ -124,8 +262,9 @@ fn outcome_json(app: &AppHandle, outcome: &Outcome, receipt: Result<(), String>)
     out
 }
 
-/// 改好以后放回执；撤销的是某一次的话，那一次的回执原地更新成“已撤销”。什么都没改（没有 `change_id`）不放。
-fn post_receipts(
+/// 改好以后放回执；撤销的是某一次的话，那一次的回执原地更新成“已撤销”。什么都没改（没有 `change_id`）不放。存到一半失败、
+/// 有几项没退回去（[`Outcome::failed`]）：那几项照常放一张回执（玩家能撤），撤销的那一次不标“已撤销”（没撤完）。
+pub(crate) fn post_receipts(
     app: &AppHandle,
     outcome: &Outcome,
     by: &Caller,
@@ -135,13 +274,14 @@ fn post_receipts(
         return Ok(());
     };
     let mut errors = Vec::new();
-    if let Some(undone) = outcome.reverts.as_deref() {
+    let partial = outcome.failed.is_some();
+    if let Some(undone) = outcome.reverts.as_deref().filter(|_| !partial) {
         if let Err(e) = mark_undone(app, undone, by, change_id) {
             errors.push(e);
         }
     }
     // 玩家自己点的「撤销」只更新原来那张（不另放一张）
-    if *by != Caller::Player || outcome.reverts.is_none() {
+    if *by != Caller::Player || outcome.reverts.is_none() || partial {
         let receipt = crate::companion::agent::ConfigReceipt {
             change_id,
             by,
@@ -164,8 +304,9 @@ fn post_receipts(
 
 /// 那一次（`undone`）的回执原地更新成“已撤销”（谁撤销的、撤销那次的编号）。内容从变更历史里找回来。
 fn mark_undone(app: &AppHandle, undone: &str, by: &Caller, change_id: &str) -> Result<(), String> {
-    let history = History::open();
-    let Some(was) = ops::recorded(catalog(), &history, undone) else {
+    let registry = catalog(app);
+    let history = history(&registry);
+    let Some(was) = ops::recorded(&registry, &history, undone) else {
         return Ok(());
     };
     let receipt = crate::companion::agent::ConfigReceipt {
@@ -193,7 +334,6 @@ pub(crate) async fn invoke(
     caller: &Caller,
 ) -> HostResult {
     let args = if args.is_null() { json!({}) } else { args };
-    let store = Desktop { app };
     match tool {
         c::TOOL_CONFIG_SEARCH => {
             let SearchArgs {
@@ -201,9 +341,10 @@ pub(crate) async fn invoke(
                 scope,
                 only_modified,
             } = parse(tool, args)?;
-            let settings = ops::Store::settings(&store);
+            let registry = catalog(app);
+            let settings = ops::Store::settings(&Desktop { app: app.clone() });
             let found = ops::search(
-                catalog(),
+                &registry,
                 &settings,
                 &query,
                 scope.as_deref(),
@@ -213,11 +354,12 @@ pub(crate) async fn invoke(
         }
         c::TOOL_CONFIG_DIFF => {
             let ScopeArgs { scope } = parse(tool, args)?;
-            let settings = ops::Store::settings(&store);
+            let registry = catalog(app);
+            let settings = ops::Store::settings(&Desktop { app: app.clone() });
             Ok(ops::diff(
-                catalog(),
+                &registry,
                 &settings,
-                &History::open(),
+                &history(&registry),
                 scope.as_deref(),
             ))
         }
@@ -230,19 +372,15 @@ pub(crate) async fn invoke(
                     value: c.value,
                 })
                 .collect();
-            let outcome = ops::set(
-                catalog(),
-                &store,
-                &History::open(),
-                caller,
-                &changes,
-                &reason,
-            )
-            .map_err(rejected)?;
+            let keys: Vec<String> = changes.iter().map(|c| c.key.clone()).collect();
+            params_permitted(tool, caller, &keys)?;
+            let outcome = set(app, caller, changes, reason.clone()).await?;
             let receipt = post_receipts(app, &outcome, caller, reason.trim());
             Ok(outcome_json(app, &outcome, receipt))
         }
         c::TOOL_CONFIG_REVERT => {
+            let keys = ops::touched_keys(tool, &args, &history(&catalog(app)));
+            params_permitted(tool, caller, &keys)?;
             let RevertArgs {
                 change_id,
                 keys,
@@ -257,7 +395,7 @@ pub(crate) async fn invoke(
                     ))
                 }
             };
-            let (outcome, reason) = revert(app, &target, caller, reason.as_deref())?;
+            let (outcome, reason) = revert(app, target, caller.clone(), reason).await?;
             let receipt = post_receipts(app, &outcome, caller, &reason);
             Ok(outcome_json(app, &outcome, receipt))
         }
@@ -275,45 +413,113 @@ pub(crate) async fn invoke(
     }
 }
 
-/// 撤销（工具、回执上的「撤销」都走这里）：返回结果和记进历史的原因。
-fn revert(
+/// `config.set`（在阻塞线程里：插件的设置要等插件）。
+pub(crate) async fn set(
     app: &AppHandle,
-    target: &RevertTarget,
     caller: &Caller,
-    reason: Option<&str>,
+    changes: Vec<SetChange>,
+    reason: String,
+) -> Result<Outcome, HostError> {
+    let app = app.clone();
+    let caller = caller.clone();
+    blocking(move || {
+        let registry = catalog(&app);
+        ops::set(
+            &registry,
+            &Desktop { app: app.clone() },
+            &history(&registry),
+            &caller,
+            &changes,
+            &reason,
+        )
+        .map_err(rejected)
+    })
+    .await
+}
+
+/// 撤销（工具、回执上的「撤销」都走这里；在阻塞线程里）：返回结果和记进历史的原因。
+async fn revert(
+    app: &AppHandle,
+    target: RevertTarget,
+    caller: Caller,
+    reason: Option<String>,
 ) -> Result<(Outcome, String), HostError> {
-    let history = History::open();
-    let outcome = ops::revert(
-        catalog(),
-        &Desktop { app },
-        &history,
-        caller,
-        target,
-        reason,
-    )
-    .map_err(rejected)?;
-    let reason = outcome
-        .change_id
-        .as_deref()
-        .and_then(|id| history.find(id).first().map(|l| l.reason.clone()))
-        .unwrap_or_default();
-    Ok((outcome, reason))
+    let app = app.clone();
+    blocking(move || {
+        let registry = catalog(&app);
+        let history = history(&registry);
+        let outcome = ops::revert(
+            &registry,
+            &Desktop { app: app.clone() },
+            &history,
+            &caller,
+            &target,
+            reason.as_deref(),
+        )
+        .map_err(rejected)?;
+        let reason = outcome
+            .change_id
+            .as_deref()
+            .and_then(|id| history.find(id).first().map(|l| l.reason.clone()))
+            .unwrap_or_default();
+        Ok((outcome, reason))
+    })
+    .await
 }
 
 /// 回执上的「撤销」（ADR 073 第 2 期）：玩家调 `config.revert{change_id}`（记成 `Caller::Player`），那张回执原地更新成
 /// “已撤销”。撤不了（之后又改过、历史轮转掉了）把原因交回界面显示在回执上。
 #[tauri::command]
-pub(crate) fn config_undo(app: AppHandle, change_id: String) -> Result<Value, String> {
+pub(crate) async fn config_undo(app: AppHandle, change_id: String) -> Result<Value, String> {
     let target = RevertTarget::Change(change_id.trim().to_string());
-    let (outcome, reason) = revert(&app, &target, &Caller::Player, None).map_err(|e| match e {
-        HostError::InvalidArguments(m)
-        | HostError::Failed(m)
-        | HostError::Busy(m)
-        | HostError::PlayerOnly(m) => m,
-    })?;
+    let (outcome, reason) =
+        revert(&app, target, Caller::Player, None)
+            .await
+            .map_err(|e| match e {
+                HostError::InvalidArguments(m)
+                | HostError::Failed(m)
+                | HostError::Busy(m)
+                | HostError::PlayerOnly(m) => m,
+            })?;
     let receipt = post_receipts(&app, &outcome, &Caller::Player, &reason);
     if let Err(e) = &receipt {
         kotone_core::log::log(&format!("config: 撤销好了，回执没更新：{e}"));
     }
     Ok(outcome_json(&app, &outcome, receipt))
+}
+
+/// 设置页的“查找设置”（ADR 073“玩家能看到什么变化”第二条，第 3 期）：只读地查这一刻的整份目录（地基的、插件的设置、插件带的
+/// 自动化的参数），给说明、现在的值、默认值、改没改过；`secret` 一律 `***`。改值不在这里：界面跳到它原来的位置。拼目录、读
+/// 现在的值（插件的设置、凭据库里存着哪些）放到阻塞线程里跑，不占主线程。
+#[tauri::command]
+pub(crate) async fn config_catalog_search(
+    app: AppHandle,
+    query: String,
+    only_modified: Option<bool>,
+) -> Result<ops::SearchResult, String> {
+    blocking(move || {
+        let registry = catalog(&app);
+        let settings = ops::Store::settings(&Desktop { app: app.clone() });
+        let mut found = ops::search(
+            &registry,
+            &settings,
+            &query,
+            None,
+            only_modified.unwrap_or(false),
+        );
+        // 只给伙伴看的那句不给界面
+        for field in &mut found.fields {
+            if let Some(field) = field.as_object_mut() {
+                field.remove("agentNote");
+            }
+        }
+        Ok(found)
+    })
+    .await
+    .map_err(|e| match e {
+        HostError::InvalidArguments(m)
+        | HostError::Failed(m)
+        | HostError::Busy(m)
+        | HostError::PlayerOnly(m) => m,
+    })
 }

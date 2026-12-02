@@ -8,6 +8,7 @@
   import { m } from "$lib/paraglide/messages.js";
   import { companionName } from "$lib/stores/companion";
   import { configUndo, type ConfigCaller, type ConfigReceipt } from "../agent";
+  import { receiptSummary } from "../configCatalog";
   import { errText } from "../stores/ui";
 
   // `summaryOnly`：悬浮窗的小窗里只显示摘要和撤销了没有（ADR 066：悬浮窗、游戏里只显示摘要），「撤销」在 Kotone 的聊天里点。
@@ -18,6 +19,8 @@
 
   const time = $derived(new Date(atMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }));
   const undone = $derived(receipt.state === "reverted");
+  // 那句摘要照界面语言（ADR 073 第 3 期）：中文是后端写好的那句；别的语言照每一项现拼，插件的名字和值照插件自己的文字换
+  const summary = $derived(receiptSummary(receipt.summary, receipt.items ?? []));
 
   // 每种调用方都写明（后端 `Caller`）：自动化、插件带上名字（后端放在 `byName`，找不到名字是 id）。
   function who(by: ConfigCaller, name: string | null | undefined): string {
@@ -42,7 +45,7 @@
 </script>
 
 <div class="min-w-0 max-w-[34rem] rounded-xl border border-border/70 bg-composer px-3 py-2" data-testid="config-receipt"
-  data-change-id={receipt.changeId} data-state={receipt.state} aria-label={m.chat_config_receipt_label({ summary: receipt.summary })}>
+  data-change-id={receipt.changeId} data-state={receipt.state} aria-label={m.chat_config_receipt_label({ summary })}>
   <p class="m-0 flex h-6 items-center gap-1.5 text-xs text-muted-foreground">
     <SlidersHorizontal class="size-3.5 shrink-0" aria-hidden="true" />
     <span class="shrink-0 font-medium text-foreground/85">{m.chat_config_receipt_from()}</span>
@@ -53,7 +56,7 @@
   </p>
   <div class="mt-1 flex flex-wrap items-center gap-2">
     <p class="m-0 min-w-0 flex-1 text-[13px] text-foreground/90" class:line-through={undone} class:text-muted-foreground={undone}
-      data-testid="config-receipt-summary">{receipt.summary}</p>
+      data-testid="config-receipt-summary">{summary}</p>
     {#if undone}
       <span class="shrink-0 rounded-md bg-muted/60 px-2 py-0.5 text-xs text-muted-foreground" data-testid="config-receipt-undone">{m.chat_config_receipt_undone()}</span>
     {:else if !summaryOnly}

@@ -6,7 +6,13 @@
 //! | `plugin.<id>.*` | 插件清单 `[settings.fields]`（ADR 066） | `plugins.<id>.settings`（`secret` 在凭据库） |
 //! | `automation.<id>.*` | 自动化的 `[[params]]`（ADR 067） | 自动化实例参数（`automations.json`） |
 //!
-//! 第 1 期只登记 `kotone.*`（[`kotone`]）；插件和自动化在第 3 期接进来，接口（[`Registry::register`]、[`Store`]）已经能装。
+//! 地基的那一份进程里只建一次（[`kotone`]）。插件的设置和自动化的参数（ADR 073 第 3 期）跟着插件装上 / 卸载 / 升级、实例增删
+//! 变，不在这里存一份：外壳每次用的时候照这一刻的插件宿主和自动化库现拼（[`with_foundation`]：地基的 + [`Entry::plugin`] +
+//! [`Entry::automation`]），所以目录永远是现在的样子。
+//!
+//! **一项现在的值**从一份“快照”读（[`Registry::current`] 的 `settings`）：整份设置（`Settings` 序列化出来的样子，地基和插件
+//! 设置都在里面），另加两块不在设置里的（[`snapshot`]）——[`PARAMS`]：自动化实例改过的参数（`automations.json`）；
+//! [`SECRETS_SET`]：凭据库里存着的插件 `secret`（只有键，没有值）。
 //!
 //! `kotone.*` 的键 = `kotone.` + `config.json` 里的点分路径，每段 camelCase 换成 snake_case（`output.speech.mergeWindowMs` →
 //! `kotone.output.speech.merge_window_ms`，`engineOptions.*` → `kotone.engine_options.*`）。路径以 `.*` 结尾的是一组同类的键
@@ -17,7 +23,7 @@
 
 use std::sync::OnceLock;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::spec::{FieldKind, FieldSpec};
 
@@ -87,6 +93,31 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// 插件设置的一项（键 `plugin.<插件 id>.<短名>`，ADR 066 的 `[settings.fields]`）。`page` 是插件页的位置（“插件 → 你好”）。
+    pub fn plugin(plugin: &str, spec: FieldSpec, page: Option<String>) -> Self {
+        Self {
+            spec,
+            store: Store::PluginSettings {
+                plugin: plugin.into(),
+            },
+            page,
+            except: Vec::new(),
+        }
+    }
+
+    /// 自动化实例参数的一项（键 `automation.<插件>.<自动化>.<短名>`，ADR 067 的 `[[params]]`；`automation` 是实例 id
+    /// `<插件>.<自动化>`）。`page` 是「自动化」页的位置。
+    pub fn automation(automation: &str, spec: FieldSpec, page: Option<String>) -> Self {
+        Self {
+            spec,
+            store: Store::AutomationParams {
+                automation: automation.into(),
+            },
+            page,
+            except: Vec::new(),
+        }
+    }
+
     /// 地基的一项：键由路径拼（[`settings_key`]）。
     pub fn settings(path: &str, spec: FieldSpec, page: Option<&str>) -> Self {
         Self {
@@ -123,7 +154,8 @@ impl Entry {
         !field.is_some_and(|f| self.except.iter().any(|e| e == f))
     }
 
-    /// 读出去的值去掉 [`Entry::except`] 里的字段（整组映射的每个成员）。
+    /// 读出去的值去掉 [`Entry::except`] 里的字段（整组映射的每个成员）；去掉以后什么都不剩的成员也去掉（只存了插件的设置的插件，
+    /// 在 `kotone.plugins.*` 里不算改过：那些只经 `plugin.<id>.*` 出现）。
     fn without_excepted(&self, mut value: Value) -> Value {
         if self.except.is_empty() {
             return value;
@@ -136,6 +168,7 @@ impl Entry {
                     }
                 }
             }
+            members.retain(|_, member| !member.as_object().is_some_and(Map::is_empty));
         }
         value
     }
@@ -226,9 +259,11 @@ impl Registry {
         self.entries.iter().find(|e| e.covers(path))
     }
 
-    /// 一项现在的值（`settings` 是整份设置的 JSON，`Settings` 序列化出来的样子）：`kotone.*` 读 `config.json` 的路径
-    /// （去掉 [`Entry::except`] 里的字段），`plugin.*` 读 `plugins.<id>.settings.<短名>`（没存用默认）；自动化参数第 3 期接。
-    /// **`secret` 一律是 `***`**：存了的给 `***`，没存的给 None。
+    /// 一项现在的值（`settings` 是一份快照，[`snapshot`]）：`kotone.*` 读 `config.json` 的路径（去掉 [`Entry::except`] 里的
+    /// 字段），`plugin.*` 读 `plugins.<id>.settings.<短名>`，`automation.*` 读快照里 [`PARAMS`] 那一块；没存（或存的放不进这个
+    /// 字段了）用默认值。
+    /// **`secret` 一律是 `***`**：存了的（凭据库里有，快照的 [`SECRETS_SET`] 里有这个键；或者手改进设置文件里的）给 `***`，没存的给
+    /// None。
     pub fn current(&self, key: &str, settings: &Value) -> Option<Value> {
         let entry = self.get(key)?;
         let stored = match &entry.store {
@@ -238,20 +273,88 @@ impl Registry {
                     .try_fold(settings, |node, part| node.get(part))
                     .cloned()
             }
-            Store::PluginSettings { plugin } => settings
-                .get("plugins")
-                .and_then(|p| p.get(plugin))
-                .and_then(|p| p.get("settings"))
-                .and_then(|s| s.get(entry.spec.short()))
-                .filter(|v| entry.spec.is_secret() || entry.spec.check(v).is_ok())
+            Store::PluginSettings { plugin } => {
+                let in_keyring = entry.spec.is_secret()
+                    && settings
+                        .get(SECRETS_SET)
+                        .and_then(Value::as_array)
+                        .is_some_and(|set| set.iter().any(|k| k.as_str() == Some(key)));
+                if in_keyring {
+                    Some(Value::String(SECRET_MASK.into()))
+                } else {
+                    settings
+                        .get("plugins")
+                        .and_then(|p| p.get(plugin))
+                        .and_then(|p| p.get("settings"))
+                        .and_then(|s| s.get(entry.spec.short()))
+                        .filter(|v| entry.spec.is_secret() || entry.spec.check(v).is_ok())
+                        .cloned()
+                }
+            }
+            Store::AutomationParams { automation } => settings
+                .get(PARAMS)
+                .and_then(|p| p.get(automation))
+                .and_then(|p| p.get(entry.spec.short()))
+                .filter(|v| !v.is_null() && entry.spec.check(v).is_ok())
                 .cloned(),
-            Store::AutomationParams { .. } => None,
         };
         let value = stored.or_else(|| entry.spec.default.clone())?;
         let mut value = redact(&entry.spec, entry.without_excepted(value));
         mask_key_fields(&mut value);
         Some(value)
     }
+}
+
+/// 快照里自动化实例改过的参数那一块：`{<实例 id>: {<短名>: 值}}`（只有改过的，没改过的用默认值）。不在设置里，键不会撞。
+pub const PARAMS: &str = "automationParams";
+/// 快照里凭据库存着的插件 `secret` 那一块：`["plugin.<id>.<短名>", …]`（只有键）。
+pub const SECRETS_SET: &str = "secretsSet";
+
+/// 拼一份快照（[`Registry::current`] 读它）：整份设置，加上自动化实例改过的参数（[`PARAMS`]）、凭据库里存着的插件 `secret`
+/// 的键（[`SECRETS_SET`]）。
+pub fn snapshot(
+    mut settings: Value,
+    params: Map<String, Value>,
+    secrets_set: Vec<String>,
+) -> Value {
+    if let Value::Object(map) = &mut settings {
+        map.insert(PARAMS.into(), Value::Object(params));
+        map.insert(
+            SECRETS_SET.into(),
+            Value::Array(secrets_set.into_iter().map(Value::String).collect()),
+        );
+    }
+    settings
+}
+
+/// 地基的目录（[`kotone`]）加上这些（插件的设置、自动化的参数，[`Entry::plugin`]、[`Entry::automation`]）：外壳照这一刻的插件
+/// 宿主和自动化库现拼。登记不上的（键重了、没写说明、默认值放不进去……）跳过、写日志，不让一个插件的清单拖垮整份目录。目录每用
+/// 一次拼一次：同一个键的日志只写一次（[`register_noting`]）。
+pub fn with_foundation(more: Vec<Entry>) -> Registry {
+    static LOGGED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut registry = kotone().clone();
+    for entry in more {
+        if let Some(line) = register_noting(&mut registry, entry, &LOGGED) {
+            crate::log::log(&line);
+        }
+    }
+    registry
+}
+
+/// 登记一项；登记不上的回要写的那行日志，但同一个键在 `logged` 里记过的不再回（按键去重）。
+fn register_noting(
+    registry: &mut Registry,
+    entry: Entry,
+    logged: &std::sync::Mutex<std::collections::BTreeSet<String>>,
+) -> Option<String> {
+    let key = entry.key().to_string();
+    let e = registry.register(entry).err()?;
+    let first = logged
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key.clone());
+    first.then(|| format!("config: {key} 没登记进配置目录：{e}"))
 }
 
 /// 结构化的值里夹着的 Key（`engineOptions.online-asr.accessToken` 这种：凭据库写不进去时明文留在配置里，ADR 048）：
@@ -564,6 +667,39 @@ mod tests {
         }
         let entry = registry.get("kotone.plugins.*").unwrap();
         assert_eq!(entry.spec.kind, FieldKind::Json);
-        assert_eq!(entry.except, ["settings"]);
+        // 插件的设置和它的格式版本只经 plugin.<id>.* 出现（ADR 073 第 3 期收拢）
+        assert_eq!(entry.except, ["settings", "settingsVersion"]);
+    }
+
+    /// 拼目录登记不上的日志按键去重：目录每用一次拼一次，同一个键只写一次；别的键照写。
+    #[test]
+    fn registration_failures_are_logged_once_per_key() {
+        let logged = std::sync::Mutex::new(std::collections::BTreeSet::new());
+        let plugin = |key: &str| {
+            let mut blank = spec(key, FieldKind::String);
+            blank.description = " ".into();
+            Entry::plugin("music", blank, None)
+        };
+        for round in 0..3 {
+            let mut registry = kotone().clone();
+            let first = register_noting(&mut registry, plugin("plugin.music.quality"), &logged);
+            assert_eq!(first.is_some(), round == 0, "第 {round} 次");
+            if let Some(line) = first {
+                assert!(line.contains("plugin.music.quality"), "{line}");
+            }
+            let ok = register_noting(
+                &mut registry,
+                Entry::plugin(
+                    "music",
+                    spec("plugin.music.volume", FieldKind::String),
+                    None,
+                ),
+                &logged,
+            );
+            assert_eq!(ok, None);
+            assert!(registry.get("plugin.music.volume").is_some());
+        }
+        let other = register_noting(&mut kotone().clone(), plugin("plugin.music.other"), &logged);
+        assert!(other.is_some());
     }
 }

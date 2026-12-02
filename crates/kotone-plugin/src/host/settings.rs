@@ -156,6 +156,18 @@ pub fn fields(plugin: &str, declared: &Declared) -> Vec<core::FieldSpec> {
     declared.fields.iter().map(|f| to_core(plugin, f)).collect()
 }
 
+/// 配置目录里一个插件的设置（ADR 073 第 3 期“三个命名空间”的 `plugin.*`）：清单 `[[settings.fields]]` 每个字段一项，键
+/// `plugin.<插件 id>.<短名>`（[`to_core`]），存在 `plugins.<id>.settings`（`secret` 在凭据库），位置是插件页的「设置」。
+/// `name` 是插件给玩家看的名字。
+pub fn config_entries(plugin: &str, name: &str, declared: &Declared) -> Vec<core::registry::Entry> {
+    fields(plugin, declared)
+        .into_iter()
+        .map(|spec| {
+            core::registry::Entry::plugin(plugin, spec, Some(format!("插件 → {name} → 设置")))
+        })
+        .collect()
+}
+
 /// 外壳存着的一个插件的设置（`plugins.<id>.settings` 和 `settingsVersion`）。`values` 里除了字段的值，可能还有 Kotone 自己
 /// 记的东西（[`crate::naming::RESERVED_SETTING_IDS`]，例如第三方插件的信任），宿主原样留着。
 #[derive(Debug, Clone, Default, PartialEq)]

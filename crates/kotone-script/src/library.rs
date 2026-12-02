@@ -1824,14 +1824,8 @@ impl AutomationLibrary {
         params: Option<&Map<String, Value>>,
     ) -> Result<Automation, String> {
         let mut state = self.state.lock().unwrap();
-        if state.automations.iter().any(|a| a.id == id) {
-            return Err(format!(
-                "{id} 是普通自动化，不是插件带的：改它的参数用 automation.save"
-            ));
-        }
         let bundles = self.bundles.lock().unwrap();
-        let (bundle, bundled) = find_bundled(&bundles, id)
-            .ok_or_else(|| format!("找不到插件带的自动化 {id}（插件可能没装上）"))?;
+        let (bundle, bundled) = instance_target(&state, &bundles, id)?;
         let mut next = state.clone();
         let at = match next
             .instances
@@ -1856,6 +1850,37 @@ impl AutomationLibrary {
         self.persist(&next)?;
         *state = next;
         Ok(view)
+    }
+
+    /// 这个 id 是不是现在装着的插件带的自动化（能调参数、能开关）：不是的说为什么（和 [`Self::set_instance`] 一样的话）。
+    pub fn check_instance(&self, id: &str) -> Result<(), String> {
+        let state = self.state.lock().unwrap();
+        let bundles = self.bundles.lock().unwrap();
+        instance_target(&state, &bundles, id).map(|_| ())
+    }
+
+    /// 配置目录里自动化的参数（ADR 073 第 3 期）：现在装着的插件带的每条自动化的每个参数一项
+    /// （[`crate::bundled::config_entries`]）。插件装上 / 卸载 / 升级（[`Self::set_bundles`]、[`Self::remove_plugin`]）以后跟着变。
+    pub fn config_entries(&self) -> Vec<kotone_core::config::registry::Entry> {
+        crate::bundled::config_entries(&self.bundles.lock().unwrap())
+    }
+
+    /// 现在装着的插件带的每个实例改过的参数（实例 id → 短名 → 值；没改过的不在里面）：配置目录读“现在的值”用
+    /// （`kotone_core::config::registry::PARAMS` 那一块）。
+    pub fn changed_params(&self) -> Map<String, Value> {
+        let state = self.state.lock().unwrap();
+        let bundles = self.bundles.lock().unwrap();
+        let mut out = Map::new();
+        for bundle in bundles.iter() {
+            for bundled in &bundle.automations {
+                if let Some(instance) = instance_in(&state, &bundle.plugin, &bundled.id) {
+                    if !instance.params.is_empty() {
+                        out.insert(instance.id(), Value::Object(instance.params.clone()));
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// 卸载插件（ADR 067 第 2 期）：它的实例全部去掉（不再跑；参数不留）。`drop_copies`：玩家选了“不留”时，连从它的实例复制出来的
@@ -2211,6 +2236,21 @@ impl AutomationLibrary {
 }
 
 /// 实例 id 对上的那个插件和它的那条自动化（插件现在装着、那个文件读得进来）。
+/// 能开关、调参数的实例（[`AutomationLibrary::set_instance`]、[`AutomationLibrary::check_instance`]）：普通自动化、没装上的插件的
+/// 说为什么。
+fn instance_target<'a>(
+    state: &StoredAutomations,
+    bundles: &'a [PluginBundle],
+    id: &str,
+) -> Result<(&'a PluginBundle, &'a Bundled), String> {
+    if state.automations.iter().any(|a| a.id == id) {
+        return Err(format!(
+            "{id} 是普通自动化，不是插件带的：改它的参数用 automation.save"
+        ));
+    }
+    find_bundled(bundles, id).ok_or_else(|| format!("找不到插件带的自动化 {id}（插件可能没装上）"))
+}
+
 fn find_bundled<'a>(
     bundles: &'a [PluginBundle],
     id: &str,

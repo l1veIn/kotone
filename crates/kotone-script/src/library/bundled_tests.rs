@@ -254,3 +254,47 @@ fn a_copy_takes_the_instances_own_switch_not_the_block() {
         assert_eq!(copy.on.unwrap().enabled, want, "实例 enabled = {enabled}");
     }
 }
+
+/// ADR 073 第 3 期：配置目录里的自动化参数跟着装着的插件走（键 `automation.<插件>.<自动化>.<参数>`，位置是「自动化」页那一条），
+/// 读“现在的值”只给改过的；能不能调参数的话和 `set_instance` 一样。
+#[test]
+fn config_entries_follow_the_installed_plugins() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = open(&dir);
+    assert!(library.config_entries().is_empty());
+    library
+        .set_bundles(vec![bundle("0.1.0", GREET, None)])
+        .unwrap();
+    let entries = library.config_entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].key(), "automation.farm.greet-aloud.how");
+    assert_eq!(
+        entries[0].page.as_deref(),
+        Some("自动化 → 农场 → 打完招呼说一声")
+    );
+    assert_eq!(
+        entries[0].store,
+        kotone_core::config::registry::Store::AutomationParams {
+            automation: ID.into()
+        }
+    );
+    assert!(library.changed_params().is_empty());
+    library
+        .set_instance(ID, None, Some(&object(json!({"how": "line"}))))
+        .unwrap();
+    assert_eq!(
+        library.changed_params(),
+        object(json!({ID: {"how": "line"}}))
+    );
+    assert!(library.check_instance(ID).is_ok());
+    assert_eq!(
+        library.check_instance("farm.nothing").unwrap_err(),
+        library
+            .set_instance("farm.nothing", None, None)
+            .unwrap_err()
+    );
+    // 卸载：目录里没了
+    library.remove_plugin("farm", false).unwrap();
+    assert!(library.config_entries().is_empty());
+    assert!(library.changed_params().is_empty());
+}

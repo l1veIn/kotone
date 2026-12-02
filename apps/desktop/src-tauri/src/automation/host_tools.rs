@@ -166,7 +166,10 @@ pub(crate) async fn invoke(
         }
         c::TOOL_AUTOMATION_SET_PARAMS => {
             let AutomationSetParamsArgs { id, params } = parse(tool, args)?;
-            crate::automation::set_instance(app, &id, None, Some(&params)).map_err(automation_error)
+            // ADR 073 第 3 期：`config.set` 的薄封装（记变更历史、出带「撤销」的回执），对外照旧
+            super::config::set_params(app, caller, &id, params)
+                .await
+                .map_err(automation_error)
         }
         c::TOOL_AUTOMATION_STOP => {
             let AutomationStopArgs { id } = if args.is_null() {

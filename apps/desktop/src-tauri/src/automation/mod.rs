@@ -20,6 +20,7 @@
 //!   （[`program::DesktopHost`]）。对外的定义不带确认的原文，带每个工具现在的状态（`tools[]`、`needsConfirm`）。
 
 pub(crate) mod bundled;
+pub(crate) mod config;
 pub(crate) mod grants;
 pub(crate) mod host_tools;
 mod hotkeys;
@@ -94,7 +95,7 @@ impl AutomationManager {
     }
 }
 
-fn library(app: &AppHandle) -> Result<Arc<AutomationLibrary>, String> {
+pub(crate) fn library(app: &AppHandle) -> Result<Arc<AutomationLibrary>, String> {
     app.state::<AutomationManager>().library.clone()
 }
 
@@ -1202,6 +1203,23 @@ fn hotkeys_follow(app: &AppHandle) {
     }
     if let Some(manager) = app.try_state::<crate::foundation::hotkey::HotkeyManager>() {
         manager.apply_app_hotkeys(&settings);
+    }
+}
+
+/// 配置目录用（ADR 073 第 3 期）：自动化库里现在装着的插件带的自动化的参数（目录项）和每个实例改过的值。库还没打开（测试、
+/// 打开失败）时是空的。
+pub(crate) fn config_parts(
+    app: &AppHandle,
+) -> (
+    Vec<kotone_core::config::registry::Entry>,
+    serde_json::Map<String, Value>,
+) {
+    match app
+        .try_state::<AutomationManager>()
+        .and_then(|m| m.library.clone().ok())
+    {
+        Some(library) => (library.config_entries(), library.changed_params()),
+        None => Default::default(),
     }
 }
 

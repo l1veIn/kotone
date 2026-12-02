@@ -395,5 +395,7 @@
   "chat_app_link_title": "Open external link?",
   "chat_app_link_body": "“{plugin}” wants to open this address in your browser. Open it only if you recognize it.",
   "chat_app_link_open": "Open",
-  "chat_app_link_cancel": "Cancel"
+  "chat_app_link_cancel": "Cancel",
+  "chat_config_receipt_item": "{label}: {before} → {after}",
+  "chat_config_receipt_item_separator": "; "
 }

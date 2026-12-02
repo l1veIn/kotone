@@ -395,5 +395,7 @@
   "chat_app_link_title": "打开外部链接？",
   "chat_app_link_body": "「{plugin}」想用浏览器打开下面这个网址。认得它再打开。",
   "chat_app_link_open": "打开",
-  "chat_app_link_cancel": "取消"
+  "chat_app_link_cancel": "取消",
+  "chat_config_receipt_item": "把{label} {before} → {after}",
+  "chat_config_receipt_item_separator": "；"
 }

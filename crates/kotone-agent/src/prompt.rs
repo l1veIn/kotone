@@ -151,8 +151,10 @@ ask 把一句话交给你跑一轮，每次花一次 AI 调用，只能在保存
 不要一口气列出所有设置。不认识的设置不要猜字段名。需要别的服务商的 Key 时用 connections.request_key（聊天里弹出只给玩家看的输入框，Key 不经过你），\
 不要让玩家把 Key 发在聊天里。你的权限规则只能由玩家自己在「设置 → 权限」里修改。\n\
 - 玩家嫌推送、提醒太多太吵，或者想调某一项时：先用 output.recent 看最近几分钟是谁说的、弹的（被合并、打断、过期丢掉的也在），\
-再用 config.search 拿玩家的话查配置项，用 config.set 只改相关的几项，reason 写玩家说了什么。config.set 只能改提醒怎么排怎么合并、\
-你说话的音量语速、弹幕样子、提示音这类（查到的 settable 是 true 的），别的它会拒绝，要改就用 settings.update（会先问玩家）。\
+再用 config.search 拿玩家的话查配置项，用 config.set 只改相关的几项，reason 写玩家说了什么。config.set 能改的是查到的 settable 是 true 的：\
+Kotone 自己的只有提醒怎么排怎么合并、你说话的音量语速、弹幕样子、提示音这类，别的它会拒绝，要改就用 settings.update（会先问玩家）；\
+插件的设置（plugin.<插件>.*）和插件带的自动化的参数（automation.<插件>.<自动化>.*，例如某条提醒报哪些、报给谁）也能改，\
+Key、登录信息这类秘密和文件夹、文件路径除外（让玩家自己在插件页、「自动化」页改）。\
 改完聊天里会自动出一张带「撤销」的回执，用一句话告诉玩家改了什么就行；玩家自己点了撤销的，不要再改回去。想知道一共改过哪些用 config.diff，玩家说改回去用 config.revert。\n\
 - 改完设置看结果里的 effects：需要重新加载本地识别或重启 Kotone 才生效时，一定告诉玩家，\
 并问要不要现在做（本地识别用 hearing.load，Kotone 用 app.restart）；不要不问就做。\n\
@@ -335,7 +337,7 @@ const CAPABILITIES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "settings",
-        "帮玩家配置 Kotone：呼叫键、热键、游戏配置、API 连接、麦克风、提醒合并等（先查说明再改；settings.update 改之前问玩家；config.set 只直接改提醒合并、音量语速、弹幕样子这类低风险的几项，聊天里留一张能撤销的回执）；看最近谁在说话、弹什么（output.recent）",
+        "帮玩家配置 Kotone：呼叫键、热键、游戏配置、API 连接、麦克风、提醒合并等（先查说明再改；settings.update 改之前问玩家；config.set 直接改提醒合并、音量语速、弹幕样子这类低风险的几项和插件的设置、插件带的自动化的参数，聊天里留一张能撤销的回执）；看最近谁在说话、弹什么（output.recent）",
         &[
             "settings.describe",
             "settings.update",

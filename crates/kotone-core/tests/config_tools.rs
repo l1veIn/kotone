@@ -5,8 +5,12 @@
 //! 走的是能力的同一份纯逻辑（`kotone_core::config::ops`、`kotone_core::output::recent::report`）和一份真的设置仓库、真的变更
 //! 历史文件；桌面端只是把参数交进来、把存设置交给设置页的保存事务。
 //!
-//! **留给第 3 期**：ADR 那一条里 `config.search` 还要同时命中 `plugin.lol.*`、`automation.lol.*`——插件设置、自动化参数第 3 期
-//! 才登记进配置目录，这里断言它们现在查不到、并说明为什么（第 3 期把这两条断言改成命中）。
+//! 第 3 期起 `config.search` 同时命中 `plugin.<id>.*`、`automation.lol.*`（ADR 那一条要求的行为）。目录照外壳的拼法
+//! （`registry::with_foundation`）拼：地基的 + 一个插件的设置 + 英雄联盟带的自动化的参数。**替身，写明**：英雄联盟还没走插件桥
+//! （第 4 步 ADR 068），没有 `[settings.fields]`，插件的设置用 `hello` 那样的两项（`plugin.hello.*`）代替；英雄联盟现在带的两条
+//! 自动化没有参数，`automation.lol.enemy-item.*` 照 ADR 067 里那条 `enemy-item` 的两个参数手写。真插件宿主、真自动化库的完整版
+//! （插件收到 `settings_changed`、实例热更新、改插件的设置和自动化的参数再撤销）在桌面端
+//! `automation::config::tests::pushes_too_often_end_to_end_with_plugins_and_automations`。
 
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -16,10 +20,62 @@ use serde_json::json;
 use kotone_core::catalog::{Author, Caller};
 use kotone_core::config::history::History;
 use kotone_core::config::ops::{self, RevertTarget, SetChange};
-use kotone_core::config::registry;
+use kotone_core::config::registry::{self, Entry};
+use kotone_core::config::spec::{FieldKind, FieldSpec};
 use kotone_core::output::recent::report;
 use kotone_core::output::{OutputKind, OutputStatus, SharedOutputs};
 use kotone_core::settings::{Settings, SettingsRepository};
+
+fn field(key: &str, label: &str, description: &str, options: &[&str]) -> FieldSpec {
+    FieldSpec {
+        key: key.into(),
+        kind: FieldKind::Enum,
+        label: label.into(),
+        description: description.into(),
+        options: options.iter().map(|o| o.to_string()).collect(),
+        default: Some(json!(options[0])),
+        required: false,
+        min: None,
+        max: None,
+        show_if: None,
+        group: None,
+        common: false,
+        tags: Vec::new(),
+        effect: Default::default(),
+    }
+}
+
+/// 外壳拼的整份目录（替身见文件头）。
+fn catalog() -> registry::Registry {
+    let hello = |s| Entry::plugin("hello", s, Some("插件 → 你好 → 设置".into()));
+    let enemy_item = |s| {
+        Entry::automation(
+            "lol.enemy-item",
+            s,
+            Some("自动化 → 英雄联盟 → 对面出关键装备时提醒".into()),
+        )
+    };
+    registry::with_foundation(vec![
+        hello(field(
+            "plugin.hello.tone",
+            "语气",
+            "随意：句末用感叹号；正式：句末用句号",
+            &["随意", "正式"],
+        )),
+        enemy_item(field(
+            "automation.lol.enemy-item.scope",
+            "范围",
+            "key 只报复活甲、水银、中娅这类关键装备；every 每件成装都报",
+            &["key", "every"],
+        )),
+        enemy_item(field(
+            "automation.lol.enemy-item.whose",
+            "报谁",
+            "enemy 只报对面；all 队友出装也报",
+            &["enemy", "all"],
+        )),
+    ])
+}
 
 #[test]
 fn pushes_too_often_end_to_end() {
@@ -29,7 +85,7 @@ fn pushes_too_often_end_to_end() {
         dir.path().join("config.json"),
     );
     let history = History::at(dir.path().join("config-history.jsonl"));
-    let registry = registry::kotone();
+    let registry = &catalog();
     let before = ops::Store::settings(&store);
 
     // 1. 最近 5 分钟成装提醒发了 5 条（有合并的、过期的），更早的一条不算；别的来源一条
@@ -100,11 +156,28 @@ fn pushes_too_often_end_to_end() {
         keys.contains(&"kotone.output.speech.merge_max_items"),
         "{keys:?}"
     );
-    // 第 3 期：插件、自动化的这一期还没登记——查不到，说明为什么
-    for scope in ["plugin.lol", "automation.lol"] {
-        let none = ops::search(registry, &settings, "成装 装备", Some(scope), false);
-        assert_eq!(none.total, 0, "{scope}");
-        assert!(none.note.as_deref().unwrap_or("").contains("第 3 期"));
+    // 第 3 期：同一次查也命中自动化的参数（“装备”）；插件的设置（hello 代替英雄联盟，“语气”是给它的词）
+    assert!(
+        keys.contains(&"automation.lol.enemy-item.scope"),
+        "{keys:?}"
+    );
+    let found = ops::search(registry, &settings, "合并 推送 装备 语气", None, false);
+    let keys: Vec<&str> = found
+        .fields
+        .iter()
+        .map(|f| f["key"].as_str().unwrap())
+        .collect();
+    for want in [
+        "kotone.output.speech.merge_window_ms",
+        "plugin.hello.tone",
+        "automation.lol.enemy-item.scope",
+    ] {
+        assert!(keys.contains(&want), "{want}: {keys:?}");
+    }
+    for scope in ["plugin.hello", "automation.lol"] {
+        let hit = ops::search(registry, &settings, "", Some(scope), false);
+        assert!(hit.total > 0 && hit.note.is_none(), "{scope}");
+        assert!(hit.fields.iter().all(|f| f["settable"] == true), "{scope}");
     }
 
     // 3. 改两项

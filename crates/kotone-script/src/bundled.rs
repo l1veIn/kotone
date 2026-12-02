@@ -232,6 +232,25 @@ pub fn instance_id(plugin: &str, automation: &str) -> String {
     format!("{plugin}.{automation}")
 }
 
+/// 配置目录里自动化的参数（ADR 073 第 3 期“三个命名空间”的 `automation.*`）：这些插件带的每条自动化的每个参数一项，键是参数
+/// 本来就有的 `automation.<插件>.<自动化>.<短名>`（[`parse`] 拼好的），存在实例里（`automations.json`），位置是「自动化」页那一条。
+pub fn config_entries(bundles: &[PluginBundle]) -> Vec<kotone_core::config::registry::Entry> {
+    let mut out = Vec::new();
+    for bundle in bundles {
+        for bundled in &bundle.automations {
+            let id = instance_id(&bundle.plugin, &bundled.id);
+            for field in &bundled.params {
+                out.push(kotone_core::config::registry::Entry::automation(
+                    &id,
+                    field.clone(),
+                    Some(format!("自动化 → {} → {}", bundle.name, bundled.name)),
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// 把实例 id 拆回（插件，自动化）；不是实例 id 的是 None。
 pub fn split_instance_id(id: &str) -> Option<(&str, &str)> {
     let (plugin, automation) = id.split_once('.')?;

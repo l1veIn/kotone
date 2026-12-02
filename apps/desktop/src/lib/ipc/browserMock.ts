@@ -1899,3 +1899,56 @@ export async function permissionsSetExternalTrust(args: { connection: string; ag
   const row = mockPermissions.external.find((r) => r.connection === args.connection);
   if (row) row.fullTrust = args.trusted;
 }
+
+// ---------- 配置目录（ADR 073 第 3 期：设置页的“查找设置”） ----------
+
+/** 热键表（结构化的值）在预览里的样子：默认值和现在的值是同一份（没改过）。 */
+const mockHotkeyBindings = [{ key: "Ctrl+Backquote", command: "kotone.call" }, { key: "Ctrl+Shift+Backquote", command: "kotone.stop" }];
+
+/** 预览里的目录：Kotone 自己的几项（说话队列、语音音量、呼叫以后怎么听、热键表）、hello 插件的设置（口令是 `secret`，只有 `***`）、hello 带的自动化的参数。
+ * 字照后端的目录（`kotone-core` 的 `output/settings.rs`、`config/foundation.rs`，hello 的清单和 `automations/greet-aloud.luau`）。 */
+const mockConfigCatalog = [
+  { key: "kotone.output.speech.merge_window_ms", kind: "number", label: "低紧急度提醒合并等待",
+    description: "毫秒，0–3000，缺省 300。紧急度低于打断门槛的提醒先等这么久，同一批来的合并成一句念；达到门槛的不等。调大了更容易合并、提醒更少更集中，但每条晚一点说；0 = 不等，来了就说。",
+    min: 0, max: 3000, default: 300, value: 300, tags: ["合并", "等待", "太吵", "刷屏"] },
+  { key: "kotone.output.speech.merge_max_items", kind: "number", label: "一次最多合并几条",
+    description: "1–6，缺省 3。合并时一句里最多放几条提醒；1 = 不合并。调大了一句更长、总条数更少。",
+    min: 1, max: 6, default: 3, value: 5, tags: ["合并", "太吵", "刷屏"] },
+  { key: "kotone.assistant.speech_volume", kind: "number", label: "语音音量", description: "0–100。",
+    min: 0, max: 100, default: 80, value: 80, page: "琴音 → 交互 → 声音与弹幕", tags: [] },
+  { key: "kotone.assistant.call_mode", kind: "enum", label: "呼叫以后怎么听",
+    description: "按呼叫键、喊唤醒词、点聊天页的呼叫按钮、按快捷指令以后怎么听（第一个呼叫键的方式；别的呼叫键在 hotkeys.bindings 那一条写 mode）。",
+    options: ["auto", "hold", "one-shot", "dictation", "call"],
+    optionNames: { auto: "自动", hold: "按住说话", "one-shot": "说一句就走", dictation: "录音笔", call: "一直听" },
+    default: "auto", value: "one-shot", page: "琴音 → 唤醒", tags: [] },
+  { key: "kotone.hotkeys.bindings", kind: "json", label: "热键表", description: "全部热键存在这里：数组。",
+    default: mockHotkeyBindings, value: mockHotkeyBindings, page: "设置 → 热键", tags: [] },
+  { key: "plugin.hello.greeting", kind: "string", label: "招呼语",
+    description: "打招呼时说的开头，例如“你好”“嗨”；改了以后下一次招呼就用新的", default: "你好", value: "你好",
+    page: "插件 → 你好 → 设置", tags: [] },
+  { key: "plugin.hello.tone", kind: "enum", label: "语气", description: "随意：句末用感叹号；正式：句末用句号",
+    options: ["随意", "正式"], default: "随意", value: "正式", page: "插件 → 你好 → 设置", tags: [] },
+  { key: "plugin.hello.token", kind: "secret", label: "口令",
+    description: "演示用的登录口令：存在 Windows 的安全存储里，不进设置文件和诊断包；填 wrong 存不上（保存前的测试不过）",
+    value: "***", page: "插件 → 你好 → 设置", tags: [] },
+  { key: "automation.hello.greet-aloud.how", kind: "enum", label: "怎么告诉你",
+    description: "say：说出来；line：只在聊天里记一行、悬浮窗显示一行，不出声", options: ["say", "line"], default: "say", value: "say",
+    page: "自动化 → 你好 → 打完招呼告诉你一声", tags: [] },
+];
+
+export async function configCatalogSearch(query = "", onlyModified = false) {
+  const terms = String(query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+  const fields = mockConfigCatalog
+    .map((entry) => {
+      const text = [entry.key, entry.label, entry.description, ...(entry.options ?? []), entry.page ?? "", ...entry.tags].join(" ").toLowerCase();
+      const score = terms.length ? terms.filter((t) => text.includes(t) || entry.tags.some((tag) => t.includes(tag))).length : 1;
+      const secret = entry.kind === "secret";
+      const modified = secret ? entry.value === "***" : entry.value !== entry.default;
+      const { tags: _tags, ...field } = entry;
+      return { score, field: { ...field, modified, settable: !secret, ...(secret ? { whyNot: "这是 Key、登录信息这类秘密，只能由你自己在插件页填" } : {}) } };
+    })
+    .filter((hit) => hit.score > 0 && (!onlyModified || hit.field.modified))
+    .sort((a, b) => b.score - a.score)
+    .map((hit) => hit.field);
+  return clone({ fields: fields.slice(0, 20), total: fields.length, truncated: fields.length > 20 });
+}

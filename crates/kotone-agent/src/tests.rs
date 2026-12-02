@@ -1124,6 +1124,41 @@ fn conversation_grants_for_new_programs_are_per_source() {
     ));
 }
 
+/// ADR 073 第 3 期：`config.set` 改插件的设置、自动化的参数时顺带照 `automation.set_params` 判（设成先问就问），“这段对话都允许”
+/// 也分开记——只改地基的允许过，不连带改插件和自动化的；反过来也一样。
+#[test]
+fn config_set_on_plugins_also_asks_like_set_params_and_grants_apart() {
+    let f = fixture(Policy::default(), Answer::Deny);
+    let set = entry(&f, "config.set");
+    let on = |key: &str| json!({"changes": [{"key": key, "value": 1}], "reason": "x"});
+    let foundation = on("kotone.output.speech.merge_window_ms");
+    let params = on("automation.lol.enemy-item.whose");
+    let mut policy = Policy::default();
+    assert_eq!(policy.decide(set, &params), Decision::Allow);
+    policy
+        .rules
+        .insert("automation.set_params".into(), Rule::Ask);
+    assert_eq!(policy.decide(set, &foundation), Decision::Allow);
+    assert!(matches!(policy.decide(set, &params), Decision::Ask { .. }));
+    policy.rules.insert("config.set".into(), Rule::Ask);
+    let grants = Grants::default();
+    crate::permissions::remember(&grants, set, &foundation);
+    assert_eq!(
+        policy.decide_with(set, &foundation, &grants),
+        Decision::Allow
+    );
+    assert!(matches!(
+        policy.decide_with(set, &params, &grants),
+        Decision::Ask { .. }
+    ));
+    crate::permissions::remember(&grants, set, &params);
+    assert_eq!(policy.decide_with(set, &params, &grants), Decision::Allow);
+    policy
+        .rules
+        .insert("automation.set_params".into(), Rule::Deny);
+    assert!(matches!(policy.decide(set, &params), Decision::Deny { .. }));
+}
+
 // ---------- 执行路由 ----------
 
 #[tokio::test]

@@ -137,6 +137,10 @@ pub struct Request<'a> {
     pub builtin: bool,
     /// 能力目录里登记的影响分级（比副作用推出来的高时以它为准，例如 `automation.run` 是对外）；None 照副作用推。
     pub effect: Option<Effect>,
+    /// 这一次顺带还做的另一件事，照那件事的规矩也要判（ADR 073 第 3 期：`config.set` / `config.revert` 改到插件的设置、
+    /// 自动化的参数，就是顺带调了一次 `automation.set_params`，`kotone_core::config::ops::also_for`）。两样一起判、取严的
+    /// （禁止 > 先问 > 允许，[`Table::decide`]）。
+    pub also: Option<Box<Request<'a>>>,
 }
 
 impl<'a> Request<'a> {
@@ -149,6 +153,7 @@ impl<'a> Request<'a> {
             untrusted: false,
             builtin: false,
             effect: None,
+            also: None,
         }
     }
 
@@ -162,6 +167,7 @@ impl<'a> Request<'a> {
             untrusted: false,
             builtin: false,
             effect: None,
+            also: None,
         }
     }
 
@@ -175,6 +181,7 @@ impl<'a> Request<'a> {
             untrusted: false,
             builtin: true,
             effect: None,
+            also: None,
         }
     }
 
@@ -195,6 +202,12 @@ impl<'a> Request<'a> {
 
     pub fn with_effect(mut self, effect: Effect) -> Self {
         self.effect = Some(effect);
+        self
+    }
+
+    /// 顺带还做的另一件事（[`Self::also`]）。
+    pub fn with_also(mut self, also: Option<Request<'a>>) -> Self {
+        self.also = also.map(Box::new);
         self
     }
 
@@ -620,9 +633,14 @@ impl Table {
         }
     }
 
-    /// 不带范围的判断：`caller` 调 `request` 这一次能不能做（调用方那一行）。带范围的用 [`ScopedTable::decide`]。
+    /// 不带范围的判断：`caller` 调 `request` 这一次能不能做（调用方那一行）。带范围的用 [`ScopedTable::decide`]。顺带还做的
+    /// （[`Request::also`]）一起判，取严的：禁止 > 先问 > 允许。
     pub fn decide(&self, caller: &Caller, request: &Request) -> Decision {
-        self.row(caller, request)
+        let row = self.row(caller, request);
+        match &request.also {
+            Some(also) => stricter(row, self.decide(caller, also)),
+            None => row,
+        }
     }
 
     /// 设下的（热键、保存的自动化）调这个能力：允许 → 跑；禁止 → 不能跑；要问 → 设下的时候确认过（`confirmed` 是当时这个工具的
@@ -845,6 +863,20 @@ impl Table {
                 reason: format!("第一次打开 {site}"),
             }),
         }
+    }
+}
+
+/// 两个结论里严的那个：禁止 > 先问 > 允许（一样严的取前一个，原因照它）。
+fn stricter(first: Decision, second: Decision) -> Decision {
+    let rank = |d: &Decision| match d {
+        Decision::Allow => 0,
+        Decision::Ask { .. } => 1,
+        Decision::Deny { .. } => 2,
+    };
+    if rank(&second) > rank(&first) {
+        second
+    } else {
+        first
     }
 }
 

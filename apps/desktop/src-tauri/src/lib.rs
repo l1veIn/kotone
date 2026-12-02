@@ -556,6 +556,7 @@ pub fn run() {
             foundation::output::ask_player::ask_player_answer,
             foundation::output::ask_player::ask_player_pending,
             foundation::config_cmd::config_undo,
+            foundation::config_cmd::config_catalog_search,
             foundation::permissions_cmd::permissions_external_agents,
             foundation::permissions_cmd::permissions_set_external_trust,
             foundation::permissions_cmd::permissions_overview,
