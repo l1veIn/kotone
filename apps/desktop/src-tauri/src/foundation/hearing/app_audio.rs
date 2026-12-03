@@ -76,8 +76,8 @@ fn default_app() -> Result<String, String> {
         .ok_or_else(|| "读不到前台程序的名字：指定 app".to_string())
 }
 
-/// 按现在的设置挑同传的识别，在线识别把连接（地址、模型、密钥）填好。
-fn listen_model(app: &AppHandle) -> Result<kotone_stt::listen::ListenModel, String> {
+/// 按现在的设置挑同传的识别，在线识别把连接（地址、模型、密钥）填好。插件听（[`super::plugin_listen`]）也照它挑。
+pub(super) fn listen_model(app: &AppHandle) -> Result<kotone_stt::listen::ListenModel, String> {
     let shared = app.state::<crate::SharedState>();
     let settings = shared.settings.read().unwrap().clone();
     let mut model = kotone_stt::listen::listen_model(&settings, &shared.engines)?;
@@ -115,7 +115,7 @@ pub fn start(app: &AppHandle, owner: &str, arguments: &Value) -> Result<Value, S
 
 /// 本地模型没加载就先加载（和聊天页的呼叫按钮一样：玩家要用识别了，ADR 056）。在识别线程里调（会等）。
 #[cfg(feature = "vad-silero")]
-fn ensure_local_running(app: &AppHandle) -> Result<(), String> {
+pub(super) fn ensure_local_running(app: &AppHandle) -> Result<(), String> {
     use kotone_stt::hearing::local_model::LocalModelPhase;
     if super::phase(app) == LocalModelPhase::Unloaded && !super::ready(app) {
         kotone_core::log::log("listen: 本地模型没加载，先加载");
@@ -276,7 +276,7 @@ fn start_listener(
         model.model_id,
         if model.local { "" } else { " (online)" }
     ));
-    crate::bubble::listening_to(app, Some(&app_name));
+    refresh_bubble(app);
     let note = if model.local {
         "每听到一句会作为一条消息进这段对话（本地识别）".to_string()
     } else {
@@ -338,16 +338,26 @@ pub fn stop_owner(app: &AppHandle, owner: &str) -> bool {
     drop(removed);
     if stopped {
         kotone_core::log::log(&format!("listen: {owner} stopped"));
-        if active(app).is_empty() {
-            crate::bubble::listening_to(app, None);
-        }
+        refresh_bubble(app);
         crate::foundation::catalog::live_changed();
     }
     stopped
 }
 
-/// 玩家停止本地语音识别：停掉用本地模型的监听，各自那段对话里说一句（在线识别的不受影响）。
+/// 气泡上“谁在听”那一行照现在谁在听画（[`super::plugin_listen::listening_line`]：插件听麦克风的排最前、写明是哪个插件，再是
+/// 伙伴听的程序、插件听的程序，几路一起列；都没人听就收起）。
+pub(super) fn refresh_bubble(app: &AppHandle) {
+    let her: Vec<String> = active(app).into_iter().map(|(_, name)| name).collect();
+    let line = super::plugin_listen::listening_line(&her, &super::plugin_listen::for_bubble());
+    crate::bubble::listening_to(
+        app,
+        line.as_ref().map(|(label, what)| (*label, what.as_str())),
+    );
+}
+
+/// 玩家停止本地语音识别：停掉用本地模型的监听，各自那段对话里说一句（在线识别的不受影响）；插件开的那几路也一样（告诉插件）。
 pub fn stop_local(app: &AppHandle) {
+    super::plugin_listen::stop_local(app);
     let stopped: Vec<(String, Listener)> = state(app)
         .map(|s| {
             let mut listeners = s.listeners.lock().unwrap();
@@ -369,14 +379,13 @@ pub fn stop_local(app: &AppHandle) {
         ));
         crate::companion::agent::deliver_listen_note(app, &owner, STOPPED_WITH_LOCAL);
     }
-    if active(app).is_empty() {
-        crate::bubble::listening_to(app, None);
-    }
+    refresh_bubble(app);
     crate::foundation::catalog::live_changed();
 }
 
-/// 全部停掉（Kotone 退出）。
+/// 全部停掉（Kotone 退出）：插件开的那几路也停。
 pub fn stop_all(app: &AppHandle) {
+    super::plugin_listen::stop_all();
     let all: Vec<Listener> = state(app)
         .map(|s| {
             s.listeners

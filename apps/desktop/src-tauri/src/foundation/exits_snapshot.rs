@@ -24,6 +24,7 @@
 //! ADR 069 第 4 期：游戏库多了五个只给它自己页面的工具，哪个出口都没有（[`as_before_069_4`]）。
 //! ADR 069 第 4 期下半：删了本体的 `game.*`、`profiles.*`，游戏库的工具给她和外部 Agent（[`as_before_069_4_removed`]、
 //! [`restore_removed_069_4`]）。
+//! 第 4 步 6a：同传搬上插件桥，她多了“听”的六个，页面的三个按钮改名、只给页面（[`as_before_068_6a`]）。
 //! 快照只在登记前生成过一次，不重新生成：出口以后再变，就在这里写明变了什么。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -802,6 +803,101 @@ fn as_before_073_2(mut current: Value) -> Value {
             json!({"saved": "Ready", "adhoc": "Ready"})
         };
         assert_eq!(program, expected, "程序里的 {name}");
+    }
+    current
+}
+
+/// 第 4 步 6a（ADR 068 / 071）有意的变化：同传搬上插件桥。
+/// - 她的清单多了“听”的六个（`interpreter.speaker.start / read`、`interpreter.mic.start / read`、`interpreter.stop`、
+///   `interpreter.status`）：只给后台的事（不进主会话），开始听带标记，读到的是别人 / 玩家说的话（不可信）。程序里只多了停
+///   （`interpreter.stop`）和在听什么（`interpreter.status`）：不读别人的话、不多录（开始、读只给她）。外部 Agent 一个都没有。先查是这个样子，再拿掉。
+/// - 页面的三个按钮改名 `interpreter.page.*`（名字让给上面的新工具），和别的走插件桥的内置插件只给页面的工具一样
+///   （[`PAGE_ONLY_069_4`]），外部 Agent 的列表、程序里都没有了（以前老表把它们列给工具服务、标 `_meta.ui.visibility = ["app"]`，
+///   程序里调了被拒“只给插件的页面用”；页面照旧经外壳调它们）。先查是这个样子，再照快照放回去（以前的名字、以前的位置）。
+/// - `interpreter.show` 逐格和以前一样（她的清单、外部 Agent 的列表、程序里能调），位置也一样（最后）。
+fn as_before_068_6a(mut current: Value, before: &Value) -> Value {
+    use kotone_plugin_interpreter as interpreter;
+    const OLD_PAGE: [&str; 3] = [
+        "interpreter.status",
+        "interpreter.start",
+        "interpreter.stop",
+    ];
+    let listen: [(&str, bool, &[&str]); 6] = [
+        (
+            interpreter::TOOL_SPEAKER_START,
+            false,
+            &["listens-to-game-audio"],
+        ),
+        (interpreter::TOOL_SPEAKER_READ, true, &[]),
+        (
+            interpreter::TOOL_MIC_START,
+            false,
+            &["listens-to-microphone"],
+        ),
+        (interpreter::TOOL_MIC_READ, true, &[]),
+        (interpreter::TOOL_STOP, false, &[]),
+        (interpreter::TOOL_STATUS, false, &[]),
+    ];
+    let page_now = [
+        interpreter::TOOL_PAGE_STATUS,
+        interpreter::TOOL_PAGE_START,
+        interpreter::TOOL_PAGE_STOP,
+    ];
+    // 她的清单：多的六个照写明的样子，拿掉；页面的哪个都没有
+    let her = current["companion"].as_array_mut().unwrap();
+    for (name, untrusted, effects) in listen {
+        let at = position(her, name);
+        let entry = her.remove(at);
+        assert_eq!(entry["main"], false, "{name}：不进主会话");
+        assert_eq!(entry["background"], true, "{name}：后台的事拿");
+        assert_eq!(entry["untrusted"], untrusted, "{name}");
+        assert_eq!(entry["sideEffects"], json!(effects), "{name}");
+    }
+    for name in page_now {
+        assert!(her.iter().all(|t| t["name"] != name), "{name} 只给页面");
+    }
+    // 外部 Agent：新的、页面的都没有；以前列着的页面那三个照快照放回 interpreter.show 前面
+    let external = current["external"].as_array_mut().unwrap();
+    let ours: Vec<String> = external
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .filter(|n| n.starts_with("interpreter."))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        ours,
+        [interpreter::TOOL_SHOW],
+        "外部 Agent 只有 interpreter.show"
+    );
+    let at = position(external, interpreter::TOOL_SHOW);
+    for (offset, name) in OLD_PAGE.iter().enumerate() {
+        let mut old =
+            before["external"][position(before["external"].as_array().unwrap(), name)].clone();
+        // 快照以后（058 第 3 期）外部 Agent 的每一项多了影响分级，后面 [`without_new_state`] 照副作用标记查了再拿掉
+        assert_eq!(old["sideEffects"], json!([]), "{name}");
+        old["effect"] = json!(kotone_core::catalog::effect_of::<&str>(&[]).as_str());
+        external.insert(at + offset, old);
+    }
+    // 程序里：多了停、在听什么（能调）；页面那三个照快照放回去（以前调了被拒“只给插件的页面用”）
+    let programs = current["automation"].as_object_mut().unwrap();
+    for name in [interpreter::TOOL_STOP, interpreter::TOOL_STATUS] {
+        let added = programs
+            .remove(name)
+            .unwrap_or_else(|| panic!("程序里有 {name}"));
+        assert_eq!(added, json!({"saved": "Ready", "adhoc": "Ready"}), "{name}");
+    }
+    let ours: Vec<&String> = programs
+        .keys()
+        .filter(|n| n.starts_with("interpreter."))
+        .collect();
+    assert_eq!(ours, [interpreter::TOOL_SHOW]);
+    for name in OLD_PAGE {
+        let old = before["automation"][name].clone();
+        assert!(
+            old.to_string().contains("只给插件的页面用"),
+            "{name}：以前程序里也调不了"
+        );
+        programs.insert(name.into(), old);
     }
     current
 }
@@ -1631,7 +1727,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
-    let current = as_before_068_4a(current, &before);
+    let current = as_before_068_4a(as_before_068_6a(current, &before), &before);
     let current =
         as_before_069_4_removed(as_before_070_1(as_before_070_2(as_before_068_3b(current))));
     let current = as_before_062_3(as_before_062_2(as_before_074_2(as_before_067_2(

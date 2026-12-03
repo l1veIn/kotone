@@ -353,6 +353,10 @@
         "external": {
           "description": "给不给外部 Agent（工具服务的对外事件流，ADR 057 第 2 期；默认给）。写 `external = false` 的只进自动化（第 4 步 3b 加的：\n游戏语音的“她对队友说了一句”照 0.1 不给外部 Agent）。",
           "type": "boolean"
+        },
+        "untrusted": {
+          "description": "数据里是别人写的字（第 4 步 6a 加的：同传听到的原话）：总线上标成不可信，她、`ask()` 看到时包成数据、不当指令\n（ADR 057 第 4 期）。第三方插件的事件一律算不可信，不用写；默认 `false`。",
+          "type": "boolean"
         }
       },
       "additionalProperties": false,

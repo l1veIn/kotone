@@ -1,0 +1,51 @@
+# 同传搬上插件桥（ADR 068 第 4 步 6a）以后还要照旧的那几样，老插件表的格式（kotone-plugin-api 的清单）：外壳把这一份的页面、推送、
+# 事件、给她的规矩并进合成的老清单（plugins/host/builtin.rs 的 Builtin::legacy）。事件 interpreter.line 照旧由外壳报到现在在玩的游戏
+# 上（没有在玩的游戏就不报，和以前一样），所以老清单里也登记着（事件目录照新清单 plugin.toml 的那一条，两边一样）。ADR 071 第 2 期
+# （MCP App 页面、技能）、第 3 期（删 interpreter.show、推送、事件 interpreter.line、[agent] 规矩、伙伴的 voice.listen.*）跟着删掉
+# 这个文件。下面除了这几行说明，和搬上桥以前的 plugin.toml 一字不差。
+#
+id = "interpreter"
+name = "同传"
+description = "队友说外语时，她在后台听游戏或语音软件的声音，一句一句翻成你的语言，用气泡或弹幕显示"
+# 同传以前一直能用（叫她就行），所以默认开
+enabled_by_default = true
+
+[[pages]]
+uri = "ui://kotone/interpreter/home"
+title = "同传"
+
+# 推送的卡片（ADR 043 D11）：聊天里的卡片和点开以后右侧栏里的样子，数据见 src/pushes.rs
+[[pages]]
+uri = "ui://kotone/interpreter/lines"
+title = "这局的同传"
+
+# 内置推送（ADR 043 D4、D11）：插件页「设置 → 推送」里一个开关，宿主执行。一局一张卡片，每翻好一句原地加一行；
+# 选了气泡时这一句同时显示在悬浮窗的气泡里（一行），选了弹幕时只进卡片（屏幕上用弹幕）。
+# 不给她留说明：同传是她自己交给后台的，要紧的话后台会告诉她；队友说的话（别人的话）不进她的主对话（ADR 021）。
+[[pushes]]
+id = "lines"
+title = "这局的同传"
+when = "同传翻好一句；同一局的都在一张卡片里（分不出局时，上一句翻好后 10 分钟内的、没有重新点开始的并进同一张）"
+what = "在悬浮窗的气泡里显示这一句译文（选了弹幕时不显示）；聊天里“这局的同传”卡片加上这一句：原话和译文，新的在下面"
+forms = ["card", "line"]
+
+# 事件（ADR 043 D11）：给自动化用。不是游戏插件、没有适配器，名字以插件 id 开头；报到现在在玩的游戏上（游戏中心里
+# 有在玩的游戏时才报）。原话和译文是队友（别人）说的：标成不可信（untrusted，她在 game.state、ask() 里看到时包成数据，
+# 不当指令；能不能给她看由权限定，ADR 057 / 059），先不给外部 Agent（external = false）。
+[[events]]
+type = "interpreter.line"
+label = "同传翻好一句"
+data.text = "译文"
+data.heard = "听到的原话"
+data.app = "在听的程序（进程名，例如 Discord.exe）"
+external = false
+untrusted = true
+
+[agent]
+overview = "当同传：在后台听队友的语音，翻成玩家的语言显示出来"
+rule = """- 同传（玩家说“帮我盯着队友说的话”“帮我翻译队友”，或同传插件的页面替玩家这样说）：交给后台（agent.start，name 用 tongchuan，label 写“同传”，playerStarted 填 true：玩家按“停下”时同传不停），\
+任务里写清：先 voice.listen.start 听哪个程序（玩家说了就用那个，没说就是现在的游戏）；每听到一句不是目标语言的话就翻成目标语言（玩家没说就是中文），\
+用 interpreter.show 显示（text 写译文，heard 写原话，app 写听的程序；它显示在悬浮窗的气泡里、记进聊天里“这局的同传”卡片）；\
+玩家要弹幕（“用弹幕”）时同一步里再用 danmaku 显示同一句，interpreter.show 返回 shown=false 时也改用 danmaku；队友在叫玩家、问玩家时要汇报。\
+玩家说“停止同传 / 别翻了 / 别听了”时 agent.stop tongchuan。\n\
+"""

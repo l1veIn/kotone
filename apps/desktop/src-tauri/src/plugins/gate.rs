@@ -242,20 +242,21 @@ pub fn player_started() -> &'static kotone_core::stop::PlayerStarted {
 
 /// 只在玩家在插件页面上点了时才能调的工具（宿主标记，ADR 061 第 3 期）：它们替玩家对她说一句（`Host::player_says`），
 /// 别人（外部 Agent、她、热键、自动化）调了一定被拒。工具服务在问玩家之前就拒（[`click_only_refusal`]），免得弹一张
-/// 权限卡片、玩家点了允许再失败。
+/// 权限卡片、玩家点了允许再失败。（第 4 步 6a 同传搬上插件桥：以前叫 `interpreter.start / stop`，名字让给了“开始听”那几个新工具。）
 pub const PLAYER_CLICK_ONLY: &[(&str, &str)] = &[
-    ("interpreter", "interpreter.start"),
-    ("interpreter", "interpreter.stop"),
+    ("interpreter", "interpreter.page.start"),
+    ("interpreter", "interpreter.page.stop"),
 ];
 
-/// `caller` 调 `tool` 一定会被拒的原因：`tool` 是 [`PLAYER_CLICK_ONLY`] 里的、`caller` 又不是那个插件自己的页面。
+/// `caller` 调 `tool` 一定会被拒的原因：`tool` 是 [`PLAYER_CLICK_ONLY`] 里的、`caller` 又不是那个插件自己的页面（老表里的插件
+/// 的页面调用记为插件自己；走插件桥的记为玩家，`plugins::page_caller`——放不放行最后照样是 [`player_says_refusal`]：只认
+/// 这个插件的页面刚被点过的那一次页面调用）。
 pub fn click_only_refusal(caller: &Caller, tool: &str) -> Option<String> {
     let (plugin, _) = PLAYER_CLICK_ONLY.iter().find(|(_, t)| *t == tool)?;
-    if matches!(caller, Caller::Plugin { id } if id == plugin) {
+    if matches!(caller, Caller::Plugin { id } if id == plugin) || *caller == Caller::Player {
         return None;
     }
-    let name = super::plugins::registry()
-        .iter()
+    let name = super::plugins::builtins()
         .find(|p| p.manifest().id == *plugin)
         .map_or(plugin.to_string(), |p| p.manifest().name.clone());
     Some(format!(

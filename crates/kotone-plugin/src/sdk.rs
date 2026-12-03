@@ -7,7 +7,8 @@
 //! - 入口回调（[`Context::entry`] → [`EntryCall`]）：Kotone 回调你登记的工具方法时（`game_chat.send` 先拿着输入锁；
 //!   `game_voice.say`、`game_chat.read` 只在借按键、打字那一刻拿锁），这一次调用期间借给你按键、打字、等待、检查前台，
 //!   `game_voice.say` 的方法还能用她的声音合成；
-//! - 收宿主的通知：“停下”（[`PluginServer::on_stop`]）、“设置改了”（[`PluginServer::on_settings_changed`]）；
+//! - 收宿主的通知：“停下”（[`PluginServer::on_stop`]）、“设置改了”（[`PluginServer::on_settings_changed`]）、“听到了一句”
+//!   （[`PluginServer::on_heard`]，[`Bridge::listen_start`] 开的那一路）、“宿主停了这一路”（[`PluginServer::on_listen_ended`]）；
 //! - 设置（ADR 066 第 2 期）：读现在的设置（[`Bridge::settings`]，`secret` 用 [`Bridge::secret_get`] 按短名读）、设置格式升版本
 //!   时迁（[`PluginServer::on_migrate`]，宿主握手以后先发，SDK 迁完才跑 `on_start`）、保存前测试拿到还没存的那份
 //!   （[`Context::settings_test`]）、报凭据失效（[`Bridge::settings_invalid`]）。
@@ -132,6 +133,8 @@ where
 type StartHook = Arc<dyn Fn(Bridge) -> BoxFuture<()> + Send + Sync>;
 type StopHook = Arc<dyn Fn(Bridge, String) -> BoxFuture<()> + Send + Sync>;
 type SettingsHook = Arc<dyn Fn(Bridge, Vec<String>) -> BoxFuture<()> + Send + Sync>;
+type HeardHook = Arc<dyn Fn(Bridge, bridge::Heard) -> BoxFuture<()> + Send + Sync>;
+type ListenEndedHook = Arc<dyn Fn(Bridge, bridge::ListenEnded) -> BoxFuture<()> + Send + Sync>;
 type MigrateHook =
     Arc<dyn Fn(Bridge, MigrateParams) -> BoxFuture<Result<Value, String>> + Send + Sync>;
 
@@ -206,6 +209,10 @@ struct Inner {
     on_stop: Option<StopHook>,
     on_settings_changed: Option<SettingsHook>,
     on_migrate: Option<MigrateHook>,
+    on_heard: Option<HeardHook>,
+    on_listen_ended: Option<ListenEndedHook>,
+    /// 听到的句子排队交给 `on_heard` 的那一个任务（第一句到时起）：一句一句照先后跑钩子，不占着收消息的循环（钩子里调桥要等回话）。
+    heard_queue: Mutex<Option<tokio::sync::mpsc::UnboundedSender<(Bridge, Listened)>>>,
     /// 迁完了（或者宿主说不用迁）：`on_start` 等它。
     migrated: tokio::sync::watch::Sender<bool>,
     exit: Exit,
@@ -222,6 +229,8 @@ pub struct PluginServer {
     on_stop: Option<StopHook>,
     on_settings_changed: Option<SettingsHook>,
     on_migrate: Option<MigrateHook>,
+    on_heard: Option<HeardHook>,
+    on_listen_ended: Option<ListenEndedHook>,
 }
 
 impl PluginServer {
@@ -234,6 +243,8 @@ impl PluginServer {
             on_stop: None,
             on_settings_changed: None,
             on_migrate: None,
+            on_heard: None,
+            on_listen_ended: None,
         }
     }
 
@@ -330,6 +341,27 @@ impl PluginServer {
         self
     }
 
+    /// 听到了一句（[`Bridge::listen_start`] 开的那一路，`notifications/kotone/heard`）：照先后一句一句交给你（上一句的钩子跑完
+    /// 才交下一句）。原文是别人（或者玩家）说的话，只当数据。
+    pub fn on_heard<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(Bridge, bridge::Heard) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.on_heard = Some(Arc::new(move |bridge, heard| Box::pin(hook(bridge, heard))));
+        self
+    }
+
+    /// 宿主停了这一路（不是你自己停的：本地语音识别被玩家停了、识别起不来，`notifications/kotone/listen_ended`）。
+    pub fn on_listen_ended<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(Bridge, bridge::ListenEnded) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.on_listen_ended = Some(Arc::new(move |bridge, ended| Box::pin(hook(bridge, ended))));
+        self
+    }
+
     /// 设置格式升了版本（清单 `[settings] version` 比玩家存着的新）：宿主启动你时握手以后先调它。拿到旧版本的值（`from` 版，
     /// 不含 `secret`），回新版本的值（短名 → 值；放不进新字段的宿主丢掉）。回 `Err` 宿主就照旧存着。没注册的话宿主当没迁。
     /// 迁完 SDK 才跑 [`PluginServer::on_start`]。
@@ -392,6 +424,9 @@ impl PluginServer {
             on_stop: self.on_stop,
             on_settings_changed: self.on_settings_changed,
             on_migrate: self.on_migrate,
+            on_heard: self.on_heard,
+            on_listen_ended: self.on_listen_ended,
+            heard_queue: Mutex::new(None),
             migrated: tokio::sync::watch::channel(false).0,
             exit,
             level: Mutex::new(LoggingLevel::Warning),
@@ -712,6 +747,34 @@ impl ServerHandler for Handler {
             }
             return;
         }
+        // 听到的一句、宿主停了这一路走同一个队列（[`deliver_heard_in_order`]）：结束不会先于排着的那几句交给插件
+        let listened = if note.method == notification::HEARD {
+            note.params
+                .clone()
+                .and_then(|p| serde_json::from_value::<bridge::Heard>(p).ok())
+                .map(Listened::Heard)
+        } else if note.method == notification::LISTEN_ENDED {
+            note.params
+                .clone()
+                .and_then(|p| serde_json::from_value::<bridge::ListenEnded>(p).ok())
+                .map(Listened::Ended)
+        } else {
+            None
+        };
+        if note.method == notification::HEARD || note.method == notification::LISTEN_ENDED {
+            let hooks = (self.0.on_heard.clone(), self.0.on_listen_ended.clone());
+            if let (Some(listened), true) = (listened, hooks.0.is_some() || hooks.1.is_some()) {
+                let bridge = self.bridge(context.peer.clone());
+                let mut queue = self.0.heard_queue.lock().unwrap_or_else(|p| p.into_inner());
+                let tx = queue.get_or_insert_with(|| {
+                    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<(Bridge, Listened)>();
+                    tokio::spawn(deliver_heard_in_order(rx, hooks.0, hooks.1));
+                    tx
+                });
+                let _ = tx.send((bridge, listened));
+            }
+            return;
+        }
         if note.method == notification::STOP {
             if let Some(hook) = self.0.on_stop.clone() {
                 let reason = note
@@ -726,6 +789,116 @@ impl ServerHandler for Handler {
         }
     }
 }
+
+/// 宿主发来的“听”的通知：听到的一句、宿主停了这一路。
+enum Listened {
+    Heard(bridge::Heard),
+    Ended(bridge::ListenEnded),
+}
+
+/// 一路的排队：下一句该是第几句、先到的几句（第几句 → 那一句）、先到了的结束（等它前面的句子交完再交）。
+struct Line {
+    expected: u64,
+    early: BTreeMap<u64, (Bridge, bridge::Heard)>,
+    ended: Option<(Bridge, bridge::ListenEnded)>,
+}
+
+/// 听到的句子、结束在路上可能不按先后到（MCP 的通知一条一个任务）：照每一路的 [`bridge::Heard::seq`] 排好再一句一句交给钩子；
+/// 结束（[`bridge::ListenEnded::after`]）等它前面的几句都交了再交，交完这一路的排队就收掉。缺了的那一句 [`HEARD_GAP`] 还没到就
+/// 不等了（接着交后面的、再交结束）；比已经交过的还早到的直接交。
+async fn deliver_heard_in_order(
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<(Bridge, Listened)>,
+    on_heard: Option<HeardHook>,
+    on_ended: Option<ListenEndedHook>,
+) {
+    let heard_hook = |bridge: Bridge, heard: bridge::Heard| {
+        let hook = on_heard.clone();
+        async move {
+            if let Some(hook) = hook {
+                hook(bridge, heard).await;
+            }
+        }
+    };
+    let ended_hook = |bridge: Bridge, ended: bridge::ListenEnded| {
+        let hook = on_ended.clone();
+        async move {
+            if let Some(hook) = hook {
+                hook(bridge, ended).await;
+            }
+        }
+    };
+    let mut lines: BTreeMap<String, Line> = BTreeMap::new();
+    loop {
+        let waiting = lines
+            .values()
+            .any(|l| !l.early.is_empty() || l.ended.is_some());
+        let next = if waiting {
+            match tokio::time::timeout(HEARD_GAP, rx.recv()).await {
+                Ok(next) => next,
+                Err(_) => {
+                    // 等不到缺的那一句：每一路从先到的最早那一句接着交，有结束的最后交结束、收掉这一路
+                    let mut finished = Vec::new();
+                    for (session, line) in lines.iter_mut() {
+                        while let Some((seq, (bridge, heard))) = line.early.pop_first() {
+                            line.expected = seq + 1;
+                            heard_hook(bridge, heard).await;
+                        }
+                        if let Some((bridge, ended)) = line.ended.take() {
+                            ended_hook(bridge, ended).await;
+                            finished.push(session.clone());
+                        }
+                    }
+                    for session in finished {
+                        lines.remove(&session);
+                    }
+                    continue;
+                }
+            }
+        } else {
+            rx.recv().await
+        };
+        let Some((bridge, listened)) = next else {
+            return;
+        };
+        let session = match &listened {
+            Listened::Heard(h) => h.session.clone(),
+            Listened::Ended(e) => e.session.clone(),
+        };
+        let line = lines.entry(session.clone()).or_insert_with(|| Line {
+            expected: 1,
+            early: BTreeMap::new(),
+            ended: None,
+        });
+        match listened {
+            Listened::Heard(heard) if heard.seq > line.expected => {
+                line.early.insert(heard.seq, (bridge, heard));
+            }
+            Listened::Heard(heard) => {
+                line.expected = line.expected.max(heard.seq + 1);
+                heard_hook(bridge, heard).await;
+                while let Some((bridge, heard)) = line.early.remove(&line.expected) {
+                    line.expected += 1;
+                    heard_hook(bridge, heard).await;
+                }
+            }
+            Listened::Ended(ended) => line.ended = Some((bridge, ended)),
+        }
+        // 前面的句子都交了：交结束，这一路的排队收掉
+        let done = line
+            .ended
+            .as_ref()
+            .is_some_and(|(_, e)| line.expected > e.after && line.early.is_empty());
+        if done {
+            if let Some((bridge, ended)) = line.ended.take() {
+                ended_hook(bridge, ended).await;
+            }
+            lines.remove(&session);
+        }
+    }
+}
+
+/// 缺了一句时最多等多久（[`deliver_heard_in_order`]）。
+const HEARD_GAP: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// 一次工具调用的上下文：调桥、报进度（报进度能让宿主多等一会儿，总上限 60 秒）、看调用方取消了没有。
 #[derive(Clone)]
@@ -1339,6 +1512,29 @@ impl Bridge {
         self.call::<_, MicrophoneState>(method::MICROPHONE_STATE, json!({}))
             .await
             .map(|m| m.in_use)
+    }
+
+    /// 开始听（地基的“听”，第 4 步 6a）：某几个程序的声音（[`bridge::ListenSource::Speaker`]，要在清单 `[[resources]]` 里声明
+    /// `speaker`）或者麦克风（[`bridge::ListenSource::Mic`]，要声明 `microphone`）。每听到一句交给 [`PluginServer::on_heard`]。
+    /// 这一版只给 Kotone 自己带的插件、只在工具调用里（别的回 [`ErrorKind::Denied`]）；按权限表的只读查，插件被关了就拒绝。
+    /// 用完 [`Bridge::listen_stop`]；你停了、崩了宿主替你停。
+    pub async fn listen_start(
+        &self,
+        params: bridge::ListenStartParams,
+    ) -> Result<bridge::ListenStarted, BridgeError> {
+        self.call(method::LISTEN_START, params).await
+    }
+
+    /// 不听这一路了。
+    pub async fn listen_stop(&self, session: &str) -> Result<(), BridgeError> {
+        self.call::<_, Value>(
+            method::LISTEN_STOP,
+            bridge::ListenStopParams {
+                session: session.to_string(),
+            },
+        )
+        .await
+        .map(drop)
     }
 
     /// 截前台窗口（要是 `process` 这个进程的）的一块区域、识别文字（读“看”：按权限表的只读查，插件被关了就拒绝）。

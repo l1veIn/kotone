@@ -95,6 +95,16 @@ fn hearing_now(app: &AppHandle) -> Value {
     for (session, program) in super::hearing::app_audio::active(app) {
         listening.push(json!({"by": "companion", "session": session, "app": program}));
     }
+    // 插件开的“听”（第 4 步 6a，插件桥 `kotone/listen.start`）：哪个插件、哪一路、听程序还是麦克风
+    for (plugin, session, source, apps) in super::hearing::plugin_listen::active() {
+        listening.push(json!({
+            "by": "plugin",
+            "plugin": plugin,
+            "session": session,
+            "source": source.as_str(),
+            "apps": apps,
+        }));
+    }
     // 自动化的“听一句”（ADR 056 第 4 期）：谁在听（“自动化：名字”）
     if let Some(who) = app
         .try_state::<crate::SharedState>()

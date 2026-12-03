@@ -225,6 +225,10 @@ pub struct Event {
     /// 游戏语音的“她对队友说了一句”照 0.1 不给外部 Agent）。
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub external: bool,
+    /// 数据里是别人写的字（第 4 步 6a 加的：同传听到的原话）：总线上标成不可信，她、`ask()` 看到时包成数据、不当指令
+    /// （ADR 057 第 4 期）。第三方插件的事件一律算不可信，不用写；默认 `false`。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted: bool,
 }
 
 /// 事件当什么信号用（[`Event::signal`]，第 4 步 ADR 069 第 1 期加的）：地基照清单里的声明认“游戏开了 / 关了”，不在 Kotone

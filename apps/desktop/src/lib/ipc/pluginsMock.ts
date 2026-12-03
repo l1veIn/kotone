@@ -207,9 +207,16 @@ const TOOLS: Record<string, MockTool[]> = {
   "game-library": gameLibraryTools,
   "voice-input": voiceInputTools,
   interpreter: [
-    { name: "interpreter.status", needs: [], visibility: ["app"], page: null },
-    { name: "interpreter.start", needs: [], visibility: ["app"], page: null },
-    { name: "interpreter.stop", needs: [], visibility: ["app"], page: null },
+    // 第 4 步 6a：听的六个只给她（在听什么也给自动化），页面的三个按钮改名 interpreter.page.*（和桌面端一样）
+    { name: "interpreter.speaker.start", needs: [], visibility: ["model"], page: null },
+    { name: "interpreter.speaker.read", needs: [], visibility: ["model"], page: null },
+    { name: "interpreter.mic.start", needs: [], visibility: ["model"], page: null },
+    { name: "interpreter.mic.read", needs: [], visibility: ["model"], page: null },
+    { name: "interpreter.stop", needs: [], visibility: ["model"], page: null },
+    { name: "interpreter.status", needs: [], visibility: ["model"], page: null },
+    { name: "interpreter.page.status", needs: [], visibility: ["app"], page: null },
+    { name: "interpreter.page.start", needs: [], visibility: ["app"], page: null },
+    { name: "interpreter.page.stop", needs: [], visibility: ["app"], page: null },
     { name: "interpreter.show", needs: [], visibility: BOTH, page: null },
   ],
 };

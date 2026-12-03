@@ -1,17 +1,23 @@
-//! 同传的推送和事件（ADR 043 D11，讨论记录第九节“其它插件”）。
+//! 同传的推送和事件（ADR 043 D11，讨论记录第九节“其它插件”）。ADR 071 第 3 期删。
+//!
+//! 第 4 步 6a 搬上插件桥：插件桥上没有老宿主的推送、在玩什么游戏，插件照旧算好这一条推送和事件的数据，交给外壳过渡那一层推、
+//! 报（[`crate::legacy`]）；推送的样子（`Push` 这几个类型）照老插件契约 `kotone-plugin-api` 的 `Push` 序列化成一样的 JSON（外壳照
+//! 它读回去，测试在外壳锁着）。
 //!
 //! 后台当同传时每翻好一句调 [`crate::TOOL_SHOW`]，插件：
 //!
 //! - 推送 `lines`（这局的同传，卡片 + 一行）：一局一张卡片“这局的同传”，每翻好一句原地加一行（同一个 key 再推一次 =
 //!   更新，D5），卡片里只留最近 [`MAX_LINES`] 句（写着一共几句）。玩家选了气泡时这一句同时是推送的一行（悬浮窗的气泡里
 //!   显示）；选了弹幕时只进卡片，屏幕上那一句后台用 danmaku 显示。
-//!   哪些句子算“这一局”：游戏中心知道现在是哪一局（[`Host::playing_game`] 的 `match_id`）时按局；分不出局（只看进程的
-//!   游戏、在听 Discord 而没在游戏里）时，上一句翻好后 [`GAP_MS`] 内的、没有重新点开始 / 停止的并进同一张。
+//!   哪些句子算“这一局”：游戏中心知道现在是哪一局（以前老宿主的 `playing_game` 的 `match_id`）时按局；分不出局（只看进程的
+//!   游戏、在听 Discord 而没在游戏里）时，上一句翻好后 [`GAP_MS`] 内的、没有重新点开始 / 停止的并进同一张。ADR 069 第 4 期删了
+//!   游戏中心以后局号一直是空的，搬上插件桥以后插件也不知道在玩什么（[`Translated::playing`] 一直是 `None`）：都按时间（这和
+//!   以前一样：局号是空的时候本来就按时间）。
 //! - 不给她留说明（`note` 空）：同传是她自己交给后台的，要紧的话后台会告诉她；队友说的话是别人的话，不主动塞进她的主对话
 //!   （ADR 021）。她自己用 `game.state` 查最近几件事时看得到（包成数据块、标着只当数据，ADR 057 第 4 期）。
-//! - 事件 `interpreter.line`（译文、原话、在听的程序）：报到现在在玩的游戏上（[`Host::game_event`]），游戏中心里没有在玩的
-//!   游戏就不报。原话和译文是别人说的：清单里标成不可信（`untrusted`），她看到时包成数据；不给外部 Agent（`external =
-//!   false`：对外事件流里没有，外部 Agent 调 `game.state` 时最近几件事里也没有）。
+//! - 事件 `interpreter.line`（译文、原话、在听的程序，[`line_event`]）：报到现在在玩的游戏上（外壳照它知道的在玩的游戏报），
+//!   没有在玩的游戏就不报。原话和译文是别人说的：清单里标成不可信（`untrusted`），她看到时包成数据；不给外部 Agent
+//!   （`external = false`：对外事件流里没有）。
 //!
 //! 卡片里的数据（页面 `ui://kotone/interpreter/lines`，`plugins/interpreter/ui/LinesCard.svelte` 照它画）：
 //!
@@ -23,10 +29,64 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kotone_plugin_api::{Host, Playing, Push, PushCard, PushCell, PushLine, PushOutcome};
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use crate::Prefs;
+
+/// 一条推送（和 `kotone_plugin_api::Push` 序列化成一样的 JSON；同传用到的那几项）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Push {
+    /// 老清单里 `[[pushes]]` 的 id。
+    pub trigger: String,
+    /// 同一个 key 再推一次就是更新。
+    pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card: Option<PushCard>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<PushLine>,
+    /// 摘要也进她的上下文（同传不带）。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tell_her: bool,
+    /// 更新时提醒玩家（同传不带）。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub alert: bool,
+}
+
+/// 卡片：老清单 `pages` 里的一个页面 + 给它的数据。
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushCard {
+    pub title: String,
+    pub uri: String,
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub params: Value,
+    pub data: Value,
+}
+
+/// 一行：几格字。
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushLine {
+    pub cells: Vec<PushCell>,
+}
+
+/// 一行里的一格（同传不标好坏）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushCell {
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tone: Option<String>,
+}
+
+/// 在玩的游戏（以前老宿主给的；搬上插件桥以后一直没有）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Playing {
+    pub game: String,
+    pub match_id: String,
+}
 
 /// 清单 `[[pushes]]` 的 id。
 pub const PUSH_LINES: &str = "lines";
@@ -42,8 +102,6 @@ pub const MAX_LINES: usize = 30;
 pub const GAP_MS: u64 = 10 * 60 * 1000;
 /// 一句最多几个字（和工具参数的上限一样）。
 const TEXT_MAX: usize = 300;
-/// 报事件时写的来源。
-const SOURCE: &str = "interpreter";
 
 pub fn now_ms() -> u64 {
     SystemTime::now()
@@ -54,8 +112,11 @@ pub fn now_ms() -> u64 {
 
 /// 事件的完整名字（`interpreter.line`）：清单里登记的就是它。
 pub fn event_kind(name: &str) -> String {
-    format!("{}.{name}", crate::manifest().id)
+    format!("{}.{name}", crate::ID)
 }
+
+/// `interpreter.line` 的全名（[`event_kind`]`(`[`EVENT_LINE`]`)`）。
+pub const EVENT_LINE_KIND: &str = "interpreter.line";
 
 /// 一张卡片管哪些句子。
 #[derive(Debug, Clone, PartialEq)]
@@ -235,19 +296,24 @@ impl Desk {
             }),
             ..Push::default()
         };
-        let event = t.playing.as_ref().map(|p| {
-            let data: Map<String, Value> = [
-                ("text", t.text.as_str()),
-                ("heard", t.heard.as_deref().unwrap_or("")),
-                ("app", t.app.as_deref().unwrap_or("")),
-            ]
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), json!(v)))
-            .collect();
-            (p.game.clone(), event_kind(EVENT_LINE), data)
-        });
+        let event = t
+            .playing
+            .as_ref()
+            .map(|p| (p.game.clone(), event_kind(EVENT_LINE), line_event(&t)));
         Planned { push, event }
     }
+}
+
+/// `interpreter.line` 的数据：译文、原话、在听的程序（没有的是空字符串，和以前一样）。
+pub(crate) fn line_event(t: &Translated) -> Map<String, Value> {
+    [
+        ("text", t.text.as_str()),
+        ("heard", t.heard.as_deref().unwrap_or("")),
+        ("app", t.app.as_deref().unwrap_or("")),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), json!(v)))
+    .collect()
 }
 
 fn text_arg(args: &Value, key: &str) -> Option<String> {
@@ -258,55 +324,45 @@ fn text_arg(args: &Value, key: &str) -> Option<String> {
         .map(|s| s.chars().take(TEXT_MAX).collect())
 }
 
-/// [`crate::TOOL_SHOW`]：后台翻好了一句。推送、报事件（在台子的锁里按先后：两句同时来时，后推的那次带着两句），
-/// 回 `shown`（false = 这条推送关着或推不出去：后台改用 danmaku）。
+/// [`crate::TOOL_SHOW`]：后台翻好了一句。算好推送（在台子的锁里按先后：两句同时来时，后推的那次带着两句），回要外壳做的那一项
+/// （[`crate::legacy::DIRECTIVE`]）：推（外壳推完换成 `shown`：false = 这条推送关着或推不出去，后台改用 danmaku）、把
+/// `interpreter.line` 报到现在在玩的游戏上（没有就不报）。`app` 没写时外壳已经照她的耳朵补过（只在听一个程序时，
+/// [`crate::legacy::APP_FROM_LISTENING`]）。
 pub(crate) fn show(
     desk: &Mutex<Desk>,
-    host: &dyn Host,
     prefs: &Prefs,
     args: &Value,
     now_ms: u64,
 ) -> Result<Value, String> {
     let text = text_arg(args, "text").ok_or("text 不能为空：写译文")?;
-    // 没写在听哪个程序：只在听一个时就是它
-    let app = text_arg(args, "app").or_else(|| {
-        let listening = host.listening();
-        (listening.len() == 1).then(|| listening[0].clone())
-    });
     let translated = Translated {
         text,
         heard: text_arg(args, "heard"),
-        app,
+        app: text_arg(args, "app"),
         at_ms: now_ms,
-        playing: host.playing_game(),
+        // 插件桥上插件不知道在玩什么（局号以前就一直是空的）
+        playing: None,
         target: prefs.target.clone(),
         bubble: prefs.bubble,
     };
-    let mut desk = desk.lock().unwrap();
+    let line = Value::Object(line_event(&translated));
+    let mut desk = desk.lock().unwrap_or_else(|p| p.into_inner());
     let planned = desk.plan(translated);
-    let outcome = host.push(planned.push);
-    if let Some((game, kind, data)) = planned.event {
-        host.game_event(&game, &kind, SOURCE, data, None);
-    }
-    Ok(match outcome {
-        Ok(PushOutcome::Off) => {
-            json!({"shown": false, "note": "同传的推送关着（插件页「设置 → 推送」）：这一句用 danmaku 显示"})
-        }
-        Ok(_) => json!({"shown": true}),
-        // 宿主收推送时出的错宿主自己记日志（`DesktopHost::push`）；这里只告诉后台改用弹幕
-        Err(e) => {
-            json!({"shown": false, "note": format!("没显示出来（{e}）：这一句用 danmaku 显示")})
-        }
-    })
+    let push = serde_json::to_value(&planned.push).map_err(|e| e.to_string())?;
+    // 插件桥上插件不知道在玩什么（[`Translated::playing`] 是 None，算不出事件）：事件交给外壳报到它知道的在玩的游戏上
+    debug_assert!(planned.event.is_none());
+    Ok(json!({ crate::legacy::DIRECTIVE: {
+        "push": push,
+        // 关着、推不出去时外壳回的话（和搬上桥以前一样：后台改用 danmaku）
+        "off": "同传的推送关着（插件页「设置 → 推送」）：这一句用 danmaku 显示",
+        "failed": "没显示出来（{error}）：这一句用 danmaku 显示",
+        "event": {"kind": EVENT_LINE_KIND, "data": line},
+    }}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-    use std::sync::Arc;
-
-    use kotone_plugin_api::{BoxFuture, Observation};
 
     const T: u64 = 1_800_000_000_000;
 
@@ -418,15 +474,9 @@ mod tests {
         let planned = desk.plan(danmaku);
         assert!(planned.push.line.is_none());
         assert_eq!(card(&planned)["lines"].as_array().unwrap().len(), 2);
-        // 宿主照清单截字：一整句的一行留得下
-        let spec = crate::manifest().push_spec(PUSH_LINES).unwrap();
-        let shaped = bubble.push.clone().shaped(spec);
-        assert!(shaped.check(crate::manifest()).is_ok());
-        assert_eq!(
-            shaped.line.as_ref().unwrap().cells[0].text,
-            "他们三个人从左边绕过来了"
-        );
-        assert!(shaped.card.is_some());
+        // 宿主照清单截字、一整句的一行留得下：要老插件契约的清单（`push_spec`、`shaped`、`check`），第 4 步 6a 搬到外壳
+        // （`plugins/host/interpreter_tests.rs` 的 `show_pushes_reports_and_answers_like_before`：同一句“他们三个人从左边绕过来了”
+        // 经 interpreter.show 推出去，截字以后这一行还是整句）
     }
 
     /// 有在玩的游戏：报 `interpreter.line`（译文、原话、在听的程序；名字在清单里）；没有：不报。
@@ -439,159 +489,18 @@ mod tests {
         assert_eq!(data["text"], "小心");
         assert_eq!(data["heard"], "heard 小心");
         assert_eq!(data["app"], "League of Legends.exe");
-        assert!(crate::manifest().declares_event(&kind));
+        // 清单里登记着（第 4 步 6a：新清单 `[[events]]`）
+        let manifest = kotone_plugin::Manifest::from_toml(crate::MANIFEST).unwrap();
+        assert!(manifest.events.iter().any(|e| e.name == kind));
+        assert_eq!(kind, EVENT_LINE_KIND);
         let mut nowhere = line("小心", T + 1, None);
         nowhere.heard = None;
         assert!(desk.plan(nowhere).event.is_none());
     }
 
-    /// 测试用的宿主：记下推送和事件；推送关着时回 Off。
-    #[derive(Default)]
-    struct FakeHost {
-        pushes: Mutex<Vec<Push>>,
-        events: Mutex<Vec<Event>>,
-        off: bool,
-        listening: Vec<String>,
-        playing: Option<Playing>,
-    }
-
-    impl Host for FakeHost {
-        fn plugin(&self) -> &str {
-            "interpreter"
-        }
-        fn enabled(&self) -> bool {
-            true
-        }
-        fn source_enabled(&self, _source: &str) -> bool {
-            true
-        }
-        fn settings(&self) -> Value {
-            json!({})
-        }
-        fn data_dir(&self) -> PathBuf {
-            PathBuf::new()
-        }
-        fn spawn(&self, _task: BoxFuture<'static, ()>) {}
-        fn process_ids(&self, _exe: &str) -> Vec<u32> {
-            Vec::new()
-        }
-        fn process_command_line(&self, _pid: u32) -> Option<String> {
-            None
-        }
-        fn game_observe(&self, _game: &str, _observation: Observation) {}
-        fn game_claim(&self, _game: &str, _claimed: bool) {}
-        fn game_event(
-            &self,
-            game: &str,
-            kind: &str,
-            _source: &str,
-            data: Map<String, Value>,
-            _game_time: Option<f64>,
-        ) {
-            self.events
-                .lock()
-                .unwrap()
-                .push((game.into(), kind.into(), data));
-        }
-        fn listening(&self) -> Vec<String> {
-            self.listening.clone()
-        }
-        fn playing_game(&self) -> Option<Playing> {
-            self.playing.clone()
-        }
-        fn push(&self, push: Push) -> Result<PushOutcome, String> {
-            let first = !self
-                .pushes
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|p| p.key == push.key);
-            self.pushes.lock().unwrap().push(push);
-            Ok(if self.off {
-                PushOutcome::Off
-            } else if first {
-                PushOutcome::Posted
-            } else {
-                PushOutcome::Updated
-            })
-        }
-    }
-
-    /// 工具：推送这一句（没写程序时用正在听的那一个）、报事件、回 shown；推送关着时回 shown=false 让后台改用弹幕；
-    /// 没有译文直接说。
-    #[test]
-    fn the_show_tool_pushes_reports_and_answers() {
-        let desk = Mutex::new(Desk::default());
-        let host = Arc::new(FakeHost {
-            listening: vec!["Discord.exe".into()],
-            playing: lol("m1"),
-            ..FakeHost::default()
-        });
-        let prefs = Prefs::from_settings(&json!({"target": "中文"}));
-        let out = show(
-            &desk,
-            host.as_ref(),
-            &prefs,
-            &json!({"text": " 我需要医疗包 ", "heard": "I need a medkit"}),
-            T,
-        )
-        .unwrap();
-        assert_eq!(out, json!({"shown": true}));
-        let out = show(&desk, host.as_ref(), &prefs, &json!({"text": "撤"}), T + 1).unwrap();
-        assert_eq!(out["shown"], true);
-        let pushes = host.pushes.lock().unwrap().clone();
-        assert_eq!(pushes.len(), 2);
-        assert_eq!(pushes[0].key, pushes[1].key, "同一局同一张");
-        assert_eq!(pushes[0].trigger, PUSH_LINES);
-        let lines = pushes[1].card.as_ref().unwrap().data["lines"].clone();
-        assert_eq!(lines[0]["text"], "我需要医疗包");
-        assert_eq!(lines[0]["heard"], "I need a medkit");
-        assert_eq!(lines[0]["app"], "Discord.exe", "没写程序：正在听的那一个");
-        assert!(lines[1].get("heard").is_none());
-        assert_eq!(pushes[1].line.as_ref().unwrap().cells[0].text, "撤");
-        let events = host.events.lock().unwrap().clone();
-        assert_eq!(events.len(), 2);
-        assert_eq!(events[0].0, "lol");
-        assert_eq!(events[0].1, "interpreter.line");
-
-        let off = FakeHost {
-            off: true,
-            ..FakeHost::default()
-        };
-        let out = show(&desk, &off, &prefs, &json!({"text": "撤"}), T + 2).unwrap();
-        assert_eq!(out["shown"], false);
-        assert!(out["note"].as_str().unwrap().contains("danmaku"));
-        assert!(
-            off.events.lock().unwrap().is_empty(),
-            "没有在玩的游戏：不报"
-        );
-        assert!(show(&desk, &off, &prefs, &json!({"text": "  "}), T + 3).is_err());
-    }
-
-    /// 清单：推送是卡片 + 一行、默认开、不要数据开关，卡片的页面在清单里；事件以插件 id 开头、原话和译文只给自动化。
-    /// 她的设置说明里写着这条推送的开关在哪，由桌面端的 `plugins::tests` 对所有插件一起查（插件只依赖插件契约）。
-    #[test]
-    fn the_push_and_the_event_are_declared() {
-        use kotone_plugin_api::PushForm;
-        let m = crate::manifest();
-        let spec = m.push_spec(PUSH_LINES).expect("清单里要有推送 lines");
-        assert_eq!(spec.title, TITLE_LINES);
-        assert_eq!(spec.forms, [PushForm::Card, PushForm::Line]);
-        assert!(spec.enabled_by_default && spec.needs.is_empty() && !spec.until_done);
-        assert!(m.page(PAGE_LINES).is_some());
-        assert!(m.adapter.is_none());
-        // 事件：以插件 id 开头、不要数据开关（目录里不会因为开关关着标原因）、不属于哪个游戏，原话和译文只给自动化
-        let entry = m
-            .events
-            .iter()
-            .find(|e| e.kind == event_kind(EVENT_LINE))
-            .expect("清单里要有事件 line");
-        assert_eq!(m.event_scope(), m.id);
-        assert!(m.games.is_empty() && entry.needs.is_empty());
-        for field in ["text", "heard", "app"] {
-            assert!(entry.data.contains_key(field), "{field}");
-        }
-        // 原话和译文是别人说的：标成不可信，先不给外部 Agent（ADR 057 第 4 期，私有字段删了）
-        assert!(entry.untrusted && !entry.external);
-    }
+    // 搬上插件桥（第 4 步 6a）：`the_show_tool_pushes_reports_and_answers`（经老宿主推送、报事件、回 shown）拆成两半——插件这边
+    // 交出推送和事件（`tests/tools.rs` 的 `show_hands_the_push_and_the_line_to_the_shell`），外壳推、回 shown、没写程序时
+    // 补上正在听的那一个（`plugins/host/interpreter_tests.rs` 的 `show_pushes_reports_and_answers_like_before`）；
+    // `the_push_and_the_event_are_declared`（老清单的推送、事件）搬到外壳（同一个文件的 `the_old_manifest_parts_carry_over`，
+    // 老清单要老插件契约读）。断言一条不少。
 }

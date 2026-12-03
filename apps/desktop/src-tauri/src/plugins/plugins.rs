@@ -50,7 +50,6 @@ pub fn registry() -> &'static [Arc<dyn Plugin>] {
         vec![
             Arc::new(kotone_plugin_lol::LolPlugin::new()) as Arc<dyn Plugin>,
             Arc::new(kotone_plugin_cs2::Cs2Plugin::new()),
-            Arc::new(kotone_plugin_interpreter::InterpreterPlugin),
         ]
     })
 }
@@ -421,14 +420,14 @@ impl Host for DesktopHost {
         })
     }
 
-    /// 推送（ADR 043 D3–D5）：只给内置插件（这张静态表里的，和 Kotone 一起编译）。开关由宿主执行：清单 `[[pushes]]` 里
-    /// 没有这条、玩家在插件页关了、插件或它要的数据开关关着，都直接丢掉（`Off`）；只留这条声明过的样子、截字，再交给
-    /// `agent::post_push`（新的、更新、一样）。
+    /// 推送（ADR 043 D3–D5）：只给内置插件（和 Kotone 一起编译的：老表里的、走插件桥的——第 4 步 6a 同传搬上桥以后，它的推送
+    /// 由外壳过渡那一层替它推，`host::builtin::apply_legacy`）。开关由宿主执行：清单 `[[pushes]]` 里没有这条、玩家在插件页关了、
+    /// 插件或它要的数据开关关着，都直接丢掉（`Off`）；只留这条声明过的样子、截字，再交给 `agent::post_push`（新的、更新、一样）。
     fn push(
         &self,
         push: kotone_plugin_api::Push,
     ) -> Result<kotone_plugin_api::PushOutcome, String> {
-        if !registry().iter().any(|p| p.manifest().id == self.id) {
+        if !builtins().any(|p| p.manifest().id == self.id) {
             return Err("推送只给内置插件".into());
         }
         let Some(spec) = self.manifest.push_spec(&push.trigger) else {
@@ -463,7 +462,7 @@ impl Host for DesktopHost {
 
     /// 这条推送现在推不推得出去：和 [`DesktopHost::push`] 收推送时同一条规则（内置插件、`push_off_in` 没有原因）。
     fn push_enabled(&self, trigger: &str) -> bool {
-        registry().iter().any(|p| p.manifest().id == self.id)
+        builtins().any(|p| p.manifest().id == self.id)
             && self
                 .manifest
                 .push_off_in(&settings(&self.app), trigger)
@@ -1775,6 +1774,7 @@ visible_to = ["page"]
             old_pages: &[],
             needs: &[],
             games: &[],
+            legacy: None,
         }];
         let audiences = Audiences::of(&builtins);
         let plugin: Arc<dyn Plugin> = Arc::new(BridgePlugin::new(&builtins[0]));

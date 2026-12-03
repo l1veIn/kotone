@@ -158,9 +158,16 @@ mod tests {
         use kotone_plugin_interpreter::pushes::{event_kind, EVENT_LINE};
         use kotone_script::triggers::EventTrigger;
         let kind = event_kind(EVENT_LINE);
-        let catalog = Arc::new(crate::foundation::bus::event_catalog(
-            &kotone_core::settings::Settings::default(),
-        ));
+        // 第 4 步 6a 同传搬上插件桥：它登记的事件由新宿主交给事件目录（`plugins::host::catalog_entries_for`，单元测试里全局的
+        // 宿主不起），这里照新宿主给内置插件的那样加上它的清单（`kotone_plugin::host::catalog_entries`，内置）
+        let mut catalog =
+            crate::foundation::bus::event_catalog(&kotone_core::settings::Settings::default());
+        let manifest =
+            kotone_plugin::Manifest::from_toml(kotone_plugin_interpreter::MANIFEST).unwrap();
+        for entry in kotone_plugin::host::catalog_entries(&manifest, true) {
+            catalog.add(entry).unwrap();
+        }
+        let catalog = Arc::new(catalog);
         assert!(catalog.knows(&kind));
         let entry = catalog.get(&kind).unwrap();
         assert!(entry.spec.untrusted && !entry.external);

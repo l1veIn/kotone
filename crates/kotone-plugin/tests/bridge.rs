@@ -23,7 +23,8 @@ use kotone_core::state::{Change, ChangeKind, StateSubscription};
 use kotone_plugin::bridge::{LocalOcr, ScreenText};
 use kotone_plugin::host::settings::StoredSettings;
 use kotone_plugin::host::{
-    CallError, HostConfig, Launch, Limits, PluginHost, Services, Status, WatchState, NOT_RUNNING,
+    CallError, HeardSink, Hearing, HostConfig, Launch, Limits, ListenInfo, ListenRequest,
+    PluginHost, Services, Status, WatchState, NOT_RUNNING,
 };
 use kotone_plugin::sdk::BoxFuture;
 use kotone_plugin::Manifest;
@@ -94,6 +95,19 @@ struct TestServices {
     settings_changed: std::sync::atomic::AtomicUsize,
     /// 宿主去掉的“玩家开的”：（插件，名字；None = 这个插件的全部）。
     started_cleared: Mutex<Vec<(String, Option<String>)>>,
+    /// 开着的“听”（id → 插件、请求、交句子的口子）：测试拿口子替声音说一句。
+    listens: Mutex<HashMap<String, (String, ListenRequest, HeardSink)>>,
+    /// 宿主叫停的“听”（插件，id）。
+    listen_stops: Mutex<Vec<(String, String)>>,
+    /// 副作用标了开某一路要的标记的工具（全名，哪一路）：插件只在调它们的时候能开始听那一路。
+    listen_tools: Mutex<Vec<(String, kotone_plugin::bridge::ListenSource)>>,
+}
+
+impl TestServices {
+    /// 开着的那一路交句子的口子。
+    fn sink(&self, session: &str) -> HeardSink {
+        self.listens.lock().unwrap()[session].2.clone()
+    }
 }
 
 impl Services for TestServices {
@@ -163,6 +177,13 @@ impl Services for TestServices {
     fn tool_types_into_games(&self, tool: &str) -> bool {
         self.input_tools.lock().unwrap().iter().any(|t| t == tool)
     }
+    fn tool_listens(&self, tool: &str, source: kotone_plugin::bridge::ListenSource) -> bool {
+        self.listen_tools
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(t, s)| t == tool && *s == source)
+    }
     fn game_input_blocked(
         &self,
         plugin: &str,
@@ -182,6 +203,36 @@ impl Services for TestServices {
     }
     fn microphone_in_use(&self) -> bool {
         *self.mic_in_use.lock().unwrap()
+    }
+    fn listen_start(
+        &self,
+        plugin: &str,
+        request: ListenRequest,
+        sink: HeardSink,
+    ) -> Result<ListenInfo, String> {
+        // 测试里 Mumble 没在运行（外壳照实回）
+        let not_running: Vec<String> = request
+            .apps
+            .iter()
+            .filter(|a| a.as_str() == "Mumble.exe")
+            .cloned()
+            .collect();
+        self.listens
+            .lock()
+            .unwrap()
+            .insert(request.session.clone(), (plugin.to_string(), request, sink));
+        Ok(ListenInfo {
+            recognizer: "sensevoice".into(),
+            online: false,
+            not_running,
+        })
+    }
+    fn listen_stop(&self, plugin: &str, session: &str) {
+        self.listens.lock().unwrap().remove(session);
+        self.listen_stops
+            .lock()
+            .unwrap()
+            .push((plugin.to_string(), session.to_string()));
     }
     fn permit_input(
         &self,
@@ -2745,6 +2796,232 @@ async fn synthesis_only_in_the_voice_callback(transport: Transport) {
     rig.close().await;
 }
 both!(synthesis_only_in_the_voice_callback);
+
+/// 听（第 4 步 6a，`kotone/listen.start`）：只给内置插件（进程内的）、只在工具调用里；参数照同一份规矩整理（去空白、去重）、
+/// 不对的回 `invalid_params`；外壳交回来的句子照先后到插件（`on_heard`）；只能停自己开的；外壳停了一路插件收到
+/// `listen_ended`（在它前面的句子交完以后）；同时最多 4 路；权限表不让、插件被关了回 `denied`；插件停了宿主把开着的全停掉。
+/// 调的工具要标了这一路的副作用（`listens-to-game-audio` / `listens-to-microphone`）：在没标的工具里开麦克风被拒、外壳没被问到。
+/// 第三方回 `denied`、外壳没被问到。
+async fn listen(transport: Transport) {
+    use kotone_plugin::bridge::ListenSource;
+    let rig = rig(transport);
+    let raw = format!("{}.raw", test_plugin::ID);
+    // 外壳给 raw 标了两路的副作用（Kotone 里是同传的 speaker.start / mic.start）
+    *rig.services.listen_tools.lock().unwrap() = vec![
+        (raw.clone(), ListenSource::Speaker),
+        (raw.clone(), ListenSource::Mic),
+    ];
+    let start = |params: Value| json!({"method": "kotone/listen.start", "params": params});
+    let stop =
+        |session: &str| json!({"method": "kotone/listen.stop", "params": {"session": session}});
+    let out = rig
+        .call(
+            "raw",
+            start(json!({"source": "speaker", "apps": [" Discord.exe ", "discord.exe", "KOOK.exe", "Mumble.exe"], "language": "en"})),
+        )
+        .await;
+    if transport == Transport::Stdio {
+        assert_eq!(error_of(&out), Some("denied"), "{out}");
+        let out = rig.call("raw", start(json!({"source": "mic"}))).await;
+        assert_eq!(error_of(&out), Some("denied"), "{out}");
+        assert!(
+            rig.services.listens.lock().unwrap().is_empty(),
+            "外壳没被问到"
+        );
+        rig.close().await;
+        return;
+    }
+    let speaker = out["result"]["session"].as_str().unwrap().to_string();
+    assert_eq!(
+        out["result"],
+        json!({"session": speaker, "source": "speaker", "apps": ["Discord.exe", "KOOK.exe"],
+               "notRunning": ["Mumble.exe"], "recognizer": "sensevoice", "online": false})
+    );
+    {
+        let listens = rig.services.listens.lock().unwrap();
+        let (plugin, request, _) = &listens[&speaker];
+        assert_eq!(plugin, test_plugin::ID);
+        assert_eq!(request.apps, ["Discord.exe", "KOOK.exe", "Mumble.exe"]);
+        assert_eq!(request.language.as_deref(), Some("en"));
+    }
+    // 外壳听到两句：照先后交给插件
+    let sink = rig.services.sink(&speaker);
+    sink(Hearing::Heard {
+        app: Some("Discord.exe".into()),
+        text: "push mid".into(),
+        language: Some("en".into()),
+    });
+    sink(Hearing::Heard {
+        app: Some("KOOK.exe".into()),
+        text: "back".into(),
+        language: None,
+    });
+    rig.wait_log(&format!("听到 {speaker} speaker Discord.exe en：push mid"))
+        .await;
+    rig.wait_log(&format!("听到 {speaker} speaker KOOK.exe -：back"))
+        .await;
+    // 照外壳交的先后交给插件（通知在路上可能乱序，SDK 照 seq 排好）
+    let log = rig.log();
+    let nth = |text: &str| -> usize {
+        let line = log.lines().find(|l| l.contains(text)).unwrap();
+        let tail = &line[line.find("（第 ").unwrap() + "（第 ".len()..];
+        tail[..tail.find(' ').unwrap()].parse().unwrap()
+    };
+    assert!(nth("：push mid") < nth("：back"), "{log}");
+    // 麦克风
+    let out = rig.call("raw", start(json!({"source": "mic"}))).await;
+    let mic = out["result"]["session"].as_str().unwrap().to_string();
+    assert_eq!(out["result"]["source"], "mic");
+    rig.services.sink(&mic)(Hearing::Heard {
+        app: None,
+        text: "我去拿龙".into(),
+        language: Some("zh".into()),
+    });
+    rig.wait_log(&format!("听到 {mic} mic - zh：我去拿龙"))
+        .await;
+    // 参数不对
+    for bad in [
+        json!({"source": "speaker"}),
+        json!({"source": "speaker", "apps": [" "]}),
+        json!({"source": "speaker", "apps": ["C:\\Games\\x.exe"]}),
+        json!({"source": "speaker", "apps": ["1", "2", "3", "4", "5", "6", "7", "8", "9"]}),
+        json!({"source": "mic", "apps": ["Discord.exe"]}),
+        json!({"source": "mic", "language": "x".repeat(17)}),
+        json!({"source": "tv"}),
+    ] {
+        let out = rig.call("raw", start(bad.clone())).await;
+        assert_eq!(error_of(&out), Some("invalid_params"), "{bad}: {out}");
+    }
+    // 停：只能停自己开的、还在听的；停了以后外壳再交的不到插件
+    let out = rig.call("raw", stop("speaker-99")).await;
+    assert_eq!(error_of(&out), Some("not_yours"), "{out}");
+    let out = rig.call("raw", stop(&speaker)).await;
+    assert_eq!(out, json!({"result": {}}), "{out}");
+    assert_eq!(
+        rig.services.listen_stops.lock().unwrap().as_slice(),
+        [(test_plugin::ID.to_string(), speaker.clone())]
+    );
+    sink(Hearing::Heard {
+        app: Some("Discord.exe".into()),
+        text: "too late".into(),
+        language: None,
+    });
+    let out = rig.call("raw", stop(&speaker)).await;
+    assert_eq!(error_of(&out), Some("not_yours"), "停过了：{out}");
+    // 在没标 listens-to-microphone 的工具里开麦克风：denied，外壳没被问到；标了听程序的照样能开听程序
+    *rig.services.listen_tools.lock().unwrap() = vec![(raw.clone(), ListenSource::Speaker)];
+    let before = rig.services.listens.lock().unwrap().len();
+    let out = rig.call("raw", start(json!({"source": "mic"}))).await;
+    assert_eq!(error_of(&out), Some("denied"), "{out}");
+    assert_eq!(
+        rig.services.listens.lock().unwrap().len(),
+        before,
+        "外壳没被问到"
+    );
+    // 什么都没标：听程序也开不了
+    rig.services.listen_tools.lock().unwrap().clear();
+    let out = rig
+        .call(
+            "raw",
+            start(json!({"source": "speaker", "apps": ["Discord.exe"]})),
+        )
+        .await;
+    assert_eq!(error_of(&out), Some("denied"), "{out}");
+    assert_eq!(rig.services.listens.lock().unwrap().len(), before);
+    *rig.services.listen_tools.lock().unwrap() = vec![
+        (raw.clone(), ListenSource::Speaker),
+        (raw.clone(), ListenSource::Mic),
+    ];
+    // 外壳停了麦克风那一路（本地语音识别停了）：插件收到，之后停它回 not_yours
+    // （外壳自己停的：先从自己记的里去掉，再告诉宿主）
+    // 停之前刚听到的一句先交给插件，再交结束（两条通知在路上可能乱序，SDK 照结束带的最后一句排）
+    let ended = rig.services.listens.lock().unwrap().remove(&mic).unwrap().2;
+    ended(Hearing::Heard {
+        app: None,
+        text: "最后一句".into(),
+        language: None,
+    });
+    ended(Hearing::Ended("本地语音识别停了".into()));
+    rig.wait_log(&format!("停了一路 {mic}：本地语音识别停了"))
+        .await;
+    let log = rig.log();
+    let last = log.find("：最后一句").expect("最后一句交给了插件");
+    let end = log.find(&format!("停了一路 {mic}")).unwrap();
+    assert!(last < end, "结束在它前面的句子之后：{log}");
+    let out = rig.call("raw", stop(&mic)).await;
+    assert_eq!(error_of(&out), Some("not_yours"), "{out}");
+    assert!(!rig.log().contains("too late"), "停了以后的不交");
+    // 同时最多 4 路
+    for _ in 0..kotone_plugin::bridge::MAX_LISTEN_SESSIONS {
+        let out = rig.call("raw", start(json!({"source": "mic"}))).await;
+        assert!(out["result"]["session"].is_string(), "{out}");
+    }
+    let out = rig.call("raw", start(json!({"source": "mic"}))).await;
+    assert_eq!(error_of(&out), Some("denied"), "{out}");
+    // 插件自己的后台循环里（工具调用结束以后）开不了
+    let mut later = start(json!({"source": "mic"}));
+    later["laterMs"] = json!(50);
+    rig.call("raw", later).await;
+    rig.wait_log("raw later: kotone/listen.start denied").await;
+    // 插件停了：开着的 4 路宿主全停掉
+    rig.services.listen_stops.lock().unwrap().clear();
+    rig.host.stop(test_plugin::ID).await;
+    assert_eq!(rig.services.listen_stops.lock().unwrap().len(), 4);
+    assert!(rig.services.listens.lock().unwrap().is_empty());
+    rig.host.restart(test_plugin::ID).await.unwrap();
+    // 权限表不让、插件被玩家关了：denied，外壳没被问到
+    *rig.services.deny_reads.lock().unwrap() = true;
+    let out = rig.call("raw", start(json!({"source": "mic"}))).await;
+    assert_eq!(error_of(&out), Some("denied"), "{out}");
+    *rig.services.deny_reads.lock().unwrap() = false;
+    *rig.services.plugin_off.lock().unwrap() = true;
+    let out = rig
+        .call(
+            "raw",
+            start(json!({"source": "speaker", "apps": ["Discord.exe"]})),
+        )
+        .await;
+    assert_eq!(error_of(&out), Some("denied"), "{out}");
+    assert!(rig.services.listens.lock().unwrap().is_empty());
+    rig.close().await;
+}
+both!(listen);
+
+/// 听要声明共享资源：没声明扬声器 / 麦克风的插件开不了（`not_declared`，外壳没被问到）。只看内置插件（第三方先被 `denied`）。
+#[tokio::test]
+async fn listening_needs_the_declared_resources() {
+    let rig = rig_with(
+        Transport::InProcess,
+        &["bridge-test", "bridge-bare"],
+        r#""on_demand""#,
+    );
+    // 工具标了两路的副作用：拦它的是没声明资源
+    *rig.services.listen_tools.lock().unwrap() = vec![
+        (
+            "bridge-bare.raw".to_string(),
+            kotone_plugin::bridge::ListenSource::Speaker,
+        ),
+        (
+            "bridge-bare.raw".to_string(),
+            kotone_plugin::bridge::ListenSource::Mic,
+        ),
+    ];
+    for params in [
+        json!({"source": "speaker", "apps": ["Discord.exe"]}),
+        json!({"source": "mic"}),
+    ] {
+        let out = rig
+            .call_in(
+                "bridge-bare",
+                "raw",
+                json!({"method": "kotone/listen.start", "params": params}),
+            )
+            .await;
+        assert_eq!(error_of(&out), Some("not_declared"), "{params}: {out}");
+    }
+    assert!(rig.services.listens.lock().unwrap().is_empty());
+    rig.close().await;
+}
 
 /// 共享资源：清单 `[[resources]]` 声明了的才给——扬声器（伙伴在不在出声）、麦克风（在不在用）、屏幕区域（默认避让区）；
 /// 没声明的插件拿不到。

@@ -101,6 +101,7 @@ pub const EFFECT_OF: &[(&str, Effect)] = &[
     ("third-party-action", Effect::External),
     ("input", Effect::External),
     ("listens-to-game-audio", Effect::External),
+    ("listens-to-microphone", Effect::External),
     ("runs-command", Effect::External),
     ("spawns-session", Effect::External),
     ("sends-session", Effect::External),
@@ -122,6 +123,11 @@ pub const UNSURE: &[(&str, Effect, &str)] = &[
         "listens-to-game-audio",
         Effect::Read,
         "录某个程序的声音算“听和看”，但用在线识别时每句上传、计费：照锚点“花钱”算对外",
+    ),
+    (
+        "listens-to-microphone",
+        Effect::Read,
+        "录玩家的麦克风（同传插件的 interpreter.mic.start，第 4 步 6a；ADR 056“读麦克风算只读”，默认直接做）：和听程序的声音同一个标准，用在线识别时每句上传、计费，照锚点“花钱”算对外",
     ),
     (
         "input",

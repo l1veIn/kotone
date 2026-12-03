@@ -122,6 +122,11 @@ fn bridge_plugins_depend_only_on_the_bridge() {
         bridged.iter().any(|(dir, _)| dir == "game-library"),
         "游戏库走插件桥"
     );
+    // 第 4 步 6a：同传也走插件桥（以前只依赖老插件契约，[`CONTRACT_ONLY`]）
+    assert!(
+        bridged.iter().any(|(dir, _)| dir == "interpreter"),
+        "同传走插件桥"
+    );
     for (dir, deps) in bridged {
         for dep in deps {
             assert!(
@@ -135,6 +140,8 @@ fn bridge_plugins_depend_only_on_the_bridge() {
 /// 只依赖插件契约的插件（2026-11-27）：ADR 043 D1“插件要用本体的东西……只能经过宿主（`Host`）”。别的插件还直接用着
 /// `kotone-core`（日志、设置说明、语音输入的编排器……，ADR 038 D6 允许），这几个只依赖 `kotone-plugin-api`，不许倒回去
 /// （B 轮同传为了记日志、在测试里查设置说明加过一次 `kotone-core`，改成了宿主记日志、宿主那边对所有插件查设置说明）。
+/// 第 4 步 6a 同传搬上插件桥：契约换成插件桥 `kotone-plugin`（更严的那条在 [`bridge_plugins_depend_only_on_the_bridge`]），这里
+/// 照旧不许它依赖本体的别的 crate。
 const CONTRACT_ONLY: &[&str] = &["interpreter"];
 
 #[test]
@@ -147,7 +154,7 @@ fn contract_only_plugins_depend_on_nothing_else_of_kotone() {
             .unwrap_or_else(|| panic!("没有插件 {name}"));
         for dep in dependencies(table) {
             assert!(
-                !dep.starts_with("kotone-") || dep == "kotone-plugin-api",
+                !dep.starts_with("kotone-") || dep == "kotone-plugin-api" || dep == BRIDGE,
                 "插件 {name} 依赖了 {dep}：它只用插件契约，本体的东西经宿主（ADR 043 D1）"
             );
         }

@@ -347,6 +347,11 @@ impl Services for DesktopServices {
         builtin::types_into_games(tool)
     }
 
+    /// 副作用标了开这一路要的标记的内置插件工具（[`builtin::listens`]）：只有调它们时插件能经桥开始听。
+    fn tool_listens(&self, tool: &str, source: kotone_plugin::bridge::ListenSource) -> bool {
+        builtin::listens(tool, source)
+    }
+
     /// 内置插件（语音输入的“重发”，ADR 070 第 2 期）经地基的游戏聊天入口发一句：和程序里的 `chat()` 同一个入口（发送音效也是
     /// 入口放的）。
     fn game_chat_send(
@@ -450,6 +455,21 @@ impl Services for DesktopServices {
     /// 麦克风在不在用：说话队列记着的“正在收音”（玩家按着呼叫键、说话键，通话里，自动化在听）。
     fn microphone_in_use(&self) -> bool {
         crate::foundation::output::speech_runtime(&self.app).is_some_and(|s| s.player_talking())
+    }
+
+    /// 听（第 4 步 6a，`kotone/listen.start`；宿主放行以后）：地基的“听”录这几个程序 / 麦克风、切句、识别，一句一句交回来。
+    fn listen_start(
+        &self,
+        plugin: &str,
+        request: kotone_plugin::host::ListenRequest,
+        sink: kotone_plugin::host::HeardSink,
+    ) -> Result<kotone_plugin::host::ListenInfo, String> {
+        crate::foundation::hearing::plugin_listen::start(&self.app, plugin, request, sink)
+    }
+
+    /// 不听这一路了（插件停的；插件停了、崩了、被关了宿主替它停）：录音停掉，不留。
+    fn listen_stop(&self, plugin: &str, session: &str) {
+        crate::foundation::hearing::plugin_listen::stop(&self.app, plugin, session);
     }
 
     /// 第三方插件能不能问玩家（`elicitation/create` → 问玩家，第一档，ADR 067）：玩家在这个插件的弹窗里点过“好”（权限表
@@ -1020,7 +1040,7 @@ mod tests {
     fn builtin_plugins_on_the_new_host() {
         let plugins = builtin_plugins();
         let ids: Vec<&str> = plugins.iter().map(|(m, _)| m.id.as_str()).collect();
-        // 第 4 步 3b：游戏语音（ADR 068）也迁过来了；4a：网易云音乐；5a：原神
+        // 第 4 步 3b：游戏语音（ADR 068）也迁过来了；4a：网易云音乐；5a：原神；6a：同传
         assert_eq!(
             ids,
             [
@@ -1028,7 +1048,8 @@ mod tests {
                 "voice-input",
                 "game-voice",
                 "music",
-                "genshin"
+                "genshin",
+                "interpreter"
             ]
         );
         assert!(plugin_enabled_in(

@@ -23,6 +23,8 @@
 //! 导入两个工具，第 2 期下半又多了切频道：144 格是新的，每一格和本体同类的 `profiles.list` / `profiles.save` 那一格一样
 //! （[`added_in_069_2`]）。ADR 069 第 3 期删了 `game.recap`，多了 `memory.match_log`、`companion.activity`（[`added_in_069_3`]）。
 //! 第 4 步 3b 多了地基的入口 `game_voice.say`：60 格是新的，每一格和开机自启那一格一样、原因换成它自己的（[`added_in_068_3b`]）。
+//! 第 4 步 6a 同传搬上插件桥，她多了“听”的六个、一个新的副作用标记 `listens-to-microphone`（默认直接做，和听程序的声音一样）：
+//! 169 格是新的，每一格和同样样子的老工具那一格一样（[`added_in_068_6a`]）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -817,6 +819,42 @@ fn added_in_068_3b(
         .map(|decision| decision.replace("会修改开机自启", "会用麦克风对游戏里的队友说话"))
 }
 
+/// 第 4 步 6a（ADR 068 / 071）：同传搬上插件桥，她多了“听”的六个，加上新的副作用标记 `listens-to-microphone` 默认那一格（ADR 056
+/// “读麦克风算只读，不另加限制，但‘谁在听’一定显示在悬浮窗上”：和听程序的声音 `listens-to-game-audio` 一样默认直接做；审查后
+/// 从“先问”改的）。每一格和一个同样样子的老工具同一格一样（名字换掉）：
+/// - `interpreter.speaker.start` / `interpreter.mic.start`：只给她、标一个默认直接做、影响算对外的听的标记，和她自己听某个程序的
+///   `voice.listen.start` 一样；
+/// - `interpreter.speaker.read` / `mic.read`：只给她、只读、没有副作用，和她读技能的 `skill.view` 一样（读到的不可信不影响她那
+///   两格）；
+/// - `interpreter.stop`、`interpreter.status`：只读、没有副作用、也给自动化（停：玩家能写“游戏关了就停同传”，审查后加的），和
+///   `kotone.state` 一样。
+///
+/// `interpreter.show` 的格子和以前一样；页面的三个按钮（以前也不在她的清单、能绑的清单里）没有格子。返回那一格应该是什么（不是
+/// 这几条的格子返回 None）。
+fn added_in_068_6a(
+    old: &BTreeMap<String, String>,
+    new: &BTreeMap<String, String>,
+    key: &str,
+) -> Option<String> {
+    use kotone_plugin_interpreter as interpreter;
+    if key == "/defaults/listens-to-microphone" {
+        return Some(old["/defaults/listens-to-game-audio"].clone());
+    }
+    let (name, like) = [
+        (interpreter::TOOL_SPEAKER_START, "voice.listen.start"),
+        (interpreter::TOOL_MIC_START, "voice.listen.start"),
+        (interpreter::TOOL_SPEAKER_READ, "skill.view"),
+        (interpreter::TOOL_MIC_READ, "skill.view"),
+        (interpreter::TOOL_STOP, kotone_core::catalog::state::NAME),
+        (interpreter::TOOL_STATUS, kotone_core::catalog::state::NAME),
+    ]
+    .into_iter()
+    .find(|(name, _)| key.starts_with(&format!("/tools/{name}/")))?;
+    let rest = key.strip_prefix(&format!("/tools/{name}/"))?;
+    like_cell(old, new, &format!("/tools/{like}/{rest}"))
+        .map(|decision| decision.replace(like, name))
+}
+
 /// 拿来比的那个老工具同一格现在的决定；老工具 ADR 069 第 4 期删了（[`REMOVED_IN_069_4`]）的，照快照里它那一格。
 fn like_cell(
     old: &BTreeMap<String, String>,
@@ -974,7 +1012,14 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     let mut voice_input = 0;
     let (mut resend, mut channel_next) = (0, 0);
     let mut game_voice = 0;
+    let mut interpreter_6a = BTreeMap::<String, usize>::new();
     for key in new.keys().filter(|k| !old.contains_key(*k)) {
+        if let Some(like) = added_in_068_6a(&old, &new, key) {
+            assert_eq!(new[key], like, "{key}：第 4 步 6a 写明的样子");
+            let tool = key.split('/').nth(2).unwrap_or("").to_string();
+            *interpreter_6a.entry(tool).or_default() += 1;
+            continue;
+        }
         if let Some(like) = added_in_068_3b(&old, &new, key) {
             assert_eq!(new[key], like, "{key}：第 4 步 3b 写明的样子");
             game_voice += 1;
@@ -1045,6 +1090,35 @@ fn every_caller_and_tool_decides_as_before_the_table() {
         }
         changed.push(format!("{key}: <之前没有> → {}", new[key]));
     }
+    // 第 4 步 6a：默认那一格；开始、读 6 种权限设置 × 她、后台的事；停、在听什么 6 种权限设置 × 10 格（她、后台、热键两格、
+    // 程序三格、「自动化」页三格）
+    assert_eq!(
+        interpreter_6a,
+        BTreeMap::from([
+            ("listens-to-microphone".to_string(), 1),
+            ("interpreter.mic.read".to_string(), 12),
+            ("interpreter.mic.start".to_string(), 12),
+            ("interpreter.speaker.read".to_string(), 12),
+            ("interpreter.speaker.start".to_string(), 12),
+            ("interpreter.status".to_string(), 60),
+            ("interpreter.stop".to_string(), 60),
+        ]),
+        "第 4 步 6a 的同传"
+    );
+    assert_eq!(new["/defaults/listens-to-microphone"], "allow");
+    assert_eq!(
+        new["/tools/interpreter.mic.start/default/companion"], "allow",
+        "ADR 056：读麦克风不另加限制"
+    );
+    assert_eq!(new["/tools/interpreter.stop/default/adhoc"], "run");
+    assert_eq!(
+        new["/tools/interpreter.speaker.start/default/companion"],
+        "allow"
+    );
+    assert_eq!(
+        new["/tools/interpreter.mic.start/readOnly/companion"],
+        "deny:当前是只读模式"
+    );
     // 第 4 步 3b：game_voice.say 6 种权限设置 × 10 格（她、后台、热键两格、程序三格、「自动化」页三格）；默认她先问
     assert_eq!(game_voice, 60, "第 4 步 3b 的 game_voice.say");
     assert_eq!(

@@ -595,6 +595,30 @@ pub trait Services: Send + Sync + 'static {
     fn microphone_in_use(&self) -> bool {
         false
     }
+    /// 这个工具（全名）的副作用里有没有开这一路要的标记（[`crate::bridge::ListenSource::side_effect`]：`listens-to-game-audio` /
+    /// `listens-to-microphone`，外壳的副作用标记）：插件只在这样的工具调用里能开始听（`kotone/listen.start`）。默认没有。
+    fn tool_listens(&self, tool: &str, source: crate::bridge::ListenSource) -> bool {
+        let _ = (tool, source);
+        false
+    }
+    /// 开始听（`kotone/listen.start`，地基的“听”，ADR 065 第 1 类 `listen_app`）：照 `request` 录某几个程序的声音或者麦克风、
+    /// 切句、识别（选哪个识别由外壳照地基的规则定），每听到一句调一次 `sink`（[`Hearing::Heard`]）；外壳自己停了这一路
+    /// （本地语音识别停了、识别起不来）调一次 [`Hearing::Ended`] 以后不再调。只在内存里处理，不存录音。麦克风那一路玩家按着
+    /// 呼叫键、说话键时（ADR 056）不收。放行（内置插件、工具调用里、调的工具标了这一路的副作用、声明了资源、插件开着、权限表
+    /// “只读”）桥那边先查了。在阻塞线程上调（开设备、建切句器会卡一会儿）。回用哪个识别；做不了回原因。
+    fn listen_start(
+        &self,
+        plugin: &str,
+        request: ListenRequest,
+        sink: HeardSink,
+    ) -> Result<ListenInfo, String> {
+        let _ = (plugin, request, sink);
+        Err("这里不会听".into())
+    }
+    /// 停掉这一路（插件自己停的、插件停了崩了宿主替它停的）。停了以后不再调它的 `sink`。没有这一路什么都不做。
+    fn listen_stop(&self, plugin: &str, session: &str) {
+        let _ = (plugin, session);
+    }
     /// 用当前角色的声音合成（单声道 PCM、采样率）。只有入口回调里会调到（`game_voice.say` 的方法）。
     fn synthesize(&self, plugin: &str, text: &str) -> BoxFuture<Result<(Vec<f32>, u32), String>> {
         let _ = (plugin, text);
@@ -653,6 +677,45 @@ pub trait Services: Send + Sync + 'static {
         let _ = plugin;
     }
 }
+
+/// 要外壳开始听的一路（[`Services::listen_start`]）。参数桥那边查过、整理过（[`crate::bridge::listen_params`]）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListenRequest {
+    /// 宿主给这一路起的 id（[`crate::bridge::ListenStarted::session`]）。
+    pub session: String,
+    pub source: crate::bridge::ListenSource,
+    /// 听哪几个程序（`speaker`）；`mic` 是空的。
+    pub apps: Vec<String>,
+    /// 插件说的大概是什么语言（现在的识别自动判语种，可以不用）。
+    pub language: Option<String>,
+}
+
+/// 外壳开始听以后回的（[`Services::listen_start`]）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListenInfo {
+    /// 用哪个识别（模型 id）。
+    pub recognizer: String,
+    /// 在线识别（每一句都发出去、按句计费）。
+    pub online: bool,
+    /// 要听的程序里没在运行的（[`bridge::ListenStarted::not_running`]）。
+    pub not_running: Vec<String>,
+}
+
+/// 外壳交回来的（[`HeardSink`]）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Hearing {
+    /// 听到了一句：哪个程序（`mic` 没有）、原文、识别判的语种。
+    Heard {
+        app: Option<String>,
+        text: String,
+        language: Option<String>,
+    },
+    /// 外壳停了这一路（为什么）。之后不再交东西。
+    Ended(String),
+}
+
+/// 外壳每听到一句调它（在外壳的识别线程里调：要快，宿主只把它排进这一路的队列）。
+pub type HeardSink = Arc<dyn Fn(Hearing) + Send + Sync>;
 
 /// 通知插件这几项设置改了（`settings_changed`；一个都没有、插件没在跑就不发）。
 async fn notify_settings_changed(managed: &Managed, changed: Vec<String>) {
@@ -759,6 +822,10 @@ pub(crate) struct Managed {
     tool_calls: Mutex<Vec<String>>,
     /// 工具调用里发出去、还没用的提权票据（`kotone/elevated.ticket`：一次性、有时限，`crate::elevation_tickets`）。
     elevation_tickets: crate::elevation_tickets::Tickets,
+    /// 正在听的几路（`kotone/listen.start`：id → 听哪一路）。插件停了、崩了时宿主全停掉（[`Shared::forget`]）。
+    listens: Mutex<BTreeMap<String, crate::bridge::ListenSource>>,
+    /// 下一路的编号（这个插件里不重）。
+    listen_serial: std::sync::atomic::AtomicU64,
 }
 
 /// 一次工具调用在进行（[`Managed::tool_calls`] 记上这个工具，结束、被取消时去掉）。
@@ -1064,6 +1131,8 @@ impl PluginHost {
             state_writes: state::Writes::default(),
             tool_calls: Mutex::default(),
             elevation_tickets: Default::default(),
+            listens: Mutex::new(BTreeMap::new()),
+            listen_serial: std::sync::atomic::AtomicU64::new(1),
             manifest,
         });
         // 清单 `[state]` 的字段说明注册进地基共享状态表（ADR 075 第 2 期，`state.schema` 查得到）；在登记表的锁里做，和拿掉时的
@@ -1970,7 +2039,8 @@ pub fn catalog_entries(manifest: &Manifest, builtin: bool) -> Vec<CatalogEntry> 
                     data,
                     needs: event.needs.clone(),
                     external: event.external,
-                    untrusted: !builtin,
+                    // 第三方插件的一律不可信；内置插件在清单里标了的（同传听到的原话，第 4 步 6a）也是
+                    untrusted: !builtin || event.untrusted,
                     starts_match: false,
                 },
                 adapter: manifest.id.clone(),
@@ -2096,8 +2166,18 @@ impl Shared {
         self.notify(managed);
     }
 
-    /// 插件停了、崩了：清空它的状态快照和数据源，去掉它标的“玩家开的”（第 4 步 4a）。
+    /// 插件停了、崩了：清空它的状态快照和数据源，去掉它标的“玩家开的”（第 4 步 4a），停掉它开着的“听”（第 4 步 6a：录音跟着停，
+    /// 不留）。
     fn forget(&self, managed: &Managed) {
+        let listens = std::mem::take(
+            &mut *managed
+                .listens
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for session in listens.keys() {
+            self.services.listen_stop(managed.id(), session);
+        }
         self.services.player_started_clear(managed.id(), None);
         // 待写的那份先丢掉（尾沿合并的槽，ADR 075 第 2 期审查）：清空以后不会被它写回来
         managed.state_writes.lock().drop_pending();

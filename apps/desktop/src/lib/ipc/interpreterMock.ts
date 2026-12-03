@@ -37,17 +37,18 @@ async function prefs(): Promise<{ app: string; target: string; bubble: boolean }
 export async function interpreterCall(tool: string, args: Record<string, unknown>): Promise<PluginToolResult> {
   const p = await prefs();
   switch (tool) {
-    case "interpreter.status":
+    // 页面的三个按钮（第 4 步 6a 改名 interpreter.page.*，和桌面端一样）
+    case "interpreter.page.status":
       return {
         content: { listening: [...listening], sessionListeners: listening.length ? [...listening] : null, recent,
           app: p.app, target: p.target, display: p.bubble ? "bubble" : "danmaku", targets: [...TARGETS] },
       };
     // 替玩家对她说一句：和桌面端一样，只在玩家刚（3 秒内）在同传页面上点了的那一次里能用（ADR 061 第 3 期）
-    case "interpreter.start":
+    case "interpreter.page.start":
       if (!takeClick("interpreter")) throw new Error(NO_FRESH_CLICK);
       listening = [p.app || SAMPLE_GAME];
       return { content: { said: startText(p.app, p.target, p.bubble) } };
-    case "interpreter.stop":
+    case "interpreter.page.stop":
       if (!takeClick("interpreter")) throw new Error(NO_FRESH_CLICK);
       listening = [];
       return { content: { said: STOP_TEXT } };

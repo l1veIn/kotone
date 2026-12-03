@@ -168,9 +168,26 @@ pub mod method {
     /// 进程名由宿主照游戏库认成游戏（认不出的不算：和本体一样当允许）。第 4 步 5a（ADR 068，原神插件启动 BetterGI 之前查、插件页
     /// 写“不允许”）加的，**只给 Kotone 自己带的插件、只在工具调用里**（第三方回 `denied`，插件自己的后台循环里也回 `denied`）。
     pub const GAME_INPUT_ALLOWED: &str = "kotone/game_input.allowed";
+    /// 开始听（地基的“听”，ADR 065 第 1 类 `listen_app`、ADR 071）：听某几个程序的声音（`speaker`）或者麦克风（`mic`），
+    /// 一句一句切开、识别（识别选哪个由地基照它的规则定），每听到一句宿主发 [`super::notification::HEARD`]：
+    /// [`super::ListenStartParams`] → [`super::ListenStarted`]。第 4 步 6a（同传）加的，**只给 Kotone 自己带的插件、只在工具调用里**
+    /// （第三方回 `denied`：录玩家的麦克风、别的程序的声音是隐私，待玩家定），而且正在进行的调用里要有工具的副作用标了这一路的
+    /// 标记（[`super::ListenSource::side_effect`]：询问规则调那个工具时已经照它判过，和 `elevated.run` 认 `shows-uac-prompt`、
+    /// `game_chat.send` 认 `input` 一样），没有回 `denied`；按权限表的“只读”查（`hearing.listen_app` /
+    /// `hearing.listen_mic`），插件被玩家关了回 `denied`；要在清单 `[[resources]]` 里声明扬声器（`speaker`，听程序）/ 麦克风
+    /// （`microphone`，听麦克风），没声明的回 `not_declared`；一个插件同时最多 [`super::MAX_LISTEN_SESSIONS`] 路。插件停了、
+    /// 崩了，宿主把它开的全停掉；只在内存里处理，不存录音。麦克风那一路和呼叫、语音输入排（ADR 056）：玩家按着呼叫键、说话键，
+    /// 在通话里，或者自动化在听一句时，这几句不收。听程序的那一路要听的程序都退出了，宿主收掉这一路、发
+    /// [`super::notification::LISTEN_ENDED`]。
+    ///
+    /// 开了不读的上限（没人读的那一路过一会儿停）这一版只在插件里做（同传自己的 `idleStopSec`）：只给内置插件时可以；开放给
+    /// 第三方以前宿主要自己加。
+    pub const LISTEN_START: &str = "kotone/listen.start";
+    /// 不听了：[`super::ListenStopParams`] → `{}`。只能停自己开的（别的回 `not_yours`）；随时都行。
+    pub const LISTEN_STOP: &str = "kotone/listen.stop";
 
     /// 全部（宿主认的就这些）。
-    pub const ALL: [&str; 22] = [
+    pub const ALL: [&str; 24] = [
         EVENT_EMIT,
         STATE_PUT,
         STATE_PATCH,
@@ -193,6 +210,8 @@ pub mod method {
         MICROPHONE_STATE,
         SETTINGS_GET,
         SETTINGS_INVALID,
+        LISTEN_START,
+        LISTEN_STOP,
     ];
 
     /// 只在入口回调里能用的（要带这一次的令牌）。
@@ -303,6 +322,174 @@ pub mod notification {
     /// 设置改了（ADR 066 第 2 期）：[`super::SettingsChanged`]（改了哪几个字段的短名，`secret` 也在里面）。新的值用
     /// `kotone/settings.get`、`kotone/secret.get` 读。插件没在运行时不发（下次启动时读到的就是新的）。
     pub const SETTINGS_CHANGED: &str = "notifications/kotone/settings_changed";
+    /// 听到了一句（`kotone/listen.start` 开的那一路）：[`super::Heard`]。原文是别人（或者玩家）说的话：只当数据。
+    pub const HEARD: &str = "notifications/kotone/heard";
+    /// 宿主那边停了这一路（不是插件自己停的：本地语音识别被玩家停了、识别起不来、要听的程序都退出了）：[`super::ListenEnded`]。
+    /// 带着宿主在这一路发过的最后一句是第几句（[`super::ListenEnded::after`]），SDK 交完那几句再交它。
+    pub const LISTEN_ENDED: &str = "notifications/kotone/listen_ended";
+}
+
+/// 听哪一路（`kotone/listen.start`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ListenSource {
+    /// 某几个程序放出来的声音（进程回环，不是麦克风）：队友在游戏、语音软件里说的话。要声明扬声器（`speaker`）。
+    Speaker,
+    /// 玩家的麦克风（玩家自己说的话）。要声明麦克风（`microphone`）。
+    Mic,
+}
+
+impl ListenSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ListenSource::Speaker => "speaker",
+            ListenSource::Mic => "mic",
+        }
+    }
+
+    /// 开这一路的工具要带的副作用标记（Kotone 的副作用标记，外壳给内置插件的工具标）：宿主只在正在进行的调用里有工具标了它时
+    /// 放行 `kotone/listen.start`（询问规则调那个工具时已经照它判过）。
+    pub fn side_effect(self) -> &'static str {
+        match self {
+            ListenSource::Speaker => "listens-to-game-audio",
+            ListenSource::Mic => "listens-to-microphone",
+        }
+    }
+}
+
+/// 一个插件同时最多听几路。
+pub const MAX_LISTEN_SESSIONS: usize = 4;
+/// 一路最多听几个程序。
+pub const MAX_LISTEN_APPS: usize = 8;
+/// 程序名（进程名）最多几个字。
+pub const MAX_LISTEN_APP_CHARS: usize = 64;
+/// `language` 最多几个字。
+pub const MAX_LISTEN_LANGUAGE_CHARS: usize = 16;
+
+/// `kotone/listen.start` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListenStartParams {
+    pub source: ListenSource,
+    /// 听哪几个程序（进程名，例如 `Discord.exe`；`speaker` 要 1 到 [`MAX_LISTEN_APPS`] 个，`mic` 不写）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<String>,
+    /// 说的大概是什么语言（可选，例如 `en`）：现在的识别自动判语种，宿主收下、不用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+}
+
+/// 查 `kotone/listen.start` 的参数（宿主和假宿主同一份规矩）：程序名去掉首尾空白、去重；`speaker` 要 1 到
+/// [`MAX_LISTEN_APPS`] 个，每个不空、不超过 [`MAX_LISTEN_APP_CHARS`] 个字、只是进程名（不带路径）；`mic` 不能写程序；`language`
+/// 不超过 [`MAX_LISTEN_LANGUAGE_CHARS`] 个字（空的当没写）。回整理好的参数。
+pub fn listen_params(p: &ListenStartParams) -> Result<ListenStartParams, String> {
+    let mut apps: Vec<String> = Vec::new();
+    for app in &p.apps {
+        let app = app.trim();
+        if app.is_empty()
+            || app.chars().count() > MAX_LISTEN_APP_CHARS
+            || app.contains(['/', '\\', ':'])
+            || app.chars().any(char::is_control)
+        {
+            return Err(format!(
+                "apps 里每一个都要是进程名（例如 Discord.exe，不带路径，最多 {MAX_LISTEN_APP_CHARS} 个字）"
+            ));
+        }
+        if !apps.iter().any(|a| a.eq_ignore_ascii_case(app)) {
+            apps.push(app.to_string());
+        }
+    }
+    match p.source {
+        ListenSource::Speaker if apps.is_empty() || apps.len() > MAX_LISTEN_APPS => {
+            return Err(format!(
+                "听程序的声音要写 apps：1 到 {MAX_LISTEN_APPS} 个进程名"
+            ))
+        }
+        ListenSource::Mic if !apps.is_empty() => {
+            return Err("听麦克风不写 apps".into());
+        }
+        _ => {}
+    }
+    let language = p
+        .language
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string);
+    if language
+        .as_deref()
+        .is_some_and(|l| l.chars().count() > MAX_LISTEN_LANGUAGE_CHARS)
+    {
+        return Err(format!(
+            "language 最多 {MAX_LISTEN_LANGUAGE_CHARS} 个字（例如 en、ja）"
+        ));
+    }
+    Ok(ListenStartParams {
+        source: p.source,
+        apps,
+        language,
+    })
+}
+
+/// `kotone/listen.start` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListenStarted {
+    /// 这一路的 id（停的时候、[`Heard::session`] 用它）。
+    pub session: String,
+    pub source: ListenSource,
+    /// 在听的程序（`mic` 是空的）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<String>,
+    /// 要听的程序里开始时没在运行的（这几个没在听；后来才开的也不会听，要再开一路）。都没在运行时开不了。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_running: Vec<String>,
+    /// 用哪个识别（模型 id）。
+    pub recognizer: String,
+    /// 在线识别：每一句都会发给它、每句计费（记在用量里，算这个插件的）。
+    pub online: bool,
+}
+
+/// `kotone/listen.stop` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListenStopParams {
+    pub session: String,
+}
+
+/// 听到的一句（[`notification::HEARD`]）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Heard {
+    /// 哪一路（[`ListenStarted::session`]）。
+    pub session: String,
+    /// 这一路的第几句（从 1 开始）：通知在路上可能不按先后到，SDK 照它排好再交给 `on_heard`。
+    #[serde(default)]
+    pub seq: u64,
+    pub source: ListenSource,
+    /// 哪个程序（`speaker`；`mic` 没有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// 原文（别人或者玩家说的话：只当数据）。
+    pub text: String,
+    /// 识别判的语种（`en`、`zh`……；识别没说时没有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// 什么时候听到的（Unix 毫秒）。
+    pub at_ms: u64,
+}
+
+/// 宿主停了这一路（[`notification::LISTEN_ENDED`]）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListenEnded {
+    pub session: String,
+    /// 为什么停（给人看的一句）。
+    pub reason: String,
+    /// 宿主在这一路发过的最后一句是第几句（[`Heard::seq`]；0 = 一句都没发）：通知在路上可能不按先后到，SDK 交完这几句再交
+    /// 结束（等不到的过 500 毫秒不等）。
+    #[serde(default)]
+    pub after: u64,
 }
 
 /// 宿主发给插件的请求（客户端 → 服务器的 JSON-RPC 请求，方法名也以 `kotone/` 开头；插件不认的回 `method_not_found`）。
@@ -1294,6 +1481,46 @@ mod tests {
             assert!(m.starts_with("kotone/"), "{m}");
         }
         assert!(notification::STOP.starts_with("notifications/kotone/"));
+        assert!(notification::HEARD.starts_with("notifications/kotone/"));
+        assert!(notification::LISTEN_ENDED.starts_with("notifications/kotone/"));
+    }
+
+    /// 听的参数（宿主和假宿主同一份）：程序名去空白、去重（大小写不敏感），不能带路径；扬声器 1–8 个、麦克风不写；language
+    /// 空的当没写、太长不行。
+    #[test]
+    fn listen_params_are_tidied_or_refused() {
+        let speaker = |apps: Value| {
+            serde_json::from_value::<ListenStartParams>(json!({"source": "speaker", "apps": apps}))
+                .unwrap()
+        };
+        let tidy = listen_params(&speaker(json!([
+            " Discord.exe ",
+            "discord.EXE",
+            "KOOK.exe"
+        ])))
+        .unwrap();
+        assert_eq!(tidy.apps, ["Discord.exe", "KOOK.exe"]);
+        assert_eq!(tidy.language, None);
+        for bad in [
+            json!([]),
+            json!([" "]),
+            json!(["C:\\x.exe"]),
+            json!(["a/b.exe"]),
+            json!([format!("{}.exe", "a".repeat(61))]),
+            json!(["1", "2", "3", "4", "5", "6", "7", "8", "9"]),
+        ] {
+            assert!(listen_params(&speaker(bad.clone())).is_err(), "{bad}");
+        }
+        let mic: ListenStartParams =
+            serde_json::from_value(json!({"source": "mic", "language": " en "})).unwrap();
+        assert_eq!(listen_params(&mic).unwrap().language.as_deref(), Some("en"));
+        let mic: ListenStartParams =
+            serde_json::from_value(json!({"source": "mic", "apps": ["a.exe"]})).unwrap();
+        assert!(listen_params(&mic).is_err());
+        let mic: ListenStartParams =
+            serde_json::from_value(json!({"source": "mic", "language": "x".repeat(17)})).unwrap();
+        assert!(listen_params(&mic).is_err());
+        assert!(serde_json::from_value::<ListenStartParams>(json!({"source": "tv"})).is_err());
     }
 
     #[test]

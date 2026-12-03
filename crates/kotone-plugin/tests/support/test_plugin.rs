@@ -646,4 +646,36 @@ pub fn server_with(id: &str, activation: &str) -> PluginServer {
                 .log(LogLevel::Warning, format!("停下了：{reason}"))
                 .await;
         })
+        // 听到的一句（第 4 步 6a）：写进日志（`听到 <id> <哪一路> <程序或 -> <语种或 -> ：<原文>（第 n 个交到）`；日志也是通知，
+        // 到宿主的先后不一定，交到的先后看 n）
+        .on_heard(
+            |bridge: Bridge, heard: kotone_plugin::bridge::Heard| async move {
+                static DELIVERED: std::sync::atomic::AtomicUsize =
+                    std::sync::atomic::AtomicUsize::new(0);
+                let n = DELIVERED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                bridge
+                    .log(
+                        LogLevel::Warning,
+                        format!(
+                            "听到 {} {} {} {}：{}（第 {n} 个交到）",
+                            heard.session,
+                            heard.source.as_str(),
+                            heard.app.as_deref().unwrap_or("-"),
+                            heard.language.as_deref().unwrap_or("-"),
+                            heard.text
+                        ),
+                    )
+                    .await;
+            },
+        )
+        .on_listen_ended(
+            |bridge: Bridge, ended: kotone_plugin::bridge::ListenEnded| async move {
+                bridge
+                    .log(
+                        LogLevel::Warning,
+                        format!("停了一路 {}：{}", ended.session, ended.reason),
+                    )
+                    .await;
+            },
+        )
 }

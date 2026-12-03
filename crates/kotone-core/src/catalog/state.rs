@@ -54,7 +54,7 @@ fn output_schema() -> Value {
                 "required": ["ready", "listening"],
                 "properties": {
                     "ready": {"type": "boolean"},
-                    "listening": {"type": "array", "items": {"type": "object"}, "description": "谁在听：{by: wake} / {by: companion, session, app} / {by: automation, who}"}
+                    "listening": {"type": "array", "items": {"type": "object"}, "description": "谁在听：{by: wake} / {by: companion, session, app} / {by: automation, who} / {by: plugin, plugin, session, source: speaker|mic, apps}"}
                 }
             },
             "working": {"type": "array", "description": "谁在干活（ADR 064 以前是空的）"},
@@ -78,7 +78,7 @@ fn output_schema() -> Value {
 pub fn capability() -> Capability {
     Capability::new(
         NAME,
-        "What Kotone is doing right now (ADR 058, read-only): playing = the games running now (from the game library plugin's state: game, focused, sinceUnixMs; phase and match are always empty since 0.2.0 — each game's plugin reports its own events; details of a game come from game-library.state); hearing = whether hearing (speech recognition) is ready and who is listening now (wake word, a conversation listening to a program, an automation hearing one sentence); working = who is working right now (empty until ADR 064); plugins = each plugin on the plugin bridge: id, name, status (not_started / starting / running / retrying / error / stopped), reason, and the data sources it reported (source, available, reason) — when a source is unavailable, do not make up its data.",
+        "What Kotone is doing right now (ADR 058, read-only): playing = the games running now (from the game library plugin's state: game, focused, sinceUnixMs; phase and match are always empty since 0.2.0 — each game's plugin reports its own events; details of a game come from game-library.state); hearing = whether hearing (speech recognition) is ready and who is listening now (wake word, a conversation listening to a program, an automation hearing one sentence, a plugin listening to programs or the microphone); working = who is working right now (empty until ADR 064); plugins = each plugin on the plugin bridge: id, name, status (not_started / starting / running / retrying / error / stopped), reason, and the data sources it reported (source, available, reason) — when a source is unavailable, do not make up its data.",
         json!({"type": ["object", "null"], "additionalProperties": false, "properties": {}}),
         &[],
         Route::Host,

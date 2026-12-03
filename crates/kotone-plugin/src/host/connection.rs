@@ -972,6 +972,238 @@ impl BridgeHandler {
         empty()
     }
 
+    /// `listen.start`（第 4 步 6a，同传的两类工具的底子；ADR 065 第 1 类 `listen_app`）：只给 Kotone 自己带的插件（第三方以后
+    /// 要不要给待玩家定：录别的程序的声音、玩家的麦克风是隐私）、只在工具调用里（是她、自动化、页面叫它听的；插件自己的后台
+    /// 循环里不行），而且正在进行的调用里要有工具的副作用标了这一路的标记（[`bridge::ListenSource::side_effect`]，
+    /// [`super::Services::tool_listens`]：询问规则调那个工具时已经照它判过，和 `elevated.run`、`game_chat.send` 一样）；参数照
+    /// 标准侧同一份规矩查（[`bridge::listen_params`]）；听程序要声明扬声器、听麦克风要声明麦克风；插件开着、权限表“只读”让
+    /// （`hearing.listen_app` / `hearing.listen_mic`）；同时最多 [`bridge::MAX_LISTEN_SESSIONS`] 路（在锁里先占名额，同时来的
+    /// 几个不会超）。外壳开设备、建切句器在阻塞线程上做。外壳每听到一句经 [`Self::heard_sink`] 排进这一路的队列，宿主照先后发
+    /// `notifications/kotone/heard`。
+    ///
+    /// 开了不读的上限（没人读的那一路过一会儿停）这一版只在插件里做（同传的 `idleStopSec`）：只给内置插件时可以接受；开放给第三方
+    /// 以前要在这里加。
+    async fn listen_start(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
+        use bridge::{ListenSource, ListenStartParams, ListenStarted};
+        if !self.managed.launch.builtin() {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "听程序的声音、听麦克风这一版只给 Kotone 自己带的插件（录别的程序、玩家的麦克风是隐私）",
+            ));
+        }
+        if !self.managed.in_tool_call() {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "开始听只能在工具调用里（插件自己的后台循环里不行）",
+            ));
+        }
+        let p: ListenStartParams = params(request)?;
+        let p =
+            bridge::listen_params(&p).map_err(|why| bridge_error(ErrorKind::InvalidParams, why))?;
+        let services = self.shared.services.clone();
+        if !self
+            .managed
+            .tools_in_call()
+            .iter()
+            .any(|tool| services.tool_listens(tool, p.source))
+        {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                format!(
+                    "开始听只能在副作用标了 {} 的工具调用里",
+                    p.source.side_effect()
+                ),
+            ));
+        }
+        let capability = match p.source {
+            ListenSource::Speaker => {
+                self.needs_resource(ResourceKind::Speaker, "听程序的声音")?;
+                "hearing.listen_app"
+            }
+            ListenSource::Mic => {
+                self.needs_resource(ResourceKind::Microphone, "听麦克风")?;
+                "hearing.listen_mic"
+            }
+        };
+        self.may_read(capability)?;
+        // 在锁里先占名额（同时来的几个不会超过上限）；开不成再让出来
+        let session = {
+            let mut listens = self
+                .managed
+                .listens
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if listens.len() >= bridge::MAX_LISTEN_SESSIONS {
+                return Err(bridge_error(
+                    ErrorKind::Denied,
+                    format!(
+                        "同时最多听 {} 路：先停掉不用的（kotone/listen.stop）",
+                        bridge::MAX_LISTEN_SESSIONS
+                    ),
+                ));
+            }
+            let n = self.managed.listen_serial.fetch_add(1, Ordering::SeqCst);
+            let session = format!("{}-{n}", p.source.as_str());
+            listens.insert(session.clone(), p.source);
+            session
+        };
+        let release = || {
+            self.managed
+                .listens
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&session);
+        };
+        let sink = self.heard_sink(&session, p.source);
+        let plugin = self.id().to_string();
+        let listen = super::ListenRequest {
+            session: session.clone(),
+            source: p.source,
+            apps: p.apps.clone(),
+            language: p.language.clone(),
+        };
+        // 开设备、建切句器会卡一会儿：放到阻塞线程上，不占着宿主的异步线程
+        let opened =
+            tokio::task::spawn_blocking(move || services.listen_start(&plugin, listen, sink))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+        let info = match opened {
+            Ok(info) => info,
+            Err(why) => {
+                release();
+                return Err(bridge_error(ErrorKind::Unavailable, why));
+            }
+        };
+        // 开的时候插件停了、崩了（连接作废，`forget` 已经清过）、或者占的名额被清掉了：这一路马上停掉
+        let still_mine = self
+            .managed
+            .listens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&session);
+        if !self.current() || !still_mine {
+            release();
+            self.shared.services.listen_stop(self.id(), &session);
+            return Err(Self::stale());
+        }
+        self.managed.log.line(
+            "kotone",
+            &format!("开始听 {session}（{}）", info.recognizer),
+        );
+        reply(ListenStarted {
+            session,
+            source: p.source,
+            apps: p
+                .apps
+                .into_iter()
+                .filter(|a| !info.not_running.contains(a))
+                .collect(),
+            not_running: info.not_running,
+            recognizer: info.recognizer,
+            online: info.online,
+        })
+    }
+
+    /// 外壳交回来的东西进这一路的队列：一个任务照先后发给这条连接的插件（听到的一句；外壳停了这一路时去掉、告诉插件）。
+    /// 这一路停了（插件停的、宿主替它停的）以后到的不发；连接换了（插件重启）不发给新的那条。外壳放掉 `sink` 时任务结束。
+    fn heard_sink(&self, session: &str, source: bridge::ListenSource) -> super::HeardSink {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<super::Hearing>();
+        let managed = self.managed.clone();
+        let generation = self.generation;
+        let session = session.to_string();
+        self.shared.runtime.spawn(async move {
+            let mut seq = 0u64;
+            while let Some(hearing) = rx.recv().await {
+                let open = managed
+                    .listens
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .contains_key(&session);
+                let conn = managed.conn().filter(|c| c.generation == generation);
+                match hearing {
+                    super::Hearing::Heard {
+                        app,
+                        text,
+                        language,
+                    } => {
+                        let (true, Some(conn)) = (open, conn) else {
+                            continue;
+                        };
+                        seq += 1;
+                        let heard = bridge::Heard {
+                            session: session.clone(),
+                            seq,
+                            source,
+                            app,
+                            text,
+                            language,
+                            at_ms: std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_millis() as u64)
+                                .unwrap_or(0),
+                        };
+                        conn.notify(
+                            bridge::notification::HEARD,
+                            serde_json::to_value(heard).unwrap_or_default(),
+                        )
+                        .await;
+                    }
+                    super::Hearing::Ended(reason) => {
+                        let removed = managed
+                            .listens
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .remove(&session)
+                            .is_some();
+                        if let (true, Some(conn)) = (removed, conn) {
+                            managed
+                                .log
+                                .line("kotone", &format!("{session} 停了：{reason}"));
+                            let ended = bridge::ListenEnded {
+                                session: session.clone(),
+                                reason,
+                                after: seq,
+                            };
+                            conn.notify(
+                                bridge::notification::LISTEN_ENDED,
+                                serde_json::to_value(ended).unwrap_or_default(),
+                            )
+                            .await;
+                        }
+                        break;
+                    }
+                }
+            }
+        });
+        Arc::new(move |hearing| {
+            let _ = tx.send(hearing);
+        })
+    }
+
+    /// `listen.stop`：只停自己开的、还在听的那一路（随时都行）。
+    fn listen_stop(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
+        let p: bridge::ListenStopParams = params(request)?;
+        let had = self
+            .managed
+            .listens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&p.session)
+            .is_some();
+        if !had {
+            return Err(bridge_error(
+                ErrorKind::NotYours,
+                format!("没有 {} 这一路：只能停自己开的、还在听的", p.session),
+            ));
+        }
+        self.shared.services.listen_stop(self.id(), &p.session);
+        self.managed
+            .log
+            .line("kotone", &format!("不听 {} 了", p.session));
+        empty()
+    }
+
     async fn dispatch(&self, request: CustomRequest) -> Result<CustomResult, ErrorData> {
         let services = &self.shared.services;
         if !self.current() {
@@ -1080,6 +1312,8 @@ impl BridgeHandler {
                     audible: services.companion_audible(),
                 })
             }
+            method::LISTEN_START => self.listen_start(&request).await,
+            method::LISTEN_STOP => self.listen_stop(&request),
             method::MICROPHONE_STATE => {
                 self.needs_resource(ResourceKind::Microphone, "麦克风在不在用")?;
                 reply(MicrophoneState {

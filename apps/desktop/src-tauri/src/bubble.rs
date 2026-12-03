@@ -587,17 +587,28 @@ pub fn thinking(app: &AppHandle, label: &str) {
     }
 }
 
-/// 正在听某个程序（ADR 021）：气泡角落提示“正在听队友”。None = 没人在听了，收起提示。
-pub fn listening_to(app: &AppHandle, app_name: Option<&str>) {
-    match app_name {
-        Some(name) => {
+/// 有人在听（ADR 021；ADR 056“‘谁在听’一定显示在悬浮窗上”）：气泡上一条状态（标签，那一行：谁在听什么，
+/// `foundation::hearing::plugin_listen::listening_line` 拼的）。None = 没人在听了，收起提示。
+pub fn listening_to(app: &AppHandle, line: Option<(&str, &str)>) {
+    match line {
+        Some((label, what)) => {
+            // 标签换了（有了 / 没了麦克风那一路）：先收起旧的那一条
+            let other = if label == LISTEN_LABEL {
+                crate::foundation::hearing::plugin_listen::MIC_LABEL
+            } else {
+                LISTEN_LABEL
+            };
             update(app, |m| {
-                m.acting_like(LISTEN_LABEL, &format!("在听 {name} 里的声音"))
-                    .cloned()
+                m.label_done(other);
+                m.acting_like(label, what).cloned()
             });
         }
         None => {
-            update(app, |m| m.label_done(LISTEN_LABEL).cloned());
+            update(app, |m| {
+                m.label_done(crate::foundation::hearing::plugin_listen::MIC_LABEL)
+                    .cloned()
+                    .or_else(|| m.label_done(LISTEN_LABEL).cloned())
+            });
         }
     }
 }

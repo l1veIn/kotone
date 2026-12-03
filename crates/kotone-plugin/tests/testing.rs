@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use kotone_plugin::bridge::{method, ErrorKind, KeyAction};
+use kotone_plugin::bridge::{method, ErrorKind, KeyAction, ListenSource};
 use kotone_plugin::sdk::{Context, LogLevel, PluginServer, ToolError, ToolOutput};
 use kotone_plugin::testing::{Fake, FakeHost, Lent, KEYBOARD_BUSY, TIMED_OUT};
 use serde_json::{json, Value};
@@ -1549,5 +1549,232 @@ async fn lockless_callbacks_extend_on_progress() {
             "{method}：{took:?}"
         );
     }
+    host.close().await;
+}
+
+/// 听（`kotone/listen.start`，第 4 步 6a）：和 Kotone 一样只给内置插件、只在工具调用里，调的工具要标了这一路的副作用
+/// （`listens-to-game-audio` / `listens-to-microphone`，没标的回 `denied`）；没声明扬声器 / 麦克风的回 `not_declared`；
+/// 插件被关了、权限表不让回 `denied`；参数同一份规矩；同时最多 4 路；只能停自己开的。测试“说一句”交给插件（`on_heard`），
+/// 玩家按着呼叫键 / 说话键时麦克风那一路的不收；停了的、宿主停了的、插件被关了以后的不收。
+#[tokio::test]
+async fn listening_follows_the_real_host() {
+    let with_resources = format!(
+        "{MANIFEST}\n[[resources]]\nkind = \"speaker\"\nid = \"out\"\ndescription = \"听队友\"\n\n[[resources]]\nkind = \"microphone\"\nid = \"mic\"\ndescription = \"听玩家\"\n"
+    );
+    let listening_server = |manifest: &str| {
+        server_from(manifest)
+            .on_heard(|bridge, heard: kotone_plugin::bridge::Heard| async move {
+                bridge
+                    .log(
+                        LogLevel::Warning,
+                        format!(
+                            "听到 {} {} {}：{}",
+                            heard.session,
+                            heard.app.as_deref().unwrap_or("-"),
+                            heard.language.as_deref().unwrap_or("-"),
+                            heard.text
+                        ),
+                    )
+                    .await;
+            })
+            .on_listen_ended(
+                |bridge, ended: kotone_plugin::bridge::ListenEnded| async move {
+                    bridge
+                        .log(
+                            LogLevel::Warning,
+                            format!("停了一路 {}：{}", ended.session, ended.reason),
+                        )
+                        .await;
+                },
+            )
+    };
+    async fn logs_at_least(host: &FakeHost, n: usize) -> Vec<String> {
+        let start = Instant::now();
+        loop {
+            let logs: Vec<String> = host.logs().into_iter().map(|l| l.message).collect();
+            if logs.len() >= n {
+                return logs;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "等不到第 {n} 条日志：{logs:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    // 宿主给 probe.raw 标了两路的副作用（Kotone 里外壳给同传的 speaker.start / mic.start 标）
+    let marked = || {
+        vec![
+            ("probe.raw".to_string(), ListenSource::Speaker),
+            ("probe.raw".to_string(), ListenSource::Mic),
+        ]
+    };
+    let builtin = || Fake {
+        builtin: true,
+        listen_tools: marked(),
+        ..Fake::default()
+    };
+    let speaker =
+        json!({"source": "speaker", "apps": ["Discord.exe", " discord.exe "], "language": "en"});
+    let host = FakeHost::start_with(listening_server(&with_resources), builtin())
+        .await
+        .unwrap();
+    let out = bridge_call(&host, method::LISTEN_START, speaker.clone()).await;
+    let session = out["ok"]["session"].as_str().unwrap().to_string();
+    assert_eq!(
+        out["ok"],
+        json!({"session": session, "source": "speaker", "apps": ["Discord.exe"], "recognizer": "sensevoice", "online": false})
+    );
+    assert!(host.hear(&session, None, "push mid", Some("en")).await);
+    assert!(
+        !host
+            .hear(&session, Some("KOOK.exe"), "not this one", None)
+            .await,
+        "没在听的程序"
+    );
+    let mic = bridge_call(&host, method::LISTEN_START, json!({"source": "mic"})).await["ok"]
+        ["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    host.set_player_talking(true);
+    assert!(
+        !host.hear(&mic, None, "按着说话键说的", None).await,
+        "按着呼叫键 / 说话键时不收"
+    );
+    host.set_player_talking(false);
+    assert!(host.hear(&mic, None, "我去拿龙", Some("zh")).await);
+    let logs = logs_at_least(&host, 2).await;
+    assert_eq!(
+        logs,
+        [
+            format!("听到 {session} Discord.exe en：push mid"),
+            format!("听到 {mic} - zh：我去拿龙")
+        ]
+    );
+    assert_eq!(host.listening().len(), 2);
+    // 参数不对
+    for bad in [
+        json!({"source": "speaker"}),
+        json!({"source": "mic", "apps": ["a.exe"]}),
+    ] {
+        let out = bridge_call(&host, method::LISTEN_START, bad.clone()).await;
+        assert_eq!(out, json!({"error": "invalid_params"}), "{bad}");
+    }
+    // 停：只能停自己开的；停了的不收
+    let out = bridge_call(&host, method::LISTEN_STOP, json!({"session": "mic-99"})).await;
+    assert_eq!(out, json!({"error": "not_yours"}));
+    let out = bridge_call(&host, method::LISTEN_STOP, json!({"session": session})).await;
+    assert_eq!(out, json!({"ok": {}}));
+    assert!(!host.hear(&session, None, "too late", None).await);
+    // 宿主停了一路
+    assert!(host.end_listen(&mic, "本地语音识别停了").await);
+    let logs = logs_at_least(&host, 3).await;
+    assert_eq!(logs[2], format!("停了一路 {mic}：本地语音识别停了"));
+    assert!(host.listening().is_empty());
+    // 同时最多 4 路
+    for _ in 0..kotone_plugin::bridge::MAX_LISTEN_SESSIONS {
+        let out = bridge_call(&host, method::LISTEN_START, json!({"source": "mic"})).await;
+        assert!(out["ok"]["session"].is_string(), "{out}");
+    }
+    let out = bridge_call(&host, method::LISTEN_START, json!({"source": "mic"})).await;
+    assert_eq!(out, json!({"error": "denied"}));
+    // 玩家关了插件：开着的全停，再开回 denied
+    host.disable();
+    assert!(host.listening().is_empty());
+    let out = bridge_call(&host, method::LISTEN_START, json!({"source": "mic"})).await;
+    assert_eq!(out, json!({"error": "denied"}));
+    host.close().await;
+
+    // 插件自己的后台循环里开不了
+    let background = listening_server(&with_resources).on_start(|bridge| async move {
+        let kind = match bridge
+            .listen_start(kotone_plugin::bridge::ListenStartParams {
+                source: kotone_plugin::bridge::ListenSource::Mic,
+                apps: Vec::new(),
+                language: None,
+            })
+            .await
+        {
+            Ok(_) => "ok",
+            Err(e) => e.kind.map_or("other", |k| k.name()),
+        };
+        bridge.log(LogLevel::Warning, format!("后台：{kind}")).await;
+    });
+    let host = FakeHost::start_with(background, builtin()).await.unwrap();
+    assert_eq!(logs_at_least(&host, 1).await, ["后台：denied"]);
+    host.close().await;
+
+    // 没声明扬声器 / 麦克风：not_declared
+    let host = FakeHost::start_with(listening_server(MANIFEST), builtin())
+        .await
+        .unwrap();
+    for params in [speaker.clone(), json!({"source": "mic"})] {
+        let out = bridge_call(&host, method::LISTEN_START, params.clone()).await;
+        assert_eq!(out, json!({"error": "not_declared"}), "{params}");
+    }
+    host.close().await;
+
+    // 插件关着、权限表不让：denied
+    for fake in [
+        Fake {
+            plugin_off: true,
+            ..builtin()
+        },
+        Fake {
+            read_denied: Some("只读模式".into()),
+            ..builtin()
+        },
+    ] {
+        let host = FakeHost::start_with(listening_server(&with_resources), fake)
+            .await
+            .unwrap();
+        let out = bridge_call(&host, method::LISTEN_START, json!({"source": "mic"})).await;
+        assert_eq!(out, json!({"error": "denied"}));
+        assert!(host.listening().is_empty());
+        host.close().await;
+    }
+
+    // 调的工具没标这一路的副作用：denied（只标了听程序的工具里开不了麦克风；什么都没标的两路都开不了）
+    let host = FakeHost::start_with(
+        listening_server(&with_resources),
+        Fake {
+            listen_tools: vec![("probe.raw".to_string(), ListenSource::Speaker)],
+            ..builtin()
+        },
+    )
+    .await
+    .unwrap();
+    let out = bridge_call(&host, method::LISTEN_START, json!({"source": "mic"})).await;
+    assert_eq!(
+        out,
+        json!({"error": "denied"}),
+        "没标 listens-to-microphone"
+    );
+    let out = bridge_call(&host, method::LISTEN_START, speaker.clone()).await;
+    assert!(out["ok"]["session"].is_string(), "{out}");
+    host.close().await;
+    let host = FakeHost::start_with(
+        listening_server(&with_resources),
+        Fake {
+            listen_tools: Vec::new(),
+            ..builtin()
+        },
+    )
+    .await
+    .unwrap();
+    for params in [speaker.clone(), json!({"source": "mic"})] {
+        let out = bridge_call(&host, method::LISTEN_START, params.clone()).await;
+        assert_eq!(out, json!({"error": "denied"}), "{params}");
+    }
+    assert!(host.listening().is_empty());
+    host.close().await;
+
+    // 第三方：denied
+    let host = FakeHost::start(listening_server(&with_resources))
+        .await
+        .unwrap();
+    let out = bridge_call(&host, method::LISTEN_START, speaker).await;
+    assert_eq!(out, json!({"error": "denied"}));
     host.close().await;
 }

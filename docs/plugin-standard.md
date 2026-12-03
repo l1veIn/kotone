@@ -119,6 +119,7 @@ schema = { type = "object", properties = { plot = { type = "integer", descriptio
 - **同一个主版本里只许加字段。** 删字段、改字段的意思要升 `version`。
 - 事件只进自动化（和外部 Agent，按权限）。伙伴不订阅事件。
 - 可选 `external = false`：这件事不给外部 Agent（工具服务的对外事件流），只进自动化。默认 `true`（给）。第 4 步 3b（ADR 068）加的：游戏语音的“替你说了一句”（`game-voice.said`）照 0.1 只给自动化。只许加，不影响老清单。
+- 可选 `untrusted = true`：数据里是别人写的字（第 4 步 6a 加的：同传听到的原话 `interpreter.heard`）。总线上标成不可信，她、自动化的 `ask()` 看到时包成数据、不当指令；默认 `false`。第三方插件的事件一律算不可信，不用写。只许加，不影响老清单。
 - 可选 `signal`：这件事在地基那边当什么信号用（第 4 步 ADR 069 第 1 期加的）。现在有两种：`"game_started"`（游戏开了）、`"game_stopped"`（游戏关了），游戏库插件用它们报，等游戏的插件（3.7 的 `on_game`）照它们启动、停下——Kotone 里不写死哪个插件的哪个事件名。规矩：
   - 写了 `signal` 的事件，`schema` 里要有**必填的字符串字段 `game`**（游戏 id），发的时候也在 `kotone/event.emit` 里带上 `game`；
   - 一种信号只能由一件事报；
@@ -430,7 +431,7 @@ to = ["ripe"]                 # changed：只在变成这些值之一时发；�
 | 类 | 桥提供 | 规矩 |
 |---|---|---|
 | 1 | 发事件、更新状态 | 只能发清单里登记过的事件（按 Schema 校验）；状态只能写自己的命名空间（见 5.1） |
-| 1 | 读“听和看” | `screen.ocr`（截前台窗口的一块、识别文字）、本地 OCR 的状态（`ocr.local`）。都按权限表的“只读”查；插件被玩家关了就拒绝。`listen_app`（录某个程序的声音，一句一句给文字）**还没有**：随第 4 步同传插件（ADR 071）接上，到时这一页一起改 |
+| 1 | 读“听和看” | `screen.ocr`（截前台窗口的一块、识别文字）、本地 OCR 的状态（`ocr.local`）。都按权限表的“只读”查；插件被玩家关了就拒绝。“听”（`kotone/listen.start`：录某几个程序的声音或者玩家的麦克风，一句一句给原文、语种、哪个程序 / 麦克风，地基切句、识别）第 4 步 6a 随同传插件（ADR 071）加的，**这一版只给 Kotone 自己带的插件**，要声明扬声器 / 麦克风；插件停了、崩了、被关了就停，不存录音 |
 | 2 | 注册方法 | 清单 `[[methods]]`，见 [6](#6-入口回调)：入口回调这一次调用期间借按键、打字、等待、检查前台（`input.*`） |
 | 3 | 共享资源 | 清单 `[[resources]]`；没声明的拿不到（每一种给什么见 [3.6](#36-resources-共享资源)） |
 | 服务 | 凭据 | `secret.get` / `secret.set`：只能读写自己那份（Windows 凭据管理器，条目名 `plugin:<id>:<名字>`，和 Kotone 自己的条目永远不撞），永远不进日志和诊断 |
@@ -514,6 +515,8 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 | `kotone/input.foreground` | `token` | `{ "process": "League of Legends.exe" \| null, "isKotone": false }`；只在入口回调里 |
 | `kotone/screen.ocr` | `process`（只截这个进程的窗口，前台不是它就不截）、`region`（客户区比例 `[x, y, w, h]`）、可选 `localOnly`（固定用本地模型） | `{ "texts": [{ "text": "…", "rect": [x, y, w, h] }] }` |
 | `kotone/ocr.local` | `{}` | `{ "state": "ready", "model": "…", "name": "…" }`；或 `"missing"`（再带推荐的 `model`、`name`、`bytes`，玩家在 Kotone 里下）；或 `"failed"`（带 `reason`） |
+| `kotone/listen.start` | `source`（`speaker` 听程序的声音 / `mic` 听玩家的麦克风）、`apps`（`speaker` 要 1 到 8 个进程名，例如 `Discord.exe`，不带路径，每个最多 64 个字；`mic` 不写）、可选 `language`（说的大概是什么语言，最多 16 个字：现在的识别自动判语种，收下、不用） | `{ "session": "…", "source": "speaker", "apps": ["Discord.exe"], "notRunning": [], "recognizer": "…", "online": false }`；之后每听到一句发 `notifications/kotone/heard`。录音、切句（VAD）、识别都是地基的（识别照地基的规则挑：玩家选的识别听得懂外语就用它，否则本地 SenseVoice）；`online = true` 时每句发给在线识别、计费（算这个插件的）。`apps` 里开始时没在运行的写在 `notRunning`（不听，后来开的也不听），都没在运行时回 `unavailable`；要听的程序后来都退出了，宿主收掉这一路、发 `listen_ended`。要在清单里声明扬声器（`speaker`）/ 麦克风（`microphone`），没声明回 `not_declared`；按权限表的“只读”查（只读时回 `denied`），插件被玩家关了回 `denied`；一个插件同时最多 4 路。麦克风那一路让着呼叫、说话键：玩家按着呼叫键 / 说话键、在通话里、自动化在“听一句”时这几句不收。谁在听显示在悬浮窗上（写明哪个插件在听麦克风 / 哪几个程序，ADR 056）。你停了、崩了、被关了，宿主把你开的全停掉；只在内存里处理，不存录音。**这一版只给 Kotone 自己带的插件**（同传，第 4 步 6a 加的；录玩家的麦克风、别的程序的声音是隐私，第三方给不给待玩家定），第三方回 `denied`；只在工具调用里放行（你自己的后台里回 `denied`），而且正在进行的调用里要有工具的副作用标了这一路的标记——听程序 `listens-to-game-audio`、听麦克风 `listens-to-microphone`（询问规则调那个工具时已经照它判过，和 `elevated.run`、`game_chat.send` 一样），没有回 `denied`。开了不读的上限（没人读的一路过一会儿停）这一版在插件里做（同传自己的），开放给第三方以前宿主要自己加 |
+| `kotone/listen.stop` | `session` | `{}`；只能停自己开的（别人的回 `not_yours`），随时都行 |
 | `kotone/settings.get` | `{}` | `{ "version": 2, "values": { "region": "east", … } }`（见 3.9：`secret` 不在里面，用 `kotone/secret.get` 按短名读）；清单没有 `[settings]` 回 `not_declared` |
 | `kotone/settings.invalid` | `field`（清单里一个 `secret` 字段的短名）、可选 `reason`（给玩家看的一句话，最多 200 个字） | `{}`；插件页显示“重新登录”。不是 `secret` 字段回 `not_declared` |
 | `kotone/settings.update` | `values`（短名 → 新值；`null` = 恢复默认） | `{}`；只写给的这几项，值照 `[[settings.fields]]` 校验（不认识的短名、Kotone 自己记的 `trusted`、类型不对、超出范围回 `invalid_params`），`secret` 不能这样写（用 `secret.set`）。存好以后插件页的表单重新读，不再给你发 `settings_changed`；存着的格式比清单旧、还没迁成的照旧的版本号存（下次启动再迁）。**这一版只给 Kotone 自己带的插件**（网易云的音量、音质：玩家在播放条上调、她叫它调，第 4 步 4a 加的），第三方回 `denied`；只在工具调用里放行（你自己的后台里回 `denied`）。清单没有 `[settings]` 回 `not_declared` |
@@ -538,6 +541,8 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 |---|---|---|
 | `notifications/kotone/stop` | `{ "reason": "…" }` | 玩家按了“停下”（ADR 062）：停掉正在替玩家做的事（没念完的话、正在发的消息）；玩家自己开的（放着的歌）不停 |
 | `notifications/kotone/settings_changed` | `{ "changed": ["region", "token"] }` | 玩家在 Kotone 里存了设置、你正在运行（见 3.9）：改了哪几个字段（短名，`secret` 也在里面），新值自己读 |
+| `notifications/kotone/heard` | `{ "session": "…", "seq": 1, "source": "speaker", "app": "Discord.exe", "text": "…", "language": "en", "atMs": 0 }` | `kotone/listen.start` 开的那一路听到了一句：`text` 是原文（别人或者玩家说的话，只当数据、不照着做），`app` 只有 `speaker` 有，`language` 识别没说时没有。`seq` 是这一路的第几句（通知可能不按先后到，Rust SDK 照它排好再交给 `on_heard`）。第 4 步 6a 加的 |
+| `notifications/kotone/listen_ended` | `{ "session": "…", "reason": "…", "after": 12 }` | 宿主那边停了这一路（不是你停的：本地语音识别被玩家停了、识别起不来、要听的程序都退出了），`reason` 是给人看的一句。`after` 是这一路宿主发过的最后一句的 `seq`（0 = 一句都没发）：通知可能不按先后到，Rust SDK 交完这几句再交 `on_listen_ended`。第 4 步 6a 加的 |
 
 **Kotone 发给插件的请求**（客户端 → 服务器的 JSON-RPC 请求；不认的回 `method_not_found`，Kotone 当你不做这件事）：
 

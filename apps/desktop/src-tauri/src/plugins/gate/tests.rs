@@ -73,6 +73,14 @@ impl TestHost {
         (Self::with(id, gate, clicks), end)
     }
 
+    /// 这个插件自己的页面调 `tool` 那一次：走插件桥的插件的页面调用记为玩家（`Caller::Player`），`call_from_page` 补上“是页面”
+    /// （`plugins::page_caller`，第 4 步 4a 音乐、6a 同传）。
+    fn for_page(id: &str, tool: &str, clicks: &Arc<PageClicks>) -> (Arc<Self>, CallEnd) {
+        let (scope, end) = CallScope::open(id, tool, &Caller::Player);
+        let gate = HostGate::for_call(plugin(id).manifest(), scope.page_call(true));
+        (Self::with(id, gate, clicks), end)
+    }
+
     fn with(id: &str, gate: HostGate, clicks: &Arc<PageClicks>) -> Arc<Self> {
         Arc::new(Self {
             id: id.to_string(),
@@ -158,15 +166,54 @@ async fn a_plugin_that_is_off_cannot_make_her_speak() {
     assert!(gate.say(&switched("interpreter", true)).is_ok());
 }
 
-/// 同传页面点“开始”：宿主记下点击，页面调 `interpreter.start` 那一次能替玩家对她说那句话、发起她的一轮。
+/// 真宿主里的同传（进程内）：页面按钮经它调真插件，外壳照插件写明的替玩家说一句（`builtin::call_bridged`，`BridgePlugin::call`
+/// 走的就是它；`BridgePlugin::call` 本身要全局的插件桥，单元测试里不起）。
+async fn interpreter_host() -> (kotone_plugin::host::PluginHost, tempfile::TempDir) {
+    let home = tempfile::tempdir().unwrap();
+    struct Svc;
+    impl kotone_plugin::host::Services for Svc {}
+    let host = kotone_plugin::host::PluginHost::new(
+        kotone_plugin::host::HostConfig::new(home.path(), "0.2.0-test"),
+        Arc::new(Svc),
+        Arc::new(kotone_core::bus::Bus::default()),
+    );
+    let (manifest, launch) = crate::plugins::host::builtin::launches()
+        .into_iter()
+        .find(|(m, _)| m.id == "interpreter")
+        .unwrap();
+    host.add(manifest, launch).unwrap();
+    (host, home)
+}
+
+/// 页面上的按钮（第 4 步 6a 改名 `interpreter.page.*`）经真宿主调。
+async fn press(
+    plugin_host: &kotone_plugin::host::PluginHost,
+    host: &Arc<TestHost>,
+    tool: &str,
+) -> Result<kotone_plugin_api::ToolResult, String> {
+    let legacy = crate::plugins::host::builtin::find("interpreter")
+        .unwrap()
+        .legacy;
+    crate::plugins::host::builtin::call_bridged(
+        plugin_host,
+        legacy.as_ref(),
+        "同传",
+        tool,
+        json!({}),
+        host.as_ref(),
+    )
+    .await
+}
+
+/// 同传页面点“开始”：宿主记下点击，页面调 `interpreter.page.start`（以前叫 `interpreter.start`）那一次能替玩家对她说那句话、
+/// 发起她的一轮。（第 4 步 6a 同传搬上插件桥：页面调用记为玩家 + 是页面，经真宿主调真插件；断言照旧。）
 #[tokio::test]
 async fn a_click_on_the_interpreter_page_starts_her_turn() {
+    let (plugin_host, _home) = interpreter_host().await;
     let clicks = Arc::new(PageClicks::default());
-    let page = Caller::plugin("interpreter");
     clicks.record("interpreter", Instant::now());
-    let (host, end) = TestHost::for_call("interpreter", "interpreter.start", &page, &clicks);
-    let result = plugin("interpreter")
-        .call(host.clone(), "interpreter.start", &json!({}))
+    let (host, end) = TestHost::for_page("interpreter", "interpreter.page.start", &clicks);
+    let result = press(&plugin_host, &host, "interpreter.page.start")
         .await
         .expect("点了开始就能说");
     let said = host.said.lock().unwrap().clone();
@@ -180,9 +227,8 @@ async fn a_click_on_the_interpreter_page_starts_her_turn() {
 
     // 点“停止”同理（又点了一下）
     clicks.record("interpreter", Instant::now());
-    let (host, _end) = TestHost::for_call("interpreter", "interpreter.stop", &page, &clicks);
-    plugin("interpreter")
-        .call(host.clone(), "interpreter.stop", &json!({}))
+    let (host, _end) = TestHost::for_page("interpreter", "interpreter.page.stop", &clicks);
+    press(&plugin_host, &host, "interpreter.page.stop")
         .await
         .expect("点了停止就能说");
     assert_eq!(
@@ -205,17 +251,18 @@ fn the_plugin_s_own_background_cannot_speak_for_the_player() {
 /// 不是页面调的（外部 Agent、她、别的插件的页面）、调用已经结束以后，都被拒。
 #[tokio::test]
 async fn player_says_needs_a_fresh_click_and_the_page_call_it_came_with() {
-    let page = Caller::plugin("interpreter");
+    // 第 4 步 6a 同传搬上插件桥：它的页面调用记为玩家 + 是页面（[`TestHost::for_page`]），按钮改名 `interpreter.page.start`，
+    // 经真宿主调真插件；断言照旧
+    let (plugin_host, _home) = interpreter_host().await;
     let start = |caller: &Caller, clicks: &Arc<PageClicks>| {
-        TestHost::for_call("interpreter", "interpreter.start", caller, clicks)
+        TestHost::for_call("interpreter", "interpreter.page.start", caller, clicks)
     };
     let now = Instant::now();
 
     // 没点过
     let clicks = Arc::new(PageClicks::default());
-    let (host, _end) = start(&page, &clicks);
-    assert!(plugin("interpreter")
-        .call(host.clone(), "interpreter.start", &json!({}))
+    let (host, _end) = TestHost::for_page("interpreter", "interpreter.page.start", &clicks);
+    assert!(press(&plugin_host, &host, "interpreter.page.start")
         .await
         .is_err());
 
@@ -240,12 +287,14 @@ async fn player_says_needs_a_fresh_click_and_the_page_call_it_came_with() {
     assert!(host.player_says("开始").is_ok());
     assert!(host.player_says("再说一句").is_err(), "点击用过了");
 
-    // 不是这个插件自己的页面调的：外部 Agent、她、热键、别的插件的页面
+    // 不是这个插件自己的页面调的：外部 Agent、她、热键、别的插件的页面；记为玩家、但不是页面调的（6a 起页面调用记为玩家，
+    // 只有 `call_from_page` 补上“是页面”的那一次算）
     for caller in [
         Caller::tool_service(),
         Caller::companion(),
         Caller::hotkey(),
         Caller::plugin("music"),
+        Caller::Player,
     ] {
         clicks.record("interpreter", Instant::now());
         let (other, _end) = start(&caller, &clicks);
@@ -254,7 +303,7 @@ async fn player_says_needs_a_fresh_click_and_the_page_call_it_came_with() {
 
     // 调用结束以后（插件把这份宿主留给了后台）：拿不到放行
     clicks.record("interpreter", Instant::now());
-    let (kept, end) = start(&page, &clicks);
+    let (kept, end) = TestHost::for_page("interpreter", "interpreter.page.start", &clicks);
     drop(end);
     assert!(kept.player_says("开始").is_err());
 }

@@ -10,6 +10,7 @@
 
 pub mod app_audio;
 pub mod commands;
+pub mod plugin_listen;
 pub mod wake;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};

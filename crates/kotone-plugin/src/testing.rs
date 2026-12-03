@@ -11,6 +11,11 @@
 //! - **记录插件发了什么**：事件（[`FakeHost::events`]）、状态（[`FakeHost::state`]）、日志（[`FakeHost::logs`]）、数据源
 //!   （[`FakeHost::sources`]）、问玩家（[`FakeHost::asks`]）、被拒的桥请求（[`FakeHost::refused`]）；
 //! - **发“停下”**（[`FakeHost::stop`]）；
+//! - **听**（第 4 步 6a，`kotone/listen.start`）：放行的规矩和 Kotone 一样（只给内置插件、只在工具调用里、声明了扬声器 / 麦克风、
+//!   插件开着、权限表“只读”让——后两样照 [`Fake::plugin_off`]、[`Fake::read_denied`]；同时最多 4 路），假宿主不录音，测试自己
+//!   “说一句”（[`FakeHost::hear`]）交给插件；玩家按着呼叫键 / 说话键时（[`FakeHost::set_player_talking`]）麦克风那一路的不收，
+//!   和 Kotone 一样；在听哪几路（[`FakeHost::listening`]），宿主停一路（[`FakeHost::end_listen`]），玩家关了插件
+//!   （[`FakeHost::disable`]：开着的全停）；
 //! - **设置**（ADR 066 第 2 期）：一开始存着的设置和版本（[`Fake::settings`]、[`Fake::settings_version`]，版本比清单旧就像
 //!   Kotone 一样握手以后先发 `kotone/settings.migrate`，迁完的在 [`FakeHost::stored_settings`]）；插件读 `kotone/settings.get`；
 //!   玩家改了设置（[`FakeHost::set_settings`]，发 `settings_changed`）；保存前测试（[`FakeHost::test_settings`]）；插件报的凭据
@@ -23,6 +28,7 @@
 //! 超了只留最新一帧（到点写进去，查不过的记进日志）；`input.*` 只认这一次的令牌；
 //! 伙伴在不在出声、麦克风要声明共享资源；第三方插件问玩家回 `denied`；工具调用默认 10 秒、报进度延长、总上限 60 秒；
 //! 伙伴的模型、发到游戏聊天只给内置插件、只在工具调用里，发到游戏聊天还要正在调的工具副作用标了 `input`（[`Fake::input_tools`]）；
+//! 开始听同样还要正在调的工具标了这一路的副作用（[`Fake::listen_tools`]）；
 //! 日志只收 warning 以上；参数不对的照样回 `invalid_params`、`not_yours`。
 //!
 //! **不得不不一样的**：凭据存在内存里（[`Fake::secrets`]）；下载、登录小窗、截图识字查完参数以后回 `unavailable`（假宿主
@@ -141,6 +147,16 @@ pub struct Fake {
     pub downloads: BTreeMap<String, Vec<u8>>,
     /// `kotone/download` 回之前先等多久（假的慢网络，默认不等）。
     pub download_delay: Duration,
+    /// 玩家把这个插件关了（读“听和看”一律回 `denied`，和 Kotone 一样）。默认开着。
+    pub plugin_off: bool,
+    /// 权限表不让这个插件读“听和看”（`kotone/listen.start`；回 `denied`、带这句原因）。默认让。
+    pub read_denied: Option<String>,
+    /// 开始听时说用的哪个识别（`kotone/listen.start` 回的 `recognizer`、`online`）。默认本地的 `sensevoice`。
+    pub recognizer: (String, bool),
+    /// 宿主给哪些工具标了开这一路要的副作用（工具全名，哪一路：`Speaker` = `listens-to-game-audio`、`Mic` =
+    /// `listens-to-microphone`；Kotone 里是 `Services::tool_listens`，外壳的内置插件表写着）。`kotone/listen.start` 和 Kotone
+    /// 一样只在正在调的工具里有一个标了这一路时放行。默认空（什么都不放行）。
+    pub listen_tools: Vec<(String, bridge::ListenSource)>,
 }
 
 impl Default for Fake {
@@ -170,6 +186,10 @@ impl Default for Fake {
             input_blocked: Vec::new(),
             downloads: BTreeMap::new(),
             download_delay: Duration::ZERO,
+            plugin_off: false,
+            read_denied: None,
+            recognizer: ("sensevoice".into(), false),
+            listen_tools: Vec::new(),
         }
     }
 }
@@ -290,6 +310,16 @@ struct Recorded {
     player_started: BTreeSet<String>,
     /// 测试中途改的“伙伴在不在出声”（[`FakeHost::set_companion_audible`]；没改过按 [`Fake::companion_audible`]）。
     companion_audible: Option<bool>,
+    /// 正在听的几路（id → 哪一路、哪几个程序）。
+    listens: BTreeMap<String, (bridge::ListenSource, Vec<String>)>,
+    /// 下一路的编号。
+    listen_serial: u64,
+    /// 每一路交过几句（[`bridge::Heard::seq`]）。
+    heard_seq: BTreeMap<String, u64>,
+    /// 玩家按着呼叫键 / 说话键（[`FakeHost::set_player_talking`]）。
+    player_talking: bool,
+    /// 玩家中途关了插件（[`FakeHost::disable`]）。
+    disabled: bool,
 }
 
 /// 插件经桥碰桌面的一下（[`FakeHost::desktop`]）。假宿主只记下来，不真的打开、不真的切前台。
@@ -1058,6 +1088,85 @@ impl FakeClient {
                     audible: now.unwrap_or(fake.companion_audible),
                 })
             }
+            // 听（第 4 步 6a）：和 Kotone 一样只给内置插件、只在工具调用里；参数同一份规矩；声明了资源；插件开着、权限表让
+            method::LISTEN_START => {
+                if !fake.builtin {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "听程序的声音、听麦克风这一版只给 Kotone 自己带的插件（录别的程序、玩家的麦克风是隐私）",
+                    ));
+                }
+                if self.shared.tool_calls.load(Ordering::SeqCst) == 0 {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "开始听只能在工具调用里（插件自己的后台循环里不行）",
+                    ));
+                }
+                let p: bridge::ListenStartParams = params(&request)?;
+                let p = bridge::listen_params(&p)
+                    .map_err(|why| refuse(ErrorKind::InvalidParams, &why))?;
+                // 和 Kotone 一样（`host::connection` 的 `listen_start`）：正在调的工具里要有副作用标了这一路的
+                let marked = self
+                    .shared
+                    .tools_in_call
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .iter()
+                    .any(|tool| fake.listen_tools.contains(&(tool.clone(), p.source)));
+                if !marked {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        format!(
+                            "开始听只能在副作用标了 {} 的工具调用里",
+                            p.source.side_effect()
+                        ),
+                    ));
+                }
+                match p.source {
+                    bridge::ListenSource::Speaker => {
+                        self.needs(ResourceKind::Speaker, "听程序的声音")?
+                    }
+                    bridge::ListenSource::Mic => {
+                        self.needs(ResourceKind::Microphone, "听麦克风")?
+                    }
+                }
+                if fake.plugin_off || self.shared.lock().disabled {
+                    return Err(refuse(ErrorKind::Denied, "插件被玩家关了"));
+                }
+                if let Some(why) = &fake.read_denied {
+                    return Err(refuse(ErrorKind::Denied, why));
+                }
+                let mut recorded = self.shared.lock();
+                if recorded.listens.len() >= bridge::MAX_LISTEN_SESSIONS {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        format!("同时最多听 {} 路", bridge::MAX_LISTEN_SESSIONS),
+                    ));
+                }
+                recorded.listen_serial += 1;
+                let session = format!("{}-{}", p.source.as_str(), recorded.listen_serial);
+                recorded
+                    .listens
+                    .insert(session.clone(), (p.source, p.apps.clone()));
+                reply(bridge::ListenStarted {
+                    session,
+                    source: p.source,
+                    apps: p.apps,
+                    not_running: Vec::new(),
+                    recognizer: fake.recognizer.0.clone(),
+                    online: fake.recognizer.1,
+                })
+            }
+            method::LISTEN_STOP => {
+                let p: bridge::ListenStopParams = params(&request)?;
+                if self.shared.lock().listens.remove(&p.session).is_none() {
+                    return Err(refuse(
+                        ErrorKind::NotYours,
+                        format!("没有 {} 这一路：只能停自己开的、还在听的", p.session),
+                    ));
+                }
+                empty()
+            }
             method::MICROPHONE_STATE => {
                 self.needs(ResourceKind::Microphone, "麦克风在不在用")?;
                 reply(MicrophoneState {
@@ -1724,6 +1833,105 @@ impl FakeHost {
             .await;
     }
 
+    /// 正在听的几路：（id，哪一路，哪几个程序）。
+    pub fn listening(&self) -> Vec<(String, bridge::ListenSource, Vec<String>)> {
+        self.shared
+            .lock()
+            .listens
+            .iter()
+            .map(|(id, (source, apps))| (id.clone(), *source, apps.clone()))
+            .collect()
+    }
+
+    /// 那一路“听到”一句（假宿主不录音：测试替声音说）。没有这一路（停了、没开过）回 false；麦克风那一路在玩家按着呼叫键 /
+    /// 说话键时（[`FakeHost::set_player_talking`]）不收、回 false（和 Kotone 一样，ADR 056）。听扬声器的那一路 `app` 要是它在听的
+    /// 程序之一（没写时是第一个）；麦克风那一路没有程序。收了的发 `notifications/kotone/heard` 给插件，回 true。
+    pub async fn hear(
+        &self,
+        session: &str,
+        app: Option<&str>,
+        text: &str,
+        language: Option<&str>,
+    ) -> bool {
+        let heard = {
+            let mut recorded = self.shared.lock();
+            let recorded = &mut *recorded;
+            let Some((source, apps)) = recorded.listens.get(session) else {
+                return false;
+            };
+            let app = match source {
+                bridge::ListenSource::Mic if recorded.player_talking => return false,
+                bridge::ListenSource::Mic => None,
+                bridge::ListenSource::Speaker => match app {
+                    Some(app) if apps.iter().any(|a| a.eq_ignore_ascii_case(app)) => {
+                        Some(app.to_string())
+                    }
+                    Some(_) => return false,
+                    None => apps.first().cloned(),
+                },
+            };
+            let source = *source;
+            let seq = recorded.heard_seq.entry(session.to_string()).or_insert(0);
+            *seq += 1;
+            bridge::Heard {
+                session: session.to_string(),
+                seq: *seq,
+                source,
+                app,
+                text: text.to_string(),
+                language: language.map(str::to_string),
+                at_ms: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0),
+            }
+        };
+        let note = CustomNotification::new(
+            bridge::notification::HEARD,
+            Some(serde_json::to_value(heard).unwrap_or_default()),
+        );
+        self.peer
+            .send_notification(ClientNotification::CustomNotification(note))
+            .await
+            .is_ok()
+    }
+
+    /// 玩家按着（`true`）/ 松开了呼叫键、说话键：按着时麦克风那一路的句子不收（[`FakeHost::hear`]）。
+    pub fn set_player_talking(&self, talking: bool) {
+        self.shared.lock().player_talking = talking;
+    }
+
+    /// 宿主停了一路（本地语音识别被停了这类）：去掉、发 `notifications/kotone/listen_ended`。没有这一路回 false。
+    pub async fn end_listen(&self, session: &str, reason: &str) -> bool {
+        let after = {
+            let mut recorded = self.shared.lock();
+            if recorded.listens.remove(session).is_none() {
+                return false;
+            }
+            recorded.heard_seq.get(session).copied().unwrap_or(0)
+        };
+        let ended = bridge::ListenEnded {
+            session: session.to_string(),
+            reason: reason.to_string(),
+            after,
+        };
+        let note = CustomNotification::new(
+            bridge::notification::LISTEN_ENDED,
+            Some(serde_json::to_value(ended).unwrap_or_default()),
+        );
+        self.peer
+            .send_notification(ClientNotification::CustomNotification(note))
+            .await
+            .is_ok()
+    }
+
+    /// 玩家把插件关了：开着的“听”全停（Kotone 停掉插件时一样，录音不留），之后再开回 `denied`。
+    pub fn disable(&self) {
+        let mut recorded = self.shared.lock();
+        recorded.disabled = true;
+        recorded.listens.clear();
+    }
+
     /// 存着的设置（短名 → 值）和版本（迁过的是迁完的）。
     pub fn stored_settings(&self) -> (serde_json::Map<String, Value>, u32) {
         let recorded = self.shared.lock();
@@ -1900,8 +2108,9 @@ impl FakeHost {
     /// 关掉（断开连接，等插件结束）。
     pub async fn close(self) {
         self.ct.cancel();
-        // 连接断了：待写的那份丢掉（和真宿主一样）
+        // 连接断了：待写的那份丢掉、开着的“听”全停（和真宿主一样）
         self.shared.lock().state_writes.drop_pending();
+        self.shared.lock().listens.clear();
         if let Some(running) = self.running.lock().await.take() {
             let _ = running.cancel().await;
         }

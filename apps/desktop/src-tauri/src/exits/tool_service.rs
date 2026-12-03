@@ -159,7 +159,8 @@ fn player_only(caller: &kotone_core::catalog::Caller, tool: &str, _args: &Value)
 fn page_buttons_that_speak_for_the_player_are_refused_before_asking() {
     use kotone_core::catalog::Caller;
     let agent = Caller::external_connection("Claude", "c-123");
-    for tool in ["interpreter.start", "interpreter.stop"] {
+    // 第 4 步 6a 同传搬上插件桥：页面的三个按钮改名（以前 `interpreter.start / stop / status`，名字让给了“开始听”那几个新工具）
+    for tool in ["interpreter.page.start", "interpreter.page.stop"] {
         let reason = player_only(&agent, tool, &serde_json::json!({})).expect(tool);
         assert!(
             reason.contains("同传") && reason.contains("玩家"),
@@ -167,18 +168,27 @@ fn page_buttons_that_speak_for_the_player_are_refused_before_asking() {
         );
     }
     assert_eq!(
-        player_only(&agent, "interpreter.status", &serde_json::json!({})),
+        player_only(&agent, "interpreter.page.status", &serde_json::json!({})),
         None,
         "只读的页面工具照旧（先问）"
     );
     assert_eq!(
         player_only(
             &Caller::plugin("interpreter"),
-            "interpreter.start",
+            "interpreter.page.start",
             &serde_json::json!({})
         ),
         None,
         "它自己的页面照旧"
+    );
+    // 走插件桥以后它自己的页面调用记为玩家（`plugins::page_caller`）：一样不在这里拒
+    assert_eq!(
+        player_only(
+            &Caller::Player,
+            "interpreter.page.start",
+            &serde_json::json!({})
+        ),
+        None
     );
 }
 

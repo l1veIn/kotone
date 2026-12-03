@@ -55,27 +55,35 @@ export function interpreterPrefs(settings: Settings | null | undefined, targets:
   };
 }
 
-/** 存一部分偏好。 */
+/**
+ * 设置的格式版本：和插件清单 `[settings] version` 一样（`plugins/interpreter/src/upgrade.rs` 的 `SETTINGS_VERSION`，外壳
+ * `plugins/interpreter.rs` 的测试锁着）。存的时候一起写上：启动时的升级只迁版本 0 的老设置，不写的话这里存的（新装的玩家第一次存）
+ * 下次启动会被当成老设置恢复默认（第 4 步 6a 审查 4）。
+ */
+export const SETTINGS_VERSION = 1;
+
+/** 存一部分偏好（连同设置的格式版本）。 */
 export async function saveInterpreter(patch: Partial<InterpreterPrefs>): Promise<void> {
-  settingsStore.set(await updateSettings({ plugins: { [PLUGIN_ID]: { settings: patch } } }));
+  settingsStore.set(await updateSettings({ plugins: { [PLUGIN_ID]: { settings: patch, settingsVersion: SETTINGS_VERSION } } }));
 }
 
 /** 状态；插件关着时 null。 */
 export async function interpreterStatus(): Promise<InterpreterStatus | null> {
-  const result = await pluginCall(PLUGIN_ID, "interpreter.status");
+  const result = await pluginCall(PLUGIN_ID, "interpreter.page.status");
   const content = result.content as (InterpreterStatus & { status?: string; text?: string }) | null;
   if (content?.status === "disabled") return null;
-  if (!Array.isArray(content?.targets)) throw new Error(content?.text ?? "interpreter.status");
+  if (!Array.isArray(content?.targets)) throw new Error(content?.text ?? "interpreter.page.status");
   return content;
 }
 
 /** 替玩家对她说一句（开始 / 停止同传）；回替玩家说了什么。插件关着时报错。 */
-async function say(tool: "interpreter.start" | "interpreter.stop"): Promise<string> {
+async function say(tool: "interpreter.page.start" | "interpreter.page.stop"): Promise<string> {
   const result = await pluginCall(PLUGIN_ID, tool);
   const content = result.content as { said?: string; status?: string; text?: string } | null;
   if (!content?.said) throw new Error(content?.text ?? content?.status ?? tool);
   return content.said;
 }
 
-export const interpreterStart = () => say("interpreter.start");
-export const interpreterStop = () => say("interpreter.stop");
+// 第 4 步 6a 同传搬上插件桥：页面的三个按钮改名 `interpreter.page.*`（以前的名字让给了“开始听”那几个新工具）
+export const interpreterStart = () => say("interpreter.page.start");
+export const interpreterStop = () => say("interpreter.page.stop");

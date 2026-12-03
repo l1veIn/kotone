@@ -3,7 +3,9 @@
 //! - 默认需要询问：改设置与配置、删除、退出 / 重启、管理员提权、开机自启、下载模型、
 //!   **AI 新写的程序第一次运行**（`automation.run` 带 `source`）；读状态、截图、识别、播报、
 //!   提醒、打字、运行已保存的自动化、停止，直接执行；不认识的副作用标记一律询问。
-//! - 一共 61 条：默认允许的 30 种副作用（ADR 073 第 2 期加了第 31 种 `writes-config`：她经配置目录改非敏感配置，不在 059 的快照里）、默认要问的 28 种，加上 `.delete` / `.clear` 结尾、AI 新写的程序、不认识的标记三条
+//! - 一共 63 条：默认允许的 32 种副作用（059 的快照里是 30 种；ADR 073 第 2 期加了第 31 种 `writes-config`：她经配置目录改
+//!   非敏感配置；第 4 步 6a 加了第 32 种 `listens-to-microphone`：ADR 056“读麦克风算只读”，和听程序的声音一样直接做；这两种
+//!   都不在快照里）、默认要问的 28 种、加上 `.delete` / `.clear` 结尾、AI 新写的程序、不认识的标记三条
 //!   （快照 `apps/desktop/src-tauri/src/foundation/snapshots/059-permissions-before.json` 逐条锁住）。
 
 use super::{Decision, Request};
@@ -37,6 +39,9 @@ const ALLOWED_EFFECTS: &[&str] = &[
     "delegates-task",
     "stops-task",
     "listens-to-game-audio",
+    // 第 4 步 6a（同传插件的 interpreter.mic.start）：ADR 056“读麦克风算‘只读’。不另加限制，但‘谁在听’一定显示在悬浮窗上”，
+    // 和听程序的声音同一个标准，默认直接做（悬浮窗写着哪个插件在听你的麦克风）
+    "listens-to-microphone",
     // 请玩家粘贴 Key：输入框本身就是玩家的同意，Key 不经过模型。
     "requests-credentials",
     // ADR 026：联网搜索、读网页。只读、每次 0.005 元；网页由 DeepSeek 的服务器去抓，碰不到本机。

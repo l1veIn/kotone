@@ -88,7 +88,8 @@ test("interpreter is a plugin: on by default, set the program, language and disp
   });
 });
 
-// ADR 061 第 3 期：“开始 / 停止”替你对她说一句，只在你刚在同传页面上点了的那一次里能用。不点、只用脚本点（不是你点的）
+// ADR 061 第 3 期：“开始 / 停止”替你对她说一句，只在你刚在同传页面上点了的那一次里能用（第 4 步 6a 起按钮的工具叫
+// interpreter.page.start / stop：以前的名字让给了“开始听”的新工具，断言照旧）。不点、只用脚本点（不是你点的）
 // 直接调都被拒，她的耳朵不开；之后你真的点“开始”照常。
 test("start and stop speak for you only right after you click on the interpreter page", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 820 });
@@ -104,11 +105,11 @@ test("start and stop speak for you only right after you click on the interpreter
     page.evaluate(`import('/src/lib/plugins.ts').then(p => p.pluginCall('interpreter', '${tool}')).then(() => 'ok', (e) => String(e?.message ?? e))`);
 
   // 没点直接调
-  expect(await call("interpreter.start")).toContain("不能替玩家说话");
-  expect(await call("interpreter.stop")).toContain("不能替玩家说话");
+  expect(await call("interpreter.page.start")).toContain("不能替玩家说话");
+  expect(await call("interpreter.page.stop")).toContain("不能替玩家说话");
   // 脚本点的不算
   await page.evaluate("document.querySelector('[data-testid=\"plugin-page-interpreter\"]').click()");
-  expect(await call("interpreter.start")).toContain("不能替玩家说话");
+  expect(await call("interpreter.page.start")).toContain("不能替玩家说话");
   await expect(listening).toHaveText("没在听");
 
   // 你真的点了“开始”：照常替你说、她开始听
@@ -116,7 +117,7 @@ test("start and stop speak for you only right after you click on the interpreter
   await expect(page.getByText("帮我盯着队友说的话，当同传：听 现在的游戏，每句外语翻成中文，用气泡显示。")).toBeVisible();
   await expect(listening).toHaveText("正在听：TslGame.exe");
   // 那次点击用掉了：接着直接调停止被拒，还在听
-  expect(await call("interpreter.stop")).toContain("不能替玩家说话");
+  expect(await call("interpreter.page.stop")).toContain("不能替玩家说话");
   await expect(listening).toHaveText("正在听：TslGame.exe");
 });
 
