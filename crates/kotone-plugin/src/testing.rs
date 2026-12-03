@@ -20,6 +20,7 @@
 //! 数据开关关着回 `source_off`；状态要有 `[state]`、只写自己的、不带 `watches`、合 Schema、不超过 256 KB，每秒最多直接写 10 次、
 //! 超了只留最新一帧（到点写进去，查不过的记进日志）；`input.*` 只认这一次的令牌；
 //! 伙伴在不在出声、麦克风要声明共享资源；第三方插件问玩家回 `denied`；工具调用默认 10 秒、报进度延长、总上限 60 秒；
+//! 伙伴的模型、发到游戏聊天只给内置插件、只在工具调用里，发到游戏聊天还要正在调的工具副作用标了 `input`（[`Fake::input_tools`]）；
 //! 日志只收 warning 以上；参数不对的照样回 `invalid_params`、`not_yours`。
 //!
 //! **不得不不一样的**：凭据存在内存里（[`Fake::secrets`]）；下载、登录小窗、截图识字查完参数以后回 `unavailable`（假宿主
@@ -116,6 +117,9 @@ pub struct Fake {
     /// 地基的游戏聊天入口（`kotone/game_chat.send`，只给内置插件）回的回执：None = 发出去了（`{ok: true, game, channel}`，照
     /// 请求的频道）；`Some(原因)` = 没发出去（`{ok: false, reason}`）。插件发过的请求在 [`FakeHost::game_chat_calls`]。
     pub game_chat_fails: Option<String>,
+    /// 宿主给哪些工具标了副作用 `input`（替玩家往游戏里打字、按键；Kotone 里是 `Services::tool_types_into_games`，外壳的内置
+    /// 插件表写着）。`kotone/game_chat.send` 和 Kotone 一样只在正在调的工具里有一个在这里面时放行。默认空（什么都不放行）。
+    pub input_tools: Vec<String>,
 }
 
 impl Default for Fake {
@@ -138,6 +142,7 @@ impl Default for Fake {
             settings_version: 0,
             model: None,
             game_chat_fails: None,
+            input_tools: Vec::new(),
         }
     }
 }
@@ -263,6 +268,9 @@ struct Shared {
     seq: AtomicU64,
     /// 正在进行的工具调用（[`FakeHost::call_tool`]）有几个：打开程序、切前台只在有一个在进行时放行，和 Kotone 一样。
     tool_calls: AtomicUsize,
+    /// 正在进行的工具调用调的是哪几个工具（同名的调几次记几次）：发到游戏聊天看它们里有没有副作用标了 `input` 的
+    /// （[`Fake::input_tools`]），和 Kotone 一样。
+    tools_in_call: Mutex<Vec<String>>,
 }
 
 impl Shared {
@@ -747,6 +755,20 @@ impl FakeClient {
                         "发到游戏聊天只能在工具调用里（插件自己的后台循环里不行）",
                     ));
                 }
+                // 和 Kotone 一样（`host::connection` 的 `game_chat`）：正在调的工具里要有副作用标了 `input` 的
+                let typing = self
+                    .shared
+                    .tools_in_call
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .iter()
+                    .any(|tool| fake.input_tools.contains(tool));
+                if !typing {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "发到游戏聊天只能在副作用标了 input 的工具调用里",
+                    ));
+                }
                 let p: GameChatSendParams = params(&request)?;
                 let chars = p.text.trim().chars().count();
                 if chars == 0 || chars > bridge::MAX_GAME_CHAT_CHARS {
@@ -1055,6 +1077,7 @@ impl FakeHost {
             }),
             seq: AtomicU64::new(0),
             tool_calls: AtomicUsize::new(0),
+            tools_in_call: Mutex::new(Vec::new()),
         });
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let plugin = tokio::spawn(async move {
@@ -1150,15 +1173,28 @@ impl FakeHost {
 
     /// 调一个工具（全名）。`Err` = 协议层面没调成（没有这个工具、插件断了）；插件自己说没做成是 `is_error`。
     pub async fn call_tool(&self, name: &str, args: Value) -> Result<ToolResult, String> {
-        /// 一次工具调用在进行（结束、被取消时减一）。
-        struct InFlight<'a>(&'a AtomicUsize);
+        /// 一次工具调用在进行（结束、被取消时减一，调的工具从名单上划掉一次）。
+        struct InFlight<'a>(&'a Shared, String);
         impl Drop for InFlight<'_> {
             fn drop(&mut self) {
-                self.0.fetch_sub(1, Ordering::SeqCst);
+                self.0.tool_calls.fetch_sub(1, Ordering::SeqCst);
+                let mut tools = self
+                    .0
+                    .tools_in_call
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if let Some(at) = tools.iter().position(|t| *t == self.1) {
+                    tools.remove(at);
+                }
             }
         }
         self.shared.tool_calls.fetch_add(1, Ordering::SeqCst);
-        let _in_flight = InFlight(&self.shared.tool_calls);
+        self.shared
+            .tools_in_call
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(name.to_string());
+        let _in_flight = InFlight(&self.shared, name.to_string());
         self.call(name, args, None, false).await.map_err(|e| e.0)?
     }
 

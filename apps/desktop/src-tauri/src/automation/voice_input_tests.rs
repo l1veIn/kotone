@@ -27,6 +27,9 @@ use serde_json::{json, Map, Value};
 use super::program::program_tool;
 use super::ToolRules;
 
+mod modes;
+mod upgrade;
+
 /// “语音输入”那条实例的 id（插件 id + 说明里的 id）。
 const TALK: &str = "voice-input.talk";
 
@@ -122,6 +125,11 @@ struct TalkHost {
     window: Option<u64>,
     /// 插件以外的工具（`config.*`、`game_chat.channel_next`）：照测试给的那一份做（None = 交给插件宿主）。
     extra: Option<Extra>,
+    /// 真的“听”（`modes` 的测试：假麦克风 + mock 引擎 + 脚本化的静音判停）：有就照外壳 `foundation::hearing::listen_once`
+    /// 那样交给它（[`Self::heard`] 不用）。
+    hearing: Option<Arc<kotone_stt::hearing::Hearing>>,
+    /// 什么时候听完、什么时候进了发到游戏聊天（量松开到发的延迟）。
+    marks: Mutex<Vec<(&'static str, std::time::Instant)>>,
 }
 
 /// [`TalkHost::extra`]：工具名、参数 → 结果（不归它管的回 None）。
@@ -148,6 +156,8 @@ impl TalkHost {
             did: Mutex::default(),
             window: None,
             extra: None,
+            hearing: None,
+            marks: Mutex::default(),
         }
     }
 
@@ -220,6 +230,10 @@ impl ScriptHost for TalkHost {
         self.chat_receipt(text, channel).map(drop)
     }
     fn chat_receipt(&self, text: &str, channel: Option<&str>) -> Result<Value, String> {
+        self.marks
+            .lock()
+            .unwrap()
+            .push(("chat", std::time::Instant::now()));
         self.did
             .lock()
             .unwrap()
@@ -288,6 +302,24 @@ impl ScriptHost for TalkHost {
         Some(self.key.clone())
     }
     fn listen(&self, args: &ListenArgs, _: &Cancel) -> Result<Heard, String> {
+        if let Some(hearing) = &self.hearing {
+            self.did
+                .lock()
+                .unwrap()
+                .push(Did::Listen(args.until, args.eval));
+            // 和外壳一样（`foundation::hearing::listen_once`）：先查方式要的键，再交给“听”，阻塞到听完
+            kotone_stt::hearing::orchestrator::check_listen_key(args.until, Some(&self.key))?;
+            let request = kotone_stt::hearing::orchestrator::ListenRequest::new(args, "语音输入")
+                .with_key(Some(self.key.clone()));
+            let hearing = hearing.clone();
+            let heard =
+                tauri::async_runtime::block_on(async move { hearing.listen_once(request).await });
+            self.marks
+                .lock()
+                .unwrap()
+                .push(("listened", std::time::Instant::now()));
+            return heard;
+        }
         let mut did = self.did.lock().unwrap();
         did.push(Did::Listen(args.until, args.eval));
         let listened = did.iter().filter(|d| matches!(d, Did::Listen(..))).count();

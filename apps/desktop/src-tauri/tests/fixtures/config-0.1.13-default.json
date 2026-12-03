@@ -1,0 +1,116 @@
+{
+  "hotkey": {
+    "key": "CapsLock",
+    "mode": "toggle"
+  },
+  "hotkeyBackend": "auto",
+  "audioDeviceId": "default",
+  "sttEngine": "sherpa-streaming",
+  "activeModelId": "sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20",
+  "modelConfigs": {},
+  "engineOptions": {
+    "sherpa-streaming": {
+      "provider": "cpu"
+    }
+  },
+  "autoSend": false,
+  "activeProfileId": "lol",
+  "language": "zh",
+  "evalRecording": false,
+  "interactionMode": "push-to-talk",
+  "vadSilenceMs": 700,
+  "runAsAdminOnStart": false,
+  "channelCycleHotkey": "Shift+CapsLock",
+  "resendLastHotkey": "",
+  "togglePostProcessingHotkey": "",
+  "cyclePostProcessingHotkey": "",
+  "runtimeToggleHotkey": "",
+  "adminPromptDismissed": false,
+  "autoAdminPromptDismissed": false,
+  "history": {
+    "mode": "capped",
+    "maxRecords": 1000,
+    "includeAudio": false,
+    "dir": ""
+  },
+  "ui": {
+    "firstRunCompleted": true,
+    "autoStart": false
+  },
+  "models": {
+    "dir": ""
+  },
+  "download": {
+    "source": "auto",
+    "ghProxy": "https://ghfast.top/"
+  },
+  "overlay": {
+    "visibility": "on_demand",
+    "style": "capsule",
+    "position": "auto",
+    "draggable": false,
+    "clickThrough": true
+  },
+  "soundFeedback": {
+    "record": {
+      "enabled": true,
+      "volume": 60,
+      "soundId": "rise"
+    },
+    "send": {
+      "enabled": true,
+      "volume": 60,
+      "soundId": "fall"
+    }
+  },
+  "vad": {
+    "threshold": 0.5,
+    "minSpeechMs": 50,
+    "minSilenceMs": 50
+  },
+  "hotwordsScore": 3.5,
+  "postProcessing": {
+    "enabled": true,
+    "activePipelineId": "blocklist",
+    "pipelines": [
+      {
+        "id": "blocklist",
+        "displayName": "屏蔽词",
+        "steps": [
+          {
+            "id": "blocklist-1",
+            "processorId": "builtin.blocklist-filter",
+            "enabled": true,
+            "config": {},
+            "timeoutMs": 5000,
+            "onError": "required"
+          }
+        ]
+      }
+    ]
+  },
+  "connections": [],
+  "diagnostics": {
+    "recording": true
+  },
+  "assistant": {
+    "hotkey": "",
+    "interactionMode": "push-to-talk",
+    "connectionId": "",
+    "defaultDelivery": [
+      "voice",
+      "danmaku"
+    ],
+    "voiceId": "",
+    "speechVolume": 80,
+    "speechRate": 0,
+    "speechEngine": "system",
+    "kokoroVoiceId": "kokoro:zf_001",
+    "danmakuDurationMs": 8000,
+    "danmakuSpeedPxPerSec": 160,
+    "danmakuFontSize": 32,
+    "danmakuTopOffsetPx": 120,
+    "danmakuColor": "#FFFFFF",
+    "danmakuEmote": "none"
+  }
+}

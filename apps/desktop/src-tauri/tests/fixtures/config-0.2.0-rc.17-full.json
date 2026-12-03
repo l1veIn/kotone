@@ -1,0 +1,252 @@
+{
+  "activeModelId": "",
+  "activeProfileId": "lol",
+  "adminPromptDismissed": false,
+  "adminPromptRevision": 0,
+  "agent": {
+    "autoCards": {
+      "enabled": true,
+      "popup": true
+    },
+    "chatEffort": "",
+    "compactAtTokens": 64000,
+    "gameEffort": "",
+    "hiddenAutomations": [],
+    "identity": {
+      "avatar": "",
+      "name": ""
+    },
+    "matchRecap": true,
+    "permissions": {
+      "mode": "default",
+      "rules": {}
+    },
+    "progressSpeech": true,
+    "roleId": "kotone",
+    "safetyCheck": true,
+    "subagents": {
+      "model": ""
+    }
+  },
+  "assistant": {
+    "bubble": {
+      "alsoDanmaku": false,
+      "bubbleSeconds": 3,
+      "corner": "bottom-right",
+      "enabled": true,
+      "miniMaxHeightPercent": 75,
+      "miniSeconds": 5,
+      "miniWidth": 360,
+      "offsetY": 0,
+      "position": null
+    },
+    "callHotkeyDefaulted": true,
+    "callHotkeyRevision": 1,
+    "callIdleSeconds": 30,
+    "callMode": "auto",
+    "companion": {
+      "autoSend": true,
+      "quickMessages": []
+    },
+    "connectionId": "",
+    "danmakuColor": "#FFFFFF",
+    "danmakuDurationMs": 8000,
+    "danmakuEmote": "none",
+    "danmakuFontSize": 32,
+    "danmakuSpeedPxPerSec": 160,
+    "danmakuTopOffsetPx": 120,
+    "defaultDelivery": [
+      "voice",
+      "danmaku"
+    ],
+    "echoCancellation": true,
+    "followUpSeconds": 8,
+    "hotkey": "Ctrl+Backquote",
+    "interactionMode": "push-to-talk",
+    "kokoroVoiceId": "kokoro:zf_001",
+    "route": "reminders",
+    "speechEngine": "system",
+    "speechRate": 0,
+    "speechVolume": 80,
+    "ttsModelId": "",
+    "voiceId": "",
+    "wake": {
+      "ack": "voice",
+      "enabled": false,
+      "noSpeechTimeoutMs": 5000,
+      "phrase": "qinyin-qinyin",
+      "sensitivity": "normal"
+    }
+  },
+  "audioDeviceId": "default",
+  "autoAdminPromptDismissed": false,
+  "autoSend": false,
+  "automationStopHotkey": "Ctrl+Shift+F12",
+  "browser": {
+    "enabled": true,
+    "extensions": []
+  },
+  "connections": [],
+  "diagnostics": {
+    "recording": true
+  },
+  "download": {
+    "ghProxy": "https://ghfast.top/",
+    "source": "auto"
+  },
+  "engineOptions": {
+    "sherpa-streaming": {
+      "provider": "cpu"
+    }
+  },
+  "evalRecording": true,
+  "hotkey": {
+    "key": "CapsLock",
+    "mode": "toggle"
+  },
+  "hotkeyBackend": "auto",
+  "hotkeys": {
+    "bindings": [
+      {
+        "command": "kotone.call",
+        "key": "Ctrl+Backquote",
+        "mode": "hold"
+      },
+      {
+        "command": "kotone.stop",
+        "key": "Ctrl+Shift+F12"
+      },
+      {
+        "command": "voice-input.talk",
+        "key": "CapsLock",
+        "mode": "auto",
+        "when": "game"
+      },
+      {
+        "command": "voice-input.talk",
+        "key": "F9",
+        "mode": "one-shot",
+        "when": "game:lol"
+      },
+      {
+        "command": "voice-input.channel-cycle",
+        "key": "Shift+CapsLock"
+      },
+      {
+        "command": "voice-input.resend-last",
+        "key": "Alt+R"
+      },
+      {
+        "command": "voice-input.post-process-toggle",
+        "key": "Alt+P"
+      },
+      {
+        "command": "kotone.call",
+        "id": "q1",
+        "key": "Ctrl+1",
+        "label": "看小地图",
+        "say": "看看小地图"
+      }
+    ],
+    "holdMs": 300
+  },
+  "hotwordsScore": 3.5,
+  "interactionMode": "dictation",
+  "language": "zh",
+  "lowerSpeakerVolumeWhileListening": false,
+  "modelConfigs": {},
+  "models": {
+    "dir": ""
+  },
+  "ocr": {
+    "activeModelId": ""
+  },
+  "plugins": {
+    "lol": {
+      "enabled": true,
+      "riskSeen": 1
+    },
+    "voice-input": {
+      "enabled": true,
+      "settings": {
+        "channelCycleHotkey": "Shift+CapsLock",
+        "cyclePostProcessingHotkey": "",
+        "history": {
+          "dir": "",
+          "includeAudio": true,
+          "maxRecords": 1000,
+          "mode": "keep-all"
+        },
+        "overlay": {
+          "clickThrough": true,
+          "draggable": false,
+          "position": "auto",
+          "style": "capsule",
+          "visibility": "on_demand"
+        },
+        "postProcessing": {
+          "activePipelineId": "blocklist",
+          "enabled": true,
+          "pipelines": [
+            {
+              "displayName": "屏蔽词",
+              "id": "blocklist",
+              "steps": [
+                {
+                  "config": {},
+                  "enabled": true,
+                  "id": "blocklist-1",
+                  "onError": "required",
+                  "processorId": "builtin.blocklist-filter",
+                  "timeoutMs": 5000
+                }
+              ]
+            }
+          ]
+        },
+        "resendLastHotkey": "Alt+R",
+        "togglePostProcessingHotkey": "Alt+P"
+      }
+    }
+  },
+  "runAsAdminOnStart": true,
+  "runtimeToggleHotkey": "",
+  "search": {
+    "activeModelId": ""
+  },
+  "soundFeedback": {
+    "record": {
+      "enabled": true,
+      "soundId": "rise",
+      "volume": 60
+    },
+    "send": {
+      "enabled": true,
+      "soundId": "fall",
+      "volume": 60
+    }
+  },
+  "sttEngine": "sherpa-streaming",
+  "toolService": {
+    "enabled": false,
+    "ocr": {}
+  },
+  "ui": {
+    "autoStart": true,
+    "callKeyChosen": true,
+    "firstRunCompleted": true,
+    "legacyUpgrade": "notNeeded",
+    "sidebar": {
+      "hidden": [],
+      "order": []
+    },
+    "startPage": "",
+    "updatePromptDisabled": false
+  },
+  "vad": {
+    "minSilenceMs": 50,
+    "minSpeechMs": 50,
+    "threshold": 0.5
+  },
+  "vadSilenceMs": 1200
+}

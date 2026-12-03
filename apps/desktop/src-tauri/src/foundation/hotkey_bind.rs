@@ -227,6 +227,30 @@ pub(crate) fn remember_upgrade_notes(notes: &[String]) {
     }
 }
 
+/// [`remember_upgrade_notes`]，已经记过的同一句不再记（每次启动都会再试的那几笔，例如没搬成的原因）。
+pub(crate) fn remember_upgrade_notes_once(notes: &[String]) {
+    let path = kotone_core::settings::kotone_dir().join("upgrade-notes.json");
+    remember_upgrade_notes(&new_upgrade_notes(&path, notes));
+}
+
+/// `notes` 里 `path`（`upgrade-notes.json`）还没记过的几句（同一次里重复的也只留一句）。
+pub(crate) fn new_upgrade_notes(path: &std::path::Path, notes: &[String]) -> Vec<String> {
+    let known: Vec<Value> = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let mut fresh: Vec<String> = Vec::new();
+    for note in notes {
+        let seen = known
+            .iter()
+            .any(|n| n.get("what").and_then(Value::as_str) == Some(note.as_str()));
+        if !seen && !fresh.contains(note) {
+            fresh.push(note.clone());
+        }
+    }
+    fresh
+}
+
 fn current(app: &AppHandle) -> Settings {
     app.state::<crate::SharedState>()
         .settings

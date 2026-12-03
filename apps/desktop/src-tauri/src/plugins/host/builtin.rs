@@ -51,6 +51,30 @@ pub struct Builtin {
     pub skills: &'static [(&'static str, &'static str)],
 }
 
+/// 内置插件“带的自动化记成实例以后、给新实例绑默认键以前”要做的事：外壳、自动化库 → 不要绑新装默认键的实例
+/// （`<插件>.<自动化>`）。做升级搬迁这类只有那个插件懂的事。
+pub type AfterInstances =
+    fn(&tauri::AppHandle, &kotone_script::library::AutomationLibrary) -> Vec<String>;
+
+/// 登记了 [`AfterInstances`] 的内置插件（不写进 [`BUILTINS`]：那张表测试里到处用，放进去会把外壳的热键登记、对话框一路链进
+/// 测试程序，Windows 上测试程序起不来）。
+const AFTER_INSTANCES: &[AfterInstances] = &[
+    // 语音输入：0.1 / rc 的说话键和另外四个键搬过来（ADR 072，第 4 步 2c）
+    crate::plugins::voice_input::move_old_hotkeys,
+];
+
+/// 插件带的自动化记成实例以后（`automation::bundled::refresh`）：挨个调内置插件登记的 [`AfterInstances`]，合起来返回不要绑新装
+/// 默认键的实例。
+pub fn after_instances(
+    app: &tauri::AppHandle,
+    library: &kotone_script::library::AutomationLibrary,
+) -> Vec<String> {
+    AFTER_INSTANCES
+        .iter()
+        .flat_map(|hook| hook(app, library))
+        .collect()
+}
+
 /// 现在的内置插件（按插件页的顺序）。
 pub const BUILTINS: &[Builtin] = &[
     Builtin {

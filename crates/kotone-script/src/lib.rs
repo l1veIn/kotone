@@ -1041,6 +1041,8 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
                     .map_err(mlua::Error::runtime)?;
             // 这一句录进评测录档（设置 evalRecording 开着时才录；语音输入的自动化写它，ADR 070 第 2 期）
             args.eval = opt::<bool>(&opts, "eval")?.unwrap_or(false);
+            // 一直没开口也不提前收起（语音输入的“说一句就走”“一直听”照 0.1 写它，第 4 步 2c）
+            args.keep_waiting = opt::<bool>(&opts, "keep_waiting")?.unwrap_or(false);
             s.deadline_check()?;
             let heard = s.host_result(s.host.listen(&args, &s.cancel))?;
             // 程序被停：听着的那一句返回了 cancelled，程序到这里就记成已取消（Esc 取消的照旧把 {cancelled = true} 交给程序）

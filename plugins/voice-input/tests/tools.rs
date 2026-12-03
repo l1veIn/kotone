@@ -18,6 +18,12 @@ fn dirs(root: &Path) -> Dirs {
     }
 }
 
+/// 宿主给语音输入的工具标的副作用 `input`（和外壳的内置插件表一样，`apps/desktop/src-tauri/src/plugins/host/builtin.rs`：只有
+/// 重发替玩家往游戏里打字）。假宿主照它放行 `kotone/game_chat.send`，和 Kotone 一样（第 2c 期）。
+fn input_tools() -> Vec<String> {
+    vec!["voice-input.resend".into()]
+}
+
 /// 起一个语音输入插件：`model` 是假模型（None = 没有 Key；`{input}` 换成发给它的那句），`settings` 是玩家存的设置。
 async fn host(root: &Path, model: Option<Result<&str, &str>>, settings: Value) -> FakeHost {
     FakeHost::start_with(
@@ -27,6 +33,7 @@ async fn host(root: &Path, model: Option<Result<&str, &str>>, settings: Value) -
             dirs: Some(dirs(root)),
             model: model.map(|m| m.map(str::to_string).map_err(str::to_string)),
             settings: settings.as_object().cloned().unwrap_or_default(),
+            input_tools: input_tools(),
             ..Fake::default()
         },
     )
@@ -479,6 +486,7 @@ async fn resend_goes_through_the_game_chat_entry_and_marks_the_record() {
             builtin: true,
             dirs: Some(dirs(root.path())),
             game_chat_fails: Some("游戏不在前台".into()),
+            input_tools: input_tools(),
             ..Fake::default()
         },
     )

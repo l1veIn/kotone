@@ -659,6 +659,37 @@ async fn nothing_said_ends_a_silence_listen_early() {
     assert_eq!(f.orch.state(), OrchestratorState::Idle);
 }
 
+/// 调用方说了一直等（`keep_waiting`，语音输入的“说一句就走”“一直听”照 0.1 写它，第 4 步 2c）：一直没开口不提前收起，等到再按一下
+/// 这个键（或 timeout）；没写的照旧提前收起（上一条，呼叫键也一样）。
+#[tokio::test]
+async fn keep_waiting_does_not_end_without_speech() {
+    let mut engines = EngineRegistry::new();
+    kotone_stt::register_builtin(&mut engines);
+    let mut settings = settings_for("mock-stream");
+    settings.assistant.wake.no_speech_timeout_ms = 400;
+    let f = fixture_with(engines, settings, Some(0), true).await;
+    let mut args = ListenArgs::check(Some("silence"), Some(30.0), Vec::new()).unwrap();
+    args.keep_waiting = true;
+    let key = ThisKey::pressed_now(Press::Hold);
+    key.release();
+    let listen = spawn_listen(
+        &f,
+        ListenRequest::new(&args, WHO).with_key(Some(key.clone())),
+    );
+    wait_listening(&f).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(
+        f.orch.state(),
+        OrchestratorState::Listening,
+        "一直没开口也接着等"
+    );
+    assert!(!f.emitter.has(kotone_stt::hearing::streams::VAD_NO_SPEECH));
+    assert!(!listen.is_finished());
+    key.press_again();
+    let heard = listen.await.unwrap().unwrap();
+    assert!(!heard.cancelled, "{heard:?}");
+}
+
 /// 自动：按了多久从开始听算（键在程序开始前就按下了也一样）——开始听以后很快松开就是点一下，照说一句就走等说完。
 #[tokio::test]
 async fn auto_counts_from_when_listening_starts() {

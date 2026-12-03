@@ -158,6 +158,19 @@ const OLD_NAMES_ALLOWED: &[(&str, &str)] = &[
         "crates/kotone-core/src/settings.rs",
         "读旧设置的测试里老用户的设置文件带着 activeProfileId",
     ),
+    // ADR 072 的升级夹具：0.1.13 / rc.17 自己读、存出来的配置文件原样（那时的设置里有 activeProfileId），不改
+    (
+        "apps/desktop/src-tauri/tests/fixtures/config-0.1.13-default.json",
+        "升级夹具：0.1.13 默认配置原样",
+    ),
+    (
+        "apps/desktop/src-tauri/tests/fixtures/config-0.1.13-voice-input.json",
+        "升级夹具：0.1.13 改过语音输入的配置原样",
+    ),
+    (
+        "apps/desktop/src-tauri/tests/fixtures/config-0.2.0-rc.17-full.json",
+        "升级夹具：rc.17 什么都用的配置原样",
+    ),
 ];
 
 /// 生成的、装的东西不看；`code_only` 时测试目录（`tests/`）和 e2e 也不看。

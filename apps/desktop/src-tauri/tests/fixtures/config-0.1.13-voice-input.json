@@ -1,0 +1,129 @@
+{
+  "hotkey": {
+    "key": "F8",
+    "mode": "hold"
+  },
+  "hotkeyBackend": "auto",
+  "audioDeviceId": "default",
+  "sttEngine": "sherpa-streaming",
+  "activeModelId": "sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20",
+  "modelConfigs": {},
+  "engineOptions": {
+    "sherpa-streaming": {
+      "provider": "cpu"
+    }
+  },
+  "autoSend": false,
+  "activeProfileId": "lol",
+  "language": "zh",
+  "evalRecording": false,
+  "interactionMode": "push-to-talk",
+  "vadSilenceMs": 900,
+  "runAsAdminOnStart": false,
+  "channelCycleHotkey": "Shift+CapsLock",
+  "resendLastHotkey": "Alt+R",
+  "togglePostProcessingHotkey": "",
+  "cyclePostProcessingHotkey": "",
+  "runtimeToggleHotkey": "",
+  "adminPromptDismissed": true,
+  "autoAdminPromptDismissed": false,
+  "history": {
+    "mode": "capped",
+    "maxRecords": 500,
+    "includeAudio": false,
+    "dir": ""
+  },
+  "ui": {
+    "firstRunCompleted": true,
+    "autoStart": false
+  },
+  "models": {
+    "dir": ""
+  },
+  "download": {
+    "source": "auto",
+    "ghProxy": "https://ghfast.top/"
+  },
+  "overlay": {
+    "visibility": "always",
+    "style": "card",
+    "position": "auto",
+    "draggable": false,
+    "clickThrough": true
+  },
+  "soundFeedback": {
+    "record": {
+      "enabled": true,
+      "volume": 60,
+      "soundId": "rise"
+    },
+    "send": {
+      "enabled": true,
+      "volume": 60,
+      "soundId": "fall"
+    }
+  },
+  "vad": {
+    "threshold": 0.5,
+    "minSpeechMs": 50,
+    "minSilenceMs": 50
+  },
+  "hotwordsScore": 3.5,
+  "postProcessing": {
+    "enabled": true,
+    "activePipelineId": "mine",
+    "pipelines": [
+      {
+        "id": "mine",
+        "displayName": "屏蔽词 + 润色",
+        "steps": [
+          {
+            "id": "mine-1",
+            "processorId": "builtin.blocklist-filter",
+            "enabled": true,
+            "config": {
+              "csvPath": "D:/kotone/my-words.csv"
+            },
+            "timeoutMs": 5000,
+            "onError": "required"
+          },
+          {
+            "id": "mine-2",
+            "processorId": "writing.openai-compat",
+            "enabled": true,
+            "config": {
+              "connectionId": "c1",
+              "style": "游戏里队友之间说话的口气"
+            },
+            "timeoutMs": 5000,
+            "onError": "best-effort"
+          }
+        ]
+      }
+    ]
+  },
+  "connections": [],
+  "diagnostics": {
+    "recording": true
+  },
+  "assistant": {
+    "hotkey": "",
+    "interactionMode": "push-to-talk",
+    "connectionId": "",
+    "defaultDelivery": [
+      "voice",
+      "danmaku"
+    ],
+    "voiceId": "",
+    "speechVolume": 80,
+    "speechRate": 0,
+    "speechEngine": "system",
+    "kokoroVoiceId": "kokoro:zf_001",
+    "danmakuDurationMs": 8000,
+    "danmakuSpeedPxPerSec": 160,
+    "danmakuFontSize": 32,
+    "danmakuTopOffsetPx": 120,
+    "danmakuColor": "#FFFFFF",
+    "danmakuEmote": "none"
+  }
+}

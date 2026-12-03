@@ -127,6 +127,10 @@ pub struct ListenArgs {
     /// `listen(until, {eval = true})`：语音输入的“语音输入”自动化写它（ADR 070 第 2 期）。地基不认是谁在听，只认这个参数；外壳
     /// 只让 Kotone 自带插件带的自动化写的算数（别的当 false）。
     pub eval: bool,
+    /// `silence` / `auto` 一直没开口也不提前收起（到 `timeout` 或再按一下这个键为止）。程序里 `listen(until, {keep_waiting = true})`：
+    /// 语音输入的“说一句就走”“一直听”照 0.1 写它（0.1 这两种一直不开口不会自己停，第 4 步 2c）。不写是 false（照
+    /// `assistant.wake.noSpeechTimeoutMs` 提前收起，和呼叫键一样）。
+    pub keep_waiting: bool,
 }
 
 impl ListenArgs {
@@ -169,6 +173,7 @@ impl ListenArgs {
             timeout_secs,
             hotwords: words,
             eval: false,
+            keep_waiting: false,
         })
     }
 }

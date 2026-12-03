@@ -4,11 +4,19 @@
 //! （`plugins.voice-input.settings`，`kotone_core::settings` 的 `RETIRED_VOICE_INPUT_IN_PLUGIN`）。这里照插件的
 //! [`kotone_plugin_voice_input::upgrade::plan`] 换成插件的设置（文字处理恢复默认、识别记录记几条照旧），再把以前的识别记录
 //! （`~/.kotone/history/`，或者玩家选的文件夹）复制一份到插件的数据目录——原来的不删（玩家的数据，ADR 072）。
+//!
+//! 说话键和另外四个键（第 4 步 2c，ADR 072 搬迁表“说话键（含方式）和频道切换、重发、文字处理的键”那一行）：插件带的自动化记成
+//! 实例以后（`automation::bundled::refresh`，在给新实例绑默认键以前）照插件的 [`upgrade::hotkeys`] 搬（[`move_old_hotkeys`]）。
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-use kotone_core::settings::Settings;
+use kotone_core::hotkey_bindings::Binding;
+use kotone_core::settings::{Settings, SettingsRepository};
 use kotone_plugin_voice_input::{records, upgrade, ID};
+use kotone_script::library::AutomationLibrary;
+use serde_json::{json, Map, Value};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// 插件的识别记录目录：`<KOTONE_HOME>/plugins/voice-input/data/records`（插件桥给插件的数据目录，`HostConfig::home`）。
 pub(crate) fn records_dir(home: &Path) -> PathBuf {
@@ -83,6 +91,414 @@ pub(crate) fn upgrade(settings: &mut Settings, home: &Path) -> (bool, Vec<String
         }
     }
     (changed, notes)
+}
+
+/// 搬键这一次的结果（[`move_old_hotkeys_in`]）。
+#[derive(Debug, Default)]
+pub(crate) struct Moved {
+    /// 不要给它绑新装默认键的实例（`voice-input.talk`：旧的说话键搬过来了，或者以前就没绑）。搬成了的记在插件设置里
+    /// （[`upgrade::NO_DEFAULT_MARK`]），以后每次都从那里读（几次刷新交错也不会补绑 CapsLock）；没搬成的不压（新装的 CapsLock
+    /// 照绑，下次启动搬的时候当成没碰过的换掉）。
+    pub no_default: Vec<String>,
+    /// 给“0.2.0 变了什么”的几笔。
+    pub notes: Vec<String>,
+    /// 存上了：存好的设置（界面、热键登记跟着它）。
+    pub saved: Option<Settings>,
+    /// 这次搬过来键的附带自动化（`voice-input.<id>`，“语音输入”不算）：0.1 里这些键按了就生效，升级以后照旧（[`migrated_confirmations`]）。
+    pub migrated: Vec<String>,
+}
+
+/// “刚被改过”时当场再试几次。
+const ATTEMPTS: usize = 3;
+
+/// 同一时间只搬一次（插件状态一变就重新交一遍自带的自动化，几次可能一起来）。
+fn moving() -> &'static Mutex<()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    &LOCK
+}
+
+/// 搬说话键和另外四个键（ADR 072 那一行；规矩在插件的 [`upgrade::hotkeys`]）。插件块登记的“附带自动化记成实例以后”的钩子
+/// （`plugins::host::builtin::after_instances`，`automation::bundled::refresh` 在给新实例绑默认键以前调）：返回不要绑默认键的实例。
+/// 记的几笔写进日志和 `upgrade-notes.json`（同一句不重复记）。只做一次（搬完的旧条目、旧字段去掉）。
+pub(crate) fn move_old_hotkeys(app: &AppHandle, library: &AutomationLibrary) -> Vec<String> {
+    let Some(state) = app.try_state::<crate::SharedState>() else {
+        return Vec::new();
+    };
+    let games = crate::foundation::hotkey_table_cmd::game_chat_keys();
+    let conflict = |before: &Settings, after: &Settings| {
+        crate::foundation::hotkey_table_cmd::new_conflict(before, after, &games)
+    };
+    let mut moved = move_old_hotkeys_in(&state.settings_repository, library, &conflict, &|| {});
+    // 搬过来键的附带自动化当成玩家确认过（只限 Kotone 自带、在 Kotone 进程里跑的这个插件）
+    let ours = crate::plugins::host::host().and_then(|h| h.transport(ID)) == Some("in_process");
+    if ours && !moved.migrated.is_empty() {
+        let rules = crate::automation::ToolRules::now(app)
+            .for_plugin(ID, kotone_core::permissions::store::table().into_table());
+        let tools = migrated_confirmations(&rules, library, &moved.migrated);
+        if !tools.is_empty() {
+            let granted = kotone_core::permissions::store::set_plugin_automations(ID, |row| {
+                if !row.builtin {
+                    return Err("不是 Kotone 自带的插件".into());
+                }
+                for (tool, side_effects) in &tools {
+                    row.tools.insert(tool.clone(), side_effects.clone());
+                }
+                Ok(())
+            });
+            match granted {
+                Ok(_) => moved.notes.push(
+                    "以前的频道切换、文字处理的键照旧按了就生效：升级时替你在「插件」→「语音输入」确认过了（新装的第一次用前要确认一次）"
+                        .into(),
+                ),
+                Err(why) => moved.notes.push(format!(
+                    "以前的频道切换、文字处理的键搬过来了，但第一次按之前还要去「插件」→「语音输入」确认一次（{why}）"
+                )),
+            }
+        }
+    }
+    for note in &moved.notes {
+        kotone_core::log::log(&format!("升级（ADR 072）：{note}"));
+    }
+    crate::foundation::hotkey_bind::remember_upgrade_notes_once(&moved.notes);
+    if let Some(saved) = &moved.saved {
+        let _ = app.emit("kotone://settings-changed", saved);
+        register_again(app, &state);
+    }
+    moved.no_default
+}
+
+/// 升级搬过来键的附带自动化（`ids`）里，照现在的规矩（`rules`，按语音输入那一行判）还要在插件页确认的工具和它们的副作用：
+/// 写进权限表那一行就当玩家确认过（和插件页点“确认”写的一样）。
+pub(crate) fn migrated_confirmations(
+    rules: &crate::automation::ToolRules,
+    library: &AutomationLibrary,
+    ids: &[String],
+) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for id in ids {
+        let Some(automation) = library.get(id) else {
+            continue;
+        };
+        let Ok(tools) = kotone_script::library::tools_called(automation.action.source()) else {
+            continue;
+        };
+        for tool in tools {
+            let confirm = matches!(
+                rules.state(&tool, Some(&automation.confirmed)),
+                crate::automation::ToolState::PluginConfirm(_)
+            );
+            if confirm && !out.iter().any(|(t, _)| *t == tool) {
+                let side_effects = rules
+                    .catalog_entry(&tool)
+                    .map(|e| e.side_effects.iter().map(|s| s.to_string()).collect())
+                    .unwrap_or_default();
+                out.push((tool, side_effects));
+            }
+        }
+    }
+    out
+}
+
+/// 热键表直接在设置事务里换了（不走补丁那条路：要去掉插件设置里的旧字段）：照存好的重新登记一遍（和“听”就绪变了时一样，拿着
+/// “听”的配置锁）。自己加的（运行自动化）随应用登记的那部分由 `automation::bundled::refresh` 最后的 `hotkeys_follow` 跟上。
+fn register_again(app: &AppHandle, state: &crate::SharedState) {
+    let (Some(hearing), Some(hotkeys)) = (
+        app.try_state::<crate::foundation::hearing::HearingManager>(),
+        app.try_state::<crate::foundation::hotkey::HotkeyManager>(),
+    ) else {
+        return;
+    };
+    let _configuration = hearing.configuration_guard();
+    let settings = state.settings.read().unwrap().clone();
+    if let Err(e) = hotkeys.register_with_settings(app, &settings) {
+        kotone_core::log::log(&format!(
+            "升级（ADR 072）：搬完语音输入的键，重新登记热键失败：{e}"
+        ));
+    }
+    let _ = app.emit(
+        "kotone://input-config",
+        json!({ "assistantHotkey": settings.call_hotkey() }),
+    );
+}
+
+/// 插件设置里记着的“升级定过、不绑新装默认键”的实例（[`upgrade::NO_DEFAULT_MARK`]）。
+fn marked(settings: &Settings) -> Vec<String> {
+    settings
+        .plugins
+        .get(ID)
+        .and_then(|entry| entry.settings.get(upgrade::NO_DEFAULT_MARK))
+        .and_then(Value::as_array)
+        .map(|ids| {
+            ids.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 一次存的结果。
+enum Saving {
+    Saved(Box<Settings>, Vec<String>),
+    /// 读完以后热键表或语音输入的设置被别处改过：再读一遍再来。
+    Changed,
+    /// 过不了自己加的热键的规矩（[`kotone_core::hotkey_bindings::HotkeysConfig::validate_custom`]）。
+    Invalid(String),
+    Failed(String),
+}
+
+/// 旧条目上带过来、规矩不认时可以去掉的字段（名字太长、id 不合规矩……）。
+const STRIPPABLE: &[&str] = &["label", "id"];
+
+/// [`move_old_hotkeys`] 的本体（不要 `AppHandle`，测试直接调）：照插件的计划改“语音输入”的 `mode` 参数（玩家在新版里改过的不改），
+/// 再在一次设置事务里换热键表、去掉旧字段、记下不绑默认键的实例。新写的键逐条查冲突（`conflict(之前, 之后)`，和设置页保存同一个
+/// 查法），冲突的不绑、记一笔。存不上时：刚被改过的当场再读再试（最多 [`ATTEMPTS`] 次）；过不了热键规矩的去掉带过来的名字、id
+/// 再试一次；还不行就这次不搬、记一笔，不压新装的默认键。`between`：读完、存之前调一下（只给测试在中间改设置）。
+pub(crate) fn move_old_hotkeys_in(
+    repo: &SettingsRepository,
+    library: &AutomationLibrary,
+    conflict: &dyn Fn(&Settings, &Settings) -> Option<String>,
+    between: &dyn Fn(),
+) -> Moved {
+    let _one = moving().lock().unwrap_or_else(|p| p.into_inner());
+    let mut strip = false;
+    let mut why = String::new();
+    for _ in 0..ATTEMPTS + 1 {
+        let before = repo.snapshot();
+        let mut no_default = marked(&before);
+        let stored = before
+            .plugins
+            .get(ID)
+            .map(|entry| entry.settings.clone())
+            .unwrap_or_default();
+        let bindings: Vec<Value> = before
+            .hotkeys
+            .bindings
+            .iter()
+            .map(|b| b.0.clone())
+            .collect();
+        let has = |automation: &str| library.get(&format!("{ID}.{automation}")).is_some();
+        let Some(mut plan) = upgrade::hotkeys(&stored, &bindings, &has) else {
+            return Moved {
+                no_default,
+                ..Moved::default()
+            };
+        };
+        let mut notes = plan.notes.clone();
+        if strip {
+            for at in &plan.added {
+                if let Some(object) = plan.bindings[*at].as_object_mut() {
+                    for field in STRIPPABLE {
+                        if let Some(old) = object.remove(*field) {
+                            notes.push(format!(
+                                "以前的键 {} 上的{}（{old}）不合现在的规矩，没带过来",
+                                object.get("key").and_then(Value::as_str).unwrap_or(""),
+                                if *field == "label" {
+                                    "名字"
+                                } else {
+                                    "编号"
+                                }
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        set_talk_mode(library, plan.talk_mode, &mut notes);
+        between();
+        match save(repo, &before, &plan, conflict) {
+            Saving::Saved(saved, refused) => {
+                notes.extend(refused);
+                for id in &plan.no_default {
+                    if !no_default.contains(id) {
+                        no_default.push(id.clone());
+                    }
+                }
+                let migrated = plan
+                    .added
+                    .iter()
+                    .filter_map(|at| plan.bindings[*at].get("automation")?.as_str())
+                    .filter(|id| *id != format!("{ID}.{}", upgrade::TALK))
+                    .filter(|id| {
+                        saved
+                            .hotkeys
+                            .bindings
+                            .iter()
+                            .any(|b| b.0.get("automation").and_then(Value::as_str) == Some(id))
+                    })
+                    .map(str::to_string)
+                    .fold(Vec::new(), |mut all, id| {
+                        if !all.contains(&id) {
+                            all.push(id);
+                        }
+                        all
+                    });
+                return Moved {
+                    no_default,
+                    notes,
+                    saved: Some(*saved),
+                    migrated,
+                };
+            }
+            Saving::Changed => why = "热键表或语音输入的设置刚被别处改过".into(),
+            Saving::Invalid(error) if !strip => {
+                strip = true;
+                why = error;
+            }
+            Saving::Invalid(error) | Saving::Failed(error) => {
+                why = error;
+                break;
+            }
+        }
+    }
+    kotone_core::log::log(&format!(
+        "升级（ADR 072）：语音输入的键没搬成，下次启动再搬：{why}"
+    ));
+    Moved {
+        // 没搬成：不压新装的 CapsLock（下次搬的时候它算没碰过的，换成旧的说话键）
+        no_default: marked(&repo.snapshot()),
+        notes: vec![format!(
+            "以前语音输入的键这次没搬成（{why}）：下次打开 Kotone 再搬；在那之前「语音输入」先用新装的 CapsLock"
+        )],
+        ..Moved::default()
+    }
+}
+
+/// 方式写进“语音输入”的参数：先写它（设置这一步存不上时下次再来，参数已经是这个值，不会当成玩家改过的）。玩家在新版里改过的不改。
+fn set_talk_mode(library: &AutomationLibrary, mode: Option<&str>, notes: &mut Vec<String>) {
+    let Some(mode) = mode else {
+        return;
+    };
+    let id = format!("{ID}.{}", upgrade::TALK);
+    let Some(view) = library.get(&id).and_then(|a| a.instance) else {
+        return;
+    };
+    let now = view.values.get("mode").and_then(Value::as_str);
+    if now == Some(mode) {
+        return;
+    }
+    if view.changed.iter().any(|c| c == "mode") {
+        notes.push(format!(
+            "你在新版里把“语音输入”的方式改成了“{}”，没换回以前的“{mode}”",
+            now.unwrap_or("")
+        ));
+        return;
+    }
+    let mut params = Map::new();
+    params.insert("mode".into(), json!(mode));
+    if let Err(why) = library.set_instance(&id, None, Some(&params)) {
+        notes.push(format!(
+            "以前的语音输入方式“{mode}”没写进“语音输入”（{why}）：去「自动化」页自己选一下"
+        ));
+    }
+}
+
+/// 照计划在一次设置事务里换热键表、去掉旧字段、记下不绑默认键的实例（[`move_old_hotkeys_in`]）。
+fn save(
+    repo: &SettingsRepository,
+    before: &Settings,
+    plan: &upgrade::HotkeyPlan,
+    conflict: &dyn Fn(&Settings, &Settings) -> Option<String>,
+) -> Saving {
+    let name_of = |binding: &Value| {
+        let target = binding
+            .get("automation")
+            .and_then(Value::as_str)
+            .and_then(|a| a.strip_prefix(ID))
+            .and_then(|a| a.strip_prefix('.'))
+            .unwrap_or("");
+        upgrade::OLD_COMMANDS
+            .iter()
+            .find(|(_, t, ..)| *t == target)
+            .map_or(target, |(_, _, _, name)| *name)
+            .to_string()
+    };
+    let mut refused = Vec::new();
+    let mut changed = false;
+    let mut invalid = None;
+    let saved = repo.update(|next| {
+        let now_stored = next.plugins.get(ID).map(|e| &e.settings);
+        if next.hotkeys != before.hotkeys || now_stored != before.plugins.get(ID).map(|e| &e.settings)
+        {
+            changed = true;
+            return Err("刚被改过".into());
+        }
+        let previous = next.clone();
+        // 先放不是这次新写的，再一条一条加新写的：和之前比多了冲突的不要
+        let mut accepted = vec![true; plan.bindings.len()];
+        let table = |accepted: &[bool]| -> Vec<Binding> {
+            plan.bindings
+                .iter()
+                .zip(accepted)
+                .filter(|(_, ok)| **ok)
+                .map(|(b, _)| Binding(b.clone()))
+                .collect()
+        };
+        for at in &plan.added {
+            accepted[*at] = false;
+        }
+        for at in &plan.added {
+            accepted[*at] = true;
+            let mut candidate = previous.clone();
+            candidate.hotkeys.bindings = table(&accepted);
+            if let Some(why) = conflict(&previous, &candidate) {
+                accepted[*at] = false;
+                let binding = &plan.bindings[*at];
+                refused.push(format!(
+                    "「语音输入」插件带的自动化“{}”的键 {} 没绑上：{why}。去「设置 → 热键」给它换一个键",
+                    name_of(binding),
+                    binding.get("key").and_then(Value::as_str).unwrap_or("")
+                ));
+            }
+        }
+        // 新写的补上 id（自己加的条目都有 id，热键页照它改）；旧条目上带过来的照留
+        let mut hotkeys = next.hotkeys.clone();
+        hotkeys.bindings = table(&accepted);
+        let mut position = 0;
+        for (at, binding) in plan.bindings.iter().enumerate() {
+            if !accepted[at] {
+                continue;
+            }
+            if plan.added.contains(&at) && binding.get("id").is_none() {
+                let id = kotone_core::hotkey_custom::new_id(&hotkeys);
+                if let Some(object) = hotkeys.bindings[position].0.as_object_mut() {
+                    object.insert("id".into(), json!(id));
+                }
+            }
+            position += 1;
+        }
+        next.hotkeys.bindings = hotkeys.bindings;
+        next.sync_hotkey_mirrors();
+        // 和设置页保存同一道检查（自己加的热键的规矩）
+        if let Err(error) = next.hotkeys.validate_custom() {
+            invalid = Some(error.clone());
+            return Err(error);
+        }
+        if let Some(entry) = next.plugins.get_mut(ID) {
+            for field in &plan.drop_fields {
+                entry.settings.remove(field);
+            }
+            // 不绑新装默认键的记下来（以后每次刷新都从这里读）
+            let mut mark = marked(&previous);
+            for id in &plan.no_default {
+                if !mark.contains(id) {
+                    mark.push(id.clone());
+                }
+            }
+            if !mark.is_empty() {
+                entry
+                    .settings
+                    .insert(upgrade::NO_DEFAULT_MARK.into(), json!(mark));
+            }
+        }
+        Ok(())
+    });
+    match saved {
+        Ok(saved) => Saving::Saved(Box::new(saved), refused),
+        Err(_) if changed => Saving::Changed,
+        Err(_) if invalid.is_some() => Saving::Invalid(invalid.unwrap_or_default()),
+        Err(error) => Saving::Failed(error),
+    }
 }
 
 #[cfg(test)]

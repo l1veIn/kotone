@@ -97,9 +97,17 @@ local function post(summary, failed)
   card(c)
 end
 
+-- 说一句就走、一直听：照 0.1，一直不开口不自己收起（等到你开口，或者再按一下键；最多 10 分钟）
+local keeps_waiting = { ["说一句就走"] = true, ["一直听"] = true }
+
 -- 听一句、发一句。没听到（取消了、没说话）返回 false。
 local function once()
-  local heard = listen(untils[args.mode] or "release", { eval = true })
+  local opts = { eval = true }
+  if keeps_waiting[args.mode] then
+    opts.keep_waiting = true
+    opts.timeout = 600
+  end
+  local heard = listen(untils[args.mode] or "release", opts)
   if heard.cancelled or heard.text == "" then
     return false
   end
@@ -141,7 +149,7 @@ local function once()
 end
 
 if args.mode == "一直听" then
-  -- 一直听：一句一句地发，再按一下键（pressed()）或者一直没开口就停
+  -- 一直听：一句一句地发，再按一下键（pressed()）就停
   repeat
     local went = once()
   until not went or pressed()

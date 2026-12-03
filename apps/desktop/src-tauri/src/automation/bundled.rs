@@ -353,6 +353,13 @@ pub(crate) fn refresh_keyed(
     Ok((changed, keys))
 }
 
+/// 要绑的默认键去掉 `skip` 里的实例（内置插件的钩子说不绑的，`plugins::host::builtin::after_instances`）。
+pub(crate) fn except(keys: Vec<DefaultKey>, skip: &[String]) -> Vec<DefaultKey> {
+    keys.into_iter()
+        .filter(|(id, _, _)| !skip.contains(id))
+        .collect()
+}
+
 /// 给新建的实例绑默认键（[`refresh_keyed`]）：热键表里加一条 `{key, automation, press}`（照说明的 `press`）。已经有绑这条自动化的不加；和别的热键冲突时设置那一头拒（ADR 063 的热键表统一查），记一行日志、不绑。
 pub(crate) fn bind_default_keys(app: &AppHandle, keys: &[DefaultKey]) {
     for (automation, key, press) in keys {
@@ -406,7 +413,11 @@ pub fn refresh(app: &AppHandle) {
         &crate::foundation::bus::event_catalog,
         &|| {},
     ) {
-        Ok((_, keys)) => bind_default_keys(app, &keys),
+        Ok((_, keys)) => {
+            // 内置插件在实例记好以后要做的（升级搬旧热键这类，插件块登记的钩子）：它们说不绑新装默认键的不绑
+            let no_default = crate::plugins::host::builtin::after_instances(app, &library);
+            bind_default_keys(app, &except(keys, &no_default))
+        }
         Err(why) => kotone_core::log::log(&format!("插件带的自动化没存上：{why}")),
     }
     let _ = app.emit("kotone://automations-updated", ());

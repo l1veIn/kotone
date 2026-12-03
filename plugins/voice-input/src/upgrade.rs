@@ -13,6 +13,10 @@
 //! - 两个旧键去掉（不留旧名，ADR 072）。
 //!
 //! 旧记录（`~/.kotone/history/` 或自定义的目录）复制一份到插件的数据目录（[`crate::records::import_old`]，只一次，旧的不删）。
+//!
+//! **键和方式**（[`hotkeys`]，第 2 期下半 / 第 4 步 2c，ADR 072 搬迁表“说话键（含方式）和频道切换、重发、文字处理的键”那一行）：
+//! 0.1 / rc 的说话键和另外四个键绑到这个插件带的对应自动化上（[`OLD_COMMANDS`]），键、`when`、名字照搬，方式写进“语音输入”的
+//! `mode` 参数（中文选项值，[`mode_from_old`]）。对照表在插件里，外壳在插件带的自动化记成实例以后调（本体不写插件名）。
 
 use std::path::PathBuf;
 
@@ -138,6 +142,467 @@ fn is_default_blocklist_step(step: &Value) -> bool {
             .and_then(|c| c.get("csvPath"))
             .and_then(Value::as_str)
             .is_none_or(|p| p.trim().is_empty())
+}
+
+// ---------------------------------------------------------------- 键和方式（第 4 步 2c）
+
+/// “语音输入”（`automations/talk.luau`）的 id。
+pub const TALK: &str = "talk";
+
+/// 0.1 / rc 的五个命令（热键表里 `command` 的值）→ 这个插件带的自动化（`automations/<id>.luau` 的 id）、0.1 里这个键的名字、
+/// 现在那条自动化的名字。
+pub const OLD_COMMANDS: &[(&str, &str, &str, &str)] = &[
+    ("voice-input.talk", TALK, "语音输入热键", "语音输入"),
+    (
+        "voice-input.channel-cycle",
+        "channel-next",
+        "频道切换热键",
+        "切换频道",
+    ),
+    (
+        "voice-input.resend-last",
+        "resend-last",
+        "重发最近一条热键",
+        "重发最近一条",
+    ),
+    (
+        "voice-input.post-process-toggle",
+        "toggle-processing",
+        "文字处理开关热键",
+        "开关文字处理",
+    ),
+    (
+        "voice-input.post-process-cycle",
+        "cycle-processing",
+        "切换文字处理流程热键",
+        "换一种处理",
+    ),
+];
+
+/// 0.1.x 存四个键的字段（rc 里是热键表的镜像）、对应的自动化、0.1 缺这个字段时用的键（0.1 的缺省）。
+pub const OLD_KEY_FIELDS: &[(&str, &str, &str)] = &[
+    ("channelCycleHotkey", "channel-next", "Shift+CapsLock"),
+    ("resendLastHotkey", "resend-last", ""),
+    ("togglePostProcessingHotkey", "toggle-processing", ""),
+    ("cyclePostProcessingHotkey", "cycle-processing", ""),
+];
+
+/// 说话键和它的方式（`hotkey: {key, mode}`、`interactionMode`、`autoSend`）和以前的输入条（`overlay`）：0.1 / rc 写在顶层，
+/// 本体读配置时原样挪进插件设置（`kotone_core::settings::park_retired_voice_input_json`）。“语音输入”搬完一起去掉。
+pub const OLD_TALK_FIELDS: &[&str] = &["hotkey", "interactionMode", "autoSend", "overlay"];
+
+/// 插件设置里记着“升级定过、不绑新装默认键”的实例（`["voice-input.talk"]`）：旧说话键搬过来了，或者以前就没绑。外壳每次给新实例
+/// 绑默认键以前读它（几次刷新交错、实例重建了也不会再绑 CapsLock）。
+pub const NO_DEFAULT_MARK: &str = "upgrade_no_default_key";
+
+/// “语音输入”的 `mode` 参数的缺省（`talk.luau`）。
+pub const DEFAULT_MODE: &str = "按住说话";
+/// 新装时“语音输入”绑的键（`talk.luau` 的 `hotkey.default_key`）。
+pub const DEFAULT_TALK_KEY: &str = "CapsLock";
+
+/// 0.1 / rc 的方式（`interactionMode` 的值、热键表那一条上的 `mode`）→ “语音输入”的 `mode` 参数的中文选项（和呼叫键
+/// 同一套名字，`docs/glossary.md`）。认不出来的为 None。
+///
+/// | 0.1 / rc | 现在 |
+/// |---|---|
+/// | `push-to-talk`（对讲机）、`hold` | 按住说话 |
+/// | `auto`（只在 rc 热键表那一条上） | 自动 |
+/// | `one-shot` | 说一句就走 |
+/// | `dictation` | 录音笔 |
+/// | `solo`（独奏）、`continuous`、`call`（rc 呼叫键的写法） | 一直听 |
+pub fn mode_from_old(old: &str) -> Option<&'static str> {
+    Some(match old.trim() {
+        "push-to-talk" | "hold" => "按住说话",
+        "auto" => "自动",
+        "one-shot" => "说一句就走",
+        "dictation" => "录音笔",
+        "solo" | "continuous" | "call" => "一直听",
+        _ => return None,
+    })
+}
+
+/// 升级这一次要对热键表、插件设置、“语音输入”的参数做的（[`hotkeys`]）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HotkeyPlan {
+    /// 升级以后的整张热键表：rc 的旧条目原地换成新的，0.1 的（没有旧条目）接在最后。
+    pub bindings: Vec<Value>,
+    /// [`Self::bindings`] 里这一次新写的几条的下标（外壳逐条查冲突、补 `id`）。
+    pub added: Vec<usize>,
+    /// 插件设置里要去掉的旧字段。
+    pub drop_fields: Vec<String>,
+    /// “语音输入”的 `mode` 参数换成这个（中文选项值；None = 不动）。外壳只在玩家没在新版里改过时换。
+    pub talk_mode: Option<&'static str>,
+    /// 这一次不要给它绑新装默认键的自动化（实例全名 `voice-input.<id>`）：以前说话键没绑的，升级以后照旧没绑。
+    pub no_default: Vec<String>,
+    /// 给“0.2.0 变了什么”那一页的几笔。
+    pub notes: Vec<String>,
+    /// 这一次还没有实例（插件带的自动化没读进来）、下次启动再搬的自动化 id。它们的旧条目、旧字段原样留着。
+    pub later: Vec<&'static str>,
+}
+
+/// 一个旧键：键、照搬的 `when`、名字、`id`，它自己写的方式（rc 热键表那一条上的 `mode`）。
+struct OldKey {
+    key: String,
+    copied: Map<String, Value>,
+    mode: Option<&'static str>,
+}
+
+/// 这一条是 0.1 / rc 的哪个命令（[`OLD_COMMANDS`] 的下标）。
+fn old_command(binding: &Value) -> Option<usize> {
+    if binding.get("say").is_some() {
+        return None;
+    }
+    let command = binding.get("command")?.as_str()?;
+    OLD_COMMANDS.iter().position(|(old, ..)| *old == command)
+}
+
+/// 指向这个插件的哪条自动化（`automation: "voice-input.<id>"`）。
+fn new_target(binding: &Value) -> Option<&str> {
+    binding
+        .get("automation")?
+        .as_str()?
+        .strip_prefix(crate::ID)?
+        .strip_prefix('.')
+}
+
+/// 新装时绑的那一条的样子（CapsLock、按住、别的什么都没写）：玩家没碰过，升级时可以换掉。
+fn looks_like_the_default(binding: &Value) -> bool {
+    let Some(object) = binding.as_object() else {
+        return false;
+    };
+    binding.get("key").and_then(Value::as_str) == Some(DEFAULT_TALK_KEY)
+        && binding.get("press").and_then(Value::as_str) == Some("hold")
+        && object
+            .keys()
+            .all(|k| matches!(k.as_str(), "key" | "automation" | "press" | "id"))
+}
+
+/// 全局的方式（rc 热键表那一条上没写 `mode` 时用）：`interactionMode`；没写（0.1.5 起缺这个键按对讲机）是按住说话；`null`
+/// 是 0.1 的自定义组合，照 `hotkey.mode` + `autoSend` 推（0.1 `InteractionPolicy::from_settings` 的旧路），对不上五种的换最近的
+/// 那种、记一笔。
+fn global_mode(stored: &Map<String, Value>) -> (&'static str, Option<String>) {
+    match stored.get("interactionMode") {
+        None => (DEFAULT_MODE, None),
+        Some(Value::String(old)) => match mode_from_old(old) {
+            Some(mode) => (mode, None),
+            None => (
+                DEFAULT_MODE,
+                Some(format!(
+                    "以前的语音输入方式“{old}”认不出来，换成了“{DEFAULT_MODE}”"
+                )),
+            ),
+        },
+        Some(_) => {
+            let hold = stored
+                .get("hotkey")
+                .and_then(|h| h.get("mode"))
+                .and_then(Value::as_str)
+                == Some("hold");
+            let auto_send = stored.get("autoSend").and_then(Value::as_bool) == Some(true);
+            match (hold, auto_send) {
+                (true, true) => ("按住说话", None),
+                (false, false) => ("录音笔", None),
+                // 保守：留着发前确认（录音笔），不悄悄变成松开就发
+                (true, false) => (
+                    "录音笔",
+                    Some(
+                        "以前语音输入是自定义的“按住说、松开先给你看一眼再发”：现在没有这一种，换成了“录音笔”（按一下开始、再按一下结束，先给你看一眼，点“发”才发）；想松开就发，把方式换成“按住说话”"
+                            .into(),
+                    ),
+                ),
+                (false, true) => (
+                    "录音笔",
+                    Some(
+                        "以前语音输入是自定义的“按一下开始、再按一下直接发”：现在没有这一种，换成了“录音笔”（再按一下先给你看一眼，点“发”才发）；不想看，把方式换成“说一句就走”"
+                            .into(),
+                    ),
+                ),
+            }
+        }
+    }
+}
+
+/// 0.1 的说话键（`hotkey.key`；没有 `hotkey`、`hotkey` 里没有 `key` 时 0.1 的缺省 CapsLock；写着空的是没绑）。
+fn old_talk_key(stored: &Map<String, Value>) -> String {
+    match stored.get("hotkey").and_then(|h| h.get("key")) {
+        Some(key) => key.as_str().unwrap_or("").trim().to_string(),
+        None => DEFAULT_TALK_KEY.to_string(),
+    }
+}
+
+/// 说话键和另外四个键搬到这个插件带的自动化上（ADR 072 搬迁表那一行）。`stored` 是插件存下的设置（里面有本体挪进来的旧字段），
+/// `bindings` 是现在的热键表，`has(id)` 说这条自动化现在有没有实例（插件带的自动化读进来了）。没有要搬的返回 None。
+///
+/// - **从哪搬**：rc 的热键表里有 `voice-input.*` 命令的条目，就照热键表（一个命令可能有几个键，每个键可能写了自己的方式和
+///   `when`）；没有就是 0.1.x，照插件设置里的旧字段（`hotkey.key` 和四个 `*Hotkey`；缺的照 0.1 的缺省）。空的键是没绑。
+/// - **搬成什么**：`{key, automation: "voice-input.<id>", press}`（“语音输入”按住，另外四个按一下，照各自说明里的 `hotkey`），
+///   旧条目上的 `when`、`label`、`id` 照留；“语音输入”第一个键的方式写进它的 `mode` 参数（[`HotkeyPlan::talk_mode`]），后面
+///   方式不一样的键带 `args: {mode}`。
+/// - **新版里已经绑过的不覆盖**：这条自动化在热键表里已经有键（玩家在新版里绑的），旧键不搬、记一笔；只有“语音输入”新装时绑的
+///   那一条（CapsLock、按住、别的没写）算没碰过，换成旧的说话键——旧说话键不是 CapsLock 时最后只绑旧的，旧的没绑就照旧不绑
+///   （[`HotkeyPlan::no_default`]）。
+/// - **只做一次**：搬完的旧条目、旧字段去掉；再来一次没有可搬的。这次没有实例的那几条原样留着，下次启动再搬（[`HotkeyPlan::later`]）。
+pub fn hotkeys(
+    stored: &Map<String, Value>,
+    bindings: &[Value],
+    has: &dyn Fn(&str) -> bool,
+) -> Option<HotkeyPlan> {
+    let rc = bindings.iter().any(|b| old_command(b).is_some());
+    let parked = OLD_TALK_FIELDS
+        .iter()
+        .chain(OLD_KEY_FIELDS.iter().map(|(field, ..)| field))
+        .any(|field| stored.contains_key(*field));
+    if !rc && !parked {
+        return None;
+    }
+    let (global, global_note) = global_mode(stored);
+    // 说话键的旧字段还在（输入条不算：rc 只存它的也有）
+    let talk_fields = ["hotkey", "interactionMode", "autoSend"]
+        .iter()
+        .any(|field| stored.contains_key(*field));
+    let key_field = |target: &str| {
+        OLD_KEY_FIELDS
+            .iter()
+            .find(|(_, t, _)| *t == target)
+            .map(|(field, _, default)| (*field, *default))
+    };
+    let mut plan = HotkeyPlan::default();
+    // rc 热键表里说话键那一条写的方式认不出来的（键（“写的”））
+    let mut unknown_modes: Vec<String> = Vec::new();
+    // 每个命令：搬不搬（有实例）、要换成的新条目（放在第一个旧条目的位置；0.1 的放最后）
+    let mut done = [false; 5];
+    let mut fresh: Vec<Vec<Value>> = vec![Vec::new(); OLD_COMMANDS.len()];
+    let mut drop_existing: Vec<usize> = Vec::new();
+    for (row, (_, target, old_name, new_name)) in OLD_COMMANDS.iter().enumerate() {
+        // 旧配置里有没有这一行（None = 没有：不碰，包括新版里绑的键）
+        let olds: Option<Vec<OldKey>> = if rc {
+            let found: Vec<OldKey> = bindings
+                .iter()
+                .filter(|b| old_command(b) == Some(row))
+                .map(|b| {
+                    let mut copied = Map::new();
+                    for field in ["when", "label", "id"] {
+                        if let Some(v) = b.get(field).filter(|v| v.as_str() != Some("")) {
+                            copied.insert(field.into(), v.clone());
+                        }
+                    }
+                    OldKey {
+                        key: b
+                            .get("key")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string(),
+                        copied,
+                        mode: match b.get("mode").and_then(Value::as_str) {
+                            Some(raw) if !raw.trim().is_empty() => {
+                                let mode = mode_from_old(raw);
+                                if mode.is_none() && *target == TALK {
+                                    unknown_modes.push(format!(
+                                        "{}（“{raw}”）",
+                                        b.get("key").and_then(Value::as_str).unwrap_or("")
+                                    ));
+                                }
+                                mode
+                            }
+                            _ => None,
+                        },
+                    }
+                })
+                .collect();
+            // 表里没有它：rc 里没绑（说话键还看说话键的旧字段在不在：搬完就不在了，再启动不会当成“没绑”）
+            let unbound = if *target == TALK {
+                talk_fields
+            } else {
+                key_field(target).is_some_and(|(field, _)| stored.contains_key(field))
+            };
+            (!found.is_empty() || unbound).then_some(found)
+        } else if *target == TALK {
+            talk_fields.then(|| {
+                vec![OldKey {
+                    key: old_talk_key(stored),
+                    copied: Map::new(),
+                    mode: None,
+                }]
+            })
+        } else {
+            let (field, default) = key_field(target).expect("四个键都有字段");
+            let key = match stored.get(field) {
+                Some(value) => Some(value.as_str().unwrap_or("")),
+                // 0.1 缺这个字段：照 0.1 的缺省（只在说话键的旧字段还在、是一份 0.1 的配置时）
+                None if stored.contains_key("hotkey") => Some(default),
+                None => None,
+            };
+            key.map(|key| {
+                vec![OldKey {
+                    key: key.trim().to_string(),
+                    copied: Map::new(),
+                    mode: None,
+                }]
+            })
+        };
+        let Some(olds) = olds else {
+            continue;
+        };
+        if !has(target) {
+            plan.later.push(target);
+            continue;
+        }
+        done[row] = true;
+        let olds: Vec<OldKey> = olds.into_iter().filter(|o| !o.key.is_empty()).collect();
+        let existing: Vec<(usize, &Value)> = bindings
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| new_target(b) == Some(*target))
+            .collect();
+        let mine: Vec<&str> = existing
+            .iter()
+            .filter(|(_, b)| *target != TALK || !looks_like_the_default(b))
+            .map(|(_, b)| b.get("key").and_then(Value::as_str).unwrap_or(""))
+            .collect();
+        let old_keys: Vec<&str> = olds.iter().map(|o| o.key.as_str()).collect();
+        if !mine.is_empty() {
+            // 玩家在新版里已经给它绑了键：不覆盖
+            if !olds.is_empty() {
+                plan.notes.push(format!(
+                    "「{old_name}」以前的键 {} 没搬：你在新版里已经给「语音输入」插件带的自动化“{new_name}”绑了 {}",
+                    old_keys.join("、"),
+                    mine.join("、")
+                ));
+            }
+            continue;
+        }
+        // 新装时绑的 CapsLock（没碰过）：换成旧的（旧的没绑就去掉）
+        drop_existing.extend(existing.iter().map(|(at, _)| *at));
+        if olds.is_empty() {
+            if *target == TALK {
+                plan.no_default.push(format!("{}.{TALK}", crate::ID));
+                plan.notes.push(format!(
+                    "以前没设说话键：「语音输入」插件带的自动化“{new_name}”照旧没绑键，要用的话在「设置 → 热键」或「自动化」页给它绑一个"
+                ));
+            }
+            continue;
+        }
+        let press = if *target == TALK { "hold" } else { "tap" };
+        let primary = olds[0].mode.unwrap_or(global);
+        for old in &olds {
+            let mut binding = Map::new();
+            binding.insert("key".into(), json!(old.key));
+            binding.insert(
+                "automation".into(),
+                json!(format!("{}.{target}", crate::ID)),
+            );
+            binding.insert("press".into(), json!(press));
+            binding.extend(old.copied.clone());
+            if *target == TALK {
+                let mode = old.mode.unwrap_or(global);
+                if mode != primary {
+                    binding.insert("args".into(), json!({ "mode": mode }));
+                }
+            }
+            fresh[row].push(Value::Object(binding));
+        }
+        if *target == TALK {
+            plan.talk_mode = Some(primary);
+            plan.no_default.push(format!("{}.{TALK}", crate::ID));
+            let modes: Vec<String> = olds
+                .iter()
+                .map(|o| format!("{}（{}）", o.key, o.mode.unwrap_or(global)))
+                .collect();
+            plan.notes.push(format!(
+                "说话键 {}照旧，现在是「语音输入」插件带的自动化“{new_name}”：方式在「自动化」页或「插件」→「语音输入」里改；不填 Key 也能用（只做屏蔽词）",
+                modes.join("、")
+            ));
+            if olds.iter().any(|o| o.mode.unwrap_or(global) == "一直听") {
+                plan.notes.push(
+                    "“一直听”（以前叫“独奏”）照旧是说一句发一句、再按一下键停；现在一直不开口也会自己停（和呼叫键的不说话超时一样长）"
+                        .into(),
+                );
+            }
+            if let Some(note) = &global_note {
+                plan.notes.push(note.clone());
+            }
+            if !unknown_modes.is_empty() {
+                plan.notes.push(format!(
+                    "说话键 {} 写的方式认不出来，照“{global}”",
+                    unknown_modes.join("、")
+                ));
+            }
+        } else {
+            let mut note = format!(
+                "「{old_name}」{} 照旧，现在绑到「语音输入」插件带的自动化“{new_name}”",
+                old_keys.join("、")
+            );
+            if *target != "resend-last" {
+                note.push_str(
+                    "；它会改 Kotone 这边的设置，第一次按之前要去「插件」→「语音输入」确认一次",
+                );
+            }
+            plan.notes.push(note);
+        }
+    }
+    if !done.iter().any(|d| *d) {
+        return None;
+    }
+    // 整张表：rc 的旧条目原地换掉（同一个命令的新条目放在它第一个旧条目的位置），换掉的新装默认键去掉，0.1 的接在最后
+    let mut placed = [false; 5];
+    for (at, binding) in bindings.iter().enumerate() {
+        if let Some(row) = old_command(binding).filter(|row| done[*row]) {
+            if !placed[row] {
+                placed[row] = true;
+                for b in fresh[row].drain(..) {
+                    plan.added.push(plan.bindings.len());
+                    plan.bindings.push(b);
+                }
+            }
+            continue;
+        }
+        if drop_existing.contains(&at) {
+            continue;
+        }
+        plan.bindings.push(binding.clone());
+    }
+    for row in fresh.iter_mut() {
+        for b in row.drain(..) {
+            plan.added.push(plan.bindings.len());
+            plan.bindings.push(b);
+        }
+    }
+    // 搬完的旧字段去掉（“语音输入”带着说话键、方式和输入条；另外四个各自的字段）
+    if done[0] {
+        for field in OLD_TALK_FIELDS {
+            if stored.contains_key(*field) {
+                plan.drop_fields.push(field.to_string());
+            }
+        }
+        if let Some(note) = stored.get("overlay").and_then(overlay_note) {
+            plan.notes.push(note);
+        }
+    }
+    for (field, target, _) in OLD_KEY_FIELDS {
+        let row = OLD_COMMANDS.iter().position(|(_, t, ..)| t == target);
+        if row.is_some_and(|row| done[row]) && stored.contains_key(*field) {
+            plan.drop_fields.push(field.to_string());
+        }
+    }
+    Some(plan)
+}
+
+/// 以前的输入条设过不是缺省的样子（不显示 / 一直显示、卡片样式、换过位置）：输入条没了，记一笔。
+fn overlay_note(overlay: &Value) -> Option<String> {
+    let is = |field: &str, default: &str| {
+        overlay
+            .get(field)
+            .and_then(Value::as_str)
+            .is_none_or(|v| v == default)
+    };
+    if is("visibility", "on_demand") && is("style", "capsule") && is("position", "auto") {
+        return None;
+    }
+    Some(
+        "以前语音输入那条输入条的设置（显示方式、样子、位置）不再用：输入条没了，说话时的“在听 → 发出去了”显示在她的悬浮窗里"
+            .into(),
+    )
 }
 
 #[cfg(test)]
@@ -279,5 +744,351 @@ mod tests {
         for (key, value) in &s {
             assert_eq!(effective.get(key), Some(value), "{key}");
         }
+    }
+
+    // ---------------------------------------------------------------- 键和方式（第 4 步 2c）
+
+    fn all(_: &str) -> bool {
+        true
+    }
+
+    fn plan_of(stored: Value, bindings: Value) -> Option<HotkeyPlan> {
+        hotkeys(
+            stored.as_object().unwrap(),
+            bindings.as_array().unwrap(),
+            &all,
+        )
+    }
+
+    /// 照计划改完的样子（外壳做的那一步：整张表换掉、旧字段去掉）。
+    fn applied(stored: &Value, plan: &HotkeyPlan) -> (Value, Value) {
+        let mut stored = stored.as_object().unwrap().clone();
+        for field in &plan.drop_fields {
+            stored.remove(field);
+        }
+        (Value::Object(stored), Value::Array(plan.bindings.clone()))
+    }
+
+    const CALL: &str = r#"{"key": "Ctrl+Backquote", "command": "kotone.call"}"#;
+
+    fn call() -> Value {
+        serde_json::from_str(CALL).unwrap()
+    }
+
+    /// 没有旧东西（新装、已经搬过）：什么都不做。新装时绑的 CapsLock 不算旧的。
+    #[test]
+    fn nothing_old_moves_nothing() {
+        assert_eq!(plan_of(json!({}), json!([call()])), None);
+        assert_eq!(
+            plan_of(
+                json!({"polish": true}),
+                json!([call(), {"key": "CapsLock", "automation": "voice-input.talk", "press": "hold", "id": "a1"}])
+            ),
+            None
+        );
+    }
+
+    /// 0.1.x（没有热键表里的旧条目）：说话键和四个键从插件设置里的旧字段搬，接在表的最后；方式写进“语音输入”的参数；
+    /// 空的键不绑；旧字段（连输入条）都去掉，输入条设过的记一笔；会改设置的三条写明第一次用前要确认。
+    #[test]
+    fn a_0_1_config_moves_its_keys_and_mode() {
+        let stored = json!({
+            "hotkey": {"key": "F8", "mode": "toggle"},
+            "interactionMode": "dictation",
+            "autoSend": false,
+            "channelCycleHotkey": "Shift+CapsLock",
+            "resendLastHotkey": "Alt+R",
+            "togglePostProcessingHotkey": "",
+            "cyclePostProcessingHotkey": "Alt+O",
+            "overlay": {"visibility": "never", "style": "capsule"},
+            "polish": true
+        });
+        let plan = plan_of(stored.clone(), json!([call()])).unwrap();
+        assert_eq!(
+            Value::Array(plan.bindings.clone()),
+            json!([
+                call(),
+                {"key": "F8", "automation": "voice-input.talk", "press": "hold"},
+                {"key": "Shift+CapsLock", "automation": "voice-input.channel-next", "press": "tap"},
+                {"key": "Alt+R", "automation": "voice-input.resend-last", "press": "tap"},
+                {"key": "Alt+O", "automation": "voice-input.cycle-processing", "press": "tap"}
+            ])
+        );
+        assert_eq!(plan.added, [1, 2, 3, 4]);
+        assert_eq!(plan.talk_mode, Some("录音笔"));
+        assert_eq!(plan.no_default, ["voice-input.talk"]);
+        assert!(plan.later.is_empty());
+        let mut dropped = plan.drop_fields.clone();
+        dropped.sort();
+        assert_eq!(
+            dropped,
+            [
+                "autoSend",
+                "channelCycleHotkey",
+                "cyclePostProcessingHotkey",
+                "hotkey",
+                "interactionMode",
+                "overlay",
+                "resendLastHotkey",
+                "togglePostProcessingHotkey"
+            ]
+        );
+        let notes = plan.notes.join("\n");
+        assert!(notes.contains("说话键 F8（录音笔）照旧"), "{notes}");
+        assert!(notes.contains("不填 Key 也能用"), "{notes}");
+        assert!(notes.contains("输入条"), "{notes}");
+        assert!(
+            notes.contains("「频道切换热键」Shift+CapsLock 照旧"),
+            "{notes}"
+        );
+        assert_eq!(
+            notes.matches("确认一次").count(),
+            2,
+            "切换频道、换一种处理；重发不用：{notes}"
+        );
+        // 再来一次：没有可搬的（只做一次）
+        let (stored, bindings) = applied(&stored, &plan);
+        assert_eq!(stored, json!({"polish": true}));
+        assert_eq!(plan_of(stored, bindings), None);
+    }
+
+    /// 0.1 缺字段时照 0.1 的缺省：说话键 CapsLock；说话键的旧字段在（是一份 0.1 的配置）时频道切换 Shift+CapsLock；没有
+    /// `interactionMode`（0.1.5 起按对讲机）是按住说话。
+    #[test]
+    fn missing_0_1_fields_mean_the_0_1_defaults() {
+        let plan = plan_of(json!({"autoSend": false}), json!([])).unwrap();
+        assert_eq!(
+            Value::Array(plan.bindings),
+            json!([{"key": "CapsLock", "automation": "voice-input.talk", "press": "hold"}])
+        );
+        assert_eq!(plan.talk_mode, Some("按住说话"));
+        let plan = plan_of(json!({"hotkey": {"key": "F8", "mode": "hold"}}), json!([])).unwrap();
+        assert_eq!(
+            Value::Array(plan.bindings),
+            json!([
+                {"key": "F8", "automation": "voice-input.talk", "press": "hold"},
+                {"key": "Shift+CapsLock", "automation": "voice-input.channel-next", "press": "tap"}
+            ])
+        );
+    }
+
+    /// 方式的对照（ADR 070 / 072）：0.1 的四种、rc 热键表那一条上的五种（含“自动”）、0.1 的自定义组合（`interactionMode: null`，
+    /// 照 `hotkey.mode` + `autoSend`）都换成“语音输入”参数认得的中文选项；对不上五种的记一笔。
+    #[test]
+    fn every_old_mode_has_a_talk_option() {
+        let talk = crate::AUTOMATIONS
+            .iter()
+            .find(|(file, _)| *file == "talk.luau")
+            .unwrap()
+            .1;
+        let options = talk
+            .lines()
+            .find(|l| l.starts_with("options = [\"按住说话\""))
+            .expect("方式的选项");
+        for (old, new) in [
+            ("push-to-talk", "按住说话"),
+            ("hold", "按住说话"),
+            ("auto", "自动"),
+            ("one-shot", "说一句就走"),
+            ("dictation", "录音笔"),
+            ("solo", "一直听"),
+            ("continuous", "一直听"),
+            ("call", "一直听"),
+        ] {
+            assert_eq!(mode_from_old(old), Some(new), "{old}");
+            assert!(
+                options.contains(&format!("\"{new}\"")),
+                "{new} 不在 {options}"
+            );
+        }
+        assert_eq!(mode_from_old("hands-free"), None);
+        for (hotkey_mode, auto_send, mode, noted) in [
+            ("hold", true, "按住说话", false),
+            ("toggle", false, "录音笔", false),
+            // 保守：留着发前确认
+            ("hold", false, "录音笔", true),
+            ("toggle", true, "录音笔", true),
+        ] {
+            let plan = plan_of(
+                json!({"hotkey": {"key": "F8", "mode": hotkey_mode}, "interactionMode": null, "autoSend": auto_send}),
+                json!([]),
+            )
+            .unwrap();
+            assert_eq!(plan.talk_mode, Some(mode), "{hotkey_mode} {auto_send}");
+            assert_eq!(
+                plan.notes.iter().any(|n| n.contains("自定义")),
+                noted,
+                "{:?}",
+                plan.notes
+            );
+        }
+        let plan = plan_of(
+            json!({"hotkey": {"mode": "hold"}, "interactionMode": null, "autoSend": false}),
+            json!([]),
+        )
+        .unwrap();
+        assert!(
+            plan.notes
+                .iter()
+                .any(|n| n.contains("想松开就发，把方式换成“按住说话”")),
+            "{:?}",
+            plan.notes
+        );
+        let plan = plan_of(json!({"interactionMode": "hands-free"}), json!([])).unwrap();
+        assert_eq!(plan.talk_mode, Some("按住说话"));
+        assert!(plan.notes.iter().any(|n| n.contains("认不出来")));
+        let plan = plan_of(json!({"interactionMode": "solo"}), json!([])).unwrap();
+        assert_eq!(plan.talk_mode, Some("一直听"));
+        assert!(plan
+            .notes
+            .iter()
+            .any(|n| n.contains("一直不开口也会自己停")));
+    }
+
+    /// rc（热键表里有 `voice-input.*` 命令）：照热键表搬，原地换掉；一个命令的几个键都搬，`when`、名字、`id` 照留；第一个键的方式
+    /// （那一条上写的“自动”，没写的用全局的）写进参数，方式不一样的键带 `args.mode`；插件设置里的镜像字段不再看、一起去掉。
+    #[test]
+    fn rc_bindings_move_in_place_with_their_own_modes() {
+        let stored = json!({
+            "hotkey": {"key": "CapsLock", "mode": "hold"},
+            "interactionMode": "push-to-talk",
+            "channelCycleHotkey": "Shift+CapsLock",
+            "resendLastHotkey": "Alt+R"
+        });
+        let bindings = json!([
+            {"key": "CapsLock", "command": "voice-input.talk", "mode": "auto", "when": "game"},
+            call(),
+            {"key": "F9", "command": "voice-input.talk", "when": "game:lol", "label": "第二个说话键"},
+            {"key": "Shift+CapsLock", "command": "voice-input.channel-cycle"},
+            {"key": "Ctrl+1", "command": "kotone.call", "say": "看看小地图", "id": "q1"}
+        ]);
+        let plan = plan_of(stored.clone(), bindings).unwrap();
+        assert_eq!(
+            Value::Array(plan.bindings.clone()),
+            json!([
+                {"key": "CapsLock", "automation": "voice-input.talk", "press": "hold", "when": "game"},
+                {"key": "F9", "automation": "voice-input.talk", "press": "hold", "when": "game:lol",
+                 "label": "第二个说话键", "args": {"mode": "按住说话"}},
+                call(),
+                {"key": "Shift+CapsLock", "automation": "voice-input.channel-next", "press": "tap"},
+                {"key": "Ctrl+1", "command": "kotone.call", "say": "看看小地图", "id": "q1"}
+            ])
+        );
+        assert_eq!(plan.added, [0, 1, 3]);
+        assert_eq!(plan.talk_mode, Some("自动"));
+        // rc 的“重发”没在表里（没绑）：镜像字段里的 Alt+R 不算数
+        assert!(plan.bindings.iter().all(|b| b["key"] != "Alt+R"));
+        let (stored, bindings) = applied(&stored, &plan);
+        assert_eq!(stored, json!({}));
+        assert_eq!(plan_of(stored, bindings), None);
+    }
+
+    /// 新版里已经绑过的不覆盖：玩家给“语音输入”绑了自己的键，旧说话键不搬、方式不动、记一笔；新装时绑的 CapsLock（没碰过）
+    /// 换成旧的说话键，最后只绑旧的；另外四条有键的也不搬。
+    #[test]
+    fn keys_bound_in_the_new_version_are_kept() {
+        let stored = json!({"hotkey": {"key": "F8"}, "interactionMode": "one-shot", "channelCycleHotkey": "Shift+CapsLock"});
+        let theirs =
+            json!({"key": "F7", "automation": "voice-input.talk", "press": "hold", "id": "a9"});
+        let their_channel =
+            json!({"key": "F6", "automation": "voice-input.channel-next", "press": "tap"});
+        let plan = plan_of(stored.clone(), json!([theirs, their_channel])).unwrap();
+        assert_eq!(
+            Value::Array(plan.bindings.clone()),
+            json!([theirs, their_channel])
+        );
+        assert!(plan.added.is_empty());
+        assert_eq!(plan.talk_mode, None);
+        let notes = plan.notes.join("\n");
+        assert!(notes.contains("F8 没搬") && notes.contains("F7"), "{notes}");
+        assert!(
+            notes.contains("Shift+CapsLock 没搬") && notes.contains("F6"),
+            "{notes}"
+        );
+        assert!(plan.drop_fields.contains(&"hotkey".to_string()));
+
+        let default = json!({"key": "CapsLock", "automation": "voice-input.talk", "press": "hold", "id": "a1"});
+        let plan = plan_of(stored, json!([call(), default])).unwrap();
+        assert_eq!(
+            Value::Array(plan.bindings),
+            json!([
+                call(),
+                {"key": "F8", "automation": "voice-input.talk", "press": "hold"},
+                {"key": "Shift+CapsLock", "automation": "voice-input.channel-next", "press": "tap"}
+            ]),
+            "只绑旧的 F8，新装的 CapsLock 去掉"
+        );
+        assert_eq!(plan.talk_mode, Some("说一句就走"));
+    }
+
+    /// 以前没设说话键：升级以后照旧没绑（新装时的 CapsLock 不绑，[`HotkeyPlan::no_default`]），记一笔怎么绑。
+    #[test]
+    fn an_unbound_old_talk_key_stays_unbound() {
+        let default = json!({"key": "CapsLock", "automation": "voice-input.talk", "press": "hold"});
+        let plan = plan_of(
+            json!({"hotkey": {"key": "", "mode": "hold"}, "interactionMode": "push-to-talk", "channelCycleHotkey": ""}),
+            json!([call(), default]),
+        )
+        .unwrap();
+        assert_eq!(Value::Array(plan.bindings), json!([call()]));
+        assert_eq!(plan.no_default, ["voice-input.talk"]);
+        assert_eq!(plan.talk_mode, None);
+        assert!(
+            plan.notes.iter().any(|n| n.contains("以前没设说话键")),
+            "{:?}",
+            plan.notes
+        );
+    }
+
+    /// 插件带的自动化这次没读进来（没有实例）：那几条原样留着（旧条目、旧字段），下次启动再搬；全都没有就什么都不做。
+    #[test]
+    fn automations_not_read_in_yet_wait_for_the_next_start() {
+        let stored = json!({"hotkey": {"key": "F8"}, "interactionMode": "solo", "resendLastHotkey": "Alt+R"});
+        let none = hotkeys(stored.as_object().unwrap(), &[], &|_| false);
+        assert_eq!(none, None);
+        let no_talk = |id: &str| id != TALK;
+        let bindings = [json!({"key": "F8", "command": "voice-input.talk"})];
+        let plan = hotkeys(stored.as_object().unwrap(), &bindings, &no_talk).unwrap();
+        assert_eq!(plan.later, [TALK]);
+        assert_eq!(plan.talk_mode, None);
+        assert!(plan.no_default.is_empty());
+        assert_eq!(
+            Value::Array(plan.bindings.clone()),
+            json!([{"key": "F8", "command": "voice-input.talk"}]),
+            "旧条目留着"
+        );
+        assert!(plan
+            .drop_fields
+            .iter()
+            .all(|f| !OLD_TALK_FIELDS.contains(&f.as_str())));
+        // 下次启动有了：接着搬
+        let (stored, bindings) = applied(&stored, &plan);
+        let plan = plan_of(stored, bindings).unwrap();
+        assert_eq!(plan.talk_mode, Some("一直听"));
+        assert_eq!(
+            Value::Array(plan.bindings),
+            json!([{"key": "F8", "automation": "voice-input.talk", "press": "hold"}])
+        );
+    }
+
+    /// 边角（第 2c 期审查 7）：`hotkey` 有但没写 `key` 时是 0.1 的缺省 CapsLock（写着空的才是没绑）；rc 热键表那一条写的方式认不出来
+    /// 的照全局的、记一笔。
+    #[test]
+    fn odd_old_values() {
+        let plan = plan_of(json!({"hotkey": {"mode": "hold"}}), json!([])).unwrap();
+        assert_eq!(plan.bindings[0]["key"], "CapsLock");
+        let plan = plan_of(
+            json!({"interactionMode": "one-shot"}),
+            json!([{"key": "F9", "command": "voice-input.talk", "mode": "walkie"}]),
+        )
+        .unwrap();
+        assert_eq!(plan.talk_mode, Some("说一句就走"));
+        assert!(
+            plan.notes
+                .iter()
+                .any(|n| n.contains("F9（“walkie”）") && n.contains("认不出来")),
+            "{:?}",
+            plan.notes
+        );
     }
 }

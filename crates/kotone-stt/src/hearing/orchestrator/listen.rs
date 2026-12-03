@@ -101,6 +101,8 @@ pub struct ListenRequest {
     pub quiet: Option<Quiet>,
     /// 这一句录进评测录档（[`ListenArgs::eval`]；设置 `evalRecording` 开着时才录）。
     pub eval: bool,
+    /// 一直没开口也不提前收起（[`ListenArgs::keep_waiting`]）。
+    pub keep_waiting: bool,
 }
 
 impl ListenRequest {
@@ -116,6 +118,7 @@ impl ListenRequest {
             stopped: Arc::new(|| false),
             quiet: None,
             eval: args.eval,
+            keep_waiting: args.keep_waiting,
         }
     }
 
@@ -170,6 +173,8 @@ pub(super) struct ListenSlot {
     reply: oneshot::Sender<Reply>,
     /// 调用方要这一句录进评测录档（[`ListenRequest::eval`]）。
     eval: bool,
+    /// 一直没开口也不提前收起（[`ListenRequest::keep_waiting`]）。
+    keep_waiting: bool,
     /// 评测录档（要录、设置开着时开麦那一刻建）：收音时喂音频和边说边出的字，听到了落盘，没听成丢掉。
     pub(super) recorder: Option<crate::hearing::eval::SessionRecorder>,
 }
@@ -190,6 +195,7 @@ impl ListenSlot {
             listened_ms: None,
             reply,
             eval: false,
+            keep_waiting: false,
             recorder: None,
         }
     }
@@ -234,6 +240,7 @@ impl Orchestrator {
             stopped,
             quiet,
             eval,
+            keep_waiting,
         } = request;
         let waited = Instant::now();
         // 没有键的等说话队列空了再开麦；有键的照呼叫键（玩家按了键就是要说话）
@@ -250,7 +257,13 @@ impl Orchestrator {
             }
             if quiet.as_ref().map_or(true, |quiet| quiet()) {
                 match self
-                    .try_begin_listen(&who, source.as_ref(), &hotwords, until.uses_silence(), eval)
+                    .try_begin_listen(
+                        &who,
+                        source.as_ref(),
+                        &hotwords,
+                        until.uses_silence(),
+                        (eval, keep_waiting),
+                    )
                     .await
                 {
                     Some(Ok(started)) => break started,
@@ -429,7 +442,7 @@ impl Orchestrator {
         source: Option<&kotone_core::catalog::Caller>,
         hotwords: &[String],
         silence: bool,
-        eval: bool,
+        (eval, keep_waiting): (bool, bool),
     ) -> Option<Result<(u64, u64, oneshot::Receiver<Reply>), String>> {
         let _op = self.op.lock().await;
         // 有呼叫占着“呼叫要开始”的位置就不开麦。判断以后登记“正在开麦”（锁只拿这一下）：开麦期间新来的占位等它开完才占得上，那时
@@ -444,6 +457,7 @@ impl Orchestrator {
         let (tx, rx) = oneshot::channel();
         let mut slot = ListenSlot::new(who.to_string(), source.cloned(), hotwords.to_vec(), tx);
         slot.eval = eval;
+        slot.keep_waiting = keep_waiting;
         let id = slot.id;
         let started = self
             .begin_listen_admitted(slot, silence)
@@ -503,8 +517,10 @@ impl Orchestrator {
                 dir, &engine, case_id,
             ));
         }
-        // 一直没开口：和唤醒一样照 `assistant.wake.noSpeechTimeoutMs` 提前收起（自动按着的时候不算，收音循环看 `key_held`）
-        let no_speech = silence.then_some(settings.assistant.wake.no_speech_timeout_ms);
+        // 一直没开口：和唤醒一样照 `assistant.wake.noSpeechTimeoutMs` 提前收起（自动按着的时候不算，收音循环看 `key_held`）；
+        // 调用方说了一直等（`keep_waiting`）的不收起，到 timeout 或再按一下为止
+        let no_speech =
+            (silence && !slot.keep_waiting).then_some(settings.assistant.wake.no_speech_timeout_ms);
         match self.begin_locked(settings, policy, no_speech, false, Some(slot)) {
             Ok(()) => Ok(self.inner.lock().unwrap().gen),
             Err(e) => {

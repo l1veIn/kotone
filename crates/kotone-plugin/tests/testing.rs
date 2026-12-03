@@ -941,3 +941,56 @@ async fn model_only_for_builtin_plugins_inside_a_tool_call() {
     }
     host.close().await;
 }
+
+/// 发到游戏聊天（`kotone/game_chat.send`，第 4 步 ADR 070 第 2 期）：和 Kotone 一样只给内置插件、只在工具调用里，而且正在调的
+/// 工具里要有宿主标了副作用 `input` 的（[`Fake::input_tools`]，第 2c 期补上，和真宿主 `host::connection` 的那道检查一致）——
+/// 只读的工具调用里调回 `denied`、什么都没发；标了的工具里放行，请求记下来。
+#[tokio::test]
+async fn game_chat_only_inside_a_tool_that_types_into_games() {
+    let send = json!({"text": "gg", "channel": "all"});
+    // 内置、工具调用里，但这个工具宿主没标 input：不让
+    let host = FakeHost::start_with(
+        server(),
+        Fake {
+            builtin: true,
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let out = bridge_call(&host, method::GAME_CHAT_SEND, send.clone()).await;
+    assert_eq!(out, json!({"error": "denied"}), "{out}");
+    assert!(host.game_chat_calls().is_empty());
+    host.close().await;
+    // 标了 input：放行，回执照请求的频道
+    let host = FakeHost::start_with(
+        server(),
+        Fake {
+            builtin: true,
+            input_tools: vec!["probe.raw".into()],
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let out = bridge_call(&host, method::GAME_CHAT_SEND, send.clone()).await;
+    assert_eq!(out["ok"]["ok"], true, "{out}");
+    assert_eq!(out["ok"]["channel"]["id"], "all", "{out}");
+    assert_eq!(host.game_chat_calls().len(), 1);
+    assert_eq!(host.game_chat_calls()[0].text, "gg");
+    host.close().await;
+    // 第三方：标了也不让
+    let host = FakeHost::start_with(
+        server(),
+        Fake {
+            input_tools: vec!["probe.raw".into()],
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let out = bridge_call(&host, method::GAME_CHAT_SEND, send).await;
+    assert_eq!(out, json!({"error": "denied"}), "{out}");
+    assert!(host.game_chat_calls().is_empty());
+    host.close().await;
+}
