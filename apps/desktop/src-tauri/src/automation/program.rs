@@ -9,7 +9,7 @@ use kotone_core::catalog::{Author, Caller};
 use kotone_core::input_lock::{InputGuard, InputHolder, InputLock, InputUse, ProgramPresence};
 use kotone_core::output::game_chat::{ChannelPick, ChatRequest, SendToGame};
 use kotone_core::output::DeliveryKind;
-use kotone_script::runs::{program_failure, program_view, ProgramAction, Run};
+use kotone_script::runs::{program_failure, program_view, ProgramAction, Run, StartedFrom};
 use kotone_script::{
     Cancel, KeyAction, MouseAction, Pixels, Region, ScriptHost, TextLine, ToolReply,
 };
@@ -68,6 +68,15 @@ pub(crate) fn chat_request(
 /// [`super::prepare`]）。别的照旧是“替玩家发言”。
 pub(super) fn players_voice(kotone_own: bool, by_hotkey: bool) -> bool {
     kotone_own && by_hotkey
+}
+
+/// 这次运行的 `ask()` 算不算替玩家说的（第 4 步 6b，ADR 071“页面上的开始”）：Kotone 自带插件带的自动化（`kotone_own`），玩家刚
+/// （3 秒内）在这个插件的页面上点了、页面跑的那一次（[`StartedFrom::PageClick`]，`grants::page_run` 照点击记）。是的话她那一轮照
+/// 玩家亲口说的办（能派标“玩家开的”后台的事，ADR 062：标记只能在“玩家刚在页面上点了”那一次打上）；花的钱照旧记给这条自动化。
+/// 别的（「自动化」页 ▶、热键、定时、事件 / 状态条件、她或外部 Agent 跑的、第三方插件带的、玩家写的）照旧是“系统消息，不是玩家
+/// 说的话”。
+pub(super) fn asks_for_player(kotone_own: bool, started: StartedFrom) -> bool {
+    kotone_own && started == StartedFrom::PageClick
 }
 
 /// 悬浮窗上写的“谁”：Kotone 自带插件带的自动化写它自己的名字（“语音输入”：玩家认的是这条自动化）；别的（第三方插件带的、
@@ -133,6 +142,8 @@ pub(super) struct DesktopHost {
     kotone_own: bool,
     /// 这次运行的 `chat()` 是玩家自己的语音输入（[`players_voice`]）。
     players_voice: bool,
+    /// 这次运行的 `ask()` 替玩家说（[`asks_for_player`]）。
+    for_player: bool,
     /// 玩家自己的语音输入发去的窗口：开始听时（还没听过是开始跑时）前台那个（不是 Kotone 自己的）。和 0.1 一样切走了先切回去；
     /// 回执里的 `window`（“重发”只发回它）。
     heard_in: std::sync::Mutex<Option<u64>>,
@@ -261,6 +272,7 @@ impl DesktopHost {
         let caller = program_caller(&app, run);
         let kotone_own = super::grants::kotone_own(&caller);
         let players_voice = players_voice(kotone_own, action.hotkey.is_some());
+        let for_player = asks_for_player(kotone_own, action.started);
         let heard_in = if players_voice {
             foreground_window()
         } else {
@@ -289,6 +301,7 @@ impl DesktopHost {
             listened: std::sync::atomic::AtomicBool::new(false),
             kotone_own,
             players_voice,
+            for_player,
             heard_in: std::sync::Mutex::new(heard_in),
         }
     }
@@ -1069,6 +1082,7 @@ impl ScriptHost for DesktopHost {
             &self.action.name,
             text,
             self.action.event.as_ref(),
+            self.for_player,
             move || cancel.is_cancelled(),
         ))
         .map(|sent| {

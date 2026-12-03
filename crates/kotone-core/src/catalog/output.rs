@@ -24,9 +24,10 @@ use serde_json::json;
 
 use super::capability::{Capability, Effect, Exits, Route};
 use crate::output::args::{
-    DEFAULT_ASK_TIMEOUT_SECS, DEFAULT_EXPIRES_SECS, MAX_ASK_CHARS, MAX_ASK_PLAYER_CHARS,
-    MAX_ASK_TIMEOUT_SECS, MAX_CARD_KEY_CHARS, MAX_CHOICES, MAX_CHOICE_CHARS, MAX_EXPIRES_SECS,
-    MAX_SAY_CHARS, MAX_SUMMARY_CHARS, MAX_WRITTEN_CHARS, MIN_ASK_TIMEOUT_SECS,
+    CARD_LINES_KEPT, DEFAULT_ASK_TIMEOUT_SECS, DEFAULT_EXPIRES_SECS, MAX_ASK_CHARS,
+    MAX_ASK_PLAYER_CHARS, MAX_ASK_TIMEOUT_SECS, MAX_CARD_DETAIL_CHARS, MAX_CARD_KEY_CHARS,
+    MAX_CARD_LINE_CHARS, MAX_CHOICES, MAX_CHOICE_CHARS, MAX_EXPIRES_SECS, MAX_SAY_CHARS,
+    MAX_SUMMARY_CHARS, MAX_WRITTEN_CHARS, MIN_ASK_TIMEOUT_SECS,
 };
 use crate::output::game_chat::{
     CHANNEL_ALL, CHANNEL_TEAM, MAX_LINES, MAX_LINE_CHARS, MAX_TEXT_CHARS,
@@ -97,15 +98,21 @@ pub fn danmaku() -> Capability {
 }
 
 /// 目录里的“卡片 / 一行字”：落进当前会话，悬浮窗按规则弹出（和插件的推送同一条路）。必带 `summary`；同一个 `key` 原地
-/// 更新；`tell_her` 才进伙伴的上下文。给外部 Agent（程序里 `card{}`，只有 summary 的简写 `line()`）；不给伙伴。可带界面
-/// （ADR 066 的 MCP Apps 页面）等 066 再加。
+/// 更新；`tell_her` 才进伙伴的上下文。给外部 Agent（程序里 `card{}`，只有 summary 的简写 `line()`）；第 4 步 6b 起也给伙伴
+/// （ADR 071：她当同传时用它原地更新“这局的同传”；她这一头只给后台的事，主会话的回答本来就在聊天里）。界面（ADR 066 的 MCP Apps
+/// 页面）只有插件带的自动化能带（`output::args`）。
 pub fn card() -> Capability {
     Capability::new(
         CARD,
-        format!("在当前会话里放一张卡片：玩家在 Kotone 的聊天里看得到，悬浮窗显示一行；不出声、不叫伙伴。summary 是一句文字摘要（一行，最多 {MAX_SUMMARY_CHARS} 字）；同一个 key 再发一次是原地更新那一张，不另发；tell_her = true 时这句摘要也作为一条消息进伙伴的上下文（她下一轮看得到），缺省不进。卡片上写明是谁发的。"),
+        format!("在当前会话里放一张卡片：玩家在 Kotone 的聊天里看得到，悬浮窗显示一行；不出声、不叫伙伴。summary 是一句文字摘要（一行，最多 {MAX_SUMMARY_CHARS} 字）；同一个 key 再发一次是原地更新那一张，不另发；append = {{text, detail}} 往这张卡片里追加一行（text 一行正文，detail 下面一行小字，要带 key；卡片里留最近 {CARD_LINES_KEPT} 行；上一行追加后 10 分钟没有新的，下一行另起一张）；floating = false 时不在悬浮窗显示、只记进聊天；tell_her = true 时这句摘要也作为一条消息进伙伴的上下文（她下一轮看得到），缺省不进。卡片上写明是谁发的。"),
         json!({"type": "object", "additionalProperties": false, "required": ["summary"], "properties": {
             "summary": {"type": "string", "minLength": 1, "maxLength": MAX_SUMMARY_CHARS, "description": "一句文字摘要（一行）"},
             "key": {"type": "string", "minLength": 1, "maxLength": MAX_CARD_KEY_CHARS, "description": "同一个 key 再发是原地更新；缺省每次都是新的一张"},
+            "append": {"type": "object", "additionalProperties": false, "required": ["text"], "description": "往同一个 key 的卡片里追加一行（要带 key）", "properties": {
+                "text": {"type": "string", "minLength": 1, "maxLength": MAX_CARD_LINE_CHARS, "description": "这一行的正文"},
+                "detail": {"type": "string", "maxLength": MAX_CARD_DETAIL_CHARS, "description": "正文下面一行小字（可选）"}
+            }},
+            "floating": {"type": "boolean", "description": "false：不在悬浮窗显示，只记进聊天；缺省 true"},
             "tell_her": {"type": "boolean", "description": "true：摘要也进伙伴的上下文；缺省 false"}
         }}),
         &["speaks-or-shows-text"],
@@ -114,7 +121,7 @@ pub fn card() -> Capability {
     .output(json!({"type": "object", "required": ["outcome"], "properties": {
         "outcome": {"enum": ["posted", "updated", "unchanged"]}
     }}))
-    .open_to(false, true, false)
+    .open_to(true, true, false)
     .lua(&["card", "line"])
 }
 
@@ -315,10 +322,11 @@ mod tests {
         assert_eq!(say.input["properties"]["urgency"]["maximum"], 3);
         assert!(say.description.starts_with(SAY_FOR_HER));
         assert!(say.exits.companion && say.exits.external && !say.exits.automation);
-        // 卡片：必带 summary，可带 key、tell_her；不给伙伴
+        // 卡片：必带 summary，可带 key、tell_her；第 4 步 6b 起也给伙伴（以前不给：她当同传时原地更新“这局的同传”，只给后台的事
+        // 由 kotone-agent 的主会话清单管）
         let card = card();
         assert_eq!(card.input["required"], json!(["summary"]));
-        assert!(!card.exits.contains(Exit::Companion) && card.exits.contains(Exit::External));
+        assert!(card.exits.contains(Exit::Companion) && card.exits.contains(Exit::External));
         // 只读、动本机、对外（ADR 061 的表）
         let effect = |name: &str| all.iter().find(|c| c.name == name).unwrap().effect;
         assert_eq!(effect(SAY), Effect::Local);

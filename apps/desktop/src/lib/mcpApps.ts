@@ -100,26 +100,52 @@ export const PAGE_RUN_AUTOMATION = "kotone.automation.run";
 export async function callAppTool(plugin: string, name: string, args: Record<string, unknown>): Promise<CallToolResult> {
   // 跑本插件自带的一条自动化（ADR 066 / 067：`{automation: "<id>"}`，后端核对是不是这个插件带的；记为玩家在页面上点的，两档和
   // 每天的上限照插件那一行）
-  if (name === PAGE_RUN_AUTOMATION) return toCallToolResult(await pluginCall(plugin, name, args));
+  if (name === PAGE_RUN_AUTOMATION) return toCallToolResult(await withMessage(pluginCall(plugin, name, args)));
   const info = await pluginInfo(plugin);
   const tool = info ? resolveAppTool(name, info) : null;
   if (!tool) throw new Error(`the ${plugin} app cannot call ${name}`);
-  return toCallToolResult(await pluginCall(plugin, tool, args));
+  return toCallToolResult(await withMessage(pluginCall(plugin, tool, args)));
 }
 
 /**
- * App 能打开的 Kotone 自己的设置页（`ui://kotone/settings/<分页>`，第 4 步 5b）：一小张白名单，所有插件（第三方也一样）同一套。
- * 现在只有「设置 → 权限」（原神页面上“去「设置 → 权限」”打开允许自动化输入）。别的 Kotone 页面不让 App 打开。
+ * 后端的命令出错时回的是一句话（字符串，不是 Error）：照原样包成 Error 再交给 AppBridge——它只认 `error.message`，字符串会变成
+ * “Internal error”，App 就看不到原因了（例如同传首页要分出“今天叫她的次数用完了”`LIMIT_REACHED：…`、“听哪个程序要写进程名”）。
+ */
+async function withMessage<T>(call: Promise<T>): Promise<T> {
+  try {
+    return await call;
+  } catch (error) {
+    throw error instanceof Error ? error : new Error(typeof error === "string" ? error : JSON.stringify(error));
+  }
+}
+
+/**
+ * App 能打开的 Kotone 自己的设置页（`ui://kotone/settings/<分页>`，第 4 步 5b）：一小张白名单，分两层（第 4 步 6b 审查）。
+ * - [`APP_SETTINGS_LINKS`]：所有插件（第三方也一样）都能开的——「设置 → 权限」（原神页面上“去「设置 → 权限」”打开允许自动化输入）；
+ * - [`OWN_APP_SETTINGS_LINKS`]：只有 Kotone 自己带的插件（内置，[`isKotoneOwnPlugin`]）能开的——「设置 → API 连接」（同传首页上她的
+ *   模型还没填 Key 时“去「设置 → API 连接」”）、「设置 → 模型」（同传首页上“换识别”——用哪个语音识别只在这一个地方换）。第三方
+ *   插件的 App 开它们回错误（这两页管 Key 和模型，不让别人写的页面把玩家往那里带）。
+ * 别的 Kotone 页面不让 App 打开。
  */
 export const APP_SETTINGS_LINKS = ["permissions"] as const;
-export type AppSettingsLink = (typeof APP_SETTINGS_LINKS)[number];
+export const OWN_APP_SETTINGS_LINKS = ["connections", "models"] as const;
+export type AppSettingsLink = (typeof APP_SETTINGS_LINKS)[number] | (typeof OWN_APP_SETTINGS_LINKS)[number];
+
+/** 是不是 Kotone 自己带的插件（编进 Kotone 的内置插件：`plugins_list` 里没有 `remote`，后端 `plugins::list` 给内置插件写 `about`、
+ * 给第三方插件写 `remote`）。不知道是谁（清单里找不到）时不算。 */
+export function isKotoneOwnPlugin(plugin: PluginInfo | null | undefined): boolean {
+  return !!plugin && !(plugin as { remote?: unknown }).remote;
+}
 
 /** App 让宿主打开一个链接：外链交给系统浏览器；本插件的 `ui://kotone/<插件>/<页面>?参数` 在 Kotone 里打开；白名单里的 Kotone
- * 设置页（[`APP_SETTINGS_LINKS`]）在 Kotone 里切过去。 */
-export function parseAppLink(url: string, plugin: string): { kind: "external"; url: string } | { kind: "page"; uri: string; params: Record<string, string> }
+ * 设置页在 Kotone 里切过去（[`APP_SETTINGS_LINKS`] 谁都行，[`OWN_APP_SETTINGS_LINKS`] 只有 `own`——Kotone 自己带的插件）。 */
+export function parseAppLink(url: string, plugin: string, own: boolean): { kind: "external"; url: string } | { kind: "page"; uri: string; params: Record<string, string> }
   | { kind: "settings"; tab: AppSettingsLink } | null {
   const settings = /^ui:\/\/kotone\/settings\/([a-z-]+)$/.exec(url)?.[1];
-  if (settings !== undefined) return (APP_SETTINGS_LINKS as readonly string[]).includes(settings) ? { kind: "settings", tab: settings as AppSettingsLink } : null;
+  if (settings !== undefined) {
+    const allowed: readonly string[] = own ? [...APP_SETTINGS_LINKS, ...OWN_APP_SETTINGS_LINKS] : APP_SETTINGS_LINKS;
+    return allowed.includes(settings) ? { kind: "settings", tab: settings as AppSettingsLink } : null;
+  }
   const page = new RegExp(`^(ui://kotone/${plugin}/[a-z0-9-]+)(?:\\?(.*))?$`).exec(url);
   if (page) return { kind: "page", uri: page[1], params: Object.fromEntries(new URLSearchParams(page[2] ?? "")) };
   try {

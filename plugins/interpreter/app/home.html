@@ -1,0 +1,641 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>同传</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 20px 24px 40px;
+    font: var(--font-text-sm-size, 14px)/1.5 var(--font-sans, system-ui, sans-serif);
+    color: var(--color-text-primary, CanvasText);
+    background: transparent;
+  }
+  main { max-width: 860px; margin: 0 auto; }
+  h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.02em; }
+  h2 { margin: 0; font-size: 13px; font-weight: 600; }
+  p { margin: 0; }
+  .muted { color: var(--color-text-secondary, GrayText); }
+  .small { font-size: 12px; }
+  .tiny { font-size: 11px; }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .grow { flex: 1; min-width: 0; }
+  header { display: flex; align-items: flex-start; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--color-border-secondary, ButtonBorder); }
+  .state { display: inline-flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--color-text-secondary, GrayText); overflow-wrap: anywhere; }
+  .lamp { flex: none; width: 7px; height: 7px; border-radius: 50%; border: 1px solid currentColor; }
+  .live { color: var(--color-text-success, green); }
+  .live .lamp { background: currentColor; }
+  .desc { margin-top: 8px; font-size: 13px; line-height: 1.7; }
+  section { padding: 16px 0; border-bottom: 1px solid var(--color-border-secondary, ButtonBorder); }
+  section > * + * { margin-top: 10px; }
+  .source { display: grid; grid-template-columns: minmax(140px, 1.4fr) auto minmax(110px, .9fr); gap: 12px; align-items: end; }
+  .field { display: grid; gap: 6px; min-width: 0; }
+  .field label { font-size: 12px; font-weight: 550; color: var(--color-text-secondary, GrayText); }
+  .arrow { margin-bottom: 8px; color: var(--color-text-secondary, GrayText); }
+  input, select {
+    width: 100%; min-width: 0; height: 34px; padding: 0 10px;
+    border: 1px solid var(--color-border-primary, ButtonBorder);
+    border-radius: var(--border-radius-md, 6px);
+    background: var(--color-background-primary, Field);
+    color: inherit; font: inherit; font-size: 13px;
+  }
+  input:disabled, select:disabled { opacity: .6; }
+  input[aria-invalid="true"] { border-color: var(--color-text-danger, red); }
+  button.btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 12px; min-height: 32px;
+    border: 1px solid var(--color-border-primary, ButtonBorder);
+    border-radius: var(--border-radius-md, 6px);
+    background: var(--color-background-secondary, ButtonFace);
+    color: inherit; font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap;
+  }
+  button.btn:hover:not(:disabled) { background: var(--color-background-tertiary, ButtonFace); }
+  button.btn:disabled { opacity: .5; cursor: default; }
+  button.primary { font-weight: 600; border-color: var(--color-text-info, Highlight); }
+  button.link { border: none; background: none; padding: 0; color: var(--color-text-info, LinkText); font: inherit; font-size: 12px; cursor: pointer; }
+  .note { padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 1.6; background: var(--color-background-warning, ButtonFace); color: var(--color-text-warning, inherit); overflow-wrap: anywhere; }
+  .note > * + * { margin-top: 6px; }
+  ul.list { list-style: none; margin: 0; padding: 0; }
+  ul.list > li { padding: 8px 0; border-top: 1px solid var(--color-border-tertiary, ButtonBorder); }
+  ul.list > li:first-child { border-top: none; }
+  .text { font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
+  .empty { padding: 18px 0; text-align: center; font-size: 13px; color: var(--color-text-secondary, GrayText); }
+  #toast { margin-top: 12px; min-height: 1.5em; font-size: 12px; }
+  #toast.error { color: var(--color-text-danger, red); }
+  #toast.ok { color: var(--color-text-success, green); }
+  @media (max-width: 540px) {
+    .source { grid-template-columns: 1fr; }
+    .arrow { display: none; }
+  }
+</style>
+</head>
+<body>
+<!--
+  同传的首页（ADR 071 第 2 期 / 第 4 步 6b：原来的 plugins/interpreter/ui/InterpreterPage.svelte 和 InterpreterSettings.svelte，ADR 066 的
+  MCP App）。照 MCP Apps（协议 2026-01-26）跟宿主说话，不用任何库、不连任何网址（和游戏语音的 app/home.html 同一套）：
+  - 状态（interpreter.home，每 3 秒看一次，读失败可以重试）：在听什么（几路、每一路用哪个识别、在线的每句上传计费）、最近听到的
+    几句原文、她的模型能不能用、首页上设的（听哪个程序、译成、怎么显示）；
+  - 听哪个程序、译成：改了就存（interpreter.home.save，插件自己的设置，和插件设置页的表单是同一份）；
+  - “开始”跑这个插件带的自动化“开始听队友”，“翻我说的话”跑“开始翻我说的话”（tools/call kotone.automation.run {automation}，记为
+    玩家在页面上点的；自动化里是 ask("帮我跑同传：……")，她派一件后台的事去听、去翻）。页面不直接调听的工具，也不调地基的入口。
+    自动化关着、还没允许时宿主回错误：页面写明是哪一条、给“去允许”（打开插件的设置，“这个插件带的自动化”里打开它）。今天叫她的
+    次数用完了（宿主回 `LIMIT_REACHED：…`，每天最多几次在插件的设置里能调）单独说一句，给“去插件的设置”。听哪个程序没存上（不是进程名）
+    时输入框标红、说原因，“开始”不跑。
+    不另加确认框：能不能跑只看权限表和那一条开没开；
+  - “停止”调 interpreter.stop（停掉这个插件开着的全部几路；她的后台的事下一次读到“停了”就收尾）；
+  - 她的模型还没填 Key 时写明，给“去「设置 → API 连接」”（ui/open-link 宿主白名单里的 ui://kotone/settings/connections）；
+    用哪个语音识别在「设置 → 模型」里换（“去「设置 → 模型」换识别”，白名单里的 ui://kotone/settings/models）；
+  - 怎么显示（气泡 / 弹幕）在插件的「设置」里改（宿主照清单 [settings] 画的表单）：“设置”打开 ui://kotone/interpreter/settings。
+  译文不在这一页：她翻好的显示在悬浮窗里（气泡或弹幕），也记进聊天里“这局的同传”卡片；这里只列听到的原文。
+  插件关着时宿主不放这一页（一句话指到「插件」里的开关）。给玩家看的字的英文在 messages/en.json（中文原文就是键，嵌进 MESSAGES；
+  “怎么显示”的 bubble / danmaku 在中文界面上的说法在 messages/zh.json）。听到的原文是别人说的话：只当文字放（textContent）。
+-->
+<main id="app" data-testid="interpreter-home">
+  <header>
+    <div class="grow">
+      <h1 id="title"></h1>
+      <div id="state-box" class="state"><span class="lamp" aria-hidden="true"></span><span id="state" role="status" data-testid="interpreter-listening"></span></div>
+      <p id="desc" class="desc muted"></p>
+    </div>
+    <button type="button" class="btn" id="options" data-testid="interpreter-options"></button>
+  </header>
+  <div id="retry-box"></div>
+
+  <section aria-labelledby="source-title">
+    <h2 id="source-title"></h2>
+    <div class="source">
+      <div class="field">
+        <label for="app-input" id="app-label"></label>
+        <input id="app-input" data-testid="interpreter-app" maxlength="64" autocomplete="off" spellcheck="false">
+      </div>
+      <span class="arrow" aria-hidden="true">→</span>
+      <div class="field">
+        <label for="target" id="target-label"></label>
+        <select id="target" data-testid="interpreter-target"></select>
+      </div>
+    </div>
+    <div id="setup-box"></div>
+    <div class="row" id="actions">
+      <button type="button" class="btn primary" id="start" data-testid="interpreter-start"></button>
+      <button type="button" class="btn" id="speak" data-testid="interpreter-speak"></button>
+      <button type="button" class="btn" id="stop" data-testid="interpreter-stop"></button>
+    </div>
+    <div id="blocked-box"></div>
+    <p id="toast" role="status" data-testid="interpreter-toast"></p>
+  </section>
+
+  <section aria-labelledby="sessions-title" data-testid="interpreter-sessions-box">
+    <h2 id="sessions-title"></h2>
+    <div id="sessions"></div>
+  </section>
+
+  <section aria-labelledby="recent-title" aria-live="polite" data-testid="interpreter-recent">
+    <h2 id="recent-title"></h2>
+    <div id="recent"></div>
+  </section>
+
+  <section>
+    <p class="small"><span class="muted" id="display-label"></span> <span id="display" data-testid="interpreter-display"></span></p>
+    <p class="tiny muted" id="cost" data-testid="interpreter-note"></p>
+  </section>
+</main>
+<script>
+  (function () {
+    "use strict";
+    var MESSAGES = /*KOTONE_MESSAGES*/{};
+    var root = document.documentElement;
+    var nextId = 1;
+    var waiting = {};
+    var context = {};
+
+    // ------------------------------------------------------------ 文字
+
+    function chain() {
+      var locale = String(context.locale || "").toLowerCase();
+      var out = [];
+      if (locale) out.push(locale);
+      if (locale.indexOf("-") > 0) out.push(locale.split("-")[0]);
+      return out;
+    }
+    /** 一句给玩家看的字（中文原文就是键），`{名字}` 换成参数。 */
+    function t(text, params) {
+      var tags = chain();
+      var out = text;
+      for (var i = 0; i < tags.length; i++) {
+        var table = MESSAGES[tags[i]];
+        if (table && typeof table[text] === "string") { out = table[text]; break; }
+      }
+      if (params) {
+        out = out.replace(/\{([a-zA-Z]+)\}/g, function (all, name) {
+          return params[name] === undefined ? all : String(params[name]);
+        });
+      }
+      return out;
+    }
+    /** 能译成的语言的说法（存的值是清单里的中文：中文、英语、日语、韩语）。 */
+    function targetName(value) {
+      switch (value) {
+        case "中文": return t("中文");
+        case "英语": return t("英语");
+        case "日语": return t("日语");
+        case "韩语": return t("韩语");
+        default: return value;
+      }
+    }
+    /** 怎么显示（存的值是 bubble / danmaku，中文界面上照 messages/zh.json 说成气泡、弹幕）。 */
+    function displayName(value) {
+      return value === "danmaku" ? t("danmaku") : t("bubble");
+    }
+
+    // ------------------------------------------------------------ 和宿主说话
+
+    function send(message) {
+      message.jsonrpc = "2.0";
+      window.parent.postMessage(message, "*");
+    }
+    function request(method, params) {
+      return new Promise(function (resolve, reject) {
+        var id = nextId++;
+        waiting[id] = { resolve: resolve, reject: reject };
+        send({ id: id, method: method, params: params || {} });
+      });
+    }
+    function notify(method, params) {
+      send({ method: method, params: params || {} });
+    }
+    function call(name, args) {
+      return request("tools/call", { name: name, arguments: args || {} }).then(function (result) {
+        if (result && result.isError) {
+          var text = (result.content || []).map(function (c) { return c.text || ""; }).join("");
+          throw new Error(text || name);
+        }
+        if (result && result.structuredContent) return result.structuredContent;
+        var raw = result && result.content && result.content[0] && result.content[0].text;
+        try { return JSON.parse(raw); } catch (e) { return {}; }
+      });
+    }
+    function applyContext(patch) {
+      for (var key in patch) context[key] = patch[key];
+      if (context.theme) {
+        root.setAttribute("data-theme", context.theme);
+        root.style.colorScheme = context.theme;
+      }
+      if (context.locale) root.lang = context.locale;
+      var variables = context.styles && context.styles.variables;
+      if (variables) {
+        for (var name in variables) {
+          if (typeof variables[name] === "string" && variables[name]) root.style.setProperty(name, variables[name]);
+        }
+      }
+    }
+    function reportSize() {
+      notify("ui/notifications/size-changed", {
+        width: Math.ceil(root.scrollWidth),
+        height: Math.ceil(document.body.getBoundingClientRect().height),
+      });
+    }
+
+    window.addEventListener("message", function (event) {
+      if (event.source !== window.parent) return;
+      var message = event.data;
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.method === undefined && message.id !== undefined) {
+        var pending = waiting[message.id];
+        if (!pending) return;
+        delete waiting[message.id];
+        if (message.error) pending.reject(new Error(message.error.message || "error"));
+        else pending.resolve(message.result);
+        return;
+      }
+      switch (message.method) {
+        case "ui/notifications/host-context-changed":
+          var before = context.locale;
+          applyContext(message.params || {});
+          if (context.locale !== before) { fillTargets(); render(); }
+          break;
+        case "ui/resource-teardown":
+          stopped = true;
+          clearInterval(timer);
+          send({ id: message.id, result: {} });
+          break;
+        case "ping":
+          send({ id: message.id, result: {} });
+          break;
+        default:
+          if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "not supported" } });
+      }
+    });
+
+    // ------------------------------------------------------------ 状态
+
+    var state = {
+      /** interpreter.home 回的（读到以前 null）。 */
+      home: null,
+      loadError: "",
+      /** 正在做的事（一次一件）："" | "listen" | "speak" | "stop"。 */
+      busy: "",
+      /** 刚叫她开始了、她的后台还没开起来那一路："" | "listen" | "speak"（开起来了或者过了 15 秒就不算了）。 */
+      sent: "",
+      sentAt: 0,
+      /** 自带的自动化没跑成（关着、还没允许……）：{ which: "listen" | "speak", error }，给“去允许”。 */
+      blocked: null,
+    };
+    var stopped = false;
+    var timer = 0;
+    var requestId = 0;
+    /** 存设置排着队（快速改程序、语言时按先后存；“开始”等最后一次存完再跑，自动化读到的是新的）。 */
+    var saving = Promise.resolve();
+    /** 输入框里改了、还没存的“听哪个程序”（null = 没在改，照设置显示）。 */
+    var appDraft = null;
+    /** 输入框里的“听哪个程序”刚才没存上（宿主说不是进程名）：标红，改了再存。 */
+    var appInvalid = false;
+
+    function errText(error) { return (error && error.message) || String(error); }
+    function toast(ok, text) {
+      var node = document.getElementById("toast");
+      node.className = ok ? "ok" : "error";
+      node.textContent = text || "";
+    }
+    function el(tag, attrs, children) {
+      var node = document.createElement(tag);
+      for (var k in attrs || {}) {
+        if (attrs[k] === null || attrs[k] === undefined || attrs[k] === false) continue;
+        if (k === "text") node.textContent = attrs[k];
+        else if (k === "class") node.className = attrs[k];
+        else if (k.slice(0, 2) === "on") node.addEventListener(k.slice(2), attrs[k]);
+        else node.setAttribute(k, attrs[k] === true ? "" : attrs[k]);
+      }
+      (children || []).forEach(function (c) { if (c) node.appendChild(c); });
+      return node;
+    }
+    function sessions() { return (state.home && state.home.sessions) || []; }
+    function speakerOn() { return sessions().some(function (s) { return s.source === "speaker"; }); }
+    function micOn() { return sessions().some(function (s) { return s.source === "mic"; }); }
+    /** 她的模型明确说了不能用（问不到时是 null，不提）。 */
+    function modelMissing() {
+      var model = state.home && state.home.model;
+      return !!model && model.ready === false;
+    }
+    /** 一路在听什么。 */
+    function sessionText(s) {
+      return s.source === "mic" ? t("正在听你的麦克风") : t("正在听：{apps}", { apps: (s.apps || []).join(", ") });
+    }
+    function stateText() {
+      if (state.loadError) return t("状态暂不可用");
+      if (!state.home) return t("读取中…");
+      var list = sessions();
+      if (list.length) return list.map(sessionText).join("；");
+      if (state.sent === "listen") return t("已经叫她开始听了，等她开起来…");
+      if (state.sent === "speak") return t("已经叫她翻你说的话了，等她开起来…");
+      return t("没在听");
+    }
+    function clock(ms) {
+      try {
+        return new Date(ms).toLocaleTimeString(context.locale || undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+      } catch (e) { return ""; }
+    }
+
+    // ------------------------------------------------------------ 画
+
+    function fillTargets() {
+      var select = document.getElementById("target");
+      var targets = (state.home && state.home.targets) || ["中文", "英语", "日语", "韩语"];
+      var current = select.value;
+      select.textContent = "";
+      targets.forEach(function (value) {
+        select.appendChild(el("option", { value: value, text: targetName(value) }));
+      });
+      if (current) select.value = current;
+    }
+
+    function render() {
+      var home = state.home;
+      var prefs = (home && home.prefs) || { app: "", target: "中文", display: "bubble" };
+      var listening = sessions().length > 0;
+      var busy = state.busy !== "";
+      document.title = t("同传");
+      document.getElementById("title").textContent = t("同传");
+      var stateNode = document.getElementById("state");
+      stateNode.textContent = stateText();
+      stateNode.setAttribute("data-listening", listening ? "true" : "false");
+      document.getElementById("state-box").className = "state" + (listening ? " live" : "");
+      document.getElementById("desc").textContent = t("队友说外语时，她在后台听你选的程序，一句一句翻成你的语言，用气泡或弹幕显示。");
+      document.getElementById("options").textContent = t("设置");
+      document.getElementById("options").title = t("怎么显示（气泡或弹幕）、这个插件带的自动化在插件的设置里改");
+
+      var retry = document.getElementById("retry-box");
+      retry.textContent = "";
+      if (state.loadError) {
+        retry.appendChild(el("p", { class: "note", role: "alert", "data-testid": "interpreter-load-error", text: state.loadError }));
+        retry.appendChild(el("button", { type: "button", class: "btn", "data-testid": "interpreter-retry", text: t("重新读取"), onclick: function () { load(); } }));
+      }
+
+      // 听哪个程序 → 译成
+      document.getElementById("source-title").textContent = t("帮你听懂队友");
+      document.getElementById("app-label").textContent = t("听哪个程序");
+      document.getElementById("target-label").textContent = t("译成");
+      var input = document.getElementById("app-input");
+      input.placeholder = t("现在的游戏");
+      input.title = t("填程序的进程名，例如 Discord.exe、KOOK.exe；空着就听现在的游戏。");
+      if (appDraft === null && document.activeElement !== input) input.value = prefs.app || "";
+      input.disabled = !home || busy || speakerOn();
+      if (appInvalid) input.setAttribute("aria-invalid", "true");
+      else input.removeAttribute("aria-invalid");
+      var select = document.getElementById("target");
+      if (select.options.length === 0) fillTargets();
+      if (document.activeElement !== select) select.value = prefs.target;
+      select.disabled = !home || busy || speakerOn();
+
+      // 她的模型还没填 Key：说清楚、给去处（“开始”“翻我说的话”叫她也没用）
+      var setup = document.getElementById("setup-box");
+      setup.textContent = "";
+      var missing = modelMissing();
+      if (missing) {
+        var reason = home.model.reason ? String(home.model.reason) : "";
+        setup.appendChild(el("div", { class: "note", "data-testid": "interpreter-model" }, [
+          el("p", { text: t("同传要先填 Key：翻译用她的模型，她的模型现在用不了。") }),
+          reason ? el("p", { class: "tiny", "data-testid": "interpreter-model-reason", text: reason }) : null,
+          el("button", { type: "button", class: "btn", "data-testid": "interpreter-setup", text: t("去「设置 → API 连接」"), onclick: openConnections }),
+        ]));
+      }
+
+      var start = document.getElementById("start");
+      start.textContent = state.busy === "listen" ? t("正在叫她…") : t("开始");
+      start.title = t("点了就跑这个插件带的自动化“开始听队友”：叫她在后台听上面选的程序，一句一句翻成你选的语言");
+      start.disabled = !home || busy || missing || speakerOn();
+      var speak = document.getElementById("speak");
+      speak.textContent = state.busy === "speak" ? t("正在叫她…") : t("翻我说的话");
+      speak.title = t("点了就跑这个插件带的自动化“开始翻我说的话”：叫她听你的麦克风，把你说的翻成队友的语言发到游戏聊天");
+      speak.disabled = !home || busy || missing || micOn();
+      var stop = document.getElementById("stop");
+      stop.textContent = state.busy === "stop" ? t("正在停…") : t("停止");
+      stop.disabled = !home || busy || !listening;
+
+      // 自带的自动化没跑成：哪一条、为什么、去允许。今天叫她的次数用完了（宿主回 LIMIT_REACHED）单独说，去插件的设置调高
+      var blocked = document.getElementById("blocked-box");
+      blocked.textContent = "";
+      if (state.blocked && state.blocked.limit) {
+        blocked.appendChild(el("div", { class: "note", "data-testid": "interpreter-blocked", "data-automation": state.blocked.which, "data-reason": "limit" }, [
+          el("p", { text: limitText(state.blocked.limit) }),
+          el("button", { type: "button", class: "btn", "data-testid": "interpreter-allow", text: t("去插件的设置"), onclick: openSettings }),
+        ]));
+      } else if (state.blocked) {
+        blocked.appendChild(el("div", { class: "note", "data-testid": "interpreter-blocked", "data-automation": state.blocked.which, "data-reason": "off" }, [
+          el("p", { text: state.blocked.which === "speak"
+            ? t("“翻我说的话”是这个插件带的自动化“开始翻我说的话”：它默认关（会替你往游戏聊天里发字），关着或者还没允许时开不了。去插件的设置里打开、允许它。")
+            : t("“开始”是这个插件带的自动化“开始听队友”：它关着或者还没允许时开不了。去插件的设置里打开、允许它。") }),
+          el("p", { class: "tiny", text: state.blocked.error }),
+          el("button", { type: "button", class: "btn", "data-testid": "interpreter-allow", text: t("去允许"), onclick: openSettings }),
+        ]));
+      }
+
+      // 在听什么：每一路、用哪个识别；识别在「设置 → 模型」里换（只有这一个地方）
+      document.getElementById("sessions-title").textContent = t("在听什么");
+      var box = document.getElementById("sessions");
+      box.textContent = "";
+      box.appendChild(el("p", { class: "tiny muted" }, [
+        document.createTextNode(t("用你在「设置 → 模型」里选的语音识别：听得懂外语就用它，否则用本地的 SenseVoice（要先下载）。开不起来时去那里换。") + " "),
+        el("button", { type: "button", class: "link", "data-testid": "interpreter-open-models", text: t("去「设置 → 模型」换识别"), onclick: openModels }),
+      ]));
+      if (!home) {
+        box.appendChild(el("p", { class: "small muted", text: state.loadError ? t("状态暂不可用") : t("读取中…") }));
+      } else if (!listening) {
+        box.appendChild(el("p", { class: "small muted", "data-testid": "interpreter-idle", text: t("没在听。点“开始”以后，她开的每一路都列在这里，写明用哪个识别。") }));
+      } else {
+        box.appendChild(el("ul", { class: "list", "data-testid": "interpreter-sessions" }, sessions().map(function (s) {
+          var name = String(s.recognizer || "");
+          return el("li", { "data-testid": "interpreter-session", "data-source": s.source }, [
+            el("p", { class: "small", text: sessionText(s) + (s.language ? " " + t("（说的是 {language}）", { language: s.language }) : "") }),
+            el("p", { class: "tiny muted", "data-testid": "interpreter-recognizer", "data-online": s.online ? "true" : "false",
+              text: s.online ? t("识别：{name} · 在线 · 每句上传计费", { name: name }) : t("识别：{name} · 本地", { name: name }) }),
+            el("p", { class: "tiny muted", text: s.online
+              ? t("用在线识别：听到的每一句都会发给它识别，每句计费（记在「用量」里）。")
+              : t("用本地识别：声音不出电脑。") }),
+          ]);
+        })));
+      }
+
+      // 最近几句（原文）
+      document.getElementById("recent-title").textContent = t("最近听到的");
+      var recentBox = document.getElementById("recent");
+      recentBox.textContent = "";
+      var recent = (home && home.recent) || [];
+      if (!recent.length) {
+        recentBox.appendChild(el("p", { class: "empty", "data-testid": "interpreter-recent-empty",
+          text: listening ? t("在听了，正在等第一句。") : t("开始以后，听到的原话会一句一句列在这里。译文显示在悬浮窗里（气泡或弹幕），也记进聊天里“这局的同传”卡片。") }));
+      } else {
+        recentBox.appendChild(el("ul", { class: "list" }, recent.map(function (line) {
+          var where = line.source === "mic" ? t("你的麦克风") : (line.app || "");
+          return el("li", { "data-testid": "interpreter-line", "data-source": line.source }, [
+            el("p", { class: "text", "data-testid": "interpreter-original", text: line.text }),
+            el("p", { class: "tiny muted", text: [where, line.language || "", clock(line.atMs)].filter(Boolean).join(" · ") }),
+          ]);
+        })));
+        recentBox.appendChild(el("p", { class: "tiny muted", text: t("这里只列原话；译文在悬浮窗里，也记进聊天里“这局的同传”卡片。") }));
+      }
+
+      document.getElementById("display-label").textContent = t("怎么显示：");
+      document.getElementById("display").textContent = displayName(prefs.display);
+      var online = sessions().some(function (s) { return s.online; });
+      document.getElementById("cost").textContent = t("每次点“开始”“翻我说的话”叫她花一次 AI 调用；之后她每翻一句也用她的模型，花多少记在「用量」的“同传”名下。")
+        + (online ? " " + t("在线识别另外按句计费。") : "");
+      reportSize();
+    }
+
+    // ------------------------------------------------------------ 做事
+
+    function load() {
+      var id = ++requestId;
+      return call("interpreter.home", {}).then(function (next) {
+        if (id !== requestId || stopped) return;
+        var first = !state.home;
+        state.home = next;
+        state.loadError = "";
+        // 她的后台开起来了（或者等太久了）：“已经叫她了”不再挂着
+        if ((state.sent === "listen" && speakerOn()) || (state.sent === "speak" && micOn()) || Date.now() - state.sentAt > 15000) state.sent = "";
+        if (first) fillTargets();
+        render();
+      }).catch(function (error) {
+        if (id !== requestId || stopped) return;
+        state.loadError = t("读取同传状态失败：{error}", { error: errText(error) });
+        render();
+      });
+    }
+
+    function save(patch) {
+      saving = saving.catch(function () {}).then(function () {
+        return call("interpreter.home.save", patch).then(function (out) {
+          if (state.home && out && out.prefs) state.home.prefs = out.prefs;
+        });
+      });
+      return saving;
+    }
+    function saveApp() {
+      if (appDraft === null) return saving;
+      var draft = appDraft;
+      return save({ app: draft.trim() }).then(function () {
+        if (appDraft === draft) appDraft = null;
+        appInvalid = false;
+        render();
+      }, function (error) {
+        // 没存上（例如不是进程名）：输入框留着玩家填的、标红，说原因；“开始”不跑（runAutomation）
+        appInvalid = appDraft === draft;
+        toast(false, t("没存上：{error}", { error: errText(error) }));
+        render();
+        throw error;
+      });
+    }
+
+    /** 一次只做一件事；做完重新看一次状态。 */
+    function run(kind, task) {
+      if (state.busy) return;
+      state.busy = kind;
+      render();
+      Promise.resolve().then(task).catch(function (error) {
+        toast(false, errText(error));
+      }).then(function () {
+        state.busy = "";
+        render();
+        load();
+      });
+    }
+
+    /** 宿主回的“今天叫她的次数用完了”（后端 automation::grants 的 page_asks_left：`LIMIT_REACHED：……（每天最多 N 次……）`）：
+     * 是的话回 `{ max }`（N 认不出时 null），不是回 null。 */
+    function limitOf(text) {
+      if (!/^\s*LIMIT_REACHED(?:[：:]|$)/.test(text)) return null;
+      var max = /每天最多\s*(\d+)\s*次/.exec(text);
+      return { max: max ? Number(max[1]) : null };
+    }
+    function limitText(limit) {
+      return limit.max
+        ? t("今天叫她的次数用完了（每天最多 {count} 次）：明天再开，或者在插件的设置里调高。", { count: limit.max })
+        : t("今天叫她的次数用完了：明天再开，或者在插件的设置里调高。");
+    }
+
+    /** 跑这个插件带的一条自动化（记为玩家在页面上点的；里面是 ask("帮我跑同传：……")）。跑不成的说清楚，给“去允许”；今天叫她的次数
+     * 用完了单独说。改了的“听哪个程序”没存上（不是进程名）时不跑：她会照旧的设置去听，玩家以为是新填的。 */
+    function runAutomation(which) {
+      run(which, function () {
+        // 先等改的程序、语言存好：自动化读的是插件现在的设置
+        return (appDraft === null ? Promise.resolve() : saveApp()).then(function () { return saving.catch(function () {}); }).then(function () {
+          return (which === "speak"
+            ? call("kotone.automation.run", { automation: "speak" })
+            : call("kotone.automation.run", { automation: "listen" })).then(function () {
+            state.blocked = null;
+            state.sent = which;
+            state.sentAt = Date.now();
+            toast(true, which === "speak" ? t("已经叫她翻你说的话了") : t("已经叫她开始听了"));
+          }, function (error) {
+            var limit = limitOf(errText(error));
+            state.blocked = { which: which, error: errText(error), limit: limit };
+            throw new Error(t("没叫上她：{error}", { error: limit ? limitText(limit) : errText(error) }));
+          });
+        }, function (error) {
+          throw new Error(t("没存上：{error}", { error: errText(error) }));
+        });
+      });
+    }
+
+    function stopAll() {
+      run("stop", function () {
+        return call("interpreter.stop", {}).then(function (out) {
+          state.sent = "";
+          var count = (out && out.stopped && out.stopped.length) || 0;
+          toast(true, t("停了 {count} 路", { count: count }));
+        });
+      });
+    }
+
+    function openSettings() {
+      request("ui/open-link", { url: "ui://kotone/interpreter/settings" }).catch(function () {});
+    }
+    function openModels() {
+      request("ui/open-link", { url: "ui://kotone/settings/models" }).catch(function () {});
+    }
+    function openConnections() {
+      request("ui/open-link", { url: "ui://kotone/settings/connections" }).catch(function () {});
+    }
+
+    var input = document.getElementById("app-input");
+    input.addEventListener("input", function () { appDraft = input.value; });
+    input.addEventListener("change", function () { saveApp().catch(function () {}); });
+    input.addEventListener("keydown", function (event) { if (event.key === "Enter") saveApp().catch(function () {}); });
+    document.getElementById("target").addEventListener("change", function (event) {
+      save({ target: event.target.value }).then(render, function (error) {
+        toast(false, t("没存上：{error}", { error: errText(error) }));
+        load();
+      });
+    });
+    document.getElementById("start").addEventListener("click", function () { runAutomation("listen"); });
+    document.getElementById("speak").addEventListener("click", function () { runAutomation("speak"); });
+    document.getElementById("stop").addEventListener("click", stopAll);
+    document.getElementById("options").addEventListener("click", openSettings);
+    // 页面又显示出来、拿到焦点时马上读一次（iframe 里不一定收得到 visibilitychange：定时也在读）
+    function refresh() {
+      if (document.hidden || stopped) return;
+      load();
+    }
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+
+    if (typeof ResizeObserver === "function") new ResizeObserver(reportSize).observe(document.body);
+
+    request("ui/initialize", {
+      appInfo: { name: "interpreter", version: "0.2.0" },
+      appCapabilities: { availableDisplayModes: ["fullscreen"] },
+      protocolVersion: "2026-01-26",
+    }).then(function (result) {
+      applyContext((result && result.hostContext) || {});
+      notify("ui/notifications/initialized");
+      render();
+      load();
+      // 和以前的页面一样定时看一眼（她的后台开起来了、停了，听到新的一句都看得到）；藏着时不读
+      timer = setInterval(function () { if (!stopped && !document.hidden) load(); }, 3000);
+    });
+  })();
+</script>
+</body>
+</html>

@@ -42,6 +42,7 @@
   "auto_kind_program": "Automation",
   "push_from_external_agent": "External Agent",
   "auto_push_from": "Automation",
+  "push_from_companion": "Her",
   "auto_preview_only": "The browser only previews the interface. Run automations in the desktop app.",
   "auto_page_load_failed": "Couldn't load automations: {error}",
   "auto_page_subscribe_failed": "Couldn't subscribe to automation status: {error}",

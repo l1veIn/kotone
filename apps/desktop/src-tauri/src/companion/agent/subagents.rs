@@ -139,6 +139,68 @@ fn background_owner(conversation: &str, turn: Option<u64>) -> kotone_core::usage
     kotone_core::usage::Owner::new(conversation, turn, source)
 }
 
+/// 后台的事的花费固定记在插件名下的那几个插件（第 4 步 6b 审查：同传）：她在后台的事里读了它的技能、调了它的工具以后，这件事
+/// 的花费都记在这个插件名下（`Caller::Plugin`，用量页上在“同传”那一行）——不管是同传首页“开始”派的，还是跟她说“帮我盯着
+/// 队友”派的；之后追加要求（`agent.followup`）也不改（[`followup_owner`]）。
+const BILLED_TO_PLUGIN: &[&str] = &[kotone_plugin_interpreter::ID];
+
+/// 后台的事里这一次工具调用用到了哪个 [`BILLED_TO_PLUGIN`] 里的插件：它的工具（`<插件>.…`），或者 `skill.view` 读它带来的技能
+/// （`skills`：现在开着的插件带来的技能）。
+pub(super) fn billed_plugin(
+    tool: &str,
+    arguments: &str,
+    skills: &[kotone_agent::plugin_skills::PluginSkill],
+) -> Option<&'static str> {
+    if let Some(id) = BILLED_TO_PLUGIN.iter().find(|id| {
+        tool.strip_prefix(**id)
+            .is_some_and(|rest| rest.starts_with('.'))
+    }) {
+        return Some(id);
+    }
+    if tool != kotone_agent::catalog::TOOL_SKILL_VIEW {
+        return None;
+    }
+    let name = serde_json::from_str::<Value>(arguments)
+        .ok()?
+        .get("name")?
+        .as_str()?
+        .to_string();
+    let plugin = &skills.iter().find(|s| s.info.name == name)?.plugin;
+    BILLED_TO_PLUGIN.iter().copied().find(|id| id == plugin)
+}
+
+/// 这件后台的事以后的花费记在插件 `plugin` 名下（[`BILLED_TO_PLUGIN`]）。
+pub(super) fn bill_to_plugin(inner: &mut Inner, id: &str, plugin: &str) {
+    if let Some(child) = inner.children.get_mut(id) {
+        child.spec.owner.source = kotone_core::catalog::Caller::plugin(plugin);
+    }
+}
+
+/// 后台的事调了一次工具（`turn.rs` 收到 `ToolCall`）：用到了 [`BILLED_TO_PLUGIN`] 里的插件就改记它名下。
+pub(super) fn note_tool_call(app: &AppHandle, id: &str, tool: &str, arguments: &str) {
+    let Some(plugin) = billed_plugin(tool, arguments, &kotone_agent::plugin_skills::current())
+    else {
+        return;
+    };
+    if let Ok(rt) = runtime(app) {
+        bill_to_plugin(&mut rt.inner.lock().unwrap(), id, plugin);
+    }
+}
+
+/// 追加要求（`agent.followup`、卡片上的“继续”）时这件事的花费记给谁：已经记在 [`BILLED_TO_PLUGIN`] 里的插件名下的不改，别的
+/// 记到追加要求的这一轮（`fresh`）。
+pub(super) fn followup_owner(
+    current: &kotone_core::usage::Owner,
+    fresh: kotone_core::usage::Owner,
+) -> kotone_core::usage::Owner {
+    match &current.source {
+        kotone_core::catalog::Caller::Plugin { id } if BILLED_TO_PLUGIN.contains(&id.as_str()) => {
+            current.clone()
+        }
+        _ => fresh,
+    }
+}
+
 fn new_tag(app: &AppHandle) -> String {
     let Ok(rt) = runtime(app) else {
         return format!("{}:0", kotone_agent::subagents::TASK_SOURCE);
@@ -283,6 +345,7 @@ pub(super) async fn agent_start(
                 running: None,
                 waiters: HashMap::new(),
                 ask: None,
+                carried: Vec::new(),
             },
         );
         if player_started {
@@ -387,7 +450,7 @@ pub(super) async fn resume(
         }
         let owner = background_owner(main, Some(at_ms));
         match inner.children.get_mut(&child_id) {
-            Some(child) => child.spec.owner = owner,
+            Some(child) => child.spec.owner = followup_owner(&child.spec.owner, owner),
             None => {
                 inner.children.insert(
                     child_id.clone(),
@@ -401,6 +464,7 @@ pub(super) async fn resume(
                         running: None,
                         waiters: HashMap::new(),
                         ask: None,
+                        carried: Vec::new(),
                     },
                 );
             }
@@ -591,13 +655,19 @@ async fn drive_child(
     spec: ChildSpec,
 ) {
     let mut next = Some(first);
+    // 接着读的那几轮（[`keeps_going`]、停下只停了这一轮的 [`RoundEnd::Spared`]）还没交回的任务标签：留到真做完的那一轮一起交回
+    let mut carried: Vec<String> = runtime(&app)
+        .map(|rt| take_carried(&mut rt.inner.lock().unwrap(), &conversation.id))
+        .unwrap_or_default();
     loop {
         while let Some(message) = next.take() {
             let (user, leftover) = merge_heard(message, &inbox);
-            let mut tags: Vec<String> = match &user {
-                Message::User { source, .. } if is_task(source) => vec![source.clone()],
-                _ => Vec::new(),
-            };
+            let mut tags: Vec<String> = std::mem::take(&mut carried);
+            if let Message::User { source, .. } = &user {
+                if is_task(source) {
+                    tags.push(source.clone());
+                }
+            }
             inbox.take_delivered();
             let start = conversation.messages.len();
             let stop = turn(
@@ -615,6 +685,45 @@ async fn drive_child(
                 Message::User { source, .. } if is_task(source) => Some(source.clone()),
                 _ => None,
             }));
+            let listening = crate::foundation::hearing::plugin_listen::owned_by(&conversation.id);
+            let end = runtime(&app)
+                .map(|rt| {
+                    round_end(
+                        &rt.inner.lock().unwrap(),
+                        &conversation.id,
+                        &stop,
+                        cancel.is_cancelled(),
+                        listening,
+                    )
+                })
+                .unwrap_or(RoundEnd::Settle);
+            match end {
+                RoundEnd::KeepGoing => {
+                    log::log(&format!(
+                        "agent: background task {} keeps reading after {stop:?}",
+                        spec.name
+                    ));
+                    carried = tags;
+                    next = leftover
+                        .or_else(|| inbox.next_follow_up())
+                        .or_else(|| Some(keep_reading(RESUME_AFTER_LIMIT)));
+                    continue;
+                }
+                RoundEnd::Spared => {
+                    // 停下只停了这一轮（玩家开的、经插件开着“听”）：不登记成停了、不交回，标签留给接着读的那一轮
+                    // （[`resume_after_stop`] 叫它接着读）
+                    log::log(&format!(
+                        "agent: background task {} spared by the stop, waits to keep reading",
+                        spec.name
+                    ));
+                    if let Ok(rt) = runtime(&app) {
+                        spare_round(&mut rt.inner.lock().unwrap(), &conversation.id, tags);
+                    }
+                    inbox.clear();
+                    break;
+                }
+                RoundEnd::Settle => {}
+            }
             finish_round(
                 &app,
                 &spec,
@@ -673,7 +782,7 @@ fn finish_round(
         }
     }
     // 常驻的（开着监听，例如同传）：第一轮做完也还在做。
-    let listening = crate::foundation::hearing::app_audio::is_listening(app, child_id);
+    let listening = has_listener(app, child_id);
     let mut report = false;
     update_subagent(app, &spec.parent, &spec.name, |a| {
         report = sa::settle_round(a, status, summary, synced, listening);
@@ -770,6 +879,7 @@ pub(super) fn move_tool(
                 }),
                 waiters: HashMap::new(),
                 ask: None,
+                carried: Vec::new(),
             },
         );
         let list = registry(&mut inner, &store, caller);
@@ -896,6 +1006,8 @@ pub fn stop_subagent(app: &AppHandle, main: &str, name: &str, reason: &str) -> b
         }
     }
     was_doing |= crate::foundation::hearing::app_audio::stop_owner(app, &agent.conversation_id);
+    // 它经插件开的几路“听”（同传的 speaker / mic，第 4 步 6b）一起停（插件下一次读到 ended）
+    was_doing |= crate::foundation::hearing::plugin_listen::stop_owned(app, &agent.conversation_id);
     if was_doing {
         update_subagent(app, main, name, |a| {
             a.status = SubagentStatus::Stopped;
@@ -913,12 +1025,180 @@ pub fn stop_all_children(app: &AppHandle, reason: &str) -> usize {
     let Ok(rt) = runtime(app) else {
         return 0;
     };
-    stop_children_in(
+    // 标了“玩家开的”、经插件开着“听”、这一轮正在跑的（同传在读下一句）：只停这一轮以后要叫它接着读——插件的“听”是它自己去读的
+    // （ADR 071：读取是拉的），这一轮停了没人读，过一会儿插件就自己停了（第 4 步 6b）
+    let resume: Vec<String> = {
+        let inner = rt.inner.lock().unwrap();
+        inner
+            .children
+            .iter()
+            .filter(|(id, c)| {
+                inner.player_started.contains(*id)
+                    && c.running.is_some()
+                    && crate::foundation::hearing::plugin_listen::owned_by(id)
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+    let stopped = stop_children_in(
         &rt.inner,
-        |id| crate::foundation::hearing::app_audio::is_listening(app, id),
+        |id| has_listener(app, id),
         |target| stop_subagent(app, &target.main, &target.name, reason),
         reason,
-    )
+    );
+    for id in resume {
+        resume_after_stop(app, id);
+    }
+    stopped
+}
+
+/// 这件后台的事名下有没有开着的监听：她的耳朵（`voice.listen.*`）或者经插件开的“听”（同传的 speaker / mic，第 4 步 6b）。
+fn has_listener(app: &AppHandle, id: &str) -> bool {
+    crate::foundation::hearing::app_audio::is_listening(app, id)
+        || crate::foundation::hearing::plugin_listen::owned_by(id)
+}
+
+/// 停下只停了这一轮的那件（玩家开的、经插件开着“听”）：等这一轮收完（最多几秒），叫它接着读（[`RESUME_AFTER_STOP`]）。
+fn resume_after_stop(app: &AppHandle, id: String) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for _ in 0..50 {
+            let idle = runtime(&app)
+                .map(|rt| {
+                    rt.inner
+                        .lock()
+                        .unwrap()
+                        .children
+                        .get(&id)
+                        .map_or(true, |c| c.running.is_none())
+                })
+                .unwrap_or(true);
+            if idle {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let listening = crate::foundation::hearing::plugin_listen::owned_by(&id);
+        let next = runtime(&app)
+            .map(|rt| after_stop(&mut rt.inner.lock().unwrap(), &id, listening))
+            .unwrap_or(AfterStop::Gone);
+        match next {
+            AfterStop::Resume => {
+                if let Err(e) = deliver_to_child(&app, &id, keep_reading(RESUME_AFTER_STOP), false)
+                {
+                    log::log(&format!("agent: background task {id} not resumed: {e}"));
+                }
+            }
+            // 这几秒里那一路已经停了（玩家点了停止、插件关了）：这一轮照以前算停了
+            AfterStop::Settle(spec) => {
+                update_subagent(&app, &spec.parent, &spec.name, |a| {
+                    kotone_agent::subagents::settle_round(
+                        a,
+                        SubagentStatus::Stopped,
+                        "已停下".into(),
+                        false,
+                        false,
+                    );
+                });
+            }
+            AfterStop::Gone => {}
+        }
+    });
+}
+
+/// 一轮收完以后怎么办（[`drive_child`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RoundEnd {
+    /// 步数 / 时间到了，玩家开的、经插件开着“听”：不交回，接着读（[`keeps_going`]）。
+    KeepGoing,
+    /// 停下只停了这一轮（玩家开的、经插件开着“听”、还在登记里——`agent.stop` / 停掉整件的先拿掉它再取消）：不登记成停了、
+    /// 不交回，这一轮的任务标签留着（[`spare_round`]），等 [`resume_after_stop`] 叫它接着读。
+    Spared,
+    /// 照以前：交给在等的、登记、该交回的交回（[`finish_round`]）。
+    Settle,
+}
+
+/// [`RoundEnd`]：`cancelled` 是这一轮的取消令牌取消了没有，`listening` 是名下有没有插件开着的“听”（`plugin_listen::owned_by`）。
+pub(super) fn round_end(
+    inner: &Inner,
+    id: &str,
+    stop: &StopReason,
+    cancelled: bool,
+    listening: bool,
+) -> RoundEnd {
+    let player_started = inner.player_started.contains(id);
+    if !cancelled && keeps_going(stop, player_started, listening) {
+        return RoundEnd::KeepGoing;
+    }
+    let stopped = cancelled || *stop == StopReason::Cancelled;
+    if stopped && player_started && listening && inner.children.contains_key(id) {
+        return RoundEnd::Spared;
+    }
+    RoundEnd::Settle
+}
+
+/// 停下只停了这一轮：这一轮的任务标签留在这件事上（接着读的那一轮 [`take_carried`]）。
+pub(super) fn spare_round(inner: &mut Inner, id: &str, tags: Vec<String>) {
+    if let Some(child) = inner.children.get_mut(id) {
+        child.carried.extend(tags);
+    }
+}
+
+/// 新的一轮开始时拿走留着的任务标签（[`spare_round`]）。
+pub(super) fn take_carried(inner: &mut Inner, id: &str) -> Vec<String> {
+    inner
+        .children
+        .get_mut(id)
+        .map(|child| std::mem::take(&mut child.carried))
+        .unwrap_or_default()
+}
+
+/// 停下只停了这一轮以后（这一轮收完了）怎么办。
+#[derive(Clone)]
+pub(super) enum AfterStop {
+    /// 还在听：叫它接着读（[`RESUME_AFTER_STOP`]）。
+    Resume,
+    /// 那一路这几秒里停了：这一轮照以前登记成停了（不交回），留着的标签丢掉。
+    Settle(ChildSpec),
+    /// 这件事已经被拿掉了（`agent.stop`）。
+    Gone,
+}
+
+/// [`AfterStop`]（`listening`：名下还有没有插件开着的“听”）。
+pub(super) fn after_stop(inner: &mut Inner, id: &str, listening: bool) -> AfterStop {
+    let Some(child) = inner.children.get_mut(id) else {
+        return AfterStop::Gone;
+    };
+    if listening {
+        return AfterStop::Resume;
+    }
+    child.carried.clear();
+    AfterStop::Settle(child.spec.clone())
+}
+
+/// 停下以后叫“玩家开的”同传接着读的那句。
+const RESUME_AFTER_STOP: &str = "玩家按了“停下”，停的是别的事；这件事是玩家开的，还开着。接着照技能读下一句，不要重新开始听（session 还在）。";
+/// 一轮的步数 / 时间到了，叫“玩家开的”同传接着读的那句。
+const RESUME_AFTER_LIMIT: &str = "这一轮的步数或时间到了；这件事是玩家开的，还开着。接着照技能读下一句，不要重新开始听（session 还在）。";
+/// 叫后台的事接着读的系统消息的来源：和别的系统消息（自动化 `ask()` 那句）一样记 `automation`——界面当系统消息显示、不算玩家
+/// 的话、不是交给后台的任务（不交回）。
+const RESUME_SOURCE: &str = "automation";
+
+/// 叫后台的事接着读的系统消息（不是玩家说的话）。
+fn keep_reading(why: &str) -> Message {
+    Message::User {
+        text: format!("（系统消息，不是玩家说的话：{why}）"),
+        attachments: Vec::new(),
+        source: RESUME_SOURCE.into(),
+        at_ms: now_ms(),
+        context: String::new(),
+    }
+}
+
+/// 一轮因为步数 / 时间到了停下（不是被取消、不是做完了）：标了“玩家开的”、经插件开着“听”的（同传）不交回、接着读（第 4 步 6b：
+/// 插件的“听”是它自己去读的，这一轮停了没人读，过一会儿插件就自己停了）。别的照以前（交回结果，玩家要接着做再说）。
+pub(super) fn keeps_going(stop: &StopReason, player_started: bool, listening: bool) -> bool {
+    matches!(stop, StopReason::StepLimit | StopReason::TimeLimit) && player_started && listening
 }
 
 /// [`stop_all_children`]：`listening` 看名下有没有监听，`stop_whole` 整件停掉一件（`agent.stop` 那一套）。调 `stop_whole`
@@ -1110,6 +1390,7 @@ mod tests {
             }),
             waiters: HashMap::new(),
             ask: None,
+            carried: Vec::new(),
         }
     }
 
@@ -1234,6 +1515,379 @@ mod tests {
         // 玩家在同传页面点“停止”、跟她说“别听了”：她 agent.stop，照样拿掉，标记一起去掉
         assert!(take_child(&mut inner, "c-tongchuan").is_some());
         assert!(!inner.player_started.contains("c-tongchuan"));
+    }
+
+    /// 第 4 步 6b（ADR 071 验收）：玩家在同传首页点“开始”→ 自带的“开始听队友”`ask()` 替玩家说（走 `ask_from_automation` 交出去的
+    /// 那一段，进主会话时 `counts_as_players` 认）→ 她派的后台的事标得上“玩家开的”；它经同传的工具开着“听”（真的
+    /// `plugin_listen` 那一路，记在它名下）：按“停下”只停这一轮、还在跑，一轮的步数 / 时间到了也接着读；点“停止”（插件那一路
+    /// ended，这件事不再“名下有监听”）或者跟她说“别听了”（agent.stop）就停。同一句不是玩家点的（事件触发的、第三方的）标不上；
+    /// 她忘了带标记照以前整件停（保守）。
+    #[test]
+    fn a_player_started_interpreter_survives_the_stop_until_stopped() {
+        use crate::foundation::hearing::plugin_listen;
+        use kotone_core::stop::{companion_turn, StartedBy};
+        // 页面点开始：自带自动化的 ask 替玩家说
+        let listen = kotone_core::catalog::Caller::automation(
+            "interpreter.listen",
+            kotone_core::catalog::Author::Plugin {
+                id: "interpreter".into(),
+            },
+        );
+        let (players, _) = crate::companion::agent::hand_over_for_test(
+            &listen,
+            "开始听队友",
+            "帮我跑同传",
+            None,
+            true,
+        );
+        assert!(players);
+        let by = companion_turn(false, players, false);
+        assert_eq!(by, StartedBy::PlayersOwnWords);
+        assert_eq!(
+            player_started_flag(by, &serde_json::json!({"playerStarted": true})),
+            Ok(true)
+        );
+        // 不是玩家点的：标不上（agent.start 报错）
+        let (players, _) = crate::companion::agent::hand_over_for_test(
+            &listen,
+            "开始听队友",
+            "帮我跑同传",
+            None,
+            false,
+        );
+        assert!(!players);
+        let by = companion_turn(false, players, false);
+        assert!(player_started_flag(by, &serde_json::json!({"playerStarted": true})).is_err());
+
+        // 她派的后台的事（标了），经同传开着“听”，这一轮在翻一句
+        let mut inner = Inner::default();
+        inner
+            .children
+            .insert("c-interpreter".into(), child("interpreter", Some(false)));
+        inner.player_started.insert("c-interpreter".into());
+        let inner = Mutex::new(inner);
+        plugin_listen::open_owned_for_test("interpreter", "s-survives-test", "c-interpreter");
+        let listening = |id: &str| plugin_listen::owned_by(id);
+        let whole = Mutex::new(Vec::<String>::new());
+        let stop_whole = |t: &StopTarget| {
+            whole.lock().unwrap().push(t.name.clone());
+            take_child(&mut inner.lock().unwrap(), &t.id).is_some()
+        };
+        // 停下：只停这一轮，还在
+        assert_eq!(stop_children_in(&inner, listening, stop_whole, "停下"), 1);
+        assert!(whole.lock().unwrap().is_empty());
+        assert!(inner.lock().unwrap().children.contains_key("c-interpreter"));
+        assert!(inner
+            .lock()
+            .unwrap()
+            .player_started
+            .contains("c-interpreter"));
+        // 步数 / 时间到了也接着读；被取消、做完了、名下没有“听”、没标的不接着
+        assert!(keeps_going(&StopReason::StepLimit, true, true));
+        assert!(keeps_going(&StopReason::TimeLimit, true, true));
+        assert!(!keeps_going(&StopReason::Cancelled, true, true));
+        assert!(!keeps_going(&StopReason::Completed, true, true));
+        assert!(!keeps_going(&StopReason::StepLimit, true, false));
+        assert!(!keeps_going(&StopReason::StepLimit, false, true));
+        // 接着读：新的一轮在跑。点“停止”：插件那一路 ended（名下不再有“听”），再按停下就整件停
+        inner
+            .lock()
+            .unwrap()
+            .children
+            .insert("c-interpreter".into(), child("interpreter", Some(false)));
+        plugin_listen::end_for_test("interpreter", "s-survives-test");
+        assert_eq!(stop_children_in(&inner, listening, stop_whole, "停下"), 1);
+        assert_eq!(whole.lock().unwrap().as_slice(), ["interpreter"]);
+        assert!(!inner.lock().unwrap().children.contains_key("c-interpreter"));
+        // “别听了”：她 agent.stop——整件拿掉、标记一起去掉（stop_subagent 里 plugin_listen::stop_owned 一起停那一路）
+        let mut again = Inner::default();
+        again
+            .children
+            .insert("c-interpreter".into(), child("interpreter", None));
+        again.player_started.insert("c-interpreter".into());
+        assert!(take_child(&mut again, "c-interpreter").is_some());
+        assert!(!again.player_started.contains("c-interpreter"));
+        // 她忘了带标记：停下整件停（保守）
+        let mut forgot = Inner::default();
+        forgot
+            .children
+            .insert("c-interpreter".into(), child("interpreter", Some(false)));
+        let forgot = Mutex::new(forgot);
+        let stopped = Mutex::new(0);
+        assert_eq!(
+            stop_children_in(
+                &forgot,
+                |_| true,
+                |_| {
+                    *stopped.lock().unwrap() += 1;
+                    true
+                },
+                "停下"
+            ),
+            1
+        );
+        assert_eq!(*stopped.lock().unwrap(), 1);
+    }
+
+    /// 第 4 步 6b 审查：停下只停了“玩家开的”同传那一轮——这一轮收完时不登记成停了（登记里还是在做、没交回），这一轮的任务标签
+    /// 留着；停下以后叫它接着读（`after_stop`：名下还开着“听”），接着读的那一轮拿回标签；读到 ended（插件那一路停了）那一轮
+    /// 做完时照常登记、结果交回主会话。走的是 `drive_child` / `resume_after_stop` 用的同一套判断（`round_end`、`spare_round`、
+    /// `take_carried`、`after_stop`）、真的 `plugin_listen` 那一路和真的登记（`settle_round`、`take_unreported`）。整件停掉的
+    /// （`agent.stop`：先拿掉再取消）照以前登记成停了、不交回。
+    #[test]
+    fn a_stopped_interpreter_keeps_reading_and_reports_when_reading_ends() {
+        use crate::foundation::hearing::plugin_listen;
+        use kotone_agent::subagents as sa;
+        let id = "c-keeps-reading";
+        let mut inner = Inner::default();
+        inner
+            .children
+            .insert(id.into(), child("keeps-reading", Some(false)));
+        inner.player_started.insert(id.into());
+        let mut registry = vec![Subagent {
+            name: "keeps-reading".into(),
+            label: "同传".into(),
+            conversation_id: id.into(),
+            status: SubagentStatus::Running,
+            summary: None,
+            started_at_ms: 1,
+            updated_at_ms: 1,
+            steps: 0,
+            question: None,
+            reported: false,
+            turn: Some(1),
+            taint: None,
+            taint_approved: false,
+            tool: None,
+        }];
+        plugin_listen::open_owned_for_test("interpreter", "s-keeps-reading", id);
+        let inner = Mutex::new(inner);
+        // 按“停下”：只停这一轮
+        let stopped = stop_children_in(
+            &inner,
+            plugin_listen::owned_by,
+            |_| panic!("不整件停"),
+            "停下",
+        );
+        assert_eq!(stopped, 1);
+        // 这一轮收完（被取消）：留着、不登记
+        let tag = format!("{}:7", sa::TASK_SOURCE);
+        {
+            let mut inner = inner.lock().unwrap();
+            let end = round_end(
+                &inner,
+                id,
+                &StopReason::Cancelled,
+                true,
+                plugin_listen::owned_by(id),
+            );
+            assert_eq!(end, RoundEnd::Spared);
+            spare_round(&mut inner, id, vec![tag.clone()]);
+            inner.children.get_mut(id).unwrap().running = None;
+        }
+        assert_eq!(registry[0].status, SubagentStatus::Running, "还在做");
+        assert!(!registry[0].reported);
+        // 停下以后：还在听，叫它接着读；接着读的那一轮拿回标签
+        assert!(matches!(
+            after_stop(&mut inner.lock().unwrap(), id, plugin_listen::owned_by(id)),
+            AfterStop::Resume
+        ));
+        let message = keep_reading(RESUME_AFTER_STOP);
+        assert!(
+            matches!(&message, Message::User { source, .. } if !is_task(source)),
+            "接着读的那句不是新任务"
+        );
+        let carried = take_carried(&mut inner.lock().unwrap(), id);
+        assert_eq!(carried, std::slice::from_ref(&tag));
+        assert!(take_carried(&mut inner.lock().unwrap(), id).is_empty());
+        // 读到 ended（玩家点了停止）：这一轮做完，照常登记、交回
+        plugin_listen::end_for_test("interpreter", "s-keeps-reading");
+        let listening = plugin_listen::owned_by(id);
+        assert!(!listening);
+        let end = round_end(
+            &inner.lock().unwrap(),
+            id,
+            &StopReason::Completed,
+            false,
+            listening,
+        );
+        assert_eq!(end, RoundEnd::Settle);
+        let round = [Message::Assistant {
+            text: "同传停了：玩家点了停止。".into(),
+            tool_calls: Vec::new(),
+            reasoning: String::new(),
+            usage: None,
+            at_ms: 2,
+        }];
+        let (status, summary) = sa::round_result(&round, &StopReason::Completed);
+        assert!(!carried.is_empty(), "有任务标签：finish_round 会登记、交回");
+        let report = sa::settle_round(&mut registry[0], status, summary, false, listening);
+        assert!(report, "交回主会话");
+        let reports = sa::take_unreported(&mut registry);
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].status, SubagentStatus::Done);
+        assert_eq!(
+            reports[0].summary.as_deref(),
+            Some("同传停了：玩家点了停止。")
+        );
+
+        // 停下以后那几秒里那一路就停了：这一轮照以前算停了（不交回），留着的标签丢掉
+        let mut inner2 = Inner::default();
+        inner2
+            .children
+            .insert(id.into(), child("keeps-reading", None));
+        inner2.player_started.insert(id.into());
+        spare_round(&mut inner2, id, vec![tag.clone()]);
+        assert!(matches!(
+            after_stop(&mut inner2, id, false),
+            AfterStop::Settle(_)
+        ));
+        assert!(take_carried(&mut inner2, id).is_empty());
+        // 整件停掉的（agent.stop 先拿掉再取消）、没标的、名下没有“听”的：照以前登记成停了
+        assert!(take_child(&mut inner2, id).is_some());
+        assert!(matches!(after_stop(&mut inner2, id, true), AfterStop::Gone));
+        assert_eq!(
+            round_end(&inner2, id, &StopReason::Cancelled, true, true),
+            RoundEnd::Settle
+        );
+        let mut unmarked = Inner::default();
+        unmarked
+            .children
+            .insert(id.into(), child("keeps-reading", None));
+        assert_eq!(
+            round_end(&unmarked, id, &StopReason::Cancelled, true, true),
+            RoundEnd::Settle
+        );
+        unmarked.player_started.insert(id.into());
+        assert_eq!(
+            round_end(&unmarked, id, &StopReason::Cancelled, true, false),
+            RoundEnd::Settle
+        );
+        // 步数到了：接着读（不是停下）
+        assert_eq!(
+            round_end(&unmarked, id, &StopReason::StepLimit, false, true),
+            RoundEnd::KeepGoing
+        );
+        let mut stopped_agent = registry[0].clone();
+        stopped_agent.status = SubagentStatus::Running;
+        assert!(!sa::settle_round(
+            &mut stopped_agent,
+            SubagentStatus::Stopped,
+            "已停下".into(),
+            false,
+            false
+        ));
+        assert_eq!(stopped_agent.status, SubagentStatus::Stopped);
+    }
+
+    /// 第 4 步 6b 审查：后台的事读了同传的技能、调了同传的工具以后，花费记在同传名下（用量页“同传”那一行），不管是同传首页派的
+    /// （那一轮是“开始听队友”交给她的）还是跟她说“帮我盯着队友”派的（那一轮是她自己的）；之后追加要求不改。读别的插件的技能、
+    /// 调别的工具不改。查的是后台那一轮记下的那条用量（`turn.rs` 记给这件事现在的那一方，`model_record_for`）。
+    #[test]
+    fn the_interpreter_s_background_spend_stays_with_the_interpreter() {
+        use kotone_agent::plugin_skills::PluginSkill;
+        use kotone_core::catalog::{Author, Caller};
+        use kotone_core::usage::{Owner, SourceGroup, UsageKind};
+        let skill = |plugin: &str, name: &str| {
+            PluginSkill::parse(
+                plugin,
+                &format!("---\nname: {name}\ndescription: 一句说明\n---\n正文"),
+            )
+            .unwrap()
+        };
+        let skills = [
+            skill(kotone_plugin_interpreter::ID, "interpreter"),
+            skill("music", "music"),
+        ];
+        let interpreter = Some(kotone_plugin_interpreter::ID);
+        assert_eq!(
+            billed_plugin("interpreter.speaker.read", "{}", &skills),
+            interpreter
+        );
+        assert_eq!(
+            billed_plugin(
+                kotone_agent::catalog::TOOL_SKILL_VIEW,
+                r#"{"name":"interpreter"}"#,
+                &skills
+            ),
+            interpreter
+        );
+        assert_eq!(
+            billed_plugin(
+                kotone_agent::catalog::TOOL_SKILL_VIEW,
+                r#"{"name":"music"}"#,
+                &skills
+            ),
+            None
+        );
+        assert_eq!(billed_plugin("music.play", "{}", &skills), None);
+        assert_eq!(billed_plugin("interpreterx.read", "{}", &skills), None);
+        assert_eq!(billed_plugin("web.search", "{}", &skills), None);
+
+        let listen = Caller::automation(
+            "interpreter.listen",
+            Author::Plugin {
+                id: kotone_plugin_interpreter::ID.into(),
+            },
+        );
+        // 首页派的（那一轮是“开始听队友”交给她的）、她自己派的（“帮我盯着队友”）
+        for (id, first) in [
+            (
+                "c-billed-page",
+                Owner::new("c-main", Some(1), listen.clone()),
+            ),
+            ("c-billed-said", Owner::background("c-main", Some(1))),
+        ] {
+            let mut inner = Inner::default();
+            let mut c = child("billed", Some(false));
+            c.spec.owner = first;
+            inner.children.insert(id.into(), c);
+            let tool = billed_plugin(
+                kotone_agent::catalog::TOOL_SKILL_VIEW,
+                r#"{"name":"interpreter"}"#,
+                &skills,
+            )
+            .unwrap();
+            bill_to_plugin(&mut inner, id, tool);
+            let spent = |inner: &Inner| {
+                let usage = kotone_ai::agent::TokenUsage {
+                    input_tokens: Some(10),
+                    output_tokens: Some(5),
+                    ..Default::default()
+                };
+                crate::foundation::usage::model_record_for(
+                    UsageKind::Chat,
+                    "deepseek",
+                    "deepseek-chat",
+                    &inner.children[id].spec.owner,
+                    &usage,
+                )
+            };
+            let record = spent(&inner);
+            assert_eq!(
+                record.source,
+                Some(Caller::plugin(kotone_plugin_interpreter::ID))
+            );
+            assert_eq!(record.conversation.as_deref(), Some("c-main"));
+            assert_eq!(
+                SourceGroup::of(record.source.as_ref()),
+                SourceGroup::Plugin {
+                    id: kotone_plugin_interpreter::ID.into()
+                },
+                "{id}"
+            );
+            // 追加要求（玩家说的那一轮）：不改
+            let owner = &mut inner.children.get_mut(id).unwrap().spec.owner;
+            *owner = followup_owner(owner, Owner::background("c-main", Some(2)));
+            assert_eq!(
+                spent(&inner).source,
+                Some(Caller::plugin(kotone_plugin_interpreter::ID))
+            );
+        }
+        // 没用同传的：追加要求照旧记到那一轮
+        let plain = Owner::background("c-main", Some(1));
+        let fresh = Owner::background("c-main", Some(2));
+        assert_eq!(followup_owner(&plain, fresh.clone()), fresh);
     }
 
     /// 加载时三个慢的英雄联盟 / OP.GG 调用转到了后台：不占名额，`agent.start` 照样派得出去；

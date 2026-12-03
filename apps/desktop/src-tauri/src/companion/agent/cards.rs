@@ -74,6 +74,8 @@ enum Sender {
 pub const AUTOMATION_PUSH_PLUGIN: &str = "automation";
 /// 外部 Agent 卡片在聊天记录里的插件 id（ADR 061）。
 pub const EXTERNAL_AGENT_PUSH_PLUGIN: &str = "external-agent";
+/// 她（后台的事）放的卡片在聊天记录里的插件 id（第 4 步 6b，ADR 071：同传的“这局的同传”）。界面按它显示本体的“她”。
+pub const COMPANION_PUSH_PLUGIN: &str = "companion";
 /// 临时程序（没保存成自动化）卡片的 `trigger`。
 const ADHOC_TRIGGER: &str = "adhoc";
 
@@ -104,6 +106,9 @@ pub enum CardFrom {
         name: String,
         connection: Option<String>,
     },
+    /// 她的后台的事（第 4 步 6b，ADR 071：当同传时 `card {key: "interpreter.match"}` 原地更新“这局的同传”）：哪件后台的事（它那段
+    /// 对话的 id）、它的名字（派它时写的 `label`，卡片的标题）。带 key 的按这件后台的事分：下一次同传（新的一件）另起一张。
+    Companion { task: String, label: String },
 }
 
 impl CardFrom {
@@ -144,6 +149,15 @@ impl CardFrom {
                     name => name.to_string(),
                 },
             ),
+            CardFrom::Companion { label, .. } => (
+                COMPANION_PUSH_PLUGIN.to_string(),
+                COMPANION_SOURCE.to_string(),
+                COMPANION_PUSH_PLUGIN.to_string(),
+                match label.trim() {
+                    "" => COMPANION_SOURCE.to_string(),
+                    label => label.to_string(),
+                },
+            ),
         }
     }
 
@@ -158,6 +172,7 @@ impl CardFrom {
                 plugin_name, name, ..
             } => plugin_automation_source(plugin_name, name),
             CardFrom::ExternalAgent { .. } => "外部 Agent".to_string(),
+            CardFrom::Companion { .. } => COMPANION_SOURCE.to_string(),
         }
     }
 
@@ -176,6 +191,8 @@ impl CardFrom {
                 false,
             ),
             (CardFrom::ExternalAgent { .. }, None) => (kotone_tools::ids::new_id("card"), true),
+            (CardFrom::Companion { task, .. }, Some(key)) => (format!("{task}:{key}"), false),
+            (CardFrom::Companion { .. }, None) => (kotone_tools::ids::new_id("card"), true),
         }
     }
 }
@@ -191,8 +208,7 @@ pub fn post_card(
     card: &kotone_core::output::args::Card,
     caller: &kotone_core::catalog::Caller,
 ) -> Result<PushOutcome, String> {
-    let (key, fresh) = from.key(card.key.as_deref());
-    let (spec, push) = card_push(from, &key, card);
+    let (_, fresh, spec, push) = card_parts(from, card, &mut rows().lock().unwrap(), now_ms());
     let (plugin, plugin_name, _, _) = from.shape();
     post_from(
         app,
@@ -206,6 +222,86 @@ pub fn post_card(
         &spec,
         push,
         caller,
+        shows_in_floating(card),
+    )
+}
+
+/// 这张卡片在不在悬浮窗显示：缺省显示；带了 `floating: false` 的只记进聊天（同传玩家选了弹幕时，第 4 步 6b 审查）。
+fn shows_in_floating(card: &kotone_core::output::args::Card) -> bool {
+    !card.hide_floating
+}
+
+/// 一张卡片的 key、是不是新的（[`CardFrom::key`]）、样子（[`card_push`]）。带了 `append` 的先把这一行记进那张卡片的行里
+/// （[`append_row`]：key 换成这一张的）。
+fn card_parts(
+    from: &CardFrom,
+    card: &kotone_core::output::args::Card,
+    rows: &mut HashMap<String, Rows>,
+    now_ms: u64,
+) -> (String, bool, PushSpec, Push) {
+    let (key, fresh) = from.key(card.key.as_deref());
+    let (key, lines) = match &card.append {
+        Some(line) => {
+            let (key, data) = append_row(rows, &key, line, now_ms);
+            (key, Some(data))
+        }
+        None => (key, None),
+    };
+    let (spec, push) = card_push(from, &key, card, lines);
+    (key, fresh, spec, push)
+}
+
+/// 追加行的卡片（`card {append}`，第 4 步 6b 审查：她当同传时一句一行，和以前“这局的同传”一样）的界面：Kotone 自己画（聊天里的
+/// 卡片、点开后右侧栏），数据 `{ total, lines: [{ text, detail?, atMs }] }`（`total` = 一共几行，`lines` 只留最近
+/// [`kotone_core::output::args::CARD_LINES_KEPT`] 行，新的在后面）。
+pub(crate) const ROWS_PAGE: &str = "ui://kotone/companion/lines";
+/// 上一行追加后多久没有新的，下一行另起一张（和以前“这局的同传”分不出局时一样：10 分钟；Kotone 现在不知道是哪一局——游戏库
+/// 不合成局，ADR 069 第 4 期——所以按时间分局）。
+pub(crate) const ROWS_GAP_MS: u64 = 10 * 60 * 1000;
+
+/// 一张追加行的卡片（按 [`CardFrom::key`] 那个 key 记；只在内存里，Kotone 重开以后下一行另起一张）。
+#[derive(Debug, Default)]
+pub(crate) struct Rows {
+    /// 这一张的第一行是什么时候（这一张的 key 是 `<key>@<它>`：重开以后也不会和以前的撞上）。
+    started_at_ms: u64,
+    last_at_ms: u64,
+    total: u64,
+    lines: std::collections::VecDeque<Value>,
+}
+
+fn rows() -> &'static Mutex<HashMap<String, Rows>> {
+    static ROWS: OnceLock<Mutex<HashMap<String, Rows>>> = OnceLock::new();
+    ROWS.get_or_init(Default::default)
+}
+
+/// 往 `key` 那张卡片里追加一行：上一行追加后 [`ROWS_GAP_MS`] 以内的进同一张，再晚的另起一张。回这一行进的那一张的 key 和卡片的
+/// 数据（[`ROWS_PAGE`]）。
+pub(crate) fn append_row(
+    all: &mut HashMap<String, Rows>,
+    key: &str,
+    line: &kotone_core::output::args::CardLine,
+    now_ms: u64,
+) -> (String, Value) {
+    let rows = all.entry(key.to_string()).or_default();
+    if rows.total == 0 || now_ms.saturating_sub(rows.last_at_ms) > ROWS_GAP_MS {
+        *rows = Rows {
+            started_at_ms: now_ms,
+            ..Rows::default()
+        };
+    }
+    let mut row = json!({"text": line.text, "atMs": now_ms});
+    if let Some(detail) = &line.detail {
+        row["detail"] = json!(detail);
+    }
+    rows.lines.push_back(row);
+    while rows.lines.len() > kotone_core::output::args::CARD_LINES_KEPT {
+        rows.lines.pop_front();
+    }
+    rows.total += 1;
+    rows.last_at_ms = now_ms;
+    (
+        format!("{key}@{}", rows.started_at_ms),
+        json!({"total": rows.total, "lines": rows.lines}),
     )
 }
 
@@ -217,8 +313,7 @@ pub(crate) fn post_card_in(
     from: &CardFrom,
     card: &kotone_core::output::args::Card,
 ) -> Result<String, String> {
-    let (key, fresh) = from.key(card.key.as_deref());
-    let (spec, push) = card_push(from, &key, card);
+    let (_, fresh, spec, push) = card_parts(from, card, &mut rows().lock().unwrap(), now_ms());
     let (plugin, plugin_name, _, _) = from.shape();
     let sender = Sender::Card {
         source: plugin_name.clone(),
@@ -245,28 +340,43 @@ pub(crate) fn post_card_in(
 /// （临时程序 `adhoc`）、名字 = 自动化的名字（外部 Agent 的名字），只有一行（显示几秒就收起），一格就是 `summary`（最多 40 字，
 /// [`PushCell::ONE_CELL_MAX_CHARS`]）；`tell_her` 才给她那句（就是这句摘要）。**带了界面**（`ui`，只有插件带的自动化能带，
 /// ADR 067 第 3 期）：是一张插件页面的卡片（聊天里 inline，悬浮窗只显示 `summary`，ADR 066），不另写一行。
+///
+/// **追加行的**（`lines`，[`append_row`] 算好的数据）：一张 Kotone 自己画的卡片（[`ROWS_PAGE`]，聊天里一行一行），同时还是一行
+/// （`summary`，悬浮窗的气泡里显示的那句）。
 fn card_push(
     from: &CardFrom,
     key: &str,
     card: &kotone_core::output::args::Card,
+    lines: Option<Value>,
 ) -> (PushSpec, Push) {
     let (_, _, id, title) = from.shape();
-    let page = card.ui.as_ref().map(|ui| kotone_plugin_api::PushCard {
-        title: title.clone(),
-        uri: ui.uri.clone(),
-        params: ui.params.clone(),
-        data: ui.data.clone(),
-    });
+    let rows = lines.is_some();
+    let page = match lines {
+        Some(data) => Some(kotone_plugin_api::PushCard {
+            title: title.clone(),
+            uri: ROWS_PAGE.to_string(),
+            params: Value::Null,
+            data,
+        }),
+        None => card.ui.as_ref().map(|ui| kotone_plugin_api::PushCard {
+            title: title.clone(),
+            uri: ui.uri.clone(),
+            params: ui.params.clone(),
+            data: ui.data.clone(),
+        }),
+    };
     let spec = PushSpec {
         id: id.clone(),
         title,
         when: String::new(),
         what: String::new(),
-        forms: vec![if page.is_some() {
-            PushForm::Card
+        forms: if rows {
+            vec![PushForm::Card, PushForm::Line]
+        } else if page.is_some() {
+            vec![PushForm::Card]
         } else {
-            PushForm::Line
-        }],
+            vec![PushForm::Line]
+        },
         until_done: false,
         priority: PushPriority::Normal,
         enabled_by_default: true,
@@ -289,6 +399,9 @@ fn card_push(
     .shaped(&spec);
     (spec, push)
 }
+
+/// 她放的卡片的来源（记录里的 `pluginName`；界面照插件 id [`COMPANION_PUSH_PLUGIN`] 换成本体的“她”）。
+const COMPANION_SOURCE: &str = "伙伴";
 
 /// 插件带的自动化的卡片、给她那句里的来源：“插件名 · 自动化名”（ADR 061：“英雄联盟 · 成装提醒”）。
 fn plugin_automation_source(plugin_name: &str, name: &str) -> String {
@@ -347,10 +460,20 @@ pub fn post_push(
     push: Push,
 ) -> Result<PushOutcome, String> {
     let by = kotone_core::catalog::Caller::plugin(plugin);
-    post_from(app, Sender::Plugin, plugin, plugin_name, spec, push, &by)
+    post_from(
+        app,
+        Sender::Plugin,
+        plugin,
+        plugin_name,
+        spec,
+        push,
+        &by,
+        true,
+    )
 }
 
 /// `by`：念出来时算谁说的（合成费用记给它，ADR 067）。
+#[allow(clippy::too_many_arguments)]
 fn post_from(
     app: &AppHandle,
     from: Sender,
@@ -359,6 +482,7 @@ fn post_from(
     spec: &PushSpec,
     push: Push,
     by: &kotone_core::catalog::Caller,
+    floating: bool,
 ) -> Result<PushOutcome, String> {
     let _one = serial().lock().unwrap();
     let id = pushes::id(plugin, &push.key);
@@ -417,21 +541,24 @@ fn post_from(
         },
     );
     let title = pushes::shown_title(push_record(&posted.notice)).to_string();
-    // 悬浮窗（ADR 043 D6）：一行显示在气泡里；新卡片、带 alert 的更新开着“推送时弹出小窗”时弹出小窗
-    crate::foundation::overlay::floating::pushed(
-        app,
-        crate::foundation::overlay::floating::Pushed {
-            plugin,
-            plugin_name,
-            conversation_id: &posted.conversation,
-            key: push.key.trim(),
-            line: push.line.as_ref(),
-            until_done: spec.until_done,
-            card: push.card.is_some(),
-            posted: posted.outcome == PushOutcome::Posted,
-            alert: push.alert,
-        },
-    );
+    // 悬浮窗（ADR 043 D6）：一行显示在气泡里；新卡片、带 alert 的更新开着“推送时弹出小窗”时弹出小窗。卡片带了 floating = false
+    // 的（例如玩家选了弹幕，这一句已经用弹幕显示过了）不显示
+    if floating {
+        crate::foundation::overlay::floating::pushed(
+            app,
+            crate::foundation::overlay::floating::Pushed {
+                plugin,
+                plugin_name,
+                conversation_id: &posted.conversation,
+                key: push.key.trim(),
+                line: push.line.as_ref(),
+                until_done: spec.until_done,
+                card: push.card.is_some(),
+                posted: posted.outcome == PushOutcome::Posted,
+                alert: push.alert,
+            },
+        );
+    }
     // 最近的输出（ADR 073 第 2 期）：一行字、卡片记下是谁发的、摘要（念出来的那句由说话队列自己记）。配置改动的回执不记：
     // 它是改设置的结果，不是谁在往外说话；记了她查“最近太吵”时会把自己的回执也算进去
     if record_in_recent(&from) {
@@ -534,6 +661,7 @@ pub fn post_config_receipt(
         &spec,
         push,
         receipt.by,
+        true,
     )
 }
 
@@ -936,7 +1064,128 @@ mod tests {
             key: key.map(str::to_string),
             tell_her,
             ui: None,
+            append: None,
+            hide_floating: false,
         }
+    }
+
+    /// 第 4 步 6b 审查（ADR 071“记进聊天里一局一张的‘这局的同传’卡片”“和现在一样”）：她当同传时每翻好一句
+    /// `card {key: "interpreter.match", summary, append: {text: 译文, detail: 原话}}`——同一件事同一个 key、上一句后 10 分钟内的
+    /// 进同一张（key 一样，原地更新），卡片里一行一行累积（译文 + 原话，新的在后面），只留最近 30 行、写着一共几行；摘要（悬浮窗
+    /// 那一行）是最新一句。隔了 10 分钟以上（下一局）另起一张；别的事（下一次同传）另起一张。没带 append 的照旧只有一行。
+    #[test]
+    fn her_appended_lines_accumulate_in_one_card_per_match() {
+        use kotone_core::output::args::{parse_card, CARD_LINES_KEPT};
+        let from = CardFrom::Companion {
+            task: "c-task-1".into(),
+            label: "这局的同传".into(),
+        };
+        let said = |text: &str, heard: &str| {
+            parse_card(&json!({
+                "key": "interpreter.match", "summary": text, "floating": false,
+                "append": {"text": text, "detail": heard}
+            }))
+            .unwrap()
+        };
+        let mut rows = HashMap::new();
+        let t = 1_000_000;
+        let (first, fresh, spec, push) = card_parts(
+            &from,
+            &said("敌人在红房子后面", "Enemy behind the red house"),
+            &mut rows,
+            t,
+        );
+        assert!(!fresh);
+        assert_eq!(first, format!("c-task-1:interpreter.match@{t}"));
+        assert_eq!(spec.forms, [PushForm::Card, PushForm::Line]);
+        let (second, _, _, _) = card_parts(
+            &from,
+            &said("我需要医疗包", "I need a medkit"),
+            &mut rows,
+            t + 60_000,
+        );
+        let (third, _, _, push3) = card_parts(
+            &from,
+            &said("他们从左边绕过来了", "They're flanking left"),
+            &mut rows,
+            t + 120_000,
+        );
+        assert_eq!(
+            [&second, &third],
+            [&first, &first],
+            "同一局：同一张，原地更新"
+        );
+        assert_eq!(push.card.as_ref().unwrap().uri, ROWS_PAGE);
+        let page = push3.card.as_ref().unwrap();
+        assert_eq!(page.title, "这局的同传");
+        assert_eq!(page.data["total"], 3);
+        let lines = page.data["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 3, "多行累积，不是只剩最新一句");
+        assert_eq!(lines[0]["text"], "敌人在红房子后面");
+        assert_eq!(lines[0]["detail"], "Enemy behind the red house");
+        assert_eq!(lines[2]["text"], "他们从左边绕过来了");
+        assert_eq!(lines[2]["atMs"], t + 120_000);
+        assert_eq!(push3.summary, "他们从左边绕过来了", "摘要是最新一句");
+        assert_eq!(
+            push3.line.as_ref().unwrap().cells[0].text,
+            "他们从左边绕过来了"
+        );
+        // 只留最近 30 行，写着一共几行
+        for i in 0..40 {
+            card_parts(
+                &from,
+                &said(&format!("第 {i} 句"), "x"),
+                &mut rows,
+                t + 130_000 + i,
+            );
+        }
+        let (_, _, _, many) = card_parts(&from, &said("最后一句", "last"), &mut rows, t + 200_000);
+        let data = &many.card.as_ref().unwrap().data;
+        assert_eq!(data["total"], 44);
+        assert_eq!(data["lines"].as_array().unwrap().len(), CARD_LINES_KEPT);
+        assert_eq!(data["lines"][CARD_LINES_KEPT - 1]["text"], "最后一句");
+        // 下一局（隔了 10 分钟以上）：另起一张
+        let later = t + 200_000 + ROWS_GAP_MS + 1;
+        let (next, _, _, push) = card_parts(&from, &said("新的一局", "new game"), &mut rows, later);
+        assert_eq!(next, format!("c-task-1:interpreter.match@{later}"));
+        assert_eq!(push.card.as_ref().unwrap().data["total"], 1);
+        // 下一次同传（别的事）：另起一张
+        let other = CardFrom::Companion {
+            task: "c-task-2".into(),
+            label: "这局的同传".into(),
+        };
+        let (key, _, _, _) = card_parts(&other, &said("另一件", "other"), &mut rows, later);
+        assert!(key.starts_with("c-task-2:interpreter.match@"), "{key}");
+        // 没带 append：照旧只有一行
+        let (key, _, spec, push) =
+            card_parts(&from, &card("一句", Some("k"), false), &mut rows, later);
+        assert_eq!(key, "c-task-1:k");
+        assert_eq!(spec.forms, [PushForm::Line]);
+        assert!(push.card.is_none());
+    }
+
+    /// 第 4 步 6b 审查（以前 `interpreter.show` 写明“选了弹幕时不显示”）：玩家选了弹幕时同传只出弹幕、不出气泡——技能照设置给
+    /// `card` 带 `floating: false`，这张卡片只记进聊天、不在悬浮窗显示（`post_card` 照 [`shows_in_floating`] 定）；缺省照旧显示。
+    #[test]
+    fn a_card_with_floating_off_stays_out_of_the_floating_window() {
+        use kotone_core::output::args::parse_card;
+        let skill = kotone_plugin_interpreter::SKILLS[0].1;
+        let danmaku = skill
+            .lines()
+            .find(|l| l.contains("**显示**"))
+            .expect("技能里写着怎么显示");
+        assert!(
+            danmaku.contains("`danmaku` 时：`card` 加上 `floating: false`"),
+            "{danmaku}"
+        );
+        let quiet = parse_card(
+            &json!({"summary": "他们从左边来", "key": "interpreter.match", "floating": false}),
+        )
+        .unwrap();
+        assert!(!shows_in_floating(&quiet));
+        let shown =
+            parse_card(&json!({"summary": "他们从左边来", "key": "interpreter.match"})).unwrap();
+        assert!(shows_in_floating(&shown));
     }
 
     fn automation(id: Option<&str>, name: &str, run: &str, n: u32) -> CardFrom {
@@ -957,7 +1206,7 @@ mod tests {
         let from = automation(Some("a-1"), "提醒买眼", "run-7", 2);
         let (key, fresh) = from.key(None);
         assert_eq!((key.as_str(), fresh), ("run-7-2", true));
-        let (spec, push) = card_push(&from, &key, &card(" 记得买真眼 ", None, false));
+        let (spec, push) = card_push(&from, &key, &card(" 记得买真眼 ", None, false), None);
         let (plugin, plugin_name, _, _) = from.shape();
         let record = pushes::record(&plugin, &plugin_name, &spec, &push, "");
         assert_eq!(
@@ -984,12 +1233,12 @@ mod tests {
             ("run-9:jungle".to_string(), false)
         );
         // tell_her：给她的那句就是摘要
-        let (_, push) = card_push(&from, "k", &card("对面打野 6 级了", None, true));
+        let (_, push) = card_push(&from, "k", &card("对面打野 6 级了", None, true), None);
         assert_eq!(push.for_her(), Some("对面打野 6 级了"));
 
         // 临时程序、没名字的
         let from = automation(None, " ", "run-8", 1);
-        let (spec, push) = card_push(&from, "run-8-1", &card("x", None, false));
+        let (spec, push) = card_push(&from, "run-8-1", &card("x", None, false), None);
         assert_eq!(
             (spec.id.as_str(), push.trigger.as_str()),
             ("adhoc", "adhoc")
@@ -997,7 +1246,7 @@ mod tests {
         assert_eq!(spec.title, "自动化");
         assert_eq!(from.shape().1, "自动化");
         // 一行最多 40 字（脚本引擎、参数检查已经挡过，这里再截一次）
-        let (_, push) = card_push(&from, "k", &card(&"长".repeat(60), None, false));
+        let (_, push) = card_push(&from, "k", &card(&"长".repeat(60), None, false), None);
         let cell = &push.line.unwrap().cells[0].text;
         assert_eq!(cell.chars().count(), PushCell::ONE_CELL_MAX_CHARS);
     }
@@ -1014,8 +1263,12 @@ mod tests {
             fresh: true,
         };
         for tell_her in [true, false] {
-            let (spec, push) =
-                card_push(&from, "run-3-1", &card("对面打野 6 级了", None, tell_her));
+            let (spec, push) = card_push(
+                &from,
+                "run-3-1",
+                &card("对面打野 6 级了", None, tell_her),
+                None,
+            );
             let record = pushes::record(&plugin, &plugin_name, &spec, &push, "");
             assert_eq!(record["pluginName"], "自动化 · 打野提醒");
             let messages = new_messages(&sender, &plugin_name, &push, record, 7);

@@ -3,12 +3,12 @@
   // 右侧栏（叠在 stores/pluginPages.ts）和左侧栏的插件页（叠在页面自己的状态里）都用它。
   import { ArrowLeft, X } from "@lucide/svelte";
   import { Button } from "$lib/components/ui/button";
-  import { bridgeAppTitle, viewOf } from "$lib/pluginUi";
+  import { bridgeAppTitle, isKotoneView, viewOf } from "$lib/pluginUi";
   import { pluginClicks, pluginsStore } from "$lib/plugins";
   import { m } from "$lib/paraglide/messages.js";
   import PluginView from "./PluginView.svelte";
 
-  interface StackPage { uri: string; params: Record<string, unknown>; data: unknown; key: number; plugin?: string | null }
+  interface StackPage { uri: string; params: Record<string, unknown>; data: unknown; key: number; plugin?: string | null; title?: string | null }
 
   let { pages, onPush, onBack, onReplace, onClose, testid = "plugin-stack" }: {
     pages: StackPage[];
@@ -22,8 +22,10 @@
   } = $props();
 
   const top = $derived(pages.length ? pages[pages.length - 1] : undefined);
-  // 走插件桥的插件的页面不在静态表里（ADR 066）：用插件给它起的名字
-  const title = $derived(top ? (viewOf(top.uri)?.view.title() ?? bridgeAppTitle(top.uri, $pluginsStore) ?? "") : "");
+  // 打开时写了标题的照写的（Kotone 自己画的卡片：卡片自己的名字）；走插件桥的插件的页面不在静态表里（ADR 066）：用插件给它起的名字
+  const title = $derived(top ? (top.title || (viewOf(top.uri)?.view.title() ?? bridgeAppTitle(top.uri, $pluginsStore) ?? "")) : "");
+  /** 这一页是哪个插件的（玩家在上面点了记给它）；Kotone 自己画的卡片不是插件的，不记。 */
+  const clickOwner = $derived(top && !isKotoneView(top.uri) ? viewOf(top.uri)?.plugin : undefined);
 </script>
 
 {#if top}
@@ -40,7 +42,7 @@
       {/if}
     </div>
     <!-- 玩家在页面里点了：宿主记下（ADR 061 第 3 期） -->
-    <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3" use:pluginClicks={viewOf(top.uri)?.plugin}>
+    <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3" use:pluginClicks={clickOwner}>
       {#key top.key}
         <PluginView uri={top.uri} pluginId={top.plugin ?? null} params={top.params} data={top.data} onOpen={onPush} {onReplace} />
       {/key}

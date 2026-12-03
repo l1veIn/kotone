@@ -298,6 +298,28 @@ test("ui/open-link from hello's page asks the player in Kotone first: nothing op
   expect(await opened()).toHaveLength(1);
 });
 
+// 第 4 步 6b 审查：App 能开的 Kotone 设置页分两层（$lib/mcpApps 的 APP_SETTINGS_LINKS / OWN_APP_SETTINGS_LINKS）。hello 是第三方插件：
+// 「设置 → API 连接」「设置 → 模型」只给 Kotone 自己带的插件，它开回错误、不切页面；「设置 → 权限」谁都能开。Kotone 自己带的插件开这两页
+// 由同传的 e2e 管（plugins/interpreter/e2e：“去「设置 → API 连接」”“去「设置 → 模型」换识别”）。
+test("a third-party App can open 设置 → 权限 but not 设置 → API 连接 / 模型 (those are for Kotone's own plugins)", async ({ page }) => {
+  await openChat(page);
+  const card = page.locator(`[data-testid="push-item"][data-key="${KEY}"] [data-testid="plugin-card"]`);
+  await card.scrollIntoViewIfNeeded();
+  await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  const app = await helloApp(page, "inline");
+  for (const [id, url] of [[9501, "ui://kotone/settings/connections"], [9502, "ui://kotone/settings/models"]] as const) {
+    const answer = await rpc(app, id, "ui/open-link", { url });
+    expect(answer.error === undefined && answer.result?.isError === true, url).toBe(true);
+  }
+  await expect(page.getByTestId("assistant-chat")).toBeVisible();
+  await expect(page.getByTestId("advanced-nav-connections")).toHaveCount(0);
+  await expect(page.getByTestId("advanced-nav-models")).toHaveCount(0);
+  const allowed = await rpc(app, 9503, "ui/open-link", { url: "ui://kotone/settings/permissions" });
+  expect(allowed.error).toBeUndefined();
+  expect(allowed.result?.isError).toBeFalsy();
+  await expect(page.getByTestId("advanced-nav-permissions")).toHaveAttribute("aria-current", "page");
+});
+
 test("switching the interface language sends ui/resource-teardown before the window reloads", async ({ page }) => {
   await openChat(page);
   const card = page.locator(`[data-testid="push-item"][data-key="${KEY}"] [data-testid="plugin-card"]`);

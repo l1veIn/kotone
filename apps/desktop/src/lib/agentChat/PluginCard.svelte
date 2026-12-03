@@ -45,10 +45,12 @@
   /** 走插件桥的卡片的页面拿不到（McpAppFrame 的 failed）。 */
   let appFailed = $state(false);
   const showSummary = $derived(appFailed && !!summary);
+  /** 卡片自己带的名字（只有登记了 `cardTitle` 的视图用它：Kotone 自己画的一行一行的卡片，名字是她派后台的事时写的）。 */
+  const cardTitle = $derived(found?.view.cardTitle ? title : "");
 
   function open() {
     if (onOpen) onOpen(uri);
-    else openPluginPage(uri, params, display.structuredContent ?? null, bridged ? owner : null);
+    else openPluginPage(uri, params, display.structuredContent ?? null, bridged ? owner : null, cardTitle || null);
   }
 </script>
 
@@ -96,7 +98,7 @@
     data-testid="plugin-card" data-uri={uri}>
     <button type="button" class="flex h-8 w-full items-center gap-2 border-b border-hairline px-3 text-left text-xs text-muted-foreground hover:text-foreground"
       data-testid="plugin-card-open" onclick={open}>
-      <span class="min-w-0 flex-1 truncate font-medium text-foreground/85">{found.view.title()}</span>
+      <span class="min-w-0 flex-1 truncate font-medium text-foreground/85" data-testid="plugin-card-title">{cardTitle || found.view.title()}</span>
       <span class="shrink-0">{m.chat_plugin_card_open()}</span>
       <Maximize2 class="size-3 shrink-0" />
     </button>

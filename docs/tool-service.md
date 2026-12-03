@@ -107,7 +107,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 
 ### 权限：外部 Agent 先问（ADR 059 第 2 期）
 
-工具服务在分发外部 Agent 的每一次调用前照 Kotone 的权限表判一次（`kotone_core::permissions`，和她、自动化、热键同一张表）。外部 Agent 那一行的默认：只读的（能力目录 `effect = read`）和“说一句”（`say`）直接做；动本机、动游戏、对外的先问玩家。玩家把某一条连接设成“完全信任”后那条连接不再问。外部 Agent 自己的收件箱 `agent.request.claim` 不问（待玩家定）。插件里**只给页面用**的工具（`_meta.ui.visibility` 里没有 `model`：开听、放歌、写游戏目录的配置……）清单上写的副作用是给页面看的，外部 Agent 调它们时影响一律按“不知道”算，先问（以前能调的照样能调；例外是同传页面的“开始 / 停止”：它们替玩家对她说一句，只在玩家刚在同传页面上点了的那一次里能用，外部 Agent 调时不问玩家、直接拒绝（`PERMISSION_DENIED`，`why` 是 `player-only`），ADR 061 第 3 期，待玩家定；第 4 步 6a 同传搬上插件桥以后它们叫 `interpreter.page.*`、只给页面，外部 Agent 的工具列表里就没有了）；给她的插件工具照清单上的副作用算。
+工具服务在分发外部 Agent 的每一次调用前照 Kotone 的权限表判一次（`kotone_core::permissions`，和她、自动化、热键同一张表）。外部 Agent 那一行的默认：只读的（能力目录 `effect = read`）和“说一句”（`say`）直接做；动本机、动游戏、对外的先问玩家。玩家把某一条连接设成“完全信任”后那条连接不再问。外部 Agent 自己的收件箱 `agent.request.claim` 不问（待玩家定）。插件里**只给页面用**的工具（`_meta.ui.visibility` 里没有 `model`：开听、放歌、写游戏目录的配置……）清单上写的副作用是给页面看的，外部 Agent 调它们时影响一律按“不知道”算，先问（以前能调的照样能调；以前的例外是同传页面的“开始 / 停止”：它们替玩家对她说一句，外部 Agent 调时不问玩家、直接拒绝（`PERMISSION_DENIED`，`why` 是 `player-only`，ADR 061 第 3 期）；第 4 步 6b 删了这两个工具，同传首页的“开始”改跑同传自带的自动化，现在没有这种例外）；给她的插件工具照清单上的副作用算。
 
 - **问玩家**：Kotone 弹出伙伴那张确认卡片（`kotone://agent-ask`，带 `external`），放在窗口右下角的浮层里，哪一页都看得到；写明哪个外部 Agent、要做什么（工具的中文名和工具名）、参数（一行摘要，点“看全部参数”展开全文，可滚动；程序源码按代码块显示）。玩家选“允许”“这次连接都允许”（这条连接上同一个工具不再问）“拒绝”。调用一直等着，最多 60 秒（`limits.permissionAskTimeoutMs`）；先查完请求本身（`timeoutMs`、参数是对象）再问，等的时间不算在 `timeoutMs` 里（客户端 `ToolClient` 的超时多留 60 秒）。没回答、或者 Kotone 这时没法问（还没准备好）都算没回答。一条连接同时最多挂 2 张卡片，再多的直接 `BUSY`。主窗口藏着的时候玩家看不到卡片（不为它把窗口拉出来）。
 - **连接**：`kotone.exe mcp` 一个进程一条连接：启动时生成一个随机的连接凭证（只在内存里），每次调用放在 HTTP 头 `X-Kotone-Connection`；它在 `initialize` 里报的 `clientInfo.name` 放在 `X-Kotone-Agent`（UTF-8 按 `%XX` 写）。Kotone 只记凭证算出来的连接编号（`c-` 加 12 位十六进制），“完全信任”“这次连接都允许”都认编号，不认名字：冒用同一个名字的另一条连接不继承。没带凭证的（一次性的 `kotone-cli tools call`）每次调用算一条新连接，名字是“未知外部 Agent”；命令行设了环境变量 `KOTONE_AGENT_CONNECTION`（至少 32 个字的随机串）就用它当这条连接的凭证（`KOTONE_AGENT_NAME` 是名字），一次一次的调用算同一条连接，`kotone.exe mcp` 也认它（请求里带 `X-Kotone-Connection-Kept: 1`）。怎么认出“同一个外部 Agent 的下一次连接”是 ADR 064 的事；按连接还是按名字认信任，待玩家定。
@@ -163,7 +163,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `agent.request.claim` | 动本机 | — | 地基 |
 | `say` | 动本机 | 伙伴 | 地基 |
 | `danmaku` | 动本机 | 伙伴 | 地基 |
-| `card` | 动本机 | — | 地基 |
+| `card` | 动本机 | 伙伴 | 地基 |
 | `game_voice.say` | 对外 | 伙伴、自动化 `tool()` | 地基 |
 | `overlay.draw` | 动本机 | 伙伴、插件桥（ADR 065） | 地基 |
 | `overlay.clear` | 动本机 | 伙伴、插件桥（ADR 065） | 地基 |
@@ -257,7 +257,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `agent.request.claim` | `requestId`、`consumer`（1-64 字符） | `request`、`newlyClaimed`（同一领取者重复调用为 false） |
 | `say` | `text`（≤300）、可选 `urgency`（0–3，缺省 1）、`expires`（秒，缺省 10）、`fallback`（缺省 true）；和她、自动化同一份参数（ADR 061），`written` 只有她的回答能用（别人给了报错） | `status`（`accepted`）、`deliveryId`；交付结果见 `say.delivered` / `say.failed` 事件（§10） |
 | `danmaku` | `text`（≤300） | 弹幕（不出声、不排说话队列）；受理即返回 `status: accepted` |
-| `card` | `summary`（≤40 字、一行）、可选 `key`（同一个 key 原地更新）、`tell_her`（摘要也进她的上下文，缺省不进） | 在当前会话里放一张卡片、悬浮窗显示一行，来源写“外部 Agent · 名字”；`outcome`（`posted` / `updated` / `unchanged`） |
+| `card` | `summary`（≤40 字、一行）、可选 `key`（同一个 key 原地更新）、`append`（`{text, detail}`：往同一个 key 的卡片里追加一行，留最近 30 行，上一行后 10 分钟没有新的另起一张；要带 `key`）、`floating`（false：不在悬浮窗显示，只记进聊天）、`tell_her`（摘要也进她的上下文，缺省不进） | 在当前会话里放一张卡片、悬浮窗显示一行，来源写“外部 Agent · 名字”；`outcome`（`posted` / `updated` / `unchanged`） |
 | `assistant.submit` | `text` | 与用户在助手文字入口提交相同的结果 |
 
 ### 自动化（委托桌面宿主，2026-11-16）

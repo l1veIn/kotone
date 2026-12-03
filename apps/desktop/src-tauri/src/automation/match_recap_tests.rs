@@ -258,6 +258,7 @@ impl RecapHost {
                 event: Some(event.clone()),
                 when: None,
                 hotkey: None,
+                started: Default::default(),
             },
             caller,
             table,

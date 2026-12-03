@@ -60,10 +60,11 @@
   /** 插件页面（ADR 038）：开着几页（聊天卡片点开、ui.open）。 */
   const pages = $derived($pluginPageStack);
   const pluginPageTitle = $derived.by(() => {
-    const uri = pages[pages.length - 1]?.uri;
+    const top = pages[pages.length - 1];
+    const uri = top?.uri;
     if (!uri) return "";
-    // 走插件桥的插件的页面不在静态表里（ADR 066）：用插件给它起的名字
-    return viewOf(uri)?.view.title() ?? bridgeAppTitle(uri, $pluginsStore) ?? "";
+    // 打开时写了标题的照写的（Kotone 自己画的卡片）；走插件桥的插件的页面不在静态表里（ADR 066）：用插件给它起的名字
+    return top.title || (viewOf(uri)?.view.title() ?? bridgeAppTitle(uri, $pluginsStore) ?? "");
   });
   /** 选中的标签。“网页”一直能点：没有网页时也有地址栏，玩家可以自己输入网址或搜索（浏览器关着时按“卡片”）。
    *  “页面”没开着页面时按“卡片”。 */

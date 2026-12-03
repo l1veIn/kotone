@@ -211,6 +211,7 @@ fn child(name: &str, running_now: bool) -> Child {
         running: running_now.then(|| running(&format!("c-{name}"))),
         waiters: HashMap::new(),
         ask: None,
+        carried: Vec::new(),
     }
 }
 

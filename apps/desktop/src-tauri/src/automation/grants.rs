@@ -184,6 +184,41 @@ pub(crate) fn page_run_pick(
     Ok(automation)
 }
 
+/// [`page_run`] 要跑的那一条会叫她（`ask()`），而这个插件今天叫她的次数已经用完了（[`ask_gate`] 的每天上限；页面上点的不是
+/// 游戏事件触发的，不数每局 3 次）：不安排，回 `LIMIT_REACHED` 开头的原因（页面照它单独说“今天的次数用完了”，第 4 步 6b 审查），
+/// 不让页面以为是“关着或者还没允许”。
+pub(crate) fn page_asks_left(
+    table: &Table,
+    page_plugin: &str,
+    asks_her: bool,
+    asks: &DailyAsks,
+    today: &str,
+) -> Result<(), String> {
+    if !asks_her {
+        return Ok(());
+    }
+    let limit = table
+        .plugin_automations
+        .get(page_plugin)
+        .map_or(DEFAULT_ASKS_PER_DAY, PluginAutomations::ask_limit);
+    if asks.count(page_plugin, today) >= limit {
+        return Err(format!(
+            "{LIMIT_REACHED}：这个插件的自动化今天叫她的次数用完了（每天最多 {limit} 次，插件的设置里能改）"
+        ));
+    }
+    Ok(())
+}
+
+/// [`page_run`] 这一次算不算“玩家刚在这个插件的页面上点了”：这个插件的页面 3 秒以内被点过（看一眼、不用掉，和标“玩家开的”同一个
+/// 判断 `PageClicks::fresh`）。
+pub(crate) fn page_clicked(
+    clicks: &crate::plugins::gate::PageClicks,
+    page_plugin: &str,
+    now: std::time::Instant,
+) -> bool {
+    clicks.fresh(page_plugin, now)
+}
+
 /// 插件的页面跑它自带的一条自动化（ADR 066：页面发起的记为玩家，`Caller::Player`）。实例要存在、是这个插件的、开着、能跑；
 /// 两档和每天的上限照插件那一行算（见模块说明）。返回安排的结果（和 ▶ 一样）。
 pub(crate) fn page_run(
@@ -193,17 +228,39 @@ pub(crate) fn page_run(
 ) -> Result<Value, String> {
     let library = super::library(app)?;
     let automation = page_run_pick(&library, page_plugin, arguments)?;
+    page_asks_left(
+        &permissions::store::table(),
+        page_plugin,
+        automation.action.uses().asks,
+        kotone_script::daily_asks::current(),
+        &kotone_script::daily_asks::today(),
+    )?;
     kotone_core::log::log(&format!(
         "automation: 「{page_plugin}」的页面上玩家点了，跑 {}",
         automation.id
     ));
-    super::run_saved(
-        app,
-        &Caller::Player,
-        &automation.id,
-        &serde_json::Map::new(),
-        0,
-    )
+    // 玩家刚（3 秒内）在这个插件的页面上点了（界面经 `plugin_page_clicked` 记的）：这一次记“页面上刚点的”，里面的 `ask()` 替玩家说
+    // （ADR 062：标记只能在“玩家刚在页面上点了”那一次打上）；没点过的（脚本点的、过期的）照普通的玩家运行跑，`ask()` 不算玩家的话
+    if page_clicked(
+        crate::plugins::gate::page_clicks(),
+        page_plugin,
+        std::time::Instant::now(),
+    ) {
+        super::run_saved_from_page(
+            app,
+            &Caller::Player,
+            &automation.id,
+            &serde_json::Map::new(),
+        )
+    } else {
+        super::run_saved(
+            app,
+            &Caller::Player,
+            &automation.id,
+            &serde_json::Map::new(),
+            0,
+        )
+    }
 }
 
 // ---------- “这个插件能做什么”：弹窗和「设置 → 权限」那一行同一份 ----------

@@ -4,10 +4,14 @@
 //!   （玩家的麦克风）、`interpreter.stop`、`interpreter.status`。录音、切句、识别都是地基的（插件桥的 `kotone/listen.start`），插件
 //!   一句一句收下原文、语种、哪个程序 / 麦克风，攒着等读（`read` 长轮询），每句发事件 `interpreter.heard`（不可信、不给外部
 //!   Agent），在听什么写进状态表。只管“听到了什么”：不翻译、不显示——翻译是她的本事（ADR 021），显示是输出的事。
-//! - **旧的**（ADR 071 第 3 期删，[`legacy`]、[`pushes`]）：她当同传时每翻好一句调的 [`TOOL_SHOW`]（推送“这局的同传”、事件
-//!   `interpreter.line`）；同传页面（外壳里的 Svelte）的三个按钮 `interpreter.page.*`。插件桥上没有老宿主的推送、替玩家对她说一句、
-//!   她的耳朵在听什么、在玩什么游戏：插件在结果里写明要外壳做的（[`legacy::DIRECTIVE`]），外壳过渡那一层照做
-//!   （`plugins/host/builtin.rs`）。
+//! - **技能**（ADR 071 第 2 期，[`SKILLS`]）：教她派一件后台的事跑同传——用上面的工具听、自己翻、用地基的输出 `card` 显示、
+//!   翻玩家说的话发到游戏聊天。平时她只看得到“有这个技能”，要跑同传时才读全文（ADR 065）。
+//! - **首页**（ADR 066 的 MCP App，[`HOME_PAGE`]）：选程序、开始 / 停止、在听什么、最近几句、设置入口。“开始”跑自带的两条自动化
+//!   （[`AUTOMATIONS`]：开始听队友、开始翻我说的话，内容是 `ask("帮我跑同传：……")`；页面跑的记为玩家，她派的后台的事能标
+//!   “玩家开的”），“停止”调 [`TOOL_STOP`]；状态、改设置是只给首页的 [`TOOL_HOME`]、[`TOOL_HOME_SAVE`]。
+//! - **旧的**（ADR 071 第 3 期删，[`legacy`]、[`pushes`]）：[`TOOL_SHOW`]（推送“这局的同传”、事件 `interpreter.line`；6b 起不给她，
+//!   自动化、外部 Agent、页面照旧能调）。插件桥上没有老宿主的推送、在玩什么游戏：插件在结果里写明要外壳做的
+//!   （[`legacy::DIRECTIVE`]），外壳过渡那一层照做（`plugins/host/builtin.rs`）。
 //!
 //! 只依赖插件桥（`kotone-plugin`）：不碰 Kotone 本体（`cargo tree -p kotone-plugin-interpreter` 里没有 kotone-core）。
 
@@ -23,7 +27,7 @@ pub mod listen;
 pub mod pushes;
 pub mod upgrade;
 
-pub use legacy::{Prefs, STOP_TEXT, TARGETS};
+pub use legacy::{Prefs, TARGETS};
 
 /// 插件 id。
 pub const ID: &str = "interpreter";
@@ -31,19 +35,31 @@ pub const ID: &str = "interpreter";
 pub const MANIFEST: &str = include_str!("../plugin.toml");
 /// 搬上插件桥以后还要照旧的老清单那几样（页面、推送、给她的规矩；老格式，外壳并进合成的老清单）。第 3 期删。
 pub const LEGACY_MANIFEST: &str = include_str!("../legacy.toml");
-/// 给玩家看的字的翻译（清单里写的中文就是键，ADR 066“国际化”）。“怎么显示”的两个选项存的是 `bubble` / `danmaku`（旧页面照它
-/// 存），中文界面上照 `zh.json` 显示成气泡、弹幕（界面找翻译时语言名一律小写、`zh-CN` 也找 `zh`）。旧页面（外壳里的 Svelte）的翻译照旧在 `messages/zh-CN.json`、
-/// `messages/en.json`（Paraglide），6b 换成 MCP App 页面时并过来。
+/// 给玩家看的字的翻译（清单、首页、自动化的：写的中文就是键，ADR 066“国际化”）。“怎么显示”的两个选项存的是 `bubble` /
+/// `danmaku`（以前的页面照它存），中文界面上照 `zh.json` 显示成气泡、弹幕（界面找翻译时语言名一律小写、`zh-CN` 也找 `zh`）。
 pub const MESSAGES: &[(&str, &str)] = &[
-    ("en", include_str!("../messages/bridge/en.json")),
-    ("zh", include_str!("../messages/bridge/zh.json")),
+    ("en", include_str!("../messages/en.json")),
+    ("zh", include_str!("../messages/zh.json")),
 ];
-/// 技能（6b 才有）。
-pub const SKILLS: &[(&str, &str)] = &[];
-/// 自带的自动化（6b 才有：页面按钮跑的那几条）。
-pub const AUTOMATIONS: &[(&str, &str)] = &[];
-/// 页面搬进插件以前的地址（6b 换成 MCP App 页面时才有）。
-pub const OLD_PAGES: &[(&str, &str)] = &[];
+/// 技能（`skills/<名字>/SKILL.md`，（名字，文字））：她的上下文里放名字和一句描述，要跑同传时读全文（ADR 065、071）。
+pub const SKILLS: &[(&str, &str)] = &[(
+    "interpreter",
+    include_str!("../skills/interpreter/SKILL.md"),
+)];
+/// 自带的自动化（`automations/*.luau`，编进来：（文件名，文字））：首页的“开始”跑它们（ADR 071“页面上的开始”）。
+pub const AUTOMATIONS: &[(&str, &str)] = &[
+    ("listen.luau", include_str!("../automations/listen.luau")),
+    ("speak.luau", include_str!("../automations/speak.luau")),
+];
+/// 首页（清单 `[[pages]]`，6b）：选程序、开始 / 停止、在听什么、最近几句、设置入口。
+pub const HOME_PAGE: &str = "ui://interpreter/home";
+/// [`HOME_PAGE`] 的页面。
+pub const HOME_APP: &str = include_str!("../app/home.html");
+/// 6b 以前（页面还是外壳里的 Svelte）的首页地址 → 现在的：她的 `ui.open`、以前对话里记着旧地址，宿主照这张表改到新地址。旧的
+/// “这局的同传”卡片（`ui://kotone/interpreter/lines`）不在这里：6c 随推送删以前，旧对话里的旧卡片照旧用外壳里的样子显示。
+pub const OLD_PAGES: &[(&str, &str)] = &[("ui://kotone/interpreter/home", HOME_PAGE)];
+/// 页面里放文字的那个位置：`var MESSAGES = /*KOTONE_MESSAGES*/{};`。
+pub const MESSAGES_SLOT: &str = "/*KOTONE_MESSAGES*/{}";
 
 pub const TOOL_SPEAKER_START: &str = "interpreter.speaker.start";
 pub const TOOL_SPEAKER_READ: &str = "interpreter.speaker.read";
@@ -53,12 +69,15 @@ pub const TOOL_STOP: &str = "interpreter.stop";
 pub const TOOL_STATUS: &str = "interpreter.status";
 /// 旧的：后台每翻好一句调一次，推送这一句（[`pushes`]）。
 pub const TOOL_SHOW: &str = "interpreter.show";
-/// 旧的同传页面的三个按钮（以前叫 `interpreter.status / start / stop`）。
-pub const TOOL_PAGE_STATUS: &str = "interpreter.page.status";
-pub const TOOL_PAGE_START: &str = "interpreter.page.start";
-pub const TOOL_PAGE_STOP: &str = "interpreter.page.stop";
-/// 旧的同传页面（外壳里的 Svelte）。
-pub const PAGE: &str = "ui://kotone/interpreter/home";
+/// 只给首页：状态（设置、在听什么、最近几句、她的模型能不能用）。
+pub const TOOL_HOME: &str = "interpreter.home";
+/// 只给首页：改“听哪个程序”“译成”。
+pub const TOOL_HOME_SAVE: &str = "interpreter.home.save";
+/// 保存设置前宿主调它（`[settings.test]`，插件设置页、`config.set` 都走这一道）：“听哪个程序”只能是进程名（第 4 步 6b 审查）。
+pub const TOOL_SETTINGS_CHECK: &str = "interpreter.settings.check";
+/// 自带的自动化的 id（`automations/*.luau`）：开始听队友、开始翻我说的话。
+pub const AUTOMATION_LISTEN: &str = "listen";
+pub const AUTOMATION_SPEAK: &str = "speak";
 
 /// 每听到一句发的事件。
 pub const EVENT_HEARD: &str = "interpreter.heard";
@@ -84,88 +103,62 @@ pub fn server_with(idle: Duration) -> PluginServer {
         with(&listening),
         with(&listening),
     );
-    let (heard, ended, page_listening, show_listening) = (
-        with(&listening),
-        with(&listening),
-        with(&listening),
-        with(&listening),
-    );
-    let (show_desk, start_desk, stop_desk, status_desk) =
-        (desk.clone(), desk.clone(), desk.clone(), desk);
+    let (heard, ended, home) = (with(&listening), with(&listening), with(&listening));
     PluginServer::from_toml(MANIFEST)
         .expect("plugin.toml")
         .tool(TOOL_SPEAKER_START, move |ctx: Context, args: Value| {
             let l = speaker_start.clone();
             async move { done(l.start(ctx.bridge(), ListenSource::Speaker, &args).await) }
         })
-        .tool(TOOL_SPEAKER_READ, move |_ctx: Context, args: Value| {
+        .tool(TOOL_SPEAKER_READ, move |ctx: Context, args: Value| {
             let l = speaker_read.clone();
-            async move { done(l.read(ListenSource::Speaker, &args).await) }
+            async move { done(l.read(ListenSource::Speaker, &args, Some(&ctx)).await) }
         })
         .tool(TOOL_MIC_START, move |ctx: Context, args: Value| {
             let l = mic_start.clone();
             async move { done(l.start(ctx.bridge(), ListenSource::Mic, &args).await) }
         })
-        .tool(TOOL_MIC_READ, move |_ctx: Context, args: Value| {
+        .tool(TOOL_MIC_READ, move |ctx: Context, args: Value| {
             let l = mic_read.clone();
-            async move { done(l.read(ListenSource::Mic, &args).await) }
+            async move { done(l.read(ListenSource::Mic, &args, Some(&ctx)).await) }
         })
         .tool(TOOL_STOP, move |ctx: Context, args: Value| {
             let l = stop.clone();
             async move { done(l.stop(ctx.bridge(), &args).await) }
         })
-        .tool(TOOL_STATUS, move |_ctx: Context, _args: Value| {
+        .tool(TOOL_STATUS, move |ctx: Context, _args: Value| {
             let l = status.clone();
-            async move { Ok(ToolOutput::json(l.snapshot())) }
+            async move {
+                let mut out = l.snapshot();
+                out["prefs"] = prefs(ctx.bridge()).await.to_json();
+                Ok(ToolOutput::json(out))
+            }
         })
-        .tool(TOOL_SHOW, move |ctx: Context, mut args: Value| {
-            let desk = show_desk.clone();
-            let listening = show_listening.clone();
+        .tool(TOOL_SHOW, move |ctx: Context, args: Value| {
+            let desk = desk.clone();
             async move {
                 let prefs = prefs(ctx.bridge()).await;
-                // 没写程序、外壳照她的耳朵也补不上（她用的是新工具）：插件自己只在听一个程序时就是它
-                let given = args
-                    .get("app")
-                    .and_then(Value::as_str)
-                    .is_some_and(|a| !a.trim().is_empty());
-                if let (false, [only], Some(args)) = (
-                    given,
-                    listening.speaker_apps().as_slice(),
-                    args.as_object_mut(),
-                ) {
-                    args.insert("app".into(), json!(only));
-                }
-                // 推送和事件 interpreter.line 都交给外壳（事件照旧报到现在在玩的游戏上：插件桥上插件不知道在玩什么）
+                // 推送和事件 interpreter.line 都交给外壳（事件照旧报到现在在玩的游戏上：插件桥上插件不知道在玩什么）；没写程序时
+                // 外壳照她的耳朵（voice.listen）补，和以前一样
                 let directive = pushes::show(&desk, &prefs, &args, pushes::now_ms())?;
                 Ok(ToolOutput::json(directive))
             }
         })
-        .tool(TOOL_PAGE_STATUS, move |ctx: Context, _args: Value| {
-            let desk = status_desk.clone();
-            let listening = page_listening.clone();
-            async move {
-                let prefs = prefs(ctx.bridge()).await;
-                let recent = desk.lock().unwrap_or_else(|p| p.into_inner()).recent();
-                let apps = listening.speaker_apps();
-                Ok(ToolOutput::json(legacy::page_status(&prefs, recent, &apps)))
-            }
+        .tool(TOOL_HOME, move |ctx: Context, _args: Value| {
+            let l = home.clone();
+            async move { Ok(ToolOutput::json(home_status(&l, ctx.bridge()).await)) }
         })
-        .tool(TOOL_PAGE_START, move |ctx: Context, _args: Value| {
-            let desk = start_desk.clone();
-            async move {
-                let prefs = prefs(ctx.bridge()).await;
-                // 重新点了开始：下一句另起一张卡片（同一局的照旧并在一起）
-                desk.lock().unwrap_or_else(|p| p.into_inner()).reset();
-                Ok(ToolOutput::json(legacy::player_says(&prefs.start_text())))
-            }
-        })
-        .tool(TOOL_PAGE_STOP, move |_ctx: Context, _args: Value| {
-            let desk = stop_desk.clone();
-            async move {
-                desk.lock().unwrap_or_else(|p| p.into_inner()).reset();
-                Ok(ToolOutput::json(legacy::player_says(STOP_TEXT)))
-            }
-        })
+        .tool(
+            TOOL_HOME_SAVE,
+            move |ctx: Context, args: Value| async move { done(save(ctx.bridge(), &args).await) },
+        )
+        .tool(
+            TOOL_SETTINGS_CHECK,
+            |ctx: Context, _args: Value| async move {
+                done(check_settings(ctx.settings_test().map(|t| &t.values)))
+            },
+        )
+        .app(HOME_PAGE, app_html(HOME_APP))
         .on_heard(move |bridge: Bridge, h| {
             let l = heard.clone();
             async move { l.heard(&bridge, h).await }
@@ -176,12 +169,71 @@ pub fn server_with(idle: Duration) -> PluginServer {
         })
 }
 
-/// 同传页面上设的那三样（`plugins.interpreter.settings`）；读不到时按默认。
+/// 首页的状态（[`TOOL_HOME`]）：在听什么（和 `interpreter.status` 一样）、设置、能选的语言、最近几句原文、她的模型能不能用
+/// （`{ready, reason?}`；问不到时 ready 是 null，页面不提）。
+pub async fn home_status(listening: &listen::Listening, bridge: &Bridge) -> Value {
+    let mut out = listening.snapshot();
+    out["prefs"] = prefs(bridge).await.to_json();
+    out["targets"] = json!(TARGETS);
+    out["recent"] = json!(listening.recent());
+    out["model"] = match bridge.model_status().await {
+        Ok(status) => json!({"ready": status.ready, "reason": status.reason}),
+        Err(_) => json!({"ready": null}),
+    };
+    out["automations"] = json!({"listen": AUTOMATION_LISTEN, "speak": AUTOMATION_SPEAK});
+    out
+}
+
+/// 首页改“听哪个程序”“译成”（[`TOOL_HOME_SAVE`]）：写进插件自己的设置（和插件设置页的表单是同一份），回改过以后的设置。
+async fn save(bridge: &Bridge, args: &Value) -> Result<Value, String> {
+    let mut values = serde_json::Map::new();
+    if let Some(app) = args.get("app").and_then(Value::as_str) {
+        values.insert("app".into(), json!(legacy::parse_apps(app)?));
+    }
+    if let Some(target) = args.get("target").and_then(Value::as_str) {
+        if !TARGETS.contains(&target) {
+            return Err(format!("译成只能是 {}", TARGETS.join("、")));
+        }
+        values.insert("target".into(), json!(target));
+    }
+    if values.is_empty() {
+        return Err("要写 app 或 target".into());
+    }
+    bridge
+        .settings_update(values)
+        .await
+        .map_err(|e| format!("没存上：{}", e.message))?;
+    Ok(json!({"prefs": prefs(bridge).await.to_json()}))
+}
+
+/// 保存设置前的那一道（[`TOOL_SETTINGS_CHECK`]）：要存的那份里“听哪个程序”不是进程名就不存、说原因。不是保存前调的什么都不查。
+fn check_settings(values: Option<&serde_json::Map<String, Value>>) -> Result<Value, String> {
+    if let Some(app) = values.and_then(|v| v.get("app")).and_then(Value::as_str) {
+        legacy::parse_apps(app)?;
+    }
+    Ok(json!("能用"))
+}
+
+/// 同传首页上设的那三样（`plugins.interpreter.settings`）；读不到时按默认。
 async fn prefs(bridge: &Bridge) -> Prefs {
     match bridge.settings().await {
         Ok(settings) => Prefs::from_settings(&Value::Object(settings.values)),
         Err(_) => Prefs::from_settings(&json!({})),
     }
+}
+
+/// 一页的 HTML，翻译嵌进 [`MESSAGES_SLOT`]（`</` 换成 `<\/`，不让文字结束 `<script>`）。
+pub fn app_html(app: &str) -> String {
+    let messages: serde_json::Map<String, Value> = MESSAGES
+        .iter()
+        .map(|(lang, text)| {
+            let parsed: Value =
+                serde_json::from_str(text).expect("messages/*.json 是 JSON（测试锁着）");
+            (lang.to_string(), parsed)
+        })
+        .collect();
+    let json = Value::Object(messages).to_string().replace("</", "<\\/");
+    app.replacen(MESSAGES_SLOT, &json, 1)
 }
 
 #[cfg(test)]
@@ -210,13 +262,21 @@ mod tests {
                 TOOL_STOP,
                 TOOL_STATUS,
                 TOOL_SHOW,
-                TOOL_PAGE_STATUS,
-                TOOL_PAGE_START,
-                TOOL_PAGE_STOP
+                TOOL_HOME,
+                TOOL_HOME_SAVE,
+                TOOL_SETTINGS_CHECK
             ]
+        );
+        assert_eq!(
+            settings_test_tool(&manifest),
+            Some(TOOL_SETTINGS_CHECK),
+            "保存设置前查“听哪个程序”"
         );
         let settings = manifest.settings.as_ref().unwrap();
         assert_eq!(settings.version, upgrade::SETTINGS_VERSION);
+        fn settings_test_tool(m: &kotone_plugin::Manifest) -> Option<&str> {
+            m.settings.as_ref()?.test.as_ref().map(|t| t.tool.as_str())
+        }
         let target = settings
             .fields
             .iter()
@@ -226,6 +286,17 @@ mod tests {
         assert_eq!(target.default, Some(json!(TARGETS[0])));
         for field in &settings.fields {
             assert!(!field.description.is_empty(), "{}", field.id);
+        }
+        // 首页、旧地址
+        assert_eq!(manifest.pages.len(), 1);
+        assert_eq!(manifest.pages[0].uri, HOME_PAGE);
+        assert_eq!(OLD_PAGES, [("ui://kotone/interpreter/home", HOME_PAGE)]);
+        // 页面的字嵌进去了（en 的翻译在页面里，`</` 不会结束 <script>）
+        let html = app_html(HOME_APP);
+        assert!(!html.contains(MESSAGES_SLOT));
+        assert!(html.contains("\"en\":{"));
+        for (_, text) in MESSAGES {
+            let _: serde_json::Map<String, Value> = serde_json::from_str(text).unwrap();
         }
         // 服务起得来（每个工具都有处理函数）
         let _ = server();

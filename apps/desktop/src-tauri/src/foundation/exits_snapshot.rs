@@ -25,6 +25,7 @@
 //! ADR 069 第 4 期下半：删了本体的 `game.*`、`profiles.*`，游戏库的工具给她和外部 Agent（[`as_before_069_4_removed`]、
 //! [`restore_removed_069_4`]）。
 //! 第 4 步 6a：同传搬上插件桥，她多了“听”的六个，页面的三个按钮改名、只给页面（[`as_before_068_6a`]）。
+//! 第 4 步 6b：她的后台多了地基的 `card`，她的清单里没有 `interpreter.show` 了，页面的按钮换成首页的两个（[`as_before_068_6b`]）。
 //! 快照只在登记前生成过一次，不重新生成：出口以后再变，就在这里写明变了什么。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -838,11 +839,8 @@ fn as_before_068_6a(mut current: Value, before: &Value) -> Value {
         (interpreter::TOOL_STOP, false, &[]),
         (interpreter::TOOL_STATUS, false, &[]),
     ];
-    let page_now = [
-        interpreter::TOOL_PAGE_STATUS,
-        interpreter::TOOL_PAGE_START,
-        interpreter::TOOL_PAGE_STOP,
-    ];
+    // 6b 换成了首页的两个（[`as_before_068_6b`] 先查过），照样哪个都不在她的清单里
+    let page_now = [interpreter::TOOL_HOME, interpreter::TOOL_HOME_SAVE];
     // 她的清单：多的六个照写明的样子，拿掉；页面的哪个都没有
     let her = current["companion"].as_array_mut().unwrap();
     for (name, untrusted, effects) in listen {
@@ -899,6 +897,61 @@ fn as_before_068_6a(mut current: Value, before: &Value) -> Value {
         );
         programs.insert(name.into(), old);
     }
+    current
+}
+
+/// 第 4 步 6b（ADR 071 第 2 期）有意的变化：
+/// - 她的清单多了地基的输出 `card`：只给后台的事（不进主会话；她当同传时 `card {key: "interpreter.match"}` 原地更新“这局的同传”）。
+///   参数、说明和外部 Agent 的那份一样（同一个目录项，`output::card()`）。先查是这个样子，再拿掉。
+/// - 她的清单里没有 `interpreter.show` 了（技能教她用 `card`，两套都给她会两边都做）；外部 Agent、程序里照旧。先查没有，再照快照
+///   放回 6a 的位置（`interpreter.status` 后面，[`as_before_068_6a`] 接着拿掉“听”的六个）。
+/// - 页面的三个按钮 `interpreter.page.*` 删了，换成只给首页的 `interpreter.home` / `interpreter.home.save`：哪个出口都没有（和以前一样
+///   只给页面）。
+/// - 程序里 `tool("card")` 照旧调不了（程序用 `card{}`），被拒的原因从“找不到工具 card”变成“只在和她的对话里用”（它现在在她的
+///   目录里了）。先查是这个样子，再换回以前的原因（[`as_before_061_2`] 接着查）。
+fn as_before_068_6b(mut current: Value, before: &Value) -> Value {
+    use kotone_plugin_interpreter as interpreter;
+    let card = kotone_core::catalog::output::CARD;
+    let her = current["companion"].as_array_mut().unwrap();
+    let entry = her.remove(position(her, card));
+    assert_eq!(entry["main"], false, "card：不进主会话");
+    assert_eq!(entry["background"], true, "card：后台的事拿");
+    assert_eq!(entry["untrusted"], false);
+    let external = current["external"].as_array().unwrap();
+    let theirs = &external[position(external, card)];
+    assert_eq!(
+        entry["parameters"], theirs["inputSchema"],
+        "和外部 Agent 的同一份参数"
+    );
+    let her = current["companion"].as_array_mut().unwrap();
+    assert!(
+        her.iter().all(|t| t["name"] != interpreter::TOOL_SHOW),
+        "她的清单里没有 interpreter.show 了"
+    );
+    let old = before["companion"].as_array().unwrap();
+    let show = old[position(old, interpreter::TOOL_SHOW)].clone();
+    let at = position(her, interpreter::TOOL_STATUS) + 1;
+    her.insert(at, show);
+    for exit in ["companion", "external"] {
+        let list = current[exit].as_array().unwrap();
+        for name in [interpreter::TOOL_HOME, interpreter::TOOL_HOME_SAVE] {
+            assert!(
+                list.iter().all(|t| t["name"] != name),
+                "{exit}：{name} 只给页面"
+            );
+        }
+    }
+    let programs = current["automation"].as_object_mut().unwrap();
+    for name in [interpreter::TOOL_HOME, interpreter::TOOL_HOME_SAVE] {
+        assert!(!programs.contains_key(name), "程序里没有 {name}");
+    }
+    let blocked = |why: String| json!(format!("Blocked({why:?})"));
+    let now = blocked(format!("{card} 只在和她的对话里用，程序里调不了"));
+    assert_eq!(programs[card], json!({"saved": now, "adhoc": now}));
+    let was = blocked(format!(
+        "找不到工具 {card}（插件没装或被删了，或者名字写错了）"
+    ));
+    programs.insert(card.into(), json!({"saved": was, "adhoc": was}));
     current
 }
 
@@ -1727,7 +1780,10 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
-    let current = as_before_068_4a(as_before_068_6a(current, &before), &before);
+    let current = as_before_068_4a(
+        as_before_068_6a(as_before_068_6b(current, &before), &before),
+        &before,
+    );
     let current =
         as_before_069_4_removed(as_before_070_1(as_before_070_2(as_before_068_3b(current))));
     let current = as_before_062_3(as_before_062_2(as_before_074_2(as_before_067_2(
@@ -1792,6 +1848,12 @@ fn the_outputs_are_listed_as_written() {
     let card_input = json!({"type": "object", "additionalProperties": false, "required": ["summary"], "properties": {
         "summary": {"type": "string", "minLength": 1, "maxLength": 40, "description": "一句文字摘要（一行）"},
         "key": {"type": "string", "minLength": 1, "maxLength": 64, "description": "同一个 key 再发是原地更新；缺省每次都是新的一张"},
+        // 第 4 步 6b 审查：追加一行（她当同传时一局一张、一句一行）、不进悬浮窗（玩家选了弹幕）——只加了可选的两项
+        "append": {"type": "object", "additionalProperties": false, "required": ["text"], "description": "往同一个 key 的卡片里追加一行（要带 key）", "properties": {
+            "text": {"type": "string", "minLength": 1, "maxLength": 200, "description": "这一行的正文"},
+            "detail": {"type": "string", "maxLength": 300, "description": "正文下面一行小字（可选）"}
+        }},
+        "floating": {"type": "boolean", "description": "false：不在悬浮窗显示，只记进聊天；缺省 true"},
         "tell_her": {"type": "boolean", "description": "true：摘要也进伙伴的上下文；缺省 false"}
     }});
     // 她：say、danmaku（卡片不给她），say 的 text 排第一
@@ -1823,7 +1885,10 @@ fn the_outputs_are_listed_as_written() {
         danmaku.description,
         "在玩家屏幕上显示一句弹幕（不出声）。后台做事时要给玩家看一句话时用，例如同传的翻译。"
     );
-    assert!(her.get("card").is_none());
+    // 第 4 步 6b：她也拿得到 card（只给后台的事：她当同传时原地更新“这局的同传”），和外部 Agent 同一份参数、说明
+    let card = her.get("card").unwrap();
+    assert!(!kotone_agent::catalog::main_offers(card));
+    assert!(kotone_agent::catalog::subagent_offers(card));
     // 外部 Agent
     let external = kotone_tools::catalog::tool_specs(catalog, &all_ready());
     let spec = |name: &str| {

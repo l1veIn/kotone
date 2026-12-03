@@ -159,11 +159,11 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
 /** 最近一次“玩家在插件页面上点了”有没有记下（记下以后再发页面调用，免得调用先到）。 */
 let clickNoted: Promise<unknown> = Promise.resolve();
 
-/** 玩家在这个插件的页面上点了一下（ADR 061 第 3 期）：告诉宿主记下，3 秒内这个插件的页面调用里能替玩家对她说一句
- * （`Host::player_says`，例如同传页面的“开始”），用一次就没了。插件自己的后台拿不到。 */
+/** 玩家在这个插件的页面上点了一下（ADR 061 第 3 期）：告诉宿主记下，3 秒内这个插件的页面调用算玩家开的（网易云的“放”，第 4 步 4b）。
+ * 插件自己的后台拿不到。 */
 export function notePluginClick(plugin: string | undefined): void {
   if (!plugin) return;
-  // 浏览器预览：照样记一笔（ipc/pageClicksMock.ts），同传的开始 / 停止和桌面端一样要有这次点击
+  // 浏览器预览：照样记一笔（ipc/pageClicksMock.ts），和桌面端一样
   if (!isTauri) return pageClicksMock.noteClick(plugin);
   clickNoted = Promise.resolve()
     .then(() => invoke("plugin_page_clicked", { plugin }))
@@ -314,10 +314,12 @@ export const sourceDescription = (m: PluginManifest, s: PluginSourceSpec) => plu
 export const sourceRisk = (m: PluginManifest, s: PluginSourceSpec) => (s.risk ? pluginText(m.id, `source_${keyPart(s.id)}_risk`, s.risk) : "");
 /** 推送是谁发的：插件的名字（插件的文案）。自动化程序里的卡片（`card{}` / `line()`，以前的 push()，ADR 045 D2、ADR 061）
  * 也走推送，记成 plugin = "automation"，那是本体的“自动化”，不是插件，名字用本体的文案；外部 Agent 的卡片（ADR 061）记成
- * plugin = "external-agent"。聊天里卡片上面那一行另写名字（标题），这里只要“谁”。 */
+ * plugin = "external-agent"；她的后台的事用地基的输出 `card` 放的卡片（第 4 步 6b：同传的“这局的同传”）记成 plugin = "companion"
+ * （后端记的名字是架构里的“伙伴”，界面上照界面用语写“她”）。聊天里卡片上面那一行另写名字（标题），这里只要“谁”。 */
 export const pushFromName = (id: string, fallback: string) =>
   id === "automation" ? m.auto_push_from()
     : id === "external-agent" ? m.push_from_external_agent()
+    : id === "companion" ? m.push_from_companion()
     // 配置改动的回执（ADR 073 第 2 期）：悬浮窗那一行的来源
     : id === "config" ? m.chat_config_receipt_from()
     : pluginText(id, "name", fallback);
@@ -325,7 +327,7 @@ export const pushFromName = (id: string, fallback: string) =>
  * 后端记的 `pluginName` 带“ · ”的，后面那段（自动化名）照留；旧记录（只有“自动化”）只写“自动化”。 */
 export function pushSourceName(id: string, fallback: string): string {
   const at = fallback.indexOf(" · ");
-  const own = id === "automation" || id === "external-agent";
+  const own = id === "automation" || id === "external-agent" || id === "companion";
   // 插件带的自动化的卡片（ADR 067 第 3 期）：后端记的是“插件名 · 自动化名”，插件名照插件的文案换语言，自动化名照留
   const who = pushFromName(id, own || at < 0 ? fallback : fallback.slice(0, at));
   return at < 0 ? who : `${who} · ${fallback.slice(at + 3)}`;

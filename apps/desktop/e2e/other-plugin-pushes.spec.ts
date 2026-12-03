@@ -4,7 +4,8 @@ import { bundledInstance, readHeader } from "./bundledInstance.cjs";
 import { screenshot } from "./screenshot.cjs";
 
 // 同传、游戏语音、网易云音乐的推送（ADR 043 D11，B 轮第 4 条）：
-// - 同传“这局的同传”：一局一张卡片，每翻好一句原地加一行（译文、原话一行小字），推送的一行是最新的那句；
+// - 同传“这局的同传”：一局一张卡片，每翻好一句原地加一行（译文、原话一行小字），推送的一行是最新的那句（旧推送 6c 删；6b 起是她的
+//   后台的事放的卡片，记成 companion、Kotone 自己画的一行一行的卡片 ui://kotone/companion/lines，同样一行一行累积）；
 // - 游戏语音“她对队友说了”：上一句说完后 2 分钟内的几句一张卡片（第 4 步 3b 起是游戏语音自带的自动化放的卡片，3c 起卡片是插件自己的
 //   MCP App app/cards/said.html；以前对话里旧地址 ui://kotone/game-voice/said 的卡片照插件给的旧地址表显示成它）；
 // - 网易云音乐“登录过期”：卡片上的“登录网易云音乐”调 music.login_start（不打开右侧栏），登好了原地变成“已登录”（第 4 步 4b 起卡片是
@@ -166,6 +167,95 @@ test("the interpreter push is one card per game with the translation and what wa
   const sidebar = page.getByTestId("right-sidebar");
   await expect(sidebar.getByTestId("sidebar-plugin-page")).toHaveAttribute("data-uri", "ui://kotone/interpreter/lines");
   await expect(sidebar.getByTestId("interpreter-line")).toHaveCount(3);
+});
+
+// 第 4 步 6b（ADR 071）：她的后台的事用地基的输出 `card` 放的卡片（当同传时每翻好一句 `card {key: "interpreter.match", summary,
+// append: {text: 译文, detail: 原话}}`）记成 plugin = "companion"、pluginName = "伙伴"（后端架构里的叫法）：聊天里来源照界面用语写“她”，
+// 标题是派这件事时写的名字。6b 审查起和以前“这局的同传”一样一行一行累积：卡片是 Kotone 自己画的 `ui://kotone/companion/lines`
+// （数据 `{total, lines: [{text, detail?, atMs}]}`，后端 cards.rs 的 append_row / card_push），同一个 key 原地更新、多一行，推送的一行
+// （悬浮窗气泡里的）是最新那句；只留最近几行时写明一共几条。行里的字是别人的话：只当文字显示。
+test("her background task's card says it is from 她 (recorded as companion) and accumulates line by line in place", async ({ page }) => {
+  await openChat(page);
+  const key = `task-7:interpreter.match@${T + 1_000}`;
+  // i18n-ignore-start：示例卡片（后端 cards.rs 的 CardFrom::Companion + append_row）
+  type Line = { text: string; detail?: string; atMs: number };
+  const record = (total: number, lines: Line[]) => {
+    const summary = lines[lines.length - 1].text;
+    return {
+      role: "notice", text: "伙伴 推送：这局的同传", atMs: T + 1_000,
+      push: {
+        plugin: "companion", pluginName: "伙伴", trigger: "companion", title: "这局的同传", key, summary,
+        card: { title: "这局的同传", ui: { uri: "ui://kotone/companion/lines" }, structuredContent: { total, lines } },
+        line: { cells: [{ text: summary }] },
+      },
+    };
+  };
+  const first: Line[] = [
+    { text: "敌人在红房子后面", detail: "Enemy behind the red house", atMs: T + 1_000 },
+    { text: "我需要医疗包", detail: "<b>I need a medkit</b>", atMs: T + 61_000 },
+  ];
+  await page.evaluate(async (message) => {
+    await window.otherPushTest.push({ kind: "posted", conversationId: "c1", plugin: "companion", trigger: "companion", key: message.push.key, held: false, alert: false, message });
+  }, record(2, first));
+  const item = pushAt(page, key);
+  await expect(item).toHaveAttribute("data-plugin", "companion");
+  await expect(item.getByTestId("push-from")).toContainText("她 推送");
+  await expect(item.getByTestId("push-from")).not.toContainText("伙伴");
+  await expect(item.getByTestId("push-title")).toHaveText("这局的同传");
+  await expect(item).toHaveAttribute("aria-label", "她的推送：这局的同传");
+  // 推送的一行就是最新的那句（悬浮窗的气泡里显示的也是它）
+  await expect(item.getByTestId("push-cell")).toHaveText("我需要医疗包");
+  // 卡片：头上是卡片自己的名字，里面一行一行（正文、下面一行小字、时间），上面写一共几条
+  const plugin = item.getByTestId("plugin-card");
+  await expect(plugin).toHaveAttribute("data-uri", "ui://kotone/companion/lines");
+  await expect(plugin.getByTestId("plugin-card-title")).toHaveText("这局的同传");
+  const card = item.getByTestId("card-lines");
+  await expect(card.getByTestId("card-lines-count")).toHaveText("共 2 条");
+  const rows = card.getByTestId("card-line");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0).getByTestId("card-line-text")).toHaveText("敌人在红房子后面");
+  await expect(rows.nth(0).getByTestId("card-line-detail")).toHaveText("Enemy behind the red house");
+  await expect(rows.nth(0).getByTestId("card-line-time")).toHaveText(/^\d{2}:\d{2}$/);
+  // 别人的话只当文字：尖括号原样显示，不变成标签
+  await expect(rows.nth(1).getByTestId("card-line-detail")).toHaveText("<b>I need a medkit</b>");
+  await expect(rows.nth(1).locator("b")).toHaveCount(0);
+  await item.scrollIntoViewIfNeeded();
+  await screenshot(page, { path: shot("companion-lines-card") });
+
+  // 又翻好一句：同一个 key 原地更新，还是一张，多了一行（不是换成最新那句），推送的一行换成这一句
+  await page.evaluate(async (message) => {
+    await window.otherPushTest.push({ kind: "updated", conversationId: "c1", plugin: "companion", trigger: "companion", key: message.push.key, held: false, alert: false, message });
+  }, record(3, [...first, { text: "他们从左边绕过来了", detail: "They're flanking left", atMs: T + 121_000 }]));
+  await expect(pushAt(page, key)).toHaveCount(1);
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(0).getByTestId("card-line-text")).toHaveText("敌人在红房子后面");
+  await expect(rows.nth(2).getByTestId("card-line-text")).toHaveText("他们从左边绕过来了");
+  await expect(rows.nth(2).getByTestId("card-line-detail")).toHaveText("They're flanking left");
+  await expect(card.getByTestId("card-lines-count")).toHaveText("共 3 条");
+  await expect(item.getByTestId("push-cell")).toHaveText("他们从左边绕过来了");
+  await expect(item.getByTestId("push-from")).toContainText("她 推送");
+  await expect(item.getByTestId("push-from")).not.toContainText("伙伴");
+
+  // 卡片本身点了在右侧栏打开（同一个组件，标题是卡片自己的名字）
+  await plugin.getByTestId("plugin-card-open").click();
+  const sidebar = page.getByTestId("right-sidebar");
+  await expect(sidebar.getByTestId("sidebar-plugin-page")).toHaveAttribute("data-uri", "ui://kotone/companion/lines");
+  await expect(sidebar.getByTestId("sidebar-plugin-page-title")).toHaveText("这局的同传");
+  await expect(sidebar.getByTestId("card-line")).toHaveCount(3);
+  await expect(sidebar.getByTestId("card-line-text").nth(2)).toHaveText("他们从左边绕过来了");
+
+  // 只留最近 30 行（后端 CARD_LINES_KEPT）、一共 32 条：写明只显示了最近的
+  const many: Line[] = Array.from({ length: 30 }, (_, i) => ({ text: `第 ${i + 3} 句`, atMs: T + 200_000 + i * 1_000 }));
+  await page.evaluate(async (message) => {
+    await window.otherPushTest.push({ kind: "updated", conversationId: "c1", plugin: "companion", trigger: "companion", key: message.push.key, held: false, alert: false, message });
+  }, record(32, many));
+  await expect(pushAt(page, key)).toHaveCount(1);
+  await expect(rows).toHaveCount(30);
+  await expect(card.getByTestId("card-lines-count")).toHaveText("共 32 条（显示最近 30 条）");
+  await expect(rows.nth(29).getByTestId("card-line-text")).toHaveText("第 32 句");
+  await expect(rows.nth(29).getByTestId("card-line-detail")).toHaveCount(0);
+  await expect(item.getByTestId("push-cell")).toHaveText("第 32 句");
+  // i18n-ignore-end
 });
 
 test("the game voice push shows what she said to teammates, one line per sentence", async ({ page }) => {

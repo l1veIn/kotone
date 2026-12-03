@@ -855,6 +855,23 @@ fn added_in_068_6a(
         .map(|decision| decision.replace(like, name))
 }
 
+/// 第 4 步 6b（ADR 071 第 2 期）：她（主会话、后台的事那两格）不再拿 `interpreter.show`（技能教她用地基的 `card` 原地更新
+/// “这局的同传”），拿到了 `card`（只给后台的事；目录里本来有，以前只给外部 Agent、程序）。`card` 她那两格每一格和以前
+/// `interpreter.show` 同一格一样（同样是给玩家看一句的输出）。是她那两格的 `interpreter.show`（`true`）。
+fn moved_in_068_6b(key: &str) -> bool {
+    key.starts_with("/tools/interpreter.show/")
+        && (key.ends_with("/companion") || key.ends_with("/background"))
+}
+
+/// [`moved_in_068_6b`]：`card` 她那两格应该是什么（不是这几格返回 None）。
+fn added_in_068_6b(old: &BTreeMap<String, String>, key: &str) -> Option<String> {
+    let rest = key.strip_prefix("/tools/card/")?;
+    if !(rest.ends_with("/companion") || rest.ends_with("/background")) {
+        return None;
+    }
+    old.get(&format!("/tools/interpreter.show/{rest}")).cloned()
+}
+
 /// 拿来比的那个老工具同一格现在的决定；老工具 ADR 069 第 4 期删了（[`REMOVED_IN_069_4`]）的，照快照里它那一格。
 fn like_cell(
     old: &BTreeMap<String, String>,
@@ -941,8 +958,17 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     let mut recap_removed = 0;
     let mut hub_removed = 0;
     let mut voice_input_removed = 0;
+    let (mut show_moved, mut card_added) = (0, 0);
     for (key, was) in &old {
         let now = new.get(key).map(String::as_str).unwrap_or("<没有了>");
+        if moved_in_068_6b(key) {
+            assert_eq!(
+                now, "<没有了>",
+                "{key}：第 4 步 6b 她不拿 interpreter.show 了"
+            );
+            show_moved += 1;
+            continue;
+        }
         if key.starts_with(REMOVED_IN_069_3) {
             assert_eq!(now, "<没有了>", "{key}：game.recap 删了");
             recap_removed += 1;
@@ -1014,6 +1040,11 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     let mut game_voice = 0;
     let mut interpreter_6a = BTreeMap::<String, usize>::new();
     for key in new.keys().filter(|k| !old.contains_key(*k)) {
+        if let Some(like) = added_in_068_6b(&old, key) {
+            assert_eq!(new[key], like, "{key}：第 4 步 6b 写明的样子");
+            card_added += 1;
+            continue;
+        }
         if let Some(like) = added_in_068_6a(&old, &new, key) {
             assert_eq!(new[key], like, "{key}：第 4 步 6a 写明的样子");
             let tool = key.split('/').nth(2).unwrap_or("").to_string();
@@ -1104,6 +1135,18 @@ fn every_caller_and_tool_decides_as_before_the_table() {
             ("interpreter.stop".to_string(), 60),
         ]),
         "第 4 步 6a 的同传"
+    );
+    // 第 4 步 6b：interpreter.show 她那两格（6 种权限设置 × 她、后台的事）没有了，card 她那两格照它；别的格子（热键、程序、
+    // 「自动化」页）照旧
+    assert_eq!(
+        (show_moved, card_added),
+        (12, 12),
+        "第 4 步 6b 的 card / interpreter.show"
+    );
+    assert_eq!(new["/tools/card/default/background"], "allow");
+    assert_eq!(
+        new["/tools/interpreter.show/default/adhoc"],
+        old["/tools/interpreter.show/default/adhoc"]
     );
     assert_eq!(new["/defaults/listens-to-microphone"], "allow");
     assert_eq!(

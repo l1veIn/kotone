@@ -753,11 +753,13 @@ pub(super) async fn turn(
         Mutex::new(spender_of(&user).unwrap_or_else(kotone_core::catalog::Caller::companion));
     // 后台的费用记到派它出去的那段对话、那一轮（玩家在聊天里看得到这件事花了多少）。
     let record_usage = |kind, usage: &kotone_ai::agent::TokenUsage| match child {
+        // 后台的事记给它现在的那一方（这一轮里读了同传的技能、调了同传的工具就改记同传，`subagents::note_tool_call`）
         Some(spec) => crate::foundation::usage::record_model_for(
             kind,
             &provider,
             &model_id,
-            &spec.owner,
+            &super::subagents::child_spec(app, &conversation_id)
+                .map_or_else(|| spec.owner.clone(), |now| now.owner),
             usage,
         ),
         None => crate::foundation::usage::record_model(
@@ -841,10 +843,18 @@ pub(super) async fn turn(
                     Some(*at_ms),
                     spent_by,
                 )));
-                note_latest_user(&latest_from_player, source);
-                if kotone_agent::subagents::is_player_source(source) {
+                // 玩家亲口的话；还有玩家刚点了 Kotone 自带插件的自动化、它 `ask()` 替玩家说的那句（第 4 步 6b，ADR 071“页面上的
+                // 开始”，[`asked_for_player`]：同传首页的“开始”）——这一轮照玩家的话办（能交给后台、能标“玩家开的”），花的钱
+                // 照旧记给那条自动化（上面）；从哪个入口说的照旧只认玩家亲口的
+                let players = counts_as_players(source, *at_ms);
+                note_latest(&latest_from_player, players);
+                if players {
                     *player.lock().unwrap() = Some((text.clone(), *at_ms));
+                }
+                if kotone_agent::subagents::is_player_source(source) {
                     remember_entry(app, &conversation_id, entry_of_source(source));
+                }
+                if players {
                     // 玩家新说了一句：读没读过外面的东西从这里重新算（附带的截图、数据算外面的；
                     // Kotone 自己写的“开口时的前台窗口”说明不算，否则用嘴派的活每次都要先问）。
                     *turn_taint.lock().unwrap() = attachments
@@ -941,6 +951,14 @@ pub(super) async fn turn(
                     .lock()
                     .unwrap()
                     .insert(call.id.clone(), call.name.clone());
+                if child.is_some() {
+                    super::subagents::note_tool_call(
+                        app,
+                        &conversation_id,
+                        &call.name,
+                        &call.arguments,
+                    );
+                }
                 let narrated = [
                     kotone_agent::catalog::TOOL_SAY,
                     kotone_agent::catalog::TOOL_ASK,
@@ -1322,6 +1340,7 @@ mod tests {
             }),
             waiters: HashMap::new(),
             ask: None,
+            carried: Vec::new(),
         };
         let message = [Message::user("自动化跑完了")];
         inner

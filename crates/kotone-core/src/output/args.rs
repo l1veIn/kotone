@@ -19,6 +19,12 @@ pub const MAX_EXPIRES_SECS: u64 = 600;
 pub const MAX_SUMMARY_CHARS: usize = 40;
 /// 卡片的 `key` 最多几个字符。
 pub const MAX_CARD_KEY_CHARS: usize = 64;
+/// 卡片里追加的一行（`append.text`）最多多少字。
+pub const MAX_CARD_LINE_CHARS: usize = 200;
+/// 追加的那一行下面的小字（`append.detail`，例如听到的原话）最多多少字。
+pub const MAX_CARD_DETAIL_CHARS: usize = 300;
+/// 一张卡片里留最近几行（更早的只算在“一共几行”里）。
+pub const CARD_LINES_KEPT: usize = 30;
 /// 叫伙伴那句话最多几个字（和以前的“让她做”一样）。
 pub const MAX_ASK_CHARS: usize = 500;
 /// 问玩家那句话最多几个字（和她的 `reply.ask` 一样）。
@@ -70,6 +76,18 @@ pub struct Card {
     /// 卡片的界面（ADR 066：插件的 MCP App 页面 `ui://<插件>/…`，聊天里 inline 显示、悬浮窗只显示摘要）。只有插件带的自动化
     /// 能带、只能指向它自己插件的页面（宿主核对，ADR 067 第 3 期）；外部 Agent 的 `card` 不收它。
     pub ui: Option<CardUi>,
+    /// 往这张卡片（同一个 `key`）里追加一行（第 4 步 6b 审查：她当同传时一句一行，和以前“这局的同传”一样），卡片里留最近
+    /// [`CARD_LINES_KEPT`] 行；`summary` 照旧是卡片的一行摘要（悬浮窗显示的那句）。要带 `key`。
+    pub append: Option<CardLine>,
+    /// 不在悬浮窗显示（只记进聊天；例如玩家选了弹幕，这一句已经用弹幕显示过了）。缺省 false。
+    pub hide_floating: bool,
+}
+
+/// 卡片里追加的一行：正文、下面一行小字（可选）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardLine {
+    pub text: String,
+    pub detail: Option<String>,
 }
 
 /// 卡片带的界面：页面地址、给页面的参数和数据（MCP Apps 的 `structuredContent`）。
@@ -280,16 +298,43 @@ pub fn parse_danmaku(args: &Value) -> Result<String, String> {
     words(string(args, "text")?.unwrap_or(""), MAX_SAY_CHARS, "text ")
 }
 
-/// 卡片的 JSON 参数：`summary`、`key`、`tell_her`。
+/// 卡片的 JSON 参数：`summary`、`key`、`tell_her`、`append`（`{text, detail}`，要带 `key`）、`floating`（false = 不在悬浮窗显示）。
 pub fn parse_card(args: &Value) -> Result<Card, String> {
     let args = object(args)?;
-    only(args, &["summary", "key", "tell_her"])?;
+    only(args, &["summary", "key", "tell_her", "append", "floating"])?;
+    let key = string(args, "key")?.map(card_key).transpose()?;
+    let append = match args.get("append") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(line)) => {
+            if key.is_none() {
+                return Err("append 要和 key 一起用：同一个 key 的那张卡片里一行一行加".into());
+            }
+            only(line, &["text", "detail"])?;
+            Some(card_line(
+                string(line, "text")?.unwrap_or(""),
+                string(line, "detail")?,
+            )?)
+        }
+        Some(_) => return Err("append 要写成 {text, detail}".into()),
+    };
     Ok(Card {
         summary: summary(string(args, "summary")?.unwrap_or(""))?,
-        key: string(args, "key")?.map(card_key).transpose()?,
+        key,
         tell_her: boolean(args, "tell_her")?.unwrap_or(false),
         ui: None,
+        append,
+        hide_floating: !boolean(args, "floating")?.unwrap_or(true),
     })
+}
+
+/// 卡片里追加的一行（[`Card::append`]）：正文 1–200 个字，小字最多 300 个字（空的当没有）。
+pub fn card_line(text: &str, detail: Option<&str>) -> Result<CardLine, String> {
+    let text = words(text, MAX_CARD_LINE_CHARS, "append.text ")?;
+    let detail = match detail.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) => Some(words(d, MAX_CARD_DETAIL_CHARS, "append.detail ")?),
+        None => None,
+    };
+    Ok(CardLine { text, detail })
 }
 
 /// 问玩家的 JSON 参数：`text`、`choices`、`timeout`。
@@ -389,8 +434,32 @@ mod tests {
                 key: None,
                 tell_her: true,
                 ui: None,
+                append: None,
+                hide_floating: false,
             }
         );
+        // 第 4 步 6b 审查：追加一行（要带 key）、不在悬浮窗显示
+        let card = parse_card(&json!({
+            "summary": "他们从左边来", "key": "interpreter.match", "floating": false,
+            "append": {"text": "他们从左边来", "detail": " They're coming from the left "}
+        }))
+        .unwrap();
+        assert_eq!(
+            card.append,
+            Some(CardLine {
+                text: "他们从左边来".into(),
+                detail: Some("They're coming from the left".into())
+            })
+        );
+        assert!(card.hide_floating);
+        assert!(!parse_card(
+            &json!({"summary": "x", "key": "k", "append": {"text": "y", "detail": ""}})
+        )
+        .unwrap()
+        .append
+        .unwrap()
+        .detail
+        .is_some());
         assert_eq!(
             parse_card(&json!({"summary": "x", "key": " k1 "}))
                 .unwrap()
@@ -404,6 +473,12 @@ mod tests {
             json!({"summary": "长".repeat(41)}),
             json!({"summary": "x", "key": ""}),
             json!({"summary": "x", "note": "旧名字"}),
+            json!({"summary": "x", "append": {"text": "没有 key"}}),
+            json!({"summary": "x", "key": "k", "append": "一段字"}),
+            json!({"summary": "x", "key": "k", "append": {"text": ""}}),
+            json!({"summary": "x", "key": "k", "append": {"text": "y", "who": "多的"}}),
+            json!({"summary": "x", "key": "k", "append": {"text": "长".repeat(201)}}),
+            json!({"summary": "x", "floating": "no"}),
         ] {
             assert!(parse_card(&bad).is_err(), "{bad}");
         }

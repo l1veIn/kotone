@@ -7,9 +7,12 @@
 //! - **收**（`on_heard`）：每一句进这一路的队列（最多 [`MAX_UNREAD`] 句，再多丢最早的、记着丢了几句），叫醒在等的读，发事件
 //!   `interpreter.heard`（原文是别人 / 玩家说的话：清单里标不可信，不给外部 Agent）。
 //! - **读**（`*.read`）：长轮询——有没读的马上全给；没有就等（`waitMs`，默认 [`DEFAULT_WAIT_MS`]，最多 [`MAX_WAIT_MS`]），一有新句子
-//!   就返回。这一路被宿主停了（本地语音识别停了、识别起不来）读到 `ended`，读完这一路就没了。
-//! - **停**（`interpreter.stop`）：请宿主停（录音马上停，不留）；没写 `session` 就停开着的全部（自动化“游戏关了就停同传”用）。
-//!   插件停了、崩了、被关了，宿主把开着的全停掉。
+//!   就返回；等的时候每 [`PROGRESS_EVERY`] 报一次进度（宿主的工具时限从那时起重新算）。这一路被宿主停了（本地语音识别停了、识别
+//!   起不来）、被 `interpreter.stop` 停了读到 `ended`，读完这一路就没了。
+//! - **停**（`interpreter.stop`）：请宿主停（录音马上停，不留）；没写 `session` 就停开着的全部（自动化“游戏关了就停同传”、首页的
+//!   “停止”用）。停掉的那一路留一个“停了”的记号（[`STOPPED`]），她的后台的事下一次读到 `ended` 就知道收尾。插件停了、崩了、
+//!   被关了，宿主把开着的全停掉。
+//! - **最近几句**（[`Listening::recent`]，只给首页）：听程序的、听麦克风的，最近 [`RECENT`] 句原文。
 //! - **没人用不一直开着**：一路过 [`IDLE_STOP`] 没人读就自己停（她的后台的事结束了、忘了停），每 [`IDLE_CHECK`] 看一次，
 //!   没开着的一路都没有时不看。
 //! - **状态表**（ADR 075）：在听什么（[`Listening::snapshot`]，`interpreter.status` 回的也是它）开、停、宿主停了时写一次。
@@ -19,14 +22,20 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kotone_plugin::bridge::{Heard, ListenEnded, ListenSource, ListenStartParams};
-use kotone_plugin::sdk::Bridge;
+use kotone_plugin::sdk::{Bridge, Context};
 use serde_json::{json, Map, Value};
 use tokio::sync::Notify;
 
 /// 读的时候没有新句子默认等多久。
 pub const DEFAULT_WAIT_MS: u64 = 3_000;
-/// 最多等多久（清单里 `waitMs` 的上限）。
-pub const MAX_WAIT_MS: u64 = 10_000;
+/// 最多等多久（清单里 `waitMs` 的上限）：比宿主一次工具调用的总上限（60 秒）短。等的时候报进度，宿主的时限（10 秒）重新算。
+pub const MAX_WAIT_MS: u64 = 50_000;
+/// 等新句子时多久报一次进度。
+pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
+/// 首页上显示最近几句。
+pub const RECENT: usize = 10;
+/// 被 `interpreter.stop` 停掉的那一路，读的时候 `ended` 写的原因。
+pub const STOPPED: &str = "停了（玩家在同传首页点了停止，或者调了 interpreter.stop）";
 /// 一路最多攒几句没读的（再多丢最早的）。
 pub const MAX_UNREAD: usize = 50;
 /// 一路多久没人读就自己停。
@@ -66,11 +75,15 @@ struct Session {
     last_read: Instant,
     /// 有新句子、停了时叫醒在等的读。
     wake: Arc<Notify>,
+    /// 第几次读（每次读加一）：只有最新的那一次读取句子，旧的（调用方已经不等了、又来读了）马上回空的，不拿走句子。
+    reader: u64,
 }
 
 /// 这个插件开着的几路。
 pub struct Listening {
     sessions: Mutex<BTreeMap<String, Session>>,
+    /// 最近听到的几句（首页用，[`RECENT`] 句）：（哪一路的来源，这一句）。
+    recent: Mutex<VecDeque<(ListenSource, Line)>>,
     idle: Duration,
     /// 看有没有没人读的那个循环在不在跑（有开着的一路才跑）。
     watching: Mutex<bool>,
@@ -96,6 +109,7 @@ impl Listening {
     pub fn new(idle: Duration) -> Arc<Self> {
         Arc::new(Self {
             sessions: Mutex::new(BTreeMap::new()),
+            recent: Mutex::new(VecDeque::new()),
             idle,
             watching: Mutex::new(false),
         })
@@ -127,6 +141,27 @@ impl Listening {
             .collect();
         let mic = list.iter().any(|s| s["source"] == "mic");
         json!({"sessions": list, "listeningToMic": mic})
+    }
+
+    /// 最近听到的几句（首页的“最近几句”），新的在后：`[{text, source, app?, language?, atMs}]`。原文是别人（或者玩家自己）说的话：
+    /// 只给首页显示，不给她、不给自动化。
+    pub fn recent(&self) -> Vec<Value> {
+        self.recent
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|(source, l)| {
+                let mut line =
+                    json!({"text": l.text, "source": source_name(*source), "atMs": l.at_ms});
+                if let Some(language) = &l.language {
+                    line["language"] = json!(language);
+                }
+                if let Some(app) = &l.app {
+                    line["app"] = json!(app);
+                }
+                line
+            })
+            .collect()
     }
 
     /// 写一次状态表（写不进去不影响听）。
@@ -176,6 +211,7 @@ impl Listening {
                 ended: None,
                 last_read: Instant::now(),
                 wake: Arc::new(Notify::new()),
+                reader: 0,
             },
         );
         self.publish(bridge).await;
@@ -203,7 +239,12 @@ impl Listening {
     }
 
     /// `interpreter.speaker.read` / `interpreter.mic.read`：上次读以后听到的；没有就等（见模块说明）。
-    pub async fn read(&self, source: ListenSource, args: &Value) -> Result<Value, String> {
+    pub async fn read(
+        &self,
+        source: ListenSource,
+        args: &Value,
+        ctx: Option<&Context>,
+    ) -> Result<Value, String> {
         let id = text_arg(args, "session").ok_or("要写 session（开始时回的那个）")?;
         let wait = Duration::from_millis(
             args.get("waitMs")
@@ -212,6 +253,7 @@ impl Listening {
                 .min(MAX_WAIT_MS),
         );
         let deadline = tokio::time::Instant::now() + wait;
+        let mut me: Option<u64> = None;
         loop {
             let wake = {
                 let mut sessions = self.lock();
@@ -224,6 +266,15 @@ impl Listening {
                         ListenSource::Mic => (crate::TOOL_MIC_READ, "麦克风"),
                     };
                     return Err(format!("{id} 听的是{other}：用 {tool} 读"));
+                }
+                // 这一路只认最新的一次读：新的一次来了，还在等的旧的那次（调用方被停下、超时以后没再等它）马上回空的
+                let mine = *me.get_or_insert_with(|| {
+                    session.reader += 1;
+                    session.wake.notify_waiters();
+                    session.reader
+                });
+                if mine != session.reader {
+                    return Ok(json!({"session": id, "lines": [], "superseded": true}));
                 }
                 session.last_read = Instant::now();
                 let due = tokio::time::Instant::now() >= deadline;
@@ -254,27 +305,55 @@ impl Listening {
                 }
                 session.wake.clone()
             };
-            // 没有新句子：等一句（或者停了），最多等到时候
-            let _ = tokio::time::timeout_at(deadline, wake.notified()).await;
+            // 没有新句子：等一句（或者停了），最多等到时候；每 PROGRESS_EVERY 报一次进度（宿主的时限重新算）
+            let tick = deadline.min(tokio::time::Instant::now() + PROGRESS_EVERY);
+            if tokio::time::timeout_at(tick, wake.notified())
+                .await
+                .is_err()
+                && tick < deadline
+            {
+                if let Some(ctx) = ctx {
+                    ctx.progress("还在等新的一句").await;
+                }
+            }
         }
     }
 
     /// `interpreter.stop`。
     pub async fn stop(&self, bridge: &Bridge, args: &Value) -> Result<Value, String> {
-        let removed: Vec<(String, Session)> = match text_arg(args, "session") {
-            Some(id) => {
-                let Some(session) = self.lock().remove(&id) else {
-                    return Err(format!("没有 {id} 这一路（停了、没开过）"));
-                };
-                vec![(id, session)]
-            }
-            // 没写：开着的全停（没有开着的也不算错）
-            None => std::mem::take(&mut *self.lock()).into_iter().collect(),
+        // 停掉的留一个“停了”的记号（[`STOPPED`]）：在等的读马上回 `ended`，她的后台的事下一次读也读到它（读完、没人读过一会儿就
+        // 去掉）。（这一路的 id，宿主那边还开着没有）
+        let marked: Vec<(String, bool)> = {
+            let mut sessions = self.lock();
+            let ids: Vec<String> = match text_arg(args, "session") {
+                Some(id) => {
+                    if !sessions.contains_key(&id) {
+                        return Err(format!("没有 {id} 这一路（停了、没开过）"));
+                    }
+                    vec![id]
+                }
+                // 没写：开着的全停（没有开着的也不算错；已经停了的不再算）
+                None => sessions
+                    .iter()
+                    .filter(|(_, s)| s.ended.is_none())
+                    .map(|(id, _)| id.clone())
+                    .collect(),
+            };
+            ids.into_iter()
+                .filter_map(|id| {
+                    let session = sessions.get_mut(&id)?;
+                    let open = session.ended.is_none();
+                    if open {
+                        session.ended = Some(STOPPED.to_string());
+                    }
+                    session.wake.notify_one();
+                    Some((id, open))
+                })
+                .collect()
         };
         let mut stopped = Vec::new();
-        for (id, session) in removed {
-            session.wake.notify_waiters();
-            if session.ended.is_none() {
+        for (id, open) in marked {
+            if open {
                 // 宿主那边已经没有这一路（刚好被宿主停了）也算停了
                 let _ = bridge.listen_stop(&id).await;
             }
@@ -285,24 +364,6 @@ impl Listening {
             [one] if args.get("session").is_some() => json!({"stopped": one}),
             _ => json!({"stopped": stopped}),
         })
-    }
-
-    /// 在听的程序（听程序的几路，去重）：旧的同传页面“正在听”、`interpreter.show` 没写程序时照它补（6a 过渡：她当
-    /// 同传的后台任务要是用了新工具，旧页面也不显示错）。
-    pub fn speaker_apps(&self) -> Vec<String> {
-        let sessions = self.lock();
-        let mut apps: Vec<String> = Vec::new();
-        for s in sessions
-            .values()
-            .filter(|s| s.ended.is_none() && s.source == ListenSource::Speaker)
-        {
-            for app in &s.apps {
-                if !apps.iter().any(|a| a.eq_ignore_ascii_case(app)) {
-                    apps.push(app.clone());
-                }
-            }
-        }
-        apps
     }
 
     /// 宿主交来的一句（`on_heard`）：进队列、叫醒在等的读、发事件。停了的那一路（插件刚停、宿主还没停下）的不收。
@@ -319,7 +380,7 @@ impl Listening {
                 session.unread.pop_front();
                 session.dropped += 1;
             }
-            session.unread.push_back(Line {
+            let line = Line {
                 text: heard.text.clone(),
                 language: heard.language.clone(),
                 app: heard.app.clone(),
@@ -328,8 +389,14 @@ impl Listening {
                 } else {
                     now_ms()
                 },
-            });
+            };
+            session.unread.push_back(line.clone());
             session.wake.notify_one();
+            let mut recent = self.recent.lock().unwrap_or_else(|p| p.into_inner());
+            if recent.len() >= RECENT {
+                recent.pop_front();
+            }
+            recent.push_back((session.source, line));
             session.source
         };
         let mut data = Map::new();

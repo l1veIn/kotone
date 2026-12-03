@@ -34,13 +34,16 @@ function mcpAppsDevServer(): Plugin {
     }
     if (!/^[a-z0-9-]+$/.test(plugin) || !/^[a-z0-9-]+$/.test(page)) return null;
     // 走插件桥的内置插件（游戏库，ADR 069 第 4 期）：一个页面一个文件 app/<页面>.html，翻译嵌进 `/*KOTONE_MESSAGES*/{}`
-    // （和插件 crate 的 `app_html` 一样：`{"en": messages/en.json}`，`</` 写成 `<\/`）
+    // （和插件 crate 的 `app_html` 一样：`{"en": messages/en.json, "zh": messages/zh.json}`（有的才放），`</` 写成 `<\/`）
     // 卡片可以放在 app/cards/ 下（游戏语音的 cards/said，第 4 步 3c）：地址里只有最后一段（和后端代理的 slug 一样）
     const top = fileURLToPath(new URL(`../../plugins/${plugin}/app/${page}.html`, import.meta.url));
     const single = existsSync(top) ? top : fileURLToPath(new URL(`../../plugins/${plugin}/app/cards/${page}.html`, import.meta.url));
+    // 插件带了 messages/zh.json 的（同传“怎么显示”的 bubble / danmaku 在中文界面上的说法，第 4 步 6b）也嵌进去，和插件 crate 一样
     if (existsSync(single)) {
-      const en = fileURLToPath(new URL(`../../plugins/${plugin}/messages/en.json`, import.meta.url));
-      const messages = existsSync(en) ? { en: JSON.parse(readFileSync(en, "utf8")) } : {};
+      const messages = Object.fromEntries(["en", "zh"].flatMap((lang) => {
+        const file = fileURLToPath(new URL(`../../plugins/${plugin}/messages/${lang}.json`, import.meta.url));
+        return existsSync(file) ? [[lang, JSON.parse(readFileSync(file, "utf8"))]] : [];
+      }));
       return readFileSync(single, "utf8").replace("/*KOTONE_MESSAGES*/{}", () => JSON.stringify(messages).replaceAll("</", "<\\/"));
     }
     const dist = fileURLToPath(new URL(`../../plugins/${plugin}/app/dist/index.html`, import.meta.url));

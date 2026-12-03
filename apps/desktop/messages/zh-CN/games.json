@@ -42,6 +42,7 @@
   "auto_kind_program": "自动化",
   "push_from_external_agent": "外部 Agent",
   "auto_push_from": "自动化",
+  "push_from_companion": "她",
   "auto_preview_only": "浏览器仅预览界面；请在桌面应用中运行自动化。",
   "auto_page_load_failed": "读取自动化失败：{error}",
   "auto_page_subscribe_failed": "自动化状态订阅失败：{error}",

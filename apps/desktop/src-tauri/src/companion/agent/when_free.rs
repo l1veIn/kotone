@@ -499,6 +499,7 @@ mod tests {
                     running: Some(running(&child.id, true)),
                     waiters: HashMap::new(),
                     ask: None,
+                    carried: Vec::new(),
                 },
             );
             child.id

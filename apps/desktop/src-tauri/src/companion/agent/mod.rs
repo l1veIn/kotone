@@ -40,6 +40,8 @@ use context::*;
 use exec_tools::*;
 use host::*;
 pub use relay::ask_from_automation;
+#[cfg(test)]
+pub(crate) use relay::hand_over_for_test;
 use relay::*;
 pub use subagents::*;
 pub use turn::*;
@@ -102,6 +104,9 @@ struct Child {
     waiters: HashMap<String, oneshot::Sender<(SubagentStatus, String)>>,
     /// 在等玩家确认：界面上点了按钮（`agent_subagent_answer`）就交回这里。
     ask: Option<oneshot::Sender<Answer>>,
+    /// 停下只停了这一轮（[`subagents::RoundEnd::Spared`]）时这一轮还没交回的任务标签：接着读的那一轮做完（读到 ended）时一起
+    /// 交回（第 4 步 6b 审查）。
+    carried: Vec<String>,
 }
 
 #[derive(Default)]

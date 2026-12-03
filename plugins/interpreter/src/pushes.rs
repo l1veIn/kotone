@@ -232,7 +232,8 @@ pub struct Desk {
 }
 
 impl Desk {
-    /// 主页展示最后一条实际译文，包括来源和时间，独立于当前监听状态。
+    /// 最后一条译文，包括来源和时间（6a 以前旧页面的“最近一句”用；6b 首页不再用它，只剩测试看卡片里最后一句，6c 随推送删）。
+    #[cfg(test)]
     pub(crate) fn recent(&self) -> Option<Value> {
         let line = self.card.as_ref()?.lines.back()?;
         Some(json!({"text": line.text, "heard": line.heard, "app": line.app, "atMs": line.at_ms}))

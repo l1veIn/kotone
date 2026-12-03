@@ -49,6 +49,25 @@ impl DesktopBuiltins {
     }
 }
 
+/// 插件工具的结果里开的那一路“听”的 id（`session`）：结构化结果里的，或者给她的那份（对象、或者是一段 JSON 文字）里的。
+fn listen_session_of(result: &kotone_plugin_api::ToolResult) -> Option<String> {
+    let from = |v: &Value| v.get("session").and_then(Value::as_str).map(str::to_string);
+    result
+        .structured_content
+        .as_ref()
+        .and_then(from)
+        .or_else(|| from(&result.content))
+        .or_else(|| {
+            result
+                .content
+                .get("text")
+                .and_then(Value::as_str)
+                .and_then(|t| serde_json::from_str::<Value>(t).ok())
+                .as_ref()
+                .and_then(from)
+        })
+}
+
 /// 伙伴调工具时的调用方：后台的事是 `background: true`。
 fn companion_caller(child: bool) -> Caller {
     Caller::Companion { background: child }
@@ -147,6 +166,22 @@ impl BuiltinHost for DesktopBuiltins {
                     .await
                     .map(|result| result.content)
             }
+            // 卡片（第 4 步 6b，ADR 071：她当同传时 `card {key: "interpreter.match"}` 原地更新“这局的同传”）：只给后台的事（主会话的
+            // 回答本来就在聊天里，目录里不给它）；记成“她”放的，带 key 的按这件后台的事分（下一次同传另起一张）
+            kotone_core::catalog::output::CARD => {
+                if !self.child {
+                    return Err("card 只给后台的事用；前台直接写在回复里".into());
+                }
+                let card = kotone_core::output::args::parse_card(arguments)?;
+                let from = super::CardFrom::Companion {
+                    task: caller.clone(),
+                    label: super::child_spec(&self.app, &caller)
+                        .map(|spec| spec.label)
+                        .unwrap_or_default(),
+                };
+                super::post_card(&self.app, &from, &card, &self.caller())
+                    .map(|outcome| json!({"outcome": outcome}))
+            }
             other => Err(format!("{other} 在这里不可用")),
         }
     }
@@ -160,7 +195,20 @@ impl BuiltinHost for DesktopBuiltins {
         // 前台的主会话在处理玩家亲口的话时，插件能在这一次里标“玩家开的”（ADR 062 第 2 期：例如她替玩家放的歌）；后台的事、
         // 最近一条不是玩家的、读过外面的东西的那一轮标不上
         let players_turn = self.started_by() == kotone_core::stop::StartedBy::PlayersOwnWords;
-        plugins::call_in_turn(&self.app, tool, arguments, self.caller(), players_turn).await
+        let result =
+            plugins::call_in_turn(&self.app, tool, arguments, self.caller(), players_turn).await?;
+        // 后台的事经插件开的一路“听”（同传的 speaker.start / mic.start，第 4 步 6b）：记在这件事名下——停下时它算“名下有监听”
+        // （标了“玩家开的”的只停这一轮）、停掉这件事时一起停
+        if self.child {
+            if let Some(session) = listen_session_of(&result) {
+                crate::foundation::hearing::plugin_listen::claim(
+                    tool,
+                    &session,
+                    &self.conversation_id(),
+                );
+            }
+        }
+        Ok(result)
     }
 
     /// 本体用 ToolSpec 登记的工具（ADR 039 D2：`game_chat.send`）：执行记录记在这段对话下；

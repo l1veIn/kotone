@@ -1381,6 +1381,9 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
                     .transpose()?,
                 tell_her: opt::<bool>(&opts, "tell_her")?.unwrap_or(false),
                 ui,
+                // 追加一行、不在悬浮窗显示只给她和外部 Agent（`card` 工具的 append / floating）；程序里的 card{} 照旧
+                append: None,
+                hide_floating: false,
             };
             s.post_card(&card)
         })?,
@@ -1395,6 +1398,8 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
                 key: None,
                 tell_her: false,
                 ui: None,
+                append: None,
+                hide_floating: false,
             };
             s.post_card(&card)
         })?,

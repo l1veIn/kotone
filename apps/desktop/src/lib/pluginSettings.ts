@@ -143,12 +143,24 @@ function fits(field: FieldSpec, value: unknown): boolean {
   }
 }
 
+/** 预览里表单上的值照 `plugins.<id>.settings` 现在存的（和后端一样每次从设置读）：插件自己经桥改过的（同传首页的“听哪个程序”“译成”，
+ * 第 4 步 6b）也看得到，再存时不拿旧值盖掉。只认表单里有的字段。 */
+async function withSaved(id: string, form: SettingsForm): Promise<void> {
+  const { getSettings } = await import("./ipc/browserMock");
+  const saved = ((await getSettings()).plugins?.[id]?.settings ?? {}) as Record<string, unknown>;
+  for (const field of form.fields) {
+    const short = shortName(field.key);
+    if (field.kind !== "secret" && short in saved && fits(field, saved[short])) form.values[short] = saved[short];
+  }
+}
+
 /** 预览里照后端的规矩存（只是近似：真的规矩在 `kotone_plugin::host::settings`，那边有测试）。 */
 async function previewSave(id: string, change: SettingsChange): Promise<SettingsForm> {
   const entry = (await preview())[id];
   // i18n-ignore-start：预览里模拟后端的错误（真实应用里来自后端）
   if (!entry) throw { kind: "noSettings", message: `插件 ${id} 没有设置` } satisfies SaveError;
   const { form } = entry;
+  await withSaved(id, form);
   const next = { ...form.values };
   for (const [short, value] of Object.entries(change.values)) {
     const field = form.fields.find((f) => shortName(f.key) === short && f.kind !== "secret");
@@ -192,6 +204,7 @@ export async function loadSettingsForm(id: string): Promise<SettingsForm | null>
     const entry = (await preview())[id];
     if (!entry) return null;
     const form = structuredClone(entry.form);
+    await withSaved(id, form);
     // 登录了没有是插件现在的样子（后端每次从状态表读）：预览照假后端现在的重读
     const { previewSettingsForms } = await import("./ipc/pluginsMock");
     const live = previewSettingsForms()[id]?.form as SettingsForm | undefined;

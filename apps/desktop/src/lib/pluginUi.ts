@@ -7,6 +7,8 @@
 // 页面照 MCP Apps：每个 `ui://kotone/<插件>/<页面>` 一个视图，同一个页面两种尺寸——聊天里的卡片（小、只读快照，
 // 她那一刻看到的样子）和完整页面（右侧栏、左侧栏的插件页里，能操作、会刷新）。宿主给页面一座桥（PluginBridge）：
 // 调本插件的工具（MCP Apps 的 callTool）、跳到本插件的另一个页面。
+// Kotone 自己画的卡片（不是插件的，例如她的后台的事放的一行一行的卡片 `ui://kotone/companion/lines`）也登记在这里（KOTONE_VIEWS），
+// 聊天卡片和右侧栏照同一条路显示。
 import type { Component } from "svelte";
 import type { Settings } from "./ipc/contracts";
 import { get } from "svelte/store";
@@ -14,6 +16,8 @@ import { pluginsStore, type PluginInfo, type PluginToolResult } from "./plugins"
 import lol from "$plugins/lol/ui/index";
 import interpreter from "$plugins/interpreter/ui/index";
 import cs2 from "$plugins/cs2/ui/index";
+import { m } from "./paraglide/messages.js";
+import CardLines from "./agentChat/CardLines.svelte";
 
 export interface PluginPageProps {
   plugin: PluginInfo;
@@ -69,13 +73,16 @@ export interface PluginView {
   card?: Component<PluginViewProps>;
   /** 标题（右侧栏的标签、卡片头）。 */
   title: () => string;
+  /** 卡片头、右侧栏的标题用卡片自己带的名字（推送的 `card.title`，例如她派后台的事时写的“这局的同传”）；没带才用 `title()`。 */
+  cardTitle?: boolean;
 }
 
 export interface PluginUi {
-  /** 左侧栏和插件列表里的图标。 */
-  icon: Component;
-  /** 插件的 App：左侧栏「插件」里点卡片打开，占满内容区，用插件自己的界面（宿主只给顶上“← 插件”一条）。 */
-  page: Component<PluginPageProps>;
+  /** 左侧栏和插件列表里的图标。走插件桥的内置插件只剩旧卡片、旧工具名登记在这里时不写（第 4 步 6b 同传）：宿主用走桥插件统一的。 */
+  icon?: Component;
+  /** 插件的 App：左侧栏「插件」里点卡片打开，占满内容区，用插件自己的界面（宿主只给顶上“← 插件”一条）。走插件桥的内置插件不写：
+   * 宿主放它清单里的页面（$lib/mcpServers 的 BRIDGE_UI）。 */
+  page?: Component<PluginPageProps>;
   /**
    * 插件的设置（数据开关、风险提示、插件自己的偏好），宿主的 Svelte 页面。登记了，插件页顶栏“← 插件 · 名字”旁边就有
    * 一个“设置”按钮打开它（插件的 App 是 MCP App 时，App 里不放设置：别的宿主没有 Kotone 的设置）。
@@ -104,8 +111,26 @@ export function pluginOfUri(uri: string): string | null {
   return match && match[1] !== "settings" ? match[1] : null;
 }
 
-/** 某个页面地址的视图（插件和页面都登记过才有）。 */
+/** 一行一行累积的卡片（她的后台的事放的 `card {append}`，后端 companion/agent/cards.rs 的 ROWS_PAGE）。 */
+export const COMPANION_LINES = "ui://kotone/companion/lines";
+
+/**
+ * Kotone 自己画的卡片（不是哪个插件的页面）：地址 → 谁放的（推送记录里的 `plugin`，例如 `companion` = 她）和视图。聊天里的卡片、点开后
+ * 右侧栏里的页面和插件的静态视图走同一条路（[`viewOf`]），只是不算插件：不调工具、不记“玩家在插件页面上点了”、她的 `ui.open` 打不开
+ * （没有数据就没有可看的）。第 4 步 6b 审查：一行一行累积的卡片（[`COMPANION_LINES`]）。
+ */
+const KOTONE_VIEWS: Record<string, { owner: string; view: PluginView }> = {
+  [COMPANION_LINES]: { owner: "companion", view: { card: CardLines, page: CardLines, title: () => m.chat_card_lines_title(), cardTitle: true } },
+};
+
+/** 是不是 Kotone 自己画的卡片（[`KOTONE_VIEWS`]）。 */
+export function isKotoneView(uri: string): boolean {
+  return Object.prototype.hasOwnProperty.call(KOTONE_VIEWS, uri);
+}
+
+/** 某个页面地址的视图（插件和页面都登记过才有；Kotone 自己画的卡片在 [`KOTONE_VIEWS`]）。 */
 export function viewOf(uri: string): { plugin: string; view: PluginView } | null {
+  if (isKotoneView(uri)) return { plugin: KOTONE_VIEWS[uri].owner, view: KOTONE_VIEWS[uri].view };
   const plugin = pluginOfUri(uri);
   const view = plugin ? PLUGIN_UI[plugin]?.views?.[uri] : undefined;
   return plugin && view ? { plugin, view } : null;

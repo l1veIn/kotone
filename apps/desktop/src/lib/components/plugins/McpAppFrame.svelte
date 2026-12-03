@@ -110,9 +110,10 @@
   //   （规范的“Link opening denied by user”；照 ext-apps AppBridge `onopenlink` 文档的例子，和 Claude 的“Open external link”
   //   确认框：自定义连接器一律先问，正在问时再来的不弹框、直接回 isError，claude.com/docs/connectors/building/mcp-apps/external-links）。
   //   App 不一定是玩家点了才请求（聊天卡片在后台加载着，第三方 App 想调就调），直接打开会把浏览器弹到游戏上面（共享资源评估
-  //   第二节第 5 条）。`ui://kotone/<本插件>/<页面>?参数` 是 Kotone 里面的页面，直接打开；白名单里的 Kotone 设置页
-  //   （`ui://kotone/settings/permissions`，$lib/mcpApps 的 APP_SETTINGS_LINKS，第 4 步 5b：原神“去「设置 → 权限」”）在 Kotone 里
-  //   切过去（不开浏览器、不把窗口拉到前面），所有插件同一条规矩，不在白名单里的回 isError；
+  //   第二节第 5 条）。`ui://kotone/<本插件>/<页面>?参数` 是 Kotone 里面的页面，直接打开；白名单里的 Kotone 设置页在 Kotone 里
+  //   切过去（不开浏览器、不把窗口拉到前面）：`ui://kotone/settings/permissions` 谁都行（$lib/mcpApps 的 APP_SETTINGS_LINKS，第 4 步
+  //   5b：原神“去「设置 → 权限」”），API 连接、模型两页只给 Kotone 自己带的插件（OWN_APP_SETTINGS_LINKS，第 4 步 6b 审查：同传首页），
+  //   不在白名单里的回 isError；
   // - 存文件（`ui/download-file`，游戏库的导出）：宿主弹保存对话框（文件名是 App 给的），玩家选了地方才写，取消回 isError；
   //   只认内嵌的内容，不替 App 去取链接（$lib/mcpApps 的 saveAppDownload）。保守起见（第 1e 期审查）**先只开给走插件桥的内置
   //   插件的完整页面**（fullscreen；第三方 App、聊天卡片和小页面（inline）一律回 isError），同一时间只认一个请求，其余回 isError；
@@ -142,7 +143,7 @@
   import { appearancePreferences } from "$lib/appearance/appearancePreferences";
   import { currentLocale } from "$lib/locale";
   import { registerOpenApp } from "$lib/mcpAppTeardown";
-  import { callAppTool, mcpToolName, openApp, parseAppLink, pluginInfo, readAppResource, saveAppDownload, toCallToolResult, type AppDownload, type CallToolResult } from "$lib/mcpApps";
+  import { callAppTool, isKotoneOwnPlugin, mcpToolName, openApp, parseAppLink, pluginInfo, readAppResource, saveAppDownload, toCallToolResult, type AppDownload, type CallToolResult } from "$lib/mcpApps";
   import { notePluginClick, pluginCall } from "$lib/plugins";
   import { companionName } from "$lib/stores/companion";
   import { FLOATING_CARD_MAX, type FloatingCardMax } from "$lib/floating";
@@ -377,7 +378,7 @@
       b.oncalltool = async (request) => callAppTool(app.plugin, request.name, (request.arguments ?? {}) as Record<string, unknown>) as never;
       b.onreadresource = async (request) => ({ contents: [await readAppResource(app.plugin, request.uri)] }) as never;
       b.onopenlink = async ({ url }) => {
-        const link = parseAppLink(url, app.plugin);
+        const link = parseAppLink(url, app.plugin, isKotoneOwnPlugin(owner));
         if (!link) return { isError: true };
         if (link.kind === "page") {
           onOpenPage?.(link.uri, link.params);

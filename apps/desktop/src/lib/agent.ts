@@ -404,8 +404,33 @@ function normalizeEvent(event: AgentEvent | (Record<string, unknown> & { type?: 
   return event as AgentEvent;
 }
 
+/** 浏览器预览里听对话事件的（[`previewAppend`] 发给它们）。 */
+const previewAgentListeners = new Set<(conversationId: string, event: AgentEvent) => void>();
+
+/**
+ * 浏览器预览：往现在的对话里放一条消息，像后端发 `appended` 一样通知聊天页。给预览假后端模拟“自动化 `ask()` 交给她”那一条系统消息
+ * （第 4 步 6b：同传首页的“开始”跑自带的自动化，plugins/interpreter/ui/mock.ts）。桌面端不用。
+ */
+export function previewAppend(message: AgentMessage): void {
+  if (isTauri) return;
+  let conversation = preview.conversations.find((c) => c.id === preview.current);
+  if (!conversation) {
+    // i18n-ignore-start：浏览器预览的示例数据
+    conversation = { version: 1, id: `c-preview-${Date.now()}`, title: "新对话", createdAtMs: message.atMs, updatedAtMs: message.atMs, messages: [] };
+    // i18n-ignore-end
+    preview.conversations.push(conversation);
+    preview.current = conversation.id;
+  }
+  conversation.messages.push(structuredClone(message));
+  conversation.updatedAtMs = message.atMs;
+  for (const listener of previewAgentListeners) listener(conversation.id, { kind: "appended", message: structuredClone(message) });
+}
+
 export async function subscribeAgent(callback: (conversationId: string, event: AgentEvent) => void): Promise<UnlistenFn> {
-  if (!isTauri) return () => {};
+  if (!isTauri) {
+    previewAgentListeners.add(callback);
+    return () => { previewAgentListeners.delete(callback); };
+  }
   return listen<{ conversationId: string; event: AgentEvent }>("kotone://agent-event", (e) => callback(e.payload.conversationId, normalizeEvent(e.payload.event)));
 }
 /** 推送（ADR 043）：新的一条、原地更新、结束了。 */

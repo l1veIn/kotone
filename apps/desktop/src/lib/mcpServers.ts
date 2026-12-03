@@ -381,7 +381,8 @@ export const BRIDGE_UI = {
 };
 
 /** 第三方插件登记进 `PLUGIN_UI`（内置的编译时登记，第三方的读到清单时登记；删掉的拿掉）。走插件桥、清单里有页面的内置插件
- * （`bridge.pages`）也这样登记（它们的界面不编进宿主）。 */
+ * （`bridge.pages`）也这样登记（它们的界面不编进宿主）。编译时登记了、却只剩旧卡片和旧工具名的（第 4 步 6b 同传：没有 `page`），
+ * 补上走桥插件的图标和页面，旧卡片照旧。 */
 function register(list: PluginInfo[]): void {
   const bridged = (p: PluginInfo) => !isRemote(p) && (bridgeOf(p)?.pages.length ?? 0) > 0;
   for (const [id, ui] of Object.entries(PLUGIN_UI)) {
@@ -389,8 +390,13 @@ function register(list: PluginInfo[]): void {
     if (ui === BRIDGE_UI && !list.some((p) => p.manifest.id === id && bridged(p))) delete PLUGIN_UI[id];
   }
   for (const plugin of list) {
-    if (isRemote(plugin) && !PLUGIN_UI[plugin.manifest.id]) PLUGIN_UI[plugin.manifest.id] = REMOTE_UI;
-    else if (bridged(plugin) && !PLUGIN_UI[plugin.manifest.id]) PLUGIN_UI[plugin.manifest.id] = BRIDGE_UI;
+    const own = PLUGIN_UI[plugin.manifest.id];
+    if (isRemote(plugin) && !own) PLUGIN_UI[plugin.manifest.id] = REMOTE_UI;
+    else if (bridged(plugin) && !own) PLUGIN_UI[plugin.manifest.id] = BRIDGE_UI;
+    else if (bridged(plugin) && own && !own.page) {
+      own.icon ??= BRIDGE_UI.icon;
+      own.page = BRIDGE_UI.page;
+    }
   }
 }
 pluginsStore.subscribe(register);

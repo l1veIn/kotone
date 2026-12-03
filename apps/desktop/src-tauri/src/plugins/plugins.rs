@@ -187,7 +187,7 @@ pub struct DesktopHost {
     /// 这次是谁调了插件的工具（她、外部 Agent、玩家设下的热键和自动化）：插件经入口发到游戏时照谁的规矩、记成谁发的
     /// （[`Host::send_to_game`]）。插件自己的后台、页面调的、入口回头调插件的发法时是 None：不能发。
     speaker: Option<Caller>,
-    /// `say`、`synthesize`、`player_says` 放不放行（ADR 061 第 3 期，[`gate::HostGate`]）：插件自己的后台（启动时、
+    /// `say`、`synthesize` 放不放行（ADR 061 第 3 期，[`gate::HostGate`]）：插件自己的后台（启动时、
     /// 设置变了、素材）那一份没有调用范围；调工具那一次的带着这一次的范围。
     gate: gate::HostGate,
 }
@@ -516,23 +516,6 @@ impl Host for DesktopHost {
             })
             .await
         })
-    }
-
-    /// 替玩家对她说一句：只在玩家刚在这个插件的页面上点了的那一次页面调用里（ADR 061 第 3 期，
-    /// [`gate::HostGate::player_says`]）。
-    fn player_says(&self, text: &str) -> Result<(), String> {
-        self.gate
-            .player_says(gate::page_clicks(), std::time::Instant::now())?;
-        // 和在聊天窗口里打字一样（来源 chat：算玩家亲口说的，回复写在聊天里）
-        agent::send(
-            &self.app,
-            agent::Outgoing {
-                text: text.to_string(),
-                source: "chat".into(),
-                attachments: Vec::new(),
-            },
-        )
-        .map(|_| ())
     }
 
     /// 标“玩家开的”（ADR 062 第 2 期，[`gate::HostGate::mark_player_started`]）。

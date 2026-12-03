@@ -1,5 +1,6 @@
-//! ADR 061 第 3 期“怎么验收”：游戏语音插件的后台调 `Host::say` 在插件关着时被拒；同传页面点“开始”能发起她的一轮，
-//! 插件后台自己调 `player_says` 被拒；`synthesize` 在入口回调外被拒。
+//! ADR 061 第 3 期“怎么验收”：游戏语音插件的后台调 `Host::say` 在插件关着时被拒；插件后台自己调 `player_says` 被拒；
+//! `synthesize` 在入口回调外被拒。“同传页面点‘开始’能发起她的一轮”第 4 步 6b 换了做法（ADR 071：首页跑同传自带的自动化“开始听
+//! 队友”，`ask()` 交给她，`automation/interpreter_tests.rs`）：`Host::player_says` 没有插件用了，宿主不再放行（谁调都拒）。
 //!
 //! 放行规则只有一份：[`HostGate`]（`DesktopHost` 带着的就是它，两种来历一一对应 `DesktopHost::for_plugin` /
 //! `for_call`）。`DesktopHost` 本身要一个真的 `AppHandle`，单元测试里起不来；这里的 [`TestHost`] 只把三个方法转给
@@ -33,12 +34,12 @@ fn switched(id: &str, on: bool) -> kotone_core::settings::Settings {
     settings
 }
 
-/// 一份插件宿主：`say` / `synthesize` / `player_says` 先问 [`HostGate`]（和 `DesktopHost` 一样），放行了就记下来。
+/// 一份插件宿主：`say` / `synthesize` 先问 [`HostGate`]（和 `DesktopHost` 一样），放行了就记下来；`player_says` 和 `DesktopHost`
+/// 一样不实现（老契约的默认：拒绝，第 4 步 6b）。
 struct TestHost {
     id: String,
     gate: HostGate,
     settings: kotone_core::settings::Settings,
-    clicks: Arc<PageClicks>,
     said: Mutex<Vec<String>>,
 }
 
@@ -81,12 +82,13 @@ impl TestHost {
         (Self::with(id, gate, clicks), end)
     }
 
+    /// `clicks`：测试里记点击的那一份（6b 起这份宿主不再用掉点击，`player_says` 一律拒；标“玩家开的”的测试直接问 `HostGate`）。
     fn with(id: &str, gate: HostGate, clicks: &Arc<PageClicks>) -> Arc<Self> {
+        let _ = clicks;
         Arc::new(Self {
             id: id.to_string(),
             gate,
             settings: switched(id, true),
-            clicks: clicks.clone(),
             said: Mutex::new(Vec::new()),
         })
     }
@@ -129,11 +131,6 @@ impl Host for TestHost {
         let result = self.gate.synthesize().map(|()| (vec![0.0; 16], 16_000));
         Box::pin(async move { result })
     }
-    fn player_says(&self, text: &str) -> Result<(), String> {
-        self.gate.player_says(&self.clicks, Instant::now())?;
-        self.said.lock().unwrap().push(text.to_string());
-        Ok(())
-    }
 }
 
 /// 默认关的插件的后台循环（启动时那份宿主，没有调用范围）调 `Host::say`：插件关着时被拒，开着时放行（进说话队列）。
@@ -166,8 +163,8 @@ async fn a_plugin_that_is_off_cannot_make_her_speak() {
     assert!(gate.say(&switched("interpreter", true)).is_ok());
 }
 
-/// 真宿主里的同传（进程内）：页面按钮经它调真插件，外壳照插件写明的替玩家说一句（`builtin::call_bridged`，`BridgePlugin::call`
-/// 走的就是它；`BridgePlugin::call` 本身要全局的插件桥，单元测试里不起）。
+/// 真宿主里的同传（进程内）：页面调用经它调真插件（`builtin::call_bridged`，`BridgePlugin::call` 走的就是它；`BridgePlugin::call`
+/// 本身要全局的插件桥，单元测试里不起）。
 async fn interpreter_host() -> (kotone_plugin::host::PluginHost, tempfile::TempDir) {
     let home = tempfile::tempdir().unwrap();
     struct Svc;
@@ -185,7 +182,7 @@ async fn interpreter_host() -> (kotone_plugin::host::PluginHost, tempfile::TempD
     (host, home)
 }
 
-/// 页面上的按钮（第 4 步 6a 改名 `interpreter.page.*`）经真宿主调。
+/// 页面调同传的一个工具，经真宿主调。
 async fn press(
     plugin_host: &kotone_plugin::host::PluginHost,
     host: &Arc<TestHost>,
@@ -205,36 +202,29 @@ async fn press(
     .await
 }
 
-/// 同传页面点“开始”：宿主记下点击，页面调 `interpreter.page.start`（以前叫 `interpreter.start`）那一次能替玩家对她说那句话、
-/// 发起她的一轮。（第 4 步 6a 同传搬上插件桥：页面调用记为玩家 + 是页面，经真宿主调真插件；断言照旧。）
+/// 同传页面点“开始”：6a 以前页面调 `interpreter.page.start` 那一次替玩家对她说一句、发起她的一轮；第 4 步 6b 换成首页跑同传自带
+/// 的自动化“开始听队友”（`kotone.automation.run`，记为玩家；它 `ask()` 叫她，那一轮能派标“玩家开的”后台的事——
+/// `automation/interpreter_tests.rs` 锁着那句话和“玩家开的”，`only_a_fresh_click_on_the_home_page_asks_for_the_player` 锁着
+/// 页面跑 → 替玩家说 → 交给她那一段的接线）。这里锁旧路关上了：玩家刚点过，旧按钮也调不到、没人替玩家说话。
 #[tokio::test]
-async fn a_click_on_the_interpreter_page_starts_her_turn() {
+async fn the_old_interpreter_page_buttons_are_gone_and_speak_for_no_one() {
     let (plugin_host, _home) = interpreter_host().await;
     let clicks = Arc::new(PageClicks::default());
+    for old in ["interpreter.page.start", "interpreter.page.stop"] {
+        clicks.record("interpreter", Instant::now());
+        let (host, _end) = TestHost::for_page("interpreter", old, &clicks);
+        assert!(press(&plugin_host, &host, old).await.is_err(), "{old}");
+        assert!(host.said.lock().unwrap().is_empty());
+    }
+    // 首页的状态照常读得到（换掉旧按钮的那一个）
     clicks.record("interpreter", Instant::now());
-    let (host, end) = TestHost::for_page("interpreter", "interpreter.page.start", &clicks);
-    let result = press(&plugin_host, &host, "interpreter.page.start")
+    let (host, _end) = TestHost::for_page("interpreter", "interpreter.home", &clicks);
+    let home = press(&plugin_host, &host, "interpreter.home")
         .await
-        .expect("点了开始就能说");
-    let said = host.said.lock().unwrap().clone();
-    assert_eq!(said.len(), 1);
-    assert!(
-        said[0].starts_with("帮我盯着队友说的话，当同传"),
-        "{said:?}"
-    );
-    assert_eq!(result.content["said"], said[0].as_str());
-    drop(end);
-
-    // 点“停止”同理（又点了一下）
-    clicks.record("interpreter", Instant::now());
-    let (host, _end) = TestHost::for_page("interpreter", "interpreter.page.stop", &clicks);
-    press(&plugin_host, &host, "interpreter.page.stop")
-        .await
-        .expect("点了停止就能说");
-    assert_eq!(
-        host.said.lock().unwrap().as_slice(),
-        [kotone_plugin_interpreter::STOP_TEXT]
-    );
+        .expect("首页的状态");
+    let home = home.structured_content.unwrap_or(home.content);
+    assert!(home.get("sessions").is_some(), "{home}");
+    assert!(host.said.lock().unwrap().is_empty());
 }
 
 /// 插件后台自己调 `player_says`（启动时那份宿主，没有调用范围）：被拒，玩家刚点过也一样。
@@ -247,48 +237,29 @@ fn the_plugin_s_own_background_cannot_speak_for_the_player() {
     assert!(background.said.lock().unwrap().is_empty());
 }
 
-/// 只在“玩家刚在这个插件的页面上点了”的那一次页面调用里：没点、点了超过 3 秒、点的是别的插件、点击已经用过、
-/// 不是页面调的（外部 Agent、她、别的插件的页面）、调用已经结束以后，都被拒。
+/// `Host::player_says` 6a 以前只在“玩家刚在这个插件的页面上点了”的那一次页面调用里放行（没点、点了超过 3 秒、点的是别的插件、
+/// 点击已经用过、不是页面调的、调用已经结束以后都被拒）。第 4 步 6b 唯一用它的同传换成首页跑自带的自动化，宿主不再放行：以前被拒
+/// 的照旧被拒，以前放行的那一次（刚点过、自己的页面调的）现在也拒（更严）。
 #[tokio::test]
 async fn player_says_needs_a_fresh_click_and_the_page_call_it_came_with() {
-    // 第 4 步 6a 同传搬上插件桥：它的页面调用记为玩家 + 是页面（[`TestHost::for_page`]），按钮改名 `interpreter.page.start`，
-    // 经真宿主调真插件；断言照旧
-    let (plugin_host, _home) = interpreter_host().await;
-    let start = |caller: &Caller, clicks: &Arc<PageClicks>| {
-        TestHost::for_call("interpreter", "interpreter.page.start", caller, clicks)
-    };
     let now = Instant::now();
-
-    // 没点过
     let clicks = Arc::new(PageClicks::default());
-    let (host, _end) = TestHost::for_page("interpreter", "interpreter.page.start", &clicks);
-    assert!(press(&plugin_host, &host, "interpreter.page.start")
-        .await
-        .is_err());
-
+    // 没点过
+    let (host, _end) = TestHost::for_page("interpreter", "interpreter.home", &clicks);
+    assert!(host.player_says("x").is_err());
     // 点了超过 3 秒
     if let Some(old) = now.checked_sub(CLICK_VALID_FOR + Duration::from_millis(1)) {
         clicks.record("interpreter", old);
         assert!(host.player_says("x").is_err(), "过期的点击不算");
     }
-    // 刚好 3 秒以内算
-    clicks.record("interpreter", now);
-    assert_eq!(
-        host.gate.player_says(&clicks, now + CLICK_VALID_FOR),
-        Ok(())
-    );
-
     // 点的是别的插件的页面
     clicks.record("music", Instant::now());
     assert!(host.player_says("x").is_err());
-
-    // 一次点击只能用一次
+    // 刚点过、自己的页面调的：6a 以前放行，现在也拒
     clicks.record("interpreter", Instant::now());
-    assert!(host.player_says("开始").is_ok());
-    assert!(host.player_says("再说一句").is_err(), "点击用过了");
-
-    // 不是这个插件自己的页面调的：外部 Agent、她、热键、别的插件的页面；记为玩家、但不是页面调的（6a 起页面调用记为玩家，
-    // 只有 `call_from_page` 补上“是页面”的那一次算）
+    assert!(host.player_says("开始").is_err());
+    assert!(clicks.fresh("interpreter", Instant::now()), "点击没被用掉");
+    // 不是这个插件自己的页面调的：外部 Agent、她、热键、别的插件的页面、记为玩家但不是页面调的
     for caller in [
         Caller::tool_service(),
         Caller::companion(),
@@ -297,15 +268,14 @@ async fn player_says_needs_a_fresh_click_and_the_page_call_it_came_with() {
         Caller::Player,
     ] {
         clicks.record("interpreter", Instant::now());
-        let (other, _end) = start(&caller, &clicks);
+        let (other, _end) = TestHost::for_call("interpreter", "interpreter.home", &caller, &clicks);
         assert!(other.player_says("开始").is_err(), "{caller:?}");
     }
-
-    // 调用结束以后（插件把这份宿主留给了后台）：拿不到放行
-    clicks.record("interpreter", Instant::now());
-    let (kept, end) = TestHost::for_page("interpreter", "interpreter.page.start", &clicks);
+    // 调用结束以后
+    let (kept, end) = TestHost::for_page("interpreter", "interpreter.home", &clicks);
     drop(end);
     assert!(kept.player_says("开始").is_err());
+    assert!(host.said.lock().unwrap().is_empty());
 }
 
 /// 老插件表里登记的入口方法的表（第 4 步 3b 以前游戏语音插件的 `voice_chat.say` 就登记在这里）：游戏语音搬上插件桥以后老插件表
@@ -399,8 +369,7 @@ fn entry_methods_are_real_plugin_tools() {
     assert!(!bridged.is_empty());
 }
 
-/// ADR 062 第 2 期：“玩家开的”只在两种时机里标得上——玩家刚在这个插件自己的页面上点了的那一次页面调用（只看点击、不用掉，
-/// 同一次还能 `player_says`），和她处理玩家亲口的话的那一轮里调插件工具的那一次。插件自己的后台、没点过的页面、过期的点击、
+/// ADR 062 第 2 期：“玩家开的”只在两种时机里标得上——玩家刚在这个插件自己的页面上点了的那一次页面调用（只看点击、不用掉），和她处理玩家亲口的话的那一轮里调插件工具的那一次。插件自己的后台、没点过的页面、过期的点击、
 /// 别的插件的页面、外部 Agent、自动化、热键、后台的事、她不是在处理玩家的话的那一轮、调用结束以后，都标不上。
 #[test]
 fn only_a_fresh_click_or_the_player_s_own_words_can_mark_player_started() {

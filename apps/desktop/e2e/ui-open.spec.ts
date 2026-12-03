@@ -15,7 +15,9 @@ type Outcome = "shown" | "waiting" | null;
 const uiOpen = (page: Page, event: Record<string, unknown>) =>
   page.evaluate((e) => (window as unknown as { kotoneUiOpen: (e: unknown) => Outcome }).kotoneUiOpen(e), event);
 
-const INTERPRETER = "ui://kotone/interpreter/home";
+// 同传的首页第 4 步 6b 也搬进了插件（ADR 071）：她、热键、以前的对话还可能用旧地址打开，界面照 `bridge.oldPages` 改到新地址
+const OLD_INTERPRETER = "ui://kotone/interpreter/home";
+const INTERPRETER = "ui://interpreter/home";
 // 游戏语音的首页第 4 步 3c 搬进插件（ADR 068）：她、热键还可能用旧地址打开，界面照插件给的 `bridge.oldPages` 改到新地址
 const OLD_GAME_VOICE = "ui://kotone/game-voice/home";
 const GAME_VOICE = "ui://game-voice/home";
@@ -54,7 +56,7 @@ test("on another page ui.open does not switch pages: the page waits in the right
   await open(page);
   await openSettingsTab(page, "sound");
   const focused = await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80));
-  expect(await uiOpen(page, { uri: INTERPRETER, plugin: "interpreter" })).toBe("waiting");
+  expect(await uiOpen(page, { uri: OLD_INTERPRETER, plugin: "interpreter" })).toBe("waiting");
   // 还在「设置 → 声音」，没被切到聊天页
   await expect(page.getByTestId("advanced-nav-sound")).toHaveAttribute("aria-current", "page");
   await expect(page.getByTestId("assistant-chat")).toBeHidden();
@@ -63,7 +65,7 @@ test("on another page ui.open does not switch pages: the page waits in the right
   await expect(notice).toHaveCount(1);
   await expect(notice).toContainText("右侧栏");
   expect(await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80))).toBe(focused);
-  // 同一个页面再开：只算一次（还是一个提示，卡片里也只有一张）
+  // 同一个页面再开（这次用新地址：和旧地址是同一页）：只算一次（还是一个提示，卡片里也只有一张）
   expect(await uiOpen(page, { uri: INTERPRETER, plugin: "interpreter" })).toBe("waiting");
   await expect(toasts(page, "同传")).toHaveCount(1);
   // 设置页也不跳：玩家在「插件」时打开「设置 → 模型」
@@ -102,7 +104,7 @@ test("on the chat page with the sidebar free ui.open shows the page; the same pl
   await expect(stack).toHaveAttribute("data-uri", "ui://kotone/lol/champion");
   await expect(stack).toHaveAttribute("data-depth", "2");
   // 另一个插件的页面：不换掉正在看的英雄联盟
-  expect(await uiOpen(page, { uri: INTERPRETER, plugin: "interpreter" })).toBe("waiting");
+  expect(await uiOpen(page, { uri: OLD_INTERPRETER, plugin: "interpreter" })).toBe("waiting");
   await expect(sidebar).toHaveAttribute("data-tab", "page");
   await expect(stack).toHaveAttribute("data-uri", "ui://kotone/lol/champion");
   await expect(toasts(page, "同传")).toHaveCount(1);
@@ -137,7 +139,7 @@ test("a web page or an opened background task in the sidebar is not replaced; a 
   const toggle = page.getByTestId("sidebar-task-toggle").first();
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  expect(await uiOpen(page, { uri: INTERPRETER, plugin: "interpreter" })).toBe("waiting");
+  expect(await uiOpen(page, { uri: OLD_INTERPRETER, plugin: "interpreter" })).toBe("waiting");
   await expect(page.getByTestId("right-sidebar")).toHaveAttribute("data-tab", "cards");
   // 新等着的排在最上面
   await expect(page.getByTestId("ui-open-waiting").first()).toHaveAttribute("data-uri", INTERPRETER);
@@ -145,7 +147,7 @@ test("a web page or an opened background task in the sidebar is not replaced; a 
   // 右侧栏收着：算空着，打开它显示；等着的同一页一起拿掉
   await page.getByTestId("right-sidebar-close").click();
   await expect(page.getByTestId("right-sidebar")).toHaveCount(0);
-  expect(await uiOpen(page, { uri: INTERPRETER, plugin: "interpreter" })).toBe("shown");
+  expect(await uiOpen(page, { uri: OLD_INTERPRETER, plugin: "interpreter" })).toBe("shown");
   await expect(page.getByTestId("sidebar-plugin-page")).toHaveAttribute("data-uri", INTERPRETER);
   await page.getByTestId("sidebar-tab-cards").click();
   await expect(page.getByTestId("ui-open-waiting")).toHaveCount(1);
@@ -157,7 +159,7 @@ test("a web page or an opened background task in the sidebar is not replaced; a 
 test("a page the player opened with his own hotkey is shown right away, not parked", async ({ page }) => {
   await open(page);
   await openSettingsTab(page, "sound");
-  expect(await uiOpen(page, { uri: INTERPRETER, plugin: "interpreter", byPlayer: true })).toBe("shown");
+  expect(await uiOpen(page, { uri: OLD_INTERPRETER, plugin: "interpreter", byPlayer: true })).toBe("shown");
   await expect(page.getByTestId("assistant-chat")).toBeVisible();
   await expect(page.getByTestId("sidebar-plugin-page")).toHaveAttribute("data-uri", INTERPRETER);
   await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);

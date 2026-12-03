@@ -54,6 +54,7 @@ fn program(name: &str) -> ProgramAction {
         event: None,
         when: None,
         hotkey: None,
+        started: Default::default(),
     }
 }
 

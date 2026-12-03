@@ -830,6 +830,26 @@ pub(crate) struct Cause {
     pub event: Option<Event>,
     pub when: Option<WhenCause>,
     pub hotkey: Option<ThisKey>,
+    /// 怎么发起的（[`kotone_script::runs::StartedFrom`]：只有插件页面上刚点的那一次是 `PageClick`，[`run_saved_from_page`]）。
+    pub started: kotone_script::runs::StartedFrom,
+}
+
+impl Cause {
+    /// 热键触发的这一次（[`run_saved_by_hotkey`]）：带着这个键；不是页面上点的。
+    pub(crate) fn hotkey(key: ThisKey) -> Self {
+        Self {
+            hotkey: Some(key),
+            ..Self::default()
+        }
+    }
+
+    /// 玩家刚在插件页面上点了、页面跑的这一次（[`run_saved_from_page`]）。
+    pub(crate) fn page_click() -> Self {
+        Self {
+            started: kotone_script::runs::StartedFrom::PageClick,
+            ..Self::default()
+        }
+    }
 }
 
 fn schedule(
@@ -876,6 +896,7 @@ fn prepare(
         event,
         when,
         hotkey,
+        started,
     } = cause;
     let source = check_source(request.source)?;
     if !library::tools_called(source)?.is_empty() {
@@ -896,6 +917,7 @@ fn prepare(
         event,
         hotkey,
         when,
+        started,
     })
 }
 
@@ -957,6 +979,17 @@ pub fn run_saved(
     run_saved_on(app, caller, id, args, Cause::default(), due_at_ms)
 }
 
+/// [`run_saved`]，玩家刚（3 秒内）在这个插件的页面上点了、页面跑它自带的这一条（[`grants::page_run`]）：记
+/// `StartedFrom::PageClick`（里面的 `ask()` 替玩家说，[`program::asks_for_player`]）。
+pub(crate) fn run_saved_from_page(
+    app: &AppHandle,
+    caller: &Caller,
+    id: &str,
+    args: &serde_json::Map<String, Value>,
+) -> Result<Value, String> {
+    run_saved_on(app, caller, id, args, Cause::page_click(), 0)
+}
+
 /// [`run_saved`]，由热键触发：这一次带着“这个键”（ADR 063：程序里 `wait_release()` / `held()` / `pressed()`）。
 pub fn run_saved_by_hotkey(
     app: &AppHandle,
@@ -966,17 +999,7 @@ pub fn run_saved_by_hotkey(
     due_at_ms: u64,
     key: ThisKey,
 ) -> Result<Value, String> {
-    run_saved_on(
-        app,
-        caller,
-        id,
-        args,
-        Cause {
-            hotkey: Some(key),
-            ..Cause::default()
-        },
-        due_at_ms,
-    )
+    run_saved_on(app, caller, id, args, Cause::hotkey(key), due_at_ms)
 }
 
 /// 热键上一次的那条执行（`id`）还在跑（[`kotone_script::runs::still_running`]：带延迟还在等着的不算，找不到的不算）。
@@ -1950,6 +1973,8 @@ mod computer_record;
 mod game_voice_tests;
 #[cfg(test)]
 mod genshin_tests;
+#[cfg(test)]
+mod interpreter_tests;
 #[cfg(test)]
 mod match_recap_tests;
 #[cfg(test)]

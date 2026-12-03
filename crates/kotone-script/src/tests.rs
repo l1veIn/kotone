@@ -1415,12 +1415,16 @@ fn outputs_take_the_catalog_parameters() {
                 key: Some("jungle-6".into()),
                 tell_her: true,
                 ui: None,
+                append: None,
+                hide_floating: false,
             },
             Card {
                 summary: "买眼".into(),
                 key: None,
                 tell_her: false,
                 ui: None,
+                append: None,
+                hide_floating: false,
             }
         ]
     );

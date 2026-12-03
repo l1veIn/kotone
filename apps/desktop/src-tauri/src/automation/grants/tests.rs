@@ -325,6 +325,13 @@ fn the_21st_ask_of_the_day_is_limit_reached() {
         ask_gate(&lower, &caller, &asks, "2026-12-03", || true),
         Err(LIMIT_REACHED.into())
     );
+    // 第 4 步 6b 审查：页面上点的、会叫她的那一条，今天叫满了就不安排，回 LIMIT_REACHED 开头的原因（页面单独说“今天的次数用完
+    // 了”）；没叫满的、不叫她的照常
+    let full = super::page_asks_left(&lower, "hello", true, &asks, "2026-12-03").unwrap_err();
+    assert!(full.starts_with(LIMIT_REACHED), "{full}");
+    assert!(full.contains("每天最多 5 次"), "{full}");
+    assert!(super::page_asks_left(&lower, "hello", false, &asks, "2026-12-03").is_ok());
+    assert!(super::page_asks_left(&lower, "hello", true, &asks, "2026-12-04").is_ok());
     // 别的作者的自动化不走这里（只看每局 3 次）
     let player = Caller::automation("p", Author::Player);
     assert_eq!(
@@ -501,6 +508,8 @@ fn only_a_plugins_own_automation_can_show_its_page() {
         key: None,
         tell_her: false,
         ui: Some(kotone_core::output::args::card_ui(uri, Value::Null, Value::Null).unwrap()),
+        append: None,
+        hide_floating: false,
     };
     let from = |caller: &Caller, card: &Card| {
         crate::automation::program::card_from(caller, None, "名字", "run", 1, card)

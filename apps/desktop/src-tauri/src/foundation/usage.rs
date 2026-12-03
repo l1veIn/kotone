@@ -56,12 +56,23 @@ pub fn record_model_for(
     owner: &usage::Owner,
     usage: &TokenUsage,
 ) {
+    append(model_record_for(kind, provider, model, owner, usage));
+}
+
+/// [`record_model_for`] 记下的那一条（记给 `owner`：哪段主会话、哪一轮、谁的）。
+pub(crate) fn model_record_for(
+    kind: UsageKind,
+    provider: &str,
+    model: &str,
+    owner: &usage::Owner,
+    usage: &TokenUsage,
+) -> UsageRecord {
     let (cost, currency) = match (usage.cost, &usage.currency, usage.cost_usd) {
         (Some(cost), Some(currency), _) => (Some(cost), currency.clone()),
         (_, _, Some(usd)) => (Some(usd), "USD".to_string()),
         _ => (None, String::new()),
     };
-    append(UsageRecord {
+    UsageRecord {
         at_ms: now_ms(),
         kind: Some(kind),
         provider: provider.to_string(),
@@ -77,7 +88,7 @@ pub fn record_model_for(
         cost,
         currency,
         ..Default::default()
-    });
+    }
 }
 
 fn totals_json(t: &usage::UsageTotals) -> Value {

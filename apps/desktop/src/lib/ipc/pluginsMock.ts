@@ -2,7 +2,8 @@
  * dev:web 的插件后端（ADR 038）：照桌面端 `plugins.rs` 列出内置插件、按设置现算开关、
  * 插件页面调工具。清单的文字从插件自己的文案读（plugins/<id>/messages/zh-CN.json），和 plugin.toml 一致
  * （插件的 Rust 测试对过）。英雄联盟的工具返回示例数据（lolMock.ts），页面和聊天卡片照真的显示；
- * 同传（默认开）的“开始 / 停止”只模拟她的耳朵在不在听（interpreterMock.ts）。
+ * 同传（第 4 步 6a 起走插件桥，默认开；6b 起首页是插件自己的 MCP App）照 plugins/interpreter/ui/mock.ts：首页的“开始”跑插件带的自动化，
+ * 聊天里放那句 `ask()` 的系统消息、她的后台开一路（模拟的）；“停止”调 interpreter.stop。
  * 游戏库（走插件桥的内置插件，ADR 069 第 4 期）的清单、工具和页面照插件 crate（plugins/game-library/ui/mock.ts），列表里多一个
  * `bridge`（翻译、页面、是不是游戏库），和桌面端 `builtin::describe` 一样。语音输入（ADR 070 第 1 期，也走插件桥）同样照它自己的
  * plugins/voice-input/ui/mock.ts：识别记录、文字处理两页。游戏语音（第 4 步 3c 起也走插件桥，默认关）照 plugins/game-voice/ui/mock.ts：
@@ -11,12 +12,10 @@
  * 起也走插件桥，默认关）照 plugins/genshin/ui/mock.ts：首页和“BetterGI 任务进度”的卡片（5b 起是插件自己的 MCP App），BetterGI 是模拟的。
  */
 import lolZh from "../../../../../plugins/lol/messages/zh-CN.json";
-import interpreterZh from "../../../../../plugins/interpreter/messages/zh-CN.json";
 import type { PluginInfo, PluginManifest, PluginToolResult, PluginVisibility } from "../plugins";
 import type { GrantChange, PluginGrants } from "../pluginGrants";
 import { getSettings, updateSettings } from "./browserMock";
 import { remoteCall, remotePage, remotePlugins } from "./mcpServersMock";
-import { interpreterCall } from "./interpreterMock";
 import { cs2Call, cs2Manifest, cs2Tools } from "$plugins/cs2/ui/mock";
 import { GENSHIN_PAGES, genshinBridge, genshinCall, genshinManifest, genshinSettingsForm, genshinTools } from "$plugins/genshin/ui/mock";
 import { GAME_LIBRARY_PAGE, gameLibraryBridge, gameLibraryCall, gameLibraryManifest, gameLibraryTools } from "$plugins/game-library/ui/mock";
@@ -27,6 +26,12 @@ import {
 import {
   VOICE_INPUT_PAGES, voiceInputBridge, voiceInputCall, voiceInputManifest, voiceInputSettingsForm, voiceInputTools,
 } from "$plugins/voice-input/ui/mock";
+import {
+  INTERPRETER_AUTOMATIONS, INTERPRETER_PAGES, interpreterBridge, interpreterCall, interpreterManifest, interpreterRunAutomation,
+  interpreterSettingsForm, interpreterTools,
+} from "$plugins/interpreter/ui/mock";
+/** 测试往同传首页“最近听到的”里放一句原文（plugins/interpreter/ui/mock.ts）。 */
+export { interpreterHeard } from "$plugins/interpreter/ui/mock";
 import {
   MUSIC_CSP, MUSIC_PAGES, musicBridge, musicCall, musicManifest, musicSettingsForm, musicTools, musicTurnedOff,
 } from "$plugins/music/ui/mock";
@@ -152,34 +157,6 @@ const lol: PluginManifest = {
   })),
 };
 
-// 同传（ADR 021、038）：页面的工具只给页面用，interpreter.show 给后台；默认开。推送一条（这局的同传：卡片 + 一行）、
-// 事件一件（原话和译文只给自动化，ADR 043 D11）
-const interpreter: PluginManifest = {
-  id: "interpreter",
-  name: interpreterZh.plugin_interpreter_name,
-  description: interpreterZh.plugin_interpreter_description,
-  games: [],
-  adapter: null,
-  enabledByDefault: true,
-  sources: [],
-  pages: [
-    { uri: "ui://kotone/interpreter/home", title: interpreterZh.plugin_interpreter_name, needs: [] },
-    { uri: "ui://kotone/interpreter/lines", title: interpreterZh.plugin_interpreter_push_lines_title, needs: [] },
-  ],
-  agent: { overview: "", rule: "" },
-  pushes: [{
-    id: "lines",
-    title: interpreterZh.plugin_interpreter_push_lines_title,
-    when: interpreterZh.plugin_interpreter_push_lines_when,
-    what: interpreterZh.plugin_interpreter_push_lines_what,
-    forms: ["card", "line"],
-    priority: "normal",
-    enabledByDefault: true,
-    needs: [],
-  }],
-  events: [{ type: "interpreter.line", label: interpreterZh.plugin_interpreter_event_line, needs: [], data: { text: "text", heard: "heard", app: "app" } }],
-};
-
 interface MockTool { name: string; needs: string[]; visibility: PluginVisibility[]; page: string | null }
 const BOTH: PluginVisibility[] = ["model", "app"];
 const TOOLS: Record<string, MockTool[]> = {
@@ -206,22 +183,10 @@ const TOOLS: Record<string, MockTool[]> = {
   genshin: genshinTools,
   "game-library": gameLibraryTools,
   "voice-input": voiceInputTools,
-  interpreter: [
-    // 第 4 步 6a：听的六个只给她（在听什么也给自动化），页面的三个按钮改名 interpreter.page.*（和桌面端一样）
-    { name: "interpreter.speaker.start", needs: [], visibility: ["model"], page: null },
-    { name: "interpreter.speaker.read", needs: [], visibility: ["model"], page: null },
-    { name: "interpreter.mic.start", needs: [], visibility: ["model"], page: null },
-    { name: "interpreter.mic.read", needs: [], visibility: ["model"], page: null },
-    { name: "interpreter.stop", needs: [], visibility: ["model"], page: null },
-    { name: "interpreter.status", needs: [], visibility: ["model"], page: null },
-    { name: "interpreter.page.status", needs: [], visibility: ["app"], page: null },
-    { name: "interpreter.page.start", needs: [], visibility: ["app"], page: null },
-    { name: "interpreter.page.stop", needs: [], visibility: ["app"], page: null },
-    { name: "interpreter.show", needs: [], visibility: BOTH, page: null },
-  ],
+  interpreter: interpreterTools,
 };
 
-const MANIFESTS: PluginManifest[] = [lol, cs2Manifest, genshinManifest, gameVoiceManifest, musicManifest, interpreter, gameLibraryManifest, voiceInputManifest];
+const MANIFESTS: PluginManifest[] = [lol, cs2Manifest, genshinManifest, gameVoiceManifest, musicManifest, interpreterManifest, gameLibraryManifest, voiceInputManifest];
 
 /** 走插件桥的内置插件：`plugins_list` 里多出来的 `bridge`（和桌面端 `builtin::describe` 一样）、它的工具。 */
 const BRIDGED: Record<string, {
@@ -241,6 +206,8 @@ const BRIDGED: Record<string, {
   [musicManifest.id]: { manifest: musicManifest, bridge: musicBridge, call: musicCall, settingsForm: musicSettingsForm },
   // 原神（第 4 步 5a 起走插件桥；5b 起首页、卡片都是插件自己的 MCP App）
   [genshinManifest.id]: { manifest: genshinManifest, bridge: genshinBridge, call: genshinCall, settingsForm: genshinSettingsForm },
+  // 同传（第 4 步 6a 起走插件桥；6b 起首页是插件自己的 MCP App，设置由清单声明）
+  [interpreterManifest.id]: { manifest: interpreterManifest, bridge: interpreterBridge, call: interpreterCall, settingsForm: interpreterSettingsForm },
 };
 
 /** 预览里走插件桥的内置插件自己带的设置表单（插件 id → `{ form }`，`pluginSettings` 的预览当作后端回的）。 */
@@ -315,20 +282,38 @@ const calls: { plugin: string; tool: string }[] = typeof window !== "undefined"
 /** 页面跑本插件带的一条自动化时调的名字（和 mcpApps.ts 的 `PAGE_RUN_AUTOMATION`、后端 `automation::grants::PAGE_RUN` 一样）。 */
 const PAGE_RUN = "kotone.automation.run";
 
+/** 预览里页面真的跑得了的、插件带的自动化（插件 id → 自动化 id → 默认开没开、名字）：游戏语音的“试说一句”（3c），同传的“开始听队友”
+ * “开始翻我说的话”（6b，和 automations/*.luau 头部的 default_enabled、name 一样）。别的插件带的预览里不在页面上跑。 */
+const PAGE_AUTOMATIONS: Record<string, { list: string[]; defaults: Record<string, boolean>; names: Record<string, string> }> = {
+  [gameVoiceManifest.id]: { list: GAME_VOICE_AUTOMATIONS, defaults: {}, names: {} },
+  // i18n-ignore-start：插件自带的自动化的名字（.luau 头部原文，后端照它写进系统消息）
+  [interpreterManifest.id]: { list: INTERPRETER_AUTOMATIONS, defaults: { listen: true, speak: false }, names: { listen: "开始听队友", speak: "开始翻我说的话" } },
+  // i18n-ignore-end
+};
+
 export async function pluginCall(plugin: string, tool: string, args: Record<string, unknown>): Promise<PluginToolResult> {
   calls.push({ plugin, tool });
   // 页面跑本插件带的一条自动化（和桌面端 plugins::call_from_page / automation::grants::page_run 一样：只能是页面所属插件自己带的，
-  // 插件开着、那一条开着才跑；记为玩家在页面上点的）。预览里只有游戏语音的“试说一句”真的跑
+  // 插件开着、那一条开着才跑；记为玩家在页面上点的）。预览里真的跑的见 PAGE_AUTOMATIONS；实例没放进预览的照 .luau 的默认开没开
   if (tool === PAGE_RUN) {
     const automation = typeof args.automation === "string" ? args.automation.trim() : "";
     if (!automation || automation.includes(".")) throw new Error(`a page of ${plugin} can only run its own automations`);
-    if (plugin !== gameVoiceManifest.id || !GAME_VOICE_AUTOMATIONS.includes(automation)) {
-      throw new Error(`${plugin} has no automation ${plugin}.${automation}`);
-    }
-    if (!(await enabled(gameVoiceManifest))) throw new Error(`${plugin} is off`);
+    const own = PAGE_AUTOMATIONS[plugin];
+    if (!own?.list.includes(automation)) throw new Error(`${plugin} has no automation ${plugin}.${automation}`);
+    const manifest = MANIFESTS.find((m) => m.id === plugin)!;
+    if (!(await enabled(manifest))) throw new Error(`${plugin} is off`);
     const { previewInstanceState } = await import("../automation");
     const instance = previewInstanceState(`${plugin}.${automation}`);
-    if (instance && !instance.enabled) throw new Error(`${plugin}.${automation} is off`);
+    if (!(instance ? instance.enabled : own.defaults[automation] ?? true)) throw new Error(`${plugin}.${automation} is off`);
+    // 会叫她的那一条（同传的两条都 ask()），这个插件今天叫她的次数用完了：不跑，回 LIMIT_REACHED 开头的原因（和后端
+    // automation::grants::page_asks_left 一样；预览里“今天叫了几次 / 每天最多几次”照测试放的 __kotonePluginGrantsSeed）
+    const asks = plugin === interpreterManifest.id ? grantsSeed.find((g) => g.plugin === plugin)?.asks : undefined;
+    if (asks && asks.today >= asks.limit) {
+      // i18n-ignore-start：后端回的原因（automation::grants::page_asks_left 原文）
+      throw new Error(`LIMIT_REACHED：这个插件的自动化今天叫她的次数用完了（每天最多 ${asks.limit} 次，插件的设置里能改）`);
+      // i18n-ignore-end
+    }
+    if (plugin === interpreterManifest.id) return interpreterRunAutomation(automation, own.names[automation] ?? automation);
     return gameVoiceRunAutomation(automation, instance?.values ?? {}, (await getSettings()).plugins?.[plugin]?.settings ?? {});
   }
   const spec = (TOOLS[plugin] ?? []).find((t) => t.name === tool);
@@ -345,10 +330,6 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
     const result = await bridged.call(tool, args);
     if (result) return result;
     throw new Error(`${plugin}: ${tool}`);
-  }
-  if (plugin === "interpreter") {
-    if (!(await enabled(interpreter))) return { content: { status: "disabled", text: interpreter.name } };
-    return interpreterCall(tool, args);
   }
   if (plugin === "cs2") {
     if (!(await enabled(cs2Manifest))) return { content: { status: "disabled", text: cs2Manifest.name } };
@@ -488,6 +469,10 @@ export async function pluginApp(uri: string, plugin?: string | null): Promise<{ 
     if (!(await enabled(genshinManifest))) throw new Error(`${uri} is off`);
     return { plugin: genshinManifest.id, uri, sandboxUrl: `${await appBase()}/sandbox/genshin/${GENSHIN_PAGES[uri]}`, ui: {} };
   }
+  if (uri in INTERPRETER_PAGES && (!plugin || plugin === interpreterManifest.id)) {
+    if (!(await enabled(interpreterManifest))) throw new Error(`${uri} is off`);
+    return { plugin: interpreterManifest.id, uri, sandboxUrl: `${await appBase()}/sandbox/interpreter/${INTERPRETER_PAGES[uri]}`, ui: {} };
+  }
   if (uri in MUSIC_PAGES && (!plugin || plugin === musicManifest.id)) {
     if (!(await enabled(musicManifest))) throw new Error(`${uri} is off`);
     return { plugin: musicManifest.id, uri, sandboxUrl: `${await appBase()}/sandbox/music/${MUSIC_PAGES[uri]}`, ui: { csp: MUSIC_CSP } };
@@ -529,6 +514,11 @@ export async function pluginResource(plugin: string, uri: string): Promise<Recor
   if (plugin === genshinManifest.id) {
     if (!(uri in GENSHIN_PAGES)) throw new Error(`${plugin} cannot read ${uri}`);
     const text = await (await fetch(`/__kotone/app-html/genshin/${GENSHIN_PAGES[uri]}`)).text();
+    return { uri, mimeType: "text/html;profile=mcp-app", text };
+  }
+  if (plugin === interpreterManifest.id) {
+    if (!(uri in INTERPRETER_PAGES)) throw new Error(`${plugin} cannot read ${uri}`);
+    const text = await (await fetch(`/__kotone/app-html/interpreter/${INTERPRETER_PAGES[uri]}`)).text();
     return { uri, mimeType: "text/html;profile=mcp-app", text };
   }
   if (plugin === musicManifest.id) {

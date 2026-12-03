@@ -86,6 +86,7 @@ pub(crate) fn reminder_action(text: &str, delivery: &[DeliveryKind]) -> ProgramA
         event: None,
         when: None,
         hotkey: None,
+        started: StartedFrom::Other,
     }
 }
 
@@ -127,6 +128,20 @@ pub struct ProgramAction {
     /// 别的为 None。只在内存里（不存盘、不对外），Kotone 重开以后等着的那一次就没有了。
     #[serde(skip)]
     pub hotkey: Option<kotone_core::hotkey_hold::ThisKey>,
+    /// 这一次是怎么发起的（[`StartedFrom`]，第 4 步 6b 审查：只有玩家刚在插件页面上点了的那一次，Kotone 自带插件的 `ask()` 才替
+    /// 玩家说）。只在内存里（不存盘、不对外），Kotone 重开以后等着的那一次算 `Other`。
+    #[serde(skip)]
+    pub started: StartedFrom,
+}
+
+/// 一次运行是怎么发起的。宿主只在玩家刚（3 秒内）在这个插件的页面上点了、页面跑它自带的自动化那一次记 [`StartedFrom::PageClick`]；
+/// 「自动化」页 ▶、热键、定时、事件 / 状态条件、她或外部 Agent 跑的都是 [`StartedFrom::Other`]。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StartedFrom {
+    /// 玩家刚在插件页面上点了（`kotone.automation.run`，点击是新的）。
+    PageClick,
+    #[default]
+    Other,
 }
 
 impl ProgramAction {

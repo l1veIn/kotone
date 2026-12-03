@@ -322,7 +322,35 @@ async fn audible(ctx: Context, _args: Value) -> Result<ToolOutput, ToolError> {
     ))
 }
 
+/// 听到的句子、宿主停了一路交到插件的钩子（`on_heard` / `on_listen_ended`）的先后：第几个交到的（写进日志，测试照它比先后）。
+static LISTEN_DELIVERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// 正在睡的几次 `sleep`，按 `tag` 分（被取消、丢掉时减一）：`{"count": true, "tag": …}` 时回它（看宿主丢掉调用时有没有告诉
+/// 插件；按 tag 分免得和同一进程里别的测试的 `sleep` 混在一起）。
+static SLEEPING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 async fn sleep(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
+    let tag = arg(&args, "tag").as_str().unwrap_or("").to_string();
+    if arg(&args, "count").as_bool() == Some(true) {
+        let n = SLEEPING
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|t| **t == tag)
+            .count();
+        return Ok(ToolOutput::json(json!(n)));
+    }
+    struct Sleeping(String);
+    impl Drop for Sleeping {
+        fn drop(&mut self) {
+            let mut all = SLEEPING.lock().unwrap();
+            if let Some(at) = all.iter().position(|t| *t == self.0) {
+                all.remove(at);
+            }
+        }
+    }
+    SLEEPING.lock().unwrap().push(tag.clone());
+    let _sleeping = Sleeping(tag);
     let ms = arg(&args, "ms").as_u64().unwrap_or(1000);
     let every = arg(&args, "progress_ms").as_u64().unwrap_or(0);
     let start = std::time::Instant::now();
@@ -647,12 +675,10 @@ pub fn server_with(id: &str, activation: &str) -> PluginServer {
                 .await;
         })
         // 听到的一句（第 4 步 6a）：写进日志（`听到 <id> <哪一路> <程序或 -> <语种或 -> ：<原文>（第 n 个交到）`；日志也是通知，
-        // 到宿主的先后不一定，交到的先后看 n）
+        // 到宿主的先后不一定——宿主（rmcp）每条通知起一个任务处理——交到的先后看 n，[`LISTEN_DELIVERED`]）
         .on_heard(
             |bridge: Bridge, heard: kotone_plugin::bridge::Heard| async move {
-                static DELIVERED: std::sync::atomic::AtomicUsize =
-                    std::sync::atomic::AtomicUsize::new(0);
-                let n = DELIVERED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                let n = LISTEN_DELIVERED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                 bridge
                     .log(
                         LogLevel::Warning,
@@ -673,7 +699,13 @@ pub fn server_with(id: &str, activation: &str) -> PluginServer {
                 bridge
                     .log(
                         LogLevel::Warning,
-                        format!("停了一路 {}：{}", ended.session, ended.reason),
+                        // 和听到的句子同一个计数：结束是不是在它前面的句子之后交到插件，看 n（日志到宿主的先后不一定）
+                        format!(
+                            "停了一路 {}：{}（第 {} 个交到）",
+                            ended.session,
+                            ended.reason,
+                            LISTEN_DELIVERED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+                        ),
                     )
                     .await;
             },

@@ -23,6 +23,9 @@ use tauri::{AppHandle, Manager};
 /// 多久看一次要听的程序还在不在（[`watch_apps`]）。
 const APPS_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// 她停掉了开这一路的那件后台的事（玩家跟她说“别听了”、停下整件停掉它）时告诉插件的话。
+const STOPPED_WITH_TASK: &str = "开这一路的那件后台的事停了（玩家让停了）";
+
 /// 本地语音识别停了，用本地模型的这一路跟着停时告诉插件的话。
 const STOPPED_WITH_LOCAL: &str =
     "本地语音识别停了，这一路也停了（要接着听，先启动本地语音识别，再开一路）";
@@ -35,6 +38,8 @@ struct Session {
     apps: Vec<String>,
     /// 用的是本地模型：停止本地语音识别时一起停。
     local: bool,
+    /// 开它的是她的哪件后台的事（那段对话的 id，[`claim`]；第 4 步 6b）：停下时那件事算“名下有监听”，停掉那件事时一起停。
+    owner: Option<String>,
     sink: HeardSink,
     /// 先停录音，再停线程（丢弃顺序即字段顺序；录音停了，切句、识别两个线程跟着收尾）。
     _capture: Capture,
@@ -45,6 +50,9 @@ struct Session {
 enum Capture {
     Apps(Vec<kotone_platform_windows::app_audio::MultiCapture>),
     Mic(kotone_stt::hearing::audio::AudioHandle),
+    /// 测试里不录音的一路。
+    #[cfg(test)]
+    None,
 }
 
 /// （插件，这一路的 id）→ 这一路。
@@ -65,6 +73,91 @@ pub fn active() -> Vec<(String, String, ListenSource, Vec<String>)> {
         .collect();
     all.sort();
     all
+}
+
+/// 她的后台的事调插件的工具开了一路（工具结果里的 `session`，第 4 步 6b 同传）：记在那件事（`owner`，它那段对话的 id）名下。
+/// 认的是调的那个工具所属插件（工具名以 `<插件>.` 开头）开着的那一路；不是这个插件的、没开着的不认。
+pub fn claim(tool: &str, session: &str, owner: &str) -> bool {
+    let mut sessions = lock();
+    let Some((_, s)) = sessions
+        .iter_mut()
+        .find(|((plugin, id), _)| id == session && owner_tool(plugin, tool))
+    else {
+        return false;
+    };
+    s.owner = Some(owner.to_string());
+    true
+}
+
+/// `tool` 是不是 `plugin` 的工具（`<插件>.…`）。
+fn owner_tool(plugin: &str, tool: &str) -> bool {
+    tool.strip_prefix(plugin)
+        .is_some_and(|rest| rest.starts_with('.'))
+}
+
+/// 这件后台的事（`owner`）名下有没有插件开着的一路。
+pub fn owned_by(owner: &str) -> bool {
+    lock().values().any(|s| s.owner.as_deref() == Some(owner))
+}
+
+/// 停掉这件后台的事名下插件开的几路（她 `agent.stop` 它、停下整件停掉它）：录音停、告诉插件（读的时候是 `ended`）。返回停了没有。
+pub fn stop_owned(app: &AppHandle, owner: &str) -> bool {
+    if !take_owned(owner) {
+        return false;
+    }
+    super::app_audio::refresh_bubble(app);
+    crate::foundation::catalog::live_changed();
+    true
+}
+
+/// [`stop_owned`] 不碰界面的那一半：拿掉这件事名下的几路（录音跟着停）、告诉插件。
+fn take_owned(owner: &str) -> bool {
+    let stopped: Vec<((String, String), Session)> = {
+        let mut sessions = lock();
+        let keys: Vec<(String, String)> = sessions
+            .iter()
+            .filter(|(_, s)| s.owner.as_deref() == Some(owner))
+            .map(|(k, _)| k.clone())
+            .collect();
+        keys.into_iter()
+            .filter_map(|k| sessions.remove(&k).map(|s| (k, s)))
+            .collect()
+    };
+    let any = !stopped.is_empty();
+    for ((plugin, session), s) in stopped {
+        let sink = s.sink.clone();
+        drop(s);
+        kotone_core::log::log(&format!(
+            "listen: plugin {plugin} {session} stopped with the background task {owner}"
+        ));
+        sink(Hearing::Ended(STOPPED_WITH_TASK.into()));
+    }
+    any
+}
+
+/// 测试里开一路不录音的（插件 `plugin` 的 `session`），像她的后台的事调工具开的那样记在 `owner` 名下（[`claim`]）。
+#[cfg(test)]
+pub(crate) fn open_owned_for_test(plugin: &str, session: &str, owner: &str) {
+    lock().insert(
+        (plugin.to_string(), session.to_string()),
+        Session {
+            name: plugin.to_string(),
+            source: ListenSource::Speaker,
+            apps: vec!["Discord.exe".into()],
+            local: false,
+            owner: None,
+            sink: std::sync::Arc::new(|_| {}),
+            _capture: Capture::None,
+            _workers: Vec::new(),
+        },
+    );
+    assert!(claim(&format!("{plugin}.speaker.start"), session, owner));
+}
+
+/// 测试里那一路停了（玩家点了停止、要听的程序退出了：插件下一次读到 ended）。
+#[cfg(test)]
+pub(crate) fn end_for_test(plugin: &str, session: &str) {
+    lock().remove(&(plugin.to_string(), session.to_string()));
 }
 
 /// 正在听的，给气泡：（插件的名字，哪一路，哪几个程序）。
@@ -478,6 +571,7 @@ fn start_session(
             source,
             apps: apps.clone(),
             local: model.local,
+            owner: None,
             sink,
             _capture: capture,
             _workers: vec![segment_worker, recognize_worker],
@@ -550,6 +644,51 @@ fn start_session(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// 第 4 步 6b：她的后台的事经同传的工具开的一路记在那件事名下（[`claim`]：只认那个插件自己的工具开的、开着的）；名下有
+    /// 这一路时停下把它算“名下有监听”（`subagents::has_listener`）；停掉那件事（“别听了”）时这一路一起停，插件收到 ended。
+    #[test]
+    fn a_background_task_owns_the_listening_it_opened_through_a_plugin() {
+        let ended = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = ended.clone();
+        let sink: HeardSink = std::sync::Arc::new(move |h: Hearing| {
+            if let Hearing::Ended(why) = h {
+                seen.lock().unwrap().push(why);
+            }
+        });
+        let key = ("interpreter".to_string(), "s-owned-test".to_string());
+        lock().insert(
+            key.clone(),
+            Session {
+                name: "同传".into(),
+                source: ListenSource::Speaker,
+                apps: vec!["Discord.exe".into()],
+                local: false,
+                owner: None,
+                sink,
+                _capture: Capture::None,
+                _workers: Vec::new(),
+            },
+        );
+        let task = "c-owned-test";
+        assert!(!owned_by(task));
+        // 别的插件的工具、没有这一路：不认
+        assert!(!claim("music.play", "s-owned-test", task));
+        assert!(!claim("interpreterx.speaker.start", "s-owned-test", task));
+        assert!(!claim("interpreter.speaker.start", "s-missing", task));
+        assert!(!owned_by(task));
+        assert!(claim("interpreter.speaker.start", "s-owned-test", task));
+        assert!(owned_by(task));
+        assert!(!owned_by("c-other"));
+        // 停掉别的事：不动它
+        assert!(!take_owned("c-other"));
+        assert!(lock().contains_key(&key));
+        // 停掉这件事：这一路一起停，插件收到 ended
+        assert!(take_owned(task));
+        assert!(!lock().contains_key(&key));
+        assert!(!owned_by(task));
+        assert_eq!(ended.lock().unwrap().as_slice(), [STOPPED_WITH_TASK]);
+    }
 
     /// 气泡上“谁在听”（ADR 056）：插件听麦克风的排最前、写明是哪个插件，标签换成“正在听你的麦克风”；她听的程序照以前的说法；
     /// 插件听的程序写明插件和程序；几路一起列；都没人听不显示。

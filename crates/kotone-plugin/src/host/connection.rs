@@ -1533,7 +1533,15 @@ impl Connection {
             )
             .await
             .map_err(|e| CallError::Failed(format!("插件断开了：{e}")))?;
-        tool_outcome(handle.await_response().await)
+        // 调用方不等了（她这一轮被停下、后台的事停了、调用的 future 被丢掉）：给插件发 `notifications/cancelled`，免得插件里那一次
+        // 还在等（例如同传的 read 等着下一句，会把后面的句子拿走）。超时 rmcp 自己发；正常拿到结果的不发。
+        let mut guard = CancelOnDrop {
+            peer: Some(self.peer.clone()),
+            id: handle.id.clone(),
+        };
+        let result = handle.await_response().await;
+        guard.peer = None;
+        tool_outcome(result)
     }
 
     /// 入口回调调插件的工具（[`super::PluginHost::call_method`]）：`_meta` 里带这一次的令牌；`revoked`（锁被收回、这一次结束）、
@@ -1591,6 +1599,31 @@ impl Connection {
         ));
         let _ = self.peer.send_notification(note.into()).await;
         None
+    }
+}
+
+/// 一次工具调用还没拿到回应就被丢掉时，给插件发 `notifications/cancelled`（[`Connection::call_tool_meta`]）。
+struct CancelOnDrop {
+    /// 拿到回应以后清掉（不发）。
+    peer: Option<Peer<RoleClient>>,
+    id: rmcp::model::RequestId,
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        let Some(peer) = self.peer.take() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let note = CancelledNotification::new(CancelledNotificationParam::new(
+            Some(self.id.clone()),
+            Some("调用方不等了（被停下或取消）".to_string()),
+        ));
+        runtime.spawn(async move {
+            let _ = peer.send_notification(note.into()).await;
+        });
     }
 }
 

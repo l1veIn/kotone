@@ -15,18 +15,20 @@ export interface OpenPage {
   /** 哪个插件的页面（知道时写上）：走插件桥的插件的 `ui://` 地址不一定只有一个插件给，两个服务器给了同一个地址时后端不猜
    * （ADR 066，`plugins/host/apps.rs` 的 `remote_owner`）。 */
   plugin?: string | null;
+  /** 标题（知道时写上：Kotone 自己画的卡片点开时是卡片自己的名字，例如“这局的同传”）；没写照页面登记的。 */
+  title?: string | null;
 }
 
 export const pluginPageStack = writable<OpenPage[]>([]);
 let counter = 0;
 
-function page(uri: string, params?: Record<string, unknown> | null, data?: unknown, plugin?: string | null): OpenPage {
-  return { uri, params: params ?? {}, data: data ?? null, key: ++counter, plugin: plugin ?? null };
+function page(uri: string, params?: Record<string, unknown> | null, data?: unknown, plugin?: string | null, title?: string | null): OpenPage {
+  return { uri, params: params ?? {}, data: data ?? null, key: ++counter, plugin: plugin ?? null, title: title ?? null };
 }
 
-/** 在右侧栏打开一个插件页面（换成新的一叠），切到“页面”标签。`plugin`：知道是哪个插件的页面时写上。 */
-export function openPluginPage(uri: string, params?: Record<string, unknown> | null, data?: unknown, plugin?: string | null): void {
-  pluginPageStack.set([page(uri, params, data, plugin)]);
+/** 在右侧栏打开一个插件页面（换成新的一叠），切到“页面”标签。`plugin`：知道是哪个插件的页面时写上；`title`：页面的标题不照登记的时写上。 */
+export function openPluginPage(uri: string, params?: Record<string, unknown> | null, data?: unknown, plugin?: string | null, title?: string | null): void {
+  pluginPageStack.set([page(uri, params, data, plugin, title)]);
   openRightSidebar();
   setRightSidebarTab("page");
 }

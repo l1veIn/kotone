@@ -147,49 +147,52 @@ fn ocr_backends(app: &AppHandle) -> Vec<Arc<dyn OcrBackend>> {
     engines.all(&settings)
 }
 
-/// 除了玩家谁做都一定被拒的，工具服务在问玩家之前就拒（不弹一张权限卡片、玩家点了允许再失败）：插件页面上替玩家对她说话的
-/// 按钮（ADR 061 第 3 期，`plugins::gate::PLAYER_CLICK_ONLY`：同传的开始 / 停止）。以前还有游戏配置里的两个开关
-/// （`profiles.save` / `profiles.delete`，ADR 069 第 4 期随 `profiles.*` 删了；这两个开关只在「设置 → 权限」里改）。
-fn player_only(caller: &kotone_core::catalog::Caller, tool: &str, _args: &Value) -> Option<String> {
-    crate::plugins::gate::click_only_refusal(caller, tool)
+/// 除了玩家谁做都一定被拒的，工具服务在问玩家之前就拒（不弹一张权限卡片、玩家点了允许再失败）。以前有插件页面上替玩家对她说话的
+/// 按钮（ADR 061 第 3 期，同传的开始 / 停止：第 4 步 6b 删了，首页改跑同传自带的自动化）、游戏配置里的两个开关（`profiles.save` /
+/// `profiles.delete`，ADR 069 第 4 期随 `profiles.*` 删了）；现在没有了，钩子留着（工具服务的接口）。
+fn player_only(
+    _caller: &kotone_core::catalog::Caller,
+    _tool: &str,
+    _args: &Value,
+) -> Option<String> {
+    None
 }
 
+/// 以前（6a）测“同传页面替玩家说话的按钮，外部 Agent 调在问之前就拒、它自己的页面照旧”。第 4 步 6b 这两个按钮
+/// （`interpreter.page.start / stop`）连同只读的 `interpreter.page.status` 都删了：外部 Agent 根本看不到、调不到（不用等到问玩家），
+/// 它自己的页面也调不到（首页改跑同传自带的自动化）。
 #[cfg(test)]
 #[test]
 fn page_buttons_that_speak_for_the_player_are_refused_before_asking() {
-    use kotone_core::catalog::Caller;
-    let agent = Caller::external_connection("Claude", "c-123");
-    // 第 4 步 6a 同传搬上插件桥：页面的三个按钮改名（以前 `interpreter.start / stop / status`，名字让给了“开始听”那几个新工具）
-    for tool in ["interpreter.page.start", "interpreter.page.stop"] {
-        let reason = player_only(&agent, tool, &serde_json::json!({})).expect(tool);
+    let manifest = kotone_plugin::Manifest::from_toml(kotone_plugin_interpreter::MANIFEST).unwrap();
+    let external: Vec<String> = hosted_tool_specs(&kotone_core::settings::Settings::default())
+        .iter()
+        .filter_map(|t| t["name"].as_str().map(str::to_string))
+        .collect();
+    assert!(
+        external.iter().any(|n| n == "interpreter.show"),
+        "{external:?}"
+    );
+    for tool in [
+        "interpreter.page.start",
+        "interpreter.page.stop",
+        "interpreter.page.status",
+    ] {
+        assert!(manifest.tools.iter().all(|t| t.name != tool), "{tool}");
         assert!(
-            reason.contains("同传") && reason.contains("玩家"),
-            "{reason}"
+            !external.iter().any(|n| n == tool),
+            "外部 Agent 的列表里没有 {tool}"
+        );
+        assert_eq!(
+            player_only(
+                &kotone_core::catalog::Caller::external_connection("Claude", "c-123"),
+                tool,
+                &serde_json::json!({})
+            ),
+            None,
+            "没有这个工具了：不用在这里拦"
         );
     }
-    assert_eq!(
-        player_only(&agent, "interpreter.page.status", &serde_json::json!({})),
-        None,
-        "只读的页面工具照旧（先问）"
-    );
-    assert_eq!(
-        player_only(
-            &Caller::plugin("interpreter"),
-            "interpreter.page.start",
-            &serde_json::json!({})
-        ),
-        None,
-        "它自己的页面照旧"
-    );
-    // 走插件桥以后它自己的页面调用记为玩家（`plugins::page_caller`）：一样不在这里拒
-    assert_eq!(
-        player_only(
-            &Caller::Player,
-            "interpreter.page.start",
-            &serde_json::json!({})
-        ),
-        None
-    );
 }
 
 /// 手动真机测试（`scripts/manual-e2e`）：**只在调试版、只在隔离的数据目录（设了 `KOTONE_HOME`）里**，启动 Kotone 时环境变量

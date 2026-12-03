@@ -76,12 +76,9 @@ pub struct Builtin {
 pub struct Legacy {
     /// 老格式的清单（`kotone-plugin-api`）：它的页面（外壳里的 Svelte）、推送、给她的规矩并进合成的老清单（[`BridgePlugin::new`]）。
     pub manifest: &'static str,
-    /// 结构化结果里交给外壳的那一项的键：`{"say": 一句话}` 替玩家对她说（`Host::player_says`，只在玩家刚在页面上点了的那一次
-    /// 放行）→ `said`；`{"push": 推送, "off": 关着时的话, "failed": 推不出去时的话}` 推送（`Host::push`，照老清单和玩家的开关）→
-    /// `shown`（/ `note`）；`{"event": {"kind", "data"}}` 报到现在在玩的游戏上（`Host::game_event`，没有在玩的不报）；
-    /// `{"listeners": 后台任务名, "pluginApps": [插件自己在听的程序]}`
-    /// → `listening`、`sessionListeners`（`Host::listening`、`Host::background_task_listeners`，都并上 `pluginApps`；任务没在跑时
-    /// `sessionListeners` 照旧是 null）。
+    /// 结构化结果里交给外壳的那一项的键：`{"push": 推送, "off": 关着时的话, "failed": 推不出去时的话}` 推送（`Host::push`，照老
+    /// 清单和玩家的开关）→ `shown`（/ `note`）；`{"event": {"kind", "data"}}` 报到现在在玩的游戏上（`Host::game_event`，没有在玩的
+    /// 不报）。6b 删了替玩家对她说一句（`{"say"}`，页面的开始改跑插件带的自动化）和旧页面的“正在听”（`{"listeners", "pluginApps"}`）。
     pub directive: &'static str,
     /// （工具，参数名）：调这个工具没写这个参数时照她的耳朵补上（只在听一个程序时就是它，`Host::listening`）。
     pub app_from_listening: &'static [(&'static str, &'static str)],
@@ -339,14 +336,15 @@ pub const BUILTINS: &[Builtin] = &[
         legacy: None,
     },
     // 同传（ADR 021 / 038 / 071，第 4 步 6a 从老插件表搬上来）：听某几个程序的声音、玩家的麦克风（每句发“听到一句”的事件）；
-    // 旧的 interpreter.show、推送“这局的同传”、同传页面（外壳里的 Svelte）、给她的规矩这一期照旧（[`Legacy`]）
+    // 6b：技能、MCP App 首页、自带的两条自动化（首页的“开始”跑它们）；旧的 interpreter.show、推送“这局的同传”、旧卡片这一期照旧
+    // （[`Legacy`]，6c 删）
     Builtin {
         manifest: kotone_plugin_interpreter::MANIFEST,
         server: kotone_plugin_interpreter::server,
         // 开始听：程序的声音和本体的 voice.listen.start 一样（listens-to-game-audio）；玩家的麦克风另一个标记
-        // （listens-to-microphone，默认先问）。interpreter.show 和以前一样（会在屏幕上显示字）。页面的开始 / 停止替玩家对她说一句、
-        // 发起她的一轮（以前没标：只给页面，页面上玩家点的不进询问规则；新清单写的是 `effect = "external"`，档位要有标记对得上，
-        // 照实标 submits-assistant-request——她、自动化、外部 Agent 都调不了它们，玩家看到的不变）
+        // （listens-to-microphone，默认先问）。interpreter.show 和以前一样（会在屏幕上显示字）。6b 删了页面替玩家对她说一句的
+        // interpreter.page.start / stop（submits-assistant-request）：首页的“开始”改跑自带的自动化。只给首页的“保存设置”照实标
+        // writes-settings（和音乐页换音质一样：页面调用记为玩家、不问，标记只让分级照实）
         side_effects: &[
             (
                 kotone_plugin_interpreter::TOOL_SPEAKER_START,
@@ -361,12 +359,8 @@ pub const BUILTINS: &[Builtin] = &[
                 &["speaks-or-shows-text"],
             ),
             (
-                kotone_plugin_interpreter::TOOL_PAGE_START,
-                &["submits-assistant-request"],
-            ),
-            (
-                kotone_plugin_interpreter::TOOL_PAGE_STOP,
-                &["submits-assistant-request"],
+                kotone_plugin_interpreter::TOOL_HOME_SAVE,
+                &["writes-settings"],
             ),
         ],
         data_egress: &[],
@@ -380,10 +374,9 @@ pub const BUILTINS: &[Builtin] = &[
             kotone_plugin_interpreter::TOOL_STOP,
             kotone_plugin_interpreter::TOOL_STATUS,
             kotone_plugin_interpreter::TOOL_SHOW,
-            // 只给页面的三个以前没标马上返回（照旧）
-            kotone_plugin_interpreter::TOOL_PAGE_STATUS,
-            kotone_plugin_interpreter::TOOL_PAGE_START,
-            kotone_plugin_interpreter::TOOL_PAGE_STOP,
+            // 只给首页的两个（和以前只给页面的 interpreter.page.* 一样不标马上返回）
+            kotone_plugin_interpreter::TOOL_HOME,
+            kotone_plugin_interpreter::TOOL_HOME_SAVE,
         ],
         // 听到的原文是别人（或者玩家自己）说的话：按不可信数据交给她
         untrusted: &[
@@ -831,9 +824,8 @@ fn fill_from_listening(legacy: &Legacy, tool: &str, arguments: &mut Value, scope
     }
 }
 
-/// 插件在结构化结果里写明要外壳做的（[`Legacy::directive`]）照做，结果换成搬上桥以前的样子：那一项去掉，`said` / `shown`（/
-/// `note`） / `listening`、`sessionListeners` 补上，整个对象给她、也给页面（以前的 `ToolResult::content`）。没写的原样返回。
-/// 替玩家说被拒（玩家没刚在页面上点）是失败，和以前一样。
+/// 插件在结构化结果里写明要外壳做的（[`Legacy::directive`]）照做，结果换成搬上桥以前的样子：那一项去掉，`shown`（/ `note`）
+/// 补上，整个对象给她、也给页面（以前的 `ToolResult::content`）。没写的原样返回。
 pub(crate) fn apply_legacy(
     legacy: &Legacy,
     scope: &dyn Host,
@@ -849,10 +841,6 @@ pub(crate) fn apply_legacy(
         out.structured_content = Some(content);
         return Ok(out);
     };
-    if let Some(text) = directive.get("say").and_then(Value::as_str) {
-        scope.player_says(text)?;
-        content["said"] = json!(text);
-    }
     if let Some(push) = directive.get("push") {
         let push: kotone_plugin_api::Push =
             serde_json::from_value(push.clone()).map_err(|e| format!("插件给的推送不对：{e}"))?;
@@ -881,29 +869,6 @@ pub(crate) fn apply_legacy(
         if let Some(playing) = scope.playing_game() {
             scope.game_event(&playing.game, kind, scope.plugin(), data, None);
         }
-    }
-    if let Some(task) = directive.get("listeners").and_then(Value::as_str) {
-        // 插件自己在听的程序（6a 里新工具也给她的后台的事：她当同传时用了它们，旧页面照样显示在听）并进她的耳朵和那个后台任务
-        let plugin_apps: Vec<String> = directive
-            .get("pluginApps")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let merge = |mut list: Vec<String>| {
-            for app in &plugin_apps {
-                if !list.iter().any(|a| a.eq_ignore_ascii_case(app)) {
-                    list.push(app.clone());
-                }
-            }
-            list
-        };
-        content["listening"] = json!(merge(scope.listening()));
-        content["sessionListeners"] = json!(scope.background_task_listeners(task).map(merge));
     }
     Ok(ToolResult::content(content))
 }
@@ -1438,13 +1403,15 @@ mod tests {
                 .map(|k| (k.plugin, k.info.name))
                 .collect()
         };
-        // 网易云音乐（第 4 步 4a）默认开：以前清单 [agent] 的那条规矩成了它的技能
+        // 网易云音乐（第 4 步 4a）默认开：以前清单 [agent] 的那条规矩成了它的技能；同传（第 4 步 6b）默认开，同样
+        let it = |id: &str| (id.to_string(), id.to_string());
         assert_eq!(
             names(&settings),
             [
-                ("game-library".to_string(), "game-library".to_string()),
-                ("voice-input".to_string(), "voice-input".to_string()),
-                ("music".to_string(), "music".to_string())
+                it("game-library"),
+                it("voice-input"),
+                it("music"),
+                it("interpreter")
             ]
         );
         settings
@@ -1454,21 +1421,21 @@ mod tests {
             .enabled = Some(false);
         assert_eq!(
             names(&settings),
-            [
-                ("voice-input".to_string(), "voice-input".to_string()),
-                ("music".to_string(), "music".to_string())
-            ]
+            [it("voice-input"), it("music"), it("interpreter")]
         );
         settings
             .plugins
             .entry("voice-input".into())
             .or_default()
             .enabled = Some(false);
-        assert_eq!(
-            names(&settings),
-            [("music".to_string(), "music".to_string())]
-        );
+        assert_eq!(names(&settings), [it("music"), it("interpreter")]);
         settings.plugins.entry("music".into()).or_default().enabled = Some(false);
+        assert_eq!(names(&settings), [it("interpreter")]);
+        settings
+            .plugins
+            .entry("interpreter".into())
+            .or_default()
+            .enabled = Some(false);
         assert!(names(&settings).is_empty());
         // 原神（第 4 步 5a）默认关：开了才有它的技能（以前清单 [agent] 的那条规矩）
         settings

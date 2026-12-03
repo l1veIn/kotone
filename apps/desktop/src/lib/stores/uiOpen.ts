@@ -17,7 +17,7 @@ import { get, writable } from "svelte/store";
 import { isTauri } from "../ipc";
 import { m } from "../paraglide/messages.js";
 import { pluginsStore, pluginText } from "../plugins";
-import { bridgeAppTitle, isBridgeAppUri, movedPage, pluginOfUri, viewOf } from "../pluginUi";
+import { bridgeAppTitle, isBridgeAppUri, isKotoneView, movedPage, pluginOfUri, viewOf } from "../pluginUi";
 import { companionName } from "./companion";
 import { openTarget } from "./navigation";
 import { openPluginPage, pluginPageStack, pushPluginPage } from "./pluginPages";
@@ -167,6 +167,8 @@ export function handleUiOpen(event: UiOpen): UiOpenOutcome | null {
     openTarget({ page: "plugin", id: event.plugin });
     return "shown";
   }
+  // Kotone 自己画的卡片（她的后台的事放的一行一行的卡片）只在聊天里点开：没有那张卡片的数据就没有可看的，认不出
+  if (isKotoneView(uri)) return null;
   const section = /^ui:\/\/kotone\/settings\/([a-z]+)$/.exec(uri)?.[1] ?? null;
   const plugin = section ? null
     : pluginOfUri(uri) ?? (isBridgeAppUri(uri) && !event?.thirdParty ? moved?.plugin ?? event?.plugin ?? null : null);

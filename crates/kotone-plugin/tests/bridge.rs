@@ -1317,6 +1317,42 @@ async fn timeouts(transport: Transport) {
 }
 both!(timeouts);
 
+/// 审查（第 4 步 6b）：调用方不等了（她这一轮被停下，调用的 future 被丢掉）——宿主给插件发 `notifications/cancelled`，插件里那一次
+/// 马上收掉（不会像同传的 read 那样还在等、把后面的句子拿走）。
+async fn a_dropped_call_is_cancelled_in_the_plugin(transport: Transport) {
+    let rig = rig(transport);
+    rig.call("whoami", json!({})).await;
+    let count = || async {
+        let n = rig
+            .call("sleep", json!({"count": true, "tag": "dropped-call"}))
+            .await;
+        n.as_str().unwrap_or("").to_string()
+    };
+    assert_eq!(count().await, "0");
+    let dropped = tokio::time::timeout(
+        Duration::from_millis(200),
+        rig.host.call_tool(
+            "bridge-test.sleep",
+            json!({"ms": 5000, "progress_ms": 100, "tag": "dropped-call"}),
+        ),
+    )
+    .await;
+    assert!(dropped.is_err(), "调用方不等了");
+    let start = Instant::now();
+    loop {
+        if count().await == "0" {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "插件里那一次还在睡：宿主没告诉它"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    rig.close().await;
+}
+both!(a_dropped_call_is_cancelled_in_the_plugin);
+
 // ---------------------------------------------------------------- 改自己的设置、“玩家开的”（第 4 步 4a）
 
 /// 宿主那边的清单接上的设置：第 2 版，一个数、一个 secret。
@@ -2944,9 +2980,17 @@ async fn listen(transport: Transport) {
     ended(Hearing::Ended("本地语音识别停了".into()));
     rig.wait_log(&format!("停了一路 {mic}：本地语音识别停了"))
         .await;
+    // 比的是交到插件钩子的先后（日志里的“第 n 个交到”）：插件的日志也是通知，宿主每条起一个任务处理，日志里的行序不一定是插件
+    // 写的先后（和上面“push mid”“back”一样）
+    rig.wait_log(&format!("听到 {mic} mic - -：最后一句")).await;
     let log = rig.log();
-    let last = log.find("：最后一句").expect("最后一句交给了插件");
-    let end = log.find(&format!("停了一路 {mic}")).unwrap();
+    let nth = |text: &str| -> usize {
+        let line = log.lines().find(|l| l.contains(text)).unwrap();
+        let tail = &line[line.find("（第 ").unwrap() + "（第 ".len()..];
+        tail[..tail.find(' ').unwrap()].parse().unwrap()
+    };
+    let last = nth("：最后一句");
+    let end = nth(&format!("停了一路 {mic}"));
     assert!(last < end, "结束在它前面的句子之后：{log}");
     let out = rig.call("raw", stop(&mic)).await;
     assert_eq!(error_of(&out), Some("not_yours"), "{out}");

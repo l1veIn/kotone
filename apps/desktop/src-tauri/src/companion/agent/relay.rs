@@ -139,7 +139,15 @@ fn prompt_skipped_notice(name: &str) -> Message {
 /// `ask()` 交给她的那条消息。来源是 `automation`：界面当系统消息显示；算游戏里的入口（开口说）；不是玩家亲口说的，
 /// 这一轮不能交给后台（ADR 030 第 2 节）。触发它的游戏事件按数据附上（里面可能有别人起的名字；话里不能带，
 /// `ProgramAction::check_ask` 查过了）。
-fn ask_message(name: &str, text: &str, event: Option<&kotone_core::bus::Event>) -> Message {
+///
+/// `for_player`（第 4 步 6b，`automation::program::asks_for_player`）：玩家刚点了 Kotone 自带插件的自动化，它替玩家说这一句——写明
+/// 是玩家点的、照玩家亲口说的办；来源照旧 `automation`，这一轮算不算玩家的话由 [`asked_for_player`] 认（`turn.rs`）。
+fn ask_message(
+    name: &str,
+    text: &str,
+    event: Option<&kotone_core::bus::Event>,
+    for_player: bool,
+) -> Message {
     let why = match event {
         Some(e) => format!(
             "因为游戏事件 {} 触发，请照下面这句做；触发它的事件见附件",
@@ -147,8 +155,15 @@ fn ask_message(name: &str, text: &str, event: Option<&kotone_core::bus::Event>) 
         ),
         None => "被运行，请照下面这句做".to_string(),
     };
+    let head = if for_player && event.is_none() {
+        format!(
+            "（系统消息：玩家刚点了自动化「{name}」，它替玩家说了下面这句；照玩家亲口说的办。）"
+        )
+    } else {
+        format!("（系统消息，不是玩家说的话：自动化「{name}」{why}。）")
+    };
     Message::User {
-        text: format!("（系统消息，不是玩家说的话：自动化「{name}」{why}。）\n{text}"),
+        text: format!("{head}\n{text}"),
         // 附件本来就按数据块交给模型（`render_user`）；里面有别人说的原话的（事件上 `untrusted`，ADR 057 第 4 期）
         // 标签里再说一句只当数据
         attachments: event
@@ -173,13 +188,14 @@ fn ask_message(name: &str, text: &str, event: Option<&kotone_core::bus::Event>) 
 /// 在聊天里留一句（照 `when_free.rs` 排着，不悄悄丢；共享资源评估第二节第 9 条），返回 false。等的时候程序被停下
 /// （`stopped`）就什么都不发，返回错误（脚本引擎记成“已取消”）。0.1 旧助手没有她：报错。
 /// 两道护栏和每局 3 次由调用方（`DesktopHost::ask`）先查。`caller` 是这条自动化：她这一轮花的钱记给它（ADR 067，
-/// [`asked_by`]）。
+/// [`asked_by`]）。`for_player`：玩家刚点了它、它替玩家说（[`ask_message`]、[`asked_for_player`]）。
 pub async fn ask_from_automation(
     app: &AppHandle,
     caller: &kotone_core::catalog::Caller,
     name: &str,
     text: &str,
     event: Option<&kotone_core::bus::Event>,
+    for_player: bool,
     stopped: impl Fn() -> bool,
 ) -> Result<bool, String> {
     store(app)?;
@@ -200,25 +216,63 @@ pub async fn ask_from_automation(
         }
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     }
-    let message = ask_message(name, text, event);
-    if let Message::User { at_ms, .. } = &message {
-        remember_asker(*at_ms, caller.clone());
-    }
+    let message = hand_over(caller, name, text, event, for_player);
     send_message(app, message)?;
     log::log(&format!("automation {name}: 交给她了"));
     Ok(true)
 }
 
+/// `ask()` 交给她的那条消息（[`ask_message`]），记下是哪条自动化交的、是不是替玩家说的（[`remember_asker`]）。
+fn hand_over(
+    caller: &kotone_core::catalog::Caller,
+    name: &str,
+    text: &str,
+    event: Option<&kotone_core::bus::Event>,
+    for_player: bool,
+) -> Message {
+    let for_player = for_player && event.is_none();
+    let message = ask_message(name, text, event, for_player);
+    if let Message::User { at_ms, .. } = &message {
+        remember_asker(*at_ms, caller.clone(), for_player);
+    }
+    message
+}
+
+/// 测试里走 [`ask_from_automation`] 交出去的那一段（[`hand_over`]），回这条消息进了主会话算不算玩家的话（[`counts_as_players`]，
+/// `turn.rs` 照它认）和交给她的正文。
+#[cfg(test)]
+pub(crate) fn hand_over_for_test(
+    caller: &kotone_core::catalog::Caller,
+    name: &str,
+    text: &str,
+    event: Option<&kotone_core::bus::Event>,
+    for_player: bool,
+) -> (bool, String) {
+    let Message::User {
+        source,
+        at_ms,
+        text,
+        ..
+    } = hand_over(caller, name, text, event, for_player)
+    else {
+        unreachable!()
+    };
+    (counts_as_players(&source, at_ms), text)
+}
+
 /// 最近几次 `ask()` 交给她的那句话（按它的时刻）是哪条自动化交的：她跑那一轮花的钱记给它（ADR 067）。只记最近
 /// [`ASKERS_KEPT`] 条（交出去以后很快就会跑）。
-static ASKERS: std::sync::Mutex<std::collections::VecDeque<(u64, kotone_core::catalog::Caller)>> =
-    std::sync::Mutex::new(std::collections::VecDeque::new());
+/// 第三项：是不是替玩家说的（[`asked_for_player`]）。
+#[allow(clippy::type_complexity)]
+static ASKERS: std::sync::Mutex<
+    std::collections::VecDeque<(u64, kotone_core::catalog::Caller, bool)>,
+> = std::sync::Mutex::new(std::collections::VecDeque::new());
 const ASKERS_KEPT: usize = 32;
 
-fn remember_asker(at_ms: u64, caller: kotone_core::catalog::Caller) {
+fn remember_asker(at_ms: u64, caller: kotone_core::catalog::Caller, for_player: bool) {
     let mut askers = ASKERS.lock().unwrap();
-    askers.retain(|(at, _)| *at != at_ms);
-    askers.push_back((at_ms, caller));
+    askers.retain(|(at, ..)| *at != at_ms);
+    askers.push_back((at_ms, caller, for_player));
     while askers.len() > ASKERS_KEPT {
         askers.pop_front();
     }
@@ -231,8 +285,27 @@ pub(super) fn asked_by(at_ms: u64) -> Option<kotone_core::catalog::Caller> {
         .unwrap()
         .iter()
         .rev()
-        .find(|(at, _)| *at == at_ms)
-        .map(|(_, caller)| caller.clone())
+        .find(|(at, ..)| *at == at_ms)
+        .map(|(_, caller, _)| caller.clone())
+}
+
+/// 在 `at_ms` 交给她的那句话是不是玩家刚点了 Kotone 自带插件的自动化、它替玩家说的（第 4 步 6b，ADR 071“页面上的开始”）：是的话
+/// 这一轮照玩家亲口说的办（`turn.rs`：能交给后台、能标“玩家开的”）。不是、或者早忘了：false（保守）。
+pub(super) fn asked_for_player(at_ms: u64) -> bool {
+    ASKERS
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|(at, ..)| *at == at_ms)
+        .is_some_and(|(_, _, for_player)| *for_player)
+}
+
+/// 进了主会话的一条用户消息算不算玩家的话（这一轮能交给后台、能标“玩家开的”）：玩家亲口说的；还有玩家刚点了 Kotone 自带插件的
+/// 自动化、它 `ask()` 替玩家说的那句（[`asked_for_player`]，第 4 步 6b）。
+pub(super) fn counts_as_players(source: &str, at_ms: u64) -> bool {
+    kotone_agent::subagents::is_player_source(source)
+        || (source == "automation" && asked_for_player(at_ms))
 }
 
 /// 只把一条消息记进某段对话（不调用模型）；那段对话恰好在跑就作为插话交给它，她正忙就排着（`when_free.rs`）。
@@ -446,7 +519,7 @@ mod tests {
             attachments,
             source,
             ..
-        } = ask_message("突破口", "看看对面谁是突破口", Some(&event))
+        } = ask_message("突破口", "看看对面谁是突破口", Some(&event), false)
         else {
             panic!()
         };
@@ -462,7 +535,7 @@ mod tests {
         );
         let Message::User {
             text, attachments, ..
-        } = ask_message("突破口", "看看", None)
+        } = ask_message("突破口", "看看", None, false)
         else {
             panic!()
         };
@@ -475,11 +548,11 @@ mod tests {
     fn a_turn_asked_by_an_automation_is_spent_by_it() {
         use kotone_core::catalog::caller::{Author, Caller};
         let asker = Caller::automation("lol.enemy-item", Author::Plugin { id: "lol".into() });
-        let Message::User { at_ms, .. } = ask_message("敌方出装", "看看对面出了什么", None)
+        let Message::User { at_ms, .. } = ask_message("敌方出装", "看看对面出了什么", None, false)
         else {
             panic!()
         };
-        remember_asker(at_ms, asker.clone());
+        remember_asker(at_ms, asker.clone(), false);
         let asked = Message::User {
             text: String::new(),
             attachments: Vec::new(),
@@ -502,7 +575,7 @@ mod tests {
             Caller::companion()
         );
         for i in 0..ASKERS_KEPT as u64 {
-            remember_asker(at_ms + 1 + i, Caller::companion());
+            remember_asker(at_ms + 1 + i, Caller::companion(), false);
         }
         assert_eq!(asked_by(at_ms), None, "只记最近几条");
     }
@@ -520,7 +593,7 @@ mod tests {
         .unwrap();
         assert!(event.untrusted);
         let Message::User { attachments, .. } =
-            ask_message("同传提醒", "看看队友说了什么", Some(&event))
+            ask_message("同传提醒", "看看队友说了什么", Some(&event), false)
         else {
             panic!()
         };
@@ -569,7 +642,12 @@ mod tests {
                     .unwrap()
                     .clone(),
             );
-        let message = ask_message("游戏关了就整理这一局", "请整理这一局的复盘", Some(&event));
+        let message = ask_message(
+            "游戏关了就整理这一局",
+            "请整理这一局的复盘",
+            Some(&event),
+            false,
+        );
         let Message::User {
             text,
             attachments,
@@ -594,7 +672,7 @@ mod tests {
                 id: library::ID.into(),
             },
         );
-        remember_asker(*at_ms, recap.clone());
+        remember_asker(*at_ms, recap.clone(), false);
         let spender = spender_of(&message);
         assert_eq!(spender, Some(recap));
         assert_eq!(
@@ -602,6 +680,69 @@ mod tests {
             SourceGroup::Plugin {
                 id: library::ID.into()
             }
+        );
+    }
+
+    /// 第 4 步 6b（ADR 071“页面上的开始”）：玩家在同传首页点了“开始”，跑的是同传自带的“开始听队友”，它 `ask()` 替玩家说的那句——
+    /// 写明是玩家点的（不写“不是玩家说的话”），这一轮算玩家的话（[`asked_for_player`]：能派标“玩家开的”后台的事）；花的钱照旧记给
+    /// 这条自动化，「用量」页归在同传名下（ADR 071 验收第 4 条）。同一句不是玩家点的（事件触发、第三方的）照旧是系统消息、不算。
+    #[test]
+    fn a_player_run_interpreter_ask_counts_as_the_player_s_words_and_bills_the_interpreter() {
+        use kotone_core::catalog::{Author, Caller};
+        use kotone_core::usage::SourceGroup;
+        let listen = Caller::automation(
+            format!(
+                "{}.{}",
+                kotone_plugin_interpreter::ID,
+                kotone_plugin_interpreter::AUTOMATION_LISTEN
+            ),
+            Author::Plugin {
+                id: kotone_plugin_interpreter::ID.into(),
+            },
+        );
+        let message = ask_message(
+            "开始听队友",
+            "帮我跑同传：听现在的游戏里队友说的话",
+            None,
+            true,
+        );
+        let Message::User {
+            text,
+            source,
+            at_ms,
+            ..
+        } = &message
+        else {
+            panic!()
+        };
+        assert_eq!(source, "automation");
+        assert!(text.contains("玩家刚点了自动化「开始听队友」"), "{text}");
+        assert!(!text.contains("不是玩家说的话"), "{text}");
+        assert!(
+            text.ends_with("帮我跑同传：听现在的游戏里队友说的话"),
+            "{text}"
+        );
+        remember_asker(*at_ms, listen.clone(), true);
+        assert!(asked_for_player(*at_ms));
+        let spender = spender_of(&message);
+        assert_eq!(spender, Some(listen));
+        assert_eq!(
+            SourceGroup::of(spender.as_ref()),
+            SourceGroup::Plugin {
+                id: kotone_plugin_interpreter::ID.into()
+            }
+        );
+        // 不是玩家点的：照旧
+        let other = ask_message("开始听队友", "帮我跑同传", None, false);
+        let Message::User { text, at_ms, .. } = &other else {
+            panic!()
+        };
+        assert!(text.starts_with("（系统消息，不是玩家说的话"), "{text}");
+        remember_asker(*at_ms + 7, Caller::companion(), false);
+        assert!(!asked_for_player(*at_ms + 7));
+        assert!(
+            !asked_for_player(*at_ms + 1_000_000),
+            "认不出的不算（保守）"
         );
     }
 
