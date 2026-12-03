@@ -35,6 +35,19 @@ export function thirdPartyText(i18n: PluginMessages | null | undefined, text: st
   return text;
 }
 
+/**
+ * 插件报的数据开关用不了的原因（`kotone/source.status` 的 `reason`）换成界面语言的：整句是键就整句换；“固定的一句（细节）”只换括号
+ * 前面那句，括号里的（系统错误这类）照原样（插件标准 5.2，第 4 步 5b）。
+ */
+export function sourceReasonText(i18n: PluginMessages | null | undefined, raw: string, locale: string = currentLocale()): string {
+  const whole = thirdPartyText(i18n, raw, locale);
+  if (whole !== raw) return whole;
+  const split = /^([\s\S]*?)（([^（）]*)）$/.exec(raw);
+  if (!split) return raw;
+  const head = thirdPartyText(i18n, split[1], locale);
+  return head === split[1] ? raw : `${head} (${split[2]})`;
+}
+
 /** 一个插件自己的文字：第三方的 `remote.i18n`；走插件桥的内置插件（游戏库，ADR 069 第 4 期）的 `bridge.i18n`。都没有是 null。 */
 export function pluginMessagesOf(plugin: PluginInfo | null | undefined): PluginMessages | null {
   const p = plugin as { remote?: { i18n?: PluginMessages | null } | null; bridge?: { i18n?: PluginMessages | null } | null } | null | undefined;

@@ -30,8 +30,8 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "apps/desktop/src/lib/pluginUi.ts",
-        3,
-        "老插件（英雄联盟、CS2、原神）的界面由宿主编进来；各自重做成插件桥的 MCP App 那一期删",
+        2,
+        "老插件（英雄联盟、CS2）的界面由宿主编进来；各自重做成插件桥的 MCP App 那一期删（原神第 4 步 5b 删了）",
     ),
     (
         "apps/desktop/src/lib/agentChat/PluginCard.svelte",

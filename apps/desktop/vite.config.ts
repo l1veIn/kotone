@@ -39,9 +39,7 @@ function mcpAppsDevServer(): Plugin {
     const top = fileURLToPath(new URL(`../../plugins/${plugin}/app/${page}.html`, import.meta.url));
     const single = existsSync(top) ? top : fileURLToPath(new URL(`../../plugins/${plugin}/app/cards/${page}.html`, import.meta.url));
     if (existsSync(single)) {
-      // 界面还在外壳里的那一期（第 4 步 5a 的原神）：messages/en.json 是外壳的 plugin_<id>_* 文案，插件自己的在 messages/bridge/en.json
-      const bridged = fileURLToPath(new URL(`../../plugins/${plugin}/messages/bridge/en.json`, import.meta.url));
-      const en = existsSync(bridged) ? bridged : fileURLToPath(new URL(`../../plugins/${plugin}/messages/en.json`, import.meta.url));
+      const en = fileURLToPath(new URL(`../../plugins/${plugin}/messages/en.json`, import.meta.url));
       const messages = existsSync(en) ? { en: JSON.parse(readFileSync(en, "utf8")) } : {};
       return readFileSync(single, "utf8").replace("/*KOTONE_MESSAGES*/{}", () => JSON.stringify(messages).replaceAll("</", "<\\/"));
     }

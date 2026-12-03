@@ -260,7 +260,7 @@ uri = "ui://farm/mini"
 - 页面拿到的宿主信息照 MCP Apps（协议 `2026-01-26`）原样：`ui/initialize` 的结果里有 `hostContext`——`theme`（`light` / `dark`）、`locale`、`displayMode`、`containerDimensions`、`styles.variables`（MCP Apps 的标准 CSS 变量名，例如 `--color-text-primary`、`--color-background-secondary`、`--font-sans`，Kotone 承诺长期不改名）。玩家换主题、换配色时宿主发 `ui/notifications/host-context-changed`（只带变了的字段）。**换界面语言等于整个窗口重新加载**：页面被关掉、重新加载后重新握手，从新的 `hostContext` 里拿到新的 `locale`，宿主**不另发** `host-context-changed`。
 - 关掉页面以前宿主一定先发 `ui/resource-teardown`（请求），等你回（最多约 1.5 秒）再拿掉页面：要存的东西在这时存。换界面语言（整个窗口重新加载）前宿主也尽力发一次、最多等约 0.5 秒。**玩家直接关掉窗口、退出 Kotone 时不保证你收得到 teardown**（宿主只尽力发出去，不等），别把只在 teardown 里存的东西当成一定存得下。
 - 页面调工具（`tools/call`）只能调**你自己的**、`visible_to` 里有 `page` 的工具，别的回错误；调了算“玩家在页面上点的”（不算你的进程，也不算伙伴）。页面不能冒充别的插件：宿主按“这个页面是哪个插件给的”认，不听页面自己说。
-- 第一版不支持 `ui/message` 和 `ui/update-model-context`：都回错误，什么都不存、不进伙伴的上下文（宿主能力里也不声明）；`ui/open-link` 打开系统浏览器前先问玩家。
+- 第一版不支持 `ui/message` 和 `ui/update-model-context`：都回错误，什么都不存、不进伙伴的上下文（宿主能力里也不声明）；`ui/open-link` 打开系统浏览器前先问玩家。Kotone 自己的设置页只开放一小张白名单（不开浏览器、不问，在 Kotone 里切过去）：现在只有「设置 → 权限」`ui://kotone/settings/permissions`（例如告诉玩家去打开某个游戏的“允许自动化输入”）；所有插件同一条规矩，别的 `ui://kotone/settings/…` 回错误。
 - 侧栏（ADR 066 第 3 期）：`[sidebar]` 的页面放在 Kotone 左侧栏底部，`displayMode: "inline"`，很矮——`containerDimensions` 里写着 `maxHeight`（现在是 96 px），超出的截掉，不给“展开”；页面上面一行小字是插件的名字（第三方插件标“第三方”），点了打开插件页。同一时间只给一个插件：玩家在插件的设置里选的（设置 `ui.sidebarApp`）；没选过就给先开的那个——这个窗口里先放上去的那个一直放着（直到它不能放了），这一条不存：重开 Kotone 以后按插件列表的顺序挑（第三方插件是加进 `mcp.json` 的顺序）。要开着、信任了才放得上去；放不上去或页面打不开时那一块不显示。Kotone 自己带的插件也在这里一起排（第 4 步 4b：网易云的小播放条），排在第三方前面，所以没选过时是它；它们不标来源，一放上就加载，报高度 0 时那一块收起来（位置还是它的，例如网易云没在放歌时；第三方插件的设置里照实说“现在是它的、没东西显示时收着”）。左侧栏收成图标栏时内置插件的照旧放着：宿主信息的 `containerDimensions.width` 只有 40px 左右，页面自己画成一个小按钮（网易云：在放的时候一个声波图标，悬停看歌名，点了去插件页）。规矩和别的页面一样（宿主信息、换主题通知、关前 teardown、页面调工具、CSP）。`[sidebar]` 的页面不当整页放进插件页的切换里。左侧栏收成图标栏时不显示。
 
 #### `[settings]` 设置
@@ -489,7 +489,7 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 | `kotone/event.emit` | `event`（全名）、`data`（对象，默认 `{}`）、可选 `game`（游戏配置 id）、`match`（这一局的编号）、`gameTime`（秒） | `{ "id": "evt_…", "seq": 12 }` |
 | `kotone/state.put` | `value`（对象）、可选 `namespace`（只能是自己的 id） | `{}` |
 | `kotone/state.patch` | `patch`（对象，RFC 7386）、可选 `namespace` | `{}` |
-| `kotone/source.status` | `source`（`[[sources]]` 里的 id）、`available`（布尔）、可选 `reason` | `{}` |
+| `kotone/source.status` | `source`（`[[sources]]` 里的 id）、`available`（布尔）、可选 `reason` | `{}`；不可用时插件页上面一行写明哪个开关用不了、`reason`。`reason` 照你的 `messages/` 翻译（整句当键）；带系统错误这类不能翻的细节时写成“固定的一句（细节）”——全角括号放在最后，宿主只翻译括号前面那句，括号里的原样显示 |
 | `kotone/secret.get` | `name`（短名，不带插件 id） | `{ "value": "…" \| null }` |
 | `kotone/secret.set` | `name`、`value`（字符串；`null` = 删掉） | `{}` |
 | `kotone/download` | `url`（`https://`）、`dest`（`data/…` 或 `cache/…`，相对你的插件目录，不许 `..`）、可选 `sha256` | `{ "path": "完整路径" }`。插件的下载排插件自己的队（一次一个），不占玩家下模型的名额；插件停了、崩了就取消（下了一半的留着，下次接着下） |
@@ -604,7 +604,7 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 | `elicitation/create` | 映射到“问玩家”（`ask_player`），走第三方输出的第一档授权。表单里不许要密码和 Key（要凭据用 `[settings]` 的 `secret`） |
 | `sampling/createMessage` | 不声明。插件要叫伙伴，只能经自带的自动化 `ask()`（第二档，默认关，会花钱） |
 | MCP Apps 的 `ui/message`、`ui/update-model-context` | 第一版不支持（回错误） |
-| `ui/open-link` | 打开系统浏览器前先问玩家 |
+| `ui/open-link` | 打开系统浏览器前先问玩家；`ui://kotone/settings/permissions`（白名单）在 Kotone 里打开「设置 → 权限」 |
 | `roots` | 不声明 |
 | `notifications/message`（日志） | 收进你自己的 `logs/` |
 

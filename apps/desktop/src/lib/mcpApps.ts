@@ -107,8 +107,19 @@ export async function callAppTool(plugin: string, name: string, args: Record<str
   return toCallToolResult(await pluginCall(plugin, tool, args));
 }
 
-/** App 让宿主打开一个链接：外链交给系统浏览器；本插件的 `ui://kotone/<插件>/<页面>?参数` 在 Kotone 里打开。 */
-export function parseAppLink(url: string, plugin: string): { kind: "external"; url: string } | { kind: "page"; uri: string; params: Record<string, string> } | null {
+/**
+ * App 能打开的 Kotone 自己的设置页（`ui://kotone/settings/<分页>`，第 4 步 5b）：一小张白名单，所有插件（第三方也一样）同一套。
+ * 现在只有「设置 → 权限」（原神页面上“去「设置 → 权限」”打开允许自动化输入）。别的 Kotone 页面不让 App 打开。
+ */
+export const APP_SETTINGS_LINKS = ["permissions"] as const;
+export type AppSettingsLink = (typeof APP_SETTINGS_LINKS)[number];
+
+/** App 让宿主打开一个链接：外链交给系统浏览器；本插件的 `ui://kotone/<插件>/<页面>?参数` 在 Kotone 里打开；白名单里的 Kotone
+ * 设置页（[`APP_SETTINGS_LINKS`]）在 Kotone 里切过去。 */
+export function parseAppLink(url: string, plugin: string): { kind: "external"; url: string } | { kind: "page"; uri: string; params: Record<string, string> }
+  | { kind: "settings"; tab: AppSettingsLink } | null {
+  const settings = /^ui:\/\/kotone\/settings\/([a-z-]+)$/.exec(url)?.[1];
+  if (settings !== undefined) return (APP_SETTINGS_LINKS as readonly string[]).includes(settings) ? { kind: "settings", tab: settings as AppSettingsLink } : null;
   const page = new RegExp(`^(ui://kotone/${plugin}/[a-z0-9-]+)(?:\\?(.*))?$`).exec(url);
   if (page) return { kind: "page", uri: page[1], params: Object.fromEntries(new URLSearchParams(page[2] ?? "")) };
   try {

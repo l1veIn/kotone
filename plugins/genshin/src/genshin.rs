@@ -44,6 +44,20 @@ pub const WATCH: Duration = Duration::from_secs(30);
 pub const ORIGINAL: &str = "original.json";
 /// 设置里的字段：BetterGI 的目录。
 pub const SETTING_PATH: &str = crate::upgrade::PATH;
+/// 没找到 BetterGI 时数据源 `bettergi` 用不了的原因（插件页上面那一行，宿主照插件的翻译换；字一个没改，5b 抽成常量给英文测试认）。
+pub const NOT_FOUND_REASON: &str = "没找到 BetterGI：在插件的设置里填它的目录（有 BetterGI.exe 的那个），或者装在常见位置（例如 D:\\BetterGI）";
+
+/// 开不了接收 BetterGI 通知的本机端口时数据源 `bettergi` 用不了的原因：固定的一句（宿主照插件的翻译换）。
+pub const PORT_REASON: &str = "开不了接收 BetterGI 通知的本机端口";
+
+/// [`PORT_REASON`] 加上括号里的系统错误（全角括号：宿主只翻译括号前面那句，括号里的照原样，插件标准 5.2 `source.status`）。
+pub fn port_reason(error: &str) -> String {
+    if error.is_empty() {
+        PORT_REASON.to_string()
+    } else {
+        format!("{PORT_REASON}（{error}）")
+    }
+}
 
 pub fn now_ms() -> u64 {
     SystemTime::now()
@@ -712,14 +726,8 @@ impl Genshin {
         let listening = self.listening.load(Ordering::SeqCst);
         let error = self.server_error.lock().unwrap().clone();
         let source = match (install, listening) {
-            (None, _) => (
-                false,
-                Some("没找到 BetterGI：在插件的设置里填它的目录（有 BetterGI.exe 的那个），或者装在常见位置（例如 D:\\BetterGI）".to_string()),
-            ),
-            (Some(_), false) => (
-                false,
-                Some(format!("开不了接收 BetterGI 通知的本机端口：{error}")),
-            ),
+            (None, _) => (false, Some(NOT_FOUND_REASON.to_string())),
+            (Some(_), false) => (false, Some(port_reason(&error))),
             (Some(_), true) => (true, None),
         };
         let changed = self.source.lock().unwrap().as_ref() != Some(&source);

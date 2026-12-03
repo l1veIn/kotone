@@ -1,6 +1,6 @@
 //! 原神（第 4 步 5a，ADR 068）从老插件表搬上插件桥：她、自动化、外部 Agent、插件页在老表里看到的原神和以前逐格一样——工具、
 //! 副作用标记（询问规则照它）、给谁、马上返回没有、可不可信、要哪个数据开关；数据开关关着时工具不出现、调了回以前那句；数据开关、
-//! 风险说明、许可照清单；首页（5a 还在外壳里）照旧打得开；以前推送的卡片地址显示成插件的卡片。
+//! 风险说明、许可照清单；首页 5b 搬进插件（以前的地址改到插件的首页）；以前推送的卡片地址显示成插件的卡片。
 
 use super::*;
 use kotone_plugin_api::Visibility;
@@ -98,11 +98,11 @@ fn genshin_tools_keep_their_old_cells() {
     assert_eq!(run.effect().as_str(), "game");
 }
 
-/// 老表里的清单：名字、说明、默认关；数据开关“驱动 BetterGI”（风险说明在它上面，默认开）和许可照新清单；首页（外壳里的
-/// Svelte，5b 搬进插件）照旧列着、要“驱动 BetterGI”；以前推送的卡片地址显示成插件的卡片；关联原神（和以前的老清单
-/// `games = ["genshin"]` 一样，5a 审查：搬上桥时丢了）。
+/// 老表里的清单：名字、说明、默认关；数据开关“驱动 BetterGI”（风险说明在它上面，默认开）和许可照新清单；关联原神（和以前的老清单
+/// `games = ["genshin"]` 一样，5a 审查：搬上桥时丢了）。首页 5b 搬进插件（ADR 068“文件挪到哪”）：老表里不再列外壳的页面，插件页照
+/// 清单 `[[pages]]` 放插件自己的首页；以前的首页地址和以前推送的卡片地址都改到插件的（`ui.open`、旧对话里的卡片）。
 #[test]
-fn the_old_manifest_carries_sources_notices_and_the_shell_home_page() {
+fn the_old_manifest_carries_sources_notices_and_the_moved_home_page() {
     let m = adapter().manifest();
     let bridge = kotone_plugin::Manifest::from_toml(kotone_plugin_genshin::MANIFEST).unwrap();
     assert_eq!(m.name, "原神");
@@ -123,23 +123,40 @@ fn the_old_manifest_carries_sources_notices_and_the_shell_home_page() {
     assert!(source.risk.contains("米哈游"), "{}", source.risk);
     assert_eq!(m.notices.len(), 1);
     assert_eq!(m.notices[0].title, "BetterGI（GPL-3.0）");
-    assert_eq!(m.pages.len(), 1);
-    assert_eq!(m.pages[0].uri, kotone_plugin_genshin::HOME_PAGE);
-    assert_eq!(m.pages[0].title, "原神");
-    assert_eq!(m.pages[0].needs, ["bettergi"]);
+    // 外壳里的页面删完了（5b）：老表不列页面，首页是插件清单里的
+    assert!(m.pages.is_empty(), "{:?}", m.pages);
+    assert_eq!(
+        page_of(kotone_plugin_genshin::HOME_PAGE),
+        Some((kotone_plugin_genshin::ID.to_string(), "原神".to_string()))
+    );
     assert_eq!(
         moved_page("ui://kotone/genshin/run"),
         Some(kotone_plugin_genshin::RUN_CARD)
     );
+    assert_eq!(
+        moved_page("ui://kotone/genshin/home"),
+        Some(kotone_plugin_genshin::HOME_PAGE),
+        "她的 ui.open、热键记着的旧首页地址落到插件的首页"
+    );
     let described = describe(find(kotone_plugin_genshin::ID).unwrap());
-    assert_eq!(described["pages"], json!([]), "首页 5b 才搬进插件");
+    assert_eq!(
+        described["pages"],
+        json!([{"uri": kotone_plugin_genshin::HOME_PAGE, "title": "原神"}])
+    );
     assert_eq!(
         described["oldPages"],
-        json!({"ui://kotone/genshin/run": kotone_plugin_genshin::RUN_CARD})
+        json!({
+            "ui://kotone/genshin/run": kotone_plugin_genshin::RUN_CARD,
+            "ui://kotone/genshin/home": kotone_plugin_genshin::HOME_PAGE,
+        })
     );
     assert_eq!(
         described["i18n"]["messages"]["en"]["驱动 BetterGI"],
         "Drive BetterGI"
+    );
+    assert_eq!(
+        described["i18n"]["messages"]["en"]["最近的运行"], "Recent runs",
+        "首页的字也在插件的翻译里"
     );
 }
 

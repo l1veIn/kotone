@@ -1773,7 +1773,6 @@ visible_to = ["page"]
             messages: &[],
             skills: &[],
             old_pages: &[],
-            shell_pages: &[],
             needs: &[],
             games: &[],
         }];

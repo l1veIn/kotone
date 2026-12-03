@@ -280,11 +280,66 @@ fn the_manifest_is_valid_and_the_crate_only_depends_on_the_bridge() {
     assert_eq!(manifest.notices.len(), 1);
     let cards: Vec<&str> = manifest.cards.iter().map(|c| c.uri.as_str()).collect();
     assert_eq!(cards, [genshin::RUN_CARD]);
-    assert!(manifest.pages.is_empty(), "首页 5b 才搬进插件");
+    // 首页 5b 搬进插件（ADR 068“文件挪到哪”）：清单 [[pages]]；以前外壳里的首页、以前推送的卡片照旧地址表改过来
+    let pages: Vec<(&str, &str)> = manifest
+        .pages
+        .iter()
+        .map(|p| (p.uri.as_str(), p.title.as_str()))
+        .collect();
+    assert_eq!(pages, [(genshin::HOME_PAGE, "原神")]);
     assert_eq!(
         genshin::OLD_PAGES,
-        [("ui://kotone/genshin/run", genshin::RUN_CARD)]
+        [
+            ("ui://kotone/genshin/run", genshin::RUN_CARD),
+            ("ui://kotone/genshin/home", genshin::HOME_PAGE)
+        ]
     );
+    // 首页只调这个插件给页面的工具（ADR 066）：读状态、能跑的，跑、填 Webhook；“跑”调的就是她调的那个 genshin.run（记为玩家在
+    // 页面上点的，插件照旧查原神“允许自动化输入”），不绕开
+    let page_tool = |tool: &str| {
+        let declared = manifest
+            .tools
+            .iter()
+            .find(|t| t.name == tool)
+            .unwrap_or_else(|| panic!("{tool} 不是这个插件的工具"));
+        assert!(
+            declared.visible_to.contains(&Audience::Page),
+            "{tool} 不给页面"
+        );
+    };
+    let app = genshin::HOME_APP;
+    for tool in [
+        genshin::TOOL_STATUS,
+        genshin::TOOL_LIST,
+        genshin::TOOL_RUN,
+        genshin::TOOL_WEBHOOK,
+    ] {
+        assert!(app.contains(&format!("call(\"{tool}\"")), "{tool}");
+        page_tool(tool);
+    }
+    for (at, _) in app.match_indices("call(\"") {
+        let name: String = serde_json::Deserializer::from_str(&app[at + 5..])
+            .into_iter::<String>()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert!(name.starts_with("genshin."), "{name}");
+        assert_ne!(name, genshin::TOOL_CLEANUP, "卸载时宿主调的，页面不调");
+        page_tool(&name);
+    }
+    let run = manifest
+        .tools
+        .iter()
+        .find(|t| t.name == genshin::TOOL_RUN)
+        .unwrap();
+    assert_eq!(
+        run.effect,
+        kotone_plugin::manifest::Effect::Game,
+        "动游戏：她调时照权限表问玩家"
+    );
+    // 设置（BetterGI 在哪）在宿主照清单画的表单里：页面链过去；“允许自动化输入”在「设置 → 权限」（宿主白名单里的设置页）
+    assert!(app.contains("ui://kotone/genshin/settings"));
+    assert!(app.contains("ui://kotone/settings/permissions"));
 }
 
 /// 以前清单 `[agent]` 的规矩成了技能：工具名、“不要说已经停了”、卡片是自带的自动化放的。
@@ -366,39 +421,56 @@ fn the_bundled_automation_is_valid_and_embedded() {
     }
 }
 
-/// 清单、自带的自动化、卡片里给玩家看的字都有英文；英文里没有用不到的条目。卡片的 HTML 嵌进翻译，其余一字不改。
+/// 清单、自带的自动化、首页、卡片里给玩家看的字都有英文；英文里没有用不到的条目。页面的 HTML 嵌进翻译，其余一字不改。
+/// （5b：旧页面的 `messages/zh-CN.json` 和外壳的 Paraglide 原神文案删了，翻译只剩这一份 `messages/en.json`，中文原文就是键；
+/// 以前 `old_page_messages_match_the_manifest` 查的名字、说明、数据开关、事件、许可都在这里的清单那几项里。）
 #[test]
 fn every_player_facing_text_has_an_english_translation() {
-    let en: Map<String, Value> =
-        serde_json::from_str(include_str!("../messages/bridge/en.json")).unwrap();
+    let en: Map<String, Value> = serde_json::from_str(include_str!("../messages/en.json")).unwrap();
     let mut wanted: Vec<String> = Vec::new();
-    let app = genshin::RUN_APP;
-    for (at, _) in app.match_indices("t(\"") {
-        let before = app[..at].chars().last();
-        if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
-            continue;
+    for (app, tables, least) in [
+        (genshin::RUN_APP, &["KINDS", "STATUSES"][..], 15),
+        (
+            genshin::HOME_APP,
+            &["KINDS", "STATUSES", "PLAN_STATUSES", "FOUND"][..],
+            60,
+        ),
+    ] {
+        let before_count = wanted.len();
+        for (at, _) in app.match_indices("t(\"") {
+            let before = app[..at].chars().last();
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+                continue;
+            }
+            let rest = &app[at + 2..];
+            let literal: String = serde_json::Deserializer::from_str(rest)
+                .into_iter::<String>()
+                .next()
+                .unwrap()
+                .unwrap();
+            wanted.push(literal);
         }
-        let rest = &app[at + 2..];
-        let literal: String = serde_json::Deserializer::from_str(rest)
-            .into_iter::<String>()
-            .next()
-            .unwrap()
-            .unwrap();
-        wanted.push(literal);
-    }
-    // 卡片里经表查的名字（KINDS、STATUSES）
-    for (start, end) in [("var KINDS = {", "};"), ("var STATUSES = {", "};")] {
-        let from = app.find(start).unwrap() + start.len();
-        let table = &app[from..from + app[from..].find(end).unwrap()];
-        for part in table.split(',').filter(|p| p.contains(':')) {
-            let value = part.split_once(':').unwrap().1.trim();
-            wanted.push(serde_json::from_str::<String>(value).unwrap());
+        // 页面里经表查的名字（KINDS、STATUSES……）
+        for name in tables {
+            let start = format!("var {name} = {{");
+            let from = app.find(&start).unwrap() + start.len();
+            let table = &app[from..from + app[from..].find("};").unwrap()];
+            for part in table.split(',').filter(|p| p.contains(':')) {
+                let value = part.split_once(':').unwrap().1.trim();
+                wanted.push(serde_json::from_str::<String>(value).unwrap());
+            }
         }
+        let found = wanted.len() - before_count;
+        assert!(found >= least, "页面里认出的字太少：{found}");
     }
-    assert!(wanted.len() >= 15, "卡片里认出的字太少：{}", wanted.len());
     let manifest = kotone_plugin::Manifest::from_toml(genshin::MANIFEST).unwrap();
     wanted.push(manifest.name.clone());
     wanted.push(manifest.description.clone());
+    wanted.extend(manifest.pages.iter().map(|p| p.title.clone()));
+    // 数据开关用不了的原因（插件页上面那一行，宿主照这份翻译换）：没找到 BetterGI 那一句是定的；开不了端口那句带系统的错误，
+    // 不翻
+    wanted.push(genshin::genshin::NOT_FOUND_REASON.to_string());
+    wanted.push(genshin::genshin::PORT_REASON.to_string());
     wanted.extend(manifest.tools.iter().filter_map(|t| t.title.clone()));
     wanted.extend(manifest.events.iter().map(|e| e.label.clone()));
     for card in &manifest.cards {
@@ -434,63 +506,21 @@ fn every_player_facing_text_has_an_english_translation() {
     let unused: Vec<&String> = en.keys().filter(|k| !wanted.contains(k)).collect();
     assert!(unused.is_empty(), "用不到的英文：{unused:?}");
 
-    let html = genshin::app_html(app);
-    assert_eq!(app.matches(genshin::MESSAGES_SLOT).count(), 1);
-    assert!(!html.contains(genshin::MESSAGES_SLOT));
-    let start = html.find("var MESSAGES = ").unwrap() + "var MESSAGES = ".len();
-    let end = start + html[start..].find(";\n").unwrap();
-    let embedded: Value = serde_json::from_str(&html[start..end]).unwrap();
-    assert_eq!(
-        embedded["en"]["BetterGI 任务进度"],
-        "BetterGI task progress"
-    );
-    assert!(!html[start..end].contains("</"));
-    let (before, after) = app.split_once(genshin::MESSAGES_SLOT).unwrap();
-    assert!(html.starts_with(before) && html.ends_with(after));
-}
-
-/// 旧页面（外壳里的 Svelte，5b 删）的字：插件名、说明、数据开关、事件、许可和清单一样（“风险和许可”弹窗、插件页还照它们显示）；
-/// 每个键都有英文。（以前还查推送 `runs` 的标题、时机、做什么：推送删了，ADR 068“推送怎么拆”，那几条文案跟着删。）
-#[test]
-fn old_page_messages_match_the_manifest() {
-    let zh: Map<String, Value> =
-        serde_json::from_str(include_str!("../messages/zh-CN.json")).unwrap();
-    let en: Map<String, Value> = serde_json::from_str(include_str!("../messages/en.json")).unwrap();
-    let m = kotone_plugin::Manifest::from_toml(genshin::MANIFEST).unwrap();
-    assert_eq!(zh["plugin_genshin_name"], m.name.as_str());
-    assert_eq!(zh["plugin_genshin_description"], m.description.as_str());
-    let source = m.sources.iter().find(|s| s.id == genshin::SOURCE).unwrap();
-    assert_eq!(
-        zh["plugin_genshin_source_bettergi_name"],
-        source.name.as_str()
-    );
-    assert_eq!(
-        zh["plugin_genshin_source_bettergi_desc"],
-        source.description.as_str()
-    );
-    assert_eq!(
-        zh["plugin_genshin_source_bettergi_risk"],
-        source.risk.as_str()
-    );
-    for event in &m.events {
-        let name = event.name.rsplit('.').next().unwrap();
-        let key = format!("plugin_genshin_event_{name}");
-        assert_eq!(zh[&key], event.label.as_str(), "{key}");
-    }
-    for notice in &m.notices {
+    for app in [genshin::RUN_APP, genshin::HOME_APP] {
+        let html = genshin::app_html(app);
+        assert_eq!(app.matches(genshin::MESSAGES_SLOT).count(), 1);
+        assert!(!html.contains(genshin::MESSAGES_SLOT));
+        let start = html.find("var MESSAGES = ").unwrap() + "var MESSAGES = ".len();
+        let end = start + html[start..].find(";\n").unwrap();
+        let embedded: Value = serde_json::from_str(&html[start..end]).unwrap();
         assert_eq!(
-            zh[&format!("plugin_genshin_notice_{}_title", notice.id)],
-            notice.title.as_str()
+            embedded["en"]["BetterGI 任务进度"],
+            "BetterGI task progress"
         );
-        assert_eq!(
-            zh[&format!("plugin_genshin_notice_{}_body", notice.id)],
-            notice.body.as_str()
-        );
-    }
-    for key in zh.keys() {
-        assert!(key.starts_with("plugin_genshin_"), "{key}");
-        assert!(!key.starts_with("plugin_genshin_push_"), "推送删了：{key}");
-        assert!(en.contains_key(key), "en 缺 {key}");
+        assert_eq!(embedded["en"]["最近的运行"], "Recent runs");
+        assert!(!html[start..end].contains("</"));
+        let (before, after) = app.split_once(genshin::MESSAGES_SLOT).unwrap();
+        assert!(html.starts_with(before) && html.ends_with(after));
     }
 }
 

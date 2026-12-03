@@ -28,10 +28,10 @@
 <body>
 <!--
   “BetterGI 任务进度”的卡片（ADR 068：原来 runs 推送的卡片“BetterGI 的运行”，第 4 步 5a 换成原神插件自带的自动化“BetterGI 任务
-  进度”放的卡片；照旧的 RunCard.svelte / RunLine.svelte 画：跑的是什么、名字、现在怎样、几点，进行到哪、还没跑的组、BetterGI
+  进度”放的卡片；照 5b 删掉的外壳卡片 RunCard.svelte / RunLine.svelte 画：跑的是什么、名字、现在怎样、几点，进行到哪、还没跑的组、BetterGI
   最后说的话、出过的错、是不是 Kotone 启动的）。卡片带的数据（自动化 card{ ui = … } 的 data）就是一次运行（插件的 runs::Run，
   camelCase）。名字和原话是 BetterGI / 玩家写的字：只当文字显示。以前的对话里旧地址 ui://kotone/genshin/run 的卡片数据一样，也放
-  这里。照 MCP Apps（协议 2026-01-26）跟宿主说话，不用任何库、不连任何网址；给玩家看的字的英文在 messages/bridge/en.json（嵌进
+  这里。照 MCP Apps（协议 2026-01-26）跟宿主说话，不用任何库、不连任何网址；给玩家看的字的英文在 messages/en.json（嵌进
   MESSAGES）。
 -->
 <div data-testid="genshin-run-card">

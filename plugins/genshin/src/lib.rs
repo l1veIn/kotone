@@ -13,6 +13,8 @@
 //!   （`automations/run-progress.luau`，默认开）照它们放一张卡片（`app/cards/run.html`）、同一次运行原地更新，跑完 / 出错时给她
 //!   留一句。以前插件自己推“BetterGI 的运行”（ADR 068“推送怎么拆”）。
 //! - 状态表（`[state]`）、数据源 `bettergi` 的可用状态（[`genshin`]）。
+//! - 界面（第 4 步 5b，ADR 066 的 MCP App）：首页 [`HOME_PAGE`]（`app/home.html`：只调给页面的工具；“跑”调 `genshin.run`，宿主先问
+//!   玩家一次、插件照旧查原神“允许自动化输入”）、卡片 [`RUN_CARD`]（`app/cards/run.html`），旧地址照 [`OLD_PAGES`] 改过来。
 //! - 米游社的便笺（树脂、派遣）这一轮不做：没有能测全的假数据，真登录留给玩家（ADR 047 实施记录）。
 //!
 //! 只依赖插件桥（`kotone-plugin`）：不碰 Kotone 本体（`cargo tree -p kotone-plugin-genshin` 里没有 kotone-core）。
@@ -42,9 +44,8 @@ pub const ID: &str = "genshin";
 pub const MANIFEST: &str = include_str!("../plugin.toml");
 /// 技能（插件开着时她的上下文里有名字和一句说明，要用时读全文）。
 pub const SKILLS: &[(&str, &str)] = &[("genshin", include_str!("../skills/genshin/SKILL.md"))];
-/// 给玩家看的字的翻译（清单、卡片、自动化里写的中文就是键）。旧页面（Svelte，5b 搬进插件）的 `messages/zh-CN.json` /
-/// `messages/en.json` 还在界面的 Paraglide 里，5b 删。
-pub const MESSAGES: &[(&str, &str)] = &[("en", include_str!("../messages/bridge/en.json"))];
+/// 给玩家看的字的翻译（清单、页面、卡片、自动化里写的中文就是键，ADR 066“国际化”）。
+pub const MESSAGES: &[(&str, &str)] = &[("en", include_str!("../messages/en.json"))];
 /// 自带的自动化。
 pub const AUTOMATIONS: &[(&str, &str)] = &[(
     "run-progress.luau",
@@ -55,13 +56,17 @@ pub const RUN_CARD: &str = "ui://genshin/cards/run";
 pub const RUN_APP: &str = include_str!("../app/cards/run.html");
 /// 页面里放翻译的地方（[`app_html`]）。
 pub const MESSAGES_SLOT: &str = "/*KOTONE_MESSAGES*/{}";
-/// 首页还在外壳里（Svelte，`plugins/genshin/ui/`，5b 搬进插件）时的地址：她的 `ui.open`、热键照旧打得开（外壳的
-/// `Builtin::shell_pages`）。
-pub const HOME_PAGE: &str = "ui://kotone/genshin/home";
-/// 还在外壳里的页面：（地址，标题，要哪些数据开关开着）。和以前的清单一样，首页要“驱动 BetterGI”开着。
-pub const SHELL_PAGES: &[(&str, &str, &[&str])] = &[(HOME_PAGE, "原神", &[SOURCE])];
-/// 以前推送的卡片地址 → 插件的卡片（以前对话里的“BetterGI 的运行”卡片照它显示成插件的卡片，数据一样）。
-pub const OLD_PAGES: &[(&str, &str)] = &[("ui://kotone/genshin/run", RUN_CARD)];
+/// 首页（清单 `[[pages]]`，第 4 步 5b）：BetterGI 在哪、通知 Webhook、能跑的、最近的运行、日志、怎么停。
+pub const HOME_PAGE: &str = "ui://genshin/home";
+/// [`HOME_PAGE`] 的页面。
+pub const HOME_APP: &str = include_str!("../app/home.html");
+/// 页面搬进插件以前的地址 → 现在的：她的 `ui.open`、热键（“打开页面”升级成的自动化）、以前对话里的卡片记着旧地址，宿主照这张表
+/// 改到新地址（`plugins_list` 的 `bridge.oldPages`）。以前推送的“BetterGI 的运行”卡片就是现在的卡片（数据一样）；首页 5b 以前是
+/// 外壳里的 Svelte。
+pub const OLD_PAGES: &[(&str, &str)] = &[
+    ("ui://kotone/genshin/run", RUN_CARD),
+    ("ui://kotone/genshin/home", HOME_PAGE),
+];
 /// 唯一的数据开关（风险说明在它上面，ADR 043 D8）。
 pub const SOURCE: &str = "bettergi";
 /// 关联的游戏（游戏库的游戏 id；以前老清单的 `games`）。新清单只有 `[activation] on_game` 写游戏，原神插件是 `always`
@@ -125,6 +130,7 @@ pub fn server_ticking(system: Arc<dyn System>, tick: std::time::Duration) -> Plu
             let g = cleanup.clone();
             async move { done(g.cleanup(ctx.bridge()).await) }
         })
+        .app(HOME_PAGE, app_html(HOME_APP))
         .app(RUN_CARD, app_html(RUN_APP))
         // 插件开着就一直跑：接收端、看一眼、状态表
         .on_start(move |bridge| start.clone().run_loop(bridge))
@@ -144,7 +150,7 @@ pub fn app_html(app: &str) -> String {
         .iter()
         .map(|(lang, text)| {
             let parsed: Value =
-                serde_json::from_str(text).expect("messages/bridge/*.json 是 JSON（测试锁着）");
+                serde_json::from_str(text).expect("messages/*.json 是 JSON（测试锁着）");
             (lang.to_string(), parsed)
         })
         .collect();

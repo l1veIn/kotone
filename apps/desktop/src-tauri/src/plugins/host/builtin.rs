@@ -56,10 +56,6 @@ pub struct Builtin {
     /// `ui://kotone/game-voice/home` → `ui://game-voice/home`）。她的 `ui.open`、热键（“打开页面”升级成的自动化）、以前对话里的卡片
     /// 记着旧地址：`ui.open` 照它改（[`moved_page`]），界面照 `plugins_list` 的 `bridge.oldPages` 改。
     pub old_pages: &'static [(&'static str, &'static str)],
-    /// 还在外壳里（Svelte，`plugins/<id>/ui/`）的页面：（地址，标题，要哪些数据开关开着）。搬上插件桥、界面还没搬进插件的那一期
-    /// （第 4 步 5a 原神的首页 `ui://kotone/genshin/home`，和 4a 网易云的音乐页一样）她的 `ui.open`、“打开页面”的热键、插件页
-    /// 照旧打得开：合成的老清单里照列（[`BridgePlugin::new`]）。界面搬进插件时删掉、改记 [`Builtin::old_pages`]。
-    pub shell_pages: &'static [(&'static str, &'static str, &'static [&'static str])],
     /// 工具 → 要哪些数据开关（清单 `[[sources]]` 的 id）开着（老工具说明的 `needs`）：开关关着时她、自动化、外部 Agent 的清单里
     /// 没有它，调了回 `{status: "disabled"}`（和搬上桥以前插件自己回的一样，[`BridgePlugin`]）。新清单的工具没有 `needs`
     /// （事件、页面才有），搬上来以前就有的照旧写在这里。
@@ -132,7 +128,6 @@ pub const BUILTINS: &[Builtin] = &[
         messages: kotone_plugin_game_library::MESSAGES,
         skills: kotone_plugin_game_library::SKILLS,
         old_pages: &[],
-        shell_pages: &[],
         needs: &[],
         games: &[],
     },
@@ -179,7 +174,6 @@ pub const BUILTINS: &[Builtin] = &[
         messages: kotone_plugin_voice_input::MESSAGES,
         skills: kotone_plugin_voice_input::SKILLS,
         old_pages: &[],
-        shell_pages: &[],
         needs: &[],
         games: &[],
     },
@@ -216,7 +210,6 @@ pub const BUILTINS: &[Builtin] = &[
         skills: kotone_plugin_game_voice::SKILLS,
         // 3c 以前的首页、“她对队友说了”页面（外壳里的 Svelte）
         old_pages: kotone_plugin_game_voice::OLD_PAGES,
-        shell_pages: &[],
         needs: &[],
         games: &[],
     },
@@ -260,7 +253,6 @@ pub const BUILTINS: &[Builtin] = &[
         // 以前推送的“登录过期”卡片（ui://kotone/music/login）→ 插件的卡片；音乐页（ui://kotone/music/home，4b 搬进插件）→
         // 插件的音乐页
         old_pages: kotone_plugin_music::OLD_PAGES,
-        shell_pages: &[],
         needs: &[],
         games: &[],
     },
@@ -291,10 +283,9 @@ pub const BUILTINS: &[Builtin] = &[
         automations: kotone_plugin_genshin::AUTOMATIONS,
         messages: kotone_plugin_genshin::MESSAGES,
         skills: kotone_plugin_genshin::SKILLS,
-        // 以前推送的“BetterGI 的运行”卡片（ui://kotone/genshin/run）→ 插件的卡片
+        // 以前推送的“BetterGI 的运行”卡片（ui://kotone/genshin/run）→ 插件的卡片；首页 5b 以前在外壳里
+        // （ui://kotone/genshin/home）→ 插件的首页
         old_pages: kotone_plugin_genshin::OLD_PAGES,
-        // 首页 5a 还是外壳里的 Svelte（地址没变）：她 `ui.open`、热键照旧打得开（5b 搬进插件时删）
-        shell_pages: kotone_plugin_genshin::SHELL_PAGES,
         // 以前每个 genshin.* 都要“驱动 BetterGI”开着（老工具说明的 needs）
         needs: &[
             (
@@ -558,11 +549,8 @@ impl BridgePlugin {
                 "body": n.body,
                 "links": n.links,
             })).collect::<Vec<_>>(),
-            "pages": builtin.shell_pages.iter().map(|(uri, title, needs)| json!({
-                "uri": uri,
-                "title": title,
-                "needs": needs,
-            })).collect::<Vec<_>>(),
+            // 页面都是插件自己的 MCP App（`describe` 的 `pages`），老表里不列（外壳里的页面第 4 步 5b 删完了）
+            "pages": [],
         }))
         .expect("合成的清单字段都对");
         // 谁都不给的工具（`visible_to = []`，例如宿主自己问的热词）不进老表

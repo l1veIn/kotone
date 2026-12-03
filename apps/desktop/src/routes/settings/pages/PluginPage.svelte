@@ -17,6 +17,8 @@
   // 走插件桥的内置插件清单里有 `[sidebar]` 的（第 4 步 4b：网易云的小播放条）：设置里多一节“左侧栏底部”，说现在放的是谁，能放就给
   // “放到左侧栏底部”（和第三方插件的 RemotePluginSettings 同一套，$lib/sidebarApp）。清单有 `[settings.login]` 的：表单上的“重新登录”
   // 调完登录工具回到 App、打开清单写的登录页。
+  // 走插件桥的内置插件清单里有数据开关（`[[sources]]`，第 4 步 5b：原神的“驱动 BetterGI”）的：自带的自动化下面一节“数据开关”（PluginSwitches，
+  // 和第三方插件同一套；插件本身的开关在「插件」的卡片上，这里不重复），以前由插件自己的 Svelte 设置画。
   // App 的位置是通用的：现在放内置插件的页面（plugins/<id>/ui，登记在 lib/pluginUi.ts）；以后的第三方插件
   // （别的仓库的 MCP App）在这里用沙盒 iframe 显示它的 `ui://` 资源，宿主不给它套样式。
   import { onMount, untrack } from "svelte";
@@ -33,6 +35,7 @@
   import PluginInfoDialog from "$lib/components/plugins/PluginInfoDialog.svelte";
   import PluginSettingsForm from "$lib/components/plugins/PluginSettingsForm.svelte";
   import PluginAutomations from "$lib/components/plugins/PluginAutomations.svelte";
+  import PluginSwitches from "$lib/components/plugins/PluginSwitches.svelte";
   import { grantsUnseen, pluginGrants } from "$lib/pluginGrants";
   import { grantsPending, grantsPrompt, grantsQueue, promptGrants } from "$lib/stores/pluginGrantsPrompt";
   import { loadSettingsForm, onSettingsFormChanged, type SettingsForm } from "$lib/pluginSettings";
@@ -57,7 +60,9 @@
     void bundledVersion;
     void listSaved().then((saved) => { if (plugin === id) bundled = pluginAutomations(saved.automations, plugin).length > 0; }).catch(() => {});
   });
-  const hasSettings = $derived(!!Settings || hasPushes || !!form || bundled);
+  /** 走插件桥的内置插件的数据开关（宿主画；第三方的在 RemotePluginSettings 里）。 */
+  const bridgeSources = $derived(!!plugin && !!bridgeOf(plugin) && !isRemote(plugin) && plugin.manifest.sources.length > 0);
+  const hasSettings = $derived(!!Settings || hasPushes || !!form || bundled || bridgeSources);
   async function reloadForm(plugin: string) {
     try {
       const next = await loadSettingsForm(plugin);
@@ -228,6 +233,13 @@
             </section>
           {/if}
           <PluginAutomations plugin={id} />
+          <!-- 数据开关（ADR 066：表单下面是自带的自动化，再下面是数据开关和风险和许可） -->
+          {#if bridgeSources && plugin}
+            <section class="ui-scope mx-auto w-full max-w-3xl space-y-1 px-6 pt-6 text-foreground" data-testid="plugin-sources">
+              <h2 class="m-0 text-sm font-semibold text-foreground">{m.system_mcp_settings_sources()}</h2>
+              <PluginSwitches {plugin} showPluginSwitch={false} />
+            </section>
+          {/if}
           {#if Settings}<Settings {plugin} {open} />{/if}
           {#if hasPushes}
             <!-- 宿主画的“推送”（和设置页同一列宽） -->

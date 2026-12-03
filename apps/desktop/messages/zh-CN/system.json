@@ -534,6 +534,8 @@
   "system_mcp_reconnect_failed": "没连上：{error}",
   "system_mcp_open_settings": "去设置",
   "system_mcp_off_note": "这个插件关着：在「插件」里打开它的开关。",
+  "system_plugin_source_unavailable": "「{source}」现在用不了：{reason}",
+  "system_plugin_source_unavailable_plain": "「{source}」现在用不了。",
   "system_mcp_settings_connection": "连接",
   "system_mcp_settings_keys": "Key",
   "system_mcp_key_filled": "已填",

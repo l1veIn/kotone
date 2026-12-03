@@ -1,0 +1,591 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>原神</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 20px 24px 40px;
+    font: var(--font-text-sm-size, 14px)/1.5 var(--font-sans, system-ui, sans-serif);
+    color: var(--color-text-primary, CanvasText);
+    background: transparent;
+  }
+  main { max-width: 900px; margin: 0 auto; }
+  h1, h2, h3, p { margin: 0; }
+  h1 { font-size: 22px; font-weight: 650; letter-spacing: -.02em; }
+  h2 { font-size: 13px; font-weight: 600; }
+  h3 { margin-top: 12px; font-size: 12px; font-weight: 600; color: var(--color-text-secondary, GrayText); }
+  .muted { color: var(--color-text-secondary, GrayText); }
+  .small { font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+  .tiny { font-size: 11px; overflow-wrap: anywhere; }
+  .warn { color: var(--color-text-danger, red); }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-bottom: 14px; border-bottom: 1px solid var(--color-border-secondary, ButtonBorder); }
+  header .grow { flex: 1; min-width: 0; }
+  .state { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--color-text-secondary, GrayText); }
+  .lamp { flex: none; width: 7px; height: 7px; border-radius: 50%; border: 1px solid currentColor; }
+  .state.live { color: light-dark(#a1621a, #f0c27a); }
+  .state.live .lamp { background: currentColor; }
+  section { display: grid; gap: 8px; padding: 16px 0; border-bottom: 1px solid var(--color-border-secondary, ButtonBorder); }
+  section > p { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .row .min { min-width: 0; }
+  .path { margin-top: 2px; font-size: 14px; overflow-wrap: anywhere; }
+  .url { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  code { font-size: 12px; padding: 4px 8px; border-radius: 6px; background: var(--color-background-tertiary, ButtonFace); overflow-wrap: anywhere; }
+  ul, ol { margin: 0; padding: 0; list-style: none; }
+  ul.items li { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 34px; border-bottom: 1px solid var(--color-border-tertiary, ButtonBorder); }
+  ul.items li:last-child { border-bottom: none; }
+  .none { color: var(--color-text-secondary, GrayText); font-size: 12px; }
+  .name { min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+  .tag { margin-left: 8px; padding: 1px 6px; border-radius: 4px; font-size: 11px; color: light-dark(#a1621a, #f0c27a); border: 1px solid currentColor; }
+  .tag.plain { color: var(--color-text-secondary, GrayText); border-color: var(--color-border-secondary, ButtonBorder); }
+  ul.runs li { padding: 6px 0; border-bottom: 1px solid var(--color-border-tertiary, ButtonBorder); }
+  ul.runs li:last-child { border-bottom: none; }
+  .head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+  .what { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .status { flex: none; font-size: 12px; font-weight: 600; }
+  time { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--color-text-secondary, GrayText); }
+  .live { color: light-dark(#a1621a, #f0c27a); }
+  .good { color: light-dark(#1d7a4a, #8fdcaf); }
+  .bad { color: light-dark(#b4232f, #ff9aa2); }
+  .plain { color: var(--color-text-secondary, GrayText); }
+  ol.log li { padding: 3px 0; font-size: 12px; overflow-wrap: anywhere; }
+  ol.log li.warn { color: var(--color-text-danger, red); }
+  ol.log .t { margin-right: 8px; color: var(--color-text-secondary, GrayText); font-variant-numeric: tabular-nums; }
+  .empty { display: grid; justify-items: start; gap: 12px; max-width: 540px; padding: 28px 0; }
+  .empty h2 { font-size: 18px; }
+  .empty p { font-size: 13px; line-height: 1.65; color: var(--color-text-secondary, GrayText); }
+  button.btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 4px 12px; min-height: 30px;
+    border: 1px solid var(--color-border-primary, ButtonBorder);
+    border-radius: var(--border-radius-md, 6px);
+    background: var(--color-background-secondary, ButtonFace);
+    color: inherit; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap;
+  }
+  button.btn:hover:not(:disabled) { background: var(--color-background-tertiary, ButtonFace); }
+  button.btn:disabled { opacity: .5; cursor: default; }
+  button.primary { font-weight: 600; border-color: var(--color-text-info, Highlight); }
+  button.run { min-height: 26px; padding: 0 12px; }
+  button.link { padding: 0; border: 0; background: none; color: var(--color-text-secondary, GrayText); font: inherit; font-size: 12px; cursor: pointer; text-decoration: underline; }
+  button.link:hover { color: var(--color-text-primary, CanvasText); }
+  .foot { padding-top: 14px; }
+  #toast { margin-top: 12px; min-height: 1.5em; font-size: 12px; overflow-wrap: anywhere; }
+  #toast.error { color: var(--color-text-danger, red); }
+  #toast.ok { color: var(--color-text-success, green); }
+</style>
+</head>
+<body>
+<!--
+  原神的首页（ADR 068 第 4 步 5b：原来外壳里的 plugins/genshin/ui/ 下的 Svelte 首页和运行行，ADR 066 的 MCP App）。照 MCP Apps
+  （协议 2026-01-26）跟宿主说话，不用任何库、不连任何网址（和游戏语音的 app/home.html 同一套）。页面只调这个插件给页面的工具：
+  - 状态（genshin.status 的 structuredContent）和能跑的（genshin.list）：页面在看时每 5 秒读一次，藏着（切走、最小化）时不读，又显示出来、
+    拿到焦点时马上读一次。BetterGI 在哪、版本、怎么找到的、开没开；它的通知 Webhook 有没有指向 Kotone（地址、复制、一键填好：
+    genshin.webhook，BetterGI 没开着时才改它的配置）；能跑的一条龙配置、配置组、计划；计划的队列；正在跑的和最近的运行；它日志的最后
+    几条；怎么停（BetterGI 没有给外部停止的接口，如实说，不结束它的进程）。
+  - “跑”：调 genshin.run（这个插件自己的、给页面的工具，ADR 066：页面发起的调用宿主记为“玩家在页面上点的”），和旧页面一样点了
+    就跑；插件照旧先问宿主原神“允许自动化输入”开没开（kotone/game_input.allowed，权限表），不允许就不启动——这一步和她、自动化
+    调时一模一样。“去「设置 → 权限」”经 ui/open-link 打开 ui://kotone/settings/permissions（宿主白名单里的 Kotone 设置页）。
+  - BetterGI 在哪（path）在插件的「设置」里改（宿主照清单 [settings] 画的表单）：“去设置”“原神插件设置”打开 ui://kotone/genshin/settings。
+    插件关着时宿主不放这一页（一句话指到「插件」里的开关）；“驱动 BetterGI”关着时工具回 {status: "disabled"}，这一页说去设置里打开。
+  日志、名字、计划名是 BetterGI 和玩家写的字：一律当文字放（textContent）。给玩家看的字的英文在 messages/en.json（中文原文就是键，
+  嵌进 MESSAGES）。
+-->
+<main id="app" data-testid="genshin-home">
+  <header>
+    <div class="grow">
+      <h1 id="title"></h1>
+    </div>
+    <span class="state" id="state-box" data-testid="genshin-running" role="status" hidden><span class="lamp" aria-hidden="true"></span><span id="state"></span></span>
+    <button type="button" class="btn" id="refresh" data-testid="genshin-refresh"></button>
+  </header>
+  <div id="body"></div>
+  <p id="toast" role="status" data-testid="genshin-toast"></p>
+</main>
+<script>
+  (function () {
+    "use strict";
+    var MESSAGES = /*KOTONE_MESSAGES*/{};
+    var root = document.documentElement;
+    var nextId = 1;
+    var waiting = {};
+    var context = {};
+
+    // ------------------------------------------------------------ 文字
+
+    function chain() {
+      var locale = String(context.locale || "").toLowerCase();
+      var out = [];
+      if (locale) out.push(locale);
+      if (locale.indexOf("-") > 0) out.push(locale.split("-")[0]);
+      return out;
+    }
+    /** 一句给玩家看的字（中文原文就是键），`{名字}` 换成参数。 */
+    function t(text, params) {
+      var tags = chain();
+      var out = text;
+      for (var i = 0; i < tags.length; i++) {
+        var table = MESSAGES[tags[i]];
+        if (table && typeof table[text] === "string") { out = table[text]; break; }
+      }
+      if (params) {
+        out = out.replace(/\{([a-zA-Z]+)\}/g, function (all, name) {
+          return params[name] === undefined ? all : String(params[name]);
+        });
+      }
+      return out;
+    }
+
+    var KINDS = { dragon: "一条龙", group: "配置组", plan: "计划", task: "任务" };
+    var STATUSES = {
+      starting: "正在启动", running: "正在跑", succeeded: "跑完了", partial: "部分完成",
+      cancelled: "取消了", failed: "出错了", unknown: "不知道结果",
+    };
+    /** 计划的运行状态（BetterGI 的计划队列，后端 bgi::run_status）：多出来的几种，别的照 STATUSES。 */
+    var PLAN_STATUSES = {
+      queued: "排队中", cancelling: "正在取消", timed_out: "超时", interrupted: "中断了",
+      needs_attention: "要你看一下", expired: "过了时间没跑",
+    };
+    var FOUND = { settings: "设置里填的", env: "测试用的目录", common: "自己找到的", shortcut: "开始菜单里找到的" };
+    function kindLabel(kind) { return t(KINDS[kind] || KINDS.task); }
+    function statusLabel(status) { return t(STATUSES[status] || STATUSES.unknown); }
+    function planStatusLabel(status) { return PLAN_STATUSES[status] ? t(PLAN_STATUSES[status]) : statusLabel(status); }
+    /** 这次运行的样子：进行中 / 好的 / 不好的 / 不知道。 */
+    function tone(status) {
+      if (status === "starting" || status === "running") return "live";
+      if (status === "succeeded") return "good";
+      if (status === "failed" || status === "partial") return "bad";
+      return "plain";
+    }
+
+    // ------------------------------------------------------------ 和宿主说话
+
+    function send(message) {
+      message.jsonrpc = "2.0";
+      window.parent.postMessage(message, "*");
+    }
+    function request(method, params) {
+      return new Promise(function (resolve, reject) {
+        var id = nextId++;
+        waiting[id] = { resolve: resolve, reject: reject };
+        send({ id: id, method: method, params: params || {} });
+      });
+    }
+    function notify(method, params) {
+      send({ method: method, params: params || {} });
+    }
+    /** 调这个插件给页面的工具：页面要的在 structuredContent；没有时看 content（宿主回的“关着”是一段 JSON 字）。 */
+    function call(name, args) {
+      return request("tools/call", { name: name, arguments: args || {} }).then(function (result) {
+        if (result && result.isError) {
+          var text = (result.content || []).map(function (c) { return c.text || ""; }).join("");
+          throw new Error(text || name);
+        }
+        if (result && result.structuredContent) return result.structuredContent;
+        var raw = result && result.content && result.content[0] && result.content[0].text;
+        try { return JSON.parse(raw) || {}; } catch (e) { return {}; }
+      });
+    }
+    function applyContext(patch) {
+      for (var key in patch) context[key] = patch[key];
+      if (context.theme) {
+        root.setAttribute("data-theme", context.theme);
+        root.style.colorScheme = context.theme;
+      }
+      if (context.locale) root.lang = context.locale;
+      var variables = context.styles && context.styles.variables;
+      if (variables) {
+        for (var name in variables) {
+          if (typeof variables[name] === "string" && variables[name]) root.style.setProperty(name, variables[name]);
+        }
+      }
+    }
+    function reportSize() {
+      notify("ui/notifications/size-changed", {
+        width: Math.ceil(root.scrollWidth),
+        height: Math.ceil(document.body.getBoundingClientRect().height),
+      });
+    }
+
+    window.addEventListener("message", function (event) {
+      if (event.source !== window.parent) return;
+      var message = event.data;
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.method === undefined && message.id !== undefined) {
+        var pending = waiting[message.id];
+        if (!pending) return;
+        delete waiting[message.id];
+        if (message.error) pending.reject(new Error(message.error.message || "error"));
+        else pending.resolve(message.result);
+        return;
+      }
+      switch (message.method) {
+        case "ui/notifications/host-context-changed":
+          var before = context.locale;
+          applyContext(message.params || {});
+          if (context.locale !== before) render();
+          break;
+        case "ui/resource-teardown":
+          stopped = true;
+          clearInterval(timer);
+          send({ id: message.id, result: {} });
+          break;
+        case "ping":
+          send({ id: message.id, result: {} });
+          break;
+        default:
+          if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "not supported" } });
+      }
+    });
+
+    // ------------------------------------------------------------ 状态
+
+    var state = {
+      /** genshin.status 的全份（status: ok / not_found / disabled）；还没读到是 null。 */
+      status: null,
+      /** genshin.list（status 是 ok 时才用）。 */
+      lists: null,
+      loadError: "",
+      /** 正在做的事（一次一件）：""、"webhook"，或者正在跑的那一项（"dragon:<名字>" 这样）。 */
+      busy: "",
+      copied: false,
+    };
+    var stopped = false;
+    var timer = 0;
+    var requestId = 0;
+
+    function errText(error) { return (error && error.message) || String(error); }
+    function toast(ok, text) {
+      var node = document.getElementById("toast");
+      node.className = ok ? "ok" : "error";
+      node.textContent = text || "";
+      reportSize();
+    }
+    function el(tag, attrs, children) {
+      var node = document.createElement(tag);
+      for (var k in attrs || {}) {
+        if (attrs[k] === null || attrs[k] === undefined || attrs[k] === false) continue;
+        if (k === "text") node.textContent = attrs[k];
+        else if (k === "class") node.className = attrs[k];
+        else if (k.slice(0, 2) === "on") node.addEventListener(k.slice(2), attrs[k]);
+        else node.setAttribute(k, attrs[k] === true ? "" : attrs[k]);
+      }
+      (children || []).forEach(function (c) { if (c) node.appendChild(typeof c === "string" ? document.createTextNode(c) : c); });
+      return node;
+    }
+    function pad(n) { return (n < 10 ? "0" : "") + n; }
+    function clock(ms) { var d = new Date(ms); return pad(d.getHours()) + ":" + pad(d.getMinutes()); }
+    function dayClock(ms) { var d = new Date(ms); return (d.getMonth() + 1) + "/" + d.getDate() + " " + clock(ms); }
+
+    function ok() { return !!state.status && state.status.status === "ok"; }
+    function running() { return ok() && !!state.status.running; }
+    function allowed() { return !(ok() && state.status.automation && state.status.automation.allowed === false); }
+
+    // ------------------------------------------------------------ 画
+
+    /** 一次运行（最近的运行一行；和卡片 app/cards/run.html 同样的内容）。 */
+    function runLine(run) {
+      var status = String(run.status || "");
+      var at = typeof run.finishedAtMs === "number" ? run.finishedAtMs : run.startedAtMs;
+      var live = status === "running" || status === "starting";
+      var pending = Array.isArray(run.pending) ? run.pending.map(String) : [];
+      var lines = [
+        el("div", { class: "head" }, [
+          el("span", { class: "what" }, [el("span", { class: "muted", text: kindLabel(run.kind) }), run.name ? " " + String(run.name) : ""]),
+          el("span", { class: "status " + tone(status), "data-testid": "genshin-run-status", text: statusLabel(status) }),
+          el("time", { text: typeof at === "number" ? clock(at) : "" }),
+        ]),
+      ];
+      if (run.step && live) lines.push(el("p", { class: "tiny muted", text: t("正在跑：{step}", { step: String(run.step) }) }));
+      if (pending.length && status === "running") lines.push(el("p", { class: "tiny muted", text: t("还没跑：{names}", { names: pending.join(", ") }) }));
+      if (run.message) lines.push(el("p", { class: "tiny muted", "data-testid": "genshin-run-message", text: String(run.message) }));
+      if (status === "unknown" && run.timeout === "start") lines.push(el("p", { class: "tiny muted", text: t("15 分钟没等到它开始（一条龙、配置组多半是 BetterGI 的通知 Webhook 没指向 Kotone）") }));
+      if (status === "unknown" && run.timeout === "finish") lines.push(el("p", { class: "tiny muted", text: t("跑了 12 小时还没结束，不再等了") }));
+      if (run.error && run.error !== run.message) lines.push(el("p", { class: "tiny bad", text: t("出过错：{error}", { error: String(run.error) }) }));
+      if (run.byKotone) lines.push(el("p", { class: "tiny muted", text: t("Kotone 启动的") }));
+      return el("li", { "data-testid": "genshin-run", "data-status": status }, lines);
+    }
+
+    function runButton(kind, name, label) {
+      var id = kind + ":" + name;
+      var off = !!state.busy || !allowed() || (running() && kind !== "plan");
+      return el("button", {
+        type: "button", class: "btn run", "data-testid": "genshin-run-" + kind, disabled: off,
+        text: state.busy === id ? t("正在启动…") : t("跑"),
+        onclick: function () { run(kind, name, label); },
+      });
+    }
+
+    function render() {
+      document.title = t("原神");
+      document.getElementById("title").textContent = t("原神");
+      var refresh = document.getElementById("refresh");
+      refresh.textContent = t("刷新");
+      var box = document.getElementById("state-box");
+      box.hidden = !ok();
+      box.className = "state" + (running() ? " live" : "");
+      document.getElementById("state").textContent = running() ? t("BetterGI 开着") : t("BetterGI 没开");
+
+      var body = document.getElementById("body");
+      body.textContent = "";
+      var s = state.status;
+      if (state.loadError) {
+        body.appendChild(el("section", {}, [
+          el("p", { class: "warn", role: "alert", "data-testid": "genshin-load-error", text: state.loadError }),
+          el("div", {}, [el("button", { type: "button", class: "btn", "data-testid": "genshin-retry", text: t("重新读取"), onclick: function () { load(); } })]),
+        ]));
+      } else if (!s) {
+        body.appendChild(el("p", { class: "small muted", style: "padding:24px 0", text: t("读取状态中") }));
+      } else if (s.status === "disabled") {
+        // “驱动 BetterGI”关着（宿主回的那一句）：工具都不让调，说去设置里打开
+        body.appendChild(el("div", { class: "empty", "data-testid": "genshin-disabled" }, [
+          el("h2", { text: t("“驱动 BetterGI”关着") }),
+          el("p", { text: t("打开以后，在这里一键让你装的 BetterGI 跑一条龙、配置组或计划，跑完在聊天里告诉你；也可以直接跟她说“跑一下原神日常”。风险说明在设置里的“风险和许可”。") }),
+          el("button", { type: "button", class: "btn primary", "data-testid": "genshin-open-settings", text: t("去设置"), onclick: openSettings }),
+        ]));
+      } else if (s.status !== "ok") {
+        var missing = [
+          el("h2", { text: t("没找到 BetterGI") }),
+          el("p", { text: t("在设置里填它的目录（有 BetterGI.exe 的那个），或者装在常见位置（例如 D:\\BetterGI）。") }),
+        ];
+        if (s.searched && s.searched.length) {
+          missing.push(el("p", { class: "tiny", "data-testid": "genshin-searched", text: t("看过：{places}", { places: s.searched.slice(0, 6).join("、") }) }));
+        }
+        missing.push(el("button", { type: "button", class: "btn primary", "data-testid": "genshin-open-settings", text: t("去设置"), onclick: openSettings }));
+        body.appendChild(el("div", { class: "empty", "data-testid": "genshin-not-found" }, missing));
+      } else {
+        renderFound(body, s);
+      }
+      if (ok() || (s && s.status !== "disabled")) {
+        body.appendChild(el("div", { class: "foot" }, [
+          el("button", { type: "button", class: "link", "data-testid": "genshin-options", text: t("原神插件设置"), onclick: openSettings }),
+        ]));
+      }
+      reportSize();
+    }
+
+    function renderFound(body, s) {
+      var install = s.install || {};
+      var found = FOUND[install.found] ? t(FOUND[install.found]) : String(install.found || "");
+      // BetterGI 在哪
+      body.appendChild(el("section", { "data-testid": "genshin-install" }, [
+        el("div", { class: "row" }, [
+          el("div", { class: "min" }, [
+            el("span", { class: "small muted", text: t("BetterGI 在这里") }),
+            el("p", { class: "path", title: install.exe || null, text: String(install.dir || "") }),
+            el("p", { class: "tiny muted", text: (install.version ? t("版本 {version}", { version: install.version }) : t("版本未知")) + " · " + found }),
+          ]),
+        ]),
+      ]));
+
+      // 跑完告诉你：通知 Webhook
+      var webhook = s.webhook || {};
+      var hook = [
+        el("h2", { text: t("跑完告诉你") }),
+        el("p", { text: webhook.toKotone
+          ? t("BetterGI 的通知 Webhook 指向 Kotone：跑完、出错会推到聊天里。")
+          : t("BetterGI 的通知 Webhook 没指向 Kotone：它跑完不会自动告诉你。点“一键填好”，或者在 BetterGI 的通知设置里打开 Webhook、填下面的地址。") }),
+      ];
+      if (webhook.error) hook.push(el("p", { class: "small warn", role: "alert", text: t("本机的接收端没开起来：{error}", { error: webhook.error }) }));
+      if (webhook.url) {
+        hook.push(el("div", { class: "url" }, [
+          el("code", { "data-testid": "genshin-webhook-url", text: String(webhook.url) }),
+          el("button", { type: "button", class: "btn", "data-testid": "genshin-webhook-copy", text: state.copied ? t("已复制") : t("复制地址"), onclick: copy }),
+        ]));
+      }
+      if (!webhook.toKotone) {
+        hook.push(el("div", {}, [el("button", { type: "button", class: "btn primary", "data-testid": "genshin-webhook-fill",
+          disabled: !!state.busy || running(), text: state.busy === "webhook" ? t("正在填…") : t("一键填好"), onclick: fill })]));
+        if (running()) hook.push(el("p", { class: "small muted", text: t("BetterGI 开着时不能改它的配置（它会盖回去）：先关掉它再点，或者自己在它的通知设置里填。") }));
+      }
+      if (webhook.lastNoticeAtMs) hook.push(el("p", { class: "small muted", text: t("最后一次收到它的通知：{time}", { time: dayClock(webhook.lastNoticeAtMs) }) }));
+      body.appendChild(el("section", { "data-testid": "genshin-webhook", "data-to-kotone": webhook.toKotone ? "true" : "false" }, hook));
+
+      // 跑什么
+      var lists = state.lists || {};
+      var what = [el("h2", { text: t("跑什么") })];
+      if (!allowed()) {
+        what.push(el("p", { class: "small warn", "data-testid": "genshin-automation-off" }, [
+          t("原神在「设置 → 权限」里设成了不允许自动化输入：BetterGI 会替你操作键盘鼠标，要先去那里打开“允许自动化输入”。"), " ",
+          el("button", { type: "button", class: "link", "data-testid": "genshin-open-permissions", text: t("去「设置 → 权限」"), onclick: openPermissions }),
+        ]));
+      } else if (running()) {
+        what.push(el("p", { class: "small muted", "data-testid": "genshin-busy-note",
+          text: t("BetterGI 已经开着：Kotone 只能交给它计划。一条龙和配置组请在 BetterGI 里点，或者先关掉它。") }));
+      }
+      what.push(el("h3", { text: t("一条龙") }));
+      what.push(items((lists.oneDragon || []).map(function (d) {
+        return el("li", { "data-testid": "genshin-dragon" }, [
+          el("span", { class: "name" }, [String(d.name), d.selected ? el("span", { class: "tag", text: t("选中的") }) : null]),
+          runButton("dragon", String(d.name), String(d.name)),
+        ]);
+      })));
+      what.push(el("h3", { text: t("配置组") }));
+      what.push(items((lists.groups || []).map(function (g) {
+        return el("li", { "data-testid": "genshin-group" }, [
+          el("span", { class: "name" }, [String(g.name), el("span", { class: "tag plain", text: t("{count} 项", { count: g.projects }) })]),
+          runButton("group", String(g.name), String(g.name)),
+        ]);
+      })));
+      what.push(el("h3", { text: t("计划") }));
+      if (state.lists && !lists.plansSupported) {
+        what.push(el("p", { class: "small muted", text: t("这个版本的 BetterGI 还没有计划（0.67 起才有）。") }));
+      } else {
+        what.push(items((lists.plans || []).map(function (p) {
+          return el("li", { "data-testid": "genshin-plan" }, [
+            el("span", { class: "name", title: p.description || null }, [String(p.name), el("span", { class: "tag plain", text: String(p.id) })]),
+            runButton("plan", String(p.id), String(p.name)),
+          ]);
+        })));
+        var queue = s.plans && s.plans.queue;
+        if (queue && ((queue.active && queue.active.length) || queue.pending)) {
+          var active = (queue.active || []).map(function (r) { return String(r.planName) + "（" + planStatusLabel(r.status) + "）"; }).join("、") || "-";
+          what.push(el("p", { class: "small muted", "data-testid": "genshin-plan-queue", text: t("计划：正在跑 {active}，排队 {pending} 个", { active: active, pending: queue.pending }) }));
+        }
+      }
+      body.appendChild(el("section", { "data-testid": "genshin-runnable" }, what));
+
+      // 最近的运行（正在跑的在前）
+      var runs = (s.current || []).concat(s.recent || []);
+      var recent = [el("h2", { text: t("最近的运行") })];
+      if (!runs.length) recent.push(el("p", { class: "small muted", text: t("还没有运行记录。") }));
+      else recent.push(el("ul", { class: "runs" }, runs.map(runLine)));
+      body.appendChild(el("section", { "data-testid": "genshin-recent" }, recent));
+
+      // 它日志的最后几条（BetterGI 写的字）
+      if (s.log && s.log.length) {
+        body.appendChild(el("section", { "data-testid": "genshin-log" }, [
+          el("h2", { text: t("BetterGI 的日志（最后几条）") }),
+          el("ol", { class: "log" }, s.log.map(function (line) {
+            return el("li", { class: line.level !== "INF" ? "warn" : null }, [el("span", { class: "t", text: String(line.time || "") }), String(line.text || "")]);
+          })),
+        ]));
+      }
+
+      // 怎么停（没有停止接口，如实说）
+      body.appendChild(el("section", { "data-testid": "genshin-stop" }, [
+        el("h2", { text: t("怎么停") }),
+        el("p", { class: "small muted", text: String(s.stop || "") }),
+      ]));
+    }
+
+    function items(rows) {
+      if (!rows.length) rows = [el("li", { class: "none", text: t("没有") })];
+      return el("ul", { class: "items" }, rows);
+    }
+
+    // ------------------------------------------------------------ 做事
+
+    function load() {
+      var id = ++requestId;
+      return Promise.all([call("genshin.status", {}), call("genshin.list", {})]).then(function (both) {
+        if (id !== requestId || stopped) return;
+        state.status = both[0] || {};
+        state.lists = both[1] && both[1].status === "ok" ? both[1] : null;
+        state.loadError = "";
+        render();
+      }).catch(function (error) {
+        if (id !== requestId || stopped) return;
+        state.status = null;
+        state.lists = null;
+        state.loadError = t("读不到 BetterGI 的状态：{error}", { error: errText(error) });
+        render();
+      });
+    }
+
+    /** 一次只做一件事；做完重新读一次。 */
+    function busy(kind, task) {
+      if (state.busy) return;
+      state.busy = kind;
+      render();
+      Promise.resolve().then(task).catch(function (error) {
+        toast(false, errText(error));
+      }).then(function () {
+        state.busy = "";
+        render();
+        load();
+      });
+    }
+
+    function run(kind, name, label) {
+      // 调这个插件给页面的 genshin.run（记为玩家在页面上点的）：插件照旧先查原神“允许自动化输入”
+      busy(kind + ":" + name, function () {
+        var args = { kind: kind };
+        if (name) args.name = name;
+        return call("genshin.run", args).then(function (answer) {
+          if (answer.status === "started") toast(true, t("已启动 BetterGI：{name}", { name: answer.name || label || kindLabel(kind) }));
+          else toast(false, answer.text || String(answer.status || ""));
+        });
+      });
+    }
+
+    function fill() {
+      busy("webhook", function () {
+        return call("genshin.webhook", { action: "fill" }).then(function (answer) {
+          if (answer.status === "filled") toast(true, t("填好了，原来的配置备份在 {backup}", { backup: answer.backup || "" }));
+          else toast(false, answer.text || String(answer.status || ""));
+        });
+      });
+    }
+
+    function copy() {
+      var url = ok() && state.status.webhook && state.status.webhook.url;
+      if (!url) return;
+      var done = function () {
+        state.copied = true;
+        render();
+        setTimeout(function () { state.copied = false; render(); }, 1500);
+      };
+      var fallback = function () {
+        // iframe 里不一定能用剪贴板接口：退回选中再复制
+        var area = el("textarea", { readonly: true, style: "position:fixed;opacity:0;top:0;left:0" });
+        area.value = url;
+        document.body.appendChild(area);
+        area.select();
+        var copied = false;
+        try { copied = document.execCommand("copy"); } catch (e) { copied = false; }
+        area.remove();
+        if (copied) done();
+        else toast(false, t("复制不了：请手动选中地址复制"));
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(done, fallback);
+      else fallback();
+    }
+
+    function openSettings() {
+      request("ui/open-link", { url: "ui://kotone/genshin/settings" }).catch(function () {});
+    }
+    /** 「设置 → 权限」（原神的“允许自动化输入”在那里）：宿主白名单里的 Kotone 设置页。 */
+    function openPermissions() {
+      request("ui/open-link", { url: "ui://kotone/settings/permissions" }).catch(function () {});
+    }
+    document.getElementById("refresh").addEventListener("click", function () { load(); });
+    // 页面又显示出来、拿到焦点时马上读一次（从设置回来、切回 Kotone）
+    function wake() {
+      if (document.hidden || stopped) return;
+      load();
+    }
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("focus", wake);
+
+    if (typeof ResizeObserver === "function") new ResizeObserver(reportSize).observe(document.body);
+
+    request("ui/initialize", {
+      appInfo: { name: "genshin", version: "0.2.0" },
+      appCapabilities: { availableDisplayModes: ["fullscreen"] },
+      protocolVersion: "2026-01-26",
+    }).then(function (result) {
+      applyContext((result && result.hostContext) || {});
+      notify("ui/notifications/initialized");
+      render();
+      load();
+      // 和以前的页面一样每 5 秒读一次（BetterGI 开了关了、跑完了都看得到）；藏着时不读
+      timer = setInterval(function () { if (!stopped && !document.hidden) load(); }, 5000);
+    });
+  })();
+</script>
+</body>
+</html>

@@ -14,7 +14,6 @@ import { pluginsStore, type PluginInfo, type PluginToolResult } from "./plugins"
 import lol from "$plugins/lol/ui/index";
 import interpreter from "$plugins/interpreter/ui/index";
 import cs2 from "$plugins/cs2/ui/index";
-import genshin from "$plugins/genshin/ui/index";
 
 export interface PluginPageProps {
   plugin: PluginInfo;
@@ -94,7 +93,7 @@ export interface PluginUi {
   toolLabels?: Record<string, () => string>;
 }
 
-export const PLUGIN_UI: Record<string, PluginUi> = { lol, cs2, genshin, interpreter };
+export const PLUGIN_UI: Record<string, PluginUi> = { lol, cs2, interpreter };
 
 /** 有页面的插件 id（「插件」里卡片的顺序）。 */
 export const PLUGIN_IDS: string[] = Object.keys(PLUGIN_UI);

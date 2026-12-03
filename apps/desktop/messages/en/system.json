@@ -534,6 +534,8 @@
   "system_mcp_reconnect_failed": "Not connected: {error}",
   "system_mcp_open_settings": "Settings",
   "system_mcp_off_note": "This plugin is off: turn it on in Plugins.",
+  "system_plugin_source_unavailable": "“{source}” isn't available right now: {reason}",
+  "system_plugin_source_unavailable_plain": "“{source}” isn't available right now.",
   "system_mcp_settings_connection": "Connection",
   "system_mcp_settings_keys": "Keys",
   "system_mcp_key_filled": "Saved",

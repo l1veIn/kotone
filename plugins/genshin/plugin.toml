@@ -5,8 +5,8 @@
 # 等于模拟键鼠：启动任务要原神“允许自动化输入”开着（经桥问宿主，kotone/game_input.allowed）。
 # Kotone 自己带的插件，编进 Kotone、在 Kotone 进程里跑（插件桥的进程内传输），默认关（要玩家自己装了 BetterGI）。
 # 5a（后端）：工具 genshin.*、事件、自带的自动化“BetterGI 任务进度”（automations/run-progress.luau）和它的卡片
-# （app/cards/run.html）、状态表、设置、升级。首页还是外壳里的 Svelte（plugins/genshin/ui/，5b 搬进插件）。
-# 给玩家看的字的英文在 messages/bridge/en.json（清单、卡片、自动化里写的中文就是键）。
+# （app/cards/run.html）、状态表、设置、升级。5b（界面）：首页（[[pages]]，app/home.html，换掉了外壳里的 Svelte 页面）。
+# 给玩家看的字的英文在 messages/en.json（清单、页面、卡片、自动化里写的中文就是键）。
 manifest_version = 2
 kotone = ">=0.2"
 bridge_api = 1
@@ -99,6 +99,12 @@ schema = { type = "object", properties = { kind = { type = "string", description
 # 状态表（ADR 075）：BetterGI 和接收端现在怎么样（变了才写）。找不到 BetterGI、接收端开不了时数据源 bettergi 报不可用，表里清空。
 [state]
 schema = { type = "object", properties = { found = { type = "boolean", description = "找到了玩家装的 BetterGI" }, version = { type = "string", description = "BetterGI 的版本；读不出时没有这个字段" }, running = { type = "boolean", description = "BetterGI 开着（有运行开着、或者刚有人调过原神的工具（插件页开着）时才看；别的时候没有这个字段）" }, listening = { type = "boolean", description = "接收 BetterGI 通知的本机端口开着" }, webhookToKotone = { type = "boolean", description = "BetterGI 的通知 Webhook 指向 Kotone（false 时跑完不会自动告诉玩家）" }, current = { type = "array", description = "正在跑的（一条龙 / 配置组一次，计划一次）", items = { type = "object", properties = { kind = { type = "string", description = "dragon / group / plan" }, name = { type = "string", description = "配置名、配置组名或计划名" }, status = { type = "string", description = "starting / running" }, step = { type = "string", description = "进行到哪（一条龙里正在跑的配置组）" } } } }, last = { type = "object", description = "上次结果：最近结束的那一次（还没跑过时没有这个字段；完整的原因调 genshin.status）", properties = { kind = { type = "string", description = "dragon / group / plan / task" }, name = { type = "string", description = "配置名、配置组名或计划名" }, status = { type = "string", description = "succeeded / partial / cancelled / failed / unknown" }, finishedAtMs = { type = "integer", description = "结束的时间（Unix 时间，毫秒）" } } } } }
+
+# 首页（5b，ADR 066 的 MCP App，换掉了原来宿主里的 Svelte 页面）：BetterGI 在哪、通知 Webhook、能跑的、最近的运行、日志、怎么停。
+# 以前的地址 ui://kotone/genshin/home（她的 ui.open、热键里记着的）由宿主改到这里（src/lib.rs 的 OLD_PAGES）
+[[pages]]
+uri = "ui://genshin/home"
+title = "原神"
 
 # “BetterGI 任务进度”的卡片（ADR 068：原来 runs 推送的卡片，照旧的样子画）：自带的自动化放
 [[cards]]
