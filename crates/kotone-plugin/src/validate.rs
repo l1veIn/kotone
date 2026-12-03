@@ -668,6 +668,26 @@ impl Manifest {
                     );
                 }
             }
+            if let Some(key) = &login.state {
+                let declared = self
+                    .state
+                    .as_ref()
+                    .and_then(|s| s.schema.get("properties"))
+                    .and_then(|p| p.get(key.as_str()));
+                match declared {
+                    None => out.error(
+                        "settings.login.state",
+                        format!("状态 {key} 不在 [state] 的 schema 里"),
+                    ),
+                    Some(spec) if spec.get("type").and_then(|t| t.as_str()) != Some("boolean") => {
+                        out.error(
+                            "settings.login.state",
+                            format!("状态 {key} 要是 boolean（登录了是 true）"),
+                        )
+                    }
+                    Some(_) => {}
+                }
+            }
         }
     }
 

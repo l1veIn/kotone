@@ -13,7 +13,8 @@ const helloFile = (...path: string[]) => JSON.parse(readFileSync(join(repo, "cra
 // - 和别处的页面同一套规矩：页面调工具只调 hello 自己的、给页面的（别的被拒绝），换主题收到 host-context-changed，
 //   拿掉前收到 ui/resource-teardown；
 // - 同一时间只给一个插件：默认先开的那个；玩家在另一个插件的设置里换，记进设置 `ui.sidebarApp`；
-// - 只有开着、信任了的 0.2 插件才放得上去；内置插件的老样子（网易云在放歌时的小播放条）照旧在上面，新的不抢它的位置；
+// - 只有开着、信任了的 0.2 插件才放得上去；第 4 步 4b 起网易云在放歌时的小播放条也是这个位置（它清单的 `[sidebar]`），内置插件排在
+//   前面、默认占着，所以只看第三方插件的测试先把网易云关掉（open 的 `music`）；有网易云时谁占位置见最后那条网易云的测试；
 // - 第三方插件给玩家看的字按界面语言换（它自己的 messages/en.json）：名字、设置表单（含 enum 选项显示的字，存的值不变）、
 //   卡片上“观察项停下了”那句里的事件名；挑语言的顺序和 Rust 的参考实现 `kotone_plugin::i18n::resolve` 对拍；
 // - 插件信息里的页面不含侧栏小页面；插件连不上时设置里另说一句。
@@ -44,7 +45,7 @@ const TWIN = {
   tools: [{ name: "greet", readOnly: true, visibility: ["model", "app"] }],
 };
 
-async function open(page: Page, servers: unknown[], { light = false, locale = "", query = "", forms = {} as Record<string, unknown> } = {}) {
+async function open(page: Page, servers: unknown[], { light = false, locale = "", query = "", forms = {} as Record<string, unknown>, music = false } = {}) {
   await page.addInitScript(({ servers, light, locale, forms }) => {
     (window as unknown as Record<string, unknown>).__kotoneMcpSeed = servers;
     (window as unknown as Record<string, unknown>).__kotonePluginSettingsSeed = forms;
@@ -57,6 +58,11 @@ async function open(page: Page, servers: unknown[], { light = false, locale = ""
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(`/#/settings?onboarding=never${query}`);
   await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  // 网易云（内置、默认开、清单有 `[sidebar]`）默认占着这个位置：只看第三方插件时先关掉它（第 4 步 4b 以前它是另外一块，不占位置）
+  if (!music) {
+    await page.evaluate(async () => (await import("/src/lib/plugins.ts")).setPluginEnabled("music", false));
+    await expect(page.locator('[data-testid="sidebar-plugin-app"][data-plugin="music"]')).toHaveCount(0);
+  }
 }
 
 /** 侧栏小页面的那一层（沙盒代理页里面，地址 /<密钥>/app/<插件>/mini）。 */
@@ -64,6 +70,13 @@ async function miniApp(page: Page, plugin = "hello"): Promise<Frame> {
   const pattern = new RegExp(`/app/${plugin}/mini$`);
   await expect.poll(() => page.frames().filter((f) => pattern.test(f.url())).length, { timeout: 15_000 }).toBeGreaterThan(0);
   return page.frames().find((f) => pattern.test(f.url()))!;
+}
+
+/** 网易云音乐的一页（音乐页 / 侧栏小播放条）的那一层 iframe：最新的那个。 */
+async function musicFrame(page: Page, name: "home" | "mini"): Promise<Frame> {
+  const pattern = new RegExp(`/app/music/${name}$`);
+  await expect.poll(() => page.frames().filter((f) => pattern.test(f.url())).length, { timeout: 15_000 }).toBeGreaterThan(0);
+  return page.frames().filter((f) => pattern.test(f.url())).at(-1)!;
 }
 
 /** 在 App 那一层发一条 JSON-RPC 请求给宿主（经沙盒代理页转），等回来的那一条。 */
@@ -201,22 +214,60 @@ test("only a turned-on, trusted 0.2 plugin with [sidebar] gets the place; turnin
   await expect(page.getByTestId("sidebar-plugin-app")).toHaveCount(0);
 });
 
-test("the music mini player keeps its place above the plugin's small page", async ({ page }) => {
-  await open(page, [HELLO], { query: "&mockMusic=loggedIn" });
+// 第 4 步 4b：网易云的小播放条也是这个位置（以前是另外一块，放在第三方插件的小页面上面，两个同时出现）。同一时间只给一个插件：
+// 没选过时网易云（内置的排前面）占着，没在放歌时这一块收着、也不让给别人；在 hello 的设置里选它就换成 hello（网易云在放也一样），
+// 在网易云的插件页设置里选回来；选的记进 `ui.sidebarApp`。
+test("with a third-party [sidebar] plugin the music mini player holds the place by default; one at a time, picked in either plugin's settings", async ({ page }) => {
+  await open(page, [HELLO], { query: "&mockMusic=loggedIn", music: true });
+  const slot = page.getByTestId("sidebar-plugin-app");
+  await expect(slot).toHaveCount(1);
+  await expect(slot).toHaveAttribute("data-plugin", "music");
+  await expect(slot).toHaveAttribute("data-uri", "ui://music/mini");
+  // 没在放：收着（hello 的小页面也不出来）
+  await expect(slot).toBeHidden();
   await page.getByTestId("settings-nav-plugins").click();
   await page.getByTestId("plugins-card-music-open").click();
-  await page.getByTestId("music-daily-play").click();
-  const mini = page.getByTestId("sidebar-mini-player");
-  await expect(mini).toHaveAttribute("data-status", "playing");
-  const slot = page.getByTestId("sidebar-plugin-app");
+  const home = await musicFrame(page, "home");
+  await home.getByTestId("music-daily-play").click();
+  await expect(slot).toBeVisible();
+  await expect(slot).toHaveAttribute("data-plugin", "music");
+  await expect(page.getByTestId("sidebar-plugin-app")).toHaveCount(1);
+  const mini = await musicFrame(page, "mini");
+  await expect(mini.getByTestId("sidebar-mini-player")).toHaveAttribute("data-status", "playing");
+  // 内置的不标来源
+  await expect(slot.getByTestId("sidebar-plugin-app-source")).toHaveCount(0);
+
+  // hello 的设置：说现在放的是网易云音乐，给“放到左侧栏底部”；选了就换成 hello（还是只有一个）
+  await page.getByTestId("settings-nav-plugins").click();
+  await page.getByTestId("plugins-card-hello-open").click();
+  await page.getByTestId("plugin-settings-button").click();
+  const section = page.getByTestId("remote-plugin-sidebar");
+  await expect(section.getByTestId("remote-plugin-sidebar-note")).toContainText("网易云音乐");
+  // 说实情：位置是网易云的，没东西显示时（没在放歌）收着（4b 审查第 5 条）
+  await expect(section.getByTestId("remote-plugin-sidebar-note")).toContainText("收着");
+  await section.getByTestId("remote-plugin-sidebar-choose").click();
+  await expect(section).toHaveAttribute("data-here", "true");
   await expect(slot).toHaveAttribute("data-plugin", "hello");
-  // 老的在上面，新的在下面，两个都在
-  const above = await mini.evaluate((player) => {
-    const app = document.querySelector('[data-testid="sidebar-plugin-app"]')!;
-    return !!(player.compareDocumentPosition(app) & Node.DOCUMENT_POSITION_FOLLOWING);
-  });
-  expect(above).toBe(true);
-  expect((await mini.boundingBox())!.y).toBeLessThan((await slot.boundingBox())!.y);
+  await expect(page.getByTestId("sidebar-plugin-app")).toHaveCount(1);
+  await expect(slot).toBeVisible();
+  await expect(slot.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+
+  // 网易云的插件页设置：同一节，说现在放的是 hello，选回来
+  await page.getByTestId("settings-nav-plugins").click();
+  await page.getByTestId("plugins-card-music-open").click();
+  await page.getByTestId("plugin-settings-button").click();
+  const own = page.getByTestId("plugin-sidebar");
+  await expect(own).toHaveAttribute("data-here", "false");
+  await expect(own.getByTestId("plugin-sidebar-note")).toContainText("你好"); // i18n-ignore：hello 插件的名字
+  await own.getByTestId("plugin-sidebar-choose").click();
+  await expect(own).toHaveAttribute("data-here", "true");
+  await expect(slot).toHaveAttribute("data-plugin", "music");
+  await expect(page.getByTestId("sidebar-plugin-app")).toHaveCount(1);
+  const back = await musicFrame(page, "mini");
+  await expect(back.getByTestId("sidebar-mini-player")).toHaveAttribute("data-status", "playing");
+  await expect(slot).toBeVisible();
+  const saved = await page.evaluate(async () => (await import("/src/lib/ipc/browserMock.ts")).getSettings().then((s) => s.ui?.sidebarApp));
+  expect(saved).toBe("music");
 });
 
 test("a third-party plugin's own text follows the interface language (its messages/en.json); without a translation it stays as written", async ({ page }) => {

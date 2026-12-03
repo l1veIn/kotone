@@ -497,6 +497,9 @@ const toolLabels: Record<string, string> = {
   "voice_chat.default_mic": m.chat_tool_label_voice_chat_default_mic(),
   "voice_chat.say": m.chat_tool_label_game_voice_say(),
   "voice_chat.test": m.chat_tool_label_voice_chat_test(),
+  // 网易云音乐以前的工具 music（第 4 步 4a 改名 music.player，新名字的显示名在插件清单里）：名字留着，存下来的旧对话里的调用照样显示
+  // 中文名（和下面 game.* 一样）
+  music: m.chat_tool_label_music(),
   "window.active": m.chat_tool_label_window_active(),
   "window.list": m.chat_tool_label_window_list(),
   // 游戏中心的 game.list / focus / launch / close / installed / state 删了（ADR 069 第 4 期，游戏库插件的工具接替）：名字留着，

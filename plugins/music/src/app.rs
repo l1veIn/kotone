@@ -2,8 +2,9 @@
 //! 第 4 步 4a 以前是老插件表的 `Host`；现在宿主的事都经桥（[`Bridge`]）：
 //!
 //! - 音乐页用只给页面的 `music.*` 工具，她用 `music.player`（以前叫 `music`），一次调用就出声；
-//! - 状态：页面经 `music.state` 读整份（4a 的 Svelte 页面隔一会儿读一次，4b 换成 MCP App）；核心的实时态（在不在放、哪首、
-//!   进度、音量、登录）写进状态表（ADR 075，推送型 `state.patch`，清单 `[state]` 写着字段和单位）；
+//! - 状态：页面（音乐页、小播放条、卡片，第 4 步 4b 起是这个插件的 MCP App）经 `music.state` 读整份，点了按钮用那一次工具结果里的
+//!   新状态（照游戏语音、游戏库页面的先例：隔几秒读一次自己的页面工具）；核心的实时态（在不在放、哪首、进度、音量、登录）写进
+//!   状态表（ADR 075，推送型 `state.patch`，清单 `[state]` 写着字段和单位）；
 //! - 登录：网易云官网的登录页（宿主开的无痕小窗，`web_window.*`），或者插件自己出的二维码（`method = "qr"`）；登录凭据存进
 //!   凭据库（`secret.*`，短名 `netease`，外壳接到搬上桥以前的条目 `music:netease`，升级后不用重新登录）；
 //! - 她出声时（边生成边念的回答、应答、提醒）音乐压低到 25%，说完恢复（D7）：在放的时候每 150 毫秒问一次桥“伙伴在不在出声”；
@@ -25,7 +26,10 @@ use serde_json::{json, Map, Value};
 use tokio::sync::mpsc;
 
 use crate::log::log;
-use crate::login::{expired_account, expired_event, logged_in_event, lost_login, Expiry};
+use crate::login::{
+    expired_account, expired_event, logged_in_event, lost_login, needed_event, with_needed, Expiry,
+    Needed,
+};
 use crate::*;
 
 /// 扫码最多等多久。
@@ -340,6 +344,8 @@ pub struct Music {
     login_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// 这一次登录过期（还没重新登好）的编号。
     expiry: Expiry,
+    /// 没登录时她要放歌的“要登录”（`music.login_needed` 的防抖）。
+    needed: Needed,
     /// 这一次启动里已经发过这次过期的 `music.login_expired` 了。
     announced: AtomicBool,
     /// 上次用到播放器上的设置（设置变了才改播放器）。
@@ -404,6 +410,7 @@ impl Music {
                 }),
                 login_task: Mutex::new(None),
                 expiry: Expiry::load(data),
+                needed: Needed::default(),
                 announced: AtomicBool::new(false),
                 applied: Mutex::new(config),
                 marked: AtomicBool::new(false),
@@ -466,13 +473,15 @@ impl Music {
         self.write_state(None);
     }
 
-    /// 登好了：记下账号，以前那一次过期不再管；发 `music.logged_in`（带那一次的编号，“登录过期”卡片原地变成“已登录”）。
+    /// 登好了：记下账号，以前那一次过期、“要登录”那一回不再管；发 `music.logged_in`（带它们的编号，“登录过期”“要登录”卡片
+    /// 原地变成“已登录”）。
     fn logged_in(&self, account: Account) {
         let expired_at = self.expiry.logged_in();
+        let needed_at = self.needed.logged_in();
         self.announced.store(false, Ordering::SeqCst);
         let _ = self.out.send(Out::Emit(
             EVENT_LOGGED_IN,
-            logged_in_event(&account, expired_at),
+            with_needed(logged_in_event(&account, expired_at), needed_at),
         ));
         *self.account.lock().unwrap() = Some(account);
     }
@@ -789,7 +798,9 @@ impl Music {
     }
 
     /// 要登录才能放（D5）。`open_window`：玩家在音乐页点的（打开官网登录窗口）；她的工具不弹窗口
-    /// （通话里玩家多半在游戏里，弹窗会抢游戏的前台），只把状态设成“要登录”，聊天页出一个登录按钮。
+    /// （通话里玩家多半在游戏里，弹窗会抢游戏的前台），只把状态设成“要登录”，音乐页上出登录按钮；聊天里的卡片（以前的登录横条，
+    /// ADR 066）走自带的自动化：登录过期的发 `music.login_expired`（“登录过期提醒”），没登录的发 `music.login_needed`
+    /// （“要登录提醒”，[`Needed`] 防抖）。
     async fn need_login(self: &Arc<Self>, open_window: bool) -> Option<Value> {
         if !*self.checked.lock().unwrap() {
             self.refresh_account().await;
@@ -819,9 +830,15 @@ impl Music {
                 "note": "玩家的网易云登录过期了（以前登录过）：请玩家点聊天里“登录过期”卡片上的“登录网易云音乐”（或者在网易云音乐插件页面点），在弹出的网易云页面里用网易云音乐 App 扫码。登好了再放",
             }));
         }
+        // 没登录（不是过期）：发“要登录”（聊天里那张带登录按钮的卡片；10 分钟以内再要还是那一张，不再发）
+        if let Some(at) = self.needed.due_now() {
+            let _ = self
+                .out
+                .send(Out::Emit(EVENT_LOGIN_NEEDED, needed_event(at)));
+        }
         Some(json!({
             "status": "need_login",
-            "note": "玩家还没登录网易云（只要登一次）：请玩家在 Kotone 的网易云音乐插件页面或聊天页点“登录网易云音乐”，在弹出的网易云页面里用网易云音乐 App 扫码。登好了再放",
+            "note": "玩家还没登录网易云（只要登一次）：请玩家点聊天里“要登录”卡片上的“登录网易云音乐”（或者在 Kotone 的网易云音乐插件页面点），在弹出的网易云页面里用网易云音乐 App 扫码。登好了再放",
         }))
     }
 
@@ -1245,8 +1262,12 @@ pub fn server_with(build: Build) -> PluginServer {
         server = server.tool(tool, handler(holder.clone(), tool));
     }
     let (start, changed, stop) = (holder.clone(), holder.clone(), holder);
+    // 页面上的封面、头像是网易云图床上的图：声明进资源的 `_meta.ui.csp`（宿主照它拼 `img-src`）
+    let covers = json!({"csp": {"resourceDomains": COVER_DOMAINS}});
     server
-        .app(LOGIN_CARD, app_html(LOGIN_APP))
+        .app_with_ui(HOME_PAGE, app_html(HOME_APP), covers.clone())
+        .app_with_ui(MINI_PAGE, app_html(MINI_APP), covers.clone())
+        .app_with_ui(LOGIN_CARD, app_html(LOGIN_APP), covers)
         // 连上就建好（读凭据、查一次账号：登录过期的提醒不等玩家先用到它）
         .on_start(move |bridge| {
             let holder = start.clone();

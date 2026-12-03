@@ -224,11 +224,13 @@ pub struct ToolResult {
 }
 
 /// 一个资源的内容（页面、卡片的 HTML）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Resource {
     pub uri: String,
     pub mime_type: Option<String>,
     pub text: String,
+    /// 内容的 `_meta`（MCP Apps 的 `_meta.ui`），没有是 None。
+    pub meta: Option<Value>,
 }
 
 /// 正在进行的一次入口回调。
@@ -1671,6 +1673,7 @@ impl FakeHost {
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("资源 {uri} 不是文字"))?
                 .to_string(),
+            meta: first.get("_meta").cloned(),
         })
     }
 

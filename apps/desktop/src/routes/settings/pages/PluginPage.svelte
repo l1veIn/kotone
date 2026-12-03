@@ -14,14 +14,19 @@
   // 表单，照旧。插件带了自动化时，它们能做什么（两档、叫她每天的上限、要确认的工具）在“这个插件带的自动化”那一块下面，第三方没点过
   // “好”时（信任连上就弹，不等打开插件页）、内置第一次打开时另外弹一次说明（全局的 PluginGrantDialog，ADR 067 第 3 期），
   // 说明弹完才弹“风险和许可”。
+  // 走插件桥的内置插件清单里有 `[sidebar]` 的（第 4 步 4b：网易云的小播放条）：设置里多一节“左侧栏底部”，说现在放的是谁，能放就给
+  // “放到左侧栏底部”（和第三方插件的 RemotePluginSettings 同一套，$lib/sidebarApp）。清单有 `[settings.login]` 的：表单上的“重新登录”
+  // 调完登录工具回到 App、打开清单写的登录页。
   // App 的位置是通用的：现在放内置插件的页面（plugins/<id>/ui，登记在 lib/pluginUi.ts）；以后的第三方插件
   // （别的仓库的 MCP App）在这里用沙盒 iframe 显示它的 `ui://` 资源，宿主不给它套样式。
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { ChevronLeft, Info, Settings2, ShieldAlert } from "@lucide/svelte";
   import { errText, settingsStore, toast } from "$lib/stores/ui";
   import { openTarget } from "$lib/stores/navigation";
   import { hasRiskNotes, listPlugins, pluginClicks, pluginName, pluginsStore, riskUnseen, riskyOn, thirdPartyRisk } from "$lib/plugins";
-  import { PLUGIN_UI } from "$lib/pluginUi";
+  import { bridgeOf, PLUGIN_UI } from "$lib/pluginUi";
+  import { chooseSidebarApp, sidebarCandidates, sidebarHolder } from "$lib/sidebarApp";
+  import { Button } from "$lib/components/ui/button";
   import { isRemote } from "$lib/mcpServers";
   import PluginPushes from "$lib/components/plugins/PluginPushes.svelte";
   import PluginRiskDialog from "$lib/components/plugins/PluginRiskDialog.svelte";
@@ -67,6 +72,10 @@
   let loaded = $state(false);
   /** 正在看插件的设置（不是 App）。 */
   let showSettings = $state(false);
+  // 每次打开设置重新读一次表单：“登录”那一条看的是插件现在登没登录（状态表），在 App 里登好、退出以后要跟着变
+  $effect(() => {
+    if (showSettings) void reloadForm(untrack(() => id));
+  });
 
   onMount(() => {
     // 插件报了凭据失效、迁了格式：表单重新读
@@ -85,6 +94,35 @@
     if (open) showSettings = open.params.view === "settings" && hasSettings;
   });
   const openSettings = () => (showSettings = true);
+  /** 设置里点了“登录”、插件有登录页：回到 App、打开那一页（盖过外面给的 `open`，直到外面又给了新的）。 */
+  let loginOpen = $state<{ params: Record<string, unknown>; n: number } | null>(null);
+  // 换了插件、外面又打开了别的位置（「去看看」、她的 ui.open）：登录页那一次不再盖着
+  $effect(() => {
+    void id;
+    void open;
+    loginOpen = null;
+  });
+  function openLoginPage(uri: string) {
+    showSettings = false;
+    loginOpen = { params: { page: uri }, n: Date.now() };
+  }
+
+  /** 走插件桥的内置插件的侧栏小页面（`[sidebar]`）：现在放的是谁、能不能放。 */
+  const builtinSidebar = $derived(!!plugin && !isRemote(plugin) && !!bridgeOf(plugin)?.sidebar);
+  const sidebarNow = $derived(builtinSidebar ? sidebarHolder($pluginsStore, $settingsStore) : null);
+  const sidebarOk = $derived(builtinSidebar && sidebarCandidates($pluginsStore, $settingsStore).some((c) => c.plugin.manifest.id === id));
+  let sidebarBusy = $state(false);
+  async function chooseSidebar() {
+    sidebarBusy = true;
+    try {
+      await chooseSidebarApp(id);
+      toast(true, m.system_plugin_sidebar_chosen());
+    } catch (error) {
+      toast(false, errText(error));
+    } finally {
+      sidebarBusy = false;
+    }
+  }
 
   /** 第三方插件：弹窗里总有“它是别人写的程序”，可能还有它清单里自己写的风险说明（ADR 047）。 */
   const thirdParty = $derived(thirdPartyRisk(plugin).thirdParty);
@@ -160,15 +198,34 @@
     {#if plugin && Page}
       <!-- 玩家在 App 里点了：宿主记下（ADR 061 第 3 期，只有这之后的那一次页面调用能替玩家对她说话） -->
       <div class:hidden={showSettings} class="min-h-full" use:pluginClicks={id}>
-        <Page {plugin} {open} openSettings={hasSettings ? openSettings : undefined} />
+        <Page {plugin} open={loginOpen ?? open} openSettings={hasSettings ? openSettings : undefined} />
       </div>
       {#if showSettings && hasSettings}
         <div data-testid="plugin-settings">
           {#if form}
             <!-- 清单声明的设置（最上面），下面是“这个插件带的自动化”（ADR 067） -->
             <div class="ui-scope mx-auto w-full max-w-3xl px-6 pt-6 text-foreground">
-              <PluginSettingsForm {form} name={pluginName(plugin.manifest)} thirdParty={isRemote(plugin)} onsaved={(next) => (form = next)} />
+              <PluginSettingsForm {form} name={pluginName(plugin.manifest)} thirdParty={isRemote(plugin)} onsaved={(next) => (form = next)}
+                onLoginPage={openLoginPage} />
             </div>
+          {/if}
+          {#if builtinSidebar}
+            {@const here = sidebarNow?.plugin.manifest.id === id}
+            <!-- 左侧栏底部（ADR 066 侧栏的固定位置；同一时间一个插件） -->
+            <section class="ui-scope mx-auto w-full max-w-3xl space-y-2 px-6 pt-6 text-foreground" data-testid="plugin-sidebar" data-here={here}>
+              <h2 class="m-0 text-sm font-semibold text-foreground">{m.system_plugin_sidebar_title()}</h2>
+              <p class="m-0 text-xs leading-relaxed text-muted-foreground" data-testid="plugin-sidebar-note">
+                {here ? m.system_plugin_sidebar_here()
+                  : !sidebarOk ? m.system_plugin_sidebar_off()
+                  : sidebarNow?.builtin ? m.system_plugin_sidebar_other_builtin({ name: pluginName(sidebarNow.plugin.manifest) })
+                  : sidebarNow ? m.system_plugin_sidebar_other({ name: pluginName(sidebarNow.plugin.manifest) })
+                  : m.system_plugin_sidebar_free()}
+              </p>
+              {#if sidebarOk && !here}
+                <Button size="sm" variant="outline" class="h-7 text-xs" disabled={sidebarBusy} data-testid="plugin-sidebar-choose"
+                  onclick={() => void chooseSidebar()}>{m.system_plugin_sidebar_choose()}</Button>
+              {/if}
+            </section>
           {/if}
           <PluginAutomations plugin={id} />
           {#if Settings}<Settings {plugin} {open} />{/if}

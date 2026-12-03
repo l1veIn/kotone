@@ -1312,6 +1312,19 @@ impl PluginHost {
             secrets,
             test: declared.test.as_ref().map(|t| t.tool.clone()),
             login: declared.login.clone(),
+            signed_in: declared
+                .login
+                .as_ref()
+                .and_then(|l| l.state.as_deref())
+                .and_then(|key| {
+                    self.shared
+                        .state
+                        .get(id, None)
+                        .ok()
+                        .flatten()?
+                        .get(key)?
+                        .as_bool()
+                }),
             untested: false,
         })
     }

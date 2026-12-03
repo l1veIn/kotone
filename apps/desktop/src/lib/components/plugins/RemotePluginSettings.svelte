@@ -136,6 +136,7 @@
         {here ? m.system_plugin_sidebar_here()
           : !sidebarOk && remote.status === "failed" && remote.trusted && pluginEnabled($settingsStore, plugin.manifest) ? m.system_plugin_sidebar_offline()
           : !sidebarOk ? m.system_plugin_sidebar_blocked()
+          : sidebarNow?.builtin ? m.system_plugin_sidebar_other_builtin({ name: sidebarNow.plugin.manifest.name })
           : sidebarNow ? m.system_plugin_sidebar_other({ name: sidebarNow.plugin.manifest.name })
           : m.system_plugin_sidebar_free()}
       </p>

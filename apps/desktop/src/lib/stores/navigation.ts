@@ -120,6 +120,8 @@ const PLUGIN_NAMES: Record<string, string> = {
   "音乐": "music",
   // 游戏语音的文字第 4 步 3c 起在插件自己的 messages/en.json 里（中文是键，没有 zh-CN.json 了，ADR 068），名字照清单写在这里
   "游戏语音": "game-voice",
+  // 网易云音乐同样（第 4 步 4b 起没有 zh-CN.json）
+  "网易云音乐": "music",
   ...Object.fromEntries(
     Object.entries(import.meta.glob<Record<string, string>>("../../../../../plugins/*/messages/zh-CN.json", { eager: true, import: "default" }))
       .map(([path, messages]) => {

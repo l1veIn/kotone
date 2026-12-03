@@ -56,10 +56,6 @@ pub struct Builtin {
     /// `ui://kotone/game-voice/home` → `ui://game-voice/home`）。她的 `ui.open`、热键（“打开页面”升级成的自动化）、以前对话里的卡片
     /// 记着旧地址：`ui.open` 照它改（[`moved_page`]），界面照 `plugins_list` 的 `bridge.oldPages` 改。
     pub old_pages: &'static [(&'static str, &'static str)],
-    /// 还在外壳里（Svelte，`plugins/<id>/ui/`）的页面：（地址，标题）。搬上插件桥、界面还没搬进插件的那一期（第 4 步 4a 的音乐页
-    /// `ui://kotone/music/home`）她的 `ui.open`、“打开页面”的热键照旧打得开：合成的老清单里照列（[`BridgePlugin::new`]）。界面
-    /// 搬进插件时删掉、改记 [`Builtin::old_pages`]。
-    pub shell_pages: &'static [(&'static str, &'static str)],
 }
 
 /// 内置插件“带的自动化记成实例以后、给新实例绑默认键以前”要做的事：外壳、自动化库 → 不要绑新装默认键的实例
@@ -123,7 +119,6 @@ pub const BUILTINS: &[Builtin] = &[
         messages: kotone_plugin_game_library::MESSAGES,
         skills: kotone_plugin_game_library::SKILLS,
         old_pages: &[],
-        shell_pages: &[],
     },
     // 语音输入（ADR 070）：文字处理和识别记录（以前本体的 postprocess.* / history.*），自带“语音输入”那条自动化（第 2 期）
     Builtin {
@@ -168,7 +163,6 @@ pub const BUILTINS: &[Builtin] = &[
         messages: kotone_plugin_voice_input::MESSAGES,
         skills: kotone_plugin_voice_input::SKILLS,
         old_pages: &[],
-        shell_pages: &[],
     },
     // 游戏语音（ADR 020 / 068，第 4 步 3b 从老插件表搬上来）：虚拟麦克风 VB-CABLE、转发、入口 game_voice.say 的方法
     Builtin {
@@ -203,15 +197,33 @@ pub const BUILTINS: &[Builtin] = &[
         skills: kotone_plugin_game_voice::SKILLS,
         // 3c 以前的首页、“她对队友说了”页面（外壳里的 Svelte）
         old_pages: kotone_plugin_game_voice::OLD_PAGES,
-        shell_pages: &[],
     },
     // 网易云音乐（ADR 034 / 038 / 068，第 4 步 4a 从老插件表搬上来）：她的 music.player（以前叫 music）、音乐页的 music.*、
     // 登录过期的事件和自带的“登录过期提醒”
     Builtin {
         manifest: kotone_plugin_music::MANIFEST,
         server: kotone_plugin_music::server,
-        // 和以前的 music 逐格一样：放歌（plays-media）。只给音乐页的 music.* 以前没有标记（页面上玩家点的），照旧
-        side_effects: &[(kotone_plugin_music::TOOL_PLAYER, &["plays-media"])],
+        // 她的 music.player 和以前的 music 逐格一样：放歌（plays-media）。只给页面的 music.* 第 4 步 4b 照实标（4a 待定 2）：
+        // 登录（开网易云的登录小窗、存凭据）、取消（关小窗）、退出（删凭据、停歌）、放歌、控制（放歌；音量存进设置）、换音质（存进
+        // 设置）。只给页面的工具不进她、自动化、外部 Agent 的清单，页面调用记为玩家、不问：标记只让分级照实，玩家看到的不变
+        side_effects: &[
+            (kotone_plugin_music::TOOL_PLAYER, &["plays-media"]),
+            (
+                kotone_plugin_music::TOOL_LOGIN_START,
+                &["shows-ui", "writes-credentials"],
+            ),
+            (kotone_plugin_music::TOOL_LOGIN_CANCEL, &["shows-ui"]),
+            (
+                kotone_plugin_music::TOOL_LOGOUT,
+                &["deletes-credentials", "plays-media"],
+            ),
+            (kotone_plugin_music::TOOL_PLAY, &["plays-media"]),
+            (
+                kotone_plugin_music::TOOL_CONTROL,
+                &["plays-media", "writes-settings"],
+            ),
+            (kotone_plugin_music::TOOL_SET_QUALITY, &["writes-settings"]),
+        ],
         data_egress: &[],
         // 以前 music 马上返回、进主会话；只给页面的那些不给模型，这一格不影响它们
         background_only: &[],
@@ -223,10 +235,9 @@ pub const BUILTINS: &[Builtin] = &[
         automations: kotone_plugin_music::AUTOMATIONS,
         messages: kotone_plugin_music::MESSAGES,
         skills: kotone_plugin_music::SKILLS,
-        // 以前推送的“登录过期”卡片（ui://kotone/music/login）→ 插件的卡片；音乐页 4a 还在外壳里（地址没变），4b 搬进插件时再加
+        // 以前推送的“登录过期”卡片（ui://kotone/music/login）→ 插件的卡片；音乐页（ui://kotone/music/home，4b 搬进插件）→
+        // 插件的音乐页
         old_pages: kotone_plugin_music::OLD_PAGES,
-        // 音乐页 4a 还是外壳里的 Svelte（地址没变）：她 `ui.open`、热键照旧打得开
-        shell_pages: kotone_plugin_music::SHELL_PAGES,
     },
 ];
 
@@ -366,6 +377,10 @@ pub fn describe(builtin: &Builtin) -> Value {
         // 工具的显示名（清单 `[[tools]] title`）：界面找不到中文名时用（聊天里工具那一行、后台的事、「设置 → 权限」）
         "tools": manifest.tools.iter().filter_map(|t| t.title.as_ref().map(|title| json!({"name": t.name, "title": title}))).collect::<Vec<_>>(),
     });
+    // 左侧栏底部的小页面（清单 `[sidebar]`，ADR 066 固定位置，同一时间只给一个插件：界面照 `ui.sidebarApp` 挑谁占着）
+    if let Some(sidebar) = &manifest.sidebar {
+        out["sidebar"] = json!({"uri": sidebar.uri});
+    }
     if !builtin.old_pages.is_empty() {
         out["oldPages"] = builtin
             .old_pages
@@ -428,8 +443,6 @@ impl BridgePlugin {
             "name": bridge.name,
             "description": bridge.description,
             "enabled_by_default": builtin.enabled_by_default,
-            // 还在外壳里的页面（[`Builtin::shell_pages`]）：老的 `ui.open`、热键照它认
-            "pages": builtin.shell_pages.iter().map(|(uri, title)| json!({"uri": uri, "title": title})).collect::<Vec<_>>(),
             // 一句概览（插件页、工具清单用）；技能（`skills/`）另走 `kotone_agent::plugin_skills`（[`skills`]）
             "agent": AgentText {
                 overview: format!("{}：{}", bridge.name, bridge.description),
@@ -1076,6 +1089,26 @@ mod tests {
         let tools = game_voice["tools"].as_array().unwrap();
         assert!(tools.contains(&json!({"name": "game-voice.install", "title": "安装虚拟麦克风"})));
         assert!(tools.contains(&json!({"name": "game-voice.status", "title": "游戏语音的状态"})));
+        assert!(game_voice.get("sidebar").is_none());
+        // 网易云音乐（第 4 步 4b）：音乐页、左侧栏底部的小播放条（`[sidebar]`）；两个旧地址（音乐页、以前推送的登录卡片）
+        let music = describe(find("music").unwrap());
+        assert_eq!(
+            music["pages"],
+            json!([{"uri": "ui://music/home", "title": "网易云音乐"}])
+        );
+        assert_eq!(music["sidebar"], json!({"uri": "ui://music/mini"}));
+        assert_eq!(
+            music["oldPages"],
+            json!({
+                "ui://kotone/music/login": "ui://music/cards/login",
+                "ui://kotone/music/home": "ui://music/home"
+            })
+        );
+        assert_eq!(
+            page_of("ui://music/home"),
+            Some(("music".to_string(), "网易云音乐".to_string()))
+        );
+        assert_eq!(page_of("ui://music/mini"), None);
         assert!(find("lol").is_none());
     }
 

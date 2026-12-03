@@ -6,7 +6,11 @@
   // - 类型：文字 / 数 / 开关 / 选一项 / 遮住的（secret：只显示存了没有，填了才存，存进 Windows 的安全存储）/ 文件夹 / 文件；
   // - 必填（显示着的才算）、默认值、范围、说明、按条件显示（show_if）、分组；`common = false` 的收进“更多”；
   // - 点“保存”只送改了的：后端逐个查、必填、保存前测试（`[settings.test]`）——不行就把原因写在表单下面，什么都不存；
-  // - 插件报了某个 secret 失效：表单上面一条“重新登录”，点了清空那一项让你重新填。
+  // - 插件报了某个 secret 失效：表单上面一条“重新登录”，点了清空那一项让你重新填；
+  // - 插件自己有登录流程（`[settings.login]`，扫码这一套，第 4 步 4b 网易云）：表单上面一条“登录”，点了替页面调插件的
+  //   登录工具（记为玩家在这个插件的页面上点的），清单写了登录页的再打开它（`onLoginPage`）。清单写了 `state`（状态表里“登录了”
+  //   那一项）的：登着时不显示这一条（`signedIn`，换账号在插件自己的页面上先退出），没登录时写明“还没登录”，不知道时照样给“登录”。
+  //   失效那一条的“重新登录”也走登录工具，不清输入框。
   // 第三方插件的字是它自己写的：表单上标出来源（ADR 066“国际化”）。
   // 插件带的自动化的参数（ADR 067 第 2 期）用的也是这个表单（同一个字段定义）：传 `save` 换掉存的那一步、`title` / `testid`
   // 换掉标题和测试名（PluginAutomationItem）。
@@ -17,6 +21,7 @@
   import { Switch } from "$lib/components/ui/switch";
   import SelectField from "$lib/components/settings/SelectField.svelte";
   import { isTauri } from "$lib/ipc";
+  import { notePluginClick, pluginCall } from "$lib/plugins";
   import { toast } from "$lib/stores/ui";
   import {
     fieldVisible, saveErrorText, saveSettingsForm, shortName,
@@ -24,7 +29,7 @@
   } from "$lib/pluginSettings";
   import { m } from "$lib/paraglide/messages.js";
 
-  let { form, name, thirdParty = false, onsaved, save: store = null, title = "", testid = "plugin-settings-form" }: {
+  let { form, name, thirdParty = false, onsaved, save: store = null, title = "", testid = "plugin-settings-form", onLoginPage }: {
     form: SettingsForm;
     /** 插件的名字（第三方插件标来源用）。 */
     name: string;
@@ -35,6 +40,8 @@
     /** 标题（不传 = “插件设置”）。 */
     title?: string;
     testid?: string;
+    /** 插件自己的登录流程调完登录工具以后，打开清单写的登录页（`[settings.login] page`）。 */
+    onLoginPage?: (uri: string) => void;
   } = $props();
 
   /** 正在改的值（非 secret，短名 → 值）。 */
@@ -112,8 +119,26 @@
     }
   }
 
-  /** 重新登录：清空那一项的输入框、让你重新填（存的时候换掉旧的）。 */
+  let loggingIn = $state(false);
+  /** 插件自己的登录流程（`[settings.login]`）：替页面调它的登录工具，有登录页的再打开它。 */
+  async function login() {
+    const declared = form.login;
+    if (!declared || loggingIn) return;
+    loggingIn = true;
+    notePluginClick(id);
+    try {
+      await pluginCall(id, declared.tool, {});
+      if (declared.page) onLoginPage?.(declared.page);
+    } catch (error) {
+      toast(false, m.system_plugin_settings_login_failed({ error: saveErrorText(error) }));
+    } finally {
+      loggingIn = false;
+    }
+  }
+
+  /** 重新登录：插件有自己的登录流程时走它；不然清空那一项的输入框、让你重新填（存的时候换掉旧的）。 */
   async function relogin(field: FieldSpec) {
+    if (form.login) return login();
     const short = shortName(field.key);
     secretDraft = { ...secretDraft, [short]: "" };
     showMore = showMore || !field.common;
@@ -199,6 +224,18 @@
   <h2 class="m-0 text-sm font-semibold text-foreground">{title || m.system_plugin_settings_title()}</h2>
   {#if thirdParty}
     <p class="m-0 text-[11px] text-muted-foreground" data-testid="plugin-settings-form-source">{m.system_plugin_settings_from({ name })}</p>
+  {/if}
+
+  {#if form.login && form.signedIn !== true}
+    <!-- 插件自己的登录流程（扫码这一套）：登着时不显示；没登录时写明 -->
+    <div class="flex flex-wrap items-center gap-2 rounded-xl border border-hairline px-3 py-2 text-xs" data-testid="plugin-settings-login"
+      data-signed-in={form.signedIn === undefined ? "unknown" : String(form.signedIn)}>
+      <KeyRound class="size-3.5 text-muted-foreground" />
+      <span class="min-w-0 flex-1 text-muted-foreground" data-testid="plugin-settings-login-note">
+        {form.signedIn === false ? m.system_plugin_settings_login_needed_note() : m.system_plugin_settings_login_note()}</span>
+      <Button size="sm" variant="outline" class="h-7 text-xs" disabled={loggingIn} data-testid="plugin-settings-login-button"
+        onclick={() => void login()}>{m.system_plugin_settings_login()}</Button>
+    </div>
   {/if}
 
   {#each invalid as field (field.key)}

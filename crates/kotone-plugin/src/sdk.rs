@@ -194,6 +194,8 @@ pub const APP_MIME: &str = "text/html;profile=mcp-app";
 struct Resource {
     mime_type: String,
     text: String,
+    /// 内容的 `_meta`（MCP Apps 的 `_meta.ui`：CSP、边框），没有是 None。
+    meta: Option<Value>,
 }
 
 struct Inner {
@@ -266,6 +268,20 @@ impl PluginServer {
         self.resource(uri, APP_MIME, html)
     }
 
+    /// 同 [`PluginServer::app`]，另带 MCP Apps 的 `_meta.ui`（`resources/read` 时放在内容的 `_meta.ui` 里）：例如页面要显示
+    /// 网上的图片时声明 `{"csp": {"resourceDomains": ["https://*.example.com"]}}`（宿主照它拼页面的 CSP，本机、局域网的地址丢掉）。
+    pub fn app_with_ui(mut self, uri: &str, html: impl Into<String>, ui: Value) -> Self {
+        self.resources.insert(
+            uri.to_string(),
+            Resource {
+                mime_type: APP_MIME.to_string(),
+                text: html.into(),
+                meta: Some(json!({ "ui": ui })),
+            },
+        );
+        self
+    }
+
     /// 注册一个资源（文字）：地址要在自己的 `ui://<id>/` 下面。
     pub fn resource(mut self, uri: &str, mime_type: &str, text: impl Into<String>) -> Self {
         self.resources.insert(
@@ -273,6 +289,7 @@ impl PluginServer {
             Resource {
                 mime_type: mime_type.to_string(),
                 text: text.into(),
+                meta: None,
             },
         );
         self
@@ -591,19 +608,31 @@ impl ServerHandler for Handler {
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        let (mime_type, text) = if request.uri == MANIFEST_URI {
-            ("application/json".to_string(), self.0.manifest.to_json())
+        let (mime_type, text, meta) = if request.uri == MANIFEST_URI {
+            (
+                "application/json".to_string(),
+                self.0.manifest.to_json(),
+                None,
+            )
         } else if let Some(resource) = self.0.resources.get(request.uri.as_str()) {
-            (resource.mime_type.clone(), resource.text.clone())
+            (
+                resource.mime_type.clone(),
+                resource.text.clone(),
+                resource.meta.clone(),
+            )
         } else {
             return Err(ErrorData::resource_not_found(request.uri.clone(), None));
         };
-        let result: ReadResourceResult = serde_json::from_value(json!({"contents": [{
+        let mut content = json!({
             "uri": request.uri,
             "mimeType": mime_type,
             "text": text,
-        }]}))
-        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        });
+        if let Some(meta) = meta {
+            content["_meta"] = meta;
+        }
+        let result: ReadResourceResult = serde_json::from_value(json!({"contents": [content]}))
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
         Ok(result.into())
     }
 

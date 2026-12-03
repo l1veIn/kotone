@@ -755,12 +755,16 @@ pub struct SettingsTest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsLogin {
-    /// 开始登录的工具（`[[tools]]` 里的全名，要给页面：`visible_to` 里有 `page`）。玩家在插件页点“重新登录”时宿主替页面调它；
+    /// 开始登录的工具（`[[tools]]` 里的全名，要给页面：`visible_to` 里有 `page`）。玩家在插件页点“登录”时宿主替页面调它；
     /// 登好了插件自己把凭据存进凭据库（`kotone/secret.set`）。
     pub tool: String,
-    /// 扫码、填验证码这类要玩家看着的登录页（`[[pages]]` 里的地址，可选）：有的话“重新登录”调完工具再打开它。
+    /// 扫码、填验证码这类要玩家看着的登录页（`[[pages]]` 里的地址，可选）：有的话“登录”调完工具再打开它。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
+    /// 状态表里说“登录了”的那一项（`[state]` 的 schema 里一个 boolean 属性的名字，可选，第 4 步 4b）：写了的话插件页「设置」看它——
+    /// 是 true 时不显示“登录”那一条（登着呢），别的时候显示；没写一直显示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
 }
 
 // ---------------------------------------------------------------- 数据开关、许可

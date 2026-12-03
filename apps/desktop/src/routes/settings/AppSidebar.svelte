@@ -9,10 +9,9 @@
    * 语音输入搬进了插件（ADR 038）：从「插件 → 语音输入」打开，左侧栏没有单独一项。
    * 三种形态：展开（236px）、图标栏（56px）、窄窗口时的抽屉。
    * 两组里的页面可以自己排（ADR 034 第六节）：右键上移 / 下移 / 隐藏，“⋯”打开全部页面（对话框在 Settings.svelte）。
-   * 在放歌时底部有一个小播放条（ADR 034）。插件（ADR 038，2026-11-24 玩家定的）：左侧栏只有一项「插件」，
-   * 点开是插件的卡片；打开某个插件的 App 时「插件」亮着。
-   * 左侧栏底部的固定位置（ADR 066 第 3 期）：插件清单 `[sidebar]` 的小页面（SidebarPluginApp，同一时间一个插件）。内置插件的
-   * 老样子（`sidebarFooter`，例如小播放条）照旧在它上面，新的不抢它的位置（内置插件迁到插件桥时再一起排，ADR 068）。
+   * 插件（ADR 038，2026-11-24 玩家定的）：左侧栏只有一项「插件」，点开是插件的卡片；打开某个插件的 App 时「插件」亮着。
+   * 左侧栏底部的固定位置（ADR 066 第 3 期）：插件清单 `[sidebar]` 的小页面（SidebarPluginApp，同一时间一个插件）。网易云在放歌时的
+   * 小播放条（ADR 034）第 4 步 4b 也搬进了这个位置（网易云清单的 `[sidebar]`），不再有内置插件单独的一块。
    */
   import { companionName } from "$lib/stores/companion";
   import { ArrowDown, ArrowUp, Ellipsis, EyeOff, LayoutList, MessageSquarePlus } from "@lucide/svelte";
@@ -23,8 +22,7 @@
   import { sidebarPagesOpen } from "../../lib/stores/navigation";
   import { arrange, canMove, movePage, normalizePrefs, setPageHidden } from "../../lib/sidebarLayout";
   import { footItems as fixedItems, groupLabel, navItems, presentGroups, saveSidebarPrefs, type NavItem, type PageId } from "./sidebarItems";
-  import { pluginOfPage, pluginPageId, pluginsStore } from "../../lib/plugins";
-  import { enabledSlots } from "../../lib/pluginUi";
+  import { pluginOfPage, pluginPageId } from "../../lib/plugins";
   import SidebarPluginApp from "../../lib/components/plugins/SidebarPluginApp.svelte";
   import iconSrc from "../../assets/brand/icon-src.webp";
   import { m } from "$lib/paraglide/messages.js";
@@ -184,10 +182,6 @@
   </nav>
 
   <div class="mt-2 flex shrink-0 flex-col gap-px border-t border-hairline pt-2">
-    <!-- 开着的插件放在左侧栏底部的一小块（例如放歌的小播放条，ADR 034、038） -->
-    {#each enabledSlots($pluginsStore, $settingsStore, "sidebarFooter") as slot (slot.plugin.manifest.id)}
-      <slot.component plugin={slot.plugin} {rail} onOpen={() => onNavigate(pluginPageId(slot.plugin.manifest.id))} />
-    {/each}
     <SidebarPluginApp {rail} onOpen={(id) => onNavigate(pluginPageId(id))} />
     {#each footItems as item (item.id)}{@render navItem(item)}{/each}
     {#if !rail}

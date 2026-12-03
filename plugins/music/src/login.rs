@@ -1,12 +1,16 @@
 //! 网易云的登录过期（ADR 043 D11；第 4 步 4a 照 ADR 068“推送怎么拆”：原来的 `login` 推送 → 事件 + 自带的自动化）。
 //!
 //! - 什么时候算过期：以前登录过（凭据库里存着登录凭据），网易云却说没登录——启动时查账号查不到（[`expired_account`]），
-//!   或者用着用着某个接口回“要登录”（[`lost_login`]）。从没登录过的不算（她要放歌时聊天页照旧出“登录网易云音乐”那一条）。
+//!   或者用着用着某个接口回“要登录”（[`lost_login`]）。从没登录过的不算（那是“要登录”，见下面的 [`Needed`]）。
 //! - 过期了插件发 `music.login_expired {expiredAt}`；自带的自动化“登录过期提醒”（`automations/login-expired.luau`，默认开）
 //!   照它放一张卡片（上面是“登录网易云音乐”按钮），key 是这一次过期的编号 `expiredAt`：同一次过期只有一张。登好了插件发
 //!   `music.logged_in {nickname, expiredAt}`，那条自动化用同一个 key 再放一次，卡片原地变成“已登录”。
 //! - 这一次过期的编号记在插件数据目录的 `login-expired.json` 里（[`Expiry`]）：Kotone 重启以后（凭据还是过期的）再发一次是同一个
 //!   编号、同一张卡片；登好了删掉。不给她留说明：她要放歌时工具会告诉她要登录。
+//! - 没过期、只是没登录（从没登录过，或者玩家自己退出了）时她要放歌（第 4 步 4b，ADR 066“chatBanner（网易云“要登录”）→ 一张
+//!   卡片”）：插件发 `music.login_needed {neededAt}`（[`Needed`] 防抖：上一次发了 [`NEEDED_QUIET`] 以内不再发，还是那一张），
+//!   自带的自动化“要登录提醒”（`automations/login-needed.luau`，默认开）照它放一张带“登录网易云音乐”按钮的卡片，key 是
+//!   `neededAt`；登好了 `music.logged_in` 带上 `neededAt`，那张卡片原地变成“已登录”。只在内存里（Kotone 重启以后重新算）。
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -92,6 +96,58 @@ impl Expiry {
     }
 }
 
+/// 她要放歌、网易云没登录（不是过期）时，上一次发 `music.login_needed` 以后这么久以内不再发（还是那一张卡片）。
+pub const NEEDED_QUIET_MS: u64 = 10 * 60 * 1000;
+
+/// “要登录”的防抖（[`NEEDED_QUIET_MS`]）：这一回的编号（第一次发的时间，卡片的 key 用它）和上一次发的时间。只在内存里。
+#[derive(Default)]
+pub struct Needed {
+    last: Mutex<Option<(u64, u64)>>,
+}
+
+impl Needed {
+    /// 她要放歌、没登录：该发 `music.login_needed` 的话回这一回的编号。上一次发了 [`NEEDED_QUIET_MS`] 以内：不发（None）；
+    /// 过了：新的一回（新的编号、新的一张卡片）。
+    pub fn due(&self, now: u64) -> Option<u64> {
+        let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((_, sent)) = *last {
+            if now.saturating_sub(sent) < NEEDED_QUIET_MS {
+                return None;
+            }
+        }
+        let at = now.max(1);
+        *last = Some((at, at));
+        Some(at)
+    }
+
+    /// [`Needed::due`] 用现在的时间。
+    pub fn due_now(&self) -> Option<u64> {
+        self.due(now_ms())
+    }
+
+    /// 登好了：交出最近这一回的编号（那张卡片原地变成“已登录”），之后重新算。
+    pub fn logged_in(&self) -> Option<u64> {
+        self.last
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+            .map(|(at, _)| at)
+    }
+}
+
+/// `music.login_needed` 的数据。
+pub fn needed_event(at: u64) -> Value {
+    json!({ "neededAt": at })
+}
+
+/// `music.logged_in` 的数据加上“要登录”那一回的编号（有的话）。
+pub fn with_needed(mut data: Value, needed_at: Option<u64>) -> Value {
+    if let Some(at) = needed_at {
+        data["neededAt"] = json!(at);
+    }
+    data
+}
+
 /// `music.login_expired` 的数据。
 pub fn expired_event(at: u64) -> Value {
     json!({ "expiredAt": at })
@@ -132,6 +188,38 @@ mod tests {
         assert!(lost_login(true, &MusicError::NeedLogin));
         assert!(!lost_login(false, &MusicError::NeedLogin));
         assert!(!lost_login(true, &MusicError::RateLimited("-462".into())));
+    }
+
+    /// 她要放歌、没登录：第一次发；10 分钟以内再要不发（还是那一张）；过了是新的一回；登好了交出最近那一回的编号、之后重新算。
+    #[test]
+    fn login_needed_is_debounced_and_handed_to_logged_in() {
+        const T: u64 = 1_800_000_000_000;
+        let needed = Needed::default();
+        assert_eq!(needed.logged_in(), None, "没要过登录");
+        assert_eq!(needed.due(T), Some(T));
+        assert_eq!(needed.due(T + 60_000), None, "10 分钟以内不再发");
+        assert_eq!(needed.due(T + NEEDED_QUIET_MS - 1), None);
+        assert_eq!(
+            needed.due(T + NEEDED_QUIET_MS),
+            Some(T + NEEDED_QUIET_MS),
+            "过了：新的一回"
+        );
+        assert_eq!(needed.logged_in(), Some(T + NEEDED_QUIET_MS));
+        assert_eq!(needed.logged_in(), None);
+        assert_eq!(
+            needed.due(T + NEEDED_QUIET_MS + 1),
+            Some(T + NEEDED_QUIET_MS + 1),
+            "登好以后重新算"
+        );
+        assert_eq!(needed_event(7), json!({"neededAt": 7}));
+        assert_eq!(
+            with_needed(logged_in_event(&account(), Some(7)), Some(9)),
+            json!({"nickname": "琴音", "expiredAt": 7, "neededAt": 9})
+        );
+        assert_eq!(
+            with_needed(logged_in_event(&account(), None), None),
+            json!({"nickname": "琴音"})
+        );
     }
 
     /// 同一次过期只有一个编号（Kotone 重启以后读回来还是它）；登好了编号交出去、文件删掉，下次过期是新的一次。

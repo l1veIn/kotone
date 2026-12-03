@@ -122,9 +122,10 @@ test("“去看看：左侧栏 → ⋯” and “音乐” locations open the ed
   expect(await go("左侧栏 → ⋯")).toEqual({ page: "sidebar-pages" });
   await expect(page.getByTestId("sidebar-pages-dialog")).toBeVisible();
   await page.getByTestId("sidebar-pages-done").click();
-  // 音乐页成了放歌插件的页面（ADR 038 第 4 步）
+  // 音乐页成了放歌插件的页面（ADR 038 第 4 步）；第 4 步 4b 起是插件自己的 MCP App（插件页里放清单的那一页，页面里的东西在 iframe 里，
+  // plugins/music/e2e 测）：这里看插件页放的是音乐页
   expect(await go("音乐")).toEqual({ page: "plugin", id: "music" });
-  await expect(page.getByTestId("music-page")).toBeVisible();
+  await expect(page.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", "ui://music/home");
   expect(await go("设置 → 权限 → 放歌")).toEqual({ page: "plugin", id: "music" });
   // 插件在左侧栏的「插件」（ADR 038）；旧位置「设置 → 插件」也去那里
   expect(await go("插件")).toEqual({ page: "plugins" });

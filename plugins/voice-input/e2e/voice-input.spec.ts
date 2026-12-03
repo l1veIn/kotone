@@ -142,7 +142,8 @@ test("turned off, the plugin page says so and its tools refuse", async ({ page }
   await expect(page.getByTestId("plugins-card-voice-input")).toHaveAttribute("data-enabled", "false");
   await page.getByTestId("plugins-card-voice-input-open").click();
   await expect(page.getByTestId("bridge-plugin-off")).toBeVisible();
-  await expect(page.locator("iframe")).toHaveCount(0);
+  // 左侧栏底部网易云的小播放条不算（第 4 步 4b 起它是网易云自己的页面，一放上就加载着，没在放歌时收着）
+  await expect(page.locator('iframe:not([data-testid="sidebar-plugin-app"] iframe)')).toHaveCount(0);
   const refused = await page.evaluate(`import("/src/lib/ipc/pluginsMock.ts")
     .then((plugins) => plugins.pluginCall("voice-input", "voice-input.records", {}))
     .then(() => "called", (e) => String(e))`);

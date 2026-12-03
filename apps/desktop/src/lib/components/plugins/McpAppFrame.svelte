@@ -127,7 +127,10 @@
   //   只留一个防呆上限 INLINE_CAP，超出底部渐隐 +“展开”；悬浮窗的小窗里最高到列表能放下的（FLOATING_CARD_MAX），超出底部
   //   渐隐 +“在 Kotone 里看完整的”（交给 `onRequestFullscreen`：小窗里是打开 Kotone、定位到这一条）；
   // - 数据变了（推送同一个 key 再推一次，ADR 043 D5）：握手以后把新的结果再推给 App（MCP Apps 的 tool-result 通知可以来
-  //   多次，App 照“宿主又推来一个结果”重画），iframe 不重新加载、App 里点到哪还在哪。
+  //   多次，App 照“宿主又推来一个结果”重画），iframe 不重新加载、App 里点到哪还在哪；
+  // - 玩家在 App 里点了（第 4 步 4b）：宿主收不到 iframe 里的点击，沙盒代理页替它说一声 `ui/notifications/sandbox-player-click`，
+  //   宿主照“玩家在插件页面上点了”记下（notePluginClick，和外壳页面的 `use:pluginClicks` 一样）——网易云的“放”靠它标成玩家开的。
+  //   App 和代理页同源、伪造得了，所以只认走插件桥的内置插件（Kotone 自己带的）的，第三方 App 的不认。
   import { getContext, onMount } from "svelte";
   import { get } from "svelte/store";
   import type { AppBridge, McpUiHostContext } from "@modelcontextprotocol/ext-apps/app-bridge";
@@ -137,7 +140,7 @@
   import { currentLocale } from "$lib/locale";
   import { registerOpenApp } from "$lib/mcpAppTeardown";
   import { callAppTool, mcpToolName, openApp, parseAppLink, pluginInfo, readAppResource, saveAppDownload, toCallToolResult, type AppDownload, type CallToolResult } from "$lib/mcpApps";
-  import { pluginCall } from "$lib/plugins";
+  import { notePluginClick, pluginCall } from "$lib/plugins";
   import { companionName } from "$lib/stores/companion";
   import { FLOATING_CARD_MAX, type FloatingCardMax } from "$lib/floating";
   import { bridgeOf, FLOATING_PLUGIN_APP, FROM_PAGE } from "$lib/pluginUi";
@@ -146,7 +149,7 @@
   import * as Dialog from "$lib/components/ui/dialog";
   import { Button } from "$lib/components/ui/button";
 
-  let { uri, pluginId = null, displayMode, data = null, params = {}, onOpenPage, onRequestFullscreen, minHeight, maxHeight, onPhase }: {
+  let { uri, pluginId = null, displayMode, data = null, params = {}, onOpenPage, onRequestFullscreen, minHeight, maxHeight, onPhase, onSize, eager = false }: {
     /** `ui://kotone/<插件>/<页面>`；第三方插件的是它的服务器给的 `ui://` 地址。 */
     uri: string;
     /** 知道是哪个插件的页面时写上（第三方插件的插件页）：两个服务器给了同一个地址时后端不猜。 */
@@ -170,6 +173,10 @@
     maxHeight?: number;
     /** 加载到哪一步了（侧栏底部打不开时整块不显示）。 */
     onPhase?: (phase: "waiting" | "loading" | "ready" | "failed") => void;
+    /** App 报了高度（`ui/notifications/size-changed`）：侧栏底部的内置插件小页面报 0 时整块收起来。 */
+    onSize?: (height: number) => void;
+    /** inline 也一放上就加载（不等进入可视区）：侧栏底部的小页面（收起来时看不见，也要先跑起来才知道有没有东西要显示）。 */
+    eager?: boolean;
   } = $props();
 
   const inFloating = getContext<boolean | undefined>(FLOATING_PLUGIN_APP);
@@ -406,8 +413,28 @@
         return { mode: displayMode };
       };
       b.addEventListener("sizechange", ({ height: h }) => {
-        if (typeof h === "number") height = Math.ceil(h);
+        if (typeof h === "number") {
+          height = Math.ceil(h);
+          onSize?.(height);
+        }
       });
+      // 玩家在 App 里点了：沙盒代理页说一声（只认 Kotone 自己带的插件的，见上面）
+      if (builtinBridge) {
+        // 只认这个框里的沙盒代理页（来源窗口是它、源是这个插件的代理地址）发来的
+        let proxyOrigin = "";
+        try {
+          proxyOrigin = new URL(app.sandboxUrl, window.location.href).origin;
+        } catch {
+          proxyOrigin = "";
+        }
+        const clicked = (event: MessageEvent) => {
+          const message = event.data as { method?: unknown } | null;
+          if (frame && event.source === frame.contentWindow && proxyOrigin && event.origin === proxyOrigin && message && typeof message === "object"
+            && message.method === "ui/notifications/sandbox-player-click") notePluginClick(app.plugin);
+        };
+        window.addEventListener("message", clicked);
+        cleanups.push(() => window.removeEventListener("message", clicked));
+      }
       b.addEventListener("loggingmessage", (log) => console.debug("[mcp app]", app.plugin, log.level, log.data));
       b.addEventListener("sandboxready", () => {
         // 沙盒代理页从代理自己的 /app/ 地址加载 App（和 resources/read 同一份，CSP 在响应头里），html 不用带
@@ -489,7 +516,7 @@
         else dispose = d;
       });
     };
-    if (displayMode === "fullscreen") {
+    if (displayMode === "fullscreen" || eager) {
       begin();
     } else {
       // 聊天卡片：进入可视区才加载

@@ -1,15 +1,17 @@
 // 插件页面的登记（ADR 038）：每个内置插件在 plugins/<id>/ui/index.ts 里给出它的图标、页面和游戏配置页里的小节，
 // 这里按插件 id 列出来（一期都是内置插件，编译在一起；和桌面端 `plugins.rs` 的 registry 一一对应）。
 //
+// 左侧栏底部的一小块、聊天输入框上面的一条（以前网易云的小播放条、登录横条）第 4 步 4b 删了：侧栏底部是清单 `[sidebar]`
+// 的固定位置（$lib/sidebarApp），网易云“要登录”的横条没有了（登录过期走插件自带自动化的卡片）。
+//
 // 页面照 MCP Apps：每个 `ui://kotone/<插件>/<页面>` 一个视图，同一个页面两种尺寸——聊天里的卡片（小、只读快照，
 // 她那一刻看到的样子）和完整页面（右侧栏、左侧栏的插件页里，能操作、会刷新）。宿主给页面一座桥（PluginBridge）：
 // 调本插件的工具（MCP Apps 的 callTool）、跳到本插件的另一个页面。
 import type { Component } from "svelte";
 import type { Settings } from "./ipc/contracts";
 import { get } from "svelte/store";
-import { pluginEnabled, pluginsStore, type PluginInfo, type PluginToolResult } from "./plugins";
+import { pluginsStore, type PluginInfo, type PluginToolResult } from "./plugins";
 import lol from "$plugins/lol/ui/index";
-import music from "$plugins/music/ui/index";
 import interpreter from "$plugins/interpreter/ui/index";
 import cs2 from "$plugins/cs2/ui/index";
 import genshin from "$plugins/genshin/ui/index";
@@ -70,20 +72,6 @@ export interface PluginView {
   title: () => string;
 }
 
-/** 左侧栏底部（设置、关于上面）那一小块拿到的东西。 */
-export interface PluginSidebarFooterProps {
-  plugin: PluginInfo;
-  /** 左侧栏收成图标栏了：只给一个小按钮。 */
-  rail: boolean;
-  /** 打开这个插件的 App（左侧栏「插件」里点卡片打开的那一页）。 */
-  onOpen: () => void;
-}
-
-/** 聊天输入框上面那一条拿到的东西。 */
-export interface PluginChatBannerProps {
-  plugin: PluginInfo;
-}
-
 export interface PluginUi {
   /** 左侧栏和插件列表里的图标。 */
   icon: Component;
@@ -94,10 +82,6 @@ export interface PluginUi {
    * 一个“设置”按钮打开它（插件的 App 是 MCP App 时，App 里不放设置：别的宿主没有 Kotone 的设置）。
    */
   settings?: Component<PluginPageProps>;
-  /** 左侧栏底部的一小块（例如放歌的小播放条）。插件开着时才显示；要不要显示东西由它自己定。 */
-  sidebarFooter?: Component<PluginSidebarFooterProps>;
-  /** 聊天输入框上面的一条（例如她要放歌而你没登录网易云时的登录卡片）。插件开着时才显示。 */
-  chatBanner?: Component<PluginChatBannerProps>;
   /** 游戏配置页里，挂在这个游戏上的插件给的小节（照 VS Code 的“按语言的设置”）。 */
   gameSection?: Component<PluginGameSectionProps>;
   /** 带游戏中心适配器的插件：现在报不报这个游戏的阶段和局内的事（游戏配置页的“游戏事件”用）。 */
@@ -110,7 +94,7 @@ export interface PluginUi {
   toolLabels?: Record<string, () => string>;
 }
 
-export const PLUGIN_UI: Record<string, PluginUi> = { lol, cs2, genshin, music, interpreter };
+export const PLUGIN_UI: Record<string, PluginUi> = { lol, cs2, genshin, interpreter };
 
 /** 有页面的插件 id（「插件」里卡片的顺序）。 */
 export const PLUGIN_IDS: string[] = Object.keys(PLUGIN_UI);
@@ -158,6 +142,8 @@ export interface BuiltinBridge {
   oldPages?: Record<string, string>;
   /** 工具的显示名（清单 `[[tools]] title`，读进来时照 `i18n` 换成界面语言的，`pluginI18n.localizePlugins`）。 */
   tools?: { name: string; title: string }[];
+  /** 清单的 `[sidebar]`（ADR 066 侧栏的固定位置；第 4 步 4b 网易云的小播放条）：左侧栏底部放的小页面。 */
+  sidebar?: { uri: string } | null;
 }
 
 export function bridgeOf(plugin: PluginInfo | null | undefined): BuiltinBridge | null {
@@ -187,18 +173,4 @@ export function pluginToolLabel(tool: string, plugins: PluginInfo[] = get(plugin
     if (title) return title;
   }
   return null;
-}
-
-/** 开着的插件里给了某一块（左侧栏底部、聊天输入框上面）的：插件和那一块的组件，按「插件」里卡片的顺序。 */
-export function enabledSlots<K extends "sidebarFooter" | "chatBanner">(
-  plugins: PluginInfo[],
-  settings: Settings | null | undefined,
-  slot: K,
-): { plugin: PluginInfo; component: NonNullable<PluginUi[K]> }[] {
-  return (plugins ?? [])
-    .filter((plugin) => pluginEnabled(settings, plugin.manifest))
-    .flatMap((plugin) => {
-      const component = PLUGIN_UI[plugin.manifest.id]?.[slot];
-      return component ? [{ plugin, component: component as NonNullable<PluginUi[K]> }] : [];
-    });
 }

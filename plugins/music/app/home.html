@@ -1,0 +1,1260 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>网易云音乐</title>
+<style>
+  :root { color-scheme: light dark; --accent: var(--color-text-info, #e11d48); }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: var(--font-text-sm-size, 14px)/1.5 var(--font-sans, system-ui, sans-serif);
+    color: var(--color-text-primary, CanvasText);
+    background: transparent;
+  }
+  p, h1, h2 { margin: 0; }
+  button { font: inherit; color: inherit; }
+  .muted { color: var(--color-text-secondary, GrayText); }
+  .small { font-size: 12px; }
+  .tiny { font-size: 11px; }
+  .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .grow { flex: 1; min-width: 0; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  svg.icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  svg.icon.fill { fill: currentColor; stroke: none; }
+  svg.spin { animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* 顶栏：返回、标题、搜歌、音质、账号 */
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 24px; border-bottom: 1px solid var(--color-border-secondary, ButtonBorder); }
+  header h1 { font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
+  .round { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 0; border-radius: 999px; background: transparent; color: var(--color-text-secondary, GrayText); cursor: pointer; }
+  .round:hover { background: var(--color-background-tertiary, ButtonFace); color: var(--color-text-primary, CanvasText); }
+  form.search { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 12rem; max-width: 28rem; height: 36px; padding: 0 14px; border-radius: 999px; background: var(--color-background-tertiary, ButtonFace); color: var(--color-text-secondary, GrayText); }
+  form.search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--color-text-primary, CanvasText); font: inherit; font-size: 13px; }
+  form.search input::-webkit-search-cancel-button { display: none; }
+  .right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 0; border-radius: 999px; background: transparent; color: var(--color-text-secondary, GrayText); font-size: 12px; cursor: pointer; }
+  .pill:hover { background: var(--color-background-tertiary, ButtonFace); color: var(--color-text-primary, CanvasText); }
+  .menu-wrap { position: relative; }
+  .menu { position: absolute; right: 0; top: 38px; z-index: 30; min-width: 11rem; padding: 4px; border: 1px solid var(--color-border-secondary, ButtonBorder); border-radius: 10px; background: var(--color-background-primary, Canvas); box-shadow: 0 8px 24px rgba(0, 0, 0, .18); }
+  .menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; text-align: left; font-size: 13px; cursor: pointer; }
+  .menu button:hover { background: var(--color-background-tertiary, ButtonFace); }
+  .menu .hint { margin-left: auto; font-size: 10px; color: var(--color-text-secondary, GrayText); }
+  .vip { padding: 0 4px; border-radius: 4px; font-size: 10px; font-weight: 600; color: #e11d48; background: rgba(225, 29, 72, .14); }
+
+  /* 按钮 */
+  .btn { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 14px; border: 1px solid var(--color-border-primary, ButtonBorder); border-radius: 999px; background: var(--color-background-secondary, ButtonFace); font-size: 13px; cursor: pointer; white-space: nowrap; }
+  .btn:hover:not(:disabled) { background: var(--color-background-tertiary, ButtonFace); }
+  .btn:disabled { opacity: .55; cursor: default; }
+  .btn.primary { border-color: transparent; background: #e11d48; color: #fff; font-weight: 600; }
+  .btn.primary:hover:not(:disabled) { background: #be123c; }
+  .btn.ghost { border-color: transparent; background: transparent; }
+  .link { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; font-size: 12px; }
+  .link:hover { text-decoration: underline; }
+
+  /* 播放条：在顶栏下面（插件页的 App 跟着外面的页面滚，贴不住窗口底部，放在最先看到的地方） */
+  #bar { position: relative; border-bottom: 1px solid var(--color-border-secondary, ButtonBorder); background: var(--color-background-secondary, transparent); }
+  .bar-grid { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 16px; padding: 10px 20px; }
+  .now { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .now .title { font-size: 13px; font-weight: 500; }
+  .controls { display: flex; align-items: center; gap: 6px; }
+  .play-main { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border: 0; border-radius: 999px; background: #e11d48; color: #fff; cursor: pointer; box-shadow: 0 0 14px rgba(225, 29, 72, .4); }
+  .play-main:hover { transform: scale(1.05); }
+  .play-main svg.icon { width: 20px; height: 20px; }
+  .tail { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
+  .time { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--color-text-secondary, GrayText); white-space: nowrap; }
+  .liked { color: #e11d48; }
+  .bar-error { padding: 6px 20px; border-top: 1px solid var(--color-border-secondary, ButtonBorder); font-size: 12px; color: var(--color-text-danger, red); }
+  input[type="range"] { appearance: none; background: transparent; cursor: pointer; height: 14px; margin: 0; }
+  input[type="range"]::-webkit-slider-runnable-track { height: 3px; border-radius: 999px; background: linear-gradient(to right, #e11d48 var(--fill, 0%), rgba(127, 127, 127, .35) var(--fill, 0%)); }
+  input[type="range"]::-webkit-slider-thumb { appearance: none; width: 11px; height: 11px; margin-top: -4px; border-radius: 999px; background: #e11d48; opacity: 0; transition: opacity .12s; }
+  input[type="range"]:hover::-webkit-slider-thumb, input[type="range"]:focus-visible::-webkit-slider-thumb { opacity: 1; }
+  #progress { position: absolute; left: 0; right: 0; bottom: -7px; width: 100%; }
+  #volume { width: 96px; }
+  .queue { position: absolute; right: 12px; top: calc(100% + 4px); z-index: 30; width: 20rem; border: 1px solid var(--color-border-secondary, ButtonBorder); border-radius: 12px; background: var(--color-background-primary, Canvas); box-shadow: 0 12px 32px rgba(0, 0, 0, .22); overflow: hidden; }
+  .queue h2 { padding: 8px 12px; border-bottom: 1px solid var(--color-border-secondary, ButtonBorder); font-size: 12px; font-weight: 500; }
+  .queue .items { max-height: 20rem; overflow-y: auto; padding: 4px; }
+  .queue button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; text-align: left; cursor: pointer; }
+  .queue button:hover:not(:disabled) { background: var(--color-background-tertiary, ButtonFace); }
+  .queue button:disabled { opacity: .5; cursor: default; }
+  .queue button[data-current="true"] { color: #e11d48; }
+  .queue .n { width: 20px; text-align: right; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--color-text-secondary, GrayText); }
+
+  /* 内容 */
+  #content { max-width: 64rem; margin: 0 auto; padding: 24px 24px 40px; }
+  section + section { margin-top: 32px; }
+  h2.section { margin-bottom: 12px; font-size: 16px; font-weight: 600; }
+  .cards { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); }
+  .daily { position: relative; height: 11rem; overflow: hidden; border-radius: 16px; color: #fff; background: linear-gradient(135deg, #e0435c, #a3307f 60%, #5b3b8c); box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
+  .daily .open { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between; padding: 20px; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+  .daily .label { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; opacity: .85; }
+  .daily .day { display: block; font-size: 60px; line-height: 1; font-weight: 700; letter-spacing: -.03em; }
+  .daily .desc { display: block; margin-top: 8px; font-size: 12px; opacity: .8; }
+  .fab { position: absolute; right: 20px; bottom: 20px; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border: 0; border-radius: 999px; background: rgba(255, 255, 255, .92); color: #171717; cursor: pointer; box-shadow: 0 4px 12px rgba(0, 0, 0, .2); }
+  .fab:hover { transform: scale(1.05); }
+  .fab svg.icon { width: 20px; height: 20px; }
+  .fm { display: flex; align-items: center; gap: 16px; height: 11rem; padding: 20px; border: 1px solid var(--color-border-secondary, ButtonBorder); border-radius: 16px; background: var(--color-background-secondary, transparent); }
+  .fm .side { display: flex; flex: 1; min-width: 0; flex-direction: column; justify-content: space-between; align-self: stretch; }
+  .fm .big { margin-top: 6px; font-size: 16px; font-weight: 600; }
+  .fm-art { display: flex; align-items: center; justify-content: center; width: 128px; height: 128px; flex: none; border-radius: 12px; background: linear-gradient(135deg, rgba(225, 29, 72, .4), rgba(225, 29, 72, .1)); color: #e11d48; }
+  .fm-art svg.icon { width: 40px; height: 40px; }
+  .playlists { display: grid; gap: 20px 16px; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); }
+  .playlist { position: relative; min-width: 0; }
+  .playlist .cover-btn { display: block; width: 100%; padding: 0; border: 0; border-radius: 12px; background: none; overflow: hidden; cursor: pointer; }
+  .playlist .cover { width: 100%; aspect-ratio: 1; border-radius: 12px; transition: transform .2s; }
+  .playlist:hover .cover { transform: scale(1.03); }
+  .playlist .art { position: relative; }
+  .playlist .fab { right: 8px; bottom: 8px; width: 36px; height: 36px; opacity: 0; transition: opacity .15s; }
+  .playlist:hover .fab, .playlist .fab:focus-visible { opacity: 1; }
+  .playlist .name { margin-top: 8px; font-size: 13px; font-weight: 500; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .cover { position: relative; flex: none; overflow: hidden; background: var(--color-background-tertiary, ButtonFace); }
+  .cover img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .cover .ph { display: flex; width: 100%; height: 100%; align-items: center; justify-content: center; color: rgba(255, 255, 255, .78); }
+  .cover .ph svg.icon { width: 36%; height: 36%; }
+
+  /* 列表页的头 */
+  .list-head { display: flex; align-items: flex-end; gap: 20px; margin-bottom: 24px; }
+  .list-art { width: 9rem; height: 9rem; border-radius: 16px; box-shadow: 0 2px 8px rgba(0, 0, 0, .15); }
+  .daily-art { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 9rem; height: 9rem; flex: none; border-radius: 16px; color: #fff; background: linear-gradient(135deg, #e0435c, #a3307f); }
+  .daily-art b { margin-top: 4px; font-size: 36px; }
+  .list-head h2 { margin: 4px 0; font-size: 24px; font-weight: 700; letter-spacing: -.02em; }
+
+  /* 曲目列表 */
+  .tracks-head, .track { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) minmax(0, .7fr) 3.5rem; align-items: center; gap: 12px; padding: 6px 8px; }
+  .tracks-head { padding-bottom: 8px; border-bottom: 1px solid var(--color-border-secondary, ButtonBorder); font-size: 11px; color: var(--color-text-secondary, GrayText); }
+  .track { border-radius: 8px; }
+  .track[data-playable="full"]:hover { background: var(--color-background-tertiary, ButtonFace); }
+  .track:not([data-playable="full"]) { opacity: .55; }
+  .track[data-current="true"] { background: rgba(225, 29, 72, .08); }
+  .track[data-current="true"] .track-name { color: #e11d48; font-weight: 500; }
+  .num { position: relative; display: flex; height: 32px; align-items: center; justify-content: center; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--color-text-secondary, GrayText); }
+  .num .play { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: transparent; color: var(--color-text-primary, CanvasText); opacity: 0; cursor: pointer; }
+  .track:hover .num .play, .num .play:focus-visible { opacity: 1; }
+  .track:hover .num .mark { visibility: hidden; }
+  .num .play:hover { color: #e11d48; }
+  .track-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .track-main .cover { width: 36px; height: 36px; border-radius: 6px; }
+  .badge { flex: none; padding: 0 4px; border: 1px solid rgba(217, 119, 6, .5); border-radius: 4px; font-size: 10px; line-height: 16px; color: var(--color-text-warning, #d97706); }
+  .right-text { text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--color-text-secondary, GrayText); }
+  .empty { padding: 24px 8px; text-align: center; font-size: 12px; color: var(--color-text-secondary, GrayText); }
+
+  /* 登录 */
+  .login { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; padding: 32px 24px; border: 1px solid var(--color-border-secondary, ButtonBorder); border-radius: 16px; background: var(--color-background-secondary, transparent); }
+  .login.compact { flex-wrap: nowrap; gap: 12px; padding: 10px 14px; margin-bottom: 20px; border-color: rgba(225, 29, 72, .35); }
+  .login-art { display: flex; align-items: center; justify-content: center; width: 112px; height: 112px; flex: none; border-radius: 16px; color: rgba(255, 255, 255, .9); background: linear-gradient(135deg, #ec4f6a, #c02a6b); }
+  .login-art svg.icon { width: 40px; height: 40px; }
+  .login.compact .login-art { width: 36px; height: 36px; border-radius: 10px; }
+  .login.compact .login-art svg.icon { width: 16px; height: 16px; }
+  .qr { width: 168px; height: 168px; flex: none; padding: 8px; border-radius: 12px; background: #fff; }
+  .qr img { display: block; width: 100%; height: 100%; }
+  .qr.dim img { opacity: .35; }
+  .login h2 { font-size: 18px; font-weight: 600; }
+  .login .line { margin-top: 12px; font-size: 14px; font-weight: 500; }
+  .login.compact .line { margin-top: 0; font-size: 13px; }
+  .line.warn { color: var(--color-text-warning, #d97706); }
+  .line.busy { color: #e11d48; }
+  .login .actions { margin-top: 16px; }
+  .login.compact .actions { margin-top: 0; flex-wrap: nowrap; }
+  .error { font-size: 12px; color: var(--color-text-danger, red); }
+
+  #toast { position: fixed; left: 50%; bottom: 16px; z-index: 40; max-width: calc(100% - 32px); padding: 8px 14px; border-radius: 999px; font-size: 12px; transform: translateX(-50%); background: var(--color-background-inverse, #222); color: var(--color-text-inverse, #fff); box-shadow: 0 6px 18px rgba(0, 0, 0, .2); }
+  #toast:empty { display: none; }
+  #toast.error { background: var(--color-text-danger, #b91c1c); color: #fff; }
+
+  @media (max-width: 720px) {
+    .tracks-head, .track { grid-template-columns: 2.5rem minmax(0, 1fr) 3.5rem; }
+    .album { display: none; }
+    .vol-box { display: none; }
+  }
+</style>
+</head>
+<body>
+<!--
+  网易云音乐的音乐页（ADR 068 第 4 步 4b：原来编进外壳的 Svelte 音乐页、播放条、曲目列表、封面、登录卡片，
+  现在是 ADR 066 的 MCP App，插件页里整块放）。信息结构照 YesPlayMusic（MIT）：顶上搜歌、音质、账号；下面是播放条
+  （插件页的 App 跟着外面的页面滚，贴不住窗口底部：放在顶栏下面，最先看到的地方）；“为你推荐”里每日推荐、私人 FM，“我的歌单”
+  （“我喜欢的音乐”排第一）；搜索结果、歌单、每日推荐是曲目列表（要 VIP、付费、没版权的灰掉并标出来，鼠标停上去看原因）。
+  没登录时先登录：打开网易云官方的登录页（Kotone 开的小窗，用网易云音乐 App 扫码）；开发预览里还能在这里出二维码扫（插件自己出的码，
+  网易云有时判成“设备环境异常”）；等扫、扫好了、过期、出错、取消都写清楚。
+  只调这个插件给页面的工具（music.state / search / home / playlist / play / control / queue / set_quality / login_start /
+  login_cancel / logout）。状态：打开时读一次 music.state，之后每 3 秒读一次（在加载、刚点过按钮时快一点），点了按钮用那一次
+  工具结果里的新状态；进度在两次之间自己往前走；同一个插件的小播放条（app/mini.html）点了什么经 BroadcastChannel 马上告诉这里。
+  “放歌”记成玩家开的：宿主看玩家刚在这个页面上点过（沙盒代理页替宿主看真的点击）。照 MCP Apps（协议 2026-01-26）跟宿主说话，
+  不用任何库；封面是网易云图床上的图（资源的 _meta.ui.csp 声明了 *.music.126.net）。给玩家看的字的英文在 messages/en.json
+  （中文原文就是键，嵌进 MESSAGES）。
+-->
+<main id="app" data-testid="music-page">
+  <header>
+    <button type="button" class="round" id="back" data-testid="music-back" hidden></button>
+    <h1 id="title"></h1>
+    <form class="search" id="search-form" role="search">
+      <span id="search-icon"></span>
+      <input id="search" type="search" autocomplete="off" data-testid="music-search-input">
+      <button type="button" class="round" id="search-clear" style="width:20px;height:20px" hidden></button>
+    </form>
+    <div class="right">
+      <div class="menu-wrap">
+        <button type="button" class="pill" id="quality" data-testid="music-quality" aria-haspopup="menu" aria-expanded="false"></button>
+        <div class="menu" id="quality-menu" role="menu" hidden></div>
+      </div>
+      <div class="menu-wrap" id="account-wrap" hidden>
+        <button type="button" class="pill" id="account" data-testid="music-account" aria-haspopup="menu" aria-expanded="false"></button>
+        <div class="menu" id="account-menu" role="menu" hidden></div>
+      </div>
+      <button type="button" class="btn" id="login-top" data-testid="music-login-button" hidden></button>
+    </div>
+  </header>
+  <section id="bar" data-testid="music-player-bar" hidden>
+    <div class="bar-grid">
+      <div class="now">
+        <div id="bar-cover"></div>
+        <div class="grow">
+          <p class="title truncate" id="bar-title" data-testid="music-player-title"></p>
+          <p class="small muted truncate" id="bar-sub"></p>
+        </div>
+        <button type="button" class="round" id="like" data-testid="music-player-like" aria-pressed="false"></button>
+      </div>
+      <div class="controls">
+        <button type="button" class="round" id="prev" data-testid="music-player-prev" style="width:36px;height:36px"></button>
+        <button type="button" class="play-main" id="toggle" data-testid="music-player-toggle"></button>
+        <button type="button" class="round" id="next" data-testid="music-player-next" style="width:36px;height:36px"></button>
+      </div>
+      <div class="tail">
+        <span class="time" id="time" data-testid="music-player-time"></span>
+        <button type="button" class="round" id="queue-button" data-testid="music-player-queue" aria-expanded="false"></button>
+        <div class="row vol-box" style="flex-wrap:nowrap;gap:6px">
+          <button type="button" class="round" id="mute"></button>
+          <input type="range" id="volume" min="0" max="100" step="1" data-testid="music-player-volume">
+        </div>
+      </div>
+    </div>
+    <input type="range" id="progress" min="0" max="1" step="1000" data-testid="music-player-progress">
+    <div class="queue" id="queue" data-testid="music-queue" hidden></div>
+    <p class="bar-error" id="bar-error" data-testid="music-player-error" role="alert" hidden></p>
+  </section>
+  <div id="content"></div>
+  <p id="toast" role="status" data-testid="music-toast"></p>
+</main>
+<script>
+  (function () {
+    "use strict";
+    var MESSAGES = /*KOTONE_MESSAGES*/{};
+    var root = document.documentElement;
+    var nextId = 1;
+    var waiting = {};
+    var context = {};
+
+    // ------------------------------------------------------------ 文字
+
+    function chain() {
+      var locale = String(context.locale || "").toLowerCase();
+      var out = [];
+      if (locale) out.push(locale);
+      if (locale.indexOf("-") > 0) out.push(locale.split("-")[0]);
+      return out;
+    }
+    /** 一句给玩家看的字（中文原文就是键），`{名字}` 换成参数。 */
+    function t(text, params) {
+      var tags = chain();
+      var out = text;
+      for (var i = 0; i < tags.length; i++) {
+        var table = MESSAGES[tags[i]];
+        if (table && typeof table[text] === "string") { out = table[text]; break; }
+      }
+      if (params) {
+        out = out.replace(/\{([a-zA-Z]+)\}/g, function (all, name) {
+          return params[name] === undefined ? all : String(params[name]);
+        });
+      }
+      return out;
+    }
+
+    // ------------------------------------------------------------ 和宿主说话
+
+    function send(message) {
+      message.jsonrpc = "2.0";
+      window.parent.postMessage(message, "*");
+    }
+    function request(method, params) {
+      return new Promise(function (resolve, reject) {
+        var id = nextId++;
+        waiting[id] = { resolve: resolve, reject: reject };
+        send({ id: id, method: method, params: params || {} });
+      });
+    }
+    function notify(method, params) {
+      send({ method: method, params: params || {} });
+    }
+    function call(name, args) {
+      return request("tools/call", { name: name, arguments: args || {} }).then(function (result) {
+        if (result && result.isError) {
+          var text = (result.content || []).map(function (c) { return c.text || ""; }).join("");
+          throw new Error(text || name);
+        }
+        if (result && result.structuredContent) return result.structuredContent;
+        var raw = result && result.content && result.content[0] && result.content[0].text;
+        try { return JSON.parse(raw); } catch (e) { return {}; }
+      });
+    }
+    function applyContext(patch) {
+      for (var key in patch) context[key] = patch[key];
+      if (context.theme) {
+        root.setAttribute("data-theme", context.theme);
+        root.style.colorScheme = context.theme;
+      }
+      if (context.locale) root.lang = context.locale;
+      var variables = context.styles && context.styles.variables;
+      if (variables) {
+        for (var name in variables) {
+          if (typeof variables[name] === "string" && variables[name]) root.style.setProperty(name, variables[name]);
+        }
+      }
+    }
+    /** 报高度：整页的高，打开着的弹出层（播放列表、菜单）也算进去（不然 iframe 截掉它们）。 */
+    function reportSize() {
+      var height = document.body.getBoundingClientRect().height;
+      ["queue", "quality-menu", "account-menu"].forEach(function (id) {
+        var node = document.getElementById(id);
+        if (node && !node.hidden) height = Math.max(height, node.getBoundingClientRect().bottom + 12 + window.scrollY);
+      });
+      notify("ui/notifications/size-changed", { width: Math.ceil(root.scrollWidth), height: Math.ceil(height) });
+    }
+
+    // ------------------------------------------------------------ 小工具
+
+    var ICONS = {
+      back: '<path d="M19 12H5M11 18l-6-6 6-6"/>',
+      search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
+      x: '<path d="M18 6L6 18M6 6l12 12"/>',
+      down: '<path d="M6 9l6 6 6-6"/>',
+      check: '<path d="M5 12l5 5 9-10"/>',
+      logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+      login: '<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3"/>',
+      refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/>',
+      loader: '<path d="M12 3a9 9 0 1 0 9 9"/>',
+      calendar: '<path d="M8 2v4M16 2v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/>',
+      radio: '<circle cx="12" cy="12" r="2"/><path d="M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4M19 5a10 10 0 0 1 0 14M5 19A10 10 0 0 1 5 5"/>',
+      heart: '<path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/>',
+      list: '<path d="M21 15V6M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM12 12H3M16 6H3M12 18H3"/>',
+      music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+      bars: '<path d="M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3"/>',
+      volume: '<path d="M11 5L6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>',
+      mute: '<path d="M11 5L6 9H2v6h4l5 4zM22 9l-6 6M16 9l6 6"/>',
+    };
+    var FILLED = {
+      play: '<path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z"/>',
+      pause: '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>',
+      next: '<path d="M4 5.5v13a1 1 0 0 0 1.5.86L16 13v6h3V5h-3v6L5.5 4.64A1 1 0 0 0 4 5.5z"/>',
+      prev: '<path d="M20 5.5v13a1 1 0 0 1-1.5.86L8 13v6H5V5h3v6l10.5-6.36A1 1 0 0 1 20 5.5z"/>',
+    };
+    function icon(name, extra) {
+      var filled = FILLED[name];
+      var span = document.createElement("span");
+      span.style.display = "inline-flex";
+      span.innerHTML = '<svg class="icon' + (filled ? " fill" : "") + (extra ? " " + extra : "") + '" viewBox="0 0 24 24" aria-hidden="true">' + (filled || ICONS[name] || "") + "</svg>";
+      return span.firstChild;
+    }
+    function el(tag, attrs, children) {
+      var node = document.createElement(tag);
+      for (var k in attrs || {}) {
+        var value = attrs[k];
+        if (value === null || value === undefined || value === false) continue;
+        if (k === "text") node.textContent = value;
+        else if (k === "class") node.className = value;
+        else if (k === "style") node.setAttribute("style", value);
+        else if (k.slice(0, 2) === "on") node.addEventListener(k.slice(2), value);
+        else node.setAttribute(k, value === true ? "" : value);
+      }
+      (children || []).forEach(function (c) {
+        if (c === null || c === undefined || c === false) return;
+        node.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+      });
+      return node;
+    }
+    function setIcon(node, name, extra) {
+      node.textContent = "";
+      node.appendChild(icon(name, extra));
+    }
+    function errText(error) { return (error && error.message) || String(error); }
+    function duration(ms) {
+      var total = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+      var s = total % 60;
+      return Math.floor(total / 60) + ":" + (s < 10 ? "0" : "") + s;
+    }
+    function artists(track) { return (track && track.artists && track.artists.length) ? track.artists.join(" / ") : ""; }
+    var toastTimer = 0;
+    function toast(ok, text) {
+      var node = document.getElementById("toast");
+      node.className = ok ? "ok" : "error";
+      node.textContent = text || "";
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () { node.textContent = ""; }, 4000);
+    }
+    function qualityLabel(quality) {
+      return quality === "standard" ? t("标准") : quality === "lossless" ? t("无损") : t("极高");
+    }
+    function badgeOf(track) {
+      return track.playable === "vip" ? t("VIP") : track.playable === "paid" ? t("付费") : track.playable === "unavailable" ? t("无版权") : "";
+    }
+    /** 封面：网易云的图（换成 https、按显示大小取缩略图，照 YesPlayMusic 的 resizeImage）；没有或加载不了用渐变占位。 */
+    function cover(url, seed, size, liked, cls, style) {
+      var box = el("div", { class: "cover " + (cls || ""), style: style || null, "aria-hidden": "true" });
+      function placeholder() {
+        box.textContent = "";
+        var hue = 0;
+        var text = String(seed || "");
+        for (var i = 0; i < text.length; i++) hue = (hue * 31 + text.charCodeAt(i)) % 360;
+        var ph = el("div", { class: "ph", style: liked
+          ? "background:linear-gradient(135deg,#ec4f6a,#c02a6b)"
+          : "background:linear-gradient(135deg,hsl(" + hue + " 45% 45%),hsl(" + ((hue + 50) % 360) + " 40% 28%))" });
+        ph.appendChild(icon(liked ? "heart" : "music"));
+        box.appendChild(ph);
+      }
+      var src = typeof url === "string" && url ? url.replace(/^http:\/\/([^/]*music\.126\.net)/, "https://$1") : "";
+      if (src && /music\.126\.net/.test(src) && src.indexOf("param=") < 0) src += (src.indexOf("?") >= 0 ? "&" : "?") + "param=" + size + "y" + size;
+      if (!src) { placeholder(); return box; }
+      var img = el("img", { src: src, alt: "", loading: "lazy", draggable: "false" });
+      img.addEventListener("error", placeholder);
+      box.appendChild(img);
+      return box;
+    }
+
+    // ------------------------------------------------------------ 状态
+
+    var IDLE_PLAYER = { status: "idle", track: null, positionMs: 0, durationMs: 0, volume: 70, index: 0, queueLength: 0, liked: false, source: null, error: null };
+    var state = {
+      music: null,
+      loadError: "",
+      /** 收到状态的时候（进度从那一刻往前走）。 */
+      stamp: 0,
+      view: { kind: "home" },
+      home: null, homeError: "", homeLoading: false,
+      list: [], listLoading: false, listError: "",
+      results: [], hasMore: false, searching: false, searchError: "", searchSeq: 0,
+      queueOpen: false, queue: null,
+      /** 拖进度条：拖到的位置（松手才跳）；拖音量：还没发出去的值。 */
+      dragging: null, volumeDraft: null,
+      /** 玩家选的登录方式（这个页面里）：window 网易云官方的登录页（默认），qr 这里出二维码。 */
+      loginMethod: "window",
+      /** 玩家点了“取消”（显示“已取消登录”，再点登录就没了）。 */
+      loginCancelled: false,
+      loginBusy: false,
+    };
+    var stopped = false;
+    var pollTimer = 0;
+    var fastUntil = 0;
+    var requestSeq = 0;
+    var contentKey = "";
+    var channel = null;
+    try { channel = new BroadcastChannel("kotone-music"); } catch (e) { channel = null; }
+
+    function music() { return state.music || { account: null, login: { stage: "idle", qrSvg: null, message: null }, player: IDLE_PLAYER, quality: "exhigh" }; }
+    function player() { return music().player || IDLE_PLAYER; }
+    function track() { return player().track || null; }
+    function loggedIn() { return !!music().account; }
+    /** 开发预览才给“在这里扫二维码”（见登录卡片）。 */
+    function qrOffered() {
+      var m = state.music;
+      return !!(m && m.login && m.login.qrOffered === true);
+    }
+    function loginStage() { return (music().login && music().login.stage) || "idle"; }
+    function loginWaiting() { var s = loginStage(); return s === "waiting" || s === "scanned"; }
+    function loginPending() { var s = loginStage(); return !loggedIn() && (s === "needed" || s === "waiting" || s === "scanned" || s === "expired" || s === "failed"); }
+    /** 在放私人 FM（后端放 FM 时来源写“私人 FM”，不随界面语言变：按里面的 FM 认）。 */
+    function fmPlaying() { return !!track() && /FM/i.test(player().source || ""); }
+    /** 进度：收到状态以后在放的话自己往前走。 */
+    function position() {
+      var p = player();
+      if (state.dragging !== null) return state.dragging;
+      var at = Number(p.positionMs) || 0;
+      if (p.status === "playing") at += Date.now() - state.stamp;
+      return Math.min(Math.max(0, at), Number(p.durationMs) || at);
+    }
+
+    /** 换成新状态（读到的、按钮回来的、小播放条告诉的）。 */
+    function applyState(next, fromOthers) {
+      if (!next || typeof next !== "object" || !next.player) return;
+      var before = state.music;
+      var wasWaiting = !!before && !before.account && (state.loginBusy || ["waiting", "scanned"].indexOf(before.login && before.login.stage) >= 0);
+      state.music = next;
+      state.stamp = Date.now();
+      state.loadError = "";
+      var beforeAccount = before && before.account ? before.account.id : null;
+      var account = next.account ? next.account.id : null;
+      if (next.account && wasWaiting) {
+        toast(true, t("已登录网易云音乐：{nickname}", { nickname: next.account.nickname || "" }));
+      }
+      if (loginStage() !== "idle" || next.account) state.loginCancelled = false;
+      if (account !== beforeAccount || !before) {
+        if (account) loadHome();
+        else {
+          state.home = null;
+          if (state.view.kind === "list") state.view = { kind: "home" };
+        }
+      }
+      if (!fromOthers && channel) {
+        try { channel.postMessage({ state: next }); } catch (e) { /* 不要紧 */ }
+      }
+      render();
+    }
+
+    function load() {
+      var id = ++requestSeq;
+      return call("music.state", {}).then(function (next) {
+        if (id !== requestSeq || stopped) return;
+        applyState(next, true);
+        // 告诉小播放条（和卡片）：音乐页开着、读到的是这个——小播放条就不用自己再读
+        if (channel) {
+          try { channel.postMessage({ state: next, from: "home" }); } catch (e) { /* 不要紧 */ }
+        }
+      }).catch(function (error) {
+        if (id !== requestSeq || stopped) return;
+        state.loadError = t("读取网易云音乐的状态失败：{error}", { error: errText(error) });
+        render();
+      });
+    }
+    /** 下一次读状态：在加载（切歌）、刚点过按钮时快一点，别的时候每 3 秒。 */
+    function schedule(ms) {
+      clearTimeout(pollTimer);
+      if (stopped) return;
+      pollTimer = setTimeout(function () {
+        if (stopped) return;
+        if (document.hidden) { schedule(3000); return; }
+        load().then(function () {
+          schedule(player().status === "loading" || Date.now() < fastUntil ? 700 : 3000);
+        });
+      }, ms);
+    }
+    /** 点了按钮：用工具结果里的新状态，之后一会儿读得勤一点（切歌、登录窗口这些后端在后台变）。 */
+    function acted(next) {
+      if (next && next.player) applyState(next, false);
+      fastUntil = Date.now() + 2500;
+      schedule(400);
+    }
+
+    // ------------------------------------------------------------ 做事
+
+    function loadHome() {
+      state.homeLoading = true;
+      state.homeError = "";
+      render();
+      return call("music.home", {}).then(function (home) {
+        state.home = { daily: home.daily || [], playlists: home.playlists || [] };
+      }, function (error) {
+        state.home = null;
+        state.homeError = t("读不出来：{error}", { error: errText(error) });
+      }).then(function () {
+        state.homeLoading = false;
+        contentKey = "";
+        render();
+      });
+    }
+
+    function runSearch(more) {
+      var query = document.getElementById("search").value.trim();
+      if (!query) { goHome(); return; }
+      var seq = ++state.searchSeq;
+      state.view = { kind: "search", query: query };
+      state.searching = true;
+      state.searchError = "";
+      if (!more) { state.results = []; state.hasMore = false; }
+      contentKey = "";
+      render();
+      call("music.search", { query: query, offset: more ? state.results.length : 0 }).then(function (r) {
+        if (seq !== state.searchSeq) return;
+        state.results = (more ? state.results : []).concat(r.tracks || []);
+        state.hasMore = !!r.hasMore;
+      }, function (error) {
+        if (seq === state.searchSeq) state.searchError = t("搜不了：{error}", { error: errText(error) });
+      }).then(function () {
+        if (seq !== state.searchSeq) return;
+        state.searching = false;
+        contentKey = "";
+        render();
+      });
+    }
+    function goHome() {
+      document.getElementById("search").value = "";
+      state.searchSeq++;
+      state.results = [];
+      state.view = { kind: "home" };
+      contentKey = "";
+      render();
+    }
+
+    function openList(from, playlist) {
+      state.view = { kind: "list", from: from, playlist: playlist };
+      state.listError = "";
+      contentKey = "";
+      if (from === "daily") {
+        state.list = (state.home && state.home.daily) || [];
+        render();
+        return;
+      }
+      state.list = [];
+      state.listLoading = true;
+      render();
+      call("music.playlist", { id: playlist.id }).then(function (r) {
+        state.list = r.tracks || [];
+      }, function (error) {
+        state.listError = t("读不出来：{error}", { error: errText(error) });
+      }).then(function () {
+        state.listLoading = false;
+        contentKey = "";
+        render();
+      });
+    }
+
+    /** 放歌（记成玩家开的：宿主看玩家刚在这个页面上点过）；没登录时后端已经打开了登录窗口，这里提示先登录。 */
+    function play(args) {
+      call("music.play", args).then(acted, function (error) {
+        if (!loggedIn()) {
+          state.loginMethod = "window";
+          toast(false, t("先登录网易云音乐"));
+          acted(null);
+        } else {
+          toast(false, t("放不了：{error}", { error: errText(error) }));
+        }
+      });
+    }
+    function playList(index) {
+      var v = state.view;
+      if (v.kind === "search") play({ tracks: state.results, index: index });
+      else if (v.kind === "list" && v.from === "daily") play({ from: "daily", index: index });
+      else if (v.kind === "list" && v.playlist) play({ from: "playlist", playlistId: v.playlist.id, index: index });
+    }
+    function control(action, value) {
+      var args = { action: action };
+      if (value !== undefined) args.value = value;
+      return call("music.control", args).then(acted, function (error) {
+        toast(false, t("没弄成：{error}", { error: errText(error) }));
+      });
+    }
+    function setQuality(quality) {
+      closeMenus();
+      call("music.set_quality", { quality: quality }).then(function (next) {
+        acted(next);
+        toast(true, t("音质改成了{quality}", { quality: qualityLabel(quality) }));
+      }, function (error) {
+        toast(false, t("没弄成：{error}", { error: errText(error) }));
+      });
+    }
+    function logout() {
+      closeMenus();
+      call("music.logout", {}).then(function (next) {
+        acted(next);
+        toast(true, t("已退出网易云音乐"));
+      }, function (error) {
+        toast(false, t("没弄成：{error}", { error: errText(error) }));
+      });
+    }
+    /** 登录：window 打开网易云官方的登录页（再点一次把窗口拿到前面）；qr 在这里出二维码（再点一次换一张）。 */
+    function startLogin(method) {
+      if (state.loginBusy) return;
+      state.loginMethod = method;
+      state.loginCancelled = false;
+      state.loginBusy = true;
+      contentKey = "";
+      render();
+      call("music.login_start", method === "qr" ? { method: "qr" } : {}).then(acted, function (error) {
+        toast(false, t("登录没成功：{error}", { error: errText(error) }));
+      }).then(function () {
+        state.loginBusy = false;
+        contentKey = "";
+        render();
+      });
+    }
+    /** 取消（关掉登录窗口、不等二维码了）；“先不登录”也是它（不显示“已取消”）。 */
+    function cancelLogin(dismiss) {
+      call("music.login_cancel", {}).then(function (next) {
+        state.loginCancelled = !dismiss;
+        acted(next);
+      }, function () { /* 关掉不提示 */ });
+    }
+
+    // ------------------------------------------------------------ 画：顶栏和播放条
+
+    var QUALITIES = ["standard", "exhigh", "lossless"];
+    function closeMenus() {
+      ["quality-menu", "account-menu"].forEach(function (id) { document.getElementById(id).hidden = true; });
+      document.getElementById("quality").setAttribute("aria-expanded", "false");
+      document.getElementById("account").setAttribute("aria-expanded", "false");
+      reportSize();
+    }
+    function toggleMenu(button, menu) {
+      var open = menu.hidden;
+      closeMenus();
+      closeQueue();
+      menu.hidden = !open;
+      button.setAttribute("aria-expanded", open ? "true" : "false");
+      reportSize();
+    }
+
+    function renderHeader() {
+      var m = music();
+      var v = state.view;
+      document.title = t("网易云音乐");
+      document.getElementById("title").textContent = t("网易云音乐");
+      var back = document.getElementById("back");
+      back.hidden = v.kind === "home";
+      back.title = t("返回");
+      back.setAttribute("aria-label", t("返回"));
+      var search = document.getElementById("search");
+      search.placeholder = t("搜歌名、歌手");
+      search.setAttribute("aria-label", t("搜歌名、歌手"));
+      var clear = document.getElementById("search-clear");
+      clear.hidden = !search.value;
+      clear.setAttribute("aria-label", t("清空搜索"));
+      var quality = document.getElementById("quality");
+      quality.textContent = t("音质：{quality}", { quality: qualityLabel(m.quality) }) + " ";
+      quality.appendChild(icon("down"));
+      var menu = document.getElementById("quality-menu");
+      menu.textContent = "";
+      QUALITIES.forEach(function (q) {
+        menu.appendChild(el("button", { type: "button", role: "menuitem", "data-testid": "music-quality-" + q, onclick: function () { setQuality(q); } }, [
+          el("span", { style: m.quality === q ? "" : "visibility:hidden", "aria-hidden": "true" }, [icon("check")]),
+          el("span", { class: "grow", text: qualityLabel(q) }),
+          q === "lossless" ? el("span", { class: "hint", text: t("要 VIP") }) : null,
+        ]));
+      });
+      var wrap = document.getElementById("account-wrap");
+      var account = document.getElementById("account");
+      wrap.hidden = !m.account;
+      account.textContent = "";
+      if (m.account) {
+        account.appendChild(cover(m.account.avatarUrl, m.account.nickname, 64, false, "", "width:24px;height:24px;border-radius:999px"));
+        account.appendChild(el("span", { class: "truncate", style: "max-width:8rem", text: m.account.nickname || "" }));
+        if (m.account.vip) account.appendChild(el("span", { class: "vip", text: t("VIP") }));
+      }
+      var accountMenu = document.getElementById("account-menu");
+      accountMenu.textContent = "";
+      accountMenu.appendChild(el("button", { type: "button", role: "menuitem", "data-testid": "music-logout", onclick: logout }, [icon("logout"), t("退出登录")]));
+      // 首页没登录时登录卡片上已经有“登录网易云音乐”：顶栏不重复
+      var top = document.getElementById("login-top");
+      top.hidden = !!m.account || loginPending() || v.kind === "home";
+      top.textContent = t("登录网易云音乐");
+    }
+
+    function renderBar() {
+      var p = player();
+      var tr = track();
+      var bar = document.getElementById("bar");
+      bar.hidden = !tr;
+      bar.setAttribute("data-status", p.status);
+      if (!tr) { closeQueue(); return; }
+      var key = tr.id + "|" + (tr.coverUrl || "");
+      var coverBox = document.getElementById("bar-cover");
+      if (coverBox.getAttribute("data-key") !== key) {
+        coverBox.setAttribute("data-key", key);
+        coverBox.textContent = "";
+        coverBox.appendChild(cover(tr.coverUrl, tr.name, 96, false, "", "width:44px;height:44px;border-radius:6px"));
+      }
+      document.getElementById("bar-title").textContent = tr.name;
+      var sub = document.getElementById("bar-sub");
+      sub.textContent = artists(tr);
+      if (p.source) sub.appendChild(el("span", { style: "opacity:.7", text: " · " + p.source }));
+      var like = document.getElementById("like");
+      like.hidden = !loggedIn();
+      like.setAttribute("aria-pressed", p.liked ? "true" : "false");
+      like.className = "round" + (p.liked ? " liked" : "");
+      like.title = p.liked ? t("取消红心") : t("红心");
+      like.setAttribute("aria-label", like.title);
+      setIcon(like, "heart");
+      if (p.liked) like.firstChild.style.fill = "currentColor";
+      var prev = document.getElementById("prev");
+      prev.title = t("上一首");
+      prev.setAttribute("aria-label", prev.title);
+      if (!prev.firstChild) setIcon(prev, "prev");
+      var next = document.getElementById("next");
+      next.title = t("下一首");
+      next.setAttribute("aria-label", next.title);
+      if (!next.firstChild) setIcon(next, "next");
+      var toggle = document.getElementById("toggle");
+      toggle.title = p.status === "playing" ? t("暂停") : t("播放");
+      toggle.setAttribute("aria-label", toggle.title);
+      var shape = p.status === "loading" ? "loader" : p.status === "playing" ? "pause" : "play";
+      if (toggle.getAttribute("data-shape") !== shape) {
+        toggle.setAttribute("data-shape", shape);
+        setIcon(toggle, shape, shape === "loader" ? "spin" : "");
+      }
+      var queueButton = document.getElementById("queue-button");
+      queueButton.title = t("播放列表");
+      queueButton.setAttribute("aria-label", queueButton.title);
+      queueButton.setAttribute("aria-expanded", state.queueOpen ? "true" : "false");
+      queueButton.style.color = state.queueOpen ? "#e11d48" : "";
+      if (!queueButton.firstChild) setIcon(queueButton, "list");
+      var volume = state.volumeDraft !== null ? state.volumeDraft : (Number(p.volume) || 0);
+      var range = document.getElementById("volume");
+      if (document.activeElement !== range || state.volumeDraft === null) range.value = String(volume);
+      range.style.setProperty("--fill", volume + "%");
+      range.setAttribute("aria-label", t("音量"));
+      var mute = document.getElementById("mute");
+      mute.title = volume === 0 ? t("取消静音") : t("静音");
+      mute.setAttribute("aria-label", mute.title);
+      setIcon(mute, volume === 0 ? "mute" : "volume");
+      var error = document.getElementById("bar-error");
+      error.hidden = !p.error;
+      error.textContent = p.error || "";
+      tickProgress();
+      if (state.queueOpen) renderQueue();
+    }
+    function tickProgress() {
+      var p = player();
+      if (!track()) return;
+      var at = position();
+      var total = Number(p.durationMs) || 0;
+      var progress = document.getElementById("progress");
+      progress.max = String(Math.max(1, total));
+      if (state.dragging === null) progress.value = String(at);
+      progress.style.setProperty("--fill", (total ? (at / total) * 100 : 0) + "%");
+      progress.setAttribute("aria-label", t("播放进度"));
+      document.getElementById("time").textContent = duration(at) + " / " + duration(total);
+    }
+
+    function renderQueue() {
+      var box = document.getElementById("queue");
+      box.hidden = !state.queueOpen;
+      if (!state.queueOpen) return;
+      var items = (state.queue && state.queue.tracks) || [];
+      box.textContent = "";
+      box.appendChild(el("h2", { text: t("播放列表（{count} 首）", { count: state.queue ? items.length : player().queueLength }) }));
+      var list = el("div", { class: "items" });
+      items.forEach(function (item, index) {
+        list.appendChild(el("button", { type: "button", "data-testid": "music-queue-item", "data-current": index === player().index ? "true" : "false",
+          disabled: item.playable !== "full", onclick: function () { playFromQueue(index); } }, [
+          el("span", { class: "n", text: String(index + 1) }),
+          el("span", { class: "grow" }, [
+            el("span", { class: "truncate", style: "display:block;font-size:12px", text: item.name }),
+            el("span", { class: "truncate tiny muted", style: "display:block", text: artists(item) }),
+          ]),
+        ]));
+      });
+      if (!items.length) list.appendChild(el("p", { class: "empty", text: t("播放列表是空的") }));
+      box.appendChild(list);
+      reportSize();
+    }
+    function openQueue() {
+      closeMenus();
+      state.queueOpen = true;
+      state.queue = null;
+      renderBar();
+      call("music.queue", {}).then(function (q) {
+        state.queue = { tracks: q.tracks || [], index: q.index || 0 };
+      }, function (error) {
+        state.queue = { tracks: [], index: 0 };
+        toast(false, t("读不出来：{error}", { error: errText(error) }));
+      }).then(function () { if (state.queueOpen) renderBar(); });
+    }
+    function closeQueue() {
+      if (!state.queueOpen) return;
+      state.queueOpen = false;
+      document.getElementById("queue").hidden = true;
+      document.getElementById("queue-button").setAttribute("aria-expanded", "false");
+      document.getElementById("queue-button").style.color = "";
+      reportSize();
+    }
+    function playFromQueue(index) {
+      if (!state.queue) return;
+      var tracks = state.queue.tracks;
+      call("music.play", { tracks: tracks, index: index }).then(function (next) {
+        state.queue = { tracks: tracks, index: index };
+        acted(next);
+      }, function (error) {
+        toast(false, t("放不了：{error}", { error: errText(error) }));
+      });
+    }
+
+    // ------------------------------------------------------------ 画：内容
+
+    function loginCard(compact) {
+      var m = music();
+      var stage = loginStage();
+      var waitingNow = loginWaiting();
+      var qr = m.login && m.login.qrSvg;
+      var showQr = waitingNow && !!qr;
+      var line = "";
+      var tone = "";
+      if (stage === "scanned") { line = t("扫好了，在手机上点确认"); tone = "busy"; }
+      else if (showQr) { line = t("用网易云音乐 App 扫这个二维码"); tone = "busy"; }
+      else if (waitingNow) { line = t("在弹出的网易云音乐窗口里扫码登录（用网易云音乐 App 扫）"); tone = "busy"; }
+      else if (stage === "needed") line = t("她要放歌：先登录一下网易云（只要一次）");
+      else if (stage === "expired") { line = state.loginMethod === "qr" ? t("二维码过期了，再点一次登录") : t("太久没登录，登录窗口关掉了；再点一下重新打开"); tone = "warn"; }
+      else if (stage === "failed") { line = m.login.message ? t("登录没成功：{error}", { error: m.login.message }) : t("登录没成功，换一张再试"); tone = "warn"; }
+      else if (state.loginCancelled) line = t("已取消登录");
+
+      var actions = el("div", { class: "row actions" });
+      var size = "btn";
+      if (waitingNow) {
+        if (showQr) {
+          actions.appendChild(el("button", { type: "button", class: size, "data-testid": "music-login-qr-refresh", disabled: state.loginBusy,
+            onclick: function () { startLogin("qr"); } }, [icon(state.loginBusy ? "loader" : "refresh", state.loginBusy ? "spin" : ""), t("换一张")]));
+        } else {
+          actions.appendChild(el("button", { type: "button", class: size, "data-testid": "music-login-reopen", disabled: state.loginBusy,
+            onclick: function () { startLogin("window"); } }, [icon(state.loginBusy ? "loader" : "refresh", state.loginBusy ? "spin" : ""), t("重新打开窗口")]));
+        }
+        actions.appendChild(el("button", { type: "button", class: size + " ghost", "data-testid": "music-login-cancel", onclick: function () { cancelLogin(false); } }, [t("取消")]));
+      } else {
+        actions.appendChild(el("button", { type: "button", class: size + " primary", "data-testid": "music-login-start", disabled: state.loginBusy,
+          onclick: function () { startLogin("window"); } }, [icon(state.loginBusy ? "loader" : "login", state.loginBusy ? "spin" : ""), t("登录网易云音乐")]));
+        // “在这里扫二维码”（插件自己出的码，第三方扫码）：真机上会被网易云判成“设备环境异常”（src/app.rs 登录那一段），没验证过能用，
+        // 先不给玩家看——只在开发预览里出（预览的假后端在状态里带 login.qrOffered；插件不带）。后端的 method: "qr" 留着
+        if (!compact && qrOffered()) {
+          actions.appendChild(el("button", { type: "button", class: size + " ghost", "data-testid": "music-login-qr", disabled: state.loginBusy,
+            onclick: function () { startLogin("qr"); } }, [t("在这里扫二维码")]));
+        }
+        if (stage === "needed" || stage === "expired" || stage === "failed") {
+          actions.appendChild(el("button", { type: "button", class: "round", "data-testid": "music-login-dismiss", title: t("先不登录"), "aria-label": t("先不登录"),
+            onclick: function () { cancelLogin(true); } }, [icon("x")]));
+        }
+      }
+
+      var art;
+      if (showQr && !compact) {
+        art = el("div", { class: "qr" + (stage === "scanned" ? " dim" : ""), "data-testid": "music-login-qr-code" }, [
+          el("img", { src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(qr), alt: t("网易云音乐的登录二维码") }),
+        ]);
+      } else {
+        art = el("div", { class: "login-art" }, [icon(waitingNow ? "loader" : "login", waitingNow ? "spin" : "")]);
+      }
+      var stageLine = line ? el("p", { class: "line " + tone, "data-testid": "music-login-stage", role: "status", text: line }) : null;
+      if (compact) {
+        return el("div", { class: "login compact", "data-testid": "music-login-card", "data-stage": stage, role: "status" }, [
+          art,
+          el("div", { class: "grow" }, [stageLine || el("p", { class: "line", text: t("登录网易云音乐") })]),
+          actions,
+        ]);
+      }
+      return el("section", { class: "login", "data-testid": "music-login-card", "data-stage": stage, "data-method": showQr ? "qr" : "window" }, [
+        art,
+        el("div", { class: "grow", style: "min-width:16rem" }, [
+          el("h2", { text: t("登录网易云音乐") }),
+          el("p", { class: "small muted", style: "margin-top:6px;line-height:1.7", text: t("点下面的按钮会打开网易云音乐官方的登录页，用网易云音乐 App 扫一扫就好。登录以后能放整首歌、每日推荐和你的歌单（不登录多半只能放 30 秒试听）。") }),
+          stageLine,
+          actions,
+          showQr || waitingNow || !qrOffered() ? null : el("p", { class: "tiny muted", style: "margin-top:10px", text: t("“在这里扫二维码”用的是插件自己出的码，网易云有时会判成“设备环境异常”；扫不了就点“登录网易云音乐”，在网易云自己的页面里登录。") }),
+          el("p", { class: "small muted", style: "margin-top:12px", text: t("登录在网易云音乐自己的页面里完成；Kotone 只记下登录状态（交给 Windows 保管），只用来放歌。") }),
+        ]),
+      ]);
+    }
+
+    function trackList(tracks, testid) {
+      var current = track() ? track().id : null;
+      var playing = player().status === "playing";
+      var box = el("div", { role: "list", "data-testid": testid });
+      box.appendChild(el("div", { class: "tracks-head", "aria-hidden": "true" }, [
+        el("span", { style: "text-align:center", text: "#" }),
+        el("span", { text: t("歌名") }),
+        el("span", { class: "album", text: t("专辑") }),
+        el("span", { style: "text-align:right", text: t("时长") }),
+      ]));
+      tracks.forEach(function (item, index) {
+        var isCurrent = item.id === current;
+        var full = item.playable === "full";
+        var badge = badgeOf(item);
+        var mark = isCurrent && playing
+          ? el("span", { class: "mark", style: "color:#e11d48;display:inline-flex" }, [icon("bars")])
+          : el("span", { class: "mark", style: isCurrent ? "color:#e11d48" : "", text: String(index + 1) });
+        var num = el("div", { class: "num" }, [mark,
+          full ? el("button", { type: "button", class: "play", "data-testid": "music-track-play", "aria-label": t("放《{name}》", { name: item.name }),
+            onclick: function () { playList(index); } }, [icon("play")]) : null]);
+        var row = el("div", { class: "track", role: "listitem", "data-testid": "music-track", "data-track-id": item.id, "data-playable": item.playable,
+          "data-current": isCurrent ? "true" : "false", title: item.reason || null,
+          ondblclick: function () { if (full) playList(index); } }, [
+          num,
+          el("div", { class: "track-main" }, [
+            cover(item.coverUrl, item.name, 80, false),
+            el("div", { class: "grow" }, [
+              el("p", { class: "row", style: "flex-wrap:nowrap;gap:6px;font-size:13px" }, [
+                el("span", { class: "truncate track-name", text: item.name }),
+                badge ? el("span", { class: "badge", "data-testid": "music-track-badge", text: badge }) : null,
+              ]),
+              el("p", { class: "small muted truncate", text: artists(item) }),
+            ]),
+          ]),
+          el("p", { class: "small muted truncate album", text: item.album || "" }),
+          el("p", { class: "right-text", text: duration(item.durationMs) }),
+        ]);
+        box.appendChild(row);
+      });
+      if (!tracks.length) box.appendChild(el("p", { class: "empty", "data-testid": "music-tracks-empty", text: t("没有歌") }));
+      return box;
+    }
+
+    function spinner() { return icon("loader", "spin"); }
+
+    function homeView(out) {
+      var m = music();
+      if (!m.account) {
+        out.appendChild(loginCard(false));
+        out.appendChild(el("p", { class: "small muted", style: "margin-top:12px", text: t("第一次放歌要先登录；之后她在通话里也能直接帮你放歌、切歌。") }));
+        return;
+      }
+      var today = new Date().getDate();
+      var dailyCount = state.home ? state.home.daily.length : 0;
+      var fm = fmPlaying();
+      var p = player();
+      var fmSide = [el("p", { class: "small muted row", style: "gap:6px" }, [icon("radio"), t("私人 FM")])];
+      if (fm) {
+        fmSide.push(el("p", { class: "big truncate", text: track().name }));
+        fmSide.push(el("p", { class: "small muted truncate", text: artists(track()) }));
+      } else {
+        fmSide.push(el("p", { class: "small muted", style: "margin-top:6px;line-height:1.7", text: t("一首接一首地放，听到喜欢的就点红心") }));
+      }
+      var fmButtons = el("div", { class: "row" }, [
+        el("button", { type: "button", class: "btn primary", "data-testid": "music-fm-play",
+          onclick: function () { if (fm) control("toggle"); else play({ from: "fm" }); } },
+          [icon("play"), fm ? (p.status === "playing" ? t("暂停") : t("播放")) : t("放私人 FM")]),
+        fm ? el("button", { type: "button", class: "round", "data-testid": "music-fm-next", title: t("下一首"), "aria-label": t("下一首"),
+          onclick: function () { control("next"); } }, [icon("next")]) : null,
+      ]);
+      out.appendChild(el("section", { "aria-labelledby": "for-you" }, [
+        el("h2", { class: "section", id: "for-you", text: t("为你推荐") }),
+        el("div", { class: "cards" }, [
+          el("div", { class: "daily", "data-testid": "music-daily-card" }, [
+            el("button", { type: "button", class: "open", "data-testid": "music-daily-open", "aria-label": t("看看每日推荐"),
+              onclick: function () { openList("daily", null); } }, [
+              el("span", { class: "label" }, [icon("calendar"), t("每日推荐")]),
+              el("span", {}, [el("span", { class: "day", text: String(today) }), el("span", { class: "desc", text: t("按你的口味挑的 {count} 首，每天更新", { count: dailyCount }) })]),
+            ]),
+            el("button", { type: "button", class: "fab", "data-testid": "music-daily-play", title: t("放每日推荐"), "aria-label": t("放每日推荐"),
+              onclick: function () { play({ from: "daily" }); } }, [icon("play")]),
+          ]),
+          el("div", { class: "fm", "data-testid": "music-fm-card" }, [
+            fm ? cover(track().coverUrl, track().name, 240, false, "", "width:128px;height:128px;border-radius:12px") : el("div", { class: "fm-art" }, [icon("radio")]),
+            el("div", { class: "side" }, [el("div", {}, fmSide), fmButtons]),
+          ]),
+        ]),
+      ]));
+      var lists = el("section", { "aria-labelledby": "my-playlists" }, [el("h2", { class: "section", id: "my-playlists", text: t("我的歌单") })]);
+      if (state.homeLoading && !state.home) {
+        lists.appendChild(el("p", { class: "small muted row" }, [spinner(), t("正在加载…")]));
+      } else if (state.homeError) {
+        lists.appendChild(el("p", { class: "error", role: "alert", "data-testid": "music-home-error" }, [state.homeError, " ",
+          el("button", { type: "button", class: "link", text: t("重试"), onclick: loadHome })]));
+      } else {
+        var grid = el("div", { class: "playlists", "data-testid": "music-playlists" });
+        ((state.home && state.home.playlists) || []).forEach(function (pl) {
+          var name = pl.liked ? t("我喜欢的音乐") : pl.name;
+          grid.appendChild(el("div", { class: "playlist", "data-testid": "music-playlist-card", "data-playlist-id": pl.id, "data-liked": pl.liked ? "true" : "false" }, [
+            el("div", { class: "art" }, [
+              el("button", { type: "button", class: "cover-btn", "aria-label": t("打开歌单「{name}」", { name: name }), onclick: function () { openList("playlist", pl); } },
+                [cover(pl.coverUrl, pl.id, 300, pl.liked)]),
+              el("button", { type: "button", class: "fab", "data-testid": "music-playlist-play", "aria-label": t("放歌单「{name}」", { name: pl.name }),
+                onclick: function () { play({ from: "playlist", playlistId: pl.id }); } }, [icon("play")]),
+            ]),
+            el("p", { class: "name", text: name }),
+            el("p", { class: "tiny muted truncate", text: t("{count} 首 · {creator}", { count: pl.trackCount, creator: pl.creator }) }),
+          ]));
+        });
+        if (state.home && !state.home.playlists.length) grid.appendChild(el("p", { class: "small muted", text: t("还没有歌单") }));
+        lists.appendChild(grid);
+      }
+      out.appendChild(lists);
+    }
+
+    function searchView(out) {
+      var v = state.view;
+      out.appendChild(el("div", { class: "row", style: "margin-bottom:16px" }, [
+        el("h2", { class: "section", style: "margin:0", "data-testid": "music-search-title", text: t("「{query}」的搜索结果", { query: v.query }) }),
+        state.searching ? spinner() : null,
+      ]));
+      if (state.searchError) {
+        out.appendChild(el("p", { class: "error", role: "alert", text: state.searchError }));
+      } else if (!state.searching || state.results.length) {
+        out.appendChild(trackList(state.results, "music-search-results"));
+        if (state.hasMore) {
+          out.appendChild(el("div", { class: "row", style: "justify-content:center;margin-top:16px" }, [
+            el("button", { type: "button", class: "btn", disabled: state.searching, text: t("加载更多"), onclick: function () { runSearch(true); } }),
+          ]));
+        }
+      }
+    }
+
+    function listView(out) {
+      var v = state.view;
+      var daily = v.from === "daily";
+      var pl = v.playlist;
+      var title = daily ? t("每日推荐") : pl && pl.liked ? t("我喜欢的音乐") : (pl && pl.name) || "";
+      var art = daily
+        ? el("div", { class: "daily-art" }, [icon("calendar"), el("b", { text: String(new Date().getDate()) })])
+        : cover(pl && pl.coverUrl, pl && pl.id, 300, !!(pl && pl.liked), "list-art");
+      out.appendChild(el("div", { class: "list-head" }, [art, el("div", { class: "grow" }, [
+        el("p", { class: "small muted", text: daily ? t("为你推荐") : t("歌单") }),
+        el("h2", { class: "truncate", "data-testid": "music-list-title", text: title }),
+        el("p", { class: "small muted", text: daily
+          ? t("按你的口味挑的 {count} 首，每天更新", { count: state.list.length })
+          : t("{count} 首 · {creator}", { count: pl ? pl.trackCount : state.list.length, creator: pl ? pl.creator : "" }) }),
+        el("button", { type: "button", class: "btn primary", style: "margin-top:12px", "data-testid": "music-list-play", disabled: !state.list.length,
+          onclick: function () { if (daily) play({ from: "daily" }); else if (pl) play({ from: "playlist", playlistId: pl.id }); } }, [icon("play"), t("全部播放")]),
+      ])]));
+      if (state.listLoading) out.appendChild(el("p", { class: "small muted row" }, [spinner(), t("正在加载…")]));
+      else if (state.listError) out.appendChild(el("p", { class: "error", role: "alert", text: state.listError }));
+      else out.appendChild(trackList(state.list, "music-list-tracks"));
+    }
+
+    /** 内容区只在它看的东西变了时重画（每 3 秒读一次状态不打断鼠标停着的那一行）。 */
+    function renderContent() {
+      var m = music();
+      var tr = track();
+      var key = JSON.stringify([state.view.kind, m.account && m.account.id, m.login, state.loginMethod, state.loginCancelled, state.loginBusy,
+        tr && tr.id, player().status, player().source, !!state.music, state.loadError, context.locale]);
+      if (key === contentKey) return;
+      contentKey = key;
+      var out = document.getElementById("content");
+      out.textContent = "";
+      if (state.loadError) {
+        out.appendChild(el("p", { class: "error", role: "alert", "data-testid": "music-load-error" }, [state.loadError, " ",
+          el("button", { type: "button", class: "link", text: t("重试"), onclick: function () { load(); } })]));
+      }
+      if (!state.music) return;
+      if (loginPending() && state.view.kind !== "home") out.appendChild(loginCard(true));
+      if (state.view.kind === "home") homeView(out);
+      else if (state.view.kind === "search") searchView(out);
+      else listView(out);
+    }
+
+    function render() {
+      renderHeader();
+      renderBar();
+      renderContent();
+      reportSize();
+    }
+
+    // ------------------------------------------------------------ 事件
+
+    document.getElementById("search-form").addEventListener("submit", function (event) {
+      event.preventDefault();
+      runSearch(false);
+    });
+    document.getElementById("search").addEventListener("input", function () {
+      document.getElementById("search-clear").hidden = !this.value;
+    });
+    setIcon(document.getElementById("search-icon"), "search");
+    setIcon(document.getElementById("search-clear"), "x");
+    setIcon(document.getElementById("back"), "back");
+    document.getElementById("search-clear").addEventListener("click", goHome);
+    document.getElementById("back").addEventListener("click", function () {
+      if (state.view.kind === "search") goHome();
+      else { state.view = { kind: "home" }; contentKey = ""; render(); }
+    });
+    document.getElementById("login-top").addEventListener("click", function () { startLogin("window"); });
+    document.getElementById("quality").addEventListener("click", function (event) {
+      event.stopPropagation();
+      toggleMenu(this, document.getElementById("quality-menu"));
+    });
+    document.getElementById("account").addEventListener("click", function (event) {
+      event.stopPropagation();
+      toggleMenu(this, document.getElementById("account-menu"));
+    });
+    document.getElementById("toggle").addEventListener("click", function () { control("toggle"); });
+    document.getElementById("prev").addEventListener("click", function () { control("previous"); });
+    document.getElementById("next").addEventListener("click", function () { control("next"); });
+    document.getElementById("like").addEventListener("click", function () { control("like", !player().liked); });
+    document.getElementById("queue-button").addEventListener("click", function (event) {
+      event.stopPropagation();
+      if (state.queueOpen) closeQueue(); else openQueue();
+    });
+    var progress = document.getElementById("progress");
+    progress.addEventListener("input", function () { state.dragging = Number(progress.value); tickProgress(); });
+    progress.addEventListener("change", function () {
+      if (state.dragging === null) return;
+      var ms = state.dragging;
+      state.dragging = null;
+      control("seek", ms);
+    });
+    var volumeTimer = 0;
+    function setVolume(value) {
+      state.volumeDraft = value;
+      renderBar();
+      clearTimeout(volumeTimer);
+      volumeTimer = setTimeout(function () {
+        control("volume", value).then(function () { state.volumeDraft = null; renderBar(); });
+      }, 120);
+    }
+    document.getElementById("volume").addEventListener("input", function () { setVolume(Number(this.value)); });
+    document.getElementById("mute").addEventListener("click", function () {
+      var now = state.volumeDraft !== null ? state.volumeDraft : Number(player().volume) || 0;
+      setVolume(now === 0 ? 70 : 0);
+    });
+    document.addEventListener("click", function (event) {
+      var queue = document.getElementById("queue");
+      if (state.queueOpen && !queue.contains(event.target)) closeQueue();
+      if (!event.target.closest || !event.target.closest(".menu-wrap")) closeMenus();
+    });
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape") { closeQueue(); closeMenus(); }
+    });
+    if (channel) {
+      channel.onmessage = function (event) {
+        if (event.data && event.data.state) applyState(event.data.state, true);
+      };
+    }
+    // 页面又显示出来、拿到焦点时马上读一次
+    function refresh() {
+      if (document.hidden || stopped) return;
+      schedule(0);
+    }
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    // 进度在两次读状态之间自己往前走
+    var ticker = setInterval(function () { if (!stopped && player().status === "playing") tickProgress(); }, 500);
+
+    window.addEventListener("message", function (event) {
+      if (event.source !== window.parent) return;
+      var message = event.data;
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.method === undefined && message.id !== undefined) {
+        var pending = waiting[message.id];
+        if (!pending) return;
+        delete waiting[message.id];
+        if (message.error) pending.reject(new Error(message.error.message || "error"));
+        else pending.resolve(message.result);
+        return;
+      }
+      switch (message.method) {
+        case "ui/notifications/host-context-changed":
+          var before = context.locale;
+          var beforeName = context.kotoneCompanion;
+          applyContext(message.params || {});
+          if (context.locale !== before || context.kotoneCompanion !== beforeName) { contentKey = ""; render(); }
+          break;
+        case "ui/notifications/tool-result":
+          var data = message.params && message.params.structuredContent;
+          if (data && data.player) applyState(data, true);
+          break;
+        case "ui/resource-teardown":
+          stopped = true;
+          clearTimeout(pollTimer);
+          clearInterval(ticker);
+          if (channel) {
+            // 音乐页关了：小播放条马上自己读
+            try { channel.postMessage({ from: "home", gone: true }); } catch (e) { /* 不要紧 */ }
+            channel.close();
+          }
+          send({ id: message.id, result: {} });
+          break;
+        case "ping":
+          send({ id: message.id, result: {} });
+          break;
+        default:
+          if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "not supported" } });
+      }
+    });
+
+    if (typeof ResizeObserver === "function") new ResizeObserver(reportSize).observe(document.body);
+
+    request("ui/initialize", {
+      appInfo: { name: "music", version: "0.2.0" },
+      appCapabilities: { availableDisplayModes: ["fullscreen"] },
+      protocolVersion: "2026-01-26",
+    }).then(function (result) {
+      applyContext((result && result.hostContext) || {});
+      notify("ui/notifications/initialized");
+      render();
+      load().then(function () { schedule(3000); });
+    });
+  })();
+</script>
+</body>
+</html>

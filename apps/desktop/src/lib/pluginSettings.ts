@@ -63,6 +63,11 @@ export interface SettingsForm {
   secrets: Record<string, SecretState>;
   /** 保存前要调的工具（`[settings.test]`）。 */
   test?: string;
+  /** 插件自己的登录流程（`[settings.login]`，第 4 步 ADR 068）：“登录”调这个工具（页面调用），有 `page` 的再打开那一页；`state` 是
+   * 状态表里“登录了”的那一项。 */
+  login?: { tool: string; page?: string; state?: string };
+  /** 登录了没有（`login.state` 那一项，宿主从状态表读；不知道时没有）：登着时不显示“登录”那一条。 */
+  signedIn?: boolean;
   /** 只在保存回来的表单上：写了保存前测试，但插件这时没在运行、起不来，没试就存下了。 */
   untested?: boolean;
 }
@@ -185,7 +190,13 @@ async function previewSave(id: string, change: SettingsChange): Promise<Settings
 export async function loadSettingsForm(id: string): Promise<SettingsForm | null> {
   if (!isTauri) {
     const entry = (await preview())[id];
-    return entry ? localized(id, structuredClone(entry.form)) : null;
+    if (!entry) return null;
+    const form = structuredClone(entry.form);
+    // 登录了没有是插件现在的样子（后端每次从状态表读）：预览照假后端现在的重读
+    const { previewSettingsForms } = await import("./ipc/pluginsMock");
+    const live = previewSettingsForms()[id]?.form as SettingsForm | undefined;
+    if (live?.signedIn !== undefined) form.signedIn = live.signedIn;
+    return localized(id, form);
   }
   const form = (await invoke<SettingsForm | null>("plugin_settings_form", { id })) ?? null;
   return form ? localized(id, form) : null;

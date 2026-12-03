@@ -888,6 +888,72 @@ fn settings_rejections() {
     );
 }
 
+/// `[settings.login]`（第 4 步 4a 加、4b 加了 `state`）：工具要在、给页面；登录页要在 `[[pages]]`；`state` 要是 `[state]` 里一个
+/// boolean（登录了是 true）。
+#[test]
+fn settings_login_rejections() {
+    let login = r#"activation = "always"
+
+[[tools]]
+name = "farm.login"
+description = "登录农场"
+effect = "local"
+visible_to = ["page"]
+
+[[pages]]
+uri = "ui://farm/home"
+title = "农场"
+
+[state]
+schema = { type = "object", properties = { loggedIn = { type = "boolean", description = "登录了" }, name = { type = "string", description = "账号名" } } }
+"#;
+    let settings = |extra: &str| {
+        with(&format!(
+            "{login}{FIELD}[settings.login]
+tool = \"farm.login\"
+page = \"ui://farm/home\"
+{extra}"
+        ))
+    };
+    assert!(
+        parse(&settings(
+            "state = \"loggedIn\"
+"
+        ))
+        .validate(&Rules::default())
+        .is_empty(),
+        "{:#?}",
+        parse(&settings(
+            "state = \"loggedIn\"
+"
+        ))
+        .validate(&Rules::default())
+    );
+    assert!(parse(&settings("")).validate(&Rules::default()).is_empty());
+    rejects(
+        &settings(
+            "state = \"nope\"
+",
+        ),
+        "settings.login.state",
+    );
+    rejects(
+        &settings(
+            "state = \"name\"
+",
+        ),
+        "settings.login.state",
+    );
+    rejects(
+        &settings("").replace("tool = \"farm.login\"", "tool = \"farm.nope\""),
+        "settings.login.tool",
+    );
+    rejects(
+        &settings("").replace("page = \"ui://farm/home\"", "page = \"ui://farm/other\""),
+        "settings.login.page",
+    );
+}
+
 #[test]
 fn sources_and_notices_rejections() {
     rejects(

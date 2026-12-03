@@ -71,7 +71,8 @@ test("game voice is a plugin: off by default, turn it on, install the virtual mi
   await expect(page.getByTestId("settings-nav-plugins")).toHaveAttribute("aria-current", "page");
   await expect(page.getByTestId("plugin-page")).toHaveAttribute("data-plugin-id", "game-voice");
   await expect(page.getByTestId("bridge-plugin-off")).toBeVisible();
-  await expect(page.locator("iframe")).toHaveCount(0);
+  // 左侧栏底部网易云的小播放条不算（第 4 步 4b 起它是网易云自己的页面，一放上就加载着，没在放歌时收着）
+  await expect(page.locator('iframe:not([data-testid="sidebar-plugin-app"] iframe)')).toHaveCount(0);
   await screenshot(page, { path: shot(testInfo, "game-voice-home-first") });
 
   // 打开插件（卡片上的开关）：还没装虚拟麦克风
@@ -159,7 +160,8 @@ test("game voice is a plugin: off by default, turn it on, install the virtual mi
   await expect(card.getByTestId("plugins-card-game-voice-off")).toBeVisible();
   await card.getByTestId("plugins-card-game-voice-open").click();
   await expect(page.getByTestId("bridge-plugin-off")).toBeVisible();
-  await expect(page.locator("iframe")).toHaveCount(0);
+  // 左侧栏底部网易云的小播放条不算（第 4 步 4b 起它是网易云自己的页面，一放上就加载着，没在放歌时收着）
+  await expect(page.locator('iframe:not([data-testid="sidebar-plugin-app"] iframe)')).toHaveCount(0);
   expect((await settings(page)).plugins?.["game-voice"]?.enabled).toBe(false);
   // 插件关着：页面跑不了“试说一句”，工具也不让调
   const pageCall = (plugin: string, tool: string, args: Record<string, unknown>) => page.evaluate(`import("/src/lib/ipc/pluginsMock.ts")

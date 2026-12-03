@@ -24,3 +24,9 @@ export function takeClick(plugin: string): boolean {
   clicks.delete(plugin);
   return at !== undefined && Date.now() - at <= CLICK_VALID_MS;
 }
+
+/** 这个插件 3 秒内有没有点过（不用掉：和后端 `PageClicks::fresh` 一样，网易云的“放”看它标“玩家开的”）。 */
+export function fresh(plugin: string): boolean {
+  const at = clicks.get(plugin);
+  return at !== undefined && Date.now() - at <= CLICK_VALID_MS;
+}

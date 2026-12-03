@@ -2,15 +2,14 @@
  * dev:web 的插件后端（ADR 038）：照桌面端 `plugins.rs` 列出内置插件、按设置现算开关、
  * 插件页面调工具。清单的文字从插件自己的文案读（plugins/<id>/messages/zh-CN.json），和 plugin.toml 一致
  * （插件的 Rust 测试对过）。英雄联盟的工具返回示例数据（lolMock.ts），页面和聊天卡片照真的显示；
- * 放歌（默认开）是模拟的网易云和播放器（musicMock.ts），
- * 状态照真的作为插件事件发出（[`subscribe`]）；同传（默认开）的“开始 / 停止”只模拟她的耳朵在不在听（interpreterMock.ts）。
+ * 同传（默认开）的“开始 / 停止”只模拟她的耳朵在不在听（interpreterMock.ts）。
  * 游戏库（走插件桥的内置插件，ADR 069 第 4 期）的清单、工具和页面照插件 crate（plugins/game-library/ui/mock.ts），列表里多一个
  * `bridge`（翻译、页面、是不是游戏库），和桌面端 `builtin::describe` 一样。语音输入（ADR 070 第 1 期，也走插件桥）同样照它自己的
  * plugins/voice-input/ui/mock.ts：识别记录、文字处理两页。游戏语音（第 4 步 3c 起也走插件桥，默认关）照 plugins/game-voice/ui/mock.ts：
- * 首页和“她对队友说了”的卡片，驱动、默认麦克风是模拟的；页面上的“说一句”经地基的入口 `game_voice.say`。
+ * 首页和“她对队友说了”的卡片，驱动、默认麦克风是模拟的；页面上的“说一句”经地基的入口 `game_voice.say`。网易云音乐（第 4 步 4b
+ * 起也走插件桥，默认开）照 plugins/music/ui/mock.ts：音乐页、侧栏的小播放条、“登录过期”卡片，网易云和播放器是模拟的。
  */
 import lolZh from "../../../../../plugins/lol/messages/zh-CN.json";
-import musicZh from "../../../../../plugins/music/messages/zh-CN.json";
 import interpreterZh from "../../../../../plugins/interpreter/messages/zh-CN.json";
 import type { PluginInfo, PluginManifest, PluginToolResult, PluginVisibility } from "../plugins";
 import type { GrantChange, PluginGrants } from "../pluginGrants";
@@ -27,7 +26,9 @@ import {
 import {
   VOICE_INPUT_PAGES, voiceInputBridge, voiceInputCall, voiceInputManifest, voiceInputSettingsForm, voiceInputTools,
 } from "$plugins/voice-input/ui/mock";
-import { musicCall, pluginTurnedOff as musicTurnedOff, subscribe as subscribeMusic } from "./musicMock";
+import {
+  MUSIC_CSP, MUSIC_PAGES, musicBridge, musicCall, musicManifest, musicSettingsForm, musicTools, musicTurnedOff,
+} from "$plugins/music/ui/mock";
 import { findSamplePlayer, sampleGame, sampleHistory, sampleMatch, samplePlayer, type SamplePhase } from "./lolMock";
 import {
   findSampleChampion, sampleChampionList, sampleChampionMayhem, sampleChampionRift, sampleTierMayhem, sampleTierRift,
@@ -150,28 +151,6 @@ const lol: PluginManifest = {
   })),
 };
 
-// 放歌（ADR 034、038、068）：她的 music.player（4a 以前叫 music）+ 音乐页用的 music.*，默认开。没有推送（4a 起“登录过期”是插件自带的
-// 自动化放插件自己的卡片，和桌面端一样）；页面只有还在外壳里的音乐页（桌面端 `SHELL_PAGES`）
-const music: PluginManifest = {
-  id: "music",
-  name: musicZh.plugin_music_name,
-  description: musicZh.plugin_music_description,
-  games: [],
-  adapter: null,
-  enabledByDefault: true,
-  sources: [],
-  pages: [
-    { uri: "ui://kotone/music/home", title: musicZh.plugin_music_name, needs: [] },
-  ],
-  agent: { overview: "", rule: "" },
-  pushes: [],
-  references: [
-    { name: "NeteaseCloudMusicApi Enhanced", url: "https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced" },
-    { name: "ncmapi-rs", url: "https://github.com/two-mountains/ncmapi-rs" },
-    { name: "YesPlayMusic", url: "https://github.com/qier222/YesPlayMusic" },
-  ],
-};
-
 // 同传（ADR 021、038）：页面的工具只给页面用，interpreter.show 给后台；默认开。推送一条（这局的同传：卡片 + 一行）、
 // 事件一件（原话和译文只给自动化，ADR 043 D11）
 const interpreter: PluginManifest = {
@@ -221,11 +200,7 @@ const TOOLS: Record<string, MockTool[]> = {
     { name: "lol.import", needs: ["client", "control"], visibility: ["app"], page: null },
   ],
   "game-voice": gameVoiceTools,
-  music: [
-    { name: "music.player", needs: [], visibility: BOTH, page: null },
-    ...["state", "login_start", "login_cancel", "logout", "search", "home", "playlist", "play", "control", "queue", "set_quality"]
-      .map((t): MockTool => ({ name: `music.${t}`, needs: [], visibility: ["app"], page: null })),
-  ],
+  music: musicTools,
   cs2: cs2Tools,
   genshin: genshinTools,
   "game-library": gameLibraryTools,
@@ -238,7 +213,7 @@ const TOOLS: Record<string, MockTool[]> = {
   ],
 };
 
-const MANIFESTS: PluginManifest[] = [lol, cs2Manifest, genshinManifest, gameVoiceManifest, music, interpreter, gameLibraryManifest, voiceInputManifest];
+const MANIFESTS: PluginManifest[] = [lol, cs2Manifest, genshinManifest, gameVoiceManifest, musicManifest, interpreter, gameLibraryManifest, voiceInputManifest];
 
 /** 走插件桥的内置插件：`plugins_list` 里多出来的 `bridge`（和桌面端 `builtin::describe` 一样）、它的工具。 */
 const BRIDGED: Record<string, {
@@ -255,6 +230,7 @@ const BRIDGED: Record<string, {
     manifest: gameVoiceManifest, bridge: gameVoiceBridge, settingsForm: gameVoiceSettingsForm,
     call: async (tool, args) => gameVoiceCall(tool, args, (await getSettings()).plugins?.[gameVoiceManifest.id]?.settings ?? {}),
   },
+  [musicManifest.id]: { manifest: musicManifest, bridge: musicBridge, call: musicCall, settingsForm: musicSettingsForm },
 };
 
 /** 预览里走插件桥的内置插件自己带的设置表单（插件 id → `{ form }`，`pluginSettings` 的预览当作后端回的）。 */
@@ -269,15 +245,14 @@ async function enabled(manifest: PluginManifest): Promise<boolean> {
   return (await getSettings()).plugins?.[manifest.id]?.enabled ?? manifest.enabledByDefault;
 }
 
-/** 插件发给界面的事件（真的是 `kotone://plugin`）：放歌的 `state` 由模拟播放器发。 */
-export function subscribe(plugin: string, event: string, callback: (payload: unknown) => void): () => void {
-  if (plugin === "music" && event === "state") return subscribeMusic(callback);
+/** 插件发给界面的事件（真的是 `kotone://plugin`）：预览里没有插件发（网易云的页面第 4 步 4b 起自己读状态）。 */
+export function subscribe(_plugin: string, _event: string, _callback: (payload: unknown) => void): () => void {
   return () => {};
 }
 
 /** 设置变了（插件开关）：和桌面端一样，关掉放歌插件就停下。 */
 export async function settingsChanged(): Promise<void> {
-  if (!(await enabled(music))) musicTurnedOff();
+  if (!(await enabled(musicManifest))) musicTurnedOff();
 }
 
 export async function listPlugins(): Promise<PluginInfo[]> {
@@ -360,10 +335,6 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
     const result = await bridged.call(tool, args);
     if (result) return result;
     throw new Error(`${plugin}: ${tool}`);
-  }
-  if (plugin === "music") {
-    if (!(await enabled(music))) return { content: { status: "disabled", text: music.name } };
-    return musicCall(tool, args);
   }
   if (plugin === "interpreter") {
     if (!(await enabled(interpreter))) return { content: { status: "disabled", text: interpreter.name } };
@@ -507,6 +478,10 @@ export async function pluginApp(uri: string, plugin?: string | null): Promise<{ 
     if (!(await enabled(gameVoiceManifest))) throw new Error(`${uri} is off`);
     return { plugin: gameVoiceManifest.id, uri, sandboxUrl: `${await appBase()}/sandbox/game-voice/${GAME_VOICE_PAGES[uri]}`, ui: {} };
   }
+  if (uri in MUSIC_PAGES && (!plugin || plugin === musicManifest.id)) {
+    if (!(await enabled(musicManifest))) throw new Error(`${uri} is off`);
+    return { plugin: musicManifest.id, uri, sandboxUrl: `${await appBase()}/sandbox/music/${MUSIC_PAGES[uri]}`, ui: { csp: MUSIC_CSP } };
+  }
   if (!uri.startsWith("ui://kotone/")) {
     const remote = await remotePage(uri, plugin);
     if (!remote) throw new Error(`${uri} is not an app`);
@@ -540,6 +515,11 @@ export async function pluginResource(plugin: string, uri: string): Promise<Recor
     if (!(uri in GAME_VOICE_PAGES)) throw new Error(`${plugin} cannot read ${uri}`);
     const text = await (await fetch(`/__kotone/app-html/game-voice/${GAME_VOICE_PAGES[uri]}`)).text();
     return { uri, mimeType: "text/html;profile=mcp-app", text };
+  }
+  if (plugin === musicManifest.id) {
+    if (!(uri in MUSIC_PAGES)) throw new Error(`${plugin} cannot read ${uri}`);
+    const text = await (await fetch(`/__kotone/app-html/music/${MUSIC_PAGES[uri]}`)).text();
+    return { uri, mimeType: "text/html;profile=mcp-app", text, _meta: { ui: { csp: MUSIC_CSP } } };
   }
   if (plugin !== "lol") {
     const remote = await remotePage(uri, plugin);

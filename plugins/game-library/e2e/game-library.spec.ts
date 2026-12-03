@@ -356,7 +356,8 @@ test("with the library off the sidebar page only says so and points to Plugins",
   await page.getByTestId("settings-nav-game").click();
   const off = page.getByTestId("game-library-off");
   await expect(off).toContainText("游戏库插件关着");
-  await expect(page.locator("iframe")).toHaveCount(0);
+  // 左侧栏底部网易云的小播放条不算（第 4 步 4b 起它是网易云自己的页面，一放上就加载着，没在放歌时收着）
+  await expect(page.locator('iframe:not([data-testid="sidebar-plugin-app"] iframe)')).toHaveCount(0);
   await off.getByTestId("game-library-open-plugins").click();
   await expect(page.getByTestId("plugins-card-game-library")).toHaveAttribute("data-enabled", "false");
   // 打开以后侧栏的「游戏列表」就是它的页面

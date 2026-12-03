@@ -18,7 +18,6 @@
       "./messages/{locale}/shell.json",
       "./messages/{locale}/locale.json",
       "../../plugins/lol/messages/{locale}.json",
-      "../../plugins/music/messages/{locale}.json",
       "../../plugins/interpreter/messages/{locale}.json",
       "../../plugins/cs2/messages/{locale}.json",
       "../../plugins/genshin/messages/{locale}.json"

@@ -85,7 +85,9 @@ async fn a_stored_login_is_read_through_the_bridge_and_left_alone() {
     assert!(host.events().is_empty(), "没过期：什么都不发");
 }
 
-/// 从没登录过：不往凭据库里写（只在内存里留设备号）；她要放歌时说要登录、不弹窗口、不发过期的事。
+/// 从没登录过：不往凭据库里写（只在内存里留设备号）；她要放歌时说要登录、不弹窗口、不发过期的事——发一次“要登录”
+/// （`music.login_needed`，第 4 步 4b：聊天里那张带登录按钮的卡片，ADR 066），10 分钟以内再要不再发；登好了 `music.logged_in`
+/// 带上那一回的编号（卡片原地变成“已登录”）。
 #[tokio::test]
 async fn never_logged_in_writes_nothing_and_asks_to_log_in() {
     let dir = tempfile::tempdir().unwrap();
@@ -99,10 +101,25 @@ async fn never_logged_in_writes_nothing_and_asks_to_log_in() {
     .await;
     assert_eq!(out["status"], "need_login");
     assert!(out["note"].as_str().unwrap().contains("还没登录"));
+    assert!(out["note"].as_str().unwrap().contains("聊天里“要登录”卡片"));
     assert!(host.secrets().is_empty());
-    assert!(host.events().is_empty());
+    // 4b 以前这里是“什么事都不发”（那时聊天页的登录横条直接看状态）；现在只发“要登录”这一件，不发过期的
+    let [needed] = host.events().try_into().unwrap();
+    assert_eq!(needed.event, music::EVENT_LOGIN_NEEDED);
+    let at = needed.data["neededAt"].as_u64().unwrap();
+    assert_eq!(needed.data, json!({"neededAt": at}));
     assert_eq!(built.deck().state().status, Status::Idle);
     assert!(host.player_started().is_empty());
+    // 10 分钟以内她再要放歌（红心也要登录）：不再发，还是那一张
+    let out = call(&host, music::TOOL_PLAYER, json!({"action": "like"})).await;
+    assert_eq!(out["status"], "need_login");
+    assert_eq!(host.events().len(), 1, "防抖：不再发");
+    // 登好了：music.logged_in 带上那一回的编号
+    call(&host, music::TOOL_LOGIN_START, json!({"method": "qr"})).await;
+    eventually("登好了", || host.events().len() == 2).await;
+    let done = host.events()[1].clone();
+    assert_eq!(done.event, music::EVENT_LOGGED_IN);
+    assert_eq!(done.data, json!({"nickname": "琴音", "neededAt": at}));
 }
 
 /// ADR 043 D11 → 068：以前登录过、网易云说没有账号：发一次 `music.login_expired`（编号记在数据目录里），她要放歌时说过期了；
@@ -442,27 +459,31 @@ fn the_bundled_automation_is_valid_and_embedded() {
     assert!(text.contains(music::EVENT_LOGIN_EXPIRED) && text.contains(music::EVENT_LOGGED_IN));
 }
 
-/// 清单、自带的自动化、卡片里给玩家看的字都有英文；英文里没有用不到的条目。
+/// 清单、自带的自动化、音乐页、小播放条、卡片里给玩家看的字都有英文；英文里没有用不到的条目（第 4 步 4b：页面搬进插件，只有
+/// `messages/en.json` 一份，中文原文就是键）。
 #[test]
 fn every_player_facing_text_has_an_english_translation() {
-    let en: Map<String, Value> =
-        serde_json::from_str(include_str!("../messages/bridge/en.json")).unwrap();
+    let en: Map<String, Value> = serde_json::from_str(include_str!("../messages/en.json")).unwrap();
     let mut wanted: Vec<String> = Vec::new();
-    let app = music::LOGIN_APP;
-    for (at, _) in app.match_indices("t(\"") {
-        let before = app[..at].chars().last();
-        if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
-            continue;
+    for app in [music::HOME_APP, music::MINI_APP, music::LOGIN_APP] {
+        let mut found = 0;
+        for (at, _) in app.match_indices("t(\"") {
+            let before = app[..at].chars().last();
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+                continue;
+            }
+            let rest = &app[at + 2..];
+            let literal: String = serde_json::Deserializer::from_str(rest)
+                .into_iter::<String>()
+                .next()
+                .unwrap()
+                .unwrap();
+            wanted.push(literal);
+            found += 1;
         }
-        let rest = &app[at + 2..];
-        let literal: String = serde_json::Deserializer::from_str(rest)
-            .into_iter::<String>()
-            .next()
-            .unwrap()
-            .unwrap();
-        wanted.push(literal);
+        assert!(found >= 6, "页面里认出的字太少：{found}");
     }
-    assert!(wanted.len() >= 6, "卡片里认出的字太少：{}", wanted.len());
+    assert!(wanted.len() > 80, "页面里认出的字太少：{}", wanted.len());
     let manifest = kotone_plugin::Manifest::from_toml(music::MANIFEST).unwrap();
     wanted.push(manifest.name.clone());
     wanted.push(manifest.description.clone());
@@ -485,6 +506,10 @@ fn every_player_facing_text_has_an_english_translation() {
         assert!(!header.name.is_empty(), "{file}");
         wanted.push(header.name.clone());
         wanted.push(header.description.clone());
+        for param in &header.params {
+            wanted.push(param.label.clone());
+            wanted.push(param.description.clone());
+        }
     }
     for field in &manifest.settings.unwrap().fields {
         wanted.push(field.label.clone());
@@ -497,28 +522,133 @@ fn every_player_facing_text_has_an_english_translation() {
     assert!(unused.is_empty(), "用不到的英文：{unused:?}");
 }
 
-/// 送卡片的 HTML：翻译嵌进 `MESSAGES`，其余一字不改；卡片是清单里的卡片；“登录网易云音乐”调插件自己的登录工具（只给页面），
-/// 不调地基的入口。
+/// 送音乐页、小播放条、卡片的 HTML：翻译嵌进 `MESSAGES`，其余一字不改；音乐页是清单里的页面、小播放条是清单的 `[sidebar]`、卡片
+/// 是清单里的卡片；旧地址（4b 以前外壳里的音乐页、4a 以前推送的登录卡片）指到它们；页面调的工具都给页面、都是这个插件的；
+/// 卡片的“登录网易云音乐”调插件自己的登录工具，不调地基的入口；插件页的“重新登录”（`[settings.login]`）调同一个工具、打开音乐页。
 #[test]
-fn the_card_carries_its_translations_and_uses_the_plugin_login() {
-    let html = music::app_html(music::LOGIN_APP);
-    assert_eq!(music::LOGIN_APP.matches(music::MESSAGES_SLOT).count(), 1);
-    let start = html.find("var MESSAGES = ").unwrap() + "var MESSAGES = ".len();
-    let end = start + html[start..].find(";\n").unwrap();
-    let embedded: Value = serde_json::from_str(&html[start..end]).unwrap();
-    assert_eq!(
-        embedded["en"]["登录网易云音乐"],
-        "Log in to NetEase Cloud Music"
-    );
-    let (before, after) = music::LOGIN_APP.split_once(music::MESSAGES_SLOT).unwrap();
-    assert!(html.starts_with(before) && html.ends_with(after));
+fn the_pages_carry_their_translations_and_use_the_plugin_tools() {
+    for (app, key, english) in [
+        (
+            music::LOGIN_APP,
+            "登录网易云音乐",
+            "Log in to NetEase Cloud Music",
+        ),
+        (music::HOME_APP, "每日推荐", "Daily picks"),
+        (music::MINI_APP, "下一首", "Next"),
+    ] {
+        let html = music::app_html(app);
+        assert_eq!(app.matches(music::MESSAGES_SLOT).count(), 1);
+        assert!(!html.contains(music::MESSAGES_SLOT));
+        let start = html.find("var MESSAGES = ").unwrap() + "var MESSAGES = ".len();
+        let end = start + html[start..].find(";\n").unwrap();
+        let embedded: Value = serde_json::from_str(&html[start..end]).unwrap();
+        assert_eq!(embedded["en"][key], english);
+        assert!(!html[start..end].contains("</"));
+        let (before, after) = app.split_once(music::MESSAGES_SLOT).unwrap();
+        assert!(html.starts_with(before) && html.ends_with(after));
+    }
     let manifest = kotone_plugin::Manifest::from_toml(music::MANIFEST).unwrap();
     let cards: Vec<&str> = manifest.cards.iter().map(|c| c.uri.as_str()).collect();
     assert_eq!(cards, [music::LOGIN_CARD]);
+    let pages: Vec<&str> = manifest.pages.iter().map(|p| p.uri.as_str()).collect();
+    assert_eq!(pages, [music::HOME_PAGE]);
+    assert_eq!(
+        manifest.sidebar.as_ref().map(|s| s.uri.as_str()),
+        Some(music::MINI_PAGE)
+    );
     assert!(music::LOGIN_APP.contains(&format!("call(\"{}\"", music::TOOL_LOGIN_START)));
-    // 以前推送的“登录过期”卡片（外壳里的页面）照这张显示
+    // 以前推送的“登录过期”卡片、外壳里的音乐页照这张表显示成插件自己的
     assert_eq!(
         music::OLD_PAGES,
-        [("ui://kotone/music/login", music::LOGIN_CARD)]
+        [
+            ("ui://kotone/music/login", music::LOGIN_CARD),
+            ("ui://kotone/music/home", music::HOME_PAGE)
+        ]
     );
+    let page_tool = |tool: &str| {
+        let declared = manifest
+            .tools
+            .iter()
+            .find(|t| t.name == tool)
+            .unwrap_or_else(|| panic!("{tool} 不是这个插件的工具"));
+        assert!(
+            declared
+                .visible_to
+                .contains(&kotone_plugin::manifest::Audience::Page),
+            "{tool} 不给页面"
+        );
+    };
+    for (app, tools) in [
+        (
+            music::HOME_APP,
+            &[
+                music::TOOL_STATE,
+                music::TOOL_LOGIN_START,
+                music::TOOL_LOGIN_CANCEL,
+                music::TOOL_LOGOUT,
+                music::TOOL_SEARCH,
+                music::TOOL_HOME,
+                music::TOOL_PLAYLIST,
+                music::TOOL_PLAY,
+                music::TOOL_CONTROL,
+                music::TOOL_QUEUE,
+                music::TOOL_SET_QUALITY,
+            ][..],
+        ),
+        (
+            music::MINI_APP,
+            &[music::TOOL_STATE, music::TOOL_CONTROL][..],
+        ),
+        (
+            music::LOGIN_APP,
+            &[music::TOOL_STATE, music::TOOL_LOGIN_START][..],
+        ),
+    ] {
+        for tool in tools {
+            assert!(app.contains(&format!("call(\"{tool}\"")), "{tool}");
+            page_tool(tool);
+        }
+        // 页面只调这个插件的工具：不调地基的入口、她的 music.player
+        for (at, _) in app.match_indices("call(\"") {
+            let name: String = serde_json::Deserializer::from_str(&app[at + 5..])
+                .into_iter::<String>()
+                .next()
+                .unwrap()
+                .unwrap();
+            assert!(name.starts_with("music."), "{name}");
+            assert_ne!(name, music::TOOL_PLAYER);
+            page_tool(&name);
+        }
+    }
+    let login = manifest.settings.as_ref().unwrap().login.as_ref().unwrap();
+    assert_eq!(login.tool, music::TOOL_LOGIN_START);
+    assert_eq!(login.page.as_deref(), Some(music::HOME_PAGE));
+}
+
+/// 音乐页、小播放条、卡片上的封面和头像是网易云图床上的图：资源的 `_meta.ui.csp.resourceDomains` 声明了图床（宿主照它拼页面的
+/// `img-src`，以前外壳的页面靠主窗口的 CSP）；内容就是嵌了翻译的 HTML。
+#[tokio::test]
+async fn the_pages_declare_the_cover_image_domain() {
+    let root = tempfile::tempdir().unwrap();
+    let built = Built::default();
+    let host = host_with(&built, true, root.path(), Fake::default()).await;
+    for (uri, app) in [
+        (music::HOME_PAGE, music::HOME_APP),
+        (music::MINI_PAGE, music::MINI_APP),
+        (music::LOGIN_CARD, music::LOGIN_APP),
+    ] {
+        let resource = host.read_resource(uri).await.unwrap();
+        assert_eq!(
+            resource.mime_type.as_deref(),
+            Some(kotone_plugin::sdk::APP_MIME),
+            "{uri}"
+        );
+        assert_eq!(resource.text, music::app_html(app), "{uri}");
+        assert_eq!(
+            resource.meta,
+            Some(json!({"ui": {"csp": {"resourceDomains": ["https://*.music.126.net"]}}})),
+            "{uri}"
+        );
+    }
+    host.close().await;
 }

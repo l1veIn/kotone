@@ -814,6 +814,12 @@ fn as_before_073_2(mut current: Value) -> Value {
 /// `automation.run` 的说明里举的例子 `tool("music", …)` 跟着改成新名字（不然照着写调不到）：照
 /// `kotone_core::catalog::host::REWORDED_IN_068_4A` 换回去以后和以前一字不差（[`catalog_description`]）。这里只把名字换回去、
 /// 放回以前的位置，其余逐格和快照比。
+/// 第 4 步 4b 改的 `music.player` 说明里的一句：（4a 的，现在的）。
+const REWORDED_068_4B: (&str, &str) = (
+    "请玩家在 Kotone 的网易云音乐插件页面或聊天页点“登录网易云音乐”",
+    "请玩家点聊天里那张卡片上的“登录网易云音乐”（或者在 Kotone 的网易云音乐插件页面点）",
+);
+
 fn as_before_068_4a(mut current: Value, before: &Value) -> Value {
     const NEW: &str = "music.player";
     const OLD: &str = "music";
@@ -848,6 +854,19 @@ fn as_before_068_4a(mut current: Value, before: &Value) -> Value {
         let at = position(list, NEW);
         let mut entry = list.remove(at);
         entry["name"] = json!(OLD);
+        // 第 4 步 4b 有意改的一句：need_login 时请玩家点哪里（聊天里那张卡片是“要登录提醒”“登录过期提醒”放的，ADR 066）。
+        // 先查是现在清单里的说明，再照 4a 的说法比
+        let now = manifest
+            .tools
+            .iter()
+            .find(|t| t.name == NEW)
+            .unwrap()
+            .description
+            .clone();
+        assert_eq!(entry["description"], json!(fingerprint(&now)), "{exit}");
+        let before_4b = now.replacen(REWORDED_068_4B.1, REWORDED_068_4B.0, 1);
+        assert_ne!(before_4b, now, "4b 改的那一句在");
+        entry["description"] = json!(fingerprint(&before_4b));
         // 整段放回以前那一段的位置（以前排在它们后面的那一个之前）：放歌是现在的（逐格比），只给页面的照快照
         let old_list = before[exit].as_array().unwrap();
         let first = old_list.iter().position(ours).expect("以前有放歌");
@@ -2307,6 +2326,10 @@ fn frontend_tool_tables_name_real_tools() {
         ),
         ("voice_chat.say", "同上，现在经入口 game_voice.say"),
         ("voice_chat.test", "同上，现在是 game-voice.test"),
+        (
+            "music",
+            "网易云音乐的，ADR 068 第 4 步 4a 改名 music.player（新名字的显示名在插件清单里）",
+        ),
     ];
     let known = known_tool_names();
     let locations = keys(

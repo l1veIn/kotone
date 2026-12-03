@@ -279,14 +279,30 @@ pub const MANIFEST: &str = include_str!("../plugin.toml");
 /// 技能（`skills/<名字>/SKILL.md`，（名字，文字））：她的上下文里放名字和一句描述（放歌马上做、怎么路由写在描述里，插件开着她就
 /// 看得到），要用时读全文（锚点原则 5）。
 pub const SKILLS: &[(&str, &str)] = &[("music", include_str!("../skills/music/SKILL.md"))];
-/// 给玩家看的字的翻译（清单、卡片、自动化的：写的中文就是键，ADR 066“国际化”）。插件页、小播放条还是外壳里的 Svelte（4b 换），
-/// 它们的字照旧在 `messages/<语言>.json`（`plugin_music_*`）。
-pub const MESSAGES: &[(&str, &str)] = &[("en", include_str!("../messages/bridge/en.json"))];
+/// 给玩家看的字的翻译（清单、页面、卡片、自动化的：写的中文就是键，ADR 066“国际化”）。
+pub const MESSAGES: &[(&str, &str)] = &[("en", include_str!("../messages/en.json"))];
 /// 自带的自动化（`automations/*.luau`，编进来：（文件名，文字））：外壳启动时交给宿主（`PluginHost::embed_automations`，ADR 067）。
-pub const AUTOMATIONS: &[(&str, &str)] = &[(
-    "login-expired.luau",
-    include_str!("../automations/login-expired.luau"),
-)];
+pub const AUTOMATIONS: &[(&str, &str)] = &[
+    (
+        "login-expired.luau",
+        include_str!("../automations/login-expired.luau"),
+    ),
+    (
+        "login-needed.luau",
+        include_str!("../automations/login-needed.luau"),
+    ),
+];
+/// 音乐页（清单 `[[pages]]`，第 4 步 4b）：搜歌、每日推荐、私人 FM、你的歌单、播放条、扫码登录。
+pub const HOME_PAGE: &str = "ui://music/home";
+/// [`HOME_PAGE`] 的页面。
+pub const HOME_APP: &str = include_str!("../app/home.html");
+/// 左侧栏底部的小播放条（清单 `[sidebar]`，第 4 步 4b）。
+pub const MINI_PAGE: &str = "ui://music/mini";
+/// [`MINI_PAGE`] 的页面。
+pub const MINI_APP: &str = include_str!("../app/mini.html");
+/// 页面上的封面、头像是网易云图床上的图（`p1.music.126.net` 这类）：资源的 `_meta.ui.csp.resourceDomains` 声明（宿主照它拼页面的
+/// `img-src`）。网易云给的地址有 `http://` 的，页面换成 `https://` 再用。
+pub const COVER_DOMAINS: &[&str] = &["https://*.music.126.net"];
 /// “登录过期”的卡片（清单 `[[cards]]`）：自带的“登录过期提醒”放。
 pub const LOGIN_CARD: &str = "ui://music/cards/login";
 /// [`LOGIN_CARD`] 的页面。
@@ -314,18 +330,21 @@ pub const OLD_TOOLS: &[(&str, &str)] = &[("music", TOOL_PLAYER)];
 /// 事件：登录过期了 / 过期以后又登好了。
 pub const EVENT_LOGIN_EXPIRED: &str = "music.login_expired";
 pub const EVENT_LOGGED_IN: &str = "music.logged_in";
+/// 她要放歌、网易云没登录（不是过期；防抖，见 [`login::Needed`]）：自带的“要登录提醒”放一张带登录按钮的卡片（第 4 步 4b）。
+pub const EVENT_LOGIN_NEEDED: &str = "music.login_needed";
 /// 网易云登录凭据在凭据库里的名字（插件桥上的短名 `netease`）。搬上桥以前老宿主存的条目叫 `music:netease`，外壳把这个短名接到
 /// 那个条目上（ADR 072：条目名不变，升级后不用重新登录），见 [`LEGACY_SECRETS`]。
 pub const SECRET: &str = "netease";
 /// 凭据短名 → 搬上桥以前的条目名（外壳照它读写，不另起一份）。
 pub const LEGACY_SECRETS: &[(&str, &str)] = &[(SECRET, "music:netease")];
-/// 页面搬进插件以前的旧地址 → 现在的。4a：以前推送的“登录过期”卡片（外壳里的 Svelte，`ui://kotone/music/login`）换成这个插件
-/// 的卡片 [`LOGIN_CARD`]（数据一样：`{stage, nickname?}`），以前对话里的那张照它显示；音乐页（`ui://kotone/music/home`）这一期
-/// 还是外壳里的 Svelte（地址没变），4b 换成 MCP App 时再加。
-pub const OLD_PAGES: &[(&str, &str)] = &[("ui://kotone/music/login", LOGIN_CARD)];
-/// 4a 还在外壳里的音乐页（Svelte，`plugins/music/ui/`）：（地址，标题）。外壳照它让她的 `ui.open`、“打开页面”的热键照旧打得开；
-/// 4b 换成这个插件的 MCP App 时删掉、旧地址记进 [`OLD_PAGES`]。
-pub const SHELL_PAGES: &[(&str, &str)] = &[("ui://kotone/music/home", "网易云音乐")];
+/// 页面搬进插件以前的旧地址 → 现在的：她的 `ui.open`、热键（“打开页面”升级成的自动化）、以前对话里的卡片记着旧地址，宿主照这张表
+/// 改到新地址（`plugins_list` 的 `bridge.oldPages`）。4a：以前推送的“登录过期”卡片（外壳里的 Svelte，`ui://kotone/music/login`）
+/// 换成这个插件的卡片 [`LOGIN_CARD`]（数据一样：`{stage, nickname?}`）；4b：音乐页（外壳里的 Svelte，`ui://kotone/music/home`）
+/// 换成 [`HOME_PAGE`]。
+pub const OLD_PAGES: &[(&str, &str)] = &[
+    ("ui://kotone/music/login", LOGIN_CARD),
+    ("ui://kotone/music/home", HOME_PAGE),
+];
 /// “玩家开的”标记的名字（ADR 062 第 2 期）：音乐在放。
 pub const PLAYING: &str = "playing";
 
@@ -364,7 +383,7 @@ pub fn app_html(app: &str) -> String {
         .iter()
         .map(|(lang, text)| {
             let parsed: serde_json::Value =
-                serde_json::from_str(text).expect("messages/bridge/*.json 是 JSON（测试锁着）");
+                serde_json::from_str(text).expect("messages/*.json 是 JSON（测试锁着）");
             (lang.to_string(), parsed)
         })
         .collect();
@@ -378,27 +397,34 @@ pub fn app_html(app: &str) -> String {
 mod tests {
     use super::*;
 
-    /// 4a 还在外壳里的音乐页、小播放条（Svelte）给玩家看的字（`messages/<语言>.json`，`plugin_music_*`）：插件名、说明和清单一样，
-    /// 中英文的键一样多（第 4 步 4a 审查后的精简版：推送没了，推送的那几个键也删了；4b 页面搬进插件时这套整个换掉）。
+    /// 第 4 步 4b：页面搬进插件以后只有一份英文（`messages/en.json`，中文原文就是键）：没有外壳那套 `plugin_<id>_*` 的键、也没有
+    /// 别的语言文件；插件名、说明照清单的中文查得到（每句都有英文、没有用不到的，由 tests/tools.rs 查）。
     #[test]
-    fn messages_match_the_manifest() {
-        let zh: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_str(include_str!("../messages/zh-CN.json")).unwrap();
-        let en: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_str(include_str!("../messages/en.json")).unwrap();
-        let manifest = kotone_plugin::Manifest::from_toml(MANIFEST).unwrap();
-        assert_eq!(zh["plugin_music_name"], manifest.name.as_str());
+    fn one_english_table_keyed_by_the_chinese_text() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("messages");
+        let mut files: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
         assert_eq!(
-            zh["plugin_music_description"],
-            manifest.description.as_str()
+            files,
+            ["en.json"],
+            "只有英文一份（没有 zh-CN.json、bridge/）"
         );
-        for key in zh.keys() {
-            assert!(key.starts_with("plugin_music_"), "{key}");
-            assert!(!key.starts_with("plugin_music_push_"), "推送没了：{key}");
+        let en: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(MESSAGES[0].1).unwrap();
+        assert_eq!(MESSAGES.len(), 1);
+        for (key, value) in &en {
+            assert!(!key.starts_with("plugin_"), "外壳的键：{key}");
+            assert!(
+                value.as_str().is_some_and(|v| !v.trim().is_empty()),
+                "{key}"
+            );
         }
-        let (zh_keys, en_keys): (std::collections::BTreeSet<_>, std::collections::BTreeSet<_>) =
-            (zh.keys().collect(), en.keys().collect());
-        assert_eq!(zh_keys, en_keys, "中英文的键要一样");
+        let manifest = kotone_plugin::Manifest::from_toml(MANIFEST).unwrap();
+        assert_eq!(en[&manifest.name], "NetEase Cloud Music");
+        assert!(en.contains_key(&manifest.description));
     }
 
     /// ADR 062 第 2 期：放完、出错、暂停、停了（离开“在放 / 加载中”）就去掉标记；切歌时的“加载中”不算停。

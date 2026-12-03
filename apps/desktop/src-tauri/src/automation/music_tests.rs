@@ -8,6 +8,10 @@
 //! 记着）；登好了同一个 key 原地变成 `{stage: "done", nickname}`；没过期时登好了什么都不放；不给她留说明。卡片的页面从外壳里的
 //! `ui://kotone/music/login` 换成插件的 `ui://music/cards/login`（旧地址照 `OLD_PAGES` 显示成它）；以前推送只有标题“登录过期”，
 //! 卡片输出要一句摘要（悬浮窗、游戏里看到的就是它）。
+//!
+//! 第 4 步 4b：以前聊天页输入框上面的“要登录”横条（网易云给的 chatBanner）照 ADR 066 成了一张卡片——插件发
+//! “要登录”的事（[`music::EVENT_LOGIN_NEEDED`]，防抖），自带的“要登录提醒”（`plugins/music/automations/login-needed.luau`）放同一个登录卡片页面、
+//! 数据 `{stage: "needed"}`，登好了原地变“已登录”。
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -323,5 +327,151 @@ fn no_card_when_the_automation_or_the_plugin_is_off() {
     assert!(!run.on(&disabled, &expired(T)));
     assert!(!run.on(&disabled, &logged_in(Some(T), T + 1)));
     assert!(run.cards().is_empty());
+    tauri::async_runtime::block_on(host.shutdown());
+}
+
+/// 插件发的“要登录”（第 4 步 4b：她要放歌、网易云没登录；数据照插件真的记法）。
+fn needed(at: u64) -> Event {
+    Event::new(music::EVENT_LOGIN_NEEDED, Caller::plugin(music::ID))
+        .at(at)
+        .with_data(music::login::needed_event(at).as_object().unwrap().clone())
+}
+
+/// 插件发的“登好了”，带“要登录”那一回的编号（照插件真的记法）。
+fn logged_in_after_needed(needed_at: u64, at: u64) -> Event {
+    Event::new(music::EVENT_LOGGED_IN, Caller::plugin(music::ID))
+        .at(at)
+        .with_data(
+            music::login::with_needed(
+                music::login::logged_in_event(&account(), None),
+                Some(needed_at),
+            )
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+}
+
+/// 验收（第 4 步 4b，ADR 066“chatBanner（网易云“要登录”）→ 一张卡片，带“登录”按钮”）：自带的“要登录提醒”默认开；她要放歌、
+/// 没登录：一张“要登录”卡片（插件的登录卡片、`{stage: "needed"}`、key 是这一回的编号），摘要说清楚；同一回再来（插件防抖以后
+/// 不该再来，来了也是）同一个 key；登好了同一个 key 原地变成 `{stage: "done", nickname}`；不是“要登录”以后登的、登录过期的
+/// 事什么都不放（过期的归“登录过期提醒”）；不给她留说明。同样的几件事再来一遍：同样的卡片。
+#[test]
+fn the_login_needed_card_is_one_per_round_and_turns_into_logged_in() {
+    let home = tempfile::tempdir().unwrap();
+    let host = host(home.path());
+    let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
+    let auto = synced(&library, &host, &Settings::default(), "login-needed");
+    let listed = super::automation_json(&auto, false);
+    assert_eq!(listed["instance"]["plugin"], music::ID);
+    assert_eq!(listed["instance"]["enabled"], true, "默认开");
+    assert!(listed["instance"].get("blocked").is_none(), "{listed}");
+
+    let run = Arc::new(CardHost::default());
+    // 不是“要登录”以后登的、登录过期的：什么都不放
+    assert!(run.on(&auto, &logged_in(None, T)));
+    assert!(run.on(&auto, &logged_in(Some(T), T)));
+    assert!(!run.on(&auto, &expired(T)), "过期的事不触发它");
+    assert!(run.cards().is_empty());
+
+    assert!(run.on(&auto, &needed(T)));
+    assert!(run.on(&auto, &needed(T)));
+    let [first, again] = run.cards().try_into().unwrap();
+    assert_eq!(first, again, "同一回同一张");
+    assert_eq!(first.key.as_deref(), Some(format!("needed:{T}").as_str()));
+    let ui = first.ui.as_ref().unwrap();
+    assert_eq!(ui.uri, music::LOGIN_CARD);
+    assert_eq!(ui.data, json!({"stage": "needed"}));
+    assert!(!first.tell_her, "不给她留说明");
+    assert!(
+        first.summary.contains("还没登录") && first.summary.contains("登录网易云音乐"),
+        "{}",
+        first.summary
+    );
+    assert!(first.summary.chars().count() <= 40);
+
+    assert!(run.on(&auto, &logged_in_after_needed(T, T + 60_000)));
+    let done = run.cards().last().cloned().unwrap();
+    assert_eq!(done.key, first.key, "原地变成已登录");
+    let ui = done.ui.as_ref().unwrap();
+    assert_eq!(ui.data, json!({"stage": "done", "nickname": "小琴"}));
+    assert!(done.summary.contains("小琴"), "{}", done.summary);
+
+    // 下一回是新的一张
+    assert!(run.on(&auto, &needed(T + 3_600_000)));
+    assert_ne!(run.cards().last().unwrap().key, first.key);
+
+    let replay = Arc::new(CardHost::default());
+    for event in [
+        logged_in(None, T),
+        logged_in(Some(T), T),
+        expired(T),
+        needed(T),
+        needed(T),
+        logged_in_after_needed(T, T + 60_000),
+        needed(T + 3_600_000),
+    ] {
+        replay.on(&auto, &event);
+    }
+    assert_eq!(replay.cards(), run.cards());
+
+    // “登录过期提醒”不管“要登录”的事
+    let expired_auto = synced(&library, &host, &Settings::default(), "login-expired");
+    assert!(!run.on(&expired_auto, &needed(T)));
+    tauri::async_runtime::block_on(host.shutdown());
+}
+
+/// 验收：“要登录提醒”关掉——不触发、没有卡片；网易云音乐关着——标“插件关着”、不跑。
+#[test]
+fn no_login_needed_card_when_the_automation_or_the_plugin_is_off() {
+    let home = tempfile::tempdir().unwrap();
+    let host = host(home.path());
+    let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
+    let run = Arc::new(CardHost::default());
+    let mut off = Settings::default();
+    off.plugins.entry(music::ID.into()).or_default().enabled = Some(false);
+    let plugin_off = synced(&library, &host, &off, "login-needed");
+    let listed = super::automation_json(&plugin_off, false);
+    assert_eq!(listed["instance"]["blocked"], "pluginOff", "{listed}");
+    assert!(!run.on(&plugin_off, &needed(T)));
+    assert!(run.cards().is_empty());
+
+    let auto = synced(&library, &host, &Settings::default(), "login-needed");
+    let disabled = library.set_instance(&auto.id, Some(false), None).unwrap();
+    assert!(!run.on(&disabled, &needed(T)));
+    assert!(!run.on(&disabled, &logged_in_after_needed(T, T + 1)));
+    assert!(run.cards().is_empty());
+    tauri::async_runtime::block_on(host.shutdown());
+}
+
+/// 第 4 步 4b：插件页「设置」上的“登录”那一条看状态表里的 `loggedIn`（清单 `[settings.login] state`）——登着时不显示，没登录、
+/// 还不知道（状态表里还没有）时显示。
+#[test]
+fn the_settings_form_knows_whether_music_is_logged_in_from_the_state_table() {
+    let home = tempfile::tempdir().unwrap();
+    let host = host(home.path());
+    let form = host.settings_form(music::ID).expect("网易云有设置");
+    let login = form.login.as_ref().expect("[settings.login]");
+    assert_eq!(login.tool, music::TOOL_LOGIN_START);
+    assert_eq!(login.state.as_deref(), Some("loggedIn"));
+    assert_eq!(form.signed_in, None, "状态表里还没有：不知道");
+    let owner = kotone_core::state::Owner::plugin(music::ID);
+    host.state_store()
+        .put(&owner, music::ID, json!({"loggedIn": true}))
+        .unwrap();
+    let form = host.settings_form(music::ID).unwrap();
+    assert_eq!(form.signed_in, Some(true));
+    assert_eq!(
+        serde_json::to_value(&form).unwrap()["signedIn"],
+        json!(true),
+        "给界面的名字"
+    );
+    host.state_store()
+        .put(&owner, music::ID, json!({"loggedIn": false}))
+        .unwrap();
+    assert_eq!(
+        host.settings_form(music::ID).unwrap().signed_in,
+        Some(false)
+    );
     tauri::async_runtime::block_on(host.shutdown());
 }

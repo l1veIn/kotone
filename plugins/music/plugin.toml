@@ -1,9 +1,10 @@
 #:schema ../../crates/kotone-plugin/schema/plugin-manifest-0.2.schema.json
 # 网易云音乐（ADR 034、038、068）：网易云音乐 + Kotone 自己的播放器。Kotone 自己带的插件，编进 Kotone、在 Kotone 进程里跑（插件桥的
 # 进程内传输），默认开（放歌以前一直都在）。第 4 步 4a（后端）：她放歌的工具 music.player（以前叫 music）、音乐页的 music.*、
-# 登录过期的事件和自带的自动化（automations/：登录过期提醒）、状态表、设置、升级、插件自己的登录流程（[settings.login]）。
-# 这一期插件页、左侧栏的小播放条、聊天页的登录卡片照旧是 plugins/music/ui/*.svelte（经下面的工具），“登录过期”的卡片是
-# app/cards/login.html；4b 换成这个插件的 MCP App。给玩家看的字的英文在 messages/bridge/en.json（清单、卡片、自动化里写的中文就是键）。
+# 登录过期的事件和自带的自动化（automations/：登录过期提醒；4b 加了要登录提醒）、状态表、设置、升级、插件自己的登录流程（[settings.login]）。
+# 第 4 步 4b（界面）：音乐页（app/home.html，[[pages]]，含扫码登录）、左侧栏底部的小播放条（app/mini.html，[sidebar]）、“登录过期”
+# 的卡片（app/cards/login.html）都是这个插件自己的 MCP App，调下面只给页面的工具。给玩家看的字的英文在 messages/en.json
+# （清单、页面、卡片、自动化里写的中文就是键）。
 manifest_version = 2
 kotone = ">=0.2"
 bridge_api = 1
@@ -18,14 +19,14 @@ activation = "always"
 [[tools]]
 name = "music.player"
 title = "放歌"
-description = "放歌（网易云音乐，Kotone 自己放，马上出声）。play：带 query 搜歌放（“晴天”“周杰伦的歌”），或带 from 放 daily（每日推荐）/ liked（我喜欢的音乐）/ fm（私人 FM）/ playlist（再带 playlist 写歌单名）；pause / resume / next / previous / stop；volume（value 0–100）；now 现在放的是什么；like 红心现在这首。结果里有正在放哪首、跳过了哪些（要 VIP、没版权）和原因：照实用一句话告诉玩家，例如“原唱要 VIP，先放了 xx 的版本”。need_login：玩家还没登录网易云（只要登一次），请玩家在 Kotone 的网易云音乐插件页面或聊天页点“登录网易云音乐”，在弹出的网易云页面里用网易云音乐 App 扫码，登好了再放。"
+description = "放歌（网易云音乐，Kotone 自己放，马上出声）。play：带 query 搜歌放（“晴天”“周杰伦的歌”），或带 from 放 daily（每日推荐）/ liked（我喜欢的音乐）/ fm（私人 FM）/ playlist（再带 playlist 写歌单名）；pause / resume / next / previous / stop；volume（value 0–100）；now 现在放的是什么；like 红心现在这首。结果里有正在放哪首、跳过了哪些（要 VIP、没版权）和原因：照实用一句话告诉玩家，例如“原唱要 VIP，先放了 xx 的版本”。need_login：玩家还没登录网易云（只要登一次），请玩家点聊天里那张卡片上的“登录网易云音乐”（或者在 Kotone 的网易云音乐插件页面点），在弹出的网易云页面里用网易云音乐 App 扫码，登好了再放。"
 effect = "local"
 visible_to = ["companion", "automation", "external", "page"]
 input_schema = { type = "object", additionalProperties = false, required = ["action"], properties = { action = { enum = ["play", "pause", "resume", "next", "previous", "stop", "volume", "now", "like"] }, query = { type = "string", maxLength = 100, description = "play：要搜的歌名 / 歌手" }, from = { enum = ["daily", "liked", "fm", "playlist"], description = "play：不搜歌，放这里的歌" }, playlist = { type = "string", maxLength = 100, description = "from = playlist 时：歌单名（玩家自己的或收藏的）" }, value = { type = "integer", minimum = 0, maximum = 100, description = "volume：音量 0–100" } } }
 
-# 下面的只给页面（音乐页、左侧栏的小播放条、聊天页的登录卡片、“登录过期”的卡片）。都是玩家在页面上点的；以前（老插件表）它们
-# 没有副作用标记，算出来是只读，询问规则、工具服务里的样子都照这个——搬上桥照旧（4a 要求副作用标记逐格不变），effect 一律写
-# read（登录、放歌、控制这几个实际会动本机，4b 搬页面时再定要不要加标记，见进度日志 4a 待玩家定）。
+# 下面的只给页面（音乐页、左侧栏的小播放条、“登录过期”的卡片），都是玩家在页面上点的（页面调用记为玩家，不问；她、自动化、
+# 外部 Agent 看不到它们）。影响分级照实写（第 4 步 4b，4a 待定 3）：读的是 read；登录、退出、放歌、控制、换音质动本机（local，
+# 外壳 builtin.rs 里配同一档的副作用标记）。只给页面的工具不进任何权限表、询问规则，玩家看到的不变。
 [[tools]]
 name = "music.state"
 title = "网易云音乐的状态"
@@ -40,7 +41,7 @@ input_schema = { type = "object", properties = {} }
 name = "music.login_start"
 title = "登录网易云音乐"
 description = "Start logging in to NetEase Cloud Music. method \"window\" (default) opens NetEase's official login page in a small Kotone window and waits for the player to scan its QR code with the NetEase Cloud Music app; method \"qr\" makes a QR code here (login.qrSvg in music.state) and polls it. On success the login is stored in the Windows credential store. Returns the music state."
-effect = "read"
+effect = "local"
 visible_to = ["page"]
 input_schema = { type = "object", additionalProperties = false, properties = { method = { enum = ["window", "qr"], description = "window：网易云官网的登录页（默认）；qr：插件自己出的二维码" } } }
 
@@ -48,7 +49,7 @@ input_schema = { type = "object", additionalProperties = false, properties = { m
 name = "music.login_cancel"
 title = "取消登录"
 description = "Stop waiting for the login (closes the login window). Returns the music state."
-effect = "read"
+effect = "local"
 visible_to = ["page"]
 input_schema = { type = "object", properties = {} }
 
@@ -56,7 +57,7 @@ input_schema = { type = "object", properties = {} }
 name = "music.logout"
 title = "退出网易云登录"
 description = "Forget the NetEase login (stops playback, removes the stored login). Returns the music state."
-effect = "read"
+effect = "local"
 visible_to = ["page"]
 input_schema = { type = "object", properties = {} }
 
@@ -88,7 +89,7 @@ input_schema = { type = "object", properties = { id = { type = "string" } } }
 name = "music.play"
 title = "放这些歌"
 description = "Play from the page: tracks + index, or from (daily / liked / fm / playlist with playlistId), or query. Needs login (opens the login window when logged out). Returns the music state."
-effect = "read"
+effect = "local"
 visible_to = ["page"]
 input_schema = { type = "object", properties = { tracks = { type = "array" }, index = { type = "integer" }, from = { type = "string" }, playlistId = { type = "string" }, query = { type = "string" } } }
 
@@ -96,7 +97,7 @@ input_schema = { type = "object", properties = { tracks = { type = "array" }, in
 name = "music.control"
 title = "控制播放"
 description = "Player bar: action pause / resume / toggle / next / previous / stop / seek (value ms) / volume (value 0-100, saved in the plugin settings) / like (value true/false). Returns the music state."
-effect = "read"
+effect = "local"
 visible_to = ["page"]
 input_schema = { type = "object", properties = { action = { type = "string" }, value = {} } }
 
@@ -112,7 +113,7 @@ input_schema = { type = "object", properties = {} }
 name = "music.set_quality"
 title = "换音质"
 description = "Change the audio quality (standard / exhigh / lossless; saved in the plugin settings). Returns the music state."
-effect = "read"
+effect = "local"
 visible_to = ["page"]
 input_schema = { type = "object", properties = { quality = { type = "string" } } }
 
@@ -124,22 +125,44 @@ label = "网易云的登录过期了"
 external = false
 schema = { type = "object", properties = { expiredAt = { type = "integer", description = "这一次过期是什么时候发现的（Unix 时间，毫秒）：同一次过期一直是这个数，Kotone 重启以后也一样" } }, required = ["expiredAt"] }
 
-# 登录过期以后又登好了（“登录过期提醒”那张卡片原地变成“已登录”用；ADR 068 只写了上面那件事，见进度日志 4a）。
+# 她要放歌、网易云没登录（不是过期：从没登录过，或者玩家自己退出了）。ADR 066“chatBanner（网易云“要登录”）→ 一张卡片，带
+# “登录”按钮”（第 4 步 4b）：这件事 + 自带的自动化“要登录提醒”。防抖：上一次发了 10 分钟以内不再发（还是那一张卡片）；
+# neededAt 是这一回的编号（卡片的 key）。
+[[events]]
+name = "music.login_needed"
+label = "她要放歌，网易云还没登录"
+external = false
+schema = { type = "object", properties = { neededAt = { type = "integer", description = "这一回是什么时候开始的（Unix 时间，毫秒）：10 分钟以内她再要放歌还是这个数（不再发）" } }, required = ["neededAt"] }
+
+# 登录过期以后、或者“要登录”以后登好了（“登录过期提醒”“要登录提醒”那张卡片原地变成“已登录”用；ADR 068 只写了登录过期，
+# 见进度日志 4a）。
 [[events]]
 name = "music.logged_in"
 label = "网易云登录好了"
 external = false
-schema = { type = "object", properties = { nickname = { type = "string", description = "登上的网易云账号的昵称" }, expiredAt = { type = "integer", description = "登好以前那一次过期的编号（和 music.login_expired 的一样）；不是过期以后重新登的没有这个字段" } }, required = ["nickname"] }
+schema = { type = "object", properties = { nickname = { type = "string", description = "登上的网易云账号的昵称" }, expiredAt = { type = "integer", description = "登好以前那一次过期的编号（和 music.login_expired 的一样）；不是过期以后重新登的没有这个字段" }, neededAt = { type = "integer", description = "登好以前那一回“要登录”的编号（和 music.login_needed 的一样）；没有“要登录”过的没有这个字段" } }, required = ["nickname"] }
 
 # 状态表（ADR 075）：放歌的核心实时态（变了才写；在放的时候进度每 5 秒写一次）。
 [state]
 schema = { type = "object", properties = { status = { type = "string", enum = ["idle", "loading", "playing", "paused", "error"], description = "播放器：idle 没在放、loading 在加载（切歌）、playing 在放、paused 暂停了、error 出错了" }, playing = { type = "boolean", description = "在出声（在放或在加载下一首）" }, track = { type = "string", description = "现在这首：“歌名 - 歌手”；没有歌时没有这个字段" }, source = { type = "string", description = "在放的是哪一组：每日推荐、歌单名、搜的词；没有时没有这个字段" }, positionSec = { type = "integer", description = "放到第几秒（秒）" }, durationSec = { type = "integer", description = "这首多长（秒）" }, volume = { type = "integer", description = "音量（0–100）" }, loggedIn = { type = "boolean", description = "登录了网易云" }, loginExpired = { type = "boolean", description = "登录过期了、还没重新登录" } } }
 
-# “登录过期”的卡片（ADR 068：原来 login 推送的卡片）：自带的“登录过期提醒”放。上面有“登录”按钮；登好了原地变成“已登录”。
+# 音乐页（ADR 068 第 4 步 4b：原来外壳里的 Svelte 页面 ui://kotone/music/home）：搜歌、每日推荐、私人 FM、你的歌单、播放条、扫码登录。
+# 页面要显示网易云的封面（*.music.126.net）：资源的 _meta.ui.csp 声明（src/app.rs）。
+[[pages]]
+uri = "ui://music/home"
+title = "网易云音乐"
+
+# 左侧栏底部的小播放条（ADR 066 的固定位置，同一时间只给一个插件；网易云默认占着）：在放的时候歌名、播放 / 暂停、下一首，点歌名去
+# 音乐页。没在放时报高度 0，Kotone 把这一块收起来（和以前一样只在有歌时出现）。
+[sidebar]
+uri = "ui://music/mini"
+
+# 登录的卡片（ADR 068：原来 login 推送的卡片；4b 起也是原来聊天页“要登录”横条的那张，ADR 066）：自带的“登录过期提醒”
+# “要登录提醒”放。上面有“登录”按钮；登好了原地变成“已登录”。
 [[cards]]
 uri = "ui://music/cards/login"
-title = "登录过期"
-description = "网易云的登录过期了，点“登录网易云音乐”重新扫码；登好了这张卡片变成“已登录”"
+title = "登录网易云"
+description = "网易云的登录过期了，或者她要放歌时还没登录：点“登录网易云音乐”扫码；登好了这张卡片变成“已登录”"
 
 # 她说话时音乐压低（读“伙伴在不在出声”）
 [[resources]]
@@ -154,9 +177,13 @@ network = ["music.163.com", "interface.music.163.com", "*.music.126.net"]
 [settings]
 version = 1
 
-# 插件自己的登录流程（第 3 步留给 068）：「重新登录」调这个工具（打开网易云官网的登录页扫码），不是清空一个输入框
+# 插件自己的登录流程（第 3 步留给 068）：插件页「设置」里的“登录”调这个工具（打开网易云官网的登录页扫码），不是清空一个输入框；
+# 调完打开音乐页（那里看得到在等扫码、取消、过期、登好了）
 [settings.login]
 tool = "music.login_start"
+page = "ui://music/home"
+# 登录了没有看状态表的 loggedIn（第 4 步 4b）：登着时插件页「设置」不显示“登录”那一条（换账号在音乐页先退出），没登录时显示
+state = "loggedIn"
 
 [[settings.fields]]
 id = "quality"

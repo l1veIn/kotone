@@ -179,16 +179,13 @@ impl super::apps_proxy::Source for RemoteSource {
     }
 }
 
-/// 走插件桥的内置插件（ADR 069 第 4 期起，例如游戏库的「游戏库」页）的 MCP App：页面地址是它清单 `[[pages]]` 里的
-/// （`ui://<插件>/<页面>`），归属照清单认。
+/// 走插件桥的内置插件（ADR 069 第 4 期起，例如游戏库的「游戏库」页）的 MCP App：地址是它清单里的整页 `[[pages]]`、卡片
+/// `[[cards]]`、左侧栏底部的小页面 `[sidebar]`（`ui://<插件>/…`，[`kotone_plugin::Manifest::ui_uris`]），归属照清单认。
+/// （第 4 步 4b 以前只认整页：卡片、侧栏小页面在桌面端打不开，卡片退回摘要。）
 pub fn builtin_owner(uri: &str) -> Option<String> {
     super::builtin::BUILTINS.iter().find_map(|b| {
         let manifest = kotone_plugin::Manifest::from_toml(b.manifest).ok()?;
-        manifest
-            .pages
-            .iter()
-            .any(|p| p.uri == uri)
-            .then_some(manifest.id)
+        manifest.ui_uris().contains(&uri).then_some(manifest.id)
     })
 }
 
@@ -203,15 +200,25 @@ pub async fn read_builtin(
     let builtin = super::builtin::find(id).ok_or_else(|| format!("没有内置插件 {id}"))?;
     let manifest =
         kotone_plugin::Manifest::from_toml(builtin.manifest).map_err(|e| e.to_string())?;
-    let page = manifest
-        .pages
-        .iter()
-        .find(|p| match (uri, slug) {
-            (Some(uri), _) => p.uri == uri,
-            (None, Some(slug)) => p.uri.rsplit('/').next() == Some(slug),
+    // 整页、卡片、侧栏小页面（[`builtin_owner`]）；数据开关（`needs`）只有整页有
+    let found = manifest
+        .ui_uris()
+        .into_iter()
+        .find(|u| match (uri, slug) {
+            (Some(uri), _) => *u == uri,
+            (None, Some(slug)) => u.rsplit('/').next() == Some(slug),
             (None, None) => false,
         })
-        .ok_or_else(|| format!("「{}」插件没有这个页面", manifest.name))?;
+        .ok_or_else(|| format!("「{}」插件没有这个页面", manifest.name))?
+        .to_string();
+    let page = manifest.pages.iter().find(|p| p.uri == found);
+    let title = page.map(|p| p.title.clone()).unwrap_or_else(|| {
+        manifest
+            .cards
+            .iter()
+            .find(|c| c.uri == found)
+            .map_or_else(|| manifest.name.clone(), |c| c.title.clone())
+    });
     let settings = settings(app);
     let adapter = super::builtin::adapters()
         .iter()
@@ -231,22 +238,22 @@ pub async fn read_builtin(
             .map_or(true, |s| s.enabled_by_default);
         settings.plugin_source_enabled(id, source, by_default)
     };
-    if let Some(off) = page.needs.iter().find(|s| !source_on(s)) {
+    if let Some(off) = page.and_then(|p| p.needs.iter().find(|s| !source_on(s))) {
         return Err(format!(
-            "「{}」插件的“{off}”关着，{} 用不了",
-            manifest.name, page.uri
+            "「{}」插件的“{off}”关着，{found} 用不了",
+            manifest.name
         ));
     }
     let host = super::host().ok_or("插件桥还没起来")?;
     let text = host
-        .read_resource(id, &page.uri)
+        .read_resource(id, &found)
         .await
         .map_err(|e| e.to_string())?;
     if text.mime_type.as_deref() != Some(kotone_plugin_api::APP_MIME) {
-        return Err(format!("「{}」的“{}”不是 App", manifest.name, page.title));
+        return Err(format!("「{}」的“{title}”不是 App", manifest.name));
     }
     Ok(Resource {
-        uri: page.uri.clone(),
+        uri: found,
         mime_type: kotone_plugin_api::APP_MIME.to_string(),
         text: text.text,
         ui: super::third_party::resource_ui(text.meta.as_ref()).unwrap_or_default(),
@@ -315,6 +322,28 @@ mod tests {
             .sources
             .insert(source.into(), false);
         s
+    }
+
+    /// 走插件桥的内置插件的整页、卡片、左侧栏底部的小页面都认得出是谁的（第 4 步 4b 以前只认整页：游戏语音的“她对队友说了”、
+    /// 网易云的“登录过期”卡片和小播放条在桌面端打不开）；别的地址不认。
+    #[test]
+    fn builtin_cards_and_sidebar_pages_have_an_owner() {
+        for (uri, id) in [
+            ("ui://music/home", "music"),
+            ("ui://music/mini", "music"),
+            ("ui://music/cards/login", "music"),
+            ("ui://game-voice/home", "game-voice"),
+            ("ui://game-voice/cards/said", "game-voice"),
+        ] {
+            assert_eq!(builtin_owner(uri).as_deref(), Some(id), "{uri}");
+        }
+        for uri in [
+            "ui://kotone/music/home",
+            "ui://music/nope",
+            "ui://kotone/lol/home",
+        ] {
+            assert_eq!(builtin_owner(uri), None, "{uri}");
+        }
     }
 
     /// 主页只依赖插件总开关，各数据页还要检查相应的数据源。

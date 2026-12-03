@@ -3,14 +3,14 @@
   // 页面从插件 crate 里读，宿主按 iframe 绑定这个插件，页面调工具记为玩家在页面上点的）。有好几页时上面一排切换。
   // 插件关着时一句话指到「插件」里的开关（和第三方插件一样）。左侧栏的「游戏列表」也用它放游戏库的页面（GameLibraryPage.svelte）。
   // 页面里的“改设置”（`ui/open-link` 到 `ui://kotone/<插件>/settings`，ADR 070 第 1 期：语音输入的两页）打开插件页的设置；
-  // 链到本插件另一页的切到那一页。
+  // 链到本插件另一页的切到那一页。打开时带了 `page`（设置里点了“重新登录”、清单写了登录页，第 4 步 4b）也切到那一页。
   import McpAppFrame from "./McpAppFrame.svelte";
   import { pluginEnabled } from "$lib/plugins";
   import { bridgeOf, settingsUri, type PluginPageProps } from "$lib/pluginUi";
   import { settingsStore } from "$lib/stores/ui";
   import { m } from "$lib/paraglide/messages.js";
 
-  let { plugin, openSettings }: PluginPageProps = $props();
+  let { plugin, open = null, openSettings }: PluginPageProps = $props();
   const id = $derived(plugin.manifest.id);
   const on = $derived(pluginEnabled($settingsStore, plugin.manifest));
   const pages = $derived(bridgeOf(plugin)?.pages ?? []);
@@ -20,6 +20,10 @@
     if (uri === settingsUri(id)) openSettings?.();
     else if (pages.some((p) => p.uri === uri)) pageUri = uri;
   }
+  $effect(() => {
+    const want = open?.params.page;
+    if (typeof want === "string") openPage(want);
+  });
 </script>
 
 <div class="flex min-h-full flex-col" data-testid="bridge-plugin-page" data-plugin-id={id}>
