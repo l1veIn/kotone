@@ -187,7 +187,7 @@ pub const ENTRY_META: &str = "kotone/entry";
 /// 入口回调的那一次（宿主放在 `tools/call` 的 `_meta.kotone/entry` 里）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntryMeta {
-    /// 这一次的令牌：调 `kotone/input.*`、`kotone/voice.synthesize` 时带上。调用结束、超时（持锁 3 秒）、玩家按“停下”以后作废。
+    /// 这一次的令牌：调 `kotone/input.*`、`kotone/voice.synthesize` 时带上。调用结束、超时、玩家按“停下”以后作废。
     pub token: String,
     /// 哪个入口（`game_chat.send` / `game_chat.read` / `game_voice.say`）。
     pub entry: String,
@@ -200,7 +200,7 @@ pub struct EntryMeta {
 pub const MAX_KEY_NAME_CHARS: usize = 32;
 /// 入口回调里一次打字最多几个字（和自动化的 `type_text` 一样）。
 pub const MAX_TYPE_CHARS: usize = 200;
-/// 入口回调里一次最多等多久（毫秒；持锁本来就只有 3 秒）。
+/// 入口回调里一次最多等多久（毫秒；`game_chat.send` 持锁本来就只有 3 秒）。
 pub const MAX_WAIT_MS: u64 = 3000;
 
 /// 按键的动作。

@@ -280,6 +280,12 @@ impl Entry {
             Entry::GameVoiceSay => "game_voice.say",
         }
     }
+
+    /// 这个入口的工具方法是不是整段拿着输入锁回调（ADR 065“入口回调”，插件标准第 6 节）：只有发游戏聊天是（先拿锁再回调，
+    /// 持锁硬上限 3 秒）。说到游戏语音、读游戏聊天的回调本身不拿锁、时限按工具调用的算，只在借按键、打字的那一刻拿锁。
+    pub fn holds_lock_throughout(self) -> bool {
+        matches!(self, Entry::GameChatSend)
+    }
 }
 
 /// 场景（和 Kotone 的入口登记同名）。

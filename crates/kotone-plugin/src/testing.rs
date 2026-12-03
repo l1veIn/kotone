@@ -5,7 +5,9 @@
 //! - **调工具**（[`FakeHost::call_tool`]）、**读页面**（[`FakeHost::read_resource`]）；
 //! - **调方法**（[`FakeHost::call_method`]）：照清单 `[[methods]]` 回调你登记的工具，`_meta.kotone/entry` 里带这一次的令牌，
 //!   这一次调用期间**借出假原语**（按键、打字、等待、看前台；`game_voice.say` 的还能合成那一句一次）——假原语不发任何系统
-//!   输入，只记下来（[`FakeHost::lent`]）；持锁 3 秒的硬上限照样有（到点发 `notifications/cancelled`，回“插件方法超时”）；
+//!   输入，只记下来（[`FakeHost::lent`]）；时限和 Kotone 一样：`game_chat.send` 整段拿着一把假输入锁、持锁 3 秒硬上限，
+//!   `game_voice.say`、`game_chat.read` 不先拿锁、按工具调用的时限算，只在借按键、打字那一刻拿锁（按下没松的键松完以前一直
+//!   拿着；排不上回“键盘被占着”；同一个入口一次一个，排着的时间算进时限）；到点发 `notifications/cancelled`，回“插件方法超时”；
 //! - **记录插件发了什么**：事件（[`FakeHost::events`]）、状态（[`FakeHost::state`]）、日志（[`FakeHost::logs`]）、数据源
 //!   （[`FakeHost::sources`]）、问玩家（[`FakeHost::asks`]）、被拒的桥请求（[`FakeHost::refused`]）；
 //! - **发“停下”**（[`FakeHost::stop`]）；
@@ -96,8 +98,11 @@ pub struct Fake {
     /// 点 `"是"` / `"否"`）。[`Fake::builtin`] 的插件问得了；第三方的要 [`Fake::accepted`]（玩家在它的弹窗里点过“好”），没有回
     /// `denied`，和 Kotone 一样（ADR 067：问玩家是第一档）。
     pub answer: Option<String>,
-    /// 入口回调持锁的硬上限（默认 3 秒，和 Kotone 一样）。
+    /// 入口回调持锁的硬上限（默认 3 秒，和 Kotone 一样；只管整段拿锁的 `game_chat.send`）。
     pub method_hold: Duration,
+    /// 入口回调排输入锁最多排多久（默认 5 秒，和 Kotone 一样）：整段拿锁的回调开始前排；不先拿锁的回调借按键、打字时排。
+    /// 排不上：方法回 `Err("键盘被占着…")`，借的那一下回 `unavailable`。假宿主里拿锁的只有入口回调自己。
+    pub lock_wait: Duration,
     /// 工具调用的时限（默认 10 秒，插件每报一次进度从那时起重新算）。
     pub tool_timeout: Duration,
     /// 工具调用的总上限（默认 60 秒）。
@@ -134,6 +139,7 @@ impl Default for Fake {
             secrets: BTreeMap::new(),
             answer: None,
             method_hold: Duration::from_secs(3),
+            lock_wait: Duration::from_secs(5),
             tool_timeout: Duration::from_secs(10),
             tool_max: Duration::from_secs(60),
             builtin: false,
@@ -215,6 +221,8 @@ struct Callback {
     say: Option<String>,
     /// 按下没松的键。
     down: Vec<String>,
+    /// 整段拿着假输入锁（`game_chat.send`）；否则只在借按键、打字那一刻拿。
+    whole: bool,
 }
 
 #[derive(Default)]
@@ -237,7 +245,10 @@ struct Recorded {
     game_chat_calls: Vec<GameChatSendParams>,
     /// 工具调用里插件报的进度（`notifications/progress` 的 message，先后顺序）。
     progress: Vec<String>,
-    callback: Option<Callback>,
+    /// 正在进行的入口回调（不先拿锁的可以同时有好几个）。
+    callbacks: Vec<Callback>,
+    /// 那一把假输入锁现在在哪一次回调手里（令牌）。
+    lock: Option<String>,
     /// 这一秒从什么时候起算、发了几件（[`bridge::EVENTS_PER_SECOND`]）。
     window: Option<(std::time::Instant, usize)>,
     /// 写状态的窗口和待写槽（[`bridge::STATE_WRITES_PER_SECOND`]，超了只留最新一帧，和真宿主同一份做法）。
@@ -515,26 +526,65 @@ impl FakeClient {
         ))
     }
 
-    /// 这一次的令牌对不对（是正在进行的那一次）。对了就记下用了什么。
-    fn lend(&self, token: &str, lent: Lent) -> Result<(), ErrorData> {
+    /// 这一次的令牌对不对（是正在进行的那一次）。对了就记下用了什么。不先拿锁的回调借按键、打字时照 Kotone 的规矩拿那一把
+    /// 假输入锁：别的回调拿着就排队（最多 [`Fake::lock_wait`]，排不上回 `unavailable`“键盘被占着”）；按下的键没松完一直拿着，
+    /// 松完放；没拿着锁时松开键不拿锁。
+    async fn lend(&self, token: &str, lent: Lent) -> Result<(), ErrorData> {
+        let start = std::time::Instant::now();
+        while !self.try_lend(token, &lent)? {
+            if start.elapsed() >= self.shared.fake.lock_wait {
+                return Err(refuse(
+                    ErrorKind::Unavailable,
+                    format!(
+                        "{KEYBOARD_BUSY}：等了 {} 秒还没轮到，这次没按",
+                        start.elapsed().as_secs().max(1)
+                    ),
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok(())
+    }
+
+    /// [`Self::lend`] 的一次：令牌不对回 `not_here`；要拿的锁在别的回调手里回 `Ok(false)`（接着排）；借成了记下来回 `Ok(true)`。
+    fn try_lend(&self, token: &str, lent: &Lent) -> Result<bool, ErrorData> {
         let mut recorded = self.shared.lock();
-        let live = recorded.callback.as_ref().is_some_and(|c| c.token == token);
-        if !live {
+        let lock = recorded.lock.clone();
+        let Some(callback) = recorded.callbacks.iter_mut().find(|c| c.token == token) else {
             return Err(refuse(
                 ErrorKind::NotHere,
                 "按键、打字这些只在入口回调这一次调用期间能用：令牌不对，或者这一次已经结束、超时、被停下了",
             ));
+        };
+        let wants_lock = match lent {
+            Lent::Key {
+                action: KeyAction::Up,
+                ..
+            } => !callback.whole && lock.as_deref() == Some(token),
+            Lent::Key { .. } | Lent::Type { .. } => !callback.whole,
+            _ => false,
+        };
+        if wants_lock && lock.as_deref().is_some_and(|holder| holder != token) {
+            return Ok(false);
         }
-        if let Lent::Key { keys, action } = &lent {
-            let callback = recorded.callback.as_mut().expect("刚看过");
+        if let Lent::Key { keys, action } = lent {
             match action {
                 KeyAction::Down => callback.down.push(keys.clone()),
                 KeyAction::Up => callback.down.retain(|k| k != keys),
                 KeyAction::Press => {}
             }
         }
-        recorded.lent.push(lent);
-        Ok(())
+        let (whole, holding) = (callback.whole, !callback.down.is_empty());
+        // 不先拿锁的：按着的键没松完就一直拿着，松完放
+        if !whole {
+            if holding {
+                recorded.lock = Some(token.to_string());
+            } else if lock.as_deref() == Some(token) {
+                recorded.lock = None;
+            }
+        }
+        recorded.lent.push(lent.clone());
+        Ok(true)
     }
 
     async fn dispatch(&self, request: CustomRequest) -> Result<CustomResult, ErrorData> {
@@ -816,7 +866,8 @@ impl FakeClient {
                         keys: p.keys,
                         action: p.action,
                     },
-                )?;
+                )
+                .await?;
                 empty()
             }
             method::INPUT_TYPE => {
@@ -827,7 +878,7 @@ impl FakeClient {
                         format!("一次打 1–{} 个字", bridge::MAX_TYPE_CHARS),
                     ));
                 }
-                self.lend(&p.token, Lent::Type { text: p.text })?;
+                self.lend(&p.token, Lent::Type { text: p.text }).await?;
                 empty()
             }
             method::INPUT_WAIT => {
@@ -839,15 +890,15 @@ impl FakeClient {
                     ));
                 }
                 let token = p.token.clone();
-                self.lend(&p.token, Lent::Wait { ms: p.ms })?;
+                self.lend(&p.token, Lent::Wait { ms: p.ms }).await?;
                 tokio::time::sleep(Duration::from_millis(p.ms)).await;
                 // 等的时候这一次结束了（超时）
                 let live = self
                     .shared
                     .lock()
-                    .callback
-                    .as_ref()
-                    .is_some_and(|c| c.token == token);
+                    .callbacks
+                    .iter()
+                    .any(|c| c.token == token);
                 if live {
                     empty()
                 } else {
@@ -859,7 +910,7 @@ impl FakeClient {
             }
             method::INPUT_FOREGROUND => {
                 let p: InputToken = params(&request)?;
-                self.lend(&p.token, Lent::Foreground)?;
+                self.lend(&p.token, Lent::Foreground).await?;
                 reply(Foreground {
                     process: fake.foreground.clone(),
                     is_kotone: false,
@@ -869,10 +920,13 @@ impl FakeClient {
                 let p: SynthesizeParams = params(&request)?;
                 let allowed = {
                     let mut recorded = self.shared.lock();
-                    match recorded.callback.as_mut() {
+                    match recorded
+                        .callbacks
+                        .iter_mut()
+                        .find(|c| Some(c.token.as_str()) == p.token.as_deref())
+                    {
                         Some(c)
-                            if Some(c.token.as_str()) == p.token.as_deref()
-                                && c.entry == crate::Entry::GameVoiceSay.as_str()
+                            if c.entry == crate::Entry::GameVoiceSay.as_str()
                                 && c.say.as_deref() == Some(p.text.as_str()) =>
                         {
                             c.say = None;
@@ -1195,7 +1249,9 @@ impl FakeHost {
             .unwrap_or_else(|p| p.into_inner())
             .push(name.to_string());
         let _in_flight = InFlight(&self.shared, name.to_string());
-        self.call(name, args, None, false).await.map_err(|e| e.0)?
+        self.call(name, args, None, Timing::Tool)
+            .await
+            .map_err(|e| e.0)?
     }
 
     async fn call(
@@ -1203,7 +1259,7 @@ impl FakeHost {
         name: &str,
         args: Value,
         meta: Option<Value>,
-        in_entry: bool,
+        timing: Timing,
     ) -> Result<Result<ToolResult, String>, CallFailed> {
         let mut params = CallToolRequestParams::new(name.to_string());
         match args {
@@ -1212,13 +1268,19 @@ impl FakeHost {
             _ => return Err(CallFailed("工具的参数要是一个 JSON 对象".into())),
         }
         let fake = &self.shared.fake;
-        // 和 Kotone 一样：工具默认 10 秒、报进度从那时起重新算、总上限 60 秒；入口回调不报进度不延长，按持锁上限
-        let mut options = if in_entry {
+        // 和 Kotone 一样：工具默认 10 秒、报进度从那时起重新算、总上限 60 秒（不先拿锁的入口回调也是）；整段拿锁的入口回调
+        // 不报进度不延长，按持锁上限
+        let hold = timing == Timing::EntryHold;
+        let max = match timing {
+            Timing::EntryTool { max } => max,
+            _ => fake.tool_max,
+        };
+        let mut options = if hold {
             PeerRequestOptions::no_options()
         } else {
-            PeerRequestOptions::with_timeout(fake.tool_timeout)
+            PeerRequestOptions::with_timeout(fake.tool_timeout.min(max))
                 .reset_timeout_on_progress()
-                .with_max_total_timeout(fake.tool_max)
+                .with_max_total_timeout(max)
         };
         if let Some(meta) = meta {
             let meta: RequestMetaObject = serde_json::from_value(meta).unwrap_or_default();
@@ -1233,11 +1295,10 @@ impl FakeHost {
             .await
             .map_err(|e| CallFailed(format!("插件断开了：{e}")))?;
         let id = handle.id.clone();
-        let hold = self.shared.fake.method_hold;
-        let response = if in_entry {
+        let response = if hold {
             tokio::select! {
                 response = handle.await_response() => response,
-                _ = tokio::time::sleep(hold) => {
+                _ = tokio::time::sleep(fake.method_hold) => {
                     let note = CancelledNotification::new(CancelledNotificationParam::new(
                         Some(id),
                         Some("入口回调超时".to_string()),
@@ -1258,6 +1319,12 @@ impl FakeHost {
                     "插件回的不是工具结果：{}",
                     serde_json::to_value(other).unwrap_or_default()
                 )))
+            }
+            // 不先拿锁的入口回调到了工具时限：和 Kotone 的回执同一句
+            Err(rmcp::ServiceError::Timeout { .. })
+                if matches!(timing, Timing::EntryTool { .. }) =>
+            {
+                return Ok(Err(TIMED_OUT.to_string()))
             }
             Err(rmcp::ServiceError::Timeout { timeout }) => {
                 return Ok(Err(format!(
@@ -1289,8 +1356,10 @@ impl FakeHost {
     }
 
     /// 回调清单 `[[methods]]` 里登记的一个工具方法（`method` 是方法的全名，例如 `farm.chat_client`），像 Kotone 的入口那样：
-    /// `_meta.kotone/entry` 带这一次的令牌、入口、游戏（清单 `games` 的第一个），这一次调用期间借出假原语。持锁硬上限到了
-    /// 回 `Err("插件方法超时")`（并给插件发 `notifications/cancelled`）；这一次结束后令牌作废，没松的键记一笔
+    /// `_meta.kotone/entry` 带这一次的令牌、入口、游戏（清单 `games` 的第一个），这一次调用期间借出假原语。`game_chat.send`
+    /// 先排假输入锁（排不上回 `Err("键盘被占着…")`）、持锁硬上限到了回 `Err("插件方法超时")`；`game_voice.say`、
+    /// `game_chat.read` 不先拿锁，到了工具时限回 `Err("插件方法超时")`（都给插件发 `notifications/cancelled`）；这一次结束后
+    /// 令牌作废，没松的键记一笔
     /// [`Lent::Released`]。`args` 是入口给工具的参数（`game_chat.send`：`{"text", "lines", "channel", "send"}`；
     /// `game_voice.say`：`{"text"}`）。
     pub async fn call_method(&self, method: &str, args: Value) -> Result<ToolResult, String> {
@@ -1307,35 +1376,83 @@ impl FakeHost {
             .ok_or_else(|| format!("{method} 是按键数据，Kotone 照着按，不回调插件"))?;
         let entry = declared.entry.as_str().to_string();
         let game = declared.games.first().cloned();
+        let whole = declared.entry.holds_lock_throughout();
         let n = self.tokens.fetch_add(1, Ordering::SeqCst) + 1;
         let token = format!("fake-{n}");
         let say = (entry == crate::Entry::GameVoiceSay.as_str())
             .then(|| args.get("text").and_then(Value::as_str).map(str::to_string))
             .flatten();
-        {
-            let mut recorded = self.shared.lock();
-            if recorded.callback.is_some() {
-                return Err("上一次入口回调还没结束（输入锁只有一把）".into());
+        // 整段拿锁的（发游戏聊天）先排那一把假输入锁（最多 `lock_wait`）；不先拿锁的直接回调
+        let start = std::time::Instant::now();
+        let callback = Callback {
+            token: token.clone(),
+            entry: entry.clone(),
+            say,
+            down: Vec::new(),
+            whole,
+        };
+        // 不先拿锁的：同一个入口一个一个来，最多排一个工具默认时限，排掉的从总上限里扣（和 Kotone 一样）
+        let mut waiting = Some(callback);
+        while let Some(callback) = waiting.take() {
+            waiting = self.try_enter(callback);
+            if waiting.is_none() {
+                break;
             }
-            recorded.callback = Some(Callback {
-                token: token.clone(),
-                entry: entry.clone(),
-                say,
-                down: Vec::new(),
-            });
+            if whole && start.elapsed() >= self.shared.fake.lock_wait {
+                return Err(format!(
+                    "{KEYBOARD_BUSY}：等了 {} 秒还没轮到，这次没发",
+                    start.elapsed().as_secs().max(1)
+                ));
+            }
+            if !whole && start.elapsed() >= self.shared.fake.tool_timeout {
+                return Err(TIMED_OUT.to_string());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let meta = json!({ bridge::ENTRY_META: EntryMeta { token, entry, game } });
-        let outcome = self.call(&tool, args, Some(meta), true).await;
-        // 这一次结束：令牌作废，按着的键替它松开
+        let meta = json!({ bridge::ENTRY_META: EntryMeta { token: token.clone(), entry, game } });
+        let timing = if whole {
+            Timing::EntryHold
+        } else {
+            Timing::EntryTool {
+                max: self.shared.fake.tool_max.saturating_sub(start.elapsed()),
+            }
+        };
+        let outcome = self.call(&tool, args, Some(meta), timing).await;
+        // 这一次结束：令牌作废，按着的键替它松开，再放锁
         {
             let mut recorded = self.shared.lock();
-            if let Some(callback) = recorded.callback.take() {
+            if let Some(at) = recorded.callbacks.iter().position(|c| c.token == token) {
+                let callback = recorded.callbacks.remove(at);
                 for keys in callback.down {
                     recorded.lent.push(Lent::Released { keys });
                 }
             }
+            if recorded.lock.as_deref() == Some(token.as_str()) {
+                recorded.lock = None;
+            }
         }
         outcome.map_err(|e| e.0)?
+    }
+
+    /// 这一次回调开始：整段拿锁的要那一把假输入锁空着（拿上）；不先拿锁的要同一个入口没有正在进行的。轮不到时原样还回来
+    /// （接着排）。
+    fn try_enter(&self, callback: Callback) -> Option<Callback> {
+        let mut recorded = self.shared.lock();
+        if callback.whole {
+            if recorded.lock.is_some() {
+                return Some(callback);
+            }
+            recorded.lock = Some(callback.token.clone());
+        } else if recorded
+            .callbacks
+            .iter()
+            .any(|c| !c.whole && c.entry == callback.entry)
+        {
+            // 同一个入口正有一次在进行：等它完
+            return Some(callback);
+        }
+        recorded.callbacks.push(callback);
+        None
     }
 
     /// 读插件的一个资源（`ui://<id>/…` 页面、卡片；`kotone://manifest`）。
@@ -1450,7 +1567,7 @@ impl FakeHost {
                 .collect(),
         };
         let meta = json!({ bridge::SETTINGS_TEST_META: meta });
-        self.call(&tool, json!({}), Some(meta), false)
+        self.call(&tool, json!({}), Some(meta), Timing::Tool)
             .await
             .map_err(|e| e.0)?
     }
@@ -1552,8 +1669,22 @@ impl FakeHost {
     }
 }
 
-/// 入口回调到了持锁上限（和 Kotone 的回执同一句）。
+/// 入口回调到了时限（整段拿锁的到了持锁上限，不先拿锁的到了工具时限；和 Kotone 的回执同一句）。
 pub const TIMED_OUT: &str = "插件方法超时";
+
+/// 入口回调排那一把输入锁排到时候还没轮到（方法回的、借按键打字回的 `unavailable` 都以它开头）。
+pub const KEYBOARD_BUSY: &str = "键盘被占着";
+
+/// 一次工具调用的时限。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Timing {
+    /// 工具调用的（默认时限、报进度延长、总上限）。
+    Tool,
+    /// 不先拿锁的入口回调：和工具调用一样（总上限扣掉排轮次用掉的，这里是剩下的），到时回 [`TIMED_OUT`]。
+    EntryTool { max: Duration },
+    /// 整段拿锁的入口回调：不报进度不延长，持锁上限到了回 [`TIMED_OUT`]。
+    EntryHold,
+}
 
 /// 协议层面没调成。
 struct CallFailed(String);

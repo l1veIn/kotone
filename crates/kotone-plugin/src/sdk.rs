@@ -4,8 +4,9 @@
 //! - 经资源 `kotone://manifest` 给出清单（JSON）；清单里 `[[pages]]`、`[[cards]]`、`[sidebar]` 的 `ui://` 页面由你注册
 //!   （[`PluginServer::app`] / [`PluginServer::resource`]），SDK 列出来（`resources/list`）、按地址给（`resources/read`）；
 //! - 调桥（[`Bridge`]）：发事件、写状态、报数据源、凭据、下载、登录小窗、伙伴出声状态、麦克风状态、问玩家、写日志；
-//! - 入口回调（[`Context::entry`] → [`EntryCall`]）：Kotone 拿着输入锁回调你登记的工具方法时，这一次调用期间借给你按键、
-//!   打字、等待、检查前台，`game_voice.say` 的方法还能用她的声音合成；
+//! - 入口回调（[`Context::entry`] → [`EntryCall`]）：Kotone 回调你登记的工具方法时（`game_chat.send` 先拿着输入锁；
+//!   `game_voice.say`、`game_chat.read` 只在借按键、打字那一刻拿锁），这一次调用期间借给你按键、打字、等待、检查前台，
+//!   `game_voice.say` 的方法还能用她的声音合成；
 //! - 收宿主的通知：“停下”（[`PluginServer::on_stop`]）、“设置改了”（[`PluginServer::on_settings_changed`]）；
 //! - 设置（ADR 066 第 2 期）：读现在的设置（[`Bridge::settings`]，`secret` 用 [`Bridge::secret_get`] 按短名读）、设置格式升版本
 //!   时迁（[`PluginServer::on_migrate`]，宿主握手以后先发，SDK 迁完才跑 `on_start`）、保存前测试拿到还没存的那份
@@ -703,8 +704,9 @@ impl Context {
         &self.bridge
     }
 
-    /// 这次调用是入口回调（Kotone 拿着输入锁回调你在 `[[methods]]` 里登记的工具）时，借给你的原语；别的调用是 None。
-    /// 只有这一次调用期间有效：调用结束、超时（持锁硬上限 3 秒）、玩家按“停下”以后再用一律 [`ErrorKind::NotHere`]。
+    /// 这次调用是入口回调（Kotone 回调你在 `[[methods]]` 里登记的工具）时，借给你的原语；别的调用是 None。
+    /// 只有这一次调用期间有效：调用结束、超时（`game_chat.send` 持锁硬上限 3 秒；`game_voice.say`、`game_chat.read` 按工具
+    /// 调用的时限）、玩家按“停下”以后再用一律 [`ErrorKind::NotHere`]。
     pub fn entry(&self) -> Option<EntryCall> {
         self.entry.clone().map(|meta| EntryCall {
             bridge: self.bridge.clone(),

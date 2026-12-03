@@ -409,7 +409,8 @@ pub struct MethodReply {
 /// 入口回调没成。只回执，不换下一个方法（ADR 061）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MethodFailure {
-    /// 持锁到了硬上限（3 秒），锁被收回、按着的键松开（ADR 065）。
+    /// 到了时限（`game_chat.send` 持锁硬上限 3 秒；`game_voice.say`、`game_chat.read` 工具调用的时限），这一次收回、按着的键
+    /// 松开（ADR 065）。
     TimedOut,
     /// 被“停下”收回（ADR 062）。
     Stopped,

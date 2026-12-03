@@ -3,14 +3,22 @@
 //! - **方法登记**（[`PluginHost::methods`]）：插件清单的 `[[methods]]` 换成地基的方法（`kotone_core::output::method`），
 //!   和本体内置的、老来源的方法一起挑（挑选规则、回执照 ADR 061 不变）。插件被玩家关了、停了、出错了，它的方法撤掉。
 //! - **按键数据类方法**：地基照着按（`ChatKeys::apply`，入口 `game_chat.send` 那边），插件不参与。
-//! - **工具类方法 = 入口回调**（[`PluginHost::call_method`]）：宿主先拿输入锁（占用者是用这个入口的那一方，“这一次”是插件
-//!   方法），再回调插件的工具，`tools/call` 的 `_meta.kotone/entry` 里带这一次的令牌（[`crate::bridge::EntryMeta`]）。**这一次
-//!   调用期间**插件拿令牌经桥借按键、打字、等待、检查前台（`kotone/input.*`），实际走 ADR 060 的同一套电脑操作（[`Hands`] +
-//!   宿主给的 `Inject`）和权限（[`super::Services::permit_input`]）。
-//! - **3 秒硬上限**：拿锁时声明持有上限 [`super::Limits::method_hold`]（默认 3 秒），到时输入锁自己收回（ADR 060 的
-//!   `revoke`），按着的键松开，这次算失败，回执“插件方法超时”。“停下”（输入锁整个收回，或者 [`PluginHost::stop_methods`]）
-//!   同样收回，回执“被停下”。收回以后宿主给插件发 MCP 的 `notifications/cancelled`；令牌立刻作废，之后再用一律 `not_here`。
-//!   失败只回执，不换下一个方法（ADR 061）。
+//! - **工具类方法 = 入口回调**（[`PluginHost::call_method`]）：宿主回调插件的工具，`tools/call` 的 `_meta.kotone/entry` 里带
+//!   这一次的令牌（[`crate::bridge::EntryMeta`]）。**这一次调用期间**插件拿令牌经桥借按键、打字、等待、检查前台
+//!   （`kotone/input.*`），实际走 ADR 060 的同一套电脑操作（[`Hands`] + 宿主给的 `Inject`）和权限
+//!   （[`super::Services::permit_input`]）。输入锁的占用者是用这个入口的那一方，“这一次”是插件方法。
+//! - **`game_chat.send` 整段拿锁、3 秒硬上限**：先拿输入锁再回调，拿锁时声明持有上限 [`super::Limits::method_hold`]（默认
+//!   3 秒），到时输入锁自己收回（ADR 060 的 `revoke`），按着的键松开，这次算失败，回执“插件方法超时”。
+//! - **`game_voice.say`、`game_chat.read` 只在借原语那一刻拿锁**（玩家 2026-12-02 定，ADR 065“入口回调”）：回调本身不拿锁，
+//!   时限按工具调用的算（[`super::Limits::tool_timeout`]，报进度延长，总上限 [`super::Limits::tool_max`]），到时同样回执
+//!   “插件方法超时”。借按键、打字时才拿锁（排不上回“键盘被占着”），按完放锁；按下不松的键没松完时一直拿着那一次锁（见
+//!   [`Borrow`]）。同一个插件的同一个入口一次回调一个（两句话不同时进虚拟麦克风）：排着的时间算进时限（最多排一个
+//!   `tool_timeout`，排掉的从 `tool_max` 里扣）。
+//! - 宿主的两处拿锁都用 `InputLock::acquire_detached`：守卫在阻塞线程池里拿、跨 `await` 留着，不按线程号防重入（否则下一个
+//!   分到同一条池线程的会被错当成重入、马上回“占着”）。
+//! - “停下”（输入锁整个收回，或者 [`PluginHost::stop_methods`]）、调用方自己取消：同样收回，回执“被停下”。收回以后宿主给插件
+//!   发 MCP 的 `notifications/cancelled`；令牌立刻作废，之后再用一律 `not_here`；按着的键先松开、再放锁。失败只回执，不换
+//!   下一个方法（ADR 061）。
 //! - **合成**：`game_voice.say` 的方法在回调里带令牌能用（`kotone/voice.synthesize`），回调外照旧拒绝。
 //! - **共享资源**（[`PluginHost::resources`]、[`PluginHost::avoid_zones`]）：清单 `[[resources]]` 声明的才给。屏幕区域是
 //!   覆盖层的默认避让区（ADR 074）；扬声器、麦克风各管桥上的一样东西（`companion.audible`、`microphone.state`）；热键给
@@ -18,14 +26,15 @@
 
 use std::any::Any;
 use std::hash::{BuildHasher, Hasher};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kotone_core::computer::input::{Hands, Inject};
+use kotone_core::computer::input::{Hands, Inject, Input};
 use kotone_core::inject::ForegroundInfo;
 use kotone_core::input_lock::{
-    InputBusy, InputHolder, InputLock, InputUse, Lease, LockError, RevokeReason,
+    InputBusy, InputGuard, InputHolder, InputLock, InputUse, Lease, LockError, RevokeReason,
+    INPUT_LOCK_WAIT,
 };
 use kotone_core::output::game_chat::{ChannelSpec, ConsoleChat};
 use kotone_core::output::method::{
@@ -36,6 +45,7 @@ use kotone_core::overlay::{AvoidZone, Space as OverlaySpace};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
+use super::connection::EntryTiming;
 use super::{CallError, Managed, PluginHost, Status};
 use crate::bridge::{EntryMeta, ENTRY_META};
 use crate::manifest::{Resource, ResourceKind, Scene as ManifestScene, Space};
@@ -61,9 +71,11 @@ type WindowGuard = Mutex<Option<Box<dyn Any + Send>>>;
 pub(crate) struct Callback {
     pub(crate) entry: String,
     pub(crate) game: Option<String>,
-    /// 经这一次锁按的手：锁被收回时松开它按着的，之后再按都失败。
+    /// 借出去的手：整段拿锁的一直经那一次锁按；借的那一刻才拿锁的，每次经借到的那一次锁按。锁被收回时松开它按着的，之后再按
+    /// 都失败。
     pub(crate) hands: Hands,
-    pub(crate) lease: Arc<Lease>,
+    /// 怎么拿输入锁（入口不同，做法不同）。
+    hold: Hold,
     /// 这一次结束了（调用完、超时、停下、插件停了）：令牌作废。
     pub(crate) done: CancellationToken,
     /// “停下”（[`PluginHost::stop_methods`]）。
@@ -75,10 +87,71 @@ pub(crate) struct Callback {
     window: WindowGuard,
 }
 
+/// 入口回调怎么拿输入锁（ADR 065“入口回调”）。
+enum Hold {
+    /// 整段拿着（`game_chat.send`）：回调前拿到的那一次，持锁硬上限 [`super::Limits::method_hold`]。
+    Whole(Arc<Lease>),
+    /// 只在借按键、打字的那一刻拿（`game_voice.say`、`game_chat.read`）。
+    Borrow(Borrow),
+}
+
+/// 只在借原语那一刻拿锁的回调借锁的规矩：
+///
+/// - 按一下、打字：拿锁（排队最多 [`Borrow::wait`]，排不上回“键盘被占着”）、按完放锁。
+/// - 按下不松（`key_down`）：拿锁，**按着的键没松完就一直拿着这一次锁**，等 `key_up` 把按着的都松了才放；回调结束、超时、
+///   停下时先松键再放锁。这样另一方拿到锁之前插件按着的键一定已经松开（按住说话键时别人往聊天里打的字不会被它带歪），按住的
+///   键也不会因为半路放锁被松掉；回调里其余时间（合成、播放、等待）锁是空的。
+/// - 松开（`key_up`）没拿着锁时不拿锁（“松开键不拿锁”，`kotone_core::input_lock`）。
+struct Borrow {
+    lock: Arc<InputLock>,
+    holder: InputHolder,
+    /// 每次借最多排多久（每次都按 `INPUT_LOCK_WAIT` 重新算，和发游戏聊天排锁一样长）。
+    wait: Duration,
+    /// 借到的锁最多拿到什么时候（这一次回调的总上限：工具调用的 [`super::Limits::tool_max`]）。
+    until: Instant,
+    /// 调用方自己的取消（排锁时也看）。
+    cancel: kotone_core::inject::CancelToken,
+    /// 同一次回调里桥上来的几个请求一个一个借（排锁、按、放锁是一整段）。
+    turn: Mutex<()>,
+    /// 现在借着的那一次锁（按下的键没松完时一直拿着）。
+    held: Mutex<Option<Borrowed>>,
+    /// 借着的锁被别人收回了（“停下”收回输入锁、持有到了上限）：为什么。
+    revoked: Arc<Mutex<Option<RevokeReason>>>,
+}
+
+/// 借着的那一次锁。
+struct Borrowed {
+    guard: InputGuard,
+    /// 是自己放的（不是被收回）：收回时登记的“这一次结束”不算数。
+    finishing: Arc<AtomicBool>,
+}
+
+/// 借给入口回调的按键原语（经桥的 `input.key` / `input.type`）。
+pub(crate) enum Op {
+    Press(String),
+    Down(String),
+    Up(String),
+    Type(String),
+}
+
+/// 借原语没成。
+pub(crate) enum Refused {
+    /// 这一次已经结束、被收回（超时、停下）：没按出去的不补。
+    Gone(String),
+    /// 排输入锁排到时候还没轮到。
+    Busy(InputBusy),
+    /// 发不出去。
+    Failed(String),
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 impl Callback {
     /// 还能用（没结束、没被停下、锁没被收回）。
     pub(crate) fn live(&self) -> bool {
-        !self.done.is_cancelled() && !self.stop.is_cancelled() && self.lease.revoked().is_none()
+        !self.done.is_cancelled() && !self.stop.is_cancelled() && self.revoked().is_none()
     }
 
     /// 发游戏聊天的回调第一次借按键、打字时打开发送窗口（ADR 032：挡住玩家的按下），这一次结束时关上。别的入口不开（游戏语音
@@ -105,9 +178,144 @@ impl Callback {
         }
         false
     }
+
+    /// 经借出去的手做一下。
+    fn act(&self, op: &Op) -> Result<(), String> {
+        let hands = &self.hands;
+        match op {
+            Op::Press(keys) => hands.send(Input::KeyPress { keys: keys.clone() }),
+            Op::Down(keys) => hands.key_down(keys),
+            Op::Up(keys) => hands.key_up(keys),
+            Op::Type(text) => hands.send(Input::Type { text: text.clone() }),
+        }
+    }
+
+    /// 借一下按键、打字（经桥的 `input.key` / `input.type`，权限已经查过）。整段拿锁的直接经那一次锁按；借的那一刻才拿锁的
+    /// 照 [`Borrow`] 的规矩拿锁（排锁会阻塞，放进阻塞线程）。
+    pub(crate) async fn input(self: Arc<Self>, op: Op) -> Result<(), Refused> {
+        match &self.hold {
+            Hold::Whole(lease) => {
+                self.guard_send();
+                self.act(&op).map_err(|why| {
+                    if lease.revoked().is_some() {
+                        Refused::Gone(why)
+                    } else {
+                        Refused::Failed(why)
+                    }
+                })
+            }
+            Hold::Borrow(_) => tokio::task::spawn_blocking(move || self.borrow_and_act(&op))
+                .await
+                .unwrap_or_else(|e| Err(Refused::Failed(format!("借键盘的线程出错：{e}")))),
+        }
+    }
+
+    /// [`Hold::Borrow`]：拿锁（按着的键没松完时接着用手里那一次）、按、按着的都松了就放锁。阻塞。
+    fn borrow_and_act(&self, op: &Op) -> Result<(), Refused> {
+        let Hold::Borrow(borrow) = &self.hold else {
+            return Err(Refused::Failed("不是借的那一刻才拿锁的回调".into()));
+        };
+        let _turn = locked(&borrow.turn);
+        if !self.live() {
+            return Err(Refused::Gone("这一次已经结束".into()));
+        }
+        let mut held = locked(&borrow.held);
+        if held.is_none() {
+            if let Op::Up(keys) = op {
+                // 松开键不拿锁
+                return self.hands.key_up(keys).map_err(Refused::Failed);
+            }
+            let (done, stop, cancel) = (&self.done, &self.stop, &borrow.cancel);
+            let now = Instant::now();
+            let guard = borrow
+                .lock
+                .acquire_detached(
+                    borrow.holder.clone(),
+                    now + borrow.wait,
+                    &|| done.is_cancelled() || stop.is_cancelled() || cancel.is_cancelled(),
+                    borrow.until.saturating_duration_since(now),
+                )
+                .map_err(|error| match error {
+                    LockError::Busy(busy) => Refused::Busy(busy),
+                    LockError::ProgramRunning => Refused::Busy(InputBusy {
+                        holder: None,
+                        waited_ms: 0,
+                    }),
+                    LockError::Cancelled | LockError::Revoked(_) => {
+                        Refused::Gone("排锁的时候这一次结束了".into())
+                    }
+                })?;
+            let lease = guard.lease().clone();
+            // 先登记松键、再登记“这一次结束”：收回时先把按着的键松完，等着的那一边才醒
+            self.hands.with_lease(&lease, || ());
+            let finishing = Arc::new(AtomicBool::new(false));
+            {
+                let (finishing, revoked, done) =
+                    (finishing.clone(), borrow.revoked.clone(), self.done.clone());
+                let weak = Arc::downgrade(&lease);
+                lease.on_revoke(Arc::new(move || {
+                    if finishing.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let reason = weak
+                        .upgrade()
+                        .and_then(|l| l.revoked())
+                        .unwrap_or(RevokeReason::Revoked);
+                    locked(&revoked).get_or_insert(reason);
+                    done.cancel();
+                }));
+            }
+            if !self.live() {
+                // 刚拿到就结束了：马上放
+                finishing.store(true, Ordering::SeqCst);
+                guard.finish();
+                return Err(Refused::Gone("这一次已经结束".into()));
+            }
+            *held = Some(Borrowed { guard, finishing });
+        }
+        let Some(lease) = held.as_ref().map(|h| h.guard.lease().clone()) else {
+            return Err(Refused::Failed("借着的锁不见了".into()));
+        };
+        let result = self.hands.with_lease(&lease, || self.act(op));
+        let gone = lease.revoked().is_some();
+        if !gone && !self.hands.holding() {
+            // 按着的都松了：放锁
+            if let Some(borrowed) = held.take() {
+                borrowed.finishing.store(true, Ordering::SeqCst);
+                borrowed.guard.finish();
+            }
+        }
+        result.map_err(|why| {
+            if gone {
+                Refused::Gone(why)
+            } else {
+                Refused::Failed(why)
+            }
+        })
+    }
+
+    /// [`Hold::Borrow`] 的回调结束：还借着锁（按着的键没松完）就先松键、再放锁。阻塞。
+    fn end_borrow(&self) {
+        let Hold::Borrow(borrow) = &self.hold else {
+            return;
+        };
+        let _turn = locked(&borrow.turn);
+        if let Some(borrowed) = locked(&borrow.held).take() {
+            borrowed.finishing.store(true, Ordering::SeqCst);
+            borrowed.guard.finish();
+        }
+    }
+
+    /// 锁被收回的原因（整段拿着的那一次，或者借着的那一次被别人收回）。
+    fn revoked(&self) -> Option<RevokeReason> {
+        match &self.hold {
+            Hold::Whole(lease) => lease.revoked(),
+            Hold::Borrow(borrow) => *locked(&borrow.revoked),
+        }
+    }
 }
 
-/// 这一次的令牌：插件 id 下唯一，别人猜不到也没用（只认这个插件自己正在进行的回调）。
+// 这一次的令牌：插件 id 下唯一，别人猜不到也没用（只认这个插件自己正在进行的回调）。
 fn new_token() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -350,8 +558,9 @@ impl PluginHost {
             .collect()
     }
 
-    /// 入口回调（ADR 065“入口回调”）：拿输入锁、回调插件的工具方法，这一次调用期间借原语给它，持锁硬上限
-    /// [`super::Limits::method_hold`]。插件的结果就是回执；失败只回执，不换下一个方法。
+    /// 入口回调（ADR 065“入口回调”）：回调插件的工具方法，这一次调用期间借原语给它。`game_chat.send` 先拿输入锁、整段拿着，
+    /// 持锁硬上限 [`super::Limits::method_hold`]；`game_voice.say`、`game_chat.read` 不先拿锁，时限按工具调用的算，借按键、
+    /// 打字那一刻才拿锁（[`Borrow`]）。插件的结果就是回执；失败只回执，不换下一个方法。
     pub async fn call_method(&self, call: MethodCall) -> Result<MethodReply, MethodFailure> {
         let not_running = |why: String| MethodFailure::NotRunning(why);
         let (Some(plugin), Some(tool)) = (call.method.plugin_id(), call.method.tool.as_deref())
@@ -365,17 +574,18 @@ impl PluginHost {
             .shared
             .get(plugin)
             .ok_or_else(|| not_running(format!("没有插件 {plugin}")))?;
-        let declared = managed
+        let Some(entry) = managed
             .manifest
             .methods
             .iter()
-            .any(|m| m.tool.as_deref() == Some(tool) && m.entry.as_str() == call.method.entry);
-        if !declared {
+            .find(|m| m.tool.as_deref() == Some(tool) && m.entry.as_str() == call.method.entry)
+            .map(|m| m.entry)
+        else {
             return Err(not_running(format!(
                 "插件 {plugin} 的清单里没有把 {tool} 登记成 {} 的方法",
                 call.method.entry
             )));
-        }
+        };
         if !self.shared.services.plugin_enabled(plugin) {
             return Err(not_running(format!("插件 {plugin} 被玩家关了")));
         }
@@ -392,30 +602,13 @@ impl PluginHost {
             .ready(&managed)
             .await
             .map_err(|e| not_running(e.to_string()))?;
-        let hold = self.shared.config.limits.method_hold;
+        let limits = self.shared.config.limits.clone();
+        let whole = entry.holds_lock_throughout();
 
-        // 拿锁（阻塞地排队，放进阻塞线程）；排队时被“停下”也不等了
         let token = new_token();
         let stop = CancellationToken::new();
-        let waiting = stop.clone();
-        let lock = ports.lock.clone();
+        let done = CancellationToken::new();
         let holder = InputHolder::new(call.caller.clone(), InputUse::PluginMethod);
-        let wait_until = call.wait_until;
-        let caller_cancel = call.cancel.clone();
-        managed
-            .pending
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(token.clone(), stop.clone());
-        let acquired = tokio::task::spawn_blocking(move || {
-            lock.acquire_limited(
-                holder,
-                wait_until,
-                &|| waiting.is_cancelled() || caller_cancel.is_cancelled(),
-                hold,
-            )
-        })
-        .await;
         let unqueue = || {
             managed
                 .pending
@@ -423,38 +616,120 @@ impl PluginHost {
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(&token);
         };
-        if !matches!(acquired, Ok(Ok(_))) {
-            unqueue();
-        }
-        let guard = match acquired {
-            Ok(Ok(guard)) => guard,
-            Ok(Err(LockError::Busy(busy))) => return Err(MethodFailure::Busy(busy)),
-            Ok(Err(LockError::ProgramRunning)) => {
-                return Err(MethodFailure::Busy(InputBusy {
-                    holder: None,
-                    waited_ms: 0,
-                }))
+        let (guard, hold, hands, turn, timing) = if whole {
+            // 拿锁（阻塞地排队，放进阻塞线程）；排队时被“停下”也不等了
+            let waiting = stop.clone();
+            let lock = ports.lock.clone();
+            let wait_until = call.wait_until;
+            let caller_cancel = call.cancel.clone();
+            let method_hold = limits.method_hold;
+            managed
+                .pending
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(token.clone(), stop.clone());
+            let acquired = tokio::task::spawn_blocking(move || {
+                lock.acquire_detached(
+                    holder,
+                    wait_until,
+                    &|| waiting.is_cancelled() || caller_cancel.is_cancelled(),
+                    method_hold,
+                )
+            })
+            .await;
+            if !matches!(acquired, Ok(Ok(_))) {
+                unqueue();
             }
-            Ok(Err(LockError::Cancelled | LockError::Revoked(_))) => {
-                return Err(MethodFailure::Stopped)
+            let guard = match acquired {
+                Ok(Ok(guard)) => guard,
+                Ok(Err(LockError::Busy(busy))) => return Err(MethodFailure::Busy(busy)),
+                Ok(Err(LockError::ProgramRunning)) => {
+                    return Err(MethodFailure::Busy(InputBusy {
+                        holder: None,
+                        waited_ms: 0,
+                    }))
+                }
+                Ok(Err(LockError::Cancelled | LockError::Revoked(_))) => {
+                    return Err(MethodFailure::Stopped)
+                }
+                Err(e) => return Err(MethodFailure::Failed(format!("拿输入锁的线程出错：{e}"))),
+            };
+            // 借出去的手；锁被收回时（到点、停下）令牌跟着作废
+            let lease = guard.lease().clone();
+            // 先登记松键、再登记“令牌作废”：收回时先把按着的键松完，等着的那一边才醒
+            let hands = Hands::leased(ports.inject.clone(), &lease);
+            {
+                let done = done.clone();
+                lease.on_revoke(Arc::new(move || done.cancel()));
             }
-            Err(e) => return Err(MethodFailure::Failed(format!("拿输入锁的线程出错：{e}"))),
+            // 收回由输入锁到点自己做（和发言、game.act 同一个看守），这一次不报进度、不延长；再垫一个稍晚的闹钟
+            let timing = EntryTiming::Hold(limits.method_hold + Duration::from_millis(500));
+            (Some(guard), Hold::Whole(lease), hands, None, timing)
+        } else {
+            // 不先拿锁。同一个插件的这个入口一个一个来（两句话不同时进虚拟麦克风）：排着的时候算进这一次的时限——最多排
+            // 一个工具默认时限，排掉的时间从总上限里扣；排的时候“停下”、调用方取消也不排了
+            let queued = Instant::now();
+            let turn = managed
+                .turns
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .entry(entry.as_str().to_string())
+                .or_default()
+                .clone();
+            managed
+                .pending
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(token.clone(), stop.clone());
+            let caller_cancel = call.cancel.clone();
+            let cancelled = async {
+                while !caller_cancel.is_cancelled() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            let got = tokio::select! {
+                got = turn.lock_owned() => Ok(got),
+                _ = stop.cancelled() => Err(MethodFailure::Stopped),
+                _ = cancelled => Err(MethodFailure::Stopped),
+                _ = tokio::time::sleep(limits.tool_timeout) => Err(MethodFailure::TimedOut),
+            };
+            let turn = match got {
+                Ok(turn) => turn,
+                Err(failure) => {
+                    unqueue();
+                    return Err(failure);
+                }
+            };
+            // 借按键、打字那一刻才拿锁：每次借都最多排 INPUT_LOCK_WAIT
+            let borrow = Borrow {
+                lock: ports.lock.clone(),
+                holder,
+                wait: INPUT_LOCK_WAIT,
+                until: queued + limits.tool_max,
+                cancel: call.cancel.clone(),
+                turn: Mutex::new(()),
+                held: Mutex::new(None),
+                revoked: Arc::new(Mutex::new(None)),
+            };
+            // 时限照工具调用的：默认时限、报进度延长，总上限扣掉排掉的时间
+            let timing = EntryTiming::Tool {
+                timeout: limits.tool_timeout,
+                max: limits.tool_max.saturating_sub(queued.elapsed()),
+            };
+            (
+                None,
+                Hold::Borrow(borrow),
+                Hands::new(ports.inject.clone()),
+                Some(turn),
+                timing,
+            )
         };
 
-        // 这一次：令牌、借出去的手；锁被收回时（到点、停下）令牌跟着作废
-        let lease = guard.lease().clone();
-        // 先登记松键、再登记“令牌作废”：收回时先把按着的键松完，等着的那一边才醒
-        let hands = Hands::leased(ports.inject.clone(), &lease);
-        let done = CancellationToken::new();
-        {
-            let done = done.clone();
-            lease.on_revoke(Arc::new(move || done.cancel()));
-        }
         let callback = Arc::new(Callback {
             entry: call.method.entry.clone(),
             game: call.game.clone(),
             hands,
-            lease: lease.clone(),
+            hold,
             done: done.clone(),
             stop: stop.clone(),
             foreground: ports.foreground.clone(),
@@ -509,9 +784,7 @@ impl PluginHost {
             Overdue,
         }
         let started = Instant::now();
-        // 收回由输入锁到点自己做（和发言、game.act 同一个看守）；这里再垫一个稍晚的闹钟，防看守没起来。收回、停下、闹钟
-        // 任何一个先到，连接那边就给插件发 `notifications/cancelled`
-        let overdue = hold + Duration::from_millis(500);
+        // 收回、停下、时限（[`EntryTiming`]）任何一个先到，连接那边就给插件发 `notifications/cancelled`
         let ended = match conn
             .call_tool_until(
                 tool,
@@ -519,7 +792,7 @@ impl PluginHost {
                 json!({ ENTRY_META: meta }),
                 &done,
                 &stop,
-                overdue,
+                timing,
             )
             .await
         {
@@ -529,25 +802,35 @@ impl PluginHost {
             None => Ended::Overdue,
         };
         // 先看收回的原因，再收尾
-        let revoked = lease.revoked();
+        let revoked = callback.revoked();
         if matches!(ended, Ended::Stopped | Ended::Overdue) && revoked.is_none() {
             // 停下 / 看守没到点：自己收回这一次（松开按着的键，之后再按都失败）
-            guard.revoke();
+            if let Some(guard) = &guard {
+                guard.revoke();
+            }
         }
         let revoked = revoked.or(match ended {
             Ended::Stopped => Some(RevokeReason::Revoked),
             Ended::Overdue => Some(RevokeReason::TimedOut),
             _ => None,
         });
-        // 令牌作废；正常结束时也松开它还按着的（经这一次锁：在路上的那一下按完才松，之后再按都失败）
+        // 令牌作废；正常结束时也松开它还按着的（经这一次锁：在路上的那一下按完才松，之后再按都失败），先松键再放锁
         done.cancel();
         managed
             .callbacks
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(&token);
-        guard.finish();
+        match guard {
+            Some(guard) => guard.finish(),
+            None => {
+                let callback = callback.clone();
+                let _ = tokio::task::spawn_blocking(move || callback.end_borrow()).await;
+            }
+        }
         watch.abort();
+        // 这个入口轮到下一个
+        drop(turn);
         // 发送窗口关上（守卫丢掉时要等一小段尾巴，放到阻塞线程里）
         let window = callback
             .window

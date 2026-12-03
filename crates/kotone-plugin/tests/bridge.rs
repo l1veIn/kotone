@@ -2615,3 +2615,506 @@ async fn the_send_window_guards_chat_callbacks(transport: Transport) {
     rig.close().await;
 }
 both!(the_send_window_guards_chat_callbacks);
+
+// ---------------------------------------------------------------- 游戏语音、读游戏聊天只在借原语那一刻拿锁（ADR 065，玩家 2026-12-02 定）
+
+/// 读游戏聊天的工具方法（宿主那边的清单末尾接上；工具还是那个照 steps 走的 `bridge-test.method`）。
+const READ_METHOD: &str = r#"
+[[methods]]
+name = "bridge-test.read"
+entry = "game_chat.read"
+games = ["farmsim"]
+tool = "bridge-test.method"
+"#;
+
+/// 工具时限照 Kotone 的默认（10 秒、总上限 60 秒），装上读聊天的方法：不先拿锁的回调按工具时限算。
+fn rig_entries(transport: Transport, limits: Limits) -> Rig {
+    rig_extra(
+        transport,
+        &[test_plugin::ID],
+        r#""on_demand""#,
+        READ_METHOD,
+        limits,
+    )
+}
+
+fn tool_limits() -> Limits {
+    Limits {
+        tool_timeout: Duration::from_secs(10),
+        tool_max: Duration::from_secs(60),
+        ..limits()
+    }
+}
+
+/// 等假发键发出第 `n` 下。
+async fn wait_sent(inject: &FakeInject, n: usize) {
+    let start = Instant::now();
+    while inject.sent().len() < n {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "等第 {n} 下：{:?}",
+            inject.sent()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// 游戏语音的回调 5 秒不借原语：不报超时、不占锁——同期发游戏聊天的回调（整段拿锁）马上拿到锁。
+async fn a_voice_callback_does_not_hold_the_lock(transport: Transport) {
+    let rig = rig_entries(transport, tool_limits());
+    let (lock, inject) = wire_input(&rig);
+    rig.call("whoami", json!({})).await;
+    let voice = method_named(&rig, "bridge-test/voice");
+    let host = rig.host.clone();
+    let start = Instant::now();
+    let running = tokio::spawn(async move {
+        host.call_method(voice_call(
+            voice,
+            "你好",
+            json!([{"op": "sleep", "ms": 5000}]),
+        ))
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(lock.holder(), None, "游戏语音的回调本身不拿锁");
+    // 同期另一个拿输入锁的：马上拿到
+    let chat = method_named(&rig, "bridge-test/chat_tool");
+    let mut call = entry_call(chat, json!([{"op": "press", "keys": "Enter"}]));
+    call.wait_until = Instant::now() + Duration::from_millis(200);
+    let asked = Instant::now();
+    rig.host.call_method(call).await.unwrap();
+    assert!(
+        asked.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert_eq!(inject.sent(), [key("press", "Enter")]);
+    // 5 秒后照常做完，没被 3 秒收回
+    let reply = running.await.unwrap().unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(4900));
+    assert_eq!(reply.structured.unwrap()["results"][0]["ok"], true);
+    assert_eq!(lock.holder(), None);
+    rig.close().await;
+}
+both!(a_voice_callback_does_not_hold_the_lock);
+
+/// 游戏语音的回调中途借按键：那一刻拿锁、按完放锁；按下不松的键没松完一直拿着锁（这时别人排不上），松了放；回调结束时还按着的
+/// 先松开、再放锁。
+async fn a_voice_callback_borrows_the_lock_per_primitive(transport: Transport) {
+    let rig = rig_entries(transport, tool_limits());
+    let (lock, inject) = wire_input(&rig);
+    rig.call("whoami", json!({})).await;
+    let voice = method_named(&rig, "bridge-test/voice");
+    let host = rig.host.clone();
+    let running = tokio::spawn(async move {
+        host.call_method(voice_call(
+            voice,
+            "你好",
+            json!([
+                {"op": "press", "keys": "P"},
+                {"op": "sleep", "ms": 400},
+                {"op": "down", "keys": "V"},
+                {"op": "sleep", "ms": 400},
+                {"op": "up", "keys": "V"},
+                {"op": "sleep", "ms": 400},
+                {"op": "down", "keys": "B"},
+                {"op": "sleep", "ms": 800},
+            ]),
+        ))
+        .await
+    });
+    let plugin_holds = |lock: &InputLock| {
+        lock.holder()
+            .is_some_and(|h| h.doing == InputUse::PluginMethod)
+    };
+    wait_sent(&inject, 1).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(lock.holder(), None, "按一下：按完放锁");
+    wait_sent(&inject, 2).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(plugin_holds(&lock), "按着 V：一直拿着锁");
+    wait_sent(&inject, 3).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(lock.holder(), None, "V 松了：放锁");
+    wait_sent(&inject, 4).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(plugin_holds(&lock), "按着 B：一直拿着锁");
+    // 按着的键没松时别人排不上
+    let chat = method_named(&rig, "bridge-test/chat_tool");
+    let mut call = entry_call(chat, json!([{"op": "press", "keys": "Enter"}]));
+    call.wait_until = Instant::now() + Duration::from_millis(150);
+    let error = rig.host.call_method(call).await.unwrap_err();
+    assert!(matches!(error, MethodFailure::Busy(_)), "{error:?}");
+    assert!(error.to_string().contains("插件正在操作游戏"), "{error}");
+    let reply = running.await.unwrap().unwrap();
+    let out = reply.structured.unwrap();
+    for (i, result) in out["results"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(result["ok"], true, "{i}: {out}");
+    }
+    assert_eq!(
+        inject.sent(),
+        [
+            key("press", "P"),
+            key("down", "V"),
+            key("up", "V"),
+            key("down", "B"),
+            key("up", "B"),
+        ],
+        "结束时还按着的 B 松开了"
+    );
+    assert_eq!(lock.holder(), None, "松完键放锁");
+    rig.close().await;
+}
+both!(a_voice_callback_borrows_the_lock_per_primitive);
+
+/// 读游戏聊天的回调也不受 3 秒上限（3.5 秒照常做完）；过了工具时限照样收回：回执“插件方法超时”、给插件发取消、按着的键松开、
+/// 令牌作废。
+async fn a_chat_read_callback_follows_the_tool_timeout(transport: Transport) {
+    let rig = rig_entries(
+        transport,
+        Limits {
+            tool_timeout: Duration::from_secs(4),
+            tool_max: Duration::from_secs(60),
+            ..limits()
+        },
+    );
+    let (lock, inject) = wire_input(&rig);
+    rig.call("whoami", json!({})).await;
+    let read = method_named(&rig, "bridge-test/read");
+    assert_eq!(read.entry, kotone_core::output::method::GAME_CHAT_READ);
+    let reply = rig
+        .host
+        .call_method(entry_call(
+            read.clone(),
+            json!([{"op": "sleep", "ms": 3500}]),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(reply.structured.unwrap()["results"][0]["ok"], true);
+    let start = Instant::now();
+    let error = rig
+        .host
+        .call_method(entry_call(
+            read,
+            json!([{"op": "down", "keys": "W"}, {"op": "stall", "ms": 6000, "keys": "Q"}]),
+        ))
+        .await
+        .unwrap_err();
+    let took = start.elapsed();
+    assert_eq!(error, MethodFailure::TimedOut);
+    assert_eq!(error.to_string(), "插件方法超时");
+    assert!(
+        took >= Duration::from_millis(3900) && took < Duration::from_millis(5000),
+        "工具时限（4 秒）到了收回：{took:?}"
+    );
+    assert_eq!(
+        inject.sent(),
+        [key("down", "W"), key("up", "W")],
+        "按着的 W 松开了"
+    );
+    assert_eq!(lock.holder(), None);
+    // 不理取消的那个任务醒了拿旧令牌按 Q：拒绝
+    rig.wait_log("stall: not_here").await;
+    assert_eq!(inject.sent().len(), 2);
+    assert_eq!(rig.status(), Status::Running);
+    rig.close().await;
+}
+both!(a_chat_read_callback_follows_the_tool_timeout);
+
+/// 借原语时锁被别人占着：排队（每次借都按 `INPUT_LOCK_WAIT`，5 秒，不看入口的 `wait_until`），排上了照按；排不上回
+/// `unavailable`“键盘被占着”，没按出去；不用锁的原语照用。
+async fn a_borrow_queues_for_the_lock(transport: Transport) {
+    let rig = rig_entries(transport, tool_limits());
+    let (lock, inject) = wire_input(&rig);
+    rig.call("whoami", json!({})).await;
+    let voice = method_named(&rig, "bridge-test/voice");
+    let other = lock
+        .acquire_for(InputHolder::new(
+            Caller::companion(),
+            InputUse::GameAct { actions: 1 },
+        ))
+        .unwrap();
+    // 排不上
+    let mut call = voice_call(
+        voice.clone(),
+        "你好",
+        json!([{"op": "press", "keys": "V"}, {"op": "fg"}]),
+    );
+    // 入口给的排锁期限早就过了，每次借照样排满 5 秒
+    call.wait_until = Instant::now();
+    let start = Instant::now();
+    let reply = rig.host.call_method(call).await.unwrap();
+    let took = start.elapsed();
+    assert!(
+        took >= Duration::from_millis(4900) && took < Duration::from_secs(7),
+        "{took:?}"
+    );
+    let out = reply.structured.unwrap();
+    assert_eq!(out["results"][0]["error"], "unavailable", "{out}");
+    let message = out["results"][0]["message"].as_str().unwrap();
+    assert!(message.contains("键盘被占着"), "{message}");
+    assert!(message.contains("她正在操作游戏"), "{message}");
+    assert_eq!(out["results"][1]["ok"], true, "看前台不用锁：{out}");
+    assert!(inject.sent().is_empty(), "没按出去");
+    // 排着的时候别人放了：轮到就按
+    let call = voice_call(voice, "你好", json!([{"op": "press", "keys": "V"}]));
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        drop(other);
+    });
+    let reply = rig.host.call_method(call).await.unwrap();
+    release.await.unwrap();
+    assert_eq!(reply.structured.unwrap()["results"][0]["ok"], true);
+    assert_eq!(inject.sent(), [key("press", "V")]);
+    assert_eq!(lock.holder(), None);
+    rig.close().await;
+}
+both!(a_borrow_queues_for_the_lock);
+
+/// 不先拿锁的回调照样能马上收回：“停下”（宿主的 `stop_methods`）、地基收回输入锁（按着键、借着锁时）、调用方自己取消——回执
+/// “被停下”，按着的键先松开、再放锁，令牌作废。
+async fn stop_revokes_a_lockless_callback(transport: Transport) {
+    let rig = rig_entries(transport, tool_limits());
+    let (lock, inject) = wire_input(&rig);
+    rig.call("whoami", json!({})).await;
+    let voice = method_named(&rig, "bridge-test/voice");
+    for (round, how) in ["stop_methods", "lock.revoke", "cancel"]
+        .into_iter()
+        .enumerate()
+    {
+        let call = voice_call(
+            voice.clone(),
+            "你好",
+            json!([{"op": "down", "keys": "V"}, {"op": "sleep", "ms": 5000}]),
+        );
+        let cancel = call.cancel.clone();
+        let host = rig.host.clone();
+        let running = tokio::spawn(async move { host.call_method(call).await });
+        wait_sent(&inject, round * 2 + 1).await;
+        let stopped_at = Instant::now();
+        match how {
+            "stop_methods" => {
+                rig.host.stop_methods("测试按了停下");
+            }
+            "lock.revoke" => {
+                lock.revoke();
+            }
+            _ => cancel.cancel(),
+        }
+        let error = running.await.unwrap().unwrap_err();
+        assert_eq!(error, MethodFailure::Stopped, "{how}");
+        assert!(
+            stopped_at.elapsed() < Duration::from_secs(1),
+            "{how}：马上停"
+        );
+        assert_eq!(inject.sent().last(), Some(&key("up", "V")), "{how}：松开了");
+        assert_eq!(lock.holder(), None, "{how}");
+    }
+    // 没借着锁的时候停下：一样马上收回，留在后台的那一下借不到
+    let call = voice_call(
+        voice,
+        "你好",
+        json!([{"op": "late", "keys": "Q", "ms": 300}, {"op": "sleep", "ms": 5000}]),
+    );
+    let cancel = call.cancel.clone();
+    let host = rig.host.clone();
+    let running = tokio::spawn(async move { host.call_method(call).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let cancelled_at = Instant::now();
+    cancel.cancel();
+    assert_eq!(running.await.unwrap().unwrap_err(), MethodFailure::Stopped);
+    assert!(cancelled_at.elapsed() < Duration::from_millis(500));
+    rig.wait_log("late: not_here").await;
+    assert_eq!(inject.sent().len(), 6);
+    rig.close().await;
+}
+both!(stop_revokes_a_lockless_callback);
+
+/// 065 第 3a 期审查：拿着锁的是另一个入口回调（守卫在阻塞线程池里拿、跨 await 留着），借按键照样排队——不会因为分到同一条池
+/// 线程被当成重入、马上回“占着”。持有者 300 毫秒后放，借的那一下约 300 毫秒后按出去。持有者两种：正在进行的发聊天回调（整段
+/// 拿锁）、按着键的游戏语音回调（借的锁）。
+async fn a_borrow_queues_behind_another_callback(transport: Transport) {
+    let rig = rig_entries(transport, tool_limits());
+    let (lock, inject) = wire_input(&rig);
+    rig.call("whoami", json!({})).await;
+    let chat = method_named(&rig, "bridge-test/chat_tool");
+    let voice = method_named(&rig, "bridge-test/voice");
+    let read = method_named(&rig, "bridge-test/read");
+    for holder in ["chat_tool", "voice"] {
+        let before = inject.sent().len();
+        let host = rig.host.clone();
+        let holding = match holder {
+            "chat_tool" => entry_call(
+                chat.clone(),
+                json!([{"op": "press", "keys": "Enter"}, {"op": "sleep", "ms": 300}]),
+            ),
+            _ => voice_call(
+                voice.clone(),
+                "你好",
+                json!([{"op": "down", "keys": "V"}, {"op": "sleep", "ms": 300}]),
+            ),
+        };
+        let running = tokio::spawn(async move { host.call_method(holding).await });
+        wait_sent(&inject, before + 1).await;
+        assert!(lock.holder().is_some(), "{holder}：拿着锁");
+        let start = Instant::now();
+        let reply = rig
+            .host
+            .call_method(entry_call(
+                read.clone(),
+                json!([{"op": "press", "keys": "R"}]),
+            ))
+            .await
+            .unwrap();
+        let took = start.elapsed();
+        let out = reply.structured.unwrap();
+        assert_eq!(out["results"][0]["ok"], true, "{holder}：排上了：{out}");
+        assert!(
+            took >= Duration::from_millis(200) && took < Duration::from_secs(2),
+            "{holder}：约 300 毫秒后按出去：{took:?}"
+        );
+        running.await.unwrap().unwrap();
+        let sent = inject.sent();
+        assert_eq!(sent.last(), Some(&key("press", "R")), "{holder}：{sent:?}");
+        assert_eq!(lock.holder(), None);
+    }
+    rig.close().await;
+}
+both!(a_borrow_queues_behind_another_callback);
+
+/// 同一个插件的游戏语音回调一个一个来（两句话不同时进虚拟麦克风），别的入口不受影响；排着的时间算进这一次的时限——排得比工具
+/// 默认时限还久就回“插件方法超时”，不回调插件。
+async fn lockless_callbacks_take_turns_per_entry(transport: Transport) {
+    let rig = rig_entries(
+        transport,
+        Limits {
+            tool_timeout: Duration::from_millis(1000),
+            tool_max: Duration::from_secs(60),
+            ..limits()
+        },
+    );
+    let (_lock, _inject) = wire_input(&rig);
+    rig.call("whoami", json!({})).await;
+    let voice = method_named(&rig, "bridge-test/voice");
+    let read = method_named(&rig, "bridge-test/read");
+    let say = |text: &str| {
+        let host = rig.host.clone();
+        let call = voice_call(voice.clone(), text, json!([{"op": "sleep", "ms": 400}]));
+        tokio::spawn(async move {
+            let reply = host.call_method(call).await;
+            (reply, Instant::now())
+        })
+    };
+    let start = Instant::now();
+    let first = say("一");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let second = say("二");
+    // 别的入口不排在它们后面
+    let reply = rig
+        .host
+        .call_method(entry_call(
+            read.clone(),
+            json!([{"op": "sleep", "ms": 100}]),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        start.elapsed() < Duration::from_millis(350),
+        "读聊天不等游戏语音：{:?}",
+        start.elapsed()
+    );
+    assert_eq!(reply.structured.unwrap()["results"][0]["ok"], true);
+    let (first, first_at) = first.await.unwrap();
+    let (second, second_at) = second.await.unwrap();
+    first.unwrap();
+    second.unwrap();
+    assert!(
+        second_at.duration_since(start) >= Duration::from_millis(780),
+        "第二句等第一句说完：{:?}",
+        second_at.duration_since(start)
+    );
+    assert!(second_at >= first_at);
+    // 排得比工具默认时限（1 秒）久：超时，不回调插件
+    let host = rig.host.clone();
+    let long = voice_call(
+        voice.clone(),
+        "长",
+        json!([{"op": "busy", "ms": 1600, "every": 200}]),
+    );
+    let running = tokio::spawn(async move { host.call_method(long).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let queued = Instant::now();
+    let error = rig
+        .host
+        .call_method(voice_call(
+            voice,
+            "等不及",
+            json!([{"op": "press", "keys": "X"}]),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(error, MethodFailure::TimedOut);
+    let took = queued.elapsed();
+    assert!(
+        took >= Duration::from_millis(950) && took < Duration::from_millis(1500),
+        "{took:?}"
+    );
+    running.await.unwrap().unwrap();
+    rig.close().await;
+}
+both!(lockless_callbacks_take_turns_per_entry);
+
+/// 这两个入口的回调时限按工具时限算：默认时限 1 秒、插件每 300 毫秒报一次进度，跑 2 秒照常做完；总上限 1.5 秒时回“插件方法
+/// 超时”。
+async fn lockless_callbacks_extend_on_progress(transport: Transport) {
+    let busy = json!([{"op": "busy", "ms": 2000, "every": 300}]);
+    let rig = rig_entries(
+        transport,
+        Limits {
+            tool_timeout: Duration::from_millis(1000),
+            tool_max: Duration::from_secs(60),
+            ..limits()
+        },
+    );
+    let (_lock, _inject) = wire_input(&rig);
+    rig.call("whoami", json!({})).await;
+    for id in ["bridge-test/voice", "bridge-test/read"] {
+        let method = method_named(&rig, id);
+        let start = Instant::now();
+        let reply = rig
+            .host
+            .call_method(voice_call(method, "你好", busy.clone()))
+            .await
+            .unwrap_or_else(|e| panic!("{id}：{e}"));
+        assert!(start.elapsed() >= Duration::from_millis(1900), "{id}");
+        assert_eq!(reply.structured.unwrap()["results"][0]["ok"], true, "{id}");
+    }
+    rig.close().await;
+    let rig = rig_entries(
+        transport,
+        Limits {
+            tool_timeout: Duration::from_millis(1000),
+            tool_max: Duration::from_millis(1500),
+            ..limits()
+        },
+    );
+    let (_lock, _inject) = wire_input(&rig);
+    rig.call("whoami", json!({})).await;
+    for id in ["bridge-test/voice", "bridge-test/read"] {
+        let method = method_named(&rig, id);
+        let start = Instant::now();
+        let error = rig
+            .host
+            .call_method(voice_call(method, "你好", busy.clone()))
+            .await
+            .unwrap_err();
+        let took = start.elapsed();
+        assert_eq!(error, MethodFailure::TimedOut, "{id}");
+        assert!(
+            took >= Duration::from_millis(1400) && took < Duration::from_millis(2000),
+            "{id}：{took:?}"
+        );
+    }
+    rig.close().await;
+}
+both!(lockless_callbacks_extend_on_progress);

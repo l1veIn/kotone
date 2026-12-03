@@ -7,7 +7,8 @@
 //!
 //! 第 3 期（入口回调和共享资源）：插件清单的 `[[methods]]` 经 [`methods`] 接进地基的方法挑选（`game_chat.send` 的入口
 //! 在 `lib.rs` 里接 [`methods`] 和 [`EntryCallback`]，`game_voice.say`、`game_chat.read` 经 `foundation::output::methods::current`）；
-//! 工具类方法经 [`call_method`] 在输入锁下回调（电脑操作是地基那一份：同一把输入锁、`WindowsInject`、前台）；声明的屏幕区域经
+//! 工具类方法经 [`call_method`] 回调（电脑操作是地基那一份：同一把输入锁、`WindowsInject`、前台；`game_chat.send` 在输入锁下
+//! 回调，`game_voice.say`、`game_chat.read` 借按键那一刻才拿锁）；声明的屏幕区域经
 //! [`avoid_zones`] 成为覆盖层的默认避让区。
 //!
 //! **内置插件**第 4 步（ADR 068 / 069）一个个迁过来：登记在 [`builtin`]（清单、怎么建服务、工具的副作用标记），编进 Kotone、
@@ -700,7 +701,8 @@ pub fn hosts(plugin: &str) -> bool {
     host().is_some_and(|h| h.manifest(plugin).is_some())
 }
 
-/// 入口回调（ADR 065）：拿输入锁、回调插件的工具方法，3 秒硬上限。
+/// 入口回调（ADR 065）：回调插件的工具方法（`game_chat.send` 先拿输入锁、3 秒硬上限；`game_voice.say`、`game_chat.read` 借按键
+/// 那一刻才拿锁、按工具时限）。
 pub async fn call_method(call: MethodCall) -> Result<MethodReply, MethodFailure> {
     match host() {
         Some(host) => host.call_method(call).await,

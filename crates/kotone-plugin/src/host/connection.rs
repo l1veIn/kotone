@@ -27,7 +27,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::entry::{self, Callback};
+use super::entry::{self, Callback, Op, Refused};
 use super::{CallError, Launch, Limits, Managed, Shared, SourceState, ToolOutcome};
 use crate::bridge::{
     self, method, CompanionAudible, Cookie, DesktopOpenParams, Dirs, DownloadParams,
@@ -40,7 +40,6 @@ use crate::bridge::{
 };
 use crate::manifest::ResourceKind;
 use crate::state_writes::{Due, Offer, Write};
-use kotone_core::computer::input::Input;
 
 /// 一条连上的插件。
 pub(crate) struct Connection {
@@ -698,20 +697,25 @@ impl BridgeHandler {
         entry::callback_of(&self.managed, token).ok_or_else(|| {
             bridge_error(
                 ErrorKind::NotHere,
-                "按键、打字这些只在入口回调这一次调用期间能用：令牌不对，或者这一次已经结束、超时（3 秒）、被停下了",
+                "按键、打字这些只在入口回调这一次调用期间能用：令牌不对，或者这一次已经结束、超时、被停下了",
             )
         })
     }
 
-    /// 借给入口回调的按键原语的结果：被收回（超时、停下）以后再按是 `not_here`，发不出去是 `unavailable`。
-    fn pressed(callback: &Callback, result: Result<(), String>) -> Result<CustomResult, ErrorData> {
+    /// 借给入口回调的按键原语的结果：这一次结束了、被收回（超时、停下）以后再按是 `not_here`；借的那一刻排输入锁没排上
+    /// （“键盘被占着”）、发不出去是 `unavailable`。
+    fn pressed(result: Result<(), Refused>) -> Result<CustomResult, ErrorData> {
         match result {
             Ok(()) => empty(),
-            Err(why) if callback.lease.revoked().is_some() => Err(bridge_error(
+            Err(Refused::Gone(why)) => Err(bridge_error(
                 ErrorKind::NotHere,
                 format!("这一次入口回调的键盘{why}，没按出去的不补"),
             )),
-            Err(why) => Err(bridge_error(ErrorKind::Unavailable, why)),
+            Err(Refused::Busy(busy)) => Err(bridge_error(
+                ErrorKind::Unavailable,
+                format!("键盘被占着：{busy}"),
+            )),
+            Err(Refused::Failed(why)) => Err(bridge_error(ErrorKind::Unavailable, why)),
         }
     }
 
@@ -722,7 +726,7 @@ impl BridgeHandler {
             .map_err(|why| bridge_error(ErrorKind::Denied, why))
     }
 
-    fn input_key(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
+    async fn input_key(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
         let p: InputKeyParams = params(request)?;
         let callback = self.callback(&p.token)?;
         // 键名规矩在标准侧（`bridge::key_known`，假宿主也用它）；发键那一处也得认识
@@ -736,17 +740,15 @@ impl BridgeHandler {
             ));
         }
         self.permit_input(&callback, "input.key")?;
-        callback.guard_send();
-        let hands = &callback.hands;
-        let result = match p.action {
-            KeyAction::Press => hands.send(Input::KeyPress { keys: p.keys }),
-            KeyAction::Down => hands.key_down(&p.keys),
-            KeyAction::Up => hands.key_up(&p.keys),
+        let op = match p.action {
+            KeyAction::Press => Op::Press(p.keys),
+            KeyAction::Down => Op::Down(p.keys),
+            KeyAction::Up => Op::Up(p.keys),
         };
-        Self::pressed(&callback, result)
+        Self::pressed(callback.input(op).await)
     }
 
-    fn input_type(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
+    async fn input_type(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
         let p: InputTypeParams = params(request)?;
         let callback = self.callback(&p.token)?;
         if p.text.is_empty() || p.text.chars().count() > bridge::MAX_TYPE_CHARS {
@@ -756,9 +758,7 @@ impl BridgeHandler {
             ));
         }
         self.permit_input(&callback, "input.type")?;
-        callback.guard_send();
-        let result = callback.hands.send(Input::Type { text: p.text });
-        Self::pressed(&callback, result)
+        Self::pressed(callback.input(Op::Type(p.text)).await)
     }
 
     async fn input_wait(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
@@ -901,8 +901,8 @@ impl BridgeHandler {
                     in_use: services.microphone_in_use(),
                 })
             }
-            method::INPUT_KEY => self.input_key(&request),
-            method::INPUT_TYPE => self.input_type(&request),
+            method::INPUT_KEY => self.input_key(&request).await,
+            method::INPUT_TYPE => self.input_type(&request).await,
             method::INPUT_WAIT => self.input_wait(&request).await,
             method::INPUT_FOREGROUND => self.input_foreground(&request),
             method::SCREEN_OCR => self.screen_ocr(&request).await,
@@ -1117,8 +1117,8 @@ impl Connection {
         tool_outcome(handle.await_response().await)
     }
 
-    /// 入口回调调插件的工具（[`super::PluginHost::call_method`]）：`_meta` 里带这一次的令牌；`revoked`（锁被收回）、`stop`
-    /// （停下）、`max` 任何一个先到，就给插件发 `notifications/cancelled`、返回 None（不等插件）。
+    /// 入口回调调插件的工具（[`super::PluginHost::call_method`]）：`_meta` 里带这一次的令牌；`revoked`（锁被收回、这一次结束）、
+    /// `stop`（停下）、闹钟（[`EntryTiming`]）任何一个先到，就给插件发 `notifications/cancelled`、返回 None（不等插件）。
     pub(crate) async fn call_tool_until(
         &self,
         name: &str,
@@ -1126,7 +1126,7 @@ impl Connection {
         meta: Value,
         revoked: &CancellationToken,
         stop: &CancellationToken,
-        max: Duration,
+        timing: EntryTiming,
     ) -> Option<Result<ToolOutcome, CallError>> {
         let mut params = CallToolRequestParams::new(name.to_string());
         match arguments {
@@ -1139,11 +1139,20 @@ impl Connection {
             }
         }
         let meta: RequestMetaObject = serde_json::from_value(meta).unwrap_or_default();
+        let (options, max) = match timing {
+            EntryTiming::Tool { timeout, max } => (
+                PeerRequestOptions::with_timeout(timeout.min(max))
+                    .reset_timeout_on_progress()
+                    .with_max_total_timeout(max),
+                max + Duration::from_millis(500),
+            ),
+            EntryTiming::Hold(max) => (PeerRequestOptions::no_options(), max),
+        };
         let handle = match self
             .peer
             .send_request_with_option(
                 ClientRequest::CallToolRequest(CallToolRequest::new(params)),
-                PeerRequestOptions::no_options().with_meta(meta),
+                options.with_meta(meta),
             )
             .await
         {
@@ -1164,6 +1173,15 @@ impl Connection {
         let _ = self.peer.send_notification(note.into()).await;
         None
     }
+}
+
+/// 入口回调这一次的时限（[`Connection::call_tool_until`]）。
+pub(crate) enum EntryTiming {
+    /// 整段拿锁的（`game_chat.send`）：不报进度、不延长，只看这个闹钟（比持锁上限稍晚，收回由输入锁到点自己做）。
+    Hold(Duration),
+    /// 不先拿锁的（`game_voice.say`、`game_chat.read`）：照工具调用的时限（默认时限 `timeout`、报进度延长、总上限 `max`，到时
+    /// 回 [`CallError::Timeout`]），再垫一个比总上限稍晚的闹钟。
+    Tool { timeout: Duration, max: Duration },
 }
 
 /// 工具调用的回应 → [`ToolOutcome`]。

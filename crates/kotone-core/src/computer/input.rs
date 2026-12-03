@@ -236,6 +236,12 @@ impl Hands {
         })
     }
 
+    /// 还有按下没松的键或鼠标键（插件方法只在借的那一刻拿锁时，按着的没松完就一直拿着那一次锁，ADR 065）。
+    pub fn holding(&self) -> bool {
+        !self.inner.held_keys.lock().unwrap().is_empty()
+            || !self.inner.held_buttons.lock().unwrap().is_empty()
+    }
+
     /// 松开所有按住的键（倒着松）与鼠标键。拿着锁时经那一次（已经被收回的话，收回时已经松过了）。
     pub fn release_all(&self) {
         let _ = self.guarded(|inner| {

@@ -508,6 +508,16 @@ async fn step(ctx: &Context, entry: Option<&EntryCall>, token: &str, step: &Valu
             Ok((pcm, rate)) => json!({"ok": true, "samples": pcm.len(), "rate": rate}),
             Err(e) => kind(&e),
         },
+        // 忙 ms 毫秒，每 every 毫秒报一次进度（`notifications/progress`）
+        "busy" => {
+            let every = Duration::from_millis(arg(step, "every").as_u64().unwrap_or(300));
+            let start = std::time::Instant::now();
+            while start.elapsed() < Duration::from_millis(ms) {
+                tokio::time::sleep(every).await;
+                ctx.progress("还在忙").await;
+            }
+            json!({"ok": true})
+        }
         // 插件自己睡（卡住不回）
         "sleep" => {
             tokio::time::sleep(Duration::from_millis(ms)).await;

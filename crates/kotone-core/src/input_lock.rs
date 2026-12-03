@@ -291,7 +291,8 @@ impl Lease {
 struct Held {
     ticket: u64,
     who: InputHolder,
-    thread: ThreadId,
+    /// 在哪条线程拿的（防同一线程重入）；守卫要跨 `await` 留着的（[`InputLock::acquire_detached`]）不记。
+    thread: Option<ThreadId>,
     lease: Arc<Lease>,
     until: Instant,
 }
@@ -494,11 +495,35 @@ impl InputLock {
         cancelled: &dyn Fn() -> bool,
         limit: Duration,
     ) -> Result<InputGuard, LockError> {
-        let started = Instant::now();
         let me = std::thread::current().id();
+        self.acquire_as(who, deadline, cancelled, limit, Some(me))
+    }
+
+    /// 同 [`acquire_limited`](Self::acquire_limited)，但**不按线程防重入**：给守卫要跨 `await` 留着、在阻塞线程池里拿锁的
+    /// 调用方（插件宿主的入口回调，ADR 065）。池线程还回去以后会被别的任务再用，按线程号会把下一个排队的错当成重入、马上回
+    /// `Busy`；这里拿到的那一次不记线程，下一个照常排队。调用方自己保证不在拿着时再拿（会等到截止时间）。
+    pub fn acquire_detached(
+        self: &Arc<Self>,
+        who: InputHolder,
+        deadline: Instant,
+        cancelled: &dyn Fn() -> bool,
+        limit: Duration,
+    ) -> Result<InputGuard, LockError> {
+        self.acquire_as(who, deadline, cancelled, limit, None)
+    }
+
+    fn acquire_as(
+        self: &Arc<Self>,
+        who: InputHolder,
+        deadline: Instant,
+        cancelled: &dyn Fn() -> bool,
+        limit: Duration,
+        me: Option<ThreadId>,
+    ) -> Result<InputGuard, LockError> {
+        let started = Instant::now();
         let mut state = locked(&self.state);
         if let Some(held) = &state.holder {
-            if held.thread == me {
+            if me.is_some() && held.thread == me {
                 // 不可重入：同一线程再拿会把自己锁死，直接说占着
                 return Err(LockError::Busy(InputBusy {
                     holder: Some(held.who.clone()),
@@ -841,6 +866,54 @@ mod tests {
         };
         assert_eq!(busy.holder, Some(act()));
         assert!(started.elapsed() < Duration::from_millis(50));
+    }
+
+    /// 065 第 3a 期审查：守卫跨 `await` 留着、在阻塞线程池里拿锁的（插件宿主的入口回调）不按线程防重入——同一条池线程上
+    /// 后来的那一次照常排队，前一次放了就轮到（不是马上 `Busy`）。按线程防重入的老路不变（上一条）。
+    #[test]
+    fn detached_holds_do_not_look_like_reentry_on_a_reused_thread() {
+        let lock = InputLock::new();
+        let plugin = || InputHolder::new(Caller::companion(), InputUse::PluginMethod);
+        // 一条“池线程”：先拿一次（守卫交出去留着），再在同一条线程上排第二次
+        let (jobs, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        std::thread::spawn(move || {
+            for job in rx {
+                job();
+            }
+        });
+        let (first_tx, first_rx) = std::sync::mpsc::channel();
+        {
+            let lock = lock.clone();
+            jobs.send(Box::new(move || {
+                let guard = lock
+                    .acquire_detached(plugin(), soon(1_000), &|| false, Duration::from_secs(10))
+                    .unwrap();
+                first_tx.send(guard).unwrap();
+            }))
+            .unwrap();
+        }
+        let first = first_rx.recv().unwrap();
+        let (second_tx, second_rx) = std::sync::mpsc::channel();
+        let started = Instant::now();
+        {
+            let lock = lock.clone();
+            jobs.send(Box::new(move || {
+                let second = lock
+                    .acquire_detached(plugin(), soon(2_000), &|| false, Duration::from_secs(10))
+                    .map(drop);
+                second_tx.send(second).unwrap();
+            }))
+            .unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        drop(first);
+        assert_eq!(second_rx.recv().unwrap(), Ok(()), "排队等到了");
+        assert!(
+            started.elapsed() >= Duration::from_millis(280),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(lock.holder(), None);
     }
 
     /// ADR 057：“谁”换成调用方以后，排不上时说的话和以前一样。

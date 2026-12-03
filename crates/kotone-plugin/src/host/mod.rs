@@ -9,7 +9,8 @@
 //!   凭据（`<id>:<名字>`，只能读写自己的）；数据目录；下载、登录小窗、伙伴出声状态（经 [`Services`] 注入，外壳实现）；
 //!   合成只在入口回调里能用；`elicitation/create` 映射到“问玩家”；`notifications/message` 收进插件日志。
 //! - **入口回调和共享资源**（第 3 期，[`entry`]）：清单 `[[methods]]` 登记进地基的方法挑选（[`PluginHost::methods`]），
-//!   工具类方法在输入锁下回调、借原语、3 秒硬上限（[`PluginHost::call_method`]）；`[[resources]]` 声明了才给
+//!   工具类方法回调、借原语（`game_chat.send` 在输入锁下回调、3 秒硬上限；`game_voice.say`、`game_chat.read` 借按键那一刻
+//!   才拿锁、按工具时限，[`PluginHost::call_method`]）；`[[resources]]` 声明了才给
 //!   （[`PluginHost::resources`]、[`PluginHost::avoid_zones`]）。
 //! - **生命周期**：启动时机三选一（[`crate::Start`]）；六种状态（[`Status`]）；崩了按 1、5、30 秒退避重启，10 分钟内崩
 //!   3 次标“出错”并停下；不在线时工具立刻返回“插件没在运行”；关闭先关输入、等 3 秒再强杀；接 ADR 062 的“停下”
@@ -699,6 +700,9 @@ pub(crate) struct Managed {
     callbacks: Mutex<HashMap<String, Arc<entry::Callback>>>,
     /// 正在排输入锁的入口回调（令牌 → 取消它就不排了）。
     pending: Mutex<HashMap<String, CancellationToken>>,
+    /// 不先拿锁的入口回调（`game_voice.say`、`game_chat.read`）按入口一个一个来（入口 → 轮次）：同一个插件的两句话不同时进
+    /// 虚拟麦克风。
+    turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// 这一次登记的编号（同一个 id 拿掉再登记，编号不同：[`PluginHost::remove_registration`] 只拿掉自己那一份）。
     serial: u64,
     /// 观察项什么时候能查。
@@ -1010,6 +1014,7 @@ impl PluginHost {
             asking: Mutex::new(None),
             callbacks: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
+            turns: Mutex::new(HashMap::new()),
             serial: self
                 .shared
                 .serial

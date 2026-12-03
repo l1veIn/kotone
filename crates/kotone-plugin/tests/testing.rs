@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use kotone_plugin::bridge::{method, ErrorKind, KeyAction};
 use kotone_plugin::sdk::{Context, LogLevel, PluginServer, ToolError, ToolOutput};
-use kotone_plugin::testing::{Fake, FakeHost, Lent, TIMED_OUT};
+use kotone_plugin::testing::{Fake, FakeHost, Lent, KEYBOARD_BUSY, TIMED_OUT};
 use serde_json::{json, Value};
 
 const MANIFEST: &str = r#"
@@ -126,8 +126,18 @@ async fn entry_method(ctx: Context, args: Value) -> Result<ToolOutput, ToolError
             bridge.log(LogLevel::Warning, format!("late: {what}")).await;
         });
     }
-    let sleep = args["sleep"].as_u64().unwrap_or(0);
-    tokio::time::sleep(Duration::from_millis(sleep)).await;
+    let sleep = Duration::from_millis(args["sleep"].as_u64().unwrap_or(0));
+    // progress_ms：睡的时候每这么久报一次进度
+    match args["progress_ms"].as_u64().map(Duration::from_millis) {
+        Some(every) => {
+            let start = Instant::now();
+            while start.elapsed() < sleep {
+                tokio::time::sleep(every).await;
+                ctx.progress("还在睡").await;
+            }
+        }
+        None => tokio::time::sleep(sleep).await,
+    }
     Ok(ToolOutput::json(json!({"token": entry.token()})))
 }
 
@@ -992,5 +1002,231 @@ async fn game_chat_only_inside_a_tool_that_types_into_games() {
     let out = bridge_call(&host, method::GAME_CHAT_SEND, send).await;
     assert_eq!(out, json!({"error": "denied"}), "{out}");
     assert!(host.game_chat_calls().is_empty());
+    host.close().await;
+}
+
+// ---------------------------------------------------------------- 游戏语音、读游戏聊天只在借原语那一刻拿锁（和 Kotone 一样）
+
+/// 读游戏聊天的方法（接在清单末尾）。
+const READ_METHOD: &str = r#"
+[[methods]]
+name = "probe.read"
+entry = "game_chat.read"
+games = ["farmsim"]
+tool = "probe.method"
+"#;
+
+fn entries_server() -> PluginServer {
+    server_from(&format!("{MANIFEST}{READ_METHOD}"))
+}
+
+fn step(name: &str, params: Value) -> Value {
+    json!({"method": name, "params": params})
+}
+
+/// 游戏语音的回调不先拿锁、不受持锁上限：等得比持锁上限久照样做完，同期发游戏聊天的回调马上拿到锁。
+#[tokio::test]
+async fn voice_callbacks_do_not_hold_the_lock() {
+    let host = FakeHost::start_with(
+        entries_server(),
+        Fake {
+            method_hold: Duration::from_millis(300),
+            lock_wait: Duration::from_millis(100),
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let voice = host.call_method(
+        "probe.voice",
+        json!({"text": "集合", "steps": [step(method::INPUT_WAIT, json!({"ms": 600}))]}),
+    );
+    let chat = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        host.call_method(
+            "probe.chat",
+            json!({"steps": [step(method::INPUT_KEY, json!({"keys": "Enter"}))]}),
+        )
+        .await
+    };
+    let (voice, chat) = tokio::join!(voice, chat);
+    assert_eq!(voice.unwrap().structured.unwrap()["results"], json!(["ok"]));
+    assert_eq!(chat.unwrap().structured.unwrap()["results"], json!(["ok"]));
+    host.close().await;
+}
+
+/// 游戏语音的回调按下不松的键：没松完一直拿着锁（这时整段拿锁的排不上，回“键盘被占着”）；结束时替它松开。借按键时锁被
+/// 整段拿锁的回调占着：排队，排不上回 `unavailable`。
+#[tokio::test]
+async fn voice_callbacks_borrow_the_lock_per_primitive() {
+    let host = FakeHost::start_with(
+        entries_server(),
+        Fake {
+            lock_wait: Duration::from_millis(100),
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let voice = host.call_method(
+        "probe.voice",
+        json!({"text": "集合", "steps": [
+            step(method::INPUT_KEY, json!({"keys": "V", "action": "down"})),
+            step(method::INPUT_WAIT, json!({"ms": 500})),
+        ]}),
+    );
+    let chat = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        host.call_method(
+            "probe.chat",
+            json!({"steps": [step(method::INPUT_KEY, json!({"keys": "Enter"}))]}),
+        )
+        .await
+    };
+    let (voice, chat) = tokio::join!(voice, chat);
+    assert_eq!(
+        voice.unwrap().structured.unwrap()["results"],
+        json!(["ok", "ok"])
+    );
+    let busy = chat.unwrap_err();
+    assert!(busy.starts_with(KEYBOARD_BUSY), "{busy}");
+    assert!(host.lent().contains(&Lent::Released { keys: "V".into() }));
+    // 反过来：发聊天的回调整段拿着锁，游戏语音借按键排不上
+    host.clear();
+    let chat = host.call_method("probe.chat", json!({"sleep": 600}));
+    let voice = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        host.call_method(
+            "probe.voice",
+            json!({"text": "集合", "steps": [
+                step(method::INPUT_KEY, json!({"keys": "V"})),
+                step(method::INPUT_FOREGROUND, json!({})),
+            ]}),
+        )
+        .await
+    };
+    let (chat, voice) = tokio::join!(chat, voice);
+    chat.unwrap();
+    assert_eq!(
+        voice.unwrap().structured.unwrap()["results"],
+        json!(["unavailable", "ok"])
+    );
+    assert!(!host.lent().contains(&Lent::Key {
+        keys: "V".into(),
+        action: KeyAction::Press
+    }));
+    host.close().await;
+}
+
+/// 读游戏聊天的回调不受持锁上限，按工具时限算：到时回“插件方法超时”，按着的键替它松开。
+#[tokio::test]
+async fn chat_read_callbacks_follow_the_tool_timeout() {
+    let host = FakeHost::start_with(
+        entries_server(),
+        Fake {
+            method_hold: Duration::from_millis(300),
+            tool_timeout: Duration::from_millis(800),
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let out = host
+        .call_method(
+            "probe.read",
+            json!({"steps": [step(method::INPUT_WAIT, json!({"ms": 500}))]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.structured.unwrap()["results"], json!(["ok"]));
+    let start = Instant::now();
+    let error = host
+        .call_method("probe.read", json!({"sleep": 5000}))
+        .await
+        .unwrap_err();
+    assert_eq!(error, TIMED_OUT);
+    let took = start.elapsed();
+    assert!(
+        took >= Duration::from_millis(750) && took < Duration::from_secs(2),
+        "{took:?}"
+    );
+    assert!(host.lent().contains(&Lent::Released {
+        keys: "Shift".into()
+    }));
+    host.close().await;
+}
+
+/// 同一个入口的不先拿锁的回调一个一个来（和 Kotone 一样），别的入口不排在后面。
+#[tokio::test]
+async fn lockless_callbacks_take_turns_per_entry() {
+    let host = FakeHost::start(entries_server()).await.unwrap();
+    let wait =
+        |ms: u64| json!({"text": "集合", "steps": [step(method::INPUT_WAIT, json!({"ms": ms}))]});
+    let start = Instant::now();
+    let first = async {
+        let out = host.call_method("probe.voice", wait(400)).await;
+        (out, start.elapsed())
+    };
+    let second = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let out = host.call_method("probe.voice", wait(400)).await;
+        (out, start.elapsed())
+    };
+    let read = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let out = host.call_method("probe.read", wait(100)).await;
+        (out, start.elapsed())
+    };
+    let ((first, _), (second, second_at), (read, read_at)) = tokio::join!(first, second, read);
+    first.unwrap();
+    second.unwrap();
+    read.unwrap();
+    assert!(second_at >= Duration::from_millis(780), "{second_at:?}");
+    assert!(read_at < Duration::from_millis(350), "{read_at:?}");
+    host.close().await;
+}
+
+/// 不先拿锁的回调按工具时限算：默认时限 1 秒、每 300 毫秒报一次进度，跑 2 秒照常做完；总上限 1.5 秒时回“插件方法超时”。
+#[tokio::test]
+async fn lockless_callbacks_extend_on_progress() {
+    let busy = json!({"text": "集合", "sleep": 2000, "progress_ms": 300});
+    let host = FakeHost::start_with(
+        entries_server(),
+        Fake {
+            tool_timeout: Duration::from_millis(1000),
+            tool_max: Duration::from_secs(60),
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    for method in ["probe.voice", "probe.read"] {
+        let start = Instant::now();
+        host.call_method(method, busy.clone())
+            .await
+            .unwrap_or_else(|e| panic!("{method}：{e}"));
+        assert!(start.elapsed() >= Duration::from_millis(1900), "{method}");
+    }
+    host.close().await;
+    let host = FakeHost::start_with(
+        entries_server(),
+        Fake {
+            tool_timeout: Duration::from_millis(1000),
+            tool_max: Duration::from_millis(1500),
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    for method in ["probe.voice", "probe.read"] {
+        let start = Instant::now();
+        let error = host.call_method(method, busy.clone()).await.unwrap_err();
+        let took = start.elapsed();
+        assert_eq!(error, TIMED_OUT, "{method}");
+        assert!(
+            took >= Duration::from_millis(1400) && took < Duration::from_millis(2000),
+            "{method}：{took:?}"
+        );
+    }
     host.close().await;
 }
