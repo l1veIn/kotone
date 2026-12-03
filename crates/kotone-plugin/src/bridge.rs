@@ -122,6 +122,17 @@ pub mod method {
     pub const GAME_CHAT_SEND: &str = "kotone/game_chat.send";
     /// 用当前角色的声音合成（只在入口回调里能用）：[`super::SynthesizeParams`] → [`super::Synthesized`]。
     pub const VOICE_SYNTHESIZE: &str = "kotone/voice.synthesize";
+    /// 现在用的声音能不能合成出能送走的声音（系统语音合成不出 PCM，能念给玩家听、送不进虚拟麦克风）：`{}` →
+    /// [`super::VoiceStatus`]。不合成、不出声，谁都能问。第 4 步（ADR 068，游戏语音的状态）加的。
+    pub const VOICE_STATUS: &str = "kotone/voice.status";
+    /// 以管理员身份运行自己数据目录里的一个程序、等它结束（Windows 弹一次 UAC，玩家能拒绝）：[`super::ElevatedRunParams`] →
+    /// [`super::ElevatedRunResult`]。ADR 065“内置插件要做的提权操作由宿主弹 UAC”：第 4 步（ADR 068，游戏语音装 VB-CABLE）加的，
+    /// **只给 Kotone 自己带的插件、只在工具调用里**（第三方插件进程一律降权，标准里没有提权的口子）。
+    pub const ELEVATED_RUN: &str = "kotone/elevated.run";
+    /// 拿一张提权票据给这一次工具调用起的后台任务用（下得慢的安装，工具先回了以后再提权）：`{}` → [`super::ElevatedTicket`]。
+    /// 和 [`ELEVATED_RUN`] 一样只给 Kotone 自己带的插件、只在工具调用里发；票据一次性、[`super::ELEVATED_TICKET_TTL`] 以后作废，
+    /// `elevated.run` 带着它（[`super::ElevatedRunParams::ticket`]）不在工具调用里也放行。第 4 步 3b（审查 2）加的。
+    pub const ELEVATED_TICKET: &str = "kotone/elevated.ticket";
     /// 伙伴现在在不在出声：`{}` → [`super::CompanionAudible`]。
     pub const COMPANION_AUDIBLE: &str = "kotone/companion.audible";
     /// 截前台窗口的一块区域、识别文字（读“看”）：[`super::ScreenOcrParams`] → [`super::ScreenTexts`]。
@@ -506,6 +517,55 @@ pub struct ModelStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
+
+/// `kotone/voice.status` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceStatus {
+    /// 现在的声音合成得出 PCM（`voice.synthesize` 用得了）。系统语音是 false。
+    pub can_synthesize: bool,
+}
+
+/// `kotone/elevated.run` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ElevatedRunParams {
+    /// 要运行的程序：自己目录里的相对路径 `data/…` 或 `cache/…`（和下载的 `dest` 一样，不能有 `..`），要是一个 `.exe`。
+    pub program: String,
+    /// 命令行参数（原样交给程序）。
+    #[serde(default)]
+    pub args: String,
+    /// 工具调用里拿的提权票据（`kotone/elevated.ticket`）：带着它不在工具调用里也放行，用一次就作废（玩家拒绝了也算用过）；
+    /// 带了却不认（别人的、用过的、过期的）回 `denied`。不带就照旧只在工具调用里放行。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+}
+
+/// `kotone/elevated.ticket` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElevatedTicket {
+    /// 票据（交给 `elevated.run` 的 `ticket`）。
+    pub ticket: String,
+    /// 多久以后作废（毫秒，[`ELEVATED_TICKET_TTL`]）。
+    pub expires_in_ms: u64,
+}
+
+/// 提权票据多久作废（够下载、解压一个安装包再等 UAC 弹出来）。
+pub const ELEVATED_TICKET_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// 一个插件同时最多几张没用的提权票据（多了丢最早的）。
+pub const ELEVATED_TICKETS_MAX: usize = 4;
+
+/// `kotone/elevated.run` 的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElevatedRunResult {
+    /// 程序的退出码。
+    pub exit_code: u32,
+}
+
+/// `kotone/elevated.run` 最多等程序多久（到点回 `unavailable`，程序不杀）。
+pub const ELEVATED_RUN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// `kotone/model.chat` 最多几条消息。
 pub const MAX_MODEL_MESSAGES: usize = 16;

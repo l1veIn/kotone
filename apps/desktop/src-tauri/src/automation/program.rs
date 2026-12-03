@@ -936,7 +936,8 @@ impl ScriptHost for DesktopHost {
 
     /// 卡片（ADR 061 的 `card`，`line(text)` 是只有 summary 的卡片；以前的 `push()`）：和插件推送同一条路，Kotone 聊天里记一条、
     /// 悬浮窗显示一行，不调用模型、不出声；来源“自动化 · 名字”；同一个 key 原地更新，没带 key 的每张都是新的
-    /// （`<执行记录 id>-<第几张>`）；带了 `tell_her` 才附一条给她的那句（不叫模型，她之后在对话里看得到）。
+    /// （`<执行记录 id>-<第几张>`）；带了 `tell_her` 才附一条给她的那句（不叫模型，她之后在对话里看得到）。同一条自动化同一个
+    /// key 的卡片按触发的先后放（[`super::card_order`]）。
     fn card(&self, card: &kotone_script::Card) -> Result<(), String> {
         super::grants::gate_now(&self.caller, kotone_core::catalog::output::CARD)?;
         let n = self.cards.fetch_add(1, Ordering::SeqCst) + 1;
@@ -948,7 +949,20 @@ impl ScriptHost for DesktopHost {
             n,
             card,
         )?;
-        crate::companion::agent::post_card(&self.app, &from, card, &self.caller).map(|_| ())
+        let post =
+            || crate::companion::agent::post_card(&self.app, &from, card, &self.caller).map(|_| ());
+        // 同一条自动化同一个 key：先触发的那次晚到了不盖住后触发的（`super::card_order`，3b 审查 4）
+        let (Some(automation), Some(key)) = (&self.action.automation_id, card.key.as_deref())
+        else {
+            return post();
+        };
+        if !super::card_order::CARDS.post(automation, key, &self.run_id, post)? {
+            kotone_core::log::log(&format!(
+                "automation {}: 卡片 {key} 已经由后触发的那次更新过，这次不放",
+                self.run_id
+            ));
+        }
+        Ok(())
     }
 
     /// 问玩家（ADR 061 的 `ask_player`）：卡片上的按钮（窗口右下角，哪一页都看得到），玩家在通话里时问题也念出来、说出来的

@@ -14,7 +14,7 @@
   import { errText, patchSettings, settingsStore, toast } from "$lib/stores/ui";
   import { m } from "$lib/paraglide/messages.js";
   import {
-    PLUGIN_ID, voiceChatDefaultMic, voiceChatPrefs, voiceChatStatus,
+    PLUGIN_ID, storedPrefs, voiceChatDefaultMic, voiceChatPrefs, voiceChatStatus,
     type VoiceChatPrefs, type VoiceChatStatus,
   } from "./voiceChat";
 
@@ -48,7 +48,7 @@
   });
 
   async function save(patch: Partial<VoiceChatPrefs>, message: string) {
-    await patchSettings({ plugins: { [PLUGIN_ID]: { settings: patch } } }, message);
+    await patchSettings({ plugins: { [PLUGIN_ID]: { settings: storedPrefs(patch) } } }, message);
   }
   async function setDefault(use: boolean) {
     savingDefault = true;

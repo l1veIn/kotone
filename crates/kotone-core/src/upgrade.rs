@@ -4,7 +4,9 @@
 //! ADR 072 实现整个升级入口时（`upgrade::to_0_2`、`configVersion`、备份、“变了什么”那一页）接着往这里加。
 //!
 //! - **她的工具名**（[`RENAMED_TOOLS`]）：伙伴的 `speak` 改名 `say`；`companion.read_chat` 改名 `game_chat.read`（ADR 061 第 4 期：
-//!   读游戏聊天成了地基输出的入口，外部 Agent 也用新名字）。（外部 Agent 的 `agent.reply` 也并进了 `say`，但它只在
+//!   读游戏聊天成了地基输出的入口，外部 Agent 也用新名字）；游戏语音的 `voice_chat.*` 改名 `game-voice.*`、`voice_chat.say` 成了
+//!   入口 `game_voice.say`（第 4 步 3b，ADR 068）。热键表里绑的读配置时改（[`rename_hotkey_tools`]），玩家存下的程序里的
+//!   `tool("旧名", …)` 和程序一起改写（`kotone_script::upgrade::program_source`，标“已按新名字改写”）。（外部 Agent 的 `agent.reply` 也并进了 `say`，但它只在
 //!   工具服务里、玩家这边没存过它，不用改写）。存下来的对话里她以前的 `speak` 调用（界面照它画“她说出口的话”、模型照它
 //!   接着聊）、她的权限表里玩家给 `speak` 设的规则（[`settings`]，072 之前不能让规则失效），读的时候改成新名字。
 //! - **自动化程序里的函数名**（[`RENAMED_LUA_FUNCTIONS`]，ADR 061 第 2 期）：`toast` → `danmaku`、`push` → `line`；`say` 的选项
@@ -156,6 +158,13 @@ pub const RENAMED_TOOLS: &[(&str, &str)] = &[
     ("speak", "say"),
     // ADR 061 第 4 期：读游戏聊天成了地基输出的入口
     ("companion.read_chat", "game_chat.read"),
+    // 第 4 步 3b（ADR 068）：游戏语音搬上插件桥，工具改叫 game-voice.*；说给队友听成了地基的入口 game_voice.say。参数前后一样
+    // （say `{text}`、default_mic `{use}`，别的不带参数），热键、程序、权限规则照对照表改写
+    ("voice_chat.say", "game_voice.say"),
+    ("voice_chat.status", "game-voice.status"),
+    ("voice_chat.install", "game-voice.install"),
+    ("voice_chat.default_mic", "game-voice.default_mic"),
+    ("voice_chat.test", "game-voice.test"),
 ];
 
 /// 删掉了、不会再回来的本体工具（ADR 069 第 4 期：游戏中心的 `game.*`、游戏配置的 `profiles.*`；ADR 070 第 1 期：识别记录的
@@ -692,6 +701,46 @@ mod tests {
         assert!(removed_tool_note("game.focus")
             .unwrap()
             .contains("删了游戏中心"));
+    }
+
+    /// 第 4 步 3b（ADR 068，审查 1）：游戏语音以前的 `voice_chat.*` 是改名（参数前后一样），不是删掉：热键、程序、权限规则照对照表
+    /// 改成新名字（说给队友听是入口 `game_voice.say`），不记“这个工具没了”。
+    #[test]
+    fn game_voice_tools_renamed_on_the_bridge_follow_the_new_names() {
+        use crate::hotkey_bindings::Binding;
+        for (old, new) in [
+            ("voice_chat.status", "game-voice.status"),
+            ("voice_chat.install", "game-voice.install"),
+            ("voice_chat.default_mic", "game-voice.default_mic"),
+            ("voice_chat.say", "game_voice.say"),
+            ("voice_chat.test", "game-voice.test"),
+        ] {
+            assert_eq!(renamed_tool(old), Some(new), "{old}");
+            assert_eq!(removed_tool(old), None, "{old}");
+            assert_eq!(removed_tool_note(old), None, "{old}");
+        }
+        let mut bindings = vec![
+            Binding(
+                serde_json::json!({"key": "F6", "tool": "voice_chat.say", "args": {"text": "集合"}}),
+            ),
+            Binding(
+                serde_json::json!({"key": "F7", "tool": "voice_chat.default_mic", "args": {"use": true}}),
+            ),
+        ];
+        assert!(removed_tool_hotkey_notes(&bindings).is_empty());
+        assert_eq!(rename_hotkey_tools(&mut bindings), 2);
+        assert_eq!(
+            bindings[0].0,
+            serde_json::json!({"key": "F6", "tool": "game_voice.say", "args": {"text": "集合"}})
+        );
+        assert_eq!(
+            bindings[1].0,
+            serde_json::json!({"key": "F7", "tool": "game-voice.default_mic", "args": {"use": true}})
+        );
+        let mut rules =
+            std::collections::BTreeMap::from([("voice_chat.install".to_string(), "deny")]);
+        assert_eq!(rename_tool_rules(&mut rules), 1);
+        assert_eq!(rules.get("game-voice.install"), Some(&"deny"));
     }
 
     /// ADR 069 第 4 期（审查 5）：绑了删掉的工具的热键各记一笔“这个工具没了”（键、现在去哪儿、热键还在但按不了）；别的不记。

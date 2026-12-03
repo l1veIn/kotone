@@ -1770,38 +1770,57 @@ fn prompt_teaches_the_look_think_act_loop() {
 
 // ---------- 游戏语音（ADR 020） ----------
 
-/// 游戏语音搬进插件（ADR 038 第 4 步）以后：工具名、主会话有哪几个、默认问不问都和以前一样。
-#[test]
-fn voice_chat_installs_switches_mics_and_speaks_only_after_asking() {
-    use kotone_plugin_api::{AgentText, Offer};
-    use kotone_plugin_game_voice as gv;
-    let m = gv::manifest();
-    let offer = Offer {
-        plugin: m.id.clone(),
-        name: m.name.clone(),
-        text: AgentText {
-            overview: m.agent.overview.clone(),
-            rule: m.agent.rule.clone(),
-        },
-        tools: gv::specs(),
-    };
-    let catalog = Catalog::build(&crate::catalog::own_catalog(), &[], &[offer]);
+/// 假的游戏语音插件：照外壳把走插件桥的内置插件变成老工具说明的样子（`plugins/host/builtin.rs` 的 `tool_spec`：副作用照
+/// 登记、不在 `background_only` 里的标马上返回、谁都不给的 `game-voice.say` / `game-voice.cleanup` 不进来）。第 4 步 3b 以前这里
+/// 直接用游戏语音插件的 crate（`kotone_plugin_game_voice::specs()`）；它搬上插件桥以后只有外壳依赖它，这里换成假的。
+fn game_voice_offer(text: kotone_plugin_api::AgentText) -> kotone_plugin_api::Offer {
+    use kotone_plugin_api::ToolSpec;
+    let schema = json!({"type": "object"});
+    kotone_plugin_api::Offer {
+        plugin: "game-voice".into(),
+        name: "游戏语音".into(),
+        text,
+        tools: vec![
+            ToolSpec::new("game-voice.status", "状态", schema.clone()).instant(),
+            ToolSpec::new("game-voice.install", "装 VB-CABLE", schema.clone())
+                .side_effects(&["installs-driver", "shows-uac-prompt"]),
+            ToolSpec::new("game-voice.default_mic", "默认麦克风", schema.clone())
+                .side_effects(&["writes-system-audio"]),
+            ToolSpec::new("game-voice.test", "试一下", schema)
+                .side_effects(&["speaks-to-teammates"]),
+        ],
+    }
+}
+
+/// 游戏语音搬进插件（ADR 038 第 4 步）、第 4 步 3b 搬上插件桥以后：主会话有哪几个、默认问不问都和以前一样。工具名从
+/// `voice_chat.*` 改成 `game-voice.*`，说给队友听从插件的 `voice_chat.say` 换成地基的入口 `game_voice.say`（断言逐条照旧，名字
+/// 跟着换）；“只在玩家当面要求时说”以前写在插件给她的规矩里，现在写在入口自己的说明里（插件的技能描述里也有，插件那边的测试锁着）。
+#[tokio::test]
+async fn voice_chat_installs_switches_mics_and_speaks_only_after_asking() {
+    use kotone_core::catalog::output::GAME_VOICE;
+    let (service, _host) = service();
+    let specs = catalog_of(&service);
+    let offer = game_voice_offer(kotone_plugin_api::AgentText::default());
+    let catalog = Catalog::build(&specs, &[], &[offer]);
     let main: Vec<&str> = catalog
         .entries()
         .iter()
-        .filter(|e| e.name.starts_with("voice_chat.") && crate::catalog::main_offers(e))
+        .filter(|e| {
+            (e.name.starts_with("game-voice.") || e.name == GAME_VOICE)
+                && crate::catalog::main_offers(e)
+        })
         .map(|e| e.name.as_str())
         .collect();
-    assert_eq!(main, ["voice_chat.status", "voice_chat.say"]);
+    assert_eq!(main, [GAME_VOICE, "game-voice.status"]);
     let entry = |name: &str| catalog.get(name).unwrap_or_else(|| panic!("{name}"));
     assert_eq!(
-        default_decision(entry("voice_chat.status"), &json!({})),
+        default_decision(entry("game-voice.status"), &json!({})),
         Decision::Allow
     );
     for (tool, reason) in [
-        ("voice_chat.say", "会用麦克风对游戏里的队友说话"),
-        ("voice_chat.test", "会用麦克风对游戏里的队友说话"),
-        ("voice_chat.default_mic", "会修改 Windows 的默认麦克风"),
+        (GAME_VOICE, "会用麦克风对游戏里的队友说话"),
+        ("game-voice.test", "会用麦克风对游戏里的队友说话"),
+        ("game-voice.default_mic", "会修改 Windows 的默认麦克风"),
     ] {
         assert_eq!(
             default_decision(entry(tool), &json!({})),
@@ -1813,12 +1832,13 @@ fn voice_chat_installs_switches_mics_and_speaks_only_after_asking() {
     }
     // 安装：第一个副作用就是“装驱动”
     assert!(matches!(
-        default_decision(entry("voice_chat.install"), &json!({})),
+        default_decision(entry("game-voice.install"), &json!({})),
         Decision::Ask { reason } if reason.contains("VB-CABLE")
     ));
     // 说给队友：只在玩家当面要求时由主会话做（后台没有）
-    assert!(!crate::catalog::subagent_offers(entry("voice_chat.say")));
-    assert!(catalog.plugin_rules().contains("voice_chat.say"));
+    assert!(!crate::catalog::subagent_offers(entry(GAME_VOICE)));
+    assert!(entry(GAME_VOICE).description.contains("只在玩家让你说时用"));
+    assert!(catalog.get("voice_chat.say").is_none());
 }
 
 // ---------- 工作区、子会话（ADR 022） ----------
@@ -2628,6 +2648,8 @@ const MAIN_TOOLS_BEFORE: &[&str] = &[
 
 /// 1.5 期以后补进主会话的（以前漏了）。
 const MAIN_TOOLS_ADDED: &[&str] = &[
+    // 说到游戏语音里（第 4 步 3b，地基的入口）：接替游戏语音插件的 voice_chat.say（以前它标了马上返回，算在插件那几个里）
+    "game_voice.say",
     // 请玩家粘贴 Key：她的规矩让她用，ADR 029 第二期起却没给她（2026-11-28 补）
     "connections.request_key",
     // 配置目录（ADR 073 第 2 期，2026-12-02 新的能力）：玩家说“推送太频繁了”她当场查最近的输出、查配置、改、撤销
@@ -2646,19 +2668,13 @@ const MAIN_TOOLS_ADDED: &[&str] = &[
 fn the_main_session_gets_the_same_tools_as_before_1_5() {
     use crate::catalog::main_offers;
     use kotone_plugin_api::{AgentText, Offer, ToolSpec};
-    use kotone_plugin_game_voice as gv;
     use std::collections::BTreeSet;
     let (service, host) = service();
     host.set_plugin_tools(crate::body::service_specs());
     let specs = catalog_of(&service);
-    let m = gv::manifest();
+    // 游戏语音换成假的（第 4 步 3b：它搬上插件桥，这里不再依赖它的 crate；马上返回的照外壳登记的样子）
     let offers = vec![
-        Offer {
-            plugin: m.id.clone(),
-            name: m.name.clone(),
-            text: AgentText::default(),
-            tools: gv::specs(),
-        },
+        game_voice_offer(AgentText::default()),
         Offer {
             plugin: "lol".into(),
             name: "英雄联盟".into(),

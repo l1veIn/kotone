@@ -1,58 +1,150 @@
-# 游戏语音插件（ADR 020、038）：她用虚拟麦克风（VB-CABLE）替你在游戏语音里对队友说话。清单的写法见 crates/kotone-plugin-api。
-# 插件开着 = 转发开着（原来的 voiceChat.enabled，读旧配置时搬过来）。界面文字以 messages/<语言>.json 为准（plugin_game_voice_*）。
-
+#:schema ../../crates/kotone-plugin/schema/plugin-manifest-0.2.schema.json
+# 游戏语音（ADR 020、038、068）：她用虚拟麦克风（VB-CABLE）替你在游戏语音里对队友说话。Kotone 自己带的插件，编进 Kotone、在 Kotone
+# 进程里跑（插件桥的进程内传输），默认关。插件开着 = 转发开着（你的真麦克风一直转进虚拟麦克风，游戏里麦克风选 CABLE Output）。
+# 第 4 步 3b（后端）：工具 game-voice.*、入口 game_voice.say 的方法（她、外部 Agent 说给队友听都经这个入口）、自带的自动化
+# （automations/：替你说了一句以后留一张卡片、你自己也听一遍）、状态表、设置、升级。界面（插件页、卡片的样子）3c 做成 MCP App；
+# 这一期插件页照旧是 plugins/game-voice/ui/*.svelte（经下面的工具），“她对队友说了”的卡片是 app/cards/said.html。
+# 给玩家看的字的英文：清单、自动化、卡片的在 messages/bridge/en.json（清单里写的中文就是键）；旧页面的在 messages/<语言>.json（3c 并掉）。
+# 装 VB-CABLE 要管理员权限：插件自己不提权，经桥请宿主弹 UAC（kotone/elevated.run，ADR 065）。
+manifest_version = 2
+kotone = ">=0.2"
+bridge_api = 1
 id = "game-voice"
 name = "游戏语音"
+version = "0.2.0"
 description = "她用虚拟麦克风（VB-CABLE）替你在游戏语音里对队友说话；你的麦克风也一起转进去，游戏里把麦克风选成 CABLE Output 就行"
-# 搬进插件以前就叫 voice_chat.*：玩家设过的权限、她的习惯都不变
-tool_prefix = "voice_chat"
-enabled_by_default = false
+# 插件开着就一直转发你的真麦克风（ADR 068 写的是按需启动，但按需启动要等第一次有人调工具才起，转发起不来队友就听不到你）
+activation = "always"
 
-[[pages]]
-uri = "ui://kotone/game-voice/home"
-title = "游戏语音"
+[[tools]]
+name = "game-voice.status"
+title = "游戏语音的状态"
+description = "Game voice chat (the companion speaks to teammates through a virtual mic). Returns driverInstalled (VB-CABLE, a VB-Audio donationware virtual audio cable), installing, devices {cableInput, cableOutput}, enabled (the game voice plugin is on = the mic router runs), includeMic / micDeviceId / micGain (the plugin's settings plugin.game-voice.include_mic / mic_device / mic_gain), running (the mic + speech router is open), activeMic (the actual routed input device, or null), error, windowsDefaultMic / windowsCommunicationsMic, windowsDefaultIsCable, canRestoreDefaultMic, ttsCanSpeak (the Windows system voice cannot be sent into the game) and attribution. Setup order: game-voice.install if not installed → in the game / voice app pick 'CABLE Output' as the microphone, or game-voice.default_mic for games that only use the Windows default → game-voice.test. To say something to teammates use game_voice.say."
+effect = "read"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = {} }
 
-# 推送的卡片（ADR 043 D11）：聊天里的卡片和点开以后右侧栏里的样子，数据见 src/pushes.rs
-[[pages]]
-uri = "ui://kotone/game-voice/said"
-title = "她对队友说了"
+[[tools]]
+name = "game-voice.install"
+title = "安装虚拟麦克风"
+description = "Install VB-CABLE automatically: downloads the official VBCABLE_Driver_Pack46.zip from vb-audio.com (SHA-256 pinned) into the plugin's data folder and runs the official setup silently as administrator (Windows shows one UAC prompt; the user can refuse). Waits for setup to end (up to about a minute here; if it takes longer it keeps going and game-voice.status shows installing). Returns installed, needsReboot (VB-Audio says a reboot may be needed before the devices appear). Does nothing when already installed. Tell the user VB-CABLE is VB-Audio's donationware (vb-cable.com)."
+effect = "local"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = {} }
 
-# 内置推送（ADR 043 D4、D11）：插件页「设置 → 推送」里一个开关，宿主执行。和语音输入的“发出去的话”对称：凡是以你的名义
-# 对队友说的话，聊天里都留一条。不给她留说明（是她自己说的）。
-[[pushes]]
-id = "said"
-title = "她对队友说了"
-when = "她用游戏语音替你对队友说了一句；上一句说完后 2 分钟内的并进同一张"
-what = "发一张卡片：她对队友说了什么，一句一行"
-forms = ["card"]
+[[tools]]
+name = "game-voice.default_mic"
+title = "改 Windows 默认麦克风"
+description = "Change the Windows default recording device (default + communications): use=\"cable\" makes 'CABLE Output' the default microphone (for games that only use the Windows default, e.g. PUBG; the previous devices are remembered), use=\"restore\" puts the remembered devices back. Changes a system-wide setting: other apps (Discord, meetings) will also hear the virtual mic until restored."
+effect = "local"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, required = ["use"], properties = { use = { type = "string", enum = ["cable", "restore"], description = "cable：设成 CABLE Output；restore：改回原来的" } } }
 
-# 事件（ADR 043 D11）：给自动化用。不是游戏插件、没有适配器，名字以插件 id 开头；报到现在在玩的游戏上（游戏中心里
-# 有在玩的游戏时才报）。
+[[tools]]
+name = "game-voice.test"
+title = "试一下虚拟麦克风"
+description = "Check the virtual mic end to end: plays a 1 s test tone into CABLE Input and records CABLE Output at the same time. Returns ok, peak (0-1), note. Teammates in voice chat may hear a short beep."
+effect = "external"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = {} }
+
+# 入口 game_voice.say 的方法（下面 [[methods]]）：她、外部 Agent、页面上的“说一句”都经 Kotone 的入口 game_voice.say 调到这里，
+# 回调里用她的声音合成这一句、送进虚拟麦克风。谁都不能直接调它（visible_to 空）。
+[[tools]]
+name = "game-voice.say"
+title = "说给队友听"
+description = "The method of game_voice.say: synthesizes text once with the companion's voice (only inside this entry callback) and sends it into the virtual mic. Returns sent, durationMs."
+effect = "external"
+visible_to = []
+input_schema = { type = "object", additionalProperties = false, required = ["text"], properties = { text = { type = "string", minLength = 1, maxLength = 200, description = "要让队友听到的一句话" } } }
+
+# 卸载时（[declares] cleanup）：Windows 默认麦克风是插件改的就改回去。VB-CABLE 不卸（别的软件可能也在用它，卸载要管理员权限、
+# 可能要重启；玩家要卸在 Windows 的“应用”里卸）。
+[[tools]]
+name = "game-voice.cleanup"
+title = "改回默认麦克风"
+description = "Undo what the plugin changed outside Kotone: if the Windows default recording device was switched to CABLE Output by game-voice.default_mic, restore the remembered devices. VB-CABLE itself stays installed (uninstall it from Windows Settings). Returns restored, note."
+effect = "local"
+visible_to = []
+input_schema = { type = "object", additionalProperties = false, properties = {} }
+
+[[methods]]
+name = "game-voice.say"
+entry = "game_voice.say"
+tool = "game-voice.say"
+
+# 她（或外部 Agent）替你对队友说了一句（ADR 068“推送怎么拆”：原来的 said 推送 → 这件事 + 自带的自动化）。不给外部 Agent（照 0.1）。
+# recent：这一串连着的话（和上一句隔不到 5 分钟），从这一串的第一句起到这一句，最多 40 句；满了 40 句下一句另起一串（不从中间
+# 丢掉最早的，同几句每次分组都一样）。自带的“留一张卡片”照它从头分组，把 2 分钟内的并进同一张。
 [[events]]
-type = "game-voice.said"
+name = "game-voice.said"
 label = "她对队友说了一句"
-data.text = "她说的话"
-# 不给外部 Agent（对外事件流里没有，外部 Agent 调 game.state 时最近几件事里也没有；以后按 ADR 059 的权限表再定）
 external = false
+schema = { type = "object", properties = { text = { type = "string", description = "她说的话" }, atMs = { type = "integer", description = "什么时候说的（Unix 时间，毫秒）" }, recent = { type = "array", description = "这一串连着的话（和上一句隔不到 5 分钟）从第一句起到这一句（最后一句就是这一句），先后顺序；最多 40 句，满了下一句另起一串", items = { type = "object", properties = { text = { type = "string", description = "说的话" }, atMs = { type = "integer", description = "什么时候说的（Unix 时间，毫秒）" } }, required = ["text", "atMs"] } } }, required = ["text", "atMs", "recent"] }
 
-[agent]
-overview = "用虚拟麦克风替玩家在游戏语音里对队友说话"
-rule = """- say 是说给玩家自己听的；要让**队友**在游戏语音里听到，用 voice_chat.say（只说玩家让你说的话，简短）。\
-这个插件开着，所以玩家说“跟队友说…”“告诉队友…”就是用嘴说（voice_chat.say），不要打字；\
-玩家明确说“打字 / 发在聊天里”才用 game_chat.send。\
-玩家让你跟队友说话时：用 voice_chat.say 说给队友\
-（默认用玩家的原话和玩家说的语言；玩家要求“用英语说”之类时才换成那种语言，例如“here I got an 8x scope”）；\
-玩家自己的耳机里也会听到这句，说完用 say 简短应一声（如“说了”），不用复述或翻译回来。\
-它需要“游戏语音”已经设好：没设好时用 voice_chat.status 看缺什么，帮玩家一步步弄好——\
-voice_chat.install 自动安装虚拟麦克风 VB-CABLE（VB-Audio 的捐赠软件）（安装的事交给后台），\
-提醒玩家在游戏里把麦克风选成 CABLE Output（只认 Windows 默认麦克风的游戏用 voice_chat.default_mic），最后 voice_chat.test 试一下。\n\
-"""
+# 状态表（ADR 075）：转发、虚拟麦克风、Windows 默认麦克风现在怎么样（变了才写）。
+[state]
+schema = { type = "object", properties = { forwarding = { type = "boolean", description = "转发在跑：你的真麦克风（和她说给队友的话）正转进虚拟麦克风" }, installed = { type = "boolean", description = "VB-CABLE 装好了（两端设备都在）" }, installing = { type = "boolean", description = "正在安装 VB-CABLE" }, defaultIsCable = { type = "boolean", description = "Windows 默认麦克风（默认和通信两个角色）现在是 CABLE Output" }, activeMic = { type = "string", description = "正在转发的真麦克风的设备名；没在转发、不混入自己的麦克风时没有这个字段" }, error = { type = "string", description = "转发起不来、或者上一次装 VB-CABLE 没装上的原因（给玩家看的一句话）；没问题时没有这个字段" } } }
 
-# 参考（ADR 049 D7）：照着写的开源项目，只在「插件信息」里列出来；许可和改写了哪些在仓库的 THIRD_PARTY_NOTICES.md。
-[[references]]
-name = "Soundux"
-url = "https://github.com/Soundux/Soundux"
+# “她对队友说了”的卡片（ADR 068：原来 said 推送的卡片，3c 再照新界面重画）：自带的“留一张卡片”放
+[[cards]]
+uri = "ui://game-voice/cards/said"
+title = "她对队友说了"
+description = "她替你对队友说的话，上一句说完 2 分钟内的并在一张里，一句一行"
 
-[[references]]
-name = "cpal"
-url = "https://github.com/RustAudio/cpal"
+# 往 Kotone 以外写的东西（ADR 068）：卸载时调 cleanup
+[declares]
+network = ["download.vb-audio.com"]
+external_writes = ["以管理员身份安装 VB-CABLE 虚拟声卡（VB-Audio 的驱动）", "把 Windows 默认录音设备改成 CABLE Output（改回去时恢复原来的）"]
+cleanup = "game-voice.cleanup"
+
+# 设置（ADR 066 / 073）：插件页里照这些字段画表单，也在配置目录里（plugin.game-voice.*）。开关就是插件开关（开着 = 转发开着）。
+[settings]
+version = 1
+
+[[settings.fields]]
+id = "include_mic"
+type = "boolean"
+label = "混入我的麦克风"
+description = "开着：你的真麦克风一起转进虚拟麦克风，游戏里只选 CABLE Output 也能正常开麦；关了：虚拟麦克风里只有她的声音"
+default = true
+tags = ["麦克风", "转发", "混音"]
+
+[[settings.fields]]
+id = "mic_device"
+type = "string"
+label = "我的麦克风"
+description = "转发哪个录音设备：default = 跟随 Windows 默认（默认被改成 CABLE Output 时改用上一个默认的真麦克风），或者写设备名"
+default = "default"
+show_if = { field = "include_mic", equals = true }
+tags = ["麦克风", "设备"]
+
+[[settings.fields]]
+id = "mic_gain"
+type = "number"
+label = "我的麦克风音量"
+description = "转进虚拟麦克风时你自己声音的音量，百分比（100 = 原样，最大 400）"
+default = 100
+min = 0
+max = 400
+show_if = { field = "include_mic", equals = true }
+tags = ["音量", "麦克风"]
+
+# 许可和出处：照着写的开源项目（许可和改写了哪些在仓库的 THIRD_PARTY_NOTICES.md），装的虚拟声卡是 VB-Audio 的捐赠软件
+[[notices]]
+id = "vb-cable"
+title = "VB-CABLE（VB-Audio）"
+body = "虚拟麦克风是 VB-Audio 的 VB-CABLE，捐赠软件。安装包从 vb-audio.com 官方下载（校验 SHA-256），用它自己的安装程序装；Kotone 不带它、不改它。"
+links = ["https://vb-audio.com/Cable/"]
+
+[[notices]]
+id = "soundux"
+title = "Soundux"
+body = "静默安装 VB-CABLE、把声音送进虚拟麦克风的做法照 Soundux（GPL-3.0）的思路写，没有用它的代码。"
+links = ["https://github.com/Soundux/Soundux"]
+
+[[notices]]
+id = "cpal"
+title = "cpal（Apache-2.0）"
+body = "录音、放音、列出声音设备用 cpal。"
+links = ["https://github.com/RustAudio/cpal"]

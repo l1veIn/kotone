@@ -153,6 +153,37 @@ pub const BUILTINS: &[Builtin] = &[
         messages: kotone_plugin_voice_input::MESSAGES,
         skills: kotone_plugin_voice_input::SKILLS,
     },
+    // 游戏语音（ADR 020 / 068，第 4 步 3b 从老插件表搬上来）：虚拟麦克风 VB-CABLE、转发、入口 game_voice.say 的方法
+    Builtin {
+        manifest: kotone_plugin_game_voice::MANIFEST,
+        server: kotone_plugin_game_voice::server,
+        // 和以前的 voice_chat.* 逐格一样：装驱动要弹 UAC、改 Windows 默认麦克风、往游戏语音里放声音（测试音、说一句）；卸载时
+        // 改回默认麦克风和改它同一类
+        side_effects: &[
+            (
+                "game-voice.install",
+                &["installs-driver", "shows-uac-prompt"],
+            ),
+            ("game-voice.default_mic", &["writes-system-audio"]),
+            ("game-voice.test", &["speaks-to-teammates"]),
+            ("game-voice.say", &["speaks-to-teammates"]),
+            ("game-voice.cleanup", &["writes-system-audio"]),
+        ],
+        data_egress: &[],
+        // 以前主会话只拿 status 和 say（马上返回）；说给队友听现在是入口 game_voice.say（她的内置那一条，主会话照旧拿），装、
+        // 改默认麦克风、试一下照旧给后台的事
+        background_only: &[
+            "game-voice.install",
+            "game-voice.default_mic",
+            "game-voice.test",
+        ],
+        // 以前的老清单 enabled_by_default = false（原来的 voiceChat.enabled 默认关）
+        enabled_by_default: false,
+        // 替你说了一句以后留一张卡片、你自己也听一遍（以前的 said 推送和插件在玩家这边放的那一遍）
+        automations: kotone_plugin_game_voice::AUTOMATIONS,
+        messages: kotone_plugin_game_voice::MESSAGES,
+        skills: kotone_plugin_game_voice::SKILLS,
+    },
 ];
 
 /// 这个工具会经玩家的 AI 连接把东西发给服务商（某个内置插件的 [`Builtin::data_egress`]）：影响分级至少算对外。授权对话框照它
@@ -777,8 +808,13 @@ mod tests {
     /// 也关）。插件页的开关（老表的清单）和新宿主（`DesktopServices::plugin_enabled`）都照 [`Builtin::enabled_by_default`]。
     #[test]
     fn builtins_keep_their_old_default_switch() {
-        // 语音输入（ADR 070 第 1 期）：以前是本体的文字处理、识别记录（一直都在），迁过来也开着
-        let expected: &[(&str, bool)] = &[("game-library", true), ("voice-input", true)];
+        // 语音输入（ADR 070 第 1 期）：以前是本体的文字处理、识别记录（一直都在），迁过来也开着；游戏语音（第 4 步 3b）老清单是
+        // 关，迁过来也关
+        let expected: &[(&str, bool)] = &[
+            ("game-library", true),
+            ("voice-input", true),
+            ("game-voice", false),
+        ];
         let actual: Vec<(String, bool)> = BUILTINS
             .iter()
             .map(|b| (parse(b).id, b.enabled_by_default))

@@ -1087,7 +1087,7 @@ fn migrate_call_mode_json(user: &mut serde_json::Value) {
 /// （英雄联盟插件的“读客户端数据”开关）。已经有新字段的按新字段；旧段落读完就丢掉，下次保存不再写
 /// （旧版本读不到 `lol` 时按默认“开”，这是装回旧版的代价）。
 pub fn migrate_plugins_json(user: &mut serde_json::Value) {
-    migrate_voice_chat_json(user);
+    park_retired_game_voice_json(user);
     migrate_music_json(user);
     let Some(object) = user.as_object_mut() else {
         return;
@@ -1159,47 +1159,40 @@ fn migrate_music_json(user: &mut serde_json::Value) {
     }
 }
 
-/// 0.2 以前的游戏语音（`voiceChat` 段，ADR 020）搬进游戏语音插件（ADR 038 第 4 步）：
-/// `voiceChat.enabled` → `plugins.game-voice.enabled`，其余字段（自己的麦克风、音量、记下的默认麦克风）
-/// → `plugins.game-voice.settings`。新字段已经有了的不覆盖。
-fn migrate_voice_chat_json(user: &mut serde_json::Value) {
+/// 0.2 以前的游戏语音（`voiceChat` 段，ADR 020）：读配置时原样挪进 `plugins.game-voice.settings.voiceChat`（名字不变、程序不读，
+/// 只带着走；已经有了的以那里为准）。换成游戏语音插件的开关和设置（`enabled` → 插件开关，`includeMic` / `micDeviceId` /
+/// `micGain` → 插件设置，记下的原来的默认麦克风 → 插件数据目录）在插件里做（`kotone_plugin_game_voice::upgrade`，外壳启动时调，
+/// 第 4 步 3b；以前这里的 `migrate_voice_chat_json` 挪过去了，本体不认插件的设置）。
+pub fn park_retired_game_voice_json(user: &mut serde_json::Value) {
     let Some(object) = user.as_object_mut() else {
         return;
     };
-    let Some(serde_json::Value::Object(mut old)) = object.remove("voiceChat") else {
+    let Some(old) = object.remove(RETIRED_GAME_VOICE) else {
         return;
     };
-    let enabled = old.remove("enabled");
     let plugins = object
         .entry("plugins")
         .or_insert_with(|| serde_json::json!({}));
-    let Some(plugin) = plugins
+    let Some(settings) = plugins
         .as_object_mut()
         .map(|p| {
-            p.entry("game-voice")
+            p.entry(GAME_VOICE_PLUGIN)
                 .or_insert_with(|| serde_json::json!({}))
         })
         .and_then(|p| p.as_object_mut())
+        .map(|p| p.entry("settings").or_insert_with(|| serde_json::json!({})))
+        .and_then(|s| s.as_object_mut())
     else {
         return;
     };
-    if let Some(enabled @ serde_json::Value::Bool(_)) = enabled {
-        plugin.entry("enabled").or_insert(enabled);
-    }
-    if old.is_empty() {
-        return;
-    }
-    let Some(settings) = plugin
-        .entry("settings")
-        .or_insert_with(|| serde_json::json!({}))
-        .as_object_mut()
-    else {
-        return;
-    };
-    for (key, value) in old {
-        settings.entry(key).or_insert(value);
-    }
+    settings
+        .entry(RETIRED_GAME_VOICE.to_string())
+        .or_insert(old);
 }
+
+/// 0.1.x 游戏语音存在顶层的那一段（[`park_retired_game_voice_json`]）。
+pub const RETIRED_GAME_VOICE: &str = "voiceChat";
+const GAME_VOICE_PLUGIN: &str = "game-voice";
 
 const VOICE_INPUT_PLUGIN: &str = "voice-input";
 
@@ -1639,7 +1632,7 @@ mod tests {
     /// 插件（ADR 038）：旧的 `lol.enabled` 读进来时搬到 `plugins.lol.sources.client`，之后不再写 `lol`；
     /// 已经有新字段的不被旧字段覆盖；没写的开关按清单默认。
     #[test]
-    fn old_voice_chat_moves_into_the_game_voice_plugin() {
+    fn old_voice_chat_is_parked_for_the_game_voice_plugin() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         std::fs::write(
@@ -1648,22 +1641,25 @@ mod tests {
         )
         .unwrap();
         let s = load_from(&path);
-        assert!(s.plugin_enabled("game-voice", false));
-        let settings = &s.plugins["game-voice"].settings;
-        assert_eq!(settings["includeMic"], false);
-        assert_eq!(settings["micGain"], 150);
-        assert_eq!(settings["previousDefaultMic"], "{0.0.1}");
-        assert!(!settings.contains_key("enabled"));
+        // 原样挪进插件的设置（换成插件的开关和设置、断言见 plugins/game-voice/src/upgrade.rs 的同名测试）
+        let parked = &s.plugins["game-voice"].settings[RETIRED_GAME_VOICE];
+        assert_eq!(
+            parked,
+            &serde_json::json!({"enabled":true,"includeMic":false,"micGain":150,"previousDefaultMic":"{0.0.1}"})
+        );
+        assert_eq!(s.plugins["game-voice"].enabled, None, "开关由插件的升级给");
         let text = serde_json::to_string(&s).unwrap();
-        assert!(!text.contains("voiceChat"), "{text}");
+        assert!(!text.starts_with(r#"{"voiceChat""#), "{text}");
+        // 存了再读：还在插件那里，不回顶层、不挪两遍
+        save_to(&path, &s).unwrap();
+        let again = load_from(&path);
+        assert_eq!(
+            &again.plugins["game-voice"].settings[RETIRED_GAME_VOICE],
+            parked
+        );
+        assert!(read_raw(&path).get("voiceChat").is_none());
 
-        // 旧版里关着（默认）：插件也关着
-        std::fs::write(&path, r#"{"voiceChat":{"enabled":false}}"#).unwrap();
-        let s = load_from(&path);
-        assert!(!s.plugin_enabled("game-voice", true));
-        assert!(s.plugins["game-voice"].settings.is_empty());
-
-        // 新字段已经有了：旧字段不覆盖
+        // 新字段已经有了：旧字段不覆盖（插件的开关、rc 存的设置原样留着；插件升级时也不让旧段盖掉它们）
         std::fs::write(
             &path,
             r#"{"voiceChat":{"enabled":true,"micGain":150},"plugins":{"game-voice":{"enabled":false,"settings":{"micGain":80}}}}"#,

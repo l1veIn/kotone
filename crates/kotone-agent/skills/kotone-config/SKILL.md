@@ -10,7 +10,7 @@ description: 帮玩家把 Kotone 配置好：语音识别、文字识别、她�
 ## 谁来做
 
 - 你和玩家说话时，配置用得上的只有 settings.describe / settings.get / settings.update、hearing.status、ui.open（和开着的插件给的几个）：改一两项设置自己来，先 settings.describe 查字段、可选值和生效方式，不认识的字段不要猜。
-- 下面用到的别的工具（models.*、connections.*、speech.status、wake.*、hotkeys.*、elevation.*、hearing.load、app.restart、roles.update、voice_chat.install / test / default_mic）在后台：用 agent.start 交出去，task 里写清玩家选了什么、“照 kotone-config 做”。后台不能问玩家，要玩家拿主意的（在线还是本地、用哪个键）先问好再交。
+- 下面用到的别的工具（models.*、connections.*、speech.status、wake.*、hotkeys.*、elevation.*、hearing.load、app.restart、roles.update、game-voice.install / test / default_mic）在后台：用 agent.start 交出去，task 里写清玩家选了什么、“照 kotone-config 做”。后台不能问玩家，要玩家拿主意的（在线还是本地、用哪个键）先问好再交。
 
 ## 先看现状（一次查清，再说话）
 
@@ -71,7 +71,7 @@ description: 帮玩家把 Kotone 配置好：语音识别、文字识别、她�
 
 ## 游戏语音（替玩家跟队友说话）
 
-只在玩家想要时做：先开插件（`plugins.game-voice.enabled: true`，默认关），再 voice_chat.status 看缺什么 → voice_chat.install（装虚拟麦克风 VB-CABLE，Windows 会问一次要不要以管理员身份安装）→ 游戏里麦克风选 “CABLE Output”（只认 Windows 默认麦克风的游戏用 voice_chat.default_mic）→ voice_chat.test 确认通了。
+只在玩家想要时做：先开插件（`plugins.game-voice.enabled: true`，默认关），再 game-voice.status 看缺什么 → game-voice.install（装虚拟麦克风 VB-CABLE，Windows 会问一次要不要以管理员身份安装）→ 游戏里麦克风选 “CABLE Output”（只认 Windows 默认麦克风的游戏用 game-voice.default_mic）→ game-voice.test 确认通了。它自己的设置（混入我的麦克风、我的麦克风、音量）在 plugin.game-voice.*。
 
 ## 收尾
 

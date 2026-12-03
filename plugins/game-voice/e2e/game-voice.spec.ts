@@ -74,12 +74,12 @@ test("game voice is a plugin: off by default, turn it on, install the virtual mi
   await deviceSettings.getByTestId("voice-chat-restore-mic").click();
   await expect(deviceSettings.getByTestId("voice-chat-use-cable")).toBeVisible();
 
-  // 只混她的声音：写进插件自己的设置
+  // 只混她的声音：写进插件自己的设置（第 4 步 3b 起是清单 [settings] 的短名 include_mic，以前是 includeMic）
   await deviceSettings.getByTestId("voice-chat-include-mic").click();
   await expect(deviceSettings.getByTestId("voice-chat-mic")).toHaveCount(0);
   await expect.poll(async () => (await settings(page)).plugins?.["game-voice"]).toMatchObject({
     enabled: true,
-    settings: { includeMic: false },
+    settings: { include_mic: false },
   });
   expect((await settings(page)).voiceChat).toBeUndefined();
 

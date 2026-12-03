@@ -71,7 +71,10 @@ pub(crate) fn blocked_by(
     settings: &Settings,
     table: &kotone_core::permissions::Table,
 ) -> Option<Blocked> {
-    if !settings.plugin_enabled(plugin, true) {
+    // 玩家没动过开关：走插件桥的内置插件照它那一行的 enabled_by_default（第 4 步 3b：游戏语音是第一个默认关的，以前这里一律
+    // 算开，它没开时它带的实例会当成能跑），第三方算开——和新宿主、插件页同一个
+    let by_default = crate::plugins::host::builtin::enabled_by_default(plugin).unwrap_or(true);
+    if !settings.plugin_enabled(plugin, by_default) {
         return Some(Blocked::PluginOff);
     }
     let accepted = table

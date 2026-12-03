@@ -35,6 +35,8 @@
 
 pub mod bridge;
 pub mod bundle;
+#[cfg(any(feature = "host", feature = "testing"))]
+mod elevation_tickets;
 #[cfg(feature = "host")]
 pub mod host;
 pub mod i18n;

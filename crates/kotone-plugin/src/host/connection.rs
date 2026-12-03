@@ -31,12 +31,13 @@ use super::entry::{self, Callback, Op, Refused};
 use super::{CallError, Launch, Limits, Managed, Shared, SourceState, ToolOutcome};
 use crate::bridge::{
     self, method, CompanionAudible, Cookie, DesktopOpenParams, Dirs, DownloadParams,
-    DownloadResult, EmitParams, EmitResult, ErrorKind, Foreground, GameChatSendParams, HostInfo,
-    InputKeyParams, InputToken, InputTypeParams, InputWaitParams, KeyAction, MicrophoneState,
-    ModelChatParams, ModelReply, ModelStatus, ScreenOcrParams, ScreenTexts, SecretName,
-    SecretSetParams, SecretValue, SettingsInvalidParams, SourceStatusParams, StatePatchParams,
-    StatePutParams, SynthesizeParams, Synthesized, WebWindowCookies, WebWindowCookiesParams,
-    WebWindowOpenParams, WebWindowState, WindowFocusParams,
+    DownloadResult, ElevatedRunParams, ElevatedRunResult, ElevatedTicket, EmitParams, EmitResult,
+    ErrorKind, Foreground, GameChatSendParams, HostInfo, InputKeyParams, InputToken,
+    InputTypeParams, InputWaitParams, KeyAction, MicrophoneState, ModelChatParams, ModelReply,
+    ModelStatus, ScreenOcrParams, ScreenTexts, SecretName, SecretSetParams, SecretValue,
+    SettingsInvalidParams, SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams,
+    Synthesized, VoiceStatus, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams,
+    WebWindowState, WindowFocusParams,
 };
 use crate::manifest::ResourceKind;
 use crate::state_writes::{Due, Offer, Write};
@@ -310,6 +311,79 @@ impl BridgeHandler {
             .map_err(|e| bridge_error(ErrorKind::Unavailable, e.to_string()))?
             .map_err(|why| bridge_error(ErrorKind::Unavailable, why))?;
         empty()
+    }
+
+    /// `elevated.run`（第 4 步 ADR 068：游戏语音装 VB-CABLE）：ADR 065“内置插件要做的提权操作由宿主弹 UAC”。和 [`Self::desktop`]
+    /// 一样只给 Kotone 自己带的插件、只在这个插件正有一次工具调用在进行时（是她、外部 Agent、页面叫它装的，询问规则已经照工具的
+    /// 副作用标记——`shows-uac-prompt`——问过），或者带着工具调用里拿的提权票据（`elevated.ticket`，一次性、有时限：工具先回了
+    /// 以后后台任务再提权，3b 审查 2）；程序只能是插件自己目录里的（`data/…` / `cache/…`，不能有 `..`）、要是 `.exe`。
+    /// 在阻塞线程上等（UAC 等玩家点、安装程序跑，最多 [`bridge::ELEVATED_RUN_TIMEOUT`]）。
+    /// `elevated.ticket`：同样只给内置插件、只在工具调用里发。
+    async fn elevated(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
+        if !self.managed.launch.builtin() {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "以管理员身份运行程序只给 Kotone 自己带的插件（插件进程一律降权，ADR 065）",
+            ));
+        }
+        if request.method == method::ELEVATED_TICKET {
+            if !self.managed.in_tool_call() {
+                return Err(bridge_error(
+                    ErrorKind::Denied,
+                    "提权票据只在工具调用里发（插件自己的后台循环里不行）",
+                ));
+            }
+            return reply(ElevatedTicket {
+                ticket: self.managed.elevation_tickets.issue(),
+                expires_in_ms: bridge::ELEVATED_TICKET_TTL.as_millis() as u64,
+            });
+        }
+        let p: ElevatedRunParams = params(request)?;
+        match &p.ticket {
+            Some(ticket) if !self.managed.elevation_tickets.take(ticket) => {
+                return Err(bridge_error(
+                    ErrorKind::Denied,
+                    "提权票据不认（不是这个插件的、用过了或者过期了）",
+                ));
+            }
+            Some(_) => {}
+            None if !self.managed.in_tool_call() => {
+                return Err(bridge_error(
+                    ErrorKind::Denied,
+                    "以管理员身份运行程序只能在工具调用里（插件自己的后台循环里不行；工具先回的后台任务带上工具调用里拿的提权票据）",
+                ));
+            }
+            None => {}
+        }
+        let parts = bridge::split_download_dest(&p.program).ok_or_else(|| {
+            bridge_error(
+                ErrorKind::NotYours,
+                "program 要是 data/… 或 cache/…（插件自己的目录），不能有 ..",
+            )
+        })?;
+        let mut program: PathBuf = self.managed.dir.clone();
+        for part in parts {
+            program.push(part);
+        }
+        let is_exe = program
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+        if !is_exe || !program.is_file() {
+            return Err(bridge_error(
+                ErrorKind::InvalidParams,
+                format!("{} 不是自己目录里的一个 .exe", p.program),
+            ));
+        }
+        let services = self.shared.services.clone();
+        let id = self.id().to_string();
+        let code = tokio::task::spawn_blocking(move || {
+            services.run_elevated(&id, &program, &p.args, bridge::ELEVATED_RUN_TIMEOUT)
+        })
+        .await
+        .map_err(|e| bridge_error(ErrorKind::Unavailable, e.to_string()))?
+        .map_err(|why| bridge_error(ErrorKind::Unavailable, why))?;
+        reply(ElevatedRunResult { exit_code: code })
     }
 
     /// `model.chat` / `model.status`（第 4 步 ADR 070 第 1 期：语音输入的润色、翻译用玩家给伙伴选的连接）：和 [`Self::desktop`]
@@ -853,6 +927,10 @@ impl BridgeHandler {
             method::SECRET_SET => self.secret_set(&request),
             method::DOWNLOAD => self.download(&request).await,
             method::DESKTOP_OPEN | method::WINDOW_FOCUS => self.desktop(&request).await,
+            method::ELEVATED_RUN | method::ELEVATED_TICKET => self.elevated(&request).await,
+            method::VOICE_STATUS => reply(VoiceStatus {
+                can_synthesize: services.can_synthesize(self.id()),
+            }),
             method::MODEL_CHAT | method::MODEL_STATUS => self.model(&request).await,
             method::GAME_CHAT_SEND => self.game_chat(&request).await,
             method::WEB_WINDOW_OPEN => {

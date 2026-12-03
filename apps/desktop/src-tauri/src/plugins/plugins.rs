@@ -51,7 +51,6 @@ pub fn registry() -> &'static [Arc<dyn Plugin>] {
             Arc::new(kotone_plugin_lol::LolPlugin::new()) as Arc<dyn Plugin>,
             Arc::new(kotone_plugin_cs2::Cs2Plugin::new()),
             Arc::new(kotone_plugin_genshin::GenshinPlugin::new()),
-            Arc::new(kotone_plugin_game_voice::GameVoicePlugin::new()),
             Arc::new(kotone_plugin_music::MusicPlugin::new()),
             Arc::new(kotone_plugin_interpreter::InterpreterPlugin),
         ]
@@ -1087,7 +1086,7 @@ async fn run_call(
     let entry = gate::entry_of(&manifest.id, tool).is_some();
     let call = plugin.call(host_for(app, plugin, &caller, scope), tool, arguments);
     if entry {
-        // 入口回调（例如 game_voice.say 的方法 voice_chat.say）：“停下”能取消它（ADR 062 第 5 件）
+        // 入口回调（例如老插件表里登记的 game_voice.say 的方法）：“停下”能取消它（ADR 062 第 5 件）
         gate::entry_calls().run(call).await
     } else {
         call.await
@@ -1515,16 +1514,29 @@ mod tests {
         assert!(shout.for_model() && !shout.for_app());
     }
 
+    /// 第 4 步 3b（ADR 068）：游戏语音搬上插件桥（走插件桥的内置插件，默认关），老插件表里没有了；工具改叫 `game-voice.*`，以前的
+    /// `voice_chat.*` 不再归谁（以前这个测试断言工具名照旧是 `voice_chat.*`，工具改名是这一期要做的）。
     #[test]
-    fn game_voice_is_a_plugin_and_keeps_its_tool_names() {
-        let gv = find("game-voice").expect("游戏语音插件");
+    fn game_voice_is_a_bridge_plugin_with_its_own_tool_names() {
+        assert!(find("game-voice").is_none(), "老插件表里没有了");
+        assert_eq!(
+            crate::plugins::host::builtin::enabled_by_default("game-voice"),
+            Some(false)
+        );
+        let gv = builtins()
+            .find(|p| p.manifest().id == "game-voice")
+            .expect("游戏语音插件（走插件桥的内置插件）");
         assert!(!gv.manifest().enabled_by_default);
         let names: Vec<String> = gv.tools().into_iter().map(|t| t.name).collect();
         assert!(
-            names.iter().all(|n| n.starts_with("voice_chat.")),
+            names.iter().all(|n| n.starts_with("game-voice.")),
             "{names:?}"
         );
-        assert_eq!(owner("voice_chat.say").unwrap().manifest().id, "game-voice");
+        assert_eq!(
+            owner("game-voice.status").unwrap().manifest().id,
+            "game-voice"
+        );
+        assert!(owner("voice_chat.say").is_none());
     }
 
     /// ADR 039 D2：往游戏聊天里打字归本体。语音输入插件删掉以后（ADR 056 第 2 期），`game_chat.send` 照样在她的

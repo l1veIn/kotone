@@ -3,20 +3,24 @@
 //! 挪了位置的设置）、热键的新写法、写 Luau 字面量这些不碰自动化的照旧在 `kotone_core::upgrade`。
 //!
 //! - **自动化程序里的函数名**（[`program_source`]）：照 `kotone_core::upgrade::RENAMED_LUA_FUNCTIONS` / `RENAMED_LUA_OPTIONS`
-//!   改写玩家存下的自动化（`automations.json`）和执行记录里的程序。
+//!   改写玩家存下的自动化（`automations.json`）和执行记录里的程序；`tool("旧名", …)` 里改了名的工具照 `RENAMED_TOOLS` 一起改。
 //! - **热键只剩两种**（[`two_kinds_of_hotkeys`]，ADR 063 第 2 期）：“打开一个页面”“调一个工具”的热键变成一条玩家写的自动化。
 //! - **本体不内置任何自动化**（[`retire_builtin`]，ADR 067 第 5 期）：以前装进玩家库里的本体 / 内置插件自带的自动化，改过参数或开着的
 //!   变成玩家写的自动化，没碰过的去掉，现在由内置插件带的搬到它的实例上。
 
 use kotone_core::upgrade::{
     custom_hotkey_form, lua_round_trips, tool_program, ToolInProgram, HOTKEY_AUTOMATION_PREFIX,
-    RENAMED_LUA_FUNCTIONS, RENAMED_LUA_OPTIONS,
+    RENAMED_LUA_FUNCTIONS, RENAMED_LUA_OPTIONS, RENAMED_TOOLS,
 };
 
 /// 一段存下来的程序按 [`RENAMED_LUA_FUNCTIONS`] / [`RENAMED_LUA_OPTIONS`] 改写（注释、字符串、字段、自己定义的同名东西不动，
-/// [`crate::library::rename_functions`]）。没有旧名字返回 None。
+/// [`crate::library::rename_functions`]），`tool("旧名", …)` 里改了名的工具按 [`RENAMED_TOOLS`] 改写（第 4 步 3b：游戏语音的
+/// `voice_chat.*`，[`crate::library::rename_tools`]）。没有旧名字返回 None。
 pub fn program_source(source: &str) -> Option<String> {
-    crate::library::rename_functions(source, RENAMED_LUA_FUNCTIONS, RENAMED_LUA_OPTIONS)
+    let functions =
+        crate::library::rename_functions(source, RENAMED_LUA_FUNCTIONS, RENAMED_LUA_OPTIONS);
+    let at = functions.as_deref().unwrap_or(source);
+    crate::library::rename_tools(at, RENAMED_TOOLS).or(functions)
 }
 
 /// 升级以后热键表的样子、要新建的自动化、给 ADR 072“0.2.0 变了什么”那一页记的几笔（[`two_kinds_of_hotkeys`]）。

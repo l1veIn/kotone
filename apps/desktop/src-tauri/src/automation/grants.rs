@@ -94,7 +94,7 @@ pub(crate) fn gate_now(caller: &Caller, output: &str) -> Result<(), String> {
     gate(&permissions::store::table(), caller, output)
 }
 
-/// 这个工具是不是“说到游戏语音里”（入口 `game_voice.say`、游戏语音插件的 `voice_chat.say` 这类用麦克风对队友说话的）。
+/// 这个工具是不是“说到游戏语音里”（入口 `game_voice.say`、插件的标了 `speaks-to-teammates` 的这类用麦克风对队友说话的）。
 pub(crate) fn speaks_in_game_voice(entry: &kotone_agent::catalog::ToolEntry) -> bool {
     entry.name == kotone_core::catalog::output::GAME_VOICE
         || entry

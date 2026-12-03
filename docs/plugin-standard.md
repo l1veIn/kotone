@@ -118,6 +118,7 @@ schema = { type = "object", properties = { plot = { type = "integer", descriptio
 - `data` 的字段用 camelCase，每个写 `description`。
 - **同一个主版本里只许加字段。** 删字段、改字段的意思要升 `version`。
 - 事件只进自动化（和外部 Agent，按权限）。伙伴不订阅事件。
+- 可选 `external = false`：这件事不给外部 Agent（工具服务的对外事件流），只进自动化。默认 `true`（给）。第 4 步 3b（ADR 068）加的：游戏语音的“替你说了一句”（`game-voice.said`）照 0.1 只给自动化。只许加，不影响老清单。
 - 可选 `signal`：这件事在地基那边当什么信号用（第 4 步 ADR 069 第 1 期加的）。现在有两种：`"game_started"`（游戏开了）、`"game_stopped"`（游戏关了），游戏库插件用它们报，等游戏的插件（3.7 的 `on_game`）照它们启动、停下——Kotone 里不写死哪个插件的哪个事件名。规矩：
   - 写了 `signal` 的事件，`schema` 里要有**必填的字符串字段 `game`**（游戏 id），发的时候也在 `kotone/event.emit` 里带上 `game`；
   - 一种信号只能由一件事报；
@@ -500,6 +501,9 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 | `kotone/model.status` | `{}` | `{ "ready": true }`，不能用时 `{ "ready": false, "reason": "…" }`（选了连接、存了 Key；不发请求）。同上，只给 Kotone 自己带的插件、只在工具调用里 |
 | `kotone/web_window.cookies` | `url` | `{ "cookies": [{ "name": "…", "value": "…" }] }` |
 | `kotone/web_window.close` | `{}` | `{}` |
+| `kotone/voice.status` | `{}` | `{ "canSynthesize": true }`：现在用的声音合成得出能送走的 PCM 没有（系统语音是 `false`：能念给玩家听，送不进虚拟麦克风）。不合成、不出声，谁都能问。第 4 步 3b（ADR 068，游戏语音的状态）加的 |
+| `kotone/elevated.run` | `program`（自己目录里的 `data/…` 或 `cache/…` 下的一个 `.exe`，不许 `..`）、可选 `args`（原样交给程序）、可选 `ticket`（`kotone/elevated.ticket` 拿的提权票据） | `{ "exitCode": 0 }`；以管理员身份运行它、等它结束（Windows 弹一次 UAC；玩家拒了、运行不了、最多等的 300 秒到了都回 `unavailable`，原因写着，到点时程序不杀）。ADR 065“内置插件要做的提权操作由宿主弹 UAC”：**只给 Kotone 自己带的插件**（游戏语音装 VB-CABLE，第 4 步 3b 加的），第三方回 `denied`；而且只在工具调用里放行，或者带着工具调用里拿的提权票据（不在工具调用里也放行，用一次就作废，玩家拒了也算用过；带了却不认——别的插件的、用过的、过期的——回 `denied`） |
+| `kotone/elevated.ticket` | `{}` | `{ "ticket": "…", "expiresInMs": 600000 }`；一张一次性的提权票据，交给这一次工具调用起的后台任务：工具先回了（例如下得慢的安装，工具最多等一会儿就先回“还在装”）以后，后台任务带着它调 `elevated.run`。10 分钟作废，只认发给这个插件的，一个插件同时最多 4 张没用的（多了丢最早的）。和 `elevated.run` 一样**只给 Kotone 自己带的插件**、只在工具调用里发，别的回 `denied`。第 4 步 3b（审查 2）加的 |
 | `kotone/voice.synthesize` | `text`、`token`（入口回调这一次的令牌） | `{ "sampleRate": 24000, "pcm": "<base64：32 位浮点小端、单声道>" }`；**只在 `game_voice.say` 的方法被回调的那一次里、只合成那一句（入口给的 `text`）、只合成一次**，别的时候（没带令牌、令牌作废了、别的入口、别的话、第二次）回 `not_here` |
 | `kotone/companion.audible` | `{}` | `{ "audible": false }`；要声明 `speaker`，没声明回 `not_declared` |
 | `kotone/microphone.state` | `{}` | `{ "inUse": false }`；要声明 `microphone`，没声明回 `not_declared` |

@@ -154,6 +154,68 @@ mod win {
     use windows::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW};
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
+    /// 以管理员身份运行一个程序并等它结束（Windows 弹一次授权）；返回退出码。游戏语音插件装 VB-CABLE 用（ADR 065：插件自己
+    /// 不提权，由宿主弹 UAC，`kotone/elevated.run`），原来在游戏语音插件里（`plugins/game-voice/src/cable.rs`），第 4 步 3b 搬来。
+    pub fn run_and_wait(
+        exe: &std::path::Path,
+        params: &str,
+        timeout: std::time::Duration,
+    ) -> Result<u32, String> {
+        use windows::Win32::Foundation::WAIT_OBJECT_0;
+        use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+        use windows::Win32::UI::Shell::SEE_MASK_NOCLOSEPROCESS;
+        use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+        let exe_w: Vec<u16> = exe.as_os_str().encode_wide_z();
+        let verb_w: Vec<u16> = "runas".encode_utf16().chain([0]).collect();
+        let params_w: Vec<u16> = params.encode_utf16().chain([0]).collect();
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS,
+            hwnd: HWND::default(),
+            lpVerb: PCWSTR(verb_w.as_ptr()),
+            lpFile: PCWSTR(exe_w.as_ptr()),
+            lpParameters: PCWSTR(params_w.as_ptr()),
+            nShow: SW_HIDE.0,
+            ..Default::default()
+        };
+        unsafe {
+            if ShellExecuteExW(&mut info).is_err() {
+                let err = GetLastError();
+                return Err(if err == ERROR_CANCELLED {
+                    "你没有允许管理员权限，没有安装".into()
+                } else {
+                    format!("无法以管理员身份运行安装程序：{err:?}")
+                });
+            }
+            let process = info.hProcess;
+            if process.is_invalid() {
+                return Err("安装程序没有启动".into());
+            }
+            let wait =
+                WaitForSingleObject(process, timeout.as_millis().min(u32::MAX as u128) as u32);
+            let mut code = 0u32;
+            let finished = wait == WAIT_OBJECT_0 && GetExitCodeProcess(process, &mut code).is_ok();
+            let _ = CloseHandle(process);
+            if finished {
+                Ok(code)
+            } else {
+                Err("安装程序长时间没有结束".into())
+            }
+        }
+    }
+
+    trait WideZ {
+        fn encode_wide_z(&self) -> Vec<u16>;
+    }
+
+    impl WideZ for std::ffi::OsStr {
+        fn encode_wide_z(&self) -> Vec<u16> {
+            use std::os::windows::ffi::OsStrExt;
+            self.encode_wide().chain([0]).collect()
+        }
+    }
+
     /// 读取 token 的 TokenElevation；失败返回 None
     fn token_elevation(token: HANDLE) -> Option<bool> {
         let mut elevation = TOKEN_ELEVATION::default();
@@ -409,6 +471,17 @@ pub fn run_elevated(args: &[String]) -> Result<(), String> {
     win::restart_with_args(args)
 }
 
+/// 以管理员身份运行一个程序（`exe`，参数 `params`）并等它结束，最多等 `timeout`（Windows 弹一次 UAC；玩家拒绝了回“你没有允许
+/// 管理员权限”）；返回退出码。宿主替内置插件做的提权（`kotone/elevated.run`，ADR 065），现在只有游戏语音装 VB-CABLE 用。
+#[cfg(windows)]
+pub fn run_program_elevated_and_wait(
+    exe: &std::path::Path,
+    params: &str,
+    timeout: std::time::Duration,
+) -> Result<u32, String> {
+    win::run_and_wait(exe, params, timeout)
+}
+
 /// 进程的完整性级别（[`INTEGRITY_MEDIUM`]、[`INTEGRITY_HIGH`]……）；读不到为 None。
 #[cfg(windows)]
 pub fn process_integrity(pid: u32) -> Option<u32> {
@@ -461,6 +534,15 @@ pub fn restart_as_admin() -> Result<(), String> {
 #[cfg(not(windows))]
 pub fn restart_for_auto_elevate() -> Result<(), String> {
     Err("提权重启仅 Windows 支持（MVP Windows-first）".into())
+}
+
+#[cfg(not(windows))]
+pub fn run_program_elevated_and_wait(
+    _exe: &std::path::Path,
+    _params: &str,
+    _timeout: std::time::Duration,
+) -> Result<u32, String> {
+    Err("提权执行仅 Windows 支持（MVP Windows-first）".into())
 }
 
 #[cfg(not(windows))]

@@ -221,6 +221,10 @@ pub struct Event {
     /// （`activation = { on_game = [...] }`）照它启动、停下。只认 Kotone 自己带的插件声明的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signal: Option<Signal>,
+    /// 给不给外部 Agent（工具服务的对外事件流，ADR 057 第 2 期；默认给）。写 `external = false` 的只进自动化（第 4 步 3b 加的：
+    /// 游戏语音的“她对队友说了一句”照 0.1 不给外部 Agent）。
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub external: bool,
 }
 
 /// 事件当什么信号用（[`Event::signal`]，第 4 步 ADR 069 第 1 期加的）：地基照清单里的声明认“游戏开了 / 关了”，不在 Kotone

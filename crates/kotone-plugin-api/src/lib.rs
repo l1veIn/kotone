@@ -67,7 +67,7 @@ pub struct Manifest {
     /// 带的游戏中心适配器（ADR 036 D4），例如 `lol`。
     #[serde(default)]
     pub adapter: Option<String>,
-    /// 工具名的前缀（不写 = 插件 id）。搬进插件以前就有的工具保留原来的名字（例如游戏语音的 `voice_chat.*`），
+    /// 工具名的前缀（不写 = 插件 id）。搬进插件以前就有的工具保留原来的名字（例如游戏语音第 4 步 3b 搬上插件桥以前的 `voice_chat.*`），
     /// 玩家设过的权限和她的习惯都不用改。
     #[serde(default)]
     pub tool_prefix: Option<String>,
@@ -878,8 +878,8 @@ pub trait Host: Send + Sync {
         Err("这里不能改设置".to_string())
     }
     /// 用她现在的声音合成一句话（嘴，ADR 038 D3 第 7 条）：单声道 PCM 和采样率。系统语音合成不出 PCM，会报错。
-    /// 只在入口回调里能用（ADR 061 第 3 期：宿主调登记过的入口方法——现在是游戏语音的 `voice_chat.say`，当
-    /// `game_voice.say` 的方法——的那一次里），插件自己的后台、别的工具里调会被拒。
+    /// 只在入口回调里能用（ADR 061 第 3 期：宿主调登记过的入口方法——第 4 步 3b 以前是游戏语音的 `voice_chat.say`，当
+    /// `game_voice.say` 的方法；它搬上插件桥以后老插件表里没有了——的那一次里），插件自己的后台、别的工具里调会被拒。
     fn synthesize(&self, text: &str) -> BoxFuture<'static, Result<(Vec<f32>, u32), String>> {
         let _ = text;
         Box::pin(async { Err("这里没有语音合成".to_string()) })

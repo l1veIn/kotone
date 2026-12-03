@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>她对队友说了</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0;
+    padding: 10px 14px;
+    font: var(--font-text-sm-size, 14px)/1.5 var(--font-sans, system-ui, sans-serif);
+    color: var(--color-text-primary, CanvasText);
+    background: transparent;
+  }
+  p { margin: 0; }
+  ol { margin: 4px 0 0; padding: 0; list-style: none; }
+  li { margin: 2px 0; }
+  time { margin-right: 6px; color: var(--color-text-secondary, GrayText); font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<!--
+  “她对队友说了”的卡片（ADR 068：原来 said 推送的卡片，第 4 步 3b 换成游戏语音自带的自动化“替你说了一句以后留一张卡片”放的卡片；
+  3c 再照新界面重画）。卡片带的数据（自动化 card{ ui = … } 的 data）：lines = [{text, atMs}]，一句一行，先后顺序。
+  照 MCP Apps（协议 2026-01-26）跟宿主说话，不用任何库、不连任何网址；给玩家看的字的英文在 messages/bridge/en.json（嵌进 MESSAGES）。
+-->
+<p id="title"></p>
+<ol id="lines"></ol>
+<script>
+  (function () {
+    "use strict";
+    var MESSAGES = /*KOTONE_MESSAGES*/{};
+    var root = document.documentElement;
+    var nextId = 1;
+    var waiting = {};
+    var context = {};
+    var lines = [];
+
+    function chain() {
+      var locale = String(context.locale || "").toLowerCase();
+      var out = [];
+      if (locale) out.push(locale);
+      if (locale.indexOf("-") > 0) out.push(locale.split("-")[0]);
+      return out;
+    }
+    /** 一句给玩家看的字（中文原文就是键）。 */
+    function t(text) {
+      var tags = chain();
+      for (var i = 0; i < tags.length; i++) {
+        var table = MESSAGES[tags[i]];
+        if (table && typeof table[text] === "string") return table[text];
+      }
+      return text;
+    }
+
+    function send(message) {
+      message.jsonrpc = "2.0";
+      window.parent.postMessage(message, "*");
+    }
+    function request(method, params) {
+      return new Promise(function (resolve, reject) {
+        var id = nextId++;
+        waiting[id] = { resolve: resolve, reject: reject };
+        send({ id: id, method: method, params: params || {} });
+      });
+    }
+    function notify(method, params) {
+      send({ method: method, params: params || {} });
+    }
+
+    function applyContext(patch) {
+      for (var key in patch) context[key] = patch[key];
+      if (context.theme) {
+        root.setAttribute("data-theme", context.theme);
+        root.style.colorScheme = context.theme;
+      }
+      if (context.displayMode) root.setAttribute("data-display", context.displayMode);
+      var variables = context.styles && context.styles.variables;
+      if (variables) {
+        for (var name in variables) {
+          if (typeof variables[name] === "string") root.style.setProperty(name, variables[name]);
+        }
+      }
+      render();
+    }
+
+    function clock(ms) {
+      var d = new Date(ms);
+      var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+      return pad(d.getHours()) + ":" + pad(d.getMinutes());
+    }
+
+    function render() {
+      document.getElementById("title").textContent = t("她对队友说了");
+      var list = document.getElementById("lines");
+      list.textContent = "";
+      for (var i = 0; i < lines.length; i++) {
+        var item = document.createElement("li");
+        if (typeof lines[i].atMs === "number") {
+          var time = document.createElement("time");
+          time.textContent = clock(lines[i].atMs);
+          item.appendChild(time);
+        }
+        item.appendChild(document.createTextNode(String(lines[i].text || "")));
+        list.appendChild(item);
+      }
+      reportSize();
+    }
+
+    function show(result) {
+      var data = (result && result.structuredContent) || {};
+      if (Array.isArray(data.lines)) lines = data.lines;
+      render();
+    }
+
+    function reportSize() {
+      notify("ui/notifications/size-changed", {
+        width: Math.ceil(root.scrollWidth),
+        height: Math.ceil(document.body.getBoundingClientRect().height),
+      });
+    }
+
+    window.addEventListener("message", function (event) {
+      if (event.source !== window.parent) return;
+      var message = event.data;
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.method === undefined && message.id !== undefined) {
+        var pending = waiting[message.id];
+        if (!pending) return;
+        delete waiting[message.id];
+        if (message.error) pending.reject(new Error(message.error.message || "error"));
+        else pending.resolve(message.result);
+        return;
+      }
+      switch (message.method) {
+        case "ui/notifications/tool-result":
+          show(message.params);
+          break;
+        case "ui/notifications/host-context-changed":
+          applyContext(message.params || {});
+          break;
+        case "ui/resource-teardown":
+        case "ping":
+          send({ id: message.id, result: {} });
+          break;
+        default:
+          if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "not supported" } });
+      }
+    });
+
+    if (typeof ResizeObserver === "function") new ResizeObserver(reportSize).observe(document.body);
+
+    request("ui/initialize", {
+      appInfo: { name: "game-voice", version: "0.2.0" },
+      appCapabilities: { availableDisplayModes: ["inline"] },
+      protocolVersion: "2026-01-26",
+    }).then(function (result) {
+      applyContext((result && result.hostContext) || {});
+      notify("ui/notifications/initialized");
+      render();
+    });
+  })();
+</script>
+</body>
+</html>

@@ -317,6 +317,19 @@ pub(crate) async fn call(
         Source::Plugin { .. } => plugins::call(app, tool, &args, by.who())
             .await
             .map(Reply::from),
+        // 说到游戏语音里（第 4 步 3b，地基的入口）：程序里的 `tool("game_voice.say")`、热键照方法登记挑方法说（以前直接调游戏
+        // 语音插件的 voice_chat.say）
+        Source::Builtin if tool == kotone_core::catalog::output::GAME_VOICE => {
+            let text = args
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .ok_or("text 不能是空的")?;
+            super::output::game_voice::say(app, text, by.who())
+                .await
+                .map(Reply::from)
+        }
         _ => Err(by.not_bindable(tool)),
     }
 }
@@ -476,8 +489,8 @@ async fn output_tool(app: &AppHandle, tool: &str, args: &Value, caller: &Caller)
         }
         out::OVERLAY_CLEAR => super::overlay::annotations::clear(app, caller, args)
             .map_err(HostError::InvalidArguments),
-        // 说到游戏语音里（ADR 061 第 4 期的入口）：照方法登记挑方法、在入口回调里调它。出口这一期关着（她、外部 Agent 照旧直接
-        // 调方法 voice_chat.say），这里是入口本身
+        // 说到游戏语音里（ADR 061 第 4 期的入口）：照方法登记挑方法、在入口回调里调它。外部 Agent 经工具服务到这里（第 4 步 3b
+        // 开出口，以前直接调游戏语音插件的 voice_chat.say）
         out::GAME_VOICE => {
             let text = args
                 .get("text")

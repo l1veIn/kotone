@@ -164,6 +164,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `say` | 动本机 | 伙伴 | 地基 |
 | `danmaku` | 动本机 | 伙伴 | 地基 |
 | `card` | 动本机 | — | 地基 |
+| `game_voice.say` | 对外 | 伙伴、自动化 `tool()` | 地基 |
 | `overlay.draw` | 动本机 | 伙伴、插件桥（ADR 065） | 地基 |
 | `overlay.clear` | 动本机 | 伙伴、插件桥（ADR 065） | 地基 |
 | `assistant.submit` | 对外 | — | 地基 |
@@ -326,17 +327,16 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `game.look` | `zoom`（可选，`[x0, y0, x1, y1]`） | 看前台游戏：只截游戏窗口客户区，按 Anthropic computer use 的规则缩放（长边 ≤ 1280、约 115 万像素，不放大），文字识别出的每一行框出来并编号（OmniParser 的标签样式）。返回 `observationId`、`screenshot {width, height}`（`game.act` 的坐标系）、`window {title, process, width, height}`、`elements [{id, text, box}]`、`image {mimeType: image/jpeg, base64, width, height}`；没有可用的文字识别模型时照样给截图，附 `ocr` 说明。`zoom` 是上一张完整截图里的区域，从原分辨率裁剪放大，元素和之后的坐标仍用完整截图的坐标系。前台是 Kotone 自己、独占全屏（纯色画面）时报错。结果是屏幕数据（不可信）。副作用 `captures-screen` |
 | `game.act` | `observationId`、`actions`（1–20 步） | 一步一步操作游戏。`observationId` 必须是最近一次 `game.look` 的；动作名与参数照抄 Anthropic computer use：`left_click` / `right_click` / `middle_click` / `double_click` / `triple_click`（`coordinate [x, y]` 或 `element` 编号，`text` = 点击时按住的修饰键）、`left_click_drag`（`start_coordinate`、`coordinate`）、`mouse_move`、`left_mouse_down` / `left_mouse_up`、`scroll`（`scroll_direction`、`scroll_amount`）、`type`（`text`，50 字一组）、`key`（`text` 如 `i`、`ctrl+s`、`Return`，`repeat`）、`hold_key` / `wait`（`duration` 秒 ≤ 10，一次合计 ≤ 20），游戏补充 `key_down` / `key_up`、`mouse_move_by`（`dx`、`dy` 相对移动，转视角）。规则照抄 dsh-computer-use-win `batch`：先校验整份计划；按顺序执行，第一处失败就停，后面的记 `Not executed: an earlier action failed.`；每步前检查停止（操作期间玩家按 Esc——这个 Esc 被拦下、不传给游戏；停止热键；语音“停下”；本轮停止；玩家别的键鼠输入**不**会让它停）、游戏在前台（最多等 5 秒）、窗口尺寸没变；点被别的程序窗口盖住时不点。结果 `{sent, total, results [{index, action, status sent/failed/stopped/not_executed, message}], stopReason?（cancelled / window_changed / window_closed / not_foreground / point_covered / action_failed / timed_out：这一批拿着键盘鼠标比上限久、超时被收回，按着的已经松开）, hint, look}`：只说动作已发出，结尾自动再看一眼（玩家叫停时不看）。游戏配置不允许自动化输入或“让琴音操作”为不允许、自动化程序正在运行时拒绝（在跑的程序自己 `tool("game.act")` 时，只有这一次执行不挡它自己：ADR 060 第 3 期起程序里能调，照权限表判，默认要在「自动化」页允许，游戏不许操作时拒；写了它的程序按用到游戏窗口算；程序只拿到 `{status, sent, total, stopReason}`，不给结尾那一眼和 observationId，没成只给固定说法）。期限：调用时传 `timeoutMs`（建议 30000）。副作用 `sends-game-input` |
 
-### 游戏语音（游戏语音插件，2026-11-17；2026-11-24 搬进插件）
+### 游戏语音（游戏语音插件，2026-11-17；2026-11-24 搬进插件；2026-12-03 第 4 步 3b 搬上插件桥）
 
-琴音用虚拟麦克风 VB-CABLE（VB-Audio 的捐赠软件，https://vb-cable.com）替玩家在游戏语音里说话。由 `plugins/game-voice` 提供，工具名没变；插件关着（缺省）时这些工具不出现。开关是 `plugins.game-voice.enabled`（开着 = 转发开着），自己的设置在 `plugins.game-voice.settings`：`includeMic`、`micDeviceId`、`micGain`（`settings.update`）。旧配置的 `voiceChat.*` 读配置时自动搬过来。
+琴音用虚拟麦克风 VB-CABLE（VB-Audio 的捐赠软件，https://vb-cable.com）替玩家在游戏语音里说话。由 `plugins/game-voice` 提供（走插件桥的内置插件，ADR 068），插件关着（缺省）时这些工具不出现。开关是 `plugins.game-voice.enabled`（开着 = 转发开着），自己的设置是 `plugin.game-voice.*`（`include_mic`、`mic_device`、`mic_gain`，用 `config.search` / `config.set`）。说给队友听是地基的入口 `game_voice.say`（见上面的能力表；插件的 `game-voice.say` 是它的方法，谁都不直接调）。第 4 步 3b 以前的工具名 `voice_chat.*` 改了名（参数一样：`voice_chat.say` → `game_voice.say`，别的 → `game-voice.*`；玩家的热键、存下的程序、权限规则里用到的升级时改成新名字，外部 Agent 要用新名字），旧配置的 `voiceChat.*` 和 rc 的 `includeMic` / `micDeviceId` / `micGain` 启动时搬过来。
 
 | 工具 | 参数 | 结果要点 |
 | --- | --- | --- |
-| `voice_chat.status` | 无 | `driverInstalled`、`installing`、`devices {cableInput, cableOutput}`、`enabled` / `includeMic` / `micDeviceId` / `micGain`、`running`（转发在跑）、`error`、`windowsDefaultMic` / `windowsCommunicationsMic`、`windowsDefaultIsCable`、`canRestoreDefaultMic`、`ttsCanSpeak`（系统语音送不进游戏）、`attribution` |
-| `voice_chat.install` | 无 | 自动安装 VB-CABLE：从官网下载 `VBCABLE_Driver_Pack46.zip`（固定 SHA-256），解压到 `<KOTONE_HOME>/drivers/vbcable/`，以管理员身份静默运行 `VBCABLE_Setup_x64.exe -h -i`（Windows 弹一次授权），等设备出现。返回 `installed`、`needsReboot`；已装时 `alreadyInstalled`。副作用 `installs-driver`、`shows-uac-prompt` |
-| `voice_chat.default_mic` | `use`：`cable` / `restore` | 把 Windows 默认录音设备与默认通信设备设成 CABLE Output（先记下原来的），或改回。改的是系统设置，别的程序也会用它。副作用 `writes-system-audio` |
-| `voice_chat.say` | `text`（≤ 200 字） | 用当前语音合成一次，送进虚拟麦克风，玩家自己也听得到。要求游戏语音在运行、语音引擎不是系统语音。副作用 `speaks-to-teammates` |
-| `voice_chat.test` | 无 | 往 CABLE Input 放 1 秒 440 Hz 测试音，同时从 CABLE Output 录回来；`ok`、`peak`、`note`。在游戏语音里时队友会听到一声。副作用 `speaks-to-teammates` |
+| `game-voice.status` | 无 | `driverInstalled`、`installing`、`devices {cableInput, cableOutput}`、`enabled` / `includeMic` / `micDeviceId` / `micGain`、`running`（转发在跑）、`error`、`windowsDefaultMic` / `windowsCommunicationsMic`、`windowsDefaultIsCable`、`canRestoreDefaultMic`、`ttsCanSpeak`（系统语音送不进游戏）、`attribution` |
+| `game-voice.install` | 无 | 自动安装 VB-CABLE：经宿主下载 `VBCABLE_Driver_Pack46.zip`（固定 SHA-256）到插件的数据目录、解压，由宿主以管理员身份静默运行 `VBCABLE_Setup_x64.exe -h -i`（Windows 弹一次授权），等设备出现。返回 `installed`、`needsReboot`；已装时 `alreadyInstalled`；50 秒还没装好时回 `installing`（装好后状态表里 `installed` 变成 true）。副作用 `installs-driver`、`shows-uac-prompt` |
+| `game-voice.default_mic` | `use`：`cable` / `restore` | 把 Windows 默认录音设备与默认通信设备设成 CABLE Output（先记下原来的），或改回。改的是系统设置，别的程序也会用它。副作用 `writes-system-audio` |
+| `game-voice.test` | 无 | 往 CABLE Input 放 1 秒 440 Hz 测试音，同时从 CABLE Output 录回来；`ok`、`peak`、`note`。在游戏语音里时队友会听到一声。副作用 `speaks-to-teammates` |
 
 **让琴音操作**：「设置 → 权限」按游戏那一行（ADR 059 第 3 期起以权限表为准；以前是游戏配置的 `computerUse`，旧字段还在，只在表里没有这个游戏时导入一次）：`ask`（缺省，内置 Agent 每段对话先问一次）/ `allow`（一直允许）/ `deny`。哪些游戏能操作由玩家判断，Kotone 不单独区分竞技游戏。外部 Agent 调 `game.act` 照权限表先问玩家（ADR 059 第 2 期，见第 4 节“权限”；“一直允许”只对她），游戏配置的拒绝同样生效（`PERMISSION_DENIED`，`rule`）。Kotone 发出的模拟输入在 `dwExtraInfo` 带标记 `0x4B544E49`（"KTNI"）：`game.act` 自己按的 Esc 照常传给游戏，只有玩家按的 Esc 才算停止。
 

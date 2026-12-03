@@ -1,13 +1,11 @@
-//! 说到游戏语音里（ADR 061 的入口 `game_voice.say`）：照方法登记（[`super::methods`]）挑方法，在入口回调里调它。第 2 步的方法
-//! 只有游戏语音插件的工具 `voice_chat.say`（用她的声音合成一次、送进虚拟麦克风）；调它的那一次宿主借给它合成她的声音
-//! （`Host::synthesize`，只在入口回调里放行，`plugins/gate.rs`）。选中的方法失败了只回执失败，不换下一个。
+//! 说到游戏语音里（ADR 061 的入口 `game_voice.say`）：照方法登记（[`super::methods`]）挑方法，在入口回调里调它。方法是游戏语音
+//! 插件经插件桥登记的工具 `game-voice.say`（第 4 步 3b，ADR 068；以前是老插件表的 `voice_chat.say`）：入口回调本身不拿输入锁、
+//! 按工具时限（`plugins::host::call_method`），回调里桥借给它合成她的声音一次（只合成入口给的这一句）。选中的方法失败了只回执
+//! 失败，不换下一个。老宿主的插件登记的方法（现在没有）照旧走 `plugins::call`。
 //!
-//! 插件桥新宿主里的插件登记的方法（ADR 065 第 3 期）走入口回调（`plugins::host::call_method`：回调本身不拿输入锁、按工具时限，
-//! 借按键那一刻才拿锁；合成只在这一次里放行）；老宿主的内置插件照旧走 `plugins::call`，行为不变。
-//!
-//! 出口照第 2 期关着（目录里 `game_voice.say` 不给任何出口）：她、外部 Agent、热键、插件页面照旧直接调方法 `voice_chat.say`，
-//! 宿主认得出那是这个入口登记的方法（`methods::table().entry_of_tool`）。名字什么时候对外露、她的工具清单换不换成入口的名字，
-//! 出口延到 065 / 068 方法经桥注册时再定（会改她的工具清单，玩家看得到；待玩家定）。
+//! 出口第 4 步 3b 打开（第 3 步待定第 25 条）：她（`companion/agent/host.rs`）、外部 Agent（工具服务交给桌面，
+//! `foundation/catalog.rs` 的 `output_tool`）、自动化的 `tool("game_voice.say")`（`foundation/catalog.rs` 的 `call`）都经这里。
+//! 游戏语音插件关着（没有方法）时回执说“游戏语音没开”。
 
 use std::time::Instant;
 
@@ -55,11 +53,15 @@ pub async fn say(app: &AppHandle, text: &str, caller: Caller) -> Result<ToolResu
     crate::plugins::plugins::call(app, &tool, &json!({ "text": text }), caller).await
 }
 
+/// 没有方法时的回执（游戏语音插件关着、没装）。
+pub const NO_METHOD: &str =
+    "游戏语音没开：在「插件」→「游戏语音」打开它（要先装虚拟麦克风 VB-CABLE），才能说给队友听";
+
 /// 挑中的方法（要是插件的工具）。
 fn pick(table: &MethodTable, choices: &MethodChoices, game: &str) -> Result<Method, String> {
     let method = table
         .pick(GAME_VOICE_SAY, Some(game), None, choices, |_| true)
-        .ok_or("没有能说到游戏语音里的方法（游戏语音插件没装）")?;
+        .ok_or(NO_METHOD)?;
     if method.tool.is_none() {
         return Err(format!("{} 不是插件的工具", method.id));
     }
@@ -77,16 +79,30 @@ mod tests {
     use super::*;
     use kotone_core::output::method::Method;
 
-    /// 入口经方法登记挑方法：照现在的来源是游戏语音插件的 `voice_chat.say`；玩家给这个游戏选了登记过的另一个方法就用它，
-    /// 选了没有的照先后；没有方法、方法不是工具都说清楚、不乱调。
+    /// 入口经方法登记挑方法：游戏语音插件经插件桥登记的 `game-voice.say`（第 4 步 3b 以前是老插件表的 `voice_chat.say`，从老来源
+    /// 那一份里来；现在由新宿主登记，这里照它登记的样子放进表里）；玩家给这个游戏选了登记过的另一个方法就用它，选了没有的照先后；
+    /// 没有方法（游戏语音没开）、方法不是工具都说清楚、不乱调。
     #[test]
     fn the_entry_picks_its_method_from_the_table() {
         let none = MethodChoices::new();
-        assert_eq!(
-            method_tool(super::super::methods::table(), &none, "lol").as_deref(),
-            Ok("voice_chat.say")
+        assert!(
+            method_tool(super::super::methods::table(), &none, "lol")
+                .unwrap_err()
+                .contains("游戏语音没开"),
+            "游戏语音插件没在跑：没有方法"
         );
         let mut table = super::super::methods::table().clone();
+        table
+            .register(Method::plugin_tool(
+                GAME_VOICE_SAY,
+                "game-voice",
+                "game-voice.say",
+            ))
+            .unwrap();
+        assert_eq!(
+            method_tool(&table, &none, "lol").as_deref(),
+            Ok("game-voice.say")
+        );
         table
             .register(Method::plugin_tool(GAME_VOICE_SAY, "demo", "demo.say"))
             .unwrap();
@@ -96,7 +112,7 @@ mod tests {
         // 两个都是专门插件：照登记先后
         assert_eq!(
             method_tool(&table, &none, "lol").as_deref(),
-            Ok("voice_chat.say")
+            Ok("game-voice.say")
         );
         let choose = |id: &str| {
             let mut choices = MethodChoices::new();
@@ -113,17 +129,17 @@ mod tests {
         // 玩家只给英雄联盟选了：别的游戏照先后
         assert_eq!(
             method_tool(&table, &choose("demo/demo.say"), "cs2").as_deref(),
-            Ok("voice_chat.say")
+            Ok("game-voice.say")
         );
         assert_eq!(
             method_tool(&table, &choose("nope"), "lol").as_deref(),
-            Ok("voice_chat.say")
+            Ok("game-voice.say")
         );
         assert!(method_tool(&table, &choose("demo/not-a-tool"), "lol")
             .unwrap_err()
             .contains("不是插件的工具"));
         assert!(method_tool(&MethodTable::builtin(), &none, "lol")
             .unwrap_err()
-            .contains("没有能说到游戏语音里的方法"));
+            .contains("游戏语音没开"));
     }
 }

@@ -804,6 +804,64 @@ fn as_before_073_2(mut current: Value) -> Value {
     current
 }
 
+/// 第 4 步 3b（ADR 068，第 3 步待定第 25 条）有意的变化：地基的入口“说到游戏语音里”`game_voice.say` 开了出口——她的清单、外部
+/// Agent 的列表、程序里都多了它（以前她、外部 Agent、程序调的是游戏语音插件的 `voice_chat.*`，插件的工具不在这份快照里）。
+/// 先查是这个样子，再拿掉。
+fn as_before_068_3b(mut current: Value) -> Value {
+    use kotone_core::catalog::output::GAME_VOICE;
+    let cap = super::catalog::catalog().get(GAME_VOICE).unwrap().clone();
+    let effects = json!(["speaks-to-teammates"]);
+    let description = json!(fingerprint(&cap.description));
+    // 她的清单：「游戏」组、她的内置动作、主会话拿（以前插件的 voice_chat.say 标了马上返回）、后台没有、能绑热键
+    let mut parameters = cap.input.clone();
+    parameters["type"] = json!("object");
+    let list = current["companion"].as_array_mut().unwrap();
+    let at = position(list, GAME_VOICE);
+    assert_eq!(
+        list[at],
+        json!({"name": GAME_VOICE, "group": "game", "source": "Builtin", "untrusted": false, "main": true,
+               "background": false, "ownWait": false, "bindable": true, "sideEffects": effects,
+               "parameters": parameters, "description": description}),
+        "她的清单里的 {GAME_VOICE}"
+    );
+    list.remove(at);
+    // 外部 Agent：对外（往游戏语音里放声音），参数和她的一样
+    let list = current["external"].as_array_mut().unwrap();
+    let at = position(list, GAME_VOICE);
+    let got = &list[at];
+    assert_eq!(
+        (
+            &got["description"],
+            &got["sideEffects"],
+            &got["effect"],
+            &got["dataEgress"],
+            &got["inputSchema"],
+            &got["ready"]
+        ),
+        (
+            &description,
+            &effects,
+            &json!("external"),
+            &json!("none"),
+            &cap.input,
+            &json!(true)
+        ),
+        "外部 Agent 的列表里的 {GAME_VOICE}"
+    );
+    list.remove(at);
+    // 程序里：保存的要玩家确认过（和以前插件的 voice_chat.say 一样），临时程序调不了
+    let programs = current["automation"].as_object_mut().unwrap();
+    let program = programs.remove(GAME_VOICE).expect("程序里有它");
+    let reason = "会用麦克风对游戏里的队友说话";
+    assert_eq!(
+        program,
+        json!({"saved": format!("Confirm({reason:?})"),
+               "adhoc": format!("Blocked(\"{reason}：临时程序只能调不用确认的工具，先存成自动化，让玩家在「自动化」页允许\")")}),
+        "程序里的 {GAME_VOICE}"
+    );
+    current
+}
+
 /// ADR 075 第 1 期有意的变化：多了读共享世界状态表的 `state.get`（只读，四个出口）和 `state.schema`（只读，伙伴、外部
 /// Agent）。和 `kotone.state` 一样交给宿主、没有副作用、不标不可信；她的清单里在「应用」组（和 `kotone.state` 同组），主会话
 /// 不拿（和 `kotone.state` 一样只给后台的事，待玩家定）。程序里 `tool("state.get")` 能调，`state.schema` 不给自动化（程序里
@@ -1451,7 +1509,8 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
-    let current = as_before_069_4_removed(as_before_070_1(as_before_070_2(current)));
+    let current =
+        as_before_069_4_removed(as_before_070_1(as_before_070_2(as_before_068_3b(current))));
     let current = as_before_062_3(as_before_062_2(as_before_074_2(as_before_067_2(
         as_before_073_2(as_before_075_1(as_before_075_3(as_before_069_1(
             as_before_069_2(as_before_069_3(as_before_069_4(current), &before), &before),

@@ -155,10 +155,19 @@ pub fn run() {
                         settings,
                         &kotone_core::settings::kotone_dir(),
                     );
-                    let changed =
-                        secrets_moved | voice_changed | !retired.is_empty() | voice_input_changed;
+                    // 0.1 / rc 的游戏语音设置（第 4 步 3b 搬上插件桥，ADR 068）：换成插件的设置，记下的原来的默认麦克风写进插件
+                    let (game_voice_changed, game_voice_notes) = plugins::game_voice::upgrade(
+                        settings,
+                        &kotone_core::settings::kotone_dir(),
+                    );
+                    let changed = secrets_moved
+                        | voice_changed
+                        | !retired.is_empty()
+                        | voice_input_changed
+                        | game_voice_changed;
                     let mut notes = retired;
                     notes.extend(voice_input_notes);
+                    notes.extend(game_voice_notes);
                     (changed, notes)
                 },
             );
@@ -597,6 +606,7 @@ pub fn run() {
             plugins::host::plugin_settings_save,
             plugins::host::plugin_host_call_dev,
             plugins::plugins_cmd::plugin_call,
+            plugins::game_voice::game_voice_try_say,
             plugins::plugins_cmd::plugin_page_clicked,
             plugins::plugins_cmd::plugin_app,
             plugins::plugins_cmd::plugin_resource,

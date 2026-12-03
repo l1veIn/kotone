@@ -216,6 +216,29 @@ impl Services for DesktopServices {
         kotone_platform_windows::game_window::launch(command)
     }
 
+    /// 内置插件（游戏语音）以管理员身份运行自己目录里的安装程序（VB-CABLE，ADR 065“内置插件要做的提权操作由宿主弹 UAC”）：
+    /// 桥那边已经拦过只给内置插件、只在工具调用里、只能是插件目录里的 `.exe`。
+    fn run_elevated(
+        &self,
+        plugin: &str,
+        program: &std::path::Path,
+        args: &str,
+        timeout: std::time::Duration,
+    ) -> Result<u32, String> {
+        kotone_core::log::log(&format!(
+            "插件桥：{plugin} 以管理员身份运行 {}（Windows 会弹 UAC）",
+            program.display()
+        ));
+        kotone_platform_windows::elevation::run_program_elevated_and_wait(program, args, timeout)
+    }
+
+    /// 现在的声音合成得出 PCM 没有（系统语音合成不出：念得给玩家听，送不进游戏语音）。和老宿主的 `Host::can_synthesize` 一样。
+    fn can_synthesize(&self, _plugin: &str) -> bool {
+        let assistant = self.settings().assistant;
+        crate::foundation::output::voice::effective_engine(&self.app, &assistant)
+            != kotone_core::assistant::TtsEngine::System
+    }
+
     /// 内置插件（游戏库）把游戏窗口切到前台：和旧的 `game.focus` 同一处（前台锁时那一下 Alt 带 Kotone 的标记，ADR 019）。
     /// 不切 Kotone 自己的窗口。
     fn window_focus(&self, _plugin: &str, window: u64) -> Result<(), String> {
@@ -844,7 +867,8 @@ mod tests {
     fn builtin_plugins_on_the_new_host() {
         let plugins = builtin_plugins();
         let ids: Vec<&str> = plugins.iter().map(|(m, _)| m.id.as_str()).collect();
-        assert_eq!(ids, ["game-library", "voice-input"]);
+        // 第 4 步 3b：游戏语音（ADR 068）也迁过来了
+        assert_eq!(ids, ["game-library", "voice-input", "game-voice"]);
         // 玩家没动过开关：新宿主和插件页一样照那一行的 enabled_by_default（游戏库开）；第三方算开；玩家关了就关
         let mut settings = kotone_core::settings::Settings::default();
         assert!(plugin_enabled_in(&settings, "game-library"));
@@ -858,6 +882,10 @@ mod tests {
         assert!(
             plugin_enabled_in(&settings, "voice-input"),
             "语音输入默认开"
+        );
+        assert!(
+            !plugin_enabled_in(&settings, "game-voice"),
+            "游戏语音默认关"
         );
         settings
             .plugins

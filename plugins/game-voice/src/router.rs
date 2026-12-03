@@ -14,8 +14,7 @@ use std::thread::JoinHandle;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
-use kotone_platform_windows::audio::Resampler;
-use kotone_platform_windows::virtual_cable::{self, InputChoice};
+use crate::devices::{self, InputChoice, Resampler};
 
 /// 麦克风缓冲最多多少毫秒（超出丢最旧的）。
 pub const MAX_MIC_LATENCY_MS: u32 = 200;
@@ -113,8 +112,8 @@ pub struct VoiceRouter {
 
 fn find_device(host: &cpal::Host, name: &str, input: bool) -> Result<cpal::Device, String> {
     if input {
-        // 录音设备和本体的收音照同一条规矩找（`default` = 系统默认，但不收 CABLE Output）
-        return kotone_platform_windows::audio::input_device(host, name).map(|(device, _)| device);
+        // 录音设备和本体的收音照同一条规矩找（`default` = 系统默认，但不收 CABLE Output；[`crate::devices`]）
+        return devices::input_device(host, name).map(|(device, _)| device);
     }
     host.output_devices()
         .map_err(|e| format!("枚举播放设备失败：{e}"))?
@@ -125,7 +124,7 @@ fn find_device(host: &cpal::Host, name: &str, input: bool) -> Result<cpal::Devic
 /// 转发哪个真麦克风（纯逻辑）：本体收音的那条规矩选出来的，再拦掉明确选成 CABLE Output 的
 /// （会把自己的声音循环回去）。
 fn forwarded_mic(choice: InputChoice) -> Result<InputChoice, String> {
-    if virtual_cable::is_cable_output(choice.name()) {
+    if devices::is_cable_output(choice.name()) {
         return Err("真麦克风不能选 CABLE Output（会把自己的声音循环回去）".into());
     }
     Ok(choice)
@@ -225,7 +224,7 @@ fn open(config: &RouterConfig, shared: &Arc<Shared>) -> Result<OpenedRoute, Stri
     let mut streams = vec![output];
     let mut active_mic = None;
     if let Some(mic) = &config.mic {
-        let (in_device, choice) = kotone_platform_windows::audio::input_device(&host, mic)?;
+        let (in_device, choice) = devices::input_device(&host, mic)?;
         active_mic = Some(forwarded_mic(choice)?.name().to_owned());
         let in_config = in_device
             .default_input_config()
@@ -336,7 +335,7 @@ impl Drop for VoiceRouter {
     }
 }
 
-/// 从一个录音设备录 `ms` 毫秒，返回最大振幅（0–1）。`voice_chat.test` 用它从 CABLE Output
+/// 从一个录音设备录 `ms` 毫秒，返回最大振幅（0–1）。`game-voice.test` 用它从 CABLE Output
 /// 录回测试音，确认虚拟麦克风通了。
 pub fn measure_peak(device: &str, ms: u64) -> Result<f32, String> {
     let host = cpal::default_host();
@@ -430,19 +429,19 @@ mod tests {
         assert_eq!(m.next_sample(), 1.0, "clamped");
     }
 
-    /// 评估第二节第 4 条：`voice_chat.default_mic` 把 Windows 默认麦克风设成 CABLE Output 以后，
+    /// 评估第二节第 4 条：`game-voice.default_mic` 把 Windows 默认麦克风设成 CABLE Output 以后，
     /// 转发的麦克风是“默认”的，下次重开转发（重启 Kotone、改音量）不该失败，而是照样转发真麦克风。
     #[test]
     fn the_default_mic_still_forwards_after_windows_switched_to_cable() {
         const CABLE: &str = "CABLE Output (VB-Audio Virtual Cable)";
         const USB: &str = "麦克风 (USB Audio)";
         let devices = || Ok(vec![CABLE.to_string(), USB.to_string()]);
-        let reopened = virtual_cable::choose_input("default", Some(CABLE), devices)
+        let reopened = devices::choose_input("default", Some(CABLE), devices)
             .and_then(forwarded_mic)
             .map(|choice| choice.name().to_string());
         assert_eq!(reopened, Ok(USB.to_string()));
         // 明确选成 CABLE Output 还是不行（会把自己的声音循环回去）
-        assert!(virtual_cable::choose_input(CABLE, Some(USB), devices)
+        assert!(devices::choose_input(CABLE, Some(USB), devices)
             .and_then(forwarded_mic)
             .is_err());
     }

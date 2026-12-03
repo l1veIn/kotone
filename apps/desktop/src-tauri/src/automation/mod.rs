@@ -20,6 +20,7 @@
 //!   （[`program::DesktopHost`]）。对外的定义不带确认的原文，带每个工具现在的状态（`tools[]`、`needsConfirm`）。
 
 pub(crate) mod bundled;
+mod card_order;
 pub(crate) mod config;
 pub(crate) mod grants;
 pub(crate) mod host_tools;
@@ -1945,6 +1946,8 @@ pub fn automation_stop(app: AppHandle, id: Option<String>) -> usize {
 mod builtin_tests;
 #[cfg(test)]
 mod computer_record;
+#[cfg(test)]
+mod game_voice_tests;
 #[cfg(test)]
 mod match_recap_tests;
 #[cfg(test)]

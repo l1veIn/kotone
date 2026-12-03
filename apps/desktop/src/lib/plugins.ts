@@ -156,6 +156,13 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
   return invoke<PluginToolResult>("plugin_call", { plugin, tool, arguments: args });
 }
 
+/** 游戏语音页面上的“试说一句”（第 4 步 3b 的过渡，3c 删）：经地基的入口 `game_voice.say` 说一句（调用方是玩家）。插件的
+ * `game-voice.say` 是入口的方法，页面不能直接调。 */
+export async function gameVoiceTrySay(text: string): Promise<unknown> {
+  if (!isTauri) return pluginsMock.gameVoiceTrySay(text);
+  return invoke<unknown>("game_voice_try_say", { text });
+}
+
 /** 最近一次“玩家在插件页面上点了”有没有记下（记下以后再发页面调用，免得调用先到）。 */
 let clickNoted: Promise<unknown> = Promise.resolve();
 

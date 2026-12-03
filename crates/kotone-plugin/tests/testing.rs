@@ -855,6 +855,89 @@ async fn desktop_only_inside_a_tool_call() {
     host.close().await;
 }
 
+/// 提权票据（`kotone/elevated.ticket`，第 4 步 3b 审查 2）：工具调用里拿一张交给后台任务，工具先回了以后后台任务带着它请宿主
+/// 以管理员身份运行照样放行；不带票据的被拒（不在工具调用里）；同一张用第二次被拒（一次性）；后台循环里拿不到票据。和 Kotone
+/// 一样。
+#[tokio::test]
+async fn an_elevation_ticket_lets_the_background_task_elevate_once() {
+    let kind = |r: Result<u32, kotone_plugin::bridge::BridgeError>| match r {
+        Ok(code) => format!("ok {code}"),
+        Err(e) => e.kind.map_or("other", |k| k.name()).to_string(),
+    };
+    let later = move |ctx: Context, _args: Value| async move {
+        let bridge = ctx.bridge().clone();
+        let ticket = bridge
+            .elevated_ticket()
+            .await
+            .map_err(|e| ToolError::new(e.message))?;
+        tokio::spawn(async move {
+            // 等工具回了（不在工具调用里了）再提权
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let without = kind(bridge.run_elevated("data/setup.exe", "-i").await);
+            let with = kind(
+                bridge
+                    .run_elevated_with_ticket("data/setup.exe", "-i", &ticket)
+                    .await,
+            );
+            let again = kind(
+                bridge
+                    .run_elevated_with_ticket("data/setup.exe", "-i", &ticket)
+                    .await,
+            );
+            bridge
+                .log(
+                    LogLevel::Warning,
+                    format!("后台：{without} / {with} / {again}"),
+                )
+                .await;
+        });
+        Ok(ToolOutput::text("先回了"))
+    };
+    let plugin = PluginServer::from_toml(MANIFEST)
+        .unwrap()
+        .tool("probe.raw", raw)
+        .tool("probe.method", entry_method)
+        .tool("probe.ask", ask)
+        .tool("probe.sleep", later)
+        .on_start(move |bridge| async move {
+            let ticket = bridge.elevated_ticket().await.map(|_| 0);
+            bridge
+                .log(LogLevel::Warning, format!("启动：{}", kind(ticket)))
+                .await;
+        });
+    let host = FakeHost::start_with(
+        plugin,
+        Fake {
+            builtin: true,
+            elevated: Ok(3),
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let out = host.call_tool("probe.sleep", json!({})).await.unwrap();
+    assert_eq!(out.text, "先回了");
+    let start = Instant::now();
+    while !host.logs().iter().any(|l| l.message.starts_with("后台")) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "等不到后台的日志"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let lines: Vec<String> = host.logs().into_iter().map(|l| l.message).collect();
+    assert!(lines.contains(&"启动：denied".to_string()), "{lines:?}");
+    assert!(
+        lines.contains(&"后台：denied / ok 3 / denied".to_string()),
+        "{lines:?}"
+    );
+    assert_eq!(
+        host.elevated(),
+        [("data/setup.exe".to_string(), "-i".to_string())]
+    );
+    host.close().await;
+}
+
 /// 伙伴的模型（`kotone/model.chat` / `model.status`，第 4 步 ADR 070 第 1 期）：和打开程序一样只给内置插件、只在工具调用里；
 /// 没 Key 回 `unavailable`、状态说不能用；有的话照 `Fake::model` 回，请求记下来；参数不对的回 `invalid_params`。
 #[tokio::test]

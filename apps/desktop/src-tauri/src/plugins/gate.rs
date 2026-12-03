@@ -21,8 +21,10 @@ use kotone_core::catalog::Caller;
 /// 玩家在插件页面上点的那一下，多久以内算“刚点了”。
 pub const CLICK_VALID_FOR: Duration = Duration::from_secs(3);
 
-/// 这个插件的这个工具是哪个入口的方法（不是就 None）：从方法登记里取（ADR 061 第 4 期，`foundation/output/methods.rs`；
-/// 第 3 期是这里一张临时的表）。现在登记了的只有游戏语音插件的 `voice_chat.say`（`game_voice.say` 的方法）。
+/// 这个老插件表里的插件的这个工具是哪个入口的方法（不是就 None）：从方法登记里取（ADR 061 第 4 期，
+/// `foundation/output/methods.rs`；第 3 期是这里一张临时的表）。第 4 步 3b 以前登记着的是游戏语音插件的 `voice_chat.say`；游戏语音
+/// 搬上插件桥以后老插件表里没有登记入口方法的插件了（插件桥的入口回调由新宿主管，`plugins::host::call_method`），这道门照旧留着
+/// （老宿主的 `Host::synthesize` 还在，`kotone-plugin-api` 这一步不删）。
 pub fn entry_of(plugin: &str, tool: &str) -> Option<&'static str> {
     crate::foundation::output::methods::table().entry_of_tool(plugin, tool)
 }
@@ -67,8 +69,8 @@ pub fn page_clicks() -> &'static PageClicks {
 pub struct CallScope {
     /// 是这个插件自己的页面调的（`Caller::Plugin{id}` 是它自己）。
     page: bool,
-    /// 调的是哪个入口的方法。
-    entry: Option<&'static str>,
+    /// 调的是不是入口的方法。
+    entry: bool,
     /// 她（前台的主会话）处理玩家亲口的话的那一轮里调的（[`CallScope::players_turn`]）。
     players_turn: bool,
     live: Arc<AtomicBool>,
@@ -87,10 +89,25 @@ impl Drop for CallEnd {
 impl CallScope {
     /// `caller` 调 `plugin` 的 `tool` 这一次。
     pub fn open(plugin: &str, tool: &str, caller: &Caller) -> (Self, CallEnd) {
+        Self::open_in(
+            crate::foundation::output::methods::table(),
+            plugin,
+            tool,
+            caller,
+        )
+    }
+
+    /// [`CallScope::open`]，入口方法照 `table` 认（测试给一张自己登记的表）。
+    pub fn open_in(
+        table: &kotone_core::output::method::MethodTable,
+        plugin: &str,
+        tool: &str,
+        caller: &Caller,
+    ) -> (Self, CallEnd) {
         let live = Arc::new(AtomicBool::new(true));
         let scope = Self {
             page: matches!(caller, Caller::Plugin { id } if id == plugin),
-            entry: entry_of(plugin, tool),
+            entry: table.entry_of_tool(plugin, tool).is_some(),
             players_turn: false,
             live: live.clone(),
         };
@@ -118,7 +135,7 @@ pub fn say_refusal(enabled: bool, name: &str) -> Option<String> {
 /// `Host::synthesize`：只在入口回调（登记过的入口方法正被调用）里放行。
 pub fn synthesize_refusal(scope: Option<&CallScope>) -> Option<&'static str> {
     match scope {
-        Some(scope) if scope.live() && scope.entry.is_some() => None,
+        Some(scope) if scope.live() && scope.entry => None,
         _ => Some("只有在入口回调里（例如 game_voice.say 的方法）才能用她的声音合成"),
     }
 }

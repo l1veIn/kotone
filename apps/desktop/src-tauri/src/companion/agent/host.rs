@@ -135,6 +135,18 @@ impl BuiltinHost for DesktopBuiltins {
             kotone_core::catalog::output::OVERLAY_CLEAR => {
                 crate::foundation::overlay::annotations::clear(&self.app, &self.caller(), arguments)
             }
+            // 说到游戏语音里（第 4 步 3b，地基的入口 game_voice.say）：照方法登记挑方法（游戏语音插件经插件桥登记的），调用方是她
+            kotone_core::catalog::output::GAME_VOICE => {
+                let text = arguments
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .ok_or("text 不能是空的")?;
+                crate::foundation::output::game_voice::say(&self.app, text, self.caller())
+                    .await
+                    .map(|result| result.content)
+            }
             other => Err(format!("{other} 在这里不可用")),
         }
     }

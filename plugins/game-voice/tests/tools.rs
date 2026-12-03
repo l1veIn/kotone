@@ -1,0 +1,873 @@
+//! 游戏语音插件（第 4 步 3b）经假宿主调：入口 `game_voice.say` 的方法只在入口回调里合成那一句一次、送进（假的）虚拟麦克风、发
+//! `game-voice.said`，不整段拿输入锁；状态、装 VB-CABLE（假下载、假提权，不弹 UAC）、改 / 改回 Windows 默认麦克风（假的，不碰真
+//! 设备）、卸载时改回；改设置重开转发、“停下”停掉没说完的话；清单、自带的自动化、卡片、英文都对得上。全部用临时目录和假系统。
+
+use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gv::cable::{CableDevices, CaptureEndpoint};
+use gv::router::RouterConfig;
+use gv::voice_chat::{PACK_URL, SETUP, SETUP_ARGS};
+use kotone_plugin::bridge::Dirs;
+use kotone_plugin::testing::{Fake, FakeHost, Lent};
+use kotone_plugin_game_voice as gv;
+use serde_json::{json, Map, Value};
+
+const CABLE_IN: &str = "CABLE Input (VB-Audio Virtual Cable)";
+const CABLE_OUT: &str = "CABLE Output (VB-Audio Virtual Cable)";
+
+fn endpoint(id: &str, name: &str) -> CaptureEndpoint {
+    CaptureEndpoint {
+        id: id.into(),
+        name: name.into(),
+    }
+}
+
+/// 假的虚拟麦克风：记下送进来的话、停下了几次。
+#[derive(Default)]
+struct FakeRoute {
+    said: Mutex<Vec<(usize, u32)>>,
+    hushed: AtomicUsize,
+    mic: Option<String>,
+}
+
+impl gv::Route for FakeRoute {
+    fn say(&self, samples: &[f32], sample_rate: u32) -> u64 {
+        self.said.lock().unwrap().push((samples.len(), sample_rate));
+        (samples.len() as u64 * 1000) / u64::from(sample_rate.max(1))
+    }
+    fn hush(&self) {
+        self.hushed.fetch_add(1, Ordering::SeqCst);
+    }
+    fn error(&self) -> Option<String> {
+        None
+    }
+    fn active_mic(&self) -> Option<String> {
+        self.mic.clone()
+    }
+    fn sample_rate(&self) -> u32 {
+        48_000
+    }
+}
+
+/// 假系统：VB-CABLE 装没装（`installed`，或者插件数据目录里解压出了安装程序就当装好了）、默认录音设备（设了就变）、开过的转发。
+struct FakeSystem {
+    installed: bool,
+    /// 解压出这个文件以后算装好了（假的“安装程序跑完”）。
+    appears_with: Option<std::path::PathBuf>,
+    defaults: Mutex<(Option<CaptureEndpoint>, Option<CaptureEndpoint>)>,
+    sets: Mutex<Vec<(String, bool)>>,
+    started: Mutex<Vec<RouterConfig>>,
+    routes: Mutex<Vec<Arc<FakeRoute>>>,
+}
+
+impl FakeSystem {
+    fn new(installed: bool) -> Arc<Self> {
+        Arc::new(Self::bare(installed))
+    }
+
+    fn bare(installed: bool) -> Self {
+        Self {
+            installed,
+            appears_with: None,
+            defaults: Mutex::new((
+                Some(endpoint("{mic}", "麦克风 (USB Audio)")),
+                Some(endpoint("{headset}", "耳机麦克风 (Headset)")),
+            )),
+            sets: Mutex::new(Vec::new()),
+            started: Mutex::new(Vec::new()),
+            routes: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn route(&self) -> Option<Arc<FakeRoute>> {
+        self.routes.lock().unwrap().last().cloned()
+    }
+}
+
+impl gv::System for FakeSystem {
+    fn detect(&self) -> CableDevices {
+        let installed = self.installed || self.appears_with.as_ref().is_some_and(|p| p.is_file());
+        if installed {
+            CableDevices {
+                input: Some(CABLE_IN.into()),
+                output: Some(CABLE_OUT.into()),
+            }
+        } else {
+            CableDevices::default()
+        }
+    }
+    fn capture_endpoints(&self) -> Result<Vec<CaptureEndpoint>, String> {
+        let mut list = vec![
+            endpoint("{mic}", "麦克风 (USB Audio)"),
+            endpoint("{headset}", "耳机麦克风 (Headset)"),
+        ];
+        if self.detect().installed() {
+            list.push(endpoint("{cable}", CABLE_OUT));
+        }
+        Ok(list)
+    }
+    fn default_capture(
+        &self,
+    ) -> Result<(Option<CaptureEndpoint>, Option<CaptureEndpoint>), String> {
+        Ok(self.defaults.lock().unwrap().clone())
+    }
+    fn set_default_capture(&self, id: &str, communications: bool) -> Result<(), String> {
+        self.sets.lock().unwrap().push((id.into(), communications));
+        let found = self
+            .capture_endpoints()?
+            .into_iter()
+            .find(|e| e.id == id)
+            .ok_or("没有这个设备")?;
+        let mut defaults = self.defaults.lock().unwrap();
+        defaults.0 = Some(found.clone());
+        if communications {
+            defaults.1 = Some(found);
+        }
+        Ok(())
+    }
+    fn start(&self, config: RouterConfig) -> Result<Arc<dyn gv::Route>, String> {
+        let route = Arc::new(FakeRoute {
+            mic: config
+                .mic
+                .as_ref()
+                .map(|_| "麦克风 (USB Audio)".to_string()),
+            ..FakeRoute::default()
+        });
+        self.started.lock().unwrap().push(config);
+        self.routes.lock().unwrap().push(route.clone());
+        Ok(route)
+    }
+    fn measure_peak(&self, _device: &str, _ms: u64) -> Result<f32, String> {
+        Ok(0.5)
+    }
+}
+
+fn dirs(root: &Path) -> Dirs {
+    let text = |sub: &str| root.join(sub).to_string_lossy().into_owned();
+    Dirs {
+        data: text("data"),
+        cache: text("cache"),
+        logs: text("logs"),
+    }
+}
+
+async fn host_with(system: Arc<FakeSystem>, root: &Path, fake: Fake) -> FakeHost {
+    FakeHost::start_with(
+        gv::server_with(system),
+        Fake {
+            builtin: true,
+            dirs: Some(dirs(root)),
+            ..fake
+        },
+    )
+    .await
+    .expect("游戏语音装得上")
+}
+
+async fn host(system: Arc<FakeSystem>, root: &Path) -> FakeHost {
+    host_with(system, root, Fake::default()).await
+}
+
+/// 等后台（一启动就开转发、写状态）做完。
+async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+    let started = std::time::Instant::now();
+    while !done() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "一直没有：{what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn call(host: &FakeHost, tool: &str, args: Value) -> Value {
+    let out = host.call_tool(tool, args).await.unwrap();
+    assert!(!out.is_error, "{tool}: {}", out.text);
+    out.structured.unwrap()
+}
+
+/// 入口 `game_voice.say` 的方法：在入口回调里合成入口给的那一句、只一次（借的原语只有“合成”，不拿输入锁），送进虚拟麦克风；
+/// 发 `game-voice.said`（这一句、什么时候、连着的最近几句）；不在玩家这边放（没有别的原语、没有别的输出）。
+#[tokio::test]
+async fn the_entry_method_synthesizes_once_and_sends_it_into_the_virtual_mic() {
+    let root = tempfile::tempdir().unwrap();
+    let system = FakeSystem::new(true);
+    let host = host(system.clone(), root.path()).await;
+    eventually("转发开起来", || system.route().is_some()).await;
+    assert!(
+        !kotone_plugin::manifest::Entry::GameVoiceSay.holds_lock_throughout(),
+        "说到游戏语音的回调不整段拿锁（3a）"
+    );
+    let out = host
+        .call_method("game-voice.say", json!({"text": "我去拿龙"}))
+        .await
+        .unwrap();
+    assert!(!out.is_error, "{}", out.text);
+    let result = out.structured.unwrap();
+    assert_eq!(result["sent"], true);
+    assert_eq!(result["durationMs"], 100, "假宿主合成 0.1 秒");
+    assert_eq!(
+        host.lent(),
+        [Lent::Synthesize {
+            text: "我去拿龙".into()
+        }],
+        "只合成这一句一次，没借按键"
+    );
+    assert_eq!(
+        *system.route().unwrap().said.lock().unwrap(),
+        [(2400, 24_000)]
+    );
+    let events = host.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event, "game-voice.said");
+    assert_eq!(events[0].data["text"], "我去拿龙");
+    let at = events[0].data["atMs"].as_u64().unwrap();
+    assert_eq!(
+        events[0].data["recent"],
+        json!([{"text": "我去拿龙", "atMs": at}])
+    );
+
+    // 第二句接着说：recent 带上前一句（自带的自动化照它并进同一张卡片）
+    host.call_method("game-voice.say", json!({"text": "等我一下"}))
+        .await
+        .unwrap();
+    let events = host.events();
+    let recent: Vec<&str> = events[1].data["recent"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(recent, ["我去拿龙", "等我一下"]);
+    host.close().await;
+}
+
+/// 不经入口直接调方法的工具：不合成、不送（谁都不该直接调它，清单里 `visible_to` 是空的）；没装 VB-CABLE 时回执说清楚；空话、
+/// 太长的话拒。
+#[tokio::test]
+async fn the_method_tool_only_works_inside_the_entry_and_says_what_is_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let system = FakeSystem::new(true);
+    let host = host(system.clone(), root.path()).await;
+    eventually("转发开起来", || system.route().is_some()).await;
+    let out = host
+        .call_tool("game-voice.say", json!({"text": "我去拿龙"}))
+        .await
+        .unwrap();
+    assert!(
+        out.is_error && out.text.contains("game_voice.say"),
+        "{}",
+        out.text
+    );
+    assert!(host.lent().is_empty());
+    assert!(system.route().unwrap().said.lock().unwrap().is_empty());
+    let manifest = kotone_plugin::Manifest::from_toml(gv::MANIFEST).unwrap();
+    let tool = manifest
+        .tools
+        .iter()
+        .find(|t| t.name == gv::TOOL_SAY)
+        .unwrap();
+    assert!(tool.visible_to.is_empty());
+    let too_long = "啊".repeat(201);
+    let out = host
+        .call_method("game-voice.say", json!({"text": too_long}))
+        .await
+        .unwrap();
+    assert!(out.is_error);
+    host.close().await;
+
+    let root = tempfile::tempdir().unwrap();
+    let host = self::host(FakeSystem::new(false), root.path()).await;
+    let out = host
+        .call_method("game-voice.say", json!({"text": "我去拿龙"}))
+        .await
+        .unwrap();
+    assert!(
+        out.is_error && out.text.contains("还没有安装 VB-CABLE"),
+        "{}",
+        out.text
+    );
+    assert!(host.lent().is_empty(), "没地方送就不合成");
+    assert!(host.events().is_empty());
+    host.close().await;
+}
+
+/// 状态（和以前的 `voice_chat.status` 一样的字段，旧页面照读）和状态表（ADR 075）：转发在跑、装好了、默认麦克风不是 CABLE。
+#[tokio::test]
+async fn status_and_the_state_table() {
+    let root = tempfile::tempdir().unwrap();
+    let system = FakeSystem::new(true);
+    let host = host_with(
+        system.clone(),
+        root.path(),
+        Fake {
+            can_synthesize: false,
+            ..Fake::default()
+        },
+    )
+    .await;
+    eventually("状态写进去", || {
+        host.state().is_some_and(|s| s["forwarding"] == true)
+    })
+    .await;
+    let state = host.state().unwrap();
+    assert_eq!(state["installed"], true);
+    assert_eq!(state["installing"], false);
+    assert_eq!(state["defaultIsCable"], false);
+    assert_eq!(state["activeMic"], "麦克风 (USB Audio)");
+    assert!(state.get("error").is_none());
+    let status = call(&host, gv::TOOL_STATUS, json!({})).await;
+    for key in [
+        "driverInstalled",
+        "installing",
+        "devices",
+        "enabled",
+        "includeMic",
+        "micDeviceId",
+        "micGain",
+        "running",
+        "activeMic",
+        "error",
+        "windowsDefaultMic",
+        "windowsCommunicationsMic",
+        "windowsDefaultIsCable",
+        "canRestoreDefaultMic",
+        "ttsCanSpeak",
+        "attribution",
+    ] {
+        assert!(status.get(key).is_some(), "status 少了 {key}");
+    }
+    assert_eq!(status["driverInstalled"], true);
+    assert_eq!(status["devices"]["cableInput"], CABLE_IN);
+    assert_eq!(status["running"], true);
+    assert_eq!(
+        status["ttsCanSpeak"], false,
+        "照宿主说的（系统语音合成不出）"
+    );
+    assert_eq!(status["canRestoreDefaultMic"], false);
+    host.close().await;
+
+    // 没装：不转发，状态表里写清楚
+    let root = tempfile::tempdir().unwrap();
+    let system = FakeSystem::new(false);
+    let host = self::host(system.clone(), root.path()).await;
+    eventually("状态写进去", || host.state().is_some()).await;
+    let state = host.state().unwrap();
+    assert_eq!(
+        (state["forwarding"].clone(), state["installed"].clone()),
+        (json!(false), json!(false))
+    );
+    assert_eq!(state["error"], "还没有安装 VB-CABLE");
+    assert!(system.started.lock().unwrap().is_empty());
+    host.close().await;
+}
+
+/// 改设置（不混入自己的麦克风、换音量）：重开转发、照新的设置开；“停下”停掉还没对队友说完的话。
+#[tokio::test]
+async fn settings_restart_the_router_and_stop_hushes_it() {
+    let root = tempfile::tempdir().unwrap();
+    let system = FakeSystem::new(true);
+    let mut settings = Map::new();
+    settings.insert("mic_gain".into(), json!(150));
+    let host = host_with(
+        system.clone(),
+        root.path(),
+        Fake {
+            settings,
+            settings_version: 1,
+            ..Fake::default()
+        },
+    )
+    .await;
+    eventually("转发开起来", || system.route().is_some()).await;
+    {
+        let started = system.started.lock().unwrap();
+        assert_eq!(started[0].output, CABLE_IN);
+        assert_eq!(started[0].mic.as_deref(), Some("default"));
+        assert_eq!(started[0].mic_gain, 1.5);
+    }
+    let mut change = Map::new();
+    change.insert("include_mic".into(), json!(false));
+    host.set_settings(change, BTreeMap::new()).await;
+    eventually("照新设置重开", || {
+        system.started.lock().unwrap().len() == 2
+    })
+    .await;
+    assert_eq!(system.started.lock().unwrap()[1].mic, None);
+    eventually("状态跟着变", || {
+        host.state().is_some_and(|s| s.get("activeMic").is_none())
+    })
+    .await;
+    host.stop("玩家说停下").await;
+    eventually("停掉没说完的", || {
+        system.route().unwrap().hushed.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    host.close().await;
+}
+
+fn pack_zip() -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut bytes);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("VBCABLE_Setup_x64.exe", options).unwrap();
+        zip.write_all(b"MZ fake setup").unwrap();
+        zip.start_file("../evil.txt", options).unwrap();
+        zip.write_all(b"no").unwrap();
+        zip.finish().unwrap();
+    }
+    bytes.into_inner()
+}
+
+/// 装 VB-CABLE：经桥的下载服务下到插件数据目录、解压（包里往外跳的文件不解）、请宿主以管理员身份运行安装程序（假宿主只记下来，
+/// 不弹 UAC）、等设备出现、开转发；已经装了什么都不做；玩家没允许管理员权限：说清楚、不算在装。
+#[tokio::test]
+async fn install_downloads_unpacks_and_asks_the_host_to_elevate() {
+    let root = tempfile::tempdir().unwrap();
+    let setup = root
+        .path()
+        .join("data/drivers/vbcable/pack/VBCABLE_Setup_x64.exe");
+    let system = Arc::new(FakeSystem {
+        appears_with: Some(setup.clone()),
+        ..FakeSystem::bare(false)
+    });
+    let mut downloads = BTreeMap::new();
+    downloads.insert(PACK_URL.to_string(), pack_zip());
+    let host = host_with(
+        system.clone(),
+        root.path(),
+        Fake {
+            downloads,
+            ..Fake::default()
+        },
+    )
+    .await;
+    let result = call(&host, gv::TOOL_INSTALL, json!({})).await;
+    assert_eq!(result["installed"], true, "{result}");
+    assert_eq!(result["needsReboot"], false);
+    assert_eq!(result["setupExitCode"], 0);
+    assert_eq!(
+        host.elevated(),
+        [(SETUP.to_string(), SETUP_ARGS.to_string())]
+    );
+    assert!(setup.is_file());
+    assert!(!root.path().join("data/drivers/vbcable/evil.txt").exists());
+    eventually("装好以后开转发", || system.route().is_some()).await;
+    let again = call(&host, gv::TOOL_INSTALL, json!({})).await;
+    assert_eq!(again["alreadyInstalled"], true);
+    assert_eq!(host.elevated().len(), 1, "装过了不再提权");
+    host.close().await;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut downloads = BTreeMap::new();
+    downloads.insert(PACK_URL.to_string(), pack_zip());
+    let host = host_with(
+        FakeSystem::new(false),
+        root.path(),
+        Fake {
+            downloads,
+            elevated: Err("你没有允许管理员权限，没有安装".into()),
+            ..Fake::default()
+        },
+    )
+    .await;
+    let out = host.call_tool(gv::TOOL_INSTALL, json!({})).await.unwrap();
+    assert!(
+        out.is_error && out.text.contains("没有允许"),
+        "{}",
+        out.text
+    );
+    let status = call(&host, gv::TOOL_STATUS, json!({})).await;
+    assert_eq!(status["installing"], false);
+    host.close().await;
+
+    // 下载不了（假宿主不下载）：说清楚
+    let root = tempfile::tempdir().unwrap();
+    let host = self::host(FakeSystem::new(false), root.path()).await;
+    let out = host.call_tool(gv::TOOL_INSTALL, json!({})).await.unwrap();
+    assert!(
+        out.is_error && out.text.contains("下载 VB-CABLE 失败"),
+        "{}",
+        out.text
+    );
+    assert!(host.elevated().is_empty());
+    host.close().await;
+}
+
+/// 3b 审查 2：下载比工具最多等的还慢（真的是 [`gv::voice_chat::INSTALL_WAIT`]，这里改短成 200 毫秒，假下载要 1 秒）：工具先回
+/// `installing`，后台下完以后带着工具调用里拿的提权票据请宿主提权（这时已经不在工具调用里，没有票据会被拒），照样装完、开转发；
+/// 没装上（玩家没允许）的原因写进状态表的 `error`、`game-voice.status` 的 `error`，`installing` 回到 false。
+#[tokio::test]
+async fn a_download_slower_than_the_wait_still_installs_with_the_ticket() {
+    let slow = |system: Arc<FakeSystem>, root: &Path, elevated: Result<u32, String>| {
+        let mut downloads = BTreeMap::new();
+        downloads.insert(PACK_URL.to_string(), pack_zip());
+        let dirs = dirs(root);
+        async move {
+            FakeHost::start_with(
+                gv::server_with_install_wait(system, Duration::from_millis(200)),
+                Fake {
+                    builtin: true,
+                    dirs: Some(dirs),
+                    downloads,
+                    download_delay: Duration::from_secs(1),
+                    elevated,
+                    ..Fake::default()
+                },
+            )
+            .await
+            .expect("游戏语音装得上")
+        }
+    };
+    let root = tempfile::tempdir().unwrap();
+    let setup = root
+        .path()
+        .join("data/drivers/vbcable/pack/VBCABLE_Setup_x64.exe");
+    let system = Arc::new(FakeSystem {
+        appears_with: Some(setup.clone()),
+        ..FakeSystem::bare(false)
+    });
+    let host = slow(system.clone(), root.path(), Ok(0)).await;
+    let first = call(&host, gv::TOOL_INSTALL, json!({})).await;
+    assert_eq!(first["installing"], true, "{first}");
+    assert_eq!(first["installed"], false);
+    assert!(host.elevated().is_empty(), "还在下载");
+    eventually("工具回了以后照样提权", || {
+        host.elevated().len() == 1
+    })
+    .await;
+    assert_eq!(
+        host.elevated(),
+        [(SETUP.to_string(), SETUP_ARGS.to_string())]
+    );
+    eventually("装好以后开转发", || system.route().is_some()).await;
+    eventually("状态表写装好了", || {
+        host.state().is_some_and(|s| {
+            s["installed"] == true && s["installing"] == false && s.get("error").is_none()
+        })
+    })
+    .await;
+    host.close().await;
+
+    let root = tempfile::tempdir().unwrap();
+    let host = slow(
+        FakeSystem::new(false),
+        root.path(),
+        Err("你没有允许管理员权限，没有安装".into()),
+    )
+    .await;
+    let first = call(&host, gv::TOOL_INSTALL, json!({})).await;
+    assert_eq!(first["installing"], true, "{first}");
+    eventually("没装上的原因写进状态表", || {
+        host.state().is_some_and(|s| {
+            s["installing"] == false
+                && s["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("没装上") && e.contains("没有允许"))
+        })
+    })
+    .await;
+    assert_eq!(host.elevated().len(), 1, "带着票据提权了一次");
+    let status = call(&host, gv::TOOL_STATUS, json!({})).await;
+    assert_eq!(status["installing"], false);
+    assert!(
+        status["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("没有允许")),
+        "{status}"
+    );
+    host.close().await;
+}
+
+/// 改 Windows 默认麦克风：设成 CABLE Output 以前记下原来的两个（数据目录的 default-mic.json），已经是 CABLE 时不覆盖；改回照记下的
+/// 改（默认、通信各回各的）、忘掉；卸载时（cleanup）改回，没改过的不动；VB-CABLE 不卸。
+#[tokio::test]
+async fn default_mic_remembers_restores_and_cleanup_puts_it_back() {
+    let root = tempfile::tempdir().unwrap();
+    let system = FakeSystem::new(true);
+    let host = host(system.clone(), root.path()).await;
+    let data = root.path().join("data");
+    let set = call(&host, gv::TOOL_DEFAULT_MIC, json!({"use": "cable"})).await;
+    assert_eq!(set["defaultMic"], CABLE_OUT);
+    let remembered = gv::remembered::load(&data);
+    assert_eq!(remembered.previous_default_mic.as_deref(), Some("{mic}"));
+    assert_eq!(
+        remembered.previous_communications_mic.as_deref(),
+        Some("{headset}")
+    );
+    eventually("状态跟着变", || {
+        host.state().is_some_and(|s| s["defaultIsCable"] == true)
+    })
+    .await;
+    // 再设一次：已经是 CABLE，不把 CABLE 当成“原来的”
+    call(&host, gv::TOOL_DEFAULT_MIC, json!({"use": "cable"})).await;
+    assert_eq!(gv::remembered::load(&data), remembered);
+    let status = call(&host, gv::TOOL_STATUS, json!({})).await;
+    assert_eq!(status["canRestoreDefaultMic"], true);
+    assert_eq!(status["windowsDefaultIsCable"], true);
+
+    let restored = call(&host, gv::TOOL_DEFAULT_MIC, json!({"use": "restore"})).await;
+    assert_eq!(restored["restored"], true);
+    let defaults = system.defaults.lock().unwrap().clone();
+    assert_eq!(defaults.0.unwrap().id, "{mic}");
+    assert_eq!(defaults.1.unwrap().id, "{headset}");
+    assert!(gv::remembered::load(&data).is_empty());
+    let out = host
+        .call_tool(gv::TOOL_DEFAULT_MIC, json!({"use": "restore"}))
+        .await
+        .unwrap();
+    assert!(
+        out.is_error && out.text.contains("没有记下"),
+        "{}",
+        out.text
+    );
+
+    // 卸载时：改过的改回去
+    call(&host, gv::TOOL_DEFAULT_MIC, json!({"use": "cable"})).await;
+    let before = system.sets.lock().unwrap().len();
+    let cleaned = call(&host, gv::TOOL_CLEANUP, json!({})).await;
+    assert_eq!(cleaned["restored"], true);
+    assert!(system.sets.lock().unwrap().len() > before);
+    assert_eq!(
+        system.defaults.lock().unwrap().0.clone().unwrap().id,
+        "{mic}"
+    );
+    // 没改过的：不动
+    let before = system.sets.lock().unwrap().len();
+    let cleaned = call(&host, gv::TOOL_CLEANUP, json!({})).await;
+    assert_eq!(cleaned["restored"], false);
+    assert_eq!(system.sets.lock().unwrap().len(), before);
+    host.close().await;
+}
+
+/// 试一下：往虚拟麦克风放测试音、从 CABLE Output 录回来。
+#[tokio::test]
+async fn test_plays_a_tone_and_records_it_back() {
+    let root = tempfile::tempdir().unwrap();
+    let system = FakeSystem::new(true);
+    let host = host(system.clone(), root.path()).await;
+    eventually("转发开起来", || system.route().is_some()).await;
+    let result = call(&host, gv::TOOL_TEST, json!({})).await;
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["peak"], 0.5);
+    assert_eq!(system.route().unwrap().said.lock().unwrap().len(), 1);
+    host.close().await;
+}
+
+/// 清单检查（插件标准）没有错；插件只依赖插件桥；工具、受众、方法、事件、状态、往外写的东西和卸载时调的工具都在清单里。
+#[test]
+fn the_manifest_is_valid_and_the_crate_only_depends_on_the_bridge() {
+    use kotone_plugin::manifest::{Activation, ActivationMode, Audience};
+    let manifest = kotone_plugin::Manifest::from_toml(gv::MANIFEST).unwrap();
+    let problems: Vec<_> = manifest
+        .validate(&kotone_plugin::Rules { builtin: true })
+        .into_iter()
+        .filter(|p| p.is_error())
+        .collect();
+    assert!(problems.is_empty(), "{problems:?}");
+    let cargo = include_str!("../Cargo.toml");
+    for line in cargo
+        .lines()
+        .filter(|l| l.trim_start().starts_with("kotone"))
+    {
+        let name = line.trim_start().split(['.', ' ', '=']).next().unwrap();
+        assert_eq!(name, "kotone-plugin", "{line}");
+    }
+    assert_eq!(manifest.id, gv::ID);
+    assert_eq!(
+        manifest.activation,
+        Some(Activation::Mode(ActivationMode::Always))
+    );
+    let everyone = [
+        Audience::Companion,
+        Audience::Automation,
+        Audience::External,
+        Audience::Page,
+    ];
+    for tool in [
+        gv::TOOL_STATUS,
+        gv::TOOL_INSTALL,
+        gv::TOOL_DEFAULT_MIC,
+        gv::TOOL_TEST,
+    ] {
+        let declared = manifest.tools.iter().find(|t| t.name == tool).unwrap();
+        assert_eq!(
+            declared.visible_to, everyone,
+            "{tool}：和以前的 voice_chat.* 一样谁都给"
+        );
+    }
+    for tool in [gv::TOOL_SAY, gv::TOOL_CLEANUP] {
+        let declared = manifest.tools.iter().find(|t| t.name == tool).unwrap();
+        assert!(declared.visible_to.is_empty(), "{tool}");
+    }
+    let method = &manifest.methods[0];
+    assert_eq!(method.entry.as_str(), "game_voice.say");
+    assert_eq!(method.tool.as_deref(), Some(gv::TOOL_SAY));
+    let event = manifest.event("game-voice.said").unwrap();
+    assert!(!event.external, "照旧不给外部 Agent");
+    assert!(manifest.state.is_some());
+    let declares = manifest.declares.as_ref().unwrap();
+    assert_eq!(declares.cleanup.as_deref(), Some(gv::TOOL_CLEANUP));
+    assert_eq!(declares.external_writes.len(), 2);
+    assert_eq!(declares.network, ["download.vb-audio.com"]);
+    let fields: Vec<&str> = manifest
+        .settings
+        .as_ref()
+        .unwrap()
+        .fields
+        .iter()
+        .map(|f| f.id.as_str())
+        .collect();
+    assert_eq!(fields, ["include_mic", "mic_device", "mic_gain"]);
+    // 旧名对新名：入口的方法换成入口自己的名字
+    let old: Vec<&str> = gv::OLD_TOOLS.iter().map(|(o, _)| *o).collect();
+    assert_eq!(
+        old,
+        [
+            "voice_chat.status",
+            "voice_chat.install",
+            "voice_chat.default_mic",
+            "voice_chat.say",
+            "voice_chat.test"
+        ]
+    );
+}
+
+/// 用嘴说还是打字的那条规矩写在技能的一句说明里（插件开着时她的上下文里就有，不只在按需读的全文里）；工具名是新的。
+#[test]
+fn the_skill_carries_the_voice_or_typing_rule_in_its_description() {
+    let (name, text) = gv::SKILLS[0];
+    assert_eq!(name, "game-voice");
+    let description = text
+        .lines()
+        .find_map(|l| l.strip_prefix("description: "))
+        .unwrap();
+    for must in ["game_voice.say", "game_chat.send", "打字"] {
+        assert!(description.contains(must), "{must}");
+    }
+    assert!(!text.contains("voice_chat."), "旧工具名");
+}
+
+/// 原来那条 said 推送的卡片（`pushes.rs` 的 `plan`：上一句说完 2 分钟内、不满 20 句的并进同一张，key 是第一句的时间）：自带的
+/// “替你说了一句以后留一张卡片”照事件的 `recent` 分组，规矩写在程序里——这里只看程序和清单对得上（真的跑程序、比卡片的回放测试在
+/// 外壳：`apps/desktop/src-tauri/src/plugins/game_voice.rs`）。
+#[test]
+fn the_bundled_automations_are_valid_and_all_embedded() {
+    use kotone_plugin::bundle::{validate_path, Level};
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let report = validate_path(dir, &kotone_plugin::Rules { builtin: true }).unwrap();
+    let fails: Vec<String> = report
+        .sections
+        .iter()
+        .flat_map(|s| &s.lines)
+        .filter(|l| l.level == Level::Fail)
+        .map(|l| l.text.clone())
+        .collect();
+    assert!(fails.is_empty(), "{fails:?}");
+    let mut on_disk: Vec<(String, String)> = std::fs::read_dir(dir.join("automations"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "luau"))
+        .map(|p| {
+            (
+                p.file_name().unwrap().to_string_lossy().into_owned(),
+                std::fs::read_to_string(&p).unwrap(),
+            )
+        })
+        .collect();
+    on_disk.sort();
+    let mut embedded: Vec<(String, String)> = gv::AUTOMATIONS
+        .iter()
+        .map(|(n, t)| (n.to_string(), t.to_string()))
+        .collect();
+    embedded.sort();
+    assert_eq!(embedded, on_disk);
+    for (file, text) in gv::AUTOMATIONS {
+        let header = kotone_plugin::bundle::parse_automation(text).unwrap();
+        assert!(
+            header.default_enabled,
+            "{file}：默认开（和以前的推送、本机那一遍一样）"
+        );
+        for param in &header.params {
+            assert!(!param.description.is_empty(), "{file} {}", param.id);
+        }
+    }
+    let said = gv::AUTOMATIONS
+        .iter()
+        .find(|(f, _)| *f == "said.luau")
+        .unwrap()
+        .1;
+    assert!(said.contains(gv::SAID_CARD));
+}
+
+/// 清单、自带的自动化、卡片里给玩家看的字都有英文；英文里没有用不到的条目。
+#[test]
+fn every_player_facing_text_has_an_english_translation() {
+    let en: Map<String, Value> =
+        serde_json::from_str(include_str!("../messages/bridge/en.json")).unwrap();
+    let mut wanted: Vec<String> = Vec::new();
+    for (at, _) in gv::SAID_APP.match_indices("t(\"") {
+        let before = gv::SAID_APP[..at].chars().last();
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+            continue;
+        }
+        let rest = &gv::SAID_APP[at + 2..];
+        let literal: String = serde_json::Deserializer::from_str(rest)
+            .into_iter::<String>()
+            .next()
+            .unwrap()
+            .unwrap();
+        wanted.push(literal);
+    }
+    assert!(!wanted.is_empty());
+    let manifest = kotone_plugin::Manifest::from_toml(gv::MANIFEST).unwrap();
+    wanted.push(manifest.name.clone());
+    wanted.push(manifest.description.clone());
+    wanted.extend(manifest.tools.iter().filter_map(|t| t.title.clone()));
+    wanted.extend(manifest.events.iter().map(|e| e.label.clone()));
+    for card in &manifest.cards {
+        wanted.push(card.title.clone());
+        wanted.push(card.description.clone());
+    }
+    for (file, text) in gv::AUTOMATIONS {
+        let header = kotone_plugin::bundle::parse_automation(text).unwrap();
+        assert!(!header.name.is_empty(), "{file}");
+        wanted.push(header.name.clone());
+        wanted.push(header.description.clone());
+        for param in &header.params {
+            wanted.push(param.label.clone());
+            wanted.push(param.description.clone());
+        }
+    }
+    for field in &manifest.settings.unwrap().fields {
+        wanted.push(field.label.clone());
+        wanted.push(field.description.clone());
+    }
+    wanted.retain(|w| !w.is_empty());
+    let missing: Vec<&String> = wanted.iter().filter(|w| !en.contains_key(*w)).collect();
+    assert!(missing.is_empty(), "没有英文：{missing:?}");
+    let unused: Vec<&String> = en.keys().filter(|k| !wanted.contains(k)).collect();
+    assert!(unused.is_empty(), "用不到的英文：{unused:?}");
+}
+
+/// 送卡片的 HTML：翻译嵌进 `MESSAGES`，其余一字不改；卡片是清单里的卡片。
+#[test]
+fn the_card_carries_its_translations() {
+    let html = gv::app_html(gv::SAID_APP);
+    assert_eq!(gv::SAID_APP.matches(gv::MESSAGES_SLOT).count(), 1);
+    let start = html.find("var MESSAGES = ").unwrap() + "var MESSAGES = ".len();
+    let end = start + html[start..].find(";\n").unwrap();
+    let embedded: Value = serde_json::from_str(&html[start..end]).unwrap();
+    assert_eq!(embedded["en"]["她对队友说了"], "She said to teammates");
+    let (before, after) = gv::SAID_APP.split_once(gv::MESSAGES_SLOT).unwrap();
+    assert!(html.starts_with(before) && html.ends_with(after));
+    let manifest = kotone_plugin::Manifest::from_toml(gv::MANIFEST).unwrap();
+    let cards: Vec<&str> = manifest.cards.iter().map(|c| c.uri.as_str()).collect();
+    assert_eq!(cards, [gv::SAID_CARD]);
+}

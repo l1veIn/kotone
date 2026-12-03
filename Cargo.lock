@@ -2651,7 +2651,6 @@ dependencies = [
  "kotone-core",
  "kotone-exec",
  "kotone-plugin-api",
- "kotone-plugin-game-voice",
  "kotone-script",
  "kotone-tools",
  "serde",
@@ -2857,16 +2856,16 @@ dependencies = [
 
 [[package]]
 name = "kotone-plugin-game-voice"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
- "kotone-core",
- "kotone-platform-windows",
- "kotone-plugin-api",
+ "kotone-plugin",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "windows 0.61.3",
+ "winreg",
  "zip",
 ]
 

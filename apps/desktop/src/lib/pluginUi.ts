@@ -160,7 +160,7 @@ export function bridgeOf(plugin: PluginInfo | null | undefined): BuiltinBridge |
   return (plugin as { bridge?: BuiltinBridge } | null | undefined)?.bridge ?? null;
 }
 
-/** 插件工具在聊天里的名字；不是插件的工具（或没写）时 null。工具名的前缀不一定是插件 id（游戏语音沿用 `voice_chat.*`）。 */
+/** 插件工具在聊天里的名字；不是插件的工具（或没写）时 null。工具名的前缀不一定是插件 id（游戏语音以前的 `voice_chat.*`，旧对话里还有）。 */
 export function pluginToolLabel(tool: string): string | null {
   for (const ui of Object.values(PLUGIN_UI)) {
     const label = ui.toolLabels?.[tool];

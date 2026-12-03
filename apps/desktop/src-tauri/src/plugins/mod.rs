@@ -1,6 +1,7 @@
 //! 插件：某个游戏或某件事的工具、事件、界面（见 docs/what-is-kotone.md）。
 
 pub mod game_library;
+pub mod game_voice;
 pub mod gate;
 pub mod host;
 #[allow(clippy::module_inception)]

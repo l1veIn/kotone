@@ -67,7 +67,7 @@ mod tests {
     }
 
     /// 开发机的样子（2026-11-25 只读看到的）：默认是 PD200X（Level 144），枚举顺序里 EDIFIER 在前。
-    /// `voice_chat.default_mic` 把默认切成 CABLE Output 以后，CABLE 变成最大的（145）。
+    /// 游戏语音插件的 `game-voice.default_mic` 把默认切成 CABLE Output 以后，CABLE 变成最大的（145）。
     #[test]
     fn the_previous_default_comes_right_after_the_current_one() {
         let enumerated = names(&[

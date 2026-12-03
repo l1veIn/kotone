@@ -384,6 +384,16 @@ impl StoredAutomation {
             }
             None => false,
         };
+        // 程序里调的工具改了名（第 4 步 3b：`voice_chat.*`，参数前后一样）：玩家给旧名字的确认跟到新名字上（照她的权限规则的
+        // 改写，`kotone_core::upgrade::settings`；新名字已经有确认的照新名字的）
+        let mut confirmed = self.confirmed;
+        if renamed {
+            for (old, new) in kotone_core::upgrade::RENAMED_TOOLS {
+                if let Some(effects) = confirmed.remove(*old) {
+                    confirmed.entry((*new).to_string()).or_insert(effects);
+                }
+            }
+        }
         let automation = Automation {
             id: self.id,
             name: self.name,
@@ -396,11 +406,7 @@ impl StoredAutomation {
             schedule: self.schedule,
             on: self.on,
             // 旧写法转出来的程序不调工具，没有确认可留
-            confirmed: if upgraded {
-                BTreeMap::new()
-            } else {
-                self.confirmed
-            },
+            confirmed: if upgraded { BTreeMap::new() } else { confirmed },
             renamed_in: if renamed {
                 Some(kotone_core::upgrade::RENAMED_IN.to_string())
             } else {
@@ -818,7 +824,7 @@ pub fn presses_keys(source: &str) -> bool {
 
 /// 程序里用到了哪些输出（ADR 061 的名字，`kotone_core::catalog::output`），按先后、不重复：`say`、`danmaku`、`card`（`card{}` /
 /// `line()`）、`ask_player`、`overlay.draw`（`draw{}` / `clear()`）、`game_chat.send`（`chat()`）、`ask`。插件带的自动化的
-/// 弹窗、权限表照它列“会用到”（ADR 067 第 3 期）。说到游戏语音里是调工具（`tool("voice_chat.say")` 这类），宿主按工具认。
+/// 弹窗、权限表照它列“会用到”（ADR 067 第 3 期）。说到游戏语音里是调工具（入口 `tool("game_voice.say")`，第 4 步 3b 以前是插件的 `voice_chat.say`），宿主按工具认。
 pub fn outputs_used(source: &str) -> Vec<&'static str> {
     use kotone_core::catalog::output as o;
     let mut out: Vec<&'static str> = Vec::new();
@@ -1310,6 +1316,43 @@ pub fn rename_functions(
     for (start, len, new) in edits {
         out.push_str(&source[at..start]);
         out.push_str(&new);
+        at = start + len;
+    }
+    out.push_str(&source[at..]);
+    Some(out)
+}
+
+/// 程序里调的改了名的工具照对照表改写（ADR 072 的升级改写，对照表是 `kotone_core::upgrade::RENAMED_TOOLS`）：只改
+/// `tool("旧名", …)` / `tool "旧名"` 里写的工具名（引号照原样），别的字符串、注释、字段 `t.tool`、程序自己定义的 `tool` 不动。
+/// 没有要改的返回 None。
+pub fn rename_tools(source: &str, renames: &[(&str, &str)]) -> Option<String> {
+    let tokens = tokens(source);
+    if bound_names(&tokens).contains(&"tool") {
+        return None;
+    }
+    let offset = |name: &str| name.as_ptr() as usize - source.as_ptr() as usize;
+    let mut edits: Vec<(usize, usize, &str)> = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        if !matches!(*token, Token::Name("tool") if global_use(&tokens, i)) {
+            continue;
+        }
+        let name = match (tokens.get(i + 1), tokens.get(i + 2), tokens.get(i + 3)) {
+            (Some(Token::Open), Some(Token::Str(name)), Some(Token::Comma | Token::Close)) => *name,
+            (Some(Token::Str(name)), _, _) => *name,
+            _ => continue,
+        };
+        if let Some((_, new)) = renames.iter().find(|(old, _)| *old == name) {
+            edits.push((offset(name), name.len(), new));
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(source.len() + edits.len() * 4);
+    let mut at = 0;
+    for (start, len, new) in edits {
+        out.push_str(&source[at..start]);
+        out.push_str(new);
         at = start + len;
     }
     out.push_str(&source[at..]);
@@ -2844,6 +2887,47 @@ mod tests {
             again.get("auto-1").unwrap().renamed_in.as_deref(),
             Some("0.2.0")
         );
+    }
+
+    /// 第 4 步 3b（ADR 068，审查 1）：玩家存下的程序里调的游戏语音旧工具名（`voice_chat.*`）打开时改成新名字、存回去，标
+    /// `renamedIn`（072 那一页写“已按新名字改写”）；玩家给旧名字的确认跟到新名字上；升级时不再记“这个工具没了”。
+    #[test]
+    fn saved_programs_calling_voice_chat_tools_are_rewritten_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("automations.json");
+        let old = json!({
+            "version": 1, "nextId": 3, "builtin": [],
+            "automations": [
+                {"id": "auto-1", "name": "喊集合", "params": [],
+                 "action": {"kind": "program", "source": "tool('voice_chat.say', { text = '集合' }) tool('music')"},
+                 "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1,
+                 "confirmed": {"voice_chat.say": ["speaks-to-teammates"], "music": ["plays-media"]}}
+            ]
+        });
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let library = AutomationLibrary::open(path.clone()).unwrap();
+        let renamed = library.get("auto-1").unwrap();
+        assert_eq!(
+            renamed.action.source(),
+            "tool('game_voice.say', { text = '集合' }) tool('music')"
+        );
+        assert_eq!(renamed.renamed_in.as_deref(), Some("0.2.0"));
+        assert_eq!(
+            renamed.confirmed,
+            effects(&[
+                ("game_voice.say", &["speaks-to-teammates"]),
+                ("music", &["plays-media"])
+            ]),
+            "确认跟到新名字上"
+        );
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["automations"][0]["renamedIn"], "0.2.0");
+        assert!(saved["automations"][0]["action"]["source"]
+            .as_str()
+            .unwrap()
+            .starts_with("tool('game_voice.say'"));
+        let notes = library.rename_events(&[], &|_| false).unwrap().unwrap();
+        assert!(notes.tools_gone.is_empty(), "{:?}", notes.tools_gone);
     }
 
     /// ADR 069 第 4 期 + ADR 072：升级时触发里改了名的事件照对照表改写（一一对应的才改，标 `renamedIn`），不会再发生的不改、

@@ -5,22 +5,16 @@
 //! - 本体内置的：截屏识别 `screen`（`game_chat.read`）。发聊天的按键（以前本体的按键发法 `keys`、控制台通道 `console`）
 //!   ADR 069 第 2 期下半起是游戏库插件经桥登记的按键数据（下面的 [`current`]；地基不写死“回车 → 打字 → 回车”，原则 6）；
 //! - 内置插件清单里的 `[[send_to_game]]`：那个游戏客户端的聊天接口（英雄联盟，选人阶段；`lol/client`）；
-//! - 游戏语音插件的工具 `voice_chat.say`：`game_voice.say` 的方法（[`PLUGIN_TOOL_METHODS`]）。入口回调期间（调这个工具的
-//!   那一次）宿主借给它合成她的声音（`plugins/gate.rs`，ADR 061 第 3 期）。
-//!
-//! - 插件桥新宿主里插件清单的 `[[methods]]`（ADR 065 第 3 期，[`current`]）：按键数据由地基照着按，工具由宿主在输入锁下
-//!   回调（`plugins::host::call_method`）。
+//! - 插件桥新宿主里插件清单的 `[[methods]]`（ADR 065 第 3 期，[`current`]）：按键数据由地基照着按，工具由宿主回调
+//!   （`plugins::host::call_method`）。游戏语音插件的 `game-voice.say`（`game_voice.say` 的方法）第 4 步 3b 起也在这里：入口回调
+//!   期间桥借给它合成她的声音（以前是老插件表的 `voice_chat.say`，这里写死的一行 `PLUGIN_TOOL_METHODS` 删掉了）。
 //!
 //! “玩家按游戏改方法”这一期只有数据（设置 `gameMethods`）和判断，没有界面（位置 ADR 069 定）。
 
 use std::sync::{Arc, OnceLock};
 
-use kotone_core::output::method::{Method, MethodTable, GAME_VOICE_SAY};
+use kotone_core::output::method::{Method, MethodTable};
 use kotone_plugin_api::Plugin;
-
-/// 插件的工具当方法（入口，插件 id，工具名）：照现在的来源接上，第 2 步只有游戏语音这一个。
-pub const PLUGIN_TOOL_METHODS: &[(&str, &str, &str)] =
-    &[(GAME_VOICE_SAY, "game-voice", "voice_chat.say")];
 
 /// 从内置插件表建（只认内置插件）。插件没装的那一项不登记。第三方插件（玩家 `mcp.json` 里的，ADR 065 第 5 期起在插件桥的
 /// 新宿主里）0.2 清单里声明的 `[[methods]]` 不在这里：玩家给它打开了“接管入口方法”才进方法表（ADR 067 第 3 期，
@@ -33,16 +27,6 @@ pub fn build(plugins: &[Arc<dyn Plugin>]) -> MethodTable {
             if let Err(e) = table.register(Method::chat_client(&manifest.id, &spec.game)) {
                 kotone_core::log::log(&format!("methods: {e}"));
             }
-        }
-    }
-    for (entry, plugin, tool) in PLUGIN_TOOL_METHODS {
-        let installed = plugins
-            .iter()
-            .any(|p| p.manifest().id == *plugin && p.tools().iter().any(|t| t.name == *tool));
-        if installed {
-            table
-                .register(Method::plugin_tool(entry, plugin, tool))
-                .expect("插件的工具方法不重复");
         }
     }
     table
@@ -72,7 +56,7 @@ pub fn live() -> Vec<Method> {
 mod tests {
     use super::*;
     use kotone_core::output::method::{
-        MethodChoices, Scene, Source, GAME_CHAT_READ, GAME_CHAT_SEND, SCREEN,
+        MethodChoices, Scene, Source, GAME_CHAT_READ, GAME_CHAT_SEND, GAME_VOICE_SAY, SCREEN,
     };
 
     /// ADR 065 第 3 期：新宿主里还没有登记方法的插件（内置插件第 4 步才迁；ADR 069 第 1 期迁过来的游戏库没有方法），现在的方法
@@ -82,7 +66,8 @@ mod tests {
         assert_eq!(current(), *table());
     }
 
-    /// 照现在的来源登记：三个入口各有方法；英雄联盟客户端（选人阶段）是英雄联盟插件的；游戏语音的方法是插件的真工具。
+    /// 照现在的来源登记：英雄联盟客户端（选人阶段）是英雄联盟插件的；读游戏聊天是本体的截屏识别。游戏语音的方法第 4 步 3b 起由
+    /// 插件经桥登记（插件开着才有，[`current`] 现取），老来源这一份里没有了（以前这里断言有 `game-voice/voice_chat.say`）。
     #[test]
     fn the_table_holds_today_s_methods() {
         let t = table();
@@ -96,7 +81,7 @@ mod tests {
         // 发聊天的按键不是本体的了（游戏库经桥登记，ADR 069 第 2 期下半）
         assert_eq!(ids(GAME_CHAT_SEND), ["lol/client"]);
         assert_eq!(ids(GAME_CHAT_READ), [SCREEN]);
-        assert_eq!(ids(GAME_VOICE_SAY), ["game-voice/voice_chat.say"]);
+        assert!(ids(GAME_VOICE_SAY).is_empty(), "游戏语音的方法经插件桥登记");
         let client = t.get(GAME_CHAT_SEND, "lol/client").unwrap();
         assert_eq!(client.source, Source::Plugin("lol".into()));
         assert_eq!(
@@ -116,8 +101,8 @@ mod tests {
                 "{method:?}"
             );
         }
-        // 缺省（玩家没改）：选人阶段的英雄联盟走客户端接口，对局里没有本体的方法（按键数据在游戏库，插件桥登记）；游戏语音走
-        // 游戏语音插件
+        // 缺省（玩家没改）：选人阶段的英雄联盟走客户端接口，对局里没有本体的方法（按键数据在游戏库，插件桥登记）；游戏语音的
+        // 也在插件桥（插件关着时没有方法，入口回执“游戏语音没开”）
         let none = MethodChoices::new();
         let pick = |entry, game, scene| {
             t.pick(entry, game, scene, &none, |_| true)
@@ -128,10 +113,7 @@ mod tests {
             Some("lol/client")
         );
         assert_eq!(pick(GAME_CHAT_SEND, Some("lol"), Some(Scene::InGame)), None);
-        assert_eq!(
-            pick(GAME_VOICE_SAY, None, None),
-            Some("game-voice/voice_chat.say")
-        );
+        assert_eq!(pick(GAME_VOICE_SAY, None, None), None);
         assert_eq!(pick(GAME_CHAT_READ, Some("cs2"), None), Some(SCREEN));
     }
 }

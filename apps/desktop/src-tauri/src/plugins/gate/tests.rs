@@ -60,6 +60,19 @@ impl TestHost {
         (Self::with(id, gate, clicks), end)
     }
 
+    /// [`TestHost::for_call`]，入口方法照 `table` 认。
+    fn for_call_in(
+        table: &kotone_core::output::method::MethodTable,
+        id: &str,
+        tool: &str,
+        caller: &Caller,
+        clicks: &Arc<PageClicks>,
+    ) -> (Arc<Self>, CallEnd) {
+        let (scope, end) = CallScope::open_in(table, id, tool, caller);
+        let gate = HostGate::for_call(plugin(id).manifest(), scope);
+        (Self::with(id, gate, clicks), end)
+    }
+
     fn with(id: &str, gate: HostGate, clicks: &Arc<PageClicks>) -> Arc<Self> {
         Arc::new(Self {
             id: id.to_string(),
@@ -115,26 +128,26 @@ impl Host for TestHost {
     }
 }
 
-/// 游戏语音插件的后台循环（启动时那份宿主，没有调用范围）调 `Host::say`：插件关着时被拒，开着时放行（进说话队列）。
-/// 调工具那一次的宿主也一样只看开关。
+/// 默认关的插件的后台循环（启动时那份宿主，没有调用范围）调 `Host::say`：插件关着时被拒，开着时放行（进说话队列）。
+/// 调工具那一次的宿主也一样只看开关。（第 4 步 3b 以前拿游戏语音插件查；它搬上插件桥以后老插件表里默认关的是原神，断言照旧。）
 #[tokio::test]
 async fn a_plugin_that_is_off_cannot_make_her_speak() {
     let clicks = Arc::new(PageClicks::default());
-    let voice = plugin("game-voice").manifest();
-    assert!(!voice.enabled_by_default, "游戏语音默认关");
-    let background = HostGate::background(voice);
+    let genshin = plugin("genshin").manifest();
+    assert!(!genshin.enabled_by_default, "原神默认关");
+    let background = HostGate::background(genshin);
     let refusal = background
         .say(&kotone_core::settings::Settings::default())
         .expect_err("默认关着：被拒");
-    assert!(refusal.contains("游戏语音"), "{refusal}");
-    assert!(background.say(&switched("game-voice", false)).is_err());
+    assert!(refusal.contains("原神"), "{refusal}");
+    assert!(background.say(&switched("genshin", false)).is_err());
     assert_eq!(
-        background.say(&switched("game-voice", true)),
+        background.say(&switched("genshin", true)),
         Ok(()),
         "开着时照旧能说"
     );
     // 经宿主：开着的后台那份能说
-    let host = TestHost::background("game-voice", &clicks);
+    let host = TestHost::background("genshin", &clicks);
     assert!(host.say("我去拿龙了").await.is_ok());
     assert_eq!(host.said.lock().unwrap().as_slice(), ["我去拿龙了"]);
     // 默认开的同传，玩家关了也一样；调工具那一次的宿主也只看开关
@@ -245,58 +258,70 @@ async fn player_says_needs_a_fresh_click_and_the_page_call_it_came_with() {
     assert!(kept.player_says("开始").is_err());
 }
 
-/// `synthesize` 只在入口回调里：`voice_chat.say`（这一期当 `game_voice.say` 的方法）被调的那一次放行，不管是谁调的；
-/// 插件后台、别的工具、调用结束以后都被拒。
+/// 老插件表里登记的入口方法的表（第 4 步 3b 以前游戏语音插件的 `voice_chat.say` 就登记在这里）：游戏语音搬上插件桥以后老插件表
+/// 里没有登记入口方法的插件了，老宿主这道门照旧要管，测试拿一个老插件表里的插件（音乐）的工具登记成 `game_voice.say` 的方法来查
+/// （以前直接用游戏语音插件；断言一条不少）。
+fn table_with_an_old_entry_method() -> kotone_core::output::method::MethodTable {
+    use kotone_core::output::method::{Method, GAME_VOICE_SAY};
+    let mut table = crate::foundation::output::methods::table().clone();
+    table
+        .register(Method::plugin_tool(GAME_VOICE_SAY, "music", "music.play"))
+        .unwrap();
+    table
+}
+
+/// `synthesize` 只在入口回调里：登记成入口方法的工具被调的那一次放行，不管是谁调的；插件后台、别的工具、调用结束以后都被拒。
 #[tokio::test]
 async fn synthesize_only_inside_the_entry_callback() {
+    let table = table_with_an_old_entry_method();
     assert_eq!(
-        entry_of("game-voice", "voice_chat.say"),
+        table.entry_of_tool("music", "music.play"),
         Some("game_voice.say")
     );
-    assert_eq!(entry_of("game-voice", "voice_chat.test"), None);
-    assert_eq!(entry_of("lol", "voice_chat.say"), None);
+    assert_eq!(table.entry_of_tool("music", "music.pause"), None);
+    assert_eq!(table.entry_of_tool("lol", "music.play"), None);
     let clicks = Arc::new(PageClicks::default());
     for caller in [
         Caller::companion(),
         Caller::tool_service(),
         Caller::hotkey(),
-        Caller::plugin("game-voice"),
+        Caller::plugin("music"),
     ] {
-        let (host, _end) = TestHost::for_call("game-voice", "voice_chat.say", &caller, &clicks);
+        let (host, _end) = TestHost::for_call_in(&table, "music", "music.play", &caller, &clicks);
         assert!(host.synthesize("我去拿龙了").await.is_ok(), "{caller:?}");
     }
     // 插件后台
-    let background = TestHost::background("game-voice", &clicks);
+    let background = TestHost::background("music", &clicks);
     assert!(background.synthesize("我去拿龙了").await.is_err());
     // 别的工具
-    let (test, _end) = TestHost::for_call(
-        "game-voice",
-        "voice_chat.test",
+    let (test, _end) = TestHost::for_call_in(
+        &table,
+        "music",
+        "music.pause",
         &Caller::companion(),
         &clicks,
     );
     assert!(test.synthesize("我去拿龙了").await.is_err());
     // 调用结束以后
-    let (kept, end) = TestHost::for_call(
-        "game-voice",
-        "voice_chat.say",
-        &Caller::companion(),
-        &clicks,
-    );
+    let (kept, end) =
+        TestHost::for_call_in(&table, "music", "music.play", &Caller::companion(), &clicks);
     drop(end);
     assert!(kept.synthesize("我去拿龙了").await.is_err());
+    // 真的方法登记里老插件表的插件没有入口方法了：音乐的工具不算（游戏语音的方法在插件桥，新宿主管）
+    let (real, _end) = TestHost::for_call("music", "music.play", &Caller::companion(), &clicks);
+    assert!(real.synthesize("我去拿龙了").await.is_err());
 }
 
-/// 登记的入口方法（ADR 061 第 4 期起从方法登记里取）都是真有的内置插件工具。
+/// 登记的入口方法都是真有的工具：老来源那一份里的是老插件表里插件的真工具（第 4 步 3b 起一个都没有了），走插件桥的内置插件
+/// 清单里的 `[[methods]]` 是它清单里的真工具（游戏语音的 `game-voice.say`；以前这里断言老来源那一份不空，游戏语音搬走以后
+/// 改查插件桥这边不空）。
 #[test]
 fn entry_methods_are_real_plugin_tools() {
-    let methods: Vec<_> = crate::foundation::output::methods::table()
+    for method in crate::foundation::output::methods::table()
         .all()
         .iter()
         .filter(|m| m.tool.is_some())
-        .collect();
-    assert!(!methods.is_empty());
-    for method in methods {
+    {
         let (id, tool) = (method.plugin_id().unwrap(), method.tool.as_deref().unwrap());
         assert!(
             plugin(id).tools().iter().any(|t| t.name == tool),
@@ -304,6 +329,24 @@ fn entry_methods_are_real_plugin_tools() {
         );
         assert_eq!(entry_of(id, tool), Some(method.entry.as_str()));
     }
+    let mut bridged = Vec::new();
+    for builtin in crate::plugins::host::builtin::BUILTINS {
+        let manifest = kotone_plugin::Manifest::from_toml(builtin.manifest).unwrap();
+        for method in manifest
+            .methods
+            .iter()
+            .filter_map(|m| m.tool.as_deref().map(|tool| (m.entry, tool.to_string())))
+        {
+            assert!(
+                manifest.tools.iter().any(|t| t.name == method.1),
+                "{} 没有工具 {}",
+                manifest.id,
+                method.1
+            );
+            bridged.push(method);
+        }
+    }
+    assert!(!bridged.is_empty());
 }
 
 /// ADR 062 第 2 期：“玩家开的”只在两种时机里标得上——玩家刚在这个插件自己的页面上点了的那一次页面调用（只看点击、不用掉，
@@ -376,8 +419,9 @@ fn only_a_fresh_click_or_the_player_s_own_words_can_mark_player_started() {
     drop(end);
     assert_eq!(mark(&kept, &clicks), (false, false));
 
-    // 插件桥按件取消以前只有音乐能标：别的内置插件在自己的页面上刚点了、或者她处理玩家的话时调，都标不上
-    for id in ["interpreter", "game-voice", "lol"] {
+    // 插件桥按件取消以前只有音乐能标：别的内置插件在自己的页面上刚点了、或者她处理玩家的话时调，都标不上（第 4 步 3b：
+    // 游戏语音搬上插件桥，老插件表里换成原神）
+    for id in ["interpreter", "genshin", "lol"] {
         clicks.record(id, now);
         let page = Caller::plugin(id);
         let (scope, _end) = CallScope::open(id, "x", &page);

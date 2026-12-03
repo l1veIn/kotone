@@ -147,7 +147,8 @@ const lol: PluginManifest = {
   })),
 };
 
-// 游戏语音（ADR 020、038 第 4 步）：工具名沿用 voice_chat.*，默认关。推送一条（她对队友说了）、事件一件（ADR 043 D11）
+// 游戏语音（ADR 020、038 第 4 步、068）：默认关。第 4 步 3b 起走插件桥，工具叫 game-voice.*（说给队友听是地基的入口
+// game_voice.say，页面经 gameVoiceTrySay）；推送成了自带的自动化，预览里还按老样子列着（3c 换成插件桥的样子）
 const gameVoice: PluginManifest = {
   id: "game-voice",
   name: gameVoiceZh.plugin_game_voice_name,
@@ -258,11 +259,10 @@ const TOOLS: Record<string, MockTool[]> = {
     { name: "lol.import", needs: ["client", "control"], visibility: ["app"], page: null },
   ],
   "game-voice": [
-    { name: "voice_chat.status", needs: [], visibility: BOTH, page: "ui://kotone/game-voice/home" },
-    { name: "voice_chat.install", needs: [], visibility: BOTH, page: null },
-    { name: "voice_chat.default_mic", needs: [], visibility: BOTH, page: null },
-    { name: "voice_chat.say", needs: [], visibility: BOTH, page: null },
-    { name: "voice_chat.test", needs: [], visibility: BOTH, page: null },
+    { name: "game-voice.status", needs: [], visibility: BOTH, page: "ui://kotone/game-voice/home" },
+    { name: "game-voice.install", needs: [], visibility: BOTH, page: null },
+    { name: "game-voice.default_mic", needs: [], visibility: BOTH, page: null },
+    { name: "game-voice.test", needs: [], visibility: BOTH, page: null },
   ],
   music: [
     { name: "music", needs: [], visibility: BOTH, page: null },
@@ -364,6 +364,12 @@ async function sourceOff(source: string): Promise<boolean> {
 const calls: { plugin: string; tool: string }[] = typeof window !== "undefined"
   ? ((window as unknown as { __kotonePluginCalls?: { plugin: string; tool: string }[] }).__kotonePluginCalls ??= [])
   : [];
+
+/** 游戏语音页面上的“试说一句”（和桌面端 `game_voice_try_say` 一样：经入口；插件关着时说清楚）。 */
+export async function gameVoiceTrySay(text: string): Promise<unknown> {
+  if (!(await enabled(gameVoice))) throw new Error(gameVoice.name);
+  return (await gameVoiceCall("game-voice.say", { text })).content;
+}
 
 export async function pluginCall(plugin: string, tool: string, args: Record<string, unknown>): Promise<PluginToolResult> {
   calls.push({ plugin, tool });

@@ -22,6 +22,7 @@
 //! 进了她的清单：360 格是新的，每一格和本体同类的 `game.*` 那一格一样（[`added_in_069_1`]）。ADR 069 第 2 期游戏库多了导出、
 //! 导入两个工具，第 2 期下半又多了切频道：144 格是新的，每一格和本体同类的 `profiles.list` / `profiles.save` 那一格一样
 //! （[`added_in_069_2`]）。ADR 069 第 3 期删了 `game.recap`，多了 `memory.match_log`、`companion.activity`（[`added_in_069_3`]）。
+//! 第 4 步 3b 多了地基的入口 `game_voice.say`：60 格是新的，每一格和开机自启那一格一样、原因换成它自己的（[`added_in_068_3b`]）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -796,6 +797,22 @@ fn added_in_070_2(
         .map(|decision| decision.replace(like, name))
 }
 
+/// 第 4 步 3b（ADR 068）：地基的入口“说到游戏语音里”（`game_voice.say`）开了出口，进了她的清单、热键和程序能绑的清单（以前
+/// 她、热键、程序调的是游戏语音插件的 `voice_chat.say`，插件的工具不在这份快照里）：60 格是新的。它只带一个默认要问的标记
+/// `speaks-to-teammates`，每一格和同样只带一个默认要问的标记的开机自启（`autostart.set`，`writes-system-settings`）那一格一样，
+/// 原因换成它自己的（“会用麦克风对游戏里的队友说话”，和以前 `voice_chat.say` 一样）：默认她和后台先问、热键和保存的程序要玩家
+/// 确认、临时程序调不了。返回那一格应该是什么（不是它的格子返回 None）。
+fn added_in_068_3b(
+    old: &BTreeMap<String, String>,
+    new: &BTreeMap<String, String>,
+    key: &str,
+) -> Option<String> {
+    let name = kotone_core::catalog::output::GAME_VOICE;
+    let rest = key.strip_prefix(&format!("/tools/{name}/"))?;
+    like_cell(old, new, &format!("/tools/autostart.set/{rest}"))
+        .map(|decision| decision.replace("会修改开机自启", "会用麦克风对游戏里的队友说话"))
+}
+
 /// 拿来比的那个老工具同一格现在的决定；老工具 ADR 069 第 4 期删了（[`REMOVED_IN_069_4`]）的，照快照里它那一格。
 fn like_cell(
     old: &BTreeMap<String, String>,
@@ -944,7 +961,13 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     let (mut match_log, mut activity) = (0, 0);
     let mut voice_input = 0;
     let (mut resend, mut channel_next) = (0, 0);
+    let mut game_voice = 0;
     for key in new.keys().filter(|k| !old.contains_key(*k)) {
+        if let Some(like) = added_in_068_3b(&old, &new, key) {
+            assert_eq!(new[key], like, "{key}：第 4 步 3b 写明的样子");
+            game_voice += 1;
+            continue;
+        }
         if let Some(like) = added_in_070_2(&old, &new, key) {
             assert_eq!(new[key], like, "{key}：ADR 070 第 2 期写明的样子");
             if key.starts_with("/tools/voice-input.resend/") {
@@ -1010,6 +1033,12 @@ fn every_caller_and_tool_decides_as_before_the_table() {
         }
         changed.push(format!("{key}: <之前没有> → {}", new[key]));
     }
+    // 第 4 步 3b：game_voice.say 6 种权限设置 × 10 格（她、后台、热键两格、程序三格、「自动化」页三格）；默认她先问
+    assert_eq!(game_voice, 60, "第 4 步 3b 的 game_voice.say");
+    assert_eq!(
+        new["/tools/game_voice.say/default/companion"],
+        "ask:会用麦克风对游戏里的队友说话"
+    );
     // 2 条 × 6 种权限设置 × 她、后台的事（程序里调不了，没有热键、程序那几格）
     assert_eq!(drawing, 24, "ADR 074 第 2 期的屏幕标注");
     assert_eq!(new["/tools/overlay.clear/default/companion"], "allow");

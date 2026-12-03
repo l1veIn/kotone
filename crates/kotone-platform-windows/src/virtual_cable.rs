@@ -56,7 +56,7 @@ impl InputChoice {
 /// `system_default` 是 Windows 现在的默认录音设备名，`inputs` 列出全部录音设备，最近当过默认的在前
 /// （[`crate::default_order`]；只在要用时才调）。
 ///
-/// 跟随系统默认、而系统默认是 CABLE Output 时（`voice_chat.default_mic` 为只认 Windows 默认麦克风的游戏
+/// 跟随系统默认、而系统默认是 CABLE Output 时（游戏语音插件的 `game-voice.default_mic` 为只认 Windows 默认麦克风的游戏
 /// 改的），改用上一个默认——排在前面的第一个看着不像虚拟声卡的录音设备，和 Windows 自己在默认设备被拔掉
 /// 时的选法一样；一个也没有就报错、说怎么办。CABLE Output 里是她说给队友的话和转过去的麦克风，听它就是听
 /// 她自己（游戏语音没在转时什么也听不到）。玩家明确选的设备照用（真机脚本就是明确选 CABLE Output、往
@@ -119,7 +119,7 @@ mod tests {
         move || Ok(names)
     }
 
-    /// 评估第二节第 4 条：`voice_chat.default_mic` 把系统默认麦克风设成 CABLE Output 以后，
+    /// 评估第二节第 4 条：游戏语音插件的 `game-voice.default_mic` 把系统默认麦克风设成 CABLE Output 以后，
     /// 跟随系统默认的收音（呼叫、语音输入、唤醒、游戏语音的转发）不该听 CABLE Output。
     #[test]
     fn following_the_default_never_hears_cable_output() {

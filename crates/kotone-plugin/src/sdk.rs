@@ -57,12 +57,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::bridge::{
     self, method, notification, BridgeError, CompanionAudible, DesktopOpenParams, Dirs,
-    DownloadParams, DownloadResult, EmitParams, EmitResult, EntryMeta, ErrorKind, Foreground,
-    GameChatSendParams, HostInfo, InputKeyParams, InputToken, InputTypeParams, InputWaitParams,
-    KeyAction, MicrophoneState, MigrateParams, MigrateResult, ModelChatParams, ModelReply,
-    ModelStatus, SecretName, SecretSetParams, SecretValue, SettingsChanged, SettingsInvalidParams,
-    SettingsTestMeta, SettingsValues, SourceStatusParams, StatePatchParams, StatePutParams,
-    SynthesizeParams, Synthesized, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams,
+    DownloadParams, DownloadResult, ElevatedRunParams, ElevatedRunResult, ElevatedTicket,
+    EmitParams, EmitResult, EntryMeta, ErrorKind, Foreground, GameChatSendParams, HostInfo,
+    InputKeyParams, InputToken, InputTypeParams, InputWaitParams, KeyAction, MicrophoneState,
+    MigrateParams, MigrateResult, ModelChatParams, ModelReply, ModelStatus, SecretName,
+    SecretSetParams, SecretValue, SettingsChanged, SettingsInvalidParams, SettingsTestMeta,
+    SettingsValues, SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams,
+    Synthesized, VoiceStatus, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams,
     WebWindowState, WindowFocusParams,
 };
 use crate::{Effect, Manifest, MANIFEST_URI};
@@ -1080,6 +1081,56 @@ impl Bridge {
         )
         .await
         .map(drop)
+    }
+
+    /// 以管理员身份运行自己目录里的一个程序（`data/…` / `cache/…` 里的 `.exe`）、等它结束，回退出码（`kotone/elevated.run`：
+    /// Windows 弹一次 UAC，玩家能拒绝——拒绝了回 `unavailable`）。只给 Kotone 自己带的插件、只在工具调用里（ADR 065：提权由宿主
+    /// 做）；最多等 [`bridge::ELEVATED_RUN_TIMEOUT`]。
+    pub async fn run_elevated(&self, program: &str, args: &str) -> Result<u32, BridgeError> {
+        self.run_elevated_as(program, args, None).await
+    }
+
+    /// 拿一张提权票据（`kotone/elevated.ticket`）：在工具调用里拿，交给这一次起的后台任务（下得慢的安装，工具先回了以后再
+    /// 提权，[`Self::run_elevated_with_ticket`]）。一次性、[`bridge::ELEVATED_TICKET_TTL`] 以后作废；只给 Kotone 自己带的插件。
+    pub async fn elevated_ticket(&self) -> Result<String, BridgeError> {
+        self.call::<_, ElevatedTicket>(method::ELEVATED_TICKET, json!({}))
+            .await
+            .map(|t| t.ticket)
+    }
+
+    /// [`Self::run_elevated`]，带着工具调用里拿的提权票据（[`Self::elevated_ticket`]）：不在工具调用里也放行，用一次就作废。
+    pub async fn run_elevated_with_ticket(
+        &self,
+        program: &str,
+        args: &str,
+        ticket: &str,
+    ) -> Result<u32, BridgeError> {
+        self.run_elevated_as(program, args, Some(ticket)).await
+    }
+
+    async fn run_elevated_as(
+        &self,
+        program: &str,
+        args: &str,
+        ticket: Option<&str>,
+    ) -> Result<u32, BridgeError> {
+        self.call::<_, ElevatedRunResult>(
+            method::ELEVATED_RUN,
+            ElevatedRunParams {
+                program: program.to_string(),
+                args: args.to_string(),
+                ticket: ticket.map(str::to_string),
+            },
+        )
+        .await
+        .map(|r| r.exit_code)
+    }
+
+    /// 现在的声音合成得出能送走的 PCM 没有（`kotone/voice.status`：系统语音合成不出）。不合成、不出声。
+    pub async fn can_synthesize(&self) -> Result<bool, BridgeError> {
+        self.call::<_, VoiceStatus>(method::VOICE_STATUS, json!({}))
+            .await
+            .map(|s| s.can_synthesize)
     }
 
     /// 把一个顶层窗口（HWND 的数值）切到前台（`kotone/window.focus`）。这一版只给 Kotone 自己带的插件。

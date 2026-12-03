@@ -377,7 +377,7 @@ fn data_dir(id: &str) -> PathBuf {
 /// 内置插件的 id 里这一版没编进来、但要重写回来的（插件 id 发布后不能改，第三方不能占用内置插件的前缀）。
 const RESERVED_BUILTIN_IDS: &[&str] = &["voice-input"];
 
-/// 本体和内置插件已经用了的名字：内置插件的 id、全部工具名的第一段（`settings`、`game`、`lol`、`voice_chat`……）。
+/// 本体和内置插件已经用了的名字：内置插件的 id、全部工具名的第一段（`settings`、`game`、`lol`、`game_voice`……）。
 fn builtin_names() -> &'static HashSet<String> {
     static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
     NAMES.get_or_init(|| {

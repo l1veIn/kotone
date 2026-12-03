@@ -3,16 +3,14 @@
 //!
 //! - 检测：cpal 枚举设备名（VB-CABLE 装好后有播放设备“CABLE Input (VB-Audio Virtual Cable)”与
 //!   录音设备“CABLE Output (VB-Audio Virtual Cable)”）；
-//! - 安装：照 Soundux 的安装脚本，以管理员身份运行官方 `VBCABLE_Setup_x64.exe -h -i` 并等它结束
-//!   （下载与校验在桌面端，复用模型下载）；
+//! - 安装：照 Soundux 的安装脚本，以管理员身份运行官方 `VBCABLE_Setup_x64.exe -h -i` 并等它结束——下载、校验经桥的
+//!   下载服务，以管理员身份运行由宿主弹 UAC（`kotone/elevated.run`，ADR 065：插件自己不提权），这里不碰；
 //! - 默认录音设备：MMDevice API 列出录音设备；切换用 `IPolicyConfig::SetDefaultEndpoint`
 //!   （未公开的 COM 接口，AudioDeviceCmdlets、EarTrumpet、SoundSwitch 都用它），三个角色
 //!   （控制台、多媒体、通信）一起设。
 
-// “是不是 CABLE”只在系统适配层判断一次（本体的收音也用它，共享资源评估第二节第 4 条）。
-pub use kotone_platform_windows::virtual_cable::{
-    is_cable, is_cable_output, CABLE_INPUT, CABLE_OUTPUT,
-};
+// “是不是 CABLE”和本体的收音同一条规矩（系统适配层 `virtual_cable.rs` 的那份，插件里抄了一份，见 [`crate::devices`]）。
+pub use crate::devices::{is_cable, is_cable_output, CABLE_INPUT, CABLE_OUTPUT};
 
 /// 两端的设备名（没装时为 None）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -37,15 +35,10 @@ pub fn find_cable(outputs: &[String], inputs: &[String]) -> CableDevices {
 
 /// 检测 VB-CABLE（按 cpal 的设备名）。
 pub fn detect() -> CableDevices {
-    let names = |list: Vec<kotone_platform_windows::audio::AudioDevice>| -> Vec<String> {
-        list.into_iter()
-            .filter(|d| d.id != "default")
-            .map(|d| d.name)
-            .collect()
-    };
+    let host = cpal::default_host();
     find_cable(
-        &names(kotone_platform_windows::audio::list_output_devices()),
-        &names(kotone_platform_windows::audio::list_devices()),
+        &crate::devices::output_names(&host).unwrap_or_default(),
+        &crate::devices::input_names(&host).unwrap_or_default(),
     )
 }
 
@@ -60,12 +53,8 @@ pub struct CaptureEndpoint {
 #[cfg(windows)]
 mod imp {
     use std::ffi::c_void;
-    use std::time::Duration;
 
     use windows::core::{IUnknown, Interface, GUID, HRESULT, PCWSTR};
-    use windows::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_CANCELLED, HWND, WAIT_OBJECT_0,
-    };
     use windows::Win32::Media::Audio::{
         eCapture, eCommunications, eConsole, eMultimedia, ERole, IMMDevice, IMMDeviceEnumerator,
         MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
@@ -75,9 +64,6 @@ mod imp {
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
         COINIT_MULTITHREADED, STGM_READ,
     };
-    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
-    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
-    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
     use super::CaptureEndpoint;
 
@@ -206,57 +192,11 @@ mod imp {
             Ok(())
         })
     }
-
-    /// 以管理员身份运行一个程序并等它结束（Windows 弹一次授权）；返回退出码。
-    pub fn run_elevated_and_wait(
-        exe: &str,
-        params: &str,
-        timeout: Duration,
-    ) -> Result<u32, String> {
-        let exe_w: Vec<u16> = exe.encode_utf16().chain([0]).collect();
-        let verb_w: Vec<u16> = "runas".encode_utf16().chain([0]).collect();
-        let params_w: Vec<u16> = params.encode_utf16().chain([0]).collect();
-        let mut info = SHELLEXECUTEINFOW {
-            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_NOCLOSEPROCESS,
-            hwnd: HWND::default(),
-            lpVerb: PCWSTR(verb_w.as_ptr()),
-            lpFile: PCWSTR(exe_w.as_ptr()),
-            lpParameters: PCWSTR(params_w.as_ptr()),
-            nShow: SW_HIDE.0,
-            ..Default::default()
-        };
-        unsafe {
-            if ShellExecuteExW(&mut info).is_err() {
-                let err = GetLastError();
-                return Err(if err == ERROR_CANCELLED {
-                    "你没有允许管理员权限，没有安装".into()
-                } else {
-                    format!("无法以管理员身份运行安装程序：{err:?}")
-                });
-            }
-            let process = info.hProcess;
-            if process.is_invalid() {
-                return Err("安装程序没有启动".into());
-            }
-            let wait =
-                WaitForSingleObject(process, timeout.as_millis().min(u32::MAX as u128) as u32);
-            let mut code = 0u32;
-            let finished = wait == WAIT_OBJECT_0 && GetExitCodeProcess(process, &mut code).is_ok();
-            let _ = CloseHandle(process);
-            if finished {
-                Ok(code)
-            } else {
-                Err("安装程序长时间没有结束".into())
-            }
-        }
-    }
 }
 
 #[cfg(not(windows))]
 mod imp {
     use super::CaptureEndpoint;
-    use std::time::Duration;
 
     pub fn capture_endpoints() -> Result<Vec<CaptureEndpoint>, String> {
         Err("只支持 Windows".into())
@@ -267,16 +207,9 @@ mod imp {
     pub fn set_default_capture(_id: &str, _communications: bool) -> Result<(), String> {
         Err("只支持 Windows".into())
     }
-    pub fn run_elevated_and_wait(
-        _exe: &str,
-        _params: &str,
-        _timeout: Duration,
-    ) -> Result<u32, String> {
-        Err("只支持 Windows".into())
-    }
 }
 
-pub use imp::{capture_endpoints, default_capture, run_elevated_and_wait, set_default_capture};
+pub use imp::{capture_endpoints, default_capture, set_default_capture};
 
 #[cfg(test)]
 mod tests {

@@ -8,7 +8,7 @@
 //!   `kotone_<名称，点换成下划线>`（如 `agent.request.claim` → `kotone_agent_request_claim`），schema 原样提供。
 //!   `kotone_launch` 成功后发送 `notifications/tools/list_changed`。
 //! - 对外的名字只能这样算、不能改（外部 Agent 可能记住了名字、设了权限）。但 Kotone 的工具名里
-//!   本来就可能有下划线（`voice_chat.say`、`game_chat.send`），所以不能把 MCP 名里的下划线换回点：
+//!   本来就可能有下划线（`game_voice.say`、`game_chat.send`），所以不能把 MCP 名里的下划线换回点：
 //!   列出工具时按 capabilities 记一张“MCP 名 → Kotone 名”的对照表，调用时查表；表里没有
 //!   （没先列工具、实例刚换过）就重新取一次 capabilities 再查，还没有才报“没有这个工具”。
 //!   两个 Kotone 名算出同一个 MCP 名（`a_b.c` 和 `a.b_c`）时两个都不列，调用这个名字会报错，
@@ -1010,6 +1010,8 @@ mod tests {
         // ADR 067 第 2 期：改插件带的自动化的参数 automation.set_params（影响“动本机”），同样照目录列、拿掉比
         // ADR 073 第 2 期：配置目录的四个能力和 output.recent，同样照目录列、拿掉比
         // ADR 075 第 1 期：读共享世界状态表的 state.get / state.schema（只读，给外部 Agent），同样照目录列、拿掉比
+        // 第 4 步 3b（ADR 068）：地基的入口“说到游戏语音里”game_voice.say 开给外部 Agent（以前调游戏语音插件的 voice_chat.say，
+        // 插件的工具不在快照里），同样照目录列、拿掉比
         for name in [
             "danmaku",
             "card",
@@ -1023,6 +1025,7 @@ mod tests {
             "output.recent",
             "state.get",
             "state.schema",
+            "game_voice.say",
         ] {
             let at_new = at(&listed, &mcp_name(name));
             let cap = catalog.get(name).unwrap();

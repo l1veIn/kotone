@@ -5,7 +5,7 @@
 //! |---|---|
 //! | `game_chat.send` | 插件经桥登记的按键数据（清单 `keys`，或者写在插件状态表里、按游戏给的 `keys_in_state`：游戏库给每个游戏和“没对上游戏时”的那一份，ADR 069 第 2 期）、插件的工具；英雄联盟插件的客户端接口（选人阶段，清单 `[[send_to_game]]`） |
 //! | `game_chat.read` | `screen`：截前台、游戏数据里有聊天区就只识别那块（以前的 `companion.read_chat`） |
-//! | `game_voice.say` | 游戏语音插件的工具 `voice_chat.say` |
+//! | `game_voice.say` | 插件经桥登记的工具（清单 `[[methods]]`）：内置的游戏语音插件的 `game-voice.say`，第三方插件也能登记 |
 //!
 //! - 方法登记成“入口 + 游戏 + 场景（选人阶段 / 对局中）”（[`Method`]）。
 //! - 同一个入口有几个方法时（[`MethodTable::pick`]）：玩家给这个游戏选过的（[`MethodChoices`]）> 专门插件 > 游戏库 > 内置默认
@@ -78,7 +78,7 @@ impl Source {
 /// 一个方法：给哪个入口、哪些游戏、哪个场景，谁给的。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Method {
-    /// 在这个入口里唯一（玩家按游戏改选的就是它）：`screen`、`lol/client`、`game-voice/voice_chat.say`、
+    /// 在这个入口里唯一（玩家按游戏改选的就是它）：`screen`、`lol/client`、`game-voice/game-voice.say`、
     /// `game-library/chat:dota2`。
     pub id: String,
     pub entry: String,
@@ -492,7 +492,7 @@ mod tests {
         t.register(Method::plugin_tool(
             GAME_VOICE_SAY,
             "game-voice",
-            "voice_chat.say",
+            "game-voice.say",
         ))
         .unwrap();
         t
@@ -562,7 +562,7 @@ mod tests {
         assert_eq!(ids(t.candidates(GAME_CHAT_READ, None, None, any)), [SCREEN]);
         assert_eq!(
             ids(t.candidates(GAME_VOICE_SAY, Some("lol"), Some(Scene::InGame), any)),
-            ["game-voice/voice_chat.say"]
+            ["game-voice/game-voice.say"]
         );
         // 同一个入口里 id 不能重复
         assert!(t.register(Method::builtin(GAME_CHAT_READ, SCREEN)).is_err());
@@ -602,7 +602,7 @@ mod tests {
                 any
             )
             .map(|m| m.id.as_str()),
-            Some("game-voice/voice_chat.say")
+            Some("game-voice/game-voice.say")
         );
     }
 
@@ -682,16 +682,16 @@ mod tests {
         assert_eq!(ChatKeys::of_target(&wire), data);
     }
 
-    /// 入口回调：游戏语音插件的 `voice_chat.say` 是 `game_voice.say` 的方法；别的工具、别的插件不是。
+    /// 入口回调：游戏语音插件的 `game-voice.say` 是 `game_voice.say` 的方法；别的工具、别的插件不是。
     #[test]
     fn a_plugin_tool_method_names_its_entry() {
         let t = table();
         assert_eq!(
-            t.entry_of_tool("game-voice", "voice_chat.say"),
+            t.entry_of_tool("game-voice", "game-voice.say"),
             Some(GAME_VOICE_SAY)
         );
-        assert_eq!(t.entry_of_tool("game-voice", "voice_chat.test"), None);
-        assert_eq!(t.entry_of_tool("lol", "voice_chat.say"), None);
+        assert_eq!(t.entry_of_tool("game-voice", "game-voice.test"), None);
+        assert_eq!(t.entry_of_tool("lol", "game-voice.say"), None);
         // 插件的客户端发法不是工具
         assert_eq!(t.entry_of_tool("lol", "client"), None);
     }

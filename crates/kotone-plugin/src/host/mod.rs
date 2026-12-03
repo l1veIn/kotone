@@ -480,6 +480,23 @@ pub trait Services: Send + Sync + 'static {
         let _ = (plugin, command);
         Err("这里不能打开程序".into())
     }
+    /// 以管理员身份运行一个程序、等它结束（`kotone/elevated.run`，Windows 弹一次 UAC；只给内置插件、只在工具调用里，程序在插件
+    /// 自己的目录里，桥那边先拦了）：回退出码；玩家没允许、到了 `timeout` 还没结束回原因。在阻塞线程上调。
+    fn run_elevated(
+        &self,
+        plugin: &str,
+        program: &std::path::Path,
+        args: &str,
+        timeout: Duration,
+    ) -> Result<u32, String> {
+        let _ = (plugin, program, args, timeout);
+        Err("这里不能以管理员身份运行程序".into())
+    }
+    /// 现在的声音合成得出 PCM 没有（`kotone/voice.status`；系统语音合成不出）。要快：不合成。
+    fn can_synthesize(&self, plugin: &str) -> bool {
+        let _ = plugin;
+        false
+    }
     /// 把一个顶层窗口切到前台（`kotone/window.focus`；只给内置插件，桥那边先拦了）。不是 Kotone 自己的窗口。
     fn window_focus(&self, plugin: &str, window: u64) -> Result<(), String> {
         let _ = (plugin, window);
@@ -722,6 +739,8 @@ pub(crate) struct Managed {
     /// （`kotone/desktop.open`、`kotone/window.focus`）只在有一个在进行时放行：插件自己的后台循环里调回 `denied`；发到游戏聊天
     /// 还要其中有一个是副作用标了 `input` 的工具（[`Services::tool_types_into_games`]）。
     tool_calls: Mutex<Vec<String>>,
+    /// 工具调用里发出去、还没用的提权票据（`kotone/elevated.ticket`：一次性、有时限，`crate::elevation_tickets`）。
+    elevation_tickets: crate::elevation_tickets::Tickets,
 }
 
 /// 一次工具调用在进行（[`Managed::tool_calls`] 记上这个工具，结束、被取消时去掉）。
@@ -1026,6 +1045,7 @@ impl PluginHost {
             invalid: Mutex::new(BTreeMap::new()),
             state_writes: state::Writes::default(),
             tool_calls: Mutex::default(),
+            elevation_tickets: Default::default(),
             manifest,
         });
         // 清单 `[state]` 的字段说明注册进地基共享状态表（ADR 075 第 2 期，`state.schema` 查得到）；在登记表的锁里做，和拿掉时的
@@ -1903,7 +1923,7 @@ pub fn catalog_entries(manifest: &Manifest, builtin: bool) -> Vec<CatalogEntry> 
                     label: event.label.clone(),
                     data,
                     needs: event.needs.clone(),
-                    external: true,
+                    external: event.external,
                     untrusted: !builtin,
                     starts_match: false,
                 },
@@ -1915,7 +1935,7 @@ pub fn catalog_entries(manifest: &Manifest, builtin: bool) -> Vec<CatalogEntry> 
                 },
                 off: None,
                 version: event.version,
-                external: true,
+                external: event.external,
                 triggers: true,
             }
         })

@@ -66,12 +66,13 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::bridge::{
-    self, method, CompanionAudible, DesktopOpenParams, Dirs, DownloadParams, EmitParams,
-    EmitResult, EntryMeta, ErrorKind, Foreground, GameChatSendParams, HostInfo, InputKeyParams,
-    InputToken, InputTypeParams, InputWaitParams, KeyAction, LocalOcr, MicrophoneState,
-    ModelChatParams, ModelReply, ModelStatus, ScreenOcrParams, SecretName, SecretSetParams,
-    SecretValue, SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams,
-    Synthesized, WebWindowCookiesParams, WebWindowOpenParams, WebWindowState, WindowFocusParams,
+    self, method, CompanionAudible, DesktopOpenParams, Dirs, DownloadParams, DownloadResult,
+    ElevatedRunParams, ElevatedRunResult, ElevatedTicket, EmitParams, EmitResult, EntryMeta,
+    ErrorKind, Foreground, GameChatSendParams, HostInfo, InputKeyParams, InputToken,
+    InputTypeParams, InputWaitParams, KeyAction, LocalOcr, MicrophoneState, ModelChatParams,
+    ModelReply, ModelStatus, ScreenOcrParams, SecretName, SecretSetParams, SecretValue,
+    SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams, Synthesized,
+    VoiceStatus, WebWindowCookiesParams, WebWindowOpenParams, WebWindowState, WindowFocusParams,
 };
 use crate::sdk::PluginServer;
 use crate::state_writes::{Due, Offer, Write};
@@ -125,6 +126,16 @@ pub struct Fake {
     /// 宿主给哪些工具标了副作用 `input`（替玩家往游戏里打字、按键；Kotone 里是 `Services::tool_types_into_games`，外壳的内置
     /// 插件表写着）。`kotone/game_chat.send` 和 Kotone 一样只在正在调的工具里有一个在这里面时放行。默认空（什么都不放行）。
     pub input_tools: Vec<String>,
+    /// 现在的声音合成得出 PCM 没有（`kotone/voice.status`）。默认 true。
+    pub can_synthesize: bool,
+    /// 以管理员身份运行程序（`kotone/elevated.run`，只给内置插件、只在工具调用里）回什么：`Ok(退出码)`（默认 `Ok(0)`）或
+    /// `Err(原因)`（玩家没允许）。假宿主不真的运行、不弹 UAC，只记下来（[`FakeHost::elevated`]）。
+    pub elevated: Result<u32, String>,
+    /// `kotone/download` 下到的东西（地址 → 文件内容）：在这里面、又给了 [`Fake::dirs`] 的，写进 `dest`（插件目录里）回路径，
+    /// 不校验 sha256、不连网；别的照旧回 `unavailable`（假宿主不下载）。默认空。
+    pub downloads: BTreeMap<String, Vec<u8>>,
+    /// `kotone/download` 回之前先等多久（假的慢网络，默认不等）。
+    pub download_delay: Duration,
 }
 
 impl Default for Fake {
@@ -149,6 +160,10 @@ impl Default for Fake {
             model: None,
             game_chat_fails: None,
             input_tools: Vec::new(),
+            can_synthesize: true,
+            elevated: Ok(0),
+            downloads: BTreeMap::new(),
+            download_delay: Duration::ZERO,
         }
     }
 }
@@ -243,6 +258,8 @@ struct Recorded {
     model_calls: Vec<ModelChatParams>,
     /// 插件经桥发到游戏聊天的请求（`game_chat.send`）。
     game_chat_calls: Vec<GameChatSendParams>,
+    /// 插件要以管理员身份运行的程序（`elevated.run`：程序、参数）。
+    elevated: Vec<(String, String)>,
     /// 工具调用里插件报的进度（`notifications/progress` 的 message，先后顺序）。
     progress: Vec<String>,
     /// 正在进行的入口回调（不先拿锁的可以同时有好几个）。
@@ -282,6 +299,8 @@ struct Shared {
     /// 正在进行的工具调用调的是哪几个工具（同名的调几次记几次）：发到游戏聊天看它们里有没有副作用标了 `input` 的
     /// （[`Fake::input_tools`]），和 Kotone 一样。
     tools_in_call: Mutex<Vec<String>>,
+    /// 工具调用里发出去、还没用的提权票据（`kotone/elevated.ticket`），和 Kotone 一样（`crate::elevation_tickets`）。
+    elevation_tickets: crate::elevation_tickets::Tickets,
 }
 
 impl Shared {
@@ -684,13 +703,35 @@ impl FakeClient {
                 if !p.url.to_ascii_lowercase().starts_with("https://") {
                     return Err(refuse(ErrorKind::InvalidParams, "只下 https:// 的地址"));
                 }
-                if bridge::split_download_dest(&p.dest).is_none() {
+                let Some(parts) = bridge::split_download_dest(&p.dest) else {
                     return Err(refuse(
                         ErrorKind::NotYours,
                         "dest 要是 data/… 或 cache/…（插件自己的目录），不能有 ..",
                     ));
+                };
+                if !fake.download_delay.is_zero() {
+                    tokio::time::sleep(fake.download_delay).await;
                 }
-                Err(refuse(ErrorKind::Unavailable, "假宿主不下载"))
+                let (Some(bytes), Some(dirs)) = (fake.downloads.get(&p.url), fake.dirs.as_ref())
+                else {
+                    return Err(refuse(ErrorKind::Unavailable, "假宿主不下载"));
+                };
+                let mut path = std::path::PathBuf::from(if parts[0] == "data" {
+                    &dirs.data
+                } else {
+                    &dirs.cache
+                });
+                path.extend(&parts[1..]);
+                let written = path
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| std::fs::write(&path, bytes));
+                match written {
+                    Ok(()) => reply(DownloadResult {
+                        path: path.to_string_lossy().into_owned(),
+                    }),
+                    Err(e) => Err(refuse(ErrorKind::Unavailable, format!("写不进去：{e}"))),
+                }
             }
             method::WEB_WINDOW_OPEN => {
                 let p: WebWindowOpenParams = params(&request)?;
@@ -743,6 +784,65 @@ impl FakeClient {
                 };
                 self.shared.lock().desktop.push(done);
                 empty()
+            }
+            // 现在的声音合成得出 PCM 没有（第 4 步 ADR 068）：谁都能问
+            method::VOICE_STATUS => reply(VoiceStatus {
+                can_synthesize: fake.can_synthesize,
+            }),
+            // 以管理员身份运行程序（第 4 步 ADR 068）：和 Kotone 一样只给内置插件、只在工具调用里或者带着工具调用里拿的提权票据
+            // （一次性、有时限，3b 审查 2）、只能是自己目录里的 .exe；假宿主不真的运行、不弹 UAC，只记下来，回 Fake::elevated
+            method::ELEVATED_RUN | method::ELEVATED_TICKET => {
+                if !fake.builtin {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "以管理员身份运行程序只给 Kotone 自己带的插件（插件进程一律降权，ADR 065）",
+                    ));
+                }
+                let in_call = self.shared.tool_calls.load(Ordering::SeqCst) > 0;
+                if request.method == method::ELEVATED_TICKET {
+                    if !in_call {
+                        return Err(refuse(
+                            ErrorKind::Denied,
+                            "提权票据只在工具调用里发（插件自己的后台循环里不行）",
+                        ));
+                    }
+                    return reply(ElevatedTicket {
+                        ticket: self.shared.elevation_tickets.issue(),
+                        expires_in_ms: bridge::ELEVATED_TICKET_TTL.as_millis() as u64,
+                    });
+                }
+                let p: ElevatedRunParams = params(&request)?;
+                match &p.ticket {
+                    Some(ticket) if !self.shared.elevation_tickets.take(ticket) => {
+                        return Err(refuse(
+                            ErrorKind::Denied,
+                            "提权票据不认（不是这个插件的、用过了或者过期了）",
+                        ));
+                    }
+                    Some(_) => {}
+                    None if !in_call => {
+                        return Err(refuse(
+                            ErrorKind::Denied,
+                            "以管理员身份运行程序只能在工具调用里（插件自己的后台循环里不行；工具先回的后台任务带上工具调用里拿的提权票据）",
+                        ));
+                    }
+                    None => {}
+                }
+                let exe = p.program.to_ascii_lowercase().ends_with(".exe");
+                if bridge::split_download_dest(&p.program).is_none() || !exe {
+                    return Err(refuse(
+                        ErrorKind::NotYours,
+                        "program 要是 data/… 或 cache/… 里的一个 .exe，不能有 ..",
+                    ));
+                }
+                self.shared
+                    .lock()
+                    .elevated
+                    .push((p.program.clone(), p.args.clone()));
+                match &fake.elevated {
+                    Ok(code) => reply(ElevatedRunResult { exit_code: *code }),
+                    Err(why) => Err(refuse(ErrorKind::Unavailable, why.clone())),
+                }
             }
             // 伙伴的模型（第 4 步 ADR 070 第 1 期）：和 Kotone 一样只给内置插件、只在工具调用里；回 Fake::model 设好的
             method::MODEL_CHAT | method::MODEL_STATUS => {
@@ -1132,6 +1232,7 @@ impl FakeHost {
             seq: AtomicU64::new(0),
             tool_calls: AtomicUsize::new(0),
             tools_in_call: Mutex::new(Vec::new()),
+            elevation_tickets: Default::default(),
         });
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let plugin = tokio::spawn(async move {
@@ -1596,6 +1697,11 @@ impl FakeHost {
     /// 插件经桥发到游戏聊天的请求（`game_chat.send`，先后顺序；参数不对的不在里面）。
     pub fn game_chat_calls(&self) -> Vec<GameChatSendParams> {
         self.shared.lock().game_chat_calls.clone()
+    }
+
+    /// 插件要以管理员身份运行的程序（`kotone/elevated.run`：自己目录里的相对路径、参数），先后顺序。
+    pub fn elevated(&self) -> Vec<(String, String)> {
+        self.shared.lock().elevated.clone()
     }
 
     /// 工具调用里插件报的进度（`Context::progress` / `progress_of` 的 message，先后顺序）。

@@ -3,15 +3,18 @@
 Isolated Kotone (KOTONE_HOME=target/voicechat-e2e/home, hotkeys off) with the real DeepSeek key (real_deepseek.py,
 memory only, deleted afterwards); game voice on, the player's own microphone NOT mixed in (includeMic=false), so only
 琴音's voice goes into the virtual cable. The player says (in-game entry) "跟队友说我去拿龙了"; expected: she first
-speaks to the teammates with voice_chat.say, then answers the player with say — heard on "CABLE Output" (what the game
+speaks to the teammates with game_voice.say, then answers the player with say — heard on "CABLE Output" (what the game
 would hear as the microphone) and on the player's own speakers (WASAPI loopback, needs `soundcard`).
 
-2026-11-25 (shared-resources audit #8): the player-side copy of the sentence goes through the same turn as her own
-words (`assistant::speak_in_turn`): it must not be dropped ("voice chat: local playback failed" absent), and when her
-`say` in the same step was already talking, the copy waits for it ("插件的话排在她后面放" in the log) instead of
-both playing at once; the turn must not stall (the tool does not wait for the copy). Prints those log lines.
-2026-11-26 (ADR 043 D11): what she said to the teammates also leaves a record in the chat — one push card “她对队友说了”
-(game-voice plugin, trigger `said`) with that sentence in the conversation, and no note for her.
+Step 4 period 3b (ADR 068): game voice is a plugin on the plugin bridge (off by default: turned on here in
+`plugins.game-voice`, settings `include_mic`); her tool is the foundation entry `game_voice.say` (the plugin's method
+`game-voice.say` does the synthesis); the plugin's status is `game-voice.status`; the player-side copy is the plugin's
+bundled automation "替你说了一句以后你自己也听一遍" (echo) and the chat record is its bundled automation
+"替你说了一句以后留一张卡片" (said): one card, trigger `game-voice.said`, summary “她对队友说了”, lines in
+`card.structuredContent.lines`.
+
+What she said to the teammates also leaves a record in the chat — one card “她对队友说了” (game-voice plugin, from its
+bundled automation `said`) with that sentence in the conversation, and no note for her. Prints the related log lines.
 Runs a copy of target/debug/kotone.exe (target/voicechat-e2e/bin/), so it is not mistaken for the player's `pnpm dev`.
 Plays sound on the default speakers: exits when a game is running.
 usage: python -X utf8 -I scripts/manual-e2e/voice_chat_real.py
@@ -106,7 +109,7 @@ def main():
                    "hotkey": {"key": "F24", "mode": "toggle"}, "runtimeToggleHotkey": "", "automationStopHotkey": "",
                    "assistant": {"hotkey": "", "callHotkeyDefaulted": True, "speechVolume": 70, "wake": {"enabled": False}},
                    "agent": {"permissions": {"mode": "allow-all", "rules": NO_INPUT}, "progressSpeech": False},
-                   "voiceChat": {"enabled": True, "includeMic": False}}, f)
+                   "plugins": {"game-voice": {"enabled": True, "settings": {"include_mic": False}}}}, f)
     app = subprocess.Popen([EXE, "--background"], env=ENV)
     passed = True
     try:
@@ -114,9 +117,17 @@ def main():
         cid = real_deepseek.add_connection(EXE, ENV)
         call("settings.update", {"patch": {"assistant": {"connectionId": cid}}})
         deadline = time.time() + 20
-        while "voice chat: routing" not in log_text() and time.time() < deadline:
+        status = {}
+        while time.time() < deadline:
+            try:
+                status = call("game-voice.status")
+            except RuntimeError as e:  # the plugin may still be starting
+                status = {"error": str(e)}
+            if status.get("running"):
+                break
             time.sleep(0.5)
-        passed &= check("game voice is routing into the virtual cable", "voice chat: routing" in log_text())
+        passed &= check("game voice is routing into the virtual cable", status.get("running"),
+                        json.dumps(status, ensure_ascii=False)[:300])
         result = {}
         threads = [threading.Thread(target=record_cable, args=(result,)), threading.Thread(target=record_speaker, args=(result,))]
         for t in threads:
@@ -126,17 +137,15 @@ def main():
         call("assistant.submit", {"text": "跟队友说我去拿龙了"})
         for t in threads:
             t.join()
-        said = "voice chat: said" in log_text()
-        passed &= check("voice_chat.say spoke to teammates", said)
         conv = max(glob.glob(os.path.join(HOME, "agent", "conversations", "*.json")), key=os.path.getmtime)
         messages = json.load(open(conv, encoding="utf-8"))["messages"]
         calls = [(c["name"], c["arguments"]) for m in messages if m["role"] == "assistant" for c in m.get("toolCalls", [])]
         print("tool calls:", calls)
         names = [n for n, _ in calls]
-        ack = "say" in names and "voice_chat.say" in names and names.index("voice_chat.say") < names.index("say")
-        passed &= check("she spoke to teammates, then told the player (say)", ack)
-        # 推送（ADR 043 D11）：聊天里一张“她对队友说了”，里面是她说的那句；不给她留说明（她自己说的）
-        said_text = next((json.loads(a).get("text", "") for n, a in calls if n == "voice_chat.say"), "")
+        ack = "say" in names and "game_voice.say" in names and names.index("game_voice.say") < names.index("say")
+        passed &= check("she spoke to teammates (game_voice.say), then told the player (say)", ack)
+        # 游戏语音自带的自动化“替你说了一句以后留一张卡片”：聊天里一张“她对队友说了”，里面是她说的那句；不给她留说明（她自己说的）
+        said_text = next((json.loads(a).get("text", "") for n, a in calls if n == "game_voice.say"), "")
         deadline = time.time() + 15
         cards = []
         while time.time() < deadline:
@@ -148,7 +157,9 @@ def main():
             time.sleep(1)
         lines = [line.get("text") for c in cards for line in ((c.get("card") or {}).get("structuredContent") or {}).get("lines", [])]
         passed &= check("one 她对队友说了 card in the chat with that sentence",
-                        len(cards) == 1 and cards[0].get("trigger") == "said" and cards[0].get("title") == "她对队友说了"
+                        len(cards) == 1 and cards[0].get("trigger") == "game-voice.said"
+                        and cards[0].get("summary") == "她对队友说了"
+                        and ((cards[0].get("card") or {}).get("ui") or {}).get("uri") == "ui://game-voice/cards/said"
                         and said_text and said_text in lines, f"{len(cards)} card(s), lines {lines}")
         notes = [m for m in messages if m.get("role") == "user" and m.get("source") == "auto-card"]
         passed &= check("no note for her about it", not notes, f"{len(notes)} note(s)")
@@ -162,9 +173,8 @@ def main():
         else:
             passed &= check("the player heard it too (default speaker)", max(speaker) > 0.05, f"peak {max(speaker):.2f}")
         log = log_text()
-        passed &= check("the player-side copy was not dropped", "voice chat: local playback failed" not in log)
         for line in log.splitlines():
-            if any(k in line for k in ("插件的话", "voice chat: said", "voice-timing", "voice reply:")):
+            if any(k in line for k in ("游戏语音", "game-voice", "voice-timing", "voice reply:")):
                 print("  log:", line.strip()[:200])
         print(f"took {time.time() - t0:.1f} s")
     finally:

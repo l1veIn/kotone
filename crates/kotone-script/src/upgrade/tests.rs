@@ -96,6 +96,51 @@ say('a')",
     assert_eq!(program_source(&once), None);
 }
 
+/// 第 4 步 3b（ADR 068，审查 1）：程序里调的改了名的工具（游戏语音的 `voice_chat.*`，参数前后一样）照对照表改成新名字（引号照
+/// 原样）；和函数改名一起改；字符串、注释、字段、程序自己定义的 `tool` 里的不动；改过一次再读不再改。
+#[test]
+fn saved_programs_call_the_renamed_tools() {
+    for (old, new) in [
+        (
+            r#"tool("voice_chat.say", { text = args.text })"#,
+            r#"tool("game_voice.say", { text = args.text })"#,
+        ),
+        (
+            "tool 'voice_chat.status' tool('voice_chat.default_mic', { use = true })",
+            "tool 'game-voice.status' tool('game-voice.default_mic', { use = true })",
+        ),
+        (
+            "push('装') tool(\"voice_chat.install\") tool(\"voice_chat.test\")",
+            "line('装') tool(\"game-voice.install\") tool(\"game-voice.test\")",
+        ),
+        (
+            "_G.tool('voice_chat.say', { text = 'gg' })",
+            "_G.tool('game_voice.say', { text = 'gg' })",
+        ),
+    ] {
+        assert_eq!(program_source(old).as_deref(), Some(new), "{old}");
+        assert_eq!(program_source(new), None, "改过一次不再改：{new}");
+    }
+    for unchanged in [
+        "say('voice_chat.say')",
+        "-- tool('voice_chat.say')\nsay('a')",
+        "log(t.tool) say(\"tool('voice_chat.test')\")",
+        "local function tool(x) log(x) end tool('voice_chat.say')",
+        "tool('game-voice.status') tool('music')",
+    ] {
+        assert_eq!(program_source(unchanged), None, "{unchanged}");
+    }
+    // 改写出来的程序调的就是新名字
+    assert_eq!(
+        tools_called(
+            &program_source("tool('voice_chat.say', { text = 'a' }) tool('voice_chat.status')")
+                .unwrap()
+        )
+        .unwrap(),
+        ["game_voice.say", "game-voice.status"]
+    );
+}
+
 /// ADR 069 第 4 期（审查 5，保守）：绑了删掉的 `game.*` / `profiles.*` 的热键不删、不变成自动化，原样留在热键表里（连确认）；
 /// 不登记、热键页的原因和升级记的那一笔由宿主给（`kotone_core::upgrade::removed_tool_hotkey_notes`、`hotkey_bind::state`）。
 #[test]

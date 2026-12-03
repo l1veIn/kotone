@@ -1,92 +1,177 @@
-//! 游戏语音（ADR 020）：她用虚拟麦克风替玩家在游戏语音里说话。插件页面与工具共用这里的实现
-//! （人在页面上能做的，她和外部 Agent 也能做）。
+//! 游戏语音（ADR 020、068）：她用虚拟麦克风替玩家在游戏语音里说话。插件页面、她、自动化、外部 Agent 用同一份实现。
 //!
-//! - 插件开着且装了 VB-CABLE 时，转发器把真麦克风转进 CABLE Input（[`sync`]：启动时和每次保存设置后）；
-//! - [`install`]：没装 VB-CABLE 时自动安装——从官网下载原版 `VBCABLE_Driver_Pack46.zip`（固定
-//!   SHA-256），解压到 `<KOTONE_HOME>/drivers/vbcable/`，以管理员身份运行
-//!   `VBCABLE_Setup_x64.exe -h -i`（照 Soundux 的安装脚本），等设备出现；
-//! - [`default_mic`]：把 Windows 默认麦克风设成 CABLE Output（先记下原来的），或改回；
-//! - [`say`]：一句话合成一次，送进虚拟麦克风，玩家自己也照常听到；聊天里留一张“她对队友说了”（[`crate::pushes`]）；
+//! - 插件开着且装了 VB-CABLE 时，转发器把真麦克风转进 CABLE Input（[`GameVoice::sync`]：启动时、每次改设置、装好以后，另外每
+//!   [`REFRESH_EVERY`] 看一眼设备和 Windows 默认麦克风变没变）；转发在不在跑、装没装、默认麦克风是不是 CABLE 写进状态表
+//!   （ADR 075，[`GameVoice::publish`]）；
+//! - [`install`]：没装 VB-CABLE 时自动安装——经插件桥的下载服务下官网原版 `VBCABLE_Driver_Pack46.zip`（固定 SHA-256）到插件数据
+//!   目录，解压，请宿主以管理员身份运行 `VBCABLE_Setup_x64.exe -h -i`（照 Soundux 的安装脚本；插件自己不提权，宿主弹 UAC，
+//!   `kotone/elevated.run`），等设备出现；
+//! - [`default_mic`]：把 Windows 默认麦克风设成 CABLE Output（先记下原来的，[`crate::remembered`]），或改回；[`cleanup`] 卸载时改回；
+//! - [`say`]：入口 `game_voice.say` 的方法：在入口回调里用她的声音合成这一句一次（`EntryCall::synthesize`），送进虚拟麦克风，发事件
+//!   `game-voice.said`（自带的自动化照它留卡片、让玩家自己也听一遍）。不再自己在玩家这边放一遍（ADR 068）；
 //! - [`test`]：往虚拟麦克风放 1 秒测试音，同时从 CABLE Output 录回来。
+//!
+//! 碰系统的那几样（检测、默认麦克风、打开转发、录音）在 [`System`] 后面：真的是 [`Windows`]，测试换成假的（不碰真设备）。
 
-use std::path::PathBuf;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use kotone_core::cancel::CancellationToken;
-use kotone_plugin_api::Host;
-use serde_json::{json, Value};
+use kotone_plugin::sdk::{Bridge, Context, LogLevel};
+use serde_json::{json, Map, Value};
 
-use crate::cable::{self as platform, CableDevices};
+use crate::cable::{self, CableDevices, CaptureEndpoint};
 use crate::config::VoiceChatConfig;
+use crate::remembered::{self, Remembered};
 use crate::router::{self, RouterConfig, VoiceRouter};
 
 /// VB-CABLE 官方安装包（VB-Audio 捐赠软件，https://vb-cable.com）。
-const PACK_URL: &str = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip";
-const PACK_FILE: &str = "VBCABLE_Driver_Pack46.zip";
+pub const PACK_URL: &str = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip";
+/// 下到插件数据目录的哪里（插件桥的下载服务只收 `data/…` / `cache/…`）。
+pub const PACK_DEST: &str = "data/drivers/vbcable/VBCABLE_Driver_Pack46.zip";
+/// 解压到哪（插件数据目录下）。
+pub const PACK_DIR: &str = "drivers/vbcable/pack";
+/// 安装程序（解压出来的，相对插件目录：交给 `kotone/elevated.run`）。
+pub const SETUP: &str = "data/drivers/vbcable/pack/VBCABLE_Setup_x64.exe";
 /// 2026-11-17 从官网下载后计算。官网换了新版本时校验会失败，要在这里更新版本与哈希。
-const PACK_SHA256: &str = "bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90";
+pub const PACK_SHA256: &str = "bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90";
 /// 静默安装参数（Soundux 的安装脚本：`Parameters: "-h -i"`）。
-const SETUP_ARGS: &str = "-h -i";
+pub const SETUP_ARGS: &str = "-h -i";
 /// 告诉玩家这是谁的软件（VB-Audio 的分发要求）。
 pub const ATTRIBUTION: &str = "VB-CABLE 是 VB-Audio 的捐赠软件（https://vb-cable.com），安装即表示同意它的许可；欢迎到官网捐助作者。";
+/// 事件：她对队友说了一句。
+pub const EVENT_SAID: &str = "game-voice.said";
+/// `game-voice.said` 的 `recent` 里留到上一句前多久（比自带自动化的合并窗口上限 5 分钟长一点也不用：隔了这么久的一定另起一张）。
+pub const RECENT_GAP_MS: u64 = 5 * 60 * 1000;
+/// 一串最多几句（`recent`，事件内容每层最多 50 项）：满了，下一句另起一串（和隔了 5 分钟一样从它重新数）。不从一串中间丢掉最早
+/// 的几句（3b 审查 3）：自带的自动化从一串的第一句起往后分组，`recent` 总是从一串的第一句开始，同几句每次分得一样，不会出现在
+/// 两张卡片上；一串满了 40 句时一张 20 句的卡片刚好满两张，默认参数下和以前的推送一样。
+pub const RECENT_MAX: usize = 40;
+/// 一句话最多几个字（和以前的 `voice_chat.say` 一样）。
+pub const MAX_TEXT: usize = 200;
+/// 后台每隔多久看一眼设备、设置、Windows 默认麦克风。
+pub const REFRESH_EVERY: Duration = Duration::from_secs(10);
+/// 装 VB-CABLE 的工具最多等多久就先回（工具总上限 60 秒；没装完的照样在后台装，`game-voice.status` 看 `installing`）。
+pub const INSTALL_WAIT: Duration = Duration::from_secs(50);
+
+/// 碰系统的那几样（测试换成假的）。
+pub trait System: Send + Sync + 'static {
+    /// VB-CABLE 的两端（按设备名）。
+    fn detect(&self) -> CableDevices;
+    /// 录音设备（MMDevice）。
+    fn capture_endpoints(&self) -> Result<Vec<CaptureEndpoint>, String>;
+    /// 现在的默认录音设备、默认通信录音设备。
+    fn default_capture(&self)
+        -> Result<(Option<CaptureEndpoint>, Option<CaptureEndpoint>), String>;
+    /// 设成默认录音设备（`communications`：也设成默认通信设备）。
+    fn set_default_capture(&self, id: &str, communications: bool) -> Result<(), String>;
+    /// 打开转发。
+    fn start(&self, config: RouterConfig) -> Result<Arc<dyn Route>, String>;
+    /// 从一个录音设备录 `ms` 毫秒，回最大振幅（0–1）。
+    fn measure_peak(&self, device: &str, ms: u64) -> Result<f32, String>;
+}
+
+/// 开着的转发。
+pub trait Route: Send + Sync + 'static {
+    /// 把一句语音（任意采样率，单声道）送进虚拟麦克风；回要放多少毫秒。
+    fn say(&self, samples: &[f32], sample_rate: u32) -> u64;
+    /// 停掉还没放完的她的话（玩家的声音照常转发）。
+    fn hush(&self);
+    /// 设备出过的错。
+    fn error(&self) -> Option<String>;
+    /// 真正打开的真麦克风。
+    fn active_mic(&self) -> Option<String>;
+    fn sample_rate(&self) -> u32;
+}
+
+/// 真的系统（cpal、MMDevice）。
+pub struct Windows;
+
+impl System for Windows {
+    fn detect(&self) -> CableDevices {
+        cable::detect()
+    }
+    fn capture_endpoints(&self) -> Result<Vec<CaptureEndpoint>, String> {
+        cable::capture_endpoints()
+    }
+    fn default_capture(
+        &self,
+    ) -> Result<(Option<CaptureEndpoint>, Option<CaptureEndpoint>), String> {
+        cable::default_capture()
+    }
+    fn set_default_capture(&self, id: &str, communications: bool) -> Result<(), String> {
+        cable::set_default_capture(id, communications)
+    }
+    fn start(&self, config: RouterConfig) -> Result<Arc<dyn Route>, String> {
+        VoiceRouter::start(config).map(|r| Arc::new(r) as Arc<dyn Route>)
+    }
+    fn measure_peak(&self, device: &str, ms: u64) -> Result<f32, String> {
+        router::measure_peak(device, ms)
+    }
+}
+
+impl Route for VoiceRouter {
+    fn say(&self, samples: &[f32], sample_rate: u32) -> u64 {
+        VoiceRouter::say(self, samples, sample_rate)
+    }
+    fn hush(&self) {
+        VoiceRouter::hush(self)
+    }
+    fn error(&self) -> Option<String> {
+        VoiceRouter::error(self)
+    }
+    fn active_mic(&self) -> Option<String> {
+        self.active_mic.clone()
+    }
+    fn sample_rate(&self) -> u32 {
+        VoiceRouter::sample_rate(self)
+    }
+}
 
 /// 转发器的配置（变了就重开）。
 #[derive(Debug, Clone, PartialEq)]
-struct RouterKey {
-    output: String,
-    mic: Option<String>,
-    gain: u16,
+pub struct RouterKey {
+    pub output: String,
+    pub mic: Option<String>,
+    pub gain: u16,
 }
 
 #[derive(Default)]
 struct Inner {
-    router: Option<(RouterKey, Arc<VoiceRouter>)>,
+    router: Option<(RouterKey, Arc<dyn Route>)>,
     /// 最近一次打开转发失败的原因。
     error: Option<String>,
     installing: bool,
+    /// 上一次装 VB-CABLE 没成的原因（状态表 `error`、`game-voice.status` 的 `error` 写它；再装一次、或者装好了就清掉）。
+    install_error: Option<String>,
+    /// 现在的设置（启动、改设置、每次看一眼时从桥读）。
+    config: VoiceChatConfig,
+    /// 最近一次写进状态表的。
+    published: Option<Map<String, Value>>,
 }
 
-#[derive(Default)]
-pub struct VoiceChat {
+/// 游戏语音插件的状态（一次启动一份）。
+pub struct GameVoice {
+    system: Arc<dyn System>,
     inner: Mutex<Inner>,
-    /// `sync` 串行执行（打开设备要一点时间）。
+    /// `sync` 一次一个（打开设备要一点时间）。
     syncing: Mutex<()>,
-    /// 她对队友说的话：推送“她对队友说了”、事件 `game-voice.said`（ADR 043 D11）。
-    said: Arc<crate::pushes::SaidDesk>,
-    /// 玩家这边那一遍（[`echo_to_player`]）：停下她时还在排队、正在放的都不放了。
-    echoes: Mutex<CancellationToken>,
+    /// 最近说给队友的几句（`game-voice.said` 的 `recent`）：（说的话，什么时候说的）。
+    said: Mutex<VecDeque<(String, u64)>>,
+    /// 装 VB-CABLE 的工具最多等多久就先回（[`INSTALL_WAIT`]；测试改短）。
+    install_wait: Duration,
 }
 
-impl VoiceChat {
-    fn router(&self) -> Option<Arc<VoiceRouter>> {
-        self.inner
-            .lock()
-            .unwrap()
-            .router
-            .as_ref()
-            .map(|(_, r)| r.clone())
-    }
-
-    /// 停掉还没说完的话（停止她时调用）：队友那边的，和玩家这边还在排队、正在放的那一遍。
-    pub fn hush(&self) {
-        std::mem::take(&mut *self.echoes.lock().unwrap()).cancel();
-        if let Some(router) = self.router() {
-            router.hush();
-        }
-    }
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
-/// 转发开没开：插件开着，而且她开着（0.1.x 升级上来、还没打开她的玩家不转发）。
-fn enabled(host: &dyn Host) -> bool {
-    host.enabled() && host.companion_enabled()
-}
-
-fn config(host: &dyn Host) -> VoiceChatConfig {
-    VoiceChatConfig::from_settings(&host.settings())
-}
-
-fn desired(enabled: bool, config: &VoiceChatConfig, cable: &CableDevices) -> Option<RouterKey> {
+/// 转发开没开、开哪两个设备（插件开着才会跑到这里：`enabled` 就是插件开关）。
+pub fn desired(enabled: bool, config: &VoiceChatConfig, cable: &CableDevices) -> Option<RouterKey> {
     if !enabled {
         return None;
     }
@@ -104,115 +189,298 @@ fn desired(enabled: bool, config: &VoiceChatConfig, cable: &CableDevices) -> Opt
     })
 }
 
-/// 按设置启停转发（幂等；在后台线程里做，不阻塞调用方）。
-pub fn sync(state: Arc<VoiceChat>, host: Arc<dyn Host>) {
-    let _ = std::thread::Builder::new()
-        .name("kotone-voice-chat-sync".into())
-        .spawn(move || sync_now(&state, host.as_ref()));
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| format!("游戏语音任务异常：{e}"))?
 }
 
-fn sync_now(state: &VoiceChat, host: &dyn Host) {
-    let _serial = state.syncing.lock().unwrap();
-    let on = enabled(host);
-    let config = config(host);
-    let want = if on {
-        desired(on, &config, &platform::detect())
-    } else {
-        None
-    };
-    let current = state
-        .inner
-        .lock()
-        .unwrap()
-        .router
+fn data_dir(bridge: &Bridge) -> Result<PathBuf, String> {
+    bridge
+        .dirs()
+        .map(|d| PathBuf::from(d.data))
+        .ok_or_else(|| "Kotone 没给游戏语音数据目录".to_string())
+}
+
+impl GameVoice {
+    pub fn new(system: Arc<dyn System>) -> Arc<Self> {
+        Arc::new(Self {
+            system,
+            inner: Mutex::new(Inner::default()),
+            syncing: Mutex::new(()),
+            said: Mutex::new(VecDeque::new()),
+            install_wait: INSTALL_WAIT,
+        })
+    }
+
+    /// [`Self::new`]，装 VB-CABLE 的工具最多等 `install_wait` 就先回（测试用：不用真等 [`INSTALL_WAIT`]）。
+    pub fn with_install_wait(system: Arc<dyn System>, install_wait: Duration) -> Arc<Self> {
+        let mut gv = Self::new(system);
+        Arc::get_mut(&mut gv).expect("刚建的").install_wait = install_wait;
+        gv
+    }
+
+    /// 状态表 / `game-voice.status` 的 `error`：转发设备报的错、上一次装 VB-CABLE 没成的原因、打开转发失败的原因，先有哪个写哪个。
+    fn error_now(inner: &Inner) -> Option<String> {
+        inner
+            .router
+            .as_ref()
+            .and_then(|(_, r)| r.error())
+            .or_else(|| inner.install_error.clone())
+            .or_else(|| inner.error.clone())
+    }
+
+    fn router(&self) -> Option<Arc<dyn Route>> {
+        self.inner
+            .lock()
+            .unwrap()
+            .router
+            .as_ref()
+            .map(|(_, r)| r.clone())
+    }
+
+    /// 停掉还没对队友说完的话（玩家按“停下”）。
+    pub fn hush(&self) {
+        if let Some(router) = self.router() {
+            router.hush();
+        }
+    }
+
+    /// 关掉转发（插件关了）。
+    pub fn shut(&self) {
+        let _serial = self.syncing.lock().unwrap();
+        let old = self.inner.lock().unwrap().router.take();
+        drop(old);
+    }
+
+    /// 从桥读一遍设置。
+    async fn read_settings(&self, bridge: &Bridge) {
+        match bridge.settings().await {
+            Ok(values) => {
+                self.inner.lock().unwrap().config = VoiceChatConfig::from_settings(&values.values)
+            }
+            Err(e) => {
+                bridge
+                    .log(LogLevel::Warning, format!("读不到游戏语音的设置：{e}"))
+                    .await
+            }
+        }
+    }
+
+    /// 按设置启停转发（幂等；在阻塞线程里做），再把状态写进状态表。
+    pub async fn sync(self: &Arc<Self>, bridge: &Bridge) {
+        self.read_settings(bridge).await;
+        let me = self.clone();
+        let started = blocking(move || Ok(me.sync_now())).await;
+        match started {
+            Ok(Some(Ok(line))) => bridge.log(LogLevel::Info, line).await,
+            Ok(Some(Err(e))) => {
+                bridge
+                    .log(LogLevel::Warning, format!("游戏语音：转发打不开：{e}"))
+                    .await
+            }
+            Ok(None) => {}
+            Err(e) => bridge.log(LogLevel::Warning, e).await,
+        }
+        self.publish(bridge).await;
+    }
+
+    /// 回 Some：这一次开了转发（日志一行）或者开不了（原因）。
+    fn sync_now(&self) -> Option<Result<String, String>> {
+        let _serial = self.syncing.lock().unwrap();
+        let config = self.inner.lock().unwrap().config.clone();
+        let cable = self.system.detect();
+        let want = desired(true, &config, &cable);
+        let current = self
+            .inner
+            .lock()
+            .unwrap()
+            .router
+            .as_ref()
+            .map(|(k, _)| k.clone());
+        if want.is_none() {
+            self.inner.lock().unwrap().error =
+                (!cable.installed()).then(|| "还没有安装 VB-CABLE".to_string());
+        }
+        if cable.installed() {
+            self.inner.lock().unwrap().install_error = None;
+        }
+        if want == current {
+            return None;
+        }
+        // 先关旧的（同一个设备不能开两次）
+        let old = self.inner.lock().unwrap().router.take();
+        drop(old);
+        let key = want?;
+        let started = self.system.start(RouterConfig {
+            output: key.output.clone(),
+            mic: key.mic.clone(),
+            mic_gain: config.mic_gain_factor(),
+        });
+        let mut inner = self.inner.lock().unwrap();
+        Some(match started {
+            Ok(route) => {
+                let line = format!(
+                    "游戏语音：转发 {:?} → {}（{} Hz）",
+                    key.mic,
+                    key.output,
+                    route.sample_rate()
+                );
+                inner.router = Some((key, route));
+                inner.error = None;
+                Ok(line)
+            }
+            Err(e) => {
+                inner.error = Some(e.clone());
+                Err(e)
+            }
+        })
+    }
+
+    /// 状态表里的那一份（ADR 075）：转发在不在跑、装没装、在不在装、Windows 默认麦克风是不是 CABLE、转发的真麦克风、出了什么错。
+    fn snapshot(&self, cable: &CableDevices, default_is_cable: bool) -> Map<String, Value> {
+        let inner = self.inner.lock().unwrap();
+        let mut state = Map::new();
+        state.insert("forwarding".into(), json!(inner.router.is_some()));
+        state.insert("installed".into(), json!(cable.installed()));
+        state.insert("installing".into(), json!(inner.installing));
+        state.insert("defaultIsCable".into(), json!(default_is_cable));
+        if let Some(mic) = inner.router.as_ref().and_then(|(_, r)| r.active_mic()) {
+            state.insert("activeMic".into(), json!(mic));
+        }
+        if let Some(error) = Self::error_now(&inner) {
+            state.insert("error".into(), json!(error));
+        }
+        state
+    }
+
+    /// Windows 默认麦克风（默认、通信两个角色）现在都是 CABLE Output。
+    fn default_is_cable(&self) -> bool {
+        let (console, communications) = self.system.default_capture().unwrap_or((None, None));
+        uses_cable(&console) && uses_cable(&communications)
+    }
+
+    /// 写状态表（变了才写：第一次整份 `state.put`，之后只写变了的那几项 `state.patch`，去掉的写 null）。
+    pub async fn publish(self: &Arc<Self>, bridge: &Bridge) {
+        let me = self.clone();
+        let Ok(now) = blocking(move || {
+            let cable = me.system.detect();
+            let default = me.default_is_cable();
+            Ok(me.snapshot(&cable, default))
+        })
+        .await
+        else {
+            return;
+        };
+        let before = self.inner.lock().unwrap().published.clone();
+        let written = match &before {
+            None => bridge.state_put(Value::Object(now.clone())).await,
+            Some(before) if *before == now => return,
+            Some(before) => {
+                let mut patch: Map<String, Value> = now
+                    .iter()
+                    .filter(|(k, v)| before.get(*k) != Some(*v))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                for gone in before.keys().filter(|k| !now.contains_key(*k)) {
+                    patch.insert(gone.clone(), Value::Null);
+                }
+                bridge.state_patch(Value::Object(patch)).await
+            }
+        };
+        match written {
+            Ok(()) => self.inner.lock().unwrap().published = Some(now),
+            Err(e) => {
+                bridge
+                    .log(LogLevel::Warning, format!("游戏语音的状态没写进去：{e}"))
+                    .await
+            }
+        }
+    }
+
+    /// 插件开着时一直跑：一开始开转发，之后每 [`REFRESH_EVERY`] 看一眼（重启后才出现的 VB-CABLE、在别处改的默认麦克风、没经设置
+    /// 页存的设置）；插件关了（桥断了）就关掉转发。
+    pub async fn run(self: Arc<Self>, bridge: Bridge) {
+        self.sync(&bridge).await;
+        let mut last = Instant::now();
+        while !bridge.is_closed() {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if last.elapsed() >= REFRESH_EVERY && !bridge.is_closed() {
+                last = Instant::now();
+                self.sync(&bridge).await;
+            }
+        }
+        let me = self.clone();
+        let _ = blocking(move || {
+            me.shut();
+            Ok(())
+        })
+        .await;
+    }
+
+    /// 她（或外部 Agent）对队友说了一句：记进最近几句，回事件的数据（`game-voice.said` 的 data；外壳的回放测试照它造事件）。
+    pub fn remember_said(&self, text: &str, at_ms: u64) -> Value {
+        let mut said = self.said.lock().unwrap();
+        if said.len() >= RECENT_MAX
+            || said
+                .back()
+                .is_some_and(|(_, last)| at_ms.saturating_sub(*last) > RECENT_GAP_MS)
+        {
+            said.clear();
+        }
+        said.push_back((text.to_string(), at_ms));
+        let recent: Vec<Value> = said
+            .iter()
+            .map(|(text, at)| json!({"text": text, "atMs": at}))
+            .collect();
+        json!({"text": text, "atMs": at_ms, "recent": recent})
+    }
+}
+
+fn uses_cable(endpoint: &Option<CaptureEndpoint>) -> bool {
+    endpoint
         .as_ref()
-        .map(|(k, _)| k.clone());
-    if want == current {
-        return;
-    }
-    // 先关旧的（同一个设备不能开两次）。
-    let old = state.inner.lock().unwrap().router.take();
-    drop(old);
-    let Some(key) = want else {
-        let mut inner = state.inner.lock().unwrap();
-        inner.error =
-            (on && !platform::detect().installed()).then(|| "还没有安装 VB-CABLE".to_string());
-        return;
-    };
-    let started = VoiceRouter::start(RouterConfig {
-        output: key.output.clone(),
-        mic: key.mic.clone(),
-        mic_gain: config.mic_gain_factor(),
-    });
-    let mut inner = state.inner.lock().unwrap();
-    match started {
-        Ok(router) => {
-            kotone_core::log::log(&format!(
-                "voice chat: routing {:?} -> {} at {} Hz",
-                key.mic,
-                key.output,
-                router.sample_rate()
-            ));
-            inner.router = Some((key, Arc::new(router)));
-            inner.error = None;
-        }
-        Err(e) => {
-            kotone_core::log::log(&format!("voice chat: start failed: {e}"));
-            inner.error = Some(e);
-        }
-    }
+        .is_some_and(|e| cable::is_cable_output(&e.name))
 }
 
-/// 状态：装没装、两个设备、开没开、转发在不在跑、Windows 默认麦克风、当前语音引擎能不能送进去。
-pub fn status(state: &VoiceChat, host: &dyn Host) -> Value {
-    let cable = platform::detect();
-    let config = config(host);
-    let (running, active_mic, error, installing) = {
-        let inner = state.inner.lock().unwrap();
-        let device_error = inner.router.as_ref().and_then(|(_, r)| r.error());
-        (
-            inner.router.is_some(),
-            inner
-                .router
-                .as_ref()
-                .and_then(|(_, r)| r.active_mic.clone()),
-            device_error.or_else(|| inner.error.clone()),
-            inner.installing,
-        )
-    };
-    let (default_mic, communications_mic) = platform::default_capture().unwrap_or((None, None));
-    let uses_cable = |e: &Option<platform::CaptureEndpoint>| {
-        e.as_ref()
-            .is_some_and(|e| platform::is_cable_output(&e.name))
-    };
-    json!({
-        "driverInstalled": cable.installed(),
-        "installing": installing,
-        "devices": {"cableInput": cable.input, "cableOutput": cable.output},
-        "enabled": enabled(host),
-        "includeMic": config.include_mic,
-        "micDeviceId": config.mic_device_id,
-        "micGain": config.mic_gain,
-        "running": running,
-        "activeMic": active_mic,
-        "error": error,
-        "windowsDefaultMic": default_mic,
-        "windowsCommunicationsMic": communications_mic,
-        "windowsDefaultIsCable": uses_cable(&default_mic) && uses_cable(&communications_mic),
-        "canRestoreDefaultMic": config.previous_default_mic.is_some(),
-        "ttsCanSpeak": host.can_synthesize(),
-        "attribution": ATTRIBUTION,
+/// `game-voice.status`：装没装、两个设备、开没开、转发在不在跑、Windows 默认麦克风、当前语音引擎能不能送进去。
+pub async fn status(gv: &Arc<GameVoice>, bridge: &Bridge) -> Result<Value, String> {
+    let can_speak = bridge.can_synthesize().await.unwrap_or(false);
+    let data = data_dir(bridge).ok();
+    let me = gv.clone();
+    blocking(move || {
+        let cable = me.system.detect();
+        let (default_mic, communications_mic) = me.system.default_capture().unwrap_or((None, None));
+        let restorable = data
+            .as_deref()
+            .is_some_and(|d| remembered::load(d).previous_default_mic.is_some());
+        let inner = me.inner.lock().unwrap();
+        Ok(json!({
+            "driverInstalled": cable.installed(),
+            "installing": inner.installing,
+            "devices": {"cableInput": cable.input, "cableOutput": cable.output},
+            "enabled": true,
+            "includeMic": inner.config.include_mic,
+            "micDeviceId": inner.config.mic_device_id,
+            "micGain": inner.config.mic_gain,
+            "running": inner.router.is_some(),
+            "activeMic": inner.router.as_ref().and_then(|(_, r)| r.active_mic()),
+            "error": GameVoice::error_now(&inner),
+            "windowsDefaultMic": default_mic,
+            "windowsCommunicationsMic": communications_mic,
+            "windowsDefaultIsCable": uses_cable(&default_mic) && uses_cable(&communications_mic),
+            "canRestoreDefaultMic": restorable,
+            "ttsCanSpeak": can_speak,
+            "attribution": ATTRIBUTION,
+        }))
     })
-}
-
-fn drivers_dir() -> PathBuf {
-    kotone_core::settings::kotone_dir()
-        .join("drivers")
-        .join("vbcable")
+    .await
 }
 
 /// 解压官方安装包（只取包里的普通文件，防路径穿越）。
-fn extract(zip_path: &std::path::Path, dir: &std::path::Path) -> Result<(), String> {
+pub fn extract(zip_path: &Path, dir: &Path) -> Result<(), String> {
     let file = std::fs::File::open(zip_path).map_err(|e| format!("打开安装包失败：{e}"))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("安装包损坏：{e}"))?;
     for i in 0..archive.len() {
@@ -236,7 +504,7 @@ fn extract(zip_path: &std::path::Path, dir: &std::path::Path) -> Result<(), Stri
     Ok(())
 }
 
-struct InstallingFlag(Arc<VoiceChat>);
+struct InstallingFlag(Arc<GameVoice>);
 
 impl Drop for InstallingFlag {
     fn drop(&mut self) {
@@ -244,54 +512,98 @@ impl Drop for InstallingFlag {
     }
 }
 
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|e| format!("游戏语音任务异常：{e}"))?
-}
-
-/// 自动安装 VB-CABLE：下载官方安装包 → 校验 → 解压 → 以管理员身份静默安装 → 等设备出现。
-/// 已经装了就什么也不做。
-pub async fn install(state: &Arc<VoiceChat>, host: Arc<dyn Host>) -> Result<Value, String> {
-    if blocking(|| Ok(platform::detect().installed())).await? {
+/// 自动安装 VB-CABLE：下载官方安装包 → 校验（桥的下载服务）→ 解压 → 请宿主以管理员身份静默安装 → 等设备出现。已经装了就
+/// 什么也不做。装得久的（下得慢、玩家迟迟不点 UAC）[`INSTALL_WAIT`] 以后先回 `installing`，后台照样装完。
+///
+/// 提权（`kotone/elevated.run`）只在工具调用里放行，工具先回了以后后台任务就不在工具调用里了（3b 审查 2）：所以一开始在工具调用里
+/// 拿一张提权票据（`kotone/elevated.ticket`，一次性、10 分钟作废），交给这一次的后台任务，什么时候下完都能请宿主提权。没装成的
+/// （下载失败、玩家没允许、票据过期……）原因写进状态表的 `error`（和 `game-voice.status` 的 `error`），工具还没回的照样回错。
+pub async fn install(gv: &Arc<GameVoice>, ctx: &Context) -> Result<Value, String> {
+    let me = gv.clone();
+    if blocking(move || Ok(me.system.detect().installed())).await? {
         return Ok(json!({"installed": true, "alreadyInstalled": true}));
     }
+    let bridge = ctx.bridge().clone();
+    let ticket = bridge
+        .elevated_ticket()
+        .await
+        .map_err(|e| format!("Kotone 不让游戏语音请管理员权限：{}", e.message))?;
     {
-        let mut inner = state.inner.lock().unwrap();
+        let mut inner = gv.inner.lock().unwrap();
         if inner.installing {
             return Err("正在安装 VB-CABLE".into());
         }
         inner.installing = true;
+        inner.install_error = None;
     }
-    let flag = InstallingFlag(state.clone());
-    let dir = drivers_dir();
-    let zip_path = dir.join(PACK_FILE);
-    host.download(PACK_URL, zip_path.clone(), Some(PACK_SHA256))
+    let flag = InstallingFlag(gv.clone());
+    gv.publish(&bridge).await;
+    let me = gv.clone();
+    let mut task = tokio::spawn(async move {
+        let _flag = flag;
+        let result = install_now(&me, &bridge, &ticket).await;
+        if let Err(e) = &result {
+            me.inner.lock().unwrap().install_error = Some(format!("VB-CABLE 没装上：{e}"));
+            bridge
+                .log(LogLevel::Warning, format!("游戏语音：VB-CABLE 没装上：{e}"))
+                .await;
+        }
+        drop(_flag);
+        // 装好了马上开转发；没装好也把 installing、没装上的原因写进状态表
+        me.sync(&bridge).await;
+        result
+    });
+    let deadline = tokio::time::Instant::now() + gv.install_wait;
+    loop {
+        tokio::select! {
+            joined = &mut task => {
+                return joined.map_err(|e| format!("游戏语音任务异常：{e}"))?;
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                return Ok(json!({
+                    "installed": false,
+                    "installing": true,
+                    "note": "还在安装（可能还在下载，或者在等你在 Windows 的授权窗口里点“是”）：装完以后 game-voice.status 的 driverInstalled 会变成 true；没装上的话 error 写着原因",
+                }));
+            }
+            _ = tokio::time::sleep(Duration::from_secs(4)) => {
+                ctx.progress("正在安装 VB-CABLE").await;
+            }
+        }
+    }
+}
+
+async fn install_now(gv: &Arc<GameVoice>, bridge: &Bridge, ticket: &str) -> Result<Value, String> {
+    let zip_path = bridge
+        .download(PACK_URL, PACK_DEST, Some(PACK_SHA256))
         .await
         .map_err(|e| format!("下载 VB-CABLE 失败：{e}"))?;
-    let code = blocking(move || {
-        let unpacked = dir.join("pack");
-        let _ = std::fs::remove_dir_all(&unpacked);
-        extract(&zip_path, &unpacked)?;
-        let setup = unpacked.join("VBCABLE_Setup_x64.exe");
-        if !setup.is_file() {
+    let pack = data_dir(bridge)?.join(PACK_DIR);
+    blocking(move || {
+        let _ = std::fs::remove_dir_all(&pack);
+        extract(&zip_path, &pack)?;
+        if !pack.join("VBCABLE_Setup_x64.exe").is_file() {
             return Err("安装包里没有 VBCABLE_Setup_x64.exe".into());
         }
-        kotone_core::log::log("voice chat: running VB-CABLE setup (elevated)");
-        platform::run_elevated_and_wait(
-            &setup.to_string_lossy(),
-            SETUP_ARGS,
-            Duration::from_secs(300),
-        )
+        Ok(())
     })
     .await?;
-    // 设备要过一会儿才出现在列表里。
-    let appeared = blocking(|| {
+    bridge
+        .log(
+            LogLevel::Info,
+            "游戏语音：以管理员身份运行 VB-CABLE 安装程序",
+        )
+        .await;
+    let code = bridge
+        .run_elevated_with_ticket(SETUP, SETUP_ARGS, ticket)
+        .await
+        .map_err(|e| e.message)?;
+    // 设备要过一会儿才出现在列表里
+    let me = gv.clone();
+    let appeared = blocking(move || {
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
-            if platform::detect().installed() {
+            if me.system.detect().installed() {
                 return Ok(true);
             }
             std::thread::sleep(Duration::from_millis(500));
@@ -299,9 +611,7 @@ pub async fn install(state: &Arc<VoiceChat>, host: Arc<dyn Host>) -> Result<Valu
         Ok(false)
     })
     .await?;
-    drop(flag);
     if appeared {
-        sync(state.clone(), host);
         return Ok(json!({"installed": true, "setupExitCode": code, "needsReboot": false}));
     }
     Ok(json!({
@@ -312,71 +622,96 @@ pub async fn install(state: &Arc<VoiceChat>, host: Arc<dyn Host>) -> Result<Valu
     }))
 }
 
-/// 把 Windows 默认麦克风设成 CABLE Output（先记下原来的），或改回原来的。
-pub async fn default_mic(host: Arc<dyn Host>, use_cable: bool) -> Result<Value, String> {
-    blocking(move || default_mic_now(host.as_ref(), use_cable)).await
-}
-
-fn default_mic_now(host: &dyn Host, use_cable: bool) -> Result<Value, String> {
-    if use_cable {
-        let cable = platform::capture_endpoints()?
-            .into_iter()
-            .find(|e| platform::is_cable_output(&e.name))
-            .ok_or("没有找到 CABLE Output：先安装 VB-CABLE")?;
-        let (console, communications) = platform::default_capture()?;
-        let is_cable = |e: &Option<platform::CaptureEndpoint>| {
-            e.as_ref()
-                .is_some_and(|e| platform::is_cable_output(&e.name))
-        };
-        // 已经是 CABLE 时不覆盖记下的“原来的设备”。
-        if !is_cable(&console) || !is_cable(&communications) {
-            let prev_console = console.filter(|e| !platform::is_cable_output(&e.name));
-            let prev_comm = communications.filter(|e| !platform::is_cable_output(&e.name));
-            let mut patch = serde_json::Map::new();
-            if let Some(e) = &prev_console {
-                patch.insert("previousDefaultMic".into(), e.id.clone().into());
-            }
-            if let Some(e) = &prev_comm {
-                patch.insert("previousCommunicationsMic".into(), e.id.clone().into());
-            }
-            if !patch.is_empty() {
-                host.update_settings(Value::Object(patch))?;
-            }
-        }
-        platform::set_default_capture(&cable.id, true)?;
-        kotone_core::log::log("voice chat: Windows default mic -> CABLE Output");
-        Ok(json!({"defaultMic": cable.name, "restorable": true}))
-    } else {
-        let config = config(host);
-        let prev = config
-            .previous_default_mic
-            .ok_or("没有记下原来的默认麦克风（Kotone 没有改过它）")?;
-        let prev_comm = config.previous_communications_mic;
-        platform::set_default_capture(&prev, prev_comm.is_none())?;
-        if let Some(comm) = &prev_comm {
-            platform::set_default_capture(comm, true)?;
-            // 控制台角色再设回原来的（上一句把三个角色都设成了通信设备）。
-            platform::set_default_capture(&prev, false)?;
-        }
-        host.update_settings(json!({
-            "previousDefaultMic": null,
-            "previousCommunicationsMic": null,
-        }))?;
-        let (console, _) = platform::default_capture()?;
-        kotone_core::log::log("voice chat: Windows default mic restored");
-        Ok(json!({"defaultMic": console.map(|e| e.name), "restored": true}))
-    }
-}
-
-fn running_router(state: &VoiceChat, host: &dyn Host) -> Result<Arc<VoiceRouter>, String> {
-    state.router().ok_or_else(|| {
-        if !platform::detect().installed() {
-            "还没有安装 VB-CABLE（voice_chat.install）".to_string()
-        } else if !enabled(host) {
-            "游戏语音插件没有打开（插件 → 游戏语音）".to_string()
+/// `game-voice.default_mic`：把 Windows 默认麦克风设成 CABLE Output（先记下原来的），或改回原来的。
+pub async fn default_mic(
+    gv: &Arc<GameVoice>,
+    bridge: &Bridge,
+    use_cable: bool,
+) -> Result<Value, String> {
+    let data = data_dir(bridge)?;
+    let me = gv.clone();
+    let result = blocking(move || {
+        if use_cable {
+            to_cable(me.system.as_ref(), &data)
         } else {
-            state
-                .inner
+            restore(me.system.as_ref(), &data)
+        }
+    })
+    .await?;
+    bridge
+        .log(
+            LogLevel::Info,
+            if use_cable {
+                "游戏语音：Windows 默认麦克风 → CABLE Output"
+            } else {
+                "游戏语音：Windows 默认麦克风改回原来的"
+            },
+        )
+        .await;
+    gv.publish(bridge).await;
+    Ok(result)
+}
+
+fn to_cable(system: &dyn System, data: &Path) -> Result<Value, String> {
+    let cable = system
+        .capture_endpoints()?
+        .into_iter()
+        .find(|e| cable::is_cable_output(&e.name))
+        .ok_or("没有找到 CABLE Output：先安装 VB-CABLE")?;
+    let (console, communications) = system.default_capture()?;
+    // 已经是 CABLE 时不覆盖记下的“原来的设备”
+    if !uses_cable(&console) || !uses_cable(&communications) {
+        let mut remembered = remembered::load(data);
+        if let Some(e) = console.filter(|e| !cable::is_cable_output(&e.name)) {
+            remembered.previous_default_mic = Some(e.id);
+        }
+        if let Some(e) = communications.filter(|e| !cable::is_cable_output(&e.name)) {
+            remembered.previous_communications_mic = Some(e.id);
+        }
+        remembered::save(data, &remembered)?;
+    }
+    system.set_default_capture(&cable.id, true)?;
+    Ok(json!({"defaultMic": cable.name, "restorable": true}))
+}
+
+fn restore(system: &dyn System, data: &Path) -> Result<Value, String> {
+    let remembered = remembered::load(data);
+    let prev = remembered
+        .previous_default_mic
+        .ok_or("没有记下原来的默认麦克风（Kotone 没有改过它）")?;
+    let prev_comm = remembered.previous_communications_mic;
+    system.set_default_capture(&prev, prev_comm.is_none())?;
+    if let Some(comm) = &prev_comm {
+        system.set_default_capture(comm, true)?;
+        // 控制台角色再设回原来的（上一句把三个角色都设成了通信设备）
+        system.set_default_capture(&prev, false)?;
+    }
+    remembered::save(data, &Remembered::default())?;
+    let (console, _) = system.default_capture()?;
+    Ok(json!({"defaultMic": console.map(|e| e.name), "restored": true}))
+}
+
+/// `game-voice.cleanup`（卸载时，清单 `[declares] cleanup`）：Windows 默认麦克风是插件改的就改回去；VB-CABLE 不卸（别的软件可能也
+/// 在用，卸载要管理员权限、可能要重启：玩家在 Windows 的“应用”里卸）。
+pub async fn cleanup(gv: &Arc<GameVoice>, bridge: &Bridge) -> Result<Value, String> {
+    let data = data_dir(bridge)?;
+    let me = gv.clone();
+    blocking(move || {
+        if remembered::load(&data).previous_default_mic.is_none() {
+            return Ok(json!({"restored": false, "note": "Windows 默认麦克风不是游戏语音改的，没动；VB-CABLE 留着（要卸在 Windows 的“应用”里卸）"}));
+        }
+        restore(me.system.as_ref(), &data)?;
+        Ok(json!({"restored": true, "note": "Windows 默认麦克风改回了原来的；VB-CABLE 留着（要卸在 Windows 的“应用”里卸）"}))
+    })
+    .await
+}
+
+fn running_router(gv: &GameVoice) -> Result<Arc<dyn Route>, String> {
+    gv.router().ok_or_else(|| {
+        if !gv.system.detect().installed() {
+            "还没有安装 VB-CABLE（game-voice.install）".to_string()
+        } else {
+            gv.inner
                 .lock()
                 .unwrap()
                 .error
@@ -386,50 +721,49 @@ fn running_router(state: &VoiceChat, host: &dyn Host) -> Result<Arc<VoiceRouter>
     })
 }
 
-/// 把一句话说给队友听：合成一次送进虚拟麦克风，玩家自己也照常从耳机里听到（[`echo_to_player`]）。
-pub async fn say(state: &Arc<VoiceChat>, host: Arc<dyn Host>, text: &str) -> Result<Value, String> {
-    let router = {
-        let (state, host) = (state.clone(), host.clone());
-        blocking(move || running_router(&state, host.as_ref())).await?
-    };
-    let (samples, rate) = host.synthesize(text).await?;
+/// `game_voice.say` 的方法（入口回调）：用她的声音合成这一句一次（只在这一次回调里、只能合成入口给的这一句），送进虚拟麦克风；
+/// 发事件 `game-voice.said`（自带的自动化照它留卡片、让玩家自己也听一遍）。不在玩家这边放（ADR 068）。
+pub async fn say(gv: &Arc<GameVoice>, ctx: &Context, args: &Value) -> Result<Value, String> {
+    let entry = ctx
+        .entry()
+        .ok_or("game-voice.say 只经 Kotone 的入口 game_voice.say 调（她、外部 Agent、自动化都用 game_voice.say）")?;
+    let text = args.get("text").and_then(Value::as_str).unwrap_or("");
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_TEXT {
+        return Err(format!("text 不能为空、不超过 {MAX_TEXT} 字"));
+    }
+    let me = gv.clone();
+    let router = blocking(move || running_router(&me)).await?;
+    let (samples, rate) = entry.synthesize(text).await.map_err(|e| e.message)?;
     let duration_ms = router.say(&samples, rate);
-    echo_to_player(state, &host, text);
-    // 以玩家的名义对队友说的话，聊天里都留一条（和语音输入“你向「队伍」发了”对称）
-    state.said.report(host.clone(), text);
-    kotone_core::log::log(&format!(
-        "voice chat: said {} chars to teammates",
-        text.chars().count()
-    ));
+    let bridge = ctx.bridge();
+    let data = gv.remember_said(trimmed, now_ms());
+    if let Err(e) = bridge.emit(EVENT_SAID, data).await {
+        bridge
+            .log(
+                LogLevel::Warning,
+                format!("游戏语音：{EVENT_SAID} 没发出去：{e}"),
+            )
+            .await;
+    }
+    bridge
+        .log(
+            LogLevel::Info,
+            format!("游戏语音：对队友说了 {} 个字", trimmed.chars().count()),
+        )
+        .await;
     Ok(json!({"sent": true, "durationMs": duration_ms}))
 }
 
-/// 玩家这边也听一遍：交给宿主，和她自己的话轮流放（她正在说就排在她后面，放的时候音乐压低）。
-/// 同一句已经在缓存里，轮到了马上出声。工具不等它放完：她常在同一步里先 `voice_chat.say` 再 `say`
-/// “说了”，边生成边念的那句在模型写参数时就开口、拿着播报，要等 `say` 执行才收尾，而工具是一个一个
-/// 执行的——这里等它，两边就互相等着。宿主放不出来时会改用弹幕显示这句，这里记一笔原因；队友那边不受影响。
-fn echo_to_player(state: &VoiceChat, host: &Arc<dyn Host>, text: &str) {
-    let stop = state.echoes.lock().unwrap().clone();
-    let speak = host.say(text);
-    host.spawn(Box::pin(async move {
-        tokio::select! {
-            _ = stop.cancelled() => {}
-            result = speak => {
-                if let Err(e) = result {
-                    kotone_core::log::log(&format!("voice chat: local playback failed: {e}"));
-                }
-            }
-        }
-    }));
-}
-
-/// 自检：往虚拟麦克风放 1 秒测试音，同时从 CABLE Output 录回来（约 1.5 秒）。
-pub async fn test(state: &Arc<VoiceChat>, host: &dyn Host) -> Result<Value, String> {
-    let router = running_router(state, host)?;
+/// `game-voice.test`：往虚拟麦克风放 1 秒测试音，同时从 CABLE Output 录回来（约 1.5 秒）。
+pub async fn test(gv: &Arc<GameVoice>) -> Result<Value, String> {
+    let me = gv.clone();
     blocking(move || {
-        let output = platform::detect().output.ok_or("没有找到 CABLE Output")?;
+        let router = running_router(&me)?;
+        let output = me.system.detect().output.ok_or("没有找到 CABLE Output")?;
         let (tone, rate) = router::test_tone(1.0);
-        let probe = std::thread::spawn(move || router::measure_peak(&output, 1_500));
+        let system = me.system.clone();
+        let probe = std::thread::spawn(move || system.measure_peak(&output, 1_500));
         std::thread::sleep(Duration::from_millis(150));
         router.say(&tone, rate);
         let peak = probe.join().map_err(|_| "录音线程异常".to_string())??;
@@ -450,95 +784,6 @@ pub async fn test(state: &Arc<VoiceChat>, host: &dyn Host) -> Result<Value, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use kotone_plugin_api::{BoxFuture, Observation};
-
-    /// 宿主那边“她正在说”：`say` 一直轮不到（排在她的话后面），被丢掉时记一笔。
-    #[derive(Default)]
-    struct BusyHost {
-        asked: AtomicUsize,
-        dropped: Arc<AtomicUsize>,
-    }
-
-    struct Dropped(Arc<AtomicUsize>);
-
-    impl Drop for Dropped {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    impl Host for BusyHost {
-        fn plugin(&self) -> &str {
-            "game-voice"
-        }
-        fn enabled(&self) -> bool {
-            true
-        }
-        fn source_enabled(&self, _: &str) -> bool {
-            true
-        }
-        fn settings(&self) -> Value {
-            Value::Null
-        }
-        fn data_dir(&self) -> PathBuf {
-            PathBuf::new()
-        }
-        fn spawn(&self, task: BoxFuture<'static, ()>) {
-            tokio::spawn(task);
-        }
-        fn process_ids(&self, _: &str) -> Vec<u32> {
-            Vec::new()
-        }
-        fn process_command_line(&self, _: u32) -> Option<String> {
-            None
-        }
-        fn game_observe(&self, _: &str, _: Observation) {}
-        fn game_claim(&self, _: &str, _: bool) {}
-        fn game_event(
-            &self,
-            _: &str,
-            _: &str,
-            _: &str,
-            _: serde_json::Map<String, Value>,
-            _: Option<f64>,
-        ) {
-        }
-        fn say(&self, _: &str) -> BoxFuture<'static, Result<(), String>> {
-            self.asked.fetch_add(1, Ordering::SeqCst);
-            let dropped = Dropped(self.dropped.clone());
-            Box::pin(async move {
-                let _dropped = dropped;
-                std::future::pending::<Result<(), String>>().await
-            })
-        }
-    }
-
-    #[tokio::test]
-    async fn the_player_side_echo_does_not_hold_up_the_tool() {
-        let state = VoiceChat::default();
-        let busy = Arc::new(BusyHost::default());
-        let host: Arc<dyn Host> = busy.clone();
-        // 她这一步里接着要 `say`，那句拿着播报：这里要是等，就和她互相等着
-        echo_to_player(&state, &host, "我去拿龙了");
-        tokio::task::yield_now().await;
-        assert_eq!(busy.asked.load(Ordering::SeqCst), 1, "交给宿主排队了");
-        assert_eq!(busy.dropped.load(Ordering::SeqCst), 0, "还在排队，没丢");
-        // 玩家让她停下：还在排队的那一遍也不放了；之后再说照常排队
-        state.hush();
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            while busy.dropped.load(Ordering::SeqCst) == 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("停下她时丢掉还在排队的那一遍");
-        echo_to_player(&state, &host, "撤了");
-        tokio::task::yield_now().await;
-        assert_eq!(busy.asked.load(Ordering::SeqCst), 2);
-        assert_eq!(busy.dropped.load(Ordering::SeqCst), 1);
-    }
 
     fn cable() -> CableDevices {
         CableDevices {
@@ -561,5 +806,40 @@ mod tests {
             None,
             "no cable"
         );
+    }
+
+    /// `recent`：和上一句隔不到 5 分钟的连着的几句（含这一句）；隔久了从这一句重新数；一串满了 40 句，下一句另起一串（3b 审查 3：
+    /// 以前是超过 40 句丢最早的 20 句，自带的自动化从头重新分组会让同几句出现在两张卡片上）。
+    #[test]
+    fn recent_lines_go_back_to_the_last_long_pause() {
+        let gv = GameVoice::new(Arc::new(Windows));
+        let t = 1_800_000_000_000u64;
+        gv.remember_said("a", t);
+        let data = gv.remember_said("b", t + RECENT_GAP_MS);
+        assert_eq!(data["recent"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            (data["text"].as_str(), data["atMs"].as_u64()),
+            (Some("b"), Some(t + RECENT_GAP_MS))
+        );
+        let data = gv.remember_said("c", t + 2 * RECENT_GAP_MS + 1);
+        assert_eq!(
+            data["recent"],
+            json!([{"text": "c", "atMs": t + 2 * RECENT_GAP_MS + 1}])
+        );
+        // 一串满了 40 句：第 41 句另起一串，`recent` 总是从一串的第一句开始
+        let start = t + 4 * RECENT_GAP_MS;
+        for i in 0..RECENT_MAX as u64 {
+            let data = gv.remember_said(&format!("x{i}"), start + i);
+            let recent = data["recent"].as_array().unwrap();
+            assert_eq!(recent.len(), i as usize + 1);
+            assert_eq!(recent[0]["text"], "x0");
+        }
+        let data = gv.remember_said("y", start + RECENT_MAX as u64);
+        assert_eq!(
+            data["recent"],
+            json!([{"text": "y", "atMs": start + RECENT_MAX as u64}])
+        );
+        let data = gv.remember_said("z", start + RECENT_MAX as u64 + 1);
+        assert_eq!(data["recent"].as_array().unwrap().len(), 2);
     }
 }

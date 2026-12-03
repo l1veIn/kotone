@@ -349,6 +349,10 @@
               "type": "null"
             }
           ]
+        },
+        "external": {
+          "description": "给不给外部 Agent（工具服务的对外事件流，ADR 057 第 2 期；默认给）。写 `external = false` 的只进自动化（第 4 步 3b 加的：\n游戏语音的“她对队友说了一句”照 0.1 不给外部 Agent）。",
+          "type": "boolean"
         }
       },
       "additionalProperties": false,
