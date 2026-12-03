@@ -1,0 +1,541 @@
+//! 语音输入插件的工具（ADR 070 第 1 期）经假宿主调：屏蔽词、润色、翻译单独用；`process` 照设置跑（必须的步骤失败整次失败、
+//! 尽力的步骤失败保留上一步接着跑、没有 Key 跳过润色和翻译）、记一条识别记录、`mark` 记下发没发出去；记录的列、删、清空；
+//! 页面的文字都有英文。全部用临时目录和假的模型，不碰真的 `~/.kotone`、不连网。
+
+use std::path::Path;
+
+use kotone_plugin::bridge::Dirs;
+use kotone_plugin::testing::{Fake, FakeHost};
+use kotone_plugin_voice_input as vi;
+use serde_json::{json, Map, Value};
+
+fn dirs(root: &Path) -> Dirs {
+    let text = |sub: &str| root.join(sub).to_string_lossy().into_owned();
+    Dirs {
+        data: text("data"),
+        cache: text("cache"),
+        logs: text("logs"),
+    }
+}
+
+/// 起一个语音输入插件：`model` 是假模型（None = 没有 Key；`{input}` 换成发给它的那句），`settings` 是玩家存的设置。
+async fn host(root: &Path, model: Option<Result<&str, &str>>, settings: Value) -> FakeHost {
+    FakeHost::start_with(
+        vi::server(),
+        Fake {
+            builtin: true,
+            dirs: Some(dirs(root)),
+            model: model.map(|m| m.map(str::to_string).map_err(str::to_string)),
+            settings: settings.as_object().cloned().unwrap_or_default(),
+            ..Fake::default()
+        },
+    )
+    .await
+    .expect("语音输入装得上")
+}
+
+async fn call(host: &FakeHost, tool: &str, args: Value) -> Value {
+    let out = host
+        .call_tool(&format!("voice-input.{tool}"), args)
+        .await
+        .unwrap();
+    assert!(!out.is_error, "{tool}: {}", out.text);
+    out.structured.unwrap()
+}
+
+async fn fails(host: &FakeHost, tool: &str, args: Value) -> String {
+    let out = host
+        .call_tool(&format!("voice-input.{tool}"), args)
+        .await
+        .unwrap();
+    assert!(out.is_error, "{tool} 应该没做成：{:?}", out.structured);
+    out.text
+}
+
+fn records_dir(root: &Path) -> std::path::PathBuf {
+    vi::records::records_dir(&root.join("data"))
+}
+
+#[tokio::test]
+async fn filter_masks_with_the_built_in_list_without_a_key() {
+    let root = tempfile::tempdir().unwrap();
+    let host = host(root.path(), None, json!({})).await;
+    let out = call(&host, "filter", json!({"text": "你真傻逼，这波牛逼"})).await;
+    assert_eq!(out, json!({"changed": true, "text": "你真**，这波NB"}));
+    let out = call(&host, "filter", json!({"text": "好的"})).await;
+    assert_eq!(out["changed"], false);
+    assert!(host.model_calls().is_empty(), "屏蔽词不问模型");
+    host.close().await;
+}
+
+/// 自己的词表（设置 `blocklist`）；读不了时屏蔽词失败（这一句不能发）。
+#[tokio::test]
+async fn filter_uses_the_players_own_list() {
+    let root = tempfile::tempdir().unwrap();
+    let csv = root.path().join("mine.csv");
+    std::fs::write(&csv, "菜鸟,萌新\n").unwrap();
+    let host_ = host(
+        root.path(),
+        None,
+        json!({"blocklist": csv.to_string_lossy()}),
+    )
+    .await;
+    let out = call(&host_, "filter", json!({"text": "菜鸟傻逼"})).await;
+    assert_eq!(out["text"], "萌新傻逼", "只用自己的词表");
+    host_.close().await;
+
+    let host_ = host(root.path(), None, json!({"blocklist": "Z:/没有/这个.csv"})).await;
+    let error = fails(&host_, "filter", json!({"text": "菜鸟"})).await;
+    assert!(error.contains("屏蔽词 CSV"), "{error}");
+    let error = fails(&host_, "process", json!({"text": "菜鸟"})).await;
+    assert!(error.contains("屏蔽词 CSV"), "{error}");
+    host_.close().await;
+}
+
+/// 润色、翻译单独用：用她的模型（风格、语言照参数或设置）；没有 Key 时报一句清楚的错。
+#[tokio::test]
+async fn polish_and_translate_ask_her_model() {
+    let root = tempfile::tempdir().unwrap();
+    let host = host(
+        root.path(),
+        Some(Ok("【{input}】")),
+        json!({"translate_to": "日文"}),
+    )
+    .await;
+    let out = call(
+        &host,
+        "polish",
+        json!({"text": "那个闪了", "style": "队友短讯"}),
+    )
+    .await;
+    assert_eq!(out, json!({"text": "【那个闪了】"}));
+    let out = call(&host, "translate", json!({"text": "闪现交了"})).await;
+    assert_eq!(out["text"], "【闪现交了】");
+    let out = call(
+        &host,
+        "translate",
+        json!({"text": "闪现交了", "to": "English"}),
+    )
+    .await;
+    assert_eq!(out["text"], "【闪现交了】");
+    let calls = host.model_calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].messages[0].role, "system");
+    assert!(
+        calls[0].messages[0].content.contains("短"),
+        "队友短讯的提示词"
+    );
+    assert_eq!(calls[0].temperature, Some(0.2f32 as f64));
+    assert!(
+        calls[1].messages[0].content.contains("Japanese"),
+        "设置里的语言"
+    );
+    assert!(
+        calls[2].messages[0].content.contains("闪现 → Flash"),
+        "中→英带术语表"
+    );
+    let error = fails(&host, "polish", json!({"text": "x", "style": "火星文"})).await;
+    assert!(error.contains("火星文"), "{error}");
+    host.close().await;
+}
+
+#[tokio::test]
+async fn polish_and_translate_without_a_key_fail_clearly() {
+    let root = tempfile::tempdir().unwrap();
+    let host = host(root.path(), None, json!({})).await;
+    for tool in ["polish", "translate"] {
+        let error = fails(&host, tool, json!({"text": "闪现交了"})).await;
+        assert!(error.contains("要 Key"), "{tool}: {error}");
+        assert!(error.contains("API 连接"), "{tool}: {error}");
+    }
+    host.close().await;
+}
+
+/// 照设置跑一遍：屏蔽词 → 润色 → 翻译，记一条“处理好了”的记录（原话和处理后的话），回 record。
+#[tokio::test]
+async fn process_runs_the_settings_pipeline_and_keeps_a_record() {
+    let root = tempfile::tempdir().unwrap();
+    let host = host(
+        root.path(),
+        Some(Ok("<{input}>")),
+        json!({"polish": true, "translate": true}),
+    )
+    .await;
+    let out = call(&host, "process", json!({"text": "傻逼别送了"})).await;
+    assert_eq!(out["text"], "<<**别送了>>");
+    assert_eq!(out["sourceText"], "傻逼别送了");
+    assert_eq!(out["skipped"], json!([]));
+    let steps: Vec<&str> = out["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["step"].as_str().unwrap())
+        .collect();
+    assert_eq!(steps, ["filter", "polish", "translate"]);
+    assert!(out["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|s| s["outcome"] == "succeeded"));
+    let record = out["record"].as_str().unwrap().to_string();
+
+    let list = call(&host, "records", json!({})).await;
+    assert_eq!(list["total"], 1);
+    let r = &list["records"][0];
+    assert_eq!(r["sessionId"], record.as_str());
+    assert_eq!(r["outcome"], "processed");
+    assert_eq!(r["finalText"], "<<**别送了>>");
+    assert_eq!(r["sourceText"], "傻逼别送了");
+    assert!(r["processDurationMs"].is_u64());
+    assert!(records_dir(root.path()).join(vi::records::FILE).is_file());
+
+    // 只跑给的几步（照给的顺序）
+    let out = call(
+        &host,
+        "process",
+        json!({"text": "闪现", "steps": ["translate", "filter"]}),
+    )
+    .await;
+    assert_eq!(out["text"], "<闪现>");
+    assert_eq!(out["steps"][0]["step"], "translate");
+    host.close().await;
+}
+
+/// 没有 Key：润色、翻译跳过（skipped 里说为什么），屏蔽词照常，记录照记。
+#[tokio::test]
+async fn process_skips_polish_and_translate_without_a_key() {
+    let root = tempfile::tempdir().unwrap();
+    let host = host(
+        root.path(),
+        None,
+        json!({"polish": true, "translate": true}),
+    )
+    .await;
+    let out = call(&host, "process", json!({"text": "傻逼别送了"})).await;
+    assert_eq!(out["text"], "**别送了");
+    let skipped: Vec<&str> = out["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["step"].as_str().unwrap())
+        .collect();
+    assert_eq!(skipped, ["polish", "translate"]);
+    assert!(out["skipped"][0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("要 Key"));
+    assert_eq!(out["steps"].as_array().unwrap().len(), 1);
+    assert!(host.model_calls().is_empty());
+    let list = call(&host, "records", json!({})).await;
+    assert_eq!(list["records"][0]["finalText"], "**别送了");
+    // 设置里的状态也说没有 Key
+    let status = call(&host, "status", json!({})).await;
+    assert_eq!(status["keyReady"], false);
+    assert!(status["reason"].is_string());
+    host.close().await;
+}
+
+/// 尽力的步骤（默认“继续使用上一步结果”）失败：保留上一步的文字接着跑，整次成功；trace 里记着失败和原因。
+#[tokio::test]
+async fn best_effort_step_failing_keeps_the_previous_text() {
+    let root = tempfile::tempdir().unwrap();
+    let host = host(
+        root.path(),
+        Some(Err("服务商说太忙了")),
+        json!({"polish": true, "translate": true}),
+    )
+    .await;
+    let out = call(&host, "process", json!({"text": "傻逼别送了"})).await;
+    assert_eq!(out["text"], "**别送了");
+    let steps = out["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 3);
+    assert_eq!(steps[1]["outcome"], "failed");
+    assert!(steps[1]["error"].as_str().unwrap().contains("太忙"));
+    assert_eq!(steps[2]["outcome"], "failed");
+    let list = call(&host, "records", json!({})).await;
+    assert_eq!(list["records"][0]["outcome"], "processed");
+    host.close().await;
+}
+
+/// 必须的步骤（“停止，不发送”）失败：整次失败（报错，这一句不发），记一条“没发出去”的记录和原因，后面的步骤不跑。
+#[tokio::test]
+async fn required_step_failing_fails_the_whole_run() {
+    let root = tempfile::tempdir().unwrap();
+    let host = host(
+        root.path(),
+        Some(Err("服务商说太忙了")),
+        json!({"polish": true, "polish_on_error": "停止，不发送", "translate": true}),
+    )
+    .await;
+    let error = fails(&host, "process", json!({"text": "傻逼别送了"})).await;
+    assert!(error.contains("润色失败了，这一句不发"), "{error}");
+    assert!(error.contains("太忙"), "{error}");
+    assert_eq!(host.model_calls().len(), 1, "翻译没跑");
+    let list = call(&host, "records", json!({})).await;
+    let r = &list["records"][0];
+    assert_eq!(r["outcome"], "error");
+    assert_eq!(r["finalText"], "");
+    assert_eq!(r["sourceText"], "傻逼别送了");
+    assert!(r["error"].as_str().unwrap().contains("太忙"));
+    // 试一试也一样失败，但不记
+    let error = fails(&host, "try", json!({"text": "傻逼"})).await;
+    assert!(error.contains("润色失败了"), "{error}");
+    assert_eq!(call(&host, "records", json!({})).await["total"], 1);
+    host.close().await;
+}
+
+/// mark：记下发出去了（游戏、频道照回执）或者没发出去（原因照回执）；找不到的记录不算错。
+#[tokio::test]
+async fn mark_writes_the_send_result_on_the_record() {
+    let root = tempfile::tempdir().unwrap();
+    let host = host(root.path(), None, json!({})).await;
+    let first = call(&host, "process", json!({"text": "上路来人"})).await["record"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let second = call(&host, "process", json!({"text": "撤"})).await["record"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = call(
+        &host,
+        "mark",
+        json!({"record": first, "result": "sent", "receipt": {
+            "ok": true, "game": {"id": "lol", "name": "英雄联盟"}, "channel": {"id": "team", "name": "队伍"}}}),
+    )
+    .await;
+    assert_eq!(
+        out,
+        json!({"record": first, "outcome": "sent", "found": true})
+    );
+    call(
+        &host,
+        "mark",
+        json!({"record": second, "result": "failed", "receipt": {"ok": false, "reason": "游戏不在前台"}}),
+    )
+    .await;
+    let list = call(&host, "records", json!({})).await;
+    let by_id = |id: &str| {
+        list["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["sessionId"] == id)
+            .unwrap()
+            .clone()
+    };
+    let sent = by_id(&first);
+    assert_eq!(sent["outcome"], "sent");
+    assert_eq!(sent["game"], json!({"id": "lol", "name": "英雄联盟"}));
+    assert_eq!(sent["channel"]["name"], "队伍");
+    assert!(sent["error"].is_null());
+    let failed = by_id(&second);
+    assert_eq!(failed["outcome"], "error");
+    assert_eq!(failed["error"], "游戏不在前台");
+    let out = call(
+        &host,
+        "mark",
+        json!({"record": "vi-nope", "result": "sent"}),
+    )
+    .await;
+    assert_eq!(out["found"], false);
+    fails(&host, "mark", json!({"record": first, "result": "maybe"})).await;
+    host.close().await;
+}
+
+/// 设置“不记录”：照样处理，不写文件；记几条照设置裁。
+#[tokio::test]
+async fn records_follow_the_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let host_ = host(root.path(), None, json!({"records": "不记录"})).await;
+    call(&host_, "process", json!({"text": "撤"})).await;
+    assert!(!records_dir(root.path()).join(vi::records::FILE).exists());
+    host_.close().await;
+
+    let host_ = host(root.path(), None, json!({"records_max": 2})).await;
+    for text in ["一", "二", "三"] {
+        call(&host_, "process", json!({"text": text})).await;
+    }
+    let list = call(&host_, "records", json!({})).await;
+    assert_eq!(list["total"], 2);
+    assert_eq!(list["records"][0]["finalText"], "三");
+    let list = call(&host_, "records", json!({"limit": 1})).await;
+    assert_eq!(list["records"].as_array().unwrap().len(), 1);
+    assert_eq!(list["truncated"], true);
+    host_.close().await;
+}
+
+#[tokio::test]
+async fn records_can_be_deleted_and_cleared() {
+    let root = tempfile::tempdir().unwrap();
+    let host = host(root.path(), None, json!({})).await;
+    for text in ["一", "二", "三"] {
+        call(&host, "process", json!({"text": text})).await;
+    }
+    let list = call(&host, "records", json!({})).await;
+    let r = &list["records"][1];
+    call(
+        &host,
+        "records.delete",
+        json!({"sessionId": r["sessionId"], "ts": r["ts"]}),
+    )
+    .await;
+    let list = call(&host, "records", json!({})).await;
+    assert_eq!(list["total"], 2);
+    assert!(list["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|x| x["finalText"] != "二"));
+    call(&host, "records.clear", json!({})).await;
+    assert_eq!(call(&host, "records", json!({})).await["total"], 0);
+    host.close().await;
+}
+
+/// 录音：只认记录目录里 audio/ 下的 wav（不许带路径），没有的回 null。
+#[tokio::test]
+async fn the_records_page_plays_recordings() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = records_dir(root.path());
+    let name = vi::records::write_audio_in(&dir, "s1", &[0.0f32; 160]).unwrap();
+    let host = host(root.path(), None, json!({})).await;
+    let out = call(&host, "audio", json!({"file": name})).await;
+    assert!(out["data"].as_str().unwrap().starts_with("UklGR"), "RIFF");
+    let out = call(&host, "audio", json!({"file": "gone.wav"})).await;
+    assert!(out["data"].is_null());
+    fails(&host, "audio", json!({"file": "../secret.wav"})).await;
+    host.close().await;
+}
+
+/// status：每一步开没开、失败时怎么办、用哪份词表；默认只开屏蔽词。blocklist：导出的默认词表。
+#[tokio::test]
+async fn status_and_the_default_blocklist() {
+    let root = tempfile::tempdir().unwrap();
+    let host_ = host(root.path(), Some(Ok("x")), json!({})).await;
+    let status = call(&host_, "status", json!({})).await;
+    assert_eq!(status["keyReady"], true);
+    assert!(status.get("reason").is_none());
+    let on: Vec<bool> = status["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["on"].as_bool().unwrap())
+        .collect();
+    assert_eq!(on, [true, false, false]);
+    assert_eq!(status["steps"][0]["onError"], "required");
+    assert_eq!(status["steps"][1]["onError"], "best-effort");
+    assert_eq!(status["steps"][0]["blocklist"]["custom"], false);
+    let rules = status["steps"][0]["blocklist"]["rules"].as_u64().unwrap();
+    assert!(rules > 10);
+    assert_eq!(
+        status["records"],
+        json!({"mode": "保留最近几条", "max": 1000, "audio": false})
+    );
+    let csv = call(&host_, "blocklist", json!({})).await;
+    assert_eq!(csv["rules"].as_u64(), Some(rules));
+    assert!(csv["csv"].as_str().unwrap().contains("傻逼"));
+    host_.close().await;
+
+    let host_ = host(root.path(), None, json!({"blocklist": "Z:/没有.csv"})).await;
+    let status = call(&host_, "status", json!({})).await;
+    assert!(status["steps"][0]["blocklist"]["error"].is_string());
+    host_.close().await;
+}
+
+/// 试一试：照设置跑、不记录。
+#[tokio::test]
+async fn try_does_not_keep_a_record() {
+    let root = tempfile::tempdir().unwrap();
+    let host = host(root.path(), Some(Ok("({input})")), json!({"polish": true})).await;
+    let out = call(&host, "try", json!({"text": "傻逼"})).await;
+    assert_eq!(out["text"], "(**)");
+    assert!(out["durationMs"].is_u64());
+    assert!(out.get("record").is_none());
+    assert_eq!(call(&host, "records", json!({})).await["total"], 0);
+    host.close().await;
+}
+
+/// 两页的文字（`t("…")`、`N("…")`）、清单里给玩家看的名字、说明、标题、设置的字段和选项都有英文；英文里没有用不到的条目。
+#[test]
+fn every_player_facing_text_has_an_english_translation() {
+    let en: Map<String, Value> = serde_json::from_str(include_str!("../messages/en.json")).unwrap();
+    let mut wanted: Vec<String> = Vec::new();
+    for app in [vi::RECORDS_APP, vi::PROCESSING_APP] {
+        for marker in ["t(\"", "N(\""] {
+            for (at, _) in app.match_indices(marker) {
+                let before = app[..at].chars().last();
+                if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+                    continue;
+                }
+                let rest = &app[at + marker.len() - 1..];
+                let literal: String = serde_json::Deserializer::from_str(rest)
+                    .into_iter::<String>()
+                    .next()
+                    .unwrap()
+                    .unwrap();
+                wanted.push(literal);
+            }
+        }
+    }
+    assert!(wanted.len() > 60, "页面里认出的字太少：{}", wanted.len());
+    let manifest = kotone_plugin::Manifest::from_toml(vi::MANIFEST).unwrap();
+    wanted.push(manifest.name.clone());
+    wanted.push(manifest.description.clone());
+    wanted.extend(manifest.tools.iter().filter_map(|t| t.title.clone()));
+    wanted.extend(manifest.pages.iter().map(|p| p.title.clone()));
+    let settings = manifest.settings.unwrap();
+    for group in &settings.groups {
+        wanted.push(group.label.clone());
+        wanted.push(group.description.clone());
+    }
+    for field in &settings.fields {
+        wanted.push(field.label.clone());
+        wanted.push(field.description.clone());
+        wanted.extend(field.options.iter().cloned());
+    }
+    wanted.retain(|w| !w.is_empty());
+    let missing: Vec<&String> = wanted.iter().filter(|w| !en.contains_key(*w)).collect();
+    assert!(missing.is_empty(), "没有英文：{missing:?}");
+    let unused: Vec<&String> = en.keys().filter(|k| !wanted.contains(k)).collect();
+    assert!(unused.is_empty(), "用不到的英文：{unused:?}");
+}
+
+/// 送页面的 HTML：翻译嵌进 `MESSAGES`（`</` 写成 `<\/`），页面的其他部分一字不改；两页都是清单里的页面。
+#[test]
+fn the_pages_carry_their_translations() {
+    for app in [vi::RECORDS_APP, vi::PROCESSING_APP] {
+        let html = vi::app_html(app);
+        assert_eq!(app.matches(vi::MESSAGES_SLOT).count(), 1);
+        assert!(!html.contains(vi::MESSAGES_SLOT));
+        let start = html.find("var MESSAGES = ").unwrap() + "var MESSAGES = ".len();
+        let end = start + html[start..].find(";\n").unwrap();
+        let embedded: Value = serde_json::from_str(&html[start..end]).unwrap();
+        assert_eq!(embedded["en"]["识别记录"], "Recognition records");
+        assert!(!html[start..end].contains("</"));
+        let (before, after) = app.split_once(vi::MESSAGES_SLOT).unwrap();
+        assert!(html.starts_with(before) && html.ends_with(after));
+    }
+    let manifest = kotone_plugin::Manifest::from_toml(vi::MANIFEST).unwrap();
+    let pages: Vec<&str> = manifest.pages.iter().map(|p| p.uri.as_str()).collect();
+    assert_eq!(pages, [vi::RECORDS_PAGE, vi::PROCESSING_PAGE]);
+}
+
+/// 清单检查（插件标准）没有错；插件只依赖插件桥（Cargo.toml 里没有本体的 crate）。
+#[test]
+fn the_manifest_is_valid_and_the_crate_only_depends_on_the_bridge() {
+    let manifest = kotone_plugin::Manifest::from_toml(vi::MANIFEST).unwrap();
+    let problems: Vec<_> = manifest
+        .validate(&kotone_plugin::Rules { builtin: true })
+        .into_iter()
+        .filter(|p| p.is_error())
+        .collect();
+    assert!(problems.is_empty(), "{problems:?}");
+    let cargo = include_str!("../Cargo.toml");
+    for line in cargo
+        .lines()
+        .filter(|l| l.trim_start().starts_with("kotone"))
+    {
+        let name = line.trim_start().split(['.', ' ', '=']).next().unwrap();
+        assert_eq!(name, "kotone-plugin", "{line}");
+    }
+}

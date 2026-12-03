@@ -1028,23 +1028,9 @@ fn assistant_orchestrator_builder(
     reminders: Arc<AutomationScheduler>,
     emitter: Arc<VecEmitter>,
 ) -> Orchestrator {
-    let mut settings = test_settings();
-    // 配一个跑不起来的文字处理流程：她的会话不能经过文字处理
-    settings.post_processing = kotone_core::postprocess::PostProcessingConfig::with_pipeline(
-        true,
-        kotone_core::postprocess::PipelineConfig {
-            id: "must-not-run".into(),
-            display_name: "must-not-run".into(),
-            steps: vec![kotone_core::postprocess::PipelineStepConfig {
-                id: "missing".into(),
-                processor_id: "not-registered".into(),
-                enabled: true,
-                config: serde_json::Value::Null,
-                timeout_ms: 1_000,
-                on_error: kotone_core::postprocess::StepFailurePolicy::Required,
-            }],
-        },
-    );
+    // 以前这里配一个跑不起来的文字处理流程（本体设置里的文字处理那一段），证明她的会话不经过文字处理；ADR 070 第 1 期文字处理
+    // 搬进了语音输入插件，识别这一层（本体）根本没有文字处理，设置里也没有这一项了——这个测试照旧锁着“不注入、照常排提醒”
+    let settings = test_settings();
     let mut engines = EngineRegistry::new();
     kotone_stt::register_builtin(&mut engines);
     let mut orch = Orchestrator::new(
@@ -1059,7 +1045,7 @@ fn assistant_orchestrator_builder(
 }
 
 #[tokio::test]
-async fn assistant_recognition_schedules_without_postprocessing_or_injecting() {
+async fn assistant_recognition_schedules_without_text_processing_or_injecting() {
     let dir = tempfile::tempdir().unwrap();
     let queue = AutomationScheduler::open(dir.path().join("automation-runs.json")).unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -1315,7 +1301,11 @@ async fn capture_lifecycle_orchestrator_writes_nothing_under_the_real_kotone_dir
     if !matches!(std::env::var_os(kotone_core::settings::HOME_ENV), Some(v) if !v.is_empty()) {
         let real = dirs::home_dir().unwrap().join(".kotone");
         assert_ne!(kotone_core::settings::kotone_dir(), real);
-        assert!(!kotone_core::history::history_dir().starts_with(&real));
+        // 以前还查本体的识别记录目录；ADR 070 第 1 期识别记录搬进语音输入插件，在插件的
+        // 数据目录 `<KOTONE_HOME>/plugins/voice-input/data/records/` 里
+        assert!(!kotone_core::settings::kotone_dir()
+            .join("plugins")
+            .starts_with(&real));
     }
 }
 

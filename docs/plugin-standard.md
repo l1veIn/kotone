@@ -494,6 +494,8 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 | `kotone/web_window.state` | `{}` | `{ "isOpen": true }` |
 | `kotone/desktop.open` | `command`（程序路径——以引号开头时引号里是程序、后面是参数——、快捷方式，或启动器链接如 `steam://rungameid/570`） | `{}`；像在桌面上双击那样、以玩家的普通权限打开（Kotone 以管理员运行时也是），工作目录是程序所在的文件夹。**这一版只给 Kotone 自己带的插件**（第三方插件本来就以普通权限跑，自己打开就行），第三方回 `denied`；而且只在这个插件正有一次工具调用在进行时放行，插件自己的后台循环（`on_start`）里调回 `denied` |
 | `kotone/window.focus` | `window`（顶层窗口句柄 HWND 的数值） | `{}`；把这个窗口切到前台（最小化的先还原），切不过去回 `unavailable`。不是 Kotone 自己的窗口。**这一版只给 Kotone 自己带的插件**，第三方回 `denied`；和 `desktop.open` 一样只在工具调用里放行 |
+| `kotone/model.chat` | `messages`（1–16 条 `{role: system \| user \| assistant, content}`，加起来最多 16000 个字）、可选 `temperature`（0–2）、`maxTokens`（1–4096） | `{ "text": "…" }`；用玩家给伙伴选的那条 API 连接（她用的模型和 Key）问一次大模型，不带工具、不进她的对话、不算她的对话的用量。没选连接、没存 Key 回 `unavailable`（原因写给玩家看）。**这一版只给 Kotone 自己带的插件**（语音输入的润色、翻译，ADR 070 第 1 期），第三方回 `denied`；和 `desktop.open` 一样只在工具调用里放行 |
+| `kotone/model.status` | `{}` | `{ "ready": true }`，不能用时 `{ "ready": false, "reason": "…" }`（选了连接、存了 Key；不发请求）。同上，只给 Kotone 自己带的插件、只在工具调用里 |
 | `kotone/web_window.cookies` | `url` | `{ "cookies": [{ "name": "…", "value": "…" }] }` |
 | `kotone/web_window.close` | `{}` | `{}` |
 | `kotone/voice.synthesize` | `text`、`token`（入口回调这一次的令牌） | `{ "sampleRate": 24000, "pcm": "<base64：32 位浮点小端、单声道>" }`；**只在 `game_voice.say` 的方法被回调的那一次里、只合成那一句（入口给的 `text`）、只合成一次**，别的时候（没带令牌、令牌作废了、别的入口、别的话、第二次）回 `not_here` |
@@ -560,7 +562,7 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 
 `token` 只在这一次调用期间有效（见 [6](#6-入口回调)），调 `kotone/input.*`、`kotone/voice.synthesize` 时带上。这一次不报进度、不延长：持锁 3 秒到了 Kotone 发 `notifications/cancelled`，令牌作废。
 
-**Rust SDK**：`kotone-plugin` crate（默认特性，不依赖 Kotone 本体）的 `sdk` 模块包好了这些——`PluginServer`（按清单列工具、给 `kotone://manifest`、给页面和卡片 `app(uri, html)`（清单里的每个 `ui://` 都要注册）、`serve_stdio()` / 进程内的 `serve(read, write)`）、`Bridge`（上表每个方法一个函数，例如 `emit`、`state_patch`、`screen_ocr`、`companion_audible`、`microphone_in_use`、`desktop_open`、`window_focus`，外加 `ask_player`、`log`、`exit`，以及 `is_closed`：和宿主的连接断了没有，`on_start` 里开的后台循环靠它收手）、工具里的 `Context`（`progress`、取消、`entry()`：入口回调时拿到 `EntryCall`，有 `key` / `key_down` / `key_up` / `type_text` / `wait` / `foreground` / `synthesize`，令牌它替你带）。
+**Rust SDK**：`kotone-plugin` crate（默认特性，不依赖 Kotone 本体）的 `sdk` 模块包好了这些——`PluginServer`（按清单列工具、给 `kotone://manifest`、给页面和卡片 `app(uri, html)`（清单里的每个 `ui://` 都要注册）、`serve_stdio()` / 进程内的 `serve(read, write)`）、`Bridge`（上表每个方法一个函数，例如 `emit`、`state_patch`、`screen_ocr`、`companion_audible`、`microphone_in_use`、`desktop_open`、`window_focus`、`model_chat`、`model_status`，外加 `ask_player`、`log`、`exit`，以及 `is_closed`：和宿主的连接断了没有，`on_start` 里开的后台循环靠它收手）、工具里的 `Context`（`progress`、取消、`entry()`：入口回调时拿到 `EntryCall`，有 `key` / `key_down` / `key_up` / `type_text` / `wait` / `foreground` / `synthesize`，令牌它替你带）。
 
 ## 6. 入口回调
 

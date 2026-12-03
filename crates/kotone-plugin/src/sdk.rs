@@ -58,10 +58,11 @@ use crate::bridge::{
     self, method, notification, BridgeError, CompanionAudible, DesktopOpenParams, Dirs,
     DownloadParams, DownloadResult, EmitParams, EmitResult, EntryMeta, ErrorKind, Foreground,
     HostInfo, InputKeyParams, InputToken, InputTypeParams, InputWaitParams, KeyAction,
-    MicrophoneState, MigrateParams, MigrateResult, SecretName, SecretSetParams, SecretValue,
-    SettingsChanged, SettingsInvalidParams, SettingsTestMeta, SettingsValues, SourceStatusParams,
-    StatePatchParams, StatePutParams, SynthesizeParams, Synthesized, WebWindowCookies,
-    WebWindowCookiesParams, WebWindowOpenParams, WebWindowState, WindowFocusParams,
+    MicrophoneState, MigrateParams, MigrateResult, ModelChatParams, ModelReply, ModelStatus,
+    SecretName, SecretSetParams, SecretValue, SettingsChanged, SettingsInvalidParams,
+    SettingsTestMeta, SettingsValues, SourceStatusParams, StatePatchParams, StatePutParams,
+    SynthesizeParams, Synthesized, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams,
+    WebWindowState, WindowFocusParams,
 };
 use crate::{Effect, Manifest, MANIFEST_URI};
 
@@ -1084,6 +1085,19 @@ impl Bridge {
         self.call::<_, Value>(method::WINDOW_FOCUS, WindowFocusParams { window })
             .await
             .map(drop)
+    }
+
+    /// 用玩家给伙伴选的那条 API 连接问一次大模型（`kotone/model.chat`，不带工具、不进她的对话）。这一版只给 Kotone 自己带的
+    /// 插件、只在工具调用里；没选连接、没存 Key 回 `unavailable`（`message` 是给玩家看的原因）。
+    pub async fn model_chat(&self, params: ModelChatParams) -> Result<String, BridgeError> {
+        self.call::<_, ModelReply>(method::MODEL_CHAT, params)
+            .await
+            .map(|r| r.text)
+    }
+
+    /// 上面那条连接能不能用（选了、有 Key；不发请求，`kotone/model.status`）。同上，只给内置插件、只在工具调用里。
+    pub async fn model_status(&self) -> Result<ModelStatus, BridgeError> {
+        self.call(method::MODEL_STATUS, json!({})).await
     }
 
     /// 和宿主的连接断了没有（插件被停下、崩了、Kotone 关了）：自己开的后台循环（`on_start` 里的）靠它收手。

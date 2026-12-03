@@ -31,6 +31,9 @@ pub struct Builtin {
     pub server: fn() -> PluginServer,
     /// 不是只读的工具 → 副作用标记（能力目录 `EFFECT_OF` 里的；询问规则照它）。只读的不用写。
     pub side_effects: &'static [(&'static str, &'static [&'static str])],
+    /// 会经玩家的 AI 连接把东西发给服务商的工具（工具服务的 `dataEgress = connection-dependent`）：影响分级至少算对外（锚点四级；
+    /// 和能力目录的 `Capability::data_egress` 一样），询问 / 允许照旧只看副作用标记。
+    pub data_egress: &'static [&'static str],
     /// 不进主会话的工具（ADR 029：主会话只给一小套马上返回、常用的；不马上返回的、不常用的只给后台的事）。自动化、外部 Agent
     /// 照清单的 `visible_to` 照旧给。别的都算马上返回、进主会话。
     pub background_only: &'static [&'static str],
@@ -49,39 +52,80 @@ pub struct Builtin {
 }
 
 /// 现在的内置插件（按插件页的顺序）。
-pub const BUILTINS: &[Builtin] = &[Builtin {
-    manifest: kotone_plugin_game_library::MANIFEST,
-    server: kotone_plugin_game_library::server,
-    // 和本体的 game.launch / game.close / game.focus 一样（ADR 058 / 059）：开、关游戏默认先问，切前台默认直接做；
-    // 去更新会打开启动器，算“开程序”
-    side_effects: &[
-        ("game-library.launch", &["launches-program"]),
-        ("game-library.update", &["launches-program"]),
-        ("game-library.close", &["closes-program"]),
-        ("game-library.focus", &["focuses-window"]),
-        // 导入游戏改的是游戏库（认游戏、启动、图标）：和本体改游戏配置的 profiles.save 一样
-        ("game-library.import", &["writes-profiles"]),
-        // 切频道改的是游戏库里这个游戏现在选的频道（ADR 069 第 2 期下半）：和改游戏配置同一类
-        ("game-library.channel.next", &["writes-profiles"]),
-        // 只给「游戏库」页的（ADR 069 第 4 期，页面上玩家点的）：存一个游戏、删 / 恢复改的是游戏库；控制台通道的开关往游戏
-        // 目录写 autoexec.cfg / kotone_say.cfg（和本体的 console_chat_set 一样是写文件）
-        ("game-library.save", &["writes-profiles"]),
-        ("game-library.remove", &["writes-profiles"]),
-        ("game-library.console", &["writes-files"]),
-    ],
-    // 主会话只给找、看、开、切、关（ADR 029）；导入导出、去更新、切频道不常用，给后台的事（ADR 069 第 4 期审查 8）
-    background_only: &[
-        "game-library.import",
-        "game-library.export",
-        "game-library.update",
-        "game-library.channel.next",
-    ],
-    enabled_by_default: true,
-    // 对局复盘（ADR 069 第 3 期）
-    automations: kotone_plugin_game_library::AUTOMATIONS,
-    messages: kotone_plugin_game_library::MESSAGES,
-    skills: kotone_plugin_game_library::SKILLS,
-}];
+pub const BUILTINS: &[Builtin] = &[
+    Builtin {
+        manifest: kotone_plugin_game_library::MANIFEST,
+        server: kotone_plugin_game_library::server,
+        // 和本体的 game.launch / game.close / game.focus 一样（ADR 058 / 059）：开、关游戏默认先问，切前台默认直接做；
+        // 去更新会打开启动器，算“开程序”
+        side_effects: &[
+            ("game-library.launch", &["launches-program"]),
+            ("game-library.update", &["launches-program"]),
+            ("game-library.close", &["closes-program"]),
+            ("game-library.focus", &["focuses-window"]),
+            // 导入游戏改的是游戏库（认游戏、启动、图标）：和本体改游戏配置的 profiles.save 一样
+            ("game-library.import", &["writes-profiles"]),
+            // 切频道改的是游戏库里这个游戏现在选的频道（ADR 069 第 2 期下半）：和改游戏配置同一类
+            ("game-library.channel.next", &["writes-profiles"]),
+            // 只给「游戏库」页的（ADR 069 第 4 期，页面上玩家点的）：存一个游戏、删 / 恢复改的是游戏库；控制台通道的开关往游戏
+            // 目录写 autoexec.cfg / kotone_say.cfg（和本体的 console_chat_set 一样是写文件）
+            ("game-library.save", &["writes-profiles"]),
+            ("game-library.remove", &["writes-profiles"]),
+            ("game-library.console", &["writes-files"]),
+        ],
+        // 主会话只给找、看、开、切、关（ADR 029）；导入导出、去更新、切频道不常用，给后台的事（ADR 069 第 4 期审查 8）
+        data_egress: &[],
+        background_only: &[
+            "game-library.import",
+            "game-library.export",
+            "game-library.update",
+            "game-library.channel.next",
+        ],
+        enabled_by_default: true,
+        // 对局复盘（ADR 069 第 3 期）
+        automations: kotone_plugin_game_library::AUTOMATIONS,
+        messages: kotone_plugin_game_library::MESSAGES,
+        skills: kotone_plugin_game_library::SKILLS,
+    },
+    // 语音输入（ADR 070 第 1 期）：文字处理和识别记录，以前本体的 postprocess.* / history.*
+    Builtin {
+        manifest: kotone_plugin_voice_input::MANIFEST,
+        server: kotone_plugin_voice_input::server,
+        side_effects: &[
+            // 处理一句、记下发没发出去：往自己的识别记录里写一条（和自动化写执行记录一样，默认直接做）
+            ("voice-input.process", &["records-run"]),
+            ("voice-input.mark", &["records-run"]),
+            // 和本体以前的 history.delete / history.clear 一样：删识别记录默认先问
+            ("voice-input.records.delete", &["deletes-history"]),
+            ("voice-input.records.clear", &["deletes-history"]),
+        ],
+        // 润色、翻译（单做一步，和开着它们时的处理一句、试一试）把玩家的话发给伙伴那条连接的服务商：对外（以前本体的
+        // postprocess.test 也是 connection-dependent、对外）；询问 / 允许的格子和以前一样（不加标记）
+        data_egress: &[
+            "voice-input.polish",
+            "voice-input.translate",
+            "voice-input.try",
+            "voice-input.process",
+        ],
+        // 以前的 postprocess.* / history.* 都不在主会话里（ADR 029：不是马上返回的那一小套）；照旧，全给后台的事
+        background_only: &[
+            "voice-input.filter",
+            "voice-input.polish",
+            "voice-input.translate",
+            "voice-input.process",
+            "voice-input.mark",
+            "voice-input.try",
+            "voice-input.status",
+            "voice-input.records",
+            "voice-input.records.delete",
+            "voice-input.records.clear",
+        ],
+        enabled_by_default: true,
+        automations: &[],
+        messages: kotone_plugin_voice_input::MESSAGES,
+        skills: kotone_plugin_voice_input::SKILLS,
+    },
+];
 
 fn parse(builtin: &Builtin) -> kotone_plugin::Manifest {
     kotone_plugin::Manifest::from_toml(builtin.manifest).expect("内置插件的清单写对了（测试锁着）")
@@ -248,6 +292,9 @@ fn tool_spec(builtin: &Builtin, tool: &kotone_plugin::manifest::Tool) -> ToolSpe
         .map_or(&[][..], |(_, effects)| *effects);
     let mut spec = ToolSpec::new(&tool.name, &tool.description, tool.input_schema.clone())
         .side_effects(effects);
+    if builtin.data_egress.contains(&tool.name.as_str()) {
+        spec = spec.data_egress("connection-dependent");
+    }
     if !builtin.background_only.contains(&tool.name.as_str()) {
         spec = spec.instant();
     }
@@ -372,14 +419,29 @@ mod tests {
                     manifest.id
                 );
             }
+            for name in builtin.data_egress {
+                assert!(
+                    manifest.tools.iter().any(|t| t.name == *name),
+                    "{name} 不是 {} 的工具",
+                    manifest.id
+                );
+            }
             for tool in &manifest.tools {
                 let spec = tool_spec(builtin, tool);
+                // 清单写的档位就是老表算出来的（标记、外发）
+                assert_eq!(
+                    spec.effect().as_str(),
+                    tool.effect.as_str(),
+                    "{}",
+                    tool.name
+                );
+                let egress = builtin.data_egress.contains(&tool.name.as_str());
                 if tool.effect == Effect::Read {
                     assert!(spec.side_effects.is_empty(), "{}", tool.name);
                     continue;
                 }
                 assert!(
-                    !spec.side_effects.is_empty(),
+                    egress || !spec.side_effects.is_empty(),
                     "{} 没写副作用标记",
                     tool.name
                 );
@@ -388,12 +450,17 @@ mod tests {
                         .iter()
                         .find(|(l, _)| l == label)
                         .unwrap_or_else(|| panic!("{}：能力目录不认得 {label}", tool.name));
-                    assert_eq!(
-                        effect.as_str(),
-                        tool.effect.as_str(),
-                        "{}：{label}",
-                        tool.name
-                    );
+                    // 外发的工具标记可以低一档（处理一句：写识别记录是动本机，发给服务商是对外）
+                    if egress {
+                        assert!(effect.as_str() != "game", "{}：{label}", tool.name);
+                    } else {
+                        assert_eq!(
+                            effect.as_str(),
+                            tool.effect.as_str(),
+                            "{}：{label}",
+                            tool.name
+                        );
+                    }
                 }
             }
         }
@@ -506,11 +573,140 @@ mod tests {
         assert!(effects("game-library.icon").is_empty());
     }
 
+    /// 语音输入在老表里的样子（ADR 070 第 1 期）：接替本体以前的识别记录 `history.list / delete / clear` 和文字处理
+    /// `postprocess.processors / test`。给她、自动化、外部 Agent 的十个（和以前一样都不在主会话里，ADR 029），只给页面的两个
+    /// （放录音、默认屏蔽词表）；删识别记录的副作用标记和以前的 `history.delete / clear` 一样（默认先问），处理一句、记下发没发出去
+    /// 是往自己的记录里写一条（`records-run`，默认直接做），别的只读。
+    #[test]
+    fn the_voice_input_adapter_takes_over_the_old_history_and_postprocess_tools() {
+        let adapter = adapters()
+            .iter()
+            .find(|p| p.manifest().id == "voice-input")
+            .expect("语音输入包成了老插件");
+        assert_eq!(adapter.manifest().name, "语音输入");
+        let tools = adapter.tools();
+        let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "voice-input.filter",
+                "voice-input.polish",
+                "voice-input.translate",
+                "voice-input.process",
+                "voice-input.mark",
+                "voice-input.try",
+                "voice-input.status",
+                "voice-input.records",
+                "voice-input.records.delete",
+                "voice-input.records.clear",
+                "voice-input.audio",
+                "voice-input.blocklist"
+            ]
+        );
+        let page_only = ["voice-input.audio", "voice-input.blocklist"];
+        let not_on_page = ["voice-input.process", "voice-input.mark"];
+        for tool in &tools {
+            let name = tool.name.as_str();
+            if page_only.contains(&name) {
+                assert!(!tool.for_model() && tool.for_app(), "{name}");
+                for audience in [
+                    Audience::Companion,
+                    Audience::Automation,
+                    Audience::External,
+                ] {
+                    assert!(!audiences().sees(name, audience), "{name}");
+                }
+                continue;
+            }
+            assert!(tool.for_model(), "{name}");
+            assert!(!tool.instant, "{name} 不在主会话里");
+            for audience in [
+                Audience::Companion,
+                Audience::Automation,
+                Audience::External,
+            ] {
+                assert!(audiences().sees(name, audience), "{name}");
+            }
+            let page = !not_on_page.contains(&name);
+            assert_eq!(tool.for_app(), page, "{name}");
+            assert_eq!(audiences().sees(name, Audience::Page), page, "{name}");
+        }
+        let effects = |name: &str| -> Vec<String> {
+            tools
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap()
+                .side_effects
+                .clone()
+        };
+        // 以前的 history.delete / history.clear（kotone-core 的能力目录，ADR 070 第 1 期删了）
+        assert_eq!(effects("voice-input.records.delete"), ["deletes-history"]);
+        assert_eq!(effects("voice-input.records.clear"), ["deletes-history"]);
+        assert_eq!(effects("voice-input.process"), ["records-run"]);
+        assert_eq!(effects("voice-input.mark"), ["records-run"]);
+        for name in [
+            "voice-input.filter",
+            "voice-input.polish",
+            "voice-input.translate",
+            "voice-input.try",
+            "voice-input.status",
+            "voice-input.records",
+        ] {
+            assert!(effects(name).is_empty(), "{name}");
+        }
+    }
+
+    /// ADR 070 第 1 期验收：玩家在插件页关了语音输入，它的工具哪个目录里都没有（她的工具清单、自动化的 `tool()` 和热键、工具服务
+    /// 给外部 Agent 的）；开着时都有。本体以前的 `history.*` / `postprocess.*` 不管开关都不在了。
+    #[test]
+    fn voice_input_tools_leave_every_catalog_when_it_is_off() {
+        let count = |settings: &kotone_core::settings::Settings| {
+            let hers: usize = crate::plugins::plugins::offers_for(settings)
+                .iter()
+                .filter(|o| o.plugin == "voice-input")
+                .map(|o| o.tools.len())
+                .sum();
+            let automation: usize = crate::plugins::plugins::automation_offers_for(settings)
+                .iter()
+                .filter(|o| o.plugin == "voice-input")
+                .map(|o| o.tools.len())
+                .sum();
+            let external = crate::exits::tool_service::hosted_tool_specs(settings)
+                .iter()
+                .filter(|s| {
+                    s["name"]
+                        .as_str()
+                        .is_some_and(|n| n.starts_with("voice-input."))
+                })
+                .count();
+            (hers, automation, external)
+        };
+        let mut settings = kotone_core::settings::Settings::default();
+        assert_eq!(count(&settings), (10, 10, 10), "默认开着");
+        settings
+            .plugins
+            .entry("voice-input".into())
+            .or_default()
+            .enabled = Some(false);
+        assert_eq!(count(&settings), (0, 0, 0), "关了哪儿都没有");
+        let catalog = crate::foundation::catalog::catalog();
+        for old in [
+            "history.list",
+            "history.delete",
+            "history.clear",
+            "postprocess.processors",
+            "postprocess.test",
+        ] {
+            assert!(catalog.get(old).is_none(), "{old}");
+        }
+    }
+
     /// 玩家没动过开关时开不开：照那个插件迁过来之前的老清单（游戏库是新的、默认开；以后迁的游戏语音、原神老清单是关，迁过来
     /// 也关）。插件页的开关（老表的清单）和新宿主（`DesktopServices::plugin_enabled`）都照 [`Builtin::enabled_by_default`]。
     #[test]
     fn builtins_keep_their_old_default_switch() {
-        let expected: &[(&str, bool)] = &[("game-library", true)];
+        // 语音输入（ADR 070 第 1 期）：以前是本体的文字处理、识别记录（一直都在），迁过来也开着
+        let expected: &[(&str, bool)] = &[("game-library", true), ("voice-input", true)];
         let actual: Vec<(String, bool)> = BUILTINS
             .iter()
             .map(|b| (parse(b).id, b.enabled_by_default))
@@ -571,11 +767,23 @@ mod tests {
         };
         assert_eq!(
             names(&settings),
-            [("game-library".to_string(), "game-library".to_string())]
+            [
+                ("game-library".to_string(), "game-library".to_string()),
+                ("voice-input".to_string(), "voice-input".to_string())
+            ]
         );
         settings
             .plugins
             .entry("game-library".into())
+            .or_default()
+            .enabled = Some(false);
+        assert_eq!(
+            names(&settings),
+            [("voice-input".to_string(), "voice-input".to_string())]
+        );
+        settings
+            .plugins
+            .entry("voice-input".into())
             .or_default()
             .enabled = Some(false);
         assert!(names(&settings).is_empty());
@@ -588,6 +796,17 @@ mod tests {
             json!([{"uri": "ui://game-library/main", "title": "游戏库"}])
         );
         assert_eq!(library["library"], true);
+        // 语音输入的两页（识别记录、文字处理）；不是游戏库
+        let voice = describe(find("voice-input").unwrap());
+        assert_eq!(voice["i18n"]["messages"]["en"]["语音输入"], "Voice input");
+        assert_eq!(
+            voice["pages"],
+            json!([
+                {"uri": "ui://voice-input/records", "title": "识别记录"},
+                {"uri": "ui://voice-input/processing", "title": "文字处理"}
+            ])
+        );
+        assert_eq!(voice["library"], false);
         assert!(find("lol").is_none());
     }
 

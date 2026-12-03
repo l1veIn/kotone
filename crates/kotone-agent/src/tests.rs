@@ -653,7 +653,9 @@ fn default_rules_follow_side_effects() {
         ("app.quit", json!({})),
         ("elevation.restart", json!({})),
         ("autostart.set", json!({})),
-        ("history.clear", json!({})),
+        // 以前这里是本体删识别记录的那个工具（deletes-history）：ADR 070 第 1 期搬进语音输入插件（voice-input.records.clear，
+        // 照旧询问，见 kotone-core 的权限表测试）；换成同样删东西的清诊断记录
+        ("diagnostics.clear", json!({})),
     ];
     for (name, args) in ask {
         assert!(

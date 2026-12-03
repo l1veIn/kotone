@@ -1,0 +1,28 @@
+[package]
+name = "kotone-plugin-voice-input"
+version = "0.2.0"
+description = "Kotone 语音输入插件（ADR 070）：屏蔽词、润色、翻译这几样文字处理和识别记录。走插件桥，编进 Kotone、在 Kotone 进程里跑"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+
+# 插件只依赖插件桥（锚点文件夹规矩 2、ADR 068）：kotone-plugin 的默认特性，不带 Kotone 本体
+# （`cargo tree -p kotone-plugin-voice-input` 里没有 kotone-core、kotone-ai）。润色、翻译经桥用伙伴的模型（`kotone/model.chat`），
+# 服务商的事留在本体。
+[dependencies]
+kotone-plugin.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+# 自定义屏蔽词表可能被 WPS / Excel / 记事本另存为 GBK / UTF-16，encoding_rs 负责兜底解码（以前 kotone-postprocess 的）
+encoding_rs = "0.8"
+# 识别记录的时间写 UTC 的 ISO 8601（和以前本体写的一样；工作区里同一个版本）
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# 识别记录页放录音：wav 经 base64 过桥（`voice-input.audio`；工作区里同一个版本）
+base64 = "0.22"
+
+# 测试用假宿主（kotone-plugin 的 testing 特性，也不带本体）
+[dev-dependencies]
+kotone-plugin = { workspace = true, features = ["testing"] }
+tempfile.workspace = true

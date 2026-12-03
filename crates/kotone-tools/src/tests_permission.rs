@@ -261,8 +261,9 @@ async fn allow_for_this_connection_only_covers_this_connection() {
     assert!(call(&first, "game.act", act_args()).await.ok);
     assert!(call(&first, "game.act", act_args()).await.ok);
     assert_eq!(h.host.asks().len(), 1, "同一条连接、同一个工具不再问");
-    // 别的工具照样问（按工具算，和她的“本段对话都允许”一样；以前拿游戏中心的 game.close 试，ADR 069 第 4 期删了）
-    assert!(call(&first, "history.clear", json!({})).await.ok);
+    // 别的工具照样问（按工具算，和她的“本段对话都允许”一样；以前拿游戏中心的 game.close 试，ADR 069 第 4 期删了；后来拿
+    // 本体清空识别记录的工具试，ADR 070 第 1 期搬进语音输入插件，换成同样要问的清诊断记录）
+    assert!(call(&first, "diagnostics.clear", json!({})).await.ok);
     assert_eq!(h.host.asks().len(), 2);
     // 另一条连接（同一个名字）要重新问
     h.host.set_player(FakePlayer::Answers(AskAnswer::AllowOnce));

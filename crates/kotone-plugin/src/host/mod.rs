@@ -484,6 +484,22 @@ pub trait Services: Send + Sync + 'static {
         let _ = (plugin, window);
         Err("这里不能切前台窗口".into())
     }
+    /// 用玩家给伙伴选的那条 API 连接问一次大模型（`kotone/model.chat`；只给内置插件，桥那边先拦了）。回模型说的字；没选连接、
+    /// 没 Key、请求失败回给玩家看的原因（不带服务商的响应、不带 Key）。`cancel` 取消了（插件停了、崩了）就不等了。
+    fn model_chat(
+        &self,
+        plugin: &str,
+        params: crate::bridge::ModelChatParams,
+        cancel: CancellationToken,
+    ) -> BoxFuture<Result<String, String>> {
+        let _ = (plugin, params, cancel);
+        Box::pin(async { Err("这里没有大模型".to_string()) })
+    }
+    /// 上面那条连接能不能用（`kotone/model.status`）：选了、有 Key 回 Ok，不然回原因。要快：不发请求。
+    fn model_status(&self, plugin: &str) -> Result<(), String> {
+        let _ = plugin;
+        Err("这里没有大模型".into())
+    }
     /// 打开（或拿到前面）这个插件的网页登录小窗。
     fn web_window_open(&self, plugin: &str, url: &str, title: &str) -> Result<(), String> {
         let _ = (plugin, url, title);

@@ -5,8 +5,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import * as browserMock from "./ipc/browserMock";
 import type {
-  PipelineConfig,
-  PostProcessingTestResult,
   Settings,
   HearingStatus,
   StartupOptions,
@@ -16,7 +14,6 @@ import type {
   SettingsPatch,
   AudioDevice,
   EngineInfo,
-  PostProcessorInfo,
   Connection,
   ConnectionInfo,
   ConnectionPreset,
@@ -66,11 +63,6 @@ export async function getSettings(): Promise<Settings> {
   return invoke<Settings>("get_settings");
 }
 
-export async function listPostProcessors(): Promise<PostProcessorInfo[]> {
-  if (!isTauri) return browserMock.listPostProcessors();
-  return invoke<PostProcessorInfo[]>("list_post_processors");
-}
-
 export async function listConnectionPresets(): Promise<ConnectionPreset[]> {
   if (!isTauri) return browserMock.listConnectionPresets();
   return invoke<ConnectionPreset[]>("list_connection_presets");
@@ -98,18 +90,6 @@ export async function upsertConnection(
 export async function deleteConnection(id: string): Promise<Settings> {
   if (!isTauri) return browserMock.deleteConnection(id);
   return invoke<Settings>("delete_connection", { id });
-}
-
-/**
- * 独立试跑一条 pipeline，不写历史、不触发输入注入，也不受总开关影响。
- * 显式传入 pipeline 可保证结果对应设置页当前展示的步骤快照。
- */
-export async function testPostProcessing(
-  text: string,
-  pipeline?: PipelineConfig,
-): Promise<PostProcessingTestResult> {
-  if (!isTauri) return browserMock.testPostProcessing(text, pipeline);
-  return invoke<PostProcessingTestResult>("test_post_processing", { text, pipeline });
 }
 
 /** 启动时损坏配置的恢复提示；只返回一次，浏览器演示模式恒为 null。 */

@@ -12,7 +12,6 @@
 import { writable } from "svelte/store";
 import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "../ipc";
-import { settingsStore } from "./ui";
 import { m } from "../paraglide/messages.js";
 
 /** “听”的流（ADR 057 第 3 期；以前是 `kotone://state`、`kotone://partial`、`kotone://level`）。 */
@@ -29,20 +28,6 @@ export type KotoneState =
   | "sending"
   | "success"
   | "error";
-
-export interface ChannelInfo {
-  id: string;
-  displayName: string;
-  isDefault: boolean;
-}
-
-export interface ProcessingStepInfo {
-  stepId: string;
-  processorId: string;
-  displayName: string;
-  index: number;
-  total: number;
-}
 
 export interface AppState {
   state: KotoneState;
@@ -64,12 +49,8 @@ export interface AppState {
   inputBlocked: boolean;
   /** error 是否为 UIPI 提权问题（目标程序以更高权限运行）；true 时提示管理员运行 */
   needsElevation: boolean;
-  /** 当前聊天频道（多频道 profile 才有值；切回默认时为 null 让悬浮窗隐藏徽标） */
-  channel: ChannelInfo | null;
-  /** Processing 状态下正在执行的后处理步骤；尚未进入具体步骤时为 null。 */
-  processingStep: ProcessingStepInfo | null;
-  /** 文字处理开关/切流程热键触发的瞬时提示（悬浮窗短暂显示后自动清除；null = 无） */
-  ppNotice: { id: number; text: string } | null;
+  // 以前还有当前聊天频道（`kotone://channel`）、文字处理正在跑哪一步、文字处理开关 / 切流程热键的瞬时提示
+  // （`kotone://pp-status`）：后端早就不发了，ADR 070 第 1 期文字处理搬进语音输入插件，这几项和监听一起删了
 }
 
 const initial: AppState = {
@@ -83,9 +64,6 @@ const initial: AppState = {
   errorText: null,
   inputBlocked: false,
   needsElevation: false,
-  channel: null,
-  processingStep: null,
-  ppNotice: null,
 };
 
 export const appState = writable<AppState>({ ...initial });
@@ -101,11 +79,6 @@ interface StateEventPayload {
     preserveText?: boolean | null;
     inputBlocked?: boolean | null;
     needsElevation?: boolean | null;
-    stepId?: string | null;
-    processorId?: string | null;
-    displayName?: string | null;
-    index?: number | null;
-    total?: number | null;
     purpose?: "dictation" | "assistant" | "automation";
     /** 自动化的“听一句”：谁在听（“自动化：名字”）。 */
     who?: string | null;
@@ -120,15 +93,6 @@ interface LevelEventPayload {
   rms: number;
 }
 
-/** 文字处理开关/切流程热键的状态广播（kotone://pp-status） */
-interface PpStatusEventPayload {
-  /** toggle = 开关热键；cycle = 切换流程热键 */
-  action: "toggle" | "cycle";
-  enabled: boolean;
-  pipelineId: string;
-  displayName: string;
-}
-
 // ---------- 状态事件 → store 映射 ----------
 
 function applyStateEvent(ev: StateEventPayload): void {
@@ -139,7 +103,6 @@ function applyStateEvent(ev: StateEventPayload): void {
     const text = ev.payload?.text ?? null;
     const message = ev.payload?.message ?? null;
     const warning = ev.payload?.warning ?? null;
-    if (ev.state !== "processing") next.processingStep = null;
     if (ev.state !== "listening") next.warningMessage = null;
 
     switch (ev.state) {
@@ -172,20 +135,6 @@ function applyStateEvent(ev: StateEventPayload): void {
         // 后处理展示识别原文；完成后 Preview/Sending 的 payload 会替换为可交付文本。
         next.level = 0;
         if (text) next.partialText = text;
-        next.processingStep =
-          ev.payload?.stepId &&
-          ev.payload.processorId &&
-          ev.payload.displayName &&
-          typeof ev.payload.index === "number" &&
-          typeof ev.payload.total === "number"
-            ? {
-                stepId: ev.payload.stepId,
-                processorId: ev.payload.processorId,
-                displayName: ev.payload.displayName,
-                index: ev.payload.index,
-                total: ev.payload.total,
-              }
-            : null;
         break;
       case "preview":
       case "sending":
@@ -209,9 +158,6 @@ function applyStateEvent(ev: StateEventPayload): void {
 // ---------- 事件订阅（Tauri 环境才启用） ----------
 
 let unlistenAll: (() => void) | null = null;
-/** pp-status 瞬时提示的序号与自动清除计时器 */
-let ppNoticeSeq = 0;
-let ppNoticeTimer: ReturnType<typeof setTimeout> | undefined;
 
 /**
  * 订阅 Rust 侧三类事件；返回取消函数。
@@ -235,50 +181,6 @@ export async function initStateListeners(): Promise<() => void> {
     }),
     listen<LevelEventPayload>(HEARING_LEVEL, (e) => {
       appState.update((s) => ({ ...s, level: e.payload.rms }));
-    }),
-    listen<ChannelInfo>("kotone://channel", (e) => {
-      // 默认频道不挂徽标：存 null
-      appState.update((s) => ({
-        ...s,
-        channel: e.payload.isDefault ? null : e.payload,
-      }));
-    }),
-    listen<PpStatusEventPayload>("kotone://pp-status", (e) => {
-      const p = e.payload;
-      let text: string;
-      if (p.action === "toggle") {
-        text = p.enabled ? m.voice_pp_notice_enabled() : m.voice_pp_notice_disabled();
-      } else {
-        const name =
-          p.displayName.trim() ||
-          (p.pipelineId === "blocklist" ? m.voice_pipeline_blocklist_name() : p.pipelineId);
-        text = m.voice_pp_notice_pipeline({ name });
-      }
-      const seq = ++ppNoticeSeq;
-      appState.update((s) => ({ ...s, ppNotice: { id: seq, text } }));
-      if (ppNoticeTimer) clearTimeout(ppNoticeTimer);
-      ppNoticeTimer = setTimeout(() => {
-        appState.update((s) =>
-          s.ppNotice?.id === seq ? { ...s, ppNotice: null } : s,
-        );
-      }, 2200);
-      settingsStore.update((s) => {
-        if (
-          !s ||
-          (s.postProcessing.enabled === p.enabled &&
-            s.postProcessing.activePipelineId === p.pipelineId)
-        ) {
-          return s;
-        }
-        return {
-          ...s,
-          postProcessing: {
-            ...s.postProcessing,
-            enabled: p.enabled,
-            activePipelineId: p.pipelineId,
-          },
-        };
-      });
     }),
   ]);
 

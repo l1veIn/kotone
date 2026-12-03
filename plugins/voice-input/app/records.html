@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>识别记录</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 20px 24px 40px;
+    font: var(--font-text-sm-size, 14px)/1.5 var(--font-sans, system-ui, sans-serif);
+    color: var(--color-text-primary, CanvasText);
+    background: transparent;
+  }
+  main { max-width: 860px; margin: 0 auto; }
+  h1 { margin: 0; font-size: 20px; font-weight: 600; }
+  p { margin: 0; }
+  .muted { color: var(--color-text-secondary, GrayText); }
+  .small { font-size: 12px; }
+  .tiny { font-size: 11px; }
+  .row { display: flex; align-items: center; gap: 10px; }
+  .grow { flex: 1; min-width: 0; }
+  header { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
+  .bar { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--color-border-secondary, ButtonBorder); }
+  ul.list { list-style: none; margin: 0; padding: 0; }
+  ul.list > li { padding: 10px 0; border-bottom: 1px solid var(--color-border-secondary, ButtonBorder); }
+  .time { flex: none; font-size: 11px; color: var(--color-text-secondary, GrayText); font-variant-numeric: tabular-nums; }
+  .text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+  .text.empty { color: var(--color-text-secondary, GrayText); }
+  .chip { flex: none; display: inline-block; padding: 1px 8px; border-radius: 6px; font-size: 11px; font-weight: 500; background: var(--color-background-tertiary, ButtonFace); color: var(--color-text-secondary, GrayText); }
+  .chip.sent { background: var(--color-background-success, ButtonFace); color: var(--color-text-success, green); }
+  .chip.error { background: var(--color-background-danger, ButtonFace); color: var(--color-text-danger, red); }
+  .chip.processed { background: var(--color-background-info, ButtonFace); color: var(--color-text-info, Highlight); }
+  button.btn {
+    padding: 4px 12px; min-height: 28px;
+    border: 1px solid var(--color-border-primary, ButtonBorder);
+    border-radius: var(--border-radius-md, 6px);
+    background: var(--color-background-secondary, ButtonFace);
+    color: inherit; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap;
+  }
+  button.btn:hover:not(:disabled) { background: var(--color-background-tertiary, ButtonFace); }
+  button.btn:disabled { opacity: .5; cursor: default; }
+  button.danger { color: var(--color-text-danger, red); }
+  button.round { width: 28px; min-height: 28px; padding: 0; border-radius: 50%; flex: none; }
+  dl.detail { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 10px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--color-background-tertiary, ButtonFace); font-size: 12px; }
+  dl.detail dt { color: var(--color-text-secondary, GrayText); }
+  dl.detail dd { margin: 0; word-break: break-all; }
+  dl.detail .err { color: var(--color-text-danger, red); }
+  .empty-state { padding: 40px 0; text-align: center; }
+  #toast { min-height: 18px; margin-top: 6px; font-size: 12.5px; }
+  #toast.error { color: var(--color-text-danger, red); }
+  #toast.ok { color: var(--color-text-success, green); }
+</style>
+</head>
+<body>
+<!--
+  语音输入的「识别记录」页（ADR 070 第 1 期；原来本体的 设置 → 语音输入 → 识别记录，ADR 066 的 MCP App）。照 MCP Apps（协议
+  2026-01-26）跟宿主说话，不用任何库、不连任何网址（照游戏库的 main.html）：
+  - 握手：ui/initialize → 宿主信息（主题、标准 CSS 变量、语言 locale）→ ui/notifications/initialized；
+  - 调这个插件给页面的工具（tools/call）：voice-input.records / records.delete / records.clear / audio / status；
+  - 记几条在插件的「设置」里改（宿主照清单画的表单）：“改”打开 ui://kotone/voice-input/settings（宿主认这个地址）；
+  - 给玩家看的字：中文写在这里（就是键），别的语言的在 messages/<语言>.json，送页面时嵌进 MESSAGES。
+-->
+<main id="app">
+  <header>
+    <div class="grow">
+      <h1 id="title"></h1>
+      <p id="subtitle" class="muted small"></p>
+    </div>
+    <button type="button" class="btn" id="refresh" data-testid="records-refresh"></button>
+    <button type="button" class="btn danger" id="clear" data-testid="records-clear"></button>
+  </header>
+  <div class="bar small">
+    <span id="mode" class="grow muted" data-testid="records-mode"></span>
+    <button type="button" class="btn" id="settings" data-testid="records-open-settings"></button>
+  </div>
+  <p id="toast" role="status" data-testid="records-toast"></p>
+  <div id="view"></div>
+</main>
+<script>
+  (function () {
+    "use strict";
+    var MESSAGES = /*KOTONE_MESSAGES*/{};
+    var root = document.documentElement;
+    var nextId = 1;
+    var waiting = {};
+    var context = {};
+
+    // ------------------------------------------------------------ 文字
+
+    function chain() {
+      var locale = String(context.locale || "").toLowerCase();
+      var out = [];
+      if (locale) out.push(locale);
+      if (locale.indexOf("-") > 0) out.push(locale.split("-")[0]);
+      return out;
+    }
+    /** 一句给玩家看的字（中文原文就是键），`{名字}` 换成参数。 */
+    function t(text, params) {
+      var tags = chain();
+      var out = text;
+      for (var i = 0; i < tags.length; i++) {
+        var table = MESSAGES[tags[i]];
+        if (table && typeof table[text] === "string") { out = table[text]; break; }
+      }
+      if (params) {
+        out = out.replace(/\{([a-zA-Z]+)\}/g, function (all, name) {
+          return params[name] === undefined ? all : String(params[name]);
+        });
+      }
+      return out;
+    }
+    /** 标出一句以后才翻的字（用的时候再 t()），好让检查翻译的测试找得到。 */
+    function N(text) { return text; }
+
+    // ------------------------------------------------------------ 和宿主说话
+
+    function send(message) {
+      message.jsonrpc = "2.0";
+      window.parent.postMessage(message, "*");
+    }
+    function request(method, params) {
+      return new Promise(function (resolve, reject) {
+        var id = nextId++;
+        waiting[id] = { resolve: resolve, reject: reject };
+        send({ id: id, method: method, params: params || {} });
+      });
+    }
+    function notify(method, params) {
+      send({ method: method, params: params || {} });
+    }
+    function call(name, args) {
+      return request("tools/call", { name: name, arguments: args || {} }).then(function (result) {
+        if (result && result.isError) {
+          var text = (result.content || []).map(function (c) { return c.text || ""; }).join("");
+          throw new Error(text || name);
+        }
+        if (result && result.structuredContent) return result.structuredContent;
+        var raw = result && result.content && result.content[0] && result.content[0].text;
+        try { return JSON.parse(raw); } catch (e) { return {}; }
+      });
+    }
+    function applyContext(patch) {
+      for (var key in patch) context[key] = patch[key];
+      if (context.theme) {
+        root.setAttribute("data-theme", context.theme);
+        root.style.colorScheme = context.theme;
+      }
+      if (context.locale) root.lang = context.locale;
+      var variables = context.styles && context.styles.variables;
+      if (variables) {
+        for (var name in variables) {
+          if (typeof variables[name] === "string" && variables[name]) root.style.setProperty(name, variables[name]);
+        }
+      }
+    }
+    function reportSize() {
+      notify("ui/notifications/size-changed", {
+        width: Math.ceil(root.scrollWidth),
+        height: Math.ceil(document.body.getBoundingClientRect().height),
+      });
+    }
+
+    window.addEventListener("message", function (event) {
+      if (event.source !== window.parent) return;
+      var message = event.data;
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.method === undefined && message.id !== undefined) {
+        var pending = waiting[message.id];
+        if (!pending) return;
+        delete waiting[message.id];
+        if (message.error) pending.reject(new Error(message.error.message || "error"));
+        else pending.resolve(message.result);
+        return;
+      }
+      switch (message.method) {
+        case "ui/notifications/host-context-changed":
+          var before = context.locale;
+          applyContext(message.params || {});
+          if (context.locale !== before) render();
+          break;
+        case "ui/resource-teardown":
+          stopAudio();
+          send({ id: message.id, result: {} });
+          break;
+        case "ping":
+          send({ id: message.id, result: {} });
+          break;
+        default:
+          if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "not supported" } });
+      }
+    });
+
+    // ------------------------------------------------------------ 状态
+
+    var state = {
+      records: null,      // voice-input.records 给的（null = 还没读到）
+      total: 0,
+      status: null,       // voice-input.status 给的（记几条）
+      open: null,         // 展开详情的那条（sessionId + ts）
+      confirmClear: false,
+      busy: false,
+      playing: null,      // 正在放的那条
+    };
+    var audio = null;
+
+    var OUTCOME = {
+      sent: { text: N("已发送"), cls: "sent" },
+      processed: { text: N("处理好了"), cls: "processed" },
+      error: { text: N("没发出去"), cls: "error" },
+      cancelled: { text: N("取消了"), cls: "" },
+    };
+    var MODE = { "保留最近几条": N("保留最近 {count} 条"), "全部保留": N("全部保留"), "不记录": N("不记录") };
+
+    function key(r) { return r.sessionId + "|" + r.ts; }
+    function errText(error) { return (error && error.message) || String(error); }
+    function toast(ok, text) {
+      var el = document.getElementById("toast");
+      el.className = ok ? "ok" : "error";
+      el.textContent = text || "";
+    }
+    function pad(n) { return n < 10 ? "0" + n : String(n); }
+    function fmtTime(ts) {
+      var d = new Date(ts);
+      if (isNaN(d.getTime())) return ts;
+      return (d.getMonth() + 1) + "/" + d.getDate() + " " + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+    }
+    function sentTo(r) {
+      var game = r.game && r.game.name;
+      var channel = r.channel && r.channel.name;
+      if (game && channel) return t("{game} · {channel}", { game: game, channel: channel });
+      return game || channel || "";
+    }
+    function el(tag, attrs, children) {
+      var node = document.createElement(tag);
+      for (var k in attrs || {}) {
+        if (attrs[k] === null || attrs[k] === undefined) continue;
+        if (k === "text") node.textContent = attrs[k];
+        else if (k === "class") node.className = attrs[k];
+        else if (k.slice(0, 2) === "on") node.addEventListener(k.slice(2), attrs[k]);
+        else node.setAttribute(k, attrs[k]);
+      }
+      (children || []).forEach(function (c) { if (c) node.appendChild(c); });
+      return node;
+    }
+
+    // ------------------------------------------------------------ 画
+
+    function render() {
+      document.getElementById("title").textContent = t("识别记录");
+      document.getElementById("subtitle").textContent = t("你用语音输入说过的每一句：原话、处理后的话、发到了哪。只存在这台电脑上");
+      document.getElementById("refresh").textContent = t("刷新");
+      var clear = document.getElementById("clear");
+      clear.textContent = state.confirmClear ? t("确定清空？") : t("清空");
+      clear.disabled = state.busy || !(state.records && state.records.length);
+      document.getElementById("settings").textContent = t("改");
+      var records = state.status && state.status.records;
+      document.getElementById("mode").textContent = records
+        ? t("现在：{mode}", { mode: t(MODE[records.mode] || records.mode, { count: records.max }) })
+        : "";
+      var view = document.getElementById("view");
+      view.textContent = "";
+      if (state.records === null) {
+        view.appendChild(el("p", { class: "empty-state muted small", text: t("正在读…") }));
+      } else if (!state.records.length) {
+        view.appendChild(el("div", { class: "empty-state", "data-testid": "records-empty" }, [
+          el("p", { class: "small", text: t("还没有记录") }),
+          el("p", { class: "tiny muted", text: t("用语音输入说一句，这里就有了") }),
+        ]));
+      } else {
+        var shown = state.records.length < state.total
+          ? t("最近 {shown} 条，一共 {count} 条", { shown: state.records.length, count: state.total })
+          : t("一共 {count} 条", { count: state.total });
+        view.appendChild(el("p", { class: "tiny muted", style: "padding-top:8px", text: shown }));
+        var list = el("ul", { class: "list" });
+        state.records.forEach(function (r) { list.appendChild(item(r)); });
+        view.appendChild(list);
+      }
+      reportSize();
+    }
+
+    function item(r) {
+      var k = key(r);
+      var meta = OUTCOME[r.outcome] || OUTCOME.cancelled;
+      var text = r.finalText || (r.outcome === "cancelled" ? t("取消了，没说完") : t("没有文字"));
+      var sub = [];
+      if (r.sourceText && r.sourceText !== r.finalText) sub.push(t("原话：{text}", { text: r.sourceText }));
+      if (sentTo(r)) sub.push(sentTo(r));
+      var row = el("div", { class: "row" }, [
+        el("span", { class: "time", text: fmtTime(r.ts) }),
+        el("div", { class: "grow" }, [
+          el("p", { class: "text" + (r.finalText ? "" : " empty"), text: text }),
+          sub.length ? el("p", { class: "tiny muted text", text: sub.join(" · ") }) : null,
+        ]),
+        r.audioFile ? el("button", {
+          type: "button", class: "btn round", "data-testid": "record-play",
+          title: state.playing === k ? t("停止播放") : t("播放录音"),
+          "aria-label": state.playing === k ? t("停止播放") : t("播放录音"),
+          text: state.playing === k ? "⏸" : "▶",
+          onclick: function () { play(r); },
+        }) : null,
+        el("button", {
+          type: "button", class: "btn", "data-testid": "record-detail",
+          text: state.open === k ? t("收起") : t("详情"),
+          onclick: function () { state.open = state.open === k ? null : k; render(); },
+        }),
+        el("span", { class: "chip " + meta.cls, "data-testid": "record-outcome", text: t(meta.text) }),
+        el("button", {
+          type: "button", class: "btn round danger", "data-testid": "record-delete",
+          title: t("删掉这条"), "aria-label": t("删掉这条"), text: "✕", disabled: state.busy ? "" : null,
+          onclick: function () { remove(r); },
+        }),
+      ]);
+      var li = el("li", { "data-testid": "record" }, [row]);
+      if (state.open === k) li.appendChild(detail(r, meta));
+      return li;
+    }
+
+    function detail(r, meta) {
+      var rows = [
+        [t("发出去的"), r.finalText || t("没有文字")],
+        [t("原话"), r.sourceText || t("（没有记原话）")],
+      ];
+      if (sentTo(r)) rows.push([t("发到"), sentTo(r)]);
+      rows.push([t("结果"), t(meta.text)]);
+      if (r.processDurationMs != null) rows.push([t("处理用时"), t("{ms} 毫秒", { ms: r.processDurationMs })]);
+      if (r.audioMs) rows.push([t("录音长度"), t("{seconds} 秒", { seconds: (r.audioMs / 1000).toFixed(1) })]);
+      if (r.engineId) rows.push([t("识别引擎"), r.engineId]);
+      var dl = el("dl", { class: "detail", "data-testid": "record-detail-box" });
+      rows.forEach(function (pair) {
+        dl.appendChild(el("dt", { text: pair[0] }));
+        dl.appendChild(el("dd", { text: pair[1] }));
+      });
+      if (r.error) {
+        dl.appendChild(el("dt", { text: t("原因") }));
+        dl.appendChild(el("dd", { class: "err", text: r.error }));
+      }
+      return dl;
+    }
+
+    // ------------------------------------------------------------ 做事
+
+    function load() {
+      return Promise.all([
+        call("voice-input.records", { limit: 200 }),
+        call("voice-input.status", {}).catch(function () { return null; }),
+      ]).then(function (out) {
+        state.records = out[0].records || [];
+        state.total = out[0].total || state.records.length;
+        state.status = out[1];
+        render();
+      }).catch(function (error) {
+        state.records = state.records || [];
+        render();
+        toast(false, t("读识别记录失败：{error}", { error: errText(error) }));
+      });
+    }
+
+    function remove(r) {
+      state.busy = true;
+      render();
+      call("voice-input.records.delete", { sessionId: r.sessionId, ts: r.ts }).then(function () {
+        toast(true, t("删掉了"));
+        return load();
+      }).catch(function (error) {
+        toast(false, t("没删掉：{error}", { error: errText(error) }));
+      }).then(function () { state.busy = false; render(); });
+    }
+
+    function clearAll() {
+      if (!state.confirmClear) {
+        state.confirmClear = true;
+        render();
+        setTimeout(function () { state.confirmClear = false; render(); }, 4000);
+        return;
+      }
+      state.confirmClear = false;
+      state.busy = true;
+      stopAudio();
+      render();
+      call("voice-input.records.clear", {}).then(function () {
+        toast(true, t("清空了"));
+        return load();
+      }).catch(function (error) {
+        toast(false, t("没清空：{error}", { error: errText(error) }));
+      }).then(function () { state.busy = false; render(); });
+    }
+
+    function stopAudio() {
+      if (audio) { audio.pause(); audio = null; }
+      state.playing = null;
+    }
+
+    function play(r) {
+      var k = key(r);
+      if (state.playing === k) { stopAudio(); render(); return; }
+      stopAudio();
+      call("voice-input.audio", { file: r.audioFile }).then(function (out) {
+        if (!out.data) { toast(false, t("这条的录音找不到了")); return; }
+        audio = new Audio("data:audio/wav;base64," + out.data);
+        audio.addEventListener("ended", function () { stopAudio(); render(); });
+        state.playing = k;
+        render();
+        return audio.play();
+      }).catch(function (error) {
+        stopAudio();
+        render();
+        toast(false, t("放不了：{error}", { error: errText(error) }));
+      });
+    }
+
+    document.getElementById("refresh").addEventListener("click", function () { toast(true, ""); load(); });
+    document.getElementById("clear").addEventListener("click", clearAll);
+    document.getElementById("settings").addEventListener("click", function () {
+      request("ui/open-link", { url: "ui://kotone/voice-input/settings" }).catch(function () {});
+    });
+
+    if (typeof ResizeObserver === "function") new ResizeObserver(reportSize).observe(document.body);
+
+    request("ui/initialize", {
+      appInfo: { name: "voice-input", version: "0.2.0" },
+      appCapabilities: { availableDisplayModes: ["fullscreen"] },
+      protocolVersion: "2026-01-26",
+    }).then(function (result) {
+      applyContext((result && result.hostContext) || {});
+      notify("ui/notifications/initialized");
+      render();
+      return load();
+    });
+  })();
+</script>
+</body>
+</html>

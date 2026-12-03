@@ -32,11 +32,11 @@ use super::{CallError, Launch, Limits, Managed, Shared, SourceState, ToolOutcome
 use crate::bridge::{
     self, method, CompanionAudible, Cookie, DesktopOpenParams, Dirs, DownloadParams,
     DownloadResult, EmitParams, EmitResult, ErrorKind, Foreground, HostInfo, InputKeyParams,
-    InputToken, InputTypeParams, InputWaitParams, KeyAction, MicrophoneState, ScreenOcrParams,
-    ScreenTexts, SecretName, SecretSetParams, SecretValue, SettingsInvalidParams,
-    SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams, Synthesized,
-    WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams, WebWindowState,
-    WindowFocusParams,
+    InputToken, InputTypeParams, InputWaitParams, KeyAction, MicrophoneState, ModelChatParams,
+    ModelReply, ModelStatus, ScreenOcrParams, ScreenTexts, SecretName, SecretSetParams,
+    SecretValue, SettingsInvalidParams, SourceStatusParams, StatePatchParams, StatePutParams,
+    SynthesizeParams, Synthesized, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams,
+    WebWindowState, WindowFocusParams,
 };
 use crate::manifest::ResourceKind;
 use crate::state_writes::{Due, Offer, Write};
@@ -311,6 +311,47 @@ impl BridgeHandler {
             .map_err(|e| bridge_error(ErrorKind::Unavailable, e.to_string()))?
             .map_err(|why| bridge_error(ErrorKind::Unavailable, why))?;
         empty()
+    }
+
+    /// `model.chat` / `model.status`（第 4 步 ADR 070 第 1 期：语音输入的润色、翻译用玩家给伙伴选的连接）：和 [`Self::desktop`]
+    /// 一样这一版只给 Kotone 自己带的插件、只在工具调用里（她、自动化、外部 Agent、页面叫它做的：调那个工具时已经照工具问过；
+    /// 会用到这里的工具由外壳标成外发 `connection-dependent`、影响分级算对外，询问 / 允许照它的副作用标记，和以前本体的文字
+    /// 处理试跑工具一样）。这里不再另问。插件停了、崩了就取消在路上的请求。
+    async fn model(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
+        if !self.managed.launch.builtin() {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "用伙伴的模型这一版只给 Kotone 自己带的插件",
+            ));
+        }
+        if !self.managed.in_tool_call() {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "用伙伴的模型只能在工具调用里（插件自己的后台循环里不行）",
+            ));
+        }
+        let services = self.shared.services.clone();
+        if request.method == method::MODEL_STATUS {
+            return reply(match services.model_status(self.id()) {
+                Ok(()) => ModelStatus {
+                    ready: true,
+                    reason: None,
+                },
+                Err(why) => ModelStatus {
+                    ready: false,
+                    reason: Some(why),
+                },
+            });
+        }
+        let p: ModelChatParams = params(request)?;
+        if let Some(why) = bridge::model_params_problem(&p) {
+            return Err(bridge_error(ErrorKind::InvalidParams, why));
+        }
+        let text = services
+            .model_chat(self.id(), p, self.ct.child_token())
+            .await
+            .map_err(|why| bridge_error(ErrorKind::Unavailable, why))?;
+        reply(ModelReply { text })
     }
 
     fn emit(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
@@ -766,6 +807,7 @@ impl BridgeHandler {
             method::SECRET_SET => self.secret_set(&request),
             method::DOWNLOAD => self.download(&request).await,
             method::DESKTOP_OPEN | method::WINDOW_FOCUS => self.desktop(&request).await,
+            method::MODEL_CHAT | method::MODEL_STATUS => self.model(&request).await,
             method::WEB_WINDOW_OPEN => {
                 let p: WebWindowOpenParams = params(&request)?;
                 if !p.url.to_ascii_lowercase().starts_with("https://") {

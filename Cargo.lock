@@ -2934,18 +2934,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "kotone-postprocess"
-version = "0.1.0"
+name = "kotone-plugin-voice-input"
+version = "0.2.0"
 dependencies = [
+ "base64 0.22.1",
+ "chrono",
  "encoding_rs",
- "kotone-ai",
- "kotone-core",
- "reqwest 0.12.28",
+ "kotone-plugin",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
- "wiremock",
 ]
 
 [[package]]
@@ -3012,7 +3011,7 @@ dependencies = [
  "kotone-plugin-interpreter",
  "kotone-plugin-lol",
  "kotone-plugin-music",
- "kotone-postprocess",
+ "kotone-plugin-voice-input",
  "kotone-script",
  "kotone-stt",
  "kotone-tools",

@@ -1,7 +1,9 @@
-//! 文本后处理端口与有序 pipeline runner。
+//! 文字处理的端口与按顺序跑的流水线（以前是本体的 `kotone-core/src/postprocess.rs`，ADR 070 第 1 期原样搬进语音输入插件）。
 //!
-//! `kotone-core` 只定义领域契约、注册表和编排语义；具体处理器由外部 crate
-//! 通过 `ProcessorFactory` 注册，依赖方向与 STT 的 EngineRegistry 保持一致。
+//! 这里只定义处理器的契约、注册表和编排语义（`required` 失败整次失败、`best-effort` 失败保留上一步继续、每步超时、可取消）；
+//! 具体的处理器（屏蔽词、润色、翻译）在 [`crate::process`]，通过 `ProcessorFactory` 注册。流水线由插件设置拼出来
+//! （[`crate::settings`]：固定的 屏蔽词 → 润色 → 翻译，每步一个开关）；多条可切换的流程、总开关是 0.1 设置页的，ADR 072
+//! 升级时恢复默认，结构留着（测试照旧锁着编排语义）。
 
 use std::collections::BTreeMap;
 use std::future::Future;

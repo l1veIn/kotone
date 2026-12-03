@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use kotone_core::postprocess::{
+use crate::pipeline::{
     NetworkAccess, ProcessError, ProcessFuture, ProcessingCancelToken, ProcessingContext,
     ProcessorCategory, ProcessorDescriptor, ProcessorFactory, TextDocument, TextProcessor,
 };

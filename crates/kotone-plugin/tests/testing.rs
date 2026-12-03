@@ -844,3 +844,100 @@ async fn desktop_only_inside_a_tool_call() {
     assert_eq!(out, json!({"error": "denied"}), "{out}");
     host.close().await;
 }
+
+/// 伙伴的模型（`kotone/model.chat` / `model.status`，第 4 步 ADR 070 第 1 期）：和打开程序一样只给内置插件、只在工具调用里；
+/// 没 Key 回 `unavailable`、状态说不能用；有的话照 `Fake::model` 回，请求记下来；参数不对的回 `invalid_params`。
+#[tokio::test]
+async fn model_only_for_builtin_plugins_inside_a_tool_call() {
+    let background = server().on_start(|bridge| async move {
+        let chat = bridge
+            .model_chat(kotone_plugin::bridge::ModelChatParams {
+                messages: vec![kotone_plugin::bridge::ModelMessage {
+                    role: "user".into(),
+                    content: "你好".into(),
+                }],
+                temperature: None,
+                max_tokens: None,
+            })
+            .await;
+        let kind = match chat {
+            Ok(_) => "ok".to_string(),
+            Err(e) => e.kind.map_or("other", |k| k.name()).to_string(),
+        };
+        bridge.log(LogLevel::Warning, format!("后台：{kind}")).await;
+    });
+    let host = FakeHost::start_with(
+        background,
+        Fake {
+            builtin: true,
+            model: Some(Ok("【{input}】".into())),
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let start = Instant::now();
+    while host.logs().is_empty() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "等不到后台的日志"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(host.logs()[0].message, "后台：denied");
+    assert!(host.model_calls().is_empty());
+    let ask = json!({"messages": [{"role": "system", "content": "润色"}, {"role": "user", "content": "你好"}], "temperature": 0.2, "maxTokens": 96});
+    let out = bridge_call(&host, method::MODEL_CHAT, ask.clone()).await;
+    assert_eq!(out, json!({"ok": {"text": "【你好】"}}), "{out}");
+    let out = bridge_call(&host, method::MODEL_STATUS, json!({})).await;
+    assert_eq!(out, json!({"ok": {"ready": true}}), "{out}");
+    assert_eq!(host.model_calls().len(), 1);
+    assert_eq!(host.model_calls()[0].max_tokens, Some(96));
+    // 参数不对
+    for bad in [
+        json!({"messages": []}),
+        json!({"messages": [{"role": "tool", "content": "x"}]}),
+        json!({"messages": [{"role": "user", "content": "x"}], "temperature": 3.0}),
+        json!({"messages": [{"role": "user", "content": "x"}], "maxTokens": 0}),
+        json!({"messages": [{"role": "user", "content": "x"}], "stream": true}),
+    ] {
+        let out = bridge_call(&host, method::MODEL_CHAT, bad.clone()).await;
+        assert_eq!(out, json!({"error": "invalid_params"}), "{bad}: {out}");
+    }
+    assert_eq!(host.model_calls().len(), 1);
+    host.close().await;
+    // 没 Key
+    let host = FakeHost::start_with(
+        server(),
+        Fake {
+            builtin: true,
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let out = bridge_call(&host, method::MODEL_CHAT, ask.clone()).await;
+    assert_eq!(out, json!({"error": "unavailable"}), "{out}");
+    let out = bridge_call(&host, method::MODEL_STATUS, json!({})).await;
+    assert_eq!(out["ok"]["ready"], false, "{out}");
+    assert!(out["ok"]["reason"].is_string(), "{out}");
+    host.close().await;
+    // 第三方：工具调用里也不让
+    let host = FakeHost::start_with(
+        server(),
+        Fake {
+            model: Some(Ok("x".into())),
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    for (m, args) in [
+        (method::MODEL_CHAT, ask.clone()),
+        (method::MODEL_STATUS, json!({})),
+    ] {
+        let out = bridge_call(&host, m, args).await;
+        assert_eq!(out, json!({"error": "denied"}), "{m}: {out}");
+    }
+    host.close().await;
+}

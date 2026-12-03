@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>文字处理</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 20px 24px 40px;
+    font: var(--font-text-sm-size, 14px)/1.5 var(--font-sans, system-ui, sans-serif);
+    color: var(--color-text-primary, CanvasText);
+    background: transparent;
+  }
+  main { max-width: 860px; margin: 0 auto; }
+  h1 { margin: 0; font-size: 20px; font-weight: 600; }
+  p { margin: 0; }
+  .muted { color: var(--color-text-secondary, GrayText); }
+  .small { font-size: 12px; }
+  .tiny { font-size: 11px; }
+  .row { display: flex; align-items: center; gap: 10px; }
+  .grow { flex: 1; min-width: 0; }
+  header { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
+  .bar { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--color-border-secondary, ButtonBorder); }
+  ul.list { list-style: none; margin: 0; padding: 0; }
+  ul.list > li { padding: 10px 0; border-bottom: 1px solid var(--color-border-secondary, ButtonBorder); }
+  .time { flex: none; font-size: 11px; color: var(--color-text-secondary, GrayText); font-variant-numeric: tabular-nums; }
+  .text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+  .text.empty { color: var(--color-text-secondary, GrayText); }
+  .chip { flex: none; display: inline-block; padding: 1px 8px; border-radius: 6px; font-size: 11px; font-weight: 500; background: var(--color-background-tertiary, ButtonFace); color: var(--color-text-secondary, GrayText); }
+  .chip.sent { background: var(--color-background-success, ButtonFace); color: var(--color-text-success, green); }
+  .chip.error { background: var(--color-background-danger, ButtonFace); color: var(--color-text-danger, red); }
+  .chip.processed { background: var(--color-background-info, ButtonFace); color: var(--color-text-info, Highlight); }
+  button.btn {
+    padding: 4px 12px; min-height: 28px;
+    border: 1px solid var(--color-border-primary, ButtonBorder);
+    border-radius: var(--border-radius-md, 6px);
+    background: var(--color-background-secondary, ButtonFace);
+    color: inherit; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap;
+  }
+  button.btn:hover:not(:disabled) { background: var(--color-background-tertiary, ButtonFace); }
+  button.btn:disabled { opacity: .5; cursor: default; }
+  button.danger { color: var(--color-text-danger, red); }
+  button.round { width: 28px; min-height: 28px; padding: 0; border-radius: 50%; flex: none; }
+  ol.steps { list-style: none; margin: 0; padding: 0; }
+  ol.steps > li { display: flex; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--color-border-secondary, ButtonBorder); }
+  .num { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; font-size: 12px; font-weight: 600; background: var(--color-background-tertiary, ButtonFace); }
+  .off .num, .off .name { opacity: .55; }
+  .name { font-weight: 600; font-size: 13px; }
+  .chip.on { background: var(--color-background-info, ButtonFace); color: var(--color-text-info, Highlight); }
+  .chip.skip { background: var(--color-background-warning, ButtonFace); color: var(--color-text-warning, orange); }
+  .notice { margin-top: 12px; padding: 10px 12px; border-radius: 10px; font-size: 12.5px; background: var(--color-background-warning, ButtonFace); color: var(--color-text-warning, inherit); }
+  .err { color: var(--color-text-danger, red); }
+  section { margin-top: 22px; }
+  h2 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+  textarea { width: 100%; margin-top: 6px; padding: 6px 10px; border: 1px solid var(--color-border-primary, ButtonBorder); border-radius: 8px; background: var(--color-background-primary, Field); color: inherit; font: inherit; font-size: 13px; resize: vertical; }
+  .result { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--color-background-tertiary, ButtonFace); font-size: 13px; }
+  .result ul { margin: 6px 0 0; padding-left: 18px; font-size: 12px; }
+  .actions { display: flex; gap: 8px; margin-top: 10px; }
+</style>
+</head>
+<body>
+<!--
+  语音输入的「文字处理」页（ADR 070 第 1 期；原来本体的 设置 → 语音输入 → 文字处理，ADR 066 的 MCP App）。照 MCP Apps 跟宿主
+  说话，不用任何库、不连任何网址（和 records.html 同一套）：
+  - 看现在怎么处理（voice-input.status：屏蔽词 → 润色 → 翻译，开没开、失败时怎么办、有没有 Key）；
+  - 怎么处理在插件的「设置」里改（宿主照清单画的表单，也在配置目录里）：“改设置”打开 ui://kotone/voice-input/settings；
+  - 试一试（voice-input.try：不发、不记）；导出自带的屏蔽词表当模板（voice-input.blocklist → ui/download-file）；
+  - 没有 Key 时润色、翻译跳过，屏蔽词照常：这里说清楚。
+-->
+<main id="app">
+  <header>
+    <div class="grow">
+      <h1 id="title"></h1>
+      <p id="subtitle" class="muted small"></p>
+    </div>
+    <button type="button" class="btn" id="settings" data-testid="processing-open-settings"></button>
+  </header>
+  <div id="key"></div>
+  <ol class="steps" id="steps" data-testid="processing-steps"></ol>
+  <div class="actions">
+    <button type="button" class="btn" id="export" data-testid="processing-export-blocklist"></button>
+  </div>
+  <section>
+    <h2 id="try-title"></h2>
+    <p id="try-desc" class="muted small"></p>
+    <textarea id="try-text" rows="2" data-testid="processing-try-text"></textarea>
+    <div class="actions"><button type="button" class="btn" id="try" data-testid="processing-try"></button></div>
+    <div id="try-result"></div>
+  </section>
+  <p id="toast" role="status" data-testid="processing-toast"></p>
+</main>
+<script>
+  (function () {
+    "use strict";
+    var MESSAGES = /*KOTONE_MESSAGES*/{};
+    var root = document.documentElement;
+    var nextId = 1;
+    var waiting = {};
+    var context = {};
+
+    // ------------------------------------------------------------ 文字
+
+    function chain() {
+      var locale = String(context.locale || "").toLowerCase();
+      var out = [];
+      if (locale) out.push(locale);
+      if (locale.indexOf("-") > 0) out.push(locale.split("-")[0]);
+      return out;
+    }
+    /** 一句给玩家看的字（中文原文就是键），`{名字}` 换成参数。 */
+    function t(text, params) {
+      var tags = chain();
+      var out = text;
+      for (var i = 0; i < tags.length; i++) {
+        var table = MESSAGES[tags[i]];
+        if (table && typeof table[text] === "string") { out = table[text]; break; }
+      }
+      if (params) {
+        out = out.replace(/\{([a-zA-Z]+)\}/g, function (all, name) {
+          return params[name] === undefined ? all : String(params[name]);
+        });
+      }
+      return out;
+    }
+    /** 标出一句以后才翻的字（用的时候再 t()），好让检查翻译的测试找得到。 */
+    function N(text) { return text; }
+
+    // ------------------------------------------------------------ 和宿主说话
+
+    function send(message) {
+      message.jsonrpc = "2.0";
+      window.parent.postMessage(message, "*");
+    }
+    function request(method, params) {
+      return new Promise(function (resolve, reject) {
+        var id = nextId++;
+        waiting[id] = { resolve: resolve, reject: reject };
+        send({ id: id, method: method, params: params || {} });
+      });
+    }
+    function notify(method, params) {
+      send({ method: method, params: params || {} });
+    }
+    function call(name, args) {
+      return request("tools/call", { name: name, arguments: args || {} }).then(function (result) {
+        if (result && result.isError) {
+          var text = (result.content || []).map(function (c) { return c.text || ""; }).join("");
+          throw new Error(text || name);
+        }
+        if (result && result.structuredContent) return result.structuredContent;
+        var raw = result && result.content && result.content[0] && result.content[0].text;
+        try { return JSON.parse(raw); } catch (e) { return {}; }
+      });
+    }
+    function applyContext(patch) {
+      for (var key in patch) context[key] = patch[key];
+      if (context.theme) {
+        root.setAttribute("data-theme", context.theme);
+        root.style.colorScheme = context.theme;
+      }
+      if (context.locale) root.lang = context.locale;
+      var variables = context.styles && context.styles.variables;
+      if (variables) {
+        for (var name in variables) {
+          if (typeof variables[name] === "string" && variables[name]) root.style.setProperty(name, variables[name]);
+        }
+      }
+    }
+    function reportSize() {
+      notify("ui/notifications/size-changed", {
+        width: Math.ceil(root.scrollWidth),
+        height: Math.ceil(document.body.getBoundingClientRect().height),
+      });
+    }
+
+    window.addEventListener("message", function (event) {
+      if (event.source !== window.parent) return;
+      var message = event.data;
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.method === undefined && message.id !== undefined) {
+        var pending = waiting[message.id];
+        if (!pending) return;
+        delete waiting[message.id];
+        if (message.error) pending.reject(new Error(message.error.message || "error"));
+        else pending.resolve(message.result);
+        return;
+      }
+      switch (message.method) {
+        case "ui/notifications/host-context-changed":
+          var before = context.locale;
+          applyContext(message.params || {});
+          if (context.locale !== before) render();
+          break;
+        case "ui/resource-teardown":
+          send({ id: message.id, result: {} });
+          break;
+        case "ping":
+          send({ id: message.id, result: {} });
+          break;
+        default:
+          if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "not supported" } });
+      }
+    });
+
+    // ------------------------------------------------------------ 状态
+
+    var state = { status: null, trying: false, result: null };
+    var ON_ERROR = { "required": N("失败时：这一句不发"), "best-effort": N("失败时：用上一步的结果接着发") };
+    var DESC = {
+      filter: N("把脏话换成 *（或者词表里写的替换词）。在本机做，不用 Key"),
+      polish: N("去掉口癖、改正明显的识别错误（用她的模型）"),
+      translate: N("翻成另一种语言，游戏术语照游戏里的叫法（用她的模型）"),
+    };
+    var OUTCOME = { succeeded: N("做完了"), failed: N("失败了") };
+    /** 步骤的名字（voice-input.status 给的，显示时再翻）。 */
+    var NAMES = [N("屏蔽词"), N("润色"), N("翻译")];
+
+    function errText(error) { return (error && error.message) || String(error); }
+    function toast(ok, text) {
+      var el = document.getElementById("toast");
+      el.className = ok ? "ok" : "error";
+      el.textContent = text || "";
+    }
+    function el(tag, attrs, children) {
+      var node = document.createElement(tag);
+      for (var k in attrs || {}) {
+        if (attrs[k] === null || attrs[k] === undefined) continue;
+        if (k === "text") node.textContent = attrs[k];
+        else if (k === "class") node.className = attrs[k];
+        else if (k.slice(0, 2) === "on") node.addEventListener(k.slice(2), attrs[k]);
+        else node.setAttribute(k, attrs[k]);
+      }
+      (children || []).forEach(function (c) { if (c) node.appendChild(c); });
+      return node;
+    }
+
+    // ------------------------------------------------------------ 画
+
+    function render() {
+      document.getElementById("title").textContent = t("文字处理");
+      document.getElementById("subtitle").textContent = t("说的话发出去之前，按顺序处理：屏蔽词 → 润色 → 翻译");
+      document.getElementById("settings").textContent = t("改设置");
+      document.getElementById("export").textContent = t("导出默认屏蔽词表");
+      document.getElementById("try-title").textContent = t("试一试");
+      document.getElementById("try-desc").textContent = t("照现在的设置处理一句，不会发出去，也不记进识别记录");
+      document.getElementById("try-text").placeholder = t("输入一句话，比如：那个，我闪现交了");
+      var tryButton = document.getElementById("try");
+      tryButton.textContent = state.trying ? t("处理中…") : t("试一试");
+      tryButton.disabled = state.trying;
+      var s = state.status;
+      var keyBox = document.getElementById("key");
+      keyBox.textContent = "";
+      if (s && !s.keyReady) {
+        keyBox.appendChild(el("p", { class: "notice", "data-testid": "processing-no-key",
+          text: t("她还没有能用的 Key：润色、翻译会跳过（照原样发），屏蔽词照常。在「设置」→「API 连接」给她选一条带 Key 的连接就能用") }));
+      }
+      var list = document.getElementById("steps");
+      list.textContent = "";
+      ((s && s.steps) || []).forEach(function (step, i) {
+        var skipped = step.on && step.step !== "filter" && !s.keyReady;
+        var chip = !step.on ? el("span", { class: "chip", text: t("关着") })
+          : skipped ? el("span", { class: "chip skip", text: t("没有 Key，跳过") })
+          : el("span", { class: "chip on", text: t("开着") });
+        var lines = [el("p", { class: "tiny muted", text: t(DESC[step.step] || "") })];
+        if (step.step === "filter") {
+          var b = step.blocklist || {};
+          lines.push(el("p", { class: "small" + (b.error ? " err" : ""), "data-testid": "processing-blocklist",
+            text: b.error ? t("你的屏蔽词表读不了：{error}", { error: b.error })
+              : b.custom ? t("用你的词表：{path}（{count} 条）", { path: b.path, count: b.rules })
+              : t("用自带的英雄联盟词表（{count} 条）", { count: b.rules }) }));
+        } else if (step.step === "polish" && step.on) {
+          lines.push(el("p", { class: "small", text: t("风格：{style}", { style: t(step.style) }) }));
+        } else if (step.step === "translate" && step.on) {
+          lines.push(el("p", { class: "small", text: t("翻译成：{to}", { to: t(step.to) }) }));
+        }
+        if (step.on) lines.push(el("p", { class: "tiny muted", text: t(ON_ERROR[step.onError] || "") }));
+        list.appendChild(el("li", { class: step.on ? "" : "off", "data-testid": "processing-step", "data-step": step.step }, [
+          el("span", { class: "num", text: String(i + 1) }),
+          el("div", { class: "grow" }, [el("div", { class: "row" }, [el("span", { class: "name", text: t(step.name) }), chip])].concat(lines)),
+        ]));
+      });
+      var box = document.getElementById("try-result");
+      box.textContent = "";
+      var r = state.result;
+      if (r) {
+        var items = (r.steps || []).map(function (step) {
+          return el("li", { class: step.error ? "err" : "", text: t("{name}：{outcome}（{ms} 毫秒）", { name: t(step.name), outcome: t(OUTCOME[step.outcome] || step.outcome), ms: step.durationMs })
+            + (step.error ? " " + step.error : "") });
+        });
+        (r.skipped || []).forEach(function (skip) { items.push(el("li", { class: "muted", text: skip.reason })); });
+        box.appendChild(el("div", { class: "result", "data-testid": "processing-try-result" }, [
+          el("p", { text: r.error ? t("没处理成：{error}", { error: r.error }) : t("结果：{text}", { text: r.text }), class: r.error ? "err" : "" }),
+          items.length ? el("ul", {}, items) : el("p", { class: "tiny muted", text: t("没有开着的步骤，照原样发") }),
+        ]));
+      }
+      reportSize();
+    }
+
+    // ------------------------------------------------------------ 做事
+
+    function load() {
+      return call("voice-input.status", {}).then(function (s) {
+        state.status = s;
+        render();
+      }).catch(function (error) {
+        toast(false, t("读设置失败：{error}", { error: errText(error) }));
+      });
+    }
+
+    function tryIt() {
+      var text = document.getElementById("try-text").value.trim();
+      if (!text) return;
+      state.trying = true;
+      state.result = null;
+      render();
+      call("voice-input.try", { text: text }).then(function (out) {
+        state.result = out;
+      }).catch(function (error) {
+        state.result = { error: errText(error), steps: [] };
+      }).then(function () { state.trying = false; render(); });
+    }
+
+    function exportBlocklist() {
+      call("voice-input.blocklist", {}).then(function (out) {
+        return request("ui/download-file", {
+          contents: [{ type: "resource", resource: { uri: "file:///" + encodeURIComponent("lol-zh-cn-blocklist.csv"), mimeType: "text/csv", text: out.csv } }],
+        });
+      }).then(function (result) {
+        if (result && result.isError) return;
+        toast(true, t("导出了"));
+      }).catch(function (error) {
+        toast(false, t("没导出：{error}", { error: errText(error) }));
+      });
+    }
+
+    document.getElementById("try").addEventListener("click", tryIt);
+    document.getElementById("export").addEventListener("click", exportBlocklist);
+    document.getElementById("settings").addEventListener("click", function () {
+      request("ui/open-link", { url: "ui://kotone/voice-input/settings" }).catch(function () {});
+    });
+    // 从设置回来时（页面又显示出来）重新读一次
+    document.addEventListener("visibilitychange", function () { if (!document.hidden) load(); });
+
+    if (typeof ResizeObserver === "function") new ResizeObserver(reportSize).observe(document.body);
+
+    request("ui/initialize", {
+      appInfo: { name: "voice-input", version: "0.2.0" },
+      appCapabilities: { availableDisplayModes: ["fullscreen"] },
+      protocolVersion: "2026-01-26",
+    }).then(function (result) {
+      applyContext((result && result.hostContext) || {});
+      notify("ui/notifications/initialized");
+      render();
+      return load();
+    });
+  })();
+</script>
+</body>
+</html>

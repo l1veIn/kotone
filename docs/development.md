@@ -46,11 +46,11 @@ pnpm dev
 
 | 需求 | 入口 |
 | --- | --- |
-| 会话状态、取消、历史、配置 | `crates/kotone-core/src` 与 `crates/kotone-core/tests` |
+| 会话状态、取消、配置 | `crates/kotone-core/src` 与 `crates/kotone-core/tests` |
 | 模型与识别适配器 | `crates/kotone-stt/src/model.rs`、`sherpa_runtime.rs`、各适配器 |
 | Windows 采音、热键、注入、语音 | `crates/kotone-platform-windows/src` |
 | AI 服务和凭据 | `crates/kotone-ai/src` |
-| 文本处理器 | `crates/kotone-postprocess/src` |
+| 文字处理、识别记录（语音输入插件，ADR 070） | `plugins/voice-input/src`（处理步骤 `process/`、流水线 `pipeline.rs`、识别记录 `records.rs`） |
 | 她（工具目录、权限、提示词、角色、后台的事） | `crates/kotone-agent`；桌面端 `apps/desktop/src-tauri/src/companion/agent/`；后台的事用的命令和文件工具 `crates/kotone-exec` |
 | 自动化（Luau 沙盒、已保存的自动化、调度） | 都在 `crates/kotone-script`：沙盒 `src/lib.rs`，库 `src/library.rs`，调度和定时 `src/schedule.rs`、`src/schedule/cron.rs`，执行记录 `src/runs.rs`，事件触发 `src/triggers.rs`，提醒 `src/reminders.rs`，升级时的改写 `src/upgrade.rs`（ADR 067 第 1 期从 `kotone-core` 搬来）；桌面端 `apps/desktop/src-tauri/src/automation/` |
 | 插件 | 每个插件 `plugins/<id>/`（清单 `plugin.toml`、`src/`、页面 `ui/`、文案 `messages/`、测试 `e2e/`）；插件契约 `crates/kotone-plugin-api`；宿主 `apps/desktop/src-tauri/src/plugins/plugins.rs`、`plugins_cmd.rs`；第三方插件 `crates/kotone-plugin/src/host/third_party/`（由插件桥的新宿主起，ADR 065 第 5 期）、外壳 `plugins/host/third_party.rs`、`plugins/host/mcp_servers_cmd.rs` |

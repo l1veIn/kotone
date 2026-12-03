@@ -48,7 +48,6 @@ pub struct SharedState {
     settings_load_warning: Mutex<Option<String>>,
     pub orchestrator: Arc<Orchestrator>,
     pub engines: Arc<EngineRegistry>,
-    pub processors: Arc<kotone_core::postprocess::ProcessorRegistry>,
     pub connections: Arc<dyn ConnectionResolver>,
     pub secrets: Arc<dyn SecretStore>,
     /// 发到游戏的唯一入口和那一把输入锁（ADR 041，`game_chat.rs`）：全进程只有这一份。
@@ -151,7 +150,16 @@ pub fn run() {
                         &mut settings.game_methods,
                         plugins::game_library::library::chat_method_id,
                     );
-                    (secrets_moved | voice_changed | !retired.is_empty(), retired)
+                    // 0.1 的文字处理、识别记录（ADR 070 第 1 期搬进语音输入插件）：换成插件的设置，以前的记录复制一份进插件
+                    let (voice_input_changed, voice_input_notes) = plugins::voice_input::upgrade(
+                        settings,
+                        &kotone_core::settings::kotone_dir(),
+                    );
+                    let changed =
+                        secrets_moved | voice_changed | !retired.is_empty() | voice_input_changed;
+                    let mut notes = retired;
+                    notes.extend(voice_input_notes);
+                    (changed, notes)
                 },
             );
             match upgraded {
@@ -212,18 +220,10 @@ pub fn run() {
             let mut registry = EngineRegistry::new();
             kotone_stt::register_builtin(&mut registry);
             let engines = Arc::new(registry);
-            let mut processor_registry = kotone_core::postprocess::ProcessorRegistry::new();
             let secrets: Arc<dyn SecretStore> = Arc::new(kotone_ai::secrets::KeyringSecretStore);
             let connections: Arc<dyn ConnectionResolver> = Arc::new(
                 kotone_ai::secrets::SecretBackedResolver::new(settings.clone(), secrets.clone()),
             );
-            if let Err(error) = kotone_postprocess::register_with_connections(
-                &mut processor_registry,
-                connections.clone(),
-            ) {
-                return Err(Box::<dyn std::error::Error>::from(error));
-            }
-            let processors = Arc::new(processor_registry);
             let emitter: Arc<dyn Emitter> = Arc::new(HearingEmitter {
                 app: app.handle().clone(),
             });
@@ -325,7 +325,6 @@ pub fn run() {
                 settings_load_warning: Mutex::new(settings_load_warning),
                 orchestrator: orchestrator.clone(),
                 engines,
-                processors,
                 connections,
                 secrets,
                 game_chat,
@@ -453,12 +452,10 @@ pub fn run() {
             log_frontend_error,
             get_startup_options,
             get_settings,
-            list_post_processors,
             list_connection_presets,
             list_connections,
             upsert_connection,
             delete_connection,
-            test_post_processing,
             get_settings_load_warning,
             update_settings,
             list_audio_devices,

@@ -158,7 +158,8 @@ pub const RENAMED_TOOLS: &[(&str, &str)] = &[
     ("companion.read_chat", "game_chat.read"),
 ];
 
-/// 删掉了、不会再回来的本体工具（ADR 069 第 4 期：游戏中心的 `game.*`、游戏配置的 `profiles.*`）：（旧名，现在去哪儿）。
+/// 删掉了、不会再回来的本体工具（ADR 069 第 4 期：游戏中心的 `game.*`、游戏配置的 `profiles.*`；ADR 070 第 1 期：识别记录的
+/// `history.*`、文字处理的 `postprocess.*`，搬进了语音输入插件）：（旧名，现在去哪儿）。
 /// 和插件关着、第三方插件还没连上不一样（那些下次启动可能就有了）：绑了它们的热键升级时去掉、记一笔“这个工具没了”
 /// （`kotone_script::upgrade::two_kinds_of_hotkeys`），玩家存下的程序里调它们的记一笔（`AutomationLibrary::rename_events`）。
 /// 参数和结果都不一样，不自动改成新工具。
@@ -172,6 +173,17 @@ pub const REMOVED_TOOLS: &[(&str, &str)] = &[
     ("profiles.list", "游戏库插件（左侧栏「游戏库」）"),
     ("profiles.save", "游戏库插件（左侧栏「游戏库」）"),
     ("profiles.delete", "游戏库插件（左侧栏「游戏库」）"),
+    ("history.list", "语音输入插件的 voice-input.records"),
+    (
+        "history.delete",
+        "语音输入插件的 voice-input.records.delete",
+    ),
+    ("history.clear", "语音输入插件的 voice-input.records.clear"),
+    (
+        "postprocess.processors",
+        "语音输入插件的 voice-input.status",
+    ),
+    ("postprocess.test", "语音输入插件的 voice-input.try"),
 ];
 
 /// 这个工具删掉了的话，现在去哪儿（[`REMOVED_TOOLS`]）。
@@ -185,7 +197,12 @@ pub fn removed_tool(name: &str) -> Option<&'static str> {
 /// 删掉了的工具那一笔怎么说（热键表里的、程序里的都用它）。
 pub fn removed_tool_note(name: &str) -> Option<String> {
     removed_tool(name).map(|now| {
-        format!("{name} 这个工具没了（Kotone 0.2.0 删了游戏中心和游戏配置；现在是{now}）")
+        let why = if name.starts_with("history.") || name.starts_with("postprocess.") {
+            "把文字处理和识别记录挪进了语音输入插件"
+        } else {
+            "删了游戏中心和游戏配置"
+        };
+        format!("{name} 这个工具没了（Kotone 0.2.0 {why}；现在是{now}）")
     })
 }
 
@@ -655,6 +672,26 @@ mod tests {
             serde_json::json!({"key": "F7", "tool": "game_chat.read"})
         );
         assert_eq!(&bindings[1..], &before[1..]);
+    }
+
+    /// ADR 070 第 1 期：识别记录、文字处理的本体工具删了，绑了它们的热键、程序里调它们的照样记一笔，说去语音输入插件。
+    #[test]
+    fn voice_input_tools_moved_into_the_plugin_are_removed_tools() {
+        for (old, now) in [
+            ("history.list", "voice-input.records"),
+            ("history.delete", "voice-input.records.delete"),
+            ("history.clear", "voice-input.records.clear"),
+            ("postprocess.processors", "voice-input.status"),
+            ("postprocess.test", "voice-input.try"),
+        ] {
+            assert!(removed_tool(old).unwrap().ends_with(now), "{old}");
+            let note = removed_tool_note(old).unwrap();
+            assert!(note.contains("挪进了语音输入插件"), "{note}");
+            assert!(!note.contains("游戏中心"), "{note}");
+        }
+        assert!(removed_tool_note("game.focus")
+            .unwrap()
+            .contains("删了游戏中心"));
     }
 
     /// ADR 069 第 4 期（审查 5）：绑了删掉的工具的热键各记一笔“这个工具没了”（键、现在去哪儿、热键还在但按不了）；别的不记。

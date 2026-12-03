@@ -194,9 +194,6 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `elevation.restart` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
 | `autostart.status` | 只读 | 伙伴、自动化 `tool()` | 地基 |
 | `autostart.set` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
-| `history.list` | 只读 | 伙伴、自动化 `tool()` | 地基 |
-| `history.delete` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
-| `history.clear` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
 | `diagnostics.export` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
 | `diagnostics.clear` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
 | `app.resources` | 只读 | 伙伴、自动化 `tool()` | 地基 |
@@ -208,8 +205,6 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `roles.update` | 动本机 | 伙伴、自动化 `tool()` | 伙伴 |
 | `roles.delete` | 动本机 | 伙伴、自动化 `tool()` | 伙伴 |
 | `app.restart` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
-| `postprocess.processors` | 只读 | 伙伴、自动化 `tool()` | 地基（暂放，ADR 070） |
-| `postprocess.test` | 对外 | 伙伴、自动化 `tool()` | 地基（暂放，ADR 070） |
 | `companion.status` | 只读 | 伙伴、自动化 `tool()` | 伙伴 |
 | `game_chat.read` | 只读 | 伙伴、自动化 `tool()` | 地基 |
 | `companion.check` | 对外 | — | 伙伴 |
@@ -235,7 +230,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `game_chat.send` | 对外 | 伙伴 | 地基 |
 <!-- 生成的表到这里 -->
 
-除 `ocr.recognize`、`postprocess.test` 与 `game_chat.read` / `companion.check` 外所有工具 `dataEgress` 为 `none`：数据只在本机进程间传递（模型下载只从下载源取文件，不上传用户数据）。`ocr.recognize` 为 `backend-dependent`：选用本地后端时不外发，选用在线后端时只上传所选产物的 PNG（见 §8）。`postprocess.test` 为 `connection-dependent`：流程里的在线步骤会把样例文本发给其配置的连接。
+除 `ocr.recognize` 与 `game_chat.read` / `companion.check` 外所有工具 `dataEgress` 为 `none`：数据只在本机进程间传递（模型下载只从下载源取文件，不上传用户数据）。`ocr.recognize` 为 `backend-dependent`：选用本地后端时不外发，选用在线后端时只上传所选产物的 PNG（见 §8）。语音输入插件的 `voice-input.polish` / `translate`，和开着润色、翻译时的 `voice-input.process` / `try`，会把文字发给伙伴用的那条 API 连接（以前本体的 `postprocess.test` 是 `connection-dependent`，ADR 070 第 1 期搬进了插件）。
 
 | 工具 | 参数 | 结果要点 |
 | --- | --- | --- |
@@ -326,6 +321,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | 工具 | 参数 | 结果要点 |
 | --- | --- | --- |
 | `game-library.find`、`game-library.launch`、`game-library.close`、`game-library.focus`、`game-library.update`、`game-library.state`、`game-library.export`、`game-library.import`、`game-library.channel.next` | 见各工具的 `inputSchema` | 游戏库插件（内置插件，ADR 069）的工具：找本机装了的游戏、打开、请求关闭、切到前台、去更新、现在在玩什么、导出 / 导入一个游戏、切聊天频道。ADR 069 第 4 期以前本体的 `game.list` / `focus` / `launch` / `installed` / `state` / `close` 删了，由它们接替；参数用游戏 id（`lol`、`cs2`……）或 `game-library.find` 给的已安装游戏 id。副作用照插件登记（打开、去更新 `launches-program`，关 `closes-program`，切前台 `focuses-window`） |
+| `voice-input.filter`、`voice-input.polish`、`voice-input.translate`、`voice-input.process`、`voice-input.mark`、`voice-input.try`、`voice-input.status`、`voice-input.records`、`voice-input.records.delete`、`voice-input.records.clear` | 见各工具的 `inputSchema` | 语音输入插件（内置插件，ADR 070）的工具：屏蔽词、润色（`text`、可选 `style`）、翻译（`text`、可选 `to`）各做一步；`process` 照插件设置跑 屏蔽词 → 润色 → 翻译（可选 `steps` 只跑这几步；“失败时停止”的一步失败整次失败，“继续”的保留上一步的字接着做；没有 Key 时润色、翻译跳过），记一条识别记录、回记录 id，`mark` 记下它发没发出去；`try` 试一句（不记录）；`status` 现在的流程和 Key 好没好；`records` / `records.delete` / `records.clear` 看、删识别记录（内容是玩家说过的话，属于隐私数据；删的默认先问）。润色、翻译用伙伴的那条 API 连接，没有 Key 时报清楚的错。ADR 070 第 1 期以前本体的 `history.list` / `delete` / `clear`（识别记录）和 `postprocess.processors` / `test`（文字处理）删了，由它们接替 |
 | `kotone.state` | 无 | 地基的“现在的状态”（ADR 058，只读，伙伴、自动化、外部 Agent 都能用）：`playing`（现在在跑的游戏，照游戏库插件的状态记：`game`、`focused`、`phase`、`match`、`sinceUnixMs`）、`hearing`（`ready`，谁在听 `listening`：`{by: wake}` 唤醒词、`{by: companion, session, app}` 某段对话在听某个程序、`{by: automation, who}` 自动化在“听一句”（`who` 是“自动化：名字”））、`working`（谁在干活，ADR 064 以前是空的）、`plugins`（插件的状态和数据源，ADR 065 以前是空的）。游戏的细节看游戏库插件的 `game-library.state` |
 | `game.look` | `zoom`（可选，`[x0, y0, x1, y1]`） | 看前台游戏：只截游戏窗口客户区，按 Anthropic computer use 的规则缩放（长边 ≤ 1280、约 115 万像素，不放大），文字识别出的每一行框出来并编号（OmniParser 的标签样式）。返回 `observationId`、`screenshot {width, height}`（`game.act` 的坐标系）、`window {title, process, width, height}`、`elements [{id, text, box}]`、`image {mimeType: image/jpeg, base64, width, height}`；没有可用的文字识别模型时照样给截图，附 `ocr` 说明。`zoom` 是上一张完整截图里的区域，从原分辨率裁剪放大，元素和之后的坐标仍用完整截图的坐标系。前台是 Kotone 自己、独占全屏（纯色画面）时报错。结果是屏幕数据（不可信）。副作用 `captures-screen` |
 | `game.act` | `observationId`、`actions`（1–20 步） | 一步一步操作游戏。`observationId` 必须是最近一次 `game.look` 的；动作名与参数照抄 Anthropic computer use：`left_click` / `right_click` / `middle_click` / `double_click` / `triple_click`（`coordinate [x, y]` 或 `element` 编号，`text` = 点击时按住的修饰键）、`left_click_drag`（`start_coordinate`、`coordinate`）、`mouse_move`、`left_mouse_down` / `left_mouse_up`、`scroll`（`scroll_direction`、`scroll_amount`）、`type`（`text`，50 字一组）、`key`（`text` 如 `i`、`ctrl+s`、`Return`，`repeat`）、`hold_key` / `wait`（`duration` 秒 ≤ 10，一次合计 ≤ 20），游戏补充 `key_down` / `key_up`、`mouse_move_by`（`dx`、`dy` 相对移动，转视角）。规则照抄 dsh-computer-use-win `batch`：先校验整份计划；按顺序执行，第一处失败就停，后面的记 `Not executed: an earlier action failed.`；每步前检查停止（操作期间玩家按 Esc——这个 Esc 被拦下、不传给游戏；停止热键；语音“停下”；本轮停止；玩家别的键鼠输入**不**会让它停）、游戏在前台（最多等 5 秒）、窗口尺寸没变；点被别的程序窗口盖住时不点。结果 `{sent, total, results [{index, action, status sent/failed/stopped/not_executed, message}], stopReason?（cancelled / window_changed / window_closed / not_foreground / point_covered / action_failed / timed_out：这一批拿着键盘鼠标比上限久、超时被收回，按着的已经松开）, hint, look}`：只说动作已发出，结尾自动再看一眼（玩家叫停时不看）。游戏配置不允许自动化输入或“让琴音操作”为不允许、自动化程序正在运行时拒绝（在跑的程序自己 `tool("game.act")` 时，只有这一次执行不挡它自己：ADR 060 第 3 期起程序里能调，照权限表判，默认要在「自动化」页允许，游戏不许操作时拒；写了它的程序按用到游戏窗口算；程序只拿到 `{status, sent, total, stopReason}`，不给结尾那一眼和 observationId，没成只给固定说法）。期限：调用时传 `timeoutMs`（建议 30000）。副作用 `sends-game-input` |
@@ -436,8 +432,6 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `elevation.status` | 无 | 是否已提权、能否提权、前台游戏是否以管理员运行 / 独占全屏 |
 | `elevation.restart` | 无 | 先返回 `status=restarting`，再弹系统 UAC：用户同意后本实例退出、新的提权实例接替（新 `instanceId`，用 `app status` 重连）；拒绝则发布 `elevation.restart.failed`，本实例继续运行 |
 | `autostart.status` / `autostart.set` | 无 / `enabled` | 开机自启（真实的 HKCU Run 项） |
-| `history.list` | 可选 `limit`（1-1000，默认 50） | `records[]`（新的在前）、`total`、`truncated`——内容是用户说过的话，属于隐私数据 |
-| `history.delete` / `history.clear` | `sessionId`+`ts` / 无 | 删除单条（幂等）/ 清空（含录音）；历史页自动刷新 |
 | `diagnostics.export` | 可选 `window`（`24h`/`7d`/`all`） | 脱敏诊断 ZIP 的 `path`（`<KOTONE_HOME>/exports/`），不含识别文字、音频与热词 |
 | `diagnostics.clear` | 可选 `stopRecording` | 清除本地流程事件与 `kotone.log` |
 | `app.resources` | 无 | CPU 与内存占用 |
@@ -447,8 +441,6 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `roles.create` / `roles.update` | `name` 等 / `id`+`patch` | 新建 / 修改角色：`name`、`summary`、`voice`、`wake {text, readings}`（3–8 个汉字，多音字的读音）、`greeting`、`soul`；头像只能由用户在设置页上传 |
 | `roles.delete` | `id` | 删除自己建的角色（内置的改回默认）；删的是当前角色就换回琴音 |
 | `app.restart` | 无 | 先返回 `status=restarting`，再走正常退出流程后重启（同一用户，不弹 UAC；新 `instanceId`）。用于 `effects.restartApp` 不为空时 |
-| `postprocess.processors` | 无 | 已注册的文字处理模块与配置 schema |
-| `postprocess.test` | `text`、可选 `pipeline` | 逐步输入输出与耗时；不发送、不记录 |
 
 典型的首次引导（替代引导页）：`models.list` → 问用户模型放哪（`models.dir.set`）→ `models.download` 并等 `model.download.finished` → `models.activate` → `audio.devices` 选麦克风 → `hotkeys.conflicts` 后用 `settings.update` 设热键与交互模式 → 需要在线能力时 `connections.presets` / `connections.upsert`（向用户要 key）→ `input.check`、`elevation.status`（游戏以管理员运行时 `elevation.restart`）→ `hearing.load`（本地识别）→ `settings.update {"ui": {"firstRunCompleted": true}}`。
 

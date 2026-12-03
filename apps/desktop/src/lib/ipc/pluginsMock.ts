@@ -5,7 +5,8 @@
  * 游戏语音（默认关）的驱动、默认麦克风是模拟的（gameVoiceMock.ts）；放歌（默认开）是模拟的网易云和播放器（musicMock.ts），
  * 状态照真的作为插件事件发出（[`subscribe`]）；同传（默认开）的“开始 / 停止”只模拟她的耳朵在不在听（interpreterMock.ts）。
  * 游戏库（走插件桥的内置插件，ADR 069 第 4 期）的清单、工具和页面照插件 crate（plugins/game-library/ui/mock.ts），列表里多一个
- * `bridge`（翻译、页面、是不是游戏库），和桌面端 `builtin::describe` 一样。
+ * `bridge`（翻译、页面、是不是游戏库），和桌面端 `builtin::describe` 一样。语音输入（ADR 070 第 1 期，也走插件桥）同样照它自己的
+ * plugins/voice-input/ui/mock.ts：识别记录、文字处理两页。
  */
 import lolZh from "../../../../../plugins/lol/messages/zh-CN.json";
 import gameVoiceZh from "../../../../../plugins/game-voice/messages/zh-CN.json";
@@ -20,6 +21,9 @@ import { interpreterCall } from "./interpreterMock";
 import { cs2Call, cs2Manifest, cs2Tools } from "$plugins/cs2/ui/mock";
 import { genshinCall, genshinManifest, genshinTools } from "$plugins/genshin/ui/mock";
 import { GAME_LIBRARY_PAGE, gameLibraryBridge, gameLibraryCall, gameLibraryManifest, gameLibraryTools } from "$plugins/game-library/ui/mock";
+import {
+  VOICE_INPUT_PAGES, voiceInputBridge, voiceInputCall, voiceInputManifest, voiceInputSettingsForm, voiceInputTools,
+} from "$plugins/voice-input/ui/mock";
 import { musicCall, pluginTurnedOff as musicTurnedOff, subscribe as subscribeMusic } from "./musicMock";
 import { findSamplePlayer, sampleGame, sampleHistory, sampleMatch, samplePlayer, type SamplePhase } from "./lolMock";
 import {
@@ -268,6 +272,7 @@ const TOOLS: Record<string, MockTool[]> = {
   cs2: cs2Tools,
   genshin: genshinTools,
   "game-library": gameLibraryTools,
+  "voice-input": voiceInputTools,
   interpreter: [
     { name: "interpreter.status", needs: [], visibility: ["app"], page: null },
     { name: "interpreter.start", needs: [], visibility: ["app"], page: null },
@@ -276,7 +281,26 @@ const TOOLS: Record<string, MockTool[]> = {
   ],
 };
 
-const MANIFESTS: PluginManifest[] = [lol, cs2Manifest, genshinManifest, gameVoice, music, interpreter, gameLibraryManifest];
+const MANIFESTS: PluginManifest[] = [lol, cs2Manifest, genshinManifest, gameVoice, music, interpreter, gameLibraryManifest, voiceInputManifest];
+
+/** 走插件桥的内置插件：`plugins_list` 里多出来的 `bridge`（和桌面端 `builtin::describe` 一样）、它的工具。 */
+const BRIDGED: Record<string, {
+  manifest: PluginManifest;
+  bridge: unknown;
+  call: (tool: string, args: Record<string, unknown>) => PluginToolResult | null;
+  /** 清单里声明了设置的：后端 `plugin_settings_form` 回的那份表单。 */
+  settingsForm?: () => unknown;
+}> = {
+  [gameLibraryManifest.id]: { manifest: gameLibraryManifest, bridge: gameLibraryBridge, call: gameLibraryCall },
+  [voiceInputManifest.id]: { manifest: voiceInputManifest, bridge: voiceInputBridge, call: voiceInputCall, settingsForm: voiceInputSettingsForm },
+};
+
+/** 预览里走插件桥的内置插件自己带的设置表单（插件 id → `{ form }`，`pluginSettings` 的预览当作后端回的）。 */
+export function previewSettingsForms(): Record<string, { form: unknown }> {
+  return Object.fromEntries(
+    Object.entries(BRIDGED).flatMap(([id, b]) => (b.settingsForm ? [[id, { form: b.settingsForm() }]] : [])),
+  );
+}
 
 /** 插件开着没有（设置里写了按设置，没写按清单的默认）。 */
 async function enabled(manifest: PluginManifest): Promise<boolean> {
@@ -302,7 +326,8 @@ export async function listPlugins(): Promise<PluginInfo[]> {
     const config = settings.plugins?.[manifest.id] ?? {};
     const enabled = config.enabled ?? manifest.enabledByDefault;
     const sources = Object.fromEntries(manifest.sources.map((s) => [s.id, enabled && (config.sources?.[s.id] ?? s.enabledByDefault)]));
-    const bridge = manifest.id === gameLibraryManifest.id ? { bridge: structuredClone(gameLibraryBridge) } : {};
+    const bridged = BRIDGED[manifest.id];
+    const bridge = bridged ? { bridge: structuredClone(bridged.bridge) } : {};
     return {
       ...bridge,
       manifest: structuredClone(manifest),
@@ -350,9 +375,10 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
     if (remote) return remote;
     throw new Error(`${plugin}: ${tool}`);
   }
-  if (plugin === gameLibraryManifest.id) {
-    if (!(await enabled(gameLibraryManifest))) throw new Error(`${plugin} is off`);
-    const result = gameLibraryCall(tool, args);
+  const bridged = BRIDGED[plugin];
+  if (bridged) {
+    if (!(await enabled(bridged.manifest))) throw new Error(`${plugin} is off`);
+    const result = bridged.call(tool, args);
     if (result) return result;
     throw new Error(`${plugin}: ${tool}`);
   }
@@ -499,6 +525,10 @@ export async function pluginApp(uri: string, plugin?: string | null): Promise<{ 
     if (!(await enabled(gameLibraryManifest))) throw new Error(`${uri} is off`);
     return { plugin: gameLibraryManifest.id, uri, sandboxUrl: `${await appBase()}/sandbox/game-library/main`, ui: {} };
   }
+  if (uri in VOICE_INPUT_PAGES && (!plugin || plugin === voiceInputManifest.id)) {
+    if (!(await enabled(voiceInputManifest))) throw new Error(`${uri} is off`);
+    return { plugin: voiceInputManifest.id, uri, sandboxUrl: `${await appBase()}/sandbox/voice-input/${VOICE_INPUT_PAGES[uri]}`, ui: {} };
+  }
   if (!uri.startsWith("ui://kotone/")) {
     const remote = await remotePage(uri, plugin);
     if (!remote) throw new Error(`${uri} is not an app`);
@@ -521,6 +551,11 @@ export async function pluginResource(plugin: string, uri: string): Promise<Recor
   if (plugin === gameLibraryManifest.id) {
     if (uri !== GAME_LIBRARY_PAGE) throw new Error(`${plugin} cannot read ${uri}`);
     const text = await (await fetch("/__kotone/app-html/game-library/main")).text();
+    return { uri, mimeType: "text/html;profile=mcp-app", text };
+  }
+  if (plugin === voiceInputManifest.id) {
+    if (!(uri in VOICE_INPUT_PAGES)) throw new Error(`${plugin} cannot read ${uri}`);
+    const text = await (await fetch(`/__kotone/app-html/voice-input/${VOICE_INPUT_PAGES[uri]}`)).text();
     return { uri, mimeType: "text/html;profile=mcp-app", text };
   }
   if (plugin !== "lol") {

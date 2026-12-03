@@ -15,7 +15,6 @@ kotone-core = { path = "crates/kotone-core" }
 kotone-ai = { path = "crates/kotone-ai" }
 kotone-agent = { path = "crates/kotone-agent" }
 kotone-tts = { path = "crates/kotone-tts" }
-kotone-postprocess = { path = "crates/kotone-postprocess" }
 kotone-stt = { path = "crates/kotone-stt" }
 kotone-platform-windows = { path = "crates/kotone-platform-windows" }
 kotone-tools = { path = "crates/kotone-tools" }
@@ -39,6 +38,8 @@ kotone-plugin-genshin = { path = "plugins/genshin" }
 kotone-plugin-cs2 = { path = "plugins/cs2" }
 # 游戏库（ADR 069）：第一个在插件桥上、编进 Kotone 进程内跑的内置插件
 kotone-plugin-game-library = { path = "plugins/game-library" }
+# 语音输入（ADR 070）：文字处理（以前的 kotone-postprocess）和识别记录，走插件桥、在 Kotone 进程内跑
+kotone-plugin-voice-input = { path = "plugins/voice-input" }
 # 桌面端 `kotone.exe <子命令>` 复用 CLI；特性由桌面端按自身特性转发
 kotone-cli = { path = "crates/kotone-cli", default-features = false }
 

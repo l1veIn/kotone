@@ -5,6 +5,7 @@ pub mod agent;
 pub mod connection_check;
 pub mod connections;
 pub mod model_listing;
+pub mod once;
 pub mod secrets;
 pub mod transport;
 pub mod web;

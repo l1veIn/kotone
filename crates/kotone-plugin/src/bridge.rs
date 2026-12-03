@@ -109,6 +109,12 @@ pub mod method {
     pub const DESKTOP_OPEN: &str = "kotone/desktop.open";
     /// 把一个顶层窗口切到前台（最小化的先还原）：[`super::WindowFocusParams`] → `{}`。同上，这一版只给 Kotone 自己带的插件。
     pub const WINDOW_FOCUS: &str = "kotone/window.focus";
+    /// 用玩家给伙伴选的那条 API 连接（她用的模型和 Key）问一次大模型，不带工具、不进她的对话：[`super::ModelChatParams`] →
+    /// [`super::ModelReply`]。第 4 步（ADR 070 第 1 期，语音输入的润色、翻译）加的，和 [`DESKTOP_OPEN`] 一样这一版只给 Kotone
+    /// 自己带的插件、只在工具调用里。没选连接、没存 Key 回 `unavailable`（原因写给玩家看）。
+    pub const MODEL_CHAT: &str = "kotone/model.chat";
+    /// 上面那条连接能不能用（选了、有 Key；不发请求）：`{}` → [`super::ModelStatus`]。同上，只给内置插件、只在工具调用里。
+    pub const MODEL_STATUS: &str = "kotone/model.status";
     /// 用当前角色的声音合成（只在入口回调里能用）：[`super::SynthesizeParams`] → [`super::Synthesized`]。
     pub const VOICE_SYNTHESIZE: &str = "kotone/voice.synthesize";
     /// 伙伴现在在不在出声：`{}` → [`super::CompanionAudible`]。
@@ -454,6 +460,81 @@ pub struct DesktopOpenParams {
     /// 要打开的：程序路径（以引号开头时引号里是程序、后面是参数，例如 `"C:\Riot\RiotClientServices.exe" --launch-product=x`）、
     /// 快捷方式，或启动器链接（`steam://rungameid/570`）。工作目录是程序所在的文件夹。
     pub command: String,
+}
+
+/// `kotone/model.chat` 里的一条消息。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelMessage {
+    /// `system` / `user` / `assistant`。
+    pub role: String,
+    pub content: String,
+}
+
+/// `kotone/model.chat` 的参数（OpenAI 兼容的 chat completions 的一小部分）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelChatParams {
+    /// 至少一条，最多 [`MAX_MODEL_MESSAGES`] 条，加起来最多 [`MAX_MODEL_CHARS`] 个字。
+    pub messages: Vec<ModelMessage>,
+    /// 0 到 2；不给是服务商的默认。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    /// 最多回几个 token（1 到 [`MAX_MODEL_TOKENS`]）；不给是服务商的默认。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+}
+
+/// `kotone/model.chat` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelReply {
+    /// 模型回的字（第一条候选的 `content`，没去空白）。
+    pub text: String,
+}
+
+/// `kotone/model.status` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelStatus {
+    /// 选了连接、存了 Key。
+    pub ready: bool,
+    /// 不能用的原因（给玩家看的一句话）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// `kotone/model.chat` 最多几条消息。
+pub const MAX_MODEL_MESSAGES: usize = 16;
+/// `kotone/model.chat` 的消息加起来最多几个字。
+pub const MAX_MODEL_CHARS: usize = 16_000;
+/// `kotone/model.chat` 的 `maxTokens` 最多多少。
+pub const MAX_MODEL_TOKENS: u32 = 4096;
+
+/// 查 `kotone/model.chat` 的参数：没毛病回 None，有毛病回给插件看的原因。
+pub fn model_params_problem(p: &ModelChatParams) -> Option<&'static str> {
+    if p.messages.is_empty() || p.messages.len() > MAX_MODEL_MESSAGES {
+        return Some("messages 要有 1 到 16 条");
+    }
+    if p.messages
+        .iter()
+        .any(|m| !matches!(m.role.as_str(), "system" | "user" | "assistant"))
+    {
+        return Some("role 只能是 system、user、assistant");
+    }
+    if p.messages
+        .iter()
+        .map(|m| m.content.chars().count())
+        .sum::<usize>()
+        > MAX_MODEL_CHARS
+    {
+        return Some("messages 加起来太长了（最多 16000 个字）");
+    }
+    if p.temperature.is_some_and(|t| !(0.0..=2.0).contains(&t)) {
+        return Some("temperature 要在 0 到 2 之间");
+    }
+    if p.max_tokens.is_some_and(|t| t == 0 || t > MAX_MODEL_TOKENS) {
+        return Some("maxTokens 要在 1 到 4096 之间");
+    }
+    None
 }
 
 /// `kotone/window.focus` 的参数。

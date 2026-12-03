@@ -914,7 +914,8 @@ mod tests {
         assert!(by("kotone_screen_capture").get("_meta").is_none());
     }
 
-    /// 058 快照以后删掉的工具（MCP 名字）：ADR 069 第 3 期的复盘，第 4 期的游戏中心和游戏配置。
+    /// 058 快照以后删掉的工具（MCP 名字）：ADR 069 第 3 期的复盘，第 4 期的游戏中心和游戏配置；ADR 070 第 1 期的识别记录和
+    /// 文字处理（语音输入插件的 `voice-input.records*` / `status` / `try` 接替，插件的工具由桌面宿主加，这里的目录里没有）。
     const REMOVED_SINCE_058: &[&str] = &[
         "kotone_profiles_list",
         "kotone_profiles_save",
@@ -926,6 +927,11 @@ mod tests {
         "kotone_game_close",
         "kotone_game_installed",
         "kotone_game_state",
+        "kotone_history_list",
+        "kotone_history_delete",
+        "kotone_history_clear",
+        "kotone_postprocess_processors",
+        "kotone_postprocess_test",
     ];
 
     /// ADR 058 第 1 期的快照：MCP 列出来的工具（名字、参数、`_meta`，说明只存指纹）登记进能力目录前后一样，只多了
@@ -1157,7 +1163,11 @@ mod tests {
         assert_eq!(text.matches(now).count(), 1, "069 第 4 期那一句");
         listed[status]["description"] = json!(text.replace(now, then));
         // ADR 069 第 4 期审查 4：说明里删掉的工具名换成了游戏库插件的工具、各插件的清单（桌面端的快照测试同样还原）
-        for (tool, now, was) in kotone_core::catalog::host::REWORDED_IN_069_4 {
+        // ADR 070 第 1 期：settings.get 的说明里不再列文字处理、识别记录（REWORDED_IN_070_1，桌面端的快照测试同样还原）
+        for (tool, now, was) in kotone_core::catalog::host::REWORDED_IN_069_4
+            .iter()
+            .chain(kotone_core::catalog::host::REWORDED_IN_070_1)
+        {
             let Some(at_tool) = listed.iter().position(|t| t["name"] == mcp_name(tool)) else {
                 continue;
             };

@@ -75,7 +75,7 @@ Everything the onboarding wizard and settings window can do is a tool, using the
 7. `input.check` and `elevation.status`: if the game runs as administrator, Kotone must too — tell the user, then `elevation.restart` (Windows shows a UAC prompt; on accept Kotone restarts with a new instance id, so reconnect with `app status`; a refusal arrives as `elevation.restart.failed`).
 8. `hearing.load` (local recognition only; online recognition is ready as soon as its key is set), then `settings.update {"patch": {"ui": {"firstRunCompleted": true}}}` so the wizard does not appear again.
 
-`settings.describe {"query": "…"}` explains each field (path, meaning, allowed values, where it is in the UI, how it takes effect) — look fields up there instead of guessing. `settings.get` shows everything; `settings.update` deep-merges a partial `patch` (it rejects `connections` and `models.dir` — use the dedicated tools) and returns `effects`: when `restartVoice` is true or `restartApp` is non-empty, tell the user and ask before `hearing.load` (reloads the local recognition model) / `app.restart`. Also available: `speech.status` / `speech.model.download` (Kokoro voice package), `wake.status` / `wake.model.download` (voice wake-up: download the model, then `settings.update {"patch": {"assistant": {"wake": {"enabled": true}}}}` — it keeps the microphone open, so ask first), `autostart.status` / `autostart.set`, `history.list` / `history.delete` / `history.clear` (what the user dictated — private), `diagnostics.export` (redacted ZIP path) / `diagnostics.clear`, `app.resources`, `postprocess.processors` / `postprocess.test`. Ask before destructive or system-level changes (clearing history, deleting models, autostart, elevation).
+`settings.describe {"query": "…"}` explains each field (path, meaning, allowed values, where it is in the UI, how it takes effect) — look fields up there instead of guessing. `settings.get` shows everything; `settings.update` deep-merges a partial `patch` (it rejects `connections` and `models.dir` — use the dedicated tools) and returns `effects`: when `restartVoice` is true or `restartApp` is non-empty, tell the user and ask before `hearing.load` (reloads the local recognition model) / `app.restart`. Also available: `speech.status` / `speech.model.download` (Kokoro voice package), `wake.status` / `wake.model.download` (voice wake-up: download the model, then `settings.update {"patch": {"assistant": {"wake": {"enabled": true}}}}` — it keeps the microphone open, so ask first), `autostart.status` / `autostart.set`, the voice input plugin's `voice-input.records` / `voice-input.records.delete` / `voice-input.records.clear` (what the user dictated — private), `diagnostics.export` (redacted ZIP path) / `diagnostics.clear`, `app.resources`, and its text processing `voice-input.status` / `voice-input.try` (blocklist, polish, translate; polish and translate use the companion's AI connection). Ask before destructive or system-level changes (clearing history, deleting models, autostart, elevation).
 
 ## Kotone's built-in agent (琴音) and the companion tools
 
@@ -179,9 +179,6 @@ Generated from Kotone's capability catalog (the tools an external Agent gets, in
 | `elevation.restart` | local | false |
 | `autostart.status` | read | true |
 | `autostart.set` | local | false |
-| `history.list` | read | true |
-| `history.delete` | local | false |
-| `history.clear` | local | false |
 | `diagnostics.export` | local | false |
 | `diagnostics.clear` | local | false |
 | `app.resources` | read | true |
@@ -193,8 +190,6 @@ Generated from Kotone's capability catalog (the tools an external Agent gets, in
 | `roles.update` | local | false |
 | `roles.delete` | local | false |
 | `app.restart` | local | false |
-| `postprocess.processors` | read | true |
-| `postprocess.test` | external | false |
 | `companion.status` | read | true |
 | `game_chat.read` | read | true |
 | `companion.check` | external | false |

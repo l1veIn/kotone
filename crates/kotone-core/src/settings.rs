@@ -69,9 +69,6 @@ pub struct Settings {
     /// 玩家点「好」或「先不用」、或者在「设置 → 系统」里拨了开关，就记成现在的版本。上面两个“不再提示”只读不再写。
     #[serde(default)]
     pub admin_prompt_revision: u32,
-    /// 识别历史记录（默认 capped/1000 条/不含音频；off = 零开销不记录）
-    #[serde(default)]
-    pub history: crate::history::HistoryConfig,
     /// 桌面壳 UI 状态（首启向导等；缺省合并默认 = 未完成的向导会弹一次）
     #[serde(default)]
     pub ui: UiConfig,
@@ -93,9 +90,6 @@ pub struct Settings {
     /// 识别成热词。X-ASR 等引擎 recognizer 级配置，改后需「停止→启动」重建）
     #[serde(default = "default_hotwords_score")]
     pub hotwords_score: f32,
-    /// STT 最终文本与预览/发送之间的后处理；默认开启内置「屏蔽词」流程。
-    #[serde(default)]
-    pub post_processing: crate::postprocess::PostProcessingConfig,
     /// 后处理在线连接目录（不含 API key）。缺省空列表，旧配置零行为变化。
     #[serde(default)]
     pub connections: Vec<crate::connection::Connection>,
@@ -548,14 +542,12 @@ impl Default for Settings {
             admin_prompt_dismissed: false,
             auto_admin_prompt_dismissed: false,
             admin_prompt_revision: 0,
-            history: crate::history::HistoryConfig::default(),
             ui: UiConfig::default(),
             models: ModelsConfig::default(),
             download: DownloadConfig::default(),
             sound_feedback: SoundFeedbackConfig::default(),
             vad: VadConfig::default(),
             hotwords_score: default_hotwords_score(),
-            post_processing: crate::postprocess::PostProcessingConfig::default(),
             connections: Vec::new(),
             diagnostics: DiagnosticsConfig::default(),
             assistant: crate::assistant::AssistantConfig::default(),
@@ -942,9 +934,7 @@ fn remember_old_active_game(path: &Path, user: &serde_json::Value) {
 fn settings_from_file_json(mut user: serde_json::Value) -> Result<Settings, String> {
     // 以默认值为底、用户配置覆盖，实现缺失字段合并
     let mut merged = serde_json::to_value(Settings::default()).unwrap_or_default();
-    lift_voice_input_json(&mut user);
     park_retired_voice_input_json(&mut user);
-    migrate_legacy_post_processing_json(&mut user);
     migrate_legacy_upgrade_json(&mut user);
     migrate_call_hotkey_json(&mut user);
     migrate_call_idle_json(&mut user);
@@ -968,7 +958,6 @@ fn settings_from_file_json(mut user: serde_json::Value) -> Result<Settings, Stri
     migrate_legacy_engine_ids(&mut settings);
     // 改了名的工具（ADR 058 第 2 期，ADR 072 的对照表）：玩家给旧名字设的权限规则跟到新名字上
     crate::upgrade::settings(&mut settings);
-    settings.post_processing.normalize_active_id();
     // 快捷指令搬进热键表（ADR 040 第 3 期）：表里没有这个 id 的加进去，有的以表为准；再照表写回旧字段
     settings.adopt_quick_messages_on_load();
     settings.sync_hotkey_mirrors();
@@ -1212,27 +1201,25 @@ fn migrate_voice_chat_json(user: &mut serde_json::Value) {
     }
 }
 
-/// 语音输入插件的设置（ADR 038 第 5 步，读旧写新）里还在用的两项：文字处理和识别记录（`postprocess.*` 工具、
-/// `kotone-core::history` 照常用，ADR 070 重写语音输入时搬进新插件）。配置文件里写在 `plugins.voice-input.settings`
-/// 下面；读进来时搬回顶层，程序里仍是 [`Settings`] 上的字段。
-/// 语音输入删掉以后（ADR 056 第 2 期）那里的其余几项（输入条、语音输入自己的几个热键）和顶层的说话键、交互方式
-/// 程序不再读，留在 `plugins.voice-input.settings` 里原样写回，由 ADR 072 升级时处理（[`park_retired_voice_input_json`]）。
-/// 装回旧版本时旧版本找不到这几项，会按它的默认值来（和 `lol.enabled`、`voiceChat`、`music` 搬家一样的代价）。
-pub const VOICE_INPUT_SETTINGS: &[&str] = &["postProcessing", "history"];
 const VOICE_INPUT_PLUGIN: &str = "voice-input";
 
 /// 语音输入删掉以后（ADR 056 第 2 期）程序不再读、但 0.2.0 升级要搬的旧字段（ADR 072 搬迁表“说话键（含方式）和
 /// 频道切换、重发、文字处理的键”那一行，和悬浮窗）。读配置时从顶层原样挪进 `plugins.voice-input.settings`，名字不变，
 /// 只带着走、程序不读；插件设置照原样存，所以每次保存照样写回。ADR 072 从那里搬。
 ///
-/// 这五项 rc.17 自己就存在 `plugins.voice-input.settings` 下面（[`VOICE_INPUT_SETTINGS`] 以前也管它们），顶层的只会是
-/// 0.1.x 写的：那里已经有了，以那里为准。
+/// 这几项 rc.17 自己就存在 `plugins.voice-input.settings` 下面，顶层的只会是 0.1.x 写的：那里已经有了，以那里为准。
+///
+/// 文字处理（`postProcessing`）和识别记录（`history`）的设置 ADR 070 第 1 期搬进了语音输入插件（`plugins/voice-input`），本体
+/// 不再读：以前它们读的时候搬回顶层、存的时候寄存回去；现在和这几项一样只带着走，语音输入插件升级时换成它自己的设置字段、
+/// 去掉这两个旧键（`kotone_plugin_voice_input::upgrade`，外壳启动时调）。
 pub const RETIRED_VOICE_INPUT_IN_PLUGIN: &[&str] = &[
     "overlay",
     "channelCycleHotkey",
     "resendLastHotkey",
     "togglePostProcessingHotkey",
     "cyclePostProcessingHotkey",
+    "postProcessing",
+    "history",
 ];
 /// 这三项（说话键和它的方式、交互方式、旧的自动发送）rc.17 一直写在顶层：顶层有就以顶层为准（装回 rc.17 改过的也算数）。
 pub const RETIRED_VOICE_INPUT_AT_TOP: &[&str] = &["hotkey", "interactionMode", "autoSend"];
@@ -1271,93 +1258,6 @@ pub fn park_retired_voice_input_json(user: &mut serde_json::Value) {
             settings.insert(key.to_string(), value);
         } else {
             settings.entry(key.to_string()).or_insert(value);
-        }
-    }
-}
-
-/// 读：`plugins.voice-input.settings` 里有的搬回顶层（新位置为准，盖过旧版本写的同名顶层字段）；
-/// 没有的用顶层的旧字段。
-pub fn lift_voice_input_json(user: &mut serde_json::Value) {
-    let Some(object) = user.as_object_mut() else {
-        return;
-    };
-    let lifted: Vec<(String, serde_json::Value)> = object
-        .get_mut("plugins")
-        .and_then(|p| p.get_mut(VOICE_INPUT_PLUGIN))
-        .and_then(|p| p.get_mut("settings"))
-        .and_then(|s| s.as_object_mut())
-        .map(|settings| {
-            VOICE_INPUT_SETTINGS
-                .iter()
-                .filter_map(|key| settings.remove(*key).map(|v| (key.to_string(), v)))
-                .collect()
-        })
-        .unwrap_or_default();
-    for (key, value) in lifted {
-        object.insert(key, value);
-    }
-}
-
-/// 写：顶层的这几项搬进 `plugins.voice-input.settings`（插件自己的其余设置、开关不动）。
-pub fn stash_voice_input_json(value: &mut serde_json::Value) {
-    let Some(object) = value.as_object_mut() else {
-        return;
-    };
-    let moved: Vec<(&str, serde_json::Value)> = VOICE_INPUT_SETTINGS
-        .iter()
-        .filter_map(|key| object.remove(*key).map(|v| (*key, v)))
-        .collect();
-    if moved.is_empty() {
-        return;
-    }
-    let plugins = object
-        .entry("plugins")
-        .or_insert_with(|| serde_json::json!({}));
-    let Some(settings) = plugins
-        .as_object_mut()
-        .map(|p| {
-            p.entry(VOICE_INPUT_PLUGIN)
-                .or_insert_with(|| serde_json::json!({}))
-        })
-        .and_then(|p| p.as_object_mut())
-        .map(|p| p.entry("settings").or_insert_with(|| serde_json::json!({})))
-        .and_then(|s| s.as_object_mut())
-    else {
-        return;
-    };
-    for (key, value) in moved {
-        settings.insert(key.to_string(), value);
-    }
-}
-
-/// 旧配置只有单条 `pipeline`：空流程改种默认屏蔽词；有步骤则收成一条可切换流程。
-fn migrate_legacy_post_processing_json(user: &mut serde_json::Value) {
-    let Some(post) = user.get("postProcessing") else {
-        return;
-    };
-    if post.get("pipelines").is_some() {
-        return;
-    }
-    let enabled = post.get("enabled").and_then(|value| value.as_bool());
-    let legacy = post
-        .get("pipeline")
-        .cloned()
-        .and_then(|value| serde_json::from_value::<crate::postprocess::PipelineConfig>(value).ok());
-    match legacy {
-        Some(pipeline) if !pipeline.steps.is_empty() => {
-            if let Some(post) = user.get_mut("postProcessing") {
-                *post =
-                    serde_json::to_value(crate::postprocess::PostProcessingConfig::with_pipeline(
-                        enabled.unwrap_or(true),
-                        pipeline,
-                    ))
-                    .unwrap_or_else(|_| serde_json::json!({}));
-            }
-        }
-        _ => {
-            if let Some(object) = user.as_object_mut() {
-                object.remove("postProcessing");
-            }
         }
     }
 }
@@ -1477,8 +1377,7 @@ pub fn save_to(path: &Path, settings: &Settings) -> Result<(), String> {
     Ok(())
 }
 
-/// 写进 `config.json` 的样子：只有相对默认值的覆写（ADR 073，[`crate::config::overrides`]），语音输入的两段寄存在插件设置下
-/// （[`stash_voice_input_json`]）。兜底：只存覆写的那份照读配置的路子读回来，和完整的那份读回来不一样（读配置时有迁移看
+/// 写进 `config.json` 的样子：只有相对默认值的覆写（ADR 073，[`crate::config::overrides`]）。兜底：只存覆写的那份照读配置的路子读回来，和完整的那份读回来不一样（读配置时有迁移看
 /// “有没有这一项”，没列进 `PINNED` 的），就整份照旧写，记一笔日志——玩家下次打开看到的一定和现在一样。
 fn file_json(settings: &Settings) -> Result<serde_json::Value, String> {
     file_json_with(settings, crate::config::overrides::prune)
@@ -1491,10 +1390,8 @@ fn file_json_with(
     let full = serde_json::to_value(settings).map_err(|e| format!("序列化配置失败: {e}"))?;
     let defaults =
         serde_json::to_value(Settings::default()).map_err(|e| format!("序列化配置失败: {e}"))?;
-    let mut pruned = prune(&full, &defaults);
-    stash_voice_input_json(&mut pruned);
-    let mut whole = full;
-    stash_voice_input_json(&mut whole);
+    let pruned = prune(&full, &defaults);
+    let whole = full;
     let read_back = |value: &serde_json::Value| {
         settings_from_file_json(value.clone())
             .ok()
@@ -1511,8 +1408,7 @@ fn file_json_with(
     Ok(whole)
 }
 
-/// 比较两份读回来的设置时不算的差别：空的插件条目（`plugins.<id>` 什么都没写，和没有这一条一样——语音输入那两段寄存在
-/// `plugins.voice-input.settings` 下，读的时候搬回顶层，留下一条空的 `voice-input`）。
+/// 比较两份读回来的设置时不算的差别：空的插件条目（`plugins.<id>` 什么都没写，和没有这一条一样）。
 fn comparable(mut value: serde_json::Value) -> serde_json::Value {
     if let Some(plugins) = value
         .get_mut("plugins")
@@ -2232,9 +2128,10 @@ mod tests {
         assert_eq!(s.hotkeys.bindings.len(), 2);
         assert!(!s.admin_prompt_dismissed);
         assert!(!s.auto_admin_prompt_dismissed);
-        assert_eq!(s.history.mode, crate::history::HistoryMode::Capped);
-        assert_eq!(s.history.max_records, 1000);
-        assert!(!s.history.include_audio);
+        // 识别记录、文字处理的设置在语音输入插件里（ADR 070 第 1 期；默认的“保留最近 1000 条、只开屏蔽词”由插件的清单锁着，
+        // `kotone_plugin_voice_input::settings` 的测试）：本体的设置里没有这两项
+        let defaults = serde_json::to_value(&s).unwrap();
+        assert!(defaults.get("history").is_none());
         assert!(!s.ui.first_run_completed);
         assert!(!s.ui.auto_start);
         assert!(
@@ -2244,14 +2141,7 @@ mod tests {
         assert_eq!(s.download.source, DownloadSource::Auto);
         assert_eq!(s.download.gh_proxy, "https://ghfast.top/");
         assert!(s.diagnostics.recording);
-        assert!(s.post_processing.enabled);
-        assert_eq!(s.post_processing.active_pipeline_id, "blocklist");
-        assert_eq!(s.post_processing.pipelines.len(), 1);
-        assert_eq!(s.post_processing.pipelines[0].display_name, "屏蔽词");
-        assert_eq!(
-            s.post_processing.pipelines[0].steps[0].processor_id,
-            "builtin.blocklist-filter"
-        );
+        assert!(defaults.get("postProcessing").is_none());
         assert!(!s.tool_service.enabled, "工具服务必须默认关闭");
     }
 
@@ -2339,8 +2229,11 @@ mod tests {
         );
     }
 
+    /// 以前是 `load_seeds_default_blocklist_pipeline_from_legacy_empty`（读的时候把很老的单条空流程换成默认的屏蔽词流程）：
+    /// 文字处理搬进语音输入插件以后（ADR 070 第 1 期）本体不认它，原样挪进 `plugins.voice-input.settings`，插件升级时恢复默认
+    /// （空的单条流程本来就算默认，不记“变了什么”：`kotone_plugin_voice_input::upgrade` 的测试）。
     #[test]
-    fn load_seeds_default_blocklist_pipeline_from_legacy_empty() {
+    fn load_parks_legacy_empty_post_processing_for_the_voice_input_plugin() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         std::fs::write(
@@ -2349,16 +2242,18 @@ mod tests {
         )
         .unwrap();
         let settings = load_from(&path);
-        assert!(settings.post_processing.enabled);
-        assert_eq!(settings.post_processing.active_pipeline_id, "blocklist");
         assert_eq!(
-            settings.post_processing.pipelines[0].steps[0].processor_id,
-            "builtin.blocklist-filter"
+            settings.plugins["voice-input"].settings["postProcessing"],
+            serde_json::json!({"enabled": false, "pipeline": {"id": "default", "steps": []}})
         );
+        let value = serde_json::to_value(&settings).unwrap();
+        assert!(value.get("postProcessing").is_none(), "顶层不再有");
     }
 
+    /// 以前是 `load_wraps_legacy_custom_pipeline`（很老的单条自定义流程包成可切换的一条）：同上，原样挪给语音输入插件（插件
+    /// 升级时恢复默认、记一笔“变了什么”）。
     #[test]
-    fn load_wraps_legacy_custom_pipeline() {
+    fn load_parks_legacy_custom_pipeline_for_the_voice_input_plugin() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         std::fs::write(
@@ -2375,12 +2270,11 @@ mod tests {
         )
         .unwrap();
         let settings = load_from(&path);
-        assert!(settings.post_processing.enabled);
-        assert_eq!(settings.post_processing.active_pipeline_id, "mine");
-        assert_eq!(settings.post_processing.pipelines.len(), 1);
-        assert_eq!(settings.post_processing.pipelines[0].display_name, "mine");
+        let parked = &settings.plugins["voice-input"].settings["postProcessing"];
+        assert_eq!(parked["enabled"], true);
+        assert_eq!(parked["pipeline"]["id"], "mine");
         assert_eq!(
-            settings.post_processing.pipelines[0].steps[0].processor_id,
+            parked["pipeline"]["steps"][0]["processorId"],
             "mock.append-exclamation"
         );
     }
@@ -2852,7 +2746,7 @@ mod tests {
             let repository = repository.clone();
             workers.push(std::thread::spawn(move || {
                 repository.update(|next| {
-                    next.history.max_records += 1;
+                    next.admin_prompt_revision += 1;
                     Ok(())
                 })
             }));
@@ -2861,42 +2755,43 @@ mod tests {
             worker.join().unwrap().unwrap();
         }
 
-        assert_eq!(shared.read().unwrap().history.max_records, 1016);
-        assert_eq!(load_from(&path).history.max_records, 1016);
+        assert_eq!(shared.read().unwrap().admin_prompt_revision, 16);
+        assert_eq!(load_from(&path).admin_prompt_revision, 16);
     }
 
-    /// 语音输入搬进插件（ADR 038 第 5 步）：旧配置的顶层字段读得进来，保存时写进
-    /// `plugins.voice-input.settings`，再读回来一样；插件自己的开关和别的设置不动。
-    /// 语音输入删掉以后（ADR 056 第 2 期）只剩文字处理和识别记录两项还这样搬。
+    /// 语音输入搬进插件（ADR 038 第 5 步）：旧配置的顶层字段读得进来，保存时写进 `plugins.voice-input.settings`，再读回来一样；
+    /// 插件自己的开关和别的设置不动。ADR 070 第 1 期以后文字处理和识别记录是语音输入插件自己的设置：本体不再读它们，0.1.x
+    /// 顶层的原样挪进插件的设置（带着走，插件升级时换成它自己的字段），再存、再读都在那里。
     #[test]
     fn voice_input_settings_are_read_old_and_written_new() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
+        let post = serde_json::json!({"enabled": false, "activePipelineId": "blocklist", "pipelines": [
+            {"id": "blocklist", "displayName": "我的屏蔽词", "steps": []}
+        ]});
         std::fs::write(
             &path,
             serde_json::json!({
                 "history": {"mode": "off"},
-                "postProcessing": {"enabled": false, "activePipelineId": "blocklist", "pipelines": [
-                    {"id": "blocklist", "displayName": "我的屏蔽词", "steps": []}
-                ]},
+                "postProcessing": post,
                 "plugins": {"voice-input": {"enabled": true, "settings": {"note": "插件自己的"}}}
             })
             .to_string(),
         )
         .unwrap();
         let old = load_from(&path);
-        assert_eq!(old.history.mode, crate::history::HistoryMode::Off);
-        assert!(!old.post_processing.enabled);
-        assert_eq!(old.post_processing.pipelines[0].display_name, "我的屏蔽词");
+        let parked = &old.plugins["voice-input"].settings;
+        assert_eq!(parked["history"], serde_json::json!({"mode": "off"}));
+        assert_eq!(parked["postProcessing"], post);
 
         save_to(&path, &old).unwrap();
         let file: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        for key in VOICE_INPUT_SETTINGS {
-            assert!(file.get(*key).is_none(), "{key} 不再写在顶层");
+        for key in ["history", "postProcessing"] {
+            assert!(file.get(key).is_none(), "{key} 不再写在顶层");
             assert!(
                 file["plugins"]["voice-input"]["settings"]
-                    .get(*key)
+                    .get(key)
                     .is_some(),
                 "{key} 写进插件"
             );
@@ -2908,15 +2803,14 @@ mod tests {
         );
 
         let again = load_from(&path);
-        assert_eq!(again.history.mode, crate::history::HistoryMode::Off);
         assert_eq!(
-            again.post_processing.pipelines[0].display_name,
+            again.plugins["voice-input"].settings["postProcessing"]["pipelines"][0]["displayName"],
             "我的屏蔽词"
         );
-        assert!(again.plugins["voice-input"]
-            .settings
-            .get("history")
-            .is_none());
+        assert_eq!(
+            again.plugins["voice-input"].settings["history"]["mode"],
+            "off"
+        );
     }
 
     /// 新旧两处都有（装回过旧版本又升级）：新位置为准。
@@ -2926,12 +2820,12 @@ mod tests {
             "history": {"mode": "capped"},
             "plugins": {"voice-input": {"settings": {"history": {"mode": "off"}}}}
         });
-        lift_voice_input_json(&mut user);
-        assert_eq!(user["history"]["mode"], "off");
-        assert!(user["plugins"]["voice-input"]["settings"]
-            .as_object()
-            .unwrap()
-            .is_empty());
+        park_retired_voice_input_json(&mut user);
+        assert!(user.get("history").is_none());
+        assert_eq!(
+            user["plugins"]["voice-input"]["settings"],
+            serde_json::json!({"history": {"mode": "off"}})
+        );
     }
 
     #[test]
@@ -2994,10 +2888,14 @@ mod tests {
             .contains("未找到连接"));
     }
 
-    /// 以前的 `save_to`：整份写（ADR 073 以前的完整文件就是这个样子）。
-    fn write_old_full_file(path: &Path, settings: &Settings) {
+    /// 以前的 `save_to`：整份写（ADR 073 以前的完整文件就是这个样子；文字处理和识别记录那时寄存在语音输入插件的设置下，
+    /// `post_processing` 是那一段）。
+    fn write_old_full_file(path: &Path, settings: &Settings, post_processing: serde_json::Value) {
         let mut value = serde_json::to_value(settings).unwrap();
-        stash_voice_input_json(&mut value);
+        value["plugins"]["voice-input"]["settings"] = serde_json::json!({
+            "postProcessing": post_processing,
+            "history": {"mode": "capped", "maxRecords": 1000, "includeAudio": false, "dir": ""}
+        });
         std::fs::write(path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
     }
 
@@ -3077,9 +2975,13 @@ mod tests {
         settings.output.danmaku.font_size = 40;
         settings.output.speech.merge_window_ms = 800;
         settings.tool_service.enabled = true;
-        settings.post_processing.enabled = false;
         settings.plugins.entry("lol".into()).or_default().enabled = Some(false);
-        write_old_full_file(&path, &settings);
+        let post = serde_json::json!({"enabled": false, "activePipelineId": "blocklist", "pipelines": [
+            {"id": "blocklist", "displayName": "屏蔽词", "steps": [{"id": "blocklist-1",
+                "processorId": "builtin.blocklist-filter", "enabled": true, "config": {}, "timeoutMs": 5000,
+                "onError": "required"}]}
+        ]});
+        write_old_full_file(&path, &settings, post.clone());
         let old = read_raw(&path);
         assert!(old.get("vadSilenceMs").is_some(), "旧文件是整份的");
 
@@ -3087,7 +2989,6 @@ mod tests {
         assert_eq!(loaded.hotkey_backend, HotkeyBackend::Llhook);
         assert_eq!(loaded.output.danmaku.font_size, 40);
         assert_eq!(loaded.output.speech.merge_window_ms, 800);
-        assert!(!loaded.post_processing.enabled);
         save_to(&path, &loaded).unwrap();
         let written = read_raw(&path);
         // 只剩覆写
@@ -3119,13 +3020,27 @@ mod tests {
                 .try_fold(&written, |node, part| node.get(part));
             assert!(found.is_some(), "{pinned} 要一直写：{written}");
         }
-        // 文字处理改了一项：整段写（寄存在语音输入插件的设置下）
-        let post = &written["plugins"]["voice-input"]["settings"]["postProcessing"];
-        assert_eq!(post["enabled"], false);
-        assert!(post.get("pipelines").is_some(), "整段写：{post}");
-        let text = std::fs::read_to_string(&path).unwrap();
+        // 以前的文字处理、识别记录：本体不读，原样带着（在语音输入插件的设置下，插件升级时换成它自己的字段）
+        assert_eq!(
+            written["plugins"]["voice-input"]["settings"]["postProcessing"],
+            post
+        );
+        assert_eq!(
+            written["plugins"]["voice-input"]["settings"]["history"]["mode"],
+            "capped"
+        );
+        // 只存覆写的文件小得多（原样带着的语音输入那两段两边一样长，不算：ADR 070 第 1 期以前它们是本体的设置，旧文件里是默认值、
+        // 新文件不写；现在本体不认它们，两边都原样留着）
+        let carried = |file: &serde_json::Value| {
+            let block = serde_json::to_string_pretty(&file["plugins"]["voice-input"]).unwrap();
+            serde_json::to_string_pretty(file).unwrap().len() - block.len()
+        };
+        assert_eq!(
+            old["plugins"]["voice-input"]["settings"],
+            written["plugins"]["voice-input"]["settings"]
+        );
         assert!(
-            text.len() * 3 < serde_json::to_string_pretty(&old).unwrap().len(),
+            carried(&written) * 3 < carried(&old),
             "只存覆写的文件小得多"
         );
 

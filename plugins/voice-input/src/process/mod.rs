@@ -1,20 +1,20 @@
-//! Kotone 后处理器实现 crate。
+//! 文字处理的处理器（以前是 `kotone-postprocess` crate，ADR 070 第 1 期搬进语音输入插件）：屏蔽词（本地）、润色、翻译（经插件桥
+//! 用伙伴的模型，[`Model`]），加两个只给测试、开发用的 mock。都用同一个注册入口（[`crate::pipeline::ProcessorRegistry`]）。
 //!
-//! 内置本地工具与开发态 mock 共用同一注册入口；后续 AI 润色、翻译及在线/本地 API
-//! 适配器继续沿用这套发现与配置字段契约。
+//! 以前润色、翻译自己拿「API 连接」里的一条连接和 Key、自己拼请求；插件只依赖插件桥（ADR 068），现在问宿主
+//! （`kotone/model.chat`：玩家给她选的那条连接），服务商的事留在本体（`kotone_ai::once`）。
 
 use std::sync::Arc;
 
-use kotone_core::connection::ConnectionResolver;
-use kotone_core::postprocess::{ProcessorFactory, ProcessorRegistry};
+use crate::pipeline::{ProcessorFactory, ProcessorRegistry};
 
 pub mod blocklist;
 pub mod client;
-pub mod connections;
 pub mod mock;
-pub mod openai_compat;
-pub mod qwen_mt;
-pub mod secrets;
+pub mod polish;
+pub mod translate;
+
+pub use client::Model;
 
 pub fn builtin_processors() -> Vec<Arc<dyn ProcessorFactory>> {
     vec![
@@ -31,15 +31,16 @@ pub fn register_builtin(registry: &mut ProcessorRegistry) -> Result<(), String> 
     Ok(())
 }
 
-pub fn register_with_connections(
+/// 全部处理器：本地的加上要用模型的润色、翻译（以前是 `register_with_connections`，拿「API 连接」解析器）。
+pub fn register_with_model(
     registry: &mut ProcessorRegistry,
-    connections: Arc<dyn ConnectionResolver>,
+    model: Arc<dyn Model>,
 ) -> Result<(), String> {
     register_builtin(registry)?;
-    registry.register(Arc::new(openai_compat::OpenAiCompatFactory {
-        connections: connections.clone(),
+    registry.register(Arc::new(polish::PolishFactory {
+        model: model.clone(),
     }))?;
-    registry.register(Arc::new(qwen_mt::QwenMtFactory { connections }))?;
+    registry.register(Arc::new(translate::TranslateFactory { model }))?;
     Ok(())
 }
 
@@ -48,7 +49,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    use kotone_core::postprocess::{
+    use crate::pipeline::{
         test_post_processing, NetworkAccess, PipelineConfig, PipelineStepConfig,
         PipelineStepProgress, PostProcessPipeline, PostProcessingConfig, ProcessError,
         ProcessFuture, ProcessingCancelToken, ProcessingContext, ProcessorCategory,
@@ -369,9 +370,6 @@ mod tests {
             .run("你好".into(), &ProcessingContext::default(), cancel)
             .await
             .unwrap_err();
-        assert_eq!(
-            error.kind,
-            kotone_core::postprocess::ProcessErrorKind::Cancelled
-        );
+        assert_eq!(error.kind, crate::pipeline::ProcessErrorKind::Cancelled);
     }
 }

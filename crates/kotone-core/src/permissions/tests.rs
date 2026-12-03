@@ -209,7 +209,10 @@ fn drawing_on_the_screen_is_a_first_tier_output() {
         assert_eq!(table.decide(&program, &request), Decision::Allow, "{name}");
     }
     assert!(matches!(
-        table.decide(&her, &Request::named("history.clear", &["deletes-history"])),
+        table.decide(
+            &her,
+            &Request::named("voice-input.records.clear", &["deletes-history"])
+        ),
         Decision::Ask { .. }
     ));
     assert!(matches!(

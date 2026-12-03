@@ -65,10 +65,10 @@ use tokio_util::sync::CancellationToken;
 use crate::bridge::{
     self, method, CompanionAudible, DesktopOpenParams, Dirs, DownloadParams, EmitParams,
     EmitResult, EntryMeta, ErrorKind, Foreground, HostInfo, InputKeyParams, InputToken,
-    InputTypeParams, InputWaitParams, KeyAction, LocalOcr, MicrophoneState, ScreenOcrParams,
-    SecretName, SecretSetParams, SecretValue, SourceStatusParams, StatePatchParams, StatePutParams,
-    SynthesizeParams, Synthesized, WebWindowCookiesParams, WebWindowOpenParams, WebWindowState,
-    WindowFocusParams,
+    InputTypeParams, InputWaitParams, KeyAction, LocalOcr, MicrophoneState, ModelChatParams,
+    ModelReply, ModelStatus, ScreenOcrParams, SecretName, SecretSetParams, SecretValue,
+    SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams, Synthesized,
+    WebWindowCookiesParams, WebWindowOpenParams, WebWindowState, WindowFocusParams,
 };
 use crate::sdk::PluginServer;
 use crate::state_writes::{Due, Offer, Write};
@@ -109,6 +109,10 @@ pub struct Fake {
     pub settings: serde_json::Map<String, Value>,
     /// [`Fake::settings`] 是照第几版存的（0 = 没存过）。比清单 `[settings] version` 旧就先迁。
     pub settings_version: u32,
+    /// 伙伴的模型（`kotone/model.chat`，只给内置插件）：None = 没选连接、没 Key（`model.chat` 回 `unavailable`，`model.status`
+    /// 回不能用）；`Some(Ok(回答))` 每次都回这句，里面的 `{input}` 换成最后一条 `user` 消息；`Some(Err(原因))` 每次都失败。
+    /// 插件发过的请求在 [`FakeHost::model_calls`]。
+    pub model: Option<Result<String, String>>,
 }
 
 impl Default for Fake {
@@ -129,6 +133,7 @@ impl Default for Fake {
             accepted: false,
             settings: serde_json::Map::new(),
             settings_version: 0,
+            model: None,
         }
     }
 }
@@ -217,6 +222,8 @@ struct Recorded {
     refused: Vec<(String, ErrorKind)>,
     /// 插件经桥打开的程序 / 链接（`desktop.open`）、切到前台的窗口（`window.focus`）。
     desktop: Vec<Desktop>,
+    /// 插件问伙伴的模型的请求（`model.chat`）。
+    model_calls: Vec<ModelChatParams>,
     callback: Option<Callback>,
     /// 这一秒从什么时候起算、发了几件（[`bridge::EVENTS_PER_SECOND`]）。
     window: Option<(std::time::Instant, usize)>,
@@ -670,6 +677,53 @@ impl FakeClient {
                 };
                 self.shared.lock().desktop.push(done);
                 empty()
+            }
+            // 伙伴的模型（第 4 步 ADR 070 第 1 期）：和 Kotone 一样只给内置插件、只在工具调用里；回 Fake::model 设好的
+            method::MODEL_CHAT | method::MODEL_STATUS => {
+                if !fake.builtin {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "用伙伴的模型这一版只给 Kotone 自己带的插件",
+                    ));
+                }
+                if self.shared.tool_calls.load(Ordering::SeqCst) == 0 {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "用伙伴的模型只能在工具调用里（插件自己的后台循环里不行）",
+                    ));
+                }
+                const NO_KEY: &str = "假宿主没有选连接、没有 Key";
+                if request.method == method::MODEL_STATUS {
+                    return reply(match &fake.model {
+                        Some(_) => ModelStatus {
+                            ready: true,
+                            reason: None,
+                        },
+                        None => ModelStatus {
+                            ready: false,
+                            reason: Some(NO_KEY.into()),
+                        },
+                    });
+                }
+                let p: ModelChatParams = params(&request)?;
+                if let Some(why) = bridge::model_params_problem(&p) {
+                    return Err(refuse(ErrorKind::InvalidParams, why));
+                }
+                let input = p
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == "user")
+                    .map(|m| m.content.clone())
+                    .unwrap_or_default();
+                self.shared.lock().model_calls.push(p);
+                match &fake.model {
+                    None => Err(refuse(ErrorKind::Unavailable, NO_KEY)),
+                    Some(Err(why)) => Err(refuse(ErrorKind::Unavailable, why.clone())),
+                    Some(Ok(answer)) => reply(ModelReply {
+                        text: answer.replace("{input}", &input),
+                    }),
+                }
             }
             method::WEB_WINDOW_STATE => reply(WebWindowState { is_open: false }),
             method::WEB_WINDOW_CLOSE => empty(),
@@ -1335,6 +1389,11 @@ impl FakeHost {
     /// 插件写的日志（warning 以上，和 Kotone 一样；按先后）。
     pub fn logs(&self) -> Vec<Logged> {
         self.shared.lock().logs.clone()
+    }
+
+    /// 插件问伙伴的模型的请求（`model.chat`，先后顺序；参数不对的不在里面）。
+    pub fn model_calls(&self) -> Vec<ModelChatParams> {
+        self.shared.lock().model_calls.clone()
     }
 
     /// 插件经桥打开的程序、切到前台的窗口（先后顺序）。

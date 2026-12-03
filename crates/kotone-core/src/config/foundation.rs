@@ -377,14 +377,6 @@ pub const INTERNAL: &[(&str, &str)] = &[
         "assistant.companion.check",
         "测试连接的结果，由“测试连接”写入（只用于显示）",
     ),
-    (
-        "history",
-        "语音输入的识别记录（目录、模式、条数、录音）：语音输入删掉以后（ADR 056）暂时没有页面，ADR 070 重写时回来",
-    ),
-    (
-        "postProcessing",
-        "语音输入的文字处理方案（屏蔽词、润色、翻译）：语音输入删掉以后（ADR 056）暂时没有页面；处理器用 postprocess.processors 查，可用 postprocess.test 试，ADR 070 重写时回来",
-    ),
     ("language", "识别语言，目前只有中文"),
     ("toolService.ocr", "旧字段，保留兼容"),
     ("ui.firstRunCompleted", "首次向导是否完成"),
@@ -1178,6 +1170,9 @@ mod tests {
     /// 迁进配置目录以后删掉的设置：对局复盘的开关（ADR 069 第 3 期：复盘成了游戏库自带的自动化，开关就是那条自动化的开关）。
     /// 当前游戏配置（ADR 069 第 4 期：游戏配置删了，当前在玩的游戏由游戏库的状态回答）。
     const REMOVED_AFTER_073: &[&str] = &["agent.matchRecap", "activeProfileId"];
+    /// 迁进配置目录以后从“只能用专门的工具改 / 内部记录”那张表（`INTERNAL`）里拿掉的：识别记录、文字处理（ADR 070 第 1 期：
+    /// 搬进语音输入插件，成了插件自己的设置 `plugin.voice-input.*`）。
+    const INTERNAL_REMOVED_AFTER_073: &[&str] = &["history", "postProcessing"];
 
     #[test]
     fn describe_is_the_same_as_before_the_registry() {
@@ -1226,7 +1221,19 @@ mod tests {
             .iter()
             .map(|(path, how)| serde_json::json!({"path": path, "how": how}))
             .collect();
-        assert_eq!(before["dedicated"], Value::Array(dedicated));
+        let before_dedicated: Vec<Value> = before["dedicated"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|d| !INTERNAL_REMOVED_AFTER_073.contains(&d["path"].as_str().unwrap()))
+            .cloned()
+            .collect();
+        assert_eq!(
+            before["dedicated"].as_array().unwrap().len() - before_dedicated.len(),
+            INTERNAL_REMOVED_AFTER_073.len(),
+            "拿掉的都在快照里"
+        );
+        assert_eq!(Value::Array(before_dedicated), Value::Array(dedicated));
         assert_eq!(before["playerOnly"], serde_json::json!(PLAYER_ONLY));
         // 说话队列这几项不在设置页上：`settings.describe` 照以前不列（第 2 期的 config.search 能搜到）
         assert!(describe(Some("合并"))

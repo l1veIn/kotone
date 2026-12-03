@@ -3,8 +3,8 @@
 //! **同一个** Tauri 命令函数（校验、落盘、热键重注册、运行时状态推送完全一致）。
 //!
 //! - 参数按工具解析（未知字段 / 类型错误 → `INVALID_ARGUMENTS`）。
-//! - 工具改动设置后发 `kotone://settings-changed`，打开着的设置窗口据此刷新，不会显示过期值；
-//!   历史变更沿用 `kotone://history-updated`。
+//! - 工具改动设置后发 `kotone://settings-changed`，打开着的设置窗口据此刷新，不会显示过期值。（以前识别记录的变更发
+//!   `kotone://history-updated`：ADR 070 第 1 期识别记录搬进语音输入插件，它的页面自己刷新）
 //! - 下载类工具受理即返回，进度与结果经工具事件总线发布（`model.download.*`、
 //!   `speech.model.download.*`）；与设置页共用唯一的下载名额。
 //! - API key 只写：`connections.upsert` 把它交给系统凭据库，任何返回值与日志里都不出现。
@@ -115,19 +115,6 @@ struct EnabledArgs {
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct HistoryListArgs {
-    limit: Option<usize>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct HistoryDeleteArgs {
-    session_id: String,
-    ts: String,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WindowArgs {
     window: Option<String>,
 }
@@ -136,13 +123,6 @@ struct WindowArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ClearDiagnosticsArgs {
     stop_recording: Option<bool>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PostprocessTestArgs {
-    text: String,
-    pipeline: Option<kotone_core::postprocess::PipelineConfig>,
 }
 
 fn settings_snapshot(app: &AppHandle) -> Value {
@@ -175,8 +155,8 @@ fn settings_error(message: String) -> HostError {
     }
 }
 
-/// 地基的委托工具（设置、模型、听、声音、连接、热键、提权、开机启动、历史、诊断、用量、“现在的状态”和共享世界状态表、打开页面、
-/// 看画面操作游戏；文字处理 `postprocess.*` 归语音输入插件，ADR 070 重写以前先放这里）。由 [`super::catalog::invoke_from`]
+/// 地基的委托工具（设置、模型、听、声音、连接、热键、提权、开机启动、诊断、用量、“现在的状态”和共享世界状态表、打开页面、
+/// 看画面操作游戏；识别记录和文字处理 ADR 070 第 1 期搬进了语音输入插件）。由 [`super::catalog::invoke_from`]
 /// 按能力目录里的 `owner` 交过来。
 /// `caller`：谁调的（ADR 059 第 1 期起她和外部 Agent 分得开）：`game.act` 拿输入锁、真按之前照权限表判都照它。
 pub(crate) async fn invoke(
@@ -540,31 +520,6 @@ pub(crate) async fn invoke(
             crate::set_autostart_enabled(enabled)?;
             Ok(json!({"enabled": crate::get_autostart_enabled()}))
         }
-        c::TOOL_HISTORY_LIST => {
-            let HistoryListArgs { limit } = parse(tool, args)?;
-            let limit = limit.unwrap_or(50);
-            if !(1..=1000).contains(&limit) {
-                return Err(HostError::InvalidArguments(
-                    "limit 必须在 1-1000 之间".into(),
-                ));
-            }
-            let mut records = kotone_core::history::list()?;
-            let total = records.len();
-            records.truncate(limit);
-            Ok(json!({"records": records, "total": total, "truncated": total > limit}))
-        }
-        c::TOOL_HISTORY_DELETE => {
-            let HistoryDeleteArgs { session_id, ts } = parse(tool, args)?;
-            kotone_core::history::delete(&session_id, &ts)?;
-            let _ = app.emit("kotone://history-updated", ());
-            Ok(json!({"deleted": true}))
-        }
-        c::TOOL_HISTORY_CLEAR => {
-            let _: NoArgs = parse(tool, args)?;
-            kotone_core::history::clear()?;
-            let _ = app.emit("kotone://history-updated", ());
-            Ok(json!({"cleared": true}))
-        }
         c::TOOL_DIAGNOSTICS_EXPORT => {
             let WindowArgs { window } = parse(tool, args)?;
             if let Some(w) = window.as_deref() {
@@ -614,14 +569,6 @@ pub(crate) async fn invoke(
                 summary["conversation"] = usage::conversation(&id, since);
             }
             Ok(summary)
-        }
-        c::TOOL_POSTPROCESS_PROCESSORS => {
-            let _: NoArgs = parse(tool, args)?;
-            Ok(json!({"processors": crate::list_post_processors(app.state())}))
-        }
-        c::TOOL_POSTPROCESS_TEST => {
-            let PostprocessTestArgs { text, pipeline } = parse(tool, args)?;
-            to_json(crate::test_post_processing(app.state(), text, pipeline).await?)
         }
         // 不打断玩家：界面说直接显示了还是放在右侧栏等玩家点（ui_open.rs）
         c::TOOL_UI_OPEN => crate::ui_open::open(app, &args)

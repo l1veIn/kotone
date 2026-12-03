@@ -1,0 +1,248 @@
+#:schema ../../crates/kotone-plugin/schema/plugin-manifest-0.2.schema.json
+# 语音输入（ADR 070）：文字处理（屏蔽词、润色、翻译）和识别记录。Kotone 自己带的插件，编进 Kotone、在 Kotone 进程里跑（插件桥的
+# 进程内传输），默认开着。第 1 期（第 4 步 2a）只有文字处理的工具、识别记录页和文字处理页；“语音输入”那条自动化（按住说话键说一句、
+# 处理一下、发到游戏聊天）、重发、悬浮窗里的进度是第 2 期（2b）的。
+# 给玩家看的字的英文在 messages/en.json（清单里写的中文就是键）。
+# 润色、翻译经插件桥用伙伴的模型（`kotone/model.chat`：玩家给她选的那条 API 连接，同一个 Key）；没有 Key 时这两步跳过，屏蔽词照常。
+# 工具给她、自动化、外部 Agent（以前本体的 postprocess.processors / postprocess.test、history.list / delete / clear 由这一套接替），
+# 标了 "page" 的这个插件自己的页面也能调；外壳照清单分开给谁（apps/desktop/src-tauri/src/plugins/host/builtin.rs）。
+# 「识别记录」「文字处理」两页（[[pages]]）是这个插件的 MCP App（app/records.html、app/processing.html），在「插件」里点开它看到。
+manifest_version = 2
+kotone = ">=0.2"
+bridge_api = 1
+id = "voice-input"
+name = "语音输入"
+version = "0.2.0"
+description = "把你说的话处理一下：屏蔽脏话、润色、翻译；记下识别过的每一句"
+activation = "always"
+
+[[tools]]
+name = "voice-input.filter"
+title = "屏蔽词"
+description = "Mask blocked words in a text with the voice input blocklist (the player's own CSV when set in the plugin's settings, else the built-in League of Legends zh-CN list): a word with a replacement becomes the replacement, one without becomes * per character. Local, no network, no key. Returns {text, changed}."
+effect = "read"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = { text = { type = "string", minLength = 1, maxLength = 4000, description = "要过滤的文字" } }, required = ["text"] }
+
+[[tools]]
+name = "voice-input.polish"
+title = "润色"
+description = "Rewrite a short spoken sentence with the AI connection the companion uses: removes fillers and obvious recognition errors in the given style, keeps proper nouns. style: one of 少改去口癖 (default), 队友短讯, 猫娘可爱, 诗人, 严谨学术, 商务正式, 幽默段子, 改写成英文, 改写成日文, 改写成韩文, 只纠错 (or their ids default, teammate, cute, poet, academic, business, humor, english, japanese, korean, fix-only); left out = the style in the plugin's settings. Sends the text to that connection; fails with a clear reason when there is no connection or key. Returns {text}."
+effect = "external"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = { text = { type = "string", minLength = 1, maxLength = 4000, description = "要润色的文字" }, style = { type = "string", maxLength = 32, description = "润色风格；不给是设置里选的" } }, required = ["text"] }
+
+[[tools]]
+name = "voice-input.translate"
+title = "翻译"
+description = "Translate a short game chat sentence with the AI connection the companion uses, keeping game terms (to English it uses League of Legends terms: 闪现 → Flash, 打野 → jungle…). to: the target language (English, Japanese, Korean, 英文, 日文, 韩文 or another language name); left out = the language in the plugin's settings. Sends the text to that connection; fails with a clear reason when there is no connection or key. Returns {text}."
+effect = "external"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = { text = { type = "string", minLength = 1, maxLength = 4000, description = "要翻译的文字" }, to = { type = "string", maxLength = 32, description = "翻译成什么语言；不给是设置里选的" } }, required = ["text"] }
+
+[[tools]]
+name = "voice-input.process"
+title = "处理一句话"
+description = "Run the voice input text processing on what the player said and keep a recognition record: the steps on in the plugin's settings in order filter → polish → translate (or exactly steps, in the given order). A step marked 停止，不发送 that fails fails the whole call (nothing should be sent); one marked 继续使用上一步结果 that fails keeps the text from the step before. Polish and translate are skipped without a connection or key (listed in skipped). Returns {text, sourceText, record, steps: [{step, durationMs, outcome, error?}], skipped: [{step, reason}]}; pass record to voice-input.mark after sending."
+effect = "external"
+visible_to = ["companion", "automation", "external"]
+input_schema = { type = "object", additionalProperties = false, properties = { text = { type = "string", minLength = 1, maxLength = 4000, description = "识别出来的原话" }, steps = { type = "array", maxItems = 3, items = { type = "string", enum = ["filter", "polish", "translate"] }, description = "只跑这几步（照给的顺序）；不给是设置里开着的" } }, required = ["text"] }
+
+[[tools]]
+name = "voice-input.mark"
+title = "记下发没发出去"
+description = "Write on a recognition record (the record from voice-input.process) whether it was sent: result sent or failed, receipt the result of sending to the game chat ({ok, reason?, game?: {id, name}, channel?: {id, name}}; its reason becomes the record's error, game and channel show on the records page). Returns {record, outcome}."
+effect = "local"
+visible_to = ["companion", "automation", "external"]
+input_schema = { type = "object", additionalProperties = false, properties = { record = { type = "string", minLength = 1, maxLength = 128, description = "voice-input.process 给的 record" }, result = { type = "string", enum = ["sent", "failed"], description = "发出去了 / 没发出去" }, receipt = { type = "object", description = "发到游戏聊天的回执" } }, required = ["record", "result"] }
+
+[[tools]]
+name = "voice-input.try"
+title = "试一试文字处理"
+description = "Run the voice input text processing on a sample text without sending or recording anything (the steps on in the plugin's settings, or exactly steps). Polish and translate send the text to the companion's AI connection and are skipped without a key. Returns {text, sourceText, durationMs, steps, skipped}."
+effect = "external"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = { text = { type = "string", minLength = 1, maxLength = 4000, description = "试的句子" }, steps = { type = "array", maxItems = 3, items = { type = "string", enum = ["filter", "polish", "translate"] }, description = "只跑这几步（照给的顺序）；不给是设置里开着的" } }, required = ["text"] }
+
+[[tools]]
+name = "voice-input.status"
+title = "文字处理的设置"
+description = "How voice input processes text now: steps [{step, name, on, onError, ...}] in order (filter: blocklist {custom, path, rules}; polish: style; translate: to), keyReady (the companion's AI connection has a key: polish and translate run only then) with reason, and records {mode, max, audio (recordings are kept too)}."
+effect = "read"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = {} }
+
+[[tools]]
+name = "voice-input.records"
+title = "识别记录"
+description = "The recognition records of voice input, newest first: [{sessionId, ts, finalText, sourceText?, processDurationMs?, outcome (processed / sent / error / cancelled), error, game?, channel?, audioFile, ...}], total, truncated. What the player said: private, keep it on this PC."
+effect = "read"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = { limit = { type = "integer", minimum = 1, maximum = 1000, description = "最多几条（默认 50）" } } }
+
+[[tools]]
+name = "voice-input.records.delete"
+title = "删一条识别记录"
+description = "Delete one recognition record (sessionId + ts from voice-input.records) and its recording when no other record uses it. Deleting one that is not there does nothing."
+effect = "local"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = { sessionId = { type = "string", minLength = 1, maxLength = 128 }, ts = { type = "string", minLength = 1, maxLength = 64 } }, required = ["sessionId", "ts"] }
+
+[[tools]]
+name = "voice-input.records.clear"
+title = "清空识别记录"
+description = "Delete every recognition record and recording of voice input."
+effect = "local"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = {} }
+
+[[tools]]
+name = "voice-input.audio"
+title = "一条记录的录音"
+description = "The recording of a recognition record for the records page: {data} (the WAV file as base64), null when there is none."
+effect = "read"
+visible_to = ["page"]
+input_schema = { type = "object", additionalProperties = false, properties = { file = { type = "string", minLength = 1, maxLength = 160, description = "记录的 audioFile" } }, required = ["file"] }
+
+[[tools]]
+name = "voice-input.blocklist"
+title = "默认屏蔽词表"
+description = "The built-in blocklist as CSV for the text processing page to export as a template: {csv, rules}."
+effect = "read"
+visible_to = ["page"]
+input_schema = { type = "object", additionalProperties = false, properties = {} }
+
+# 「识别记录」「文字处理」两页（ADR 070：识别记录页、设置页）：在「插件」里点开「语音输入」看到，上面一排切换
+[[pages]]
+uri = "ui://voice-input/records"
+title = "识别记录"
+
+[[pages]]
+uri = "ui://voice-input/processing"
+title = "文字处理"
+
+# 设置（ADR 066 / 073）：插件页「设置」里 Kotone 照这些字段画表单，也在配置目录里（plugin.voice-input.*）。流程固定是
+# 屏蔽词 → 润色 → 翻译，每一步一个开关；润色、翻译各自写失败时怎么办。
+[settings]
+version = 1
+
+[[settings.groups]]
+id = "processing"
+label = "文字处理"
+description = "按顺序：屏蔽词 → 润色 → 翻译。润色、翻译要 Key（用她的模型），没有 Key 时这两步跳过"
+
+[[settings.groups]]
+id = "records"
+label = "识别记录"
+description = "说过的每一句都记在这台电脑上"
+
+[[settings.fields]]
+id = "filter"
+type = "boolean"
+label = "屏蔽词"
+description = "把脏话换成 *（或者你写的替换词）。在本机做，不用 Key；屏蔽词表读不了时这一句不发"
+default = true
+group = "processing"
+tags = ["脏话", "过滤", "屏蔽"]
+
+[[settings.fields]]
+id = "blocklist"
+type = "file"
+label = "自己的屏蔽词表"
+description = "CSV 文件，两列：屏蔽词,替换词（替换词空着就换成 *）。不选用自带的英雄联盟那份；想改词，先在「文字处理」页导出默认这份当模板"
+group = "processing"
+common = false
+show_if = { field = "filter", equals = true }
+tags = ["词表", "CSV"]
+
+[[settings.fields]]
+id = "polish"
+type = "boolean"
+label = "润色"
+description = "去掉口癖、改正明显的识别错误（要 Key，用她的模型，会把这句话发给那家服务商）"
+default = false
+group = "processing"
+tags = ["改写", "口癖"]
+
+[[settings.fields]]
+id = "polish_style"
+type = "enum"
+label = "润色风格"
+description = "怎么改：少改只去口癖，或者换一种口吻"
+options = ["少改去口癖", "队友短讯", "猫娘可爱", "诗人", "严谨学术", "商务正式", "幽默段子", "改写成英文", "改写成日文", "改写成韩文", "只纠错"]
+default = "少改去口癖"
+group = "processing"
+show_if = { field = "polish", equals = true }
+tags = ["风格", "语气"]
+
+[[settings.fields]]
+id = "polish_on_error"
+type = "enum"
+label = "润色失败时"
+description = "继续：发上一步的结果；停止：这一句不发"
+options = ["继续使用上一步结果", "停止，不发送"]
+default = "继续使用上一步结果"
+group = "processing"
+common = false
+show_if = { field = "polish", equals = true }
+
+[[settings.fields]]
+id = "translate"
+type = "boolean"
+label = "翻译"
+description = "翻成另一种语言再发，游戏术语照游戏里的叫法（要 Key，用她的模型）"
+default = false
+group = "processing"
+tags = ["外语", "英文"]
+
+[[settings.fields]]
+id = "translate_to"
+type = "enum"
+label = "翻译成"
+description = "翻成哪种语言"
+options = ["英文", "日文", "韩文"]
+default = "英文"
+group = "processing"
+show_if = { field = "translate", equals = true }
+tags = ["语言"]
+
+[[settings.fields]]
+id = "translate_on_error"
+type = "enum"
+label = "翻译失败时"
+description = "继续：发上一步的结果；停止：这一句不发"
+options = ["继续使用上一步结果", "停止，不发送"]
+default = "继续使用上一步结果"
+group = "processing"
+common = false
+show_if = { field = "translate", equals = true }
+
+[[settings.fields]]
+id = "records"
+type = "enum"
+label = "识别记录"
+description = "记几条：只留最近的、全部留着，或者不记"
+options = ["保留最近几条", "全部保留", "不记录"]
+default = "保留最近几条"
+group = "records"
+tags = ["历史", "隐私"]
+
+[[settings.fields]]
+id = "records_max"
+type = "number"
+label = "保留几条"
+description = "超过就删掉最早的（连同录音）"
+default = 1000
+min = 1
+max = 100000
+group = "records"
+show_if = { field = "records", equals = "保留最近几条" }
+
+[[settings.fields]]
+id = "records_audio"
+type = "boolean"
+label = "连录音一起存"
+description = "给之后的新记录单独存一份录音（WAV），在「识别记录」页能回听；会多占磁盘"
+default = false
+group = "records"
+tags = ["录音", "回听", "音频"]

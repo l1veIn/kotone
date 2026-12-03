@@ -1324,6 +1324,11 @@ async fn services(transport: Transport) {
             json!({"command": "steam://open/main"}),
         ),
         ("kotone/window.focus", json!({"window": 1})),
+        // 伙伴的模型（ADR 070 第 1 期）：同样只给内置插件、只在工具调用里（这里的服务没有模型）
+        (
+            "kotone/model.chat",
+            json!({"messages": [{"role": "user", "content": "你好"}]}),
+        ),
     ] {
         let out = rig
             .call("raw", json!({"method": method, "params": params}))

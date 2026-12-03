@@ -13,12 +13,11 @@
 //! - `hotkey_bindings`：热键表怎么存（`hotkeys.bindings`）、从旧字段造、旧字段照表写回（ADR 040 D8）
 //! - `hotkey_commands`：命令（能绑热键的一件事，本体的和插件 `[[commands]]` 的同一个结构，ADR 040 D1）
 //! - `hotkey_table`：全部热键、Esc 和游戏聊天方法里的键列成一张表，冲突只在这里查（ADR 040 D6）
-//! - `postprocess`：TextProcessor/ProcessorFactory 端口 + 注册表 + 有序 pipeline runner
 //! - `tools`：外部工具服务的窗口观察/捕获/实例发现端口（实现由平台层注入）
 //! - `settings`/`log`：配置 schema 与存储（唯一写入口）、文件日志（游戏配置 ADR 069 第 4 期删了：认游戏、聊天方法在游戏库插件）
 //! - `config`：配置目录（ADR 073：字段定义、三个命名空间的注册表、地基设置的说明表、只存非默认、变更历史）
 //! - `stop`：“停下”的七件事和先后（ADR 062；每一件怎么停由宿主给）
-//! - `clock`/`wav`/`stt_ids`：时间和 id、wav 编解码、识别引擎 id 的别名（设置和识别记录也用）
+//! - `clock`/`wav`/`stt_ids`：时间和 id、wav 编解码、识别引擎 id 的别名（设置也用）
 //!
 //! 听（麦克风端口、识别端口和注册表、VAD、编排器、评测、本地模型加载）在 `kotone-stt::hearing`（ADR 056）。
 //! 自动化（库、调度、执行记录、触发、提醒）在 `kotone-script`（ADR 067 第 1 期搬走；这里不依赖它）。
@@ -32,7 +31,6 @@ pub mod clock;
 pub mod computer;
 pub mod config;
 pub mod connection;
-pub mod history;
 pub mod hotkey;
 pub mod hotkey_bindings;
 pub mod hotkey_commands;
@@ -52,7 +50,6 @@ pub mod ocr;
 pub mod output;
 pub mod overlay;
 pub mod permissions;
-pub mod postprocess;
 pub mod process_log;
 pub mod settings;
 pub mod speech;

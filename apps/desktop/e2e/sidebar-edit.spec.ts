@@ -150,12 +150,12 @@ test("the sidebar has one 插件 page of app cards, even with an old saved order
   expect(await navOrder(page)).toEqual(["assistant", "game", "automation", "plugins"]);
   await expect(page.getByTestId("sidebar-hidden-count")).toHaveCount(0);
 
-  // 「插件」：卡片像应用启动器（语音输入随 ADR 056 删掉了，没有它的卡片）
+  // 「插件」：卡片像应用启动器（语音输入随 ADR 056 删掉过，ADR 070 第 1 期又成了插件：有它的卡片）
   await page.getByTestId("settings-nav-plugins").click();
   await expect(page.getByTestId("settings-nav-plugins")).toHaveAttribute("aria-current", "page");
   const grid = page.getByTestId("plugins-grid");
   for (const id of ["lol", "game-voice", "music", "interpreter"]) await expect(grid.getByTestId(`plugins-card-${id}`)).toBeVisible();
-  await expect(grid.getByTestId("plugins-card-voice-input")).toHaveCount(0);
+  await expect(grid.getByTestId("plugins-card-voice-input")).toBeVisible();
   // 游戏语音默认关：卡片变淡、有“已关闭”
   await expect(grid.getByTestId("plugins-card-game-voice")).toHaveAttribute("data-enabled", "false");
   await expect(grid.getByTestId("plugins-card-game-voice-off")).toBeVisible();

@@ -11,9 +11,10 @@
 //! - `config`：show / get / set（点路径写入 ~/.kotone/config.json）
 //! - `devices` / `play`：设备枚举 / wav 播放（虚拟声卡回路）
 //! - `eval`：引擎评测——录档列表 / 语料回放（多引擎对比）/ 人工标注 / CER 报告
-//! - `doctor`：环境自检（设备/引擎/提权/VAD/history，逐项 ✓/⚠/✗）
+//! - `doctor`：环境自检（设备/引擎/提权/VAD，逐项 ✓/⚠/✗）
 //! - `elevate <command> [args...]`：sudo 式——以管理员权限执行子命令（UIPI 提权，§10 R-1）
-//! - `log`：识别历史 list / clear（core history 模块的 CLI 出口）
+//! - （以前的 `log`：识别记录的 list / clear / delete。ADR 070 第 1 期识别记录搬进语音输入插件，命令行不依赖插件、没有插件桥，
+//!   这个子命令删了；看、删识别记录用插件的页面，或者经工具服务 / `mcp` 调语音输入插件的 `voice-input.records*` 工具）
 //! - `tools`：连接已运行桌面实例的本机工具服务（status / list / call / artifact get）
 //! - `plugin validate`：照插件标准 0.2 检查一个插件（docs/plugin-standard.md）：静态查文件夹（清单、Schema、命名空间）；
 //!   `--run` 真起它的服务器看 Kotone 怎么待它（ADR 065 第 5 期，原来的 `plugin check`，旧名字照样能用）
@@ -123,7 +124,7 @@ enum Command {
         #[command(subcommand)]
         action: EvalCommand,
     },
-    /// 环境自检：音频设备 / 引擎就绪 / 提权 / VAD / history，
+    /// 环境自检：音频设备 / 引擎就绪 / 提权 / VAD，
     /// 逐项 ✓/⚠/✗ 并给修复建议；有 ✗ 项时退出码 1
     Doctor,
     /// sudo 式提权：以管理员权限在新控制台执行子命令（UIPI：目标游戏提权
@@ -132,11 +133,6 @@ enum Command {
         /// 提权执行的子命令与全部参数（如 listen --engine mock-stream）
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
-    },
-    /// 识别历史：list 列表 / clear 清空（~/.kotone/history/）
-    Log {
-        #[command(subcommand)]
-        action: LogCommand,
     },
     /// 本机 Agent 工具服务客户端：直连已在运行的 Kotone 桌面实例
     /// （不启动 kotone.exe、不启动 ASR；需 toolService.enabled=true 并重启桌面端，见 docs/tool-service.md）
@@ -176,7 +172,7 @@ enum ConfigCommand {
     Get { key: String },
     /// 写入配置项（点路径；支持 hotkeyBackend / sttEngine / audioDeviceId /
     /// language / evalRecording / runAsAdminOnStart / vadSilenceMs /
-    /// history.mode / history.maxRecords / history.includeAudio / toolService.enabled 等，
+    /// toolService.enabled 等，
     /// 完整白名单见 docs/cli.md）
     Set { key: String, value: String },
 }
@@ -206,37 +202,6 @@ enum EvalCommand {
     },
     /// 已标注会话 × 已安装本地模型的 CER / 延迟报告（Markdown 表）
     Report,
-}
-
-#[derive(Subcommand)]
-enum LogCommand {
-    /// 列出识别历史（新→旧）
-    List {
-        /// 最多显示条数
-        #[arg(long, default_value_t = 50)]
-        limit: usize,
-        /// 以 JSON 数组输出（脚本用）
-        #[arg(long)]
-        json: bool,
-    },
-    /// 清空全部历史记录（含音频）
-    Clear {
-        /// 跳过确认提示
-        #[arg(long)]
-        yes: bool,
-    },
-    /// 删除单条历史记录（按 sessionId + ts，见 `log list --json`）
-    Delete {
-        /// 会话 id（log list --json 的 sessionId 字段）
-        #[arg(long)]
-        session_id: String,
-        /// 终态落账时间（log list --json 的 ts 字段，ISO 8601）
-        #[arg(long)]
-        ts: String,
-        /// 跳过确认提示
-        #[arg(long)]
-        yes: bool,
-    },
 }
 
 /// `arg` 是否为本 CLI 的子命令名（桌面端据此决定走命令行还是启动应用）。
@@ -301,15 +266,6 @@ async fn dispatch(cli: Cli) -> i32 {
         },
         Command::Doctor => cmd_doctor(),
         Command::Elevate { args } => cmd_elevate(&args),
-        Command::Log { action } => match action {
-            LogCommand::List { limit, json } => cmd_log_list(limit, json),
-            LogCommand::Clear { yes } => cmd_log_clear(yes),
-            LogCommand::Delete {
-                session_id,
-                ts,
-                yes,
-            } => cmd_log_delete(&session_id, &ts, yes),
-        },
         Command::Tools { action } => tools::run(action).await,
         Command::Ocr { action } => ocr::run(action).await,
         Command::Music { action } => music::run(action).await,
@@ -1018,9 +974,6 @@ const CONFIG_SETTABLE_KEYS: &[&str] = &[
     "vad.threshold",
     "vad.minSpeechMs",
     "vad.minSilenceMs",
-    "history.mode",
-    "history.maxRecords",
-    "history.includeAudio",
     "download.source",
     "download.ghProxy",
     "toolService.enabled",
@@ -1069,22 +1022,15 @@ fn apply_config_value(current: &Settings, key: &str, raw: &str) -> Result<Settin
     }
     let value = match key {
         // 布尔键在命令行层先校验，给出清晰报错
-        "evalRecording" | "runAsAdminOnStart" | "history.includeAudio" | "toolService.enabled" => {
-            match raw {
-                "true" => serde_json::Value::Bool(true),
-                "false" => serde_json::Value::Bool(false),
-                _ => return Err(format!("{key} 只接受 true/false（收到「{raw}」）")),
-            }
-        }
+        "evalRecording" | "runAsAdminOnStart" | "toolService.enabled" => match raw {
+            "true" => serde_json::Value::Bool(true),
+            "false" => serde_json::Value::Bool(false),
+            _ => return Err(format!("{key} 只接受 true/false（收到「{raw}」）")),
+        },
         // 数值键（VAD 判停阈值，范围对齐 core vad::SILENCE_MS_RANGE）
         "vadSilenceMs" => match raw.parse::<u32>() {
             Ok(v) if (200..=5_000).contains(&v) => serde_json::Value::Number(v.into()),
             _ => return Err(format!("{key} 只接受 200-5000 的整数毫秒（收到「{raw}」）")),
-        },
-        // 数值键（history capped 容量上限）
-        "history.maxRecords" => match raw.parse::<u32>() {
-            Ok(v) if (1..=100_000).contains(&v) => serde_json::Value::Number(v.into()),
-            _ => return Err(format!("{key} 只接受 1-100000 的整数条数（收到「{raw}」）")),
         },
         // 数值键（热词命中加分，范围对齐高级页滑块 0-10）
         "hotwordsScore" => match raw.parse::<f32>() {
@@ -1374,16 +1320,6 @@ fn cmd_doctor() -> i32 {
         }
     };
     println!("✓ 下载源：{dl_desc}（kotone-cli config set download.source <auto|official|mirror>）");
-    let h = &settings.history;
-    let mode = match h.mode {
-        kotone_core::history::HistoryMode::Capped => format!("capped（上限 {} 条）", h.max_records),
-        kotone_core::history::HistoryMode::KeepAll => "keep-all（不裁剪）".to_string(),
-        kotone_core::history::HistoryMode::Off => "off（不记录）".to_string(),
-    };
-    println!(
-        "✓ history：{mode}，{}音频（kotone-cli log list 查看）",
-        if h.include_audio { "含" } else { "不含" }
-    );
 
     if failures > 0 {
         println!("\n{failures} 项未通过，按上方建议修复后复查");
@@ -1413,112 +1349,6 @@ fn cmd_elevate(args: &[String]) -> i32 {
         }
         Err(e) => {
             eprintln!("提权失败: {e}");
-            1
-        }
-    }
-}
-
-// ---------- log：识别历史 list / clear ----------
-
-fn cmd_log_list(limit: usize, json: bool) -> i32 {
-    let records = match kotone_core::history::list() {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("读取历史失败: {e}");
-            return 1;
-        }
-    };
-    if json {
-        let shown: Vec<_> = records.iter().take(limit).collect();
-        match serde_json::to_string_pretty(&shown) {
-            Ok(j) => println!("{j}"),
-            Err(e) => {
-                eprintln!("序列化失败: {e}");
-                return 1;
-            }
-        }
-        return 0;
-    }
-    if records.is_empty() {
-        println!("暂无识别历史（history.mode 非 off 时，每次会话终态自动记录）");
-        return 0;
-    }
-    println!(
-        "{:<22} {:<26} {:>7} {:<10} 最终文本",
-        "时间", "引擎", "音频 s", "结局"
-    );
-    for r in records.iter().take(limit) {
-        let outcome = match r.outcome {
-            kotone_core::history::HistoryOutcome::Sent => "sent",
-            kotone_core::history::HistoryOutcome::Cancelled => "cancelled",
-            kotone_core::history::HistoryOutcome::Error => "error",
-        };
-        println!(
-            "{:<22} {:<26} {:>7.1} {:<10} {}",
-            r.ts,
-            r.engine_id,
-            r.audio_ms as f64 / 1000.0,
-            outcome,
-            truncate_chars(&r.final_text, 20)
-        );
-    }
-    println!(
-        "\n共 {} 条（显示前 {limit} 条，--json 输出完整字段）",
-        records.len()
-    );
-    0
-}
-
-fn cmd_log_clear(yes: bool) -> i32 {
-    if !yes {
-        eprint!("确认清空全部识别历史（含音频文件）？[y/N] ");
-        let mut line = String::new();
-        if std::io::stdin().read_line(&mut line).is_err() {
-            eprintln!("\n读取确认失败，已取消");
-            return 2;
-        }
-        if !matches!(line.trim().to_lowercase().as_str(), "y" | "yes") {
-            println!("已取消");
-            return 0;
-        }
-    }
-    match kotone_core::history::clear() {
-        Ok(()) => {
-            println!("已清空识别历史（~/.kotone/history/）");
-            0
-        }
-        Err(e) => {
-            eprintln!("清空失败: {e}");
-            1
-        }
-    }
-}
-
-/// log delete：删除单条历史记录（带录音且不再被其他记录引用时一并删除 wav）
-fn cmd_log_delete(session_id: &str, ts: &str, yes: bool) -> i32 {
-    if session_id.is_empty() || ts.is_empty() {
-        eprintln!("sessionId 与 ts 不能为空（参数见 `kotone-cli log list --json`）");
-        return 2;
-    }
-    if !yes {
-        eprint!("确认删除该条识别历史（含录音）？[y/N] ");
-        let mut line = String::new();
-        if std::io::stdin().read_line(&mut line).is_err() {
-            eprintln!("\n读取确认失败，已取消");
-            return 2;
-        }
-        if !matches!(line.trim().to_lowercase().as_str(), "y" | "yes") {
-            println!("已取消");
-            return 0;
-        }
-    }
-    match kotone_core::history::delete(session_id, ts) {
-        Ok(()) => {
-            println!("已删除该条识别历史（sessionId={session_id} ts={ts}）");
-            0
-        }
-        Err(e) => {
-            eprintln!("删除失败: {e}");
             1
         }
     }
@@ -1596,8 +1426,8 @@ mod tests {
         assert!(s.eval_recording);
         let s = apply_config_set(&Settings::default(), "evalRecording", "false").unwrap();
         assert!(!s.eval_recording);
-        let s = apply_config_set(&Settings::default(), "history.includeAudio", "true").unwrap();
-        assert!(s.history.include_audio);
+        let s = apply_config_set(&Settings::default(), "runAsAdminOnStart", "false").unwrap();
+        assert!(!s.run_as_admin_on_start);
         assert!(apply_config_set(&Settings::default(), "evalRecording", "1").is_err());
         assert!(apply_config_set(&Settings::default(), "evalRecording", "yes").is_err());
     }
@@ -1768,31 +1598,22 @@ mod tests {
         }
     }
 
+    /// 以前是 `config_set_history_keys`（`history.mode` / `maxRecords` / `includeAudio` 能写、枚举和范围照查）：ADR 070 第 1 期识别
+    /// 记录搬进语音输入插件，这几项成了插件的设置（`plugin.voice-input.records` / `records_max`，在插件页或配置目录里改），命令行
+    /// 不再认，写了照“不支持的配置键”拒绝、什么都不改。
     #[test]
-    fn config_set_history_keys() {
-        use kotone_core::history::HistoryMode;
-        // mode：字符串键，枚举值由 Settings 反序列化校验
-        let s = apply_config_set(&Settings::default(), "history.mode", "keep-all").unwrap();
-        assert_eq!(s.history.mode, HistoryMode::KeepAll);
-        let s = apply_config_set(&Settings::default(), "history.mode", "off").unwrap();
-        assert_eq!(s.history.mode, HistoryMode::Off);
-        let s = apply_config_set(&Settings::default(), "history.mode", "capped").unwrap();
-        assert_eq!(s.history.mode, HistoryMode::Capped);
-        assert!(apply_config_set(&Settings::default(), "history.mode", "magic").is_err());
-        // maxRecords：数值键，范围 1-100000
-        let s = apply_config_set(&Settings::default(), "history.maxRecords", "500").unwrap();
-        assert_eq!(s.history.max_records, 500);
-        assert!(apply_config_set(&Settings::default(), "history.maxRecords", "0").is_err());
-        assert!(apply_config_set(&Settings::default(), "history.maxRecords", "abc").is_err());
-        assert!(apply_config_set(&Settings::default(), "history.maxRecords", "100001").is_err());
-        // includeAudio：布尔键
-        let s = apply_config_set(&Settings::default(), "history.includeAudio", "true").unwrap();
-        assert!(s.history.include_audio);
-        assert!(apply_config_set(&Settings::default(), "history.includeAudio", "yes").is_err());
-        // 其余 history 字段不受单项写入影响
-        let s = apply_config_set(&Settings::default(), "history.mode", "off").unwrap();
-        assert_eq!(s.history.max_records, 1000);
-        assert!(!s.history.include_audio);
+    fn config_set_history_keys_are_gone() {
+        for (key, value) in [
+            ("history.mode", "keep-all"),
+            ("history.maxRecords", "500"),
+            ("history.includeAudio", "true"),
+        ] {
+            let error = apply_config_set(&Settings::default(), key, value).unwrap_err();
+            assert!(error.contains("不支持的配置键"), "{key}: {error}");
+        }
+        assert!(!CONFIG_SETTABLE_KEYS
+            .iter()
+            .any(|k| k.starts_with("history")));
     }
 
     #[test]
@@ -1826,23 +1647,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         // No connection/keyring resolver, online processing or
         // persistence is allowed in the default WAV mock regression fixture.
+        // （以前还关掉文字处理、识别记录：ADR 070 第 1 期它们搬进了语音输入插件，识别这一层没有了）
         let settings = Settings {
-            post_processing: kotone_core::postprocess::PostProcessingConfig {
-                enabled: false,
-                pipelines: Vec::new(),
-                ..Default::default()
-            },
             connections: Vec::new(),
-            history: kotone_core::history::HistoryConfig {
-                mode: kotone_core::history::HistoryMode::Off,
-                include_audio: false,
-                dir: directory
-                    .path()
-                    .join("unused-history")
-                    .to_string_lossy()
-                    .into(),
-                ..Default::default()
-            },
             eval_recording: false,
             ..Settings::default()
         };

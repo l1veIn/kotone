@@ -230,6 +230,64 @@ impl Services for DesktopServices {
         kotone_platform_windows::game_window::focus_window(window)
     }
 
+    /// 内置插件（语音输入的润色、翻译，ADR 070 第 1 期）问一次大模型：用玩家给伙伴选的那条连接（和她同一个模型、同一个 Key，
+    /// [`crate::companion::companion::connection_ready`]）；没选、没 Key 回给玩家看的原因。请求体和服务商专有参数在
+    /// `kotone_ai::once`。
+    fn model_chat(
+        &self,
+        _plugin: &str,
+        params: kotone_plugin::bridge::ModelChatParams,
+        cancel: kotone_plugin::host::CancellationToken,
+    ) -> BoxFuture<Result<String, String>> {
+        let app = self.app.clone();
+        Box::pin(async move {
+            let settings = app
+                .state::<crate::SharedState>()
+                .settings
+                .read()
+                .unwrap()
+                .clone();
+            let connection = crate::companion::companion::connection_ready(&app, &settings)?;
+            let messages: Vec<kotone_ai::once::Message> = params
+                .messages
+                .into_iter()
+                .map(|m| kotone_ai::once::Message {
+                    role: m.role,
+                    content: m.content,
+                })
+                .collect();
+            let body = kotone_ai::once::request_body(
+                &connection,
+                &messages,
+                params.temperature,
+                params.max_tokens,
+            );
+            // 插件停了、崩了：桥的取消令牌转给请求
+            let stop = kotone_core::cancel::CancellationToken::default();
+            let relay = stop.clone();
+            let watcher = tokio::spawn(async move {
+                cancel.cancelled().await;
+                relay.cancel();
+            });
+            let result =
+                kotone_ai::once::chat_once(&kotone_ai::once::client(), &connection, body, &stop)
+                    .await;
+            watcher.abort();
+            result.map_err(|e| e.to_string())
+        })
+    }
+
+    fn model_status(&self, _plugin: &str) -> Result<(), String> {
+        let settings = self
+            .app
+            .state::<crate::SharedState>()
+            .settings
+            .read()
+            .unwrap()
+            .clone();
+        crate::companion::companion::connection_ready(&self.app, &settings).map(drop)
+    }
+
     fn web_window_open(&self, plugin: &str, url: &str, title: &str) -> Result<(), String> {
         super::plugins::open_web_window(&self.app, plugin, url, title)
     }
@@ -746,13 +804,14 @@ pub async fn plugin_host_call_dev(tool: String, arguments: Option<Value>) -> Res
 mod tests {
     use super::*;
 
-    /// 新宿主里的内置插件（ADR 069 第 1 期起）：现在只有游戏库，进程内跑、一直开着；清单按内置插件查没有错误。（原来的
-    /// `no_plugin_is_on_the_new_host_yet` 断言这里是空的——第 4 步开始迁内置插件，这条随之改成锁住迁过来的是哪些。）
+    /// 新宿主里的内置插件（ADR 069 第 1 期起）：游戏库，和 ADR 070 第 1 期的语音输入，进程内跑、一直开着；清单按内置插件查
+    /// 没有错误。（原来的 `no_plugin_is_on_the_new_host_yet` 断言这里是空的——第 4 步开始迁内置插件，这条随之改成锁住迁过来的
+    /// 是哪些。）
     #[test]
     fn builtin_plugins_on_the_new_host() {
         let plugins = builtin_plugins();
         let ids: Vec<&str> = plugins.iter().map(|(m, _)| m.id.as_str()).collect();
-        assert_eq!(ids, ["game-library"]);
+        assert_eq!(ids, ["game-library", "voice-input"]);
         // 玩家没动过开关：新宿主和插件页一样照那一行的 enabled_by_default（游戏库开）；第三方算开；玩家关了就关
         let mut settings = kotone_core::settings::Settings::default();
         assert!(plugin_enabled_in(&settings, "game-library"));
@@ -763,6 +822,16 @@ mod tests {
             .or_default()
             .enabled = Some(false);
         assert!(!plugin_enabled_in(&settings, "game-library"));
+        assert!(
+            plugin_enabled_in(&settings, "voice-input"),
+            "语音输入默认开"
+        );
+        settings
+            .plugins
+            .entry("voice-input".into())
+            .or_default()
+            .enabled = Some(false);
+        assert!(!plugin_enabled_in(&settings, "voice-input"));
         for (manifest, launch) in &plugins {
             assert!(launch.builtin(), "{} 在进程里跑", manifest.id);
             assert_eq!(

@@ -23,9 +23,8 @@
 | `eval replay <id> [--engine <id>] [--model <id>]` | 回放指定本地模型；缺省对比所有已安装本地模型 |
 | `eval label <id> --text <正确文本>` | 回填标注；旧 CER 缓存自动失效 |
 | `eval report` | 已标注录档 × 已安装本地模型，含目标身份及配置指纹 |
-| `doctor` | 环境自检：设备/引擎/提权/VAD/history 逐项 ✓/⚠/✗ + 修复建议（有 ✗ 退出码 1） |
+| `doctor` | 环境自检：设备/引擎/提权/VAD 逐项 ✓/⚠/✗ + 修复建议（有 ✗ 退出码 1） |
 | `elevate <command> [args...]` | sudo 式提权：以管理员权限在新控制台执行子命令（典型 `elevate listen`；裸 elevate 报用法错误） |
-| `log list [--limit N] [--json] / clear [--yes] / delete --session-id <id> --ts <ts> [--yes]` | 识别历史查看 / 清空 / 单条删除（~/.kotone/history/） |
 | `tools status [--json] / list [--json]` | 连接**已运行**的桌面实例，查看工具服务状态 / 实际实现的工具与 schema |
 | `tools call <tool> [--args-file <json文件\|->] [--timeout-ms N] [--request-id ID]` | 调用工具服务的工具，输出 JSON 信封 |
 | `tools artifact get <artifact-id> --output <png> [--force]` | 下载图像产物，由客户端写入指定路径 |
@@ -52,8 +51,7 @@
 `audioDeviceId`、`language`、`evalRecording`、`runAsAdminOnStart`、
 `interactionMode`(push-to-talk/dictation/one-shot/solo)、`vadSilenceMs`(200-5000)、
 `hotwordsScore`、`vad.threshold`、`vad.minSpeechMs`、`vad.minSilenceMs`、
-`history.mode`(capped/keep-all/off)、`history.maxRecords`(1-100000)、
-`history.includeAudio`(true/false)、`download.source`(auto/official/mirror)、
+`download.source`(auto/official/mirror)、
 `download.ghProxy`（GitHub 加速代理前缀，默认 `https://ghfast.top/`，失效可换）、
 `overlay.visibility`(always/on_demand/never)、`overlay.style`(card/capsule)、
 `overlay.position`、`overlay.draggable`、`overlay.clickThrough`、
@@ -83,31 +81,19 @@
 每个文件写入临时文件并核对字节数与 SHA-256 后才原子发布；任一校验失败不留下文件。
 退出码：0 就绪/安装成功；1 未就绪/安装失败；2 用法错误。桌面实例无需重启即可使用新安装的模型。
 
-### 识别历史（log 命令）
+### 识别记录（以前的 log 命令）
 
-history.mode 非 off 时，每次会话终态自动追加一条 JSONL 到
-`~/.kotone/history/history.jsonl`：`sent`（发送成功）/ `cancelled`（Esc 取消）/
-`error`（注入或转写失败）。error 后重试成功会同 sessionId 再记一条 sent
-（刻意的「失败→重试」叙事）；error 后的 Esc 是清理动作，不双记 cancelled。
-取消时没有任何可验证的语音产出（流式引擎从未出过识别 partial，如结束
-`solo` 模式时刚开出的空段；非流式引擎不发 partial，取消一律不落账）的会话
-不记录，只记真正放弃过的一句话。空转写不会注入目标窗口，并显示错误提示；不能据此假定所有失败都不留历史。
-sessionId 与 eval 录档一致时仍可互查；`history.includeAudio` 开启时会独立把
-会话音频写到 `history/audio/<sessionId>.wav`，不要求开启 `evalRecording`。
-one-shot / solo（VAD 模式）下音频按语音区间裁剪后再落盘：段首思考静音
-与段尾判停尾音不进 wav，音频时长即实际说话时长（silero 判定语音，
-300ms 以内的句间停顿保留；每个语音段首/尾各保留 150ms 缓冲，避免 VAD
-判定延迟把字头/尾音裁掉）。
-capped 模式超上限自动裁剪最旧记录（联动删除其音频）。`log delete
---session-id <id> --ts <ts>` 按 `log list --json` 输出的 sessionId + ts 精确
-删除单条记录；该记录带录音且不再被其他记录引用时（error→retry 会共享
-同 sessionId 音频）一并删除对应 wav，记录不存在时幂等成功。
+以前的 `log list / clear / delete` 和 `history.*` 配置键删了：ADR 070 第 1 期识别记录和文字处理搬进了语音输入插件
+（`plugins/voice-input`），记录在 `<KOTONE_HOME>/plugins/voice-input/data/records/records.jsonl`，记几条是插件的设置
+（`plugin.voice-input.records` / `records_max`，在「插件」→「语音输入」→「设置」里改）。命令行不依赖插件、没有插件桥，
+看、删识别记录用插件的「识别记录」页，或者经工具服务（`kotone-cli tools call voice-input.records`）、`mcp` 调
+`voice-input.records*`。升级时以前的 `~/.kotone/history/` 复制了一份进插件的数据目录，原来的没删。
 
 ### doctor 与提权（elevate）
 
 `doctor` 启动自检五项：音频输入设备（标注虚拟声卡）、STT 引擎就绪、
 提权（命令行不是管理员身份 → ⚠ 并提示 `kotone-cli elevate listen`；哪个游戏以管理员身份运行由运行中的 Kotone
-照游戏库的数据提示）、VAD 模型、eval/history 配置摘要。
+照游戏库的数据提示）、VAD 模型、eval 配置摘要。
 `listen`（热键模式）启动时也会做同样的提权预检，命中即 stderr 警告（不阻断）。
 `elevate <command> [args...]` 是 sudo 式语义：ShellExecuteExW runas 拉起提权副本，
 在新控制台窗口执行给定子命令（参数按 MSVC/CommandLineToArgvW 规则转义透传，

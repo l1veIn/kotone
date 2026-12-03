@@ -8,7 +8,8 @@
 //
 // 浏览器预览（dev:web、Playwright）：页面加载前放 `window.__kotonePluginSettingsSeed`（插件 id → `{ form, reject? }`）当作这些
 // 插件有表单。`reject` 模拟保存前测试不过：某个 secret 填了这个值就回 `{kind: "test", message}`，什么都不存；`offline` 模拟
-// 插件这时起不来（按游戏启动但游戏没开、已停止、出错）：不试，直接存，回的表单标 `untested`。
+// 插件这时起不来（按游戏启动但游戏没开、已停止、出错）：不试，直接存，回的表单标 `untested`。预览后端里走插件桥的内置插件自己
+// 带的表单（`pluginsMock.previewSettingsForms`，例如语音输入）不放也有；只在预览里才去读（动态引入，桌面端不带）。
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -115,10 +116,14 @@ interface Seeded {
 
 let seeded: Record<string, Seeded> | null = null;
 
-function preview(): Record<string, Seeded> {
+async function preview(): Promise<Record<string, Seeded>> {
   if (!seeded) {
     const holder = globalThis as { __kotonePluginSettingsSeed?: Record<string, Seeded> };
-    seeded = structuredClone(holder.__kotonePluginSettingsSeed ?? {});
+    const { previewSettingsForms } = await import("./ipc/pluginsMock");
+    seeded ??= structuredClone({
+      ...(previewSettingsForms() as Record<string, Seeded>),
+      ...(holder.__kotonePluginSettingsSeed ?? {}),
+    });
   }
   return seeded;
 }
@@ -134,8 +139,8 @@ function fits(field: FieldSpec, value: unknown): boolean {
 }
 
 /** 预览里照后端的规矩存（只是近似：真的规矩在 `kotone_plugin::host::settings`，那边有测试）。 */
-function previewSave(id: string, change: SettingsChange): SettingsForm {
-  const entry = preview()[id];
+async function previewSave(id: string, change: SettingsChange): Promise<SettingsForm> {
+  const entry = (await preview())[id];
   // i18n-ignore-start：预览里模拟后端的错误（真实应用里来自后端）
   if (!entry) throw { kind: "noSettings", message: `插件 ${id} 没有设置` } satisfies SaveError;
   const { form } = entry;
@@ -176,7 +181,7 @@ function previewSave(id: string, change: SettingsChange): SettingsForm {
 /** 插件页的设置表单；这个插件没有（不在新宿主里、清单里没有设置）是 null。 */
 export async function loadSettingsForm(id: string): Promise<SettingsForm | null> {
   if (!isTauri) {
-    const entry = preview()[id];
+    const entry = (await preview())[id];
     return entry ? localized(id, structuredClone(entry.form)) : null;
   }
   const form = (await invoke<SettingsForm | null>("plugin_settings_form", { id })) ?? null;
@@ -185,7 +190,7 @@ export async function loadSettingsForm(id: string): Promise<SettingsForm | null>
 
 /** 存（保存前测试、查值都在后端）；不行就抛 [`SaveError`]，什么都没存。 */
 export async function saveSettingsForm(id: string, change: SettingsChange): Promise<SettingsForm> {
-  if (!isTauri) return localized(id, previewSave(id, change));
+  if (!isTauri) return localized(id, await previewSave(id, change));
   return localized(id, await invoke<SettingsForm>("plugin_settings_save", { id, change }));
 }
 

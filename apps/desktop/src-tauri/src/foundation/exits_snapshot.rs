@@ -190,6 +190,7 @@ fn without_new_state(mut current: Value) -> Value {
                     .iter()
                     .filter_map(Value::as_str)
                     .collect();
+                // 插件工具照标记（外发给服务商、算对外的语音输入那几个 `as_before_070_1` 先查过拿掉了）
                 kotone_core::catalog::effect_of(&labels)
             });
         assert_eq!(spec["effect"], json!(effect.as_str()), "{name}");
@@ -345,7 +346,11 @@ fn catalog_description(tool: &str) -> String {
         .unwrap()
         .description
         .clone();
-    for (t, now, was) in kotone_core::catalog::host::REWORDED_IN_069_4 {
+    // ADR 070 第 1 期 settings.get 的说明里不再列文字处理、识别记录（REWORDED_IN_070_1）同样还原
+    for (t, now, was) in kotone_core::catalog::host::REWORDED_IN_069_4
+        .iter()
+        .chain(kotone_core::catalog::host::REWORDED_IN_070_1)
+    {
         if *t == tool {
             assert_eq!(text.matches(now).count(), 1, "{tool}：069 第 4 期那一句");
             text = text.replacen(now, was, 1);
@@ -1118,7 +1123,10 @@ fn as_before_069_4_removed(mut current: Value) -> Value {
     external[at]["outputSchema"] = json!(fingerprint_json(&output));
     // 审查 4：说明里删掉的工具名换成了游戏库插件的工具、各插件的清单（REWORDED_IN_069_4）：还原回去。automation.save 的 on.event
     // 的说明去掉了 game.phase_changed 的例子（ON_EVENT_069_4），在 [`as_before_075_3`] 还原（它照目录的参数比）
-    for (tool, _, _) in kotone_core::catalog::host::REWORDED_IN_069_4 {
+    for (tool, _, _) in kotone_core::catalog::host::REWORDED_IN_069_4
+        .iter()
+        .chain(kotone_core::catalog::host::REWORDED_IN_070_1)
+    {
         let was = json!(fingerprint(&catalog_description(tool)));
         for exit in ["companion", "external"] {
             let list = current[exit].as_array_mut().unwrap();
@@ -1163,7 +1171,117 @@ fn as_before_069_4_removed(mut current: Value) -> Value {
     current
 }
 
-/// [`as_before_069_4_removed`] 查过删了的 [`REMOVED_069_4`] 照快照原样放回去（她和外部 Agent 那里照快照里的位置，从前往后插；
+/// ADR 070 第 1 期删掉的本体工具：识别记录的 `history.*` 和文字处理的 `postprocess.*`（语音输入插件的工具接替）。
+const REMOVED_070_1: [&str; 5] = [
+    "history.list",
+    "history.delete",
+    "history.clear",
+    "postprocess.processors",
+    "postprocess.test",
+];
+
+/// ADR 070 第 1 期有意的变化：
+/// - 本体的 [`REMOVED_070_1`] 删了：哪个出口都没有（先查；还原时和 [`REMOVED_069_4`] 一起由 [`restore_removed_069_4`] 照快照
+///   原样放回去）；
+/// - 语音输入插件（走插件桥的内置插件）给她、外部 Agent、程序的十个工具（`voice-input.*`，只给页面的两个哪儿都没有）：她那里都
+///   不在主会话里（和以前的 `history.*` / `postprocess.*` 一样，ADR 029）；外部 Agent 那里照插件的副作用标记算影响分级（润色、翻译、试一试、处理一句外发给服务商，对外）；程序里
+///   删识别记录的和以前 `history.delete` / `history.clear` 一样要确认，别的直接能调。先查是这个样子，再拿掉。
+fn as_before_070_1(mut current: Value) -> Value {
+    const SENDS_TO_PROVIDER: [&str; 4] = [
+        "voice-input.polish",
+        "voice-input.translate",
+        "voice-input.try",
+        "voice-input.process",
+    ];
+    for name in REMOVED_070_1 {
+        for exit in ["companion", "external"] {
+            assert!(
+                current[exit]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|t| t["name"] != name),
+                "{name} 删了，{exit} 里不该有"
+            );
+        }
+        assert!(
+            current["automation"].get(name).is_none(),
+            "{name} 删了，程序里不该有"
+        );
+    }
+    let manifest = kotone_plugin::Manifest::from_toml(kotone_plugin_voice_input::MANIFEST).unwrap();
+    let page_only = ["voice-input.audio", "voice-input.blocklist"];
+    let opened: Vec<&str> = manifest
+        .tools
+        .iter()
+        .map(|t| t.name.as_str())
+        .filter(|name| !page_only.contains(name))
+        .collect();
+    assert_eq!(opened.len(), 10, "{opened:?}");
+    for name in page_only {
+        for exit in ["companion", "external"] {
+            assert!(
+                current[exit]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|t| t["name"] != name),
+                "{name} 只给页面，{exit} 里不该有"
+            );
+        }
+        assert!(current["automation"].get(name).is_none(), "{name}");
+    }
+    for name in opened {
+        let her = current["companion"].as_array_mut().unwrap();
+        let entry = her.remove(position(her, name));
+        assert_eq!(entry["main"], false, "{name} 不在主会话里：{entry}");
+        let external = current["external"].as_array_mut().unwrap();
+        let entry = external.remove(position(external, name));
+        let labels: Vec<&str> = entry["sideEffects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        // 润色、翻译、试一试、处理一句会把玩家的话发给伙伴那条连接的服务商：对外（和以前本体的文字处理试跑一样）；别的照标记
+        if SENDS_TO_PROVIDER.contains(&name) {
+            assert_eq!(entry["effect"], json!("external"), "{name}");
+            assert_eq!(entry["dataEgress"], json!("connection-dependent"), "{name}");
+        } else {
+            assert_eq!(
+                entry["effect"],
+                json!(kotone_core::catalog::effect_of(&labels).as_str()),
+                "{name}"
+            );
+            assert_eq!(entry["dataEgress"], json!("none"), "{name}");
+        }
+        let program = current["automation"]
+            .as_object_mut()
+            .unwrap()
+            .remove(name)
+            .unwrap_or_else(|| panic!("程序里能查 {name}"));
+        if name.starts_with("voice-input.records.") {
+            // 和快照里以前的 history.delete / history.clear 一字不差
+            assert_eq!(
+                program,
+                json!({
+                    "saved": "Confirm(\"会删除数据\")",
+                    "adhoc": "Blocked(\"会删除数据：临时程序只能调不用确认的工具，先存成自动化，让玩家在「自动化」页允许\")"
+                }),
+                "{name}"
+            );
+        } else {
+            assert_eq!(
+                program,
+                json!({"saved": "Ready", "adhoc": "Ready"}),
+                "{name}"
+            );
+        }
+    }
+    current
+}
+
+/// [`as_before_069_4_removed`] 查过删了的 [`REMOVED_069_4`]（和 [`as_before_070_1`] 查过的 [`REMOVED_070_1`]）照快照原样放回去（她和外部 Agent 那里照快照里的位置，从前往后插；
 /// 程序里照快照里的判断）。在 [`as_before_061_2`] 以后、[`as_before_061_4`] 以前调：那时她和外部 Agent 的清单除了这几个都和
 /// 快照里同一个位置（后面几步要比位置）；快照里是 061 以前的样子，后面几步碰到它们时跳过（[`as_before_061_4`] 的
 /// `game.focus` 说明、[`as_before_the_merge`] 的 `game.list` 说明）。
@@ -1172,6 +1290,7 @@ fn restore_removed_069_4(mut current: Value, before: &Value) -> Value {
         let old = before[exit].as_array().unwrap();
         let mut at: Vec<usize> = REMOVED_069_4
             .iter()
+            .chain(REMOVED_070_1.iter())
             .filter_map(|name| old.iter().position(|t| t["name"] == *name))
             .collect();
         at.sort_unstable();
@@ -1181,7 +1300,7 @@ fn restore_removed_069_4(mut current: Value, before: &Value) -> Value {
         }
     }
     let programs = current["automation"].as_object_mut().unwrap();
-    for name in REMOVED_069_4 {
+    for name in REMOVED_069_4.into_iter().chain(REMOVED_070_1) {
         if let Some(state) = before["automation"].get(name) {
             programs.insert(name.into(), state.clone());
         }
@@ -1277,7 +1396,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
-    let current = as_before_069_4_removed(current);
+    let current = as_before_069_4_removed(as_before_070_1(current));
     let current = as_before_062_3(as_before_062_2(as_before_074_2(as_before_067_2(
         as_before_073_2(as_before_075_1(as_before_075_3(as_before_069_1(
             as_before_069_2(as_before_069_3(as_before_069_4(current), &before), &before),
@@ -1747,8 +1866,6 @@ fn owner_zh(owner: &kotone_core::catalog::Block) -> String {
         Block::Foundation => "地基".into(),
         Block::Companion => "伙伴".into(),
         Block::Automation => "自动化".into(),
-        // 文字处理归语音输入插件，它重写以前（ADR 070）处理函数暂放地基
-        Block::Plugin { id } if id == "voice-input" => "地基（暂放，ADR 070）".into(),
         Block::Plugin { id } => format!("插件 `{id}`"),
     }
 }
@@ -2062,9 +2179,10 @@ fn every_host_capability_has_a_handler_in_its_block() {
         checked += 1;
     }
     // ADR 067 第 2 期加了 automation.set_params（67 → 68）；ADR 073 第 2 期加了配置目录的四个和 output.recent（68 → 73）；
-    // ADR 075 第 1 期加了 state.get、state.schema（73 → 75）；ADR 069 第 4 期下半删了 game.* 六个、profiles.* 三个（75 → 66）
+    // ADR 075 第 1 期加了 state.get、state.schema（73 → 75）；ADR 069 第 4 期下半删了 game.* 六个、profiles.* 三个（75 → 66）；
+    // ADR 070 第 1 期删了 history.* 三个、postprocess.* 两个（66 → 61，语音输入插件接替）
     assert_eq!(
-        checked, 66,
-        "63 个交给宿主的，加 kotone.state、state.get、state.schema"
+        checked, 61,
+        "58 个交给宿主的，加 kotone.state、state.get、state.schema"
     );
 }

@@ -1,18 +1,16 @@
 //! 交给桌面宿主执行的能力（ADR 058 第 3 期从 `kotone-tools` 的 `host_tools.rs` 挪进地基的目录）：人在引导页与设置页里能做的
-//! 配置，Agent 都能通过这些工具完成；伙伴、自动化、语音输入的那几样也在这里登记。定义是纯数据（名字、说明、参数、
-//! 结果 Schema、影响分级），按 `owner` 分文件：[`foundation`]、[`companion`]、[`automation`]、
-//! [`voice_input`]（游戏库的 `game.*` / `profiles.*` ADR 069 第 4 期删了：游戏库是插件，工具经插件桥）。工具服务只负责照目录列出、参数必须是对象、期限与取消；具体解析、校验与状态变更由桌面宿主按 `owner`
+//! 配置，Agent 都能通过这些工具完成；伙伴、自动化的那几样也在这里登记。定义是纯数据（名字、说明、参数、
+//! 结果 Schema、影响分级），按 `owner` 分文件：[`foundation`]、[`companion`]、[`automation`]（游戏库的 `game.*` / `profiles.*`
+//! ADR 069 第 4 期删了、语音输入的文字处理和识别记录 ADR 070 第 1 期删了：它们是插件，工具经插件桥）。工具服务只负责照目录列出、参数必须是对象、期限与取消；具体解析、校验与状态变更由桌面宿主按 `owner`
 //! 交给那一块的处理函数（和设置页同一个实现）。
 
 pub mod automation;
 pub mod companion;
 pub mod foundation;
-pub mod voice_input;
 
 pub use automation::*;
 pub use companion::*;
 pub use foundation::*;
-pub use voice_input::*;
 
 use serde_json::{json, Value};
 
@@ -76,12 +74,7 @@ pub(super) struct Def {
 /// 几块的定义合在一起（带上是哪一块的），照 `order` 排（和以前一张表时的顺序一样）。
 fn all_defs() -> Vec<(Block, Def)> {
     let mut all: Vec<(Block, Def)> = Vec::new();
-    for (owner, list) in [
-        foundation::defs(),
-        companion::defs(),
-        automation::defs(),
-        voice_input::defs(),
-    ] {
+    for (owner, list) in [foundation::defs(), companion::defs(), automation::defs()] {
         all.extend(list.into_iter().map(|d| (owner.clone(), d)));
     }
     all.sort_by_key(|(_, d)| d.order);
@@ -144,6 +137,14 @@ pub static REWORDED_IN_069_4: &[(&str, &str, &str)] = &[
         "playing = the games running now (from the game events on the event bus: game, focused, phase, match, sinceUnixMs; details of a game come from game.state);",
     ),
 ];
+
+/// ADR 070 第 1 期：文字处理、识别记录搬进语音输入插件，`settings.get` 的说明里不再列它们。（工具，现在的一段，以前的一段）：
+/// 和 [`REWORDED_IN_069_4`] 一样，四个出口的快照测试照它还原回去再比。
+pub static REWORDED_IN_070_1: &[(&str, &str, &str)] = &[(
+    "settings.get",
+    "STT engine and model, game profile, overlay, sound feedback, assistant",
+    "STT engine and model, game profile, post-processing, overlay, sound feedback, history, assistant",
+)];
 
 /// [`REWORDED_IN_069_4`] 那一期 `automation.save` 的 `on.event` 参数说明：（现在的，以前的）。
 pub static ON_EVENT_069_4: (&str, &str) = (
@@ -211,8 +212,9 @@ mod tests {
         assert_eq!(names.len(), caps.len(), "有名字定义了两次");
         // ADR 067 第 2 期加了 automation.set_params（66 → 67）；ADR 073 第 2 期加了 config.search / set / diff / revert、
         // output.recent（67 → 72）；ADR 069 第 4 期删了游戏中心的 game.list / focus / launch / close / installed / state 和
-        // profiles.list / save / delete（72 → 63，游戏库的工具经插件桥）
-        assert_eq!(caps.len(), 63);
+        // profiles.list / save / delete（72 → 63，游戏库的工具经插件桥）；ADR 070 第 1 期删了识别记录的三个（看、删一条、清空）
+        // 和文字处理的两个（列处理器、试跑）（63 → 58，语音输入插件的工具经插件桥）
+        assert_eq!(caps.len(), 58);
         assert!(caps.iter().all(|c| c.route == crate::catalog::Route::Host));
     }
 

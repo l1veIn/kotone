@@ -1,10 +1,11 @@
 //! wav 编解码（16kHz/16bit/mono）。
 //!
-//! 原来在 `eval.rs` 里；评测搬进 `kotone-stt::hearing` 以后（ADR 056），识别记录和平台层的录音回放还要用，所以留在 core。
+//! 原来在 `eval.rs` 里；评测搬进 `kotone-stt::hearing` 以后（ADR 056），平台层的录音回放还要用，所以留在 core（识别记录的
+//! 录音 ADR 070 第 1 期跟着识别记录搬进语音输入插件，插件里照抄了一份：插件不依赖本体）。
 
 use std::path::Path;
 
-/// 全线统一采样率（16kHz mono f32；识别记录的计时按它换算）
+/// 全线统一采样率（16kHz mono f32）
 pub const SAMPLE_RATE: u32 = 16000;
 
 /// f32 PCM（-1..1）→ 16bit PCM wav 文件

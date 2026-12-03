@@ -331,10 +331,11 @@ async fn capabilities_list_exactly_the_implemented_tools() {
             // 本测试实例没有桌面宿主：配置类工具如实报告未就绪
             assert_eq!(tool["ready"], false, "{}", tool["name"]);
             assert!(tool["notReadyReason"].is_string());
-            // 测试连接会用到用户的 AI 连接；读聊天取决于所选 OCR 后端（复盘 `game.recap` ADR 069 第 3 期删了）
+            // 测试连接会用到用户的 AI 连接；读聊天取决于所选 OCR 后端（复盘 `game.recap` ADR 069 第 3 期删了；试文字处理的
+            // 那个 ADR 070 第 1 期搬进了语音输入插件，插件的工具不在这份目录里）
             let egress = match tool["name"].as_str().unwrap() {
                 // speech.status 的 check 会用这一家的 Key 调一次不花钱的接口（ADR 048）
-                "postprocess.test" | "companion.check" | "speech.status" => "connection-dependent",
+                "companion.check" | "speech.status" => "connection-dependent",
                 "game_chat.read" | "automation.run" => "backend-dependent",
                 _ => "none",
             };

@@ -2,11 +2,7 @@
  * dev:web 的浏览器后端：模拟数据、内存状态与命令实现集中在这里。
  * 仅依赖契约，不导入 IPC 入口或 Tauri，避免模拟行为与真实 transport 耦合。
  */
-import defaultLolBlocklistCsv from "../../../../../crates/kotone-postprocess/assets/lol-zh-cn-starter.csv?raw";
 import type {
-  PipelineConfig,
-  PostProcessingTestStep,
-  PostProcessingTestResult,
   Settings,
   LocalModelPhase,
   HearingStatus,
@@ -17,7 +13,6 @@ import type {
   SettingsPatch,
   AudioDevice,
   EngineInfo,
-  PostProcessorInfo,
   Connection,
   ConnectionInfo,
   ConnectionPreset,
@@ -38,7 +33,7 @@ import type {
   DiagnosticExportResult,
   DiagnosticWindow,
 } from "./contracts";
-import { defaultPostProcessing, modelsDirPathError } from "./contracts";
+import { modelsDirPathError } from "./contracts";
 import type { BrowserAction, BrowserBounds, BrowserExtension, BrowserState, BrowserTab } from "../browser";
 import {
   addHotkey as addHotkeyInMock, checkHotkey as checkHotkeyInMock, customStatus, extraStatus, hotkeyTable, presetStatus,
@@ -56,7 +51,7 @@ interface MockStore {
   engines: EngineInfo[];
   profiles: MockGame[];
   models: ModelInfo[];
-  /** 识别记录（诊断包里数条数用；识别记录页随语音输入删掉了，ADR 056） */
+  /** 识别记录（只给诊断包数条数用；识别记录本身在语音输入插件里，预览数据在 plugins/voice-input/ui/mock.ts，ADR 070） */
   history: unknown[];
 }
 
@@ -81,9 +76,7 @@ const mock: MockStore = {
     vadSilenceMs: 700,
     vad: { threshold: 0.5, minSpeechMs: 50, minSilenceMs: 50 },
     hotwordsScore: 3.5,
-    postProcessing: defaultPostProcessing(),
     connections: [],
-    history: { mode: "capped", maxRecords: 1000, includeAudio: false, dir: "" },
     ui: { firstRunCompleted: true, autoStart: false, updatePromptDisabled: false },
     models: { dir: "" },
     download: { source: "auto", ghProxy: "https://ghfast.top/" },
@@ -341,40 +334,6 @@ function clone<T>(v: T): T {
   return JSON.parse(JSON.stringify(v)) as T;
 }
 
-const mockDefaultBlocklistRules = defaultLolBlocklistCsv
-  .replace(/^\uFEFF/, "")
-  .split(/\r?\n/)
-  .slice(1)
-  .filter(Boolean)
-  .map((row) => {
-    const separator = row.indexOf(",");
-    const pattern = separator < 0 ? row : row.slice(0, separator);
-    const replacement = separator < 0 ? "" : row.slice(separator + 1);
-    return {
-      pattern,
-      replacement: replacement || "*".repeat(Array.from(pattern).length),
-    };
-  })
-  .sort((left, right) => Array.from(right.pattern).length - Array.from(left.pattern).length);
-
-function applyMockDefaultBlocklist(text: string): string {
-  let result = "";
-  for (let cursor = 0; cursor < text.length; ) {
-    const rule = mockDefaultBlocklistRules.find(({ pattern }) => text.startsWith(pattern, cursor));
-    if (rule) {
-      result += rule.replacement;
-      cursor += rule.pattern.length;
-    } else {
-      const codePoint = text.codePointAt(cursor);
-      if (codePoint === undefined) break;
-      const value = String.fromCodePoint(codePoint);
-      result += value;
-      cursor += value.length;
-    }
-  }
-  return result;
-}
-
 /** 0.1.x 用户以前给提醒助手配的连接（`?mockLegacyReminder=`，配合 `?mockOldConfig=`；提醒助手退掉了，连接还在「API 连接」里，ADR 052）。 */
 const LEGACY_REMINDER_CONNECTIONS: Record<string, Connection> = {
   configured: { id: "original-reminder", displayName: "原来的提醒连接", kind: "remote", provider: "custom", baseUrl: "https://example.invalid/v1", model: "original-model" },
@@ -454,91 +413,6 @@ export async function getSettings(): Promise<Settings> {
   return clone(mock.settings);
 }
 
-export async function listPostProcessors(): Promise<PostProcessorInfo[]> {
-  return [
-    {
-      id: "writing.openai-compat",
-      displayName: "AI 润色",
-      description: "用在线大模型去掉口癖、修正口误，并尽量保持原意和游戏术语。",
-      category: "writing",
-      developerOnly: false,
-      networkAccess: "internet",
-      configFields: [
-        {
-          key: "connectionId",
-          displayName: "API 连接",
-          description: "使用「API 连接」里已保存的在线接口。",
-          kind: "connection",
-          required: true,
-          fileExtensions: [],
-        },
-      ],
-    },
-    {
-      id: "translation.qwen-mt",
-      displayName: "翻译（Qwen-MT）",
-      description: "用通义 Qwen-MT 把识别文本译成目标语言，并尽量保住游戏术语。",
-      category: "translation",
-      developerOnly: true,
-      networkAccess: "internet",
-      configFields: [
-        {
-          key: "connectionId",
-          displayName: "API 连接",
-          description: "请使用通义兼容端点；模型建议 qwen-mt-lite。",
-          kind: "connection",
-          required: true,
-          fileExtensions: [],
-        },
-        {
-          key: "targetLang",
-          displayName: "目标语言",
-          description: "例如 English、Japanese、Korean。",
-          kind: "text",
-          required: true,
-          fileExtensions: [],
-        },
-      ],
-    },
-    {
-      id: "builtin.blocklist-filter",
-      displayName: "屏蔽词过滤",
-      description: "用词库把脏话换成能发的词。自带一份默认词库，也可以换成自己的。",
-      category: "utility",
-      developerOnly: false,
-      networkAccess: "local",
-      configFields: [
-        {
-          key: "csvPath",
-          displayName: "自己的词库",
-          description: "不选就用默认词库。选了文件就改用你的。",
-          kind: "file",
-          required: false,
-          fileExtensions: ["csv"],
-        },
-      ],
-    },
-    {
-      id: "mock.append-exclamation",
-      displayName: "Mock · 句尾叹号",
-      description: "在文本末尾追加一个全角叹号，用于验证后处理链路。",
-      category: "utility",
-      developerOnly: true,
-      networkAccess: "none",
-      configFields: [],
-    },
-    {
-      id: "mock.wrap-brackets",
-      displayName: "Mock · 方括号包裹",
-      description: "用全角方括号包裹文本，用于验证多步骤顺序。",
-      category: "utility",
-      developerOnly: true,
-      networkAccess: "none",
-      configFields: [],
-    },
-  ];
-}
-
 // 浏览器预览：与后端 kotone-core connection::CONNECTION_PRESETS 同一份数据（29 家，按分组排列）。
 const mockConnectionPresets: ConnectionPreset[] = [
   {id: "deepseek", displayName: "DeepSeek", group: "recommended", description: "深度求索官方接口，工具调用稳定，支持看图（V4.1 Flash）", defaultBaseUrl: "https://api.deepseek.com/v1", defaultModel: "deepseek-flash", models: ["deepseek-flash", "deepseek-v4-pro"], apiKeyUrl: "https://platform.deepseek.com/api_keys"},
@@ -607,57 +481,6 @@ export async function deleteConnection(id: string): Promise<Settings> {
   mock.settings.connections = mock.settings.connections.filter((item) => item.id !== id);
   mockConnectionSecrets.delete(id);
   return clone(mock.settings);
-}
-
-/**
- * 独立试跑一条 pipeline，不写历史、不触发输入注入，也不受总开关影响。
- * 显式传入 pipeline 可保证结果对应设置页当前展示的步骤快照。
- */
-export async function testPostProcessing(
-  text: string,
-  pipeline?: PipelineConfig,
-): Promise<PostProcessingTestResult> {
-  const selected =
-    pipeline ??
-    mock.settings.postProcessing.pipelines.find(
-      (item) => item.id === mock.settings.postProcessing.activePipelineId,
-    ) ??
-    mock.settings.postProcessing.pipelines[0];
-  if (!selected) throw new Error("没有可试跑的处理流程");
-  const descriptors = await listPostProcessors();
-  const started = performance.now();
-  let current = text;
-  const steps: PostProcessingTestStep[] = [];
-
-  for (const step of selected.steps.filter((item) => item.enabled)) {
-    const descriptor = descriptors.find((item) => item.id === step.processorId);
-    if (!descriptor) throw new Error(`未注册后处理模块：${step.processorId}`);
-    const stepStarted = performance.now();
-    if (step.processorId === "builtin.blocklist-filter") {
-      const config = step.config as Record<string, unknown> | null;
-      if (typeof config?.csvPath === "string" && config.csvPath.trim()) {
-        throw new Error("浏览器试跑无法读取本地 CSV，请在桌面应用中试跑自定义词表");
-      }
-      current = applyMockDefaultBlocklist(current);
-    } else if (step.processorId === "mock.append-exclamation") current += "！";
-    else if (step.processorId === "mock.wrap-brackets") current = `【${current}】`;
-    else throw new Error(`浏览器试跑暂不支持：${step.processorId}`);
-    steps.push({
-      stepId: step.id,
-      processorId: step.processorId,
-      displayName: descriptor.displayName,
-      durationMs: Math.round(performance.now() - stepStarted),
-      outcome: "succeeded",
-    });
-  }
-
-  return {
-    sourceText: text,
-    finalText: current,
-    pipelineId: selected.id,
-    durationMs: Math.round(performance.now() - started),
-    steps,
-  };
 }
 
 /** 启动时损坏配置的恢复提示；只返回一次，浏览器演示模式恒为 null。 */

@@ -1,16 +1,17 @@
-//! Qwen-MT 在线翻译。同一 HTTP 客户端，额外发送 translation_options。
+//! 翻译：把一句游戏聊天翻成目标语言，尽量保住游戏术语（以前是 `kotone-postprocess` 的 Qwen-MT 在线翻译 `qwen_mt.rs`，只能用
+//! 通义的翻译模型、经 `translation_options` 带术语表）。现在问伙伴的模型（[`super::Model`]，插件桥的 `kotone/model.chat`，
+//! 玩家给她选的哪家都行），目标语言和术语表写进提示词；中→英的起步术语表和“玩家的术语盖过自带的”照旧。
 
 use std::sync::Arc;
 
-use kotone_core::connection::ConnectionResolver;
-use kotone_core::postprocess::{
-    NetworkAccess, ProcessError, ProcessFuture, ProcessingCancelToken, ProcessingContext,
-    ProcessorCategory, ProcessorConfigField, ProcessorConfigFieldKind, ProcessorDescriptor,
-    ProcessorFactory, ProcessorFieldPreset, TextDocument, TextProcessor,
+use crate::pipeline::{
+    NetworkAccess, ProcessFuture, ProcessingCancelToken, ProcessingContext, ProcessorCategory,
+    ProcessorConfigField, ProcessorConfigFieldKind, ProcessorDescriptor, ProcessorFactory,
+    ProcessorFieldPreset, TextDocument, TextProcessor,
 };
 use serde_json::{json, Value};
 
-use crate::client::{chat_completion, validate_output, ChatMessage, ChatRequest};
+use super::client::{chat_completion, validate_output, ChatMessage, ChatRequest, Model};
 
 pub const PROCESSOR_ID: &str = "translation.qwen-mt";
 
@@ -22,32 +23,32 @@ fn preset(id: &str, display_name: &str, value: &str) -> ProcessorFieldPreset {
     }
 }
 
-pub struct QwenMtFactory {
-    pub connections: Arc<dyn ConnectionResolver>,
+/// 设置里的语言（清单 `translate_to` 的选项）、常见写法 → 提示词里的语言名。别的原样用（玩家、她写的别的语言）。
+pub fn language(name: &str) -> String {
+    let lower = name.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "英文" | "英语" | "en" | "english" => "English".into(),
+        "日文" | "日语" | "ja" | "japanese" => "Japanese".into(),
+        "韩文" | "韩语" | "ko" | "korean" => "Korean".into(),
+        "中文" | "zh" | "chinese" => "Chinese".into(),
+        _ => name.trim().to_string(),
+    }
 }
 
-impl ProcessorFactory for QwenMtFactory {
+pub struct TranslateFactory {
+    pub model: Arc<dyn Model>,
+}
+
+impl ProcessorFactory for TranslateFactory {
     fn descriptor(&self) -> ProcessorDescriptor {
         ProcessorDescriptor {
             id: PROCESSOR_ID.into(),
-            display_name: "翻译（Qwen-MT）".into(),
-            description: "用通义 Qwen-MT 把识别文本译成目标语言，并尽量保住游戏术语。".into(),
+            display_name: "翻译".into(),
+            description: "用她的模型把识别文本译成目标语言，并尽量保住游戏术语。".into(),
             category: ProcessorCategory::Translation,
-            developer_only: true,
+            developer_only: false,
             network_access: NetworkAccess::Internet,
             config_fields: vec![
-                ProcessorConfigField {
-                    key: "connectionId".into(),
-                    display_name: "API 连接".into(),
-                    description: "仅通义连接可用。请用 qwen-mt-lite，不要选 Gemini / OpenAI。"
-                        .into(),
-                    kind: ProcessorConfigFieldKind::Connection,
-                    required: true,
-                    file_extensions: Vec::new(),
-                    placeholder: String::new(),
-                    presets: Vec::new(),
-                    compatible_providers: vec!["dashscope".into(), "dashscope-intl".into()],
-                },
                 ProcessorConfigField {
                     key: "targetLang".into(),
                     display_name: "目标语言".into(),
@@ -79,39 +80,13 @@ impl ProcessorFactory for QwenMtFactory {
     }
 
     fn create(&self, config: &Value) -> Result<Arc<dyn TextProcessor>, String> {
-        let connection_id = config
-            .get("connectionId")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| "请选择 API 连接".to_string())?;
-        let mut connection = self.connections.resolve(connection_id)?;
-        if connection
-            .api_key
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .is_empty()
-        {
-            return Err(format!("连接「{}」还没有保存 Key", connection.display_name));
-        }
-        if let Some(model) = config
-            .get("model")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|model| !model.is_empty())
-        {
-            connection.model = model.to_string();
-        } else if !connection.model.to_ascii_lowercase().contains("qwen-mt") {
-            connection.model = "qwen-mt-lite".into();
-        }
         let target_lang = config
             .get("targetLang")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|lang| !lang.is_empty())
-            .ok_or_else(|| "请填写目标语言".to_string())?
-            .to_string();
+            .map(language)
+            .ok_or_else(|| "请填写目标语言".to_string())?;
         let source_lang = config
             .get("sourceLang")
             .and_then(Value::as_str)
@@ -123,9 +98,8 @@ impl ProcessorFactory for QwenMtFactory {
             &target_lang,
             config.get("terms").cloned().unwrap_or(Value::Array(vec![])),
         );
-        Ok(Arc::new(QwenMtProcessor {
-            client: reqwest::Client::new(),
-            connection,
+        Ok(Arc::new(TranslateProcessor {
+            model: self.model.clone(),
             source_lang,
             target_lang,
             terms,
@@ -133,12 +107,43 @@ impl ProcessorFactory for QwenMtFactory {
     }
 }
 
-struct QwenMtProcessor {
-    client: reqwest::Client,
-    connection: kotone_core::connection::ResolvedConnection,
+struct TranslateProcessor {
+    model: Arc<dyn Model>,
     source_lang: String,
     target_lang: String,
     terms: Value,
+}
+
+impl TranslateProcessor {
+    /// 提示词：翻成什么、从什么翻（auto 不写）、术语照表翻。
+    fn system_prompt(&self) -> String {
+        let mut prompt = format!(
+            "把用户的话翻译成{}。这是一句游戏聊天：简短、口语、地道。只输出译文，不要解释，不要加原文没有的内容。",
+            self.target_lang
+        );
+        if self.source_lang != "auto" {
+            prompt.push_str(&format!("原文是{}。", self.source_lang));
+        }
+        let terms: Vec<String> = self
+            .terms
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| {
+                Some(format!(
+                    "{} → {}",
+                    t["source"].as_str()?,
+                    t["target"].as_str()?
+                ))
+            })
+            .collect();
+        if !terms.is_empty() {
+            prompt.push_str("游戏术语照这张表翻：");
+            prompt.push_str(&terms.join("；"));
+            prompt.push('。');
+        }
+        prompt
+    }
 }
 
 /// 中→英起步术语。用户 config.terms 同 source 时覆盖。
@@ -200,7 +205,7 @@ fn merge_terms(target_lang: &str, user: Value) -> Value {
     )
 }
 
-impl TextProcessor for QwenMtProcessor {
+impl TextProcessor for TranslateProcessor {
     fn process<'a>(
         &'a self,
         input: TextDocument,
@@ -208,41 +213,28 @@ impl TextProcessor for QwenMtProcessor {
         cancel: ProcessingCancelToken,
     ) -> ProcessFuture<'a> {
         Box::pin(async move {
-            let mut translation_options = json!({
-                "source_lang": self.source_lang,
-                "target_lang": self.target_lang,
-            });
-            if let Value::Array(terms) = &self.terms {
-                if !terms.is_empty() {
-                    translation_options
-                        .as_object_mut()
-                        .unwrap()
-                        .insert("terms".into(), Value::Array(terms.clone()));
-                }
-            }
             let raw = chat_completion(
-                &self.client,
+                self.model.as_ref(),
                 ChatRequest {
-                    base_url: self.connection.base_url.clone(),
-                    api_key: self.connection.api_key.clone(),
-                    model: self.connection.model.clone(),
-                    messages: vec![ChatMessage {
-                        role: "user".into(),
-                        content: input.text.clone(),
-                    }],
+                    messages: vec![
+                        ChatMessage {
+                            role: "system".into(),
+                            content: self.system_prompt(),
+                        },
+                        ChatMessage {
+                            role: "user".into(),
+                            content: input.text.clone(),
+                        },
+                    ],
                     temperature: 0.1,
                     max_tokens: 128,
-                    extra_body: json!({ "translation_options": translation_options }),
                 },
                 &cancel,
             )
             .await?;
             let text = validate_output(&input.text, &raw, 6)?;
             if cancel.is_cancelled() {
-                return Err(ProcessError {
-                    kind: kotone_core::postprocess::ProcessErrorKind::Cancelled,
-                    message: "后处理已取消".into(),
-                });
+                return Err(super::client::cancelled());
             }
             Ok(TextDocument {
                 source_text: input.source_text,
@@ -255,19 +247,8 @@ impl TextProcessor for QwenMtProcessor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kotone_core::connection::{ConnectionKind, ConnectionResolver, ResolvedConnection};
-    use kotone_core::postprocess::ProcessingCancelToken;
+    use crate::process::client::tests::FakeModel;
     use serde_json::json;
-    use wiremock::matchers::{body_partial_json, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    struct StaticResolver(ResolvedConnection);
-
-    impl ConnectionResolver for StaticResolver {
-        fn resolve(&self, _: &str) -> Result<ResolvedConnection, String> {
-            Ok(self.0.clone())
-        }
-    }
 
     #[test]
     fn english_target_gets_builtin_terms_and_user_overrides() {
@@ -282,35 +263,15 @@ mod tests {
             .is_empty());
     }
 
+    /// 以前是 `process_sends_translation_options`（发给通义翻译模型的 `translation_options`）：现在目标语言、源语言和术语表
+    /// 写进发给她的模型的提示词。
     #[tokio::test]
-    async fn process_sends_translation_options() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/chat/completions"))
-            .and(body_partial_json(json!({
-                "model": "qwen-mt-lite",
-                "translation_options": { "source_lang": "auto", "target_lang": "English" }
-            })))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "choices": [{ "message": { "content": "Flash is down" } }]
-            })))
-            .mount(&server)
-            .await;
-
-        let factory = QwenMtFactory {
-            connections: Arc::new(StaticResolver(ResolvedConnection {
-                id: "ds".into(),
-                display_name: "通义".into(),
-                kind: ConnectionKind::Remote,
-                provider: "dashscope".into(),
-                base_url: server.uri(),
-                model: "qwen-turbo".into(),
-                api_key: Some("sk-test".into()),
-            })),
+    async fn process_sends_target_language_and_terms() {
+        let model = Arc::new(FakeModel::answering("Flash is down"));
+        let factory = TranslateFactory {
+            model: model.clone(),
         };
-        let processor = factory
-            .create(&json!({"connectionId": "ds", "targetLang": "English"}))
-            .unwrap();
+        let processor = factory.create(&json!({"targetLang": "英文"})).unwrap();
         let output = processor
             .process(
                 TextDocument::recognized("闪现交了"),
@@ -320,5 +281,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(output.text, "Flash is down");
+        {
+            let asked = model.asked.lock().unwrap();
+            let system = &asked[0].messages[0].content;
+            assert!(system.contains("翻译成English"), "{system}");
+            assert!(system.contains("闪现 → Flash"), "{system}");
+            assert!(!system.contains("原文是"), "{system}");
+            assert_eq!(asked[0].messages[1].content, "闪现交了");
+            assert_eq!((asked[0].temperature, asked[0].max_tokens), (0.1, 128));
+        }
+        // 日文没有自带的术语表
+        let processor = factory
+            .create(&json!({"targetLang": "Japanese", "sourceLang": "Chinese"}))
+            .unwrap();
+        processor
+            .process(
+                TextDocument::recognized("闪现交了"),
+                &ProcessingContext::default(),
+                ProcessingCancelToken::default(),
+            )
+            .await
+            .unwrap();
+        let asked = model.asked.lock().unwrap();
+        let system = &asked[1].messages[0].content;
+        assert!(
+            system.contains("翻译成Japanese") && system.contains("原文是Chinese"),
+            "{system}"
+        );
+        assert!(!system.contains("术语"), "{system}");
+    }
+
+    #[test]
+    fn language_names_map_to_what_the_prompt_says() {
+        assert_eq!(language("英文"), "English");
+        assert_eq!(language("ja"), "Japanese");
+        assert_eq!(language("韩文"), "Korean");
+        assert_eq!(language("Français"), "Français");
     }
 }

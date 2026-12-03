@@ -139,6 +139,15 @@ function oldHotkeysTarget(name: string | undefined): PageTarget {
   return { page: "advanced", tab: "hotkeys" };
 }
 
+/** 「语音输入 → …」「插件 → 语音输入 → …」（以前的对话里引用着）：语音输入是插件了（ADR 070 第 1 期），落到「插件」里它的页面
+ * （识别记录、文字处理两页）；写着“设置”的（以前的「语音输入 → 设置」、文字处理的流程）落到它的设置。里面的“语音识别”归本体，
+ * 还跳到「设置 → 模型 → 语音识别」。 */
+function voiceInputTarget(parts: string[]): PageTarget {
+  if (parts.includes("语音识别")) return ASR_SETTINGS;
+  const settings = parts.some((part) => part === "设置" || part === "流程" || part === "管理流程");
+  return settings ? { page: "plugin", id: "voice-input", params: { view: "settings" } } : { page: "plugin", id: "voice-input" };
+}
+
 function parseOne(where: string): PageTarget | null {
   const parts = where.split("→").map((part) => part.trim()).filter(Boolean);
   const [first, second, third] = parts;
@@ -167,8 +176,8 @@ function parseOne(where: string): PageTarget | null {
   // 「插件 → 英雄联盟」= 插件的 App；只写「插件」= 左侧栏的「插件」（ADR 038）
   if (first === "插件") {
     // 「插件 → 英雄联盟 / 游戏语音」：取第一个认得出的
-    // 「插件 → 语音输入 → …」：语音输入随语音输入删掉了（ADR 056），只有里面的“语音识别”（归本体）还跳到「设置 → 模型 → 语音识别」
-    if (second === "语音输入") return parts.includes("语音识别") ? ASR_SETTINGS : null;
+    // 「插件 → 语音输入 → …」：语音输入又是插件了（ADR 070），见下面的 voiceInputTarget
+    if (second === "语音输入") return voiceInputTarget(parts);
     const id = second?.split("/").map((name) => PLUGIN_NAMES[name.trim()]).find(Boolean);
     return id ? { page: "plugin", id } : { page: "plugins" };
   }
@@ -186,9 +195,9 @@ function parseOne(where: string): PageTarget | null {
     if (tab !== "permissions" && isCompanionSection(tab)) return companionTarget(tab, third ? COMPANION_ANCHORS[tab]?.[third] : undefined);
     return { page: "advanced", tab, anchor: third ? ADVANCED_ANCHORS[tab]?.[third] : undefined };
   }
-  // 原来的「语音输入」（文字处理、识别记录、输入条）随语音输入删掉了（ADR 056）：以前的对话里引用着的位置不再能跳，
-  // 只有它里面的“语音识别”（归本体）还跳到「设置 → 模型 → 语音识别」
-  if (first === "语音输入" || first === "通用") return parts.includes("语音识别") ? ASR_SETTINGS : null;
+  if (first === "语音输入") return voiceInputTarget(parts);
+  // 原来的「通用」随 ADR 056 删掉了：只有里面的“语音识别”（归本体）还跳到「设置 → 模型 → 语音识别」
+  if (first === "通用") return parts.includes("语音识别") ? ASR_SETTINGS : null;
   const page = PAGES[first];
   return page ? { page } : null;
 }

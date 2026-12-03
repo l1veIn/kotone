@@ -1,4 +1,5 @@
-//! 本地 CSV 驱动的屏蔽词过滤器。
+//! 本地 CSV 驱动的屏蔽词过滤器（以前是 `kotone-postprocess` 的 `blocklist.rs`，ADR 070 第 1 期搬进语音输入插件；自带的词表在
+//! 插件的 `data/lol-zh-cn-starter.csv`）。
 //!
 //! CSV 第一列是屏蔽词，第二列是可选替换词；第二列为空时按屏蔽词字符数生成等长 `*`。
 //! 匹配区分大小写，较长词优先，并且替换结果不会再次触发后续规则。
@@ -8,18 +9,18 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use encoding_rs::{GB18030, UTF_16BE, UTF_16LE};
-use kotone_core::postprocess::{
+use crate::pipeline::{
     NetworkAccess, ProcessError, ProcessFuture, ProcessingCancelToken, ProcessingContext,
     ProcessorCategory, ProcessorConfigField, ProcessorConfigFieldKind, ProcessorDescriptor,
     ProcessorFactory, TextDocument, TextProcessor,
 };
+use encoding_rs::{GB18030, UTF_16BE, UTF_16LE};
 use serde_json::Value;
 
 const MAX_CSV_BYTES: u64 = 1024 * 1024;
 const MAX_RULES: usize = 10_000;
 const MAX_PATTERN_CHARS: usize = 256;
-const DEFAULT_RULES_CSV: &str = include_str!("../assets/lol-zh-cn-starter.csv");
+const DEFAULT_RULES_CSV: &str = include_str!("../../data/lol-zh-cn-starter.csv");
 
 pub const PROCESSOR_ID: &str = "builtin.blocklist-filter";
 
@@ -33,6 +34,14 @@ pub fn builtin_rule_count() -> usize {
     parse_rules(DEFAULT_RULES_CSV)
         .map(|rules| rules.len())
         .unwrap_or(0)
+}
+
+/// 一份词表有几条规则（`path` 是玩家自己的 CSV；None = 自带的）。读不了、格式不对回原因（「文字处理」页、`voice-input.status`）。
+pub fn rule_count(path: Option<&str>) -> Result<usize, String> {
+    match path.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(path) => load_rules(Path::new(path)).map(|rules| rules.len()),
+        None => Ok(builtin_rule_count()),
+    }
 }
 
 pub struct BlocklistFilterFactory;
@@ -283,7 +292,7 @@ fn parse_row(line: &str, line_number: usize) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kotone_core::postprocess::{
+    use crate::pipeline::{
         PipelineConfig, PipelineStepConfig, PostProcessPipeline, PostProcessingConfig,
         StepFailurePolicy,
     };
@@ -354,7 +363,7 @@ mod tests {
         )
         .unwrap();
 
-        let mut registry = kotone_core::postprocess::ProcessorRegistry::new();
+        let mut registry = crate::pipeline::ProcessorRegistry::new();
         registry.register(Arc::new(BlocklistFilterFactory)).unwrap();
         let pipeline = PostProcessPipeline::compile(
             &PostProcessingConfig::with_pipeline(

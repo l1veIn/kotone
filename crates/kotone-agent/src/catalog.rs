@@ -256,14 +256,15 @@ pub fn group_of(name: &str) -> &'static str {
         "memory" | "skill" | "soul" | "session" | "roles" | "agent" => "meta",
         "window" | "screen" | "image" | "artifact" | "ocr" => "screen",
         "automation" | "saved" => "automation",
-        "settings" | "profiles" | "hotkeys" | "connections" | "audio" | "input" | "postprocess"
-        | "autostart" | "elevation" => "settings",
+        "settings" | "profiles" | "hotkeys" | "connections" | "audio" | "input" | "autostart"
+        | "elevation" => "settings",
         // 配置目录和最近的输出（ADR 073 第 2 期）
         "config" | "output" => "settings",
         "models" | "speech" | "stt" | "wake" => "models",
         "shell" | "file" => "computer",
         "browser" => "browser",
         "music" | "lol" => "game",
+        // 别的（插件的工具，游戏库、语音输入……，没有单列的）都归“应用”；按关键词查照样找得到（说明里有）
         _ => "app",
     }
 }

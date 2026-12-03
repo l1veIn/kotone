@@ -1,16 +1,17 @@
-//! 通用 OpenAI-compatible 润色。去口癖、修口误、少改、保住游戏术语。
+//! 润色：去口癖、修口误、少改、保住游戏术语（以前是 `kotone-postprocess` 的通用 OpenAI 兼容润色 `openai_compat.rs`；提示词和
+//! 十一种风格原样搬来）。以前自己选「API 连接」里的一条；现在问伙伴的模型（[`super::Model`]，插件桥的 `kotone/model.chat`），
+//! 通义要关思考那类按服务商加的参数在本体（`kotone_ai::once`，那条测试 `extra_body_is_qwen_only` 跟着挪过去了）。
 
 use std::sync::Arc;
 
-use kotone_core::connection::ConnectionResolver;
-use kotone_core::postprocess::{
-    NetworkAccess, ProcessError, ProcessFuture, ProcessingCancelToken, ProcessingContext,
-    ProcessorCategory, ProcessorConfigField, ProcessorConfigFieldKind, ProcessorDescriptor,
-    ProcessorFactory, ProcessorFieldPreset, TextDocument, TextProcessor,
+use crate::pipeline::{
+    NetworkAccess, ProcessFuture, ProcessingCancelToken, ProcessingContext, ProcessorCategory,
+    ProcessorConfigField, ProcessorConfigFieldKind, ProcessorDescriptor, ProcessorFactory,
+    ProcessorFieldPreset, TextDocument, TextProcessor,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 
-use crate::client::{chat_completion, validate_output, ChatMessage, ChatRequest};
+use super::client::{chat_completion, validate_output, ChatMessage, ChatRequest, Model};
 
 pub const PROCESSOR_ID: &str = "writing.openai-compat";
 
@@ -20,92 +21,90 @@ pub const DEFAULT_SYSTEM_PROMPT: &str = "\
 不要改变意思，不要添词，不要变正式，不要解释。
 原文里已有的专有名词保持原样。";
 
-pub struct OpenAiCompatFactory {
-    pub connections: Arc<dyn ConnectionResolver>,
+pub struct PolishFactory {
+    pub model: Arc<dyn Model>,
 }
 
-impl ProcessorFactory for OpenAiCompatFactory {
+impl ProcessorFactory for PolishFactory {
     fn descriptor(&self) -> ProcessorDescriptor {
         ProcessorDescriptor {
             id: PROCESSOR_ID.into(),
             display_name: "AI 润色".into(),
-            description: "用在线大模型去掉口癖、修正口误，并尽量保持原意和游戏术语。".into(),
+            description: "用她的模型去掉口癖、修正口误，并尽量保持原意和游戏术语。".into(),
             category: ProcessorCategory::Writing,
             developer_only: false,
             network_access: NetworkAccess::Internet,
-            config_fields: vec![
-                ProcessorConfigField {
-                    key: "connectionId".into(),
-                    display_name: "API 连接".into(),
-                    description: "使用「API 连接」里已保存的在线接口。".into(),
-                    kind: ProcessorConfigFieldKind::Connection,
-                    required: true,
-                    file_extensions: Vec::new(),
-                    placeholder: String::new(),
-                    presets: Vec::new(),
-                    compatible_providers: Vec::new(),
-                },
-                ProcessorConfigField {
-                    key: "systemPrompt".into(),
-                    display_name: "系统提示".into(),
-                    description: "留空则使用默认的少改、去口癖提示。点下方模板可一键填入。".into(),
-                    kind: ProcessorConfigFieldKind::Text,
-                    required: false,
-                    file_extensions: Vec::new(),
-                    placeholder: DEFAULT_SYSTEM_PROMPT.into(),
-                    presets: writing_prompt_presets(),
-                    compatible_providers: Vec::new(),
-                },
-            ],
+            config_fields: vec![ProcessorConfigField {
+                key: "systemPrompt".into(),
+                display_name: "系统提示".into(),
+                description: "留空则使用默认的少改、去口癖提示。点下方模板可一键填入。".into(),
+                kind: ProcessorConfigFieldKind::Text,
+                required: false,
+                file_extensions: Vec::new(),
+                placeholder: DEFAULT_SYSTEM_PROMPT.into(),
+                presets: writing_prompt_presets(),
+                compatible_providers: Vec::new(),
+            }],
         }
     }
 
+    /// 配置：`systemPrompt`（写了就用它）、`style`（风格的 id 或名字，[`style_prompt`]）、`maxTokens`（16 到 256，默认 96）。
     fn create(&self, config: &Value) -> Result<Arc<dyn TextProcessor>, String> {
-        let connection_id = config
-            .get("connectionId")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| "请选择 API 连接".to_string())?;
-        let connection = self.connections.resolve(connection_id)?;
-        if connection
-            .api_key
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .is_empty()
-        {
-            return Err(format!("连接「{}」还没有保存 Key", connection.display_name));
-        }
-        let system_prompt = config
+        let custom = config
             .get("systemPrompt")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|prompt| !prompt.is_empty())
-            .unwrap_or(DEFAULT_SYSTEM_PROMPT)
-            .to_string();
+            .filter(|prompt| !prompt.is_empty());
+        let system_prompt = match custom {
+            Some(prompt) => prompt.to_string(),
+            None => match config
+                .get("style")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(style) => {
+                    style_prompt(style).ok_or_else(|| format!("没有「{style}」这种润色风格"))?
+                }
+                None => DEFAULT_SYSTEM_PROMPT.to_string(),
+            },
+        };
         let max_tokens = config
             .get("maxTokens")
             .and_then(Value::as_u64)
             .unwrap_or(96)
             .clamp(16, 256) as u32;
-        Ok(Arc::new(OpenAiCompatProcessor {
-            client: reqwest::Client::new(),
-            connection,
+        Ok(Arc::new(PolishProcessor {
+            model: self.model.clone(),
             system_prompt,
             max_tokens,
         }))
     }
 }
 
-struct OpenAiCompatProcessor {
-    client: reqwest::Client,
-    connection: kotone_core::connection::ResolvedConnection,
+/// 一种风格（id 如 `teammate`，或名字如「队友短讯」）的提示词。不认识是 None。
+pub fn style_prompt(style: &str) -> Option<String> {
+    writing_prompt_presets()
+        .into_iter()
+        .find(|p| p.id == style || p.display_name == style)
+        .map(|p| p.value)
+}
+
+/// 风格的名字（设置里的选项、页面上显示的），按顺序。
+pub fn style_names() -> Vec<String> {
+    writing_prompt_presets()
+        .into_iter()
+        .map(|p| p.display_name)
+        .collect()
+}
+
+struct PolishProcessor {
+    model: Arc<dyn Model>,
     system_prompt: String,
     max_tokens: u32,
 }
 
-impl TextProcessor for OpenAiCompatProcessor {
+impl TextProcessor for PolishProcessor {
     fn process<'a>(
         &'a self,
         input: TextDocument,
@@ -114,11 +113,8 @@ impl TextProcessor for OpenAiCompatProcessor {
     ) -> ProcessFuture<'a> {
         Box::pin(async move {
             let raw = chat_completion(
-                &self.client,
+                self.model.as_ref(),
                 ChatRequest {
-                    base_url: self.connection.base_url.clone(),
-                    api_key: self.connection.api_key.clone(),
-                    model: self.connection.model.clone(),
                     messages: vec![
                         ChatMessage {
                             role: "system".into(),
@@ -131,17 +127,13 @@ impl TextProcessor for OpenAiCompatProcessor {
                     ],
                     temperature: 0.2,
                     max_tokens: self.max_tokens,
-                    extra_body: extra_body_for(&self.connection.provider),
                 },
                 &cancel,
             )
             .await?;
             let text = validate_output(&input.text, &raw, 2)?;
             if cancel.is_cancelled() {
-                return Err(ProcessError {
-                    kind: kotone_core::postprocess::ProcessErrorKind::Cancelled,
-                    message: "后处理已取消".into(),
-                });
+                return Err(super::client::cancelled());
             }
             Ok(TextDocument {
                 source_text: input.source_text,
@@ -218,73 +210,41 @@ fn rewrite_chat_prompt(language: &str) -> String {
     )
 }
 
-fn extra_body_for(provider: &str) -> Value {
-    // enable_thinking 是通义 Qwen3 的字段。发给 Gemini / OpenAI / Groq 会被 400。
-    match provider {
-        "dashscope" | "dashscope-intl" => json!({ "enable_thinking": false }),
-        _ => json!({}),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kotone_core::connection::{ConnectionKind, ConnectionResolver, ResolvedConnection};
-    use kotone_core::postprocess::ProcessingCancelToken;
+    use crate::pipeline::ProcessingCancelToken;
+    use crate::process::client::tests::FakeModel;
     use serde_json::json;
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    struct StaticResolver(ResolvedConnection);
-
-    impl ConnectionResolver for StaticResolver {
-        fn resolve(&self, _: &str) -> Result<ResolvedConnection, String> {
-            Ok(self.0.clone())
-        }
+    fn factory(model: Arc<FakeModel>) -> PolishFactory {
+        PolishFactory { model }
     }
 
-    fn resolved(base_url: String) -> ResolvedConnection {
-        ResolvedConnection {
-            id: "ds".into(),
-            display_name: "通义".into(),
-            kind: ConnectionKind::Remote,
-            provider: "dashscope".into(),
-            base_url,
-            model: "qwen-turbo".into(),
-            api_key: Some("sk-test".into()),
-        }
-    }
-
+    /// 以前是 `create_requires_connection_and_key`（自己选连接、查 Key）：现在没连接、没 Key 由宿主回（插件桥的测试和
+    /// `tests/tools.rs` 的 `polish_and_translate_without_a_key_fail_clearly` 管），这里查风格认 id 和名字、不认识的拒绝。
     #[test]
-    fn create_requires_connection_and_key() {
-        let factory = OpenAiCompatFactory {
-            connections: Arc::new(StaticResolver(ResolvedConnection {
-                api_key: None,
-                ..resolved("https://example.test/v1".into())
-            })),
-        };
-        assert!(factory.create(&json!({})).is_err());
-        match factory.create(&json!({"connectionId": "ds"})) {
-            Err(error) => assert!(error.contains("Key")),
-            Ok(_) => panic!("missing key should fail"),
+    fn create_picks_a_style_by_id_or_name_and_rejects_unknown_ones() {
+        let model = Arc::new(FakeModel::answering("x"));
+        assert!(factory(model.clone()).create(&json!({})).is_ok());
+        assert!(factory(model.clone())
+            .create(&json!({"style": "teammate"}))
+            .is_ok());
+        assert!(factory(model.clone())
+            .create(&json!({"style": "队友短讯"}))
+            .is_ok());
+        match factory(model).create(&json!({"style": "火星文"})) {
+            Err(error) => assert!(error.contains("火星文")),
+            Ok(_) => panic!("unknown style should fail"),
         }
     }
 
     #[tokio::test]
     async fn process_returns_model_content() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/chat/completions"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "choices": [{ "message": { "content": "闪现交了" } }]
-            })))
-            .mount(&server)
-            .await;
-
-        let factory = OpenAiCompatFactory {
-            connections: Arc::new(StaticResolver(resolved(server.uri()))),
-        };
-        let processor = factory.create(&json!({"connectionId": "ds"})).unwrap();
+        let model = Arc::new(FakeModel::answering("闪现交了"));
+        let processor = factory(model.clone())
+            .create(&json!({"style": "队友短讯"}))
+            .unwrap();
         let output = processor
             .process(
                 TextDocument::recognized("那个闪了"),
@@ -294,28 +254,25 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(output.text, "闪现交了");
-    }
-
-    #[test]
-    fn extra_body_is_qwen_only() {
+        let asked = model.asked.lock().unwrap();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].messages[0].role, "system");
         assert_eq!(
-            extra_body_for("dashscope"),
-            json!({ "enable_thinking": false })
+            asked[0].messages[0].content,
+            style_prompt("teammate").unwrap()
         );
-        assert_eq!(extra_body_for("gemini"), json!({}));
-        assert_eq!(extra_body_for("openai"), json!({}));
+        assert_eq!(asked[0].messages[1].content, "那个闪了");
+        assert_eq!((asked[0].temperature, asked[0].max_tokens), (0.2, 96));
     }
 
     #[test]
     fn writing_prompt_exposes_default_and_templates() {
-        let field = OpenAiCompatFactory {
-            connections: Arc::new(StaticResolver(resolved("https://example.test/v1".into()))),
-        }
-        .descriptor()
-        .config_fields
-        .into_iter()
-        .find(|field| field.key == "systemPrompt")
-        .unwrap();
+        let field = factory(Arc::new(FakeModel::answering("x")))
+            .descriptor()
+            .config_fields
+            .into_iter()
+            .find(|field| field.key == "systemPrompt")
+            .unwrap();
         assert!(field.placeholder.contains("删除口癖"));
         assert_eq!(field.presets.len(), 11);
         assert_eq!(field.presets[0].id, "default");
@@ -330,5 +287,20 @@ mod tests {
                 .value,
             "改写成一句简短韩语游戏聊天。专有名词保持原文。这是润色，不是机器翻译。不要添加原文没有的词。专有名词保持原样。不要解释。要地道一点。"
         );
+    }
+
+    /// 设置里的风格选项（清单 `polish_style` 的 `options`）和这里的十一种一一对上。
+    #[test]
+    fn the_settings_style_options_are_the_presets() {
+        let manifest = kotone_plugin::Manifest::from_toml(crate::MANIFEST).unwrap();
+        let field = manifest
+            .settings
+            .unwrap()
+            .fields
+            .into_iter()
+            .find(|f| f.id == "polish_style")
+            .unwrap();
+        assert_eq!(field.options, style_names());
+        assert_eq!(field.default, Some(json!(style_names()[0])));
     }
 }

@@ -22,7 +22,7 @@ use crate::hearing::audio::{AudioBackend, AudioHandle};
 use crate::hearing::interaction::{EndTrigger, InteractionPolicy};
 use crate::hearing::stt::{EngineRegistry, SessionConfig, SttEvent, SttSession};
 use kotone_core::assistant::{AssistantHandler, AssistantRequest, ReminderScheduler};
-use kotone_core::postprocess::ProcessingCancelToken;
+use kotone_core::cancel::CancellationToken;
 use kotone_core::settings::Settings;
 
 mod assistant_input;
@@ -81,7 +81,7 @@ struct Inner {
     gen: u64,
     active: Option<ActiveSession>,
     /// Processing 状态的取消令牌；Esc/cancel 可立即打断她的处理。
-    processing_cancel: Option<ProcessingCancelToken>,
+    processing_cancel: Option<CancellationToken>,
     /// 本地诊断流程的 case id；每次 begin 都生成。
     process_case_id: Option<String>,
     /// 正在进行的会话是自动化的“听一句”（Listening / Transcribing 期间都在）：听到的一句交回给它、不交给她；状态事件写明

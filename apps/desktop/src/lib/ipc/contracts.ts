@@ -35,82 +35,6 @@ export interface ModelsConfig {
   dir: string;
 }
 
-/** 识别历史配置（core history 模块） */
-export interface HistoryConfig {
-  /** capped 只留最近 maxRecords 条 / keep-all 全留 / off 不记录 */
-  mode: "capped" | "keep-all" | "off";
-  maxRecords: number;
-  /** 是否随记录独立保存音频（不依赖评测录档） */
-  includeAudio: boolean;
-  /** 自定义历史目录（含音频）；空 = 默认 ~/.kotone/history */
-  dir: string;
-}
-
-export type PostProcessFailurePolicy = "required" | "best-effort";
-
-export interface PostProcessStepConfig {
-  id: string;
-  processorId: string;
-  enabled: boolean;
-  config: unknown;
-  timeoutMs: number;
-  onError: PostProcessFailurePolicy;
-}
-
-export interface PipelineConfig {
-  id: string;
-  displayName: string;
-  steps: PostProcessStepConfig[];
-}
-
-export interface PostProcessingConfig {
-  enabled: boolean;
-  activePipelineId: string;
-  pipelines: PipelineConfig[];
-}
-
-export function defaultPostProcessing(): PostProcessingConfig {
-  return {
-    enabled: true,
-    activePipelineId: "blocklist",
-    pipelines: [
-      {
-        id: "blocklist",
-        // i18n-ignore-start：默认流程名，存进配置（和后端的默认一致）
-        displayName: "屏蔽词",
-        // i18n-ignore-end
-        steps: [
-          {
-            id: "blocklist-1",
-            processorId: "builtin.blocklist-filter",
-            enabled: true,
-            config: {},
-            timeoutMs: 5000,
-            onError: "required",
-          },
-        ],
-      },
-    ],
-  };
-}
-
-export interface PostProcessingTestStep {
-  stepId: string;
-  processorId: string;
-  displayName: string;
-  durationMs: number;
-  outcome: "succeeded" | "failed";
-  error?: string;
-}
-
-export interface PostProcessingTestResult {
-  sourceText: string;
-  finalText: string;
-  pipelineId: string;
-  durationMs: number;
-  steps: PostProcessingTestStep[];
-}
-
 export interface Settings {
   /** 热键后端：auto（Windows 优先 LL 钩子）/ llhook / register */
   hotkeyBackend: "auto" | "llhook" | "register";
@@ -140,11 +64,9 @@ export interface Settings {
   vad: VadConfig;
   /** 热词命中加分（默认 3.5；越高越易命中热词，也越易把噪声识别成热词） */
   hotwordsScore: number;
-  /** STT final 与预览/发送之间的有序后处理 pipeline。 */
-  postProcessing: PostProcessingConfig;
-  /** 后处理在线连接目录（不含 API key）。 */
+  /** 在线 API 连接目录（不含 API key）。文字处理（postProcessing）和识别记录（history）挪进了语音输入插件（ADR 070 第 1 期），
+   * 在 `plugins["voice-input"].settings` 里，由插件自己的设置表单改。 */
   connections: Connection[];
-  history: HistoryConfig;
   ui: UiConfig;
   models: ModelsConfig;
   /** 模型下载源配置（auto 默认：ModelScope/镜像优先，失败回退官方） */
@@ -558,29 +480,6 @@ export interface EngineInfo {
   displayName: string;
   capabilities: EngineCapabilities;
   isReady: boolean;
-}
-
-/** 后端注册表发现到的后处理模块；设置页不应硬编码此列表。 */
-export interface PostProcessorInfo {
-  id: string;
-  displayName: string;
-  description: string;
-  category: "writing" | "translation" | "utility";
-  developerOnly: boolean;
-  networkAccess: "none" | "local" | "internet";
-  configFields: PostProcessorConfigField[];
-}
-
-export interface PostProcessorConfigField {
-  key: string;
-  displayName: string;
-  description: string;
-  kind: "text" | "file" | "connection";
-  required: boolean;
-  fileExtensions: string[];
-  placeholder?: string;
-  presets?: { id: string; displayName: string; value: string }[];
-  compatibleProviders?: string[];
 }
 
 export type ConnectionKind = "remote" | "attach" | "managed";

@@ -124,7 +124,9 @@ struct RuntimeSnapshot {
     run_as_admin_on_start: bool,
     /// 管理员身份的说明用第几版说法问过（ADR 044，0 = 没问过）
     admin_prompt_revision: u32,
+    /// 识别记录记几条（ADR 070 第 1 期起是语音输入插件的设置 `plugin.voice-input.records`，值照旧是 capped / keep-all / off）
     history_mode: String,
+    /// 识别记录带不带录音（插件这一期还没有这个设置，总是 false；ADR 070 第 2 期补）
     history_include_audio: bool,
     vad_compiled: bool,
     vad_model_ready: bool,
@@ -213,6 +215,14 @@ pub fn export(
         .find(|device| device.id == settings.audio_device_id)
         .map(|device| device.name);
     let game_pid = super::compatibility::active_game_pid(&shared);
+    // 语音输入插件的设置（识别记录记几条；没存过的照清单默认）
+    let voice_input = kotone_plugin_voice_input::settings::Prefs::from_values(
+        &settings
+            .plugins
+            .get(kotone_plugin_voice_input::ID)
+            .map(|p| p.settings.clone())
+            .unwrap_or_default(),
+    );
     let named_hotkeys = hotkey
         .named
         .into_iter()
@@ -244,8 +254,8 @@ pub fn export(
         elevated: kotone_platform_windows::elevation::is_elevated(),
         run_as_admin_on_start: settings.run_as_admin_on_start,
         admin_prompt_revision: settings.admin_prompt_revision,
-        history_mode: serde_label(&settings.history.mode),
-        history_include_audio: settings.history.include_audio,
+        history_mode: serde_label(&voice_input.records.mode),
+        history_include_audio: voice_input.records.include_audio,
         vad_compiled: kotone_stt::vad::compiled(),
         vad_model_ready: kotone_stt::model::vad_model_ready(),
         diagnostics_recording: settings.diagnostics.recording,
@@ -277,32 +287,40 @@ pub fn export(
 
     let cutoff_iso = window.cutoff_iso();
     let cutoff_iso_hist = cutoff_iso.clone();
-    let history: Vec<HistoryMetadata> = kotone_core::history::list()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|record| match cutoff_iso_hist.as_deref() {
-            Some(cutoff) => {
-                kotone_core::process_log::normalize_iso(&record.ts)
-                    >= kotone_core::process_log::normalize_iso(cutoff)
-            }
-            None => true,
-        })
-        .take(MAX_HISTORY_RECORDS)
-        .map(|record| HistoryMetadata {
-            session_id: record.session_id,
-            ts: record.ts,
-            engine_id: record.engine_id,
-            profile_id: record.profile_id,
-            audio_ms: record.audio_ms,
-            first_partial_ms: record.first_partial_ms,
-            finalize_latency_ms: record.finalize_latency_ms,
-            outcome: serde_label(&record.outcome),
-            error_code: record.error.as_deref().map(classify_error),
-            had_text: !record.final_text.trim().is_empty(),
-            text_chars: record.final_text.chars().count(),
-            had_audio: record.audio_file.is_some(),
-        })
-        .collect();
+    // 识别记录（ADR 070 第 1 期搬进语音输入插件，在插件的数据目录里）：照旧只拿元数据
+    let history: Vec<HistoryMetadata> = kotone_plugin_voice_input::records::list_in(
+        &kotone_plugin_voice_input::records::records_dir(
+            &kotone_core::settings::kotone_dir()
+                .join("plugins")
+                .join(kotone_plugin_voice_input::ID)
+                .join("data"),
+        ),
+    )
+    .unwrap_or_default()
+    .into_iter()
+    .filter(|record| match cutoff_iso_hist.as_deref() {
+        Some(cutoff) => {
+            kotone_core::process_log::normalize_iso(&record.ts)
+                >= kotone_core::process_log::normalize_iso(cutoff)
+        }
+        None => true,
+    })
+    .take(MAX_HISTORY_RECORDS)
+    .map(|record| HistoryMetadata {
+        session_id: record.session_id,
+        ts: record.ts,
+        engine_id: record.engine_id,
+        profile_id: record.profile_id,
+        audio_ms: record.audio_ms,
+        first_partial_ms: record.first_partial_ms,
+        finalize_latency_ms: record.finalize_latency_ms,
+        outcome: serde_label(&record.outcome),
+        error_code: record.error.as_deref().map(classify_error),
+        had_text: !record.final_text.trim().is_empty(),
+        text_chars: record.final_text.chars().count(),
+        had_audio: record.audio_file.is_some(),
+    })
+    .collect();
 
     let process_events =
         kotone_core::process_log::list_since(cutoff_iso.as_deref(), MAX_PROCESS_EVENTS);

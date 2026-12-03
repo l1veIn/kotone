@@ -494,6 +494,10 @@ pub struct ToolSpec {
     /// 马上返回（约 1–2 秒内）：主会话（和玩家说话的那段对话）也拿这个工具（ADR 029）；
     /// 否则只给后台。
     pub instant: bool,
+    /// 会把东西发到哪（工具服务的 `dataEgress`）：None = 不外发（`none`）。`connection-dependent`（经玩家的 AI 连接发给服务商，
+    /// 例如语音输入的润色、翻译）影响分级至少算对外（和能力目录的 `Capability::data_egress` 一样），询问规则照旧按副作用标记。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_egress: Option<String>,
 }
 
 impl ToolSpec {
@@ -509,6 +513,7 @@ impl ToolSpec {
             side_effects: Vec::new(),
             untrusted: false,
             instant: false,
+            data_egress: None,
         }
     }
 
@@ -543,6 +548,22 @@ impl ToolSpec {
         self
     }
 
+    /// 会把东西发出去（[`Self::data_egress`]）。
+    pub fn data_egress(mut self, egress: &str) -> Self {
+        self.data_egress = Some(egress.into());
+        self
+    }
+
+    /// 影响分级（ADR 058）：照副作用标记算；经玩家的 AI 连接外发的（`connection-dependent`）至少算对外。
+    pub fn effect(&self) -> kotone_core::catalog::Effect {
+        let derived = kotone_core::catalog::effect_of(&self.side_effects);
+        if self.data_egress.as_deref() == Some("connection-dependent") {
+            derived.max(kotone_core::catalog::Effect::External)
+        } else {
+            derived
+        }
+    }
+
     pub fn for_model(&self) -> bool {
         self.visibility.contains(&Visibility::Model)
     }
@@ -572,9 +593,9 @@ impl ToolSpec {
             "status": "implemented",
             "description": self.description,
             "sideEffects": self.side_effects,
-            "dataEgress": "none",
-            // 影响分级（ADR 058）照副作用标记算；MCP 照它给 annotations
-            "effect": kotone_core::catalog::effect_of(&self.side_effects).as_str(),
+            "dataEgress": self.data_egress.as_deref().unwrap_or("none"),
+            // 影响分级（ADR 058）照副作用标记和外发算（[`Self::effect`]）；MCP 照它给 annotations
+            "effect": self.effect().as_str(),
             "ready": true,
             "notReadyReason": null,
             "inputSchema": self.parameters,

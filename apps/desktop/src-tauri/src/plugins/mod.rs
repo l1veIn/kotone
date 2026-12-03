@@ -6,3 +6,4 @@ pub mod host;
 #[allow(clippy::module_inception)]
 pub mod plugins;
 pub mod plugins_cmd;
+pub mod voice_input;

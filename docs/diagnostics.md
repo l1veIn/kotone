@@ -15,7 +15,8 @@ Kotone 的诊断数据只保存在本机，不会自动上传。用户在「设�
 - `config.json`、完整本机路径或下载代理地址。
 
 包内 `history-metadata.json` 只保留识别耗时、结果、错误码、文本长度和是否曾保存
-音频；不会复制历史原文或 WAV。`kotone.log` 是经过二次脱敏的副本，兼容清理升级
+音频；不会复制历史原文或 WAV。识别记录 ADR 070 第 1 期起是语音输入插件的（读的是插件数据目录里的
+`records/records.jsonl`），文件名照旧。`kotone.log` 是经过二次脱敏的副本，兼容清理升级
 前曾写入日志的状态 payload 和用户主目录。
 
 ## 包内文件
@@ -26,7 +27,7 @@ Kotone 的诊断数据只保存在本机，不会自动上传。用户在「设�
 | `environment.json` | Windows/内核版本、CPU 架构、是否提权 |
 | `runtime.json` | 引擎、模型、热键、麦克风、Profile 与运行状态白名单 |
 | `models.json` | 模型 ID、大小与就绪状态 |
-| `history-metadata.json` | 最近 50 条识别历史的脱敏指标 |
+| `history-metadata.json` | 最近 50 条识别记录（语音输入插件的）的脱敏指标 |
 | `events.csv` | 最近最多 20,000 条 PM4Py 兼容流程事件 |
 | `kotone.log` | 最近 1 MB 脱敏运行日志 |
 

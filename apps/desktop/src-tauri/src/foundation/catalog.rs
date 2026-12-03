@@ -505,7 +505,8 @@ pub(crate) enum HostBlock {
     Automation,
 }
 
-/// 目录里的 `owner` → 哪一块的处理函数。文字处理（`postprocess.*`，归语音输入插件）在它重写以前（ADR 070）暂放地基。
+/// 目录里的 `owner` → 哪一块的处理函数。（以前文字处理 `postprocess.*` 归语音输入插件、处理函数暂放地基；ADR 070 第 1 期
+/// 搬进了插件，本体目录里现在没有归插件的能力，留着这一支照旧交给地基）
 pub(crate) fn host_block(owner: &Block) -> HostBlock {
     match owner {
         Block::Companion => HostBlock::Companion,

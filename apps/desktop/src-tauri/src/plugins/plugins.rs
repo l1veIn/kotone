@@ -1553,7 +1553,11 @@ mod tests {
         assert_eq!(sends.len(), 1, "工具服务里有，只有一份");
         assert!(sends[0].get("plugin").is_none(), "{}", sends[0]);
         let offers = offers_for(&s);
-        assert!(offers.iter().all(|o| o.plugin != "voice-input"));
+        // ADR 070 第 1 期又有了语音输入插件（走插件桥的内置插件，文字处理和识别记录）：往游戏聊天里打字照旧不归它
+        assert!(offers
+            .iter()
+            .filter(|o| o.plugin == "voice-input")
+            .all(|o| o.tools.iter().all(|t| t.name != "game_chat.send")));
         let catalog = kotone_agent::catalog::Catalog::build(capabilities, &[], &offers);
         let send = catalog.get("game_chat.send").expect("她的清单里还有");
         assert!(kotone_agent::catalog::main_offers(send), "主会话也拿");
@@ -1718,6 +1722,7 @@ visible_to = ["page"]
             manifest: FAKE,
             server: fake_server,
             side_effects: &[],
+            data_egress: &[],
             background_only: &[],
             enabled_by_default: true,
             automations: &[],

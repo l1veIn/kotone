@@ -29,14 +29,11 @@ pub const PINNED: &[&str] = &[
     "assistant.companion.quickMessages",
 ];
 
-/// 要么整段写、要么整段不写的路径：
-/// - `postProcessing`：文件里这一段没有 `pipelines` 就当旧格式迁（`migrate_legacy_post_processing_json`），只写改了的几项会被
-///   当成旧格式丢掉；
-/// - `history`：和 `postProcessing` 一起寄存在语音输入插件的设置下（`stash_voice_input_json`），一起整段。
-pub const ATOMIC: &[&str] = &["postProcessing", "history"];
-
-/// 去掉和默认一样的：对象逐个键比（默认里没有的键整个留下），别的（数、文字、数组、null）整个比。[`PINNED`] 一直留，
-/// [`ATOMIC`] 整段比。去掉以后空了的对象也不写。
+/// 去掉和默认一样的：对象逐个键比（默认里没有的键整个留下），别的（数、文字、数组、null）整个比。[`PINNED`] 一直留。
+/// 去掉以后空了的对象也不写。
+///
+/// 以前还有一张“要么整段写、要么整段不写”的表（`ATOMIC`：文字处理 `postProcessing`、识别记录 `history`，读配置时要看整段
+/// 认新旧格式）：ADR 070 第 1 期这两段搬进语音输入插件，本体不再有它们的默认值，默认里没有的键本来就整个留下，表跟着删了。
 pub fn prune(full: &Value, default: &Value) -> Value {
     let mut out = prune_at("", full, Some(default)).unwrap_or_else(|| Value::Object(Map::new()));
     for path in PINNED {
@@ -50,7 +47,7 @@ pub fn prune(full: &Value, default: &Value) -> Value {
 fn prune_at(path: &str, full: &Value, default: Option<&Value>) -> Option<Value> {
     match (full, default) {
         (_, Some(default)) if full == default => None,
-        (Value::Object(map), Some(Value::Object(defaults))) if !ATOMIC.contains(&path) => {
+        (Value::Object(map), Some(Value::Object(defaults))) => {
             let mut out = Map::new();
             for (key, value) in map {
                 let child = if path.is_empty() {
@@ -133,13 +130,14 @@ mod tests {
         assert_eq!(prune(&default, &default), json!({}));
     }
 
+    /// 以前叫 `pinned_paths_are_always_written_and_atomic_ones_whole`：`postProcessing` 以前在 `ATOMIC` 表里整段写；ADR 070
+    /// 第 1 期以后本体的默认值里没有它（搬进了语音输入插件的设置），默认里没有的照样整段写。
     #[test]
-    fn pinned_paths_are_always_written_and_atomic_ones_whole() {
+    fn pinned_paths_are_always_written_and_unknown_objects_whole() {
         let default = json!({
             "assistant": {"callMode": "auto", "callHotkeyRevision": 1, "callIdleSeconds": 30,
                           "callHotkeyDefaulted": true, "hotkey": "Ctrl+Backquote"},
-            "hotkeys": {"bindings": [{"key": "Ctrl+Backquote", "command": "kotone.call"}]},
-            "postProcessing": {"enabled": true, "pipelines": [{"id": "default"}]}
+            "hotkeys": {"bindings": [{"key": "Ctrl+Backquote", "command": "kotone.call"}]}
         });
         assert_eq!(
             prune(&default, &default),
@@ -150,11 +148,11 @@ mod tests {
             })
         );
         let mut off = default.clone();
-        off["postProcessing"]["enabled"] = json!(false);
+        off["postProcessing"] = json!({"enabled": false, "pipelines": [{"id": "default"}]});
         assert_eq!(
             prune(&off, &default)["postProcessing"],
             json!({"enabled": false, "pipelines": [{"id": "default"}]}),
-            "整段写，迁移认得出是新格式"
+            "默认里没有的整段写"
         );
     }
 }

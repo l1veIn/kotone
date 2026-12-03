@@ -1,14 +1,7 @@
-//! 连接与文字处理命令：预设、增删连接、测试文字处理。
+//! 连接命令：预设、增删连接。（以前还有文字处理的 `list_post_processors` / `test_post_processing`：ADR 070 第 1 期文字处理搬进
+//! 语音输入插件，换成插件的 `voice-input.status` / `voice-input.try`）
 
 use crate::*;
-
-/// 已注册后处理模块的只读发现接口；设置页不维护硬编码模块清单。
-#[tauri::command]
-pub(crate) fn list_post_processors(
-    state: tauri::State<SharedState>,
-) -> Vec<kotone_core::postprocess::ProcessorDescriptor> {
-    state.processors.list_info()
-}
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,25 +74,4 @@ pub(crate) fn delete_connection(
     )?;
     super::hearing::snapshot_and_emit(&app, None);
     Ok(saved)
-}
-
-/// 独立试跑一条后处理 pipeline；不经过 orchestrator，因此不会写历史或触发注入。
-/// 未传 pipeline 时使用当前设置的 pipeline 快照，即使总开关关闭也会执行其步骤。
-#[tauri::command]
-pub(crate) async fn test_post_processing(
-    state: tauri::State<'_, SharedState>,
-    text: String,
-    pipeline: Option<kotone_core::postprocess::PipelineConfig>,
-) -> Result<kotone_core::postprocess::PostProcessingTestResult, String> {
-    let pipeline = pipeline.unwrap_or_else(|| {
-        state
-            .settings
-            .read()
-            .unwrap()
-            .post_processing
-            .active_pipeline()
-            .cloned()
-            .unwrap_or_default()
-    });
-    kotone_core::postprocess::test_post_processing(text, pipeline, &state.processors).await
 }

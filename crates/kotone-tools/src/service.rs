@@ -1190,7 +1190,15 @@ impl ToolService {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        (side_effects, None, description)
+        // 插件工具说的影响分级（`ToolSpec::effect`：照副作用标记，经玩家的 AI 连接外发的至少算对外）：和标记推出来的取高的
+        use kotone_core::catalog::Effect;
+        let effect = match spec.get("effect").and_then(Value::as_str) {
+            Some("external") => Some(Effect::External),
+            Some("game") => Some(Effect::Game),
+            Some("local") => Some(Effect::Local),
+            _ => None,
+        };
+        (side_effects, effect, description)
     }
 
     /// 这次运行里连进来过的外部 Agent 连接（权限页列出来，玩家能把某一条设成完全信任，ADR 059）。

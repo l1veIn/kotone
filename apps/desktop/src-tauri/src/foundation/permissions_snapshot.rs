@@ -731,6 +731,46 @@ const REMOVED_IN_069_4: [&str; 9] = [
     "/tools/profiles.delete/",
 ];
 
+/// ADR 070 第 1 期删掉的本体工具（识别记录的 `history.*`、文字处理的 `postprocess.*`，语音输入插件的工具接替）：快照里它们的
+/// 格子现在都没有了。
+const REMOVED_IN_070_1: [&str; 5] = [
+    "/tools/history.list/",
+    "/tools/history.delete/",
+    "/tools/history.clear/",
+    "/tools/postprocess.processors/",
+    "/tools/postprocess.test/",
+];
+
+/// ADR 070 第 1 期：语音输入插件（走插件桥的内置插件）的十个工具进了她的清单、热键和程序能绑的清单。每一格和它接替的本体工具
+/// 那一格一样（照快照）：看、删识别记录和 `history.list` / `delete` / `clear` 一样（删的默认先问）；`status` 和
+/// `postprocess.processors`、`try` 和 `postprocess.test` 一样；单做一步的屏蔽词、润色、翻译和 `postprocess.test` 一样（只读、
+/// 没有副作用标记；润色、翻译和以前的试跑一样会把文字发给伙伴的连接，默认直接做）。处理一句、记下发没发出去往自己的识别记录里
+/// 写一条（`records-run`，动本机、默认直接做）：和同样只带一个默认允许的动本机标记的切前台（`game.focus`，`focuses-window`）
+/// 那一格一样。返回那一格应该是什么（不是这几条的格子返回 None）。
+fn added_in_070_1(
+    old: &BTreeMap<String, String>,
+    new: &BTreeMap<String, String>,
+    key: &str,
+) -> Option<String> {
+    let (name, like) = [
+        ("voice-input.records.delete", "history.delete"),
+        ("voice-input.records.clear", "history.clear"),
+        ("voice-input.records", "history.list"),
+        ("voice-input.status", "postprocess.processors"),
+        ("voice-input.try", "postprocess.test"),
+        ("voice-input.filter", "postprocess.test"),
+        ("voice-input.polish", "postprocess.test"),
+        ("voice-input.translate", "postprocess.test"),
+        ("voice-input.process", "game.focus"),
+        ("voice-input.mark", "game.focus"),
+    ]
+    .into_iter()
+    .find(|(name, _)| key.starts_with(&format!("/tools/{name}/")))?;
+    let rest = key.strip_prefix(&format!("/tools/{name}/"))?;
+    like_cell(old, new, &format!("/tools/{like}/{rest}"))
+        .map(|decision| decision.replace(like, name))
+}
+
 /// 拿来比的那个老工具同一格现在的决定；老工具 ADR 069 第 4 期删了（[`REMOVED_IN_069_4`]）的，照快照里它那一格。
 fn like_cell(
     old: &BTreeMap<String, String>,
@@ -808,6 +848,7 @@ fn every_caller_and_tool_decides_as_before_the_table() {
         .collect();
     let mut recap_removed = 0;
     let mut hub_removed = 0;
+    let mut voice_input_removed = 0;
     for (key, was) in &old {
         let now = new.get(key).map(String::as_str).unwrap_or("<没有了>");
         if key.starts_with(REMOVED_IN_069_3) {
@@ -818,6 +859,11 @@ fn every_caller_and_tool_decides_as_before_the_table() {
         if REMOVED_IN_069_4.iter().any(|p| key.starts_with(p)) {
             assert_eq!(now, "<没有了>", "{key}：ADR 069 第 4 期删了");
             hub_removed += 1;
+            continue;
+        }
+        if REMOVED_IN_070_1.iter().any(|p| key.starts_with(p)) {
+            assert_eq!(now, "<没有了>", "{key}：ADR 070 第 1 期删了");
+            voice_input_removed += 1;
             continue;
         }
         if was != now {
@@ -871,7 +917,13 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     let mut game_library = 0;
     let mut game_library_2 = 0;
     let (mut match_log, mut activity) = (0, 0);
+    let mut voice_input = 0;
     for key in new.keys().filter(|k| !old.contains_key(*k)) {
+        if let Some(like) = added_in_070_1(&old, &new, key) {
+            assert_eq!(new[key], like, "{key}：和它接替的本体工具那一格一样");
+            voice_input += 1;
+            continue;
+        }
         if let Some(like) = added_in_069_3(&new, key) {
             assert_eq!(new[key], like, "{key}：ADR 069 第 3 期写明的样子");
             if key.starts_with(&format!(
@@ -979,6 +1031,24 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     );
     // ADR 069 第 4 期下半：game.*、profiles.* 的格子都没有了
     assert!(hub_removed > 0, "快照里有 game.* / profiles.*");
+    // ADR 070 第 1 期：history.*、postprocess.* 的格子都没有了；语音输入的十个工具 × 6 种权限设置 × 10 格（她、后台、热键两格、
+    // 程序三格、「自动化」页三格），每一格和它接替的那个一样；只给页面的两个（放录音、默认屏蔽词表）哪一格都没有
+    assert!(
+        voice_input_removed > 0,
+        "快照里有 history.* / postprocess.*"
+    );
+    assert_eq!(voice_input, 600, "ADR 070 第 1 期的语音输入工具");
+    assert_eq!(
+        new["/tools/voice-input.records.clear/default/companion"],
+        old["/tools/history.clear/default/companion"]
+    );
+    assert!(new["/tools/voice-input.records.clear/default/companion"].starts_with("ask:"));
+    assert_eq!(new["/tools/voice-input.process/default/saved"], "run");
+    for page_only in ["audio", "blocklist"] {
+        assert!(!new
+            .keys()
+            .any(|k| k.starts_with(&format!("/tools/voice-input.{page_only}/"))));
+    }
     // ADR 069 第 3 期：game.recap 的格子都没有了；memory.match_log 只给她（6 种权限设置 × 她、后台的事），程序里调不了；
     // companion.activity 只给自动化（审查）：6 种权限设置 × 8 格（热键两格、程序三格、「自动化」页三格），没有她、后台的事那两格，
     // 有的格子和 companion.status 一样，程序里直接能调
