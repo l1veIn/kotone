@@ -3,7 +3,7 @@
 //!
 //! - **怎么结束**（`kotone_core::listen_once::Until`）：`release` 热键松开；`silence` 说完静音判停（和“说一句就走”同一套）；
 //!   `again` 同一个键再按一次；`auto` 照呼叫键“自动”的判断原样搬来——按着的时候静音判停不算数，松开时（从开始听算起）按了
-//!   `hotkeys.holdMs` 以上就当场结束（[`kotone_core::hotkey_options::auto_release_ends`]），短于它照说一句就走等说完。有键时
+//!   `hotkeys.holdMs` 以上就当场结束（[`kotone_core::listen_once::auto_release_ends`]），短于它照说一句就走等说完。有键时
 //!   不管哪种，再按一次都算“说完了”（每 20ms 看一眼键的 `held()` / 按了几次）。`silence` / `auto` 一直没开口照
 //!   `assistant.wake.noSpeechTimeoutMs` 提前收起（返回空的 `text`）。`timeout` 到点照听到的返回（也是最多等麦克风多久）。
 //! - **和呼叫抢麦克风**（ADR 056 第 4 期审查后）：麦克风只有一个，同一时间只有一个会话。
@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use super::*;
 use kotone_core::hotkey_hold::{Press, ThisKey};
-use kotone_core::hotkey_options::auto_release_ends;
+use kotone_core::listen_once::auto_release_ends;
 use kotone_core::listen_once::{
     needs_key_error, Heard, ListenArgs, Until, REASON_CALL_KEY_HELD, REASON_CANCELLED,
     REASON_MIC_BUSY, REASON_STOPPED, RELEASE_NEEDS_HOLD,
@@ -99,6 +99,8 @@ pub struct ListenRequest {
     pub stopped: Stopped,
     /// 没有键时：现在能开麦了吗（说话队列空了没有）；None = 不用等。
     pub quiet: Option<Quiet>,
+    /// 这一句录进评测录档（[`ListenArgs::eval`]；设置 `evalRecording` 开着时才录）。
+    pub eval: bool,
 }
 
 impl ListenRequest {
@@ -113,6 +115,7 @@ impl ListenRequest {
             key: None,
             stopped: Arc::new(|| false),
             quiet: None,
+            eval: args.eval,
         }
     }
 
@@ -165,6 +168,10 @@ pub(super) struct ListenSlot {
     /// 停止收音的时候听了多久（结束那一刻记下，识别花的时间不算）。
     listened_ms: Option<u64>,
     reply: oneshot::Sender<Reply>,
+    /// 调用方要这一句录进评测录档（[`ListenRequest::eval`]）。
+    eval: bool,
+    /// 评测录档（要录、设置开着时开麦那一刻建）：收音时喂音频和边说边出的字，听到了落盘，没听成丢掉。
+    pub(super) recorder: Option<crate::hearing::eval::SessionRecorder>,
 }
 
 impl ListenSlot {
@@ -182,6 +189,8 @@ impl ListenSlot {
             started: Instant::now(),
             listened_ms: None,
             reply,
+            eval: false,
+            recorder: None,
         }
     }
 
@@ -195,6 +204,13 @@ impl ListenSlot {
     pub(super) fn heard(mut self, text: String) {
         self.stop_listening();
         let listened = self.listened_ms.unwrap_or_default();
+        // 评测录档落盘（wav + 边说边出字的时间线）；没说话的不录。失败只记日志
+        if let Some(recorder) = self.recorder.take().filter(|_| !text.is_empty()) {
+            match recorder.finish(&text, listened) {
+                Ok(saved) => kotone_core::log::log(&format!("eval 录档完成: {}", saved.session_id)),
+                Err(e) => kotone_core::log::log(&format!("eval 录档失败（忽略）: {e}")),
+            }
+        }
         let _ = self.reply.send(Ok((text, listened)));
     }
 
@@ -217,6 +233,7 @@ impl Orchestrator {
             key,
             stopped,
             quiet,
+            eval,
         } = request;
         let waited = Instant::now();
         // 没有键的等说话队列空了再开麦；有键的照呼叫键（玩家按了键就是要说话）
@@ -233,7 +250,7 @@ impl Orchestrator {
             }
             if quiet.as_ref().map_or(true, |quiet| quiet()) {
                 match self
-                    .try_begin_listen(&who, source.as_ref(), &hotwords, until.uses_silence())
+                    .try_begin_listen(&who, source.as_ref(), &hotwords, until.uses_silence(), eval)
                     .await
                 {
                     Some(Ok(started)) => break started,
@@ -412,6 +429,7 @@ impl Orchestrator {
         source: Option<&kotone_core::catalog::Caller>,
         hotwords: &[String],
         silence: bool,
+        eval: bool,
     ) -> Option<Result<(u64, u64, oneshot::Receiver<Reply>), String>> {
         let _op = self.op.lock().await;
         // 有呼叫占着“呼叫要开始”的位置就不开麦。判断以后登记“正在开麦”（锁只拿这一下）：开麦期间新来的占位等它开完才占得上，那时
@@ -424,7 +442,8 @@ impl Orchestrator {
             _ => return None,
         }
         let (tx, rx) = oneshot::channel();
-        let slot = ListenSlot::new(who.to_string(), source.cloned(), hotwords.to_vec(), tx);
+        let mut slot = ListenSlot::new(who.to_string(), source.cloned(), hotwords.to_vec(), tx);
+        slot.eval = eval;
         let id = slot.id;
         let started = self
             .begin_listen_admitted(slot, silence)
@@ -444,7 +463,7 @@ impl Orchestrator {
 
     /// 调用方持有 op：开始一次“听一句”的收音（和她的会话同一套入场、开麦、收音），返回会话代际。开始失败不在她的气泡上报错，
     /// 原因交回给调用方。
-    fn begin_listen_admitted(&self, slot: ListenSlot, silence: bool) -> Result<u64, String> {
+    fn begin_listen_admitted(&self, mut slot: ListenSlot, silence: bool) -> Result<u64, String> {
         if !self.hearing_ready() {
             return Err(NOT_READY_BEGIN.into());
         }
@@ -456,15 +475,32 @@ impl Orchestrator {
         } else {
             crate::hearing::interaction::InteractionMode::Dictation
         });
+        let case_id = format!(
+            "listen-{}-{}",
+            crate::hearing::eval::new_session_id(),
+            NEXT_PROCESS_SESSION_ID.fetch_add(1, Ordering::Relaxed),
+        );
         {
             let mut inner = self.inner.lock().unwrap();
             if inner.state != OrchestratorState::Idle {
                 return Err(format!("当前状态 {:?} 不能开始新会话", inner.state));
             }
-            inner.process_case_id = Some(format!(
-                "listen-{}-{}",
-                crate::hearing::eval::new_session_id(),
-                NEXT_PROCESS_SESSION_ID.fetch_add(1, Ordering::Relaxed),
+            inner.process_case_id = Some(case_id.clone());
+        }
+        // 评测录档（ADR 070 第 2 期，0.1 的格式）：调用方要录（`eval`）、设置 evalRecording 开着才录；录档 id 和流程日志同一个
+        if slot.eval && settings.eval_recording {
+            let dir = self
+                .eval_dir
+                .clone()
+                .unwrap_or_else(crate::hearing::eval::eval_dir);
+            let engine = self
+                .session_settings
+                .read()
+                .unwrap()
+                .as_ref()
+                .map_or_else(|| settings.stt_engine.clone(), |s| s.stt_engine.clone());
+            slot.recorder = Some(crate::hearing::eval::SessionRecorder::new_with_id(
+                dir, &engine, case_id,
             ));
         }
         // 一直没开口：和唤醒一样照 `assistant.wake.noSpeechTimeoutMs` 提前收起（自动按着的时候不算，收音循环看 `key_held`）

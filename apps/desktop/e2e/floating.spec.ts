@@ -301,6 +301,31 @@ test("bubble: an automation listening (ADR 056 phase 4) says who is listening, s
   await expect(page.getByTestId("listen-level")).toHaveCount(0);
 });
 
+test("bubble: voice input (ADR 070 phase 2) goes 语音输入 · 在听 → 润色中 → 发送中 → 发出去了 in one place; a failed send says why", async ({ page }) => {
+  await open(page, { width: 400, height: 160 });
+  await page.evaluate(() => window.floatingTest.view({ revision: 1, her: true, since: Date.now(), ring: null }));
+  // i18n-ignore-start：后端 bubble.rs 给的状态行（插件带的自动化写它自己的名字），测试里照它的样子
+  const steps: [Record<string, unknown>, string, string | null][] = [
+    [{ revision: 1, phase: "listening", label: "语音输入 · 在听…", heard: "傻逼别送了", listener: "语音输入" },
+      "语音输入 · 在听…", "“傻逼别送了”"],
+    [{ revision: 2, phase: "thinking", label: "语音输入 · 润色中…", text: "", listener: "语音输入" }, "语音输入 · 润色中…", null],
+    [{ revision: 3, phase: "thinking", label: "语音输入 · 发送中…", text: "**别送了", listener: "语音输入" },
+      "语音输入 · 发送中…", "“**别送了”"],
+    [{ revision: 4, phase: "note", label: "语音输入 · 发出去了", text: "**别送了", listener: "语音输入" },
+      "语音输入 · 发出去了", "**别送了"],
+    [{ revision: 5, phase: "error", label: "语音输入 · 没发出去", text: "游戏不在前台", listener: "语音输入" },
+      "语音输入 · 没发出去", "游戏不在前台"],
+  ];
+  // i18n-ignore-end
+  for (const [snap, label, text] of steps) {
+    await page.evaluate((s) => window.floatingTest.her(s as never), snap);
+    await expect(page.getByRole("status")).toHaveAttribute("data-phase", snap.phase as string);
+    await expect(page.getByTestId("companion-label")).toHaveText(label);
+    if (text === null) await expect(page.getByTestId("companion-text")).toHaveCount(0);
+    else await expect(page.getByTestId("companion-text")).toHaveText(text);
+  }
+});
+
 test("bubble: one push line; the ring runs, hovering stops it and tells the backend, the backend hides it when the ring completes; click opens Kotone, × and drag go to the backend", async ({ page }) => {
   await open(page, { width: 440, height: 160 });
   await page.evaluate(() => window.floatingTest.view({

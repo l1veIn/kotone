@@ -166,9 +166,9 @@ pub const FIELDS: &[Field] = &[
     f("soundFeedback.record.enabled", "开始录音提示音", "设置 → 声音", "true（默认）：开始听玩家说一句话时（呼叫以后开始收音）放一声提示音，全屏游戏里没开悬浮窗也知道她在听；false = 不放。音量、声音见 soundFeedback.record.volume / soundFeedback.record.soundId。", NONE, NOW),
     f("soundFeedback.record.volume", "开始录音提示音音量", "设置 → 声音", "0–100。", NONE, NOW),
     f("soundFeedback.record.soundId", "开始录音提示音", "设置 → 声音", "开始听时放哪一声（内置音效的 id），缺省 rise（上扬）。", RECORD_SOUNDS, NOW),
-    f("soundFeedback.send.enabled", "发送提示音", "设置 → 声音", "语音输入的字发出去（打进游戏或别的程序成功）时放的提示音：true（默认）= 放，false = 不放。语音输入删掉以后（ADR 056）现在没有地方发这一声，暂时不会响；语音输入重写（ADR 070）后才会用到。音量、声音见 soundFeedback.send.volume / soundFeedback.send.soundId。", NONE, NOW),
+    f("soundFeedback.send.enabled", "发送提示音", "设置 → 声音", "发到游戏聊天的话发出去时放的提示音（谁发的都算：语音输入、她、自动化、外部 Agent、一键喊话）：true（默认）= 放，false = 不放。音量、声音见 soundFeedback.send.volume / soundFeedback.send.soundId。", NONE, NOW),
     f("soundFeedback.send.volume", "发送提示音音量", "设置 → 声音", "0–100。", NONE, NOW),
-    f("soundFeedback.send.soundId", "发送提示音", "设置 → 声音", "发送提示音放哪一声（内置音效的 id），缺省 fall（下落）。现在暂时不会响，见 soundFeedback.send.enabled。", RECORD_SOUNDS, NOW),
+    f("soundFeedback.send.soundId", "发送提示音", "设置 → 声音", "发送提示音放哪一声（内置音效的 id），缺省 fall（下落）。", RECORD_SOUNDS, NOW),
     // ---- 游戏陪玩（角色 / Agent）：呼叫 = 呼叫键、唤醒词、聊天页的呼叫按钮 ----
     f("assistant.hotkey", "呼叫键", "设置 → 热键", "呼叫键，新用户默认 Ctrl+Backquote（Ctrl + ~；单独的 ~ 是英雄联盟的“只攻击英雄”键，别设成它）：在游戏里按一下，她就在悬浮窗里听你说（怎么听看 assistant.callMode，新装是自动：点一下说完自动交给她，按住就是按住说话）。可以再加几个呼叫键、只在游戏里管用（鼠标侧键），见 hotkeys.bindings。空 = 不用。", NONE, NOW),
     f("assistant.connectionId", "API 连接", "聊天页 → 她用的模型", "她用哪条连接（连接 ID，用 connections.list 查）。", NONE, NOW),

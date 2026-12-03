@@ -13,7 +13,13 @@
 //!   （`app/processing.html`），不用任何库、不连网；给玩家看的字的英文在 `messages/en.json`，送页面时嵌进去（[`app_html`]）；
 //! - 升级（ADR 072）：[`upgrade`]（旧设置换成插件设置、旧记录复制过来），外壳启动时调。
 //!
-//! 第 2 期（2b）的：“语音输入”那条自动化（按住说话键说一句、处理、发到游戏聊天）、重发、悬浮窗里的进度、录音。
+//! 第 2 期（2b）：
+//! - 自带的自动化（[`AUTOMATIONS`]，`automations/*.luau`）：“语音输入”`talk`（听一句 → `process` → 录音笔先问发不发 → 程序里的
+//!   `chat()` → `mark` → 卡片；新装绑 CapsLock）、“切换频道”（地基的 `game_chat.channel_next`）、“重发最近一条”（`records` +
+//!   `chat()` + `mark`：程序里调不了替玩家打字的工具）、“开关文字处理”“换一种处理”（`config.set` 改“语音输入”的参数）；
+//! - `resend`（重发一条记录）：经插件桥 `kotone/game_chat.send` 交给地基的游戏聊天入口；“没发出去”的卡片（[`FAILED_CARD`]）上的
+//!   “重发”调它。`mark` 把回执里发去的窗口记在记录上，重发只发回那个窗口；
+//! - 悬浮窗里的进度（听、文字处理、发送）由地基画：`process` 每一步经 `Context::progress_of` 报“润色中”这样的进度。
 //!
 //! 外壳拿 [`MANIFEST`] 和 [`server`] 登记成内置插件。
 
@@ -57,6 +63,32 @@ pub const PROCESSING_PAGE: &str = "ui://voice-input/processing";
 pub const RECORDS_APP: &str = include_str!("../app/records.html");
 /// 「文字处理」页的 HTML。
 pub const PROCESSING_APP: &str = include_str!("../app/processing.html");
+/// “没发出去”的卡片（清单 `[[cards]]`，ADR 070 第 2 期）：“语音输入”自动化发不出去时放，上面的“重发”调 `voice-input.resend`。
+pub const FAILED_CARD: &str = "ui://voice-input/cards/failed";
+/// [`FAILED_CARD`] 的页面。
+pub const FAILED_APP: &str = include_str!("../app/failed.html");
+/// 自带的自动化（`automations/*.luau`，编进来：（文件名，文字））。编进 Kotone 的插件没有可读的文件夹，外壳启动时交给宿主
+/// （`PluginHost::embed_automations`，ADR 067）：“语音输入”（按住说话键说一句、处理、发到游戏聊天，新装绑 CapsLock）和四条附带的
+/// （切换频道、重发最近一条、开关文字处理、换一种处理），ADR 070 第 2 期。
+pub const AUTOMATIONS: &[(&str, &str)] = &[
+    ("talk.luau", include_str!("../automations/talk.luau")),
+    (
+        "channel-next.luau",
+        include_str!("../automations/channel-next.luau"),
+    ),
+    (
+        "resend-last.luau",
+        include_str!("../automations/resend-last.luau"),
+    ),
+    (
+        "toggle-processing.luau",
+        include_str!("../automations/toggle-processing.luau"),
+    ),
+    (
+        "cycle-processing.luau",
+        include_str!("../automations/cycle-processing.luau"),
+    ),
+];
 /// 页面里放文字的那个位置：`const MESSAGES = /*KOTONE_MESSAGES*/{};`。
 pub const MESSAGES_SLOT: &str = "/*KOTONE_MESSAGES*/{}";
 /// 插件 id。
@@ -73,6 +105,7 @@ pub fn server() -> PluginServer {
         .tool("voice-input.translate", translate_tool)
         .tool("voice-input.process", process_tool)
         .tool("voice-input.mark", mark_tool)
+        .tool("voice-input.resend", resend_tool)
         .tool("voice-input.try", try_tool)
         .tool("voice-input.status", status_tool)
         .tool("voice-input.records", records_tool)
@@ -82,6 +115,7 @@ pub fn server() -> PluginServer {
         .tool("voice-input.blocklist", blocklist_tool)
         .app(RECORDS_PAGE, app_html(RECORDS_APP))
         .app(PROCESSING_PAGE, app_html(PROCESSING_APP))
+        .app(FAILED_CARD, app_html(FAILED_APP))
 }
 
 /// 一页的 HTML，`messages/*.json` 嵌进 [`MESSAGES_SLOT`]（`</` 换成 `<\/`，不让文字结束 `<script>`）。
@@ -462,6 +496,7 @@ async fn process_tool(ctx: Context, args: Value) -> Result<ToolOutput, ToolError
         audio_file: None,
         game: None,
         channel: None,
+        window: None,
     };
     let kept = records::append_in(&dir, &record, &prefs.records);
     if let Some((why, _)) = ran.failed {
@@ -540,6 +575,9 @@ async fn mark_tool(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
         if let Some(channel) = receipt.get("channel").and_then(place) {
             r.channel = Some(channel);
         }
+        if let Some(window) = receipt.get("window").and_then(Value::as_u64) {
+            r.window = Some(window);
+        }
     })
     .map_err(ToolError::new)?;
     // 找不到（识别记录关着、被删了、清空了）不算错：记账不挡着发
@@ -548,6 +586,66 @@ async fn mark_tool(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
         "outcome": if sent { "sent" } else { "error" },
         "found": updated.is_some(),
     })))
+}
+
+/// 重发（ADR 070 第 2 期：以前“没发出去”卡片上的“重发”、“重发最近一条”的热键）：一条识别记录（不给是最近一条有字的）的字
+/// 经插件桥交给地基的游戏聊天入口（`kotone/game_chat.send`，和程序里的 `chat()` 同一个入口），频道照记录上的；记录记着发去的
+/// 窗口就只发回那个窗口（点卡片时前台是 Kotone 自己）。发没发出去写回那条记录。没发出去不算工具出错：照实交回 `ok = false`。
+async fn resend_tool(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
+    let dir = records_dir(&ctx)?;
+    let wanted = args["record"].as_str().filter(|s| !s.is_empty());
+    let list = records::list_in(&dir).map_err(ToolError::new)?;
+    let record = match wanted {
+        Some(id) => list
+            .into_iter()
+            .find(|r| r.session_id == id)
+            .ok_or_else(|| ToolError::new("找不到这条识别记录（可能删了或者清空了）"))?,
+        None => list
+            .into_iter()
+            .find(|r| !r.final_text.trim().is_empty())
+            .ok_or_else(|| ToolError::new("还没有能重发的识别记录"))?,
+    };
+    let text = record.final_text.trim().to_string();
+    if text.is_empty() {
+        return Err(ToolError::new("这条识别记录没有字，没什么可发"));
+    }
+    let receipt = ctx
+        .bridge()
+        .game_chat_send(kotone_plugin::bridge::GameChatSendParams {
+            text: text.clone(),
+            channel: record.channel.as_ref().map(|c| c.id.clone()),
+            window: record.window,
+        })
+        .await
+        .map_err(|e| ToolError::new(e.message))?;
+    let ok = receipt["ok"].as_bool() == Some(true);
+    let _ = records::update_in(&dir, &record.session_id, |r| {
+        r.outcome = if ok { Outcome::Sent } else { Outcome::Error };
+        r.error = (!ok).then(|| {
+            receipt["reason"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("没发出去")
+                .to_string()
+        });
+        if let Some(game) = receipt.get("game").and_then(place) {
+            r.game = Some(game);
+        }
+        if let Some(channel) = receipt.get("channel").and_then(place) {
+            r.channel = Some(channel);
+        }
+        // 记下这次发去的窗口（没记着窗口时宿主发回在玩的那个游戏的窗口）：下次重发还发回它
+        if let Some(window) = receipt.get("window").and_then(Value::as_u64) {
+            r.window = Some(window);
+        }
+    });
+    let mut out = json!({ "record": record.session_id, "text": text, "ok": ok });
+    for key in ["reason", "game", "channel"] {
+        if let Some(value) = receipt.get(key) {
+            out[key] = value.clone();
+        }
+    }
+    Ok(ToolOutput::json(out))
 }
 
 async fn status_tool(ctx: Context, _args: Value) -> Result<ToolOutput, ToolError> {

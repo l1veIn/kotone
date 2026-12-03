@@ -180,6 +180,7 @@ tool = "farm.send_chat"
 - 你的方法在插件装着、开着的时候就登记着（按需启动、等游戏的插件还没起来也算，被挑中时再起）；玩家把插件关了、插件停了、出错了，方法撤掉，Kotone 照先后挑别的。
 - **场景**：现在 Kotone 只放出 `scene = "inGame"` 和没写场景的方法，发游戏聊天时按“对局中”挑；写了 `champSelect` 的方法**暂时不登记**（选人阶段照旧走 Kotone 原来的英雄联盟客户端发法），等英雄联盟插件迁到桥上（ADR 068）时再放开。
 - 工具类方法怎么被回调见 [6](#6-入口回调)。
+- **玩家选的频道、切频道**（ADR 070 第 2 期，只给 `game_chat.send`）：`channel_in_state = "<状态的键>"`——状态表里这一项是 `{ "<游戏 id>": "<频道 id>" }`（`[state]` 的 schema 里要有这个属性），自动化程序里写 `chat(text, {channel = "chosen"})` 的照它发（不写频道的、她、外部 Agent 不跟，照旧是默认频道）；`channel_next = "<工具>"`——切到下一个频道的工具（在 `[[tools]]` 里，参数 `{game}`），Kotone 的 `game_chat.channel_next`（只给自动化程序，例如语音输入的“切换频道”）照前台的游戏挑出来的那个方法调它。写在别的入口上、状态里没有那一项、工具没声明的，`plugin validate` 报 ✗。
 
 ### 3.6 `[[resources]]` 共享资源
 
@@ -495,6 +496,7 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 | `kotone/desktop.open` | `command`（程序路径——以引号开头时引号里是程序、后面是参数——、快捷方式，或启动器链接如 `steam://rungameid/570`） | `{}`；像在桌面上双击那样、以玩家的普通权限打开（Kotone 以管理员运行时也是），工作目录是程序所在的文件夹。**这一版只给 Kotone 自己带的插件**（第三方插件本来就以普通权限跑，自己打开就行），第三方回 `denied`；而且只在这个插件正有一次工具调用在进行时放行，插件自己的后台循环（`on_start`）里调回 `denied` |
 | `kotone/window.focus` | `window`（顶层窗口句柄 HWND 的数值） | `{}`；把这个窗口切到前台（最小化的先还原），切不过去回 `unavailable`。不是 Kotone 自己的窗口。**这一版只给 Kotone 自己带的插件**，第三方回 `denied`；和 `desktop.open` 一样只在工具调用里放行 |
 | `kotone/model.chat` | `messages`（1–16 条 `{role: system \| user \| assistant, content}`，加起来最多 16000 个字）、可选 `temperature`（0–2）、`maxTokens`（1–4096） | `{ "text": "…" }`；用玩家给伙伴选的那条 API 连接（她用的模型和 Key）问一次大模型，不带工具、不进她的对话、不算她的对话的用量。没选连接、没存 Key 回 `unavailable`（原因写给玩家看）。**这一版只给 Kotone 自己带的插件**（语音输入的润色、翻译，ADR 070 第 1 期），第三方回 `denied`；和 `desktop.open` 一样只在工具调用里放行 |
+| `kotone/game_chat.send` | `text`（1–1000 个字，可以多行）、可选 `channel`（频道 id，例如 `team` / `all`）、可选 `window`（顶层窗口句柄 HWND 的数值：只发进这个窗口——它不在了、切不过去就不发，不会打进别的窗口） | 回执 `{ "ok": true, "game": {id, name}, "channel": {id, name}, "route", "lines", "sentLines", "window" }`；没发出去不算出错，回 `{ "ok": false, "reason": "…" }`。走 Kotone 的“发到游戏”入口（游戏的聊天键和频道、等修饰键、排队都在入口里，发出去了照样响发送音效），记成这个插件发的。没给 `window` 时发回在玩的那个游戏的窗口（一样切不过去就不发）；游戏没开着、找不到它的窗口就不发（`reason` 说先切回游戏）。**这一版只给 Kotone 自己带的插件**（语音输入的“重发”，ADR 070 第 2 期），第三方回 `denied`；只在工具调用里、而且那个工具的副作用标了 `input` 时放行，别的回 `denied` |
 | `kotone/model.status` | `{}` | `{ "ready": true }`，不能用时 `{ "ready": false, "reason": "…" }`（选了连接、存了 Key；不发请求）。同上，只给 Kotone 自己带的插件、只在工具调用里 |
 | `kotone/web_window.cookies` | `url` | `{ "cookies": [{ "name": "…", "value": "…" }] }` |
 | `kotone/web_window.close` | `{}` | `{}` |
@@ -562,7 +564,7 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 
 `token` 只在这一次调用期间有效（见 [6](#6-入口回调)），调 `kotone/input.*`、`kotone/voice.synthesize` 时带上。这一次不报进度、不延长：持锁 3 秒到了 Kotone 发 `notifications/cancelled`，令牌作废。
 
-**Rust SDK**：`kotone-plugin` crate（默认特性，不依赖 Kotone 本体）的 `sdk` 模块包好了这些——`PluginServer`（按清单列工具、给 `kotone://manifest`、给页面和卡片 `app(uri, html)`（清单里的每个 `ui://` 都要注册）、`serve_stdio()` / 进程内的 `serve(read, write)`）、`Bridge`（上表每个方法一个函数，例如 `emit`、`state_patch`、`screen_ocr`、`companion_audible`、`microphone_in_use`、`desktop_open`、`window_focus`、`model_chat`、`model_status`，外加 `ask_player`、`log`、`exit`，以及 `is_closed`：和宿主的连接断了没有，`on_start` 里开的后台循环靠它收手）、工具里的 `Context`（`progress`、取消、`entry()`：入口回调时拿到 `EntryCall`，有 `key` / `key_down` / `key_up` / `type_text` / `wait` / `foreground` / `synthesize`，令牌它替你带）。
+**Rust SDK**：`kotone-plugin` crate（默认特性，不依赖 Kotone 本体）的 `sdk` 模块包好了这些——`PluginServer`（按清单列工具、给 `kotone://manifest`、给页面和卡片 `app(uri, html)`（清单里的每个 `ui://` 都要注册）、`serve_stdio()` / 进程内的 `serve(read, write)`）、`Bridge`（上表每个方法一个函数，例如 `emit`、`state_patch`、`screen_ocr`、`companion_audible`、`microphone_in_use`、`desktop_open`、`window_focus`、`model_chat`、`model_status`，外加 `ask_player`、`log`、`exit`，以及 `is_closed`：和宿主的连接断了没有，`on_start` 里开的后台循环靠它收手）、工具里的 `Context`（`progress` / `progress_of`：报进度，`notifications/progress`，Kotone 自己带的插件报的进度在有自动化等着它时画到悬浮窗上（“语音输入 · 润色中…”，ADR 070 第 2 期）；取消、`entry()`：入口回调时拿到 `EntryCall`，有 `key` / `key_down` / `key_up` / `type_text` / `wait` / `foreground` / `synthesize`，令牌它替你带）。
 
 ## 6. 入口回调
 
@@ -647,7 +649,7 @@ end
 | `description` | | 一句话（最多 200 字），装插件时和「自动化」页给玩家看；不写 `plugin validate` 提醒 |
 | `on` | | 事件触发，和 Kotone 自动化的 `on` 一样：`event`（一个名字或一组，“或”；也可以写前缀 `farm.*`）、`game`、`match`（对事件 `data` 的子集匹配，数组表示“或”）、`for`、`mode`（`single` / `restart` / `queued`）、`once_per_match`、`cooldown_seconds`。**或者**状态条件触发：`state`、`when`、`for_secs`、`reset_when`（见下），两种不混着写 |
 | `schedule` | | 定时：五段 cron（`分 时 日 月 周`，本地时间）或 `@hourly` / `@daily` / `@weekly` / `@monthly` |
-| `hotkey` | | `{ press = "tap" }` 或 `{ press = "hold" }`：玩家在热键页给它绑键（选它时“按一下 / 按住”默认照这里填）；清单 `[[resources]]` 里要声明 `kind = "hotkey"`，没声明的 `plugin validate` 报 ✗、Kotone 不读这一条 |
+| `hotkey` | | `{ press = "tap" }` 或 `{ press = "hold" }`：玩家在热键页给它绑键（选它时“按一下 / 按住”默认照这里填）；清单 `[[resources]]` 里要声明 `kind = "hotkey"`，没声明的 `plugin validate` 报 ✗、Kotone 不读这一条。Kotone 自己带的插件还能写 `default_key = "CapsLock"`（ADR 070 第 2 期）：这条实例第一次建出来时绑这个键（和别的热键冲突就不绑，玩家改了、删了不再绑回去）；第三方插件写了也不绑 |
 | `default_enabled` | | 装上以后开不开，不写 = 关 |
 | `[[params]]` | | 参数，最多 16 个；每个都要有 `default` |
 
@@ -684,6 +686,7 @@ end
 
 - 第一档（装插件时一起允许）：说一句、弹幕、卡片 / 一行字、问玩家、屏幕标注（有面积 / 数量 / 频率上限）。
 - 第二档（默认关，玩家单独打开）：发到游戏聊天、说到游戏语音里、叫伙伴（会花钱，每个插件每天有上限，默认 20 次，按本地日期计、换日清零；原来按游戏事件触发的每局 3 次照旧，两个都要满足）。Kotone 自己带的插件第二档默认开（每条自动化自己的开关管它）。
+- `chat()` 交回回执（ADR 070 第 2 期）：`{ok, game = {id, name}, channel = {id, name}, route, lines, sentLines, window?}`（`window` 是这次运行绑定的游戏窗口）；`channel` 写 `"chosen"` 的照这个游戏选的频道（发聊天方法的 `channel_in_state`），不写的是默认频道。没发出去照旧出错结束；写 `chat(text, {raise = false})` 的拿到 `{ok = false, reason, window?}` 接着跑。
 - 被拒的输出在程序里是明确的错：第二档没打开，`chat()` 这类出错结束、原因以 `PERMISSION_DENIED` 开头；`ask()` 返回 `false, "PERMISSION_DENIED"`，今天叫满了返回 `false, "LIMIT_REACHED"`。
 - 自动化里调 `tool("…")`：只读的直接允许；动本机、动游戏、对外的（还有程序自己按键、点鼠标），第三方插件在说明里一条条列给玩家确认（工具后来多了副作用要重新确认）；Kotone 自己带的照清单里声明的：它自己 `[[tools]]` 里的、`requires` / `uses` 里那些插件的工具直接允许，没声明的一样要确认。
 - 卡片可以带插件自己的页面：`card{summary = "…", ui = {uri = "ui://<插件 id>/<页面>", params = {…}, data = {…}}}`（只能是本插件的 `ui://`），聊天里 inline 显示，悬浮窗和游戏里只显示 `summary`。

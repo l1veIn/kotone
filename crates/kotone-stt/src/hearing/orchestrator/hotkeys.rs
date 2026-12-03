@@ -1,5 +1,5 @@
 use super::*;
-use kotone_core::hotkey_options::auto_release_ends;
+use kotone_core::listen_once::auto_release_ends;
 
 impl Orchestrator {
     /// 这一下按下开始了新会话（代际变了、正在听）：记下来，按着的时候静音判停不算数。

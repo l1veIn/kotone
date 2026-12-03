@@ -127,6 +127,8 @@ pub struct Orchestrator {
     pub finalize_timeout: Duration,
     /// 单次收音最长时间（测试可调小）。
     pub max_session_duration: Duration,
+    /// 评测录档的目录（测试指向临时目录）；None = `~/.kotone/eval/`。
+    pub eval_dir: Option<std::path::PathBuf>,
     /// Success 停留时长（测试可设为 0）；Error 不自动消失
     pub toast_dwell: Duration,
     secrets: Option<std::sync::Arc<dyn kotone_core::connection::SecretStore>>,
@@ -173,6 +175,7 @@ impl Orchestrator {
             me: RwLock::new(None),
             finalize_timeout: DEFAULT_FINALIZE_TIMEOUT,
             max_session_duration: DEFAULT_MAX_SESSION_DURATION,
+            eval_dir: None,
             toast_dwell: DEFAULT_TOAST_DWELL,
             secrets: None,
             vad_factory: None,

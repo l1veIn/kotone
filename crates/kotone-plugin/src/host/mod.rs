@@ -44,7 +44,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::runtime::Handle;
 
-pub use entry::{chat_keys, state_methods, InputPorts};
+pub use entry::{chat_keys, state_methods, with_channels, InputPorts};
 /// 问玩家、下载用的取消令牌（[`Services::ask_player`]、[`Services::download`]）。
 pub use tokio_util::sync::CancellationToken;
 pub use watch::{interval as watch_interval, STATE_KEY as WATCH_STATE_KEY};
@@ -495,6 +495,34 @@ pub trait Services: Send + Sync + 'static {
         let _ = (plugin, params, cancel);
         Box::pin(async { Err("这里没有大模型".to_string()) })
     }
+    /// 这个工具（全名）的副作用里有 `input`（替玩家往游戏里打字、按键；外壳的副作用标记）：插件只在这样的工具调用里能发到游戏
+    /// 聊天（`kotone/game_chat.send`）。默认没有。
+    fn tool_types_into_games(&self, tool: &str) -> bool {
+        let _ = tool;
+        false
+    }
+    /// 经地基的游戏聊天入口发一句（`kotone/game_chat.send`；只给内置插件、只在副作用标了 `input` 的工具调用里，桥那边先拦了）：
+    /// 回回执（没发出去也是回执，`ok = false`、`reason`）。`cancel` 取消了（插件停了、崩了）就停掉还没发的。
+    fn game_chat_send(
+        &self,
+        plugin: &str,
+        params: crate::bridge::GameChatSendParams,
+        cancel: CancellationToken,
+    ) -> BoxFuture<Result<serde_json::Value, String>> {
+        let _ = (plugin, params, cancel);
+        Box::pin(async { Err("这里没有游戏聊天".to_string()) })
+    }
+    /// 工具调用里插件报的进度（`Context::progress_of`，ADR 070 第 2 期）：外壳照它在悬浮窗上写进度（语音输入的“润色中”）。
+    /// 要快：在插件桥的通知线程里调。
+    fn tool_progress(
+        &self,
+        plugin: &str,
+        progress: f64,
+        total: Option<f64>,
+        message: Option<&str>,
+    ) {
+        let _ = (plugin, progress, total, message);
+    }
     /// 上面那条连接能不能用（`kotone/model.status`）：选了、有 Key 回 Ok，不然回原因。要快：不发请求。
     fn model_status(&self, plugin: &str) -> Result<(), String> {
         let _ = plugin;
@@ -686,35 +714,51 @@ pub(crate) struct Managed {
     /// 经桥写状态的窗口和待写槽（每秒最多直接写 [`crate::bridge::STATE_WRITES_PER_SECOND`] 次，超了只留最新一帧，ADR 075
     /// 第 2 期）。
     state_writes: state::Writes,
-    /// 正在进行的工具调用有几个（[`PluginHost::call_tool`]：她、自动化、外部 Agent、页面调的）。打开程序、切前台
-    /// （`kotone/desktop.open`、`kotone/window.focus`）只在有一个在进行时放行：插件自己的后台循环里调回 `denied`。
-    tool_calls: std::sync::atomic::AtomicUsize,
+    /// 正在进行的工具调用（工具全名，[`PluginHost::call_tool`]：她、自动化、外部 Agent、页面调的）。打开程序、切前台
+    /// （`kotone/desktop.open`、`kotone/window.focus`）只在有一个在进行时放行：插件自己的后台循环里调回 `denied`；发到游戏聊天
+    /// 还要其中有一个是副作用标了 `input` 的工具（[`Services::tool_types_into_games`]）。
+    tool_calls: Mutex<Vec<String>>,
 }
 
-/// 一次工具调用在进行（[`Managed::tool_calls`] 加一，结束、被取消时减一）。
-struct ToolCallInFlight<'a>(&'a Managed);
+/// 一次工具调用在进行（[`Managed::tool_calls`] 记上这个工具，结束、被取消时去掉）。
+struct ToolCallInFlight<'a>(&'a Managed, String);
 
 impl<'a> ToolCallInFlight<'a> {
-    fn new(managed: &'a Managed) -> Self {
+    fn new(managed: &'a Managed, tool: &str) -> Self {
         managed
             .tool_calls
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Self(managed)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(tool.to_string());
+        Self(managed, tool.to_string())
     }
 }
 
 impl Drop for ToolCallInFlight<'_> {
     fn drop(&mut self) {
-        self.0
+        let mut calls = self
+            .0
             .tool_calls
-            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(i) = calls.iter().position(|t| *t == self.1) {
+            calls.remove(i);
+        }
     }
 }
 
 impl Managed {
     /// 有没有一次工具调用正在进行（[`Managed::tool_calls`]）。
     pub(crate) fn in_tool_call(&self) -> bool {
-        self.tool_calls.load(std::sync::atomic::Ordering::SeqCst) > 0
+        !self.tools_in_call().is_empty()
+    }
+
+    /// 正在进行的工具调用是哪几个工具（全名）。
+    pub(crate) fn tools_in_call(&self) -> Vec<String> {
+        self.tool_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -976,7 +1020,7 @@ impl PluginHost {
             watch_retry: Mutex::new(Vec::new()),
             invalid: Mutex::new(BTreeMap::new()),
             state_writes: state::Writes::default(),
-            tool_calls: std::sync::atomic::AtomicUsize::new(0),
+            tool_calls: Mutex::default(),
             manifest,
         });
         // 清单 `[state]` 的字段说明注册进地基共享状态表（ADR 075 第 2 期，`state.schema` 查得到）；在登记表的锁里做，和拿掉时的
@@ -1549,7 +1593,7 @@ impl PluginHost {
             .owner_of(tool)
             .ok_or_else(|| CallError::NoSuchTool(tool.to_string()))?;
         let conn = self.shared.clone().ready(&managed).await?;
-        let _in_flight = ToolCallInFlight::new(&managed);
+        let _in_flight = ToolCallInFlight::new(&managed, tool);
         conn.call_tool(
             managed.wire_name(tool),
             arguments,

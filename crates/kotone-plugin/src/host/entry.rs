@@ -222,6 +222,29 @@ pub fn state_methods(
         .collect()
 }
 
+/// 清单方法上的频道两样（ADR 070）：切频道的工具照抄；选的频道照状态表那一项（`{ "<游戏 id>": "<频道 id>" }`）给只给一个游戏的
+/// 方法（“没对上游戏时”那一份不带：它不知道是哪个游戏）。
+pub fn with_channels(
+    methods: Vec<Method>,
+    method: &crate::manifest::Method,
+    chosen: Option<&serde_json::Value>,
+) -> Vec<Method> {
+    methods
+        .into_iter()
+        .map(|mut out| {
+            out.channel_next = method.channel_next.clone();
+            if let [game] = out.games.as_slice() {
+                out.chosen_channel = chosen
+                    .and_then(|c| c.get(game))
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string);
+            }
+            out
+        })
+        .collect()
+}
+
 impl PluginHost {
     /// 外壳给电脑操作（输入锁、发键、前台）。不给的宿主里入口回调一律“这里没有电脑操作”。
     pub fn set_input(&self, ports: InputPorts) {
@@ -246,14 +269,21 @@ impl PluginHost {
                 m.manifest
                     .methods
                     .iter()
-                    .flat_map(|method| match &method.keys_in_state {
-                        // 只认游戏库的（见 [`state_methods`]）
-                        Some(_) if !library => Vec::new(),
-                        Some(key) => {
-                            let value = state.get(m.id(), Some(key)).ok().flatten();
-                            state_methods(m.id(), method, value.as_ref())
-                        }
-                        None => vec![method_of(m.id(), method)],
+                    .flat_map(|method| {
+                        let found = match &method.keys_in_state {
+                            // 只认游戏库的（见 [`state_methods`]）
+                            Some(_) if !library => Vec::new(),
+                            Some(key) => {
+                                let value = state.get(m.id(), Some(key)).ok().flatten();
+                                state_methods(m.id(), method, value.as_ref())
+                            }
+                            None => vec![method_of(m.id(), method)],
+                        };
+                        let chosen = method
+                            .channel_in_state
+                            .as_ref()
+                            .and_then(|key| state.get(m.id(), Some(key)).ok().flatten());
+                        with_channels(found, method, chosen.as_ref())
                     })
                     // 控制台通道只给 Kotone 自己带的插件（第三方插件的按键数据里写了也不认，照按键发）
                     .map(|mut method| {
@@ -603,4 +633,31 @@ pub(crate) fn callback_of(managed: &Managed, token: &str) -> Option<Arc<Callback
         .get(token)
         .filter(|c| c.live())
         .cloned()
+}
+
+#[cfg(test)]
+mod channel_tests {
+    use super::*;
+
+    /// ADR 070 第 2 期：清单里发聊天方法的 `channel_next` 带到每个登记的方法上；`channel_in_state` 那一项里给这个游戏选的频道
+    /// 成了只管这一个游戏的方法的 `chosen_channel`（不限游戏的、没选过的没有）。
+    #[test]
+    fn chat_methods_carry_the_chosen_channel_and_the_switch_tool() {
+        let declared: crate::manifest::Method = toml::from_str(
+            "name = \"farm.chat\"\nentry = \"game_chat.send\"\nkeys_in_state = \"chat\"\nchannel_in_state = \"channel\"\nchannel_next = \"farm.channel.next\"\n",
+        )
+        .unwrap();
+        let methods = vec![
+            Method::plugin(GAME_CHAT_SEND, "farm", "chat:lol").for_games(&["lol"]),
+            Method::plugin(GAME_CHAT_SEND, "farm", "chat:dota2").for_games(&["dota2"]),
+            Method::plugin(GAME_CHAT_SEND, "farm", "chat:*"),
+        ];
+        let chosen = json!({"lol": "all", "dota2": ""});
+        let out = with_channels(methods, &declared, Some(&chosen));
+        let chosen: Vec<Option<&str>> = out.iter().map(|m| m.chosen_channel.as_deref()).collect();
+        assert_eq!(chosen, [Some("all"), None, None]);
+        assert!(out
+            .iter()
+            .all(|m| m.channel_next.as_deref() == Some("farm.channel.next")));
+    }
 }

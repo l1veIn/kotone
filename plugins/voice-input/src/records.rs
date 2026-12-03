@@ -108,6 +108,9 @@ pub struct Record {
     /// 发到了哪个频道（频道 id 和名字，例如 `team` / “队伍”）。没发出去、旧记录没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<Place>,
+    /// 发的时候前台那个窗口（HWND 的数值，取自“发到游戏”入口的回执，ADR 070 第 2 期）：“重发”只发回这个窗口。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<u64>,
 }
 
 /// 识别记录里“发到了哪里”的一项：id（游戏配置 id、频道 id）和界面上的名字（当时的名字，改了配置也照旧显示）。
@@ -524,6 +527,7 @@ mod tests {
             audio_file: None,
             game: None,
             channel: None,
+            window: None,
         }
     }
 

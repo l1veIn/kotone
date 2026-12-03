@@ -103,6 +103,127 @@ pub fn entry(app: &AppHandle) -> Arc<GameChat> {
     app.state::<SharedState>().game_chat.clone()
 }
 
+/// 切换频道（地基的 `game_chat.channel_next`，ADR 070 第 2 期）：入口照现在的游戏挑出聊天发法、拿它声明的切频道工具
+/// （[`GameChat::channel_next_target`]），这里照调用方调那个插件工具（`{game}`），交回它的结果。本体不写插件名、游戏 id。
+pub async fn channel_next(
+    app: &AppHandle,
+    caller: &kotone_core::catalog::Caller,
+) -> Result<Value, String> {
+    let (tool, args) = channel_next_call(&entry(app), caller)?;
+    let result = crate::plugins::plugins::call(app, &tool, &args, caller.clone()).await?;
+    Ok(result.structured_content.unwrap_or(result.content))
+}
+
+/// 切换频道要调的那个插件工具和参数（`{game}`，[`GameChat::channel_next_target`]；不接 [`AppHandle`]，测试直接用）。
+pub fn channel_next_call(
+    entry: &GameChat,
+    caller: &kotone_core::catalog::Caller,
+) -> Result<(String, Value), String> {
+    let (game, _name, tool) = entry.channel_next_target(caller)?;
+    Ok((tool, json!({ "game": game })))
+}
+
+/// 程序里 `chat()`、插件经桥 `kotone/game_chat.send` 交回的回执（ADR 070 第 2 期）：`{ok, game: {id, name}, channel: {id, name},
+/// route, lines, sentLines, window?, reason?}`。`ok` 是每一行都发出去了；停在半路的 `reason` 写后面几行为什么没发。`window`
+/// 是这次发去的窗口（程序里是这次运行绑定的游戏窗口，玩家自己的语音输入是开始听时前台那个；语音输入记在识别记录上，
+/// “重发”只发回这个窗口）。
+pub fn chat_receipt(outcome: &ChatOutcome, window: Option<usize>) -> Value {
+    let mut value = json!({
+        "ok": outcome.sent && outcome.stopped.is_none(),
+        "game": { "id": outcome.game, "name": outcome.game_name },
+        "channel": { "id": outcome.channel, "name": outcome.channel_name },
+        "route": outcome.route.as_str(),
+        "lines": outcome.lines.len(),
+        "sentLines": outcome.sent_lines,
+    });
+    if let Some(window) = window {
+        value["window"] = json!(window as u64);
+    }
+    if let Some(stopped) = &outcome.stopped {
+        value["reason"] = json!(format!(
+            "发了 {} 行，后面 {} 行没发：{stopped}",
+            outcome.sent_lines,
+            outcome.lines.len() - outcome.sent_lines
+        ));
+    }
+    value
+}
+
+/// “重发”不知道发回哪个窗口、在玩的游戏也找不到窗口时的说法（卡片上照它写）。
+pub const NO_WINDOW_TO_RESEND: &str =
+    "不知道发回哪个窗口（游戏没开着，或者找不到它的窗口）：先打开游戏、切回游戏再点“重发”";
+
+/// 在玩的那个游戏（[`GameChat::playing`]）的窗口：它的进程的、看得见的顶层窗口；没有在玩的、找不到窗口是 None。
+fn playing_window(app: &AppHandle) -> Option<u64> {
+    use kotone_core::tools::WindowObserver as _;
+    let game = entry(app).playing()?;
+    let own = std::process::id();
+    kotone_platform_windows::window_tools::WindowsWindowObserver
+        .list_windows()
+        .ok()?
+        .into_iter()
+        .filter(|w| w.identity.pid != own && w.visible && !w.cloaked)
+        .find(|w| w.process_name.as_deref().is_some_and(|p| game.matches(p)))
+        .map(|w| w.identity.handle)
+}
+
+/// 插件经桥发到游戏聊天（`kotone/game_chat.send`，只给内置插件、只在副作用有 `input` 的工具调用里：语音输入的“重发”）。
+/// 调用方记成这个插件；只发回 `window` 那个窗口，没给时发回在玩的那个游戏的窗口（[`playing_window`]）——都切不回去不发
+/// （点卡片上的按钮时前台是 Kotone 自己，不退回“发到现在的前台”）；两个都没有不发（[`NO_WINDOW_TO_RESEND`]）。没发出去也回
+/// 回执（`ok = false`、`reason`）。
+pub async fn plugin_send(
+    app: &AppHandle,
+    plugin: &str,
+    params: kotone_plugin::bridge::GameChatSendParams,
+    cancel: kotone_plugin::host::CancellationToken,
+) -> Value {
+    let (request, window) = match plugin_request(plugin, params, || playing_window(app)) {
+        Ok(ready) => ready,
+        Err(refused) => return refused,
+    };
+    let stop = request.cancel.clone();
+    let watcher = tokio::spawn(async move {
+        cancel.cancelled().await;
+        stop.cancel();
+    });
+    let _sending = Sending::start(&request.cancel);
+    let result = send_logged(app, &format!("plugin:{plugin}"), request).await;
+    watcher.abort();
+    match result {
+        Ok(outcome) => chat_receipt(&outcome, Some(window as usize)),
+        Err(failure) => json!({ "ok": false, "reason": failure.to_string(), "window": window }),
+    }
+}
+
+/// [`plugin_send`] 要交给入口的那一次（不接 [`AppHandle`]，测试直接用）：调用方记成这个插件；只发回 `window` 那个窗口，没给时
+/// 发回在玩的那个游戏的窗口（`playing`）——`strict_target`，切不回去不发；两个都没有交回“没发出去”的回执
+/// （[`NO_WINDOW_TO_RESEND`]）。
+pub fn plugin_request(
+    plugin: &str,
+    params: kotone_plugin::bridge::GameChatSendParams,
+    playing: impl FnOnce() -> Option<u64>,
+) -> Result<(ChatRequest, u64), Value> {
+    let mut request = ChatRequest::new(
+        params.text.trim(),
+        kotone_core::catalog::Caller::Plugin {
+            id: plugin.to_string(),
+        },
+    );
+    request.channel = params
+        .channel
+        .filter(|c| !c.is_empty())
+        .map(|id| kotone_core::output::game_chat::ChannelPick { id, for_game: None });
+    let Some(window) = params.window.or_else(playing) else {
+        return Err(json!({ "ok": false, "reason": NO_WINDOW_TO_RESEND }));
+    };
+    request.restore = Some(kotone_core::output::game_chat::RestoreFocus {
+        window: kotone_core::inject::TargetWindow(window as usize),
+        settle: Duration::from_millis(120),
+    });
+    request.strict_target = true;
+    Ok((request, window))
+}
+
 /// 宿主那一把输入锁（`game.act`、按键程序用）。
 pub fn input_lock(app: &AppHandle) -> Arc<InputLock> {
     entry(app).lock().clone()

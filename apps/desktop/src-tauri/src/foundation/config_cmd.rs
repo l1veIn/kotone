@@ -159,7 +159,9 @@ pub(crate) async fn blocking<T: Send + 'static>(
 /// 问之前已经带着它判过（`Request::also`，要问的问过了）；这里补那两处看不到的：
 ///
 /// - 程序里（自动化的 `tool()`）：`automation.set_params` 程序里调不了，所以程序也不能经 `config.set` / `config.revert` 改这些；
-/// - 规则在问完以后又改成禁止的：拒。
+///   只有 **Kotone 自带插件**带的自动化改**同一个插件**带的自动化的参数（`automation.<插件>.…`）放行（ADR 070 第 2 期；照插件
+///   宿主里的 transport 认，不写插件名），放行以后照样过下面那道规则；
+/// - 规则在问完以后又改成禁止的：拒（玩家把 `automation.set_params` 设成禁止的，自带插件的自动化也拒）。
 ///
 /// 玩家自己（回执上的「撤销」）、Kotone 自己不拦。
 pub(crate) fn params_permitted(
@@ -173,7 +175,43 @@ pub(crate) fn params_permitted(
     if matches!(caller, Caller::Kotone) {
         return Ok(());
     }
-    if matches!(caller, Caller::Automation { .. }) {
+    let kotone_own = crate::automation::grants::kotone_own(caller);
+    params_permitted_in(
+        tool,
+        caller,
+        keys,
+        kotone_own,
+        &kotone_core::permissions::store::table(),
+    )
+}
+
+/// [`params_permitted`] 照给的表判（测试直接用）：`kotone_own` 是这段程序是不是 Kotone 自带插件带的自动化。
+pub(crate) fn params_permitted_in(
+    tool: &str,
+    caller: &Caller,
+    keys: &[String],
+    kotone_own: bool,
+    table: &kotone_core::permissions::Table,
+) -> Result<(), HostError> {
+    if !ops::touches_plugins_or_automations(keys) || caller.is_player() {
+        return Ok(());
+    }
+    if matches!(caller, Caller::Kotone) {
+        return Ok(());
+    }
+    // Kotone 自带插件带的自动化改同一个插件带的自动化的参数（ADR 070 第 2 期：语音输入的“开关文字处理”“换一种处理”改“语音输入”
+    // 那条的参数）：插件自己的数据，照样记变更历史、出能撤销的回执。别的键（插件设置、别的插件的自动化）、第三方插件照旧拒
+    let own_params = match caller {
+        Caller::Automation {
+            author: kotone_core::catalog::Author::Plugin { id },
+            ..
+        } if kotone_own => {
+            let own = format!("automation.{id}.");
+            !keys.is_empty() && keys.iter().all(|k| k.starts_with(&own))
+        }
+        _ => false,
+    };
+    if matches!(caller, Caller::Automation { .. }) && !own_params {
         return Err(HostError::PlayerOnly(format!(
             "程序里不能经 {tool} 改插件的设置和自动化的参数（和 automation.set_params 一样，程序里调不了）"
         )));
@@ -181,11 +219,26 @@ pub(crate) fn params_permitted(
     let effects = [kotone_core::catalog::host::WRITES_CONFIG];
     let request = kotone_core::permissions::Request::new(tool, &effects)
         .with_also(Some(ops::params_request()));
-    match kotone_core::permissions::decide(caller, &request, None) {
-        kotone_core::permissions::Decision::Deny { reason } => Err(HostError::PlayerOnly(format!(
+    let denied = match table.decide(caller, &request) {
+        kotone_core::permissions::Decision::Deny { reason } => Some(reason),
+        // 插件带的自动化那一行（ADR 067 两档）里没有“改参数”的禁止：玩家在「设置 → 权限」里把 automation.set_params 设成禁止的，
+        // 它也照着拒
+        _ if own_params
+            && table
+                .companion
+                .rules
+                .get(kotone_core::catalog::host::TOOL_AUTOMATION_SET_PARAMS)
+                == Some(&kotone_core::permissions::Rule::Deny) =>
+        {
+            Some("用户设置为禁止".to_string())
+        }
+        _ => None,
+    };
+    match denied {
+        Some(reason) => Err(HostError::PlayerOnly(format!(
             "没有执行：{reason}（插件的设置、自动化的参数照 automation.set_params 的规则）"
         ))),
-        _ => Ok(()),
+        None => Ok(()),
     }
 }
 

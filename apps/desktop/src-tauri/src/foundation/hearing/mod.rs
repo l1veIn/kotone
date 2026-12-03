@@ -357,13 +357,13 @@ fn not_ready_message(app: &AppHandle) -> Option<(String, String)> {
 /// - 方式要的键不对（不是热键触发的那一次用 `release` / `again` / `auto`，`release` 碰上按一下的热键）：Err，程序出错；
 /// - “听”没就绪：照呼叫键现在的做法在气泡里提示怎么加载，返回 cancelled、`reason` 是那句提示；
 /// - 没有键的等说话队列空了再开麦（不掐她正在说的话）；有键的照呼叫键那样开麦就掐；
-/// - 悬浮窗上写明是谁在听（“自动化：名字”，状态事件带 `who`，`bubble.rs` 照它画）；程序被停（“停下”）时正在听的返回 cancelled。
+/// - 悬浮窗上写明是谁在听（`who`：调用方给，“自动化：名字”或插件带的自动化自己的名字，状态事件带它，`bubble.rs` 照它画）；程序被停（“停下”）时正在听的返回 cancelled。
 /// - 在线识别的费用记给这条自动化（`caller`，ADR 067）。
 pub fn listen_once(
     app: &AppHandle,
     args: &kotone_core::listen_once::ListenArgs,
     caller: &kotone_core::catalog::Caller,
-    automation: &str,
+    who: &str,
     key: Option<kotone_core::hotkey_hold::ThisKey>,
     stopped: kotone_stt::hearing::orchestrator::Stopped,
 ) -> Result<kotone_core::listen_once::Heard, String> {
@@ -381,7 +381,7 @@ pub fn listen_once(
     }
     // 没有键的（定时、游戏事件、她或外部 Agent 运行的）等说话队列空了再开麦：开麦会掐掉她正在说的话和排着的 `say()`
     let speech = app.clone();
-    let request = kotone_stt::hearing::orchestrator::ListenRequest::new(args, who(automation))
+    let request = kotone_stt::hearing::orchestrator::ListenRequest::new(args, who)
         .with_source(caller.clone())
         .with_key(key)
         .with_stopped(stopped)

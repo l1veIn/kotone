@@ -87,7 +87,7 @@ pub const BUILTINS: &[Builtin] = &[
         messages: kotone_plugin_game_library::MESSAGES,
         skills: kotone_plugin_game_library::SKILLS,
     },
-    // 语音输入（ADR 070 第 1 期）：文字处理和识别记录，以前本体的 postprocess.* / history.*
+    // 语音输入（ADR 070）：文字处理和识别记录（以前本体的 postprocess.* / history.*），自带“语音输入”那条自动化（第 2 期）
     Builtin {
         manifest: kotone_plugin_voice_input::MANIFEST,
         server: kotone_plugin_voice_input::server,
@@ -98,6 +98,8 @@ pub const BUILTINS: &[Builtin] = &[
             // 和本体以前的 history.delete / history.clear 一样：删识别记录默认先问
             ("voice-input.records.delete", &["deletes-history"]),
             ("voice-input.records.clear", &["deletes-history"]),
+            // 重发（ADR 070 第 2 期）：替玩家往游戏聊天里打字，和地基的 game_chat.send 一样（程序里调不了，自动化用 chat()）
+            ("voice-input.resend", &["input"]),
         ],
         // 润色、翻译（单做一步，和开着它们时的处理一句、试一试）把玩家的话发给伙伴那条连接的服务商：对外（以前本体的
         // postprocess.test 也是 connection-dependent、对外）；询问 / 允许的格子和以前一样（不加标记）
@@ -119,13 +121,31 @@ pub const BUILTINS: &[Builtin] = &[
             "voice-input.records",
             "voice-input.records.delete",
             "voice-input.records.clear",
+            "voice-input.resend",
         ],
         enabled_by_default: true,
-        automations: &[],
+        // “语音输入”和四条附带的（ADR 070 第 2 期）
+        automations: kotone_plugin_voice_input::AUTOMATIONS,
         messages: kotone_plugin_voice_input::MESSAGES,
         skills: kotone_plugin_voice_input::SKILLS,
     },
 ];
+
+/// 这个工具会经玩家的 AI 连接把东西发给服务商（某个内置插件的 [`Builtin::data_egress`]）：影响分级至少算对外。授权对话框照它
+/// 给工具分级（2a 待定 6：语音输入的润色、翻译、试一试、处理一句显示“对外”，和工具服务的 `dataEgress` 一致）。
+pub fn sends_data_out(tool: &str) -> bool {
+    BUILTINS.iter().any(|b| b.data_egress.contains(&tool))
+}
+
+/// 这个工具的副作用标了 `input`（替玩家往游戏里打字、按键：语音输入的重发）：插件只在调这样的工具时能经桥发到游戏聊天
+/// （`kotone/game_chat.send`，ADR 070 第 2 期审查后）。
+pub fn types_into_games(tool: &str) -> bool {
+    BUILTINS.iter().any(|b| {
+        b.side_effects
+            .iter()
+            .any(|(name, effects)| *name == tool && effects.contains(&"input"))
+    })
+}
 
 fn parse(builtin: &Builtin) -> kotone_plugin::Manifest {
     kotone_plugin::Manifest::from_toml(builtin.manifest).expect("内置插件的清单写对了（测试锁着）")
@@ -398,6 +418,22 @@ mod tests {
     use super::*;
     use kotone_plugin::manifest::Effect;
 
+    /// 插件经桥发到游戏聊天只在副作用标了 `input` 的工具调用里（ADR 070 第 2 期审查后）：语音输入只有重发是；处理一句、记下
+    /// 发没发出去、看识别记录都不是。
+    #[test]
+    fn only_tools_marked_input_may_type_into_games() {
+        assert!(types_into_games("voice-input.resend"));
+        for tool in [
+            "voice-input.process",
+            "voice-input.mark",
+            "voice-input.records",
+            "game-library.channel.next",
+            "nope.resend",
+        ] {
+            assert!(!types_into_games(tool), "{tool}");
+        }
+    }
+
     /// 每个内置插件的清单按内置插件查没有错误；不是只读的工具都写了副作用标记，标记能力目录都认得、档位和清单的 `effect`
     /// 一样（老表的询问规则照标记走，对不上就会多问或少问）；只读的工具不带标记。
     #[test]
@@ -594,6 +630,7 @@ mod tests {
                 "voice-input.translate",
                 "voice-input.process",
                 "voice-input.mark",
+                "voice-input.resend",
                 "voice-input.try",
                 "voice-input.status",
                 "voice-input.records",
@@ -607,6 +644,15 @@ mod tests {
         let not_on_page = ["voice-input.process", "voice-input.mark"];
         for tool in &tools {
             let name = tool.name.as_str();
+            // 重发（第 2 期）：替玩家打字，她、外部 Agent、“没发出去”卡片上的按钮能调，自动化的程序里不给（用 chat()）
+            if name == "voice-input.resend" {
+                assert!(tool.for_model() && tool.for_app() && !tool.instant);
+                assert!(!audiences().sees(name, Audience::Automation));
+                for audience in [Audience::Companion, Audience::External, Audience::Page] {
+                    assert!(audiences().sees(name, audience), "{name}");
+                }
+                continue;
+            }
             if page_only.contains(&name) {
                 assert!(!tool.for_model() && tool.for_app(), "{name}");
                 for audience in [
@@ -644,6 +690,7 @@ mod tests {
         assert_eq!(effects("voice-input.records.clear"), ["deletes-history"]);
         assert_eq!(effects("voice-input.process"), ["records-run"]);
         assert_eq!(effects("voice-input.mark"), ["records-run"]);
+        assert_eq!(effects("voice-input.resend"), ["input"]);
         for name in [
             "voice-input.filter",
             "voice-input.polish",
@@ -682,7 +729,8 @@ mod tests {
             (hers, automation, external)
         };
         let mut settings = kotone_core::settings::Settings::default();
-        assert_eq!(count(&settings), (10, 10, 10), "默认开着");
+        // 第 2 期加了重发（voice-input.resend）：她、外部 Agent 有，自动化的程序里没有（替玩家打字，程序用 chat()）
+        assert_eq!(count(&settings), (11, 10, 11), "默认开着");
         settings
             .plugins
             .entry("voice-input".into())

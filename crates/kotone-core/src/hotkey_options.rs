@@ -8,7 +8,6 @@
 
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
 
 use serde::{Serialize, Serializer};
 use serde_json::Value;
@@ -130,11 +129,6 @@ impl VoiceKeyMode {
 /// 带方式的命令：呼叫她。
 pub fn is_voice_command(command: &str) -> bool {
     command == CMD_CALL
-}
-
-/// 自动：松开时这一下算不算按住说话（按了 `hold_ms` 毫秒以上）。短于它 = 点了一下，接着照说一句就走等说完。
-pub fn auto_release_ends(held: Duration, hold_ms: u32) -> bool {
-    held >= Duration::from_millis(u64::from(hold_ms))
 }
 
 // ---------- 什么时候管用 ----------

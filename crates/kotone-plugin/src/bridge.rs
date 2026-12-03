@@ -115,6 +115,11 @@ pub mod method {
     pub const MODEL_CHAT: &str = "kotone/model.chat";
     /// 上面那条连接能不能用（选了、有 Key；不发请求）：`{}` → [`super::ModelStatus`]。同上，只给内置插件、只在工具调用里。
     pub const MODEL_STATUS: &str = "kotone/model.status";
+    /// 经地基的游戏聊天入口发一句（和程序里的 `chat()` 同一个入口：游戏的聊天发法、频道、输入锁、发送音效）：
+    /// [`super::GameChatSendParams`] → 回执（`{ok, game: {id, name}, channel: {id, name}, route, lines, sentLines, reason?}`）。
+    /// 第 4 步（ADR 070 第 2 期，语音输入的“重发”）加的，和 [`MODEL_CHAT`] 一样这一版只给 Kotone 自己带的插件、只在工具调用里
+    /// （会用到它的工具由外壳标上 `input`：影响分级对外、程序里调不了）。没发出去也回回执（`ok = false`、`reason`），不当错误。
+    pub const GAME_CHAT_SEND: &str = "kotone/game_chat.send";
     /// 用当前角色的声音合成（只在入口回调里能用）：[`super::SynthesizeParams`] → [`super::Synthesized`]。
     pub const VOICE_SYNTHESIZE: &str = "kotone/voice.synthesize";
     /// 伙伴现在在不在出声：`{}` → [`super::CompanionAudible`]。
@@ -536,6 +541,24 @@ pub fn model_params_problem(p: &ModelChatParams) -> Option<&'static str> {
     }
     None
 }
+
+/// `kotone/game_chat.send` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GameChatSendParams {
+    /// 要发的话（1 到 [`MAX_GAME_CHAT_CHARS`] 字；多行时一行发一条）。
+    pub text: String,
+    /// 频道 id（`team` / `all` 或游戏声明的别的频道）；不给是游戏的默认频道。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    /// 只发到这个窗口（HWND 的数值，回执里的 `window`）：切不回去就不发，不退回“发到现在的前台”（点卡片上的按钮时前台是
+    /// Kotone 自己）。不给是现在的前台。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<u64>,
+}
+
+/// `kotone/game_chat.send` 一次最多几个字（和地基的游戏聊天入口一样）。
+pub const MAX_GAME_CHAT_CHARS: usize = 1000;
 
 /// `kotone/window.focus` 的参数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

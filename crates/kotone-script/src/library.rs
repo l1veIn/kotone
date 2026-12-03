@@ -767,14 +767,33 @@ impl ProgramUses {
         // 一起取消、占名额、在锁上登记“在跑”）。工具名不是直接写的程序存不进来（`tools_called` 报错），这里不用管
         // ADR 061 第 4 期审查后：读游戏聊天截的是前台窗口——和看屏幕一样绑窗口（安排时前台要是游戏、读的就是那个窗口，
         // “停下”连等待中的一起取消）
-        uses.window |= tools_called(source).is_ok_and(|tools| {
-            tools.iter().any(|t| {
-                t == kotone_core::permissions::GAME_ACT
-                    || t == kotone_core::catalog::output::GAME_CHAT_READ
-            })
-        });
+        uses.window |= window_tools(source);
         uses
     }
+
+    /// 用到游戏窗口的只有 `chat()`（没有别的窗口函数、不调 `game.act` / `game_chat.read`）。玩家按热键触发的、Kotone 自带
+    /// 插件带的自动化这样的不绑窗口：`chat()` 照玩家自己的语音输入发（ADR 070 第 2 期）。
+    pub fn window_only_for_chat(source: &str) -> bool {
+        let mut chat = false;
+        for name in used_names(source) {
+            if name == "chat" {
+                chat = true;
+            } else if WINDOW_FUNCTIONS.contains(&name) {
+                return false;
+            }
+        }
+        chat && !window_tools(source)
+    }
+}
+
+/// 调了要绑窗口的工具（`game.act`、`game_chat.read`）。
+fn window_tools(source: &str) -> bool {
+    tools_called(source).is_ok_and(|tools| {
+        tools.iter().any(|t| {
+            t == kotone_core::permissions::GAME_ACT
+                || t == kotone_core::catalog::output::GAME_CHAT_READ
+        })
+    })
 }
 
 /// 程序自己往游戏里按键、打字、点鼠标的函数（[`kotone_core::permissions::PROGRAM_INPUT`]）。
@@ -1865,6 +1884,17 @@ impl AutomationLibrary {
     /// 字）。没交来的插件的实例照留着（插件只是这会儿没装上，参数不丢；卸载时 [`AutomationLibrary::remove_plugin`] 才清掉），但
     /// 它们不出现在列表里、不跑。返回实例有没有变（变了已经存盘）。
     pub fn set_bundles(&self, bundles: Vec<PluginBundle>) -> Result<bool, String> {
+        self.set_bundles_created(bundles)
+            .map(|(changed, _)| changed)
+    }
+
+    /// 同 [`Self::set_bundles`]，另外交回这一次新建的实例 id（`<插件>.<自动化>`）：宿主给其中写了 `hotkey.default_key` 的绑默认键
+    /// （ADR 070 第 2 期：只在第一次装上、实例新建时绑，玩家删了不再绑回来）。
+    pub fn set_bundles_created(
+        &self,
+        bundles: Vec<PluginBundle>,
+    ) -> Result<(bool, Vec<String>), String> {
+        let mut created = Vec::new();
         let mut state = self.state.lock().unwrap();
         let mut next = state.clone();
         let mut changed = false;
@@ -1877,11 +1907,9 @@ impl AutomationLibrary {
                 {
                     Some(instance) => changed |= instance.migrate(&bundle.version, bundled),
                     None => {
-                        next.instances.push(Instance::new(
-                            &bundle.plugin,
-                            &bundle.version,
-                            bundled,
-                        ));
+                        let instance = Instance::new(&bundle.plugin, &bundle.version, bundled);
+                        created.push(instance.id());
+                        next.instances.push(instance);
                         changed = true;
                     }
                 }
@@ -1892,7 +1920,7 @@ impl AutomationLibrary {
             self.persist(&next)?;
             *state = next;
         }
-        Ok(changed)
+        Ok((changed, created))
     }
 
     /// 开关一个实例、改它的参数（`params`：短名 → 值，null = 恢复默认；放不进的整份不改）。玩家在「自动化」页、插件页，伙伴经
@@ -2471,7 +2499,7 @@ fn materialize(bundle: &PluginBundle, bundled: &Bundled, instance: &Instance) ->
             values,
             changed,
             notice: instance.notice.clone(),
-            hotkey: bundled.hotkey,
+            hotkey: bundled.hotkey.clone(),
             default_enabled: bundled.default_enabled,
             file: Some(bundled.file.clone()),
         }),

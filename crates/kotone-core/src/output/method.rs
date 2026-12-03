@@ -91,6 +91,12 @@ pub struct Method {
     pub tool: Option<String>,
     /// 插件的方法是一段按键数据时（只给 `game_chat.send`）：地基照着按，插件不参与（[`ChatKeys::apply`]）。
     pub keys: Option<ChatKeys>,
+    /// 只给 `game_chat.send`（ADR 070 第 2 期，清单 `[[methods]]` 的 `channel_in_state`）：给这个游戏选的频道（插件状态表里
+    /// 现读）。自动化发聊天、不写频道时照它（[`super::game_chat::ChatRequest::follow_chosen`]）；伙伴、外部 Agent 照旧是默认频道。
+    pub chosen_channel: Option<String>,
+    /// 只给 `game_chat.send`（清单 `[[methods]]` 的 `channel_next`）：切到下一个频道的工具（这个插件 `[[tools]]` 里的全名，参数
+    /// `{game}`）。地基的 `game_chat.channel_next` 照现在的游戏挑出方法、调它，本体不写插件名。
+    pub channel_next: Option<String>,
 }
 
 /// 插件给的按键数据（清单 `[[methods]]` 的 `keys`，或者插件状态表里按游戏给的 `keys_in_state`）：发一行聊天的按键顺序，地基
@@ -165,6 +171,8 @@ impl Method {
             source: Source::Builtin,
             tool: None,
             keys: None,
+            chosen_channel: None,
+            channel_next: None,
         }
     }
 

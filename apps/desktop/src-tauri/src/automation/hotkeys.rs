@@ -30,7 +30,7 @@ pub(crate) fn saved_hotkey_state(
 }
 
 /// 运行一条自动化的热键：照它的程序里调的工具现在的样子（`automation::ToolRules`，和「自动化」页、运行前那一道是同一份）——
-/// 插件 / 数据开关关着的算 `Off`（不登记、不占键）；调不了的算 `Blocked`；要在「自动化」页允许、还没允许的算
+/// 插件 / 数据开关关着的算 `Off`（不登记、不占键；插件带的自动化插件关着、跑不了、这一条关着的也是）；调不了的算 `Blocked`；要在「自动化」页允许、还没允许的算
 /// `NeedsAllow`（不登记，键照常给游戏，写去「自动化」页允许）。都能调的 `Ready`。
 fn automation_state(
     settings: &Settings,
@@ -44,6 +44,13 @@ fn automation_state(
 
 /// [`automation_state`]，照给的规矩（测试给插件那一行的表）。要在插件页确认的（`PluginConfirm`）也算 `NeedsAllow`，写去插件页确认。
 pub(super) fn automation_state_in(rules: &ToolRules, automation: &Automation) -> CustomState {
+    // 插件带的自动化：插件关着、跑不了（`blocked`）或者这一条关着，热键不登记、不占键（ADR 070 第 2 期：语音输入关了，CapsLock
+    // 照常给游戏和系统）
+    if let Some(instance) = &automation.instance {
+        if !instance.enabled || instance.blocked.is_some() {
+            return CustomState::Off;
+        }
+    }
     let Ok(tools) = tools_called(automation.action.source()) else {
         return CustomState::Ready;
     };

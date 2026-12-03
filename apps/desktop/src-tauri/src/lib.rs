@@ -252,7 +252,12 @@ pub fn run() {
                     .with_methods(foundation::output::methods::table().clone())
                     .with_live_methods(foundation::output::methods::live)
                     .with_method_callback(Arc::new(plugins::host::EntryCallback::global()))
-                    .with_providers(providers),
+                    .with_providers(providers)
+                    // 发出去了：「设置 → 声音」的发送音效（ADR 070 第 2 期：谁发的都响）
+                    .with_on_sent({
+                        let app = app.handle().clone();
+                        move |_| foundation::bus::play_send_sound(&app)
+                    }),
             );
             // 语音唤醒（ADR 017）：唤醒后的那次会话改用唤醒线程转来的音频，其余照常开麦克风。
             let wake_runtime = foundation::hearing::wake::WakeRuntime::default();

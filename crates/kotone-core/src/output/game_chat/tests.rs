@@ -1683,3 +1683,139 @@ fn sample_lol() -> crate::output::game_chat::ChatTarget {
         &["League of Legends.exe"],
     )
 }
+
+// ---------- 选的频道、切频道、发出去的回调（ADR 070 第 2 期） ----------
+
+/// 农场插件的按键数据：队伍、所有人两个频道；玩家“切换频道”切到了 `chosen`，切频道的工具是 `farm.channel.next`。
+fn farm_two_channels(chosen: Option<&str>) -> Method {
+    let channel =
+        |id: &str, name: &str, key: &str, default: bool| crate::output::game_chat::ChannelSpec {
+            id: id.into(),
+            display_name: name.into(),
+            open_chat_key: Some(key.into()),
+            text_prefix: None,
+            default,
+            console_command: None,
+        };
+    let mut method = farm_keys();
+    if let Some(keys) = method.keys.as_mut() {
+        keys.channels = vec![
+            channel("team", "农场队伍", "Y", true),
+            channel("all", "农场所有人", "U", false),
+        ];
+    }
+    method.chosen_channel = chosen.map(String::from);
+    method.channel_next = Some("farm.channel.next".into());
+    method
+}
+
+/// 明写跟着选的频道的（`follow_chosen`：程序里 `chat(text, {channel = "chosen"})`）照这个游戏选的频道发；写了频道的照写的；
+/// 没写的自动化、她、外部 Agent（不跟）照旧默认频道。
+#[test]
+fn automations_follow_the_chosen_channel_and_others_keep_the_default() {
+    let methods = Arc::new(Mutex::new(vec![farm_two_channels(Some("all"))]));
+    let rig = live_methods(Rig::new(Some("lol"), fg(LOL)), methods);
+    let caller = Caller::automation("farm.talk", Author::Plugin { id: "farm".into() });
+    assert_eq!(
+        rig.chat.send(ask("gg", caller.clone())).unwrap().channel,
+        "team",
+        "自动化不写频道、没说跟着选的：默认频道"
+    );
+    let mut follow = ask("gg", caller.clone());
+    follow.follow_chosen = true;
+    let out = rig.chat.send(follow).unwrap();
+    assert_eq!(out.channel, "all");
+    let mut written = ask("gg", caller);
+    written.follow_chosen = true;
+    written.channel = Some(ChannelPick {
+        id: CHANNEL_TEAM.into(),
+        for_game: None,
+    });
+    assert_eq!(rig.chat.send(written).unwrap().channel, "team");
+    assert_eq!(
+        rig.chat
+            .send(ask("gg", Caller::companion()))
+            .unwrap()
+            .channel,
+        "team"
+    );
+    assert_eq!(
+        rig.events(),
+        ["Y|gg|Enter", "U|gg|Enter", "Y|gg|Enter", "Y|gg|Enter"]
+    );
+}
+
+/// 切频道照前台的游戏挑出来的那个发法声明的工具；发法没声明的说清楚。
+#[test]
+fn channel_next_asks_the_picked_method_s_tool() {
+    let methods = Arc::new(Mutex::new(vec![farm_two_channels(None)]));
+    let rig = live_methods(Rig::new(Some("lol"), fg(LOL)), methods.clone());
+    let (game, _, tool) = rig.chat.channel_next_target(&Caller::companion()).unwrap();
+    assert_eq!((game.as_str(), tool.as_str()), ("lol", "farm.channel.next"));
+    methods.lock().unwrap()[0].channel_next = None;
+    let err = rig
+        .chat
+        .channel_next_target(&Caller::companion())
+        .unwrap_err();
+    assert!(err.contains("没有切频道"), "{err}");
+}
+
+/// 发出去了（真按了发送键、至少一行）才调“发出去了”（外壳放发送音效）；只打字不发、没发出去的不调。
+#[test]
+fn on_sent_fires_only_for_lines_really_sent() {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let rig = Rig::new(Some("lol"), fg(LOL));
+    let seen = sent.clone();
+    let rig = Rig {
+        chat: rig
+            .chat
+            .with_on_sent(move |out: &ChatOutcome| seen.lock().unwrap().push(out.sent_lines)),
+        ..rig
+    };
+    rig.chat.send(ask("gg", Caller::Player)).unwrap();
+    let mut typed = ask("先别发", Caller::Player);
+    typed.send = false;
+    rig.chat.send(typed).unwrap();
+    *rig.screen.fg.lock().unwrap() = fg("explorer.exe");
+    assert!(rig.chat.send(ask("gg", Caller::companion())).is_err());
+    assert_eq!(*sent.lock().unwrap(), [1]);
+}
+
+/// 玩家自己的语音输入（`players_voice`：玩家按热键触发的、Kotone 自带插件带的自动化里的 `chat()`）和 0.1 一样：前台是
+/// 别的程序、Kotone 自己也照发（前台是什么窗就往哪发，用在玩的游戏的按键）；同一条自动化不是这样来的照旧拦。
+#[test]
+fn the_players_own_voice_input_is_never_refused_for_the_window_in_front() {
+    let caller = Caller::automation("farm.talk", Author::Plugin { id: "farm".into() });
+    let voice = |text: &str| {
+        let mut request = ask(text, caller.clone());
+        request.players_voice = true;
+        request
+    };
+    let own = Some(ForegroundInfo {
+        window: TargetWindow(1),
+        process: Some("kotone.exe".into()),
+        own_process: true,
+    });
+    for front in [fg("discord.exe"), fg("explorer.exe"), own] {
+        let rig = Rig::new(Some("lol"), front.clone());
+        let out = rig.chat.send(voice("gg")).unwrap();
+        assert_eq!(out.game, "lol", "{front:?}");
+        assert_eq!(rig.events(), ["Enter|gg|Enter"], "{front:?}");
+
+        let rig = Rig::new(Some("lol"), front.clone());
+        assert!(
+            rig.chat.send(ask("gg", caller.clone())).is_err(),
+            "替玩家发言的照旧拦：{front:?}"
+        );
+        assert!(rig.events().is_empty());
+    }
+}
+
+/// 在玩的游戏（“重发”不知道发回哪个窗口时找它的窗口）：在运行的那个；没有在运行的是 None。
+#[test]
+fn playing_is_the_running_game() {
+    let rig = Rig::new(Some("lol"), fg("discord.exe"));
+    assert_eq!(rig.chat.playing().map(|g| g.id).as_deref(), Some("lol"));
+    let rig = Rig::new(None, fg(LOL));
+    assert!(rig.chat.playing().is_none());
+}

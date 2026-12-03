@@ -146,6 +146,23 @@ test("a reset after an upgrade and a third-party plugin that still needs permiss
   await expect(item.getByTestId("plugin-automation-notice")).toHaveCount(0);
 });
 
+// ADR 070 第 2 期：插件关着时它带的自动化在「自动化」页灰掉、写明插件关着（热键也不登记，Rust 测试 plugin_off_frees_the_key）；
+// 参数的字里的“{名字}”换成她现在的名字（语音输入的“让{名字}知道我发了什么”）。
+test("a plugin that is off greys its automations out; {名字} in a param becomes her name", async ({ page }) => {
+  const off = structuredClone(SAMPLE);
+  off.instance.blocked = "pluginOff";
+  off.instance.fields[0].description = "开着：卡片上那一句也告诉{名字}"; // i18n-ignore：插件写的字
+  await seed(page, [off]);
+  const automation = await openLibrary(page);
+  const item = automation.locator('[data-testid="plugin-automation"][data-automation-id="hello.greet-aloud"]');
+  await expect(item).toHaveAttribute("data-blocked", "pluginOff");
+  await expect(item).toHaveClass(/opacity-60/);
+  await expect(item.getByTestId("plugin-automation-blocked")).toContainText("插件关着，它带的自动化不跑");
+  await item.getByTestId("plugin-automation-params-toggle").click();
+  const params = item.getByTestId("plugin-automation-params");
+  await expect(params.getByTestId("plugin-setting-how-description")).toHaveText("开着：卡片上那一句也告诉琴音"); // i18n-ignore
+});
+
 test("removing the plugin asks whether to keep the copies, keeping them by default", async ({ page }) => {
   await seed(page, [SAMPLE]);
   const automation = await openLibrary(page);

@@ -57,9 +57,9 @@ use tokio_util::sync::CancellationToken;
 use crate::bridge::{
     self, method, notification, BridgeError, CompanionAudible, DesktopOpenParams, Dirs,
     DownloadParams, DownloadResult, EmitParams, EmitResult, EntryMeta, ErrorKind, Foreground,
-    HostInfo, InputKeyParams, InputToken, InputTypeParams, InputWaitParams, KeyAction,
-    MicrophoneState, MigrateParams, MigrateResult, ModelChatParams, ModelReply, ModelStatus,
-    SecretName, SecretSetParams, SecretValue, SettingsChanged, SettingsInvalidParams,
+    GameChatSendParams, HostInfo, InputKeyParams, InputToken, InputTypeParams, InputWaitParams,
+    KeyAction, MicrophoneState, MigrateParams, MigrateResult, ModelChatParams, ModelReply,
+    ModelStatus, SecretName, SecretSetParams, SecretValue, SettingsChanged, SettingsInvalidParams,
     SettingsTestMeta, SettingsValues, SourceStatusParams, StatePatchParams, StatePutParams,
     SynthesizeParams, Synthesized, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams,
     WebWindowState, WindowFocusParams,
@@ -1093,6 +1093,12 @@ impl Bridge {
         self.call::<_, ModelReply>(method::MODEL_CHAT, params)
             .await
             .map(|r| r.text)
+    }
+
+    /// 经地基的游戏聊天入口发一句（`kotone/game_chat.send`，ADR 070 第 2 期）：回回执（没发出去也是回执，`ok = false`、
+    /// `reason`）。这一版只给 Kotone 自己带的插件、只在工具调用里。
+    pub async fn game_chat_send(&self, params: GameChatSendParams) -> Result<Value, BridgeError> {
+        self.call(method::GAME_CHAT_SEND, params).await
     }
 
     /// 上面那条连接能不能用（选了、有 Key；不发请求，`kotone/model.status`）。同上，只给内置插件、只在工具调用里。

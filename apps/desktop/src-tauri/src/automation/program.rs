@@ -38,8 +38,12 @@ const STOPPED: &str = "已停下";
 const NO_WINDOW: &str = "这次运行没有绑定游戏窗口（安排时没看出程序要操作游戏）：\
     按键、打字、鼠标、看屏幕、发到游戏聊天都用不了";
 
+/// 程序 `chat(text, {channel = "chosen"})`：照这个游戏选的频道（“切换频道”切到的，ADR 070 第 2 期）。
+pub(crate) const CHOSEN_CHANNEL: &str = "chosen";
+
 /// 程序 `chat()` 发到游戏聊天的那一次：取消用程序自己的（ADR 062 第 7 件）——程序被停下，还没发的几行跟着停（以前用的是
-/// 一个没人会取消的默认标记，“停下”停不到它）。
+/// 一个没人会取消的默认标记，“停下”停不到它）。频道写 [`CHOSEN_CHANNEL`] 的才跟着这个游戏选的频道
+/// （[`ChatRequest::follow_chosen`]）；不写的照旧是默认频道。
 pub(crate) fn chat_request(
     text: &str,
     channel: Option<&str>,
@@ -47,12 +51,45 @@ pub(crate) fn chat_request(
     cancel: &Cancel,
 ) -> ChatRequest {
     let mut request = ChatRequest::new(text, caller);
-    request.channel = channel.map(|id| ChannelPick {
-        id: id.to_string(),
-        for_game: None,
-    });
+    request.follow_chosen = channel == Some(CHOSEN_CHANNEL);
+    request.channel = channel
+        .filter(|id| *id != CHOSEN_CHANNEL)
+        .map(|id| ChannelPick {
+            id: id.to_string(),
+            for_game: None,
+        });
     request.cancel = cancel.token();
     request
+}
+
+/// 这次运行的 `chat()` 是不是玩家自己的语音输入（ADR 070 第 2 期）：玩家按热键触发的（`by_hotkey`）、Kotone 自带插件带的
+/// 自动化（`kotone_own`，照插件宿主里的 transport 认，[`super::grants::kotone_own`]）。是的话照 0.1 语音输入的规矩发：
+/// 前台是什么窗就往哪发、不受“允许自动化输入”管、输入锁只在打字那一下拿（用到窗口的只有 `chat()` 的不绑窗口，
+/// [`super::prepare`]）。别的照旧是“替玩家发言”。
+pub(super) fn players_voice(kotone_own: bool, by_hotkey: bool) -> bool {
+    kotone_own && by_hotkey
+}
+
+/// 悬浮窗上写的“谁”：Kotone 自带插件带的自动化写它自己的名字（“语音输入”：玩家认的是这条自动化）；别的（第三方插件带的、
+/// 玩家写的）写“自动化：名字”（[`crate::foundation::hearing::who`]）。
+pub(super) fn who_for(kotone_own: bool, name: &str) -> String {
+    let name = name.trim();
+    if kotone_own && !name.is_empty() {
+        name.to_string()
+    } else {
+        crate::foundation::hearing::who(name)
+    }
+}
+
+/// 程序里 `listen(until, {eval = true})` 的录评测：只认 Kotone 自带插件带的自动化写的（`kotone_own`），别的当没写（ADR 070
+/// 第 2 期审查后：录档在玩家的磁盘上，第三方插件不该决定录不录）。
+pub(super) fn listen_args_for(
+    kotone_own: bool,
+    args: &kotone_script::ListenArgs,
+) -> kotone_script::ListenArgs {
+    let mut args = args.clone();
+    args.eval &= kotone_own;
+    args
 }
 
 /// 测试（地基那边的发到游戏聊天，不引用脚本引擎）：照程序 `chat()` 建一次请求，连同“停下这段程序”。
@@ -89,6 +126,25 @@ pub(super) struct DesktopHost {
     /// 这一次执行在输入锁上的“在跑”登记（绑了窗口的才有）：`tool("game.act")` 时借出去（[`ProgramPresence::lend`]），
     /// 不挡这一次执行自己的 `game.act`（ADR 060 第 3 期）。
     presence: Option<Arc<ProgramPresence>>,
+    /// 这一次执行听过一句（`listen()`，ADR 070 第 2 期）：之后等插件的工具、发到游戏聊天时，悬浮窗上照“{谁} · …”写进度
+    /// （谁在用都显示在那同一个位置）。
+    listened: std::sync::atomic::AtomicBool,
+    /// 这段程序是 Kotone 自带插件带的（照插件宿主里的 transport 认，[`super::grants::kotone_own`]）。
+    kotone_own: bool,
+    /// 这次运行的 `chat()` 是玩家自己的语音输入（[`players_voice`]）。
+    players_voice: bool,
+    /// 玩家自己的语音输入发去的窗口：开始听时（还没听过是开始跑时）前台那个（不是 Kotone 自己的）。和 0.1 一样切走了先切回去；
+    /// 回执里的 `window`（“重发”只发回它）。
+    heard_in: std::sync::Mutex<Option<u64>>,
+}
+
+/// 现在前台那个窗口（Kotone 自己的不算）。
+fn foreground_window() -> Option<u64> {
+    use kotone_core::inject::FocusBackend as _;
+    kotone_platform_windows::inject::WinFocusBackend
+        .foreground_info()
+        .filter(|f| !f.own_process)
+        .map(|f| f.window.0 as u64)
 }
 
 /// 一次执行里的程序算谁：保存的自动化是 `Automation { id, 谁写的 }`（照定义上的 `createdBy`）；临时程序用执行记录 id，
@@ -203,6 +259,13 @@ impl DesktopHost {
     ) -> Self {
         let action = run.program().clone();
         let caller = program_caller(&app, run);
+        let kotone_own = super::grants::kotone_own(&caller);
+        let players_voice = players_voice(kotone_own, action.hotkey.is_some());
+        let heard_in = if players_voice {
+            foreground_window()
+        } else {
+            None
+        };
         let game = session.as_ref().and_then(bound_game);
         let lock_app = app.clone();
         let win = ProgramWindow::new(
@@ -223,7 +286,23 @@ impl DesktopHost {
             caller,
             game,
             presence,
+            listened: std::sync::atomic::AtomicBool::new(false),
+            kotone_own,
+            players_voice,
+            heard_in: std::sync::Mutex::new(heard_in),
         }
+    }
+
+    /// 悬浮窗上写的“谁”（[`who_for`]）。
+    fn who(&self) -> String {
+        who_for(self.kotone_own, &self.action.name)
+    }
+
+    /// 听过一句的这次执行：悬浮窗上写“谁”。没听过的（定时发一句之类）不弹。
+    fn shows_progress(&self) -> Option<String> {
+        self.listened
+            .load(std::sync::atomic::Ordering::SeqCst)
+            .then(|| self.who())
     }
 
     /// 保存的自动化对这次跑的这份程序的确认（每次 `tool()` 现读：玩家可能刚允许；定义上的程序要是这期间被改了，
@@ -721,21 +800,55 @@ impl ScriptHost for DesktopHost {
 
     /// 经本体的“发到游戏”入口（ADR 041 D1）：游戏配置的聊天键和频道、等修饰键、排队都在入口里。
     fn chat(&self, text: &str, channel: Option<&str>) -> Result<(), String> {
+        self.chat_receipt(text, channel).map(drop)
+    }
+
+    /// [`Self::chat`]，交回回执（ADR 070 第 2 期：程序里 `chat()` 返回它，[`crate::foundation::game_chat::chat_receipt`]）。
+    /// 频道写 `"chosen"` 的照这个游戏选的频道（“切换频道”切到的，[`chat_request`]）。回执的 `window` 是这次运行绑定的游戏
+    /// 窗口（玩家自己的语音输入是开始听时前台那个，[`Self::chat_window`]）。玩家自己的语音输入（[`players_voice`]）照 0.1
+    /// 的规矩：不要绑窗口、前台不对也发、切走了先切回开始听的那个窗口。听过一句的这次执行在悬浮窗上写“{谁} · 发送中…” →
+    /// “发出去了 / 没发出去”（发送音效是入口放的，谁发的都响）。
+    fn chat_receipt(&self, text: &str, channel: Option<&str>) -> Result<serde_json::Value, String> {
         // 插件带的自动化：“发到游戏聊天”是第二档（ADR 067），没打开就拒（程序出错结束，执行记录写 PERMISSION_DENIED 和去哪打开）
         super::grants::gate_now(&self.caller, kotone_core::catalog::output::GAME_CHAT)?;
-        self.win.require_window()?;
-        let request = chat_request(text, channel, self.caller.clone(), &self.cancel);
-        let outcome = crate::foundation::game_chat::entry(&self.app)
-            .send(request)
-            .map_err(|failure| failure.to_string())?;
-        match outcome.stopped {
-            None => Ok(()),
-            Some(stopped) => Err(format!(
-                "发了 {} 行，后面 {} 行没发：{stopped}",
-                outcome.sent_lines,
-                outcome.lines.len() - outcome.sent_lines
-            )),
+        if !self.players_voice {
+            self.win.require_window()?;
         }
+        let mut request = chat_request(text, channel, self.caller.clone(), &self.cancel);
+        let window = self.chat_window();
+        if self.players_voice {
+            request.players_voice = true;
+            request.restore = window.map(|w| kotone_core::output::game_chat::RestoreFocus {
+                window: kotone_core::inject::TargetWindow(w as usize),
+                settle: Duration::from_millis(120),
+            });
+        }
+        let window = window.map(|w| w as usize);
+        let who = self.shows_progress();
+        if let Some(who) = &who {
+            crate::bubble::sending(&self.app, who, text);
+        }
+        let result = crate::foundation::game_chat::entry(&self.app)
+            .send(request)
+            .map_err(|failure| failure.to_string())
+            .and_then(|outcome| {
+                let receipt = crate::foundation::game_chat::chat_receipt(&outcome, window);
+                match outcome.stopped {
+                    None => Ok(receipt),
+                    Some(stopped) => Err(format!(
+                        "发了 {} 行，后面 {} 行没发：{stopped}",
+                        outcome.sent_lines,
+                        outcome.lines.len() - outcome.sent_lines
+                    )),
+                }
+            });
+        if let Some(who) = &who {
+            match &result {
+                Ok(_) => crate::bubble::sent(&self.app, who, true, text),
+                Err(reason) => crate::bubble::sent(&self.app, who, false, reason),
+            }
+        }
+        result
     }
 
     fn brightness(&self, region: Region) -> Result<f64, String> {
@@ -961,11 +1074,19 @@ impl ScriptHost for DesktopHost {
         cancel: &Cancel,
     ) -> Result<kotone_script::Heard, String> {
         let cancel = cancel.clone();
+        self.listened
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if self.players_voice {
+            // 和 0.1 一样：发回开始听的那个窗口（前台是 Kotone 自己时留着上一次的）
+            if let Some(window) = foreground_window() {
+                *self.heard_in.lock().unwrap_or_else(|e| e.into_inner()) = Some(window);
+            }
+        }
         crate::foundation::hearing::listen_once(
             &self.app,
-            args,
+            &listen_args_for(self.kotone_own, args),
             &self.caller,
-            &self.action.name,
+            &self.who(),
             self.action.hotkey.clone(),
             Arc::new(move || cancel.is_cancelled()),
         )
@@ -974,6 +1095,20 @@ impl ScriptHost for DesktopHost {
     /// 窗口懒绑定（ADR 045 D4）：没绑游戏窗口的执行，窗口函数一调用就报错，不进暂停等待。
     fn require_window(&self) -> Result<(), String> {
         self.win.require_window()
+    }
+
+    /// 玩家自己的语音输入（[`players_voice`]）：`chat()` 不要绑窗口、不等游戏回到前台。
+    fn chat_as_player(&self) -> bool {
+        self.players_voice
+    }
+
+    /// `chat()` 发去的窗口：这次运行绑定的游戏窗口（`RunTarget.handle`，不是发的时候的前台）；没绑的玩家自己的语音输入是
+    /// 开始听时前台那个。没发出去的回执也带上（“重发”只发回它）。
+    fn chat_window(&self) -> Option<u64> {
+        self.win
+            .session()
+            .map(|session| session.target.handle)
+            .or_else(|| *self.heard_in.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// 调一个工具（ADR 046 D1）：先照这一刻的规则判能不能调（[`program_tool`]），再经和热键同一份的路调（[`tool_call`]），
@@ -998,6 +1133,12 @@ impl ScriptHost for DesktopHost {
         let rules = ToolRules::now(&self.app).for_caller(&self.caller);
         let confirmed = self.confirmed_now();
         let entry = program_tool(&self.tools, &rules, name, confirmed.as_ref())?;
+        // 听过一句的这次执行等插件的工具（语音输入的文字处理）：插件报的进度（“润色中”）画在悬浮窗“{谁} · …”这一行（ADR 070
+        // 第 2 期：地基直接画，不经过脚本）。插件工具的名字是 `<插件 id>.<名字>`
+        let _progress = self.shows_progress().and_then(|who| {
+            let plugin = name.split('.').next().filter(|p| *p != name)?;
+            Some(crate::bubble::progress_owner(&self.app, plugin, &who))
+        });
         // 说到游戏语音里（ADR 067 第二档）：插件带的自动化没打开就拒
         if super::grants::speaks_in_game_voice(&entry) {
             super::grants::gate_now(&self.caller, kotone_core::catalog::output::GAME_VOICE)?;

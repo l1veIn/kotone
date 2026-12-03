@@ -40,6 +40,8 @@ pub(super) struct CapturePump {
     pub(super) me: Option<std::sync::Weak<Orchestrator>>,
     /// begin 持有 op；所有异步结束回调必须携带本次即将发布的会话代际。
     pub(super) capture_gen: u64,
+    /// 评测录档（“听一句”要录时，ADR 070 第 2 期）：录下全部音频和每个边说边出的字。
+    pub(super) recorder: Option<crate::hearing::eval::SessionRecorder>,
 }
 
 impl CapturePump {
@@ -140,6 +142,9 @@ impl CapturePump {
 
     /// 一块 PCM 喂给 STT session。
     fn feed_pcm(&mut self, c: &[f32]) -> Result<(), String> {
+        if let Some(recorder) = &self.recorder {
+            recorder.push_pcm(c);
+        }
         self.session.push_audio(c)
     }
 
@@ -231,6 +236,9 @@ impl CapturePump {
     fn on_stt_event(&mut self, ev: Option<SttEvent>) {
         match ev {
             Some(SttEvent::Partial { text }) => {
+                if let Some(recorder) = &self.recorder {
+                    recorder.push_partial(&text);
+                }
                 if !self.first_partial_seen {
                     self.first_partial_seen = true;
                     self.emitter.emit(

@@ -205,6 +205,11 @@ impl Manifest {
     fn used_tools(&self) -> BTreeSet<&str> {
         let mut used: BTreeSet<&str> = BTreeSet::new();
         used.extend(self.methods.iter().filter_map(|m| m.tool.as_deref()));
+        used.extend(
+            self.methods
+                .iter()
+                .filter_map(|m| m.channel_next.as_deref()),
+        );
         used.extend(self.hotwords.iter().map(|h| h.tool.as_str()));
         used.extend(self.watches.iter().map(|w| w.tool.as_str()));
         used.extend(
@@ -424,6 +429,37 @@ impl Manifest {
             if self.tool(tool).is_none() {
                 out.error(
                     format!("{at}.tool"),
+                    format!("工具 {tool} 不在 [[tools]] 里"),
+                );
+            }
+        }
+        // 选的频道、切频道的工具（ADR 070）：只给发聊天的方法
+        if (method.channel_in_state.is_some() || method.channel_next.is_some())
+            && method.entry != Entry::GameChatSend
+        {
+            out.error(
+                at,
+                "channel_in_state、channel_next 只给 game_chat.send 的方法",
+            );
+        }
+        if let Some(key) = &method.channel_in_state {
+            let declared = self
+                .state
+                .as_ref()
+                .and_then(|s| s.schema.get("properties"))
+                .and_then(Value::as_object)
+                .is_some_and(|props| props.contains_key(key));
+            if !declared {
+                out.error(
+                    format!("{at}.channel_in_state"),
+                    format!("状态表里没有 {key} 这一项（要写进 [state] 的 properties）"),
+                );
+            }
+        }
+        if let Some(tool) = &method.channel_next {
+            if self.tool(tool).is_none() {
+                out.error(
+                    format!("{at}.channel_next"),
                     format!("工具 {tool} 不在 [[tools]] 里"),
                 );
             }

@@ -442,6 +442,76 @@ async fn status_and_the_default_blocklist() {
     host_.close().await;
 }
 
+/// 重发（第 2 期）：经插件桥交给地基的游戏聊天入口（`kotone/game_chat.send`）——不给记录是最近一条有字的；照记录上的频道和发去
+/// 的窗口（`mark` 照回执记下的）；发没发出去写回记录；没发出去不算工具出错，照实回 `ok = false`；找不到的记录说清楚。
+#[tokio::test]
+async fn resend_goes_through_the_game_chat_entry_and_marks_the_record() {
+    let root = tempfile::tempdir().unwrap();
+    let host = host(root.path(), None, json!({})).await;
+    let first = call(&host, "process", json!({"text": "上路来人"})).await["record"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call(
+        &host,
+        "mark",
+        json!({"record": first, "result": "failed", "receipt": {
+            "ok": false, "reason": "游戏不在前台", "channel": {"id": "all", "name": "所有人"}, "window": 4242}}),
+    )
+    .await;
+    let out = call(&host, "resend", json!({})).await;
+    assert_eq!(out["record"], first.as_str());
+    assert_eq!(out["ok"], true);
+    assert_eq!(out["text"], "上路来人");
+    let calls = host.game_chat_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].text, "上路来人");
+    assert_eq!(calls[0].channel.as_deref(), Some("all"));
+    assert_eq!(calls[0].window, Some(4242));
+    let list = call(&host, "records", json!({})).await;
+    assert_eq!(list["records"][0]["outcome"], "sent");
+    assert!(list["records"][0]["error"].is_null());
+    host.close().await;
+
+    let host = FakeHost::start_with(
+        vi::server(),
+        Fake {
+            builtin: true,
+            dirs: Some(dirs(root.path())),
+            game_chat_fails: Some("游戏不在前台".into()),
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let out = call(&host, "resend", json!({"record": first})).await;
+    assert_eq!(out["ok"], false);
+    assert_eq!(out["reason"], "游戏不在前台");
+    let list = call(&host, "records", json!({})).await;
+    assert_eq!(list["records"][0]["outcome"], "error");
+    assert_eq!(list["records"][0]["error"], "游戏不在前台");
+    let error = fails(&host, "resend", json!({"record": "vi-nope"})).await;
+    assert!(error.contains("找不到"), "{error}");
+    host.close().await;
+}
+
+/// 处理一句时每一步报进度（第 2 期：地基照它在悬浮窗上写“语音输入 · 润色中…”）。
+#[tokio::test]
+async fn process_reports_each_step_as_progress() {
+    let root = tempfile::tempdir().unwrap();
+    let host = host(
+        root.path(),
+        Some(Ok("({input})")),
+        json!({"polish": true, "translate": true}),
+    )
+    .await;
+    call(&host, "process", json!({"text": "傻逼别送了"})).await;
+    let progress = host.progress();
+    assert!(progress.iter().any(|m| m == "润色中"), "{progress:?}");
+    assert!(progress.iter().any(|m| m == "翻译中"), "{progress:?}");
+    host.close().await;
+}
+
 /// 试一试：照设置跑、不记录。
 #[tokio::test]
 async fn try_does_not_keep_a_record() {
@@ -455,12 +525,13 @@ async fn try_does_not_keep_a_record() {
     host.close().await;
 }
 
-/// 两页的文字（`t("…")`、`N("…")`）、清单里给玩家看的名字、说明、标题、设置的字段和选项都有英文；英文里没有用不到的条目。
+/// 两页和“没发出去”卡片的文字（`t("…")`、`N("…")`）、清单里给玩家看的名字、说明、标题、卡片、热键、设置的字段和选项、自带的
+/// 自动化的名字、说明、参数和选项（第 2 期）都有英文；英文里没有用不到的条目。
 #[test]
 fn every_player_facing_text_has_an_english_translation() {
     let en: Map<String, Value> = serde_json::from_str(include_str!("../messages/en.json")).unwrap();
     let mut wanted: Vec<String> = Vec::new();
-    for app in [vi::RECORDS_APP, vi::PROCESSING_APP] {
+    for app in [vi::RECORDS_APP, vi::PROCESSING_APP, vi::FAILED_APP] {
         for marker in ["t(\"", "N(\""] {
             for (at, _) in app.match_indices(marker) {
                 let before = app[..at].chars().last();
@@ -483,6 +554,25 @@ fn every_player_facing_text_has_an_english_translation() {
     wanted.push(manifest.description.clone());
     wanted.extend(manifest.tools.iter().filter_map(|t| t.title.clone()));
     wanted.extend(manifest.pages.iter().map(|p| p.title.clone()));
+    for card in &manifest.cards {
+        wanted.push(card.title.clone());
+        wanted.push(card.description.clone());
+    }
+    for resource in &manifest.resources {
+        wanted.extend(resource.label.clone());
+        wanted.push(resource.description.clone());
+    }
+    for (file, text) in vi::AUTOMATIONS {
+        let header = kotone_plugin::bundle::parse_automation(text).unwrap();
+        assert!(!header.name.is_empty(), "{file}");
+        wanted.push(header.name.clone());
+        wanted.push(header.description.clone());
+        for param in &header.params {
+            wanted.push(param.label.clone());
+            wanted.push(param.description.clone());
+            wanted.extend(param.options.iter().cloned());
+        }
+    }
     let settings = manifest.settings.unwrap();
     for group in &settings.groups {
         wanted.push(group.label.clone());
@@ -500,10 +590,11 @@ fn every_player_facing_text_has_an_english_translation() {
     assert!(unused.is_empty(), "用不到的英文：{unused:?}");
 }
 
-/// 送页面的 HTML：翻译嵌进 `MESSAGES`（`</` 写成 `<\/`），页面的其他部分一字不改；两页都是清单里的页面。
+/// 送页面的 HTML：翻译嵌进 `MESSAGES`（`</` 写成 `<\/`），页面的其他部分一字不改；两页都是清单里的页面，“没发出去”是清单里的
+/// 卡片（第 2 期）。
 #[test]
 fn the_pages_carry_their_translations() {
-    for app in [vi::RECORDS_APP, vi::PROCESSING_APP] {
+    for app in [vi::RECORDS_APP, vi::PROCESSING_APP, vi::FAILED_APP] {
         let html = vi::app_html(app);
         assert_eq!(app.matches(vi::MESSAGES_SLOT).count(), 1);
         assert!(!html.contains(vi::MESSAGES_SLOT));
@@ -518,6 +609,8 @@ fn the_pages_carry_their_translations() {
     let manifest = kotone_plugin::Manifest::from_toml(vi::MANIFEST).unwrap();
     let pages: Vec<&str> = manifest.pages.iter().map(|p| p.uri.as_str()).collect();
     assert_eq!(pages, [vi::RECORDS_PAGE, vi::PROCESSING_PAGE]);
+    let cards: Vec<&str> = manifest.cards.iter().map(|c| c.uri.as_str()).collect();
+    assert_eq!(cards, [vi::FAILED_CARD]);
 }
 
 /// 清单检查（插件标准）没有错；插件只依赖插件桥（Cargo.toml 里没有本体的 crate）。
@@ -538,4 +631,40 @@ fn the_manifest_is_valid_and_the_crate_only_depends_on_the_bridge() {
         let name = line.trim_start().split(['.', ' ', '=']).next().unwrap();
         assert_eq!(name, "kotone-plugin", "{line}");
     }
+}
+
+/// 自带的自动化（ADR 070 第 2 期）：插件文件夹照 `plugin validate` 查没有 ✗；编进 Kotone 的那份（`AUTOMATIONS`，外壳交给宿主）
+/// 和 `automations/` 里的文件一个不少、一字不差——加了文件忘了嵌进来这里就红。
+#[test]
+fn the_bundled_automations_are_valid_and_all_embedded() {
+    use kotone_plugin::bundle::{validate_path, Level};
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let report = validate_path(dir, &kotone_plugin::Rules { builtin: true }).unwrap();
+    let fails: Vec<String> = report
+        .sections
+        .iter()
+        .flat_map(|s| &s.lines)
+        .filter(|l| l.level == Level::Fail)
+        .map(|l| l.text.clone())
+        .collect();
+    assert!(fails.is_empty(), "{fails:?}");
+    let mut on_disk: Vec<(String, String)> = std::fs::read_dir(dir.join("automations"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "luau"))
+        .map(|p| {
+            (
+                p.file_name().unwrap().to_string_lossy().into_owned(),
+                std::fs::read_to_string(&p).unwrap(),
+            )
+        })
+        .collect();
+    on_disk.sort();
+    let mut embedded: Vec<(String, String)> = vi::AUTOMATIONS
+        .iter()
+        .map(|(n, t)| (n.to_string(), t.to_string()))
+        .collect();
+    embedded.sort();
+    assert_eq!(embedded, on_disk);
+    assert_eq!(embedded.len(), 5);
 }

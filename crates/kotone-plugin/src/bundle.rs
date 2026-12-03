@@ -508,13 +508,21 @@ fn trigger_problems(rest: &BTreeMap<String, Value>) -> Vec<String> {
         }
     }
     if let Some(hotkey) = rest.get("hotkey") {
+        // `default_key`（ADR 070 第 2 期）：新装时绑的键，只有 Kotone 自己带的插件写了才绑；键名对不对由自动化那一块再查
         let ok = hotkey.as_object().is_some_and(|h| {
-            h.keys().all(|k| k == "press")
+            h.keys().all(|k| k == "press" || k == "default_key")
                 && h.get("press")
                     .is_none_or(|p| matches!(p.as_str(), Some("tap" | "hold")))
+                && h.get("default_key").is_none_or(|k| {
+                    k.as_str()
+                        .is_some_and(|k| !k.trim().is_empty() && k.chars().count() <= 32)
+                })
         });
         if !ok {
-            out.push("hotkey 要写成 { press = \"tap\" } 或 { press = \"hold\" }".into());
+            out.push(
+                "hotkey 要写成 { press = \"tap\" } 或 { press = \"hold\" }（Kotone 自带的插件还能写 default_key = \"键\"）"
+                    .into(),
+            );
         }
     }
     out

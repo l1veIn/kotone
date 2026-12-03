@@ -282,6 +282,7 @@ fn refreshing() -> &'static std::sync::Mutex<()> {
 /// 按事件目录（`events`）查触发、交给自动化库：后开始的一次一定在先开始的一次存完以后才读，旧的读数不会盖掉新的。
 /// `between`：读完、存之前调一下（只给测试用来拉开读和存的间隔）。`builtin`：还在旧插件表里的内置插件（[`builtin_bundles`]）；
 /// 宿主不在（`host` 是 None）时只换它们的，宿主里的插件照上一次交的留着。
+#[cfg(test)]
 pub(crate) fn refresh_in(
     host: Option<&PluginHost>,
     builtin: &[std::sync::Arc<dyn kotone_plugin_api::Plugin>],
@@ -290,6 +291,22 @@ pub(crate) fn refresh_in(
     events: &dyn Fn(&Settings) -> EventCatalog,
     between: &dyn Fn(),
 ) -> Result<bool, String> {
+    refresh_keyed(host, builtin, library, settings, events, between).map(|(changed, _)| changed)
+}
+
+/// 新建的实例要绑的默认键：（实例 id, 键, 按一下 / 按住）。
+pub(crate) type DefaultKey = (String, String, &'static str);
+
+/// [`refresh_in`]，另外交回这一次新建的实例里要绑默认键的（[`DefaultKey`]）：只认 Kotone 自己带的插件（进程内的、还在旧插件表
+/// 里的）写的 `hotkey.default_key`（ADR 070 第 2 期：语音输入的“语音输入”新装绑 CapsLock；第三方插件写了也不绑）。
+pub(crate) fn refresh_keyed(
+    host: Option<&PluginHost>,
+    builtin: &[std::sync::Arc<dyn kotone_plugin_api::Plugin>],
+    library: &kotone_script::library::AutomationLibrary,
+    settings: &dyn Fn() -> Settings,
+    events: &dyn Fn(&Settings) -> EventCatalog,
+    between: &dyn Fn(),
+) -> Result<(bool, Vec<DefaultKey>), String> {
     let _only_one = refreshing().lock().unwrap_or_else(|p| p.into_inner());
     let settings = settings();
     let events = events(&settings);
@@ -305,8 +322,69 @@ pub(crate) fn refresh_in(
     };
     note_builtin_rows(builtin);
     bundles.extend(builtin_bundles(builtin, &settings, &events));
+    let kotones = |plugin: &str| {
+        ours.iter().any(|id| id == plugin)
+            || host.is_some_and(|h| h.transport(plugin) == Some("in_process"))
+    };
+    let wanted: Vec<DefaultKey> = bundles
+        .iter()
+        .filter(|b| kotones(&b.plugin))
+        .flat_map(|b| {
+            b.automations.iter().filter_map(|a| {
+                let hotkey = a.hotkey.as_ref()?;
+                let press = match hotkey.press {
+                    kotone_script::bundled::Press::Tap => "tap",
+                    kotone_script::bundled::Press::Hold => "hold",
+                };
+                Some((
+                    kotone_script::bundled::instance_id(&b.plugin, &a.id),
+                    hotkey.default_key.clone()?,
+                    press,
+                ))
+            })
+        })
+        .collect();
     between();
-    library.set_bundles(bundles)
+    let (changed, created) = library.set_bundles_created(bundles)?;
+    let keys = wanted
+        .into_iter()
+        .filter(|(id, _, _)| created.contains(id))
+        .collect();
+    Ok((changed, keys))
+}
+
+/// 给新建的实例绑默认键（[`refresh_keyed`]）：热键表里加一条 `{key, automation, press}`（照说明的 `press`）。已经有绑这条自动化的不加；和别的热键冲突时设置那一头拒（ADR 063 的热键表统一查），记一行日志、不绑。
+pub(crate) fn bind_default_keys(app: &AppHandle, keys: &[DefaultKey]) {
+    for (automation, key, press) in keys {
+        let settings = app
+            .state::<crate::SharedState>()
+            .settings
+            .read()
+            .unwrap()
+            .clone();
+        let already = settings.hotkeys.bindings.iter().any(|b| {
+            b.0.get("automation").and_then(serde_json::Value::as_str) == Some(automation.as_str())
+        });
+        if already {
+            continue;
+        }
+        let mut bindings = settings.hotkeys.bindings.clone();
+        bindings.push(kotone_core::hotkey_bindings::Binding(serde_json::json!({
+            "key": key,
+            "automation": automation,
+            "press": press,
+            "id": kotone_core::hotkey_custom::new_id(&settings.hotkeys),
+        })));
+        match crate::foundation::settings_cmd::update_settings_from_backend(
+            app,
+            serde_json::json!({"hotkeys": {"bindings": bindings}}),
+        ) {
+            Ok(_) => kotone_core::log::log(&format!("{automation} 新装：绑了默认键 {key}")),
+            Err(why) => kotone_core::log::log(&format!(
+                "{automation} 新装：默认键 {key} 没绑上（{why}），玩家可以在热键页自己绑"
+            )),
+        }
+    }
 }
 
 /// 重新交一遍（同步：读文件、查触发、存实例）。界面收到 `kotone://automations-updated` 刷新。
@@ -320,7 +398,7 @@ pub fn refresh(app: &AppHandle) {
             .map(|state| state.settings.read().unwrap().clone())
             .unwrap_or_default()
     };
-    if let Err(why) = refresh_in(
+    match refresh_keyed(
         host,
         crate::plugins::plugins::registry(),
         &library,
@@ -328,7 +406,8 @@ pub fn refresh(app: &AppHandle) {
         &crate::foundation::bus::event_catalog,
         &|| {},
     ) {
-        kotone_core::log::log(&format!("插件带的自动化没存上：{why}"));
+        Ok((_, keys)) => bind_default_keys(app, &keys),
+        Err(why) => kotone_core::log::log(&format!("插件带的自动化没存上：{why}")),
     }
     let _ = app.emit("kotone://automations-updated", ());
     super::hotkeys_follow(app);

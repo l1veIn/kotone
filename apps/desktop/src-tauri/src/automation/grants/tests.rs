@@ -844,3 +844,23 @@ fn a_plugin_without_automations_gets_a_first_tier_row() {
     )
     .is_err());
 }
+
+/// 2a 待定 6（第 2b 期做）：授权对话框给工具分级和工具的外发标记一致——语音输入的润色、翻译、试一试、处理一句会把玩家的话发给
+/// 伙伴那条连接的服务商，显示“对外”（和工具服务的 `dataEgress`、插件清单的档位一样）；只在本机的屏蔽词还是只读，记下发没发出去
+/// 还是动本机。
+#[test]
+fn the_grant_dialog_grades_tools_that_send_to_the_provider_as_external() {
+    use kotone_core::catalog::Effect;
+    let rules = crate::automation::ToolRules::of(Settings::default());
+    let effect = |name: &str| super::tool_info(&rules, name).expect(name).effect;
+    for name in [
+        "voice-input.polish",
+        "voice-input.translate",
+        "voice-input.try",
+        "voice-input.process",
+    ] {
+        assert_eq!(effect(name), Effect::External, "{name}");
+    }
+    assert_eq!(effect("voice-input.filter"), Effect::Read);
+    assert_eq!(effect("voice-input.mark"), Effect::Local);
+}

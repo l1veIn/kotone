@@ -203,6 +203,7 @@ impl Orchestrator {
             first_partial_seen: false,
             me,
             capture_gen,
+            recorder: listen.as_ref().and_then(|slot| slot.recorder.clone()),
         }
         .spawn();
         let level_task = spawn_level_forwarder(self.emitter.clone(), level_rx);

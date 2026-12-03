@@ -31,12 +31,12 @@ use super::entry::{self, Callback};
 use super::{CallError, Launch, Limits, Managed, Shared, SourceState, ToolOutcome};
 use crate::bridge::{
     self, method, CompanionAudible, Cookie, DesktopOpenParams, Dirs, DownloadParams,
-    DownloadResult, EmitParams, EmitResult, ErrorKind, Foreground, HostInfo, InputKeyParams,
-    InputToken, InputTypeParams, InputWaitParams, KeyAction, MicrophoneState, ModelChatParams,
-    ModelReply, ModelStatus, ScreenOcrParams, ScreenTexts, SecretName, SecretSetParams,
-    SecretValue, SettingsInvalidParams, SourceStatusParams, StatePatchParams, StatePutParams,
-    SynthesizeParams, Synthesized, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams,
-    WebWindowState, WindowFocusParams,
+    DownloadResult, EmitParams, EmitResult, ErrorKind, Foreground, GameChatSendParams, HostInfo,
+    InputKeyParams, InputToken, InputTypeParams, InputWaitParams, KeyAction, MicrophoneState,
+    ModelChatParams, ModelReply, ModelStatus, ScreenOcrParams, ScreenTexts, SecretName,
+    SecretSetParams, SecretValue, SettingsInvalidParams, SourceStatusParams, StatePatchParams,
+    StatePutParams, SynthesizeParams, Synthesized, WebWindowCookies, WebWindowCookiesParams,
+    WebWindowOpenParams, WebWindowState, WindowFocusParams,
 };
 use crate::manifest::ResourceKind;
 use crate::state_writes::{Due, Offer, Write};
@@ -352,6 +352,52 @@ impl BridgeHandler {
             .await
             .map_err(|why| bridge_error(ErrorKind::Unavailable, why))?;
         reply(ModelReply { text })
+    }
+
+    /// `game_chat.send`（第 4 步 ADR 070 第 2 期：语音输入的“重发”）：和 [`Self::model`] 一样这一版只给 Kotone 自己带的插件、只在
+    /// 工具调用里，而且正在进行的工具里要有副作用标了 `input` 的（[`super::Services::tool_types_into_games`]：调那个工具时已经照
+    /// 工具问过，程序里调不了）。这里不再另问。
+    async fn game_chat(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
+        if !self.managed.launch.builtin() {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "发到游戏聊天这一版只给 Kotone 自己带的插件",
+            ));
+        }
+        if !self.managed.in_tool_call() {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "发到游戏聊天只能在工具调用里（插件自己的后台循环里不行）",
+            ));
+        }
+        let services = &self.shared.services;
+        if !self
+            .managed
+            .tools_in_call()
+            .iter()
+            .any(|tool| services.tool_types_into_games(tool))
+        {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "发到游戏聊天只能在副作用标了 input 的工具调用里",
+            ));
+        }
+        let p: GameChatSendParams = params(request)?;
+        let chars = p.text.trim().chars().count();
+        if chars == 0 || chars > bridge::MAX_GAME_CHAT_CHARS {
+            return Err(bridge_error(
+                ErrorKind::InvalidParams,
+                "text 要有 1 到 1000 个字",
+            ));
+        }
+        let receipt = self
+            .shared
+            .services
+            .clone()
+            .game_chat_send(self.id(), p, self.ct.child_token())
+            .await
+            .map_err(|why| bridge_error(ErrorKind::Unavailable, why))?;
+        Ok(CustomResult::new(receipt))
     }
 
     fn emit(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
@@ -808,6 +854,7 @@ impl BridgeHandler {
             method::DOWNLOAD => self.download(&request).await,
             method::DESKTOP_OPEN | method::WINDOW_FOCUS => self.desktop(&request).await,
             method::MODEL_CHAT | method::MODEL_STATUS => self.model(&request).await,
+            method::GAME_CHAT_SEND => self.game_chat(&request).await,
             method::WEB_WINDOW_OPEN => {
                 let p: WebWindowOpenParams = params(&request)?;
                 if !p.url.to_ascii_lowercase().starts_with("https://") {
@@ -984,6 +1031,21 @@ impl ClientHandler for BridgeHandler {
         let answer = if cancel.is_cancelled() { None } else { answer };
         serde_json::from_value(question.answer(answer.as_deref()))
             .map_err(|e| ErrorData::internal_error(e.to_string(), None))
+    }
+
+    /// 工具调用里插件报的进度（`notifications/progress`，SDK 的 `Context::progress_of`）：交给外壳（ADR 070 第 2 期：语音输入的
+    /// 文字处理进度，地基直接画到悬浮窗）。时限的重新计算由 rmcp 在请求那一头做，这里只转告。
+    async fn on_progress(
+        &self,
+        params: rmcp::model::ProgressNotificationParam,
+        _context: rmcp::service::NotificationContext<RoleClient>,
+    ) {
+        self.shared.services.tool_progress(
+            self.id(),
+            params.progress,
+            params.total,
+            params.message.as_deref(),
+        );
     }
 
     async fn on_logging_message(

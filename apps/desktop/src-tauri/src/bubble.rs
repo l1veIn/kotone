@@ -338,11 +338,49 @@ impl Model {
         self.set(Phase::Hidden, "", "")
     }
 
+    /// 别的来源的进度（ADR 070 第 2 期：语音输入的文字处理、发送）：状态行“{who} · {what}”，正文 `text`，写明是谁在用（和
+    /// “{who} · 在听…”同一个位置）。正在念、在等回答时不打断。
+    pub fn progress_for(&mut self, who: &str, what: &str, text: &str) -> Option<&Snapshot> {
+        if self.holding || self.snap.phase == Phase::Asking {
+            return None;
+        }
+        self.set(Phase::Thinking, &format!("{who} · {what}"), text);
+        self.snap.listener = Some(who.to_string());
+        Some(&self.snap)
+    }
+
+    /// 这一行进度（[`Self::progress_for`]）做完了：还显示着就收起。
+    pub fn progress_done(&mut self, who: &str) -> Option<&Snapshot> {
+        (self.snap.phase == Phase::Thinking && self.snap.listener.as_deref() == Some(who))
+            .then(|| self.set(Phase::Hidden, "", ""))
+    }
+
+    /// 发没发出去（`game_chat.send` 的回执）：“{who} · 发出去了” / “{who} · 没发出去”，正文是发的话或没发出去的原因。和
+    /// [`Self::progress_for`] 一样不打断她：她在说、在问玩家时什么都不画（发送音效照样是入口放的）。
+    pub fn sent_for(&mut self, who: &str, ok: bool, text: &str) -> Option<&Snapshot> {
+        if self.holding || self.snap.phase == Phase::Asking {
+            return None;
+        }
+        if ok {
+            self.set(Phase::Note, &format!("{who} · {SENT_LABEL}"), text);
+        } else {
+            self.set(Phase::Error, &format!("{who} · {NOT_SENT_LABEL}"), text);
+        }
+        self.snap.listener = Some(who.to_string());
+        Some(&self.snap)
+    }
+
     /// 只在序号没变时收起（中间有新内容就不收）。
     pub fn hide_if(&mut self, revision: u64) -> Option<&Snapshot> {
         (self.snap.revision == revision && self.snap.phase != Phase::Hidden).then(|| self.hide())
     }
 }
+
+/// 发到游戏聊天的回执（ADR 070 第 2 期）：发出去了 / 没发出去。
+pub const SENT_LABEL: &str = "发出去了";
+pub const NOT_SENT_LABEL: &str = "没发出去";
+/// 正在发。
+pub const SENDING_LABEL: &str = "发送中…";
 
 /// 通话里她说完、在等玩家开口时的标签（ADR 033；以前是“接着听”的“接着说吧”）。
 pub const FOLLOW_UP_LABEL: &str = "通话中";
@@ -389,6 +427,8 @@ pub fn tool_label(name: &str) -> &'static str {
 #[derive(Default)]
 pub struct BubbleRuntime {
     model: Mutex<Model>,
+    /// 现在谁在等哪个插件的工具（插件 id, 悬浮窗上写的“谁”）：这个插件报的进度画在“{谁} · …”这一行（[`plugin_progress`]）。
+    progress_owner: Mutex<Option<(String, String)>>,
 }
 
 fn config(app: &AppHandle) -> Option<BubbleConfig> {
@@ -559,6 +599,73 @@ pub fn listening_to(app: &AppHandle, app_name: Option<&str>) {
         None => {
             update(app, |m| m.label_done(LISTEN_LABEL).cloned());
         }
+    }
+}
+
+/// 一个自动化（听过一句的，例如语音输入）开始等某个插件的工具：那个插件报的进度画成“{who} · …”（[`plugin_progress`]）。
+/// 插件不报进度就什么都不画。返回的守卫放掉时撤掉登记，还显示着这一行进度就收起。谁在用都显示在这里，不看“显示悬浮窗”开关
+/// （和“听一句”一样）。
+pub fn progress_owner(app: &AppHandle, plugin: &str, who: &str) -> ProgressOwner {
+    if let Some(rt) = app.try_state::<BubbleRuntime>() {
+        *rt.progress_owner.lock().unwrap() = Some((plugin.to_string(), who.to_string()));
+    }
+    ProgressOwner {
+        app: app.clone(),
+        who: who.to_string(),
+    }
+}
+
+/// [`progress_owner`] 的守卫。
+pub struct ProgressOwner {
+    app: AppHandle,
+    who: String,
+}
+
+impl Drop for ProgressOwner {
+    fn drop(&mut self) {
+        if let Some(rt) = self.app.try_state::<BubbleRuntime>() {
+            *rt.progress_owner.lock().unwrap() = None;
+        }
+        let who = self.who.clone();
+        update(&self.app, |m| m.progress_done(&who).cloned());
+    }
+}
+
+/// 插件在工具调用里报的进度（插件桥 `notifications/progress`，ADR 070 第 2 期：语音输入“润色中”“翻译中”）：有人登记在等这个
+/// 插件（[`progress_owner`]）时画成“{who} · {message}”，没人等的不画（她调的那一次不弹悬浮窗）。地基直接画，不经过脚本。
+pub fn plugin_progress(app: &AppHandle, plugin: &str, message: Option<&str>) {
+    let Some(rt) = app.try_state::<BubbleRuntime>() else {
+        return;
+    };
+    let who = match rt.progress_owner.lock().unwrap().as_ref() {
+        Some((owner, who)) if owner == plugin => who.clone(),
+        _ => return,
+    };
+    let what = message
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(|m| format!("{m}…"))
+        .unwrap_or_else(|| "处理中…".to_string());
+    update(app, |m| m.progress_for(&who, &what, "").cloned());
+}
+
+/// 正在发到游戏聊天（ADR 070 第 2 期，听过一句的自动化）：“{who} · 发送中…”，正文是要发的话。
+pub fn sending(app: &AppHandle, who: &str, text: &str) {
+    update(app, |m| m.progress_for(who, SENDING_LABEL, text).cloned());
+}
+
+/// 发没发出去（`game_chat.send` 的回执）：停一会儿收起。
+pub fn sent(app: &AppHandle, who: &str, ok: bool, text: &str) {
+    if let Some(rev) = update(app, |m| m.sent_for(who, ok, text).cloned()) {
+        schedule_hide(
+            app,
+            rev,
+            if ok {
+                dwell(text)
+            } else {
+                Duration::from_secs(6)
+            },
+        );
     }
 }
 
@@ -816,6 +923,75 @@ mod tests {
             (Phase::Listening, PRESS_TO_END_LABEL)
         );
         assert_eq!(m.listening().label, "在听…");
+    }
+
+    /// ADR 070 第 2 期验收：语音输入在悬浮窗上一路是“语音输入 · …”——在听（边说边出字）→ 听清了 → 插件报的进度（润色中）→
+    /// 发送中 → 发出去了（停一会儿收起）；没发出去写原因。她在问玩家时进度不打断；做完的那一行进度只收起自己的。
+    #[test]
+    fn voice_input_goes_listen_progress_sending_then_sent() {
+        let mut m = Model::default();
+        let who = "语音输入";
+        assert_eq!(m.listening_for(who).label, "语音输入 · 在听…");
+        assert_eq!(m.heard("傻逼别").unwrap().heard, "傻逼别");
+        assert_eq!(m.recognizing_for(who).unwrap().label, "语音输入 · 听清了…");
+        let snap = m.progress_for(who, "润色中…", "").unwrap().clone();
+        assert_eq!(
+            (snap.phase, snap.label.as_str()),
+            (Phase::Thinking, "语音输入 · 润色中…")
+        );
+        assert_eq!(snap.listener.as_deref(), Some(who));
+        let snap = m
+            .progress_for(who, SENDING_LABEL, "**别送了")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            (snap.label.as_str(), snap.text.as_str()),
+            ("语音输入 · 发送中…", "**别送了")
+        );
+        let snap = m.sent_for(who, true, "**别送了").unwrap().clone();
+        assert_eq!(
+            (snap.phase, snap.label.as_str()),
+            (Phase::Note, "语音输入 · 发出去了")
+        );
+        assert!(m.hide_if(snap.revision).is_some(), "停一会儿收起");
+        let snap = m.sent_for(who, false, "游戏不在前台").unwrap().clone();
+        assert_eq!(
+            (snap.phase, snap.label.as_str(), snap.text.as_str()),
+            (Phase::Error, "语音输入 · 没发出去", "游戏不在前台")
+        );
+        // 做完的进度只收起自己那一行
+        m.progress_for(who, "翻译中…", "");
+        assert!(m.progress_done("别人").is_none());
+        assert_eq!(m.progress_done(who).unwrap().phase, Phase::Hidden);
+        // 在问玩家：不打断
+        m.asking("要发吗？");
+        assert!(m.progress_for(who, "润色中…", "").is_none());
+        assert!(m.progress_done(who).is_none());
+    }
+
+    /// 发没发出去的回执和进度一样不打断她（ADR 070 第 2 期审查后）：她在说、在问玩家时什么都不画、她那一句原样留着（发送音效
+    /// 是入口放的，照样响）；她说完了照常画。
+    #[test]
+    fn the_sent_receipt_never_interrupts_her() {
+        let mut m = Model::default();
+        let who = "语音输入";
+        let speaking = m.speaking("我在说话").clone();
+        assert!(m.sent_for(who, true, "gg").is_none());
+        assert!(m.sent_for(who, false, "游戏不在前台").is_none());
+        assert_eq!(m.snap.revision, speaking.revision, "她那一句没被换掉");
+        assert!(m.holding, "还算她在说");
+        let mut m = Model::default();
+        let asked = m.asking("要发吗？").clone();
+        assert!(m.sent_for(who, true, "gg").is_none());
+        assert_eq!(
+            (m.snap.phase, m.snap.revision),
+            (Phase::Asking, asked.revision)
+        );
+        let mut m = Model::default();
+        assert_eq!(
+            m.sent_for(who, true, "gg").unwrap().label,
+            "语音输入 · 发出去了"
+        );
     }
 
     /// 自动化的“听一句”（ADR 056 第 4 期）：悬浮窗写明“自动化：名字”在听，边说边出字照常；识别完收起（收尾和她的一样）。

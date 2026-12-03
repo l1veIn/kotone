@@ -39,6 +39,20 @@ pub(crate) fn plugin_of(caller: &Caller) -> Option<&str> {
     }
 }
 
+/// 这段程序是 Kotone 自带插件带的自动化（[`kotone_own_in`]，查的是现在的插件宿主）。
+pub(crate) fn kotone_own(caller: &Caller) -> bool {
+    kotone_own_in(crate::plugins::host::host(), caller)
+}
+
+/// 这段程序是 Kotone 自带插件带的自动化：插件带的、插件宿主里这个插件跑在 Kotone 进程里（transport 是 `in_process`）。
+/// 不写插件名；宿主不在、第三方插件、不是插件带的都是 false。
+pub(crate) fn kotone_own_in(
+    host: Option<&kotone_plugin::host::PluginHost>,
+    caller: &Caller,
+) -> bool {
+    plugin_of(caller).is_some_and(|id| host.is_some_and(|h| h.transport(id) == Some("in_process")))
+}
+
 /// 插件的名字（权限表那一行记的；没有就是 id）。
 pub(crate) fn plugin_name(plugin: &str) -> String {
     permissions::store::table()
@@ -410,9 +424,13 @@ pub(crate) fn package_in(host: &kotone_plugin::host::PluginHost, plugin: &str) -
 fn tool_info(rules: &super::ToolRules, name: &str) -> Option<ToolInfo> {
     let entry = rules.catalog_entry(name)?;
     let derived = kotone_core::catalog::effect_of(&entry.side_effects);
-    let effect = crate::foundation::catalog::catalog()
+    let mut effect = crate::foundation::catalog::catalog()
         .get(&entry.name)
         .map_or(derived, |cap| cap.effect.max(derived));
+    // 内置插件里会把东西发给服务商的工具（润色、翻译……）：至少对外，和工具服务、插件清单的档位一致（2a 待定 6）
+    if crate::plugins::host::builtin::sends_data_out(&entry.name) {
+        effect = effect.max(kotone_core::catalog::Effect::External);
+    }
     Some(ToolInfo {
         name: entry.name.clone(),
         title: rules.title_of(name),

@@ -45,6 +45,9 @@ pub const TOOL_GAME_LOOK: &str = "game.look";
 pub const TOOL_GAME_ACT: &str = "game.act";
 /// 读游戏聊天（ADR 061 的入口，以前伙伴的 `companion.read_chat`）：地基的输出，执行在桌面端 `foundation/output/game_chat_read.rs`。
 pub const TOOL_GAME_CHAT_READ: &str = "game_chat.read";
+/// 切换频道（ADR 070 第 2 期，语音输入的“切换频道”）：现在的游戏的聊天发法声明的切频道工具（清单 `[[methods]]` 的
+/// `channel_next`），本体不写插件名。
+pub const TOOL_GAME_CHAT_CHANNEL_NEXT: &str = "game_chat.channel_next";
 /// 配置目录（ADR 073 第 2 期）：查、改、看偏离默认、撤销；`config.set` / `config.revert` 成功后在当前会话落一张带「撤销」的回执。
 pub const TOOL_CONFIG_SEARCH: &str = "config.search";
 pub const TOOL_CONFIG_SET: &str = "config.set";
@@ -72,6 +75,24 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
                 untrusted: true,
                 // ADR 061：读游戏聊天的影响是只读（自动化也能用，程序拿到的是不透明的句柄，见 `kotone_script::runs::ChatMessage`）
                 effect: Some(Effect::Read),
+                order: 48,
+                ..Def::default()
+            },
+            Def {
+                name: TOOL_GAME_CHAT_CHANNEL_NEXT,
+                description: "Switch the game chat channel that automations send to (chat() without a channel) to the next one, for the game the chat would be sent to now (the same game chat() picks): Kotone asks the plugin that sends this game's chat (the game's own plugin, else the game library) to switch, through the tool its manifest declares. Her and external agents keep sending to the default channel. Returns the plugin tool's result: {game, switched, channel, label} (switched false with a reason when the game has a single channel). Fails when no game is in front or the game's chat method declares no channel switch. Only for automations (programs and hotkeys).",
+                side_effects: &["writes-profiles"],
+                egress: "none",
+                input: none(),
+                output: object(&["game", "switched"], json!({
+                    "game": {"type": "string"},
+                    "switched": {"type": "boolean"},
+                    "channel": {"type": "string"},
+                    "label": {"type": "string"},
+                    "reason": {"type": "string"}
+                })),
+                // 只给程序（语音输入的“切换频道”）：她和外部 Agent 发聊天时自己写频道
+                programs_only: true,
                 order: 48,
                 ..Def::default()
             },

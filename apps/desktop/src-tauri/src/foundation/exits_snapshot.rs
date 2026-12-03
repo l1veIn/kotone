@@ -1171,6 +1171,59 @@ fn as_before_069_4_removed(mut current: Value) -> Value {
     current
 }
 
+/// ADR 070 第 2 期有意的变化：
+/// - 语音输入插件多了重发（`voice-input.resend`，替玩家往游戏聊天里打字，标记 `input`）：她（不在主会话里）、外部 Agent（对外，
+///   不外发给服务商）有，程序里调不了（清单 `visible_to` 不给自动化，程序用 `chat()`）；
+/// - 地基多了切频道（`game_chat.channel_next`，只给程序：“切换频道”那条自动化用）：她、外部 Agent 那里没有；程序里和改游戏配置
+///   一样，存下的要在「自动化」页允许、临时程序调不了。
+///
+/// 先查是这个样子，再拿掉。
+fn as_before_070_2(mut current: Value) -> Value {
+    const RESEND: &str = "voice-input.resend";
+    const CHANNEL_NEXT: &str = kotone_core::catalog::host::foundation::TOOL_GAME_CHAT_CHANNEL_NEXT;
+    let her = current["companion"].as_array_mut().unwrap();
+    let entry = her.remove(position(her, RESEND));
+    assert_eq!(entry["main"], false, "{entry}");
+    let external = current["external"].as_array_mut().unwrap();
+    let entry = external.remove(position(external, RESEND));
+    assert_eq!(entry["effect"], json!("external"), "{entry}");
+    assert_eq!(entry["dataEgress"], json!("none"), "{entry}");
+    assert_eq!(entry["sideEffects"], json!(["input"]), "{entry}");
+    let program = current["automation"]
+        .as_object_mut()
+        .unwrap()
+        .remove(RESEND);
+    let refused = json!("Blocked(\"voice-input.resend 不给自动化用，程序里调不了\")");
+    assert_eq!(
+        program,
+        Some(json!({"saved": refused, "adhoc": refused})),
+        "程序里调不了重发"
+    );
+    for exit in ["companion", "external"] {
+        assert!(
+            current[exit]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["name"] != CHANNEL_NEXT),
+            "{CHANNEL_NEXT} 只给程序，{exit} 里不该有"
+        );
+    }
+    let program = current["automation"]
+        .as_object_mut()
+        .unwrap()
+        .remove(CHANNEL_NEXT)
+        .expect("程序里能查 game_chat.channel_next");
+    assert_eq!(
+        program,
+        json!({
+            "saved": "Confirm(\"会修改游戏配置\")",
+            "adhoc": "Blocked(\"会修改游戏配置：临时程序只能调不用确认的工具，先存成自动化，让玩家在「自动化」页允许\")"
+        })
+    );
+    current
+}
+
 /// ADR 070 第 1 期删掉的本体工具：识别记录的 `history.*` 和文字处理的 `postprocess.*`（语音输入插件的工具接替）。
 const REMOVED_070_1: [&str; 5] = [
     "history.list",
@@ -1216,6 +1269,8 @@ fn as_before_070_1(mut current: Value) -> Value {
         .iter()
         .map(|t| t.name.as_str())
         .filter(|name| !page_only.contains(name))
+        // 第 2 期加的重发已经由 [`as_before_070_2`] 查过、拿掉了
+        .filter(|name| *name != "voice-input.resend")
         .collect();
     assert_eq!(opened.len(), 10, "{opened:?}");
     for name in page_only {
@@ -1396,7 +1451,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
-    let current = as_before_069_4_removed(as_before_070_1(current));
+    let current = as_before_069_4_removed(as_before_070_1(as_before_070_2(current)));
     let current = as_before_062_3(as_before_062_2(as_before_074_2(as_before_067_2(
         as_before_073_2(as_before_075_1(as_before_075_3(as_before_069_1(
             as_before_069_2(as_before_069_3(as_before_069_4(current), &before), &before),
@@ -2180,9 +2235,10 @@ fn every_host_capability_has_a_handler_in_its_block() {
     }
     // ADR 067 第 2 期加了 automation.set_params（67 → 68）；ADR 073 第 2 期加了配置目录的四个和 output.recent（68 → 73）；
     // ADR 075 第 1 期加了 state.get、state.schema（73 → 75）；ADR 069 第 4 期下半删了 game.* 六个、profiles.* 三个（75 → 66）；
-    // ADR 070 第 1 期删了 history.* 三个、postprocess.* 两个（66 → 61，语音输入插件接替）
+    // ADR 070 第 1 期删了 history.* 三个、postprocess.* 两个（66 → 61，语音输入插件接替）；第 2 期加了 game_chat.channel_next
+    // （61 → 62）
     assert_eq!(
-        checked, 61,
+        checked, 62,
         "58 个交给宿主的，加 kotone.state、state.get、state.schema"
     );
 }

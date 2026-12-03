@@ -114,8 +114,25 @@ pub trait ScriptHost: Send + Sync {
     fn key(&self, action: KeyAction, key: &str) -> Result<(), String>;
     fn type_text(&self, text: &str) -> Result<(), String>;
     /// 往游戏聊天里发话（经本体的“发到游戏”入口，ADR 041：游戏配置的聊天键和频道、等修饰键、一把输入锁）。
-    /// `channel` 是 `"team"` / `"all"`，None = 默认频道；多行时一行发一条。
+    /// `channel` 是 `"team"` / `"all"`，`"chosen"` = 这个游戏选的频道（“切换频道”切到的，ADR 070 第 2 期；没选过是默认
+    /// 频道），None = 默认频道；多行时一行发一条。
     fn chat(&self, text: &str, channel: Option<&str>) -> Result<(), String>;
+    /// 同 [`Self::chat`]，交回回执（ADR 070 第 2 期：程序里 `chat()` 返回它）：`{ok, game: {id, name}, channel: {id, name},
+    /// route, lines, sentLines, window?}`。缺省只有 `{ok = true}`（宿主不给回执时）。
+    fn chat_receipt(&self, text: &str, channel: Option<&str>) -> Result<serde_json::Value, String> {
+        self.chat(text, channel)
+            .map(|()| serde_json::json!({ "ok": true }))
+    }
+    /// 这次执行的 `chat()` 是玩家自己的语音输入（ADR 070 第 2 期：玩家按热键触发的、Kotone 自带插件带的自动化）：不用绑
+    /// 游戏窗口、不等游戏回到前台（前台是什么窗就往哪发，宿主照玩家的规则发）。默认 false。
+    fn chat_as_player(&self) -> bool {
+        false
+    }
+    /// 这次执行的 `chat()` 发去的窗口（绑定的游戏窗口；玩家自己的语音输入是开始听时前台那个）：`raise = false` 时没发出去的
+    /// 回执也带上它（`window`，“重发”只发回这个窗口）。默认 None。
+    fn chat_window(&self) -> Option<u64> {
+        None
+    }
     /// 区域平均亮度（0..=255）。
     fn brightness(&self, region: Region) -> Result<f64, String>;
     /// 某点颜色（窗口比例坐标）。
@@ -930,7 +947,7 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
     let s = state.clone();
     g.set(
         "chat",
-        lua.create_function(move |_, (text, opts): (String, Option<Table>)| {
+        lua.create_function(move |lua, (text, opts): (String, Option<Table>)| {
             let text = text.trim().to_string();
             if text.is_empty() || text.chars().count() > MAX_CHAT_CHARS {
                 return Err(mlua::Error::runtime(format!(
@@ -940,14 +957,31 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
             let channel: Option<String> = opt(&opts, "channel")?;
             if channel
                 .as_deref()
-                .is_some_and(|c| c != "team" && c != "all")
+                .is_some_and(|c| c != "team" && c != "all" && c != "chosen")
             {
                 return Err(mlua::Error::runtime(
-                    "channel 只能是 \"team\"（队伍）或 \"all\"（所有人）",
+                    "channel 只能是 \"team\"（队伍）、\"all\"（所有人）或 \"chosen\"（这个游戏选的频道）",
                 ));
             }
-            s.before_input()?;
-            s.host_result(s.host.chat(&text, channel.as_deref()))
+            // ADR 070 第 2 期：发出去了返回回执表；`raise = false` 时没发出去不报错、返回 `{ok = false, reason, window?}`
+            // （停下照样停）。玩家自己的语音输入（[`ScriptHost::chat_as_player`]）不要绑窗口、不等游戏回到前台
+            let raise: Option<bool> = opt(&opts, "raise")?;
+            if s.host.chat_as_player() {
+                s.deadline_check()?;
+            } else {
+                s.before_input()?;
+            }
+            let receipt = match s.host.chat_receipt(&text, channel.as_deref()) {
+                Err(reason) if raise == Some(false) && !s.cancel.is_cancelled() => {
+                    let mut failed = serde_json::json!({ "ok": false, "reason": reason });
+                    if let Some(window) = s.host.chat_window() {
+                        failed["window"] = serde_json::json!(window);
+                    }
+                    failed
+                }
+                other => s.host_result(other)?,
+            };
+            lua_value(lua, &receipt, 0, MAX_TOOL_RESULT_DEPTH)
         })?,
     )?;
 
@@ -1002,8 +1036,11 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
             };
             let timeout: Option<f64> = opt(&opts, "timeout")?;
             let hotwords: Option<Vec<String>> = opt(&opts, "hotwords")?;
-            let args = ListenArgs::check(until.as_deref(), timeout, hotwords.unwrap_or_default())
-                .map_err(mlua::Error::runtime)?;
+            let mut args =
+                ListenArgs::check(until.as_deref(), timeout, hotwords.unwrap_or_default())
+                    .map_err(mlua::Error::runtime)?;
+            // 这一句录进评测录档（设置 evalRecording 开着时才录；语音输入的自动化写它，ADR 070 第 2 期）
+            args.eval = opt::<bool>(&opts, "eval")?.unwrap_or(false);
             s.deadline_check()?;
             let heard = s.host_result(s.host.listen(&args, &s.cancel))?;
             // 程序被停：听着的那一句返回了 cancelled，程序到这里就记成已取消（Esc 取消的照旧把 {cancelled = true} 交给程序）

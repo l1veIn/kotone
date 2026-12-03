@@ -82,6 +82,8 @@ struct TestServices {
     /// 权限表不让入口回调按键。
     deny_input: Mutex<bool>,
     mic_in_use: Mutex<bool>,
+    /// 副作用标了 `input` 的工具（全名）：插件只在调它们的时候能发到游戏聊天。
+    input_tools: Mutex<Vec<String>>,
 }
 
 impl Services for TestServices {
@@ -130,6 +132,9 @@ impl Services for TestServices {
     }
     fn companion_audible(&self) -> bool {
         *self.audible.lock().unwrap()
+    }
+    fn tool_types_into_games(&self, tool: &str) -> bool {
+        self.input_tools.lock().unwrap().iter().any(|t| t == tool)
     }
     fn microphone_in_use(&self) -> bool {
         *self.mic_in_use.lock().unwrap()
@@ -1329,7 +1334,23 @@ async fn services(transport: Transport) {
             "kotone/model.chat",
             json!({"messages": [{"role": "user", "content": "你好"}]}),
         ),
+        // 发到游戏聊天（ADR 070 第 2 期，重发）：同样只给内置插件、只在工具调用里，而且那个工具的副作用标了 `input`（这里的
+        // 服务没有游戏聊天）
+        ("kotone/game_chat.send", json!({"text": "gg"})),
     ] {
+        let typing = method == "kotone/game_chat.send";
+        if typing {
+            // 正在调的工具没标 `input`：内置的也不让
+            let out = rig
+                .call("raw", json!({"method": method, "params": params}))
+                .await;
+            assert_eq!(error_of(&out), Some("denied"), "{method}: {out}");
+            rig.services
+                .input_tools
+                .lock()
+                .unwrap()
+                .push(format!("{}.raw", test_plugin::ID));
+        }
         let out = rig
             .call("raw", json!({"method": method, "params": params}))
             .await;
@@ -1344,6 +1365,7 @@ async fn services(transport: Transport) {
         )
         .await;
         rig.wait_log(&format!("raw later: {method} denied")).await;
+        rig.services.input_tools.lock().unwrap().clear();
     }
     rig.close().await;
 }

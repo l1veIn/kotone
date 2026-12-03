@@ -456,6 +456,77 @@ fn methods_rejections() {
     );
 }
 
+/// ADR 070 第 2 期：发聊天的方法可以写玩家选的频道在状态表的哪一项（`channel_in_state`）、切频道的工具（`channel_next`）；
+/// 状态表里没有那一项、工具没声明、写在别的入口上都报错。
+#[test]
+fn chosen_channel_and_channel_next_on_a_chat_method() {
+    let state = "
+[activation]
+always = true
+
+[state]
+schema = { type = \"object\", properties = { channel = { type = \"object\", description = \"选的频道\" } } }
+";
+    let text = |entry: &str, body: &str| {
+        with(&format!(
+            "{SEND_TOOL}
+[[methods]]
+name = \"farm.chat\"
+entry = \"{entry}\"
+games = [\"farmsim\"]
+{body}
+{state}"
+        ))
+    };
+    let keys = "keys = { open = \"Enter\", send = \"Enter\" }";
+    let ok = text(
+        "game_chat.send",
+        &format!(
+            "{keys}
+channel_in_state = \"channel\"
+channel_next = \"farm.send\""
+        ),
+    );
+    let manifest = parse(&ok);
+    assert!(manifest.validate(&Rules::default()).is_empty(), "{ok}");
+    assert_eq!(
+        manifest.methods[0].channel_in_state.as_deref(),
+        Some("channel")
+    );
+    assert_eq!(
+        manifest.methods[0].channel_next.as_deref(),
+        Some("farm.send")
+    );
+    rejects(
+        &text(
+            "game_chat.send",
+            &format!(
+                "{keys}
+channel_in_state = \"chosen\""
+            ),
+        ),
+        "methods[0].channel_in_state",
+    );
+    rejects(
+        &text(
+            "game_chat.send",
+            &format!(
+                "{keys}
+channel_next = \"farm.nope\""
+            ),
+        ),
+        "methods[0].channel_next",
+    );
+    rejects(
+        &text(
+            "game_chat.read",
+            "tool = \"farm.send\"
+channel_next = \"farm.send\"",
+        ),
+        "methods[0]",
+    );
+}
+
 /// ADR 069 第 2 期下半：按键数据可以写在状态表里（`keys_in_state`，按游戏给）、带 Source 2 控制台通道；`[hotwords]` 给识别
 /// 时的热词。
 #[test]

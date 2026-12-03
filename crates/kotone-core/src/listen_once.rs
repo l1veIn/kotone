@@ -11,7 +11,8 @@
 //! - `"silence"`：说完自动停（静音判停）；
 //! - `"again"`：再按一次同一个键结束（录音笔）；
 //! - `"auto"`：照呼叫键“自动”方式的判断——点一下照“说一句就走”，按住超过 `hotkeys.holdMs` 松开就结束
-//!   （[`crate::hotkey_options::auto_release_ends`]，按着的时候静音判停不算数）。
+//!   （[`auto_release_ends`]，按着的时候静音判停不算数）。呼叫键的“自动”和这里是同一个判断（ADR 070 第 2b 期整套搬进来：
+//!   呼叫键 `kotone_stt` 的 `remember_press` 也调它，门槛同是 `hotkeys.holdMs`）。
 //!
 //! 不是热键触发的那一次（▶、定时、游戏事件、她和外部 Agent 运行的）没有“这个键”：`release` / `again` / `auto` 要它，报错说明
 //! 要热键触发（保守：不猜成别的方式）；`release` 还要按住的热键（`press = "hold"`），按一下的热键不报松开。有键时，不管哪种方式，
@@ -19,6 +20,8 @@
 //!
 //! 听到的是玩家自己说的话：程序拿得到原文（`text`）。这和读游戏聊天、看屏幕（别人写的字，只给不透明的句柄）不一样——
 //! 锚点“语音输入是一条自动化”就是“听一句 → 文字处理 → 发到游戏聊天”，程序本来就要拿着这句话往下做。
+
+use std::time::Duration;
 
 use serde_json::json;
 
@@ -90,6 +93,12 @@ impl Until {
     }
 }
 
+/// 自动：松开时这一下算不算按住说话（按了 `hold_ms` 毫秒以上）。短于它 = 点了一下，接着照说一句就走等说完。
+/// 呼叫键的“自动”方式和程序里的 `listen("auto")` 共用这一个判断（ADR 070：原来在 `hotkey_options`，2b 期搬进地基的 listen）。
+pub fn auto_release_ends(held: Duration, hold_ms: u32) -> bool {
+    held >= Duration::from_millis(u64::from(hold_ms))
+}
+
 /// 没有“这个键”（不是热键触发的那一次）时用了要键的方式：报错说明。
 pub fn needs_key_error(until: Until) -> String {
     format!(
@@ -114,6 +123,10 @@ pub struct ListenArgs {
     pub timeout_secs: u64,
     /// 这一句额外的热词（接在当前游戏的热词后面；识别引擎支持热词时才有用）。
     pub hotwords: Vec<String>,
+    /// 这一句录进评测录档（`~/.kotone/eval/`，0.1 的格式，`kotone-cli eval` 读；设置 `evalRecording` 开着时才录）。程序里
+    /// `listen(until, {eval = true})`：语音输入的“语音输入”自动化写它（ADR 070 第 2 期）。地基不认是谁在听，只认这个参数；外壳
+    /// 只让 Kotone 自带插件带的自动化写的算数（别的当 false）。
+    pub eval: bool,
 }
 
 impl ListenArgs {
@@ -155,6 +168,7 @@ impl ListenArgs {
             until,
             timeout_secs,
             hotwords: words,
+            eval: false,
         })
     }
 }
@@ -236,6 +250,22 @@ mod tests {
         assert!(Until::Silence.uses_silence() && Until::Auto.uses_silence());
         assert!(!Until::Release.uses_silence() && !Until::Again.uses_silence());
         assert!(needs_key_error(Until::Release).contains("热键触发"));
+    }
+
+    /// 呼叫键的“自动”和 `listen("auto")` 同一个判断（ADR 070 第 2b 期从 `hotkey_options_tests` 搬来，断言一字不改）。
+    #[test]
+    fn auto_tap_is_one_shot_and_a_long_hold_is_hold_to_talk() {
+        let threshold = crate::hotkey_options::DEFAULT_HOLD_MS;
+        assert!(
+            !auto_release_ends(Duration::from_millis(80), threshold),
+            "点一下"
+        );
+        assert!(!auto_release_ends(Duration::from_millis(299), threshold));
+        assert!(
+            auto_release_ends(Duration::from_millis(300), threshold),
+            "按住"
+        );
+        assert!(auto_release_ends(Duration::from_secs(4), threshold));
     }
 
     #[test]

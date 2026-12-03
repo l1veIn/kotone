@@ -7,6 +7,12 @@ struct Fake {
     typed: Mutex<Vec<String>>,
     /// `chat()`：(时刻, 文字, 频道)
     chatted: Mutex<Vec<(u64, String, Option<String>)>>,
+    /// `chat()` 没发出去的原因（None = 发出去了）。
+    chat_fails: Option<String>,
+    /// `chat()` 照玩家自己的语音输入发（[`ScriptHost::chat_as_player`]）。
+    chat_as_player: bool,
+    /// `chat()` 发去的窗口（[`ScriptHost::chat_window`]）。
+    chat_window: Option<u64>,
     /// `say()`：(文字, 同时弹幕)
     said: Mutex<Vec<(String, bool)>>,
     /// `say()` 的整句（urgency、expires、fallback）。
@@ -112,6 +118,9 @@ impl Fake {
             keys: Mutex::default(),
             typed: Mutex::default(),
             chatted: Mutex::default(),
+            chat_fails: None,
+            chat_as_player: false,
+            chat_window: None,
             said: Mutex::default(),
             said_with: Mutex::default(),
             danmakus: Mutex::default(),
@@ -174,7 +183,16 @@ impl ScriptHost for Fake {
             .lock()
             .unwrap()
             .push((self.now_ms(), text.into(), channel.map(String::from)));
-        Ok(())
+        match &self.chat_fails {
+            Some(why) => Err(why.clone()),
+            None => Ok(()),
+        }
+    }
+    fn chat_as_player(&self) -> bool {
+        self.chat_as_player
+    }
+    fn chat_window(&self) -> Option<u64> {
+        self.chat_window
     }
     fn brightness(&self, _: Region) -> Result<f64, String> {
         Ok(if self.now_ms() >= self.dark_from {
@@ -784,12 +802,15 @@ fn plugin_bundled() -> Vec<(String, crate::bundled::Bundled)> {
         let Ok(files) = std::fs::read_dir(dir.join("automations")) else {
             continue;
         };
+        // 清单里声明了热键资源的插件（语音输入，ADR 070 第 2 期）：它带的自动化能用热键触发（自动化这一块不依赖插件桥，照文字认）
+        let hotkey_declared = std::fs::read_to_string(dir.join("plugin.toml"))
+            .is_ok_and(|t| t.contains("kind = \"hotkey\""));
         for file in files {
             let path = file.unwrap().path();
             if path.extension().is_some_and(|e| e == "luau") {
                 let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
                 let text = std::fs::read_to_string(&path).unwrap();
-                let bundled = crate::bundled::parse(&plugin, &stem, &text, false)
+                let bundled = crate::bundled::parse(&plugin, &stem, &text, hotkey_declared)
                     .unwrap_or_else(|e| panic!("{}：{e}", path.display()));
                 out.push((plugin.clone(), bundled));
             }
@@ -953,6 +974,71 @@ fn chat_counts_as_an_input_and_checks_its_arguments() {
             "{bad}"
         );
     }
+}
+
+/// `chat()` 交回回执（ADR 070 第 2 期，宿主给的；只实现 `chat` 的宿主是 `{ok = true}`）；没发出去照旧出错结束，写了
+/// `raise = false` 的拿到 `{ok = false, reason}` 接着跑（语音输入照它记下没发出去、放“重发”卡片）。
+#[test]
+fn chat_returns_a_receipt_and_raise_false_keeps_going() {
+    let host = Fake::new();
+    let report = go(
+        r#"local r = chat("gg") if r.ok ~= true then error("没拿到回执") end log("ok")"#,
+        &host,
+    );
+    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+    let failing = || Fake::with(|f| f.chat_fails = Some("游戏不在前台".into()));
+    let host = failing();
+    let report = go(
+        r#"local r = chat("gg", { raise = false })
+        if r.ok ~= false or r.reason ~= "游戏不在前台" then error("回执不对") end
+        log("记下没发出去")"#,
+        &host,
+    );
+    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+    assert!(report.log.iter().any(|l| l.contains("记下没发出去")));
+    let report = go(r#"chat("gg") log("不该到这")"#, &failing());
+    let Outcome::Error(why) = &report.outcome else {
+        panic!("{report:?}")
+    };
+    assert!(why.contains("游戏不在前台"), "{why}");
+    assert!(!report.log.iter().any(|l| l.contains("不该到这")));
+}
+
+/// 没发出去的回执也带这次发去的窗口（宿主给的，“重发”只发回它）；`channel = "chosen"` 原样交给宿主（照这个游戏选的频道），
+/// 别的频道名照旧报错。
+#[test]
+fn a_failed_receipt_carries_the_window_and_chosen_is_a_channel() {
+    let host = Fake::with(|f| {
+        f.chat_fails = Some("游戏不在前台".into());
+        f.chat_window = Some(4242);
+    });
+    let report = go(
+        r#"local r = chat("gg", { raise = false, channel = "chosen" })
+        if r.ok ~= false or r.window ~= 4242 then error("回执不对") end"#,
+        &host,
+    );
+    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+    assert_eq!(host.chatted.lock().unwrap()[0].2.as_deref(), Some("chosen"));
+    let report = go(r#"chat("gg", { channel = "whisper" })"#, &Fake::new());
+    assert!(matches!(report.outcome, Outcome::Error(_)), "{report:?}");
+}
+
+/// 玩家自己的语音输入（[`ScriptHost::chat_as_player`]）：没绑窗口也发、游戏不在前台也不等（前台是什么窗就往哪发）；
+/// 别的执行照旧要绑窗口。
+#[test]
+fn the_players_own_voice_chat_needs_no_bound_window() {
+    let host = Fake::with(|f| {
+        f.window = false;
+        f.unfocused = (0, u64::MAX);
+        f.chat_as_player = true;
+    });
+    let report = go(r#"chat("gg")"#, &host);
+    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+    assert_eq!(host.chatted.lock().unwrap().len(), 1);
+    let host = Fake::with(|f| f.window = false);
+    let report = go(r#"chat("gg")"#, &host);
+    assert!(matches!(report.outcome, Outcome::Error(_)), "{report:?}");
+    assert!(host.chatted.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -1809,6 +1895,26 @@ fn the_core_scanner_and_the_engine_agree_on_tool_names() {
         let saved = tools_called(&format!("tool(\"{name}\")"));
         assert_eq!(saved.is_ok(), is_tool_name(name), "{name}: {saved:?}");
     }
+}
+
+/// 用到窗口的只有 `chat()` 的程序（玩家按热键触发、Kotone 自带插件带的这样的不绑窗口，ADR 070 第 2 期）：还按键、看屏幕、
+/// 调 `game.act` 的不算；不发聊天的也不算。
+#[test]
+fn window_only_for_chat_is_chat_and_nothing_else_on_the_window() {
+    use crate::library::ProgramUses;
+    assert!(ProgramUses::window_only_for_chat(
+        "local r = listen(\"release\") chat(r.text, { raise = false })"
+    ));
+    assert!(!ProgramUses::window_only_for_chat(
+        "chat(\"gg\") key(\"Enter\")"
+    ));
+    assert!(!ProgramUses::window_only_for_chat(
+        "chat(\"gg\") if game_focused() then log(\"x\") end"
+    ));
+    assert!(!ProgramUses::window_only_for_chat(
+        "chat(\"gg\") tool(\"game.act\", {})"
+    ));
+    assert!(!ProgramUses::window_only_for_chat("log(\"x\")"));
 }
 
 /// ADR 046 的验收程序“队友都倒了放首歌”：放成了不出声；没登录弹一句；没成记日志。不用游戏窗口、不会叫她。

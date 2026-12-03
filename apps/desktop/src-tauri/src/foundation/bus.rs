@@ -179,9 +179,28 @@ impl kotone_stt::hearing::orchestrator::Emitter for HearingEmitter {
     }
 }
 
-/// 热键音效反馈：开始监听 → 录制音（soundFeedback.record）；消息注入成功 → 发送音
-/// （soundFeedback.send）。两者独立开关/音量/音效选择；solo 逐句续录不重复播录制音。
-/// 播放非阻塞、失败只记 stderr，不影响语音链路。
+/// 发出去了（地基的游戏聊天入口，谁发的都算：她、外部 Agent、自动化、插件的一键喊话）：「设置 → 声音」的发送音
+/// （soundFeedback.send，ADR 070 第 2 期）。关着、音量 0 不放；播放非阻塞。
+pub(crate) fn play_send_sound(app: &AppHandle) {
+    let Some(state) = app.try_state::<SharedState>() else {
+        return;
+    };
+    let item = state.settings.read().unwrap().sound_feedback.send.clone();
+    play_item(&item, false);
+}
+
+fn play_item(item: &kotone_core::settings::SoundFeedbackItemConfig, is_record: bool) {
+    if !item.enabled || item.volume == 0 {
+        return;
+    }
+    let id = playback::SfxId::from_id(&item.sound_id)
+        .unwrap_or_else(|| playback::SfxId::default_for(is_record));
+    let gain = (item.volume as f32).clamp(0.0, 100.0) / 100.0;
+    playback::play_sfx(id, gain);
+}
+
+/// 热键音效反馈：开始监听 → 录制音（soundFeedback.record）。发送音不在这里（[`play_send_sound`]：地基的游戏聊天入口发出去了
+/// 就放）。solo 逐句续录不重复播录制音。播放非阻塞、失败只记 stderr，不影响语音链路。
 fn maybe_play_feedback_sfx(app: &AppHandle, payload: &serde_json::Value) {
     let Some(activity) = payload.get("activity").and_then(|v| v.as_str()) else {
         return;
@@ -198,16 +217,9 @@ fn maybe_play_feedback_sfx(app: &AppHandle, payload: &serde_json::Value) {
             }
             (sfx.record, true)
         }
-        "injection_succeeded" => (sfx.send, false),
         _ => return,
     };
-    if !item.enabled || item.volume == 0 {
-        return;
-    }
-    let id = playback::SfxId::from_id(&item.sound_id)
-        .unwrap_or_else(|| playback::SfxId::default_for(is_record));
-    let gain = (item.volume as f32).clamp(0.0, 100.0) / 100.0;
-    playback::play_sfx(id, gain);
+    play_item(&item, is_record);
 }
 
 /// 流程日志写一条（只记元数据：活动、结果码、时长、字数，不记文字；`kotone.process` 的订阅方调用）。

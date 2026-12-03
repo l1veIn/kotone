@@ -201,6 +201,8 @@ async fn fixture_with(
     .with_assistant(Arc::new(HerHandler(her.clone())), queue);
     orch.toast_dwell = Duration::from_millis(10);
     orch.finalize_timeout = Duration::from_secs(2);
+    // 评测录档只往临时目录写（不碰 ~/.kotone）
+    orch.eval_dir = Some(dir.path().join("eval"));
     if let Some(speech) = vad_speech {
         orch.vad_factory = Some(Arc::new(move |_| {
             Ok(Box::new(ScriptVad { speech, idx: 0 }) as Box<dyn kotone_stt::hearing::vad::Vad>)
@@ -716,4 +718,43 @@ async fn timeout_returns_what_was_heard() {
         took >= Duration::from_millis(950) && took < Duration::from_secs(3),
         "{took:?}"
     );
+}
+
+/// 评测录档（ADR 070 第 2 期）：调用方要录（`eval`，语音输入的自动化写 `{eval = true}`）、设置 evalRecording 开着，听到的这一句
+/// 才照 0.1 的格式录进去（wav + 边说边出字的时间线 + 最后的字）；别的“听一句”、设置关着都不录。地基不认是谁在听。
+#[tokio::test]
+async fn a_listen_asked_to_records_an_eval_case_only_when_eval_recording_is_on() {
+    for (asked, on, expected) in [(true, true, 1), (false, true, 0), (true, false, 0)] {
+        let mut settings = settings_for("mock-stream");
+        settings.eval_recording = on;
+        let mut engines = EngineRegistry::new();
+        kotone_stt::register_builtin(&mut engines);
+        let f = fixture_with(engines, settings, Some(30), true).await;
+        let mut args = ListenArgs::check(Some("silence"), Some(5.0), Vec::new()).unwrap();
+        args.eval = asked;
+        let heard = f
+            .hearing
+            .listen_once(ListenRequest::new(&args, WHO))
+            .await
+            .unwrap();
+        assert_eq!(heard.text, "对面打野在下路", "{asked} {on}");
+        let dir = f._dir.path().join("eval");
+        let sessions = if dir.exists() {
+            kotone_stt::hearing::eval::list_sessions_at(&dir).unwrap()
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            sessions.len(),
+            expected,
+            "asked {asked}, evalRecording {on}"
+        );
+        if let Some(s) = sessions.first() {
+            assert_eq!(s.engine_id, "mock-stream");
+            assert_eq!(s.final_text, "对面打野在下路");
+            assert!(!s.partials.is_empty(), "边说边出的字也录了：{s:?}");
+            assert!(s.audio_ms > 0, "{s:?}");
+            assert!(dir.join(format!("{}.wav", s.session_id)).exists());
+        }
+    }
 }

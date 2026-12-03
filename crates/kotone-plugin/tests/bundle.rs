@@ -278,6 +278,7 @@ fn automation_headers_follow_the_standard() {
         ("mode", "on = { event = [\"farm.ripe\"], mode = \"twice\" }", "on.mode"),
         ("cron", "schedule = 8", "schedule"),
         ("press", "hotkey = { press = \"double\" }", "hotkey"),
+        ("nokey", "hotkey = { press = \"hold\", default_key = \"\" }", "hotkey"),
         (
             "dash",
             "[[params]]\nid = \"how-to\"\ntype = \"string\"\nlabel = \"怎么\"\ndescription = \"说明\"",

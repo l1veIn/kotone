@@ -53,8 +53,8 @@ use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CancelledNotification, CancelledNotificationParam,
     ClientCapabilities, ClientConfig, ClientNotification, ClientRequest, CustomNotification,
     CustomRequest, CustomResult, ElicitRequestParams, ElicitResult, ErrorCode, Implementation,
-    LoggingLevel, LoggingMessageNotificationParam, ProtocolVersion, RequestMetaObject,
-    ServerResult, SetLevelRequest, SetLevelRequestParams,
+    LoggingLevel, LoggingMessageNotificationParam, ProgressNotificationParam, ProtocolVersion,
+    RequestMetaObject, ServerResult, SetLevelRequest, SetLevelRequestParams,
 };
 use rmcp::service::{PeerRequestOptions, RequestContext, RoleClient, RunningService};
 use rmcp::{ClientHandler, ErrorData, Peer, ServiceExt};
@@ -64,11 +64,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::bridge::{
     self, method, CompanionAudible, DesktopOpenParams, Dirs, DownloadParams, EmitParams,
-    EmitResult, EntryMeta, ErrorKind, Foreground, HostInfo, InputKeyParams, InputToken,
-    InputTypeParams, InputWaitParams, KeyAction, LocalOcr, MicrophoneState, ModelChatParams,
-    ModelReply, ModelStatus, ScreenOcrParams, SecretName, SecretSetParams, SecretValue,
-    SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams, Synthesized,
-    WebWindowCookiesParams, WebWindowOpenParams, WebWindowState, WindowFocusParams,
+    EmitResult, EntryMeta, ErrorKind, Foreground, GameChatSendParams, HostInfo, InputKeyParams,
+    InputToken, InputTypeParams, InputWaitParams, KeyAction, LocalOcr, MicrophoneState,
+    ModelChatParams, ModelReply, ModelStatus, ScreenOcrParams, SecretName, SecretSetParams,
+    SecretValue, SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams,
+    Synthesized, WebWindowCookiesParams, WebWindowOpenParams, WebWindowState, WindowFocusParams,
 };
 use crate::sdk::PluginServer;
 use crate::state_writes::{Due, Offer, Write};
@@ -113,6 +113,9 @@ pub struct Fake {
     /// 回不能用）；`Some(Ok(回答))` 每次都回这句，里面的 `{input}` 换成最后一条 `user` 消息；`Some(Err(原因))` 每次都失败。
     /// 插件发过的请求在 [`FakeHost::model_calls`]。
     pub model: Option<Result<String, String>>,
+    /// 地基的游戏聊天入口（`kotone/game_chat.send`，只给内置插件）回的回执：None = 发出去了（`{ok: true, game, channel}`，照
+    /// 请求的频道）；`Some(原因)` = 没发出去（`{ok: false, reason}`）。插件发过的请求在 [`FakeHost::game_chat_calls`]。
+    pub game_chat_fails: Option<String>,
 }
 
 impl Default for Fake {
@@ -134,6 +137,7 @@ impl Default for Fake {
             settings: serde_json::Map::new(),
             settings_version: 0,
             model: None,
+            game_chat_fails: None,
         }
     }
 }
@@ -224,6 +228,10 @@ struct Recorded {
     desktop: Vec<Desktop>,
     /// 插件问伙伴的模型的请求（`model.chat`）。
     model_calls: Vec<ModelChatParams>,
+    /// 插件经桥发到游戏聊天的请求（`game_chat.send`）。
+    game_chat_calls: Vec<GameChatSendParams>,
+    /// 工具调用里插件报的进度（`notifications/progress` 的 message，先后顺序）。
+    progress: Vec<String>,
     callback: Option<Callback>,
     /// 这一秒从什么时候起算、发了几件（[`bridge::EVENTS_PER_SECOND`]）。
     window: Option<(std::time::Instant, usize)>,
@@ -725,6 +733,36 @@ impl FakeClient {
                     }),
                 }
             }
+            // 发到游戏聊天（第 4 步 ADR 070 第 2 期）：和 Kotone 一样只给内置插件、只在工具调用里；不真的按键
+            method::GAME_CHAT_SEND => {
+                if !fake.builtin {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "发到游戏聊天这一版只给 Kotone 自己带的插件",
+                    ));
+                }
+                if self.shared.tool_calls.load(Ordering::SeqCst) == 0 {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "发到游戏聊天只能在工具调用里（插件自己的后台循环里不行）",
+                    ));
+                }
+                let p: GameChatSendParams = params(&request)?;
+                let chars = p.text.trim().chars().count();
+                if chars == 0 || chars > bridge::MAX_GAME_CHAT_CHARS {
+                    return Err(refuse(ErrorKind::InvalidParams, "text 要有 1 到 1000 个字"));
+                }
+                let channel = p.channel.clone().unwrap_or_else(|| "team".into());
+                self.shared.lock().game_chat_calls.push(p);
+                reply(match &fake.game_chat_fails {
+                    Some(reason) => json!({ "ok": false, "reason": reason }),
+                    None => json!({
+                        "ok": true,
+                        "game": { "id": "fake", "name": "假游戏" },
+                        "channel": { "id": channel, "name": channel },
+                    }),
+                })
+            }
             method::WEB_WINDOW_STATE => reply(WebWindowState { is_open: false }),
             method::WEB_WINDOW_CLOSE => empty(),
             method::OCR_LOCAL => reply(LocalOcr::Failed {
@@ -899,6 +937,17 @@ impl ClientHandler for FakeClient {
         })?;
         serde_json::from_value(question.answer(self.shared.fake.answer.as_deref()))
             .map_err(|e| ErrorData::internal_error(e.to_string(), None))
+    }
+
+    /// 工具调用里插件报的进度（和 Kotone 一样，外壳拿它画悬浮窗）：记下 message。
+    async fn on_progress(
+        &self,
+        params: ProgressNotificationParam,
+        _context: rmcp::service::NotificationContext<RoleClient>,
+    ) {
+        if let Some(message) = params.message {
+            self.shared.lock().progress.push(message);
+        }
     }
 
     async fn on_logging_message(
@@ -1389,6 +1438,16 @@ impl FakeHost {
     /// 插件写的日志（warning 以上，和 Kotone 一样；按先后）。
     pub fn logs(&self) -> Vec<Logged> {
         self.shared.lock().logs.clone()
+    }
+
+    /// 插件经桥发到游戏聊天的请求（`game_chat.send`，先后顺序；参数不对的不在里面）。
+    pub fn game_chat_calls(&self) -> Vec<GameChatSendParams> {
+        self.shared.lock().game_chat_calls.clone()
+    }
+
+    /// 工具调用里插件报的进度（`Context::progress` / `progress_of` 的 message，先后顺序）。
+    pub fn progress(&self) -> Vec<String> {
+        self.shared.lock().progress.clone()
     }
 
     /// 插件问伙伴的模型的请求（`model.chat`，先后顺序；参数不对的不在里面）。

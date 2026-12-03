@@ -1,7 +1,8 @@
 #:schema ../../crates/kotone-plugin/schema/plugin-manifest-0.2.schema.json
 # 语音输入（ADR 070）：文字处理（屏蔽词、润色、翻译）和识别记录。Kotone 自己带的插件，编进 Kotone、在 Kotone 进程里跑（插件桥的
-# 进程内传输），默认开着。第 1 期（第 4 步 2a）只有文字处理的工具、识别记录页和文字处理页；“语音输入”那条自动化（按住说话键说一句、
-# 处理一下、发到游戏聊天）、重发、悬浮窗里的进度是第 2 期（2b）的。
+# 进程内传输），默认开着。第 1 期（第 4 步 2a）：文字处理的工具、识别记录页和文字处理页；第 2 期（2b）：自带的自动化（automations/：
+# “语音输入”按住说话键说一句、处理一下、发到游戏聊天，新装绑 CapsLock；切换频道、重发最近一条、开关文字处理、换一种处理）、
+# 重发工具 voice-input.resend、“没发出去”卡片上的“重发”。悬浮窗里的进度地基画（听、文字处理的进度、发送的回执）。
 # 给玩家看的字的英文在 messages/en.json（清单里写的中文就是键）。
 # 润色、翻译经插件桥用伙伴的模型（`kotone/model.chat`：玩家给她选的那条 API 连接，同一个 Key）；没有 Key 时这两步跳过，屏蔽词照常。
 # 工具给她、自动化、外部 Agent（以前本体的 postprocess.processors / postprocess.test、history.list / delete / clear 由这一套接替），
@@ -51,10 +52,18 @@ input_schema = { type = "object", additionalProperties = false, properties = { t
 [[tools]]
 name = "voice-input.mark"
 title = "记下发没发出去"
-description = "Write on a recognition record (the record from voice-input.process) whether it was sent: result sent or failed, receipt the result of sending to the game chat ({ok, reason?, game?: {id, name}, channel?: {id, name}}; its reason becomes the record's error, game and channel show on the records page). Returns {record, outcome}."
+description = "Write on a recognition record (the record from voice-input.process) whether it was sent: result sent or failed, receipt the result of sending to the game chat ({ok, reason?, game?: {id, name}, channel?: {id, name}, window?}; its reason becomes the record's error, game and channel show on the records page, window is where voice-input.resend sends it again). Returns {record, outcome}."
 effect = "local"
 visible_to = ["companion", "automation", "external"]
 input_schema = { type = "object", additionalProperties = false, properties = { record = { type = "string", minLength = 1, maxLength = 128, description = "voice-input.process 给的 record" }, result = { type = "string", enum = ["sent", "failed"], description = "发出去了 / 没发出去" }, receipt = { type = "object", description = "发到游戏聊天的回执" } }, required = ["record", "result"] }
+
+[[tools]]
+name = "voice-input.resend"
+title = "重发"
+description = "Send a recognition record's text to the game chat again, through Kotone's game chat entry (the game's chat keys; the channel the record was sent to): the latest record that has text, or record (a record id from voice-input.process / voice-input.records sessionId). It is sent only to the window the record remembers (the game window that run was bound to), or, when there is none, to the window of the game being played; if that window is gone, or there is neither, nothing is sent (switch back to the game first). Types into the game for the player, so automation programs cannot call it (they use chat()). The result is written back on the record. Returns {record, text, ok, reason?, game?, channel?}; ok false with reason when it was not sent."
+effect = "external"
+visible_to = ["companion", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = { record = { type = "string", minLength = 1, maxLength = 128, description = "识别记录的 id；不给是最近一条有字的" } } }
 
 [[tools]]
 name = "voice-input.try"
@@ -120,6 +129,19 @@ title = "识别记录"
 [[pages]]
 uri = "ui://voice-input/processing"
 title = "文字处理"
+
+# “没发出去”的卡片（ADR 070：原来 failed 推送上的“重发”是卡片上的一个按钮，调 voice-input.resend）：“语音输入”自动化发不出去时放
+[[cards]]
+uri = "ui://voice-input/cards/failed"
+title = "没发出去"
+description = "语音输入没发出去的那一句和原因，点“重发”再发一次"
+
+# “语音输入”自动化用热键触发（按住说话键）：玩家在热键页给它绑键，新装时绑 CapsLock
+[[resources]]
+kind = "hotkey"
+id = "talk"
+label = "语音输入"
+description = "按住说话键说一句，处理一下，发到游戏聊天"
 
 # 设置（ADR 066 / 073）：插件页「设置」里 Kotone 照这些字段画表单，也在配置目录里（plugin.voice-input.*）。流程固定是
 # 屏蔽词 → 润色 → 翻译，每一步一个开关；润色、翻译各自写失败时怎么办。

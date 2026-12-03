@@ -2,7 +2,6 @@
 //! 一个命令几个键、旧配置照旧读。
 
 use std::sync::atomic::AtomicU64;
-use std::time::Duration;
 
 use super::*;
 use crate::hotkey::{parse_hotkey, HookEvent, HookMatcher, HotkeyMode, KeyAction, HK_ASSISTANT};
@@ -77,19 +76,10 @@ fn five_ways_read_and_write_with_the_old_values() {
     assert!(!VoiceKeyMode::OneShot.uses_release() && !VoiceKeyMode::Continuous.uses_release());
 }
 
+/// 点一下 / 按住的判断搬进了 `listen_once`（ADR 070 第 2b 期，`auto_tap_is_one_shot_and_a_long_hold_is_hold_to_talk`）；
+/// 门槛是设置这一半留在这里。
 #[test]
-fn auto_tap_is_one_shot_and_a_long_hold_is_hold_to_talk() {
-    let threshold = DEFAULT_HOLD_MS;
-    assert!(
-        !auto_release_ends(Duration::from_millis(80), threshold),
-        "点一下"
-    );
-    assert!(!auto_release_ends(Duration::from_millis(299), threshold));
-    assert!(
-        auto_release_ends(Duration::from_millis(300), threshold),
-        "按住"
-    );
-    assert!(auto_release_ends(Duration::from_secs(4), threshold));
+fn auto_hold_threshold_is_a_clamped_setting() {
     // 门槛是设置，夹在范围里
     let mut settings = Settings::default();
     assert_eq!(settings.hold_ms(), 300);

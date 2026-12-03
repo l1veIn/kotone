@@ -149,6 +149,9 @@ title = "游戏库"
 name = "game-library.chat"
 entry = "game_chat.send"
 keys_in_state = "chat"
+# 自动化发聊天、不写频道时照状态表 channel 里给这个游戏选的频道；“切换频道”（地基的 game_chat.channel_next）调 channel.next（ADR 070）
+channel_in_state = "channel"
+channel_next = "game-library.channel.next"
 
 # 识别时的热词（“听”按现在在玩的游戏来问，ADR 069）
 [hotwords]

@@ -68,11 +68,19 @@ pub enum Press {
     Hold,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Hotkey {
     #[serde(default)]
     pub press: Press,
+    /// 新装时给它绑的键（ADR 070：语音输入的“语音输入”绑 CapsLock）。只有 Kotone 自己带的插件的才绑（第三方插件写了也不绑，
+    /// 玩家在热键页自己绑）；和别的热键冲突就不绑（ADR 063 的热键表统一查）。玩家删了不会再绑回来（只在第一次装上时绑）。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "default_key"
+    )]
+    pub default_key: Option<String>,
 }
 
 /// 读好、查过的一条插件自带自动化（还没和事件目录对过：事件名由宿主按合并后的目录再查，[`crate::triggers::validate_trigger`]）。
@@ -318,6 +326,15 @@ pub fn parse(
     let description = header.description.trim().to_string();
     if chars(&description) > MAX_DESCRIPTION_CHARS {
         return Err(format!("description 最多 {MAX_DESCRIPTION_CHARS} 个字"));
+    }
+    if let Some(key) = header
+        .hotkey
+        .as_ref()
+        .and_then(|h| h.default_key.as_deref())
+    {
+        if kotone_core::hotkey::parse_hotkey(key).is_none() {
+            return Err(format!("hotkey.default_key “{key}” 不是一个键"));
+        }
     }
     if header.hotkey.is_some() && !hotkey_declared {
         return Err(
@@ -1063,7 +1080,30 @@ mod tests {
         let error = parse("farm", "a", &text, false).unwrap_err();
         assert!(error.contains("kind = \"hotkey\""), "{error}");
         let bundled = parse("farm", "a", &text, true).unwrap();
-        assert_eq!(bundled.hotkey, Some(Hotkey { press: Press::Hold }));
+        assert_eq!(
+            bundled.hotkey,
+            Some(Hotkey {
+                press: Press::Hold,
+                default_key: None
+            })
+        );
+    }
+
+    /// 新装时绑的键（ADR 070 第 2 期）：读得出来；不是一个键的说清楚。
+    #[test]
+    fn a_hotkey_may_name_its_default_key() {
+        let text = with_header("hotkey = { press = \"hold\", default_key = \"CapsLock\" }");
+        let bundled = parse("farm", "a", &text, true).unwrap();
+        assert_eq!(
+            bundled.hotkey,
+            Some(Hotkey {
+                press: Press::Hold,
+                default_key: Some("CapsLock".into())
+            })
+        );
+        let text = with_header("hotkey = { press = \"tap\", default_key = \"NotAKey\" }");
+        let error = parse("farm", "a", &text, true).unwrap_err();
+        assert!(error.contains("default_key"), "{error}");
     }
 
     /// 每个参数都要有 default（实例只记改过的，没改过的用它）。

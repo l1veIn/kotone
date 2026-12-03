@@ -106,9 +106,29 @@ pub struct ChatRequest {
     /// 切不回 `restore` 那个窗口（关了、切不过去）就不发；前台是 Kotone 自己、桌面、没有前台也不发——不退回“发到
     /// 现在的前台”，免得打进 Kotone 自己的输入框。默认 false：语音输入照旧（窗口没了就发到现在的前台）。
     pub strict_target: bool,
+    /// 不写频道（`channel` 是 None）时照方法的 [`Method::chosen_channel`]（插件给这个游戏选的频道，例如游戏库 `channel.next`
+    /// 切到的）。缺省 false：自动化程序里的 `chat()` 明写 `channel = "chosen"` 才是 true（ADR 070 第 2 期：语音输入“发到哪个
+    /// 频道”选“照选的频道”时）；她、外部 Agent 是 false（她的说明写着缺省发到队伍）。
+    pub follow_chosen: bool,
+    /// 这一句是玩家自己的语音输入（ADR 070 第 2 期：玩家按热键触发的、Kotone 自带插件带的自动化里的 `chat()`）：前台不对时
+    /// 照 [`Caller::Player`] 那条规则（不拦，前台是什么窗就往哪发）。`caller` 照旧记成那条自动化（锁的占用者、日志）。
+    pub players_voice: bool,
 }
 
 impl ChatRequest {
+    /// 这次要的频道：写了照写的；没写、又跟着选的频道（[`Self::follow_chosen`]），照挑出来的方法给这个游戏选的那个。
+    pub fn channel_for(&self, method: Option<&Method>, game: &str) -> Option<ChannelPick> {
+        if self.channel.is_some() || !self.follow_chosen {
+            return self.channel.clone();
+        }
+        method
+            .and_then(|m| m.chosen_channel.clone())
+            .map(|id| ChannelPick {
+                id,
+                for_game: Some(game.to_string()),
+            })
+    }
+
     pub fn new(text: impl Into<String>, caller: Caller) -> Self {
         Self {
             text: text.into(),
@@ -119,6 +139,17 @@ impl ChatRequest {
             deadline: None,
             cancel: CancelToken::default(),
             strict_target: false,
+            follow_chosen: false,
+            players_voice: false,
+        }
+    }
+
+    /// 前台不对时照谁的规则挑游戏（[`pick_game`]）：玩家自己的语音输入（[`Self::players_voice`]）照玩家的。
+    fn picks_as(&self) -> Caller {
+        if self.players_voice {
+            Caller::Player
+        } else {
+            self.caller.clone()
         }
     }
 }
@@ -385,7 +416,12 @@ pub struct GameChat {
     live: LiveMethods,
     /// 挑中插件的工具方法时回调它（插件桥的宿主）；没有时挑中工具方法只回执失败。
     callback: Option<Arc<dyn MethodCallback>>,
+    /// 发出去了（[`SendToGame::send`]）：桌面端放发送音效。
+    on_sent: Option<OnSent>,
 }
+
+/// 发出去了以后叫的那一位（[`GameChat::with_on_sent`]）。
+type OnSent = Arc<dyn Fn(&ChatOutcome) + Send + Sync>;
 
 impl GameChat {
     /// `lock` 必须是宿主那一份（和 `game.act`、按键程序共用）。
@@ -409,7 +445,14 @@ impl GameChat {
             methods: MethodTable::builtin(),
             live: Arc::new(Vec::new),
             callback: None,
+            on_sent: None,
         }
+    }
+
+    /// 发出去了以后叫它（谁发的都算：她、外部 Agent、自动化、插件的一键喊话）。桌面端放「设置 → 声音」的发送音效。
+    pub fn with_on_sent(mut self, on_sent: impl Fn(&ChatOutcome) + Send + Sync + 'static) -> Self {
+        self.on_sent = Some(Arc::new(on_sent));
+        self
     }
 
     /// 插件桥现在登记着的方法（ADR 065 第 3 期）：每次挑方法时现取，和 [`Self::with_methods`] 的那一份合起来挑。
@@ -496,6 +539,20 @@ impl GameChat {
             .cloned()
     }
 
+    /// 切换频道（ADR 070 第 2 期，地基的 `game_chat.channel_next`）：现在要发去的那个游戏（和发聊天同一个认法：前台的窗口，
+    /// `caller` 不是玩家时前台要是游戏）→ 对局中挑出来的发法 → 它声明的切频道工具（[`Method::channel_next`]）。返回
+    /// (游戏 id, 游戏名, 工具名)；没有游戏、这个游戏的发法没声明切频道的工具时说为什么。本体不写插件名：工具是方法自己带的。
+    pub fn channel_next_target(&self, caller: &Caller) -> Result<(String, String, String), String> {
+        let fg = self.focus.foreground_info();
+        let (games, running) = self.games();
+        let game = pick_game(fg.as_ref(), &games, &running, caller).map_err(|e| e.to_string())?;
+        let picked = self.pick_method(&game.id, Scene::InGame);
+        match picked.and_then(|m| m.channel_next) {
+            Some(tool) => Ok((game.id, game.name, tool)),
+            None => Err(format!("{} 的聊天发法没有切频道这一步", game.name)),
+        }
+    }
+
     /// 这个游戏的按键数据（对局中排第一的那份；不看玩家的选择）：交给工具方法、插件发法时算默认频道、频道名用。
     fn keys_for(&self, game: &str) -> Option<ChatKeys> {
         self.current_methods()
@@ -546,7 +603,7 @@ impl GameChat {
             .and_then(|r| self.focus.window_info(r.window))
             .or_else(|| self.focus.foreground_info());
         let (games, running) = self.games();
-        let game = pick_game(fg.as_ref(), &games, &running, &request.caller).ok()?;
+        let game = pick_game(fg.as_ref(), &games, &running, &request.picks_as()).ok()?;
         let picked = self.pick_method(&game.id, Scene::InGame)?;
         picked.tool.as_ref()?;
         Some(self.call_tool_method(picked, &game, request, lines, deadline))
@@ -570,7 +627,8 @@ impl GameChat {
             return Err(ChatFailure::Cancelled);
         }
         let view = self.channel_view(game);
-        let (channel, channel_fell_back) = requested_channel(&view, request.channel.as_ref());
+        let pick = request.channel_for(Some(&picked), &game.id);
+        let (channel, channel_fell_back) = requested_channel(&view, pick.as_ref());
         let channel_name = view
             .channels_effective()
             .into_iter()
@@ -763,6 +821,16 @@ impl GameChat {
         }
     }
 
+    /// 在玩的游戏：在运行的、最早开的那个（和 [`pick_game`] 第 2 条同一个认法）；没有是 None。语音输入的“重发”不知道
+    /// 发回哪个窗口时找它的窗口。
+    pub fn playing(&self) -> Option<KnownGame> {
+        let (games, running) = self.games();
+        running
+            .iter()
+            .find_map(|id| games.iter().find(|g| &g.id == id))
+            .cloned()
+    }
+
     /// 认得的游戏和在运行的游戏（游戏库的状态，都在内存里）。
     fn games(&self) -> (Vec<KnownGame>, Vec<String>) {
         ((self.games)(), (self.running)())
@@ -868,7 +936,22 @@ impl GameChat {
 }
 
 impl SendToGame for GameChat {
+    /// 发出去了（按了发送键、至少一行到了）就告诉 [`GameChat::with_on_sent`] 给的那一位（桌面端：放「设置 → 声音」的发送音效，
+    /// ADR 070 第 2 期：谁发的都响）。只打进聊天框、一行都没发的不算。
     fn send(&self, request: ChatRequest) -> Result<ChatOutcome, ChatFailure> {
+        let send = request.send;
+        let result = self.send_once(request);
+        if let (Ok(outcome), Some(on_sent)) = (&result, &self.on_sent) {
+            if send && outcome.sent_lines > 0 {
+                on_sent(outcome);
+            }
+        }
+        result
+    }
+}
+
+impl GameChat {
+    fn send_once(&self, request: ChatRequest) -> Result<ChatOutcome, ChatFailure> {
         let started = self.clock.now();
         let lines = split_lines(&request.text, request.send)?;
         let deadline = request.deadline.unwrap_or(started + DEFAULT_DEADLINE);
@@ -885,7 +968,7 @@ impl SendToGame for GameChat {
                     return self.send_via_provider(provider.as_ref(), &request, lines, deadline)
                 }
                 // 替玩家发言的：不往插件登记的窗口里按键（客户端里按 Enter 可能点到有焦点的按钮）
-                Some(why) if !request.caller.is_player() => {
+                Some(why) if !request.picks_as().is_player() => {
                     return Err(ChatFailure::ProviderOff { process, why })
                 }
                 // 玩家自己的语音输入：照旧按键（玩家拍板过“前台是什么窗就往哪发”）
@@ -940,7 +1023,7 @@ impl SendToGame for GameChat {
             strict_front(fg.as_ref(), restored)?;
         }
         let (games, running) = self.games();
-        let chat_game = pick_game(fg.as_ref(), &games, &running, &request.caller)?;
+        let chat_game = pick_game(fg.as_ref(), &games, &running, &request.picks_as())?;
         // 对局中的方法：玩家给这个游戏选过的 > 专门插件（清单里的按键数据，地基照着按，ADR 065）> 游戏库（这个游戏的一份；
         // 没对上游戏时“哪个游戏都行”的那一份）。地基不写死按键（ADR 069 第 2 期）：没有方法就不发
         let picked = self.pick_method(&chat_game.id, Scene::InGame);
@@ -959,8 +1042,9 @@ impl SendToGame for GameChat {
         let keys_plugin = picked
             .as_ref()
             .and_then(|m| m.plugin_id().map(str::to_string));
+        let pick = request.channel_for(picked.as_ref(), &chat_game.id);
         let game = keys.wire(&chat_game);
-        let (strategy, channel_fell_back) = pick_channel(&game, request.channel.as_ref())?;
+        let (strategy, channel_fell_back) = pick_channel(&game, pick.as_ref())?;
         let mut wire = game.for_channel(&strategy);
         if !request.send {
             wire.send_key.clear();

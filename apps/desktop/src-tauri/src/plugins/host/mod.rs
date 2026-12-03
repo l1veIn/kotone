@@ -277,6 +277,37 @@ impl Services for DesktopServices {
         })
     }
 
+    /// 副作用标了 `input` 的内置插件工具（[`builtin::types_into_games`]）：只有调它们时插件能经桥发到游戏聊天。
+    fn tool_types_into_games(&self, tool: &str) -> bool {
+        builtin::types_into_games(tool)
+    }
+
+    /// 内置插件（语音输入的“重发”，ADR 070 第 2 期）经地基的游戏聊天入口发一句：和程序里的 `chat()` 同一个入口（发送音效也是
+    /// 入口放的）。
+    fn game_chat_send(
+        &self,
+        plugin: &str,
+        params: kotone_plugin::bridge::GameChatSendParams,
+        cancel: kotone_plugin::host::CancellationToken,
+    ) -> BoxFuture<Result<serde_json::Value, String>> {
+        let app = self.app.clone();
+        let plugin = plugin.to_string();
+        Box::pin(async move {
+            Ok(crate::foundation::game_chat::plugin_send(&app, &plugin, params, cancel).await)
+        })
+    }
+
+    /// 插件在工具调用里报的进度：有自动化在等这个插件时画到悬浮窗（[`crate::bubble::plugin_progress`]，ADR 070 第 2 期）。
+    fn tool_progress(
+        &self,
+        plugin: &str,
+        _progress: f64,
+        _total: Option<f64>,
+        message: Option<&str>,
+    ) {
+        crate::bubble::plugin_progress(&self.app, plugin, message);
+    }
+
     fn model_status(&self, _plugin: &str) -> Result<(), String> {
         let settings = self
             .app

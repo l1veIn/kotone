@@ -317,6 +317,14 @@ pub struct Method {
     /// 插件自己的一个工具（`[[tools]]` 里的全名）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
+    /// 只给 `game_chat.send`（ADR 070）：玩家给每个游戏选的频道在本插件状态表的这一项里（`{ "<游戏 id>": "<频道 id>" }`）。
+    /// 自动化发到游戏聊天、没写频道时照它发（她和外部 Agent 照旧是默认频道）；Kotone 每次挑方法时现读。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_in_state: Option<String>,
+    /// 只给 `game_chat.send`（ADR 070）：切到下一个频道的工具（本插件 `[[tools]]` 里的全名，参数 `{ "game": "<游戏 id>" }`）。
+    /// 地基的 `game_chat.channel_next`（语音输入的“切换频道”）照现在的游戏挑出这个方法、调它。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_next: Option<String>,
 }
 
 /// `keys_in_state` 那一项里“没对上游戏时的默认”用的键。

@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>没发出去</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0;
+    padding: 10px 14px;
+    font: var(--font-text-sm-size, 14px)/1.5 var(--font-sans, system-ui, sans-serif);
+    color: var(--color-text-primary, CanvasText);
+    background: transparent;
+  }
+  p { margin: 0; }
+  small { color: var(--color-text-secondary, GrayText); }
+  #reason { color: var(--color-text-danger, red); }
+  #done { color: var(--color-text-secondary, GrayText); }
+  button {
+    margin-top: 8px;
+    padding: 4px 12px;
+    border: 1px solid var(--color-border-primary, ButtonBorder);
+    border-radius: var(--border-radius-md, 6px);
+    background: var(--color-background-secondary, ButtonFace);
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  button[disabled] { cursor: default; opacity: 0.6; }
+</style>
+</head>
+<body>
+<!--
+  语音输入“没发出去”的卡片（ADR 070 第 2 期：原来 failed 推送上的“重发”是卡片上的一个按钮）。卡片带的数据（“语音输入”自动化
+  card{ ui = … } 的 data）：record（识别记录的 id）、text（要发的话）、reason（没发出去的原因）。点“重发”调 voice-input.resend
+  （tools/call，宿主只放行同一个插件、给页面的工具，记成玩家在页面上点的），照它回的结果写“发出去了 / 还是没发出去”。
+  照 MCP Apps（协议 2026-01-26）跟宿主说话，不用任何库、不连任何网址；给玩家看的字的英文在 messages/en.json（嵌进 MESSAGES）。
+-->
+<p id="text"></p>
+<small id="reason" role="alert"></small>
+<p id="done" role="status"></p>
+<button id="resend" type="button" hidden>重发</button>
+<p><small id="hint" hidden></small></p>
+<script>
+  (function () {
+    "use strict";
+    var MESSAGES = /*KOTONE_MESSAGES*/{};
+    var root = document.documentElement;
+    var nextId = 1;
+    var waiting = {};
+    var context = {};
+    var card = { record: "", text: "", reason: "" };
+
+    function chain() {
+      var locale = String(context.locale || "").toLowerCase();
+      var out = [];
+      if (locale) out.push(locale);
+      if (locale.indexOf("-") > 0) out.push(locale.split("-")[0]);
+      return out;
+    }
+    /** 一句给玩家看的字（中文原文就是键），`{名字}` 换成参数。 */
+    function t(text, params) {
+      var tags = chain();
+      var out = text;
+      for (var i = 0; i < tags.length; i++) {
+        var table = MESSAGES[tags[i]];
+        if (table && typeof table[text] === "string") { out = table[text]; break; }
+      }
+      if (params) {
+        out = out.replace(/\{([a-zA-Z]+)\}/g, function (all, name) {
+          return params[name] === undefined ? all : String(params[name]);
+        });
+      }
+      return out;
+    }
+
+    function send(message) {
+      message.jsonrpc = "2.0";
+      window.parent.postMessage(message, "*");
+    }
+    function request(method, params) {
+      return new Promise(function (resolve, reject) {
+        var id = nextId++;
+        waiting[id] = { resolve: resolve, reject: reject };
+        send({ id: id, method: method, params: params || {} });
+      });
+    }
+    function notify(method, params) {
+      send({ method: method, params: params || {} });
+    }
+
+    function applyContext(patch) {
+      for (var key in patch) context[key] = patch[key];
+      if (context.theme) {
+        root.setAttribute("data-theme", context.theme);
+        root.style.colorScheme = context.theme;
+      }
+      if (context.displayMode) root.setAttribute("data-display", context.displayMode);
+      var variables = context.styles && context.styles.variables;
+      if (variables) {
+        for (var name in variables) {
+          if (typeof variables[name] === "string") root.style.setProperty(name, variables[name]);
+        }
+      }
+      render();
+    }
+
+    function render() {
+      document.getElementById("text").textContent = card.text ? t("没发出去：{text}", { text: card.text }) : t("没发出去");
+      document.getElementById("reason").textContent = card.reason || "";
+      var button = document.getElementById("resend");
+      button.textContent = t("重发");
+      button.hidden = !card.record;
+      var hint = document.getElementById("hint");
+      hint.textContent = t("重发会发回刚才的游戏窗口；游戏关了的话，先打开游戏、切回游戏再点“重发”。");
+      hint.hidden = !card.record;
+      reportSize();
+    }
+
+    function show(result) {
+      var data = (result && result.structuredContent) || {};
+      if (typeof data.record === "string") card.record = data.record;
+      if (typeof data.text === "string") card.text = data.text;
+      if (typeof data.reason === "string") card.reason = data.reason;
+      render();
+    }
+
+    function reportSize() {
+      notify("ui/notifications/size-changed", {
+        width: Math.ceil(root.scrollWidth),
+        height: Math.ceil(document.body.getBoundingClientRect().height),
+      });
+    }
+
+    window.addEventListener("message", function (event) {
+      if (event.source !== window.parent) return;
+      var message = event.data;
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.method === undefined && message.id !== undefined) {
+        var pending = waiting[message.id];
+        if (!pending) return;
+        delete waiting[message.id];
+        if (message.error) pending.reject(new Error(message.error.message || "error"));
+        else pending.resolve(message.result);
+        return;
+      }
+      switch (message.method) {
+        case "ui/notifications/tool-result":
+          show(message.params);
+          break;
+        case "ui/notifications/host-context-changed":
+          applyContext(message.params || {});
+          break;
+        case "ui/resource-teardown":
+        case "ping":
+          send({ id: message.id, result: {} });
+          break;
+        default:
+          if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "not supported" } });
+      }
+    });
+
+    document.getElementById("resend").addEventListener("click", function () {
+      var button = document.getElementById("resend");
+      var done = document.getElementById("done");
+      button.disabled = true;
+      done.textContent = t("正在重发…");
+      request("tools/call", { name: "voice-input.resend", arguments: { record: card.record } })
+        .then(function (result) {
+          var data = (result && result.structuredContent) || {};
+          if (!result || result.isError) {
+            done.textContent = t("没重发出去");
+          } else if (data.ok) {
+            done.textContent = t("发出去了");
+          } else {
+            done.textContent = t("还是没发出去：{reason}", { reason: data.reason || "" });
+          }
+        })
+        .catch(function () { done.textContent = t("没重发出去"); })
+        .then(function () { button.disabled = false; reportSize(); });
+    });
+
+    if (typeof ResizeObserver === "function") new ResizeObserver(reportSize).observe(document.body);
+
+    request("ui/initialize", {
+      appInfo: { name: "voice-input", version: "0.2.0" },
+      appCapabilities: { availableDisplayModes: ["inline"] },
+      protocolVersion: "2026-01-26",
+    }).then(function (result) {
+      applyContext((result && result.hostContext) || {});
+      notify("ui/notifications/initialized");
+      render();
+    });
+  })();
+</script>
+</body>
+</html>

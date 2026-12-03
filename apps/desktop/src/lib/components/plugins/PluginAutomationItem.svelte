@@ -39,7 +39,14 @@
   function formOf(automation: Automation): SettingsForm {
     const instance = automation.instance as AutomationInstance;
     const form = { plugin: automation.id, version: 0, fields: instance.fields.map((f) => ({ ...f })), groups: [], values: instance.values, secrets: {} };
-    return localizeSettingsForm(form, i18n);
+    const localized = localizeSettingsForm(form, i18n);
+    // 参数的字里写“{名字}”的换成她现在的名字（语音输入的“让{名字}知道我发了什么”，ADR 070）
+    const her = (text: string) => text.replaceAll("{名字}", $companionName); // i18n-ignore：插件写的占位符，不是界面文字
+    for (const field of localized.fields) {
+      field.label = her(field.label);
+      if (field.description) field.description = her(field.description);
+    }
+    return localized;
   }
   const form = $derived(formOf(item));
 
@@ -84,7 +91,7 @@
 </script>
 
 <li data-testid="plugin-automation" data-automation-id={item.id} data-plugin={view.plugin} data-enabled={view.enabled}
-  data-blocked={view.blocked ?? ""}>
+  data-blocked={view.blocked ?? ""} class:opacity-60={!!view.blocked}>
   <div class="flex items-start gap-3 px-4 py-3">
     <Switch class="mt-0.5" data-testid="plugin-automation-toggle" checked={view.enabled} disabled={busy}
       aria-label={m.auto_plugin_toggle_aria({ name })} onCheckedChange={(checked) => void toggle(checked)} />

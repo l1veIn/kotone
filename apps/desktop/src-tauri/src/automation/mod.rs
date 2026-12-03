@@ -841,11 +841,13 @@ fn schedule(
 ) -> Result<Value, String> {
     // 这条程序自己算谁（临时程序还没有执行记录 id，先用占位的；谁写的照实）
     let program = program::caller_of(app, request.automation_id.as_deref(), "new-run", caller);
+    let kotone_own = grants::kotone_own(&program);
     let action = prepare(
         request,
         confirmed,
         cause,
         &program,
+        kotone_own,
         ToolRules::now(app),
         &kotone_core::permissions::store::table(),
         foreground_target_info,
@@ -858,11 +860,13 @@ fn schedule(
 /// 安排之前的那几道（[`schedule`] 和状态条件触发的 [`when_action`] 共用；不依赖 AppHandle）：程序先检查；程序里调的工具照
 /// `rules`（这条程序的作者那一行）查一遍（等你确认的、调不了的不排）；插件带的自动化自己按键要授权（`table`，ADR 067 第 3 期）；
 /// 用到游戏窗口的绑前台（`foreground`，前台要是允许自动化输入的游戏）。排得上的给要交给调度器的那一份。
+#[allow(clippy::too_many_arguments)]
 fn prepare(
     request: ProgramRequest<'_>,
     confirmed: Option<&Confirmed>,
     cause: Cause,
     program: &Caller,
+    kotone_own: bool,
     rules: ToolRules,
     table: &kotone_core::permissions::Table,
     foreground: impl FnOnce() -> Result<(RunTarget, WindowInfo), String>,
@@ -878,7 +882,8 @@ fn prepare(
     }
     // 插件带的自动化自己按键、点鼠标：第三方要玩家确认过（ADR 067 第 3 期）
     grants::input_allowed(table, program, source)?;
-    let target = window_target(source, foreground, |process| {
+    let players_voice = program::players_voice(kotone_own, hotkey.is_some());
+    let target = run_target(source, players_voice, foreground, |process| {
         crate::foundation::computer::input_allowed(program, process)
     })?;
     Ok(ProgramAction {
@@ -891,6 +896,20 @@ fn prepare(
         hotkey,
         when,
     })
+}
+
+/// 这次运行绑哪个窗口：玩家自己的语音输入（`players_voice`，[`program::players_voice`]）用到窗口的只有 `chat()` 的不绑、
+/// 不看前台（`chat()` 照 0.1 语音输入的规矩发，前台是什么窗就往哪发，ADR 070 第 2 期）；别的照 [`window_target`]。
+fn run_target(
+    source: &str,
+    players_voice: bool,
+    foreground: impl FnOnce() -> Result<(RunTarget, WindowInfo), String>,
+    input_allowed: impl FnOnce(Option<&str>) -> Result<(), String>,
+) -> Result<Option<RunTarget>, String> {
+    if players_voice && ProgramUses::window_only_for_chat(source) {
+        return Ok(None);
+    }
+    window_target(source, foreground, input_allowed)
 }
 
 /// 用到游戏窗口的程序（[`ProgramUses::of`]：窗口函数、`tool("game.act")`）安排时绑前台窗口：前台要是允许自动化输入的游戏
@@ -1185,6 +1204,8 @@ pub(crate) fn when_action(
             ..Cause::default()
         },
         &program,
+        // 状态条件触发的不是热键触发的：不会是玩家自己的语音输入
+        false,
         rules,
         table,
         foreground,
@@ -1926,6 +1947,8 @@ mod builtin_tests;
 mod computer_record;
 #[cfg(test)]
 mod match_recap_tests;
+#[cfg(test)]
+mod voice_input_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
