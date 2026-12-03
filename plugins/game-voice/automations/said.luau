@@ -42,8 +42,17 @@ end
 if #group == 0 then
   group = { { text = args.text, atMs = args.at_ms } }
 end
+-- 卡片的一行字最多 40 个字（悬浮窗、游戏里看到的就是它）：带上最新的那一句，多出来的换成“…”
+local function clip(text)
+  local s = string.gsub(tostring(text or ""), "[\r\n]+", " ")
+  local len = utf8.len(s)
+  if len ~= nil and len > 40 then
+    s = string.sub(s, 1, utf8.offset(s, 40) - 1) .. "…"
+  end
+  return s
+end
 card{
-  summary = "她对队友说了",
+  summary = clip("她对队友说了：" .. tostring(group[#group].text or "")),
   key = string.format("said:%d", group[1].atMs),
   ui = { uri = "ui://game-voice/cards/said", data = { lines = group } },
 }

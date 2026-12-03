@@ -16,7 +16,9 @@ const uiOpen = (page: Page, event: Record<string, unknown>) =>
   page.evaluate((e) => (window as unknown as { kotoneUiOpen: (e: unknown) => Outcome }).kotoneUiOpen(e), event);
 
 const INTERPRETER = "ui://kotone/interpreter/home";
-const GAME_VOICE = "ui://kotone/game-voice/home";
+// 游戏语音的首页第 4 步 3c 搬进插件（ADR 068）：她、热键还可能用旧地址打开，界面照插件给的 `bridge.oldPages` 改到新地址
+const OLD_GAME_VOICE = "ui://kotone/game-voice/home";
+const GAME_VOICE = "ui://game-voice/home";
 
 async function open(page: Page) {
   await page.setViewportSize({ width: 1280, height: 820 });
@@ -127,7 +129,7 @@ test("a web page or an opened background task in the sidebar is not replaced; a 
   await address.fill("music.163.com");
   await address.press("Enter");
   await expect(page.getByTestId("browser-tab")).toHaveCount(1);
-  expect(await uiOpen(page, { uri: GAME_VOICE, plugin: "game-voice" })).toBe("waiting");
+  expect(await uiOpen(page, { uri: OLD_GAME_VOICE, plugin: "game-voice" })).toBe("waiting");
   await expect(page.getByTestId("right-sidebar")).toHaveAttribute("data-tab", "web");
   // 回到“卡片”、展开看一件后台的事：也不换掉
   await page.getByTestId("sidebar-tab-cards").click();

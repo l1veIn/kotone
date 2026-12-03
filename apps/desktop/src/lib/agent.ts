@@ -489,6 +489,14 @@ const toolLabels: Record<string, string> = {
   "web.fetch": m.chat_tool_label_web_fetch(),
   "game_chat.send": m.chat_tool_label_game_chat_send(),
   "game_chat.read": m.chat_tool_label_game_chat_read(),
+  "game_voice.say": m.chat_tool_label_game_voice_say(),
+  // 游戏语音以前的工具 voice_chat.*（第 4 步 3b 改名 game-voice.*，新名字的显示名在插件清单里）：名字留着，存下来的旧对话里的调用照样
+  // 显示中文名（和上面 game.* 一样）
+  "voice_chat.status": m.chat_tool_label_voice_chat_status(),
+  "voice_chat.install": m.chat_tool_label_voice_chat_install(),
+  "voice_chat.default_mic": m.chat_tool_label_voice_chat_default_mic(),
+  "voice_chat.say": m.chat_tool_label_game_voice_say(),
+  "voice_chat.test": m.chat_tool_label_voice_chat_test(),
   "window.active": m.chat_tool_label_window_active(),
   "window.list": m.chat_tool_label_window_list(),
   // 游戏中心的 game.list / focus / launch / close / installed / state 删了（ADR 069 第 4 期，游戏库插件的工具接替）：名字留着，

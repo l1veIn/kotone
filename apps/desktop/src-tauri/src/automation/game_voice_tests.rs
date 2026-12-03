@@ -5,8 +5,11 @@
 //! （只记下来）。
 //!
 //! 回放的对照是以前推送的规则（`plugins/game-voice/src/pushes.rs` 的 `sentences_within_two_minutes_share_a_card`，删了）：上一句
-//! 说完后 2 分钟内的并进同一张（刚好 2 分钟还算）、一句一行；隔得更久、满了 20 句另起一张；卡片的名字“她对队友说了”、页面是游戏
-//! 语音的“她对队友说了”卡片；不给她留说明。
+//! 说完后 2 分钟内的并进同一张（刚好 2 分钟还算）、一句一行；隔得更久、满了 20 句另起一张；页面是游戏语音的“她对队友说了”卡片；
+//! 不给她留说明。卡片的摘要以前是“她对队友说了”，3c 审查起带上最新的那一句（“她对队友说了：……”，一行最多 40 字）。
+//!
+//! 3c 审查：首页上的“说一句”跑插件带的自动化“试说一句”（`try-say.luau`，页面调 `kotone.automation.run`，记为玩家），它经入口
+//! `game_voice.say` 说；页面不直接调入口。
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -21,7 +24,7 @@ use kotone_script::library::{Automation, AutomationLibrary};
 use kotone_script::triggers::{Armed, Triggers};
 use kotone_script::{
     Cancel, Card, KeyAction, Limits, MouseAction, Outcome, Pixels, Region, Say, ScriptHost,
-    TextLine,
+    TextLine, ToolReply,
 };
 use serde_json::{json, Map, Value};
 
@@ -125,6 +128,8 @@ fn program(automation: &Automation) -> String {
 struct SaidHost {
     cards: Mutex<Vec<Card>>,
     says: Mutex<Vec<String>>,
+    /// 程序调的工具（名字、参数）：入口 `game_voice.say` 也是这样调的。
+    tools: Mutex<Vec<(String, Value)>>,
 }
 
 impl SaidHost {
@@ -207,6 +212,13 @@ impl ScriptHost for SaidHost {
     fn ask(&self, _: &str) -> Result<bool, String> {
         Err("不叫她".into())
     }
+    fn tool(&self, name: &str, args: &Value) -> Result<ToolReply, String> {
+        self.tools
+            .lock()
+            .unwrap()
+            .push((name.to_string(), args.clone()));
+        Ok(ToolReply::Value(json!({"said": true})))
+    }
 }
 
 /// 卡片里的几行（`{text, atMs}`）。
@@ -247,7 +259,8 @@ fn plugin_state() -> Arc<gv::GameVoice> {
 }
 
 /// 验收：同样的几句，留下的卡片和以前的推送一样——2 分钟内（刚好 2 分钟还算）并进同一张、一句一行；隔得更久另起一张；满了
-/// 20 句另起一张；名字“她对队友说了”、页面是游戏语音的卡片；不给她留说明。实例默认开，参数默认 120 秒、20 句。
+/// 20 句另起一张；页面是游戏语音的卡片；不给她留说明。实例默认开，参数默认 120 秒、20 句。摘要是“她对队友说了：<最新一句>”
+/// （以前固定“她对队友说了”，3c 审查改：悬浮窗、游戏里只看得到摘要）。
 #[test]
 fn the_said_card_is_the_same_as_the_old_push() {
     let home = tempfile::tempdir().unwrap();
@@ -273,7 +286,9 @@ fn the_said_card_is_the_same_as_the_old_push() {
     assert_eq!(both[0]["text"], "我去拿龙");
     assert_eq!(both[1]["text"], "等我一下");
     assert_eq!(both[1]["atMs"], T + MERGE_WINDOW_MS);
-    assert_eq!(b.summary, "她对队友说了");
+    // 摘要带上最新的那一句（3c 审查：悬浮窗、游戏里看到的就是它，ADR 066）
+    assert_eq!(a.summary, "她对队友说了：我去拿龙");
+    assert_eq!(b.summary, "她对队友说了：等我一下");
     assert_eq!(b.ui.as_ref().unwrap().uri, gv::SAID_CARD);
     assert!(!b.tell_her, "她自己说的：她的对话里本来就有");
     assert!(run.on(&auto, &said(&state, "撤", T + 2 * MERGE_WINDOW_MS + 1)));
@@ -483,5 +498,95 @@ fn the_echo_says_the_same_sentence_once() {
     let off = library.set_instance(&echo.id, Some(false), None).unwrap();
     assert!(!run.on(&off, &said(&state, "撤", T + 1)));
     assert_eq!(run.says.lock().unwrap().len(), 1);
+    tauri::async_runtime::block_on(host.shutdown());
+}
+
+/// 3c 审查：摘要一行最多 40 字（`card{summary}` 的上限）：最新一句太长截断成“…”，换行换成空格。
+#[test]
+fn the_summary_carries_the_latest_line_clipped() {
+    let home = tempfile::tempdir().unwrap();
+    let host = host(home.path());
+    let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
+    let auto = synced(&library, &host, &on(), "said");
+    let run = Arc::new(SaidHost::default());
+    let state = plugin_state();
+    let long = "一二三四五六七八九十".repeat(5);
+    assert!(run.on(&auto, &said(&state, &long, T)));
+    let summary = run.last_card().summary;
+    assert_eq!(summary.chars().count(), 40, "{summary}");
+    assert!(summary.starts_with("她对队友说了：一二三"), "{summary}");
+    assert!(summary.ends_with('…'), "{summary}");
+    assert!(run.on(&auto, &said(&state, "上路\n小心", T + 1000)));
+    assert_eq!(run.last_card().summary, "她对队友说了：上路 小心");
+    // 卡片里的那一句照原样（一句一行）
+    assert_eq!(lines(&run.last_card())[0]["text"], long.as_str());
+    tauri::async_runtime::block_on(host.shutdown());
+}
+
+/// 3c 审查：首页上的“说一句”跑游戏语音带的自动化“试说一句”（页面调 `kotone.automation.run`，`grants::page_run`）——
+/// 游戏语音的页面挑得到它、它默认开、没有触发（只在页面上点了才跑）；跑起来经入口 `game_voice.say` 说默认那句（参数改了说改的）。
+/// 别的插件的页面跑不了它（只能跑自己带的，写插件名也不行）；游戏语音关着时它标“插件关着”、页面跑不了；它关掉了也跑不了。
+#[test]
+fn the_home_page_says_through_the_try_say_automation() {
+    let home = tempfile::tempdir().unwrap();
+    let host = host(home.path());
+    let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
+    let auto = synced(&library, &host, &on(), "try-say");
+    assert!(
+        auto.on.is_none() && auto.schedule.is_none(),
+        "只在页面上点了才跑"
+    );
+    let pick = |page: &str, args: Value| super::grants::page_run_pick(&library, page, &args);
+    let picked = pick("game-voice", json!({"automation": "try-say"})).unwrap();
+    assert_eq!(picked.id, instance("try-say"));
+    // 跑一次（和 ▶ 一样：参数是实例现在的值）：经入口说那一句，不碰插件的方法
+    let say = |automation: &Automation| -> Vec<(String, Value)> {
+        let run = Arc::new(SaidHost::default());
+        let args = kotone_script::library::validate_args(&automation.params, &Map::new()).unwrap();
+        let report = kotone_script::run_with_args(
+            &program(automation),
+            &args,
+            run.clone() as Arc<dyn ScriptHost>,
+            Limits::default(),
+            Cancel::default(),
+        );
+        assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+        let tools = run.tools.lock().unwrap().clone();
+        tools
+    };
+    assert_eq!(
+        say(&picked),
+        [(
+            "game_voice.say".to_string(),
+            json!({"text": "这是游戏语音测试。"})
+        )]
+    );
+    let changed = library
+        .set_instance(
+            &picked.id,
+            None,
+            Some(json!({"text": "集合"}).as_object().unwrap()),
+        )
+        .unwrap();
+    assert_eq!(
+        say(&changed),
+        [("game_voice.say".to_string(), json!({"text": "集合"}))]
+    );
+    // 别的插件的页面：只能跑它自己带的
+    assert!(pick("game-library", json!({"automation": "try-say"})).is_err());
+    assert!(pick("game-library", json!({"automation": "game-voice.try-say"})).is_err());
+    assert!(pick("game-voice", json!({"automation": "said-nope"})).is_err());
+    // 它关掉了：跑不了，说怎么打开
+    library.set_instance(&picked.id, Some(false), None).unwrap();
+    let refused = pick("game-voice", json!({"automation": "try-say"})).unwrap_err();
+    assert!(refused.contains("关着"), "{refused}");
+    library.set_instance(&picked.id, Some(true), None).unwrap();
+    // 游戏语音关着：标“插件关着”，页面跑不了
+    let off = synced(&library, &host, &Settings::default(), "try-say");
+    assert_eq!(
+        super::automation_json(&off, false)["instance"]["blocked"],
+        "pluginOff"
+    );
+    assert!(pick("game-voice", json!({"automation": "try-say"})).is_err());
     tauri::async_runtime::block_on(host.shutdown());
 }

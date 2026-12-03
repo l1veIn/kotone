@@ -13,19 +13,25 @@
     background: transparent;
   }
   p { margin: 0; }
-  ol { margin: 4px 0 0; padding: 0; list-style: none; }
-  li { margin: 2px 0; }
-  time { margin-right: 6px; color: var(--color-text-secondary, GrayText); font-variant-numeric: tabular-nums; }
+  .to { font-size: 12px; color: var(--color-text-secondary, GrayText); }
+  ul { margin: 4px 0 0; padding: 0; list-style: none; }
+  li { display: flex; align-items: baseline; gap: 8px; min-width: 0; margin: 4px 0; }
+  .text { flex: 1; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+  time { flex: none; font-size: 11px; color: var(--color-text-secondary, GrayText); font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
 <!--
   “她对队友说了”的卡片（ADR 068：原来 said 推送的卡片，第 4 步 3b 换成游戏语音自带的自动化“替你说了一句以后留一张卡片”放的卡片；
-  3c 再照新界面重画）。卡片带的数据（自动化 card{ ui = … } 的 data）：lines = [{text, atMs}]，一句一行，先后顺序。
-  照 MCP Apps（协议 2026-01-26）跟宿主说话，不用任何库、不连任何网址；给玩家看的字的英文在 messages/bridge/en.json（嵌进 MESSAGES）。
+  3c 照旧的 SaidCard.svelte 画：“她在游戏语音里对队友说了：”，下面一句一行、右边是几点几分）。卡片带的数据（自动化
+  card{ ui = … } 的 data）：lines = [{text, atMs}]，一句一行，先后顺序。聊天里是这张卡片、点开在右侧栏是同一个页面；悬浮窗（游戏里
+  看到的）里宿主只显示卡片的 summary，不放这个页面。以前的对话里旧地址 ui://kotone/game-voice/said 的卡片数据一样，也放这里。
+  照 MCP Apps（协议 2026-01-26）跟宿主说话，不用任何库、不连任何网址；给玩家看的字的英文在 messages/en.json（嵌进 MESSAGES）。
 -->
-<p id="title"></p>
-<ol id="lines"></ol>
+<div data-testid="game-voice-said-card">
+  <p id="to" class="to" data-testid="game-voice-said-to"></p>
+  <ul id="lines"></ul>
+</div>
 <script>
   (function () {
     "use strict";
@@ -34,7 +40,7 @@
     var nextId = 1;
     var waiting = {};
     var context = {};
-    var lines = [];
+    var lines = null;
 
     function chain() {
       var locale = String(context.locale || "").toLowerCase();
@@ -91,17 +97,23 @@
     }
 
     function render() {
-      document.getElementById("title").textContent = t("她对队友说了");
+      document.title = t("她对队友说了");
+      // 还没拿到数据（或者数据里没有 lines）：说一句这里放什么
+      document.getElementById("to").textContent = lines ? t("她在游戏语音里对队友说了：") : t("聊天里“她对队友说了”的卡片点开就是这里。");
       var list = document.getElementById("lines");
       list.textContent = "";
-      for (var i = 0; i < lines.length; i++) {
+      for (var i = 0; i < (lines || []).length; i++) {
         var item = document.createElement("li");
+        item.setAttribute("data-testid", "game-voice-said-line");
+        var text = document.createElement("span");
+        text.className = "text";
+        text.textContent = String(lines[i].text || "");
+        item.appendChild(text);
         if (typeof lines[i].atMs === "number") {
           var time = document.createElement("time");
           time.textContent = clock(lines[i].atMs);
           item.appendChild(time);
         }
-        item.appendChild(document.createTextNode(String(lines[i].text || "")));
         list.appendChild(item);
       }
       reportSize();

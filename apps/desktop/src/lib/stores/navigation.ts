@@ -118,6 +118,8 @@ const OLD_COMPANION_GROUPS: Record<string, { tab: CompanionSection; anchor?: str
  * 改过名的插件，旧名字（以前的对话里引用着）也认：「音乐」→「网易云音乐」（交接第十一节第 7 条，id 还是 music）。 */
 const PLUGIN_NAMES: Record<string, string> = {
   "音乐": "music",
+  // 游戏语音的文字第 4 步 3c 起在插件自己的 messages/en.json 里（中文是键，没有 zh-CN.json 了，ADR 068），名字照清单写在这里
+  "游戏语音": "game-voice",
   ...Object.fromEntries(
     Object.entries(import.meta.glob<Record<string, string>>("../../../../../plugins/*/messages/zh-CN.json", { eager: true, import: "default" }))
       .map(([path, messages]) => {

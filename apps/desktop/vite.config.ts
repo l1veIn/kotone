@@ -35,7 +35,9 @@ function mcpAppsDevServer(): Plugin {
     if (!/^[a-z0-9-]+$/.test(plugin) || !/^[a-z0-9-]+$/.test(page)) return null;
     // 走插件桥的内置插件（游戏库，ADR 069 第 4 期）：一个页面一个文件 app/<页面>.html，翻译嵌进 `/*KOTONE_MESSAGES*/{}`
     // （和插件 crate 的 `app_html` 一样：`{"en": messages/en.json}`，`</` 写成 `<\/`）
-    const single = fileURLToPath(new URL(`../../plugins/${plugin}/app/${page}.html`, import.meta.url));
+    // 卡片可以放在 app/cards/ 下（游戏语音的 cards/said，第 4 步 3c）：地址里只有最后一段（和后端代理的 slug 一样）
+    const top = fileURLToPath(new URL(`../../plugins/${plugin}/app/${page}.html`, import.meta.url));
+    const single = existsSync(top) ? top : fileURLToPath(new URL(`../../plugins/${plugin}/app/cards/${page}.html`, import.meta.url));
     if (existsSync(single)) {
       const en = fileURLToPath(new URL(`../../plugins/${plugin}/messages/en.json`, import.meta.url));
       const messages = existsSync(en) ? { en: JSON.parse(readFileSync(en, "utf8")) } : {};

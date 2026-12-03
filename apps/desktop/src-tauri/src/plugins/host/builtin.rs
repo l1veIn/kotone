@@ -49,6 +49,10 @@ pub struct Builtin {
     /// 技能（插件文件夹里的 `skills/<id>/SKILL.md`：（技能 id，全文））：插件开着时她的上下文里有技能名和一句说明，要用时读全文
     /// （锚点原则 5；`kotone_agent::plugin_skills`）。
     pub skills: &'static [(&'static str, &'static str)],
+    /// 页面还在外壳里时的旧地址 → 现在清单里的地址（ADR 068：内置插件的界面搬进插件，例如游戏语音的
+    /// `ui://kotone/game-voice/home` → `ui://game-voice/home`）。她的 `ui.open`、热键（“打开页面”升级成的自动化）、以前对话里的卡片
+    /// 记着旧地址：`ui.open` 照它改（[`moved_page`]），界面照 `plugins_list` 的 `bridge.oldPages` 改。
+    pub old_pages: &'static [(&'static str, &'static str)],
 }
 
 /// 内置插件“带的自动化记成实例以后、给新实例绑默认键以前”要做的事：外壳、自动化库 → 不要绑新装默认键的实例
@@ -110,6 +114,7 @@ pub const BUILTINS: &[Builtin] = &[
         automations: kotone_plugin_game_library::AUTOMATIONS,
         messages: kotone_plugin_game_library::MESSAGES,
         skills: kotone_plugin_game_library::SKILLS,
+        old_pages: &[],
     },
     // 语音输入（ADR 070）：文字处理和识别记录（以前本体的 postprocess.* / history.*），自带“语音输入”那条自动化（第 2 期）
     Builtin {
@@ -152,6 +157,7 @@ pub const BUILTINS: &[Builtin] = &[
         automations: kotone_plugin_voice_input::AUTOMATIONS,
         messages: kotone_plugin_voice_input::MESSAGES,
         skills: kotone_plugin_voice_input::SKILLS,
+        old_pages: &[],
     },
     // 游戏语音（ADR 020 / 068，第 4 步 3b 从老插件表搬上来）：虚拟麦克风 VB-CABLE、转发、入口 game_voice.say 的方法
     Builtin {
@@ -183,6 +189,8 @@ pub const BUILTINS: &[Builtin] = &[
         automations: kotone_plugin_game_voice::AUTOMATIONS,
         messages: kotone_plugin_game_voice::MESSAGES,
         skills: kotone_plugin_game_voice::SKILLS,
+        // 3c 以前的首页、“她对队友说了”页面（外壳里的 Svelte）
+        old_pages: kotone_plugin_game_voice::OLD_PAGES,
     },
 ];
 
@@ -295,14 +303,44 @@ pub fn find(plugin: &str) -> Option<&'static Builtin> {
 }
 
 /// 插件页要的、走插件桥的内置插件多出来的那些（`plugins_list` 的 `bridge`）：翻译、清单里的页面（MCP App），和它是不是
-/// 声明了游戏信号的那个（游戏库：侧栏「游戏列表」显示它的页面，ADR 069 第 4 期）。
+/// 声明了游戏信号的那个（游戏库：侧栏「游戏列表」显示它的页面，ADR 069 第 4 期）；页面搬进插件以前的旧地址（[`Builtin::old_pages`]，
+/// 没有就不写）。
 pub fn describe(builtin: &Builtin) -> Value {
     let manifest = parse(builtin);
     let library = manifest.events.iter().any(|e| e.signal.is_some());
-    json!({
+    let mut out = json!({
         "i18n": i18n(builtin),
         "pages": manifest.pages.iter().map(|p| json!({"uri": p.uri, "title": p.title})).collect::<Vec<_>>(),
         "library": library,
+        // 工具的显示名（清单 `[[tools]] title`）：界面找不到中文名时用（聊天里工具那一行、后台的事、「设置 → 权限」）
+        "tools": manifest.tools.iter().filter_map(|t| t.title.as_ref().map(|title| json!({"name": t.name, "title": title}))).collect::<Vec<_>>(),
+    });
+    if !builtin.old_pages.is_empty() {
+        out["oldPages"] = builtin
+            .old_pages
+            .iter()
+            .map(|(old, new)| (old.to_string(), json!(new)))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+    }
+    out
+}
+
+/// 旧页面地址（[`Builtin::old_pages`]）现在是哪个地址；不是旧地址时 None。
+pub fn moved_page(uri: &str) -> Option<&'static str> {
+    BUILTINS
+        .iter()
+        .flat_map(|b| b.old_pages.iter())
+        .find(|(old, _)| *old == uri)
+        .map(|(_, new)| *new)
+}
+
+/// 走插件桥的内置插件清单里的一个页面（`[[pages]]`，不算卡片）：（插件 id，页面标题）；不是时 None。
+pub fn page_of(uri: &str) -> Option<(String, String)> {
+    BUILTINS.iter().find_map(|b| {
+        let manifest = parse(b);
+        let title = manifest.pages.iter().find(|p| p.uri == uri)?.title.clone();
+        Some((manifest.id, title))
     })
 }
 
@@ -915,6 +953,34 @@ mod tests {
             ])
         );
         assert_eq!(voice["library"], false);
+        assert!(voice.get("oldPages").is_none());
+        // 游戏语音（第 4 步 3c）：首页，和页面搬进插件以前的旧地址
+        let game_voice = describe(find("game-voice").unwrap());
+        assert_eq!(
+            game_voice["pages"],
+            json!([{"uri": "ui://game-voice/home", "title": "游戏语音"}])
+        );
+        assert_eq!(
+            game_voice["oldPages"],
+            json!({
+                "ui://kotone/game-voice/home": "ui://game-voice/home",
+                "ui://kotone/game-voice/said": "ui://game-voice/cards/said"
+            })
+        );
+        assert_eq!(
+            moved_page("ui://kotone/game-voice/home"),
+            Some("ui://game-voice/home")
+        );
+        assert_eq!(moved_page("ui://game-voice/home"), None);
+        assert_eq!(
+            page_of("ui://game-voice/home"),
+            Some(("game-voice".to_string(), "游戏语音".to_string()))
+        );
+        assert_eq!(page_of("ui://game-voice/cards/said"), None);
+        // 工具的名字（聊天里工具那一行、后台的事、「设置 → 权限」那一列找不到中文名时用，ADR 066“国际化”经 `i18n` 翻译）
+        let tools = game_voice["tools"].as_array().unwrap();
+        assert!(tools.contains(&json!({"name": "game-voice.install", "title": "安装虚拟麦克风"})));
+        assert!(tools.contains(&json!({"name": "game-voice.status", "title": "游戏语音的状态"})));
         assert!(find("lol").is_none());
     }
 

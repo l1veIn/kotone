@@ -164,15 +164,14 @@ pub(crate) fn page_run_target(page_plugin: &str, arguments: &Value) -> Result<St
     Ok(kotone_script::bundled::instance_id(page_plugin, automation))
 }
 
-/// 插件的页面跑它自带的一条自动化（ADR 066：页面发起的记为玩家，`Caller::Player`）。实例要存在、是这个插件的、开着、能跑；
-/// 两档和每天的上限照插件那一行算（见模块说明）。返回安排的结果（和 ▶ 一样）。
-pub(crate) fn page_run(
-    app: &AppHandle,
+/// [`page_run`] 要跑的那一条：页面所属插件自己带的（别的插件的、普通自动化一律不行），现在跑得了（开着、插件开着、第三方插件
+/// 点过“好”：和 ▶ 同一个判断 `instance_runs`）。
+pub(crate) fn page_run_pick(
+    library: &kotone_script::library::AutomationLibrary,
     page_plugin: &str,
     arguments: &Value,
-) -> Result<Value, String> {
+) -> Result<Automation, String> {
     let id = page_run_target(page_plugin, arguments)?;
-    let library = super::library(app)?;
     let automation = library
         .get(&id)
         .filter(|a| {
@@ -181,6 +180,19 @@ pub(crate) fn page_run(
                 .is_some_and(|instance| instance.plugin == page_plugin)
         })
         .ok_or_else(|| format!("「{page_plugin}」没有带 {id} 这条自动化"))?;
+    super::instance_runs(&automation)?;
+    Ok(automation)
+}
+
+/// 插件的页面跑它自带的一条自动化（ADR 066：页面发起的记为玩家，`Caller::Player`）。实例要存在、是这个插件的、开着、能跑；
+/// 两档和每天的上限照插件那一行算（见模块说明）。返回安排的结果（和 ▶ 一样）。
+pub(crate) fn page_run(
+    app: &AppHandle,
+    page_plugin: &str,
+    arguments: &Value,
+) -> Result<Value, String> {
+    let library = super::library(app)?;
+    let automation = page_run_pick(&library, page_plugin, arguments)?;
     kotone_core::log::log(&format!(
         "automation: 「{page_plugin}」的页面上玩家点了，跑 {}",
         automation.id

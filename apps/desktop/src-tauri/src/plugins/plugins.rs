@@ -1105,6 +1105,8 @@ pub fn open_page(app: &AppHandle, args: &Value) -> Result<Value, String> {
     if !params.is_null() && !params.is_object() {
         return Err("params 要是对象".into());
     }
+    // 页面搬进插件以前的旧地址（ADR 068：例如 ui://kotone/game-voice/home）：改成现在的
+    let uri = current_uri(uri);
     let (title, plugin) = resolve_page(&settings(app), uri)?;
     let _ = app.emit(
         UI_OPEN_EVENT,
@@ -1132,8 +1134,14 @@ pub fn hotkey_page(
     settings: &kotone_core::settings::Settings,
     uri: &str,
 ) -> Result<HotkeyPage, Option<String>> {
-    let uri = uri.trim();
-    if !uri.starts_with("ui://kotone/") {
+    let uri = current_uri(uri.trim());
+    // 走插件桥的内置插件的页面（热键里记着的旧地址已经改过来了）：插件关着热键不登记
+    if let Some((plugin, _)) = super::host::builtin::page_of(uri) {
+        if bridged_adapter(&plugin).is_some_and(|p| !enabled(settings, p.manifest())) {
+            return Err(None);
+        }
+    }
+    if !uri.starts_with("ui://kotone/") && super::host::builtin::page_of(uri).is_none() {
         let owner = super::host::third_party::plugins()
             .into_iter()
             .find(|p| p.server().owns_uri(uri));
@@ -1163,6 +1171,18 @@ pub fn hotkey_page(
         .map_err(Some)
 }
 
+/// 页面搬进插件以前的旧地址（[`super::host::builtin::moved_page`]）改成现在的；别的原样。
+fn current_uri(uri: &str) -> &str {
+    super::host::builtin::moved_page(uri).unwrap_or(uri)
+}
+
+/// 走插件桥的内置插件在老插件表里的样子（开关照它算）。
+fn bridged_adapter(plugin: &str) -> Option<&'static Arc<dyn Plugin>> {
+    super::host::builtin::adapters()
+        .iter()
+        .find(|p| p.manifest().id == plugin)
+}
+
 /// 页面地址 → (标题, 插件 id)。设置页的插件 id 是 None。
 fn resolve_page(
     settings: &kotone_core::settings::Settings,
@@ -1177,6 +1197,17 @@ fn resolve_page(
                 SETTINGS_SECTIONS.join("、")
             ))
         };
+    }
+    // 走插件桥的内置插件清单里的页面（ADR 066 / 068：`ui://<插件 id>/<页面>`，第 4 步 3c 起游戏语音的首页）：右侧栏放它的 MCP App
+    if let Some((plugin, title)) = super::host::builtin::page_of(uri) {
+        if let Some(adapter) = bridged_adapter(&plugin).filter(|p| !enabled(settings, p.manifest()))
+        {
+            return Err(format!(
+                "「{}」插件关着（在左侧栏的「插件」里可以打开）",
+                adapter.manifest().name
+            ));
+        }
+        return Ok((title, Some(plugin)));
     }
     // 第三方插件的 MCP App（`ui://` 不限于 `ui://kotone/`）：界面的右侧栏只认 `ui://kotone/<插件>/<页面>`，
     // 这里说“打开了”界面却什么都不开。现在明说打不开、去哪打开（审查后改的，2026-11-25）
@@ -1740,6 +1771,7 @@ visible_to = ["page"]
             automations: &[],
             messages: &[],
             skills: &[],
+            old_pages: &[],
         }];
         let audiences = Audiences::of(&builtins);
         let plugin: Arc<dyn Plugin> = Arc::new(BridgePlugin::new(&builtins[0]));
@@ -1949,6 +1981,79 @@ visible_to = ["page"]
         assert!(resolve_page(&off, "ui://kotone/lol/settings")
             .unwrap_err()
             .contains("关着"));
+    }
+
+    /// 第 4 步 3c：游戏语音的首页搬进插件（`ui://game-voice/home`）。她的 `ui.open`、热键里记着的旧地址 `ui://kotone/game-voice/home`
+    /// 改到新页面；插件关着时 `ui.open` 说关着、热键不登记（插件默认关）；卡片不是页面，`ui.open` 打不开。
+    #[test]
+    fn the_old_game_voice_page_opens_the_new_one() {
+        assert_eq!(
+            current_uri("ui://kotone/game-voice/home"),
+            "ui://game-voice/home"
+        );
+        assert_eq!(
+            current_uri("ui://kotone/game-voice/said"),
+            "ui://game-voice/cards/said"
+        );
+        assert_eq!(
+            current_uri("ui://kotone/lol/match"),
+            "ui://kotone/lol/match"
+        );
+        let off = kotone_core::settings::Settings::default();
+        let refused = resolve_page(&off, current_uri("ui://kotone/game-voice/home")).unwrap_err();
+        assert!(refused.contains("「游戏语音」插件关着"), "{refused}");
+        assert_eq!(hotkey_page(&off, "ui://kotone/game-voice/home"), Err(None));
+        let mut on = kotone_core::settings::Settings::default();
+        on.plugins.entry("game-voice".into()).or_default().enabled = Some(true);
+        assert_eq!(
+            resolve_page(&on, current_uri("ui://kotone/game-voice/home")).unwrap(),
+            ("游戏语音".to_string(), Some("game-voice".to_string()))
+        );
+        assert_eq!(
+            hotkey_page(&on, " ui://kotone/game-voice/home "),
+            Ok(HotkeyPage::Kotone {
+                uri: "ui://game-voice/home".into(),
+                title: "游戏语音".into(),
+                plugin: Some("game-voice".into()),
+            })
+        );
+        assert_eq!(
+            hotkey_page(&on, "ui://game-voice/home"),
+            hotkey_page(&on, "ui://kotone/game-voice/home")
+        );
+        // 别的走插件桥的内置插件的页面（游戏库默认开）也打得开
+        assert_eq!(
+            resolve_page(&off, "ui://game-library/main")
+                .unwrap()
+                .1
+                .as_deref(),
+            Some("game-library")
+        );
+        // 卡片不是页面
+        assert!(resolve_page(&on, current_uri("ui://kotone/game-voice/said")).is_err());
+        assert!(resolve_page(&on, "ui://game-voice/nope").is_err());
+    }
+
+    /// 第 4 步 3c 审查：游戏语音首页只调它自己给页面的工具（记为玩家）；入口 `game_voice.say` 和插件的方法 `game-voice.say` 页面都
+    /// 调不了——“说一句”跑插件带的自动化“试说一句”（`kotone.automation.run`，见 `automation/game_voice_tests.rs`）。
+    #[test]
+    fn the_game_voice_page_only_calls_its_page_tools() {
+        assert!(page_call("game-voice", "game_voice.say").is_err());
+        // 插件的方法本身谁都不能直接调；给页面的工具记为玩家
+        assert!(page_call("game-voice", "game-voice.say").is_err());
+        for tool in [
+            "game-voice.status",
+            "game-voice.install",
+            "game-voice.default_mic",
+            "game-voice.test",
+            "game-voice.mics",
+        ] {
+            assert_eq!(
+                page_call("game-voice", tool).map(|(_, c)| c),
+                Ok(Caller::Player),
+                "{tool}"
+            );
+        }
     }
 
     #[test]

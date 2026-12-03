@@ -606,7 +606,6 @@ pub fn run() {
             plugins::host::plugin_settings_save,
             plugins::host::plugin_host_call_dev,
             plugins::plugins_cmd::plugin_call,
-            plugins::game_voice::game_voice_try_say,
             plugins::plugins_cmd::plugin_page_clicked,
             plugins::plugins_cmd::plugin_app,
             plugins::plugins_cmd::plugin_resource,

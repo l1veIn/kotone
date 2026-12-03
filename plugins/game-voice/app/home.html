@@ -1,0 +1,515 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>游戏语音</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 20px 24px 40px;
+    font: var(--font-text-sm-size, 14px)/1.5 var(--font-sans, system-ui, sans-serif);
+    color: var(--color-text-primary, CanvasText);
+    background: transparent;
+  }
+  main { max-width: 860px; margin: 0 auto; }
+  h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.02em; }
+  h2 { margin: 0; font-size: 13px; font-weight: 600; }
+  p { margin: 0; }
+  .muted { color: var(--color-text-secondary, GrayText); }
+  .small { font-size: 12px; }
+  .tiny { font-size: 11px; }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .grow { flex: 1; min-width: 0; }
+  header { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
+  .state { display: inline-flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--color-text-secondary, GrayText); }
+  .lamp { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--color-text-secondary, GrayText); opacity: .6; }
+  .routing .lamp { background: var(--color-text-success, green); opacity: 1; }
+  .desc { margin-top: 8px; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+  .desc.err { color: var(--color-text-danger, red); }
+  ol.steps { list-style: none; margin: 14px 0 0; padding: 0; }
+  ol.steps > li { display: flex; gap: 12px; padding: 14px 0; border-bottom: 1px solid var(--color-border-secondary, ButtonBorder); }
+  .num { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; font-size: 12px; font-weight: 600; background: var(--color-background-tertiary, ButtonFace); }
+  .done .num { background: var(--color-background-success, ButtonFace); color: var(--color-text-success, green); }
+  .step-body > * + * { margin-top: 8px; }
+  .chip { flex: none; display: inline-block; padding: 1px 8px; border-radius: 6px; font-size: 11px; font-weight: 500; background: var(--color-background-tertiary, ButtonFace); color: var(--color-text-secondary, GrayText); }
+  .chip.ok { background: var(--color-background-success, ButtonFace); color: var(--color-text-success, green); }
+  button.btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 12px; min-height: 30px;
+    border: 1px solid var(--color-border-primary, ButtonBorder);
+    border-radius: var(--border-radius-md, 6px);
+    background: var(--color-background-secondary, ButtonFace);
+    color: inherit; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap;
+  }
+  button.btn:hover:not(:disabled) { background: var(--color-background-tertiary, ButtonFace); }
+  button.btn:disabled { opacity: .5; cursor: default; }
+  button.primary { font-weight: 600; border-color: var(--color-text-info, Highlight); }
+  .route { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; background: var(--color-background-tertiary, ButtonFace); }
+  .route .arrow { color: var(--color-text-secondary, GrayText); }
+  .port span, .port strong { display: block; }
+  .port span { font-size: 11px; color: var(--color-text-secondary, GrayText); }
+  .port strong { margin-top: 2px; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+  ul.mics { margin: 4px 0 0; padding-left: 18px; font-size: 12px; }
+  ul.mics li { overflow-wrap: anywhere; }
+  .meter { padding: 10px 12px; border-radius: 10px; background: var(--color-background-tertiary, ButtonFace); }
+  .reading { margin-top: 4px; font: 500 26px/1.1 ui-monospace, Consolas, monospace; letter-spacing: -.04em; }
+  .reading span { font-size: 12px; letter-spacing: 0; color: var(--color-text-secondary, GrayText); }
+  .bar { height: 8px; margin: 8px 0 6px; border-radius: 4px; background: var(--color-background-secondary, ButtonFace); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--color-text-success, green); }
+  .note { padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 1.6; background: var(--color-background-warning, ButtonFace); color: var(--color-text-warning, inherit); overflow-wrap: anywhere; }
+  .foot { margin-top: 16px; }
+  #toast { margin-top: 12px; min-height: 1.5em; font-size: 12px; }
+  #toast.error { color: var(--color-text-danger, red); }
+  #toast.ok { color: var(--color-text-success, green); }
+  @media (max-width: 560px) {
+    .route { grid-template-columns: 1fr; }
+    .route .arrow { display: none; }
+  }
+</style>
+</head>
+<body>
+<!--
+  游戏语音的首页（ADR 068 第 4 步 3c：原来的 plugins/game-voice/ui/GameVoicePage.svelte 和 GameVoiceSettings.svelte 里改 Windows
+  默认麦克风的那一行，ADR 066 的 MCP App）。照 MCP Apps（协议 2026-01-26）跟宿主说话，不用任何库、不连任何网址（和语音输入的
+  app/processing.html 同一套）：
+  - 状态（game-voice.status，每 3 秒看一次）：虚拟麦克风装没装、转发在不在跑、Windows 默认麦克风、没装上 / 起不来的原因；
+  - 一步步设好：装 VB-CABLE（game-voice.install）→ 游戏里选 CABLE Output（我的麦克风 → 游戏麦克风，能填的录音设备
+    game-voice.mics，每 15 秒重列一次：从设置回来时 iframe 里收不到 visibilitychange）→ 只认 Windows 默认麦克风的游戏切过去 / 改回
+    （game-voice.default_mic）→ 测试音（game-voice.test）、说一句（页面跑这个插件带的自动化“试说一句”：tools/call
+    kotone.automation.run {automation: "try-say"}，记为玩家在页面上点的，两档和每天的上限照插件那一行算；它经地基的入口
+    game_voice.say 说。页面不直接调入口，也不调插件的方法 game-voice.say。它关着、还没允许时说清楚、给“去允许”）；
+  - 混入我的麦克风、我的麦克风、音量在插件的「设置」里改（宿主照清单 [settings] 画的表单）：“设备与混音设置”打开
+    ui://kotone/game-voice/settings。插件关着时宿主不放这一页（一句话指到「插件」里的开关）。
+  给玩家看的字的英文在 messages/en.json（中文原文就是键，嵌进 MESSAGES）。
+-->
+<main id="app" data-testid="game-voice-home">
+  <header>
+    <div class="grow">
+      <h1 id="title"></h1>
+      <div class="state" id="state-box"><span class="lamp" aria-hidden="true"></span><span id="state" role="status" data-testid="voice-chat-state"></span></div>
+      <p id="desc" class="desc" data-testid="voice-chat-desc"></p>
+    </div>
+    <button type="button" class="btn" id="settings" data-testid="voice-chat-open-settings"></button>
+  </header>
+  <div id="retry-box"></div>
+  <ol class="steps" id="steps"></ol>
+  <p id="switch-desc" class="foot tiny muted"></p>
+  <p id="toast" role="status" data-testid="voice-chat-toast"></p>
+</main>
+<script>
+  (function () {
+    "use strict";
+    var MESSAGES = /*KOTONE_MESSAGES*/{};
+    var root = document.documentElement;
+    var nextId = 1;
+    var waiting = {};
+    var context = {};
+
+    // ------------------------------------------------------------ 文字
+
+    function chain() {
+      var locale = String(context.locale || "").toLowerCase();
+      var out = [];
+      if (locale) out.push(locale);
+      if (locale.indexOf("-") > 0) out.push(locale.split("-")[0]);
+      return out;
+    }
+    /** 一句给玩家看的字（中文原文就是键），`{名字}` 换成参数。 */
+    function t(text, params) {
+      var tags = chain();
+      var out = text;
+      for (var i = 0; i < tags.length; i++) {
+        var table = MESSAGES[tags[i]];
+        if (table && typeof table[text] === "string") { out = table[text]; break; }
+      }
+      if (params) {
+        out = out.replace(/\{([a-zA-Z]+)\}/g, function (all, name) {
+          return params[name] === undefined ? all : String(params[name]);
+        });
+      }
+      return out;
+    }
+    /** 伙伴现在的名字（宿主信息的 kotoneCompanion，改名时宿主发 host-context-changed）。 */
+    function companion() {
+      return (typeof context.kotoneCompanion === "string" && context.kotoneCompanion.trim()) || "Kotone";
+    }
+
+    // ------------------------------------------------------------ 和宿主说话
+
+    function send(message) {
+      message.jsonrpc = "2.0";
+      window.parent.postMessage(message, "*");
+    }
+    function request(method, params) {
+      return new Promise(function (resolve, reject) {
+        var id = nextId++;
+        waiting[id] = { resolve: resolve, reject: reject };
+        send({ id: id, method: method, params: params || {} });
+      });
+    }
+    function notify(method, params) {
+      send({ method: method, params: params || {} });
+    }
+    function call(name, args) {
+      return request("tools/call", { name: name, arguments: args || {} }).then(function (result) {
+        if (result && result.isError) {
+          var text = (result.content || []).map(function (c) { return c.text || ""; }).join("");
+          throw new Error(text || name);
+        }
+        if (result && result.structuredContent) return result.structuredContent;
+        var raw = result && result.content && result.content[0] && result.content[0].text;
+        try { return JSON.parse(raw); } catch (e) { return {}; }
+      });
+    }
+    function applyContext(patch) {
+      for (var key in patch) context[key] = patch[key];
+      if (context.theme) {
+        root.setAttribute("data-theme", context.theme);
+        root.style.colorScheme = context.theme;
+      }
+      if (context.locale) root.lang = context.locale;
+      var variables = context.styles && context.styles.variables;
+      if (variables) {
+        for (var name in variables) {
+          if (typeof variables[name] === "string" && variables[name]) root.style.setProperty(name, variables[name]);
+        }
+      }
+    }
+    function reportSize() {
+      notify("ui/notifications/size-changed", {
+        width: Math.ceil(root.scrollWidth),
+        height: Math.ceil(document.body.getBoundingClientRect().height),
+      });
+    }
+
+    window.addEventListener("message", function (event) {
+      if (event.source !== window.parent) return;
+      var message = event.data;
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.method === undefined && message.id !== undefined) {
+        var pending = waiting[message.id];
+        if (!pending) return;
+        delete waiting[message.id];
+        if (message.error) pending.reject(new Error(message.error.message || "error"));
+        else pending.resolve(message.result);
+        return;
+      }
+      switch (message.method) {
+        case "ui/notifications/host-context-changed":
+          var before = context.locale;
+          var beforeName = context.kotoneCompanion;
+          applyContext(message.params || {});
+          if (context.locale !== before || context.kotoneCompanion !== beforeName) render();
+          break;
+        case "ui/resource-teardown":
+          stopped = true;
+          clearInterval(timer);
+          send({ id: message.id, result: {} });
+          break;
+        case "ping":
+          send({ id: message.id, result: {} });
+          break;
+        default:
+          if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "not supported" } });
+      }
+    });
+
+    // ------------------------------------------------------------ 状态
+
+    var state = {
+      status: null,
+      loadError: "",
+      /** 正在做的事（一次一件）："" | "install" | "test" | "say" | "default"。 */
+      busy: "",
+      /** 上一次测试音的结果（game-voice.test：ok、peak、note）。 */
+      result: null,
+      /** 装 VB-CABLE 的工具回来时说的（安装程序跑了、可能要重启）。 */
+      installerNotice: "",
+      /** 能填进「我的麦克风」的录音设备（game-voice.mics）。 */
+      mics: null,
+      /** 上一次列录音设备的时间（隔一会儿重列：插上、拔掉、在设置里改了都看得到）。 */
+      micsAt: 0,
+      /** “说一句”没跑成（自动化“试说一句”关着、还没允许……）：给“去允许”。 */
+      sayBlocked: "",
+    };
+    var stopped = false;
+    var timer = 0;
+    var requestId = 0;
+
+    function errText(error) { return (error && error.message) || String(error); }
+    function toast(ok, text) {
+      var node = document.getElementById("toast");
+      node.className = ok ? "ok" : "error";
+      node.textContent = text || "";
+    }
+    function el(tag, attrs, children) {
+      var node = document.createElement(tag);
+      for (var k in attrs || {}) {
+        if (attrs[k] === null || attrs[k] === undefined || attrs[k] === false) continue;
+        if (k === "text") node.textContent = attrs[k];
+        else if (k === "class") node.className = attrs[k];
+        else if (k.slice(0, 2) === "on") node.addEventListener(k.slice(2), attrs[k]);
+        else node.setAttribute(k, attrs[k] === true ? "" : attrs[k]);
+      }
+      (children || []).forEach(function (c) { if (c) node.appendChild(c); });
+      return node;
+    }
+    function running() {
+      var s = state.status;
+      return !!(s && s.enabled && s.driverInstalled && s.running && !s.error);
+    }
+    /** 测试音的峰值换成 dBFS（0 → -∞）。 */
+    function dbOf(result) {
+      return result && result.peak > 0 ? 20 * Math.log10(result.peak) : -Infinity;
+    }
+    function dbText(db) { return isFinite(db) ? db.toFixed(1) : "−∞"; }
+
+    function stateText() {
+      var s = state.status;
+      if (state.loadError) return t("转发不可用");
+      if (!s) return t("读取中…");
+      if (s.installing || state.busy === "install") return t("正在安装 VB-CABLE…");
+      if (!s.driverInstalled) return t("还没有安装虚拟麦克风 VB-CABLE");
+      if (s.error) return t("转发不可用");
+      return running() ? t("转发运行中") : t("正在打开…");
+    }
+    function description() {
+      var s = state.status;
+      if (state.loadError) return state.loadError;
+      if (s && !s.driverInstalled) return state.installerNotice || t("安装 VB-CABLE 虚拟麦克风后，在游戏语音里选择 CABLE Output。");
+      if (s && s.error) return s.error;
+      return t("播放一秒测试音，从游戏使用的 CABLE Output 回录。已接入这个麦克风的语音频道也会收到声音。");
+    }
+
+    // ------------------------------------------------------------ 画
+
+    function step(number, done, title, children, testid) {
+      return el("li", { class: done ? "done" : "", "data-testid": testid }, [
+        el("span", { class: "num", text: String(number) }),
+        el("div", { class: "grow step-body" }, [el("h2", { text: title })].concat(children)),
+      ]);
+    }
+
+    function render() {
+      var s = state.status;
+      var busy = state.busy !== "";
+      document.title = t("游戏语音");
+      document.getElementById("title").textContent = t("开麦试音");
+      document.getElementById("state").textContent = stateText();
+      document.getElementById("state-box").className = "state" + (running() ? " routing" : "");
+      var desc = document.getElementById("desc");
+      desc.textContent = description();
+      desc.className = "desc" + (state.loadError || (s && s.driverInstalled && s.error) ? " err" : "");
+      document.getElementById("settings").textContent = t("设备与混音设置");
+      document.getElementById("switch-desc").textContent = t("开着时把你的麦克风实时转进虚拟麦克风；Kotone 没运行时队友听不到你，记得在游戏里改回原来的麦克风。");
+
+      var retry = document.getElementById("retry-box");
+      retry.textContent = "";
+      if (state.loadError) {
+        retry.appendChild(el("button", { type: "button", class: "btn", "data-testid": "voice-chat-retry", text: t("重新读取"), onclick: function () { load(); } }));
+      }
+
+      var list = document.getElementById("steps");
+      list.textContent = "";
+      if (!s) { reportSize(); return; }
+
+      // 1. 装虚拟麦克风
+      var installing = s.installing || state.busy === "install";
+      var first = [];
+      if (s.driverInstalled) {
+        first.push(el("span", { class: "chip ok", text: t("VB-CABLE 已装好") }));
+      } else {
+        first.push(el("div", { class: "row" }, [
+          el("button", { type: "button", class: "btn primary", "data-testid": "voice-chat-install", disabled: busy || s.installing,
+            text: installing ? t("正在安装 VB-CABLE…") : t("自动安装"), onclick: install }),
+        ]));
+        if (s.attribution) first.push(el("p", { class: "tiny muted", "data-testid": "voice-chat-attribution", text: s.attribution }));
+      }
+      list.appendChild(step(1, s.driverInstalled, t("装虚拟麦克风 VB-CABLE"), first, "voice-chat-step-install"));
+
+      // 2. 游戏里选 CABLE Output：我的麦克风 → 游戏麦克风
+      var mine = s.activeMic || (s.includeMic ? t("未连接") : t("未混入"));
+      var second = [
+        el("p", { class: "small muted", text: t("在游戏或语音软件里把麦克风选成 CABLE Output：队友就能听到她，也能听到混进去的你。") }),
+      ];
+      if (s.driverInstalled) {
+        second.push(el("div", { class: "route", "data-testid": "voice-chat-route" }, [
+          el("div", { class: "port" }, [el("span", { text: t("我的麦克风") }), el("strong", { "data-testid": "voice-chat-active-mic", text: mine })]),
+          el("span", { class: "arrow", "aria-hidden": "true", text: "→" }),
+          el("div", { class: "port" }, [el("span", { text: t("游戏麦克风") }), el("strong", { "data-testid": "voice-chat-game-mic", text: (s.devices && s.devices.cableOutput) || t("未连接") })]),
+        ]));
+      }
+      if (s.includeMic && state.mics && state.mics.length) {
+        second.push(el("p", { class: "tiny muted", text: t("「我的麦克风」在设置里改：填 default（跟随 Windows 默认）或者下面的一个名字。") }));
+        second.push(el("ul", { class: "mics", "data-testid": "voice-chat-mics" }, state.mics.map(function (mic) {
+          return el("li", { "data-testid": "voice-chat-mic-option", text: mic.name + (mic.isDefault ? " " + t("（Windows 默认）") : "") });
+        })));
+      }
+      list.appendChild(step(2, running(), t("在游戏里选 CABLE Output"), second, "voice-chat-step-route"));
+
+      // 3. 只认 Windows 默认麦克风的游戏
+      var current = (s.windowsDefaultMic && s.windowsDefaultMic.name) || t("未知");
+      var third = [
+        el("p", { class: "small muted", "data-testid": "voice-chat-default-mic", text: t("有些游戏（例如 PUBG）只用 Windows 的默认麦克风，不能在游戏里选。现在是：{mic}。改了以后 Discord、会议软件也会用它，用完记得改回。", { mic: current }) }),
+      ];
+      third.push(el("div", { class: "row" }, [s.windowsDefaultIsCable
+        ? el("button", { type: "button", class: "btn", "data-testid": "voice-chat-restore-mic", disabled: busy || !s.canRestoreDefaultMic, text: t("改回原来的"), onclick: function () { setDefault(false); } })
+        : el("button", { type: "button", class: "btn", "data-testid": "voice-chat-use-cable", disabled: busy || !s.driverInstalled, text: t("设成 CABLE Output"), onclick: function () { setDefault(true); } }),
+      ]));
+      list.appendChild(step(3, !!s.windowsDefaultIsCable, t("Windows 默认麦克风"), third, "voice-chat-step-default"));
+
+      // 4. 试一下：测试音（回录峰值）、说一句
+      var r = state.result;
+      var db = dbOf(r);
+      var fill = Math.min(100, Math.max(0, (db + 60) / 60 * 100));
+      var reading = el("div", { class: "reading", "aria-hidden": "true" }, [document.createTextNode((r ? dbText(db) : "—") + " "), el("span", { text: "dBFS" })]);
+      var meterNote = state.busy === "test" ? t("正在回录…") : r ? (r.ok ? t("已录到测试音") : t("未录到测试音")) : t("等待读数");
+      var fourth = [
+        el("div", { class: "row" }, [
+          el("button", { type: "button", class: "btn primary", "data-testid": "voice-chat-test", disabled: busy || !running(),
+            text: state.busy === "test" ? t("正在回录…") : t("测试音"), onclick: test }),
+          el("button", { type: "button", class: "btn", "data-testid": "voice-chat-say", title: t("点了就跑这个插件带的自动化“试说一句”（说什么在它的设置里改）"),
+            disabled: busy || !running() || !s.ttsCanSpeak, text: t("说一句"), onclick: say }),
+        ]),
+        el("div", { class: "meter", "data-testid": "voice-chat-meter" }, [
+          el("p", { class: "tiny muted", text: t("测试音回录峰值") }),
+          reading,
+          el("div", { class: "bar", "aria-hidden": "true" }, [el("i", { style: "width:" + fill + "%" })]),
+          el("p", { class: "tiny", role: "status", "data-testid": "voice-chat-test-result", text: meterNote + (r ? " " + dbText(db) + " dBFS" : "") }),
+        ]),
+      ];
+      if (state.sayBlocked) {
+        fourth.push(el("div", { class: "note", "data-testid": "voice-chat-say-blocked" }, [
+          el("p", { text: t("“说一句”是这个插件带的自动化“试说一句”：它关着或者还没允许时说不了。去插件的设置里打开、允许它。") }),
+          el("p", { class: "tiny", text: state.sayBlocked }),
+          el("button", { type: "button", class: "btn", "data-testid": "voice-chat-allow", text: t("去允许"), onclick: openSettings }),
+        ]));
+      }
+      if (running() && !s.ttsCanSpeak) {
+        fourth.push(el("p", { class: "note", "data-testid": "voice-chat-tts-note", text: t("当前语音是系统语音，送不进游戏：在「{name} → 交互 → 声音与弹幕」换成 DeepSeek、Kokoro 或在线语音。", { name: companion() }) }));
+      } else if (r && !r.ok && r.note) {
+        fourth.push(el("p", { class: "note", text: r.note }));
+      }
+      list.appendChild(step(4, !!(r && r.ok), t("试一下"), fourth, "voice-chat-step-test"));
+      reportSize();
+    }
+
+    // ------------------------------------------------------------ 做事
+
+    function load() {
+      var id = ++requestId;
+      return call("game-voice.status", {}).then(function (next) {
+        if (id !== requestId || stopped) return;
+        var before = state.status;
+        // 转发换了麦克风、停了、出错了：上一次测试音的结果不算了
+        if (!before || next.activeMic !== before.activeMic || next.running !== before.running || next.error) state.result = null;
+        state.status = next;
+        state.loadError = "";
+        if (next.includeMic && (state.mics === null || Date.now() - state.micsAt > 15000)) loadMics();
+        render();
+      }).catch(function (error) {
+        if (id !== requestId || stopped) return;
+        state.status = null;
+        state.result = null;
+        state.loadError = t("读取游戏语音状态失败：{error}", { error: errText(error) });
+        render();
+      });
+    }
+
+    function loadMics() {
+      if (state.mics === null) state.mics = [];
+      state.micsAt = Date.now();
+      call("game-voice.mics", {}).then(function (out) {
+        state.mics = (out && out.mics) || [];
+        render();
+      }).catch(function () { state.mics = null; });
+    }
+
+    /** 一次只做一件事；做完重新看一次状态（录音设备也重新列：改了 Windows 默认麦克风，“Windows 默认”跟着变）。 */
+    function run(kind, task) {
+      if (state.busy) return;
+      state.busy = kind;
+      render();
+      Promise.resolve().then(task).catch(function (error) {
+        toast(false, errText(error));
+      }).then(function () {
+        state.busy = "";
+        state.micsAt = 0;
+        render();
+        load();
+      });
+    }
+
+    function install() {
+      run("install", function () {
+        return call("game-voice.install", {}).then(function (out) {
+          state.installerNotice = out.installed ? "" : (out.note || t("安装程序已运行，可能要重启电脑后才能用"));
+          toast(!!out.installed, out.installed ? t("VB-CABLE 已装好") : state.installerNotice);
+        });
+      });
+    }
+
+    function test() {
+      run("test", function () {
+        state.result = null;
+        return call("game-voice.test", {}).then(function (out) { state.result = out; });
+      });
+    }
+
+    function say() {
+      // 跑这个插件带的自动化“试说一句”（记为玩家在页面上点的）：它经地基的入口 game_voice.say 说（选哪个方法、用她的声音合成、
+      // 记账都在入口里）。跑不成的（关着、还没允许）说清楚，给“去允许”
+      run("say", function () {
+        return call("kotone.automation.run", { automation: "try-say" }).then(function () {
+          state.sayBlocked = "";
+          toast(true, t("她这就说一句"));
+        }, function (error) {
+          state.sayBlocked = errText(error);
+          throw new Error(t("没说成：{error}", { error: errText(error) }));
+        });
+      });
+    }
+
+    function setDefault(useCable) {
+      run("default", function () {
+        return call("game-voice.default_mic", { use: useCable ? "cable" : "restore" }).then(function (out) {
+          toast(true, useCable
+            ? t("Windows 默认麦克风已改成 {mic}", { mic: String(out.defaultMic) })
+            : t("已改回 {mic}", { mic: out.defaultMic || t("原来的麦克风") }));
+        });
+      });
+    }
+
+    function openSettings() {
+      request("ui/open-link", { url: "ui://kotone/game-voice/settings" }).catch(function () {});
+    }
+    document.getElementById("settings").addEventListener("click", openSettings);
+    // 页面又显示出来、拿到焦点时重新读一次，录音设备也重新列（iframe 里不一定收得到 visibilitychange：定时读状态时也隔 15 秒重列）
+    function refresh() {
+      if (document.hidden || stopped) return;
+      state.micsAt = 0;
+      load();
+    }
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+
+    if (typeof ResizeObserver === "function") new ResizeObserver(reportSize).observe(document.body);
+
+    request("ui/initialize", {
+      appInfo: { name: "game-voice", version: "0.2.0" },
+      appCapabilities: { availableDisplayModes: ["fullscreen"] },
+      protocolVersion: "2026-01-26",
+    }).then(function (result) {
+      applyContext((result && result.hostContext) || {});
+      notify("ui/notifications/initialized");
+      render();
+      load();
+      // 和以前的页面一样每 3 秒看一眼（装驱动、转发起来、Windows 默认麦克风被别处改了都看得到）
+      timer = setInterval(function () { if (!stopped && !document.hidden) load(); }, 3000);
+    });
+  })();
+</script>
+</body>
+</html>

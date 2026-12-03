@@ -16,8 +16,8 @@ import { toast as sonner } from "svelte-sonner";
 import { get, writable } from "svelte/store";
 import { isTauri } from "../ipc";
 import { m } from "../paraglide/messages.js";
-import { pluginText } from "../plugins";
-import { pluginOfUri, viewOf } from "../pluginUi";
+import { pluginsStore, pluginText } from "../plugins";
+import { bridgeAppTitle, isBridgeAppUri, movedPage, pluginOfUri, viewOf } from "../pluginUi";
 import { companionName } from "./companion";
 import { openTarget } from "./navigation";
 import { openPluginPage, pluginPageStack, pushPluginPage } from "./pluginPages";
@@ -97,7 +97,7 @@ export function settingsTitle(section: string): string {
 
 function pageTitle(uri: string, plugin: string, fallback: string | undefined): string {
   const name = pluginText(plugin, "name", plugin);
-  const page = viewOf(uri)?.view.title() ?? fallback ?? "";
+  const page = viewOf(uri)?.view.title() ?? fallback ?? bridgeAppTitle(uri, get(pluginsStore)) ?? "";
   return page && page !== name ? m.chat_ui_open_title_plugin({ plugin: name, page }) : name;
 }
 
@@ -114,7 +114,7 @@ function show(page: WaitingPage): void {
   if (page.section !== null) { openTarget(settingsTargetOf(page.section)); return; }
   const stack = get(pluginPageStack);
   const top = stack[stack.length - 1];
-  if (!top || pluginOfUri(top.uri) !== page.plugin) { openPluginPage(page.uri, page.params); return; }
+  if (!top || pageOwner(top) !== page.plugin) { openPluginPage(page.uri, page.params, null, page.plugin); return; }
   // 最上面就是这一页：只算一次，不重新挂；同一个插件的另一页：往上叠，“返回”回到刚才在看的
   if (pageKey(top.uri, top.params) !== page.key) pushPluginPage(page.uri, page.params);
   openRightSidebar();
@@ -139,7 +139,7 @@ export function openWaiting(key: string): void {
   sonner.dismiss(TOAST_ID);
   if (page.section !== null) { openTarget(settingsTargetOf(page.section)); return; }
   openTarget({ page: "assistant", section: "chat" });
-  openPluginPage(page.uri, page.params);
+  openPluginPage(page.uri, page.params, null, page.plugin);
 }
 
 /** 右侧栏卡片上的“不看了”。 */
@@ -147,20 +147,29 @@ export function dismissWaiting(key: string): void {
   removeWaiting(key);
 }
 
+/** 右侧栏一页是哪个插件的：打开时写了的照写的，不然看 `ui://kotone/<插件>/<页面>`。 */
+export function pageOwner(page: { uri: string; plugin?: string | null }): string | null {
+  return page.plugin ?? pluginOfUri(page.uri);
+}
+
 /**
- * 处理 `ui.open`：插件的页面（`ui://kotone/<插件>/<页面>`）在聊天页的右侧栏；`ui://kotone/settings/<分页>` 是设置的那一页
+ * 处理 `ui.open`：插件的页面（`ui://kotone/<插件>/<页面>`；走插件桥的内置插件的 `ui://<插件>/<页面>`，旧地址照 `bridge.oldPages`
+ * 改过来）在聊天页的右侧栏；`ui://kotone/settings/<分页>` 是设置的那一页
  * （`plugins` 是旧地址：左侧栏的「插件」）。能直接显示就显示，不然放进右侧栏等玩家点（见文件开头）。
  * 从不把窗口拉到前面（玩家可能在游戏里）。认不出的地址返回 null、什么都不动。
  */
 export function handleUiOpen(event: UiOpen): UiOpenOutcome | null {
-  const uri = String(event?.uri ?? "");
+  // 页面搬进插件以前的旧地址（例如 ui://kotone/game-voice/home）：改成现在的（后端的 `ui.open` 已经改过，这里给预览和以前的事件）
+  const moved = movedPage(String(event?.uri ?? ""), get(pluginsStore));
+  const uri = moved?.uri ?? String(event?.uri ?? "");
   const params = event?.params && typeof event.params === "object" ? event.params : null;
   if (event?.byPlayer && event.thirdParty && event.plugin) {
     openTarget({ page: "plugin", id: event.plugin });
     return "shown";
   }
   const section = /^ui:\/\/kotone\/settings\/([a-z]+)$/.exec(uri)?.[1] ?? null;
-  const plugin = section ? null : pluginOfUri(uri);
+  const plugin = section ? null
+    : pluginOfUri(uri) ?? (isBridgeAppUri(uri) && !event?.thirdParty ? moved?.plugin ?? event?.plugin ?? null : null);
   if (!section && !plugin) return null;
   if (event.byPlayer && event.standalone && plugin && viewOf(uri)) {
     openTarget({ page: "plugin", id: plugin, params: { uri } });

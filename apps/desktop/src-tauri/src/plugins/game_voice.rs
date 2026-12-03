@@ -1,5 +1,5 @@
-//! 游戏语音插件（ADR 020 / 068，走插件桥的内置插件，代码在 `plugins/game-voice/`）在外壳这边的那一点：启动时的升级（ADR 072），
-//! 和旧页面“试说一句”的过渡命令（[`game_voice_try_say`]）。
+//! 游戏语音插件（ADR 020 / 068，走插件桥的内置插件，代码在 `plugins/game-voice/`）在外壳这边的那一点：启动时的升级（ADR 072）。
+//! （首页上的“说一句”经地基的入口 `game_voice.say`，见 `plugins::call_from_page`；3b 的过渡命令 3c 删了。）
 //!
 //! 0.1.x 的 `voiceChat` 段由本体读配置时原样挪进 `plugins.game-voice.settings.voiceChat`（`kotone_core::settings` 的
 //! `park_retired_game_voice_json`）；0.2 rc 存的是 `plugins.game-voice.settings` 下面的 camelCase 字段。这里照插件的
@@ -11,24 +11,8 @@
 
 use std::path::{Path, PathBuf};
 
-use kotone_core::catalog::Caller;
 use kotone_core::settings::Settings;
 use kotone_plugin_game_voice::{remembered, upgrade, ID};
-use serde_json::Value;
-use tauri::AppHandle;
-
-/// 游戏语音页面上的“试说一句”（第 4 步 3b 的过渡：旧页面 `plugins/game-voice/ui/` 还在，3c 搬成插件自己的 MCP App 时删）：经
-/// 地基的入口 `game_voice.say` 说一句，调用方是玩家。插件的 `game-voice.say` 是入口的方法（`visible_to = []`），页面不能直接调。
-#[tauri::command]
-pub async fn game_voice_try_say(app: AppHandle, text: String) -> Result<Value, String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Err("text 不能是空的".into());
-    }
-    crate::foundation::output::game_voice::say(&app, text, Caller::Player)
-        .await
-        .map(|reply| reply.content)
-}
 
 /// 以前那条推送的 id（老清单 `[[pushes]]`）。
 const OLD_PUSH: &str = "said";

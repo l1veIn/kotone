@@ -10,7 +10,7 @@
   import { m } from "$lib/paraglide/messages.js";
   import McpAppFrame from "./McpAppFrame.svelte";
 
-  let { uri, pluginId = null, params = {}, data = null, compact = false, onOpen, onReplace, onFullscreen }: {
+  let { uri, pluginId = null, params = {}, data = null, compact = false, onOpen, onReplace, onFullscreen, onPhase }: {
     uri: string;
     /** 哪个插件的页面（知道时写上，交给 McpAppFrame）：走插件桥的插件的地址可能有两个服务器都给，后端不猜。 */
     pluginId?: string | null;
@@ -23,6 +23,8 @@
     onReplace?: (params: Record<string, unknown>, data: unknown) => void;
     /** 卡片里的 App 请求全屏。 */
     onFullscreen?: () => void;
+    /** MCP App 加载到哪一步（拿不到页面时是 failed：聊天卡片退回显示存下的摘要）。 */
+    onPhase?: (phase: "waiting" | "loading" | "ready" | "failed") => void;
   } = $props();
 
   const found = $derived(viewOf(uri));
@@ -31,6 +33,11 @@
     const plugin = found?.plugin;
     if (plugin && next === settingsUri(plugin) && PLUGIN_UI[plugin]?.settings) {
       openTarget({ page: "plugin", id: plugin, params: { view: "settings" } });
+      return;
+    }
+    // 走插件桥的内置插件的页面在右侧栏里点“改设置”（游戏语音首页的“设备与混音设置”）：插件页的设置（清单画的表单），不往右侧栏里叠
+    if (!found && pluginId && next === settingsUri(pluginId)) {
+      openTarget({ page: "plugin", id: pluginId, params: { view: "settings" } });
       return;
     }
     onOpen?.(next, nextParams);
@@ -49,7 +56,7 @@
 
 {#if found?.view.app || (!found && isBridgeAppUri(uri))}
   <McpAppFrame {uri} {pluginId} {params} {data} displayMode={compact ? "inline" : "fullscreen"}
-    onOpenPage={openFromApp} onRequestFullscreen={onFullscreen} />
+    onOpenPage={openFromApp} onRequestFullscreen={onFullscreen} {onPhase} />
 {:else if View}
   <View {uri} {params} {data} {bridge} />
 {:else if !compact}

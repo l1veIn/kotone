@@ -483,6 +483,12 @@ let previewInstances: Automation[] = (() => {
   return Array.isArray(seeded) ? structuredClone(seeded) : [];
 })();
 const previewInstance = (id: string) => previewInstances.find((a) => a.id === id);
+/** 预览里插件带的一条自动化（`<插件>.<自动化>`）现在开没开、参数现在的值；没放进来的是 null（当它照默认开着）。插件页面跑它时
+ * （`kotone.automation.run`，pluginsMock）看。 */
+export function previewInstanceState(id: string): { enabled: boolean; values: Record<string, unknown> } | null {
+  const instance = previewInstance(id)?.instance;
+  return instance ? { enabled: instance.enabled, values: structuredClone(instance.values ?? {}) } : null;
+}
 /** 列表里的样子：不带源码和整个文件。 */
 function listedInstance(a: Automation): Automation {
   const copy = structuredClone(a);

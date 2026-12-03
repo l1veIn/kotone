@@ -29,10 +29,10 @@
   import { tryAgentChat } from "./context";
   import SidebarTask from "./SidebarTask.svelte";
   import PluginStack from "../components/plugins/PluginStack.svelte";
-  import { bridgeAppTitle, pluginOfUri, viewOf } from "../pluginUi";
+  import { bridgeAppTitle, viewOf } from "../pluginUi";
   import { pluginsStore } from "../plugins";
   import { backPluginPage, closePluginPages, pluginPageStack, pushPluginPage, replacePluginPage } from "../stores/pluginPages";
-  import { SIDEBAR_FREE, sidebarShowing, waitingPages } from "../stores/uiOpen";
+  import { pageOwner, SIDEBAR_FREE, sidebarShowing, waitingPages } from "../stores/uiOpen";
   import SidebarWaitingPage from "./SidebarWaitingPage.svelte";
 
   let { active = true, narrow = false, chatWidth = 0 }: {
@@ -87,7 +87,7 @@
     const top = pages[pages.length - 1];
     const reading = (tab === "web" && webAvailable) || (tab === "cards" && Object.values(openTasks).some(Boolean));
     sidebarShowing.set(!open ? SIDEBAR_FREE
-      : tab === "page" && top ? { kind: "app", plugin: pluginOfUri(top.uri) ?? "" }
+      : tab === "page" && top ? { kind: "app", plugin: pageOwner(top) ?? "" }
       : reading ? { kind: "busy" } : SIDEBAR_FREE);
   });
   onDestroy(() => sidebarShowing.set(SIDEBAR_FREE));

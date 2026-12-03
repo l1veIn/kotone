@@ -8,8 +8,11 @@
 //!   录音设备怎么挑、重采样（系统适配层那份的抄本，见模块说明）；
 //! - [`config`]：插件设置（`include_mic` / `mic_device` / `mic_gain`）；[`remembered`]：改默认麦克风前记下的原来的设备；
 //! - [`upgrade`]：0.1 / rc 的设置升上来（外壳启动时调）；
-//! - 自带的自动化（[`AUTOMATIONS`]）：事件 `game-voice.said` 以后留一张卡片（[`SAID_CARD`]）、玩家自己也听一遍（以前的 said 推送和
-//!   插件自己在玩家这边放的那一遍）。
+//! - 自带的自动化（[`AUTOMATIONS`]）：事件 `game-voice.said` 以后留一张卡片（[`SAID_CARD`]，摘要带最新一句）、玩家自己也听一遍
+//!   （以前的 said 推送和插件自己在玩家这边放的那一遍）；“试说一句”（没有触发，首页上点“说一句”时页面经 `kotone.automation.run`
+//!   跑它，记为玩家；它经入口 `game_voice.say` 说）；
+//! - 界面（第 4 步 3c，ADR 066 的 MCP App）：首页 [`HOME_PAGE`]（`app/home.html`）、卡片 [`SAID_CARD`]（`app/cards/said.html`），
+//!   旧地址照 [`OLD_PAGES`] 改过来。
 //!
 //! 外壳拿 [`MANIFEST`] 和 [`server`] 登记成内置插件。
 
@@ -36,9 +39,18 @@ pub const MANIFEST: &str = include_str!("../plugin.toml");
 /// 她就看得到），要用时读全文（锚点原则 5）。
 pub const SKILLS: &[(&str, &str)] =
     &[("game-voice", include_str!("../skills/game-voice/SKILL.md"))];
-/// 给玩家看的字的翻译（清单、自动化、卡片的：清单里写的中文就是键，ADR 066“国际化”）。旧页面（`ui/*.svelte`）的字还在
-/// `messages/<语言>.json`（Paraglide 的键），3c 把页面搬成 MCP App 时并成一份。
-pub const MESSAGES: &[(&str, &str)] = &[("en", include_str!("../messages/bridge/en.json"))];
+/// 给玩家看的字的翻译（清单、页面、卡片、自动化的：写的中文就是键，ADR 066“国际化”）。
+pub const MESSAGES: &[(&str, &str)] = &[("en", include_str!("../messages/en.json"))];
+/// 首页（清单 `[[pages]]`，第 4 步 3c）：状态、一步步设好、测试音、说一句。
+pub const HOME_PAGE: &str = "ui://game-voice/home";
+/// [`HOME_PAGE`] 的页面。
+pub const HOME_APP: &str = include_str!("../app/home.html");
+/// 3c 以前（页面还是外壳里的 Svelte）的页面地址 → 现在的：她的 `ui.open`、热键（“打开页面”升级成的自动化）、以前对话里的卡片
+/// 记着旧地址，宿主照这张表改到新地址（`plugins_list` 的 `bridge.oldPages`）。旧的“她对队友说了”页面就是现在的卡片（数据一样）。
+pub const OLD_PAGES: &[(&str, &str)] = &[
+    ("ui://kotone/game-voice/home", HOME_PAGE),
+    ("ui://kotone/game-voice/said", SAID_CARD),
+];
 /// “她对队友说了”的卡片（清单 `[[cards]]`）：自带的“替你说了一句以后留一张卡片”放。
 pub const SAID_CARD: &str = "ui://game-voice/cards/said";
 /// [`SAID_CARD`] 的页面。
@@ -47,6 +59,7 @@ pub const SAID_APP: &str = include_str!("../app/cards/said.html");
 pub const AUTOMATIONS: &[(&str, &str)] = &[
     ("said.luau", include_str!("../automations/said.luau")),
     ("echo.luau", include_str!("../automations/echo.luau")),
+    ("try-say.luau", include_str!("../automations/try-say.luau")),
 ];
 /// 页面里放文字的那个位置：`var MESSAGES = /*KOTONE_MESSAGES*/{};`。
 pub const MESSAGES_SLOT: &str = "/*KOTONE_MESSAGES*/{}";
@@ -56,6 +69,8 @@ pub const TOOL_STATUS: &str = "game-voice.status";
 pub const TOOL_INSTALL: &str = "game-voice.install";
 pub const TOOL_DEFAULT_MIC: &str = "game-voice.default_mic";
 pub const TOOL_TEST: &str = "game-voice.test";
+/// 只给首页：能写进设置 `mic_device` 的录音设备。
+pub const TOOL_MICS: &str = "game-voice.mics";
 /// 入口 `game_voice.say` 的方法（谁都不直接调）。
 pub const TOOL_SAY: &str = "game-voice.say";
 /// 卸载时调（清单 `[declares] cleanup`）。
@@ -94,7 +109,8 @@ pub fn server_with_install_wait(
 
 fn server_of(gv: Arc<GameVoice>) -> PluginServer {
     let with = |gv: &Arc<GameVoice>| gv.clone();
-    let (status, install, default_mic, test, say, cleanup) = (
+    let (status, install, default_mic, test, say, cleanup, mics) = (
+        with(&gv),
         with(&gv),
         with(&gv),
         with(&gv),
@@ -128,6 +144,10 @@ fn server_of(gv: Arc<GameVoice>) -> PluginServer {
             let gv = test.clone();
             async move { done(voice_chat::test(&gv).await) }
         })
+        .tool(TOOL_MICS, move |_ctx: Context, _args: Value| {
+            let gv = mics.clone();
+            async move { done(voice_chat::mics(&gv).await) }
+        })
         .tool(TOOL_SAY, move |ctx: Context, args: Value| {
             let gv = say.clone();
             async move { done(voice_chat::say(&gv, &ctx, &args).await) }
@@ -136,6 +156,7 @@ fn server_of(gv: Arc<GameVoice>) -> PluginServer {
             let gv = cleanup.clone();
             async move { done(voice_chat::cleanup(&gv, ctx.bridge()).await) }
         })
+        .app(HOME_PAGE, app_html(HOME_APP))
         .app(SAID_CARD, app_html(SAID_APP))
         // 插件开着就一直跑：开转发、每隔一会儿看一眼、插件关了关掉转发
         .on_start(move |bridge| start.clone().run(bridge))
@@ -157,7 +178,7 @@ pub fn app_html(app: &str) -> String {
         .iter()
         .map(|(lang, text)| {
             let parsed: Value =
-                serde_json::from_str(text).expect("messages/bridge/*.json 是 JSON（测试锁着）");
+                serde_json::from_str(text).expect("messages/*.json 是 JSON（测试锁着）");
             (lang.to_string(), parsed)
         })
         .collect();

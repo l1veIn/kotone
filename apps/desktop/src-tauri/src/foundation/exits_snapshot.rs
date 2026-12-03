@@ -2192,6 +2192,17 @@ fn frontend_tool_tables_name_real_tools() {
         ("game.close", "同上，现在是 game-library.close"),
         ("game.installed", "同上，现在是 game-library.find"),
         ("game.state", "同上，现在是 game-library.state"),
+        (
+            "voice_chat.status",
+            "游戏语音的，ADR 068 第 4 步 3b 改名 game-voice.status（新名字的显示名在插件清单里）",
+        ),
+        ("voice_chat.install", "同上，现在是 game-voice.install"),
+        (
+            "voice_chat.default_mic",
+            "同上，现在是 game-voice.default_mic",
+        ),
+        ("voice_chat.say", "同上，现在经入口 game_voice.say"),
+        ("voice_chat.test", "同上，现在是 game-voice.test"),
     ];
     let known = known_tool_names();
     let locations = keys(

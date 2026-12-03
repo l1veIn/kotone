@@ -806,31 +806,35 @@ fn the_bundled_automations_are_valid_and_all_embedded() {
     assert!(said.contains(gv::SAID_CARD));
 }
 
-/// 清单、自带的自动化、卡片里给玩家看的字都有英文；英文里没有用不到的条目。
+/// 清单、自带的自动化、首页和卡片里给玩家看的字都有英文；英文里没有用不到的条目。
 #[test]
 fn every_player_facing_text_has_an_english_translation() {
-    let en: Map<String, Value> =
-        serde_json::from_str(include_str!("../messages/bridge/en.json")).unwrap();
+    let en: Map<String, Value> = serde_json::from_str(include_str!("../messages/en.json")).unwrap();
     let mut wanted: Vec<String> = Vec::new();
-    for (at, _) in gv::SAID_APP.match_indices("t(\"") {
-        let before = gv::SAID_APP[..at].chars().last();
-        if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
-            continue;
+    for app in [gv::HOME_APP, gv::SAID_APP] {
+        for marker in ["t(\"", "N(\""] {
+            for (at, _) in app.match_indices(marker) {
+                let before = app[..at].chars().last();
+                if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+                    continue;
+                }
+                let rest = &app[at + marker.len() - 1..];
+                let literal: String = serde_json::Deserializer::from_str(rest)
+                    .into_iter::<String>()
+                    .next()
+                    .unwrap()
+                    .unwrap();
+                wanted.push(literal);
+            }
         }
-        let rest = &gv::SAID_APP[at + 2..];
-        let literal: String = serde_json::Deserializer::from_str(rest)
-            .into_iter::<String>()
-            .next()
-            .unwrap()
-            .unwrap();
-        wanted.push(literal);
     }
-    assert!(!wanted.is_empty());
+    assert!(wanted.len() > 40, "页面里认出的字太少：{}", wanted.len());
     let manifest = kotone_plugin::Manifest::from_toml(gv::MANIFEST).unwrap();
     wanted.push(manifest.name.clone());
     wanted.push(manifest.description.clone());
     wanted.extend(manifest.tools.iter().filter_map(|t| t.title.clone()));
     wanted.extend(manifest.events.iter().map(|e| e.label.clone()));
+    wanted.extend(manifest.pages.iter().map(|p| p.title.clone()));
     for card in &manifest.cards {
         wanted.push(card.title.clone());
         wanted.push(card.description.clone());
@@ -856,18 +860,88 @@ fn every_player_facing_text_has_an_english_translation() {
     assert!(unused.is_empty(), "用不到的英文：{unused:?}");
 }
 
-/// 送卡片的 HTML：翻译嵌进 `MESSAGES`，其余一字不改；卡片是清单里的卡片。
+/// 送首页、卡片的 HTML：翻译嵌进 `MESSAGES`，其余一字不改；首页是清单里的页面、卡片是清单里的卡片；旧地址（3c 以前外壳里的
+/// 页面）指到它们；首页调的工具都给页面；“说一句”跑插件带的自动化“试说一句”（它经地基的入口说），页面不直接调入口和插件的方法。
 #[test]
 fn the_card_carries_its_translations() {
-    let html = gv::app_html(gv::SAID_APP);
-    assert_eq!(gv::SAID_APP.matches(gv::MESSAGES_SLOT).count(), 1);
-    let start = html.find("var MESSAGES = ").unwrap() + "var MESSAGES = ".len();
-    let end = start + html[start..].find(";\n").unwrap();
-    let embedded: Value = serde_json::from_str(&html[start..end]).unwrap();
-    assert_eq!(embedded["en"]["她对队友说了"], "She said to teammates");
-    let (before, after) = gv::SAID_APP.split_once(gv::MESSAGES_SLOT).unwrap();
-    assert!(html.starts_with(before) && html.ends_with(after));
+    for (app, key, english) in [
+        (gv::SAID_APP, "她对队友说了", "She said to teammates"),
+        (gv::HOME_APP, "开麦试音", "Mic check"),
+    ] {
+        let html = gv::app_html(app);
+        assert_eq!(app.matches(gv::MESSAGES_SLOT).count(), 1);
+        assert!(!html.contains(gv::MESSAGES_SLOT));
+        let start = html.find("var MESSAGES = ").unwrap() + "var MESSAGES = ".len();
+        let end = start + html[start..].find(";\n").unwrap();
+        let embedded: Value = serde_json::from_str(&html[start..end]).unwrap();
+        assert_eq!(embedded["en"][key], english);
+        assert!(!html[start..end].contains("</"));
+        let (before, after) = app.split_once(gv::MESSAGES_SLOT).unwrap();
+        assert!(html.starts_with(before) && html.ends_with(after));
+    }
     let manifest = kotone_plugin::Manifest::from_toml(gv::MANIFEST).unwrap();
     let cards: Vec<&str> = manifest.cards.iter().map(|c| c.uri.as_str()).collect();
     assert_eq!(cards, [gv::SAID_CARD]);
+    let pages: Vec<&str> = manifest.pages.iter().map(|p| p.uri.as_str()).collect();
+    assert_eq!(pages, [gv::HOME_PAGE]);
+    assert_eq!(
+        gv::OLD_PAGES,
+        [
+            ("ui://kotone/game-voice/home", gv::HOME_PAGE),
+            ("ui://kotone/game-voice/said", gv::SAID_CARD)
+        ]
+    );
+    for tool in [
+        gv::TOOL_STATUS,
+        gv::TOOL_INSTALL,
+        gv::TOOL_DEFAULT_MIC,
+        gv::TOOL_TEST,
+        gv::TOOL_MICS,
+    ] {
+        assert!(gv::HOME_APP.contains(&format!("call(\"{tool}\"")), "{tool}");
+        let declared = manifest.tools.iter().find(|t| t.name == tool).unwrap();
+        assert!(
+            declared
+                .visible_to
+                .contains(&kotone_plugin::manifest::Audience::Page),
+            "{tool}"
+        );
+    }
+    // “说一句”跑这个插件带的自动化“试说一句”（`kotone.automation.run`，记为玩家）；页面不直接调入口 game_voice.say，也不调插件的方法
+    assert!(gv::HOME_APP.contains("call(\"kotone.automation.run\", { automation: \"try-say\" })"));
+    assert!(!gv::HOME_APP.contains("call(\"game_voice.say\""));
+    assert!(!gv::HOME_APP.contains(&format!("call(\"{}\"", gv::TOOL_SAY)));
+    let try_say = gv::AUTOMATIONS
+        .iter()
+        .find(|(f, _)| *f == "try-say.luau")
+        .unwrap()
+        .1;
+    let header = kotone_plugin::bundle::parse_automation(try_say).unwrap();
+    assert!(
+        kotone_plugin::bundle::AUTOMATION_TRIGGER_KEYS
+            .iter()
+            .all(|k| !header.rest.contains_key(*k)),
+        "只在页面上点了才跑"
+    );
+    assert!(try_say.contains("tool(\"game_voice.say\""));
+}
+
+/// `game-voice.mics`（只给首页）：录音设备里能写进 `mic_device` 的，不含 CABLE Output，标出 Windows 默认的那个。
+#[tokio::test]
+async fn mics_lists_real_recording_devices_without_cable_output() {
+    let root = tempfile::tempdir().unwrap();
+    let system = FakeSystem::new(true);
+    let host = host(system.clone(), root.path()).await;
+    let result = call(&host, gv::TOOL_MICS, json!({})).await;
+    let mics = result["mics"].as_array().unwrap();
+    assert!(!mics.is_empty());
+    assert!(mics
+        .iter()
+        .all(|m| !m["name"].as_str().unwrap().starts_with("CABLE Output")));
+    assert_eq!(
+        mics.iter().filter(|m| m["isDefault"] == true).count(),
+        1,
+        "{mics:?}"
+    );
+    host.close().await;
 }

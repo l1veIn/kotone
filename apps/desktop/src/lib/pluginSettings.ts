@@ -173,6 +173,9 @@ async function previewSave(id: string, change: SettingsChange): Promise<Settings
   for (const [short, value] of Object.entries(change.secrets)) {
     form.secrets[short] = { set: value !== null };
   }
+  // 和后端一样存进 `plugins.<id>.settings`（预览里的插件工具照它读，例如游戏语音的麦克风；动态引入，桌面端不带）
+  const { updateSettings } = await import("./ipc/browserMock");
+  await updateSettings({ plugins: { [id]: { settings: structuredClone(next) } } } as Parameters<typeof updateSettings>[0]);
   return { ...structuredClone(form), untested: !!form.test && !!entry.offline };
 }
 

@@ -6,9 +6,9 @@
 // 调本插件的工具（MCP Apps 的 callTool）、跳到本插件的另一个页面。
 import type { Component } from "svelte";
 import type { Settings } from "./ipc/contracts";
-import { pluginEnabled, type PluginInfo, type PluginToolResult } from "./plugins";
+import { get } from "svelte/store";
+import { pluginEnabled, pluginsStore, type PluginInfo, type PluginToolResult } from "./plugins";
 import lol from "$plugins/lol/ui/index";
-import gameVoice from "$plugins/game-voice/ui/index";
 import music from "$plugins/music/ui/index";
 import interpreter from "$plugins/interpreter/ui/index";
 import cs2 from "$plugins/cs2/ui/index";
@@ -110,7 +110,7 @@ export interface PluginUi {
   toolLabels?: Record<string, () => string>;
 }
 
-export const PLUGIN_UI: Record<string, PluginUi> = { lol, cs2, genshin, "game-voice": gameVoice, music, interpreter };
+export const PLUGIN_UI: Record<string, PluginUi> = { lol, cs2, genshin, music, interpreter };
 
 /** 有页面的插件 id（「插件」里卡片的顺序）。 */
 export const PLUGIN_IDS: string[] = Object.keys(PLUGIN_UI);
@@ -154,17 +154,37 @@ export interface BuiltinBridge {
   pages: { uri: string; title: string }[];
   /** 声明了游戏信号的那个（游戏库）：侧栏「游戏列表」放它的页面。 */
   library: boolean;
+  /** 页面还在外壳里时的旧地址 → 现在的（第 4 步 3c 游戏语音：`ui://kotone/game-voice/home` → `ui://game-voice/home`）。 */
+  oldPages?: Record<string, string>;
+  /** 工具的显示名（清单 `[[tools]] title`，读进来时照 `i18n` 换成界面语言的，`pluginI18n.localizePlugins`）。 */
+  tools?: { name: string; title: string }[];
 }
 
 export function bridgeOf(plugin: PluginInfo | null | undefined): BuiltinBridge | null {
   return (plugin as { bridge?: BuiltinBridge } | null | undefined)?.bridge ?? null;
 }
 
-/** 插件工具在聊天里的名字；不是插件的工具（或没写）时 null。工具名的前缀不一定是插件 id（游戏语音以前的 `voice_chat.*`，旧对话里还有）。 */
-export function pluginToolLabel(tool: string): string | null {
+/** 内置插件的页面搬进插件以后（ADR 068），旧地址（她的 `ui.open`、以前对话里的卡片记着的 `ui://kotone/<插件>/<页面>`）现在是哪个插件的
+ * 哪个地址（走插件桥的内置插件的 `bridge.oldPages`，后端 `builtin::describe`）；不是旧地址时 null。后端的 `ui.open` 也照这张表改。 */
+export function movedPage(uri: string, plugins: PluginInfo[]): { uri: string; plugin: string } | null {
+  for (const plugin of plugins ?? []) {
+    const moved = bridgeOf(plugin)?.oldPages?.[uri];
+    if (moved) return { uri: moved, plugin: plugin.manifest.id };
+  }
+  return null;
+}
+
+/** 插件工具在聊天里、后台的事、「设置 → 权限」里的名字；不是插件的工具（或没写）时 null。先看还在静态表里的内置插件（`toolLabels`），
+ * 再看走插件桥的插件清单里工具的 `title`（`bridge.tools`，已经照插件自己的 messages/ 换成界面语言的）。工具名的前缀不一定是插件 id。
+ * 改过名的旧工具（游戏语音以前的 `voice_chat.*`，旧对话里还有）照 `agent.ts` 里 `game.*` 的先例在 `toolLabels` 里留中文名。 */
+export function pluginToolLabel(tool: string, plugins: PluginInfo[] = get(pluginsStore)): string | null {
   for (const ui of Object.values(PLUGIN_UI)) {
     const label = ui.toolLabels?.[tool];
     if (label) return label();
+  }
+  for (const plugin of plugins ?? []) {
+    const title = bridgeOf(plugin)?.tools?.find((t) => t.name === tool)?.title;
+    if (title) return title;
   }
   return null;
 }

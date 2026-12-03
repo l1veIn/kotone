@@ -2,25 +2,28 @@
  * dev:web 的插件后端（ADR 038）：照桌面端 `plugins.rs` 列出内置插件、按设置现算开关、
  * 插件页面调工具。清单的文字从插件自己的文案读（plugins/<id>/messages/zh-CN.json），和 plugin.toml 一致
  * （插件的 Rust 测试对过）。英雄联盟的工具返回示例数据（lolMock.ts），页面和聊天卡片照真的显示；
- * 游戏语音（默认关）的驱动、默认麦克风是模拟的（gameVoiceMock.ts）；放歌（默认开）是模拟的网易云和播放器（musicMock.ts），
+ * 放歌（默认开）是模拟的网易云和播放器（musicMock.ts），
  * 状态照真的作为插件事件发出（[`subscribe`]）；同传（默认开）的“开始 / 停止”只模拟她的耳朵在不在听（interpreterMock.ts）。
  * 游戏库（走插件桥的内置插件，ADR 069 第 4 期）的清单、工具和页面照插件 crate（plugins/game-library/ui/mock.ts），列表里多一个
  * `bridge`（翻译、页面、是不是游戏库），和桌面端 `builtin::describe` 一样。语音输入（ADR 070 第 1 期，也走插件桥）同样照它自己的
- * plugins/voice-input/ui/mock.ts：识别记录、文字处理两页。
+ * plugins/voice-input/ui/mock.ts：识别记录、文字处理两页。游戏语音（第 4 步 3c 起也走插件桥，默认关）照 plugins/game-voice/ui/mock.ts：
+ * 首页和“她对队友说了”的卡片，驱动、默认麦克风是模拟的；页面上的“说一句”经地基的入口 `game_voice.say`。
  */
 import lolZh from "../../../../../plugins/lol/messages/zh-CN.json";
-import gameVoiceZh from "../../../../../plugins/game-voice/messages/zh-CN.json";
 import musicZh from "../../../../../plugins/music/messages/zh-CN.json";
 import interpreterZh from "../../../../../plugins/interpreter/messages/zh-CN.json";
 import type { PluginInfo, PluginManifest, PluginToolResult, PluginVisibility } from "../plugins";
 import type { GrantChange, PluginGrants } from "../pluginGrants";
 import { getSettings, updateSettings } from "./browserMock";
 import { remoteCall, remotePage, remotePlugins } from "./mcpServersMock";
-import { gameVoiceCall } from "./gameVoiceMock";
 import { interpreterCall } from "./interpreterMock";
 import { cs2Call, cs2Manifest, cs2Tools } from "$plugins/cs2/ui/mock";
 import { genshinCall, genshinManifest, genshinTools } from "$plugins/genshin/ui/mock";
 import { GAME_LIBRARY_PAGE, gameLibraryBridge, gameLibraryCall, gameLibraryManifest, gameLibraryTools } from "$plugins/game-library/ui/mock";
+import {
+  GAME_VOICE_AUTOMATIONS, GAME_VOICE_PAGES, gameVoiceBridge, gameVoiceCall, gameVoiceManifest, gameVoiceRunAutomation, gameVoiceSettingsForm,
+  gameVoiceTools,
+} from "$plugins/game-voice/ui/mock";
 import {
   VOICE_INPUT_PAGES, voiceInputBridge, voiceInputCall, voiceInputManifest, voiceInputSettingsForm, voiceInputTools,
 } from "$plugins/voice-input/ui/mock";
@@ -147,38 +150,6 @@ const lol: PluginManifest = {
   })),
 };
 
-// 游戏语音（ADR 020、038 第 4 步、068）：默认关。第 4 步 3b 起走插件桥，工具叫 game-voice.*（说给队友听是地基的入口
-// game_voice.say，页面经 gameVoiceTrySay）；推送成了自带的自动化，预览里还按老样子列着（3c 换成插件桥的样子）
-const gameVoice: PluginManifest = {
-  id: "game-voice",
-  name: gameVoiceZh.plugin_game_voice_name,
-  description: gameVoiceZh.plugin_game_voice_description,
-  games: [],
-  adapter: null,
-  enabledByDefault: false,
-  sources: [],
-  pages: [
-    { uri: "ui://kotone/game-voice/home", title: gameVoiceZh.plugin_game_voice_name, needs: [] },
-    { uri: "ui://kotone/game-voice/said", title: gameVoiceZh.plugin_game_voice_push_said_title, needs: [] },
-  ],
-  agent: { overview: "", rule: "" },
-  pushes: [{
-    id: "said",
-    title: gameVoiceZh.plugin_game_voice_push_said_title,
-    when: gameVoiceZh.plugin_game_voice_push_said_when,
-    what: gameVoiceZh.plugin_game_voice_push_said_what,
-    forms: ["card"],
-    priority: "normal",
-    enabledByDefault: true,
-    needs: [],
-  }],
-  events: [{ type: "game-voice.said", label: gameVoiceZh.plugin_game_voice_event_said, needs: [], data: { text: "text" } }],
-  references: [
-    { name: "Soundux", url: "https://github.com/Soundux/Soundux" },
-    { name: "cpal", url: "https://github.com/RustAudio/cpal" },
-  ],
-};
-
 // 放歌（ADR 034、038 第 4 步）：她的 music + 音乐页用的 music.*，默认开。推送一条（登录过期，ADR 043 D11）
 const music: PluginManifest = {
   id: "music",
@@ -258,12 +229,7 @@ const TOOLS: Record<string, MockTool[]> = {
     // 选人卡片上的一键导入（ADR 043 B 轮）：只给页面，要“操作客户端”（默认关）
     { name: "lol.import", needs: ["client", "control"], visibility: ["app"], page: null },
   ],
-  "game-voice": [
-    { name: "game-voice.status", needs: [], visibility: BOTH, page: "ui://kotone/game-voice/home" },
-    { name: "game-voice.install", needs: [], visibility: BOTH, page: null },
-    { name: "game-voice.default_mic", needs: [], visibility: BOTH, page: null },
-    { name: "game-voice.test", needs: [], visibility: BOTH, page: null },
-  ],
+  "game-voice": gameVoiceTools,
   music: [
     { name: "music", needs: [], visibility: BOTH, page: null },
     ...["state", "login_start", "login_cancel", "logout", "search", "home", "playlist", "play", "control", "queue", "set_quality"]
@@ -281,18 +247,23 @@ const TOOLS: Record<string, MockTool[]> = {
   ],
 };
 
-const MANIFESTS: PluginManifest[] = [lol, cs2Manifest, genshinManifest, gameVoice, music, interpreter, gameLibraryManifest, voiceInputManifest];
+const MANIFESTS: PluginManifest[] = [lol, cs2Manifest, genshinManifest, gameVoiceManifest, music, interpreter, gameLibraryManifest, voiceInputManifest];
 
 /** 走插件桥的内置插件：`plugins_list` 里多出来的 `bridge`（和桌面端 `builtin::describe` 一样）、它的工具。 */
 const BRIDGED: Record<string, {
   manifest: PluginManifest;
   bridge: unknown;
-  call: (tool: string, args: Record<string, unknown>) => PluginToolResult | null;
+  call: (tool: string, args: Record<string, unknown>) => PluginToolResult | null | Promise<PluginToolResult | null>;
   /** 清单里声明了设置的：后端 `plugin_settings_form` 回的那份表单。 */
   settingsForm?: () => unknown;
 }> = {
   [gameLibraryManifest.id]: { manifest: gameLibraryManifest, bridge: gameLibraryBridge, call: gameLibraryCall },
   [voiceInputManifest.id]: { manifest: voiceInputManifest, bridge: voiceInputBridge, call: voiceInputCall, settingsForm: voiceInputSettingsForm },
+  // 工具读插件现在的设置（宿主的表单存进 `plugins.game-voice.settings`，和桌面端一样）
+  [gameVoiceManifest.id]: {
+    manifest: gameVoiceManifest, bridge: gameVoiceBridge, settingsForm: gameVoiceSettingsForm,
+    call: async (tool, args) => gameVoiceCall(tool, args, (await getSettings()).plugins?.[gameVoiceManifest.id]?.settings ?? {}),
+  },
 };
 
 /** 预览里走插件桥的内置插件自己带的设置表单（插件 id → `{ form }`，`pluginSettings` 的预览当作后端回的）。 */
@@ -365,14 +336,25 @@ const calls: { plugin: string; tool: string }[] = typeof window !== "undefined"
   ? ((window as unknown as { __kotonePluginCalls?: { plugin: string; tool: string }[] }).__kotonePluginCalls ??= [])
   : [];
 
-/** 游戏语音页面上的“试说一句”（和桌面端 `game_voice_try_say` 一样：经入口；插件关着时说清楚）。 */
-export async function gameVoiceTrySay(text: string): Promise<unknown> {
-  if (!(await enabled(gameVoice))) throw new Error(gameVoice.name);
-  return (await gameVoiceCall("game-voice.say", { text })).content;
-}
+/** 页面跑本插件带的一条自动化时调的名字（和 mcpApps.ts 的 `PAGE_RUN_AUTOMATION`、后端 `automation::grants::PAGE_RUN` 一样）。 */
+const PAGE_RUN = "kotone.automation.run";
 
 export async function pluginCall(plugin: string, tool: string, args: Record<string, unknown>): Promise<PluginToolResult> {
   calls.push({ plugin, tool });
+  // 页面跑本插件带的一条自动化（和桌面端 plugins::call_from_page / automation::grants::page_run 一样：只能是页面所属插件自己带的，
+  // 插件开着、那一条开着才跑；记为玩家在页面上点的）。预览里只有游戏语音的“试说一句”真的跑
+  if (tool === PAGE_RUN) {
+    const automation = typeof args.automation === "string" ? args.automation.trim() : "";
+    if (!automation || automation.includes(".")) throw new Error(`a page of ${plugin} can only run its own automations`);
+    if (plugin !== gameVoiceManifest.id || !GAME_VOICE_AUTOMATIONS.includes(automation)) {
+      throw new Error(`${plugin} has no automation ${plugin}.${automation}`);
+    }
+    if (!(await enabled(gameVoiceManifest))) throw new Error(`${plugin} is off`);
+    const { previewInstanceState } = await import("../automation");
+    const instance = previewInstanceState(`${plugin}.${automation}`);
+    if (instance && !instance.enabled) throw new Error(`${plugin}.${automation} is off`);
+    return gameVoiceRunAutomation(automation, instance?.values ?? {}, (await getSettings()).plugins?.[plugin]?.settings ?? {});
+  }
   const spec = (TOOLS[plugin] ?? []).find((t) => t.name === tool);
   if (!spec) {
     // 第三方插件（预览里是 mcpServersMock 的服务器）：只调它自己的、给页面的工具（和后端 plugins::call_from_page 一样）
@@ -384,14 +366,9 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
   const bridged = BRIDGED[plugin];
   if (bridged) {
     if (!(await enabled(bridged.manifest))) throw new Error(`${plugin} is off`);
-    const result = bridged.call(tool, args);
+    const result = await bridged.call(tool, args);
     if (result) return result;
     throw new Error(`${plugin}: ${tool}`);
-  }
-  if (plugin === "game-voice") {
-    // 和桌面端 plugins::call 一样：插件关着时只回一句“关着”
-    if (!(await enabled(gameVoice))) return { content: { status: "disabled", text: gameVoice.name } };
-    return gameVoiceCall(tool, args);
   }
   if (plugin === "music") {
     if (!(await enabled(music))) return { content: { status: "disabled", text: music.name } };
@@ -535,6 +512,10 @@ export async function pluginApp(uri: string, plugin?: string | null): Promise<{ 
     if (!(await enabled(voiceInputManifest))) throw new Error(`${uri} is off`);
     return { plugin: voiceInputManifest.id, uri, sandboxUrl: `${await appBase()}/sandbox/voice-input/${VOICE_INPUT_PAGES[uri]}`, ui: {} };
   }
+  if (uri in GAME_VOICE_PAGES && (!plugin || plugin === gameVoiceManifest.id)) {
+    if (!(await enabled(gameVoiceManifest))) throw new Error(`${uri} is off`);
+    return { plugin: gameVoiceManifest.id, uri, sandboxUrl: `${await appBase()}/sandbox/game-voice/${GAME_VOICE_PAGES[uri]}`, ui: {} };
+  }
   if (!uri.startsWith("ui://kotone/")) {
     const remote = await remotePage(uri, plugin);
     if (!remote) throw new Error(`${uri} is not an app`);
@@ -562,6 +543,11 @@ export async function pluginResource(plugin: string, uri: string): Promise<Recor
   if (plugin === voiceInputManifest.id) {
     if (!(uri in VOICE_INPUT_PAGES)) throw new Error(`${plugin} cannot read ${uri}`);
     const text = await (await fetch(`/__kotone/app-html/voice-input/${VOICE_INPUT_PAGES[uri]}`)).text();
+    return { uri, mimeType: "text/html;profile=mcp-app", text };
+  }
+  if (plugin === gameVoiceManifest.id) {
+    if (!(uri in GAME_VOICE_PAGES)) throw new Error(`${plugin} cannot read ${uri}`);
+    const text = await (await fetch(`/__kotone/app-html/game-voice/${GAME_VOICE_PAGES[uri]}`)).text();
     return { uri, mimeType: "text/html;profile=mcp-app", text };
   }
   if (plugin !== "lol") {

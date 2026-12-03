@@ -1,12 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fileURLToPath } from "node:url";
+import { bundledInstance, readHeader } from "./bundledInstance.cjs";
 import { screenshot } from "./screenshot.cjs";
 
 // 同传、游戏语音、网易云音乐的推送（ADR 043 D11，B 轮第 4 条）：
 // - 同传“这局的同传”：一局一张卡片，每翻好一句原地加一行（译文、原话一行小字），推送的一行是最新的那句；
-// - 游戏语音“她对队友说了”：上一句说完后 2 分钟内的几句一张卡片；
+// - 游戏语音“她对队友说了”：上一句说完后 2 分钟内的几句一张卡片（第 4 步 3b 起是游戏语音自带的自动化放的卡片，3c 起卡片是插件自己的
+//   MCP App app/cards/said.html；以前对话里旧地址 ui://kotone/game-voice/said 的卡片照插件给的旧地址表显示成它）；
 // - 网易云音乐“登录过期”：卡片上的“登录网易云音乐”调 music.login_start（不打开右侧栏），登好了原地变成“已登录”；
-// - 三个插件的插件页「设置 → 推送」各列出自己的那一条。
+// - 同传、网易云音乐的插件页「设置 → 推送」各列出自己的那一条；游戏语音的那一条成了自带的自动化，列在「设置」的“这个插件带的自动化”里。
 // 聊天那一段用 @tauri-apps/api/mocks 模拟 agent_* 命令和 kotone://push 事件（照 push.spec.ts），不接任何 AI；插件的命令交给
 // 浏览器预览的 pluginsMock，只有 music.login_start 由这里回答并记下来。合并规则、key、事件由各插件的 Rust 测试管。
 
@@ -22,6 +24,10 @@ declare global {
 }
 
 const shot = (name: string) => fileURLToPath(new URL(`../../../target/plugin-shots/round-b-plugins/${name}.png`, import.meta.url));
+
+// 游戏语音的卡片是插件的 MCP App：页面在 127.0.0.1 的另一个端口上（和 plugin-app-host.spec.ts 一样）
+test.use({ launchOptions: { args: ["--disable-features=LocalNetworkAccessChecks"] } });
+const SAID_CARD = "ui://game-voice/cards/said";
 
 const T = 1_800_000_000_000;
 const LINES_KEY = `lines:${T - 300_000}`;
@@ -81,7 +87,8 @@ async function openChat(page: Page) {
       },
     };
     Object.assign(window, { otherPushTest: bridge });
-    await browser.updateSettings({ assistant: { connectionId: "test-ai" } });
+    // 游戏语音开着（卡片是它的页面；插件关着时宿主不给页面）
+    await browser.updateSettings({ assistant: { connectionId: "test-ai" }, plugins: { "game-voice": { enabled: true } } });
     mockWindows("settings");
     mockIPC(async (command, args) => {
       const a = (args ?? {}) as Record<string, never>;
@@ -95,6 +102,8 @@ async function openChat(page: Page) {
         case "get_startup_options": return { onboarding: "never" };
         case "update_settings": return browser.updateSettings((a as { patch: never }).patch);
         case "plugins_list": return plugins.listPlugins();
+        case "plugin_app": return plugins.pluginApp((a as { uri: string }).uri, (a as { plugin?: string }).plugin);
+        case "plugin_resource": return plugins.pluginResource((a as { plugin: string }).plugin, (a as { uri: string }).uri);
         case "plugin_call": {
           const { plugin, tool, arguments: toolArgs } = a as { plugin: string; tool: string; arguments: Record<string, unknown> };
           if (tool === "music.login_start") {
@@ -161,7 +170,10 @@ test("the game voice push shows what she said to teammates, one line per sentenc
   const item = pushAt(page, SAID_KEY);
   await expect(item.getByTestId("push-from")).toContainText("游戏语音 推送");
   await expect(item.getByTestId("push-title")).toHaveText("她对队友说了");
-  const card = item.getByTestId("game-voice-said-card");
+  // 旧对话里的卡片（旧地址 ui://kotone/game-voice/said）：显示成插件自己的卡片（MCP App，数据一样）
+  await item.scrollIntoViewIfNeeded();
+  await expect(item.getByTestId("plugin-card")).toHaveAttribute("data-uri", SAID_CARD);
+  const card = item.frameLocator('[data-testid="mcp-app-iframe"]').frameLocator("iframe").getByTestId("game-voice-said-card");
   await expect(card.getByTestId("game-voice-said-to")).toHaveText("她在游戏语音里对队友说了：");
   const rows = card.getByTestId("game-voice-said-line");
   await expect(rows).toHaveCount(2);
@@ -202,12 +214,28 @@ test("the NetEase login-expired card's button starts the official login without 
   await screenshot(page, { path: shot("music-login-done-card") });
 });
 
+// 游戏语音自带的“替你说了一句以后留一张卡片”（后端 `automation_get` 给的样子）：从 plugins/game-voice/automations/said.luau 的说明
+// 生成（bundledInstance.cts），不手写；预览里插件带的自动化只有放进 `__kotonePluginAutomationSeed` 的这些
+const SAID_LUAU = fileURLToPath(new URL("../../../plugins/game-voice/automations/said.luau", import.meta.url));
+const SAID_INSTANCE = bundledInstance(SAID_LUAU, { id: "game-voice", name: "游戏语音", version: "0.2.0" });
+const SAID_NAME = readHeader(SAID_LUAU).header.name as string;
+
 test("each plugin page lists its push in its settings, on by default", async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 900 });
+  await page.addInitScript((seed) => { (window as unknown as Record<string, unknown>).__kotonePluginAutomationSeed = seed; }, [SAID_INSTANCE]);
   await page.goto("/#/settings?onboarding=never");
+  // 游戏语音：推送成了自带的自动化（ADR 068 第 4 步 3b），列在「设置」的“这个插件带的自动化”里，默认开
+  await page.getByTestId("settings-nav-plugins").click();
+  await page.getByTestId("plugins-card-game-voice-open").click();
+  await page.getByTestId("plugin-settings-button").click();
+  const said = page.locator('[data-testid="plugin-automation"][data-automation-id="game-voice.said"]');
+  await expect(said).toHaveAttribute("data-plugin", "game-voice");
+  await expect(said.getByTestId("plugin-automation-name")).toHaveText(SAID_NAME);
+  expect(SAID_NAME).toBe("替你说了一句以后留一张卡片");
+  await expect(said).toHaveAttribute("data-enabled", "true");
+  await expect(said.getByTestId("plugin-automation-toggle")).toBeChecked();
   for (const [plugin, id, title, forms] of [
     ["interpreter", "lines", "这局的同传", ["卡片", "一行"]],
-    ["game-voice", "said", "她对队友说了", ["卡片"]],
     ["music", "login", "登录过期", ["卡片"]],
   ] as [string, string, string, string[]][]) {
     await page.getByTestId("settings-nav-plugins").click();

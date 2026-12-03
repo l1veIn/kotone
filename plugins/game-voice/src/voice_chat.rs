@@ -781,6 +781,30 @@ pub async fn test(gv: &Arc<GameVoice>) -> Result<Value, String> {
     .await
 }
 
+/// `game-voice.mics`（只给首页，第 4 步 3c）：这台电脑的录音设备里能写进设置 `mic_device` 的（按设备名，不含 CABLE Output），
+/// 哪个是现在的 Windows 默认录音设备。以前的设置页从外壳的 `list_audio_devices` 列，插件页面拿不到外壳的命令，插件自己列。
+pub async fn mics(gv: &Arc<GameVoice>) -> Result<Value, String> {
+    let me = gv.clone();
+    blocking(move || {
+        let endpoints = me.system.capture_endpoints()?;
+        let default = me
+            .system
+            .default_capture()
+            .ok()
+            .and_then(|(console, _)| console)
+            .map(|e| e.id);
+        let mics: Vec<Value> = endpoints
+            .into_iter()
+            .filter(|e| !cable::is_cable_output(&e.name))
+            .map(
+                |e| json!({"name": e.name, "isDefault": default.as_deref() == Some(e.id.as_str())}),
+            )
+            .collect();
+        Ok(json!({ "mics": mics }))
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,6 +8,8 @@
   // 走插件桥的插件的卡片（ADR 066 第 1 期：`ui://<插件 id>/…`，不在 pluginUi.ts 的静态表里）：聊天里是 inline 的 MCP App，
   // 点头上一行在右侧栏打开 fullscreen；**悬浮窗（游戏里看到的就是它）里不放 iframe**，只显示卡片的摘要（`summary`）。
   // 还在静态表里的内置插件卡片照旧（英雄联盟的开局战绩在小窗里有专门的样子），ADR 068 迁它们时一起换。
+  // 迁过去的内置插件，以前对话里记着的旧地址（`ui://kotone/game-voice/said`）照插件给的 `bridge.oldPages` 换成现在的卡片（数据一样）。
+  // 卡片的页面拿不到（插件关着、卸了、页面打不开）：退回显示存下的摘要（头上一行照旧是卡片的名字），不留一块“打不开”。
   import { getContext } from "svelte";
   import { Maximize2 } from "@lucide/svelte";
   import { m } from "$lib/paraglide/messages.js";
@@ -15,7 +17,7 @@
   import type { ToolDisplay } from "../agent";
   import { pluginsStore } from "../plugins";
   import PluginView from "../components/plugins/PluginView.svelte";
-  import { FLOATING_PLUGIN_APP, bridgeAppTitle, isBridgeAppUri, viewOf } from "../pluginUi";
+  import { FLOATING_PLUGIN_APP, bridgeAppTitle, isBridgeAppUri, movedPage, viewOf } from "../pluginUi";
   import { openPluginPage } from "../stores/pluginPages";
 
   let { display, onOpen, summary = "", title = "", plugin = null }: {
@@ -30,17 +32,23 @@
     plugin?: string | null;
   } = $props();
   const inFloating = getContext<boolean | undefined>(FLOATING_PLUGIN_APP);
-  const uri = $derived(display.ui.uri);
+  /** 旧地址搬到了哪个插件的哪个地址（不是旧地址时 null）。 */
+  const moved = $derived(movedPage(display.ui.uri, $pluginsStore));
+  const uri = $derived(moved?.uri ?? display.ui.uri);
+  const owner = $derived(moved?.plugin ?? plugin);
   const floatingMatch = $derived(inFloating && uri === PAGE_MATCH);
   const found = $derived(viewOf(uri));
   /** 走插件桥的插件的卡片（不在静态表里的 `ui://<插件>/…`）。 */
   const bridged = $derived(!found && isBridgeAppUri(uri));
   const bridgedTitle = $derived(title || bridgeAppTitle(uri, $pluginsStore) || "");
   const params = $derived((display.ui.params ?? {}) as Record<string, unknown>);
+  /** 走插件桥的卡片的页面拿不到（McpAppFrame 的 failed）。 */
+  let appFailed = $state(false);
+  const showSummary = $derived(appFailed && !!summary);
 
   function open() {
     if (onOpen) onOpen(uri);
-    else openPluginPage(uri, params, display.structuredContent ?? null, bridged ? plugin : null);
+    else openPluginPage(uri, params, display.structuredContent ?? null, bridged ? owner : null);
   }
 </script>
 
@@ -59,8 +67,13 @@
         <p class="summary m-0 px-3 py-2 text-[13px] text-foreground/85" data-testid="plugin-card-summary">{summary}</p>
       {/if}
     {:else}
-      <div data-testid="plugin-card-body">
-        <PluginView {uri} pluginId={plugin} {params} data={display.structuredContent ?? null} compact onFullscreen={open} />
+      {#if showSummary}
+        <!-- 页面拿不到（例如插件关着）：存下的摘要 -->
+        <p class="summary m-0 px-3 py-2 text-[13px] text-foreground/85" data-testid="plugin-card-summary" data-fallback="true">{summary}</p>
+      {/if}
+      <div data-testid="plugin-card-body" hidden={showSummary}>
+        <PluginView {uri} pluginId={owner} {params} data={display.structuredContent ?? null} compact onFullscreen={open}
+          onPhase={(phase) => (appFailed = phase === "failed")} />
       </div>
     {/if}
   </div>
