@@ -129,7 +129,8 @@ impl Host for TestHost {
 }
 
 /// 默认关的插件的后台循环（启动时那份宿主，没有调用范围）调 `Host::say`：插件关着时被拒，开着时放行（进说话队列）。
-/// 调工具那一次的宿主也一样只看开关。（第 4 步 3b 以前拿游戏语音插件查；它搬上插件桥以后老插件表里默认关的是原神，断言照旧。）
+/// 调工具那一次的宿主也一样只看开关。（第 4 步 3b 以前拿游戏语音插件查；它搬上插件桥以后老插件表里默认关的是原神，断言照旧。
+/// 第 4 步 5a 原神也搬上了插件桥，老插件表里没有默认关的了：照旧拿原神包成的老插件的清单（合成的，默认关照旧）查这道闸，断言照旧。）
 #[tokio::test]
 async fn a_plugin_that_is_off_cannot_make_her_speak() {
     let clicks = Arc::new(PageClicks::default());
@@ -428,7 +429,7 @@ fn only_a_fresh_click_or_the_player_s_own_words_can_mark_player_started() {
     assert_eq!(mark(&kept, &clicks), (false, false));
 
     // 插件桥按件取消以前只有音乐能标：别的内置插件在自己的页面上刚点了、或者她处理玩家的话时调，都标不上（第 4 步 3b：
-    // 游戏语音搬上插件桥，老插件表里换成原神）
+    // 游戏语音搬上插件桥，老插件表里换成原神；第 4 步 5a 原神也搬上了桥，这道闸照它包成的老插件的清单查，断言照旧）
     for id in ["interpreter", "genshin", "lol"] {
         clicks.record(id, now);
         let page = Caller::plugin(id);

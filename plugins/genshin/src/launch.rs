@@ -10,19 +10,20 @@
 //! `start`）——所以它开着时只交计划，一条龙和配置组如实说（真机未验证：玩家的 BetterGI 每次启动都以管理员身份重开自己，
 //! 这一轮的测试环境没法起它，见 ADR 047 实施记录）。
 //!
-//! 启动是降权的（ADR 044：`kotone_platform_windows::detached::spawn_detached`，Kotone 是管理员时以桌面为父进程）。
-//! BetterGI 一起来就会以管理员身份重开自己（`RuntimeHelper.EnsureElevated` → `runas`），所以 Windows 可能问一次 UAC；
-//! Kotone 拿到的进程号是马上退出的那一个（退出码 553）。
+//! 启动经插件桥的 `kotone/desktop.open`（第 4 步 5a，ADR 065 / 068）：宿主以玩家的普通权限打开（ADR 044：Kotone 是管理员时
+//! 交给桌面去开），工作目录是 BetterGI 的文件夹——和以前的 `detached::spawn_detached` 一样降权。插件拼好一整行命令
+//! （[`command`]：带引号的程序 + 照 Windows 规矩加引号的参数）。BetterGI 一起来就会以管理员身份重开自己
+//! （`RuntimeHelper.EnsureElevated` → `runas`），所以 Windows 可能问一次 UAC；以前回的进程号是马上退出的那一个（退出码
+//! 553），没用，经桥打开以后不再回。
 
 use std::path::Path;
 
-use kotone_core::known_games::KnownGame;
 use serde_json::Value;
 
 use crate::bgi::{self, Install};
 use crate::runs::Kind;
 
-/// 原神的两个进程名（游戏配置 `genshin` 里的）。
+/// 原神的两个进程名：问宿主“允不允许自动化输入”时报这两个（宿主照游戏库认是哪个游戏，插件不写游戏 id）。
 pub const GAME_PROCESSES: [&str; 2] = ["YuanShen.exe", "GenshinImpact.exe"];
 
 /// 一次启动要做什么。
@@ -186,47 +187,42 @@ pub fn args(request: &Request) -> Vec<String> {
     }
 }
 
-/// 原神允不允许自动化输入（权限表里这个游戏的开关；游戏库认不出原神时和本体一样算允许）。`games` 是游戏库认得的游戏（ADR 069
-/// 第 4 期删了游戏配置，以前读游戏配置）。
-pub fn automation_allowed(games: &[KnownGame]) -> Result<(), String> {
-    automation_allowed_in(&kotone_core::permissions::store::table(), games)
-}
-
-/// [`automation_allowed`]，照给定的权限表（测试）。
-pub fn automation_allowed_in(
-    table: &kotone_core::permissions::ScopedTable,
-    games: &[KnownGame],
-) -> Result<(), String> {
-    use kotone_core::permissions::{Decision, Request, Scope};
-    // 照权限表这个游戏的规则（`game:<id>` 的“允许自动化输入”，以表为准，ADR 059 第 3 期）：BetterGI 是插件带的外部程序，替你按键
-    let genshin = kotone_core::catalog::Caller::plugin("genshin");
-    let blocked = GAME_PROCESSES.iter().find_map(|exe| {
-        kotone_core::known_games::by_process(games, exe).filter(|p| {
-            matches!(
-                table.decide(
-                    &genshin,
-                    &Request::program_builtin(),
-                    Some(&Scope::game(&p.id))
-                ),
-                Decision::Deny { .. }
-            )
-        })
-    });
-    match blocked {
-        Some(game) => Err(format!(
-            "「{}」在「设置 → 权限」里设成了不允许自动化输入。BetterGI 会替你操作游戏的键盘鼠标，要先去「设置 → 权限」里打开“允许自动化输入”",
-            game.name
-        )),
-        None => Ok(()),
+/// 经 `kotone/desktop.open` 打开的一整行：`"<BetterGI.exe>" <参数…>`（程序带引号，宿主照引号拆出程序和参数）。参数照 Windows
+/// 命令行的规矩加引号（`CommandLineToArgvW` / .NET 的 `Environment.GetCommandLineArgs` 拆回来和原样一样）：有空格、制表符、
+/// 引号或者是空的才加；引号前面的反斜杠加倍、引号写成 `\"`。
+pub fn command(exe: &Path, args: &[String]) -> String {
+    let mut line = format!("\"{}\"", exe.display());
+    for arg in args {
+        line.push(' ');
+        line.push_str(&quote(arg));
     }
+    line
 }
 
-/// 真的启动（降权，见模块说明）：回进程号。
-pub fn spawn(exe: &Path, args: &[String]) -> Result<u32, String> {
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    kotone_platform_windows::detached::spawn_detached(exe, &args)
-        .map(|child| child.id())
-        .map_err(|e| format!("启动 BetterGI 失败：{e}"))
+fn quote(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+        return arg.to_string();
+    }
+    let mut out = String::from("\"");
+    let mut slashes = 0usize;
+    for c in arg.chars() {
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                out.push_str(&"\\".repeat(slashes * 2 + 1));
+                out.push('"');
+                slashes = 0;
+            }
+            c => {
+                out.push_str(&"\\".repeat(slashes));
+                out.push(c);
+                slashes = 0;
+            }
+        }
+    }
+    out.push_str(&"\\".repeat(slashes * 2));
+    out.push('"');
+    out
 }
 
 #[cfg(test)]
@@ -344,41 +340,25 @@ mod tests {
         assert_eq!(plan.display_name(&plans), "早上");
     }
 
-    /// “允许自动化输入”关着时拒绝；开着、游戏库认不出原神时照常。
+    /// 经宿主打开的一整行：程序带引号，参数照 Windows 规矩加引号（有空格的名字、带引号的名字拆回来一样）。
     #[test]
-    fn automation_input_follows_the_permission_table_row_of_genshin() {
-        // 照权限表（ADR 059 第 3 期以表为准）；游戏是游戏库认得的（ADR 069 第 4 期删了游戏配置）
-        let game = |id: &str, name: &str, exe: &str| KnownGame {
-            id: id.into(),
-            name: name.into(),
-            process_names: vec![exe.into()],
-            launch_path: String::new(),
-            icon: None,
-            needs_elevated_input: false,
-            exclusive_fullscreen: false,
-            chat_region: None,
-        };
-        let genshin = game("genshin", "原神", "YuanShen.exe");
-        let lol = game("lol", "League of Legends", "League of Legends.exe");
-        let allowed = |games: &[KnownGame], input: bool| {
-            let mut table = kotone_core::permissions::Table::default();
-            table.set_game(
-                "genshin",
-                "原神",
-                input,
-                kotone_core::permissions::Rule::Ask,
-            );
-            automation_allowed_in(&table.with_games(games), games)
-        };
-        assert!(allowed(std::slice::from_ref(&genshin), true).is_ok());
-        assert!(
-            allowed(std::slice::from_ref(&lol), false).is_ok(),
-            "游戏库认不出原神"
+    fn the_command_line_quotes_like_windows() {
+        let exe = Path::new("D:/Games/BetterGI/BetterGI.exe");
+        assert_eq!(
+            command(exe, &["startOneDragon".into(), "默认配置".into()]),
+            "\"D:/Games/BetterGI/BetterGI.exe\" startOneDragon 默认配置"
         );
-        let err = allowed(&[lol, genshin], false).unwrap_err();
-        assert!(
-            err.contains("允许自动化输入") && err.contains("原神"),
-            "{err}"
+        assert_eq!(
+            command(
+                exe,
+                &["--startGroups".into(), "锄地 晚上".into(), "钓鱼".into()]
+            ),
+            "\"D:/Games/BetterGI/BetterGI.exe\" --startGroups \"锄地 晚上\" 钓鱼"
         );
+        assert_eq!(command(exe, &[]), "\"D:/Games/BetterGI/BetterGI.exe\"");
+        assert_eq!(quote(""), "\"\"");
+        assert_eq!(quote("a\"b"), "\"a\\\"b\"");
+        assert_eq!(quote("a b\\"), "\"a b\\\\\"");
+        assert_eq!(quote("a\\b c"), "\"a\\b c\"");
     }
 }

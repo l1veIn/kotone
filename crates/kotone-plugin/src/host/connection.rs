@@ -32,12 +32,13 @@ use super::{CallError, Launch, Limits, Managed, Shared, SourceState, ToolOutcome
 use crate::bridge::{
     self, method, CompanionAudible, Cookie, DesktopOpenParams, Dirs, DownloadParams,
     DownloadResult, ElevatedRunParams, ElevatedRunResult, ElevatedTicket, EmitParams, EmitResult,
-    ErrorKind, Foreground, GameChatSendParams, HostInfo, InputKeyParams, InputToken,
-    InputTypeParams, InputWaitParams, KeyAction, MicrophoneState, ModelChatParams, ModelReply,
-    ModelStatus, PlayerStartedClearParams, ScreenOcrParams, ScreenTexts, SecretName,
-    SecretSetParams, SecretValue, SettingsInvalidParams, SettingsUpdateParams, SourceStatusParams,
-    StatePatchParams, StatePutParams, SynthesizeParams, Synthesized, VoiceStatus, WebWindowCookies,
-    WebWindowCookiesParams, WebWindowOpenParams, WebWindowState, WindowFocusParams,
+    ErrorKind, Foreground, GameChatSendParams, GameInputAllowed, GameInputAllowedParams, GameRef,
+    HostInfo, InputKeyParams, InputToken, InputTypeParams, InputWaitParams, KeyAction,
+    MicrophoneState, ModelChatParams, ModelReply, ModelStatus, PlayerStartedClearParams,
+    ScreenOcrParams, ScreenTexts, SecretName, SecretSetParams, SecretValue, SettingsInvalidParams,
+    SettingsUpdateParams, SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams,
+    Synthesized, VoiceStatus, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams,
+    WebWindowState, WindowFocusParams,
 };
 use crate::manifest::ResourceKind;
 use crate::state_writes::{Due, Offer, Write};
@@ -311,6 +312,36 @@ impl BridgeHandler {
             .map_err(|e| bridge_error(ErrorKind::Unavailable, e.to_string()))?
             .map_err(|why| bridge_error(ErrorKind::Unavailable, why))?;
         empty()
+    }
+
+    /// `game_input.allowed`（第 4 步 5a，ADR 068 原神启动 BetterGI）：问权限表这几个进程的游戏让不让替玩家输入。和
+    /// [`Self::desktop`] 一样只给 Kotone 自己带的插件、只在这个插件正有一次工具调用在进行时（第三方插件没有替玩家操作游戏的口子，
+    /// 问了也没用；后台循环里不需要）。只读：进程名照游戏库认、照权限表判，不按任何键。
+    fn game_input(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
+        if !self.managed.launch.builtin() {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "允不允许自动化输入这一版只给 Kotone 自己带的插件查",
+            ));
+        }
+        if !self.managed.in_tool_call() {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "允不允许自动化输入只能在工具调用里查（插件自己的后台循环里不行）",
+            ));
+        }
+        let p: GameInputAllowedParams = params(request)?;
+        let processes = bridge::game_input_processes(&p.processes)
+            .map_err(|why| bridge_error(ErrorKind::InvalidParams, why))?;
+        let blocked = self
+            .shared
+            .services
+            .game_input_blocked(self.id(), &processes)
+            .map_err(|why| bridge_error(ErrorKind::Unavailable, why))?;
+        reply(GameInputAllowed {
+            allowed: blocked.is_none(),
+            game: blocked.map(|(id, name)| GameRef { id, name }),
+        })
     }
 
     /// `elevated.run`（第 4 步 ADR 068：游戏语音装 VB-CABLE）：ADR 065“内置插件要做的提权操作由宿主弹 UAC”。和 [`Self::desktop`]
@@ -1003,6 +1034,7 @@ impl BridgeHandler {
             method::DOWNLOAD => self.download(&request).await,
             method::DESKTOP_OPEN | method::WINDOW_FOCUS => self.desktop(&request).await,
             method::ELEVATED_RUN | method::ELEVATED_TICKET => self.elevated(&request).await,
+            method::GAME_INPUT_ALLOWED => self.game_input(&request),
             method::VOICE_STATUS => reply(VoiceStatus {
                 can_synthesize: services.can_synthesize(self.id()),
             }),

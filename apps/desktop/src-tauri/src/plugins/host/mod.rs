@@ -125,6 +125,33 @@ fn plugin_enabled_in(settings: &kotone_core::settings::Settings, plugin: &str) -
     settings.plugin_enabled(plugin, by_default)
 }
 
+/// 这几个进程的游戏里有没有设成“不允许自动化输入”的（插件替玩家输入：权限表 `game:<id>` 那一行管 `program.input`，ADR 059 第 3 期
+/// 以表为准；和老原神插件自己查的一字不差，ADR 068 第 4 步 5a 挪到宿主）：进程名照游戏库认成游戏（认不出的不算，和本体一样当
+/// 允许），回第一个不让的（id，名字）。
+pub(crate) fn input_blocked_in(
+    table: &kotone_core::permissions::ScopedTable,
+    games: &[kotone_core::known_games::KnownGame],
+    plugin: &str,
+    processes: &[String],
+) -> Option<(String, String)> {
+    use kotone_core::permissions::{Decision, Request, Scope};
+    let caller = Caller::plugin(plugin);
+    processes.iter().find_map(|exe| {
+        kotone_core::known_games::by_process(games, exe)
+            .filter(|game| {
+                matches!(
+                    table.decide(
+                        &caller,
+                        &Request::program_builtin(),
+                        Some(&Scope::game(&game.id))
+                    ),
+                    Decision::Deny { .. }
+                )
+            })
+            .map(|game| (game.id.clone(), game.name.clone()))
+    })
+}
+
 impl Services for DesktopServices {
     fn source_enabled(&self, plugin: &str, source: &str) -> bool {
         let by_default = host()
@@ -224,8 +251,8 @@ impl Services for DesktopServices {
         })
     }
 
-    /// 内置插件（游戏库）打开游戏、启动器：和旧的 `game.launch` 同一处（Kotone 以管理员运行时交给桌面、以玩家的普通权限打开，
-    /// ADR 044 D2）。
+    /// 内置插件打开程序（游戏库打开游戏、启动器，原神插件启动 BetterGI）：和旧的 `game.launch` 同一处（Kotone 以管理员运行时
+    /// 交给桌面、以玩家的普通权限打开，ADR 044 D2）。打不开时的话不提是哪儿填的路径（几个插件共用）。
     fn desktop_open(&self, _plugin: &str, command: &str) -> Result<(), String> {
         kotone_platform_windows::game_window::launch(command)
     }
@@ -402,6 +429,22 @@ impl Services for DesktopServices {
             Decision::Allow => Ok(()),
             Decision::Ask { reason } | Decision::Deny { reason } => Err(reason),
         }
+    }
+
+    /// 这几个进程的游戏让不让这个插件替玩家输入（`kotone/game_input.allowed`，第 4 步 5a：原神插件启动 BetterGI 之前查）：
+    /// 照这一刻的权限表和游戏库（[`input_blocked_in`]）。
+    fn game_input_blocked(
+        &self,
+        plugin: &str,
+        processes: &[String],
+    ) -> Result<Option<(String, String)>, String> {
+        let games = kotone_core::known_games::games_or_library();
+        Ok(input_blocked_in(
+            &kotone_core::permissions::store::table(),
+            &games,
+            plugin,
+            processes,
+        ))
     }
 
     /// 麦克风在不在用：说话队列记着的“正在收音”（玩家按着呼叫键、说话键，通话里，自动化在听）。
@@ -891,6 +934,48 @@ mod music_marks_tests;
 mod tests {
     use super::*;
 
+    /// `kotone/game_input.allowed`（第 4 步 5a）：“允许自动化输入”关着时不让、带上这个游戏；开着、游戏库认不出这几个进程时照常。
+    /// 原样从原神插件的 `launch.rs` 挪来（`automation_input_follows_the_permission_table_row_of_genshin`，断言一条不少：插件搬上
+    /// 插件桥以后不能读权限表，改由宿主照同一张表判）。
+    #[test]
+    fn game_input_follows_the_permission_table_row_of_the_game() {
+        use kotone_core::known_games::KnownGame;
+        // 照权限表（ADR 059 第 3 期以表为准）；游戏是游戏库认得的（ADR 069 第 4 期删了游戏配置）
+        let game = |id: &str, name: &str, exe: &str| KnownGame {
+            id: id.into(),
+            name: name.into(),
+            process_names: vec![exe.into()],
+            launch_path: String::new(),
+            icon: None,
+            needs_elevated_input: false,
+            exclusive_fullscreen: false,
+            chat_region: None,
+        };
+        let processes = ["YuanShen.exe".to_string(), "GenshinImpact.exe".to_string()];
+        let genshin = game("genshin", "原神", "YuanShen.exe");
+        let lol = game("lol", "League of Legends", "League of Legends.exe");
+        let blocked = |games: &[KnownGame], input: bool| {
+            let mut table = kotone_core::permissions::Table::default();
+            table.set_game(
+                "genshin",
+                "原神",
+                input,
+                kotone_core::permissions::Rule::Ask,
+            );
+            input_blocked_in(&table.with_games(games), games, "genshin", &processes)
+        };
+        assert_eq!(blocked(std::slice::from_ref(&genshin), true), None);
+        assert_eq!(
+            blocked(std::slice::from_ref(&lol), false),
+            None,
+            "游戏库认不出原神"
+        );
+        assert_eq!(
+            blocked(&[lol, genshin], false),
+            Some(("genshin".to_string(), "原神".to_string()))
+        );
+    }
+
     /// ADR 072（第 4 步 4a）：网易云的登录凭据搬上桥以后照旧读写以前那个条目 `music:netease`（升级后不用重新登录），不另起一份
     /// `plugin:music:netease`；别的插件的凭据照宿主拼的名字存。用假凭据库，不碰玩家的。
     #[test]
@@ -935,8 +1020,17 @@ mod tests {
     fn builtin_plugins_on_the_new_host() {
         let plugins = builtin_plugins();
         let ids: Vec<&str> = plugins.iter().map(|(m, _)| m.id.as_str()).collect();
-        // 第 4 步 3b：游戏语音（ADR 068）也迁过来了；4a：网易云音乐
-        assert_eq!(ids, ["game-library", "voice-input", "game-voice", "music"]);
+        // 第 4 步 3b：游戏语音（ADR 068）也迁过来了；4a：网易云音乐；5a：原神
+        assert_eq!(
+            ids,
+            [
+                "game-library",
+                "voice-input",
+                "game-voice",
+                "music",
+                "genshin"
+            ]
+        );
         assert!(plugin_enabled_in(
             &kotone_core::settings::Settings::default(),
             "music"

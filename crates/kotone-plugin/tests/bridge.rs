@@ -85,6 +85,9 @@ struct TestServices {
     mic_in_use: Mutex<bool>,
     /// 副作用标了 `input` 的工具（全名）：插件只在调它们的时候能发到游戏聊天。
     input_tools: Mutex<Vec<String>>,
+    /// 权限表里设成“不允许自动化输入”的游戏（id，名字，进程名）；问过的进程名记下来。
+    input_blocked: Mutex<Option<(String, String, String)>>,
+    input_asked: Mutex<Vec<(String, Vec<String>)>>,
     /// 存着的设置（`plugins.<id>.settings` + `settingsVersion`；没存过是默认的：版本 0）。
     stored_settings: Mutex<StoredSettings>,
     /// 设置表单要重新读了几次。
@@ -159,6 +162,23 @@ impl Services for TestServices {
     }
     fn tool_types_into_games(&self, tool: &str) -> bool {
         self.input_tools.lock().unwrap().iter().any(|t| t == tool)
+    }
+    fn game_input_blocked(
+        &self,
+        plugin: &str,
+        processes: &[String],
+    ) -> Result<Option<(String, String)>, String> {
+        self.input_asked
+            .lock()
+            .unwrap()
+            .push((plugin.to_string(), processes.to_vec()));
+        Ok(self
+            .input_blocked
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|(_, _, exe)| processes.iter().any(|p| p.eq_ignore_ascii_case(exe)))
+            .map(|(id, name, _)| (id, name)))
     }
     fn microphone_in_use(&self) -> bool {
         *self.mic_in_use.lock().unwrap()
@@ -1586,6 +1606,47 @@ async fn services(transport: Transport) {
     rig.close().await;
 }
 both!(services);
+
+/// 允不允许自动化输入（`kotone/game_input.allowed`，第 4 步 5a 原神启动 BetterGI 之前查）：只给内置插件（进程内的）、只在工具调用里；
+/// 内置的交给宿主服务照权限表判（这里的服务：一个游戏设成不允许），进程名去掉首尾空白再交；参数不对回 `invalid_params`；第三方
+/// 回 `denied`、服务没被问到；插件自己的后台任务里（工具调用结束以后）回 `denied`。
+async fn game_input(transport: Transport) {
+    let rig = rig(transport);
+    let ask = |processes: Value| json!({"method": "kotone/game_input.allowed", "params": {"processes": processes}});
+    let builtin = matches!(transport, Transport::InProcess);
+    let out = rig.call("raw", ask(json!(["YuanShen.exe"]))).await;
+    if builtin {
+        assert_eq!(out, json!({"result": {"allowed": true}}), "{out}");
+        *rig.services.input_blocked.lock().unwrap() =
+            Some(("genshin".into(), "原神".into(), "YuanShen.exe".into()));
+        let out = rig
+            .call("raw", ask(json!(["GenshinImpact.exe", " yuanshen.exe "])))
+            .await;
+        assert_eq!(
+            out,
+            json!({"result": {"allowed": false, "game": {"id": "genshin", "name": "原神"}}}),
+            "{out}"
+        );
+        assert_eq!(
+            rig.services.input_asked.lock().unwrap().last().unwrap().1,
+            ["GenshinImpact.exe", "yuanshen.exe"]
+        );
+        for bad in [json!([]), json!(["C:\\Games\\YuanShen.exe"]), json!([" "])] {
+            let out = rig.call("raw", ask(bad.clone())).await;
+            assert_eq!(error_of(&out), Some("invalid_params"), "{bad}: {out}");
+        }
+    } else {
+        assert_eq!(error_of(&out), Some("denied"), "{out}");
+        assert!(rig.services.input_asked.lock().unwrap().is_empty());
+    }
+    let mut later = ask(json!(["YuanShen.exe"]));
+    later["laterMs"] = json!(50);
+    rig.call("raw", later).await;
+    rig.wait_log("raw later: kotone/game_input.allowed denied")
+        .await;
+    rig.close().await;
+}
+both!(game_input);
 
 // ---------------------------------------------------------------- 日志、目录、诊断、停下
 

@@ -11,11 +11,14 @@ R1. genshin.status finds the fake install, BetterGI not running, gives the webho
 R2. genshin.list lists the synthetic config / group / plan;
 R3. genshin.run {dragon, 默认配置} starts the fake exe with exactly `startOneDragon 默认配置` (unelevated start, ADR 044);
 R4. POST dragon.start / dragon.end (BetterGI's webhook JSON, with a fake screenshot) to the address → 200; a wrong token → 404;
-R5. genshin.status: the run is succeeded, by Kotone, with the right name; the push card "BetterGI 的运行" is in a
-    conversation file (one card, same key, updated to succeeded) — or the log says why it wasn't pushed;
+R5. genshin.status: the run is succeeded, by Kotone, with the right name; the card the plugin's bundled automation
+    “BetterGI 任务进度” posts (ui://genshin/cards/run, ADR 068; it replaced the old push “BetterGI 的运行”) is in a
+    conversation file (one card, same key = the run, updated in place to succeeded);
 R6. the event genshin.run_finished ran an automation (on {event genshin.run_finished, game genshin}). The game hub only takes
     events for a running game (ADR 036), so a renamed PING.EXE plays “YuanShen.exe” for this part (not the game);
-R7. with the genshin profile's allowAutomationInput off, genshin.run refuses (not_allowed) and nothing starts;
+R7. with 原神's row in the permission table set to no “允许自动化输入” (permissions.json games.genshin.automationInput,
+    ADR 059 phase 3; the old profiles/genshin.json is gone since ADR 069), genshin.run refuses (not_allowed) and nothing
+    starts. Kotone keeps the table in memory, so this part quits Kotone, edits the file and starts it again;
 R8. genshin.stop says there is no stop API (nothing is ended).
 usage: python -X utf8 -I scripts/manual-e2e/genshin_bgi_real.py   (after building target/debug/kotone.exe and the example)
 """
@@ -118,7 +121,11 @@ def post(url, body):
         return e.code
 
 
-def push_cards():
+RUN_CARD = "ui://genshin/cards/run"
+
+
+def run_cards():
+    """“BetterGI 任务进度”放的卡片（插件带的自动化的卡片和推送走同一条路：对话里一条 notice，push.card 是插件的页面）。"""
     cards = []
     for path in glob.glob(os.path.join(HOME, "**", "conversations", "*.json"), recursive=True):
         try:
@@ -128,9 +135,26 @@ def push_cards():
             continue
         for m in conv.get("messages", []):
             push = m.get("push") if isinstance(m, dict) else None
-            if push and push.get("plugin") == "genshin":
+            if push and (push.get("card") or {}).get("uri") == RUN_CARD:
                 cards.append(push)
     return cards
+
+
+def start_app():
+    return subprocess.Popen([EXE, "--background"], env=ENV)
+
+
+def quit_app(app):
+    try:
+        call("app.quit")
+    except Exception as e:  # noqa: BLE001
+        print("quit:", e)
+    for _ in range(15):
+        if app.poll() is not None:
+            return
+        time.sleep(1)
+    app.terminate()
+    app.wait(10)
 
 
 def main():
@@ -150,7 +174,7 @@ def main():
                    "assistant": {"hotkey": "", "callHotkeyDefaulted": True, "speechVolume": 0, "wake": {"enabled": False}},
                    "agent": {"permissions": {"mode": "allow-all", "rules": NO_INPUT}, "progressSpeech": False},
                    "plugins": {"genshin": {"enabled": True, "riskSeen": 1, "settings": {"path": BGI}}}}, f, ensure_ascii=False)
-    app = subprocess.Popen([EXE, "--background"], env=ENV)
+    app = start_app()
     try:
         status = wait_until(lambda: (lambda s: s if (s.get("content") or {}).get("status") == "ok" else None)(call("genshin.status")), 90)
         full = (status or {}).get("structuredContent") or status or {}
@@ -190,13 +214,18 @@ def main():
         run = wait_until(finished, 15) or {}
         check("R5: status shows the run succeeded, started by Kotone, named 默认配置",
               run.get("byKotone") is True and run.get("name") == "默认配置", json.dumps(run, ensure_ascii=False)[:200])
-        cards = wait_until(push_cards, 10) or []
+        def done_card():
+            cards = run_cards()
+            last = cards[-1] if cards else {}
+            return cards if ((last.get("card") or {}).get("data") or {}).get("status") == "succeeded" else None
+        cards = wait_until(done_card, 15) or run_cards()
         keys = {c.get("key") for c in cards}
         last = cards[-1] if cards else {}
-        state = (((last.get("card") or {}).get("structuredContent")) or {}).get("status")
-        check("R5: one “BetterGI 的运行” card in the chat, updated in place to succeeded",
-              len(keys) == 1 and state == "succeeded", f"{len(cards)} card message(s), keys {keys}, status {state}; "
-              f"log: {log_lines('push: genshin')}")
+        data = (last.get("card") or {}).get("data") or {}
+        check("R5: one “BetterGI 任务进度” card (ui://genshin/cards/run) in the chat, updated in place to succeeded",
+              len(keys) == 1 and data.get("status") == "succeeded" and data.get("key") == run.get("key"),
+              f"{len(cards)} card message(s), keys {keys}, status {data.get('status')}, summary {last.get('summary')!r}; "
+              f"log: {log_lines('genshin.run-progress')}")
 
         # 自动化：当 genshin.run_finished 的时候（程序只把名字写进运行记录，不出声、不操作窗口）
         saved = call("automation.save", {"name": "原神跑完了", "params": [{"name": "name", "type": "text"}],
@@ -225,12 +254,17 @@ def main():
         finally:
             game.kill()
 
-        profile = os.path.join(HOME, "profiles", "genshin.json")
-        with open(profile, encoding="utf-8") as f:
-            data = json.load(f)
-        data["allowAutomationInput"] = False
-        with open(profile, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        # 「设置 → 权限」里原神那一行关掉“允许自动化输入”：Kotone 把权限表记在内存里，先退出、改文件、再起
+        quit_app(app)
+        table_path = os.path.join(HOME, "permissions.json")
+        with open(table_path, encoding="utf-8") as f:
+            table = json.load(f)
+        row = table.setdefault("games", {}).setdefault("genshin", {"name": "原神"})
+        row["automationInput"] = False
+        with open(table_path, "w", encoding="utf-8") as f:
+            json.dump(table, f, ensure_ascii=False, indent=2)
+        app = start_app()
+        wait_until(lambda: (call("genshin.status").get("content") or {}).get("status") == "ok", 90)
         before = len(open(args_log, encoding="utf-8").read().strip().splitlines())
         refused = call("genshin.run", {"kind": "dragon"})
         refused = refused.get("content", refused)
@@ -242,13 +276,7 @@ def main():
         stop = stop.get("content", stop)
         check("R8: genshin.stop says there is no stop API", stop.get("status") == "no_stop_api", stop.get("text", ""))
     finally:
-        try:
-            call("app.quit")
-        except Exception as e:  # noqa: BLE001
-            print("quit:", e)
-        time.sleep(3)
-        if app.poll() is None:
-            app.terminate()
+        quit_app(app)
     failed = [name for name, ok in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} passed" + (f"; failed: {failed}" if failed else ""))
     return not failed

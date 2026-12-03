@@ -7,11 +7,11 @@
   import { Copy, FolderSearch, Play, RefreshCw, ScrollText, Square, Webhook } from "@lucide/svelte";
   import { m } from "$lib/paraglide/messages.js";
   import type { PluginPageProps } from "$lib/pluginUi";
-  import { listenPluginEvent, pluginEnabled, setPluginEnabled, sourceEnabled } from "$lib/plugins";
+  import { pluginEnabled, setPluginEnabled, sourceEnabled } from "$lib/plugins";
   import { openTarget } from "$lib/stores/navigation";
   import { errText, settingsStore, toast } from "$lib/stores/ui";
   import RunLine from "./RunLine.svelte";
-  import { genshinFillWebhook, genshinLists, genshinRun, genshinStatus, PLUGIN_ID, type GenshinLists, type GenshinStatus } from "./genshin";
+  import { genshinFillWebhook, genshinLists, genshinRun, genshinStatus, type GenshinLists, type GenshinStatus } from "./genshin";
   import { kindLabel, planStatusLabel } from "./labels";
 
   let { plugin, openSettings, embedded = false }: PluginPageProps & { embedded?: boolean } = $props();
@@ -47,9 +47,8 @@
   });
   onMount(() => {
     const timer = setInterval(() => { if (on && document.visibilityState === "visible") void refresh(); }, 5000);
-    let unlisten: (() => void) | null = null;
-    void listenPluginEvent(PLUGIN_ID, "runs", () => { if (on) void refresh(); }).then((u) => { unlisten = u; });
-    return () => { clearInterval(timer); unlisten?.(); };
+    // 以前还听推送“BetterGI 的运行”马上刷新；第 4 步 5a 推送拆成了事件和自带的自动化，这一页（5b 搬进插件）只每 5 秒读一次
+    return () => clearInterval(timer);
   });
 
   async function enable() {

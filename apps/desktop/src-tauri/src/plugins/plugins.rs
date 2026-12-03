@@ -50,7 +50,6 @@ pub fn registry() -> &'static [Arc<dyn Plugin>] {
         vec![
             Arc::new(kotone_plugin_lol::LolPlugin::new()) as Arc<dyn Plugin>,
             Arc::new(kotone_plugin_cs2::Cs2Plugin::new()),
-            Arc::new(kotone_plugin_genshin::GenshinPlugin::new()),
             Arc::new(kotone_plugin_interpreter::InterpreterPlugin),
         ]
     })
@@ -1774,6 +1773,9 @@ visible_to = ["page"]
             messages: &[],
             skills: &[],
             old_pages: &[],
+            shell_pages: &[],
+            needs: &[],
+            games: &[],
         }];
         let audiences = Audiences::of(&builtins);
         let plugin: Arc<dyn Plugin> = Arc::new(BridgePlugin::new(&builtins[0]));

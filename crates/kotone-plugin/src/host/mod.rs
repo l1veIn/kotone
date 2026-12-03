@@ -483,6 +483,17 @@ pub trait Services: Send + Sync + 'static {
         let _ = (plugin, command);
         Err("这里不能打开程序".into())
     }
+    /// 权限表里这几个进程的游戏让不让这个插件替玩家输入（`kotone/game_input.allowed`：游戏的“允许自动化输入”，只读；只给内置
+    /// 插件、只在工具调用里，桥那边先拦了）。进程名照游戏库认成游戏，认不出的不算。回第一个设成“不允许”的游戏（id，名字），
+    /// 都让是 None；查不了回原因。
+    fn game_input_blocked(
+        &self,
+        plugin: &str,
+        processes: &[String],
+    ) -> Result<Option<(String, String)>, String> {
+        let _ = (plugin, processes);
+        Err("这里查不了允不允许自动化输入".into())
+    }
     /// 以管理员身份运行一个程序、等它结束（`kotone/elevated.run`，Windows 弹一次 UAC；只给内置插件、只在工具调用里，程序在插件
     /// 自己的目录里，桥那边先拦了）：回退出码；玩家没允许、到了 `timeout` 还没结束回原因。在阻塞线程上调。
     fn run_elevated(

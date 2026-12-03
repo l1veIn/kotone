@@ -56,6 +56,19 @@ pub struct Builtin {
     /// `ui://kotone/game-voice/home` → `ui://game-voice/home`）。她的 `ui.open`、热键（“打开页面”升级成的自动化）、以前对话里的卡片
     /// 记着旧地址：`ui.open` 照它改（[`moved_page`]），界面照 `plugins_list` 的 `bridge.oldPages` 改。
     pub old_pages: &'static [(&'static str, &'static str)],
+    /// 还在外壳里（Svelte，`plugins/<id>/ui/`）的页面：（地址，标题，要哪些数据开关开着）。搬上插件桥、界面还没搬进插件的那一期
+    /// （第 4 步 5a 原神的首页 `ui://kotone/genshin/home`，和 4a 网易云的音乐页一样）她的 `ui.open`、“打开页面”的热键、插件页
+    /// 照旧打得开：合成的老清单里照列（[`BridgePlugin::new`]）。界面搬进插件时删掉、改记 [`Builtin::old_pages`]。
+    pub shell_pages: &'static [(&'static str, &'static str, &'static [&'static str])],
+    /// 工具 → 要哪些数据开关（清单 `[[sources]]` 的 id）开着（老工具说明的 `needs`）：开关关着时她、自动化、外部 Agent 的清单里
+    /// 没有它，调了回 `{status: "disabled"}`（和搬上桥以前插件自己回的一样，[`BridgePlugin`]）。新清单的工具没有 `needs`
+    /// （事件、页面才有），搬上来以前就有的照旧写在这里。
+    pub needs: &'static [(&'static str, &'static [&'static str])],
+    /// 关联的游戏（游戏 id，插件 crate 自己给，外壳不写游戏 id）：搬上桥以前老清单的 `games`。合成的老清单照列
+    /// （[`BridgePlugin::new`]）——插件信息里“对应的游戏”、自动化页按游戏分组、开局 / 退出游戏复位哪些命名空间、`ask()` 按局
+    /// 计数（ADR 075“按插件清单的 games 认”）都照它。新清单只有 `[activation] on_game` 写游戏，不是按游戏启动的（原神
+    /// `always`，第 4 步 5a）在这里补上；按游戏启动的那几个游戏也算（合成时并进来）。
+    pub games: &'static [&'static str],
 }
 
 /// 内置插件“带的自动化记成实例以后、给新实例绑默认键以前”要做的事：外壳、自动化库 → 不要绑新装默认键的实例
@@ -119,6 +132,9 @@ pub const BUILTINS: &[Builtin] = &[
         messages: kotone_plugin_game_library::MESSAGES,
         skills: kotone_plugin_game_library::SKILLS,
         old_pages: &[],
+        shell_pages: &[],
+        needs: &[],
+        games: &[],
     },
     // 语音输入（ADR 070）：文字处理和识别记录（以前本体的 postprocess.* / history.*），自带“语音输入”那条自动化（第 2 期）
     Builtin {
@@ -163,6 +179,9 @@ pub const BUILTINS: &[Builtin] = &[
         messages: kotone_plugin_voice_input::MESSAGES,
         skills: kotone_plugin_voice_input::SKILLS,
         old_pages: &[],
+        shell_pages: &[],
+        needs: &[],
+        games: &[],
     },
     // 游戏语音（ADR 020 / 068，第 4 步 3b 从老插件表搬上来）：虚拟麦克风 VB-CABLE、转发、入口 game_voice.say 的方法
     Builtin {
@@ -197,6 +216,9 @@ pub const BUILTINS: &[Builtin] = &[
         skills: kotone_plugin_game_voice::SKILLS,
         // 3c 以前的首页、“她对队友说了”页面（外壳里的 Svelte）
         old_pages: kotone_plugin_game_voice::OLD_PAGES,
+        shell_pages: &[],
+        needs: &[],
+        games: &[],
     },
     // 网易云音乐（ADR 034 / 038 / 068，第 4 步 4a 从老插件表搬上来）：她的 music.player（以前叫 music）、音乐页的 music.*、
     // 登录过期的事件和自带的“登录过期提醒”
@@ -238,6 +260,67 @@ pub const BUILTINS: &[Builtin] = &[
         // 以前推送的“登录过期”卡片（ui://kotone/music/login）→ 插件的卡片；音乐页（ui://kotone/music/home，4b 搬进插件）→
         // 插件的音乐页
         old_pages: kotone_plugin_music::OLD_PAGES,
+        shell_pages: &[],
+        needs: &[],
+        games: &[],
+    },
+    // 原神（ADR 047 第 3 期 / 068，第 4 步 5a 从老插件表搬上来）：驱动玩家装的 BetterGI，事件和自带的“BetterGI 任务进度”
+    Builtin {
+        manifest: kotone_plugin_genshin::MANIFEST,
+        server: kotone_plugin_genshin::server,
+        // 和以前的 genshin.* 逐格一样：run 启动 BetterGI、BetterGI 替玩家操作原神的键鼠（要确认）。只给页面的“一键填好”改的是
+        // BetterGI 的配置文件：以前没标；新清单写的是 `effect = "local"`（不是只读），档位要有标记对得上，照实标 writes-files
+        // （页面上玩家点的不进询问规则，她、自动化、外部 Agent 都调不了它：玩家看到的不变）。卸载时的 cleanup 改回它（谁都
+        // 不给，不进老表）
+        side_effects: &[
+            (
+                kotone_plugin_genshin::TOOL_RUN,
+                &["launches-program", "sends-game-input"],
+            ),
+            (kotone_plugin_genshin::TOOL_WEBHOOK, &["writes-files"]),
+            (kotone_plugin_genshin::TOOL_CLEANUP, &["writes-files"]),
+        ],
+        data_egress: &[],
+        // 以前给她的 genshin.* 都马上返回、进主会话；只给页面的“一键填好”以前没标马上返回（不进主会话，照旧）
+        background_only: &[kotone_plugin_genshin::TOOL_WEBHOOK],
+        // 日志、名字是 BetterGI / 玩家写的字（和以前的 genshin.status 一样）
+        untrusted: &[kotone_plugin_genshin::TOOL_STATUS],
+        // 以前的老清单 enabled_by_default = false（要玩家自己装了 BetterGI）
+        enabled_by_default: false,
+        // BetterGI 任务进度（以前的 runs 推送）
+        automations: kotone_plugin_genshin::AUTOMATIONS,
+        messages: kotone_plugin_genshin::MESSAGES,
+        skills: kotone_plugin_genshin::SKILLS,
+        // 以前推送的“BetterGI 的运行”卡片（ui://kotone/genshin/run）→ 插件的卡片
+        old_pages: kotone_plugin_genshin::OLD_PAGES,
+        // 首页 5a 还是外壳里的 Svelte（地址没变）：她 `ui.open`、热键照旧打得开（5b 搬进插件时删）
+        shell_pages: kotone_plugin_genshin::SHELL_PAGES,
+        // 以前每个 genshin.* 都要“驱动 BetterGI”开着（老工具说明的 needs）
+        needs: &[
+            (
+                kotone_plugin_genshin::TOOL_LIST,
+                &[kotone_plugin_genshin::SOURCE],
+            ),
+            (
+                kotone_plugin_genshin::TOOL_STATUS,
+                &[kotone_plugin_genshin::SOURCE],
+            ),
+            (
+                kotone_plugin_genshin::TOOL_RUN,
+                &[kotone_plugin_genshin::SOURCE],
+            ),
+            (
+                kotone_plugin_genshin::TOOL_STOP,
+                &[kotone_plugin_genshin::SOURCE],
+            ),
+            (
+                kotone_plugin_genshin::TOOL_WEBHOOK,
+                &[kotone_plugin_genshin::SOURCE],
+            ),
+        ],
+        // 以前的老清单 games = ["genshin"]：插件信息“对应原神”、自动化页按原神分组、原神退出时复位它的状态表、ask() 按局计数
+        // （5a 审查：搬上桥时丢了）
+        games: kotone_plugin_genshin::GAMES,
     },
 ];
 
@@ -433,21 +516,53 @@ pub fn adapters() -> &'static [Arc<dyn Plugin>] {
 pub struct BridgePlugin {
     manifest: kotone_plugin_api::Manifest,
     tools: Vec<ToolSpec>,
+    /// [`Builtin::needs`]：调工具前查开关。
+    needs: &'static [(&'static str, &'static [&'static str])],
 }
 
 impl BridgePlugin {
     pub(crate) fn new(builtin: &Builtin) -> Self {
         let bridge = parse(builtin);
+        // 关联的游戏：内置表补的（老清单的 `games`）加上按游戏启动的（`[activation] on_game`）
+        let mut games: Vec<String> = builtin.games.iter().map(|g| g.to_string()).collect();
+        if let Some(kotone_plugin::manifest::Start::OnGame(on_game)) = bridge.start() {
+            games.extend(
+                on_game
+                    .into_iter()
+                    .filter(|g| !builtin.games.contains(&g.as_str())),
+            );
+        }
         let manifest = serde_json::from_value(json!({
             "id": bridge.id,
             "name": bridge.name,
             "description": bridge.description,
             "enabled_by_default": builtin.enabled_by_default,
+            "games": games,
             // 一句概览（插件页、工具清单用）；技能（`skills/`）另走 `kotone_agent::plugin_skills`（[`skills`]）
             "agent": AgentText {
                 overview: format!("{}：{}", bridge.name, bridge.description),
                 rule: String::new(),
             },
+            // 数据开关（风险说明在上面，插件页“风险和许可”弹窗照它）、许可：照新清单（ADR 065 / 043 D8）。老表的开关、工具和
+            // 页面的 `needs`、事件的“为什么不会发生”都照它认
+            "sources": bridge.sources.iter().map(|s| json!({
+                "id": s.id,
+                "name": s.name,
+                "description": s.description,
+                "enabled_by_default": s.enabled_by_default,
+                "risk": s.risk,
+            })).collect::<Vec<_>>(),
+            "notices": bridge.notices.iter().map(|n| json!({
+                "id": n.id,
+                "title": n.title,
+                "body": n.body,
+                "links": n.links,
+            })).collect::<Vec<_>>(),
+            "pages": builtin.shell_pages.iter().map(|(uri, title, needs)| json!({
+                "uri": uri,
+                "title": title,
+                "needs": needs,
+            })).collect::<Vec<_>>(),
         }))
         .expect("合成的清单字段都对");
         // 谁都不给的工具（`visible_to = []`，例如宿主自己问的热词）不进老表
@@ -457,7 +572,30 @@ impl BridgePlugin {
             .filter(|tool| !tool.visible_to.is_empty())
             .map(|tool| tool_spec(builtin, tool))
             .collect();
-        Self { manifest, tools }
+        Self {
+            manifest,
+            tools,
+            needs: builtin.needs,
+        }
+    }
+}
+
+impl BridgePlugin {
+    /// 工具要的数据开关（[`Builtin::needs`]）有关着的：回 `{status: "disabled", text: "<插件>的“<开关>”关着"}`（搬上桥以前插件
+    /// 自己回的那一句）；都开着 None。
+    fn source_off(&self, tool: &str, on: impl Fn(&str) -> bool) -> Option<ToolResult> {
+        let (_, needs) = self.needs.iter().find(|(name, _)| *name == tool)?;
+        let off = needs.iter().find(|s| !on(s))?;
+        let source = self
+            .manifest
+            .sources
+            .iter()
+            .find(|s| s.id == *off)
+            .map_or(*off, |s| s.name.as_str());
+        Some(ToolResult::content(json!({
+            "status": "disabled",
+            "text": format!("{}插件的“{source}”关着", self.manifest.name),
+        })))
     }
 }
 
@@ -471,6 +609,9 @@ fn tool_spec(builtin: &Builtin, tool: &kotone_plugin::manifest::Tool) -> ToolSpe
         .map_or(&[][..], |(_, effects)| *effects);
     let mut spec = ToolSpec::new(&tool.name, &tool.description, tool.input_schema.clone())
         .side_effects(effects);
+    if let Some((_, needs)) = builtin.needs.iter().find(|(name, _)| *name == tool.name) {
+        spec = spec.needs(needs);
+    }
     if builtin.data_egress.contains(&tool.name.as_str()) {
         spec = spec.data_egress("connection-dependent");
     }
@@ -555,6 +696,10 @@ impl Plugin for BridgePlugin {
         arguments: &'a Value,
     ) -> BoxFuture<'a, Result<ToolResult, String>> {
         Box::pin(async move {
+            // 要的数据开关关着（一段对话里她的工具清单不变，开关可能中途关了）：和搬上桥以前插件自己回的一样，不叫插件
+            if let Some(off) = self.source_off(tool, |s| _host.source_enabled(s)) {
+                return Ok(off);
+            }
             let host = super::host().ok_or("插件桥还没起来")?;
             call_on(
                 host,
@@ -604,8 +749,13 @@ impl Plugin for BridgePlugin {
 }
 
 #[cfg(test)]
+#[path = "genshin_tests.rs"]
+mod genshin_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use kotone_core::catalog::Effect as Tier;
     use kotone_plugin::manifest::Effect;
 
     /// 插件经桥发到游戏聊天只在副作用标了 `input` 的工具调用里（ADR 070 第 2 期审查后）：语音输入只有重发是；处理一句、记下
@@ -622,6 +772,26 @@ mod tests {
         ] {
             assert!(!types_into_games(tool), "{tool}");
         }
+    }
+
+    /// 搬上插件桥以前就带着不止一个副作用标记的工具（老表逐格照旧，第 4 步 5a）：（工具，[（标记，它在能力目录里的档位）]，最后
+    /// 一个是定档位的那个、和清单的 `effect` 一样，前面的正好低一档）。原神的 genshin.run：启动 BetterGI（开程序，动本机）、
+    /// BetterGI 替玩家操作原神的键鼠（游戏输入，游戏）——档位是“游戏”，开程序那个标记是“动本机”。别的工具照旧一个标记、和档位
+    /// 一样。
+    const MORE_THAN_ONE_MARKER: &[(&str, &[(&str, Tier)])] = &[(
+        kotone_plugin_genshin::TOOL_RUN,
+        &[
+            ("launches-program", Tier::Local),
+            ("sends-game-input", Tier::Game),
+        ],
+    )];
+
+    /// 能力目录的档位从低到高第几档（`Read` 0、`Local` 1、`Game` 2、`External` 3）。
+    fn tier(effect: Tier) -> usize {
+        [Tier::Read, Tier::Local, Tier::Game, Tier::External]
+            .iter()
+            .position(|e| *e == effect)
+            .expect("四档之一")
     }
 
     /// 每个内置插件的清单按内置插件查没有错误；不是只读的工具都写了副作用标记，标记能力目录都认得、档位和清单的 `effect`
@@ -671,6 +841,28 @@ mod tests {
                     "{} 没写副作用标记",
                     tool.name
                 );
+                // 搬上桥以前就带着两个标记的（逐格照旧，[`MORE_THAN_ONE_MARKER`]）：标记一字不差，每个标记的档位照表，
+                // 最后一个和清单的档位一样、前面的正好低一档
+                if let Some((_, marked)) = MORE_THAN_ONE_MARKER
+                    .iter()
+                    .find(|(name, _)| *name == tool.name)
+                {
+                    let labels: Vec<&str> = marked.iter().map(|(label, _)| *label).collect();
+                    assert_eq!(spec.side_effects, labels, "{}", tool.name);
+                    let (top, below) = marked.split_last().expect("不止一个");
+                    assert_eq!(top.1.as_str(), tool.effect.as_str(), "{}", tool.name);
+                    for (label, want) in marked.iter() {
+                        let (_, effect) = EFFECT_OF
+                            .iter()
+                            .find(|(l, _)| l == label)
+                            .unwrap_or_else(|| panic!("{}：能力目录不认得 {label}", tool.name));
+                        assert_eq!(effect, want, "{}：{label}", tool.name);
+                    }
+                    for (label, effect) in below {
+                        assert_eq!(tier(*effect) + 1, tier(top.1), "{}：{label}", tool.name);
+                    }
+                    continue;
+                }
                 for label in &spec.side_effects {
                     let (_, effect) = EFFECT_OF
                         .iter()
@@ -944,12 +1136,14 @@ mod tests {
     #[test]
     fn builtins_keep_their_old_default_switch() {
         // 语音输入（ADR 070 第 1 期）：以前是本体的文字处理、识别记录（一直都在），迁过来也开着；游戏语音（第 4 步 3b）老清单是
-        // 关，迁过来也关；网易云音乐（第 4 步 4a）老清单是开，迁过来也开
+        // 关，迁过来也关；网易云音乐（第 4 步 4a）老清单是开，迁过来也开；原神（第 4 步 5a）老清单是关，迁过来也关
         let expected: &[(&str, bool)] = &[
             ("game-library", true),
             ("voice-input", true),
             ("game-voice", false),
             ("music", true),
+            // 原神（第 4 步 5a）老清单是关（要玩家自己装了 BetterGI），迁过来也关
+            ("genshin", false),
         ];
         let actual: Vec<(String, bool)> = BUILTINS
             .iter()
@@ -1041,6 +1235,16 @@ mod tests {
         );
         settings.plugins.entry("music".into()).or_default().enabled = Some(false);
         assert!(names(&settings).is_empty());
+        // 原神（第 4 步 5a）默认关：开了才有它的技能（以前清单 [agent] 的那条规矩）
+        settings
+            .plugins
+            .entry("genshin".into())
+            .or_default()
+            .enabled = Some(true);
+        assert_eq!(
+            names(&settings),
+            [("genshin".to_string(), "genshin".to_string())]
+        );
 
         let library = describe(find("game-library").unwrap());
         assert_eq!(library["i18n"]["default"], "zh-CN");

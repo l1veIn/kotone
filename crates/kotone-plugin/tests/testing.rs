@@ -865,6 +865,75 @@ async fn desktop_only_inside_a_tool_call() {
     host.close().await;
 }
 
+/// 允不允许自动化输入（`kotone/game_input.allowed`，第 4 步 5a）：和 Kotone 一样只给内置插件、只在工具调用里；照
+/// `Fake::input_blocked` 回（进程名大小写不敏感），参数和 Kotone 同一份规矩；后台循环里、第三方回 `denied`。
+#[tokio::test]
+async fn game_input_is_asked_only_inside_a_tool_call() {
+    let background = server().on_start(|bridge| async move {
+        let asked = bridge.game_input_allowed(&["YuanShen.exe"]).await;
+        let kind = match asked {
+            Ok(_) => "ok",
+            Err(e) => e.kind.map_or("other", |k| k.name()),
+        };
+        bridge.log(LogLevel::Warning, format!("后台：{kind}")).await;
+    });
+    let host = FakeHost::start_with(
+        background,
+        Fake {
+            builtin: true,
+            input_blocked: vec![(
+                "genshin".into(),
+                "原神".into(),
+                vec!["YuanShen.exe".into(), "GenshinImpact.exe".into()],
+            )],
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let start = Instant::now();
+    while host.logs().is_empty() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "等不到后台的日志"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(host.logs()[0].message, "后台：denied");
+    let ask = |processes: Value| json!({"processes": processes});
+    let out = bridge_call(
+        &host,
+        method::GAME_INPUT_ALLOWED,
+        ask(json!(["yuanshen.exe"])),
+    )
+    .await;
+    assert_eq!(
+        out,
+        json!({"ok": {"allowed": false, "game": {"id": "genshin", "name": "原神"}}}),
+        "{out}"
+    );
+    let out = bridge_call(
+        &host,
+        method::GAME_INPUT_ALLOWED,
+        ask(json!(["League of Legends.exe"])),
+    )
+    .await;
+    assert_eq!(out, json!({"ok": {"allowed": true}}), "{out}");
+    let out = bridge_call(&host, method::GAME_INPUT_ALLOWED, ask(json!([]))).await;
+    assert_eq!(out, json!({"error": "invalid_params"}), "{out}");
+    host.close().await;
+    // 第三方：工具调用里也不让
+    let host = FakeHost::start(server()).await.unwrap();
+    let out = bridge_call(
+        &host,
+        method::GAME_INPUT_ALLOWED,
+        ask(json!(["YuanShen.exe"])),
+    )
+    .await;
+    assert_eq!(out, json!({"error": "denied"}), "{out}");
+    host.close().await;
+}
+
 /// 提权票据（`kotone/elevated.ticket`，第 4 步 3b 审查 2）：工具调用里拿一张交给后台任务，工具先回了以后后台任务带着它请宿主
 /// 以管理员身份运行照样放行；不带票据的被拒（不在工具调用里）；同一张用第二次被拒（一次性）；后台循环里拿不到票据。和 Kotone
 /// 一样。

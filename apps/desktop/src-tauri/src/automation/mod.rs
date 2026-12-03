@@ -1949,6 +1949,8 @@ mod computer_record;
 #[cfg(test)]
 mod game_voice_tests;
 #[cfg(test)]
+mod genshin_tests;
+#[cfg(test)]
 mod match_recap_tests;
 #[cfg(test)]
 mod music_tests;

@@ -58,13 +58,13 @@ use tokio_util::sync::CancellationToken;
 use crate::bridge::{
     self, method, notification, BridgeError, CompanionAudible, DesktopOpenParams, Dirs,
     DownloadParams, DownloadResult, ElevatedRunParams, ElevatedRunResult, ElevatedTicket,
-    EmitParams, EmitResult, EntryMeta, ErrorKind, Foreground, GameChatSendParams, HostInfo,
-    InputKeyParams, InputToken, InputTypeParams, InputWaitParams, KeyAction, MicrophoneState,
-    MigrateParams, MigrateResult, ModelChatParams, ModelReply, ModelStatus, SecretName,
-    SecretSetParams, SecretValue, SettingsChanged, SettingsInvalidParams, SettingsTestMeta,
-    SettingsValues, SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams,
-    Synthesized, VoiceStatus, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams,
-    WebWindowState, WindowFocusParams,
+    EmitParams, EmitResult, EntryMeta, ErrorKind, Foreground, GameChatSendParams, GameInputAllowed,
+    GameInputAllowedParams, HostInfo, InputKeyParams, InputToken, InputTypeParams, InputWaitParams,
+    KeyAction, MicrophoneState, MigrateParams, MigrateResult, ModelChatParams, ModelReply,
+    ModelStatus, SecretName, SecretSetParams, SecretValue, SettingsChanged, SettingsInvalidParams,
+    SettingsTestMeta, SettingsValues, SourceStatusParams, StatePatchParams, StatePutParams,
+    SynthesizeParams, Synthesized, VoiceStatus, WebWindowCookies, WebWindowCookiesParams,
+    WebWindowOpenParams, WebWindowState, WindowFocusParams,
 };
 use crate::{Effect, Manifest, MANIFEST_URI};
 
@@ -1165,6 +1165,22 @@ impl Bridge {
         )
         .await
         .map(drop)
+    }
+
+    /// 问权限表：替玩家往这几个进程的游戏里输入（键盘鼠标）让不让（`kotone/game_input.allowed`：游戏的“允许自动化输入”；进程名由
+    /// Kotone 照游戏库认成游戏，认不出的当允许）。只读。这一版只给 Kotone 自己带的插件、只在工具调用里（第三方、后台循环里回
+    /// `denied`）。
+    pub async fn game_input_allowed(
+        &self,
+        processes: &[&str],
+    ) -> Result<GameInputAllowed, BridgeError> {
+        self.call(
+            method::GAME_INPUT_ALLOWED,
+            GameInputAllowedParams {
+                processes: processes.iter().map(|p| p.to_string()).collect(),
+            },
+        )
+        .await
     }
 
     /// 以管理员身份运行自己目录里的一个程序（`data/…` / `cache/…` 里的 `.exe`）、等它结束，回退出码（`kotone/elevated.run`：

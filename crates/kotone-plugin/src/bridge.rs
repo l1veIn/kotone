@@ -163,6 +163,11 @@ pub mod method {
     /// 去掉“玩家开的”标记（ADR 062；标上见 [`super::PLAYER_STARTED_META`]）：[`super::PlayerStartedClearParams`] → `{}`。
     /// 第 4 步 4a（ADR 068，网易云放歌：放完了、暂停了、停了）加的，**只给 Kotone 自己带的插件**，随时都行（不要在工具调用里）。
     pub const PLAYER_STARTED_CLEAR: &str = "kotone/player_started.clear";
+    /// 问权限表：这个插件替玩家往这几个进程的游戏里输入（键盘鼠标）让不让（游戏的“允许自动化输入”，ADR 059 / 060 的同一套权限：
+    /// 插件 × `program.input` × 这个游戏）：[`super::GameInputAllowedParams`] → [`super::GameInputAllowed`]。只读，不按任何键。
+    /// 进程名由宿主照游戏库认成游戏（认不出的不算：和本体一样当允许）。第 4 步 5a（ADR 068，原神插件启动 BetterGI 之前查、插件页
+    /// 写“不允许”）加的，**只给 Kotone 自己带的插件、只在工具调用里**（第三方回 `denied`，插件自己的后台循环里也回 `denied`）。
+    pub const GAME_INPUT_ALLOWED: &str = "kotone/game_input.allowed";
 
     /// 全部（宿主认的就这些）。
     pub const ALL: [&str; 22] = [
@@ -549,6 +554,57 @@ pub struct DesktopOpenParams {
     /// 要打开的：程序路径（以引号开头时引号里是程序、后面是参数，例如 `"C:\Riot\RiotClientServices.exe" --launch-product=x`）、
     /// 快捷方式，或启动器链接（`steam://rungameid/570`）。工作目录是程序所在的文件夹。
     pub command: String,
+}
+
+/// `kotone/game_input.allowed` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GameInputAllowedParams {
+    /// 游戏的进程名（`YuanShen.exe` 这样，不带路径；1 到 [`GAME_INPUT_PROCESSES_MAX`] 个）。宿主照游戏库认成游戏，再照权限表里
+    /// 那个游戏的“允许自动化输入”判。
+    pub processes: Vec<String>,
+}
+
+/// [`GameInputAllowedParams::processes`] 最多几个。
+pub const GAME_INPUT_PROCESSES_MAX: usize = 8;
+
+/// `kotone/game_input.allowed` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameInputAllowed {
+    /// 让不让（这几个进程认出来的游戏没有一个设成“不允许自动化输入”；游戏库认不出的不算）。
+    pub allowed: bool,
+    /// 不让的时候：是哪个游戏（游戏库里的 id 和名字，写给玩家看“去「设置 → 权限」里打开”用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<GameRef>,
+}
+
+/// 查 [`GameInputAllowedParams::processes`]（Kotone 和假宿主同一份规矩）：1 到 [`GAME_INPUT_PROCESSES_MAX`] 个，每个是不带路径的
+/// 进程名（不空、最多 64 字、没有 `\` `/` `:`）。回去掉首尾空白的进程名。
+pub fn game_input_processes(processes: &[String]) -> Result<Vec<String>, String> {
+    if processes.is_empty() || processes.len() > GAME_INPUT_PROCESSES_MAX {
+        return Err(format!(
+            "processes 要写 1 到 {GAME_INPUT_PROCESSES_MAX} 个进程名"
+        ));
+    }
+    processes
+        .iter()
+        .map(|p| {
+            let p = p.trim();
+            if p.is_empty() || p.chars().count() > 64 || p.contains(['\\', '/', ':']) {
+                Err(format!("进程名要是不带路径的文件名（最多 64 字）：{p:?}"))
+            } else {
+                Ok(p.to_string())
+            }
+        })
+        .collect()
+}
+
+/// 游戏库里的一个游戏（id 和给玩家看的名字）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameRef {
+    pub id: String,
+    pub name: String,
 }
 
 /// `kotone/model.chat` 里的一条消息。

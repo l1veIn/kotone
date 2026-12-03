@@ -1,4 +1,4 @@
-//! BetterGI 的运行：推送“BetterGI 的运行”卡片、报事件给自动化（ADR 043 D4、D5、D11；ADR 047 第 3 期）。纯逻辑，测试直接调。
+//! BetterGI 的运行：报事件给自动化（ADR 043 D11；ADR 047 第 3 期；ADR 068“推送怎么拆”）。纯逻辑，测试直接调。
 //!
 //! 两个来源：
 //!
@@ -8,29 +8,32 @@
 //!   取消时 BetterGI 不发 `group.end`。
 //! - **计划**（Pulonia）：BetterGI 不为计划发通知，Kotone 启动的计划由插件看它的运行记录（`history/<计划 ID>/`）。
 //!
-//! 一次运行一张卡片（key `run:<开始的毫秒>`）：Kotone 启动时就发（“正在启动”），收到开始原地改成“正在跑”，跑完 / 出错原地更新
-//! 并给她留一句（`note`），同时报 `genshin.run_finished` / `genshin.run_failed`。15 分钟没收到开始的通知、或者跑了 12 小时还没
-//! 结束，就当“不知道结果”收起（多半是 Webhook 没指向 Kotone）。
+//! 一次运行一个 key（`run:<开始的毫秒>`）。以前插件自己推“BetterGI 的运行”卡片；第 4 步 5a 起插件只报事件（每一件都带着这次运行的
+//! 全部数据 `run`），卡片由自带的自动化“BetterGI 任务进度”（`automations/run-progress.luau`）照事件放、照 key 原地更新：
 //!
-//! 卡片里的数据（页面 `ui://kotone/genshin/run`，`plugins/genshin/ui/RunCard.svelte` 照它画）就是 [`Run`]（camelCase）。
+//! - `genshin.run_started`：另起了一次（Kotone 启动时“正在启动”；玩家在 BetterGI 里点的，收到开始的通知时“正在跑”）；
+//! - `genshin.run_updated`：中间变了（开始跑、跑到哪个配置组、中途报错），或者等太久当“不知道结果”收起（`timeout`）；
+//! - `genshin.run_finished` / `genshin.run_failed`：跑完 / 出错。15 分钟没收到开始的通知、或者跑了 12 小时还没结束，就当“不知道
+//!   结果”收起（多半是 Webhook 没指向 Kotone），不报跑完 / 出错（自动化只认真的跑完 / 出错）。
+//!
+//! 事件只带事实（是什么、现在怎样、BetterGI 的原话、等太久的是哪一种）：给她的那一句是自动化照这些拼的，写在
+//! `run-progress.luau` 里，玩家看得到、改得了（ADR 068“每条自动化的说法写在 .luau 里”“插件只给事实”；5a 审查以前插件在这里拼好
+//! 一句 `note`）。卡片里的数据（`app/cards/run.html` 照它画）就是 [`Run`]（camelCase）。
 
 use std::collections::VecDeque;
 
-use kotone_plugin_api::{Push, PushCard};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::bgi::{clean, first_line, PlanRun};
 
-/// 清单 `[[pushes]]` 的 id。
-pub const PUSH_RUNS: &str = "runs";
-/// 卡片的页面（清单 `[[pages]]`）。
-pub const PAGE_RUN: &str = "ui://kotone/genshin/run";
-/// 卡片的名字（和清单里这条推送的 title 一样，测试查）。
-pub const TITLE: &str = "BetterGI 的运行";
+/// 另起了一次运行。
+pub const EVENT_STARTED: &str = "genshin.run_started";
+/// 一次运行中间变了，或者当“不知道结果”收起。
+pub const EVENT_UPDATED: &str = "genshin.run_updated";
 pub const EVENT_FINISHED: &str = "genshin.run_finished";
 pub const EVENT_FAILED: &str = "genshin.run_failed";
-/// 事件报在哪个游戏上（游戏配置 id）。
+/// 事件报在哪个游戏上（游戏库的游戏 id；插件自己的事，宿主不认游戏 id）。
 pub const GAME: &str = "genshin";
 /// Kotone 启动后多久没收到开始的通知就不等了。
 pub const START_WAIT_MS: u64 = 15 * 60 * 1000;
@@ -38,6 +41,10 @@ pub const START_WAIT_MS: u64 = 15 * 60 * 1000;
 pub const RUN_WAIT_MS: u64 = 12 * 60 * 60 * 1000;
 /// 记住最近几次。
 pub const RECENT_MAX: usize = 20;
+/// 等太久收起的：一直没开始（Kotone 启动以后 [`START_WAIT_MS`] 没收到开始）。
+pub const TIMEOUT_START: &str = "start";
+/// 等太久收起的：跑了 [`RUN_WAIT_MS`] 还没结束。
+pub const TIMEOUT_FINISH: &str = "finish";
 
 /// 跑的是什么。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +105,18 @@ impl Status {
     pub fn active(self) -> bool {
         matches!(self, Status::Starting | Status::Running)
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Starting => "starting",
+            Status::Running => "running",
+            Status::Succeeded => "succeeded",
+            Status::Partial => "partial",
+            Status::Cancelled => "cancelled",
+            Status::Failed => "failed",
+            Status::Unknown => "unknown",
+        }
+    }
 }
 
 /// 一次运行（卡片的数据，也存进插件的数据目录）。
@@ -127,6 +146,9 @@ pub struct Run {
     /// 计划的 ID（计划才有）。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub plan_id: String,
+    /// 等太久当“不知道结果”收起的是哪一种（[`TIMEOUT_START`] / [`TIMEOUT_FINISH`]）；别的没有。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub timeout: String,
     /// 配置组：还没结束的组（Kotone 一次启动几个组时，全结束才算跑完）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<String>,
@@ -178,11 +200,26 @@ impl Notice {
     }
 }
 
-/// 一条要做的：一条推送、（结束时）一件事。
+/// 一件要报的事：事件全名和数据（数据里总有这次运行的全部 `run`）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Planned {
-    pub push: Push,
-    pub event: Option<(String, Map<String, Value>)>,
+    pub event: String,
+    pub data: Map<String, Value>,
+}
+
+impl Planned {
+    /// 这次运行（卡片的数据）。
+    pub fn run(&self) -> &Value {
+        &self.data["run"]
+    }
+}
+
+/// 这次变化是哪一种。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Started,
+    Updated,
+    Finished,
 }
 
 /// “配置组锄地启动” → “锄地”。
@@ -230,6 +267,7 @@ impl Tracker {
             started_at_ms: now,
             finished_at_ms: None,
             plan_id: String::new(),
+            timeout: String::new(),
             pending: Vec::new(),
         }
     }
@@ -242,7 +280,7 @@ impl Tracker {
         }
         run.finished_at_ms = Some(now);
         run.pending.clear();
-        let planned = planned(&run, true);
+        let planned = planned(&run, Change::Finished);
         self.recent.push_front(run);
         self.recent.truncate(RECENT_MAX);
         planned
@@ -270,7 +308,7 @@ impl Tracker {
         let mut run = Self::new_run(kind, name, true, Status::Starting, now);
         run.plan_id = plan_id.to_string();
         run.pending = groups.to_vec();
-        out.push(planned(&run, false));
+        out.push(planned(&run, Change::Started));
         if kind == Kind::Plan {
             self.plan = Some(run);
         } else {
@@ -298,7 +336,7 @@ impl Tracker {
                 Some(Kind::Dragon) => {
                     let run = self.open.as_mut().expect("开着");
                     run.status = Status::Running;
-                    vec![planned(run, false)]
+                    vec![planned(run, Change::Updated)]
                 }
                 _ => self.replace_open(Kind::Dragon, "", now),
             },
@@ -309,7 +347,7 @@ impl Tracker {
                         let run = self.open.as_mut().expect("开着");
                         run.status = Status::Running;
                         run.step = name;
-                        vec![planned(run, false)]
+                        vec![planned(run, Change::Updated)]
                     }
                     Some(Kind::Group) => {
                         let run = self.open.as_mut().expect("开着");
@@ -318,7 +356,7 @@ impl Tracker {
                         if run.pending.is_empty() {
                             run.pending.push(name);
                         }
-                        vec![planned(run, false)]
+                        vec![planned(run, Change::Updated)]
                     }
                     _ => self.replace_open(Kind::Group, &name, now),
                 }
@@ -339,7 +377,7 @@ impl Tracker {
                     Some(Kind::Dragon) => {
                         let run = self.open.as_mut().expect("开着");
                         run.step = String::new();
-                        vec![planned(run, false)]
+                        vec![planned(run, Change::Updated)]
                     }
                     Some(Kind::Group) => {
                         let run = self.open.as_mut().expect("开着");
@@ -349,7 +387,7 @@ impl Tracker {
                             vec![self.finish(run, result, message, now)]
                         } else {
                             run.step = String::new();
-                            vec![planned(run, false)]
+                            vec![planned(run, Change::Updated)]
                         }
                     }
                     _ => {
@@ -363,7 +401,7 @@ impl Tracker {
                     let run = self.open.as_mut().expect("开着");
                     run.status = Status::Running;
                     run.error = message.to_string();
-                    vec![planned(run, false)]
+                    vec![planned(run, Change::Updated)]
                 }
                 None => {
                     let run = Self::new_run(Kind::Task, "", false, Status::Running, now);
@@ -395,7 +433,7 @@ impl Tracker {
         if kind == Kind::Group && !name.is_empty() {
             run.pending = vec![name.to_string()];
         }
-        out.push(planned(&run, false));
+        out.push(planned(&run, Change::Started));
         self.open = Some(run);
         out
     }
@@ -429,7 +467,7 @@ impl Tracker {
         }
         if running && run.status == Status::Starting {
             run.status = Status::Running;
-            return vec![planned(run, false)];
+            return vec![planned(run, Change::Updated)];
         }
         Vec::new()
     }
@@ -446,20 +484,20 @@ impl Tracker {
             if !stale {
                 continue;
             }
-            let note = if run.status == Status::Starting && !plan {
-                "15 分钟没收到 BetterGI 的通知：看看它的通知 Webhook 有没有指向 Kotone"
-            } else if run.status == Status::Starting {
-                "15 分钟没看到这个计划开始"
+            // 以前这里写一句话进 message（“15 分钟没收到 BetterGI 的通知……”）：现在只记是哪一种，话由自动化、卡片说
+            let timeout = if run.status == Status::Starting {
+                TIMEOUT_START
             } else {
-                "12 小时还没结束，不再等了"
+                TIMEOUT_FINISH
             };
-            let run = if plan {
+            let mut run = if plan {
                 self.plan.take()
             } else {
                 self.open.take()
             }
             .expect("刚看过");
-            out.push(self.finish(run, Status::Unknown, note, now));
+            run.timeout = timeout.to_string();
+            out.push(self.finish(run, Status::Unknown, "", now));
         }
         out
     }
@@ -470,64 +508,27 @@ impl Tracker {
     }
 }
 
-/// 给她的一句（跑完、出错时）。
-fn note(run: &Run) -> String {
-    let name = if run.name.is_empty() {
-        String::new()
+/// 这次运行的一件事：另起的报 `run_started`；中间变了的报 `run_updated`；结束的照结果报 `run_finished` / `run_failed`
+/// （不知道结果的报 `run_updated`，状态 `unknown`，带等太久的是哪一种 `timeout`）。只有事实，不拼给她的话。
+fn planned(run: &Run, change: Change) -> Planned {
+    let mut data = Map::new();
+    data.insert("kind".into(), json!(run.kind.as_str()));
+    data.insert("name".into(), json!(run.name));
+    let reason = if run.message.is_empty() {
+        &run.error
     } else {
-        format!("「{}」", run.name)
+        &run.message
     };
-    let what = format!("BetterGI 的{}{name}", run.kind.label());
-    let message = if run.message.is_empty() {
-        String::new()
-    } else {
-        format!("：{}", run.message)
-    };
-    match run.status {
-        Status::Succeeded => format!("{what}跑完了{message}"),
-        Status::Partial => format!("{what}跑完了，有一部分没成{message}"),
-        Status::Cancelled => format!("{what}取消了"),
-        Status::Failed => {
-            let reason = if run.message.is_empty() {
-                &run.error
-            } else {
-                &run.message
-            };
-            if reason.is_empty() {
-                format!("{what}出错了")
-            } else {
-                format!("{what}出错了：{reason}")
-            }
+    let event = match change {
+        Change::Started => {
+            data.insert("byKotone".into(), json!(run.by_kotone));
+            EVENT_STARTED
         }
-        Status::Unknown => format!("{what}不知道结果{message}"),
-        Status::Starting | Status::Running => String::new(),
-    }
-}
-
-/// 这次运行的卡片；`finished` 时带给她的一句和事件。
-fn planned(run: &Run, finished: bool) -> Planned {
-    let push = Push {
-        trigger: PUSH_RUNS.into(),
-        key: run.key.clone(),
-        card: Some(PushCard {
-            title: TITLE.into(),
-            uri: PAGE_RUN.into(),
-            params: Value::Null,
-            data: serde_json::to_value(run).unwrap_or(Value::Null),
-        }),
-        ..Push::default()
-    }
-    .telling_her(if finished { note(run) } else { String::new() });
-    let event = finished
-        .then(|| {
-            let mut data = Map::new();
-            data.insert("kind".into(), json!(run.kind.as_str()));
-            data.insert("name".into(), json!(run.name));
-            let reason = if run.message.is_empty() {
-                &run.error
-            } else {
-                &run.message
-            };
+        Change::Updated => {
+            data.insert("status".into(), json!(run.status.as_str()));
+            EVENT_UPDATED
+        }
+        Change::Finished => {
             match run.status {
                 Status::Succeeded | Status::Partial | Status::Cancelled => {
                     let result = match run.status {
@@ -537,18 +538,31 @@ fn planned(run: &Run, finished: bool) -> Planned {
                     };
                     data.insert("result".into(), json!(result));
                     data.insert("message".into(), json!(run.message));
-                    Some((EVENT_FINISHED.to_string(), data))
+                    EVENT_FINISHED
                 }
                 Status::Failed => {
                     data.insert("message".into(), json!(reason));
-                    Some((EVENT_FAILED.to_string(), data))
+                    EVENT_FAILED
                 }
-                // 不知道结果的不报事件（自动化只认真的跑完 / 出错）
-                _ => None,
+                // 不知道结果的不报跑完 / 出错（自动化只认真的跑完 / 出错）：卡片照“变了”收起
+                _ => {
+                    data.insert("status".into(), json!(run.status.as_str()));
+                    if !run.timeout.is_empty() {
+                        data.insert("timeout".into(), json!(run.timeout));
+                    }
+                    EVENT_UPDATED
+                }
             }
-        })
-        .flatten();
-    Planned { push, event }
+        }
+    };
+    data.insert(
+        "run".into(),
+        serde_json::to_value(run).unwrap_or(Value::Null),
+    );
+    Planned {
+        event: event.to_string(),
+        data,
+    }
 }
 
 #[cfg(test)]
@@ -565,8 +579,23 @@ mod tests {
         }
     }
 
+    /// 这次运行（卡片的数据：以前在推送的卡片里，第 4 步 5a 起在事件的 `run` 里，自带的自动化原样放进卡片）。
     fn data(p: &Planned) -> &Value {
-        &p.push.card.as_ref().unwrap().data
+        p.run()
+    }
+
+    /// 事件的数据去掉 `run`（跑完 / 出错的那几个字段和以前的事件一样）。以前还去掉给她的一句 `note`：5a 审查起事件不带拼好的话
+    /// （话在自动化里拼），这里不再去掉——有 `note` 就对不上。
+    fn fields(p: &Planned) -> Value {
+        let mut data = p.data.clone();
+        data.remove("run");
+        Value::Object(data)
+    }
+
+    /// 事件里没有拼好的话（ADR 068“插件只给事实”：给她的一句在 `run-progress.luau` 里拼，外壳的回放测试
+    /// `automation/genshin_tests.rs` 查拼出来的话）。
+    fn no_sentence(p: &Planned) -> bool {
+        !p.data.contains_key("note")
     }
 
     #[test]
@@ -591,20 +620,25 @@ mod tests {
         assert!(Notice::parse(b"nope").is_err());
     }
 
-    /// Kotone 启动的一条龙：先发“正在启动”，开始的通知原地改成“正在跑”，中间配置组的通知只算进行到哪，结束原地更新、
-    /// 给她一句、报事件。整个过程同一个 key。
+    /// Kotone 启动的一条龙：先报“另起了一次”（正在启动），开始的通知报“变了”（正在跑），中间配置组的通知只算进行到哪，结束
+    /// 报跑完（结果和 BetterGI 的原话；给她的一句由自动化照它们拼）。整个过程同一个 key（自带的自动化照它原地更新同一张卡片）。
     #[test]
     fn a_dragon_started_by_kotone_is_one_card_from_start_to_end() {
         let mut t = Tracker::default();
         let start = t.launched(Kind::Dragon, "默认配置", &[], "", T);
         assert_eq!(start.len(), 1);
-        let key = start[0].push.key.clone();
+        let key = data(&start[0])["key"].clone();
         assert_eq!(data(&start[0])["status"], "starting");
         assert_eq!(data(&start[0])["name"], "默认配置");
         assert_eq!(data(&start[0])["byKotone"], true);
-        assert!(!start[0].push.tell_her && start[0].event.is_none());
-        assert_eq!(start[0].push.card.as_ref().unwrap().title, TITLE);
-        assert_eq!(start[0].push.card.as_ref().unwrap().uri, PAGE_RUN);
+        // 以前：卡片“BetterGI 的运行”（页面 ui://kotone/genshin/run）、不给她、不报事件。现在：报 run_started（卡片由自带的
+        // 自动化放，外壳的回放测试管卡片的样子），不给她、不报跑完 / 出错
+        assert!(no_sentence(&start[0]));
+        assert_eq!(start[0].event, EVENT_STARTED);
+        assert_eq!(
+            fields(&start[0]),
+            json!({"kind": "dragon", "name": "默认配置", "byKotone": true})
+        );
 
         let running = t.notice(
             &notice("dragon.start", Outcome::Success, "一条龙启动"),
@@ -612,25 +646,30 @@ mod tests {
         );
         assert_eq!(
             (
-                running[0].push.key.as_str(),
+                &data(&running[0])["key"],
                 data(&running[0])["status"].as_str()
             ),
-            (key.as_str(), Some("running"))
+            (&key, Some("running"))
         );
+        assert_eq!(running[0].event, EVENT_UPDATED);
+        assert!(no_sentence(&running[0]));
         let step = t.notice(
             &notice("group.start", Outcome::Success, "配置组锄地启动"),
             T + 20,
         );
         assert_eq!(data(&step[0])["step"], "锄地");
-        assert!(t.notice(
-            &notice("dragon.start", Outcome::Success, "配置组任务启动"),
-            T + 25
-        )[0]
-        .event
-        .is_none());
+        assert_eq!(
+            t.notice(
+                &notice("dragon.start", Outcome::Success, "配置组任务启动"),
+                T + 25
+            )[0]
+            .event,
+            EVENT_UPDATED
+        );
         let err = t.notice(&notice("task.error", Outcome::Fail, "传送失败"), T + 30);
         assert_eq!(data(&err[0])["error"], "传送失败");
-        assert!(err[0].event.is_none(), "跑的中间出错不算结束");
+        assert_eq!(err[0].event, EVENT_UPDATED, "跑的中间出错不算结束");
+        assert!(no_sentence(&err[0]));
         t.notice(
             &notice("group.end", Outcome::Success, "配置组锄地结束"),
             T + 40,
@@ -641,17 +680,15 @@ mod tests {
             T + 50,
         );
         assert_eq!(end.len(), 1);
-        assert_eq!(end[0].push.key, key);
+        assert_eq!(data(&end[0])["key"], key);
         assert_eq!(data(&end[0])["status"], "succeeded");
         assert_eq!(data(&end[0])["finishedAtMs"], T + 50);
+        // 以前这里查给她的一句“BetterGI 的一条龙「默认配置」跑完了：一条龙和配置组任务结束”：话搬进了自动化，同一句由外壳的回放
+        // 测试查（`one_card_per_run_updated_in_place_like_the_old_push`）；这里查事件只带事实（下面的 fields 一个不多）
+        assert!(no_sentence(&end[0]));
+        assert_eq!(end[0].event, EVENT_FINISHED);
         assert_eq!(
-            end[0].push.summary,
-            "BetterGI 的一条龙「默认配置」跑完了：一条龙和配置组任务结束"
-        );
-        let (kind, ev) = end[0].event.clone().unwrap();
-        assert_eq!(kind, EVENT_FINISHED);
-        assert_eq!(
-            Value::Object(ev),
+            fields(&end[0]),
             json!({"kind": "dragon", "name": "默认配置", "result": "success", "message": "一条龙和配置组任务结束"})
         );
         assert!(t.open.is_none());
@@ -669,11 +706,16 @@ mod tests {
         );
         let end = t.notice(&notice("dragon.end", Outcome::Fail, "进不去游戏"), T + 2);
         assert_eq!(data(&end[0])["status"], "failed");
-        assert_eq!(end[0].push.summary, "BetterGI 的一条龙出错了：进不去游戏");
-        let (kind, ev) = end[0].event.clone().unwrap();
-        assert_eq!(kind, EVENT_FAILED);
+        // 给她的一句“BetterGI 的一条龙出错了：进不去游戏”由外壳的回放测试查（`her_sentences_are_built_in_the_automation`）
+        assert!(no_sentence(&end[0]));
         assert_eq!(
-            Value::Object(ev),
+            data(&end[0])["message"],
+            "进不去游戏",
+            "卡片的数据带着完整的原因"
+        );
+        assert_eq!(end[0].event, EVENT_FAILED);
+        assert_eq!(
+            fields(&end[0]),
             json!({"kind": "dragon", "name": "", "message": "进不去游戏"})
         );
     }
@@ -697,7 +739,7 @@ mod tests {
             &notice("group.end", Outcome::Success, "配置组锄地结束"),
             T + 2,
         );
-        assert!(half[0].event.is_none());
+        assert_eq!(half[0].event, EVENT_UPDATED);
         assert_eq!(data(&half[0])["pending"], json!(["钓鱼"]));
         t.notice(
             &notice("group.start", Outcome::Success, "配置组钓鱼启动"),
@@ -707,8 +749,8 @@ mod tests {
             &notice("group.end", Outcome::Success, "配置组钓鱼结束"),
             T + 4,
         );
-        assert_eq!(done[0].event.as_ref().unwrap().0, EVENT_FINISHED);
-        assert_eq!(done[0].event.as_ref().unwrap().1["kind"], "group");
+        assert_eq!(done[0].event, EVENT_FINISHED);
+        assert_eq!(done[0].data["kind"], "group");
 
         t.launched(Kind::Group, "锄地", &["锄地".into()], "", T + 10);
         t.notice(
@@ -717,11 +759,10 @@ mod tests {
         );
         let cancelled = t.notice(&notice("task.cancel", Outcome::Success, ""), T + 12);
         assert_eq!(data(&cancelled[0])["status"], "cancelled");
-        assert_eq!(
-            cancelled[0].event.as_ref().unwrap().1["result"],
-            "cancelled"
-        );
-        assert_eq!(cancelled[0].push.summary, "BetterGI 的配置组「锄地」取消了");
+        assert_eq!(cancelled[0].event, EVENT_FINISHED);
+        assert_eq!(cancelled[0].data["result"], "cancelled");
+        // 给她的一句“BetterGI 的配置组「锄地」取消了”由外壳的回放测试查（`her_sentences_are_built_in_the_automation`）
+        assert!(no_sentence(&cancelled[0]));
     }
 
     /// 玩家自己在 BetterGI 里点的：收到开始就另起一张（名字从原话里取），出错时没有开着的就单独报一次。
@@ -734,19 +775,22 @@ mod tests {
         );
         assert_eq!(data(&start[0])["name"], "每日");
         assert_eq!(data(&start[0])["byKotone"], false);
+        assert_eq!(start[0].event, EVENT_STARTED);
         let end = t.notice(
             &notice("group.end", Outcome::Success, "配置组每日结束"),
             T + 1,
         );
-        assert_eq!(end[0].push.key, start[0].push.key);
-        assert_eq!(end[0].event.as_ref().unwrap().1["name"], "每日");
+        assert_eq!(data(&end[0])["key"], data(&start[0])["key"]);
+        assert_eq!(end[0].event, EVENT_FINISHED);
+        assert_eq!(end[0].data["name"], "每日");
 
         let lone = t.notice(&notice("js.error", Outcome::Fail, "脚本出错"), T + 2);
-        assert_eq!(lone[0].event.as_ref().unwrap().0, EVENT_FAILED);
-        assert_eq!(lone[0].event.as_ref().unwrap().1["kind"], "task");
+        assert_eq!(lone[0].event, EVENT_FAILED);
+        assert_eq!(lone[0].data["kind"], "task");
         // 没开着的结束：也记一次
         let end = t.notice(&notice("dragon.end", Outcome::Success, ""), T + 3);
-        assert_eq!(end[0].event.as_ref().unwrap().1["kind"], "dragon");
+        assert_eq!(end[0].event, EVENT_FINISHED);
+        assert_eq!(end[0].data["kind"], "dragon");
         // 测试通知、别的通知：不推
         assert!(t
             .notice(&notice("notify.test", Outcome::Success, ""), T + 4)
@@ -779,12 +823,14 @@ mod tests {
         );
         let running = t.plan_progress(None, true, T + 2);
         assert_eq!(data(&running[0])["status"], "running");
+        assert_eq!(running[0].event, EVENT_UPDATED);
         assert!(t.plan_progress(None, true, T + 3).is_empty(), "没变就不推");
         let failed = record("timed_out", T + 100);
         let end = t.plan_progress(Some(&failed), false, T + 101);
-        assert_eq!(end[0].push.key, start[0].push.key);
+        assert_eq!(data(&end[0])["key"], data(&start[0])["key"]);
         assert_eq!(data(&end[0])["status"], "failed");
-        assert_eq!(end[0].event.as_ref().unwrap().1["kind"], "plan");
+        assert_eq!(end[0].event, EVENT_FAILED);
+        assert_eq!(end[0].data["kind"], "plan");
         assert!(t.plan.is_none());
         // 计划和一条龙互不顶掉
         t.launched(Kind::Dragon, "", &[], "", T + 200);
@@ -799,11 +845,19 @@ mod tests {
         assert!(t.tick(T + START_WAIT_MS).is_empty());
         let closed = t.tick(T + START_WAIT_MS + 1);
         assert_eq!(data(&closed[0])["status"], "unknown");
-        assert!(closed[0].event.is_none());
-        assert!(closed[0].push.summary.contains("Webhook"));
+        // 不报跑完 / 出错（以前：只推卡片，不报事件）；卡片照“变了”收起。以前带给她的一句（“15 分钟没收到 BetterGI 的通知：看看
+        // 它的通知 Webhook……”）、也写进 message：现在只带等太久的是哪一种，话由自动化拼（外壳的回放测试查它说到 Webhook）
+        assert_eq!(closed[0].event, EVENT_UPDATED);
+        assert_eq!(closed[0].data["status"], "unknown");
+        assert_eq!(closed[0].data["timeout"], TIMEOUT_START);
+        assert_eq!(data(&closed[0])["timeout"], TIMEOUT_START);
+        assert_eq!(data(&closed[0])["message"], "", "BetterGI 没说过话");
+        assert!(no_sentence(&closed[0]));
         t.notice(&notice("dragon.start", Outcome::Success, ""), T);
         assert!(t.tick(T + RUN_WAIT_MS).is_empty());
-        assert_eq!(t.tick(T + RUN_WAIT_MS + 1).len(), 1);
+        let long = t.tick(T + RUN_WAIT_MS + 1);
+        assert_eq!(long.len(), 1);
+        assert_eq!(long[0].data["timeout"], TIMEOUT_FINISH);
         // 记录存得下、读得回
         let saved = serde_json::to_string(&t).unwrap();
         assert_eq!(serde_json::from_str::<Tracker>(&saved).unwrap(), t);

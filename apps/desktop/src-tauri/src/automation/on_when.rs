@@ -353,13 +353,21 @@ pub(crate) fn take_ask(automation: &str, namespace: &str) -> Result<(), String> 
     shared.take_ask_at(automation, namespace, now)
 }
 
-/// 现在装着的插件各管哪些游戏：内置插件、第三方插件清单的 `games`，插件桥的 `[activation] on_game`。
+/// 内置插件（老表的、走插件桥的）清单里的 `games`：走插件桥的照内置表合成（[`crate::plugins::host::builtin::Builtin::games`]，
+/// 加上 `[activation] on_game`）。
+pub(crate) fn builtin_game_plugins() -> Vec<(String, Vec<String>)> {
+    crate::plugins::plugins::builtins()
+        .map(|plugin| {
+            let manifest = plugin.manifest();
+            (manifest.id.clone(), manifest.games.clone())
+        })
+        .collect()
+}
+
+/// 现在装着的插件各管哪些游戏：内置插件（[`builtin_game_plugins`]）、第三方插件清单的 `games`，插件桥的 `[activation] on_game`。
+/// （5a 审查以前第一项只看老表：原神搬上桥以后不再“管原神”，原神退出不复位它的状态表、`ask()` 不按局算。）
 fn game_plugins() -> GamePlugins {
-    let mut plugins: Vec<(String, Vec<String>)> = Vec::new();
-    for plugin in crate::plugins::plugins::registry() {
-        let manifest = plugin.manifest();
-        plugins.push((manifest.id.clone(), manifest.games.clone()));
-    }
+    let mut plugins = builtin_game_plugins();
     for plugin in crate::plugins::host::third_party::plugins() {
         let manifest = kotone_plugin_api::Plugin::manifest(plugin.as_ref());
         plugins.push((manifest.id.clone(), manifest.games.clone()));

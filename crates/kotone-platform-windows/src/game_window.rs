@@ -7,8 +7,9 @@
 //! - 打开：`ShellExecuteW("open")`，支持程序、快捷方式和启动器链接（如 `steam://`）；
 //!   启动路径以引号开头时，引号里是程序、后面是参数（Riot 客户端要 `--launch-product=…`）；
 //!   工作目录设为程序所在文件夹（腾讯的启动器要求）；要管理员权限的程序由 Windows 弹授权。
-//!   路径来自用户在游戏配置里填写的“启动路径”，或检测到的已安装游戏（游戏库插件的 `find`，ADR 069 第 1 期从这个 crate 的
-//!   `games.rs` 搬走；游戏库经插件桥的 `kotone/desktop.open` 让外壳用这里打开）。
+//!   路径来自玩家在游戏库里给游戏填的“启动路径”、检测到的已安装游戏（游戏库插件的 `find`，ADR 069 第 1 期从这个 crate 的
+//!   `games.rs` 搬走），或者别的内置插件要打开的程序（原神插件启动 BetterGI）：都经插件桥的 `kotone/desktop.open` 让外壳用
+//!   这里打开，所以打不开时的话不提是哪儿填的（以前说“请检查游戏配置里的启动路径”，游戏配置 ADR 069 删了，5a 审查）。
 //!   Kotone 以管理员身份运行时（ADR 044 D2）让桌面替我们打开（`unelevated::open_via_desktop`），
 //!   游戏和启动器跟桌面一样是普通权限起的（它们自己要管理员时照样由 Windows 弹授权）。
 //!
@@ -132,7 +133,7 @@ mod imp {
             // 交给桌面以后拿不到“打不开”的结果，先看路径在不在（`steam://` 这类地址不看）
             let is_address = program.find(':').is_some_and(|i| i > 1);
             if !is_address && !std::path::Path::new(&program).exists() {
-                return Err("打开失败（找不到这个程序）：请检查游戏配置里的启动路径".into());
+                return Err("打开失败（找不到这个程序）：请检查程序的路径对不对".into());
             }
             return crate::unelevated::open_via_desktop(
                 &program,
@@ -165,7 +166,7 @@ mod imp {
             Ok(())
         } else {
             Err(format!(
-                "打开失败（代码 {}）：请检查游戏配置里的启动路径",
+                "打开失败（代码 {}）：请检查程序的路径对不对",
                 result.0 as isize
             ))
         }

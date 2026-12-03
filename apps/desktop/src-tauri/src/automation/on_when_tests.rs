@@ -342,6 +342,43 @@ fn asks_are_counted_per_match_or_per_hour() {
     assert!(shared.take_ask_at("a", "kotone", hour).is_ok());
 }
 
+/// 5a 审查：走插件桥的内置插件也“管”自己的游戏——原神插件是 `always`（不靠 `on_game`），关联的游戏照内置表补进合成的清单
+/// （以前的老清单 `games`）：原神换局 / 退出时复位它的命名空间，`ask()` 按局算（搬上桥时丢了，变成了每小时 3 次）。
+#[test]
+fn bridged_builtins_still_own_their_games() {
+    let genshin = kotone_plugin_genshin::ID;
+    let game = kotone_plugin_genshin::GAMES[0];
+    let plugins = super::builtin_game_plugins();
+    assert!(
+        plugins
+            .iter()
+            .any(|(id, games)| id == genshin && games == &[game.to_string()]),
+        "{plugins:?}"
+    );
+    let games = GamePlugins::new(plugins);
+    assert!(games.per_match(genshin));
+    assert!(games.namespaces(game).contains(&genshin.to_string()));
+
+    let store = store();
+    let mut shared = Shared::new();
+    let mut each = WhenLoop::new("test");
+    let library = Library::new();
+    put(&store, genshin, json!({"running": false}));
+    library.save(
+        "开着",
+        "ask(\"x\")",
+        json!({"state": genshin, "when": "running"}),
+    );
+    each.refresh(&mut shared, &store, library.library.list(), games, 0);
+    for _ in 0..3 {
+        assert!(shared.take_ask_at("a", genshin, 0).is_ok());
+    }
+    let why = shared.take_ask_at("a", genshin, 0).unwrap_err();
+    assert!(why.contains("这一局"), "{why}");
+    shared.game_stopped(game);
+    assert!(shared.take_ask_at("a", genshin, 10).is_ok());
+}
+
 fn fire(automation: &Automation) -> WhenFire {
     WhenFire {
         automation: automation.id.clone(),

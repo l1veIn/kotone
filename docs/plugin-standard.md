@@ -518,6 +518,7 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 | `kotone/settings.invalid` | `field`（清单里一个 `secret` 字段的短名）、可选 `reason`（给玩家看的一句话，最多 200 个字） | `{}`；插件页显示“重新登录”。不是 `secret` 字段回 `not_declared` |
 | `kotone/settings.update` | `values`（短名 → 新值；`null` = 恢复默认） | `{}`；只写给的这几项，值照 `[[settings.fields]]` 校验（不认识的短名、Kotone 自己记的 `trusted`、类型不对、超出范围回 `invalid_params`），`secret` 不能这样写（用 `secret.set`）。存好以后插件页的表单重新读，不再给你发 `settings_changed`；存着的格式比清单旧、还没迁成的照旧的版本号存（下次启动再迁）。**这一版只给 Kotone 自己带的插件**（网易云的音量、音质：玩家在播放条上调、她叫它调，第 4 步 4a 加的），第三方回 `denied`；只在工具调用里放行（你自己的后台里回 `denied`）。清单没有 `[settings]` 回 `not_declared` |
 | `kotone/player_started.clear` | `key`（哪件事，自己起的名字，最多 32 个字，例如 `playing`） | `{}`；去掉“玩家开的”（ADR 062；放完了、暂停了），随时都行。**标上不走桥的请求**：在开始这件事的那一次工具调用的结果 `_meta` 里写 `"kotone/playerStarted": ["playing"]`（SDK：`Context::player_started`），宿主照**这一次调用**的来历认——玩家刚在你的页面上点了的那一次页面调用、她处理玩家亲口的话的那一轮里调的——不是这两种就标不上，还会去掉同名的旧标记（你不用管）；同时进行的别的调用拿不走、也借不到这一次的；工具没做成的不算。玩家按“停下”时标着的不停（不给你发 `stop`）。你被停下、崩了，宿主把你的标记都去掉。**这一版只给 Kotone 自己带的插件**（网易云放歌，第 4 步 4a 加的；宿主这边还有一张能标的插件名单，现在只有音乐），第三方回 `denied`、结果里写的不理 |
+| `kotone/game_input.allowed` | `processes`（游戏的进程名，不带路径，例如 `YuanShen.exe`；1 到 8 个，每个最多 64 个字） | `{ "allowed": true }`；不让时 `{ "allowed": false, "game": { "id": "genshin", "name": "原神" } }`。宿主照游戏库认出这几个进程是哪个游戏，再照「设置 → 权限」里那个游戏的“允许自动化输入”（ADR 060）判；游戏库认不出的不算（照常让）。只读。**这一版只给 Kotone 自己带的插件**（原神驱动 BetterGI 之前问，第 4 步 5a 加的），第三方回 `denied`；只在工具调用里放行（你自己的后台里回 `denied`）。不替代询问规则：要替玩家操作游戏的工具照旧标 `sends-game-input` |
 
 插件停了、崩了以后还在路上的请求（例如崩之前发出的写状态）一律回 `stale`，不会把清空了的状态写回来。
 

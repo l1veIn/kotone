@@ -52,6 +52,21 @@ impl Endpoint {
         !configured.trim().is_empty() && normalize(configured) == normalize(&self.url())
     }
 
+    /// BetterGI 配置里的地址是不是 Kotone 填的（端口不管，看路径 `/genshin/<令牌>`）：端口被占换过以后，以前填的那个也认（审查
+    /// 5a：备份、改回时照它认，不照端口）。通知能不能收到另看 [`Endpoint::is`]。
+    pub fn ours(&self, configured: &str) -> bool {
+        let text = configured.trim();
+        let after_scheme = text.split_once("://").map_or(text, |(_, rest)| rest);
+        let path = after_scheme
+            .find('/')
+            .map_or("", |at| &after_scheme[at..])
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('/');
+        !self.token.is_empty() && path.eq_ignore_ascii_case(&self.path())
+    }
+
     /// 读数据目录里的；没有或者坏了就新起一个（默认端口、新令牌）并存下。
     pub fn load_or_create(dir: &Path) -> Result<Endpoint, String> {
         let path = dir.join("webhook.json");
@@ -330,6 +345,15 @@ mod tests {
         assert!(a.is(&a.url().replace("127.0.0.1", "localhost")));
         assert!(!a.is(""));
         assert!(!a.is("http://127.0.0.1:38648/genshin/0000"));
+        // Kotone 填的：端口换过也认，看路径
+        let moved = a.url().replace(&format!(":{}/", a.port), ":40001/");
+        assert!(!a.is(&moved), "通知收不到");
+        assert!(a.ours(&moved) && a.ours(&a.url()) && a.ours(&format!("{}/", a.url())));
+        assert!(a.ours(&a.url().replace("127.0.0.1", "localhost")));
+        assert!(!a.ours(""));
+        assert!(!a.ours("http://127.0.0.1:38648/genshin/0000"));
+        assert!(!a.ours(&format!("http://127.0.0.1:38648/genshin/{}/x", a.token)));
+        assert!(!a.ours("https://player.example/hook"));
         // 坏了的文件：新起一个
         std::fs::write(
             dir.path().join("webhook.json"),

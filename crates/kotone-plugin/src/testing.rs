@@ -68,11 +68,12 @@ use tokio_util::sync::CancellationToken;
 use crate::bridge::{
     self, method, CompanionAudible, DesktopOpenParams, Dirs, DownloadParams, DownloadResult,
     ElevatedRunParams, ElevatedRunResult, ElevatedTicket, EmitParams, EmitResult, EntryMeta,
-    ErrorKind, Foreground, GameChatSendParams, HostInfo, InputKeyParams, InputToken,
-    InputTypeParams, InputWaitParams, KeyAction, LocalOcr, MicrophoneState, ModelChatParams,
-    ModelReply, ModelStatus, ScreenOcrParams, SecretName, SecretSetParams, SecretValue,
-    SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams, Synthesized,
-    VoiceStatus, WebWindowCookiesParams, WebWindowOpenParams, WebWindowState, WindowFocusParams,
+    ErrorKind, Foreground, GameChatSendParams, GameInputAllowed, GameInputAllowedParams, GameRef,
+    HostInfo, InputKeyParams, InputToken, InputTypeParams, InputWaitParams, KeyAction, LocalOcr,
+    MicrophoneState, ModelChatParams, ModelReply, ModelStatus, ScreenOcrParams, SecretName,
+    SecretSetParams, SecretValue, SourceStatusParams, StatePatchParams, StatePutParams,
+    SynthesizeParams, Synthesized, VoiceStatus, WebWindowCookiesParams, WebWindowOpenParams,
+    WebWindowState, WindowFocusParams,
 };
 use crate::sdk::PluginServer;
 use crate::state_writes::{Due, Offer, Write};
@@ -131,6 +132,10 @@ pub struct Fake {
     /// 以管理员身份运行程序（`kotone/elevated.run`，只给内置插件、只在工具调用里）回什么：`Ok(退出码)`（默认 `Ok(0)`）或
     /// `Err(原因)`（玩家没允许）。假宿主不真的运行、不弹 UAC，只记下来（[`FakeHost::elevated`]）。
     pub elevated: Result<u32, String>,
+    /// 权限表里设成“不允许自动化输入”的游戏（`kotone/game_input.allowed`，只给内置插件、只在工具调用里）：（游戏 id，名字，
+    /// 认它的进程名）。问的进程名里有一个是这里的（大小写不敏感）就回不让、带上这个游戏；别的都让（和 Kotone 一样，游戏库
+    /// 认不出的当允许）。默认空。
+    pub input_blocked: Vec<(String, String, Vec<String>)>,
     /// `kotone/download` 下到的东西（地址 → 文件内容）：在这里面、又给了 [`Fake::dirs`] 的，写进 `dest`（插件目录里）回路径，
     /// 不校验 sha256、不连网；别的照旧回 `unavailable`（假宿主不下载）。默认空。
     pub downloads: BTreeMap<String, Vec<u8>>,
@@ -162,6 +167,7 @@ impl Default for Fake {
             input_tools: Vec::new(),
             can_synthesize: true,
             elevated: Ok(0),
+            input_blocked: Vec::new(),
             downloads: BTreeMap::new(),
             download_delay: Duration::ZERO,
         }
@@ -860,6 +866,35 @@ impl FakeClient {
                 };
                 self.shared.lock().desktop.push(done);
                 empty()
+            }
+            // 允不允许自动化输入（第 4 步 5a）：和 Kotone 一样只给内置插件、只在工具调用里；照 Fake::input_blocked 回
+            method::GAME_INPUT_ALLOWED => {
+                if !fake.builtin {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "允不允许自动化输入这一版只给 Kotone 自己带的插件查",
+                    ));
+                }
+                if self.shared.tool_calls.load(Ordering::SeqCst) == 0 {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "允不允许自动化输入只能在工具调用里查（插件自己的后台循环里不行）",
+                    ));
+                }
+                let p: GameInputAllowedParams = params(&request)?;
+                let processes = bridge::game_input_processes(&p.processes)
+                    .map_err(|why| refuse(ErrorKind::InvalidParams, &why))?;
+                let blocked = fake.input_blocked.iter().find(|(_, _, exes)| {
+                    exes.iter()
+                        .any(|e| processes.iter().any(|p| p.eq_ignore_ascii_case(e)))
+                });
+                reply(GameInputAllowed {
+                    allowed: blocked.is_none(),
+                    game: blocked.map(|(id, name, _)| GameRef {
+                        id: id.clone(),
+                        name: name.clone(),
+                    }),
+                })
             }
             // 现在的声音合成得出 PCM 没有（第 4 步 ADR 068）：谁都能问
             method::VOICE_STATUS => reply(VoiceStatus {

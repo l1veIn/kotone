@@ -7,7 +7,8 @@
  * `bridge`（翻译、页面、是不是游戏库），和桌面端 `builtin::describe` 一样。语音输入（ADR 070 第 1 期，也走插件桥）同样照它自己的
  * plugins/voice-input/ui/mock.ts：识别记录、文字处理两页。游戏语音（第 4 步 3c 起也走插件桥，默认关）照 plugins/game-voice/ui/mock.ts：
  * 首页和“她对队友说了”的卡片，驱动、默认麦克风是模拟的；页面上的“说一句”经地基的入口 `game_voice.say`。网易云音乐（第 4 步 4b
- * 起也走插件桥，默认开）照 plugins/music/ui/mock.ts：音乐页、侧栏的小播放条、“登录过期”卡片，网易云和播放器是模拟的。
+ * 起也走插件桥，默认开）照 plugins/music/ui/mock.ts：音乐页、侧栏的小播放条、“登录过期”卡片，网易云和播放器是模拟的。原神（第 4 步 5a
+ * 起也走插件桥，默认关）照 plugins/genshin/ui/mock.ts：首页还是外壳里的 Svelte（5b 搬进插件），BetterGI 是模拟的。
  */
 import lolZh from "../../../../../plugins/lol/messages/zh-CN.json";
 import interpreterZh from "../../../../../plugins/interpreter/messages/zh-CN.json";
@@ -17,7 +18,7 @@ import { getSettings, updateSettings } from "./browserMock";
 import { remoteCall, remotePage, remotePlugins } from "./mcpServersMock";
 import { interpreterCall } from "./interpreterMock";
 import { cs2Call, cs2Manifest, cs2Tools } from "$plugins/cs2/ui/mock";
-import { genshinCall, genshinManifest, genshinTools } from "$plugins/genshin/ui/mock";
+import { genshinBridge, genshinCall, genshinManifest, genshinSettingsForm, genshinTools } from "$plugins/genshin/ui/mock";
 import { GAME_LIBRARY_PAGE, gameLibraryBridge, gameLibraryCall, gameLibraryManifest, gameLibraryTools } from "$plugins/game-library/ui/mock";
 import {
   GAME_VOICE_AUTOMATIONS, GAME_VOICE_PAGES, gameVoiceBridge, gameVoiceCall, gameVoiceManifest, gameVoiceRunAutomation, gameVoiceSettingsForm,
@@ -231,6 +232,8 @@ const BRIDGED: Record<string, {
     call: async (tool, args) => gameVoiceCall(tool, args, (await getSettings()).plugins?.[gameVoiceManifest.id]?.settings ?? {}),
   },
   [musicManifest.id]: { manifest: musicManifest, bridge: musicBridge, call: musicCall, settingsForm: musicSettingsForm },
+  // 原神（第 4 步 5a 起走插件桥；首页 5b 才搬进插件，还是外壳里的 Svelte）
+  [genshinManifest.id]: { manifest: genshinManifest, bridge: genshinBridge, call: genshinCall, settingsForm: genshinSettingsForm },
 };
 
 /** 预览里走插件桥的内置插件自己带的设置表单（插件 id → `{ form }`，`pluginSettings` 的预览当作后端回的）。 */
@@ -343,10 +346,6 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
   if (plugin === "cs2") {
     if (!(await enabled(cs2Manifest))) return { content: { status: "disabled", text: cs2Manifest.name } };
     return cs2Call(tool, args);
-  }
-  if (plugin === "genshin") {
-    if (!(await enabled(genshinManifest))) return { content: { status: "disabled", text: genshinManifest.name } };
-    return genshinCall(tool, args);
   }
   if (plugin !== "lol") return { content: { status: "error", text: tool } };
   for (const needs of spec.needs) {
