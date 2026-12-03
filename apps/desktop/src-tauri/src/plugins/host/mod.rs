@@ -79,6 +79,31 @@ fn builtin_plugins() -> Vec<(Manifest, Launch)> {
     builtin::launches()
 }
 
+/// 凭据库里真正的条目名：搬上桥以前就有的凭据（[`builtin::legacy_secret`]，例如网易云的 `music:netease`）照旧用那个条目
+/// （ADR 072：条目名不变，升级后不用重新登录），别的就是宿主拼好的 `plugin:<插件 id>:<名字>`。
+fn secret_entry_name(key: &str) -> &str {
+    builtin::legacy_secret(key).unwrap_or(key)
+}
+
+fn secret_get_in(
+    store: &dyn kotone_core::connection::SecretStore,
+    key: &str,
+) -> Result<Option<String>, String> {
+    store.get(secret_entry_name(key))
+}
+
+fn secret_set_in(
+    store: &dyn kotone_core::connection::SecretStore,
+    key: &str,
+    value: Option<&str>,
+) -> Result<(), String> {
+    let entry = secret_entry_name(key);
+    match value {
+        Some(value) => store.set(entry, value),
+        None => store.delete(entry),
+    }
+}
+
 /// 外壳给宿主的服务：复用老宿主（`plugins.rs` 的 `DesktopHost`）那几样的实现。
 struct DesktopServices {
     app: AppHandle,
@@ -162,22 +187,11 @@ impl Services for DesktopServices {
     }
 
     fn secret_get(&self, key: &str) -> Result<Option<String>, String> {
-        use kotone_core::connection::SecretStore;
-        kotone_ai::secrets::KeyringSecretStore
-            .get(key)
-            .map_err(|e| e.to_string())
+        secret_get_in(&kotone_ai::secrets::KeyringSecretStore, key)
     }
 
     fn secret_set(&self, key: &str, value: Option<&str>) -> Result<(), String> {
-        use kotone_core::connection::SecretStore;
-        match value {
-            Some(value) => kotone_ai::secrets::KeyringSecretStore
-                .set(key, value)
-                .map_err(|e| e.to_string()),
-            None => kotone_ai::secrets::KeyringSecretStore
-                .delete(key)
-                .map_err(|e| e.to_string()),
-        }
+        secret_set_in(&kotone_ai::secrets::KeyringSecretStore, key, value)
     }
 
     /// 插件的下载排插件自己的队（一次一个），不占模型下载的名额、不看模型下载的取消：玩家的模型下载照旧。
@@ -427,6 +441,20 @@ impl Services for DesktopServices {
 
     fn player_started(&self, plugin: &str) -> bool {
         super::gate::player_started().any(plugin)
+    }
+
+    /// 去掉“玩家开的”（插件经 `kotone/player_started.clear` 去掉的；`key` 是 None：插件停了、崩了，它的都去掉）。标上不走这里：
+    /// 插件在工具结果里声明，`builtin::call_on` 照那一次调用的来历认。
+    fn player_started_clear(&self, plugin: &str, key: Option<&str>) {
+        let marks = super::gate::player_started();
+        match key {
+            Some(key) => {
+                marks.clear(plugin, key);
+            }
+            None => {
+                marks.clear_owner(plugin);
+            }
+        }
     }
 
     fn status_changed(&self, status: &PluginStatus) {
@@ -857,8 +885,48 @@ pub async fn plugin_host_call_dev(tool: String, arguments: Option<Value>) -> Res
 }
 
 #[cfg(test)]
+mod music_marks_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR 072（第 4 步 4a）：网易云的登录凭据搬上桥以后照旧读写以前那个条目 `music:netease`（升级后不用重新登录），不另起一份
+    /// `plugin:music:netease`；别的插件的凭据照宿主拼的名字存。用假凭据库，不碰玩家的。
+    #[test]
+    fn the_netease_login_keeps_its_old_credential_entry() {
+        use kotone_core::connection::SecretStore;
+        let store = kotone_ai::secrets::MemorySecretStore::default();
+        store.set("music:netease", "以前的登录").unwrap();
+        let key =
+            kotone_plugin::host::secret_entry(kotone_plugin_music::ID, kotone_plugin_music::SECRET);
+        assert_eq!(key, "plugin:music:netease");
+        assert_eq!(
+            secret_get_in(&store, &key).unwrap().as_deref(),
+            Some("以前的登录"),
+            "升级上来照样能用"
+        );
+        secret_set_in(&store, &key, Some("新的登录")).unwrap();
+        assert_eq!(
+            store.get("music:netease").unwrap().as_deref(),
+            Some("新的登录")
+        );
+        assert_eq!(store.get(&key).unwrap(), None, "不另起一份");
+        secret_set_in(&store, &key, None).unwrap();
+        assert_eq!(
+            store.get("music:netease").unwrap(),
+            None,
+            "退出登录删的是它"
+        );
+
+        let other = kotone_plugin::host::secret_entry("hello", "token");
+        secret_set_in(&store, &other, Some("t")).unwrap();
+        assert_eq!(
+            store.get("plugin:hello:token").unwrap().as_deref(),
+            Some("t")
+        );
+        assert_eq!(builtin::legacy_secret(&other), None);
+    }
 
     /// 新宿主里的内置插件（ADR 069 第 1 期起）：游戏库，和 ADR 070 第 1 期的语音输入，进程内跑、一直开着；清单按内置插件查
     /// 没有错误。（原来的 `no_plugin_is_on_the_new_host_yet` 断言这里是空的——第 4 步开始迁内置插件，这条随之改成锁住迁过来的
@@ -867,8 +935,12 @@ mod tests {
     fn builtin_plugins_on_the_new_host() {
         let plugins = builtin_plugins();
         let ids: Vec<&str> = plugins.iter().map(|(m, _)| m.id.as_str()).collect();
-        // 第 4 步 3b：游戏语音（ADR 068）也迁过来了
-        assert_eq!(ids, ["game-library", "voice-input", "game-voice"]);
+        // 第 4 步 3b：游戏语音（ADR 068）也迁过来了；4a：网易云音乐
+        assert_eq!(ids, ["game-library", "voice-input", "game-voice", "music"]);
+        assert!(plugin_enabled_in(
+            &kotone_core::settings::Settings::default(),
+            "music"
+        ));
         // 玩家没动过开关：新宿主和插件页一样照那一行的 enabled_by_default（游戏库开）；第三方算开；玩家关了就关
         let mut settings = kotone_core::settings::Settings::default();
         assert!(plugin_enabled_in(&settings, "game-library"));

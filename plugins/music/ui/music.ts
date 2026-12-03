@@ -1,14 +1,18 @@
 // 放歌插件（ADR 034、038）：Kotone 自己的播放器（Rust：plugins/music，先只接网易云音乐）。
 // 这里是音乐页、左侧栏的小播放条、聊天页的登录卡片共用的状态和调用；字段与后端 serde（camelCase）一致。
-// 页面经插件工具（`music.state`、`music.play`……，只给页面用）读写，状态变了后端发插件事件 `state`。
-// 浏览器预览（dev:web）由 ipc/pluginsMock 转给 ipc/musicMock 里的内存状态。
+// 页面经插件工具（`music.state`、`music.play`……，只给页面用）读写。
+// 第 4 步 4a（ADR 068）起网易云音乐走插件桥：工具的结果在 `structuredContent`（`content` 是它的 JSON 文字），不再发插件事件
+// `state`（核心的实时态写进状态表）——桌面端有人看着时隔一秒读一次 `music.state`（[`POLL_MS`]）；4b 换成插件的 MCP App。
+// 浏览器预览（dev:web）由 ipc/pluginsMock 转给 ipc/musicMock 里的内存状态（照旧发 `state` 事件）。
 import { readable, type Readable } from "svelte/store";
+import { isTauri } from "$lib/ipc";
 import { listenPluginEvent, pluginCall, type Unlisten } from "$lib/plugins";
 import { m } from "$lib/paraglide/messages.js";
 
 export const PLUGIN_ID = "music";
 export const PAGE_HOME = "ui://kotone/music/home";
-/** 推送“登录过期”的卡片（ADR 043 D11，后端 plugins/music/src/login_push.rs）。 */
+/** 以前推送“登录过期”的卡片（ADR 043 D11）。4a 起是插件的卡片 `ui://music/cards/login`（自带的自动化“登录过期提醒”放），
+ * 以前对话里记着的这个地址照插件给的 `bridge.oldPages` 显示成它；这里的 Svelte 卡片留给浏览器预览。 */
 export const PAGE_LOGIN = "ui://kotone/music/login";
 
 /** “登录过期”卡片里的数据：expired 过期了、等你登录；done 登好了（带昵称）。 */
@@ -16,8 +20,10 @@ export interface LoginCardData {
   stage: "expired" | "done";
   nickname?: string;
 }
-/** 插件事件：音乐的状态变了（在放的时候约每秒一次）。 */
+/** 插件事件：音乐的状态变了（在放的时候约每秒一次）。4a 起只有浏览器预览还发；桌面端隔 [`POLL_MS`] 读一次。 */
 export const STATE_EVENT = "state";
+/** 桌面端有人看着音乐状态时多久读一次（以前在放的时候事件约每秒一次）。 */
+export const POLL_MS = 1000;
 
 /** 这首能不能完整放：要 VIP、要单独买（付费专辑）、网易云没有版权 / 下架了。 */
 export type MusicPlayable = "full" | "vip" | "paid" | "unavailable";
@@ -162,7 +168,12 @@ async function call<T>(tool: string, args?: Record<string, unknown>): Promise<T>
   // 参数可能是界面里的响应式对象（$state 代理）：先变成普通 JSON（Tauri 本来也要序列化）
   const plain = args ? (JSON.parse(JSON.stringify(args)) as Record<string, unknown>) : {};
   const result = await pluginCall(PLUGIN_ID, tool, plain);
-  const content = result?.content as (T & { status?: unknown; text?: unknown }) | null;
+  // 走插件桥（4a 起）：数据在 structuredContent，content 是它的 JSON 文字；插件关着时宿主只回 content `{status: "disabled"}`
+  let raw: unknown = result?.structuredContent ?? result?.content;
+  if (typeof raw === "string") {
+    try { raw = JSON.parse(raw); } catch { /* 不是 JSON：原样 */ }
+  }
+  const content = raw as (T & { status?: unknown; text?: unknown }) | null;
   if (content && typeof content === "object" && content.status === "disabled") {
     throw new Error(typeof content.text === "string" ? content.text : "disabled");
   }
@@ -236,7 +247,19 @@ export const musicStore: Readable<MusicState> = readable<MusicState>(structuredC
   void musicState()
     .then((state) => { if (alive && events === seen) set(state); })
     .catch(() => { if (alive && events === seen) set(structuredClone(IDLE_MUSIC)); });
-  return () => { alive = false; if (push === set) push = null; unlisten?.(); };
+  // 桌面端（4a 起插件不发 `state` 事件）：隔一秒读一次；上一次还没回来就不再发
+  let polling = false;
+  const timer = isTauri
+    ? setInterval(() => {
+      if (polling) return;
+      polling = true;
+      void musicState()
+        .then((state) => { if (alive) set(state); })
+        .catch(() => { if (alive) set(structuredClone(IDLE_MUSIC)); })
+        .finally(() => { polling = false; });
+    }, POLL_MS)
+    : null;
+  return () => { alive = false; if (timer) clearInterval(timer); if (push === set) push = null; unlisten?.(); };
 });
 
 /** 重新读一次状态（插件刚打开时）；读不到时回到空状态。 */

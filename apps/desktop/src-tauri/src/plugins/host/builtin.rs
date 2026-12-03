@@ -37,6 +37,9 @@ pub struct Builtin {
     /// 不进主会话的工具（ADR 029：主会话只给一小套马上返回、常用的；不马上返回的、不常用的只给后台的事）。自动化、外部 Agent
     /// 照清单的 `visible_to` 照旧给。别的都算马上返回、进主会话。
     pub background_only: &'static [&'static str],
+    /// 结果里有别人写的字（歌名、歌手、歌单名、玩家名……）的工具：按不可信数据交给她（老工具说明的 `untrusted`，和本体同类工具
+    /// 一样）。
+    pub untrusted: &'static [&'static str],
     /// 玩家没动过开关时开不开（照它迁过来之前的老清单：游戏库开；以后的游戏语音、原神关）。
     pub enabled_by_default: bool,
     /// 自带的自动化（插件文件夹里的 `automations/*.luau`，crate 用 `include_str!` 编进来：（文件名，文字））。编进 Kotone 的插件
@@ -53,6 +56,10 @@ pub struct Builtin {
     /// `ui://kotone/game-voice/home` → `ui://game-voice/home`）。她的 `ui.open`、热键（“打开页面”升级成的自动化）、以前对话里的卡片
     /// 记着旧地址：`ui.open` 照它改（[`moved_page`]），界面照 `plugins_list` 的 `bridge.oldPages` 改。
     pub old_pages: &'static [(&'static str, &'static str)],
+    /// 还在外壳里（Svelte，`plugins/<id>/ui/`）的页面：（地址，标题）。搬上插件桥、界面还没搬进插件的那一期（第 4 步 4a 的音乐页
+    /// `ui://kotone/music/home`）她的 `ui.open`、“打开页面”的热键照旧打得开：合成的老清单里照列（[`BridgePlugin::new`]）。界面
+    /// 搬进插件时删掉、改记 [`Builtin::old_pages`]。
+    pub shell_pages: &'static [(&'static str, &'static str)],
 }
 
 /// 内置插件“带的自动化记成实例以后、给新实例绑默认键以前”要做的事：外壳、自动化库 → 不要绑新装默认键的实例
@@ -109,12 +116,14 @@ pub const BUILTINS: &[Builtin] = &[
             "game-library.update",
             "game-library.channel.next",
         ],
+        untrusted: &[],
         enabled_by_default: true,
         // 对局复盘（ADR 069 第 3 期）
         automations: kotone_plugin_game_library::AUTOMATIONS,
         messages: kotone_plugin_game_library::MESSAGES,
         skills: kotone_plugin_game_library::SKILLS,
         old_pages: &[],
+        shell_pages: &[],
     },
     // 语音输入（ADR 070）：文字处理和识别记录（以前本体的 postprocess.* / history.*），自带“语音输入”那条自动化（第 2 期）
     Builtin {
@@ -152,12 +161,14 @@ pub const BUILTINS: &[Builtin] = &[
             "voice-input.records.clear",
             "voice-input.resend",
         ],
+        untrusted: &[],
         enabled_by_default: true,
         // “语音输入”和四条附带的（ADR 070 第 2 期）
         automations: kotone_plugin_voice_input::AUTOMATIONS,
         messages: kotone_plugin_voice_input::MESSAGES,
         skills: kotone_plugin_voice_input::SKILLS,
         old_pages: &[],
+        shell_pages: &[],
     },
     // 游戏语音（ADR 020 / 068，第 4 步 3b 从老插件表搬上来）：虚拟麦克风 VB-CABLE、转发、入口 game_voice.say 的方法
     Builtin {
@@ -183,6 +194,7 @@ pub const BUILTINS: &[Builtin] = &[
             "game-voice.default_mic",
             "game-voice.test",
         ],
+        untrusted: &[],
         // 以前的老清单 enabled_by_default = false（原来的 voiceChat.enabled 默认关）
         enabled_by_default: false,
         // 替你说了一句以后留一张卡片、你自己也听一遍（以前的 said 推送和插件在玩家这边放的那一遍）
@@ -191,6 +203,30 @@ pub const BUILTINS: &[Builtin] = &[
         skills: kotone_plugin_game_voice::SKILLS,
         // 3c 以前的首页、“她对队友说了”页面（外壳里的 Svelte）
         old_pages: kotone_plugin_game_voice::OLD_PAGES,
+        shell_pages: &[],
+    },
+    // 网易云音乐（ADR 034 / 038 / 068，第 4 步 4a 从老插件表搬上来）：她的 music.player（以前叫 music）、音乐页的 music.*、
+    // 登录过期的事件和自带的“登录过期提醒”
+    Builtin {
+        manifest: kotone_plugin_music::MANIFEST,
+        server: kotone_plugin_music::server,
+        // 和以前的 music 逐格一样：放歌（plays-media）。只给音乐页的 music.* 以前没有标记（页面上玩家点的），照旧
+        side_effects: &[(kotone_plugin_music::TOOL_PLAYER, &["plays-media"])],
+        data_egress: &[],
+        // 以前 music 马上返回、进主会话；只给页面的那些不给模型，这一格不影响它们
+        background_only: &[],
+        // 歌名、歌手、歌单名是网易云上别人写的（和以前的 music 一样）
+        untrusted: &[kotone_plugin_music::TOOL_PLAYER],
+        // 放歌以前一直都在（老清单 enabled_by_default = true）
+        enabled_by_default: true,
+        // 登录过期提醒（以前的 login 推送）
+        automations: kotone_plugin_music::AUTOMATIONS,
+        messages: kotone_plugin_music::MESSAGES,
+        skills: kotone_plugin_music::SKILLS,
+        // 以前推送的“登录过期”卡片（ui://kotone/music/login）→ 插件的卡片；音乐页 4a 还在外壳里（地址没变），4b 搬进插件时再加
+        old_pages: kotone_plugin_music::OLD_PAGES,
+        // 音乐页 4a 还是外壳里的 Svelte（地址没变）：她 `ui.open`、热键照旧打得开
+        shell_pages: kotone_plugin_music::SHELL_PAGES,
     },
 ];
 
@@ -297,6 +333,21 @@ pub fn i18n(builtin: &Builtin) -> Value {
     json!({"default": "zh-CN", "messages": messages})
 }
 
+/// 搬上桥以前老宿主存的凭据（插件 id，短名，以前的条目名）：宿主拼的 `plugin:<插件 id>:<短名>` 照旧读写以前那个条目（ADR 072：
+/// 条目名不变，升级后不用重新登录）。
+const LEGACY_SECRETS: &[(&str, &[(&str, &str)])] =
+    &[(kotone_plugin_music::ID, kotone_plugin_music::LEGACY_SECRETS)];
+
+/// `key`（宿主拼好的 `plugin:<插件 id>:<短名>`）是搬上桥以前就有的凭据：以前的条目名。
+pub fn legacy_secret(key: &str) -> Option<&'static str> {
+    LEGACY_SECRETS.iter().find_map(|(plugin, secrets)| {
+        secrets
+            .iter()
+            .find(|(name, _)| kotone_plugin::host::secret_entry(plugin, name) == key)
+            .map(|(_, old)| *old)
+    })
+}
+
 /// 这个插件是不是走插件桥的内置插件；是的话给它那一行。
 pub fn find(plugin: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|b| parse(b).id == plugin)
@@ -377,6 +428,8 @@ impl BridgePlugin {
             "name": bridge.name,
             "description": bridge.description,
             "enabled_by_default": builtin.enabled_by_default,
+            // 还在外壳里的页面（[`Builtin::shell_pages`]）：老的 `ui.open`、热键照它认
+            "pages": builtin.shell_pages.iter().map(|(uri, title)| json!({"uri": uri, "title": title})).collect::<Vec<_>>(),
             // 一句概览（插件页、工具清单用）；技能（`skills/`）另走 `kotone_agent::plugin_skills`（[`skills`]）
             "agent": AgentText {
                 overview: format!("{}：{}", bridge.name, bridge.description),
@@ -407,6 +460,9 @@ fn tool_spec(builtin: &Builtin, tool: &kotone_plugin::manifest::Tool) -> ToolSpe
         .side_effects(effects);
     if builtin.data_egress.contains(&tool.name.as_str()) {
         spec = spec.data_egress("connection-dependent");
+    }
+    if builtin.untrusted.contains(&tool.name.as_str()) {
+        spec = spec.untrusted();
     }
     if !builtin.background_only.contains(&tool.name.as_str()) {
         spec = spec.instant();
@@ -441,6 +497,35 @@ fn to_result(outcome: kotone_plugin::host::ToolOutcome) -> Result<ToolResult, St
     Ok(out)
 }
 
+/// 经新宿主调一个走插件桥的内置插件的工具（`name` 是插件给玩家看的名字，报错用）。“玩家开的”按这一次调用记账（ADR 062 第 2 期，
+/// 第 4 步 4a 审查后）：插件在**这一次**的结果里声明的（`ToolOutcome::player_started`），照**这一次**调用的来历认——`scope`
+/// 是这一次调用的那份 Host（带着调用范围：玩家刚在页面上点了的那一次页面调用、她处理玩家亲口的话的那一轮），标不上的去掉同名
+/// 的旧标记。同时进行的别的调用（页面隔一秒读一次状态）各认各的，拿不走、也借不到这一次的。
+pub(crate) async fn call_on(
+    host: &kotone_plugin::host::PluginHost,
+    name: &str,
+    tool: &str,
+    arguments: Value,
+    scope: &dyn Host,
+) -> Result<ToolResult, String> {
+    let called = host.call_tool(tool, arguments).await;
+    if let Ok(outcome) = &called {
+        for key in &outcome.player_started {
+            if scope.mark_player_started(key).is_err() {
+                scope.clear_player_started(key);
+            }
+        }
+    }
+    match called {
+        Ok(outcome) => to_result(outcome),
+        Err(CallError::NotRunning { status, .. }) => Err(format!(
+            "「{name}」{}（{status:?}）",
+            kotone_plugin::host::NOT_RUNNING
+        )),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 impl Plugin for BridgePlugin {
     fn manifest(&self) -> &kotone_plugin_api::Manifest {
         &self.manifest
@@ -458,15 +543,14 @@ impl Plugin for BridgePlugin {
     ) -> BoxFuture<'a, Result<ToolResult, String>> {
         Box::pin(async move {
             let host = super::host().ok_or("插件桥还没起来")?;
-            match host.call_tool(tool, arguments.clone()).await {
-                Ok(outcome) => to_result(outcome),
-                Err(CallError::NotRunning { status, .. }) => Err(format!(
-                    "「{}」{}（{status:?}）",
-                    self.manifest.name,
-                    kotone_plugin::host::NOT_RUNNING
-                )),
-                Err(e) => Err(e.to_string()),
-            }
+            call_on(
+                host,
+                &self.manifest.name,
+                tool,
+                arguments.clone(),
+                _host.as_ref(),
+            )
+            .await
         })
     }
 
@@ -847,11 +931,12 @@ mod tests {
     #[test]
     fn builtins_keep_their_old_default_switch() {
         // 语音输入（ADR 070 第 1 期）：以前是本体的文字处理、识别记录（一直都在），迁过来也开着；游戏语音（第 4 步 3b）老清单是
-        // 关，迁过来也关
+        // 关，迁过来也关；网易云音乐（第 4 步 4a）老清单是开，迁过来也开
         let expected: &[(&str, bool)] = &[
             ("game-library", true),
             ("voice-input", true),
             ("game-voice", false),
+            ("music", true),
         ];
         let actual: Vec<(String, bool)> = BUILTINS
             .iter()
@@ -911,11 +996,13 @@ mod tests {
                 .map(|k| (k.plugin, k.info.name))
                 .collect()
         };
+        // 网易云音乐（第 4 步 4a）默认开：以前清单 [agent] 的那条规矩成了它的技能
         assert_eq!(
             names(&settings),
             [
                 ("game-library".to_string(), "game-library".to_string()),
-                ("voice-input".to_string(), "voice-input".to_string())
+                ("voice-input".to_string(), "voice-input".to_string()),
+                ("music".to_string(), "music".to_string())
             ]
         );
         settings
@@ -925,13 +1012,21 @@ mod tests {
             .enabled = Some(false);
         assert_eq!(
             names(&settings),
-            [("voice-input".to_string(), "voice-input".to_string())]
+            [
+                ("voice-input".to_string(), "voice-input".to_string()),
+                ("music".to_string(), "music".to_string())
+            ]
         );
         settings
             .plugins
             .entry("voice-input".into())
             .or_default()
             .enabled = Some(false);
+        assert_eq!(
+            names(&settings),
+            [("music".to_string(), "music".to_string())]
+        );
+        settings.plugins.entry("music".into()).or_default().enabled = Some(false);
         assert!(names(&settings).is_empty());
 
         let library = describe(find("game-library").unwrap());
@@ -1019,6 +1114,7 @@ mod tests {
             text: "好".into(),
             structured: Some(json!({"a": 1})),
             raw: Value::Null,
+            player_started: Vec::new(),
         })
         .unwrap();
         assert_eq!(ok.content, json!("好"));
@@ -1028,6 +1124,7 @@ mod tests {
             text: String::new(),
             structured: None,
             raw: Value::Null,
+            player_started: Vec::new(),
         });
         assert!(failed.unwrap_err().contains("没做成"));
     }

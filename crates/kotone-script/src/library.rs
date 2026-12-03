@@ -862,7 +862,7 @@ pub fn is_tool_name(name: &str) -> bool {
 }
 
 const NOT_A_LITERAL: &str =
-    "tool() 的第一个参数要直接写工具名，例如 tool(\"music\", { action = \"play\" })：\
+    "tool() 的第一个参数要直接写工具名，例如 tool(\"music.player\", { action = \"play\" })：\
      不能用变量或拼出来的名字，也别拿 tool 当变量名";
 
 /// 程序里会调哪些工具（按出现的先后，不重复）。和“用到游戏窗口”用同一个记号器：注释、字符串里的不算，
@@ -2854,9 +2854,9 @@ mod tests {
             "version": 1, "nextId": 3, "builtin": [OLD_REMIND, OLD_SCOUT],
             "automations": [
                 {"id": "auto-1", "name": "买眼", "params": [],
-                 "action": {"kind": "program", "source": "push('买眼') tool('music', { action = 'play' }) say('好', { toast = true })"},
+                 "action": {"kind": "program", "source": "push('买眼') tool('game-library.launch', { game = 'lol' }) say('好', { toast = true })"},
                  "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1,
-                 "confirmed": {"music": ["plays-media"]}},
+                 "confirmed": {"game-library.launch": ["launches-program"]}},
                 {"id": "auto-2", "name": "按 Q", "params": [],
                  "action": {"kind": "program", "source": "key('Q')"},
                  "createdBy": "agent", "createdAtMs": 1, "updatedAtMs": 1}
@@ -2867,10 +2867,14 @@ mod tests {
         let renamed = library.get("auto-1").unwrap();
         assert_eq!(
             renamed.action.source(),
-            "line('买眼') tool('music', { action = 'play' }) say('好', { danmaku = true })"
+            "line('买眼') tool('game-library.launch', { game = 'lol' }) say('好', { danmaku = true })"
         );
         assert_eq!(renamed.renamed_in.as_deref(), Some("0.2.0"));
-        assert_eq!(renamed.confirmed["music"], ["plays-media"], "确认照留");
+        assert_eq!(
+            renamed.confirmed["game-library.launch"],
+            ["launches-program"],
+            "确认照留"
+        );
         assert_eq!(library.get("auto-2").unwrap().renamed_in, None);
         let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         let first = &saved["automations"][0];
@@ -2899,9 +2903,9 @@ mod tests {
             "version": 1, "nextId": 3, "builtin": [],
             "automations": [
                 {"id": "auto-1", "name": "喊集合", "params": [],
-                 "action": {"kind": "program", "source": "tool('voice_chat.say', { text = '集合' }) tool('music')"},
+                 "action": {"kind": "program", "source": "tool('voice_chat.say', { text = '集合' }) tool('game-library.launch')"},
                  "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1,
-                 "confirmed": {"voice_chat.say": ["speaks-to-teammates"], "music": ["plays-media"]}}
+                 "confirmed": {"voice_chat.say": ["speaks-to-teammates"], "game-library.launch": ["launches-program"]}}
             ]
         });
         std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
@@ -2909,14 +2913,14 @@ mod tests {
         let renamed = library.get("auto-1").unwrap();
         assert_eq!(
             renamed.action.source(),
-            "tool('game_voice.say', { text = '集合' }) tool('music')"
+            "tool('game_voice.say', { text = '集合' }) tool('game-library.launch')"
         );
         assert_eq!(renamed.renamed_in.as_deref(), Some("0.2.0"));
         assert_eq!(
             renamed.confirmed,
             effects(&[
                 ("game_voice.say", &["speaks-to-teammates"]),
-                ("music", &["plays-media"])
+                ("game-library.launch", &["launches-program"])
             ]),
             "确认跟到新名字上"
         );
@@ -4054,7 +4058,7 @@ end",
         draft(json!({
             "name": "队友都倒了放首歌",
             "params": [{"name": "song", "type": "text", "maxLength": 100, "default": "Legends Never Die"}],
-            "action": {"kind": "program", "source": "local r = tool(\"music\", { action = \"play\", query = args.song })\nif not r then log(\"没放成\") end\ntool('settings.get')"},
+            "action": {"kind": "program", "source": "local r = tool(\"music.player\", { action = \"play\", query = args.song })\nif not r then log(\"没放成\") end\ntool('settings.get')"},
             "on": {"event": ["game.phase_changed"], "game": "demo", "match": {"to": "in_game"}, "cooldownSeconds": 60}
         }))
     }
@@ -4080,7 +4084,7 @@ end",
         let catalog = EventCatalog::generic();
         // 草稿带 confirmed：说清楚再拒（她、外部 Agent 伪造不进来）
         let mut forged = serde_json::to_value(calls_music()).unwrap();
-        forged["confirmed"] = json!({"music": ["plays-media"]});
+        forged["confirmed"] = json!({"music.player": ["plays-media"]});
         let err = serde_json::from_value::<AutomationDraft>(forged).unwrap_err();
         assert!(err.to_string().contains("「自动化」页"), "{err}");
         let saved = library
@@ -4092,8 +4096,8 @@ end",
         assert!(library
             .confirm(
                 &saved.id,
-                "tool('music')",
-                effects(&[("music", &["plays-media"])])
+                "tool('music.player')",
+                effects(&[("music.player", &["plays-media"])])
             )
             .unwrap_err()
             .contains("刚被改过"));
@@ -4105,16 +4109,23 @@ end",
             )
             .is_err());
         assert!(library
-            .confirm("auto-99", &source, effects(&[("music", &["plays-media"])]))
+            .confirm(
+                "auto-99",
+                &source,
+                effects(&[("music.player", &["plays-media"])])
+            )
             .is_err());
         let confirmed = library
             .confirm(
                 &saved.id,
                 &format!("  {source}\n"),
-                effects(&[("music", &["plays-media", "plays-media"])]),
+                effects(&[("music.player", &["plays-media", "plays-media"])]),
             )
             .unwrap();
-        assert_eq!(confirmed.confirmed, effects(&[("music", &["plays-media"])]));
+        assert_eq!(
+            confirmed.confirmed,
+            effects(&[("music.player", &["plays-media"])])
+        );
         assert_eq!(confirmed.updated_at_ms, saved.updated_at_ms, "确认不是修改");
         // 和以前的合在一起
         let both = library
@@ -4123,7 +4134,7 @@ end",
             .confirmed;
         assert_eq!(
             both,
-            effects(&[("music", &["plays-media"]), ("settings.get", &[])])
+            effects(&[("music.player", &["plays-media"]), ("settings.get", &[])])
         );
         // 只改名字、参数缺省值、触发：确认还在
         let mut renamed = calls_music();
@@ -4145,7 +4156,7 @@ end",
         assert_eq!(library.get(&saved.id).unwrap().confirmed, both);
         let file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(
-            file["automations"][0]["confirmed"]["music"],
+            file["automations"][0]["confirmed"]["music.player"],
             json!(["plays-media"])
         );
         // 第三方插件的配置变了：按前缀清掉
@@ -4153,7 +4164,7 @@ end",
         assert!(library.forget_confirmations("settings.").unwrap());
         assert_eq!(
             library.get(&saved.id).unwrap().confirmed,
-            effects(&[("music", &["plays-media"])])
+            effects(&[("music.player", &["plays-media"])])
         );
         // 改了程序（谁改的都算，多一个空格不算）：确认没了
         let mut same = calls_music();
@@ -4218,7 +4229,7 @@ end",
             .confirm(
                 &saved.id,
                 saved.action.source(),
-                effects(&[("music", &["plays-media"])]),
+                effects(&[("music.player", &["plays-media"])]),
             )
             .unwrap();
         let file: Rc13File = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();

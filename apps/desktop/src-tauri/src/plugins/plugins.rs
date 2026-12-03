@@ -51,7 +51,6 @@ pub fn registry() -> &'static [Arc<dyn Plugin>] {
             Arc::new(kotone_plugin_lol::LolPlugin::new()) as Arc<dyn Plugin>,
             Arc::new(kotone_plugin_cs2::Cs2Plugin::new()),
             Arc::new(kotone_plugin_genshin::GenshinPlugin::new()),
-            Arc::new(kotone_plugin_music::MusicPlugin::new()),
             Arc::new(kotone_plugin_interpreter::InterpreterPlugin),
         ]
     })
@@ -996,7 +995,7 @@ pub async fn call_in_turn(
         _ if !spec.for_model() => return Err(format!("{tool} 只给插件的页面用")),
         _ => {}
     }
-    run_call(app, &plugin, tool, arguments, caller, players_words).await
+    run_call(app, &plugin, tool, arguments, caller, players_words, false).await
 }
 
 /// 工具名 → 哪个插件的、这个工具的说明。
@@ -1028,7 +1027,7 @@ pub async fn call_from_page(
         return Ok(ToolResult::content(scheduled));
     }
     let (plugin, caller) = page_call(page_plugin, tool)?;
-    run_call(app, &plugin, tool, arguments, caller, false).await
+    run_call(app, &plugin, tool, arguments, caller, false, true).await
 }
 
 /// [`call_from_page`] 调之前的那一半（不用 `AppHandle`）：哪个插件的工具、页面调它算谁（[`page_caller`]），不让调的给错误。
@@ -1064,7 +1063,7 @@ fn page_caller(
     })
 }
 
-/// 检查过调用方以后真的调：插件关着只回一句“关着”；入口回调能被“停下”取消。
+/// 检查过调用方以后真的调：插件关着只回一句“关着”；入口回调能被“停下”取消。`page`：这个插件自己的页面调的（[`call_from_page`]）。
 async fn run_call(
     app: &AppHandle,
     plugin: &Arc<dyn Plugin>,
@@ -1072,6 +1071,7 @@ async fn run_call(
     arguments: &Value,
     caller: Caller,
     players_words: bool,
+    page: bool,
 ) -> Result<ToolResult, String> {
     let manifest = plugin.manifest();
     if !enabled(&settings(app), manifest) {
@@ -1082,7 +1082,7 @@ async fn run_call(
     }
     // 这一次调用的范围：调用结束（返回或被取消）`_end` 放掉，交出去的 Host 就拿不到这一次的放行了
     let (scope, _end) = gate::CallScope::open(&manifest.id, tool, &caller);
-    let scope = scope.players_turn(&caller, players_words);
+    let scope = scope.players_turn(&caller, players_words).page_call(page);
     let entry = gate::entry_of(&manifest.id, tool).is_some();
     let call = plugin.call(host_for(app, plugin, &caller, scope), tool, arguments);
     if entry {
@@ -1155,8 +1155,8 @@ pub fn hotkey_page(
             None => Err(Some(format!("没有这个页面：{uri}（第三方插件删掉了？）"))),
         };
     }
-    if registry()
-        .iter()
+    // 内置插件（还在外壳里的页面：老插件表的、走插件桥但界面还没搬的 `Builtin::shell_pages`，第 4 步 4a 的音乐页）
+    if builtins()
         .find(|p| p.manifest().owns_uri(uri))
         .is_some_and(|p| !enabled(settings, p.manifest()))
     {
@@ -1223,8 +1223,8 @@ fn resolve_page(
             None => format!("没有这个页面：{uri}"),
         });
     }
-    let plugin = registry()
-        .iter()
+    // 内置插件还在外壳里的页面（老插件表的；走插件桥、界面还没搬的 `Builtin::shell_pages`，第 4 步 4a 的音乐页）
+    let plugin = builtins()
         .find(|p| p.manifest().owns_uri(uri))
         .ok_or_else(|| format!("没有这个页面：{uri}"))?;
     let m = plugin.manifest();
@@ -1661,11 +1661,12 @@ mod tests {
             owner("lol.scout").map(|p| p.manifest().id.as_str()),
             Some("lol")
         );
-        // 放歌搬进了插件（ADR 038 第 4 步）
+        // 放歌搬进了插件（ADR 038 第 4 步）；第 4 步 4a 搬上插件桥，她的工具改叫 music.player（旧名 music 不再有主）
         assert_eq!(
-            owner("music").map(|p| p.manifest().id.as_str()),
+            owner("music.player").map(|p| p.manifest().id.as_str()),
             Some("music")
         );
+        assert!(owner("music").is_none());
         assert!(owner("browser.open").is_none());
     }
 
@@ -1767,11 +1768,13 @@ visible_to = ["page"]
             side_effects: &[],
             data_egress: &[],
             background_only: &[],
+            untrusted: &[],
             enabled_by_default: true,
             automations: &[],
             messages: &[],
             skills: &[],
             old_pages: &[],
+            shell_pages: &[],
         }];
         let audiences = Audiences::of(&builtins);
         let plugin: Arc<dyn Plugin> = Arc::new(BridgePlugin::new(&builtins[0]));
@@ -1981,6 +1984,36 @@ visible_to = ["page"]
         assert!(resolve_page(&off, "ui://kotone/lol/settings")
             .unwrap_err()
             .contains("关着"));
+    }
+
+    /// 第 4 步 4a：网易云音乐搬上插件桥，音乐页还在外壳里（`ui://kotone/music/home`）：她的 `ui.open`、热键照旧打得开，插件关着时
+    /// `ui.open` 说关着、热键不登记；以前推送的“登录过期”页（`ui://kotone/music/login`）换成插件的卡片，`ui.open` 打不开（卡片不是
+    /// 页面，和以前推送的页面不给她开一样不要紧：她以前也不开它）。
+    #[test]
+    fn the_music_page_still_opens_while_it_is_in_the_shell() {
+        let s = kotone_core::settings::Settings::default();
+        assert_eq!(
+            resolve_page(&s, "ui://kotone/music/home").unwrap(),
+            ("网易云音乐".to_string(), Some("music".to_string()))
+        );
+        assert_eq!(
+            hotkey_page(&s, "ui://kotone/music/home"),
+            Ok(HotkeyPage::Kotone {
+                uri: "ui://kotone/music/home".into(),
+                title: "网易云音乐".into(),
+                plugin: Some("music".into()),
+            })
+        );
+        let mut off = kotone_core::settings::Settings::default();
+        off.plugins.entry("music".into()).or_default().enabled = Some(false);
+        assert!(resolve_page(&off, "ui://kotone/music/home")
+            .unwrap_err()
+            .contains("关着"));
+        assert_eq!(hotkey_page(&off, "ui://kotone/music/home"), Err(None));
+        assert_eq!(
+            current_uri("ui://kotone/music/login"),
+            kotone_plugin_music::LOGIN_CARD
+        );
     }
 
     /// 第 4 步 3c：游戏语音的首页搬进插件（`ui://game-voice/home`）。她的 `ui.open`、热键里记着的旧地址 `ui://kotone/game-voice/home`

@@ -11,7 +11,7 @@ pub(crate) fn svg(content: &str) -> Result<String, String> {
         .build())
 }
 
-/// 终端里能扫的二维码（每个字符上下两格，`kotone-cli music login` 用）。
+/// 终端里能扫的二维码（每个字符上下两格，冒烟 `examples/smoke.rs` 的 `login` 用）。
 pub fn text(content: &str) -> Result<String, String> {
     let code = qrcode::QrCode::new(content.as_bytes()).map_err(|e| e.to_string())?;
     Ok(code

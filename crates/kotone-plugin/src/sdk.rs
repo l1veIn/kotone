@@ -528,7 +528,9 @@ impl ServerHandler for Handler {
             step: Arc::new(AtomicU64::new(0)),
             entry,
             settings_test,
+            player_started: Arc::default(),
         };
+        let started = ctx.player_started.clone();
         let run = handler.call(ctx, args);
         let outcome = tokio::select! {
             outcome = run => outcome,
@@ -538,6 +540,15 @@ impl ServerHandler for Handler {
             Ok(output) => {
                 let mut result = CallToolResult::success(vec![ContentBlock::text(output.text)]);
                 result.structured_content = output.structured;
+                // 这一次开始的“玩家开的”（`Context::player_started`）：写进结果的 `_meta`，宿主照这一次调用的来历认
+                let started =
+                    std::mem::take(&mut *started.lock().unwrap_or_else(|p| p.into_inner()));
+                if !started.is_empty() {
+                    let mut meta = rmcp::model::MetaObject::new();
+                    meta.0
+                        .insert(bridge::PLAYER_STARTED_META.to_string(), json!(started));
+                    result.meta = Some(meta);
+                }
                 result.into()
             }
             Err(ToolError(message)) => failed(message),
@@ -698,6 +709,8 @@ pub struct Context {
     entry: Option<EntryMeta>,
     /// 这次调用是保存设置前的测试时宿主给的（`_meta.kotone/settingsTest`）。
     settings_test: Option<SettingsTestMeta>,
+    /// 这一次调用里开始的“玩家开的”（[`Context::player_started`]），调用成功时写进结果的 `_meta`。
+    player_started: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl Context {
@@ -719,6 +732,21 @@ impl Context {
     /// 这份来（没改的 `secret` 照旧用 [`Bridge::secret_get`] 读）。
     pub fn settings_test(&self) -> Option<&SettingsTestMeta> {
         self.settings_test.as_ref()
+    }
+
+    /// 这一次调用开始了一件“玩家开的”事（ADR 062，例如网易云的 `playing`）：玩家按“停下”时宿主不停它。只是声明——工具成功回去时
+    /// 写进结果的 `_meta`（[`bridge::PLAYER_STARTED_META`]），**宿主照这一次调用的来历认**：玩家刚在你的页面上点了的那一次页面
+    /// 调用、伙伴处理玩家亲口的话的那一轮里调的才标得上，别的（自动化、外部 Agent、插件自己的后台）标不上、还会去掉同名的旧标记。
+    /// 去掉用 [`Bridge::player_started_clear`]。这一版只认 Kotone 自己带的插件；工具失败时不算。
+    pub fn player_started(&self, key: impl Into<String>) {
+        let key = key.into();
+        let mut keys = self
+            .player_started
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
     }
 
     /// 报一次进度（宿主每收到一次，这次调用的时限从现在起再算 10 秒）。
@@ -1007,6 +1035,33 @@ impl Bridge {
             SettingsInvalidParams {
                 field: field.to_string(),
                 reason: reason.map(str::to_string),
+            },
+        )
+        .await
+        .map(drop)
+    }
+
+    /// 改自己的几项设置（`kotone/settings.update`：短名 → 新值，null = 恢复默认）。这一版只给 Kotone 自己带的插件、只在工具调用里
+    /// （网易云的播放条上调音量、音乐页上换音质）；不会再收到自己这次改的 `settings_changed`。
+    pub async fn settings_update(
+        &self,
+        values: serde_json::Map<String, Value>,
+    ) -> Result<(), BridgeError> {
+        self.call::<_, Value>(
+            method::SETTINGS_UPDATE,
+            bridge::SettingsUpdateParams { values },
+        )
+        .await
+        .map(drop)
+    }
+
+    /// 去掉“玩家开的”（`kotone/player_started.clear`，ADR 062：放完了、暂停了、停了）。标上不在这里：在工具里用
+    /// [`Context::player_started`]（宿主照那一次调用的来历认）。这一版只给 Kotone 自己带的插件。
+    pub async fn player_started_clear(&self, key: &str) -> Result<(), BridgeError> {
+        self.call::<_, Value>(
+            method::PLAYER_STARTED_CLEAR,
+            bridge::PlayerStartedClearParams {
+                key: key.to_string(),
             },
         )
         .await

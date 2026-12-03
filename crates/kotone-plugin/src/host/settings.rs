@@ -218,6 +218,9 @@ pub struct SettingsForm {
     /// 保存前要调的工具（`[settings.test]`）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub test: Option<String>,
+    /// 插件自己的登录流程（`[settings.login]`，第 4 步 ADR 068）：“重新登录”调这个工具（有页面的再打开那一页）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login: Option<crate::manifest::SettingsLogin>,
     /// 只在保存回来的表单上：清单写了保存前测试，但插件这时起不来（等游戏但游戏没开、已停止、出错），没试就存下了。
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub untested: bool,

@@ -1,6 +1,7 @@
-//! `kotone-cli music`：网易云音乐的真网络冒烟测试（ADR 034）。不连接桌面实例。
+//! 网易云音乐的真网络冒烟（ADR 034）：`cargo run -p kotone-plugin-music --example smoke -- <子命令>`。不连桌面实例、不经插件桥，
+//! 直接用插件里的网易云接口和播放器。第 4 步 4a 以前是 `kotone-cli music`（命令行不再依赖插件，ADR 068）。
 //!
-//! 登录状态存在一个文件里（`--session`，缺省 `<KOTONE_HOME>/music/cli-session.json`），和桌面端
+//! 登录状态存在一个文件里（`--session`，缺省 `<KOTONE_HOME>/music/cli-session.json`，没设 `KOTONE_HOME` 是 `~/.kotone`），和桌面端
 //! 存在 Windows 凭据库里的那份分开。
 //!
 //! 退出码：0 成功；1 失败（网络、要登录、没找到）；2 用法错误。
@@ -9,13 +10,23 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use clap::Subcommand;
+use clap::{Parser, Subcommand};
 use kotone_plugin_music::{
     FileSessionStore, MusicProvider, NeteaseProvider, Player, QrPoll, Quality, Status, Track,
 };
 
+#[derive(Parser)]
+#[command(
+    name = "smoke",
+    about = "网易云音乐真网络冒烟：search / url / login 扫码 / daily / playlists / play 放几秒"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: MusicCommand,
+}
+
 #[derive(Subcommand, Debug)]
-pub enum MusicCommand {
+enum MusicCommand {
     /// 搜歌（不用登录）
     Search {
         query: String,
@@ -81,12 +92,20 @@ pub enum MusicCommand {
     },
 }
 
+/// `<KOTONE_HOME>`（和 Kotone 一样：环境变量 `KOTONE_HOME`，没设是 `~/.kotone`）。
+fn kotone_dir() -> PathBuf {
+    if let Some(home) = std::env::var_os("KOTONE_HOME").filter(|h| !h.is_empty()) {
+        return PathBuf::from(home);
+    }
+    let user = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    user.join(".kotone")
+}
+
 fn provider(session: Option<PathBuf>) -> NeteaseProvider {
-    let path = session.unwrap_or_else(|| {
-        kotone_core::settings::kotone_dir()
-            .join("music")
-            .join("cli-session.json")
-    });
+    let path = session.unwrap_or_else(|| kotone_dir().join("music").join("cli-session.json"));
     NeteaseProvider::new(Arc::new(FileSessionStore(path)))
 }
 
@@ -120,7 +139,7 @@ fn fail(error: impl std::fmt::Display) -> i32 {
     1
 }
 
-pub async fn run(command: MusicCommand) -> i32 {
+async fn run(command: MusicCommand) -> i32 {
     match command {
         MusicCommand::Search {
             query,
@@ -220,7 +239,9 @@ pub async fn run(command: MusicCommand) -> i32 {
                 );
                 0
             }
-            Ok(None) => fail("没登录（先 kotone-cli music login）"),
+            Ok(None) => {
+                fail("没登录（先 cargo run -p kotone-plugin-music --example smoke -- login）")
+            }
             Err(e) => fail(e),
         },
         MusicCommand::Daily { session, json } => match provider(session).daily().await {
@@ -306,4 +327,10 @@ pub async fn run(command: MusicCommand) -> i32 {
             Err(e) => fail(e),
         },
     }
+}
+
+#[tokio::main]
+async fn main() {
+    let cli = Cli::parse();
+    std::process::exit(run(cli.command).await);
 }

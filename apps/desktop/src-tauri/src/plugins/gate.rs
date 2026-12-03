@@ -67,7 +67,7 @@ pub fn page_clicks() -> &'static PageClicks {
 /// 一次插件工具调用的范围（交给这次调用的那份 Host 带着）。
 #[derive(Debug, Clone)]
 pub struct CallScope {
-    /// 是这个插件自己的页面调的（`Caller::Plugin{id}` 是它自己）。
+    /// 是这个插件自己的页面调的（还没迁的内置插件：`Caller::Plugin{id}` 是它自己；走插件桥的内置插件：[`CallScope::page_call`]）。
     page: bool,
     /// 调的是不是入口的方法。
     entry: bool,
@@ -119,6 +119,13 @@ impl CallScope {
     pub fn players_turn(mut self, caller: &Caller, players_words: bool) -> Self {
         self.players_turn =
             players_words && matches!(caller, Caller::Companion { background: false });
+        self
+    }
+
+    /// 这一次是这个插件自己的页面调的（`call_from_page` 查过：同一个插件、给页面用的工具）。走插件桥的内置插件的页面调用记为
+    /// 玩家（`Caller::Player`），这里补上“是页面”，“玩家开的”照样只认玩家刚点过的那一次（[`started_by`]，第 4 步 4a 音乐）。
+    pub fn page_call(mut self, page: bool) -> Self {
+        self.page |= page;
         self
     }
 

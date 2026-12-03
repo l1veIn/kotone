@@ -8,7 +8,8 @@ import { screenshot } from "./screenshot.cjs";
 // - 游戏语音“她对队友说了”：上一句说完后 2 分钟内的几句一张卡片（第 4 步 3b 起是游戏语音自带的自动化放的卡片，3c 起卡片是插件自己的
 //   MCP App app/cards/said.html；以前对话里旧地址 ui://kotone/game-voice/said 的卡片照插件给的旧地址表显示成它）；
 // - 网易云音乐“登录过期”：卡片上的“登录网易云音乐”调 music.login_start（不打开右侧栏），登好了原地变成“已登录”；
-// - 同传、网易云音乐的插件页「设置 → 推送」各列出自己的那一条；游戏语音的那一条成了自带的自动化，列在「设置」的“这个插件带的自动化”里。
+// - 同传的插件页「设置 → 推送」列出自己的那一条；游戏语音、网易云音乐的那一条成了自带的自动化（第 4 步 3b、4a），列在「设置」的
+//   “这个插件带的自动化”里。
 // 聊天那一段用 @tauri-apps/api/mocks 模拟 agent_* 命令和 kotone://push 事件（照 push.spec.ts），不接任何 AI；插件的命令交给
 // 浏览器预览的 pluginsMock，只有 music.login_start 由这里回答并记下来。合并规则、key、事件由各插件的 Rust 测试管。
 
@@ -219,10 +220,14 @@ test("the NetEase login-expired card's button starts the official login without 
 const SAID_LUAU = fileURLToPath(new URL("../../../plugins/game-voice/automations/said.luau", import.meta.url));
 const SAID_INSTANCE = bundledInstance(SAID_LUAU, { id: "game-voice", name: "游戏语音", version: "0.2.0" });
 const SAID_NAME = readHeader(SAID_LUAU).header.name as string;
+// 网易云音乐自带的“登录过期提醒”（第 4 步 4a：以前的推送“登录过期”）
+const LOGIN_LUAU = fileURLToPath(new URL("../../../plugins/music/automations/login-expired.luau", import.meta.url));
+const LOGIN_INSTANCE = bundledInstance(LOGIN_LUAU, { id: "music", name: "网易云音乐", version: "0.2.0" });
+const LOGIN_NAME = readHeader(LOGIN_LUAU).header.name as string;
 
 test("each plugin page lists its push in its settings, on by default", async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 900 });
-  await page.addInitScript((seed) => { (window as unknown as Record<string, unknown>).__kotonePluginAutomationSeed = seed; }, [SAID_INSTANCE]);
+  await page.addInitScript((seed) => { (window as unknown as Record<string, unknown>).__kotonePluginAutomationSeed = seed; }, [SAID_INSTANCE, LOGIN_INSTANCE]);
   await page.goto("/#/settings?onboarding=never");
   // 游戏语音：推送成了自带的自动化（ADR 068 第 4 步 3b），列在「设置」的“这个插件带的自动化”里，默认开
   await page.getByTestId("settings-nav-plugins").click();
@@ -234,9 +239,18 @@ test("each plugin page lists its push in its settings, on by default", async ({ 
   expect(SAID_NAME).toBe("替你说了一句以后留一张卡片");
   await expect(said).toHaveAttribute("data-enabled", "true");
   await expect(said.getByTestId("plugin-automation-toggle")).toBeChecked();
+  // 网易云音乐：推送成了自带的自动化“登录过期提醒”（第 4 步 4a），一样列在「设置」里、默认开；推送那一栏没有它了
+  await page.getByTestId("settings-nav-plugins").click();
+  await page.getByTestId("plugins-card-music-open").click();
+  await page.getByTestId("plugin-settings-button").click();
+  const login = page.locator('[data-testid="plugin-automation"][data-automation-id="music.login-expired"]');
+  await expect(login).toHaveAttribute("data-plugin", "music");
+  await expect(login.getByTestId("plugin-automation-name")).toHaveText(LOGIN_NAME);
+  expect(LOGIN_NAME).toBe("登录过期提醒");
+  await expect(login).toHaveAttribute("data-enabled", "true");
+  await expect(page.getByTestId("plugin-music-push-login-row")).toHaveCount(0);
   for (const [plugin, id, title, forms] of [
     ["interpreter", "lines", "这局的同传", ["卡片", "一行"]],
-    ["music", "login", "登录过期", ["卡片"]],
   ] as [string, string, string, string[]][]) {
     await page.getByTestId("settings-nav-plugins").click();
     await page.getByTestId(`plugins-card-${plugin}-open`).click();

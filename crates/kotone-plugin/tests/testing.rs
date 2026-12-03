@@ -74,7 +74,17 @@ description = "测试用"
 "#;
 
 async fn raw(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
+    // started：这一次声明的“玩家开的”；fail：这一次说没做成
+    for key in args["started"].as_array().into_iter().flatten() {
+        ctx.player_started(key.as_str().unwrap_or_default());
+    }
+    if args["fail"].as_bool() == Some(true) {
+        return Err(ToolError::new("说好了没做成"));
+    }
     let name = args["method"].as_str().unwrap_or_default().to_string();
+    if name.is_empty() {
+        return Ok(ToolOutput::json(json!({})));
+    }
     Ok(ToolOutput::json(
         match ctx.bridge().request(&name, args["params"].clone()).await {
             Ok(value) => json!({"ok": value}),
@@ -1032,6 +1042,165 @@ async fn model_only_for_builtin_plugins_inside_a_tool_call() {
         let out = bridge_call(&host, m, args).await;
         assert_eq!(out, json!({"error": "denied"}), "{m}: {out}");
     }
+    host.close().await;
+}
+
+/// 改自己的设置（`kotone/settings.update`）、“玩家开的”（工具结果里声明、`kotone/player_started.clear` 去掉；第 4 步 4a）：拒绝和
+/// 真宿主一样（`tests/bridge.rs` 的 `settings_update_and_player_started`）——第三方回 `denied`、声明的不理；内置插件改设置只在
+/// 工具调用里，secret、没有的字段、`trusted`、超出范围的回 `invalid_params`；存着的格式还没迁成时照旧的版本号存
+/// （`bridge::settings_update_version`，两边同一个）；声明的只认成功的调用，名字去空白、去重。
+#[tokio::test]
+async fn settings_update_and_player_started_like_the_real_host() {
+    let manifest = format!(
+        "{MANIFEST}{}",
+        r#"
+[settings]
+version = 2
+
+[[settings.fields]]
+id = "volume"
+type = "number"
+label = "音量"
+description = "音量（0 到 100）"
+min = 0
+max = 100
+
+[[settings.fields]]
+id = "token"
+type = "secret"
+label = "令牌"
+description = "登录令牌"
+"#
+    );
+    let update = |values: Value| json!({"values": values});
+    let clear = |key: &str| json!({"key": key});
+
+    // 第三方：都不让，声明的不理
+    let host = FakeHost::start_with(server_from(&manifest), Fake::default())
+        .await
+        .unwrap();
+    let out = bridge_call(
+        &host,
+        method::SETTINGS_UPDATE,
+        update(json!({"volume": 30})),
+    )
+    .await;
+    assert_eq!(out, json!({"error": "denied"}), "{out}");
+    let out = bridge_call(&host, method::PLAYER_STARTED_CLEAR, clear("playing")).await;
+    assert_eq!(out, json!({"error": "denied"}), "{out}");
+    let result = host
+        .call_tool("probe.raw", json!({"started": ["playing"]}))
+        .await
+        .unwrap();
+    assert!(result.player_started.is_empty(), "第三方声明的不理");
+    assert!(host.player_started().is_empty());
+    assert_eq!(host.stored_settings().1, 0, "没写");
+    host.close().await;
+
+    // 内置插件的后台（工具调用之外）：改设置不让，去掉标记随时都行
+    let background = server_from(&manifest).on_start(|bridge| async move {
+        let update = bridge
+            .settings_update(json!({"volume": 30}).as_object().unwrap().clone())
+            .await;
+        let clear = bridge.player_started_clear("playing").await;
+        let kind = |r: Result<(), kotone_plugin::bridge::BridgeError>| match r {
+            Ok(()) => "ok".to_string(),
+            Err(e) => e.kind.map_or("other", |k| k.name()).to_string(),
+        };
+        bridge
+            .log(
+                LogLevel::Warning,
+                format!("后台：{} {}", kind(update), kind(clear)),
+            )
+            .await;
+    });
+    let host = FakeHost::start_with(
+        background,
+        Fake {
+            builtin: true,
+            settings_version: 1,
+            settings: json!({"volume": 10}).as_object().unwrap().clone(),
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let start = Instant::now();
+    while host.logs().is_empty() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "等不到后台的日志"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(host.logs()[0].message, "后台：denied ok");
+
+    // 照清单校验
+    for values in [
+        json!({"token": "x"}),
+        json!({"nope": 1}),
+        json!({"trusted": true}),
+        json!({"volume": 300}),
+    ] {
+        let out = bridge_call(&host, method::SETTINGS_UPDATE, update(values.clone())).await;
+        assert_eq!(out, json!({"error": "invalid_params"}), "{values}: {out}");
+    }
+    assert_eq!(host.stored_settings().0["volume"], 10, "拒了的都没写");
+    // 存着的第 1 版还没迁成（小插件不迁）：照旧的版本号存
+    let out = bridge_call(
+        &host,
+        method::SETTINGS_UPDATE,
+        update(json!({"volume": 30})),
+    )
+    .await;
+    assert_eq!(out, json!({"ok": {}}), "{out}");
+    assert_eq!(host.stored_settings().0["volume"], 30);
+    assert_eq!(host.stored_settings().1, 1, "还没迁：留着旧版本号");
+
+    // 声明的“玩家开的”：只认成功的；名字去空白、去重，空的不要
+    let result = host
+        .call_tool(
+            "probe.raw",
+            json!({"started": ["playing", " ", " playing "]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.player_started, vec!["playing"]);
+    assert_eq!(host.player_started(), ["playing".to_string()].into());
+    let result = host
+        .call_tool("probe.raw", json!({"started": ["news"], "fail": true}))
+        .await
+        .unwrap();
+    assert!(result.is_error);
+    assert!(result.player_started.is_empty(), "没做成的不算");
+    assert_eq!(host.player_started(), ["playing".to_string()].into());
+    for bad in ["  ", &"长".repeat(33)] {
+        let out = bridge_call(&host, method::PLAYER_STARTED_CLEAR, clear(bad)).await;
+        assert_eq!(out, json!({"error": "invalid_params"}), "{bad}: {out}");
+    }
+    let out = bridge_call(&host, method::PLAYER_STARTED_CLEAR, clear("playing")).await;
+    assert_eq!(out, json!({"ok": {}}), "{out}");
+    assert!(host.player_started().is_empty());
+    host.close().await;
+
+    // 没存过（0）：照清单的版本号
+    let host = FakeHost::start_with(
+        server_from(&manifest),
+        Fake {
+            builtin: true,
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let out = bridge_call(
+        &host,
+        method::SETTINGS_UPDATE,
+        update(json!({"volume": 30})),
+    )
+    .await;
+    assert_eq!(out, json!({"ok": {}}), "{out}");
+    assert_eq!(host.stored_settings().1, 2);
     host.close().await;
 }
 

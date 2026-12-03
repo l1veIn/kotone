@@ -239,6 +239,11 @@ impl PlayerStarted {
         removed
     }
 
+    /// 去掉 `owner` 标着的全部（插件停了、崩了：它放的东西也停了）。
+    pub fn clear_owner(&self, owner: &str) -> bool {
+        self.marks().remove(owner).is_some()
+    }
+
     /// `owner` 有没有标着的事（有就不调它的 `stop` 钩子）。
     pub fn any(&self, owner: &str) -> bool {
         self.marks().contains_key(owner)
@@ -302,6 +307,20 @@ mod tests {
             .mark("music", "playing", StartedBy::PlayersOwnWords)
             .unwrap();
         assert!(marks.any("music"));
+    }
+
+    /// 插件停了、崩了（第 4 步 4a）：它标着的全部去掉，别的插件的不动。
+    #[test]
+    fn a_stopped_plugin_loses_all_its_marks() {
+        let marks = PlayerStarted::default();
+        for key in ["playing", "fm"] {
+            marks.mark("music", key, StartedBy::PageClick).unwrap();
+        }
+        marks.mark("game-voice", "x", StartedBy::PageClick).unwrap();
+        assert!(marks.clear_owner("music"));
+        assert!(!marks.any("music"));
+        assert!(marks.any("game-voice"));
+        assert!(!marks.clear_owner("music"));
     }
 
     /// 记下调了哪一件；每一件返回什么由 `busy` 定（true = 这一件有东西在做）。

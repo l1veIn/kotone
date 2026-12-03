@@ -27,13 +27,11 @@ pub async fn plugin_call(
 }
 
 /// 玩家刚在这个插件的页面上点了一下（界面在插件页面上点击时发，ADR 061 第 3 期）：宿主记下，3 秒内这个插件的页面调用里
-/// 能替玩家对她说一句（`Host::player_says`，用一次就没了，[`super::gate`]）。只记内置插件（第三方插件拿不到 `player_says`）。
+/// 能替玩家对她说一句（`Host::player_says`，用一次就没了，[`super::gate`]），放的东西能标“玩家开的”（ADR 062）。只记内置插件
+/// （第三方插件拿不到 `player_says`；走插件桥的内置插件也记：第 4 步 4a 的音乐页点放歌标“玩家开的”）。
 #[tauri::command]
 pub fn plugin_page_clicked(plugin: String) {
-    if super::plugins::registry()
-        .iter()
-        .any(|p| p.manifest().id == plugin)
-    {
+    if super::plugins::builtins().any(|p| p.manifest().id == plugin) {
         super::gate::page_clicks().record(&plugin, std::time::Instant::now());
     }
 }

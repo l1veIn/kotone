@@ -490,8 +490,8 @@ fn the_prompt_says_which_automations_need_the_game_and_how_programs_notify() {
             "别拼游戏事件里的字",
             "delay_seconds",
             "不要在程序里 wait 几分钟",
-            // ADR 046：程序里调工具、调不了的、要玩家在「自动化」页允许的
-            "tool(\"music\", { action = \"play\"",
+            // ADR 046：程序里调工具、调不了的、要玩家在「自动化」页允许的（第 4 步 4a：示例里的放歌工具改叫 music.player）
+            "tool(\"music.player\", { action = \"play\"",
             "名字直接写成字符串",
             "用 chat() / key()",
             "只拿得到 status",

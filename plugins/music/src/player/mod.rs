@@ -583,7 +583,7 @@ impl Inner {
                 });
             }
             Event::Failed(message) => {
-                kotone_core::log::log(&format!("music: playback failed: {message}"));
+                crate::log::log(&format!("music: playback failed: {message}"));
                 let inner = self.clone();
                 self.rt.spawn(async move {
                     let _op = inner.op.lock().await;

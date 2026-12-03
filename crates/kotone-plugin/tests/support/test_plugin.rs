@@ -417,8 +417,23 @@ async fn ocr(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
 }
 
 /// 直接发一个桥请求。带 `laterMs` 时不在这次调用里发：留一个后台任务，调用结束 `laterMs` 毫秒以后再发，结果写进日志
-/// （`raw later: <种类或 ok>`）——像插件自己的后台循环。
+/// （`raw later: <种类或 ok>`）——像插件自己的后台循环。带 `started`（名字的数组）时这一次声明这几件“玩家开的”
+/// （`Context::player_started`），没有 `method` 就只声明；`fail: true` 时这一次说没做成。
 async fn raw(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
+    for key in arg(&args, "started")
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        ctx.player_started(key);
+    }
+    if arg(&args, "fail").as_bool() == Some(true) {
+        return Err(ToolError::new("说好了没做成"));
+    }
+    if text(&args, "method").is_empty() {
+        return Ok(ToolOutput::json(json!({"started": arg(&args, "started")})));
+    }
     if let Some(ms) = arg(&args, "laterMs").as_u64() {
         let bridge = ctx.bridge().clone();
         let method = text(&args, "method");

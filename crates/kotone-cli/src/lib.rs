@@ -15,6 +15,9 @@
 //! - `elevate <command> [args...]`：sudo 式——以管理员权限执行子命令（UIPI 提权，§10 R-1）
 //! - （以前的 `log`：识别记录的 list / clear / delete。ADR 070 第 1 期识别记录搬进语音输入插件，命令行不依赖插件、没有插件桥，
 //!   这个子命令删了；看、删识别记录用插件的页面，或者经工具服务 / `mcp` 调语音输入插件的 `voice-input.records*` 工具）
+//! - （以前的 `music`：网易云音乐的真网络冒烟。第 4 步 4a 网易云音乐搬上插件桥，命令行不依赖插件，这个子命令删了：冒烟改成
+//!   `cargo run -p kotone-plugin-music --example smoke -- <search|url|login|whoami|daily|playlists|play|logout>`；再敲
+//!   `music` 只打一句提示（[`MUSIC_MOVED`]），不当成桌面端的启动参数）
 //! - `tools`：连接已运行桌面实例的本机工具服务（status / list / call / artifact get）
 //! - `plugin validate`：照插件标准 0.2 检查一个插件（docs/plugin-standard.md）：静态查文件夹（清单、Schema、命名空间）；
 //!   `--run` 真起它的服务器看 Kotone 怎么待它（ADR 065 第 5 期，原来的 `plugin check`，旧名字照样能用）
@@ -23,7 +26,6 @@
 mod app;
 mod mcp;
 pub use mcp::{listed_tools as mcp_listed_tools, UNLISTED as MCP_UNLISTED};
-mod music;
 mod ocr;
 mod plugin;
 mod tools;
@@ -152,10 +154,11 @@ enum Command {
         #[command(subcommand)]
         action: ocr::OcrCommand,
     },
-    /// 网易云音乐（ADR 034）：search / url / login 扫码 / daily / playlists / play 放几秒，真网络冒烟用
+    /// 以前的网易云音乐冒烟（删了，见 [`MUSIC_MOVED`]）：不列在帮助里，敲了只打一句提示、退出码 2
+    #[command(hide = true)]
     Music {
-        #[command(subcommand)]
-        action: music::MusicCommand,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
     /// 插件：validate 照标准 0.2 检查插件（静态查文件夹；--run 真起服务器看 Kotone 怎么待它）；check 是 validate --run 的旧名字；install 从文件夹或 zip 装
     Plugin {
@@ -203,6 +206,9 @@ enum EvalCommand {
     /// 已标注会话 × 已安装本地模型的 CER / 延迟报告（Markdown 表）
     Report,
 }
+
+/// 以前的 `music` 子命令（第 4 步 4a 删了）现在去哪儿。
+pub const MUSIC_MOVED: &str = "music 子命令删了（网易云音乐搬上插件桥，命令行不依赖插件）：真网络冒烟改用 `cargo run -p kotone-plugin-music --example smoke -- <search|url|login|whoami|daily|playlists|play|logout>`；平时在 Kotone 的音乐页里放歌";
 
 /// `arg` 是否为本 CLI 的子命令名（桌面端据此决定走命令行还是启动应用）。
 /// 只认子命令名，不认 `--background` 这类桌面端启动参数。
@@ -268,7 +274,10 @@ async fn dispatch(cli: Cli) -> i32 {
         Command::Elevate { args } => cmd_elevate(&args),
         Command::Tools { action } => tools::run(action).await,
         Command::Ocr { action } => ocr::run(action).await,
-        Command::Music { action } => music::run(action).await,
+        Command::Music { .. } => {
+            eprintln!("{MUSIC_MOVED}");
+            2
+        }
         Command::App { action } => app::run(action).await,
         Command::Mcp => mcp::run().await,
         Command::Plugin { action } => plugin::run(action).await,
@@ -1378,6 +1387,23 @@ mod tests {
     }
 
     use super::*;
+
+    /// 第 4 步 4a 删了的 `music`：还认这个词（`kotone.exe music …` 不当成桌面端的启动参数），帮助里不列，跑了只打提示、退出码 2。
+    #[test]
+    fn the_removed_music_command_only_points_to_the_smoke_example() {
+        assert!(is_subcommand("music"));
+        let help = Cli::command().render_long_help().to_string();
+        assert!(!help.contains("music"), "{help}");
+        let cli = Cli::try_parse_from(["kotone-cli", "music", "search", "晴天", "--session", "x"])
+            .unwrap();
+        let code = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(dispatch(cli));
+        assert_eq!(code, 2);
+        assert!(MUSIC_MOVED.contains("--example smoke"));
+    }
 
     #[test]
     fn eval_replay_accepts_explicit_model_and_engine() {

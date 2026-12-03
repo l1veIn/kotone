@@ -347,9 +347,11 @@ fn catalog_description(tool: &str) -> String {
         .description
         .clone();
     // ADR 070 第 1 期 settings.get 的说明里不再列文字处理、识别记录（REWORDED_IN_070_1）同样还原
+    // 第 4 步 4a automation.run 说明里的例子换成 music.player（REWORDED_IN_068_4A）同样还原
     for (t, now, was) in kotone_core::catalog::host::REWORDED_IN_069_4
         .iter()
         .chain(kotone_core::catalog::host::REWORDED_IN_070_1)
+        .chain(kotone_core::catalog::host::REWORDED_IN_068_4A)
     {
         if *t == tool {
             assert_eq!(text.matches(now).count(), 1, "{tool}：069 第 4 期那一句");
@@ -800,6 +802,107 @@ fn as_before_073_2(mut current: Value) -> Value {
             json!({"saved": "Ready", "adhoc": "Ready"})
         };
         assert_eq!(program, expected, "程序里的 {name}");
+    }
+    current
+}
+
+/// 第 4 步 4a（ADR 068）有意的变化：网易云音乐搬上插件桥，她放歌的工具 `music` 改名 `music.player`（`kotone_core::upgrade::
+/// RENAMED_TOOLS`，参数一样）。别的都不变：她的清单（「游戏」组、主会话拿、能绑热键、结果不可信、副作用 `plays-media`）、外部
+/// Agent 的列表（副作用、参数、说明、结果）、程序里能调；音乐页的 `music.*` 名字、副作用（没有）、只给页面都和以前一样。这里
+/// 位置从老插件表那一段（`cs2` 之后、`interpreter` 之前）挪到了走插件桥的内置插件那一段（列表的顺序不影响谁能调）。只给音乐页
+/// 的 `music.*` 不再列给外部 Agent 和程序（见函数里）。
+/// `automation.run` 的说明里举的例子 `tool("music", …)` 跟着改成新名字（不然照着写调不到）：照
+/// `kotone_core::catalog::host::REWORDED_IN_068_4A` 换回去以后和以前一字不差（[`catalog_description`]）。这里只把名字换回去、
+/// 放回以前的位置，其余逐格和快照比。
+fn as_before_068_4a(mut current: Value, before: &Value) -> Value {
+    const NEW: &str = "music.player";
+    const OLD: &str = "music";
+    let ours = |t: &Value| {
+        t["name"]
+            .as_str()
+            .is_some_and(|n| n == OLD || n.starts_with("music."))
+    };
+    // 只给音乐页的 music.*（清单 visible_to = ["page"]）：和别的走插件桥的内置插件只给页面的工具一样（[`PAGE_ONLY_069_4`]），
+    // 外部 Agent 的列表、程序里都没有了（以前老表把它们列给工具服务、标 `_meta.ui.visibility = ["app"]`，程序里调了被拒“只给
+    // 插件的页面用”；页面照旧经外壳调它们）。先查是这个样子，再照快照放回去
+    let manifest = kotone_plugin::Manifest::from_toml(kotone_plugin_music::MANIFEST).unwrap();
+    let page_only: Vec<String> = manifest
+        .tools
+        .iter()
+        .filter(|t| t.visible_to == [kotone_plugin::manifest::Audience::Page])
+        .map(|t| t.name.clone())
+        .collect();
+    assert_eq!(page_only.len(), 11);
+    for exit in ["companion", "external"] {
+        let list = current[exit].as_array_mut().unwrap();
+        assert!(
+            list.iter().all(|t| t["name"] != OLD),
+            "{exit} 里不该还有旧名字 {OLD}"
+        );
+        for name in &page_only {
+            assert!(
+                list.iter().all(|t| t["name"] != name.as_str()),
+                "{name} 只给页面，{exit} 里不该有"
+            );
+        }
+        let at = position(list, NEW);
+        let mut entry = list.remove(at);
+        entry["name"] = json!(OLD);
+        // 整段放回以前那一段的位置（以前排在它们后面的那一个之前）：放歌是现在的（逐格比），只给页面的照快照
+        let old_list = before[exit].as_array().unwrap();
+        let first = old_list.iter().position(ours).expect("以前有放歌");
+        let last = old_list.iter().rposition(ours).unwrap();
+        let next = &old_list[last + 1]["name"];
+        let at = list
+            .iter()
+            .position(|t| t["name"] == *next)
+            .unwrap_or_else(|| panic!("{exit} 里没有 {next}"));
+        for (offset, old) in old_list[first..=last].iter().enumerate() {
+            let restored = if old["name"] == OLD {
+                entry.clone()
+            } else {
+                assert!(
+                    page_only.iter().any(|n| old["name"] == n.as_str()),
+                    "{}",
+                    old["name"]
+                );
+                let mut old = old.clone();
+                if exit == "external" {
+                    // 快照以后（058 第 3 期）外部 Agent 的每一项多了影响分级，后面 [`without_new_state`] 照副作用标记查了再拿掉
+                    assert_eq!(old["sideEffects"], json!([]), "{}", old["name"]);
+                    old["effect"] = json!(kotone_core::catalog::effect_of::<&str>(&[]).as_str());
+                }
+                old
+            };
+            list.insert(at + offset, restored);
+        }
+    }
+    // automation.run 的说明：先查是目录现在的，再换成照 REWORDED_IN_068_4A 还原的（后面 [`as_before_061_2`] 照它接着还原）
+    let run = super::catalog::catalog().get("automation.run").unwrap();
+    for exit in ["companion", "external"] {
+        let list = current[exit].as_array_mut().unwrap();
+        let at = position(list, "automation.run");
+        assert_eq!(
+            list[at]["description"],
+            json!(fingerprint(&run.description))
+        );
+        list[at]["description"] = json!(fingerprint(&catalog_description("automation.run")));
+    }
+    let programs = current["automation"].as_object_mut().unwrap();
+    assert!(!programs.contains_key(OLD), "程序里不该还有旧名字 {OLD}");
+    let program = programs.remove(NEW).expect("程序里有 music.player");
+    programs.insert(OLD.into(), program);
+    for name in &page_only {
+        assert!(
+            !programs.contains_key(name),
+            "{name} 只给页面，程序里不该有"
+        );
+        let old = before["automation"][name].clone();
+        assert!(
+            old.to_string().contains("只给插件的页面用"),
+            "{name}：以前程序里也调不了"
+        );
+        programs.insert(name.clone(), old);
     }
     current
 }
@@ -1509,6 +1612,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
+    let current = as_before_068_4a(current, &before);
     let current =
         as_before_069_4_removed(as_before_070_1(as_before_070_2(as_before_068_3b(current))));
     let current = as_before_062_3(as_before_062_2(as_before_074_2(as_before_067_2(

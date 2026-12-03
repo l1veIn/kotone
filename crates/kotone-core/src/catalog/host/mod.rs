@@ -146,6 +146,21 @@ pub static REWORDED_IN_070_1: &[(&str, &str, &str)] = &[(
     "STT engine and model, game profile, post-processing, overlay, sound feedback, history, assistant",
 )];
 
+/// 第 4 步 4a（ADR 068）：网易云音乐搬上插件桥，放歌的工具 `music` 改叫 `music.player`，`automation.run` 的说明里举的例子跟着
+/// 改（照着写才调得到）。（工具，现在的一段，以前的一段）：和 [`REWORDED_IN_069_4`] 一样，四个出口的快照测试照它还原回去再比。
+pub static REWORDED_IN_068_4A: &[(&str, &str, &str)] = &[
+    (
+        "automation.run",
+        "tool(\"music.player\", {action = \"play\", query = args.song})",
+        "tool(\"music\", {action = \"play\", query = args.song})",
+    ),
+    (
+        "automation.run",
+        "(music.player, third-party plugins)",
+        "(music, third-party plugins)",
+    ),
+];
+
 /// [`REWORDED_IN_069_4`] 那一期 `automation.save` 的 `on.event` 参数说明：（现在的，以前的）。
 pub static ON_EVENT_069_4: (&str, &str) = (
     "游戏事件类型（各插件在清单里登记的），或某个插件的前缀如 lol.*",

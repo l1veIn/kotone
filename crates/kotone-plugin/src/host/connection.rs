@@ -34,10 +34,10 @@ use crate::bridge::{
     DownloadResult, ElevatedRunParams, ElevatedRunResult, ElevatedTicket, EmitParams, EmitResult,
     ErrorKind, Foreground, GameChatSendParams, HostInfo, InputKeyParams, InputToken,
     InputTypeParams, InputWaitParams, KeyAction, MicrophoneState, ModelChatParams, ModelReply,
-    ModelStatus, ScreenOcrParams, ScreenTexts, SecretName, SecretSetParams, SecretValue,
-    SettingsInvalidParams, SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams,
-    Synthesized, VoiceStatus, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams,
-    WebWindowState, WindowFocusParams,
+    ModelStatus, PlayerStartedClearParams, ScreenOcrParams, ScreenTexts, SecretName,
+    SecretSetParams, SecretValue, SettingsInvalidParams, SettingsUpdateParams, SourceStatusParams,
+    StatePatchParams, StatePutParams, SynthesizeParams, Synthesized, VoiceStatus, WebWindowCookies,
+    WebWindowCookiesParams, WebWindowOpenParams, WebWindowState, WindowFocusParams,
 };
 use crate::manifest::ResourceKind;
 use crate::state_writes::{Due, Offer, Write};
@@ -868,6 +868,79 @@ impl BridgeHandler {
         })
     }
 
+    /// `settings.update`（第 4 步 4a：网易云的播放条上调音量、音乐页上换音质，ADR 065 宿主服务表的 `update_settings`）：和
+    /// [`Self::desktop`] 一样只给 Kotone 自己带的插件、只在工具调用里（玩家在页面上点的、她或自动化叫它改的）。只写给的这几项
+    /// （照清单校验、`secret` 不行），存好以后插件页的表单重新读；不给插件自己发 `settings_changed`（它自己改的）。
+    async fn settings_update(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
+        if !self.managed.launch.builtin() {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "改自己的设置这一版只给 Kotone 自己带的插件（第三方插件的设置由玩家在插件页改）",
+            ));
+        }
+        if !self.managed.in_tool_call() {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "改自己的设置只能在工具调用里（插件自己的后台循环里不行）",
+            ));
+        }
+        let p: SettingsUpdateParams = params(request)?;
+        let declared = self
+            .managed
+            .manifest
+            .settings
+            .as_ref()
+            .filter(|s| !s.fields.is_empty())
+            .ok_or_else(|| bridge_error(ErrorKind::NotDeclared, "清单里没有 [settings]"))?;
+        let services = &self.shared.services;
+        let fields = super::settings::fields(self.id(), declared);
+        let change = super::settings::SettingsChange {
+            values: p.values,
+            secrets: Default::default(),
+        };
+        let latest = services.plugin_settings(self.id());
+        let merged = super::settings::apply(&fields, &latest.values, &change)
+            .map_err(|e| bridge_error(ErrorKind::InvalidParams, e.message().to_string()))?;
+        // 存着的格式还没迁（迁不了）：照旧的版本号存，下次再迁；没存过（0）或者是现在的：照清单的
+        let version = bridge::settings_update_version(latest.version, declared.version);
+        services
+            .save_plugin_settings(
+                self.id(),
+                &super::settings::StoredSettings {
+                    version,
+                    values: merged,
+                },
+            )
+            .map_err(|why| bridge_error(ErrorKind::Unavailable, why))?;
+        services.settings_changed(self.id());
+        empty()
+    }
+
+    /// `player_started.clear`（第 4 步 4a：网易云放完了、暂停了，ADR 062 / 068）：只给 Kotone 自己带的插件，随时都行。标上不走
+    /// 这里：插件在工具结果的 `_meta` 里声明（[`bridge::PLAYER_STARTED_META`]），外壳在那一次调用回来时照来历认。
+    fn player_started_clear(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
+        if !self.managed.launch.builtin() {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "“玩家开的”这一版只给 Kotone 自己带的插件",
+            ));
+        }
+        let p: PlayerStartedClearParams = params(request)?;
+        let key = bridge::player_started_key(&p.key).ok_or_else(|| {
+            bridge_error(
+                ErrorKind::InvalidParams,
+                format!(
+                    "key 不能是空的，最多 {} 个字",
+                    bridge::MAX_PLAYER_STARTED_KEY_CHARS
+                ),
+            )
+        })?;
+        self.shared
+            .services
+            .player_started_clear(self.id(), Some(key));
+        empty()
+    }
+
     async fn dispatch(&self, request: CustomRequest) -> Result<CustomResult, ErrorData> {
         let services = &self.shared.services;
         if !self.current() {
@@ -923,6 +996,8 @@ impl BridgeHandler {
                 self.shared.mark_invalid(&self.managed, &p.field, reason);
                 empty()
             }
+            method::SETTINGS_UPDATE => self.settings_update(&request).await,
+            method::PLAYER_STARTED_CLEAR => self.player_started_clear(&request),
             method::SECRET_GET => self.secret_get(&request),
             method::SECRET_SET => self.secret_set(&request),
             method::DOWNLOAD => self.download(&request).await,
@@ -1295,6 +1370,7 @@ fn tool_outcome(response: Result<ServerResult, ServiceError>) -> Result<ToolOutc
         text,
         structured: raw.get("structuredContent").cloned(),
         raw,
+        player_started: Vec::new(),
     })
 }
 

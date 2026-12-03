@@ -389,7 +389,8 @@ fn builtin_names() -> &'static HashSet<String> {
         for name in catalog_names(crate::foundation::catalog::catalog().entries()) {
             add(name);
         }
-        for plugin in crate::plugins::plugins::registry() {
+        // 内置插件：老表里的和走插件桥的（第 4 步 4a：网易云音乐搬上桥以后 `music` 照旧占着）
+        for plugin in crate::plugins::plugins::builtins() {
             add(&plugin.manifest().id);
             for tool in plugin.tools() {
                 add(&tool.name);

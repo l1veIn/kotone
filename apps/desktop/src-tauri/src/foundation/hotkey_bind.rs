@@ -618,7 +618,8 @@ mod tests {
         let settings = Settings::default();
         let catalog = catalog(&settings);
         let kind = |tool: &str| program_kind(&settings, &catalog, tool);
-        for tool in ["ui.open", "music"] {
+        // 第 4 步 4a：网易云的放歌工具改叫 music.player
+        for tool in ["ui.open", "music.player"] {
             assert_eq!(kind(tool), ToolInProgram::Runs, "{tool}");
         }
         assert_eq!(kind("settings.update"), ToolInProgram::NeedsAllow);

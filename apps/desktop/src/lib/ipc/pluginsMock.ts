@@ -150,7 +150,8 @@ const lol: PluginManifest = {
   })),
 };
 
-// 放歌（ADR 034、038 第 4 步）：她的 music + 音乐页用的 music.*，默认开。推送一条（登录过期，ADR 043 D11）
+// 放歌（ADR 034、038、068）：她的 music.player（4a 以前叫 music）+ 音乐页用的 music.*，默认开。没有推送（4a 起“登录过期”是插件自带的
+// 自动化放插件自己的卡片，和桌面端一样）；页面只有还在外壳里的音乐页（桌面端 `SHELL_PAGES`）
 const music: PluginManifest = {
   id: "music",
   name: musicZh.plugin_music_name,
@@ -161,19 +162,9 @@ const music: PluginManifest = {
   sources: [],
   pages: [
     { uri: "ui://kotone/music/home", title: musicZh.plugin_music_name, needs: [] },
-    { uri: "ui://kotone/music/login", title: musicZh.plugin_music_push_login_title, needs: [] },
   ],
   agent: { overview: "", rule: "" },
-  pushes: [{
-    id: "login",
-    title: musicZh.plugin_music_push_login_title,
-    when: musicZh.plugin_music_push_login_when,
-    what: musicZh.plugin_music_push_login_what,
-    forms: ["card"],
-    priority: "normal",
-    enabledByDefault: true,
-    needs: [],
-  }],
+  pushes: [],
   references: [
     { name: "NeteaseCloudMusicApi Enhanced", url: "https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced" },
     { name: "ncmapi-rs", url: "https://github.com/two-mountains/ncmapi-rs" },
@@ -231,7 +222,7 @@ const TOOLS: Record<string, MockTool[]> = {
   ],
   "game-voice": gameVoiceTools,
   music: [
-    { name: "music", needs: [], visibility: BOTH, page: null },
+    { name: "music.player", needs: [], visibility: BOTH, page: null },
     ...["state", "login_start", "login_cancel", "logout", "search", "home", "playlist", "play", "control", "queue", "set_quality"]
       .map((t): MockTool => ({ name: `music.${t}`, needs: [], visibility: ["app"], page: null })),
   ],

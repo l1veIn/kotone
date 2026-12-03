@@ -56,8 +56,8 @@ impl Plugin for Stoppable {
 }
 
 fn stoppable(id: &str) -> Arc<Stoppable> {
-    let mut manifest = crate::plugins::plugins::registry()
-        .iter()
+    // 网易云音乐第 4 步 4a 搬上了插件桥：内置插件两种一起找
+    let mut manifest = crate::plugins::plugins::builtins()
         .find(|p| p.manifest().id == "music")
         .unwrap()
         .manifest()

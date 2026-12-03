@@ -219,6 +219,12 @@ impl Manifest {
                 .map(|t| t.tool.as_str()),
         );
         used.extend(self.declares.iter().filter_map(|d| d.cleanup.as_deref()));
+        used.extend(
+            self.settings
+                .iter()
+                .filter_map(|s| s.login.as_ref())
+                .map(|l| l.tool.as_str()),
+        );
         used
     }
 
@@ -636,6 +642,31 @@ impl Manifest {
                     format!("工具 {} 不是只读的：保存前的测试最好只读", test.tool),
                 ),
                 Some(_) => {}
+            }
+        }
+        if let Some(login) = &settings.login {
+            match self.tool(&login.tool) {
+                None => out.error(
+                    "settings.login.tool",
+                    format!("工具 {} 不在 [[tools]] 里", login.tool),
+                ),
+                Some(tool) if !tool.visible_to.contains(&crate::manifest::Audience::Page) => out
+                    .error(
+                        "settings.login.tool",
+                        format!(
+                            "工具 {} 要给页面（visible_to 里有 page）：“重新登录”是插件页上点的",
+                            login.tool
+                        ),
+                    ),
+                Some(_) => {}
+            }
+            if let Some(page) = &login.page {
+                if !self.pages.iter().any(|p| &p.uri == page) {
+                    out.error(
+                        "settings.login.page",
+                        format!("页面 {page} 不在 [[pages]] 里"),
+                    );
+                }
             }
         }
     }

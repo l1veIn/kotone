@@ -160,14 +160,19 @@ pub fn run() {
                         settings,
                         &kotone_core::settings::kotone_dir(),
                     );
+                    // 0.1 / rc 的网易云音乐设置、推送开关（第 4 步 4a 搬上插件桥，ADR 068）：换成插件清单第 1 版的设置
+                    let (music_changed, music_notes) =
+                        plugins::music::upgrade(settings, &kotone_core::settings::kotone_dir());
                     let changed = secrets_moved
                         | voice_changed
                         | !retired.is_empty()
                         | voice_input_changed
-                        | game_voice_changed;
+                        | game_voice_changed
+                        | music_changed;
                     let mut notes = retired;
                     notes.extend(voice_input_notes);
                     notes.extend(game_voice_notes);
+                    notes.extend(music_notes);
                     (changed, notes)
                 },
             );

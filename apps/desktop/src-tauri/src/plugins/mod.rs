@@ -4,6 +4,7 @@ pub mod game_library;
 pub mod game_voice;
 pub mod gate;
 pub mod host;
+pub mod music;
 #[allow(clippy::module_inception)]
 pub mod plugins;
 pub mod plugins_cmd;

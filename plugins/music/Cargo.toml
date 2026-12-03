@@ -1,14 +1,18 @@
 [package]
 name = "kotone-plugin-music"
-version = "0.1.0"
-description = "Kotone 放歌插件（ADR 034、038）：网易云音乐接口（官网登录、搜歌、歌单、每日推荐）与本机播放器（边下边放）"
+version = "0.2.0"
+description = "Kotone 网易云音乐插件（ADR 034、038、068）：网易云音乐接口（官网登录、搜歌、歌单、每日推荐）与本机播放器（边下边放）。走插件桥，编进 Kotone、在 Kotone 进程里跑"
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.88"
+license = "MIT"
+publish = false
 
-# 插件只依赖插件契约、kotone-core 的纯数据类型和自己的第三方库（ADR 038 D6），不碰 Tauri。
+# 插件只依赖插件桥（锚点文件夹规矩 2、ADR 068）：kotone-plugin 的默认特性，不带 Kotone 本体
+# （`cargo tree -p kotone-plugin-music` 里没有 kotone-core、kotone-plugin-api、kotone-platform-windows）。登录小窗、
+# 小窗里的 Cookie、登录凭据（凭据库）、日志、伙伴在不在出声、“玩家开的”标记都经桥（宿主服务）；接口请求、边下边放的
+# 音频流、解码和放音在自己的 src/。
 [dependencies]
-kotone-plugin-api.workspace = true
-kotone-core.workspace = true
+kotone-plugin.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -23,11 +27,15 @@ md-5 = "0.10"
 hex = "0.4"
 base64 = "0.22"
 num-bigint = "0.4"
-# 扫码登录的二维码（SVG 字符串，界面直接显示）
+# 扫码登录的二维码（SVG 字符串，页面直接显示）
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 # 播放：解码 MP3 / FLAC / AAC（MPL-2.0），输出到系统默认扬声器（与 kotone-tts 同一个 cpal）
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "aac", "isomp4"] }
 cpal = "0.15"
 
+# 测试用假宿主（kotone-plugin 的 testing 特性，也不带本体）
 [dev-dependencies]
+kotone-plugin = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
+# 真网络冒烟 examples/smoke.rs 的命令行（第 4 步 4a 以前是 `kotone-cli music`）
+clap = { version = "4", features = ["derive"] }

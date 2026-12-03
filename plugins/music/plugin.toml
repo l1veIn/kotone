@@ -1,45 +1,203 @@
-# 放歌插件（ADR 034、038）：网易云音乐 + Kotone 自己的播放器。显示名“网易云音乐”（交接第十一节第 7 条；id、配置路径、工具名还是 music）。清单的写法见 crates/kotone-plugin-api。
-# 界面文字以 messages/<语言>.json 为准（plugin_music_*）。放歌以前一直都在，所以默认开。
-
+#:schema ../../crates/kotone-plugin/schema/plugin-manifest-0.2.schema.json
+# 网易云音乐（ADR 034、038、068）：网易云音乐 + Kotone 自己的播放器。Kotone 自己带的插件，编进 Kotone、在 Kotone 进程里跑（插件桥的
+# 进程内传输），默认开（放歌以前一直都在）。第 4 步 4a（后端）：她放歌的工具 music.player（以前叫 music）、音乐页的 music.*、
+# 登录过期的事件和自带的自动化（automations/：登录过期提醒）、状态表、设置、升级、插件自己的登录流程（[settings.login]）。
+# 这一期插件页、左侧栏的小播放条、聊天页的登录卡片照旧是 plugins/music/ui/*.svelte（经下面的工具），“登录过期”的卡片是
+# app/cards/login.html；4b 换成这个插件的 MCP App。给玩家看的字的英文在 messages/bridge/en.json（清单、卡片、自动化里写的中文就是键）。
+manifest_version = 2
+kotone = ">=0.2"
+bridge_api = 1
 id = "music"
 name = "网易云音乐"
+version = "0.2.0"
 description = "放网易云音乐：搜歌、每日推荐、我喜欢的、私人 FM、你的歌单，Kotone 自己放；她说话时音乐自动压低"
-enabled_by_default = true
+# 插件开着就跟着 Kotone 起（和以前一样）：启动时查一次账号，登录过期了马上提醒（“登录过期提醒”不等玩家先用到它）
+activation = "always"
 
-[[pages]]
-uri = "ui://kotone/music/home"
-title = "网易云音乐"
+# 她放歌（以前的工具名是 music，参数一样：升级时热键、权限规则、程序里的 tool("music", …) 改成这个名字）。马上做、不交给后台。
+[[tools]]
+name = "music.player"
+title = "放歌"
+description = "放歌（网易云音乐，Kotone 自己放，马上出声）。play：带 query 搜歌放（“晴天”“周杰伦的歌”），或带 from 放 daily（每日推荐）/ liked（我喜欢的音乐）/ fm（私人 FM）/ playlist（再带 playlist 写歌单名）；pause / resume / next / previous / stop；volume（value 0–100）；now 现在放的是什么；like 红心现在这首。结果里有正在放哪首、跳过了哪些（要 VIP、没版权）和原因：照实用一句话告诉玩家，例如“原唱要 VIP，先放了 xx 的版本”。need_login：玩家还没登录网易云（只要登一次），请玩家在 Kotone 的网易云音乐插件页面或聊天页点“登录网易云音乐”，在弹出的网易云页面里用网易云音乐 App 扫码，登好了再放。"
+effect = "local"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, required = ["action"], properties = { action = { enum = ["play", "pause", "resume", "next", "previous", "stop", "volume", "now", "like"] }, query = { type = "string", maxLength = 100, description = "play：要搜的歌名 / 歌手" }, from = { enum = ["daily", "liked", "fm", "playlist"], description = "play：不搜歌，放这里的歌" }, playlist = { type = "string", maxLength = 100, description = "from = playlist 时：歌单名（玩家自己的或收藏的）" }, value = { type = "integer", minimum = 0, maximum = 100, description = "volume：音量 0–100" } } }
 
-# 推送的卡片（ADR 043 D11）：聊天里的卡片和点开以后右侧栏里的样子，数据见 src/login_push.rs
-[[pages]]
-uri = "ui://kotone/music/login"
+# 下面的只给页面（音乐页、左侧栏的小播放条、聊天页的登录卡片、“登录过期”的卡片）。都是玩家在页面上点的；以前（老插件表）它们
+# 没有副作用标记，算出来是只读，询问规则、工具服务里的样子都照这个——搬上桥照旧（4a 要求副作用标记逐格不变），effect 一律写
+# read（登录、放歌、控制这几个实际会动本机，4b 搬页面时再定要不要加标记，见进度日志 4a 待玩家定）。
+[[tools]]
+name = "music.state"
+title = "网易云音乐的状态"
+description = "Everything the music pages show: provider, account {id, nickname, avatarUrl, vip} or null, login {stage, qrSvg, message}, player {status, track, positionMs, durationMs, volume, index, queueLength, liked, source, error}, quality."
+effect = "read"
+visible_to = ["page"]
+input_schema = { type = "object", properties = {} }
+
+# 插件自己的登录流程（[settings.login] 指向它）：默认打开网易云官网的登录页（Kotone 开的无痕小窗）、等玩家用网易云音乐 App 扫码；
+# method = "qr" 改成插件自己出二维码（qrSvg 在 music.state 的 login 里，页面显示），轮询扫码结果。登好了凭据存进凭据库。
+[[tools]]
+name = "music.login_start"
+title = "登录网易云音乐"
+description = "Start logging in to NetEase Cloud Music. method \"window\" (default) opens NetEase's official login page in a small Kotone window and waits for the player to scan its QR code with the NetEase Cloud Music app; method \"qr\" makes a QR code here (login.qrSvg in music.state) and polls it. On success the login is stored in the Windows credential store. Returns the music state."
+effect = "read"
+visible_to = ["page"]
+input_schema = { type = "object", additionalProperties = false, properties = { method = { enum = ["window", "qr"], description = "window：网易云官网的登录页（默认）；qr：插件自己出的二维码" } } }
+
+[[tools]]
+name = "music.login_cancel"
+title = "取消登录"
+description = "Stop waiting for the login (closes the login window). Returns the music state."
+effect = "read"
+visible_to = ["page"]
+input_schema = { type = "object", properties = {} }
+
+[[tools]]
+name = "music.logout"
+title = "退出网易云登录"
+description = "Forget the NetEase login (stops playback, removes the stored login). Returns the music state."
+effect = "read"
+visible_to = ["page"]
+input_schema = { type = "object", properties = {} }
+
+[[tools]]
+name = "music.search"
+title = "搜歌"
+description = "Search tracks: returns tracks and hasMore."
+effect = "read"
+visible_to = ["page"]
+input_schema = { type = "object", properties = { query = { type = "string" }, offset = { type = "integer" } } }
+
+[[tools]]
+name = "music.home"
+title = "每日推荐和歌单"
+description = "Daily picks and the player's playlists (needs login)."
+effect = "read"
+visible_to = ["page"]
+input_schema = { type = "object", properties = {} }
+
+[[tools]]
+name = "music.playlist"
+title = "看歌单"
+description = "One playlist and its tracks."
+effect = "read"
+visible_to = ["page"]
+input_schema = { type = "object", properties = { id = { type = "string" } } }
+
+[[tools]]
+name = "music.play"
+title = "放这些歌"
+description = "Play from the page: tracks + index, or from (daily / liked / fm / playlist with playlistId), or query. Needs login (opens the login window when logged out). Returns the music state."
+effect = "read"
+visible_to = ["page"]
+input_schema = { type = "object", properties = { tracks = { type = "array" }, index = { type = "integer" }, from = { type = "string" }, playlistId = { type = "string" }, query = { type = "string" } } }
+
+[[tools]]
+name = "music.control"
+title = "控制播放"
+description = "Player bar: action pause / resume / toggle / next / previous / stop / seek (value ms) / volume (value 0-100, saved in the plugin settings) / like (value true/false). Returns the music state."
+effect = "read"
+visible_to = ["page"]
+input_schema = { type = "object", properties = { action = { type = "string" }, value = {} } }
+
+[[tools]]
+name = "music.queue"
+title = "播放列表"
+description = "The play queue: tracks and the current index."
+effect = "read"
+visible_to = ["page"]
+input_schema = { type = "object", properties = {} }
+
+[[tools]]
+name = "music.set_quality"
+title = "换音质"
+description = "Change the audio quality (standard / exhigh / lossless; saved in the plugin settings). Returns the music state."
+effect = "read"
+visible_to = ["page"]
+input_schema = { type = "object", properties = { quality = { type = "string" } } }
+
+# 登录过期了（以前登录过、网易云说要重新登录）。ADR 068“推送怎么拆”：原来的 login 推送 → 这件事 + 自带的自动化“登录过期提醒”。
+# expiredAt 是这一次过期的编号（插件记在数据目录里：Kotone 重启以后还是同一次），同一次过期的卡片用它做 key，只有一张。
+[[events]]
+name = "music.login_expired"
+label = "网易云的登录过期了"
+external = false
+schema = { type = "object", properties = { expiredAt = { type = "integer", description = "这一次过期是什么时候发现的（Unix 时间，毫秒）：同一次过期一直是这个数，Kotone 重启以后也一样" } }, required = ["expiredAt"] }
+
+# 登录过期以后又登好了（“登录过期提醒”那张卡片原地变成“已登录”用；ADR 068 只写了上面那件事，见进度日志 4a）。
+[[events]]
+name = "music.logged_in"
+label = "网易云登录好了"
+external = false
+schema = { type = "object", properties = { nickname = { type = "string", description = "登上的网易云账号的昵称" }, expiredAt = { type = "integer", description = "登好以前那一次过期的编号（和 music.login_expired 的一样）；不是过期以后重新登的没有这个字段" } }, required = ["nickname"] }
+
+# 状态表（ADR 075）：放歌的核心实时态（变了才写；在放的时候进度每 5 秒写一次）。
+[state]
+schema = { type = "object", properties = { status = { type = "string", enum = ["idle", "loading", "playing", "paused", "error"], description = "播放器：idle 没在放、loading 在加载（切歌）、playing 在放、paused 暂停了、error 出错了" }, playing = { type = "boolean", description = "在出声（在放或在加载下一首）" }, track = { type = "string", description = "现在这首：“歌名 - 歌手”；没有歌时没有这个字段" }, source = { type = "string", description = "在放的是哪一组：每日推荐、歌单名、搜的词；没有时没有这个字段" }, positionSec = { type = "integer", description = "放到第几秒（秒）" }, durationSec = { type = "integer", description = "这首多长（秒）" }, volume = { type = "integer", description = "音量（0–100）" }, loggedIn = { type = "boolean", description = "登录了网易云" }, loginExpired = { type = "boolean", description = "登录过期了、还没重新登录" } } }
+
+# “登录过期”的卡片（ADR 068：原来 login 推送的卡片）：自带的“登录过期提醒”放。上面有“登录”按钮；登好了原地变成“已登录”。
+[[cards]]
+uri = "ui://music/cards/login"
 title = "登录过期"
+description = "网易云的登录过期了，点“登录网易云音乐”重新扫码；登好了这张卡片变成“已登录”"
 
-# 内置推送（ADR 043 D4、D11）：网易云音乐主要是 App 加工具，内置推送只做必要的这一条。插件页「设置 → 推送」里一个开关，
-# 宿主执行。同一次过期只有一张卡片；不给她留说明（她要放歌时工具会告诉她要登录）。
-[[pushes]]
-id = "login"
-title = "登录过期"
-when = "网易云音乐的登录过期了（以前登录过，网易云说要重新登录）"
-what = "发一张卡片，上面有“登录网易云音乐”按钮（打开网易云官方的登录页，用网易云音乐 App 扫码）；登好了这张卡片原地变成“已登录”"
-forms = ["card"]
+# 她说话时音乐压低（读“伙伴在不在出声”）
+[[resources]]
+kind = "speaker"
+id = "music"
+description = "放歌；她说话时把音乐压低到四分之一，说完恢复"
 
-[agent]
-overview = "放网易云的歌（搜歌、每日推荐、我喜欢的、私人 FM、歌单），马上出声"
-rule = """- 歌：放歌、暂停、切歌、这首歌叫什么、红心都用 music 马上做，不交给后台（Kotone 自己放网易云的歌，不用网页放）。\
-玩家要听某首歌就 play 带 query；“每日推荐”“我喜欢的”“私人 FM”“xx 歌单”用 from。\
-结果里跳过了的歌（要 VIP、没版权）照实说一句；返回 need_login 就照它的 note 请玩家点“登录网易云音乐”扫码（没登录过的在插件页面或聊天页点，登录过期的点聊天里“登录过期”卡片上的）。\n\
-"""
+[declares]
+network = ["music.163.com", "interface.music.163.com", "*.music.126.net"]
 
-# 参考（ADR 049 D7）：照着写的开源项目，只在「插件信息」里列出来；许可和改写了哪些在仓库的 THIRD_PARTY_NOTICES.md。
-[[references]]
-name = "NeteaseCloudMusicApi Enhanced"
-url = "https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced"
+# 设置（ADR 066 / 073）：插件页里照这些字段画表单，也在配置目录里（plugin.music.*）。音乐页上换音质、播放条上调音量也改这里。
+[settings]
+version = 1
 
-[[references]]
-name = "ncmapi-rs"
-url = "https://github.com/two-mountains/ncmapi-rs"
+# 插件自己的登录流程（第 3 步留给 068）：「重新登录」调这个工具（打开网易云官网的登录页扫码），不是清空一个输入框
+[settings.login]
+tool = "music.login_start"
 
-[[references]]
-name = "YesPlayMusic"
-url = "https://github.com/qier222/YesPlayMusic"
+[[settings.fields]]
+id = "quality"
+type = "enum"
+label = "音质"
+description = "放歌用的音质：exhigh 极高（默认，不是 VIP 也能放）、standard 标准（省流量）、lossless 无损（要网易云音乐 VIP，不是 VIP 时按极高放）"
+default = "exhigh"
+options = ["exhigh", "standard", "lossless"]
+tags = ["音质", "VIP"]
+
+[[settings.fields]]
+id = "volume"
+type = "number"
+label = "音量"
+description = "放歌的音量，0–100（播放条上调的也存在这里）；她说话时另外压低到四分之一，不改这个数"
+default = 70
+min = 0
+max = 100
+tags = ["音量"]
+
+# 许可和出处：照着写的开源项目（许可和改写了哪些在仓库的 THIRD_PARTY_NOTICES.md）
+[[notices]]
+id = "api-enhanced"
+title = "NeteaseCloudMusicApi Enhanced（MIT）"
+body = "网易云接口的地址、参数和加密照它的维护分支写。"
+links = ["https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced"]
+
+[[notices]]
+id = "ncmapi-rs"
+title = "ncmapi-rs（MIT）"
+body = "Rust 里调网易云接口的写法参考它。"
+links = ["https://github.com/two-mountains/ncmapi-rs"]
+
+[[notices]]
+id = "yesplaymusic"
+title = "YesPlayMusic（MIT）"
+body = "哪些歌能完整放（要 VIP、付费、没版权）的判断照它的 isTrackPlayable。"
+links = ["https://github.com/qier222/YesPlayMusic"]
+
+[[notices]]
+id = "symphonia"
+title = "symphonia（MPL-2.0）、cpal（Apache-2.0）"
+body = "解码 MP3 / FLAC / AAC 用 symphonia，放音用 cpal。"
+links = ["https://github.com/pdeljanov/Symphonia", "https://github.com/RustAudio/cpal"]

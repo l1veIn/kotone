@@ -200,10 +200,8 @@ mod tests {
             state(&settings, &automation(r#"tool("game_chat.send", {text = "gg"})"#)),
             CustomState::Blocked(r) if r.contains("game_chat.send")
         ));
-        // 插件关着：不登记、不占键
-        let Some(plugin) = crate::plugins::plugins::registry()
-            .iter()
-            .find(|p| p.manifest().id == "music")
+        // 插件关着：不登记、不占键（网易云音乐第 4 步 4a 搬上了插件桥，工具改叫 music.player：内置插件两种一起找）
+        let Some(plugin) = crate::plugins::plugins::builtins().find(|p| p.manifest().id == "music")
         else {
             return;
         };
@@ -217,7 +215,7 @@ mod tests {
             automation_state(
                 &settings,
                 &off_catalog,
-                &automation(r#"tool("music", {action = "next"})"#)
+                &automation(r#"tool("music.player", {action = "next"})"#)
             ),
             CustomState::Off
         );

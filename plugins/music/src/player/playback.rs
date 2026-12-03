@@ -197,7 +197,7 @@ fn run(
                     ended = false;
                     drained_at = None;
                 }
-                Err(e) => kotone_core::log::log(&format!("music: seek failed: {e}")),
+                Err(e) => crate::log::log(&format!("music: seek failed: {e}")),
             }
         }
         if ended {

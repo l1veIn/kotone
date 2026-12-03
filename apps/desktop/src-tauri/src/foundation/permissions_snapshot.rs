@@ -547,6 +547,10 @@ fn opened_in_060_3(key: &str, was: &str) -> Option<String> {
 /// 读游戏聊天现在和以前的名字（ADR 061 第 4 期）。
 const READ_NOW: &str = "/tools/game_chat.read/";
 const READ_BEFORE: &str = "/tools/companion.read_chat/";
+/// 第 4 步 4a（ADR 068）：网易云音乐搬上插件桥，放歌的 `music` 改名 `music.player`（`kotone_core::upgrade::RENAMED_TOOLS`），
+/// 每一格和以前一样：照旧名比。
+const MUSIC_NOW: &str = "/tools/music.player/";
+const MUSIC_BEFORE: &str = "/tools/music/";
 
 /// ADR 061 第 4 期有意的变化：读游戏聊天（以前的 `companion.read_chat`）自动化也能用（影响只读）——程序里不再一律拒（“结果是
 /// 别人写的字，调了也白调”），照权限表判：她那一行（默认、允许、全部允许、只读模式）允许 → 跑；先问 → 保存的自动化要确认、
@@ -863,7 +867,15 @@ fn every_caller_and_tool_decides_as_before_the_table() {
             Some(rest) => (format!("{READ_BEFORE}{rest}"), value),
             None => (key, value),
         })
+        .map(|(key, value)| match key.strip_prefix(MUSIC_NOW) {
+            Some(rest) => (format!("{MUSIC_BEFORE}{rest}"), value),
+            None => (key, value),
+        })
         .collect();
+    assert!(
+        new.keys().any(|k| k.starts_with(MUSIC_BEFORE)),
+        "放歌在（照旧名比）"
+    );
     assert!(old.len() > 3000, "快照不该这么小：{}", old.len());
     let mut loosened_rows = Vec::new();
     let mut changed = Vec::new();

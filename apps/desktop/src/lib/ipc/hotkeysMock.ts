@@ -287,7 +287,7 @@ function customEntries(settings: Settings): HotkeyBinding[] {
 }
 
 /** 以前加的调工具（预览里只认这几个）：允许的能按；要问的热键上没法问（ADR 063 删了绑的时候确认）。 */
-const LEGACY_TOOLS: Record<string, "run" | "ask"> = { "game_chat.send": "run", "music": "run", "settings.update": "ask" };
+const LEGACY_TOOLS: Record<string, "run" | "ask"> = { "game_chat.send": "run", "music.player": "run", "settings.update": "ask" };
 
 type CustomState = { state: "ready" } | { state: "blocked"; reason: string };
 

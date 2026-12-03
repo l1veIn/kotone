@@ -1538,7 +1538,7 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
             .filter(|n| is_tool_name(n))
             .ok_or_else(|| {
                 mlua::Error::runtime(
-                    "tool() 的第一个参数要直接写工具名，例如 tool(\"music\", { action = \"play\" })",
+                    "tool() 的第一个参数要直接写工具名，例如 tool(\"music.player\", { action = \"play\" })",
                 )
             })?;
             let args = tool_args(&args)?;

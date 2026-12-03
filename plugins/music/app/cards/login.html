@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>登录过期</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0;
+    padding: 10px 14px;
+    font: var(--font-text-sm-size, 14px)/1.5 var(--font-sans, system-ui, sans-serif);
+    color: var(--color-text-primary, CanvasText);
+    background: transparent;
+  }
+  p { margin: 0; }
+  .note { margin-top: 2px; font-size: 12px; color: var(--color-text-secondary, GrayText); }
+  button {
+    margin-top: 8px;
+    padding: 4px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--color-border-primary, ButtonBorder);
+    background: var(--color-background-secondary, ButtonFace);
+    color: inherit;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  button[disabled] { opacity: 0.6; cursor: default; }
+</style>
+</head>
+<body>
+<!--
+  “登录过期”的卡片（ADR 068：原来 login 推送的卡片，第 4 步 4a 换成网易云音乐自带的自动化“登录过期提醒”放的卡片）。卡片带的数据
+  （自动化 card{ ui = … } 的 data）：{stage: "expired"} 过期了、等你登录；{stage: "done", nickname} 登好了（同一张原地更新）。
+  “登录网易云音乐”调这个插件自己的登录工具 music.login_start（打开网易云官网的登录页，用网易云音乐 App 扫码；页面不调地基的入口）。
+  4a 只做到能用，样子和扫码登录页在 4b。照 MCP Apps（协议 2026-01-26）跟宿主说话，不用任何库、不连任何网址；给玩家看的字的英文在
+  messages/bridge/en.json（嵌进 MESSAGES）。
+-->
+<div data-testid="music-login-expired-card">
+  <p id="title"></p>
+  <p id="note" class="note" data-testid="music-login-expired-note"></p>
+  <button id="login" type="button" data-testid="music-login-expired-start" hidden></button>
+</div>
+<script>
+  (function () {
+    "use strict";
+    var MESSAGES = /*KOTONE_MESSAGES*/{};
+    var root = document.documentElement;
+    var nextId = 1;
+    var waiting = {};
+    var context = {};
+    var data = null;
+    var busy = false;
+    var said = "";
+
+    function chain() {
+      var locale = String(context.locale || "").toLowerCase();
+      var out = [];
+      if (locale) out.push(locale);
+      if (locale.indexOf("-") > 0) out.push(locale.split("-")[0]);
+      return out;
+    }
+    /** 一句给玩家看的字（中文原文就是键）。 */
+    function t(text) {
+      var tags = chain();
+      for (var i = 0; i < tags.length; i++) {
+        var table = MESSAGES[tags[i]];
+        if (table && typeof table[text] === "string") return table[text];
+      }
+      return text;
+    }
+
+    function send(message) {
+      message.jsonrpc = "2.0";
+      window.parent.postMessage(message, "*");
+    }
+    function request(method, params) {
+      return new Promise(function (resolve, reject) {
+        var id = nextId++;
+        waiting[id] = { resolve: resolve, reject: reject };
+        send({ id: id, method: method, params: params || {} });
+      });
+    }
+    function notify(method, params) {
+      send({ method: method, params: params || {} });
+    }
+    function call(name, args) {
+      return request("tools/call", { name: name, arguments: args || {} }).then(function (result) {
+        if (result && result.isError) {
+          var text = (result.content || []).map(function (c) { return c.text || ""; }).join("");
+          throw new Error(text || name);
+        }
+        return result;
+      });
+    }
+
+    function applyContext(patch) {
+      for (var key in patch) context[key] = patch[key];
+      if (context.theme) {
+        root.setAttribute("data-theme", context.theme);
+        root.style.colorScheme = context.theme;
+      }
+      if (context.displayMode) root.setAttribute("data-display", context.displayMode);
+      var variables = context.styles && context.styles.variables;
+      if (variables) {
+        for (var name in variables) {
+          if (typeof variables[name] === "string") root.style.setProperty(name, variables[name]);
+        }
+      }
+      render();
+    }
+
+    function render() {
+      document.title = t("登录过期");
+      var title = document.getElementById("title");
+      var note = document.getElementById("note");
+      var button = document.getElementById("login");
+      var done = data && data.stage === "done";
+      if (done) {
+        title.textContent = t("网易云音乐已登录");
+        note.textContent = data.nickname ? String(data.nickname) : "";
+        button.hidden = true;
+      } else if (data) {
+        title.textContent = t("网易云音乐的登录过期了");
+        note.textContent = said || t("点下面的按钮，在弹出的网易云页面里用网易云音乐 App 扫码");
+        button.hidden = false;
+        button.disabled = busy;
+        button.textContent = t("登录网易云音乐");
+      } else {
+        title.textContent = t("登录过期");
+        note.textContent = t("聊天里“登录过期”的卡片点开就是这里。");
+        button.hidden = true;
+      }
+      reportSize();
+    }
+
+    function login() {
+      if (busy) return;
+      busy = true;
+      said = "";
+      render();
+      call("music.login_start", {}).then(function () {
+        said = t("在弹出的网易云音乐窗口里扫码登录（用网易云音乐 App 扫）");
+      }, function (error) {
+        said = String((error && error.message) || error);
+      }).then(function () {
+        busy = false;
+        render();
+      });
+    }
+
+    function show(result) {
+      var got = (result && result.structuredContent) || {};
+      if (typeof got.stage === "string") data = got;
+      render();
+    }
+
+    function reportSize() {
+      notify("ui/notifications/size-changed", {
+        width: Math.ceil(root.scrollWidth),
+        height: Math.ceil(document.body.getBoundingClientRect().height),
+      });
+    }
+
+    document.getElementById("login").addEventListener("click", login);
+
+    window.addEventListener("message", function (event) {
+      if (event.source !== window.parent) return;
+      var message = event.data;
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.method === undefined && message.id !== undefined) {
+        var pending = waiting[message.id];
+        if (!pending) return;
+        delete waiting[message.id];
+        if (message.error) pending.reject(new Error(message.error.message || "error"));
+        else pending.resolve(message.result);
+        return;
+      }
+      switch (message.method) {
+        case "ui/notifications/tool-result":
+          show(message.params);
+          break;
+        case "ui/notifications/host-context-changed":
+          applyContext(message.params || {});
+          break;
+        case "ui/resource-teardown":
+        case "ping":
+          send({ id: message.id, result: {} });
+          break;
+        default:
+          if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "not supported" } });
+      }
+    });
+
+    if (typeof ResizeObserver === "function") new ResizeObserver(reportSize).observe(document.body);
+
+    request("ui/initialize", {
+      appInfo: { name: "music", version: "0.2.0" },
+      appCapabilities: { availableDisplayModes: ["inline"] },
+      protocolVersion: "2026-01-26",
+    }).then(function (result) {
+      applyContext((result && result.hostContext) || {});
+      notify("ui/notifications/initialized");
+      render();
+    });
+  })();
+</script>
+</body>
+</html>

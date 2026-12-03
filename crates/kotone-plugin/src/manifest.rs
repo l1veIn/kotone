@@ -637,6 +637,10 @@ pub struct Settings {
     /// 保存前调一下插件的这个工具，看设置能不能用。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test: Option<SettingsTest>,
+    /// 插件自己的登录流程（第 4 步 ADR 068，网易云）：插件页的“重新登录”调这个工具（扫码窗、轮询、成功写凭据都在插件里），
+    /// 不是清空一个输入框让玩家重新填。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<SettingsLogin>,
 }
 
 /// 字段的类型（照 MCPB 的几种，加 `enum` 和 `secret`）。
@@ -745,6 +749,18 @@ pub struct FieldGroup {
 pub struct SettingsTest {
     /// 插件自己的一个只读工具（`[[tools]]` 里的全名）。
     pub tool: String,
+}
+
+/// 插件自己的登录流程（[`Settings::login`]）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsLogin {
+    /// 开始登录的工具（`[[tools]]` 里的全名，要给页面：`visible_to` 里有 `page`）。玩家在插件页点“重新登录”时宿主替页面调它；
+    /// 登好了插件自己把凭据存进凭据库（`kotone/secret.set`）。
+    pub tool: String,
+    /// 扫码、填验证码这类要玩家看着的登录页（`[[pages]]` 里的地址，可选）：有的话“重新登录”调完工具再打开它。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
 }
 
 // ---------------------------------------------------------------- 数据开关、许可

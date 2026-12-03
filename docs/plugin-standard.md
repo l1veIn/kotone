@@ -309,6 +309,7 @@ tool = "farm.harvest_status"  # 可选：保存前调一下，看设置能不能
 - **保存前测试**（`[settings.test]`）：玩家点保存时，**你在运行、或者按需启动 / 一直开着还没起（起得来）**，Kotone 先调这个工具（没起的先把你起来），参数是 `{}`，`tools/call` 的 `_meta` 里带 `kotone/settingsTest`：`{ "values": {存了以后的全部值}, "secrets": {这次改了的 secret：短名 → 新值，null = 这次清掉} }`。照这一份测（没改的 `secret` 照旧 `kotone/secret.get` 读）。回 `isError: true`（或者起不来、超时）**就什么都不存**，你说的那句话显示给玩家。**你这时起不来**（按游戏启动但游戏没开、已停止、出错、正在退避重启）：Kotone 不为了测试去起你，不试、直接存，表单上告诉玩家“插件现在没在运行，没法先试，已经存下”（下次用到时你自己发现不能用，就报 `kotone/settings.invalid`）。这个工具的 `visible_to` 可以是空数组。
 - **存的顺序**：先写设置（写之前重新读最新的 `plugins.<id>.settings`，只合进这次改的几项），再存 `secret`；写设置失败不碰凭据，存凭据失败把设置和这次已经存了的凭据恢复原样。存着的格式比清单旧时，存之前先迁（你起得来就先把你起来，见下面“设置格式升版本”）；迁不了（你起不来、迁失败）就只合进这次改的几项，**版本号不动**，留给下次启动再迁。
 - **凭据失效**：用的时候发现某个 `secret` 不能用了（登录过期、Key 被吊销），发 `kotone/settings.invalid`（字段短名、给玩家看的一句原因）：插件页在设置那里显示“重新登录”。玩家重新填了、或者你自己 `kotone/secret.set` 存了新的，就不再显示。只算你这一次运行报的：你每次启动（含崩了以后重启、玩家点“重启”、Kotone 重开）都清掉，还不能用要再报。
+- **自己的登录流程**（`[settings.login]`，第 4 步 4a 加的，网易云）：登录不是“填一个 `secret`”而是扫码、等确认这一套的，写 `tool`（开始登录的工具，`[[tools]]` 里的全名，`visible_to` 里要有 `page`）和可选的 `page`（扫码这类要玩家看着的登录页，`[[pages]]` 里的地址）。插件页的“重新登录”替页面调这个工具（有 `page` 再打开它），不是清空输入框让玩家重新填；登好了你自己 `kotone/secret.set` 存凭据。这一期只有清单和校验（`plugin validate` 查工具在、给页面），插件页的按钮第 4 步 4b 接上。
 - 字段的短名不能是 `trusted`（Kotone 自己在 `plugins.<id>.settings` 里记第三方插件的信任用这个名字）。
 - 字段的样子和自带自动化的 `[[params]]` **完全一样**，都进 Kotone 的统一配置目录（ADR 073）：伙伴能搜到、能代玩家改（改了带“撤销”）。所以 `description` 要写清楚“管什么、调大调小会怎样”。
 - 这一节定的是**标准这一侧**的字段形状。Kotone 那边只有一份字段定义（配置目录的 `FieldSpec`，在 `kotone-core` 里）；标准这份和它同形状，宿主一对一转换：`id` → 键 `plugin.<id>.<短名>`（自动化参数是 `automation.<自动化 id>.<短名>`），`type` → 种类，`label`、`description`、`options`、`default`、`required`、`min`、`max`、`common`、`tags` 原样，`show_if`、`group` 是表单排版。
@@ -515,6 +516,8 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 | `kotone/ocr.local` | `{}` | `{ "state": "ready", "model": "…", "name": "…" }`；或 `"missing"`（再带推荐的 `model`、`name`、`bytes`，玩家在 Kotone 里下）；或 `"failed"`（带 `reason`） |
 | `kotone/settings.get` | `{}` | `{ "version": 2, "values": { "region": "east", … } }`（见 3.9：`secret` 不在里面，用 `kotone/secret.get` 按短名读）；清单没有 `[settings]` 回 `not_declared` |
 | `kotone/settings.invalid` | `field`（清单里一个 `secret` 字段的短名）、可选 `reason`（给玩家看的一句话，最多 200 个字） | `{}`；插件页显示“重新登录”。不是 `secret` 字段回 `not_declared` |
+| `kotone/settings.update` | `values`（短名 → 新值；`null` = 恢复默认） | `{}`；只写给的这几项，值照 `[[settings.fields]]` 校验（不认识的短名、Kotone 自己记的 `trusted`、类型不对、超出范围回 `invalid_params`），`secret` 不能这样写（用 `secret.set`）。存好以后插件页的表单重新读，不再给你发 `settings_changed`；存着的格式比清单旧、还没迁成的照旧的版本号存（下次启动再迁）。**这一版只给 Kotone 自己带的插件**（网易云的音量、音质：玩家在播放条上调、她叫它调，第 4 步 4a 加的），第三方回 `denied`；只在工具调用里放行（你自己的后台里回 `denied`）。清单没有 `[settings]` 回 `not_declared` |
+| `kotone/player_started.clear` | `key`（哪件事，自己起的名字，最多 32 个字，例如 `playing`） | `{}`；去掉“玩家开的”（ADR 062；放完了、暂停了），随时都行。**标上不走桥的请求**：在开始这件事的那一次工具调用的结果 `_meta` 里写 `"kotone/playerStarted": ["playing"]`（SDK：`Context::player_started`），宿主照**这一次调用**的来历认——玩家刚在你的页面上点了的那一次页面调用、她处理玩家亲口的话的那一轮里调的——不是这两种就标不上，还会去掉同名的旧标记（你不用管）；同时进行的别的调用拿不走、也借不到这一次的；工具没做成的不算。玩家按“停下”时标着的不停（不给你发 `stop`）。你被停下、崩了，宿主把你的标记都去掉。**这一版只给 Kotone 自己带的插件**（网易云放歌，第 4 步 4a 加的；宿主这边还有一张能标的插件名单，现在只有音乐），第三方回 `denied`、结果里写的不理 |
 
 插件停了、崩了以后还在路上的请求（例如崩之前发出的写状态）一律回 `stale`，不会把清空了的状态写回来。
 

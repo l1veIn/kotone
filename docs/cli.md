@@ -36,7 +36,6 @@
 | `plugin check …` | `plugin validate --run` 的旧名字：参数一样，先在 stderr 说一句换名了，再照 `validate --run` 跑（`--no-modern` 照收、不再用：插件桥只用 2025-11-25 的握手） |
 | `plugin validate <插件文件夹 \| plugin.toml \| 清单.json> [--json] [--strict] [--builtin]` | 给插件作者：照[插件标准 0.2](plugin-standard.md)静态检查一个插件（不连服务器）：清单、Schema、命名空间，`skills/`、`automations/`、`messages/` 的基本格式；✓ / ! / ✗ 三级，有 ✗ 退出码 1（`--strict` 时 ! 也算），路径不对退出码 2；`--builtin` 只给内置插件（可以用内置插件的 id） |
 | `plugin install <插件文件夹 \| zip> [--sha256 <值>] [--command <包里的程序> [-- 参数…]]` | 从文件夹或 zip 装一个插件（[插件标准第 2 节](plugin-standard.md#包的格式)；0.2.0 只做这个，签名、吊销、目录、更新以后做）：zip **一定校验 sha256**（`--sha256` 给，或者 zip 旁边的 `<文件名>.sha256`），对不上不装；装之前照 `plugin validate` 查，有 ✗ 不装；装到 `KOTONE_HOME/plugins/<id>/package/`（换掉旧的那份，插件的 data、cache、logs 不动）。给了 `--command` 就在 `mcp.json` 里加（或换掉）一条 `<id>`（命令在包里找得到就写包里的完整路径）；Kotone 开着的话在插件页点“重新读 mcp.json”。包里的 `plugin.toml` 优先于服务器给的 `kotone://manifest` |
-| `music search <歌名> / url <id> / login / whoami / daily / playlists / play <歌名> / logout [--session <文件>]` | 网易云音乐的真网络冒烟：搜歌、播放链接、扫码登录（终端里显示二维码）、每日推荐、歌单、放几秒；登录状态存在 `--session` 文件（缺省 `~/.kotone/music/cli-session.json`），不碰桌面端的登录 |
 | `mcp` | stdio MCP 服务器：把工具服务映射为 `kotone_*` 工具，供支持 MCP 的 Agent（DSH 插件即用它） |
 | `ocr list [--json]` | 列出可安装的本地 OCR 模型（ID、语种、大小） |
 | `ocr status [--model <id>] [--model-dir <目录>] [--json]` | 本地 OCR 模型就绪检查：文件、大小、SHA-256 与本构建的 ONNX Runtime（不联网、不连接桌面）；缺省查韩文包 `ppocrv5-korean-mobile` |
@@ -88,6 +87,14 @@
 （`plugin.voice-input.records` / `records_max`，在「插件」→「语音输入」→「设置」里改）。命令行不依赖插件、没有插件桥，
 看、删识别记录用插件的「识别记录」页，或者经工具服务（`kotone-cli tools call voice-input.records`）、`mcp` 调
 `voice-input.records*`。升级时以前的 `~/.kotone/history/` 复制了一份进插件的数据目录，原来的没删。
+
+### 网易云音乐冒烟（以前的 music 命令）
+
+以前的 `music search / url / login / whoami / daily / playlists / play / logout` 删了：第 4 步 4a（ADR 068）网易云音乐搬上
+插件桥，命令行不依赖插件。真网络冒烟搬进插件文件夹，参数一样：
+`cargo run -p kotone-plugin-music --example smoke -- search <歌名> [--session <文件>]`（登录状态照旧存在 `--session` 文件，
+缺省 `<KOTONE_HOME>/music/cli-session.json`，不碰桌面端的登录）。再敲 `kotone-cli music …` 只打一句提示、退出码 2
+（不会当成桌面端的启动参数）。
 
 ### doctor 与提权（elevate）
 

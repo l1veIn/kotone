@@ -40,7 +40,7 @@ async fn anonymous_search_stream_and_qr() {
 #[tokio::test]
 #[ignore = "talks to music.163.com"]
 async fn a_stale_login_reads_as_expired() {
-    use kotone_plugin_music::login_push::expired_account;
+    use kotone_plugin_music::login::expired_account;
     use kotone_plugin_music::SessionStore;
     let store = Arc::new(MemorySessionStore::default());
     // 假的、早就失效的登录凭据（不是谁的真凭据）

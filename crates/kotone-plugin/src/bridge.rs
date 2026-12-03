@@ -155,6 +155,14 @@ pub mod method {
     /// 报一个 `secret` 设置失效了（登录过期、Key 被吊销）：[`super::SettingsInvalidParams`] → `{}`。插件页显示“重新登录”，
     /// 玩家重新填了（或者你自己 [`SECRET_SET`] 存了新的）就不再显示。
     pub const SETTINGS_INVALID: &str = "kotone/settings.invalid";
+    /// 改自己的几项设置（只写给的这几项，`null` = 恢复默认）：[`super::SettingsUpdateParams`] → `{}`。ADR 065 宿主服务表的
+    /// `update_settings`：第 4 步 4a（ADR 068，网易云的播放条上调音量、音乐页上换音质）加的，**只给 Kotone 自己带的插件、只在
+    /// 工具调用里**（是玩家在页面上点的、她或自动化叫它改的；插件自己的后台循环里不行）。值照清单 `[[settings.fields]]` 校验；
+    /// `secret` 不能这样写（用 [`SECRET_SET`]）。存好以后宿主让插件页的表单重新读，不再给插件自己发 `settings_changed`。
+    pub const SETTINGS_UPDATE: &str = "kotone/settings.update";
+    /// 去掉“玩家开的”标记（ADR 062；标上见 [`super::PLAYER_STARTED_META`]）：[`super::PlayerStartedClearParams`] → `{}`。
+    /// 第 4 步 4a（ADR 068，网易云放歌：放完了、暂停了、停了）加的，**只给 Kotone 自己带的插件**，随时都行（不要在工具调用里）。
+    pub const PLAYER_STARTED_CLEAR: &str = "kotone/player_started.clear";
 
     /// 全部（宿主认的就这些）。
     pub const ALL: [&str; 22] = [
@@ -321,6 +329,71 @@ pub struct SettingsInvalidParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
+
+/// `kotone/settings.update` 的参数。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsUpdateParams {
+    /// 字段短名 → 新值（null = 恢复默认）。
+    pub values: serde_json::Map<String, Value>,
+}
+
+/// `kotone/player_started.clear` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlayerStartedClearParams {
+    /// 哪件事（插件自己起的名字，例如网易云的 `playing`；最多 [`MAX_PLAYER_STARTED_KEY_CHARS`] 个字）。
+    pub key: String,
+}
+
+/// 标上“玩家开的”（ADR 062，第 4 步 4a）：工具结果的 `_meta` 里写这个键，值是这一次开始的几件事的名字（字符串数组，最多
+/// [`MAX_PLAYER_STARTED_KEYS`] 个，每个最多 [`MAX_PLAYER_STARTED_KEY_CHARS`] 个字；SDK 是 `Context::player_started`）。
+/// **宿主照这一次调用的来历认**（玩家刚在你的页面上点了的那一次页面调用、伙伴处理玩家亲口的话的那一轮里调的），不是这两种就
+/// 标不上、反而去掉同名的旧标记（这一次开始的事不是玩家要的了）。按调用记账：同时进行的别的调用（例如页面隔一会儿读一次状态）
+/// 拿不走、也借不到这一次的。只认 Kotone 自己带的插件，第三方写了宿主不理（记一笔日志）。
+pub const PLAYER_STARTED_META: &str = "kotone/playerStarted";
+
+/// 一次工具调用最多标几件“玩家开的”。
+pub const MAX_PLAYER_STARTED_KEYS: usize = 8;
+
+/// “玩家开的”标记的名字能不能用：去掉首尾空白以后不空、不超过 [`MAX_PLAYER_STARTED_KEY_CHARS`] 个字。宿主、假宿主同一个判断。
+pub fn player_started_key(key: &str) -> Option<&str> {
+    let key = key.trim();
+    (!key.is_empty() && key.chars().count() <= MAX_PLAYER_STARTED_KEY_CHARS).then_some(key)
+}
+
+/// 工具结果（MCP 原样的 `CallToolResult`）里声明的“玩家开的”（[`PLAYER_STARTED_META`]）：能用的名字，去重、最多
+/// [`MAX_PLAYER_STARTED_KEYS`] 个；没写、写得不对的是空的。宿主、假宿主同一个读法。
+pub fn player_started_in(result: &Value) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for key in result
+        .get("_meta")
+        .and_then(|meta| meta.get(PLAYER_STARTED_META))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(player_started_key)
+    {
+        if keys.len() < MAX_PLAYER_STARTED_KEYS && !keys.iter().any(|k| k == key) {
+            keys.push(key.to_string());
+        }
+    }
+    keys
+}
+
+/// `kotone/settings.update` 存的时候写哪个版本号：存着的格式比清单旧、又还没迁成（[`MigrateRange`] 那种情况：存过、版本比清单
+/// 小）就照旧的版本号存（下次启动再迁），没存过（0）或者已经是现在的照清单的。宿主、假宿主同一条规矩。
+pub fn settings_update_version(stored: u32, declared: u32) -> u32 {
+    if stored != 0 && stored < declared {
+        stored
+    } else {
+        declared
+    }
+}
+
+/// “玩家开的”标记的名字最多几个字。
+pub const MAX_PLAYER_STARTED_KEY_CHARS: usize = 32;
 
 /// `notifications/kotone/settings_changed` 的参数。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

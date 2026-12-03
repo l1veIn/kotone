@@ -2692,7 +2692,6 @@ dependencies = [
  "kotone-ocr",
  "kotone-platform-windows",
  "kotone-plugin",
- "kotone-plugin-music",
  "kotone-stt",
  "kotone-tools",
  "png 0.17.16",
@@ -2910,17 +2909,17 @@ dependencies = [
 
 [[package]]
 name = "kotone-plugin-music"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes",
  "async-trait",
  "base64 0.22.1",
  "cbc",
  "cipher",
+ "clap",
  "cpal",
  "hex",
- "kotone-core",
- "kotone-plugin-api",
+ "kotone-plugin",
  "md-5",
  "num-bigint",
  "qrcode",

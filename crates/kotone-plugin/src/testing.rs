@@ -46,7 +46,7 @@
 // MCP 的日志在 2026-07-28 被标成过时（SEP-2577）；桥固定在 2025-11-25，照用（见 `crate::sdk`）。
 #![allow(deprecated)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -218,6 +218,9 @@ pub struct ToolResult {
     pub text: String,
     /// `structuredContent`。
     pub structured: Option<Value>,
+    /// 这一次调用声明的“玩家开的”（结果 `_meta` 里的 [`bridge::PLAYER_STARTED_META`]；和 Kotone 一样只认内置插件、只认成功的
+    /// 调用）。
+    pub player_started: Vec<String>,
 }
 
 /// 一个资源的内容（页面、卡片的 HTML）。
@@ -275,6 +278,10 @@ struct Recorded {
     settings_version: u32,
     /// 插件报失效的 `secret` 设置（短名 → 原因）。
     invalid: BTreeMap<String, Option<String>>,
+    /// 插件标着的“玩家开的”（工具结果里声明的，去掉的经 `kotone/player_started.clear`；假宿主不核对调用的来历）。
+    player_started: BTreeSet<String>,
+    /// 测试中途改的“伙伴在不在出声”（[`FakeHost::set_companion_audible`]；没改过按 [`Fake::companion_audible`]）。
+    companion_audible: Option<bool>,
 }
 
 /// 插件经桥碰桌面的一下（[`FakeHost::desktop`]）。假宿主只记下来，不真的打开、不真的切前台。
@@ -669,6 +676,73 @@ impl FakeClient {
                 self.shared.lock().invalid.insert(p.field, p.reason);
                 empty()
             }
+            // 改自己的设置、去掉“玩家开的”（第 4 步 4a）：和 Kotone 一样只给内置插件；改设置只在工具调用里
+            method::SETTINGS_UPDATE => {
+                if !fake.builtin {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "改自己的设置这一版只给 Kotone 自己带的插件（第三方插件的设置由玩家在插件页改）",
+                    ));
+                }
+                if self.shared.tool_calls.load(Ordering::SeqCst) == 0 {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "改自己的设置只能在工具调用里（插件自己的后台循环里不行）",
+                    ));
+                }
+                let Some(declared) = self
+                    .shared
+                    .manifest
+                    .settings
+                    .as_ref()
+                    .filter(|s| !s.fields.is_empty())
+                else {
+                    return Err(refuse(ErrorKind::NotDeclared, "清单里没有 [settings]"));
+                };
+                let p: bridge::SettingsUpdateParams = params(&request)?;
+                for (short, value) in &p.values {
+                    let field = declared.fields.iter().find(|f| f.id == *short);
+                    match field {
+                        Some(f) if f.kind != crate::FieldKind::Secret => {
+                            if !value.is_null() {
+                                crate::validate::value_fits(f, value)
+                                    .map_err(|why| refuse(ErrorKind::InvalidParams, why))?;
+                            }
+                        }
+                        _ => {
+                            return Err(refuse(
+                                ErrorKind::InvalidParams,
+                                format!("没有设置 {short}（secret 用 secret.set）"),
+                            ))
+                        }
+                    }
+                }
+                let mut recorded = self.shared.lock();
+                for (short, value) in p.values {
+                    if value.is_null() {
+                        recorded.settings.remove(&short);
+                    } else {
+                        recorded.settings.insert(short, value);
+                    }
+                }
+                // 和 Kotone 同一条规矩：存着的格式还没迁成的照旧的版本号存
+                recorded.settings_version =
+                    bridge::settings_update_version(recorded.settings_version, declared.version);
+                empty()
+            }
+            method::PLAYER_STARTED_CLEAR => {
+                if !fake.builtin {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "“玩家开的”这一版只给 Kotone 自己带的插件",
+                    ));
+                }
+                let p: bridge::PlayerStartedClearParams = params(&request)?;
+                let key = bridge::player_started_key(&p.key)
+                    .ok_or_else(|| refuse(ErrorKind::InvalidParams, "key 不能是空的、不能太长"))?;
+                self.shared.lock().player_started.remove(key);
+                empty()
+            }
             method::SECRET_GET | method::SECRET_SET => {
                 let name = if request.method == method::SECRET_GET {
                     params::<SecretName>(&request)?.name
@@ -942,8 +1016,9 @@ impl FakeClient {
             }),
             method::COMPANION_AUDIBLE => {
                 self.needs(ResourceKind::Speaker, "伙伴在不在出声（共用扬声器）")?;
+                let now = self.shared.lock().companion_audible;
                 reply(CompanionAudible {
-                    audible: fake.companion_audible,
+                    audible: now.unwrap_or(fake.companion_audible),
                 })
             }
             method::MICROPHONE_STATE => {
@@ -1350,9 +1425,17 @@ impl FakeHost {
             .unwrap_or_else(|p| p.into_inner())
             .push(name.to_string());
         let _in_flight = InFlight(&self.shared, name.to_string());
-        self.call(name, args, None, Timing::Tool)
+        let result = self
+            .call(name, args, None, Timing::Tool)
             .await
-            .map_err(|e| e.0)?
+            .map_err(|e| e.0)??;
+        // 这一次声明的“玩家开的”记下来（假宿主不核对调用的来历：调工具的就当是玩家刚在页面上点的；来历的核对在外壳，见
+        // [`FakeHost::player_started`]）
+        self.shared
+            .lock()
+            .player_started
+            .extend(result.player_started.iter().cloned());
+        Ok(result)
     }
 
     async fn call(
@@ -1446,13 +1529,21 @@ impl FakeHost {
                     .join("\n")
             })
             .unwrap_or_default();
+        let is_error = result
+            .get("isError")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        // “玩家开的”：和 Kotone 一样只认内置插件、只认成功的；第三方写了不理
+        let player_started = if fake.builtin && !is_error {
+            bridge::player_started_in(&result)
+        } else {
+            Vec::new()
+        };
         Ok(Ok(ToolResult {
-            is_error: result
-                .get("isError")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            is_error,
             text,
             structured: result.get("structuredContent").cloned(),
+            player_started,
         }))
     }
 
@@ -1737,6 +1828,18 @@ impl FakeHost {
     /// 插件问了玩家的话（按先后）。
     pub fn asks(&self) -> Vec<String> {
         self.shared.lock().asks.clone()
+    }
+
+    /// 中途改“伙伴在不在出声”（她开始 / 说完一句，测试“她说话时压低”）。
+    pub fn set_companion_audible(&self, audible: bool) {
+        self.shared.lock().companion_audible = Some(audible);
+    }
+
+    /// 插件现在标着的“玩家开的”：内置插件在成功的工具调用的结果里声明的（`Context::player_started`），减去经
+    /// `kotone/player_started.clear` 去掉的。**假宿主不核对调用的来历**（调工具的都当是玩家刚在页面上点的）；Kotone 照每一次
+    /// 调用的来历认，标不上的去掉同名的旧标记。每一次声明了什么看 [`ToolResult::player_started`]。
+    pub fn player_started(&self) -> BTreeSet<String> {
+        self.shared.lock().player_started.clone()
     }
 
     /// 被假宿主拒了的桥请求（方法名、错误种类）。

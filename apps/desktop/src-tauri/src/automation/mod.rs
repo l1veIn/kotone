@@ -1951,6 +1951,8 @@ mod game_voice_tests;
 #[cfg(test)]
 mod match_recap_tests;
 #[cfg(test)]
+mod music_tests;
+#[cfg(test)]
 mod voice_input_tests;
 #[cfg(test)]
 mod tests {
@@ -2360,7 +2362,7 @@ mod tests {
     #[test]
     fn each_tool_a_program_calls_shows_whether_it_is_ready() {
         let (_dir, library, automation) = saved(program(
-            "tool('music', { action = 'play' }) tool('settings.update', { patch = {} })\n\
+            "tool('music.player', { action = 'play' }) tool('settings.update', { patch = {} })\n\
              tool('lol.scout') tool('game_chat.send', { text = 'gg' }) tool('nobody.thing')\n\
              tool('ocr.recognize') tool('game_chat.read')",
         ));
@@ -2368,7 +2370,7 @@ mod tests {
         assert_eq!(
             states(&rules, &automation),
             [
-                ("music".to_string(), "ready"),
+                ("music.player".to_string(), "ready"),
                 ("settings.update".to_string(), "confirm"),
                 ("lol.scout".to_string(), "blocked"),
                 ("game_chat.send".to_string(), "blocked"),
@@ -2414,7 +2416,7 @@ mod tests {
     #[test]
     fn switched_off_plugins_and_permissions_say_what_to_change() {
         let (_dir, _library, automation) = saved(program(
-            "tool('lol.match') tool('music', { action = 'play' })",
+            "tool('lol.match') tool('music.player', { action = 'play' })",
         ));
         let line = |settings: Settings, index: usize| {
             ToolRules::of(settings).lines(&automation)[index].clone()
@@ -2452,7 +2454,7 @@ mod tests {
             .agent
             .permissions
             .rules
-            .insert("music".into(), kotone_core::agent::Rule::Deny);
+            .insert("music.player".into(), kotone_core::agent::Rule::Deny);
         assert!(matches!(
             line(settings, 1).state,
             ToolState::Blocked(r) if r.contains("禁止")
@@ -2477,7 +2479,7 @@ mod tests {
         let temp = rules.check(asks, None).unwrap_err();
         assert!(temp.contains("临时程序"), "{temp}");
         assert!(rules
-            .check("tool('music', { action = 'play' })", None)
+            .check("tool('music.player', { action = 'play' })", None)
             .is_ok());
         assert!(rules
             .check("tool(args.name)", None)

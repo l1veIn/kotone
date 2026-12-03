@@ -117,6 +117,11 @@ fn saved_programs_call_the_renamed_tools() {
             "_G.tool('voice_chat.say', { text = 'gg' })",
             "_G.tool('game_voice.say', { text = 'gg' })",
         ),
+        // 第 4 步 4a：网易云的 music 改名 music.player（参数照留）
+        (
+            "tool('music', { action = 'next' }) tool('music.state')",
+            "tool('music.player', { action = 'next' }) tool('music.state')",
+        ),
     ] {
         assert_eq!(program_source(old).as_deref(), Some(new), "{old}");
         assert_eq!(program_source(new), None, "改过一次不再改：{new}");
@@ -126,7 +131,7 @@ fn saved_programs_call_the_renamed_tools() {
         "-- tool('voice_chat.say')\nsay('a')",
         "log(t.tool) say(\"tool('voice_chat.test')\")",
         "local function tool(x) log(x) end tool('voice_chat.say')",
-        "tool('game-voice.status') tool('music')",
+        "tool('game-voice.status') tool('music.player')",
     ] {
         assert_eq!(program_source(unchanged), None, "{unchanged}");
     }

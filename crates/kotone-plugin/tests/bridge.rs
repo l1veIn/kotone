@@ -21,6 +21,7 @@ use kotone_core::catalog::{Caller, EventCatalog};
 use kotone_core::output::args::AskPlayer;
 use kotone_core::state::{Change, ChangeKind, StateSubscription};
 use kotone_plugin::bridge::{LocalOcr, ScreenText};
+use kotone_plugin::host::settings::StoredSettings;
 use kotone_plugin::host::{
     CallError, HostConfig, Launch, Limits, PluginHost, Services, Status, WatchState, NOT_RUNNING,
 };
@@ -84,9 +85,32 @@ struct TestServices {
     mic_in_use: Mutex<bool>,
     /// 副作用标了 `input` 的工具（全名）：插件只在调它们的时候能发到游戏聊天。
     input_tools: Mutex<Vec<String>>,
+    /// 存着的设置（`plugins.<id>.settings` + `settingsVersion`；没存过是默认的：版本 0）。
+    stored_settings: Mutex<StoredSettings>,
+    /// 设置表单要重新读了几次。
+    settings_changed: std::sync::atomic::AtomicUsize,
+    /// 宿主去掉的“玩家开的”：（插件，名字；None = 这个插件的全部）。
+    started_cleared: Mutex<Vec<(String, Option<String>)>>,
 }
 
 impl Services for TestServices {
+    fn plugin_settings(&self, _plugin: &str) -> StoredSettings {
+        self.stored_settings.lock().unwrap().clone()
+    }
+    fn save_plugin_settings(&self, _plugin: &str, stored: &StoredSettings) -> Result<(), String> {
+        *self.stored_settings.lock().unwrap() = stored.clone();
+        Ok(())
+    }
+    fn settings_changed(&self, _plugin: &str) {
+        self.settings_changed
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn player_started_clear(&self, plugin: &str, key: Option<&str>) {
+        self.started_cleared
+            .lock()
+            .unwrap()
+            .push((plugin.to_string(), key.map(str::to_string)));
+    }
     fn source_enabled(&self, _plugin: &str, source: &str) -> bool {
         !self.sources_off.lock().unwrap().iter().any(|s| s == source)
     }
@@ -1221,6 +1245,198 @@ async fn timeouts(transport: Transport) {
     rig.close().await;
 }
 both!(timeouts);
+
+// ---------------------------------------------------------------- 改自己的设置、“玩家开的”（第 4 步 4a）
+
+/// 宿主那边的清单接上的设置：第 2 版，一个数、一个 secret。
+const SETTINGS_V2: &str = r#"
+[settings]
+version = 2
+
+[[settings.fields]]
+id = "volume"
+type = "number"
+label = "音量"
+description = "音量（0 到 100）"
+min = 0
+max = 100
+
+[[settings.fields]]
+id = "token"
+type = "secret"
+label = "令牌"
+description = "登录令牌"
+"#;
+
+fn settings_update(values: Value) -> Value {
+    json!({"method": "kotone/settings.update", "params": {"values": values}})
+}
+
+fn started_clear(key: &str) -> Value {
+    json!({"method": "kotone/player_started.clear", "params": {"key": key}})
+}
+
+/// `kotone/settings.update`、`kotone/player_started.clear` 和工具结果里声明的“玩家开的”（ADR 065 宿主服务表，第 4 步 4a
+/// 审查后）：只给 Kotone 自己带的插件（第三方回 `denied`、声明的不理）；改设置只在工具调用里，照清单校验（secret、没有的字段、
+/// Kotone 自己记的 `trusted` 都是 `invalid_params`），存着的格式还没迁成时照旧的版本号存；声明的只认成功的调用；插件停了它的
+/// 标记都去掉。
+async fn settings_update_and_player_started(transport: Transport) {
+    let rig = rig_extra(
+        transport,
+        &[test_plugin::ID],
+        r#""on_demand""#,
+        SETTINGS_V2,
+        limits(),
+    );
+    // 存着第 1 版的（清单是第 2 版）：启动时宿主要迁，小插件没注册 on_migrate，迁不成，照旧留着第 1 版
+    *rig.services.stored_settings.lock().unwrap() = StoredSettings {
+        version: 1,
+        values: json!({"volume": 10}).as_object().unwrap().clone(),
+    };
+    let tool = format!("{}.raw", test_plugin::ID);
+    if transport == Transport::Stdio {
+        let out = rig
+            .call("raw", settings_update(json!({"volume": 30})))
+            .await;
+        assert_eq!(error_of(&out), Some("denied"), "{out}");
+        let out = rig.call("raw", started_clear("playing")).await;
+        assert_eq!(error_of(&out), Some("denied"), "{out}");
+        let outcome = rig
+            .host
+            .call_tool(&tool, json!({"started": ["playing"]}))
+            .await
+            .unwrap();
+        assert!(!outcome.is_error, "{}", outcome.text);
+        assert!(outcome.player_started.is_empty(), "第三方声明的不理");
+        rig.wait_log("只认 Kotone 自己带的插件").await;
+        assert_eq!(
+            rig.services.stored_settings.lock().unwrap().values["volume"],
+            10,
+            "没改"
+        );
+        assert!(rig.services.started_cleared.lock().unwrap().is_empty());
+        rig.close().await;
+        return;
+    }
+
+    // 工具调用之外（插件自己的后台）：改设置不行，去掉标记随时都行
+    rig.call(
+        "raw",
+        json!({"laterMs": 50, "method": "kotone/settings.update", "params": {"values": {"volume": 30}}}),
+    )
+    .await;
+    rig.wait_log("raw later: kotone/settings.update denied")
+        .await;
+    rig.call(
+        "raw",
+        json!({"laterMs": 50, "method": "kotone/player_started.clear", "params": {"key": "later"}}),
+    )
+    .await;
+    rig.wait_log("raw later: kotone/player_started.clear ok")
+        .await;
+
+    // 照清单校验：secret、没有的字段、Kotone 自己记的 trusted、超出范围的
+    for values in [
+        json!({"token": "x"}),
+        json!({"nope": 1}),
+        json!({"trusted": true}),
+        json!({"volume": 300}),
+    ] {
+        let out = rig.call("raw", settings_update(values.clone())).await;
+        assert_eq!(error_of(&out), Some("invalid_params"), "{values}: {out}");
+    }
+    assert_eq!(
+        *rig.services.stored_settings.lock().unwrap(),
+        StoredSettings {
+            version: 1,
+            values: json!({"volume": 10}).as_object().unwrap().clone(),
+        },
+        "拒了的都没写"
+    );
+    let changed = rig
+        .services
+        .settings_changed
+        .load(std::sync::atomic::Ordering::SeqCst);
+
+    // 存着的格式还没迁成：照旧的版本号存（下次启动再迁）
+    let out = rig
+        .call("raw", settings_update(json!({"volume": 30})))
+        .await;
+    assert_eq!(out, json!({"result": {}}), "{out}");
+    {
+        let stored = rig.services.stored_settings.lock().unwrap();
+        assert_eq!(stored.version, 1, "还没迁：留着旧版本号");
+        assert_eq!(stored.values["volume"], 30);
+    }
+    assert_eq!(
+        rig.services
+            .settings_changed
+            .load(std::sync::atomic::Ordering::SeqCst),
+        changed + 1,
+        "插件页的表单重新读"
+    );
+    // 没存过（0）：照清单的版本号；null = 恢复默认
+    *rig.services.stored_settings.lock().unwrap() = StoredSettings::default();
+    let out = rig
+        .call("raw", settings_update(json!({"volume": 40})))
+        .await;
+    assert_eq!(out, json!({"result": {}}), "{out}");
+    assert_eq!(rig.services.stored_settings.lock().unwrap().version, 2);
+    rig.call("raw", settings_update(json!({"volume": null})))
+        .await;
+    assert!(rig
+        .services
+        .stored_settings
+        .lock()
+        .unwrap()
+        .values
+        .get("volume")
+        .is_none());
+
+    // 工具结果里声明的“玩家开的”：去掉空白、去重、空的不要；没做成的那一次不算
+    let outcome = rig
+        .host
+        .call_tool(
+            &tool,
+            json!({"started": ["playing", " ", " playing ", "news"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.player_started, vec!["playing", "news"]);
+    let outcome = rig
+        .host
+        .call_tool(&tool, json!({"started": ["playing"], "fail": true}))
+        .await
+        .unwrap();
+    assert!(outcome.is_error);
+    assert!(outcome.player_started.is_empty(), "没做成的不算");
+    let outcome = rig.host.call_tool(&tool, json!({})).await.unwrap();
+    assert!(outcome.player_started.is_empty());
+
+    // 去掉：名字要对
+    let out = rig.call("raw", started_clear("playing")).await;
+    assert_eq!(out, json!({"result": {}}), "{out}");
+    let out = rig.call("raw", started_clear("  ")).await;
+    assert_eq!(error_of(&out), Some("invalid_params"), "{out}");
+    let out = rig.call("raw", started_clear(&"长".repeat(33))).await;
+    assert_eq!(error_of(&out), Some("invalid_params"), "{out}");
+    assert_eq!(
+        *rig.services.started_cleared.lock().unwrap(),
+        vec![
+            (test_plugin::ID.to_string(), Some("later".to_string())),
+            (test_plugin::ID.to_string(), Some("playing".to_string())),
+        ]
+    );
+
+    // 插件停了：它的标记都去掉
+    rig.host.stop(test_plugin::ID).await;
+    assert_eq!(
+        rig.services.started_cleared.lock().unwrap().last(),
+        Some(&(test_plugin::ID.to_string(), None))
+    );
+    rig.close().await;
+}
+both!(settings_update_and_player_started);
 
 // ---------------------------------------------------------------- 只在入口回调里能用的、伙伴出声、问玩家
 

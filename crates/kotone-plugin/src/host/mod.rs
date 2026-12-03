@@ -386,6 +386,9 @@ pub struct ToolOutcome {
     pub structured: Option<Value>,
     /// MCP 原样的结果。
     pub raw: Value,
+    /// 这一次调用开始的“玩家开的”（插件在结果 `_meta` 里声明的 [`crate::bridge::PLAYER_STARTED_META`]，只认 Kotone 自己带的插件、
+    /// 只认成功的调用；第 4 步 4a）。宿主不认来历：外壳拿这一次调用的来历认（标不上的去掉同名的旧标记）。
+    pub player_started: Vec<String>,
 }
 
 /// 插件的一个资源（页面、卡片的 HTML）：[`PluginHost::read_resource`]。
@@ -611,6 +614,10 @@ pub trait Services: Send + Sync + 'static {
     fn player_started(&self, plugin: &str) -> bool {
         let _ = plugin;
         false
+    }
+    /// 去掉“玩家开的”标记（`key` 是 None：这个插件的全部，插件停了、崩了时）。
+    fn player_started_clear(&self, plugin: &str, key: Option<&str>) {
+        let _ = (plugin, key);
     }
     /// 某个插件的状态变了（外壳转成界面事件）。
     fn status_changed(&self, status: &PluginStatus) {
@@ -1304,6 +1311,7 @@ impl PluginHost {
             fields,
             secrets,
             test: declared.test.as_ref().map(|t| t.tool.clone()),
+            login: declared.login.clone(),
             untested: false,
         })
     }
@@ -1619,12 +1627,26 @@ impl PluginHost {
             .ok_or_else(|| CallError::NoSuchTool(tool.to_string()))?;
         let conn = self.shared.clone().ready(&managed).await?;
         let _in_flight = ToolCallInFlight::new(&managed, tool);
-        conn.call_tool(
-            managed.wire_name(tool),
-            arguments,
-            &self.shared.config.limits,
-        )
-        .await
+        let mut outcome = conn
+            .call_tool(
+                managed.wire_name(tool),
+                arguments,
+                &self.shared.config.limits,
+            )
+            .await?;
+        // “玩家开的”按这一次调用记账（ADR 062，第 4 步 4a）：插件在这一次的结果里声明，外壳照这一次的来历认
+        let declared = crate::bridge::player_started_in(&outcome.raw);
+        if !declared.is_empty() {
+            if !managed.launch.builtin() {
+                managed.log.line(
+                    "kotone",
+                    "插件在工具结果里声明了“玩家开的”：这一版只认 Kotone 自己带的插件，不理",
+                );
+            } else if !outcome.is_error {
+                outcome.player_started = declared;
+            }
+        }
+        Ok(outcome)
     }
 
     /// 识别时要的热词（插件标准 `[hotwords]`，ADR 069 第 2 期下半）：问每个开着、正在运行的、声明了 `[hotwords]` 的插件
@@ -2050,8 +2072,9 @@ impl Shared {
         self.notify(managed);
     }
 
-    /// 插件停了、崩了：清空它的状态快照和数据源。
+    /// 插件停了、崩了：清空它的状态快照和数据源，去掉它标的“玩家开的”（第 4 步 4a）。
     fn forget(&self, managed: &Managed) {
+        self.services.player_started_clear(managed.id(), None);
         // 待写的那份先丢掉（尾沿合并的槽，ADR 075 第 2 期审查）：清空以后不会被它写回来
         managed.state_writes.lock().drop_pending();
         self.state.clear(managed.id());

@@ -1167,9 +1167,11 @@ mod tests {
         listed[status]["description"] = json!(text.replace(now, then));
         // ADR 069 第 4 期审查 4：说明里删掉的工具名换成了游戏库插件的工具、各插件的清单（桌面端的快照测试同样还原）
         // ADR 070 第 1 期：settings.get 的说明里不再列文字处理、识别记录（REWORDED_IN_070_1，桌面端的快照测试同样还原）
+        // 第 4 步 4a：automation.run 说明里的例子换成 music.player（REWORDED_IN_068_4A，桌面端的快照测试同样还原）
         for (tool, now, was) in kotone_core::catalog::host::REWORDED_IN_069_4
             .iter()
             .chain(kotone_core::catalog::host::REWORDED_IN_070_1)
+            .chain(kotone_core::catalog::host::REWORDED_IN_068_4A)
         {
             let Some(at_tool) = listed.iter().position(|t| t["name"] == mcp_name(tool)) else {
                 continue;

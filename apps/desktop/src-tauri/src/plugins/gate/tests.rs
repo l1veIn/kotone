@@ -12,11 +12,11 @@ use kotone_plugin_api::{BoxFuture, Host, Observation, Plugin};
 use serde_json::{json, Map, Value};
 
 use super::*;
-use crate::plugins::plugins::registry;
+use crate::plugins::plugins::builtins;
 
+/// 内置插件（老表里的和走插件桥的：网易云音乐第 4 步 4a 搬上了桥，这里照样找得到它）。
 fn plugin(id: &str) -> &'static Arc<dyn Plugin> {
-    registry()
-        .iter()
+    builtins()
         .find(|p| p.manifest().id == id)
         .unwrap_or_else(|| panic!("没有内置插件 {id}"))
 }
@@ -396,6 +396,14 @@ fn only_a_fresh_click_or_the_player_s_own_words_can_mark_player_started() {
     // 别的插件的页面（点了也不算）
     let (other_page, _end) = call(&Caller::plugin("interpreter"), false);
     assert_eq!(mark(&other_page, &clicks), (false, false));
+    // 第 4 步 4a：音乐走插件桥以后，它的页面调用记为玩家（`Caller::Player`），`call_from_page` 补上“是页面”：一样只认刚点过的
+    let (scope, _end) = CallScope::open("music", "music.play", &Caller::Player);
+    let bridged_page = HostGate::for_call(manifest, scope.page_call(true));
+    assert_eq!(mark(&bridged_page, &clicks), (true, true));
+    assert_eq!(mark(&bridged_page, &none), (false, false), "没点过");
+    let (scope, _end) = CallScope::open("music", "music.play", &Caller::Player);
+    let not_page = HostGate::for_call(manifest, scope.page_call(false));
+    assert_eq!(mark(&not_page, &clicks), (false, false), "不是页面调的");
 
     // 她处理玩家亲口的话的那一轮：标得上，不要点击
     let (her, _end) = call(&Caller::companion(), true);

@@ -1,22 +1,32 @@
-//! Kotone 放歌插件（ADR 034、038）：放歌是一个工具，她一步就能放。
+//! 网易云音乐插件（ADR 034、038、068）：放歌是一个工具，她一步就能放。走插件桥（ADR 065），编进 Kotone、在 Kotone 进程里跑
+//! （进程内传输），默认开；插件开着就跟着 Kotone 起（`activation = "always"`：启动时查一次账号，登录过期了马上提醒）。
+//! 第 4 步 4a 从老插件表（`kotone-plugin-api`）搬上来，只依赖插件桥：
 //!
-//! - 插件（[`MusicPlugin`]）：她的 `music`、音乐页用的 `music.*`（只给页面），宿主一侧在 [`app`]；
-//!
-//! - [`MusicProvider`]：一个音乐来源（现在只有网易云 [`NeteaseProvider`]）。歌曲 ID 带来源前缀
-//!   （`ne:1901371647`），以后加 QQ 音乐只是再写一个实现。
-//! - 登录状态（Cookie、设备号）放在 [`SessionStore`] 里，桌面端存 Windows 凭据库。
+//! - [`app`]：播放器、网易云账号、登录（官网登录页的小窗或者插件自己出的二维码）、她的 `music.player`（以前叫 `music`）和音乐页
+//!   的 `music.*`、状态表、“她出声时压低”（读桥的“伙伴在不在出声”）、“玩家开的”标记（ADR 062：“停下”不停玩家开的音乐）；
+//! - [`login`]：什么时候算登录过期、这一次过期的编号（事件 `music.login_expired` / `music.logged_in`，自带的自动化“登录过期提醒”
+//!   照它们放一张卡片，同一次过期只有一张，登好了原地变“已登录”）；
+//! - [`upgrade`]：0.1 / rc 的设置升上来（外壳启动时调）；
+//! - [`MusicProvider`]：一个音乐来源（现在只有网易云 [`NeteaseProvider`]）。歌曲 ID 带来源前缀（`ne:1901371647`），以后加 QQ
+//!   音乐只是再写一个实现。登录状态（Cookie、设备号）放在 [`SessionStore`] 里：插件里存进凭据库（经桥，条目名和搬上桥以前一样），
+//!   命令行的冒烟（`examples/smoke.rs`）存文件。
 //! - 只放玩家自己账号能放的：不“解灰”（不从别的平台拉没版权的歌），不下载歌曲文件。
 //!
-//! 接口和做法照 NeteaseCloudMusicApi 的维护分支 api-enhanced（MIT）、ncmapi（MIT）和
-//! YesPlayMusic（MIT），见各文件开头和 `THIRD_PARTY_NOTICES.md`。
+//! 外壳拿 [`MANIFEST`] 和 [`server`] 登记成内置插件。接口和做法照 NeteaseCloudMusicApi 的维护分支 api-enhanced（MIT）、ncmapi（MIT）
+//! 和 YesPlayMusic（MIT），见各文件开头和 `THIRD_PARTY_NOTICES.md`。
 
 pub mod app;
 mod cache;
-pub mod login_push;
+pub mod log;
+pub mod login;
 pub mod netease;
 mod player;
 pub mod qr;
 mod random;
+/// 测试用的假网易云、假播放器（插件自己的测试和外壳的测试共用；正式的插件不用）。
+#[doc(hidden)]
+pub mod testing;
+pub mod upgrade;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -141,7 +151,7 @@ pub struct QrStart {
     pub svg: String,
 }
 
-/// 登录状态存在哪里（一段不透明的文字）。桌面端用 Windows 凭据库，命令行用文件。
+/// 登录状态存在哪里（一段不透明的文字）。插件里用 Windows 凭据库（经桥），冒烟用文件。
 pub trait SessionStore: Send + Sync {
     fn load(&self) -> Option<String>;
     fn save(&self, blob: &str);
@@ -164,7 +174,7 @@ impl SessionStore for MemorySessionStore {
     }
 }
 
-/// 存在一个文件里（`kotone-cli music --session <文件>`）。
+/// 存在一个文件里（冒烟 `cargo run -p kotone-plugin-music --example smoke -- --session <文件>`）。
 pub struct FileSessionStore(pub PathBuf);
 
 impl SessionStore for FileSessionStore {
@@ -260,10 +270,62 @@ pub fn split_id(id: &str) -> Option<(&str, &str)> {
     (!provider.is_empty() && !raw.is_empty()).then_some((provider, raw))
 }
 
-// ---------- 插件（ADR 038） ----------
+// ---------- 插件（ADR 038、068） ----------
 
-pub const TOOL_MUSIC: &str = "music";
-pub const PAGE: &str = "ui://kotone/music/home";
+/// 插件 id。
+pub const ID: &str = "music";
+/// 清单（`plugin.toml`）。
+pub const MANIFEST: &str = include_str!("../plugin.toml");
+/// 技能（`skills/<名字>/SKILL.md`，（名字，文字））：她的上下文里放名字和一句描述（放歌马上做、怎么路由写在描述里，插件开着她就
+/// 看得到），要用时读全文（锚点原则 5）。
+pub const SKILLS: &[(&str, &str)] = &[("music", include_str!("../skills/music/SKILL.md"))];
+/// 给玩家看的字的翻译（清单、卡片、自动化的：写的中文就是键，ADR 066“国际化”）。插件页、小播放条还是外壳里的 Svelte（4b 换），
+/// 它们的字照旧在 `messages/<语言>.json`（`plugin_music_*`）。
+pub const MESSAGES: &[(&str, &str)] = &[("en", include_str!("../messages/bridge/en.json"))];
+/// 自带的自动化（`automations/*.luau`，编进来：（文件名，文字））：外壳启动时交给宿主（`PluginHost::embed_automations`，ADR 067）。
+pub const AUTOMATIONS: &[(&str, &str)] = &[(
+    "login-expired.luau",
+    include_str!("../automations/login-expired.luau"),
+)];
+/// “登录过期”的卡片（清单 `[[cards]]`）：自带的“登录过期提醒”放。
+pub const LOGIN_CARD: &str = "ui://music/cards/login";
+/// [`LOGIN_CARD`] 的页面。
+pub const LOGIN_APP: &str = include_str!("../app/cards/login.html");
+/// 页面里放文字的那个位置：`var MESSAGES = /*KOTONE_MESSAGES*/{};`。
+pub const MESSAGES_SLOT: &str = "/*KOTONE_MESSAGES*/{}";
+
+/// 她放歌的工具（以前叫 `music`）。
+pub const TOOL_PLAYER: &str = "music.player";
+/// 只给页面的工具。
+pub const TOOL_STATE: &str = "music.state";
+pub const TOOL_LOGIN_START: &str = "music.login_start";
+pub const TOOL_LOGIN_CANCEL: &str = "music.login_cancel";
+pub const TOOL_LOGOUT: &str = "music.logout";
+pub const TOOL_SEARCH: &str = "music.search";
+pub const TOOL_HOME: &str = "music.home";
+pub const TOOL_PLAYLIST: &str = "music.playlist";
+pub const TOOL_PLAY: &str = "music.play";
+pub const TOOL_CONTROL: &str = "music.control";
+pub const TOOL_QUEUE: &str = "music.queue";
+pub const TOOL_SET_QUALITY: &str = "music.set_quality";
+/// 0.2 以前的工具名（老插件表的 `music`）和现在的名字：参数前后一样，是改名（`kotone_core::upgrade::RENAMED_TOOLS` 同一张表），
+/// 热键、程序、权限规则里用到的升级时改成新名字。音乐页的 `music.*` 名字没变。
+pub const OLD_TOOLS: &[(&str, &str)] = &[("music", TOOL_PLAYER)];
+/// 事件：登录过期了 / 过期以后又登好了。
+pub const EVENT_LOGIN_EXPIRED: &str = "music.login_expired";
+pub const EVENT_LOGGED_IN: &str = "music.logged_in";
+/// 网易云登录凭据在凭据库里的名字（插件桥上的短名 `netease`）。搬上桥以前老宿主存的条目叫 `music:netease`，外壳把这个短名接到
+/// 那个条目上（ADR 072：条目名不变，升级后不用重新登录），见 [`LEGACY_SECRETS`]。
+pub const SECRET: &str = "netease";
+/// 凭据短名 → 搬上桥以前的条目名（外壳照它读写，不另起一份）。
+pub const LEGACY_SECRETS: &[(&str, &str)] = &[(SECRET, "music:netease")];
+/// 页面搬进插件以前的旧地址 → 现在的。4a：以前推送的“登录过期”卡片（外壳里的 Svelte，`ui://kotone/music/login`）换成这个插件
+/// 的卡片 [`LOGIN_CARD`]（数据一样：`{stage, nickname?}`），以前对话里的那张照它显示；音乐页（`ui://kotone/music/home`）这一期
+/// 还是外壳里的 Svelte（地址没变），4b 换成 MCP App 时再加。
+pub const OLD_PAGES: &[(&str, &str)] = &[("ui://kotone/music/login", LOGIN_CARD)];
+/// 4a 还在外壳里的音乐页（Svelte，`plugins/music/ui/`）：（地址，标题）。外壳照它让她的 `ui.open`、“打开页面”的热键照旧打得开；
+/// 4b 换成这个插件的 MCP App 时删掉、旧地址记进 [`OLD_PAGES`]。
+pub const SHELL_PAGES: &[(&str, &str)] = &[("ui://kotone/music/home", "网易云音乐")];
 /// “玩家开的”标记的名字（ADR 062 第 2 期）：音乐在放。
 pub const PLAYING: &str = "playing";
 
@@ -282,164 +344,62 @@ pub fn playback_change(tool: &str, arguments: &serde_json::Value) -> Option<bool
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
     match (tool, action) {
-        ("music.play", _) => Some(true),
-        (TOOL_MUSIC | "music.control", "play" | "resume" | "next" | "previous" | "toggle") => {
+        (TOOL_PLAY, _) => Some(true),
+        (TOOL_PLAYER | TOOL_CONTROL, "play" | "resume" | "next" | "previous" | "toggle") => {
             Some(true)
         }
-        (TOOL_MUSIC | "music.control", "pause" | "stop") => Some(false),
+        (TOOL_PLAYER | TOOL_CONTROL, "pause" | "stop") => Some(false),
         _ => None,
     }
 }
 
-pub fn manifest() -> &'static kotone_plugin_api::Manifest {
-    static MANIFEST: std::sync::OnceLock<kotone_plugin_api::Manifest> = std::sync::OnceLock::new();
-    MANIFEST.get_or_init(|| {
-        kotone_plugin_api::Manifest::parse(include_str!("../plugin.toml"))
-            .expect("plugins/music/plugin.toml")
-    })
+/// 网易云音乐插件（真的网易云、真的播放器）。
+pub fn server() -> kotone_plugin::sdk::PluginServer {
+    app::server_with(app::real())
 }
 
-/// 她的 `music`（说明照搬进插件以前的）和音乐页用的工具（只给页面）。
-pub fn specs() -> Vec<kotone_plugin_api::ToolSpec> {
-    use kotone_plugin_api::ToolSpec;
-    use serde_json::json;
-    let page = |name: &str, properties: serde_json::Value| {
-        ToolSpec::new(
-            name,
-            "音乐页用",
-            json!({"type": "object", "properties": properties}),
-        )
-        .app_only()
-    };
-    vec![
-        ToolSpec::new(
-            TOOL_MUSIC,
-            "放歌（网易云音乐，Kotone 自己放，马上出声）。play：带 query 搜歌放（“晴天”“周杰伦的歌”），\
-或带 from 放 daily（每日推荐）/ liked（我喜欢的音乐）/ fm（私人 FM）/ playlist（再带 playlist 写歌单名）；\
-pause / resume / next / previous / stop；volume（value 0–100）；now 现在放的是什么；like 红心现在这首。\
-结果里有正在放哪首、跳过了哪些（要 VIP、没版权）和原因：照实用一句话告诉玩家，例如“原唱要 VIP，先放了 xx 的版本”。\
-need_login：玩家还没登录网易云（只要登一次），请玩家在 Kotone 的网易云音乐插件页面或聊天页点“登录网易云音乐”，\
-在弹出的网易云页面里用网易云音乐 App 扫码，登好了再放。",
-            json!({"type": "object", "additionalProperties": false, "required": ["action"], "properties": {
-                "action": {"enum": ["play", "pause", "resume", "next", "previous", "stop", "volume", "now", "like"]},
-                "query": {"type": "string", "maxLength": 100, "description": "play：要搜的歌名 / 歌手"},
-                "from": {"enum": ["daily", "liked", "fm", "playlist"], "description": "play：不搜歌，放这里的歌"},
-                "playlist": {"type": "string", "maxLength": 100, "description": "from = playlist 时：歌单名（玩家自己的或收藏的）"},
-                "value": {"type": "integer", "minimum": 0, "maximum": 100, "description": "volume：音量 0–100"}
-            }}),
-        )
-        .side_effects(&["plays-media"])
-        // 歌名、歌手、歌单名是网易云上别人写的
-        .untrusted()
-        .instant(),
-        page("music.state", json!({})),
-        page("music.login_start", json!({})),
-        page("music.login_cancel", json!({})),
-        page("music.logout", json!({})),
-        page("music.search", json!({"query": {"type": "string"}, "offset": {"type": "integer"}})),
-        page("music.home", json!({})),
-        page("music.playlist", json!({"id": {"type": "string"}})),
-        page("music.play", json!({"tracks": {"type": "array"}, "index": {"type": "integer"}, "from": {"type": "string"}, "playlistId": {"type": "string"}, "query": {"type": "string"}})),
-        page("music.control", json!({"action": {"type": "string"}, "value": {}})),
-        page("music.queue", json!({})),
-        page("music.set_quality", json!({"quality": {"type": "string"}})),
-    ]
-}
-
-/// 放歌插件。播放器在插件启动时建（要在 tokio 运行时里）。
-#[derive(Default)]
-pub struct MusicPlugin {
-    music: std::sync::OnceLock<std::sync::Arc<app::Music>>,
-}
-
-impl MusicPlugin {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    fn music(&self) -> Result<&std::sync::Arc<app::Music>, String> {
-        self.music.get().ok_or_else(|| "放歌还没准备好".to_string())
-    }
-}
-
-impl kotone_plugin_api::Plugin for MusicPlugin {
-    fn manifest(&self) -> &kotone_plugin_api::Manifest {
-        manifest()
-    }
-
-    fn tools(&self) -> Vec<kotone_plugin_api::ToolSpec> {
-        specs()
-    }
-
-    fn call<'a>(
-        &'a self,
-        host: std::sync::Arc<dyn kotone_plugin_api::Host>,
-        tool: &'a str,
-        arguments: &'a serde_json::Value,
-    ) -> kotone_plugin_api::BoxFuture<'a, Result<kotone_plugin_api::ToolResult, String>> {
-        use serde_json::Value;
-        Box::pin(async move {
-            let music = self.music()?.clone();
-            let text = |key: &str| arguments.get(key).and_then(Value::as_str).unwrap_or("");
-            let value = match tool {
-                TOOL_MUSIC => music.tool(arguments).await?,
-                "music.state" => music.state(),
-                "music.login_start" => music.login_start().await?,
-                "music.login_cancel" => music.login_cancel(),
-                "music.logout" => music.logout().await?,
-                "music.search" => {
-                    let offset = arguments.get("offset").and_then(Value::as_u64).unwrap_or(0);
-                    music.search(text("query"), offset as u32).await?
-                }
-                "music.home" => music.home().await?,
-                "music.playlist" => music.playlist(text("id")).await?,
-                "music.play" => {
-                    let request: app::PlayRequest = serde_json::from_value(arguments.clone())
-                        .map_err(|e| format!("参数不对：{e}"))?;
-                    music.play(request).await?
-                }
-                "music.control" => {
-                    music
-                        .control(text("action"), arguments.get("value"))
-                        .await?
-                }
-                "music.queue" => music.queue(),
-                "music.set_quality" => music.set_quality(text("quality"))?,
-                other => return Err(format!("{other} 不是放歌的工具")),
-            };
-            // “玩家开的”（ADR 062 第 2 期）：玩家点了放、或者她替玩家放的，停下不停；标不上（自动化、外部 Agent 放的）就照停
-            match playback_change(tool, arguments) {
-                Some(true) if music.sounding() => {
-                    if host.mark_player_started(PLAYING).is_err() {
-                        host.clear_player_started(PLAYING);
-                    }
-                }
-                Some(_) => host.clear_player_started(PLAYING),
-                None => {}
-            }
-            Ok(kotone_plugin_api::ToolResult::content(value))
+/// 一页的 HTML，翻译嵌进 [`MESSAGES_SLOT`]（`</` 换成 `<\/`，不让文字结束 `<script>`）。
+pub fn app_html(app: &str) -> String {
+    let messages: serde_json::Map<String, serde_json::Value> = MESSAGES
+        .iter()
+        .map(|(lang, text)| {
+            let parsed: serde_json::Value =
+                serde_json::from_str(text).expect("messages/bridge/*.json 是 JSON（测试锁着）");
+            (lang.to_string(), parsed)
         })
-    }
-
-    /// 启动时建播放器（在宿主的 tokio 运行时里）。插件关着也建：播放器不出声、不联网，打开插件就能用。
-    fn start(self: std::sync::Arc<Self>, host: std::sync::Arc<dyn kotone_plugin_api::Host>) {
-        let plugin = self.clone();
-        let spawner = host.clone();
-        spawner.spawn(Box::pin(async move {
-            let _ = plugin.music.set(app::Music::start(host));
-        }));
-    }
-
-    fn settings_changed(&self, _host: std::sync::Arc<dyn kotone_plugin_api::Host>) {
-        if let Some(music) = self.music.get() {
-            music.settings_changed();
-        }
-    }
+        .collect();
+    let json = serde_json::Value::Object(messages)
+        .to_string()
+        .replace("</", "<\\/");
+    app.replacen(MESSAGES_SLOT, &json, 1)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 4a 还在外壳里的音乐页、小播放条（Svelte）给玩家看的字（`messages/<语言>.json`，`plugin_music_*`）：插件名、说明和清单一样，
+    /// 中英文的键一样多（第 4 步 4a 审查后的精简版：推送没了，推送的那几个键也删了；4b 页面搬进插件时这套整个换掉）。
+    #[test]
+    fn messages_match_the_manifest() {
+        let zh: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(include_str!("../messages/zh-CN.json")).unwrap();
+        let en: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(include_str!("../messages/en.json")).unwrap();
+        let manifest = kotone_plugin::Manifest::from_toml(MANIFEST).unwrap();
+        assert_eq!(zh["plugin_music_name"], manifest.name.as_str());
+        assert_eq!(
+            zh["plugin_music_description"],
+            manifest.description.as_str()
+        );
+        for key in zh.keys() {
+            assert!(key.starts_with("plugin_music_"), "{key}");
+            assert!(!key.starts_with("plugin_music_push_"), "推送没了：{key}");
+        }
+        let (zh_keys, en_keys): (std::collections::BTreeSet<_>, std::collections::BTreeSet<_>) =
+            (zh.keys().collect(), en.keys().collect());
+        assert_eq!(zh_keys, en_keys, "中英文的键要一样");
+    }
 
     /// ADR 062 第 2 期：放完、出错、暂停、停了（离开“在放 / 加载中”）就去掉标记；切歌时的“加载中”不算停。
     #[test]
@@ -450,112 +410,45 @@ mod tests {
         }
     }
 
-    /// ADR 062 第 2 期：哪些调用开始放（要标“玩家开的”）、哪些停了（去掉）、哪些无关。
+    /// ADR 062 第 2 期：哪些调用开始放（要标“玩家开的”）、哪些停了（去掉）、哪些无关。第 4 步 4a：她的工具改名 `music.player`
+    /// （以前的 `music`），规矩不变。
     #[test]
     fn playback_changes_follow_the_action() {
         use serde_json::json;
         assert_eq!(
-            playback_change("music.play", &json!({"tracks": []})),
+            playback_change(TOOL_PLAY, &json!({"tracks": []})),
             Some(true)
         );
         for action in ["play", "resume", "next", "previous"] {
             assert_eq!(
-                playback_change(TOOL_MUSIC, &json!({"action": action})),
+                playback_change(TOOL_PLAYER, &json!({"action": action})),
                 Some(true),
                 "{action}"
             );
         }
         assert_eq!(
-            playback_change("music.control", &json!({"action": "toggle"})),
+            playback_change(TOOL_CONTROL, &json!({"action": "toggle"})),
             Some(true)
         );
         for action in ["pause", "stop"] {
             assert_eq!(
-                playback_change(TOOL_MUSIC, &json!({"action": action})),
+                playback_change(TOOL_PLAYER, &json!({"action": action})),
                 Some(false)
             );
             assert_eq!(
-                playback_change("music.control", &json!({"action": action})),
+                playback_change(TOOL_CONTROL, &json!({"action": action})),
                 Some(false)
             );
         }
         for (tool, action) in [
-            (TOOL_MUSIC, "now"),
-            (TOOL_MUSIC, "volume"),
-            (TOOL_MUSIC, "like"),
-            ("music.control", "seek"),
-            ("music.state", ""),
-            ("music.search", ""),
+            (TOOL_PLAYER, "now"),
+            (TOOL_PLAYER, "volume"),
+            (TOOL_PLAYER, "like"),
+            (TOOL_CONTROL, "seek"),
+            (TOOL_STATE, ""),
+            (TOOL_SEARCH, ""),
         ] {
             assert_eq!(playback_change(tool, &json!({"action": action})), None);
-        }
-    }
-
-    #[test]
-    fn manifest_and_tools_agree() {
-        let m = manifest();
-        assert_eq!(m.id, "music");
-        assert!(m.enabled_by_default, "放歌以前一直都在：默认开");
-        m.check_tools(&specs()).unwrap();
-        let tools = specs();
-        let music = tools.iter().find(|t| t.name == TOOL_MUSIC).unwrap();
-        assert!(music.instant && music.untrusted && music.for_model());
-        assert_eq!(music.side_effects, ["plays-media"]);
-        // 音乐页用的只给页面
-        assert!(tools
-            .iter()
-            .filter(|t| t.name != TOOL_MUSIC)
-            .all(|t| !t.for_model() && t.for_app()));
-        assert!(m.agent.rule.contains("music") && m.agent.rule.ends_with('\n'));
-    }
-
-    /// ADR 043 D11：只有一条推送“登录过期”，是卡片、默认开、不要数据开关，卡片的页面在清单里；她的设置说明里写着它的
-    /// 开关在哪。
-    #[test]
-    fn the_login_push_is_declared() {
-        use crate::login_push::{PAGE_LOGIN, PUSH_LOGIN, TITLE_LOGIN};
-        let m = manifest();
-        assert_eq!(m.pushes.len(), 1, "只做必要的");
-        let spec = m.push_spec(PUSH_LOGIN).expect("清单里要有推送 login");
-        assert_eq!(spec.title, TITLE_LOGIN);
-        assert_eq!(spec.forms, [kotone_plugin_api::PushForm::Card]);
-        assert!(spec.enabled_by_default && spec.needs.is_empty());
-        assert!(m.page(PAGE_LOGIN).is_some());
-        assert!(m.events.is_empty());
-        let guide = kotone_core::config::foundation::FIELDS
-            .iter()
-            .find(|f| f.path == "plugins.*")
-            .unwrap()
-            .description;
-        let path = format!("pushes.{} {}", spec.id, spec.title);
-        assert!(guide.contains(&path), "设置说明里没有 {path}");
-        assert!(guide.contains("插件 → 网易云音乐 → 设置 → 推送"));
-    }
-
-    #[test]
-    fn messages_match_the_manifest() {
-        let zh: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_str(include_str!("../messages/zh-CN.json")).unwrap();
-        let en: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_str(include_str!("../messages/en.json")).unwrap();
-        let m = manifest();
-        assert_eq!(zh["plugin_music_name"], m.name.as_str());
-        assert_eq!(zh["plugin_music_description"], m.description.as_str());
-        // 推送的名字 / 时机 / 做什么（插件页「设置 → 推送」）：界面文字和清单里的一样
-        for push in &m.pushes {
-            let id = push.id.replace('-', "_");
-            for (part, want) in [
-                ("title", &push.title),
-                ("when", &push.when),
-                ("what", &push.what),
-            ] {
-                let key = format!("plugin_music_push_{id}_{part}");
-                assert_eq!(zh[&key], want.as_str(), "{key}");
-            }
-        }
-        for key in zh.keys() {
-            assert!(key.starts_with("plugin_music_"), "{key}");
-            assert!(en.contains_key(key), "en 缺 {key}");
         }
     }
 

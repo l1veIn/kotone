@@ -1470,7 +1470,7 @@ mod tests {
             Ok(ToolReply::Value(json!({"status": "ok", "gameTime": 750})))
         );
         let music = tool_reply(
-            "music",
+            "music.player",
             true,
             done(
                 json!({"status": "playing", "playing": "某首歌 - 某人"}),
@@ -1481,7 +1481,7 @@ mod tests {
         assert_eq!(music, Ok(ToolReply::Value(json!({"status": "playing"}))));
         let mut logged = String::new();
         let failed = tool_reply(
-            "music",
+            "music.player",
             true,
             Waited::Done(Err("歌单「某人起的名字」没有版权".into())),
             |reason| logged = reason.to_string(),
@@ -1504,13 +1504,15 @@ mod tests {
         };
         assert!(timeout.contains("30 秒"), "{timeout}");
         assert_eq!(
-            tool_reply("music", true, Waited::TimedOut, quiet),
+            tool_reply("music.player", true, Waited::TimedOut, quiet),
             Ok(ToolReply::Failed("没成".into()))
         );
-        assert!(tool_reply("music", true, Waited::Stopped, |_: &str| panic!(
-            "停下不算没成"
-        ))
-        .is_err());
+        assert!(
+            tool_reply("music.player", true, Waited::Stopped, |_: &str| panic!(
+                "停下不算没成"
+            ))
+            .is_err()
+        );
     }
 
     /// 测试清单 8、12、13：名字不在这段程序的单子上调不了；屏幕上的字、往游戏里打字、自动化自己的工具都调不了；放歌能调；
@@ -1520,7 +1522,7 @@ mod tests {
     fn which_tools_a_running_program_may_call() {
         let rules = ToolRules::of(Settings::default());
         let called: Vec<String> = [
-            "music",
+            "music.player",
             "ocr.recognize",
             "game_chat.read",
             "game_chat.send",
@@ -1532,8 +1534,10 @@ mod tests {
         .to_vec();
         let none = Confirmed::new();
         assert_eq!(
-            program_tool(&called, &rules, "music", None).unwrap().name,
-            "music"
+            program_tool(&called, &rules, "music.player", None)
+                .unwrap()
+                .name,
+            "music.player"
         );
         assert!(program_tool(&called, &rules, "lol.match", None)
             .unwrap_err()
@@ -1570,11 +1574,14 @@ mod tests {
             .contains("临时程序"));
         let mut settings = Settings::default();
         settings.agent.permissions.mode = kotone_core::agent::Mode::ReadOnly;
-        assert!(
-            program_tool(&called, &ToolRules::of(settings), "music", Some(&none))
-                .unwrap_err()
-                .contains("只读模式")
-        );
+        assert!(program_tool(
+            &called,
+            &ToolRules::of(settings),
+            "music.player",
+            Some(&none)
+        )
+        .unwrap_err()
+        .contains("只读模式"));
     }
 
     /// 假宿主：`tool()` 走和真宿主同一个判断和整理（[`program_tool`]、[`tool_reply`]），工具本身是假的——记下调了什么，
@@ -1693,15 +1700,15 @@ mod tests {
 
     /// 验收场景（ADR 046 末尾）：“队友都倒了放首歌”。本体的代码里不写插件登记的事件名，英雄联盟的“有英雄阵亡”换成
     /// 假想的 demo 游戏的 `demo.death`（字段照英雄联盟插件登记的，见 `automation::tests::saved`）。存得进来；不用游戏窗口、
-    /// 不会叫她；`music` 默认允许、不用确认。最后一个队友倒下（我还活着）那一件触发它，对面死了、还剩两个队友、我死了
-    /// 都不触发，60 秒里不再触发。程序调到 `music`（`action = "play"`，`query` 是参数的缺省值），拿到的只有 `{status}`：
+    /// 不会叫她；`music.player` 默认允许、不用确认。最后一个队友倒下（我还活着）那一件触发它，对面死了、还剩两个队友、我死了
+    /// 都不触发，60 秒里不再触发。程序调到 `music.player`（`action = "play"`，`query` 是参数的缺省值），拿到的只有 `{status}`：
     /// 没登录时弹一句，放上了什么都不说。
     #[test]
     fn acceptance_play_a_song_when_the_last_ally_falls() {
         let (_dir, _library, automation) = crate::automation::tests::saved(json!({
             "name": "队友都倒了放首歌",
             "params": [{"name": "song", "label": "放什么", "type": "text", "maxLength": 100, "default": "Legends Never Die"}],
-            "action": {"kind": "program", "source": "local r = tool(\"music\", { action = \"play\", query = args.song })\nif not r then\n  log(\"没放成\")\nelseif r.status == \"need_login\" then\n  danmaku(\"网易云音乐还没登录，没放成\")\nend"},
+            "action": {"kind": "program", "source": "local r = tool(\"music.player\", { action = \"play\", query = args.song })\nif not r then\n  log(\"没放成\")\nelseif r.status == \"need_login\" then\n  danmaku(\"网易云音乐还没登录，没放成\")\nend"},
             "on": {"event": ["demo.death"], "game": "demo", "match": {"team": "ally", "meAlive": true, "alliesAlive": 1}, "cooldownSeconds": 60}
         }));
         let source = automation.action.source();
@@ -1714,7 +1721,7 @@ mod tests {
                 .iter()
                 .map(|l| (l.name.as_str(), l.state.clone()))
                 .collect::<Vec<_>>(),
-            [("music", ToolState::Ready)],
+            [("music.player", ToolState::Ready)],
             "放歌默认允许，不用确认"
         );
         assert!(rules.check(source, Some(&automation.confirmed)).is_ok());
@@ -1770,7 +1777,7 @@ mod tests {
         assert_eq!(
             *host.calls.lock().unwrap(),
             [(
-                "music".to_string(),
+                "music.player".to_string(),
                 json!({"action": "play", "query": "Legends Never Die"})
             )]
         );
@@ -1793,7 +1800,7 @@ mod tests {
     /// 安排时看不出来，一调就让程序出错结束。
     #[test]
     fn programs_see_only_the_status_and_cannot_sneak_in_a_tool_name() {
-        let source = "local r = tool('music', { action = 'now' })\nlog(tostring(r.status))\nlog(tostring(r.playing))";
+        let source = "local r = tool('music.player', { action = 'now' })\nlog(tostring(r.status))\nlog(tostring(r.playing))";
         let (report, _) = run_on(
             source,
             &Default::default(),
@@ -1806,7 +1813,7 @@ mod tests {
         assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
         assert_eq!(report.log, ["playing", "nil"]);
 
-        let sneaky = "local f = _G['to' .. 'ol']\nf('music', { action = 'play' })";
+        let sneaky = "local f = _G['to' .. 'ol']\nf('music.player', { action = 'play' })";
         assert_eq!(tools_called(sneaky).unwrap(), Vec::<String>::new());
         let (report, host) = run_on(
             sneaky,

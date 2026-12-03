@@ -405,7 +405,7 @@ test("activity controls and the schedule shortcut work in a narrow window", asyn
 test("an automation she saved waits for your OK; allowing clears it, and a changed program needs it again (ADR 046)", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1040, height: 1100 });
   // 她存的：改设置要你允许，放歌默认能调
-  const source = 'tool("settings.update", { patch = { ui = { theme = "dark" } } })\ntool("music", { action = "play", query = "晚安" })\nsay("换好了")';
+  const source = 'tool("settings.update", { patch = { ui = { theme = "dark" } } })\ntool("music.player", { action = "play", query = "晚安" })\nsay("换好了")';
   await page.addInitScript((source) => {
     (window as unknown as { __kotoneAutomationSeed: unknown }).__kotoneAutomationSeed = [{ name: "晚上换深色", source }];
   }, source);
@@ -423,7 +423,7 @@ test("an automation she saved waits for your OK; allowing clears it, and a chang
   await expect(item.getByTestId("automation-item-unusable")).toHaveCount(0);
   // 点开：会调用哪些、要允许什么、你允许的是哪段程序
   const tools = item.getByTestId("automation-details").getByTestId("automation-tools");
-  await expect(tools.getByTestId("automation-tool")).toHaveText(["settings.update", "放歌（music）"]);
+  await expect(tools.getByTestId("automation-tool")).toHaveText(["settings.update", "放歌（music.player）"]);
   await expect(tools.getByTestId("automation-tools-confirm")).toContainText("settings.update：会修改设置");
   await expect(tools.getByTestId("automation-tools-source")).toContainText('tool("settings.update"');
   await screenshot(page, { path: testInfo.outputPath("automation-waiting.png"), animations: "disabled", fullPage: true });
@@ -439,7 +439,7 @@ test("an automation she saved waits for your OK; allowing clears it, and a chang
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: "允许了：「晚上换深色」运行的时候不再问你" })).toBeVisible();
   await expect(item.getByTestId("automation-item-waiting")).toHaveCount(0);
   await expect(item.getByTestId("automation-tools-confirm")).toHaveCount(0);
-  await expect(item.getByTestId("automation-tool")).toHaveText(["settings.update", "放歌（music）"]);
+  await expect(item.getByTestId("automation-tool")).toHaveText(["settings.update", "放歌（music.player）"]);
   await item.getByTestId("automation-item-play").click();
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: "已开始" })).toBeVisible();
   await automation.getByTestId("automation-library").click();
@@ -450,7 +450,7 @@ test("an automation she saved waits for your OK; allowing clears it, and a chang
   await item.getByTestId("automation-item-toggle").click();
   await item.getByTestId("automation-edit").click();
   const editor = automation.getByTestId("automation-editor");
-  await expect(editor.getByTestId("automation-tool")).toHaveText(["settings.update", "放歌（music）"]);
+  await expect(editor.getByTestId("automation-tool")).toHaveText(["settings.update", "放歌（music.player）"]);
   await expect(editor.getByTestId("automation-save")).toHaveText("保存");
   await editor.getByTestId("automation-source").fill(`${source}\ntool("lol.scout")`);
   await expect(editor.getByTestId("automation-save")).toHaveText("允许并保存");

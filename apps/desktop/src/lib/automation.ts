@@ -333,7 +333,7 @@ function previewUses(source: string): { usesWindow: boolean; asks: boolean } {
 /** 预览里的工具（真实应用由后端按权限、插件开关和工具目录算，ADR 046 D2、D3）：标题是说明的第一句。 */
 // i18n-ignore-start：预览里模拟后端给的工具说明和原因
 const PREVIEW_TOOLS: Record<string, { title: string; state: ToolState; reason: string }> = {
-  music: { title: "放歌（网易云音乐，Kotone 自己放，马上出声）", state: "ready", reason: "" },
+  "music.player": { title: "放歌（网易云音乐，Kotone 自己放，马上出声）", state: "ready", reason: "" },
   "lol.match": { title: "英雄联盟这局现在的样子（马上返回）：模式、游戏时间、比分", state: "ready", reason: "" },
   "settings.update": { title: "Deep-merge a partial settings patch, exactly like saving in the settings page: values are validated…", state: "confirm", reason: "会修改设置" },
   "game_chat.send": { title: "把一段话发到当前游戏的聊天", state: "blocked", reason: "game_chat.send 会往游戏里打字或按键，程序里不能调：用程序自己的 chat() / key() / click()" },
@@ -342,7 +342,7 @@ const PREVIEW_TOOLS: Record<string, { title: string; state: ToolState; reason: s
 const previewMissing = (name: string) => /^(automation|saved)\./.test(name)
   ? `程序里不能调自动化自己的工具（${name}）：会绕圈，也能绕过确认`
   : `找不到工具 ${name}（插件没装或被删了，或者名字写错了）`;
-const NOT_A_LITERAL = "tool() 的第一个参数要直接写工具名，例如 tool(\"music\", { action = \"play\" })：不能用变量或拼出来的名字，也别拿 tool 当变量名";
+const NOT_A_LITERAL = "tool() 的第一个参数要直接写工具名，例如 tool(\"music.player\", { action = \"play\" })：不能用变量或拼出来的名字，也别拿 tool 当变量名";
 // i18n-ignore-end
 
 /** 预览里粗略地列程序调的工具（真实应用由后端 `tools_called` 用记号器算）：去掉注释，`tool(` / `tool ` 后面要直接写名字。 */
