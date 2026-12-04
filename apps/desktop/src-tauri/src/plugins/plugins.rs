@@ -872,7 +872,8 @@ pub fn service_specs(settings: &kotone_core::settings::Settings) -> Vec<Value> {
     specs_among(settings, builtins(), super::host::builtin::audiences())
 }
 
-/// [`service_specs`]，照给定的插件：走插件桥的内置插件只列清单 `visible_to` 里有 `external` 的。
+/// [`service_specs`]，照给定的插件：走插件桥的内置插件只列清单 `visible_to` 里有 `external` 的；不带内置插件的卡片
+/// （[`super::host::builtin::without_cards_for_outside`]）。
 fn specs_among<'a>(
     settings: &kotone_core::settings::Settings,
     plugins: impl Iterator<Item = &'a Arc<dyn Plugin>>,
@@ -886,7 +887,7 @@ fn specs_among<'a>(
                 .filter(|t| {
                     audiences.sees(&t.name, Audience::External) && tool_available(settings, m, t)
                 })
-                .map(|t| t.service_spec(&m.id))
+                .map(|t| super::host::builtin::without_cards_for_outside(t.service_spec(&m.id)))
                 .collect::<Vec<_>>()
         })
         .collect()
@@ -1104,6 +1105,10 @@ pub fn hotkey_page(
     uri: &str,
 ) -> Result<HotkeyPage, Option<String>> {
     let uri = current_uri(uri.trim());
+    // 走插件桥的内置插件的卡片（旧地址改过来可能是卡片：CS2 以前的“这一局”）：说清楚是卡片、页面在哪
+    if let Some(refused) = card_refusal(uri) {
+        return Err(Some(refused));
+    }
     // 走插件桥的内置插件的页面（热键里记着的旧地址已经改过来了）：插件关着热键不登记
     if let Some((plugin, _)) = super::host::builtin::page_of(uri) {
         if bridged_adapter(&plugin).is_some_and(|p| !enabled(settings, p.manifest())) {
@@ -1145,6 +1150,16 @@ fn current_uri(uri: &str) -> &str {
     super::host::builtin::moved_page(uri).unwrap_or(uri)
 }
 
+/// 走插件桥的内置插件的卡片（清单 `[[cards]]`）不是页面，`ui.open`、热键打不开：说清楚它只在聊天里显示、插件的页面是哪个
+/// （第 4 步 7b 审查：以前旧地址改到卡片以后说“没有这个页面……第三方插件删掉了？”）。不是卡片时 None。
+fn card_refusal(uri: &str) -> Option<String> {
+    let (name, page) = super::host::builtin::card_of(uri)?;
+    Some(match page {
+        Some(page) => format!("{uri} 是卡片，只在聊天里显示；「{name}」的页面是 {page}"),
+        None => format!("{uri} 是卡片，只在聊天里显示；「{name}」没有页面"),
+    })
+}
+
 /// 走插件桥的内置插件在老插件表里的样子（开关照它算）。
 fn bridged_adapter(plugin: &str) -> Option<&'static Arc<dyn Plugin>> {
     super::host::builtin::adapters()
@@ -1166,6 +1181,9 @@ fn resolve_page(
                 SETTINGS_SECTIONS.join("、")
             ))
         };
+    }
+    if let Some(refused) = card_refusal(uri) {
+        return Err(refused);
     }
     // 走插件桥的内置插件清单里的页面（ADR 066 / 068：`ui://<插件 id>/<页面>`，第 4 步 3c 起游戏语音的首页）：右侧栏放它的 MCP App
     if let Some((plugin, title)) = super::host::builtin::page_of(uri) {
@@ -2004,6 +2022,39 @@ visible_to = ["page"]
         );
         assert!(resolve_page(&s, kotone_plugin_music::LOGIN_CARD).is_err());
         assert!(resolve_page(&s, kotone_plugin_music::MINI_PAGE).is_err());
+    }
+
+    /// 第 4 步 7b 审查：走插件桥的内置插件的卡片（`[[cards]]`）`ui.open`、热键都打不开，说清楚是卡片、插件的页面是哪个——
+    /// 以前的地址改到卡片的（CS2 以前的“这一局”“下包倒数”）也一样（以前说“没有这个页面……第三方插件删掉了？”）。照清单认，
+    /// 不写死哪个插件：网易云的“登录过期”卡片同样这么说。
+    #[test]
+    fn cards_say_they_are_cards() {
+        let s = kotone_core::settings::Settings::default();
+        for old in ["ui://kotone/cs2/match", "ui://kotone/cs2/bomb"] {
+            let card = current_uri(old);
+            let want = format!("{card} 是卡片，只在聊天里显示；「CS2」的页面是 ui://cs2/home");
+            assert_eq!(resolve_page(&s, card), Err(want.clone()), "{old}");
+            assert_eq!(hotkey_page(&s, old), Err(Some(want)), "{old}");
+        }
+        let login = kotone_plugin_music::LOGIN_CARD;
+        assert_eq!(
+            resolve_page(&s, login),
+            Err(format!(
+                "{login} 是卡片，只在聊天里显示；「网易云音乐」的页面是 {}",
+                kotone_plugin_music::HOME_PAGE
+            ))
+        );
+        // 首页照旧打得开；不是谁的卡片的照旧“没有这个页面”
+        assert_eq!(
+            resolve_page(&s, current_uri("ui://kotone/cs2/home"))
+                .unwrap()
+                .1
+                .as_deref(),
+            Some("cs2")
+        );
+        assert!(resolve_page(&s, "ui://cs2/cards/nope")
+            .unwrap_err()
+            .starts_with("没有这个页面"));
     }
 
     /// 第 4 步 3c：游戏语音的首页搬进插件（`ui://game-voice/home`）。她的 `ui.open`、热键里记着的旧地址 `ui://kotone/game-voice/home`

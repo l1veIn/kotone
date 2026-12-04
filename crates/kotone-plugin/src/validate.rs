@@ -243,6 +243,17 @@ impl Manifest {
                     format!("工具 {} 谁都看不到，也没有方法、观察项用它", tool.name),
                 );
             }
+            if let Some(card) = &tool.result_card {
+                if !self.cards.iter().any(|c| &c.uri == card) {
+                    out.error(
+                        format!("{at}.result_card"),
+                        format!(
+                            "工具 {} 的结果卡片 {card} 不是本插件 [[cards]] 里声明的卡片",
+                            tool.name
+                        ),
+                    );
+                }
+            }
         }
     }
 

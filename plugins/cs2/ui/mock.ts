@@ -1,23 +1,63 @@
-// dev:web（浏览器预览、Playwright）里的 CS2 插件（第 4 步 7a 起走插件桥）：清单照桌面端合成的老清单（plugins/host/builtin.rs 的
-// `BridgePlugin::new`：名字、说明、默认开、数据开关“收 CS2 的数据”照 plugin.toml；三个页面 7a 还在外壳里，老清单照列；以前的五个
-// 推送成了自带的四条自动化，`pushes` 空），插件页要的 `bridge`（翻译、没有插件自己的页面）和清单声明的设置表单（写入游戏的配置
-// 文件）；工具照后端回（走插件桥以后 content 是一段字，页面要的对象在 structuredContent）：`cs2.status` / `cs2.cfg` 用一个假的 cfg
-// 目录（不碰任何真东西），`cs2.state` / `cs2.rounds` 用一局合成的数据。“写入游戏的配置文件”和真的一样存在
-// `plugins.cs2.settings.write_cfg`（设置表单和页面上的开关是同一个）。
-// 测试用 `window.__kotoneCs2Match = "live" | "none"` 切有没有在打。apps/desktop/src/lib/ipc/pluginsMock.ts 引它。
-// 第 4 步 7b 首页、卡片搬进插件（MCP App）时这里跟着换。
-import zh from "../messages/zh-CN.json";
-import en from "../messages/bridge/en.json";
+// dev:web（浏览器预览、Playwright）里的 CS2 插件（第 4 步 7a 起走插件桥；7b 起首页、卡片是插件自己的 MCP App：app/home.html、
+// app/cards/bomb.html、app/cards/match.html）：清单照桌面端合成的老清单（plugins/host/builtin.rs 的 `BridgePlugin::new`：名字、说明、
+// 默认开、数据开关“收 CS2 的数据”照 plugin.toml；页面是插件自己的，老清单里不列；以前的五个推送成了自带的四条自动化，`pushes`
+// 空），插件页要的 `bridge`（翻译、首页、旧地址 → 现在的）和清单声明的设置表单（写入游戏的配置文件）；工具照后端回（content 是
+// 一段字，页面要的对象在 structuredContent）：`cs2.status` / `cs2.cfg` 用一个假的 cfg 目录（不碰任何真东西），`cs2.state` /
+// `cs2.rounds` 用一局合成的数据。“写入游戏的配置文件”和真的一样存在 `plugins.cs2.settings.write_cfg`（设置表单和页面上的开关是
+// 同一个）；数据开关“收 CS2 的数据”照 `plugins.cs2.sources.gsi`。apps/desktop/src/lib/ipc/pluginsMock.ts 引它；页面本身由
+// vite.config.ts 的 mcpAppsDevServer 给。
+// 测试切状态：`window.__kotoneCs2Match = "live" | "none" | "menu"`（在打 / 没开 CS2 / CS2 开着在主菜单）。
+import en from "../messages/en.json";
 import type { PluginManifest, PluginToolResult, PluginVisibility } from "$lib/plugins";
 import { getSettings, updateSettings } from "$lib/ipc/browserMock";
-import type { Cs2Status, MatchView } from "./cs2";
 
-const text = zh as Record<string, string>;
 const BOTH: PluginVisibility[] = ["model", "app"];
-const CS2_ID = "cs2";
+export const CS2_ID = "cs2";
 const WRITE_CFG = "write_cfg";
+const SOURCE = "gsi";
+/** 首页（清单 `[[pages]]`）。 */
+export const HOME_PAGE = "ui://cs2/home";
+/** 两种卡片（自带的自动化“下包倒数”“比赛结束”放的；她调 cs2.state 在打的时候也出“这一局”）。 */
+export const BOMB_CARD = "ui://cs2/cards/bomb";
+export const MATCH_CARD = "ui://cs2/cards/match";
+/** 页面、卡片 → 代理地址里的那一段（和后端一样是 uri 的最后一段；卡片的文件在 app/cards/ 下）。 */
+export const CS2_PAGES: Record<string, string> = { [HOME_PAGE]: "home", [BOMB_CARD]: "bomb", [MATCH_CARD]: "match" };
 
-// i18n-ignore-start：插件 crate 自己的字（清单里的中文就是键，英文在 messages/bridge/en.json），到设置表单为止
+/** 这一回合的炸弹（插件 engine.rs 的 bomb_data）。 */
+export interface BombView {
+  matchId?: string;
+  round: number;
+  state: "planted" | "defused" | "exploded" | "over";
+  plantedAtMs: number;
+  explodesAtMs: number;
+  endedAtMs?: number;
+  map: string;
+  mapName?: string;
+}
+/** 一张图（插件 engine.rs 的 match_data）。 */
+export interface MatchView {
+  playing: true;
+  over: boolean;
+  map: string;
+  mapName?: string;
+  mode: string;
+  modeName?: string;
+  phase: string;
+  round: number;
+  ctScore: number;
+  tScore: number;
+  myTeam?: "CT" | "T";
+  myScore?: number;
+  enemyScore?: number;
+  result: "" | "win" | "loss" | "tie";
+  stats?: { kills: number; deaths: number; assists: number; mvps: number; score: number };
+  me?: Record<string, unknown>;
+  bomb?: BombView | null;
+  rounds: { round: number; winner: "CT" | "T"; won?: boolean; reason: string; ctScore: number; tScore: number }[];
+  updatedAtMs: number;
+}
+
+// i18n-ignore-start：插件 crate 自己的字（清单里的中文就是键，英文在 messages/en.json），到设置表单为止
 const EVENTS: [string, string, string[]][] = [
   ["round_started", "回合开始（冻结时间结束）", ["round", "ctScore", "tScore", "myTeam"]],
   ["round_ended", "回合结束", ["round", "winner", "won", "reason", "ctScore", "tScore", "myScore", "enemyScore"]],
@@ -45,12 +85,8 @@ export const cs2Manifest: PluginManifest = {
     enabledByDefault: true,
     risk: "",
   }],
-  // 7a 还在外壳里的三个页面（老清单照列；标题照旧用外壳的文案）
-  pages: [
-    { uri: "ui://kotone/cs2/home", title: text.plugin_cs2_name, needs: [] },
-    { uri: "ui://kotone/cs2/match", title: text.plugin_cs2_section_match, needs: [] },
-    { uri: "ui://kotone/cs2/bomb", title: text.plugin_cs2_card_bomb_title, needs: [] },
-  ],
+  // 首页、卡片是插件自己的 MCP App（`bridge.pages`），合成的老清单里不再列页面（和桌面端一样）
+  pages: [],
   agent: { overview: "", rule: "" },
   // 以前的五个推送成了自带的自动化“下包倒数”“赛点”“半场”“比赛结束”（ADR 068“推送怎么拆”）
   pushes: [],
@@ -59,10 +95,11 @@ export const cs2Manifest: PluginManifest = {
   })),
 };
 
-/** 插件页要的、走插件桥的内置插件多出来的那些（和桌面端 `builtin::describe` 一样）：7a 没有插件自己的页面。 */
+/** 插件页要的、走插件桥的内置插件多出来的那些（和桌面端 `builtin::describe` 一样）。 */
 export const cs2Bridge = {
   i18n: { default: "zh-CN", messages: { en } },
-  pages: [],
+  pages: [{ uri: HOME_PAGE, title: "CS2" }],
+  cards: [{ uri: BOMB_CARD, title: "下包倒数" }, { uri: MATCH_CARD, title: "这一局" }],
   library: false,
   // 工具的显示名（清单 [[tools]] title）
   tools: [
@@ -72,6 +109,8 @@ export const cs2Bridge = {
     { name: "cs2.cfg", title: "写入游戏的配置文件" },
     { name: "cs2.cleanup", title: "删掉写进 CS2 的配置文件" },
   ],
+  // 以前外壳里的三个地址 → 现在的（src/lib.rs 的 OLD_PAGES）
+  oldPages: { "ui://kotone/cs2/home": HOME_PAGE, "ui://kotone/cs2/match": MATCH_CARD, "ui://kotone/cs2/bomb": BOMB_CARD },
 };
 
 /** 清单声明的设置（`[settings]`）：宿主照它画的表单（和桌面端 `plugin_settings_form` 回的一样）。 */
@@ -89,15 +128,15 @@ export function cs2SettingsForm() {
 }
 // i18n-ignore-end
 
+/** 工具（和桌面端老表里的一格一格一样）：cs2.state 的结果在打的时候用“这一局”的卡片显示（以前的 ui://kotone/cs2/match）。 */
 export const cs2Tools: { name: string; needs: string[]; visibility: PluginVisibility[]; page: string | null }[] = [
-  // 以前结果用“这一局”页面显示（page = ui://kotone/cs2/match）；7a 起新清单的工具没有这一格（7b 跟着页面做）
-  { name: "cs2.state", needs: [], visibility: BOTH, page: null },
-  { name: "cs2.rounds", needs: [], visibility: BOTH, page: null },
+  { name: "cs2.state", needs: [SOURCE], visibility: BOTH, page: MATCH_CARD },
+  { name: "cs2.rounds", needs: [SOURCE], visibility: BOTH, page: null },
   { name: "cs2.status", needs: [], visibility: ["app"], page: null },
   { name: "cs2.cfg", needs: [], visibility: ["app"], page: null },
 ];
 
-// i18n-ignore-start：示例数据（一直到 sampleMatch 结束）
+// i18n-ignore-start：示例数据和插件工具照 Rust 原样回的字（一直到文件末尾）
 const PATH = "D:\\SteamLibrary\\steamapps\\common\\Counter-Strike Global Offensive\\game\\csgo\\cfg\\gamestate_integration_kotone.cfg";
 
 function sampleMatch(): MatchView {
@@ -121,10 +160,17 @@ function sampleMatch(): MatchView {
     rounds, updatedAtMs: now,
   };
 }
-// i18n-ignore-end
 
+function match(): string {
+  return (globalThis as { __kotoneCs2Match?: string }).__kotoneCs2Match ?? "none";
+}
 function playing(): boolean {
-  return ((globalThis as { __kotoneCs2Match?: string }).__kotoneCs2Match ?? "none") === "live";
+  return match() === "live";
+}
+
+/** 数据开关“收 CS2 的数据”开着没有（`plugins.cs2.sources.gsi`，没存过是开着）。 */
+async function dataOn(): Promise<boolean> {
+  return (await getSettings()).plugins?.[CS2_ID]?.sources?.[SOURCE] !== false;
 }
 
 /** “写入游戏的配置文件”现在开着没有（`plugins.cs2.settings.write_cfg`，没存过是开着）。 */
@@ -133,12 +179,16 @@ async function writeCfg(): Promise<boolean> {
   return saved?.[WRITE_CFG] !== false;
 }
 
-function status(write: boolean): Cs2Status {
-  const live = playing();
+/** `cs2.status` 的全份（和后端 plugin.rs 的 `status` 一样）。 */
+function status(write: boolean, on: boolean): Record<string, unknown> {
+  const connected = on && match() !== "none";
+  const live = on && playing();
   return {
-    enabled: true, listening: 23730, bindError: "", connected: live, lastPostMs: live ? Date.now() : 0, rejected: 0, gameRunning: live,
+    enabled: true, dataOn: on, listening: on ? 23730 : null, bindError: "", connected, lastPostMs: connected ? Date.now() : 0, rejected: 0,
+    // CS2 开没开和数据开关无关（插件照进程看）：关着数据开关、CS2 开着时 gameRunning 照样是 true（7b 审查：首页不该说要重启）
+    gameRunning: match() !== "none", offReason: connected ? "" : on ? "dev:web" : "CS2 插件的数据开关“收 CS2 的数据”关着，Kotone 不收 CS2 的数据",
     cfg: { writeCfg: write, found: "dir", path: PATH, state: write ? "written" : "absent", error: "", port: 23730 },
-    match: live ? sampleMatch() : { playing: false, connected: false, lastMatch: null },
+    match: live ? sampleMatch() : { playing: false, connected, phase: connected ? "menu" : "", updatedAtMs: 0, lastMatch: null },
   };
 }
 
@@ -150,20 +200,23 @@ function json(value: unknown): PluginToolResult {
 export async function cs2Call(tool: string, args: Record<string, unknown>): Promise<PluginToolResult | null> {
   switch (tool) {
     case "cs2.status":
-      return json(status(await writeCfg()));
+      return json(status(await writeCfg(), await dataOn()));
     case "cs2.cfg": {
       const write = args.write === true;
       await updateSettings({ plugins: { [CS2_ID]: { settings: { [WRITE_CFG]: write } } } } as Parameters<typeof updateSettings>[0]);
-      return json({ ...status(write), status: "ok" });
+      return json({ ...status(write, await dataOn()), status: "ok" });
     }
     case "cs2.state":
+      if (!(await dataOn())) return { content: { status: "disabled", text: `${cs2Manifest.name}插件的“${cs2Manifest.sources[0].name}”关着` } };
       // 在打：给她的短的在 content，这一局在 structuredContent（和后端 `state_tool` 一样）；没在打：一个对象
       return playing()
         ? { content: JSON.stringify({ status: "ok" }), structuredContent: sampleMatch() }
         : json({ status: "no_data", text: "dev:web" });
     case "cs2.rounds":
+      if (!(await dataOn())) return { content: { status: "disabled", text: `${cs2Manifest.name}插件的“${cs2Manifest.sources[0].name}”关着` } };
       return json(playing() ? { status: "ok", rounds: sampleMatch().rounds } : { status: "no_data", text: "dev:web" });
     default:
       return null;
   }
 }
+// i18n-ignore-end

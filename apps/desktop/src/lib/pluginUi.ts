@@ -15,7 +15,6 @@ import type { Settings } from "./ipc/contracts";
 import { get } from "svelte/store";
 import { pluginsStore, type PluginInfo, type PluginToolResult } from "./plugins";
 import lol from "$plugins/lol/ui/index";
-import cs2 from "$plugins/cs2/ui/index";
 import { m } from "./paraglide/messages.js";
 import CardLines from "./agentChat/CardLines.svelte";
 
@@ -100,7 +99,7 @@ export interface PluginUi {
   toolLabels?: Record<string, () => string>;
 }
 
-export const PLUGIN_UI: Record<string, PluginUi> = { lol, cs2 };
+export const PLUGIN_UI: Record<string, PluginUi> = { lol };
 
 /** 有页面的插件 id（「插件」里卡片的顺序）。 */
 export const PLUGIN_IDS: string[] = Object.keys(PLUGIN_UI);
@@ -128,21 +127,12 @@ export function isKotoneView(uri: string): boolean {
   return Object.prototype.hasOwnProperty.call(KOTONE_VIEWS, uri);
 }
 
-/** 某个页面地址的视图（插件和页面都登记过才有；Kotone 自己画的卡片在 [`KOTONE_VIEWS`]）。
- *
- * 过渡（第 4 步 7a CS2，7b 删）：走插件桥的内置插件自己的地址（`ui://<插件 id>/…`）也在它的静态表里登记过的，用静态表里的 Svelte
- * 视图——CS2 自带的自动化放的卡片 `ui://cs2/cards/bomb|match` 在插件做成 MCP App 以前照旧显示成以前推送的那两种卡片。 */
+/** 某个页面地址的视图（插件和页面都登记过才有；Kotone 自己画的卡片在 [`KOTONE_VIEWS`]）。 */
 export function viewOf(uri: string): { plugin: string; view: PluginView } | null {
   if (isKotoneView(uri)) return { plugin: KOTONE_VIEWS[uri].owner, view: KOTONE_VIEWS[uri].view };
-  const plugin = pluginOfUri(uri) ?? bridgeOwnerOf(uri);
+  const plugin = pluginOfUri(uri);
   const view = plugin ? PLUGIN_UI[plugin]?.views?.[uri] : undefined;
   return plugin && view ? { plugin, view } : null;
-}
-
-/** `ui://<插件 id>/…` 的插件 id（[`viewOf`] 的过渡用；不是这种地址时 null）。 */
-function bridgeOwnerOf(uri: string): string | null {
-  if (!isBridgeAppUri(uri)) return null;
-  return /^ui:\/\/([a-z0-9-]+)\//.exec(uri)?.[1] ?? null;
 }
 
 /**
@@ -158,8 +148,8 @@ export function isBridgeAppUri(uri: string): boolean {
  * 找不到时 null。 */
 export function bridgeAppTitle(uri: string, plugins: PluginInfo[]): string | null {
   for (const plugin of plugins ?? []) {
-    const own = plugin as { remote?: { pages?: { uri: string; title: string }[] }; bridge?: { pages?: { uri: string; title: string }[] } };
-    const page = (own.remote?.pages ?? own.bridge?.pages)?.find((p) => p.uri === uri);
+    const own = plugin as { remote?: { pages?: { uri: string; title: string }[] }; bridge?: BuiltinBridge };
+    const page = (own.remote?.pages ?? own.bridge?.pages)?.find((p) => p.uri === uri) ?? own.bridge?.cards?.find((c) => c.uri === uri);
     if (page?.title) return page.title;
   }
   return null;
@@ -169,6 +159,8 @@ export function bridgeAppTitle(uri: string, plugins: PluginInfo[]): string | nul
 export interface BuiltinBridge {
   i18n?: { default?: string | null; messages?: Record<string, Record<string, string>> } | null;
   pages: { uri: string; title: string }[];
+  /** 清单里的卡片（`[[cards]]`，第 4 步 7b）：她调工具的结果用插件的卡片显示时（CS2 的“这一局”），卡片头上一行写它的名字。 */
+  cards?: { uri: string; title: string }[];
   /** 声明了游戏信号的那个（游戏库）：侧栏「游戏列表」放它的页面。 */
   library: boolean;
   /** 页面还在外壳里时的旧地址 → 现在的（第 4 步 3c 游戏语音：`ui://kotone/game-voice/home` → `ui://game-voice/home`）。 */

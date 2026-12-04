@@ -27,7 +27,8 @@
 //! 第 4 步 6a：同传搬上插件桥，她多了“听”的六个，页面的三个按钮改名、只给页面（[`as_before_068_6a`]）。
 //! 第 4 步 6b：她的后台多了地基的 `card`，她的清单里没有 `interpreter.show` 了，页面的按钮换成首页的两个（[`as_before_068_6b`]）。
 //! 第 4 步 6c：删了 `interpreter.show`，她的一对“耳朵”工具并成地基的 `hearing.listen_app`（[`as_before_068_6c`]）。
-//! 第 4 步 7a：CS2 搬上插件桥，只给页面的两个不再列给外部 Agent 和程序，`cs2.state` 没有结果页面了（[`as_before_068_7a`]）。
+//! 第 4 步 7a：CS2 搬上插件桥，只给页面的两个不再列给外部 Agent 和程序，`cs2.state` 没有结果页面了；7b 补回，地址换成插件的
+//! “这一局”卡片（[`as_before_068_7a`]）。
 //! 快照只在登记前生成过一次，不重新生成：出口以后再变，就在这里写明变了什么。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1037,8 +1038,11 @@ fn as_before_068_6b(mut current: Value, before: &Value) -> Value {
 /// - 只给 CS2 页面的 `cs2.status` / `cs2.cfg`（清单 `visible_to = ["page"]`）：和别的走插件桥的内置插件只给页面的工具一样，外部
 ///   Agent 的列表、程序里都没有了（以前老表把它们列给工具服务、标 `_meta.ui.visibility = ["app"]`，程序里调了被拒“只给插件的页面
 ///   用”；页面照旧经外壳调它们）。
-/// - 外部 Agent 列的 `cs2.state` 以前带 `_meta.ui.resourceUri = ui://kotone/cs2/match`（结果用外壳的“这一局”页面显示）：新清单的
-///   工具没有这一格（内置插件的工具 7b 跟着页面一起做），没有了。
+/// - 外部 Agent 列的 `cs2.state` 以前带 `_meta.ui.resourceUri = ui://kotone/cs2/match`（结果用外壳的“这一局”页面显示）：7a 没有
+///   了；第 4 步 7b 在 Kotone 里补回成插件的“这一局”卡片 `ui://cs2/cards/match`（清单 `result_card`，旧地址照 CS2 的 `OLD_PAGES`
+///   改到它），7b 审查后**对外不带**：插件桥的卡片不进工具服务的 `resources/list`，外部宿主读不到
+///   （`builtin::without_cards_for_outside`）。以前那个外壳页面也不是 App 资源，`kotone.exe mcp` 照样不交给外部宿主（kotone-cli
+///   的 `tool_meta` 只带读得到的），所以 MCP 那边看到的和以前一样。
 fn as_before_068_7a(mut current: Value, before: &Value) -> Value {
     const STATE: &str = "cs2.state";
     const PAGE: &str = "ui://kotone/cs2/match";
@@ -1066,7 +1070,11 @@ fn as_before_068_7a(mut current: Value, before: &Value) -> Value {
     assert_eq!(
         external[at]["_meta"]["ui"],
         json!({"visibility": ["model", "app"]}),
-        "7a 的 cs2.state 没有结果页面"
+        "7b 审查：cs2.state 的“这一局”卡片对外不带（外部宿主读不到）"
+    );
+    assert!(
+        kotone_plugin_cs2::OLD_PAGES.contains(&(PAGE, kotone_plugin_cs2::MATCH_CARD)),
+        "以前的页面地址改到这张卡片"
     );
     external[at]["_meta"]["ui"]["resourceUri"] = json!(PAGE);
     // 只给页面的两个照快照放回以前的位置（`cs2.rounds` 后面）

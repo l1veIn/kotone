@@ -421,10 +421,13 @@ pub async fn invoke_from(
             .map_err(HostError::Failed);
     }
     // 插件的工具（ADR 038）：外部 Agent、MCP 经工具服务调到这里，结果照 MCP（content / structuredContent / _meta.ui）
+    // 内置插件的结果卡片只在 Kotone 里显示，对外不带（外部宿主读不到，第 4 步 7b 审查）
     if plugins::owner(tool).is_some() {
         return plugins::call(app, tool, &args, caller.clone())
             .await
-            .map(|result| result.to_service_json())
+            .map(|result| {
+                crate::plugins::host::builtin::result_for_outside(result).to_service_json()
+            })
             .map_err(HostError::Failed);
     }
     // 地基的输出（ADR 061：外部 Agent 的 `danmaku`、`card`；`say` 在工具服务里受理、经 `AppHost::say` 交付）

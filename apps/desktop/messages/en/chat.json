@@ -367,6 +367,7 @@
   "chat_plugin_page_back": "Back",
   "chat_plugin_page_close": "Close page",
   "chat_plugin_page_missing": "This page can't open right now (the plugin is off, or there is no such page).",
+  "chat_plugin_card_off": "The “{plugin}” plugin is off",
   "chat_plugin_card_open": "Open",
   "chat_card_lines_title": "Her card",
   "chat_card_lines_count": "{count} in all",

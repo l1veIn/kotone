@@ -197,6 +197,11 @@ pub struct Tool {
     pub effect: Effect,
     /// 谁看得到。空数组 = 谁都看不到（只给入口方法、观察项、`[settings.test]` 用）。
     pub visible_to: Vec<Audience>,
+    /// 结果用本插件的哪张卡片显示（`[[cards]]` 里的地址；第 4 步 7b 审查加的，对应 MCP Apps 工具的 `_meta.ui.resourceUri`）：
+    /// 伙伴调了它、结果带了结构化结果（`structuredContent`，卡片的数据）时，聊天里那一行下面出这张卡片，悬浮窗里只显示给她的
+    /// 那段字的第一行（一句摘要）。哪一次带不带由插件自己定：这一次不带结构化结果就没有卡片。不写 = 结果只是字。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_card: Option<String>,
 }
 
 // ---------------------------------------------------------------- 事件和状态

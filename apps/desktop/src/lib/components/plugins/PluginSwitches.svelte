@@ -12,12 +12,10 @@
   } from "$lib/plugins";
   import { m } from "$lib/paraglide/messages.js";
 
-  let { plugin, showPluginSwitch = true, showSources = true }: {
+  let { plugin, showPluginSwitch = true }: {
     plugin: PluginInfo;
     /** 显示插件本身的开关（插件页里也显示；游戏配置页的小节只要数据开关时用 false）。 */
     showPluginSwitch?: boolean;
-    /** 显示数据开关（走插件桥的内置插件的数据开关宿主在插件「设置」里另画一节，插件自己的设置块只要插件开关时用 false）。 */
-    showSources?: boolean;
   } = $props();
 
   const manifest = $derived(plugin.manifest);
@@ -40,7 +38,7 @@
       />
     </div>
   {/if}
-  {#each showSources ? manifest.sources : [] as source (source.id)}
+  {#each manifest.sources as source (source.id)}
     <div class="py-3" data-testid={`plugin-${manifest.id}-source-${source.id}-row`}>
       <ToggleField
         checked={sourceSwitch($settingsStore, manifest, source.id)}

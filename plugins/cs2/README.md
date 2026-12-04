@@ -18,7 +18,7 @@ Steam 怎么找 CS2 的代码（`src/steam.rs`）也在插件里。
   删掉 Kotone 写的以后位置空了放回最近的备份。清单 `[declares] external_writes` 登记了这个文件；卸载时、玩家在插件页关掉 CS2
   插件时（外壳停插件前调）调 `cs2.cleanup`：删掉 Kotone 写的（CS2 开着也删）、放回最近的备份。找到的 cfg 目录没了时重新找。
 - 找 CS2：`KOTONE_CS2_DIR`（测试用，指向 `target/` 下的假目录）→ 隔离的实例（设了 `KOTONE_HOME`）不找 → Steam 库里的 appid 730。
-- 端口开不了、找不到 CS2、cfg 写不上：数据开关报“用不了”（`source.status`），原因照 `messages/bridge/en.json` 翻译。
+- 端口开不了、找不到 CS2、cfg 写不上：数据开关报“用不了”（`source.status`），原因照 `messages/en.json` 翻译，宿主在插件页上面一行写出来。
 
 ## 给出去的东西
 
@@ -29,7 +29,11 @@ Steam 怎么找 CS2 的代码（`src/steam.rs`）也在插件里。
   默认 10）、赛点、半场、比赛结束（卡片 + 给她的一句）。以前写死在 Rust 里的 5 条推送就是它们；话写在 .luau 里。
 - 工具：`cs2.state`、`cs2.rounds`（给她、马上返回）；`cs2.status`、`cs2.cfg`（只给页面）；`cs2.cleanup`（只给宿主，卸载时）。
 - 给她的说明在 `skills/cs2/SKILL.md`。
-- 界面（7a 还在外壳里的 Svelte，`ui/`；7b 搬进插件做成 MCP App）：插件页、“这一局”和“下包倒数”两种卡片。
+- 界面（第 4 步 7b 起是插件自己的 MCP App，`app/`；以前外壳里的 Svelte 删了）：首页 `ui://cs2/home`（`app/home.html`：收没收到
+  数据、这一局、上一张图、游戏的配置文件和它的开关；页面在看时每 1 秒读一次 `cs2.status`，没收着数据时每 3 秒，看不见时不读——包括插件页切到「设置」）、
+  卡片“下包倒数”`ui://cs2/cards/bomb` 和“这一局”`ui://cs2/cards/match`（`app/cards/`）。她调 `cs2.state` 在打的时候结果用“这一局”
+  的卡片显示（清单 `result_card`；在打时结果带结构化结果、字的第一行是卡片的一句摘要，悬浮窗只显示它；没在打时只回字、没有卡片）。以前的地址 `ui://kotone/cs2/home|match|bomb` 照 `OLD_PAGES` 改到新地址。给玩家看的字的英文在 `messages/en.json`
+  （中文原文就是键）。`ui/mock.ts` 只是浏览器预览的假后端。
 
 ## 自己打时拿不到的
 
@@ -42,5 +46,5 @@ GSI 自己打的时候只给自己的数据（和你在看的队友）：别人�
   端口被占换端口、阶段 / 事件的判定、cfg 写入 / 删除 / cleanup（`target/tmp/cs2-tests/` 和临时目录下的假目录）、Steam 怎么找 CS2；
   `tests/tools.rs` 经假宿主跑整个插件（清单、技能、自带的自动化、POST → 事件 / 状态表 / 工具）。
 - 自带的自动化的回放：外壳的 `automation/cs2_tests.rs`（同样输入同样卡片和话、关了没有、改参数跟着变）。
-- Playwright：`e2e/cs2.spec.ts`（插件页）。
+- Playwright：`e2e/cs2.spec.ts`（首页、两种卡片在聊天 / 悬浮窗、插件关着时的摘要、以前的地址）。
 - 真机：`scripts/manual-e2e/cs2_gsi_real.py`（隔离实例 + 假 CS2 目录，按时间线 POST 一局）。

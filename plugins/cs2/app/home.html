@@ -1,0 +1,597 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>CS2</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 20px 24px 40px;
+    font: var(--font-text-sm-size, 14px)/1.5 var(--font-sans, system-ui, sans-serif);
+    color: var(--color-text-primary, CanvasText);
+    background: transparent;
+  }
+  main { max-width: 880px; margin: 0 auto; }
+  h1, h2, h3, p, dl, dd, ol { margin: 0; }
+  h1 { font-size: 22px; font-weight: 650; letter-spacing: -.02em; }
+  h2 { font-size: 13px; font-weight: 600; }
+  h3 { margin-top: 6px; font-size: 12px; font-weight: 600; color: var(--color-text-secondary, GrayText); }
+  .muted { color: var(--color-text-secondary, GrayText); }
+  .small { font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+  .warn { color: var(--color-text-danger, red); }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-bottom: 14px; border-bottom: 1px solid var(--color-border-secondary, ButtonBorder); }
+  .state { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--color-text-secondary, GrayText); }
+  .lamp { flex: none; width: 7px; height: 7px; border-radius: 50%; border: 1px solid currentColor; }
+  .state.live { color: light-dark(#b45309, #fbbf24); }
+  .state.live .lamp { background: currentColor; }
+  section { display: grid; gap: 10px; padding: 16px 0; border-bottom: 1px solid var(--color-border-secondary, ButtonBorder); }
+  .bomb { border-left: 3px solid light-dark(#b45309, #fbbf24); padding-left: 12px; }
+  .cfg-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; font-size: 12px; }
+  code { font-size: 11px; color: var(--color-text-secondary, GrayText); overflow-wrap: anywhere; }
+  .toggle { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+  .toggle .text { min-width: 0; }
+  .toggle .label { font-size: 14px; }
+  button.switch { flex: none; position: relative; width: 36px; height: 20px; margin-top: 2px; padding: 0; border: 0; border-radius: 10px;
+    background: var(--color-border-primary, ButtonBorder); cursor: pointer; }
+  button.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: Canvas; transition: left .12s; }
+  button.switch[aria-checked="true"] { background: light-dark(#b45309, #fbbf24); }
+  button.switch[aria-checked="true"]::after { left: 18px; }
+  button.switch:disabled { opacity: .5; cursor: default; }
+  .empty { display: grid; justify-items: start; gap: 12px; max-width: 540px; padding: 24px 0; }
+  .empty h2 { font-size: 18px; }
+  .empty p { font-size: 13px; line-height: 1.65; color: var(--color-text-secondary, GrayText); }
+  button.btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 4px 12px; min-height: 30px;
+    border: 1px solid var(--color-border-primary, ButtonBorder);
+    border-radius: var(--border-radius-md, 6px);
+    background: var(--color-background-secondary, ButtonFace);
+    color: inherit; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap;
+  }
+  button.btn:hover:not(:disabled) { background: var(--color-background-tertiary, ButtonFace); }
+  button.primary { font-weight: 600; border-color: var(--color-text-info, Highlight); }
+  button.link { padding: 0; border: 0; background: none; color: var(--color-text-secondary, GrayText); font: inherit; font-size: 12px; cursor: pointer; text-decoration: underline; }
+  button.link:hover { color: var(--color-text-primary, CanvasText); }
+  .foot { padding-top: 14px; }
+  #toast { margin-top: 12px; min-height: 1.5em; font-size: 12px; overflow-wrap: anywhere; }
+  #toast.error { color: var(--color-text-danger, red); }
+  /* 一张图（和卡片 app/cards/match.html 一样） */
+  .top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--color-text-secondary, GrayText); }
+  .top .map { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .top .phase { flex: none; }
+  .line { display: flex; align-items: center; gap: 12px; margin-top: 4px; }
+  .score { display: flex; align-items: baseline; gap: 8px; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .score .side { font-size: 12px; font-weight: 400; color: var(--color-text-secondary, GrayText); }
+  .score .colon { color: var(--color-text-secondary, GrayText); }
+  .badge { padding: 1px 6px; border-radius: 4px; font-size: 12px; font-weight: 500; }
+  .badge.win { background: rgb(16 185 129 / .15); color: light-dark(#047857, #6ee7b7); }
+  .badge.loss { background: rgb(244 63 94 / .15); color: light-dark(#be123c, #fda4af); }
+  .badge.tie { background: var(--color-background-tertiary, ButtonFace); color: var(--color-text-secondary, GrayText); }
+  .you { margin-left: auto; font-size: 12px; color: var(--color-text-secondary, GrayText); }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin-top: 8px; font-size: 12px; }
+  dt { color: var(--color-text-secondary, GrayText); }
+  dd { font-variant-numeric: tabular-nums; }
+  ol.rounds { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; padding: 0; list-style: none; }
+  ol.rounds li { display: flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 4px; border-radius: 4px;
+    font-size: 10px; font-weight: 500; font-variant-numeric: tabular-nums; }
+  li.won { background: rgb(16 185 129 / .2); color: light-dark(#065f46, #a7f3d0); }
+  li.lost { background: rgb(244 63 94 / .2); color: light-dark(#9f1239, #fecdd3); }
+  li.ct { background: rgb(14 165 233 / .2); color: light-dark(#075985, #bae6fd); }
+  li.t { background: rgb(245 158 11 / .2); color: light-dark(#92400e, #fde68a); }
+  /* 炸弹（和卡片 app/cards/bomb.html 一样） */
+  .bomb-line { display: flex; align-items: baseline; gap: 12px; margin-top: 4px; }
+  .bomb-state { font-size: 13px; font-weight: 500; }
+  .left { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .left.hot { color: light-dark(#e11d48, #fda4af); }
+  .bar { margin-top: 6px; height: 4px; overflow: hidden; border-radius: 4px; background: var(--color-background-tertiary, ButtonFace); }
+  .bar > div { height: 100%; border-radius: 4px; background: #f59e0b; }
+  .bar > div.hot { background: #f43f5e; }
+</style>
+</head>
+<body>
+<!--
+  CS2 的首页（ADR 068 第 4 步 7b：原来外壳里的 Svelte 页面，ADR 066 的 MCP App）。照 MCP Apps（协议 2026-01-26）
+  跟宿主说话，不用任何库、不连任何网址（和原神的 app/home.html 同一套）。页面只调这个插件给页面的工具：
+  - 状态（cs2.status 的 structuredContent：收没收到数据、端口、配置文件写在哪 / 写没写上、这一局）：页面在看时收着数据每 1 秒读一次
+    （比分、回合跟着走，和以前的页面一样），没收着时每 3 秒，看不见（切走、最小化、插件页切到「设置」：照 IntersectionObserver）
+    时不读，又看得见、拿到焦点时马上读一次；读到的和上次一样（只差时间戳）就不重画。炸弹的倒数在页面里自己走（看得见时每 250 毫秒）。
+  - 这一局：比分、回合、你的数据、炸弹倒数（和卡片 app/cards/match.html、bomb.html 一样的样子）；没在打时说为什么，打完过的显示
+    上一张图。
+  - 游戏的配置文件：写在哪、写没写上、开关（cs2.cfg：和插件「设置」里宿主照清单画的“写入游戏的配置文件”是同一个设置）。
+  - 数据开关“收 CS2 的数据”关着时（cs2.status 的 dataOn = false）说它关着、给“去设置”（ui://kotone/cs2/settings：宿主打开插件页的
+    设置，数据开关在那里）；配置文件照旧能管。收数据的端口开不了、找不到 CS2、配置文件写不上时插件经桥报“用不了”，宿主在插件页上面
+    一行写原因（BridgePluginPage），这里也照实写细节。
+  插件开关在「插件」的卡片上（宿主管，插件关着时宿主不放这一页）。给玩家看的字的英文在 messages/en.json（中文原文就是键，嵌进
+  MESSAGES）。路径、错误原因是系统给的字：一律当文字放（textContent）。
+-->
+<main id="app" data-testid="cs2-home">
+  <header>
+    <h1 id="title"></h1>
+    <span class="state" id="state-box" data-testid="cs2-connection" role="status"><span class="lamp" aria-hidden="true"></span><span id="state"></span></span>
+  </header>
+  <div id="body"></div>
+  <p id="toast" role="status" data-testid="cs2-toast"></p>
+</main>
+<script>
+  (function () {
+    "use strict";
+    var MESSAGES = /*KOTONE_MESSAGES*/{};
+    var root = document.documentElement;
+    var nextId = 1;
+    var waiting = {};
+    var context = {};
+
+    // ------------------------------------------------------------ 文字
+
+    function chain() {
+      var locale = String(context.locale || "").toLowerCase();
+      var out = [];
+      if (locale) out.push(locale);
+      if (locale.indexOf("-") > 0) out.push(locale.split("-")[0]);
+      return out;
+    }
+    /** 一句给玩家看的字（中文原文就是键），`{名字}` 换成参数。 */
+    function t(text, params) {
+      var tags = chain();
+      var out = text;
+      for (var i = 0; i < tags.length; i++) {
+        var table = MESSAGES[tags[i]];
+        if (table && typeof table[text] === "string") { out = table[text]; break; }
+      }
+      if (params) {
+        out = out.replace(/\{([a-zA-Z]+)\}/g, function (all, name) {
+          return params[name] === undefined ? all : String(params[name]);
+        });
+      }
+      return out;
+    }
+    function chinese() { return String(context.locale || "zh-CN").toLowerCase().indexOf("zh") === 0; }
+
+    var PHASES = { warmup: "热身", intermission: "半场换边", gameover: "结束", live: "对局中" };
+    var RESULTS = { win: "赢了", loss: "输了", tie: "平了" };
+    var REASONS = { elimination: "全灭", bomb: "炸了", defuse: "拆了", time: "时间到" };
+    var BOMB_STATES = { planted: "炸弹下了", defused: "拆了", exploded: "炸了", over: "回合结束了" };
+    /** 配置文件现在怎样（插件 cfg.rs 的 CfgState）。 */
+    var CFG_STATES = {
+      written: "已写上", absent: "没写", wait_write: "等 CS2 关了再写上", wait_remove: "等 CS2 关了再删掉",
+      foreign: "有一个同名的文件不是 Kotone 写的，没动它",
+    };
+
+    /** 地图名：中文界面用国服的叫法（插件给的 mapName），别的语言用游戏里的名字去掉前缀（de_mirage → Mirage）。 */
+    function mapLabel(map, mapName) {
+      if (!map) return "";
+      if (chinese() && mapName) return String(mapName);
+      var bare = String(map).replace(/^(de|cs|ar|dm)_/, "").replace(/^workshop\/\d+\//, "");
+      return bare ? bare.charAt(0).toUpperCase() + bare.slice(1) : String(map);
+    }
+    /** 模式名：中文界面用插件给的中文名，别的语言用游戏里的名字。 */
+    function modeLabel(mode, modeName) {
+      if (!mode) return "";
+      return chinese() && modeName ? String(modeName) : String(mode);
+    }
+    function num(value) { return typeof value === "number" ? value : 0; }
+
+    // ------------------------------------------------------------ 和宿主说话
+
+    function send(message) {
+      message.jsonrpc = "2.0";
+      window.parent.postMessage(message, "*");
+    }
+    function request(method, params) {
+      return new Promise(function (resolve, reject) {
+        var id = nextId++;
+        waiting[id] = { resolve: resolve, reject: reject };
+        send({ id: id, method: method, params: params || {} });
+      });
+    }
+    function notify(method, params) {
+      send({ method: method, params: params || {} });
+    }
+    /** 调这个插件给页面的工具：页面要的在 structuredContent；没有时看 content（宿主回的“关着”是一段 JSON 字）。 */
+    function call(name, args) {
+      return request("tools/call", { name: name, arguments: args || {} }).then(function (result) {
+        if (result && result.isError) {
+          var text = (result.content || []).map(function (c) { return c.text || ""; }).join("");
+          throw new Error(text || name);
+        }
+        if (result && result.structuredContent) return result.structuredContent;
+        var raw = result && result.content && result.content[0] && result.content[0].text;
+        try { return JSON.parse(raw) || {}; } catch (e) { return {}; }
+      });
+    }
+    function applyContext(patch) {
+      for (var key in patch) context[key] = patch[key];
+      if (context.theme) {
+        root.setAttribute("data-theme", context.theme);
+        root.style.colorScheme = context.theme;
+      }
+      if (context.locale) root.lang = context.locale;
+      var variables = context.styles && context.styles.variables;
+      if (variables) {
+        for (var name in variables) {
+          if (typeof variables[name] === "string" && variables[name]) root.style.setProperty(name, variables[name]);
+        }
+      }
+    }
+    function reportSize() {
+      notify("ui/notifications/size-changed", {
+        width: Math.ceil(root.scrollWidth),
+        height: Math.ceil(document.body.getBoundingClientRect().height),
+      });
+    }
+
+    window.addEventListener("message", function (event) {
+      if (event.source !== window.parent) return;
+      var message = event.data;
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.method === undefined && message.id !== undefined) {
+        var pending = waiting[message.id];
+        if (!pending) return;
+        delete waiting[message.id];
+        if (message.error) pending.reject(new Error(message.error.message || "error"));
+        else pending.resolve(message.result);
+        return;
+      }
+      switch (message.method) {
+        case "ui/notifications/host-context-changed":
+          var before = context.locale;
+          applyContext(message.params || {});
+          if (context.locale !== before) render(true);
+          break;
+        case "ui/resource-teardown":
+          stopped = true;
+          clearTimeout(timer);
+          clearInterval(ticker);
+          send({ id: message.id, result: {} });
+          break;
+        case "ping":
+          send({ id: message.id, result: {} });
+          break;
+        default:
+          if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "not supported" } });
+      }
+    });
+
+    // ------------------------------------------------------------ 状态
+
+    var state = {
+      /** cs2.status 的全份；还没读到是 null。 */
+      status: null,
+      loadError: "",
+      /** 正在改“写入游戏的配置文件”。 */
+      busy: false,
+    };
+    var stopped = false;
+    var timer = 0;
+    var ticker = 0;
+    var requestId = 0;
+    /** 页面在不在屏幕上（IntersectionObserver 说的）：插件页切到「设置」时 iframe 只是藏起来（display:none），`document.hidden`
+     *  还是 false，要靠它。还没报过时当看得见。 */
+    var onScreen = true;
+    /** 上一次画的那一份（去掉每次都变、页面不显示的时间戳）：没变就不重画，选中的路径、焦点、按到一半的点击都在。 */
+    var drawn = "";
+    var VOLATILE = { lastPostMs: 1, atMs: 1, updatedAtMs: 1, rejected: 1 };
+
+    /** 看得见：窗口没藏、iframe 在屏幕上。看不见时不读、倒数也停。 */
+    function shown() { return !document.hidden && onScreen && !stopped; }
+
+    function errText(error) { return (error && error.message) || String(error); }
+    function toast(text) {
+      var node = document.getElementById("toast");
+      node.className = text ? "error" : "";
+      node.textContent = text || "";
+      reportSize();
+    }
+    function el(tag, attrs, children) {
+      var node = document.createElement(tag);
+      for (var k in attrs || {}) {
+        if (attrs[k] === null || attrs[k] === undefined || attrs[k] === false) continue;
+        if (k === "text") node.textContent = attrs[k];
+        else if (k === "class") node.className = attrs[k];
+        else if (k.slice(0, 2) === "on") node.addEventListener(k.slice(2), attrs[k]);
+        else node.setAttribute(k, attrs[k] === true ? "" : attrs[k]);
+      }
+      (children || []).forEach(function (c) { if (c) node.appendChild(typeof c === "string" ? document.createTextNode(c) : c); });
+      return node;
+    }
+
+    // ------------------------------------------------------------ 画
+
+    /** 一张图（和卡片 app/cards/match.html 一样）。 */
+    function matchView(v) {
+      var box = el("div", { "data-testid": "cs2-match-card" });
+      var mine = !!v.myTeam && typeof v.myScore === "number" && typeof v.enemyScore === "number";
+      var left = mine ? v.myScore : num(v.ctScore);
+      var right = mine ? v.enemyScore : num(v.tScore);
+      var phase = PHASES[v.phase] ? t(PHASES[v.phase]) : (v.over ? t(PHASES.gameover) : "");
+      var phaseText = phase + (v.round && !v.over ? " · " + t("第 {round} 回合", { round: v.round }) : "");
+      var modeText = v.mode ? " · " + modeLabel(v.mode, v.modeName) : "";
+      box.appendChild(el("div", { class: "top" }, [
+        el("span", { class: "map", "data-testid": "cs2-match-map", text: mapLabel(v.map, v.mapName) + modeText }),
+        el("span", { class: "phase", "data-testid": "cs2-match-phase", text: phaseText }),
+      ]));
+      var line = [
+        el("div", { class: "score", "data-testid": "cs2-match-score" }, [
+          el("span", { class: "side", text: mine ? t("我们") : "CT" }),
+          el("span", { text: String(left) }), el("span", { class: "colon", text: ":" }), el("span", { text: String(right) }),
+          el("span", { class: "side", text: mine ? t("对面") : "T" }),
+        ]),
+      ];
+      if (RESULTS[v.result]) {
+        line.push(el("span", { class: "badge " + v.result, "data-testid": "cs2-match-result", "data-result": v.result, text: t(RESULTS[v.result]) }));
+      }
+      if (v.myTeam) line.push(el("span", { class: "you", "data-testid": "cs2-match-side", text: t("你在 {side}", { side: String(v.myTeam) }) }));
+      box.appendChild(el("div", { class: "line" }, line));
+      if (v.stats) {
+        var s = v.stats;
+        var rows = [
+          el("dt", { text: t("击杀 / 死亡 / 助攻") }),
+          el("dd", { "data-testid": "cs2-match-kda", text: num(s.kills) + " / " + num(s.deaths) + " / " + num(s.assists) }),
+          el("dt", { text: t("MVP") }),
+          el("dd", { "data-testid": "cs2-match-mvps", text: String(num(s.mvps)) }),
+        ];
+        if (v.me && !v.over) {
+          rows.push(el("dt", { text: t("血量") + " / " + t("护甲") }));
+          rows.push(el("dd", { text: num(v.me.health) + " / " + num(v.me.armor) }));
+          rows.push(el("dt", { text: t("钱") }));
+          rows.push(el("dd", { text: "$" + num(v.me.money) }));
+        }
+        box.appendChild(el("dl", {}, rows));
+      }
+      var rounds = Array.isArray(v.rounds) ? v.rounds : [];
+      if (rounds.length) {
+        box.appendChild(el("ol", { class: "rounds", "aria-label": t("每回合"), "data-testid": "cs2-match-rounds" }, rounds.map(function (r) {
+          var kind = r.won === true ? "won" : r.won === false ? "lost" : r.winner === "CT" ? "ct" : "t";
+          var reason = REASONS[r.reason] ? t(REASONS[r.reason]) : "";
+          var title = reason
+            ? t("第 {round} 回合 {winner} 赢（{reason}）", { round: r.round, winner: r.winner, reason: reason })
+            : t("第 {round} 回合 {winner} 赢", { round: r.round, winner: r.winner });
+          return el("li", { class: kind, title: title, "data-testid": "cs2-round", "data-won": r.won === undefined ? "" : String(r.won), text: String(r.round) });
+        })));
+      }
+      return box;
+    }
+
+    /** 这一回合的炸弹（和卡片 app/cards/bomb.html 一样）：倒数由 [`tickBombs`] 走。 */
+    function bombView(b) {
+      return el("div", { class: "bomb", "data-testid": "cs2-bomb-card", "data-state": String(b.state || "") }, [
+        el("p", { class: "small muted", text: t("第 {round} 回合 · {map}", { round: b.round, map: mapLabel(b.map, b.mapName) }) }),
+        el("div", { class: "bomb-line" }, [
+          el("span", { class: "bomb-state", "data-testid": "cs2-bomb-state", text: t(BOMB_STATES[b.state] || BOMB_STATES.planted) }),
+          el("span", { class: "left", "data-testid": "cs2-bomb-left", "data-planted": String(num(b.plantedAtMs)),
+            "data-explodes": String(num(b.explodesAtMs)), "data-live": b.state === "planted" ? "true" : "false", hidden: true }),
+        ]),
+        el("div", { class: "bar", "aria-hidden": "true", hidden: true }, [el("div", {})]),
+      ]);
+    }
+
+    /** 页面上的炸弹倒数走一下（下了、还没到时间的）。还有在走的返回 true。 */
+    function tickBombs() {
+      var now = Date.now();
+      var any = false;
+      var nodes = document.querySelectorAll('[data-testid="cs2-bomb-left"]');
+      for (var i = 0; i < nodes.length; i++) {
+        var node = nodes[i];
+        var explodes = Number(node.getAttribute("data-explodes")) || 0;
+        var planted = Number(node.getAttribute("data-planted")) || 0;
+        var ticking = node.getAttribute("data-live") === "true" && now < explodes;
+        var left = Math.max(0, Math.ceil((explodes - now) / 1000));
+        var total = Math.max(1, (explodes - planted) / 1000);
+        var hot = left <= 10;
+        node.hidden = !ticking;
+        node.className = "left" + (hot ? " hot" : "");
+        node.textContent = ticking ? t("{seconds} 秒", { seconds: left }) : "";
+        var bar = node.parentNode.nextSibling;
+        bar.hidden = !ticking;
+        bar.firstChild.className = hot ? "hot" : "";
+        bar.firstChild.style.width = Math.min(100, (left / total) * 100) + "%";
+        any = any || ticking;
+      }
+      return any;
+    }
+    /** 有在走的倒数、页面看得见时每 250 毫秒走一下。 */
+    function syncTicker() {
+      var any = tickBombs();
+      if (any && shown()) {
+        if (!ticker) ticker = setInterval(function () { if (!tickBombs()) syncTicker(); }, 250);
+      } else if (ticker) {
+        clearInterval(ticker);
+        ticker = 0;
+      }
+    }
+
+    /** 画页面。和上一次画的一样（只差时间戳）时不重画（每 1～3 秒读一次，整页重建会弄丢选中的文字、焦点，吞掉点击）；
+     *  `force`：换了界面语言。 */
+    function render(force) {
+      var key = JSON.stringify([context.locale, state.loadError, state.busy, state.status], function (k, v) {
+        return VOLATILE[k] ? undefined : v;
+      });
+      if (!force && key === drawn) {
+        syncTicker();
+        return;
+      }
+      drawn = key;
+      document.title = t("CS2");
+      document.getElementById("title").textContent = t("CS2");
+      var s = state.status;
+      var connected = !!(s && s.connected);
+      var box = document.getElementById("state-box");
+      box.className = "state" + (connected ? " live" : "");
+      box.setAttribute("data-connected", connected ? "true" : "false");
+      document.getElementById("state").textContent = s ? (connected ? t("收到数据") : t("没收到数据")) : t("读取中");
+
+      var body = document.getElementById("body");
+      body.textContent = "";
+      if (state.loadError) {
+        body.appendChild(el("section", {}, [
+          el("p", { class: "warn small", role: "alert", "data-testid": "cs2-load-error", text: state.loadError }),
+          el("div", {}, [el("button", { type: "button", class: "btn", "data-testid": "cs2-retry", text: t("重新读取"), onclick: function () { load(); } })]),
+        ]));
+      } else if (!s) {
+        body.appendChild(el("p", { class: "small muted", style: "padding:24px 0", text: t("读取中") }));
+      } else {
+        if (s.dataOn === false) renderDataOff(body);
+        else renderMatch(body, s);
+        renderCfg(body, s);
+        body.appendChild(el("div", { class: "foot" }, [
+          el("button", { type: "button", class: "link", "data-testid": "cs2-options", text: t("CS2 插件设置"), onclick: openSettings }),
+        ]));
+      }
+      syncTicker();
+      reportSize();
+    }
+
+    /** 数据开关“收 CS2 的数据”关着：不收、没有这一局。开关在插件的设置里（宿主画的“数据开关”一节）。 */
+    function renderDataOff(body) {
+      body.appendChild(el("div", { class: "empty", "data-testid": "cs2-data-off" }, [
+        el("h2", { text: t("“收 CS2 的数据”关着") }),
+        el("p", { text: t("打开以后，Kotone 在这台电脑上收 CS2 自己发来的数据（Valve 官方的游戏状态接口），这里显示这一局的比分、回合和你的数据；炸弹、赛点、半场和比赛结束由插件自带的自动化告诉你。") }),
+        el("button", { type: "button", class: "btn primary", "data-testid": "cs2-open-settings", text: t("去设置"), onclick: openSettings }),
+      ]));
+    }
+
+    function renderMatch(body, s) {
+      var match = s.match || {};
+      var parts = [el("h2", { text: t("这一局") })];
+      if (match.playing) {
+        parts.push(matchView(match));
+        if (match.bomb && !match.over) parts.push(bombView(match.bomb));
+      } else if (s.connected) {
+        parts.push(el("p", { class: "small muted", "data-testid": "cs2-menu", text: t("CS2 开着，在主菜单。") }));
+      } else {
+        parts.push(el("p", { class: "small muted", "data-testid": "cs2-idle", text: t("打开 CS2 进一局，这里显示比分、回合和你的数据。") }));
+      }
+      if (!match.playing && match.lastMatch && match.lastMatch.playing) {
+        parts.push(el("h3", { text: t("上一张图") }));
+        var last = matchView(match.lastMatch);
+        last.setAttribute("data-last", "true");
+        parts.push(last);
+      }
+      body.appendChild(el("section", { "aria-label": t("这一局"), "data-testid": "cs2-this-match" }, parts));
+    }
+
+    function renderCfg(body, s) {
+      var cfg = s.cfg || {};
+      var port = s.listening != null ? s.listening : cfg.port;
+      var parts = [
+        el("h2", { text: t("游戏的配置文件") }),
+        el("div", { class: "toggle" }, [
+          el("div", { class: "text" }, [
+            el("p", { class: "label", id: "cs2-write-cfg-label", text: t("写入游戏的配置文件") }),
+            el("p", { class: "small muted", text: t("CS2 只把数据发给 cfg 目录里登记过的地址。Kotone 在那里放一个 gamestate_integration_kotone.cfg：只发到这台电脑的 {port} 端口、带随机令牌。关掉就删掉它（只删 Kotone 写的），原来有同名文件的放回去；CS2 开着时等它关了再写、删。", { port: port }) }),
+          ]),
+          el("button", { type: "button", class: "switch", role: "switch", "aria-labelledby": "cs2-write-cfg-label",
+            "aria-checked": cfg.writeCfg ? "true" : "false", "data-testid": "cs2-write-cfg",
+            disabled: state.busy || cfg.found !== "dir", onclick: function () { toggleCfg(!cfg.writeCfg); } }),
+        ]),
+      ];
+      if (cfg.found === "isolated") {
+        parts.push(el("p", { class: "small muted", "data-testid": "cs2-cfg-isolated", text: t("这是隔离的测试实例，没去找这台电脑上的 CS2。") }));
+      } else if (cfg.found === "not_installed") {
+        parts.push(el("p", { class: "small muted", "data-testid": "cs2-cfg-missing", text: t("这台电脑上没找到 Steam 里的 CS2。") }));
+      } else {
+        var line = [el("span", { "data-testid": "cs2-cfg-state", "data-state": cfg.state || "", text: CFG_STATES[cfg.state] ? t(CFG_STATES[cfg.state]) : "" })];
+        if (cfg.path) line.push(el("code", { "data-testid": "cs2-cfg-path", text: String(cfg.path) }));
+        parts.push(el("p", { class: "cfg-line" }, line));
+        if (cfg.error) parts.push(el("p", { class: "small warn", role: "alert", "data-testid": "cs2-cfg-error", text: t("没写上：{error}", { error: String(cfg.error) }) }));
+        // 写上了、游戏开着、还没收到数据：是游戏启动以后才写的，要重启游戏
+        // （“收 CS2 的数据”关着时不说：开着也不收，重启了也没有）
+        if (cfg.state === "written" && s.dataOn !== false && s.gameRunning && !s.connected) {
+          parts.push(el("p", { class: "small muted", "data-testid": "cs2-cfg-restart", text: t("配置文件是这次 CS2 启动以后才写上的：重启 CS2 才会收到数据。") }));
+        }
+      }
+      if (s.listening == null && s.bindError) {
+        parts.push(el("p", { class: "small warn", role: "alert", "data-testid": "cs2-listen-failed", text: t("收数据的端口没开起来：{error}", { error: String(s.bindError) }) }));
+      }
+      body.appendChild(el("section", { "aria-label": t("游戏的配置文件"), "data-testid": "cs2-cfg" }, parts));
+    }
+
+    // ------------------------------------------------------------ 做事
+
+    /** 下一次读：收着数据时 1 秒（比分、回合跟着走），没收着时 3 秒；看不见时（窗口藏着、插件页切到「设置」）不读、也不排下一次，
+     *  又看得见时马上读（[`wake`]）。 */
+    function schedule() {
+      clearTimeout(timer);
+      timer = 0;
+      if (!shown()) return;
+      var live = !!(state.status && state.status.connected);
+      timer = setTimeout(function () { timer = 0; if (shown()) load(); }, live ? 1000 : 3000);
+    }
+
+    function load() {
+      var id = ++requestId;
+      return call("cs2.status", {}).then(function (status) {
+        if (id !== requestId || stopped) return;
+        state.status = status && status.cfg ? status : null;
+        state.loadError = state.status ? "" : t("读不到 CS2 的状态：{error}", { error: (status && status.text) || "cs2.status" });
+        render();
+      }).catch(function (error) {
+        if (id !== requestId || stopped) return;
+        state.status = null;
+        state.loadError = t("读不到 CS2 的状态：{error}", { error: errText(error) });
+        render();
+      }).then(function () {
+        if (id === requestId) schedule();
+      });
+    }
+
+    function toggleCfg(write) {
+      if (state.busy) return;
+      state.busy = true;
+      toast("");
+      render();
+      call("cs2.cfg", { write: write }).then(function (answer) {
+        if (answer.status === "ok" && answer.cfg) state.status = answer;
+        else toast(answer.text || String(answer.status || ""));
+      }).catch(function (error) {
+        toast(t("没存上：{error}", { error: errText(error) }));
+      }).then(function () {
+        state.busy = false;
+        render();
+      });
+    }
+
+    /** 插件的设置（宿主照清单画的表单、数据开关、自带的自动化）。 */
+    function openSettings() {
+      request("ui/open-link", { url: "ui://kotone/cs2/settings" }).catch(function () {});
+    }
+
+    // 页面又看得见、拿到焦点时马上读一次（从设置回来、切回 Kotone）；看不见时倒数停、不再读
+    function wake() {
+      syncTicker();
+      if (!shown()) {
+        clearTimeout(timer);
+        timer = 0;
+        return;
+      }
+      load();
+    }
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("focus", wake);
+    if (typeof IntersectionObserver === "function") {
+      new IntersectionObserver(function (entries) {
+        var now = entries[entries.length - 1].isIntersecting;
+        if (now === onScreen) return;
+        onScreen = now;
+        wake();
+      }).observe(document.body);
+    }
+
+    if (typeof ResizeObserver === "function") new ResizeObserver(reportSize).observe(document.body);
+
+    request("ui/initialize", {
+      appInfo: { name: "cs2", version: "0.2.0" },
+      appCapabilities: { availableDisplayModes: ["fullscreen"] },
+      protocolVersion: "2026-01-26",
+    }).then(function (result) {
+      applyContext((result && result.hostContext) || {});
+      notify("ui/notifications/initialized");
+      render();
+      load();
+    });
+  })();
+</script>
+</body>
+</html>

@@ -615,6 +615,23 @@ impl Engine {
         }
     }
 
+    /// 结果卡片的一句摘要（`cs2.state` 在打的时候给她的字的第一行；悬浮窗、游戏里只显示它）：“荒漠迷城 我们 1 : 1 对面 · 第 3 回合”，
+    /// 打完了写赢了还是输了。没在打时 None（没有卡片）。
+    pub fn card_summary(&self) -> Option<String> {
+        let track = self.track.as_ref().filter(|_| self.claimed)?;
+        let map = rules::map_label(&track.map);
+        let score = track.score_text();
+        let tail = match (track.ended, track.current) {
+            (true, _) => match result_label(track.result()) {
+                "" => "打完了".to_string(),
+                result => result.to_string(),
+            },
+            (false, Some(round)) => format!("第 {round} 回合"),
+            (false, None) => phase_label(&self.native).to_string(),
+        };
+        Some(format!("{map} {score} · {tail}"))
+    }
+
     /// 给她的一份（`cs2.state` 的 `content`）：短、中文、只有事实。`off` = 收不到数据时为什么（插件给的一句）。
     pub fn state_for_her(&self, now_ms: u64, off: &str) -> Value {
         if !self.claimed {

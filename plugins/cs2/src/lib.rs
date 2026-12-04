@@ -9,6 +9,10 @@
 //!   以前的五条推送拆成了事件 + 自带的自动化（`automations/*.luau`：下包倒数、赛点、半场、比赛结束，文案写在那里）。
 //! - **工具**：`cs2.state`（这一局现在的样子）、`cs2.rounds`（每回合的结果），给她也给页面；`cs2.status`、`cs2.cfg` 只给页面
 //!   （收数据和 cfg 的情况、cfg 的开关）；`cs2.cleanup` 卸载时宿主调。
+//! - **界面**（第 4 步 7b，ADR 066 的 MCP App）：首页 [`HOME_PAGE`]（`app/home.html`：只调给页面的 `cs2.status` / `cs2.cfg`）、
+//!   卡片 [`BOMB_CARD`]（`app/cards/bomb.html`）和 [`MATCH_CARD`]（`app/cards/match.html`）；以前外壳里的地址照 [`OLD_PAGES`]
+//!   改过来。她调 `cs2.state`、在打的时候结果用“这一局”的卡片显示（清单里 `cs2.state` 的 `result_card`；这一次带不带看结果
+//!   有没有结构化结果，[`plugin::Cs2::state_tool`]）。
 //!
 //! 只说事实：比分、回合、时间、谁赢；不评价玩家、不说该怎么打（判断归她，只经自动化）。只依赖插件桥（`kotone-plugin`）：不碰
 //! Kotone 本体（`cargo tree -p kotone-plugin-cs2` 里没有 kotone-core、kotone-platform-windows、kotone-plugin-api）。
@@ -37,9 +41,8 @@ pub const ID: &str = "cs2";
 pub const MANIFEST: &str = include_str!("../plugin.toml");
 /// 技能（插件开着时她的上下文里有名字和一句说明，要用时读全文；以前清单的 `[agent]`）。
 pub const SKILLS: &[(&str, &str)] = &[("cs2", include_str!("../skills/cs2/SKILL.md"))];
-/// 给玩家看的字的翻译（清单、自动化里写的中文就是键，ADR 066“国际化”）。界面还在外壳里的这一期，`messages/<语言>.json` 是
-/// 外壳 Svelte 页面的 `plugin_cs2_*` 文案，插件自己的在 `messages/bridge/`（照 5a 原神的先例，7b 搬界面时并成一份）。
-pub const MESSAGES: &[(&str, &str)] = &[("en", include_str!("../messages/bridge/en.json"))];
+/// 给玩家看的字的翻译（清单、页面、卡片、自动化里写的中文就是键，ADR 066“国际化”）。
+pub const MESSAGES: &[(&str, &str)] = &[("en", include_str!("../messages/en.json"))];
 /// 自带的自动化（以前的五条推送，ADR 068“推送怎么拆”）。
 pub const AUTOMATIONS: &[(&str, &str)] = &[
     (
@@ -59,18 +62,25 @@ pub const AUTOMATIONS: &[(&str, &str)] = &[
         include_str!("../automations/match-point.luau"),
     ),
 ];
-/// 下包倒数的卡片（自带的自动化“下包倒数”放）。7a 还没有插件自己的页面（7b 做成 `app/cards/bomb.html`，清单 `[[cards]]`）：
-/// 外壳照 `plugins/cs2/ui/index.ts` 用以前的 Svelte 卡片显示它（数据和以前推送的卡片一样）。
+/// 下包倒数的卡片（自带的自动化“下包倒数”放，数据是这颗包：和以前推送的卡片一样），MCP App。
 pub const BOMB_CARD: &str = "ui://cs2/cards/bomb";
-/// 比赛结束的卡片（自带的自动化“比赛结束”放）；同上，7b 做成 `app/cards/match.html`。
+pub const BOMB_APP: &str = include_str!("../app/cards/bomb.html");
+/// “这一局”的卡片（一张图：自带的自动化“比赛结束”放，她调 `cs2.state`、在打的时候也用它显示），MCP App。
 pub const MATCH_CARD: &str = "ui://cs2/cards/match";
-/// 还在外壳里（Svelte，`plugins/cs2/ui/`）的页面：（地址，标题，要哪些数据开关开着）。她的 `ui.open`、“打开页面”的热键、插件页
-/// 照旧打得开（外壳的内置插件表 `shell_pages`，照 5a 原神的先例）。7b 搬进插件时删掉，改记 `OLD_PAGES`（旧地址 → 插件的页面）。
-/// 7a 审查：“这一局”“下包倒数”要数据开关“收 CS2 的数据”开着（关着时没有这一局）；首页不要（cfg 的开关在上面）。
-pub const SHELL_PAGES: &[(&str, &str, &[&str])] = &[
-    ("ui://kotone/cs2/home", "CS2", &[]),
-    ("ui://kotone/cs2/match", "这一局", &[SOURCE]),
-    ("ui://kotone/cs2/bomb", "下包倒数", &[SOURCE]),
+pub const MATCH_APP: &str = include_str!("../app/cards/match.html");
+/// 首页（清单 `[[pages]]`，第 4 步 7b）：收没收到数据、这一局、上一张图、游戏的配置文件。
+pub const HOME_PAGE: &str = "ui://cs2/home";
+/// [`HOME_PAGE`] 的页面。
+pub const HOME_APP: &str = include_str!("../app/home.html");
+/// 页面里放翻译的地方（[`app_html`]）。
+pub const MESSAGES_SLOT: &str = "/*KOTONE_MESSAGES*/{}";
+/// 页面搬进插件以前的地址 → 现在的：她的 `ui.open`、热键（“打开页面”升级成的自动化）、以前对话里的卡片记着旧地址，宿主照这张表
+/// 改到新地址（`plugins_list` 的 `bridge.oldPages`）。7b 以前三个都是外壳里的 Svelte：首页；“这一局”（她调 `cs2.state` 的结果、
+/// 以前比赛结束推送的卡片）和“下包倒数”（以前推送的卡片）现在是插件的两种卡片（数据一样）。
+pub const OLD_PAGES: &[(&str, &str)] = &[
+    ("ui://kotone/cs2/home", HOME_PAGE),
+    ("ui://kotone/cs2/match", MATCH_CARD),
+    ("ui://kotone/cs2/bomb", BOMB_CARD),
 ];
 /// 唯一的数据开关：收 CS2 的数据（`source.status` 报在它上面）。
 pub const SOURCE: &str = "gsi";
@@ -79,6 +89,7 @@ pub const SOURCE: &str = "gsi";
 pub const GAMES: &[&str] = &[engine::GAME];
 
 pub const TOOL_STATE: &str = "cs2.state";
+
 pub const TOOL_ROUNDS: &str = "cs2.rounds";
 /// 只给页面：收数据和 cfg 的情况。
 pub const TOOL_STATUS: &str = "cs2.status";
@@ -125,6 +136,9 @@ pub fn server_switched(system: Arc<dyn System>, switch: plugin::Switch) -> Plugi
             let c = cleanup.clone();
             async move { done(c.cleanup_tool(ctx.bridge())) }
         })
+        .app(HOME_PAGE, app_html(HOME_APP))
+        .app(BOMB_CARD, app_html(BOMB_APP))
+        .app(MATCH_CARD, app_html(MATCH_APP))
         // 插件开着就一直跑：收数据的端口、cfg、状态表
         .on_start(move |bridge| start.clone().run_loop(bridge))
         // 改了“写入游戏的配置文件”：马上对一下 cfg
@@ -136,6 +150,20 @@ pub fn server_switched(system: Arc<dyn System>, switch: plugin::Switch) -> Plugi
 
 fn done(result: Result<ToolOutput, String>) -> Result<ToolOutput, ToolError> {
     result.map_err(ToolError::new)
+}
+
+/// 一页的 HTML，翻译嵌进 [`MESSAGES_SLOT`]（`</` 换成 `<\/`，不让文字结束 `<script>`；照原神的做法）。
+pub fn app_html(app: &str) -> String {
+    let messages: serde_json::Map<String, Value> = MESSAGES
+        .iter()
+        .map(|(lang, text)| {
+            let parsed: Value =
+                serde_json::from_str(text).expect("messages/*.json 是 JSON（测试锁着）");
+            (lang.to_string(), parsed)
+        })
+        .collect();
+    let json = Value::Object(messages).to_string().replace("</", "<\\/");
+    app.replacen(MESSAGES_SLOT, &json, 1)
 }
 
 /// 令牌的写法：32 个小写十六进制字符。

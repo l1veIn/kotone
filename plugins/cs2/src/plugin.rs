@@ -640,24 +640,26 @@ impl Cs2 {
         }
     }
 
-    /// `cs2.state`：给她的短的（文字）；在打的时候页面要的这一局在结构化结果里（以前的页面数据），没在打时结构化结果就是给她的那份。
+    /// `cs2.state`：给她的短的（文字）。在打的时候结果带“这一局”卡片（清单 `result_card`，第 4 步 7b 审查）：结构化结果是页面要的
+    /// 这一局，字的第一行是卡片的一句摘要（[`Engine::card_summary`]，悬浮窗只显示它），下一行是给她的那份；没在打、数据开关关着
+    /// 时只回字（给她的那份 JSON，没有结构化结果 = 没有卡片；自动化照旧读得出来）。
+    ///
+    /// [`Engine::card_summary`]: crate::engine::Engine::card_summary
     pub fn state_tool(&self) -> ToolOutput {
         if !self.data_on() {
-            return switch_off();
+            return ToolOutput::text(switch_off_json().to_string());
         }
         self.look_if_cs2_is_open();
         let reason = self.off_reason();
         let now = now_ms();
         let inner = self.inner();
         let content = inner.engine.state_for_her(now, &reason);
-        let view = inner.engine.match_view(now);
-        if view["playing"] == true {
-            ToolOutput {
-                text: content.to_string(),
-                structured: Some(view),
-            }
-        } else {
-            ToolOutput::json(content)
+        match inner.engine.card_summary() {
+            Some(summary) => ToolOutput {
+                text: format!("{summary}\n{content}"),
+                structured: Some(inner.engine.match_view(now)),
+            },
+            None => ToolOutput::text(content.to_string()),
         }
     }
 
@@ -776,7 +778,11 @@ impl Cs2 {
 
 /// 数据开关关着时 `cs2.state` / `cs2.rounds` 的回答。
 fn switch_off() -> ToolOutput {
-    ToolOutput::json(json!({"status": "disabled", "text": SWITCH_OFF_REASON}))
+    ToolOutput::json(switch_off_json())
+}
+
+fn switch_off_json() -> Value {
+    json!({"status": "disabled", "text": SWITCH_OFF_REASON})
 }
 
 /// 插件的数据目录（宿主给的；内置插件宿主总给。没给时 None：令牌不落盘）。

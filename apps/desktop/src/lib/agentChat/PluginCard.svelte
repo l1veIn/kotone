@@ -1,3 +1,8 @@
+<script lang="ts" module>
+  /** 这个窗口里为卡片读过插件清单没有（只读一次：读回来是空的也不再读）。 */
+  let listAsked = false;
+</script>
+
 <script lang="ts">
   // 聊天里插件工具结果的卡片（ADR 038 第 2 步，照 MCP Apps 的“嵌在对话里”）：页面的小尺寸版本，
   // 是她查的那一刻的样子（只读）；点一下在右侧栏打开完整页面，旁边接着和她聊。
@@ -10,12 +15,14 @@
   // 还在静态表里的内置插件卡片照旧（英雄联盟的开局战绩在小窗里有专门的样子），ADR 068 迁它们时一起换。
   // 迁过去的内置插件，以前对话里记着的旧地址（`ui://kotone/game-voice/said`）照插件给的 `bridge.oldPages` 换成现在的卡片（数据一样）。
   // 卡片的页面拿不到（插件关着、卸了、页面打不开）：退回显示存下的摘要（头上一行照旧是卡片的名字），不留一块“打不开”。
+  // 没有摘要（以前的推送卡片有的是空的）又是插件关着：写一句“「CS2」插件关着”（第 4 步 7b 审查）。
   import { getContext } from "svelte";
   import { Maximize2 } from "@lucide/svelte";
   import { m } from "$lib/paraglide/messages.js";
   import { PAGE_MATCH } from "$plugins/lol/ui/types";
   import type { ToolDisplay } from "../agent";
-  import { pluginsStore } from "../plugins";
+  import { listPlugins, pluginEnabled, pluginsStore } from "../plugins";
+  import { settingsStore } from "../stores/ui";
   import PluginView from "../components/plugins/PluginView.svelte";
   import { FLOATING_PLUGIN_APP, bridgeAppTitle, isBridgeAppUri, movedPage, viewOf } from "../pluginUi";
   import { openPluginPage } from "../stores/pluginPages";
@@ -41,10 +48,26 @@
   /** 走插件桥的插件的卡片（不在静态表里的 `ui://<插件>/…`）。 */
   const bridged = $derived(!found && isBridgeAppUri(uri));
   const bridgedTitle = $derived(title || bridgeAppTitle(uri, $pluginsStore) || "");
+  // 卡片的名字、插件关没关要插件清单：悬浮窗不读它（设置窗口启动时读），她调工具的结果卡片没带名字时在这里读一次（7b 审查：
+  // 悬浮窗里 cs2.state 的卡片头上一行是空的）
+  $effect(() => {
+    if (bridged && !title && !listAsked && !$pluginsStore.length) {
+      listAsked = true;
+      void listPlugins().catch(() => {});
+    }
+  });
   const params = $derived((display.ui.params ?? {}) as Record<string, unknown>);
   /** 走插件桥的卡片的页面拿不到（McpAppFrame 的 failed）。 */
   let appFailed = $state(false);
-  const showSummary = $derived(appFailed && !!summary);
+  /** 卡片是哪个插件的（推送、工具名前缀给的；没给时看地址 `ui://<插件 id>/…`）。 */
+  const ownerInfo = $derived.by(() => {
+    const id = owner ?? (bridged ? uri.slice("ui://".length).split("/")[0] : null);
+    return id ? ($pluginsStore.find((p) => p.manifest.id === id) ?? null) : null;
+  });
+  /** 页面拿不到、没有摘要、插件关着：说插件关着。 */
+  const offLine = $derived(appFailed && !summary && ownerInfo && !pluginEnabled($settingsStore, ownerInfo.manifest)
+    ? m.chat_plugin_card_off({ plugin: ownerInfo.manifest.name }) : "");
+  const showSummary = $derived(appFailed && (!!summary || !!offLine));
   /** 卡片自己带的名字（只有登记了 `cardTitle` 的视图用它：Kotone 自己画的一行一行的卡片，名字是她派后台的事时写的）。 */
   const cardTitle = $derived(found?.view.cardTitle ? title : "");
 
@@ -71,7 +94,8 @@
     {:else}
       {#if showSummary}
         <!-- 页面拿不到（例如插件关着）：存下的摘要 -->
-        <p class="summary m-0 px-3 py-2 text-[13px] text-foreground/85" data-testid="plugin-card-summary" data-fallback="true">{summary}</p>
+        <p class="summary m-0 px-3 py-2 text-[13px] text-foreground/85" data-testid="plugin-card-summary" data-fallback="true"
+          data-off={offLine ? "true" : undefined}>{summary || offLine}</p>
       {/if}
       <div data-testid="plugin-card-body" hidden={showSummary}>
         <PluginView {uri} pluginId={owner} {params} data={display.structuredContent ?? null} compact onFullscreen={open}

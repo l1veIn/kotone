@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>下包倒数</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 10px 14px;
+    font: var(--font-text-sm-size, 14px)/1.5 var(--font-sans, system-ui, sans-serif);
+    color: var(--color-text-primary, CanvasText);
+    background: transparent;
+  }
+  p { margin: 0; }
+  .muted { color: var(--color-text-secondary, GrayText); }
+  .small { font-size: 12px; }
+  .line { display: flex; align-items: baseline; gap: 12px; margin-top: 4px; }
+  .state { font-size: 13px; font-weight: 500; }
+  .left { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .left.hot { color: light-dark(#e11d48, #fda4af); }
+  .bar { margin-top: 6px; height: 4px; overflow: hidden; border-radius: 4px; background: var(--color-background-tertiary, ButtonFace); }
+  .bar > div { height: 100%; border-radius: 4px; background: #f59e0b; }
+  .bar > div.hot { background: #f43f5e; }
+</style>
+</head>
+<body>
+<!--
+  “下包倒数”的卡片（ADR 068 第 4 步 7b：原来外壳里的 Svelte 卡片，以前推送的 ui://kotone/cs2/bomb）。这一回合的
+  炸弹：第几回合、哪张图，下了 / 拆了 / 炸了 / 回合结束了；下了还没炸时从 explodesAtMs 自己倒数（还剩 10 秒以内变红），不靠插件每秒
+  更新。拆了、炸了、回合结束时自带的自动化“下包倒数”原地更新这张卡片（同一个 key）。只说事实。
+  数据（自动化 card{ ui = … } 的 data，以前对话里旧地址的卡片也一样）就是这颗包（插件 engine.rs 的 bomb_data，camelCase）。
+  照 MCP Apps（协议 2026-01-26）跟宿主说话，不用任何库、不连任何网址；给玩家看的字的英文在 messages/en.json（嵌进 MESSAGES）。
+  倒数只在页面看得见时走（藏着时不走，又显示出来照时间接着算）。
+-->
+<div data-testid="cs2-bomb-card" id="card">
+  <p id="empty" class="small muted" data-testid="cs2-bomb-empty" hidden></p>
+  <div id="bomb" hidden>
+    <p id="round" class="small muted"></p>
+    <div class="line">
+      <span id="state" class="state" data-testid="cs2-bomb-state"></span>
+      <span id="left" class="left" data-testid="cs2-bomb-left" hidden></span>
+    </div>
+    <div id="bar" class="bar" aria-hidden="true" hidden><div id="fill"></div></div>
+  </div>
+</div>
+<script>
+  (function () {
+    "use strict";
+    var MESSAGES = /*KOTONE_MESSAGES*/{};
+    var root = document.documentElement;
+    var nextId = 1;
+    var waiting = {};
+    var context = {};
+    var bomb = null;
+    var timer = 0;
+    /** 上一次画的时候还在倒数没有（变了才重新报高度）。 */
+    var wasTicking = null;
+
+    function chain() {
+      var locale = String(context.locale || "").toLowerCase();
+      var out = [];
+      if (locale) out.push(locale);
+      if (locale.indexOf("-") > 0) out.push(locale.split("-")[0]);
+      return out;
+    }
+    /** 一句给玩家看的字（中文原文就是键），`{名字}` 换成参数。 */
+    function t(text, params) {
+      var tags = chain();
+      var out = text;
+      for (var i = 0; i < tags.length; i++) {
+        var table = MESSAGES[tags[i]];
+        if (table && typeof table[text] === "string") { out = table[text]; break; }
+      }
+      if (params) {
+        out = out.replace(/\{([a-zA-Z]+)\}/g, function (all, name) {
+          return params[name] === undefined ? all : String(params[name]);
+        });
+      }
+      return out;
+    }
+    function chinese() { return String(context.locale || "zh-CN").toLowerCase().indexOf("zh") === 0; }
+
+    function send(message) {
+      message.jsonrpc = "2.0";
+      window.parent.postMessage(message, "*");
+    }
+    function request(method, params) {
+      return new Promise(function (resolve, reject) {
+        var id = nextId++;
+        waiting[id] = { resolve: resolve, reject: reject };
+        send({ id: id, method: method, params: params || {} });
+      });
+    }
+    function notify(method, params) {
+      send({ method: method, params: params || {} });
+    }
+
+    function applyContext(patch) {
+      for (var key in patch) context[key] = patch[key];
+      if (context.theme) {
+        root.setAttribute("data-theme", context.theme);
+        root.style.colorScheme = context.theme;
+      }
+      if (context.locale) root.lang = context.locale;
+      var variables = context.styles && context.styles.variables;
+      if (variables) {
+        for (var name in variables) {
+          if (typeof variables[name] === "string" && variables[name]) root.style.setProperty(name, variables[name]);
+        }
+      }
+      wasTicking = null;
+      render();
+    }
+
+    var STATES = { planted: "炸弹下了", defused: "拆了", exploded: "炸了", over: "回合结束了" };
+
+    /** 地图名：中文界面用国服的叫法（插件给的 mapName），别的语言用游戏里的名字去掉前缀（de_mirage → Mirage）。 */
+    function mapLabel(map, mapName) {
+      if (!map) return "";
+      if (chinese() && mapName) return String(mapName);
+      var bare = String(map).replace(/^(de|cs|ar|dm)_/, "").replace(/^workshop\/\d+\//, "");
+      return bare ? bare.charAt(0).toUpperCase() + bare.slice(1) : String(map);
+    }
+
+    function render() {
+      document.title = t("下包倒数");
+      var box = document.getElementById("bomb");
+      var empty = document.getElementById("empty");
+      var card = document.getElementById("card");
+      box.hidden = !bomb;
+      empty.hidden = !!bomb;
+      card.setAttribute("data-state", bomb ? String(bomb.state || "") : "");
+      if (!bomb) {
+        empty.textContent = t("没有这颗包的数据。");
+        stop();
+        report(false);
+        return;
+      }
+      document.getElementById("round").textContent = t("第 {round} 回合 · {map}", { round: bomb.round, map: mapLabel(bomb.map, bomb.mapName) });
+      document.getElementById("state").textContent = t(STATES[bomb.state] || STATES.planted);
+      tick();
+    }
+
+    /** 倒数走一下：还剩几秒、进度条（下了还没到时间时）。 */
+    function tick() {
+      if (!bomb) return;
+      var now = Date.now();
+      var explodes = Number(bomb.explodesAtMs) || 0;
+      var ticking = bomb.state === "planted" && now < explodes;
+      var left = Math.max(0, Math.ceil((explodes - now) / 1000));
+      var total = Math.max(1, (explodes - (Number(bomb.plantedAtMs) || 0)) / 1000);
+      var hot = left <= 10;
+      var leftNode = document.getElementById("left");
+      leftNode.hidden = !ticking;
+      leftNode.className = "left" + (hot ? " hot" : "");
+      leftNode.textContent = ticking ? t("{seconds} 秒", { seconds: left }) : "";
+      document.getElementById("bar").hidden = !ticking;
+      var fill = document.getElementById("fill");
+      fill.className = hot ? "hot" : "";
+      fill.style.width = Math.min(100, (left / total) * 100) + "%";
+      if (ticking && !document.hidden) start();
+      else stop();
+      report(ticking);
+    }
+    function start() { if (!timer) timer = setInterval(tick, 250); }
+    function stop() { if (timer) { clearInterval(timer); timer = 0; } }
+    function report(ticking) {
+      if (ticking === wasTicking) return;
+      wasTicking = ticking;
+      reportSize();
+    }
+
+    function show(result) {
+      var data = result && result.structuredContent;
+      bomb = data && typeof data === "object" && "explodesAtMs" in data ? data : null;
+      wasTicking = null;
+      render();
+    }
+
+    function reportSize() {
+      notify("ui/notifications/size-changed", {
+        width: Math.ceil(root.scrollWidth),
+        height: Math.ceil(document.body.getBoundingClientRect().height),
+      });
+    }
+
+    window.addEventListener("message", function (event) {
+      if (event.source !== window.parent) return;
+      var message = event.data;
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.method === undefined && message.id !== undefined) {
+        var pending = waiting[message.id];
+        if (!pending) return;
+        delete waiting[message.id];
+        if (message.error) pending.reject(new Error(message.error.message || "error"));
+        else pending.resolve(message.result);
+        return;
+      }
+      switch (message.method) {
+        case "ui/notifications/tool-result":
+          show(message.params);
+          break;
+        case "ui/notifications/host-context-changed":
+          applyContext(message.params || {});
+          break;
+        case "ui/resource-teardown":
+          stop();
+          send({ id: message.id, result: {} });
+          break;
+        case "ping":
+          send({ id: message.id, result: {} });
+          break;
+        default:
+          if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "not supported" } });
+      }
+    });
+
+    // 藏着时不走，又显示出来照时间接着算
+    document.addEventListener("visibilitychange", function () { if (document.hidden) stop(); else tick(); });
+    if (typeof ResizeObserver === "function") new ResizeObserver(reportSize).observe(document.body);
+
+    request("ui/initialize", {
+      appInfo: { name: "cs2", version: "0.2.0" },
+      appCapabilities: { availableDisplayModes: ["inline"] },
+      protocolVersion: "2026-01-26",
+    }).then(function (result) {
+      applyContext((result && result.hostContext) || {});
+      notify("ui/notifications/initialized");
+      render();
+    });
+  })();
+</script>
+</body>
+</html>

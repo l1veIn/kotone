@@ -10,14 +10,15 @@
  * 首页和“她对队友说了”的卡片，驱动、默认麦克风是模拟的；页面上的“说一句”经地基的入口 `game_voice.say`。网易云音乐（第 4 步 4b
  * 起也走插件桥，默认开）照 plugins/music/ui/mock.ts：音乐页、侧栏的小播放条、“登录过期”卡片，网易云和播放器是模拟的。原神（第 4 步 5a
  * 起也走插件桥，默认关）照 plugins/genshin/ui/mock.ts：首页和“BetterGI 任务进度”的卡片（5b 起是插件自己的 MCP App），BetterGI 是模拟的。
- * CS2（第 4 步 7a 起也走插件桥，默认开）照 plugins/cs2/ui/mock.ts：首页和卡片还是外壳里的 Svelte（7b 搬进插件），cfg 目录是假的。
+ * CS2（第 4 步 7a 起也走插件桥，默认开）照 plugins/cs2/ui/mock.ts：首页和“下包倒数”“这一局”两种卡片（7b 起是插件自己的 MCP App），
+ * cfg 目录是假的。
  */
 import lolZh from "../../../../../plugins/lol/messages/zh-CN.json";
 import type { PluginInfo, PluginManifest, PluginToolResult, PluginVisibility } from "../plugins";
 import type { GrantChange, PluginGrants } from "../pluginGrants";
 import { getSettings, updateSettings } from "./browserMock";
 import { remoteCall, remotePage, remotePlugins } from "./mcpServersMock";
-import { cs2Bridge, cs2Call, cs2Manifest, cs2SettingsForm, cs2Tools } from "$plugins/cs2/ui/mock";
+import { CS2_PAGES, cs2Bridge, cs2Call, cs2Manifest, cs2SettingsForm, cs2Tools } from "$plugins/cs2/ui/mock";
 import { GENSHIN_PAGES, genshinBridge, genshinCall, genshinManifest, genshinSettingsForm, genshinTools } from "$plugins/genshin/ui/mock";
 import { GAME_LIBRARY_PAGE, gameLibraryBridge, gameLibraryCall, gameLibraryManifest, gameLibraryTools } from "$plugins/game-library/ui/mock";
 import {
@@ -464,6 +465,10 @@ export async function pluginApp(uri: string, plugin?: string | null): Promise<{ 
     if (!(await enabled(gameVoiceManifest))) throw new Error(`${uri} is off`);
     return { plugin: gameVoiceManifest.id, uri, sandboxUrl: `${await appBase()}/sandbox/game-voice/${GAME_VOICE_PAGES[uri]}`, ui: {} };
   }
+  if (uri in CS2_PAGES && (!plugin || plugin === cs2Manifest.id)) {
+    if (!(await enabled(cs2Manifest))) throw new Error(`${uri} is off`);
+    return { plugin: cs2Manifest.id, uri, sandboxUrl: `${await appBase()}/sandbox/cs2/${CS2_PAGES[uri]}`, ui: {} };
+  }
   if (uri in GENSHIN_PAGES && (!plugin || plugin === genshinManifest.id)) {
     if (!(await enabled(genshinManifest))) throw new Error(`${uri} is off`);
     return { plugin: genshinManifest.id, uri, sandboxUrl: `${await appBase()}/sandbox/genshin/${GENSHIN_PAGES[uri]}`, ui: {} };
@@ -508,6 +513,11 @@ export async function pluginResource(plugin: string, uri: string): Promise<Recor
   if (plugin === gameVoiceManifest.id) {
     if (!(uri in GAME_VOICE_PAGES)) throw new Error(`${plugin} cannot read ${uri}`);
     const text = await (await fetch(`/__kotone/app-html/game-voice/${GAME_VOICE_PAGES[uri]}`)).text();
+    return { uri, mimeType: "text/html;profile=mcp-app", text };
+  }
+  if (plugin === cs2Manifest.id) {
+    if (!(uri in CS2_PAGES)) throw new Error(`${plugin} cannot read ${uri}`);
+    const text = await (await fetch(`/__kotone/app-html/cs2/${CS2_PAGES[uri]}`)).text();
     return { uri, mimeType: "text/html;profile=mcp-app", text };
   }
   if (plugin === genshinManifest.id) {

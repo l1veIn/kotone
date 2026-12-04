@@ -835,6 +835,38 @@ fn ui_rejections() {
     );
 }
 
+/// 工具的结果卡片（`result_card`，第 4 步 7b 审查加的）：要指向本插件 `[[cards]]` 里声明的卡片——页面（`[[pages]]`）、
+/// 别的插件的、没声明的都报错；不写照旧没问题。
+#[test]
+fn a_result_card_must_be_one_of_the_plugins_cards() {
+    let card = "[[cards]]\nuri = \"ui://farm/cards/harvest\"\ntitle = \"这次收成\"\n";
+    let page = "[[pages]]\nuri = \"ui://farm/main\"\ntitle = \"农场\"\n";
+    let tool = |uri: &str| {
+        TOOL.replace(
+            "visible_to = [\"companion\"]",
+            &format!("visible_to = [\"companion\"]\nresult_card = \"{uri}\""),
+        )
+    };
+    let ok = parse(&with(&format!("{}{card}", tool("ui://farm/cards/harvest"))));
+    assert_eq!(
+        ok.tools[0].result_card.as_deref(),
+        Some("ui://farm/cards/harvest")
+    );
+    assert!(ok.validate(&Rules::default()).is_empty());
+    assert!(parse(&with(TOOL)).tools[0].result_card.is_none());
+    assert!(parse(&with(TOOL)).validate(&Rules::default()).is_empty());
+    for wrong in [
+        "ui://farm/cards/other",
+        "ui://farm/main",
+        "ui://other/cards/harvest",
+    ] {
+        rejects(
+            &with(&format!("{}{card}{page}", tool(wrong))),
+            "tools[0].result_card",
+        );
+    }
+}
+
 const FIELD: &str = r#"
 [[settings.fields]]
 id = "region"

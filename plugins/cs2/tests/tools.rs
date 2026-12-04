@@ -9,6 +9,11 @@
 //! → 端口、令牌记在数据目录（`the_address_is_kept_in_the_data_dir`）、“写入游戏的配置文件”缺省开（清单的 default）；
 //! `messages_match_the_manifest` → 推送没了，旧页面的 Paraglide 文案对清单的那部分只剩名字、说明、事件（`old_page_messages_match_the_manifest`），
 //! 插件自己的英文另查（`every_player_facing_text_has_an_english_translation`）。
+//!
+//! 第 4 步 7b（界面搬进插件）：`old_page_messages_match_the_manifest` 跟着旧页面的 Paraglide 文案（`messages/zh-CN.json`、
+//! 外壳的 Paraglide 键）删了，它查的名字、说明、事件都在 `every_player_facing_text_has_an_english_translation` 的清单那几项里（照 5b
+//! 原神的先例）；那一条加查页面、卡片里的字和嵌进页面的翻译。清单那一条从“页面 7b 才进清单、外壳的 SHELL_PAGES”改查 `[[pages]]`、
+//! `[[cards]]`、旧地址表、首页只调给页面的工具。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -163,11 +168,13 @@ async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// 调工具，回结构化的结果。
+/// 调工具，回自动化拿到的那份：结构化的结果；没有结构化结果时是字（JSON，`cs2.state` 没在打时只回字，第 4 步 7b 审查）。
 async fn call(rig: &Rig, tool: &str, args: Value) -> Value {
     let out = rig.host.call_tool(tool, args).await.unwrap();
     assert!(!out.is_error, "{tool}: {}", out.text);
-    out.structured.unwrap()
+    out.structured.unwrap_or_else(|| {
+        serde_json::from_str(&out.text).unwrap_or_else(|e| panic!("{tool}: {e}: {}", out.text))
+    })
 }
 
 /// 一份样例（`tests/fixtures/<name>.json`），可以改几处。
@@ -216,7 +223,8 @@ fn manifest() -> kotone_plugin::Manifest {
 
 // ---------------------------------------------------------------- 清单、自动化、技能、英文
 
-/// 清单合规、只依赖插件桥；工具给谁、事件、状态表、设置、数据开关、卸载时的 cleanup 都在；页面和卡片 7b 才进清单。
+/// 清单合规、只依赖插件桥；工具给谁、事件、状态表、设置、数据开关、卸载时的 cleanup、首页和两种卡片、旧地址都在；首页只调这个
+/// 插件给页面的工具。
 #[test]
 fn the_manifest_is_valid_and_the_crate_only_depends_on_the_bridge() {
     use kotone_plugin::manifest::{Activation, ActivationMode, Audience, Effect};
@@ -312,18 +320,85 @@ fn the_manifest_is_valid_and_the_crate_only_depends_on_the_bridge() {
     assert_eq!(sources, [cs2::SOURCE]);
     // GSI 是官方接口：没有风险说明、没有许可（ADR 043 D8：没有就不弹）
     assert!(manifest.sources[0].risk.is_empty() && manifest.notices.is_empty());
-    // 页面、卡片 7b 才做成插件的 MCP App（这一期还是外壳里的 Svelte，SHELL_PAGES）
-    assert!(manifest.pages.is_empty() && manifest.cards.is_empty());
-    let shell: Vec<&str> = cs2::SHELL_PAGES.iter().map(|(uri, _, _)| *uri).collect();
+    // 首页、两种卡片 7b 做成插件的 MCP App（ADR 068“文件挪到哪”）：清单 [[pages]] / [[cards]]；以前外壳里的三个地址照旧地址表
+    // 改过来（7a 的 SHELL_PAGES 删了）
+    let pages: Vec<(&str, &str, &[String])> = manifest
+        .pages
+        .iter()
+        .map(|p| (p.uri.as_str(), p.title.as_str(), p.needs.as_slice()))
+        .collect();
     assert_eq!(
-        shell,
+        pages,
+        [(cs2::HOME_PAGE, "CS2", &[][..])],
+        "首页不要数据开关：“收 CS2 的数据”关着时也打得开（说它关着、配置文件照旧能管）"
+    );
+    let cards: Vec<(&str, &str)> = manifest
+        .cards
+        .iter()
+        .map(|c| (c.uri.as_str(), c.title.as_str()))
+        .collect();
+    assert_eq!(
+        cards,
+        [(cs2::BOMB_CARD, "下包倒数"), (cs2::MATCH_CARD, "这一局")]
+    );
+    assert_eq!(
+        cs2::OLD_PAGES,
         [
-            "ui://kotone/cs2/home",
-            "ui://kotone/cs2/match",
-            "ui://kotone/cs2/bomb"
+            ("ui://kotone/cs2/home", cs2::HOME_PAGE),
+            ("ui://kotone/cs2/match", cs2::MATCH_CARD),
+            ("ui://kotone/cs2/bomb", cs2::BOMB_CARD),
         ]
     );
+    // 首页只调这个插件给页面的工具（ADR 066）：读状态、改“写入游戏的配置文件”；卸载时的 cleanup 不调
+    let page_tool = |name: &str| {
+        let declared = manifest
+            .tools
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("{name} 不是这个插件的工具"));
+        assert!(
+            declared.visible_to.contains(&Audience::Page),
+            "{name} 不给页面"
+        );
+    };
+    let app = cs2::HOME_APP;
+    for name in [cs2::TOOL_STATUS, cs2::TOOL_CFG] {
+        assert!(app.contains(&format!("call(\"{name}\"")), "{name}");
+    }
+    for app in [cs2::HOME_APP, cs2::BOMB_APP, cs2::MATCH_APP] {
+        for (at, _) in app.match_indices("call(\"") {
+            let name: String = serde_json::Deserializer::from_str(&app[at + 5..])
+                .into_iter::<String>()
+                .next()
+                .unwrap()
+                .unwrap();
+            assert!(name.starts_with("cs2."), "{name}");
+            assert_ne!(name, cs2::TOOL_CLEANUP, "卸载时宿主调的，页面不调");
+            page_tool(&name);
+        }
+        // 不连任何网址、不用库
+        assert!(!app.contains("http://") && !app.contains("https://"));
+        assert!(!app.contains("<script src"));
+    }
+    // 卡片不调工具（数据是放卡片时给的）
+    assert!(!cs2::BOMB_APP.contains("tools/call") && !cs2::MATCH_APP.contains("tools/call"));
+    // 设置（宿主照清单画的表单、数据开关）：页面链过去
+    assert!(app.contains("ui://kotone/cs2/settings"));
     assert_eq!(cs2::GAMES, ["cs2"]);
+}
+
+/// 她调 `cs2.state` 的结果在打的时候用“这一局”的卡片显示（以前 `with_page` 只在打的时候带页面）：清单的 `result_card`（第 4 步 7b
+/// 审查：以前外壳里一张表）；这一次带不带看结果有没有结构化结果（没在打、数据开关关着时只回字，见下面几个调工具的测试）。
+#[test]
+fn the_match_card_is_the_state_tools_result_card() {
+    let manifest = manifest();
+    let cards: Vec<(&str, Option<&str>)> = manifest
+        .tools
+        .iter()
+        .map(|t| (t.name.as_str(), t.result_card.as_deref()))
+        .filter(|(_, card)| card.is_some())
+        .collect();
+    assert_eq!(cards, [(cs2::TOOL_STATE, Some(cs2::MATCH_CARD))]);
 }
 
 /// 以前清单 `[agent]` 的规矩成了技能：工具名、“没有的不要编”；自带的自动化的名字。
@@ -416,13 +491,53 @@ fn the_bundled_automations_are_valid_and_embedded() {
     assert!(text("halftime.luau").contains("\"cs2.halftime\""));
 }
 
-/// 清单、自带的自动化、数据源用不了的原因里给玩家看的字都有英文；英文里没有用不到的条目。
+/// 清单、页面、卡片、自带的自动化、数据源用不了的原因里给玩家看的字都有英文；英文里没有用不到的条目；翻译嵌进了页面。
+/// （第 4 步 7b：以前 `old_page_messages_match_the_manifest` 查的名字、说明、事件都在这里的清单那几项里。）
 #[test]
 fn every_player_facing_text_has_an_english_translation() {
-    let en: Map<String, Value> =
-        serde_json::from_str(include_str!("../messages/bridge/en.json")).unwrap();
+    let en: Map<String, Value> = serde_json::from_str(include_str!("../messages/en.json")).unwrap();
     let manifest = manifest();
     let mut wanted: Vec<String> = vec![manifest.name.clone(), manifest.description.clone()];
+    for (app, tables, least) in [
+        (
+            cs2::HOME_APP,
+            &["PHASES", "RESULTS", "REASONS", "BOMB_STATES", "CFG_STATES"][..],
+            40,
+        ),
+        (cs2::MATCH_APP, &["PHASES", "RESULTS", "REASONS"][..], 15),
+        (cs2::BOMB_APP, &["STATES"][..], 6),
+    ] {
+        let before_count = wanted.len();
+        for (at, _) in app.match_indices("t(\"") {
+            let before = app[..at].chars().last();
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+                continue;
+            }
+            let literal: String = serde_json::Deserializer::from_str(&app[at + 2..])
+                .into_iter::<String>()
+                .next()
+                .unwrap()
+                .unwrap();
+            wanted.push(literal);
+        }
+        // 页面里经表查的名字（阶段、结果、炸弹、配置文件的状态……）
+        for name in tables {
+            let start = format!("var {name} = {{");
+            let from = app.find(&start).unwrap_or_else(|| panic!("{name}")) + start.len();
+            let table = &app[from..from + app[from..].find("};").unwrap()];
+            for part in table.split(',').filter(|p| p.contains(':')) {
+                let value = part.split_once(':').unwrap().1.trim();
+                wanted.push(serde_json::from_str::<String>(value).unwrap());
+            }
+        }
+        let found = wanted.len() - before_count;
+        assert!(found >= least, "页面里认出的字太少：{found}");
+    }
+    wanted.extend(manifest.pages.iter().map(|p| p.title.clone()));
+    for card in &manifest.cards {
+        wanted.push(card.title.clone());
+        wanted.push(card.description.clone());
+    }
     wanted.extend(manifest.tools.iter().filter_map(|t| t.title.clone()));
     wanted.extend(manifest.events.iter().map(|e| e.label.clone()));
     for source in &manifest.sources {
@@ -453,50 +568,39 @@ fn every_player_facing_text_has_an_english_translation() {
     let unused: Vec<&String> = en.keys().filter(|k| !wanted.contains(k)).collect();
     assert!(unused.is_empty(), "用不到的英文：{unused:?}");
     assert_eq!(en["下包倒数"], "Bomb countdown");
+
+    for app in [cs2::HOME_APP, cs2::BOMB_APP, cs2::MATCH_APP] {
+        let html = cs2::app_html(app);
+        assert_eq!(app.matches(cs2::MESSAGES_SLOT).count(), 1);
+        assert!(!html.contains(cs2::MESSAGES_SLOT));
+        let start = html.find("var MESSAGES = ").unwrap() + "var MESSAGES = ".len();
+        let end = start + html[start..].find(";\n").unwrap();
+        let embedded: Value = serde_json::from_str(&html[start..end]).unwrap();
+        assert_eq!(embedded["en"]["下包倒数"], "Bomb countdown");
+        assert_eq!(embedded["en"]["这一局"], "This match");
+        assert!(!html[start..end].contains("</"));
+        let (before, after) = app.split_once(cs2::MESSAGES_SLOT).unwrap();
+        assert!(html.starts_with(before) && html.ends_with(after));
+    }
 }
 
-/// 旧页面（外壳里的 Svelte，7b 搬进插件）的 Paraglide 文案里和清单对应的那几项照旧对得上（以前 `messages_match_the_manifest`；
-/// 推送没了，`plugin_cs2_push_*` 跟着删了）；两种语言的键一样。
-#[test]
-fn old_page_messages_match_the_manifest() {
-    let zh: Map<String, Value> =
-        serde_json::from_str(include_str!("../messages/zh-CN.json")).unwrap();
-    let en: Map<String, Value> = serde_json::from_str(include_str!("../messages/en.json")).unwrap();
-    let manifest = manifest();
-    let mut expect = vec![
-        ("plugin_cs2_name".to_string(), manifest.name.clone()),
-        (
-            "plugin_cs2_description".to_string(),
-            manifest.description.clone(),
-        ),
-    ];
-    for e in &manifest.events {
-        let name = e.name.trim_start_matches("cs2.");
-        expect.push((format!("plugin_cs2_event_{name}"), e.label.clone()));
-    }
-    for (key, text) in expect {
+/// 首页、两种卡片经插件桥读得到（`resources/read`）：是 MCP App，内容就是嵌了翻译的 HTML；不连外网，没有 CSP 声明。
+#[tokio::test]
+async fn the_pages_are_served_as_apps() {
+    let rig = rig().await;
+    for (uri, app) in [
+        (cs2::HOME_PAGE, cs2::HOME_APP),
+        (cs2::BOMB_CARD, cs2::BOMB_APP),
+        (cs2::MATCH_CARD, cs2::MATCH_APP),
+    ] {
+        let resource = rig.host.read_resource(uri).await.unwrap();
         assert_eq!(
-            zh.get(&key).and_then(Value::as_str),
-            Some(text.as_str()),
-            "{key}"
+            resource.mime_type.as_deref(),
+            Some(kotone_plugin::sdk::APP_MIME),
+            "{uri}"
         );
-        assert!(
-            en.get(&key)
-                .and_then(Value::as_str)
-                .is_some_and(|t| !t.is_empty()),
-            "en {key}"
-        );
-    }
-    for key in zh.keys() {
-        assert!(
-            key.starts_with("plugin_cs2_"),
-            "插件的文案要以 plugin_cs2_ 开头：{key}"
-        );
-        assert!(!key.starts_with("plugin_cs2_push_"), "推送删了：{key}");
-        assert!(en.contains_key(key), "en 缺 {key}");
-    }
-    for key in en.keys() {
-        assert!(zh.contains_key(key), "zh-CN 缺 {key}");
+        assert_eq!(resource.text, cs2::app_html(app), "{uri}");
+        assert!(resource.meta.is_none(), "{uri}");
     }
 }
 
@@ -525,6 +629,7 @@ async fn posts_become_events_state_and_tool_answers() {
     let short: Value = serde_json::from_str(&her.text).unwrap();
     assert_eq!(short["status"], "no_data");
     assert_eq!(short["text"], "CS2 没开");
+    assert_eq!(her.structured, None, "没在打：只回字，没有卡片");
 
     // 令牌不对：403、什么都不报
     let mut bad = fixture("warmup");
@@ -591,7 +696,11 @@ async fn posts_become_events_state_and_tool_answers() {
         .call_tool(cs2::TOOL_STATE, json!({}))
         .await
         .unwrap();
-    let short: Value = serde_json::from_str(&her.text).unwrap();
+    // 在打：第一行是“这一局”卡片的一句摘要（悬浮窗只显示它，第 4 步 7b 审查），下一行是给她的那份
+    let (summary, rest) = her.text.split_once('\n').unwrap();
+    assert_eq!(summary, "荒漠迷城 我们 3 : 4 对面 · 第 8 回合");
+    assert!(summary.chars().count() <= 40);
+    let short: Value = serde_json::from_str(rest).unwrap();
     assert_eq!(short["status"], "ok");
     assert_eq!(short["score"], "我们 3 : 4 对面");
     assert!(short["bomb"]
@@ -616,6 +725,15 @@ async fn posts_become_events_state_and_tool_answers() {
         .as_str()
         .unwrap()
         .starts_with("de_mirage-"));
+    // 打完了：卡片的摘要写赢了还是输了
+    let her = rig
+        .host
+        .call_tool(cs2::TOOL_STATE, json!({}))
+        .await
+        .unwrap();
+    let (summary, _) = her.text.split_once('\n').unwrap();
+    assert_eq!(summary, "荒漠迷城 我们 13 : 9 对面 · 赢了");
+    assert_eq!(her.structured.unwrap()["over"], true);
     let status = call(&rig, cs2::TOOL_STATUS, json!({})).await;
     assert_eq!(status["connected"], true);
     assert_eq!(status["listening"], rig.port);
@@ -907,6 +1025,13 @@ async fn the_data_switch_is_honoured_all_the_way() {
         assert_eq!(out["status"], "disabled", "{tool}");
         assert_eq!(out["text"], cs2::plugin::SWITCH_OFF_REASON, "{tool}");
     }
+    // 关着：`cs2.state` 只回字，没有“这一局”卡片
+    let her = rig
+        .host
+        .call_tool(cs2::TOOL_STATE, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(her.structured, None);
     // 端口还没关的这一会儿收到的：丢掉，不发事件
     if let Ok(mut stream) = tokio::net::TcpStream::connect(("127.0.0.1", rig.port)).await {
         let body = fixture("warmup").to_string();

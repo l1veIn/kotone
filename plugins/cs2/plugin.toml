@@ -8,10 +8,9 @@
 # 炸弹在哪只有观战时才有），插件只说这些事实。
 #
 # 7a（后端）：工具 cs2.*、事件、状态表、设置、升级，以前的五条推送拆成事件 + 自带的自动化（automations/*.luau，文案写在那里）。
-# 7b（界面）：插件页、卡片做成 MCP App（[[pages]]、[[cards]]，app/）；这一期页面和卡片还是外壳里的 Svelte（plugins/cs2/ui/，
-# src/lib.rs 的 SHELL_PAGES），自带的自动化放的卡片地址 ui://cs2/cards/* 由外壳照 ui/index.ts 显示成旧的卡片。
-# 给玩家看的字的英文在 messages/bridge/en.json（清单、自动化里写的中文就是键；messages/<语言>.json 还是外壳 Svelte 页面的
-# plugin_cs2_*，7b 换掉）。
+# 7b（界面）：首页、两种卡片做成插件自己的 MCP App（下面的 [[pages]]、[[cards]]，文件在 app/），换掉了以前外壳里的 Svelte 页面；
+# 以前的地址由宿主照 src/lib.rs 的 OLD_PAGES 改过来。插件开关在「插件」的卡片上，“写入游戏的配置文件”是下面声明的设置。
+# 给玩家看的字的英文在 messages/en.json（清单、页面、卡片、自动化里写的中文就是键）。
 manifest_version = 2
 kotone = ">=0.2"
 bridge_api = 1
@@ -32,6 +31,7 @@ description = "CS2 这一局现在的样子：地图、模式、阶段（热身 
 effect = "read"
 visible_to = ["companion", "automation", "external", "page"]
 input_schema = { type = "object", properties = {}, additionalProperties = false }
+result_card = "ui://cs2/cards/match"   # 在打的时候结果带“这一局”卡片（没在打时只回字，没有卡片）
 
 [[tools]]
 name = "cs2.rounds"
@@ -138,6 +138,25 @@ schema = { type = "object", properties = { matchId = { type = "string", descript
 # connected = false。收数据的端口开不了、cfg 写不进去时数据源 gsi 报不可用，表里清空。
 [state]
 schema = { type = "object", properties = { connected = { type = "boolean", description = "收到 CS2 的数据了（30 秒收不到算断了）" }, phase = { type = "string", description = "游戏报的阶段：menu（主菜单）/ warmup（热身）/ live（对局中）/ intermission（半场换边）/ gameover（结算）" }, roundPhase = { type = "string", description = "这一回合：freezetime（冻结时间）/ live / over（回合结束了）" }, matchId = { type = "string", description = "这一张图的编号（<地图>-<开始的毫秒>）" }, map = { type = "string", description = "地图（游戏里的名字，例如 de_mirage）" }, mapName = { type = "string", description = "地图的中文名（不认得的为空）" }, mode = { type = "string", description = "模式（游戏里的名字，例如 competitive）" }, modeName = { type = "string", description = "模式的中文名（不认得的为空）" }, ctScore = { type = "integer", description = "CT 的比分" }, tScore = { type = "integer", description = "T 的比分" }, over = { type = "boolean", description = "这张图打完了" }, round = { type = "integer", description = "正在打第几回合（从 1 数；刚连上、还在热身时没有）" }, myTeam = { type = "string", description = "你在哪边：CT / T（不知道时没有）" }, myScore = { type = "integer", description = "你这边的比分（不知道你在哪边时没有）" }, enemyScore = { type = "integer", description = "对面的比分（不知道你在哪边时没有）" }, me = { type = "object", description = "你自己这一刻（只在看的是自己时更新）", properties = { health = { type = "integer", description = "血量" }, armor = { type = "integer", description = "护甲" }, helmet = { type = "boolean", description = "有没有头盔" }, money = { type = "integer", description = "钱" }, roundKills = { type = "integer", description = "这回合的击杀" }, equipValue = { type = "integer", description = "身上装备值多少钱" } } }, stats = { type = "object", description = "你这张图的数据", properties = { kills = { type = "integer", description = "击杀" }, deaths = { type = "integer", description = "死亡" }, assists = { type = "integer", description = "助攻" }, mvps = { type = "integer", description = "MVP 次数" }, score = { type = "integer", description = "得分" } } }, bomb = { type = "object", description = "这一回合的炸弹（下包倒数卡片的数据；新的一回合开始时去掉）", properties = { matchId = { type = "string", description = "这一张图的编号" }, round = { type = "integer", description = "第几回合" }, state = { type = "string", description = "planted（下了）/ defused（拆了）/ exploded（炸了）/ over（回合结束了还没炸）" }, plantedAtMs = { type = "integer", description = "Kotone 收到“下了”的时间（Unix 时间，毫秒）" }, explodesAtMs = { type = "integer", description = "约什么时候爆炸（Unix 时间，毫秒；观战时照游戏给的倒数改）" }, endedAtMs = { type = "integer", description = "拆了、炸了、回合结束的时间（Unix 时间，毫秒）" }, map = { type = "string", description = "地图（游戏里的名字）" }, mapName = { type = "string", description = "地图的中文名（不认得的为空）" } } } } }
+
+# 首页（第 4 步 7b，ADR 066 的 MCP App，换掉了原来外壳里的 Svelte 页面）：收没收到数据、这一局（比分、回合、你的数据、炸弹倒数）、
+# 上一张图、游戏的配置文件（写在哪、写没写上、开关）。不要数据开关：“收 CS2 的数据”关着时也打得开（写着关着、配置文件照旧能管）。
+# 以前的地址 ui://kotone/cs2/home（她的 ui.open、热键里记着的）由宿主改到这里（src/lib.rs 的 OLD_PAGES）
+[[pages]]
+uri = "ui://cs2/home"
+title = "CS2"
+
+# 两种卡片（ADR 068：原来 bomb / match-end 推送的卡片，照旧的样子画）：自带的自动化“下包倒数”“比赛结束”放；她调 cs2.state、
+# 在打的时候聊天里也出“这一局”这一张（以前的 ui://kotone/cs2/match）
+[[cards]]
+uri = "ui://cs2/cards/bomb"
+title = "下包倒数"
+description = "这一回合的炸弹：从下包那一刻倒数，拆了、炸了、回合结束时原地更新"
+
+[[cards]]
+uri = "ui://cs2/cards/match"
+title = "这一局"
+description = "一张图的比分、回合、你的数据；打完时写赢了还是输了"
 
 # 往 Kotone 以外写的东西（ADR 068）：卸载时调 cleanup
 [declares]

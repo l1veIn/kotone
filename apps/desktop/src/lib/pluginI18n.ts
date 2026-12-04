@@ -63,12 +63,13 @@ export function localizePlugins(list: PluginInfo[], locale: string = currentLoca
   for (const plugin of list) {
     // 走插件桥的内置插件（游戏库，ADR 069 第 4 期）：翻译在 `bridge.i18n`（插件自己的 messages/，和第三方的一个样子），
     // 名字、说明、页面标题照同一套换
-    const bridge = (plugin as { bridge?: { i18n?: PluginMessages | null; pages?: { title: string }[]; tools?: { title: string }[] } }).bridge;
+    const bridge = (plugin as { bridge?: { i18n?: PluginMessages | null; pages?: { title: string }[]; cards?: { title: string }[]; tools?: { title: string }[] } }).bridge;
     if (bridge?.i18n && Object.keys(bridge.i18n.messages ?? {}).length) {
       const t = (text: string) => thirdPartyText(bridge.i18n, text, locale);
       plugin.manifest.name = t(plugin.manifest.name);
       plugin.manifest.description = t(plugin.manifest.description);
       for (const page of bridge.pages ?? []) page.title = t(page.title);
+      for (const card of bridge.cards ?? []) card.title = t(card.title);
       // 工具的名字（聊天里工具那一行、后台的事、「设置 → 权限」找不到中文名时用，pluginUi.pluginToolLabel）
       for (const tool of bridge.tools ?? []) tool.title = t(tool.title);
       // 事件的名字（自动化的触发选择、触发说明里的“游戏关了”，后端 `plugins_list` 给走桥插件的清单带上的 `events`）

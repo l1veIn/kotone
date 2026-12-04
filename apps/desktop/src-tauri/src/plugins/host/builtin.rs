@@ -134,8 +134,8 @@ pub const BUILTINS: &[Builtin] = &[
         automations: kotone_plugin_cs2::AUTOMATIONS,
         messages: kotone_plugin_cs2::MESSAGES,
         skills: kotone_plugin_cs2::SKILLS,
-        // 页面还在外壳里（[`SHELL_PAGES`]，7b 搬进插件时改记这里）
-        old_pages: &[],
+        // 首页、“这一局”“下包倒数”第 4 步 7b 搬进插件（MCP App）：以前外壳里的三个地址 → 首页、两种卡片
+        old_pages: kotone_plugin_cs2::OLD_PAGES,
         // 以前的 cs2.* 没有数据开关（老工具说明没写 needs）。7a 审查：新加的“收 CS2 的数据”照开关做到底——关着时这一局的
         // 两个工具她、自动化、外部 Agent 的清单里没有，调了回“数据开关关着”（插件自己也照开关回同样的意思）；只给页面的
         // status / cfg 不要它（页面上照旧看得到 cfg 的开关）
@@ -419,22 +419,67 @@ pub const BUILTINS: &[Builtin] = &[
     },
 ];
 
-/// 搬上插件桥、界面还没搬进插件的那一期还在外壳里（Svelte，`plugins/<id>/ui/`）的页面：（插件 id，[（地址，标题，要哪些数据开关
-/// 开着）]）。她的 `ui.open`、“打开页面”的热键、插件页照旧打得开：合成的老清单里照列（[`BridgePlugin::new`]）。第 4 步 7a CS2
-/// 用（和 5a 原神的首页一样，5b 删过的那一格；这里只给还要它的插件写一行，不给每个内置插件加一格）。7b CS2 的界面搬进插件时整张
-/// 表删掉，旧地址改记 [`Builtin::old_pages`]。
-const SHELL_PAGES: &[(&str, &[ShellPage])] =
-    &[(kotone_plugin_cs2::ID, kotone_plugin_cs2::SHELL_PAGES)];
+/// 内置插件清单里写了结果卡片的工具（`[[tools]] result_card`，第 4 步 7b 审查：插件标准的一格，以前是外壳里一张表）→ 卡片地址。
+/// 老表的 `page` 照它写（界面找“哪个工具开的这张卡片”），结果照它带上卡片（[`with_result_card`]）。
+pub fn result_card(tool: &str) -> Option<&'static str> {
+    static CARDS: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    CARDS
+        .get_or_init(|| {
+            BUILTINS
+                .iter()
+                .flat_map(|b| parse(b).tools)
+                .filter_map(|t| Some((t.name, t.result_card?)))
+                .collect()
+        })
+        .get(tool)
+        .map(String::as_str)
+}
 
-/// 外壳里的一个页面：（地址，标题，要哪些数据开关开着）。
-type ShellPage = (&'static str, &'static str, &'static [&'static str]);
+/// 结果带上这个工具的结果卡片（[`result_card`]）：这一次带了结构化结果（卡片的数据）才带——带不带由插件每次自己定，没在打时
+/// CS2 只回字。没有结果卡片的工具原样。
+fn with_result_card(tool: &str, mut out: ToolResult) -> ToolResult {
+    if let Some(card) = result_card(tool) {
+        if out.structured_content.is_some() {
+            out.ui = Some(kotone_plugin_api::UiRef {
+                uri: card.to_string(),
+                params: Value::Null,
+            });
+        }
+    }
+    out
+}
 
-/// 这个插件还在外壳里的页面（[`SHELL_PAGES`]）。
-fn shell_pages(plugin: &str) -> &'static [ShellPage] {
-    SHELL_PAGES
-        .iter()
-        .find(|(id, _)| *id == plugin)
-        .map_or(&[], |(_, pages)| *pages)
+/// 走插件桥的内置插件的一张卡片（清单 `[[cards]]`）：（插件名，插件的第一个整页 `[[pages]]`，没有时 None）；不是卡片时 None。
+/// 卡片只在聊天里显示：`ui.open`、热键打开它时照这个说清楚（第 4 步 7b 审查），对外（工具服务）不带它（外部宿主读不到）。
+pub fn card_of(uri: &str) -> Option<(String, Option<String>)> {
+    BUILTINS.iter().find_map(|b| {
+        let manifest = parse(b);
+        manifest.cards.iter().find(|c| c.uri == uri)?;
+        Some((manifest.name, manifest.pages.first().map(|p| p.uri.clone())))
+    })
+}
+
+/// 工具服务（外部 Agent、MCP）里的一个工具不带内置插件的卡片（`_meta.ui.resourceUri`）：插件桥的页面、卡片不进工具服务的
+/// `resources/list`，外部宿主读不到（`resources/read` 回“没有资源”），带了只会让它去读一个读不到的东西（第 4 步 7b 审查：
+/// 结果卡片只在 Kotone 里显示）。
+pub fn without_cards_for_outside(mut spec: Value) -> Value {
+    let card = spec["_meta"]["ui"]["resourceUri"]
+        .as_str()
+        .is_some_and(|uri| card_of(uri).is_some());
+    if card {
+        if let Some(ui) = spec["_meta"]["ui"].as_object_mut() {
+            ui.remove("resourceUri");
+        }
+    }
+    spec
+}
+
+/// 给工具服务的结果不带内置插件的卡片（同 [`without_cards_for_outside`]；结构化结果照给）。
+pub fn result_for_outside(mut out: ToolResult) -> ToolResult {
+    if out.ui.as_ref().is_some_and(|ui| card_of(&ui.uri).is_some()) {
+        out.ui = None;
+    }
+    out
 }
 
 /// 这个工具会经玩家的 AI 连接把东西发给服务商（某个内置插件的 [`Builtin::data_egress`]）：影响分级至少算对外。授权对话框照它
@@ -577,8 +622,8 @@ pub fn find(plugin: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|b| parse(b).id == plugin)
 }
 
-/// 插件页要的、走插件桥的内置插件多出来的那些（`plugins_list` 的 `bridge`）：翻译、清单里的页面（MCP App），和它是不是
-/// 声明了游戏信号的那个（游戏库：侧栏「游戏列表」显示它的页面，ADR 069 第 4 期）；页面搬进插件以前的旧地址（[`Builtin::old_pages`]，
+/// 插件页要的、走插件桥的内置插件多出来的那些（`plugins_list` 的 `bridge`）：翻译、清单里的页面（MCP App）和卡片（第 4 步 7b：
+/// 她调工具的结果用插件的卡片显示时，卡片头上一行写它的名字，[`result_card`]），和它是不是声明了游戏信号的那个（游戏库：侧栏「游戏列表」显示它的页面，ADR 069 第 4 期）；页面搬进插件以前的旧地址（[`Builtin::old_pages`]，
 /// 没有就不写）。
 pub fn describe(builtin: &Builtin) -> Value {
     let manifest = parse(builtin);
@@ -586,6 +631,7 @@ pub fn describe(builtin: &Builtin) -> Value {
     let mut out = json!({
         "i18n": i18n(builtin),
         "pages": manifest.pages.iter().map(|p| json!({"uri": p.uri, "title": p.title})).collect::<Vec<_>>(),
+        "cards": manifest.cards.iter().map(|c| json!({"uri": c.uri, "title": c.title})).collect::<Vec<_>>(),
         "library": library,
         // 工具的显示名（清单 `[[tools]] title`）：界面找不到中文名时用（聊天里工具那一行、后台的事、「设置 → 权限」）
         "tools": manifest.tools.iter().filter_map(|t| t.title.as_ref().map(|title| json!({"name": t.name, "title": title}))).collect::<Vec<_>>(),
@@ -688,12 +734,8 @@ impl BridgePlugin {
                 "body": n.body,
                 "links": n.links,
             })).collect::<Vec<_>>(),
-            // 页面是插件自己的 MCP App（`describe` 的 `pages`），老表里不列；还在外壳里的（[`SHELL_PAGES`]，第 4 步 7a 的 CS2）照列
-            "pages": shell_pages(&bridge.id).iter().map(|(uri, title, needs)| json!({
-                "uri": uri,
-                "title": title,
-                "needs": needs,
-            })).collect::<Vec<_>>(),
+            // 页面都是插件自己的 MCP App（`describe` 的 `pages`），老表里不列（外壳里的页面第 4 步 7b 删完了：最后是 CS2 的）
+            "pages": [],
         }))
         .expect("合成的清单字段都对");
         // 谁都不给的工具（`visible_to = []`，例如宿主自己问的热词）不进老表
@@ -731,7 +773,7 @@ impl BridgePlugin {
 }
 
 /// 新清单的一个工具 → 老的工具说明：给她、自动化、外部 Agent 任何一个的算“给模型”（老表的总闸；具体给谁照 [`Audiences`]
-/// 再分），给页面的算“给页面”；副作用标记照 [`Builtin::side_effects`]。
+/// 再分），给页面的算“给页面”；副作用标记照 [`Builtin::side_effects`]；结果卡片照清单的 `result_card`（[`result_card`]）。
 fn tool_spec(builtin: &Builtin, tool: &kotone_plugin::manifest::Tool) -> ToolSpec {
     let effects = builtin
         .side_effects
@@ -751,6 +793,9 @@ fn tool_spec(builtin: &Builtin, tool: &kotone_plugin::manifest::Tool) -> ToolSpe
     }
     if !builtin.background_only.contains(&tool.name.as_str()) {
         spec = spec.instant();
+    }
+    if let Some(card) = &tool.result_card {
+        spec = spec.page(card);
     }
     let mut visibility = Vec::new();
     if tool.visible_to.iter().any(|a| {
@@ -802,7 +847,7 @@ pub(crate) async fn call_on(
         }
     }
     match called {
-        Ok(outcome) => to_result(outcome),
+        Ok(outcome) => to_result(outcome).map(|out| with_result_card(tool, out)),
         Err(CallError::NotRunning { status, .. }) => Err(format!(
             "「{name}」{}（{status:?}）",
             kotone_plugin::host::NOT_RUNNING
