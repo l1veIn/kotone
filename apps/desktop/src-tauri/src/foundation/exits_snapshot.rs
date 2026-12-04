@@ -27,6 +27,7 @@
 //! 第 4 步 6a：同传搬上插件桥，她多了“听”的六个，页面的三个按钮改名、只给页面（[`as_before_068_6a`]）。
 //! 第 4 步 6b：她的后台多了地基的 `card`，她的清单里没有 `interpreter.show` 了，页面的按钮换成首页的两个（[`as_before_068_6b`]）。
 //! 第 4 步 6c：删了 `interpreter.show`，她的一对“耳朵”工具并成地基的 `hearing.listen_app`（[`as_before_068_6c`]）。
+//! 第 4 步 7a：CS2 搬上插件桥，只给页面的两个不再列给外部 Agent 和程序，`cs2.state` 没有结果页面了（[`as_before_068_7a`]）。
 //! 快照只在登记前生成过一次，不重新生成：出口以后再变，就在这里写明变了什么。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1030,6 +1031,71 @@ fn as_before_068_6b(mut current: Value, before: &Value) -> Value {
     current
 }
 
+/// 第 4 步 7a（ADR 068）有意的变化：CS2 搬上插件桥。她的清单、外部 Agent 的列表、程序里的 `cs2.state` / `cs2.rounds` 名字、
+/// 说明、参数、副作用（没有）、马上返回、给谁都和以前一样，位置也一样（CS2 排在内置表最前面：照旧在 LoL 后面）。两处不同，先查
+/// 是这个样子，再照快照放回去：
+/// - 只给 CS2 页面的 `cs2.status` / `cs2.cfg`（清单 `visible_to = ["page"]`）：和别的走插件桥的内置插件只给页面的工具一样，外部
+///   Agent 的列表、程序里都没有了（以前老表把它们列给工具服务、标 `_meta.ui.visibility = ["app"]`，程序里调了被拒“只给插件的页面
+///   用”；页面照旧经外壳调它们）。
+/// - 外部 Agent 列的 `cs2.state` 以前带 `_meta.ui.resourceUri = ui://kotone/cs2/match`（结果用外壳的“这一局”页面显示）：新清单的
+///   工具没有这一格（内置插件的工具 7b 跟着页面一起做），没有了。
+fn as_before_068_7a(mut current: Value, before: &Value) -> Value {
+    const STATE: &str = "cs2.state";
+    const PAGE: &str = "ui://kotone/cs2/match";
+    let manifest = kotone_plugin::Manifest::from_toml(kotone_plugin_cs2::MANIFEST).unwrap();
+    let page_only: Vec<String> = manifest
+        .tools
+        .iter()
+        .filter(|t| t.visible_to == [kotone_plugin::manifest::Audience::Page])
+        .map(|t| t.name.clone())
+        .collect();
+    assert_eq!(page_only, ["cs2.status", "cs2.cfg"]);
+    for exit in ["companion", "external"] {
+        let list = current[exit].as_array_mut().unwrap();
+        for name in &page_only {
+            assert!(
+                list.iter().all(|t| t["name"] != name.as_str()),
+                "{name} 只给页面，{exit} 里不该有"
+            );
+        }
+        // 卸载时宿主调的 cleanup 谁都不给
+        assert!(list.iter().all(|t| t["name"] != "cs2.cleanup"), "{exit}");
+    }
+    let external = current["external"].as_array_mut().unwrap();
+    let at = position(external, STATE);
+    assert_eq!(
+        external[at]["_meta"]["ui"],
+        json!({"visibility": ["model", "app"]}),
+        "7a 的 cs2.state 没有结果页面"
+    );
+    external[at]["_meta"]["ui"]["resourceUri"] = json!(PAGE);
+    // 只给页面的两个照快照放回以前的位置（`cs2.rounds` 后面）
+    let old_list = before["external"].as_array().unwrap();
+    let after = position(external, "cs2.rounds") + 1;
+    for (offset, name) in page_only.iter().enumerate() {
+        let mut old = old_list[position(old_list, name)].clone();
+        // 快照以后（058 第 3 期）外部 Agent 的每一项多了影响分级，后面 [`without_new_state`] 照副作用标记查了再拿掉
+        assert_eq!(old["sideEffects"], json!([]), "{name}");
+        old["effect"] = json!(kotone_core::catalog::effect_of::<&str>(&[]).as_str());
+        external.insert(after + offset, old);
+    }
+    let programs = current["automation"].as_object_mut().unwrap();
+    for name in &page_only {
+        assert!(
+            !programs.contains_key(name),
+            "{name} 只给页面，程序里不该有"
+        );
+        let old = before["automation"][name].clone();
+        assert!(
+            old.to_string().contains("只给插件的页面用"),
+            "{name}：以前程序里也调不了"
+        );
+        programs.insert(name.clone(), old);
+    }
+    assert!(!programs.contains_key("cs2.cleanup"));
+    current
+}
+
 /// 第 4 步 4a（ADR 068）有意的变化：网易云音乐搬上插件桥，她放歌的工具 `music` 改名 `music.player`（`kotone_core::upgrade::
 /// RENAMED_TOOLS`，参数一样）。别的都不变：她的清单（「游戏」组、主会话拿、能绑热键、结果不可信、副作用 `plays-media`）、外部
 /// Agent 的列表（副作用、参数、说明、结果）、程序里能调；音乐页的 `music.*` 名字、副作用（没有）、只给页面都和以前一样。这里
@@ -1857,7 +1923,10 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
     let current = as_before_068_4a(
         as_before_068_6a(
-            as_before_068_6b(as_before_068_6c(current, &before), &before),
+            as_before_068_6b(
+                as_before_068_6c(as_before_068_7a(current, &before), &before),
+                &before,
+            ),
             &before,
         ),
         &before,

@@ -1099,10 +1099,11 @@ mod tests {
     fn builtin_plugins_on_the_new_host() {
         let plugins = builtin_plugins();
         let ids: Vec<&str> = plugins.iter().map(|(m, _)| m.id.as_str()).collect();
-        // 第 4 步 3b：游戏语音（ADR 068）也迁过来了；4a：网易云音乐；5a：原神；6a：同传
+        // 第 4 步 3b：游戏语音（ADR 068）也迁过来了；4a：网易云音乐；5a：原神；6a：同传；7a：CS2（排在最前面：插件页的顺序照旧）
         assert_eq!(
             ids,
             [
+                "cs2",
                 "game-library",
                 "voice-input",
                 "game-voice",

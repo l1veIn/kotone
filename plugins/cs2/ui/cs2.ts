@@ -1,13 +1,19 @@
 // CS2 插件（ADR 036 D9、ADR 047 第 3 期）的界面数据：后端 plugins/cs2/src/lib.rs、engine.rs。
 // 页面调 `cs2.status`（收数据和配置文件的情况 + 这一局）、`cs2.cfg`（写不写游戏的配置文件），都只给页面用；
-// 她用 `cs2.state`（结果的 structuredContent 就是这里的 MatchView，用 `ui://kotone/cs2/match` 显示）。
-import { pluginCall } from "$lib/plugins";
+// 她用 `cs2.state`（在打时结果的 structuredContent 就是这里的 MatchView）。
+// 第 4 步 7a 起走插件桥：工具的 content 是一段字，页面要的对象在 structuredContent；插件关着时宿主不调（页面只在开着时读）。
+// 以前推送的两种卡片成了自带的自动化放的卡片（`ui://cs2/cards/bomb`、`ui://cs2/cards/match`，数据和以前一样），7a 还用这里的
+// Svelte 卡片显示（index.ts）。这一页和卡片第 4 步 7b 搬进插件（MCP App）时整个删掉。
+import { pluginCall, type PluginToolResult } from "$lib/plugins";
 import { getLocale } from "$lib/paraglide/runtime.js";
 
 export const PLUGIN_ID = "cs2";
 export const PAGE_CS2_HOME = "ui://kotone/cs2/home";
 export const PAGE_CS2_MATCH = "ui://kotone/cs2/match";
 export const PAGE_CS2_BOMB = "ui://kotone/cs2/bomb";
+/** 自带的自动化“下包倒数”“比赛结束”放的卡片（automations/bomb-countdown.luau、match-end.luau）。 */
+export const CARD_CS2_BOMB = "ui://cs2/cards/bomb";
+export const CARD_CS2_MATCH = "ui://cs2/cards/match";
 
 export type Side = "CT" | "T";
 
@@ -81,17 +87,21 @@ export interface Cs2Status {
   match: MatchView;
 }
 
+/** 工具回的对象：走插件桥的在 structuredContent，没有时看 content（宿主回的“关着”）。 */
+function answer(result: PluginToolResult): (Cs2Status & { status?: string; text?: string }) | null {
+  const value = result.structuredContent ?? result.content;
+  return value && typeof value === "object" ? (value as Cs2Status & { status?: string; text?: string }) : null;
+}
+
 export async function cs2Status(): Promise<Cs2Status | null> {
-  const result = await pluginCall(PLUGIN_ID, "cs2.status");
-  const content = result.content as (Cs2Status & { status?: string; text?: string }) | null;
+  const content = answer(await pluginCall(PLUGIN_ID, "cs2.status"));
   if (content?.status === "disabled") return null;
   if (!content?.cfg) throw new Error(content?.text ?? "cs2.status");
   return content;
 }
 
 export async function setWriteCfg(write: boolean): Promise<Cs2Status> {
-  const result = await pluginCall(PLUGIN_ID, "cs2.cfg", { write });
-  const content = result.content as (Cs2Status & { status?: string; text?: string }) | null;
+  const content = answer(await pluginCall(PLUGIN_ID, "cs2.cfg", { write }));
   if (content?.status !== "ok") throw new Error(content?.text ?? "cs2.cfg");
   return content;
 }

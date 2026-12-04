@@ -2059,6 +2059,8 @@ mod builtin_tests;
 #[cfg(test)]
 mod computer_record;
 #[cfg(test)]
+mod cs2_tests;
+#[cfg(test)]
 mod game_voice_tests;
 #[cfg(test)]
 mod genshin_tests;

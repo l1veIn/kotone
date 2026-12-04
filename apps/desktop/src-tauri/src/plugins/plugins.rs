@@ -47,8 +47,8 @@ pub fn registry() -> &'static [Arc<dyn Plugin>] {
     static PLUGINS: OnceLock<Vec<Arc<dyn Plugin>>> = OnceLock::new();
     PLUGINS.get_or_init(|| {
         vec![
+            // CS2 第 4 步 7a 搬上了插件桥（`host::builtin`）
             Arc::new(kotone_plugin_lol::LolPlugin::new()) as Arc<dyn Plugin>,
-            Arc::new(kotone_plugin_cs2::Cs2Plugin::new()),
         ]
     })
 }
@@ -1355,18 +1355,34 @@ mod tests {
     /// 队友、比赛结束）喂给 CS2 插件的引擎，它报的事经宿主（[`game_event_of`]）发到总线上，自动化的触发从总线上收，和不经总线
     /// 直接交给 `Triggers` 的一样；一件都没丢、没被限流。事件名用插件自己的常量（本体的代码里不写插件登记的事件名）。以前经游戏
     /// 中心合成阶段（`Hub`，ADR 069 第 4 期删了）：引擎报的阶段（`Action::Observe`）没人收了，`game.started` / “每局一次”的
-    /// `game.match_started` 不再发生，那条触发删了。
+    /// `game.match_started` 不再发生，那条触发删了。第 4 步 7a CS2 搬上插件桥：引擎只报事件（推送拆成了自带的自动化，`Action`
+    /// 没有了），这里直接拿它报的事件（以前从 `Action::Event` 里挑），别的照旧。
     #[test]
     fn recorded_cs2_frames_fire_the_same_automations_through_the_bus() {
         use kotone_core::bus::{Bus, Event, Filter};
         use kotone_plugin_cs2::engine::{
-            Action, Engine, EV_BOMB_PLANTED, EV_MATCH_ENDED, EV_MY_DEATH, GAME,
+            Engine, EV_BOMB_PLANTED, EV_MATCH_ENDED, EV_MY_DEATH, GAME,
         };
         use kotone_script::triggers::{validate_trigger, Armed, EventTrigger, Fire, Triggers};
 
-        let catalog = Arc::new(crate::foundation::bus::event_catalog(
-            &kotone_core::settings::Settings::default(),
-        ));
+        // 第 4 步 7a：CS2 的事件由插件桥登记（以前在老插件表的清单里）。照启动时那样装上内置插件（不启动），它们登记的事件
+        // 并进目录（和启动以后 `event_catalog` 看的同一份）
+        let home = tempfile::tempdir().unwrap();
+        let host = kotone_plugin::host::PluginHost::with_runtime(
+            kotone_plugin::host::HostConfig::new(home.path(), "0.2.0-test"),
+            Arc::new(kotone_plugin::host::NoServices),
+            Arc::new(Bus::default()),
+            tauri::async_runtime::handle().inner().clone(),
+        );
+        for (manifest, launch) in crate::plugins::host::builtin::launches() {
+            host.add(manifest, launch).unwrap();
+        }
+        let settings = kotone_core::settings::Settings::default();
+        let mut catalog = crate::foundation::bus::event_catalog(&settings);
+        for entry in crate::plugins::host::catalog_entries_in(&host, &settings) {
+            let _ = catalog.add(entry);
+        }
+        let catalog = Arc::new(catalog);
         let trigger = |value: Value| -> EventTrigger {
             validate_trigger(&serde_json::from_value(value).unwrap(), &catalog).unwrap()
         };
@@ -1407,10 +1423,8 @@ mod tests {
             let post: Value = serde_json::from_str(&text).unwrap();
             let at = 1_000 + 60_000 * n as u64;
             let mut frame = Vec::new();
-            for action in engine.feed(kotone_plugin_cs2::gsi::parse(&post), at) {
-                if let Action::Event { kind, data } = action {
-                    frame.push(game_event_of(GAME, GAME, kind, data, None, at));
-                }
+            for event in engine.feed(kotone_plugin_cs2::gsi::parse(&post), at) {
+                frame.push(game_event_of(GAME, GAME, event.kind, event.data, None, at));
             }
             frames.push(frame);
         }
@@ -1456,6 +1470,7 @@ mod tests {
             total += want.len();
         }
         assert!(total >= 3, "这几帧确实触发了好几条自动化：{total}");
+        tauri::async_runtime::block_on(host.shutdown());
     }
 
     /// 内置插件的「插件信息」（ADR 049 D7）：作者 Kotone、仓库指向 l1veIn/kotone 里这个插件的目录、MIT、版本是 Kotone 的；

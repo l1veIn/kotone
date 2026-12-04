@@ -10,13 +10,14 @@
  * 首页和“她对队友说了”的卡片，驱动、默认麦克风是模拟的；页面上的“说一句”经地基的入口 `game_voice.say`。网易云音乐（第 4 步 4b
  * 起也走插件桥，默认开）照 plugins/music/ui/mock.ts：音乐页、侧栏的小播放条、“登录过期”卡片，网易云和播放器是模拟的。原神（第 4 步 5a
  * 起也走插件桥，默认关）照 plugins/genshin/ui/mock.ts：首页和“BetterGI 任务进度”的卡片（5b 起是插件自己的 MCP App），BetterGI 是模拟的。
+ * CS2（第 4 步 7a 起也走插件桥，默认开）照 plugins/cs2/ui/mock.ts：首页和卡片还是外壳里的 Svelte（7b 搬进插件），cfg 目录是假的。
  */
 import lolZh from "../../../../../plugins/lol/messages/zh-CN.json";
 import type { PluginInfo, PluginManifest, PluginToolResult, PluginVisibility } from "../plugins";
 import type { GrantChange, PluginGrants } from "../pluginGrants";
 import { getSettings, updateSettings } from "./browserMock";
 import { remoteCall, remotePage, remotePlugins } from "./mcpServersMock";
-import { cs2Call, cs2Manifest, cs2Tools } from "$plugins/cs2/ui/mock";
+import { cs2Bridge, cs2Call, cs2Manifest, cs2SettingsForm, cs2Tools } from "$plugins/cs2/ui/mock";
 import { GENSHIN_PAGES, genshinBridge, genshinCall, genshinManifest, genshinSettingsForm, genshinTools } from "$plugins/genshin/ui/mock";
 import { GAME_LIBRARY_PAGE, gameLibraryBridge, gameLibraryCall, gameLibraryManifest, gameLibraryTools } from "$plugins/game-library/ui/mock";
 import {
@@ -204,6 +205,8 @@ const BRIDGED: Record<string, {
     call: async (tool, args) => gameVoiceCall(tool, args, (await getSettings()).plugins?.[gameVoiceManifest.id]?.settings ?? {}),
   },
   [musicManifest.id]: { manifest: musicManifest, bridge: musicBridge, call: musicCall, settingsForm: musicSettingsForm },
+  // CS2（第 4 步 7a 起走插件桥；首页、卡片 7b 才搬进插件，还是外壳里的 Svelte）
+  [cs2Manifest.id]: { manifest: cs2Manifest, bridge: cs2Bridge, call: cs2Call, settingsForm: cs2SettingsForm },
   // 原神（第 4 步 5a 起走插件桥；5b 起首页、卡片都是插件自己的 MCP App）
   [genshinManifest.id]: { manifest: genshinManifest, bridge: genshinBridge, call: genshinCall, settingsForm: genshinSettingsForm },
   // 同传（第 4 步 6a 起走插件桥；6b 起首页是插件自己的 MCP App，设置由清单声明）
@@ -330,10 +333,6 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
     const result = await bridged.call(tool, args);
     if (result) return result;
     throw new Error(`${plugin}: ${tool}`);
-  }
-  if (plugin === "cs2") {
-    if (!(await enabled(cs2Manifest))) return { content: { status: "disabled", text: cs2Manifest.name } };
-    return cs2Call(tool, args);
   }
   if (plugin !== "lol") return { content: { status: "error", text: tool } };
   for (const needs of spec.needs) {

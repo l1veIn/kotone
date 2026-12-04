@@ -2827,14 +2827,16 @@ dependencies = [
 
 [[package]]
 name = "kotone-plugin-cs2"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "getrandom 0.2.17",
- "kotone-plugin-api",
+ "kotone-plugin",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "windows 0.61.3",
+ "winreg",
 ]
 
 [[package]]

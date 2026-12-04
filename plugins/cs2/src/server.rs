@@ -30,6 +30,8 @@ pub enum Verdict {
     BadToken,
     /// 不是 CS2（appid 不是 730）：丢掉，回 200（不让它重试）。
     NotCs2,
+    /// 数据开关“收 CS2 的数据”关着：丢掉，回 200（不让它重试）。
+    Off,
 }
 
 /// 从 `port` 起找一个能在 127.0.0.1 上听的端口（最多往后 [`TRIES`] 个）。
@@ -152,7 +154,7 @@ where
         }
         let code = match serde_json::from_slice::<Value>(&buf[body_start..body_start + length]) {
             Ok(value) => match handle(value) {
-                Verdict::Accepted | Verdict::NotCs2 => 200,
+                Verdict::Accepted | Verdict::NotCs2 | Verdict::Off => 200,
                 Verdict::BadToken => 403,
             },
             Err(_) => 400,

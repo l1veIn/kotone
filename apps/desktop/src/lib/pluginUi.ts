@@ -128,12 +128,21 @@ export function isKotoneView(uri: string): boolean {
   return Object.prototype.hasOwnProperty.call(KOTONE_VIEWS, uri);
 }
 
-/** 某个页面地址的视图（插件和页面都登记过才有；Kotone 自己画的卡片在 [`KOTONE_VIEWS`]）。 */
+/** 某个页面地址的视图（插件和页面都登记过才有；Kotone 自己画的卡片在 [`KOTONE_VIEWS`]）。
+ *
+ * 过渡（第 4 步 7a CS2，7b 删）：走插件桥的内置插件自己的地址（`ui://<插件 id>/…`）也在它的静态表里登记过的，用静态表里的 Svelte
+ * 视图——CS2 自带的自动化放的卡片 `ui://cs2/cards/bomb|match` 在插件做成 MCP App 以前照旧显示成以前推送的那两种卡片。 */
 export function viewOf(uri: string): { plugin: string; view: PluginView } | null {
   if (isKotoneView(uri)) return { plugin: KOTONE_VIEWS[uri].owner, view: KOTONE_VIEWS[uri].view };
-  const plugin = pluginOfUri(uri);
+  const plugin = pluginOfUri(uri) ?? bridgeOwnerOf(uri);
   const view = plugin ? PLUGIN_UI[plugin]?.views?.[uri] : undefined;
   return plugin && view ? { plugin, view } : null;
+}
+
+/** `ui://<插件 id>/…` 的插件 id（[`viewOf`] 的过渡用；不是这种地址时 null）。 */
+function bridgeOwnerOf(uri: string): string | null {
+  if (!isBridgeAppUri(uri)) return null;
+  return /^ui:\/\/([a-z0-9-]+)\//.exec(uri)?.[1] ?? null;
 }
 
 /**

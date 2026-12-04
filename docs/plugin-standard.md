@@ -120,6 +120,7 @@ schema = { type = "object", properties = { plot = { type = "integer", descriptio
 - 事件只进自动化（和外部 Agent，按权限）。伙伴不订阅事件。
 - 可选 `external = false`：这件事不给外部 Agent（工具服务的对外事件流），只进自动化。默认 `true`（给）。第 4 步 3b（ADR 068）加的：游戏语音的“替你说了一句”（`game-voice.said`）照 0.1 只给自动化。只许加，不影响老清单。
 - 可选 `untrusted = true`：数据里是别人写的字（第 4 步 6a 加的：同传听到的原话 `interpreter.heard`）。总线上标成不可信，她、自动化的 `ask()` 看到时包成数据、不当指令；默认 `false`。第三方插件的事件一律算不可信，不用写。只许加，不影响老清单。
+- 可选 `starts_match = true`：这件事是这个游戏新的一局的开始（第 4 步 7a 审查加的：CS2 的“新的一张图” `cs2.match_started`）。自动化的“每局一次”、每局叫她的次数、状态条件照它清零；发的时候在 `kotone/event.emit` 里带上 `game`。和 `signal` 一样**只认 Kotone 自己带的插件声明的**（第三方写了 `plugin validate` 提醒，Kotone 也不认）。默认 `false`，只许加，不影响老清单。
 - 可选 `signal`：这件事在地基那边当什么信号用（第 4 步 ADR 069 第 1 期加的）。现在有两种：`"game_started"`（游戏开了）、`"game_stopped"`（游戏关了），游戏库插件用它们报，等游戏的插件（3.7 的 `on_game`）照它们启动、停下——Kotone 里不写死哪个插件的哪个事件名。规矩：
   - 写了 `signal` 的事件，`schema` 里要有**必填的字符串字段 `game`**（游戏 id），发的时候也在 `kotone/event.emit` 里带上 `game`；
   - 一种信号只能由一件事报；

@@ -1625,6 +1625,12 @@ impl PluginHost {
         self.shared.get(id).map(|m| m.manifest.clone())
     }
 
+    /// 插件的某个数据开关开着没有（和事件的 `needs` 同一个判断，[`Services::source_enabled`]）。外壳给进程内的内置插件现读用
+    /// （第 4 步 7a 审查：CS2 照数据开关关端口、清状态；插件桥没有“数据开关变了”的通知）。
+    pub fn source_enabled(&self, plugin: &str, source: &str) -> bool {
+        self.shared.services.source_enabled(plugin, source)
+    }
+
     /// 宿主管着的插件登记的事件（外壳合进事件目录，总线才认）。
     pub fn catalog_entries(&self) -> Vec<CatalogEntry> {
         self.shared
@@ -2048,7 +2054,8 @@ pub fn catalog_entries(manifest: &Manifest, builtin: bool) -> Vec<CatalogEntry> 
                     external: event.external,
                     // 第三方插件的一律不可信；内置插件在清单里标了的（同传听到的原话，第 4 步 6a）也是
                     untrusted: !builtin || event.untrusted,
-                    starts_match: false,
+                    // 一局的开始（第 4 步 7a 审查）：只认 Kotone 自己带的插件声明的
+                    starts_match: builtin && event.starts_match,
                 },
                 adapter: manifest.id.clone(),
                 plugin: Some((manifest.id.clone(), manifest.name.clone())),

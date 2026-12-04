@@ -1,15 +1,18 @@
-//! 把一份份 GSI 的 POST 变成游戏中心的阶段、`cs2.*` 事件和推送（纯逻辑，测试直接喂）。
+//! 把一份份 GSI 的 POST 变成 `cs2.*` 事件和状态表里这一局现在的样子（纯逻辑，测试直接喂）。
 //!
-//! - **阶段**（ADR 036 D3）：没有 `map` = 菜单（`menu`），`warmup` = 热身（`pre_match`），`live` / `intermission` = 对局中，
-//!   `gameover` = 结算（`post_match`）。收到第一份就认领 `cs2`（进程那一路不再报），30 秒收不到、游戏也不在了就交回。
+//! - **阶段**：没有 `map` = 主菜单（`menu`），`warmup` = 热身，`live` / `intermission`（半场换边）= 对局中，`gameover` = 结算。
+//!   收到第一份就算连上了（[`Engine::live`]），30 秒收不到算断了（[`Engine::tick`]）。以前还报给游戏中心（认领 `cs2`、阶段），
+//!   游戏中心 ADR 069 第 4 期删了，第 4 步 7a 起阶段在插件自己的状态表里（[`Engine::state`]）。
 //! - **一局**（这里叫一张图）：地图换了、上一张打完了又开始热身 / 开打、比分回到 0 : 0 都算新的一张。
-//! - **事件**只在看到变化时发（前一份和这一份不一样），第一次连上时只记底、不补以前的。
-//! - **推送**只说事实：比分、回合、时间、谁赢；同样的输入同样的输出。下包倒数的卡片只在状态变了时更新（下了 / 拆了 / 炸了 /
-//!   回合结束），倒数本身由卡片按 `explodesAtMs` 自己走，不每秒推一次。
+//! - **事件**只在看到变化时发（前一份和这一份不一样），第一次连上时只记底、不补以前的。只给事实：比分、回合、时间、谁赢；同样的
+//!   输入同样的输出。
+//! - 以前的五条推送（下包倒数、还剩 10 秒、赛点、半场、比赛结束）第 4 步 7a 拆成了这里的事件 + 插件自带的自动化
+//!   （`automations/*.luau`，ADR 068“推送怎么拆”）：卡片、她说的话、一行字都在 `.luau` 里照事件和状态表拼。下包倒数那张卡片的
+//!   数据就是状态表里的 `bomb`（下了 / 拆了 / 炸了 / 回合结束、观战时照游戏给的倒数改了爆炸时间，都在这里更新），自动化照它
+//!   原地更新卡片、到点说“还剩几秒”。
 
 use std::collections::HashSet;
 
-use kotone_plugin_api::{Observation, Phase, Push, PushCard, PushCell, PushLine, PushTone};
 use serde_json::{json, Map, Value};
 
 use crate::gsi::{MatchStats, PlayerState, Side, Snapshot};
@@ -17,22 +20,8 @@ use crate::rules::{self, C4_SECONDS};
 
 /// 游戏 id（和游戏库 `plugins/game-library/data/games.json` 里的一样；以前的游戏配置 ADR 069 第 4 期删了）。
 pub const GAME: &str = "cs2";
-/// 报给游戏中心的来源。
-pub const SOURCE: &str = "cs2/gsi";
 /// 多久收不到 POST 算断了（cfg 里的心跳是 10 秒）。
 pub const STALE_MS: u64 = 30_000;
-/// 剩几秒时说“还剩十秒”。
-pub const TEN_MS: u64 = 10_000;
-
-/// 推送的 id（清单 `[[pushes]]`）。
-pub const PUSH_BOMB: &str = "bomb";
-pub const PUSH_BOMB_TEN: &str = "bomb-ten";
-pub const PUSH_MATCH_POINT: &str = "match-point";
-pub const PUSH_HALFTIME: &str = "halftime";
-pub const PUSH_MATCH_END: &str = "match-end";
-/// 页面（清单 `[[pages]]`）。
-pub const PAGE_MATCH: &str = "ui://kotone/cs2/match";
-pub const PAGE_BOMB: &str = "ui://kotone/cs2/bomb";
 
 /// 事件的完整名字（清单 `[[events]]`）。
 pub const EV_ROUND_STARTED: &str = "cs2.round_started";
@@ -44,18 +33,19 @@ pub const EV_HALFTIME: &str = "cs2.halftime";
 pub const EV_MATCH_POINT: &str = "cs2.match_point";
 pub const EV_MATCH_ENDED: &str = "cs2.match_ended";
 pub const EV_MY_DEATH: &str = "cs2.my_death";
+/// 新的一张图（第 4 步 7a 审查加的，清单里声明 `starts_match`：“每局一次”、每局叫她的次数照它清零）。
+pub const EV_MATCH_STARTED: &str = "cs2.match_started";
 
-/// 引擎要宿主做的事（按顺序做）。
+/// 引擎看到的一件事（插件照先后经桥报出去，`kotone/event.emit`）。
 #[derive(Debug, Clone, PartialEq)]
-pub enum Action {
-    /// 认领（true）或交回（false）`cs2` 的阶段。
-    Claim(bool),
-    Observe(Observation),
-    Event {
-        kind: &'static str,
-        data: Map<String, Value>,
-    },
-    Push(Push),
+pub struct Event {
+    /// 事件全名（清单 `[[events]]`）。
+    pub kind: &'static str,
+    pub data: Map<String, Value>,
+}
+
+fn event(kind: &'static str, data: Map<String, Value>) -> Event {
+    Event { kind, data }
 }
 
 /// 一回合的结果。
@@ -79,13 +69,15 @@ struct Bomb {
     /// `planted` / `defused` / `exploded` / `over`（回合结束了还没炸）
     state: &'static str,
     ended_ms: Option<u64>,
-    ten_sent: bool,
 }
 
 /// 正在打的这一张图。
 #[derive(Debug, Clone)]
 struct Track {
+    /// 这一张图的编号（`<地图>-<开始的毫秒>`）：卡片照它分开每张图（以前推送的 key 里也是它）。
     key: String,
+    /// 插件这次运行收到的第几张图（从 1 数）：自带的自动化照它在每张图之间轮着换说法。
+    number: u64,
     map: String,
     mode: String,
     started_ms: u64,
@@ -106,9 +98,10 @@ struct Track {
 }
 
 impl Track {
-    fn new(map: &str, mode: &str, now_ms: u64) -> Self {
+    fn new(map: &str, mode: &str, now_ms: u64, number: u64) -> Self {
         Self {
             key: format!("{map}-{now_ms}"),
+            number,
             map: map.to_string(),
             mode: mode.to_string(),
             started_ms: now_ms,
@@ -165,11 +158,13 @@ pub struct Engine {
     track: Option<Track>,
     /// 上一张打完的图（比赛结束卡片的数据）。
     last_match: Option<Value>,
+    /// 收到过数据、还没断。
     claimed: bool,
     last_ms: u64,
-    /// 现在的阶段（游戏中心那边）。
-    phase: Phase,
+    /// 游戏报的 `map.phase`（主菜单是 `menu`；没连上时为空）。
     native: String,
+    /// 这次运行收到过几张图（新的一张图的 `matchNumber`）。
+    maps: u64,
 }
 
 fn obj(v: Value) -> Map<String, Value> {
@@ -187,24 +182,29 @@ fn sync_scores(track: &mut Track, ct: i64, t: i64) {
     }
 }
 
-/// 这份 POST 是哪个阶段。
-pub fn phase_of(snap: &Snapshot) -> (Phase, String) {
+/// 这份 POST 是哪个阶段：游戏报的 `map.phase`，没有 `map` 是 `menu`（主菜单）。
+pub fn phase_of(snap: &Snapshot) -> String {
     match &snap.map {
-        None => (Phase::Menu, "menu".into()),
-        Some(map) => {
-            let phase = match map.phase.as_str() {
-                "warmup" => Phase::PreMatch,
-                "live" | "intermission" => Phase::InMatch,
-                "gameover" => Phase::PostMatch,
-                _ => Phase::Menu,
-            };
-            (phase, map.phase.clone())
-        }
+        None => "menu".into(),
+        Some(map) => map.phase.clone(),
+    }
+}
+
+/// 阶段给人看的名字（给她的那一份）。以前照游戏中心的阶段名（热身也叫“选英雄”，那是英雄联盟的叫法），第 4 步 7a 起用 CS2
+/// 自己的说法。
+pub fn phase_label(native: &str) -> &'static str {
+    match native {
+        "menu" => "主菜单",
+        "warmup" => "热身",
+        "live" => "对局中",
+        "intermission" => "半场换边",
+        "gameover" => "结算",
+        _ => "",
     }
 }
 
 impl Engine {
-    /// 收到过数据、还没断（游戏中心里 `cs2` 归这里管）。
+    /// 收到过数据、还没断。
     pub fn live(&self) -> bool {
         self.claimed
     }
@@ -214,87 +214,85 @@ impl Engine {
         self.last_ms
     }
 
-    /// 喂一份（令牌已经对过的）POST。
-    pub fn feed(&mut self, snap: Snapshot, now_ms: u64) -> Vec<Action> {
+    /// 喂一份（令牌已经对过的）POST，回这一份里看到的事（按先后）。
+    pub fn feed(&mut self, snap: Snapshot, now_ms: u64) -> Vec<Event> {
         let mut out = Vec::new();
-        if !self.claimed {
-            self.claimed = true;
-            out.push(Action::Claim(true));
-        }
+        self.claimed = true;
         self.last_ms = now_ms;
         let prev = self.prev.take();
         self.follow_match(&snap, prev.as_ref(), now_ms, &mut out);
-        let (phase, native) = phase_of(&snap);
-        self.phase = phase;
-        self.native = native.clone();
-        out.push(Action::Observe(Observation {
-            phase,
-            native_phase: native,
-            attrs: self.attrs(),
-            source: SOURCE.into(),
-        }));
+        self.native = phase_of(&snap);
         self.prev = Some(snap);
         out
     }
 
-    /// 每 250 毫秒左右调一次：炸弹还剩 10 秒；断了就交回游戏中心。`cs2_running`：`cs2.exe` 还在不在。
-    pub fn tick(&mut self, now_ms: u64, cs2_running: bool) -> Vec<Action> {
-        let mut out = Vec::new();
-        if let Some(track) = &mut self.track {
-            if let Some(bomb) = &mut track.bomb {
-                let due = bomb.explodes_ms.saturating_sub(TEN_MS);
-                if bomb.state == "planted"
-                    && !bomb.ten_sent
-                    && now_ms >= due
-                    && now_ms < bomb.explodes_ms
-                {
-                    bomb.ten_sent = true;
-                    out.push(Action::Push(ten_push(&track.key, bomb.round)));
-                }
-            }
-        }
+    /// 隔一会儿调一次：[`STALE_MS`] 收不到算断了（[`Engine::release`]），回 true。以前还在这里到点推“炸弹还剩 10 秒”：第 4 步
+    /// 7a 起是自带的自动化“下包倒数”照状态表里的 `bomb` 自己到点说。
+    pub fn tick(&mut self, now_ms: u64) -> bool {
         if self.claimed && now_ms.saturating_sub(self.last_ms) > STALE_MS {
-            out.extend(self.release(cs2_running));
+            self.release();
+            return true;
         }
-        out
+        false
     }
 
-    /// 交回游戏中心（断了、插件关了）：游戏还在就是“在跑”，不在就是“没在跑”。没打完的那张图不算结束、不推。
-    pub fn release(&mut self, cs2_running: bool) -> Vec<Action> {
-        if !self.claimed {
-            return Vec::new();
-        }
+    /// 断了（收不到数据、插件停了）：没打完的那张图不算结束、不报。上一张打完的留着。
+    pub fn release(&mut self) {
         self.claimed = false;
         self.prev = None;
         self.track = None;
-        self.phase = Phase::Stopped;
         self.native.clear();
-        vec![
-            Action::Observe(Observation {
-                phase: if cs2_running {
-                    Phase::Running
-                } else {
-                    Phase::Stopped
-                },
-                source: SOURCE.into(),
-                ..Observation::default()
-            }),
-            Action::Claim(false),
-        ]
     }
 
-    fn attrs(&self) -> Map<String, Value> {
-        let mut attrs = Map::new();
-        if let Some(t) = &self.track {
-            attrs.insert("cs2.map".into(), json!(t.map));
-            attrs.insert("cs2.mode".into(), json!(t.mode));
-            attrs.insert("cs2.ctScore".into(), json!(t.ct));
-            attrs.insert("cs2.tScore".into(), json!(t.t));
-            if let Some(round) = t.current {
-                attrs.insert("cs2.round".into(), json!(round));
+    /// 状态表（清单 `[state]`）里这一局现在的样子：连没连上、阶段、地图和模式、比分、第几回合、你在哪边、你的血量 / 钱、
+    /// 这张图的数据、这回合的炸弹。只放变得不快的（不放“收到的时间”这类每份都变的），插件变了才写。
+    pub fn state(&self) -> Map<String, Value> {
+        let mut out = Map::new();
+        out.insert("connected".into(), json!(self.claimed));
+        if !self.claimed {
+            return out;
+        }
+        out.insert("phase".into(), json!(self.native));
+        if let Some(prev) = &self.prev {
+            if prev.map.is_some() && !prev.round_phase.is_empty() {
+                out.insert("roundPhase".into(), json!(prev.round_phase));
             }
         }
-        attrs
+        let Some(track) = &self.track else {
+            return out;
+        };
+        out.insert("matchId".into(), json!(track.key));
+        out.insert("map".into(), json!(track.map));
+        out.insert("mapName".into(), json!(rules::map_name(&track.map)));
+        out.insert("mode".into(), json!(track.mode));
+        out.insert("modeName".into(), json!(rules::mode_name(&track.mode)));
+        out.insert("ctScore".into(), json!(track.ct));
+        out.insert("tScore".into(), json!(track.t));
+        out.insert("over".into(), json!(track.ended));
+        if let Some(round) = track.current {
+            out.insert("round".into(), json!(round));
+        }
+        if let (Some(me), Some((mine, theirs))) = (track.my_team, track.mine()) {
+            out.insert("myTeam".into(), json!(me.as_str()));
+            out.insert("myScore".into(), json!(mine));
+            out.insert("enemyScore".into(), json!(theirs));
+        }
+        if let Some(s) = &track.state {
+            out.insert(
+                "me".into(),
+                json!({"health": s.health, "armor": s.armor, "helmet": s.helmet, "money": s.money, "roundKills": s.round_kills, "equipValue": s.equip_value}),
+            );
+        }
+        if let Some(s) = &track.stats {
+            out.insert(
+                "stats".into(),
+                json!({"kills": s.kills, "deaths": s.deaths, "assists": s.assists, "mvps": s.mvps, "score": s.score}),
+            );
+        }
+        if let Some(bomb) = &track.bomb {
+            out.insert("bomb".into(), bomb_data(track, bomb));
+        }
+        out
     }
 
     fn follow_match(
@@ -302,7 +300,7 @@ impl Engine {
         snap: &Snapshot,
         prev: Option<&Snapshot>,
         now_ms: u64,
-        out: &mut Vec<Action>,
+        out: &mut Vec<Event>,
     ) {
         let Some(map) = &snap.map else {
             // 回到菜单：没打完的这张图就这样了（不推结束）
@@ -321,13 +319,26 @@ impl Engine {
         };
         // 新的一张图：之前的那份不算“前一份”（不拿上一张的炸弹、回合当变化）
         let prev = if fresh {
-            let mut track = Track::new(&map.name, &map.mode, now_ms);
+            self.maps += 1;
+            let mut track = Track::new(&map.name, &map.mode, now_ms, self.maps);
             track.ct = map.ct_score;
             track.t = map.t_score;
             // 刚连上时已经在打了：比分里的回合数就是打过的
             if map.phase == "live" && snap.round_phase == "live" {
                 track.current = Some(map.ct_score + map.t_score + 1);
             }
+            // 新的一张图（第 4 步 7a 审查加的事件）：刚连上时已经在打的也算（Kotone 这边从这里开始算这一张）
+            out.push(event(
+                EV_MATCH_STARTED,
+                obj(json!({
+                    "matchId": track.key,
+                    "matchNumber": track.number,
+                    "map": track.map,
+                    "mode": track.mode,
+                    "ctScore": track.ct,
+                    "tScore": track.t,
+                })),
+            ));
             self.track = Some(track);
             // 第一次连上、换了一张图：只记底
             None
@@ -371,10 +382,7 @@ impl Engine {
             let round = track.current.unwrap_or(track.ct + track.t + 1);
             if track.died_in != Some(round) {
                 track.died_in = Some(round);
-                out.push(Action::Event {
-                    kind: EV_MY_DEATH,
-                    data: obj(json!({"round": round})),
-                });
+                out.push(event(EV_MY_DEATH, obj(json!({"round": round}))));
             }
         }
 
@@ -390,10 +398,7 @@ impl Engine {
                 "myTeam": track.my_team.map(Side::as_str).unwrap_or(""),
             }));
             data.retain(|_, v| !v.is_null());
-            out.push(Action::Event {
-                kind: EV_ROUND_STARTED,
-                data,
-            });
+            out.push(event(EV_ROUND_STARTED, data));
         }
 
         // 炸弹：下了 / 拆了 / 炸了
@@ -411,16 +416,15 @@ impl Engine {
                 explodes_ms: now_ms + (seconds * 1000.0).round().max(0.0) as u64,
                 state: "planted",
                 ended_ms: None,
-                ten_sent: false,
             };
-            out.push(Action::Event {
-                kind: EV_BOMB_PLANTED,
-                data: obj(json!({"round": round_now, "seconds": seconds.round() as i64})),
-            });
-            out.push(Action::Push(bomb_push(track, &bomb)));
+            // 这颗包（下包倒数卡片的数据，第 4 步 7a 加的字段）：之后拆了、炸了、回合结束、爆炸时间改了都在状态表的 `bomb` 里
+            out.push(event(
+                EV_BOMB_PLANTED,
+                obj(json!({"round": round_now, "seconds": seconds.round() as i64, "bomb": bomb_data(track, &bomb)})),
+            ));
             track.bomb = Some(bomb);
         } else if snap.round_bomb == "planted" {
-            // 观战时游戏给倒数：差得多就照它改
+            // 观战时游戏给倒数：差得多就照它改（状态表里的 `bomb.explodesAtMs` 跟着变，下包倒数的卡片照它改）
             if let (Some(bomb), Some((phase, left))) = (&mut track.bomb, &snap.countdown) {
                 let explodes = now_ms + (left * 1000.0).round().max(0.0) as u64;
                 if phase == "bomb"
@@ -428,18 +432,13 @@ impl Engine {
                     && explodes.abs_diff(bomb.explodes_ms) > 2_000
                 {
                     bomb.explodes_ms = explodes;
-                    let bomb = bomb.clone();
-                    out.push(Action::Push(bomb_push(track, &bomb)));
                 }
             }
         }
         for (state, kind) in [("defused", EV_BOMB_DEFUSED), ("exploded", EV_BOMB_EXPLODED)] {
             if prev.round_bomb != state && snap.round_bomb == state {
                 let round = track.bomb.as_ref().map_or(round_now, |b| b.round);
-                out.push(Action::Event {
-                    kind,
-                    data: obj(json!({"round": round})),
-                });
+                out.push(event(kind, obj(json!({"round": round}))));
                 if let Some(bomb) = track.bomb.as_mut().filter(|b| b.state == "planted") {
                     bomb.state = if state == "defused" {
                         "defused"
@@ -447,8 +446,6 @@ impl Engine {
                         "exploded"
                     };
                     bomb.ended_ms = Some(now_ms);
-                    let bomb = bomb.clone();
-                    out.push(Action::Push(bomb_push(track, &bomb)));
                 }
             }
         }
@@ -511,16 +508,11 @@ impl Engine {
                     data.insert("myScore".into(), json!(mine));
                     data.insert("enemyScore".into(), json!(theirs));
                 }
-                out.push(Action::Event {
-                    kind: EV_ROUND_ENDED,
-                    data,
-                });
-                // 回合结束了包还没炸（CT 全灭）：卡片写回合结束
+                out.push(event(EV_ROUND_ENDED, data));
+                // 回合结束了包还没炸（CT 全灭）：状态表里的这颗包写回合结束（卡片照它改）
                 if let Some(bomb) = track.bomb.as_mut().filter(|b| b.state == "planted") {
                     bomb.state = "over";
                     bomb.ended_ms = Some(now_ms);
-                    let bomb = bomb.clone();
-                    out.push(Action::Push(bomb_push(track, &bomb)));
                 }
                 // 赛点（这张图还没完）：一边刚到赛点时说一次，连着几回合都是它的赛点不再说
                 if map.phase == "live" {
@@ -529,19 +521,23 @@ impl Engine {
                     track.match_point = side;
                     if let (true, Some(side)) = (changed, side) {
                         let ours = track.my_team.map(|me| me == side);
+                        // matchId / matchNumber 同半场（第 4 步 7a 审查加的字段）
                         let mut data = obj(json!({
                             "team": side.as_str(),
                             "ctScore": ct,
                             "tScore": t,
+                            "matchId": track.key,
+                            "matchNumber": track.number,
                         }));
                         if let Some(ours) = ours {
                             data.insert("ours".into(), json!(ours));
                         }
-                        out.push(Action::Event {
-                            kind: EV_MATCH_POINT,
-                            data,
-                        });
-                        out.push(Action::Push(match_point_push(track, side, ours)));
+                        // 你这边、对面的比分（第 4 步 7a 加的字段：自带的自动化“赛点”拼“我们 12 : 5 对面”用）
+                        if let Some((mine, theirs)) = track.mine() {
+                            data.insert("myScore".into(), json!(mine));
+                            data.insert("enemyScore".into(), json!(theirs));
+                        }
+                        out.push(event(EV_MATCH_POINT, data));
                     }
                 }
             }
@@ -559,16 +555,15 @@ impl Engine {
         if prev_map_phase != "intermission" && map.phase == "intermission" {
             let total = track.ct + track.t;
             if track.halftimes.insert(total) {
-                let mut data = obj(json!({"ctScore": track.ct, "tScore": track.t}));
+                // matchId / matchNumber 是第 4 步 7a 审查加的字段：自带的自动化“半场”照它在每张图之间轮着换说法
+                let mut data = obj(
+                    json!({"ctScore": track.ct, "tScore": track.t, "matchId": track.key, "matchNumber": track.number}),
+                );
                 if let Some((mine, theirs)) = track.mine() {
                     data.insert("myScore".into(), json!(mine));
                     data.insert("enemyScore".into(), json!(theirs));
                 }
-                out.push(Action::Event {
-                    kind: EV_HALFTIME,
-                    data,
-                });
-                out.push(Action::Push(halftime_push(track)));
+                out.push(event(EV_HALFTIME, data));
             }
         }
 
@@ -592,27 +587,11 @@ impl Engine {
                 data.insert("myScore".into(), json!(mine));
                 data.insert("enemyScore".into(), json!(theirs));
             }
-            out.push(Action::Event {
-                kind: EV_MATCH_ENDED,
-                data,
-            });
+            // 这一张图的全部（比赛结束卡片的数据，第 4 步 7a 加的字段：每回合谁赢、你的数据……）
             let card = match_data(track, now_ms, true);
-            self.last_match = Some(card.clone());
-            let track = self.track.as_ref().expect("还在");
-            out.push(Action::Push(
-                Push {
-                    trigger: PUSH_MATCH_END.into(),
-                    key: format!("{PUSH_MATCH_END}:{}", track.key),
-                    card: Some(PushCard {
-                        title: "比赛结束".into(),
-                        uri: PAGE_MATCH.into(),
-                        params: Value::Null,
-                        data: card,
-                    }),
-                    ..Push::default()
-                }
-                .telling_her(end_note(track)),
-            ));
+            data.insert("match".into(), card.clone());
+            out.push(event(EV_MATCH_ENDED, data));
+            self.last_match = Some(card);
         }
     }
 
@@ -622,7 +601,7 @@ impl Engine {
             Some(track) if self.claimed => {
                 let mut v = match_data(track, now_ms, track.ended);
                 v["phase"] = json!(self.native);
-                v["phaseName"] = json!(self.phase.label());
+                v["phaseName"] = json!(phase_label(&self.native));
                 v["updatedAtMs"] = json!(self.last_ms);
                 v
             }
@@ -656,13 +635,10 @@ impl Engine {
             "status": "ok",
             "map": rules::map_label(&track.map),
             "mode": rules::mode_label(&track.mode),
-            "phase": self.phase.label(),
+            "phase": phase_label(&self.native),
             "score": track.score_text(),
             "secondsSinceUpdate": now_ms.saturating_sub(self.last_ms) / 1000,
         });
-        if self.native == "intermission" {
-            v["phase"] = json!("半场换边");
-        }
         if let Some(round) = track.current {
             v["round"] = json!(round);
         }
@@ -748,6 +724,7 @@ fn match_data(track: &Track, now_ms: u64, over: bool) -> Value {
     let mut v = json!({
         "playing": true,
         "over": over,
+        "matchId": track.key,
         "map": track.map,
         "mapName": rules::map_name(&track.map),
         "mode": track.mode,
@@ -783,6 +760,7 @@ fn match_data(track: &Track, now_ms: u64, over: bool) -> Value {
 
 fn bomb_data(track: &Track, bomb: &Bomb) -> Value {
     let mut v = json!({
+        "matchId": track.key,
         "round": bomb.round,
         "state": bomb.state,
         "plantedAtMs": bomb.planted_ms,
@@ -794,102 +772,6 @@ fn bomb_data(track: &Track, bomb: &Bomb) -> Value {
         v["endedAtMs"] = json!(at);
     }
     v
-}
-
-fn bomb_push(track: &Track, bomb: &Bomb) -> Push {
-    Push {
-        trigger: PUSH_BOMB.into(),
-        key: format!("{PUSH_BOMB}:{}:{}", track.key, bomb.round),
-        card: Some(PushCard {
-            title: "下包倒数".into(),
-            uri: PAGE_BOMB.into(),
-            params: Value::Null,
-            data: bomb_data(track, bomb),
-        }),
-        ..Push::default()
-    }
-}
-
-fn ten_push(key: &str, round: i64) -> Push {
-    Push {
-        trigger: PUSH_BOMB_TEN.into(),
-        key: format!("{PUSH_BOMB_TEN}:{key}:{round}"),
-        line: Some(PushLine {
-            cells: vec![PushCell {
-                text: "炸弹还剩 10 秒".into(),
-                tone: None,
-            }],
-        }),
-        voice: vec!["包还有十秒".into(), "还剩十秒".into(), "十秒后爆炸".into()],
-        ..Push::default()
-    }
-}
-
-fn match_point_push(track: &Track, side: Side, ours: Option<bool>) -> Push {
-    let (voice, tone): (Vec<String>, Option<PushTone>) = match ours {
-        Some(true) => (
-            vec!["我们赛点了".into(), "我们拿到赛点了".into()],
-            Some(PushTone::Good),
-        ),
-        Some(false) => (
-            vec!["对面赛点了".into(), "对面拿到赛点了".into()],
-            Some(PushTone::Bad),
-        ),
-        None => (vec![format!("{} 赛点了", side.as_str())], None),
-    };
-    Push {
-        trigger: PUSH_MATCH_POINT.into(),
-        key: format!("{PUSH_MATCH_POINT}:{}:{}-{}", track.key, track.ct, track.t),
-        line: Some(PushLine {
-            cells: vec![PushCell {
-                text: format!("赛点 · {}", track.score_text()),
-                tone,
-            }],
-        }),
-        voice,
-        ..Push::default()
-    }
-}
-
-fn halftime_push(track: &Track) -> Push {
-    let numbers = match track.mine() {
-        Some((mine, theirs)) => format!("{mine} 比 {theirs}"),
-        None => format!("CT {} 比 {}", track.ct, track.t),
-    };
-    Push {
-        trigger: PUSH_HALFTIME.into(),
-        key: format!("{PUSH_HALFTIME}:{}:{}", track.key, track.ct + track.t),
-        line: Some(PushLine {
-            cells: vec![PushCell {
-                text: format!("半场 · {}", track.score_text()),
-                tone: None,
-            }],
-        }),
-        voice: vec![format!("半场了，{numbers}"), format!("半场换边，{numbers}")],
-        ..Push::default()
-    }
-}
-
-/// 比赛结束给她的一句（只说事实）。
-fn end_note(track: &Track) -> String {
-    let mut note = format!(
-        "CS2 这张图打完了：{}（{}）{}",
-        rules::map_label(&track.map),
-        rules::mode_label(&track.mode),
-        track.score_text()
-    );
-    match result_label(track.result()) {
-        "" => {}
-        r => note.push_str(&format!("，{r}")),
-    }
-    if let Some(s) = &track.stats {
-        note.push_str(&format!(
-            "；玩家 {} 杀 {} 死 {} 助攻，MVP {} 次",
-            s.kills, s.deaths, s.assists, s.mvps
-        ));
-    }
-    note.push('。');
-    note
 }
 
 #[cfg(test)]

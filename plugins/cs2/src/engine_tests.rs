@@ -1,8 +1,26 @@
-//! 引擎的判定：按时间线喂合成的 POST（照 Valve GSI 文档的字段），看阶段、事件、推送。
+//! 引擎的判定：按时间线喂合成的 POST（照 Valve GSI 文档的字段），看阶段、事件、状态表。
+//!
+//! 第 4 步 7a（ADR 068）：以前这里还看推送（下包倒数的卡片、还剩 10 秒、赛点、半场、比赛结束）和游戏中心的认领 / 阶段。推送
+//! 拆成了事件 + 自带的自动化：卡片的数据现在在事件（`bomb`、`match`）和状态表（`bomb`）里，这里照旧逐条查；卡片、一行字、她说的
+//! 话由外壳的回放测试（`apps/desktop/src-tauri/src/automation/cs2_tests.rs`）拿同样的时间线跑自带的自动化逐字比。游戏中心
+//! （ADR 069 第 4 期删了）的阶段改成查状态表的 `phase` / `connected`。
 
 use super::*;
 use crate::gsi::parse;
 use serde_json::json;
+
+const ALL_EVENTS: [&str; 10] = [
+    EV_ROUND_STARTED,
+    EV_ROUND_ENDED,
+    EV_BOMB_PLANTED,
+    EV_BOMB_DEFUSED,
+    EV_BOMB_EXPLODED,
+    EV_HALFTIME,
+    EV_MATCH_POINT,
+    EV_MATCH_ENDED,
+    EV_MY_DEATH,
+    EV_MATCH_STARTED,
+];
 
 const ME: &str = "76561190000000001";
 const MATE: &str = "76561190000000002";
@@ -82,53 +100,47 @@ impl P {
     }
 }
 
-fn feed(e: &mut Engine, p: &P, at: u64) -> Vec<Action> {
+fn feed(e: &mut Engine, p: &P, at: u64) -> Vec<Event> {
     e.feed(parse(&p.json()), at)
 }
 
-fn events(actions: &[Action]) -> Vec<(&'static str, Map<String, Value>)> {
-    actions
-        .iter()
-        .filter_map(|a| match a {
-            Action::Event { kind, data } => Some((*kind, data.clone())),
-            _ => None,
-        })
-        .collect()
+fn events(actions: &[Event]) -> Vec<(&'static str, Map<String, Value>)> {
+    actions.iter().map(|e| (e.kind, e.data.clone())).collect()
 }
 
-fn kinds(actions: &[Action]) -> Vec<&'static str> {
+fn kinds(actions: &[Event]) -> Vec<&'static str> {
     events(actions).into_iter().map(|(k, _)| k).collect()
 }
 
-fn pushes(actions: &[Action]) -> Vec<Push> {
-    actions
-        .iter()
-        .filter_map(|a| match a {
-            Action::Push(p) => Some(p.clone()),
-            _ => None,
-        })
-        .collect()
+/// 状态表里的这颗包（下包倒数卡片的数据）。
+fn bomb(e: &Engine) -> Value {
+    e.state().get("bomb").cloned().unwrap_or(Value::Null)
 }
 
-fn phase(actions: &[Action]) -> Option<Phase> {
-    actions.iter().rev().find_map(|a| match a {
-        Action::Observe(o) => Some(o.phase),
-        _ => None,
-    })
+fn phase(e: &Engine) -> Value {
+    e.state().get("phase").cloned().unwrap_or(Value::Null)
 }
 
+/// 以前查游戏中心的认领和阶段（菜单 / 选英雄 / 对局中 / 结算）和 attrs（`cs2.map`……）；游戏中心 ADR 069 第 4 期删了，第 4 步
+/// 7a 起查状态表：第一份就算连上了，阶段照游戏报的 `map.phase`（主菜单是 `menu`），给她的名字是 CS2 的说法；地图、比分在表里。
 #[test]
-fn phases_follow_the_map_phase_and_the_first_post_claims_cs2() {
+fn phases_follow_the_map_phase_and_the_first_post_connects() {
     let mut e = Engine::default();
+    assert_eq!(
+        e.state(),
+        obj(json!({"connected": false})),
+        "没连上时只有这一项"
+    );
     let menu = P {
         map: None,
         ..P::default()
     };
-    let a = feed(&mut e, &menu, 1_000);
-    assert_eq!(a[0], Action::Claim(true));
-    assert_eq!(phase(&a), Some(Phase::Menu));
+    feed(&mut e, &menu, 1_000);
+    assert_eq!(e.state()["connected"], true);
+    assert_eq!(phase(&e), "menu");
     assert!(e.live());
-    let a = feed(
+    assert!(e.state().get("map").is_none(), "主菜单里没有这一局");
+    feed(
         &mut e,
         &P {
             phase: "warmup",
@@ -137,11 +149,11 @@ fn phases_follow_the_map_phase_and_the_first_post_claims_cs2() {
         },
         2_000,
     );
-    assert!(!a.contains(&Action::Claim(true)), "只认领一次");
-    assert_eq!(phase(&a), Some(Phase::PreMatch));
-    let a = feed(&mut e, &P::default(), 3_000);
-    assert_eq!(phase(&a), Some(Phase::InMatch));
-    let a = feed(
+    assert_eq!(phase(&e), "warmup");
+    assert_eq!(phase_label("warmup"), "热身");
+    feed(&mut e, &P::default(), 3_000);
+    assert_eq!(phase(&e), "live");
+    feed(
         &mut e,
         &P {
             phase: "intermission",
@@ -149,8 +161,9 @@ fn phases_follow_the_map_phase_and_the_first_post_claims_cs2() {
         },
         4_000,
     );
-    assert_eq!(phase(&a), Some(Phase::InMatch), "半场换边还在对局中");
-    let a = feed(
+    assert_eq!(phase(&e), "intermission", "半场换边");
+    assert_eq!(phase_label("intermission"), "半场换边");
+    feed(
         &mut e,
         &P {
             phase: "gameover",
@@ -158,18 +171,13 @@ fn phases_follow_the_map_phase_and_the_first_post_claims_cs2() {
         },
         5_000,
     );
-    assert_eq!(phase(&a), Some(Phase::PostMatch));
-    // attrs 以适配器 id 开头
-    let observe = a
-        .iter()
-        .find_map(|x| match x {
-            Action::Observe(o) => Some(o.clone()),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(observe.attrs["cs2.map"], "de_mirage");
-    assert!(observe.attrs.keys().all(|k| k.starts_with("cs2.")));
-    assert_eq!(observe.source, SOURCE);
+    assert_eq!(phase(&e), "gameover");
+    assert_eq!(phase_label("gameover"), "结算");
+    let state = e.state();
+    assert_eq!(state["map"], "de_mirage");
+    assert_eq!(state["mapName"], "荒漠迷城");
+    assert_eq!(state["mode"], "competitive");
+    assert_eq!(state["roundPhase"], "freezetime");
 }
 
 #[test]
@@ -188,8 +196,10 @@ fn the_first_post_only_records_what_is_there() {
         },
         1_000,
     );
-    assert!(kinds(&a).is_empty(), "{:?}", kinds(&a));
-    assert!(pushes(&a).is_empty());
+    // 以前的事不补发；7a 审查加的“新的一张图”照样报一件（Kotone 这边从这里开始算这一张）
+    assert_eq!(kinds(&a), [EV_MATCH_STARTED]);
+    // 以前查“不推送”：现在下包倒数的卡片照 cs2.bomb_planted 放，没报这件事就没有卡片；状态表里也没有这颗包
+    assert!(bomb(&e).is_null());
 }
 
 #[test]
@@ -214,28 +224,23 @@ fn plant_countdown_ten_seconds_then_explode() {
     let a = feed(&mut e, &planted, 60_000);
     assert_eq!(kinds(&a), [EV_BOMB_PLANTED]);
     assert_eq!(events(&a)[0].1["seconds"], 40);
-    let p = pushes(&a);
-    assert_eq!(p.len(), 1);
-    assert_eq!(p[0].trigger, PUSH_BOMB);
-    let card = p[0].card.as_ref().unwrap();
-    assert_eq!(card.uri, PAGE_BOMB);
-    assert_eq!(card.data["state"], "planted");
-    assert_eq!(card.data["explodesAtMs"], 100_000);
-    assert!(!p[0].tell_her, "下包不给她留话");
-    let key = p[0].key.clone();
+    // 以前的推送卡片（下包倒数）：数据在事件的 `bomb` 里，和状态表里的一样（卡片的地址、不给她留话、还剩 10 秒那一句在
+    // 自带的自动化里，外壳的回放测试查）
+    let card = events(&a)[0].1["bomb"].clone();
+    assert_eq!(card["state"], "planted");
+    assert_eq!(card["explodesAtMs"], 100_000);
+    assert_eq!(card["plantedAtMs"], 60_000);
+    assert_eq!(card["round"], 1);
+    assert_eq!(card, bomb(&e));
+    let key = card["matchId"].clone();
 
     // 同一份再来：什么都没有
     assert!(kinds(&feed(&mut e, &planted, 61_000)).is_empty());
-    // 还剩 10 秒之前不说；到了说一次
-    assert!(pushes(&e.tick(89_000, true)).is_empty());
-    let t = pushes(&e.tick(90_000, true));
-    assert_eq!(t.len(), 1);
-    assert_eq!(t[0].trigger, PUSH_BOMB_TEN);
-    assert_eq!(t[0].line.as_ref().unwrap().cells[0].text, "炸弹还剩 10 秒");
-    assert!(!t[0].voice.is_empty());
-    assert!(pushes(&e.tick(91_000, true)).is_empty(), "只说一次");
+    // 以前到点（还剩 10 秒）由引擎推一句：现在引擎到点什么都不做（自带的自动化照状态表自己到点说），没断就不算断
+    assert!(!e.tick(90_000));
+    assert_eq!(bomb(&e)["state"], "planted");
 
-    // 炸了：事件 + 同一张卡片原地更新
+    // 炸了：事件 + 状态表里同一颗包原地更新（同一张图、同一回合：卡片原地更新）
     let a = feed(
         &mut e,
         &P {
@@ -246,9 +251,10 @@ fn plant_countdown_ten_seconds_then_explode() {
         100_100,
     );
     assert_eq!(kinds(&a), [EV_BOMB_EXPLODED]);
-    let p = pushes(&a);
-    assert_eq!(p[0].key, key);
-    assert_eq!(p[0].card.as_ref().unwrap().data["state"], "exploded");
+    assert_eq!(bomb(&e)["matchId"], key);
+    assert_eq!(bomb(&e)["round"], 1);
+    assert_eq!(bomb(&e)["state"], "exploded");
+    assert_eq!(bomb(&e)["endedAtMs"], 100_100);
     // 回合结束：T 赢、怎么赢的是炸了
     let a = feed(
         &mut e,
@@ -270,7 +276,8 @@ fn plant_countdown_ten_seconds_then_explode() {
         (ev[0].1["myScore"].clone(), ev[0].1["enemyScore"].clone()),
         (json!(1), json!(0))
     );
-    assert!(pushes(&a).is_empty(), "卡片已经写了炸了，不再改");
+    assert_eq!(bomb(&e)["state"], "exploded", "已经写了炸了，不再改");
+    assert_eq!(bomb(&e)["endedAtMs"], 100_100);
 }
 
 #[test]
@@ -294,7 +301,7 @@ fn defused_updates_the_card_and_no_ten_seconds_after() {
         },
         10_000,
     );
-    let key = pushes(&planted)[0].key.clone();
+    let key = events(&planted)[0].1["bomb"]["matchId"].clone();
     let a = feed(
         &mut e,
         &P {
@@ -308,17 +315,14 @@ fn defused_updates_the_card_and_no_ten_seconds_after() {
         30_000,
     );
     assert_eq!(kinds(&a), [EV_BOMB_DEFUSED, EV_ROUND_ENDED]);
-    let p = pushes(&a);
-    assert_eq!(p.len(), 1);
-    assert_eq!(p[0].key, key);
-    assert_eq!(p[0].card.as_ref().unwrap().data["state"], "defused");
+    assert_eq!(bomb(&e)["matchId"], key);
+    assert_eq!(bomb(&e)["state"], "defused");
     let ended = &events(&a)[1].1;
     assert_eq!(ended["won"], false);
     assert_eq!(ended["reason"], "defuse");
-    assert!(
-        pushes(&e.tick(41_000, true)).is_empty(),
-        "拆了就不说还剩十秒"
-    );
+    // 拆了就不说还剩十秒：自带的自动化看状态表里的包不是 planted 就不说（回放测试查）
+    assert!(!e.tick(41_000));
+    assert_eq!(bomb(&e)["state"], "defused");
 }
 
 #[test]
@@ -353,9 +357,11 @@ fn round_over_with_the_bomb_still_ticking_closes_the_card() {
         },
         20_000,
     );
-    let p = pushes(&a);
-    assert_eq!(p[0].card.as_ref().unwrap().data["state"], "over");
-    assert!(pushes(&e.tick(41_000, true)).is_empty());
+    assert_eq!(kinds(&a), [EV_ROUND_ENDED]);
+    assert_eq!(bomb(&e)["state"], "over");
+    assert_eq!(bomb(&e)["endedAtMs"], 20_000);
+    assert!(!e.tick(41_000));
+    assert_eq!(bomb(&e)["state"], "over");
 }
 
 #[test]
@@ -390,10 +396,64 @@ fn spectating_uses_the_games_countdown() {
         10_000,
     );
     assert_eq!(events(&a)[0].1["seconds"], 38);
-    assert_eq!(
-        pushes(&a)[0].card.as_ref().unwrap().data["explodesAtMs"],
-        48_000
+    assert_eq!(events(&a)[0].1["bomb"]["explodesAtMs"], 48_000);
+    assert_eq!(bomb(&e)["explodesAtMs"], 48_000);
+}
+
+/// 活着时下的包按 40 秒算；死了在观战、游戏给了倒数、差得多（超过 2 秒）：照游戏的改（以前再推一次同一张卡片，第 4 步 7a 起
+/// 状态表里的 `explodesAtMs` 跟着改，自带的自动化照它改卡片、照它到点说）。差得不多不改。
+#[test]
+fn spectating_later_corrects_the_bomb_timer() {
+    let mut e = Engine::default();
+    feed(&mut e, &P::default(), 0);
+    feed(
+        &mut e,
+        &P {
+            round: "live",
+            ..P::default()
+        },
+        1_000,
     );
+    feed(
+        &mut e,
+        &P {
+            round: "live",
+            bomb: "planted",
+            ..P::default()
+        },
+        10_000,
+    );
+    assert_eq!(bomb(&e)["explodesAtMs"], 50_000);
+    // 差 1 秒：不改
+    let a = feed(
+        &mut e,
+        &P {
+            player: MATE,
+            round: "live",
+            bomb: "planted",
+            countdown: Some(("bomb", 31.0)),
+            ..P::default()
+        },
+        20_000,
+    );
+    assert_eq!(kinds(&a), [EV_MY_DEATH]);
+    assert_eq!(bomb(&e)["explodesAtMs"], 50_000);
+    // 差 5 秒：照游戏的
+    let a = feed(
+        &mut e,
+        &P {
+            player: MATE,
+            round: "live",
+            bomb: "planted",
+            countdown: Some(("bomb", 20.0)),
+            ..P::default()
+        },
+        25_000,
+    );
+    assert!(kinds(&a).is_empty(), "不是又下了一次包");
+    assert_eq!(bomb(&e)["explodesAtMs"], 45_000);
+    assert_eq!(bomb(&e)["plantedAtMs"], 10_000);
+    assert_eq!(bomb(&e)["state"], "planted");
 }
 
 /// 一张竞技图：上半场 7 : 5，半场换边，下半场 12 : 5 我们赛点，对面追到 11 : 12，打完 13 : 11。
@@ -487,13 +547,12 @@ fn halftime_match_point_and_match_end() {
     assert_eq!(ev.len(), 1);
     assert_eq!(ev[0].0, EV_HALFTIME);
     assert_eq!(ev[0].1["myScore"], 7);
-    let p = pushes(&a);
-    assert_eq!(p[0].trigger, PUSH_HALFTIME);
+    // 以前的推送一行“半场 · 我们 7 : 5 对面”、她说“半场了，7 比 5”：自带的自动化“半场”照这几个数拼（回放测试逐字比）
+    assert_eq!(ev[0].1["enemyScore"], 5);
     assert_eq!(
-        p[0].line.as_ref().unwrap().cells[0].text,
-        "半场 · 我们 7 : 5 对面"
+        (ev[0].1["ctScore"].clone(), ev[0].1["tScore"].clone()),
+        (json!(7), json!(5))
     );
-    assert_eq!(p[0].voice[0], "半场了，7 比 5");
     // 换边以后：我在 T，T 是 7
     let (mut ct2, mut t2) = (5, 7);
     for i in 0..10 {
@@ -512,15 +571,9 @@ fn halftime_match_point_and_match_end() {
     );
     assert_eq!(mp[0].1["team"], "T");
     assert_eq!(mp[0].1["ours"], true);
-    let mpp: Vec<_> = pushes(&all)
-        .into_iter()
-        .filter(|p| p.trigger == PUSH_MATCH_POINT)
-        .collect();
-    assert_eq!(mpp[0].voice[0], "我们赛点了");
-    assert_eq!(
-        mpp[0].line.as_ref().unwrap().cells[0].tone,
-        Some(PushTone::Good)
-    );
+    // 以前的推送：她说“我们赛点了”、一行是好的颜色：自带的自动化“赛点”照 ours 和比分拼（回放测试逐字比）
+    assert_eq!(mp[0].1["myScore"], 12);
+    assert_eq!(mp[0].1["enemyScore"], 5);
     assert_eq!(mp[0].1["tScore"], 12);
     assert_eq!(mp[0].1["ctScore"], 5);
     // 对面追到 11 : 12：还是我们的赛点，不再说
@@ -535,21 +588,16 @@ fn halftime_match_point_and_match_end() {
     assert_eq!(ended.1["enemyScore"], 11);
     assert_eq!(ended.1["map"], "de_mirage");
     assert!(!kinds(&a).contains(&EV_MATCH_POINT), "结束那回合不说赛点");
-    let card = pushes(&a)
-        .into_iter()
-        .find(|p| p.trigger == PUSH_MATCH_END)
-        .unwrap();
-    assert_eq!(card.card.as_ref().unwrap().uri, PAGE_MATCH);
-    let data = &card.card.as_ref().unwrap().data;
+    // 以前的推送卡片（比赛结束）：数据在事件的 `match` 里；给她的一句（“CS2 这张图打完了：荒漠迷城（竞技）我们 13 : 11 对面，
+    // 赢了……”）由自带的自动化“比赛结束”照这些拼（回放测试逐字比）
+    let data = &ended.1["match"];
     assert_eq!(data["over"], true);
     assert_eq!(data["rounds"].as_array().unwrap().len(), 24);
-    assert!(
-        card.summary
-            .starts_with("CS2 这张图打完了：荒漠迷城（竞技）我们 13 : 11 对面，赢了"),
-        "{}",
-        card.summary
-    );
-    assert!(card.summary.chars().count() <= Push::SUMMARY_MAX);
+    assert_eq!(data["mapName"], "荒漠迷城");
+    assert_eq!(data["modeName"], "竞技");
+    assert_eq!(data["scoreText"], "我们 13 : 11 对面");
+    assert_eq!(data["result"], "win");
+    assert_eq!(data["matchId"], e.state()["matchId"]);
     // 结束以后再来一份 gameover：不重复
     let again = feed(
         &mut e,
@@ -593,8 +641,8 @@ fn the_same_input_gives_the_same_output() {
             },
             2_000,
         ));
-        out.extend(e.tick(32_000, true));
-        out
+        e.tick(32_000);
+        (out, e.state())
     };
     assert_eq!(run(), run());
 }
@@ -670,28 +718,22 @@ fn no_match_point_in_modes_without_known_rules() {
     assert!(!kinds(&a).contains(&EV_MATCH_POINT));
 }
 
+/// 以前查交回游戏中心（阶段“没在跑 / 在跑”、交回过就不再交）；游戏中心删了，第 4 步 7a 起查断了以后状态表只剩“没连上”、
+/// 这一局清掉，断过就不再算断。
 #[test]
-fn stale_data_hands_the_game_back() {
+fn stale_data_disconnects() {
     let mut e = Engine::default();
     feed(&mut e, &P::default(), 0);
-    assert!(e.tick(STALE_MS, false).is_empty());
-    let a = e.tick(STALE_MS + 1, false);
-    assert_eq!(
-        a,
-        vec![
-            Action::Observe(Observation {
-                phase: Phase::Stopped,
-                source: SOURCE.into(),
-                ..Observation::default()
-            }),
-            Action::Claim(false)
-        ]
-    );
+    assert!(!e.tick(STALE_MS));
+    assert!(e.tick(STALE_MS + 1));
     assert!(!e.live());
-    // 游戏还在跑：交回成“在跑”
+    assert_eq!(e.state(), obj(json!({"connected": false})));
+    assert!(!e.tick(STALE_MS + 2), "断过就不再算断");
+    // 又收到了：连上
     feed(&mut e, &P::default(), 100_000);
-    assert_eq!(phase(&e.release(true)), Some(Phase::Running));
-    assert!(e.release(true).is_empty(), "交回过就不再交");
+    assert!(e.live());
+    e.release();
+    assert_eq!(e.state(), obj(json!({"connected": false})));
 }
 
 #[test]
@@ -706,7 +748,7 @@ fn a_new_map_starts_a_new_match() {
         },
         1_000,
     );
-    let first = pushes(&feed(
+    let first = events(&feed(
         &mut e,
         &P {
             round: "live",
@@ -715,7 +757,7 @@ fn a_new_map_starts_a_new_match() {
         },
         2_000,
     ))[0]
-        .key
+        .1["bomb"]["matchId"]
         .clone();
     feed(
         &mut e,
@@ -734,7 +776,7 @@ fn a_new_map_starts_a_new_match() {
         },
         4_000,
     );
-    let second = pushes(&feed(
+    let second = events(&feed(
         &mut e,
         &P {
             map: Some("de_inferno"),
@@ -744,55 +786,170 @@ fn a_new_map_starts_a_new_match() {
         },
         5_000,
     ))[0]
-        .key
+        .1["bomb"]["matchId"]
         .clone();
     assert_ne!(first, second, "换了一张图，同样是第 1 回合，卡片也不一样");
 }
 
-/// 插件报的每种事都在清单里登记了，登记的每种都会报（照英雄联盟的 event_catalog_tests）。
+/// 插件报的每种事都在清单里登记了，登记的每种都会报（照英雄联盟的 event_catalog_tests）。第 4 步 7a：清单换成插件标准的
+/// `[[events]]`（`name`、`schema`），以前查 `data` 不空，现在查 Schema 里每个字段都有说明。
 #[test]
 fn every_event_is_registered_and_every_registered_event_happens() {
-    let registered: HashSet<String> = crate::manifest()
-        .events
-        .iter()
-        .map(|e| e.kind.clone())
-        .collect();
-    let all = [
-        EV_ROUND_STARTED,
-        EV_ROUND_ENDED,
-        EV_BOMB_PLANTED,
-        EV_BOMB_DEFUSED,
-        EV_BOMB_EXPLODED,
-        EV_HALFTIME,
-        EV_MATCH_POINT,
-        EV_MATCH_ENDED,
-        EV_MY_DEATH,
-    ];
-    let ours: HashSet<String> = all.iter().map(|s| s.to_string()).collect();
+    let manifest = kotone_plugin::Manifest::from_toml(crate::MANIFEST).unwrap();
+    let registered: HashSet<String> = manifest.events.iter().map(|e| e.name.clone()).collect();
+    let ours: HashSet<String> = ALL_EVENTS.iter().map(|s| s.to_string()).collect();
     assert_eq!(registered, ours);
-    // 每种事的字段都登记过
-    for spec in &crate::manifest().events {
-        assert!(spec.kind.starts_with("cs2."));
-        assert!(!spec.data.is_empty() || spec.kind.is_empty());
+    // 每种事的字段都登记过、写了说明
+    for spec in &manifest.events {
+        assert!(spec.name.starts_with("cs2."));
+        let props = spec.schema["properties"].as_object().unwrap();
+        assert!(!props.is_empty(), "{}", spec.name);
+        for (field, schema) in props {
+            assert!(
+                schema["description"]
+                    .as_str()
+                    .is_some_and(|d| !d.is_empty()),
+                "{} 的 {field} 没写说明",
+                spec.name
+            );
+        }
     }
 }
 
-/// 每条推送都在清单里，样子是清单声明过的。
+/// 以前查每条推送都在清单里、样子是清单声明过的（推送第 4 步 7a 删了）：现在查一局里报的每件事都合清单里的 Schema、每一刻的
+/// 状态都合 `[state]` 的 Schema（宿主照它们查，不合的丢掉）。
 #[test]
-fn pushes_use_only_declared_forms() {
-    let m = crate::manifest();
+fn events_and_state_match_the_manifest_schemas() {
+    let manifest = kotone_plugin::Manifest::from_toml(crate::MANIFEST).unwrap();
+    let state_schema = manifest.state.as_ref().unwrap().schema.clone();
     let mut e = Engine::default();
-    feed(&mut e, &P::default(), 0);
-    feed(
+    let mut seen: HashSet<&'static str> = HashSet::new();
+    let mut check = |e: &Engine, events: Vec<Event>| {
+        for ev in events {
+            let spec = manifest.event(ev.kind).expect("清单里有");
+            kotone_plugin::json_schema::validate(&spec.schema, &Value::Object(ev.data.clone()))
+                .unwrap_or_else(|why| panic!("{}：{why}（{:?}）", ev.kind, ev.data));
+            seen.insert(ev.kind);
+        }
+        kotone_plugin::json_schema::validate(&state_schema, &Value::Object(e.state()))
+            .unwrap_or_else(|why| panic!("状态：{why}（{:?}）", e.state()));
+    };
+    let a = feed(
         &mut e,
+        &P {
+            team: "CT",
+            ..P::default()
+        },
+        0,
+    );
+    check(&e, a);
+    let mut at = 1_000;
+    let (mut ct, mut t) = (0, 0);
+    for i in 0..24 {
+        let w = if i % 2 == 0 { "CT" } else { "T" };
+        let phase = if i == 23 { "gameover" } else { "live" };
+        let base = P {
+            team: "CT",
+            ct,
+            t,
+            ..P::default()
+        };
+        let a = feed(
+            &mut e,
+            &P {
+                round: "live",
+                ..base.clone()
+            },
+            at,
+        );
+        check(&e, a);
+        at += 1_000;
+        if i == 3 {
+            let a = feed(
+                &mut e,
+                &P {
+                    round: "live",
+                    bomb: "planted",
+                    ..base.clone()
+                },
+                at,
+            );
+            check(&e, a);
+            at += 1_000;
+            let a = feed(
+                &mut e,
+                &P {
+                    round: "live",
+                    bomb: "defused",
+                    ..base.clone()
+                },
+                at,
+            );
+            check(&e, a);
+            at += 1_000;
+        }
+        if i == 5 {
+            let a = feed(
+                &mut e,
+                &P {
+                    round: "live",
+                    health: 0,
+                    ..base.clone()
+                },
+                at,
+            );
+            check(&e, a);
+            at += 1_000;
+        }
+        if w == "CT" {
+            ct += 1
+        } else {
+            t += 1
+        }
+        let a = feed(
+            &mut e,
+            &P {
+                round: "over",
+                win: w,
+                ct,
+                t,
+                phase,
+                ..base.clone()
+            },
+            at,
+        );
+        check(&e, a);
+        at += 1_000;
+        if i == 11 {
+            let a = feed(
+                &mut e,
+                &P {
+                    phase: "intermission",
+                    round: "over",
+                    ct,
+                    t,
+                    team: "CT",
+                    ..P::default()
+                },
+                at,
+            );
+            check(&e, a);
+            at += 1_000;
+        }
+    }
+    // 炸了的一回合（另一张图）
+    let mut e2 = Engine::default();
+    feed(&mut e2, &P::default(), 0);
+    feed(
+        &mut e2,
         &P {
             round: "live",
             ..P::default()
         },
         1_000,
     );
-    let mut all = feed(
-        &mut e,
+    feed(
+        &mut e2,
         &P {
             round: "live",
             bomb: "planted",
@@ -800,19 +957,108 @@ fn pushes_use_only_declared_forms() {
         },
         2_000,
     );
-    all.extend(e.tick(32_000, true));
-    all.extend(feed(
-        &mut e,
+    let a = feed(
+        &mut e2,
         &P {
-            phase: "intermission",
+            round: "live",
+            bomb: "exploded",
             ..P::default()
         },
-        50_000,
-    ));
-    for push in pushes(&all) {
-        let spec = m.push_spec(&push.trigger).expect("清单里有");
-        let shaped = push.clone().shaped(spec);
-        assert_eq!(shaped, push, "{} 用了没声明的样子或者超长", push.trigger);
-        shaped.check(m).unwrap();
-    }
+        42_000,
+    );
+    check(&e2, a);
+    // 赛点：竞技 12 : x
+    let mut e3 = Engine::default();
+    let base = P {
+        ct: 11,
+        t: 3,
+        ..P::default()
+    };
+    feed(&mut e3, &base, 0);
+    feed(
+        &mut e3,
+        &P {
+            round: "live",
+            ..base.clone()
+        },
+        1_000,
+    );
+    let a = feed(
+        &mut e3,
+        &P {
+            round: "over",
+            win: "CT",
+            ct: 12,
+            ..base
+        },
+        2_000,
+    );
+    check(&e3, a);
+    let all: HashSet<&'static str> = ALL_EVENTS.iter().copied().collect();
+    assert_eq!(seen, all, "一局里每种事都报到了");
+}
+
+/// 7a 审查：新的一张图报 `cs2.match_started`（清单里声明 `starts_match`，“每局一次”、每局叫她的次数照它清零）：带这张图的编号
+/// 和插件这次运行收到的第几张图；同一张图里不再报；换了地图、打完又开始都是新的一张（第几张加一）。半场、赛点也带上编号和第几张
+/// （自带的自动化照它在每张图之间轮着换说法）。
+#[test]
+fn a_new_map_starts_a_match() {
+    let mut e = Engine::default();
+    let a = feed(
+        &mut e,
+        &P {
+            team: "CT",
+            ..P::default()
+        },
+        1_000,
+    );
+    let first = events(&a);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].0, EV_MATCH_STARTED);
+    let first_id = first[0].1["matchId"].clone();
+    assert_eq!(first_id, e.state()["matchId"]);
+    assert_eq!(first[0].1["matchNumber"], 1);
+    assert_eq!(first[0].1["ctScore"], 0);
+    // 同一张图：不再报
+    let a = feed(
+        &mut e,
+        &P {
+            team: "CT",
+            round: "live",
+            ..P::default()
+        },
+        2_000,
+    );
+    assert!(!kinds(&a).contains(&EV_MATCH_STARTED));
+    // 半场：带编号和第几张
+    let a = feed(
+        &mut e,
+        &P {
+            team: "CT",
+            phase: "intermission",
+            ct: 7,
+            t: 5,
+            ..P::default()
+        },
+        3_000,
+    );
+    let half = events(&a);
+    let (_, data) = half.iter().find(|(k, _)| *k == EV_HALFTIME).unwrap();
+    assert_eq!(data["matchId"], first_id);
+    assert_eq!(data["matchNumber"], 1);
+    // 换了一张图：新的一张，第 2 张
+    let a = feed(
+        &mut e,
+        &P {
+            map: Some("de_inferno"),
+            team: "CT",
+            ..P::default()
+        },
+        4_000,
+    );
+    let next = events(&a);
+    assert_eq!(next[0].0, EV_MATCH_STARTED);
+    assert_eq!(next[0].1["matchNumber"], 2);
+    assert_eq!(next[0].1["map"], "de_inferno");
+    assert_ne!(next[0].1["matchId"], first_id);
 }

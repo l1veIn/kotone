@@ -1,4 +1,5 @@
-"""CS2 plugin real-machine check (ADR 036 D9, ADR 047 phase 3) without opening the game.
+"""CS2 plugin real-machine check (ADR 036 D9, ADR 047 phase 3; on the plugin bridge since 0.2.0 step 4 phase 7a, ADR 068)
+without opening the game.
 
 An isolated Kotone (debug build, `--background`, KOTONE_HOME=target/cs2-gsi-real/home, its own WebView2 data,
 runAsAdminOnStart off: no UAC) with KOTONE_CS2_DIR pointing at a FAKE CS2 install under target/cs2-gsi-real/fake-cs2
@@ -7,24 +8,27 @@ uses it, and the script refuses to run if the override is missing. Before Kotone
 default port 23730 on 127.0.0.1, so the plugin has to move to the next port and write that one into the cfg.
 
 The script reads the cfg Kotone wrote (port + token) and POSTs a synthetic match (fields as in Valve's GSI docs) on a
-timeline: menu → warmup → round 1 (I am T): the bomb is planted, ~31 s later the "10 seconds left" push, then it
+timeline: menu → warmup → round 1 (I am T): the bomb is planted, ~31 s later the "10 seconds left" line, then it
 explodes and T wins → rounds 2–12 quickly (7 : 5) → halftime (sides switch, I am CT) → rounds 13–22 (12 : 9 is
 match point for us, once; 12 : 10 stays ours and is not said again) → round 23 we win → gameover 13 : 10. No key presses, no mouse, no sound (speech volume 0,
-floating window off), no DeepSeek key (pushes need no model).
+floating window off), no DeepSeek key (the bundled automations need no model).
 
 Checks:
 K1 the cfg is in the fake dir: our marker, uri http://127.0.0.1:<port>/ with port != 23730 (23730 was taken), a
-   32-hex token, the data sections (provider, map, round, player_*, bomb, phase_countdowns); plugins.cs2.settings
-   has the same port and token;
+   32-hex token, the data sections (provider, map, round, player_*, bomb, phase_countdowns); the plugin's data dir
+   (<KOTONE_HOME>/plugins/cs2/data/gsi.json, since 7a; it used to be plugins.cs2.settings) has the same port and token;
 K2 a POST with a wrong token gets 403 and changes nothing (game.state has no cs2 yet);
 K3 game.state: cs2 in menu after the menu post, pre_match in warmup, in_match during the rounds, post_match at the end;
 K4 the cs2.* events in kotone.log (round_started, bomb_planted, bomb_exploded, round_ended with winner T / won true /
    reason bomb, halftime, match_point ours, match_ended win 13 : 10 with my K/D/A);
-K5 the pushes in the conversation: ONE bomb card for round 1 updated in place from planted to exploded (same key),
-   the bomb-ten line "炸弹还剩 10 秒" (and what she said, if a voice was picked), halftime and match-point lines,
-   the match-end card with result win and a note for her;
+K5 what the plugin's bundled automations put in the conversation (since 7a they replaced the five pushes; cards and
+   lines go the same way pushes did: a notice whose `push` holds the card / line): ONE bomb card (ui://cs2/cards/bomb,
+   automation “下包倒数”) for round 1 updated in place from planted to exploded (same key), the line "炸弹还剩 10 秒"
+   (its remind_seconds param, default 10), the halftime line "半场 · …" and the match-point line "赛点 · …" (once),
+   the match-end card (ui://cs2/cards/match, automation “比赛结束”) with result win and a note for her;
 K6 cs2.state mid-match (status ok, 荒漠迷城, score, round) and after the end (result 赢了); cs2.rounds lists 23 rounds;
-K7 settings.update writeCfg false → the cfg is deleted; true → written again (the plugin only touches its own file);
+K7 settings.update write_cfg false → the cfg is deleted; true → written again (the plugin only touches its own file;
+   the setting is plugins.cs2.settings.write_cfg since 7a, the old writeCfg was migrated);
 K8 no posts for 35 s → cs2 leaves the hub (cs2.exe is not running here).
 usage: python -X utf8 -I -B scripts/manual-e2e/cs2_gsi_real.py [--exe PATH]
    build first: cargo build -p kotone-tauri  (no web UI needed: everything is checked through the tool service,
@@ -171,15 +175,20 @@ def log_events():
     return out
 
 
+BOMB_CARD = "ui://cs2/cards/bomb"
+MATCH_CARD = "ui://cs2/cards/match"
+
+
 def pushes():
-    """Every push record of the cs2 plugin in the conversation files (latest content of each)."""
-    found = {}
+    """Every card / line record in the conversation files (latest content last): the bundled automations' cards and
+    lines are notices whose `push` holds them, like the old pushes."""
+    found = []
 
     def walk(v):
         if isinstance(v, dict):
             push = v.get("push")
-            if isinstance(push, dict) and push.get("plugin") == "cs2":
-                found.setdefault(push.get("key"), []).append(push)
+            if isinstance(push, dict) and (push.get("card") or push.get("line")):
+                found.append(push)
             for x in v.values():
                 walk(x)
         elif isinstance(v, list):
@@ -191,6 +200,36 @@ def pushes():
         except (OSError, json.JSONDecodeError):
             pass
     return found
+
+
+def cards(uri):
+    """The cards of one kind, grouped by key (each key's versions in order)."""
+    out = {}
+    for p in pushes():
+        if (p.get("card") or {}).get("uri") == uri or ((p.get("card") or {}).get("ui") or {}).get("uri") == uri:
+            out.setdefault(p.get("key"), []).append(p)
+    return out
+
+
+def card_data(p):
+    card = p.get("card") or {}
+    return card.get("data") or card.get("structuredContent") or {}
+
+
+def lines(prefix):
+    """The lines whose first cell starts with `prefix`."""
+    return [p for p in pushes() if str((((p.get("line") or {}).get("cells") or [{}])[0]).get("text", "")).startswith(prefix)]
+
+
+def body(result):
+    """A tool's answer: the content object (on the bridge the content may be its JSON text)."""
+    c = result.get("content", result) if isinstance(result, dict) else {}
+    if isinstance(c, str):
+        try:
+            c = json.loads(c)
+        except json.JSONDecodeError:
+            c = {}
+    return c if isinstance(c, dict) else {}
 
 
 def notes():
@@ -254,9 +293,12 @@ def main():
         check("K1 23730 was taken: moved to the next port", port != DEFAULT_PORT and DEFAULT_PORT < port < DEFAULT_PORT + 20, str(port))
         check("K1 the other GSI file is untouched",
               open(os.path.join(CFG_DIR, "gamestate_integration_other.cfg")).read() == '"Other"\n{\n}\n')
-        saved = json.load(open(os.path.join(HOME, "config.json"), encoding="utf-8")).get("plugins", {}).get("cs2", {}).get("settings", {})
-        check("K1 plugins.cs2.settings has the same port and token", (saved.get("port"), saved.get("token")) == (port, token),
-              json.dumps({"port": saved.get("port"), "writeCfg": saved.get("writeCfg")}))
+        try:
+            saved = json.load(open(os.path.join(HOME, "plugins", "cs2", "data", "gsi.json"), encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            saved = {}
+        check("K1 the plugin's data dir (gsi.json) has the same port and token", (saved.get("port"), saved.get("token")) == (port, token),
+              json.dumps({"port": saved.get("port")}))
         listening = wait_until(lambda: _connectable(port), 20)
         check("K1 Kotone listens on 127.0.0.1:<port>", listening, str(port))
 
@@ -281,18 +323,17 @@ def main():
         planted_at = time.time()
         post(port, payload(token, phase="live", round_phase="live", bomb="planted", stats=(1, 0, 0, 0)))
         time.sleep(2)
-        mid = tools_call("cs2.state") or {}
-        content = mid.get("content") if isinstance(mid.get("content"), dict) else mid
+        content = body(tools_call("cs2.state") or {})
         check("K6 cs2.state mid-match", content.get("status") == "ok" and content.get("map") == "荒漠迷城"
               and "约" in str(content.get("bomb", "")), json.dumps(content, ensure_ascii=False)[:300])
         # 等“还剩 10 秒”：游戏每 10 秒有一次心跳，这里每 3 秒补一份一样的（不会多出事件），免得 30 秒收不到算断了
         ten_at = None
         while time.time() - planted_at < 39 and ten_at is None:
             post(port, payload(token, phase="live", round_phase="live", bomb="planted", stats=(1, 0, 0, 0)))
-            if any(k.startswith("bomb-ten:") for k in pushes()):
+            if lines("炸弹还剩 "):
                 ten_at = time.time() - planted_at
             time.sleep(1)
-        check("K5 the 10-seconds-left push came ~30 s after the plant", ten_at is not None and 29 <= ten_at <= 34,
+        check("K5 the 10-seconds-left line came ~30 s after the plant", ten_at is not None and 29 <= ten_at <= 34,
               f"{ten_at} s after the plant")
         time.sleep(max(0, planted_at + 40.5 - time.time()))
         post(port, payload(token, phase="live", round_phase="live", bomb="exploded", stats=(1, 0, 0, 0)))
@@ -354,48 +395,41 @@ def main():
               and end.get("enemyScore") == 10 and (end.get("kills"), end.get("deaths"), end.get("assists"), end.get("mvps"))
               == (16, 9, 3, 4), json.dumps(end))
 
-        # K5 pushes
-        found = pushes()
-        bomb_keys = [k for k in found if k.startswith("bomb:")]
-        check("K5 one bomb card", len(bomb_keys) == 1, str(bomb_keys))
-        if bomb_keys:
-            states = [((p.get("card") or {}).get("structuredContent") or (p.get("card") or {}).get("data") or {}).get("state")
-                      for p in found[bomb_keys[0]]]
+        # K5 what the bundled automations put in the conversation
+        bombs = cards(BOMB_CARD)
+        check("K5 one bomb card (下包倒数)", len(bombs) == 1, str(list(bombs)))
+        if bombs:
+            states = [card_data(p).get("state") for p in next(iter(bombs.values()))]
             check("K5 the bomb card ended as exploded (updated in place)", states and states[-1] == "exploded", str(states))
-        ten_keys = [k for k in found if k.startswith("bomb-ten:")]
-        if ten_keys:
-            p = found[ten_keys[0]][-1]
+        ten = lines("炸弹还剩 ")
+        if ten:
+            p = ten[-1]
             cell = (((p.get("line") or {}).get("cells") or [{}])[0]).get("text")
-            check("K5 bomb-ten line", cell == "炸弹还剩 10 秒", f"{cell} / said {p.get('said')!r}")
-        half = [found[k][-1] for k in found if k.startswith("halftime:")]
-        check("K5 halftime line", half and "半场" in json.dumps(half[0], ensure_ascii=False),
-              json.dumps(half[0].get("line") if half else None, ensure_ascii=False))
-        mpp = [found[k][-1] for k in found if k.startswith("match-point:")]
-        check("K5 match-point line (once)", len(mpp) == 1 and "赛点" in json.dumps(mpp[0], ensure_ascii=False),
-              json.dumps(mpp[0].get("line") if mpp else None, ensure_ascii=False))
-        ends = [found[k][-1] for k in found if k.startswith("match-end:")]
-        card = ((ends[0].get("card") or {}) if ends else {})
-        data = card.get("structuredContent") or card.get("data") or {}
-        check("K5 match-end card: win, 23 rounds", data.get("result") == "win" and len(data.get("rounds") or []) == 23,
-              json.dumps({k: data.get(k) for k in ("result", "myScore", "enemyScore")}, ensure_ascii=False))
+            check("K5 the 10-seconds-left line", cell == "炸弹还剩 10 秒", f"{cell} / said {p.get('said')!r}")
+        half = lines("半场 · ")
+        check("K5 halftime line", bool(half), json.dumps(half[-1].get("line") if half else None, ensure_ascii=False))
+        mpp = lines("赛点 · ")
+        check("K5 match-point line (once)", len(mpp) == 1, json.dumps([p.get("line") for p in mpp], ensure_ascii=False))
+        ends = [versions[-1] for versions in cards(MATCH_CARD).values()]
+        data = card_data(ends[0]) if ends else {}
+        check("K5 match-end card (比赛结束): win, 23 rounds", data.get("result") == "win" and len(data.get("rounds") or []) == 23,
+              json.dumps({k: data.get(k) for k in ("result", "scoreText")}, ensure_ascii=False))
         n = notes()
         check("K5 a note for her at the end", any("这张图打完了" in json.dumps(x, ensure_ascii=False) for x in n), f"{len(n)} note(s)")
 
         # K6 after the end
-        after = tools_call("cs2.state") or {}
-        content = after.get("content") if isinstance(after.get("content"), dict) else after
+        content = body(tools_call("cs2.state") or {})
         check("K6 cs2.state after the end says 赢了", content.get("result") == "赢了", json.dumps(content, ensure_ascii=False)[:300])
-        rounds = tools_call("cs2.rounds") or {}
-        rc = rounds.get("content") if isinstance(rounds.get("content"), dict) else rounds
+        rc = body(tools_call("cs2.rounds") or {})
         check("K6 cs2.rounds lists 23 rounds", len(rc.get("rounds") or []) == 23, str(len(rc.get("rounds") or [])))
 
         # K7 the switch
-        tools_call("settings.update", {"patch": {"plugins": {"cs2": {"settings": {"writeCfg": False}}}}})
-        check("K7 writeCfg false → our cfg is deleted", wait_until(lambda: not os.path.exists(CFG), 15))
+        tools_call("settings.update", {"patch": {"plugins": {"cs2": {"settings": {"write_cfg": False}}}}})
+        check("K7 write_cfg false → our cfg is deleted", wait_until(lambda: not os.path.exists(CFG), 15))
         check("K7 … the other file stays", os.path.exists(os.path.join(CFG_DIR, "gamestate_integration_other.cfg")))
-        tools_call("settings.update", {"patch": {"plugins": {"cs2": {"settings": {"writeCfg": True}}}}})
+        tools_call("settings.update", {"patch": {"plugins": {"cs2": {"settings": {"write_cfg": True}}}}})
         again = wait_until(read_cfg, 15)
-        check("K7 writeCfg true → written again, same port and token", again and again[1:] == (port, token))
+        check("K7 write_cfg true → written again, same port and token", again and again[1:] == (port, token))
 
         # K8 stale
         left = wait_until(lambda: cs2_phase() in (None, "stopped"), 50, 2)

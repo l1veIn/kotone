@@ -91,8 +91,61 @@ pub fn after_instances(
         .collect()
 }
 
+/// CS2 插件（[`BUILTINS`] 里的那一个）：数据开关“收 CS2 的数据”照宿主现读（插件桥没有“数据开关变了”的通知，第 4 步 7a
+/// 审查：关着时插件关端口、清状态、工具回“数据开关关着”）。宿主还没建好时（测试）当开着。
+fn cs2_server() -> PluginServer {
+    kotone_plugin_cs2::server_switched(
+        Arc::new(kotone_plugin_cs2::system::Windows),
+        Arc::new(|| {
+            super::host().map_or(true, |h| {
+                h.source_enabled(kotone_plugin_cs2::ID, kotone_plugin_cs2::SOURCE)
+            })
+        }),
+    )
+}
+
+/// 玩家在插件页关掉时先调清单 `[declares] cleanup`、再停的内置插件（第 4 步 7a 审查：CS2 搬上桥以前，老插件被关掉时删掉
+/// Kotone 写进游戏 cfg 目录的文件，搬上来以后照旧；只有 CS2，原神、游戏语音关掉时照旧只停）。
+const CLEANUP_WHEN_TURNED_OFF: &[&str] = &[kotone_plugin_cs2::ID];
+/// 关掉时调 cleanup 最多等多久（等不到照样停）。
+const CLEANUP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// 现在的内置插件（按插件页的顺序）。
 pub const BUILTINS: &[Builtin] = &[
+    // CS2（ADR 036 D9 / 047 第 3 期 / 068，第 4 步 7a 从老插件表搬上来）：收 CS2 官方游戏状态接口的数据，事件、状态表和自带的
+    // 四条自动化（下包倒数、赛点、半场、比赛结束：以前的五个推送）。排在最前面：插件页、她的清单里照旧在 LoL 后面、游戏库前面
+    Builtin {
+        manifest: kotone_plugin_cs2::MANIFEST,
+        server: cs2_server,
+        // 以前的 cs2.* 都没标副作用。只给页面的“写入游戏的配置文件”开关（cs2.cfg）往 CS2 的 cfg 目录写、删文件：新清单写的是
+        // `effect = "local"`（不是只读），档位要有标记对得上，照实标 writes-files（和 5a 原神只给页面的“一键填好”一样：页面上
+        // 玩家点的不进询问规则，她、自动化、外部 Agent 都调不了它，玩家看到的不变）。卸载时的 cleanup 删 cfg、放回备份（谁都
+        // 不给，不进老表）
+        side_effects: &[
+            (kotone_plugin_cs2::TOOL_CFG, &["writes-files"]),
+            (kotone_plugin_cs2::TOOL_CLEANUP, &["writes-files"]),
+        ],
+        data_egress: &[],
+        // 以前 cs2.state / cs2.rounds 马上返回、进主会话；只给页面的 status / cfg 以前没标马上返回（不进主会话，照旧）
+        background_only: &[kotone_plugin_cs2::TOOL_STATUS, kotone_plugin_cs2::TOOL_CFG],
+        untrusted: &[],
+        // 以前的老清单 enabled_by_default = true（ADR 036 D9：缺省就收）
+        enabled_by_default: true,
+        automations: kotone_plugin_cs2::AUTOMATIONS,
+        messages: kotone_plugin_cs2::MESSAGES,
+        skills: kotone_plugin_cs2::SKILLS,
+        // 页面还在外壳里（[`SHELL_PAGES`]，7b 搬进插件时改记这里）
+        old_pages: &[],
+        // 以前的 cs2.* 没有数据开关（老工具说明没写 needs）。7a 审查：新加的“收 CS2 的数据”照开关做到底——关着时这一局的
+        // 两个工具她、自动化、外部 Agent 的清单里没有，调了回“数据开关关着”（插件自己也照开关回同样的意思）；只给页面的
+        // status / cfg 不要它（页面上照旧看得到 cfg 的开关）
+        needs: &[
+            (kotone_plugin_cs2::TOOL_STATE, &[kotone_plugin_cs2::SOURCE]),
+            (kotone_plugin_cs2::TOOL_ROUNDS, &[kotone_plugin_cs2::SOURCE]),
+        ],
+        // 以前的老清单 games = ["cs2"]
+        games: kotone_plugin_cs2::GAMES,
+    },
     Builtin {
         manifest: kotone_plugin_game_library::MANIFEST,
         server: kotone_plugin_game_library::server,
@@ -366,6 +419,24 @@ pub const BUILTINS: &[Builtin] = &[
     },
 ];
 
+/// 搬上插件桥、界面还没搬进插件的那一期还在外壳里（Svelte，`plugins/<id>/ui/`）的页面：（插件 id，[（地址，标题，要哪些数据开关
+/// 开着）]）。她的 `ui.open`、“打开页面”的热键、插件页照旧打得开：合成的老清单里照列（[`BridgePlugin::new`]）。第 4 步 7a CS2
+/// 用（和 5a 原神的首页一样，5b 删过的那一格；这里只给还要它的插件写一行，不给每个内置插件加一格）。7b CS2 的界面搬进插件时整张
+/// 表删掉，旧地址改记 [`Builtin::old_pages`]。
+const SHELL_PAGES: &[(&str, &[ShellPage])] =
+    &[(kotone_plugin_cs2::ID, kotone_plugin_cs2::SHELL_PAGES)];
+
+/// 外壳里的一个页面：（地址，标题，要哪些数据开关开着）。
+type ShellPage = (&'static str, &'static str, &'static [&'static str]);
+
+/// 这个插件还在外壳里的页面（[`SHELL_PAGES`]）。
+fn shell_pages(plugin: &str) -> &'static [ShellPage] {
+    SHELL_PAGES
+        .iter()
+        .find(|(id, _)| *id == plugin)
+        .map_or(&[], |(_, pages)| *pages)
+}
+
 /// 这个工具会经玩家的 AI 连接把东西发给服务商（某个内置插件的 [`Builtin::data_egress`]）：影响分级至少算对外。授权对话框照它
 /// 给工具分级（2a 待定 6：语音输入的润色、翻译、试一试、处理一句显示“对外”，和工具服务的 `dataEgress` 一致）。
 pub fn sends_data_out(tool: &str) -> bool {
@@ -617,8 +688,12 @@ impl BridgePlugin {
                 "body": n.body,
                 "links": n.links,
             })).collect::<Vec<_>>(),
-            // 页面都是插件自己的 MCP App（`describe` 的 `pages`），老表里不列（外壳里的页面第 4 步 5b 删完了）
-            "pages": [],
+            // 页面是插件自己的 MCP App（`describe` 的 `pages`），老表里不列；还在外壳里的（[`SHELL_PAGES`]，第 4 步 7a 的 CS2）照列
+            "pages": shell_pages(&bridge.id).iter().map(|(uri, title, needs)| json!({
+                "uri": uri,
+                "title": title,
+                "needs": needs,
+            })).collect::<Vec<_>>(),
         }))
         .expect("合成的清单字段都对");
         // 谁都不给的工具（`visible_to = []`，例如宿主自己问的热词）不进老表
@@ -784,23 +859,50 @@ impl Plugin for BridgePlugin {
             let Some(plugin_host) = super::host() else {
                 return;
             };
-            let Some(status) = plugin_host.status(&id) else {
-                return;
-            };
-            use kotone_plugin::host::Status;
-            let running = matches!(status.status, Status::Running | Status::Starting);
-            if !on && running {
-                plugin_host.stop(&id).await;
-            } else if on && !running && status.status != Status::Error {
-                let always = plugin_host
-                    .manifest(&id)
-                    .and_then(|m| m.start())
-                    .is_some_and(|s| s == kotone_plugin::manifest::Start::Always);
-                if always {
-                    let _ = plugin_host.ensure_started(&id).await;
-                }
-            }
+            follow_switch(plugin_host, &id, on).await;
         }));
+    }
+}
+
+/// 插件开关变了以后对一下插件在不在跑：关了、在跑就停（[`CLEANUP_WHEN_TURNED_OFF`] 里的先调清单的 `cleanup`，最多等
+/// [`CLEANUP_WAIT`]）；开着、没在跑、一直开着的起来。
+pub(crate) async fn follow_switch(
+    plugin_host: &kotone_plugin::host::PluginHost,
+    id: &str,
+    on: bool,
+) {
+    let Some(status) = plugin_host.status(id) else {
+        return;
+    };
+    use kotone_plugin::host::Status;
+    let running = matches!(status.status, Status::Running | Status::Starting);
+    if !on && running {
+        let cleanup = CLEANUP_WHEN_TURNED_OFF
+            .contains(&id)
+            .then(|| plugin_host.manifest(id))
+            .flatten()
+            .and_then(|m| m.declares)
+            .and_then(|d| d.cleanup);
+        if let Some(tool) = cleanup {
+            match tokio::time::timeout(CLEANUP_WAIT, plugin_host.call_tool(&tool, json!({}))).await
+            {
+                Ok(Ok(outcome)) if !outcome.is_error => {}
+                Ok(Ok(outcome)) => {
+                    log::warn!("插件 {id} 关掉时的 {tool} 没做成：{}", outcome.text)
+                }
+                Ok(Err(e)) => log::warn!("插件 {id} 关掉时的 {tool} 没调成：{e}"),
+                Err(_) => log::warn!("插件 {id} 关掉时的 {tool} 超时了"),
+            }
+        }
+        plugin_host.stop(id).await;
+    } else if on && !running && status.status != Status::Error {
+        let always = plugin_host
+            .manifest(id)
+            .and_then(|m| m.start())
+            .is_some_and(|s| s == kotone_plugin::manifest::Start::Always);
+        if always {
+            let _ = plugin_host.ensure_started(id).await;
+        }
     }
 }
 
@@ -811,6 +913,10 @@ mod interpreter_tests;
 #[cfg(test)]
 #[path = "genshin_tests.rs"]
 mod genshin_tests;
+
+#[cfg(test)]
+#[path = "cs2_tests.rs"]
+mod cs2_tests;
 
 #[cfg(test)]
 mod tests {
@@ -981,16 +1087,18 @@ mod tests {
                 "game-library.console"
             ]
         );
-        // 主会话（ADR 029）只拿找、看、开、切、关和只给页面的那几个；导入导出、去更新、切频道只给后台的事（审查 8）
+        // 主会话（ADR 029）只拿找、看、开、切、关和只给页面的那几个；导入导出、去更新、切频道只给后台的事（审查 8）。第 4 步 7a
+        // CS2 排到了内置表最前面（插件页的顺序照旧），游戏库那一行按 id 找（以前写的是第一行）
+        let library = find("game-library").unwrap();
         for t in &tools {
             assert_eq!(
                 t.instant,
-                !BUILTINS[0].background_only.contains(&t.name.as_str()),
+                !library.background_only.contains(&t.name.as_str()),
                 "{}",
                 t.name
             );
         }
-        assert_eq!(BUILTINS[0].background_only.len(), 4);
+        assert_eq!(library.background_only.len(), 4);
         let page_only = [
             "game-library.games",
             "game-library.save",
@@ -1198,6 +1306,8 @@ mod tests {
         // 语音输入（ADR 070 第 1 期）：以前是本体的文字处理、识别记录（一直都在），迁过来也开着；游戏语音（第 4 步 3b）老清单是
         // 关，迁过来也关；网易云音乐（第 4 步 4a）老清单是开，迁过来也开；原神（第 4 步 5a）老清单是关，迁过来也关
         let expected: &[(&str, bool)] = &[
+            // CS2（第 4 步 7a）老清单是开（ADR 036 D9：缺省就收），迁过来也开；排在最前面（插件页照旧在 LoL 后面、游戏库前面）
+            ("cs2", true),
             ("game-library", true),
             ("voice-input", true),
             ("game-voice", false),
@@ -1265,8 +1375,21 @@ mod tests {
                 .map(|k| (k.plugin, k.info.name))
                 .collect()
         };
-        // 网易云音乐（第 4 步 4a）默认开：以前清单 [agent] 的那条规矩成了它的技能；同传（第 4 步 6b）默认开，同样
+        // 网易云音乐（第 4 步 4a）默认开：以前清单 [agent] 的那条规矩成了它的技能；同传（第 4 步 6b）默认开，同样；CS2（第 4 步
+        // 7a）默认开，同样
         let it = |id: &str| (id.to_string(), id.to_string());
+        assert_eq!(
+            names(&settings),
+            [
+                it("cs2"),
+                it("game-library"),
+                it("voice-input"),
+                it("music"),
+                it("interpreter")
+            ]
+        );
+        // CS2 关了就没有它的技能（下面照以前一个个关）
+        settings.plugins.entry("cs2".into()).or_default().enabled = Some(false);
         assert_eq!(
             names(&settings),
             [

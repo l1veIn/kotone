@@ -267,6 +267,13 @@ impl Manifest {
     fn check_signals(&self, rules: &Rules, out: &mut Out) {
         let mut seen = BTreeSet::new();
         for (i, event) in self.events.iter().enumerate() {
+            // 一局的开始（`starts_match`）也只认 Kotone 自己带的插件声明的
+            if event.starts_match && !rules.builtin {
+                out.warn(
+                    format!("events[{i}].starts_match"),
+                    "Kotone 只认自己带的插件报的“一局开始”：第三方插件写了也不会让每局的计数清零",
+                );
+            }
             let Some(signal) = event.signal else {
                 continue;
             };

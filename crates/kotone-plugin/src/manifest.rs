@@ -229,6 +229,11 @@ pub struct Event {
     /// （ADR 057 第 4 期）。第三方插件的事件一律算不可信，不用写；默认 `false`。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untrusted: bool,
+    /// 这件事是这个游戏新的一局的开始（第 4 步 7a 审查加的：CS2 的“新的一张图”）：自动化的“每局一次”、每局叫她的次数、
+    /// 状态条件的复位照它清零（事件目录的 `starts_match`，以前只有老清单能声明）。发的时候要带 `game`。**只认 Kotone 自己带的
+    /// 插件声明的**（和 `signal` 一样：第三方声明了不算数，`plugin validate` 提醒）；默认 `false`。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starts_match: bool,
 }
 
 /// 事件当什么信号用（[`Event::signal`]，第 4 步 ADR 069 第 1 期加的）：地基照清单里的声明认“游戏开了 / 关了”，不在 Kotone

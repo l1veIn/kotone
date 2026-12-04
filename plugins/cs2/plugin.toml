@@ -1,150 +1,166 @@
-# CS2 插件（ADR 036 D9、ADR 047 第 3 期“自己做”）。清单的写法见 crates/kotone-plugin-api。
-# 界面上的文字以 messages/<语言>.json 为准（plugin_cs2_*）；这里的中文给她（系统提示）、工具服务和设置说明用，
-# 两边要一致（tests::messages_match_the_manifest）。
+#:schema ../../crates/kotone-plugin/schema/plugin-manifest-0.2.schema.json
+# CS2 插件（ADR 036 D9、ADR 047 第 3 期“自己做”；ADR 068 第 4 步 7a 走插件桥）。Kotone 自己带的插件，编进 Kotone、在 Kotone 进程里
+# 跑（插件桥的进程内传输），默认开。
 #
-# 数据只来自 Valve 官方的游戏状态接口（Game State Integration）：CS2 按 cfg 目录里的 gamestate_integration_kotone.cfg
-# 把状态 POST 到本机 127.0.0.1 上的一个端口，带 cfg 里的随机令牌。不读游戏内存、不注入、不改封包，没有封号风险，所以没有
-# 数据开关和“风险和许可”弹窗；往游戏目录写的那个文件在插件页上写明，有开关能关（关了只删我们写的那个）。
-# 自己打的时候 GSI 只给自己的数据（别人的血量、位置、炸弹在哪只有观战时才有），插件只说这些事实。
-
+# 数据只来自 Valve 官方的游戏状态接口（Game State Integration）：CS2 按 cfg 目录里的 gamestate_integration_kotone.cfg 把状态 POST 到
+# 本机 127.0.0.1 上的一个端口，带 cfg 里的随机令牌。不读游戏内存、不注入、不改封包，没有封号风险，所以没有风险说明；往游戏目录写的
+# 那个文件登记在 [declares]，设置里有开关能关（关了只删 Kotone 写的那个）。自己打的时候 GSI 只给自己的数据（别人的血量、位置、
+# 炸弹在哪只有观战时才有），插件只说这些事实。
+#
+# 7a（后端）：工具 cs2.*、事件、状态表、设置、升级，以前的五条推送拆成事件 + 自带的自动化（automations/*.luau，文案写在那里）。
+# 7b（界面）：插件页、卡片做成 MCP App（[[pages]]、[[cards]]，app/）；这一期页面和卡片还是外壳里的 Svelte（plugins/cs2/ui/，
+# src/lib.rs 的 SHELL_PAGES），自带的自动化放的卡片地址 ui://cs2/cards/* 由外壳照 ui/index.ts 显示成旧的卡片。
+# 给玩家看的字的英文在 messages/bridge/en.json（清单、自动化里写的中文就是键；messages/<语言>.json 还是外壳 Svelte 页面的
+# plugin_cs2_*，7b 换掉）。
+manifest_version = 2
+kotone = ">=0.2"
+bridge_api = 1
 id = "cs2"
 name = "CS2"
+version = "0.2.0"
 description = "CS2 这一局的比分、回合、你的数据和炸弹倒数；用 Valve 官方的游戏状态接口（往游戏的 cfg 目录写一个文件）"
-games = ["cs2"]
-adapter = "cs2"
-enabled_by_default = true
+# 插件开着就一直跑（ADR 068 写的是 on_game = ["cs2"]：CS2 开了才起。但 CS2 只在启动时读 cfg 目录里的文件——照 on_game，第一次装、
+# 改了端口以后那一次 CS2 开着时才写上，这一局收不到数据，要重启 CS2；以前插件只在 CS2 关着时写（开着时等它关了再写），照 on_game
+# 就再也写不上了。插件页的状态、上一张图也要 CS2 关着时能看。所以照以前一直开着：CS2 关着时只开着一个听 127.0.0.1 的端口，不轮询，
+# 要写 / 删 cfg 又碰上 CS2 开着时才隔 5 秒看一眼它关了没有。见进度日志 7a“ADR 和代码对不上”）
+activation = "always"
 
-[[pages]]
-uri = "ui://kotone/cs2/home"
-title = "CS2"
+[[tools]]
+name = "cs2.state"
+title = "看 CS2 这一局"
+description = "CS2 这一局现在的样子：地图、模式、阶段（热身 / 对局中 / 半场换边 / 结算）、比分（知道玩家在哪边时写“我们 7 : 5 对面”）、第几回合、玩家在哪边、玩家的血量 / 护甲 / 钱和这回合的击杀、这张图的击杀 / 死亡 / 助攻 / MVP、炸弹（下了约几秒后炸、拆了、炸了）。数据来自游戏自己的接口，自己打时只有玩家自己的。没在玩、收不到数据时 status 不是 ok，text 写着为什么（照着告诉玩家），lastMatch 是上一张打完的图。"
+effect = "read"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", properties = {}, additionalProperties = false }
 
-# 这一局（cs2.state 的结果、比赛结束的推送）：比分、回合、你的数据；结束时写明胜负
-[[pages]]
-uri = "ui://kotone/cs2/match"
-title = "这一局"
+[[tools]]
+name = "cs2.rounds"
+title = "看 CS2 每回合"
+description = "CS2 这张图每回合的结果：第几回合、谁赢（CT / T）、玩家这边赢了没有（won）、怎么赢的（elimination 全灭 / bomb 炸了 / defuse 拆了 / time 时间到）、这回合以后的比分。只有 Kotone 收到数据以后打的回合。"
+effect = "read"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", properties = {}, additionalProperties = false }
 
-# 只在推送里出现：下包倒数
-[[pages]]
-uri = "ui://kotone/cs2/bomb"
-title = "下包倒数"
+# 只给插件页（玩家在页面上看的、点的）
+[[tools]]
+name = "cs2.status"
+title = "CS2 页面的状态"
+description = "CS2 页面：收数据的端口、配置文件写在哪 / 有没有写上、这一局"
+effect = "read"
+visible_to = ["page"]
+input_schema = { type = "object", properties = {}, additionalProperties = false }
 
-[agent]
-overview = "CS2 这一局的比分、回合、你的数据和炸弹（cs2.state、cs2.rounds）"
-rule = """- CS2：玩家问比分、第几回合、这局打得怎么样、包还有多久炸的时候用 cs2.state（马上返回）；问每回合谁赢的、怎么赢的用 cs2.rounds。\
-数据来自游戏自己的接口，自己打时只有玩家自己的（看不到别人的血量、位置），没有的不要编；它说没在玩、收不到数据时照它说的告诉玩家。\n\
-"""
+[[tools]]
+name = "cs2.cfg"
+title = "写入游戏的配置文件"
+description = "CS2 页面：打开 / 关掉“写入游戏的配置文件”（write）。关掉就删掉 Kotone 写的那个文件、放回原来的同名文件；CS2 开着时等它关了再写 / 删。"
+effect = "local"
+visible_to = ["page"]
+input_schema = { type = "object", additionalProperties = false, required = ["write"], properties = { write = { type = "boolean", description = "写不写" } } }
 
-# 内置推送（ADR 043 D3、D4）：插件页「设置 → 推送」里每条一个开关（宿主画、宿主执行），内容不能改。插件经 Host::push 推，
-# trigger 是这里的 id；同一个 key 再推一次就是更新。界面上的名字、时机、做什么在 messages 里（plugin_cs2_push_<id>_title / _when / _what）。
-# 都只说事实（比分、回合、时间、谁赢），同样的输入同样的输出；不评价玩家、不说该怎么打。
-[[pushes]]
-id = "bomb"
-title = "下包倒数"
-when = "这一回合炸弹下了"
-what = "发一张卡片从 40 秒倒数（照游戏里炸弹的时间；观战时用游戏给的倒数），拆了、炸了、回合结束时原地更新"
-forms = ["card"]
+# 卸载时（[declares] cleanup）：删掉 Kotone 写的 cfg，原来有同名文件的照最近的备份放回去
+[[tools]]
+name = "cs2.cleanup"
+title = "删掉写进 CS2 的配置文件"
+description = "卸载时宿主调：删掉 CS2 cfg 目录里 Kotone 写的 gamestate_integration_kotone.cfg（第一行带 Kotone 的标记才算；CS2 开着也删，游戏只在启动时读它）；Kotone 写之前那里有同名的文件（备份在插件的数据目录 backups/）就把最近的一份放回去（那里已经又有一个不是 Kotone 写的文件时不动它）。备份留着。回 removed（删了没有）、restored（放回去的备份，没有为空）、note。"
+effect = "local"
+visible_to = []
+input_schema = { type = "object", additionalProperties = false, properties = {} }
 
-[[pushes]]
-id = "bomb-ten"
-title = "炸弹还剩 10 秒"
-when = "炸弹下了以后还剩 10 秒、还没拆也没炸"
-what = "她说一句“包还有十秒”，显示一行"
-forms = ["line", "voice"]
-priority = "high"
-
-[[pushes]]
-id = "match-point"
-title = "赛点"
-when = "竞技、优先、搭档模式里，一方再赢一回合就赢下这张图（照这个模式的回合数，竞技和优先的加时也算）"
-what = "她说一句“我们赛点了”或“对面赛点了”，显示一行比分"
-forms = ["line", "voice"]
-
-[[pushes]]
-id = "halftime"
-title = "半场"
-when = "半场换边（加时的半场也算）"
-what = "她说一句“半场了，7 比 5”，显示一行比分"
-forms = ["line", "voice"]
-priority = "low"
-
-[[pushes]]
-id = "match-end"
-title = "比赛结束"
-when = "这张图打完了"
-what = "发一张卡片：地图、模式、比分、赢了还是输了、你的击杀 / 死亡 / 助攻和 MVP 次数、每回合谁赢的，给她留一句很短的说明"
-forms = ["card"]
-
-# 游戏中心的事（ADR 036 D2、D4）：类型以适配器 id 开头（cs2.），字段 camelCase。按自己打时 GSI 能给的定：
-# 回合、炸弹（round.bomb）、比分（map.team_ct / team_t）、自己的数据（player_* 只在 player 是自己时算）。
+# 事件（名字和以前一样；ADR 068“推送怎么拆”：以前的推送 bomb / bomb-ten → cs2.bomb_planted + 自带的“下包倒数”，match-point /
+# halftime / match-end → cs2.match_point / halftime / match_ended + 自带的“赛点”“半场”“比赛结束”）。报在 CS2 上（game = "cs2"）。
+# 字段 camelCase，按自己打时 GSI 能给的定：回合、炸弹（round.bomb）、比分（map.team_ct / team_t）、自己的数据（player_* 只在 player
+# 是自己时算）。只带事实；第 4 步 7a 只加了字段（bomb、match、赛点的 myScore / enemyScore），以前的字段一个没改。
 [[events]]
-type = "cs2.round_started"
+name = "cs2.round_started"
 label = "回合开始（冻结时间结束）"
-data.round = "第几回合（从 1 数）"
-data.ctScore = "CT 现在的比分"
-data.tScore = "T 现在的比分"
-data.myTeam = "你这一回合在哪边：CT / T（不知道时为空）"
+needs = ["gsi"]
+schema = { type = "object", properties = { round = { type = "integer", description = "第几回合（从 1 数）" }, ctScore = { type = "integer", description = "CT 现在的比分" }, tScore = { type = "integer", description = "T 现在的比分" }, myTeam = { type = "string", description = "你这一回合在哪边：CT / T（不知道时为空）" } }, required = ["round", "ctScore", "tScore", "myTeam"] }
 
 [[events]]
-type = "cs2.round_ended"
+name = "cs2.round_ended"
 label = "回合结束"
-data.round = "第几回合（从 1 数）"
-data.winner = "这回合谁赢：CT / T"
-data.won = "你这边赢了没有（不知道你在哪边时没有这个字段）"
-data.reason = "怎么赢的：elimination（全灭）/ bomb（炸了）/ defuse（拆了）/ time（时间到）；不知道时为空"
-data.ctScore = "这回合以后 CT 的比分"
-data.tScore = "这回合以后 T 的比分"
-data.myScore = "这回合以后你这边的比分（不知道你在哪边时没有）"
-data.enemyScore = "这回合以后对面的比分（不知道你在哪边时没有）"
+needs = ["gsi"]
+schema = { type = "object", properties = { round = { type = "integer", description = "第几回合（从 1 数）" }, winner = { type = "string", description = "这回合谁赢：CT / T" }, won = { type = "boolean", description = "你这边赢了没有（不知道你在哪边时没有这个字段）" }, reason = { type = "string", description = "怎么赢的：elimination（全灭）/ bomb（炸了）/ defuse（拆了）/ time（时间到）；不知道时为空" }, ctScore = { type = "integer", description = "这回合以后 CT 的比分" }, tScore = { type = "integer", description = "这回合以后 T 的比分" }, myScore = { type = "integer", description = "这回合以后你这边的比分（不知道你在哪边时没有）" }, enemyScore = { type = "integer", description = "这回合以后对面的比分（不知道你在哪边时没有）" } }, required = ["round", "winner", "reason", "ctScore", "tScore"] }
 
 [[events]]
-type = "cs2.bomb_planted"
+name = "cs2.bomb_planted"
 label = "炸弹下了"
-data.round = "第几回合"
-data.seconds = "离爆炸还有几秒（自己打时按 40 秒算）"
+needs = ["gsi"]
+schema = { type = "object", properties = { round = { type = "integer", description = "第几回合" }, seconds = { type = "integer", description = "离爆炸还有几秒（自己打时按 40 秒算）" }, bomb = { type = "object", description = "这颗包（下包倒数卡片的数据）：之后拆了、炸了、回合结束、观战时照游戏的倒数改了爆炸时间，都在状态表的 bomb 里", properties = { matchId = { type = "string", description = "这一张图的编号（<地图>-<开始的毫秒>）" }, round = { type = "integer", description = "第几回合" }, state = { type = "string", description = "planted（下了）/ defused（拆了）/ exploded（炸了）/ over（回合结束了还没炸）" }, plantedAtMs = { type = "integer", description = "Kotone 收到“下了”的时间（Unix 时间，毫秒）" }, explodesAtMs = { type = "integer", description = "约什么时候爆炸（Unix 时间，毫秒）" }, endedAtMs = { type = "integer", description = "拆了、炸了、回合结束的时间（Unix 时间，毫秒）；还没有时没有这个字段" }, map = { type = "string", description = "地图（游戏里的名字）" }, mapName = { type = "string", description = "地图的中文名（不认得的为空）" } }, required = ["matchId", "round", "state", "plantedAtMs", "explodesAtMs", "map", "mapName"] } }, required = ["round", "seconds", "bomb"] }
 
 [[events]]
-type = "cs2.bomb_defused"
+name = "cs2.bomb_defused"
 label = "炸弹拆了"
-data.round = "第几回合"
+needs = ["gsi"]
+schema = { type = "object", properties = { round = { type = "integer", description = "第几回合" } }, required = ["round"] }
 
 [[events]]
-type = "cs2.bomb_exploded"
+name = "cs2.bomb_exploded"
 label = "炸弹炸了"
-data.round = "第几回合"
+needs = ["gsi"]
+schema = { type = "object", properties = { round = { type = "integer", description = "第几回合" } }, required = ["round"] }
 
 [[events]]
-type = "cs2.halftime"
+name = "cs2.halftime"
 label = "半场换边"
-data.ctScore = "CT 的比分"
-data.tScore = "T 的比分"
-data.myScore = "你这边的比分（不知道你在哪边时没有）"
-data.enemyScore = "对面的比分（不知道你在哪边时没有）"
+needs = ["gsi"]
+schema = { type = "object", properties = { ctScore = { type = "integer", description = "CT 的比分" }, tScore = { type = "integer", description = "T 的比分" }, myScore = { type = "integer", description = "你这边的比分（不知道你在哪边时没有）" }, enemyScore = { type = "integer", description = "对面的比分（不知道你在哪边时没有）" }, matchId = { type = "string", description = "这一张图的编号（和状态表、卡片里的 matchId 一样）" }, matchNumber = { type = "integer", description = "插件这次运行收到的第几张图（从 1 数；自带的自动化照它在每张图之间轮着换说法）" } }, required = ["ctScore", "tScore"] }
 
 [[events]]
-type = "cs2.match_point"
+name = "cs2.match_point"
 label = "赛点"
-data.team = "哪边赛点：CT / T"
-data.ours = "是不是你这边（不知道你在哪边时没有）"
-data.ctScore = "CT 的比分"
-data.tScore = "T 的比分"
+needs = ["gsi"]
+schema = { type = "object", properties = { team = { type = "string", description = "哪边赛点：CT / T" }, ours = { type = "boolean", description = "是不是你这边（不知道你在哪边时没有）" }, ctScore = { type = "integer", description = "CT 的比分" }, tScore = { type = "integer", description = "T 的比分" }, myScore = { type = "integer", description = "你这边的比分（不知道你在哪边时没有）" }, enemyScore = { type = "integer", description = "对面的比分（不知道你在哪边时没有）" }, matchId = { type = "string", description = "这一张图的编号（和状态表、卡片里的 matchId 一样）" }, matchNumber = { type = "integer", description = "插件这次运行收到的第几张图（从 1 数；自带的自动化照它在每张图之间轮着换说法）" } }, required = ["team", "ctScore", "tScore"] }
 
 [[events]]
-type = "cs2.match_ended"
+name = "cs2.match_ended"
 label = "比赛结束（这张图打完了）"
-data.map = "地图（游戏里的名字，例如 de_mirage）"
-data.mode = "模式（游戏里的名字，例如 competitive）"
-data.ctScore = "CT 的比分"
-data.tScore = "T 的比分"
-data.myScore = "你这边的比分（不知道你在哪边时没有）"
-data.enemyScore = "对面的比分（不知道你在哪边时没有）"
-data.result = "win（赢）/ loss（输）/ tie（平）；不知道你在哪边时为空"
-data.kills = "你的击杀"
-data.deaths = "你的死亡"
-data.assists = "你的助攻"
-data.mvps = "你的 MVP 次数"
-data.score = "你的得分"
+needs = ["gsi"]
+schema = { type = "object", properties = { map = { type = "string", description = "地图（游戏里的名字，例如 de_mirage）" }, mode = { type = "string", description = "模式（游戏里的名字，例如 competitive）" }, ctScore = { type = "integer", description = "CT 的比分" }, tScore = { type = "integer", description = "T 的比分" }, myScore = { type = "integer", description = "你这边的比分（不知道你在哪边时没有）" }, enemyScore = { type = "integer", description = "对面的比分（不知道你在哪边时没有）" }, result = { type = "string", description = "win（赢）/ loss（输）/ tie（平）；不知道你在哪边时为空" }, kills = { type = "integer", description = "你的击杀" }, deaths = { type = "integer", description = "你的死亡" }, assists = { type = "integer", description = "你的助攻" }, mvps = { type = "integer", description = "你的 MVP 次数" }, score = { type = "integer", description = "你的得分" }, match = { type = "object", description = "这一张图的全部（比赛结束卡片的数据）", properties = { matchId = { type = "string", description = "这一张图的编号（<地图>-<开始的毫秒>）" }, map = { type = "string", description = "地图（游戏里的名字）" }, mapName = { type = "string", description = "地图的中文名（不认得的为空）" }, mode = { type = "string", description = "模式（游戏里的名字）" }, modeName = { type = "string", description = "模式的中文名（不认得的为空）" }, scoreText = { type = "string", description = "比分的一句：知道你在哪边时“我们 13 : 11 对面”，不知道时“CT 13 : 11 T”" }, result = { type = "string", description = "win / loss / tie；不知道你在哪边时为空" }, rounds = { type = "array", description = "每回合的结果（和 cs2.rounds 的一样）", items = { type = "object" } }, stats = { type = "object", description = "你这张图的击杀、死亡、助攻、MVP、得分（收到过才有）" } }, required = ["matchId", "map", "mapName", "mode", "modeName", "scoreText", "result", "rounds"] } }, required = ["map", "mode", "ctScore", "tScore", "result", "kills", "deaths", "assists", "mvps", "score", "match"] }
 
 [[events]]
-type = "cs2.my_death"
+name = "cs2.my_death"
 label = "你阵亡了"
-data.round = "第几回合"
+needs = ["gsi"]
+schema = { type = "object", properties = { round = { type = "integer", description = "第几回合" } }, required = ["round"] }
+
+# 新的一张图（第 4 步 7a 审查加的）：地图换了、上一张打完了又开始、比分回到 0 : 0，或者刚连上时已经在一张图里。starts_match：
+# 这件事是一局的开始，自动化的“每局一次”、每局叫她的次数、状态条件照它清零（CS2 的一局就是一张图）
+[[events]]
+name = "cs2.match_started"
+label = "新的一张图"
+needs = ["gsi"]
+starts_match = true
+schema = { type = "object", properties = { matchId = { type = "string", description = "这一张图的编号（和状态表、卡片里的 matchId 一样）" }, matchNumber = { type = "integer", description = "插件这次运行收到的第几张图（从 1 数）" }, map = { type = "string", description = "地图（游戏里的名字，例如 de_mirage）" }, mode = { type = "string", description = "模式（游戏里的名字，例如 competitive）" }, ctScore = { type = "integer", description = "CT 现在的比分（刚连上时已经在打的不是 0）" }, tScore = { type = "integer", description = "T 现在的比分" } }, required = ["matchId", "matchNumber", "map", "mode", "ctScore", "tScore"] }
+
+# 状态表（ADR 075）：CS2 这一局现在的样子（GSI 推进来，变了才 state.patch）。收不到数据（30 秒没 POST、主菜单以外的都清掉）时只剩
+# connected = false。收数据的端口开不了、cfg 写不进去时数据源 gsi 报不可用，表里清空。
+[state]
+schema = { type = "object", properties = { connected = { type = "boolean", description = "收到 CS2 的数据了（30 秒收不到算断了）" }, phase = { type = "string", description = "游戏报的阶段：menu（主菜单）/ warmup（热身）/ live（对局中）/ intermission（半场换边）/ gameover（结算）" }, roundPhase = { type = "string", description = "这一回合：freezetime（冻结时间）/ live / over（回合结束了）" }, matchId = { type = "string", description = "这一张图的编号（<地图>-<开始的毫秒>）" }, map = { type = "string", description = "地图（游戏里的名字，例如 de_mirage）" }, mapName = { type = "string", description = "地图的中文名（不认得的为空）" }, mode = { type = "string", description = "模式（游戏里的名字，例如 competitive）" }, modeName = { type = "string", description = "模式的中文名（不认得的为空）" }, ctScore = { type = "integer", description = "CT 的比分" }, tScore = { type = "integer", description = "T 的比分" }, over = { type = "boolean", description = "这张图打完了" }, round = { type = "integer", description = "正在打第几回合（从 1 数；刚连上、还在热身时没有）" }, myTeam = { type = "string", description = "你在哪边：CT / T（不知道时没有）" }, myScore = { type = "integer", description = "你这边的比分（不知道你在哪边时没有）" }, enemyScore = { type = "integer", description = "对面的比分（不知道你在哪边时没有）" }, me = { type = "object", description = "你自己这一刻（只在看的是自己时更新）", properties = { health = { type = "integer", description = "血量" }, armor = { type = "integer", description = "护甲" }, helmet = { type = "boolean", description = "有没有头盔" }, money = { type = "integer", description = "钱" }, roundKills = { type = "integer", description = "这回合的击杀" }, equipValue = { type = "integer", description = "身上装备值多少钱" } } }, stats = { type = "object", description = "你这张图的数据", properties = { kills = { type = "integer", description = "击杀" }, deaths = { type = "integer", description = "死亡" }, assists = { type = "integer", description = "助攻" }, mvps = { type = "integer", description = "MVP 次数" }, score = { type = "integer", description = "得分" } } }, bomb = { type = "object", description = "这一回合的炸弹（下包倒数卡片的数据；新的一回合开始时去掉）", properties = { matchId = { type = "string", description = "这一张图的编号" }, round = { type = "integer", description = "第几回合" }, state = { type = "string", description = "planted（下了）/ defused（拆了）/ exploded（炸了）/ over（回合结束了还没炸）" }, plantedAtMs = { type = "integer", description = "Kotone 收到“下了”的时间（Unix 时间，毫秒）" }, explodesAtMs = { type = "integer", description = "约什么时候爆炸（Unix 时间，毫秒；观战时照游戏给的倒数改）" }, endedAtMs = { type = "integer", description = "拆了、炸了、回合结束的时间（Unix 时间，毫秒）" }, map = { type = "string", description = "地图（游戏里的名字）" }, mapName = { type = "string", description = "地图的中文名（不认得的为空）" } } } } }
+
+# 往 Kotone 以外写的东西（ADR 068）：卸载时调 cleanup
+[declares]
+files = ["Steam 里 CS2 的安装目录（读注册表、Steam 的 libraryfolders.vdf 和 appmanifest_730.acf 找它）"]
+external_writes = ["CS2 的 cfg 目录（<安装目录>/game/csgo/cfg）里的 gamestate_integration_kotone.cfg：让 CS2 把游戏状态发到这台电脑上 Kotone 开的端口，带随机令牌。只在 CS2 没开时写、删；那里原来有一个同名的文件不是 Kotone 写的，写之前先备份到插件的数据目录 backups/（卸载时放回去）"]
+cleanup = "cs2.cleanup"
+
+# 设置（ADR 066 / 073）：插件页里照这些字段画表单，也在配置目录里（plugin.cs2.*）。开关就是插件开关。
+[settings]
+version = 1
+
+[[settings.fields]]
+id = "write_cfg"
+type = "boolean"
+label = "写入游戏的配置文件"
+description = "CS2 只把数据发给 cfg 目录里登记过的地址。开着时 Kotone 在那里放一个 gamestate_integration_kotone.cfg（只发到这台电脑上 Kotone 开的端口、带随机令牌）；关掉就删掉它（只删 Kotone 写的），Kotone 写之前那里原来有同名文件的放回去。CS2 开着时等它关了再写、删；写上以后要重新打开 CS2 才收得到数据。"
+default = true
+tags = ["CS2", "GSI", "cfg", "配置文件"]
+
+# 唯一的数据开关：收 CS2 的数据（官方接口，没有封号风险，没有风险说明）。收数据的端口开不了、cfg 写不进去时报不可用（source.status）。
+# 关掉就照开关做到底（第 4 步 7a 审查）：不开端口、不发事件、状态表清空、cs2.state / cs2.rounds 回“数据开关关着”；cfg 照“写入游戏
+# 的配置文件”
+[[sources]]
+id = "gsi"
+name = "收 CS2 的数据"
+description = "在这台电脑的 127.0.0.1 上开一个端口，收 CS2 用 Valve 官方的游戏状态接口发来的比分、回合、你的数据和炸弹。关掉就不开这个端口、不发 CS2 的事件、清空这一局，她也查不到这一局；游戏里的配置文件照“写入游戏的配置文件”"

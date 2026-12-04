@@ -276,6 +276,36 @@ fn events_rejections() {
     unreadable(&with(&EVENT.replace("schema = ", "data = ")), "data");
 }
 
+/// 事件的 `starts_match`（第 4 步 7a 审查：CS2 的“新的一张图”）：读得进来、默认 false；内置插件写了没问题，第三方插件写了只提醒
+/// （宿主也只认 Kotone 自己带的插件的，[`kotone_plugin::host::PluginHost::catalog_entries`]）。
+#[test]
+fn starts_match_only_counts_for_built_in_plugins() {
+    const STARTED: &str = r#"
+[[events]]
+name = "farm.new_day"
+label = "新的一天"
+starts_match = true
+schema = { type = "object", properties = { day = { type = "integer", description = "第几天" } } }
+"#;
+    let ok = parse(&with(&format!(
+        "[activation]
+always = true
+{STARTED}"
+    )));
+    assert!(ok.events[0].starts_match);
+    assert!(!parse(&with(EVENT)).events[0].starts_match, "默认 false");
+    let builtin = ok.validate(&Rules { builtin: true });
+    assert!(builtin.is_empty(), "{builtin:#?}");
+    let third_party = ok.validate(&Rules::default());
+    assert!(
+        third_party
+            .iter()
+            .any(|p| p.severity == Severity::Warning && p.at == "events[0].starts_match"),
+        "{third_party:#?}"
+    );
+    assert!(third_party.iter().all(|p| p.severity != Severity::Error));
+}
+
 /// 事件的 `signal`（第 4 步 ADR 069 第 1 期）：报“游戏开了 / 关了”的事件 `schema` 里要有必填的字符串 `game`；一种信号只能一件事
 /// 报；第三方插件写了只提醒（地基只认 Kotone 自己带的插件的）。
 #[test]
