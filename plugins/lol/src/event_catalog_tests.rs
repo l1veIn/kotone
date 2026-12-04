@@ -26,7 +26,7 @@ fn deaths(before: &Value, after: &Value) -> Vec<(&'static str, Map<String, Value
         .map(|p| (p.key(), p.clone()))
         .collect();
     let after: LiveGame = parse_all_game_data(after).unwrap();
-    death_events(&Roster::of(&before), &after, &first, None)
+    death_events(&Roster::of(&before), &after, &first, None, None)
 }
 
 /// 那把录的海斗（我是佛耶戈）：`dead` 里的人（`riotIdGameName` 或隐藏了身份的人的 `summonerName`）死着。
@@ -204,6 +204,237 @@ fn every_emitted_event_is_registered() {
     }
     for kind in &registered {
         assert!(seen.contains(kind), "{kind} 登记了，但插件从不报它");
+    }
+}
+
+/// ADR 068 第 8a 期加的事件、加的字段：每种照它的数据函数报一份，报的字段都登记过；`always` 里的每种登记的字段每件都有
+/// （`lol.augment_offer`、`lol.champ_select`、`lol.game_end` 有的字段看状态，只查报的都登记过，另查登记的每个字段总有一种状态会报）。
+#[test]
+fn the_068_events_state_registered_facts() {
+    use crate::client::events::{
+        enemies_down_event, objective_soon_event, roster_events, spell_ready_event, Judge,
+    };
+    use crate::client::spells::SpellUse;
+    use crate::pushes::alerts::tests as a;
+    use crate::pushes::augment_pick::{self, tests as ap};
+    use crate::pushes::champ_select;
+    use crate::watcher::auto_cards::{self, tests as ac};
+
+    let spec = |kind: &str| {
+        manifest()
+            .events
+            .iter()
+            .find(|e| e.kind == kind)
+            .unwrap_or_else(|| panic!("{kind} 没登记"))
+            .clone()
+    };
+    let mut emitted: Vec<(&str, Map<String, Value>)> = Vec::new();
+    // 局内：等级（我方到关键等级、对线对手）、装备（关键、成装、重伤）、技能、资源、对面阵亡
+    let mut before = a::rift(400.0, 5, json!([]));
+    before.players[0].level = 5;
+    let mut after = a::rift(402.0, 6, json!([]));
+    after.players[2].items = vec![crate::client::live::LiveItem {
+        id: 3157,
+        name: "中娅沙漏".into(),
+    }];
+    after.players[3].items = vec![crate::client::live::LiveItem {
+        id: 3076,
+        name: "棘刺背心".into(),
+    }];
+    let roster = Roster::of(&before);
+    let changes = crate::client::events::changes(&roster, &after);
+    let mut judge = Judge::default();
+    judge.see(&before);
+    let levels = judge.levels(&changes, &after);
+    let items = judge.items(&roster, &changes, &after, None);
+    let level_and_items = roster_events(&levels, &items, &after, None);
+    assert!(level_and_items
+        .iter()
+        .any(|e| e.0 == "lol.level" && e.1["laneOpponent"] == true));
+    assert!(level_and_items
+        .iter()
+        .any(|e| e.0 == "lol.item" && e.1["kind"] == "grievous"));
+    emitted.extend(level_and_items.into_iter().map(|(k, d, _)| (k, d)));
+    let flash = SpellUse {
+        alias: "Yasuo".into(),
+        champion: "亚索".into(),
+        spell: "闪现".into(),
+        used_at: 200.0,
+        ready_at: 500.0,
+        notes: Vec::new(),
+    };
+    let at = a::rift(500.0, 6, json!([]));
+    for (k, d, _) in [
+        spell_ready_event(&flash, &at),
+        objective_soon_event("dragon", 540.0, &at),
+        enemies_down_event(
+            &crate::client::events::Down {
+                count: 3,
+                previous: 2,
+                long: 3,
+                previous_long: 2,
+                soonest: Some(31.0),
+                soonest_long: Some(31.0),
+            },
+            &at,
+        ),
+    ] {
+        emitted.push((k, d));
+    }
+    // 我阵亡了（对面装备卡片的数据）
+    let alive = l::mayhem_hidden_json();
+    let down = mayhem_with_dead(10.0, &["玩家甲"]);
+    emitted.extend(
+        deaths(&alive, &down)
+            .into_iter()
+            .filter(|e| e.0 == "lol.my_death")
+            .map(|(k, d, _)| (k, d)),
+    );
+    // 进加载以后查完战绩、进房间、这局结算
+    let view = ac::view(vec![
+        ac::player(
+            "伊泽瑞尔",
+            true,
+            true,
+            Some(7),
+            &[true, true, false, true, true],
+        ),
+        ac::player(
+            "寒冰",
+            false,
+            false,
+            None,
+            &[false, false, false, false, false],
+        ),
+    ]);
+    emitted.push(("lol.scouted", auto_cards::scouted_data(&view)));
+    let day = 86_400_000;
+    let list = ac::match_list(&[
+        (3, day + 7_200_000, 157, false),
+        (2, day + 3_600_000, 157, true),
+    ]);
+    emitted.push((
+        "lol.lobby",
+        auto_cards::lobby_data(&list, "2026-11-26", ac::utc),
+    ));
+    let mut won = ac::page(50_000, true);
+    won["teams"][0]["players"][0]["pentaKills"] = json!(1);
+    let g = auto_cards::cheer::MyGame::of(&won, "me").unwrap();
+    emitted.push((
+        "lol.game_end",
+        auto_cards::game_end_data(&won, &g, Some(2), Some((auto_cards::cheer::Tier::Win, 1))),
+    ));
+    // 选英雄、三选一（每种状态一份）
+    let (team, bench) = champ_select::seats(&crate::pushes::champ_select::tests::session(
+        8,
+        &[8, 2, 15, 19, 20],
+        &[6, 12],
+    ));
+    let panel = champ_select::mayhem_panel(
+        &team,
+        &bench,
+        &crate::pushes::champ_select::tests::mayhem_table(),
+        crate::pushes::champ_select::tests::name,
+    );
+    let facts = champ_select::champ_select_facts(
+        &crate::pushes::champ_select::tests::session(8, &[8, 2, 15, 19, 20], &[6, 12]),
+        crate::pushes::MAYHEM_QUEUE,
+        crate::pushes::champ_select::tests::name,
+    );
+    for (state, into) in [("started", None), ("changed", None), ("ended", Some(true))] {
+        emitted.push((
+            "lol.champ_select",
+            champ_select::champ_select_data("champ-select:1", state, &facts, Some(&panel), into),
+        ));
+    }
+    let d = ap::dataset();
+    let view = augment_pick::view_of(
+        &ap::ocr("鼓声暴起 低音轰鸣", "弹跳蜜蜂", "终极九头蛇"),
+        &d,
+        39,
+    )
+    .unwrap();
+    let card = view.card(&d, None, json!({"id": 39, "short": "艾瑞莉娅"}), false);
+    for state in ["offered", "changed", "done"] {
+        emitted.push((
+            "lol.augment_offer",
+            augment_pick::offer_data("augment:1:2", 1, state, &card),
+        ));
+    }
+    let mut missing = Map::new();
+    missing.insert("state".into(), json!("ocr_missing"));
+    missing.insert("model".into(), json!("m"));
+    missing.insert("sizeMb".into(), json!(16));
+    emitted.push(("lol.augment_offer", missing));
+    let mut failed = Map::new();
+    failed.insert("gameId".into(), json!(1));
+    failed.insert("state".into(), json!("ocr_failed"));
+    failed.insert(
+        "reason".into(),
+        json!(augment_pick::reason_code(augment_pick::Reason::Fullscreen)),
+    );
+    emitted.push(("lol.augment_offer", failed));
+
+    // 报的都登记过
+    for (kind, data) in &emitted {
+        let spec = spec(kind);
+        for field in data.keys() {
+            assert!(
+                spec.data.contains_key(field),
+                "{kind} 的 data.{field} 没登记"
+            );
+        }
+    }
+    // 登记的都会报：每件都有的那几种；看状态的几种，所有状态合起来有
+    let always = [
+        "lol.level",
+        "lol.item",
+        "lol.spell_ready",
+        "lol.objective_soon",
+        "lol.enemies_down",
+        "lol.my_death",
+        "lol.scouted",
+        "lol.lobby",
+    ];
+    for kind in [
+        "lol.level",
+        "lol.item",
+        "lol.spell_ready",
+        "lol.objective_soon",
+        "lol.enemies_down",
+        "lol.my_death",
+        "lol.scouted",
+        "lol.lobby",
+        "lol.champ_select",
+        "lol.augment_offer",
+        "lol.game_end",
+    ] {
+        let of_kind: Vec<&Map<String, Value>> = emitted
+            .iter()
+            .filter(|(k, _)| *k == kind)
+            .map(|(_, d)| d)
+            .collect();
+        assert!(!of_kind.is_empty(), "{kind} 没有样例");
+        for field in spec(kind).data.keys() {
+            if always.contains(&kind) {
+                assert!(
+                    of_kind.iter().all(|d| d.contains_key(field)),
+                    "{kind} 没报 data.{field}"
+                );
+            } else {
+                assert!(
+                    of_kind.iter().any(|d| d.contains_key(field)),
+                    "{kind} 从不报 data.{field}"
+                );
+            }
+        }
+    }
+    // 只放事实：说法归自动化（数据里没有拼好的句子——没有标点、没有“对面”“我方”这样的字）
+    for (kind, data) in &emitted {
+        let text = serde_json::to_string(data).unwrap();
+        for phrase in ["对面", "我方", "，", "。", "好了", "刷新"] {
+            assert!(!text.contains(phrase), "{kind} 里有拼好的说法：{text}");
+        }
     }
 }
 

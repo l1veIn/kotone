@@ -69,9 +69,32 @@ pub(crate) struct CardState {
     ended: Option<i64>,
     /// 上一局这局总结挑的那句预置的话（档，第几句）：同一档连着两局时不挑同一句（ADR 050 第 5 条）。不落盘。
     last_cheer: Option<(cheer::Tier, usize)>,
+    /// 最近几局开局战绩的数据（对局 id，“这局”页面的数据），新的在后：卡片的页面晚点打开也按 key 取得到（`lol.card`，ADR 068
+    /// 第 8a 期审查后）。最多 [`OPENINGS_KEPT`] 局，不落盘。
+    openings: std::collections::VecDeque<(i64, Value)>,
 }
 
+/// 开局战绩的数据留最近几局（[`CardState::openings`]）。
+pub(crate) const OPENINGS_KEPT: usize = 5;
+
 impl CardState {
+    /// 记下这局开局战绩的数据（同一局再记换成新的）。
+    pub(crate) fn keep_opening(&mut self, game_id: i64, page: Value) {
+        self.openings.retain(|(id, _)| *id != game_id);
+        self.openings.push_back((game_id, page));
+        while self.openings.len() > OPENINGS_KEPT {
+            self.openings.pop_front();
+        }
+    }
+
+    /// 记下的那局开局战绩的数据。
+    pub(crate) fn opening(&self, game_id: i64) -> Option<Value> {
+        self.openings
+            .iter()
+            .find(|(id, _)| *id == game_id)
+            .map(|(_, page)| page.clone())
+    }
+
     /// 这一轮在对局里（`in_game`）：该不该发这局的开局战绩。`live_ready` = 局内接口已经有游戏时间（不是加载了）；
     /// `fetched` = 10 个人都查完了。返回 true 时已经记成发过。
     pub(crate) fn opening_due(
@@ -200,6 +223,53 @@ pub(crate) fn opening_note(view: &MatchView) -> String {
     keep.into_iter().map(|(_, t)| t).collect()
 }
 
+/// 开局战绩那条推送：`page` 是“这局”页面的数据（[`pages::match_page_in`]），`note` 是给她的那句（[`opening_note`]）。
+pub(crate) fn opening_push(game_id: i64, page: Value, note: String) -> Push {
+    Push {
+        trigger: PUSH_OPENING.into(),
+        key: format!("opening:{game_id}"),
+        card: Some(PushCard {
+            title: TITLE_OPENING.into(),
+            uri: pages::PAGE_MATCH.into(),
+            params: Value::Null,
+            data: page,
+        }),
+        ..Push::default()
+    }
+    .telling_her(note)
+}
+
+/// 这局总结那条推送：`page` 是单局详情的页面数据（[`pages::game_page_for`]），这里带上“刚结束”的头部（设计文档第三节 3）
+/// 和卡片上那句预置的话（ADR 050 第 5 条，[`cheer::pick_game`]，`last_cheer` 是上一局挑的那句）；给她的那句是
+/// [`summary_note`]。返回推送和挑的那句（调用方记下给下一局）。
+pub(crate) fn summary_push(
+    game_id: i64,
+    mut page: Value,
+    me: &str,
+    last_cheer: Option<(cheer::Tier, usize)>,
+) -> (Push, Option<cheer::Cheer>) {
+    page["justEnded"] = json!(true);
+    let line = cheer::MyGame::of(&page, me)
+        .and_then(|g| cheer::pick_game(cheer::game_tier(&g), game_id, last_cheer));
+    if let Some(line) = &line {
+        page["cheer"] = line.page();
+    }
+    let note = summary_note(&page, me, line.as_ref());
+    let push = Push {
+        trigger: PUSH_SUMMARY.into(),
+        key: format!("summary:{game_id}"),
+        card: Some(PushCard {
+            title: TITLE_SUMMARY.into(),
+            uri: pages::PAGE_GAME.into(),
+            params: json!({"gameId": page["gameId"]}),
+            data: page,
+        }),
+        ..Push::default()
+    }
+    .telling_her(note);
+    (push, line)
+}
+
 /// 这局是不是重开局（提前投降、有人没进）。
 pub(crate) fn remake(detail: &Value) -> bool {
     let early = detail["participants"].as_array().is_some_and(|ps| {
@@ -261,6 +331,7 @@ pub(crate) fn game_end_data(
     page: &Value,
     g: &cheer::MyGame,
     streak: Option<i64>,
+    last_cheer: Option<(cheer::Tier, usize)>,
 ) -> Map<String, Value> {
     let mut data = Map::new();
     data.insert("win".into(), json!(g.win));
@@ -281,6 +352,98 @@ pub(crate) fn game_end_data(
         data.insert("todayWinStreak".into(), json!(streak.max(0)));
         data.insert("todayLossStreak".into(), json!((-streak).max(0)));
     }
+    // ADR 068 第 8a 期：卡片的页面拿它取这局总结的数据（`lol.card`）
+    data.insert("gameId".into(), page["gameId"].clone());
+    // 第 8a 期审查后：自动化挑预置的那句要的依据（自动化不记东西）——上一局按同一条规矩挑的那句（档、第几句；这局之前没有时
+    // null）。规矩：档按这局的事实（[`cheer::game_tier`]），第几句 = gameId 对这一档的句数取模，和上一局同一档同一句时换下一句
+    data.insert(
+        "lastCheer".into(),
+        last_cheer.map_or(
+            Value::Null,
+            |(tier, index)| json!({"tier": tier.id(), "index": index}),
+        ),
+    );
+    data
+}
+
+/// `lol.scouted` 的数据（ADR 068 第 8a 期）：这局的编号、队列，还没查完的、隐藏了身份查不到的有几个人。和开局战绩同一时刻、
+/// 同一份（[`opening_note`] 也按它写“还在查 N 人”）。
+pub(crate) fn scouted_data(view: &MatchView) -> Map<String, Value> {
+    let count = |f: &dyn Fn(&ScoutPlayer) -> bool| view.players.iter().filter(|p| f(p)).count();
+    let mut data = Map::new();
+    data.insert("gameId".into(), json!(view.game_id));
+    data.insert("queueId".into(), json!(view.queue_id));
+    data.insert(
+        "pending".into(),
+        json!(count(
+            &|p| p.identity == Identity::Known && p.history.is_none()
+        )),
+    );
+    data.insert(
+        "hidden".into(),
+        json!(count(&|p| p.identity == Identity::Hidden)),
+    );
+    // 第 8a 期审查后：每个人不带玩家名的事实（开局战绩给她的那句 [`opening_note`] 要的都在这里，自动化照它拼）
+    data.insert("mode".into(), json!(view.mode));
+    data.insert("randomPick".into(), json!(view.random));
+    let summaries = summaries(view);
+    let players: Vec<Value> = view
+        .players
+        .iter()
+        .zip(&summaries)
+        .map(|(p, s)| scouted_player(p, s.as_ref(), view.random))
+        .collect();
+    data.insert("players".into(), Value::Array(players));
+    data
+}
+
+/// `lol.scouted` 的 `players` 里的一个人：哪边、英雄、开黑分组、看不看得到、还在不在查，查到了的最近战绩（几局、胜几局、
+/// 连胜连败、这个英雄几局胜几局、单双排段位）和两个照固定规则的标记（这个英雄最近没玩过、常玩；随机英雄的模式都是 false）。
+/// 没有玩家名。
+fn scouted_player(p: &ScoutPlayer, s: Option<&Summary>, random: bool) -> Value {
+    let rank = p.history.as_ref().and_then(|h| h.rank.clone());
+    let mut row = json!({
+        "team": if p.ally { "ally" } else { "enemy" },
+        "me": p.me,
+        "championId": p.champion_id,
+        "champion": p.short,
+        "position": p.position,
+        "party": p.party.filter(|id| *id > 0),
+        "hidden": p.identity == Identity::Hidden,
+        "pending": p.pending(),
+        "rank": rank,
+    });
+    if let Some(s) = s.filter(|s| s.games > 0) {
+        row["games"] = json!(s.games);
+        row["wins"] = json!(s.wins);
+        row["streak"] = json!(s.streak);
+        row["champGames"] = json!(s.champ_games);
+        row["champWins"] = json!(s.champ_wins);
+        row["firstTime"] = json!(!random && scout::first_time(s));
+        row["mainChampion"] = json!(!random && !scout::first_time(s) && scout::main_champion(s));
+    }
+    row
+}
+
+/// `lol.lobby` 的数据（ADR 068 第 8a 期）：今天几局、几胜几负、现在几连胜（正）/ 几连败（负），客户端给的是不是全是今天的。
+/// `list` 是我的战绩列表（客户端的原样），和“今天的状态”那张卡片同一份（[`today_push`]）。
+pub(crate) fn lobby_data(
+    list: &Value,
+    date: &str,
+    date_of: impl Fn(i64) -> String,
+) -> Map<String, Value> {
+    let games = history::parse_match_list(list);
+    let todays = today::today_games(&games, date, date_of);
+    let wins = todays.iter().filter(|g| g.win).count();
+    let listed = today::listed_ids(list).len();
+    let capped = !todays.is_empty() && todays.len() == games.len() && listed >= today::CAPPED_FROM;
+    let mut data = Map::new();
+    data.insert("date".into(), json!(date));
+    data.insert("games".into(), json!(todays.len()));
+    data.insert("wins".into(), json!(wins));
+    data.insert("losses".into(), json!(todays.len() - wins));
+    data.insert("streak".into(), json!(today::streak(&todays)));
+    data.insert("capped".into(), json!(capped));
     data
 }
 
@@ -363,21 +526,17 @@ impl LolPlugin {
             data.as_deref(),
             &view.stage,
         );
-        let result = host.push(
-            Push {
-                trigger: PUSH_OPENING.into(),
-                key: format!("opening:{game_id}"),
-                card: Some(PushCard {
-                    title: TITLE_OPENING.into(),
-                    uri: pages::PAGE_MATCH.into(),
-                    params: Value::Null,
-                    data: page,
-                }),
-                ..Push::default()
-            }
-            .telling_her(opening_note(&view)),
-        );
+        self.state().cards.keep_opening(game_id, page.clone());
+        let result = host.push(opening_push(game_id, page, opening_note(&view)));
         report(TITLE_OPENING, result);
+        // 同一时刻报 `lol.scouted`（ADR 068 第 8a 期；这条推送关着也报，事件和推送是两回事）
+        host.game_event(
+            super::LOL,
+            "lol.scouted",
+            "lol/client",
+            scouted_data(&view),
+            None,
+        );
     }
 
     fn summary_card(&self, host: &Arc<dyn Host>) {
@@ -429,7 +588,7 @@ impl LolPlugin {
                 log::log(&format!("lol: 这局（{game_id}）是重开局，不发这局总结"));
                 return;
             }
-            let Some(mut page) = pages::game_page_for(&detail, data.as_deref(), Some(&me)) else {
+            let Some(page) = pages::game_page_for(&detail, data.as_deref(), Some(&me)) else {
                 return;
             };
             // “这局”页面结算时的“刚结束”（调研 G29）：我那一队赢没赢、时长
@@ -452,20 +611,22 @@ impl LolPlugin {
                     m.result = Some(result);
                 }
             }
-            // 单局详情带“刚结束”的头部（设计文档第三节 3）
-            page["justEnded"] = json!(true);
             // 卡片上那句预置的话（ADR 050 第 5 条）：按这局的事实分档，上一局挑的那句记在插件状态里
-            let mine = cheer::MyGame::of(&page, &me);
-            let line = mine.as_ref().and_then(|g| {
+            let (push, last_cheer) = {
                 let mut s = state.lock().unwrap();
-                let picked = cheer::pick_game(cheer::game_tier(g), game_id, s.cards.last_cheer)?;
-                s.cards.last_cheer = Some((picked.tier, picked.index));
-                Some(picked)
-            });
-            if let Some(line) = &line {
-                page["cheer"] = line.page();
-            }
-            let note = summary_note(&page, &me, line.as_ref());
+                let last = s.cards.last_cheer;
+                let (push, line) = summary_push(game_id, page, &me, last);
+                if let Some(line) = &line {
+                    s.cards.last_cheer = Some((line.tier, line.index));
+                }
+                (push, last)
+            };
+            let page = push
+                .card
+                .as_ref()
+                .map(|c| c.data.clone())
+                .unwrap_or_default();
+            let mine = cheer::MyGame::of(&page, &me);
             // lol.game_end 的“今天几连胜 / 连败”：读一次我的战绩（这一局多半还没进去，按这局的结果接上）
             let streak = match &mine {
                 Some(g) => match lcu.get(&paths::matches(&me)).await {
@@ -485,21 +646,10 @@ impl LolPlugin {
                 },
                 None => None,
             };
-            let event = mine.as_ref().map(|g| game_end_data(&page, g, streak));
-            let result = task_host.push(
-                Push {
-                    trigger: PUSH_SUMMARY.into(),
-                    key: format!("summary:{game_id}"),
-                    card: Some(PushCard {
-                        title: TITLE_SUMMARY.into(),
-                        uri: pages::PAGE_GAME.into(),
-                        params: json!({"gameId": page["gameId"]}),
-                        data: page,
-                    }),
-                    ..Push::default()
-                }
-                .telling_her(note),
-            );
+            let event = mine
+                .as_ref()
+                .map(|g| game_end_data(&page, g, streak, last_cheer));
+            let result = task_host.push(push);
             report(TITLE_SUMMARY, result);
             // 推送关着也报（事件和推送是两回事）；先推后报：她被自动化叫起来时，卡片和给她的那句已经在对话里了
             match event {
@@ -513,12 +663,10 @@ impl LolPlugin {
         }));
     }
 
-    /// 进房间或排队：推（或原地更新）今天的状态。读我自己的战绩（和战绩页同一段）；刚打完一局时等它出现在战绩里（每 5 秒看一次，
-    /// 最多 60 秒，到了照样用读到的发）。今天还没打过不发；推送关着时连战绩都不读。
+    /// 进房间或排队：推（或原地更新）今天的状态，报 `lol.lobby`（ADR 068 第 8a 期：推送关着也报，所以推送关着时也读战绩——
+    /// 本机客户端的接口）。读我自己的战绩（和战绩页同一段）；刚打完一局时等它出现在战绩里（每 5 秒看一次，最多 60 秒，到了照样
+    /// 用读到的发）。今天还没打过不推卡片（`lol.lobby` 照报，`games = 0`）。
     fn today_card(&self, host: &Arc<dyn Host>) {
-        if !host.push_enabled(today::PUSH_TODAY) {
-            return;
-        }
         let (lcu, me, ended) = {
             let s = self.state();
             let Some(c) = s.client.as_ref() else { return };
@@ -575,11 +723,23 @@ impl LolPlugin {
                 data = state.lock().unwrap().data.clone();
             }
             let date = today::local_date(crate::pushes::now_ms());
-            let Some(push) = today_push(&list, &date, today::local_date, data.as_deref()) else {
-                log::log("lol: 今天还没打过，不发今天的状态");
-                return;
-            };
-            report(today::TITLE_TODAY, task_host.push(push));
+            // 推送关着不推（`Host::push` 回 Off，这里先看一眼省得算）；`lol.lobby` 照报（ADR 068 第 8a 期），在推送之后：
+            // 她被自动化叫起来时卡片已经在了
+            let push = task_host
+                .push_enabled(today::PUSH_TODAY)
+                .then(|| today_push(&list, &date, today::local_date, data.as_deref()));
+            match push {
+                Some(Some(push)) => report(today::TITLE_TODAY, task_host.push(push)),
+                Some(None) => log::log("lol: 今天还没打过，不发今天的状态"),
+                None => {}
+            }
+            task_host.game_event(
+                super::LOL,
+                "lol.lobby",
+                "lol/client",
+                lobby_data(&list, &date, today::local_date),
+                None,
+            );
         }));
     }
 }
@@ -616,7 +776,7 @@ pub(crate) fn today_push(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// ADR 043 D4：推的三条都在清单 `[[pushes]]` 里（宿主不收没声明的），样子是卡片，要“读客户端数据”，页面是清单里的。
@@ -643,7 +803,7 @@ mod tests {
     }
 
     /// 战绩列表（客户端的原样，新的在前）：`(id, 开局时间, 英雄, 赢没赢)`；每局 20 分钟。
-    fn match_list(games: &[(i64, i64, i64, bool)]) -> Value {
+    pub(crate) fn match_list(games: &[(i64, i64, i64, bool)]) -> Value {
         json!({"games": {"games": games.iter().map(|(id, at, champion, win)| json!({
             "gameId": id, "queueId": 2400, "gameMode": "KIWI", "gameType": "MATCHED_GAME",
             "gameCreation": at, "gameDuration": 1200,
@@ -652,7 +812,7 @@ mod tests {
     }
 
     /// 日期按 UTC（测试不依赖本机时区；分界的细节见 `today::tests`）。
-    fn utc(ms: i64) -> String {
+    pub(crate) fn utc(ms: i64) -> String {
         if ms >= 86_400_000 {
             "2026-11-26".into()
         } else {
@@ -714,7 +874,7 @@ mod tests {
     }
     use crate::client::history::{GameRecord, PlayerHistory};
 
-    fn player(
+    pub(crate) fn player(
         short: &str,
         ally: bool,
         me: bool,
@@ -757,7 +917,7 @@ mod tests {
         }
     }
 
-    fn view(players: Vec<ScoutPlayer>) -> MatchView {
+    pub(crate) fn view(players: Vec<ScoutPlayer>) -> MatchView {
         MatchView {
             puuids: (0..players.len()).map(|i| format!("p{i}")).collect(),
             players,
@@ -767,6 +927,22 @@ mod tests {
             random: true,
             stage: pages::MatchStage::default(),
         }
+    }
+
+    /// 这十个人的开局战绩那条推送（第 8a 期冻结“之前”用，`pushes/before_068.rs`）。
+    pub(crate) fn opening_for(players: Vec<ScoutPlayer>) -> Push {
+        let view = view(players);
+        let page = pages::match_page_in(
+            &view.players,
+            &view.puuids,
+            view.game_id,
+            view.queue_id,
+            &view.mode,
+            view.random,
+            None,
+            &view.stage,
+        );
+        opening_push(view.game_id, page, opening_note(&view))
     }
 
     #[test]
@@ -905,7 +1081,7 @@ mod tests {
         assert!(!note.contains("我方："), "先省掉我方的：{note}");
     }
 
-    fn page(my_damage: i64, win: bool) -> Value {
+    pub(crate) fn page(my_damage: i64, win: bool) -> Value {
         json!({
             "gameId": 42, "queue": "海克斯大乱斗", "durationS": 1112,
             "teams": [
@@ -966,12 +1142,13 @@ mod tests {
         let mut won = page(50_000, true);
         won["teams"][0]["players"][0]["pentaKills"] = json!(1);
         let g = cheer::MyGame::of(&won, "me").unwrap();
-        let data = game_end_data(&won, &g, Some(-3));
+        let data = game_end_data(&won, &g, Some(-3), Some((cheer::Tier::Win, 4)));
         assert_eq!(
             Value::Object(data.clone()),
             json!({"win": true, "queue": "海克斯大乱斗", "durationSeconds": 1112, "champion": "寒冰",
                    "kills": 12, "deaths": 3, "assists": 20, "damageRank": 1, "pentaKill": true,
-                   "todayWinStreak": 0, "todayLossStreak": 3})
+                   "todayWinStreak": 0, "todayLossStreak": 3, "gameId": 42,
+                   "lastCheer": {"tier": "win", "index": 4}})
         );
         let spec = crate::manifest()
             .events
@@ -988,17 +1165,91 @@ mod tests {
         // 读不到今天的战绩、详情里没有五杀
         let plain = page(10_000, false);
         let g = cheer::MyGame::of(&plain, "me").unwrap();
-        let data = game_end_data(&plain, &g, None);
+        let data = game_end_data(&plain, &g, None, None);
+        assert_eq!(data["lastCheer"], Value::Null, "这局之前没挑过");
         assert_eq!(data["win"], false);
         assert_eq!(data["damageRank"], 2);
         for missing in ["pentaKill", "todayWinStreak", "todayLossStreak"] {
             assert!(!data.contains_key(missing), "{missing}");
         }
         assert_eq!(
-            game_end_data(&plain, &g, Some(2))["todayWinStreak"],
+            game_end_data(&plain, &g, Some(2), None)["todayWinStreak"],
             2,
             "连胜时连败是 0"
         );
+    }
+
+    /// ADR 068 第 8a 期审查后：自动化不记东西，只看 `lol.game_end` 的事实（输赢、KDA、伤害第几、五杀、gameId、lastCheer）
+    /// 照同一条规矩挑得出和推送卡片上同一句（档、第几句）——连打几局、同一档连着时换句也一样。
+    #[test]
+    fn the_game_end_facts_pick_the_same_preset_line_as_the_summary_card() {
+        // 自动化那边的挑法：只用事件里的字段
+        fn pick(
+            data: &Map<String, Value>,
+            messages: &Map<String, Value>,
+        ) -> Option<(String, usize)> {
+            let (k, d, a) = (
+                data["kills"].as_i64()?,
+                data["deaths"].as_i64()?,
+                data["assists"].as_i64()?,
+            );
+            let top = data["damageRank"] == 1;
+            let win = data["win"] == true;
+            let tier = if data.get("pentaKill") == Some(&json!(true)) {
+                cheer::Tier::Penta
+            } else if win && top && (k + a) as f64 / d.max(1) as f64 >= cheer::CARRY_KDA {
+                cheer::Tier::Carry
+            } else if win {
+                cheer::Tier::Win
+            } else if top {
+                cheer::Tier::LostTop
+            } else {
+                cheer::Tier::Loss
+            };
+            let n = cheer::lines_in(messages, tier).len();
+            let mut index = data["gameId"].as_i64()?.rem_euclid(n as i64) as usize;
+            let last = &data["lastCheer"];
+            if last["tier"] == tier.id() && last["index"] == index {
+                index = (index + 1) % n;
+            }
+            Some((tier.id().to_string(), index))
+        }
+        let messages: Map<String, Value> =
+            serde_json::from_str(include_str!("../../messages/zh-CN.json")).unwrap();
+        let count = |damage: i64, win: bool| {
+            let g = cheer::MyGame::of(&page(damage, win), "me").unwrap();
+            cheer::lines_in(&messages, cheer::game_tier(&g)).len() as i64
+        };
+        let mut last = None;
+        let mut switched = 0;
+        // 每一档连打两局，第二局的 gameId 和第一局对句数取模一样：规矩要换下一句
+        for (damage, win) in [
+            (50_000, true),
+            (10_000, false),
+            (10_000, true),
+            (50_000, false),
+        ] {
+            let n = count(damage, win);
+            for game_id in [7_000 + n, 7_000 + 2 * n, 7_001] {
+                let mut game = page(damage, win);
+                game["gameId"] = json!(game_id);
+                let g = cheer::MyGame::of(&game, "me").unwrap();
+                let data = game_end_data(&game, &g, None, last);
+                let (_, line) = summary_push(game_id, game.clone(), "me", last);
+                let line = line.unwrap();
+                assert_eq!(
+                    pick(&data, &messages),
+                    Some((line.tier.id().to_string(), line.index)),
+                    "{damage} {win} {game_id}"
+                );
+                assert_ne!(last, Some((line.tier, line.index)), "同一档同一句不连着");
+                if line.index != game_id.rem_euclid(n) as usize {
+                    switched += 1;
+                }
+                last = Some((line.tier, line.index));
+            }
+        }
+        assert!(switched >= 4, "每一档第二局都换了句：{switched}");
     }
 
     #[test]
@@ -1013,5 +1264,235 @@ mod tests {
         ]})));
         assert!(!detail_ready(&json!({"participants": []})));
         assert!(!detail_ready(&json!({"httpStatus": 404})));
+    }
+
+    // ---------- 走真实流程（ADR 068 第 8a 期审查后）：宿主记下推了什么、报了什么，本机客户端是本机的一个端口 ----------
+
+    mod flow {
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        use kotone_plugin_api::Host;
+        use serde_json::{json, Value};
+
+        use super::super::{cheer, today, PUSH_OPENING, PUSH_SUMMARY};
+        use super::{match_list, page};
+        use crate::client::history::PlayerHistory;
+        use crate::client::http::paths;
+        use crate::client::GameData;
+        use crate::test_host::{serve, until, RecordingHost};
+        use crate::watcher::{Client, Match, Member};
+        use crate::LolPlugin;
+
+        fn plugin_with(lcu: crate::client::Lcu) -> LolPlugin {
+            let plugin = LolPlugin::new();
+            {
+                let mut s = plugin.state();
+                s.client = Some(Client {
+                    pid: 0,
+                    lcu,
+                    me: Some("me".into()),
+                });
+                s.data = Some(Arc::new(GameData::default()));
+            }
+            plugin
+        }
+
+        /// 进房间：今天的状态推送关着时照样读战绩、报 `lol.lobby`（今天两局一胜一负），不推卡片；开着时先推卡片后报。
+        #[tokio::test]
+        async fn the_lobby_is_reported_with_the_today_push_off_and_after_the_card_when_on() {
+            let now = crate::pushes::now_ms();
+            let list = match_list(&[(3, now - 60_000, 157, false), (2, now - 120_000, 157, true)]);
+            let routes = HashMap::from([(paths::matches("me"), list)]);
+            for off in [true, false] {
+                let plugin = plugin_with(serve(routes.clone()).await);
+                let fake = RecordingHost::new(if off { &[today::PUSH_TODAY] } else { &[] });
+                let host: Arc<dyn Host> = fake.clone();
+                plugin.today_card(&host);
+                until(|| !fake.events().is_empty()).await;
+                let events = fake.events();
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0].0, "lol.lobby");
+                assert_eq!(events[0].1["games"], 2);
+                assert_eq!(events[0].1["wins"], 1);
+                assert_eq!(events[0].1["streak"], -1);
+                if off {
+                    assert!(fake.pushes().is_empty(), "推送关着不推卡片");
+                } else {
+                    assert_eq!(fake.order(), ["push:today", "event:lol.lobby"], "先推后报");
+                }
+            }
+        }
+
+        /// 单局详情：我（me，100 队）赢了、伤害全队第一、10/1/5（“带飞”那一档），另外一个队友、一个对面。
+        fn detail(game_id: i64) -> Value {
+            json!({
+                "gameId": game_id, "queueId": 2400, "gameMode": "KIWI", "gameDuration": 1200,
+                "gameCreation": crate::pushes::now_ms() - 1_300_000,
+                "participantIdentities": [
+                    {"participantId": 1, "player": {"gameName": "我", "tagLine": "1", "puuid": "me"}},
+                    {"participantId": 2, "player": {"gameName": "乙", "tagLine": "1", "puuid": "b"}},
+                    {"participantId": 3, "player": {"gameName": "丙", "tagLine": "1", "puuid": "c"}}
+                ],
+                "participants": [
+                    {"participantId": 1, "teamId": 100, "championId": 22,
+                     "stats": {"win": true, "kills": 10, "deaths": 1, "assists": 5, "totalDamageDealtToChampions": 30000}},
+                    {"participantId": 2, "teamId": 100, "championId": 157,
+                     "stats": {"win": true, "kills": 1, "deaths": 5, "assists": 2, "totalDamageDealtToChampions": 1000}},
+                    {"participantId": 3, "teamId": 200, "championId": 103,
+                     "stats": {"win": false, "kills": 2, "deaths": 4, "assists": 1, "totalDamageDealtToChampions": 9000}}
+                ]
+            })
+        }
+
+        fn in_match(plugin: &LolPlugin, game_id: i64) {
+            plugin.state().current = Some(Match {
+                game_id,
+                queue_id: 2400,
+                mode: "KIWI".into(),
+                members: vec![Member {
+                    puuid: "me".into(),
+                    champion_id: 22,
+                    team: 1,
+                    ..Member::default()
+                }],
+                ..Match::default()
+            });
+        }
+
+        /// 这局总结连打两局（同一档、gameId 对句数取模一样）：第二局卡片上换了一句；`lol.game_end` 的 `lastCheer` 是上一局
+        /// 卡片上那句。推送关着的第三局照样报 `lol.game_end`，`lastCheer` 是第二局那句（规矩的依据照样记着）。
+        #[tokio::test]
+        async fn two_summaries_in_a_row_switch_the_line_and_the_event_carries_the_last_one() {
+            let messages: serde_json::Map<String, Value> =
+                serde_json::from_str(include_str!("../../messages/zh-CN.json")).unwrap();
+            let g = cheer::MyGame::of(&page(50_000, true), "me").unwrap();
+            assert_eq!(cheer::game_tier(&g), cheer::Tier::Carry);
+            let n = cheer::lines_in(&messages, cheer::Tier::Carry).len() as i64;
+            let ids = [9_000 + n, 9_000 + 2 * n, 9_000 + 3 * n];
+            let now = crate::pushes::now_ms();
+            let mut routes: HashMap<String, Value> = ids
+                .iter()
+                .map(|id| (paths::game(*id), detail(*id)))
+                .collect();
+            routes.insert(
+                paths::matches("me"),
+                match_list(&[(1, now - 60_000, 22, true)]),
+            );
+            let lcu = serve(routes).await;
+            let plugin = plugin_with(lcu.clone());
+            let on = RecordingHost::new(&[]);
+            let host: Arc<dyn Host> = on.clone();
+            for (n, id) in ids[..2].iter().enumerate() {
+                in_match(&plugin, *id);
+                plugin.summary_card(&host);
+                until(|| on.events().len() > n).await;
+            }
+            let pushes = on.pushes();
+            let events = on.events();
+            assert!(pushes.iter().all(|p| p.trigger == PUSH_SUMMARY));
+            let cheer_of =
+                |p: &kotone_plugin_api::Push| p.card.as_ref().unwrap().data["cheer"].clone();
+            assert_eq!(cheer_of(&pushes[0])["tier"], "carry");
+            assert_ne!(
+                cheer_of(&pushes[0]),
+                cheer_of(&pushes[1]),
+                "同一档连着两局换一句"
+            );
+            assert_eq!(events[0].1["lastCheer"], Value::Null);
+            assert_eq!(events[1].1["lastCheer"], cheer_of(&pushes[0]));
+            assert_eq!(events[1].1["gameId"], ids[1]);
+            assert_eq!(
+                on.order(),
+                [
+                    "push:summary",
+                    "event:lol.game_end",
+                    "push:summary",
+                    "event:lol.game_end"
+                ]
+            );
+            // 推送关着：照样报，依据照样记着
+            let off = RecordingHost::new(&[PUSH_SUMMARY]);
+            let host: Arc<dyn Host> = off.clone();
+            in_match(&plugin, ids[2]);
+            plugin.summary_card(&host);
+            until(|| !off.events().is_empty()).await;
+            assert!(off.pushes().is_empty());
+            assert_eq!(off.events()[0].1["lastCheer"], cheer_of(&pushes[1]));
+        }
+
+        /// 开局战绩：10 个人（这里 2 个）都查完了，推卡片、报 `lol.scouted`（每个人不带玩家名的事实），这局的数据留着给
+        /// `lol.card`；推送关着照样报、照样留。
+        #[tokio::test]
+        async fn the_opening_reports_scouted_facts_and_keeps_the_page() {
+            for off in [false, true] {
+                let plugin = plugin_with(serve(HashMap::new()).await);
+                let game_id = 7_700;
+                {
+                    let mut s = plugin.state();
+                    let history = |riot: &str| PlayerHistory {
+                        riot_id: riot.into(),
+                        privacy: "PUBLIC".into(),
+                        rank: Some("黄金 2".into()),
+                        ..PlayerHistory::default()
+                    };
+                    s.current = Some(Match {
+                        game_id,
+                        queue_id: 2400,
+                        mode: "KIWI".into(),
+                        members: vec![
+                            Member {
+                                puuid: "me".into(),
+                                champion_id: 22,
+                                team: 1,
+                                ..Member::default()
+                            },
+                            Member {
+                                puuid: "b".into(),
+                                champion_id: 157,
+                                team: 2,
+                                party: Some(3),
+                                ..Member::default()
+                            },
+                        ],
+                        histories: HashMap::from([
+                            ("me".to_string(), history("我#1")),
+                            ("b".to_string(), history("乙#1")),
+                        ]),
+                        ..Match::default()
+                    });
+                    s.cards.loading = Some((game_id, Instant::now()));
+                }
+                let fake = RecordingHost::new(if off { &[PUSH_OPENING] } else { &[] });
+                plugin.opening_card(fake.as_ref(), false);
+                let events = fake.events();
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0].0, "lol.scouted");
+                let data = &events[0].1;
+                assert_eq!(data["gameId"], game_id);
+                assert_eq!(data["pending"], 0);
+                let players = data["players"].as_array().unwrap();
+                assert_eq!(players.len(), 2);
+                assert_eq!(players[0]["me"], true);
+                assert_eq!(players[1]["team"], "enemy");
+                assert_eq!(players[1]["rank"], "黄金 2");
+                assert!(
+                    !serde_json::to_string(data).unwrap().contains("乙"),
+                    "没有玩家名"
+                );
+                let kept = plugin
+                    .state()
+                    .cards
+                    .opening(game_id)
+                    .expect("这局的数据留着");
+                if off {
+                    assert!(fake.pushes().is_empty());
+                } else {
+                    assert_eq!(fake.order(), ["push:opening", "event:lol.scouted"]);
+                    assert_eq!(fake.pushes()[0].card.as_ref().unwrap().data, kept);
+                }
+            }
+        }
     }
 }

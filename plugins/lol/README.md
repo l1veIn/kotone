@@ -69,10 +69,14 @@
 插件报事实，判断在自动化：事件说“刚发生了什么”，这局现在的样子随时用 `lol.match` 查。事件登记在 `plugin.toml` 的 `[[events]]`（字段名 camelCase，`data` 里只放英雄名，不放玩家名），`src/event_catalog_tests.rs` 查报的和登记的对得上。
 
 - **局内接口的事件列表**（`client/events.rs` 的 `new_events`）：一血、龙、先锋、大龙、塔、水晶、团灭、三杀以上。
-- **比前后两份局内数据**（每 2 秒一份，和对局中的提醒同一处，`pushes/alerts.rs`）：等级、成装（只报对面和自己），和阵亡：
+- **比前后两份局内数据**（每 2 秒一份，和对局中的提醒同一处、同一个判断，`pushes/alerts.rs`；ADR 068 第 8a 期起范围照 ADR 068 变大）：
+  - `lol.level`：自己、对面每升一级都报，我方别人到了关键等级也报（`spike`、`levelMark`、`laneOpponent`……）；第 8a 期以前只报自己每一级和对面到 6 / 11 / 16 级（= `me` 或“对面且 `levelMark`”）。
+  - `lol.item`：双方的成装、关键装备、第一次有重伤（`kind`、`completed`）；第 8a 期以前只报对面和自己的成装（= `completed` 且“`me` 或对面”）。
+  - `lol.spell_ready`、`lol.objective_soon`（刷新前 60 秒）、`lol.enemies_down`（每多倒一个就报）：和对应的推送同一个判断。和推送配对的几种带 `frame`（同一份数据同一个值），推送把同一帧的并成一行时按它比。
+  - 阵亡：
   - `lol.death`：两边每有一个英雄阵亡报一件，以 `isDead` 由假变真为准（和“你阵亡时”的卡片、“对面阵亡”同一个判断），同一段时间里这个人的 `ChampionKill` 补上击杀者（隐藏了身份的人按 `summonerName` 对）。字段 `team`、`champion`、`me`、`killer`（塔、小兵、野怪杀的或对不上时是空的）、`respawnSeconds`、`alliesAlive`（含自己）、`enemiesAlive`、`meAlive`。同一份数据里死了几个：按击杀时间排，一人一件，人数是“这一个死了之后”的，所以“最后一个队友倒下”只有那一件 `alliesAlive = 1`。佛耶戈附身时阵亡或击杀，英雄还是佛耶戈（按这局第一次看到他时的英雄）。
   - 每局第一份数据只记样子、之前的不补；中间没读到接口那段死了又复活的不补；看不出自己在哪边（观战）时不报；最多晚约 2 秒。
-  - `lol.my_death` / `lol.my_respawn` 字段不变，由同一处报：`lol.my_death` 紧跟在自己那件 `lol.death`（`me = true`）后面。
+  - `lol.my_death` / `lol.my_respawn` 由同一处报：`lol.my_death` 紧跟在自己那件 `lol.death`（`me = true`）后面；旧字段不变，ADR 068 第 8a 期给 `lol.my_death` 加了对面装备卡片的数据（`enemies`、`myStats`、`goldKnown`）和 `frame`。
   - 还没在真机上核对：守护天使、基兰大招、赛恩被动、艾尼维亚的蛋、扎克被动时 `isDead` 会不会闪一下（录的那把海斗是每 20 秒一份）。
 - **这局结算了**（`watcher/auto_cards.rs`）：`lol.game_end` 和“这局总结”同一时刻、同一份数据（单局详情）报，这条推送关着也报；自定义、训练、观战、重开局、60 秒还拿不到结果的不报。字段 `win`、`queue`、`durationSeconds`、`champion`（短名字）、`kills`、`deaths`、`assists`、`damageRank`（1 = 全队第一）、`pentaKill`（详情里有这一项才给）、`todayWinStreak` / `todayLossStreak`（算上这局，今天现在几连胜 / 几连败，另一个是 0；结算时读一次自己的战绩，读不到两个都不给）。插件带的自动化“英雄联盟这局打得特别好或特别差时她说几句”（`automations/game-end-cheer.luau`，默认开；事件的字段照实例的规矩进 `args`，没给的当 0 / 没有）按它触发：赢了而且伤害全队第一、五杀、今天三连败以上才 `ask()` 交给她。
 - **`lol.match` 的结构化数据**（`client/text.rs` 的 `match_data`，程序里 `tool("lol.match")` 拿到的就是它；字段名是约定，写在工具说明里）：`status`、`reason`（不是 `ok` 时：`loading` / `champ_select` / `not_in_game` / `client_closed`，或读不到的原因）、`mode`、`gameTime`（整数秒）、`score {ally, enemy}`、`alive {ally, enemy}`、`players[]`（我方在前）：`champion`、`alias`、`team`、`me`、`bot`、`level`、`kills`、`deaths`、`assists`、`cs`、`dead`、`respawnSeconds`、`position`、`spells[{key, name, readyAt?}]`、`items[{id, name}]`。接口给不出的不放：别人的金币、技能冷却、海克斯。没有页面，宿主不把它放进她的上下文、也不出卡片。

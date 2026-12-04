@@ -46,7 +46,7 @@ use kotone_plugin_api::{
     Host, LocalOcr, Push, PushCard, PushCell, PushLine, PushOutcome, PushTone, ScreenText,
     ToolResult,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use super::rules::{self, CardVerdict, Verdict};
 use super::{now_ms, PushState, PAGE_AUGMENT_OCR, PAGE_AUGMENT_PICK, PUSH_AUGMENT_PICK};
@@ -587,6 +587,8 @@ pub(crate) struct PickState {
     logged: bool,
     /// 最后推出去的那张三选一卡片（key、数据、说法）：结束时标上“选好了”再推一次（说法不变，她不会再说）。
     last_card: Option<(String, Value, Vec<String>)>,
+    /// 最后推出去的那张卡片是哪一局的（`lol.augment_offer` 的 `gameId`）。
+    last_game: i64,
 }
 
 /// 问要不要下载的那张卡片的数据（页面 `ui://kotone/lol/augment-ocr`）：`state` = ask / downloading / ready / failed /
@@ -619,7 +621,7 @@ fn pushed(what: &str, result: Result<PushOutcome, String>) -> bool {
 }
 
 /// 三选一的卡片（同一个 key 再推就是原地更新）：四格时卡片叫“海克斯四选一”。
-fn pick_push(key: String, card: Value, voice: Vec<String>) -> Push {
+pub(crate) fn pick_push(key: String, card: Value, voice: Vec<String>) -> Push {
     let title = if card["count"] == 4 {
         PICK_CARD_TITLE_FOUR
     } else {
@@ -639,22 +641,63 @@ fn pick_push(key: String, card: Value, voice: Vec<String>) -> Push {
     }
 }
 
+/// 问要不要下载的那张卡片（同一个 key 再推就是更新）。
+pub(crate) fn ocr_push(card: Value) -> Push {
+    Push {
+        trigger: PUSH_AUGMENT_PICK.into(),
+        key: OCR_CARD_KEY.into(),
+        card: Some(PushCard {
+            title: OCR_CARD_TITLE.into(),
+            uri: PAGE_AUGMENT_OCR.into(),
+            params: Value::Null,
+            data: card,
+        }),
+        ..Push::default()
+    }
+}
+
+/// 用不了时那一行（这局一条）。
+pub(crate) fn reason_push(game: i64, reason: Reason) -> Push {
+    Push {
+        trigger: PUSH_AUGMENT_PICK.into(),
+        key: format!("augment-off:{game}"),
+        line: Some(reason.line()),
+        ..Push::default()
+    }
+}
+
+/// `lol.augment_offer` 的数据（ADR 068 第 8a 期）：三选一的那几个状态（offered / changed / done）带这一次的 key 和卡片上的
+/// 事实（我的英雄、几张、每张的判断、首选第几张、是不是都不好、数据的版本）。
+pub(crate) fn offer_data(key: &str, game: i64, state: &str, card: &Value) -> Map<String, Value> {
+    let mut data = Map::new();
+    data.insert("key".into(), json!(key));
+    data.insert("gameId".into(), json!(game));
+    data.insert("state".into(), json!(state));
+    data.insert("championId".into(), card["champion"]["id"].clone());
+    for field in ["count", "slots", "best", "weak", "patch"] {
+        data.insert(field.into(), card[field].clone());
+    }
+    data
+}
+
+/// 用不了的原因 → `lol.augment_offer`（state = ocr_failed）的 `reason`。
+pub(crate) fn reason_code(reason: Reason) -> &'static str {
+    match reason {
+        Reason::NoModel => "no_model",
+        Reason::DownloadFailed => "download_failed",
+        Reason::Fullscreen => "fullscreen",
+        Reason::Failed => "failed",
+    }
+}
+
+/// 报一件 `lol.augment_offer`。
+fn offer_event(host: &dyn Host, data: Map<String, Value>) {
+    host.game_event("lol", "lol.augment_offer", "lol/augment", data, None);
+}
+
 /// 推 / 更新问要不要下载的那张卡片。
 fn push_ocr_card(host: &dyn Host, card: Value) -> bool {
-    pushed(
-        OCR_CARD_TITLE,
-        host.push(Push {
-            trigger: PUSH_AUGMENT_PICK.into(),
-            key: OCR_CARD_KEY.into(),
-            card: Some(PushCard {
-                title: OCR_CARD_TITLE.into(),
-                uri: PAGE_AUGMENT_OCR.into(),
-                params: Value::Null,
-                data: card,
-            }),
-            ..Push::default()
-        }),
-    )
+    pushed(OCR_CARD_TITLE, host.push(ocr_push(card)))
 }
 
 impl PickState {
@@ -700,10 +743,15 @@ impl LolPlugin {
 
     /// 这一次三选一结束了：卡片标上“选好了”（同一个 key、说法不变），`push_done`。
     fn finish_pick(&self, host: &dyn Host, key: &str) {
-        let last = self.pushes.lock().unwrap().pick.last_card.take();
+        let (last, game) = {
+            let mut p = self.pushes.lock().unwrap();
+            (p.pick.last_card.take(), p.pick.last_game)
+        };
         if let Some((last_key, mut card, voice)) = last.filter(|(k, _, _)| k == key) {
             card["ended"] = json!(true);
+            let data = offer_data(&last_key, game, "done", &card);
             pushed(PICK_CARD_TITLE, host.push(pick_push(last_key, card, voice)));
+            offer_event(host, data);
         }
         host.push_done(PUSH_AUGMENT_PICK, key);
     }
@@ -778,9 +826,18 @@ impl LolPlugin {
                     let card =
                         view.card(hex, self.loaded_data().as_deref(), champion.clone(), false);
                     let voice = view.voice();
-                    self.pushes.lock().unwrap().pick.last_card =
-                        Some((key.clone(), card.clone(), voice.clone()));
+                    // 同一次（同一个 key）再推是变了（ADR 068 第 8a 期 `lol.augment_offer` 的 changed）
+                    let changed = {
+                        let mut p = self.pushes.lock().unwrap();
+                        let changed = p.pick.last_card.as_ref().is_some_and(|(k, _, _)| *k == key);
+                        p.pick.last_card = Some((key.clone(), card.clone(), voice.clone()));
+                        p.pick.last_game = live.game_id;
+                        changed
+                    };
+                    let state = if changed { "changed" } else { "offered" };
+                    let data = offer_data(&key, live.game_id, state, &card);
                     pushed(PICK_CARD_TITLE, host.push(pick_push(key, card, voice)));
+                    offer_event(host.as_ref(), data);
                 }
                 Step::Done { key, .. } => self.finish_pick(host.as_ref(), &key),
             }
@@ -873,15 +930,12 @@ impl LolPlugin {
         if !self.pushes.lock().unwrap().pick.reason_due(game) {
             return;
         }
-        pushed(
-            "海克斯三选一",
-            host.push(Push {
-                trigger: PUSH_AUGMENT_PICK.into(),
-                key: format!("augment-off:{game}"),
-                line: Some(reason.line()),
-                ..Push::default()
-            }),
-        );
+        pushed("海克斯三选一", host.push(reason_push(game, reason)));
+        let mut data = Map::new();
+        data.insert("gameId".into(), json!(game));
+        data.insert("state".into(), json!("ocr_failed"));
+        data.insert("reason".into(), json!(reason_code(reason)));
+        offer_event(host, data);
     }
 
     /// 一个本地模型都没装、玩家没说过不用、这次启动还没问过：推一张卡片问要不要下载（海斗选英雄时、进了海斗对局时）。
@@ -898,8 +952,14 @@ impl LolPlugin {
         let LocalOcr::Missing { name, bytes, .. } = host.local_ocr() else {
             return;
         };
-        if push_ocr_card(host, ocr_card("ask", &name, bytes, None)) {
+        let card = ocr_card("ask", &name, bytes, None);
+        if push_ocr_card(host, card.clone()) {
             self.pushes.lock().unwrap().pick.asked = true;
+            let mut data = Map::new();
+            data.insert("state".into(), json!("ocr_missing"));
+            data.insert("model".into(), card["model"].clone());
+            data.insert("sizeMb".into(), card["sizeMb"].clone());
+            offer_event(host, data);
         }
     }
 
@@ -988,11 +1048,11 @@ fn start_download(pushes: Arc<Mutex<PushState>>, host: Arc<dyn Host>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::stats::aramhex::{parse_latest, Dataset};
 
-    fn dataset() -> Dataset {
+    pub(crate) fn dataset() -> Dataset {
         let latest =
             parse_latest(&json!({"path": "patches/16.23/normal", "patch": "16.23"})).unwrap();
         Dataset::from_json(
@@ -1016,7 +1076,7 @@ mod tests {
         )
     }
 
-    fn line(text: &str, x: f64, y: f64) -> ScreenText {
+    pub(crate) fn line(text: &str, x: f64, y: f64) -> ScreenText {
         ScreenText {
             text: text.into(),
             rect: [x, y, 0.1, 0.03],
@@ -1025,7 +1085,7 @@ mod tests {
 
     /// 识别出来的一帧（只截了名字那一横条）：左（中点 x 0.31）、中（0.5）、右（0.7）三张卡片的名字在同一行
     /// （中点 y 0.41，照 AramHex 的标题位置），下面是说明的第一行。
-    fn ocr(left: &str, middle: &str, right: &str) -> Vec<ScreenText> {
+    pub(crate) fn ocr(left: &str, middle: &str, right: &str) -> Vec<ScreenText> {
         vec![
             line(right, 0.65, 0.395),
             line(left, 0.26, 0.395),
@@ -1037,7 +1097,7 @@ mod tests {
     /// 16:9 的四选一（AramHex 4K 实录：标题框左边在 13.1%、32.3%、51.5%、70.7% 屏宽，框宽约 16.1%，卡心约 21.2%、40.4%、
     /// 59.6%、78.8%）：四个名字在同一行，下面是说明的第一行。
     const FOUR: [f64; 4] = [0.2121, 0.4039, 0.5957, 0.7877];
-    fn ocr4(names: [&str; 4]) -> Vec<ScreenText> {
+    pub(crate) fn ocr4(names: [&str; 4]) -> Vec<ScreenText> {
         let mut lines: Vec<ScreenText> = names
             .iter()
             .zip(FOUR)
@@ -1624,6 +1684,8 @@ mod tests {
         settings: Mutex<Value>,
         pushes: Mutex<Vec<Push>>,
         done: Mutex<Vec<String>>,
+        /// 报的游戏事件（类型，数据）。
+        events: Mutex<Vec<(String, Map<String, Value>)>>,
         enabled: bool,
     }
 
@@ -1634,6 +1696,7 @@ mod tests {
                 settings: Mutex::new(json!({})),
                 pushes: Mutex::new(Vec::new()),
                 done: Mutex::new(Vec::new()),
+                events: Mutex::new(Vec::new()),
                 enabled: true,
             })
         }
@@ -1687,11 +1750,12 @@ mod tests {
         fn game_event(
             &self,
             _game: &str,
-            _kind: &str,
+            kind: &str,
             _source: &str,
-            _data: serde_json::Map<String, Value>,
+            data: serde_json::Map<String, Value>,
             _game_time: Option<f64>,
         ) {
+            self.events.lock().unwrap().push((kind.to_string(), data));
         }
         fn push(&self, push: Push) -> Result<PushOutcome, String> {
             push.check(crate::manifest())?;
@@ -1755,6 +1819,55 @@ mod tests {
         assert_eq!(cells[0].text, "海克斯评分用不了");
         assert_eq!(cells[1].text, "没有本地文字识别模型");
         assert!(lines[0].card.is_none() && lines[0].voice.is_empty());
+    }
+
+    /// ADR 068 第 8a 期：三选一的事和推送同一时刻——问要不要下载时一件 ocr_missing（问过不再报），用不了时每局一件 ocr_failed
+    /// （带原因），选好了一件 done（带最后那张卡片的事实，同一个 key）。
+    #[tokio::test]
+    async fn augment_events_follow_the_pushes() {
+        let plugin = LolPlugin::new();
+        let fake = FakeHost::new(missing());
+        let host: Arc<dyn Host> = fake.clone();
+        assert!(!plugin.local_ocr_ready(&host, 1));
+        assert!(!plugin.local_ocr_ready(&host, 1));
+        fake.settings.lock().unwrap()[SETTING_DECLINED] = json!(true);
+        for game in [1, 1, 2] {
+            assert!(!plugin.local_ocr_ready(&host, game));
+        }
+        let events = fake.events.lock().unwrap().clone();
+        let states: Vec<&str> = events
+            .iter()
+            .map(|(_, d)| d["state"].as_str().unwrap())
+            .collect();
+        assert_eq!(states, ["ocr_missing", "ocr_failed", "ocr_failed"]);
+        assert!(events.iter().all(|(k, _)| k == "lol.augment_offer"));
+        assert_eq!(events[0].1["sizeMb"], 21);
+        assert_eq!(events[1].1["reason"], "no_model");
+        assert_eq!(events[2].1["gameId"], 2);
+        assert_eq!(
+            fake.pushed().len(),
+            1 + 2,
+            "一张问下载的卡片、两行原因：和事件一一对应"
+        );
+        // 选好了：带最后那张卡片的事实
+        let d = dataset();
+        let view = view_of(&ocr("鼓声暴起 低音轰鸣", "弹跳蜜蜂", "终极九头蛇"), &d, 39).unwrap();
+        let card = view.card(&d, None, json!({"id": 39, "short": "艾瑞莉娅"}), false);
+        {
+            let mut p = plugin.pushes.lock().unwrap();
+            p.pick.last_card = Some(("augment:7:2".into(), card.clone(), view.voice()));
+            p.pick.last_game = 7;
+        }
+        plugin.finish_pick(host.as_ref(), "augment:7:2");
+        let events = fake.events.lock().unwrap().clone();
+        let done = &events.last().unwrap().1;
+        assert_eq!(done["state"], "done");
+        assert_eq!(done["key"], "augment:7:2");
+        assert_eq!(done["gameId"], 7);
+        assert_eq!(done["championId"], 39);
+        assert_eq!(done["slots"], card["slots"]);
+        assert_eq!(done["best"], card["best"]);
+        assert_eq!(fake.pushed().last().unwrap().key, "augment:7:2");
     }
 
     #[tokio::test]

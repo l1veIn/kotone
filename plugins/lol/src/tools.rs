@@ -31,6 +31,8 @@ pub const TOOL_SOURCE: &str = "lol.source";
 pub const TOOL_AUGMENT_OCR: &str = "lol.augment_ocr";
 /// 只给页面用：选人卡片上的“一键导入”（符文页、出装方案、召唤师技能；要“操作客户端”开着，ADR 043 B 轮）。
 pub const TOOL_IMPORT: &str = "lol.import";
+/// 四张大卡片的数据（只读，只给自动化和页面，ADR 068 第 8a 期）。
+pub const TOOL_CARD: &str = "lol.card";
 
 pub fn specs() -> Vec<ToolSpec> {
     vec![
@@ -200,6 +202,17 @@ source 是来源。存在插件设置里，下次打开页面、她查的时候�
         .needs(&["client", "control"])
         .side_effects(&["controls-game-client"])
         .app_only(),
+        ToolSpec::new(
+            TOOL_CARD,
+            "四张大卡片的页面按 key 取自己的数据（只读，只给页面：插件带的自动化放卡片时只给 {kind, key}，卡片的页面调它）：kind = opening 开局战绩（key 是对局编号，lol.scouted 的 gameId；最近几局的留着，晚点打开也取得到）、summary 这局总结（key 是对局编号，lol.game_end 的 gameId）、today 今天的状态（key 是日期 YYYY-MM-DD，不写是今天）、champ_select 选英雄（key 是 lol.champ_select 的 key，不写是现在这一次；网上的数据这时才取）。结果的结构化数据就是卡片的数据；取不到时是 {status, reason}。开局战绩、这局总结里有别人的玩家名（不可信），今天的状态、选英雄里没有。",
+            json!({"type": "object", "additionalProperties": false, "required": ["kind"], "properties": {
+                "kind": {"enum": ["opening", "summary", "today", "champ_select"]},
+                "key": {"type": ["string", "integer"], "maxLength": 40, "description": "哪一张：对局编号、日期或选英雄的 key"}
+            }}),
+        )
+        .app_only()
+        .needs(&["client"])
+        .untrusted(),
     ]
 }
 
@@ -252,7 +265,8 @@ mod tests {
                 TOOL_CHAMPIONS,
                 TOOL_SOURCE,
                 TOOL_AUGMENT_OCR,
-                TOOL_IMPORT
+                TOOL_IMPORT,
+                TOOL_CARD
             ]
         );
         for s in &specs {
@@ -294,10 +308,15 @@ mod tests {
                     | TOOL_SOURCE
                     | TOOL_AUGMENT_OCR
                     | TOOL_IMPORT
+                    | TOOL_CARD
             )
         }) {
             assert!(s.instant && s.for_model(), "{}", s.name);
         }
+        // 四张大卡片的数据（ADR 068 第 8a 期审查后）：只给页面（卡片的页面按 {kind, key} 自己取），她的清单里没有；只读
+        let card = specs.iter().find(|s| s.name == TOOL_CARD).unwrap();
+        assert!(!card.for_model() && card.for_app());
+        assert!(card.side_effects.is_empty());
         // 一键喊话：和 game_chat.send 一样的副作用（默认允许，绑热键时不问）
         let shout = specs.iter().find(|s| s.name == TOOL_SHOUT).unwrap();
         assert_eq!(shout.side_effects, ["input"]);

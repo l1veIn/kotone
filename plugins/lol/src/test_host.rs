@@ -1,0 +1,147 @@
+//! 测试用的宿主和本机客户端（ADR 068 第 8a 期审查后：卡片类推送、选英雄的事件走真实流程的测试）：宿主记下推了什么、报了什么、
+//! 先后顺序，推送开关可以一条条关；`spawn` 真的跑（`tokio::spawn`）。本机客户端是本机的一个 HTTP 端口，按路径（带查询串）回固定
+//! 的 JSON，没有的路径回 404。
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use kotone_plugin_api::{BoxFuture, Host, Push, PushOutcome};
+use serde_json::{json, Map, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::client::Lcu;
+
+#[derive(Default)]
+pub(crate) struct RecordingHost {
+    /// 关着的推送（清单 `[[pushes]]` 的 id）。
+    off: HashSet<String>,
+    pub(crate) pushes: Mutex<Vec<Push>>,
+    pub(crate) events: Mutex<Vec<(String, Map<String, Value>)>>,
+    /// 先后：`push:<trigger>`、`event:<kind>`。
+    pub(crate) order: Mutex<Vec<String>>,
+}
+
+impl RecordingHost {
+    pub(crate) fn new(off: &[&str]) -> Arc<Self> {
+        Arc::new(Self {
+            off: off.iter().map(|s| s.to_string()).collect(),
+            ..Self::default()
+        })
+    }
+
+    pub(crate) fn pushes(&self) -> Vec<Push> {
+        self.pushes.lock().unwrap().clone()
+    }
+
+    pub(crate) fn events(&self) -> Vec<(String, Map<String, Value>)> {
+        self.events.lock().unwrap().clone()
+    }
+
+    pub(crate) fn order(&self) -> Vec<String> {
+        self.order.lock().unwrap().clone()
+    }
+}
+
+impl Host for RecordingHost {
+    fn plugin(&self) -> &str {
+        "lol"
+    }
+    fn enabled(&self) -> bool {
+        true
+    }
+    fn source_enabled(&self, _source: &str) -> bool {
+        true
+    }
+    fn settings(&self) -> Value {
+        json!({})
+    }
+    fn data_dir(&self) -> std::path::PathBuf {
+        std::env::temp_dir().join("kotone-lol-recording-host")
+    }
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        tokio::spawn(task);
+    }
+    fn process_ids(&self, _exe: &str) -> Vec<u32> {
+        Vec::new()
+    }
+    fn process_command_line(&self, _pid: u32) -> Option<String> {
+        None
+    }
+    fn game_observe(&self, _game: &str, _observation: kotone_plugin_api::Observation) {}
+    fn game_claim(&self, _game: &str, _claimed: bool) {}
+    fn game_event(
+        &self,
+        _game: &str,
+        kind: &str,
+        _source: &str,
+        data: Map<String, Value>,
+        _game_time: Option<f64>,
+    ) {
+        self.order.lock().unwrap().push(format!("event:{kind}"));
+        self.events.lock().unwrap().push((kind.to_string(), data));
+    }
+    fn push(&self, push: Push) -> Result<PushOutcome, String> {
+        push.check(crate::manifest())?;
+        if self.off.contains(&push.trigger) {
+            return Ok(PushOutcome::Off);
+        }
+        self.order
+            .lock()
+            .unwrap()
+            .push(format!("push:{}", push.trigger));
+        self.pushes.lock().unwrap().push(push);
+        Ok(PushOutcome::Posted)
+    }
+    fn push_enabled(&self, trigger: &str) -> bool {
+        !self.off.contains(trigger)
+    }
+}
+
+/// 本机客户端：`routes` 是路径（带查询串）→ 回的 JSON。
+pub(crate) async fn serve(routes: HashMap<String, Value>) -> Lcu {
+    let routes = Arc::new(routes);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let routes = routes.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match socket.read(&mut chunk).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf).to_string();
+                let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
+                let (code, value) = match routes.get(&path) {
+                    Some(v) => (200, v.clone()),
+                    None => (404, json!({"message": "not found"})),
+                };
+                let data = value.to_string();
+                let head = format!(
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    data.len()
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(data.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    Lcu::with_base(&format!("http://127.0.0.1:{port}"), "tok")
+}
+
+/// 等到 `done` 成立（最多 5 秒）。
+pub(crate) async fn until(done: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("5 秒还没等到");
+}

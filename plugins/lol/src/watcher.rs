@@ -39,7 +39,9 @@ use crate::tools::{
 use crate::LolPlugin;
 
 /// 卡片推送（ADR 039 D3、ADR 043）：进加载推“开局战绩”，结算推“这局总结”。
-mod auto_cards;
+pub(crate) mod auto_cards;
+/// `lol.card`：四张大卡片的数据，只给自动化和页面（ADR 068 第 8a 期）。
+mod card_tool;
 /// 选人阶段的“这局”（调研 G1）。
 mod champ_select;
 mod history_page;
@@ -273,6 +275,8 @@ impl LolPlugin {
             }
         };
         let previous = std::mem::replace(&mut self.state().phase, phase.clone());
+        // 上一轮一下子太多、排着没发的局内事件先发（`crate::pacer`）
+        self.emit_paced(host, Vec::new());
         // 操作客户端（ADR 038 第 3.5 步，开关默认关）：自动接受对局、自动选 / 禁英雄
         self.run_control(host.as_ref(), &lcu, &phase).await;
         self.load_data_in_background(&lcu);
@@ -291,7 +295,7 @@ impl LolPlugin {
             if let Some((raw, game)) = &live {
                 // 局内接口的 isBot：客户端没标的电脑在这里补上（ADR 043 D9）
                 self.mark_live_bots(game);
-                self.push_live_events(host.as_ref(), raw, game);
+                self.push_live_events(host, raw, game);
             }
         } else if in_game_phase(&previous) {
             // 这局结束：技能记录清掉；战绩留着，下一局开始时换掉
@@ -349,7 +353,7 @@ impl LolPlugin {
 
     /// 局内接口事件列表里的新事报给游戏中心。第一次连上时只记下起点，之前的不补。阵亡、复活不在这里
     /// （[`crate::pushes`] 的对局中的提醒那一处报，ADR 046 D7）。
-    fn push_live_events(&self, host: &dyn Host, raw: &Value, game: &LiveGame) {
+    fn push_live_events(&self, host: &Arc<dyn Host>, raw: &Value, game: &LiveGame) {
         let after = *self
             .state()
             .live_seen
@@ -358,9 +362,11 @@ impl LolPlugin {
         if let Some(last) = new.iter().map(|e| e.0).max() {
             self.state().live_seen = Some(last);
         }
-        for (_, kind, data, time) in new {
-            host.game_event(LOL, kind, "lol/live-client", data, Some(time));
-        }
+        let events = new
+            .into_iter()
+            .map(|(_, kind, data, time)| crate::pushes::Paced::live(kind, data, time))
+            .collect();
+        self.emit_paced(host, events);
     }
 
     fn load_data_in_background(&self, lcu: &Lcu) {
@@ -910,6 +916,7 @@ impl LolPlugin {
             },
             TOOL_GAME => self.game_tool(host.as_ref(), arguments).await,
             TOOL_HISTORY => self.history_page_tool(host.as_ref(), arguments).await,
+            crate::tools::TOOL_CARD => self.card_tool(host, arguments).await,
             other => return Err(format!("{other} 不是英雄联盟工具")),
         })
     }
@@ -1446,7 +1453,7 @@ impl LolPlugin {
 }
 
 /// [`LolPlugin::match_view`]。
-struct MatchView {
+pub(crate) struct MatchView {
     players: Vec<ScoutPlayer>,
     puuids: Vec<String>,
     game_id: i64,

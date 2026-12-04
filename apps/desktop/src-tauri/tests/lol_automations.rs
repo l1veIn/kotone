@@ -35,7 +35,7 @@ fn deaths(before: &Value, after: &Value) -> Vec<(&'static str, Map<String, Value
         .map(|p| (p.key(), p.clone()))
         .collect();
     let after: LiveGame = parse_all_game_data(after).unwrap();
-    death_events(&Roster::of(&before), &after, &first, None)
+    death_events(&Roster::of(&before), &after, &first, None, None)
 }
 
 /// 一件插件报的事 → 游戏中心里的样子（自动化按它触发）。
@@ -136,7 +136,8 @@ fn old_automations_with_lol_triggers_still_load_and_fire() {
         ids
     };
     assert_eq!(fired_by(&event), ["auto-1", "auto-2"]);
-    // 我阵亡了、我复活了：现在由比前后两份局内数据的那一处报，字段照旧（只有 respawnSeconds）
+    // 我阵亡了、我复活了：现在由比前后两份局内数据的那一处报，旧字段照旧（respawnSeconds；ADR 068 第 8a 期只加了对面装备
+    // 卡片的数据 enemies、myStats、goldKnown 和同帧分组的 frame，已存的自动化照样触发）
     let alive = l::mayhem_hidden_json();
     let down = mayhem_with_dead(10.0, &["玩家甲"]);
     let mut compared = deaths(&alive, &down);
@@ -148,7 +149,19 @@ fn old_automations_with_lol_triggers_still_load_and_fire() {
         .collect();
     let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
     assert_eq!(kinds, ["lol.death", "lol.my_death", "lol.my_respawn"]);
-    assert_eq!(events[1].data.clone(), json!({"respawnSeconds": 12}));
+    assert_eq!(events[1].data["respawnSeconds"], 12);
+    let mut fields: Vec<&str> = events[1]
+        .data
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    fields.sort();
+    assert_eq!(
+        fields,
+        ["enemies", "frame", "goldKnown", "myStats", "respawnSeconds"]
+    );
     assert_eq!(events[2].data, json!({}));
     assert_eq!(fired_by(&events[1]), ["auto-2", "auto-3"]);
     assert_eq!(fired_by(&events[2]), ["auto-2", "auto-4"]);
@@ -933,4 +946,197 @@ fn the_recorded_match_fires_the_same_automations_through_the_bus() {
         total += want.len();
     }
     assert!(total >= 8, "这串事确实触发了好几条自动化：{total}");
+}
+
+/// ADR 068 第 8a 期验收：英雄联盟“事实变事件”。录的海斗和拼的一局峡谷一份一份地看（插件 `test-support` 的 `replay`）：
+/// - 同一帧：推了“关键等级”的那一份正好有带 `spike` 的 `lol.level`，“出成装了”有 `lol.item`，“技能转好”有 `lol.spell_ready`，
+///   “你阵亡时”有 `lol.my_death`，反过来也一样；推了“对面阵亡”的那一份一定有 `lol.enemies_down`（审查后每多倒一个就报，
+///   反过来不一定）；“资源快刷了”的推送之前 30 秒已经报过同一次刷新的 `lol.objective_soon`（提前 60 秒）。同一帧的事件带
+///   同一个 `frame`（游戏时间取整）。
+/// - 经总线：照主循环每 2 秒一轮、排着的 1.2 秒以后补发过插件的 `Pacer`（`replay::paced`），照总线的规矩（每个来源从第一件
+///   起一秒一个窗口）数，每个窗口不超过 20 件、一件不丢（登记的字段对得上，总线查 Schema）；同样要紧的照来的顺序，要紧的
+///   （阵亡、对面又倒了人）晚不过一个补发窗口，别的晚不过两个。
+#[test]
+fn the_068_events_come_with_their_pushes_and_pass_the_bus() {
+    use kotone_core::bus::{Bus, Filter, RATE_LIMIT};
+    use kotone_plugin_lol::replay;
+
+    let mayhem = replay::recorded_mayhem();
+    let rift = replay::rift_story();
+    // （推送，事件，反过来也一样）
+    let pairs = [
+        ("enemy-ult", "lol.level", true),
+        ("enemy-item", "lol.item", true),
+        ("spell-ready", "lol.spell_ready", true),
+        ("enemies-down", "lol.enemies_down", false),
+        ("my-death", "lol.my_death", true),
+    ];
+    let mut seen_pairs = std::collections::BTreeSet::new();
+    let mut downs_without_push = 0;
+    for frame in mayhem.iter().chain(&rift) {
+        for (trigger, kind, both_ways) in pairs {
+            let pushed = frame.pushes.iter().filter(|p| *p == trigger).count();
+            let evented = frame
+                .events
+                .iter()
+                .any(|e| e.0 == kind && (kind != "lol.level" || e.1["spike"] != ""));
+            if both_ways {
+                assert_eq!(
+                    pushed == 1,
+                    evented,
+                    "{} 秒：{trigger} / {kind}",
+                    frame.time
+                );
+            } else {
+                assert!(pushed <= 1);
+                assert!(
+                    pushed == 0 || evented,
+                    "{} 秒：{trigger} / {kind}",
+                    frame.time
+                );
+                if evented && pushed == 0 {
+                    downs_without_push += 1;
+                }
+            }
+            if pushed == 1 && evented {
+                seen_pairs.insert(kind);
+            }
+        }
+        for e in &frame.events {
+            if let Some(f) = e.1.get("frame") {
+                assert_eq!(
+                    f,
+                    &json!(frame.time.round() as i64),
+                    "{} 秒：{}",
+                    frame.time,
+                    e.0
+                );
+            }
+        }
+    }
+    assert!(downs_without_push > 0, "对面倒了人、还没到推送的门槛也报");
+    assert_eq!(seen_pairs.len(), pairs.len(), "{seen_pairs:?}");
+    // 资源快刷：推送那一份的 30 秒前报过同一次刷新
+    let soon: Vec<(f64, String, i64)> = rift
+        .iter()
+        .flat_map(|f| f.events.iter().filter(|e| e.0 == "lol.objective_soon"))
+        .map(|e| {
+            (
+                e.2,
+                e.1["objective"].as_str().unwrap().to_string(),
+                e.1["spawnAt"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    let objective_pushes: Vec<f64> = rift
+        .iter()
+        .filter(|f| f.pushes.iter().any(|p| p == "objective"))
+        .map(|f| f.time)
+        .collect();
+    assert!(!objective_pushes.is_empty());
+    assert_eq!(soon.len(), objective_pushes.len(), "{soon:?}");
+    for ((at, _, spawn), pushed_at) in soon.iter().zip(&objective_pushes) {
+        assert_eq!(*spawn as f64 - at, 60.0);
+        assert_eq!(pushed_at - at, 30.0);
+    }
+
+    // 经总线：一轮一条新总线（隔开限流的那一秒，和上面的回放一样），总线查 Schema
+    let catalog = std::sync::Arc::new(event_catalog([manifest()], &Settings::default()));
+    let frames: Vec<replay::Frame> = mayhem.into_iter().chain(rift).collect();
+    // 每件事：（要紧的程度，类型，游戏时间，第几帧）
+    let all: Vec<(u8, String, f64, usize)> = frames
+        .iter()
+        .enumerate()
+        .flat_map(|(n, f)| {
+            f.events
+                .iter()
+                .map(move |e| (kotone_plugin_lol::pacer::rank(e.0), e.0.to_string(), e.2, n))
+        })
+        .collect();
+    let biggest = frames.iter().map(|f| f.events.len()).max().unwrap();
+    let sends = replay::paced(&frames);
+    // 照总线的规矩分窗口：从窗口里第一件起满一秒，下一件开新窗口
+    let mut windows: Vec<Vec<kotone_plugin_lol::pacer::Paced>> = Vec::new();
+    let mut opened: Option<std::time::Duration> = None;
+    let mut delivered = Vec::new();
+    for (at, sent) in &sends {
+        if opened.map_or(true, |o| *at - o >= std::time::Duration::from_secs(1)) {
+            opened = Some(*at);
+            windows.push(Vec::new());
+        }
+        windows.last_mut().unwrap().extend(sent.iter().cloned());
+        delivered.extend(
+            sent.iter()
+                .map(|e| (e.kind.to_string(), e.time.unwrap(), *at)),
+        );
+    }
+    let mut events_out = Vec::new();
+    for (n, round) in windows.iter().enumerate() {
+        assert!(
+            round.len() <= RATE_LIMIT,
+            "第 {n} 个窗口 {} 件",
+            round.len()
+        );
+        let lookup = catalog.clone();
+        let bus = Bus::default().checking_schema(true);
+        bus.set_lookup(std::sync::Arc::new(move |kind: &str| lookup.info(kind)));
+        let on = bus.subscribe("automation.on", Filter::triggerable(), 1024);
+        for e in round {
+            let event = Event::new(e.kind, Caller::plugin("lol"))
+                .in_game("lol")
+                .at(10_000 + n as u64)
+                .at_game_time(e.time)
+                .with_data(e.data.clone());
+            bus.publish(event)
+                .unwrap_or_else(|err| panic!("第 {n} 轮 {} 没发出去：{err}", e.kind));
+        }
+        let received: Vec<Event> = std::iter::from_fn(|| on.try_recv()).collect();
+        assert_eq!(received.len(), round.len(), "第 {n} 个窗口丢了");
+        events_out.extend(received.into_iter().map(|e| (e.kind, e.game_time.unwrap())));
+    }
+    // 一件不丢：发出去的和报的一样多、一样的几件；同样要紧的照来的顺序
+    assert_eq!(events_out.len(), all.len());
+    assert_eq!(
+        events_out,
+        delivered
+            .iter()
+            .map(|(k, t, _)| (k.clone(), *t))
+            .collect::<Vec<_>>()
+    );
+    for rank in 0..=2u8 {
+        let came: Vec<(String, f64)> = all
+            .iter()
+            .filter(|e| e.0 == rank)
+            .map(|e| (e.1.clone(), e.2))
+            .collect();
+        let went: Vec<(String, f64)> = delivered
+            .iter()
+            .filter(|e| kotone_plugin_lol::pacer::rank(&e.0) == rank)
+            .map(|e| (e.0.clone(), e.1))
+            .collect();
+        assert_eq!(went, came, "要紧的程度 {rank}：一件不丢、照来的顺序");
+    }
+    // 晚多久：第 n 帧在主循环的第 n 轮（n × 2 秒）交给 Pacer；同一件事（类型 + 游戏时间）按出现的先后对上
+    let window = kotone_plugin_lol::pacer::WINDOW;
+    let mut latest = [std::time::Duration::ZERO; 3];
+    let mut pending: std::collections::HashMap<(String, u64), std::collections::VecDeque<usize>> =
+        std::collections::HashMap::new();
+    for (_, kind, time, n) in &all {
+        pending
+            .entry((kind.clone(), time.to_bits()))
+            .or_default()
+            .push_back(*n);
+    }
+    for (kind, time, at) in &delivered {
+        let n = pending
+            .get_mut(&(kind.clone(), time.to_bits()))
+            .and_then(|q| q.pop_front())
+            .unwrap();
+        let late = *at - replay::MAIN_LOOP * n as u32;
+        let rank = kotone_plugin_lol::pacer::rank(kind) as usize;
+        latest[rank] = latest[rank].max(late);
+    }
+    assert!(latest[0] <= window, "要紧的最多晚一个窗口：{latest:?}");
+    assert!(latest.iter().all(|l| *l <= window * 2), "{latest:?}");
+    println!("一帧最多 {biggest} 件（过 Pacer 之前），最晚 {latest:?}");
 }

@@ -4,110 +4,15 @@
 //!   压成 `testdata/mayhem-20261126.json`（名字换成编的，装备的总价从客户端的 `items.json` 抄的）。
 //! - 峡谷：拼的（录的那把是海斗，没有分路和峡谷资源）。
 
+use std::collections::HashMap;
+
 use kotone_plugin_api::{PushForm, PushPriority};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
+pub(crate) use super::testdata::{data, frames, rift, rift_player};
 use super::*;
+use crate::client::events::{GRIEVOUS, KEY_ITEMS, LEVEL_MARKS, LONG_ULTS, SHORT_ITEMS};
 use crate::client::live::parse_all_game_data;
-
-const FIXTURE: &str = include_str!("../testdata/mayhem-20261126.json");
-
-/// 录的那一把的 10 个英雄（英文 id → 编号、名字；Locke 是新英雄，编号是编的）。
-const CHAMPIONS: [(&str, i64, &str); 11] = [
-    ("Viego", 234, "佛耶戈"),
-    ("Lucian", 236, "卢锡安"),
-    ("Ashe", 22, "艾希"),
-    ("TwistedFate", 4, "崔斯特"),
-    ("MasterYi", 11, "易"),
-    ("Locke", 950, "洛克"),
-    ("Ambessa", 799, "安蓓萨"),
-    ("Taliyah", 163, "塔莉垭"),
-    ("Leona", 89, "蕾欧娜"),
-    ("Viktor", 112, "维克托"),
-    ("Soraka", 16, "索拉卡"),
-];
-
-fn fixture() -> Value {
-    serde_json::from_str(FIXTURE).unwrap()
-}
-
-/// 客户端的游戏资料：这几个英雄，录的那把里出现过的装备（名字、总价、还能不能合成别的）。
-fn data() -> GameData {
-    let f = fixture();
-    let champions: Vec<Value> = CHAMPIONS
-        .iter()
-        .map(|(alias, id, name)| json!({"id": id, "name": name, "description": name, "alias": alias}))
-        .collect();
-    let items: Vec<Value> = f["prices"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .map(|(id, v)| {
-            json!({"id": id.parse::<i64>().unwrap(), "name": f["items"][id], "priceTotal": v[0],
-                   "to": if v[1] == 1 { json!([1]) } else { json!([]) },
-                   "iconPath": format!("/lol-game-data/assets/ASSETS/Items/Icons2D/{id}.png")})
-        })
-        .collect();
-    GameData::from_json(
-        &Value::Array(champions),
-        &Value::Null,
-        &Value::Array(items),
-        &Value::Null,
-        &Value::Null,
-    )
-}
-
-/// 压过的一帧 → 局内接口 `allgamedata` 的样子 → [`LiveGame`]。`me_as`：把“我”换成这个英雄（测重伤不看你玩什么英雄）。
-fn frames(me_as: Option<&str>) -> Vec<LiveGame> {
-    let f = fixture();
-    let people = f["people"].as_array().unwrap();
-    let me = f["me"].as_str().unwrap();
-    f["frames"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|frame| {
-            let players: Vec<Value> = frame["p"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|r| {
-                    let who = &people[r[0].as_u64().unwrap() as usize];
-                    let name = who["name"].as_str().unwrap();
-                    let mut alias = r[1].as_str().unwrap().to_string();
-                    if name == me {
-                        if let Some(a) = me_as {
-                            alias = a.to_string();
-                        }
-                    }
-                    let items: Vec<Value> = r[9]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|id| json!({"itemID": id, "displayName": f["items"][id.to_string()]}))
-                        .collect();
-                    json!({
-                        "championName": r[2], "rawChampionName": format!("game_character_displayname_{alias}"),
-                        "team": who["team"], "level": r[3], "isDead": r[4] == 1, "respawnTimer": r[5],
-                        "position": "NONE", "isBot": false,
-                        "riotId": if name.is_empty() { "#".to_string() } else { format!("{name}#1") },
-                        "riotIdGameName": name,
-                        "summonerName": if name.is_empty() { who["summoner"].as_str().unwrap().to_string() } else { format!("{name}#1") },
-                        "scores": {"kills": r[6], "deaths": r[7], "assists": r[8], "creepScore": 0},
-                        "items": items,
-                    })
-                })
-                .collect();
-            parse_all_game_data(&json!({
-                "activePlayer": {"riotId": format!("{me}#1")},
-                "allPlayers": players,
-                "events": {"Events": []},
-                "gameData": {"gameMode": f["mode"], "gameTime": frame["t"]},
-            }))
-            .unwrap()
-        })
-        .collect()
-}
 
 /// 一整局一份一份地看：每一份推了什么、报了什么（游戏时间）。
 fn run(games: &[LiveGame], data: Option<&GameData>, spells: &[SpellUse]) -> Vec<(f64, Out)> {
@@ -160,8 +65,11 @@ fn line_text(push: &Push) -> String {
         .join(" / ")
 }
 
-/// 等级、装备事件（`lol.level`、`lol.item`）：照录的一整把海斗。只报对面和自己；自己每升一级都报（佛耶戈附身换了英雄也
-/// 还是“我”），对面只报到 6、11、16 级；装备只报成装，同一个人同一件只报一次；第一份只记下样子。
+/// 等级、装备事件（`lol.level`、`lol.item`）：照录的一整把海斗。自己、对面每升一级都报（佛耶戈附身换了英雄也还是“我”；
+/// ADR 068 第 8a 期审查后对面每级都报，`levelMark` 标出 6、11、16 级——第 8a 期以前的范围）；队友只报到了关键等级的（`spike`）；
+/// 装备和推送“出成装了”同一个判断（第 8a 期：双方的成装、关键装备、第一次有重伤，`kind`；`completed` 标出成装——旧的范围是
+/// 成装且对面或自己），同一个人同一件只报一次；第一份只记下样子。报事件的那一份正好有对应的推送（同一帧，`frame` 一样），
+/// 反过来也一样。
 #[test]
 fn level_and_item_events_over_a_whole_mayhem_game() {
     let data = data();
@@ -188,10 +96,46 @@ fn level_and_item_events_over_a_whole_mayhem_game() {
         .iter()
         .filter(|e| e.1["me"] == true)
         .all(|e| e.1["team"] == "ally"));
-    // 对面：每个人只在过 6、11、16 时报，5 个人 × 3 次
-    let theirs: Vec<_> = levels.iter().filter(|e| e.1["me"] == false).collect();
-    assert!(theirs.iter().all(|e| e.1["team"] == "enemy"), "队友不报");
+    // 对面：每次升级一条（审查后），和录的数据里对面升级的次数一样；旧的范围（levelMark）是 5 个人 × 3 次
+    let all_theirs: Vec<_> = levels.iter().filter(|e| e.1["team"] == "enemy").collect();
+    let ups = games
+        .windows(2)
+        .flat_map(|w| {
+            let enemy = w[1].my_team() != "";
+            w[1].players.iter().filter(move |p| {
+                enemy
+                    && p.team != w[1].my_team()
+                    && w[0]
+                        .players
+                        .iter()
+                        .find(|q| q.key() == p.key())
+                        .is_some_and(|q| p.level > q.level)
+            })
+        })
+        .count();
+    assert_eq!(all_theirs.len(), ups);
+    assert!(ups > 15, "{ups}");
+    let theirs: Vec<_> = all_theirs
+        .iter()
+        .filter(|e| e.1["levelMark"] == true)
+        .collect();
     assert_eq!(theirs.len(), 15, "{theirs:?}");
+    assert!(all_theirs
+        .iter()
+        .filter(|e| e.1["levelMark"] == false)
+        .all(|e| !LEVEL_MARKS.contains(&e.1["level"].as_i64().unwrap())));
+    // 队友（第 8a 期）：只报到了关键等级的（寒冰、卡牌 6 级，远距离大招），一人一次
+    let allies: Vec<_> = levels
+        .iter()
+        .filter(|e| e.1["team"] == "ally" && e.1["me"] == false)
+        .collect();
+    assert!(allies.iter().all(|e| e.1["spike"] == "ult"), "{allies:?}");
+    let mut ally_names: Vec<&str> = allies
+        .iter()
+        .map(|e| e.1["alias"].as_str().unwrap())
+        .collect();
+    ally_names.sort();
+    assert_eq!(ally_names, ["Ashe", "TwistedFate"]);
     let taliyah: Vec<i64> = theirs
         .iter()
         .filter(|e| e.1["champion"] == "塔莉垭")
@@ -199,13 +143,93 @@ fn level_and_item_events_over_a_whole_mayhem_game() {
         .collect();
     assert_eq!(taliyah.len(), 3);
     assert!(taliyah[0] >= 6 && taliyah[0] < 11, "{taliyah:?}");
-    // 装备：都是成装（总价 2000 以上、不再合成别的），没有队友的；维克托的中娅沙漏在里面；同一个人同一件只一次
+    // 装备（第 8a 期）：成装（总价 2000 以上、不再合成别的）、关键装备、第一次有重伤，双方都报；维克托的中娅沙漏在里面；
+    // 同一个人同一件只一次
     assert!(!items.is_empty());
     for e in &items {
         let id = e.1["itemId"].as_i64().unwrap();
-        assert!(crate::client::events::completed(id, Some(&data)), "{e:?}");
-        assert!(e.1["team"] == "enemy" || e.1["me"] == true, "{e:?}");
+        match e.1["kind"].as_str().unwrap() {
+            "completed" => assert!(crate::client::events::completed(id, Some(&data)), "{e:?}"),
+            "key" => assert!(KEY_ITEMS.iter().any(|(k, _)| *k == base_item(id)), "{e:?}"),
+            "grievous" => assert!(GRIEVOUS.contains(&base_item(id)), "{e:?}"),
+            other => panic!("{other}"),
+        }
         assert!(!e.1["item"].as_str().unwrap().is_empty());
+    }
+    assert!(
+        items
+            .iter()
+            .any(|e| e.1["team"] == "ally" && e.1["me"] == false),
+        "队友的也报"
+    );
+    assert_eq!(
+        items.iter().filter(|e| e.1["kind"] == "grievous").count(),
+        2,
+        "岩雀、蕾欧娜第一次有重伤（和推送一样）"
+    );
+    // 旧的范围（第 8a 期以前的 lol.item：对面和自己的成装，同一个人同一件一次）照 `completed` 筛出来一样——只差一处：佛耶戈
+    // 附身时身上是被附身那个人的装备，以前当成他新出的报（录的这把里有），第 8a 期起和推送一样不算（下面照这一条比）
+    let old_items: Vec<(String, i64)> = {
+        let mut said = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        let first: HashMap<String, String> = games
+            .iter()
+            .rev()
+            .flat_map(|g| g.players.iter().map(|p| (p.key(), p.alias.clone())))
+            .collect();
+        for w in games.windows(2) {
+            let roster = Roster::of(&w[0]);
+            let changes = crate::client::events::changes(&roster, &w[1]);
+            let me = w[1].me().map(|p| p.key());
+            for b in &changes.items {
+                let p = b.player;
+                let mine = me.as_deref() == Some(p.key().as_str());
+                let enemy = p.team != w[1].my_team();
+                let possessing = first.get(&p.key()) != Some(&p.alias);
+                if (mine || enemy)
+                    && !possessing
+                    && crate::client::events::completed(b.item.id, Some(&data))
+                    && said.insert(format!("{}:{}", p.key(), b.item.id))
+                {
+                    out.push((p.alias.clone(), b.item.id));
+                }
+            }
+        }
+        out
+    };
+    let new_old_range: Vec<(String, i64)> = items
+        .iter()
+        .filter(|e| e.1["completed"] == true && (e.1["me"] == true || e.1["team"] == "enemy"))
+        .map(|e| {
+            (
+                e.1["alias"].as_str().unwrap().to_string(),
+                e.1["itemId"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(new_old_range, old_items, "旧的范围照 completed 筛得出来");
+    // 同一帧：有装备事件的那一份正好有一条“出成装了”，有关键等级的那一份正好有一条“关键等级”，反过来也一样；同一份的
+    // 事件 frame 一样，就是推送 key 的最后一段
+    for (t, o) in &outs {
+        for e in o.events.iter().filter(|e| e.1.contains_key("frame")) {
+            assert_eq!(e.1["frame"], (*t).round() as i64, "{e:?}");
+        }
+        for p in &o.pushes {
+            assert!(
+                p.key.ends_with(&format!(":{}", (*t).round() as i64))
+                    || p.key.starts_with("death:"),
+                "{}",
+                p.key
+            );
+        }
+        let has = |kind: &str, spiked: bool| {
+            o.events
+                .iter()
+                .any(|e| e.0 == kind && (!spiked || e.1["spike"] != ""))
+        };
+        let pushed = |trigger: &str| o.pushes.iter().filter(|p| p.trigger == trigger).count();
+        assert_eq!(has("lol.item", false), pushed(PUSH_ENEMY_ITEM) == 1, "{t}");
+        assert_eq!(has("lol.level", true), pushed(PUSH_ENEMY_ULT) == 1, "{t}");
     }
     assert!(items
         .iter()
@@ -235,18 +259,22 @@ fn level_and_item_events_over_a_whole_mayhem_game() {
             assert!(spec.data.contains_key(field), "{kind}.{field}");
         }
     }
-    // 没读到客户端的装备资料：只认关键装备（中娅还在，别的成装不报）
+    // 没读到客户端的装备资料：成装只认关键装备（中娅还在，别的成装不报）；重伤照报（和推送一样）
     let bare = run(&games, None, &[]);
-    let bare_items: Vec<i64> = bare
+    let bare_items: Vec<(i64, String)> = bare
         .iter()
         .flat_map(|(_, o)| o.events.iter())
         .filter(|e| e.0 == "lol.item")
-        .map(|e| e.1["itemId"].as_i64().unwrap())
+        .map(|e| {
+            (
+                e.1["itemId"].as_i64().unwrap(),
+                e.1["kind"].as_str().unwrap().to_string(),
+            )
+        })
         .collect();
     assert!(!bare_items.is_empty());
-    assert!(bare_items
-        .iter()
-        .all(|id| crate::client::events::KEY_ITEM_IDS.contains(&base_item(*id))));
+    assert!(bare_items.iter().all(|(id, kind)| kind == "grievous"
+        || crate::client::events::KEY_ITEM_IDS.contains(&base_item(*id))));
 }
 
 /// 那一把海斗里的提醒：双方到 6 级的关键英雄和你自己各提醒一次；出成装了（2026-11-28 改）：对面每件成装说一句
@@ -578,37 +606,6 @@ fn serpents_fang_is_a_key_item_and_an_upgrade_is_not_new_grievous() {
 
 // ---------- 峡谷（拼的） ----------
 
-fn rift_player(name: &str, alias: &str, team: &str, position: &str, level: i64) -> Value {
-    json!({
-        "championName": alias, "rawChampionName": format!("game_character_displayname_{alias}"),
-        "team": team, "level": level, "isDead": false, "respawnTimer": 0.0, "position": position,
-        "isBot": false, "riotId": format!("{name}#1"), "riotIdGameName": name, "summonerName": format!("{name}#1"),
-        "scores": {"kills": 0, "deaths": 0, "assists": 0, "creepScore": 0}, "items": [],
-        "summonerSpells": {
-            "summonerSpellOne": {"displayName": "闪现", "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"},
-            "summonerSpellTwo": {"displayName": "引燃", "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerDot_DisplayName"}
-        }
-    })
-}
-
-/// 一局峡谷在第 `time` 秒：我是中单阿狸；对面上单慎、中单亚索、下路卢锡安；`level` 是对面三个人的等级；
-/// `events` 是到这时候为止的局内事件。
-fn rift(time: f64, level: i64, events: Value) -> LiveGame {
-    parse_all_game_data(&json!({
-        "activePlayer": {"riotId": "玩家#1"},
-        "allPlayers": [
-            rift_player("玩家", "Ahri", "ORDER", "MIDDLE", 6),
-            rift_player("队友", "Jinx", "ORDER", "BOTTOM", 6),
-            rift_player("敌人一", "Shen", "CHAOS", "TOP", level),
-            rift_player("敌人二", "Yasuo", "CHAOS", "MIDDLE", level),
-            rift_player("敌人三", "Lucian", "CHAOS", "BOTTOM", level),
-        ],
-        "events": {"Events": events},
-        "gameData": {"gameMode": "CLASSIC", "gameTime": time},
-    }))
-    .unwrap()
-}
-
 /// 峡谷资源刷新前 30 秒：小龙 5:00（之后被拿 + 5 分钟）、巢虫 8:00、先锋 15:00、大龙 20:00（被拿 + 6 分钟）、
 /// 有一边拿到龙魂以后只刷远古龙（+ 6 分钟）。每 2 秒看一份（和主循环一样），每次刷新只说一次；说的是几点刷（宿主晚一点说
 /// 也不会错，2026-11-28 玩家说“不太准”以后改）。
@@ -656,14 +653,11 @@ fn rift_objectives_thirty_seconds_ahead() {
         ]
     );
     // 一行：资源和几点刷；几个说法轮着用
-    let push = objectives(
-        &rift(600.0, 1, Value::Array(all[..2].to_vec())),
-        &RIFT_RULES,
-        7,
-    )
-    .into_iter()
-    .find(|p| p.key == "objective:7:dragon:630")
-    .unwrap();
+    let at_600 = rift(600.0, 1, Value::Array(all[..2].to_vec()));
+    let push = objectives(&at_600, &next_spawns(&at_600, &RIFT_RULES), 7)
+        .into_iter()
+        .find(|p| p.key == "objective:7:dragon:630")
+        .unwrap();
     assert_eq!(
         push.line.as_ref().unwrap().cells,
         [cell("小龙", Some(PushTone::Ok)), cell("10:30 刷新", None)]
@@ -941,7 +935,7 @@ fn simultaneous_milestones_show_both_teams_and_the_player() {
 
 /// 关键等级（2026-11-28 玩家：“卡萨丁天使蒙多到 16 级，船长 13 级”）：我是中单阿狸（一直 5 级），队友上单蒙多；
 /// 对面上单船长、中单卡萨丁（对线对手）、下路天使。`levels` 依次是蒙多、船长、卡萨丁、天使的等级。
-fn spikes(time: f64, levels: [i64; 4]) -> LiveGame {
+pub(crate) fn spikes(time: f64, levels: [i64; 4]) -> LiveGame {
     parse_all_game_data(&json!({
         "activePlayer": {"riotId": "玩家#1"},
         "allPlayers": [
@@ -1022,7 +1016,7 @@ fn different_key_levels_in_one_tick_are_joined() {
 
 /// 峡谷用的一小份装备资料（照 2026-11-23 录的 `items.json`）：无尽之刃、灭世者的死亡之帽、心之钢、海克斯注力刚壁是成装，
 /// 暴风之剑（1300，能合成无尽）不是。
-fn rift_items() -> GameData {
+pub(crate) fn rift_items() -> GameData {
     let item = |id: i64, name: &str, price: i64, to: Value| json!({"id": id, "name": name, "priceTotal": price, "to": to});
     GameData::from_json(
         &Value::Null,
@@ -1198,7 +1192,7 @@ fn a_marked_spell_coming_back_is_said_once() {
     let mut g = rift(500.0, 6, json!([]));
     g.mode = "ARAM".into();
     let pushes = spells_ready(498.0, &g, std::slice::from_ref(&flash), 7);
-    assert_eq!(pushes[0].voice[0], "亚索闪现好了");
+    assert_eq!(pushes[0].0.voice[0], "亚索闪现好了");
 }
 
 /// 一波团战同一轮里几条一起来（对面死了 3 个、两个人到 6 级、出了中娅）：每种最多一条，清单里“对面阵亡”最要紧、
@@ -1253,7 +1247,7 @@ fn a_teamfight_tick_brings_one_push_per_kind_ranked_by_priority() {
 }
 
 /// 峡谷一份（第 `time` 秒）：我是中单阿狸，对面五个人各还要几秒复活（`None` = 活着）。
-fn rift_down(time: f64, respawns: [Option<f64>; 5]) -> LiveGame {
+pub(crate) fn rift_down(time: f64, respawns: [Option<f64>; 5]) -> LiveGame {
     let enemies = ["Shen", "Yasuo", "Lucian", "LeeSin", "Thresh"];
     let mut players = vec![rift_player("玩家", "Ahri", "ORDER", "MIDDLE", 16)];
     for (i, (alias, respawn)) in enemies.iter().zip(respawns).enumerate() {
@@ -1388,4 +1382,184 @@ fn the_manifest_declares_the_in_game_alerts() {
     aliases.sort_unstable();
     aliases.dedup();
     assert_eq!(aliases.len(), LONG_ULTS.len());
+}
+
+/// ADR 068 第 8a 期：技能转好、对面阵亡、你阵亡时三条推送和它们的事件同一帧出来、同一个判断（几个、几秒、谁、对面装备的
+/// 数据一样）；资源快刷的事件提前 60 秒、每次刷新一件，推送还是提前 30 秒（同一份刷新时间），快速模式、大乱斗都不报。
+#[test]
+fn spell_objective_down_and_death_events_come_with_their_pushes() {
+    // 技能转好
+    let flash = SpellUse {
+        alias: "Yasuo".into(),
+        champion: "亚索".into(),
+        spell: "闪现".into(),
+        used_at: 200.0,
+        ready_at: 500.0,
+        notes: Vec::new(),
+    };
+    let mut alerts = Alerts::default();
+    for t in [496.0, 498.0, 500.0, 502.0] {
+        let out = alerts.step(
+            7,
+            None,
+            &rift(t, 6, json!([])),
+            None,
+            std::slice::from_ref(&flash),
+        );
+        let pushed = out
+            .pushes
+            .iter()
+            .filter(|p| p.trigger == PUSH_SPELL_READY)
+            .count();
+        let events: Vec<_> = out
+            .events
+            .iter()
+            .filter(|e| e.0 == "lol.spell_ready")
+            .collect();
+        assert_eq!(pushed, events.len(), "{t}");
+        if let Some(e) = events.first() {
+            assert_eq!(t, 500.0);
+            assert_eq!(
+                Value::Object(e.1.clone()),
+                json!({"team": "enemy", "champion": "亚索", "alias": "Yasuo", "position": "MIDDLE",
+                       "me": false, "spell": "闪现", "usedAt": 200.0, "readyAt": 500.0, "frame": 500})
+            );
+        }
+    }
+    // 对面又倒了人（审查后）：每多倒一个就报一件（门槛、间隔交给自动化）；推送那一帧一定也报了，推送说的几个、几秒就是
+    // longCount、soonestLongRespawnSeconds；推送照旧 60 秒内只说一次
+    let mut alerts = Alerts::default();
+    let down = [
+        rift_down(1500.0, [None; 5]),
+        rift_down(1502.0, [Some(40.0), None, None, None, None]),
+        rift_down(1504.0, [Some(38.0), Some(20.0), None, None, None]),
+        rift_down(
+            1506.0,
+            [Some(36.0), Some(18.0), Some(45.0), Some(44.0), None],
+        ),
+        rift_down(1508.0, [None; 5]),
+        rift_down(1510.0, [Some(40.0), Some(38.0), Some(31.0), None, None]),
+    ];
+    let mut reported = Vec::new();
+    let mut said = Vec::new();
+    for g in &down {
+        let out = alerts.step(7, None, g, None, &[]);
+        let pushed: Vec<&Push> = out
+            .pushes
+            .iter()
+            .filter(|p| p.trigger == PUSH_ENEMIES_DOWN)
+            .collect();
+        let events: Vec<_> = out
+            .events
+            .iter()
+            .filter(|e| e.0 == "lol.enemies_down")
+            .collect();
+        assert!(events.len() <= 1);
+        for e in &events {
+            reported.push((
+                g.time,
+                e.1["count"].as_i64().unwrap(),
+                e.1["previousCount"].as_i64().unwrap(),
+                e.1["longCount"].as_i64().unwrap(),
+                e.1["previousLongCount"].as_i64().unwrap(),
+            ));
+        }
+        for p in &pushed {
+            let e = events.first().expect("推送那一帧也报了事");
+            assert_eq!(
+                p.voice[0],
+                format!(
+                    "对面死了 {} 个，最快 {} 秒复活",
+                    e.1["longCount"], e.1["soonestLongRespawnSeconds"]
+                )
+            );
+            said.push(g.time);
+        }
+    }
+    assert_eq!(
+        reported,
+        [
+            (1502.0, 1, 0, 1, 0),
+            (1504.0, 2, 1, 1, 1),
+            (1506.0, 4, 2, 3, 1),
+            (1510.0, 3, 0, 3, 0),
+        ]
+    );
+    assert_eq!(said, [1506.0], "60 秒内只说一次（推送照旧）");
+    // 你阵亡时：卡片的对面和 lol.my_death 的 enemies 同一份（第二次阵亡标出新出的装备）
+    let data = data();
+    let games = frames(None);
+    let mut alerts = Alerts::default();
+    let mut deaths = 0;
+    for g in &games {
+        let out = alerts.step(9100001, None, g, Some(&data), &[]);
+        let card = out.pushes.iter().find(|p| p.trigger == PUSH_MY_DEATH);
+        let event = out.events.iter().find(|e| e.0 == "lol.my_death");
+        assert_eq!(card.is_some(), event.is_some(), "{}", g.time);
+        if let (Some(card), Some(event)) = (card, event) {
+            let data = &card.card.as_ref().unwrap().data;
+            assert_eq!(event.1["enemies"], data["enemies"]);
+            assert_eq!(event.1["myStats"], data["me"]);
+            assert_eq!(event.1["goldKnown"], data["goldKnown"]);
+            assert_eq!(event.1["respawnSeconds"], data["respawn"]);
+            let size = serde_json::to_string(&event.1).unwrap().len();
+            assert!(size < 8_000, "大小适中：{size} 字节");
+            deaths += 1;
+        }
+    }
+    assert!(deaths >= 2, "{deaths}");
+    // 资源快刷：提前 60 秒一件，推送提前 30 秒一条（同一次刷新、同一个时间），每次刷新各一次
+    let kill = |id: i64, t: f64, kind: &str, killer: &str| json!({"EventID": id, "EventName": kind, "EventTime": t, "DragonType": "Fire", "Stolen": "False", "KillerName": killer});
+    let all = [
+        json!({"EventID": 0, "EventName": "GameStart", "EventTime": 0.0}),
+        kill(1, 330.0, "DragonKill", "玩家"),
+    ];
+    let mut alerts = Alerts::default();
+    let mut soon: Vec<(f64, String, i64, i64)> = Vec::new();
+    let mut said: Vec<(f64, String)> = Vec::new();
+    let mut t = 2.0;
+    while t <= 1000.0 {
+        let events: Vec<Value> = all
+            .iter()
+            .filter(|e| e["EventTime"].as_f64().unwrap() <= t)
+            .cloned()
+            .collect();
+        let out = alerts.step(7, Some(420), &rift(t, 1, Value::Array(events)), None, &[]);
+        for e in out.events.iter().filter(|e| e.0 == "lol.objective_soon") {
+            soon.push((
+                t,
+                e.1["objective"].as_str().unwrap().to_string(),
+                e.1["spawnAt"].as_i64().unwrap(),
+                e.1["secondsLeft"].as_i64().unwrap(),
+            ));
+        }
+        for p in out.pushes.iter().filter(|p| p.trigger == PUSH_OBJECTIVE) {
+            said.push((t, p.key.clone()));
+        }
+        t += 2.0;
+    }
+    assert_eq!(
+        soon,
+        [
+            (240.0, "dragon".to_string(), 300, 60),
+            (420.0, "grubs".to_string(), 480, 60),
+            (570.0, "dragon".to_string(), 630, 60),
+            (840.0, "herald".to_string(), 900, 60),
+        ]
+    );
+    assert_eq!(
+        said,
+        [
+            (270.0, "objective:7:dragon:300".to_string()),
+            (450.0, "objective:7:grubs:480".to_string()),
+            (600.0, "objective:7:dragon:630".to_string()),
+            (870.0, "objective:7:herald:900".to_string()),
+        ]
+    );
+    // 快速模式、大乱斗：都不报
+    let mut alerts = Alerts::default();
+    for t in [238.0, 240.0, 242.0] {
+        let out = alerts.step(7, Some(SWIFTPLAY_QUEUE), &rift(t, 1, json!([])), None, &[]);
+        assert!(out.events.iter().all(|e| e.0 != "lol.objective_soon"));
+    }
 }

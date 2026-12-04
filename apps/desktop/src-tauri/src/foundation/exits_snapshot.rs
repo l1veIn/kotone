@@ -1922,6 +1922,38 @@ fn as_before_069_3(mut current: Value, before: &Value) -> Value {
     current
 }
 
+/// 第 4 步 8a（ADR 068）有意的变化：英雄联盟多了只读工具 `lol.card`（四张大卡片的数据，按 key 取；审查后只给插件的页面——
+/// 和 `lol.history` 一样 `app_only`）。她的清单里没有（先查）；外部 Agent 的列表里和 `lol.history` 一样列出来、标
+/// `_meta.ui.visibility = ["app"]`、不可信、只读；程序里调了被拒“只给插件的页面用”。查是这个样子再拿掉。
+fn as_before_068_8a(mut current: Value) -> Value {
+    const CARD: &str = "lol.card";
+    assert!(
+        current["companion"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["name"] != CARD),
+        "{CARD} 不给她，companion 里不该有"
+    );
+    let external = current["external"].as_array_mut().unwrap();
+    let at = position(external, CARD);
+    let card = external.remove(at);
+    assert_eq!(
+        card["_meta"],
+        json!({"ui": {"visibility": ["app"]}}),
+        "{card}"
+    );
+    assert_eq!(card["plugin"], "lol");
+    assert_eq!(card["untrustedResult"], true);
+    assert_eq!(card["sideEffects"], json!([]));
+    assert_eq!(card["dataEgress"], "none");
+    let programs = current["automation"].as_object_mut().unwrap();
+    let card = programs.remove(CARD).expect("程序里查得到 lol.card");
+    let refused = format!("Blocked(\"{CARD} 只给插件的页面用，程序里调不了\")");
+    assert_eq!(card, json!({"adhoc": refused, "saved": refused}));
+    current
+}
+
 #[test]
 fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let settings = Settings::default();
@@ -1929,6 +1961,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
+    let current = as_before_068_8a(current);
     let current = as_before_068_4a(
         as_before_068_6a(
             as_before_068_6b(

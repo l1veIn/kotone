@@ -43,6 +43,8 @@ pub(crate) const TITLE: &str = "选英雄";
 #[derive(Debug, Default)]
 pub(crate) struct CardState {
     run: Option<Run>,
+    /// 上一次选英雄结束时的 key 和最后那张卡片（标着结束了）：`lol.card` 在结束以后还取得到（ADR 068 第 8a 期）。
+    ended: Option<(String, Value)>,
 }
 
 #[derive(Debug)]
@@ -50,6 +52,10 @@ struct Run {
     key: String,
     /// 上次推出去的卡片数据（一样就不再推）。
     last: Option<Value>,
+    /// 页面按 key 现取的卡片数据（推送关着时，`lol.card`，ADR 068 第 8a 期审查后）。
+    fetched: Option<Value>,
+    /// 上次报的事实（[`champ_select_facts`]，一样就不再报 `lol.champ_select`）。
+    facts: Option<Value>,
     /// 这一次选人里各块取过的数据（[`MEMO_RETRY`]）：键是块和它的输入（英雄、分路、对面的英雄……）。
     memo: HashMap<String, (Instant, Value)>,
     /// 我自己最近的对局（英雄池用，一次选人取一次）。
@@ -273,6 +279,8 @@ impl CardState {
             .get_or_insert_with(|| Run {
                 key: make(),
                 last: None,
+                fetched: None,
+                facts: None,
                 memo: HashMap::new(),
                 games: None,
             })
@@ -305,13 +313,78 @@ impl CardState {
         }
     }
 
-    /// 选英雄结束了：这一次的 key 和最后推出去的卡片（标上结束了）；没推过时 None。之后清掉。
-    fn end(&mut self) -> Option<(String, Value)> {
+    /// 选英雄结束了：这一次的 key、推出去的最后那张卡片（标上结束了；没推过时 None）、卡片数据（推出去的或页面现取的，标上
+    /// 结束了）、最后报的事实。没在选时 None。之后清掉（卡片数据留着给 `lol.card`）。
+    fn end(&mut self) -> Option<Ended> {
         let run = self.run.take()?;
-        let mut panel = run.last?;
-        panel["ended"] = json!(true);
-        Some((run.key, panel))
+        let ended = |mut panel: Value| {
+            panel["ended"] = json!(true);
+            panel
+        };
+        let pushed = run.last.map(ended);
+        let panel = pushed.clone().or(run.fetched.map(ended));
+        if let Some(panel) = &panel {
+            self.ended = Some((run.key.clone(), panel.clone()));
+        }
+        Some(Ended {
+            key: run.key,
+            pushed,
+            panel,
+            facts: run.facts,
+        })
     }
+
+    /// 这一次选英雄的事实和上次报的比：第一次是 `started`，变了是 `changed`，一样是 None（记下这一份）。
+    fn note_facts(&mut self, facts: &Value) -> Option<&'static str> {
+        let run = self.run.as_mut()?;
+        let state = match &run.facts {
+            None => "started",
+            Some(old) if old != facts => "changed",
+            Some(_) => return None,
+        };
+        run.facts = Some(facts.clone());
+        Some(state)
+    }
+
+    /// 这一次选英雄现在的卡片数据：推出去的，没推过时页面现取的。
+    fn current_panel(&self) -> Option<Value> {
+        let run = self.run.as_ref()?;
+        run.last.clone().or_else(|| run.fetched.clone())
+    }
+
+    /// 页面现取的卡片数据记下（推送关着时）。
+    fn fetched(&mut self, panel: Value) {
+        if let Some(run) = self.run.as_mut() {
+            run.fetched = Some(panel);
+        }
+    }
+
+    /// 正在选的这一次的 key。
+    fn current_key(&self) -> Option<String> {
+        self.run.as_ref().map(|r| r.key.clone())
+    }
+
+    /// `key` 那一次选英雄的卡片数据（正在选的：推出去的或页面现取的；刚结束的）；`key` 是空的时给现在这一次（没有时给刚结束的）。
+    pub(crate) fn panel(&self, key: &str) -> Option<(String, Value)> {
+        let current = self
+            .run
+            .as_ref()
+            .and_then(|r| self.current_panel().map(|p| (r.key.clone(), p)));
+        let ended = self.ended.clone();
+        [current, ended]
+            .into_iter()
+            .flatten()
+            .find(|(k, _)| key.is_empty() || k == key)
+    }
+}
+
+/// 选英雄结束时（[`CardState::end`]）。
+#[derive(Debug)]
+struct Ended {
+    key: String,
+    pushed: Option<Value>,
+    panel: Option<Value>,
+    facts: Option<Value>,
 }
 
 fn report(result: Result<PushOutcome, String>) -> bool {
@@ -325,7 +398,70 @@ fn report(result: Result<PushOutcome, String>) -> bool {
     }
 }
 
-fn card_push(key: String, panel: Value, note: String) -> Push {
+/// 选英雄的事实（本机客户端的选人接口给的，便宜，推送关着也看，ADR 068 第 8a 期审查后）：哪种（mayhem / rift）、队列、我方
+/// 每个人（英雄 id、英雄、分路、是不是我）、备选席的英雄 id。`short` 是英雄的短名（客户端的资料）。
+pub(crate) fn champ_select_facts(
+    session: &Value,
+    queue: i64,
+    short: impl Fn(i64) -> String,
+) -> Value {
+    let (team, bench) = seats(session);
+    json!({
+        "mode": if queue == MAYHEM_QUEUE { "mayhem" } else { "rift" },
+        "queueId": queue,
+        "team": team.iter().map(|(id, position, me)| json!({
+            "championId": id, "champion": short(*id), "position": position, "me": me,
+        })).collect::<Vec<_>>(),
+        "bench": bench,
+    })
+}
+
+/// `lol.champ_select` 的数据（ADR 068 第 8a 期）：这一次的 key、到哪一步（started / changed / ended）、事实
+/// （[`champ_select_facts`]）；结束时是不是进了游戏。有卡片数据时（推出去的，或页面现取的）我方每个人加上卡片上的数（海斗的
+/// 胜率、评级，峡谷的分路、强度、胜率；英雄的短名用卡片上的），没有时这几项是 null——结束时给她的那句（[`ended_note`]）照这些
+/// 拼得出。卡片本身由卡片的页面用 `lol.card`（kind = champ_select）取。
+pub(crate) fn champ_select_data(
+    key: &str,
+    state: &str,
+    facts: &Value,
+    panel: Option<&Value>,
+    into_game: Option<bool>,
+) -> serde_json::Map<String, Value> {
+    let rows = panel
+        .and_then(|p| p["team"].as_array().cloned())
+        .unwrap_or_default();
+    let team: Vec<Value> = facts["team"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut row| {
+            let on_card = rows
+                .iter()
+                .find(|r| r["champion"]["id"] == row["championId"]);
+            if let Some(short) = on_card.and_then(|r| r["champion"]["short"].as_str()) {
+                row["champion"] = json!(short);
+            }
+            for field in ["winRate", "grade", "lane", "tier"] {
+                row[field] = on_card.map_or(Value::Null, |r| r[field].clone());
+            }
+            row
+        })
+        .collect();
+    let mut data = serde_json::Map::new();
+    data.insert("key".into(), json!(key));
+    data.insert("state".into(), json!(state));
+    data.insert("mode".into(), facts["mode"].clone());
+    data.insert("queueId".into(), facts["queueId"].clone());
+    data.insert("team".into(), Value::Array(team));
+    data.insert("bench".into(), facts["bench"].clone());
+    if let Some(into_game) = into_game {
+        data.insert("intoGame".into(), json!(into_game));
+    }
+    data
+}
+
+pub(crate) fn card_push(key: String, panel: Value, note: String) -> Push {
     // 给她的那句（ADR 061：卡片的 summary + tell_her，空的不告诉她）
     Push {
         trigger: PUSH_CHAMP_SELECT.into(),
@@ -342,22 +478,32 @@ fn card_push(key: String, panel: Value, note: String) -> Push {
 }
 
 impl LolPlugin {
-    /// 每一轮：选英雄时推 / 更新卡片；离开选英雄时推最后一次（结束了）。
+    /// 每一轮：选英雄时报 `lol.champ_select`（本机客户端的事实，推送关着也报）、推 / 更新卡片（推送开着时才取网上的数据）；
+    /// 离开选英雄时推最后一次（结束了）、报 ended。
     pub(super) async fn champ_select_card(&self, host: &dyn Host, lcu: &Lcu, phase: &str) {
         if phase != "ChampSelect" {
             let ended = self.pushes.lock().unwrap().champ_select.end();
-            if let Some((key, panel)) = ended {
-                // 进了游戏才给她说明；被秒退、回到房间的只把卡片标成结束了
-                let note = if crate::client::in_game_phase(phase) {
+            let Some(end) = ended else { return };
+            // 进了游戏才给她说明；被秒退、回到房间的只把卡片标成结束了
+            let into_game = crate::client::in_game_phase(phase);
+            if let Some(panel) = end.pushed {
+                let note = if into_game {
                     ended_note(&panel)
                 } else {
                     String::new()
                 };
-                report(host.push(card_push(key, panel, note)));
+                report(host.push(card_push(end.key.clone(), panel, note)));
             }
-            return;
-        }
-        if !host.push_enabled(PUSH_CHAMP_SELECT) && !host.push_enabled(super::PUSH_AUGMENT_PICK) {
+            if let Some(facts) = &end.facts {
+                let data = champ_select_data(
+                    &end.key,
+                    "ended",
+                    facts,
+                    end.panel.as_ref(),
+                    Some(into_game),
+                );
+                host.game_event("lol", "lol.champ_select", "lol/client", data, None);
+            }
             return;
         }
         let Ok(session) = lcu.get(paths::CHAMP_SELECT).await else {
@@ -365,12 +511,10 @@ impl LolPlugin {
         };
         let flow = lcu.get(paths::SESSION).await.unwrap_or(Value::Null);
         let queue = flow["gameData"]["queue"]["id"].as_i64().unwrap_or(0);
-        if queue == MAYHEM_QUEUE {
+        let pushing = host.push_enabled(PUSH_CHAMP_SELECT);
+        if queue == MAYHEM_QUEUE && (pushing || host.push_enabled(super::PUSH_AUGMENT_PICK)) {
             // 海斗：三选一要本地文字识别，一个都没装时趁选英雄问一句要不要下载（进了游戏就来不及点了）
             self.ask_for_local_ocr(host);
-        }
-        if !host.push_enabled(PUSH_CHAMP_SELECT) {
-            return;
         }
         let key = self
             .pushes
@@ -378,15 +522,69 @@ impl LolPlugin {
             .unwrap()
             .champ_select
             .key(|| run_key(&session, &flow, super::now_ms()));
-        let Some(panel) = self.champ_select_panel(host, lcu, &session, queue).await else {
+        if pushing {
+            if let Some(panel) = self.champ_select_panel(host, lcu, &session, queue).await {
+                let changed = self.pushes.lock().unwrap().champ_select.changed(&panel);
+                if changed
+                    && report(host.push(card_push(key.clone(), panel.clone(), String::new())))
+                {
+                    self.pushes.lock().unwrap().champ_select.pushed(panel);
+                }
+            }
+        }
+        // 事实变了才报（第一次 started）；在推送之后：卡片数据有了的话带上卡片上的数
+        let data = self.loaded_data();
+        let facts = champ_select_facts(&session, queue, |id| {
+            data.as_deref()
+                .and_then(|d| d.champion(id))
+                .map(|c| c.short().to_string())
+                .unwrap_or_else(|| format!("英雄 {id}"))
+        });
+        if facts["team"].as_array().map_or(true, Vec::is_empty)
+            && facts["bench"].as_array().map_or(true, Vec::is_empty)
+        {
             return;
+        }
+        let (state, panel) = {
+            let mut p = self.pushes.lock().unwrap();
+            (
+                p.champ_select.note_facts(&facts),
+                p.champ_select.current_panel(),
+            )
         };
-        if !self.pushes.lock().unwrap().champ_select.changed(&panel) {
-            return;
+        if let Some(state) = state {
+            let data = champ_select_data(&key, state, &facts, panel.as_ref(), None);
+            host.game_event("lol", "lol.champ_select", "lol/client", data, None);
         }
-        if report(host.push(card_push(key, panel.clone(), String::new()))) {
-            self.pushes.lock().unwrap().champ_select.pushed(panel);
+    }
+
+    /// `lol.card`（kind = champ_select）：`key` 那一次的卡片数据。正在选、推送关着还没有卡片数据时现取一次（网上的数据这时才取，
+    /// 这一次选人里取过的块照旧不再取）、记下。
+    pub(crate) async fn champ_select_card_data(
+        &self,
+        host: &dyn Host,
+        lcu: Option<&Lcu>,
+        key: &str,
+    ) -> Option<(String, Value)> {
+        let (found, current) = {
+            let p = self.pushes.lock().unwrap();
+            (p.champ_select.panel(key), p.champ_select.current_key())
+        };
+        if found.is_some() {
+            return found;
         }
+        let current = current.filter(|k| key.is_empty() || k == key)?;
+        let lcu = lcu?;
+        let session = lcu.get(paths::CHAMP_SELECT).await.ok()?;
+        let flow = lcu.get(paths::SESSION).await.unwrap_or(Value::Null);
+        let queue = flow["gameData"]["queue"]["id"].as_i64().unwrap_or(0);
+        let panel = self.champ_select_panel(host, lcu, &session, queue).await?;
+        self.pushes
+            .lock()
+            .unwrap()
+            .champ_select
+            .fetched(panel.clone());
+        Some((current, panel))
     }
 
     /// 选英雄卡片的数据；还没人选英雄、一项数据都没有时 None。
@@ -782,7 +980,7 @@ fn traits_of(v: &Value) -> Option<comp::Traits> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn mayhem_row(id: i64, rank: i64, win: f64) -> qq101::MayhemChampion {
@@ -798,14 +996,14 @@ mod tests {
     }
 
     /// 20 个英雄，id 1..=20，胜率 55% 往下每个低 0.5 个点（id 1 最高）；腾讯的名次故意倒过来（掺了选用率）。
-    fn mayhem_table() -> Vec<qq101::MayhemChampion> {
+    pub(crate) fn mayhem_table() -> Vec<qq101::MayhemChampion> {
         (1..=20)
             .map(|id| mayhem_row(id, 21 - id, 0.55 - (id - 1) as f64 * 0.005))
             .collect()
     }
 
     /// 和 `scripts/manual-e2e/lol_tools_real.py` 的 `synth_champ_select` 一样的形状：我方 5 人 + 备选席。
-    fn session(me: i64, team: &[i64], bench: &[i64]) -> Value {
+    pub(crate) fn session(me: i64, team: &[i64], bench: &[i64]) -> Value {
         json!({
             "localPlayerCellId": 0,
             "myTeam": team.iter().enumerate().map(|(cell, id)| json!({
@@ -818,7 +1016,7 @@ mod tests {
         })
     }
 
-    fn name(id: i64) -> String {
+    pub(crate) fn name(id: i64) -> String {
         format!("英雄{id}")
     }
 
@@ -898,7 +1096,8 @@ mod tests {
         // key 不变（同一次选英雄）
         assert_eq!(state.key(|| "别的".into()), "champ-select:9100001");
         // 结束：最后一份标上 ended，之后清掉
-        let (end_key, ended) = state.end().unwrap();
+        let end = state.end().unwrap();
+        let (end_key, ended) = (end.key, end.pushed.unwrap());
         assert_eq!(end_key, "champ-select:9100001");
         assert_eq!(ended["ended"], true);
         assert_eq!(ended["team"], after["team"]);
@@ -912,7 +1111,7 @@ mod tests {
         // 推过以前就结束（一项数据都没有、还没推）：什么都不推
         let mut empty = CardState::default();
         empty.key(|| "champ-select:t5".into());
-        assert!(empty.end().is_none());
+        assert!(empty.end().unwrap().pushed.is_none());
     }
 
     #[test]
@@ -1271,5 +1470,213 @@ mod tests {
                 card.score.map(|s| (s.delta, s.games)),
             );
         }
+    }
+
+    /// ADR 068 第 8a 期（审查后）：`lol.champ_select` 跟着本机客户端的事实走（第一次 started，变了 changed，一样不报；推送关着
+    /// 也一样），结束时 ended；`lol.card` 取得到正在选的（推出去的，没推过时页面现取的）、刚结束的那张（key 对得上才给，不写
+    /// key 给现在这一次）。
+    #[test]
+    fn the_card_state_tells_started_changed_ended_and_keeps_the_last_card() {
+        let mut state = CardState::default();
+        assert!(state.panel("").is_none());
+        assert!(state.end().is_none(), "没在选");
+        let key = state.key(|| "champ-select:5".into());
+        let facts =
+            |ids: &[i64]| champ_select_facts(&session(8, ids, &[6, 12]), MAYHEM_QUEUE, name);
+        assert_eq!(state.note_facts(&facts(&[8])), Some("started"));
+        assert_eq!(state.note_facts(&facts(&[8])), None, "一样不报");
+        assert_eq!(state.note_facts(&facts(&[8, 2])), Some("changed"));
+        assert!(state.panel(&key).is_none(), "还没有卡片数据");
+        // 推送关着：页面现取的
+        let fetched = json!({"mode": "mayhem", "ended": false, "team": [1]});
+        state.fetched(fetched.clone());
+        assert_eq!(state.panel(""), Some((key.clone(), fetched.clone())));
+        // 推出去的优先
+        let first = json!({"mode": "mayhem", "ended": false, "team": [2]});
+        assert!(state.changed(&first));
+        state.pushed(first.clone());
+        assert_eq!(state.panel(&key), Some((key.clone(), first.clone())));
+        assert!(state.panel("champ-select:6").is_none());
+        let end = state.end().unwrap();
+        assert_eq!(end.key, key);
+        assert_eq!(end.pushed.as_ref().unwrap()["ended"], true);
+        assert_eq!(end.panel, end.pushed);
+        assert_eq!(end.facts, Some(facts(&[8, 2])));
+        assert_eq!(
+            state.panel(&key),
+            Some((key.clone(), end.panel.clone().unwrap())),
+            "结束以后还取得到"
+        );
+        // 推送关着、页面也没取过：结束时照样有事实（报 ended），没有卡片
+        let mut off = CardState::default();
+        off.key(|| "champ-select:7".into());
+        off.note_facts(&facts(&[8]));
+        let end = off.end().unwrap();
+        assert!(end.pushed.is_none() && end.panel.is_none() && end.facts.is_some());
+    }
+
+    /// 结束时给她的那句（[`ended_note`]）只用 `lol.champ_select` ended 的事实拼得出（海斗：胜率、评级；峡谷：分路、强度）。
+    #[test]
+    fn the_ended_event_carries_what_the_ended_note_says() {
+        fn note(data: &serde_json::Map<String, Value>) -> String {
+            let mayhem = data["mode"] == "mayhem";
+            let team = data["team"].as_array().unwrap();
+            let mine = team.iter().find(|r| r["me"] == true).map(|r| {
+                let mut facts = Vec::new();
+                if mayhem {
+                    if let Some(rate) = r["winRate"].as_f64() {
+                        facts.push(format!("海斗胜率 {:.1}%", rate * 100.0));
+                    }
+                    if let Some(grade) = r["grade"].as_str() {
+                        facts.push(format!("评级 {grade}"));
+                    }
+                } else {
+                    if let Some(lane) = r["lane"].as_str() {
+                        facts.push(lane.to_string());
+                    }
+                    if let Some(tier) = r["tier"].as_str() {
+                        facts.push(format!("强度 {tier}"));
+                    }
+                }
+                let name = r["champion"].as_str().unwrap().to_string();
+                if facts.is_empty() {
+                    name
+                } else {
+                    format!("{name}（{}）", facts.join("，"))
+                }
+            });
+            let mates: Vec<&str> = team
+                .iter()
+                .filter(|r| r["me"] != true)
+                .filter_map(|r| r["champion"].as_str())
+                .collect();
+            let mut out = format!(
+                "{TITLE}结束了（{}）：",
+                if mayhem { "海斗" } else { "峡谷" }
+            );
+            match mine {
+                Some(mine) => {
+                    out.push_str(&format!("你用{mine}"));
+                    if !mates.is_empty() {
+                        out.push_str(&format!("，队友 {}", mates.join("、")));
+                    }
+                }
+                None => out.push_str(&format!("我方 {}", mates.join("、"))),
+            }
+            out + "。"
+        }
+        // 海斗
+        let session = session(8, &[8, 2, 15, 19, 20], &[6, 12]);
+        let (team, bench) = seats(&session);
+        let mut panel = mayhem_panel(&team, &bench, &mayhem_table(), name);
+        panel["ended"] = json!(true);
+        let facts = champ_select_facts(&session, MAYHEM_QUEUE, |id| format!("资料{id}"));
+        let data = champ_select_data("k", "ended", &facts, Some(&panel), Some(true));
+        assert_eq!(note(&data), ended_note(&panel));
+        assert!(ended_note(&panel).contains("评级"));
+        // 峡谷（分路、强度）
+        let rift_team = vec![
+            (8, "middle".to_string(), true),
+            (2, "top".to_string(), false),
+        ];
+        let rows = vec![
+            Some(qq101::TierRow {
+                rank: Some(3),
+                champion_id: 8,
+                tier: "T1".into(),
+                lane: "MIDDLE".into(),
+                win_rate: Some(0.52),
+                pick_rate: None,
+                ban_rate: None,
+                counters: Vec::new(),
+                rank_change: None,
+            }),
+            None,
+        ];
+        let rift = rift_panel(&rift_team, &rows, name);
+        let mut rift_session = json!({"localPlayerCellId": 0, "myTeam": [
+            {"cellId": 0, "championId": 8, "assignedPosition": "middle"},
+            {"cellId": 1, "championId": 2, "assignedPosition": "top"}
+        ]});
+        rift_session["benchChampions"] = json!([]);
+        let facts = champ_select_facts(&rift_session, 420, |id| format!("资料{id}"));
+        let data = champ_select_data("k", "ended", &facts, Some(&rift), Some(true));
+        assert_eq!(note(&data), ended_note(&rift));
+        assert!(ended_note(&rift).contains("强度 T1"));
+        // 没有卡片数据：数是 null，英雄用资料里的短名
+        let data = champ_select_data("k", "ended", &facts, None, Some(true));
+        assert_eq!(data["team"][0]["tier"], Value::Null);
+        assert_eq!(data["team"][0]["champion"], "资料8");
+    }
+
+    /// 选英雄的事件走真实流程（审查后）：选英雄卡片的推送关着照样报 started / changed / ended（客户端的事实，不连网——
+    /// 推送关着不取网上的数据，`winRate` 这些是 null），不推卡片；进了游戏 `intoGame` 是 true。
+    #[tokio::test]
+    async fn champ_select_events_do_not_need_the_push() {
+        use std::collections::HashMap;
+
+        use crate::test_host::{serve, RecordingHost};
+
+        let flow = json!({"gameData": {"gameId": 0, "queue": {"id": 420}}});
+        let routes = |session: Value| {
+            HashMap::from([
+                (paths::CHAMP_SELECT.to_string(), session),
+                (paths::SESSION.to_string(), flow.clone()),
+            ])
+        };
+        let picking = serve(routes(json!({
+            "localPlayerCellId": 1,
+            "myTeam": [
+                {"cellId": 0, "championId": 157, "assignedPosition": "middle"},
+                {"cellId": 1, "championId": 0, "championPickIntent": 39, "assignedPosition": "top"}
+            ]
+        })))
+        .await;
+        let picked = serve(routes(json!({
+            "localPlayerCellId": 1,
+            "myTeam": [
+                {"cellId": 0, "championId": 157, "assignedPosition": "middle"},
+                {"cellId": 1, "championId": 24, "assignedPosition": "top"}
+            ]
+        })))
+        .await;
+        let plugin = LolPlugin::new();
+        let fake = RecordingHost::new(&[PUSH_CHAMP_SELECT, super::super::PUSH_AUGMENT_PICK]);
+        plugin
+            .champ_select_card(fake.as_ref(), &picking, "ChampSelect")
+            .await;
+        plugin
+            .champ_select_card(fake.as_ref(), &picking, "ChampSelect")
+            .await;
+        plugin
+            .champ_select_card(fake.as_ref(), &picked, "ChampSelect")
+            .await;
+        plugin
+            .champ_select_card(fake.as_ref(), &picked, "InProgress")
+            .await;
+        assert!(fake.pushes().is_empty(), "推送关着不推卡片");
+        let events = fake.events();
+        let states: Vec<&str> = events
+            .iter()
+            .map(|e| {
+                assert_eq!(e.0, "lol.champ_select");
+                e.1["state"].as_str().unwrap()
+            })
+            .collect();
+        assert_eq!(states, ["started", "changed", "ended"], "一样的事实不再报");
+        let key = events[0].1["key"].clone();
+        assert!(events.iter().all(|e| e.1["key"] == key));
+        assert_eq!(events[0].1["queueId"], 420);
+        assert_eq!(events[0].1["team"][1]["championId"], 39);
+        assert_eq!(events[0].1["team"][1]["me"], true);
+        assert_eq!(events[1].1["team"][1]["championId"], 24);
+        assert_eq!(events[2].1["intoGame"], true);
+        assert_eq!(events[2].1["team"][1]["championId"], 24);
+        assert!(events[2].1["team"][1]["tier"].is_null(), "没取网上的数据");
+        // 结束以后再来一份不是选英雄：什么都不报
+        plugin
+            .champ_select_card(fake.as_ref(), &picked, "InProgress")
+            .await;
+        assert_eq!(fake.events().len(), 3);
     }
 }

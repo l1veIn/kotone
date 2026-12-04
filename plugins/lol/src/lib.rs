@@ -32,10 +32,18 @@ pub mod client;
 pub mod control;
 #[cfg(test)]
 mod event_catalog_tests;
+/// 局内的事报给总线前过的一道（总线每个来源每秒 20 件，ADR 068 第 8a 期）。
+pub mod pacer;
 pub mod pages;
 mod pushes;
+/// 测试用：对局中的提醒一份一份地看、过 [`pacer::Pacer`]（外壳的总线回放，ADR 068 第 8a 期）。
+#[cfg(any(test, feature = "test-support"))]
+pub mod replay;
 pub mod stats;
 mod stats_tools;
+/// 测试用的宿主和本机客户端（走真实流程的测试，ADR 068 第 8a 期审查后）。
+#[cfg(test)]
+mod test_host;
 pub mod tools;
 mod watcher;
 

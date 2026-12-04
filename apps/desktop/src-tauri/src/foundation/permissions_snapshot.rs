@@ -25,6 +25,7 @@
 //! 第 4 步 3b 多了地基的入口 `game_voice.say`：60 格是新的，每一格和开机自启那一格一样、原因换成它自己的（[`added_in_068_3b`]）。
 //! 第 4 步 6a 同传搬上插件桥，她多了“听”的六个、一个新的副作用标记 `listens-to-microphone`（默认直接做，和听程序的声音一样）：
 //! 169 格是新的，每一格和同样样子的老工具那一格一样（[`added_in_068_6a`]）。
+//! 第 4 步 8a 英雄联盟多了只读工具 `lol.card`（审查后只给插件的页面，和 `lol.history` 一样）：表里没有它的格子（[`added_in_068_8a`]）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -880,6 +881,17 @@ fn added_in_068_6b(old: &BTreeMap<String, String>, key: &str) -> Option<String> 
     old.get(&format!("/tools/interpreter.show/{rest}")).cloned()
 }
 
+/// 第 4 步 8a（ADR 068）英雄联盟多的只读工具 `lol.card`（四张大卡片的数据，按 key 取）：审查后只给插件的页面（`app_only`，和
+/// `lol.history` 一样）——她、后台的事、热键、程序、「自动化」页都调不到，所以这张表里没有它的格子。`key` 是它的格子就失败。
+fn added_in_068_8a(key: &str) {
+    for page_only in ["lol.card", "lol.history"] {
+        assert!(
+            !key.starts_with(&format!("/tools/{page_only}/")),
+            "{key}：{page_only} 只给插件的页面，表里不该有格子"
+        );
+    }
+}
+
 /// 拿来比的那个老工具同一格现在的决定；老工具 ADR 069 第 4 期删了（[`REMOVED_IN_069_4`]）的，照快照里它那一格。
 fn like_cell(
     old: &BTreeMap<String, String>,
@@ -1068,6 +1080,7 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     let mut game_voice = 0;
     let mut interpreter_6a = BTreeMap::<String, usize>::new();
     for key in new.keys().filter(|k| !old.contains_key(*k)) {
+        added_in_068_8a(key);
         if let Some(like) = added_in_068_6b(&old, key) {
             assert_eq!(new[key], like, "{key}：第 4 步 6b 写明的样子");
             card_added += 1;
@@ -1205,6 +1218,10 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     );
     // 第 4 步 3b：game_voice.say 6 种权限设置 × 10 格（她、后台、热键两格、程序三格、「自动化」页三格）；默认她先问
     assert_eq!(game_voice, 60, "第 4 步 3b 的 game_voice.say");
+    // 第 4 步 8a：lol.card 只给页面，一格都没有（上面每个新格子都查过）；只给页面的 lol.history 一直也没有
+    assert!(!new
+        .keys()
+        .any(|k| k.starts_with("/tools/lol.card/") || k.starts_with("/tools/lol.history/")));
     assert_eq!(
         new["/tools/game_voice.say/default/companion"],
         "ask:会用麦克风对游戏里的队友说话"

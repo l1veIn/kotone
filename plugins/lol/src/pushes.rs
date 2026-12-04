@@ -10,7 +10,7 @@
 //!   `ui://kotone/lol/augment-ocr`），用不了时一行说清楚原因（每局最多一次）。
 //! - **对局中的提醒**（[`alerts`]，B 轮）：关键等级（到 6 级，卡萨丁 16 级这类）、出了关键装备、记下的召唤师技能转好了、峡谷资源刷新前
 //!   30 秒、对面死了好几个（语音 + 一行），你阵亡时一张对面装备的卡片（页面 `ui://kotone/lol/enemy-build`）；
-//!   还有“等级”“装备”两类游戏事件（比前后两份局内数据）。
+//!   还有同一个判断报的游戏事件（等级、装备、阵亡、技能转好、资源快刷、对面阵亡，ADR 068 第 8a 期），先过 [`Pacer`]。
 //!
 //! 评级和三选一的判断规则在 [`rules`]（照 AramHex，MIT）。开局战绩、这局总结两条卡片在 `watcher/auto_cards.rs`。
 //! 插件只说游戏里的东西是什么（固定规则算出来的判断、数据源的数字，ADR 043 D2）；不读游戏内存、不注入、不抓包。
@@ -18,6 +18,9 @@
 /// 对局中的提醒和等级、装备事件（ADR 043 B 轮第 2 条）。
 pub(crate) mod alerts;
 pub(crate) mod augment_pick;
+/// 第 8a 期冻结的“之前”：每条推送现在产生的样子（`tests/fixtures/068-pushes-before.json`，8b 的回放基准）。
+#[cfg(test)]
+mod before_068;
 pub(crate) mod champ_select;
 /// 选人卡片的阵容（客户端的英雄资料，固定规则数数）。
 pub(crate) mod comp;
@@ -33,6 +36,7 @@ use kotone_plugin_api::Host;
 
 use crate::client::live::LiveGame;
 use crate::client::Lcu;
+pub(crate) use crate::pacer::{Paced, Pacer};
 use crate::LolPlugin;
 
 /// 选英雄卡片的页面（原来是选英雄的覆盖层，地址沿用：外部宿主可能已经认它，ADR 043 D7）。
@@ -69,6 +73,10 @@ pub(crate) struct PushState {
     pub(crate) pick: augment_pick::PickState,
     /// 对局中的提醒：上一份局内数据、这局提醒过什么。
     pub(crate) alerts: alerts::Alerts,
+    /// 局内的事报给总线前过的那一道（总线每个来源每秒 20 件）。
+    pub(crate) pacer: Pacer,
+    /// 已经起了“一个窗口以后补发排着的”那一下（[`LolPlugin::emit_paced`]）。
+    pub(crate) flush_scheduled: bool,
 }
 
 impl LolPlugin {
@@ -82,13 +90,136 @@ impl LolPlugin {
     ) {
         self.champ_select_card(host.as_ref(), lcu, phase).await;
         self.note_live_game(host.as_ref(), phase, live);
-        self.live_alerts(host.as_ref(), phase, live);
+        self.live_alerts(host, phase, live);
     }
 
-    /// 客户端关了、插件或“读客户端数据”关了：选英雄卡片不再更新，三选一的那一行收起。
+    /// 局内的事经 [`Pacer`] 报给总线：`events` 按要紧的程度插进排着的，这一刻能发的发出去（`events` 是空的时只发排着的）。
+    /// 还有排着的：一个窗口（[`crate::pacer::WINDOW`]）以后再发一次，直到发完（不等主循环的下一轮）。
+    pub(crate) fn emit_paced(&self, host: &Arc<dyn Host>, events: Vec<Paced>) {
+        let (ready, flush) = {
+            let mut p = self.pushes.lock().unwrap();
+            let ready = p.pacer.admit(std::time::Instant::now(), events);
+            let flush = p.pacer.waiting() > 0 && !p.flush_scheduled;
+            if flush {
+                p.flush_scheduled = true;
+            }
+            (ready, flush)
+        };
+        send_paced(host.as_ref(), ready);
+        if flush {
+            let pushes = self.pushes.clone();
+            let task_host = host.clone();
+            host.spawn(Box::pin(async move {
+                loop {
+                    tokio::time::sleep(crate::pacer::WINDOW).await;
+                    let (ready, more) = {
+                        let mut p = pushes.lock().unwrap();
+                        let ready = p.pacer.admit(std::time::Instant::now(), Vec::new());
+                        let more = p.pacer.waiting() > 0;
+                        p.flush_scheduled = more;
+                        (ready, more)
+                    };
+                    send_paced(task_host.as_ref(), ready);
+                    if !more {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
+    /// 不在对局里了：这局的提醒从头来，排着没发的局内事件不发了。
+    pub(crate) fn clear_live_alerts(&self) {
+        let mut p = self.pushes.lock().unwrap();
+        p.alerts = alerts::Alerts::default();
+        p.pacer.clear();
+    }
+
+    /// 客户端关了、插件或“读客户端数据”关了：选英雄卡片不再更新，三选一的那一行收起，排着的局内事件清掉。
     pub(crate) fn reset_pushes(&self, host: &dyn Host) {
         self.pushes.lock().unwrap().champ_select = champ_select::CardState::default();
         self.note_live_game(host, "", None);
-        self.live_alerts(host, "", None);
+        self.clear_live_alerts();
+    }
+}
+
+/// 发出去（[`LolPlugin::emit_paced`]）。
+fn send_paced(host: &dyn Host, ready: Vec<Paced>) {
+    for Paced {
+        kind,
+        source,
+        data,
+        time,
+    } in ready
+    {
+        host.game_event("lol", kind, source, data, time);
+    }
+}
+
+/// 局内事件经 [`LolPlugin::emit_paced`] 走真实的宿主（ADR 068 第 8a 期审查后）：一份发不完的一个窗口以后补发，不等主循环；
+/// 换局清掉排着的。用真的时间（[`crate::pacer::WINDOW`] 1.2 秒），一个测试三秒上下。
+#[cfg(test)]
+mod paced_tests {
+    use std::time::{Duration, Instant};
+
+    use serde_json::{json, Map};
+
+    use super::*;
+    use crate::pacer::{Paced, BUDGET, WINDOW};
+    use crate::test_host::{until, RecordingHost};
+
+    fn levels(n: usize) -> Vec<Paced> {
+        (0..n)
+            .map(|i| {
+                let mut data = Map::new();
+                data.insert("i".into(), json!(i));
+                Paced::live("lol.level", data, i as f64)
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn what_is_left_goes_out_one_window_later_without_the_main_loop() {
+        let plugin = LolPlugin::new();
+        let fake = RecordingHost::new(&[]);
+        let host: Arc<dyn Host> = fake.clone();
+        let t0 = Instant::now();
+        plugin.emit_paced(&host, levels(40));
+        assert_eq!(fake.events().len(), BUDGET, "这一刻发得出去的");
+        assert!(plugin.pushes.lock().unwrap().flush_scheduled);
+        until(|| fake.events().len() >= 2 * BUDGET).await;
+        let second = t0.elapsed();
+        assert!(second >= WINDOW, "{second:?}");
+        assert!(second < WINDOW * 2, "第一次补发在一个窗口以后：{second:?}");
+        until(|| fake.events().len() == 40).await;
+        assert!(t0.elapsed() < WINDOW * 3);
+        // 发完了补发的那一下停了；照来的顺序，一件不丢
+        until(|| !plugin.pushes.lock().unwrap().flush_scheduled).await;
+        let order: Vec<i64> = fake
+            .events()
+            .iter()
+            .map(|e| e.1["i"].as_i64().unwrap())
+            .collect();
+        assert_eq!(order, (0..40).collect::<Vec<_>>());
+        assert_eq!(plugin.pushes.lock().unwrap().pacer.waiting(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_new_game_drops_what_is_still_waiting() {
+        let plugin = LolPlugin::new();
+        let fake = RecordingHost::new(&[]);
+        let host: Arc<dyn Host> = fake.clone();
+        plugin.emit_paced(&host, levels(40));
+        assert_eq!(fake.events().len(), BUDGET);
+        // 不在对局里了（客户端关了 / 换局）：排着的清掉，补发的那一下没东西可发
+        plugin.reset_pushes(host.as_ref());
+        assert_eq!(plugin.pushes.lock().unwrap().pacer.waiting(), 0);
+        tokio::time::sleep(WINDOW + Duration::from_millis(300)).await;
+        assert_eq!(fake.events().len(), BUDGET);
+        assert!(!plugin.pushes.lock().unwrap().flush_scheduled);
+        // 不在对局里的那一轮（live_alerts 的“没有对局”）也清
+        plugin.emit_paced(&host, levels(40));
+        plugin.live_alerts(&host, "Lobby", None);
+        assert_eq!(plugin.pushes.lock().unwrap().pacer.waiting(), 0);
     }
 }
