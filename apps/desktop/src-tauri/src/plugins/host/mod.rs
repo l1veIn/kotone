@@ -118,6 +118,18 @@ impl DesktopServices {
     }
 }
 
+/// 插件经桥读“听和看”时拿去权限表判的那一次（ADR 058“每个能力只定义一次”）：能力目录里有这一条的（地基的“听”：
+/// `hearing.listen_app` / `hearing.listen_mic`，影响分级对外、副作用 `listens-to-game-audio` / `listens-to-microphone`）照目录那一条
+/// 的名字、副作用、影响分级组请求，和伙伴直接调它同一份；目录里没有的（`screen.ocr`、`ocr.local`：插件桥自己的读，不在目录里）
+/// 照只读。第 4 步 6c 以前一律按“只读、没有副作用”判（和目录对不上）。
+pub(crate) fn read_request(capability: &str) -> kotone_core::permissions::Request<'_> {
+    use kotone_core::permissions::Request;
+    match crate::foundation::catalog::catalog().get(capability) {
+        Some(cap) => Request::new(&cap.name, &cap.side_effects).with_effect(cap.effect),
+        None => Request::named(capability, &[]).with_effect(kotone_core::catalog::Effect::Read),
+    }
+}
+
 /// 新宿主问“这个插件开着没有”：玩家没动过开关时，走插件桥的内置插件照它那一行的 `enabled_by_default`
 /// （[`builtin::Builtin`]，和插件页的开关同一个），别的（第三方）算开。
 fn plugin_enabled_in(settings: &kotone_core::settings::Settings, plugin: &str) -> bool {
@@ -171,12 +183,10 @@ impl Services for DesktopServices {
         plugin_enabled_in(&self.settings(), plugin)
     }
 
-    /// 读“听和看”按权限表的只读查（ADR 059：插件进程这一期没有自己的一行，照表里的规矩判）。
+    /// 读“听和看”照权限表判（ADR 059：插件进程这一期没有自己的一行，照表里的规矩判；[`read_request`] 照能力目录那一条组请求）。
     fn permit_read(&self, plugin: &str, capability: &str) -> Result<(), String> {
-        use kotone_core::permissions::{decide, Decision, Request};
-        let request =
-            Request::named(capability, &[]).with_effect(kotone_core::catalog::Effect::Read);
-        match decide(&Caller::plugin(plugin), &request, None) {
+        use kotone_core::permissions::{decide, Decision};
+        match decide(&Caller::plugin(plugin), &read_request(capability), None) {
             Decision::Allow => Ok(()),
             Decision::Ask { reason } | Decision::Deny { reason } => Err(reason),
         }
@@ -465,6 +475,11 @@ impl Services for DesktopServices {
         sink: kotone_plugin::host::HeardSink,
     ) -> Result<kotone_plugin::host::ListenInfo, String> {
         crate::foundation::hearing::plugin_listen::start(&self.app, plugin, request, sink)
+    }
+
+    /// 开始前识别用不用得了（第 4 步 6c，`kotone/listen.status`）：和开始听同一条规则挑。
+    fn listen_status(&self, _plugin: &str) -> Result<(String, bool), String> {
+        crate::foundation::hearing::plugin_listen::status(&self.app)
     }
 
     /// 不听这一路了（插件停的；插件停了、崩了、被关了宿主替它停）：录音停掉，不留。
@@ -952,6 +967,50 @@ mod music_marks_tests;
 
 #[cfg(test)]
 mod tests {
+    /// 第 4 步 6c（ADR 058“四个出口权限判断结果一致”）：地基的“听”同一个能力，伙伴直接调和插件经桥调（[`read_request`] 照目录
+    /// 组的请求），在正常、全部允许、只读三种模式下结论一样——正常、全部允许直接做，只读拒（“当前是只读模式”）。请求的副作用、
+    /// 影响分级就是目录那一条的；目录里没有的（插件桥自己的读）照只读，只读模式下照样能读。
+    #[test]
+    fn listening_decides_the_same_for_her_and_for_a_plugin() {
+        use kotone_core::catalog::Effect;
+        use kotone_core::listen_app::{LISTEN_APP, LISTEN_MIC};
+        use kotone_core::permissions::{Decision, Mode, Policy, Table};
+        let deny = Decision::Deny {
+            reason: "当前是只读模式".into(),
+        };
+        let cases = [
+            (LISTEN_APP, Mode::Default, Decision::Allow),
+            (LISTEN_APP, Mode::AllowAll, Decision::Allow),
+            (LISTEN_APP, Mode::ReadOnly, deny.clone()),
+            (LISTEN_MIC, Mode::Default, Decision::Allow),
+            (LISTEN_MIC, Mode::AllowAll, Decision::Allow),
+            (LISTEN_MIC, Mode::ReadOnly, deny.clone()),
+            ("screen.ocr", Mode::ReadOnly, Decision::Allow),
+            ("ocr.local", Mode::Default, Decision::Allow),
+        ];
+        for (capability, mode, expected) in cases {
+            let table = Table::with_companion(Policy {
+                mode,
+                ..Default::default()
+            });
+            let request = read_request(capability);
+            for caller in [Caller::companion(), Caller::plugin("interpreter")] {
+                assert_eq!(
+                    table.decide(&caller, &request),
+                    expected,
+                    "{capability} {mode:?} {caller:?}"
+                );
+            }
+        }
+        let app = read_request(LISTEN_APP);
+        assert_eq!(app.side_effects, ["listens-to-game-audio"]);
+        assert_eq!(app.effect(), Effect::External);
+        let mic = read_request(LISTEN_MIC);
+        assert_eq!(mic.side_effects, ["listens-to-microphone"]);
+        assert_eq!(mic.effect(), Effect::External);
+        assert_eq!(read_request("screen.ocr").effect(), Effect::Read);
+    }
+
     use super::*;
 
     /// `kotone/game_input.allowed`（第 4 步 5a）：“允许自动化输入”关着时不让、带上这个游戏；开着、游戏库认不出这几个进程时照常。

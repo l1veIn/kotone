@@ -10,7 +10,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use crate::companion::{agent, assistant};
-use crate::foundation::hearing::app_audio as voice_listen;
 use crate::foundation::{attention, computer, game_chat, model_catalog, ocr_engines, settings_cmd};
 use crate::plugins::gate;
 
@@ -420,8 +419,8 @@ impl Host for DesktopHost {
         })
     }
 
-    /// 推送（ADR 043 D3–D5）：只给内置插件（和 Kotone 一起编译的：老表里的、走插件桥的——第 4 步 6a 同传搬上桥以后，它的推送
-    /// 由外壳过渡那一层替它推，`host::builtin::apply_legacy`）。开关由宿主执行：清单 `[[pushes]]` 里没有这条、玩家在插件页关了、
+    /// 推送（ADR 043 D3–D5）：只给内置插件（和 Kotone 一起编译的老表里的；走插件桥的内置插件没有推送，第 4 步 6c 删了同传搬上桥
+    /// 那一期外壳替它推的过渡那一层）。开关由宿主执行：清单 `[[pushes]]` 里没有这条、玩家在插件页关了、
     /// 插件或它要的数据开关关着，都直接丢掉（`Off`）；只留这条声明过的样子、截字，再交给 `agent::post_push`（新的、更新、一样）。
     fn push(
         &self,
@@ -530,17 +529,6 @@ impl Host for DesktopHost {
 
     fn clear_player_started(&self, key: &str) {
         self.gate.clear_player_started(gate::player_started(), key);
-    }
-
-    fn listening(&self) -> Vec<String> {
-        voice_listen::active(&self.app)
-            .into_iter()
-            .map(|(_, app)| app)
-            .collect()
-    }
-
-    fn background_task_listeners(&self, name: &str) -> Option<Vec<String>> {
-        agent::background_task_listeners(&self.app, name)
     }
 
     fn she_is_audible(&self) -> bool {
@@ -1757,7 +1745,6 @@ visible_to = ["page"]
             old_pages: &[],
             needs: &[],
             games: &[],
-            legacy: None,
         }];
         let audiences = Audiences::of(&builtins);
         let plugin: Arc<dyn Plugin> = Arc::new(BridgePlugin::new(&builtins[0]));

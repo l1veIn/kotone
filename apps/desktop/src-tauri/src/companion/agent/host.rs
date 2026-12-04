@@ -134,11 +134,13 @@ impl BuiltinHost for DesktopBuiltins {
             "connections.request_key" => {
                 key_request::request(&self.app, &caller, self.voice, arguments).await
             }
-            "voice.listen.start" => {
-                crate::foundation::hearing::listen_app(&self.app, &caller, arguments)
-            }
-            "voice.listen.stop" => {
-                Ok(json!({"stopped": voice_listen::stop_owner(&self.app, &caller)}))
+            // 地基的“听某个程序”（第 4 步 6c，ADR 071：以前她自己的一对开始听 / 不听了并进来）：`stop = true` 停掉这段对话名下的
+            kotone_agent::catalog::TOOL_LISTEN_APP => {
+                if arguments.get("stop").and_then(Value::as_bool) == Some(true) {
+                    Ok(json!({"stopped": voice_listen::stop_owner(&self.app, &caller)}))
+                } else {
+                    crate::foundation::hearing::listen_app(&self.app, &caller, arguments)
+                }
             }
             "web.search" => web_tools::search(&self.app, &caller, arguments).await,
             kotone_agent::catalog::TOOL_SCREEN_AT_SPEECH => speech_screen::tool(&self.app).await,

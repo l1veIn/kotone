@@ -185,9 +185,14 @@ pub mod method {
     pub const LISTEN_START: &str = "kotone/listen.start";
     /// 不听了：[`super::ListenStopParams`] → `{}`。只能停自己开的（别的回 `not_yours`）；随时都行。
     pub const LISTEN_STOP: &str = "kotone/listen.stop";
+    /// 现在开始听的话识别用得了没有（开始前给玩家看；不录音、不识别、不发请求）：`{}` → [`super::ListenStatus`]。识别照地基的
+    /// 规则挑，和 [`LISTEN_START`] 那时挑的是同一个（玩家选的识别听得懂外语就用它，否则本地 SenseVoice；本地的要下载好，在线的
+    /// 要有 Key）。第 4 步 6c（同传首页开始前写明识别能不能用）加的，和 [`LISTEN_START`] 一样**只给 Kotone 自己带的插件**
+    /// （第三方回 `denied`）；随时能问（不用在工具调用里）。
+    pub const LISTEN_STATUS: &str = "kotone/listen.status";
 
     /// 全部（宿主认的就这些）。
-    pub const ALL: [&str; 24] = [
+    pub const ALL: [&str; 25] = [
         EVENT_EMIT,
         STATE_PUT,
         STATE_PATCH,
@@ -212,6 +217,7 @@ pub mod method {
         SETTINGS_INVALID,
         LISTEN_START,
         LISTEN_STOP,
+        LISTEN_STATUS,
     ];
 
     /// 只在入口回调里能用的（要带这一次的令牌）。
@@ -448,6 +454,23 @@ pub struct ListenStarted {
     pub recognizer: String,
     /// 在线识别：每一句都会发给它、每句计费（记在用量里，算这个插件的）。
     pub online: bool,
+}
+
+/// `kotone/listen.status` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListenStatus {
+    /// 现在开始听的话识别用得了。
+    pub ready: bool,
+    /// 会用哪个识别（模型 id；`ready` 时有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recognizer: Option<String>,
+    /// 在线识别（每句上传、计费）。
+    #[serde(default)]
+    pub online: bool,
+    /// 用不了的原因（给玩家看的一句话，说去哪儿弄好；不 `ready` 时有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// `kotone/listen.stop` 的参数。

@@ -153,6 +153,9 @@ pub struct Fake {
     pub read_denied: Option<String>,
     /// 开始听时说用的哪个识别（`kotone/listen.start` 回的 `recognizer`、`online`）。默认本地的 `sensevoice`。
     pub recognizer: (String, bool),
+    /// 识别用不了（例如本地 SenseVoice 没下载）：`kotone/listen.status` 回 `ready: false` 和这句原因，`kotone/listen.start` 回
+    /// `unavailable`、带这句原因（和 Kotone 一样：开始时挑不出识别就开不了）。默认 None（用得了，[`Fake::recognizer`]）。
+    pub recognizer_missing: Option<String>,
     /// 宿主给哪些工具标了开这一路要的副作用（工具全名，哪一路：`Speaker` = `listens-to-game-audio`、`Mic` =
     /// `listens-to-microphone`；Kotone 里是 `Services::tool_listens`，外壳的内置插件表写着）。`kotone/listen.start` 和 Kotone
     /// 一样只在正在调的工具里有一个标了这一路时放行。默认空（什么都不放行）。
@@ -189,6 +192,7 @@ impl Default for Fake {
             plugin_off: false,
             read_denied: None,
             recognizer: ("sensevoice".into(), false),
+            recognizer_missing: None,
             listen_tools: Vec::new(),
         }
     }
@@ -1136,6 +1140,9 @@ impl FakeClient {
                 if let Some(why) = &fake.read_denied {
                     return Err(refuse(ErrorKind::Denied, why));
                 }
+                if let Some(why) = &fake.recognizer_missing {
+                    return Err(refuse(ErrorKind::Unavailable, why));
+                }
                 let mut recorded = self.shared.lock();
                 if recorded.listens.len() >= bridge::MAX_LISTEN_SESSIONS {
                     return Err(refuse(
@@ -1155,6 +1162,29 @@ impl FakeClient {
                     not_running: Vec::new(),
                     recognizer: fake.recognizer.0.clone(),
                     online: fake.recognizer.1,
+                })
+            }
+            // 开始前识别用不用得了（第 4 步 6c）：和 Kotone 一样只给内置插件，随时能问
+            method::LISTEN_STATUS => {
+                if !fake.builtin {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "听程序的声音、听麦克风这一版只给 Kotone 自己带的插件（录别的程序、玩家的麦克风是隐私）",
+                    ));
+                }
+                reply(match &fake.recognizer_missing {
+                    None => bridge::ListenStatus {
+                        ready: true,
+                        recognizer: Some(fake.recognizer.0.clone()),
+                        online: fake.recognizer.1,
+                        reason: None,
+                    },
+                    Some(why) => bridge::ListenStatus {
+                        ready: false,
+                        recognizer: None,
+                        online: false,
+                        reason: Some(why.clone()),
+                    },
                 })
             }
             method::LISTEN_STOP => {

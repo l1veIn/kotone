@@ -157,13 +157,13 @@ async fn a_plugin_that_is_off_cannot_make_her_speak() {
     assert!(host.say("我去拿龙了").await.is_ok());
     assert_eq!(host.said.lock().unwrap().as_slice(), ["我去拿龙了"]);
     // 默认开的同传，玩家关了也一样；调工具那一次的宿主也只看开关
-    let (scope, _end) = CallScope::open("interpreter", "interpreter.show", &Caller::companion());
+    let (scope, _end) = CallScope::open("interpreter", "interpreter.status", &Caller::companion());
     let gate = HostGate::for_call(plugin("interpreter").manifest(), scope);
     assert!(gate.say(&switched("interpreter", false)).is_err());
     assert!(gate.say(&switched("interpreter", true)).is_ok());
 }
 
-/// 真宿主里的同传（进程内）：页面调用经它调真插件（`builtin::call_bridged`，`BridgePlugin::call` 走的就是它；`BridgePlugin::call`
+/// 真宿主里的同传（进程内）：页面调用经它调真插件（`builtin::call_on`，`BridgePlugin::call` 走的就是它；`BridgePlugin::call`
 /// 本身要全局的插件桥，单元测试里不起）。
 async fn interpreter_host() -> (kotone_plugin::host::PluginHost, tempfile::TempDir) {
     let home = tempfile::tempdir().unwrap();
@@ -188,18 +188,8 @@ async fn press(
     host: &Arc<TestHost>,
     tool: &str,
 ) -> Result<kotone_plugin_api::ToolResult, String> {
-    let legacy = crate::plugins::host::builtin::find("interpreter")
-        .unwrap()
-        .legacy;
-    crate::plugins::host::builtin::call_bridged(
-        plugin_host,
-        legacy.as_ref(),
-        "同传",
-        tool,
-        json!({}),
-        host.as_ref(),
-    )
-    .await
+    crate::plugins::host::builtin::call_on(plugin_host, "同传", tool, json!({}), host.as_ref())
+        .await
 }
 
 /// 同传页面点“开始”：6a 以前页面调 `interpreter.page.start` 那一次替玩家对她说一句、发起她的一轮；第 4 步 6b 换成首页跑同传自带

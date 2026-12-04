@@ -86,7 +86,9 @@
     不另加确认框：能不能跑只看权限表和那一条开没开；
   - “停止”调 interpreter.stop（停掉这个插件开着的全部几路；她的后台的事下一次读到“停了”就收尾）；
   - 她的模型还没填 Key 时写明，给“去「设置 → API 连接」”（ui/open-link 宿主白名单里的 ui://kotone/settings/connections）；
-    用哪个语音识别在「设置 → 模型」里换（“去「设置 → 模型」换识别”，白名单里的 ui://kotone/settings/models）；
+    用哪个语音识别在「设置 → 模型」里换（“去「设置 → 模型」换识别”，白名单里的 ui://kotone/settings/models）；开始以前就写明
+    开始以后用哪个识别（interpreter.home 的 recognition，地基照开始听时同一条规则挑的），用不了时写原因、给同一个去处
+    （第 4 步 6c；“开始”照旧能点：她的后台开不起来时会说原因）；
   - 怎么显示（气泡 / 弹幕）在插件的「设置」里改（宿主照清单 [settings] 画的表单）：“设置”打开 ui://kotone/interpreter/settings。
   译文不在这一页：她翻好的显示在悬浮窗里（气泡或弹幕），也记进聊天里“这局的同传”卡片；这里只列听到的原文。
   插件关着时宿主不放这一页（一句话指到「插件」里的开关）。给玩家看的字的英文在 messages/en.json（中文原文就是键，嵌进 MESSAGES；
@@ -313,6 +315,11 @@
     function sessions() { return (state.home && state.home.sessions) || []; }
     function speakerOn() { return sessions().some(function (s) { return s.source === "speaker"; }); }
     function micOn() { return sessions().some(function (s) { return s.source === "mic"; }); }
+    /** 开始以后用的识别（`{ready, recognizer?, online?, reason?}`；问不到时 ready 是 null，不提）。 */
+    function recognition() {
+      var r = state.home && state.home.recognition;
+      return r && (r.ready === true || r.ready === false) ? r : null;
+    }
     /** 她的模型明确说了不能用（问不到时是 null，不提）。 */
     function modelMissing() {
       var model = state.home && state.home.model;
@@ -401,6 +408,16 @@
         ]));
       }
 
+      // 识别用不了（例如本地 SenseVoice 没下载、在线识别没配好）：开始以前就说，给去处（开始照旧能点，后台开不起来时她会说原因）
+      var rec = recognition();
+      if (rec && rec.ready === false) {
+        setup.appendChild(el("div", { class: "note", "data-testid": "interpreter-recognition", "data-ready": "false" }, [
+          el("p", { text: t("识别现在用不了：点“开始”她也听不到队友说的话。") }),
+          rec.reason ? el("p", { class: "tiny", "data-testid": "interpreter-recognition-reason", text: String(rec.reason) }) : null,
+          el("button", { type: "button", class: "btn", "data-testid": "interpreter-recognition-models", text: t("去「设置 → 模型」换识别"), onclick: openModels }),
+        ]));
+      }
+
       var start = document.getElementById("start");
       start.textContent = state.busy === "listen" ? t("正在叫她…") : t("开始");
       start.title = t("点了就跑这个插件带的自动化“开始听队友”：叫她在后台听上面选的程序，一句一句翻成你选的语言");
@@ -443,6 +460,13 @@
         box.appendChild(el("p", { class: "small muted", text: state.loadError ? t("状态暂不可用") : t("读取中…") }));
       } else if (!listening) {
         box.appendChild(el("p", { class: "small muted", "data-testid": "interpreter-idle", text: t("没在听。点“开始”以后，她开的每一路都列在这里，写明用哪个识别。") }));
+        // 开始以前就写明开始以后用哪个识别（在线的写明每句上传计费）
+        var next = recognition();
+        if (next && next.ready === true) {
+          var nextName = String(next.recognizer || "");
+          box.appendChild(el("p", { class: "tiny muted", "data-testid": "interpreter-recognition", "data-ready": "true", "data-online": next.online ? "true" : "false",
+            text: next.online ? t("开始以后用的识别：{name} · 在线 · 每句上传计费", { name: nextName }) : t("开始以后用的识别：{name} · 本地", { name: nextName }) }));
+        }
       } else {
         box.appendChild(el("ul", { class: "list", "data-testid": "interpreter-sessions" }, sessions().map(function (s) {
           var name = String(s.recognizer || "");

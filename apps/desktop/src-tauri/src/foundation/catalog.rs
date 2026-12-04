@@ -55,6 +55,9 @@ pub(crate) fn assemble(limits: &kotone_tools::ServiceLimits) -> CapabilityCatalo
     caps.extend(kotone_core::catalog::output::not_exposed());
     // 地基·听的“听一句”（ADR 056 第 4 期）：只读；出口都关着，程序里的 `listen` 是它的简写
     caps.push(kotone_core::listen_once::capability());
+    // 地基·听的“听麦克风”（第 4 步 6c 登记，ADR 071）：只有插件出口（插件桥 `kotone/listen.start` 的 `source = mic` 按它查权限）。
+    // “听某个程序”（`hearing.listen_app`，伙伴和插件两个出口）在下面伙伴的那一份里（她直接调，和 `game_chat.send` 一样）
+    caps.push(kotone_core::listen_app::listen_mic());
     caps.extend(kotone_agent::catalog::capabilities());
     CapabilityCatalog::new(caps).expect("能力目录里的名字不重复")
 }

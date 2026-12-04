@@ -1315,11 +1315,13 @@ impl ToolService {
             let implemented: Vec<&str> = catalog::listed(&self.catalog)
                 .map(|c| c.name.as_str())
                 .collect();
-            let error = ToolError::new(
-                ErrorCode::ToolNotFound,
-                format!("工具 {tool} 未在本实例实现；可用工具见 system.capabilities"),
-            )
-            .with_details(json!({"available": implemented}));
+            // 删掉了、不会再回来的（`kotone_core::upgrade::REMOVED_TOOLS`，例如第 4 步 6c 的 `interpreter.show`）：说清楚没了、
+            // 现在用什么，不说成“未在本实例实现”
+            let message = kotone_core::upgrade::removed_tool_note(&tool).unwrap_or_else(|| {
+                format!("工具 {tool} 未在本实例实现；可用工具见 system.capabilities")
+            });
+            let error = ToolError::new(ErrorCode::ToolNotFound, message)
+                .with_details(json!({"available": implemented}));
             return self.envelope_failure(request_id, Some(tool), error, started);
         }
         let timeout_ms = match request.timeout_ms {

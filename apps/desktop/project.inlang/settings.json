@@ -17,7 +17,6 @@
       "./messages/{locale}/games.json",
       "./messages/{locale}/shell.json",
       "./messages/{locale}/locale.json",
-      "./messages/{locale}/interpreter.json",
       "../../plugins/lol/messages/{locale}.json",
       "../../plugins/cs2/messages/{locale}.json"
     ]

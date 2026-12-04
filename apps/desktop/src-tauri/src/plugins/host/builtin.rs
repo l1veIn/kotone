@@ -65,23 +65,6 @@ pub struct Builtin {
     /// 计数（ADR 075“按插件清单的 games 认”）都照它。新清单只有 `[activation] on_game` 写游戏，不是按游戏启动的（原神
     /// `always`，第 4 步 5a）在这里补上；按游戏启动的那几个游戏也算（合成时并进来）。
     pub games: &'static [&'static str],
-    /// 搬上插件桥那一期还要照旧的老东西（[`Legacy`]；第 4 步 6a 同传，ADR 071 第 2、3 期删）。别的都是 None。
-    pub legacy: Option<Legacy>,
-}
-
-/// 内置插件搬上插件桥那一期还要照旧的老东西（第 4 步 6a 同传：ADR 071 第 2 期换掉页面、第 3 期删推送和给她的规矩，那时这一层
-/// 跟着删）。插件桥上没有老宿主的推送、替玩家对她说一句、她的耳朵在听什么：插件在结构化结果里写明要外壳做的
-/// （[`Legacy::directive`] 那一项），这里照做，结果换成搬上桥以前的样子（[`call_bridged`]）。
-#[derive(Debug, Clone, Copy)]
-pub struct Legacy {
-    /// 老格式的清单（`kotone-plugin-api`）：它的页面（外壳里的 Svelte）、推送、给她的规矩并进合成的老清单（[`BridgePlugin::new`]）。
-    pub manifest: &'static str,
-    /// 结构化结果里交给外壳的那一项的键：`{"push": 推送, "off": 关着时的话, "failed": 推不出去时的话}` 推送（`Host::push`，照老
-    /// 清单和玩家的开关）→ `shown`（/ `note`）；`{"event": {"kind", "data"}}` 报到现在在玩的游戏上（`Host::game_event`，没有在玩的
-    /// 不报）。6b 删了替玩家对她说一句（`{"say"}`，页面的开始改跑插件带的自动化）和旧页面的“正在听”（`{"listeners", "pluginApps"}`）。
-    pub directive: &'static str,
-    /// （工具，参数名）：调这个工具没写这个参数时照她的耳朵补上（只在听一个程序时就是它，`Host::listening`）。
-    pub app_from_listening: &'static [(&'static str, &'static str)],
 }
 
 /// 内置插件“带的自动化记成实例以后、给新实例绑默认键以前”要做的事：外壳、自动化库 → 不要绑新装默认键的实例
@@ -147,7 +130,6 @@ pub const BUILTINS: &[Builtin] = &[
         old_pages: &[],
         needs: &[],
         games: &[],
-        legacy: None,
     },
     // 语音输入（ADR 070）：文字处理和识别记录（以前本体的 postprocess.* / history.*），自带“语音输入”那条自动化（第 2 期）
     Builtin {
@@ -194,7 +176,6 @@ pub const BUILTINS: &[Builtin] = &[
         old_pages: &[],
         needs: &[],
         games: &[],
-        legacy: None,
     },
     // 游戏语音（ADR 020 / 068，第 4 步 3b 从老插件表搬上来）：虚拟麦克风 VB-CABLE、转发、入口 game_voice.say 的方法
     Builtin {
@@ -231,7 +212,6 @@ pub const BUILTINS: &[Builtin] = &[
         old_pages: kotone_plugin_game_voice::OLD_PAGES,
         needs: &[],
         games: &[],
-        legacy: None,
     },
     // 网易云音乐（ADR 034 / 038 / 068，第 4 步 4a 从老插件表搬上来）：她的 music.player（以前叫 music）、音乐页的 music.*、
     // 登录过期的事件和自带的“登录过期提醒”
@@ -275,7 +255,6 @@ pub const BUILTINS: &[Builtin] = &[
         old_pages: kotone_plugin_music::OLD_PAGES,
         needs: &[],
         games: &[],
-        legacy: None,
     },
     // 原神（ADR 047 第 3 期 / 068，第 4 步 5a 从老插件表搬上来）：驱动玩家装的 BetterGI，事件和自带的“BetterGI 任务进度”
     Builtin {
@@ -333,16 +312,15 @@ pub const BUILTINS: &[Builtin] = &[
         // 以前的老清单 games = ["genshin"]：插件信息“对应原神”、自动化页按原神分组、原神退出时复位它的状态表、ask() 按局计数
         // （5a 审查：搬上桥时丢了）
         games: kotone_plugin_genshin::GAMES,
-        legacy: None,
     },
     // 同传（ADR 021 / 038 / 071，第 4 步 6a 从老插件表搬上来）：听某几个程序的声音、玩家的麦克风（每句发“听到一句”的事件）；
-    // 6b：技能、MCP App 首页、自带的两条自动化（首页的“开始”跑它们）；旧的 interpreter.show、推送“这局的同传”、旧卡片这一期照旧
-    // （[`Legacy`]，6c 删）
+    // 6b：技能、MCP App 首页、自带的两条自动化（首页的“开始”跑它们）；6c 删了旧的显示一句的工具、推送“这局的同传”和外壳替它做
+    // 的那一层（旧对话里的旧卡片经 OLD_PAGES 落到她用 card 放的那一种样子）
     Builtin {
         manifest: kotone_plugin_interpreter::MANIFEST,
         server: kotone_plugin_interpreter::server,
-        // 开始听：程序的声音和本体的 voice.listen.start 一样（listens-to-game-audio）；玩家的麦克风另一个标记
-        // （listens-to-microphone，默认先问）。interpreter.show 和以前一样（会在屏幕上显示字）。6b 删了页面替玩家对她说一句的
+        // 开始听：程序的声音和地基的 hearing.listen_app 一样（listens-to-game-audio）；玩家的麦克风另一个标记
+        // （listens-to-microphone，默认先问）。6b 删了页面替玩家对她说一句的
         // interpreter.page.start / stop（submits-assistant-request）：首页的“开始”改跑自带的自动化。只给首页的“保存设置”照实标
         // writes-settings（和音乐页换音质一样：页面调用记为玩家、不问，标记只让分级照实）
         side_effects: &[
@@ -355,17 +333,12 @@ pub const BUILTINS: &[Builtin] = &[
                 &["listens-to-microphone"],
             ),
             (
-                kotone_plugin_interpreter::TOOL_SHOW,
-                &["speaks-or-shows-text"],
-            ),
-            (
                 kotone_plugin_interpreter::TOOL_HOME_SAVE,
                 &["writes-settings"],
             ),
         ],
         data_egress: &[],
-        // 听的那几个都不马上返回（read 要等、start 要开录音和识别）、只给后台的事（ADR 029、071：她的后台的事自己去取）；
-        // interpreter.show 以前就不进主会话
+        // 听的那几个都不马上返回（read 要等、start 要开录音和识别）、只给后台的事（ADR 029、071：她的后台的事自己去取）
         background_only: &[
             kotone_plugin_interpreter::TOOL_SPEAKER_START,
             kotone_plugin_interpreter::TOOL_SPEAKER_READ,
@@ -373,7 +346,6 @@ pub const BUILTINS: &[Builtin] = &[
             kotone_plugin_interpreter::TOOL_MIC_READ,
             kotone_plugin_interpreter::TOOL_STOP,
             kotone_plugin_interpreter::TOOL_STATUS,
-            kotone_plugin_interpreter::TOOL_SHOW,
             // 只给首页的两个（和以前只给页面的 interpreter.page.* 一样不标马上返回）
             kotone_plugin_interpreter::TOOL_HOME,
             kotone_plugin_interpreter::TOOL_HOME_SAVE,
@@ -391,11 +363,6 @@ pub const BUILTINS: &[Builtin] = &[
         old_pages: kotone_plugin_interpreter::OLD_PAGES,
         needs: &[],
         games: &[],
-        legacy: Some(Legacy {
-            manifest: kotone_plugin_interpreter::LEGACY_MANIFEST,
-            directive: kotone_plugin_interpreter::legacy::DIRECTIVE,
-            app_from_listening: kotone_plugin_interpreter::legacy::APP_FROM_LISTENING,
-        }),
     },
 ];
 
@@ -610,8 +577,6 @@ pub struct BridgePlugin {
     tools: Vec<ToolSpec>,
     /// [`Builtin::needs`]：调工具前查开关。
     needs: &'static [(&'static str, &'static [&'static str])],
-    /// [`Builtin::legacy`]：调完照插件写明的替它做。
-    legacy: Option<Legacy>,
 }
 
 impl BridgePlugin {
@@ -626,7 +591,7 @@ impl BridgePlugin {
                     .filter(|g| !builtin.games.contains(&g.as_str())),
             );
         }
-        let mut manifest: kotone_plugin_api::Manifest = serde_json::from_value(json!({
+        let manifest: kotone_plugin_api::Manifest = serde_json::from_value(json!({
             "id": bridge.id,
             "name": bridge.name,
             "description": bridge.description,
@@ -656,16 +621,6 @@ impl BridgePlugin {
             "pages": [],
         }))
         .expect("合成的清单字段都对");
-        // 搬上桥那一期还照旧的（[`Legacy`]）：老清单的页面（外壳里的 Svelte）、推送、给她的话照老清单
-        if let Some(legacy) = &builtin.legacy {
-            let old = kotone_plugin_api::Manifest::parse(legacy.manifest)
-                .expect("内置插件的老清单写对了（测试锁着）");
-            manifest.pages = old.pages;
-            manifest.pushes = old.pushes;
-            manifest.agent = old.agent;
-            // 外壳替它报的事件要老清单里登记着（`Host::game_event` 照它收）；事件目录、插件页照新清单（不重复）
-            manifest.events = old.events;
-        }
         // 谁都不给的工具（`visible_to = []`，例如宿主自己问的热词）不进老表
         let tools = bridge
             .tools
@@ -677,7 +632,6 @@ impl BridgePlugin {
             manifest,
             tools,
             needs: builtin.needs,
-            legacy: builtin.legacy,
         }
     }
 }
@@ -782,97 +736,6 @@ pub(crate) async fn call_on(
     }
 }
 
-/// 老表里调一个走插件桥的内置插件的工具（[`BridgePlugin`] 的 `call`）：[`call_on`]，有 [`Legacy`] 的先照她的耳朵补参数、调完照
-/// 插件写明的替它做（[`apply_legacy`]）。
-pub(crate) async fn call_bridged(
-    host: &kotone_plugin::host::PluginHost,
-    legacy: Option<&Legacy>,
-    name: &str,
-    tool: &str,
-    mut arguments: Value,
-    scope: &dyn Host,
-) -> Result<ToolResult, String> {
-    if let Some(legacy) = legacy {
-        fill_from_listening(legacy, tool, &mut arguments, scope);
-    }
-    let out = call_on(host, name, tool, arguments, scope).await?;
-    match legacy {
-        Some(legacy) => apply_legacy(legacy, scope, out),
-        None => Ok(out),
-    }
-}
-
-/// [`Legacy::app_from_listening`]：没写那个参数（或者是空的）、她的耳朵只在听一个程序时，补上它（搬上桥以前插件自己经
-/// `Host::listening` 补的）。
-fn fill_from_listening(legacy: &Legacy, tool: &str, arguments: &mut Value, scope: &dyn Host) {
-    let Some((_, param)) = legacy.app_from_listening.iter().find(|(t, _)| *t == tool) else {
-        return;
-    };
-    let Some(args) = arguments.as_object_mut() else {
-        return;
-    };
-    let given = args
-        .get(*param)
-        .and_then(Value::as_str)
-        .is_some_and(|v| !v.trim().is_empty());
-    if given {
-        return;
-    }
-    let listening = scope.listening();
-    if let [only] = listening.as_slice() {
-        args.insert(param.to_string(), json!(only));
-    }
-}
-
-/// 插件在结构化结果里写明要外壳做的（[`Legacy::directive`]）照做，结果换成搬上桥以前的样子：那一项去掉，`shown`（/ `note`）
-/// 补上，整个对象给她、也给页面（以前的 `ToolResult::content`）。没写的原样返回。
-pub(crate) fn apply_legacy(
-    legacy: &Legacy,
-    scope: &dyn Host,
-    mut out: ToolResult,
-) -> Result<ToolResult, String> {
-    let Some(mut content) = out.structured_content.take() else {
-        return Ok(out);
-    };
-    let Some(directive) = content
-        .as_object_mut()
-        .and_then(|c| c.remove(legacy.directive))
-    else {
-        out.structured_content = Some(content);
-        return Ok(out);
-    };
-    if let Some(push) = directive.get("push") {
-        let push: kotone_plugin_api::Push =
-            serde_json::from_value(push.clone()).map_err(|e| format!("插件给的推送不对：{e}"))?;
-        // 关着、推不出去时的那句话插件给（`off`，`failed` 里的 `{error}` 换成原因；推不出去的原因宿主记了日志）
-        let note = |key: &str| directive.get(key).and_then(Value::as_str).unwrap_or("");
-        let shown = match scope.push(push) {
-            Ok(kotone_plugin_api::PushOutcome::Off) => json!({"shown": false, "note": note("off")}),
-            Ok(_) => json!({"shown": true}),
-            Err(e) => json!({
-                "shown": false,
-                "note": note("failed").replace("{error}", &e),
-            }),
-        };
-        if let (Some(content), Some(shown)) = (content.as_object_mut(), shown.as_object()) {
-            content.extend(shown.clone());
-        }
-    }
-    // 报到现在在玩的游戏上（老清单里登记过的，`Host::game_event` 查），没有在玩的游戏就不报——和搬上桥以前插件自己报的一样
-    if let Some(event) = directive.get("event") {
-        let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
-        let data = event
-            .get("data")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        if let Some(playing) = scope.playing_game() {
-            scope.game_event(&playing.game, kind, scope.plugin(), data, None);
-        }
-    }
-    Ok(ToolResult::content(content))
-}
-
 impl Plugin for BridgePlugin {
     fn manifest(&self) -> &kotone_plugin_api::Manifest {
         &self.manifest
@@ -894,9 +757,8 @@ impl Plugin for BridgePlugin {
                 return Ok(off);
             }
             let host = super::host().ok_or("插件桥还没起来")?;
-            call_bridged(
+            call_on(
                 host,
-                self.legacy.as_ref(),
                 &self.manifest.name,
                 tool,
                 arguments.clone(),

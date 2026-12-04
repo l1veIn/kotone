@@ -580,15 +580,16 @@ mod tests {
         assert_eq!(asked_by(at_ms), None, "只记最近几条");
     }
 
-    /// ADR 057 第 4 期：同传翻好的一句触发的自动化 `ask()` 交给她时，附件带着原话和译文（私有字段删了），事件上标着
-    /// 不可信，附件的标签说只当数据；交给模型时整个附件在数据块里（`render_user`）。
+    /// ADR 057 第 4 期：同传的一句触发的自动化 `ask()` 交给她时，附件带着别人说的话（私有字段删了），事件上标着
+    /// 不可信，附件的标签说只当数据；交给模型时整个附件在数据块里（`render_user`）。第 4 步 6c 删了以前用的“同传翻好一句”
+    /// （ADR 071 第 3 期：`text` 译文 + `heard` 原话），换成同传现在的“听到一句”（`kotone_plugin_interpreter::EVENT_HEARD`：`text` 原话、`source`、`app`），
+    /// 数据照插件真发的那样（`text` 原话、`source`、`session`、`app`、`language`），断言原话、程序、语种都在数据块里。
     #[test]
     fn an_ask_from_an_interpreted_line_carries_the_words_as_untrusted_data() {
-        use kotone_plugin_interpreter::pushes::{event_kind, EVENT_LINE};
         let event: kotone_core::bus::Event = serde_json::from_value(json!({
-            "id": "e-2", "type": event_kind(EVENT_LINE), "game": "lol", "timeMs": 5,
+            "id": "e-2", "type": kotone_plugin_interpreter::EVENT_HEARD, "game": "lol", "timeMs": 5,
             "source": {"kind": "plugin", "id": "interpreter"}, "untrusted": true,
-            "data": {"text": "打野来中路", "heard": "jungle coming mid", "app": "Discord.exe"},
+            "data": {"text": "jungle coming mid, ward the river", "source": "speaker", "session": "s-1", "app": "Discord.exe", "language": "en"},
         }))
         .unwrap();
         assert!(event.untrusted);
@@ -604,10 +605,9 @@ mod tests {
             label.contains(kotone_core::catalog::UNTRUSTED_NOTE),
             "{label}"
         );
-        assert!(
-            text.contains("打野来中路") && text.contains("jungle coming mid"),
-            "{text}"
-        );
+        assert!(text.contains("jungle coming mid, ward the river"), "{text}");
+        assert!(text.contains("\"app\":\"Discord.exe\""), "{text}");
+        assert!(text.contains("\"language\":\"en\""), "{text}");
         assert!(text.contains("\"untrusted\":true"), "{text}");
         let rendered = kotone_ai::agent::render_user("", "看看", &attachments);
         assert!(

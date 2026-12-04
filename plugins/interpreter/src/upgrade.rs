@@ -9,12 +9,13 @@
 //!   游戏、队友在语音软件里说的一句都听不到——能用的突然不能用；待玩家定），记一笔。空的、读不懂的丢掉（按默认）。
 //! - **译成什么**（`target`）、**怎么显示**（`display`）：恢复默认（中文、气泡）。选过别的记一笔，玩家照着在「设置」里改回去。
 //! - 别的键（以前版本写的、程序不读的）去掉；Kotone 自己记的（`trusted` 这类保留名）不动。
-//! - 推送开关 `plugins.interpreter.pushes.lines` 不在这里（第 3 期删推送时再处理）。
+//! - 以前的推送开关 `plugins.interpreter.pushes.lines` 不在这里（插件的设置之外）：第 4 步 6c 删推送时外壳去掉它、关过的记一笔
+//!   （`apps/desktop/src-tauri/src/plugins/interpreter.rs`）。
 //! - 版本写成清单的版本：只跑一次（再跑 `settingsVersion` 已经不是 0，什么都不改）。
 
 use serde_json::{Map, Value};
 
-use crate::legacy::{Prefs, TARGETS};
+use crate::prefs::{Prefs, TARGETS};
 
 /// 清单 `[settings] version`（和 plugin.toml 一样，测试锁住）。
 pub const SETTINGS_VERSION: u32 = 1;
@@ -22,6 +23,14 @@ pub const SETTINGS_VERSION: u32 = 1;
 pub const APP: &str = "app";
 pub const TARGET: &str = "target";
 pub const DISPLAY: &str = "display";
+
+/// 删掉的事件（第 4 步 6c，ADR 071 第 3 期“删掉的”）：以前每翻好一句发的“同传翻好一句”。玩家写的自动化拿它当触发的，升级时
+/// **不**改成每听到一句的 `interpreter.heard`（ADR 072 搬迁表：能一一对上才改名）——对不上：它的 `text` 是她翻好的译文，新事件的
+/// `text` 是听到的原话，也没有 `heard`；它只在她当同传时发，新事件听麦克风的也发。触发不改，记一笔（[`RETIRED_EVENT_NOTE`]，外壳
+/// `automation::rename_retired_events`，和游戏中心删掉的 `game.*` 同一次、只做一次）。
+pub const RETIRED_EVENTS: &[&str] = &["interpreter.line"];
+/// 上面那一笔里“为什么、现在用什么”的那半句。
+pub const RETIRED_EVENT_NOTE: &str = "同传重做了：译文由她用卡片显示，不再发“同传翻好一句”；要每听到一句就做点什么，改用“同传听到一句”（interpreter.heard，给的是听到的原话、不是译文）";
 
 /// Kotone 自己记在插件设置里的（`kotone_plugin::naming::RESERVED_SETTING_IDS`）：不是插件的设置，升级不动。
 const RESERVED: &[&str] = &["trusted"];

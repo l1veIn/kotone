@@ -8,13 +8,13 @@
 // 她那一刻看到的样子）和完整页面（右侧栏、左侧栏的插件页里，能操作、会刷新）。宿主给页面一座桥（PluginBridge）：
 // 调本插件的工具（MCP Apps 的 callTool）、跳到本插件的另一个页面。
 // Kotone 自己画的卡片（不是插件的，例如她的后台的事放的一行一行的卡片 `ui://kotone/companion/lines`）也登记在这里（KOTONE_VIEWS），
-// 聊天卡片和右侧栏照同一条路显示。
+// 聊天卡片和右侧栏照同一条路显示。以前同传推送的“这局的同传”卡片（`ui://kotone/interpreter/lines`，第 4 步 6c 随推送删）在旧对话里
+// 照同传插件的 `bridge.oldPages` 落到这一种（数据一样是一行一行的）。
 import type { Component } from "svelte";
 import type { Settings } from "./ipc/contracts";
 import { get } from "svelte/store";
 import { pluginsStore, type PluginInfo, type PluginToolResult } from "./plugins";
 import lol from "$plugins/lol/ui/index";
-import interpreter from "$plugins/interpreter/ui/index";
 import cs2 from "$plugins/cs2/ui/index";
 import { m } from "./paraglide/messages.js";
 import CardLines from "./agentChat/CardLines.svelte";
@@ -78,7 +78,7 @@ export interface PluginView {
 }
 
 export interface PluginUi {
-  /** 左侧栏和插件列表里的图标。走插件桥的内置插件只剩旧卡片、旧工具名登记在这里时不写（第 4 步 6b 同传）：宿主用走桥插件统一的。 */
+  /** 左侧栏和插件列表里的图标。走插件桥的内置插件不登记在这里：宿主用走桥插件统一的。 */
   icon?: Component;
   /** 插件的 App：左侧栏「插件」里点卡片打开，占满内容区，用插件自己的界面（宿主只给顶上“← 插件”一条）。走插件桥的内置插件不写：
    * 宿主放它清单里的页面（$lib/mcpServers 的 BRIDGE_UI）。 */
@@ -100,7 +100,7 @@ export interface PluginUi {
   toolLabels?: Record<string, () => string>;
 }
 
-export const PLUGIN_UI: Record<string, PluginUi> = { lol, cs2, interpreter };
+export const PLUGIN_UI: Record<string, PluginUi> = { lol, cs2 };
 
 /** 有页面的插件 id（「插件」里卡片的顺序）。 */
 export const PLUGIN_IDS: string[] = Object.keys(PLUGIN_UI);

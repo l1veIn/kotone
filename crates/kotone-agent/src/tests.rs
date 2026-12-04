@@ -2021,7 +2021,7 @@ async fn main_session_gets_the_instant_set_and_the_background_gets_the_rest() {
         "web.fetch",
         "automation.save",
         "tools.find",
-        "voice.listen.start",
+        "hearing.listen_app",
         "models.download",
         "skill.manage",
     ] {
@@ -2040,7 +2040,7 @@ async fn main_session_gets_the_instant_set_and_the_background_gets_the_rest() {
         "web.fetch",
         "automation.save",
         "tools.find",
-        "voice.listen.start",
+        "hearing.listen_app",
         "danmaku",
         "memory",
         "saved.auto-1",

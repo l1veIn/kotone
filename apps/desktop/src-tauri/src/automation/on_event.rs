@@ -151,13 +151,14 @@ mod tests {
         assert_eq!(fires[0].event.source, Caller::plugin("zzz-od"));
     }
 
-    /// ADR 057 第 4 期（“怎么验收”：私有字段删了）：同传翻好的一句经总线发出去，事件上带着不可信的标记，自动化触发时拿到
-    /// 整份数据。以前在游戏中心（ADR 069 第 4 期删了），“她看的 `game.state` 里包成数据块”那半随 `game.state` 删了。
+    /// ADR 057 第 4 期（“怎么验收”：私有字段删了）：同传听到的一句经总线发出去，事件上带着不可信的标记，自动化触发时拿到
+    /// 整份数据。以前在游戏中心（ADR 069 第 4 期删了），“她看的 `game.state` 里包成数据块”那半随 `game.state` 删了。第 4 步 6c
+    /// 删了以前用的“同传翻好一句”（ADR 071 第 3 期），换成同传现在的“听到一句”（`kotone_plugin_interpreter::EVENT_HEARD`，也是不可信、不给外部 Agent），
+    /// 断言照旧。
     #[test]
     fn interpreted_lines_reach_automations_as_untrusted_data() {
-        use kotone_plugin_interpreter::pushes::{event_kind, EVENT_LINE};
         use kotone_script::triggers::EventTrigger;
-        let kind = event_kind(EVENT_LINE);
+        let kind = kotone_plugin_interpreter::EVENT_HEARD.to_string();
         // 第 4 步 6a 同传搬上插件桥：它登记的事件由新宿主交给事件目录（`plugins::host::catalog_entries_for`，单元测试里全局的
         // 宿主不起），这里照新宿主给内置插件的那样加上它的清单（`kotone_plugin::host::catalog_entries`，内置）
         let mut catalog =
@@ -173,8 +174,9 @@ mod tests {
         assert!(entry.spec.untrusted && !entry.external);
         let mut data = serde_json::Map::new();
         data.insert("text".into(), Value::from("打野来中路"));
-        data.insert("heard".into(), Value::from("jungle coming mid"));
+        data.insert("source".into(), Value::from("speaker"));
         data.insert("app".into(), Value::from("Discord.exe"));
+        data.insert("language".into(), Value::from("zh"));
         let event = Event::new(&kind, Caller::plugin("interpreter"))
             .in_game("lol")
             .at(1_000)

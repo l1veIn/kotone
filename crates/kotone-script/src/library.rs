@@ -1745,6 +1745,17 @@ pub struct EventRenames {
     /// 程序里读了 `elapsedSeconds`（参数 `elapsed_seconds`）的自动化的名字：游戏库的“游戏关了”叫 `playedSeconds`，
     /// 兼容带着 `elapsedSeconds`；一局结束（`game.match_ended`）的那个不会再有。程序没改，记一笔。
     pub reads_elapsed: Vec<String>,
+    /// 触发写着通配、这一次起会多匹配到新事件的（自动化的名字，[通配]，例如第 4 步 6c 同传的通配现在会匹配
+    /// 它新的“听到一句”，名字由宿主从同传插件取）：触发没改，记一笔。
+    pub widened: Vec<(String, Vec<String>)>,
+}
+
+/// 升级时的一次搬迁（[`AutomationLibrary::migrate`]）：哪一次、改名对照表、不会再发生的、写着通配会多匹配到新事件的。
+pub struct Migration<'a> {
+    pub id: &'a str,
+    pub renames: &'a [(&'a str, &'a str)],
+    pub gone: &'a dyn Fn(&str) -> bool,
+    pub widened: &'a dyn Fn(&str) -> bool,
 }
 
 /// [`AutomationLibrary::adopt_upgraded`] 的结果：（收了的 id，跳过的 (id, 原因)）。
@@ -1794,10 +1805,14 @@ struct StoredAutomations {
     /// 文件和以前逐字节一样）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     instances: Vec<Instance>,
-    /// 升级时改写过触发里改了名的事件（[`AutomationLibrary::rename_events`]，ADR 069 第 4 期 / ADR 072）：记的是哪个版本做的，
-    /// 做过就不再做。没做过时不写（文件和以前逐字节一样）。
+    /// 升级时改写过触发里改了名的事件（[`AutomationLibrary::rename_events`]，ADR 069 第 4 期 / ADR 072）：记的是哪个版本做的。
+    /// 第 4 步 6c 起每一次搬迁各记一个标识（[`Self::migrations`]），这个照旧写（069 那一次做过），读的时候当作做过 069 那一次。
+    /// 没做过时不写（文件和以前逐字节一样）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     events_renamed_in: Option<String>,
+    /// 做过的升级搬迁（[`AutomationLibrary::migrate`]，`kotone_core::upgrade::MIGRATION_*`），各做一次。没做过时不写。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    migrations: Vec<String>,
 }
 
 /// 存盘文件（读）：自动化可能还是旧写法。
@@ -1813,6 +1828,8 @@ struct StoredAutomationsFile {
     instances: Vec<Instance>,
     #[serde(default)]
     events_renamed_in: Option<String>,
+    #[serde(default)]
+    migrations: Vec<String>,
 }
 
 impl Default for StoredAutomations {
@@ -1824,6 +1841,7 @@ impl Default for StoredAutomations {
             builtin: vec![],
             instances: vec![],
             events_renamed_in: None,
+            migrations: vec![],
         }
     }
 }
@@ -1866,6 +1884,15 @@ impl AutomationLibrary {
                     automations,
                     builtin: file.builtin,
                     instances: file.instances,
+                    // 以前只记“改写过一次”：那就是 069 那一次（读成做过它，后面的照样补）
+                    migrations: {
+                        let mut done = file.migrations;
+                        let done_069 = kotone_core::upgrade::MIGRATION_069_4;
+                        if file.events_renamed_in.is_some() && !done.iter().any(|m| m == done_069) {
+                            done.insert(0, done_069.to_string());
+                        }
+                        done
+                    },
                     events_renamed_in: file.events_renamed_in,
                 };
                 (stored, upgraded)
@@ -2262,29 +2289,49 @@ impl AutomationLibrary {
     /// 第 4 期）。玩家库里每条自动化的事件触发（`on.event`）：写着 `renames` 里的旧名字的换成新名字，标 `renamedIn`（界面写“已按
     /// 新名字改写”）；写着 `gone` 认的（不会再发生、也没有一一对应的新名字）不改，列出来。插件带的自动化的实例不在玩家库里，不动。
     /// **只做一次**（做过记在存盘文件里，再调返回 None）；改过才存盘（只有存盘失败是 Err，那就一条都没改，下次启动再来）。
+    /// 是 ADR 069 第 4 期那一次搬迁（[`Self::migrate`] 的 `kotone_core::upgrade::MIGRATION_069_4`）。
     pub fn rename_events(
         &self,
         renames: &[(&str, &str)],
         gone: &dyn Fn(&str) -> bool,
     ) -> Result<Option<EventRenames>, String> {
+        self.migrate(&Migration {
+            id: kotone_core::upgrade::MIGRATION_069_4,
+            renames,
+            gone,
+            widened: &|_| false,
+        })
+    }
+
+    /// 升级时的一次搬迁（ADR 072；`migration.id` 是 `kotone_core::upgrade::MIGRATION_*`）：玩家库里每条自动化的事件触发照
+    /// [`Self::rename_events`] 的规矩改名、列出不会再发生的；还列出写着通配（例如 `interpreter.*`）、这一次起会多匹配到新事件的
+    /// （`widened`，不改）；程序里调了这一次删掉的工具的（`kotone_core::upgrade::removed_in`）；069 那一次还列出读了
+    /// `elapsedSeconds` 的。每一次各做一次（做过的标识记在存盘文件里），跑过前一次的库照样补后一次。
+    pub fn migrate(&self, migration: &Migration) -> Result<Option<EventRenames>, String> {
+        let id = migration.id;
+        let first = id == kotone_core::upgrade::MIGRATION_069_4;
         let mut state = self.state.lock().unwrap();
-        if state.events_renamed_in.is_some() {
+        if state.migrations.iter().any(|m| m == id) {
             return Ok(None);
         }
         let mut next = state.clone();
-        next.events_renamed_in = Some(kotone_core::upgrade::RENAMED_IN.to_string());
+        next.migrations.push(id.to_string());
+        if first {
+            next.events_renamed_in = Some(kotone_core::upgrade::RENAMED_IN.to_string());
+        }
+        let (renames, gone) = (migration.renames, migration.gone);
         let mut out = EventRenames::default();
         for automation in &mut next.automations {
             let source = automation.action.source();
             let removed: Vec<String> = tools_called(source)
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|t| kotone_core::upgrade::removed_tool(t).is_some())
+                .filter(|t| kotone_core::upgrade::removed_in(t) == Some(id))
                 .collect();
             if !removed.is_empty() {
                 out.tools_gone.push((automation.name.clone(), removed));
             }
-            if source.contains("elapsedSeconds") || source.contains("elapsed_seconds") {
+            if first && (source.contains("elapsedSeconds") || source.contains("elapsed_seconds")) {
                 out.reads_elapsed.push(automation.name.clone());
             }
             let Some(crate::triggers::Trigger::Event(trigger)) = automation.on.as_mut() else {
@@ -2292,13 +2339,19 @@ impl AutomationLibrary {
             };
             let mut renamed = Vec::new();
             let mut lost = Vec::new();
+            let mut wider = Vec::new();
             for event in &mut trigger.event {
                 if let Some((_, new)) = renames.iter().find(|(old, _)| old == event) {
                     renamed.push((event.clone(), new.to_string()));
                     *event = new.to_string();
                 } else if gone(event) {
                     lost.push(event.clone());
+                } else if (migration.widened)(event) {
+                    wider.push(event.clone());
                 }
+            }
+            if !wider.is_empty() {
+                out.widened.push((automation.name.clone(), wider));
             }
             if !renamed.is_empty() {
                 automation.renamed_in = Some(kotone_core::upgrade::RENAMED_IN.to_string());
@@ -2659,6 +2712,7 @@ mod tests {
             builtin: builtin.iter().map(|s| s.to_string()).collect(),
             instances: vec![],
             events_renamed_in: None,
+            migrations: vec![],
         };
         std::fs::write(path, serde_json::to_vec(&stored).unwrap()).unwrap();
     }
@@ -2994,6 +3048,86 @@ mod tests {
             .rename_events(&[("old.started", "new.started")], &gone)
             .unwrap()
             .is_none());
+    }
+
+    /// 第 4 步 6c（ADR 071 第 3 期）：每一次搬迁各做一次。跑过 069 那一次的库（文件里只有以前的 `eventsRenamedIn`）不再做 069，
+    /// 照样补 071 这一次：不会再发生的事件、写着通配会多匹配到新事件的触发、程序里调了这一次删掉的工具的都列出来（069 删的
+    /// `game.*` 不再列）；再跑一次两次都不做。新库两次接着做，各列各的、不重复。
+    #[test]
+    fn each_migration_runs_once_and_a_library_that_ran_069_still_gets_071() {
+        use kotone_core::upgrade::{MIGRATION_069_4, MIGRATION_071_3};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("automations.json");
+        let automations = json!([
+            {"id": "auto-1", "name": "翻好就念", "params": [],
+             "action": {"kind": "program", "source": "tool('interpreter.show', {text = 'x'}) tool('game.focus', {id = 'x'})"},
+             "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1,
+             "on": {"event": ["old.line", "farm.harvest"]}},
+            {"id": "auto-2", "name": "同传的事", "params": [],
+             "action": {"kind": "program", "source": "say('x')"},
+             "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1,
+             "on": {"event": ["old.*"]}}
+        ]);
+        let gone = |kind: &str| kind == "old.line";
+        let widened = |kind: &str| kind == "old.*";
+        let run_071 = |library: &AutomationLibrary| {
+            library.migrate(&Migration {
+                id: MIGRATION_071_3,
+                renames: &[],
+                gone: &gone,
+                widened: &widened,
+            })
+        };
+        // 跑过 069 的库
+        let old = json!({"version": 1, "nextId": 3, "automations": automations, "eventsRenamedIn": "0.2.0"});
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let library = AutomationLibrary::open(path.clone()).unwrap();
+        assert!(
+            library.rename_events(&[], &|_| true).unwrap().is_none(),
+            "069 做过了"
+        );
+        let done = run_071(&library).unwrap().unwrap();
+        assert_eq!(
+            done.gone,
+            [("翻好就念".to_string(), vec!["old.line".to_string()])]
+        );
+        assert_eq!(
+            done.widened,
+            [("同传的事".to_string(), vec!["old.*".to_string()])]
+        );
+        assert_eq!(
+            done.tools_gone,
+            [("翻好就念".to_string(), vec!["interpreter.show".to_string()])],
+            "只列这一次删的"
+        );
+        assert!(done.reads_elapsed.is_empty());
+        drop(library);
+        let again = AutomationLibrary::open(path.clone()).unwrap();
+        assert!(run_071(&again).unwrap().is_none(), "071 只做一次");
+        assert!(again.rename_events(&[], &|_| true).unwrap().is_none());
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            file["migrations"],
+            json!([MIGRATION_069_4, MIGRATION_071_3])
+        );
+        drop(again);
+        // 新库：两次接着做，各列各的
+        let fresh = json!({"version": 1, "nextId": 3, "automations": automations});
+        std::fs::write(&path, serde_json::to_vec(&fresh).unwrap()).unwrap();
+        let library = AutomationLibrary::open(path).unwrap();
+        let first = library.rename_events(&[], &|_| false).unwrap().unwrap();
+        assert_eq!(
+            first.tools_gone,
+            [("翻好就念".to_string(), vec!["game.focus".to_string()])]
+        );
+        assert!(first.widened.is_empty());
+        let second = run_071(&library).unwrap().unwrap();
+        assert_eq!(
+            second.tools_gone,
+            [("翻好就念".to_string(), vec!["interpreter.show".to_string()])]
+        );
+        assert!(run_071(&library).unwrap().is_none());
     }
 
     /// ADR 069 第 4 期审查 5：升级时（同一次）还列出程序里调了删掉的工具（`game.*` / `profiles.*`）的、读了 `elapsedSeconds`

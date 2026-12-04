@@ -6,7 +6,7 @@
 //! - 本地识别：要先加载（托盘「加载 / 卸下本地识别」、设置页、热键，或开了「打开 Kotone 时加载」）。加载只管模型在
 //!   不在内存里：热键一直登记着（`hotkey.rs`，钩子在没就绪时放行要听的键）。
 //!
-//! 子模块：`wake`（唤醒词监听）、`app_audio`（录某个程序的声音，`voice.listen.*`）、`commands`（Tauri 命令）。
+//! 子模块：`wake`（唤醒词监听）、`app_audio`（录某个程序的声音，伙伴的 `hearing.listen_app`）、`commands`（Tauri 命令）。
 
 pub mod app_audio;
 pub mod commands;
@@ -24,7 +24,7 @@ use kotone_stt::hearing::{Hearing, HearingStatus, Stage};
 
 pub use kotone_stt::hearing::asr_is_remote;
 
-/// 录某个程序的声音、切句、识别，一句一句交给调用它的会话（`voice.listen.start`，同传和伙伴的“耳朵”都用它）。
+/// 录某个程序的声音、切句、识别，一句一句交给调用它的会话（`hearing.listen_app`，同传和伙伴的“耳朵”都用它）。
 pub use app_audio::start as listen_app;
 
 use crate::SharedState;

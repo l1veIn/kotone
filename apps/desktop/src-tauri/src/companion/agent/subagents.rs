@@ -46,32 +46,6 @@ pub(super) fn subagents_of(app: &AppHandle, main: &str) -> Vec<Subagent> {
     registry(&mut inner, &store, main).clone()
 }
 
-/// 插件页面上的开始/停止通过普通聊天发送：查询同一主对话，按任务 owner 区分语音来源。
-pub fn background_task_listeners(app: &AppHandle, name: &str) -> Option<Vec<String>> {
-    let rt = runtime(app).ok()?;
-    let store = store(app).ok()?;
-    let owner = {
-        let mut inner = rt.inner.lock().unwrap();
-        let main = inner
-            .running
-            .as_ref()
-            .map(|turn| turn.conversation_id.clone())
-            .or_else(|| store.current())?;
-        registry(&mut inner, &store, &main)
-            .iter()
-            .find(|task| task.name == name && task.status.is_active())?
-            .conversation_id
-            .clone()
-    };
-    Some(
-        crate::foundation::hearing::app_audio::active(app)
-            .into_iter()
-            .filter(|(listener, _)| listener == &owner)
-            .map(|(_, process)| process)
-            .collect(),
-    )
-}
-
 pub(super) fn emit_subagent(app: &AppHandle, main: &str, info: &Subagent) {
     // 和其余 agent 事件一样用 `kind` 区分（界面也认 `type`）。
     emit(app, main, json!({"kind": "subagent", "info": info}));
@@ -1052,7 +1026,7 @@ pub fn stop_all_children(app: &AppHandle, reason: &str) -> usize {
     stopped
 }
 
-/// 这件后台的事名下有没有开着的监听：她的耳朵（`voice.listen.*`）或者经插件开的“听”（同传的 speaker / mic，第 4 步 6b）。
+/// 这件后台的事名下有没有开着的监听：她的耳朵（`hearing.listen_app`）或者经插件开的“听”（同传的 speaker / mic，第 4 步 6b）。
 fn has_listener(app: &AppHandle, id: &str) -> bool {
     crate::foundation::hearing::app_audio::is_listening(app, id)
         || crate::foundation::hearing::plugin_listen::owned_by(id)

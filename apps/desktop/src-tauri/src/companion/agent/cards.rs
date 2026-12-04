@@ -1058,6 +1058,17 @@ pub fn auto_card_open(
 mod tests {
     use super::*;
 
+    /// 旧对话里同传以前推送的“这局的同传”卡片（`ui://kotone/interpreter/lines`，第 4 步 6c 随推送删）照同传插件的 `OLD_PAGES` 落到
+    /// 这一种一行一行的卡片：地址和这里的一样（界面照它找视图）。
+    #[test]
+    fn the_old_interpreter_lines_card_lands_on_the_rows_card() {
+        assert_eq!(kotone_plugin_interpreter::LINES_CARD, ROWS_PAGE);
+        assert_eq!(
+            crate::plugins::host::builtin::moved_page(kotone_plugin_interpreter::OLD_LINES_PAGE),
+            Some(ROWS_PAGE)
+        );
+    }
+
     fn card(summary: &str, key: Option<&str>, tell_her: bool) -> kotone_core::output::args::Card {
         kotone_core::output::args::Card {
             summary: summary.into(),

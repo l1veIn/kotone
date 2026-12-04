@@ -1,7 +1,7 @@
 [package]
 name = "kotone-plugin-interpreter"
 version = "0.2.0"
-description = "Kotone 同传插件（ADR 021、038、071、068）：经地基的“听”听某几个程序的声音、玩家的麦克风，一句一句给原文；旧的 interpreter.show、“这局的同传”推送、同传页面照旧。走插件桥，编进 Kotone、在 Kotone 进程里跑"
+description = "Kotone 同传插件（ADR 021、038、071、068）：经地基的“听”听某几个程序的声音、玩家的麦克风，一句一句给原文；首页是 MCP App，译文由伙伴用地基的输出显示（同传技能）。走插件桥，编进 Kotone、在 Kotone 进程里跑"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"
@@ -9,7 +9,7 @@ publish = false
 
 # 插件只依赖插件桥（锚点文件夹规矩 2、ADR 068）：kotone-plugin 的默认特性，不带 Kotone 本体
 # （`cargo tree -p kotone-plugin-interpreter` 里没有 kotone-core、kotone-platform-windows、kotone-plugin-api）。录音、切句、
-# 识别都在地基（经桥的 kotone/listen.start）；旧的推送、替玩家对她说一句、她的耳朵在听什么由外壳的过渡那一层做（src/legacy.rs）。
+# 识别都在地基（经桥的 kotone/listen.start）；译文的显示是地基的输出（她照同传技能用 card / danmaku），插件不推送。
 [dependencies]
 kotone-plugin.workspace = true
 serde.workspace = true

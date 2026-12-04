@@ -166,7 +166,8 @@ pub fn run() {
                     // 0.1 / rc 的原神设置、推送开关、老插件目录里的接收端地址和备份（第 4 步 5a 搬上插件桥，ADR 068）
                     let (genshin_changed, genshin_notes) =
                         plugins::genshin::upgrade(settings, &kotone_core::settings::kotone_dir());
-                    // 0.1 / rc 的同传设置（第 4 步 6a 搬上插件桥，ADR 068）：换成插件清单第 1 版的设置
+                    // 0.1 / rc 的同传设置（第 4 步 6a 搬上插件桥，ADR 068）：换成插件清单第 1 版的设置；以前的推送开关
+                    // “这局的同传”（6c 删了推送）去掉，关过的记一笔
                     let (interpreter_changed, interpreter_notes) =
                         plugins::interpreter::upgrade(settings);
                     let changed = secrets_moved

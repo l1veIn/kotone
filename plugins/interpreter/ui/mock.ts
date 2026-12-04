@@ -1,14 +1,15 @@
 // dev:web（浏览器预览、Playwright）里的同传插件（ADR 021、071；第 4 步 6b 起首页是插件自己的 MCP App app/home.html）：清单照桌面端
-// 合成的老清单（plugins/host/builtin.rs：名字、说明、默认开照 plugin.toml；6c 才删的旧推送“这局的同传”、旧事件照 legacy.toml），插件页
-// 要的 `bridge`（翻译、首页、工具名、旧地址 → 现在的）和清单声明的设置表单（听哪个程序、译成、怎么显示）；工具照插件 crate 回
-// （src/lib.rs、src/listen.rs 的样子）。
+// 合成的老清单（plugins/host/builtin.rs：名字、说明、默认开、事件照 plugin.toml），插件页要的 `bridge`（翻译、首页、工具名、旧地址 →
+// 现在的：6c 删掉的“这局的同传”推送卡片落到她用 card 放的那一种样子）和清单声明的设置表单（听哪个程序、译成、怎么显示）；工具照
+// 插件 crate 回（src/lib.rs、src/listen.rs 的样子）。
 //
 // 首页的“开始”“翻我说的话”跑插件带的两条自动化（`kotone.automation.run`，见 `interpreterRunAutomation`；今天叫她的次数用完了时
 // pluginsMock 照后端回 `LIMIT_REACHED：…`）：照 automations/*.luau 读设置、拼出那句 `ask("帮我跑同传：……")`（听哪个程序不写进这句话），
 // 预览里模拟整条路——聊天里出现那条系统消息（和后端 relay.rs 的 `ask_message` 一样的说法），她的后台
 // 开了一路（`sessions` 里有，听 prefs.app，空的时预览当现在的游戏是 TslGame.exe）。她的模型没填 Key、识别还不能用（SenseVoice 没下载、
 // 选的识别听不懂外语，和后端 listen.start 失败一样）时那一路开不起来。识别（模型 id、在不在线）照预览现在选的（browserMock 的
-// `listenModelId` / `listenOnline`）。
+// `listenModelId` / `listenOnline`）；首页开始前写的“开始以后用的识别”（`interpreter.home` 的 `recognition`，宿主
+// `kotone/listen.status`）也照它。
 //
 // 测试往“最近几句”里放听到的原文：`interpreterHeard({ text, source?, app?, language? })`（真的是地基的“听”每句发给插件）。
 // apps/desktop/src/lib/ipc/pluginsMock.ts 引它；页面本身由 vite.config.ts 的 mcpAppsDevServer 给。
@@ -24,11 +25,14 @@ export const INTERPRETER_ID = "interpreter";
 export const HOME_PAGE = "ui://interpreter/home";
 /** 6b 以前首页的地址（外壳里的 Svelte 页面）：她的 ui.open、以前的对话里记着它（src/lib.rs 的 OLD_PAGES）。 */
 export const OLD_HOME_PAGE = "ui://kotone/interpreter/home";
+/** 6c 以前“这局的同传”推送卡片的地址（以前的对话里记着它）→ 她用地基输出 card 放的、一行一行累积的那种卡片（src/lib.rs 的 OLD_PAGES）。 */
+export const OLD_LINES_PAGE = "ui://kotone/interpreter/lines";
+export const LINES_CARD = "ui://kotone/companion/lines";
 /** 页面 → 代理地址里的那一段（和后端一样是 uri 的最后一段）。 */
 export const INTERPRETER_PAGES: Record<string, string> = { [HOME_PAGE]: "home" };
 /** 插件带的自动化（automations/*.luau 的 id）：页面能跑的（`kotone.automation.run`）只有这些。 */
 export const INTERPRETER_AUTOMATIONS = ["listen", "speak"];
-/** 能译成的（第一个是默认，和 src/legacy.rs 的 TARGETS 一样）。 */
+/** 能译成的（第一个是默认，和 src/prefs.rs 的 TARGETS 一样）。 */
 const TARGETS = ["中文", "英语", "日语", "韩语"];
 /** 没写听哪个程序时，预览里当现在的游戏是这个。 */
 const SAMPLE_GAME = "TslGame.exe";
@@ -45,23 +49,13 @@ export const interpreterManifest: PluginManifest = {
   adapter: null,
   enabledByDefault: true,
   sources: [],
-  // 首页是插件自己的 MCP App（`bridge.pages`）；旧推送的卡片还在合成的老清单里（legacy.toml，6c 删）
-  pages: [{ uri: "ui://kotone/interpreter/lines", title: "这局的同传", needs: [] }],
+  // 首页是插件自己的 MCP App（`bridge.pages`）；没有推送（6c 删了“这局的同传”推送：译文由她用地基的输出 card 显示）
+  pages: [],
   agent: { overview: "", rule: "" },
-  pushes: [{
-    id: "lines",
-    title: "这局的同传",
-    when: "同传翻好一句；同一局的都在一张卡片里（分不出局时，上一句翻好后 10 分钟内的、没有重新点开始的并进同一张）",
-    what: "在悬浮窗的气泡里显示这一句译文（选了弹幕时不显示）；聊天里“这局的同传”卡片加上这一句：原话和译文，新的在下面",
-    forms: ["card", "line"],
-    priority: "normal",
-    enabledByDefault: true,
-    needs: [],
-  }],
+  pushes: [],
   // 清单 [[events]]（后端 `builtin::event_specs` 放进 `plugins_list` 的清单里）
   events: [
     { type: "interpreter.heard", label: "同传听到一句", needs: [], data: { text: "听到的原话", source: "从哪听的：speaker 某个程序的声音，mic 玩家的麦克风", app: "哪个程序（进程名，例如 Discord.exe）；麦克风的没有这个字段", language: "识别判的语种（例如 en、zh、ja）；判不出时没有这个字段", session: "哪一路（interpreter.speaker.start / mic.start 回的 session）" } },
-    { type: "interpreter.line", label: "同传翻好一句", needs: [], data: { text: "译文", heard: "听到的原话", app: "在听的程序（进程名，例如 Discord.exe）" } },
   ],
 };
 
@@ -70,7 +64,7 @@ export const interpreterBridge = {
   i18n: { default: "zh-CN", messages: { en, zh } },
   pages: [{ uri: HOME_PAGE, title: "同传" }],
   library: false,
-  // 工具的显示名（清单 [[tools]] title；旧的 interpreter.show 没有 title，名字在 ui/index.ts 的 toolLabels）
+  // 工具的显示名（清单 [[tools]] title）
   tools: [
     { name: "interpreter.speaker.start", title: "开始听程序的声音" },
     { name: "interpreter.speaker.read", title: "读听到的（程序）" },
@@ -81,7 +75,7 @@ export const interpreterBridge = {
     { name: "interpreter.home", title: "同传首页的状态" },
     { name: "interpreter.home.save", title: "保存同传的设置" },
   ],
-  oldPages: { [OLD_HOME_PAGE]: HOME_PAGE },
+  oldPages: { [OLD_HOME_PAGE]: HOME_PAGE, [OLD_LINES_PAGE]: LINES_CARD },
 };
 
 /** 工具（和 plugin.toml 的 visible_to 一样：她 = model，页面 = app；自动化、外部 Agent 预览里不分）。页面的旧工具 `interpreter.page.*`
@@ -89,7 +83,6 @@ export const interpreterBridge = {
 export const interpreterTools: { name: string; needs: string[]; visibility: PluginVisibility[]; page: string | null }[] = [
   ...["speaker.start", "speaker.read", "mic.start", "mic.read", "status"].map((n) => ({ name: `interpreter.${n}`, needs: [], visibility: ME, page: null })),
   { name: "interpreter.stop", needs: [], visibility: BOTH, page: null },
-  { name: "interpreter.show", needs: [], visibility: PAGE, page: null },
   { name: "interpreter.home", needs: [], visibility: PAGE, page: null },
   { name: "interpreter.home.save", needs: [], visibility: PAGE, page: null },
 ];
@@ -116,10 +109,10 @@ type Source = "speaker" | "mic";
 interface Session { session: string; source: Source; apps: string[]; language?: string; recognizer: string; online: boolean }
 interface Line { text: string; source: Source; app?: string; language?: string; atMs: number }
 
-/** “听哪个程序”最多写几个（src/legacy.rs 的 `MAX_APPS`）。 */
+/** “听哪个程序”最多写几个（src/prefs.rs 的 `MAX_APPS`）。 */
 const MAX_APPS = 8;
 
-/** “听哪个程序”只能是进程名（和 src/legacy.rs 的 `parse_apps` 一样：逗号、顿号、空白隔开，每个 `xxx.exe`、最多 60 个字、没有空白和
+/** “听哪个程序”只能是进程名（和 src/prefs.rs 的 `parse_apps` 一样：逗号、顿号、空白隔开，每个 `xxx.exe`、最多 60 个字、没有空白和
  * `\ / : * ? " < > |`，最多 8 个；空 = 现在的游戏）：整理成用“, ”连起来的一串，写错的抛原因（原因的字和后端一样）。 */
 function parseApps(text: string): string {
   const names = text.split(/[,，、\s]+/).filter((n) => n.length > 0);
@@ -132,7 +125,7 @@ function parseApps(text: string): string {
   return names.join(", ");
 }
 
-/** 首页上设的那三样（和 src/legacy.rs 的 `Prefs::from_settings` 一样：不是进程名的程序当没设，不认得的语言按第一个，没存过怎么显示是气泡）。 */
+/** 首页上设的那三样（和 src/prefs.rs 的 `Prefs::from_settings` 一样：不是进程名的程序当没设，不认得的语言按第一个，没存过怎么显示是气泡）。 */
 function prefsOf(raw: Prefs): { app: string; target: string; display: "bubble" | "danmaku" } {
   const target = typeof raw.target === "string" ? raw.target.trim() : "";
   let app = "";
@@ -171,6 +164,14 @@ async function modelStatus(): Promise<{ ready: boolean; reason?: string }> {
   return { ready: true };
 }
 
+/** 开始以后用的识别（宿主 `kotone/listen.status`：和开始听同一条规则挑，用不了时是后端的原因）。 */
+async function recognitionStatus(): Promise<{ ready: boolean; recognizer?: string; online?: boolean; reason?: string }> {
+  const hearing = await getHearingStatus();
+  return hearing.listenModelId
+    ? { ready: true, recognizer: hearing.listenModelId, online: !!hearing.listenOnline }
+    : { ready: false, online: false, ...(hearing.listenError ? { reason: hearing.listenError } : {}) };
+}
+
 /** 测试放进来的一句听到的原文（真的是地基的“听”每句发给插件，插件攒着等读、发事件 interpreter.heard）。 */
 export function interpreterHeard(line: { text: string; source?: Source; app?: string; language?: string }): void {
   const source = line.source ?? "speaker";
@@ -184,7 +185,7 @@ export async function interpreterCall(tool: string, args: Record<string, unknown
   switch (tool) {
     case "interpreter.home":
       return ok({ ...snapshot(), prefs: await prefsNow(), targets: [...TARGETS], recent: structuredClone(preview.recent), model: await modelStatus(),
-        automations: { listen: "listen", speak: "speak" } });
+        recognition: await recognitionStatus(), automations: { listen: "listen", speak: "speak" } });
     case "interpreter.status":
       return ok({ ...snapshot(), prefs: await prefsNow() });
     case "interpreter.home.save": {
@@ -204,12 +205,6 @@ export async function interpreterCall(tool: string, args: Record<string, unknown
       const stopped = preview.sessions.filter((s) => !one || s.session === one).map((s) => s.session);
       preview.sessions = preview.sessions.filter((s) => !stopped.includes(s.session));
       return ok({ stopped });
-    }
-    case "interpreter.show": {
-      // 旧的（6c 删）：推送“这局的同传”由外壳做，预览里只照回执回
-      const text = typeof args.text === "string" ? args.text.trim() : "";
-      if (!text) throw new Error("text is required");
-      return ok({ shown: true });
     }
     default:
       return null;

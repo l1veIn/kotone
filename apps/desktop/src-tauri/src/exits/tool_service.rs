@@ -160,7 +160,7 @@ fn player_only(
 
 /// 以前（6a）测“同传页面替玩家说话的按钮，外部 Agent 调在问之前就拒、它自己的页面照旧”。第 4 步 6b 这两个按钮
 /// （`interpreter.page.start / stop`）连同只读的 `interpreter.page.status` 都删了：外部 Agent 根本看不到、调不到（不用等到问玩家），
-/// 它自己的页面也调不到（首页改跑同传自带的自动化）。
+/// 它自己的页面也调不到（首页改跑同传自带的自动化）。6c 起同传一个工具都不给外部 Agent。
 #[cfg(test)]
 #[test]
 fn page_buttons_that_speak_for_the_player_are_refused_before_asking() {
@@ -169,8 +169,11 @@ fn page_buttons_that_speak_for_the_player_are_refused_before_asking() {
         .iter()
         .filter_map(|t| t["name"].as_str().map(str::to_string))
         .collect();
+    // 列表是真的（有别的插件的工具）；同传一个都不给外部 Agent：以前给的旧的显示一句（`interpreter.show`）第 4 步 6c 删了
+    // （ADR 071 第 3 期“删掉的”），以前这里查它还在
+    assert!(!external.is_empty());
     assert!(
-        external.iter().any(|n| n == "interpreter.show"),
+        !external.iter().any(|n| n.starts_with("interpreter.")),
         "{external:?}"
     );
     for tool in [

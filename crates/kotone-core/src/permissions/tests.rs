@@ -282,7 +282,8 @@ fn external_agents_ask_unless_fully_trusted() {
     assert!(matches!(in_lol(&table, &claude), Decision::Deny { .. }));
 }
 
-/// 玩家自己、地基自己不看表；插件进程这一期没有自己的一行。
+/// 玩家自己、地基自己不看表；插件进程这一期没有自己的一行。第 4 步 6c 起插件进程照她那一行的“只读”模式：只读的照样允许，不是
+/// 只读的拒（以前这里锁插件进程只读模式下也一律允许：经插件桥开始听不看只读模式，和伙伴那一路对不上）；不是只读模式时照旧允许。
 #[test]
 fn the_player_and_kotone_are_always_allowed() {
     let update = Request::named("settings.update", &["writes-settings"]);
@@ -290,8 +291,29 @@ fn the_player_and_kotone_are_always_allowed() {
         mode: Mode::ReadOnly,
         ..Default::default()
     });
-    for caller in [Caller::Player, Caller::Kotone, Caller::plugin("lol")] {
+    for caller in [Caller::Player, Caller::Kotone] {
         assert_eq!(read_only.decide(&caller, &update), Decision::Allow);
+    }
+    let lol = Caller::plugin("lol");
+    assert_eq!(
+        read_only.decide(&lol, &update),
+        Decision::Deny {
+            reason: "当前是只读模式".into()
+        }
+    );
+    let read = Request::named("screen.ocr", &[]).with_effect(crate::catalog::Effect::Read);
+    assert_eq!(read_only.decide(&lol, &read), Decision::Allow);
+    // 插件替玩家按键（程序自己按键）照旧不看只读模式，只看游戏范围（`programs_press_keys_unless_the_game_says_no`）
+    assert_eq!(
+        read_only.decide(&lol, &Request::program_builtin()),
+        Decision::Allow
+    );
+    for mode in [Mode::Default, Mode::AllowAll] {
+        let table = Table::with_companion(Policy {
+            mode,
+            ..Default::default()
+        });
+        assert_eq!(table.decide(&lol, &update), Decision::Allow, "{mode:?}");
     }
 }
 

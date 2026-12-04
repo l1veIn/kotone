@@ -8,33 +8,29 @@
 //!   翻玩家说的话发到游戏聊天。平时她只看得到“有这个技能”，要跑同传时才读全文（ADR 065）。
 //! - **首页**（ADR 066 的 MCP App，[`HOME_PAGE`]）：选程序、开始 / 停止、在听什么、最近几句、设置入口。“开始”跑自带的两条自动化
 //!   （[`AUTOMATIONS`]：开始听队友、开始翻我说的话，内容是 `ask("帮我跑同传：……")`；页面跑的记为玩家，她派的后台的事能标
-//!   “玩家开的”），“停止”调 [`TOOL_STOP`]；状态、改设置是只给首页的 [`TOOL_HOME`]、[`TOOL_HOME_SAVE`]。
-//! - **旧的**（ADR 071 第 3 期删，[`legacy`]、[`pushes`]）：[`TOOL_SHOW`]（推送“这局的同传”、事件 `interpreter.line`；6b 起不给她，
-//!   自动化、外部 Agent、页面照旧能调）。插件桥上没有老宿主的推送、在玩什么游戏：插件在结果里写明要外壳做的
-//!   （[`legacy::DIRECTIVE`]），外壳过渡那一层照做（`plugins/host/builtin.rs`）。
+//!   “玩家开的”），“停止”调 [`TOOL_STOP`]；状态（含开始前识别能不能用）、改设置是只给首页的 [`TOOL_HOME`]、[`TOOL_HOME_SAVE`]。
+//! - 旧的显示一句（`interpreter.show`）、“这局的同传”推送、事件 `interpreter.line` 第 4 步 6c（ADR 071 第 3 期）删了：译文由她用
+//!   地基的输出 `card` 显示（旧对话里的旧卡片经 [`OLD_PAGES`] 落到 `card` 的那一种样子）。
 //!
 //! 只依赖插件桥（`kotone-plugin`）：不碰 Kotone 本体（`cargo tree -p kotone-plugin-interpreter` 里没有 kotone-core）。
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use kotone_plugin::bridge::ListenSource;
 use kotone_plugin::sdk::{Bridge, Context, PluginServer, ToolError, ToolOutput};
 use serde_json::{json, Value};
 
-pub mod legacy;
 pub mod listen;
-pub mod pushes;
+pub mod prefs;
 pub mod upgrade;
 
-pub use legacy::{Prefs, TARGETS};
+pub use prefs::{Prefs, TARGETS};
 
 /// 插件 id。
 pub const ID: &str = "interpreter";
 /// 清单。
 pub const MANIFEST: &str = include_str!("../plugin.toml");
-/// 搬上插件桥以后还要照旧的老清单那几样（页面、推送、给她的规矩；老格式，外壳并进合成的老清单）。第 3 期删。
-pub const LEGACY_MANIFEST: &str = include_str!("../legacy.toml");
 /// 给玩家看的字的翻译（清单、首页、自动化的：写的中文就是键，ADR 066“国际化”）。“怎么显示”的两个选项存的是 `bubble` /
 /// `danmaku`（以前的页面照它存），中文界面上照 `zh.json` 显示成气泡、弹幕（界面找翻译时语言名一律小写、`zh-CN` 也找 `zh`）。
 pub const MESSAGES: &[(&str, &str)] = &[
@@ -55,9 +51,17 @@ pub const AUTOMATIONS: &[(&str, &str)] = &[
 pub const HOME_PAGE: &str = "ui://interpreter/home";
 /// [`HOME_PAGE`] 的页面。
 pub const HOME_APP: &str = include_str!("../app/home.html");
-/// 6b 以前（页面还是外壳里的 Svelte）的首页地址 → 现在的：她的 `ui.open`、以前对话里记着旧地址，宿主照这张表改到新地址。旧的
-/// “这局的同传”卡片（`ui://kotone/interpreter/lines`）不在这里：6c 随推送删以前，旧对话里的旧卡片照旧用外壳里的样子显示。
-pub const OLD_PAGES: &[(&str, &str)] = &[("ui://kotone/interpreter/home", HOME_PAGE)];
+/// 6b 以前（页面还是外壳里的 Svelte）的首页地址 → 现在的：她的 `ui.open`、以前对话里记着旧地址，宿主照这张表改到新地址。
+/// 旧的“这局的同传”推送卡片（[`OLD_LINES_PAGE`]，6c 随推送删）落到她用地基输出 `card` 放的“这局的同传”那一种样子
+/// （[`LINES_CARD`]：数据一样是一行一行的 `{text, atMs}`，旧卡片的原话 `heard` 显示在小字那一行）。
+pub const OLD_PAGES: &[(&str, &str)] = &[
+    ("ui://kotone/interpreter/home", HOME_PAGE),
+    (OLD_LINES_PAGE, LINES_CARD),
+];
+/// 6c 以前“这局的同传”推送的卡片地址（旧对话里记着它）。
+pub const OLD_LINES_PAGE: &str = "ui://kotone/interpreter/lines";
+/// 地基输出 `card` 一行一行累积的那种卡片（Kotone 自己画的，6b 加的 `append`）。
+pub const LINES_CARD: &str = "ui://kotone/companion/lines";
 /// 页面里放文字的那个位置：`var MESSAGES = /*KOTONE_MESSAGES*/{};`。
 pub const MESSAGES_SLOT: &str = "/*KOTONE_MESSAGES*/{}";
 
@@ -67,9 +71,7 @@ pub const TOOL_MIC_START: &str = "interpreter.mic.start";
 pub const TOOL_MIC_READ: &str = "interpreter.mic.read";
 pub const TOOL_STOP: &str = "interpreter.stop";
 pub const TOOL_STATUS: &str = "interpreter.status";
-/// 旧的：后台每翻好一句调一次，推送这一句（[`pushes`]）。
-pub const TOOL_SHOW: &str = "interpreter.show";
-/// 只给首页：状态（设置、在听什么、最近几句、她的模型能不能用）。
+/// 只给首页：状态（设置、在听什么、最近几句、她的模型能不能用、识别能不能用）。
 pub const TOOL_HOME: &str = "interpreter.home";
 /// 只给首页：改“听哪个程序”“译成”。
 pub const TOOL_HOME_SAVE: &str = "interpreter.home.save";
@@ -93,7 +95,6 @@ fn done(result: Result<Value, String>) -> Result<ToolOutput, ToolError> {
 /// [`server`]，没人读的一路过 `idle` 自己停（测试用短的）。
 pub fn server_with(idle: Duration) -> PluginServer {
     let listening = listen::Listening::new(idle);
-    let desk = Arc::new(Mutex::new(pushes::Desk::default()));
     let with = |l: &Arc<listen::Listening>| l.clone();
     let (speaker_start, speaker_read, mic_start, mic_read, stop, status) = (
         with(&listening),
@@ -134,16 +135,6 @@ pub fn server_with(idle: Duration) -> PluginServer {
                 Ok(ToolOutput::json(out))
             }
         })
-        .tool(TOOL_SHOW, move |ctx: Context, args: Value| {
-            let desk = desk.clone();
-            async move {
-                let prefs = prefs(ctx.bridge()).await;
-                // 推送和事件 interpreter.line 都交给外壳（事件照旧报到现在在玩的游戏上：插件桥上插件不知道在玩什么）；没写程序时
-                // 外壳照她的耳朵（voice.listen）补，和以前一样
-                let directive = pushes::show(&desk, &prefs, &args, pushes::now_ms())?;
-                Ok(ToolOutput::json(directive))
-            }
-        })
         .tool(TOOL_HOME, move |ctx: Context, _args: Value| {
             let l = home.clone();
             async move { Ok(ToolOutput::json(home_status(&l, ctx.bridge()).await)) }
@@ -170,7 +161,8 @@ pub fn server_with(idle: Duration) -> PluginServer {
 }
 
 /// 首页的状态（[`TOOL_HOME`]）：在听什么（和 `interpreter.status` 一样）、设置、能选的语言、最近几句原文、她的模型能不能用
-/// （`{ready, reason?}`；问不到时 ready 是 null，页面不提）。
+/// （`{ready, reason?}`；问不到时 ready 是 null，页面不提）、开始前识别能不能用（`recognition`：`{ready, recognizer?, online?,
+/// reason?}`，地基照它的规则挑的那一个，和开始听时用的同一个；问不到时 ready 是 null，页面不提；第 4 步 6c）。
 pub async fn home_status(listening: &listen::Listening, bridge: &Bridge) -> Value {
     let mut out = listening.snapshot();
     out["prefs"] = prefs(bridge).await.to_json();
@@ -178,6 +170,15 @@ pub async fn home_status(listening: &listen::Listening, bridge: &Bridge) -> Valu
     out["recent"] = json!(listening.recent());
     out["model"] = match bridge.model_status().await {
         Ok(status) => json!({"ready": status.ready, "reason": status.reason}),
+        Err(_) => json!({"ready": null}),
+    };
+    out["recognition"] = match bridge.listen_status().await {
+        Ok(status) if status.ready => json!({
+            "ready": true,
+            "recognizer": status.recognizer,
+            "online": status.online,
+        }),
+        Ok(status) => json!({"ready": false, "reason": status.reason}),
         Err(_) => json!({"ready": null}),
     };
     out["automations"] = json!({"listen": AUTOMATION_LISTEN, "speak": AUTOMATION_SPEAK});
@@ -188,7 +189,7 @@ pub async fn home_status(listening: &listen::Listening, bridge: &Bridge) -> Valu
 async fn save(bridge: &Bridge, args: &Value) -> Result<Value, String> {
     let mut values = serde_json::Map::new();
     if let Some(app) = args.get("app").and_then(Value::as_str) {
-        values.insert("app".into(), json!(legacy::parse_apps(app)?));
+        values.insert("app".into(), json!(prefs::parse_apps(app)?));
     }
     if let Some(target) = args.get("target").and_then(Value::as_str) {
         if !TARGETS.contains(&target) {
@@ -209,7 +210,7 @@ async fn save(bridge: &Bridge, args: &Value) -> Result<Value, String> {
 /// 保存设置前的那一道（[`TOOL_SETTINGS_CHECK`]）：要存的那份里“听哪个程序”不是进程名就不存、说原因。不是保存前调的什么都不查。
 fn check_settings(values: Option<&serde_json::Map<String, Value>>) -> Result<Value, String> {
     if let Some(app) = values.and_then(|v| v.get("app")).and_then(Value::as_str) {
-        legacy::parse_apps(app)?;
+        prefs::parse_apps(app)?;
     }
     Ok(json!("能用"))
 }
@@ -261,7 +262,6 @@ mod tests {
                 TOOL_MIC_READ,
                 TOOL_STOP,
                 TOOL_STATUS,
-                TOOL_SHOW,
                 TOOL_HOME,
                 TOOL_HOME_SAVE,
                 TOOL_SETTINGS_CHECK
@@ -290,7 +290,16 @@ mod tests {
         // 首页、旧地址
         assert_eq!(manifest.pages.len(), 1);
         assert_eq!(manifest.pages[0].uri, HOME_PAGE);
-        assert_eq!(OLD_PAGES, [("ui://kotone/interpreter/home", HOME_PAGE)]);
+        assert_eq!(
+            OLD_PAGES,
+            [
+                ("ui://kotone/interpreter/home", HOME_PAGE),
+                (
+                    "ui://kotone/interpreter/lines",
+                    "ui://kotone/companion/lines"
+                )
+            ]
+        );
         // 页面的字嵌进去了（en 的翻译在页面里，`</` 不会结束 <script>）
         let html = app_html(HOME_APP);
         assert!(!html.contains(MESSAGES_SLOT));

@@ -575,8 +575,12 @@ const toolLabels: Record<string, string> = {
   "agent.followup": m.chat_tool_label_agent_followup(),
   "agent.list": m.chat_tool_label_agent_list(),
   "agent.stop": m.chat_tool_label_agent_stop(),
-  "voice.listen.start": m.chat_tool_label_voice_listen_start(),
+  // 听某个程序（第 4 步 6c：以前她自己的“开始听”并进地基的 hearing.listen_app，存下来的旧对话读的时候改成新名字）
+  "hearing.listen_app": m.chat_tool_label_hearing_listen_app(),
+  // 以前的“不听了”（第 4 步 6c 删了，现在是 hearing.listen_app 带 stop）、同传显示一句的旧工具（6c 删了）：名字留着，存下来的
+  // 旧对话里的调用照样显示中文名
   "voice.listen.stop": m.chat_tool_label_voice_listen_stop(),
+  "interpreter.show": m.chat_tool_label_interpreter_show(),
   "ask": m.chat_tool_label_ask(),
   // ADR 030：后台在电脑上做事
   "shell.run": m.chat_tool_label_shell_run(),

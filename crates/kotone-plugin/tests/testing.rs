@@ -1778,3 +1778,62 @@ async fn listening_follows_the_real_host() {
     assert_eq!(out, json!({"error": "denied"}));
     host.close().await;
 }
+
+/// 开始前识别用不用得了（`kotone/listen.status`，第 4 步 6c）：和 Kotone 一样只给内置插件（第三方回 `denied`），不用在工具调用里；
+/// 回 [`Fake::recognizer`]。识别用不了（`Fake::recognizer_missing`）时回 `ready: false` 和原因，开始听回 `unavailable`。
+#[tokio::test]
+async fn listen_status_follows_the_real_host() {
+    let with_resources = format!(
+        "{MANIFEST}\n[[resources]]\nkind = \"speaker\"\nid = \"out\"\ndescription = \"听队友\"\n"
+    );
+    let host = FakeHost::start_with(
+        server_from(&with_resources),
+        Fake {
+            builtin: true,
+            recognizer: ("deepseek-asr".into(), true),
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let out = bridge_call(&host, method::LISTEN_STATUS, json!({})).await;
+    assert_eq!(
+        out,
+        json!({"ok": {"ready": true, "recognizer": "deepseek-asr", "online": true}}),
+        "{out}"
+    );
+    host.close().await;
+    let missing = "要先下载 SenseVoice";
+    let host = FakeHost::start_with(
+        server_from(&with_resources),
+        Fake {
+            builtin: true,
+            recognizer_missing: Some(missing.into()),
+            listen_tools: vec![("probe.raw".into(), ListenSource::Speaker)],
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let out = bridge_call(&host, method::LISTEN_STATUS, json!({})).await;
+    assert_eq!(
+        out,
+        json!({"ok": {"ready": false, "online": false, "reason": missing}}),
+        "{out}"
+    );
+    let out = bridge_call(
+        &host,
+        method::LISTEN_START,
+        json!({"source": "speaker", "apps": ["Discord.exe"]}),
+    )
+    .await;
+    assert_eq!(out, json!({"error": "unavailable"}), "{out}");
+    host.close().await;
+    // 第三方
+    let host = FakeHost::start_with(server_from(&with_resources), Fake::default())
+        .await
+        .unwrap();
+    let out = bridge_call(&host, method::LISTEN_STATUS, json!({})).await;
+    assert_eq!(out, json!({"error": "denied"}), "{out}");
+    host.close().await;
+}

@@ -733,8 +733,8 @@ impl Table {
             // 玩家、伙伴、外部 Agent 写的照现在：借她那一行，要问的在设下的时候确认；程序自己按键只看游戏范围
             Caller::Automation { .. } if request.builtin => Decision::Allow,
             Caller::Automation { .. } => self.companion_row(request),
-            // 插件进程这一期没有自己的一行（ADR 065 / 067）：照现在不拦，只看范围
-            Caller::Plugin { .. } => Decision::Allow,
+            // 插件进程这一期没有自己的一行（ADR 065 / 067）：只看她那一行的“只读”模式和范围（[`Self::plugin_row`]）
+            Caller::Plugin { .. } => self.plugin_row(request),
             Caller::ExternalAgent { name, connection } => {
                 self.external_row(name, connection.as_deref(), request)
             }
@@ -762,6 +762,23 @@ impl Table {
             _ if policy.mode == Mode::AllowAll => Decision::Allow,
             _ => default_decision(request),
         }
+    }
+
+    /// 插件进程（经插件桥读“听和看”、借按键）：这一期没有自己的一行（ADR 065 / 067），按工具的规则、默认都不看；只有玩家把
+    /// 权限设成“只读”时，不是只读的（副作用不全是只读的，例如听程序的声音 `listens-to-game-audio`、听麦克风
+    /// `listens-to-microphone`）和她一样拒——第 4 步 6c：地基的“听”一个能力两个出口（伙伴、插件），只读模式下两个出口一样不让听
+    /// （ADR 058“四个出口权限判断结果一致”；以前这里一律允许，插件经桥开始听不看只读模式）。程序自己按键（[`Request::program_builtin`]，
+    /// 插件替玩家输入）照旧不看只读模式、只看游戏范围（和别的程序一样）；借的按键（`permit_input`，没有副作用标签）也不受影响。
+    fn plugin_row(&self, request: &Request) -> Decision {
+        if request.builtin {
+            return Decision::Allow;
+        }
+        if self.companion.mode == Mode::ReadOnly && !defaults::read_only(request) {
+            return Decision::Deny {
+                reason: "当前是只读模式".into(),
+            };
+        }
+        Decision::Allow
     }
 
     /// 插件带的自动化那一行（ADR 067 的两档，[`PluginAutomations`]）。表里还没有这个插件的（宿主还没登记过）按第三方、没点过

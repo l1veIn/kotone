@@ -553,6 +553,14 @@ const READ_BEFORE: &str = "/tools/companion.read_chat/";
 /// 每一格和以前一样：照旧名比。
 const MUSIC_NOW: &str = "/tools/music.player/";
 const MUSIC_BEFORE: &str = "/tools/music/";
+/// 第 4 步 6c（ADR 071 第 3 期）：她的 `voice.listen.start` 改名地基的 `hearing.listen_app`（`kotone_core::upgrade::RENAMED_TOOLS`），
+/// 每一格和以前一样（只给她、不能绑热键，副作用一样）：照旧名比（格子里写着名字的也换回旧名）。
+const LISTEN_NOW: &str = "/tools/hearing.listen_app/";
+const LISTEN_BEFORE: &str = "/tools/voice.listen.start/";
+
+/// 第 4 步 6c 删了的格子：她的 `voice.listen.stop`（并进 `hearing.listen_app` 的 `stop = true`，`REMOVED_TOOLS`）的每一格；旧的
+/// `interpreter.show` 剩下的格子（热键、程序、「自动化」页；她那两格 6b 就没了，[`moved_in_068_6b`]），ADR 071 第 3 期“删掉的”。
+const REMOVED_IN_068_6C: &[&str] = &["/tools/voice.listen.stop/", "/tools/interpreter.show/"];
 
 /// ADR 061 第 4 期有意的变化：读游戏聊天（以前的 `companion.read_chat`）自动化也能用（影响只读）——程序里不再一律拒（“结果是
 /// 别人写的字，调了也白调”），照权限表判：她那一行（默认、允许、全部允许、只读模式）允许 → 跑；先问 → 保存的自动化要确认、
@@ -926,7 +934,18 @@ fn every_caller_and_tool_decides_as_before_the_table() {
             Some(rest) => (format!("{MUSIC_BEFORE}{rest}"), value),
             None => (key, value),
         })
+        .map(|(key, value)| match key.strip_prefix(LISTEN_NOW) {
+            Some(rest) => (
+                format!("{LISTEN_BEFORE}{rest}"),
+                value.replace(kotone_core::listen_app::LISTEN_APP, "voice.listen.start"),
+            ),
+            None => (key, value),
+        })
         .collect();
+    assert!(
+        new.keys().any(|k| k.starts_with(LISTEN_BEFORE)),
+        "听某个程序在（照旧名比）"
+    );
     assert!(
         new.keys().any(|k| k.starts_with(MUSIC_BEFORE)),
         "放歌在（照旧名比）"
@@ -959,8 +978,17 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     let mut hub_removed = 0;
     let mut voice_input_removed = 0;
     let (mut show_moved, mut card_added) = (0, 0);
+    let mut removed_6c = BTreeMap::<&str, usize>::new();
     for (key, was) in &old {
         let now = new.get(key).map(String::as_str).unwrap_or("<没有了>");
+        if let Some(prefix) = REMOVED_IN_068_6C
+            .iter()
+            .find(|p| key.starts_with(*p) && !moved_in_068_6b(key))
+        {
+            assert_eq!(now, "<没有了>", "{key}：第 4 步 6c 删了");
+            *removed_6c.entry(prefix).or_default() += 1;
+            continue;
+        }
         if moved_in_068_6b(key) {
             assert_eq!(
                 now, "<没有了>",
@@ -1144,9 +1172,22 @@ fn every_caller_and_tool_decides_as_before_the_table() {
         "第 4 步 6b 的 card / interpreter.show"
     );
     assert_eq!(new["/tools/card/default/background"], "allow");
+    // 第 4 步 6c：她的“不听了”6 种权限设置 × 她、后台的事；旧的显示一句剩下的 6 种权限设置 × 8 格（热键两格、程序三格、
+    // 「自动化」页三格），都没了；改名的“听某个程序”每一格照旧（上面照旧名比过）
     assert_eq!(
-        new["/tools/interpreter.show/default/adhoc"],
-        old["/tools/interpreter.show/default/adhoc"]
+        removed_6c,
+        BTreeMap::from([
+            ("/tools/interpreter.show/", 48),
+            ("/tools/voice.listen.stop/", 12)
+        ]),
+        "第 4 步 6c 删了的格子"
+    );
+    assert!(!new
+        .keys()
+        .any(|k| k.starts_with("/tools/interpreter.show/")));
+    assert_eq!(
+        new["/tools/voice.listen.start/default/companion"],
+        old["/tools/voice.listen.start/default/companion"]
     );
     assert_eq!(new["/defaults/listens-to-microphone"], "allow");
     assert_eq!(

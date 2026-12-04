@@ -1,29 +1,23 @@
 //! 同传（第 4 步 6a，ADR 068 / 071）从老插件表搬上插件桥：她、自动化、外部 Agent、插件页在老表里看到的同传——工具、副作用标记
-//! （询问规则照它）、给谁、马上返回没有、可不可信——旧的 `interpreter.show` 和以前逐格一样（6b 起不给她），新的“听”那六个、
-//! 首页的两个照写明的；老清单的旧卡片页面、推送、事件照旧（[`Legacy`]；首页和给她的规矩 6b 换成 MCP App 首页和技能）；
-//! `interpreter.show` 经真宿主调真插件、外壳照插件写明的替它推送、报事件，结果和以前一样。6b 删了页面替玩家说一句
-//! （`interpreter.page.*`、`Host::player_says`），首页的“开始”跑自带的自动化（`automation/interpreter_tests.rs`）。
+//! （询问规则照它）、给谁、马上返回没有、可不可信——“听”那六个、首页的两个照写明的；首页和给她的规矩 6b 换成 MCP App 首页和
+//! 技能。6b 删了页面替玩家说一句（`interpreter.page.*`、`Host::player_says`），首页的“开始”跑自带的自动化
+//! （`automation/interpreter_tests.rs`）。6c（ADR 071 第 3 期“删掉的”）删了旧的显示一句的工具、“这局的同传”推送、它的事件
+//! 和外壳替它做的过渡那一层：这里锁它们都没了，旧对话里的旧卡片地址经 `OLD_PAGES` 落到她用 card 放的那一种样子。
 //!
-//! 以前在插件 crate 里（`src/lib.rs` 的 `manifest_and_tools_agree`、`messages_match_the_manifest`，`src/pushes.rs` 的
-//! `the_show_tool_pushes_reports_and_answers`、`the_push_and_the_event_are_declared` 和
-//! `the_line_is_the_translation_only_when_the_player_chose_the_bubble` 后一半）：它们要老插件契约（`kotone-plugin-api`）的清单和
-//! 宿主，插件搬上桥以后只依赖 `kotone-plugin`，所以搬到外壳这边，断言一条不少；改了的写在旁边。
+//! 以前在插件 crate 里（`src/lib.rs` 的 `manifest_and_tools_agree`、`messages_match_the_manifest`）：它们要老插件契约
+//! （`kotone-plugin-api`）的清单和宿主，插件搬上桥以后只依赖 `kotone-plugin`，所以搬到外壳这边；改了的写在旁边。
 
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 use kotone_core::catalog::Caller;
 use kotone_plugin::host::{HostConfig, PluginHost, Services};
-use kotone_plugin_api::{Observation, Playing, Push, PushForm, PushOutcome, Visibility};
+use kotone_plugin_api::{Observation, Visibility};
 use kotone_plugin_interpreter as interpreter;
 use serde_json::Map;
 
 use super::*;
 use crate::plugins::gate::{CallEnd, CallScope};
-
-fn json_of<T: serde::Serialize>(value: &T) -> Value {
-    serde_json::to_value(value).unwrap()
-}
 
 fn adapter() -> &'static Arc<dyn Plugin> {
     adapters()
@@ -53,11 +47,12 @@ fn cells(spec: &ToolSpec) -> Cells {
     )
 }
 
-/// 逐格：旧的 `interpreter.show` 和搬上桥以前 `kotone_plugin_interpreter::specs()`（`git show 7aa47084:plugins/interpreter/src/lib.rs`）
-/// 一格一格对（6b 起不给她：老表里“给模型”这一格还在——自动化、外部 Agent 照旧调得到，她的清单不给，见下面）。新的六个：给她
+/// 逐格。“听”的六个：给她
 /// （后台的事；在听什么、停也给自动化，停也给首页）、不马上返回，开始听带标记，读到的是别人 / 玩家说的话（不可信）。6b 删了页面的
 /// 三个按钮 `interpreter.page.*`（6a 以前叫 `interpreter.status / start / stop`；开始 / 停止替玩家对她说一句），换成只给首页的
-/// `interpreter.home`（状态）、`interpreter.home.save`（改设置，`writes-settings`），首页的“开始”跑自带的自动化。
+/// `interpreter.home`（状态）、`interpreter.home.save`（改设置，`writes-settings`），首页的“开始”跑自带的自动化。6c 删了旧的显示一句的
+/// `interpreter.show`（ADR 071 第 3 期“删掉的”：显示是地基的输出），以前它那一格（给模型和页面、`speaks-or-shows-text`）跟着删：
+/// 现在锁它不在老表里、谁都看不到。
 #[test]
 fn interpreter_tools_keep_their_old_cells() {
     let model = vec![Visibility::Model];
@@ -114,15 +109,6 @@ fn interpreter_tools_keep_their_old_cells() {
             false,
             vec![],
         ),
-        // 以前一样：给模型（她的后台、自动化、外部 Agent）和页面，不马上返回（主会话没有它），会在屏幕上显示字
-        (
-            "interpreter.show".into(),
-            s(&["speaks-or-shows-text"]),
-            both.clone(),
-            false,
-            false,
-            vec![],
-        ),
         // 6b：只给首页
         (
             interpreter::TOOL_HOME.into(),
@@ -144,8 +130,7 @@ fn interpreter_tools_keep_their_old_cells() {
     let now: Vec<Cells> = adapter().tools().iter().map(cells).collect();
     assert_eq!(now, expected);
     // 给谁：开始、读、停只给她（后台的事；程序本来就拿不到别人的话，自动化用每句的事件）；在听什么也给自动化；都不给外部
-    // Agent（听到的是别人、玩家自己说的话）；停也给首页；interpreter.show 6b 起不给她（技能教她用 card，两套都给她会两边都做），
-    // 自动化、外部 Agent、页面照旧；首页的只给页面
+    // Agent（听到的是别人、玩家自己说的话）；停也给首页；首页的只给页面
     let audiences = audiences();
     for tool in [
         interpreter::TOOL_SPEAKER_START,
@@ -168,13 +153,14 @@ fn interpreter_tools_keep_their_old_cells() {
             "{tool}"
         );
     }
-    for audience in [Audience::Automation, Audience::External, Audience::Page] {
-        assert!(
-            audiences.sees(interpreter::TOOL_SHOW, audience),
-            "{audience:?}"
-        );
-    }
-    assert!(!audiences.sees(interpreter::TOOL_SHOW, Audience::Companion));
+    // 6c：旧的显示一句的工具没了：给谁那张表里没有它、老表里没有（外部 Agent、自动化、热键调它得到“没有这个工具”；升级时
+    // 绑了它的热键、程序记一笔，`kotone_core::upgrade::REMOVED_TOOLS`）
+    assert!(!audiences.0.contains_key("interpreter.show"));
+    assert!(adapter()
+        .tools()
+        .iter()
+        .all(|t| t.name != "interpreter.show"));
+    assert!(kotone_core::upgrade::removed_tool("interpreter.show").is_some());
     for tool in [interpreter::TOOL_HOME, interpreter::TOOL_HOME_SAVE] {
         assert!(audiences.sees(tool, Audience::Page), "{tool}");
         assert!(!audiences.sees(tool, Audience::Companion), "{tool}");
@@ -188,28 +174,31 @@ fn interpreter_tools_keep_their_old_cells() {
     assert_eq!(enabled_by_default(interpreter::ID), Some(true));
 }
 
-/// 合成的老清单：名字、说明、默认开照新清单（和老清单一样）；旧卡片页面、推送、事件照老清单（`legacy.toml`）。以前
-/// `manifest_and_tools_agree` 查的都在：默认开、工具对得上清单。她的做法 6b 从老清单的 `[agent] rule` 并进技能
-/// （`skills/interpreter/SKILL.md`，ADR 071“一个技能”）：同样的几条（交给后台、标“玩家开的”、停下时 agent.stop、“别听了”）
-/// 改在技能里查，“用耳朵听（voice.listen.start）、每句用 interpreter.show 显示”换成新工具和 card（技能写明不要用旧的）。以前
-/// `the_push_and_the_event_are_declared` 查的推送和事件也在，事件在新清单（事件目录照它）里和老清单一样。旧首页
+/// 合成的老清单：名字、说明、默认开照新清单。以前 `manifest_and_tools_agree` 查的都在：默认开、工具对得上清单。她的做法 6b 从
+/// 老清单的 `[agent] rule` 并进技能（`skills/interpreter/SKILL.md`，ADR 071“一个技能”）：同样的几条（交给后台、标“玩家开的”、
+/// 停下时 agent.stop、“别听了”）改在技能里查，用新工具和 card（技能写明不要拿伙伴的“听某个程序”当同传）。旧首页
 /// （`ui://kotone/interpreter/home`）6b 换成 MCP App 首页，旧地址经 `OLD_PAGES` 改到新地址。
+///
+/// 6c（ADR 071 第 3 期“删掉的”：`lines` 推送、`interpreter.line` 事件和它的私有字段、`legacy.toml`）：以前这里锁老清单的旧卡片
+/// 页面、推送“这局的同传”（卡片 + 一行、默认开）和事件“同传翻好一句”（`text` / `heard` / `app`、不可信、不给外部 Agent）照旧，
+/// 还有她的设置说明里写着这条推送的开关——它们随推送、事件一起删了，改锁都没了：合成的老清单没有页面、推送、事件（事件目录、
+/// 插件页照新清单），新清单里只有“听到一句”（不可信、不给外部 Agent）；旧卡片的地址落到她用 card 放的那一种样子；她的设置说明
+/// 里写着同传、不再写推送。
 #[test]
 fn the_old_manifest_parts_carry_over() {
     let m = adapter().manifest();
-    let old = kotone_plugin_api::Manifest::parse(interpreter::LEGACY_MANIFEST).unwrap();
+    let bridge = parse(find(interpreter::ID).unwrap());
     assert_eq!(m.id, "interpreter");
-    assert_eq!((&m.name, &m.description), (&old.name, &old.description));
+    assert_eq!(
+        (&m.name, &m.description),
+        (&bridge.name, &bridge.description)
+    );
     assert!(m.enabled_by_default, "同传以前一直能用：默认开");
-    assert_eq!(json_of(&m.pages), json_of(&old.pages));
-    assert_eq!(json_of(&m.pushes), json_of(&old.pushes));
-    assert_eq!(json_of(&m.events), json_of(&old.events));
-    assert_eq!(json_of(&m.agent), json_of(&old.agent));
+    assert!(m.pages.is_empty() && m.pushes.is_empty() && m.events.is_empty());
     assert!(m.agent.rule.is_empty(), "给她的规矩并进了技能");
     m.check_tools(&adapter().tools()).unwrap();
     // 她的做法（技能）：交给后台（标“玩家开的”，ADR 062：玩家按“停下”时同传不停）、用新的听的工具、每句用 card 原地更新
-    // “这局的同传”（要弹幕时再用 danmaku）、玩家说“停止同传 / 别听了”时 agent.stop；写明不要用旧的 voice.listen.* 和
-    // interpreter.show
+    // “这局的同传”（要弹幕时再用 danmaku）、玩家说“停止同传 / 别听了”时 agent.stop；写明不要拿伙伴的“听某个程序”当同传
     let (_, skill) = interpreter::SKILLS
         .iter()
         .find(|(n, _)| *n == "interpreter")
@@ -224,109 +213,45 @@ fn the_old_manifest_parts_carry_over() {
         "agent.stop",
         "停止同传",
         "别听了",
-        "不要用 voice.listen.* 和 interpreter.show",
+        "不要用 hearing.listen_app 当同传",
     ] {
         assert!(skill.contains(word), "{word}");
     }
-    // 推送是卡片 + 一行、默认开、不要数据开关，卡片的页面在清单里
-    let spec = m
-        .push_spec(interpreter::pushes::PUSH_LINES)
-        .expect("清单里要有推送 lines");
-    assert_eq!(spec.title, interpreter::pushes::TITLE_LINES);
-    assert_eq!(spec.forms, [PushForm::Card, PushForm::Line]);
-    assert!(spec.enabled_by_default && spec.needs.is_empty() && !spec.until_done);
-    assert!(m.page(interpreter::pushes::PAGE_LINES).is_some());
+    assert!(!skill.contains("interpreter.show"), "技能里没有旧工具");
     assert!(
         m.page("ui://kotone/interpreter/home").is_none(),
         "旧首页换成 MCP App 首页"
     );
     assert_eq!(
         interpreter::OLD_PAGES,
-        [("ui://kotone/interpreter/home", interpreter::HOME_PAGE)]
+        [
+            ("ui://kotone/interpreter/home", interpreter::HOME_PAGE),
+            (
+                "ui://kotone/interpreter/lines",
+                "ui://kotone/companion/lines"
+            )
+        ]
+    );
+    assert_eq!(
+        moved_page("ui://kotone/interpreter/lines"),
+        Some("ui://kotone/companion/lines")
     );
     assert!(m.adapter.is_none());
-    // 事件：以插件 id 开头、不要数据开关、不属于哪个游戏，原话和译文只给自动化
-    let kind = interpreter::pushes::event_kind(interpreter::pushes::EVENT_LINE);
-    let entry = m
-        .events
-        .iter()
-        .find(|e| e.kind == kind)
-        .expect("清单里要有事件 line");
     assert_eq!(m.event_scope(), m.id);
-    assert!(m.games.is_empty() && entry.needs.is_empty());
-    for field in ["text", "heard", "app"] {
-        assert!(entry.data.contains_key(field), "{field}");
-    }
-    assert!(entry.untrusted && !entry.external);
-    // 新清单（事件目录、插件页照它）里的那一条和老清单的一样：名字、字段、不可信、不给外部 Agent
-    let bridge = parse(find(interpreter::ID).unwrap());
-    let now = bridge.events.iter().find(|e| e.name == kind).unwrap();
-    assert_eq!(now.label, entry.label);
-    let fields: Vec<&String> = now.schema["properties"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .collect();
-    let mut old_fields: Vec<&String> = entry.data.keys().collect();
-    old_fields.sort();
-    let mut fields = fields;
-    fields.sort();
-    assert_eq!(fields, old_fields);
-    assert!(now.untrusted && !now.external);
-    // 新的“听到一句”：不可信、不给外部 Agent
-    let heard = bridge
-        .events
-        .iter()
-        .find(|e| e.name == interpreter::EVENT_HEARD)
-        .unwrap();
+    assert!(m.games.is_empty());
+    // 新清单：只有“听到一句”（不可信、不给外部 Agent）
+    let names: Vec<&str> = bridge.events.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, [interpreter::EVENT_HEARD]);
+    let heard = &bridge.events[0];
     assert!(heard.untrusted && !heard.external);
-    // 她的设置说明里写着推送的开关（以前 `plugins::tests::every_push_switch_is_in_her_settings_guide` 照老插件表查，同传搬上桥
-    // 以后在这里查）
+    // 她的设置说明里写着同传（以前 `plugins::tests::every_push_switch_is_in_her_settings_guide` 照老插件表查），不再写它的推送
     let guide = kotone_core::config::foundation::FIELDS
         .iter()
         .find(|f| f.path == "plugins.*")
         .unwrap()
         .description;
     assert!(guide.contains(&format!("{}（{}", m.id, m.name)));
-    for push in &m.pushes {
-        assert!(guide.contains(&format!("pushes.{} {}", push.id, push.title)));
-    }
-}
-
-/// 旧卡片（外壳里的 Svelte）的文字（Paraglide；6b 从插件的 `messages/zh-CN.json`、`en.json` 挪到外壳的
-/// `messages/<语言>/interpreter.json`：插件的 `messages/en.json` 换成了首页的翻译）：名字、说明、推送、老清单的事件和清单里的
-/// 一样；每一条都有英文。以前插件 crate 的 `messages_match_the_manifest`，断言照旧（清单换成合成的老清单）。6c 随旧卡片删。
-#[test]
-fn old_page_messages_match_the_manifest() {
-    let zh: Map<String, Value> =
-        serde_json::from_str(include_str!("../../../../messages/zh-CN/interpreter.json")).unwrap();
-    let en: Map<String, Value> =
-        serde_json::from_str(include_str!("../../../../messages/en/interpreter.json")).unwrap();
-    let m = adapter().manifest();
-    assert_eq!(zh["plugin_interpreter_name"], m.name.as_str());
-    assert_eq!(zh["plugin_interpreter_description"], m.description.as_str());
-    for push in &m.pushes {
-        let id = push.id.replace('-', "_");
-        for (part, want) in [
-            ("title", &push.title),
-            ("when", &push.when),
-            ("what", &push.what),
-        ] {
-            let key = format!("plugin_interpreter_push_{id}_{part}");
-            assert_eq!(zh[&key], want.as_str(), "{key}");
-        }
-    }
-    for event in &m.events {
-        let name = event.kind.rsplit('.').next().unwrap();
-        let key = format!("plugin_interpreter_event_{name}");
-        assert_eq!(zh[&key], event.label.as_str(), "{key}");
-    }
-    // 外壳的文案文件开头都有一行格式说明（`$schema`，和同目录别的文件一样；挪过来以前插件里的那份没有），不是文案
-    for key in zh.keys().filter(|k| *k != "$schema") {
-        assert!(key.starts_with("plugin_interpreter_"), "{key}");
-        assert!(en.contains_key(key), "en 缺 {key}");
-    }
-    assert_eq!(zh["$schema"], en["$schema"]);
+    assert!(!guide.contains("pushes.lines") && !guide.contains("interpreter.show"));
 }
 
 /// 宿主给的服务：同传的设置（`plugins.interpreter.settings`）是测试给的。
@@ -361,12 +286,8 @@ async fn plugin_host(settings: Value) -> (PluginHost, tempfile::TempDir) {
     (host, home)
 }
 
-/// 一次调用的那份老宿主（`DesktopHost::for_call`）：推送、事件、她的耳朵在听什么、在玩什么是测试给的，记下来。
+/// 一次调用的那份老宿主（`DesktopHost::for_call`）：报到游戏上的事记下来（同传不该报）。
 struct Scope {
-    listening: Vec<String>,
-    playing: Option<Playing>,
-    off: bool,
-    pushes: Mutex<Vec<Push>>,
     events: Mutex<Vec<Reported>>,
 }
 
@@ -378,10 +299,6 @@ impl Scope {
     fn new(tool: &str, caller: &Caller) -> (Self, CallEnd) {
         let (_scope, end) = CallScope::open(interpreter::ID, tool, caller);
         let host = Self {
-            listening: Vec::new(),
-            playing: None,
-            off: false,
-            pushes: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
         };
         (host, end)
@@ -426,31 +343,6 @@ impl Host for Scope {
             .unwrap()
             .push((game.into(), kind.into(), data));
     }
-    fn listening(&self) -> Vec<String> {
-        self.listening.clone()
-    }
-    fn background_task_listeners(&self, name: &str) -> Option<Vec<String>> {
-        (name == "tongchuan").then(|| self.listening.clone())
-    }
-    fn playing_game(&self) -> Option<Playing> {
-        self.playing.clone()
-    }
-    fn push(&self, push: Push) -> Result<PushOutcome, String> {
-        let first = !self
-            .pushes
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|p| p.key == push.key);
-        self.pushes.lock().unwrap().push(push);
-        Ok(if self.off {
-            PushOutcome::Off
-        } else if first {
-            PushOutcome::Posted
-        } else {
-            PushOutcome::Updated
-        })
-    }
 }
 
 async fn call(
@@ -459,107 +351,26 @@ async fn call(
     tool: &str,
     args: Value,
 ) -> Result<ToolResult, String> {
-    let legacy = find(interpreter::ID).unwrap().legacy;
-    call_bridged(host, legacy.as_ref(), "同传", tool, args, scope).await
+    call_on(host, "同传", tool, args, scope).await
 }
 
-fn lol() -> Option<Playing> {
-    Some(Playing {
-        game: "lol".into(),
-        match_id: String::new(),
-    })
-}
-
-/// `interpreter.show`：推送这一句（没写程序时用正在听的那一个）、报事件（报到在玩的游戏上）、回 shown；推送关着时回
-/// shown=false 让后台改用弹幕、没有在玩的游戏不报；没有译文直接说。结果和以前一样只有给她的那份（页面、她都读 `content`）。
-/// 以前插件 crate 里 `the_show_tool_pushes_reports_and_answers`（老宿主），断言照旧；推送照老清单截字以后一整句的一行留得下
-/// （以前 `the_line_is_the_translation_only_when_the_player_chose_the_bubble` 后一半）。
+/// 6c（ADR 071 第 3 期“删掉的”）：旧的显示一句的工具没了。以前这里的 `show_pushes_reports_and_answers_like_before` 锁它经真宿主
+/// 推送“这局的同传”、报事件 `interpreter.line`、回 `shown`（外壳过渡那一层 `apply_legacy` 替它做）——推送、事件、那一层都随它删了，
+/// 改锁经真宿主调它回错（插件没有这个工具）、什么都没推、没报事件；首页照常（下一条）。
 #[tokio::test]
-async fn show_pushes_reports_and_answers_like_before() {
+async fn the_old_show_tool_is_gone_and_reports_nothing() {
     let (host, _home) = plugin_host(json!({"target": "中文"})).await;
-    // 6b 起她调不到 interpreter.show（技能教她用 card）：以前的自动化、外部 Agent 照旧调，记成自动化
     let caller = Caller::automation("player.show-line", kotone_core::catalog::Author::Player);
-    let (mut scope, _end) = Scope::new(interpreter::TOOL_SHOW, &caller);
-    scope.listening = vec!["Discord.exe".into()];
-    scope.playing = lol();
-    let out = call(
+    let (scope, _end) = Scope::new("interpreter.show", &caller);
+    assert!(call(
         &host,
         &scope,
-        interpreter::TOOL_SHOW,
-        json!({"text": " 我需要医疗包 ", "heard": "I need a medkit"}),
+        "interpreter.show",
+        json!({"text": "我需要医疗包", "heard": "I need a medkit"}),
     )
     .await
-    .unwrap();
-    assert_eq!(out.content, json!({"shown": true}));
-    assert!(out.structured_content.is_none() && out.ui.is_none());
-    let out = call(&host, &scope, interpreter::TOOL_SHOW, json!({"text": "撤"}))
-        .await
-        .unwrap();
-    assert_eq!(out.content["shown"], true);
-    let pushes = scope.pushes.lock().unwrap().clone();
-    assert_eq!(pushes.len(), 2);
-    assert_eq!(pushes[0].key, pushes[1].key, "同一局同一张");
-    assert_eq!(pushes[0].trigger, interpreter::pushes::PUSH_LINES);
-    let lines = pushes[1].card.as_ref().unwrap().data["lines"].clone();
-    assert_eq!(lines[0]["text"], "我需要医疗包");
-    assert_eq!(lines[0]["heard"], "I need a medkit");
-    assert_eq!(lines[0]["app"], "Discord.exe", "没写程序：正在听的那一个");
-    assert!(lines[1].get("heard").is_none());
-    assert_eq!(pushes[1].line.as_ref().unwrap().cells[0].text, "撤");
-    let events = scope.events.lock().unwrap().clone();
-    assert_eq!(events.len(), 2);
-    assert_eq!(events[0].0, "lol");
-    assert_eq!(events[0].1, interpreter::pushes::EVENT_LINE_KIND);
-    assert_eq!(events[0].2["text"], "我需要医疗包");
-    assert_eq!(events[0].2["app"], "Discord.exe");
-    // 宿主照老清单截字：一整句的一行留得下（搬上桥以前 `src/pushes.rs` 的
-    // `the_line_is_the_translation_only_when_the_player_chose_the_bubble` 后半：同一句长句经 interpreter.show 推出去）
-    let out = call(
-        &host,
-        &scope,
-        interpreter::TOOL_SHOW,
-        json!({"text": "他们三个人从左边绕过来了"}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(out.content["shown"], true);
-    let long = scope.pushes.lock().unwrap()[2].clone();
-    let m = adapter().manifest();
-    let spec = m.push_spec(interpreter::pushes::PUSH_LINES).unwrap();
-    let shaped = long.shaped(spec);
-    assert!(shaped.check(m).is_ok());
-    assert_eq!(
-        shaped.line.as_ref().unwrap().cells[0].text,
-        "他们三个人从左边绕过来了"
-    );
-    assert!(shaped.card.is_some());
-
-    let (mut off, _end) = Scope::new(interpreter::TOOL_SHOW, &caller);
-    off.off = true;
-    let out = call(&host, &off, interpreter::TOOL_SHOW, json!({"text": "撤"}))
-        .await
-        .unwrap();
-    assert_eq!(out.content["shown"], false);
-    assert!(out.content["note"].as_str().unwrap().contains("danmaku"));
-    assert!(
-        off.events.lock().unwrap().is_empty(),
-        "没有在玩的游戏：不报"
-    );
-    // 没在听、没写程序：不补
-    assert_eq!(
-        off.pushes.lock().unwrap()[0].card.as_ref().unwrap().data["lines"]
-            .as_array()
-            .unwrap()
-            .last()
-            .unwrap()
-            .get("app"),
-        None
-    );
-    assert!(
-        call(&host, &off, interpreter::TOOL_SHOW, json!({"text": "  "}))
-            .await
-            .is_err()
-    );
+    .is_err());
+    assert!(scope.events.lock().unwrap().is_empty(), "不报事件");
     host.stop(interpreter::ID).await;
 }
 
@@ -640,7 +451,6 @@ fn only_the_start_tools_may_open_their_own_kind_of_listening() {
         interpreter::TOOL_MIC_READ,
         interpreter::TOOL_STOP,
         interpreter::TOOL_STATUS,
-        interpreter::TOOL_SHOW,
         interpreter::TOOL_HOME,
         interpreter::TOOL_HOME_SAVE,
     ] {

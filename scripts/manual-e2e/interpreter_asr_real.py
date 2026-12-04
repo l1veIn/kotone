@@ -1,7 +1,7 @@
 """Real-machine check: the interpreter (同传, ADR 021) uses Kotone's one speech recognition (shared-resources audit §2 #7).
 
 Two isolated Kotone instances (target/interp-asr-real/, `--background`, a copy of target/debug/kotone.exe so other builds
-are not blocked), a mock AI (mock_interpreter.py: “帮我盯着队友” → agent.start → voice.listen.start kotone-speaker.exe),
+are not blocked), a mock AI (mock_interpreter.py with MOCK_BACKGROUND=hearing: “帮我盯着队友” → agent.start → hearing.listen_app kotone-speaker.exe),
 no cost, no network (the mock also answers DeepSeek's speech recognition, `/v1/tools/asr`, with a fixed sentence).
 
 A. Online-ASR player (DeepSeek ASR selected through a fake DeepSeek connection; the models directory is empty):
@@ -248,7 +248,7 @@ def stop_app(app):
 
 def start_speaker():
     """A long-lived “teammate” process: plays english.wav each time TRIGGER appears (it must exist before
-    voice.listen.start — processes started later are not recorded, ADR 021 implementation note)."""
+    hearing.listen_app — processes started later are not recorded, ADR 021 implementation note)."""
     for path in (TRIGGER, STOP):
         if os.path.exists(path):
             os.remove(path)
@@ -324,8 +324,8 @@ def start_interpreter():
     def listen_result():
         msgs = (invoke("agent_subagent_messages", {"conversationId": main_id, "name": "interpreter"}).get("ok")
                 or {}).get("messages", [])
-        return next((m for m in msgs if m.get("role") == "tool" and m.get("name") == "voice.listen.start"), None)
-    return main_id, c, wait_until(listen_result, 60, "the voice.listen.start result")
+        return next((m for m in msgs if m.get("role") == "tool" and m.get("name") == "hearing.listen_app"), None)
+    return main_id, c, wait_until(listen_result, 60, "the hearing.listen_app result")
 
 
 def heard_sentences(main_id):
@@ -378,7 +378,7 @@ def phase_online():
         open(asr_log, "w").close()
         main_id, _, result = start_interpreter()
         content = str(result.get("content", ""))
-        info(f"voice.listen.start → isError={result.get('isError')}: {content[:160]}")
+        info(f"hearing.listen_app → isError={result.get('isError')}: {content[:160]}")
         started = check("(a) online recognition ready → 同传 starts without downloading SenseVoice",
                         status and not result.get("isError") and '"online":true' in content.replace(" ", ""),
                         content[:160])
@@ -436,7 +436,7 @@ def phase_local():
         time.sleep(5)
 
         main_id, card, result = start_interpreter()
-        check("同传 started (voice.listen.start ok)", not result.get("isError"), str(result.get("content", ""))[:120])
+        check("同传 started (hearing.listen_app ok)", not result.get("isError"), str(result.get("content", ""))[:120])
         both = settled_mb(pid)
         info(f"private bytes: after 同传 starts {both:.0f} MB (+{both - core:.0f} over the core's SenseVoice)")
         check("(b) SenseVoice already loaded → 同传 does not load a second copy (< +50 MB)", both - core < 50,
@@ -539,7 +539,7 @@ def run():
     make_english()
     open(os.path.join(WORK, "requests.jsonl"), "w").close()
     mock = subprocess.Popen([sys.executable, "-X", "utf8", "-I", os.path.join(HERE, "mock_interpreter.py"),
-                             str(MOCK_PORT), WORK], env=dict(os.environ, MOCK_LISTEN_APP=SPEAKER))
+                             str(MOCK_PORT), WORK], env=dict(os.environ, MOCK_LISTEN_APP=SPEAKER, MOCK_BACKGROUND="hearing"))
     try:
         phase_online()
         phase_local()

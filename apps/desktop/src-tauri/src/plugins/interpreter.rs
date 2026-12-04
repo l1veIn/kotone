@@ -5,10 +5,20 @@
 //!   照搬，译成的语言、怎么显示恢复默认，选过别的都记一笔）。只跑一次：迁完写上版本 1；同传首页存设置时（6b 起经插件
 //!   `interpreter.home.save` → 桥的 `kotone/settings.update`，宿主照清单写版本；6b 以前旧 Svelte 页面自己写版本 1）也写版本 1，
 //!   新装的玩家在页面上存的不会被当成老设置。
-//! - 推送开关 `plugins.interpreter.pushes.lines`（“这局的同传”）不动：推送这一期照旧（ADR 071 第 3 期删推送时再处理）。
+//! - 以前的推送开关 `plugins.interpreter.pushes.lines`（“这局的同传”）：推送第 4 步 6c 删了（ADR 071 第 3 期），译文由她用地基的
+//!   输出 `card` 记进聊天里的“这局的同传”卡片（悬浮窗那一行照首页的“怎么显示”）。开关去掉；玩家关过的在“变了什么”里记一笔
+//!   （[`PUSH_OFF_NOTE`]，ADR 072：推送开关关过的记一笔）。去掉以后就没有了，所以只记一次。
 
 use kotone_core::settings::Settings;
 use kotone_plugin_interpreter::{upgrade, ID};
+
+/// 以前那条推送的 id（老清单 `[[pushes]]`）。
+const OLD_PUSH: &str = "lines";
+
+/// 玩家关过以前的推送“这局的同传”时记的一笔。
+/// 要属实：她当同传时每一句都用 card 记进聊天里的“这局的同传”卡片（选了弹幕时 `floating = false`，悬浮窗不出那一行、只出弹幕，
+/// 聊天里照样记），没有开关能让聊天里不记。
+pub(crate) const PUSH_OFF_NOTE: &str = "同传的“这局的同传”推送没有了，它的开关也去掉了：聊天里的“这局的同传”卡片现在由她记，同传时一直会记。你以前关过这条推送，悬浮窗里只想出弹幕的话，在「插件」→「同传」→「设置」把“怎么显示”改成弹幕";
 
 /// 启动时的升级（`kotone_core::upgrade::upgrade_on_start` 的那一段）：设置改了没有、给玩家的“变了什么”。
 pub(crate) fn upgrade(settings: &mut Settings) -> (bool, Vec<String>) {
@@ -16,7 +26,15 @@ pub(crate) fn upgrade(settings: &mut Settings) -> (bool, Vec<String>) {
         return (false, Vec::new());
     };
     let plan = upgrade::plan(&mut entry.settings_version, &mut entry.settings);
-    (plan.changed, plan.notes)
+    let mut changed = plan.changed;
+    let mut notes = plan.notes;
+    if let Some(on) = entry.pushes.remove(OLD_PUSH) {
+        changed = true;
+        if !on {
+            notes.push(PUSH_OFF_NOTE.into());
+        }
+    }
+    (changed, notes)
 }
 
 #[cfg(test)]
@@ -32,18 +50,20 @@ mod tests {
         settings
     }
 
-    /// 0.1 / rc 存的同传设置（版本 0）：照插件的升级换成清单第 1 版（听的程序照搬、别的恢复默认，各记一笔），开关、推送开关
-    /// 照旧；只跑一次。没有同传那一项什么都不改。
+    /// 0.1 / rc 存的同传设置（版本 0）：照插件的升级换成清单第 1 版（听的程序照搬、别的恢复默认，各记一笔），开关照旧；只跑
+    /// 一次。没有同传那一项什么都不改。6c 以前这里锁“推送开关照旧”（推送那时还在）；6c 删了推送（ADR 071 第 3 期），开关去掉、
+    /// 关过的多记一笔（ADR 072），改锁这个。
     #[test]
     fn old_interpreter_settings_become_version_one_once() {
         let mut settings = settings_with(json!({"enabled": false, "pushes": {"lines": false},
             "settings": {"app": "Discord.exe", "target": "英语", "display": "danmaku"}}));
         let (changed, notes) = upgrade(&mut settings);
         assert!(changed);
-        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert_eq!(notes.len(), 4, "{notes:?}");
+        assert_eq!(notes[3], PUSH_OFF_NOTE);
         let entry = &settings.plugins[ID];
         assert_eq!(entry.enabled, Some(false), "开关照旧");
-        assert_eq!(entry.pushes.get("lines"), Some(&false), "推送开关照旧");
+        assert!(entry.pushes.is_empty(), "推送开关去掉");
         assert_eq!(entry.settings_version, upgrade::SETTINGS_VERSION);
         assert_eq!(
             Value::Object(entry.settings.clone()),
@@ -55,6 +75,23 @@ mod tests {
         let mut fresh = Settings::default();
         assert_eq!(upgrade(&mut fresh), (false, Vec::new()));
         assert!(fresh.plugins.is_empty());
+    }
+
+    /// 6c：以前的推送开关“这局的同传”（ADR 072）——关过的去掉、记一笔“现在由她的卡片显示”；开着的去掉、不记；已经迁过设置的
+    /// （6a / 6b 的开发版本：版本 1、推送开关还在）也去掉。去掉以后再启动什么都不做（只跑一次）。
+    #[test]
+    fn the_old_push_switch_goes_and_a_switched_off_one_gets_a_note_once() {
+        let mut off = settings_with(json!({"settingsVersion": 1, "pushes": {"lines": false}}));
+        assert_eq!(upgrade(&mut off), (true, vec![PUSH_OFF_NOTE.to_string()]));
+        assert!(off.plugins[ID].pushes.is_empty());
+        assert!(PUSH_OFF_NOTE.contains("这局的同传") && PUSH_OFF_NOTE.contains("卡片"));
+        // 属实：聊天里一直会记（选了弹幕也记），弹幕只管悬浮窗那一头；不说“由她的卡片显示译文”这种好像能替代推送开关的话
+        assert!(PUSH_OFF_NOTE.contains("一直会记") && PUSH_OFF_NOTE.contains("悬浮窗里只想出弹幕"));
+        assert_eq!(upgrade(&mut off), (false, Vec::new()), "只记一次");
+        let mut on = settings_with(json!({"settingsVersion": 1, "pushes": {"lines": true}}));
+        assert_eq!(upgrade(&mut on), (true, Vec::new()));
+        assert!(on.plugins[ID].pushes.is_empty());
+        assert_eq!(upgrade(&mut on), (false, Vec::new()));
     }
 
     /// 同传首页存设置（第 4 步 6b：MCP App 首页调 `interpreter.home.save`，插件经桥 `kotone/settings.update` 存；以前是旧 Svelte 页面

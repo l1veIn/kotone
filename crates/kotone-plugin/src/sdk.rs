@@ -1525,6 +1525,12 @@ impl Bridge {
         self.call(method::LISTEN_START, params).await
     }
 
+    /// 现在开始听的话识别用得了没有（会用哪个、在不在线；用不了的原因）：开始前给玩家看。不录音、不识别。这一版只给 Kotone
+    /// 自己带的插件（别的回 [`ErrorKind::Denied`]）。
+    pub async fn listen_status(&self) -> Result<bridge::ListenStatus, BridgeError> {
+        self.call(method::LISTEN_STATUS, json!({})).await
+    }
+
     /// 不听这一路了。
     pub async fn listen_stop(&self, session: &str) -> Result<(), BridgeError> {
         self.call::<_, Value>(

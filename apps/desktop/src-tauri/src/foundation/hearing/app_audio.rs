@@ -1,4 +1,4 @@
-//! 耳朵（ADR 021）：`voice.listen.start / stop` 的桌面实现。
+//! 耳朵（ADR 021）：地基的“听某个程序”伙伴那一头（`hearing.listen_app`，第 4 步 6c 以前是她自己的一对开始听 / 不听了）的桌面实现。
 //!
 //! - 只录指定程序的声音（[`kotone_platform_windows::app_audio`]，进程回环；不是麦克风）→ Silero VAD 切句
 //!   （[`kotone_stt::transcriber::Segmenter`]）→ 每一句交给**本体的语音识别**（[`kotone_stt::listen`]：
@@ -9,7 +9,7 @@
 //!   那个本地模型时，本地语音识别没启动就先启动（和聊天页的呼叫按钮一样，两边共用一份）；另用 SenseVoice 时
 //!   （玩家用 X-ASR 之类）只加载 SenseVoice，不去启动玩家那个。用在线识别时每句上传给识别服务商、照常记进用量（按句计费）；
 //! - 监听归会话所有（ADR 022）：会话结束（`session.stop`、出错、Kotone 退出）时由代码停掉，
-//!   不靠模型记得调 `voice.listen.stop`；停止热键与语音“停下”结束全部子会话，监听一起停；
+//!   不靠模型记得调 `hearing.listen_app {stop = true}`；停止热键与语音“停下”结束全部子会话，监听一起停；
 //! - 只在内存里处理，不存音频；有人在听时气泡显示“正在听队友”。
 //!
 //! 2026-11-25 以前这里自己建了一个固定的 SenseVoice（共享资源评估第二节第 7 条）：用在线识别的人也得下载、
@@ -23,7 +23,8 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 /// 本地语音识别停了，用本地模型的同传跟着停时，交给那段对话的话。
-const STOPPED_WITH_LOCAL: &str = "（本地语音识别停了，同传的监听也一起停了。要接着听，先启动本地语音识别（或者让玩家点同传页面上的“开始”），再 voice.listen.start。）";
+const STOPPED_WITH_LOCAL: &str =
+    "（本地语音识别停了，你开的“听某个程序”也停了。本地识别重新加载后再调 hearing.listen_app。）";
 
 struct Listener {
     app_name: String,
@@ -93,7 +94,7 @@ pub(super) fn listen_model(app: &AppHandle) -> Result<kotone_stt::listen::Listen
     Ok(model)
 }
 
-/// `voice.listen.start`：`owner` 是调用它的会话。同一个会话再调用会先停掉旧的。
+/// `hearing.listen_app`（伙伴开始听）：`owner` 是调用它的会话。同一个会话再调用会先停掉旧的。
 /// `languages` 参数收下但不用：识别自动判语种（见 `kotone-agent` 里这个工具的说明）。
 pub fn start(app: &AppHandle, owner: &str, arguments: &Value) -> Result<Value, String> {
     let app_name = match arguments.get("app").and_then(Value::as_str).map(str::trim) {
@@ -294,7 +295,7 @@ fn start_listener(
     }))
 }
 
-/// 开这个监听的是谁（识别费用记给它，ADR 067）：`voice.listen.start` 只有她调，后台的事开的算“伙伴 · 后台的事”，别的算
+/// 开这个监听的是谁（识别费用记给它，ADR 067）：`hearing.listen_app` 伙伴这一头只有她调，后台的事开的算“伙伴 · 后台的事”，别的算
 /// 伙伴自己（监听一直开着，后面每一句都不属于开它的那一轮）。
 #[cfg(feature = "vad-silero")]
 fn listener_source(app: &AppHandle, owner: &str) -> kotone_core::catalog::Caller {

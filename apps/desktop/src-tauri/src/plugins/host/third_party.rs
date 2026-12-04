@@ -1136,14 +1136,17 @@ mod tests {
     }
 
     /// ADR 057：已经在玩家 `mcp.json` 里、正好叫 `user` / `model` 的第三方插件照旧读得进来、插件列表里看得到（只给工具）；
-    /// 只是新加的不能再叫这个。`voice` 原来就挡着（本体有 `voice.*` 工具）。
+    /// 只是新加的不能再叫这个。和本体工具的前缀撞了的照旧挡着（`hearing`：地基的 `hearing.*`）。行为变了的一格：以前 `voice`（她的
+    /// `voice.listen.*`）也挡着，第 4 步 6c 那一对并成地基的 `hearing.listen_app`，本体不再有 `voice.*` 工具，叫 `voice` 的第三方
+    /// 插件现在读得进来。
     #[test]
     fn an_existing_plugin_named_like_a_body_event_scope_still_loads() {
         let file = McpFile::parse(
             r#"{"mcpServers": {
                 "model": {"url": "https://model.example.com/mcp"},
                 "user": {"command": "npx", "args": ["-y", "user-mcp"]},
-                "voice": {"url": "https://voice.example.com/mcp"}
+                "voice": {"url": "https://voice.example.com/mcp"},
+                "hearing": {"url": "https://hearing.example.com/mcp"}
             }}"#,
         )
         .unwrap();
@@ -1153,13 +1156,15 @@ mod tests {
                 .iter()
                 .map(|(id, _)| id.as_str())
                 .collect::<Vec<_>>(),
-            ["model", "user"]
+            ["model", "user", "voice"],
+            "voice 现在读得进来（本体没有 voice.* 工具了）"
         );
         assert_eq!(
             problems.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
-            ["voice"],
-            "voice 在 ADR 057 以前就是本体工具的前缀"
+            ["hearing"],
+            "hearing 是本体工具的前缀"
         );
+        assert!(check_existing_id("voice").is_ok());
         for id in ["model", "user"] {
             assert!(check_existing_id(id).is_ok(), "{id}");
             assert!(check_new_id(id).unwrap_err().contains("事件"), "{id}");

@@ -8,7 +8,6 @@
   "停止听": "Stop listening",
   "在听什么": "What is being listened to",
   "同传听到一句": "The interpreter heard a sentence",
-  "同传翻好一句": "The interpreter translated a sentence",
   "听某几个程序（游戏、语音软件）的声音，一句一句识别出原文": "Listens to a few programs (games, voice apps) and recognizes what is said, sentence by sentence",
   "听玩家的麦克风，一句一句识别出原文（玩家按着呼叫键、说话键时让给它们）": "Listens to your microphone and recognizes what you say, sentence by sentence (it steps aside while you hold the call or talk key)",
   "听哪个程序": "Program to listen to",
@@ -80,5 +79,8 @@
   "没叫上她：{error}": "Couldn't ask her: {error}",
   "停了 {count} 路": "Stopped {count}",
   "用你在「设置 → 模型」里选的语音识别：听得懂外语就用它，否则用本地的 SenseVoice（要先下载）。开不起来时去那里换。": "Uses the speech recognition you chose in Settings → Models if it understands foreign languages, otherwise SenseVoice on this PC (download it first). If listening won't start, change it there.",
-  "去「设置 → 模型」换识别": "Change recognition in Settings → Models"
+  "去「设置 → 模型」换识别": "Change recognition in Settings → Models",
+  "识别现在用不了：点“开始”她也听不到队友说的话。": "Speech recognition can't be used right now: if you press Start she won't hear what teammates say.",
+  "开始以后用的识别：{name} · 在线 · 每句上传计费": "Recognition after you start: {name} · online · each sentence is uploaded and billed",
+  "开始以后用的识别：{name} · 本地": "Recognition after you start: {name} · on this PC"
 }

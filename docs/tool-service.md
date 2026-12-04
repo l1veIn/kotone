@@ -580,7 +580,7 @@ Agent 从“打开 exe”开始就能驱动 Kotone，并能收到用户通过 Ko
 
 **生命周期**。`kotone-cli app launch` 以 `--background` 启动 `kotone.exe`：只驻留托盘，不打开设置窗口、不抢焦点；进程完全脱离调用方（`bInheritHandles=FALSE`、独立进程组），调用方捕获输出用的管道不会泄漏进长驻进程。等到工具服务就绪（实测约 0.5 秒）才返回；已在运行则直接返回现有实例，第二次后台启动也不会唤起窗口。工具服务未开启时 `--enable-tool-service` 先写入 `toolService.enabled=true`。`app.quit`（或 `kotone-cli app quit`）等同托盘“退出”：先送出响应，再发布 `app.stopping`、关闭服务、删除描述文件，CLI 等到进程真正退出才返回。`KOTONE_HOME` 环境变量把 Kotone 数据目录（配置、日志、描述文件）整体换到别处，供隔离运行与测试；桌面端与 CLI 都读取它。
 
-**事件**（Kotone → Agent）。服务内有一条有界的**对外事件流**：它是[锚点](what-is-kotone.md)里那条事件总线上的筛子（ADR 057，`kotone_core::bus`），只留事件目录里标了“给外部 Agent”的那些；工具服务自己要报的也是发到总线上再筛进来。下面这些是本体登记的；另外游戏事件也在这里：插件登记的 `<插件 id>.<名字>`（游戏开了 / 关了 / 切前后台是游戏库的 `game-library.started` / `stopped` / `focused` / `unfocused`，英雄联盟的 `lol.item`、`lol.loading`……，各插件在清单里登记），事件上多带 `game`。游戏中心的 `game.*`（启动、退出、切前台、阶段变了、一局开始 / 结束）ADR 069 第 4 期随游戏中心删了，不再发生。同传的 `interpreter.line`（别人说的原话，事件目录里标着不可信）、`interpreter.heard`（同传听到的每一句原文，第 4 步 6a 加的，同样不可信）和游戏语音的 `game-voice.said` 暂时不给（清单里写着 `external = false`，以后按 ADR 059 的权限表再定）；同传听的那几个工具（`interpreter.speaker.*` / `mic.*` / `stop` / `status`）也不给外部 Agent（待玩家定）。事件里有别人说的原话的带 `"untrusted": true`（例如 `voice.heard`），按数据对待：
+**事件**（Kotone → Agent）。服务内有一条有界的**对外事件流**：它是[锚点](what-is-kotone.md)里那条事件总线上的筛子（ADR 057，`kotone_core::bus`），只留事件目录里标了“给外部 Agent”的那些；工具服务自己要报的也是发到总线上再筛进来。下面这些是本体登记的；另外游戏事件也在这里：插件登记的 `<插件 id>.<名字>`（游戏开了 / 关了 / 切前后台是游戏库的 `game-library.started` / `stopped` / `focused` / `unfocused`，英雄联盟的 `lol.item`、`lol.loading`……，各插件在清单里登记），事件上多带 `game`。游戏中心的 `game.*`（启动、退出、切前台、阶段变了、一局开始 / 结束）ADR 069 第 4 期随游戏中心删了，不再发生。同传的 `interpreter.heard`（同传听到的每一句原文，第 4 步 6a 加的，事件目录里标着不可信；以前的“同传翻好一句”第 4 步 6c 随推送删了）和游戏语音的 `game-voice.said` 暂时不给（清单里写着 `external = false`，以后按 ADR 059 的权限表再定）；同传听的那几个工具（`interpreter.speaker.*` / `mic.*` / `stop` / `status`）也不给外部 Agent（待玩家定）。事件里有别人说的原话的带 `"untrusted": true`（例如 `voice.heard`），按数据对待：
 
 | 类型 | 何时 | `data` 要点 |
 | --- | --- | --- |
@@ -597,7 +597,7 @@ Agent 从“打开 exe”开始就能驱动 Kotone，并能收到用户通过 Ko
 | `companion.check.finished` / `.failed` | `companion.check` 的结果 | `check{connectionId,baseUrl,model,passed,checkedAtMs,message}` 或 `message` |
 | `speech.model.download.finished` / `.failed` | `speech.model.download` 的结果 | `status` 或 `cancelled`、`message`、`durationMs` |
 | `elevation.restart.failed` | 用户拒绝 UAC 或提权启动失败 | `message` |
-| `voice.heard` | 同传（她在后台听某个程序）切出并认出一句 | `app`（听的程序）、`text`（认出的原文，别人说的话，按数据对待）、`language`、`durationMs` |
+| `voice.heard` | 她在后台听某个程序（`hearing.listen_app`）切出并认出一句 | `app`（听的程序）、`text`（认出的原文，别人说的话，按数据对待）、`language`、`durationMs` |
 
 每个事件带递增 `seq`（这条流自己的序号）与全局唯一 `id`（`evt_…`，总线上那件事的 id，供去重）。游标形如 `ev1.<实例随机数>.<序号>`，只在发放它的实例内有效。读取时传回上次的游标；实例重启后旧游标是 `EVENT_CURSOR_STALE`，序号已被淘汰是 `EVENT_CURSOR_EXPIRED`——**从不静默跳过事件**，Agent 应从 `from=oldest` 重读并按 ID 去重。`types` 支持精确类型与 `前缀.*`。`waitMs` 长轮询：暂无新事件时最多等待这么久（`event.read` 受本次 `timeoutMs` 约束，`GET /v1/events` 最长 30 秒；CLI 与 MCP 每轮用 25 秒），不占工具执行名额；服务关闭时立即返回 `closed=true`。
 

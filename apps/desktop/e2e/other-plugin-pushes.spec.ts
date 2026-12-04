@@ -10,8 +10,8 @@ import { screenshot } from "./screenshot.cjs";
 //   MCP App app/cards/said.html；以前对话里旧地址 ui://kotone/game-voice/said 的卡片照插件给的旧地址表显示成它）；
 // - 网易云音乐“登录过期”：卡片上的“登录网易云音乐”调 music.login_start（不打开右侧栏），登好了原地变成“已登录”（第 4 步 4b 起卡片是
 //   插件自己的 MCP App app/cards/login.html；以前对话里旧地址 ui://kotone/music/login 的卡片照插件给的旧地址表显示成它）；
-// - 同传的插件页「设置 → 推送」列出自己的那一条；游戏语音、网易云音乐的那一条成了自带的自动化（第 4 步 3b、4a），列在「设置」的
-//   “这个插件带的自动化”里。
+// - 同传的推送第 4 步 6c 删了，插件页「设置」里没有它那一行；游戏语音、网易云音乐的那一条成了自带的自动化（第 4 步 3b、4a），列在
+//   「设置」的“这个插件带的自动化”里。
 // 聊天那一段用 @tauri-apps/api/mocks 模拟 agent_* 命令和 kotone://push 事件（照 push.spec.ts），不接任何 AI；插件的命令交给
 // 浏览器预览的 pluginsMock，只有 music.login_start 由这里回答并记下来。合并规则、key、事件由各插件的 Rust 测试管。
 
@@ -129,44 +129,38 @@ async function openChat(page: Page) {
 
 const pushAt = (page: Page, key: string) => page.locator(`[data-testid="push-item"][data-key="${key}"]`);
 
-test("the interpreter push is one card per game with the translation and what was heard, updated in place line by line", async ({ page }) => {
+// 第 4 步 6c（ADR 071 第 3 期“删掉的”）：同传的推送“这局的同传”和它的卡片（外壳里的 LinesCard，ui://kotone/interpreter/lines）删了，
+// 旧对话里存着的那几张照同传插件的旧地址表（oldPages）落到 Kotone 自己画的一行一行的卡片（ui://kotone/companion/lines，CardLines）：
+// 来源、标题、推送的一行照存的，每行是译文，照以前的样子：头上“2 句 · 译成中文”，原话一行小字“原话（程序）：…”（没写程序的
+// “原话：…”）。以前这里还测“又翻好一句原地更新”——推送删了，旧卡片不会再更新（她现在的卡片原地更新在下一条测，头上照旧是“共 N 条”）。
+test("an old interpreter push card in a stored conversation still shows its lines through the rows card", async ({ page }) => {
   await openChat(page);
   const item = pushAt(page, LINES_KEY);
   await expect(item.getByTestId("push-from")).toContainText("同传 推送");
   await expect(item.getByTestId("push-title")).toHaveText("这局的同传");
-  // 推送的一行就是最新的那句译文（悬浮窗的气泡里显示的也是它）
+  // 推送的一行照存的（当时最新的那句译文）
   await expect(item.getByTestId("push-cell")).toHaveText("我需要医疗包");
-  const card = item.getByTestId("interpreter-lines-card");
-  await expect(card.getByTestId("interpreter-lines-summary")).toHaveText("2 句 · 译成中文");
-  const rows = card.getByTestId("interpreter-line");
+  const plugin = item.getByTestId("plugin-card");
+  await expect(plugin).toHaveAttribute("data-uri", "ui://kotone/companion/lines");
+  await expect(plugin.getByTestId("plugin-card-title")).toHaveText("这局的同传");
+  const card = item.getByTestId("card-lines");
+  await expect(card.getByTestId("card-lines-count")).toHaveText("2 句 · 译成中文");
+  await expect(card.getByTestId("card-lines-count")).toHaveAttribute("data-old", "true");
+  const rows = card.getByTestId("card-line");
   await expect(rows).toHaveCount(2);
-  await expect(rows.nth(0).getByTestId("interpreter-line-text")).toHaveText("敌人在红房子后面");
-  await expect(rows.nth(0).getByTestId("interpreter-line-heard")).toHaveText("原话（TslGame.exe）：Enemy behind the red house");
-  await expect(rows.nth(1).getByTestId("interpreter-line-heard")).toHaveText("原话：I need a medkit");
+  await expect(rows.nth(0).getByTestId("card-line-text")).toHaveText("敌人在红房子后面");
+  await expect(rows.nth(0).getByTestId("card-line-detail")).toHaveText("原话（TslGame.exe）：Enemy behind the red house");
+  await expect(rows.nth(1).getByTestId("card-line-text")).toHaveText("我需要医疗包");
+  await expect(rows.nth(1).getByTestId("card-line-detail")).toHaveText("原话：I need a medkit");
+  await expect(item.getByTestId("interpreter-lines-card")).toHaveCount(0);
   await item.scrollIntoViewIfNeeded();
-  await screenshot(page, { path: shot("interpreter-lines-card") });
-
-  // 又翻好一句：同一个 key 原地更新，还是一张，多了一行，推送的一行换成这一句
-  await page.evaluate(async (LINES_KEY) => {
-    const t = window.otherPushTest;
-    const message = structuredClone(t.notices.lines);
-    const push = message.push as { card: { structuredContent: { total: number; lines: unknown[] } }; line: { cells: { text: string }[] } };
-    push.card.structuredContent.total = 3;
-    push.card.structuredContent.lines.push({ text: "他们从左边绕过来了", heard: "They're flanking left", atMs: message.atMs + 60_000 }); // i18n-ignore
-    push.line = { cells: [{ text: "他们从左边绕过来了" }] }; // i18n-ignore
-    await t.push({ kind: "updated", conversationId: "c1", plugin: "interpreter", trigger: "lines", key: LINES_KEY, held: false, alert: false, message });
-  }, LINES_KEY);
-  await expect(pushAt(page, LINES_KEY)).toHaveCount(1);
-  await expect(rows).toHaveCount(3);
-  await expect(rows.nth(2).getByTestId("interpreter-line-text")).toHaveText("他们从左边绕过来了");
-  await expect(card.getByTestId("interpreter-lines-summary")).toHaveText("3 句 · 译成中文");
-  await expect(item.getByTestId("push-cell")).toHaveText("他们从左边绕过来了");
+  await screenshot(page, { path: shot("interpreter-old-lines-card") });
 
   // 卡片本身点了在右侧栏打开（同一个组件）
   await item.getByTestId("plugin-card-open").click();
   const sidebar = page.getByTestId("right-sidebar");
-  await expect(sidebar.getByTestId("sidebar-plugin-page")).toHaveAttribute("data-uri", "ui://kotone/interpreter/lines");
-  await expect(sidebar.getByTestId("interpreter-line")).toHaveCount(3);
+  await expect(sidebar.getByTestId("sidebar-plugin-page")).toHaveAttribute("data-uri", "ui://kotone/companion/lines");
+  await expect(sidebar.getByTestId("card-line")).toHaveCount(2);
 });
 
 // 第 4 步 6b（ADR 071）：她的后台的事用地基的输出 `card` 放的卡片（当同传时每翻好一句 `card {key: "interpreter.match", summary,
@@ -211,6 +205,7 @@ test("her background task's card says it is from 她 (recorded as companion) and
   await expect(plugin.getByTestId("plugin-card-title")).toHaveText("这局的同传");
   const card = item.getByTestId("card-lines");
   await expect(card.getByTestId("card-lines-count")).toHaveText("共 2 条");
+  await expect(card.getByTestId("card-lines-count")).toHaveAttribute("data-old", "false");
   const rows = card.getByTestId("card-line");
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(0).getByTestId("card-line-text")).toHaveText("敌人在红房子后面");
@@ -354,16 +349,13 @@ test("each plugin page lists its push in its settings, on by default", async ({ 
   await expect(needed.getByTestId("plugin-automation-name")).toHaveText(NEEDED_NAME);
   expect(NEEDED_NAME).toBe("要登录提醒");
   await expect(needed).toHaveAttribute("data-enabled", "true");
-  for (const [plugin, id, title, forms] of [
-    ["interpreter", "lines", "这局的同传", ["卡片", "一行"]],
-  ] as [string, string, string, string[]][]) {
-    await page.getByTestId("settings-nav-plugins").click();
-    await page.getByTestId(`plugins-card-${plugin}-open`).click();
-    await page.getByTestId("plugin-settings-button").click();
-    const row = page.getByTestId(`plugin-${plugin}-push-${id}-row`);
-    await expect(row).toContainText(title);
-    await expect(row.getByTestId("plugin-push-form")).toHaveText(forms);
-    await expect(page.getByTestId(`plugin-${plugin}-push-${id}`)).toBeChecked();
-    if (plugin === "interpreter") await screenshot(page, { path: shot("interpreter-pushes-setting") });
-  }
+  // 同传：推送“这局的同传”第 4 步 6c 删了（ADR 071 第 3 期，译文由她用 card 放进同一个名字的卡片），设置里没有它那一行了（以前这里
+  // 查它列着、默认开）
+  await page.getByTestId("settings-nav-plugins").click();
+  await page.getByTestId("plugins-card-interpreter-open").click();
+  await page.getByTestId("plugin-settings-button").click();
+  await expect(page.getByTestId("plugin-settings-button")).toBeVisible();
+  await expect(page.getByTestId("plugin-interpreter-push-lines-row")).toHaveCount(0);
+  await expect(page.getByTestId("plugin-interpreter-push-lines")).toHaveCount(0);
+  await screenshot(page, { path: shot("interpreter-pushes-setting") });
 });

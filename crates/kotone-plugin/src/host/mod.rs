@@ -434,7 +434,8 @@ pub trait Services: Send + Sync + 'static {
         let _ = plugin;
         true
     }
-    /// 权限表让不让这个插件做这件只读的事（读“听和看”：`screen.ocr`、`ocr.local`）。不让的返回原因。
+    /// 权限表让不让这个插件读这样“听和看”（`screen.ocr`、`ocr.local`；地基的“听” `hearing.listen_app` / `hearing.listen_mic`：
+    /// Kotone 照能力目录那一条的副作用、影响分级判，只读模式下不让）。不让的返回原因。
     fn permit_read(&self, plugin: &str, capability: &str) -> Result<(), String> {
         let _ = (plugin, capability);
         Ok(())
@@ -618,6 +619,12 @@ pub trait Services: Send + Sync + 'static {
     /// 停掉这一路（插件自己停的、插件停了崩了宿主替它停的）。停了以后不再调它的 `sink`。没有这一路什么都不做。
     fn listen_stop(&self, plugin: &str, session: &str) {
         let _ = (plugin, session);
+    }
+    /// 现在开始听的话用哪个识别、在不在线（`kotone/listen.status`，开始前给玩家看）：照 [`Self::listen_start`] 同一条规则挑；
+    /// 用不了回给玩家看的原因（去哪儿下载、填 Key）。要快：不录音、不加载模型、不发请求。
+    fn listen_status(&self, plugin: &str) -> Result<(String, bool), String> {
+        let _ = plugin;
+        Err("这里不会听".into())
     }
     /// 用当前角色的声音合成（单声道 PCM、采样率）。只有入口回调里会调到（`game_voice.say` 的方法）。
     fn synthesize(&self, plugin: &str, text: &str) -> BoxFuture<Result<(Vec<f32>, u32), String>> {

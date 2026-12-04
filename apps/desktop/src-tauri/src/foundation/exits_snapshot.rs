@@ -26,6 +26,7 @@
 //! [`restore_removed_069_4`]）。
 //! 第 4 步 6a：同传搬上插件桥，她多了“听”的六个，页面的三个按钮改名、只给页面（[`as_before_068_6a`]）。
 //! 第 4 步 6b：她的后台多了地基的 `card`，她的清单里没有 `interpreter.show` 了，页面的按钮换成首页的两个（[`as_before_068_6b`]）。
+//! 第 4 步 6c：删了 `interpreter.show`，她的一对“耳朵”工具并成地基的 `hearing.listen_app`（[`as_before_068_6c`]）。
 //! 快照只在登记前生成过一次，不重新生成：出口以后再变，就在这里写明变了什么。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -864,10 +865,10 @@ fn as_before_068_6a(mut current: Value, before: &Value) -> Value {
         .collect();
     assert_eq!(
         ours,
-        [interpreter::TOOL_SHOW],
+        ["interpreter.show"],
         "外部 Agent 只有 interpreter.show"
     );
-    let at = position(external, interpreter::TOOL_SHOW);
+    let at = position(external, "interpreter.show");
     for (offset, name) in OLD_PAGE.iter().enumerate() {
         let mut old =
             before["external"][position(before["external"].as_array().unwrap(), name)].clone();
@@ -888,7 +889,7 @@ fn as_before_068_6a(mut current: Value, before: &Value) -> Value {
         .keys()
         .filter(|n| n.starts_with("interpreter."))
         .collect();
-    assert_eq!(ours, [interpreter::TOOL_SHOW]);
+    assert_eq!(ours, ["interpreter.show"]);
     for name in OLD_PAGE {
         let old = before["automation"][name].clone();
         assert!(
@@ -896,6 +897,80 @@ fn as_before_068_6a(mut current: Value, before: &Value) -> Value {
             "{name}：以前程序里也调不了"
         );
         programs.insert(name.into(), old);
+    }
+    current
+}
+
+/// 第 4 步 6c（ADR 071 第 3 期）有意的变化：
+/// - 旧的显示一句的 `interpreter.show` 删了（“删掉的”：显示是地基的输出）：外部 Agent 的列表、程序里都没有了（她的清单 6b 起就
+///   没有）。先查哪儿都没有，再照快照放回去（外部 Agent 列表的最后、程序里能调）。
+/// - 她的 `voice.listen.start` / `voice.listen.stop` 并成地基的 `hearing.listen_app`（`kotone_core::upgrade::RENAMED_TOOLS` /
+///   `REMOVED_TOOLS`）：一样只给后台的事、不能绑热键、副作用 `listens-to-game-audio`、「游戏」组，参数多了 `stop`；程序里一样调不了
+///   （“只在和她的对话里用”）；外部 Agent 一样没有。`hearing.listen_mic` 只给插件，哪个出口都不列。先查是这个样子，再照快照放回
+///   以前的两个（她的清单里 `agent.stop` 后面）。
+fn as_before_068_6c(mut current: Value, before: &Value) -> Value {
+    let show = "interpreter.show";
+    let app = kotone_core::listen_app::LISTEN_APP;
+    let old_listen = ["voice.listen.start", "voice.listen.stop"];
+    for exit in ["companion", "external"] {
+        let list = current[exit].as_array().unwrap();
+        assert!(
+            list.iter().all(|t| t["name"] != show),
+            "{exit}：{show} 删了"
+        );
+        assert!(
+            list.iter()
+                .all(|t| t["name"] != kotone_core::listen_app::LISTEN_MIC),
+            "{exit}：听麦克风只给插件"
+        );
+        for name in old_listen {
+            assert!(list.iter().all(|t| t["name"] != name), "{exit}：{name}");
+        }
+    }
+    let external = current["external"].as_array_mut().unwrap();
+    assert!(
+        external.iter().all(|t| t["name"] != app),
+        "外部 Agent 没有 {app}"
+    );
+    let mut old =
+        before["external"][position(before["external"].as_array().unwrap(), show)].clone();
+    let labels: Vec<&str> = old["sideEffects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    old["effect"] = json!(kotone_core::catalog::effect_of(&labels).as_str());
+    external.push(old);
+    let her = current["companion"].as_array_mut().unwrap();
+    let entry = her.remove(position(her, app));
+    assert_eq!(entry["main"], false, "{app}：不进主会话");
+    assert_eq!(entry["background"], true, "{app}：后台的事拿");
+    assert_eq!(entry["bindable"], false, "{app}");
+    assert_eq!(entry["group"], "game", "{app}");
+    assert_eq!(entry["sideEffects"], json!(["listens-to-game-audio"]));
+    assert!(entry["parameters"]["properties"]["stop"].is_object());
+    let old = before["companion"].as_array().unwrap();
+    let at = position(her, "agent.stop") + 1;
+    for (offset, name) in old_listen.iter().enumerate() {
+        her.insert(at + offset, old[position(old, name)].clone());
+    }
+    let programs = current["automation"].as_object_mut().unwrap();
+    assert!(!programs.contains_key(show), "程序里没有 {show}");
+    let blocked = |name: &str| {
+        let why = json!(format!(
+            "Blocked({:?})",
+            format!("{name} 只在和她的对话里用，程序里调不了")
+        ));
+        json!({"saved": why, "adhoc": why})
+    };
+    // 在列表里（能绑的工具目录里有它），程序里调不了
+    let now = programs
+        .remove(app)
+        .unwrap_or_else(|| panic!("程序那一栏列着 {app}"));
+    assert_eq!(now, blocked(app));
+    for name in old_listen.into_iter().chain([show]) {
+        programs.insert(name.into(), before["automation"][name].clone());
     }
     current
 }
@@ -925,11 +1000,11 @@ fn as_before_068_6b(mut current: Value, before: &Value) -> Value {
     );
     let her = current["companion"].as_array_mut().unwrap();
     assert!(
-        her.iter().all(|t| t["name"] != interpreter::TOOL_SHOW),
+        her.iter().all(|t| t["name"] != "interpreter.show"),
         "她的清单里没有 interpreter.show 了"
     );
     let old = before["companion"].as_array().unwrap();
-    let show = old[position(old, interpreter::TOOL_SHOW)].clone();
+    let show = old[position(old, "interpreter.show")].clone();
     let at = position(her, interpreter::TOOL_STATUS) + 1;
     her.insert(at, show);
     for exit in ["companion", "external"] {
@@ -1781,7 +1856,10 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
     let current = as_before_068_4a(
-        as_before_068_6a(as_before_068_6b(current, &before), &before),
+        as_before_068_6a(
+            as_before_068_6b(as_before_068_6c(current, &before), &before),
+            &before,
+        ),
         &before,
     );
     let current =
@@ -2003,7 +2081,14 @@ fn every_capability_has_an_effect_from_the_table() {
     // 往高归的（UNSURE）：程序能发到游戏聊天、叫她、调任意工具；命令能联网花钱；在线识别上传计费
     assert_eq!(effect("automation.run"), Effect::External);
     assert_eq!(effect("shell.run"), Effect::External);
-    assert_eq!(effect("voice.listen.start"), Effect::External);
+    assert_eq!(
+        effect(kotone_core::listen_app::LISTEN_APP),
+        Effect::External
+    );
+    assert_eq!(
+        effect(kotone_core::listen_app::LISTEN_MIC),
+        Effect::External
+    );
     assert_eq!(effect("game_chat.send"), Effect::External);
     assert_eq!(effect("web.search"), Effect::External);
     assert_eq!(effect("companion.check"), Effect::External);
@@ -2490,6 +2575,14 @@ fn frontend_tool_tables_name_real_tools() {
         (
             "music",
             "网易云音乐的，ADR 068 第 4 步 4a 改名 music.player（新名字的显示名在插件清单里）",
+        ),
+        (
+            "voice.listen.stop",
+            "她的“不听了”，第 4 步 6c 并进地基的 hearing.listen_app（stop = true），旧对话里的调用还显示",
+        ),
+        (
+            "interpreter.show",
+            "同传旧的显示一句，第 4 步 6c 删了（ADR 071 第 3 期，显示是地基的输出），旧对话里的调用还显示",
         ),
     ];
     let known = known_tool_names();

@@ -111,7 +111,7 @@ test("interpreter is a plugin: on by default, set the program and language on it
   await expect(app.getByTestId("interpreter-note")).toContainText("记在「用量」的“同传”名下");
   await useDeepSeekAsr(page);
 
-  // 听哪个程序只能写进程名（第 4 步 6b 审查，interpreter.home.save 照 src/legacy.rs 的 parse_apps 拒）：写成“Discord”没存上，页面说原因、
+  // 听哪个程序只能写进程名（第 4 步 6b 审查，interpreter.home.save 照 src/prefs.rs 的 parse_apps 拒）：写成“Discord”没存上，页面说原因、
   // 输入框标红，不悄悄丢；这时点“开始”也不跑（不然她会照旧的设置去听）
   await app.getByTestId("interpreter-app").fill("Discord");
   await app.getByTestId("interpreter-app").press("Enter");
@@ -261,6 +261,15 @@ test("the page says which recognition interpreting uses: with SenseVoice not dow
   const app = await appFrame(page);
   const listening = app.getByTestId("interpreter-listening");
   await expect(app.getByTestId("interpreter-sessions-box")).toContainText("SenseVoice");
+  // 第 4 步 6c：开始以前就写明识别现在用不了（地基照开始听时同一条规则挑：X-ASR 听不懂外语、SenseVoice 没下载），给去处；
+  // “开始”照旧能点（待玩家定要不要拦）
+  const recognition = app.getByTestId("interpreter-recognition");
+  await expect(recognition).toHaveAttribute("data-ready", "false");
+  await expect(recognition).toContainText("识别现在用不了");
+  await expect(app.getByTestId("interpreter-recognition-reason")).toContainText("SenseVoice");
+  await expect(app.getByTestId("interpreter-recognition-models")).toBeVisible();
+  await expect(app.getByTestId("interpreter-start")).toBeEnabled();
+  await screenshot(page, { path: shot(testInfo, "interpreter-recognition-not-ready") });
 
   // 预览里选的是本地 X-ASR（只认中英文）、SenseVoice 没下载：点“开始”叫了她，可她的后台开不起来，页面上没有在听的一路
   await app.getByTestId("interpreter-start").click();
@@ -268,8 +277,14 @@ test("the page says which recognition interpreting uses: with SenseVoice not dow
   await expect(app.getByTestId("interpreter-idle")).toBeVisible();
   await expect(app.getByTestId("interpreter-recognizer")).toHaveCount(0);
 
-  // 换成 DeepSeek 在线识别：再点开始，同传用它，不用下载；写明队友的声音会发出去、每句计费
+  // 换成 DeepSeek 在线识别：开始以前就写明开始以后用它、在线、每句计费（首页过几秒重新读一次）；再点开始，同传用它，不用下载；
+  // 写明队友的声音会发出去、每句计费
   await useDeepSeekAsr(page);
+  await expect(recognition).toHaveAttribute("data-ready", "true", { timeout: 10_000 });
+  await expect(recognition).toHaveAttribute("data-online", "true");
+  await expect(recognition).toContainText("deepseek-asr");
+  await expect(recognition).toContainText("每句上传计费");
+  await expect(app.getByTestId("interpreter-recognition-reason")).toHaveCount(0);
   await app.getByTestId("interpreter-start").click();
   await expect(listening).toHaveText("正在听：TslGame.exe");
   const recognizer = app.getByTestId("interpreter-recognizer");

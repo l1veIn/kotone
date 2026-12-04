@@ -168,10 +168,14 @@ pub const RENAMED_TOOLS: &[(&str, &str)] = &[
     // 第 4 步 4a（ADR 068）：网易云音乐搬上插件桥，她放歌的工具 music 改叫 music.player（参数一样：action、query、from、
     // playlist、value），热键、程序、权限规则照对照表改写。音乐页的 music.* 名字没变
     ("music", "music.player"),
+    // 第 4 步 6c（ADR 071“删掉的”）：伙伴的“开始听某个程序”并进地基的 hearing.listen_app（能力目录，伙伴和插件两个出口）。
+    // 参数照旧能用（app、languages；新加的 stop 可以不写），热键、程序、权限规则、存下的对话照对照表改写
+    ("voice.listen.start", "hearing.listen_app"),
 ];
 
 /// 删掉了、不会再回来的本体工具（ADR 069 第 4 期：游戏中心的 `game.*`、游戏配置的 `profiles.*`；ADR 070 第 1 期：识别记录的
-/// `history.*`、文字处理的 `postprocess.*`，搬进了语音输入插件）：（旧名，现在去哪儿）。
+/// `history.*`、文字处理的 `postprocess.*`，搬进了语音输入插件；ADR 071 第 3 期：伙伴的“不听了”、同传显示一句的旧工具）：
+/// （旧名，现在去哪儿）。
 /// 和插件关着、第三方插件还没连上不一样（那些下次启动可能就有了）：绑了它们的热键升级时去掉、记一笔“这个工具没了”
 /// （`kotone_script::upgrade::two_kinds_of_hotkeys`），玩家存下的程序里调它们的记一笔（`AutomationLibrary::rename_events`）。
 /// 参数和结果都不一样，不自动改成新工具。
@@ -196,7 +200,37 @@ pub const REMOVED_TOOLS: &[(&str, &str)] = &[
         "语音输入插件的 voice-input.status",
     ),
     ("postprocess.test", "语音输入插件的 voice-input.try"),
+    // 第 4 步 6c（ADR 071“删掉的”）：伙伴的“不听了”并进 hearing.listen_app（参数不一样：要写 stop = true，不自动改）；同传显示
+    // 一句的旧工具删了，显示是地基的输出（她用 card，程序里 card{} / line()）
+    (
+        "voice.listen.stop",
+        "地基的 hearing.listen_app（写 stop = true）",
+    ),
+    (
+        "interpreter.show",
+        "地基的输出：card（“这局的同传”卡片）、line（悬浮窗的一行），程序里是 card{} / line()",
+    ),
 ];
+
+/// 升级时改写玩家的自动化、记删掉的工具的那几次（`kotone_script::library::AutomationLibrary::migrate`），每一次一个标识，做过的
+/// 记在自动化库的存盘文件里，各做一次：ADR 069 第 4 期（游戏中心的 `game.*` 事件、删掉的 `game.*` / `profiles.*` 等工具）；
+/// ADR 071 第 3 期（第 4 步 6c：同传删掉的事件、伙伴的“不听了”、同传显示一句的旧工具）。以前只记“做过一次”（`eventsRenamedIn`），
+/// 读成做过 069 那一次——跑过 069 的库照样补上 071 这一次。
+pub const MIGRATION_069_4: &str = "069-4";
+pub const MIGRATION_071_3: &str = "071-3";
+
+/// [`REMOVED_TOOLS`] 里第 4 步 6c（[`MIGRATION_071_3`]）删的那几个；别的归 [`MIGRATION_069_4`] 那一次记。
+pub const REMOVED_IN_071_3: &[&str] = &["voice.listen.stop", "interpreter.show"];
+
+/// 这个删掉的工具归哪一次搬迁记（不是删掉的工具是 None）。
+pub fn removed_in(name: &str) -> Option<&'static str> {
+    removed_tool(name)?;
+    Some(if REMOVED_IN_071_3.contains(&name) {
+        MIGRATION_071_3
+    } else {
+        MIGRATION_069_4
+    })
+}
 
 /// 这个工具删掉了的话，现在去哪儿（[`REMOVED_TOOLS`]）。
 pub fn removed_tool(name: &str) -> Option<&'static str> {
@@ -211,6 +245,10 @@ pub fn removed_tool_note(name: &str) -> Option<String> {
     removed_tool(name).map(|now| {
         let why = if name.starts_with("history.") || name.starts_with("postprocess.") {
             "把文字处理和识别记录挪进了语音输入插件"
+        } else if name.starts_with("voice.listen.") {
+            "把伙伴听某个程序的工具并进了地基的“听”"
+        } else if name.starts_with("interpreter.") {
+            "重做了同传：译文由她用地基的输出显示"
         } else {
             "删了游戏中心和游戏配置"
         };
@@ -221,6 +259,22 @@ pub fn removed_tool_note(name: &str) -> Option<String> {
 /// 热键表里绑了删掉的工具（[`REMOVED_TOOLS`]）的那几条，升级时各记一笔（宿主在改写自动化触发的那一次记，只记一次）。热键不删，
 /// 留在表里、不登记，热键页写原因“这个工具没了”。
 pub fn removed_tool_hotkey_notes(bindings: &[crate::hotkey_bindings::Binding]) -> Vec<String> {
+    hotkey_notes(bindings, &|_| true)
+}
+
+/// [`removed_tool_hotkey_notes`] 里归 `migration` 那一次记的（[`removed_in`]）：每次搬迁只记自己删的，跑过前一次的库补记后一次的
+/// 不重复。
+pub fn removed_tool_hotkey_notes_in(
+    bindings: &[crate::hotkey_bindings::Binding],
+    migration: &str,
+) -> Vec<String> {
+    hotkey_notes(bindings, &|tool| removed_in(tool) == Some(migration))
+}
+
+fn hotkey_notes(
+    bindings: &[crate::hotkey_bindings::Binding],
+    wanted: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
     bindings
         .iter()
         .filter_map(|binding| {
@@ -229,6 +283,9 @@ pub fn removed_tool_hotkey_notes(bindings: &[crate::hotkey_bindings::Binding]) -
                 return None;
             }
             let tool = object.get("tool")?.as_str()?;
+            if !wanted(tool) {
+                return None;
+            }
             let note = removed_tool_note(tool)?;
             let key = match binding.key().trim() {
                 "" => "没设键".to_string(),
@@ -752,6 +809,80 @@ mod tests {
             std::collections::BTreeMap::from([("voice_chat.install".to_string(), "deny")]);
         assert_eq!(rename_tool_rules(&mut rules), 1);
         assert_eq!(rules.get("game-voice.install"), Some(&"deny"));
+    }
+
+    /// 第 4 步 6c（ADR 071“删掉的”）：伙伴的“开始听”参数照旧能用，是改名（热键、权限规则跟到 `hearing.listen_app`）；“不听了”
+    /// 要写 `stop = true`（参数不一样）、同传显示一句的旧工具删了，都是删掉（各记一笔，说现在去哪儿、为什么，不说游戏中心）。
+    #[test]
+    fn the_old_listening_and_interpreter_tools_follow_or_get_a_note() {
+        use crate::hotkey_bindings::Binding;
+        assert_eq!(
+            renamed_tool("voice.listen.start"),
+            Some(crate::listen_app::LISTEN_APP)
+        );
+        assert_eq!(removed_tool("voice.listen.start"), None);
+        let mut bindings = vec![Binding(
+            serde_json::json!({"key": "F6", "tool": "voice.listen.start", "args": {"app": "Discord.exe"}}),
+        )];
+        assert_eq!(rename_hotkey_tools(&mut bindings), 1);
+        assert_eq!(
+            bindings[0].0,
+            serde_json::json!({"key": "F6", "tool": "hearing.listen_app", "args": {"app": "Discord.exe"}})
+        );
+        let mut rules =
+            std::collections::BTreeMap::from([("voice.listen.start".to_string(), "deny")]);
+        assert_eq!(rename_tool_rules(&mut rules), 1);
+        assert_eq!(rules.get("hearing.listen_app"), Some(&"deny"));
+        for (old, now, why) in [
+            ("voice.listen.stop", "stop = true", "并进了地基的“听”"),
+            ("interpreter.show", "card", "重做了同传"),
+        ] {
+            assert_eq!(renamed_tool(old), None, "{old}");
+            assert!(removed_tool(old).unwrap().contains(now), "{old}");
+            let note = removed_tool_note(old).unwrap();
+            assert!(note.contains(why) && !note.contains("游戏中心"), "{note}");
+        }
+        let notes = removed_tool_hotkey_notes(&[Binding(
+            serde_json::json!({"key": "F7", "tool": "interpreter.show", "args": {"text": "x"}}),
+        )]);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains("interpreter.show 这个工具没了"),
+            "{notes:?}"
+        );
+    }
+
+    /// 删掉的工具各归一次搬迁记：6c 删的两个归 071 那一次，别的（游戏中心、游戏配置、语音输入挪走的）归 069 那一次；热键那几笔
+    /// 按搬迁分开记，两次合起来就是全部、不重复。
+    #[test]
+    fn each_removed_tool_belongs_to_one_migration() {
+        use crate::hotkey_bindings::Binding;
+        for (old, _) in REMOVED_TOOLS {
+            let expected = if REMOVED_IN_071_3.contains(old) {
+                MIGRATION_071_3
+            } else {
+                MIGRATION_069_4
+            };
+            assert_eq!(removed_in(old), Some(expected), "{old}");
+        }
+        for old in REMOVED_IN_071_3 {
+            assert!(removed_tool(old).is_some(), "{old}");
+        }
+        assert_eq!(removed_in("say"), None);
+        let bindings = vec![
+            Binding(serde_json::json!({"key": "F8", "tool": "game.focus", "args": {}})),
+            Binding(serde_json::json!({"key": "F7", "tool": "interpreter.show", "args": {}})),
+            Binding(serde_json::json!({"key": "F9", "tool": "say", "args": {}})),
+        ];
+        let old = removed_tool_hotkey_notes_in(&bindings, MIGRATION_069_4);
+        let new = removed_tool_hotkey_notes_in(&bindings, MIGRATION_071_3);
+        assert_eq!((old.len(), new.len()), (1, 1));
+        assert!(old[0].contains("game.focus") && new[0].contains("interpreter.show"));
+        assert_eq!(
+            [old, new].concat(),
+            removed_tool_hotkey_notes(&bindings),
+            "合起来就是全部"
+        );
     }
 
     /// ADR 069 第 4 期（审查 5）：绑了删掉的工具的热键各记一笔“这个工具没了”（键、现在去哪儿、热键还在但按不了）；别的不记。

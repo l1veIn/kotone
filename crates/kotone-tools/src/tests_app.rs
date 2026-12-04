@@ -693,6 +693,29 @@ async fn plugin_tools_are_listed_and_go_through_the_host() {
     assert_eq!(error.code.as_str(), "TOOL_NOT_FOUND");
 }
 
+/// 删掉了、不会再回来的工具（`kotone_core::upgrade::REMOVED_TOOLS`，第 4 步 6c 的 `interpreter.show`、`voice.listen.stop`）：
+/// 外部 Agent 调它照旧是 TOOL_NOT_FOUND，错误信息是“这个工具没了、现在用什么”那一句（不说成“未在本实例实现”）；没删过的照旧。
+#[tokio::test(flavor = "multi_thread")]
+async fn removed_tools_say_what_replaced_them() {
+    let h = H::new(ServiceLimits::default()).await;
+    for old in ["interpreter.show", "voice.listen.stop"] {
+        let error = h.err(old, json!({"text": "撤"})).await;
+        assert_eq!(error.code.as_str(), "TOOL_NOT_FOUND", "{old}");
+        assert_eq!(
+            Some(error.message),
+            kotone_core::upgrade::removed_tool_note(old),
+            "{old}"
+        );
+    }
+    let error = h.err("nope.tool", json!({})).await;
+    assert_eq!(error.code.as_str(), "TOOL_NOT_FOUND");
+    assert!(
+        error.message.contains("未在本实例实现"),
+        "{}",
+        error.message
+    );
+}
+
 /// ADR 039 D5：开着的插件做成 MCP App 的页面列在 capabilities 的 `resources` 里，
 /// `GET /v1/resources/read?uri=` 经宿主读到 MCP `resources/read` 的样子；没有的是 `RESOURCE_NOT_FOUND`。
 #[tokio::test(flavor = "multi_thread")]

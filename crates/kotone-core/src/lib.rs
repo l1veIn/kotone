@@ -42,6 +42,7 @@ pub mod hotwords;
 pub mod inject;
 pub mod input_lock;
 pub mod known_games;
+pub mod listen_app;
 pub mod listen_once;
 pub mod log;
 pub mod model_catalog;

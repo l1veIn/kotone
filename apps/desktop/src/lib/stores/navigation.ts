@@ -122,7 +122,7 @@ const PLUGIN_NAMES: Record<string, string> = {
   "游戏语音": "game-voice",
   // 网易云音乐同样（第 4 步 4b 起没有 zh-CN.json）
   "网易云音乐": "music",
-  // 同传同样（第 4 步 6b 起插件自己的文案是中文作键的 messages/en.json；还要留的旧 plugin_interpreter_* 在外壳的 interpreter.json）
+  // 同传同样（第 4 步 6b 起插件自己的文案是中文作键的 messages/en.json；6c 删了外壳里旧的 plugin_interpreter_*）
   "同传": "interpreter",
   ...Object.fromEntries(
     Object.entries(import.meta.glob<Record<string, string>>("../../../../../plugins/*/messages/zh-CN.json", { eager: true, import: "default" }))

@@ -8,8 +8,9 @@
 //! - 在听什么写进状态表，`interpreter.status` 回的就是它；
 //! - 首页（6b）：`interpreter.home` 给设置、在听什么、最近几句原文、她的模型能不能用；`interpreter.home.save` 改设置；
 //!   `interpreter.stop` 也给首页；自带的两条自动化、首页、翻译和清单对得上；
-//! - 旧的：`interpreter.show` 交出要外壳推的那一条和要外壳报的 `interpreter.line`（搬上桥以前 `src/pushes.rs` 的
-//!   `the_show_tool_pushes_reports_and_answers` 插件这一半）。
+//! - 首页（6c）：开始前写明识别能不能用（宿主经桥的 `kotone/listen.status` 回）。
+//! - 旧的显示一句的工具 6c 删了（ADR 071 第 3 期“删掉的”）：以前这里的 `show_hands_the_push_and_the_line_to_the_shell` 锁它交出要
+//!   外壳推的“这局的同传”和要外壳报的 `interpreter.line`——推送、事件随它删了，改锁插件没有这个工具（`the_old_show_tool_is_gone`）。
 
 use std::time::{Duration, Instant};
 
@@ -488,80 +489,25 @@ async fn listening_is_refused_when_the_permission_table_says_no_or_the_plugin_is
     }
 }
 
-/// 旧的 `interpreter.show`：交出要外壳推的“这局的同传”（以前经老宿主推）和要报到在玩的游戏上的 `interpreter.line`（插件桥上插件
-/// 不知道在玩什么，外壳报）；没有译文直接说。外壳推、回 shown、报事件、没写程序时补上正在听的那一个在外壳测
-/// （`plugins/host/interpreter_tests.rs`）。以前 `src/pushes.rs` 的 `the_show_tool_pushes_reports_and_answers` 插件这一半。
+/// 6c：旧的显示一句的工具没了（ADR 071 第 3 期“删掉的”），调它回错（没有这个工具）、不发事件。
 #[tokio::test]
-async fn show_hands_the_push_and_the_line_to_the_shell() {
-    let host = FakeHost::start_with(
-        interpreter::server(),
-        Fake {
-            settings: [("target".to_string(), json!("中文"))]
-                .into_iter()
-                .collect(),
-            ..builtin()
-        },
-    )
-    .await
-    .unwrap();
-    let first = call(
-        &host,
-        interpreter::TOOL_SHOW,
-        json!({"text": " 我需要医疗包 ", "heard": "I need a medkit", "app": "Discord.exe"}),
-    )
-    .await;
-    let second = call(&host, interpreter::TOOL_SHOW, json!({"text": "撤"})).await;
-    let directive = |out: &Value| out[interpreter::legacy::DIRECTIVE].clone();
-    let (a, b) = (directive(&first), directive(&second));
-    assert_eq!(a["push"]["trigger"], interpreter::pushes::PUSH_LINES);
-    assert_eq!(a["push"]["key"], b["push"]["key"], "同一张");
-    let push = &b["push"];
-    assert_eq!(push["card"]["title"], interpreter::pushes::TITLE_LINES);
-    assert_eq!(push["card"]["uri"], interpreter::pushes::PAGE_LINES);
-    let lines = push["card"]["data"]["lines"].clone();
-    assert_eq!(lines[0]["text"], "我需要医疗包");
-    assert_eq!(lines[0]["heard"], "I need a medkit");
-    assert_eq!(lines[0]["app"], "Discord.exe");
-    assert!(lines[1].get("heard").is_none());
-    assert_eq!(push["line"]["cells"][0]["text"], "撤");
-    assert!(push.get("tellHer").is_none() && push.get("alert").is_none());
-    assert!(a["off"].as_str().unwrap().contains("danmaku"));
-    assert!(a["failed"].as_str().unwrap().contains("{error}"));
-    // 事件交给外壳报（插件自己不经桥发：桥上不知道在玩什么，以前没有在玩的游戏就不报）
-    assert_eq!(
-        a["event"],
-        json!({"kind": "interpreter.line", "data": {"text": "我需要医疗包", "heard": "I need a medkit", "app": "Discord.exe"}})
-    );
-    assert_eq!(
-        b["event"]["data"],
-        json!({"text": "撤", "heard": "", "app": ""})
-    );
-    assert!(host.events().is_empty(), "插件自己不发");
-    let empty = call_err(&host, interpreter::TOOL_SHOW, json!({"text": "  "})).await;
-    assert!(empty.contains("text"), "{empty}");
-    host.close().await;
-    // 选了弹幕：只进卡片，不是推送的一行
-    let host = FakeHost::start_with(
-        interpreter::server(),
-        Fake {
-            settings: [("display".to_string(), json!("danmaku"))]
-                .into_iter()
-                .collect(),
-            ..builtin()
-        },
-    )
-    .await
-    .unwrap();
-    let out = call(&host, interpreter::TOOL_SHOW, json!({"text": "撤"})).await;
-    assert!(directive(&out)["push"].get("line").is_none());
+async fn the_old_show_tool_is_gone() {
+    let host = start().await;
+    let err = host
+        .call_tool("interpreter.show", json!({"text": "撤"}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("没有工具"), "{err}");
+    assert!(host.events().is_empty());
     host.close().await;
 }
 
 /// 首页（6b，换掉旧页面的 `interpreter.page.*`）：状态带着设置（照存的）、能选的语言、在听什么、最近几句原文、她的模型能不能用、
 /// 两条自带的自动化；改设置写进插件自己的设置；首页的“停止”停掉全部。旧测试 `the_old_page_buttons_ask_the_shell_to_speak_for_the_player`
 /// 测的“页面替玩家说那一句”换成首页跑自带的自动化（那句话在外壳 `automation/interpreter_tests.rs` 锁着）；“状态带着设置”照旧测；
-/// 6a 过渡的“插件自己在听的程序交给外壳并进旧页面”去掉了（首页直接看这里的 sessions），`interpreter.show` 没写程序时不再照插件
-/// 自己在听的补（以前就是外壳照她的耳朵补，6a 的近似去掉），写了的照写的。
+/// 6a 过渡的“插件自己在听的程序交给外壳并进旧页面”去掉了（首页直接看这里的 sessions）。以前末尾还锁旧的显示一句的工具写了程序的
+/// 照写的，6c 随那个工具删了。6c 起首页还带识别能不能用（假宿主照真宿主回本地识别能用）。
 #[tokio::test]
 async fn the_home_page_shows_settings_listening_and_recent_lines() {
     let host = FakeHost::start_with(
@@ -587,6 +533,8 @@ async fn the_home_page_shows_settings_listening_and_recent_lines() {
     assert_eq!(home["sessions"], json!([]));
     assert_eq!(home["listeningToMic"], false);
     assert_eq!(home["recent"], json!([]));
+    assert_eq!(home["recognition"]["ready"], true);
+    assert!(home["recognition"]["recognizer"].is_string());
     // 假宿主没选连接、没有 Key：首页照它写“同传要先填 Key”
     assert_eq!(home["model"]["ready"], false);
     assert!(home["model"]["reason"].as_str().unwrap().contains("Key"));
@@ -662,18 +610,32 @@ async fn the_home_page_shows_settings_listening_and_recent_lines() {
         call(&host, interpreter::TOOL_HOME, json!({})).await["sessions"],
         json!([])
     );
-    // interpreter.show 写了程序的照写的（没写的由外壳照她的耳朵补，`plugins/host/interpreter_tests.rs`）
-    let directive = interpreter::legacy::DIRECTIVE;
-    let shown = call(
+    host.close().await;
+}
+
+/// 6c：首页开始前写明识别能不能用——宿主说识别用不了（没装本地识别、在线的没填）时首页拿到 `ready = false` 和原因（页面照它写
+/// “识别现在用不了”，“开始”照样能点：她会照样被叫来，待玩家定要不要拦）；开始听也照样回宿主的原因。
+#[tokio::test]
+async fn the_home_page_says_when_recognition_is_not_usable() {
+    let host = FakeHost::start_with(
+        interpreter::server(),
+        Fake {
+            recognizer_missing: Some("本地识别还没下载".into()),
+            ..builtin()
+        },
+    )
+    .await
+    .unwrap();
+    let home = call(&host, interpreter::TOOL_HOME, json!({})).await;
+    assert_eq!(home["recognition"]["ready"], false);
+    assert_eq!(home["recognition"]["reason"], "本地识别还没下载");
+    let err = call_err(
         &host,
-        interpreter::TOOL_SHOW,
-        json!({"text": "撤", "app": "KOOK.exe"}),
+        interpreter::TOOL_SPEAKER_START,
+        json!({"apps": ["Discord.exe"]}),
     )
     .await;
-    assert_eq!(
-        shown[directive]["event"]["data"]["app"], "KOOK.exe",
-        "写了的照写的"
-    );
+    assert!(err.contains("本地识别还没下载"), "{err}");
     host.close().await;
 }
 
@@ -843,7 +805,6 @@ fn the_bundled_automations_and_the_home_page_agree() {
         interpreter::TOOL_SPEAKER_READ,
         interpreter::TOOL_MIC_START,
         interpreter::TOOL_MIC_READ,
-        interpreter::TOOL_SHOW,
         "game_chat.send",
         "game_voice.say",
     ] {

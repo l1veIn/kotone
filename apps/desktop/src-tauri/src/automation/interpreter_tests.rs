@@ -451,3 +451,134 @@ fn only_a_fresh_click_on_the_home_page_asks_for_the_player() {
     );
     tauri::async_runtime::block_on(host.shutdown());
 }
+
+/// 第 4 步 6c（ADR 071 第 3 期“删掉的”、ADR 072）：玩家写的自动化拿以前的“同传翻好一句”当触发的，升级时不改成“同传听到一句”
+/// （数据对不上：以前是译文，现在是原话），触发不动、记一笔说为什么、现在用什么；程序里调了删掉的旧工具（显示一句）的、写着
+/// `interpreter.*`（现在会多匹配到“听到一句”）的也记一笔。和游戏中心的 `game.*`（069 那一次搬迁）分开说；别的事件不算。
+/// 每一次搬迁只做一次（库里记着做过的）。
+#[test]
+fn automations_on_the_old_interpreter_event_keep_their_trigger_and_get_a_note() {
+    let retired = interpreter::upgrade::RETIRED_EVENTS[0];
+    let wildcard = format!("{}.*", interpreter::ID);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("automations.json");
+    let old = json!({
+        "version": 1, "nextId": 4,
+        "automations": [
+            {"id": "auto-1", "name": "翻好就念", "params": [],
+             "action": {"kind": "program", "source": "tool('interpreter.show', {text = 'x'})"},
+             "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1,
+             "on": {"event": [retired, "game.match_ended", interpreter::EVENT_HEARD]}},
+            {"id": "auto-2", "name": "听到就记", "params": [],
+             "action": {"kind": "program", "source": "say('听到了')"},
+             "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1,
+             "on": {"event": [interpreter::EVENT_HEARD]}},
+            {"id": "auto-3", "name": "同传的事", "params": [],
+             "action": {"kind": "program", "source": "say('同传')"},
+             "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1,
+             "on": {"event": [wildcard.as_str(), "*"]}}
+        ]
+    });
+    std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+    let library = AutomationLibrary::open(path.clone()).unwrap();
+    let gone = super::retired_events();
+    assert!(gone(retired) && gone("game.match_ended") && !gone(interpreter::EVENT_HEARD));
+    let bindings = [kotone_core::hotkey_bindings::Binding(
+        json!({"key": "F7", "tool": "interpreter.show", "args": {"text": "x"}}),
+    )];
+    let notes = super::upgrade_library(&library, &bindings);
+    let Some(kotone_script::triggers::Trigger::Event(on)) = library.get("auto-1").unwrap().on
+    else {
+        panic!("还是事件触发");
+    };
+    assert_eq!(
+        on.event,
+        [retired, "game.match_ended", interpreter::EVENT_HEARD],
+        "触发没改"
+    );
+    let Some(kotone_script::triggers::Trigger::Event(on)) = library.get("auto-3").unwrap().on
+    else {
+        panic!("还是事件触发");
+    };
+    assert_eq!(on.event, [wildcard.as_str(), "*"], "触发没改");
+    // 069 那一次：游戏中心的；071 这一次：同传删掉的事件、通配、旧工具、热键
+    assert_eq!(notes.len(), 5, "{notes:?}");
+    assert!(notes[0].contains("game.match_ended") && notes[0].contains("游戏中心"));
+    assert!(!notes[0].contains(retired));
+    assert!(notes[1].contains(retired) && notes[1].contains(interpreter::EVENT_HEARD));
+    assert!(notes[1].contains("原话") && !notes[1].contains("游戏中心"));
+    assert!(
+        notes[2].contains("同传的事") && notes[2].contains(&wildcard) && !notes[2].contains("、*"),
+        "通配记一笔，全部（*）不算：{}",
+        notes[2]
+    );
+    assert!(notes[2].contains(interpreter::EVENT_HEARD));
+    assert!(notes[3].contains("翻好就念") && notes[3].contains("interpreter.show 这个工具没了"));
+    assert!(notes[4].contains("F7") && notes[4].contains("interpreter.show"));
+    assert!(!notes.iter().any(|n| n.contains("听到就记")), "{notes:?}");
+    drop(library);
+    let again = AutomationLibrary::open(path).unwrap();
+    assert!(
+        super::upgrade_library(&again, &bindings).is_empty(),
+        "只做一次"
+    );
+}
+
+/// 第 4 步 6c 审查 8：跑过 069 那一次搬迁的库（以前只记“改写过一次”，`eventsRenamedIn`）不再记游戏中心的那几笔，照样补上 071
+/// 这一次：同传删掉的事件、程序里的 `interpreter.show`、热键上的 `interpreter.show`；游戏中心删的工具（`game.focus`）不再记。再跑
+/// 一次什么都不记。
+#[test]
+fn a_library_that_ran_the_069_upgrade_still_gets_the_071_notes_once() {
+    let retired = interpreter::upgrade::RETIRED_EVENTS[0];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("automations.json");
+    let old = json!({
+        "version": 1, "nextId": 2, "eventsRenamedIn": "0.2.0",
+        "automations": [
+            {"id": "auto-1", "name": "翻好就念", "params": [],
+             "action": {"kind": "program", "source": "tool('interpreter.show', {text = 'x'}) tool('game.focus', {id = 'x'})"},
+             "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1,
+             "on": {"event": [retired, "game.match_ended"]}}
+        ]
+    });
+    std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+    let library = AutomationLibrary::open(path.clone()).unwrap();
+    let bindings = [
+        kotone_core::hotkey_bindings::Binding(
+            json!({"key": "F7", "tool": "interpreter.show", "args": {"text": "x"}}),
+        ),
+        kotone_core::hotkey_bindings::Binding(
+            json!({"key": "F8", "tool": "game.focus", "args": {"id": "x"}}),
+        ),
+    ];
+    let notes = super::upgrade_library(&library, &bindings);
+    assert_eq!(notes.len(), 3, "{notes:?}");
+    assert!(notes[0].contains(retired) && !notes[0].contains("game.match_ended"));
+    assert!(notes[1].contains("interpreter.show 这个工具没了") && !notes[1].contains("game.focus"));
+    assert!(notes[2].contains("F7") && !notes.iter().any(|n| n.contains("F8")));
+    drop(library);
+    let again = AutomationLibrary::open(path).unwrap();
+    assert!(
+        super::upgrade_library(&again, &bindings).is_empty(),
+        "只补一次"
+    );
+}
+
+/// 第 4 步 6c：程序里 `tool("interpreter.show")`、`tool("voice.listen.stop")`（删掉了，`kotone_core::upgrade::REMOVED_TOOLS`）拿到的
+/// 错误就是“这个工具没了、现在用什么”那一句（和热键、外部 Agent 同一句），不说成“找不到工具、名字写错了”；没删过的照旧。
+#[test]
+fn a_program_calling_a_removed_tool_is_told_what_replaced_it() {
+    let rules = ToolRules::of(Settings::default());
+    for old in ["interpreter.show", "voice.listen.stop"] {
+        let called = vec![old.to_string()];
+        let err = program_tool(&called, &rules, old, None).unwrap_err();
+        assert_eq!(
+            Some(err),
+            kotone_core::upgrade::removed_tool_note(old),
+            "{old}"
+        );
+    }
+    let called = vec!["nope.tool".to_string()];
+    let err = program_tool(&called, &rules, "nope.tool", None).unwrap_err();
+    assert!(err.contains("找不到工具"), "{err}");
+}

@@ -10,9 +10,8 @@
 # 首页是 MCP App（app/home.html，[[pages]]），“开始”跑自带的两条自动化（automations/：开始听队友、开始翻我说的话，内容是
 # ask("帮我跑同传：……")，页面跑的记为玩家），“停止”调 interpreter.stop。
 #
-# 旧的这一期照旧（ADR 071 第 3 期才删，见 src/legacy.rs）：interpreter.show（推送“这局的同传”、事件 interpreter.line）——技能不再
-# 教她用它，以前的自动化、外部调用照样能用；旧对话里“这局的同传”的卡片照旧显示。推送、旧卡片页面是老格式的，在 legacy.toml，
-# 外壳合成老插件表那一份时并进去。
+# 6c（ADR 071 第 3 期）：删了旧的显示一句的工具、“这局的同传”推送和它的事件（译文由她用地基的输出 card 显示）；旧对话里“这局的
+# 同传”推送卡片的旧地址由宿主落到 card 的那一种样子（src/lib.rs 的 OLD_PAGES）。首页开始前写明识别能不能用。
 manifest_version = 2
 kotone = ">=0.2"
 bridge_api = 1
@@ -81,23 +80,12 @@ effect = "read"
 visible_to = ["companion", "automation"]
 input_schema = { type = "object", additionalProperties = false, properties = {} }
 
-# ---------------------------------------------------------------- 旧的（第 3 期删，ADR 071）
-# 以前她在后台当同传时每翻好一句调（老清单里给她、自动化、外部 Agent、页面）。6b 起不给她了：技能教她用地基的输出 card 显示，
-# 两套都给她会两边都做；自动化、外部 Agent、页面照旧能调（玩家自己写的、以前存的照样能用）。说明和参数一字不差。会在屏幕上
-# 显示字（外壳 builtin.rs 配 speaks-or-shows-text）。
-[[tools]]
-name = "interpreter.show"
-description = "同传：把翻好的一句给玩家看（在后台当同传时，每翻好一句调一次，代替 danmaku）。text 写译文；heard 写听到的原话；app 写在听的程序（voice.listen 的那个，例如 Discord.exe）。插件把译文显示在悬浮窗的气泡里（玩家选了弹幕时不显示：同一句再用 danmaku），并记进聊天里“这局的同传”卡片（一局一张）。返回 shown：false = 玩家关了这条推送，改用 danmaku 显示。"
-effect = "local"
-visible_to = ["automation", "external", "page"]
-input_schema = { type = "object", additionalProperties = false, required = ["text"], properties = { text = { type = "string", minLength = 1, maxLength = 300, description = "译文" }, heard = { type = "string", maxLength = 300, description = "听到的原话" }, app = { type = "string", maxLength = 64, description = "在听的程序（进程名）" } } }
-
 # ---------------------------------------------------------------- 首页（6b，ADR 066 的 MCP App，app/home.html）
-# 只给首页：设置、在听什么、最近听到的几句原文、她的模型能不能用（页面上“开始”跑自带的自动化，见 automations/）。
+# 只给首页：设置、在听什么、最近听到的几句原文、她的模型能不能用、识别能不能用（页面上“开始”跑自带的自动化，见 automations/）。
 [[tools]]
 name = "interpreter.home"
 title = "同传首页的状态"
-description = "同传首页：设置（听哪个程序、译成什么、怎么显示）、在听什么、最近听到的几句原文、她的模型能不能用"
+description = "同传首页：设置（听哪个程序、译成什么、怎么显示）、在听什么、最近听到的几句原文、她的模型能不能用、开始前识别能不能用"
 effect = "read"
 visible_to = ["page"]
 input_schema = { type = "object", additionalProperties = false, properties = {} }
@@ -121,22 +109,13 @@ visible_to = []
 
 # ---------------------------------------------------------------- 事件
 # 每听到一句（ADR 071）：原文是别人（或者玩家自己）说的话，标不可信（她、ask() 看到时包成数据，不当指令）；不给外部 Agent
-# （照第 3 步 interpreter.line 的先例）。
+# （照第 3 步同传事件的先例）。
 [[events]]
 name = "interpreter.heard"
 label = "同传听到一句"
 external = false
 untrusted = true
 schema = { type = "object", additionalProperties = false, required = ["text", "source"], properties = { text = { type = "string", description = "听到的原话" }, source = { type = "string", enum = ["speaker", "mic"], description = "从哪听的：speaker 某个程序的声音，mic 玩家的麦克风" }, app = { type = "string", description = "哪个程序（进程名，例如 Discord.exe）；麦克风的没有这个字段" }, language = { type = "string", description = "识别判的语种（例如 en、zh、ja）；判不出时没有这个字段" }, session = { type = "string", description = "哪一路（interpreter.speaker.start / mic.start 回的 session）" } } }
-
-# 旧的（第 3 期删）：她当同传翻好一句（interpreter.show）。和以前一样报到现在在玩的游戏上、没有在玩的游戏就不报（插件桥上插件不知道
-# 在玩什么，由外壳过渡那一层报，老清单 legacy.toml 里同样登记着这一条）。
-[[events]]
-name = "interpreter.line"
-label = "同传翻好一句"
-external = false
-untrusted = true
-schema = { type = "object", properties = { text = { type = "string", description = "译文" }, heard = { type = "string", description = "听到的原话" }, app = { type = "string", description = "在听的程序（进程名，例如 Discord.exe）" } }, required = ["text", "heard", "app"] }
 
 # 状态表（ADR 075）：在听什么（interpreter.status 回的是这一份，再加上设置 prefs）。
 [state]

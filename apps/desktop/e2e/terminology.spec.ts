@@ -128,11 +128,7 @@ test("every message in messages/zh-CN is used, and the catalogs agree with proje
   const unused: string[] = [];
   const seen = new Map<string, string>();
   const files = [
-    // 过渡用的例外，只认 interpreter.json 这一份（不是任何以插件 id 命名的文件）：第 4 步 6b 起同传插件自己的文案换成了中文作键的
-    // messages/en.json，6c 才删的旧页面、旧推送、合成的老清单还要的 plugin_interpreter_* 暂时搬到外壳，照插件的文案查（键都以
-    // plugin_interpreter_ 开头，清单里那几样按约定查）。ADR 071 第 3 期（6c）删掉 interpreter.json 时连这个例外一起删。
-    ...catalogs.map((name) => ({ name, path: join(app, "messages", "zh-CN", name),
-      plugin: name === "interpreter.json" ? "interpreter" : null as string | null })),
+    ...catalogs.map((name) => ({ name, path: join(app, "messages", "zh-CN", name), plugin: null as string | null })),
     ...pluginCatalogs.map((p) => ({ name: `plugins/${p.id}`, path: p.zh, plugin: p.id })),
   ];
   for (const { name, path, plugin } of files) {

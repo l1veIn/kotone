@@ -1,7 +1,7 @@
 //! 地基的“听”给插件（第 4 步 6a；ADR 065 第 1 类 `listen_app`、ADR 056、ADR 071 两类工具的底子）：插件桥的
 //! `kotone/listen.start`（放行在宿主：只给内置插件、只在工具调用里、声明了扬声器 / 麦克风、插件开着、权限表“只读”让）走到这里。
 //!
-//! - **听程序**（`speaker`）：和伙伴的 `voice.listen.*`（[`super::app_audio`]）同一条路——只录这几个程序的声音（进程回环，
+//! - **听程序**（`speaker`）：和伙伴的 `hearing.listen_app`（[`super::app_audio`]）同一条路——只录这几个程序的声音（进程回环，
 //!   不是麦克风）→ Silero VAD 切句（每个程序一个切句器，句子带着是哪个程序的）→ 识别（照现在的规则挑：[`super::app_audio`] 的
 //!   `listen_model`，本地模型没加载就先加载）；
 //! - **听麦克风**（`mic`）：玩家选的那个麦克风（普通采集，不开回声消除那一路，免得和通话抢）；照 ADR 056 让着呼叫和语音输入：
@@ -226,6 +226,13 @@ pub fn start(
     super::app_audio::refresh_bubble(app);
     crate::foundation::catalog::live_changed();
     Ok(info)
+}
+
+/// 现在开始听的话用哪个识别、在不在线（插件桥 `kotone/listen.status`，第 4 步 6c：同传首页开始前写明识别能不能用）：和
+/// [`start`] 同一条规则挑（`app_audio::listen_model`），不录音、不加载模型、不发请求。用不了回原因（去哪儿下载、配好）。
+pub fn status(app: &AppHandle) -> Result<(String, bool), String> {
+    let model = super::app_audio::listen_model(app)?;
+    Ok((model.model_id, !model.local))
 }
 
 /// 停这一路（插件停的、宿主替它停的）。没有这一路什么都不做。

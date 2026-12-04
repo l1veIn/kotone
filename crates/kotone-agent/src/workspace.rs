@@ -937,13 +937,13 @@ description: 我改过
     #[test]
     fn skills_are_listed_viewed_patched_versioned_and_confined() {
         let (_d, ws) = ws();
-        let skill = "---\nname: tongchuan\ndescription: 派一个子会话当同传，把队友的外语翻成中文\n---\n\n# 同传\n\n先 voice.listen.start。\n";
+        let skill = "---\nname: tongchuan\ndescription: 派一个子会话当同传，把队友的外语翻成中文\n---\n\n# 同传\n\n先 hearing.listen_app。\n";
         ws.skill_create("tongchuan", skill).unwrap();
         assert!(ws.skills().iter().any(|s| s.name == "tongchuan"));
         ws.skill_patch(
             "tongchuan",
-            "先 voice.listen.start。",
-            "先 voice.listen.start，再翻译。",
+            "先 hearing.listen_app。",
+            "先 hearing.listen_app，再翻译。",
         )
         .unwrap();
         assert!(ws.skill_view("tongchuan", None).unwrap().contains("再翻译"));

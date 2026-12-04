@@ -227,6 +227,9 @@ impl Services for TestServices {
             not_running,
         })
     }
+    fn listen_status(&self, _plugin: &str) -> Result<(String, bool), String> {
+        Ok(("sensevoice".into(), false))
+    }
     fn listen_stop(&self, plugin: &str, session: &str) {
         self.listens.lock().unwrap().remove(session);
         self.listen_stops
@@ -2850,6 +2853,22 @@ async fn listen(transport: Transport) {
     let start = |params: Value| json!({"method": "kotone/listen.start", "params": params});
     let stop =
         |session: &str| json!({"method": "kotone/listen.stop", "params": {"session": session}});
+    // 开始前识别用不用得了（第 4 步 6c，`kotone/listen.status`）：和开始听一样只给内置插件
+    let status = rig
+        .call(
+            "raw",
+            json!({"method": "kotone/listen.status", "params": {}}),
+        )
+        .await;
+    if transport == Transport::Stdio {
+        assert_eq!(error_of(&status), Some("denied"), "{status}");
+    } else {
+        assert_eq!(
+            status["result"],
+            json!({"ready": true, "recognizer": "sensevoice", "online": false}),
+            "{status}"
+        );
+    }
     let out = rig
         .call(
             "raw",

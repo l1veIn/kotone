@@ -1018,11 +1018,11 @@ impl BridgeHandler {
         let capability = match p.source {
             ListenSource::Speaker => {
                 self.needs_resource(ResourceKind::Speaker, "听程序的声音")?;
-                "hearing.listen_app"
+                kotone_core::listen_app::LISTEN_APP
             }
             ListenSource::Mic => {
                 self.needs_resource(ResourceKind::Microphone, "听麦克风")?;
-                "hearing.listen_mic"
+                kotone_core::listen_app::LISTEN_MIC
             }
         };
         self.may_read(capability)?;
@@ -1314,6 +1314,29 @@ impl BridgeHandler {
             }
             method::LISTEN_START => self.listen_start(&request).await,
             method::LISTEN_STOP => self.listen_stop(&request),
+            method::LISTEN_STATUS => {
+                // 和开始听一样只给 Kotone 自己带的插件（第 4 步 6c）；只是问，不用在工具调用里
+                if !self.managed.launch.builtin() {
+                    return Err(bridge_error(
+                        ErrorKind::Denied,
+                        "听程序的声音、听麦克风这一版只给 Kotone 自己带的插件（录别的程序、玩家的麦克风是隐私）",
+                    ));
+                }
+                reply(match services.listen_status(self.id()) {
+                    Ok((recognizer, online)) => bridge::ListenStatus {
+                        ready: true,
+                        recognizer: Some(recognizer),
+                        online,
+                        reason: None,
+                    },
+                    Err(why) => bridge::ListenStatus {
+                        ready: false,
+                        recognizer: None,
+                        online: false,
+                        reason: Some(why),
+                    },
+                })
+            }
             method::MICROPHONE_STATE => {
                 self.needs_resource(ResourceKind::Microphone, "麦克风在不在用")?;
                 reply(MicrophoneState {
