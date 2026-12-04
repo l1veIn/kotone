@@ -35,8 +35,10 @@ test("the League of Legends plugin opens from 插件 with the client-data switch
   await openPlugin(page, "lol");
   // 开着时整页是 App（从“主页”开始）；开关在顶栏的“设置”里
   await expect(page.getByTestId("plugin-app-name")).toHaveText("英雄联盟");
-  // 第 4 步 8d-2b 起页面是 0.2 清单里的（插件自己的命名空间）
-  await expect(page.getByTestId("plugin-page-lol")).toHaveAttribute("data-start", "ui://lol/home");
+  // 第 4 步 8d-2b 起页面是 0.2 清单里的（插件自己的命名空间）；8e 起插件页是通用的 BridgePluginPage：App 自己带导航（清单
+  // `[ui] app_nav`），没有宿主那一排页面切换
+  await expect(page.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", "ui://lol/home");
+  await expect(page.getByTestId("bridge-plugin-tab")).toHaveCount(0);
   await page.getByTestId("plugin-settings-button").click();
   const pluginPage = page.getByTestId("plugin-settings");
   const client = pluginPage.getByTestId("plugin-lol-source-client");
@@ -71,16 +73,20 @@ test("插件 lists the plugin as a card; turning the whole plugin off greys out 
   await expect(card.getByTestId("plugins-card-lol-off")).toBeVisible();
   await expect(page.getByTestId("plugin-page")).toHaveCount(0);
   expect((await settings(page)).plugins?.lol?.enabled).toBe(false);
-  // 插件关着，卡片照样能点开：整页是它的设置（能把它打开；数据开关变灰）
+  // 插件关着，卡片照样能点开：不放 App，说插件关着（第 4 步 8e 起和 CS2、原神一样是通用插件页的那一句；以前英雄联盟自己的
+  // 插件页在这里放插件的开关）；「设置」里数据开关变灰
   await card.getByTestId("plugins-card-lol-open").click();
-  const pluginPage = page.getByTestId("plugin-page-lol");
-  await expect(pluginPage).toHaveAttribute("data-start", "");
-  await expect(pluginPage.getByTestId("plugin-lol-source-client")).toBeDisabled();
-  await expect(pluginPage.getByTestId("plugin-lol-enabled")).toHaveAttribute("aria-checked", "false");
-  await pluginPage.getByTestId("plugin-lol-enabled").click();
+  await expect(page.getByTestId("bridge-plugin-off")).toBeVisible();
+  await expect(page.getByTestId("bridge-plugin-app")).toHaveCount(0);
+  await page.getByTestId("plugin-settings-button").click();
+  await expect(page.getByTestId("plugin-settings").getByTestId("plugin-lol-source-client")).toBeDisabled();
+  // 回「插件」用卡片上的开关打开：整页换成 App
+  await page.getByTestId("plugin-page-back").click();
+  await card.getByTestId("plugins-card-lol-enabled").click();
   expect((await settings(page)).plugins?.lol?.enabled).toBe(true);
-  // 打开了：整页换成 App
-  await expect(pluginPage).toHaveAttribute("data-start", "ui://lol/home");
+  await card.getByTestId("plugins-card-lol-open").click();
+  const pluginPage = page.getByTestId("bridge-plugin-app");
+  await expect(pluginPage).toHaveAttribute("data-uri", "ui://lol/home");
   await expect(pluginPage.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
 });
 
@@ -95,7 +101,7 @@ test("a settings location 插件 → 英雄联盟 opens the plugin page", async 
     { page: "plugins" },
   ]);
   await page.evaluate(`import('/src/lib/stores/navigation.ts').then((nav) => nav.openLocation("插件 → 英雄联盟"))`);
-  await expect(page.getByTestId("plugin-page-lol")).toBeVisible();
+  await expect(page.locator('[data-testid="bridge-plugin-page"][data-plugin-id="lol"]')).toBeVisible();
 });
 
 // 第 4 步 8b-1（ADR 068）：对局中的六个推送（关键等级、出成装了、技能转好了、资源快刷了、对面阵亡、你阵亡时）删了，成了自带的
@@ -149,6 +155,51 @@ test("the four one-key shouts are bundled automations in the plugin's settings, 
   }
   await expect(page.locator('[data-testid="plugin-automation"][data-plugin="lol"]')).toHaveCount(ELEVEN.length + SHOUTS.length);
   await screenshot(page, { path: shot(testInfo, "lol-shout-automations") });
+});
+
+// 第 4 步 8e（改派来的两件，对所有走插件桥的插件都一样，只加入口）：插件信息里“自带的自动化”一组列出每条、开着还是关着，点一条
+// 去「自动化」页；插件「设置」里清单声明的热键（`[[resources]] kind = "hotkey"`，英雄联盟的一键喊话）一行“去绑键”，点了去
+// 「设置 → 热键」（绑键还在那里，hotkeys-page.spec.ts）。
+test("the plugin info lists its bundled automations with on / off, and the settings point a declared hotkey to the hotkeys page", async ({ page }, testInfo) => {
+  const seed = [
+    ...ELEVEN.map((id) => bundledInstance(luau(testInfo, id), { id: "lol", name: "英雄联盟", version: "0.2.0" })),
+    ...SHOUTS.map((id) => bundledInstance(luau(testInfo, id), { id: "lol", name: "英雄联盟", version: "0.2.0" }, { enabled: id !== "shout-premade" })),
+  ];
+  await page.addInitScript((items) => { (window as unknown as Record<string, unknown>).__kotonePluginAutomationSeed = items; }, seed);
+  await open(page);
+  await page.getByTestId("settings-nav-plugins").click();
+  await page.getByTestId("plugins-card-lol-menu").click();
+  await page.getByTestId("plugins-card-lol-info").click();
+  const dialog = page.getByTestId("plugin-info-dialog-lol");
+  const group = dialog.getByTestId("plugin-info-automations");
+  await expect(group).toHaveAttribute("data-count", String(ELEVEN.length + SHOUTS.length));
+  // 和插件「设置」里那一节同一个说法（“插件自带的自动化”，8e 审查）
+  await expect(group).toContainText(`插件自带的自动化（${ELEVEN.length + SHOUTS.length} 条）`);
+  await group.locator("summary").click();
+  const premade = group.locator('[data-testid="plugin-info-automations-item"][data-automation-id="lol.shout-premade"]');
+  await expect(premade).toHaveAttribute("data-enabled", "false");
+  await expect(premade).toContainText("喊开黑情况");
+  await expect(premade).toContainText("关着");
+  const opening = group.locator('[data-testid="plugin-info-automations-item"][data-automation-id="lol.opening"]');
+  await expect(opening).toHaveAttribute("data-enabled", "true");
+  await expect(opening).toContainText("开着");
+  await screenshot(dialog, { path: shot(testInfo, "lol-info-automations") });
+  // 点一条：关掉弹窗，去「自动化」页（开关、参数在那里改；这里不改任何东西）
+  await opening.getByRole("button").click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("heading", { level: 1, name: "自动化" })).toBeVisible();
+
+  await openPlugin(page, "lol");
+  await page.getByTestId("plugin-settings-button").click();
+  const hotkey = page.getByTestId("plugin-settings").locator('[data-testid="plugin-hotkey"][data-hotkey-id="shout"]');
+  await expect(hotkey).toContainText("一键喊话");
+  // 还没绑键：写怎么绑，按钮是“去绑键”（绑了的样子见 plugins/voice-input/e2e，8e 审查）
+  await expect(hotkey).toHaveAttribute("data-bound", "false");
+  await expect(hotkey.getByTestId("plugin-hotkey-key")).toHaveCount(0);
+  await expect(hotkey.getByTestId("plugin-hotkey-hint")).toHaveText("还没绑键：在「设置 → 热键」加一个热键，选“运行一条自动化”。");
+  await expect(hotkey.getByTestId("plugin-hotkey-bind")).toHaveText("去绑键");
+  await hotkey.getByTestId("plugin-hotkey-bind").click();
+  await expect(page.getByTestId("hotkeys-page")).toBeVisible();
 });
 
 // 第 4 步 8d-2b：“三选一时看画面”成了 0.2 清单声明的设置（宿主照清单画的表单，`plugin.lol.watch_augments`，以前外壳手画的开关

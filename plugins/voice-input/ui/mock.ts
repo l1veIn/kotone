@@ -34,6 +34,8 @@ export const voiceInputBridge = {
   i18n: { default: "zh-CN", messages: { en } },
   pages: [{ uri: RECORDS_PAGE, title: "识别记录" }, { uri: PROCESSING_PAGE, title: "文字处理" }],
   library: false,
+  // 声明的热键（清单 `[[resources]] kind = "hotkey"`，和桌面端 `builtin::describe` 一样）：插件「设置」里那一节“热键”
+  hotkeys: [{ id: "talk", label: "语音输入", description: "按住说话键说一句，处理一下，发到游戏聊天" }],
 };
 
 const MODEL_AND_PAGE: PluginVisibility[] = ["model", "app"];

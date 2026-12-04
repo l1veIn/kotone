@@ -105,23 +105,26 @@ test("turning the plugin on (its risky switches with it) shows the dialog once; 
   await expect.poll(async () => (await lolConfig(page)).enabled).toBe(false);
   await openPlugin(page, "lol");
   // 第 4 步 8d-2b 起英雄联盟走插件桥：「设置」里的数据开关是宿主统一画的那一节，插件本身的开关不在那里（和 CS2 7b 一样）；
-  // 插件关着时插件页上是它的开关和数据开关（LolPage）
-  const off = page.getByTestId("plugin-page-lol");
-  await expect(off.getByTestId("plugin-lol-enabled")).toHaveAttribute("aria-checked", "false");
+  // 8e 起插件页也是通用的：插件关着时只说关着（以前英雄联盟自己的插件页在这里放插件的开关），开关在「插件」的卡片上
+  const off = page.locator('[data-testid="bridge-plugin-page"][data-plugin-id="lol"]');
+  await expect(off.getByTestId("bridge-plugin-off")).toBeVisible();
   await page.waitForTimeout(300);
   await expect(page.getByTestId("plugin-risk-dialog-lol")).toHaveCount(0);
   expect((await lolConfig(page)).riskSeen).toBeUndefined();
 
-  // 打开插件：读客户端数据、在客户端里发聊天这些默认开着的有风险的开关跟着开了 → 弹一次，开关照你选的
-  await off.getByTestId("plugin-lol-enabled").click();
+  // 打开插件：读客户端数据、在客户端里发聊天这些默认开着的有风险的开关跟着开了 → 再进插件页弹一次，开关照你选的
+  await page.getByTestId("plugin-page-back").click();
+  await page.getByTestId("plugins-card-lol-enabled").click();
+  await expect.poll(async () => (await lolConfig(page)).enabled).toBe(true);
+  await page.getByTestId("plugins-card-lol-open").click();
   const dialog = page.getByTestId("plugin-risk-dialog-lol");
   await expect(dialog).toBeVisible();
   await expect(dialog.getByTestId("plugin-risk-lol-client")).toHaveAttribute("data-on", "true");
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   expect((await lolConfig(page)).enabled).toBe(true);
-  // 开了：插件页换成 App，数据开关在「设置」里
-  await expect(off).toHaveAttribute("data-start", "ui://lol/home");
+  // 开了：插件页是 App，数据开关在「设置」里
+  await expect(off.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", "ui://lol/home");
   await page.getByTestId("plugin-settings-button").click();
   const settings = page.getByTestId("plugin-settings");
   expect((await lolConfig(page)).riskSeen).toBe(1);
@@ -156,9 +159,11 @@ test("after it was seen, 风险和许可 in the plugin's 设置 opens it; the se
   }
   await expect(settings).not.toContainText("封号");
   await expect(settings).not.toContainText("用户协议");
-  // 操作客户端那一节（第 4 步 8d-3 起只剩去插件页 ui://lol/control 的一行；那一页上“关着”的那句由 plugins/lol/e2e/lol-control.spec.ts 查）
-  await expect(settings.getByTestId("plugin-lol-control-section")).toBeVisible();
-  await expect(settings.getByTestId("plugin-lol-control-section")).not.toContainText("风险");
+  // 操作客户端那一节（第 4 步 8d-3 起只剩去插件页 ui://lol/control 的一行，8e 起是清单 `[[settings.pages]]` 的通用入口；那一页上
+  // “关着”的那句由 plugins/lol/e2e/lol-control.spec.ts 查）
+  const control = settings.locator('[data-testid="plugin-settings-page"][data-uri="ui://lol/control"]');
+  await expect(control).toBeVisible();
+  await expect(control).not.toContainText("风险");
 
   const link = page.getByTestId("plugin-risk-link");
   await expect(link).toHaveText("风险和许可");

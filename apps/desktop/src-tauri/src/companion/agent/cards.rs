@@ -1019,24 +1019,28 @@ pub fn agent_held_cards(id: String) -> Vec<Message> {
 
 /// 玩家在悬浮窗里点了卡片上面那一行（或“打开 Kotone”）：打开 Kotone 的聊天页，定位到那条推送。这是玩家自己的动作，
 /// 照“点托盘打开窗口”把主窗口拿到前面；她不在回答时顺便把那段对话切成当前对话（在回答时不切，和对话列表的规矩一样）。
-/// 开局战绩展开到英雄联盟插件的「这局」。悬浮窗的小窗和几行一起收起。
+/// 卡片在清单里写了点开去哪一页（`[[cards]] page`，第 4 步 8e；英雄联盟的开局战绩进「这局」）：打开插件页的那一页。`card` 是那张
+/// 卡片的地址（旧地址也认）。悬浮窗的小窗和几行一起收起。
 #[tauri::command]
 pub fn auto_card_open(
     app: AppHandle,
     conversation_id: String,
     key: String,
-    open_match: Option<bool>,
+    card: Option<String>,
 ) -> Result<(), String> {
     crate::foundation::overlay::floating::opened(&app);
     if let Some(win) = app.get_webview_window("main") {
         crate::show_and_focus(&win);
     }
-    if open_match == Some(true) {
+    if let Some((plugin, page)) = card
+        .as_deref()
+        .and_then(crate::plugins::host::builtin::card_page_of)
+    {
         return app
             .emit_to(
                 "main",
                 crate::plugins::plugins::UI_OPEN_EVENT,
-                json!({"uri": kotone_plugin_lol::pages::PAGE_MATCH, "plugin": "lol", "byPlayer": true, "standalone": true}),
+                json!({"uri": page, "plugin": plugin, "byPlayer": true, "standalone": true}),
             )
             .map_err(|error| error.to_string());
     }

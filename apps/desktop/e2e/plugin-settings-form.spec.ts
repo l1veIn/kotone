@@ -186,5 +186,9 @@ test("the last built-in plugin to move (League of Legends) gets the manifest's f
   const form = page.getByTestId("plugin-settings-form");
   await expect(form).toHaveCount(1);
   await expect(form.locator('[data-testid="plugin-setting-row"][data-field="watch_augments"]')).toHaveAttribute("data-kind", "boolean");
-  await expect(page.getByTestId("plugin-settings").getByTestId("plugin-lol-control-section")).toBeVisible();
+  // 去操作客户端那一页的入口（清单 `[[settings.pages]]`，第 4 步 8e 起是通用的；以前是外壳里英雄联盟自己的那一行）
+  const entry = page.getByTestId("plugin-settings").locator('[data-testid="plugin-settings-page"][data-uri="ui://lol/control"]');
+  await expect(entry).toContainText("操作客户端");
+  await expect(entry).toContainText("照 LeagueAkari");
+  await expect(entry.getByTestId("plugin-settings-page-open")).toBeVisible();
 });

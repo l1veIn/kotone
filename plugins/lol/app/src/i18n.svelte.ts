@@ -1,8 +1,9 @@
-// 文案：和插件在宿主里的页面共用 plugins/lol/messages/<语言>.json（plugin_lol_*；terminology.spec 管着）。
+// 文案：App 自己的 plugins/lol/app/messages/<语言>.json（plugin_lol_*；terminology.spec 管着）。第 4 步 8e 起外壳不再用 Paraglide
+// 编它（以前插件在宿主里的页面也用，那些页面删了）；清单的字的英文在插件的 messages/en.json（中文作键，宿主用）。
 // 语言跟宿主上下文的 locale（BCP 47），没给就是中文。
 // 写法和宿主的 Paraglide 一样：`m.plugin_lol_xxx({ 参数 })`，terminology.spec 按 `m.<键>` 认哪些文案用到了。
-import zh from "../../messages/zh-CN.json";
-import en from "../../messages/en.json";
+import zh from "../messages/zh-CN.json";
+import en from "../messages/en.json";
 
 export type MessageKey = keyof typeof zh;
 type Params = Record<string, string | number>;

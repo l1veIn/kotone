@@ -252,9 +252,9 @@ test("the full match details page lists each team's augments under its players (
   await page.goto("/#/settings?onboarding=never");
   await page.getByTestId("settings-nav-plugins").click();
   await page.getByTestId("plugins-card-lol-open").click();
-  const frame = page.getByTestId("plugin-page-lol").getByTestId("mcp-app-frame");
+  const frame = page.locator('[data-testid="bridge-plugin-page"][data-plugin-id="lol"]').getByTestId("mcp-app-frame");
   await expect(frame).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
-  const lol = page.getByTestId("plugin-page-lol").frameLocator('[data-testid="mcp-app-iframe"]').frameLocator("iframe");
+  const lol = page.locator('[data-testid="bridge-plugin-page"][data-plugin-id="lol"]').frameLocator('[data-testid="mcp-app-iframe"]').frameLocator("iframe");
   await lol.getByTestId("lol-app-tab-player").click();
   await lol.getByTestId("lol-player-game").first().click();
   await expect(lol.getByTestId("lol-game-player")).toHaveCount(10);

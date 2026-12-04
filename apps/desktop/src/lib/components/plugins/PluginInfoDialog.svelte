@@ -6,7 +6,8 @@
   //   `PluginInfo.about`）；照着写的开源项目（清单的 `[[references]]`）列在“参考”，旁边链接 THIRD_PARTY_NOTICES.md；
   // - 第三方插件：服务器握手时说的名字、版本、说明、主页（`serverInfo.websiteUrl`），来源是你粘贴或导入的配置；
   //   作者、许可证这一期还没有（等插件包，ADR 049 第 2 期），不显示；
-  // - 它能做什么：属于哪些游戏，几个工具、页面、事件、推送（点开看名字）；
+  // - 它能做什么：属于哪些游戏，几个工具、页面、事件、推送（点开看名字）；自带的自动化（第 4 步 8e，锚点“插件 = 工具 + 事件 +
+  //   界面 + 技能 + 自带的自动化”）：每条的名字和开着 / 关着，点一条关掉弹窗、去「自动化」页（开关、参数在那里和插件「设置」里改）；
   // - 它会运行什么（第三方）：程序的位置或网址（信任提示里那一块 `McpTrustFacts`）；“风险和许可”打开现有的弹窗；
   // - 给作者看的小字：插件 id；第三方另有它清单写的插件标准版本。
   // 链接只认 `https://`，用系统浏览器打开（`openExternal`）。
@@ -18,6 +19,9 @@
   import { hasRiskNotes, pluginDescription, pluginName, pluginText, pushTitle, thirdPartyRisk, type PluginInfo } from "$lib/plugins";
   import { remoteIcon, remoteOf, remoteTitle } from "$lib/mcpServers";
   import { bridgeOf } from "$lib/pluginUi";
+  import { listSaved, pluginAutomations, type AutomationInstance } from "$lib/automation";
+  import { pluginMessagesOf, thirdPartyText } from "$lib/pluginI18n";
+  import { openTarget } from "$lib/stores/navigation";
   import PluginLogo from "./PluginLogo.svelte";
   import McpTrustFacts from "./McpTrustFacts.svelte";
   import PluginRiskDialog from "./PluginRiskDialog.svelte";
@@ -68,6 +72,27 @@
     ];
     return all.filter((g) => g.names.length > 0);
   });
+
+  /** 它自带的自动化（打开时读一次）：名字、开着没有。 */
+  let automations = $state<{ id: string; name: string; enabled: boolean }[]>([]);
+  $effect(() => {
+    if (!open) return;
+    const owner = id;
+    void listSaved()
+      .then((saved) => {
+        if (owner !== id) return;
+        const i18n = pluginMessagesOf(plugin);
+        automations = pluginAutomations(saved.automations, owner).map((a) => ({
+          id: a.id, name: thirdPartyText(i18n, a.name), enabled: !!(a.instance as AutomationInstance).enabled,
+        }));
+      })
+      .catch(() => { automations = []; });
+  });
+  async function openAutomation() {
+    open = false;
+    await tick();
+    openTarget({ page: "automation" });
+  }
 
   /** 游戏配置 id → 名字（打开时读一次；读不到就显示 id）。 */
   let gameNames = $state<Record<string, string>>({});
@@ -147,11 +172,28 @@
       {/if}
     </dl>
 
-    {#if games.length || groups.length}
+    {#if games.length || groups.length || automations.length}
       <section class="space-y-1.5 border-t border-hairline pt-3" data-testid="plugin-info-abilities">
         <h3 class="m-0 text-xs font-semibold text-foreground">{m.system_plugins_info_abilities()}</h3>
         {#if games.length}
           <p class="m-0 text-xs text-muted-foreground" data-testid="plugin-info-games">{m.system_plugins_info_games({ games: games.join(m.system_mcp_manifest_separator()) })}</p>
+        {/if}
+        {#if automations.length}
+          <!-- 自带的自动化：每条的开关状态，点了去「自动化」页 -->
+          <details class="text-xs" data-testid="plugin-info-automations" data-count={automations.length}>
+            <summary class="cursor-pointer text-foreground select-none">{m.system_plugins_info_automations({ count: automations.length })}</summary>
+            <ul class="m-0 mt-1 list-none space-y-0.5 pl-4 text-[11px] text-muted-foreground">
+              {#each automations as item (item.id)}
+                <li data-testid="plugin-info-automations-item" data-automation-id={item.id} data-enabled={item.enabled}>
+                  <button type="button" class="inline-flex max-w-full items-baseline gap-1.5 text-left underline-offset-2 hover:text-foreground hover:underline"
+                    title={m.system_plugins_info_automations_open()} onclick={() => void openAutomation()}>
+                    <span class="break-all">{item.name}</span>
+                    <span class="shrink-0 {item.enabled ? 'text-success' : ''}">{item.enabled ? m.system_plugins_info_automation_on() : m.system_plugins_info_automation_off()}</span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          </details>
         {/if}
         {#each groups as group (group.key)}
           <!-- 简单折叠：数字，点开看名字 -->

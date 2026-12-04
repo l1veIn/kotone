@@ -2,7 +2,7 @@ import { defineConfig, normalizePath, type Plugin } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 import { paraglideVitePlugin } from "@inlang/paraglide-js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,20 @@ import { fileURLToPath } from "node:url";
 // 应用版本单一来源：apps/desktop/package.json（与 tauri.conf.json / Cargo.toml 由
 // release:bump 同步）。以 define 注入，dev:web / 打包均拿到同一版本，避免前端再硬编码。
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
+
+/**
+ * 插件的名字 → 插件 id（「插件 → 英雄联盟」这类旧位置，src/lib/stores/navigation.ts）：构建时读 plugins/<id>/plugin.toml 开头那一行
+ * `name = "…"`（第一张表之前的，插件的名字），以 define 注入，主界面只带名字、不带整份清单（第 4 步 8e 审查）。
+ */
+function pluginNames(): Record<string, string> {
+  const root = new URL("../../plugins/", import.meta.url);
+  return Object.fromEntries(readdirSync(root, { withFileTypes: true }).flatMap((dir) => {
+    const toml = new URL(`${dir.name}/plugin.toml`, root);
+    if (!dir.isDirectory() || !existsSync(toml)) return [];
+    const head = readFileSync(toml, "utf8").split(/^\[/m)[0];
+    return [[/^name\s*=\s*"([^"]+)"/m.exec(head)?.[1] ?? dir.name, dir.name]];
+  }));
+}
 
 /**
  * 浏览器预览（dev:web、Playwright）里的插件 MCP App（ADR 039 D5）。桌面端由 Rust 的回环代理（src-tauri/src/plugins/host/apps_proxy.rs）
@@ -128,6 +142,7 @@ export default defineConfig({
   },
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
+    __PLUGIN_NAMES__: JSON.stringify(pluginNames()),
   },
   clearScreen: false,
   server: {

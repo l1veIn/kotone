@@ -44,7 +44,6 @@
   let now = $state(Date.now());
 
   const full = $derived(display !== "inline");
-  const floating = $derived(session.context?.kotoneSurface === "floating");
   const phase = $derived(match ? phaseOf(match) : null);
   const canOpen = $derived(!!session.context?.availableDisplayModes?.includes("fullscreen"));
 
@@ -190,7 +189,7 @@
 {:else}
   <div class="app" data-testid="lol-app-match" data-phase={phase ?? ""}>
     {#if match}
-      <MatchCard {match} {canOpen} {floating} onOpen={() => void session.requestDisplayMode("fullscreen")} onLink={session.openLink} />
+      <MatchCard {match} {canOpen} onOpen={() => void session.requestDisplayMode("fullscreen")} onLink={session.openLink} />
     {:else if fallback}
       <CardFallback text={fallback} inline />
     {:else if error}

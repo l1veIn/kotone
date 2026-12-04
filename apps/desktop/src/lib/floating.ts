@@ -116,7 +116,8 @@ export async function floatingReposition(): Promise<void> {
   if (isTauri) await invoke("floating_reposition");
 }
 
-/** 玩家展开开局战绩时进插件的「这局」，其他推送定位到聊天里的原消息。 */
-export async function floatingOpen(conversationId: string, key: string, openMatch = false): Promise<void> {
-  if (isTauri) await invoke("auto_card_open", { conversationId, key, ...(openMatch ? { openMatch } : {}) });
+/** 玩家在悬浮窗里点开一条推送：卡片在清单里写了点开去哪一页的（第 4 步 8e，英雄联盟的开局战绩进「这局」）进插件页的那一页，
+ * 其他的定位到聊天里的原消息（后端 `auto_card_open` 照 `card` 的地址查清单）。 */
+export async function floatingOpen(conversationId: string, key: string, card?: string): Promise<void> {
+  if (isTauri) await invoke("auto_card_open", { conversationId, key, ...(card ? { card } : {}) });
 }

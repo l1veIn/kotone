@@ -56,8 +56,8 @@ pub mod validate;
 pub use manifest::{
     Activation, ActivationMode, ActivationTable, Audience, Card, ChatChannel, Compare, Declares,
     Effect, Entry, Event, FieldGroup, FieldKind, FieldSpec, I18n, KeySequence, Manifest, Method,
-    Notice, Page, ReadError, Resource, ResourceKind, Scene, Settings, SettingsLogin, SettingsTest,
-    ShowIf, Sidebar, Signal, Source, Space, Start, State, Tool, Ui, Watch,
+    Notice, Page, ReadError, Resource, ResourceKind, Scene, Settings, SettingsLogin, SettingsPage,
+    SettingsTest, ShowIf, Sidebar, Signal, Source, Space, Start, State, Tool, Ui, Watch,
 };
 pub use validate::{check_fields, Problem, Rules, Severity};
 

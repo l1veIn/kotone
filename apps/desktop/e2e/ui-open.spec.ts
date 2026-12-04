@@ -34,7 +34,7 @@ const toasts = (page: Page, text: string) => page.locator("[data-sonner-toast]")
 test("the opening card opens 这局 in the plugin from another host page or the summoner home", async ({ page }) => {
   await open(page);
   await openSettingsTab(page, "sound");
-  const plugin = page.getByTestId("plugin-page-lol");
+  const plugin = page.locator('[data-testid="bridge-plugin-page"][data-plugin-id="lol"]');
   const app = plugin.frameLocator('[data-testid="mcp-app-iframe"]').frameLocator("iframe");
   const openMatch = async () => {
     const event = { uri: "ui://kotone/lol/match", plugin: "lol", byPlayer: true, standalone: true };

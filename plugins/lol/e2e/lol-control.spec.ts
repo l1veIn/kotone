@@ -39,11 +39,14 @@ async function settings(page: Page) {
   return pluginPage;
 }
 
+/** 设置里去操作客户端那一页的一行（清单 `[[settings.pages]]`，第 4 步 8e 起是宿主通用的；以前是外壳里英雄联盟自己的那一节）。 */
+const ENTRY = `[data-testid="plugin-settings-page"][data-uri="${CONTROL}"]`;
+
 /** 设置里那一行点“打开”：回到插件页，App 从操作客户端那一页开始（返回 App 那一层）。 */
 async function openControl(page: Page): Promise<FrameLocator> {
-  await page.getByTestId("plugin-settings").getByTestId("plugin-lol-control-open").click();
+  await page.getByTestId("plugin-settings").locator(ENTRY).getByTestId("plugin-settings-page-open").click();
   await expect(page.locator('[data-testid="plugin-page"][data-plugin-id="lol"]')).toHaveAttribute("data-view", "app");
-  const frame = page.getByTestId("plugin-page-lol").locator(`[data-testid="mcp-app-frame"][data-uri="${CONTROL}"]`);
+  const frame = page.locator('[data-testid="bridge-plugin-page"][data-plugin-id="lol"]').locator(`[data-testid="mcp-app-frame"][data-uri="${CONTROL}"]`);
   await expect(frame).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
   const app = frame.frameLocator('[data-testid="mcp-app-iframe"]').frameLocator("iframe");
   await expect(app.getByTestId("lol-app-control")).toBeVisible({ timeout: 15_000 });
@@ -78,7 +81,7 @@ test("操作客户端 is off by default; the page only shows the preferences whe
   await expect(toggle).toHaveAttribute("aria-checked", "false");
   await expect(pluginPage.getByTestId("plugin-lol-source-control-risk")).toHaveCount(0);
   // 设置里那一节只剩去那一页的一行（以前的偏好控件不在设置里了）
-  await expect(pluginPage.getByTestId("plugin-lol-control-section")).toContainText("操作客户端");
+  await expect(pluginPage.locator(ENTRY)).toContainText("操作客户端");
   await expect(pluginPage.getByTestId("lol-control-auto-accept")).toHaveCount(0);
 
   let app = await openControl(page);
@@ -214,14 +217,14 @@ test("with the plugin off the client-control section says so and the stored pref
 
   await page.getByTestId("plugin-settings-button").click();
   await page.evaluate("import('/src/lib/plugins.ts').then((p) => p.setPluginEnabled('lol', false))");
-  const section = page.getByTestId("plugin-lol-control-section");
-  await expect(section.getByTestId("lol-control-plugin-off")).toBeVisible();
-  await expect(section.getByTestId("lol-control-plugin-off")).toContainText("插件关着");
-  await expect(section.getByTestId("plugin-lol-control-open")).toHaveCount(0);
+  const section = page.locator(ENTRY);
+  await expect(section.getByTestId("plugin-settings-page-off")).toBeVisible();
+  await expect(section.getByTestId("plugin-settings-page-off")).toContainText("插件关着");
+  await expect(section.getByTestId("plugin-settings-page-open")).toHaveCount(0);
   await expect(section.getByTestId("lol-control-auto-accept")).toHaveCount(0);
 
   await page.evaluate("import('/src/lib/plugins.ts').then((p) => p.setPluginEnabled('lol', true))");
-  await expect(section.getByTestId("lol-control-plugin-off")).toHaveCount(0);
+  await expect(section.getByTestId("plugin-settings-page-off")).toHaveCount(0);
   app = await openControl(page);
   await expect(app.getByTestId("lol-control")).toBeVisible();
   await expect(app.getByTestId("lol-control-auto-accept")).toHaveAttribute("aria-checked", "true");

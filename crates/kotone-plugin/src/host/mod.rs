@@ -1415,6 +1415,7 @@ impl PluginHost {
             secrets,
             test: declared.test.as_ref().map(|t| t.tool.clone()),
             login: declared.login.clone(),
+            pages: declared.pages.clone(),
             signed_in: declared
                 .login
                 .as_ref()

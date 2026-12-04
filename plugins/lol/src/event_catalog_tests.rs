@@ -544,8 +544,9 @@ fn the_068_events_state_registered_facts() {
 #[test]
 fn messages_match_the_registered_events() {
     let zh: Map<String, Value> =
-        serde_json::from_str(include_str!("../messages/zh-CN.json")).unwrap();
-    let en: Map<String, Value> = serde_json::from_str(include_str!("../messages/en.json")).unwrap();
+        serde_json::from_str(include_str!("../app/messages/zh-CN.json")).unwrap();
+    let en: Map<String, Value> =
+        serde_json::from_str(include_str!("../app/messages/en.json")).unwrap();
     for spec in &registered_events() {
         let key = format!(
             "plugin_lol_event_{}",

@@ -36,10 +36,10 @@ function app(scope: Locator): FrameLocator {
 /** 插件页（整页是 App）。 */
 async function pluginApp(page: Page): Promise<FrameLocator> {
   await openPlugin(page, "lol");
-  const frame = page.getByTestId("plugin-page-lol").getByTestId("mcp-app-frame");
+  const frame = page.locator('[data-testid="bridge-plugin-page"][data-plugin-id="lol"]').getByTestId("mcp-app-frame");
   await expect(frame).toHaveAttribute("data-display", "fullscreen");
   await expect(frame).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
-  return app(page.getByTestId("plugin-page-lol"));
+  return app(page.locator('[data-testid="bridge-plugin-page"][data-plugin-id="lol"]'));
 }
 
 test("the plugin opens on the summoner home and leads into the loading match, a player and a game", async ({ page }, testInfo) => {
@@ -264,13 +264,13 @@ test("the 设置 button next to the plugin's name opens the host's settings for 
   // 风险提示收进栏上的“风险和许可”（ADR 043 D8）
   await expect(settings.getByTestId("plugin-lol-source-client-risk")).toHaveCount(0);
   await expect(page.getByTestId("plugin-risk-link")).toBeVisible();
-  await expect(settings.getByTestId("plugin-lol-control-section")).toBeVisible();
+  await expect(settings.locator('[data-testid="plugin-settings-page"][data-uri="ui://lol/control"]')).toBeVisible();
   await screenshot(page, { path: shot(testInfo, "kotone-plugin-settings") });
   // 点插件名或再点一次“设置”：回到 App（没重新加载，还在原来那页）
   await page.getByTestId("plugin-app-name").click();
   await expect(page.getByTestId("plugin-page")).toHaveAttribute("data-view", "app");
   await expect(page.getByTestId("plugin-settings")).toHaveCount(0);
-  await expect(app(page.getByTestId("plugin-page-lol")).getByTestId("lol-app-home")).toBeVisible();
+  await expect(app(page.locator('[data-testid="bridge-plugin-page"][data-plugin-id="lol"]')).getByTestId("lol-app-home")).toBeVisible();
 });
 
 test("asking for this match's history leaves the App as a card in the chat; opening it shows the full App in the right sidebar", async ({ page }, testInfo) => {
@@ -438,4 +438,52 @@ test("the 英雄 page shows skill icons with the key on each and the name on hov
   await expect(letters).toHaveCount(4);
   await expect(skills.locator("img")).toHaveCount(0);
   expect(await letters.evaluateAll((els) => els.map((e) => e.textContent?.trim()))).toEqual(["Q", "W", "E", "R"]);
+});
+
+// 第 4 步 8e 审查：别处要打开的那一页要的数据开关关着（「这局」要“读客户端数据”，清单 `[[pages]] needs`）：插件页不放一块打不开的
+// 页面，说要打开哪个、下面就是数据开关（不带插件本身的开关），打开以后放那一页。从外面直接打开某一页时一开始就放它，不先放主页再换
+// （记下插件页里放过哪些页面：只有要的那一页）
+test("a page whose data switch is off says which one to turn on above the switches and opens once it is on; an opened page is the first one shown", async ({ page }, testInfo) => {
+  await open(page);
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { __bridgeShown: string[] }).__bridgeShown = seen;
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          for (const el of [node, ...node.querySelectorAll('[data-testid="bridge-plugin-app"]')]) {
+            if (el.getAttribute("data-testid") === "bridge-plugin-app") seen.push(el.getAttribute("data-uri") ?? "");
+          }
+        }
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  const shown = () => page.evaluate(() => (window as unknown as { __bridgeShown: string[] }).__bridgeShown.splice(0));
+  await page.evaluate(`Promise.all([import("/src/lib/ipc.ts"), import("/src/lib/stores/ui.ts")]).then(async ([ipc, ui]) =>
+    ui.settingsStore.set(await ipc.updateSettings({ plugins: { lol: { sources: { client: false } } } })))`);
+  await page.evaluate(`import("/src/lib/stores/navigation.ts").then((nav) => nav.openTarget({ page: "plugin", id: "lol", params: { page: "ui://lol/match" } }))`);
+  const host = page.locator('[data-testid="bridge-plugin-page"][data-plugin-id="lol"]');
+  const needs = host.getByTestId("bridge-plugin-needs");
+  await expect(needs).toHaveAttribute("data-uri", "ui://lol/match");
+  await expect(needs).toContainText("「这局」要先打开下面的数据开关“读客户端数据”。");
+  await expect(needs.getByTestId("plugin-lol-source-client")).toBeVisible();
+  await expect(needs.getByTestId("plugin-lol-enabled")).toHaveCount(0);
+  await expect(host.getByTestId("bridge-plugin-app")).toHaveCount(0);
+  await screenshot(page, { path: shot(testInfo, "plugin-page-needs") });
+  // 打开：放「这局」
+  await needs.getByTestId("plugin-lol-source-client").click();
+  await expect(needs).toHaveCount(0);
+  await expect(host.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", "ui://lol/match");
+  await expect(host.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  await expect(app(host).getByTestId("lol-app-match")).toBeVisible();
+  expect(await shown()).toEqual(["ui://lol/match"]);
+
+  // 离开再从外面打开强度榜（数据开关开着）：插件页一开始就是它
+  await page.getByTestId("settings-nav-plugins").click();
+  await expect(host).toHaveCount(0);
+  await page.evaluate(`import("/src/lib/stores/navigation.ts").then((nav) => nav.openTarget({ page: "plugin", id: "lol", params: { page: "ui://lol/tier" } }))`);
+  await expect(host.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", "ui://lol/tier");
+  await expect(host.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  expect(await shown()).toEqual(["ui://lol/tier"]);
 });

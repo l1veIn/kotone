@@ -3,12 +3,13 @@
 // `bundle_page` 一样；8d-3 起多了操作客户端的页面 `ui://lol/control`）、清单声明的设置表单（“三选一时看画面”）、“操作客户端”的偏好（`lol.control_get` / `lol.control_set`，预览里
 // 存在这个模块里，和真的一样不在设置 `plugins.lol.settings`）。工具的示例数据还在 apps/desktop/src/lib/ipc/pluginsMock.ts
 // （lolMock.ts、lolStatsMock.ts），页面本身由 vite.config.ts 的 mcpAppsDevServer 给（plugins/lol/app/dist）。
-import en from "../messages/bridge/en.json";
-import type { PluginToolResult } from "$lib/plugins";
+import en from "../messages/en.json";
+import lolZh from "../app/messages/zh-CN.json";
+import type { PluginManifest, PluginToolResult } from "$lib/plugins";
 
 export const LOL_ID = "lol";
 
-// i18n-ignore-start：插件 crate 自己的字（0.2 清单里的中文就是键，英文在 messages/bridge/en.json），到设置表单为止
+// i18n-ignore-start：插件 crate 自己的字（0.2 清单里的中文就是键，英文在 messages/en.json），到设置表单为止
 const PAGES: [string, string][] = [
   ["home", "主页"], ["match", "这局"], ["player", "战绩"], ["game", "单局详情"], ["champion", "英雄"], ["tier", "强度榜"],
   ["control", "操作客户端"],
@@ -28,11 +29,20 @@ export const LOL_PAGES: Record<string, { page: string; needs: string | null }> =
   ...CARDS.map(([card]) => [`ui://lol/cards/${card}`, { page: card === "opening" ? "match" : card === "summary" ? "game" : card, needs: null }]),
 ]);
 
+/** 在悬浮窗里点开（那里只有摘要）进「这局」的卡片（清单 `[[cards]] page`，第 4 步 8e）。 */
+const TO_MATCH_CARDS = ["opening", "match"];
+
 /** 插件页要的、走插件桥的内置插件多出来的那些（和桌面端 `builtin::describe` 一样）。 */
 export const lolBridge = {
   i18n: { default: "zh-CN", messages: { en } },
-  pages: PAGES.map(([page, title]) => ({ uri: `ui://lol/${page}`, title })),
-  cards: CARDS.map(([card, title]) => ({ uri: `ui://lol/cards/${card}`, title })),
+  pages: PAGES.map(([page, title]) => ({ uri: `ui://lol/${page}`, title, ...(PAGE_NEEDS[page] ? { needs: [PAGE_NEEDS[page]] } : {}) })),
+  cards: CARDS.map(([card, title]) => ({
+    uri: `ui://lol/cards/${card}`, title, ...(TO_MATCH_CARDS.includes(card) ? { page: "ui://lol/match" } : {}),
+  })),
+  // 页面自己带导航（清单 `[ui] app_nav`）：插件页不画一排切换
+  appNav: true,
+  // 声明的热键（清单 `[[resources]] kind = "hotkey"`）：插件「设置」里“去绑键”
+  hotkeys: [{ id: "shout", label: "一键喊话", description: "自带的四条一键喊话（喊对面闪现、对面战绩、我方战绩、开黑情况）用热键触发：按一下，把几行发到队伍聊天" }],
   library: false,
   // 工具的显示名（清单 [[tools]] title）
   tools: [
@@ -50,6 +60,84 @@ export const lolBridge = {
   },
 };
 
+/** 合成的老清单（和桌面端 `plugins_list` 一样；第 4 步 8e 从 apps/desktop/src/lib/ipc/pluginsMock.ts 搬来）。字从 App 的文案读
+ * （app/messages/zh-CN.json 里约定的键，和 plugin.toml 一致，插件的 Rust 测试对过）。 */
+export const lolManifest: PluginManifest = {
+  id: "lol",
+  name: lolZh.plugin_lol_name,
+  description: lolZh.plugin_lol_description,
+  games: ["lol"],
+  adapter: "lol",
+  enabledByDefault: true,
+  sources: [{
+    id: "client",
+    name: lolZh.plugin_lol_source_client_name,
+    description: lolZh.plugin_lol_source_client_desc,
+    enabledByDefault: true,
+    risk: lolZh.plugin_lol_source_client_risk,
+  }, {
+    id: "stats",
+    name: lolZh.plugin_lol_source_stats_name,
+    description: lolZh.plugin_lol_source_stats_desc,
+    enabledByDefault: true,
+    risk: lolZh.plugin_lol_source_stats_risk,
+  }, {
+    // OP.GG：默认开（ADR 043 D9，玩家决定“直接用”；用法照 opgginc/opgg-mcp#26 里答应的）
+    id: "opgg",
+    name: lolZh.plugin_lol_source_opgg_name,
+    description: lolZh.plugin_lol_source_opgg_desc,
+    enabledByDefault: true,
+    risk: lolZh.plugin_lol_source_opgg_risk,
+  }, {
+    // 操作客户端（照 LeagueAkari，第 3.5 步）：默认关，风险提示写着 LeagueAkari #523
+    id: "control",
+    name: lolZh.plugin_lol_source_control_name,
+    description: lolZh.plugin_lol_source_control_desc,
+    enabledByDefault: false,
+    risk: lolZh.plugin_lol_source_control_risk,
+  }, {
+    // 在客户端里发聊天（ADR 041 第 2 期）：选英雄、房间里经客户端的聊天接口发，不按键；默认开，风险提示带出处
+    id: "chat",
+    name: lolZh.plugin_lol_source_chat_name,
+    description: lolZh.plugin_lol_source_chat_desc,
+    enabledByDefault: true,
+    risk: lolZh.plugin_lol_source_chat_risk,
+  }],
+  // 页面、卡片是插件自己的 MCP App（`bridge.pages` / `bridge.cards`，第 4 步 8d-2b 起），合成的老清单里不再列页面（和桌面端一样）
+  pages: [],
+  agent: { overview: "", rule: "" },
+  // 参考（plugin.toml 的 [[references]]，ADR 049 D7）：和 plugin.toml 一样
+  references: [
+    { name: "LeagueAkari", url: "https://github.com/LeagueAkari/LeagueAkari" },
+    { name: "aramhex", url: "https://github.com/czgreat/aramhex" },
+  ],
+  // 许可和出处（plugin.toml 的 [[notices]]，ADR 043 D8）：标题、正文用插件的文案，链接和 plugin.toml 一样
+  notices: ([
+    ["aramhex-data", ["https://github.com/czgreat/aramhex-data", "https://creativecommons.org/licenses/by-nc/4.0/"]],
+    ["opgg", ["https://op.gg/", "https://github.com/opgginc/opgg-mcp/issues/26"]],
+    ["images", ["https://www.communitydragon.org/"]],
+    ["riot", ["https://www.riotgames.com/en/legal"]],
+  ] as [string, string[]][]).map(([id, links]) => ({
+    id,
+    title: (lolZh as Record<string, string>)[`plugin_lol_notice_${id.replace(/-/g, "_")}_title`],
+    body: (lolZh as Record<string, string>)[`plugin_lol_notice_${id.replace(/-/g, "_")}_body`],
+    links,
+  })),
+  // 内置推送（ADR 043 D4）第 4 步 8b 删光了：对局中的六条（8b-1）、卡片那五条（8b-2）都成了自带的自动化（plugins/lol/automations/*.luau）
+  pushes: [],
+  // 游戏中心的事（plugin.toml 的 [[events]]）：名字用插件的文案；都要“读客户端数据”；带 team 的能选哪一边
+  events: ([
+    ["first_blood", true], ["dragon_kill", true], ["herald_kill", true], ["baron_kill", true], ["turret_killed", true],
+    ["inhib_killed", true], ["ace", true], ["multikill", true], ["my_death", false], ["my_respawn", false],
+    ["level", true], ["item", true], ["loading", false],
+  ] as [string, boolean][]).map(([name, team]) => ({
+    type: `lol.${name}`,
+    label: (lolZh as Record<string, string>)[`plugin_lol_event_${name}`],
+    needs: ["client"],
+    data: (team ? { team: "ally / enemy" } : {}) as Record<string, string>,
+  })),
+};
+
 /** 清单声明的设置（`[settings]`）：宿主照它画的表单（和桌面端 `plugin_settings_form` 回的一样）。 */
 export function lolSettingsForm() {
   return {
@@ -61,6 +149,8 @@ export function lolSettingsForm() {
     ],
     values: { watch_augments: true },
     secrets: {},
+    // 去插件某一页的入口（清单 `[[settings.pages]]`，第 4 步 8e）
+    pages: [{ uri: "ui://lol/control", label: "操作客户端", description: "照 LeagueAkari：自动接受对局、按你排好的顺序自动选 / 禁英雄。改了马上生效。" }],
   };
 }
 // i18n-ignore-end

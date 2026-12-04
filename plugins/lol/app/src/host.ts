@@ -50,7 +50,8 @@ export interface Session {
   initial: Promise<ToolResult | null>;
   /** 之后宿主又推来的结果（例如她又调了一次）。 */
   onResult(listener: (result: ToolResult) => void): void;
-  /** 宿主推来的工具参数（`ui/notifications/tool-input`）；结果没来时页面照它自己取（例如单局详情的 gameId）。 */
+  /** 宿主推来的工具参数（`ui/notifications/tool-input`）；结果没来时页面照它自己取（例如单局详情的 gameId）。Kotone 带参数打开整页、
+   * 没有现成结果时（她 `ui.open` 带参数、别处跳过来）参数在宿主信息的 `kotonePageArgs` 里（第 4 步 8e）。 */
   input(): Record<string, unknown> | null;
   /** 宿主上下文变了（主题、显示方式……）；已经写到 <html> 上了，页面按需要更新自己。 */
   onContext(listener: (context: McpUiHostContext) => void): void;
@@ -79,6 +80,12 @@ function applyContext(context: McpUiHostContext | undefined) {
   if (context.styles?.css?.fonts) applyHostFonts(context.styles.css.fonts);
   if (context.locale) setLocale(context.locale);
   if (context.displayMode) document.documentElement.dataset.display = context.displayMode;
+}
+
+/** Kotone 带参数打开整页、没有现成结果时给的参数（宿主信息的 `kotonePageArgs`，第 4 步 8e）；别的宿主没有。 */
+function pageArgs(context: McpUiHostContext | undefined): Record<string, unknown> | null {
+  const args = (context as { kotonePageArgs?: unknown } | undefined)?.kotonePageArgs;
+  return args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : null;
 }
 
 /** 显示方式：宿主没说就当聊天卡片（Claude 默认就是 inline）。 */
@@ -157,7 +164,7 @@ export async function connect(): Promise<Session> {
     context,
     initial,
     onResult: (listener) => listeners.push(listener),
-    input: () => input,
+    input: () => input ?? pageArgs(app.getHostContext()),
     onContext: (listener) => contextListeners.push(listener),
     call,
     firstCall: async (tool, args = {}) => {

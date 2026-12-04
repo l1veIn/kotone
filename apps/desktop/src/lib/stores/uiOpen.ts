@@ -196,9 +196,10 @@ export function handleUiOpen(event: UiOpen): UiOpenOutcome | null {
   const plugin = section ? null
     : pluginOfUri(uri) ?? (isBridgeAppUri(uri) && !event?.thirdParty ? moved?.plugin ?? event?.plugin ?? null : null);
   if (!section && !plugin) return null;
-  // 走插件桥的英雄联盟（第 4 步 8d-2b）：悬浮窗里点开局战绩打开插件页的「这局」，新地址不在静态表里，照样打开插件页
+  // 悬浮窗里点开清单写了 `page` 的卡片（第 4 步 8e；英雄联盟的开局战绩进「这局」）：打开插件页的那一页（插件页 BridgePluginPage 认
+  // `params.page`）
   if (event.byPlayer && event.standalone && plugin && (viewOf(uri) || isBridgeAppUri(uri))) {
-    openTarget({ page: "plugin", id: plugin, params: { uri } });
+    openTarget({ page: "plugin", id: plugin, params: { page: uri } });
     return "shown";
   }
   const page: WaitingPage = {

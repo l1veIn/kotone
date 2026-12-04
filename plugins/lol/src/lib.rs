@@ -28,6 +28,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub mod app;
+pub mod card_summary;
 pub mod chat;
 pub mod client;
 pub mod control;
@@ -81,8 +82,9 @@ pub const MANIFEST: &str = include_str!("../plugin.toml");
 /// 给她的玩法说明（清单 0.1 的 `[agent]`，0.2 起是技能 `skills/lol/SKILL.md`）。
 pub const SKILLS: &[(&str, &str)] = &[("lol", include_str!("../skills/lol/SKILL.md"))];
 
-/// 清单、自带的自动化里给玩家看的字的翻译（中文原文 → 译文，照 CS2 / 原神；页面上的字在 `messages/<语言>.json`，前端用）。
-pub const MESSAGES: &[(&str, &str)] = &[("en", include_str!("../messages/bridge/en.json"))];
+/// 清单、自带的自动化里给玩家看的字的翻译（中文原文 → 译文，照 CS2 / 原神；第 4 步 8e 起就在标准的 `messages/en.json`，以前在
+/// `messages/bridge/en.json`）。页面上的字是 App 自己的（`app/messages/<语言>.json`，`plugin_lol_*` 键，打进 App；外壳不再编它）。
+pub const MESSAGES: &[(&str, &str)] = &[("en", include_str!("../messages/en.json"))];
 
 /// 插件管的游戏（游戏配置 id）。
 pub const GAMES: &[&str] = &["lol"];
@@ -387,13 +389,13 @@ mod tests {
         assert!(m.notices[3].body.contains("Legal Jibber Jabber"));
     }
 
-    /// 界面上的文字（messages/<语言>.json）和清单一致：名字、说明、开关的名字和风险提示、许可和出处（中文）；英文也都有。
+    /// App 的文字（app/messages/<语言>.json）和清单一致：名字、说明、开关的名字和风险提示、许可和出处（中文）；英文也都有。
     #[test]
     fn messages_match_the_manifest() {
         let zh: serde_json::Map<String, Value> =
-            serde_json::from_str(include_str!("../messages/zh-CN.json")).unwrap();
+            serde_json::from_str(include_str!("../app/messages/zh-CN.json")).unwrap();
         let en: serde_json::Map<String, Value> =
-            serde_json::from_str(include_str!("../messages/en.json")).unwrap();
+            serde_json::from_str(include_str!("../app/messages/en.json")).unwrap();
         let m = plugin::manifest();
         let mut expect = vec![
             ("plugin_lol_name".to_string(), m.name.clone()),

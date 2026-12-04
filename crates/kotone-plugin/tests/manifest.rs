@@ -1333,3 +1333,124 @@ fn ui_assets_only_for_built_in_plugins() {
     );
     unreadable(&with("[ui]\nassets = true\nfonts = true\n"), "fonts");
 }
+
+/// 第 4 步 8e 只加不减的三格：`[ui] app_nav`（页面自己带导航）、`[[cards]] page`（悬浮窗里点开去哪一页）、
+/// `[[settings.pages]]`（设置里去插件某一页的入口）。不写照旧；`page` 和入口的页面要在 `[[pages]]`，入口要有标题、不重复。
+/// 8e 审查：`[[cards]] floating`（悬浮窗里放页面）删了——ADR 066 悬浮窗里一律只有摘要，清单里写了读不进来；`page`、入口 0.2.0
+/// 宿主只接了 Kotone 自己带的插件，第三方写了提醒（不报错）。
+#[test]
+fn app_nav_floating_cards_and_settings_pages() {
+    const PAGES: &str = "[[pages]]\nuri = \"ui://farm/main\"\ntitle = \"农场\"\n[[pages]]\nuri = \"ui://farm/shop\"\ntitle = \"商店\"\n";
+    const CARD: &str = "[[cards]]\nuri = \"ui://farm/cards/harvest\"\ntitle = \"这次收成\"\n";
+    let builtin = Rules { builtin: true };
+
+    // 不写：都是默认（照旧）
+    let plain = parse(&with(&format!("{PAGES}{CARD}")));
+    assert!(plain.ui.is_none());
+    assert!(plain.cards[0].page.is_none());
+    assert!(plain.validate(&Rules::default()).is_empty());
+
+    // 页面自己带导航：第三方也能写
+    let nav = parse(&with(&format!("{PAGES}\n[ui]\napp_nav = true\n")));
+    assert!(nav.ui.as_ref().is_some_and(|ui| ui.app_nav && !ui.assets));
+    assert!(nav.validate(&Rules::default()).is_empty());
+    unreadable(&with("[ui]\napp_nav = \"yes\"\n"), "app_nav");
+
+    // 悬浮窗里放页面（floating）删了（ADR 066：悬浮窗里只有摘要）：写了读不进来
+    unreadable(
+        &with(&format!("{PAGES}{CARD}floating = true\n")),
+        "floating",
+    );
+    // 点开去的页面：内置插件照写
+    let parsed = parse(&with(&format!("{PAGES}{CARD}page = \"ui://farm/main\"\n")));
+    assert_eq!(parsed.cards[0].page.as_deref(), Some("ui://farm/main"));
+    assert!(parsed.validate(&builtin).is_empty());
+    // 第三方写了有提醒（不是错误）：0.2.0 宿主还没给第三方接这一格，点开照旧定位到聊天里
+    let problems = parsed.validate(&Rules::default());
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(
+        problems[0].severity == Severity::Warning && problems[0].at == "cards[0].page",
+        "{problems:#?}"
+    );
+    for wrong in [
+        "ui://farm/cards/harvest",
+        "ui://farm/nope",
+        "ui://other/main",
+    ] {
+        rejects_with(
+            &with(&format!("{PAGES}{CARD}page = \"{wrong}\"\n")),
+            "cards[0].page",
+            builtin,
+        );
+    }
+
+    // 设置里的入口
+    let entry = |uri: &str, label: &str| {
+        format!("[[settings.pages]]\nuri = \"{uri}\"\nlabel = \"{label}\"\ndescription = \"在那一页上改\"\n")
+    };
+    let ok = parse(&with(&format!(
+        "{PAGES}[settings]\n{}",
+        entry("ui://farm/shop", "商店的偏好")
+    )));
+    let pages = &ok.settings.as_ref().unwrap().pages;
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].uri, "ui://farm/shop");
+    assert_eq!(pages[0].label, "商店的偏好");
+    assert_eq!(pages[0].description, "在那一页上改");
+    assert!(ok.validate(&builtin).is_empty());
+    // 第三方写了有一条提醒（不是错误，几个入口也只提醒一次）：0.2.0 宿主还没给第三方接，设置里不显示
+    for text in [
+        with(&format!(
+            "{PAGES}[settings]\n{}",
+            entry("ui://farm/shop", "商店的偏好")
+        )),
+        with(&format!(
+            "{PAGES}[settings]\n{}{}",
+            entry("ui://farm/shop", "a"),
+            entry("ui://farm/main", "b")
+        )),
+    ] {
+        let problems = parse(&text).validate(&Rules::default());
+        assert_eq!(problems.len(), 1, "{problems:#?}");
+        assert!(
+            problems[0].severity == Severity::Warning && problems[0].at == "settings.pages",
+            "{problems:#?}"
+        );
+    }
+    rejects(
+        &with(&format!(
+            "{PAGES}[settings]\n{}",
+            entry("ui://farm/nope", "x")
+        )),
+        "settings.pages[0].uri",
+    );
+    rejects(
+        &with(&format!(
+            "{PAGES}{CARD}[settings]\n{}",
+            entry("ui://farm/cards/harvest", "x")
+        )),
+        "settings.pages[0].uri",
+    );
+    rejects(
+        &with(&format!(
+            "{PAGES}[settings]\n{}",
+            entry("ui://farm/shop", "")
+        )),
+        "settings.pages[0].label",
+    );
+    rejects(
+        &with(&format!(
+            "{PAGES}[settings]\n{}{}",
+            entry("ui://farm/shop", "a"),
+            entry("ui://farm/shop", "b")
+        )),
+        "settings.pages[1].uri",
+    );
+    unreadable(
+        &with(&format!(
+            "{PAGES}[settings]\n{}title = \"x\"\n",
+            entry("ui://farm/shop", "a")
+        )),
+        "title",
+    );
+}

@@ -175,7 +175,7 @@ test("the sidebar has one 插件 page of app cards, even with an old saved order
   // 点卡片进 App：占满内容区，宿主只有一条“← 插件”和名字
   const lol = await openPlugin(page, "lol");
   await expect(lol.getByTestId("plugin-app-bar")).toContainText("英雄联盟");
-  await expect(lol.getByTestId("plugin-page-lol")).toBeVisible();
+  await expect(lol.locator('[data-testid="bridge-plugin-page"][data-plugin-id="lol"]')).toBeVisible();
   await screenshot(page, { path: apps(testInfo, "lol-app") });
   await lol.getByTestId("plugin-page-back").click();
   await expect(page.getByTestId("plugins-page")).toBeVisible();

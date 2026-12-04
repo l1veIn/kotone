@@ -19,14 +19,19 @@
   // 调完登录工具回到 App、打开清单写的登录页。
   // 走插件桥的内置插件清单里有数据开关（`[[sources]]`，第 4 步 5b：原神的“驱动 BetterGI”）的：自带的自动化下面一节“数据开关”（PluginSwitches，
   // 和第三方插件同一套；插件本身的开关在「插件」的卡片上，这里不重复），以前由插件自己的 Svelte 设置画。
+  // 清单 `[[settings.pages]]`（第 4 步 8e，以前是外壳里英雄联盟“操作客户端”那一行特例）：数据开关下面每个一行“打开”，回到 App、
+  // 打开那一页（插件关着时写一句关着，存着的照旧在；0.2.0 只认内置插件，第三方写了 validate 提醒、这里不显示）。清单声明了热键
+  // （`[[resources]] kind = "hotkey"`，例如英雄联盟的一键喊话）的：再下面一节“热键”，每个一行：现在绑的键和“去「设置 → 热键」改”，
+  // 没绑的是一句怎么绑和“去绑键”（热键只在热键页改，glossary「热键」；8e 审查）。
   // App 的位置是通用的：现在放内置插件的页面（plugins/<id>/ui，登记在 lib/pluginUi.ts）；以后的第三方插件
   // （别的仓库的 MCP App）在这里用沙盒 iframe 显示它的 `ui://` 资源，宿主不给它套样式。
   import { onMount, untrack } from "svelte";
-  import { ChevronLeft, Info, Settings2, ShieldAlert } from "@lucide/svelte";
+  import { ArrowRight, ChevronLeft, Info, Settings2, ShieldAlert } from "@lucide/svelte";
   import { errText, settingsStore, toast } from "$lib/stores/ui";
   import { openTarget } from "$lib/stores/navigation";
-  import { hasRiskNotes, listPlugins, pluginClicks, pluginName, pluginsStore, riskUnseen, riskyOn, thirdPartyRisk } from "$lib/plugins";
+  import { hasRiskNotes, listPlugins, pluginClicks, pluginEnabled, pluginName, pluginsStore, riskUnseen, riskyOn, thirdPartyRisk } from "$lib/plugins";
   import { bridgeOf, PLUGIN_UI } from "$lib/pluginUi";
+  import { hotkeyLabel } from "$lib/hotkeyCombo";
   import { chooseSidebarApp, sidebarCandidates, sidebarHolder } from "$lib/sidebarApp";
   import { Button } from "$lib/components/ui/button";
   import { isRemote } from "$lib/mcpServers";
@@ -62,7 +67,19 @@
   });
   /** 走插件桥的内置插件的数据开关（宿主画；第三方的在 RemotePluginSettings 里）。 */
   const bridgeSources = $derived(!!plugin && !!bridgeOf(plugin) && !isRemote(plugin) && plugin.manifest.sources.length > 0);
-  const hasSettings = $derived(!!Settings || hasPushes || !!form || bundled || bridgeSources);
+  /** 清单声明的热键（走插件桥的内置插件，`bridge.hotkeys`）：设置里“去绑键”。 */
+  const hotkeys = $derived(plugin && !isRemote(plugin) ? (bridgeOf(plugin)?.hotkeys ?? []) : []);
+  /** 热键资源现在绑的键（热键表里运行这个插件的自动化的行）：自动化 id 是 `<插件>.<资源 id>` 或 `<插件>.<资源 id>-…` 的算它的
+   * （语音输入的 talk、英雄联盟的 shout-*；docs/plugin-standard.md §3.9 热键）。 */
+  function boundKeys(resource: string): { key: string; row?: string }[] {
+    const mine = `${id}.${resource}`;
+    return ($settingsStore?.hotkeys?.bindings ?? [])
+      .filter((b) => typeof b.automation === "string" && b.key?.trim() && (b.automation === mine || b.automation.startsWith(`${mine}-`)))
+      .map((b) => ({ key: b.key.trim(), row: b.id ? `custom.${b.id}` : undefined }));
+  }
+  /** 清单 `[[settings.pages]]` 的入口：0.2.0 只认内置插件（同 `app_nav`；第三方写了 validate 提醒）。 */
+  const settingsPages = $derived(plugin && !isRemote(plugin) ? (form?.pages ?? []) : []);
+  const hasSettings = $derived(!!Settings || hasPushes || !!form || bundled || bridgeSources || hotkeys.length > 0);
   async function reloadForm(plugin: string) {
     try {
       const next = await loadSettingsForm(plugin);
@@ -107,6 +124,7 @@
     void open;
     loginOpen = null;
   });
+  /** 回到 App、打开插件的某一页（设置里的“登录”、清单 `[[settings.pages]]` 的“打开”）。 */
   function openLoginPage(uri: string) {
     showSettings = false;
     loginOpen = { params: { page: uri }, n: Date.now() };
@@ -240,6 +258,47 @@
               <PluginSwitches {plugin} showPluginSwitch={false} />
             </section>
           {/if}
+          {#each settingsPages as entry (entry.uri)}
+            <!-- 去插件某一页的入口（清单 [[settings.pages]]） -->
+            <section class="ui-scope mx-auto w-full max-w-3xl min-w-0 space-y-2 px-6 pt-6 text-foreground" data-testid="plugin-settings-page" data-uri={entry.uri}>
+              <h2 class="m-0 text-sm font-semibold text-foreground">{entry.label}</h2>
+              {#if !pluginEnabled($settingsStore, plugin.manifest)}
+                <p class="m-0 rounded-xl border border-hairline bg-card/40 px-4 py-3 text-xs text-muted-foreground" data-testid="plugin-settings-page-off">
+                  {m.system_plugin_settings_page_off({ plugin: pluginName(plugin.manifest) })}
+                </p>
+              {:else}
+                <div class="flex flex-wrap items-center gap-2 rounded-xl border border-hairline px-3 py-2 text-xs">
+                  <span class="min-w-0 flex-1 text-muted-foreground">{entry.description ?? ""}</span>
+                  <Button size="sm" variant="outline" class="h-7 text-xs" data-testid="plugin-settings-page-open"
+                    onclick={() => openLoginPage(entry.uri)}>{m.system_plugin_settings_page_open()}</Button>
+                </div>
+              {/if}
+            </section>
+          {/each}
+          {#if hotkeys.length}
+            <!-- 清单声明的热键：现在绑的键和“去改”，没绑的说怎么绑（热键只在「设置 → 热键」改） -->
+            <section class="ui-scope mx-auto w-full max-w-3xl min-w-0 space-y-2 px-6 pt-6 text-foreground" data-testid="plugin-hotkeys">
+              <h2 class="m-0 text-sm font-semibold text-foreground">{m.system_plugin_hotkeys_title()}</h2>
+              {#each hotkeys as hotkey (hotkey.id)}
+                {@const bound = boundKeys(hotkey.id)}
+                <div class="flex flex-wrap items-center gap-2 rounded-xl border border-hairline px-3 py-2 text-xs" data-testid="plugin-hotkey"
+                  data-hotkey-id={hotkey.id} data-bound={bound.length > 0}>
+                  <div class="min-w-0 flex-1">
+                    <p class="m-0 font-medium text-foreground">{hotkey.label}</p>
+                    <p class="m-0 text-muted-foreground">{hotkey.description}</p>
+                    {#if !bound.length}<p class="m-0 text-muted-foreground" data-testid="plugin-hotkey-hint">{m.system_plugin_hotkeys_hint()}</p>{/if}
+                  </div>
+                  {#each bound as entry, i (i)}
+                    <kbd class="rounded-md border border-hairline bg-background/60 px-2 py-0.5 font-sans text-xs text-foreground" data-testid="plugin-hotkey-key">{hotkeyLabel(entry.key)}</kbd>
+                  {/each}
+                  <Button size="sm" variant="ghost" class="h-7 gap-1 px-2 text-xs" data-testid="plugin-hotkey-bind"
+                    onclick={() => openTarget({ page: "advanced", tab: "hotkeys", ...(bound.length === 1 && bound[0].row ? { anchor: `hotkey-${bound[0].row}` } : {}) })}>
+                    {bound.length ? m.hotkeys_change_in_table() : m.system_plugin_hotkey_bind()}<ArrowRight class="size-3.5" /></Button>
+                </div>
+              {/each}
+            </section>
+          {/if}
+          {#if settingsPages.length || hotkeys.length}<div class="pb-10"></div>{/if}
           {#if Settings}<Settings {plugin} {open} />{/if}
           {#if hasPushes}
             <!-- 宿主画的“推送”（和设置页同一列宽） -->

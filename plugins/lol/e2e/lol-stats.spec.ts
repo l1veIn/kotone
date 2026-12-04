@@ -32,7 +32,7 @@ function app(scope: Locator): FrameLocator {
 /** 插件页（整页是 App）。 */
 async function pluginApp(page: Page): Promise<FrameLocator> {
   await openPlugin(page, "lol");
-  const pluginPage = page.getByTestId("plugin-page-lol");
+  const pluginPage = page.locator('[data-testid="bridge-plugin-page"][data-plugin-id="lol"]');
   await expect(pluginPage.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
   return app(pluginPage);
 }

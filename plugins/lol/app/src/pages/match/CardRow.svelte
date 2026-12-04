@@ -1,5 +1,5 @@
 <script lang="ts">
-  // “开局战绩”卡片窄的时候（悬浮窗的小窗、聊天里，< 640 px）的一个人：一行 32 px，点一下在下面展开详情
+  // “开局战绩”卡片窄的时候（聊天里，< 640 px）的一个人：一行 32 px，点一下在下面展开详情
   // （照 LeagueAkari 对局页一人一张卡片的字段，适度简化：一行只放英雄、名字、近 20 局、KDA，别的点开看）。
   //   一行：头像 24 · 英雄 · 名字（开黑字母、隐藏战绩的眼睛；隐藏了身份 / 电脑写明）· 近 20 局胜负和胜率 · KDA · 标签（宽一点才有）· ▾
   //   展开：段位（单双排、灵活组排）、召唤师等级；胜负、KDA、场均死、这个模式；最近 10 局的英雄；全部标签；“看他的战绩”（全屏里才有）。
@@ -19,7 +19,6 @@
     party,
     mode,
     champSelect = false,
-    floating = false,
     expanded = false,
     onToggle,
     onPlayer,
@@ -28,7 +27,6 @@
     party: PartyInfo | null;
     mode: string;
     champSelect?: boolean;
-    floating?: boolean;
     expanded?: boolean;
     onToggle?: () => void;
     /** 全屏里点“看他的战绩”；卡片里没有（卡片是快照）。 */
@@ -71,7 +69,7 @@
     <span class="span2">{m.plugin_lol_pending_row()}</span>
   {:else if s}
     <span class="rec num">{m.plugin_lol_wins_losses_tight({ wins: s.wins, losses: s.losses })} <span class={rateTone(s.wins, s.games)}>{pctOf(s.wins, s.games)}%</span></span>
-    <span class="kda num {floating ? "" : kdaTone(s.kda)}">{one(s.kda)}</span>
+    <span class="kda num {kdaTone(s.kda)}">{one(s.kda)}</span>
   {:else}
     <span class="span2">{p.error ? m.plugin_lol_lookup_failed_short() : m.plugin_lol_no_games_short()}</span>
   {/if}
@@ -79,7 +77,7 @@
   <span class="chev" aria-hidden="true">{#if expandable}<svg viewBox="0 0 12 12" class:up={expanded}><path d="M3 4.5 6 7.5 9 4.5" /></svg>{/if}</span>
 {/snippet}
 
-<div class="person" class:floating class:me={p.me} class:open={expanded} data-testid="lol-card-player" data-identity={identity}>
+<div class="person" class:me={p.me} class:open={expanded} data-testid="lol-card-player" data-identity={identity}>
   {#if expandable}
     <button
       type="button"
@@ -164,9 +162,6 @@
   .person.me.open {
     background: var(--lol-ally-soft);
   }
-  .person.floating .cgrid { padding-inline: 6px; }
-  .person.floating.me { border-radius: var(--lol-r-sm); }
-  .person.floating .detail { padding-inline-start: 36px; }
   .champ {
     overflow: hidden;
     text-overflow: ellipsis;

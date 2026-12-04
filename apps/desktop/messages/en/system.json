@@ -832,5 +832,15 @@
   "system_config_search_empty_value": "(empty)",
   "system_config_search_on": "On",
   "system_config_search_off": "Off",
-  "system_config_search_structured": "Structured value: see it where it's set"
+  "system_config_search_structured": "Structured value: see it where it's set",
+  "system_plugin_page_needs": "“{page}” needs the data switch “{sources}” below turned on first.",
+  "system_plugin_settings_page_open": "Open",
+  "system_plugin_settings_page_off": "The “{plugin}” plugin is off: turn it on to open this page (what you saved is kept).",
+  "system_plugin_hotkeys_title": "Hotkeys",
+  "system_plugin_hotkeys_hint": "No key yet: in Settings → Hotkeys, add a hotkey and choose “Run an automation”.",
+  "system_plugin_hotkey_bind": "Bind a key",
+  "system_plugins_info_automations": "Automations that come with this plugin ({count})",
+  "system_plugins_info_automations_open": "Turn on or off and adjust in Automation",
+  "system_plugins_info_automation_on": "on",
+  "system_plugins_info_automation_off": "off"
 }

@@ -922,7 +922,7 @@ pub(crate) mod tests {
             Some((tier.id().to_string(), index))
         }
         let messages: Map<String, Value> =
-            serde_json::from_str(include_str!("../../messages/zh-CN.json")).unwrap();
+            serde_json::from_str(include_str!("../../app/messages/zh-CN.json")).unwrap();
         let count = |damage: i64, win: bool| {
             let g = cheer::MyGame::of(&page(damage, win), "me").unwrap();
             cheer::lines_in(&messages, cheer::game_tier(&g)).len() as i64
@@ -1077,7 +1077,7 @@ pub(crate) mod tests {
         #[tokio::test]
         async fn two_summaries_in_a_row_switch_the_line_and_the_event_carries_the_last_one() {
             let messages: serde_json::Map<String, Value> =
-                serde_json::from_str(include_str!("../../messages/zh-CN.json")).unwrap();
+                serde_json::from_str(include_str!("../../app/messages/zh-CN.json")).unwrap();
             let g = cheer::MyGame::of(&page(50_000, true), "me").unwrap();
             assert_eq!(cheer::game_tier(&g), cheer::Tier::Carry);
             let n = cheer::lines_in(&messages, cheer::Tier::Carry).len() as i64;

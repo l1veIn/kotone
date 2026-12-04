@@ -281,7 +281,11 @@ uri = "ui://farm/mini"
   - 一个素材最多 8 MiB（8 388 608 字节），大了当没有；
   - 插件被玩家关了不读；按需启动的先起。素材照 `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox` 和 `nosniff` 给页面（svg 里的脚本不跑）。
   - 页面、卡片、侧栏的地址不能放在 `ui://<id>/assets/` 下面（`plugin validate` 报错）；写了 `[ui] assets = true` 却没注册处理函数（或者反过来）SDK 起不来。
-- 卡片发出去时必带一句 `summary`。悬浮窗和游戏里只显示这句话，不放页面。
+- 卡片发出去时必带一句 `summary`。悬浮窗和游戏里只显示这句话，不放页面。聊天里卡片的页面拿不到时（插件关着时看旧对话……）也退回这句话和卡片名。
+- **页面自己带导航**（第 4 步 8e 加的，只加不改）：几个 `[[pages]]` 其实是同一个 App、页面里自己有一排导航的，写 `[ui] app_nav = true`：插件页不再画宿主那一排页面切换（不然和你的导航重复），先放第一个页面；别处要打开哪一页（设置里的入口、悬浮窗里点开的卡片、伙伴的 `ui.open`）就放那一页，每次打开都从那一页重新开始。没写时照旧：页面多于一个就有一排切换。0.2.0 里 Kotone 只对自己带的插件认这一格（第三方插件写了不报错，插件页照旧画切换，以后接）。
+- **页面要的数据开关**：`[[pages]] needs` 里有开关关着时宿主不读这一页（读了也回“「插件」的“开关名”关着，用不了”），插件页上不放一块打不开的页面，写一句“要打开哪个数据开关”、下面就是那几个开关（第 4 步 8e）。
+- **在悬浮窗里点开卡片去哪一页**（第 4 步 8e 加的，只加不改）：卡片在悬浮窗里照旧只有名字和 `summary`；可选的 `[[cards]] page = "ui://<id>/<页面>"`（要是 `[[pages]]` 里的，`plugin validate` 查）：玩家在悬浮窗里点开这张卡片时，Kotone 打开插件页的这一页（不写时定位到聊天里那一条）。英雄联盟的开局战绩就是这样：`page = "ui://lol/match"`。0.2.0 里 Kotone 只对自己带的插件认这一格（第三方插件写了 `plugin validate` 提醒（!），点开照旧定位到聊天里，以后接）。
+- **带参数打开整页**（第 4 步 8e）：Kotone 打开插件的整页时带了参数、又没有现成的结果（伙伴 `ui.open` 带 `params`、页面之间跳），**Kotone 自己带的插件**的页面在 `hostContext.kotonePageArgs` 里拿到这份参数（同一份也会作为 `ui/notifications/tool-input` 发来，但可能比握手晚到），照它自己调工具取数据；宿主不猜“这一页由哪个工具开”。第三方插件的页面没有这一项。
 - 怎么显示（ADR 066 第 1 期）：插件页里是整页（`displayMode: "fullscreen"`）；聊天里的卡片是 `inline`，点开在右侧栏是 `fullscreen`；悬浮窗（游戏里看到的就是它）里只有卡片名和 `summary`，不起页面。
 - 页面要连外网，在资源的 `csp.connectDomains` 里声明，没声明的拦掉（照 MCP Apps：从 `default-src 'none'` 开始，`connect-src` 只放行声明的地址）。外网的图片同样在 `csp.resourceDomains` 里声明（例如网易云的封面 `https://*.music.126.net`）；Rust SDK 用 `PluginServer::app_with_ui(uri, html, json!({"csp": {...}}))` 把它写进资源的 `_meta.ui`。注意 `resourceDomains` 照 MCP Apps 是“静态资源”的来源：Kotone 拼 CSP 时它同时放开 `script-src`、`style-src`、`img-src`、`font-src`、`media-src`（`apps_proxy.rs` 的 `app_csp`），声明的域名上的脚本也能在页面里跑——只写你信得过、确实要用的域名。
 - 页面拿到的宿主信息照 MCP Apps（协议 `2026-01-26`）原样：`ui/initialize` 的结果里有 `hostContext`——`theme`（`light` / `dark`）、`locale`、`displayMode`、`containerDimensions`、`styles.variables`（MCP Apps 的标准 CSS 变量名，例如 `--color-text-primary`、`--color-background-secondary`、`--font-sans`，Kotone 承诺长期不改名）。玩家换主题、换配色时宿主发 `ui/notifications/host-context-changed`（只带变了的字段）。**换界面语言等于整个窗口重新加载**：页面被关掉、重新加载后重新握手，从新的 `hostContext` 里拿到新的 `locale`，宿主**不另发** `host-context-changed`。
@@ -339,6 +343,17 @@ tool = "farm.harvest_status"  # 可选：保存前调一下，看设置能不能
 - **保存前测试**（`[settings.test]`）：玩家点保存时，**你在运行、或者按需启动 / 一直开着还没起（起得来）**，Kotone 先调这个工具（没起的先把你起来），参数是 `{}`，`tools/call` 的 `_meta` 里带 `kotone/settingsTest`：`{ "values": {存了以后的全部值}, "secrets": {这次改了的 secret：短名 → 新值，null = 这次清掉} }`。照这一份测（没改的 `secret` 照旧 `kotone/secret.get` 读）。回 `isError: true`（或者起不来、超时）**就什么都不存**，你说的那句话显示给玩家。**你这时起不来**（按游戏启动但游戏没开、已停止、出错、正在退避重启）：Kotone 不为了测试去起你，不试、直接存，表单上告诉玩家“插件现在没在运行，没法先试，已经存下”（下次用到时你自己发现不能用，就报 `kotone/settings.invalid`）。这个工具的 `visible_to` 可以是空数组。
 - **存的顺序**：先写设置（写之前重新读最新的 `plugins.<id>.settings`，只合进这次改的几项），再存 `secret`；写设置失败不碰凭据，存凭据失败把设置和这次已经存了的凭据恢复原样。存着的格式比清单旧时，存之前先迁（你起得来就先把你起来，见下面“设置格式升版本”）；迁不了（你起不来、迁失败）就只合进这次改的几项，**版本号不动**，留给下次启动再迁。
 - **凭据失效**：用的时候发现某个 `secret` 不能用了（登录过期、Key 被吊销），发 `kotone/settings.invalid`（字段短名、给玩家看的一句原因）：插件页在设置那里显示“重新登录”。玩家重新填了、或者你自己 `kotone/secret.set` 存了新的，就不再显示。只算你这一次运行报的：你每次启动（含崩了以后重启、玩家点“重启”、Kotone 重开）都清掉，还不能用要再报。
+- **去插件某一页的入口**（`[[settings.pages]]`，第 4 步 8e 加的，只加不改，英雄联盟的“操作客户端”）：有的偏好放在插件自己的页面上（要现读、要排顺序，表单画不了），在「设置」里给一行入口：
+
+  ```toml
+  [[settings.pages]]
+  uri = "ui://farm/schedule"    # [[pages]] 里的页面
+  label = "浇水时间表"           # 那一行的名字（最多 64 个字）
+  description = "按你排好的时间自动浇水。改了马上生效。"   # 可选
+  ```
+
+  插件页「设置」的数据开关下面每个一行“打开”：回到插件页、打开那一页（和 `[settings.login] page` 一样）；插件关着时那一行只说插件关着（那一页打不开，存着的照旧在）。`plugin validate` 查地址在 `[[pages]]` 里、不重复、名字不空。0.2.0 里 Kotone 只对自己带的插件认这一格（第三方插件写了 `plugin validate` 提醒（!），设置里不显示这些入口，以后接）。
+- **热键**：Kotone 自己带的插件清单声明了 `[[resources]] kind = "hotkey"` 的（第三方插件以后接），插件页「设置」最下面一节“热键”每个一行（`label`、`description`）：已经绑了键的写现在的键和“去「设置 → 热键」改”，没绑的写一句怎么绑和“去绑键”，点了都去「设置 → 热键」（热键只在那一页改，第 4 步 8e）。哪些键算这个热键的：热键表里运行这个插件的自动化、自动化 id 是资源 id 或以 `<资源 id>-` 开头的（语音输入的 `talk`；英雄联盟的 `shout` 是 `shout-enemy-flash` 这几条）。
 - **自己的登录流程**（`[settings.login]`，第 4 步 4a 加的，网易云）：登录不是“填一个 `secret`”而是扫码、等确认这一套的，写 `tool`（开始登录的工具，`[[tools]]` 里的全名，`visible_to` 里要有 `page`）和可选的 `page`（扫码这类要玩家看着的登录页，`[[pages]]` 里的地址）。插件页的“重新登录”替页面调这个工具（有 `page` 再打开它），不是清空输入框让玩家重新填；登好了你自己 `kotone/secret.set` 存凭据。`plugin validate` 查工具在、给页面。插件页「设置」的表单上面有一条“登录”（第 4 步 4b 接上）：宿主替页面调这个工具（记为玩家在这个插件的页面上点的），有 `page` 的回到插件页、打开那一页；`secret` 失效那一条的“重新登录”也走它。可选的 `state`：`[state]` 里一个 boolean 属性的名字，表示登录了（网易云是 `loggedIn`）；写了的话宿主每次打开设置时从状态表读它，登着时不显示“登录”那一条，没登录时写明“还没登录”；没写、状态表里还没有时照样给“登录”。`plugin validate` 查它是 `[state]` 里的 boolean。
 - 字段的短名不能是 `trusted`（Kotone 自己在 `plugins.<id>.settings` 里记第三方插件的信任用这个名字）。
 - 字段的样子和自带自动化的 `[[params]]` **完全一样**，都进 Kotone 的统一配置目录（ADR 073）：伙伴能搜到、能代玩家改（改了带“撤销”）。所以 `description` 要写清楚“管什么、调大调小会怎样”。

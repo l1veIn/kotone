@@ -12,7 +12,7 @@ import { isTauri, updateSettings } from "./ipc";
 import type { Settings } from "./ipc/contracts";
 import * as pageClicksMock from "./ipc/pageClicksMock";
 import * as pluginsMock from "./ipc/pluginsMock";
-import { localizePlugins } from "./pluginI18n";
+import { localizePlugins, pluginMessagesOf, thirdPartyText } from "./pluginI18n";
 import * as messages from "./paraglide/messages.js";
 import { m } from "./paraglide/messages.js";
 import { settingsStore } from "./stores/ui";
@@ -296,15 +296,25 @@ function keyPart(id: string): string {
   return id.replace(/[^A-Za-z0-9_]/g, "_");
 }
 
+/** 最近读到的插件列表（`pluginText` 给不在宿主 Paraglide 里的插件换字用）。 */
+let latestPlugins: PluginInfo[] = [];
+store.subscribe((list) => { latestPlugins = list; });
+
 /**
  * 插件的文字：`plugin_<id>_<key>`（例如 `name`、`description`、`source_client_risk`），
  * 当前语言没有这条时用 fallback（清单里的中文）。
+ * 不在宿主 Paraglide 里的插件（走插件桥的内置插件、第三方；第 4 步 8e 起英雄联盟也是）：名字用插件列表里的（已经换成界面语言，
+ * `localizePlugins`），别的拿 fallback 去插件自己的文字里查（`bridge.i18n` / `remote.i18n`，中文作键）；列表还没读到时照 fallback。
+ * `plugins` 给了就用它（模板里传 `$pluginsStore`，列表读到后跟着换）。
  */
-export function pluginText(id: string, key: string, fallback: string): string {
+export function pluginText(id: string, key: string, fallback: string, plugins: PluginInfo[] = latestPlugins): string {
   const fn = (messages as unknown as Record<string, ((inputs?: Record<string, unknown>) => string) | undefined>)[
     `plugin_${keyPart(id)}_${key}`
   ];
-  return typeof fn === "function" ? fn({}) : fallback;
+  if (typeof fn === "function") return fn({});
+  const plugin = plugins.find((p) => p.manifest.id === id);
+  if (!plugin) return fallback;
+  return key === "name" ? plugin.manifest.name : thirdPartyText(pluginMessagesOf(plugin), fallback);
 }
 
 export const pluginName = (m: PluginManifest) => pluginText(m.id, "name", m.name);
@@ -316,20 +326,20 @@ export const sourceRisk = (m: PluginManifest, s: PluginSourceSpec) => (s.risk ? 
  * 也走推送，记成 plugin = "automation"，那是本体的“自动化”，不是插件，名字用本体的文案；外部 Agent 的卡片（ADR 061）记成
  * plugin = "external-agent"；她的后台的事用地基的输出 `card` 放的卡片（第 4 步 6b：同传的“这局的同传”）记成 plugin = "companion"
  * （后端记的名字是架构里的“伙伴”，界面上照界面用语写“她”）。聊天里卡片上面那一行另写名字（标题），这里只要“谁”。 */
-export const pushFromName = (id: string, fallback: string) =>
+export const pushFromName = (id: string, fallback: string, plugins?: PluginInfo[]) =>
   id === "automation" ? m.auto_push_from()
     : id === "external-agent" ? m.push_from_external_agent()
     : id === "companion" ? m.push_from_companion()
     // 配置改动的回执（ADR 073 第 2 期）：悬浮窗那一行的来源
     : id === "config" ? m.chat_config_receipt_from()
-    : pluginText(id, "name", fallback);
+    : pluginText(id, "name", fallback, plugins);
 /** 推送的来源写全（悬浮窗那一行只有这里写是谁发的，ADR 061：“自动化 · 连败安慰”“外部 Agent · Claude”“英雄联盟 · 成装提醒”）：
  * 后端记的 `pluginName` 带“ · ”的，后面那段（自动化名）照留；旧记录（只有“自动化”）只写“自动化”。 */
-export function pushSourceName(id: string, fallback: string): string {
+export function pushSourceName(id: string, fallback: string, plugins?: PluginInfo[]): string {
   const at = fallback.indexOf(" · ");
   const own = id === "automation" || id === "external-agent" || id === "companion";
   // 插件带的自动化的卡片（ADR 067 第 3 期）：后端记的是“插件名 · 自动化名”，插件名照插件的文案换语言，自动化名照留
-  const who = pushFromName(id, own || at < 0 ? fallback : fallback.slice(0, at));
+  const who = pushFromName(id, own || at < 0 ? fallback : fallback.slice(0, at), plugins);
   return at < 0 ? who : `${who} · ${fallback.slice(at + 3)}`;
 }
 /** 推送的名字、时机、做什么：插件的文案 `plugin_<id>_push_<推送>_title / _when / _what`，没有时用清单里的中文。 */

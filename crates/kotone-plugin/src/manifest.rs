@@ -638,6 +638,10 @@ pub struct Card {
     /// 一句说明：这张卡片什么时候出现、上面有什么。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// 在悬浮窗里点开这张卡片（那里只显示它的一句话摘要）时打开的整页（`[[pages]]` 里的地址，第 4 步 8e）：打开 Kotone、进插件页的
+    /// 这一页。不写 = 打开 Kotone、定位到聊天里的这张卡片。0.2.0 只认 Kotone 自己带的插件（第三方插件写了 `plugin validate` 提醒）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
 }
 
 /// 侧栏底部的小页面。
@@ -656,6 +660,10 @@ pub struct Ui {
     /// `ui://<插件 id>/assets/<路径>`（插件回 blob）。路径、扩展名、大小有上限（只认 png、jpg、jpeg、webp、gif、svg，最多 8 MiB）。只认 Kotone 自己带的插件。
     #[serde(default, skip_serializing_if = "is_false")]
     pub assets: bool,
+    /// 页面自己带导航（顶栏、分页，第 4 步 8e）：插件页不再在上面画一排页面的切换，先放第一页，别处要打开哪一页（设置里的入口、
+    /// 悬浮窗里点开的卡片、她的 `ui.open`）再换。几个页面是同一个 App、在 App 里自己换页的插件写它。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub app_nav: bool,
 }
 
 /// 设置：Kotone 照这些字段画表单，存进 `plugins.<id>.settings`（`secret` 进凭据库）。
@@ -678,6 +686,23 @@ pub struct Settings {
     /// 不是清空一个输入框让玩家重新填。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<SettingsLogin>,
+    /// 插件页「设置」里去插件某一页的入口（第 4 步 8e，英雄联盟的“操作客户端”）：偏好太复杂、放不进字段的，做成插件自己的页面，
+    /// 设置里只留一行“打开”。0.2.0 只认 Kotone 自己带的插件（第三方插件写了 `plugin validate` 提醒，设置里不显示）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<SettingsPage>,
+}
+
+/// 设置里去插件某一页的入口（[`Settings::pages`]）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsPage {
+    /// 要打开的页面（`[[pages]]` 里的地址）。
+    pub uri: String,
+    /// 这一行的标题。
+    pub label: String,
+    /// 一句说明：那一页上能改什么。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
 }
 
 /// 字段的类型（照 MCPB 的几种，加 `enum` 和 `secret`）。

@@ -10,7 +10,7 @@
 # 旧清单里没有对应的几段：[agent] → skills/lol/SKILL.md；[[references]] → 插件导出 REFERENCES（外壳列进插件信息）；
 # [[send_to_game]] → 下面的 [[methods]]（选人阶段经客户端发）。工具“结果有别人写的字”（untrusted）、“要哪些数据开关”（needs）、
 # 副作用标记、“只给后台”这几样清单里没有，插件导出（src/lib.rs 的 UNTRUSTED_TOOLS、TOOL_NEEDS、SIDE_EFFECTS、BACKGROUND_ONLY），外壳
-# 的内置插件表照它们标。给玩家看的字的英文在 messages/bridge/en.json（清单、自动化里写的中文就是键）。
+# 的内置插件表照它们标。给玩家看的字的英文在 messages/en.json（清单、自动化里写的中文就是键）。
 manifest_version = 2
 kotone = ">=0.2"
 bridge_api = 1
@@ -501,10 +501,13 @@ uri = "ui://lol/control"
 title = "操作客户端"
 
 # 自带的自动化放的卡片（第 4 步 8b：以前推送的卡片；卡片上只带 {kind, key}，页面用 lol.card 取数据，三选一的卡片带事实）
+# 开局战绩、她查的这局（第 4 步 8e）：悬浮窗里和别的卡片一样只有一句摘要（ADR 066），点开进插件页的「这局」（page）。
+# 以前外壳认这几个地址（isMatchPage），现在由清单声明
 [[cards]]
 uri = "ui://lol/cards/opening"
 title = "加载时双方战绩"
 description = "进加载、10 个人的战绩查完时：双方每个人的段位、近 20 局胜负、KDA、连胜连败、这个英雄玩过几局、谁和谁开黑"
+page = "ui://lol/match"
 
 [[cards]]
 uri = "ui://lol/cards/summary"
@@ -541,6 +544,7 @@ description = "你阵亡时：对面每个人的等级、KDA、装备，上次�
 uri = "ui://lol/cards/match"
 title = "这局"
 description = "这局 10 个人最近的战绩（lol.scout 的结果）"
+page = "ui://lol/match"
 
 [[cards]]
 uri = "ui://lol/cards/player"
@@ -563,8 +567,10 @@ title = "强度榜"
 description = "现在的英雄强度榜（lol.tier 的结果）"
 
 # 页面要的图（英雄头像、装备、海克斯、段位徽章）经桥向插件要（第 4 步 8c）：缓存 → 本机客户端 → CommunityDragon
+# 几个页面是同一个 App，导航（主页 · 这局 · 战绩 · 英雄 · 强度榜）在 App 自己的顶栏里（第 4 步 8e）：插件页不再画一排切换
 [ui]
 assets = true
+app_nav = true
 
 # ---------------------------------------------------------------- 设置（ADR 066 / 073）
 # 插件页里照这些字段画表单，也在配置目录里（plugin.lol.*）。以前的手画设置页里放得进来的只有这一项（以前叫 watchAugments，
@@ -573,6 +579,12 @@ assets = true
 # upgrade_shouts_checked 留在原处
 [settings]
 version = 1
+
+# “操作客户端”的偏好在插件自己的页面上（第 4 步 8d-3），设置里只留一行“打开”（8e 起由清单声明，以前是外壳里英雄联盟的特例）
+[[settings.pages]]
+uri = "ui://lol/control"
+label = "操作客户端"
+description = "照 LeagueAkari：自动接受对局、按你排好的顺序自动选 / 禁英雄。改了马上生效。"
 
 [[settings.fields]]
 id = "watch_augments"
@@ -619,7 +631,7 @@ enabled_by_default = true
 risk = "国服用第三方工具可能违反腾讯的用户协议；经接口发的话照样过腾讯的屏蔽词和禁言规则（LeagueAkari 用户报告过模板里的词被屏蔽：github.com/LeagueAkari/LeagueAkari/issues/480；WeGame 去掉了能改内容的一键喊话：github.com/LeagueAkari/LeagueAkari/issues/524）。Riot 说客户端接口不正式支持第三方使用（developer.riotgames.com/docs/lol）。关掉以后，选英雄时她不替你发；你自己的语音输入照旧按键打进前台窗口。"
 
 # 许可和出处（ADR 043 D8）：和上面数据开关的 risk 一起放进插件的“风险和许可”弹窗（风险在前，这些在后），设置页上不再一条条摆。
-# 英文在 messages/bridge/en.json（清单里的中文就是键）。
+# 英文在 messages/en.json（清单里的中文就是键）。
 [[notices]]
 id = "aramhex-data"
 title = "海斗海克斯数据：aramhex-data"

@@ -23,7 +23,7 @@
   import { bubbleSnapshot, subscribeBubble, type BubbleSnapshot } from "../../lib/bubble";
   import type { PushRecord, PushTone } from "../../lib/agent";
   import { getSettings, isTauri } from "../../lib/ipc";
-  import { pushSourceName } from "../../lib/plugins";
+  import { listPlugins, pluginsStore, pushSourceName } from "../../lib/plugins";
   import { settingsStore } from "../../lib/stores/ui";
   import { companionName } from "../../lib/stores/companion";
   import { initRuntime } from "../../lib/stores/runtime";
@@ -38,7 +38,6 @@
   import HerLine from "./HerLine.svelte";
   import MiniChat from "./MiniChat.svelte";
   import { bubbleLines, floatingShape, freshTurns, turnPushId, type FloatingShape } from "./shape";
-  import { isMatchPage } from "$plugins/lol/ui/types";
 
   /** 小窗上面那一行的高度、边框（px）：列表最高 = maxHeight 减掉它们。 */
   const CHROME = 32 + 2;
@@ -74,6 +73,8 @@
   let mounted = $state<FloatingShape | null>(null);
   let unfolded = $state(false);
   let bubble = $state<{ her: BubbleSnapshot | null; lines: FloatingLine[] }>({ her: null, lines: [] });
+  // 推送那一行写是谁发的：插件的名字照插件自己的文字换成界面语言（不在宿主 Paraglide 里的插件要插件列表，第 4 步 8e 起英雄联盟也是）；
+  // 小窗里卡片的名字、旧对话里旧地址的卡片也要它。悬浮窗启动时就读一次（8e 审查：等第一张卡片来了再读，头上一行先空着、旧卡片晚一下才出来）
   let requested: FloatingShape | null = null;
   let motionRevision = 0;
 
@@ -209,7 +210,7 @@
   }
 
   function open(conversationId: string | null | undefined, key: string, uri?: string) {
-    if (conversationId) void floatingOpen(conversationId, key, isMatchPage(uri)).catch(() => {});
+    if (conversationId) void floatingOpen(conversationId, key, uri).catch(() => {});
   }
   function openHere(uri?: string) {
     const mini = view?.mini;
@@ -269,6 +270,7 @@
     keep(subscribeBubble(acceptHer));
     keep(subscribeFloating(accept));
     void chat.init();
+    void listPlugins().catch(() => {});
     void bubbleSnapshot().then((s) => { if (s && !disposed) acceptHer(s); }).catch(() => {});
     void floatingCurrent().then((v) => { if (v && !disposed) accept(v); }).catch(() => {});
     return () => {
@@ -307,7 +309,7 @@
             <div data-testid="floating-her"><HerLine snap={bubble.her} /></div>
           {/if}
           {#each bubble.lines as line (line.id)}
-            {@const plugin = pushSourceName(line.plugin, line.pluginName)}
+            {@const plugin = pushSourceName(line.plugin, line.pluginName, $pluginsStore)}
             <!-- 一行推送（旧的在上、新的在下，最多三行）：点它打开 Kotone、定位到这一条；按住拖动 -->
             <div class="line" class:single={line.cells.length === 1} role="button" tabindex="-1" data-testid="floating-line" data-id={line.id}
               aria-label={m.chat_floating_line_label({ plugin })} title={m.chat_floating_open()}

@@ -114,7 +114,7 @@ const OLD_COMPANION_GROUPS: Record<string, { tab: CompanionSection; anchor?: str
   "用量": { tab: "usage" },
 };
 
-/** 插件的中文名 → 插件 id（「插件 → 英雄联盟」）：名字从插件自己的文案读（plugin_<id>_name）。
+/** 插件的中文名 → 插件 id（「插件 → 英雄联盟」）：名字照插件的清单（plugin.toml 的 name）。
  * 改过名的插件，旧名字（以前的对话里引用着）也认：「音乐」→「网易云音乐」（交接第十一节第 7 条，id 还是 music）。 */
 const PLUGIN_NAMES: Record<string, string> = {
   "音乐": "music",
@@ -124,13 +124,9 @@ const PLUGIN_NAMES: Record<string, string> = {
   "网易云音乐": "music",
   // 同传同样（第 4 步 6b 起插件自己的文案是中文作键的 messages/en.json；6c 删了外壳里旧的 plugin_interpreter_*）
   "同传": "interpreter",
-  ...Object.fromEntries(
-    Object.entries(import.meta.glob<Record<string, string>>("../../../../../plugins/*/messages/zh-CN.json", { eager: true, import: "default" }))
-      .map(([path, messages]) => {
-        const id = path.split("/plugins/")[1]?.split("/")[0] ?? "";
-        return [messages[`plugin_${id.replace(/-/g, "_")}_name`] ?? id, id];
-      }),
-  ),
+  // 别的插件（第 4 步 8e 起英雄联盟也是：插件的文字都是中文作键的 messages/en.json，没有 zh-CN.json 了）：名字照清单 plugin.toml
+  // 开头那一行 `name = "…"`，构建时读好注入（vite.config.ts 的 pluginNames：只带名字，不把整份清单打进主界面，8e 审查）
+  ...__PLUGIN_NAMES__,
 };
 
 // 「提醒助手」退掉了（ADR 052）：提醒在「自动化」里，旧写法跳到那里

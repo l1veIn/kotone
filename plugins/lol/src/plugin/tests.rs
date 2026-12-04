@@ -436,7 +436,7 @@ fn the_manifest_is_valid_and_matches_the_tables() {
     assert_eq!(method.windows, [crate::client::CLIENT_PROCESS]);
     assert_eq!(method.needs, [crate::SOURCE_CLIENT, crate::SOURCE_CHAT]);
     // 数据开关、许可和出处和旧清单一样（8d-2b 旧清单删了：顺序、默认开关照旧清单抄在这里；字一个不差由
-    // `tests::messages_match_the_manifest` 对着没改过的 messages/zh-CN.json 锁着）
+    // `tests::messages_match_the_manifest` 对着没改过的 app/messages/zh-CN.json 锁着）
     let sources: Vec<(&str, bool)> = m
         .sources
         .iter()
@@ -616,6 +616,11 @@ fn every_player_facing_text_has_an_english_translation() {
     for field in &m.settings.as_ref().unwrap().fields {
         wanted.push(field.label.clone());
         wanted.push(field.description.clone());
+    }
+    // 设置里去某一页的入口（`[[settings.pages]]`，第 4 步 8e：操作客户端）
+    for page in &m.settings.as_ref().unwrap().pages {
+        wanted.push(page.label.clone());
+        wanted.push(page.description.clone());
     }
     for resource in &m.resources {
         wanted.extend(resource.label.clone());

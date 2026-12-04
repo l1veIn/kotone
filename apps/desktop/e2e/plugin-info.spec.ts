@@ -95,8 +95,8 @@ test("a built-in plugin's info: Kotone as author, its folder in the repo, MIT, K
     expect(Number(await group.getAttribute("data-count"))).toBeGreaterThan(0);
   }
   // 第 4 步 8b-2（ADR 068“推送改成自带的自动化”）：英雄联盟清单里一条推送都没有了，没有的那样不显示（这个弹窗“只显示现在有的”），
-  // 所以没有“推送”这一组。自带的自动化这个弹窗不列（ADR 067 / 068 只说列在插件页「设置」的“这个插件带的自动化”和「自动化」页，
-  // 那里由 lol-plugin.spec.ts 查）；要不要在这里也列一组是待玩家定
+  // 所以没有“推送”这一组。自带的自动化 8e 起也列一组（开着 / 关着，点了去「自动化」页），由 plugins/lol/e2e/lol-plugin.spec.ts 查
+  // （这里没放自带的自动化：预览里没有就不显示那一组）
   await expect(dialog.getByTestId("plugin-info-pushes")).toHaveCount(0);
   // 点开看名字（以前点的是推送那一组，换成事件那一组：英雄联盟的事件名照清单的中文写，数字和名字一样多）
   const events = dialog.getByTestId("plugin-info-events");

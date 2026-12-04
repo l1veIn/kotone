@@ -5,7 +5,7 @@
   import { Button } from "$lib/components/ui/button";
   import { m } from "$lib/paraglide/messages.js";
   import PluginLogo from "../components/plugins/PluginLogo.svelte";
-  import { pluginText } from "../plugins";
+  import { pluginText, pluginsStore } from "../plugins";
   import { dismissWaiting, openWaiting, type WaitingPage } from "../stores/uiOpen";
 
   let { item }: { item: WaitingPage } = $props();
@@ -13,7 +13,7 @@
 
 <li class="col-span-full min-w-0 overflow-hidden rounded-xl border border-primary/30 bg-primary/5" data-testid="ui-open-waiting" data-uri={item.uri}>
   <div class="flex min-w-0 items-center gap-2 py-1.5 pr-1 pl-2.5">
-    {#if item.plugin}<PluginLogo id={item.plugin} name={pluginText(item.plugin, "name", item.plugin)} size={16} />
+    {#if item.plugin}<PluginLogo id={item.plugin} name={pluginText(item.plugin, "name", item.plugin, $pluginsStore)} size={16} />
     {:else}<Settings2 class="size-4 shrink-0 text-muted-foreground" />{/if}
     <div class="min-w-0 flex-1">
       <p class="m-0 truncate text-[13px] font-medium text-foreground/90" data-testid="ui-open-waiting-title" title={item.title}>{item.title}</p>

@@ -718,8 +718,30 @@ pub fn describe(builtin: &Builtin) -> Value {
     let library = manifest.events.iter().any(|e| e.signal.is_some());
     let mut out = json!({
         "i18n": i18n(builtin),
-        "pages": manifest.pages.iter().map(|p| json!({"uri": p.uri, "title": p.title})).collect::<Vec<_>>(),
-        "cards": manifest.cards.iter().map(|c| json!({"uri": c.uri, "title": c.title})).collect::<Vec<_>>(),
+        // 页面要的数据开关（`needs`，第 4 步 8e）：关着时插件页说要打开哪个，不放一块打不开的页面
+        "pages": manifest.pages.iter().map(|p| {
+            let mut page = json!({"uri": p.uri, "title": p.title});
+            if !p.needs.is_empty() {
+                page["needs"] = json!(p.needs);
+            }
+            page
+        }).collect::<Vec<_>>(),
+        // 卡片在悬浮窗里（只有摘要）点开去哪一页（`page`）：第 4 步 8e 由清单声明（以前外壳认英雄联盟的“这局”）
+        "cards": manifest.cards.iter().map(|c| {
+            let mut card = json!({"uri": c.uri, "title": c.title});
+            if let Some(page) = &c.page {
+                card["page"] = json!(page);
+            }
+            card
+        }).collect::<Vec<_>>(),
+        // 页面自己带导航（`[ui] app_nav`）：插件页不画一排切换
+        "appNav": manifest.ui.as_ref().is_some_and(|ui| ui.app_nav),
+        // 声明的热键（`[[resources]] kind = "hotkey"`，第 4 步 8e）：插件页「设置」里每个一行“去绑键”
+        "hotkeys": manifest.resources.iter().filter(|r| r.kind == kotone_plugin::ResourceKind::Hotkey).map(|r| json!({
+            "id": r.id,
+            "label": r.label.clone().unwrap_or_else(|| r.id.clone()),
+            "description": r.description,
+        })).collect::<Vec<_>>(),
         "library": library,
         // 工具的显示名（清单 `[[tools]] title`）：界面找不到中文名时用（聊天里工具那一行、后台的事、「设置 → 权限」）
         "tools": manifest.tools.iter().filter_map(|t| t.title.as_ref().map(|title| json!({"name": t.name, "title": title}))).collect::<Vec<_>>(),
@@ -759,6 +781,25 @@ pub fn settings_page_of(uri: &str) -> Option<String> {
         let manifest = parse(b);
         (manifest.id == id && (manifest.settings.is_some() || !manifest.sources.is_empty()))
             .then_some(manifest.id)
+    })
+}
+
+/// 在悬浮窗里点开一张卡片时进哪个插件的哪一页（清单 `[[cards]] page`，第 4 步 8e）：（插件 id，页面地址）；卡片没写时 None（打开
+/// Kotone、定位到聊天里的那张卡片）。旧地址（[`moved_page`]）先换成新的；落到整页的旧卡片（以前的开局战绩记着整页的地址）照
+/// 点开去这一页的那张卡片算。
+pub fn card_page_of(uri: &str) -> Option<(String, String)> {
+    let uri = moved_page(uri).unwrap_or(uri);
+    BUILTINS.iter().find_map(|b| {
+        let manifest = parse(b);
+        let page = match manifest.cards.iter().find(|c| c.uri == uri) {
+            Some(card) => card.page.clone()?,
+            None => manifest
+                .cards
+                .iter()
+                .find_map(|c| c.page.as_deref().filter(|p| *p == uri))?
+                .to_string(),
+        };
+        Some((manifest.id, page))
     })
 }
 
@@ -1674,6 +1715,80 @@ mod tests {
             page_of("ui://lol/home"),
             Some(("lol".to_string(), "主页".to_string()))
         );
+    }
+
+    /// 第 4 步 8e：以前外壳自己认英雄联盟“这局”的地址，现在都由清单声明——页面自己带导航（`appNav`）、
+    /// 页面要的数据开关（`needs`）和悬浮窗里点开卡片去哪一页（`page`；8e 审查删了 `floating`：悬浮窗里一律只有摘要，ADR 066，
+    /// 清单里没有这一项了，这里也不给）。悬浮窗里点开局战绩（新地址、她查的这局、旧对话里记着整页旧地址的）进「这局」，别的卡片
+    /// 定位到聊天里（None）；别的插件不受影响。
+    #[test]
+    fn floating_cards_and_app_nav_come_from_the_manifest() {
+        let lol = describe(find("lol").unwrap());
+        assert_eq!(lol["appNav"], true);
+        let card = |uri: &str| {
+            lol["cards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["uri"] == uri)
+                .cloned()
+                .unwrap()
+        };
+        for uri in ["ui://lol/cards/opening", "ui://lol/cards/match"] {
+            assert!(card(uri).get("floating").is_none(), "{uri}");
+            assert_eq!(card(uri)["page"], "ui://lol/match", "{uri}");
+        }
+        for uri in ["ui://lol/cards/summary", "ui://lol/cards/augment-pick"] {
+            assert!(card(uri).get("floating").is_none(), "{uri}");
+            assert!(card(uri).get("page").is_none(), "{uri}");
+        }
+        let page = |uri: &str| {
+            lol["pages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["uri"] == uri)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(page("ui://lol/match")["needs"], json!(["client"]));
+        assert_eq!(page("ui://lol/tier")["needs"], json!(["stats"]));
+        assert!(page("ui://lol/home").get("needs").is_none());
+        let to_match = Some(("lol".to_string(), "ui://lol/match".to_string()));
+        for uri in [
+            "ui://lol/cards/opening",
+            "ui://lol/cards/match",
+            "ui://lol/match",
+            "ui://kotone/lol/match",
+        ] {
+            assert_eq!(card_page_of(uri), to_match, "{uri}");
+        }
+        for uri in [
+            "ui://lol/cards/summary",
+            "ui://kotone/lol/today",
+            "ui://lol/home",
+            "ui://cs2/cards/match",
+            "ui://nope/x",
+        ] {
+            assert_eq!(card_page_of(uri), None, "{uri}");
+        }
+        for id in ["cs2", "game-library", "voice-input", "music"] {
+            assert_eq!(describe(find(id).unwrap())["appNav"], false, "{id}");
+        }
+        // 声明的热键（插件「设置」里“去绑键”）：照清单 `[[resources]] kind = "hotkey"`，别的资源不算
+        assert_eq!(
+            lol["hotkeys"],
+            json!([{
+                "id": "shout",
+                "label": "一键喊话",
+                "description": "自带的四条一键喊话（喊对面闪现、对面战绩、我方战绩、开黑情况）用热键触发：按一下，把几行发到队伍聊天",
+            }])
+        );
+        assert_eq!(
+            describe(find("voice-input").unwrap())["hotkeys"][0]["id"],
+            "talk"
+        );
+        assert_eq!(describe(find("cs2").unwrap())["hotkeys"], json!([]));
     }
 
     /// 控制台通道的开关搬进了游戏库（ADR 069 第 4 期）：游戏库往 autoexec.cfg 写的那一行，发聊天时地基照旧认得（同一个格式，

@@ -2,9 +2,13 @@
  * dev:web 和 e2e 用的英雄联盟“网上的统计”示例数据（ADR 038 第 3 步）：英雄页（峡谷 / 海斗）、强度榜、选英雄卡片。
  * 形状照后端 plugins/lol/src/stats_tools.rs 和 pushes/champ_select.rs。数字是编的（看上去合理就行），不是真实统计。
  */
+// 类型用插件 App 自己的（plugins/lol/app/src/types.ts；第 4 步 8e 删了外壳那份 plugins/lol/ui/types.ts）
 import type {
-  ChampionMayhem, ChampionRift, Named, SourceChoice, StatChampion, TierMayhem, TierRift, TierRow,
-} from "$plugins/lol/ui/types";
+  ChampionMayhem, ChampionRift, Champion as StatChampion, Named, RiftRow as TierRow, SourceChoice, TierData,
+} from "$plugins/lol/app/src/types";
+
+type TierRift = Extract<TierData, { mode: "rift" }>;
+type TierMayhem = Extract<TierData, { mode: "mayhem" }>;
 
 // i18n-ignore-start：整个文件是浏览器预览的示例数据（真实应用里来自腾讯 101、aramhex-data），不是界面文字
 const CHAMPS: StatChampion[] = [
@@ -117,7 +121,7 @@ export function sampleChampionRift(champion: StatChampion, lane = "TOP", source:
   });
   return {
     mode: "rift", champion, lane, laneName, patch: "16.23", date: DATE,
-    tier: { rank: 25, championId: champion.id, tier: "T1", lane, winRate: 0.5043, pickRate: 0.0322, banRate: 0.0425, counters: [24, 58, 62], rankChange: 0 },
+    tier: { rank: 25, championId: champion.id, tier: "T1", lane, winRate: 0.5043, pickRate: 0.0322, banRate: 0.0425 },
     goodAgainst: [7, 8, 9].map((i, k) => ({ champion: pick(i), winRate: 0.66 - k * 0.025 })),
     badAgainst: [2, 3, 4].map((i, k) => ({ champion: pick(i), winRate: 0.4394 + k * 0.0065 })),
     build: {

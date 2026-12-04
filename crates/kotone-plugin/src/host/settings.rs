@@ -224,6 +224,9 @@ pub struct SettingsForm {
     /// 登录了没有（`[settings.login] state` 指的那一项，从状态表里读；没写那一项、状态表里还没有时 None）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signed_in: Option<bool>,
+    /// 去插件某一页的入口（`[[settings.pages]]`，第 4 步 8e）：插件页「设置」里每个一行“打开”。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<crate::manifest::SettingsPage>,
     /// 只在保存回来的表单上：清单写了保存前测试，但插件这时起不来（等游戏但游戏没开、已停止、出错），没试就存下了。
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub untested: bool,

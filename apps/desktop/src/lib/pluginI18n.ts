@@ -63,7 +63,8 @@ export function localizePlugins(list: PluginInfo[], locale: string = currentLoca
   for (const plugin of list) {
     // 走插件桥的内置插件（游戏库，ADR 069 第 4 期）：翻译在 `bridge.i18n`（插件自己的 messages/，和第三方的一个样子），
     // 名字、说明、页面标题照同一套换
-    const bridge = (plugin as { bridge?: { i18n?: PluginMessages | null; pages?: { title: string }[]; cards?: { title: string }[]; tools?: { title: string }[] } }).bridge;
+    const bridge = (plugin as { bridge?: { i18n?: PluginMessages | null; pages?: { title: string }[]; cards?: { title: string }[]; tools?: { title: string }[];
+      hotkeys?: { label: string; description: string }[] } }).bridge;
     if (bridge?.i18n && Object.keys(bridge.i18n.messages ?? {}).length) {
       const t = (text: string) => thirdPartyText(bridge.i18n, text, locale);
       plugin.manifest.name = t(plugin.manifest.name);
@@ -72,6 +73,11 @@ export function localizePlugins(list: PluginInfo[], locale: string = currentLoca
       for (const card of bridge.cards ?? []) card.title = t(card.title);
       // 工具的名字（聊天里工具那一行、后台的事、「设置 → 权限」找不到中文名时用，pluginUi.pluginToolLabel）
       for (const tool of bridge.tools ?? []) tool.title = t(tool.title);
+      // 声明的热键（插件页「设置」里“去绑键”那一行，第 4 步 8e）
+      for (const hotkey of bridge.hotkeys ?? []) {
+        hotkey.label = t(hotkey.label);
+        hotkey.description = t(hotkey.description);
+      }
       // 事件的名字（自动化的触发选择、触发说明里的“游戏关了”，后端 `plugins_list` 给走桥插件的清单带上的 `events`）
       for (const event of plugin.manifest.events ?? []) event.label = t(event.label);
       // 数据开关、许可（“风险和许可”弹窗；后端照新清单合成进老清单，第 4 步 5a 原神起）
@@ -128,6 +134,11 @@ export function localizeSettingsForm(form: SettingsForm, i18n: PluginMessages | 
   for (const group of form.groups) {
     group.label = t(group.label);
     if (group.description) group.description = t(group.description);
+  }
+  // 设置里去插件某一页的入口（`[[settings.pages]]`，第 4 步 8e）
+  for (const page of form.pages ?? []) {
+    page.label = t(page.label);
+    if (page.description) page.description = t(page.description);
   }
   return form;
 }

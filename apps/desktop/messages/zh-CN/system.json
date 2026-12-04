@@ -832,5 +832,15 @@
   "system_config_search_empty_value": "（空）",
   "system_config_search_on": "开",
   "system_config_search_off": "关",
-  "system_config_search_structured": "结构化的值：去原来的位置看"
+  "system_config_search_structured": "结构化的值：去原来的位置看",
+  "system_plugin_page_needs": "「{page}」要先打开下面的数据开关“{sources}”。",
+  "system_plugin_settings_page_open": "打开",
+  "system_plugin_settings_page_off": "「{plugin}」插件关着：打开插件以后才能打开这一页（存着的照旧在）。",
+  "system_plugin_hotkeys_title": "热键",
+  "system_plugin_hotkeys_hint": "还没绑键：在「设置 → 热键」加一个热键，选“运行一条自动化”。",
+  "system_plugin_hotkey_bind": "去绑键",
+  "system_plugins_info_automations": "插件自带的自动化（{count} 条）",
+  "system_plugins_info_automations_open": "去「自动化」页开关、调参数",
+  "system_plugins_info_automation_on": "开着",
+  "system_plugins_info_automation_off": "关着"
 }

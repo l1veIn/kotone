@@ -172,7 +172,7 @@ impl Bridged {
                     host.refresh_local_ocr().await;
                 }
                 let host: Arc<dyn Host> = host;
-                to_output(self.plugin.tool(&host, name, &args).await)
+                to_output(name, self.plugin.tool(&host, name, &args).await)
             }
         }
     }
@@ -180,11 +180,23 @@ impl Bridged {
 
 /// 现有分发的结果 → 插件桥的：给她的字（`content` 是字就是它，别的是它的 JSON，和以前宿主给她的一样），结构化结果原样（页面、
 /// 自动化的程序拿它）；页面地址不要了（0.2 清单里是工具的 `result_card`，宿主照它带卡片）。插件说没成的给 `isError`。
-pub(crate) fn to_output(result: Result<ToolResult, String>) -> Result<ToolOutput, ToolError> {
+/// 带了卡片数据的结果卡片（第 4 步 8e）：给她的字第一行先写一句摘要（[`crate::card_summary`]，悬浮窗和页面拿不到时显示它）。
+pub(crate) fn to_output(
+    tool: &str,
+    result: Result<ToolResult, String>,
+) -> Result<ToolOutput, ToolError> {
     let result = result.map_err(ToolError::new)?;
     let text = match &result.content {
         Value::String(text) => text.clone(),
         other => other.to_string(),
+    };
+    let text = match result
+        .structured_content
+        .as_ref()
+        .and_then(|page| crate::card_summary::summary(tool, &result.content, page))
+    {
+        Some(summary) => format!("{summary}\n{text}"),
+        None => text,
     };
     Ok(ToolOutput {
         text,

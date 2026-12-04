@@ -68,6 +68,8 @@ export interface SettingsForm {
   login?: { tool: string; page?: string; state?: string };
   /** 登录了没有（`login.state` 那一项，宿主从状态表读；不知道时没有）：登着时不显示“登录”那一条。 */
   signedIn?: boolean;
+  /** 去插件某一页的入口（`[[settings.pages]]`，第 4 步 8e）：插件页「设置」里每个一行“打开”。 */
+  pages?: { uri: string; label: string; description?: string }[];
   /** 只在保存回来的表单上：写了保存前测试，但插件这时没在运行、起不来，没试就存下了。 */
   untested?: boolean;
 }

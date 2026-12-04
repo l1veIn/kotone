@@ -1,7 +1,6 @@
 /**
  * dev:web 的插件后端（ADR 038）：照桌面端 `plugins.rs` 列出内置插件、按设置现算开关、
- * 插件页面调工具。清单的文字从插件自己的文案读（plugins/<id>/messages/zh-CN.json），和 plugin.toml 一致
- * （插件的 Rust 测试对过）。英雄联盟的工具返回示例数据（lolMock.ts），页面和聊天卡片照真的显示；
+ * 插件页面调工具。英雄联盟的工具返回示例数据（lolMock.ts），页面和聊天卡片照真的显示；
  * 同传（第 4 步 6a 起走插件桥，默认开；6b 起首页是插件自己的 MCP App）照 plugins/interpreter/ui/mock.ts：首页的“开始”跑插件带的自动化，
  * 聊天里放那句 `ask()` 的系统消息、她的后台开一路（模拟的）；“停止”调 interpreter.stop。
  * 游戏库（走插件桥的内置插件，ADR 069 第 4 期）的清单、工具和页面照插件 crate（plugins/game-library/ui/mock.ts），列表里多一个
@@ -11,10 +10,9 @@
  * 起也走插件桥，默认开）照 plugins/music/ui/mock.ts：音乐页、侧栏的小播放条、“登录过期”卡片，网易云和播放器是模拟的。原神（第 4 步 5a
  * 起也走插件桥，默认关）照 plugins/genshin/ui/mock.ts：首页和“BetterGI 任务进度”的卡片（5b 起是插件自己的 MCP App），BetterGI 是模拟的。
  * CS2（第 4 步 7a 起也走插件桥，默认开）照 plugins/cs2/ui/mock.ts：首页和“下包倒数”“这一局”两种卡片（7b 起是插件自己的 MCP App），
- * cfg 目录是假的。英雄联盟（第 4 步 8d-2b 起也走插件桥，默认开）的 `bridge`、页面、设置表单和“操作客户端”的偏好照
+ * cfg 目录是假的。英雄联盟（第 4 步 8d-2b 起也走插件桥，默认开）的清单（8e 起）、`bridge`、页面、设置表单和“操作客户端”的偏好照
  * plugins/lol/ui/mock.ts，工具的示例数据还在这里（lolMock.ts、lolStatsMock.ts）。
  */
-import lolZh from "../../../../../plugins/lol/messages/zh-CN.json";
 import type { PluginInfo, PluginManifest, PluginToolResult, PluginVisibility } from "../plugins";
 import type { GrantChange, PluginGrants } from "../pluginGrants";
 import { getSettings, updateSettings } from "./browserMock";
@@ -45,86 +43,12 @@ import {
   findSampleChampion, sampleChampionList, sampleChampionMayhem, sampleChampionRift, sampleChampSelect, sampleTierMayhem,
   sampleTierRift,
 } from "./lolStatsMock";
-import { LOL_PAGES, lolBridge, lolControlCall, lolSettingsForm } from "$plugins/lol/ui/mock";
+import { LOL_PAGES, lolBridge, lolControlCall, lolManifest, lolSettingsForm } from "$plugins/lol/ui/mock";
 
 /** 英雄联盟工具的结果卡片（0.2 清单 `[[tools]] result_card`，第 4 步 8d-2b 起；以前是 `ui://kotone/lol/<页面>`）。 */
 const CARD = (name: string) => `ui://lol/cards/${name}`;
 
-const lol: PluginManifest = {
-  id: "lol",
-  name: lolZh.plugin_lol_name,
-  description: lolZh.plugin_lol_description,
-  games: ["lol"],
-  adapter: "lol",
-  enabledByDefault: true,
-  sources: [{
-    id: "client",
-    name: lolZh.plugin_lol_source_client_name,
-    description: lolZh.plugin_lol_source_client_desc,
-    enabledByDefault: true,
-    risk: lolZh.plugin_lol_source_client_risk,
-  }, {
-    id: "stats",
-    name: lolZh.plugin_lol_source_stats_name,
-    description: lolZh.plugin_lol_source_stats_desc,
-    enabledByDefault: true,
-    risk: lolZh.plugin_lol_source_stats_risk,
-  }, {
-    // OP.GG：默认开（ADR 043 D9，玩家决定“直接用”；用法照 opgginc/opgg-mcp#26 里答应的）
-    id: "opgg",
-    name: lolZh.plugin_lol_source_opgg_name,
-    description: lolZh.plugin_lol_source_opgg_desc,
-    enabledByDefault: true,
-    risk: lolZh.plugin_lol_source_opgg_risk,
-  }, {
-    // 操作客户端（照 LeagueAkari，第 3.5 步）：默认关，风险提示写着 LeagueAkari #523
-    id: "control",
-    name: lolZh.plugin_lol_source_control_name,
-    description: lolZh.plugin_lol_source_control_desc,
-    enabledByDefault: false,
-    risk: lolZh.plugin_lol_source_control_risk,
-  }, {
-    // 在客户端里发聊天（ADR 041 第 2 期）：选英雄、房间里经客户端的聊天接口发，不按键；默认开，风险提示带出处
-    id: "chat",
-    name: lolZh.plugin_lol_source_chat_name,
-    description: lolZh.plugin_lol_source_chat_desc,
-    enabledByDefault: true,
-    risk: lolZh.plugin_lol_source_chat_risk,
-  }],
-  // 页面、卡片是插件自己的 MCP App（`bridge.pages` / `bridge.cards`，第 4 步 8d-2b 起），合成的老清单里不再列页面（和桌面端一样）
-  pages: [],
-  agent: { overview: "", rule: "" },
-  // 参考（plugin.toml 的 [[references]]，ADR 049 D7）：和 plugin.toml 一样
-  references: [
-    { name: "LeagueAkari", url: "https://github.com/LeagueAkari/LeagueAkari" },
-    { name: "aramhex", url: "https://github.com/czgreat/aramhex" },
-  ],
-  // 许可和出处（plugin.toml 的 [[notices]]，ADR 043 D8）：标题、正文用插件的文案，链接和 plugin.toml 一样
-  notices: ([
-    ["aramhex-data", ["https://github.com/czgreat/aramhex-data", "https://creativecommons.org/licenses/by-nc/4.0/"]],
-    ["opgg", ["https://op.gg/", "https://github.com/opgginc/opgg-mcp/issues/26"]],
-    ["images", ["https://www.communitydragon.org/"]],
-    ["riot", ["https://www.riotgames.com/en/legal"]],
-  ] as [string, string[]][]).map(([id, links]) => ({
-    id,
-    title: (lolZh as Record<string, string>)[`plugin_lol_notice_${id.replace(/-/g, "_")}_title`],
-    body: (lolZh as Record<string, string>)[`plugin_lol_notice_${id.replace(/-/g, "_")}_body`],
-    links,
-  })),
-  // 内置推送（ADR 043 D4）第 4 步 8b 删光了：对局中的六条（8b-1）、卡片那五条（8b-2）都成了自带的自动化（plugins/lol/automations/*.luau）
-  pushes: [],
-  // 游戏中心的事（plugin.toml 的 [[events]]）：名字用插件的文案；都要“读客户端数据”；带 team 的能选哪一边
-  events: ([
-    ["first_blood", true], ["dragon_kill", true], ["herald_kill", true], ["baron_kill", true], ["turret_killed", true],
-    ["inhib_killed", true], ["ace", true], ["multikill", true], ["my_death", false], ["my_respawn", false],
-    ["level", true], ["item", true], ["loading", false],
-  ] as [string, boolean][]).map(([name, team]) => ({
-    type: `lol.${name}`,
-    label: (lolZh as Record<string, string>)[`plugin_lol_event_${name}`],
-    needs: ["client"],
-    data: (team ? { team: "ally / enemy" } : {}) as Record<string, string>,
-  })),
-};
+const lol = lolManifest;
 
 interface MockTool { name: string; needs: string[]; visibility: PluginVisibility[]; page: string | null }
 const BOTH: PluginVisibility[] = ["model", "app"];

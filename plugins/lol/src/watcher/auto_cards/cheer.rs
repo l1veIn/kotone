@@ -90,7 +90,7 @@ fn zh_lines(tier: Tier) -> &'static [String] {
     LINES
         .get_or_init(|| {
             let messages: Map<String, Value> =
-                serde_json::from_str(include_str!("../../../messages/zh-CN.json"))
+                serde_json::from_str(include_str!("../../../app/messages/zh-CN.json"))
                     .unwrap_or_default();
             Tier::ALL
                 .iter()
@@ -256,8 +256,8 @@ mod tests {
     /// （超过 12 个字的不到三成）；不劝休息、不嘲讽、不评判队友。
     #[test]
     fn every_tier_has_six_to_ten_short_lines_in_both_languages() {
-        let zh = catalog(include_str!("../../../messages/zh-CN.json"));
-        let en = catalog(include_str!("../../../messages/en.json"));
+        let zh = catalog(include_str!("../../../app/messages/zh-CN.json"));
+        let en = catalog(include_str!("../../../app/messages/en.json"));
         for tier in Tier::ALL {
             let z = lines_in(&zh, tier);
             let e = lines_in(&en, tier);
@@ -421,10 +421,10 @@ mod tests {
     }
 
     /// 第 4 步 8b-2 审查后：自带的“这局总结”（卡片上那句）和“英雄联盟这局打得特别好或特别差时她说几句”（照同一条规矩自己挑一遍，不等卡片先放出来）两条
-    /// 自动化里的表，和 messages/zh-CN.json 的 `plugin_lol_cheer_*` 逐档一模一样（插件给页面的那句、两条自动化挑的是同一句）。
+    /// 自动化里的表，和 app/messages/zh-CN.json 的 `plugin_lol_cheer_*` 逐档一模一样（插件给页面的那句、两条自动化挑的是同一句）。
     #[test]
     fn the_automations_lines_match_the_messages() {
-        let zh = catalog(include_str!("../../../messages/zh-CN.json"));
+        let zh = catalog(include_str!("../../../app/messages/zh-CN.json"));
         let game_tiers = [
             Tier::Penta,
             Tier::Carry,

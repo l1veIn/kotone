@@ -32,7 +32,7 @@ async function open(page: Page) {
 
 async function lolPage(page: Page) {
   await openPlugin(page, "lol");
-  return page.getByTestId("plugin-page-lol");
+  return page.locator('[data-testid="bridge-plugin-page"][data-plugin-id="lol"]');
 }
 
 /** App 所在的那一层 iframe（沙盒代理页里面那一层，地址是 /<密钥>/app/lol/<页面>）。 */

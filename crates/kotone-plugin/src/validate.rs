@@ -27,6 +27,9 @@ pub const MAX_KEY_DELAY_MS: u32 = 2000;
 pub const MAX_KEY_TOTAL_MS: u32 = 3000;
 /// 键名最多几个字。
 pub const MAX_KEY_NAME: usize = 32;
+/// 第三方插件写了 `[[cards]] page`、`[[settings.pages]]` 时的提醒（第 4 步 8e：0.2.0 宿主只接了 Kotone 自己带的插件）。
+const THIRD_PARTY_PAGE: &str =
+    "0.2.0 只认 Kotone 自己带的插件：第三方插件写了也先用不上（悬浮窗里点卡片照旧打开 Kotone、定位到聊天里的卡片；设置里不显示这个入口）";
 
 /// 一条问题有多严重。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -137,7 +140,7 @@ impl Manifest {
         self.check_activation(&mut out);
         self.check_dependencies(&mut out);
         self.check_ui(rules, &sources, &mut out);
-        self.check_settings(&mut out);
+        self.check_settings(rules, &mut out);
         self.check_sources_and_notices(&mut out);
         self.check_declares(&mut out);
         self.check_i18n(&mut out);
@@ -667,13 +670,24 @@ impl Manifest {
             if blank(&card.title) || chars(&card.title) > MAX_TITLE {
                 out.error(format!("{at}.title"), "卡片要有标题");
             }
+            if let Some(page) = &card.page {
+                if !self.pages.iter().any(|p| &p.uri == page) {
+                    out.error(
+                        format!("{at}.page"),
+                        format!("页面 {page} 不在 [[pages]] 里"),
+                    );
+                } else if !rules.builtin {
+                    // 0.2.0 宿主只给 Kotone 自己带的插件接了（同 app_nav）：第三方的照旧打开 Kotone、定位到聊天里的卡片
+                    out.warn(format!("{at}.page"), THIRD_PARTY_PAGE);
+                }
+            }
         }
         if let Some(sidebar) = &self.sidebar {
             out.result("sidebar.uri", naming::check_ui_uri(&self.id, &sidebar.uri));
         }
     }
 
-    fn check_settings(&self, out: &mut Out) {
+    fn check_settings(&self, rules: &Rules, out: &mut Out) {
         let Some(settings) = &self.settings else {
             return;
         };
@@ -727,6 +741,7 @@ impl Manifest {
                 Some(_) => {}
             }
         }
+        self.check_settings_pages(settings, rules, out);
         if let Some(login) = &settings.login {
             match self.tool(&login.tool) {
                 None => out.error(
@@ -770,6 +785,35 @@ impl Manifest {
                     }
                     Some(_) => {}
                 }
+            }
+        }
+    }
+
+    /// 设置里去插件某一页的入口（`[[settings.pages]]`，第 4 步 8e）：页面要在 `[[pages]]`、要有标题、不重复。
+    fn check_settings_pages(
+        &self,
+        settings: &crate::manifest::Settings,
+        rules: &Rules,
+        out: &mut Out,
+    ) {
+        let mut seen = BTreeSet::new();
+        for (i, entry) in settings.pages.iter().enumerate() {
+            let at = format!("settings.pages[{i}]");
+            if i == 0 && !rules.builtin {
+                // 0.2.0 宿主只给 Kotone 自己带的插件接了（同 app_nav）：第三方的设置里不显示这些入口
+                out.warn("settings.pages", THIRD_PARTY_PAGE);
+            }
+            if !self.pages.iter().any(|p| p.uri == entry.uri) {
+                out.error(
+                    format!("{at}.uri"),
+                    format!("页面 {} 不在 [[pages]] 里", entry.uri),
+                );
+            }
+            if !seen.insert(entry.uri.as_str()) {
+                out.error(format!("{at}.uri"), format!("页面 {} 写了两次", entry.uri));
+            }
+            if blank(&entry.label) || chars(&entry.label) > MAX_TITLE {
+                out.error(format!("{at}.label"), "入口要有标题");
             }
         }
     }

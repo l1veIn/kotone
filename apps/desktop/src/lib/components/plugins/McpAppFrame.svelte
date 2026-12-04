@@ -147,8 +147,7 @@
   import { notePluginClick, pluginCall } from "$lib/plugins";
   import { companionName } from "$lib/stores/companion";
   import { FLOATING_CARD_MAX, type FloatingCardMax } from "$lib/floating";
-  import { bridgeOf, FLOATING_PLUGIN_APP, FROM_PAGE, PLUGIN_UI } from "$lib/pluginUi";
-  import { isMatchPage } from "$plugins/lol/ui/types";
+  import { bridgeOf, FLOATING_PLUGIN_APP, FROM_PAGE } from "$lib/pluginUi";
   import { m } from "$lib/paraglide/messages.js";
   import * as Dialog from "$lib/components/ui/dialog";
   import { Button } from "$lib/components/ui/button";
@@ -331,9 +330,10 @@
       const builtinBridge = !!bridgeOf(owner) && !(owner as { remote?: unknown } | null)?.remote;
       const info = data != null || withArgs ? owner : null;
       // 这一页的工具（她调的、或只给页面用的，例如单局详情的 lol.game）
-      // 走插件桥的插件，工具的 `page` 是它的结果卡片；整页由谁开的照插件界面登记的 `pageTools`（第 4 步 8d-2b 英雄联盟的过渡）
-      const pageTool = info?.tools.find((t) => (t.page === uri || PLUGIN_UI[app.plugin]?.pageTools?.[uri] === t.name)
-        && (data != null || t.visibility.includes("app")))?.name;
+      // 走插件桥的插件，工具的 `page` 是它的结果卡片（清单 `result_card`）。整页带了参数、没有现成结果（她 `ui.open` 带参数打开、App 里
+      // 跳到另一页）时宿主不猜整页由哪个工具开（第 4 步 8e 删了英雄联盟登记的过渡表）：参数放进宿主信息的 `kotonePageArgs`，
+      // 页面照它自己取（只给走插件桥的内置插件）
+      const pageTool = info?.tools.find((t) => t.page === uri && (data != null || t.visibility.includes("app")))?.name;
       let pushed: CallToolResult | null = data != null ? { content: [], structuredContent: plain(data) as Record<string, unknown> } : null;
       if (withArgs && pageTool) {
         try {
@@ -365,7 +365,7 @@
         userAgent: `Kotone/${__APP_VERSION__}`,
         containerDimensions: dimensions(),
         styles: { variables: hostStyles() },
-        ...(inFloating && displayMode === "inline" && app.plugin === "lol" && isMatchPage(uri) ? { kotoneSurface: "floating" } : {}),
+        ...(builtinBridge && withArgs && !pushed ? { kotonePageArgs: args } : {}),
         ...(tool ? { toolInfo: { tool: { name: mcpToolName(tool), inputSchema: { type: "object" } } } } : {}),
         ...(builtinBridge ? { kotoneCompanion: get(companionName) } : {}),
       };

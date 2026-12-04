@@ -17,9 +17,14 @@ const cjk = /[一-鿿]/;
 /** 插件（ADR 038）：plugins/<id>/ 下有自己的页面（ui/）和文案（messages/<语言>.json）。 */
 const pluginsDir = join(repo, "plugins");
 const pluginIds = readdirSync(pluginsDir).filter((id) => statSync(join(pluginsDir, id)).isDirectory());
-const pluginCatalogs = pluginIds
-  .filter((id) => { try { return statSync(join(pluginsDir, id, "messages", "zh-CN.json")).isFile(); } catch { return false; } })
-  .map((id) => ({ id, zh: join(pluginsDir, id, "messages", "zh-CN.json"), en: join(pluginsDir, id, "messages", "en.json") }));
+const isFile = (path: string) => { try { return statSync(path).isFile(); } catch { return false; } };
+/** 带键的文案（`plugin_<id>_*`，有 zh-CN.json）：插件的 messages/（宿主的 Paraglide 编，登记在 project.inlang，`inlang`），或者插件
+ * App 自己的 app/messages/（App 自己读，不进宿主；第 4 步 8e 起英雄联盟的在这里）。两种一样查：都用到了、都有英文、不写不让用的词。 */
+const pluginCatalogs = pluginIds.flatMap((id) => [
+  { dir: join(pluginsDir, id, "messages"), inlang: true },
+  { dir: join(pluginsDir, id, "app", "messages"), inlang: false },
+].filter(({ dir }) => isFile(join(dir, "zh-CN.json")))
+  .map(({ dir, inlang }) => ({ id, inlang, zh: join(dir, "zh-CN.json"), en: join(dir, "en.json") })));
 /** 插件在宿主里的页面（ui/），和插件自己的 MCP App（app/src/，ADR 039 D5；文案也用 `m.<键>(…)` 取）。 */
 const pluginUiFiles = () => pluginIds.flatMap((id) => ["ui", join("app", "src")].flatMap((dir) => {
   try { return walk(join(pluginsDir, id, dir), [".svelte", ".ts"]); } catch { return []; }
@@ -122,14 +127,14 @@ test("every message in messages/zh-CN is used, and the catalogs agree with proje
   const catalogs = readdirSync(join(app, "messages", "zh-CN")).filter((n) => n.endsWith(".json"));
   expect([
     ...catalogs.map((n) => `./messages/{locale}/${n}`),
-    ...pluginCatalogs.map((p) => `../../plugins/${p.id}/messages/{locale}.json`),
+    ...pluginCatalogs.filter((p) => p.inlang).map((p) => `../../plugins/${p.id}/messages/{locale}.json`),
   ].sort()).toEqual([...patterns].sort());
   const sources = [...walk(join(app, "src"), [".svelte", ".ts"]), ...pluginUiFiles()].map((f) => readFileSync(f, "utf8")).join("\n");
   const unused: string[] = [];
   const seen = new Map<string, string>();
   const files = [
     ...catalogs.map((name) => ({ name, path: join(app, "messages", "zh-CN", name), plugin: null as string | null })),
-    ...pluginCatalogs.map((p) => ({ name: `plugins/${p.id}`, path: p.zh, plugin: p.id })),
+    ...pluginCatalogs.map((p) => ({ name: relative(repo, p.zh), path: p.zh, plugin: p.id })),
   ];
   for (const { name, path, plugin } of files) {
     const messages = JSON.parse(readFileSync(path, "utf8"));
@@ -160,7 +165,7 @@ test("every message has an English translation with the same parameters", () => 
   const problems: string[] = [];
   const pairs = [
     ...readdirSync(zhDir).map((name) => ({ name, zh: join(zhDir, name), en: join(enDir, name) })),
-    ...pluginCatalogs.map((p) => ({ name: `plugins/${p.id}`, zh: p.zh, en: p.en })),
+    ...pluginCatalogs.map((p) => ({ name: relative(repo, p.zh), zh: p.zh, en: p.en })),
   ];
   for (const { name, zh: zhPath, en: enPath } of pairs) {
     const zh = JSON.parse(readFileSync(zhPath, "utf8"));
@@ -198,12 +203,13 @@ test("words the glossary says not to use stay out of everything players see or s
   // 插件的文案，以及 plugin.toml 里给她的话（系统提示）、名字和风险提示
   for (const p of pluginCatalogs) {
     const messages = JSON.parse(readFileSync(p.zh, "utf8"));
-    for (const [key, value] of Object.entries(messages)) check(`plugins/${p.id}/messages ${key}`, String(value));
+    for (const [key, value] of Object.entries(messages)) check(`${relative(repo, p.zh)} ${key}`, String(value));
   }
   // 走插件桥的内置插件（游戏库，ADR 069 第 4 期）没有 zh-CN.json：清单和页面里写的中文就是键，英文在 messages/en.json；
-  // 键就是玩家看到的中文。它带给她的技能（skills/<id>/SKILL.md，她照着说）也查
+  // 键就是玩家看到的中文。它带给她的技能（skills/<id>/SKILL.md，她照着说）也查（App 自己带键的文案在 app/messages/ 的，
+  // 例如英雄联盟，messages/en.json 照样是中文作键）
   for (const id of pluginIds) {
-    if (pluginCatalogs.some((p) => p.id === id)) continue;
+    if (pluginCatalogs.some((p) => p.id === id && p.inlang)) continue;
     let en: Record<string, unknown> = {};
     try { en = JSON.parse(readFileSync(join(pluginsDir, id, "messages", "en.json"), "utf8")); } catch { continue; }
     for (const key of Object.keys(en)) check(`plugins/${id}/messages/en.json 的键`, key);

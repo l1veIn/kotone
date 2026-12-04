@@ -149,3 +149,26 @@ test("turned off, the plugin page says so and its tools refuse", async ({ page }
     .then(() => "called", (e) => String(e))`);
   expect(refused).toContain("voice-input is off");
 });
+
+// 插件「设置」最下面的“热键”（第 4 步 8e 审查）：“语音输入”绑了键（新装绑 CapsLock）时写现在的键和“去「设置 → 热键」改”
+// （glossary「热键」：别的页面只显示现在的键和去改），不再说怎么绑；别的插件绑的键不算它的。没绑的样子见 plugins/lol/e2e/lol-plugin.spec.ts
+test("the settings' hotkey row shows the bound key and points to 设置 → 热键 to change it", async ({ page }, testInfo) => {
+  await openVoiceInput(page);
+  await page.evaluate(`Promise.all([import("/src/lib/ipc.ts"), import("/src/lib/stores/ui.ts")]).then(async ([ipc, ui]) =>
+    ui.settingsStore.set(await ipc.updateSettings({ hotkeys: { bindings: [
+      { key: "Ctrl+Backquote", command: "kotone.call" },
+      { key: "CapsLock", automation: "voice-input.talk", press: "hold", id: "vi-talk" },
+      { key: "F9", automation: "lol.shout-enemy-flash", press: "tap", id: "lol-1" },
+    ] } })))`);
+  await page.getByTestId("plugin-settings-button").click();
+  const row = page.getByTestId("plugin-settings").locator('[data-testid="plugin-hotkey"][data-hotkey-id="talk"]');
+  await expect(row).toContainText("语音输入");
+  await expect(row).toHaveAttribute("data-bound", "true");
+  await expect(row.getByTestId("plugin-hotkey-key")).toHaveText(["CapsLock"]);
+  await expect(row.getByTestId("plugin-hotkey-hint")).toHaveCount(0);
+  await expect(row.getByTestId("plugin-hotkey-bind")).toHaveText("去「设置 → 热键」改");
+  await screenshot(row, { path: testInfo.outputPath("voice-input-hotkey-bound.png") });
+  await row.getByTestId("plugin-hotkey-bind").click();
+  await expect(page.getByTestId("hotkeys-page")).toBeVisible();
+  await expect(page.getByTestId("hotkeys-row-custom.vi-talk")).toBeVisible();
+});

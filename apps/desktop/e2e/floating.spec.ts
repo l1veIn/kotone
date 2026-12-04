@@ -66,6 +66,8 @@ async function open(page: Page, size = { width: 460, height: 640 }, history = { 
       return {
         role: "notice", text: "英雄联盟 推送：开局战绩", atMs: T - 500,
         push: { plugin: "lol", pluginName: "英雄联盟", trigger: "opening", title: "开局战绩", key: OPENING,
+          // 一句摘要（自带的自动化 opening.luau 的 `card{ summary = … }`）：悬浮窗里只显示它（ADR 066）
+          summary: name ? `我方：${name} 3 连胜` : "对面：寒冰 5 连败。还在查 1 人",
           card: { title: "开局战绩", ui: { uri: "ui://kotone/lol/match" }, structuredContent: data }, ...(name ? { updatedAtMs: T + 5_000 } : {}) },
       };
     };
@@ -374,7 +376,9 @@ test("bubble: one push line; the ring runs, hovering stops it and tells the back
   await expect(page.getByTestId("floating-line")).toHaveCount(0);
 });
 
-test("mini chat: a popped card shows recent turns, keeps its place on update, never scrolls inside the card, and opens the full match", async ({ page }) => {
+// 8e 审查：悬浮窗里的卡片一律只有名字和一句摘要、不放页面（ADR 066；清单的 `[[cards]] floating` 删了，开局战绩也不例外），
+// 以前这里量“卡片里的 App 不在 iframe 里滚、外面那一块不超过列表”，现在改成量摘要、没有 iframe，点开照旧去完整的「这局」
+test("mini chat: a popped card shows recent turns, is only its summary (no page), keeps its place on update, and opens the full match", async ({ page }) => {
   await open(page);
   await page.evaluate(() => window.floatingTest.view({
     revision: 10, maxHeight: 360, ring: { totalMs: 10_000, leftMs: 10_000, running: true, atMs: Date.now() },
@@ -394,7 +398,13 @@ test("mini chat: a popped card shows recent turns, keeps its place on update, ne
   const card = turns.nth(3);
   await expect(card.getByTestId("push-title")).toHaveText("开局战绩");
   // 以前对话里记着的旧地址：第 4 步 8d-2b 起英雄联盟走插件桥，照插件的 OLD_PAGES 改成现在的
-  await expect(card.locator('[data-testid="plugin-card"][data-uri="ui://lol/match"]')).toBeVisible();
+  const matchCard = card.locator('[data-testid="plugin-card"][data-uri="ui://lol/match"]');
+  await expect(matchCard).toBeVisible();
+  // 悬浮窗里只有卡片名和一句摘要，不起页面（ADR 066，8e 审查）
+  await expect(matchCard.getByTestId("plugin-card-open")).toContainText("开局战绩");
+  await expect(matchCard.getByTestId("plugin-card-summary")).toHaveText("对面：寒冰 5 连败。还在查 1 人");
+  await expect(card.getByTestId("mcp-app-frame")).toHaveCount(0);
+  expect(page.frames().some((f) => /\/app\/lol\//.test(f.url()))).toBe(false);
   // 紧凑样子：没有每一轮上面的小头像和名字、没有页脚
   await expect(mini.getByTestId("kotone-avatar")).toHaveCount(0);
   await expect(mini.getByTestId("agent-turn-footer")).toHaveCount(0);
@@ -417,47 +427,14 @@ test("mini chat: a popped card shows recent turns, keeps its place on update, ne
   await expect(page.getByTestId("floating-older")).toHaveCount(0);
   await expect(page.getByTestId("floating-newer")).toHaveCount(0);
 
-  // 卡片里的 App 不在 iframe 里滚：iframe 是 App 的整个高度、不出滚动条；外面这一块最高到列表放得下的，超出的底部渐隐
-  const frame = card.locator('[data-testid="mcp-app-frame"]');
-  await expect(frame).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
-  await expect.poll(() => page.frames().some((f) => /\/app\/lol\/match$/.test(f.url()))).toBe(true);
-  const matchApp = page.frames().find((f) => /\/app\/lol\/match$/.test(f.url()))!;
-  await expect.poll(() => matchApp.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)).toBeLessThanOrEqual(1);
-  const iframe = frame.getByTestId("mcp-app-iframe");
-  await expect(iframe).toHaveAttribute("scrolling", "no");
-  const sizes = async () => frame.evaluate((el) => {
-    const box = el.firstElementChild as HTMLElement;
-    const inner = el.querySelector("iframe")!;
-    const list = el.closest('[data-testid="floating-list"]') as HTMLElement;
-    return { box: box.getBoundingClientRect().height, iframe: inner.getBoundingClientRect().height, list: list.clientHeight,
-      clipped: el.dataset.clipped === "true" };
-  });
-  await expect.poll(async () => (await sizes()).iframe).toBeGreaterThan(120);
-  const size = await sizes();
-  expect(size.box).toBeLessThanOrEqual(size.list);
-  expect(size.clipped).toBe(size.iframe > size.box + 1);
-  // 滚轮落在卡片上：滚的是小窗的列表（Chromium 把不能滚的 iframe 的滚轮交给外面）
-  await list.evaluate((el) => { el.scrollTop = el.scrollHeight; });
-  const bottomTop = await list.evaluate((el) => el.scrollTop);
-  expect(bottomTop).toBeGreaterThan(40);
-  const [listBox, frameBox] = await Promise.all([list.boundingBox(), iframe.boundingBox()]);
-  const y = Math.min(listBox!.y + listBox!.height - 20, frameBox!.y + frameBox!.height - 10, Math.max(listBox!.y, frameBox!.y) + 40);
-  await page.mouse.move(frameBox!.x + frameBox!.width / 2, y);
-  await page.mouse.wheel(0, -120);
-  await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeLessThan(bottomTop);
-  await list.evaluate((el) => { el.scrollTop = el.scrollHeight; });
-
   // 同一个 key 再推一次：原地换掉，位置不动、不多一张
   await page.evaluate(async (OPENING) => {
     const t = window.floatingTest;
     await t.push({ kind: "updated", conversationId: "c1", plugin: "lol", trigger: "opening", key: OPENING, held: false, alert: false, message: t.opening("改过的名字") }); // i18n-ignore
   }, OPENING);
-  await expect.poll(() => page.frames().some((f) => /\/app\/lol\/match$/.test(f.url()))).toBe(true);
-  const app = page.frames().find((f) => /\/app\/lol\/match$/.test(f.url()))!;
-  await expect(app.locator("body")).toContainText("改过的名字", { timeout: 10_000 });
-  await expect(app.getByTestId("lol-match-card")).toHaveAttribute("data-surface", "floating");
-  await expect(app.getByTestId("lol-source-tag")).toHaveCount(0);
-  await expect(app.getByTestId("lol-card-row")).toHaveCount(10);
+  // 换的是摘要（以前量的是小窗里 App 的样子：8e 审查起悬浮窗里没有页面）
+  await expect(matchCard.getByTestId("plugin-card-summary")).toHaveText("我方：改过的名字 3 连胜");
+  await expect(card.getByTestId("mcp-app-frame")).toHaveCount(0);
   await expect(turns).toHaveCount(4);
   expect(await turns.evaluateAll((els) => els.map((e) => e.getAttribute("data-push")))).toEqual(["", "lol:augment:1", "lol:augment:2", `lol:${OPENING}`]);
   // 新的一条推送：放在最后面
@@ -471,9 +448,10 @@ test("mini chat: a popped card shows recent turns, keeps its place on update, ne
   await card.scrollIntoViewIfNeeded();
   await screenshot(page.getByTestId("floating"), { path: shot("floating-mini-card"), omitBackground: true });
 
-  // 开局战绩的卡头和小窗展开按钮都直接打开完整的「这局」。
+  // 开局战绩的卡头和小窗展开按钮都直接打开完整的「这局」：第 4 步 8e 起前端只交推送里记着的卡片地址（这里是旧对话的旧地址），
+  // 打开哪一页由后端照清单 `[[cards]] page` 定（`builtin::card_page_of`：旧地址、新的卡片地址都落到 ui://lol/match）
   await card.getByTestId("plugin-card-open").click();
-  const openMatch = { conversationId: "c1", key: OPENING, openMatch: true };
+  const openMatch = { conversationId: "c1", key: OPENING, card: "ui://kotone/lol/match" };
   await expect.poll(() => calls(page, "auto_card_open")).toEqual([openMatch]);
   await page.getByTestId("floating-open").click();
   await expect.poll(() => calls(page, "auto_card_open")).toEqual([openMatch, openMatch]);
@@ -760,74 +738,38 @@ test("bubble: her line and the newest three push lines share one bubble (no mini
   await expect(floating).toHaveAttribute("data-mode", "mini");
 });
 
-test("mini chat: a card fits when there is enough room and fades with an open link when it exceeds the list", async ({ page }) => {
+// 8e 审查：以前这里量开局战绩的页面在小窗里放得下就整个放、放不下底部渐隐加“在 Kotone 里看完整的”——那是悬浮窗里放页面的例外
+// （清单 `[[cards]] floating`），照 ADR 066 删了：小窗高低都只有摘要，没有页面、没有“看完整的”，点卡头打开完整的「这局」
+test("mini chat: a card is only its summary however much room there is, and its header opens the full match", async ({ page }) => {
   await open(page, { width: 460, height: 820 });
-  await page.evaluate(() => window.floatingTest.view({
-    revision: 10, maxHeight: 360, ring: { totalMs: 5_000, leftMs: 5_000, running: true, atMs: Date.now() },
-    mini: { conversationId: "c1", focus: "lol:opening:9100000", key: "opening:9100000" },
-  }));
   const card = page.locator('[data-testid="floating-turn"][data-push="lol:opening:9100000"]');
-  const frame = card.locator('[data-testid="mcp-app-frame"]');
-  await expect(frame).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
-  await expect.poll(() => page.frames().some((f) => /\/app\/lol\/match$/.test(f.url()))).toBe(true);
-  const app = page.frames().find((f) => /\/app\/lol\/match$/.test(f.url()))!;
-  await app.getByTestId("lol-match-card").evaluate((el) => { el.style.minHeight = "460px"; });
-  const iframe = frame.getByTestId("mcp-app-iframe");
-  const more = frame.getByTestId("mcp-app-more");
-  await expect.poll(async () => (await iframe.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(460);
-  await expect(frame).toHaveAttribute("data-clipped", "true");
-  await page.evaluate(() => window.floatingTest.view({
-    revision: 11, maxHeight: 750,
-    mini: { conversationId: "c1", focus: "lol:opening:9100000", key: "opening:9100000" },
-  }));
-  await expect(frame).toHaveAttribute("data-clipped", "false");
-  await expect(iframe).toBeInViewport({ ratio: 0.99 });
-  await expect(more).toHaveCount(0);
-
-  // App 长高到 1500 多（插件页面很长时）：iframe 跟着长、自己不滚，外面那一块不超过列表
-  await app.evaluate(() => {
-    const tall = document.createElement("div");
-    tall.style.height = "1500px";
-    tall.dataset.tall = "1";
-    document.body.appendChild(tall);
-  });
-  await expect(frame).toHaveAttribute("data-clipped", "true");
-  await expect.poll(async () => (await iframe.boundingBox())?.height ?? 0).toBeGreaterThan(1500);
-  expect(await app.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)).toBeLessThanOrEqual(1);
-  const list = page.getByTestId("floating-list");
-  const [boxHeight, listHeight] = await Promise.all([
-    frame.evaluate((el) => (el.firstElementChild as HTMLElement).getBoundingClientRect().height), list.evaluate((el) => el.clientHeight)]);
-  expect(boxHeight).toBeLessThanOrEqual(listHeight);
-  expect(boxHeight).toBeGreaterThanOrEqual(120);
-  // 底部渐隐（mask），中间一个“在 Kotone 里看完整的”
-  expect(await frame.evaluate((el) => getComputedStyle(el.firstElementChild as HTMLElement).maskImage)).toContain("linear-gradient");
-  await expect(more).toHaveText("在 Kotone 里看完整的");
-  // 滚轮落在卡片上：滚的是列表
-  await list.evaluate((el) => { el.scrollTop = el.scrollHeight; });
-  const bottomTop = await list.evaluate((el) => el.scrollTop);
-  expect(bottomTop).toBeGreaterThan(40);
-  const [listBox, frameBox] = await Promise.all([list.boundingBox(), iframe.boundingBox()]);
-  const top = Math.max(listBox!.y, frameBox!.y);
-  await page.mouse.move(frameBox!.x + frameBox!.width / 2, top + 30);
-  expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.tagName, { x: frameBox!.x + frameBox!.width / 2, y: top + 30 })).toBe("IFRAME");
-  await page.mouse.wheel(0, -120);
-  await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeLessThan(bottomTop);
-  await more.scrollIntoViewIfNeeded();
+  for (const [revision, maxHeight] of [[10, 360], [11, 750]]) {
+    await page.evaluate(({ revision, maxHeight }) => window.floatingTest.view({
+      revision, maxHeight, ring: { totalMs: 5_000, leftMs: 5_000, running: true, atMs: Date.now() },
+      mini: { conversationId: "c1", focus: "lol:opening:9100000", key: "opening:9100000" },
+    }), { revision, maxHeight });
+    await expect(card.getByTestId("plugin-card-summary")).toHaveText("对面：寒冰 5 连败。还在查 1 人");
+    await expect(card.getByTestId("mcp-app-frame")).toHaveCount(0);
+    await expect(card.getByTestId("mcp-app-more")).toHaveCount(0);
+    await expect(card).toBeInViewport({ ratio: 0.99 });
+  }
+  expect(page.frames().some((f) => /\/app\/lol\//.test(f.url()))).toBe(false);
   await screenshot(page.getByTestId("floating"), { path: shot("floating-mini-card-clipped"), omitBackground: true });
-  // 点了：打开 Kotone 看完整的「这局」（和卡头一样）
-  await more.click();
-  await expect.poll(() => calls(page, "auto_card_open")).toEqual([{ conversationId: "c1", key: OPENING, openMatch: true }]);
+  // 点卡头：打开 Kotone 看完整的「这局」（打开哪一页由后端照清单 `[[cards]] page` 定）
+  await card.getByTestId("plugin-card-open").click();
+  await expect.poll(() => calls(page, "auto_card_open")).toEqual([{ conversationId: "c1", key: OPENING, card: "ui://kotone/lol/match" }]);
 });
 
 test("mini chat: its width and max height come from the backend (the settings, clamped to the screen); the card is never taller than the list", async ({ page }) => {
   await open(page, { width: 700, height: 820 });
   const mini = page.getByTestId("floating-mini");
   const list = page.getByTestId("floating-list");
-  const card = page.locator('[data-testid="floating-turn"][data-push="lol:opening:9100000"] [data-testid="mcp-app-frame"]');
+  // 8e 审查：卡片在悬浮窗里只有摘要（ADR 066），量的是卡片那一块（以前是小窗里的页面）
+  const card = page.locator('[data-testid="floating-turn"][data-push="lol:opening:9100000"] [data-testid="plugin-card"]');
   // 旧后端不给宽度：360
   await page.evaluate(() => window.floatingTest.view({ revision: 1, maxHeight: 420,
     mini: { conversationId: "c1", focus: "lol:opening:9100000", key: "opening:9100000" } }));
-  await expect(card).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  await expect(card.getByTestId("plugin-card-summary")).toBeVisible();
   await expect.poll(async () => (await mini.boundingBox())?.width).toBe(360);
   await expect.poll(async () => (await mini.boundingBox())?.height ?? 0).toBeLessThanOrEqual(420);
   // 设置里改成更宽、更高：后端发新的样子，小窗跟着变，报上去的大小也跟着变
@@ -842,7 +784,7 @@ test("mini chat: its width and max height come from the backend (the settings, c
   expect(layout.boxes.some(([, , w]) => w === Math.round(box!.width) + 16)).toBe(true);
   // 卡片任何时候都不比列表高（同一轮里量：不等下一帧）
   const [boxHeight, listHeight] = await Promise.all([
-    card.evaluate((el) => (el.firstElementChild as HTMLElement).getBoundingClientRect().height), list.evaluate((el) => el.clientHeight)]);
+    card.evaluate((el) => el.getBoundingClientRect().height), list.evaluate((el) => el.clientHeight)]);
   expect(boxHeight).toBeLessThanOrEqual(listHeight);
   expect((await mini.boundingBox())!.height).toBeLessThanOrEqual(600);
   await screenshot(page.getByTestId("floating"), { path: shot("floating-mini-wide"), omitBackground: true });

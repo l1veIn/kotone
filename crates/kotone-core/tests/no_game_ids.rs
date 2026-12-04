@@ -22,56 +22,34 @@ fn repo() -> PathBuf {
 
 /// 暂时挪不动的：（文件，几处，为什么、哪一期删）。
 const ALLOWED: &[(&str, usize, &str)] = &[
-    // ---- 还没重做的英雄联盟插件经老 api / 老界面带进本体的（英雄联盟那一期重做插件时删）----
+    // ---- 还没重做的英雄联盟插件经老 api / 老界面带进本体的（ADR 068 收尾那一期删）----
+    // 第 4 步 8e 删了五项：pluginUi.ts（宿主编进来的英雄联盟界面）、PluginCard / McpAppFrame / Floating（悬浮窗里的对局页特判，
+    // 换成清单 `[[cards]] page`；8e 审查又删了 `floating`，悬浮窗里一律只有摘要）、companion/agent/cards.rs（点开局战绩开对局页，
+    // 换成后端照清单的 `card_page_of`）。下面几项英雄联盟这几小期没碰，留给 068 收尾（8e 审查改了理由的字，项和处数没动）
     (
         "crates/kotone-agent/src/catalog.rs",
         1,
-        "她的工具分组把英雄联盟插件的工具归到“游戏”组；英雄联盟期插件自己报分组以后删",
-    ),
-    (
-        "apps/desktop/src/lib/pluginUi.ts",
-        1,
-        "老插件（英雄联盟）的界面由宿主编进来；重做成插件桥的 MCP App 那一期删（原神第 4 步 5b、CS2 第 4 步 7b 删了）",
-    ),
-    (
-        "apps/desktop/src/lib/agentChat/PluginCard.svelte",
-        1,
-        "英雄联盟对局页的卡片特判；英雄联盟期删",
-    ),
-    (
-        "apps/desktop/src/lib/components/plugins/McpAppFrame.svelte",
-        2,
-        "英雄联盟对局页放进悬浮窗的特判；英雄联盟期删",
-    ),
-    (
-        "apps/desktop/src/routes/floating/Floating.svelte",
-        1,
-        "悬浮窗里的英雄联盟对局页；英雄联盟期删",
+        "她的工具分组把英雄联盟插件的工具归到“游戏”组；插件自己报分组以后删（068 收尾删）",
     ),
     (
         "apps/desktop/src/lib/agentChat/ReadyChecklist.svelte",
         5,
-        "聊天页的“英雄联盟开箱清单”（LoL happy path）；英雄联盟期挪进插件",
-    ),
-    (
-        "apps/desktop/src-tauri/src/companion/agent/cards.rs",
-        1,
-        "玩家点英雄联盟对局卡片时打开英雄联盟插件的对局页；英雄联盟期删",
+        "聊天页的“英雄联盟开箱清单”（LoL happy path）；挪进插件（068 收尾删）",
     ),
     (
         "apps/desktop/src/lib/agentChat/ToolCallCard.svelte",
         1,
-        "英雄联盟喊话工具的卡片特判；英雄联盟期删",
+        "英雄联盟喊话工具的卡片特判；068 收尾删",
     ),
     (
         "apps/desktop/src/lib/agent.ts",
         10,
-        "浏览器预览里的示例对话和用量（英雄联盟插件的工具和页面）；英雄联盟期换成插件自己的预览数据",
+        "浏览器预览里的示例对话和用量（英雄联盟插件的工具和页面）；换成插件自己的预览数据（068 收尾删）",
     ),
     (
         "apps/desktop/src/lib/automation.ts",
         6,
-        "浏览器预览里的示例自动化（英雄联盟、绝区零一条龙）；英雄联盟期 / 第三方预设挪走那一期换掉",
+        "浏览器预览里的示例自动化（英雄联盟、绝区零一条龙）；068 收尾删英雄联盟的 / 第三方预设挪走那一期换掉",
     ),
     // ---- 第三方插件的预设（绝区零一条龙，ADR 047）：预设挪进插件目录那一期删 ----
     (
@@ -106,36 +84,36 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         3,
         "升级时认得以前内置的两条英雄联盟自动化（ADR 067 第 5 期）；同上",
     ),
-    // ---- 工具 / 配置说明里举的例子（英雄联盟插件的工具名、页面地址）：说明文字有快照锁着，英雄联盟期一起换成通用例子 ----
+    // ---- 工具 / 配置说明里举的例子（英雄联盟插件的工具名、页面地址）：说明文字有快照锁着，068 收尾一起换成通用例子 ----
     (
         "crates/kotone-core/src/catalog/capability.rs",
         1,
-        "说明里举的例子 lol.shout；英雄联盟期",
+        "说明里举的例子 lol.shout；068 收尾删",
     ),
     (
         "crates/kotone-core/src/catalog/host/automation.rs",
         2,
-        "说明里举的例子 lol.*；英雄联盟期",
+        "说明里举的例子 lol.*；068 收尾删",
     ),
     (
         "crates/kotone-core/src/catalog/host/foundation.rs",
         4,
-        "说明里举的例子 ui://kotone/lol/…、lol.*；英雄联盟期",
+        "说明里举的例子 ui://kotone/lol/…、lol.*；068 收尾删",
     ),
     (
         "crates/kotone-core/src/permissions.rs",
         1,
-        "权限说明里举的例子 lol.scout；英雄联盟期",
+        "权限说明里举的例子 lol.scout；068 收尾删",
     ),
     (
         "crates/kotone-core/src/catalog/host/mod.rs",
         6,
-        "说明里举的例子 lol.scout，和快照测试还原用的 069 第 4 期以前的 on.event 说明（lol.*）、第 4 步 8d-2b 审查以前的 ui.open 说明（REWORDED_IN_068_8D 的两段：ui://lol/…、ui://kotone/lol/…）；英雄联盟期",
+        "说明里举的例子 lol.scout，和快照测试还原用的 069 第 4 期以前的 on.event 说明（lol.*）、第 4 步 8d-2b 审查以前的 ui.open 说明（REWORDED_IN_068_8D 的两段：ui://lol/…、ui://kotone/lol/…）；068 收尾删",
     ),
     (
         "crates/kotone-core/src/config/foundation.rs",
         2,
-        "配置说明里举的例子（plugins.lol……）；英雄联盟期",
+        "配置说明里举的例子（plugins.lol……）；068 收尾删",
     ),
 ];
 

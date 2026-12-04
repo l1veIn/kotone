@@ -2,7 +2,10 @@
  * dev:web 和 e2e 用的英雄联盟示例数据（ADR 038 第 2 步）：这局、某人的战绩、一局的详情，形状照后端
  * plugins/lol/src/pages.rs。玩家名都是编的（玩家甲#1001……），不是真人。
  */
-import type { Champion, GameData, HistoryPage, MatchData, MatchPlayer, PlayerData, PlayerGame, Summary } from "$plugins/lol/ui/types";
+// 类型用插件 App 自己的（plugins/lol/app/src/types.ts；第 4 步 8e 删了外壳那份 plugins/lol/ui/types.ts）
+import type {
+  Augment, Champion, GameData, HistoryPage, Item, MatchData, MatchPlayer, PlayerData, PlayerGame, Summary,
+} from "$plugins/lol/app/src/types";
 
 // i18n-ignore-start：整个文件是浏览器预览的示例数据（真实应用里来自英雄联盟客户端），不是界面文字
 const CHAMPIONS: Champion[] = [
@@ -21,8 +24,9 @@ const NAMES = ["玩家甲", "玩家乙", "玩家丙", "玩家丁", "玩家戊", 
 const RANKS = ["黄金 2", "铂金 4", null, "白银 1", "翡翠 3", "钻石 4", "黄金 1", "白银 3", null, "铂金 2"];
 const QUEUE = "海克斯大乱斗";
 const HISTORY_LENGTH = 47;
-const AUGMENTS = [{ id: 1001, name: "泰坦的坚决" }, { id: 1004, name: "回归基本功" }, { id: 1006, name: "利刃华尔兹" }];
-const ITEMS = [{ id: 3031, name: "无尽之刃" }, { id: 6672, name: "海妖杀手" }, { id: 3036, name: "多米尼克领主的致意" }, { id: 3006, name: "狂战士胫甲" }];
+// 示例数据和以前一样不带图标、品质、格子（App 的类型照真数据写全了；页面照没有时的样子显示）
+const AUGMENTS = [{ id: 1001, name: "泰坦的坚决" }, { id: 1004, name: "回归基本功" }, { id: 1006, name: "利刃华尔兹" }] as Augment[];
+const ITEMS = [{ id: 3031, name: "无尽之刃" }, { id: 6672, name: "海妖杀手" }, { id: 3036, name: "多米尼克领主的致意" }, { id: 3006, name: "狂战士胫甲" }] as Item[];
 
 export const LOL_SAMPLE_T0 = 1_795_000_000_000;
 
