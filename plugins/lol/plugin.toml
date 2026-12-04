@@ -116,12 +116,14 @@ uri = "ui://kotone/lol/today"
 title = "今天的状态"
 needs = ["client"]
 
-# 只在推送里出现：海斗三选一的卡片（ADR 043 D7 的 2026-11-26 晚修订）、你阵亡时对面的装备（B 轮）
+# 只在卡片里出现：海斗三选一的卡片（推送，ADR 043 D7 的 2026-11-26 晚修订）、你阵亡时对面的装备（B 轮，8b-1 起是自带的自动化放的）
 [[pages]]
 uri = "ui://kotone/lol/augment-pick"
 title = "海克斯三选一 / 四选一"
 needs = ["stats"]
 
+# 你阵亡时对面的装备：8b-1 起是自带的自动化“我阵亡时看对面装备”放的卡片（卡片上写的地址是 ui://lol/cards/enemy-build，8d 换成插件的 MCP App
+# 以前由界面照一张固定的对照表认成这个页面）；以前推送的卡片（老对话里的）照旧是这个地址
 [[pages]]
 uri = "ui://kotone/lol/enemy-build"
 title = "对面的装备"
@@ -216,56 +218,9 @@ forms = ["card", "voice", "line"]
 priority = "high"
 needs = ["stats"]
 
-# 对局中的提醒（ADR 043 B 轮第 2 条）：都从局内接口来，只说事实、说法固定；谁先说、20 秒冷却由宿主管
-[[pushes]]
-id = "enemy-ult"
-title = "关键等级"
-when = "你、双方有全图或远距离大招的英雄（卡牌、梦魇、潘森、慎、死歌、寒冰、EZ……）或峡谷里你的对线对手到 6 级；双方的卡萨丁、天使、蒙多到 16 级，船长到 13 级"
-what = "她说一句“我方卡牌 6 级了”“对面卡萨丁 16 级了”，显示一行"
-forms = ["voice", "line"]
-needs = ["client"]
-
-[[pushes]]
-id = "enemy-item"
-title = "出成装了"
-when = "任意玩家出了一件成装（无尽、帽子、中娅……），或者出了水银饰带、第一次有了重伤装备（小件也算）"
-what = "对面的成装、复活甲这类关键装备和重伤，她说一句“对面亚索出了无尽”，显示一行；队友和你自己的成装只显示一行"
-forms = ["voice", "line"]
-priority = "low"
-needs = ["client"]
-
-[[pushes]]
-id = "spell-ready"
-title = "技能转好了"
-when = "你或她记下的召唤师技能转好了（对局里说“对面中单闪了”她就会记）"
-what = "她说一句“中单闪现好了”，显示一行"
-forms = ["voice", "line"]
-needs = ["client"]
-
-[[pushes]]
-id = "objective"
-title = "资源快刷了"
-when = "峡谷里小龙、远古龙、虚空巢虫、峡谷先锋、大龙刷新前 30 秒（照这个赛季的刷新时间；刷新时间和峡谷不一样的模式不报）"
-what = "她说一句“小龙 12 分 30 秒刷新”（说的是游戏里的时间），显示一行"
-forms = ["voice", "line"]
-needs = ["client"]
-
-[[pushes]]
-id = "enemies-down"
-title = "对面阵亡"
-when = "对面阵亡、还要 30 秒以上才复活的刚到 3 个（60 秒内只说一次）"
-what = "她说一句“对面死了 3 个，最快 35 秒复活”，显示一行"
-forms = ["voice", "line"]
-priority = "high"
-needs = ["client"]
-
-[[pushes]]
-id = "my-death"
-title = "你阵亡时"
-when = "你阵亡时"
-what = "发一张卡片：对面每个人的等级、KDA、装备（按装备总价排），上次你阵亡以后新出的标出来；一局一张，每次阵亡原地更新"
-forms = ["card"]
-needs = ["client"]
+# 对局中的六条提醒（关键等级、出成装了、技能转好了、资源快刷了、对面阵亡、你阵亡时）ADR 068 第 8b-1 期起不是推送了：插件只报
+# 下面的事件（lol.level、lol.item、lol.spell_ready、lol.objective_soon、lol.enemies_down、lol.my_death），说法在插件自带的自动化
+# automations/*.luau 里（文件名和以前的推送 id 一样；默认开，玩家能关、能调参数）
 
 # 游戏中心的事（ADR 036 D4）：lol 适配器报给游戏中心的局内事件，自动化按它们触发、保存时按这里校验，
 # game.state 和自动化编辑里的选择也从这里来。都来自局内接口（事件列表和玩家列表），要“读客户端数据”开着。
@@ -346,7 +301,8 @@ data.enemiesAlive = "这一个阵亡之后对面还活着几个"
 data.meAlive = "这一个阵亡之后自己还活着没有"
 
 # 我阵亡了 / 我复活了：由报 lol.death 的同一处报（ADR 046 D7），已存的自动化照样触发。ADR 068 第 8a 期只加了字段：对面装备卡片
-# 要的数据（和“你阵亡时”的卡片同一份，5 个人 × 最多 7 件装备，约几 KB）
+# 要的数据（自带的自动化“我阵亡时看对面装备”那张卡片的数据，5 个人 × 最多 7 件装备，约几 KB）；8b-1 加了这局的编号、第几次阵亡（卡片一局
+# 一张、原地更新，写第几次）
 [[events]]
 type = "lol.my_death"
 label = "我阵亡了"
@@ -355,19 +311,21 @@ data.respawnSeconds = "多少秒后复活（同一次阵亡的 lol.death 里 me 
 data.enemies = "对面每个人（按装备总价从高到低）：champion {id, short}、level、kills、deaths、assists、gold（装备总价，没读到资料时 0）、items [{id, name, icon, new（上次我阵亡以后新出的）}]、dead、hidden（隐藏了身份）"
 data.myStats = "我自己：champion {id, short}、level、kills、deaths、assists、gold"
 data.goldKnown = "装备总价算不算得出（读到了客户端的装备资料）"
-data.frame = "同一次判断（同一份局内数据）的事件一样：这一份的游戏时间取整（秒），和推送 key 最后那一段一样；推送把同一帧的几件并成一行，事件一人一件，按它放在一起比"
+data.gameId = "这局的编号（局内接口没有时是 0）"
+data.deathCount = "这局第几次阵亡（从 1 数；Kotone 中途连上的从连上以后数）"
+data.frame = "同一次判断（同一份局内数据）的事件一样：这一份的游戏时间取整（秒）。同一帧的几件是同一次判断（一人一件）"
 
 [[events]]
 type = "lol.my_respawn"
 label = "我复活了"
 needs = ["client"]
 
-# 等级、装备（ADR 043 B 轮）：局内接口的事件列表里没有，插件比前后两份局内数据得出。ADR 068 第 8a 期起和推送“关键等级”“出成装了”
-# 同一个判断、同一帧报（旧字段不变，范围照 ADR 068 变大）：等级是自己、对面每升一级都报，我方别人到了关键等级（6 级的远距离大招英雄；
+# 等级、装备（ADR 043 B 轮）：局内接口的事件列表里没有，插件比前后两份局内数据得出。ADR 068 第 8a 期起和以前的推送“关键等级”
+# “出成装了”同一个判断、同一帧报（8b-1 起说法在自带的自动化“对面大招好了”“出装提醒”里）（旧字段不变，范围照 ADR 068 变大）：等级是自己、对面每升一级都报，我方别人到了关键等级（6 级的远距离大招英雄；
 # 卡萨丁 天使 蒙多 16 级、船长 13 级）也报；装备是双方的成装（不再合成别的、总价 2000 以上）、关键装备（复活甲、中娅、水银、女妖、
 # 巨蛇之牙）、第一次有重伤（小件也算），同一个人同一件只报一次，刚连上时身上已经有的、佛耶戈附身时的不算。
-# 第 8a 期以前的范围：lol.level 是 me，或 team = enemy 且 levelMark；lol.item 是 completed，且 me 或 team = enemy（8b 升级时给
-# 玩家已有的、订阅这两件事的自动化补上这个条件）
+# 第 8a 期以前的范围：lol.level 是 me，或 team = enemy 且 levelMark；lol.item 是 completed，且 me 或 team = enemy（8b-1 升级时给
+# 玩家已有的、订阅这两件事的自动化留一条说明，附上照以前范围的那一句判断：触发条件写不出“或”，程序里补）
 [[events]]
 type = "lol.level"
 label = "有人升级了"
@@ -382,8 +340,9 @@ data.longUlt = "是不是全图 / 远距离大招的英雄"
 data.levelMark = "这一次跨过了 6 / 11 / 16 级（大招升级的那几级）"
 data.alias = "英雄的英文 id（Shen）"
 data.championNickname = "这个英雄的外号（“卡牌”“EZ”，插件自带的英雄外号表，远距离大招、关键等级的英雄才有，没有是空的；不是玩家名）"
-data.position = "分路：TOP / JUNGLE / MIDDLE / BOTTOM / UTILITY（大乱斗、海斗是 NONE）"
-data.frame = "同一次判断（同一份局内数据）的事件一样：这一份的游戏时间取整（秒），和推送 key 最后那一段一样；推送把同一帧的几件并成一行，事件一人一件，按它放在一起比"
+data.position = "分路：TOP / JUNGLE / MIDDLE / BOTTOM / UTILITY（只在峡谷；大乱斗、海斗这些别的地图一律是 NONE）"
+data.frame = "同一次判断（同一份局内数据）的事件一样：这一份的游戏时间取整（秒）。同一帧的几件是同一次判断（一人一件）"
+data.seq = "这局第几件这种事（从 1 数，换一局从头数）：自带的自动化照它在几种说法里轮着挑"
 
 [[events]]
 type = "lol.item"
@@ -399,10 +358,11 @@ data.completed = "是不是成装（不再合成别的、总价 2000 以上；�
 data.itemShort = "这件装备的简称（“无尽”“中娅”，插件自带的表，没有是空的）"
 data.alias = "英雄的英文 id"
 data.championNickname = "这个英雄的外号（插件自带的英雄外号表，远距离大招、关键等级的英雄才有，没有是空的；不是玩家名）"
-data.frame = "同一次判断（同一份局内数据）的事件一样：这一份的游戏时间取整（秒），和推送 key 最后那一段一样；推送把同一帧的几件并成一行，事件一人一件，按它放在一起比"
+data.frame = "同一次判断（同一份局内数据）的事件一样：这一份的游戏时间取整（秒）。同一帧的几件是同一次判断（一人一件）"
+data.seq = "这局第几件这种事（从 1 数，换一局从头数）：自带的自动化照它在几种说法里轮着挑"
 
-# 技能转好、资源快刷、对面阵亡（ADR 068 第 8a 期）：和推送“技能转好”“资源快刷了”“对面阵亡”同一个判断，在报等级、装备的同一处报；
-# 只放事实，说法归自动化
+# 技能转好、资源快刷、对面阵亡（ADR 068 第 8a 期）：和以前的推送“技能转好”“资源快刷了”“对面阵亡”同一个判断，在报等级、装备的同一处
+# 报；只放事实，说法归自带的自动化（8b-1）
 [[events]]
 type = "lol.spell_ready"
 label = "记下的召唤师技能转好了"
@@ -410,16 +370,17 @@ needs = ["client"]
 data.team = "谁的：ally（我方）/ enemy（对面）；对不上人时是空的"
 data.champion = "英雄"
 data.alias = "英雄的英文 id"
-data.position = "分路：TOP / JUNGLE / MIDDLE / BOTTOM / UTILITY（大乱斗、海斗是 NONE，对不上人时是空的）"
+data.position = "分路：TOP / JUNGLE / MIDDLE / BOTTOM / UTILITY（只在峡谷；大乱斗、海斗这些别的地图一律是 NONE，对不上人时是空的）"
 data.me = "是不是自己"
 data.spell = "召唤师技能（“闪现”）"
 data.usedAt = "交的时间（游戏时间，秒）"
 data.readyAt = "好的时间（游戏时间，秒）"
-data.frame = "同一次判断（同一份局内数据）的事件一样：这一份的游戏时间取整（秒），和推送 key 最后那一段一样；推送把同一帧的几件并成一行，事件一人一件，按它放在一起比"
+data.frame = "同一次判断（同一份局内数据）的事件一样：这一份的游戏时间取整（秒）。同一帧的几件是同一次判断（一人一件）"
+data.seq = "这局第几件这种事（从 1 数，换一局从头数）：自带的自动化照它在几种说法里轮着挑"
 
 # 峡谷资源（小龙、远古龙、虚空巢虫、峡谷先锋、大龙）刷新前 60 秒报一件（每次刷新一件；只在峡谷，快速模式不报；刚连上、晚了也照报，
-# secondsLeft 就小一些）。推送“资源快刷了”是 30 秒前：自动化等到它要的那一刻再说——60 秒是提前量的上限，自动化的“提前几秒”
-# 最多 60
+# secondsLeft 就小一些）。自带的自动化“资源刷新提醒”默认 30 秒前说（以前推送的时刻）：等到它要的那一刻再说——60 秒是提前量的上限，
+# 它的“提前几秒”最多 60
 [[events]]
 type = "lol.objective_soon"
 label = "峡谷资源快刷了"
@@ -427,10 +388,12 @@ needs = ["client"]
 data.objective = "哪种：dragon（小龙）/ elder（远古龙）/ grubs（虚空巢虫）/ herald（峡谷先锋）/ baron（大龙）"
 data.spawnAt = "几点刷（游戏时间，秒）"
 data.secondsLeft = "还有几秒刷（最多 60）"
-data.frame = "同一次判断（同一份局内数据）的事件一样：这一份的游戏时间取整（秒），和推送 key 最后那一段一样；推送把同一帧的几件并成一行，事件一人一件，按它放在一起比"
+data.gameId = "这局的编号（没有时是 0）：自带的“资源刷新提醒”等到它要的那一刻再用 lol.match 看还是不是这一局（lol.match 也给 gameId）"
+data.frame = "同一次判断（同一份局内数据）的事件一样：这一份的游戏时间取整（秒）。同一帧的几件是同一次判断（一人一件）"
+data.seq = "这局第几件这种事（从 1 数，换一局从头数）：自带的自动化照它在几种说法里轮着挑"
 
-# 对面又倒了人：这一份比上一份倒着的多了（或者还要 30 秒以上才复活的多了）就报一件，门槛、间隔交给自动化（推送“对面阵亡”是
-# longCount 刚到 3、previousLongCount 不到，60 秒内只说一次——自动化用触发的冷却）
+# 对面又倒了人：这一份比上一份倒着的多了（或者还要 30 秒以上才复活的多了）就报一件，门槛交给自动化（自带的“对面倒了一片”是
+# longCount 到了 3、recentMaxLongCount 不到 3——以前推送的“60 秒内只说一次”，8b-1 审查后由插件给 recentMaxLongCount 照回来）
 [[events]]
 type = "lol.enemies_down"
 label = "对面又倒了人"
@@ -439,9 +402,11 @@ data.count = "对面现在倒着几个"
 data.previousCount = "上一份（约 2 秒前）倒着几个"
 data.longCount = "现在倒着的里还要 30 秒以上才复活的有几个"
 data.previousLongCount = "上一份里还要 30 秒以上才复活的有几个"
+data.recentMaxLongCount = "这一份之前 60 秒（游戏时间，不算这一份）里还要 30 秒以上才复活的最多到过几个：自带的“对面倒了一片”照它一波团战只说一次（剩余秒数掉到 30 以下又涨回来不再说）"
 data.soonestRespawnSeconds = "倒着的里最快的几秒复活"
 data.soonestLongRespawnSeconds = "还要 30 秒以上才复活的里最快的几秒复活（没有时 0）"
-data.frame = "同一次判断（同一份局内数据）的事件一样：这一份的游戏时间取整（秒），和推送 key 最后那一段一样；推送把同一帧的几件并成一行，事件一人一件，按它放在一起比"
+data.frame = "同一次判断（同一份局内数据）的事件一样：这一份的游戏时间取整（秒）。同一帧的几件是同一次判断（一人一件）"
+data.seq = "这局第几件这种事（从 1 数，换一局从头数）：自带的自动化照它在几种说法里轮着挑"
 
 # 进加载界面了（ADR 068 推送表“builtin-lol-scout-on-loading → ✚ lol.loading”，ADR 069 第 4 期）：客户端说开局了、局内接口还没有
 # 游戏时间时报一件（一局一次；Kotone 开着时已经在对局里的不补）。以前是游戏中心合成的 game.phase_changed（to = loading），游戏中心

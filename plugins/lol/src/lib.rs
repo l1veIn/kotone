@@ -52,6 +52,9 @@ pub use control::SOURCE_CONTROL;
 pub use stats_tools::{SOURCE_OPGG, SOURCE_STATS};
 pub use watcher::{loading_event, SOURCE_CLIENT};
 
+/// 插件 id（清单的 `id`；外壳那边的升级、测试照它，本体不写游戏 id）。
+pub const ID: &str = "lol";
+
 /// 自带的自动化（`automations/*.luau`，[`Plugin::automations`]）。
 pub const AUTOMATIONS: &[(&str, &str)] = &[
     (
@@ -62,6 +65,51 @@ pub const AUTOMATIONS: &[(&str, &str)] = &[
         "scout-on-loading",
         include_str!("../automations/scout-on-loading.luau"),
     ),
+    // ADR 068 第 8b-1 期：对局中的六条推送换成的自带自动化（插件只报事实，说法在这几个文件里）
+    ("enemy-ult", include_str!("../automations/enemy-ult.luau")),
+    ("enemy-item", include_str!("../automations/enemy-item.luau")),
+    (
+        "spell-ready",
+        include_str!("../automations/spell-ready.luau"),
+    ),
+    ("objective", include_str!("../automations/objective.luau")),
+    (
+        "enemies-down",
+        include_str!("../automations/enemies-down.luau"),
+    ),
+    ("my-death", include_str!("../automations/my-death.luau")),
+];
+
+/// 8a 起报得更多的两种事件（ADR 068 第 8a 期）。第 4 步 8b-1 升级时给订阅它们的玩家自动化记一笔（外壳的
+/// `automation::upgrade_library`，ADR 072）：触发条件只能写“这几个字段等于这些值”，写不出“自己，或者对面且到了 6 / 11 / 16 级”，
+/// 所以不改触发、把照以前范围的做法写进那一笔。
+///
+/// 玩家自己写的自动化的程序只拿得到**声明过的参数**（事件里同名的字段填进去，`kotone_script::library::event_args`），拿不到
+/// 事件的别的字段（8b-1 审查）：所以那一笔先说加哪几个参数，再说程序开头加的那一句。
+pub struct Widened {
+    /// 事件。
+    pub event: &'static str,
+    /// 多了什么。
+    pub more: &'static str,
+    /// 要先加的参数：（名字，类型——自动化编辑里的“开关”是 `boolean`、“文字”是 `text`）。名字和事件的字段同名（snake_case）。
+    pub params: &'static [(&'static str, &'static str)],
+    /// 照以前的范围在程序开头加的那一句。
+    pub guard: &'static str,
+}
+
+pub const WIDENED_EVENTS: &[Widened] = &[
+    Widened {
+        event: "lol.level",
+        more: "以前只报你自己升级、对面到 6 / 11 / 16 级，现在对面每升一级、队友到关键等级也报",
+        params: &[("me", "boolean"), ("team", "text"), ("level_mark", "boolean")],
+        guard: "if not (args.me == true or (args.team == \"enemy\" and args.level_mark == true)) then return end",
+    },
+    Widened {
+        event: "lol.item",
+        more: "以前只报你自己和对面的成装，现在队友的成装、关键装备（复活甲、中娅、水银……）、第一次有重伤也报",
+        params: &[("completed", "boolean"), ("me", "boolean"), ("team", "text")],
+        guard: "if not (args.completed == true and (args.me == true or args.team == \"enemy\")) then return end",
+    },
 ];
 
 /// 清单（`plugin.toml`）。
@@ -155,6 +203,7 @@ mod tests {
     fn manifest_and_tools_agree() {
         let m = manifest();
         assert_eq!(m.id, "lol");
+        assert_eq!(m.id, ID);
         assert_eq!(m.games, ["lol"]);
         assert_eq!(m.adapter.as_deref(), Some("lol"));
         assert!(m

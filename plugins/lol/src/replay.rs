@@ -1,5 +1,6 @@
 //! 测试用（`test-support` 特性，给外壳的总线回放，ADR 068 第 8a 期）：对局中的提醒一份一份地看——录的那一把海斗（带客户端的
-//! 资料）和一局拼的峡谷（升 6 级、出中娅、交过的闪现转好、小龙快刷、对面倒了三个）——每一份推了哪几条（trigger）、报了哪些事；
+//! 资料）和一局拼的峡谷（升 6 级、出中娅、交过的闪现转好、小龙快刷、对面倒了三个）——每一份报了哪些事（8b-1 起对局中的
+//! 推送删了，只剩事件）；
 //! 再照主循环每 2 秒一轮、排着的 1.2 秒以后补发（[`paced`]）过 [`crate::pacer::Pacer`]，看每一次真正发到总线上的是哪些。
 
 use std::time::{Duration, Instant};
@@ -16,8 +17,6 @@ use crate::pushes::alerts::{testdata, Alerts};
 pub struct Frame {
     /// 游戏时间。
     pub time: f64,
-    /// 推了哪几条（清单 `[[pushes]]` 的 id）。
-    pub pushes: Vec<String>,
     /// 报了哪些事（类型，数据，游戏时间），过 [`Pacer`] 之前。
     pub events: Vec<crate::client::events::Fact>,
 }
@@ -36,7 +35,6 @@ fn run(
             let out = alerts.step(game_id, queue, g, data, spells);
             Frame {
                 time: g.time,
-                pushes: out.pushes.into_iter().map(|p| p.trigger).collect(),
                 events: out.events,
             }
         })

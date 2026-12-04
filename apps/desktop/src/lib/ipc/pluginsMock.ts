@@ -129,13 +129,7 @@ const lol: PluginManifest = {
     ["today", ["card"], "normal", ["client"]],
     ["champ-select", ["card"], "normal", ["client", "stats"]],
     ["augment-pick", ["card", "voice", "line"], "high", ["stats"]],
-    // 对局中的提醒（ADR 043 B 轮第 2 条）
-    ["enemy-ult", ["voice", "line"], "normal", ["client"]],
-    ["enemy-item", ["voice", "line"], "low", ["client"]],
-    ["spell-ready", ["voice", "line"], "normal", ["client"]],
-    ["objective", ["voice", "line"], "normal", ["client"]],
-    ["enemies-down", ["voice", "line"], "high", ["client"]],
-    ["my-death", ["card"], "normal", ["client"]],
+    // 对局中的六条提醒第 4 步 8b-1 成了自带的自动化（plugins/lol/automations/*.luau），不是推送了
   ] as [string, ("card" | "line" | "voice")[], "high" | "normal" | "low", string[]][]).map(([id, forms, priority, needs]) => ({
     id,
     title: (lolZh as Record<string, string>)[`plugin_lol_push_${id.replace(/-/g, "_")}_title`],

@@ -8,6 +8,8 @@
 //!   拼的峡谷；开局战绩、这局总结、今天的状态照 `watcher/auto_cards.rs` 测试里的样例；选英雄照 `champ_select.rs` 的样例；
 //!   海克斯三选一照 `augment_pick.rs` 的样例（夹具里没有的“用不了”“问要不要下载”照它的函数补上，每种原因一条）。
 //! - ADR 068 表里的 11 条推送每条都至少一个样例（[`EVERY_PUSH`]）。
+//! - 第 8b-1 期：对局中的六条推送删了（[`IN_GAME_PUSHES`]），同一批输入报的事件冻结在 `tests/fixtures/068-events-8b.json`
+//!   （[`event_snapshot`]，`KOTONE_WRITE_068_EVENTS=1`、文件不存在时才写，同样不重新生成），外壳拿它喂自带的自动化。
 
 use std::path::Path;
 
@@ -23,6 +25,28 @@ use crate::client::spells::SpellUse;
 use crate::watcher::auto_cards::{self, tests as ac};
 
 const SNAPSHOT: &str = "tests/fixtures/068-pushes-before.json";
+/// 第 8b-1 期冻结的对局中的事件（[`event_snapshot`]）：外壳的 `automation/lol_tests.rs` 拿它喂自带的六条自动化，和上面那份推送逐字比。
+const EVENTS_SNAPSHOT: &str = "tests/fixtures/068-events-8b.json";
+
+/// 对局中那六条推送换成的自带自动化要的事件（第 8b-1 期）。
+pub(crate) const IN_GAME_EVENTS: [&str; 6] = [
+    "lol.level",
+    "lol.item",
+    "lol.spell_ready",
+    "lol.objective_soon",
+    "lol.enemies_down",
+    "lol.my_death",
+];
+
+/// 对局中的六条推送（第 8b-1 期删了，换成同名的自带自动化；冻结的样例由外壳的 `automation/lol_tests.rs` 照事件快照回放、逐字比）。
+pub(crate) const IN_GAME_PUSHES: [&str; 6] = [
+    "enemy-ult",
+    "enemy-item",
+    "spell-ready",
+    "objective",
+    "enemies-down",
+    "my-death",
+];
 
 /// ADR 068 推送表里英雄联盟的 11 条（清单 `[[pushes]]` 的 id）。
 pub(crate) const EVERY_PUSH: [&str; 11] = [
@@ -53,9 +77,10 @@ fn entry(case: &str, at: Option<f64>, push: &Push) -> Value {
     })
 }
 
-/// 对局里一份一份地看（[`Alerts::step`]），每份推的都记下。
+/// 对局里一份一份地看（[`Alerts::step`]），报的事（自带的六条对局中的自动化要的那几种，[`IN_GAME_EVENTS`]）记进 `events`。
+/// 8b-1 以前这里还记下每份推的（对局中的六条推送，冻结在推送那份快照里）；推送删了，只剩事件。
 fn replay(
-    out: &mut Vec<Value>,
+    events: &mut Vec<Value>,
     case: &str,
     game_id: i64,
     queue: Option<i64>,
@@ -65,9 +90,13 @@ fn replay(
 ) {
     let mut alerts = Alerts::default();
     for g in games {
-        let Out { pushes, .. } = alerts.step(game_id, queue, g, data, spells);
-        for push in &pushes {
-            out.push(entry(case, Some(g.time), push));
+        let Out { events: facts } = alerts.step(game_id, queue, g, data, spells);
+        for (kind, data, at) in facts {
+            if IN_GAME_EVENTS.contains(&kind) {
+                events.push(
+                    json!({"case": case, "frame": g.time, "kind": kind, "at": at, "data": data}),
+                );
+            }
         }
     }
 }
@@ -85,11 +114,11 @@ fn at(mut g: LiveGame, time: f64) -> LiveGame {
 }
 
 /// 对局中的六条（关键等级、出成装了、技能转好了、资源快刷了、对面阵亡、你阵亡时）。
-fn in_game(out: &mut Vec<Value>) {
+fn in_game(events: &mut Vec<Value>) {
     // 录的一整把海斗（有装备资料 / 没有）
     let data = a::data();
     replay(
-        out,
+        events,
         "mayhem-replay",
         9100001,
         Some(2400),
@@ -98,7 +127,7 @@ fn in_game(out: &mut Vec<Value>) {
         &[],
     );
     replay(
-        out,
+        events,
         "mayhem-replay-no-data",
         9100001,
         Some(2400),
@@ -107,7 +136,7 @@ fn in_game(out: &mut Vec<Value>) {
         &[],
     );
     replay(
-        out,
+        events,
         "mayhem-replay-as-soraka",
         9100001,
         Some(2400),
@@ -136,9 +165,9 @@ fn in_game(out: &mut Vec<Value>) {
         games.push(a::rift(t, 1, Value::Array(events)));
         t += 2.0;
     }
-    replay(out, "rift-objectives", 7, Some(420), &games, None, &[]);
+    replay(events, "rift-objectives", 7, Some(420), &games, None, &[]);
     replay(
-        out,
+        events,
         "rift-objective-inside-the-lead",
         7,
         None,
@@ -152,7 +181,7 @@ fn in_game(out: &mut Vec<Value>) {
     );
     // 6 级：峡谷（慎、对线的亚索）和大乱斗
     replay(
-        out,
+        events,
         "rift-level-six",
         7,
         None,
@@ -173,7 +202,7 @@ fn in_game(out: &mut Vec<Value>) {
         g
     };
     replay(
-        out,
+        events,
         "aram-level-six",
         8,
         None,
@@ -191,7 +220,7 @@ fn in_game(out: &mut Vec<Value>) {
     after.players[2].items = vec![item(3157, "")];
     let later = at(after.clone(), 404.0);
     replay(
-        out,
+        events,
         "rift-simultaneous-milestones",
         7,
         None,
@@ -201,7 +230,7 @@ fn in_game(out: &mut Vec<Value>) {
     );
     // 关键等级：船长 13、卡萨丁 天使 蒙多 16；几个等级碰在同一轮
     replay(
-        out,
+        events,
         "rift-power-spikes",
         7,
         None,
@@ -216,7 +245,7 @@ fn in_game(out: &mut Vec<Value>) {
         &[],
     );
     replay(
-        out,
+        events,
         "rift-power-spikes-joined",
         7,
         None,
@@ -245,7 +274,7 @@ fn in_game(out: &mut Vec<Value>) {
     let mut g5 = at(g4.clone(), 910.0);
     g5.players[2].items.push(item(3031, "无尽之刃"));
     replay(
-        out,
+        events,
         "rift-completed-items",
         7,
         None,
@@ -265,7 +294,7 @@ fn in_game(out: &mut Vec<Value>) {
     let mut v3 = at(v2.clone(), 906.0);
     v3.players[2].items.push(item(3031, "无尽之刃"));
     replay(
-        out,
+        events,
         "rift-possessing",
         7,
         None,
@@ -281,7 +310,15 @@ fn in_game(out: &mut Vec<Value>) {
     s1.players[3].items = vec![item(3075, "荆棘之甲")];
     let mut s2 = at(s1.clone(), 904.0);
     s2.players[3].items.push(item(3123, "死刑宣告"));
-    replay(out, "rift-serpents-fang", 7, None, &[s0, s1, s2], None, &[]);
+    replay(
+        events,
+        "rift-serpents-fang",
+        7,
+        None,
+        &[s0, s1, s2],
+        None,
+        &[],
+    );
     // 记下的闪现转好了：峡谷按分路、大乱斗按英雄
     let flash = SpellUse {
         alias: "Yasuo".into(),
@@ -296,7 +333,7 @@ fn in_game(out: &mut Vec<Value>) {
         .map(|t| a::rift(*t, 6, json!([])))
         .collect();
     replay(
-        out,
+        events,
         "rift-spell-ready",
         7,
         None,
@@ -313,7 +350,7 @@ fn in_game(out: &mut Vec<Value>) {
         })
         .collect();
     replay(
-        out,
+        events,
         "aram-spell-ready",
         7,
         None,
@@ -333,7 +370,7 @@ fn in_game(out: &mut Vec<Value>) {
         p.items = vec![item(3157, "中娅沙漏")];
     }
     let t2 = at(t1.clone(), 604.0);
-    replay(out, "rift-teamfight", 7, None, &[t0, t1, t2], None, &[]);
+    replay(events, "rift-teamfight", 7, None, &[t0, t1, t2], None, &[]);
     // 对面阵亡：只数 30 秒以上才复活的，刚到 3 个才说，60 秒一次
     let down = [
         a::rift_down(1500.0, [None; 5]),
@@ -354,7 +391,7 @@ fn in_game(out: &mut Vec<Value>) {
             [Some(31.0), Some(33.0), Some(35.0), Some(44.0), None],
         ),
     ];
-    replay(out, "rift-enemies-down", 7, None, &down, None, &[]);
+    replay(events, "rift-enemies-down", 7, None, &down, None, &[]);
 }
 
 /// 开局战绩、这局总结、今天的状态（`watcher/auto_cards.rs` 测试里的样例）。
@@ -650,11 +687,83 @@ pub(crate) fn snapshot() -> Value {
     cards(&mut out);
     champ_select(&mut out);
     augments(&mut out);
-    in_game(&mut out);
     json!({
         "note": "ADR 068 第 8a 期冻结的“之前”：每条英雄联盟推送现在产生的 Push（plugins/lol/src/pushes/before_068.rs 生成，只生成一次，不重新生成）。8b 换成自带的自动化时照它逐字比。",
         "pushes": out,
     })
+}
+
+/// 对局中的样例（和推送那份同一批输入、同样的顺序）每一份报的事件（[`IN_GAME_EVENTS`] 那几种）：`{case, frame, kind, at, data}`，
+/// `frame` 是那一份局内数据的游戏时间（和推送快照的 `at` 一样），`at` 是事件的游戏时间。
+pub(crate) fn event_snapshot() -> Value {
+    let mut events = Vec::new();
+    in_game(&mut events);
+    json!({
+        "note": "ADR 068 第 8b-1 期冻结的对局中的事件：和 068-pushes-before.json 对局中那几条推送同一批输入（plugins/lol/src/pushes/before_068.rs 的 in_game，只生成一次，不重新生成）。外壳 automation/lol_tests.rs 拿它喂自带的自动化，和推送的那份逐字比。",
+        "events": events,
+    })
+}
+
+/// 一行一条地写（比整份缩进的小得多，哪条变了一眼看得出）。
+fn write_rows(path: &Path, note: &Value, key: &str, rows: &[Value]) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|e| format!("    {}", serde_json::to_string(e).unwrap()))
+        .collect();
+    let text = format!(
+        "{{
+  \"note\": {},
+  \"{key}\": [
+{}
+  ]
+}}
+",
+        serde_json::to_string(note).unwrap(),
+        rows.join(
+            ",
+"
+        )
+    );
+    std::fs::write(path, text).unwrap();
+}
+
+/// 冻结的事件（文件不存在、又设了 `KOTONE_WRITE_068_EVENTS=1` 时先写一份）。
+fn frozen_events() -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(EVENTS_SNAPSHOT);
+    if !path.exists() && std::env::var("KOTONE_WRITE_068_EVENTS").as_deref() == Ok("1") {
+        let now = event_snapshot();
+        write_rows(
+            &path,
+            &now["note"],
+            "events",
+            now["events"].as_array().unwrap(),
+        );
+    }
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("读不到 {}：{e}", path.display()));
+    serde_json::from_str(&text).unwrap()
+}
+
+/// 对局中的事件和第 8b-1 期冻结的一模一样（推送删了以后插件报的事一件都不能变：自带的自动化照它们说话）；六种都有。
+#[test]
+fn the_in_game_events_match_the_frozen_8b_snapshot() {
+    let before = frozen_events();
+    let now: Value =
+        serde_json::from_str(&serde_json::to_string(&event_snapshot()).unwrap()).unwrap();
+    let old = before["events"].as_array().unwrap();
+    let new = now["events"].as_array().unwrap();
+    for (i, (o, n)) in old.iter().zip(new).enumerate() {
+        assert_eq!(
+            n, o,
+            "第 {i} 件（{} {} 秒）和冻结的不一样",
+            o["case"], o["frame"]
+        );
+    }
+    assert_eq!(new.len(), old.len(), "件数变了");
+    for kind in IN_GAME_EVENTS {
+        assert!(old.iter().any(|e| e["kind"] == kind), "{kind} 没有样例");
+    }
 }
 
 /// 冻结的那一份（文件不存在、又设了 `KOTONE_WRITE_068_PUSHES=1` 时先写一份）。
@@ -682,13 +791,21 @@ fn frozen() -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
-/// 现在的代码推出来的和冻结的“之前”一模一样（一条一条比，差在哪一条说清楚）；ADR 068 表里 11 条推送都有样例。
+/// 现在的代码推出来的和冻结的“之前”一模一样（一条一条比，差在哪一条说清楚）；ADR 068 表里 11 条推送都有样例。8b-1 起对局中
+/// 的六条推送删了（[`IN_GAME_PUSHES`]，ADR 068“推送怎么拆”：说法归自带的自动化），这里只比剩下的五条；那六条冻结的样例由外壳的
+/// `automation/lol_tests.rs` 照事件快照喂自带的自动化逐字比。
 #[test]
 fn the_pushes_match_the_frozen_068_snapshot() {
     let before = frozen();
     // 照写进文件再读回来的样子比（小数读回来可能差最后一位，两边走同一条路）
     let now: Value = serde_json::from_str(&serde_json::to_string(&snapshot()).unwrap()).unwrap();
-    let old = before["pushes"].as_array().unwrap();
+    let all = before["pushes"].as_array().unwrap();
+    let kept: Vec<Value> = all
+        .iter()
+        .filter(|e| !IN_GAME_PUSHES.contains(&e["push"]["trigger"].as_str().unwrap()))
+        .cloned()
+        .collect();
+    let old = &kept;
     let new = now["pushes"].as_array().unwrap();
     for (i, (o, n)) in old.iter().zip(new).enumerate() {
         assert_eq!(n, o, "第 {i} 条（{}）和冻结的不一样", o["case"]);
@@ -696,11 +813,11 @@ fn the_pushes_match_the_frozen_068_snapshot() {
     assert_eq!(new.len(), old.len(), "条数变了");
     for trigger in EVERY_PUSH {
         assert!(
-            old.iter().any(|e| e["push"]["trigger"] == trigger),
+            all.iter().any(|e| e["push"]["trigger"] == trigger),
             "{trigger} 没有样例"
         );
     }
-    let triggers: std::collections::BTreeSet<&str> = old
+    let triggers: std::collections::BTreeSet<&str> = all
         .iter()
         .map(|e| e["push"]["trigger"].as_str().unwrap())
         .collect();

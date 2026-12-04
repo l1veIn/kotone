@@ -12,7 +12,7 @@ import LolSettings from "./LolSettings.svelte";
 import GameSection from "./GameSection.svelte";
 import {
   PAGE_AUGMENT_OCR, PAGE_AUGMENT_PICK, PAGE_CHAMP_SELECT, PAGE_CHAMPION, PAGE_ENEMY_BUILD, PAGE_GAME, PAGE_LOL_HOME, PAGE_MATCH, PAGE_PLAYER,
-  PAGE_TIER, PAGE_TODAY,
+  PAGE_TIER, PAGE_TODAY, CARD_ENEMY_BUILD,
 } from "./types";
 
 const ui: PluginUi = {
@@ -50,6 +50,9 @@ const ui: PluginUi = {
     "lol.augment_ocr": () => m.plugin_lol_tool_augment_ocr(),
     "lol.import": () => m.plugin_lol_tool_import(),
   },
+  // 自带的自动化“我阵亡时看对面装备”放的卡片写的是新地址（第 4 步 8b-1，plugins/lol/automations/my-death.luau）：8d 上插件桥以前由
+  // 旧的“对面的装备”页面接住（数据一样）
+  newPages: { [CARD_ENEMY_BUILD]: PAGE_ENEMY_BUILD },
 };
 
 export default ui;

@@ -42,7 +42,8 @@ pub fn specs() -> Vec<ToolSpec> {
 等级、KDA、补刀、装备、是否阵亡；对面谁的闪现没好（玩家报过的，几点好）、谁没带闪；最近的龙、塔、团灭。\
 不带玩家名（要名字和战绩用 lol.scout）。“谁没闪”“对面谁没带闪”“对面 AD 出了什么”“现在几比几”都用它。不在对局里时会说。\
 自动化的程序里 tool(\"lol.match\") 拿到的是结构化数据：status（ok / not_in_game / error）、reason（不是 ok 时：\
-loading / champ_select / not_in_game / client_closed，或读不到的原因）、mode（CLASSIC / ARAM / KIWI……）、gameTime（秒）、\
+loading / champ_select / not_in_game / client_closed，或读不到的原因）、gameId（这局的编号，和局内事件的一样，没有时 0）、\
+mode（CLASSIC / ARAM / KIWI……）、gameTime（秒）、\
 score {ally, enemy}（击杀数）、alive {ally, enemy}（活着几个，我方含自己）、players[]（我方在前）：champion、\
 alias（英文 id）、team（ally / enemy）、me、bot、level、kills、deaths、assists、cs、dead、respawnSeconds、\
 position（峡谷的 TOP / JUNGLE / MIDDLE / BOTTOM / UTILITY，别的模式空）、spells[{key（SummonerFlash 这类）, name, \

@@ -260,7 +260,7 @@ pub(crate) fn load_builtin(
 }
 
 /// 权限表“插件带的自动化”给旧插件表里带自动化的内置插件记一行（名字、Kotone 自己带的、它的工具，ADR 067 第 3 期；玩家改的不动）。
-fn note_builtin_rows(plugins: &[std::sync::Arc<dyn kotone_plugin_api::Plugin>]) {
+pub(crate) fn note_builtin_rows(plugins: &[std::sync::Arc<dyn kotone_plugin_api::Plugin>]) {
     for plugin in plugins {
         if plugin.automations().is_empty() {
             continue;

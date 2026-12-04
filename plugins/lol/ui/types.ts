@@ -124,6 +124,8 @@ export const PAGE_AUGMENT_OCR = "ui://kotone/lol/augment-ocr";
 /** 海斗三选一的卡片（ADR 043 D7 的 2026-11-26 晚修订）、你阵亡时对面的装备（B 轮），和后端 plugins/lol/src/pushes.rs 一致。 */
 export const PAGE_AUGMENT_PICK = "ui://kotone/lol/augment-pick";
 export const PAGE_ENEMY_BUILD = "ui://kotone/lol/enemy-build";
+/** 自带的自动化“我阵亡时看对面装备”放的卡片的地址（第 4 步 8b-1，ADR 068 `ui://<插件>/cards/…`）：8d 以前由 [`PAGE_ENEMY_BUILD`] 接住。 */
+export const CARD_ENEMY_BUILD = "ui://lol/cards/enemy-build";
 /** 只在推送里出现：进房间或排队时的“今天的状态”（ADR 043 B 轮，和后端 plugins/lol/src/pages.rs 的 PAGE_TODAY 一致）。 */
 export const PAGE_TODAY = "ui://kotone/lol/today";
 

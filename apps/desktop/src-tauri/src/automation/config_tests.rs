@@ -6,15 +6,12 @@
 //! 地基的设置存进一份设置仓库（桌面端是设置页的保存事务，要整个应用，这里不起）。插件宿主是真的（`hello` 进程内装上、起来），
 //! 凭据库是假的（内存里，不碰真实的 Keyring）。
 //!
-//! **替身，写明**：英雄联盟还没走插件桥（第 4 步 ADR 068 重做），没有 `[settings.fields]`，`plugin.lol.*` 由 `hello` 的设置代替
-//! （`plugin.hello.*`）；英雄联盟现在带的两条自动化（`game-end-cheer`、`scout-on-loading`，3e 搬成了实例）都没有 `[[params]]`，
-//! “对面出关键装备时提醒”在英雄联盟里还是一条推送（`pushes.enemy-item`），所以 `automation.lol.*` 用 ADR 067 里那条
-//! `enemy-item` 的原文（`scope`、`whose` 两个参数）照插件桥的读法（`kotone_script::bundled::parse`）读进来、挂在英雄联盟现有的
-//! 实例旁边当替身。
-//!
-//! 替身只差触发那一行：ADR 067 原文触发在英雄联盟插件登记的“出了一件成装”那个事件上，本体源码里不写插件登记的事件名（边界
-//! 测试 `kotone-plugin-api/tests/event_boundaries.rs`），这里也用不着——这些测试只查、改、撤销参数，从不触发它。所以替身的
-//! 触发换成本体自己的通用事件 `game.match_started`（11 个参数的那条替身也一样），别的照原文。
+//! **替身，写明**：英雄联盟还没走插件桥（第 4 步 ADR 068 重做，8d），没有 `[settings.fields]`，`plugin.lol.*` 由 `hello` 的设置
+//! 代替（`plugin.hello.*`）。`automation.lol.*` 是真的：第 4 步 8b-1 起英雄联盟自带“出装提醒”（`enemy-item`，以前的推送“出成装了”，
+//! `scope`、`whose`、`delivery` 三个参数，默认照以前的推送：每件成装、双方都报），照启动时那样从旧插件表读进来（8b-1 以前这里挂的是
+//! ADR 067 原文那条替身，默认只报关键装备、只报对面；换成真的以后，测试里改成“非默认值”的那几处跟着换成另一个值，改的意思不变）。
+//! 只剩一条 11 个参数的替身（`lol.many`，英雄联盟没有那么多参数的自动化），触发是本体自己的通用事件 `game.match_started`（本体
+//! 源码里不写插件登记的事件名，边界测试 `kotone-plugin-api/tests/event_boundaries.rs`；这些测试只查、改、撤销参数，从不触发它）。
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -46,33 +43,6 @@ const SCOPE: &str = "automation.lol.enemy-item.scope";
 const WHOSE: &str = "automation.lol.enemy-item.whose";
 const MERGE: &str = "kotone.output.speech.merge_window_ms";
 const SECRET: &str = "s3cret-口令-7373";
-
-/// ADR 067 “自带的自动化长什么样”那一段的原文（英雄联盟的 `enemy-item`），只有触发换成了本体的通用事件（见文件头）。
-const ENEMY_ITEM_FILE: &str = r#"--[[kotone
-id = "enemy-item"
-name = "对面出关键装备时提醒"
-description = "对面出了复活甲、水银、中娅这类关键装备，或者出了成装时，说一句。"
-on = { event = ["game.match_started"], game = "lol" }
-default_enabled = true
-[[params]]
-id = "scope"
-type = "enum"
-label = "范围"
-description = "key 只报复活甲、水银、中娅这类关键装备；every 每件成装都报"
-options = ["key", "every"]
-default = "key"
-[[params]]
-id = "whose"
-type = "enum"
-label = "报谁"
-description = "enemy 只报对面；all 队友出装也报"
-options = ["enemy", "all"]
-default = "enemy"
-]]
-if args.side ~= "enemy" and args.whose == "enemy" then return end
-if args.scope == "key" and args.kind ~= "key" then return end
-say{ text = args.champion .. " 出了 " .. args.item, urgency = 2, expires = 8 }
-"#;
 
 /// 一个有 11 个参数的替身（比 `config.set` 一次 10 项的上限多一个）：`automation.set_params` 以前一次改几个都行，薄封装对外不变。
 fn many_params_file() -> String {
@@ -201,7 +171,8 @@ impl Rig {
         rig
     }
 
-    /// 插件带的自动化交给自动化库（外壳的 `refresh_bundles`）：hello 的（宿主里的）+ 英雄联盟的（旧插件表里的）+ 替身。
+    /// 插件带的自动化交给自动化库（外壳的 `refresh_bundles`）：hello 的（宿主里的）+ 英雄联盟的（旧插件表里的，有“出装提醒”）
+    /// +（`many` 时）11 个参数的替身。
     fn sync(&self) {
         let settings = self.shell.repo.snapshot();
         let events = events(&self.host, &settings);
@@ -217,13 +188,20 @@ impl Rig {
             &crate::foundation::bus::event_catalog(&settings),
         );
         let lol: &mut PluginBundle = builtin.iter_mut().find(|b| b.plugin == "lol").unwrap();
-        assert_eq!(lol.automations.len(), 2, "英雄联盟现在带的两条都读进来了");
-        assert!(
-            lol.automations.iter().all(|a| a.params.is_empty()),
-            "英雄联盟带的自动化有参数了：换掉替身，用真的"
-        );
-        lol.automations.push(
-            kotone_script::bundled::parse("lol", "enemy-item", ENEMY_ITEM_FILE, false).unwrap(),
+        assert_eq!(lol.automations.len(), 8, "英雄联盟现在带的八条都读进来了");
+        let enemy_item = lol
+            .automations
+            .iter()
+            .find(|a| a.id == "enemy-item")
+            .expect("真的“出装提醒”");
+        let ids: Vec<&str> = enemy_item.params.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "automation.lol.enemy-item.scope",
+                "automation.lol.enemy-item.whose",
+                "automation.lol.enemy-item.delivery"
+            ]
         );
         if self.many {
             lol.automations.push(
@@ -357,15 +335,15 @@ fn pushes_too_often_end_to_end_with_plugins_and_automations() {
     assert!(hit.contains(&TONE), "{hit:?}");
     assert!(hit.contains(&SCOPE), "{hit:?}");
     let scope = found.fields.iter().find(|f| f["key"] == SCOPE).unwrap();
-    assert_eq!(scope["value"], "key");
+    assert_eq!(scope["value"], "every");
     assert_eq!(scope["settable"], true);
-    assert_eq!(scope["page"], "自动化 → 英雄联盟 → 对面出关键装备时提醒");
+    assert_eq!(scope["page"], "自动化 → 英雄联盟 → 出装提醒");
     let tone = found.fields.iter().find(|f| f["key"] == TONE).unwrap();
     assert_eq!(tone["page"], "插件 → 你好 → 设置");
     assert_eq!(
         ops::search(&registry, &settings, "", Some("automation.lol"), false).total,
-        2,
-        "英雄联盟现在带的两条没有参数，只有替身的两个"
+        8,
+        "英雄联盟带的参数：对面大招好了 3 个、出装提醒 3 个、资源刷新提醒 1 个、对面倒了一片 1 个"
     );
 
     // 3. 改两项
@@ -382,21 +360,21 @@ fn pushes_too_often_end_to_end_with_plugins_and_automations() {
             },
             SetChange {
                 key: WHOSE.into(),
-                value: json!("all"),
+                value: json!("enemy"),
             },
         ],
-        "玩家说队友出装也报",
+        "玩家说只报对面的出装",
     )
     .unwrap();
     let id = changed.change_id.clone().unwrap();
     assert!(changed.summary.contains("语气"), "{}", changed.summary);
     // 存在各自原来的地方：插件的设置在 plugins.hello.settings，参数在自动化库
     assert_eq!(rig.plugin_values()["tone"], "正式");
-    assert_eq!(rig.library.changed_params()[ENEMY_ITEM]["whose"], "all");
+    assert_eq!(rig.library.changed_params()[ENEMY_ITEM]["whose"], "enemy");
     // 插件收到 settings_changed、读到新值；实例下一次跑就用新的参数
     assert!(rig.plugin_saw_tone("正式"), "hello 没收到设置改了");
-    assert_eq!(rig.args_of(ENEMY_ITEM)["whose"], "all");
-    assert_eq!(rig.args_of(ENEMY_ITEM)["scope"], "key");
+    assert_eq!(rig.args_of(ENEMY_ITEM)["whose"], "enemy");
+    assert_eq!(rig.args_of(ENEMY_ITEM)["scope"], "every");
 
     // 4. 偏离默认的只有这两项，带上次谁改的、为什么
     let diffed = ops::diff(&registry, &rig.settings(), &history, None);
@@ -404,7 +382,7 @@ fn pushes_too_often_end_to_end_with_plugins_and_automations() {
     assert_eq!(keys(fields), [TONE, WHOSE]);
     assert!(fields
         .iter()
-        .all(|f| f["lastChange"]["reason"] == "玩家说队友出装也报"));
+        .all(|f| f["lastChange"]["reason"] == "玩家说只报对面的出装"));
 
     // 5. 撤销以后完全恢复
     ops::revert(
@@ -424,7 +402,7 @@ fn pushes_too_often_end_to_end_with_plugins_and_automations() {
     assert!(rig.plugin_values().is_empty(), "{:?}", rig.plugin_values());
     assert!(rig.library.changed_params().is_empty());
     assert!(rig.plugin_saw_tone("随意"), "撤销以后 hello 没收到");
-    assert_eq!(rig.args_of(ENEMY_ITEM)["whose"], "enemy");
+    assert_eq!(rig.args_of(ENEMY_ITEM)["whose"], "all");
     assert!(
         ops::diff(&registry, &rig.settings(), &history, None)["fields"]
             .as_array()
@@ -559,13 +537,13 @@ fn set_params_is_config_set_on_automation_keys() {
         &registry,
         &rig.library,
         ENEMY_ITEM,
-        &params(json!({"whose": "all", "scope": null})),
+        &params(json!({"whose": "enemy", "scope": null})),
     )
     .unwrap();
     let got: BTreeMap<&str, &Value> = changes.iter().map(|c| (c.key.as_str(), &c.value)).collect();
     assert_eq!(
         got,
-        BTreeMap::from([(SCOPE, &json!("key")), (WHOSE, &json!("all"))])
+        BTreeMap::from([(SCOPE, &json!("every")), (WHOSE, &json!("enemy"))])
     );
     let outcome = ops::set(
         &registry,
@@ -578,7 +556,7 @@ fn set_params_is_config_set_on_automation_keys() {
     .unwrap();
     // 默认值的那项本来就是默认：没动
     assert_eq!(outcome.unchanged, [SCOPE]);
-    assert_eq!(rig.args_of(ENEMY_ITEM)["whose"], "all");
+    assert_eq!(rig.args_of(ENEMY_ITEM)["whose"], "enemy");
     assert_eq!(history.read().len(), 1);
     // 和以前一样的话
     let error = |id: &str, v: Value| {
@@ -586,7 +564,7 @@ fn set_params_is_config_set_on_automation_keys() {
     };
     assert_eq!(
         error(ENEMY_ITEM, json!({"colour": "red"})),
-        "「对面出关键装备时提醒」没有名为 colour 的参数"
+        "「出装提醒」没有名为 colour 的参数"
     );
     // 以前的 set_params 直接交给 set_instance：同样的输入，话一字不差
     let before = |id: &str, v: Value| {
@@ -623,9 +601,9 @@ fn set_params_answers_exactly_like_before() {
         .into();
     assert_eq!(many_b.as_object().unwrap().len(), ops::SET_MAX + 1);
     let steps: Vec<(&str, Value)> = vec![
-        (ENEMY_ITEM, json!({"whose": "all", "scope": null})),
+        (ENEMY_ITEM, json!({"whose": "enemy", "scope": null})),
         (ENEMY_ITEM, json!({})),
-        (ENEMY_ITEM, json!({"whose": "all"})),
+        (ENEMY_ITEM, json!({"whose": "enemy"})),
         (ENEMY_ITEM, json!({"colour": "red"})),
         (ENEMY_ITEM, json!({"whose": "nobody"})),
         (ENEMY_ITEM, json!({"whose": 3})),
@@ -678,7 +656,7 @@ fn set_params_answers_exactly_like_before() {
     for rig in [&old, &new] {
         std::fs::create_dir(rig.home.path().join("automations.tmp")).unwrap();
     }
-    let p = params(json!({"whose": "enemy"}));
+    let p = params(json!({"whose": "all"}));
     let was = through_old(ENEMY_ITEM, &p);
     let now = through_new(ENEMY_ITEM, &p);
     assert!(was.as_ref().unwrap_err().contains("自动化"), "{was:?}");

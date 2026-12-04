@@ -76,7 +76,7 @@ impl By {
     }
 
     /// 排进队列的那一句。只出声、由队列念的别人的话可以合并（`mergeable`）。
-    fn offer(&self, text: String, mergeable: bool) -> Offer {
+    pub(crate) fn offer(&self, text: String, mergeable: bool) -> Offer {
         match self {
             By::Her => Offer::her(text).by(her_caller()),
             By::Others {

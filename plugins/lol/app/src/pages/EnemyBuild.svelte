@@ -1,7 +1,8 @@
 <script lang="ts" module>
   export interface BuildItem { id: number; name: string; icon?: string; new?: boolean }
   export interface BuildChampion { id: number; short: string }
-  /** 你阵亡时那张卡片的数据（推送 `my-death`，后端 plugins/lol/src/pushes/alerts.rs 的 `death_card`）：第几次阵亡、几点、
+  /** 你阵亡时那张卡片的数据（第 4 步 8b-1 起是自带的自动化 plugins/lol/automations/my-death.luau 照事件 `lol.my_death` 放的，以前是推送
+   * `my-death`）：第几次阵亡、几点、
    * 几秒复活；对面每个人按身上装备的总价（`gold`，客户端资料里的总价）从高到低，`new` 是上次你阵亡以后新出的。 */
   export interface EnemyBuildData {
     deaths: number;
@@ -28,7 +29,7 @@
 
 <script lang="ts">
   // 对面的装备（`ui://kotone/lol/enemy-build`，ADR 043 B 轮第 2 条“你阵亡时：出装调整（对面谁肥了、出了什么）”）：
-  // 只在推送里出现，一局一张，每次阵亡原地更新（悬浮窗再弹一次）。只写数字和装备：对面每个人的等级、KDA、身上的装备，
+  // 只在卡片里出现，一局一张，每次阵亡原地更新（8b-1 起是自动化放的卡片，不再“悬浮窗再弹一次”）。只写数字和装备：对面每个人的等级、KDA、身上的装备，
   // 按装备总价排（谁身上的钱多一眼看得到），上次你阵亡以后新出的那几件描一圈、标“新”。怎么出装由你和她判断（ADR 043 D2）。
   // 窄到悬浮窗的小窗（约 360 px）时装备换到名字下面一行。
   import { onMount } from "svelte";

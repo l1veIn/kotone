@@ -13,7 +13,7 @@ use kotone_core::catalog::EventCatalog;
 use kotone_core::settings::Settings;
 use kotone_plugin_api::{event_catalog, Plugin};
 
-use crate::client::events::{death_events, new_events, Roster};
+use crate::client::events::{death_events, new_events, MyDeaths, Roster};
 use crate::client::live::{parse_all_game_data, tests as l, LiveGame, LivePlayer};
 use crate::{manifest, LolPlugin};
 
@@ -26,7 +26,14 @@ fn deaths(before: &Value, after: &Value) -> Vec<(&'static str, Map<String, Value
         .map(|p| (p.key(), p.clone()))
         .collect();
     let after: LiveGame = parse_all_game_data(after).unwrap();
-    death_events(&Roster::of(&before), &after, &first, None, None)
+    death_events(
+        &Roster::of(&before),
+        &after,
+        &first,
+        None,
+        None,
+        MyDeaths::default(),
+    )
 }
 
 /// 那把录的海斗（我是佛耶戈）：`dead` 里的人（`riotIdGameName` 或隐藏了身份的人的 `summonerName`）死着。
@@ -247,7 +254,10 @@ fn the_068_events_state_registered_facts() {
     judge.see(&before);
     let levels = judge.levels(&changes, &after);
     let items = judge.items(&roster, &changes, &after, None);
-    let level_and_items = roster_events(&levels, &items, &after, None);
+    // 对局中的事都经 `Alerts::step` 写上 `seq`（这局第几件这种事，8b-1 审查），这里照它编号
+    let mut seq = crate::pushes::alerts::Seq::default();
+    let mut level_and_items = roster_events(&levels, &items, &after, None);
+    seq.number(&mut level_and_items);
     assert!(level_and_items
         .iter()
         .any(|e| e.0 == "lol.level" && e.1["laneOpponent"] == true));
@@ -264,9 +274,9 @@ fn the_068_events_state_registered_facts() {
         notes: Vec::new(),
     };
     let at = a::rift(500.0, 6, json!([]));
-    for (k, d, _) in [
+    let mut facts = [
         spell_ready_event(&flash, &at),
-        objective_soon_event("dragon", 540.0, &at),
+        objective_soon_event("dragon", 540.0, &at, 7),
         enemies_down_event(
             &crate::client::events::Down {
                 count: 3,
@@ -277,8 +287,11 @@ fn the_068_events_state_registered_facts() {
                 soonest_long: Some(31.0),
             },
             &at,
+            2,
         ),
-    ] {
+    ];
+    seq.number(&mut facts);
+    for (k, d, _) in facts {
         emitted.push((k, d));
     }
     // 我阵亡了（对面装备卡片的数据）

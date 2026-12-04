@@ -1954,6 +1954,29 @@ fn as_before_068_8a(mut current: Value) -> Value {
     current
 }
 
+/// 第 4 步 8b-1 审查（ADR 068）有意的变化：`lol.match` 给程序的结构化数据多了 `gameId`（这局的编号，和局内事件的一样；自带的
+/// “资源刷新提醒”等完以后看还是不是这一局），说明里多写了这一项。她和外部 Agent 的清单里都只有说明多了这一句（先查有、只有一处），
+/// 拿掉。工具本身（参数、可信、只读、谁能调）不变。
+fn as_before_068_8b(mut current: Value) -> Value {
+    const MATCH: &str = "lol.match";
+    const ADDED: &str = "gameId（这局的编号，和局内事件的一样，没有时 0）、";
+    let now = crate::plugins::plugins::registry()
+        .iter()
+        .flat_map(|p| p.tools())
+        .find(|t| t.name == MATCH)
+        .expect("英雄联盟有 lol.match")
+        .description;
+    assert_eq!(now.matches(ADDED).count(), 1, "{now}");
+    let before = now.replacen(ADDED, "", 1);
+    for exit in ["companion", "external"] {
+        let list = current[exit].as_array_mut().unwrap();
+        let at = position(list, MATCH);
+        assert_eq!(list[at]["description"], json!(fingerprint(&now)), "{exit}");
+        list[at]["description"] = json!(fingerprint(&before));
+    }
+    current
+}
+
 #[test]
 fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let settings = Settings::default();
@@ -1961,7 +1984,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
-    let current = as_before_068_8a(current);
+    let current = as_before_068_8a(as_before_068_8b(current));
     let current = as_before_068_4a(
         as_before_068_6a(
             as_before_068_6b(

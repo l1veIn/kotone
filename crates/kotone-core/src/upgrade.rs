@@ -218,6 +218,10 @@ pub const REMOVED_TOOLS: &[(&str, &str)] = &[
 /// 读成做过 069 那一次——跑过 069 的库照样补上 071 这一次。
 pub const MIGRATION_069_4: &str = "069-4";
 pub const MIGRATION_071_3: &str = "071-3";
+/// 第 4 步 8b-1（ADR 068 英雄联盟第 2 小期）：英雄联盟的等级、装备两种事件 8a 起报得更多了（队友到关键等级、对面每一级、双方每件
+/// 成装；哪两种由插件的 `WIDENED_EVENTS` 说），订阅它们的玩家自动化记一笔、附上照以前范围的做法（先加哪几个参数、再在程序开头加哪一句判断；触发条件写不出“或”，不改）。
+/// 没有改名、删掉的事件和工具。
+pub const MIGRATION_068_8B: &str = "068-8b";
 
 /// [`REMOVED_TOOLS`] 里第 4 步 6c（[`MIGRATION_071_3`]）删的那几个；别的归 [`MIGRATION_069_4`] 那一次记。
 pub const REMOVED_IN_071_3: &[&str] = &["voice.listen.stop", "interpreter.show"];

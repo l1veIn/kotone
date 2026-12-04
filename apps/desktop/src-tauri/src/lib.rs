@@ -173,6 +173,8 @@ pub fn run() {
                     // “这局的同传”（6c 删了推送）去掉，关过的记一笔
                     let (interpreter_changed, interpreter_notes) =
                         plugins::interpreter::upgrade(settings);
+                    // 英雄联盟对局中的六个推送开关（第 4 步 8b-1 删了推送，成了自带的自动化）去掉，关过的记一笔
+                    let (lol_changed, lol_notes) = plugins::lol::upgrade(settings);
                     let changed = secrets_moved
                         | voice_changed
                         | !retired.is_empty()
@@ -181,7 +183,8 @@ pub fn run() {
                         | music_changed
                         | genshin_changed
                         | cs2_changed
-                        | interpreter_changed;
+                        | interpreter_changed
+                        | lol_changed;
                     let mut notes = retired;
                     notes.extend(voice_input_notes);
                     notes.extend(game_voice_notes);
@@ -189,6 +192,7 @@ pub fn run() {
                     notes.extend(genshin_notes);
                     notes.extend(cs2_notes);
                     notes.extend(interpreter_notes);
+                    notes.extend(lol_notes);
                     (changed, notes)
                 },
             );

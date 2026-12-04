@@ -280,6 +280,16 @@ pub fn completed(id: i64, data: Option<&GameData>) -> bool {
     }
 }
 
+/// 事件里的分路（`position`）：峡谷（局内接口的 `gameMode` 是 `CLASSIC`）照局内接口；别的地图（大乱斗、海斗、斗魂竞技场……）
+/// 一律 `NONE`——拼的、录的数据里有时带着峡谷的分路，叫“中单”就错了（第 4 步 8b-1 审查：以前的推送按模式判断）。
+pub fn position_of<'a>(game: &LiveGame, player: &'a LivePlayer) -> &'a str {
+    if game.mode.eq_ignore_ascii_case("CLASSIC") {
+        &player.position
+    } else {
+        "NONE"
+    }
+}
+
 fn side_of(game: &LiveGame, player: &LivePlayer) -> &'static str {
     if player.team == game.my_team() {
         "ally"
@@ -665,7 +675,7 @@ pub fn roster_events(
                 object(json!({"team": side_of(game, p), "champion": champion(p),
                     "level": p.level, "me": mine(p), "spike": spike, "levelMark": reached,
                     "laneOpponent": up.lane, "longUlt": up.long, "alias": p.alias,
-                    "championNickname": nickname(&p.alias).unwrap_or(""), "position": p.position,
+                    "championNickname": nickname(&p.alias).unwrap_or(""), "position": position_of(game, p),
                     "frame": frame_of(game)})),
                 game.time,
             ));
@@ -673,10 +683,15 @@ pub fn roster_events(
     }
     for found in items {
         let p = found.player;
-        let name = if found.item.name.is_empty() {
-            data.and_then(|d| d.items.get(&found.item.id))
-                .cloned()
-                .unwrap_or_default()
+        // 名字：局内数据没写时查游戏数据（海斗、斗魂竞技场的那一件查不到就查原来那一件，和以前的推送一样；8b-1 补的）
+        let name = if found.item.name.trim().is_empty() {
+            data.and_then(|d| {
+                d.items
+                    .get(&found.item.id)
+                    .or_else(|| d.items.get(&base_item(found.item.id)))
+            })
+            .cloned()
+            .unwrap_or_default()
         } else {
             found.item.name.clone()
         };
@@ -708,7 +723,7 @@ pub fn spell_ready_event(used: &SpellUse, game: &LiveGame) -> Fact {
             "team": player.map(|p| side_of(game, p)).unwrap_or(""),
             "champion": used.champion,
             "alias": used.alias,
-            "position": player.map(|p| p.position.as_str()).unwrap_or(""),
+            "position": player.map(|p| position_of(game, p)).unwrap_or(""),
             "me": player.is_some_and(|p| me.as_deref() == Some(p.key().as_str())),
             "spell": used.spell,
             "usedAt": used.used_at,
@@ -720,12 +735,13 @@ pub fn spell_ready_event(used: &SpellUse, game: &LiveGame) -> Fact {
 }
 
 /// 峡谷资源快刷了（`lol.objective_soon`）：哪种（`dragon` / `elder` / `grubs` / `herald` / `baron`）、几点刷（游戏时间，秒）、
-/// 还有几秒。
-pub fn objective_soon_event(objective: &str, spawn_at: f64, game: &LiveGame) -> Fact {
+/// 还有几秒、这局的编号（`game_id`，没有时 0；8b-1 审查：自动化等到提前量那一刻再用 `lol.match` 看还是不是这一局）。
+pub fn objective_soon_event(objective: &str, spawn_at: f64, game: &LiveGame, game_id: i64) -> Fact {
     (
         "lol.objective_soon",
         object(json!({
             "objective": objective,
+            "gameId": game_id,
             "spawnAt": spawn_at.round() as i64,
             "secondsLeft": (spawn_at - game.time).max(0.0).round() as i64,
             "frame": frame_of(game),
@@ -749,6 +765,9 @@ pub struct Down {
 /// “复活得慢”：还要几秒以上（推送“对面阵亡”只数这些——局内接口的剩余复活秒数，这时候我方才有空打大龙、推一波；复活得这么慢
 /// 本身就说明是后期，不另加游戏时间的门槛；峡谷、大乱斗、海斗同一条）。
 pub const DOWN_LONG: f64 = 30.0;
+
+/// `recentMaxLongCount` 往前看几秒游戏时间（以前推送“对面阵亡”的“60 秒内只说一次”）。
+pub const DOWN_RECENT: f64 = 60.0;
 
 impl Down {
     /// 比前后两份：对面每个人死没死、还要几秒复活。看不出自己在哪边（观战）时 None。
@@ -786,7 +805,11 @@ impl Down {
 /// 对面又倒了人（`lol.enemies_down`，ADR 068 第 8a 期审查后：每多倒一个就报，门槛、间隔交给自动化）：现在倒着几个、上一份
 /// 几个，其中还要 30 秒以上才复活的现在几个、上一份几个，最快的几秒复活（都算、只算久的；没有时 0）。推送“对面阵亡”是
 /// `longCount` 刚到 3 个（`previousLongCount` 不到）、60 秒内只说一次，说的是 `soonestLongRespawnSeconds`。
-pub fn enemies_down_event(down: &Down, game: &LiveGame) -> Fact {
+///
+/// `recent_max_long`（`recentMaxLongCount`，8b-1 审查）：这一份之前 [`DOWN_RECENT`] 秒游戏时间里（不算这一份）`longCount` 最多
+/// 到过几个——自动化照它做到“一波团战说一次”（以前推送的“60 秒内只说一次”）：剩余秒数掉到 30 以下又涨回来时 `longCount` 会再
+/// 跨一次门槛，看这个就不会再说。
+pub fn enemies_down_event(down: &Down, game: &LiveGame, recent_max_long: usize) -> Fact {
     let secs = |s: Option<f64>| s.map_or(0, |s| s.round() as i64);
     (
         "lol.enemies_down",
@@ -795,6 +818,7 @@ pub fn enemies_down_event(down: &Down, game: &LiveGame) -> Fact {
             "previousCount": down.previous,
             "longCount": down.long,
             "previousLongCount": down.previous_long,
+            "recentMaxLongCount": recent_max_long,
             "soonestRespawnSeconds": secs(down.soonest),
             "soonestLongRespawnSeconds": secs(down.soonest_long),
             "frame": frame_of(game),
@@ -919,6 +943,15 @@ fn kill_of<'a>(game: &'a LiveGame, victim: &LivePlayer, after: f64) -> Option<&'
         .max_by(|a, b| a.time.total_cmp(&b.time))
 }
 
+/// 这局的编号、这局之前阵亡了几次（[`death_events`] 给 `lol.my_death` 的 `gameId`、`deathCount`）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MyDeaths {
+    /// 这局的对局 id（没有时 0）。
+    pub game_id: i64,
+    /// 这一次之前阵亡了几次。
+    pub before: u32,
+}
+
 /// 阵亡、复活 → 游戏事件（类型，数据，游戏时间）（ADR 046 D6、D7）。和“你阵亡时”的卡片、“对面阵亡”的提醒是同一个
 /// 判断：上一份数据里活着、这一份 `isDead` 的人。上一份里没有的人（刚连上、换了人）不算；中间没读到接口那段死了又
 /// 复活的不补；看不出自己在哪边（观战）时什么都不报。
@@ -928,15 +961,17 @@ fn kill_of<'a>(game: &'a LiveGame, victim: &LivePlayer, after: f64) -> Option<&'
 ///   `killer` 是击杀者的英雄，塔、小兵、野怪杀的或对不上时是空的。
 /// - `lol.my_death`：自己那件 `lol.death` 后面跟一件（`respawnSeconds` 一样）；ADR 068 第 8a 期加了对面装备卡片要的数据：
 ///   `enemies`（[`enemy_rows`]，`last_death` 是上次阵亡时对面每个人身上的装备，标出之后新出的）、`myStats`（[`my_row`]）、
-///   `goldKnown`，审查后加了 `frame`（[`frame_of`]，和推送“你阵亡时”同一帧）。`lol.my_respawn`：自己上一份死着、这一份活了。
+///   `goldKnown`，审查后加了 `frame`（[`frame_of`]，和以前推送“你阵亡时”同一帧）；8b-1 加了 `gameId`、`deathCount`（[`MyDeaths`]）。`lol.my_respawn`：自己上一份死着、这一份活了。
 ///
 /// `first` 是每个人这局第一次看到时的样子（按 [`LivePlayer::key`]）：英雄名都按它，佛耶戈附身时阵亡或击杀也还是佛耶戈。
+/// `my_deaths` 是这局的编号、这局之前阵亡了几次（8b-1：`lol.my_death` 带上 `gameId`、`deathCount`，自带的“你阵亡时”照它放卡片）。
 pub fn death_events(
     before: &Roster,
     game: &LiveGame,
     first: &HashMap<String, LivePlayer>,
     data: Option<&GameData>,
     last_death: Option<&HashMap<String, Vec<i64>>>,
+    my_deaths: MyDeaths,
 ) -> Vec<Fact> {
     let Some(me) = game.me() else {
         return Vec::new();
@@ -1009,6 +1044,8 @@ pub fn death_events(
                     "myStats": my_row(game, data),
                     "goldKnown": gold_known(data),
                     "frame": frame_of(game),
+                    "gameId": my_deaths.game_id,
+                    "deathCount": my_deaths.before + 1,
                 })),
                 at(kill),
             ));
@@ -1252,7 +1289,14 @@ mod tests {
             ("Taliyah", 9.4),
         ];
         let game = parse_all_game_data(&mayhem_at(302.0, &dead, kills)).unwrap();
-        let out = death_events(&roster, &game, &first_seen(&before), None, None);
+        let out = death_events(
+            &roster,
+            &game,
+            &first_seen(&before),
+            None,
+            None,
+            MyDeaths::default(),
+        );
         assert!(out.iter().all(|e| e.0 == "lol.death"), "我没死：{out:?}");
         let rows: Vec<(String, String, String, i64, i64)> = out
             .iter()
@@ -1306,9 +1350,15 @@ mod tests {
         );
         // 下一份还死着：不再报
         let again = parse_all_game_data(&mayhem_at(304.0, &dead, json!([]))).unwrap();
-        assert!(
-            death_events(&Roster::of(&game), &again, &first_seen(&before), None, None).is_empty()
-        );
+        assert!(death_events(
+            &Roster::of(&game),
+            &again,
+            &first_seen(&before),
+            None,
+            None,
+            MyDeaths::default()
+        )
+        .is_empty());
     }
 
     /// 我阵亡：`lol.death`（`me = true`）后面跟一件 `lol.my_death`（同一个 `respawnSeconds`）；没有 `ChampionKill` 时
@@ -1331,7 +1381,14 @@ mod tests {
         v["allPlayers"][0]["rawChampionName"] = json!("game_character_displayname_Leona");
         v["allPlayers"][0]["championName"] = json!("Leona");
         let game = parse_all_game_data(&v).unwrap();
-        let out = death_events(&Roster::of(&before), &game, &first, None, None);
+        let out = death_events(
+            &Roster::of(&before),
+            &game,
+            &first,
+            None,
+            None,
+            MyDeaths::default(),
+        );
         let kinds: Vec<&str> = out.iter().map(|e| e.0).collect();
         assert_eq!(kinds, ["lol.death", "lol.death", "lol.my_death"]);
         assert_eq!(out[0].1["champion"], "Viktor");
@@ -1346,8 +1403,17 @@ mod tests {
         // 同帧分组的 `frame`（审查后）
         assert_eq!(out[2].1["respawnSeconds"], 20);
         let keys: Vec<&str> = out[2].1.keys().map(String::as_str).collect();
-        assert_eq!(keys.len(), 5, "{keys:?}");
-        for key in ["respawnSeconds", "enemies", "myStats", "goldKnown", "frame"] {
+        assert_eq!(keys.len(), 7, "{keys:?}");
+        // 8b-1 加了这局的编号、第几次（`gameId`、`deathCount`）
+        for key in [
+            "respawnSeconds",
+            "enemies",
+            "myStats",
+            "goldKnown",
+            "frame",
+            "gameId",
+            "deathCount",
+        ] {
             assert!(out[2].1.contains_key(key), "{key}");
         }
         let enemies = out[2].1["enemies"].as_array().unwrap();
@@ -1365,12 +1431,26 @@ mod tests {
         assert_eq!(out[2].2, 401.2);
         // 没有 ChampionKill：击杀者空，时间是这一份的
         let bare = parse_all_game_data(&mayhem_at(402.0, &[("Viego", 20.0)], json!([]))).unwrap();
-        let out = death_events(&Roster::of(&before), &bare, &first, None, None);
+        let out = death_events(
+            &Roster::of(&before),
+            &bare,
+            &first,
+            None,
+            None,
+            MyDeaths::default(),
+        );
         assert_eq!(out[0].1["killer"], "");
         assert_eq!(out[0].2, 402.0);
         // 复活
         let back = parse_all_game_data(&mayhem_at(424.0, &[], json!([]))).unwrap();
-        let out = death_events(&Roster::of(&bare), &back, &first, None, None);
+        let out = death_events(
+            &Roster::of(&bare),
+            &back,
+            &first,
+            None,
+            None,
+            MyDeaths::default(),
+        );
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].0, "lol.my_respawn");
         assert!(out[0].1.is_empty());
@@ -1378,7 +1458,15 @@ mod tests {
         let mut watching = mayhem_at(402.0, &[("Viego", 20.0), ("Viktor", 8.0)], json!([]));
         watching["activePlayer"] = json!({});
         let watching = parse_all_game_data(&watching).unwrap();
-        assert!(death_events(&Roster::of(&before), &watching, &first, None, None).is_empty());
+        assert!(death_events(
+            &Roster::of(&before),
+            &watching,
+            &first,
+            None,
+            None,
+            MyDeaths::default()
+        )
+        .is_empty());
         // 上一份里没有的人（刚连上）不算
         let mut fewer = before_json.clone();
         fewer["allPlayers"].as_array_mut().unwrap().truncate(1);
@@ -1388,6 +1476,7 @@ mod tests {
             &first,
             None,
             None,
+            MyDeaths::default(),
         );
         assert!(
             out.iter()

@@ -213,7 +213,9 @@ pub(crate) fn upgrade_library(
     library: &AutomationLibrary,
     bindings: &[kotone_core::hotkey_bindings::Binding],
 ) -> Vec<String> {
-    use kotone_core::upgrade::{removed_tool_hotkey_notes_in, MIGRATION_069_4, MIGRATION_071_3};
+    use kotone_core::upgrade::{
+        removed_tool_hotkey_notes_in, MIGRATION_068_8B, MIGRATION_069_4, MIGRATION_071_3,
+    };
     use kotone_script::library::Migration;
     let game_gone = retired_game_events();
     let interpreter_gone =
@@ -222,6 +224,9 @@ pub(crate) fn upgrade_library(
         pattern.ends_with(".*")
             && kotone_core::bus::type_matches(pattern, kotone_plugin_interpreter::EVENT_HEARD)
     };
+    // 第 4 步 8b-1：英雄联盟 8a 起报得更多的两种事件（[`kotone_plugin_lol::WIDENED_EVENTS`]）——写着它们、或者写着盖得住它们的
+    // 通配（`lol.*`）的；全部（`*`）不算
+    let lol_widened = |pattern: &str| pattern != "*" && !lol_widened_in(pattern).is_empty();
     let migrations = [
         Migration {
             id: MIGRATION_069_4,
@@ -235,12 +240,24 @@ pub(crate) fn upgrade_library(
             gone: &interpreter_gone,
             widened: &widened,
         },
+        Migration {
+            id: MIGRATION_068_8B,
+            renames: &[],
+            gone: &|_| false,
+            widened: &lol_widened,
+        },
     ];
     let mut notes = Vec::new();
     for migration in &migrations {
         match library.migrate(migration) {
             Ok(Some(done)) => {
-                notes.extend(migration_notes(&done));
+                let widened_note: &dyn Fn(&str, &[String]) -> String =
+                    if migration.id == MIGRATION_068_8B {
+                        &lol_widened_note
+                    } else {
+                        &interpreter_widened_note
+                    };
+                notes.extend(migration_notes(&done, widened_note));
                 // 热键表里绑了这一次删掉的工具的：不删、不登记，记一笔（和改写触发同一次，只记一次）
                 notes.extend(removed_tool_hotkey_notes_in(bindings, migration.id));
             }
@@ -254,8 +271,67 @@ pub(crate) fn upgrade_library(
     notes
 }
 
-/// 一次搬迁要记的几笔（热键的另记）。
-fn migration_notes(done: &kotone_script::library::EventRenames) -> Vec<String> {
+/// 这个事件触发（名字或通配）盖得住 8a 起报得更多的哪几种英雄联盟事件（[`kotone_plugin_lol::WIDENED_EVENTS`]）。
+fn lol_widened_in(pattern: &str) -> Vec<&'static kotone_plugin_lol::Widened> {
+    kotone_plugin_lol::WIDENED_EVENTS
+        .iter()
+        .filter(|w| kotone_core::bus::type_matches(pattern, w.event))
+        .collect()
+}
+
+/// 第 4 步 6c：写着 `interpreter.*` 的，现在也会在同传听到一句时跑。
+fn interpreter_widened_note(name: &str, patterns: &[String]) -> String {
+    format!(
+        "自动化「{name}」的触发 {} 现在也会在同传听到一句（{}）时跑：同传重做了，以前没有这件事。触发没改，不想要的话去「自动化」页改",
+        patterns.join("、"),
+        kotone_plugin_interpreter::EVENT_HEARD
+    )
+}
+
+/// 第 4 步 8b-1：写着英雄联盟的等级、装备事件（[`kotone_plugin_lol::WIDENED_EVENTS`]，或盖得住它们的通配）的，现在跑得更多了；
+/// 附上照以前的范围怎么改：玩家自己写的自动化的程序只拿得到声明过的参数（事件里同名的字段填进去，
+/// [`library::event_args`]），所以先说加哪几个参数，再说程序开头加的那一句（8b-1 审查）。
+fn lol_widened_note(name: &str, patterns: &[String]) -> String {
+    let mut kinds: Vec<&kotone_plugin_lol::Widened> = Vec::new();
+    for pattern in patterns {
+        for widened in lol_widened_in(pattern) {
+            if !kinds.iter().any(|k| k.event == widened.event) {
+                kinds.push(widened);
+            }
+        }
+    }
+    let what: Vec<String> = kinds
+        .iter()
+        .map(|w| {
+            let params: Vec<String> = w
+                .params
+                .iter()
+                .map(|(param, kind)| {
+                    let kind = if *kind == "boolean" { "开关" } else { "文字" };
+                    format!("{param}（{kind}）")
+                })
+                .collect();
+            format!(
+                "{}：{}（照以前的范围：先给它加参数 {}——事件里同名的字段会填进去，已经有的不用再加，然后在程序开头加一句 {}）",
+                w.event,
+                w.more,
+                params.join("、"),
+                w.guard
+            )
+        })
+        .collect();
+    format!(
+        "自动化「{name}」的触发 {} 现在跑得更多了——{}。触发写不出这样的条件，没改；不想要的话去「自动化」页改程序",
+        patterns.join("、"),
+        what.join("；")
+    )
+}
+
+/// 一次搬迁要记的几笔（热键的另记）。`widened_note`：写着这一次起会多匹配到的事件的那一条怎么说（自动化名字，那几个触发）。
+fn migration_notes(
+    done: &kotone_script::library::EventRenames,
+    widened_note: &dyn Fn(&str, &[String]) -> String,
+) -> Vec<String> {
     let mut notes = Vec::new();
     for (name, renamed) in &done.renamed {
         let pairs: Vec<String> = renamed
@@ -269,11 +345,7 @@ fn migration_notes(done: &kotone_script::library::EventRenames) -> Vec<String> {
     }
     notes.extend(gone_event_notes(&done.gone));
     for (name, patterns) in &done.widened {
-        notes.push(format!(
-            "自动化「{name}」的触发 {} 现在也会在同传听到一句（{}）时跑：同传重做了，以前没有这件事。触发没改，不想要的话去「自动化」页改",
-            patterns.join("、"),
-            kotone_plugin_interpreter::EVENT_HEARD
-        ));
+        notes.push(widened_note(name, patterns));
     }
     for (name, tools) in &done.tools_gone {
         let gone: Vec<String> = tools
@@ -2066,6 +2138,8 @@ mod game_voice_tests;
 mod genshin_tests;
 #[cfg(test)]
 mod interpreter_tests;
+#[cfg(test)]
+mod lol_tests;
 #[cfg(test)]
 mod match_recap_tests;
 #[cfg(test)]

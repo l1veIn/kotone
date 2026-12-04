@@ -930,9 +930,12 @@ impl LolPlugin {
         };
         let data = self.ensure_data().await;
         let tracker = self.state().tracker.clone();
+        let mut program = text::match_data(&game, data.as_deref(), &tracker);
+        // 这局的编号（和局内事件的 gameId 一样，没有时 0；8b-1 审查：自带的“资源刷新提醒”等完以后看还是不是这一局）
+        program["gameId"] = json!(self.current_game_id().unwrap_or(0));
         ToolResult {
             content: json!({"status": "ok", "text": text::render_match(&game, data.as_deref(), &tracker)}),
-            structured_content: Some(text::match_data(&game, data.as_deref(), &tracker)),
+            structured_content: Some(program),
             ui: None,
         }
     }

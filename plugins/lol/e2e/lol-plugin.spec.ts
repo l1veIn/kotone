@@ -4,6 +4,7 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { join } from "node:path";
 import { screenshot } from "../../../apps/desktop/e2e/screenshot.cjs";
+import { bundledInstance, readHeader } from "../../../apps/desktop/e2e/bundledInstance.cjs";
 
 /** 插件的 App（ADR 038）：左侧栏「插件」→ 点它的卡片；左侧栏亮的是「插件」。
  * （和 apps/desktop/e2e/nav.ts 的 openPlugin 一样：这个目录的测试按 CommonJS 编译，导入不了那边的 ES 模块。） */
@@ -93,4 +94,27 @@ test("a settings location 插件 → 英雄联盟 opens the plugin page", async 
   ]);
   await page.evaluate(`import('/src/lib/stores/navigation.ts').then((nav) => nav.openLocation("插件 → 英雄联盟"))`);
   await expect(page.getByTestId("plugin-page-lol")).toBeVisible();
+});
+
+// 第 4 步 8b-1（ADR 068）：对局中的六个推送（关键等级、出成装了、技能转好了、资源快刷了、对面阵亡、你阵亡时）删了，成了自带的
+// 自动化，列在插件「设置」的“这个插件带的自动化”里、默认开；推送那一栏没有它们了（剩下的五个推送 8b-2 再拆）。
+const IN_GAME = ["enemy-ult", "enemy-item", "spell-ready", "objective", "enemies-down", "my-death"];
+const luau = (testInfo: TestInfo, id: string) => join(testInfo.project.testDir, "lol", "automations", `${id}.luau`);
+
+test("the six in-game alerts are bundled automations in the plugin's settings, on by default, no longer pushes", async ({ page }, testInfo) => {
+  const seed = IN_GAME.map((id) => bundledInstance(luau(testInfo, id), { id: "lol", name: "英雄联盟", version: "0.2.0" }));
+  await page.addInitScript((items) => { (window as unknown as Record<string, unknown>).__kotonePluginAutomationSeed = items; }, seed);
+  await open(page);
+  await openPlugin(page, "lol");
+  await page.getByTestId("plugin-settings-button").click();
+  for (const id of IN_GAME) {
+    const row = page.locator(`[data-testid="plugin-automation"][data-automation-id="lol.${id}"]`);
+    await expect(row).toHaveAttribute("data-plugin", "lol");
+    await expect(row.getByTestId("plugin-automation-name")).toHaveText(readHeader(luau(testInfo, id)).header.name as string);
+    await expect(row).toHaveAttribute("data-enabled", "true");
+    await expect(row.getByTestId("plugin-automation-toggle")).toBeChecked();
+    await expect(page.getByTestId(`plugin-lol-push-${id}-row`)).toHaveCount(0);
+  }
+  // 还没拆的推送照旧在推送那一栏
+  await expect(page.getByTestId("plugin-lol-push-opening-row")).toBeVisible();
 });

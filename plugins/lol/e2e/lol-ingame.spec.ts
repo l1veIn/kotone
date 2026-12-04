@@ -17,6 +17,8 @@ const PICK_KEY = "augment:9100001:1800000000000";
 const DEATH_KEY = "death:9100001";
 const AUGMENT_PICK = "ui://kotone/lol/augment-pick";
 const ENEMY_BUILD = "ui://kotone/lol/enemy-build";
+/** 第 4 步 8b-1：自带的自动化放的阵亡卡片的地址（8d 上插件桥以前由旧的“对面的装备”页面接住，apps/desktop/src/lib/pluginUi.ts 的 movedPage）。 */
+const NEW_ENEMY_BUILD = "ui://lol/cards/enemy-build";
 
 const shot = (testInfo: TestInfo, name: string) => join(testInfo.project.testDir, "..", "target", "plugin-shots", "round-b", `${name}.png`);
 
@@ -24,8 +26,9 @@ interface Bridge {
   push(event: unknown): Promise<void>;
   /** 三选一卡片那条 Notice：`middle` 中间那张（刷新了换掉；`four` 是四选一：多一张、首选在第四个），`ended` 选完了。 */
   pick(middle?: "bees" | "unread" | "four", ended?: boolean): unknown;
-  /** 阵亡卡片那条 Notice：第几次阵亡；`atMs` 是它在对话里的时间（带提醒的更新挪到最后时换成挪的那一刻）。 */
-  death(count?: number, atMs?: number): unknown;
+  /** 阵亡卡片那条 Notice：第几次阵亡；`atMs` 是它在对话里的时间（带提醒的更新挪到最后时换成挪的那一刻）；`fromAutomation`：自带的
+   * 自动化放的（新地址）。 */
+  death(count?: number, atMs?: number, fromAutomation?: boolean): unknown;
 }
 declare global {
   interface Window {
@@ -39,7 +42,7 @@ async function open(page: Page, width = 1280) {
     contentType: "text/html", body: '<!doctype html><html><body><div id="app"></div></body></html>',
   }));
   await page.goto("/__lol-ingame-test#/settings?onboarding=never");
-  await page.evaluate(async ({ T, PICK_KEY, DEATH_KEY, AUGMENT_PICK, ENEMY_BUILD }) => {
+  await page.evaluate(async ({ T, PICK_KEY, DEATH_KEY, AUGMENT_PICK, ENEMY_BUILD, NEW_ENEMY_BUILD }) => {
     const { mockIPC, mockWindows } = await import("/node_modules/@tauri-apps/api/mocks.js");
     const { emit } = await import("/node_modules/@tauri-apps/api/event.js");
     const browser = await import("/src/lib/ipc/browserMock.ts");
@@ -69,11 +72,15 @@ async function open(page: Page, width = 1280) {
     const item = (id: number, name: string, isNew = false) => ({ id, name, icon: `/lol-game-data/assets/ASSETS/Items/Icons2D/${id}.png`, new: isNew });
     const enemy = (id: number, short: string, level: number, k: number, d: number, a: number, gold: number, items: unknown[], dead = false) =>
       ({ champion: { id, short }, level, kills: k, deaths: d, assists: a, gold, items, dead, hidden: false });
-    const death = (count = 1, atMs = T - 20_000) => ({
-      role: "notice", text: "英雄联盟 推送：对面的装备", atMs,
+    // `fromAutomation`：第 4 步 8b-1 起是自带的自动化“我阵亡时看对面装备”放的卡片（后端 companion/agent/cards.rs 的 card_push：来源
+    // “插件名 · 自动化名”、trigger 是实例 id、名字是自动化的名字、带一句摘要，页面是新地址 ui://lol/cards/enemy-build，数据一样）
+    const death = (count = 1, atMs = T - 20_000, fromAutomation = false) => ({
+      role: "notice", text: fromAutomation ? "英雄联盟 · 我阵亡时看对面装备" : "英雄联盟 推送：对面的装备", atMs,
       push: {
-        plugin: "lol", pluginName: "英雄联盟", trigger: "my-death", title: "对面的装备", key: DEATH_KEY,
-        card: { title: "对面的装备", ui: { uri: ENEMY_BUILD }, structuredContent: {
+        plugin: "lol", pluginName: fromAutomation ? "英雄联盟 · 我阵亡时看对面装备" : "英雄联盟",
+        trigger: fromAutomation ? "lol.my-death" : "my-death", title: fromAutomation ? "我阵亡时看对面装备" : "对面的装备", key: DEATH_KEY,
+        ...(fromAutomation ? { summary: `你第 ${count} 次阵亡（12:34），18 秒后复活` } : {}),
+        card: { title: fromAutomation ? "我阵亡时看对面装备" : "对面的装备", ui: { uri: fromAutomation ? NEW_ENEMY_BUILD : ENEMY_BUILD }, structuredContent: {
           deaths: count, at: "12:34", respawn: 18, goldKnown: true,
           me: { champion: { id: 39, short: "艾瑞莉娅" }, level: 11, kills: 4, deaths: count, assists: 6, gold: 6100 },
           enemies: [
@@ -126,7 +133,7 @@ async function open(page: Page, width = 1280) {
       return typeof fn === "function" ? (fn as () => unknown)() : null;
     }, { shouldMockEvents: true });
     await import("/src/main.ts");
-  }, { T, PICK_KEY, DEATH_KEY, AUGMENT_PICK, ENEMY_BUILD });
+  }, { T, PICK_KEY, DEATH_KEY, AUGMENT_PICK, ENEMY_BUILD, NEW_ENEMY_BUILD });
   await expect(page.getByTestId("assistant-chat")).toBeVisible();
 }
 
@@ -320,4 +327,33 @@ test("when you die: one card with each enemy's level, KDA and items ordered by i
     })
     .toBeGreaterThan(4);
   await screenshot(page, { path: shot(testInfo, "chat-enemy-build-narrow") });
+});
+
+// 第 4 步 8b-1（ADR 068）：“你阵亡时”的推送删了，成了自带的自动化“我阵亡时看对面装备”，它放的卡片写新地址 ui://lol/cards/enemy-build。
+// 英雄联盟 8d 才上插件桥：这之前由旧的“对面的装备”页面接住（数据一样），聊天里看到的和以前的推送卡片一样；老对话里的推送卡片（上面那条）
+// 照旧打得开。
+test("the bundled my-death automation's card (new address) shows the same enemy-build page, updated in place on the next death", async ({ page }) => {
+  await open(page);
+  // 自带的自动化放的卡片（同一个 key 的那张原地换成它：同一局）
+  await page.evaluate(async ({ key, at }) => {
+    const t = window.lolIngameTest;
+    await t.push({ kind: "moved", conversationId: "c-1", plugin: "lol", trigger: "lol.my-death", key, held: false, alert: false, message: t.death(1, at, true) });
+  }, { key: DEATH_KEY, at: T });
+  const card = pushAt(page, DEATH_KEY);
+  await expect(card.getByTestId("push-title")).toHaveText("我阵亡时看对面装备");
+  await card.scrollIntoViewIfNeeded();
+  await expect(card.getByTestId("plugin-card")).toHaveAttribute("data-uri", ENEMY_BUILD);
+  const app = await appFrame(page, "enemy-build");
+  const root = app.getByTestId("lol-app-enemy-build");
+  await expect(root).toContainText("你第 1 次阵亡 · 12:34 · 18 秒后复活");
+  await expect(app.getByTestId("lol-enemy-build-row")).toHaveCount(5);
+  await expect(app.locator('[data-new="true"]')).toHaveCount(0);
+  // 第二次阵亡：同一个 key 原地更新（程序放的卡片没有“要提醒”，不挪），新出的三件描一圈
+  await page.evaluate(async ({ key, at }) => {
+    const t = window.lolIngameTest;
+    await t.push({ kind: "updated", conversationId: "c-1", plugin: "lol", trigger: "lol.my-death", key, held: false, alert: false, message: t.death(2, at, true) });
+  }, { key: DEATH_KEY, at: T });
+  await expect(root).toHaveAttribute("data-deaths", "2", { timeout: 10_000 });
+  await expect(app.locator('[data-new="true"]')).toHaveCount(3);
+  await expect(page.locator(`[data-testid="push-item"][data-key="${DEATH_KEY}"]`)).toHaveCount(1);
 });

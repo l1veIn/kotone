@@ -97,6 +97,11 @@ export interface PluginUi {
   views?: Record<string, PluginView>;
   /** 聊天里工具那一行的名字（`lol.scout` → “查这局的战绩”）。 */
   toolLabels?: Record<string, () => string>;
+  /**
+   * 还没走插件桥的插件，它自带的自动化放的卡片写的新地址（ADR 068 `ui://<插件 id>/cards/…`）→ 静态表里接住它的旧页面（`views` 的
+   * 地址，数据一样）。上了插件桥（换成插件的 MCP App）那一期删（第 4 步 8b-1 起英雄联盟“我阵亡时看对面装备”的卡片，8d 删）。
+   */
+  newPages?: Record<string, string>;
 }
 
 export const PLUGIN_UI: Record<string, PluginUi> = { lol };
@@ -176,8 +181,13 @@ export function bridgeOf(plugin: PluginInfo | null | undefined): BuiltinBridge |
 }
 
 /** 内置插件的页面搬进插件以后（ADR 068），旧地址（她的 `ui.open`、以前对话里的卡片记着的 `ui://kotone/<插件>/<页面>`）现在是哪个插件的
- * 哪个地址（走插件桥的内置插件的 `bridge.oldPages`，后端 `builtin::describe`）；不是旧地址时 null。后端的 `ui.open` 也照这张表改。 */
+ * 哪个地址（走插件桥的内置插件的 `bridge.oldPages`，后端 `builtin::describe`）；不是旧地址时 null。后端的 `ui.open` 也照这张表改。
+ * 还没走插件桥的插件反过来：新地址先由静态表里的旧页面接住（插件的 `newPages`）。 */
 export function movedPage(uri: string, plugins: PluginInfo[]): { uri: string; plugin: string } | null {
+  for (const [id, ui] of Object.entries(PLUGIN_UI)) {
+    const old = ui.newPages?.[uri];
+    if (old) return { uri: old, plugin: id };
+  }
   for (const plugin of plugins ?? []) {
     const moved = bridgeOf(plugin)?.oldPages?.[uri];
     if (moved) return { uri: moved, plugin: plugin.manifest.id };

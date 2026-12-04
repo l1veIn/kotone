@@ -17,7 +17,7 @@ use kotone_core::bus::Event;
 use kotone_core::catalog::{Caller, EventCatalog};
 use kotone_core::settings::Settings;
 use kotone_plugin_api::event_catalog;
-use kotone_plugin_lol::client::events::{death_events, new_events, Roster};
+use kotone_plugin_lol::client::events::{death_events, new_events, MyDeaths, Roster};
 use kotone_plugin_lol::client::live::{parse_all_game_data, tests as l, LiveGame, LivePlayer};
 use kotone_plugin_lol::manifest;
 use kotone_script::bundled::{parse, PluginBundle};
@@ -35,7 +35,14 @@ fn deaths(before: &Value, after: &Value) -> Vec<(&'static str, Map<String, Value
         .map(|p| (p.key(), p.clone()))
         .collect();
     let after: LiveGame = parse_all_game_data(after).unwrap();
-    death_events(&Roster::of(&before), &after, &first, None, None)
+    death_events(
+        &Roster::of(&before),
+        &after,
+        &first,
+        None,
+        None,
+        MyDeaths::default(),
+    )
 }
 
 /// 一件插件报的事 → 游戏中心里的样子（自动化按它触发）。
@@ -158,9 +165,18 @@ fn old_automations_with_lol_triggers_still_load_and_fire() {
         .map(String::as_str)
         .collect();
     fields.sort();
+    // 第 4 步 8b-1 加了这局的编号、第几次阵亡（自带的自动化“我阵亡时看对面装备”一局一张卡片、写第几次；只加不减）
     assert_eq!(
         fields,
-        ["enemies", "frame", "goldKnown", "myStats", "respawnSeconds"]
+        [
+            "deathCount",
+            "enemies",
+            "frame",
+            "gameId",
+            "goldKnown",
+            "myStats",
+            "respawnSeconds"
+        ]
     );
     assert_eq!(events[2].data, json!({}));
     assert_eq!(fired_by(&events[1]), ["auto-2", "auto-3"]);
@@ -429,7 +445,20 @@ fn the_builtin_game_end_automation_fits_the_registered_event() {
         .iter()
         .map(|(stem, _)| *stem)
         .collect();
-    assert_eq!(stems, ["game-end-cheer", "scout-on-loading"]);
+    // 第 4 步 8b-1 起还带对局中的六条（以前的推送，ADR 068）
+    assert_eq!(
+        stems,
+        [
+            "game-end-cheer",
+            "scout-on-loading",
+            "enemy-ult",
+            "enemy-item",
+            "spell-ready",
+            "objective",
+            "enemies-down",
+            "my-death"
+        ]
+    );
     // 插件关着：目录里照样有这件事（标着不会发生），照样装
     let library = AutomationLibrary::open(dir.join("automations.json")).unwrap();
     assert!(library.set_bundles(vec![lol_bundle(&lol_off())]).unwrap());
@@ -949,60 +978,38 @@ fn the_recorded_match_fires_the_same_automations_through_the_bus() {
 }
 
 /// ADR 068 第 8a 期验收：英雄联盟“事实变事件”。录的海斗和拼的一局峡谷一份一份地看（插件 `test-support` 的 `replay`）：
-/// - 同一帧：推了“关键等级”的那一份正好有带 `spike` 的 `lol.level`，“出成装了”有 `lol.item`，“技能转好”有 `lol.spell_ready`，
-///   “你阵亡时”有 `lol.my_death`，反过来也一样；推了“对面阵亡”的那一份一定有 `lol.enemies_down`（审查后每多倒一个就报，
-///   反过来不一定）；“资源快刷了”的推送之前 30 秒已经报过同一次刷新的 `lol.objective_soon`（提前 60 秒）。同一帧的事件带
-///   同一个 `frame`（游戏时间取整）。
+/// - 同一帧的事件带同一个 `frame`（游戏时间取整）；五种都有（关键等级那几件带 `spike`），对面倒了人、还没到“对面阵亡”的门槛
+///   （还要 30 秒以上才复活的刚到 3 个）也报；“资源快刷了”的 `lol.objective_soon` 在刷新前 60 秒报。
+///   8b-1 起对局中的推送删了（ADR 068“推送怎么拆”：说法归插件自带的自动化），8a 这里“和推送同一帧、反过来也一样”的对照换到
+///   外壳的 `automation/lol_tests.rs`：冻结的事件喂自带的自动化，和冻结的推送逐字比（同一帧、同一句；资源快刷了的自动化等到
+///   还剩 30 秒再说，说的时刻和以前推送的那一份差不到 2 秒）。
 /// - 经总线：照主循环每 2 秒一轮、排着的 1.2 秒以后补发过插件的 `Pacer`（`replay::paced`），照总线的规矩（每个来源从第一件
 ///   起一秒一个窗口）数，每个窗口不超过 20 件、一件不丢（登记的字段对得上，总线查 Schema）；同样要紧的照来的顺序，要紧的
 ///   （阵亡、对面又倒了人）晚不过一个补发窗口，别的晚不过两个。
 #[test]
-fn the_068_events_come_with_their_pushes_and_pass_the_bus() {
+fn the_068_events_come_in_frames_and_pass_the_bus() {
     use kotone_core::bus::{Bus, Filter, RATE_LIMIT};
     use kotone_plugin_lol::replay;
 
     let mayhem = replay::recorded_mayhem();
     let rift = replay::rift_story();
-    // （推送，事件，反过来也一样）
-    let pairs = [
-        ("enemy-ult", "lol.level", true),
-        ("enemy-item", "lol.item", true),
-        ("spell-ready", "lol.spell_ready", true),
-        ("enemies-down", "lol.enemies_down", false),
-        ("my-death", "lol.my_death", true),
+    let kinds = [
+        "lol.level",
+        "lol.item",
+        "lol.spell_ready",
+        "lol.enemies_down",
+        "lol.my_death",
     ];
-    let mut seen_pairs = std::collections::BTreeSet::new();
-    let mut downs_without_push = 0;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut downs_below_three = 0;
     for frame in mayhem.iter().chain(&rift) {
-        for (trigger, kind, both_ways) in pairs {
-            let pushed = frame.pushes.iter().filter(|p| *p == trigger).count();
-            let evented = frame
-                .events
-                .iter()
-                .any(|e| e.0 == kind && (kind != "lol.level" || e.1["spike"] != ""));
-            if both_ways {
-                assert_eq!(
-                    pushed == 1,
-                    evented,
-                    "{} 秒：{trigger} / {kind}",
-                    frame.time
-                );
-            } else {
-                assert!(pushed <= 1);
-                assert!(
-                    pushed == 0 || evented,
-                    "{} 秒：{trigger} / {kind}",
-                    frame.time
-                );
-                if evented && pushed == 0 {
-                    downs_without_push += 1;
-                }
-            }
-            if pushed == 1 && evented {
-                seen_pairs.insert(kind);
-            }
-        }
         for e in &frame.events {
+            if kinds.contains(&e.0) && (e.0 != "lol.level" || e.1["spike"] != "") {
+                seen.insert(e.0);
+            }
+            if e.0 == "lol.enemies_down" && e.1["longCount"].as_i64().unwrap() < 3 {
+                downs_below_three += 1;
+            }
             if let Some(f) = e.1.get("frame") {
                 assert_eq!(
                     f,
@@ -1014,9 +1021,9 @@ fn the_068_events_come_with_their_pushes_and_pass_the_bus() {
             }
         }
     }
-    assert!(downs_without_push > 0, "对面倒了人、还没到推送的门槛也报");
-    assert_eq!(seen_pairs.len(), pairs.len(), "{seen_pairs:?}");
-    // 资源快刷：推送那一份的 30 秒前报过同一次刷新
+    assert!(downs_below_three > 0, "对面倒了人、还没到 3 个也报");
+    assert_eq!(seen.len(), kinds.len(), "{seen:?}");
+    // 资源快刷：刷新前 60 秒报，同一次刷新只报一次
     let soon: Vec<(f64, String, i64)> = rift
         .iter()
         .flat_map(|f| f.events.iter().filter(|e| e.0 == "lol.objective_soon"))
@@ -1028,17 +1035,13 @@ fn the_068_events_come_with_their_pushes_and_pass_the_bus() {
             )
         })
         .collect();
-    let objective_pushes: Vec<f64> = rift
-        .iter()
-        .filter(|f| f.pushes.iter().any(|p| p == "objective"))
-        .map(|f| f.time)
-        .collect();
-    assert!(!objective_pushes.is_empty());
-    assert_eq!(soon.len(), objective_pushes.len(), "{soon:?}");
-    for ((at, _, spawn), pushed_at) in soon.iter().zip(&objective_pushes) {
+    assert!(!soon.is_empty());
+    for (at, _, spawn) in &soon {
         assert_eq!(*spawn as f64 - at, 60.0);
-        assert_eq!(pushed_at - at, 30.0);
     }
+    let once: std::collections::BTreeSet<(String, i64)> =
+        soon.iter().map(|(_, o, s)| (o.clone(), *s)).collect();
+    assert_eq!(once.len(), soon.len(), "{soon:?}");
 
     // 经总线：一轮一条新总线（隔开限流的那一秒，和上面的回放一样），总线查 Schema
     let catalog = std::sync::Arc::new(event_catalog([manifest()], &Settings::default()));
