@@ -1962,7 +1962,7 @@ pub fn automation_runs(app: AppHandle) -> Result<Value, String> {
     list(&app)
 }
 
-/// 设置页的列表：和工具 `automation.list` 一样，另加新建时选的模板（说一句 / 推送一条 / 让她做 / 空白程序，
+/// 设置页的列表：和工具 `automation.list` 一样，另加新建时选的模板（说一句 / 放一行字 / 让她做 / 空白程序，
 /// ADR 045 D9；界面按 id 取文案）。
 #[tauri::command]
 pub fn automation_saved_list(app: AppHandle) -> Result<Value, String> {

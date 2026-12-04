@@ -153,8 +153,9 @@ pub struct PluginConfig {
     /// 宿主启动它之前先调它的 migrate。新字段，旧版本会忽略。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub settings_version: u32,
-    /// 插件的内置推送开关（清单的 `[[pushes]]`，ADR 043 D4，插件页「设置 → 推送」）：玩家动过的才写；没写的按清单的
-    /// 默认（规则在 `kotone-plugin-api` 的 `Manifest::push_switch_in`）。新字段，旧版本会忽略。
+    /// 以前插件的内置推送开关（`plugins.<id>.pushes.<推送>`，ADR 043 D4）。推送这个概念删了（ADR 068 收尾，第 9b 期），这一项
+    /// **只给升级读**：外壳各插件的升级照它记“关过推送”的那一笔（`entry.pushes.remove(..)`），rc.17 升上来的不能丢这个来源。
+    /// 没有别的地方读它，界面上也没有。
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub pushes: std::collections::BTreeMap<String, bool>,
     /// 插件的“风险和许可”弹窗看过第几版（ADR 043 D8）：0 = 没看过。比界面的版本（`lib/plugins.ts` 的 `RISK_REVISION`）
@@ -183,13 +184,6 @@ impl Settings {
             .get(id)
             .and_then(|p| p.sources.get(source).copied())
             .unwrap_or(by_default)
-    }
-
-    /// 玩家给插件的某条推送设的开关（`plugins.<id>.pushes.<推送>`）；没动过是 None（按清单的默认，ADR 043 D4）。
-    pub fn plugin_push(&self, id: &str, push: &str) -> Option<bool> {
-        self.plugins
-            .get(id)
-            .and_then(|p| p.pushes.get(push).copied())
     }
 }
 
@@ -1741,7 +1735,8 @@ mod tests {
         assert_eq!(json["plugins"]["lol"]["pushes"]["opening"], false);
         let back: Settings = serde_json::from_value(json).unwrap();
         assert_eq!(back.plugins["lol"].risk_seen, 1);
-        assert_eq!(back.plugin_push("lol", "opening"), Some(false));
+        // 以前的推送开关照样读回来（只给升级读）
+        assert_eq!(back.plugins["lol"].pushes.get("opening"), Some(&false));
     }
 
     /// 浏览器插件是新字段（ADR 031）：旧配置没有它时为空；写进去的能原样读回；只写了路径的条目默认启用。

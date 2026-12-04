@@ -473,7 +473,7 @@ fn hellos_card_reaches_the_chat() {
     let record = saved
         .messages
         .iter()
-        .find_map(|m| kotone_agent::push::push_of(m).cloned())
+        .find_map(|m| kotone_agent::card_record::record_of(m).cloned())
         .unwrap_or_else(|| panic!("对话里有这张卡片：{:?}", saved.messages));
     assert_eq!(record["plugin"], "hello");
     assert_eq!(record["card"]["ui"]["uri"], "ui://hello/cards/greeting");

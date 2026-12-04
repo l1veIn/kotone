@@ -80,6 +80,10 @@ const KNOWN: &[(&str, f64, &str, &str)] = &[(
     "以前“说过以后 60 秒内不再说”：1550 秒那次没说，1602 秒离上一次说（1504 秒）98 秒，说了。现在照“之前 60 秒里到没到过 3 个”（插件的 recentMaxLongCount，不管说没说过——说没说过要看自动化的参数，插件不知道）：1550 秒到过 3 个，1602 秒不说",
 )];
 
+/// 以前推送的语音一个说法最多几个字（推送删了以后只有这里还照它比：自带的自动化写的说法不比以前长；第 9b 期审查从
+/// `kotone_core::output::card` 挪进测试）。
+const VOICE_MAX: usize = 20;
+
 /// 和以前不一样、不按样例说的几处（哪一条，怎么不一样）：报告里逐条列，玩家定要不要找回来。
 const DIFFERENT: &[(&str, &str)] = &[
     (
@@ -2036,10 +2040,7 @@ fn augment_pick_says_which_one_by_number() {
                 true,
                 count,
             )) {
-                assert!(
-                    text.chars().count() <= kotone_plugin_api::Push::VOICE_MAX,
-                    "{text}"
-                );
+                assert!(text.chars().count() <= VOICE_MAX, "{text}");
                 assert!(
                     !["左", "中间", "右", "三张", "四张"]
                         .iter()

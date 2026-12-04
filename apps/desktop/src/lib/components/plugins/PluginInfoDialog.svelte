@@ -16,7 +16,7 @@
   import * as Dialog from "$lib/components/ui/dialog";
   import { Button } from "$lib/components/ui/button";
   import { knownGames, openExternal } from "$lib/ipc";
-  import { hasRiskNotes, pluginDescription, pluginName, pluginText, pushTitle, thirdPartyRisk, type PluginInfo } from "$lib/plugins";
+  import { hasRiskNotes, pluginDescription, pluginName, pluginText, thirdPartyRisk, type PluginInfo } from "$lib/plugins";
   import { remoteIcon, remoteOf, remoteTitle } from "$lib/mcpServers";
   import { bridgeOf } from "$lib/pluginUi";
   import { listSaved, pluginAutomations, type AutomationInstance } from "$lib/automation";
@@ -63,12 +63,10 @@
       ? (remote.kotoneManifest?.manifest.events?.length ? remote.kotoneManifest.manifest.events : (remote.kotoneManifest?.legacyEvents ?? []))
           .map((e) => e.label?.trim() || e.name)
       : (manifest.events ?? []).map((e) => pluginText(id, `event_${e.type.slice(e.type.indexOf(".") + 1)}`, e.label));
-    const pushes = remote ? [] : (manifest.pushes ?? []).map((p) => pushTitle(id, p));
     const all: Group[] = [
       { key: "tools", label: (count) => m.system_plugins_info_tools({ count }), names: tools },
       { key: "pages", label: (count) => m.system_plugins_info_pages({ count }), names: pages },
       { key: "events", label: (count) => m.system_plugins_info_events({ count }), names: events },
-      { key: "pushes", label: (count) => m.system_plugins_info_pushes({ count }), names: pushes },
     ];
     return all.filter((g) => g.names.length > 0);
   });

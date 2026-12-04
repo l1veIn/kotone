@@ -414,13 +414,9 @@ pub fn cut_in_error(unspoken: &Unspoken) -> String {
     }
 }
 
-/// 别人的一句只出声、由队列念（插件的话、推送的语音）：排队，扎堆时合并；念不出来、`fallback` 为真时由领头的那条改弹幕
-/// （等弹幕飘完才返回）。
-pub async fn say_aloud(app: &AppHandle, offer: Offer) -> Said {
-    say_aloud_unless(app, offer, || None).await
-}
-
-/// 同 [`say_aloud`]，轮到开口前再问一次 `withdraw`（[`SpeechRuntime::say_unless`]）：撤回的不念、不改弹幕。
+/// 别人的一句只出声、由队列念（插件的话）：排队，扎堆时合并；念不出来、`fallback` 为真时由领头的那条改弹幕（等弹幕飘完才
+/// 返回）。轮到开口前再问一次 `withdraw`（[`SpeechRuntime::say_unless`]）：撤回的不念、不改弹幕。（只出声、不问撤回的
+/// `say_aloud` 只给推送的语音用，第 9b 期跟着推送删了。）
 async fn say_aloud_unless(
     app: &AppHandle,
     offer: Offer,

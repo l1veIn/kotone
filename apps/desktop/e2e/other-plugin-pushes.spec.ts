@@ -136,7 +136,8 @@ const pushAt = (page: Page, key: string) => page.locator(`[data-testid="push-ite
 test("an old interpreter push card in a stored conversation still shows its lines through the rows card", async ({ page }) => {
   await openChat(page);
   const item = pushAt(page, LINES_KEY);
-  await expect(item.getByTestId("push-from")).toContainText("同传 推送");
+  await expect(item.getByTestId("push-from-name")).toHaveText("同传");
+  await expect(item.getByTestId("push-from")).not.toContainText("推送"); // 第 9b 期：不再写“推送”
   await expect(item.getByTestId("push-title")).toHaveText("这局的同传");
   // 推送的一行照存的（当时最新的那句译文）
   await expect(item.getByTestId("push-cell")).toHaveText("我需要医疗包");
@@ -193,10 +194,11 @@ test("her background task's card says it is from 她 (recorded as companion) and
   }, record(2, first));
   const item = pushAt(page, key);
   await expect(item).toHaveAttribute("data-plugin", "companion");
-  await expect(item.getByTestId("push-from")).toContainText("她 推送");
+  await expect(item.getByTestId("push-from-name")).toHaveText("她");
+  await expect(item.getByTestId("push-from")).not.toContainText("推送"); // 第 9b 期：不再写“推送”
   await expect(item.getByTestId("push-from")).not.toContainText("伙伴");
   await expect(item.getByTestId("push-title")).toHaveText("这局的同传");
-  await expect(item).toHaveAttribute("aria-label", "她的推送：这局的同传");
+  await expect(item).toHaveAttribute("aria-label", "她：这局的同传");
   // 推送的一行就是最新的那句（悬浮窗的气泡里显示的也是它）
   await expect(item.getByTestId("push-cell")).toHaveText("我需要医疗包");
   // 卡片：头上是卡片自己的名字，里面一行一行（正文、下面一行小字、时间），上面写一共几条
@@ -228,7 +230,8 @@ test("her background task's card says it is from 她 (recorded as companion) and
   await expect(rows.nth(2).getByTestId("card-line-detail")).toHaveText("They're flanking left");
   await expect(card.getByTestId("card-lines-count")).toHaveText("共 3 条");
   await expect(item.getByTestId("push-cell")).toHaveText("他们从左边绕过来了");
-  await expect(item.getByTestId("push-from")).toContainText("她 推送");
+  await expect(item.getByTestId("push-from-name")).toHaveText("她");
+  await expect(item.getByTestId("push-from")).not.toContainText("推送"); // 第 9b 期：不再写“推送”
   await expect(item.getByTestId("push-from")).not.toContainText("伙伴");
 
   // 卡片本身点了在右侧栏打开（同一个组件，标题是卡片自己的名字）
@@ -256,7 +259,8 @@ test("her background task's card says it is from 她 (recorded as companion) and
 test("the game voice push shows what she said to teammates, one line per sentence", async ({ page }) => {
   await openChat(page);
   const item = pushAt(page, SAID_KEY);
-  await expect(item.getByTestId("push-from")).toContainText("游戏语音 推送");
+  await expect(item.getByTestId("push-from-name")).toHaveText("游戏语音");
+  await expect(item.getByTestId("push-from")).not.toContainText("推送"); // 第 9b 期：不再写“推送”
   await expect(item.getByTestId("push-title")).toHaveText("她对队友说了");
   // 旧对话里的卡片（旧地址 ui://kotone/game-voice/said）：显示成插件自己的卡片（MCP App，数据一样）
   await item.scrollIntoViewIfNeeded();
@@ -274,7 +278,8 @@ test("the game voice push shows what she said to teammates, one line per sentenc
 test("the NetEase login-expired card's button starts the official login without opening the sidebar, then turns into logged in, in place", async ({ page }) => {
   await openChat(page);
   const item = pushAt(page, LOGIN_KEY);
-  await expect(item.getByTestId("push-from")).toContainText("网易云音乐 推送");
+  await expect(item.getByTestId("push-from-name")).toHaveText("网易云音乐");
+  await expect(item.getByTestId("push-from")).not.toContainText("推送"); // 第 9b 期：不再写“推送”
   await expect(item.getByTestId("push-title")).toHaveText("登录过期");
   // 旧对话里的卡片（旧地址 ui://kotone/music/login）：显示成插件自己的卡片（MCP App，数据一样），按钮和字在 iframe 里
   await item.scrollIntoViewIfNeeded();

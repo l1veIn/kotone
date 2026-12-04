@@ -346,13 +346,13 @@ pub(super) fn replace_locked(
     let Some(mut conversation) = store.load(id)? else {
         return Ok(Appended::Gone);
     };
-    kotone_agent::push::apply_replace(&mut conversation.messages, notice);
+    kotone_agent::card_record::apply_replace(&mut conversation.messages, notice);
     store.save(&mut conversation)?;
     Ok(Appended::Saved)
 }
 
 /// 把对话里的一条推送挪到最后（ADR 043 D5 修订：带提醒的更新）：拿掉原来那条和跟着它的那句，`moved`（推送那条 +
-/// 最多一句）接在末尾（`kotone_agent::push::apply_move`，找不到原来那条也照样接上），不叫模型。规矩和
+/// 最多一句）接在末尾（`kotone_agent::card_record::apply_move`，找不到原来那条也照样接上），不叫模型。规矩和
 /// [`replace_locked`] 一样：同一把锁；那段对话正在跑时不写，返回 [`Appended::Busy`]，调用方排着（`when_free.rs`）。
 pub(super) fn move_locked(
     inner: &Mutex<Inner>,
@@ -367,7 +367,7 @@ pub(super) fn move_locked(
     let Some(mut conversation) = store.load(id)? else {
         return Ok(Appended::Gone);
     };
-    kotone_agent::push::apply_move(&mut conversation.messages, moved);
+    kotone_agent::card_record::apply_move(&mut conversation.messages, moved);
     store.save(&mut conversation)?;
     Ok(Appended::Saved)
 }
@@ -1123,7 +1123,7 @@ mod tests {
             Message::User {
                 text: "（系统消息，不是玩家说的话：……）".into(),
                 attachments: Vec::new(),
-                source: kotone_agent::push::SOURCE.into(),
+                source: kotone_agent::card_record::SOURCE.into(),
                 at_ms: 1,
                 context: String::new(),
             },
@@ -1147,7 +1147,7 @@ mod tests {
     }
 
     fn has_card(messages: &[Message]) -> bool {
-        kotone_agent::push::find(messages, "lol:opening:42").is_some()
+        kotone_agent::card_record::find(messages, "lol:opening:42").is_some()
     }
 
     #[test]
@@ -1205,7 +1205,7 @@ mod tests {
         let saved = store.load(&id).unwrap().unwrap();
         assert!(has_card(&saved.messages), "存盘没盖掉卡片");
         assert!(saved.messages.iter().any(
-            |m| matches!(m, Message::User { source, .. } if source == kotone_agent::push::SOURCE)
+            |m| matches!(m, Message::User { source, .. } if source == kotone_agent::card_record::SOURCE)
         ));
         assert_eq!(saved.messages.len(), 6);
     }
@@ -1290,7 +1290,7 @@ mod tests {
         let position = conversation
             .messages
             .iter()
-            .position(|m| kotone_agent::push::push_id(m).is_some())
+            .position(|m| kotone_agent::card_record::card_id(m).is_some())
             .unwrap();
         assert_eq!(
             replace_locked(&inner, &store, &id, &pushed("开局战绩（更新）")).unwrap(),

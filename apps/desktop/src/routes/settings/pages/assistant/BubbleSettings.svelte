@@ -1,10 +1,10 @@
 <script lang="ts">
-  // 「琴音 → 交互 → 悬浮窗」（ADR 043 D6）：游戏所在屏幕上的悬浮窗——她的气泡、插件推送的一行和小窗。原来的“气泡”一节和
+  // 「琴音 → 交互 → 悬浮窗」（ADR 043 D6）：游戏所在屏幕上的悬浮窗——她的气泡、卡片的一行字和小窗。原来的“气泡”一节和
   // “推送时弹出消息提示”（ADR 039 D4）并到了这里。设置在 config.json `output.bubble`（ADR 061 第 5 期从 `assistant.bubble` 挪过来；显示悬浮窗、气泡 / 小窗停留几秒、
-  // 没拖过时的角和离边距离、拖到的位置、回答同时用弹幕）和 `agent.autoCards.popup`（推送时弹出小窗；写的时候 `enabled`
-  // 原样带上，不动旧值）。每条推送的开关在插件页的「设置 → 推送」。
+  // 没拖过时的角和离边距离、拖到的位置、回答同时用弹幕）和 `agent.autoCards.popup`（来卡片时弹出小窗；旧的 `enabled`
+  // ADR 068 收尾删了，不再写）。插件的卡片由它自带的自动化放，在「自动化」页开关。
   // rc.14 试玩：“右下角持续时间，这个一定要做成设置可以调整，甚至可以关闭”——停留时间和两个开关放在一起（“显示悬浮窗”
-  // 关掉全部，“推送时弹出小窗”关掉卡片弹小窗）。
+  // 关掉全部，“来卡片时弹出小窗”关掉卡片弹小窗）。
   // 2026-11-28 玩家：“可以允许用户设置小窗口的尺寸”——“小窗宽度”“小窗最高”两档选（照 Discord 覆盖层的“头像大小 大 / 小”、
   // Coopanion 的气泡大小：点不到、会自己收起的浮层用设置调，不用拖边框；宽度给几档像素，最高给占屏幕高度的百分比），
   // 改了马上生效（后端发新的大小，小窗显示着就跟着变），“恢复默认”两项一起改回 360、75%。设得再大也不超出屏幕（后端夹）。
@@ -23,7 +23,7 @@
   const bubble = $derived<BubbleConfig>($settingsStore?.output?.bubble ?? {
     enabled: true, corner: "bottom-right", offsetY: 0, alsoDanmaku: false,
   });
-  const pushes = $derived({ enabled: true, popup: true, ...($settingsStore?.agent?.autoCards ?? {}) });
+  const autoCards = $derived({ popup: $settingsStore?.agent?.autoCards?.popup ?? true });
   const dragged = $derived(!!bubble.position);
   const offsets = [
     { value: "0", label: m.companion_bubble_offset_edge() },
@@ -83,7 +83,7 @@
   }
 
   async function savePopup(popup: boolean) {
-    await patchSettings({ agent: { autoCards: { ...pushes, popup } } }, popup ? m.companion_pushes_popup_on() : m.companion_pushes_popup_off());
+    await patchSettings({ agent: { autoCards: { popup } } }, popup ? m.companion_pushes_popup_on() : m.companion_pushes_popup_off());
   }
 
   async function reset() {
@@ -110,7 +110,7 @@
     <SettingsRow label={m.companion_pushes_popup_label()} description={m.companion_pushes_popup_desc()}>
       {#snippet control()}
         <Switch data-testid="push-popup" aria-label={m.companion_pushes_popup_label()} disabled={!bubble.enabled}
-          bind:checked={() => pushes.popup, (checked) => void savePopup(checked)} />
+          bind:checked={() => autoCards.popup, (checked) => void savePopup(checked)} />
       {/snippet}
     </SettingsRow>
     <SettingsRow label={m.companion_floating_bubble_stay_label()} description={m.companion_floating_bubble_stay_desc()}>

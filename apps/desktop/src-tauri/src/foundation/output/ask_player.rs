@@ -157,21 +157,17 @@ impl Drop for Guard {
 }
 
 /// 悬浮窗那一行：“问你：…”（一格一整句，最多 40 字）。
-fn floating_line(text: &str) -> kotone_plugin_api::PushLine {
+fn floating_line(text: &str) -> kotone_core::output::card::Line {
+    use kotone_core::output::card::Cell;
     let mut line: String = format!("问你：{text}");
-    if line.chars().count() > kotone_plugin_api::PushCell::ONE_CELL_MAX_CHARS {
+    if line.chars().count() > Cell::ONE_CELL_MAX_CHARS {
         line = line
             .chars()
-            .take(kotone_plugin_api::PushCell::ONE_CELL_MAX_CHARS - 1)
+            .take(Cell::ONE_CELL_MAX_CHARS - 1)
             .collect::<String>()
             + "…";
     }
-    kotone_plugin_api::PushLine {
-        cells: vec![kotone_plugin_api::PushCell {
-            text: line,
-            tone: None,
-        }],
-    }
+    kotone_core::output::card::Line::sentence(line)
 }
 
 /// 问一句、等玩家回答（最多 `ask.timeout`）：返回选中的那一项，超时、停下（`stopped()` 变真）返回 None。`source` 是卡片上写
@@ -425,7 +421,7 @@ mod tests {
         let long = floating_line(&"长".repeat(120));
         assert_eq!(
             long.cells[0].text.chars().count(),
-            kotone_plugin_api::PushCell::ONE_CELL_MAX_CHARS
+            kotone_core::output::card::Cell::ONE_CELL_MAX_CHARS
         );
     }
 }

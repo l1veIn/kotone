@@ -476,7 +476,7 @@ fn the_prompt_says_which_automations_need_the_game_and_how_programs_notify() {
     assert!(!prompt.contains("（播报）"));
     assert!(
         prompt.contains("运行要按键或看画面的自动化")
-            && prompt.contains("推送的自动化和提醒不用切")
+            && prompt.contains("放一行字或卡片的自动化和提醒不用切")
     );
     let child = crate::prompt::child_prompt("琴音", "写自动化", &[], false);
     for text in [&prompt, &child] {

@@ -367,7 +367,7 @@ impl SpeechRuntime {
 
     /// 排上一句，由队列念（插件的话、推送的语音）：轮到就念（合并了的念合并后的那句），合并在别的一句里的等那句念完。
     /// `spoken` 在开口前、念完后各调一次（她最近说过的话，通话里认回声用）。返回念的是哪句、是不是自己领头念的。
-    /// 桌面端都经 [`SpeechRuntime::say_unless`]（`deliver::say_aloud`）；这个不撤回的简写只给测试用。
+    /// 桌面端都经 [`SpeechRuntime::say_unless`]（`deliver::say_aloud_unless`）；这个不撤回的简写只给测试用。
     #[cfg(test)]
     pub async fn say(
         self: &Arc<Self>,

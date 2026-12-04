@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::companion::{agent, assistant};
+use crate::companion::assistant;
 use crate::foundation::{attention, computer, game_chat, model_catalog, ocr_engines, settings_cmd};
 use crate::plugins::gate;
 
@@ -384,55 +384,6 @@ impl Host for DesktopHost {
             let request = kotone_agent::body::chat_request(&arguments, true, speaker)?;
             game_chat::send_to_game_chat(&app, &session, request).await
         })
-    }
-
-    /// 推送（ADR 043 D3–D5）：只给内置插件（和 Kotone 一起编译的老表里的；走插件桥的内置插件没有推送，第 4 步 6c 删了同传搬上桥
-    /// 那一期外壳替它推的过渡那一层）。开关由宿主执行：清单 `[[pushes]]` 里没有这条、玩家在插件页关了、
-    /// 插件或它要的数据开关关着，都直接丢掉（`Off`）；只留这条声明过的样子、截字，再交给 `agent::post_push`（新的、更新、一样）。
-    fn push(
-        &self,
-        push: kotone_plugin_api::Push,
-    ) -> Result<kotone_plugin_api::PushOutcome, String> {
-        if !builtins().any(|p| p.manifest().id == self.id) {
-            return Err("推送只给内置插件".into());
-        }
-        let Some(spec) = self.manifest.push_spec(&push.trigger) else {
-            kotone_core::log::log(&format!(
-                "插件 {} 推了清单里没有的推送 {}，没收",
-                self.id, push.trigger
-            ));
-            return Ok(kotone_plugin_api::PushOutcome::Off);
-        };
-        if let Some(off) = self.manifest.push_off_in(&settings(&self.app), &spec.id) {
-            kotone_core::log::log(&format!("push: {} {} 没推（{off}）", self.id, push.key));
-            return Ok(kotone_plugin_api::PushOutcome::Off);
-        }
-        let push = push.shaped(spec);
-        let key = push.key.clone();
-        let posted = push
-            .check(&self.manifest)
-            .and_then(|()| agent::post_push(&self.app, &self.id, &self.manifest.name, spec, push));
-        // 没推出去的宿主记一笔（插件不用自己记日志：它们只依赖插件契约）
-        if let Err(e) = &posted {
-            kotone_core::log::log(&format!("push: {} {key} 没推出去：{e}", self.id));
-        }
-        posted
-    }
-
-    /// 推送结束了（例如三选一的卡片从屏幕上消失）：悬浮窗收起那一行，聊天里的记录留着。只认清单里有的推送。
-    fn push_done(&self, trigger: &str, key: &str) {
-        if self.manifest.push_spec(trigger).is_some() {
-            agent::push_done(&self.app, &self.id, trigger, key);
-        }
-    }
-
-    /// 这条推送现在推不推得出去：和 [`DesktopHost::push`] 收推送时同一条规则（内置插件、`push_off_in` 没有原因）。
-    fn push_enabled(&self, trigger: &str) -> bool {
-        builtins().any(|p| p.manifest().id == self.id)
-            && self
-                .manifest
-                .push_off_in(&settings(&self.app), trigger)
-                .is_none()
     }
 
     fn update_settings(&self, patch: Value) -> Result<(), String> {
@@ -1638,10 +1589,10 @@ mod tests {
         );
     }
 
-    /// 每个插件的每条内置推送，她的设置说明（`plugins.*`）里都写着开关：`pushes.<id> <名字>`（她照说明替玩家开关，
-    /// 改了清单忘了改说明她就不知道）。插件只依赖插件契约，所以在宿主这里对所有插件一起查。
+    /// 每个插件她的设置说明（`plugins.*`）里都写着（她照说明替玩家改，改了清单忘了改说明她就不知道）。插件只依赖插件契约，
+    /// 所以在宿主这里对所有插件一起查。第 9b 期（ADR 068 收尾删推送）：推送开关（`pushes.<id> <名字>`）那一半跟着推送删了。
     #[test]
-    fn every_push_switch_is_in_her_settings_guide() {
+    fn every_plugin_is_in_her_settings_guide() {
         let guide = kotone_core::config::foundation::FIELDS
             .iter()
             .find(|f| f.path == "plugins.*")
@@ -1654,10 +1605,6 @@ mod tests {
                 "设置说明里没有插件 {}",
                 m.id
             );
-            for push in &m.pushes {
-                let path = format!("pushes.{} {}", push.id, push.title);
-                assert!(guide.contains(&path), "设置说明里没有 {} 的 {path}", m.id);
-            }
         }
     }
 

@@ -45,8 +45,8 @@ pub struct AgentConfig {
     /// 聊天窗口里的思考强度（同上）。新字段。
     #[serde(default)]
     pub chat_effort: String,
-    /// 推送时弹出小窗（ADR 043 D6，“角色 → 交互 → 悬浮窗”；原来是消息提示，ADR 039 D4）和旧的“自动卡片”总开关（ADR 039 D3，只读旧值，
-    /// ADR 043 D4）：都默认开。新字段（原则 19：旧配置没有这一项时按默认开；旧版本读到它会忽略）。名字是只有自动卡片时起的，不改。
+    /// 来卡片时弹出小窗（ADR 043 D6，“角色 → 交互 → 悬浮窗”；原来是消息提示，ADR 039 D4）：默认开。新字段（原则 19：旧配置
+    /// 没有这一项时按默认开；旧版本读到它会忽略）。名字是只有自动卡片时起的，不改。
     #[serde(default)]
     pub auto_cards: AutoCardsConfig,
     // `musicSite`（放歌用哪个网站，ADR 031）在 ADR 034 去掉了：放歌改成 `music` 工具，旧配置里的值读到就丢掉。
@@ -141,23 +141,19 @@ pub struct IdentityConfig {
     pub avatar: String,
 }
 
-/// 推送（ADR 043）的两个旧开关（`agent.autoCards`，名字是只有自动卡片时起的）。
+/// 卡片的设置（`agent.autoCards`，名字是只有自动卡片时起的）。以前还有旧的“自动卡片”总开关 `enabled`（ADR 039 D3，只给推送的
+/// 开关读旧值）：推送删了（ADR 068 收尾，第 9b 期），它没人读了，跟着删；旧配置里写着的读进来忽略、下次保存不再写（ADR 072
+/// “其余恢复默认”）。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AutoCardsConfig {
-    /// 旧的“自动卡片”总开关（ADR 039 D3）。界面上去掉了（ADR 043 D4），只读旧值：是 false 时内置插件带卡片的推送算关，
-    /// 直到玩家在插件页上动了那一条（`plugins.<id>.pushes.<推送>`，`kotone-plugin-api` 的 `Manifest::push_switch_in`）。
-    pub enabled: bool,
-    /// 推送卡片时弹出悬浮窗的小窗（ADR 043 D6；原来是消息提示，ADR 039 D4；关了推送照发）。
+    /// 来卡片时弹出悬浮窗的小窗（ADR 043 D6；原来是消息提示，ADR 039 D4；关了卡片照样记进聊天）。
     pub popup: bool,
 }
 
 impl Default for AutoCardsConfig {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            popup: true,
-        }
+        Self { popup: true }
     }
 }
 
@@ -213,17 +209,22 @@ mod tests {
         assert_eq!(json["permissions"]["mode"], "default");
     }
 
-    /// ADR 039 D3、D4：旧配置没有 `autoCards`，读进来两个开关都是开；只写了一个的，另一个照默认。
+    /// ADR 039 D4：旧配置没有 `autoCards`，读进来弹小窗是开；写了的照写的。ADR 068 收尾（第 9b 期）：旧的总开关 `enabled`
+    /// 删了——旧配置里写着的（rc.17 也写）照样读得进来，读进来忽略，写出去不再有它（ADR 072“其余恢复默认”）。
     #[test]
     fn old_configs_get_auto_cards_and_popups_on() {
         let old: AgentConfig =
             serde_json::from_str(r#"{"inGame": true, "matchRecap": false}"#).unwrap();
-        assert!(old.auto_cards.enabled && old.auto_cards.popup);
+        assert!(old.auto_cards.popup);
         let partial: AgentConfig =
             serde_json::from_str(r#"{"autoCards": {"popup": false}}"#).unwrap();
-        assert!(partial.auto_cards.enabled && !partial.auto_cards.popup);
+        assert!(!partial.auto_cards.popup);
         let json = serde_json::to_value(AgentConfig::default()).unwrap();
-        assert_eq!(json["autoCards"]["enabled"], true);
         assert_eq!(json["autoCards"]["popup"], true);
+        let rc17: AgentConfig =
+            serde_json::from_str(r#"{"autoCards": {"enabled": false, "popup": false}}"#).unwrap();
+        assert!(!rc17.auto_cards.popup);
+        let json = serde_json::to_value(&rc17).unwrap();
+        assert_eq!(json["autoCards"], serde_json::json!({"popup": false}));
     }
 }

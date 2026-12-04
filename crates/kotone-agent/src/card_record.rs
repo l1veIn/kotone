@@ -1,113 +1,47 @@
-//! 推送（ADR 043 D3–D5）的纯逻辑：插件不叫模型、自己发进聊天的一条（卡片 / 一行 / 语音），**不花钱**。
-//! 以前叫“自动卡片”（ADR 039 D3），卡片现在是推送的一种样子。
+//! 卡片那条和给她的那句（ADR 061 输出 `card`）：自动化、外部 Agent、她的后台、配置改动的回执放的卡片 / 一行字，记进聊天，
+//! **不叫模型、不花钱**。以前叫 `push.rs`（插件的推送，ADR 043；再以前叫“自动卡片”，ADR 039 D3）；ADR 068 收尾（第 9b 期）删了
+//! 推送这个概念，这里只剩记录卡片的几个函数，卡片的样子和记录（[`Post`]、[`Post::record`]）、同一个 key 原地更新、带提醒的挪到
+//! 最后、她忙时排着在地基（`kotone_core::output::card`）。
 //!
-//! 一条推送在对话里是一或两条消息，都追加在末尾（ADR 024“历史只追加”，前缀缓存照常命中）：
+//! 一张卡片在对话里是一或两条消息，都追加在末尾（ADR 024“历史只追加”，前缀缓存照常命中）：
 //!
-//! 1. 记录：[`Message::Notice`] 带 `push`（[`notice`]）。`Notice` 本来就不发给模型；界面把它画成插件卡片（有卡片时）
-//!    或一条小字记录（一行、语音），上面写“{插件名} 推送”。`push` 的形状见 [`record`]；卡片的 `ui` /
-//!    `structuredContent` 和工具结果的 `display` 同一个形状，聊天卡片用同一个组件。
-//! 2. 给模型的那一句（推送带了 `tell_her` 才有，ADR 061：卡片的 `summary` 进她的上下文，替掉以前的 `note`）：来源 [`SOURCE`] 的用户消息（[`note_message`]），说法照自动化跑完的消息
-//!    （“系统消息，不是玩家说的话”）；插件给的那句里有别人起的名字，按数据附上（模型按不可信数据看，原则 9）。界面不显示它。
+//! 1. 卡片那条：[`Message::Notice`] 带 `push`（[`notice`]；键名和里面的形状是存盘格式，旧对话靠它读回来，一个字节都不改）。
+//!    `Notice` 本来就不发给模型；界面把它画成卡片（有页面时）或一条小字记录（只有一行字）。卡片的 `ui` / `structuredContent`
+//!    和工具结果的 `display` 同一个形状，聊天卡片用同一个组件。
+//! 2. 给她的那句（带了 `tell_her` 才有，ADR 061：卡片的 `summary` 进她的上下文）：来源 [`SOURCE`] 的用户消息（[`card_note`]），
+//!    说法照自动化跑完的消息（“系统消息，不是玩家说的话”）；摘要里可能有别人起的名字，按数据附上（模型按不可信数据看，原则 9）。
+//!    界面不显示它。
 //!
-//! **同一个 key 再推一次就是更新**（D5，[`decide`]）：内容一样什么都不做；变了就改那条 Notice 的 `push`（原地，位置不动），
-//! 这次带了 `tell_her` 就再追加一条给模型的。**发给模型的部分只追加；通知里的推送数据可以改**：Notice 不发给模型，改它不动
-//! 发给模型的前缀（测试：更新前后 DeepSeek 请求体前面的每一条逐字节不变）。
+//! **同一个 key 再放一次就是更新**（[`decide`]）：内容一样什么都不做；变了就改那条 Notice 的 `push`（原地，位置不动），
+//! 这次带了 `tell_her` 就再追加一条给她的。**发给模型的部分只追加；Notice 里的数据可以改**：Notice 不发给模型，改它不动
+//! 发给模型的前缀（测试：更新前后 DeepSeek 请求体前面的每一条逐字节不变）。带 `alert` 的更新挪到对话最后（[`apply_move`]）。
 //!
-//! **带 `alert` 的更新挪到对话最后**（D5 修订，2026-11-27，[`Decision::Move`]、[`apply_move`]）：原地改在它最早那条的位置，
-//! 悬浮窗弹出来定位到它就跳回开局附近；所以从原处拿掉那条和跟着它的那句（`kotone_core::output::card::take_card`），用新内容、新时间追加在末尾，
-//! 同一个 `插件:key` 仍然只有一条。给她的那句一组只留一句、最新的：这次带了就是这次的，没带就把原来那句挪过来。
-//! 没有那句的（阵亡时对面的装备）发给模型的一个字节都不变；有那句的，从那里起前缀变了（只是那一次的缓存，不另外处理）。
-//! 推送那条的 `at_ms` 就是它在对话里那个位置的时间：原地改不变，挪到最后换成新的（界面靠它认出挪了）。
-//!
-//! 宿主记住每个 `插件:key` 最后一次的内容（[`content_hash`]）和它在哪段对话（[`Record`]，最近 [`REMEMBER`] 个，只在内存里）；
+//! 宿主记住每个 `来源:key` 最后一次的内容（[`content_hash`]）和它在哪段对话（[`Record`]，最近 [`REMEMBER`] 个，只在内存里）；
 //! Kotone 重启以后去对话里找（[`find`] + [`Record::of`]）。旧的自动卡片（rc.9 写在 Notice 的 `card` 里）也认得：当作发过、
-//! 不再改它（读旧，原则 19）。
+//! 不再改它（读旧，原则 19）。以前推送写的记录（带 `voice` / `said` 的一行）照样读得回来、照样画。
 //!
-//! 时机（[`Desk`] 的排队）：她空着时马上记进对话；不空时排着（推送照样马上显示在聊天里），这一轮结束再记，不插进正在跑的
-//! 那一轮，也不叫她开口。**原地更新也照这条规矩**：那段对话正在跑一轮时（这一轮读了对话、跑完会整段存回去，这时写进去的
-//! 会被盖掉），更新排着（[`Desk::hold_replace`]，同一条只留最新的），这一轮结束再改；还排着没记进对话的，直接换掉排着的那条
-//! （[`Desk::update_held`]）。**挪到最后也一样**（[`Desk::hold_move`]）：排着，这一轮结束再挪；这一条已经排着的被这次的换掉，
-//! 排到最后。排着的存一份在盘上（[`Desk::restore`]），Kotone 退出了下次启动接着记；记进对话连着失败
-//! [`MAX_FAILURES`] 次就放弃。
-//!
-//! 桌面端（`apps/desktop/src-tauri/src/companion/agent/cards.rs`、`when_free.rs`）管开关、存盘、界面事件、悬浮窗和语音。
+//! 桌面端（`apps/desktop/src-tauri/src/companion/agent/cards.rs`、`when_free.rs`）管存盘、界面事件、悬浮窗。
 
 use kotone_ai::agent::{Attachment, Message};
-use kotone_plugin_api::push::clip;
-use kotone_plugin_api::{Push, PushSpec};
-use serde_json::{json, Value};
+use serde_json::Value;
 
-// 卡片落进会话的纯逻辑（同一个 key 原地更新、带提醒的挪到最后、她忙时排着）挪到了地基的输出（ADR 061 第 5 期，
-// `kotone_core::output::card`）；这里接着用原来的名字。
+// 卡片落进会话的纯逻辑（同一个 key 原地更新、带提醒的挪到最后、她忙时排着）和卡片的样子在地基的输出
+// （ADR 061 第 5 期、ADR 068 收尾，`kotone_core::output::card`）。
 pub use kotone_core::output::card::{
-    apply_move, apply_replace, card_id as push_id, content_hash, decide, find, id, pick, Decision,
-    Record, MAX_FAILURES, REMEMBER, SOURCE,
+    apply_move, apply_replace, card_id, content_hash, decide, find, id, shown_title, Decision,
+    Post, Record, MAX_FAILURES, REMEMBER, SOURCE,
 };
 
-/// 记住的推送和“排着”的消息（[`kotone_core::output::card::Desk`]，对话里的消息是 [`Message`]）。
+/// 记住的卡片和“排着”的消息（[`kotone_core::output::card::Desk`]，对话里的消息是 [`Message`]）。
 pub type Desk = kotone_core::output::card::Desk<Message>;
 /// 等这一轮结束再记进对话的一组消息（[`kotone_core::output::card::Held`]）。
 pub type Held = kotone_core::output::card::Held<Message>;
 
-/// Notice 里 `push` 的形状（界面 `agent.ts` 的 `PushRecord`，悬浮窗也用它）：
-///
-/// ```text
-/// { plugin, pluginName, trigger, title, key,
-///   card?: { title, ui: { uri, params? }, structuredContent },
-///   line?: { cells: [{ text, tone? }] },        // tone = good / ok / bad
-///   voice?: [说法…], said?: 这次说的那句,
-///   summary?: 一句摘要,                          // 带卡片、有摘要才写（ADR 066：悬浮窗、游戏里显示它）
-///   updatedAtMs? }                               // 更新过才有（宿主写）
-/// ```
-///
-/// `title` 是清单里这条推送的名字（“海克斯三选一”）；卡片有自己的名字（`card.title`）。`push` 已经截过（[`Push::shaped`]）。
-pub fn record(plugin: &str, plugin_name: &str, spec: &PushSpec, push: &Push, said: &str) -> Value {
-    let mut out = json!({
-        "plugin": plugin,
-        "pluginName": plugin_name,
-        "trigger": spec.id,
-        "title": spec.title,
-        "key": push.key.trim(),
-    });
-    if let Some(card) = &push.card {
-        let mut ui = json!({"uri": card.uri});
-        if !card.params.is_null() {
-            ui["params"] = card.params.clone();
-        }
-        out["card"] = json!({"title": card.title, "ui": ui, "structuredContent": card.data});
-    }
-    if let Some(line) = &push.line {
-        out["line"] = serde_json::to_value(line).unwrap_or(Value::Null);
-    }
-    if !push.voice.is_empty() {
-        out["voice"] = json!(push.voice);
-        if !said.is_empty() {
-            out["said"] = json!(said);
-        }
-    }
-    // 卡片的一句摘要（ADR 061 / 066）：只给界面（悬浮窗、游戏里不放卡片页面，显示它）；进不进她的上下文另看 `tell_her`
-    // （给她的那句）。只有带卡片的才写（只有一行的推送照旧，悬浮窗显示那一行）。算进内容的指纹（[`content_hash`]）：
-    // 只改了摘要也是变了（悬浮窗里的摘要要跟着换）。
-    let summary = push.summary.trim();
-    if push.card.is_some() && !summary.is_empty() {
-        out["summary"] = json!(summary);
-    }
-    out
-}
-
-/// 界面上这条推送叫什么：有卡片用卡片的名字，否则用清单里这条推送的名字。
-pub fn shown_title(record: &Value) -> &str {
-    record["card"]["title"]
-        .as_str()
-        .or_else(|| record["title"].as_str())
-        .unwrap_or_default()
-}
-
-/// 推送那条（只给界面）。`at_ms` 是它在对话里那个位置的时间：第一次推的时间，原地更新时不变（聊天里的位置和标识跟着它）；
-/// 挪到最后（[`Decision::Move`]）时是挪的那一刻。
+/// 卡片那条（只给界面）。`record` 是 [`Post::record`] 写的；`at_ms` 是它在对话里那个位置的时间：第一次放的时间，原地更新时
+/// 不变（聊天里的位置和标识跟着它）；挪到最后（[`Decision::Move`]）时是挪的那一刻。
 pub fn notice(plugin_name: &str, record: Value, at_ms: u64) -> Message {
     Message::Notice {
-        // 旧版本只认得 text：看到的是这一行
+        // 旧版本只认得 text：看到的是这一行（存盘的，说法照以前，一个字都不改）
         text: format!("{plugin_name} 推送：{}", shown_title(&record)),
         at_ms,
         compaction: None,
@@ -118,26 +52,17 @@ pub fn notice(plugin_name: &str, record: Value, at_ms: u64) -> Message {
     }
 }
 
-/// 给模型的那条（推送带了 `tell_her` 才有，内容是 `summary`）：新推的跟在推送后面；更新的单独追加在对话末尾（`updated`）。
-pub fn note_message(
-    plugin_name: &str,
-    title: &str,
-    note: &str,
-    updated: bool,
-    at_ms: u64,
-) -> Message {
-    let what = if updated {
-        format!("更新了推送「{title}」")
-    } else {
-        format!("发来一条推送「{title}」")
-    };
+/// 给她的那句（带了 `tell_her` 才有；不叫模型，她之后在对话里看得到）：说法照自动化跑完的消息（“系统消息，不是玩家说的话”），
+/// 摘要按数据附上（可能有从游戏事件填进来的、别人起的名字）。`in_text` 是正文里的称呼（“自动化 · 名字”；外部 Agent 只写
+/// “外部 Agent”——名字是它自报的），`source` 是附件的标签（“自动化 · 名字”“外部 Agent · 名字”）。
+pub fn card_note(in_text: &str, source: &str, summary: &str, at_ms: u64) -> Message {
     Message::User {
         text: format!(
-            "（系统消息，不是玩家说的话：{plugin_name}插件{what}，玩家在聊天里看得到；要点见附件。）"
+            "（系统消息，不是玩家说的话：{in_text} 放了一张卡片，玩家在聊天里看得到；摘要见附件。）"
         ),
         attachments: vec![Attachment::Data {
-            label: format!("{plugin_name} · {title}"),
-            text: clip(note, Push::SUMMARY_MAX),
+            label: source.to_string(),
+            text: summary.to_string(),
         }],
         source: SOURCE.into(),
         at_ms,
@@ -145,8 +70,8 @@ pub fn note_message(
     }
 }
 
-/// 推送消息里的 `push`（不是推送时 None；旧的自动卡片也是 None，见 [`legacy_card_of`]）。
-pub fn push_of(message: &Message) -> Option<&Value> {
+/// 卡片那条里的记录（Notice 的 `push`；不是卡片时 None；旧的自动卡片也是 None，见 [`legacy_card_of`]）。
+pub fn record_of(message: &Message) -> Option<&Value> {
     match message {
         Message::Notice { push, .. } => push.as_ref(),
         _ => None,
@@ -173,7 +98,8 @@ mod tests {
     use kotone_ai::transport::AiError;
     use kotone_core::cancel::CancellationToken;
     use kotone_core::connection::{ConnectionKind, ResolvedConnection};
-    use kotone_plugin_api::{PushCard, PushCell, PushForm, PushLine, PushPriority, PushTone};
+    use kotone_core::output::card::{Cell, Line, Page, Tone};
+    use serde_json::json;
 
     use super::*;
 
@@ -218,30 +144,13 @@ mod tests {
         }
     }
 
-    fn spec(id: &str, forms: &[PushForm]) -> PushSpec {
-        PushSpec {
-            id: id.into(),
-            title: if id == "opening" {
-                "开局战绩"
-            } else {
-                "海克斯三选一"
-            }
-            .into(),
-            when: "进加载".into(),
-            what: "卡片".into(),
-            forms: forms.to_vec(),
-            priority: PushPriority::Normal,
-            enabled_by_default: true,
-            until_done: false,
-            needs: Vec::new(),
-        }
-    }
-
-    fn opening() -> Push {
-        Push {
+    /// 英雄联盟带的自动化放的“开局战绩”那样的卡片（有页面、有摘要、告诉她）。
+    fn opening() -> Post {
+        Post {
             trigger: "opening".into(),
+            title: "开局战绩".into(),
             key: "opening:42".into(),
-            card: Some(PushCard {
+            page: Some(Page {
                 title: "开局战绩".into(),
                 uri: "ui://kotone/lol/match".into(),
                 params: Value::Null,
@@ -249,30 +158,38 @@ mod tests {
             }),
             summary: "开局战绩（海斗）。对面寒冰近 20 局 6 胜 14 负、场均死 13 次。".into(),
             tell_her: true,
-            ..Push::default()
+            ..Post::default()
         }
     }
 
-    /// ADR 066 第 1 期：带卡片的推送记录带卡片的一句摘要（悬浮窗、游戏里显示它）；没有就不写。只改摘要也算变了（指纹变了：
-    /// 同一个 key 再推一次会原地更新，悬浮窗里的摘要不会过时）。
+    fn record(post: &Post) -> Value {
+        post.record("lol", "英雄联盟")
+    }
+
+    /// 给她的那句（说是“英雄联盟 · 开局战绩”放的）。
+    fn note(summary: &str, at_ms: u64) -> Message {
+        card_note("英雄联盟 · 开局战绩", "英雄联盟 · 开局战绩", summary, at_ms)
+    }
+
+    /// ADR 066 第 1 期：带页面的卡片记录带卡片的一句摘要（悬浮窗、游戏里显示它）；没有就不写。只改摘要也算变了（指纹变了：
+    /// 同一个 key 再放一次会原地更新，悬浮窗里的摘要不会过时）。
     #[test]
     fn the_record_carries_the_summary_and_a_new_summary_changes_the_hash() {
-        let spec = spec("opening", &[PushForm::Card]);
-        let with = record("lol", "英雄联盟", &spec, &opening(), "");
+        let with = record(&opening());
         assert_eq!(
             with["summary"],
             "开局战绩（海斗）。对面寒冰近 20 局 6 胜 14 负、场均死 13 次。"
         );
         let mut other = opening();
         other.summary = "  换了一句  ".into();
-        let changed = record("lol", "英雄联盟", &spec, &other, "");
+        let changed = record(&other);
         assert_eq!(changed["summary"], "换了一句");
         assert_ne!(content_hash(&with), content_hash(&changed));
         let mut same = opening();
         same.summary = format!("  {}  ", opening().summary);
         assert_eq!(
             content_hash(&with),
-            content_hash(&record("lol", "英雄联盟", &spec, &same, "")),
+            content_hash(&record(&same)),
             "前后的空白不算"
         );
         // 同一个 key 只改了摘要：原地更新，不是“没变”
@@ -280,8 +197,6 @@ mod tests {
             conversation: "c-1".into(),
             at_ms: 1,
             hash: content_hash(&with),
-            voice: Vec::new(),
-            said: String::new(),
             legacy: false,
         };
         assert!(matches!(
@@ -289,29 +204,18 @@ mod tests {
             Decision::Update(_)
         ));
         other.summary = "  ".into();
-        assert!(record("lol", "英雄联盟", &spec, &other, "")
-            .get("summary")
-            .is_none());
-        // 没有卡片（只有一行）的：不写摘要，记录和以前一样
+        assert!(record(&other).get("summary").is_none());
+        // 没有页面（只有一行）的：不写摘要，记录和以前一样
         let mut line_only = opening();
-        line_only.card = None;
-        assert!(record("lol", "英雄联盟", &spec, &line_only, "")
-            .get("summary")
-            .is_none());
+        line_only.page = None;
+        assert!(record(&line_only).get("summary").is_none());
     }
 
-    /// 新推一条：推送那条 + 给她的那句（有 note 才有）。
-    fn posted(push: &Push, at_ms: u64) -> Vec<Message> {
-        let record = record(
-            "lol",
-            "英雄联盟",
-            &spec("opening", &[PushForm::Card]),
-            push,
-            "",
-        );
-        let mut out = vec![notice("英雄联盟", record, at_ms)];
-        if let Some(summary) = push.for_her() {
-            out.push(note_message("英雄联盟", "开局战绩", summary, false, at_ms));
+    /// 新放一张：卡片那条 + 给她的那句（带 tell_her 才有）。
+    fn posted(post: &Post, at_ms: u64) -> Vec<Message> {
+        let mut out = vec![notice("英雄联盟", record(post), at_ms)];
+        if let Some(summary) = post.for_her() {
+            out.push(note(summary, at_ms));
         }
         out
     }
@@ -364,7 +268,7 @@ mod tests {
             .collect()
     }
 
-    /// 推送本身一次模型都不调；下一轮（玩家开口）时那句话在模型看到的历史里，卡片的数据不在。
+    /// 放卡片本身一次模型都不调；下一轮（玩家开口）时那句话在模型看到的历史里，卡片的数据不在。
     #[tokio::test]
     async fn posting_calls_no_model_and_the_next_turn_sees_the_note() {
         let model = Counting::default();
@@ -376,19 +280,19 @@ mod tests {
         assert_eq!(
             model.requests.lock().unwrap().len(),
             1,
-            "推送不调用模型（不花钱）"
+            "放卡片不调用模型（不花钱）"
         );
 
         player_turn(&model, &mut history, "对面谁最菜").await;
         let requests = model.requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
         let seen = &requests[1].messages;
-        // 模型看到：之前的一问一答、推送的那句（按数据附上）、玩家这句；看不到推送本身（Notice）和页面数据
+        // 模型看到：之前的一问一答、给她的那句（按数据附上）、玩家这句；看不到卡片本身（Notice）和页面数据
         assert!(seen.iter().all(|m| !matches!(m, Message::Notice { .. })));
         let note = seen
             .iter()
             .find(|m| matches!(m, Message::User { source, .. } if source == SOURCE))
-            .expect("推送的那句话在历史里");
+            .expect("给她的那句在历史里");
         let Message::User {
             text, attachments, ..
         } = note
@@ -418,15 +322,15 @@ mod tests {
         assert!(after.len() > before.len());
         assert_eq!(&after[..before.len()], &before[..], "前缀一个字节都不变");
         let rest = after[before.len()..].join("\n");
-        let note = rest.find("开局战绩").expect("推送的那句话");
+        let note = rest.find("开局战绩").expect("给她的那句");
         let player = rest.find("对面谁最菜").expect("玩家这句");
-        assert!(note < player, "推送的那句话在玩家这句前面：{rest}");
+        assert!(note < player, "给她的那句在玩家这句前面：{rest}");
         // 系统提示（第一条）也没变
         assert!(after[0].contains("你是琴音"));
     }
 
     /// ADR 043 D5：原地更新卡片（改 Notice 的 push）以后，发给模型的请求体前面的每一条逐字节不变；更新带的那句话
-    /// 追加在末尾。没带 note 的更新，模型那边一个字节都不多。
+    /// 追加在末尾。没带 tell_her 的更新，模型那边一个字节都不多。
     #[tokio::test]
     async fn an_in_place_update_keeps_the_model_prefix_byte_identical() {
         let model = Counting::default();
@@ -437,47 +341,33 @@ mod tests {
         let before = deepseek_messages(&history);
         let position = history
             .iter()
-            .position(|m| push_id(m).as_deref() == Some("lol:opening:42"))
+            .position(|m| card_id(m).as_deref() == Some("lol:opening:42"))
             .unwrap();
         let length = history.len();
 
-        // 同一个 key、内容变了，没带 note：原地改
+        // 同一个 key、内容变了，没带 tell_her：原地改
         let mut changed = opening();
-        changed.card.as_mut().unwrap().data =
+        changed.page.as_mut().unwrap().data =
             json!({"players": [{"name": "晚安玛卡巴卡", "games": 20, "wins": 7}]});
         changed.tell_her = false;
-        let record = record(
-            "lol",
-            "英雄联盟",
-            &spec("opening", &[PushForm::Card]),
-            &changed,
-            "",
-        );
-        let updated = notice("英雄联盟", record, 1_000);
+        let updated = notice("英雄联盟", record(&changed), 1_000);
         apply_replace(&mut history, &updated);
         assert_eq!(history.len(), length, "原地改，不多一条");
         assert_eq!(history[position], updated, "位置不动");
         assert_eq!(
             deepseek_messages(&history),
             before,
-            "没带 note 的更新：发给模型的一个字节都不变"
+            "没带 tell_her 的更新：发给模型的一个字节都不变"
         );
 
-        // 再更新一次，带 note：追加一条给模型的，前面的不变
-        changed = changed.telling_her("选人结束：对面换了打野。");
-        history.push(note_message(
-            "英雄联盟",
-            "开局战绩",
-            &changed.summary,
-            true,
-            2_000,
-        ));
+        // 再更新一次，带 tell_her：追加一条给她的，前面的不变
+        history.push(note("选人结束：对面换了打野。", 2_000));
         player_turn(&model, &mut history, "那现在呢").await;
         let after = deepseek_messages(&history);
         assert_eq!(&after[..before.len()], &before[..], "前缀一个字节都不变");
         let rest = after[before.len()..].join("\n");
         assert!(
-            rest.contains("更新了推送") && rest.contains("对面换了打野"),
+            rest.contains("放了一张卡片") && rest.contains("对面换了打野"),
             "{rest}"
         );
         assert!(
@@ -487,44 +377,28 @@ mod tests {
         );
     }
 
-    /// 一条推送（开局战绩的样子），换了 key 和卡片数据；没有 note。
-    fn variant(key: &str, data: Value) -> Push {
-        let mut push = opening();
-        push.key = key.into();
-        push.card.as_mut().unwrap().data = data;
-        push.tell_her = false;
-        push
+    /// 一张卡片（开局战绩的样子），换了 key 和页面数据；不告诉她。
+    fn variant(key: &str, data: Value) -> Post {
+        let mut post = opening();
+        post.key = key.into();
+        post.page.as_mut().unwrap().data = data;
+        post.tell_her = false;
+        post
     }
 
-    fn notice_of(push: &Push, at_ms: u64) -> Message {
-        notice(
-            "英雄联盟",
-            record(
-                "lol",
-                "英雄联盟",
-                &spec("opening", &[PushForm::Card]),
-                push,
-                "",
-            ),
-            at_ms,
-        )
+    fn notice_of(post: &Post, at_ms: u64) -> Message {
+        notice("英雄联盟", record(post), at_ms)
     }
 
     /// D5 修订：带 alert 的更新挪到最后——原来那条和跟着它的那句从原处拿掉，新的接在末尾，同一个标识只有一条；这次没带
     /// 那句就把原来那句挪过来（时间换成新的），带了就换成这次的（一组只留一句）；原地更新时单独追加的那句不算跟着它，
     /// 留在原处；找不到原来那条也照样接上。
     #[test]
-    fn an_alert_update_moves_the_push_to_the_end_with_its_note() {
+    fn an_alert_update_moves_the_card_to_the_end_with_its_note() {
         let mut history = vec![Message::user("在吗")];
         history.extend(posted(&opening(), 1_000));
-        // 原地更新时单独追加的一句（时间和推送那条不一样）、别的推送、玩家后来说的
-        history.push(note_message(
-            "英雄联盟",
-            "开局战绩",
-            "选人结束",
-            true,
-            1_600,
-        ));
+        // 原地更新时单独追加的一句（时间和卡片那条不一样）、别的卡片、玩家后来说的
+        history.push(note("选人结束", 1_600));
         history.push(notice_of(&variant("summary:42", json!({})), 1_700));
         history.push(Message::user("对面谁最菜"));
 
@@ -534,7 +408,7 @@ mod tests {
         assert_eq!(
             history
                 .iter()
-                .filter(|m| push_id(*m).as_deref() == Some("lol:opening:42"))
+                .filter(|m| card_id(*m).as_deref() == Some("lol:opening:42"))
                 .count(),
             1,
             "只有一条"
@@ -544,23 +418,28 @@ mod tests {
             text,
             source,
             at_ms,
+            attachments,
             ..
         } = &history[5]
         else {
             panic!("跟着它的那句挪过来了")
         };
         assert_eq!((source.as_str(), *at_ms), (SOURCE, 2_000), "时间换成新的");
-        assert!(text.contains("发来一条推送「开局战绩」"), "{text}");
+        assert!(text.contains("放了一张卡片"), "{text}");
+        assert!(
+            matches!(&attachments[..], [Attachment::Data { text, .. }] if text.contains("寒冰")),
+            "是原来跟着它的那句"
+        );
         assert!(
             matches!(&history[1], Message::User { at_ms: 1_600, .. }),
             "原地更新时单独追加的那句留在原处"
         );
-        assert_eq!(push_id(&history[2]).as_deref(), Some("lol:summary:42"));
+        assert_eq!(card_id(&history[2]).as_deref(), Some("lol:summary:42"));
 
         // 再挪一次，这次带了那句：换成这次的，原来那句不要了
         let again = [
             notice_of(&variant("opening:42", json!({"wins": 8})), 3_000),
-            note_message("英雄联盟", "开局战绩", "第二次阵亡", true, 3_000),
+            note("第二次阵亡", 3_000),
         ];
         assert!(apply_move(&mut history, &again));
         assert_eq!(history.len(), 6);
@@ -572,7 +451,7 @@ mod tests {
         assert_eq!(&empty[1..], &again[..]);
     }
 
-    /// D5 修订：挪动没带 note 的推送（阵亡时对面的装备），发给模型的一个字节都不变；带 note 的挪了，她下一轮看到的是
+    /// D5 修订：挪动不告诉她的卡片（阵亡时对面的装备），发给模型的一个字节都不变；告诉她的挪了，她下一轮看到的是
     /// 最新的那句、在最后、只有一句。
     #[tokio::test]
     async fn a_move_keeps_the_model_prefix_and_she_sees_the_latest_note_last() {
@@ -591,17 +470,15 @@ mod tests {
         assert_eq!(
             deepseek_messages(&history),
             before,
-            "没带 note 的挪动：发给模型的一个字节都不变"
+            "不告诉她的挪动：发给模型的一个字节都不变"
         );
 
-        // 带 note 的（开局战绩）挪了：原来那句跟着拿掉，换成这次的
+        // 告诉她的（开局战绩）挪了：原来那句跟着拿掉，换成这次的
         history.extend(posted(&opening(), 3_000));
         player_turn(&model, &mut history, "开局怎么样").await;
-        let mut changed = variant("opening:42", json!({"wins": 7}));
-        changed = changed.telling_her("对面换了打野。");
         let unit = [
-            notice_of(&changed, 4_000),
-            note_message("英雄联盟", "开局战绩", &changed.summary, true, 4_000),
+            notice_of(&variant("opening:42", json!({"wins": 7})), 4_000),
+            note("对面换了打野。", 4_000),
         ];
         apply_move(&mut history, &unit);
         player_turn(&model, &mut history, "那现在呢").await;
@@ -611,7 +488,7 @@ mod tests {
             .iter()
             .filter(|m| matches!(m, Message::User { source, .. } if source == SOURCE))
             .count();
-        assert_eq!(notes, 1, "同一条推送给她的那句只有一句");
+        assert_eq!(notes, 1, "同一张卡片给她的那句只有一句");
         assert!(
             matches!(&seen[seen.len() - 2], Message::User { source, .. } if source == SOURCE),
             "最新的那句在最后（玩家这句前面）"
@@ -622,18 +499,11 @@ mod tests {
 
     /// Kotone 重启以后：从对话里找到上一次那条，带 alert 的照样挪到最后；再重启一次，认得挪过的那条（时间是挪的那一刻）。
     #[test]
-    fn after_a_restart_an_alert_update_still_moves_the_push() {
+    fn after_a_restart_an_alert_update_still_moves_the_card() {
         let mut history = posted(&opening(), 1_000);
         history.push(Message::user("后来的"));
         let found = Record::of("c-1", find(&history, "lol:opening:42").unwrap()).unwrap();
-        let changed = variant("opening:42", json!({"wins": 7}));
-        let rec = record(
-            "lol",
-            "英雄联盟",
-            &spec("opening", &[PushForm::Card]),
-            &changed,
-            "",
-        );
+        let rec = record(&variant("opening:42", json!({"wins": 7})));
         let Decision::Move(previous) = decide(Some(found), content_hash(&rec), true) else {
             panic!("要挪到最后")
         };
@@ -646,7 +516,7 @@ mod tests {
         assert_eq!(again.at_ms, 2_000);
     }
 
-    /// 带 alert 的更新来的时候记不了（那段对话在跑）：排着。还没记进对话的新推送从它那一组里拿掉、排到最后（照旧追加，
+    /// 带 alert 的更新来的时候记不了（那段对话在跑）：排着。还没记进对话的新卡片从它那一组里拿掉、排到最后（照旧追加，
     /// 跟着它的那句换过来）；排着的原地更新换成挪动；再挪一次只留最新的；不带 alert 的更新照旧换掉排着的那条；存盘读回来
     /// 照样是挪动；这一轮结束照排着的挪。
     #[test]
@@ -662,7 +532,7 @@ mod tests {
         desk.hold_move("c-1", vec![x2.clone()]);
         assert_eq!(desk.held().len(), 2, "原来那一组空了就不要了");
         assert_eq!(
-            push_id(&desk.held()[0].messages[0]).as_deref(),
+            card_id(&desk.held()[0].messages[0]).as_deref(),
             Some("lol:summary:42")
         );
         let last = &desk.held()[1];
@@ -684,7 +554,7 @@ mod tests {
         assert_eq!(desk.held()[0].messages, std::slice::from_ref(&d2));
         let d3 = [
             notice_of(&variant("death:42", json!({"deaths": 3})), 4_000),
-            note_message("英雄联盟", "开局战绩", "第三次", true, 4_000),
+            note("第三次", 4_000),
         ];
         desk.hold_move("c-1", d3.to_vec());
         assert_eq!(desk.held().len(), 1);
@@ -720,18 +590,18 @@ mod tests {
 
     /// 她不空时排着：对话里先没有；这一轮结束后取出来，接在她这一轮的回答后面。
     #[tokio::test]
-    async fn while_busy_the_push_waits_until_the_turn_ends() {
+    async fn while_busy_the_card_waits_until_the_turn_ends() {
         let model = Counting::default();
         let mut history = Vec::new();
         let mut desk = Desk::default();
         desk.hold("c-1", posted(&opening(), 1_000));
         assert!(desk.has_held());
-        assert_eq!(desk.held_cards("c-1").len(), 1, "推送照样给界面显示");
+        assert_eq!(desk.held_cards("c-1").len(), 1, "卡片照样给界面显示");
         assert!(desk.held_cards("c-2").is_empty());
         player_turn(&model, &mut history, "在吗").await;
         assert!(
-            history.iter().all(|m| push_of(m).is_none()),
-            "这一轮里没有插进推送"
+            history.iter().all(|m| record_of(m).is_none()),
+            "这一轮里没有插进卡片"
         );
         let held = desk.take();
         assert_eq!(held.len(), 1);
@@ -739,40 +609,32 @@ mod tests {
         let answered = history.len();
         history.extend(held[0].messages.clone());
         assert!(matches!(history[answered - 1], Message::Assistant { .. }));
-        assert!(push_of(&history[answered]).is_some());
+        assert!(record_of(&history[answered]).is_some());
         assert!(matches!(&history[answered + 1], Message::User { source, .. } if source == SOURCE));
         assert_eq!(
             model.requests.lock().unwrap().len(),
             1,
-            "没有为推送多叫一次模型"
+            "没有为卡片多叫一次模型"
         );
     }
 
-    /// 同一个 key：内容一样什么都不做，变了更新上一次那条（带 alert 的挪到最后）；不同插件、不同 key 是新的；旧的自动卡片
+    /// 同一个 key：内容一样什么都不做，变了更新上一次那条（带 alert 的挪到最后）；不同来源、不同 key 是新的；旧的自动卡片
     /// 当作发过。
     #[test]
     fn the_same_key_again_is_an_update_or_nothing() {
-        let first = record(
-            "lol",
-            "英雄联盟",
-            &spec("opening", &[PushForm::Card]),
-            &opening(),
-            "",
-        );
+        let first = record(&opening());
         let hash = content_hash(&first);
         assert_eq!(decide(None, hash, false), Decision::Post);
         assert_eq!(
             decide(None, hash, true),
             Decision::Post,
-            "第一次推不管 alert"
+            "第一次放不管 alert"
         );
         let mut desk = Desk::default();
         let rec = Record {
             conversation: "c-1".into(),
             at_ms: 1_000,
             hash,
-            voice: Vec::new(),
-            said: String::new(),
             legacy: false,
         };
         desk.remember(id("lol", "opening:42"), rec.clone());
@@ -791,26 +653,15 @@ mod tests {
             Decision::Unchanged,
             "内容一样：带 alert 也什么都不做（不挪、不弹）"
         );
-        // 插件名、这次说的哪句、更新时间不算内容
-        let mut renamed = record(
-            "lol",
-            "LoL",
-            &spec("opening", &[PushForm::Card]),
-            &opening(),
-            "x",
-        );
+        // 来源名、以前推送说的哪句、更新时间不算内容
+        let mut renamed = opening().record("lol", "LoL");
+        renamed["said"] = json!("x");
         renamed["updatedAtMs"] = json!(5);
         assert_eq!(content_hash(&renamed), hash);
         // 页面数据变了：更新
         let mut changed = opening();
-        changed.card.as_mut().unwrap().data = json!({"players": []});
-        let changed = record(
-            "lol",
-            "英雄联盟",
-            &spec("opening", &[PushForm::Card]),
-            &changed,
-            "",
-        );
+        changed.page.as_mut().unwrap().data = json!({"players": []});
+        let changed = record(&changed);
         assert_eq!(
             decide(
                 desk.record("lol:opening:42").cloned(),
@@ -819,7 +670,7 @@ mod tests {
             ),
             Decision::Update(rec.clone())
         );
-        // 带 alert（插件要提醒玩家）：挪到最后
+        // 带 alert（要提醒玩家）：挪到最后
         assert_eq!(
             decide(
                 desk.record("lol:opening:42").cloned(),
@@ -851,15 +702,15 @@ mod tests {
         assert!(desk.record("lol:k5").is_none());
     }
 
-    /// Kotone 重启（内存里的记录空了）：去对话里找——新的推送、旧的自动卡片都认得；下一局、别的插件不算。
+    /// Kotone 重启（内存里的记录空了）：去对话里找——新的卡片、旧的自动卡片都认得；下一局、别的来源不算。
     #[test]
-    fn after_a_restart_the_conversation_tells_what_was_pushed() {
+    fn after_a_restart_the_conversation_tells_what_was_posted() {
         let history = posted(&opening(), 1_000);
         let found = find(&history, "lol:opening:42").expect("对话里有这一条");
         let rec = Record::of("c-1", found).unwrap();
         assert_eq!(rec.at_ms, 1_000);
         assert!(!rec.legacy);
-        assert_eq!(rec.hash, content_hash(push_of(found).unwrap()));
+        assert_eq!(rec.hash, content_hash(record_of(found).unwrap()));
         assert!(find(&history, "lol:opening:43").is_none(), "下一局照发");
         assert!(find(&history, "other:opening:42").is_none());
         assert!(find(&[Message::user("opening:42")], "lol:opening:42").is_none());
@@ -877,32 +728,26 @@ mod tests {
             push: None,
         };
         let old: Message = serde_json::from_value(serde_json::to_value(&legacy).unwrap()).unwrap();
-        assert_eq!(push_id(&old).as_deref(), Some("lol:opening:42"));
+        assert_eq!(card_id(&old).as_deref(), Some("lol:opening:42"));
         assert!(Record::of("c-1", &old).unwrap().legacy);
+        assert!(legacy_card_of(&old).is_some() && record_of(&old).is_none());
         // rc.9 的存盘格式（没有 push 字段）读得进来
         let rc9: Message = serde_json::from_str(
             r#"{"role":"notice","text":"英雄联盟 发来一张卡片：开局战绩","atMs":7,"card":{"plugin":"lol","key":"opening:42"}}"#,
         )
         .unwrap();
-        assert_eq!(push_id(&rc9).as_deref(), Some("lol:opening:42"));
+        assert_eq!(card_id(&rc9).as_deref(), Some("lol:opening:42"));
     }
 
-    /// 还排着的推送更新了：直接换掉排着的那条（最新的为准）；已经记进对话、那段对话在跑：排一个“原地更新”，
+    /// 还排着的卡片更新了：直接换掉排着的那条（最新的为准）；已经记进对话、那段对话在跑：排一个“原地更新”，
     /// 同一条只留最新的；界面重新读对话时这些都拿得到。
     #[test]
     fn updates_replace_what_is_held() {
         let mut desk = Desk::default();
         desk.hold("c-1", posted(&opening(), 1_000));
         let mut changed = opening();
-        changed.card.as_mut().unwrap().data = json!({"players": []});
-        let rec = record(
-            "lol",
-            "英雄联盟",
-            &spec("opening", &[PushForm::Card]),
-            &changed,
-            "",
-        );
-        let updated = notice("英雄联盟", rec, 1_000);
+        changed.page.as_mut().unwrap().data = json!({"players": []});
+        let updated = notice("英雄联盟", record(&changed), 1_000);
         assert!(desk.update_held(&updated), "排着的那条直接换掉");
         assert_eq!(desk.held().len(), 1);
         assert_eq!(desk.held()[0].messages[0], updated);
@@ -912,31 +757,11 @@ mod tests {
         // 另一条已经记进对话，那段对话在跑：排一个原地更新
         let mut summary = opening();
         summary.key = "summary:42".into();
-        let s1 = notice(
-            "英雄联盟",
-            record(
-                "lol",
-                "英雄联盟",
-                &spec("opening", &[PushForm::Card]),
-                &summary,
-                "",
-            ),
-            2_000,
-        );
+        let s1 = notice("英雄联盟", record(&summary), 2_000);
         assert!(!desk.update_held(&s1), "没排着");
         desk.hold_replace("c-1", s1);
-        summary.card.as_mut().unwrap().title = "这局总结".into();
-        let s2 = notice(
-            "英雄联盟",
-            record(
-                "lol",
-                "英雄联盟",
-                &spec("opening", &[PushForm::Card]),
-                &summary,
-                "",
-            ),
-            2_000,
-        );
+        summary.page.as_mut().unwrap().title = "这局总结".into();
+        let s2 = notice("英雄联盟", record(&summary), 2_000);
         desk.hold_replace("c-1", s2.clone());
         assert_eq!(desk.held().len(), 2, "同一条排着的更新只留一个");
         assert!(desk.held()[1].replace);
@@ -970,9 +795,9 @@ mod tests {
         assert!(saved[0].get("moved").is_none(), "moved 只在是的时候写");
     }
 
-    /// 排着的存盘读回来（下次启动接着记），里面的推送记上；新压进来的排在后面。记进对话连着失败几次就放弃。
+    /// 排着的存盘读回来（下次启动接着记），里面的卡片记上；新压进来的排在后面。记进对话连着失败几次就放弃。
     #[test]
-    fn held_pushes_survive_a_restart_and_give_up_after_repeated_failures() {
+    fn held_cards_survive_a_restart_and_give_up_after_repeated_failures() {
         let mut desk = Desk::default();
         desk.hold("c-1", posted(&opening(), 1_000));
         let saved = serde_json::to_string(desk.held()).unwrap();
@@ -984,12 +809,12 @@ mod tests {
         restarted.restore(serde_json::from_str(&saved).unwrap());
         let rec = restarted
             .record("lol:opening:42")
-            .expect("排着的推送记上了");
+            .expect("排着的卡片记上了");
         assert_eq!(rec.conversation, "c-1");
         let held = restarted.take();
         let keys: Vec<&str> = held
             .iter()
-            .map(|h| push_of(&h.messages[0]).unwrap()["key"].as_str().unwrap())
+            .map(|h| record_of(&h.messages[0]).unwrap()["key"].as_str().unwrap())
             .collect();
         assert_eq!(keys, ["opening:42", "summary:42"], "按来的先后");
 
@@ -1010,72 +835,66 @@ mod tests {
 
     #[test]
     fn records_carry_what_the_ui_and_the_floating_window_need() {
-        let offer = Push {
-            trigger: "augment-pick".into(),
+        // 一行字（三选一那样分几格的）
+        let offer = Post {
+            trigger: "lol.augment-pick".into(),
+            title: "海克斯三选一".into(),
             key: "pick:1".into(),
-            line: Some(PushLine {
+            line: Some(Line {
                 cells: vec![
-                    PushCell {
+                    Cell {
                         text: "首选".into(),
-                        tone: Some(PushTone::Good),
+                        tone: Some(Tone::Good),
                     },
-                    PushCell {
+                    Cell {
                         text: "可刷新".into(),
-                        tone: Some(PushTone::Bad),
+                        tone: Some(Tone::Bad),
                     },
                 ],
             }),
-            voice: vec!["左边那个".into(), "选左边".into()],
-            ..Push::default()
-        };
-        let pick_spec = spec("augment-pick", &[PushForm::Line, PushForm::Voice]);
-        let rec = record("lol", "英雄联盟", &pick_spec, &offer, pick(&offer.voice, 1));
-        assert_eq!(rec["trigger"], "augment-pick");
+            ..Post::default()
+        }
+        .shaped();
+        let rec = record(&offer);
+        assert_eq!(rec["trigger"], "lol.augment-pick");
         assert_eq!(rec["title"], "海克斯三选一");
         assert_eq!(rec["line"]["cells"][0]["tone"], "good");
-        assert_eq!(rec["voice"][1], "选左边");
-        assert_eq!(rec["said"], "选左边");
-        assert!(rec.get("card").is_none());
+        assert!(rec.get("card").is_none() && rec.get("voice").is_none());
         assert_eq!(shown_title(&rec), "海克斯三选一");
         let m = notice("英雄联盟", rec, 5);
         let Message::Notice { text, .. } = &m else {
             unreachable!()
         };
-        assert_eq!(text, "英雄联盟 推送：海克斯三选一");
-        assert_eq!(push_id(&m).as_deref(), Some("lol:pick:1"));
-        // 轮着用
-        assert_eq!(pick(&offer.voice, 0), "左边那个");
-        assert_eq!(pick(&offer.voice, 3), "选左边");
-        assert_eq!(pick(&[], 3), "");
+        assert_eq!(text, "英雄联盟 推送：海克斯三选一", "存盘的 text 照以前");
+        assert_eq!(card_id(&m).as_deref(), Some("lol:pick:1"));
+        // 以前推送写的一行 + 语音（旧对话里有）：照样认得，说法算进内容
+        let old = json!({"plugin": "lol", "pluginName": "英雄联盟", "trigger": "augment-pick", "title": "海克斯三选一",
+            "key": "pick:1", "line": {"cells": [{"text": "首选", "tone": "good"}]}, "voice": ["左边那个", "选左边"], "said": "选左边"});
+        let mut other_voice = old.clone();
+        other_voice["voice"] = json!(["右边那个"]);
+        assert_ne!(content_hash(&old), content_hash(&other_voice));
+        let old_line: Line = serde_json::from_value(old["line"].clone()).unwrap();
+        assert_eq!(old_line.cells[0].tone, Some(Tone::Good));
 
         // 卡片：和工具结果的 display 同一个形状；给她的那句截到 160 字
-        let card = Push {
-            card: Some(PushCard {
+        let card = Post {
+            page: Some(Page {
                 params: json!({"gameId": 42}),
-                ..opening().card.unwrap()
+                ..opening().page.unwrap()
             }),
             ..opening()
         };
-        let rec = record(
-            "lol",
-            "英雄联盟",
-            &spec("opening", &[PushForm::Card]),
-            &card,
-            "",
-        );
+        let rec = record(&card);
         assert_eq!(rec["card"]["ui"]["uri"], "ui://kotone/lol/match");
         assert_eq!(rec["card"]["ui"]["params"]["gameId"], 42);
         assert_eq!(rec["card"]["structuredContent"]["players"][0]["wins"], 6);
         assert!(rec.get("line").is_none() && rec.get("voice").is_none());
-        let Message::User { attachments, .. } =
-            note_message("英雄联盟", "开局战绩", &"长".repeat(400), false, 5)
-        else {
-            unreachable!()
-        };
-        let Attachment::Data { text, .. } = &attachments[0] else {
-            unreachable!()
-        };
-        assert_eq!(text.chars().count(), Push::SUMMARY_MAX);
+        let long = Post {
+            summary: "长".repeat(400),
+            ..opening()
+        }
+        .shaped();
+        assert_eq!(long.for_her().unwrap().chars().count(), Post::SUMMARY_MAX);
         // 存盘格式：旧版本读得懂（Notice 多一个字段，User 是普通的用户消息）
         let m = notice("英雄联盟", rec, 5);
         let json = serde_json::to_value(&m).unwrap();
@@ -1083,5 +902,103 @@ mod tests {
         assert!(json["push"].is_object() && json.get("card").is_none());
         let back: Message = serde_json::from_value(json).unwrap();
         assert_eq!(back, m);
+    }
+
+    /// 第 9b 期（ADR 068 收尾删推送）：存盘格式一个字节都不变。夹具是改之前的代码（插件推送那一套，
+    /// 2026-12-05 当场生成）写出来的一段对话：插件推送的卡片（带摘要、给她的那句）、带语音的一行、rc.9 的自动卡片、自动化的
+    /// 一行、插件带的自动化的页面卡片（更新过）、配置改动的回执（撤销过）。读进来再写出去逐字节一样；现在的代码照同样的内容
+    /// 写出来的卡片那条（`Post::record` + 宿主加的 `receipt` / `updatedAtMs`）和夹具里的也逐字节一样。
+    #[test]
+    fn old_conversations_round_trip_byte_for_byte() {
+        use kotone_ai::agent::store::Conversation;
+        let fixture = include_str!("../tests/fixtures/conversation-with-cards.json").trim_end();
+        let conversation: Conversation = serde_json::from_str(fixture).unwrap();
+        assert_eq!(serde_json::to_string(&conversation).unwrap(), fixture);
+        let messages = &conversation.messages;
+        assert_eq!(messages.len(), 10);
+        let stored = |i: usize| serde_json::to_string(&messages[i]).unwrap();
+
+        // 插件推送那样的页面卡片（现在只有自带的自动化放，卡片那条一样）
+        let opening = Post {
+            trigger: "opening".into(),
+            title: "开局战绩".into(),
+            key: "opening:42".into(),
+            page: Some(Page {
+                title: "开局战绩".into(),
+                uri: "ui://kotone/lol/match".into(),
+                params: json!({"gameId": 42}),
+                data: json!({"players": [{"name": "晚安玛卡巴卡", "games": 20, "wins": 6}]}),
+            }),
+            summary: "开局战绩（海斗）。对面寒冰近 20 局 6 胜 14 负。".into(),
+            tell_her: true,
+            ..Post::default()
+        }
+        .shaped();
+        let now = notice("英雄联盟", opening.record("lol", "英雄联盟"), 2_000);
+        assert_eq!(serde_json::to_string(&now).unwrap(), stored(2));
+        assert_eq!(
+            Record::of("c-old", &messages[2]).unwrap().hash,
+            content_hash(record_of(&now).unwrap())
+        );
+        // 以前推送的一行 + 语音：读得回来，认得是哪一张
+        assert_eq!(record_of(&messages[4]).unwrap()["said"], "中间那个");
+        assert!(std::ptr::eq(
+            find(messages, "lol:pick:1").unwrap(),
+            &messages[4]
+        ));
+        // rc.9 的自动卡片
+        assert!(Record::of("c-old", &messages[5]).unwrap().legacy);
+        // 自动化的一行
+        let line = Post {
+            trigger: "a-1".into(),
+            title: "提醒买眼".into(),
+            key: "run-7-2".into(),
+            line: Some(Line::sentence("记得买真眼")),
+            summary: "记得买真眼".into(),
+            tell_her: true,
+            ..Post::default()
+        }
+        .shaped();
+        let now = notice(
+            "自动化 · 提醒买眼",
+            line.record("automation", "自动化 · 提醒买眼"),
+            4_000,
+        );
+        assert_eq!(serde_json::to_string(&now).unwrap(), stored(6));
+        // 插件带的自动化放的页面卡片（带页面的不写一行字），更新过
+        let page = Post {
+            trigger: "lol.enemy-build".into(),
+            title: "我阵亡时看对面装备".into(),
+            key: "lol.enemy-build:death:42".into(),
+            page: Some(Page {
+                title: "我阵亡时看对面装备".into(),
+                uri: "ui://lol/enemy-build".into(),
+                params: Value::Null,
+                data: json!({"kind": "enemy-build", "key": "death:42"}),
+            }),
+            summary: "对面亚索出了无尽".into(),
+            ..Post::default()
+        }
+        .shaped();
+        let mut rec = page.record("lol", "英雄联盟 · 我阵亡时看对面装备");
+        rec["updatedAtMs"] = json!(5_500);
+        let now = notice("英雄联盟 · 我阵亡时看对面装备", rec, 5_000);
+        assert_eq!(serde_json::to_string(&now).unwrap(), stored(7));
+        // 配置改动的回执（撤销过）
+        let receipt = Post {
+            trigger: "config".into(),
+            title: "设置改动".into(),
+            key: "cfg-1".into(),
+            line: Some(Line::sentence(
+                "已撤销：把低紧急度提醒合并等待 300 → 800 毫秒",
+            )),
+            ..Post::default()
+        }
+        .shaped();
+        let mut rec = receipt.record("config", "设置改动");
+        rec["receipt"] = record_of(&messages[8]).unwrap()["receipt"].clone();
+        rec["updatedAtMs"] = json!(6_500);
+        let now = notice("设置改动", rec, 6_000);
+        assert_eq!(serde_json::to_string(&now).unwrap(), stored(8));
     }
 }

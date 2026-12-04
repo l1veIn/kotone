@@ -123,8 +123,8 @@ export const lolManifest: PluginManifest = {
     body: (lolZh as Record<string, string>)[`plugin_lol_notice_${id.replace(/-/g, "_")}_body`],
     links,
   })),
-  // 内置推送（ADR 043 D4）第 4 步 8b 删光了：对局中的六条（8b-1）、卡片那五条（8b-2）都成了自带的自动化（plugins/lol/automations/*.luau）
-  pushes: [],
+  // 内置推送（ADR 043 D4）第 4 步 8b 删光了：对局中的六条（8b-1）、卡片那五条（8b-2）都成了自带的自动化（plugins/lol/automations/*.luau）；
+  // 清单的 `pushes` 第 9b 期删了
   // 游戏中心的事（plugin.toml 的 [[events]]）：名字用插件的文案；都要“读客户端数据”；带 team 的能选哪一边
   events: ([
     ["first_blood", true], ["dragon_kill", true], ["herald_kill", true], ["baron_kill", true], ["turret_killed", true],

@@ -220,7 +220,9 @@ test("the bundled champ-select card follows a reroll (same key, a new rev: the p
 test("an old pushed opening card in an old conversation still shows its own data, without asking lol.card", async ({ page }) => {
   await open(page, [], true);
   const card = pushAt(page, "opening:9000000");
-  await expect(card.getByTestId("push-from")).toContainText("英雄联盟 推送");
+  await expect(card.getByTestId("push-from-name")).toHaveText("英雄联盟");
+  // 第 9b 期（ADR 068 收尾删推送）：来源那一行不再写“推送”
+  await expect(card.getByTestId("push-from")).not.toContainText("推送");
   await card.scrollIntoViewIfNeeded();
   // 8d-2b 起旧地址照插件的 OLD_PAGES 改成现在的
   await expect(card.getByTestId("plugin-card")).toHaveAttribute("data-uri", "ui://lol/match");

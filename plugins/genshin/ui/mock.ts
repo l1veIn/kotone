@@ -63,7 +63,6 @@ export const genshinManifest: PluginManifest = {
     links: ["https://github.com/babalae/better-genshin-impact", "https://www.gnu.org/licenses/gpl-3.0.html"],
   }],
   // 以前的推送“BetterGI 的运行”成了这几件事和自带的自动化“BetterGI 任务进度”（ADR 068“推送怎么拆”）
-  pushes: [],
   events: [
     { type: "genshin.run_started", label: "BetterGI 开始跑了", needs: ["bettergi"], data: { kind: "kind", name: "name", byKotone: "byKotone", run: "run" } },
     { type: "genshin.run_updated", label: "BetterGI 的进度变了", needs: ["bettergi"], data: { kind: "kind", name: "name", status: "status", note: "note", run: "run" } },

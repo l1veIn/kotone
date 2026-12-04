@@ -1,6 +1,6 @@
 //! 她正忙时插进来、要进聊天的东西怎么排——只写在这里（共享资源评估第二节第 9 条、第四节“聊天流”：排队，不丢）。
 //!
-//! 谁用：插件的推送和自动化、外部 Agent 的卡片（[`post_push`]、[`post_card`]，ADR 043、ADR 045；原地更新也在这里排）、对局复盘的那一条
+//! 谁用：自动化、外部 Agent、她的后台放的卡片和配置改动的回执（[`post_card`]、[`post_config_receipt`]，ADR 061、ADR 073；原地更新也在这里排）、对局复盘的那一条
 //! （[`post_notice`]，`recap.rs`）、自动化跑完的结果（[`on_run_finished`]）、交回不是当前对话的后台结果（`relay.rs`）、
 //! 程序里的 `ask()` 没交出去时留的那一句（[`ask_from_automation`]）。
 //!
@@ -12,16 +12,16 @@
 //! 3. **其余排队**：每段对话照来的先后排着，存一份在盘上；她空了（每 500 毫秒看一次）照先后记进去。一段对话在跑不挡
 //!    别的对话。一直不空的话 10 分钟后只等那段对话不在跑（这时记进去不会被那一轮盖掉）。Kotone 退出了，下次启动接着记
 //!    （[`resume_held_cards`]）。
-//! 4. 只有真记不进去才放弃（记日志）：那段对话被删了；读写对话连着出错 5 次（`kotone_agent::push::MAX_FAILURES`）。
-//! 5. **推送的原地更新**（ADR 043 D5，[`replace`]）：那段对话不在跑就马上换掉那一条（[`replace_locked`]，不用等她空：
+//! 4. 只有真记不进去才放弃（记日志）：那段对话被删了；读写对话连着出错 5 次（`kotone_core::output::card::MAX_FAILURES`）。
+//! 5. **卡片的原地更新**（ADR 043 D5，[`replace`]）：那段对话不在跑就马上换掉那一条（[`replace_locked`]，不用等她空：
 //!    改的是 Notice，不插进她的话里）；在跑（这一轮跑完会整段存回去，这时写进去的会被盖掉）就排一个“原地更新”
-//!    （同一条只留最新的），这一轮结束和别的排着的一起照先后记；推送还排着没记进对话的，直接换掉排着的那条。
+//!    （同一条只留最新的），这一轮结束和别的排着的一起照先后记；卡片还排着没记进对话的，直接换掉排着的那条。
 //! 6. **带提醒的更新挪到最后**（ADR 043 D5 修订，[`move_to_end`]）：和原地更新同一条规矩——那段对话不在跑、前面也没有
 //!    排着的，马上拿掉原来那条和跟着它的那句、接在末尾（[`move_locked`]）；否则排着，这一轮结束照先后再挪
 //!    （`Desk::hold_move`：这一条已经排着的被这次的换掉，排到最后）。
 //!
 //! 记进对话都经 [`append_locked`] / [`replace_locked`] / [`move_locked`]（和认领主会话同一把锁，不会被正要开始的
-//! 一轮盖掉）。排队用的是推送的那张“桌子”（`kotone_agent::push::Desk`，推送记住的内容也在它上面）；盘上的文件名照旧是
+//! 一轮盖掉）。排队用的是卡片的那张“桌子”（`kotone_core::output::card::Desk`，卡片记住的内容也在它上面）；盘上的文件名照旧是
 //! `agent/auto-cards-held.json`（名字是只有自动卡片时起的；里面就是对话消息，旧版本读得懂）。锁的先后：先“桌子”再
 //! `Inner`，反过来的地方没有。
 //!
@@ -32,7 +32,7 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
-use kotone_agent::push::{self as pushes, Desk, Held};
+use kotone_agent::card_record::{self as records, Desk, Held};
 
 use super::*;
 
@@ -135,7 +135,7 @@ pub(super) fn flush_locked(
                     Some(h) => back.push(h),
                     None => log::log(&format!(
                         "agent: 记进对话 {conversation} 连着失败 {} 次，排着的这一组不记了：{e}",
-                        pushes::MAX_FAILURES
+                        records::MAX_FAILURES
                     )),
                 }
             }
@@ -204,7 +204,7 @@ pub(super) fn move_queued_locked(
 ) -> Posted {
     let held = moved
         .first()
-        .and_then(pushes::push_id)
+        .and_then(records::card_id)
         .is_some_and(|push| desk.is_held(&push));
     // 那段对话前面还排着别的：照来的先后一起排
     let queued = desk.held().iter().any(|h| h.conversation == id);
@@ -409,7 +409,7 @@ fn flush(app: &AppHandle) -> bool {
                         if kept.is_none() {
                             log::log(&format!(
                                 "agent: 记进对话 {conversation} 连着失败 {} 次，排着的这一组不记了：{e}",
-                                pushes::MAX_FAILURES
+                                records::MAX_FAILURES
                             ));
                         }
                         kept
@@ -780,7 +780,7 @@ mod tests {
         let note = |at_ms| Message::User {
             text: "给她的那句".into(),
             attachments: Vec::new(),
-            source: pushes::SOURCE.into(),
+            source: records::SOURCE.into(),
             at_ms,
             context: String::new(),
         };

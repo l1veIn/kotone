@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fileURLToPath } from "node:url";
-import { openPlugin, openSettingsTab } from "./nav";
+import { openSettingsTab } from "./nav";
 import { screenshot } from "./screenshot.cjs";
 
 // 推送（ADR 043 D3–D5；以前叫自动卡片，ADR 039 D3）：用 @tauri-apps/api/mocks 模拟 agent_* 命令和
@@ -151,17 +151,20 @@ const pushAt = (page: Page, key: string) => page.locator(`[data-testid="push-ite
 const turnKeys = (page: Page) => page.getByTestId("agent-turn").evaluateAll((turns) =>
   turns.map((t) => t.querySelector<HTMLElement>('[data-testid="push-item"]')?.dataset.key ?? ""));
 
-test("a pushed card shows in the chat as 英雄联盟 推送, opens in the right sidebar, the note for her stays hidden, and an old auto card still renders", async ({ page }) => {
+test("a pushed card shows in the chat from 英雄联盟 (no 推送 any more), opens in the right sidebar, the note for her stays hidden, and an old auto card still renders", async ({ page }) => {
   await open(page, { legacy: true });
   const card = pushAt(page, KEY);
   await expect(page.getByTestId("push-item")).toHaveCount(2);
-  await expect(card.getByTestId("push-from")).toContainText("英雄联盟 推送");
+  await expect(card.getByTestId("push-from-name")).toHaveText("英雄联盟");
+  // 第 9b 期（ADR 068 收尾删推送）：来源那一行不再写“推送”
+  await expect(card.getByTestId("push-from")).not.toContainText("推送");
   await expect(card.getByTestId("push-title")).toHaveText("开局战绩");
   // 记着的旧地址：第 4 步 8d-2b 起英雄联盟走插件桥，照插件的 OLD_PAGES 改成现在的
   await expect(card.locator('[data-testid="plugin-card"][data-uri="ui://lol/match"]')).toBeVisible();
   // rc.9 写的自动卡片（Notice 的 card）：照样是一张卡片
   const legacy = pushAt(page, LEGACY_KEY);
-  await expect(legacy.getByTestId("push-from")).toContainText("英雄联盟 推送");
+  await expect(legacy.getByTestId("push-from-name")).toHaveText("英雄联盟");
+  await expect(legacy.getByTestId("push-from")).not.toContainText("推送");
   await expect(legacy.locator('[data-testid="plugin-card"][data-uri="ui://lol/match"]')).toBeVisible();
   // 给她的那句（来源 auto-card）不显示成玩家的气泡；推送不挂在她的回答下面
   await expect(page.getByTestId("agent-user-message").filter({ hasText: "系统消息" })).toHaveCount(0);
@@ -383,7 +386,8 @@ test("an automation's push() is a line from 自动化, not from a plugin (ADR 04
     await window.pushTest.push({ kind: "posted", conversationId: "c-old", plugin: "automation", trigger: "auto-3", key: "run-7-1", held: false, alert: false, message });
   }, message);
   const row = pushAt(page, "run-7-1");
-  await expect(row.getByTestId("push-from")).toContainText("自动化 推送");
+  await expect(row.getByTestId("push-from-name")).toHaveText("自动化");
+  await expect(row.getByTestId("push-from")).not.toContainText("推送");
   await expect(row.getByTestId("push-title")).toHaveText("买眼提醒");
   await expect(row.getByTestId("push-cell")).toHaveText(["记得买真眼"]);
 });
@@ -400,7 +404,7 @@ test("clicking a card in the floating window opens the chat at the pushed card",
   await expect(card).toHaveClass(/flashing/);
 });
 
-test("交互 has no master switch any more: only 推送时弹出小窗 (in 悬浮窗), which still writes agent.autoCards.popup", async ({ page }) => {
+test("交互 has no master switch any more: only 来卡片时弹出小窗 (in 悬浮窗), which writes only agent.autoCards.popup", async ({ page }) => {
   await open(page);
   await openSettingsTab(page, "reply");
   await expect(page.getByTestId("bubble-settings")).toBeVisible();
@@ -412,67 +416,6 @@ test("交互 has no master switch any more: only 推送时弹出小窗 (in 悬�
   await page.getByTestId("push-popup").click();
   await expect(page.getByTestId("push-popup")).not.toBeChecked();
   const patches = await page.evaluate(() => window.pushTest.calls.filter((c) => c.command === "update_settings").map((c) => c.args?.patch));
-  expect(patches).toContainEqual({ agent: { autoCards: { enabled: true, popup: false } } });
-});
-
-// 第 4 步 8b-2（ADR 068“推送怎么拆”）：英雄联盟的推送都成了自带的自动化，没有插件带推送了；宿主画的“推送”一节 8d 才删，这里给
-// 英雄联盟放两条以前的推送（window.__kotonePluginPushes，只在这个测试里）看那一节照旧能用。真的英雄联盟设置里没有“推送”一节，
-// lol-plugin.spec 查。
-const SEEDED_PUSHES = [
-  { id: "opening", title: "开局战绩", when: "进加载、10 个人的战绩查完（最多等 20 秒）", what: "发一张双方战绩的卡片，给她留一句很短的说明",
-    forms: ["card"], priority: "normal", enabledByDefault: true, needs: ["client"] },
-  { id: "summary", title: "这局总结", when: "结算、拿到这局的结果", what: "发一张这局总结的卡片",
-    forms: ["card"], priority: "normal", enabledByDefault: true, needs: ["client"] },
-];
-
-test("the plugin page lists its pushes under 设置 → 推送, one switch each, and the switch writes plugins.lol.pushes", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await page.route("**/__push-plugin-test", (route) => route.fulfill({
-    contentType: "text/html", body: '<!doctype html><html><body><div id="app"></div></body></html>',
-  }));
-  await page.goto("/__push-plugin-test#/settings?onboarding=never");
-  // 旧配置：“自动卡片”总开关关着 → 带卡片的推送算关，直到玩家动了那一条（浏览器预览，不模拟 IPC）
-  await page.evaluate(async (pushes) => {
-    Object.assign(window, { __kotonePluginPushes: { lol: pushes } });
-    const browser = await import("/src/lib/ipc/browserMock.ts");
-    await browser.updateSettings({ agent: { autoCards: { enabled: false, popup: true } } });
-    await import("/src/main.ts");
-  }, SEEDED_PUSHES);
-  await expect(page.getByTestId("app-sidebar")).toBeVisible();
-  const pluginPage = await openPlugin(page, "lol");
-  await pluginPage.getByTestId("plugin-settings-button").click();
-  const section = page.getByTestId("plugin-lol-pushes");
-  await expect(section).toBeVisible();
-  const opening = section.getByTestId("plugin-lol-push-opening-row");
-  await expect(opening).toContainText("开局战绩");
-  await expect(opening.getByTestId("plugin-push-form")).toHaveText(["卡片"]);
-  await expect(opening.getByTestId("plugin-push-when")).toContainText("进加载");
-  await expect(opening.getByTestId("plugin-push-what")).toContainText("双方战绩");
-  await expect(section.getByTestId("plugin-lol-push-summary-row")).toContainText("这局总结");
-  await expect(section).toContainText("自动化");
-  await expect(page.getByTestId("plugin-lol-push-opening")).not.toBeChecked();
-  await expect(page.getByTestId("plugin-lol-push-summary")).not.toBeChecked();
-  await section.scrollIntoViewIfNeeded();
-  await screenshot(page, { path: shot("plugin-pushes") });
-
-  const stored = () => page.evaluate(async () => {
-    const browser = await import("/src/lib/ipc/browserMock.ts");
-    return (await browser.getSettings()).plugins?.lol?.pushes ?? null;
-  });
-  await page.getByTestId("plugin-lol-push-opening").click();
-  await expect(page.getByTestId("plugin-lol-push-opening")).toBeChecked();
-  await expect(page.getByTestId("plugin-lol-push-summary")).not.toBeChecked();
-  expect(await stored()).toEqual({ opening: true });
-  await page.getByTestId("plugin-lol-push-opening").click();
-  await expect(page.getByTestId("plugin-lol-push-opening")).not.toBeChecked();
-  expect(await stored()).toEqual({ opening: false });
-
-  // 插件关着：开关灰着、位置不变（第 4 步 8d-2b 起英雄联盟走插件桥，插件本身的开关不在「设置」里，在「插件」的卡片上：
-  // 回到「插件」关掉它再进来）
-  await page.getByTestId("plugin-page-back").click();
-  await page.getByTestId("plugins-card-lol-enabled").click();
-  await page.getByTestId("plugins-card-lol-open").click();
-  await page.getByTestId("plugin-settings-button").click();
-  await expect(page.getByTestId("plugin-lol-push-summary")).toBeDisabled();
-  await expect(page.getByTestId("plugin-lol-push-opening")).not.toBeChecked();
+  // 第 9b 期（ADR 068 收尾，ADR 072“恢复默认”）：旧的总开关 `enabled` 删了，不再写
+  expect(patches).toContainEqual({ agent: { autoCards: { popup: false } } });
 });

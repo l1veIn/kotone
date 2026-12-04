@@ -1,8 +1,8 @@
 <script lang="ts">
   // 一个插件的 App（ADR 038，照 MCP Apps）：从左侧栏「插件」的卡片点开，占满内容区。宿主只给顶上一条很薄的栏
   // （“← 插件”和插件名），下面整块是插件自己的界面、自己的设计（插件关着时它自己显示打开的开关）。
-  // 插件登记了设置（`PluginUi.settings`）或者清单里有内置推送（`[[pushes]]`）时，栏的右边有一个“设置”按钮：在同一处打开
-  // 插件的设置（数据开关、风险提示、插件自己的偏好），下面是宿主画的“推送”一节（ADR 043 D4：每条一个开关，宿主执行）；
+  // 插件登记了设置（`PluginUi.settings`）时，栏的右边有一个“设置”按钮：在同一处打开插件的设置（数据开关、风险提示、插件
+  // 自己的偏好；以前下面还有宿主画的“推送”一节，ADR 068 收尾删了：插件的卡片由它自带的自动化放，在「自动化」页开关）；
   // 再点一次或点插件名回到 App；App 一直挂着（iframe 不重新加载、点到哪还在哪）。
   // 风险和许可（ADR 043 D8）：插件有风险提示或许可说明时，设置里栏上多一个小链接“风险和许可”，打开一个弹窗（PluginRiskDialog）；
   // 这一版还没看过、又看到它有风险的开关开着（默认就开着的，或者刚在这里打开的）时自己弹一次。只是提示，不动开关。
@@ -35,7 +35,6 @@
   import { chooseSidebarApp, sidebarCandidates, sidebarHolder } from "$lib/sidebarApp";
   import { Button } from "$lib/components/ui/button";
   import { isRemote } from "$lib/mcpServers";
-  import PluginPushes from "$lib/components/plugins/PluginPushes.svelte";
   import PluginRiskDialog from "$lib/components/plugins/PluginRiskDialog.svelte";
   import PluginInfoDialog from "$lib/components/plugins/PluginInfoDialog.svelte";
   import PluginSettingsForm from "$lib/components/plugins/PluginSettingsForm.svelte";
@@ -54,7 +53,6 @@
   const Settings = $derived(ui?.settings);
   const Icon = $derived(ui?.icon);
   /** 有内置推送：设置里有宿主画的“推送”一节。 */
-  const hasPushes = $derived((plugin?.manifest.pushes?.length ?? 0) > 0);
   /** 清单声明的设置表单（没有是 null）。 */
   let form = $state<SettingsForm | null>(null);
   /** 这个插件带的自动化（ADR 067 第 2 期）：带了的也有「设置」。 */
@@ -79,7 +77,7 @@
   }
   /** 清单 `[[settings.pages]]` 的入口：0.2.0 只认内置插件（同 `app_nav`；第三方写了 validate 提醒）。 */
   const settingsPages = $derived(plugin && !isRemote(plugin) ? (form?.pages ?? []) : []);
-  const hasSettings = $derived(!!Settings || hasPushes || !!form || bundled || bridgeSources || hotkeys.length > 0);
+  const hasSettings = $derived(!!Settings || !!form || bundled || bridgeSources || hotkeys.length > 0);
   async function reloadForm(plugin: string) {
     try {
       const next = await loadSettingsForm(plugin);
@@ -300,12 +298,6 @@
           {/if}
           {#if settingsPages.length || hotkeys.length}<div class="pb-10"></div>{/if}
           {#if Settings}<Settings {plugin} {open} />{/if}
-          {#if hasPushes}
-            <!-- 宿主画的“推送”（和设置页同一列宽） -->
-            <div class="ui-scope mx-auto w-full max-w-3xl px-6 pb-10 text-foreground {Settings ? '-mt-4' : 'pt-7'}">
-              <PluginPushes {plugin} />
-            </div>
-          {/if}
         </div>
       {/if}
     {:else if loaded}

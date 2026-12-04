@@ -17,7 +17,7 @@
 //! - ×、打开 Kotone：都收起，直到下一条推送；她这一行收到她换了状态。进度条走完收起的，她再开口（在听 / 在想 / 在说）
 //!   就再出来。
 
-use kotone_plugin_api::PushCell;
+use kotone_core::output::card::Cell;
 use serde::Serialize;
 
 use crate::bubble::Phase;
@@ -65,7 +65,7 @@ pub struct Line {
     pub plugin_name: String,
     pub key: String,
     pub conversation_id: String,
-    pub cells: Vec<PushCell>,
+    pub cells: Vec<Cell>,
     /// 一直显示到插件说结束（清单的 `until_done`）。
     pub until_done: bool,
     /// 最后一次更新的时间。
@@ -79,7 +79,7 @@ impl Line {
         plugin_name: &str,
         key: &str,
         conversation_id: &str,
-        cells: Vec<PushCell>,
+        cells: Vec<Cell>,
         until_done: bool,
     ) -> Self {
         Self {
@@ -369,7 +369,7 @@ impl Model {
         true
     }
 
-    /// 插件说这条推送结束了（`push_done`）：收起它的那一行。聊天里的记录留着。
+    /// 这一行结束了（提问答了、过期了）：收起它的那一行。聊天里的记录留着。
     pub fn done(&mut self, id: &str, now: u64) -> bool {
         let before = self.lines.len();
         self.lines.retain(|l| l.id != id);
@@ -511,16 +511,16 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kotone_plugin_api::PushTone;
+    use kotone_core::output::card::Tone;
 
     /// 缺省的一圈（设置里没写时）：气泡 3 秒、聊天小窗 5 秒。
     const BUBBLE_MS: u64 = 3_000;
     const MINI_MS: u64 = 5_000;
 
-    fn cells(texts: &[(&str, Option<PushTone>)]) -> Vec<PushCell> {
+    fn cells(texts: &[(&str, Option<Tone>)]) -> Vec<Cell> {
         texts
             .iter()
-            .map(|(text, tone)| PushCell {
+            .map(|(text, tone)| Cell {
                 text: text.to_string(),
                 tone: *tone,
             })
@@ -528,8 +528,8 @@ mod tests {
     }
 
     fn pick(key: &str, best: usize) -> Line {
-        let mut row = vec![("可选", Some(PushTone::Ok)); 3];
-        row[best] = ("首选", Some(PushTone::Good));
+        let mut row = vec![("可选", Some(Tone::Ok)); 3];
+        row[best] = ("首选", Some(Tone::Good));
         Line::new("lol", "英雄联盟", key, "c1", cells(&row), true)
     }
 

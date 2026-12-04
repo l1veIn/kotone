@@ -9,7 +9,7 @@
   import { Volume2 } from "@lucide/svelte";
   import { m } from "$lib/paraglide/messages.js";
   import type { PushRecord, PushTone } from "../agent";
-  import { pluginsStore, pushFromName, pushTitle } from "../plugins";
+  import { pluginsStore, pushFromName } from "../plugins";
   import PluginLogo from "../components/plugins/PluginLogo.svelte";
   import PluginCard from "./PluginCard.svelte";
   import ConfigReceiptItem from "./ConfigReceiptItem.svelte";
@@ -19,8 +19,8 @@
 
   const chat = tryAgentChat();
   const name = $derived(pushFromName(push.plugin, push.pluginName, $pluginsStore));
-  /** 有卡片用卡片的名字（插件给的），否则用这条推送在清单里的名字（插件的文案）。 */
-  const title = $derived(push.card?.title ?? (push.trigger ? pushTitle(push.plugin, { id: push.trigger, title: push.title }) : push.title));
+  /** 有卡片用卡片的名字，否则用记录里的名字（以前插件推送在清单里的名字有插件的文案，推送删了以后没有了，照记录里的）。 */
+  const title = $derived(push.card?.title ?? push.title);
   const time = $derived(new Date(atMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }));
   const display = $derived(push.card ? { structuredContent: push.card.structuredContent, ui: push.card.ui } : null);
   const said = $derived(push.said ?? push.voice?.[0] ?? "");
@@ -52,7 +52,7 @@
   {:else}
   <p class="m-0 flex h-6 items-center gap-1.5 text-xs text-muted-foreground" data-testid="push-from">
     <PluginLogo id={push.plugin} {name} size={16} />
-    <span class="shrink-0 font-medium text-foreground/85">{m.chat_push_from({ plugin: name })}</span>
+    <span class="shrink-0 font-medium text-foreground/85" data-testid="push-from-name">{m.chat_push_from({ plugin: name })}</span>
     <span class="size-0.5 shrink-0 rounded-full bg-muted-foreground/60" aria-hidden="true"></span>
     <span class="min-w-0 truncate" data-testid="push-title">{title}</span>
     <span class="size-0.5 shrink-0 rounded-full bg-muted-foreground/60" aria-hidden="true"></span>

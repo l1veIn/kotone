@@ -50,7 +50,7 @@ export async function openPlugin(page: Page, id: string) {
 
 /**
  * 「新建自动化」里不要插件预设、总会列出来的样子有几个（后端 `kotone_script::library::templates()`，浏览器预览是
- * `src/lib/automation.ts` 的 `previewTemplates`，两份一样）：说一句、推送一条、让她做、空白程序，加 ADR 067 第 5 期的提醒和 7 条
- * 按键连点类 = 12。要插件预设的（一条龙跑完推一行）只在加了用着那份预设的插件时多列一个。加减样子时改这里。
+ * `src/lib/automation.ts` 的 `previewTemplates`，两份一样）：说一句、放一行字、让她做、空白程序，加 ADR 067 第 5 期的提醒和 7 条
+ * 按键连点类 = 12。要插件预设的（一条龙跑完放一行字）只在加了用着那份预设的插件时多列一个。加减样子时改这里。
  */
 export const BASE_TEMPLATE_COUNT = 12;

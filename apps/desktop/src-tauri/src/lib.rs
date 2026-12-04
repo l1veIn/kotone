@@ -135,7 +135,8 @@ pub fn run() {
             kotone_core::model_secrets::install(Arc::new(kotone_ai::secrets::KeyringSecretStore));
             // 启动时的设置升级只存一次（`upgrade_on_start` 先读配置文件原文：对局复盘的旧开关 `agent.matchRecap`，ADR 069
             // 第 3 期删掉，复盘成了游戏库自带的自动化，开关就是那一条的开关——读进来时已经丢掉、照默认（开），玩家关过的给
-            // “变了什么”记一笔，ADR 072；前面哪样迁移先存了盘，原文里就看不到它了）
+            // “变了什么”记一笔，ADR 072；旧的“自动卡片”总开关 `agent.autoCards.enabled` 同样，ADR 068 收尾；前面哪样迁移先存了盘，
+            // 原文里就看不到它们了）
             let upgraded = kotone_core::upgrade::upgrade_on_start(
                 &settings::config_path(),
                 &mut settings,

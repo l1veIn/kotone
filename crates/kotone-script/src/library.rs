@@ -1469,10 +1469,10 @@ pub struct Template {
 /// 绝区零一条龙的预设建议的插件 id（`kotone-plugin` 的 `presets/zzz-onedragon.json`，Kotone 带的适配清单）。
 pub const ONEDRAGON_PRESET: &str = "zzz-onedragon";
 
-/// “一条龙跑完推一行”的程序（ADR 045：通知是函数，写了才有）。`args.to` 由事件填（事件 `data.to`：`success` / `failed`）。
+/// “一条龙跑完放一行字”的程序（ADR 045：通知是函数，写了才有）。`args.to` 由事件填（事件 `data.to`：`success` / `failed`）。
 /// 不把它说的原话拼进推送：别人的服务器给的字可能很长、带换行，推送最多 40 字，超了这一次就推不出去。
 const ONEDRAGON_SOURCE: &str = r#"
--- 绝区零一条龙跑完 / 出错时推一行（args.to 由事件自动填上：success 或 failed）
+-- 绝区零一条龙跑完 / 出错时放一行字（args.to 由事件自动填上：success 或 failed）
 if args.to == "failed" then
   line("绝区零一条龙出错了，去看看")
 else
@@ -1543,7 +1543,7 @@ pub fn template_file(stem: &str, text: &str) -> Result<Template, String> {
     })
 }
 
-/// 模板：说一句、推送一条、让她做、空白程序，`templates/*.luau` 里的提醒和按键连点类（[`TEMPLATE_FILES`]），和“一条龙跑完推一行”
+/// 模板：说一句、放一行字（以前叫“推送一条”，第 9b 期改名）、让她做、空白程序，`templates/*.luau` 里的提醒和按键连点类（[`TEMPLATE_FILES`]），和“一条龙跑完放一行字”
 /// （要先加绝区零一条龙插件）。“说一句”用 `args.text`，不再支持 `{参数}` 写法；要用事件里的字，让她写或改程序。
 pub fn templates() -> Vec<Template> {
     let text = |name: &str, label: &str, max_length: u32, default: &str| ParamSpec {
@@ -1572,9 +1572,9 @@ pub fn templates() -> Vec<Template> {
         ),
         template(
             "push",
-            "推送一条",
+            "放一行字",
             "在 Kotone 聊天里记一条、悬浮窗显示一行；不出声，不调用 AI。最多 40 字。",
-            vec![text("text", "推送什么", 40, "记得买真眼")],
+            vec![text("text", "显示什么", 40, "记得买真眼")],
             "line(args.text)",
         ),
         template(
@@ -1618,7 +1618,7 @@ pub fn templates() -> Vec<Template> {
             preset: Some(ONEDRAGON_PRESET.into()),
             ..template(
                 "onedragon-push",
-                "一条龙跑完推一行",
+                "一条龙跑完放一行字",
                 "绝区零一条龙跑完或出错时，在 Kotone 聊天里记一行、悬浮窗显示一行；不出声，不调用 AI。要先加绝区零一条龙插件，并在它的「设置 → 事件」里打开“跑完了”“出错了”。",
                 vec![text("to", "现在的状态（事件自动填）", 20, "success")],
                 ONEDRAGON_SOURCE,

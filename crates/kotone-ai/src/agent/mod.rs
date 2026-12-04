@@ -123,9 +123,10 @@ pub enum Message {
         /// （界面照样画成卡片，原则 19），不再写。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         card: Option<Value>,
-        /// 推送（ADR 043 D3）：插件不叫模型、自己发进聊天的一条（卡片 / 一行 / 语音，形状见 `kotone_agent::push`）。
-        /// 只给界面；给模型的那一句是另一条用户消息（来源 `auto-card`）。同一个 key 再推一次时宿主原地改这里（D5：
-        /// Notice 不发给模型，改它不动发给模型的前缀）。旧版本读到这一条只显示 `text`。
+        /// 卡片（ADR 061 的输出 `card`；字段名是以前插件的推送 ADR 043 D3 起的，存盘格式，不改）：不叫模型、自己进聊天的
+        /// 一条（卡片 / 一行字；以前推送的还有语音），形状见 `kotone_core::output::card::Post::record`。只给界面；给模型的那一句
+        /// 是另一条用户消息（来源 `auto-card`）。同一个 key 再放一次时宿主原地改这里（D5：Notice 不发给模型，改它不动发给模型的
+        /// 前缀）。旧版本读到这一条只显示 `text`。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         push: Option<Value>,
     },

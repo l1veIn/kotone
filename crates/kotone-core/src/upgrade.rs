@@ -45,8 +45,18 @@ pub const MOVED_SETTINGS: &[(&str, &str)] = &[
 /// 不再要的设置（读的时候丢掉）。`agent.matchRecap`（对局复盘的开关）：ADR 069 第 3 期复盘成了游戏库自带的自动化，开关就是
 /// 那条自动化的开关；玩家关过的，升级时恢复默认（开），“变了什么”那一页记一笔（[`match_recap_note`]）。`activeProfileId`（“当前
 /// 游戏配置”）：ADR 069 第 4 期游戏配置删了，“当前在玩哪个游戏”由游戏库的状态回答（前台认得的游戏，没有就最早开的那个），
-/// 不用搬、不记“变了什么”（玩家原来改它只为切热词、聊天键，现在跟着游戏自动切）。
-pub const DROPPED_SETTINGS: &[&str] = &["assistant.danmakuDurationMs", MATCH_RECAP, ACTIVE_PROFILE];
+/// 不用搬、不记“变了什么”（玩家原来改它只为切热词、聊天键，现在跟着游戏自动切）。`agent.autoCards.enabled`（旧的“自动卡片”
+/// 总开关）：ADR 068 收尾（第 4 步 9b）删了插件的推送，插件的卡片都成了它自带的自动化（默认开）；玩家关过的，升级时恢复默认，
+/// “变了什么”那一页记一笔（[`auto_cards_note`]），不替玩家关自动化。
+pub const DROPPED_SETTINGS: &[&str] = &[
+    "assistant.danmakuDurationMs",
+    MATCH_RECAP,
+    ACTIVE_PROFILE,
+    AUTO_CARDS_ENABLED,
+];
+
+/// 旧的“自动卡片”总开关（ADR 039 D3；ADR 068 收尾删掉）。
+pub const AUTO_CARDS_ENABLED: &str = "agent.autoCards.enabled";
 
 /// 当前游戏配置以前的设置（ADR 069 第 4 期删掉）。
 pub const ACTIVE_PROFILE: &str = "activeProfileId";
@@ -65,6 +75,16 @@ pub fn match_recap_note(raw_config: &serde_json::Value) -> Option<Option<String>
     }))
 }
 
+/// 升级（ADR 072，ADR 068 收尾）：配置文件原文里存过旧的“自动卡片”总开关 `agent.autoCards.enabled` 就返回 `Some`（存盘以后
+/// 就没了，所以只记一次）：玩家关过（false）时里面是给“0.2.0 变了什么”那一页的一笔——以前它关着时内置插件只有卡片的那些推送
+/// 都算关着，现在它们是插件自带的自动化、默认开；开着的恢复默认看不出变化，是 `Some(None)`。没存过是 None。
+pub fn auto_cards_note(raw_config: &serde_json::Value) -> Option<Option<String>> {
+    let value = get_path(raw_config, AUTO_CARDS_ENABLED)?;
+    Some((value == &serde_json::Value::Bool(false)).then(|| {
+        "你以前关过“自动卡片”：插件的卡片现在是它自带的自动化，默认开，不想要可以在「自动化」页关掉".to_string()
+    }))
+}
+
 /// 启动时的设置升级（ADR 072）：读进设置以后、任何一次存盘以前调。先读配置文件原文（对局复盘的旧开关只在原文里，读进来的
 /// 设置已经丢掉了它、存一次就没了，[`match_recap_note`]），再跑 `migrate`（别的几样迁移：改了设置返回 true，带上给“变了什么”
 /// 那一页的几笔），有改动就只存一次。存好了返回那几笔（调用方记进“变了什么”）；存不上返回 Err（这次不记，下次启动再试）。
@@ -73,16 +93,18 @@ pub fn upgrade_on_start(
     settings: &mut crate::settings::Settings,
     migrate: impl FnOnce(&mut crate::settings::Settings) -> (bool, Vec<String>),
 ) -> Result<Vec<String>, String> {
-    let recap = std::fs::read(config)
+    let raw = std::fs::read(config)
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|raw| match_recap_note(&raw));
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let recap = raw.as_ref().and_then(match_recap_note);
+    let auto_cards = raw.as_ref().and_then(auto_cards_note);
     let (changed, mut notes) = migrate(settings);
-    if !changed && recap.is_none() {
+    if !changed && recap.is_none() && auto_cards.is_none() {
         return Ok(notes);
     }
     crate::settings::save_to(config, settings)?;
     notes.extend(recap.flatten());
+    notes.extend(auto_cards.flatten());
     Ok(notes)
 }
 
@@ -102,10 +124,23 @@ pub fn move_output_settings(user: &mut serde_json::Value) {
 }
 
 /// `settings.update` 的补丁写了挪走的旧路径或不再用的路径：拒绝的说法（挪走的告诉新路径，不再用的说已不再使用）。都没写是
-/// None。
+/// None。以前插件的推送开关 `plugins.<id>.pushes`（ADR 068 收尾删了推送；字段只给升级读）也不收：写了照收却什么都不变，
+/// 告诉去看插件自带的自动化。
 pub fn stale_setting_in_patch(patch: &serde_json::Value) -> Option<String> {
     if let Some((old, new)) = moved_setting_in_patch(patch) {
         return Some(format!("{old} 已挪到 {new}（Kotone 0.2.0），请改写 {new}"));
+    }
+    if let Some(id) = patch
+        .get("plugins")
+        .and_then(|p| p.as_object())
+        .and_then(|plugins| plugins.iter().find(|(_, v)| v.get("pushes").is_some()))
+        .map(|(id, _)| id)
+    {
+        return Some(format!(
+            "plugins.{id}.pushes 已不再使用（Kotone 0.2.0，插件的推送删了）：插件的卡片和提醒是它自带的自动化，\
+             用 automation.list 看有哪些、开着没有，参数用 config.search automation.{id}.* 查、config.set 调；\
+             整条不要了请玩家在「自动化」页关掉，或交给后台用 automation.delete 关（插件带的只会关掉、不会删）"
+        ));
     }
     DROPPED_SETTINGS
         .iter()
@@ -666,6 +701,129 @@ mod tests {
         let refused =
             stale_setting_in_patch(&serde_json::json!({"agent": {"matchRecap": true}})).unwrap();
         assert!(refused.contains("agent.matchRecap") && refused.contains("已不再使用"));
+    }
+
+    /// 第 4 步 9b 审查（ADR 068 收尾，ADR 072“恢复默认，在‘变了什么’那一页列出来”）：旧的“自动卡片”总开关
+    /// `agent.autoCards.enabled` 读配置时丢掉；关过的（false）记一笔，开着的、没写的不记；`settings.update` 写它不收。
+    #[test]
+    fn the_auto_cards_switch_is_dropped_and_noted_once() {
+        let off = serde_json::json!({"agent": {"autoCards": {"enabled": false, "popup": false}}});
+        let note = auto_cards_note(&off).unwrap().unwrap();
+        assert!(
+            note.contains("自动卡片")
+                && note.contains("自带的自动化")
+                && note.contains("「自动化」页"),
+            "{note}"
+        );
+        assert_eq!(
+            auto_cards_note(
+                &serde_json::json!({"agent": {"autoCards": {"enabled": true, "popup": true}}})
+            ),
+            Some(None),
+            "开着的看不出变化，不记"
+        );
+        assert_eq!(
+            auto_cards_note(&serde_json::json!({"agent": {"autoCards": {"popup": false}}})),
+            None
+        );
+        let mut user = off.clone();
+        move_output_settings(&mut user);
+        assert_eq!(
+            user,
+            serde_json::json!({"agent": {"autoCards": {"popup": false}}})
+        );
+        assert_eq!(
+            auto_cards_note(&user),
+            None,
+            "存回去以后就没有了：下次启动不再记"
+        );
+        let refused =
+            stale_setting_in_patch(&serde_json::json!({"agent": {"autoCards": {"enabled": true}}}))
+                .unwrap();
+        assert!(refused.contains("agent.autoCards.enabled") && refused.contains("已不再使用"));
+        assert_eq!(
+            stale_setting_in_patch(&serde_json::json!({"agent": {"autoCards": {"popup": false}}})),
+            None,
+            "弹小窗的开关照收"
+        );
+    }
+
+    /// 升级夹具（0.1.13 默认、0.1.13 改过语音输入、rc.17 什么都用，原样）：没写或开着的不记；把 rc.17 的改成关着的，记一笔，
+    /// 只记一次（存过一次旧开关就没了）。
+    #[test]
+    fn upgrade_fixtures_note_the_auto_cards_switch_only_when_it_was_off() {
+        let fixtures = [
+            include_str!(
+                "../../../apps/desktop/src-tauri/tests/fixtures/config-0.1.13-default.json"
+            ),
+            include_str!(
+                "../../../apps/desktop/src-tauri/tests/fixtures/config-0.1.13-voice-input.json"
+            ),
+            include_str!(
+                "../../../apps/desktop/src-tauri/tests/fixtures/config-0.2.0-rc.17-full.json"
+            ),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        for fixture in fixtures {
+            std::fs::write(&config, fixture).unwrap();
+            let mut settings = crate::settings::load_from(&config);
+            let notes = upgrade_on_start(&config, &mut settings, |_| (false, Vec::new())).unwrap();
+            assert!(notes.iter().all(|n| !n.contains("自动卡片")), "{notes:?}");
+        }
+        let mut rc17: serde_json::Value = serde_json::from_str(fixtures[2]).unwrap();
+        assert_eq!(
+            get_path(&rc17, AUTO_CARDS_ENABLED),
+            Some(&serde_json::Value::Bool(true))
+        );
+        rc17["agent"]["autoCards"]["enabled"] = serde_json::Value::Bool(false);
+        std::fs::write(&config, serde_json::to_vec_pretty(&rc17).unwrap()).unwrap();
+        let mut settings = crate::settings::load_from(&config);
+        let notes = upgrade_on_start(&config, &mut settings, |_| (false, Vec::new())).unwrap();
+        assert_eq!(
+            notes
+                .iter()
+                .filter(|n| n.contains("你以前关过“自动卡片”"))
+                .count(),
+            1,
+            "{notes:?}"
+        );
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        assert_eq!(
+            get_path(&saved, AUTO_CARDS_ENABLED),
+            None,
+            "存过一次，旧开关没了"
+        );
+        assert!(
+            crate::settings::load_from(&config).agent.auto_cards.popup,
+            "弹小窗的开关照留"
+        );
+        let mut again = crate::settings::load_from(&config);
+        let notes = upgrade_on_start(&config, &mut again, |_| (false, Vec::new())).unwrap();
+        assert!(notes.is_empty(), "再启动不再记：{notes:?}");
+    }
+
+    /// 第 4 步 9b 审查：以前插件的推送开关 `plugins.<id>.pushes` 写了照收却什么都不变——不收，告诉去看插件自带的自动化。
+    #[test]
+    fn a_patch_on_old_push_switches_is_refused() {
+        let refused = stale_setting_in_patch(
+            &serde_json::json!({"plugins": {"lol": {"pushes": {"opening": false}}}}),
+        )
+        .unwrap();
+        assert!(
+            refused.contains("plugins.lol.pushes")
+                && refused.contains("已不再使用")
+                && refused.contains("automation.list")
+                && refused.contains("automation.lol.*"),
+            "{refused}"
+        );
+        for fine in [
+            serde_json::json!({"plugins": {"lol": {"enabled": false}}}),
+            serde_json::json!({"plugins": {"lol": {"sources": {"client": true}, "settings": {"x": 1}}}}),
+        ] {
+            assert_eq!(stale_setting_in_patch(&fine), None, "{fine}");
+        }
     }
 
     /// 审查（ADR 069 第 3 期）：玩家关过对局复盘，同一次启动里别的迁移也要存盘——“变了什么”照样记上一笔（原文在存盘以前读），

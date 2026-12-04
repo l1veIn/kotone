@@ -347,7 +347,7 @@ export async function retryWatch(id: string, event: string): Promise<void> {
   await refresh();
 }
 
-/** 用着这份 Kotone 预设的第三方插件（自动化模板“一条龙跑完推一行”按它找插件 id）。 */
+/** 用着这份 Kotone 预设的第三方插件（自动化模板“一条龙跑完放一行字”按它找插件 id）。 */
 export function pluginForPreset(preset: string, plugins: PluginInfo[]): RemotePluginInfo | null {
   return plugins.find((p): p is RemotePluginInfo => isRemote(p) && p.remote.kotoneManifest?.preset === preset) ?? null;
 }

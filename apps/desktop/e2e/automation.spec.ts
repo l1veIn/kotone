@@ -3,7 +3,7 @@ import { screenshot } from "./screenshot.cjs";
 import { BASE_TEMPLATE_COUNT } from "./nav";
 
 // 「自动化」页（ADR 013 §8、ADR 045）：浏览器预览用示例数据，不运行任何程序。动作只有程序一种：
-// 新建先选样子（说一句 / 推送一条 / 让她做 / 空白程序，和以前本体装的提醒、按键连点类，ADR 067 第 5 期）；▶ 只对用到游戏窗口的先倒数。
+// 新建先选样子（说一句 / 放一行字 / 让她做 / 空白程序，和以前本体装的提醒、按键连点类，ADR 067 第 5 期）；▶ 只对用到游戏窗口的先倒数。
 // 本体不内置任何自动化：列表里都是玩家（和她）的，没有“内置”标。
 
 async function openAutomation(page: Page, library = true) {
@@ -142,7 +142,7 @@ test("new automations start from a template: say, push, ask her, blank program, 
   await expect(templates).toHaveCount(BASE_TEMPLATE_COUNT);
   await expect(automation.locator('[data-template="onedragon-push"]')).toHaveCount(0);
   await expect(templates.nth(0)).toContainText("说一句");
-  await expect(templates.nth(1)).toContainText("推送一条");
+  await expect(templates.nth(1)).toContainText("放一行字");
   await expect(templates.nth(2)).toContainText("让琴音做");
   await expect(templates.nth(2)).toContainText("每局最多 3 次");
   await expect(templates.nth(3)).toContainText("空白程序");
@@ -186,11 +186,11 @@ test("new automations start from a template: say, push, ask her, blank program, 
   await expect(editor.getByTestId("automation-param")).toHaveCount(1);
   await editor.getByRole("button", { name: "取消", exact: true }).click();
 
-  // 推送一条
+  // 放一行字（以前叫“推送一条”，第 9b 期改名）
   await automation.getByTestId("automation-new").click();
   await automation.locator('[data-template="push"]').click();
   await expect(editor.getByTestId("automation-source-preview")).toHaveText("line(args.text)");
-  await expect(editor.getByLabel("推送什么", { exact: true })).toHaveValue("记得买真眼");
+  await expect(editor.getByLabel("显示什么", { exact: true })).toHaveValue("记得买真眼");
   await editor.getByLabel("自动化名字").fill("买眼");
   await editor.getByRole("button", { name: "保存", exact: true }).click();
   await expect(automation.getByTestId("automation-item").filter({ hasText: "买眼" })).toBeVisible();

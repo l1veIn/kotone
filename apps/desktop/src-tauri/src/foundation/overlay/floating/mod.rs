@@ -38,8 +38,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use kotone_core::log;
+use kotone_core::output::card::Line as CardLine;
 use kotone_core::output::settings::{BubbleConfig, BubbleCorner};
-use kotone_plugin_api::PushLine;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -443,27 +443,27 @@ pub fn her(app: &AppHandle, phase: Option<Phase>, active: bool) {
     }
 }
 
-/// 插件推送了一条（`agent/cards.rs`：记进对话、或排着等她说完以后）。
+/// 来了一张卡片（`agent/cards.rs`：记进对话、或排着等她说完以后）或一个提问（`output/ask_player.rs`）。
 pub struct Pushed<'a> {
     pub plugin: &'a str,
     pub plugin_name: &'a str,
     pub conversation_id: &'a str,
     pub key: &'a str,
     /// 一行（截过的）。
-    pub line: Option<&'a PushLine>,
-    /// 清单里这条写了 `until_done`（一行显示到插件说结束）。
+    pub line: Option<&'a CardLine>,
+    /// 一行显示到说结束（[`done`]；提问在等回答时是这样，卡片的一行不是）。
     pub until_done: bool,
     /// 有卡片。
     pub card: bool,
-    /// 这个 key 第一次推（不是更新）。
+    /// 这个 key 第一次放（不是更新）。
     pub posted: bool,
     /// 带“要提醒”的更新：小窗再弹一次。
     pub alert: bool,
 }
 
-/// 推送来了：一行显示在气泡里；新的卡片（或带 alert 的更新）开着“推送时弹出小窗”时弹出聊天小窗、定位到它；
+/// 卡片来了：一行显示在气泡里；新的卡片（或带 alert 的更新）开着“来卡片时弹出小窗”时弹出聊天小窗、定位到它；
 /// 别的原地更新（聊天小窗开着时）让进度条从头走。关着“显示悬浮窗”、现在不能弹（`attention::popup_blocked`）时什么都不做，
-/// 推送照样在聊天里。
+/// 卡片照样在聊天里。
 pub fn pushed(app: &AppHandle, push: Pushed) {
     let Some(state_handle) = app.try_state::<SharedState>() else {
         return;
@@ -530,7 +530,7 @@ pub fn pushed(app: &AppHandle, push: Pushed) {
     }
 }
 
-/// 插件说这条推送结束了（`Host::push_done`）：收起它的那一行。
+/// 这一行结束了（提问答了、过期了，`output/ask_player.rs`）：收起它的那一行。
 pub fn done(app: &AppHandle, plugin: &str, key: &str) {
     let changed = state()
         .lock()

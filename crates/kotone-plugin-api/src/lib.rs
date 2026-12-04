@@ -11,8 +11,6 @@
 //! - [`Plugin`]：插件实现；[`Host`]：宿主交给插件的本体能力（设置、游戏中心、后台任务……）；
 //! - **MCP App 资源和素材**（[`resource`] 模块，ADR 039 D5、D6）：清单里的页面可以由插件做成独立的 HTML
 //!   （[`Plugin::resource`]），Kotone 和外部宿主显示同一份；图片这类素材经 [`Plugin::asset`] 取；
-//! - **推送**（[`push`] 模块，ADR 043 D3–D5）：清单 `[[pushes]]` 声明的“时机 → 推送”（卡片 / 一行 / 语音），
-//!   插件经 [`Host::push`] 发，宿主按清单和玩家的开关执行；
 //! - **自带的自动化**（[`Plugin::automations`]，ADR 067 第 5 期）：内置插件把自己的 `automations/<名字>.luau` 编译进来交给宿主，
 //!   宿主照插件桥那一套（`kotone_script::bundled`）读、记成实例。契约只交文字，不依赖自动化的 crate。以前清单里的
 //!   `[[automations]]` 去掉了（写了读不进来）。
@@ -37,10 +35,6 @@ pub use kotone_core::inject::CancelToken;
 
 mod events;
 pub use events::event_catalog;
-pub mod push;
-pub use push::{
-    Push, PushCard, PushCell, PushForm, PushLine, PushOutcome, PushPriority, PushSpec, PushTone,
-};
 pub mod resource;
 pub use resource::{valid_asset_path, Asset, Csp, Resource, ResourceUi, APP_MIME};
 
@@ -90,10 +84,6 @@ pub struct Manifest {
     /// （照这个工具的权限；英雄联盟的一键喊话）。这种命令按一下、不听；工具在不在、给不给她由 [`Manifest::check_tools`] 查。
     #[serde(default)]
     pub commands: Vec<CommandSpec>,
-    /// 内置推送（ADR 043 D4，`[[pushes]]`：id、名字、时机、做什么、样子、多要紧、默认开不开、要的数据开关）。插件页上
-    /// 每条一个开关，宿主执行开关；插件经 [`Host::push`] 推，`trigger` 是这里的 id。见 [`push`] 模块。
-    #[serde(default)]
-    pub pushes: Vec<PushSpec>,
     /// 许可和出处（ADR 043 D8，`[[notices]]`：id、标题、一段话、链接）：数据和图片从哪来、按什么许可用、答应过别人什么。
     /// 和数据开关的 `risk` 一起放进插件的“风险和许可”弹窗（宿主画：风险在前，这些在后），不在设置页上一条条摆出来。
     #[serde(default)]
@@ -246,7 +236,6 @@ impl Manifest {
             }
             self.check_tool_command(command)?;
         }
-        self.check_pushes()?;
         self.check_notices()?;
         self.check_references()?;
         self.check_events()
@@ -966,30 +955,6 @@ pub trait Host: Send + Sync {
     fn emit(&self, event: &str, payload: Value) {
         let _ = (event, payload);
     }
-    /// 推送（ADR 043 D3–D5，见 [`push`] 模块）：卡片发进聊天、一行显示在悬浮窗、语音她说一句固定的短话，全都记进聊天；
-    /// **不调模型、不花钱**。`note` 那一句作为一条隐藏的说明追加在对话末尾（她正忙时等她这一轮说完，不插进去；发给模型的
-    /// 部分只追加，前缀缓存照常命中，ADR 024）。宿主按清单核对：`trigger` 要是 `[[pushes]]` 里的、开着、`needs` 的数据开关
-    /// 开着，否则 [`PushOutcome::Off`]；只留这一条声明过的样子、截字（[`Push::shaped`]）。同一个 `key` 再推一次：内容变了
-    /// 原地更新（[`PushOutcome::Updated`]），一样就什么都不做（[`PushOutcome::Unchanged`]）。
-    ///
-    /// **只给内置插件**（单向门，ADR 039 D3）：往聊天和她的上下文里放东西是很大的权力。第三方插件（远程插件、MCP 服务器）
-    /// 的宿主不实现这个方法，用这里的默认实现一律拒绝。
-    fn push(&self, push: Push) -> Result<PushOutcome, String> {
-        let _ = push;
-        Err("推送只给内置插件".to_string())
-    }
-    /// 这条推送结束了（例如三选一的卡片从屏幕上消失）：悬浮窗收起它的那一行；聊天里的记录留着。之后同一个 `key` 再推，
-    /// 照旧是更新那一条。默认什么都不做。
-    fn push_done(&self, trigger: &str, key: &str) {
-        let _ = (trigger, key);
-    }
-    /// 这条推送现在推不推得出去（清单里有、开着、要的数据开关开着；规则和 [`Host::push`] 收推送时一样）。推送前要先做
-    /// 花力气的事（例如海斗三选一每秒截图识别）的插件先看一眼，关着就不做；开关照旧由宿主执行，不靠插件查。
-    /// 默认是 false（默认的 [`Host::push`] 一律拒绝）。
-    fn push_enabled(&self, trigger: &str) -> bool {
-        let _ = trigger;
-        false
-    }
     /// 发到游戏（ADR 041 第 3 期，英雄联盟的一键喊话）：把几行字交给本体**唯一的发话入口**——和她的 `game_chat.send`、
     /// 语音输入、自动化同一个入口：前台是哪个游戏、走哪条路（客户端在前台交给登记了发法的插件，对局里是本体按键）、
     /// 频道、一把输入锁、等修饰键、不补发都在入口里。插件拿到的只是“经入口发一段话”，自己不按键
@@ -1465,9 +1430,10 @@ description = \"发到队伍聊天\"
         assert!(!valid_id(""));
     }
 
-    /// ADR 039 D3、ADR 043 D3：推送只给内置插件。没实现它的宿主（远程插件）一律拒绝；`push_done` 什么都不做。
+    /// 单向门（ADR 039 D3）：发到游戏只给内置插件，没实现它的宿主（远程插件）一律拒绝。以前这里还查插件的推送同样
+    /// 拒绝，推送这个概念 ADR 068 收尾（第 9b 期）删了，那一半跟着删。
     #[test]
-    fn pushes_are_for_built_in_plugins_only() {
+    fn sending_to_the_game_is_for_built_in_plugins_only() {
         struct Remote;
         impl Host for Remote {
             fn plugin(&self) -> &str {
@@ -1504,22 +1470,7 @@ description = \"发到队伍聊天\"
             ) {
             }
         }
-        let push = Push {
-            trigger: "opening".into(),
-            key: "opening:1".into(),
-            card: Some(PushCard {
-                title: "开局战绩".into(),
-                uri: "ui://kotone/lol/match".into(),
-                params: Value::Null,
-                data: json!({"players": []}),
-            }),
-            summary: "开局战绩（海斗）。".into(),
-            tell_her: true,
-            ..Push::default()
-        };
-        assert!(Remote.push(push).is_err_and(|e| e.contains("只给内置插件")));
-        Remote.push_done("opening", "opening:1");
-        // 发到游戏（ADR 041 第 3 期）同样是单向门：没实现的宿主一律拒绝
+        // 发到游戏（ADR 041 第 3 期）是单向门：没实现的宿主一律拒绝
         struct Noop;
         impl std::task::Wake for Noop {
             fn wake(self: Arc<Self>) {}

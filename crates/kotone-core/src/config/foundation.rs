@@ -108,8 +108,8 @@ impl Field {
 
 /// 整组映射里不归 `kotone.*` 管的字段（[`super::registry::Entry::except`]）：插件自己的设置（`plugins.<id>.settings`）可能有
 /// 秘密（令牌、密钥），只归 `plugin.<id>.*`（ADR 073 第 3 期，那里有 `secret` 脱敏），不能从 `kotone.plugins.*` 整份读出去；
-/// 它的格式版本（`settingsVersion`，宿主迁格式用）也跟着它走。`kotone.plugins.*` 只剩插件的开关这一类（开关、数据开关、推送开关，
-/// 加上“风险和许可”看过第几版）。
+/// 它的格式版本（`settingsVersion`，宿主迁格式用）也跟着它走。`kotone.plugins.*` 只剩插件的开关这一类（开关、数据开关，以前的
+/// 推送开关（只给升级读），加上“风险和许可”看过第几版）。
 const NOT_IN_KOTONE: &[(&str, &[&str])] = &[("plugins.*", &["settings", "settingsVersion"])];
 
 /// 说明表每一行在配置目录里的样子（[`Field::entry`]），给 [`super::registry::kotone`]。
@@ -203,7 +203,7 @@ pub const FIELDS: &[Field] = &[
         "output.bubble.enabled",
         "显示悬浮窗",
         "琴音 → 交互 → 悬浮窗",
-        "游戏所在屏幕上的悬浮窗（ADR 043 D6）：角上是她的头像；简单的（她在听、在想、说了一句短话，插件推送的一行——最多放最新的 3 行，和她那一句放在一起）是头像旁边的气泡，复杂的（弹出的卡片、她用了工具、长回答、她答了不止一轮）是聊天小窗——就是聊天里这段对话最近的几条。头像外面一圈进度条走完就收起（气泡 output.bubble.bubbleSeconds、聊天小窗 output.bubble.miniSeconds，默认 3 秒、5 秒，从最后一次变化算；鼠标停在上面、她在听 / 在想 / 在说时不走）。不抢游戏的焦点，能关（×）、能拖，拖到哪里下次就在哪里；游戏独占全屏时不显示。false = 关掉悬浮窗：只用语音和弹幕回答，推送照样记进聊天；不会借用语音输入的输入条。",
+        "游戏所在屏幕上的悬浮窗（ADR 043 D6）：角上是她的头像；简单的（她在听、在想、说了一句短话，卡片的一行字——最多放最新的 3 行，和她那一句放在一起）是头像旁边的气泡，复杂的（弹出的卡片、她用了工具、长回答、她答了不止一轮）是聊天小窗——就是聊天里这段对话最近的几条。头像外面一圈进度条走完就收起（气泡 output.bubble.bubbleSeconds、聊天小窗 output.bubble.miniSeconds，默认 3 秒、5 秒，从最后一次变化算；鼠标停在上面、她在听 / 在想 / 在说时不走）。不抢游戏的焦点，能关（×）、能拖，拖到哪里下次就在哪里；游戏独占全屏时不显示。false = 关掉悬浮窗：只用语音和弹幕回答，卡片和一行字照样记进聊天；不会借用语音输入的输入条。",
         NONE,
         NOW,
     ),
@@ -243,7 +243,7 @@ pub const FIELDS: &[Field] = &[
         "output.bubble.bubbleSeconds",
         "气泡停留",
         "琴音 → 交互 → 悬浮窗",
-        "秒，1–60，缺省 3（设置页可选 2 / 3 / 5 / 8 / 10 / 15）。悬浮窗头像旁边是气泡（她的一句、推送的一行）时，最后一次变化以后停留多久，头像外面那一圈走完就收起；鼠标停在上面、她在听 / 在想 / 在说时不走。玩家说“气泡多留一会儿”“气泡 2 秒就行”就改这里。不想要悬浮窗是关 output.bubble.enabled。",
+        "秒，1–60，缺省 3（设置页可选 2 / 3 / 5 / 8 / 10 / 15）。悬浮窗头像旁边是气泡（她的一句、一行字）时，最后一次变化以后停留多久，头像外面那一圈走完就收起；鼠标停在上面、她在听 / 在想 / 在说时不走。玩家说“气泡多留一会儿”“气泡 2 秒就行”就改这里。不想要悬浮窗是关 output.bubble.enabled。",
         NONE,
         NOW,
     ),
@@ -251,7 +251,7 @@ pub const FIELDS: &[Field] = &[
         "output.bubble.miniSeconds",
         "小窗停留",
         "琴音 → 交互 → 悬浮窗",
-        "秒，1–60，缺省 5（设置页可选 3 / 5 / 8 / 10 / 15 / 30）。悬浮窗头像旁边是聊天小窗（卡片、她用了工具、长回答）时，最后一次变化以后停留多久；鼠标停在上面、她在听 / 在想 / 在说时不走。玩家说“小窗只显示 3 秒”就改这里。不想要推送卡片弹小窗是关 agent.autoCards.popup。",
+        "秒，1–60，缺省 5（设置页可选 3 / 5 / 8 / 10 / 15 / 30）。悬浮窗头像旁边是聊天小窗（卡片、她用了工具、长回答）时，最后一次变化以后停留多久；鼠标停在上面、她在听 / 在想 / 在说时不走。玩家说“小窗只显示 3 秒”就改这里。不想要来卡片时弹小窗是关 agent.autoCards.popup。",
         NONE,
         NOW,
     ),
@@ -273,9 +273,9 @@ pub const FIELDS: &[Field] = &[
     ),
     f(
         "agent.autoCards.popup",
-        "推送时弹出小窗",
+        "来卡片时弹出小窗",
         "琴音 → 交互 → 悬浮窗",
-        "true（默认）：插件推送卡片时（或插件提醒再看一次时），悬浮窗弹出聊天小窗，里面是这段对话最近的几条（和聊天里同一种卡片和消息，新的在下面，滚轮往回翻），点卡片上面那一行打开 Kotone、定位到它；不抢焦点，没有新消息 output.bubble.miniSeconds 秒（默认 5 秒）后收起（鼠标停在上面时不收）；游戏独占全屏、Kotone 窗口在前台时不弹。要先开着 output.bubble.enabled（显示悬浮窗）。false = 推送卡片时不弹小窗：推送照发、照样记进聊天，推送的一行照样在气泡里。每条推送自己的开关在 plugins.<插件 id>.pushes 里。",
+        "true（默认）：来了新卡片时，悬浮窗弹出聊天小窗，里面是这段对话最近的几条（和聊天里同一种卡片和消息，新的在下面，滚轮往回翻），点卡片上面那一行打开 Kotone、定位到它；不抢焦点，没有新消息 output.bubble.miniSeconds 秒（默认 5 秒）后收起（鼠标停在上面时不收）；游戏独占全屏、Kotone 窗口在前台时不弹。要先开着 output.bubble.enabled（显示悬浮窗）。false = 来卡片时不弹小窗：卡片照样记进聊天，一行字照样在气泡里。插件的卡片由它自带的自动化放，在「自动化」页开关。",
         NONE,
         NOW,
     ),
@@ -333,7 +333,7 @@ pub const FIELDS: &[Field] = &[
     f("agent.safetyCheck", "DeepSeek 内容审核", "琴音 → 权限", "true（默认）：用 DeepSeek 时请求带 safety_check，审核没通过的回答会撤回并说明；审核不另收费。只对 DeepSeek 生效。", NONE, NOW),
     f("agent.gameEffort", "通话里的思考强度", "琴音 → 权限", "只对 DeepSeek 生效。通话里空 = 不思考（ADR 029：开着思考实测一句回答要多等十几秒）；玩家明确选了 low / high / max 才思考。", GAME_EFFORTS, NOW),
     f("agent.chatEffort", "聊天窗口里的思考强度", "琴音 → 权限", "只对 DeepSeek 生效。空 = 服务商默认（high）。", EFFORTS, NOW),
-    f("plugins.*", "插件", "插件", "插件在左侧栏的“插件”里：每个插件一张卡片（一个独立的 App），卡片上有开关，点开是它自己的界面。按插件 id 一份：enabled（插件开关，true / false；没写按插件的默认）、sources.<开关 id>（插件里的数据开关，没写按默认）、settings（插件自己的设置）。pushes.<推送 id>（插件的内置推送，插件页「设置 → 推送」里每条一个开关：插件在游戏里的这些时候自己发来卡片、一行字或一句话，不叫你、不花对话的钱，全都记进聊天；没写按插件的默认；内容不能改，想换说法或时机就建一个自动化）。现有插件：lol（英雄联盟，默认开；开局战绩、这局总结、今天的状态、选英雄、海克斯三选一的卡片是它自带的五条自动化“加载时双方战绩”“这局总结”“今日胜负”“选英雄时强度和出装”“海斗三选一”（都默认开，在「自动化」页开关、调参数；前三条要 sources.client，选英雄要 sources.client 和 sources.stats，三选一要 sources.stats、固定用本地文字识别，settings.watchAugments 三选一时看不看画面，默认 true；这局总结的卡片上带一句预置的话，如“C麻了”，给你的那句里写着）；对局中的提醒“对面大招好了”“出装提醒”“召唤师技能转好”“资源刷新提醒”“对面倒了一片”“我阵亡时看对面装备”是它自带的六条自动化（都从局内接口的事件来、要 sources.client，都默认开，在「自动化」页开关、调参数）；sources.client 读客户端数据：读英雄联盟客户端和局内的本地接口（只读），查这局玩家的战绩、记对面交的召唤师技能，默认开；国服用这类功能可能违反腾讯的用户协议，风险由玩家自己决定；sources.opgg 用 OP.GG 的数据（全球数据），默认开；settings.sourceFor 是页面上来源标签选的数据源：rift 峡谷的英雄数据 qq101（腾讯 101，默认）/ opgg，mayhemAugments 海斗的海克斯 aramhex（aramhex-data，默认）/ opgg）；game-voice（游戏语音，默认关：开着就把玩家的麦克风和你“说给队友”（game_voice.say）的话一起转进虚拟麦克风 VB-CABLE，游戏里的麦克风选 CABLE Output 队友就能听到；Kotone 没运行时队友听不到玩家。它的设置在 plugin.game-voice.*（include_mic、mic_device、mic_gain），“替你说了一句以后留一张卡片”“替你说了一句以后你自己也听一遍”是它自带的两条自动化，在「自动化」页开关）；music（网易云音乐，默认开：网易云的歌由 Kotone 自己放；settings.quality 音质：exhigh（默认，极高 320k，没有网易云 VIP 时最高就是这个）、standard（标准，省流量）、lossless（无损，要网易云 VIP）；settings.volume 音乐音量 0–100，默认 70，她说话时音乐会自动压低、说完恢复，不用为这个改音量；推送在 插件 → 网易云音乐 → 设置 → 推送：pushes.login 登录过期：网易云的登录过期了（以前登录过、网易云说要重新登录）就发一张带“登录网易云音乐”按钮的卡片，登好了这张原地变成“已登录”，默认开）；interpreter（同传，默认开：你照同传技能派一件后台的事听队友、一句一句翻成玩家的语言，用 card 记进聊天里一局一张的“这局的同传”卡片；首页上设好听哪个程序、译成什么，点开始跑它自带的自动化“开始听队友”叫你（“开始翻我说的话”默认关，都在「自动化」页开关）；settings.app 听哪个程序（进程名，空 = 现在的游戏）；settings.target 译成什么：中文（默认）/ 英语 / 日语 / 韩语；settings.display 怎么显示：bubble 气泡（默认，悬浮窗里一行）/ danmaku 弹幕；没有推送）；cs2（CS2，默认开：收 CS2 自己发来的数据（Valve 官方的游戏状态接口，只听本机），有比分、回合、玩家自己的数据和炸弹；sources.gsi 收 CS2 的数据，默认开；它的设置在 plugin.cs2.*（write_cfg：往 CS2 的 cfg 目录写 gamestate_integration_kotone.cfg，默认 true，false = 删掉 Kotone 写的那个、放回原来的同名文件（CS2 开着时等它关了再写、删；写上以后要重启 CS2 才有数据））；“下包倒数”“赛点”“半场”“比赛结束”是它自带的四条自动化（都默认开，在「自动化」页开关；做什么见 CS2 技能））；genshin（原神，默认关：驱动玩家自己装的 BetterGI 跑一条龙、配置组或计划，BetterGI 会操作原神的键盘鼠标，原神在「设置 → 权限」里不允许自动化输入时不启动；BetterGI 没有给外部停止的接口，要停只能在 BetterGI 里停；sources.bettergi 驱动 BetterGI，默认开，米哈游的用户协议禁止第三方工具，风险由玩家自己决定；它的设置在 plugin.genshin.*（path：BetterGI 的目录，空 = 自己在常见位置和开始菜单里找）；“BetterGI 任务进度”是它自带的自动化（默认开，在「自动化」页开关）：Kotone 启动了 BetterGI 的任务、或者 BetterGI 通知开始、跑完、出错时在聊天里放一张卡片，同一次运行原地更新，跑完或出错时给你留一句（要 BetterGI 的通知 Webhook 指向 Kotone，插件页可以一键填好））。关掉插件或它的数据开关，它的页面、给你的工具、它的游戏事件都跟着没了；你的工具清单从下一段对话起变。", NONE, NOW),
+    f("plugins.*", "插件", "插件", "插件在左侧栏的“插件”里：每个插件一张卡片（一个独立的 App），卡片上有开关，点开是它自己的界面。按插件 id 一份：enabled（插件开关，true / false；没写按插件的默认）、sources.<开关 id>（插件里的数据开关，没写按默认）、settings（插件自己的设置）。插件在游戏里自己放的卡片、一行字、说的话都是它自带的自动化，在「自动化」页开关、调参数。现有插件：lol（英雄联盟，默认开；开局战绩、这局总结、今天的状态、选英雄、海克斯三选一的卡片是它自带的五条自动化“加载时双方战绩”“这局总结”“今日胜负”“选英雄时强度和出装”“海斗三选一”（都默认开，在「自动化」页开关、调参数；前三条要 sources.client，选英雄要 sources.client 和 sources.stats，三选一要 sources.stats、固定用本地文字识别，settings.watchAugments 三选一时看不看画面，默认 true；这局总结的卡片上带一句预置的话，如“C麻了”，给你的那句里写着）；对局中的提醒“对面大招好了”“出装提醒”“召唤师技能转好”“资源刷新提醒”“对面倒了一片”“我阵亡时看对面装备”是它自带的六条自动化（都从局内接口的事件来、要 sources.client，都默认开，在「自动化」页开关、调参数）；sources.client 读客户端数据：读英雄联盟客户端和局内的本地接口（只读），查这局玩家的战绩、记对面交的召唤师技能，默认开；国服用这类功能可能违反腾讯的用户协议，风险由玩家自己决定；sources.opgg 用 OP.GG 的数据（全球数据），默认开；settings.sourceFor 是页面上来源标签选的数据源：rift 峡谷的英雄数据 qq101（腾讯 101，默认）/ opgg，mayhemAugments 海斗的海克斯 aramhex（aramhex-data，默认）/ opgg）；game-voice（游戏语音，默认关：开着就把玩家的麦克风和你“说给队友”（game_voice.say）的话一起转进虚拟麦克风 VB-CABLE，游戏里的麦克风选 CABLE Output 队友就能听到；Kotone 没运行时队友听不到玩家。它的设置在 plugin.game-voice.*（include_mic、mic_device、mic_gain），“替你说了一句以后留一张卡片”“替你说了一句以后你自己也听一遍”是它自带的两条自动化，在「自动化」页开关）；music（网易云音乐，默认开：网易云的歌由 Kotone 自己放；settings.quality 音质：exhigh（默认，极高 320k，没有网易云 VIP 时最高就是这个）、standard（标准，省流量）、lossless（无损，要网易云 VIP）；settings.volume 音乐音量 0–100，默认 70，她说话时音乐会自动压低、说完恢复，不用为这个改音量；“登录过期提醒”是它自带的自动化（默认开，在「自动化」页开关）：网易云的登录过期了（以前登录过、网易云说要重新登录）就放一张带“登录网易云音乐”按钮的卡片，登好了这张原地变成“已登录”）；interpreter（同传，默认开：你照同传技能派一件后台的事听队友、一句一句翻成玩家的语言，用 card 记进聊天里一局一张的“这局的同传”卡片；首页上设好听哪个程序、译成什么，点开始跑它自带的自动化“开始听队友”叫你（“开始翻我说的话”默认关，都在「自动化」页开关）；settings.app 听哪个程序（进程名，空 = 现在的游戏）；settings.target 译成什么：中文（默认）/ 英语 / 日语 / 韩语；settings.display 怎么显示：bubble 气泡（默认，悬浮窗里一行）/ danmaku 弹幕）；cs2（CS2，默认开：收 CS2 自己发来的数据（Valve 官方的游戏状态接口，只听本机），有比分、回合、玩家自己的数据和炸弹；sources.gsi 收 CS2 的数据，默认开；它的设置在 plugin.cs2.*（write_cfg：往 CS2 的 cfg 目录写 gamestate_integration_kotone.cfg，默认 true，false = 删掉 Kotone 写的那个、放回原来的同名文件（CS2 开着时等它关了再写、删；写上以后要重启 CS2 才有数据））；“下包倒数”“赛点”“半场”“比赛结束”是它自带的四条自动化（都默认开，在「自动化」页开关；做什么见 CS2 技能））；genshin（原神，默认关：驱动玩家自己装的 BetterGI 跑一条龙、配置组或计划，BetterGI 会操作原神的键盘鼠标，原神在「设置 → 权限」里不允许自动化输入时不启动；BetterGI 没有给外部停止的接口，要停只能在 BetterGI 里停；sources.bettergi 驱动 BetterGI，默认开，米哈游的用户协议禁止第三方工具，风险由玩家自己决定；它的设置在 plugin.genshin.*（path：BetterGI 的目录，空 = 自己在常见位置和开始菜单里找）；“BetterGI 任务进度”是它自带的自动化（默认开，在「自动化」页开关）：Kotone 启动了 BetterGI 的任务、或者 BetterGI 通知开始、跑完、出错时在聊天里放一张卡片，同一次运行原地更新，跑完或出错时给你留一句（要 BetterGI 的通知 Webhook 指向 Kotone，插件页可以一键填好））。关掉插件或它的数据开关，它的页面、给你的工具、它的游戏事件都跟着没了；你的工具清单从下一段对话起变。", NONE, NOW),
     f("ui.sidebar.order", "左侧栏页面的顺序", "左侧栏 → ⋯", "页面 id 的顺序，各自在自己的分组里排：游戏陪玩组 assistant（琴音）、game（游戏）、automation（自动化）、plugins（插件：每个插件一张卡片）。单个插件不在左侧栏，从“插件”的卡片点开（音乐在放的时候左侧栏底部有小播放条）。空 = 默认；没写到的页面按默认位置。玩家说“把自动化放到最上面”就改这里。", NONE, NOW),
     f("ui.sidebar.hidden", "左侧栏隐藏的页面", "左侧栏 → ⋯", "不在左侧栏显示的页面 id（同上）；隐藏了的还能从“⋯ → 全部页面”打开。advanced（设置）不能隐藏。玩家说“别显示自动化”就把 automation 加进来。", NONE, NOW),
     f("ui.sidebarApp", "左侧栏底部放哪个插件的小页面", "插件", "插件可以在左侧栏底部放一个很小的页面（插件清单里的 [sidebar]），同一时间只给一个插件。这里是插件 id；空 = 给先开的那个。玩家在那个插件的设置里点“放到左侧栏底部”就改这里。内置插件的老样子（例如网易云在放歌时的小播放条）不受影响，照旧在它上面。", NONE, NOW),
@@ -394,10 +394,6 @@ pub const INTERNAL: &[(&str, &str)] = &[
     (
         "plugins.*.riskSeen",
         "界面提示状态：插件的“风险和许可”弹窗看过哪一版（ADR 043 D8），弹出来时界面自己记",
-    ),
-    (
-        "agent.autoCards.enabled",
-        "旧的总开关（ADR 039 D3），界面上没有了，只读旧值：是 false 时只有卡片的推送算关（一行、语音的不受它管），直到玩家在插件页上动了那一条（ADR 043 D4）；推送的开关在 plugins.<插件 id>.pushes",
     ),
     ("evalRecording", "开发评测用"),
     (
@@ -1172,7 +1168,67 @@ mod tests {
     const REMOVED_AFTER_073: &[&str] = &["agent.matchRecap", "activeProfileId"];
     /// 迁进配置目录以后从“只能用专门的工具改 / 内部记录”那张表（`INTERNAL`）里拿掉的：识别记录、文字处理（ADR 070 第 1 期：
     /// 搬进语音输入插件，成了插件自己的设置 `plugin.voice-input.*`）。
-    const INTERNAL_REMOVED_AFTER_073: &[&str] = &["history", "postProcessing"];
+    /// 第 4 步 9b（ADR 068 收尾，删推送）：旧的“自动卡片”总开关 `agent.autoCards.enabled` 只有推送的开关在读，跟着删了。
+    const INTERNAL_REMOVED_AFTER_073: &[&str] =
+        &["history", "postProcessing", "agent.autoCards.enabled"];
+
+    /// 第 4 步 9b（ADR 068 收尾：删推送这个概念，说明里的“推送”换成卡片 / 一行字 / 自带的自动化）改了名字的设置（路径，现在的，
+    /// 以前的）：比的时候换回以前的，快照不重新生成。
+    const RELABELED_IN_068_9B: &[(&str, &str, &str)] = &[(
+        "agent.autoCards.popup",
+        "来卡片时弹出小窗",
+        "推送时弹出小窗",
+    )];
+    /// 第 4 步 9b 改了说明的设置（路径，现在的一段，以前的一段）：先换回 9b 以前的，再照 [`REWORDED_AFTER_073`] 换回更早的
+    /// （同传那一段 9b 动过，要先还原 9b 才对得上 6b / 6c 那一条）。网易云那一段顺带把 4a 以后已经不对的“推送在 插件 → 网易云音乐 →
+    /// 设置 → 推送：pushes.login”改成它自带的自动化“登录过期提醒”。
+    const REWORDED_IN_068_9B: &[(&str, &str, &str)] = &[
+        (
+            "output.bubble.enabled",
+            "卡片的一行字——最多放最新的 3 行",
+            "插件推送的一行——最多放最新的 3 行",
+        ),
+        (
+            "output.bubble.enabled",
+            "卡片和一行字照样记进聊天",
+            "推送照样记进聊天",
+        ),
+        (
+            "output.bubble.bubbleSeconds",
+            "（她的一句、一行字）",
+            "（她的一句、推送的一行）",
+        ),
+        (
+            "output.bubble.miniSeconds",
+            "不想要来卡片时弹小窗是关",
+            "不想要推送卡片弹小窗是关",
+        ),
+        (
+            "agent.autoCards.popup",
+            "true（默认）：来了新卡片时，悬浮窗弹出",
+            "true（默认）：插件推送卡片时（或插件提醒再看一次时），悬浮窗弹出",
+        ),
+        (
+            "agent.autoCards.popup",
+            "false = 来卡片时不弹小窗：卡片照样记进聊天，一行字照样在气泡里。插件的卡片由它自带的自动化放，在「自动化」页开关。",
+            "false = 推送卡片时不弹小窗：推送照发、照样记进聊天，推送的一行照样在气泡里。每条推送自己的开关在 plugins.<插件 id>.pushes 里。",
+        ),
+        (
+            "plugins.*",
+            "settings（插件自己的设置）。插件在游戏里自己放的卡片、一行字、说的话都是它自带的自动化，在「自动化」页开关、调参数。现有插件",
+            "settings（插件自己的设置）。pushes.<推送 id>（插件的内置推送，插件页「设置 → 推送」里每条一个开关：插件在游戏里的这些时候自己发来卡片、一行字或一句话，不叫你、不花对话的钱，全都记进聊天；没写按插件的默认；内容不能改，想换说法或时机就建一个自动化）。现有插件",
+        ),
+        (
+            "plugins.*",
+            "“登录过期提醒”是它自带的自动化（默认开，在「自动化」页开关）：网易云的登录过期了（以前登录过、网易云说要重新登录）就放一张带“登录网易云音乐”按钮的卡片，登好了这张原地变成“已登录”",
+            "推送在 插件 → 网易云音乐 → 设置 → 推送：pushes.login 登录过期：网易云的登录过期了（以前登录过、网易云说要重新登录）就发一张带“登录网易云音乐”按钮的卡片，登好了这张原地变成“已登录”，默认开",
+        ),
+        (
+            "plugins.*",
+            "settings.display 怎么显示：bubble 气泡（默认，悬浮窗里一行）/ danmaku 弹幕）",
+            "settings.display 怎么显示：bubble 气泡（默认，悬浮窗里一行）/ danmaku 弹幕；没有推送）",
+        ),
+    ];
 
     /// 迁进配置目录以后改了说明的设置（路径，现在的一段，以前的一段）：比的时候把现在的换回以前的，快照不重新生成。
     /// `plugins.*` 里游戏语音那一段（第 4 步 3b，ADR 068：游戏语音搬上插件桥，设置成了 `plugin.game-voice.*`，推送成了自带的
@@ -1251,7 +1307,13 @@ mod tests {
             let mut new_rest = new.clone();
             let old_description = old_rest.as_object_mut().unwrap().remove("description");
             let mut new_description = new_rest.as_object_mut().unwrap().remove("description");
-            for (path, now, before) in REWORDED_AFTER_073 {
+            for (path, now, before) in RELABELED_IN_068_9B {
+                if new["path"] == *path {
+                    assert_eq!(new_rest["label"], *now, "{path}");
+                    new_rest["label"] = Value::String(before.to_string());
+                }
+            }
+            for (path, now, before) in REWORDED_IN_068_9B.iter().chain(REWORDED_AFTER_073) {
                 if new["path"] == *path {
                     let text = new_description.as_ref().and_then(Value::as_str).unwrap();
                     assert_eq!(text.matches(now).count(), 1, "{path}");

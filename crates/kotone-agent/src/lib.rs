@@ -9,8 +9,8 @@
 //! - [`subagents`]：交给后台的事（子代理，ADR 029 第二期）的纯逻辑；
 //! - [`background`]：主会话里超过 3 秒没回来的工具转到后台（ADR 029 §一，MCP 方案第 1.5 期）；
 //! - [`exec`]：后台执行命令、读写文件（ADR 030，kotone-exec 转出给桌面端执行）；
-//! - [`push`]：插件的推送（ADR 043）记进聊天、同一个 key 原地更新、她正忙时排着（语音推送谁先说归地基的说话队列，
-//!   `kotone_core::output`，ADR 061）。
+//! - [`card_record`]：卡片（ADR 061 输出 `card`）记进聊天的那条和给她的那句（同一个 key 原地更新、她正忙时排着的纯逻辑在
+//!   `kotone_core::output::card`；以前叫 `push`，插件的推送 ADR 068 收尾删了）。
 //!
 //! 循环与模型通信在 `kotone-ai::agent`；工具实现在 `kotone-tools`。本 crate 不依赖 Tauri，
 //! 桌面专属的动作（播报、提醒、打字、执行命令）与询问界面经 [`port::BuiltinHost`] /
@@ -23,13 +23,13 @@ pub use kotone_exec as exec;
 pub mod background;
 pub mod body;
 pub mod browser;
+pub mod card_record;
 pub mod catalog;
 pub mod match_log;
 pub mod permissions;
 pub mod plugin_skills;
 pub mod port;
 pub mod prompt;
-pub mod push;
 pub mod roles;
 pub mod speak;
 pub mod subagents;

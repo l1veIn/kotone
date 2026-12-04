@@ -37,7 +37,6 @@ export const musicManifest: PluginManifest = {
   sources: [],
   pages: [],
   agent: { overview: "", rule: "" },
-  pushes: [],
   references: [
     { name: "NeteaseCloudMusicApi Enhanced", url: "https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced" },
     { name: "ncmapi-rs", url: "https://github.com/two-mountains/ncmapi-rs" },

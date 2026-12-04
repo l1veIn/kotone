@@ -133,7 +133,9 @@ async function appFrame(page: Page, which: string): Promise<Frame> {
 test("the champ-select push is an App card in the chat: team grades, the bench above you, the best swap ringed", async ({ page }, testInfo) => {
   await open(page);
   const card = pushAt(page, SELECT_KEY);
-  await expect(card.getByTestId("push-from")).toContainText("英雄联盟 推送");
+  await expect(card.getByTestId("push-from-name")).toHaveText("英雄联盟");
+  // 第 9b 期（ADR 068 收尾删推送）：来源那一行不再写“推送”
+  await expect(card.getByTestId("push-from")).not.toContainText("推送");
   await expect(card.getByTestId("push-title")).toHaveText("选英雄");
   await card.scrollIntoViewIfNeeded();
   await expect(card.locator(`[data-testid="mcp-app-frame"][data-uri="${CHAMP_SELECT_NOW}"]`)).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });

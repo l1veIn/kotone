@@ -187,7 +187,9 @@ test("a summary without augments (the Rift) has no augment block", async ({ page
 test("the today card states today's games, the streak and the champions that lost twice; a new game moves it to the end of the chat", async ({ page }, testInfo) => {
   await open(page, "today");
   const card = pushAt(page, TODAY_KEY);
-  await expect(card.getByTestId("push-from")).toContainText("英雄联盟 推送");
+  await expect(card.getByTestId("push-from-name")).toHaveText("英雄联盟");
+  // 第 9b 期（ADR 068 收尾删推送）：来源那一行不再写“推送”
+  await expect(card.getByTestId("push-from")).not.toContainText("推送");
   await expect(card.getByTestId("push-title")).toHaveText("今天的状态");
   await card.scrollIntoViewIfNeeded();
   await expect(card.locator(`[data-testid="mcp-app-frame"][data-uri="${TODAY_NOW}"]`)).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });

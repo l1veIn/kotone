@@ -201,7 +201,7 @@ export function unusableTools(tools: ProgramTool[]): ProgramTool[] {
   return tools.filter((t) => t.state === "off" || t.state === "blocked");
 }
 
-/** 新建时选的模板（ADR 045 D9）：说一句 / 推送一条 / 让她做 / 空白程序，和带触发的“一条龙跑完推一行”。名字和说明界面按 id 取文案。 */
+/** 新建时选的模板（ADR 045 D9）：说一句 / 放一行字 / 让她做 / 空白程序，和带触发的“一条龙跑完放一行字”。名字和说明界面按 id 取文案。 */
 export interface AutomationTemplate {
   id: string;
   name: string;
@@ -441,8 +441,8 @@ let previewAutomations: PreviewAutomation[] = [
 const previewTemplates: AutomationTemplate[] = [
   { id: "say", name: "说一句", description: "她开口说一句话。想同时弹幕就写 say(args.text, { danmaku = true })。",
     params: [{ name: "text", label: "说什么", description: "", type: "text", maxLength: 200, default: "该看小地图了" }], source: "say(args.text)\n" },
-  { id: "push", name: "推送一条", description: "在 Kotone 聊天里记一条、悬浮窗显示一行；不出声，不调用 AI。最多 40 字。",
-    params: [{ name: "text", label: "推送什么", description: "", type: "text", maxLength: 40, default: "记得买真眼" }], source: "line(args.text)\n" },
+  { id: "push", name: "放一行字", description: "在 Kotone 聊天里记一条、悬浮窗显示一行；不出声，不调用 AI。最多 40 字。",
+    params: [{ name: "text", label: "显示什么", description: "", type: "text", maxLength: 40, default: "记得买真眼" }], source: "line(args.text)\n" },
   { id: "ask", name: "让她做", description: "把一句话交给她，她看着办（查战绩、说话、调工具都行）。每次花一次 AI 调用；按游戏事件触发时每局最多 3 次。",
     params: [{ name: "request", label: "让她做什么", description: "", type: "text", maxLength: 200, default: "看看现在的情况，用一句话告诉我该注意什么" }], source: "ask(args.request)\n" },
   { id: "blank", name: "空白程序", description: "自己写一段程序。要通知就写 say / danmaku / line，不写就安静；按键、连点这类可以先选对应的样子再改。",
@@ -456,10 +456,10 @@ const previewTemplates: AutomationTemplate[] = [
   {"id": "chat-repeat", "name": "每隔几秒在聊天里发一句", "description": "定时喊话：往游戏聊天里发一句（聊天键和频道用游戏配置里的），隔一会儿再发，发够次数为止。别刷屏。", "params": [{"name": "text", "label": "发什么", "description": "", "type": "text", "maxLength": 100, "default": "组队来人"}, {"name": "interval_seconds", "label": "每隔几秒", "description": "", "type": "number", "min": 5, "max": 1800, "integer": true, "default": 60}, {"name": "times", "label": "发几次", "description": "", "type": "number", "min": 1, "max": 20, "integer": true, "default": 3}], "source": "for i = 1, args.times do\n  chat(args.text)\n  if i < args.times then\n    wait(args.interval_seconds * 1000)\n  end\nend\n"},
   {"id": "text-then-key", "name": "看到某段文字就点它或按键", "description": "盯着画面上的一块区域，认出这段文字就点它（或按一个键），例如“接受”出现就点接受。每隔一会儿识别一次文字；用在线文字识别会按次计费。", "params": [{"name": "text", "label": "等哪段文字", "description": "", "type": "text", "maxLength": 40, "default": "接受"}, {"name": "area", "label": "在哪里找", "description": "框小一点识别更快", "type": "region", "default": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}}, {"name": "click_it", "label": "看到后点它", "description": "关掉就按下面的键", "type": "boolean", "default": true}, {"name": "key", "label": "按哪个键", "description": "例如 Q、F、Space、Ctrl+1", "type": "key", "default": "Enter"}, {"name": "check_ms", "label": "每隔几毫秒看一次", "description": "", "type": "number", "min": 500, "max": 60000, "integer": true, "default": 1500}, {"name": "minutes", "label": "最多等几分钟", "description": "", "type": "number", "min": 1, "max": 30, "integer": true, "default": 10}], "source": "local done = false\nevery(args.check_ms, function()\n  local x, y = find_text(args.area, args.text)\n  if x then\n    if args.click_it then\n      click(x, y)\n    else\n      key(args.key)\n    end\n    done = true\n    return false\n  end\nend, { for_ms = args.minutes * 60000 })\nif not done then\n  danmaku(\"没等到：\" .. args.text)\nend\n"},
   {"id": "color-then-key", "name": "看到某个颜色就按键", "description": "盯着一块区域的颜色（例如血条），这个颜色出现（或消失）时按一个键（例如喝药），按完歇一会儿再看。", "params": [{"name": "area", "label": "看哪里", "description": "框住血条之类的一小块", "type": "region", "default": {"x": 0.05, "y": 0.9, "w": 0.2, "h": 0.04}}, {"name": "color", "label": "什么颜色", "description": "", "type": "color", "default": {"r": 200, "g": 30, "b": 30}}, {"name": "when", "label": "什么时候按", "description": "", "type": "choice", "options": ["颜色消失时", "颜色出现时"], "default": "颜色消失时"}, {"name": "key", "label": "按哪个键", "description": "例如 Q、F、Space、Ctrl+1", "type": "key", "default": "1"}, {"name": "variation", "label": "颜色容差", "description": "0 = 完全一样，越大越宽松", "type": "number", "min": 0, "max": 255, "integer": true, "default": 30}, {"name": "check_ms", "label": "每隔几毫秒看一次", "description": "", "type": "number", "min": 100, "max": 10000, "integer": true, "default": 500}, {"name": "cooldown_ms", "label": "按完歇几毫秒", "description": "", "type": "number", "min": 0, "max": 60000, "integer": true, "default": 3000}, {"name": "minutes", "label": "一共盯几分钟", "description": "最长 30 分钟", "type": "number", "min": 1, "max": 30, "integer": true, "default": 30}], "source": "local want_present = args.when == \"颜色出现时\"\nevery(args.check_ms, function()\n  local x = find_color(args.area, args.color, { variation = args.variation })\n  local present = x ~= nil\n  if present == want_present then\n    key(args.key)\n    if args.cooldown_ms > 0 then\n      wait(args.cooldown_ms)\n    end\n  end\nend, { for_ms = args.minutes * 60000 })\n"},
-  { id: "onedragon-push", name: "一条龙跑完推一行",
+  { id: "onedragon-push", name: "一条龙跑完放一行字",
     description: "绝区零一条龙跑完或出错时，在 Kotone 聊天里记一行、悬浮窗显示一行；不出声，不调用 AI。要先加绝区零一条龙插件，并在它的「设置 → 事件」里打开“跑完了”“出错了”。",
     params: [{ name: "to", label: "现在的状态（事件自动填）", description: "", type: "text", maxLength: 20, default: "success" }],
-    source: "-- 绝区零一条龙跑完 / 出错时推一行（args.to 由事件自动填上：success 或 failed）\nif args.to == \"failed\" then\n  line(\"绝区零一条龙出错了，去看看\")\nelse\n  line(\"绝区零一条龙跑完了\")\nend\n",
+    source: "-- 绝区零一条龙跑完 / 出错时放一行字（args.to 由事件自动填上：success 或 failed）\nif args.to == \"failed\" then\n  line(\"绝区零一条龙出错了，去看看\")\nelse\n  line(\"绝区零一条龙跑完了\")\nend\n",
     on: { event: ["zzz-onedragon.run_finished", "zzz-onedragon.run_failed"], game: "zzz", match: {}, for: 0, mode: "single", oncePerMatch: false, cooldownSeconds: 0, enabled: true },
     preset: "zzz-onedragon" },
 ];

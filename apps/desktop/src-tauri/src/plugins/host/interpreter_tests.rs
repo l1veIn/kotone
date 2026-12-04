@@ -194,7 +194,7 @@ fn the_old_manifest_parts_carry_over() {
         (&bridge.name, &bridge.description)
     );
     assert!(m.enabled_by_default, "同传以前一直能用：默认开");
-    assert!(m.pages.is_empty() && m.pushes.is_empty() && m.events.is_empty());
+    assert!(m.pages.is_empty() && m.events.is_empty());
     assert!(m.agent.rule.is_empty(), "给她的规矩并进了技能");
     m.check_tools(&adapter().tools()).unwrap();
     // 她的做法（技能）：交给后台（标“玩家开的”，ADR 062：玩家按“停下”时同传不停）、用新的听的工具、每句用 card 原地更新
@@ -244,7 +244,7 @@ fn the_old_manifest_parts_carry_over() {
     assert_eq!(names, [interpreter::EVENT_HEARD]);
     let heard = &bridge.events[0];
     assert!(heard.untrusted && !heard.external);
-    // 她的设置说明里写着同传（以前 `plugins::tests::every_push_switch_is_in_her_settings_guide` 照老插件表查），不再写它的推送
+    // 她的设置说明里写着同传（以前 `plugins::tests::every_push_switch_is_in_her_settings_guide` 照老插件表查，第 9b 期改名 `every_plugin_is_in_her_settings_guide`），不再写它的推送
     let guide = kotone_core::config::foundation::FIELDS
         .iter()
         .find(|f| f.path == "plugins.*")

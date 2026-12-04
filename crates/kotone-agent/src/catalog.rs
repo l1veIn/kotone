@@ -687,7 +687,7 @@ pub fn plugin_entries(offers: &[kotone_plugin_api::Offer]) -> Vec<ToolEntry> {
 /// 已保存的自动化 → 工具。有必填的图片参数（模型给不出）、会叫她、程序里的工具名不是直接写的（存不进来、也跑不了）
 /// 时返回 None。
 ///
-/// 副作用按程序算（ADR 046 D5）：用到游戏窗口 → 按键、截图（`input`、`captures-screen`）；说话、弹幕、推送 → 显示或说出
+/// 副作用按程序算（ADR 046 D5）：用到游戏窗口 → 按键、截图（`input`、`captures-screen`）；说话、弹幕、一行字和卡片 → 显示或说出
 /// 文字（`speaks-or-shows-text`）；`tool()` 调的 → 那些工具在 `tools`（她这段对话的工具清单）里的副作用。所以只读模式下
 /// 她能运行只说一句的自动化，会按键、会放歌的照旧不行。清单里没有的工具（插件关着、数据开关关着）不算：那样的程序
 /// 安排时就起不来，宿主每次 `tool()` 还会按当时的权限再判一次。玩家在「自动化」页允许过的工具，默认要问的副作用换成
@@ -796,7 +796,7 @@ pub fn saved_entry(automation: &Automation, tools: &[ToolEntry]) -> Option<ToolE
     let mut kind = if uses.window {
         "程序，对当前前台的游戏窗口执行".to_string()
     } else if called.is_empty() {
-        "只说一句、弹幕或推送，不用切到游戏".to_string()
+        "只说一句、弹幕或放一行字、卡片，不用切到游戏".to_string()
     } else {
         "不用切到游戏".to_string()
     };

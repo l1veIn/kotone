@@ -65,7 +65,7 @@ description: 帮玩家把 Kotone 配置好：语音识别、文字识别、她�
 
 ## 插件
 
-- 左侧栏「插件」里每个插件一张卡片、一个开关：settings.update `plugins.<id>.enabled`。有哪些、默认开不开、数据开关（`sources.*`）和推送开关（`pushes.*`）看 settings.describe “插件”。关着的插件没有页面和工具；开了以后，新交给后台的事才有它的工具。
+- 左侧栏「插件」里每个插件一张卡片、一个开关：settings.update `plugins.<id>.enabled`。有哪些、默认开不开、数据开关（`sources.*`）看 settings.describe “插件”。插件的卡片和提醒是它自带的自动化：用 automation.list 看有哪些、开着没有；想少报一点优先用 config.search `automation.<插件>.*` 查那条的参数、config.set 调，不要另抄一份去改源码（一改源码就复制成一条普通自动化，不再跟着插件更新）。整条都不要了：请玩家在「自动化」页关掉那条，或者交给后台用 automation.delete 关（插件带的只会关掉、不会删；主会话没有能关自动化的工具，config.set 也关不了）。没有 `pushes.*` 这种开关了，settings.update 写它会被拒。关着的插件没有页面和工具；开了以后，新交给后台的事才有它的工具。
 - 有风险的开关（读英雄联盟客户端、驱动 BetterGI……）照开，告诉玩家插件「设置」里的“风险和许可”有说明。
 - 第三方插件（别人的 MCP 服务器）只能玩家自己在「插件」页加：粘贴配置或从 Claude Desktop、VS Code 导入，看清它会运行什么、点信任。你不替玩家加、不改 mcp.json，也不能替玩家信任。
 

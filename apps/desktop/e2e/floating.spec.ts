@@ -616,7 +616,7 @@ test("bubble: a card line from an automation or an external Agent names it (自�
     lines: [{ id: "ask-player:ask-player-1", plugin: "ask-player", pluginName: "自动化 · 连败安慰", key: "ask-player-1", conversationId: "", untilDone: true, cells: [{ text: "问你：要不要放首歌？" }] }],
   }));
   await expect(lines).toHaveCount(1);
-  await expect(lines.first()).toHaveAttribute("aria-label", "自动化 · 连败安慰的推送");
+  await expect(lines.first()).toHaveAttribute("aria-label", "自动化 · 连败安慰的一行字");
   await expect(lines.first().getByTestId("floating-cell")).toHaveText("问你：要不要放首歌？");
   await page.evaluate(() => window.floatingTest.view({
     revision: 33, since: Date.now(), ring: { totalMs: 6_000, leftMs: 6_000, running: true, atMs: Date.now() },
@@ -627,16 +627,16 @@ test("bubble: a card line from an automation or an external Agent names it (自�
     ],
   }));
   await expect(lines).toHaveCount(3);
-  await expect(lines.nth(0)).toHaveAttribute("aria-label", "自动化 · 打野提醒的推送");
-  await expect(lines.nth(1)).toHaveAttribute("aria-label", "外部 Agent · Claude的推送");
-  await expect(lines.nth(2)).toHaveAttribute("aria-label", "自动化的推送");
+  await expect(lines.nth(0)).toHaveAttribute("aria-label", "自动化 · 打野提醒的一行字");
+  await expect(lines.nth(1)).toHaveAttribute("aria-label", "外部 Agent · Claude的一行字");
+  await expect(lines.nth(2)).toHaveAttribute("aria-label", "自动化的一行字");
   // 她的后台的事放的卡片（第 4 步 6b：同传的“这局的同传”）：后端记成 companion / “伙伴”，悬浮窗里照界面用语写“她”
   await page.evaluate(() => window.floatingTest.view({
     revision: 34, since: Date.now(), ring: { totalMs: 6_000, leftMs: 6_000, running: true, atMs: Date.now() },
     lines: [{ id: "companion:task-7:interpreter.match", plugin: "companion", pluginName: "伙伴", key: "task-7:interpreter.match", conversationId: "c1", untilDone: false, cells: [{ text: "左から来る。 · 他们从左边来" }] }],
   }));
   await expect(lines).toHaveCount(1);
-  await expect(lines.first()).toHaveAttribute("aria-label", "她的推送");
+  await expect(lines.first()).toHaveAttribute("aria-label", "她的一行字");
   await expect(lines.first().getByTestId("floating-cell")).toHaveText("左から来る。 · 他们从左边来");
   // i18n-ignore-end
 });
@@ -935,10 +935,10 @@ test("settings 交互 → 悬浮窗: show, pop up the mini chat for pushes, how 
   await page.getByRole("option", { name: "左下角" }).click();
   await expect.poll(async () => (await stored()).output.bubble.corner).toBe("bottom-left");
   expect((await stored()).output.bubble).toMatchObject({ enabled: true, corner: "bottom-left", offsetY: 0, alsoDanmaku: false });
-  // 推送时弹出小窗：写 agent.autoCards.popup（旧的总开关原样带上）
+  // 来卡片时弹出小窗：只写 agent.autoCards.popup（旧的总开关 `enabled` 第 9b 期删了，不再写）
   await page.getByTestId("push-popup").click();
-  await expect.poll(async () => (await stored()).agent.autoCards).toEqual({ enabled: true, popup: false });
-  // 关掉悬浮窗：推送时弹出小窗灰掉
+  await expect.poll(async () => (await stored()).agent.autoCards).toEqual({ popup: false });
+  // 关掉悬浮窗：来卡片时弹出小窗灰掉
   await page.getByTestId("bubble-enabled").click();
   await expect(page.getByTestId("push-popup")).toBeDisabled();
   await expect(page.getByTestId("bubble-stay")).toBeDisabled();
@@ -1010,6 +1010,6 @@ test("bubble: a card from a plugin's own automation keeps the automation name (�
   }));
   const lines = page.getByTestId("floating-line");
   await expect(lines).toHaveCount(1);
-  await expect(lines.first()).toHaveAttribute("aria-label", "你好 · 打完招呼放一张卡片的推送");
+  await expect(lines.first()).toHaveAttribute("aria-label", "你好 · 打完招呼放一张卡片的一行字");
   // i18n-ignore-end
 });

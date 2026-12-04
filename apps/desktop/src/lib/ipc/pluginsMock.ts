@@ -144,11 +144,9 @@ export async function listPlugins(): Promise<PluginInfo[]> {
     const sources = Object.fromEntries(manifest.sources.map((s) => [s.id, enabled && (config.sources?.[s.id] ?? s.enabledByDefault)]));
     const bridged = BRIDGED[manifest.id];
     const bridge = bridged ? { bridge: structuredClone(bridged.bridge) } : {};
-    // 第 4 步 8b 起没有插件带推送了（宿主画的“推送”一节 8d 才删）：测试用 window.__kotonePluginPushes[<插件>] 放几条，看那一节照旧能用
-    const seededPushes = (globalThis as { __kotonePluginPushes?: Record<string, PluginManifest["pushes"]> }).__kotonePluginPushes?.[manifest.id];
     return {
       ...bridge,
-      manifest: seededPushes ? { ...structuredClone(manifest), pushes: structuredClone(seededPushes) } : structuredClone(manifest),
+      manifest: structuredClone(manifest),
       // 「插件信息」里宿主统一填的（和桌面端 plugins::builtin_about 一样）
       about: {
         author: "Kotone",

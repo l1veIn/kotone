@@ -44,9 +44,10 @@ export interface AutoCardInfo {
 export type PushTone = "good" | "ok" | "bad";
 export interface PushCell { text: string; tone?: PushTone }
 /**
- * 推送（ADR 043 D3，后端 `kotone_agent::push::record`）：Notice 的 `push`。哪个插件、哪条推送（`trigger`，清单 `[[pushes]]`
- * 的 id；`title` 是它的名字）、`key`（同一个 `plugin:key` 再推一次就是更新，原地重画；带提醒的挪到最后）；卡片 / 一行 / 语音至少一样：
- * `card` 和工具结果的 `display` 同一个形状（聊天里用同一个卡片组件）；`voice` 是几个说法、`said` 是这次说的那句。
+ * 卡片那条（后端 `kotone_core::output::card::Post::record`）：Notice 的 `push`（键名是存盘格式，以前插件的推送 ADR 043 D3 起的名字，
+ * 不改）。谁放的（`plugin` / `pluginName`）、哪个自动化（`trigger`；`title` 是名字）、`key`（同一个 `plugin:key` 再放一次就是更新，
+ * 原地重画；带提醒的挪到最后）；卡片 / 一行至少一样：`card` 和工具结果的 `display` 同一个形状（聊天里用同一个卡片组件）。
+ * `voice` / `said`：以前插件推送的语音（几个说法、这次说的那句），只有旧对话里有，照样画。
  */
 export interface PushRecord {
   plugin: string;

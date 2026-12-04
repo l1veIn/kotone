@@ -1,7 +1,7 @@
 // dev:web（浏览器预览、Playwright）里的 CS2 插件（第 4 步 7a 起走插件桥；7b 起首页、卡片是插件自己的 MCP App：app/home.html、
 // app/cards/bomb.html、app/cards/match.html）：清单照桌面端合成的老清单（plugins/host/builtin.rs 的 `BridgePlugin::new`：名字、说明、
-// 默认开、数据开关“收 CS2 的数据”照 plugin.toml；页面是插件自己的，老清单里不列；以前的五个推送成了自带的四条自动化，`pushes`
-// 空），插件页要的 `bridge`（翻译、首页、旧地址 → 现在的）和清单声明的设置表单（写入游戏的配置文件）；工具照后端回（content 是
+// 默认开、数据开关“收 CS2 的数据”照 plugin.toml；页面是插件自己的，老清单里不列；以前的五个推送成了自带的四条自动化，清单
+// 没有推送了），插件页要的 `bridge`（翻译、首页、旧地址 → 现在的）和清单声明的设置表单（写入游戏的配置文件）；工具照后端回（content 是
 // 一段字，页面要的对象在 structuredContent）：`cs2.status` / `cs2.cfg` 用一个假的 cfg 目录（不碰任何真东西），`cs2.state` /
 // `cs2.rounds` 用一局合成的数据。“写入游戏的配置文件”和真的一样存在 `plugins.cs2.settings.write_cfg`（设置表单和页面上的开关是
 // 同一个）；数据开关“收 CS2 的数据”照 `plugins.cs2.sources.gsi`。apps/desktop/src/lib/ipc/pluginsMock.ts 引它；页面本身由
@@ -88,8 +88,7 @@ export const cs2Manifest: PluginManifest = {
   // 首页、卡片是插件自己的 MCP App（`bridge.pages`），合成的老清单里不再列页面（和桌面端一样）
   pages: [],
   agent: { overview: "", rule: "" },
-  // 以前的五个推送成了自带的自动化“下包倒数”“赛点”“半场”“比赛结束”（ADR 068“推送怎么拆”）
-  pushes: [],
+  // 以前的五个推送成了自带的自动化“下包倒数”“赛点”“半场”“比赛结束”（ADR 068“推送怎么拆”；清单的 `pushes` 第 9b 期删了）
   events: EVENTS.map(([name, label, fields]) => ({
     type: `cs2.${name}`, label, needs: ["gsi"], data: Object.fromEntries(fields.map((f) => [f, f])),
   })),

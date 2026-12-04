@@ -30,10 +30,10 @@ const pluginUiFiles = () => pluginIds.flatMap((id) => ["ui", join("app", "src")]
   try { return walk(join(pluginsDir, id, dir), [".svelte", ".ts"]); } catch { return []; }
 }));
 /** 插件的名字、说明、数据开关的名字 / 说明 / 风险提示、登记的游戏事件的名字（`event_<名字>`，lib/automationTriggers.ts）由宿主按约定的键取
- * （lib/plugins.ts 的 pluginText），插件登记的命令在热键表里的名字（`command_<命令>_name`，lib/hotkeyNames.ts）、内置推送的名字 /
- * 时机 / 做什么（`push_<推送>_title|when|what`，插件页「设置 → 推送」）、许可和出处的标题 / 正文（`notice_<条目>_title|body`，
- * “风险和许可”弹窗）也是，代码里不直接写 m.xxx。 */
-const pluginConventionKey = /^plugin_[a-z0-9_]+?_(name|description|source_[a-z0-9_]+_(name|desc|risk)|event_[a-z0-9_]+|command_[a-z0-9_]+_name|push_[a-z0-9_]+_(title|when|what)|notice_[a-z0-9_]+_(title|body))$/;
+ * （lib/plugins.ts 的 pluginText），插件登记的命令在热键表里的名字（`command_<命令>_name`，lib/hotkeyNames.ts）、许可和出处的
+ * 标题 / 正文（`notice_<条目>_title|body`，“风险和许可”弹窗）也是，代码里不直接写 m.xxx。（以前还有内置推送的
+ * `push_<推送>_title|when|what`，第 9b 期跟着推送删了。） */
+const pluginConventionKey = /^plugin_[a-z0-9_]+?_(name|description|source_[a-z0-9_]+_(name|desc|risk)|event_[a-z0-9_]+|command_[a-z0-9_]+_name|notice_[a-z0-9_]+_(title|body))$/;
 
 function walk(dir: string, exts: string[]): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -88,6 +88,68 @@ function rustStrings(path: string): [number, string][] {
   for (const [line, code] of codeLines(text)) {
     if (/log::log\(|eprintln!|println!|^\s*#\[/.test(code)) continue;
     for (const match of code.matchAll(/"((?:[^"\\]|\\.)*)"/g)) out.push([line, match[1]]);
+  }
+  return out;
+}
+
+/**
+ * Rust 文件里所有的字符串字面量（第 9b 期审查补上：[`rustStrings`] 只认同一行里一对引号，跨行的字符串——提示词里那种 `\` 续行的
+ * 长段——一行都查不到）。逐字扫：跳过行注释、块注释、字符字面量（`'"'`）和生命周期；普通字符串、`r#"…"#`、`b"…"` 都算，跨行的按
+ * 物理行拆开、每行带自己的行号。和 [`rustStrings`] 一样不看测试模块，开头那一行是日志、属性的不算。
+ */
+function rustLiterals(path: string): [number, string][] {
+  const text = readFileSync(path, "utf8").split("#[cfg(test)]")[0];
+  const lines = text.split(/\r?\n/);
+  const out: [number, string][] = [];
+  let line = 1;
+  let i = 0;
+  const skipStart = (start: number) => /log::log\(|eprintln!|println!|^\s*#\[/.test(lines[start - 1] ?? "");
+  const emit = (start: number, body: string) => {
+    if (skipStart(start)) return;
+    body.split(/\r?\n/).forEach((part, k) => out.push([start + k, part]));
+  };
+  while (i < text.length) {
+    const c = text[i];
+    if (c === "\n") { line++; i++; continue; }
+    if (c === "/" && text[i + 1] === "/") { while (i < text.length && text[i] !== "\n") i++; continue; }
+    if (c === "/" && text[i + 1] === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) { if (text[i] === "\n") line++; i++; }
+      i += 2;
+      continue;
+    }
+    if (c === "'") {
+      if (text[i + 1] === "\\") { i += 2; while (i < text.length && text[i] !== "'") i++; i++; continue; }
+      if (text[i + 2] === "'") { i += 3; continue; }
+      i++;
+      continue;
+    }
+    const raw = /^(?:b?r)(#*)"/.exec(text.slice(i, i + 40));
+    if (raw && !/[A-Za-z0-9_]/.test(text[i - 1] ?? "")) {
+      const close = `"${raw[1]}`;
+      const begin = i + raw[0].length;
+      const end = text.indexOf(close, begin);
+      const body = text.slice(begin, end < 0 ? text.length : end);
+      emit(line, body);
+      line += body.split("\n").length - 1;
+      i = (end < 0 ? text.length : end) + close.length;
+      continue;
+    }
+    if (c === "\"") {
+      const start = line;
+      let body = "";
+      i++;
+      while (i < text.length && text[i] !== "\"") {
+        if (text[i] === "\\") { body += text.slice(i, i + 2); if (text[i + 1] === "\n") line++; i += 2; continue; }
+        if (text[i] === "\n") line++;
+        body += text[i];
+        i++;
+      }
+      i++;
+      emit(start, body);
+      continue;
+    }
+    i++;
   }
   return out;
 }
@@ -191,9 +253,24 @@ test("words the glossary says not to use stay out of everything players see or s
   const patterns = banned.map((word) => /^[A-Za-z ]+$/.test(word)
     ? new RegExp(`(?<![A-Za-z-])${word}(?![A-Za-z])`)
     : new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-  const check = (where: string, text: string) => {
+  // 照术语表不说、但这几处非留不可的（第 9b 期审查定的，每处写明理由；只按文件 + 那一段原文放行，别处照查）
+  const allowed: { file: string; word: string; text: string; exact?: boolean; why: string }[] = [
+    { file: "crates/kotone-agent/src/card_record.rs", word: "推送", text: "{plugin_name} 推送：",
+      why: "存盘的 Notice text：旧版本只认得它，存盘格式一个字节都不改；新版本不显示它" },
+    { file: "crates/kotone-agent/src/catalog.rs", word: "推送", text: "管理员 推送 提醒 太吵",
+      why: "能力目录的搜索词：对的是玩家嘴里的说法（“推送太吵了”），不是给玩家看的字" },
+    { file: "crates/kotone-core/src/output/settings.rs", word: "推送", text: "推送", exact: true,
+      why: "说话队列配置项的搜索标签：同上，玩家说“推送太吵了”时 config.search 要找得到" },
+    { file: "crates/kotone-agent/src/prompt.rs", word: "推送", text: "玩家嫌推送、提醒太多太吵",
+      why: "提示词里转述玩家的原话（玩家还会这么说），不是她对玩家的说法" },
+  ];
+  // `only`：只查这几个词（第 9b 期补上的几处扫描先只查“推送”：扫出来的别的词是以前就有的，另记，见 9b 报告）
+  const check = (where: string, text: string, only?: string[]) => {
     banned.forEach((word, index) => {
-      if (patterns[index].test(text)) hits.push(`${where}: 「${word}」 ${text.slice(0, 80)}`);
+      if (only && !only.includes(word)) return;
+      if (!patterns[index].test(text)) return;
+      if (allowed.some((a) => where.startsWith(`${a.file}:`) && a.word === word && (a.exact ? text === a.text : text.includes(a.text)))) return;
+      hits.push(`${where}: 「${word}」 ${text.slice(0, 80)}`);
     });
   };
   for (const name of readdirSync(join(app, "messages", "zh-CN"))) {
@@ -238,8 +315,8 @@ test("words the glossary says not to use stay out of everything players see or s
     "crates/kotone-core/src/hotkey_commands.rs",
     "crates/kotone-agent/src/prompt.rs",
     "crates/kotone-agent/src/catalog.rs",
-    // 推送记进聊天的那一行、给她的那句（ADR 043）
-    "crates/kotone-agent/src/push.rs",
+    // 卡片记进聊天的那一行、给她的那句（ADR 061；以前叫 push.rs，第 9b 期改名）
+    "crates/kotone-agent/src/card_record.rs",
     "apps/desktop/src-tauri/src/bubble.rs",
     "apps/desktop/src-tauri/src/companion/fillers.rs",
     "apps/desktop/src-tauri/src/companion/voice_ask.rs",
@@ -249,9 +326,44 @@ test("words the glossary says not to use stay out of everything players see or s
   ];
   for (const file of rust) {
     for (const [line, value] of rustStrings(join(repo, file))) check(`${file}:${line}`, value);
+    // 跨行的字符串（提示词的长段）也查（第 9b 期审查补上）
+    for (const [line, value] of rustLiterals(join(repo, file))) check(`${file}:${line}`, value, ["推送"]);
+  }
+  // Kotone 自己带给她的技能（crates/kotone-agent/skills/<名字>/SKILL.md，她照着说；第 9b 期审查补上，插件带的上面查了）
+  const ownSkills = join(repo, "crates", "kotone-agent", "skills");
+  for (const skill of readdirSync(ownSkills)) {
+    let text = "";
+    try { text = readFileSync(join(ownSkills, skill, "SKILL.md"), "utf8"); } catch { continue; }
+    text.split(/\r?\n/).forEach((line, index) => check(`crates/kotone-agent/skills/${skill}/SKILL.md:${index + 1}`, line, ["推送"]));
   }
   for (const file of ["README.md", "website/src/i18n/zh-CN.json"]) {
     readFileSync(join(repo, file), "utf8").split(/\r?\n/).forEach((line, index) => check(`${file}:${index + 1}`, line));
+  }
+  expect(hits).toEqual([]);
+});
+
+// 第 9b 期（ADR 068 收尾删推送）：“推送”这个概念删了，玩家看到的字里不再说“推送”（卡片、一行字、插件自带的自动化）。查本体和
+// 插件的 zh-CN 文案、插件清单里不是注释的行（名字、说明、风险提示、给她的话）。旧对话里存着的那一行（Notice 的 text，旧版本才
+// 显示）、她听玩家说“推送太吵了”用的搜索词不在这里。
+test("players no longer see the word 推送", () => {
+  const hits: string[] = [];
+  for (const name of readdirSync(join(app, "messages", "zh-CN"))) {
+    const messages = JSON.parse(readFileSync(join(app, "messages", "zh-CN", name), "utf8"));
+    for (const [key, value] of Object.entries(messages)) if (String(value).includes("推送")) hits.push(`messages/zh-CN/${name} ${key}`);
+  }
+  for (const p of pluginCatalogs) {
+    const messages = JSON.parse(readFileSync(p.zh, "utf8"));
+    for (const [key, value] of Object.entries(messages)) if (String(value).includes("推送")) hits.push(`${relative(repo, p.zh)} ${key}`);
+  }
+  for (const id of pluginIds) {
+    let en: Record<string, unknown> = {};
+    try { en = JSON.parse(readFileSync(join(pluginsDir, id, "messages", "en.json"), "utf8")); } catch { /* 没有 */ }
+    for (const key of Object.keys(en)) if (key.includes("推送")) hits.push(`plugins/${id}/messages/en.json 的键 ${key}`);
+    let toml = "";
+    try { toml = readFileSync(join(pluginsDir, id, "plugin.toml"), "utf8"); } catch { continue; }
+    toml.split(/\r?\n/).forEach((line, index) => {
+      if (!line.trimStart().startsWith("#") && line.includes("推送")) hits.push(`plugins/${id}/plugin.toml:${index + 1}`);
+    });
   }
   expect(hits).toEqual([]);
 });

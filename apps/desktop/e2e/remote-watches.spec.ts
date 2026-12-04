@@ -4,7 +4,7 @@ import { BASE_TEMPLATE_COUNT } from "./nav";
 
 // 第三方插件的“事件”（ADR 065 第 5 期：观察项挪进插件桥）：插件设置里的一块只显示——0.2 清单（和 Kotone 带的适配清单）的事件、
 // Kotone 照观察项替插件查的规则和样子；0.1 清单的插件写“这个插件要升级到新标准”（卡片上也说），事件不加载。自动化的
-// “当……的时候”能选到适配清单的事件、模板“一条龙跑完推一行”按 Kotone 的适配清单找到玩家起的插件 id。
+// “当……的时候”能选到适配清单的事件、模板“一条龙跑完放一行字”按 Kotone 的适配清单找到玩家起的插件 id。
 // 浏览器预览用 ipc/mcpServersMock（不连任何服务器）。
 
 /** 一个用着 Kotone 预设（绝区零一条龙）的第三方插件，玩家给它起名 longzhu。 */
@@ -121,11 +121,11 @@ test("automations can pick third-party events, and the OneDragon template finds 
   const automation = page.getByTestId("automation-page");
   await automation.getByTestId("automation-new").click();
   const templates = automation.getByTestId("automation-template");
-  // 有用着一条龙预设的插件：比总会列的样子多一个，多的就是“一条龙跑完推一行”
+  // 有用着一条龙预设的插件：比总会列的样子多一个，多的就是“一条龙跑完放一行字”
   await expect(templates).toHaveCount(BASE_TEMPLATE_COUNT + 1);
   await expect(templates.and(automation.locator('[data-template="onedragon-push"]'))).toHaveCount(1);
   const template = automation.locator('[data-template="onedragon-push"]');
-  await expect(template).toContainText("一条龙跑完推一行");
+  await expect(template).toContainText("一条龙跑完放一行字");
   await template.click();
   const editor = automation.getByTestId("automation-editor");
   // 触发照模板填好，事件名换成玩家起的插件 id
@@ -155,7 +155,7 @@ test("without a plugin using the OneDragon preset the template is not offered", 
   await page.getByTestId("automation-library").click();
   const automation = page.getByTestId("automation-page");
   await automation.getByTestId("automation-new").click();
-  // 没有：只有总会列的那些，没有“一条龙跑完推一行”
+  // 没有：只有总会列的那些，没有“一条龙跑完放一行字”
   await expect(automation.getByTestId("automation-template")).toHaveCount(BASE_TEMPLATE_COUNT);
   await expect(automation.locator('[data-template="onedragon-push"]')).toHaveCount(0);
 });
