@@ -271,7 +271,10 @@ impl DesktopHost {
         let action = run.program().clone();
         let caller = program_caller(&app, run);
         let kotone_own = super::grants::kotone_own(&caller);
-        let players_voice = players_voice(kotone_own, action.hotkey.is_some());
+        let players_voice = players_voice(
+            kotone_own && super::grants::speaks_as_player(&caller),
+            action.hotkey.is_some(),
+        );
         let for_player = asks_for_player(kotone_own, action.started);
         let heard_in = if players_voice {
             foreground_window()

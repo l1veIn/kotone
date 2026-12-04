@@ -28,6 +28,10 @@
 //! 第 4 步 8a 英雄联盟多了只读工具 `lol.card`（审查后只给插件的页面，和 `lol.history` 一样）：表里没有它的格子（[`added_in_068_8a`]）。
 //! 第 4 步 8b-3 英雄联盟多了只读工具 `lol.shout_text`（一键喊话要喊的几行，只看不发，四条一键喊话自动化用它）：60 格是新的，每一格
 //! 和同样只读、可信、没有副作用的 `lol.match` 那一格一样（[`added_in_068_8b3`]）。
+//! 第 4 步 8d-2b 英雄联盟搬上插件桥：一格没变。`lol.shout` 照 0.2 清单不给自动化（`visible_to = ["companion", "external"]`），
+//! 但照旧留在热键和程序用的目录里（`plugins::host::builtin::KEPT_FOR_OLD_HOTKEYS`：以前绑的热键照旧能按，程序里照旧调不了，
+//! 审查后改的），48 格（热键两格、程序三格、「自动化」页三格）和以前一模一样。新的 `lol.control_get` / `lol.control_set` 只给
+//! 页面、`lol.chat_send` 谁都不给，没有格子。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1239,6 +1243,20 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     assert_eq!(shout_text, 60, "第 4 步 8b-3 的 lol.shout_text");
     assert_eq!(new["/tools/lol.shout_text/default/companion"], "allow");
     assert_eq!(new["/tools/lol.shout_text/default/saved"], "run");
+    // 第 4 步 8d-2b（审查后）：lol.shout 6 种权限设置 × 10 格（她、后台、热键两格、程序三格、「自动化」页三格）和以前一模一样：
+    // 以前绑的热键照旧“直接做”，程序里照旧拒
+    let shout: Vec<&String> = old
+        .keys()
+        .filter(|k| k.starts_with("/tools/lol.shout/"))
+        .collect();
+    assert_eq!(shout.len(), 60, "lol.shout 的格子");
+    for key in shout {
+        assert_eq!(new.get(key), old.get(key), "{key}");
+    }
+    assert_eq!(new["/tools/lol.shout/default/hotkey"], "run");
+    assert!(
+        new["/tools/lol.shout/default/saved"].starts_with("refused:lol.shout 会往游戏里打字或按键")
+    );
     // 第 4 步 8a：lol.card 只给页面，一格都没有（上面每个新格子都查过）；只给页面的 lol.history 一直也没有
     assert!(!new
         .keys()

@@ -170,6 +170,8 @@ struct FakeClient {
     hang: bool,
     /// 图片过这么久才回。
     png_delay: Duration,
+    /// 每个请求都过这么久才回（慢的客户端；第 4 步 8d-2b 量选人阶段聊天在 3 秒里发不发得完）。
+    delay: Duration,
 }
 
 impl Default for FakeClient {
@@ -178,6 +180,7 @@ impl Default for FakeClient {
             phase: "Lobby",
             hang: false,
             png_delay: Duration::ZERO,
+            delay: Duration::ZERO,
         }
     }
 }
@@ -226,6 +229,7 @@ async fn serve_with(client: FakeClient) -> (Lcu, Seen) {
                 let method = words.next().unwrap_or("").to_string();
                 let path = words.next().unwrap_or("").to_string();
                 let body = String::from_utf8_lossy(&buf[head_end..]).to_string();
+                tokio::time::sleep(client.delay).await;
                 log.lock()
                     .unwrap()
                     .push((method.clone(), path.clone(), body));
@@ -373,14 +377,35 @@ fn the_manifest_is_valid_and_matches_the_tables() {
     for name in UNTRUSTED_TOOLS {
         assert!(m.tool(name).is_some(), "{name}");
     }
-    // 事件：和旧清单同样的几种、同样的名字；开局那件是 lol.loading
+    // 事件：和旧清单同样的几种、同样的名字（8d-2b 旧清单删了，名字照旧清单抄在这里）；开局那件是 lol.loading
     let events: Vec<&str> = m.events.iter().map(|e| e.name.as_str()).collect();
-    let old: Vec<&str> = crate::manifest()
-        .events
-        .iter()
-        .map(|e| e.kind.as_str())
-        .collect();
-    assert_eq!(events, old);
+    assert_eq!(
+        events,
+        [
+            "lol.first_blood",
+            "lol.dragon_kill",
+            "lol.herald_kill",
+            "lol.baron_kill",
+            "lol.turret_killed",
+            "lol.inhib_killed",
+            "lol.ace",
+            "lol.multikill",
+            "lol.death",
+            "lol.my_death",
+            "lol.my_respawn",
+            "lol.level",
+            "lol.item",
+            "lol.spell_ready",
+            "lol.objective_soon",
+            "lol.enemies_down",
+            "lol.loading",
+            "lol.scouted",
+            "lol.game_end",
+            "lol.lobby",
+            "lol.champ_select",
+            "lol.augment_offer",
+        ]
+    );
     let starts: Vec<&str> = m
         .events
         .iter()
@@ -397,43 +422,25 @@ fn the_manifest_is_valid_and_matches_the_tables() {
     assert_eq!(method.tool.as_deref(), Some(TOOL_CHAT_SEND));
     assert_eq!(method.windows, [crate::client::CLIENT_PROCESS]);
     assert_eq!(method.needs, [crate::SOURCE_CLIENT, crate::SOURCE_CHAT]);
-    // 数据开关、许可和出处和旧清单一字不差
-    let sources: Vec<(String, String, String, bool)> = m
+    // 数据开关、许可和出处和旧清单一样（8d-2b 旧清单删了：顺序、默认开关照旧清单抄在这里；字一个不差由
+    // `tests::messages_match_the_manifest` 对着没改过的 messages/zh-CN.json 锁着）
+    let sources: Vec<(&str, bool)> = m
         .sources
         .iter()
-        .map(|s| {
-            (
-                s.id.clone(),
-                s.name.clone(),
-                s.risk.clone(),
-                s.enabled_by_default,
-            )
-        })
+        .map(|s| (s.id.as_str(), s.enabled_by_default))
         .collect();
-    let old_sources: Vec<(String, String, String, bool)> = crate::manifest()
-        .sources
-        .iter()
-        .map(|s| {
-            (
-                s.id.clone(),
-                s.name.clone(),
-                s.risk.clone(),
-                s.enabled_by_default,
-            )
-        })
-        .collect();
-    assert_eq!(sources, old_sources);
-    let notices: Vec<(&str, &str)> = m
-        .notices
-        .iter()
-        .map(|n| (n.id.as_str(), n.body.as_str()))
-        .collect();
-    let old_notices: Vec<(&str, &str)> = crate::manifest()
-        .notices
-        .iter()
-        .map(|n| (n.id.as_str(), n.body.as_str()))
-        .collect();
-    assert_eq!(notices, old_notices);
+    assert_eq!(
+        sources,
+        [
+            ("client", true),
+            ("stats", true),
+            ("opgg", true),
+            ("control", false),
+            ("chat", true),
+        ]
+    );
+    let notices: Vec<&str> = m.notices.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(notices, ["aramhex-data", "opgg", "images", "riot"]);
     // 页面、卡片都在打包里；素材经桥给
     for uri in m.ui_uris() {
         assert!(crate::app::bridge_page(uri).is_some(), "{uri}");
@@ -446,7 +453,10 @@ fn the_manifest_is_valid_and_matches_the_tables() {
     assert_eq!(fields, [crate::upgrade::WATCH_AUGMENTS]);
     // 旧地址都换到了清单里有的地址
     for (old, new) in crate::OLD_PAGES {
-        assert!(crate::app::APP_PAGES.contains(old), "{old}");
+        assert!(
+            crate::app::APP_PAGES.contains(old) || *old == crate::pages::PAGE_SETTINGS,
+            "{old}"
+        );
         assert!(m.ui_uris().contains(new), "{new}");
     }
 }
@@ -468,46 +478,69 @@ fn the_bundle_is_valid() {
     assert!(fails.is_empty(), "{lines:#?}");
 }
 
-/// 清单写的档位就是照副作用标记（[`crate::tools::SIDE_EFFECTS`]）算出来的（外壳的内置插件表 8d-2b 起逐个查，审查后）；只读的
-/// 没有标记，别的都有。旧插件表里有的工具，档位和旧插件表算出来的一样，只有下载识别模型补了 `downloads-model`（只读 → 动本机）。
+/// 清单写的档位就是照副作用标记（[`crate::tools::SIDE_EFFECTS`]）算出来的：插件用到的几种标记的档位照 Kotone 的标记表
+/// （`kotone_core::catalog::effect_of`，插件 8d-2b 起不依赖本体，抄在这里；外壳的内置插件表逐个用真表再查一遍）；只读的没有标记，
+/// 别的都有。旧插件表里有的工具，档位和旧插件表算出来的一样（8d-2b 旧那一层删了，以前的档位抄在这里），只有下载识别模型补了
+/// `downloads-model`（只读 → 动本机）。
 #[test]
 fn every_effect_follows_its_side_effects() {
-    let old: Vec<(String, String)> = crate::legacy::tool_specs()
-        .iter()
-        .map(|spec| (spec.name.clone(), spec.effect().as_str().to_string()))
-        .collect();
+    const TIER: &[(&str, Effect)] = &[
+        ("controls-game-client", Effect::Game),
+        ("input", Effect::External),
+        ("downloads-model", Effect::Local),
+        ("speaks-to-teammates", Effect::External),
+        ("writes-settings", Effect::Local),
+    ];
+    let before = |name: &str| match name {
+        TOOL_CLIENT | TOOL_IMPORT => Some(Effect::Game),
+        TOOL_SHOUT => Some(Effect::External),
+        TOOL_AUGMENT_OCR => Some(Effect::Read),
+        name if crate::tools::OLD_TOOLS.contains(&name) => Some(Effect::Read),
+        _ => None,
+    };
     for tool in &manifest().tools {
         let marks = side_effects(&tool.name);
-        assert_eq!(
-            kotone_core::catalog::effect_of(marks).as_str(),
-            tool.effect.as_str(),
-            "{}：标记 {marks:?}",
-            tool.name
-        );
+        let tier = marks
+            .iter()
+            .map(|mark| {
+                TIER.iter()
+                    .find(|(known, _)| known == mark)
+                    .unwrap_or_else(|| panic!("{} 的标记 {mark} 不在表里", tool.name))
+                    .1
+            })
+            .max()
+            .unwrap_or(Effect::Read);
+        assert_eq!(tier, tool.effect, "{}：标记 {marks:?}", tool.name);
         assert_eq!(
             marks.is_empty(),
             tool.effect == Effect::Read,
             "{} 只读的不标、别的要标",
             tool.name
         );
-        if let Some((_, before)) = old.iter().find(|(name, _)| *name == tool.name) {
+        if let Some(before) = before(&tool.name) {
             let expected = if tool.name == TOOL_AUGMENT_OCR {
-                "read"
+                Effect::Local
             } else {
-                tool.effect.as_str()
+                before
             };
-            assert_eq!(before, expected, "{} 玩家看到的档位", tool.name);
+            assert_eq!(tool.effect, expected, "{} 玩家看到的档位", tool.name);
         }
     }
 }
 
-/// 给她的说明（以前清单的 `[agent]`）搬进了技能，三段原样（“聊天框在左下角”那段一个字不改）。
+/// 给她的说明（以前清单的 `[agent]`）搬进了技能，三段原样（“聊天框在左下角”那段一个字不改）。8d-2b 旧清单删了，以前的
+/// `overview` 和 `rule` 原文抄在这里（旧清单 `src/legacy/plugin-0.1.toml`，标签 `docs-before-reset` 以后的历史里有）。
 #[test]
 fn the_skill_keeps_the_old_rule() {
+    const OVERVIEW: &str = "英雄联盟里查这局玩家的战绩、查任何人的战绩、记对面交的召唤师技能，查英雄的强度、克制、出装和海斗海克斯";
+    const RULE: &[&str] = &[
+        "- 英雄联盟（读本机的客户端和局内接口，马上返回）：这局的样子、“谁没闪”“对面谁没带闪”用 lol.match；玩家说“对面阿狸闪了”就用 lol.spell 记下（不用问），简短应一声几点好；“查战绩”“对面谁是突破口”用 lol.scout，它只给事实（最近的胜负、连胜连败、这个英雄几局、谁开黑），谁是突破口由你按这些数据判断；挑一两个最值得说的用信息的口吻说（“对面辅助最近五连败、劫最近没玩过”），不下命令，隐藏战绩的提一句，隐藏了身份的人查不到、不用猜是谁；“我最近怎么样”“查一下对面亚索 / 某某#1234 的战绩”用 lol.player；“亚索克制谁”“刀妹出什么”“海斗里这个英雄拿什么海克斯”用 lol.champion，“现在什么英雄强”用 lol.tier，说的时候带一句出处（“掌盟的数据”“OP.GG 的全球数据”）。玩家说“帮我接受对局”“帮我选 / 禁 亚索”“先亮一下亚索”才用 lol.client（操作客户端，玩家没说就不用）。",
+        "聊天框在左下角。[队伍] / [Team] / 韩服 [팀] 前缀是队友，[全部] / [All] / 韩服 [전체] 是所有人（包括敌方）；名字后的英雄名在括号里。系统消息（击杀、龙、男爵）没有玩家名前缀。帮忙打字时默认发到队伍频道。",
+        "玩家说了“发出去 / 发聊天框”才用 game_chat.send 发（选英雄、房间里也是它：客户端在前台时经客户端的聊天接口发，只有队伍频道）：技能发 lol.spell 返回的 chat 那句，战绩一条一行；“把对面闪现 / 战绩 / 开黑发出去”用 lol.shout（一次调用、措辞固定、不发玩家名）。",
+    ];
     let (name, text) = crate::SKILLS[0];
     assert_eq!(name, "lol");
-    let rule = &crate::manifest().agent.rule;
-    for line in rule.lines().filter(|l| !l.is_empty()) {
+    for line in RULE {
         assert!(text.contains(line), "技能里少了：{line}");
     }
     assert!(text.contains("\n聊天框在左下角。[队伍] / [Team] / 韩服 [팀] 前缀是队友"));
@@ -515,7 +548,7 @@ fn the_skill_keeps_the_old_rule() {
         .lines()
         .find_map(|l| l.strip_prefix("description: "))
         .unwrap();
-    assert!(description.contains(&crate::manifest().agent.overview));
+    assert!(description.contains(OVERVIEW));
 }
 
 /// 技能里“自带的自动化”一条一条写着实际的名字（照 CS2），“设置”写着能调的设置、怎么查、太吵时怎么办。
@@ -737,6 +770,94 @@ async fn the_chat_method_sends_through_the_client() {
 
 fn posts_len(seen: &Seen) -> usize {
     posts(seen).len()
+}
+
+/// 第 4 步 8d-2b：选人阶段“喊战绩”（一边五个人、一人一行）经方法 `lol.chat_client` 发。入口给的期限是 3 秒（8c 的 `deadlineMs`），
+/// 而且 `game_chat.send` 这个入口整段拿着输入锁，宿主到 3 秒就收回（ADR 065 的硬上限，回“插件方法超时”）——以前旧插件表的发法
+/// 给 8 秒，现在写多大的 `deadlineMs` 都只有 3 秒。五行一次发（一个请求），整个过程是三次读（阶段、房间、会话）和一次发：
+/// 本机客户端（这里假的不等）几十毫秒发完；每个请求要 0.5 秒的慢客户端（一共约 2 秒）3 秒里也发得完；每个请求要 0.9 秒的
+/// （一共约 3.6 秒，以前 8 秒里发得完）现在发不完：插件到期限停下回 timeUp、没发，或者宿主先到 3 秒收回（不重发）；每个请求要
+/// 2 秒的第一次读就到了读的上限，回 clientUnavailable、没发（8d-2b 审查加的点）。量出来的时间写进报告（`--nocapture` 看得到）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn champ_select_records_fit_in_three_seconds() {
+    let records = [
+        "亚索 黄金 II 近 20 局 12 胜 8 负 KDA 3.1",
+        "劫 白银 I 近 20 局 9 胜 11 负 KDA 2.4",
+        "阿狸 铂金 IV 近 20 局 11 胜 9 负 KDA 3.6",
+        "盲僧 黄金 I 近 20 局 10 胜 10 负 KDA 2.9 三连胜",
+        "锤石 白银 II 近 20 局 8 胜 12 负 KDA 2.2 两连败",
+    ];
+    let mut measured = Vec::new();
+    // （每个请求等多久，deadlineMs，发得完没有，没发完时插件说的原因）
+    for (delay_ms, deadline_ms, sent, stopped) in [
+        (0, 3000, true, ""),
+        (500, 3000, true, ""),
+        (900, 3000, false, "timeUp"),
+        (900, 8000, false, "timeUp"),
+        // 8d-2b 审查加的一个点：每个请求 2 秒的（很慢的客户端）：第一次读就到了读的上限（2 秒），说客户端没回话、没发
+        (2000, 3000, false, "clientUnavailable"),
+    ] {
+        let running = Running::start(builtin(&format!("chat-time-{delay_ms}-{deadline_ms}"))).await;
+        let (lcu, seen) = serve_with(FakeClient {
+            delay: Duration::from_millis(delay_ms),
+            ..FakeClient::default()
+        })
+        .await;
+        crate::watcher::connect_for_test(&running.plugin, PID, lcu);
+        let started = std::time::Instant::now();
+        let result = running
+            .fake
+            .call_method(
+                "lol.chat_client",
+                json!({"lines": records, "text": records.join("
+"), "channel": "team", "send": true, "deadlineMs": deadline_ms}),
+            )
+            .await;
+        let took = started.elapsed();
+        let outcome = match &result {
+            Ok(r) => format!("sentLines {}", r.structured.as_ref().unwrap()["sentLines"]),
+            Err(e) => e.clone(),
+        };
+        measured.push(format!(
+            "每个请求 {delay_ms} 毫秒、deadlineMs {deadline_ms}：{} 毫秒，{outcome}",
+            took.as_millis()
+        ));
+        if sent {
+            let result = result.unwrap().structured.unwrap();
+            assert_eq!(result["sentLines"], 5, "{delay_ms}/{deadline_ms}：{result}");
+            assert!(took < Duration::from_millis(3000), "{took:?}");
+            let posts = posts(&seen);
+            assert_eq!(posts.len(), 1, "五行一次发：{posts:?}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&posts[0].1).unwrap()["body"],
+                records.join(
+                    "
+"
+                )
+            );
+        } else {
+            match result {
+                Ok(r) => {
+                    let r = r.structured.unwrap();
+                    assert_eq!(r["sentLines"], 0, "{r}");
+                    assert_eq!(r["stopped"]["code"], stopped, "{r}");
+                }
+                Err(e) => assert_eq!(e, kotone_plugin::testing::TIMED_OUT),
+            }
+            assert!(
+                took < Duration::from_millis(3600),
+                "到 3 秒就停（写了 8 秒也一样）：{took:?}"
+            );
+        }
+    }
+    eprintln!(
+        "选人阶段喊战绩（五行）：
+{}",
+        measured.join(
+            "
+"
+        )
+    );
 }
 
 /// 客户端迟迟不回：到期限就停（可能已经发出去了，不重发），回 sentLines 0 和停在哪。

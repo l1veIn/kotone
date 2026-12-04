@@ -14,7 +14,7 @@
 //! - **不进工具服务**（方案第七节第 2 条，隐私）：工具服务、`kotone.exe mcp` 只列内置插件的工具和资源，外部 Agent 调它们被拒。
 //! - id 不能和内置插件、本体工具的前缀撞：撞了的、写法不对的那一项**不进插件表**，另列成“有问题的配置”（[`status`]）。
 //! - 配置变了（指纹不同）或删掉了：“总是允许”的规则跟着清掉（[`forget_rules`]）。
-//! - **事件**：0.2 清单的事件（和 Kotone 带的适配清单的观察项发的）由宿主登记进事件目录（`super::catalog_entries_for`），只进自动化。
+//! - **事件**：0.2 清单的事件（和 Kotone 带的适配清单的观察项发的）由宿主登记进事件目录（`super::catalog_entries_in`），只进自动化。
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -875,7 +875,7 @@ pub fn for_automation(plugin: &str, tool: &str) -> bool {
 }
 
 /// 第三方插件 0.1 清单登记的事件：照样进事件目录（已存的自动化编辑时不报“没有这种事件”），标着为什么不会发生（插件要升级到
-/// 新标准）。0.2 清单的事件由新宿主登记（`super::catalog_entries_for`）。
+/// 新标准）。0.2 清单的事件由新宿主登记（`super::catalog_entries_in`）。
 pub fn legacy_catalog_entries() -> Vec<kotone_core::catalog::CatalogEntry> {
     use kotone_core::catalog::{CatalogEntry, EventSpec};
     plugins()

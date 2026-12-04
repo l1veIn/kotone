@@ -166,8 +166,8 @@ for (const [index, c] of NEW_CARDS.entries()) {
     const card = pushAt(page, c.cardKey);
     await expect(card.getByTestId("push-title")).toHaveText(c.name);
     await card.scrollIntoViewIfNeeded();
-    // 新地址由旧页面接住
-    await expect(card.getByTestId("plugin-card")).toHaveAttribute("data-uri", `ui://kotone/lol/${c.page}`);
+    // 第 4 步 8d-2b 起英雄联盟走插件桥：新地址就是插件自己的卡片（以前由旧页面接住），打包里还是那一页
+    await expect(card.getByTestId("plugin-card")).toHaveAttribute("data-uri", `ui://lol/cards/${c.automation}`);
     const app = await appFrame(page, c.page);
     // 页面拿到 {kind, key} 后用 lol.card 取（带着卡片上的 key；选英雄没结束时每 2 秒再取一次）
     await expect.poll(async () => (await cardCalls(page)).length, { timeout: 15_000 }).toBeGreaterThan(0);
@@ -222,7 +222,8 @@ test("an old pushed opening card in an old conversation still shows its own data
   const card = pushAt(page, "opening:9000000");
   await expect(card.getByTestId("push-from")).toContainText("英雄联盟 推送");
   await card.scrollIntoViewIfNeeded();
-  await expect(card.getByTestId("plugin-card")).toHaveAttribute("data-uri", "ui://kotone/lol/match");
+  // 8d-2b 起旧地址照插件的 OLD_PAGES 改成现在的
+  await expect(card.getByTestId("plugin-card")).toHaveAttribute("data-uri", "ui://lol/match");
   const app = await appFrame(page, "match");
   await expect(app.getByTestId("lol-app-match")).toHaveAttribute("data-phase", /.+/, { timeout: 10_000 });
   expect(await cardCalls(page)).toEqual([]);

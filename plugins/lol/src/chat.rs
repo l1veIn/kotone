@@ -15,9 +15,9 @@
 //! 规矩：截止时间前一定返回；**只发一次、不重试**（ADR 032、原则 4：客户端没回话时话可能已经发出去了）；
 //! 发之前来不及就不发；日志不记文字。
 //!
-//! 两层壳（第 4 步 8d-2a）：共用的是 [`send`]（经客户端接口发）和 [`LolPlugin::send_chat`]（看开关、拿连接）；旧插件表的
-//! `Plugin::send_to_game`（[`crate::legacy`]，8d-2b 删）和插件桥的方法工具 `lol.chat_send`（[`chat_send_tool`]，清单
-//! `[[methods]] lol.chat_client`）各包一层。请求、结果、停在哪的类型是插件自己的（和以前旧契约里的同样子）。
+//! 外面一层（第 4 步 8d-2a 写好，8d-2b 起是唯一的一层）：插件桥的方法工具 `lol.chat_send`（[`chat_send_tool`]，清单
+//! `[[methods]] lol.chat_client`）包着 [`send`]（经客户端接口发）和 [`LolPlugin::send_chat`]（看开关、拿连接）；以前旧插件表的
+//! `Plugin::send_to_game` 也包着这两样，8d-2b 删了。请求、结果、停在哪的类型是插件自己的（和以前旧契约里的同样子）。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

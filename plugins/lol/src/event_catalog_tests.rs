@@ -4,18 +4,17 @@
 //! - 旧的自动化（配置里存着 `lol.*` 触发）照样读得进来、照样触发；插件关着时保存照常，只是说清楚不会发生（原则 19、21）：
 //!   这几条要用自动化库（`kotone-script`），插件不依赖它（`kotone-plugin-api` 的 `tests/boundaries.rs`），ADR 067 第 1 期审查后
 //!   原样搬进外壳的测试（`apps/desktop/src-tauri/tests/lol_automations.rs`）。
+//!
+//! 第 4 步 8d-2b：旧清单随旧插件表那一层删了，“登记了”改看 0.2 清单的 `[[events]]`（字段是 JSON Schema 的 `properties`）；
+//! 宿主的事件目录跟着开关（插件、“读客户端数据”）标“不会发生”的那条要宿主的目录，搬到外壳
+//! （`apps/desktop/src-tauri/src/plugins/host/mod.rs` 的 `the_host_catalog_follows_the_plugin_switches`）。
 
 use serde_json::{json, Map, Value};
 
 use std::collections::HashMap;
 
-use kotone_core::catalog::EventCatalog;
-use kotone_core::settings::Settings;
-use kotone_plugin_api::{event_catalog, Plugin};
-
 use crate::client::events::{death_events, new_events, MyDeaths, Roster};
 use crate::client::live::{parse_all_game_data, tests as l, LiveGame, LivePlayer};
-use crate::{manifest, LolPlugin};
 
 /// 比前后两份局内数据报的阵亡、复活（[`death_events`]，每个人第一次看到时的样子按 `before`）。
 fn deaths(before: &Value, after: &Value) -> Vec<(&'static str, Map<String, Value>, f64)> {
@@ -51,8 +50,32 @@ fn mayhem_with_dead(time: f64, dead: &[&str]) -> Value {
     v
 }
 
+/// 0.2 清单里登记的一种事：名字、字段（JSON Schema 的 `properties`）、界面上的名字。
+#[derive(Clone)]
+struct Registered {
+    kind: String,
+    data: Map<String, Value>,
+    label: String,
+}
+
+/// 0.2 清单里登记的事（照清单的顺序）。
+fn registered_events() -> Vec<Registered> {
+    crate::plugin::manifest()
+        .events
+        .iter()
+        .map(|e| Registered {
+            kind: e.name.clone(),
+            data: e.schema["properties"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            label: e.label.clone(),
+        })
+        .collect()
+}
+
 fn registered() -> Vec<String> {
-    manifest().events.iter().map(|e| e.kind.clone()).collect()
+    registered_events().into_iter().map(|e| e.kind).collect()
 }
 
 /// `plugins/lol/src` 下的全部 Rust 源码（路径，内容）。
@@ -161,9 +184,8 @@ fn every_emitted_event_is_registered() {
         .map(|(_, kind, data, _)| (*kind, data))
         .chain(compared.iter().map(|(kind, data)| (*kind, data)))
     {
-        let spec = manifest()
-            .events
-            .iter()
+        let spec = registered_events()
+            .into_iter()
             .find(|e| e.kind == kind)
             .unwrap_or_else(|| panic!("{kind} 没在 plugin.toml 的 [[events]] 里登记"));
         for field in data.keys() {
@@ -275,12 +297,10 @@ fn the_068_events_state_registered_facts() {
     use crate::watcher::auto_cards::{self, tests as ac};
 
     let spec = |kind: &str| {
-        manifest()
-            .events
-            .iter()
+        registered_events()
+            .into_iter()
             .find(|e| e.kind == kind)
             .unwrap_or_else(|| panic!("{kind} 没登记"))
-            .clone()
     };
     let mut emitted: Vec<(&str, Map<String, Value>)> = Vec::new();
     // 局内：等级（我方到关键等级、对线对手）、装备（关键、成装、重伤）、技能、资源、对面阵亡
@@ -501,7 +521,8 @@ fn the_068_events_state_registered_facts() {
             assert!(!text.contains(phrase), "{kind} 里有拼好的说法：{text}");
         }
     }
-    // 0.2 清单（第 4 步 8d-2a）：每个样例都过这件事的 JSON Schema；Schema 里的字段和旧清单的 `data` 一样
+    // 0.2 清单（第 4 步 8d-2a）：每个样例都过这件事的 JSON Schema（8d-2a 那时还对过 Schema 的字段和旧清单的 `data` 一样，
+    // 8d-2b 旧清单删了，上面“报的都登记过”“登记的都会报”直接看 Schema 的字段）
     let bridge = crate::plugin::manifest();
     for (kind, data) in &emitted {
         let event = bridge
@@ -517,22 +538,6 @@ fn the_068_events_state_registered_facts() {
                 )
             });
     }
-    for old in &manifest().events {
-        let event = bridge
-            .events
-            .iter()
-            .find(|e| e.name == old.kind)
-            .unwrap_or_else(|| panic!("0.2 清单里没有 {}", old.kind));
-        let mut fields: Vec<&String> = event.schema["properties"]
-            .as_object()
-            .map(|p| p.keys().collect())
-            .unwrap_or_default();
-        let mut before: Vec<&String> = old.data.keys().collect();
-        fields.sort();
-        before.sort();
-        assert_eq!(fields, before, "{} 的字段", old.kind);
-        assert_eq!(event.label, old.label, "{}", old.kind);
-    }
 }
 
 /// 界面上的名字：`plugin_lol_event_<名字>` 中文和清单的 label 一样，英文也有。
@@ -541,7 +546,7 @@ fn messages_match_the_registered_events() {
     let zh: Map<String, Value> =
         serde_json::from_str(include_str!("../messages/zh-CN.json")).unwrap();
     let en: Map<String, Value> = serde_json::from_str(include_str!("../messages/en.json")).unwrap();
-    for spec in &manifest().events {
+    for spec in &registered_events() {
         let key = format!(
             "plugin_lol_event_{}",
             spec.kind.strip_prefix("lol.").unwrap()
@@ -558,39 +563,4 @@ fn messages_match_the_registered_events() {
             "en {key}"
         );
     }
-}
-
-/// 宿主把开着的插件登记的事并进目录；插件关着、“读客户端数据”关着时还认得，只是标着不会发生。
-#[test]
-fn the_host_catalog_follows_the_plugin_switches() {
-    let plugin = LolPlugin::new();
-    let catalog = |s: &Settings| event_catalog([plugin.manifest()], s);
-    let on = catalog(&Settings::default());
-    for kind in registered() {
-        let entry = on.get(&kind).unwrap();
-        assert_eq!(entry.adapter, "lol");
-        assert_eq!(entry.games, ["lol"]);
-        assert!(entry.off.is_none(), "{kind}");
-    }
-    let mut closed = Settings::default();
-    closed.plugins.entry("lol".into()).or_default().enabled = Some(false);
-    let closed = catalog(&closed);
-    assert!(closed.knows("lol.*"));
-    assert_eq!(
-        closed.get("lol.dragon_kill").unwrap().off.as_deref(),
-        Some("英雄联盟插件关着")
-    );
-    let mut no_client = Settings::default();
-    no_client
-        .plugins
-        .entry("lol".into())
-        .or_default()
-        .sources
-        .insert("client".into(), false);
-    assert_eq!(
-        catalog(&no_client).get("lol.ace").unwrap().off.as_deref(),
-        Some("英雄联盟插件的“读客户端数据”关着")
-    );
-    // 只有本体的目录（没有英雄联盟插件）：一种 lol.* 都不认得
-    assert!(!EventCatalog::generic().knows("lol.*"));
 }

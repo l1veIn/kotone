@@ -244,19 +244,19 @@ const previewConversation: Conversation = {
     { role: "user", text: "查一下这把的战绩，对面谁是突破口", source: "chat", atMs: t0 + 240_000 },
     { role: "assistant", text: "", atMs: t0 + 241_000, toolCalls: [{ id: "call-3", name: "lol.scout", arguments: "{}" }] },
     { role: "tool", callId: "call-3", name: "lol.scout", content: '{"status":"ok","text":"每人最近 20 局……对面：- 疾风剑豪 亚索 · 近 20 局 6 胜 14 负 · 6 连败……隐藏了身份（客户端不给名字和战绩，不查）：我方 2 人"}', isError: false, untrusted: true, atMs: t0 + 242_000,
-      display: { structuredContent: sampleMatch(), ui: { uri: "ui://kotone/lol/match" } } },
+      display: { structuredContent: sampleMatch(), ui: { uri: "ui://lol/cards/match" } } },
     { role: "assistant", text: "对面亚索最近 20 局只赢 6 局，刚 6 连败，可以多找他。", atMs: t0 + 244_000 },
     // 网上的统计（ADR 038 第 3 步）：英雄卡片
     { role: "user", text: "亚索克制谁", source: "chat", atMs: t0 + 260_000 },
     { role: "assistant", text: "", atMs: t0 + 261_000, toolCalls: [{ id: "call-4", name: "lol.champion", arguments: '{"champion":"亚索"}' }] },
     { role: "tool", callId: "call-4", name: "lol.champion", content: '{"status":"ok","text":"亚索 上路（16.23 版本，国服全段位）：T1……"}', isError: false, untrusted: true, atMs: t0 + 262_000,
-      display: { structuredContent: sampleChampionRift(findSampleChampion("亚索")!), ui: { uri: "ui://kotone/lol/champion" } } },
+      display: { structuredContent: sampleChampionRift(findSampleChampion("亚索")!), ui: { uri: "ui://lol/cards/champion" } } },
     { role: "assistant", text: "掌盟的数据：亚索上路怕贾克斯、雷克顿、孙悟空，对斯莫德、斯维因好打。", atMs: t0 + 264_000 },
     // 强度榜是插件的 MCP App（ADR 039 D5）：卡片里是同一个 App（inline）
     { role: "user", text: "现在上单什么强", source: "chat", atMs: t0 + 280_000 },
     { role: "assistant", text: "", atMs: t0 + 281_000, toolCalls: [{ id: "call-5", name: "lol.tier", arguments: '{"lane":"上"}' }] },
     { role: "tool", callId: "call-5", name: "lol.tier", content: '{"status":"ok","text":"上路：……"}', isError: false, untrusted: true, atMs: t0 + 282_000,
-      display: { structuredContent: sampleTierRift("TOP"), ui: { uri: "ui://kotone/lol/tier", params: { lane: "上" } } } },
+      display: { structuredContent: sampleTierRift("TOP"), ui: { uri: "ui://lol/cards/tier", params: { lane: "上" } } } },
     { role: "assistant", text: "掌盟的数据：上路的强度榜在这里。", atMs: t0 + 284_000 },
   ],
   subagents: [{

@@ -13,6 +13,8 @@ test.use({ launchOptions: { args: ["--disable-features=LocalNetworkAccessChecks"
 const T = 1_800_000_000_000;
 const KEY = "champ-select:9200001";
 const CHAMP_SELECT = "ui://kotone/lol/champ-select";
+/** 以前推送的卡片记着的旧地址，第 4 步 8d-2b 起照插件的 OLD_PAGES 改成插件自己的卡片。 */
+const CHAMP_SELECT_NOW = "ui://lol/cards/champ-select";
 type Stage = "planning" | "banning" | "waiting" | "picking" | "locked";
 
 const shot = (testInfo: TestInfo, name: string) => join(testInfo.project.testDir, "..", "target", "plugin-shots", "feed-and-orb-b", `${name}.png`);
@@ -112,7 +114,7 @@ async function appFrame(page: Page): Promise<Frame> {
   const pattern = /\/app\/lol\/champ-select$/;
   const card = page.locator(`[data-testid="push-item"][data-key="${KEY}"]`);
   await card.scrollIntoViewIfNeeded();
-  await expect(card.locator(`[data-testid="mcp-app-frame"][data-uri="${CHAMP_SELECT}"]`)).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  await expect(card.locator(`[data-testid="mcp-app-frame"][data-uri="${CHAMP_SELECT_NOW}"]`)).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
   await expect.poll(() => page.frames().filter((f) => pattern.test(f.url())).length, { timeout: 15_000 }).toBe(1);
   return page.frames().find((f) => pattern.test(f.url()))!;
 }

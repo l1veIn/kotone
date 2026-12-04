@@ -255,11 +255,7 @@ fn level_and_item_events_over_a_whole_mayhem_game() {
     assert!(!text.contains("玩家") && !text.contains("对手"), "{text}");
     // 数据的字段都在清单里登记过
     for (kind, data, _) in events.iter().map(|e| (e.0, &e.1, e.2)) {
-        let spec = crate::manifest()
-            .events
-            .iter()
-            .find(|s| s.kind == kind)
-            .unwrap();
+        let spec = crate::event_spec(kind).unwrap();
         for field in data.keys() {
             assert!(spec.data.contains_key(field), "{kind}.{field}");
         }
@@ -1447,10 +1443,10 @@ fn enemies_down_counts_only_long_respawns() {
 }
 
 /// 清单：对局中的六条推送 8b-1 删了（ADR 068“推送怎么拆”），换成同名的自带自动化（默认开）；它们要的事件都登记了、都要“读
-/// 客户端数据”；阵亡卡片的页面还在清单里（旧的“对面的装备”页面接住新地址的卡片，老对话里的推送卡片也照旧打得开）。
+/// 客户端数据”；阵亡卡片的页面还在清单里（旧的“对面的装备”页面接住新地址的卡片，老对话里的推送卡片也照旧打得开）。8d-2b 起查
+/// 0.2 清单（没有推送这一节；旧地址照 `OLD_PAGES` 换到清单里的卡片）。
 #[test]
 fn the_manifest_declares_the_in_game_alerts() {
-    let m = crate::manifest();
     for (id, kind) in [
         ("enemy-ult", "lol.level"),
         ("enemy-item", "lol.item"),
@@ -1459,18 +1455,17 @@ fn the_manifest_declares_the_in_game_alerts() {
         ("enemies-down", "lol.enemies_down"),
         ("my-death", "lol.my_death"),
     ] {
-        assert!(m.push_spec(id).is_none(), "{id} 的推送删了");
         let (_, file) = crate::AUTOMATIONS
             .iter()
-            .find(|(stem, _)| *stem == id)
+            .find(|(file, _)| file.strip_suffix(".luau") == Some(id))
             .unwrap_or_else(|| panic!("{id} 没有自带的自动化"));
         assert!(file.contains(&format!("id = \"{id}\"")), "{id}");
         assert!(file.contains(&format!("event = [\"{kind}\"]")), "{id}");
         assert!(file.contains("default_enabled = true"), "{id}");
-        let spec = m.events.iter().find(|s| s.kind == kind).unwrap();
+        let spec = crate::event_spec(kind).unwrap();
         assert_eq!(spec.needs, ["client"], "{kind}");
     }
-    assert!(m.page(super::super::PAGE_ENEMY_BUILD).is_some());
+    assert!(crate::moved_page(super::super::PAGE_ENEMY_BUILD).is_some());
     // 玩家的叫法：不重复、不和关键装备重，都是短的（两三个字，说得顺）
     let mut ids: Vec<i64> = SHORT_ITEMS.iter().map(|(id, _)| *id).collect();
     ids.sort_unstable();

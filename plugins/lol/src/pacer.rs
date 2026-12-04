@@ -114,11 +114,11 @@ impl Pacer {
 mod tests {
     use super::*;
 
-    /// 插件记的上限和 Kotone 总线的一样（8d-1 起插件不再读 kotone-core 的；8d-2a 换成和插件桥的
-    /// `kotone_plugin::bridge::EVENTS_PER_SECOND` 比，那个数宿主的测试已经和总线的锁在一起）。
+    /// 插件记的上限和 Kotone 总线的一样：和插件桥的 `kotone_plugin::bridge::EVENTS_PER_SECOND` 比（那个数 kotone-plugin 自己的
+    /// 测试已经和总线的锁在一起；第 4 步 8d-2b 插件不再依赖 kotone-core）。
     #[test]
     fn rate_limit_matches_the_bus() {
-        assert_eq!(RATE_LIMIT, kotone_core::bus::RATE_LIMIT);
+        assert_eq!(RATE_LIMIT, kotone_plugin::bridge::EVENTS_PER_SECOND);
     }
 
     fn some(kind: &'static str, n: usize, from: f64) -> Vec<Paced> {

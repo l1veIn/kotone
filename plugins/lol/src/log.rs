@@ -1,6 +1,5 @@
-//! 插件的日志（第 4 步 8d-1，ADR 068）：插件各处照旧写 `log::log("lol: …")`，写到哪由接上的那一层定——还在旧插件表里时
-//! [`crate::legacy`] 接到 Kotone 的日志文件（以前直接调 `kotone_core::log`），上插件桥以后接到桥的 `log`。没接时（插件自己的测试）
-//! 写到标准错误。不记玩家说的话、聊天的字（照各处原来的规矩）。
+//! 插件的日志（第 4 步 8d-1，ADR 068）：插件各处照旧写 `log::log("lol: …")`，写到哪由接上的那一层定——插件桥那一份接到桥的
+//! `log`（第 4 步 8d-2b 起只有这一层；以前旧插件表那一层接到 Kotone 的日志文件）。没接时（插件自己的测试）写到标准错误。不记玩家说的话、聊天的字（照各处原来的规矩）。
 
 use std::sync::{Arc, RwLock};
 
@@ -22,7 +21,8 @@ pub fn set_sink(sink: impl Fn(&str) + Send + Sync + 'static) {
     *SINK.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(sink));
 }
 
-/// 还没接上时才接（已经接上的不覆盖）：旧插件表那一层（[`crate::legacy`]）用这个，免得盖掉插件桥接上的那一份。
+/// 还没接上时才接（已经接上的不覆盖）：以前旧插件表那一层用这个，免得盖掉插件桥接上的那一份（8d-2b 起没人用，留着给以后同时有
+/// 两层的时候）。
 /// 接上了返回 true。
 pub fn set_sink_if_unset(sink: impl Fn(&str) + Send + Sync + 'static) -> bool {
     let mut slot = SINK.write().unwrap_or_else(|e| e.into_inner());

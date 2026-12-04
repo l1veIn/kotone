@@ -15,6 +15,8 @@ pub mod opgg;
 pub mod opgg_client;
 pub mod qq101;
 pub mod statics;
+#[cfg(test)]
+mod test_server;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -603,7 +605,7 @@ mod tests {
     /// 24 小时的磁盘缓存照旧，出错时的说法照旧。服务器是本地的测试服务器（rmcp 的服务端，回复走 SSE，和 OP.GG 一样）。
     #[tokio::test]
     async fn opgg_reuses_one_session() {
-        use kotone_mcp::testing::{handler, text_reply, TestServer};
+        use crate::stats::test_server::{handler, text_reply, TestServer};
         use serde_json::json;
 
         let server = TestServer::start(
@@ -676,7 +678,7 @@ mod tests {
     /// issue #26 答应的“最多 2 个并发”（ADR 043 D9）：同时发 5 个不同的请求，服务器那边同一时刻最多 2 个在处理。
     #[tokio::test]
     async fn opgg_runs_at_most_two_requests_at_once() {
-        use kotone_mcp::testing::{handler, text_reply, TestServer};
+        use crate::stats::test_server::{handler, text_reply, TestServer};
         use serde_json::json;
         use std::sync::atomic::{AtomicUsize, Ordering};
 

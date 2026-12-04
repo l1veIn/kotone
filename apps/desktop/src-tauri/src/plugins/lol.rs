@@ -1,4 +1,4 @@
-//! 英雄联盟插件（ADR 068，代码在 `plugins/lol/`，还在旧插件表里，8d 上插件桥）在外壳这边的那一点：启动时的升级（ADR 072）。
+//! 英雄联盟插件（ADR 068，代码在 `plugins/lol/`，第 4 步 8d-2b 搬上插件桥）在外壳这边的那一点：启动时的升级（ADR 072）。
 //!
 //! - 第 4 步 8b-1：对局中的六个推送开关 `plugins.lol.pushes.*`（关键等级、出成装了、技能转好了、资源快刷了、对面阵亡、你阵亡时）
 //!   推送删了，成了自带的自动化（默认开）。玩家关过的在“变了什么”里记一笔（[`PUSH_OFF_NOTES`]），开关本身不搬（和 CS2、原神
@@ -13,7 +13,13 @@
 //!   `automation.run` 设成每次问 / 禁止）各记一笔。没绑过键的热键表不动（实例默认开，玩家要用时在「设置 → 热键」加一个“运行
 //!   自动化”）。以前把 `lol.shout` 设成每次问 / 禁止的，四条实例都先关着（第一次看到它们时看一次，记在插件设置的
 //!   [`SHOUTS_CHECKED`]）：开着的话她用 `automation.run` 也能直接发（8b-3 审查）。
+//! - 第 4 步 8d-2b：搬上插件桥（[`upgrade_to_bridge`]）。宿主只从清单第 1 版起迁（第 0 版是“没存过”，和旧插件表存的分不开），
+//!   所以旧插件表存的设置（第 0 版，camelCase）由这里照插件的 `upgrade::upgrade` 换成第 1 版（“三选一时看画面” → 清单的
+//!   `watch_augments`；数据来源、不用下载识别模型、操作客户端的偏好写进插件数据目录的 `prefs.json` / `control.json`），写不成的
+//!   什么都不改、下次启动再迁；[`SHOUTS_CHECKED`] 留在原处。旧数据目录（`<KOTONE_HOME>/plugins/lol`）里的卡片快照、统计缓存、
+//!   技能缓存、图片缓存在插件桥的数据目录（它里面的 `data/`）还没有时复制一次（只复制、不删旧的）。
 
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use kotone_core::hotkey_bindings::Binding;
@@ -99,6 +105,69 @@ pub(crate) fn upgrade(settings: &mut Settings) -> (bool, Vec<String>) {
         changed = true;
     }
     (changed, notes)
+}
+
+/// 插件的数据目录（插件桥给插件的，`HostConfig::home`；在旧插件表时的数据目录 `<KOTONE_HOME>/plugins/lol` 里面）。
+pub(crate) fn data_dir(home: &Path) -> PathBuf {
+    home.join("plugins").join(ID).join("data")
+}
+
+/// 搬上插件桥的那一段升级（见模块说明，第 4 步 8d-2b）：设置改了没有、给玩家的“变了什么”（存过操作客户端的偏好时记一笔“照旧”，
+/// `kotone_plugin_lol::upgrade::CONTROL_KEPT_NOTE`；关过三选一的 8b-2 已经记过）。版本已经不是 0 的、没有英雄联盟那一项的不动设置。
+pub(crate) fn upgrade_to_bridge(settings: &mut Settings, home: &Path) -> (bool, Vec<String>) {
+    carry_data_once(home);
+    let renamed = rename_chat_method(&mut settings.game_methods);
+    let Some(entry) = settings.plugins.get_mut(ID) else {
+        return (renamed, Vec::new());
+    };
+    match kotone_plugin_lol::upgrade::upgrade(
+        &data_dir(home),
+        &mut entry.settings_version,
+        &mut entry.settings,
+    ) {
+        Ok(plan) => (plan.changed || renamed, plan.notes),
+        Err(error) => {
+            kotone_core::log::log(&format!(
+                "升级（ADR 072）：英雄联盟的设置这次没迁成，下次启动再迁：{error}"
+            ));
+            (renamed, Vec::new())
+        }
+    }
+}
+
+/// 选人阶段经客户端发聊天的方法 id：旧插件表时是清单 `[[send_to_game]]` 的 `lol/client`，8d-2b 搬上插件桥以后是清单
+/// `[[methods]] lol.chat_client` 的 `lol/chat_client`（同一件事）。玩家在 `gameMethods` 里给哪个游戏的发聊天选过旧的，换成新的
+/// （8d-2b 审查；选方法的界面还没有，玩家看不到，不记“变了什么”）。返回改了没有；只认发聊天这个入口，再跑一次什么都不改。
+fn rename_chat_method(choices: &mut kotone_core::output::method::MethodChoices) -> bool {
+    let (old, new) = (format!("{ID}/client"), format!("{ID}/chat_client"));
+    let mut changed = false;
+    for entries in choices.values_mut() {
+        if let Some(id) = entries.get_mut(kotone_core::output::method::GAME_CHAT_SEND) {
+            if *id == old {
+                id.clone_from(&new);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// 旧数据目录里的缓存复制到插件桥的数据目录：只在那里还没有时做一次（插件桥上的插件跑过就有了）。
+fn carry_data_once(home: &Path) {
+    let new = data_dir(home);
+    let old = home.join("plugins").join(ID);
+    if new.exists() || !old.is_dir() {
+        return;
+    }
+    match kotone_plugin_lol::upgrade::carry_data(&old, &new) {
+        Ok(0) => {}
+        Ok(n) => kotone_core::log::log(&format!(
+            "升级（ADR 072）：英雄联盟以前的缓存带过去了 {n} 个文件"
+        )),
+        Err(error) => kotone_core::log::log(&format!(
+            "升级（ADR 072）：英雄联盟以前的缓存有的没带过去（删了也能再生成）：{error}"
+        )),
+    }
 }
 
 /// 以前的四条一键喊话的命令 id（清单 `[[commands]]`，完整名 `<插件 id>.<命令 id>`）。第 4 步 8b-3 起就是英雄联盟自带的那四条
@@ -444,13 +513,134 @@ mod tests {
         assert_eq!(upgrade(&mut off), (false, Vec::new()), "只跑一次");
     }
 
+    /// 第 4 步 8d-2b 搬上插件桥：旧插件表存的设置（第 0 版）换成清单第 1 版，偏好写进插件数据目录；只跑一次；写不成的不改设置
+    /// （下次启动再迁）；旧数据目录里的缓存在插件数据目录还没有时带过去一次。都在临时目录里。
+    #[test]
+    fn old_settings_move_to_the_bridge_once() {
+        let home = tempfile::tempdir().unwrap();
+        let old = home.path().join("plugins").join(ID);
+        std::fs::create_dir_all(old.join("cards")).unwrap();
+        std::fs::write(old.join("cards").join("opening-1.json"), "{}").unwrap();
+        std::fs::create_dir_all(old.join("stats")).unwrap();
+        std::fs::write(old.join("stats").join("tier.json"), "[]").unwrap();
+        let mut settings = settings_with(
+            json!({"enabled": true, "sources": {"control": true}, "settings": {
+                "watchAugments": false, "autoAccept": true, "pick": ["Ahri"],
+                "sourceFor": {"rift": "opgg"}, "augmentOcrDeclined": true,
+                "upgrade_shouts_checked": true
+            }}),
+        );
+        let (changed, notes) = upgrade_to_bridge(&mut settings, home.path());
+        assert!(changed);
+        // 8d-2b 审查：操作客户端的偏好照搬，在“变了什么”记一笔（照 CS2 / 原神）；数据开关不动
+        assert_eq!(notes, [kotone_plugin_lol::upgrade::CONTROL_KEPT_NOTE]);
+        let entry = &settings.plugins[ID];
+        assert_eq!(
+            entry.sources.get("control"),
+            Some(&true),
+            "数据开关“操作客户端”照旧"
+        );
+        assert_eq!(
+            entry.settings_version,
+            kotone_plugin_lol::upgrade::SETTINGS_VERSION
+        );
+        assert_eq!(
+            Value::Object(entry.settings.clone()),
+            json!({"watch_augments": false, "upgrade_shouts_checked": true})
+        );
+        let data = data_dir(home.path());
+        let read = |name: &str| -> Value {
+            serde_json::from_str(&std::fs::read_to_string(data.join(name)).unwrap()).unwrap()
+        };
+        assert_eq!(
+            read("control.json"),
+            json!({"autoAccept": true, "pick": ["Ahri"]})
+        );
+        assert_eq!(
+            read("prefs.json"),
+            json!({"sourceFor": {"rift": "opgg"}, "augment_ocr_declined": true})
+        );
+        assert!(data.join("cards").join("opening-1.json").is_file());
+        assert!(data.join("stats").join("tier.json").is_file());
+        assert!(
+            old.join("cards").join("opening-1.json").is_file(),
+            "旧的不删"
+        );
+        // 只跑一次：版本不是 0 了；数据目录有了不再带
+        std::fs::write(old.join("cards").join("opening-2.json"), "{}").unwrap();
+        assert_eq!(
+            upgrade_to_bridge(&mut settings, home.path()),
+            (false, Vec::new())
+        );
+        assert!(!data.join("cards").join("opening-2.json").exists());
+        // 没有英雄联盟那一项：什么都不改
+        let mut fresh = Settings::default();
+        assert_eq!(
+            upgrade_to_bridge(&mut fresh, home.path()),
+            (false, Vec::new())
+        );
+        assert!(fresh.plugins.is_empty());
+
+        // 写不成（数据目录的位置是个文件）：设置、版本都不改，下次再迁
+        let broken = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(broken.path().join("plugins").join(ID)).unwrap();
+        std::fs::write(data_dir(broken.path()), "不是目录").unwrap();
+        let mut stuck = settings_with(json!({"settings": {"autoAccept": true}}));
+        assert_eq!(
+            upgrade_to_bridge(&mut stuck, broken.path()),
+            (false, Vec::new())
+        );
+        assert_eq!(stuck.plugins[ID].settings_version, 0);
+        assert_eq!(
+            Value::Object(stuck.plugins[ID].settings.clone()),
+            json!({"autoAccept": true})
+        );
+    }
+
+    /// 8d-2b 审查：玩家在 `gameMethods` 里给游戏选过的选人阶段发法旧 id `lol/client`（旧插件表的客户端发法）换成插件桥上的
+    /// `lol/chat_client`；只认发聊天这个入口，别的游戏、别的入口、别的方法不动；没有英雄联盟设置那一项也换；再跑一次什么都不改。
+    #[test]
+    fn the_old_champ_select_method_id_moves_to_the_bridge() {
+        use kotone_core::output::method::{GAME_CHAT_READ, GAME_CHAT_SEND};
+        let home = tempfile::tempdir().unwrap();
+        let mut settings = Settings {
+            game_methods: serde_json::from_value(json!({
+                "lol": {GAME_CHAT_SEND: "lol/client", GAME_CHAT_READ: "screen"},
+                "lol-tw": {GAME_CHAT_SEND: "lol/client"},
+                "cs2": {GAME_CHAT_SEND: "game-library/keys"},
+                "other": {GAME_CHAT_READ: "lol/client"}
+            }))
+            .unwrap(),
+            ..Settings::default()
+        };
+        assert!(settings.plugins.is_empty());
+        let (changed, notes) = upgrade_to_bridge(&mut settings, home.path());
+        assert!(changed);
+        assert!(notes.is_empty(), "选方法的界面还没有，不记");
+        assert_eq!(
+            serde_json::to_value(&settings.game_methods).unwrap(),
+            json!({
+                "lol": {GAME_CHAT_SEND: "lol/chat_client", GAME_CHAT_READ: "screen"},
+                "lol-tw": {GAME_CHAT_SEND: "lol/chat_client"},
+                "cs2": {GAME_CHAT_SEND: "game-library/keys"},
+                "other": {GAME_CHAT_READ: "lol/client"}
+            })
+        );
+        let before = settings.game_methods.clone();
+        assert_eq!(
+            upgrade_to_bridge(&mut settings, home.path()),
+            (false, Vec::new())
+        );
+        assert_eq!(settings.game_methods, before);
+    }
+
     /// 记的那一笔里写的自动化名字就是插件带的那几条的名字（改了名字这里跟着改）。
     #[test]
     fn the_notes_name_the_bundled_automations() {
         for (id, note) in PUSH_OFF_NOTES {
             let (_, file) = kotone_plugin_lol::AUTOMATIONS
                 .iter()
-                .find(|(stem, _)| stem == id)
+                .find(|(file, _)| file.strip_suffix(".luau") == Some(*id))
                 .unwrap_or_else(|| panic!("{id} 没有自带的自动化"));
             let name = file
                 .lines()
@@ -463,15 +653,10 @@ mod tests {
 
     // ------------------------------------------------------------ 8b-3：一键喊话的键搬到自带的自动化
 
-    /// 自动化库：旧插件表里英雄联盟带的自动化记成实例（照启动时那样）。
+    /// 自动化库：英雄联盟带的自动化记成实例（照启动时那样；8d-2b 以前从旧插件表读，8d-2b 起从插件桥的宿主读）。
     fn library_in(dir: &std::path::Path, settings: &Settings) -> AutomationLibrary {
         let library = AutomationLibrary::open(dir.join("automations.json")).unwrap();
-        let events = crate::foundation::bus::event_catalog(settings);
-        let bundles = crate::automation::bundled::builtin_bundles(
-            crate::plugins::plugins::registry(),
-            settings,
-            &events,
-        );
+        let bundles = crate::automation::bundled::tests::builtin_bundles_for(settings, &table());
         library.set_bundles(bundles).unwrap();
         library
     }
@@ -513,7 +698,8 @@ mod tests {
             assert!(
                 kotone_plugin_lol::AUTOMATIONS
                     .iter()
-                    .any(|(s, text)| *s == stem && text.contains("hotkey = { press = \"tap\" }")),
+                    .any(|(file, text)| file.strip_suffix(".luau") == Some(stem)
+                        && text.contains("hotkey = { press = \"tap\" }")),
                 "{id}"
             );
         }
@@ -853,6 +1039,31 @@ mod tests {
         assert_eq!(
             kotone_plugin_lol::system::command_line(u32::MAX),
             kotone_platform_windows::process_cmdline::command_line(u32::MAX)
+        );
+    }
+
+    /// 英雄联盟插件自己算的本地日期（今天的状态按本地的哪一天算）和 Kotone 给 DeepSeek 的日期提示（逗号前面那段）一样（8d-1 以前
+    /// 插件直接用它的）。第 4 步 8d-2b 插件不再依赖 kotone-core，这条从插件（`watcher/auto_cards/today.rs`）原样搬过来。
+    #[test]
+    fn the_plugin_local_date_matches_the_core_date() {
+        for ms in [
+            0,
+            1,
+            1_764_086_400_000,
+            1_764_115_199_999,
+            1_764_115_200_000,
+            1_800_000_000_000,
+        ] {
+            let core = kotone_core::agent::reminder_date(ms as u64);
+            assert_eq!(
+                kotone_plugin_lol::local_date_for_test(ms),
+                core.split(',').next().unwrap(),
+                "{ms}"
+            );
+        }
+        assert_eq!(
+            kotone_plugin_lol::local_date_for_test(-5),
+            kotone_plugin_lol::local_date_for_test(0)
         );
     }
 }

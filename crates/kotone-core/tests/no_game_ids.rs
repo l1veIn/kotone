@@ -129,8 +129,8 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/kotone-core/src/catalog/host/mod.rs",
-        4,
-        "说明里举的例子 lol.scout，和快照测试还原用的 069 第 4 期以前的 on.event 说明（lol.*）；英雄联盟期",
+        6,
+        "说明里举的例子 lol.scout，和快照测试还原用的 069 第 4 期以前的 on.event 说明（lol.*）、第 4 步 8d-2b 审查以前的 ui.open 说明（REWORDED_IN_068_8D 的两段：ui://lol/…、ui://kotone/lol/…）；英雄联盟期",
     ),
     (
         "crates/kotone-core/src/config/foundation.rs",

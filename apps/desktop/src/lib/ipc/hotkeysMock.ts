@@ -264,8 +264,11 @@ function customEntries(settings: Settings): HotkeyBinding[] {
   return (settings.hotkeys?.bindings ?? []).filter((b) => customKind(b) !== null);
 }
 
-/** 以前加的调工具（预览里只认这几个）：允许的能按；要问的热键上没法问（ADR 063 删了绑的时候确认）。 */
-const LEGACY_TOOLS: Record<string, "run" | "ask"> = { "game_chat.send": "run", "music.player": "run", "settings.update": "ask" };
+/** 以前加的调工具（预览里只认这几个）：允许的能按；要问的热键上没法问（ADR 063 删了绑的时候确认）。英雄联盟的一键喊话
+ *  `lol.shout` 搬上插件桥以后清单不给自动化，以前绑的热键照旧能按（后端 `KEPT_FOR_OLD_HOTKEYS`，8d-2b 审查）。 */
+const LEGACY_TOOLS: Record<string, "run" | "ask"> = {
+  "game_chat.send": "run", "music.player": "run", "settings.update": "ask", "lol.shout": "run",
+};
 
 type CustomState = { state: "ready" } | { state: "blocked"; reason: string };
 

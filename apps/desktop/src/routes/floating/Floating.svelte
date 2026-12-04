@@ -38,7 +38,7 @@
   import HerLine from "./HerLine.svelte";
   import MiniChat from "./MiniChat.svelte";
   import { bubbleLines, floatingShape, freshTurns, turnPushId, type FloatingShape } from "./shape";
-  import { PAGE_MATCH } from "$plugins/lol/ui/types";
+  import { isMatchPage } from "$plugins/lol/ui/types";
 
   /** 小窗上面那一行的高度、边框（px）：列表最高 = maxHeight 减掉它们。 */
   const CHROME = 32 + 2;
@@ -209,7 +209,7 @@
   }
 
   function open(conversationId: string | null | undefined, key: string, uri?: string) {
-    if (conversationId) void floatingOpen(conversationId, key, uri === PAGE_MATCH).catch(() => {});
+    if (conversationId) void floatingOpen(conversationId, key, isMatchPage(uri)).catch(() => {});
   }
   function openHere(uri?: string) {
     const mini = view?.mini;

@@ -11,7 +11,8 @@
  * 起也走插件桥，默认开）照 plugins/music/ui/mock.ts：音乐页、侧栏的小播放条、“登录过期”卡片，网易云和播放器是模拟的。原神（第 4 步 5a
  * 起也走插件桥，默认关）照 plugins/genshin/ui/mock.ts：首页和“BetterGI 任务进度”的卡片（5b 起是插件自己的 MCP App），BetterGI 是模拟的。
  * CS2（第 4 步 7a 起也走插件桥，默认开）照 plugins/cs2/ui/mock.ts：首页和“下包倒数”“这一局”两种卡片（7b 起是插件自己的 MCP App），
- * cfg 目录是假的。
+ * cfg 目录是假的。英雄联盟（第 4 步 8d-2b 起也走插件桥，默认开）的 `bridge`、页面、设置表单和“操作客户端”的偏好照
+ * plugins/lol/ui/mock.ts，工具的示例数据还在这里（lolMock.ts、lolStatsMock.ts）。
  */
 import lolZh from "../../../../../plugins/lol/messages/zh-CN.json";
 import type { PluginInfo, PluginManifest, PluginToolResult, PluginVisibility } from "../plugins";
@@ -44,10 +45,10 @@ import {
   findSampleChampion, sampleChampionList, sampleChampionMayhem, sampleChampionRift, sampleChampSelect, sampleTierMayhem,
   sampleTierRift,
 } from "./lolStatsMock";
-import {
-  PAGE_AUGMENT_OCR, PAGE_AUGMENT_PICK, PAGE_CHAMP_SELECT, PAGE_CHAMPION, PAGE_ENEMY_BUILD, PAGE_GAME, PAGE_LOL_HOME, PAGE_MATCH,
-  PAGE_PLAYER, PAGE_TIER, PAGE_TODAY,
-} from "$plugins/lol/ui/types";
+import { LOL_PAGES, lolBridge, lolControlCall, lolSettingsForm } from "$plugins/lol/ui/mock";
+
+/** 英雄联盟工具的结果卡片（0.2 清单 `[[tools]] result_card`，第 4 步 8d-2b 起；以前是 `ui://kotone/lol/<页面>`）。 */
+const CARD = (name: string) => `ui://lol/cards/${name}`;
 
 const lol: PluginManifest = {
   id: "lol",
@@ -90,23 +91,8 @@ const lol: PluginManifest = {
     enabledByDefault: true,
     risk: lolZh.plugin_lol_source_chat_risk,
   }],
-  pages: [
-    { uri: PAGE_LOL_HOME, title: lolZh.plugin_lol_page_home, needs: [] },
-    { uri: PAGE_MATCH, title: lolZh.plugin_lol_page_match, needs: ["client"] },
-    { uri: PAGE_PLAYER, title: lolZh.plugin_lol_page_player, needs: ["client"] },
-    { uri: PAGE_GAME, title: lolZh.plugin_lol_page_game, needs: ["client"] },
-    { uri: PAGE_CHAMPION, title: lolZh.plugin_lol_page_champion, needs: ["stats"] },
-    { uri: PAGE_TIER, title: lolZh.plugin_lol_page_tier, needs: ["stats"] },
-    // 只在推送里出现的两张卡片（ADR 043 D7）
-    { uri: PAGE_CHAMP_SELECT, title: lolZh.plugin_lol_page_champ_select, needs: ["stats"] },
-    { uri: PAGE_AUGMENT_OCR, title: lolZh.plugin_lol_page_augment_ocr, needs: ["stats"] },
-    // 进房间或排队时的“今天的状态”（ADR 043 B 轮）
-    { uri: PAGE_TODAY, title: lolZh.plugin_lol_page_today, needs: ["client"] },
-    // 海斗三选一的卡片（ADR 043 D7 的 2026-11-26 晚修订）、你阵亡时对面的装备（B 轮）
-    { uri: PAGE_AUGMENT_PICK, title: lolZh.plugin_lol_page_augment_pick, needs: ["stats"] },
-    { uri: PAGE_ENEMY_BUILD, title: lolZh.plugin_lol_page_enemy_build, needs: ["client"] },
-    { uri: "ui://kotone/lol/settings", title: lolZh.plugin_lol_tab_settings, needs: [] },
-  ],
+  // 页面、卡片是插件自己的 MCP App（`bridge.pages` / `bridge.cards`，第 4 步 8d-2b 起），合成的老清单里不再列页面（和桌面端一样）
+  pages: [],
   agent: { overview: "", rule: "" },
   // 参考（plugin.toml 的 [[references]]，ADR 049 D7）：和 plugin.toml 一样
   references: [
@@ -146,21 +132,24 @@ const TOOLS: Record<string, MockTool[]> = {
   lol: [
     { name: "lol.match", needs: ["client"], visibility: BOTH, page: null },
     { name: "lol.spell", needs: ["client"], visibility: BOTH, page: null },
-    { name: "lol.scout", needs: ["client"], visibility: BOTH, page: PAGE_MATCH },
-    { name: "lol.player", needs: ["client"], visibility: BOTH, page: PAGE_PLAYER },
+    { name: "lol.scout", needs: ["client"], visibility: BOTH, page: CARD("match") },
+    { name: "lol.player", needs: ["client"], visibility: BOTH, page: CARD("player") },
     { name: "lol.history", needs: ["client"], visibility: ["app"], page: null },
-    { name: "lol.game", needs: ["client"], visibility: ["app"], page: PAGE_GAME },
-    { name: "lol.champion", needs: ["stats"], visibility: BOTH, page: PAGE_CHAMPION },
-    { name: "lol.tier", needs: ["stats"], visibility: BOTH, page: PAGE_TIER },
+    { name: "lol.game", needs: ["client"], visibility: ["app"], page: CARD("game") },
+    { name: "lol.champion", needs: ["stats"], visibility: BOTH, page: CARD("champion") },
+    { name: "lol.tier", needs: ["stats"], visibility: BOTH, page: CARD("tier") },
     { name: "lol.client", needs: ["client", "control"], visibility: BOTH, page: null },
-    { name: "lol.champions", needs: [], visibility: ["app"], page: "ui://kotone/lol/settings" },
+    { name: "lol.champions", needs: [], visibility: ["app"], page: null },
     // 来源标签换来源（ADR 043 D8）：只给页面，写 plugins.lol.settings.sourceFor
     { name: "lol.source", needs: [], visibility: ["app"], page: null },
-    { name: "lol.augment_ocr", needs: ["stats"], visibility: ["app"], page: PAGE_AUGMENT_OCR },
+    { name: "lol.augment_ocr", needs: ["stats"], visibility: ["app"], page: CARD("augment-ocr") },
     // 四张大卡片的数据（ADR 068 第 8a 期，只给页面）：自带的自动化放的卡片只带 {kind, key}，旧页面用它取（8b-2）
     { name: "lol.card", needs: ["client"], visibility: ["app"], page: null },
     // 选人卡片上的一键导入（ADR 043 B 轮）：只给页面，要“操作客户端”（默认关）
     { name: "lol.import", needs: ["client", "control"], visibility: ["app"], page: null },
+    // “操作客户端”的偏好（第 4 步 8d-2b：以前在设置 plugins.lol.settings，现在经工具读写，只给页面、不要数据开关）
+    { name: "lol.control_get", needs: [], visibility: ["app"], page: null },
+    { name: "lol.control_set", needs: [], visibility: ["app"], page: null },
   ],
   "game-voice": gameVoiceTools,
   music: musicTools,
@@ -191,6 +180,8 @@ const BRIDGED: Record<string, {
   [musicManifest.id]: { manifest: musicManifest, bridge: musicBridge, call: musicCall, settingsForm: musicSettingsForm },
   // CS2（第 4 步 7a 起走插件桥；首页、卡片 7b 才搬进插件，还是外壳里的 Svelte）
   [cs2Manifest.id]: { manifest: cs2Manifest, bridge: cs2Bridge, call: cs2Call, settingsForm: cs2SettingsForm },
+  // 英雄联盟（第 4 步 8d-2b 起走插件桥；工具的示例数据见下面的 lolCall）
+  [lol.id]: { manifest: lol, bridge: lolBridge, call: lolCall, settingsForm: lolSettingsForm },
   // 原神（第 4 步 5a 起走插件桥；5b 起首页、卡片都是插件自己的 MCP App）
   [genshinManifest.id]: { manifest: genshinManifest, bridge: genshinBridge, call: genshinCall, settingsForm: genshinSettingsForm },
   // 同传（第 4 步 6a 起走插件桥；6b 起首页是插件自己的 MCP App，设置由清单声明）
@@ -320,7 +311,15 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
     if (result) return result;
     throw new Error(`${plugin}: ${tool}`);
   }
-  if (plugin !== "lol") return { content: { status: "error", text: tool } };
+  return { content: { status: "error", text: tool } };
+}
+
+/** 英雄联盟的工具（预览里的示例数据）：和真的一样，工具要的数据开关关着时只回一句“已关闭”。 */
+async function lolCall(tool: string, args: Record<string, unknown>): Promise<PluginToolResult | null> {
+  const spec = TOOLS.lol.find((t) => t.name === tool);
+  if (!spec) return null;
+  const own = lolControlCall(tool, args);
+  if (own) return own;
   for (const needs of spec.needs) {
     if (await sourceOff(needs)) {
       const name = lol.sources.find((s) => s.id === needs)?.name ?? needs;
@@ -329,7 +328,7 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
   }
   switch (tool) {
     case "lol.champions":
-      return { content: { status: "ok" }, structuredContent: { champions: sampleChampionList() }, ui: { uri: "ui://kotone/lol/settings" } };
+      return { content: { status: "ok" }, structuredContent: { champions: sampleChampionList() } };
     case "lol.augment_ocr": {
       // 预览里不真的下载：点“下载”马上算下好了，点“不用”记下（和真的一样回卡片的数据）；问现在的样子时测试可以用
       // window.__kotoneLolOcrState 换（看卡片打开时先问一次，8b-2 审查后）
@@ -337,7 +336,7 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
       const now = (globalThis as { __kotoneLolOcrState?: string }).__kotoneLolOcrState ?? "ask";
       const state = action === "download" ? "ready" : action === "decline" ? "declined" : now;
       const card = state === "declined" ? { state } : { state, model: "PP-OCRv5 mobile", sizeMb: state === "ask" ? 21 : 0 };
-      return { content: { status: "ok", text: state }, structuredContent: card, ui: { uri: PAGE_AUGMENT_OCR } };
+      return { content: { status: "ok", text: state }, structuredContent: card, ui: { uri: CARD("augment-ocr") } };
     }
     case "lol.card": {
       // 预览里没有客户端：按 kind 给示例数据（和以前推送的卡片数据同一种）；测试可以用 window.__kotoneLolCards["<kind>:<key>"]
@@ -383,7 +382,7 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
       const data = mayhem
         ? sampleChampionMayhem(champion, opgg ? "opgg" : "aramhex", opggOn)
         : sampleChampionRift(champion, typeof args.lane === "string" && args.lane ? args.lane : "TOP", opgg ? "opgg" : "qq101", opggOn);
-      return { content: { status: "ok", text: champion.label }, structuredContent: data, ui: { uri: PAGE_CHAMPION } };
+      return { content: { status: "ok", text: champion.label }, structuredContent: data, ui: { uri: CARD("champion") } };
     }
     case "lol.source": {
       const kind = String(args.kind ?? "");
@@ -397,13 +396,13 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
     }
     case "lol.tier": {
       const data = args.mode === "mayhem" ? sampleTierMayhem() : sampleTierRift(typeof args.lane === "string" ? args.lane : undefined);
-      return { content: { status: "ok", text: "tier" }, structuredContent: data, ui: { uri: PAGE_TIER } };
+      return { content: { status: "ok", text: "tier" }, structuredContent: data, ui: { uri: CARD("tier") } };
     }
     case "lol.scout": {
       // 预览和测试切阶段：window.__kotoneLolPhase（none = 不在对局里）
       const phase = (globalThis as { __kotoneLolPhase?: string }).__kotoneLolPhase ?? "loading";
       if (phase === "none") return { content: { status: "not_in_game", reason: "not_in_game", text: "dev:web" } };
-      return { content: { status: "ok", text: "scout" }, structuredContent: sampleMatch(phase as SamplePhase), ui: { uri: PAGE_MATCH } };
+      return { content: { status: "ok", text: "scout" }, structuredContent: sampleMatch(phase as SamplePhase), ui: { uri: CARD("match") } };
     }
     case "lol.player": {
       const query = typeof args.player === "string" ? args.player : "";
@@ -413,7 +412,7 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
       if (args.includeProfileBackground === true && !id && !query) {
         data.profileBackground = "/lol-game-data/assets/ASSETS/Characters/Irelia/Skins/Base/Images/irelia_splash_uncentered_0.jpg";
       }
-      return { content: { status: "ok", text: data.riotId }, structuredContent: data, ui: { uri: PAGE_PLAYER } };
+      return { content: { status: "ok", text: data.riotId }, structuredContent: data, ui: { uri: CARD("player") } };
     }
     case "lol.history": {
       const { puuid, offset, pageSize } = args;
@@ -424,7 +423,7 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
     case "lol.game": {
       const gameId = Number(args.gameId);
       if (!Number.isFinite(gameId) || gameId <= 0) return { content: { status: "error", text: "gameId" } };
-      return { content: { status: "ok", gameId }, structuredContent: sampleGame(gameId), ui: { uri: PAGE_GAME } };
+      return { content: { status: "ok", gameId }, structuredContent: sampleGame(gameId), ui: { uri: CARD("game") } };
     }
     default:
       return { content: { status: "not_in_game", text: "dev:web" } };
@@ -433,15 +432,6 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
 
 // ---------- 插件的 MCP App（ADR 039 D5） ----------
 
-/** 做成 App 的页面（和 plugins/lol/src/app.rs 的 APP_PAGES 一致）和它们要的数据开关（plugin.toml 的 pages.needs）。
- * 三处（这里、plugins/lol/ui/index.ts 的 `app: true`、Rust）对不上时桌面端的 Rust 测试
- * `plugins::host::apps::tests::app_pages_agree_with_the_frontend` 报错。 */
-const APP_PAGES: Record<string, string | null> = {
-  [PAGE_LOL_HOME]: null,
-  [PAGE_MATCH]: "client", [PAGE_PLAYER]: "client", [PAGE_GAME]: "client", [PAGE_CHAMPION]: "stats", [PAGE_TIER]: "stats",
-  [PAGE_CHAMP_SELECT]: "stats", [PAGE_AUGMENT_OCR]: "stats", [PAGE_TODAY]: "client",
-  [PAGE_AUGMENT_PICK]: "stats", [PAGE_ENEMY_BUILD]: "client",
-};
 /** 预览里代理路径的“密钥”（真的是每次启动随机的 64 位十六进制）。 */
 const MOCK_KEY = "0000feed";
 
@@ -479,6 +469,15 @@ export async function pluginApp(uri: string, plugin?: string | null): Promise<{ 
     if (!(await enabled(interpreterManifest))) throw new Error(`${uri} is off`);
     return { plugin: interpreterManifest.id, uri, sandboxUrl: `${await appBase()}/sandbox/interpreter/${INTERPRETER_PAGES[uri]}`, ui: {} };
   }
+  // 英雄联盟（第 4 步 8d-2b 起走插件桥）：页面、卡片是同一个打包，代理地址里放打包里的哪一页（和后端一样）；整页要的数据开关关着时打不开
+  if (uri in LOL_PAGES && (!plugin || plugin === lol.id)) {
+    const { page, needs } = LOL_PAGES[uri];
+    if (!(await enabled(lol)) || (needs && await sourceOff(needs))) throw new Error(`${uri} is off`);
+    return {
+      plugin: lol.id, uri, sandboxUrl: `${await appBase()}/sandbox/lol/${page}`,
+      ui: { csp: { resourceDomains: ["https://raw.communitydragon.org"] }, prefersBorder: false },
+    };
+  }
   if (uri in MUSIC_PAGES && (!plugin || plugin === musicManifest.id)) {
     if (!(await enabled(musicManifest))) throw new Error(`${uri} is off`);
     return { plugin: musicManifest.id, uri, sandboxUrl: `${await appBase()}/sandbox/music/${MUSIC_PAGES[uri]}`, ui: { csp: MUSIC_CSP } };
@@ -488,16 +487,7 @@ export async function pluginApp(uri: string, plugin?: string | null): Promise<{ 
     if (!remote) throw new Error(`${uri} is not an app`);
     return { plugin: remote.id, uri, sandboxUrl: `${await appBase()}/sandbox/${remote.id}/${remote.slug}`, ui: {} };
   }
-  if (!(uri in APP_PAGES)) throw new Error(`${uri} is not an app`);
-  const source = APP_PAGES[uri];
-  if (!(await enabled(lol)) || (source && await sourceOff(source))) throw new Error(`${uri} is off`);
-  const page = uri.slice(uri.lastIndexOf("/") + 1);
-  return {
-    plugin: "lol",
-    uri,
-    sandboxUrl: `${await appBase()}/sandbox/lol/${page}`,
-    ui: { csp: { resourceDomains: ["https://raw.communitydragon.org"] }, prefersBorder: false },
-  };
+  throw new Error(`${uri} is not an app`);
 }
 
 /** `plugin_resource`：App 读自己插件的资源。 */
@@ -537,16 +527,15 @@ export async function pluginResource(plugin: string, uri: string): Promise<Recor
     const text = await (await fetch(`/__kotone/app-html/music/${MUSIC_PAGES[uri]}`)).text();
     return { uri, mimeType: "text/html;profile=mcp-app", text, _meta: { ui: { csp: MUSIC_CSP } } };
   }
-  if (plugin !== "lol") {
-    const remote = await remotePage(uri, plugin);
-    if (!remote) throw new Error(`${plugin} cannot read ${uri}`);
-    const text = await (await fetch(`/__kotone/app-html/${remote.id}/${remote.slug}`)).text();
-    return { uri, mimeType: "text/html;profile=mcp-app", text };
+  if (plugin === lol.id) {
+    if (!(uri in LOL_PAGES)) throw new Error(`${plugin} cannot read ${uri}`);
+    const text = await (await fetch(`/__kotone/app-html/lol/${LOL_PAGES[uri].page}`)).text();
+    return { uri, mimeType: "text/html;profile=mcp-app", text, _meta: { ui: { csp: { resourceDomains: ["https://raw.communitydragon.org"] } } } };
   }
-  if (!(uri in APP_PAGES)) throw new Error(`${plugin} cannot read ${uri}`);
-  const page = uri.slice(uri.lastIndexOf("/") + 1);
-  const text = await (await fetch(`/__kotone/app-html/lol/${page}`)).text();
-  return { uri, mimeType: "text/html;profile=mcp-app", text, _meta: { ui: { csp: { resourceDomains: ["https://raw.communitydragon.org"] } } } };
+  const remote = await remotePage(uri, plugin);
+  if (!remote) throw new Error(`${plugin} cannot read ${uri}`);
+  const text = await (await fetch(`/__kotone/app-html/${remote.id}/${remote.slug}`)).text();
+  return { uri, mimeType: "text/html;profile=mcp-app", text };
 }
 
 // ---------- 插件带的自动化能做什么（ADR 067 第 3 期，浏览器预览 / Playwright） ----------

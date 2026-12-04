@@ -35,13 +35,15 @@ test("the League of Legends plugin opens from 插件 with the client-data switch
   await openPlugin(page, "lol");
   // 开着时整页是 App（从“主页”开始）；开关在顶栏的“设置”里
   await expect(page.getByTestId("plugin-app-name")).toHaveText("英雄联盟");
-  await expect(page.getByTestId("plugin-page-lol")).toHaveAttribute("data-start", "ui://kotone/lol/home");
+  // 第 4 步 8d-2b 起页面是 0.2 清单里的（插件自己的命名空间）
+  await expect(page.getByTestId("plugin-page-lol")).toHaveAttribute("data-start", "ui://lol/home");
   await page.getByTestId("plugin-settings-button").click();
   const pluginPage = page.getByTestId("plugin-settings");
-  const enabled = pluginPage.getByTestId("plugin-lol-enabled");
   const client = pluginPage.getByTestId("plugin-lol-source-client");
-  await expect(enabled).toHaveAttribute("aria-checked", "true");
   await expect(client).toHaveAttribute("aria-checked", "true");
+  // 8d-2b 起数据开关是宿主统一画的那一节（和 CS2 7b、原神 5b 一样）：插件本身的开关在「插件」的卡片上，设置里没有
+  await expect(page.getByTestId("plugin-sources").getByTestId("plugin-lol-source-client")).toHaveCount(1);
+  await expect(pluginPage.getByTestId("plugin-lol-enabled")).toHaveCount(0);
   // 风险提示不在开关下面，在栏上的“风险和许可”弹窗里（ADR 043 D8）
   await expect(pluginPage.getByTestId("plugin-lol-source-client-risk")).toHaveCount(0);
   await expect(page.getByTestId("plugin-risk-link")).toBeVisible();
@@ -78,7 +80,7 @@ test("插件 lists the plugin as a card; turning the whole plugin off greys out 
   await pluginPage.getByTestId("plugin-lol-enabled").click();
   expect((await settings(page)).plugins?.lol?.enabled).toBe(true);
   // 打开了：整页换成 App
-  await expect(pluginPage).toHaveAttribute("data-start", "ui://kotone/lol/home");
+  await expect(pluginPage).toHaveAttribute("data-start", "ui://lol/home");
   await expect(pluginPage.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
 });
 
@@ -149,18 +151,25 @@ test("the four one-key shouts are bundled automations in the plugin's settings, 
   await screenshot(page, { path: shot(testInfo, "lol-shout-automations") });
 });
 
-test("海斗三选一 looks at the screen by default; the switch in the plugin's settings writes plugins.lol.settings.watchAugments", async ({ page }) => {
+// 第 4 步 8d-2b：“三选一时看画面”成了 0.2 清单声明的设置（宿主照清单画的表单，`plugin.lol.watch_augments`，以前外壳手画的开关
+// watchAugments，升级时改名），改了按“保存”才存（和别的插件的表单一样）。
+test("海斗三选一 looks at the screen by default; the manifest's settings form writes plugins.lol.settings.watch_augments", async ({ page }) => {
   await open(page);
   await openPlugin(page, "lol");
   await page.getByTestId("plugin-settings-button").click();
-  const watch = page.getByTestId("lol-watch-augments");
+  const row = page.locator('[data-testid="plugin-setting-row"][data-field="watch_augments"]');
+  await expect(row).toHaveAttribute("data-kind", "boolean");
+  await expect(row).toContainText("三选一时看画面");
+  const watch = row.getByTestId("plugin-setting-watch_augments");
   await watch.scrollIntoViewIfNeeded();
   await expect(watch).toBeChecked();
+  const stored = () => page.evaluate("import('/src/lib/ipc.ts').then((ipc) => ipc.getSettings()).then((s) => s.plugins?.lol?.settings?.watch_augments ?? null)");
   await watch.click();
   await expect(watch).not.toBeChecked();
-  const stored = () => page.evaluate("import('/src/lib/ipc.ts').then((ipc) => ipc.getSettings()).then((s) => s.plugins?.lol?.settings?.watchAugments ?? null)");
+  await page.getByTestId("plugin-settings-save").click();
   await expect.poll(stored).toBe(false);
   await watch.click();
   await expect(watch).toBeChecked();
+  await page.getByTestId("plugin-settings-save").click();
   await expect.poll(stored).toBe(true);
 });

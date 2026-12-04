@@ -49,9 +49,10 @@ pub(crate) fn owner_of(settings: &Settings, tool: &str) -> Option<(String, bool)
         })
 }
 
-/// 内置插件开着、这个工具要的数据开关关着（英雄联盟的“读客户端数据”）：工具不在目录里，说要打开哪个开关。
+/// 内置插件开着、这个工具要的数据开关关着（英雄联盟的“读客户端数据”）：工具不在目录里，说要打开哪个开关。走插件桥的内置插件
+/// 也看（第 4 步 8d-2b 英雄联盟搬上桥：老工具说明的 `needs` 照 `Builtin::needs` 带着）。
 pub(crate) fn sources_off(settings: &Settings, tool: &str) -> Option<String> {
-    let (manifest, spec) = plugins::registry().iter().find_map(|p| {
+    let (manifest, spec) = plugins::builtins().find_map(|p| {
         let spec = p.tools().into_iter().find(|t| t.name == tool)?;
         Some((p.manifest(), spec))
     })?;
@@ -561,7 +562,8 @@ mod tests {
 
     /// 英雄联盟的四条预设（ADR 041 第 3 期）第 4 步 8b-3 成了自带的自动化（ADR 068）：插件不再登记 `[[commands]]`，以前的命令名
     /// 认不得了（绑在上面的键升级时改绑到同名实例，`plugins::lol::move_shout_hotkeys`）；程序里拿几行的 `lol.shout_text` 能调
-    /// （只读，照权限直接跑），会打字的 `lol.shout` 照旧调不了。插件关着、“读客户端数据”关着时 lol.shout_text 和以前的预设一样
+    /// （只读，照权限直接跑），会打字的 `lol.shout` 照旧调不了（第 4 步 8d-2b 搬上插件桥以后清单不给自动化，照旧留在这个目录里，
+    /// `plugins::host::builtin::KEPT_FOR_OLD_HOTKEYS`，审查后改回来）。插件关着、“读客户端数据”关着时 lol.shout_text 和以前的预设一样
     /// 说清原因。语音输入的命令不是调工具的。
     #[test]
     fn lol_shout_presets_are_automations_now() {

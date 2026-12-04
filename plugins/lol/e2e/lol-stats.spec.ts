@@ -189,7 +189,8 @@ test("强度榜 in the App: rows open the champion's page in the same lane", asy
 
 test("asking which champions Yasuo struggles against leaves the App as a champion card in the chat that opens the full page", async ({ page }) => {
   await open(page);
-  const card = page.locator('[data-testid="plugin-card"][data-uri="ui://kotone/lol/champion"]');
+  // 第 4 步 8d-2b 起她调 lol.champion 的结果是插件自己的“英雄”卡片
+  const card = page.locator('[data-testid="plugin-card"][data-uri="ui://lol/cards/champion"]');
   await expect(card).toBeVisible();
   await expect(page.locator('[data-testid="agent-tool-card"][data-tool-name="lol.champion"]')).toContainText("查英雄数据");
   await card.scrollIntoViewIfNeeded();
@@ -200,7 +201,7 @@ test("asking which champions Yasuo struggles against leaves the App as a champio
   await expect(inline.getByTestId("lol-app-champion")).toContainText("腾讯 101");
   await card.getByTestId("plugin-card-open").click();
   const stack = page.getByTestId("right-sidebar").getByTestId("sidebar-plugin-page");
-  await expect(stack).toHaveAttribute("data-uri", "ui://kotone/lol/champion");
+  await expect(stack).toHaveAttribute("data-uri", "ui://lol/cards/champion");
   await expect(stack.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
   await expect(app(stack).getByTestId("lol-champion-core")).toContainText("破败王者之刃");
 });

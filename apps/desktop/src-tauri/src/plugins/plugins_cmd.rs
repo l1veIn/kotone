@@ -174,7 +174,8 @@ async fn builtin_app(app: &AppHandle, uri: &str, id: &str) -> Result<Value, Stri
     Ok(json!({
         "plugin": id,
         "uri": uri,
-        "sandboxUrl": proxy.sandbox_url(uri.rsplit('/').next().unwrap_or_default()),
+        // 路径里放 `builtin_slug`（第 4 步 8d-2b：英雄联盟的卡片和整页同名，放最后一段会打开成整页）
+        "sandboxUrl": proxy.sandbox_url(&super::host::apps::builtin_slug(uri)),
         "ui": resource.ui,
     }))
 }

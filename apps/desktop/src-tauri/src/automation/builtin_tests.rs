@@ -77,7 +77,7 @@ impl Plugin for Sample {
     }
 }
 
-fn sample(files: Vec<(String, String)>) -> Arc<dyn Plugin> {
+pub(crate) fn sample(files: Vec<(String, String)>) -> Arc<dyn Plugin> {
     let files: Vec<(&'static str, &'static str)> = files
         .into_iter()
         .map(|(stem, text)| (&*stem.leak(), &*text.leak()))
@@ -88,7 +88,7 @@ fn sample(files: Vec<(String, String)>) -> Arc<dyn Plugin> {
     })
 }
 
-fn events(manifest: &Manifest) -> kotone_core::catalog::EventCatalog {
+pub(crate) fn events(manifest: &Manifest) -> kotone_core::catalog::EventCatalog {
     kotone_plugin_api::event_catalog([manifest], &Settings::default())
 }
 
@@ -207,51 +207,41 @@ fn builtin_automations_are_parsed_and_checked() {
 
 /// 所有内置插件带的自动化（`automations/*.luau`）都读得进来（写错了要在这里抓到，不等玩家启动时才在日志里看到），插件开着、关着都
 /// 一样（关着的标“插件关着”，不跑）。英雄联盟至少有两条（进加载界面播报突破口、这局打得特别好或特别差时她说几句）。
+///
+/// 第 4 步 8d-2b：英雄联盟搬上插件桥，旧插件表空了。这里改查走插件桥的内置插件（`BUILTINS`）：启动早期不经宿主读的那一份
+/// （[`super::bundled::builtin_bridge_bundles`]，以前本体内置的自动化处理一次时用）和宿主里读的那一份（照启动时那样装上，
+/// [`super::bundled::tests::builtin_host`]）一条不少。读不进来的写明哪个插件、哪个文件，由上面 [`sample`] 那几条查着（以前这里
+/// 拿英雄联盟的旧清单再查一遍同一句）。
 #[test]
 fn every_builtin_plugin_automation_converts() {
-    let registry = crate::plugins::plugins::registry();
+    let builtins = crate::plugins::host::builtin::BUILTINS;
     let mut total = 0;
     for off in [false, true] {
         let mut settings = Settings::default();
-        for plugin in registry {
-            settings
-                .plugins
-                .entry(plugin.manifest().id.clone())
-                .or_default()
-                .enabled = Some(!off);
+        for b in builtins {
+            let id = kotone_plugin::Manifest::from_toml(b.manifest).unwrap().id;
+            settings.plugins.entry(id).or_default().enabled = Some(!off);
         }
-        let events = crate::foundation::bus::event_catalog(&settings);
-        let bundles = builtin_bundles(registry, &settings, &events);
+        let bundles = super::bundled::builtin_bridge_bundles(&settings);
+        let in_host = super::bundled::tests::builtin_bundles_for(
+            &settings,
+            &kotone_core::permissions::Table::default(),
+        );
         total = 0;
-        for plugin in registry {
-            let files = plugin.automations();
-            let id = &plugin.manifest().id;
-            for (stem, text) in files {
-                load_builtin(plugin.manifest(), stem, text, &events)
-                    .unwrap_or_else(|e| panic!("{e}"));
-            }
+        for b in builtins {
+            let id = kotone_plugin::Manifest::from_toml(b.manifest).unwrap().id;
+            let files = b.automations;
             if files.is_empty() {
-                assert!(bundles.iter().all(|b| &b.plugin != id), "{id}");
+                assert!(bundles.iter().all(|x| x.plugin != id), "{id}");
                 continue;
             }
-            let bundle = bundles.iter().find(|b| &b.plugin == id).unwrap();
+            let bundle = bundles.iter().find(|x| x.plugin == id).unwrap();
             assert_eq!(bundle.automations.len(), files.len(), "{id}");
             assert_eq!(bundle.blocked.is_some(), off, "{id}");
+            let hosted = in_host.iter().find(|x| x.plugin == id).unwrap();
+            assert_eq!(hosted.automations.len(), files.len(), "{id}（宿主里）");
             total += files.len();
         }
     }
     assert!(total >= 2, "英雄联盟带着两条自动化");
-    // 读不进来的写明哪个插件、哪个文件
-    let lol = registry.iter().find(|p| p.manifest().id == "lol").unwrap();
-    let error = load_builtin(
-        lol.manifest(),
-        "x",
-        "--[[kotone\nid = \"x\"\nname = \"x\"\ncolour = \"red\"\n]]\nsay('x')\n",
-        &kotone_core::catalog::EventCatalog::generic(),
-    )
-    .unwrap_err();
-    assert!(
-        error.contains("lol") && error.contains("automations/x.luau"),
-        "{error}"
-    );
 }

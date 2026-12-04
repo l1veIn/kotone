@@ -1,9 +1,9 @@
-// 英雄联盟插件的界面入口（ADR 038）：图标、插件页面、设置、游戏配置页里的小节、游戏中心适配器开没开，
-// 以及按 `ui://` 地址的页面。宿主在 apps/desktop/src/lib/pluginUi.ts 里登记。
-// 页面都是插件的 MCP App（ADR 039 D5，plugins/lol/app 打成的独立 HTML）：插件页、右侧栏是 fullscreen，聊天卡片是 inline，
-// 在 Kotone 和 Claude 这类宿主里是同一个 App。设置（数据开关、操作客户端）还是宿主里的 Svelte。
-// 原来的两个覆盖层（选英雄、海克斯评分）改成了卡片（ADR 043 D7）：选英雄、海克斯三选一都是一张卡片（App 的一页）；第 4 步 8b 起
-// 卡片都是插件自带的自动化放的（新地址 `ui://lol/cards/…`，8d 以前由下面 `newPages` 对到旧页面）。
+// 英雄联盟插件的界面入口（ADR 038）：图标、插件页面、设置、游戏配置页里的小节、游戏中心适配器开没开。宿主在
+// apps/desktop/src/lib/pluginUi.ts 里登记。
+// 第 4 步 8d-2b 起英雄联盟走插件桥（过渡，8d-3 收）：页面、卡片是 0.2 清单里的 MCP App（`ui://lol/…`，宿主照 `bridge.pages`
+// / `bridge.cards` 打开；以前对话里记着的 `ui://kotone/lol/*` 照 `bridge.oldPages` 改过来），这里不再按地址登记页面（以前的
+// `views`）、不再把自带的自动化放的新地址对到旧页面（以前的 `newPages`）。还留着：插件页（LolPage：App 自己有顶栏，不用宿主通用插件页
+// 那一排切换）、设置里“操作客户端”的偏好（LolSettings，经 lol.control_get / lol.control_set）、游戏配置页的小节、聊天里工具那一行的名字。
 import { Swords } from "@lucide/svelte";
 import type { PluginUi } from "$lib/pluginUi";
 import { sourceEnabled } from "$lib/plugins";
@@ -11,11 +11,7 @@ import { m } from "$lib/paraglide/messages.js";
 import LolPage from "./LolPage.svelte";
 import LolSettings from "./LolSettings.svelte";
 import GameSection from "./GameSection.svelte";
-import {
-  PAGE_AUGMENT_OCR, PAGE_AUGMENT_PICK, PAGE_CHAMP_SELECT, PAGE_CHAMPION, PAGE_ENEMY_BUILD, PAGE_GAME, PAGE_LOL_HOME, PAGE_MATCH, PAGE_PLAYER,
-  PAGE_TIER, PAGE_TODAY, CARD_AUGMENT_OCR, CARD_AUGMENT_PICK, CARD_CHAMP_SELECT, CARD_ENEMY_BUILD, CARD_OPENING, CARD_SUMMARY,
-  CARD_TODAY,
-} from "./types";
+import { BRIDGE_MATCH } from "./types";
 
 const ui: PluginUi = {
   icon: Swords,
@@ -25,20 +21,6 @@ const ui: PluginUi = {
   // lol 适配器靠“读客户端数据”拿选英雄、加载、对局中这些阶段和局内的事
   adapterOn: (settings, plugin) => sourceEnabled(settings, plugin.manifest, "client"),
   eventsOffNote: () => m.plugin_lol_events_off(),
-  views: {
-    [PAGE_LOL_HOME]: { app: true, title: () => m.plugin_lol_page_home() },
-    [PAGE_MATCH]: { app: true, title: () => m.plugin_lol_page_match() },
-    [PAGE_PLAYER]: { app: true, title: () => m.plugin_lol_page_player() },
-    [PAGE_GAME]: { app: true, title: () => m.plugin_lol_page_game() },
-    [PAGE_CHAMPION]: { app: true, title: () => m.plugin_lol_page_champion() },
-    [PAGE_TIER]: { app: true, title: () => m.plugin_lol_page_tier() },
-    // 只在卡片里出现的几页（ADR 043 D7；以前推送的卡片，老对话里的照旧是这几个地址）
-    [PAGE_CHAMP_SELECT]: { app: true, title: () => m.plugin_lol_page_champ_select() },
-    [PAGE_AUGMENT_OCR]: { app: true, title: () => m.plugin_lol_page_augment_ocr() },
-    [PAGE_TODAY]: { app: true, title: () => m.plugin_lol_page_today() },
-    [PAGE_AUGMENT_PICK]: { app: true, title: () => m.plugin_lol_page_augment_pick() },
-    [PAGE_ENEMY_BUILD]: { app: true, title: () => m.plugin_lol_page_enemy_build() },
-  },
   toolLabels: {
     "lol.match": () => m.plugin_lol_tool_match(),
     "lol.spell": () => m.plugin_lol_tool_spell(),
@@ -52,17 +34,14 @@ const ui: PluginUi = {
     "lol.augment_ocr": () => m.plugin_lol_tool_augment_ocr(),
     "lol.import": () => m.plugin_lol_tool_import(),
   },
-  // 自带的自动化放的卡片写的是新地址（plugins/lol/automations/*.luau）：8d 上插件桥以前由旧页面接住。第 4 步 8b-1“我阵亡时看对面
-  // 装备”（数据一样）；8b-2 卡片那五条：四张大卡片只带 {kind, key}，旧页面自己用 lol.card 取（app/src/host.ts 的 viaCard），三选一、
-  // 问要不要下载的卡片数据一样
-  newPages: {
-    [CARD_ENEMY_BUILD]: PAGE_ENEMY_BUILD,
-    [CARD_OPENING]: PAGE_MATCH,
-    [CARD_SUMMARY]: PAGE_GAME,
-    [CARD_TODAY]: PAGE_TODAY,
-    [CARD_CHAMP_SELECT]: PAGE_CHAMP_SELECT,
-    [CARD_AUGMENT_PICK]: PAGE_AUGMENT_PICK,
-    [CARD_AUGMENT_OCR]: PAGE_AUGMENT_OCR,
+  // 她 `ui.open` 整页带了参数（看某个人的战绩、某一局、某个英雄、某一路的强度榜）：宿主替页面调这个工具（以前旧地址的页面就是工具的
+  // `page`；8d-2b 起工具的 `page` 是结果卡片）
+  pageTools: {
+    [BRIDGE_MATCH]: "lol.scout",
+    "ui://lol/player": "lol.player",
+    "ui://lol/game": "lol.game",
+    "ui://lol/champion": "lol.champion",
+    "ui://lol/tier": "lol.tier",
   },
 };
 

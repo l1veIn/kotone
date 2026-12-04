@@ -625,20 +625,20 @@ pub(crate) mod tests {
     use super::*;
 
     /// 三张卡片的页面是清单里的、要“读客户端数据”（8b-2 起推送删了：卡片在自带的自动化里，页面照旧）；报的三种事要“读客户端
-    /// 数据”。
+    /// 数据”。8d-2b 起查 0.2 清单（没有推送这一节）：旧地址照 `OLD_PAGES` 换到清单里的页面或卡片，整页要“读客户端数据”（卡片
+    /// 跟着发它的自动化，自己不写开关）。
     #[test]
     fn the_card_pages_and_events_are_declared_in_the_manifest() {
-        let m = crate::manifest();
-        assert!(m.pushes.is_empty(), "推送都删了");
+        let m = crate::plugin::manifest();
         for kind in ["lol.scouted", "lol.game_end", "lol.lobby"] {
-            let spec = m.events.iter().find(|e| e.kind == kind).expect(kind);
+            let spec = crate::event_spec(kind).expect(kind);
             assert_eq!(spec.needs, ["client"], "{kind}");
         }
         for page in [pages::PAGE_MATCH, pages::PAGE_GAME, pages::PAGE_TODAY] {
-            assert!(
-                m.page(page).is_some_and(|p| p.needs == ["client"]),
-                "{page}"
-            );
+            let new = crate::moved_page(page).unwrap_or_else(|| panic!("{page}"));
+            if let Some(p) = m.pages.iter().find(|p| p.uri == new) {
+                assert_eq!(p.needs, ["client"], "{page}");
+            }
         }
     }
 
@@ -861,11 +861,7 @@ pub(crate) mod tests {
                    "todayWinStreak": 0, "todayLossStreak": 3, "gameId": 42,
                    "lastCheer": {"tier": "win", "index": 4}})
         );
-        let spec = crate::manifest()
-            .events
-            .iter()
-            .find(|e| e.kind == "lol.game_end")
-            .expect("lol.game_end 登记了");
+        let spec = crate::event_spec("lol.game_end").expect("lol.game_end 登记了");
         assert_eq!(spec.needs, ["client"]);
         for field in data.keys() {
             assert!(spec.data.contains_key(field), "data.{field} 没登记");

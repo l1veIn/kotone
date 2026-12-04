@@ -972,10 +972,17 @@ pub trait Host: Send + Sync {
     fn data_dir(&self) -> PathBuf;
     /// 在 Kotone 的异步运行时里跑一个后台任务。
     fn spawn(&self, task: BoxFuture<'static, ()>);
-    /// 叫这个名字的进程（`LeagueClientUx.exe`，不分大小写）的 pid。
-    fn process_ids(&self, exe: &str) -> Vec<u32>;
-    /// 某个进程的命令行（不用管理员；读不到时 None）。英雄联盟客户端的端口和令牌在这里（ADR 035）。
-    fn process_command_line(&self, pid: u32) -> Option<String>;
+    /// 叫这个名字的进程（`LeagueClientUx.exe`，不分大小写）的 pid。以前只有英雄联盟用；第 4 步 8d-2b 英雄联盟走插件桥、
+    /// 自己找进程（`kotone_plugin_lol::system`），Kotone 的宿主不再实现它，默认没有（老契约只增不删，留着）。
+    fn process_ids(&self, exe: &str) -> Vec<u32> {
+        let _ = exe;
+        Vec::new()
+    }
+    /// 某个进程的命令行（不用管理员；读不到时 None）。同 [`Host::process_ids`]：默认读不到。
+    fn process_command_line(&self, pid: u32) -> Option<String> {
+        let _ = pid;
+        None
+    }
     /// 以前报给游戏中心（ADR 036）的某个游戏现在的阶段和状态。ADR 069 第 4 期删了游戏中心：别的游戏插件的阶段由那个插件
     /// 自己发事件，宿主不再收（无事可做）；英雄联盟、CS2 插件重做时连调用一起删。
     fn game_observe(&self, game: &str, observation: Observation) {

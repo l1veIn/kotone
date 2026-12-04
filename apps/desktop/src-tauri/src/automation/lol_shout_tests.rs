@@ -1,7 +1,7 @@
 //! 第 4 步 8b-3（ADR 068“推送怎么拆”，英雄联盟第 2 小期的第三份）的验收（Rust 这一半）：英雄联盟的四条一键喊话（ADR 041 第 3 期，
 //! 以前是清单 `[[commands]]` 的热键预设，调 `lol.shout`）成了插件自带的四条自动化（`plugins/lol/automations/shout-*.luau`）：
-//! 热键触发（按一下），程序里用只读的 `lol.shout_text` 拿几行、`chat()` 发到队伍聊天。英雄联盟还在旧插件表里（8d 才上插件桥）：
-//! 这里照启动时那样从旧插件表读它带的自动化（[`super::bundled::builtin_bundles`]）、记成实例；真的脚本引擎跑真的程序；`tool()`
+//! 热键触发（按一下），程序里用只读的 `lol.shout_text` 拿几行、`chat()` 发到队伍聊天。这里照启动时那样读它带的自动化、记成实例
+//! （8d-2b 以前从旧插件表读；8d-2b 英雄联盟搬上插件桥，从插件桥的宿主读，[`super::bundled::tests::builtin_bundles_for`]）；真的脚本引擎跑真的程序；`tool()`
 //! 先过和真宿主同一道判断（[`program_tool`]，真的权限规矩），交回的几行是假的（`lol.shout_text` 本身由插件的测试查：和
 //! `lol.shout` 同一套几行、不写玩家名、一个字都不发）；`chat()`、她说的话、弹幕是假的（只记下来）。不碰真的客户端、不发任何输入。
 //!
@@ -41,14 +41,11 @@ fn instance(name: &str) -> String {
 /// 权限表里英雄联盟那一行：Kotone 自己带的（第二档默认开），工具是插件的。`game_chat`：第二档里“发到游戏聊天”这一项
 /// （None = 没动过，照默认）。
 fn table_with(game_chat: Option<bool>) -> Table {
-    let lol = crate::plugins::plugins::registry()
-        .iter()
-        .find(|p| p.manifest().id == LOL)
-        .unwrap();
+    let lol = kotone_plugin::Manifest::from_toml(kotone_plugin_lol::MANIFEST).unwrap();
     let mut row = PluginAutomations {
-        name: lol.manifest().name.clone(),
+        name: lol.name.clone(),
         builtin: true,
-        declared_tools: lol.tools().into_iter().map(|t| t.name).collect(),
+        declared_tools: super::bundled::declared_tools(&lol),
         ..PluginAutomations::default()
     };
     if let Some(on) = game_chat {
@@ -64,11 +61,9 @@ fn table() -> Table {
     table_with(None)
 }
 
-/// 照启动时那样：旧插件表里英雄联盟带的自动化记成实例。
+/// 照启动时那样：英雄联盟带的自动化记成实例（8d-2b 起从插件桥的宿主读）。
 fn synced(library: &AutomationLibrary, settings: &Settings) {
-    let events = crate::foundation::bus::event_catalog(settings);
-    let bundles =
-        super::bundled::builtin_bundles(crate::plugins::plugins::registry(), settings, &events);
+    let bundles = super::bundled::tests::builtin_bundles_for(settings, &table());
     library.set_bundles(bundles).unwrap();
 }
 
@@ -447,21 +442,28 @@ fn game_chat_follows_the_plugins_second_tier() {
     }
 }
 
-/// 热键按下时安排（`prepare`，和真的热键触发同一道）：英雄联盟还在旧插件表里，不算“玩家自己的语音输入”
-/// （`players_voice` 只给插件宿主里进程内的插件），`chat()` 照“替你发”绑前台的游戏窗口——前台是 Kotone 自己就不安排（以前的
-/// 预设经发到游戏聊天的入口，前台不是游戏 / 客户端也不发）。绑窗口还要这个游戏允许自动化输入（`computer::input_allowed`）：这一道
-/// 是新的——以前的预设走 `lol.shout`，不看这个开关；升级时搬了键的、英雄联盟设成不允许的记一笔（`plugins::lol::move_shout_hotkeys_in`）。
-/// 8d 上插件桥以后要重看（交接）。
+/// 热键按下时安排（`prepare`，和真的热键触发同一道）：不算“玩家自己的语音输入”，`chat()` 照“替你发”绑前台的游戏窗口——前台是
+/// Kotone 自己就不安排（以前的预设经发到游戏聊天的入口，前台不是游戏 / 客户端也不发）。绑窗口还要这个游戏允许自动化输入
+/// （`computer::input_allowed`）：这一道是新的——以前的预设走 `lol.shout`，不看这个开关；升级时搬了键的、英雄联盟设成不允许的记一笔
+/// （`plugins::lol::move_shout_hotkeys_in`）。
+///
+/// 第 4 步 8d-2b（8b-3 交接的“上插件桥以后要重看”）：英雄联盟搬上插件桥，成了插件宿主里进程内的插件（以前在旧插件表里，所以不算
+/// 玩家自己的语音输入）。照最保守的“替你发”不变：玩家自己的语音输入只认内置插件表登记的（`PLAYERS_VOICE`，语音输入），这里锁住
+/// （待玩家定：要不要让一键喊话也照语音输入的规矩发）。
 #[test]
 fn a_press_binds_the_game_window_in_front() {
     let rig = rig();
-    // 照启动时那样给权限表记英雄联盟那一行（Kotone 自己带的、它的工具）：安排时照存着的表判
-    super::bundled::note_builtin_rows(crate::plugins::plugins::registry());
+    // 照启动时那样给权限表记英雄联盟那一行（Kotone 自己带的、它的工具）：安排时照存着的表判（8d-2b 起读插件桥宿主里的插件时记，
+    // 上面 `rig.auto` 读过了）
     let auto = rig.auto("shout-enemy-flash");
     let caller = Caller::automation(auto.id.clone(), Author::Plugin { id: LOL.into() });
     assert!(
-        !super::grants::kotone_own_in(None, &caller),
-        "旧插件表里的插件不算进程内"
+        super::grants::kotone_own_in(Some(super::bundled::tests::builtin_host()), &caller),
+        "搬上插件桥以后是进程内的插件"
+    );
+    assert!(
+        !super::grants::speaks_as_player(&caller),
+        "一键喊话不算玩家自己的语音输入"
     );
     let source = program(&auto);
     let prepare = |foreground: &dyn Fn() -> Result<
@@ -481,7 +483,7 @@ fn a_press_binds_the_game_window_in_front() {
             Some(&auto.confirmed),
             super::Cause::hotkey(ThisKey::pressed_now(Press::Tap)),
             &caller,
-            false,
+            true,
             ToolRules::of(Settings::default()).for_plugin(LOL, table()),
             &table(),
             foreground,
@@ -492,8 +494,12 @@ fn a_press_binds_the_game_window_in_front() {
             .unwrap_err();
     assert!(refused.contains("先切到游戏"), "{refused}");
     assert!(
-        !super::program::players_voice(false, true),
-        "不是进程内的插件：不照玩家自己的语音输入发"
+        !super::program::players_voice(
+            super::grants::kotone_own_in(Some(super::bundled::tests::builtin_host()), &caller)
+                && super::grants::speaks_as_player(&caller),
+            true
+        ),
+        "进程内的英雄联盟按热键：照旧不照玩家自己的语音输入发"
     );
 }
 
@@ -552,6 +558,8 @@ fn upgrade_from(home: &std::path::Path, config: Option<&Value>) -> Upgraded {
     assert_eq!(loaded.warning, None, "夹具读得懂");
     let mut settings = loaded.settings;
     let mut notes = crate::plugins::lol::upgrade(&mut settings).1;
+    // 8d-2b：搬上插件桥的那一段（设置换成清单第 1 版、偏好写进插件数据目录，都在 `home` 里）
+    notes.extend(crate::plugins::lol::upgrade_to_bridge(&mut settings, home).1);
     let repo = kotone_core::settings::SettingsRepository::new_at(
         Arc::new(std::sync::RwLock::new(settings)),
         path,
@@ -580,14 +588,9 @@ fn upgrade_from(home: &std::path::Path, config: Option<&Value>) -> Upgraded {
     }
     // 以前内置的自动化
     let settings = repo.snapshot();
-    let events = crate::foundation::bus::event_catalog(&settings);
-    let bundles =
-        super::bundled::builtin_bundles(crate::plugins::plugins::registry(), &settings, &events);
+    let bundles = super::bundled::builtin_bridge_bundles(&settings);
     let on_a_hotkey = |id: &str| super::bound_to_a_hotkey(&settings, id);
-    let plugins: Vec<&str> = crate::plugins::plugins::registry()
-        .iter()
-        .map(|p| p.manifest().id.as_str())
-        .collect();
+    let plugins: Vec<&str> = bundles.iter().map(|b| b.plugin.as_str()).collect();
     let context = kotone_script::upgrade::RetireContext {
         bundles: &bundles,
         plugins: &plugins,
@@ -599,13 +602,14 @@ fn upgrade_from(home: &std::path::Path, config: Option<&Value>) -> Upgraded {
     {
         notes.extend(kotone_script::upgrade::retire_notes(&done, &bundles));
     }
-    // 插件带的自动化记成实例
+    // 插件带的自动化记成实例（8d-2b 起英雄联盟在插件桥的宿主里）
+    let host = super::bundled::tests::builtin_host();
     super::bundled::refresh_keyed(
-        None,
+        Some(host),
         crate::plugins::plugins::registry(),
         &library,
         &|| repo.snapshot(),
-        &crate::foundation::bus::event_catalog,
+        &|s| super::bundled::tests::events(host, s),
         &|| {},
     )
     .unwrap();
@@ -662,6 +666,88 @@ fn an_rc_17_config_moves_its_shout_key_through_the_startup_chain() {
         ),
         CustomState::Ready
     );
+    // 再启动一次
+    drop(up);
+    let again = upgrade_from(home.path(), None);
+    assert!(again.notes.is_empty(), "{:?}", again.notes);
+    assert_eq!(again.bindings(), after);
+}
+
+/// rc.17 里直接绑在 `lol.shout` 上的“调一个工具”热键（带 `side` / `channel` 参数；一条在热键上确认过，一条没有）：走完启动链照旧
+/// 是调 `lol.shout` 的热键、照旧能按（8d-2b 搬上插件桥以后清单不给自动化，照旧留在热键的目录里，审查后改的：
+/// `plugins::host::builtin::KEPT_FOR_OLD_HOTKEYS`）；ADR 072“程序里调不了的工具照旧留着能按”：确认过的那条去掉确认、记一笔，
+/// 没确认的原样；不变成自动化；再启动一次什么都不改。
+#[test]
+fn an_rc_17_hotkey_bound_straight_to_lol_shout_still_works() {
+    let home = tempfile::tempdir().unwrap();
+    let mut fixture = rc17();
+    let bindings = fixture["hotkeys"]["bindings"].as_array_mut().unwrap();
+    bindings.push(json!({
+        "key": "F8", "id": "s1", "label": "喊我方战绩到全部", "when": "game:lol",
+        "tool": "lol.shout", "args": {"what": "records", "side": "ally", "channel": "all"},
+        "confirmed": true
+    }));
+    bindings.push(json!({
+        "key": "F10", "id": "s2", "when": "game:lol",
+        "tool": "lol.shout", "args": {"what": "flash", "side": "enemy", "channel": "team"}
+    }));
+    let up = upgrade_from(home.path(), Some(&fixture));
+    let after = up.bindings();
+    let find = |id: &str| {
+        after
+            .iter()
+            .find(|b| b["id"] == id)
+            .unwrap_or_else(|| panic!("{id} 还在：{after:?}"))
+            .clone()
+    };
+    let confirmed = find("s1");
+    assert_eq!(confirmed["tool"], "lol.shout");
+    assert_eq!(
+        confirmed["args"],
+        json!({"what": "records", "side": "ally", "channel": "all"})
+    );
+    assert_eq!(confirmed["key"], "F8");
+    assert_eq!(confirmed["when"], "game:lol");
+    assert!(confirmed.get("confirmed").is_none(), "热键上的确认去掉");
+    assert!(confirmed.get("automation").is_none(), "不变成自动化");
+    let plain = find("s2");
+    assert_eq!(
+        plain,
+        json!({
+            "key": "F10", "id": "s2", "when": "game:lol",
+            "tool": "lol.shout", "args": {"what": "flash", "side": "enemy", "channel": "team"}
+        }),
+        "没确认的原样"
+    );
+    assert!(up.library.get("hotkey-s1").is_none());
+    assert!(up.library.get("hotkey-s2").is_none());
+    let notes = up.notes.join("\n");
+    assert!(
+        notes.contains("热键「F8」调用 lol.shout：程序里调不了，照旧能按"),
+        "{notes}"
+    );
+    // 能按：热键页那一行没有原因（不说“没有 lol.shout 这个工具”）
+    let settings = up.repo.snapshot();
+    settings.hotkeys.validate_custom().unwrap();
+    let catalog = crate::foundation::hotkey_bind::catalog(&settings);
+    for id in ["s1", "s2"] {
+        let binding = settings
+            .hotkeys
+            .bindings
+            .iter()
+            .find(|b| b.id() == Some(id))
+            .unwrap();
+        assert_eq!(
+            crate::foundation::hotkey_bind::state(&settings, &catalog, binding),
+            CustomState::Ready,
+            "{id}"
+        );
+    }
+    // 程序里照旧调不了，原因照旧
+    assert!(matches!(
+        ToolRules::of(settings.clone()).state("lol.shout", None),
+        super::ToolState::Blocked(reason) if reason.contains("会往游戏里打字或按键，程序里不能调")
+    ));
     // 再启动一次
     drop(up);
     let again = upgrade_from(home.path(), None);

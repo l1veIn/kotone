@@ -17,7 +17,7 @@ import { get, writable } from "svelte/store";
 import { isTauri } from "../ipc";
 import { m } from "../paraglide/messages.js";
 import { pluginsStore, pluginText } from "../plugins";
-import { bridgeAppTitle, isBridgeAppUri, isKotoneView, movedPage, pluginOfUri, viewOf } from "../pluginUi";
+import { PLUGIN_UI, bridgeAppTitle, bridgeOf, isBridgeAppUri, isKotoneView, movedPage, pluginOfUri, settingsUri, viewOf } from "../pluginUi";
 import { companionName } from "./companion";
 import { openTarget } from "./navigation";
 import { openPluginPage, pluginPageStack, pushPluginPage } from "./pluginPages";
@@ -87,8 +87,25 @@ const CHARACTER_LABELS: Record<string, () => string> = {
   permissions: m.companion_page_tab_permissions, usage: m.companion_page_tab_usage,
 };
 
-/** 设置的一页叫什么（“设置 · 模型”；原来在设置、现在在角色页的是“{她的名字} · 唤醒”）：热键的“打开页面”也用。 */
+/** 插件页的设置（`section` 写成这个前缀加插件 id）：`ui://kotone/<插件>/settings`，App 里“去设置”的那个地址。 */
+const PLUGIN_SETTINGS = "plugin-settings:";
+
+/** 这个地址是不是一个插件的设置（App 里“去设置”的链接；她 `ui.open`、热键打开以前的设置页，8d-2b 审查）：是的话回插件 id。
+ *  还在静态表里画设置的、走插件桥的内置插件才算（和 PluginView 里 App 的“去设置”一样）。 */
+export function pluginSettingsOf(uri: string, plugin?: string | null): string | null {
+  const id = pluginOfUri(uri) ?? plugin ?? null;
+  if (!id || uri !== settingsUri(id)) return null;
+  const bridged = get(pluginsStore)?.some((p) => p.manifest.id === id && bridgeOf(p));
+  return PLUGIN_UI[id]?.settings || bridged ? id : null;
+}
+
+/** 设置的一页叫什么（“设置 · 模型”；原来在设置、现在在角色页的是“{她的名字} · 唤醒”；插件的设置是“英雄联盟 · 设置”）：热键的
+ *  “打开页面”也用。 */
 export function settingsTitle(section: string): string {
+  if (section.startsWith(PLUGIN_SETTINGS)) {
+    const id = section.slice(PLUGIN_SETTINGS.length);
+    return m.chat_ui_open_title_plugin({ plugin: pluginText(id, "name", id), page: m.shell_plugin_settings() });
+  }
   if (section === "plugins") return m.shell_sidebar_plugins();
   const character = CHARACTER_LABELS[section];
   if (character) return m.chat_ui_open_title_character({ name: get(companionName), section: character() });
@@ -102,6 +119,9 @@ function pageTitle(uri: string, plugin: string, fallback: string | undefined): s
 }
 
 function settingsTargetOf(section: string) {
+  if (section.startsWith(PLUGIN_SETTINGS)) {
+    return { page: "plugin" as const, id: section.slice(PLUGIN_SETTINGS.length), params: { view: "settings" } };
+  }
   return section === "plugins" ? { page: "plugins" as const } : { page: "advanced" as const, tab: section };
 }
 
@@ -169,11 +189,15 @@ export function handleUiOpen(event: UiOpen): UiOpenOutcome | null {
   }
   // Kotone 自己画的卡片（她的后台的事放的一行一行的卡片）只在聊天里点开：没有那张卡片的数据就没有可看的，认不出
   if (isKotoneView(uri)) return null;
-  const section = /^ui:\/\/kotone\/settings\/([a-z]+)$/.exec(uri)?.[1] ?? null;
+  // 插件的设置（以前英雄联盟的设置页、App 里“去设置”的地址）：照设置页的规矩，打开插件页的设置
+  const settingsOf = pluginSettingsOf(uri, event?.plugin);
+  const section = settingsOf ? `${PLUGIN_SETTINGS}${settingsOf}`
+    : /^ui:\/\/kotone\/settings\/([a-z]+)$/.exec(uri)?.[1] ?? null;
   const plugin = section ? null
     : pluginOfUri(uri) ?? (isBridgeAppUri(uri) && !event?.thirdParty ? moved?.plugin ?? event?.plugin ?? null : null);
   if (!section && !plugin) return null;
-  if (event.byPlayer && event.standalone && plugin && viewOf(uri)) {
+  // 走插件桥的英雄联盟（第 4 步 8d-2b）：悬浮窗里点开局战绩打开插件页的「这局」，新地址不在静态表里，照样打开插件页
+  if (event.byPlayer && event.standalone && plugin && (viewOf(uri) || isBridgeAppUri(uri))) {
     openTarget({ page: "plugin", id: plugin, params: { uri } });
     return "shown";
   }

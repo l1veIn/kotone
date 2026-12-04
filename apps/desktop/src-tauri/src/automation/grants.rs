@@ -53,6 +53,14 @@ pub(crate) fn kotone_own_in(
     plugin_of(caller).is_some_and(|id| host.is_some_and(|h| h.transport(id) == Some("in_process")))
 }
 
+/// 这段程序是哪个内置插件带的、那个插件热键自动化里的 `chat()` 算不算“玩家自己的语音输入”（[`super::program::players_voice`]
+/// 还要 [`kotone_own`] 和热键触发）：只认内置插件表登记的（`plugins::host::builtin::PLAYERS_VOICE`，ADR 070 第 2 期的语音输入）。
+/// 第 4 步 8d-2b 英雄联盟搬上插件桥、也成了进程内的：它的一键喊话照旧“替你发”（绑前台的游戏窗口、要这个游戏允许自动化输入），
+/// 不因为进了宿主变成玩家自己的语音输入（待玩家定）。
+pub(crate) fn speaks_as_player(caller: &Caller) -> bool {
+    plugin_of(caller).is_some_and(|id| crate::plugins::host::builtin::PLAYERS_VOICE.contains(&id))
+}
+
 /// 插件的名字（权限表那一行记的；没有就是 id）。
 pub(crate) fn plugin_name(plugin: &str) -> String {
     permissions::store::table()

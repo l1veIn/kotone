@@ -159,7 +159,7 @@ mod tests {
     fn interpreted_lines_reach_automations_as_untrusted_data() {
         use kotone_script::triggers::EventTrigger;
         let kind = kotone_plugin_interpreter::EVENT_HEARD.to_string();
-        // 第 4 步 6a 同传搬上插件桥：它登记的事件由新宿主交给事件目录（`plugins::host::catalog_entries_for`，单元测试里全局的
+        // 第 4 步 6a 同传搬上插件桥：它登记的事件由新宿主交给事件目录（`plugins::host::catalog_entries_in`，单元测试里全局的
         // 宿主不起），这里照新宿主给内置插件的那样加上它的清单（`kotone_plugin::host::catalog_entries`，内置）
         let mut catalog =
             crate::foundation::bus::event_catalog(&kotone_core::settings::Settings::default());

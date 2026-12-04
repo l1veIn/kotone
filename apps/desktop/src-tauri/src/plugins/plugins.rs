@@ -7,7 +7,7 @@
 //! - 工具只在插件里定义一次（名字、说明、参数、`visibility`、页面、要的数据开关）。
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use crate::companion::{agent, assistant};
 use crate::foundation::{attention, computer, game_chat, model_catalog, ocr_engines, settings_cmd};
@@ -42,15 +42,10 @@ pub const SETTINGS_SECTIONS: &[&str] = &[
     "plugins",
 ];
 
-/// 内置的插件（按侧栏里的顺序）。
+/// 还在老插件表里的内置插件（按侧栏里的顺序）。第 4 步 8d-2b 最后一个（英雄联盟）也搬上了插件桥（`host::builtin`），表空了；
+/// 表本身和按老表办的那几条路 ADR 068 收尾时删。
 pub fn registry() -> &'static [Arc<dyn Plugin>] {
-    static PLUGINS: OnceLock<Vec<Arc<dyn Plugin>>> = OnceLock::new();
-    PLUGINS.get_or_init(|| {
-        vec![
-            // CS2 第 4 步 7a 搬上了插件桥（`host::builtin`）
-            Arc::new(kotone_plugin_lol::LolPlugin::new()) as Arc<dyn Plugin>,
-        ]
-    })
+    &[]
 }
 
 /// 内置插件：还在老表里的（[`registry`]）和走插件桥的（`host::builtin`，ADR 069 起一个个迁过来，包成老 `Plugin`）。她的工具
@@ -285,15 +280,8 @@ impl Host for DesktopHost {
         tauri::async_runtime::spawn(task);
     }
 
-    // 只有英雄联盟用这两个（找客户端进程、读它的命令行）。第 4 步 8d-1 起那两段平台代码搬进了插件（`kotone_plugin_lol::system`，
-    // 和 kotone-platform-windows 的对拍在 `plugins/lol.rs` 的测试里），这里调插件的，外壳测试的替身照旧管得到；8d-2b 连旧插件表一起删
-    fn process_ids(&self, exe: &str) -> Vec<u32> {
-        kotone_plugin_lol::system::pids_by_name(exe)
-    }
-
-    fn process_command_line(&self, pid: u32) -> Option<String> {
-        kotone_plugin_lol::system::command_line(pid)
-    }
+    // 找进程、读命令行（以前只有英雄联盟用）：第 4 步 8d-2b 英雄联盟走插件桥、自己找（`kotone_plugin_lol::system`），这里不再实现
+    // （老契约里是默认没有）
 
     fn game_event(
         &self,
@@ -865,9 +853,12 @@ fn offers_among<'a>(
                     .tools()
                     .into_iter()
                     .filter(|t| {
-                        t.for_model()
-                            && audiences.sees(&t.name, audience)
-                            && tool_available(settings, m, t)
+                        let seen = match audience {
+                            // 热键和程序用的目录：以前绑的热键照旧能按的那几个也在（程序里照旧调不了）
+                            Audience::Automation => audiences.in_program_catalog(&t.name),
+                            other => audiences.sees(&t.name, other),
+                        };
+                        t.for_model() && seen && tool_available(settings, m, t)
                     })
                     .collect(),
             }
@@ -910,6 +901,13 @@ fn audience_refusal(
 ) -> Option<String> {
     let (audience, who) = match caller {
         Caller::Companion { .. } => (Audience::Companion, "她"),
+        // 0.2.0 以前绑的“调一个工具”热键：照旧能按（[`super::host::builtin::KEPT_FOR_OLD_HOTKEYS`]）
+        Caller::Automation { .. }
+            if *caller == Caller::hotkey()
+                && super::host::builtin::KEPT_FOR_OLD_HOTKEYS.contains(&tool) =>
+        {
+            return None
+        }
         Caller::Automation { .. } => (Audience::Automation, "自动化和热键"),
         Caller::ExternalAgent { .. } => (Audience::External, "外部 Agent"),
         _ => return None,
@@ -1117,8 +1115,11 @@ pub fn hotkey_page(
     if let Some(refused) = card_refusal(uri) {
         return Err(Some(refused));
     }
-    // 走插件桥的内置插件的页面（热键里记着的旧地址已经改过来了）：插件关着热键不登记
-    if let Some((plugin, _)) = super::host::builtin::page_of(uri) {
+    // 走插件桥的内置插件的页面（热键里记着的旧地址已经改过来了）、它的设置：插件关着热键不登记
+    if let Some(plugin) = super::host::builtin::page_of(uri)
+        .map(|(plugin, _)| plugin)
+        .or_else(|| super::host::builtin::settings_page_of(uri))
+    {
         if bridged_adapter(&plugin).is_some_and(|p| !enabled(settings, p.manifest())) {
             return Err(None);
         }
@@ -1193,8 +1194,12 @@ fn resolve_page(
     if let Some(refused) = card_refusal(uri) {
         return Err(refused);
     }
-    // 走插件桥的内置插件清单里的页面（ADR 066 / 068：`ui://<插件 id>/<页面>`，第 4 步 3c 起游戏语音的首页）：右侧栏放它的 MCP App
-    if let Some((plugin, title)) = super::host::builtin::page_of(uri) {
+    // 走插件桥的内置插件清单里的页面（ADR 066 / 068：`ui://<插件 id>/<页面>`，第 4 步 3c 起游戏语音的首页）：右侧栏放它的 MCP App；
+    // 它的设置（`ui://kotone/<插件 id>/settings`，App 里“去设置”的那个地址）：界面打开插件页的设置（8d-2b 审查）
+    let bridged = super::host::builtin::page_of(uri).or_else(|| {
+        super::host::builtin::settings_page_of(uri).map(|plugin| (plugin, "设置".to_string()))
+    });
+    if let Some((plugin, title)) = bridged {
         if let Some(adapter) = bridged_adapter(&plugin).filter(|p| !enabled(settings, p.manifest()))
         {
             return Err(format!(
@@ -1319,8 +1324,10 @@ mod tests {
         use kotone_platform_windows::window_tools::{GdiForegroundCapturer, WindowsWindowObserver};
         use kotone_tools::{EventReadArgs, ServiceDeps, ServiceLimits, ToolService};
 
-        let catalog = Arc::new(crate::foundation::bus::event_catalog(
+        // 第 4 步 8d-2b：英雄联盟的事件由插件桥登记（以前在老插件表的清单里），照启动以后那样经插件桥的宿主并进目录
+        let catalog = Arc::new(crate::foundation::bus::event_catalog_in(
             &kotone_core::settings::Settings::default(),
+            Some(crate::automation::bundled::tests::builtin_host()),
         ));
         let item = catalog
             .entries()
@@ -1520,9 +1527,15 @@ mod tests {
         assert!(std::fs::read_to_string(root.join("LICENSE"))
             .unwrap()
             .starts_with("MIT License"));
-        // “参考”只写 THIRD_PARTY_NOTICES.md 里确实列着的项目
+        // “参考”只写 THIRD_PARTY_NOTICES.md 里确实列着的项目（8d-2b 起老表空了：走插件桥的内置插件也查，英雄联盟的参考照
+        // `Builtin::references` 合成进老清单）
         let notices = std::fs::read_to_string(root.join("THIRD_PARTY_NOTICES.md")).unwrap();
-        for plugin in registry() {
+        let lol = builtins().find(|p| p.manifest().id == "lol").unwrap();
+        assert!(
+            !lol.manifest().references.is_empty(),
+            "英雄联盟的参考搬上插件桥以后还在"
+        );
+        for plugin in builtins() {
             let id = &plugin.manifest().id;
             assert!(
                 root.join("plugins").join(id).join("plugin.toml").is_file(),
@@ -1548,8 +1561,9 @@ mod tests {
         );
         assert_eq!(speaker_of(&Caller::hotkey()), Some(Caller::hotkey()));
         assert_eq!(speaker_of(&Caller::plugin("lol")), None);
-        // 英雄联盟的一键喊话只给她（和热键、外部 Agent），页面调不到
-        let shout = find("lol")
+        // 英雄联盟的一键喊话只给她（和热键、外部 Agent），页面调不到（8d-2b 起走插件桥：照 0.2 清单的 `visible_to` 合成）
+        let shout = builtins()
+            .find(|p| p.manifest().id == "lol")
             .and_then(|p| p.tools().into_iter().find(|t| t.name == "lol.shout"))
             .expect("lol.shout");
         assert!(shout.for_model() && !shout.for_app());
@@ -1647,14 +1661,18 @@ mod tests {
         }
     }
 
+    /// 第 4 步 8d-2b：老表空了（英雄联盟搬上插件桥），查的是所有内置插件（老表的和走插件桥的，[`builtins`]）。
     #[test]
     fn registry_manifests_and_tools_are_valid() {
         let mut ids = std::collections::HashSet::new();
         let mut tools = std::collections::HashSet::new();
-        for p in registry() {
+        for p in builtins() {
             let m = p.manifest();
             assert!(ids.insert(m.id.clone()), "插件 {} 重名", m.id);
-            m.check_tools(&p.tools()).unwrap();
+            // 老清单的工具检查只对老表里的（走插件桥的：合成的老清单不列页面，工具的结果卡片照 0.2 清单，由插件桥那一套查）
+            if registry().iter().any(|old| Arc::ptr_eq(old, p)) {
+                m.check_tools(&p.tools()).unwrap();
+            }
             for t in p.tools() {
                 assert!(tools.insert(t.name.clone()), "工具 {} 重名", t.name);
                 // 插件的工具不能和本体的工具重名（工具服务、她的清单都按名字找）：能力目录里的全部（ADR 058：
@@ -1666,7 +1684,7 @@ mod tests {
                 );
             }
         }
-        assert!(find("lol").is_some());
+        assert!(find("lol").is_none(), "8d-2b 起英雄联盟不在老表里");
         assert_eq!(
             owner("lol.scout").map(|p| p.manifest().id.as_str()),
             Some("lol")
@@ -1786,6 +1804,7 @@ visible_to = ["page"]
             old_pages: &[],
             needs: &[],
             games: &[],
+            references: &[],
         }];
         let audiences = Audiences::of(&builtins);
         let plugin: Arc<dyn Plugin> = Arc::new(BridgePlugin::new(&builtins[0]));
@@ -1821,6 +1840,26 @@ visible_to = ["page"]
         assert!(refused(&program, "fake-builtin.her").is_some());
         assert!(refused(&agent, "fake-builtin.her").is_some());
         assert_eq!(refused(&agent, "fake-builtin.ext"), None);
+        // 第 4 步 8d-2b 审查：0.2.0 以前绑在 lol.shout 上的热键照旧能按（只给热键放行；别的自动化照旧拒，她、外部 Agent 照清单）
+        let real = super::super::host::builtin::audiences();
+        for tool in super::super::host::builtin::KEPT_FOR_OLD_HOTKEYS {
+            assert!(
+                !real.sees(tool, Audience::Automation),
+                "{tool} 清单不给自动化"
+            );
+            assert!(real.in_program_catalog(tool), "{tool}");
+            assert_eq!(
+                audience_refusal(real, &Caller::hotkey(), tool),
+                None,
+                "{tool}"
+            );
+            assert_eq!(
+                audience_refusal(real, &program, tool).as_deref(),
+                Some(format!("{tool} 不给自动化和热键用").as_str())
+            );
+        }
+        assert_eq!(audience_refusal(real, &her, "lol.shout"), None);
+        assert_eq!(audience_refusal(real, &agent, "lol.shout"), None);
         assert!(refused(&her, "fake-builtin.ext").is_some());
         assert!(refused(&program, "fake-builtin.ext").is_some());
         for caller in [&her, &program, &agent] {
@@ -1887,17 +1926,18 @@ visible_to = ["page"]
         ));
         crate::plugins::host::third_party::remove_for_test(id);
 
-        // 内置插件（老宿主）的页面：照旧是插件自己；别的插件的页面、不给页面的照样拒
-        let lol_page_tool = find("lol")
+        // 内置插件的页面：老宿主里的照旧是插件自己；第 4 步 8d-2b 英雄联盟搬上插件桥（老表空了），它的页面调工具和别的走插件桥的
+        // 一样记为玩家（ADR 066，“迁的时候一起换”，[`page_caller`]）；别的插件的页面、不给页面的照样拒
+        let lol_page_tool = builtins()
+            .find(|p| p.manifest().id == "lol")
             .unwrap()
             .tools()
             .into_iter()
             .find(|t| t.for_app())
             .expect("英雄联盟有给页面的工具");
-        assert_eq!(check("lol", &lol_page_tool.name), Ok(Caller::plugin("lol")));
+        assert_eq!(check("lol", &lol_page_tool.name), Ok(Caller::Player));
         assert!(check("music", &lol_page_tool.name).is_err());
-        let model_only = registry()
-            .iter()
+        let model_only = builtins()
             .find_map(|p| {
                 p.tools()
                     .into_iter()
@@ -1944,7 +1984,8 @@ visible_to = ["page"]
         }
         let other = check("lol", "game-library.save").unwrap_err();
         assert!(other.contains("lol 的页面不能调"), "{other}");
-        let lol_page_tool = find("lol")
+        let lol_page_tool = builtins()
+            .find(|p| p.manifest().id == "lol")
             .unwrap()
             .tools()
             .into_iter()
@@ -1969,12 +2010,23 @@ visible_to = ["page"]
             ("browser".to_string(), None)
         );
         assert!(resolve_page(&s, "ui://kotone/settings/nope").is_err());
+        // 英雄联盟的设置页（第 4 步 8d-2b 搬上插件桥：设置是宿主画的表单；审查后旧地址不改，界面打开插件页的设置，和 App 里
+        // “去设置”的链接一样）
         assert_eq!(
-            resolve_page(&s, "ui://kotone/lol/settings")
-                .unwrap()
-                .1
-                .as_deref(),
-            Some("lol")
+            current_uri("ui://kotone/lol/settings"),
+            "ui://kotone/lol/settings"
+        );
+        assert_eq!(
+            resolve_page(&s, current_uri("ui://kotone/lol/settings")).unwrap(),
+            ("设置".to_string(), Some("lol".to_string()))
+        );
+        assert_eq!(
+            hotkey_page(&s, "ui://kotone/lol/settings"),
+            Ok(HotkeyPage::Kotone {
+                uri: "ui://kotone/lol/settings".into(),
+                title: "设置".into(),
+                plugin: Some("lol".into()),
+            })
         );
         assert!(resolve_page(&s, "ui://kotone/lol/nope").is_err());
         assert!(resolve_page(&s, "ui://kotone/nope/x").is_err());
@@ -1992,9 +2044,10 @@ visible_to = ["page"]
         crate::plugins::host::third_party::remove_for_test(id);
         let mut off = kotone_core::settings::Settings::default();
         off.plugins.entry("lol".into()).or_default().enabled = Some(false);
-        assert!(resolve_page(&off, "ui://kotone/lol/settings")
+        assert!(resolve_page(&off, current_uri("ui://kotone/lol/settings"))
             .unwrap_err()
             .contains("关着"));
+        assert_eq!(hotkey_page(&off, "ui://kotone/lol/settings"), Err(None));
     }
 
     /// 第 4 步 4a：网易云音乐搬上插件桥；4b：音乐页搬进插件（`ui://music/home`）。她的 `ui.open`、热键里记着的旧地址
@@ -2077,9 +2130,16 @@ visible_to = ["page"]
             current_uri("ui://kotone/game-voice/said"),
             "ui://game-voice/cards/said"
         );
+        // 别的旧地址照旧（以前这里拿英雄联盟的 `ui://kotone/lol/match` 当例子；第 4 步 8d-2b 英雄联盟也搬上了插件桥，它的旧地址
+        // 也改到新页面；旧的设置页地址不改，打开插件页的设置——审查后改的，见 [`ui_open_checks_the_page`]）
         assert_eq!(
-            current_uri("ui://kotone/lol/match"),
-            "ui://kotone/lol/match"
+            current_uri("ui://kotone/nope/match"),
+            "ui://kotone/nope/match"
+        );
+        assert_eq!(current_uri("ui://kotone/lol/match"), "ui://lol/match");
+        assert_eq!(
+            current_uri("ui://kotone/lol/settings"),
+            "ui://kotone/lol/settings"
         );
         let off = kotone_core::settings::Settings::default();
         let refused = resolve_page(&off, current_uri("ui://kotone/game-voice/home")).unwrap_err();
@@ -2138,13 +2198,14 @@ visible_to = ["page"]
         }
     }
 
+    /// 第 4 步 8d-2b 起英雄联盟走插件桥：拿它在老表里的样子（[`builtins`]，照 0.2 清单合成），开关的规矩不变。
     #[test]
     fn switches_follow_settings_and_manifest_defaults() {
-        let lol = find("lol").unwrap().manifest();
+        let lol_plugin = builtins().find(|p| p.manifest().id == "lol").unwrap();
+        let lol = lol_plugin.manifest();
         let mut s = kotone_core::settings::Settings::default();
         assert!(enabled(&s, lol) && source_enabled(&s, lol, "client"));
-        let scout = find("lol")
-            .unwrap()
+        let scout = lol_plugin
             .tools()
             .into_iter()
             .find(|t| t.name == "lol.scout")

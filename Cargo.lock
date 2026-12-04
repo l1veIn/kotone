@@ -2899,10 +2899,10 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
- "kotone-core",
- "kotone-mcp",
+ "http",
+ "hyper",
+ "hyper-util",
  "kotone-plugin",
- "kotone-plugin-api",
  "reqwest 0.12.28",
  "reqwest 0.13.4",
  "rmcp",
@@ -2911,6 +2911,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "tower-service",
  "windows 0.61.3",
 ]
 

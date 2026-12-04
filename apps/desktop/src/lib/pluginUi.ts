@@ -102,6 +102,12 @@ export interface PluginUi {
    * 地址，数据一样）。上了插件桥（换成插件的 MCP App）那一期删（第 4 步 8b-1 起英雄联盟“我阵亡时看对面装备”的卡片，8d 删）。
    */
   newPages?: Record<string, string>;
+  /**
+   * 走插件桥的插件的整页（清单 `[[pages]]`）→ 开这一页的工具。工具的 `page` 是它的结果卡片（清单 `result_card`），她 `ui.open` 一个
+   * 整页、带了参数没带数据时，宿主照这张表替页面调工具再推过去（以前旧地址的页面就是工具的 `page`）。第 4 步 8d-2b 英雄联盟的过渡：
+   * 清单里还没有“页面由哪个工具开”这一格，8d-3 / ADR 068 收尾时定。
+   */
+  pageTools?: Record<string, string>;
 }
 
 export const PLUGIN_UI: Record<string, PluginUi> = { lol };

@@ -9,7 +9,9 @@
 //! - **数据来源的选择**（`sourceFor`，页面上点来源标签换的）、**不用下载识别模型**（`augmentOcrDeclined`）：玩家看不到，不进清单，
 //!   放插件数据目录的 [`PREFS_FILE`]（键 `sourceFor`、`augment_ocr_declined`）。
 //! - **操作客户端的偏好**（`autoAccept`、`acceptDelaySeconds`、`pick`、`ban`，嵌套的 camelCase，放不进 `[settings]`）：放插件数据目录
-//!   的 [`CONTROL_FILE`]（原样，插件读的时候照 [`crate::control::ControlSettings`] 限一下秒数）。
+//!   的 [`CONTROL_FILE`]（原样，插件读的时候照 [`crate::control::ControlSettings`] 限一下秒数）。存过的在“变了什么”记一笔
+//!   （[`CONTROL_KEPT_NOTE`]，照 CS2 / 原神的写法，8d-2b 审查）；数据开关“操作客户端”是插件开关（`plugins.lol.sources`），不在这里、
+//!   升级不动。
 //! - Kotone 自己记的（`trusted` 这类保留名）和外壳升级用的记号 `upgrade_shouts_checked`（[`SHOUTS_CHECKED`]，8b-3 起，外壳
 //!   `plugins/lol.rs` 读）留在原处不动；别的键去掉。
 //! - 版本写成清单的版本：只跑一次（再跑 `settingsVersion` 已经不是 0，什么都不改）。
@@ -42,6 +44,9 @@ pub const PREFS_FILE: &str = "prefs.json";
 /// 插件数据目录里操作客户端的偏好。
 pub const CONTROL_FILE: &str = "control.json";
 
+/// 存过操作客户端的偏好时记的一笔（偏好原样搬进 [`CONTROL_FILE`]，数据开关不动）。
+pub const CONTROL_KEPT_NOTE: &str = "英雄联盟的自动接受对局、自动选 / 禁英雄的设置照旧，数据开关“操作客户端”照旧：现在都在「插件」→「英雄联盟」→「设置」";
+
 /// Kotone 自己记在插件设置里的（`kotone_plugin::naming::RESERVED_SETTING_IDS`）和外壳的记号：不是插件的设置，升级不动。
 const RESERVED: &[&str] = &["trusted", SHOUTS_CHECKED];
 
@@ -50,7 +55,7 @@ const RESERVED: &[&str] = &["trusted", SHOUTS_CHECKED];
 pub struct Plan {
     /// 要改：存下的设置或版本变了，要存盘。false 时别的都不用看（版本已经不是 0）。
     pub changed: bool,
-    /// 给“0.2.0 变了什么”那一页的几笔（这一次没有：看画面关过的 8b-2 已经记过）。
+    /// 给“0.2.0 变了什么”那一页的几笔：存过操作客户端的偏好时 [`CONTROL_KEPT_NOTE`]（看画面关过的 8b-2 已经记过，不再记）。
     pub notes: Vec<String>,
     /// 迁好以后的版本。
     pub version: u32,
@@ -93,10 +98,15 @@ pub fn plan(version: u32, stored: &Map<String, Value>) -> Plan {
     if watch_off {
         settings.insert(WATCH_AUGMENTS.into(), Value::Bool(false));
     }
+    let notes = if control.is_empty() {
+        Vec::new()
+    } else {
+        vec![CONTROL_KEPT_NOTE.to_string()]
+    };
     // 没存过任何设置也写上版本：以后照清单迁
     Plan {
         changed: true,
-        notes: Vec::new(),
+        notes,
         version: SETTINGS_VERSION,
         settings,
         prefs: (!prefs.is_empty()).then_some(prefs),
@@ -300,7 +310,8 @@ mod tests {
         let plan = upgrade(&dir, &mut version, &mut stored).unwrap();
         assert_eq!(version, SETTINGS_VERSION);
         assert!(plan.changed);
-        assert!(plan.notes.is_empty());
+        // 8d-2b 审查：操作客户端的偏好照搬，记一笔（看画面关过的 8b-2 已经记过，不再记）
+        assert_eq!(plan.notes, [CONTROL_KEPT_NOTE]);
         assert_eq!(
             stored,
             map(json!({"watch_augments": false, "trusted": true, "upgrade_shouts_checked": true}))
@@ -334,8 +345,31 @@ mod tests {
             assert!(plan.changed);
             assert!(stored.is_empty());
             assert_eq!((plan.prefs, plan.control), (None, None));
+            assert!(plan.notes.is_empty(), "没存过操作客户端的偏好不记");
             assert!(!dir.exists(), "没有要写的不建目录");
         }
+    }
+
+    /// 只存过操作客户端的偏好（例如只开了自动接受）：原样进 control.json，记一笔说照旧、在哪儿（8d-2b 审查，照 CS2 / 原神）。
+    #[test]
+    fn kept_control_prefs_are_noted() {
+        let dir = temp("control-note");
+        let mut version = 0;
+        let mut stored = map(json!({"autoAccept": true}));
+        let plan = upgrade(&dir, &mut version, &mut stored).unwrap();
+        assert_eq!(plan.notes, [CONTROL_KEPT_NOTE]);
+        assert!(
+            CONTROL_KEPT_NOTE.contains("自动接受")
+                && CONTROL_KEPT_NOTE.contains("“操作客户端”照旧")
+        );
+        assert_eq!(
+            read_object(&dir.join(CONTROL_FILE)),
+            map(json!({"autoAccept": true}))
+        );
+        // 再跑一次什么都不记
+        let again = upgrade(&dir, &mut version, &mut stored).unwrap();
+        assert!(!again.changed && again.notes.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 只跑一次：版本已经不是 0 的不动。

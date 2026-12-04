@@ -134,6 +134,16 @@ export const CARD_TODAY = "ui://lol/cards/today";
 export const CARD_CHAMP_SELECT = "ui://lol/cards/champ-select";
 export const CARD_AUGMENT_PICK = "ui://lol/cards/augment-pick";
 export const CARD_AUGMENT_OCR = "ui://lol/cards/augment-ocr";
+/** 0.2 清单里的地址（第 4 步 8d-2b 起英雄联盟走插件桥，页面、卡片都在插件自己的命名空间 `ui://lol/…`；旧地址照插件的
+ * `OLD_PAGES`（`bridge.oldPages`）改过来）：插件页先开的两页、她调 `lol.scout` 的结果卡片。 */
+export const BRIDGE_HOME = "ui://lol/home";
+export const BRIDGE_MATCH = "ui://lol/match";
+export const CARD_MATCH = "ui://lol/cards/match";
+/** 是不是“这局”（外壳的三处特判：悬浮窗里开局战绩的样子、点它打开插件页的「这局」）：旧地址、新的整页、她调 `lol.scout` 的结果卡片、
+ * 自带的自动化放的开局战绩卡片都算（8d-2b 到 8d-3 新旧地址都认）。 */
+export function isMatchPage(uri: string | null | undefined): boolean {
+  return uri === PAGE_MATCH || uri === BRIDGE_MATCH || uri === CARD_MATCH || uri === CARD_OPENING;
+}
 /** 只在推送里出现：进房间或排队时的“今天的状态”（ADR 043 B 轮，和后端 plugins/lol/src/pages.rs 的 PAGE_TODAY 一致）。 */
 export const PAGE_TODAY = "ui://kotone/lol/today";
 

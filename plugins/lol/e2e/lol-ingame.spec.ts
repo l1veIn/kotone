@@ -19,6 +19,8 @@ const AUGMENT_PICK = "ui://kotone/lol/augment-pick";
 const ENEMY_BUILD = "ui://kotone/lol/enemy-build";
 /** 第 4 步 8b-1：自带的自动化放的阵亡卡片的地址（8d 上插件桥以前由旧的“对面的装备”页面接住，apps/desktop/src/lib/pluginUi.ts 的 movedPage）。 */
 const NEW_ENEMY_BUILD = "ui://lol/cards/enemy-build";
+/** 以前推送的三选一卡片记着的旧地址，第 4 步 8d-2b 起照插件的 OLD_PAGES 改成插件自己的卡片。 */
+const AUGMENT_PICK_NOW = "ui://lol/cards/augment-pick";
 
 const shot = (testInfo: TestInfo, name: string) => join(testInfo.project.testDir, "..", "target", "plugin-shots", "round-b", `${name}.png`);
 
@@ -150,7 +152,7 @@ test("the augment pick is a card in the chat: three augments left to right, each
   const card = pushAt(page, PICK_KEY);
   await expect(card.getByTestId("push-title")).toHaveText("海克斯三选一");
   await card.scrollIntoViewIfNeeded();
-  await expect(card.locator(`[data-testid="mcp-app-frame"][data-uri="${AUGMENT_PICK}"]`)).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  await expect(card.locator(`[data-testid="mcp-app-frame"][data-uri="${AUGMENT_PICK_NOW}"]`)).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
   const app = await appFrame(page, "augment-pick");
   const root = app.getByTestId("lol-app-augment-pick");
   await expect(root).toHaveAttribute("data-ended", "false");
@@ -342,7 +344,8 @@ test("the bundled my-death automation's card (new address) shows the same enemy-
   const card = pushAt(page, DEATH_KEY);
   await expect(card.getByTestId("push-title")).toHaveText("我阵亡时看对面装备");
   await card.scrollIntoViewIfNeeded();
-  await expect(card.getByTestId("plugin-card")).toHaveAttribute("data-uri", ENEMY_BUILD);
+  // 第 4 步 8d-2b 起英雄联盟走插件桥：新地址就是插件自己的卡片（以前由旧页面接住）
+  await expect(card.getByTestId("plugin-card")).toHaveAttribute("data-uri", NEW_ENEMY_BUILD);
   const app = await appFrame(page, "enemy-build");
   const root = app.getByTestId("lol-app-enemy-build");
   await expect(root).toContainText("你第 1 次阵亡 · 12:34 · 18 秒后复活");

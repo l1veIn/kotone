@@ -1,6 +1,6 @@
 //! 英雄联盟插件在插件桥上跑的那一份（第 4 步 8d-2a，ADR 068 英雄联盟上桥第 2 份）：0.2 清单（`plugin.toml`）、[`PluginServer`]、
-//! 插件桥那一份宿主（[`BridgeHost`]，实现插件自己的 [`Host`]）。**外壳 8d-2b 才接**：这之前 Kotone 照旧经旧插件表
-//! （[`crate::legacy`]）用英雄联盟，这里只在测试里跑（`plugin/tests.rs`，假宿主 `kotone_plugin::testing`）。
+//! 插件桥那一份宿主（[`BridgeHost`]，实现插件自己的 [`Host`]）。第 4 步 8d-2b 外壳接上（内置插件表，`server_switched` 交进玩家
+//! 现在的数据开关），旧插件表那一层删了；插件自己的测试用假宿主跑（`plugin/tests.rs`，`kotone_plugin::testing`）。
 //!
 //! - **工具**：清单里的每个工具交给现有的分发（[`LolPlugin::tool`]），结果换成插件桥的（给她的字：`content` 是字就是它，别的是
 //!   JSON；`structuredContent` 原样）。新的三个在这里：`lol.chat_send`（选人阶段经客户端发，[`crate::chat::chat_send_tool`]）、

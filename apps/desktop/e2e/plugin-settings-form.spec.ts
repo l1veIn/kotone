@@ -173,12 +173,17 @@ test("show_if, required, numbers and the 'more' fold", async ({ page }) => {
   await expect(form.getByTestId("plugin-setting-auto")).toHaveAttribute("aria-checked", "true");
 });
 
-test("built-in plugins still on the old host have no form; their settings are unchanged", async ({ page }) => {
+// 以前这里查“还在老宿主里的内置插件没有表单、设置照旧”（最后一个是英雄联盟）。第 4 步 8d-2b 英雄联盟也搬上插件桥，老宿主里一个
+// 内置插件都没有了：改查它搬过来以后——表单照清单画（“三选一时看画面”），外壳手画的那一节（“操作客户端”的偏好）照旧接在下面。
+test("the last built-in plugin to move (League of Legends) gets the manifest's form; its hand-drawn section stays below", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/#/settings?onboarding=never");
   await page.getByTestId("settings-nav-plugins").click();
   await page.getByTestId("plugins-card-lol-open").click();
   await page.getByTestId("plugin-settings-button").click();
   await expect(page.getByTestId("plugin-settings")).toBeVisible();
-  await expect(page.getByTestId("plugin-settings-form")).toHaveCount(0);
+  const form = page.getByTestId("plugin-settings-form");
+  await expect(form).toHaveCount(1);
+  await expect(form.locator('[data-testid="plugin-setting-row"][data-field="watch_augments"]')).toHaveAttribute("data-kind", "boolean");
+  await expect(page.getByTestId("plugin-settings").getByTestId("plugin-lol-control-section")).toBeVisible();
 });

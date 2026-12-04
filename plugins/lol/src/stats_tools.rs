@@ -850,8 +850,9 @@ mod tests {
     /// OP.GG 默认开（ADR 043 D9，玩家决定“直接用”）。
     #[test]
     fn opgg_is_on_by_default() {
-        let m = crate::manifest();
-        assert!(m.source(SOURCE_OPGG).unwrap().enabled_by_default);
+        let m = crate::plugin::manifest();
+        let opgg = m.sources.iter().find(|s| s.id == SOURCE_OPGG).unwrap();
+        assert!(opgg.enabled_by_default);
     }
 
     /// ADR 043 D8：默认国服的峡谷用腾讯 101、海斗的海克斯用 aramhex-data；点标签换了会记住，两块各记各的；

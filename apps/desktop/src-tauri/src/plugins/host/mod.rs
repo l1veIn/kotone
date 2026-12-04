@@ -17,7 +17,7 @@
 //!
 //! 第 5 期（并掉 `kotone-remote-plugin`）：玩家在 `mcp.json` 里加的第三方插件**全部由新宿主起**（[`third_party`]，原来的
 //! `remote_plugins.rs`；命令在 [`mcp_servers_cmd`]）：0.2 清单的完整走桥（事件、状态、方法、观察项），0.1 清单的只给工具、
-//! 插件页提示升级，没有清单的只给工具。它们的事件（[`catalog_entries_for`]）、状态、六种状态都从这里来。
+//! 插件页提示升级，没有清单的只给工具。它们的事件（[`catalog_entries_in`]）、状态、六种状态都从这里来。
 //!
 //! 第 4 期（跑通）：**调试版**认环境变量 `KOTONE_DEV_PLUGINS`（[`dev`]），按里面的开发配置往新宿主里装插件（`hello`、照
 //! 0.2 标准升级的 Steam 插件），开发和测试时在 Kotone 里跑通；装上以后插件页显示它们的状态（六种之一）、出错原因、“重启”。
@@ -711,26 +711,50 @@ pub fn shutdown() {
     });
 }
 
-/// 新宿主里的插件登记的事件（事件目录合它们，`foundation::bus::event_catalog`）：插件关着的还在（保存校验认得、旧的
-/// 自动化不报废），标着现在为什么不会发生。
-pub fn catalog_entries_for(settings: &kotone_core::settings::Settings) -> Vec<CatalogEntry> {
-    host()
-        .map(|h| catalog_entries_in(h, settings))
-        .unwrap_or_default()
+/// 插件登记的一件事现在为什么不会发生（照旧插件表的 `needs_off`）：插件关着，或者这件事要的数据开关（`needs`，照清单的默认）
+/// 有一个关着——“「英雄联盟」插件关着”“「英雄联盟」插件的“读客户端数据”关着”。都开着是 None。第 4 步 8d-2b 审查：以前
+/// 只标插件关着，数据开关关着的（英雄联盟的 `client`、CS2 的 `gsi`）当成会发生。
+pub(crate) fn event_off(
+    manifest: &kotone_plugin::Manifest,
+    plugin_on: bool,
+    settings: &kotone_core::settings::Settings,
+    needs: &[String],
+) -> Option<String> {
+    let name = &manifest.name;
+    if !plugin_on {
+        return Some(format!("「{name}」插件关着"));
+    }
+    needs.iter().find_map(|need| {
+        let source = manifest.sources.iter().find(|s| &s.id == need);
+        let by_default = source.map_or(true, |s| s.enabled_by_default);
+        (!settings.plugin_source_enabled(&manifest.id, need, by_default)).then(|| {
+            let label = source.map_or(need.as_str(), |s| s.name.as_str());
+            format!("「{name}」插件的“{label}”关着")
+        })
+    })
 }
 
-/// [`catalog_entries_for`] 看的是哪个宿主（测试给自己建的）。
+/// 插件桥的宿主里的插件登记的事件（事件目录合它们，`foundation::bus::event_catalog_in`）：插件关着、要的数据开关关着的还在
+/// （保存校验认得、旧的自动化不报废），标着现在为什么不会发生（[`event_off`]）。
 pub(crate) fn catalog_entries_in(
     host: &PluginHost,
     settings: &kotone_core::settings::Settings,
 ) -> Vec<CatalogEntry> {
+    let mut manifests: std::collections::HashMap<String, Option<kotone_plugin::Manifest>> =
+        std::collections::HashMap::new();
     let mut entries: Vec<CatalogEntry> = host
         .catalog_entries()
         .into_iter()
         .map(|mut entry| {
-            if !settings.plugin_enabled(&entry.adapter, true) {
-                entry.off = Some(format!("「{}」插件关着", entry.adapter));
-            }
+            let plugin_on = settings.plugin_enabled(&entry.adapter, true);
+            let manifest = manifests
+                .entry(entry.adapter.clone())
+                .or_insert_with(|| host.manifest(&entry.adapter));
+            entry.off = match manifest {
+                Some(manifest) => event_off(manifest, plugin_on, settings, &entry.spec.needs),
+                // 没有清单（不会发生）：只看插件开关
+                None => (!plugin_on).then(|| format!("「{}」插件关着", entry.adapter)),
+            };
             entry
         })
         .collect();
@@ -994,6 +1018,111 @@ mod music_marks_tests;
 
 #[cfg(test)]
 mod tests {
+    /// 事件目录跟着开关标“不会发生”（第 4 步 8d-2b 审查，从删掉的旧插件表那条 `the_host_catalog_follows_the_plugin_switches`
+    /// 搬回外壳）：宿主里的（[`catalog_entries_in`]）和不经宿主的（`automation::bundled::bridge_events`）一样——全开着时不标；
+    /// 插件关着标“「英雄联盟」插件关着”；插件开着、它要的数据开关关着标那个开关（英雄联盟的 `client`、CS2 的 `gsi`），不要那个
+    /// 开关的事不标；只有本体的目录一种 `lol.*` 都不认得。事件名都从两个插件的清单里取，本体源码里不写插件的事件名
+    /// （`kotone-plugin-api` 的 `event_boundaries`）。
+    #[test]
+    fn the_host_catalog_follows_the_plugin_switches() {
+        use kotone_core::catalog::EventCatalog;
+        use kotone_core::settings::Settings;
+        let host = crate::automation::bundled::tests::builtin_host();
+        let both = |s: &Settings| {
+            [
+                crate::automation::bundled::tests::events(host, s),
+                crate::automation::bundled::bridge_events(s),
+            ]
+        };
+        let off = |catalog: &EventCatalog, kind: &str| {
+            catalog
+                .get(kind)
+                .unwrap_or_else(|| panic!("{kind} 不在目录里"))
+                .off
+                .clone()
+        };
+        let lol = kotone_plugin::Manifest::from_toml(kotone_plugin_lol::MANIFEST).unwrap();
+        let cs2 = kotone_plugin::Manifest::from_toml(kotone_plugin_cs2::MANIFEST).unwrap();
+        // 清单里要某个数据开关的事；每种至少一个，免得下面的断言空转
+        let needing = |m: &kotone_plugin::Manifest, source: &str| -> Vec<String> {
+            let names: Vec<String> = m
+                .events
+                .iter()
+                .filter(|e| e.needs.iter().any(|n| n == source))
+                .map(|e| e.name.clone())
+                .collect();
+            assert!(!names.is_empty(), "{} 的清单里没有要 {source} 的事", m.id);
+            names
+        };
+        let lol_client = needing(&lol, "client");
+        let cs2_gsi = needing(&cs2, "gsi");
+
+        for catalog in both(&Settings::default()) {
+            for event in &lol.events {
+                let entry = catalog.get(&event.name).unwrap();
+                assert_eq!(entry.adapter, "lol");
+                // 和旧插件表不一样（以前挂在 lol 上）：0.2 清单 `activation = "always"`，事件不挂在哪个游戏上（她看到的事件目录里
+                // 写“所有认得的游戏”）。8d-2b 审查补回这条测试时发现的，报告里记、交给 8d-3，这里先照现在的锁住
+                assert!(entry.games.is_empty(), "{}：{:?}", event.name, entry.games);
+                assert_eq!(entry.off, None, "{}", event.name);
+            }
+            for event in &cs2.events {
+                assert_eq!(off(&catalog, &event.name), None, "{}", event.name);
+            }
+        }
+
+        let mut closed = Settings::default();
+        closed.plugins.entry("lol".into()).or_default().enabled = Some(false);
+        for catalog in both(&closed) {
+            assert!(catalog.knows("lol.*"));
+            for event in &lol.events {
+                assert_eq!(
+                    off(&catalog, &event.name).as_deref(),
+                    Some("「英雄联盟」插件关着"),
+                    "{}",
+                    event.name
+                );
+            }
+        }
+
+        let mut no_source = Settings::default();
+        for (plugin, source) in [("lol", "client"), ("cs2", "gsi")] {
+            no_source
+                .plugins
+                .entry(plugin.into())
+                .or_default()
+                .sources
+                .insert(source.into(), false);
+        }
+        for catalog in both(&no_source) {
+            for name in &lol_client {
+                assert_eq!(
+                    off(&catalog, name).as_deref(),
+                    Some("「英雄联盟」插件的“读客户端数据”关着"),
+                    "{name}"
+                );
+            }
+            for name in &cs2_gsi {
+                assert_eq!(
+                    off(&catalog, name).as_deref(),
+                    Some("「CS2」插件的“收 CS2 的数据”关着"),
+                    "{name}"
+                );
+            }
+            // 不要 client 的事（清单里 needs 空的）照常
+            for event in lol.events.iter().filter(|e| e.needs.is_empty()) {
+                assert_eq!(off(&catalog, &event.name), None, "{}", event.name);
+            }
+        }
+
+        // 只有本体的目录（没有英雄联盟插件）：一种 lol.* 都不认得
+        let generic = EventCatalog::generic();
+        assert!(!generic.knows("lol.*"));
+        for event in &lol.events {
+            assert!(!generic.knows(&event.name), "{}", event.name);
+        }
+    }
+
     /// 第 4 步 6c（ADR 058“四个出口权限判断结果一致”）：地基的“听”同一个能力，伙伴直接调和插件经桥调（[`read_request`] 照目录
     /// 组的请求），在正常、全部允许、只读三种模式下结论一样——正常、全部允许直接做，只读拒（“当前是只读模式”）。请求的副作用、
     /// 影响分级就是目录那一条的；目录里没有的（插件桥自己的读）照只读，只读模式下照样能读。
@@ -1126,10 +1255,12 @@ mod tests {
     fn builtin_plugins_on_the_new_host() {
         let plugins = builtin_plugins();
         let ids: Vec<&str> = plugins.iter().map(|(m, _)| m.id.as_str()).collect();
-        // 第 4 步 3b：游戏语音（ADR 068）也迁过来了；4a：网易云音乐；5a：原神；6a：同传；7a：CS2（排在最前面：插件页的顺序照旧）
+        // 第 4 步 3b：游戏语音（ADR 068）也迁过来了；4a：网易云音乐；5a：原神；6a：同传；7a：CS2（排在最前面：插件页的顺序照旧）；
+        // 8d-2b：英雄联盟（排在 CS2 前面，插件页里照旧第一个）
         assert_eq!(
             ids,
             [
+                "lol",
                 "cs2",
                 "game-library",
                 "voice-input",

@@ -6,9 +6,11 @@
 //! 地基的设置存进一份设置仓库（桌面端是设置页的保存事务，要整个应用，这里不起）。插件宿主是真的（`hello` 进程内装上、起来），
 //! 凭据库是假的（内存里，不碰真实的 Keyring）。
 //!
-//! **替身，写明**：英雄联盟还没走插件桥（第 4 步 ADR 068 重做，8d），没有 `[settings.fields]`，`plugin.lol.*` 由 `hello` 的设置
-//! 代替（`plugin.hello.*`）。`automation.lol.*` 是真的：第 4 步 8b-1 起英雄联盟自带“出装提醒”（`enemy-item`，以前的推送“出成装了”，
-//! `scope`、`whose`、`delivery` 三个参数，默认照以前的推送：每件成装、双方都报），照启动时那样从旧插件表读进来（8b-1 以前这里挂的是
+//! `plugin.lol.*` 是真的英雄联盟（第 4 步 8d-2b 搬上插件桥：0.2 清单只有一项设置“三选一时看画面”，`plugin.lol.watch_augments`；
+//! 在宿主里装上、不启动，它的设置照清单进目录，存走同一条路）。**替身，写明**：英雄联盟没有文字设置、没有 `secret`，这两种由
+//! `hello` 的设置代替（`plugin.hello.*`）。`automation.lol.*` 是真的：第 4 步 8b-1 起英雄联盟自带“出装提醒”（`enemy-item`，以前的
+//! 推送“出成装了”，`scope`、`whose`、`delivery` 三个参数，默认照以前的推送：每件成装、双方都报），照启动时那样读进来（8d-2b 以前从
+//! 旧插件表读，8d-2b 起从插件桥的宿主读；8b-1 以前这里挂的是
 //! ADR 067 原文那条替身，默认只报关键装备、只报对面；换成真的以后，测试里改成“非默认值”的那几处跟着换成另一个值，改的意思不变）。
 //! 只剩一条 11 个参数的替身（`lol.many`，英雄联盟没有那么多参数的自动化），触发是本体自己的通用事件 `game.match_started`（本体
 //! 源码里不写插件登记的事件名，边界测试 `kotone-plugin-api/tests/event_boundaries.rs`；这些测试只查、改、撤销参数，从不触发它）。
@@ -38,6 +40,8 @@ use crate::foundation::config_cmd;
 const TONE: &str = "plugin.hello.tone";
 const GREETING: &str = "plugin.hello.greeting";
 const TOKEN: &str = "plugin.hello.token";
+/// 英雄联盟真的那一项设置（8d-2b 起，0.2 清单的 `[settings.fields]`）。
+const WATCH: &str = "plugin.lol.watch_augments";
 const ENEMY_ITEM: &str = "lol.enemy-item";
 const SCOPE: &str = "automation.lol.enemy-item.scope";
 const WHOSE: &str = "automation.lol.enemy-item.whose";
@@ -159,6 +163,17 @@ impl Rig {
             assert!(start.elapsed() < Duration::from_secs(30), "hello 起不来");
             std::thread::sleep(Duration::from_millis(20));
         }
+        // 真的英雄联盟（8d-2b 起走插件桥）：清单和自带的自动化照启动时那样装上；起来以后才加，不启动（不碰真的客户端）
+        let (lol, launch) = crate::plugins::host::builtin::launches()
+            .into_iter()
+            .find(|(m, _)| m.id == kotone_plugin_lol::ID)
+            .unwrap();
+        host.add(lol, launch).unwrap();
+        for (id, files) in crate::plugins::host::builtin::automations() {
+            if id == kotone_plugin_lol::ID {
+                host.embed_automations(&id, files).unwrap();
+            }
+        }
         let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
         let rig = Self {
             home,
@@ -171,7 +186,7 @@ impl Rig {
         rig
     }
 
-    /// 插件带的自动化交给自动化库（外壳的 `refresh_bundles`）：hello 的（宿主里的）+ 英雄联盟的（旧插件表里的，有“出装提醒”）
+    /// 插件带的自动化交给自动化库（外壳的 `refresh_bundles`）：hello 的 + 英雄联盟的（有“出装提醒”；8d-2b 起都在宿主里）
     /// +（`many` 时）11 个参数的替身。
     fn sync(&self) {
         let settings = self.shell.repo.snapshot();
@@ -182,12 +197,7 @@ impl Rig {
             &events,
             &kotone_core::permissions::Table::default(),
         );
-        let mut builtin = crate::automation::bundled::builtin_bundles(
-            crate::plugins::plugins::registry(),
-            &settings,
-            &crate::foundation::bus::event_catalog(&settings),
-        );
-        let lol: &mut PluginBundle = builtin.iter_mut().find(|b| b.plugin == "lol").unwrap();
+        let lol: &mut PluginBundle = bundles.iter_mut().find(|b| b.plugin == "lol").unwrap();
         // 第 4 步 8b-2：卡片那五条推送也成了自带的自动化（ADR 068“推送怎么拆”），八条变十三条；8b-3：四条一键喊话也是，十七条
         assert_eq!(
             lol.automations.len(),
@@ -213,7 +223,6 @@ impl Rig {
                 kotone_script::bundled::parse("lol", "many", &many_params_file(), false).unwrap(),
             );
         }
-        bundles.extend(builtin);
         self.library.set_bundles(bundles).unwrap();
     }
 
@@ -345,6 +354,12 @@ fn pushes_too_often_end_to_end_with_plugins_and_automations() {
     assert_eq!(scope["page"], "自动化 → 英雄联盟 → 出装提醒");
     let tone = found.fields.iter().find(|f| f["key"] == TONE).unwrap();
     assert_eq!(tone["page"], "插件 → 你好 → 设置");
+    // 真的英雄联盟的那一项（8d-2b 起）
+    let watch = ops::search(&registry, &settings, "三选一 看画面", None, false);
+    let watch = watch.fields.iter().find(|f| f["key"] == WATCH).unwrap();
+    assert_eq!(watch["value"], true);
+    assert_eq!(watch["settable"], true);
+    assert_eq!(watch["page"], "插件 → 英雄联盟 → 设置");
     assert_eq!(
         ops::search(&registry, &settings, "", Some("automation.lol"), false).total,
         13,
@@ -510,6 +525,7 @@ fn the_catalog_follows_plugins_and_instances() {
     let rig = Rig::new();
     let with = rig.catalog();
     assert!(with.get(TONE).is_some());
+    assert!(with.get(WATCH).is_some());
     assert!(with.get("automation.hello.greet-aloud.how").is_some());
     // 存了插件的设置：只有 plugin.hello.tone 算改过
     config_cmd::save_plugin_settings(
@@ -527,6 +543,7 @@ fn the_catalog_follows_plugins_and_instances() {
     assert!(after.get(TONE).is_none());
     assert!(after.get("automation.hello.greet-aloud.how").is_none());
     assert!(after.get(SCOPE).is_some(), "别的插件的还在");
+    assert!(after.get(WATCH).is_some(), "别的插件的还在");
     rig.shutdown();
 }
 

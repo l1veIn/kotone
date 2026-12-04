@@ -407,12 +407,12 @@ mod tests {
         drop(held);
     }
 
-    /// 对拍（8d-1）：旧的 `kotone-mcp` 客户端和这里的客户端各连一个同样的测试服务器（rmcp 的服务端，回复走 SSE，和 OP.GG
-    /// 一样），同样的几次调用：握手报的自己、请求头、请求数、每次的结果和出错的种类都一样。8d-2b 删 kotone-mcp 时这条一起删
-    /// （新的客户端那时已经是唯一的一份，`stats::tests` 的 OP.GG 测试照旧锁住行为）。
+    /// 一个真的 rmcp 服务器（回复走 SSE，和 OP.GG 一样）上的几次调用：结果、出错的种类、握手报的自己、一个会话。以前（8d-1）
+    /// 这条是对拍——旧的 `kotone-mcp` 客户端和这里的各连一个同样的服务器、结果一样；第 4 步 8d-2b 插件不再依赖本体的 crate，旧的
+    /// 那一边没了，改成这里的客户端单独对着 8d-1 对拍时两边一致的结果（测试服务器照抄到了 `stats/test_server.rs`）。
     #[tokio::test]
-    async fn same_as_the_old_client() {
-        use kotone_mcp::testing::{handler, text_reply, TestServer};
+    async fn calls_against_a_real_server() {
+        use crate::stats::test_server::{handler, text_reply, TestServer};
         use serde_json::json;
 
         async fn server() -> TestServer {
@@ -435,25 +435,6 @@ mod tests {
             )
             .await
         }
-        /// 旧的错误换成这里的（种类和内容）。
-        fn old_error(e: kotone_mcp::McpError) -> McpError {
-            use kotone_mcp::McpError as O;
-            match e {
-                O::Config(m) | O::Spawn(m) => McpError::Config(m),
-                O::Connect(m) => McpError::Connect(m),
-                O::Http(s) => McpError::Http(s),
-                O::Timeout { stage, after } => McpError::Timeout {
-                    stage: match stage {
-                        kotone_mcp::Stage::Startup => Stage::Startup,
-                        kotone_mcp::Stage::Request => Stage::Request,
-                    },
-                    after,
-                },
-                O::Closed => McpError::Closed,
-                O::Server { code, message } => McpError::Server { code, message },
-                O::Protocol(m) => McpError::Protocol(m),
-            }
-        }
         let calls = [
             json!({"champion": "IRELIA", "client_app": "kotone/0.2.0"}),
             json!({"champion": "NOPE"}),
@@ -465,22 +446,6 @@ mod tests {
             json!({"champion": "AHRI"}),
         ];
         let timeout = Duration::from_millis(400);
-
-        let old_server = server().await;
-        let old_config = kotone_mcp::ServerConfig::http(old_server.url())
-            .client("kotone", "0.2.0")
-            .startup_timeout(Duration::from_secs(15))
-            .tool_timeout(timeout);
-        let old = kotone_mcp::McpClient::connect(&old_config).await.unwrap();
-        let mut old_results = Vec::new();
-        for args in &calls {
-            old_results.push(
-                old.call_tool("lol_get_champion_analysis", args.clone())
-                    .await
-                    .map(|r| (r.text(), r.is_error))
-                    .map_err(old_error),
-            );
-        }
 
         let new_server = server().await;
         let config = ServerConfig::http(new_server.url())
@@ -497,8 +462,16 @@ mod tests {
             );
         }
 
-        assert_eq!(new_results, old_results);
         assert_eq!(new_results[0], Ok(("class IRELIA {}".to_string(), false)));
+        assert_eq!(new_results[1], Ok(("no such champion".to_string(), true)));
+        assert_eq!(
+            new_results[2],
+            Err(McpError::Server {
+                code: -32602,
+                message: "bad".to_string()
+            })
+        );
+        assert_eq!(new_results[3], Ok((String::new(), false)));
         assert!(matches!(
             new_results[6],
             Err(McpError::Timeout {
@@ -506,51 +479,41 @@ mod tests {
                 ..
             })
         ));
-        assert_eq!(new.server_info().name, old.server_info().name);
-        assert_eq!(
-            new.server_info().protocol_version,
-            old.server_info().protocol_version
-        );
-        assert!(new.is_connected() && old.is_connected());
+        assert_eq!(new_results[7], Ok(("class AHRI {}".to_string(), false)));
+        assert_eq!(new.server_info().name, "kotone-test-server");
+        assert!(new.is_connected());
 
-        let (a, b) = (old_server.log(), new_server.log());
-        assert_eq!(b.initializes, a.initializes);
-        assert_eq!(b.initialize, a.initialize, "握手报的自己一样");
-        assert_eq!(b.user_agent, a.user_agent);
-        assert_eq!(b.custom_headers, a.custom_headers);
-        assert_eq!(b.calls, a.calls);
+        let b = new_server.log();
+        assert_eq!(b.initializes, 1, "一个会话");
         assert_eq!(
-            (b.posts, b.posts_with_session, b.gets, b.deletes),
-            (a.posts, a.posts_with_session, a.gets, a.deletes)
+            b.initialize.as_ref().unwrap()["clientInfo"]["name"],
+            "kotone"
         );
+        assert_eq!(
+            b.initialize.as_ref().unwrap()["clientInfo"]["version"],
+            "0.2.0"
+        );
+        assert_eq!(b.calls[0].1["champion"], "IRELIA");
 
-        // 服务器没了：两边都出错，而且都是要重新连的那种（具体是“连不上”还是“超时”看连接池里那条连接还在不在，Windows 上
-        // 连一个没人听的端口要重试约 2 秒，会撞上这里 0.4 秒的超时，两边都可能，不比种类）
-        drop(old_server);
+        // 服务器没了：出错，而且是要重新连的那种（具体是“连不上”还是“超时”看连接池里那条连接还在不在，Windows 上
+        // 连一个没人听的端口要重试约 2 秒，会撞上这里 0.4 秒的超时，都可能，不比种类）
         drop(new_server);
-        let old_gone = old
+        let gone = new
             .call_tool("lol_get_champion_analysis", json!({"champion": "ZED"}))
             .await
             .map(|r| r.text())
-            .map_err(old_error);
-        let new_gone = new
-            .call_tool("lol_get_champion_analysis", json!({"champion": "ZED"}))
-            .await
-            .map(|r| r.text());
-        let (new_gone, old_gone) = (new_gone.unwrap_err(), old_gone.unwrap_err());
-        for gone in [&new_gone, &old_gone] {
-            assert!(
-                matches!(
-                    gone,
-                    McpError::Connect(_) | McpError::Timeout { .. } | McpError::Closed
-                ),
-                "{new_gone:?} / {old_gone:?}"
-            );
-            assert!(super::super::opgg::should_reconnect(gone));
-            // 玩家看到的说法：连不上 OP.GG，不带地址的路径（最多只有协议、主机和端口）
-            let said = super::super::opgg::describe(gone);
-            assert!(said.starts_with("连不上 OP.GG"), "{said}");
-            assert!(!said.contains("/mcp"), "{said}");
-        }
+            .unwrap_err();
+        assert!(
+            matches!(
+                gone,
+                McpError::Connect(_) | McpError::Timeout { .. } | McpError::Closed
+            ),
+            "{gone:?}"
+        );
+        assert!(super::super::opgg::should_reconnect(&gone));
+        // 玩家看到的说法：连不上 OP.GG，不带地址的路径（最多只有协议、主机和端口）
+        let said = super::super::opgg::describe(&gone);
+        assert!(said.starts_with("连不上 OP.GG"), "{said}");
+        assert!(!said.contains("/mcp"), "{said}");
     }
 }

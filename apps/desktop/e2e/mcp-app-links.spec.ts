@@ -7,7 +7,8 @@
 import { expect, test, type Frame, type Page } from "@playwright/test";
 import { openPlugin } from "./nav";
 
-const HOME = "ui://kotone/lol/home";
+// 第 4 步 8d-2b 起英雄联盟走插件桥：主页是 0.2 清单里的
+const HOME = "ui://lol/home";
 const LINK = "https://op.gg/zh-cn/lol/champions/yasuo/build";
 
 /** 浏览器预览的 openExternal 是 window.open：记下来，不真的开。 */

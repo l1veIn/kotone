@@ -174,7 +174,14 @@ pub fn run() {
                     let (interpreter_changed, interpreter_notes) =
                         plugins::interpreter::upgrade(settings);
                     // 英雄联盟对局中的六个推送开关（第 4 步 8b-1 删了推送，成了自带的自动化）去掉，关过的记一笔
-                    let (lol_changed, lol_notes) = plugins::lol::upgrade(settings);
+                    let (lol_changed, mut lol_notes) = plugins::lol::upgrade(settings);
+                    // 英雄联盟搬上插件桥（第 4 步 8d-2b，ADR 068）：旧插件表存的设置（第 0 版）换成清单第 1 版、偏好写进插件的
+                    // 数据目录；旧数据目录里的卡片快照、统计缓存带过去。排在上一步后面（关过三选一的 watchAugments 先搬成关）
+                    let (lol_bridge_changed, lol_bridge_notes) = plugins::lol::upgrade_to_bridge(
+                        settings,
+                        &kotone_core::settings::kotone_dir(),
+                    );
+                    lol_notes.extend(lol_bridge_notes);
                     let changed = secrets_moved
                         | voice_changed
                         | !retired.is_empty()
@@ -184,7 +191,8 @@ pub fn run() {
                         | genshin_changed
                         | cs2_changed
                         | interpreter_changed
-                        | lol_changed;
+                        | lol_changed
+                        | lol_bridge_changed;
                     let mut notes = retired;
                     notes.extend(voice_input_notes);
                     notes.extend(game_voice_notes);
@@ -277,16 +285,14 @@ pub fn run() {
                 kotone_core::input_lock::InputLock::new(),
                 settings.clone(),
             );
-            // 前台是插件登记的窗口时交给插件的发法（ADR 041 D3：英雄联盟客户端，选英雄、房间里不按键）
-            let providers = crate::foundation::game_chat::providers(app.handle());
             // 方法登记（ADR 061 第 4 期）：三个入口共用那一份；插件桥新宿主里的方法每次挑时现取，挑中工具方法就回调
-            // 插件（ADR 065 第 3 期）
+            // 插件（ADR 065 第 3 期）。前台是插件登记的窗口时交给插件（ADR 041 D3：英雄联盟客户端，选英雄、房间里不按键）：
+            // 第 4 步 8d-2b 起是英雄联盟经桥登记的窗口方法（8c），以前老插件表的发法（`with_providers`）删了
             let game_chat = Arc::new(
                 game_chat
                     .with_methods(foundation::output::methods::table().clone())
                     .with_live_methods(foundation::output::methods::live)
                     .with_method_callback(Arc::new(plugins::host::EntryCallback::global()))
-                    .with_providers(providers)
                     // 发出去了：「设置 → 声音」的发送音效（ADR 070 第 2 期：谁发的都响）
                     .with_on_sent({
                         let app = app.handle().clone();

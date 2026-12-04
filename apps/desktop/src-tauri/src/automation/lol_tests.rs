@@ -1,7 +1,7 @@
 //! 第 4 步 8b-1（ADR 068“推送怎么拆”，英雄联盟第 2 小期的前一半）的验收（Rust 这一半）：英雄联盟对局中的六条推送（关键等级、
 //! 出成装了、技能转好了、资源快刷了、对面阵亡、你阵亡时）删了，成了插件报的事件（8a）和它自带的六条自动化
-//! （`plugins/lol/automations/*.luau`）。英雄联盟还在旧插件表里（8d 才上插件桥）：这里照启动时那样从旧插件表读它带的自动化
-//! （[`super::bundled::builtin_bundles`]）、记成实例；事件是 8b-1 冻结的那一份（`plugins/lol/tests/fixtures/068-events-8b.json`，
+//! （`plugins/lol/automations/*.luau`）。这里照启动时那样读它带的自动化、记成实例（8d-2b 以前英雄联盟在旧插件表里，从旧插件表读
+//! `builtin_bundles`；8d-2b 搬上插件桥，从插件桥的宿主读，[`super::bundled::tests::builtin_bundles_for`]）；事件是 8b-1 冻结的那一份（`plugins/lol/tests/fixtures/068-events-8b.json`，
 //! 插件的 `before_068.rs` 用 8a 冻结推送时的同一批输入生成、插件的测试锁着它不变）；真的脚本引擎跑真的程序；一行字、她说的话、
 //! 弹幕、卡片是假的（只记下来），时钟是假的（`wait` 拨表）。
 //!
@@ -27,7 +27,7 @@
 //! 四张大卡片只带 `{kind, key}`（页面用 `lol.card` 取数据，数据和以前一样由插件的测试查），三选一的卡片数据照以前的。
 //!
 //! 8b-2 审查后：四张大卡片的数据还带卡片的一行字（`summary`：页面取不到时显示它）、选英雄和今日胜负带 `rev`（每次原地更新数据都
-//! 不一样，宿主才再推给页面）；选英雄没有卡片数据（`hasCard` false）时不放卡片、不告诉她；“打完一局夸一句”照同一张表自己挑卡片上
+//! 不一样，宿主才再推给页面）；选英雄没有卡片数据（`hasCard` false）时不放卡片、不告诉她；“英雄联盟这局打得特别好或特别差时她说几句”照同一张表自己挑卡片上
 //! 那句，不等这局总结先跑（[`game_end_cheer_names_the_summary_cards_line_whatever_runs_first`]）。
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -65,7 +65,7 @@ const CHAMP_SELECT: &str = "champ-select";
 const AUGMENT: &str = "augment-pick";
 /// 卡片那五条（第 8b-2 期；以前推送的 id = 现在自动化的文件名）。
 const FIVE: [&str; 5] = [OPENING, SUMMARY, TODAY, CHAMP_SELECT, AUGMENT];
-/// 打完一局夸一句（插件带的，叫她）。
+/// “英雄联盟这局打得特别好或特别差时她说几句”（插件带的，叫她）。
 const CHEER: &str = "game-end-cheer";
 /// 你阵亡时那张卡片的页面（8b 起的地址；旧的“对面的装备”页面接住，8d 换成插件的 MCP App）。
 const DEATH_CARD: &str = "ui://lol/cards/enemy-build";
@@ -115,28 +115,23 @@ fn instance(name: &str) -> String {
 
 /// 权限表里英雄联盟那一行：Kotone 自己带的（第二档默认开），工具是插件的。
 fn table() -> Table {
-    let lol = crate::plugins::plugins::registry()
-        .iter()
-        .find(|p| p.manifest().id == LOL)
-        .unwrap();
+    let lol = kotone_plugin::Manifest::from_toml(kotone_plugin_lol::MANIFEST).unwrap();
     let mut table = Table::default();
     table.plugin_automations.insert(
         LOL.into(),
         PluginAutomations {
-            name: lol.manifest().name.clone(),
+            name: lol.name.clone(),
             builtin: true,
-            declared_tools: lol.tools().into_iter().map(|t| t.name).collect(),
+            declared_tools: super::bundled::declared_tools(&lol),
             ..PluginAutomations::default()
         },
     );
     table
 }
 
-/// 照启动时那样：旧插件表里英雄联盟带的自动化记成实例，回其中的一条。
+/// 照启动时那样：英雄联盟带的自动化记成实例（8d-2b 起从插件桥的宿主读），回其中的一条。
 fn synced(library: &AutomationLibrary, settings: &Settings, name: &str) -> Automation {
-    let events = crate::foundation::bus::event_catalog(settings);
-    let bundles =
-        super::bundled::builtin_bundles(crate::plugins::plugins::registry(), settings, &events);
+    let bundles = super::bundled::tests::builtin_bundles_for(settings, &table());
     library.set_bundles(bundles).unwrap();
     library.get(&instance(name)).expect("记成了实例")
 }
@@ -524,17 +519,13 @@ fn the_six_in_game_automations_are_bundled_and_on_by_default() {
         assert_eq!(listed["instance"]["enabled"], true, "{name} 默认开");
         assert!(listed["instance"].get("blocked").is_none(), "{listed}");
     }
-    let lol = crate::plugins::plugins::registry()
-        .iter()
-        .find(|p| p.manifest().id == LOL)
-        .unwrap();
-    for name in SIX.into_iter().chain(FIVE) {
-        assert!(
-            lol.manifest().push_spec(name).is_none(),
-            "{name} 的推送删了"
-        );
-    }
-    assert!(lol.manifest().pushes.is_empty(), "8b-2 起推送都删了");
+    // 以前的推送一条不剩：8d-2b 起是 0.2 清单，没有推送这一节（以前查旧清单的 `pushes`）；插件给宿主的设置说明里也没有推送开关
+    let lol = kotone_plugin::Manifest::from_toml(kotone_plugin_lol::MANIFEST).unwrap();
+    assert!(
+        !kotone_plugin_lol::MANIFEST.contains("[[pushes]]"),
+        "8b-2 起推送都删了"
+    );
+    assert_eq!(lol.id, LOL);
     // 8b-3：加上四条一键喊话（`lol_shout_tests`）
     assert_eq!(
         kotone_plugin_lol::AUTOMATIONS.len(),
@@ -1112,7 +1103,7 @@ fn nothing_when_the_automation_or_the_plugin_is_off() {
 fn the_real_rules_let_them_speak_and_none_binds_the_game_window() {
     let rig = rig();
     // 照启动时那样给权限表记英雄联盟那一行（Kotone 自己带的、它的工具）：程序里调工具（“资源刷新提醒”看一眼 lol.match）照存着的表判
-    super::bundled::note_builtin_rows(crate::plugins::plugins::registry());
+    // （8d-2b 起读插件桥宿主里的插件时记，`rig()` 里读过了）
     for name in SIX.into_iter().chain(FIVE) {
         let auto = rig.auto(name);
         let caller = Caller::automation(auto.id.clone(), Author::Plugin { id: LOL.into() });
@@ -1214,7 +1205,8 @@ fn old_automations_on_level_and_item_get_a_note_with_the_old_range() {
 
     // 照那一笔改（8b-1 审查：玩家自己写的自动化的程序只拿得到声明过的参数，`library::event_args`）：从那一笔里读出要加的参数和
     // 那一句，存成玩家改过的样子，再照真的路子拿 args（和 `run_on_event` 同一个函数）跑冻结的真事件——照以前的范围放行、挡住
-    let catalog = crate::foundation::bus::event_catalog(&Settings::default());
+    let catalog =
+        super::bundled::tests::events(super::bundled::tests::builtin_host(), &Settings::default());
     let follow = |id: &str, note: &str, widened: &kotone_plugin_lol::Widened| -> Automation {
         let part = note
             .split("；")
@@ -1822,7 +1814,7 @@ fn champ_select_without_card_data_puts_out_nothing() {
     assert_eq!(checked, 6);
 }
 
-/// 8b-2 审查后：“打完一局夸一句”和“这局总结”同一件事触发、谁先跑不一定。夸一句照同一张表、同一条规矩自己挑卡片上那句写进
+/// 8b-2 审查后：“英雄联盟这局打得特别好或特别差时她说几句”和“这局总结”同一件事触发、谁先跑不一定。夸一句照同一张表、同一条规矩自己挑卡片上那句写进
 /// 交给她的话里，不靠卡片先放出来：两种先后跑出来一样，她拿到的那句就是这局总结卡片上引的那句。只在特别好（赢了、伤害第一）或
 /// 特别差（今天三连败）的局叫她。
 #[test]

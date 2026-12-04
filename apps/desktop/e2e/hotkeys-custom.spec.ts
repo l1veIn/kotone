@@ -183,6 +183,23 @@ test("a tool hotkey left from before 0.2.0 can only be removed; one that asks ca
   for (const error of refused) expect(error).toContain("热键只能叫她或者运行一条自动化");
 });
 
+// 8d-2b 审查：0.2.0 以前直接绑在英雄联盟一键喊话 lol.shout 上的热键（带 side / channel）：英雄联盟搬上插件桥以后清单不给自动化，
+// 以前绑的照旧能按——热键页不写原因（不说“没有 lol.shout 这个工具”），登记在键上；照旧只能删
+test("a hotkey bound straight to lol.shout before 0.2.0 still works", async ({ page }) => {
+  await page.goto("/#/settings?onboarding=never");
+  await putBinding(page, {
+    key: "Ctrl+F8", tool: "lol.shout", args: { what: "records", side: "ally", channel: "all" }, id: "shout", when: "game:lol",
+  });
+  await openSettingsTab(page, "hotkeys");
+  const row = page.getByTestId("hotkeys-row-custom.shout");
+  await expect(row).toContainText("调用 lol.shout");
+  await expect(page.getByTestId("hotkeys-blocked-custom.shout")).toHaveCount(0);
+  await expect(row).not.toContainText("没有 lol.shout");
+  await expect(row).not.toContainText("找不到工具");
+  await expect(page.getByTestId("hotkeys-edit-custom.shout")).toHaveCount(0);
+  expect((await entry(page, "shout"))?.args).toEqual({ what: "records", side: "ally", channel: "all" });
+});
+
 test("the stop hotkey and Esc are marked fixed", async ({ page }) => {
   await open(page);
   await expect(page.getByTestId("hotkeys-fixed-kotone.stop")).toHaveText("固定");

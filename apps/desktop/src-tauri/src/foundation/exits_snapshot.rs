@@ -29,6 +29,8 @@
 //! 第 4 步 6c：删了 `interpreter.show`，她的一对“耳朵”工具并成地基的 `hearing.listen_app`（[`as_before_068_6c`]）。
 //! 第 4 步 7a：CS2 搬上插件桥，只给页面的两个不再列给外部 Agent 和程序，`cs2.state` 没有结果页面了；7b 补回，地址换成插件的
 //! “这一局”卡片（[`as_before_068_7a`]）。
+//! 第 4 步 8d-2b：英雄联盟搬上插件桥，只给页面的不再列给外部 Agent 和程序，结果页面换成插件的卡片、对外不带
+//! （[`as_before_068_8d`]；`lol.shout` 程序里调不了的原因审查后改回以前的，不在还原层里）。
 //! 快照只在登记前生成过一次，不重新生成：出口以后再变，就在这里写明变了什么。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -353,10 +355,12 @@ fn catalog_description(tool: &str) -> String {
         .clone();
     // ADR 070 第 1 期 settings.get 的说明里不再列文字处理、识别记录（REWORDED_IN_070_1）同样还原
     // 第 4 步 4a automation.run 说明里的例子换成 music.player（REWORDED_IN_068_4A）同样还原
+    // 第 4 步 8d-2b 审查 ui.open 的说明不再说插件页面列在 resourceUri 里、例子换成新地址（REWORDED_IN_068_8D）同样还原
     for (t, now, was) in kotone_core::catalog::host::REWORDED_IN_069_4
         .iter()
         .chain(kotone_core::catalog::host::REWORDED_IN_070_1)
         .chain(kotone_core::catalog::host::REWORDED_IN_068_4A)
+        .chain(kotone_core::catalog::host::REWORDED_IN_068_8D)
     {
         if *t == tool {
             assert_eq!(text.matches(now).count(), 1, "{tool}：069 第 4 期那一句");
@@ -480,7 +484,8 @@ fn as_before_the_merge(mut current: Value, before: &Value) -> Value {
     );
     // ADR 059 第 3 期：权限页挪回「设置 → 权限」，ui.open 的说明跟着改（permissions 不再是角色页的分页）。还原回去以后要和
     // 登记前一样
-    let open = catalog.get("ui.open").unwrap().description.clone();
+    // （第 4 步 8d-2b 审查改的那一句先照 REWORDED_IN_068_8D 还原，[`catalog_description`]）
+    let open = catalog_description("ui.open");
     let now = "opens a settings page (models, connections, sound, permissions, tuning, appearance, system, browser; plugins opens the plugin list; permissions is Settings → Permissions, the one permission table); call, reply, usage open those tabs on her character page (Wake-up, Interaction, Usage).";
     let then = "opens a settings page (models, connections, sound, tuning, appearance, system, browser; plugins opens the plugin list); call, reply, permissions, usage open those tabs on her character page (Wake-up, Interaction, Permissions, Usage).";
     assert!(open.contains(now), "ui.open 的说明写着「设置 → 权限」");
@@ -1925,8 +1930,23 @@ fn as_before_069_3(mut current: Value, before: &Value) -> Value {
 /// 第 4 步 8a（ADR 068）有意的变化：英雄联盟多了只读工具 `lol.card`（四张大卡片的数据，按 key 取；审查后只给插件的页面——
 /// 和 `lol.history` 一样 `app_only`）。她的清单里没有（先查）；外部 Agent 的列表里和 `lol.history` 一样列出来、标
 /// `_meta.ui.visibility = ["app"]`、不可信、只读；程序里调了被拒“只给插件的页面用”。查是这个样子再拿掉。
+///
+/// 第 4 步 8d-2b：英雄联盟搬上插件桥，`lol.card` 照 0.2 清单只给页面，外部 Agent 的列表、程序里都没有了（[`as_before_068_8d`]
+/// 先查过）：这时这一层没有可还原的，查它确实哪个出口都没有。
 fn as_before_068_8a(mut current: Value) -> Value {
     const CARD: &str = "lol.card";
+    let listed = |exit: &str| {
+        current[exit]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == CARD)
+    };
+    if !listed("external") {
+        assert!(!listed("companion"));
+        assert!(current["automation"].get(CARD).is_none());
+        return current;
+    }
     assert!(
         current["companion"]
             .as_array()
@@ -1960,8 +1980,8 @@ fn as_before_068_8a(mut current: Value) -> Value {
 fn as_before_068_8b(mut current: Value) -> Value {
     const MATCH: &str = "lol.match";
     const ADDED: &str = "gameId（这局的编号，和局内事件的一样，没有时 0）、";
-    let now = crate::plugins::plugins::registry()
-        .iter()
+    // 8d-2b 起英雄联盟走插件桥（老表空了）：照它在老表里的样子找（`builtins`）
+    let now = crate::plugins::plugins::builtins()
         .flat_map(|p| p.tools())
         .find(|t| t.name == MATCH)
         .expect("英雄联盟有 lol.match")
@@ -2010,6 +2030,146 @@ fn as_before_068_8b3(mut current: Value) -> Value {
     current
 }
 
+/// 第 4 步 8d-2b（ADR 068）有意的变化：英雄联盟搬上插件桥（老表的样子照 0.2 清单合成，`plugins::host::builtin`）。她的清单、
+/// 外部 Agent 的列表里英雄联盟给她的工具名字、说明、参数、副作用、可不可信、给谁、位置都和以前一样。不同的几处，先查是这个样子，
+/// 再照快照放回去：
+/// - 只给页面的（0.2 清单 `visible_to = ["page"]`：`lol.game` / `lol.history` / `lol.champions` / `lol.source` /
+///   `lol.augment_ocr`，8a 加的 `lol.card`，新的 `lol.control_get` / `lol.control_set`）和谁都不给的 `lol.chat_send`（只给入口
+///   方法）：外部 Agent 的列表、程序里都没有了（和 CS2 7a、别的走插件桥的内置插件一样；以前老表把只给页面的列给工具服务、标
+///   `_meta.ui.visibility = ["app"]`，程序里调了被拒“只给插件的页面用”；页面照旧经外壳调它们）。
+/// - 外部 Agent 列的 `lol.scout` / `lol.player` / `lol.champion` / `lol.tier` 以前带 `_meta.ui.resourceUri = ui://kotone/lol/<页>`
+///   （外壳把英雄联盟的页面当 App 资源给外部宿主）：8d-2b 起她调工具的结果是插件的卡片 `ui://lol/cards/<页>`（清单
+///   `result_card`），插件桥的卡片对外不带（`builtin::without_cards_for_outside`，CS2 7b 审查定的）。**外部宿主（Claude 这类）
+///   不再显示英雄联盟的 App**（以前 `resources/list` 里有英雄联盟的页面，插件桥的页面、卡片不进去）：报告里记待玩家定。
+/// - `ui.open` 的说明（审查后）：不再说插件的页面列在每个工具的 `resourceUri` 里（外部宿主看不到英雄联盟的 App 了，维持现状、
+///   文档不再承诺），例子换成清单里的新地址：照 `kotone_core::catalog::host::REWORDED_IN_068_8D` 还原（[`catalog_description`]，
+///   kotone-cli 的 MCP 快照同样还原）。
+/// - `lol.shout` 没变：0.2 清单不给自动化（`visible_to` 没有 `automation`），但照旧留在热键和程序用的目录里
+///   （`plugins::host::builtin::KEPT_FOR_OLD_HOTKEYS`，以前绑的热键照旧能按），程序里照旧“会往游戏里打字或按键……”调不了
+///   （审查后改回来的；热键那几格在权限快照里，一格没变）。
+fn as_before_068_8d(mut current: Value, before: &Value) -> Value {
+    use kotone_plugin::manifest::Audience;
+    let manifest = kotone_plugin::Manifest::from_toml(kotone_plugin_lol::MANIFEST).unwrap();
+    let page_only: BTreeSet<String> = manifest
+        .tools
+        .iter()
+        .filter(|t| t.visible_to == [Audience::Page])
+        .map(|t| t.name.clone())
+        .collect();
+    assert_eq!(
+        page_only,
+        [
+            "lol.game",
+            "lol.history",
+            "lol.champions",
+            "lol.source",
+            "lol.augment_ocr",
+            "lol.card",
+            // 以前也只给页面，要“操作客户端”开着（默认关），快照里本来就没有
+            "lol.import",
+            "lol.control_get",
+            "lol.control_set"
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<BTreeSet<_>>()
+    );
+    let nobody: Vec<&str> = manifest
+        .tools
+        .iter()
+        .filter(|t| t.visible_to.is_empty())
+        .map(|t| t.name.as_str())
+        .collect();
+    assert_eq!(nobody, ["lol.chat_send"]);
+    let gone = |name: &str| page_only.contains(name) || nobody.contains(&name);
+    for exit in ["companion", "external"] {
+        for t in current[exit].as_array().unwrap() {
+            let name = t["name"].as_str().unwrap_or("");
+            assert!(!gone(name), "{name} 只给页面或谁都不给，{exit} 里不该有");
+        }
+    }
+    // 结果页面：以前的外壳页面 → 插件的结果卡片，对外不带
+    let external = current["external"].as_array_mut().unwrap();
+    for page in ["match", "player", "champion", "tier"] {
+        let tool = match page {
+            "match" => "lol.scout".to_string(),
+            other => format!("lol.{other}"),
+        };
+        let card = format!("ui://lol/cards/{page}");
+        assert_eq!(
+            manifest.tool(&tool).unwrap().result_card.as_deref(),
+            Some(card.as_str()),
+            "{tool}"
+        );
+        assert!(
+            crate::plugins::host::builtin::card_of(&card).is_some(),
+            "{card} 是插件的卡片"
+        );
+        let at = position(external, &tool);
+        assert_eq!(
+            external[at]["_meta"]["ui"],
+            json!({"visibility": ["model", "app"]}),
+            "{tool}：结果卡片对外不带"
+        );
+        external[at]["_meta"]["ui"]["resourceUri"] = json!(format!("ui://kotone/lol/{page}"));
+    }
+    // 只给页面的照快照放回以前的位置（`lol.player` 后面两个，`lol.shout` 后面三个）
+    let old_list = before["external"].as_array().unwrap();
+    for (after, names) in [
+        ("lol.player", &["lol.game", "lol.history"][..]),
+        (
+            "lol.shout",
+            &["lol.champions", "lol.source", "lol.augment_ocr"][..],
+        ),
+    ] {
+        let at = position(external, after) + 1;
+        for (offset, name) in names.iter().enumerate() {
+            let mut old = old_list[position(old_list, name)].clone();
+            assert_eq!(old["_meta"]["ui"]["visibility"], json!(["app"]), "{name}");
+            // 快照以后（058 第 3 期）外部 Agent 的每一项多了影响分级，后面 [`without_new_state`] 照副作用标记查了再拿掉
+            let effects: Vec<String> = old["sideEffects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e.as_str().unwrap().to_string())
+                .collect();
+            old["effect"] = json!(kotone_core::catalog::effect_of(&effects).as_str());
+            external.insert(at + offset, old);
+        }
+    }
+    let programs = current["automation"].as_object_mut().unwrap();
+    for name in page_only
+        .iter()
+        .map(String::as_str)
+        .chain(nobody.iter().copied())
+    {
+        assert!(!programs.contains_key(name), "{name} 程序里不该有");
+    }
+    for name in [
+        "lol.game",
+        "lol.history",
+        "lol.champions",
+        "lol.source",
+        "lol.augment_ocr",
+    ] {
+        let old = before["automation"][name].clone();
+        assert!(
+            old.to_string().contains("只给插件的页面用"),
+            "{name}：以前程序里也调不了"
+        );
+        programs.insert(name.to_string(), old);
+    }
+    // lol.shout 照旧在程序的目录里、照旧调不了，和以前一模一样（不还原，由后面整份比较查）
+    assert!(
+        programs["lol.shout"]
+            .to_string()
+            .contains("会往游戏里打字或按键"),
+        "{}",
+        programs["lol.shout"]
+    );
+    current
+}
+
 #[test]
 fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let settings = Settings::default();
@@ -2017,6 +2177,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
+    let current = as_before_068_8d(current, &before);
     let current = as_before_068_8a(as_before_068_8b(as_before_068_8b3(current)));
     let current = as_before_068_4a(
         as_before_068_6a(

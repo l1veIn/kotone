@@ -65,6 +65,9 @@ pub struct Builtin {
     /// 计数（ADR 075“按插件清单的 games 认”）都照它。新清单只有 `[activation] on_game` 写游戏，不是按游戏启动的（原神
     /// `always`，第 4 步 5a）在这里补上；按游戏启动的那几个游戏也算（合成时并进来）。
     pub games: &'static [&'static str],
+    /// 学过做法的开源项目（名字，地址）：插件信息里的“参考”（ADR 049 D7）。0.2 清单没有这一节，搬上桥以前老清单的
+    /// `[[references]]` 由插件 crate 给，外壳照列进合成的老清单（第 4 步 8d-2b 加的：英雄联盟的 LeagueAkari、aramhex）。
+    pub references: &'static [(&'static str, &'static str)],
 }
 
 /// 内置插件“带的自动化记成实例以后、给新实例绑默认键以前”要做的事：外壳、自动化库 → 不要绑新装默认键的实例
@@ -77,7 +80,7 @@ pub type AfterInstances =
 const AFTER_INSTANCES: &[AfterInstances] = &[
     // 语音输入：0.1 / rc 的说话键和另外四个键搬过来（ADR 072，第 4 步 2c）
     crate::plugins::voice_input::move_old_hotkeys,
-    // 英雄联盟（还在旧插件表里）：绑在以前四条一键喊话命令上的键改绑到同名的自带自动化（ADR 072，第 4 步 8b-3）
+    // 英雄联盟：绑在以前四条一键喊话命令上的键改绑到同名的自带自动化（ADR 072，第 4 步 8b-3；8d-2b 起英雄联盟走插件桥，照旧）
     crate::plugins::lol::move_shout_hotkeys,
 ];
 
@@ -106,6 +109,29 @@ fn cs2_server() -> PluginServer {
     )
 }
 
+/// 英雄联盟插件（[`BUILTINS`] 里的那一个，第 4 步 8d-2b）：数据开关（读客户端数据、用网上的统计、OP.GG、操作客户端、在客户端里
+/// 发聊天）照宿主现读（照 CS2：插件桥没有“数据开关变了”的通知）。宿主还没建好时（测试）照清单里每个开关的默认值（“操作客户端”
+/// 默认关）。
+fn lol_server() -> PluginServer {
+    let defaults = kotone_plugin_lol::plugin::default_switch();
+    kotone_plugin_lol::server_switched(Arc::new(move |source: &str| match super::host() {
+        Some(h) => h.source_enabled(kotone_plugin_lol::ID, source),
+        None => defaults(source),
+    }))
+}
+
+/// 带的自动化热键按下时 `chat()` 算“玩家自己的语音输入”的内置插件（ADR 070 第 2 期：前台是什么窗就往哪发、不受“允许自动化
+/// 输入”管，`automation::grants::speaks_as_player`）：只有语音输入。别的进程内的内置插件（第 4 步 8d-2b 搬上桥的英雄联盟一键喊话）
+/// 照“替你发”：绑前台的游戏窗口、要这个游戏允许自动化输入（和它在旧插件表里时一样，待玩家定）。
+pub const PLAYERS_VOICE: &[&str] = &[kotone_plugin_voice_input::ID];
+
+/// 0.2.0 以前能绑“调一个工具”热键、搬上插件桥以后清单不给自动化（`visible_to` 没有 `automation`）的工具：英雄联盟的一键喊话
+/// `lol.shout`（第 4 步 8d-2b 审查）。照旧留在热键和程序用的目录里（`plugins::automation_offers_for`）——以前绑的热键照旧能按
+/// （玩家自己按的，`Caller::hotkey()` 调得到，`plugins::audience_refusal`），权限照它那一行；程序里照旧调不了（它本来就过不了
+/// `program_callable`：往游戏里打字，测试锁着），也不会有新的（ADR 063：热键只剩叫她、运行自动化两种）。升级时这种热键照
+/// ADR 072“程序里调不了的工具……照旧留着能按，记一笔”（`hotkey_bind::program_kind` 判成 `Refused`）。别的自动化调它照旧拒。
+pub const KEPT_FOR_OLD_HOTKEYS: &[&str] = &[kotone_plugin_lol::tools::TOOL_SHOUT];
+
 /// 玩家在插件页关掉时先调清单 `[declares] cleanup`、再停的内置插件（第 4 步 7a 审查：CS2 搬上桥以前，老插件被关掉时删掉
 /// Kotone 写进游戏 cfg 目录的文件，搬上来以后照旧；只有 CS2，原神、游戏语音关掉时照旧只停）。
 const CLEANUP_WHEN_TURNED_OFF: &[&str] = &[kotone_plugin_cs2::ID];
@@ -114,6 +140,34 @@ const CLEANUP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// 现在的内置插件（按插件页的顺序）。
 pub const BUILTINS: &[Builtin] = &[
+    // 英雄联盟（ADR 035 / 043 / 068，第 4 步 8d-2b 从老插件表搬上来）：本机客户端和局内接口、战绩、统计，选人 / 加载 / 局内的
+    // lol.* 事件和自带的 17 条自动化（以前的推送、一键喊话）。排在最前面：插件页、她的清单里照旧是第一个
+    Builtin {
+        manifest: kotone_plugin_lol::MANIFEST,
+        server: lol_server,
+        // 和以前的 lol.* 逐格一样（插件给的表）：操作客户端（lol.client、一键导入）默认先问；一键喊话和 game_chat.send 一样打字；
+        // 下载本地识别模型以前没标（算只读），新清单写的是动本机（`downloads-model`，只给页面，玩家看到的不变）；新加的
+        // lol.chat_send（谁都不给，选人阶段经客户端发的方法）、lol.control_set（只给页面，改操作客户端的偏好）照实标
+        side_effects: kotone_plugin_lol::tools::SIDE_EFFECTS,
+        data_egress: &[],
+        // 以前给她、马上返回的那一套照旧（插件给的表：只给页面的、一键喊话的几行……不进主会话）
+        background_only: kotone_plugin_lol::tools::BACKGROUND_ONLY,
+        // 带玩家名、别人写的字的（以前老工具说明的 untrusted）
+        untrusted: kotone_plugin_lol::tools::UNTRUSTED_TOOLS,
+        // 以前的老清单 enabled_by_default = true
+        enabled_by_default: true,
+        // 以前的推送（开局战绩、这局总结、今天的状态、选英雄、三选一、局内提醒……）和四条一键喊话（第 4 步 8b）
+        automations: kotone_plugin_lol::AUTOMATIONS,
+        messages: kotone_plugin_lol::MESSAGES,
+        skills: kotone_plugin_lol::SKILLS,
+        // 以前的 MCP App 地址（`ui://kotone/lol/…`）→ 0.2 清单的页面、卡片；旧设置页落到首页
+        old_pages: kotone_plugin_lol::OLD_PAGES,
+        // 以前老工具说明的 needs（读客户端数据、用网上的统计、操作客户端）
+        needs: kotone_plugin_lol::tools::TOOL_NEEDS,
+        // 以前的老清单 games = ["lol"]（新清单 `activation = "always"`，不按游戏启动）
+        games: kotone_plugin_lol::GAMES,
+        references: kotone_plugin_lol::REFERENCES,
+    },
     // CS2（ADR 036 D9 / 047 第 3 期 / 068，第 4 步 7a 从老插件表搬上来）：收 CS2 官方游戏状态接口的数据，事件、状态表和自带的
     // 四条自动化（下包倒数、赛点、半场、比赛结束：以前的五个推送）。排在最前面：插件页、她的清单里照旧在 LoL 后面、游戏库前面
     Builtin {
@@ -147,6 +201,7 @@ pub const BUILTINS: &[Builtin] = &[
         ],
         // 以前的老清单 games = ["cs2"]
         games: kotone_plugin_cs2::GAMES,
+        references: &[],
     },
     Builtin {
         manifest: kotone_plugin_game_library::MANIFEST,
@@ -185,6 +240,7 @@ pub const BUILTINS: &[Builtin] = &[
         old_pages: &[],
         needs: &[],
         games: &[],
+        references: &[],
     },
     // 语音输入（ADR 070）：文字处理和识别记录（以前本体的 postprocess.* / history.*），自带“语音输入”那条自动化（第 2 期）
     Builtin {
@@ -231,6 +287,7 @@ pub const BUILTINS: &[Builtin] = &[
         old_pages: &[],
         needs: &[],
         games: &[],
+        references: &[],
     },
     // 游戏语音（ADR 020 / 068，第 4 步 3b 从老插件表搬上来）：虚拟麦克风 VB-CABLE、转发、入口 game_voice.say 的方法
     Builtin {
@@ -267,6 +324,7 @@ pub const BUILTINS: &[Builtin] = &[
         old_pages: kotone_plugin_game_voice::OLD_PAGES,
         needs: &[],
         games: &[],
+        references: &[],
     },
     // 网易云音乐（ADR 034 / 038 / 068，第 4 步 4a 从老插件表搬上来）：她的 music.player（以前叫 music）、音乐页的 music.*、
     // 登录过期的事件和自带的“登录过期提醒”
@@ -310,6 +368,7 @@ pub const BUILTINS: &[Builtin] = &[
         old_pages: kotone_plugin_music::OLD_PAGES,
         needs: &[],
         games: &[],
+        references: &[],
     },
     // 原神（ADR 047 第 3 期 / 068，第 4 步 5a 从老插件表搬上来）：驱动玩家装的 BetterGI，事件和自带的“BetterGI 任务进度”
     Builtin {
@@ -367,6 +426,7 @@ pub const BUILTINS: &[Builtin] = &[
         // 以前的老清单 games = ["genshin"]：插件信息“对应原神”、自动化页按原神分组、原神退出时复位它的状态表、ask() 按局计数
         // （5a 审查：搬上桥时丢了）
         games: kotone_plugin_genshin::GAMES,
+        references: &[],
     },
     // 同传（ADR 021 / 038 / 071，第 4 步 6a 从老插件表搬上来）：听某几个程序的声音、玩家的麦克风（每句发“听到一句”的事件）；
     // 6b：技能、MCP App 首页、自带的两条自动化（首页的“开始”跑它们）；6c 删了旧的显示一句的工具、推送“这局的同传”和外壳替它做
@@ -418,6 +478,7 @@ pub const BUILTINS: &[Builtin] = &[
         old_pages: kotone_plugin_interpreter::OLD_PAGES,
         needs: &[],
         games: &[],
+        references: &[],
     },
 ];
 
@@ -547,6 +608,11 @@ impl Audiences {
     pub fn sees(&self, tool: &str, audience: Audience) -> bool {
         self.0.get(tool).map_or(true, |a| a.contains(&audience))
     }
+
+    /// 热键和程序用的目录收不收 `tool`：给自动化的，加上 [`KEPT_FOR_OLD_HOTKEYS`]。
+    pub fn in_program_catalog(&self, tool: &str) -> bool {
+        self.sees(tool, Audience::Automation) || KEPT_FOR_OLD_HOTKEYS.contains(&tool)
+    }
 }
 
 /// 现在的内置插件的 [`Audiences`]。
@@ -662,6 +728,20 @@ pub fn moved_page(uri: &str) -> Option<&'static str> {
         .map(|(_, new)| *new)
 }
 
+/// 走插件桥的内置插件的设置（`ui://kotone/<插件 id>/settings`：App 里“去设置”的链接，也是搬上桥以前的设置页地址）：清单里有
+/// `[settings]` 或数据开关的（插件页上有“设置”）回插件 id；别的 None。她 `ui.open` 它、热键打开它时打开插件页的设置（第 4 步
+/// 8d-2b 审查：英雄联盟的旧设置页以前落到首页）。
+pub fn settings_page_of(uri: &str) -> Option<String> {
+    let id = uri
+        .strip_prefix("ui://kotone/")?
+        .strip_suffix("/settings")?;
+    BUILTINS.iter().find_map(|b| {
+        let manifest = parse(b);
+        (manifest.id == id && (manifest.settings.is_some() || !manifest.sources.is_empty()))
+            .then_some(manifest.id)
+    })
+}
+
 /// 走插件桥的内置插件清单里的一个页面（`[[pages]]`，不算卡片）：（插件 id，页面标题）；不是时 None。
 pub fn page_of(uri: &str) -> Option<(String, String)> {
     BUILTINS.iter().find_map(|b| {
@@ -736,6 +816,8 @@ impl BridgePlugin {
                 "body": n.body,
                 "links": n.links,
             })).collect::<Vec<_>>(),
+            // 参考（ADR 049 D7）：插件信息里列出来（0.2 清单没有这一节，[`Builtin::references`]）
+            "references": builtin.references.iter().map(|(name, url)| json!({"name": name, "url": url})).collect::<Vec<_>>(),
             // 页面都是插件自己的 MCP App（`describe` 的 `pages`），老表里不列（外壳里的页面第 4 步 7b 删完了：最后是 CS2 的）
             "pages": [],
         }))
@@ -1353,6 +1435,8 @@ mod tests {
         // 语音输入（ADR 070 第 1 期）：以前是本体的文字处理、识别记录（一直都在），迁过来也开着；游戏语音（第 4 步 3b）老清单是
         // 关，迁过来也关；网易云音乐（第 4 步 4a）老清单是开，迁过来也开；原神（第 4 步 5a）老清单是关，迁过来也关
         let expected: &[(&str, bool)] = &[
+            // 英雄联盟（第 4 步 8d-2b）老清单是开（`enabled_by_default = true`），迁过来也开；排在最前面（插件页照旧第一个）
+            ("lol", true),
             // CS2（第 4 步 7a）老清单是开（ADR 036 D9：缺省就收），迁过来也开；排在最前面（插件页照旧在 LoL 后面、游戏库前面）
             ("cs2", true),
             ("game-library", true),
@@ -1383,7 +1467,7 @@ mod tests {
                 "{id}"
             );
             assert_eq!(enabled_by_default(id), Some(builtin.enabled_by_default));
-            // 迁过来的（老表里有同名的）：和老清单一样
+            // 迁过来的（老表里有同名的）：和老清单一样（8d-2b 起老表空了，英雄联盟的老清单照上面 expected 里写的）
             if let Some(old) = crate::plugins::plugins::registry()
                 .iter()
                 .find(|p| p.manifest().id == *id)
@@ -1423,11 +1507,12 @@ mod tests {
                 .collect()
         };
         // 网易云音乐（第 4 步 4a）默认开：以前清单 [agent] 的那条规矩成了它的技能；同传（第 4 步 6b）默认开，同样；CS2（第 4 步
-        // 7a）默认开，同样
+        // 7a）默认开，同样；英雄联盟（第 4 步 8d-2b）默认开，同样（以前清单 [agent] 的概览和规矩，8d-2a 写成了技能）
         let it = |id: &str| (id.to_string(), id.to_string());
         assert_eq!(
             names(&settings),
             [
+                it("lol"),
                 it("cs2"),
                 it("game-library"),
                 it("voice-input"),
@@ -1435,6 +1520,9 @@ mod tests {
                 it("interpreter")
             ]
         );
+        // 英雄联盟关了就没有它的技能
+        settings.plugins.entry("lol".into()).or_default().enabled = Some(false);
+        assert_eq!(names(&settings)[0], it("cs2"));
         // CS2 关了就没有它的技能（下面照以前一个个关）
         settings.plugins.entry("cs2".into()).or_default().enabled = Some(false);
         assert_eq!(
@@ -1547,7 +1635,25 @@ mod tests {
             Some(("music".to_string(), "网易云音乐".to_string()))
         );
         assert_eq!(page_of("ui://music/mini"), None);
-        assert!(find("lol").is_none());
+        // 英雄联盟（第 4 步 8d-2b）也搬上了插件桥（以前这里断言它还不在）：首页、旧地址（旧的设置页落到主页）
+        let lol = describe(find("lol").unwrap());
+        assert_eq!(lol["oldPages"]["ui://kotone/lol/home"], "ui://lol/home");
+        // 旧的设置页不改地址（8d-2b 审查）：宿主认得它，打开插件页的设置
+        assert_eq!(lol["oldPages"].get("ui://kotone/lol/settings"), None);
+        assert_eq!(
+            settings_page_of("ui://kotone/lol/settings").as_deref(),
+            Some("lol")
+        );
+        assert_eq!(settings_page_of("ui://kotone/nope/settings"), None);
+        assert_eq!(settings_page_of("ui://kotone/lol/home"), None);
+        assert_eq!(
+            lol["oldPages"]["ui://kotone/lol/champ-select"],
+            "ui://lol/cards/champ-select"
+        );
+        assert_eq!(
+            page_of("ui://lol/home"),
+            Some(("lol".to_string(), "主页".to_string()))
+        );
     }
 
     /// 控制台通道的开关搬进了游戏库（ADR 069 第 4 期）：游戏库往 autoexec.cfg 写的那一行，发聊天时地基照旧认得（同一个格式，

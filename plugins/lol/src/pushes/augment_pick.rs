@@ -1509,11 +1509,7 @@ pub(crate) mod tests {
         assert_eq!(data["seq"], 3);
         let offered = offer_data("augment:7:2", 7, "offered", &card, None, Some(1));
         assert!(!offered.contains_key("previousBest") && !offered.contains_key("previousWeak"));
-        let spec = crate::manifest()
-            .events
-            .iter()
-            .find(|e| e.kind == "lol.augment_offer")
-            .expect("lol.augment_offer 登记了");
+        let spec = crate::event_spec("lol.augment_offer").expect("lol.augment_offer 登记了");
         for field in data.keys() {
             assert!(spec.data.contains_key(field), "data.{field} 没登记");
         }

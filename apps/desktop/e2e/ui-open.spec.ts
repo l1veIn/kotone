@@ -90,26 +90,26 @@ test("on another page ui.open does not switch pages: the page waits in the right
 
 test("on the chat page with the sidebar free ui.open shows the page; the same plugin stacks; another plugin's page waits instead of replacing it", async ({ page }) => {
   await open(page);
-  // 右侧栏停在“卡片”：直接显示
+  // 右侧栏停在“卡片”：直接显示（她给的旧地址：第 4 步 8d-2b 起英雄联盟走插件桥，照插件的 OLD_PAGES 改成现在的）
   expect(await uiOpen(page, { uri: "ui://kotone/lol/tier", params: { mode: "rift", lane: "中" }, plugin: "lol" })).toBe("shown");
   const sidebar = page.getByTestId("right-sidebar");
   const stack = page.getByTestId("sidebar-plugin-page");
   await expect(sidebar).toHaveAttribute("data-tab", "page");
-  await expect(stack).toHaveAttribute("data-uri", "ui://kotone/lol/tier");
+  await expect(stack).toHaveAttribute("data-uri", "ui://lol/tier");
   // 同一个页面再开：只算一次（不重新叠、不重新挂）
   expect(await uiOpen(page, { uri: "ui://kotone/lol/tier", params: { mode: "rift", lane: "中" }, plugin: "lol" })).toBe("shown");
   await expect(stack).toHaveAttribute("data-depth", "1");
   // 显示的就是英雄联盟：它的另一页往上叠，“返回”回到刚才在看的强度榜
   expect(await uiOpen(page, { uri: "ui://kotone/lol/champion", params: { champion: "亚索", mode: "rift" }, plugin: "lol" })).toBe("shown");
-  await expect(stack).toHaveAttribute("data-uri", "ui://kotone/lol/champion");
+  await expect(stack).toHaveAttribute("data-uri", "ui://lol/champion");
   await expect(stack).toHaveAttribute("data-depth", "2");
   // 另一个插件的页面：不换掉正在看的英雄联盟
   expect(await uiOpen(page, { uri: OLD_INTERPRETER, plugin: "interpreter" })).toBe("waiting");
   await expect(sidebar).toHaveAttribute("data-tab", "page");
-  await expect(stack).toHaveAttribute("data-uri", "ui://kotone/lol/champion");
+  await expect(stack).toHaveAttribute("data-uri", "ui://lol/champion");
   await expect(toasts(page, "同传")).toHaveCount(1);
   await stack.getByTestId("sidebar-plugin-page-back").click();
-  await expect(stack).toHaveAttribute("data-uri", "ui://kotone/lol/tier");
+  await expect(stack).toHaveAttribute("data-uri", "ui://lol/tier");
   // 等着的那张在“卡片”最上面；“不看了”就拿掉
   await page.getByTestId("sidebar-tab-cards").click();
   const waiting = page.getByTestId("ui-open-waiting");
@@ -171,4 +171,24 @@ test("a page the player opened with his own hotkey is shown right away, not park
   expect(await uiOpen(page, { uri: "ui://everything/app", plugin: "everything", thirdParty: true, byPlayer: true }))
     .toBe("shown");
   await expect(page.getByTestId("plugin-page")).toHaveAttribute("data-plugin-id", "everything");
+});
+
+// 第 4 步 8d-2b 审查：英雄联盟以前的设置页地址（她的 ui.open、热键“打开页面”升级成的自动化记着它）打开插件页的设置，
+// 和 App 里“去设置”的链接一样（以前落到插件的主页）；照设置页的规矩：玩家在别的页面时等着，他自己按的热键直接切过去。
+test("the old League settings address opens the plugin's settings, like the App's settings link", async ({ page }) => {
+  await open(page);
+  const pluginPage = page.getByTestId("plugin-page");
+  expect(await uiOpen(page, { uri: "ui://kotone/lol/settings", plugin: "lol", title: "设置" })).toBe("shown");
+  await expect(pluginPage).toHaveAttribute("data-plugin-id", "lol");
+  await expect(pluginPage).toHaveAttribute("data-view", "settings");
+  await expect(page.getByTestId("plugin-settings").getByTestId("plugin-lol-source-client")).toBeVisible();
+  await expect(page.getByTestId("sidebar-plugin-page")).toHaveCount(0);
+
+  await openSettingsTab(page, "sound");
+  expect(await uiOpen(page, { uri: "ui://kotone/lol/settings", plugin: "lol", title: "设置" })).toBe("waiting");
+  await expect(page.getByTestId("advanced-nav-sound")).toHaveAttribute("aria-current", "page");
+  await expect(toasts(page, "英雄联盟 · 设置")).toHaveCount(1);
+  expect(await uiOpen(page, { uri: "ui://kotone/lol/settings", plugin: "lol", byPlayer: true })).toBe("shown");
+  await expect(pluginPage).toHaveAttribute("data-plugin-id", "lol");
+  await expect(pluginPage).toHaveAttribute("data-view", "settings");
 });

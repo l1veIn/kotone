@@ -18,6 +18,8 @@ const SELECT_KEY = "champ-select:9100001";
 const OCR_KEY = "augment-ocr";
 const CHAMP_SELECT = "ui://kotone/lol/champ-select";
 const AUGMENT_OCR = "ui://kotone/lol/augment-ocr";
+/** 以前推送的卡片记着的旧地址，第 4 步 8d-2b 起照插件的 OLD_PAGES 改成插件自己的卡片。 */
+const CHAMP_SELECT_NOW = "ui://lol/cards/champ-select";
 
 /** 截图放在仓库的 target/plugin-shots/round8/（实施记录用）；testDir 是 plugins/。 */
 const shot = (testInfo: TestInfo, name: string) => join(testInfo.project.testDir, "..", "target", "plugin-shots", "round8", `${name}.png`);
@@ -134,7 +136,7 @@ test("the champ-select push is an App card in the chat: team grades, the bench a
   await expect(card.getByTestId("push-from")).toContainText("英雄联盟 推送");
   await expect(card.getByTestId("push-title")).toHaveText("选英雄");
   await card.scrollIntoViewIfNeeded();
-  await expect(card.locator(`[data-testid="mcp-app-frame"][data-uri="${CHAMP_SELECT}"]`)).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  await expect(card.locator(`[data-testid="mcp-app-frame"][data-uri="${CHAMP_SELECT_NOW}"]`)).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
   const app = await appFrame(page, "champ-select");
   const root = app.getByTestId("lol-app-champ-select");
   await expect(root).toHaveAttribute("data-mode", "mayhem");

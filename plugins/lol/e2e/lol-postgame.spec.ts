@@ -18,6 +18,9 @@ const SUMMARY_KEY = "summary:9100000";
 const TODAY_KEY = "today:2026-11-26";
 const GAME = "ui://kotone/lol/game";
 const TODAY = "ui://kotone/lol/today";
+/** 以前推送的卡片记着的旧地址，第 4 步 8d-2b 起照插件的 OLD_PAGES 改成现在的（单局详情是整页，今天的状态是卡片）。 */
+const GAME_NOW = "ui://lol/game";
+const TODAY_NOW = "ui://lol/cards/today";
 
 /** 截图放在仓库的 target/plugin-shots/feed-and-orb-b/（实施记录用）；testDir 是 plugins/。 */
 const shot = (testInfo: TestInfo, name: string) => join(testInfo.project.testDir, "..", "target", "plugin-shots", "feed-and-orb-b", `${name}.png`);
@@ -127,7 +130,7 @@ test("the match summary card lists each enemy's augments (icon + name), and 我�
   const card = pushAt(page, SUMMARY_KEY);
   await expect(card.getByTestId("push-title")).toHaveText("这局总结");
   await card.scrollIntoViewIfNeeded();
-  await expect(card.locator(`[data-testid="mcp-app-frame"][data-uri="${GAME}"]`)).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  await expect(card.locator(`[data-testid="mcp-app-frame"][data-uri="${GAME_NOW}"]`)).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
   const app = await appFrame(page, "game");
   await expect(app.getByTestId("lol-app-game")).toHaveAttribute("data-just-ended", "true");
   // 头部下面那句预置的话（ADR 050 第 5 条）
@@ -187,7 +190,7 @@ test("the today card states today's games, the streak and the champions that los
   await expect(card.getByTestId("push-from")).toContainText("英雄联盟 推送");
   await expect(card.getByTestId("push-title")).toHaveText("今天的状态");
   await card.scrollIntoViewIfNeeded();
-  await expect(card.locator(`[data-testid="mcp-app-frame"][data-uri="${TODAY}"]`)).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  await expect(card.locator(`[data-testid="mcp-app-frame"][data-uri="${TODAY_NOW}"]`)).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
   const app = await appFrame(page, "today");
   const root = app.getByTestId("lol-app-today");
   await expect(root).toHaveAttribute("data-date", "2026-11-26");

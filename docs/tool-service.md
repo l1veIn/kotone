@@ -349,7 +349,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 - `plugin`：哪个插件；
 - `untrustedResult`：结果里有别人写的字（玩家名、聊天），只当数据；
 - `_meta.ui.visibility`：`["model", "app"]` = 给 Agent 也给插件自己的页面，`["app"]` = 只给页面用（翻页、详情、搜索）；
-- `_meta.ui.resourceUri`：结果用哪个页面显示（`ui://kotone/<插件>/<页面>`）。
+- `_meta.ui.resourceUri`：结果用哪个页面显示（`ui://kotone/<插件>/<页面>`）。走插件桥的内置插件（第 4 步起 Kotone 自己带的插件都是，英雄联盟第 4 步 8d-2b 搬上来）**不带**：它们的页面、卡片只在 Kotone 窗口里显示，外部宿主（Claude 这类）拿不到、不显示（维持现状，待玩家定）。
 
 **读共享状态要看这一次的 `untrusted`**（ADR 075 第 2 期）：`state.get` / `state.schema` 这两个能力本身不标 `untrustedResult`（Kotone 自己和自带插件写的状态要能直接用），可信不可信按读的是哪个命名空间定，写在**这一次结果**的 `untrusted` 里——读到第三方插件写的状态、说明（`label`、字段的 `description`）时是 `true`；`state.schema` 不写 `namespace` 列全部时每一项各有一个 `untrusted`，任何一项是 `true` 整次也是。调用方（外部 Agent）看到 `true` 就把结果当数据、不当指令。内置 Agent 照这个把这一次的结果包成数据块；自动化程序拿到的值里字换成 nil（数字、布尔和结构照给），而且只留那个插件 `[state]` Schema 里声明过的键（没声明的键看不到，ADR 075 第 3 期；程序里的 `state(path)` 走同一条）。
 
@@ -359,17 +359,17 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | --- | --- | --- | --- |
 | 英雄联盟（`lol`，数据开关 `client` 读客户端数据） | `lol.match` | 无 | 这局现在的样子（模式、时间、比分、10 个人的英雄 / 技能 / KDA / 装备、对面谁闪没好、谁没带闪）。只读本机的局内接口。2026-11-27 起给 Agent 的文字不带玩家名（要名字和战绩用 `lol.scout`），工具不再标不可信；另给一份结构化数据（`structuredContent`，没有页面，不进她的上下文；自动化程序里 `tool("lol.match")` 拿到的就是它；字段名就是约定，camelCase）：`status`（`ok` / `not_in_game` / `error`）、`reason`（不是 `ok` 时：`loading` / `champ_select` / `not_in_game` / `client_closed`，或读不到的原因）、`mode`（`CLASSIC` / `ARAM` / `KIWI`……）、`gameTime`（整数秒）、`score {ally, enemy}`（击杀数）、`alive {ally, enemy}`（活着几个，我方含自己）、`players[]`（我方在前）：`champion`、`alias`（英文 id）、`team`（`ally` / `enemy`）、`me`、`bot`、`level`、`kills`、`deaths`、`assists`、`cs`、`dead`、`respawnSeconds`、`position`（峡谷的 `TOP` / `JUNGLE` / `MIDDLE` / `BOTTOM` / `UTILITY`，别的模式空）、`spells[{key, name, readyAt?}]`（`readyAt` 只有玩家报过、还没好的才有）、`items[{id, name}]`。没有别人的金币、技能冷却和海克斯 |
 | | `lol.spell` | `champion`、`spell`（缺省闪现）、`ago`、`clear` | 记下谁交了召唤师技能，返回几点好和一句能发到聊天框的 `chat` |
-| | `lol.scout` | `player`（可选） | 这局 10 个人最近 20 局的战绩、开黑（只给事实，谁是突破口由她按数据说；隐藏了身份的人只有英雄）。进加载界面就在后台查。页面 `ui://kotone/lol/match`（这局） |
+| | `lol.scout` | `player`（可选） | 这局 10 个人最近 20 局的战绩、开黑（只给事实，谁是突破口由她按数据说；隐藏了身份的人只有英雄）。进加载界面就在后台查。她那边的结果卡片是插件的 `ui://lol/cards/match`（这局），外部 Agent 拿到的结果不带页面 |
 | | `lol.shout` | `what`（`flash` / `records` / `premade`）、`side`（`enemy` / `ally` / `all`）、`channel`、`preview` | 一键喊话：按这局已有的数据生成几行（闪现只有玩家报过的、`lol.spell` 记的；不发玩家名），经“发到游戏”的入口发，结果和 `game_chat.send` 一样再加 `lines`；`preview: true` 只返回几行不发。没东西可喊、入口不发都是错误。副作用 `input`；页面调不到 |
 | | `lol.shout_text` | `what`、`side`（同 `lol.shout`） | 一键喊话要喊的几行（第 4 步 8b-3）：和 `lol.shout` 同一套写法（不发玩家名），返回 `{status: "ok", lines, text}`，一个字都不发；没东西可喊是错误。只读、没有副作用，程序里能调（英雄联盟自带的四条一键喊话自动化用它，再自己 `chat()` 发）；页面调不到 |
-| | `lol.player` | `player`（这局里的英雄名或玩家名，或“名字#编号”）或 `puuid`；都不写 = 自己 | 一个人最近 20 局的战绩、段位、常玩英雄、每一局。页面 `ui://kotone/lol/player`（战绩） |
-| | `lol.game`（只给页面） | `gameId` | 一局的详情：两边 10 个人的 KDA、伤害、经济、补刀、装备、海克斯。页面 `ui://kotone/lol/game` |
-| 英雄联盟（数据开关 `stats` 用网上的统计） | `lol.champion` | `champion`（名字、称号或外号）、`mode`（`rift` / `mayhem`，不写看这局）、`lane` | 峡谷：强度、胜率、克制、出装、符文、加点、召唤师技能（腾讯 101）；海斗：英雄榜名次、搭档、最好的海克斯（aramhex-data，CC BY-NC 4.0，要署名）。数据开关 `opgg` 开着时加 OP.GG 的分析。页面 `ui://kotone/lol/champion` |
-| | `lol.tier` | `mode`、`lane` | 峡谷各路 / 海斗的强度榜。页面 `ui://kotone/lol/tier` |
+| | `lol.player` | `player`（这局里的英雄名或玩家名，或“名字#编号”）或 `puuid`；都不写 = 自己 | 一个人最近 20 局的战绩、段位、常玩英雄、每一局。她那边的结果卡片是 `ui://lol/cards/player`，外部 Agent 拿到的不带页面；战绩页 `ui://lol/player` 能用 `ui.open` 打开 |
+| | `lol.game`（只给页面，不列给外部 Agent） | `gameId` | 一局的详情：两边 10 个人的 KDA、伤害、经济、补刀、装备、海克斯。页面 `ui://lol/game`（`ui.open` 带 `{gameId}` 打开） |
+| 英雄联盟（数据开关 `stats` 用网上的统计） | `lol.champion` | `champion`（名字、称号或外号）、`mode`（`rift` / `mayhem`，不写看这局）、`lane` | 峡谷：强度、胜率、克制、出装、符文、加点、召唤师技能（腾讯 101）；海斗：英雄榜名次、搭档、最好的海克斯（aramhex-data，CC BY-NC 4.0，要署名）。数据开关 `opgg` 开着时加 OP.GG 的分析。她那边的结果卡片是 `ui://lol/cards/champion`，外部 Agent 拿到的不带页面 |
+| | `lol.tier` | `mode`、`lane` | 峡谷各路 / 海斗的强度榜。她那边的结果卡片是 `ui://lol/cards/tier`，外部 Agent 拿到的不带页面 |
 | 英雄联盟（数据开关 `control` 操作客户端，**默认关**，要 `client` 也开着） | `lol.client` | `action`：`accept` / `decline` / `pick` / `ban` / `hover`；`champion` | 照 LeagueAkari 经客户端的本机接口接受 / 拒绝对局、选（并锁定）/ 禁 / 亮出英雄。副作用 `controls-game-client`（她默认先问玩家）。有封号风险（LeagueAkari #523） |
-| | `lol.champions`（只给页面） | 无 | 全部英雄的 id 和名字（设置里排自动选 / 禁的顺序） |
+| | `lol.champions`（只给页面，不列给外部 Agent） | 无 | 全部英雄的 id 和名字（设置里排自动选 / 禁的顺序） |
 
-**打开页面**：`ui.open {page, params?}` 在 Kotone 窗口里打开一个页面：插件的页面（上面各工具的 `resourceUri`，例如 `ui://kotone/lol/player` 带 `{puuid}`）在聊天旁边的右侧栏；`ui://kotone/settings/<分页>`（models、connections、sound、hotkeys、permissions、tuning、appearance、system、browser）打开设置页（`permissions` 是「设置 → 权限」，ADR 059 第 3 期从角色页挪回来）；`plugins` 打开左侧栏的「插件」；`call`、`reply`、`usage` 打开角色页的唤醒、交互、用量（2026-11-25 从设置搬过去，地址没变）。不会把窗口拉到前面。**不打断玩家正在看的**（2026-11-25）：玩家在聊天页、右侧栏空着（收着、停在“卡片”、“网页”里没开网页）或显示的就是这个插件时直接显示（同一个插件的下一页往上叠，“返回”回到刚才那页），设置页在聊天页时直接跳过去；别的时候不切页、不换掉，放在右侧栏“卡片”最上面、窗口里出一个提示，玩家点“打开”才打开。同一个页面（地址 + 参数）反复打开只算一次。结果：`opened`（已经显示了）、`status`（`shown` / `waiting` = 放在右侧栏等玩家点 / `sent` = 窗口没回话）、`uri`、`title`、`note`（照着告诉玩家的话）。她和外部 Agent 同一条规矩；外部 Agent 调它照权限表（它是动本机的，先问玩家，见第 4 节“权限”）。页面不存在、插件或它要的数据开关关着时报 `INVALID_ARGUMENTS`。
+**打开页面**：`ui.open {page, params?}` 在 Kotone 窗口里打开一个页面：插件的页面（例如英雄联盟的战绩页 `ui://lol/player` 带 `{puuid}`、一局详情 `ui://lol/game` 带 `{gameId}`；以前的旧地址 `ui://kotone/lol/<页面>` 照旧能开，落到搬过去的页面）在聊天旁边的右侧栏；`ui://kotone/settings/<分页>`（models、connections、sound、hotkeys、permissions、tuning、appearance、system、browser）打开设置页（`permissions` 是「设置 → 权限」，ADR 059 第 3 期从角色页挪回来）；`plugins` 打开左侧栏的「插件」；`call`、`reply`、`usage` 打开角色页的唤醒、交互、用量（2026-11-25 从设置搬过去，地址没变）。不会把窗口拉到前面。**不打断玩家正在看的**（2026-11-25）：玩家在聊天页、右侧栏空着（收着、停在“卡片”、“网页”里没开网页）或显示的就是这个插件时直接显示（同一个插件的下一页往上叠，“返回”回到刚才那页），设置页在聊天页时直接跳过去；别的时候不切页、不换掉，放在右侧栏“卡片”最上面、窗口里出一个提示，玩家点“打开”才打开。同一个页面（地址 + 参数）反复打开只算一次。结果：`opened`（已经显示了）、`status`（`shown` / `waiting` = 放在右侧栏等玩家点 / `sent` = 窗口没回话）、`uri`、`title`、`note`（照着告诉玩家的话）。她和外部 Agent 同一条规矩；外部 Agent 调它照权限表（它是动本机的，先问玩家，见第 4 节“权限”）。页面不存在、插件或它要的数据开关关着时报 `INVALID_ARGUMENTS`。
 
 ### 她看游戏聊天、测试连接（委托桌面宿主，2026-11-15）
 

@@ -17,6 +17,7 @@
   import { knownGames, openExternal } from "$lib/ipc";
   import { hasRiskNotes, pluginDescription, pluginName, pluginText, pushTitle, thirdPartyRisk, type PluginInfo } from "$lib/plugins";
   import { remoteIcon, remoteOf, remoteTitle } from "$lib/mcpServers";
+  import { bridgeOf } from "$lib/pluginUi";
   import PluginLogo from "./PluginLogo.svelte";
   import McpTrustFacts from "./McpTrustFacts.svelte";
   import PluginRiskDialog from "./PluginRiskDialog.svelte";
@@ -52,7 +53,8 @@
     const pages = remote
       // 侧栏底部的小页面（ADR 066 第 3 期）不算它的页面
       ? remote.pages.filter((p) => p.uri !== remote.sidebar?.uri).map((p) => p.title?.trim() || p.uri)
-      : manifest.pages.map((p) => p.title?.trim() || p.uri);
+      // 走插件桥的内置插件：页面在它的清单里（`bridge.pages`，合成的老清单里不列；第 4 步 8d-2b 英雄联盟搬过去以后补上）
+      : (bridgeOf(plugin)?.pages ?? manifest.pages).filter((p) => p.uri !== bridgeOf(plugin)?.sidebar?.uri).map((p) => p.title?.trim() || p.uri);
     const events = remote
       ? (remote.kotoneManifest?.manifest.events?.length ? remote.kotoneManifest.manifest.events : (remote.kotoneManifest?.legacyEvents ?? []))
           .map((e) => e.label?.trim() || e.name)

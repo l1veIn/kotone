@@ -233,20 +233,23 @@ pub async fn read_builtin(
     uri: Option<&str>,
     slug: Option<&str>,
 ) -> Result<Resource, String> {
+    read_builtin_in(&settings(app), super::host(), id, uri, slug).await
+}
+
+/// [`read_builtin`]，照给的设置和宿主（测试：开关关着的在读插件以前就拒）。
+async fn read_builtin_in(
+    settings: &Settings,
+    host: Option<&kotone_plugin::host::PluginHost>,
+    id: &str,
+    uri: Option<&str>,
+    slug: Option<&str>,
+) -> Result<Resource, String> {
     let builtin = super::builtin::find(id).ok_or_else(|| format!("没有内置插件 {id}"))?;
     let manifest =
         kotone_plugin::Manifest::from_toml(builtin.manifest).map_err(|e| e.to_string())?;
     // 整页、卡片、侧栏小页面（[`builtin_owner`]）；数据开关（`needs`）只有整页有
-    let found = manifest
-        .ui_uris()
-        .into_iter()
-        .find(|u| match (uri, slug) {
-            (Some(uri), _) => *u == uri,
-            (None, Some(slug)) => u.rsplit('/').next() == Some(slug),
-            (None, None) => false,
-        })
-        .ok_or_else(|| format!("「{}」插件没有这个页面", manifest.name))?
-        .to_string();
+    let found = builtin_page(&manifest, uri, slug)
+        .ok_or_else(|| format!("「{}」插件没有这个页面", manifest.name))?;
     let page = manifest.pages.iter().find(|p| p.uri == found);
     let title = page.map(|p| p.title.clone()).unwrap_or_else(|| {
         manifest
@@ -255,12 +258,11 @@ pub async fn read_builtin(
             .find(|c| c.uri == found)
             .map_or_else(|| manifest.name.clone(), |c| c.title.clone())
     });
-    let settings = settings(app);
     let adapter = super::builtin::adapters()
         .iter()
         .find(|p| p.manifest().id == id)
         .ok_or_else(|| format!("没有内置插件 {id}"))?;
-    if !enabled(&settings, adapter.manifest()) {
+    if !enabled(settings, adapter.manifest()) {
         return Err(format!(
             "「{}」插件关着（在左侧栏的「插件」里可以打开）",
             manifest.name
@@ -275,12 +277,18 @@ pub async fn read_builtin(
         settings.plugin_source_enabled(id, source, by_default)
     };
     if let Some(off) = page.and_then(|p| p.needs.iter().find(|s| !source_on(s))) {
+        // 写开关在界面上的名字（8d-2b 审查：以前写的是 id）
+        let name = manifest
+            .sources
+            .iter()
+            .find(|s| &s.id == off)
+            .map_or(off.as_str(), |s| s.name.as_str());
         return Err(format!(
-            "「{}」插件的“{off}”关着，{found} 用不了",
+            "「{}」插件的“{name}”关着，{found} 用不了",
             manifest.name
         ));
     }
-    let host = super::host().ok_or("插件桥还没起来")?;
+    let host = host.ok_or("插件桥还没起来")?;
     let text = host
         .read_resource(id, &found)
         .await
@@ -294,6 +302,32 @@ pub async fn read_builtin(
         text: text.text,
         ui: super::third_party::resource_ui(text.meta.as_ref()).unwrap_or_default(),
     })
+}
+
+/// 回环代理路径里放的那一段（[`read_builtin`] 认回来）：页面地址的 [`kotone_plugin::host::third_party::page_slug`]。第 4 步 8d-2b
+/// 以前放地址的最后一段——英雄联盟的结果卡片和整页同名（`ui://lol/cards/match` 和 `ui://lol/match`），卡片在桌面端打开成了整页。
+pub(crate) fn builtin_slug(uri: &str) -> String {
+    kotone_plugin::host::third_party::page_slug(uri)
+}
+
+/// 清单里的哪个页面：给了地址的照地址；给了代理路径里那一段的照 [`builtin_slug`] 认，认不出再照地址的最后一段（以前的路径，
+/// 同名时整页在前）。
+fn builtin_page(
+    manifest: &kotone_plugin::Manifest,
+    uri: Option<&str>,
+    slug: Option<&str>,
+) -> Option<String> {
+    let uris = manifest.ui_uris();
+    let found = match (uri, slug) {
+        (Some(uri), _) => uris.into_iter().find(|u| *u == uri),
+        (None, Some(slug)) => uris
+            .iter()
+            .find(|u| builtin_slug(u) == slug)
+            .or_else(|| uris.iter().find(|u| u.rsplit('/').next() == Some(slug)))
+            .copied(),
+        (None, None) => None,
+    };
+    found.map(str::to_string)
 }
 
 /// 回环代理里一个走插件桥的内置插件的 App 从哪来（每次经插件桥读；清单写了 `[ui] assets = true` 的，素材也经插件桥读）。
@@ -372,16 +406,6 @@ mod tests {
             .collect()
     }
 
-    fn with_source_off(source: &str) -> Settings {
-        let mut s = Settings::default();
-        s.plugins
-            .entry("lol".into())
-            .or_default()
-            .sources
-            .insert(source.into(), false);
-        s
-    }
-
     /// 走插件桥的内置插件的整页、卡片、左侧栏底部的小页面都认得出是谁的（第 4 步 4b 以前只认整页：游戏语音的“她对队友说了”、
     /// 网易云的“登录过期”卡片和小播放条在桌面端打不开）；别的地址不认。
     #[test]
@@ -404,80 +428,198 @@ mod tests {
         }
     }
 
+    /// 第 4 步 8d-2b：英雄联盟的结果卡片和整页同名（`ui://lol/cards/match` 和 `ui://lol/match`……）。回环代理路径里放的那一段
+    /// （[`builtin_slug`]）认得回同一个地址，卡片不会打开成整页；旧的路径（地址的最后一段）照旧认得整页。
+    #[test]
+    fn same_named_cards_and_pages_open_what_was_asked() {
+        let manifest = kotone_plugin::Manifest::from_toml(kotone_plugin_lol::MANIFEST).unwrap();
+        let uris: Vec<String> = manifest.ui_uris().iter().map(|u| u.to_string()).collect();
+        for uri in &uris {
+            let slug = builtin_slug(uri);
+            assert!(
+                !slug.is_empty()
+                    && slug.len() <= 64
+                    && slug
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                "代理路径里放得下：{slug}"
+            );
+            assert_eq!(
+                builtin_page(&manifest, None, Some(&slug)).as_deref(),
+                Some(uri.as_str())
+            );
+            assert_eq!(
+                builtin_page(&manifest, Some(uri), None).as_deref(),
+                Some(uri.as_str())
+            );
+        }
+        for page in ["match", "player", "game", "champion", "tier"] {
+            let card = format!("ui://lol/cards/{page}");
+            assert!(uris.contains(&card), "{card}");
+            assert_ne!(
+                builtin_slug(&card),
+                builtin_slug(&format!("ui://lol/{page}"))
+            );
+            assert_eq!(
+                builtin_page(&manifest, None, Some(page)).as_deref(),
+                Some(format!("ui://lol/{page}").as_str()),
+                "旧的路径照旧是整页"
+            );
+        }
+        assert_eq!(builtin_page(&manifest, Some("ui://lol/nope"), None), None);
+        assert_eq!(builtin_page(&manifest, None, Some("nope")), None);
+    }
+
     /// 主页只依赖插件总开关，各数据页还要检查相应的数据源。
+    ///
+    /// 第 4 步 8d-2b：英雄联盟搬上插件桥，旧插件表空了，旧的地址（`ui://kotone/lol/…`）这条路不再给（插件页、卡片照
+    /// `OLD_PAGES` 换成新地址，前端 `movedPage`）。页面照 0.2 清单经插件桥读（[`read_builtin`]，插件开着、页面的 `needs` 开着；
+    /// 要真的应用，这里查清单）：每一页旧的数据开关照旧——主页不要开关；这局、战绩、单局详情要“读客户端数据”；英雄、强度榜要“用网上
+    /// 的统计”；页面标题照旧。**和以前不一样**：只在推送里出现的选英雄、文字识别模型两页成了卡片（`ui://lol/cards/…`，自带的自动化
+    /// 放的），卡片没有 `needs`（放不放卡片由自动化和工具照开关管）；强度榜 CSP 由插件的测试查（`app.rs` 的 `the_pages_are_apps`）。
     #[test]
     fn app_pages_follow_the_switches() {
         const HOME: &str = "ui://kotone/lol/home";
         let s = Settings::default();
+        // 旧的那条路一页都不给了
         let uris = listed_uris(&s);
         for uri in [&HOME]
             .into_iter()
             .chain(&LOL_CLIENT_APPS)
             .chain(&LOL_STATS_APPS)
         {
-            let r = read(&s, uri).unwrap_or_else(|e| panic!("{uri}：{e}"));
-            assert_eq!(r.mime_type, kotone_plugin_api::APP_MIME, "{uri}");
-            let page = uri.rsplit('/').next().unwrap();
-            assert!(
-                r.text
-                    .contains(&format!("<meta name=\"kotone:page\" content=\"{page}\">")),
+            assert!(read(&s, uri).unwrap_err().contains("没有资源"), "{uri}");
+            assert!(!uris.iter().any(|u| u == uri), "{uri} 还在 {uris:?}");
+        }
+        // 新的：照 0.2 清单
+        let manifest = kotone_plugin::Manifest::from_toml(kotone_plugin_lol::MANIFEST).unwrap();
+        let moved = |old: &str| {
+            kotone_plugin_lol::OLD_PAGES
+                .iter()
+                .find(|(o, _)| *o == old)
+                .map(|(_, new)| *new)
+                .unwrap_or_else(|| panic!("{old} 没有新地址"))
+        };
+        let needs = |uri: &str| -> Option<Vec<String>> {
+            manifest
+                .pages
+                .iter()
+                .find(|p| p.uri == uri)
+                .map(|p| p.needs.clone())
+        };
+        assert_eq!(needs(moved(HOME)), Some(vec![]), "主页只看插件总开关");
+        for uri in LOL_CLIENT_APPS {
+            assert_eq!(needs(moved(uri)), Some(vec!["client".to_string()]), "{uri}");
+        }
+        for uri in ["ui://kotone/lol/champion", "ui://kotone/lol/tier"] {
+            assert_eq!(needs(moved(uri)), Some(vec!["stats".to_string()]), "{uri}");
+        }
+        for uri in [
+            "ui://kotone/lol/champ-select",
+            "ui://kotone/lol/augment-ocr",
+        ] {
+            let card = moved(uri);
+            assert!(card.starts_with("ui://lol/cards/"), "{uri} → {card}");
+            assert!(manifest.cards.iter().any(|c| c.uri == card), "{card}");
+            assert_eq!(needs(card), None, "卡片没有 needs：{card}");
+        }
+        let title = |uri: &str| {
+            manifest
+                .pages
+                .iter()
+                .find(|p| p.uri == uri)
+                .map(|p| p.title.clone())
+        };
+        assert_eq!(title("ui://lol/tier").as_deref(), Some("强度榜"));
+        assert_eq!(title("ui://lol/player").as_deref(), Some("战绩"));
+        // 设置是宿主的页面，不是 App（旧的设置页地址不在 OLD_PAGES 里：宿主认得它，打开插件页的设置，8d-2b 审查）
+        assert!(manifest.ui_uris().iter().all(|u| !u.ends_with("/settings")));
+        assert!(kotone_plugin_lol::OLD_PAGES
+            .iter()
+            .all(|(old, _)| *old != "ui://kotone/lol/settings"));
+        // 原来的海克斯评分只是覆盖层，覆盖层去掉了（ADR 043 D7）：它从来不是页面
+        assert!(manifest
+            .ui_uris()
+            .iter()
+            .all(|u| !u.ends_with("/augment-scores")));
+    }
+
+    /// 8d-2b 审查：上面那条查清单，这条照真的读法走一遍 [`read_builtin`]（[`read_builtin_in`]，不起插件：开关的检查在读插件以前，
+    /// 都过了时回“插件桥还没起来”）——数据开关关了读那一页被拒（写开关在界面上的名字）、不要那个开关的照旧过；插件关着哪一页
+    /// 都读不到；代理路径里那一段（slug）同样判。外部宿主的 `resources/list`（[`list`]）里一直没有插件桥的页面。
+    #[test]
+    fn reading_a_bridged_page_follows_the_switches() {
+        let read = |s: &Settings, uri: &str| {
+            tauri::async_runtime::block_on(read_builtin_in(s, None, "lol", Some(uri), None))
+                .map(|r| r.uri)
+                .unwrap_err()
+        };
+        const PASSED: &str = "插件桥还没起来";
+        let on = Settings::default();
+        for uri in [
+            "ui://lol/home",
+            "ui://lol/match",
+            "ui://lol/tier",
+            "ui://lol/cards/match",
+        ] {
+            assert_eq!(read(&on, uri), PASSED, "{uri}");
+        }
+        assert!(read(&on, "ui://lol/nope").contains("没有这个页面"));
+
+        let source_off = |source: &str| {
+            let mut s = Settings::default();
+            s.plugins
+                .entry("lol".into())
+                .or_default()
+                .sources
+                .insert(source.into(), false);
+            s
+        };
+        let no_client = source_off("client");
+        for uri in ["ui://lol/match", "ui://lol/player", "ui://lol/game"] {
+            assert_eq!(
+                read(&no_client, uri),
+                format!("「英雄联盟」插件的“读客户端数据”关着，{uri} 用不了")
+            );
+        }
+        let by_slug = tauri::async_runtime::block_on(read_builtin_in(
+            &no_client,
+            None,
+            "lol",
+            None,
+            Some(&builtin_slug("ui://lol/match")),
+        ))
+        .map(|r| r.uri)
+        .unwrap_err();
+        assert!(by_slug.contains("“读客户端数据”关着"), "{by_slug}");
+        // 不要“读客户端数据”的照旧过：主页、统计的页、卡片（卡片没有 needs）
+        for uri in ["ui://lol/home", "ui://lol/tier", "ui://lol/cards/match"] {
+            assert_eq!(read(&no_client, uri), PASSED, "{uri}");
+        }
+        let no_stats = source_off("stats");
+        for uri in ["ui://lol/champion", "ui://lol/tier"] {
+            assert_eq!(
+                read(&no_stats, uri),
+                format!("「英雄联盟」插件的“用网上的统计”关着，{uri} 用不了")
+            );
+        }
+        assert_eq!(read(&no_stats, "ui://lol/match"), PASSED);
+
+        let mut off = Settings::default();
+        off.plugins.entry("lol".into()).or_default().enabled = Some(false);
+        for uri in ["ui://lol/home", "ui://lol/match", "ui://lol/cards/match"] {
+            assert_eq!(
+                read(&off, uri),
+                "「英雄联盟」插件关着（在左侧栏的「插件」里可以打开）",
                 "{uri}"
             );
-            assert!(uris.iter().any(|u| u == uri), "{uri} 不在 {uris:?}");
         }
-        let listed = list(&s);
-        let tier_listing = listed
-            .iter()
-            .find(|r| r["uri"] == "ui://kotone/lol/tier")
-            .unwrap();
-        assert_eq!(tier_listing["name"], "强度榜");
-        assert_eq!(
-            tier_listing["_meta"]["ui"]["csp"]["resourceDomains"][0],
-            "https://raw.communitydragon.org"
-        );
-        let player_listing = listed
-            .iter()
-            .find(|r| r["uri"] == "ui://kotone/lol/player")
-            .unwrap();
-        assert_eq!(player_listing["name"], "战绩");
-
-        // 设置是宿主的页面，不是 App
-        assert!(!uris.iter().any(|u| u == "ui://kotone/lol/settings"));
-        assert!(read(&s, "ui://kotone/lol/settings")
-            .unwrap_err()
-            .contains("不是 App"));
-        // 原来的海克斯评分只是覆盖层，覆盖层去掉了（ADR 043 D7）：它从来不是页面
-        assert!(read(&s, "ui://kotone/lol/augment-scores").is_err());
-        assert!(read(&s, "ui://kotone/nope/tier").is_err());
-
-        for (source, gone, kept) in [
-            ("stats", &LOL_STATS_APPS[..], &LOL_CLIENT_APPS[..]),
-            ("client", &LOL_CLIENT_APPS[..], &LOL_STATS_APPS[..]),
-        ] {
-            let off = with_source_off(source);
-            let uris = listed_uris(&off);
-            for uri in gone {
-                assert!(read(&off, uri).unwrap_err().contains("关着"), "{uri}");
-                assert!(!uris.iter().any(|u| u == uri), "{source} 关着还列了 {uri}");
-            }
-            for uri in kept {
-                assert!(read(&off, uri).is_ok(), "{source} 关着不该影响 {uri}");
-            }
+        for s in [&on, &no_client, &no_stats, &off] {
+            assert!(
+                !listed_uris(s).iter().any(|u| u.starts_with("ui://lol/")),
+                "插件桥的页面不进外部宿主的列表"
+            );
         }
-        let mut no_sources = with_source_off("client");
-        no_sources
-            .plugins
-            .get_mut("lol")
-            .unwrap()
-            .sources
-            .insert("stats".into(), false);
-        assert!(listed_uris(&no_sources).iter().any(|uri| uri == HOME));
-        assert!(read(&no_sources, HOME).is_ok());
-        let mut disabled = Settings::default();
-        disabled.plugins.entry("lol".into()).or_default().enabled = Some(false);
-        assert!(read(&disabled, HOME).is_err());
-        assert!(read(&disabled, "ui://kotone/lol/tier").is_err());
-        assert!(read(&disabled, "ui://kotone/lol/player").is_err());
     }
 
     /// 哪些页面是 App，三处要一样（原则 16：边界写成测试）：
@@ -487,6 +629,10 @@ mod tests {
     ///
     /// 2026-11-25 前端和模拟标了五页、Rust 只有两页：真 Kotone 里战绩、单局详情、英雄打开就是“页面没有”，
     /// 浏览器预览和 Playwright 却照过。
+    ///
+    /// 第 4 步 8d-2b：最后一个（英雄联盟）也搬上了插件桥，旧插件表空了：三处都该一页没有。走插件桥的内置插件的页面是它清单里的
+    /// （宿主照 `describe` 的 `pages` 打开），前端的 `ui/index.ts` 不再标 `app: true`，模拟里也不再有 `APP_PAGES`（英雄联盟的页面
+    /// 照插件桥那一套模拟，`plugins/lol/ui/mock.ts`）。
     #[test]
     fn app_pages_agree_with_the_frontend() {
         use std::collections::{BTreeMap, BTreeSet};
@@ -536,11 +682,20 @@ mod tests {
                 rust_apps.insert(uri, needs);
             }
         }
-        assert!(
-            rust_apps.contains_key("ui://kotone/lol/player")
-                && rust_apps.contains_key("ui://kotone/lol/tier"),
-            "{rust_apps:?}"
-        );
+        assert!(rust_apps.is_empty(), "旧插件表空了：{rust_apps:?}");
+        for b in crate::plugins::host::builtin::BUILTINS {
+            let id = kotone_plugin::Manifest::from_toml(b.manifest).unwrap().id;
+            let index = repo.join("plugins").join(&id).join("ui").join("index.ts");
+            if index.exists() {
+                let constants = ts_ui_constants(&repo.join("plugins").join(&id).join("ui"));
+                let front = ts_app_views(&read_file(&index), |name| constants.get(name).cloned());
+                assert!(
+                    front.is_empty(),
+                    "走插件桥的「{id}」：{} 里不该再标 app: true（{front:?}）",
+                    index.display()
+                );
+            }
+        }
 
         let mock_path = repo.join("apps/desktop/src/lib/ipc/pluginsMock.ts");
         let mock = ts_mock_app_pages(&read_file(&mock_path), |name| {
@@ -692,9 +847,10 @@ mod tests {
         constant: impl Fn(&str) -> Option<String>,
     ) -> std::collections::BTreeMap<String, Option<String>> {
         let src = ts_strip_comment_lines(src);
-        let at = src
-            .find("const APP_PAGES")
-            .expect("pluginsMock.ts 里没有 APP_PAGES");
+        // 第 4 步 8d-2b 起旧插件表空了，模拟里可以没有这一张表（= 一页没有）
+        let Some(at) = src.find("const APP_PAGES") else {
+            return std::collections::BTreeMap::new();
+        };
         let open = at + src[at..].find('{').expect("APP_PAGES = {");
         let close = open + src[open..].find('}').expect("APP_PAGES 的 }");
         let mut out = std::collections::BTreeMap::new();
@@ -763,49 +919,35 @@ mod tests {
     }
 
     /// 客户端没开时问 CommunityDragon（这里是本机的假服务器，`KOTONE_LOL_CDRAGON`，不连真网），
-    /// 第二次走磁盘缓存；三个前缀以外的路径插件不放行，假服务器也没被问到。
-    #[tokio::test]
+    /// 第二次走磁盘缓存；三个前缀以外的路径插件不放行，假服务器也没被问到。第 4 步 8d-2b 英雄联盟搬上插件桥：以前这条走老插件表
+    /// （`Plugin::asset`，宿主是替身），现在走和 [`BuiltinSource`] 同一段经桥读法（[`asset_from_host`]：回环代理 → 插件桥 →
+    /// 英雄联盟插件），插件找客户端的进程用替身（一个都没有，不碰真客户端），缓存在插件桥给的数据目录里。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_proxy_takes_lol_assets_from_the_plugin() {
-        use std::path::PathBuf;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        use kotone_plugin_api::{Host, Observation};
-        use serde_json::Map;
+        use kotone_plugin::host::{HostConfig, Launch, NoServices, PluginHost};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        /// 只有素材层用得到的宿主：插件和开关都开着，没有客户端进程。
-        struct TestHost(PathBuf);
-        impl Host for TestHost {
-            fn plugin(&self) -> &str {
-                "lol"
-            }
-            fn enabled(&self) -> bool {
-                true
-            }
-            fn source_enabled(&self, _: &str) -> bool {
-                true
-            }
-            fn settings(&self) -> Value {
-                Value::Null
-            }
-            fn data_dir(&self) -> PathBuf {
-                self.0.clone()
-            }
-            fn spawn(&self, _: BoxFuture<'static, ()>) {}
-            fn process_ids(&self, _: &str) -> Vec<u32> {
+        /// 找不到客户端（不碰这台电脑上真的英雄联盟）。
+        struct NoClient;
+        impl kotone_plugin_lol::Processes for NoClient {
+            fn ids(&self, _: &str) -> Vec<u32> {
                 Vec::new()
             }
-            fn process_command_line(&self, _: u32) -> Option<String> {
+            fn command_line(&self, _: u32) -> Option<String> {
                 None
             }
-            fn game_observe(&self, _: &str, _: Observation) {}
-            fn game_claim(&self, _: &str, _: bool) {}
-            fn game_event(&self, _: &str, _: &str, _: &str, _: Map<String, Value>, _: Option<f64>) {
-            }
+        }
+        fn server() -> kotone_plugin::sdk::PluginServer {
+            kotone_plugin_lol::server_with(
+                Arc::new(NoClient),
+                kotone_plugin_lol::plugin::default_switch(),
+            )
         }
 
-        /// 和 `PluginSource` 一样把素材交给插件（少了读设置：这里插件一直开着）。
-        struct LolSource(Arc<dyn Plugin>, Arc<dyn Host>);
+        /// 和 `BuiltinSource` 一样经插件桥要素材（少了读设置里的插件开关：这里插件一直开着）。
+        struct LolSource(PluginHost);
         impl crate::plugins::host::apps_proxy::Source for LolSource {
             fn plugin(&self) -> &str {
                 "lol"
@@ -814,8 +956,8 @@ mod tests {
                 Box::pin(async { Err("这个测试只取素材".into()) })
             }
             fn asset(&self, path: String) -> BoxFuture<'static, Option<Asset>> {
-                let (plugin, host) = (self.0.clone(), self.1.clone());
-                Box::pin(async move { plugin.asset(host, &path).await })
+                let host = self.0.clone();
+                Box::pin(async move { asset_from_host(&host, "lol", &path).await })
             }
         }
 
@@ -854,13 +996,21 @@ mod tests {
             "KOTONE_LOL_CDRAGON",
             format!("http://127.0.0.1:{port}/latest"),
         );
-        let dir =
-            std::env::temp_dir().join(format!("kotone-proxy-lol-assets-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let plugin: Arc<dyn Plugin> = Arc::new(kotone_plugin_lol::LolPlugin::new());
-        let host: Arc<dyn Host> = Arc::new(TestHost(dir.clone()));
+        let home = tempfile::tempdir().unwrap();
+        let host = PluginHost::with_runtime(
+            HostConfig::new(home.path(), "0.2.0-test"),
+            Arc::new(NoServices),
+            Arc::new(kotone_core::bus::Bus::default()),
+            tokio::runtime::Handle::current(),
+        );
+        host.add(
+            kotone_plugin::Manifest::from_toml(kotone_plugin_lol::MANIFEST).unwrap(),
+            Launch::in_process(server),
+        )
+        .unwrap();
+        let dir = home.path().join("plugins").join("lol").join("data");
         let proxy =
-            crate::plugins::host::apps_proxy::Proxy::start(Arc::new(LolSource(plugin, host)))
+            crate::plugins::host::apps_proxy::Proxy::start(Arc::new(LolSource(host.clone())))
                 .await
                 .unwrap();
         // 素材地址：沙盒页地址里的 `/sandbox/lol/<页面>` 换成 `/assets/lol/`
@@ -897,7 +1047,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, 404);
-        let _ = std::fs::remove_dir_all(&dir);
+        host.shutdown().await;
     }
 
     /// 第 4 步 8c 评审：内置插件页面的素材经“回环代理 → 插件桥 → 插件”读得到（png、svg），带素材的 CSP 和 nosniff；越界的

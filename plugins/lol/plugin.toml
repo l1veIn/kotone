@@ -6,8 +6,8 @@
 # 技能，把选英雄、进加载、对局里的事报成 lol.* 事件（卡片、提醒、她说的话都在插件自带的自动化 automations/*.luau 里）；网上的统计
 # （腾讯 101、aramhex-data、OP.GG）按需查。插件只说事实（数字、出处），谁是突破口这类评价归她（ADR 043 D2）。不读游戏内存、不注入。
 #
-# 第 4 步 8d-2a：这份是 0.2 的清单，插件桥入口在 src/plugin.rs（外壳还没接：Kotone 照旧经旧插件表用 src/legacy/plugin-0.1.toml，
-# 8d-2b 切过来、删旧的）。旧清单里没有对应的几段：[agent] → skills/lol/SKILL.md；[[references]] → 插件导出 REFERENCES（外壳 2b 接）；
+# 第 4 步 8d-2a：这份是 0.2 的清单，插件桥入口在 src/plugin.rs；8d-2b 外壳切过来，旧清单（src/legacy/plugin-0.1.toml）删了。
+# 旧清单里没有对应的几段：[agent] → skills/lol/SKILL.md；[[references]] → 插件导出 REFERENCES（外壳列进插件信息）；
 # [[send_to_game]] → 下面的 [[methods]]（选人阶段经客户端发）。工具“结果有别人写的字”（untrusted）、“要哪些数据开关”（needs）、
 # 副作用标记、“只给后台”这几样清单里没有，插件导出（src/lib.rs 的 UNTRUSTED_TOOLS、TOOL_NEEDS、SIDE_EFFECTS、BACKGROUND_ONLY），外壳
 # 的内置插件表照它们标。给玩家看的字的英文在 messages/bridge/en.json（清单、自动化里写的中文就是键）。
@@ -394,7 +394,7 @@ needs = ["client", "chat"]
 
 # ---------------------------------------------------------------- 共享资源
 # 一键喊话（ADR 041 第 3 期；第 4 步 8b-3 起是自带的四条自动化 automations/shout-*.luau，热键触发）：玩家在热键页给它们绑键
-# （旧清单没有这一段，外壳读旧清单时当声明过：automation::bundled::load_builtin 的 parse(…, true)，8d-2b 切过来时删）
+# （旧清单没有这一段，8d-2b 以前外壳读旧清单时当声明过；8d-2b 切过来时那个例外删了）
 [[resources]]
 kind = "hotkey"
 id = "shout"

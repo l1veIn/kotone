@@ -157,11 +157,12 @@ test("a pushed card shows in the chat as 英雄联盟 推送, opens in the right
   await expect(page.getByTestId("push-item")).toHaveCount(2);
   await expect(card.getByTestId("push-from")).toContainText("英雄联盟 推送");
   await expect(card.getByTestId("push-title")).toHaveText("开局战绩");
-  await expect(card.locator('[data-testid="plugin-card"][data-uri="ui://kotone/lol/match"]')).toBeVisible();
+  // 记着的旧地址：第 4 步 8d-2b 起英雄联盟走插件桥，照插件的 OLD_PAGES 改成现在的
+  await expect(card.locator('[data-testid="plugin-card"][data-uri="ui://lol/match"]')).toBeVisible();
   // rc.9 写的自动卡片（Notice 的 card）：照样是一张卡片
   const legacy = pushAt(page, LEGACY_KEY);
   await expect(legacy.getByTestId("push-from")).toContainText("英雄联盟 推送");
-  await expect(legacy.locator('[data-testid="plugin-card"][data-uri="ui://kotone/lol/match"]')).toBeVisible();
+  await expect(legacy.locator('[data-testid="plugin-card"][data-uri="ui://lol/match"]')).toBeVisible();
   // 给她的那句（来源 auto-card）不显示成玩家的气泡；推送不挂在她的回答下面
   await expect(page.getByTestId("agent-user-message").filter({ hasText: "系统消息" })).toHaveCount(0);
   await expect(card.locator("xpath=ancestor::*[@data-testid='agent-turn']").getByTestId("agent-answer")).toHaveCount(0);
@@ -171,7 +172,7 @@ test("a pushed card shows in the chat as 英雄联盟 推送, opens in the right
   await card.getByTestId("plugin-card-open").click();
   const sidebar = page.getByTestId("right-sidebar");
   await expect(sidebar.getByTestId("sidebar-tab-page")).toHaveAttribute("aria-selected", "true");
-  await expect(sidebar.getByTestId("sidebar-plugin-page")).toHaveAttribute("data-uri", "ui://kotone/lol/match");
+  await expect(sidebar.getByTestId("sidebar-plugin-page")).toHaveAttribute("data-uri", "ui://lol/match");
 });
 
 test("the same key again updates the card in place: same position, no duplicate, and the App inside gets the new data without reloading", async ({ page }) => {
@@ -466,8 +467,12 @@ test("the plugin page lists its pushes under 设置 → 推送, one switch each,
   await expect(page.getByTestId("plugin-lol-push-opening")).not.toBeChecked();
   expect(await stored()).toEqual({ opening: false });
 
-  // 插件关着：开关灰着、位置不变
-  await page.getByTestId("plugin-lol-enabled").click();
+  // 插件关着：开关灰着、位置不变（第 4 步 8d-2b 起英雄联盟走插件桥，插件本身的开关不在「设置」里，在「插件」的卡片上：
+  // 回到「插件」关掉它再进来）
+  await page.getByTestId("plugin-page-back").click();
+  await page.getByTestId("plugins-card-lol-enabled").click();
+  await page.getByTestId("plugins-card-lol-open").click();
+  await page.getByTestId("plugin-settings-button").click();
   await expect(page.getByTestId("plugin-lol-push-summary")).toBeDisabled();
   await expect(page.getByTestId("plugin-lol-push-opening")).not.toBeChecked();
 });

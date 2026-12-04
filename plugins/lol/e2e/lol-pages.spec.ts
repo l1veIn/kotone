@@ -275,7 +275,7 @@ test("the 设置 button next to the plugin's name opens the host's settings for 
 
 test("asking for this match's history leaves the App as a card in the chat; opening it shows the full App in the right sidebar", async ({ page }, testInfo) => {
   await open(page);
-  const card = page.locator('[data-testid="plugin-card"][data-uri="ui://kotone/lol/match"]');
+  const card = page.locator('[data-testid="plugin-card"][data-uri="ui://lol/cards/match"]');
   await expect(card).toBeVisible();
   await expect(card).toHaveAttribute("data-app", "true");
   // 工具那一行写人话，不是 lol.scout
@@ -302,7 +302,7 @@ test("asking for this match's history leaves the App as a card in the chat; open
   const sidebar = page.getByTestId("right-sidebar");
   await expect(sidebar.getByTestId("sidebar-tab-page")).toHaveAttribute("aria-selected", "true");
   const stack = sidebar.getByTestId("sidebar-plugin-page");
-  await expect(stack).toHaveAttribute("data-uri", "ui://kotone/lol/match");
+  await expect(stack).toHaveAttribute("data-uri", "ui://lol/cards/match");
   await expect(stack.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
   const full = app(stack);
   await expect(full.getByTestId("lol-app-tab-match")).toHaveAttribute("aria-current", "page");
@@ -320,7 +320,7 @@ test("the opening card: at mini-window width each player is a row that opens in 
   await open(page);
   // 高一点的窗口：截图里卡片不被下面的输入框挡住
   await page.setViewportSize({ width: 1440, height: 1500 });
-  const card = page.locator('[data-testid="plugin-card"][data-uri="ui://kotone/lol/match"]');
+  const card = page.locator('[data-testid="plugin-card"][data-uri="ui://lol/cards/match"]');
   await card.scrollIntoViewIfNeeded();
   await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
   const inline = app(card);
@@ -388,7 +388,8 @@ test("ui.open with parameters opens that page of the App in the right sidebar; o
   const sidebar = page.getByTestId("right-sidebar");
   await expect(page.getByTestId("assistant-chat")).toBeVisible();
   const stack = sidebar.getByTestId("sidebar-plugin-page");
-  await expect(stack).toHaveAttribute("data-uri", "ui://kotone/lol/player");
+  // 第 4 步 8d-2b 起旧地址照插件的 OLD_PAGES 改成现在的
+  await expect(stack).toHaveAttribute("data-uri", "ui://lol/player");
   // 带了参数没带数据：宿主替 App 调 lol.player 再推过去；这个人是隐藏战绩
   const full = app(stack);
   await expect(full.getByTestId("lol-player-name")).toHaveText("对手寅#1008");

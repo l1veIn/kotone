@@ -9,9 +9,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { screenshot } from "../../../apps/desktop/e2e/screenshot.cjs";
 
-const TIER = "ui://kotone/lol/tier";
-const HOME = "ui://kotone/lol/home";
-const MATCH = "ui://kotone/lol/match";
+// 第 4 步 8d-2b 起英雄联盟走插件桥：页面是 0.2 清单里的（插件自己的命名空间），她调 lol.tier 的结果是“强度榜”卡片
+const TIER = "ui://lol/cards/tier";
+const HOME = "ui://lol/home";
+const MATCH = "ui://lol/match";
 
 /** 插件的 App（ADR 038）：左侧栏「插件」→ 点它的卡片（和 apps/desktop/e2e/nav.ts 的 openPlugin 一样）。 */
 async function openPlugin(page: Page, id: string) {

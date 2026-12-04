@@ -54,14 +54,24 @@ pub fn refresh_catalog(app: &AppHandle) {
 pub fn event_catalog(
     settings: &kotone_core::settings::Settings,
 ) -> kotone_core::catalog::EventCatalog {
+    event_catalog_in(settings, crate::plugins::host::host())
+}
+
+/// [`event_catalog`]，插件桥的宿主是给的这一个（测试给自己建的；None = 宿主还没起来）。
+pub(crate) fn event_catalog_in(
+    settings: &kotone_core::settings::Settings,
+    host: Option<&kotone_plugin::host::PluginHost>,
+) -> kotone_core::catalog::EventCatalog {
     let mut catalog = kotone_plugin_api::event_catalog(
         crate::plugins::plugins::registry()
             .iter()
             .map(|p| p.manifest()),
         settings,
     );
-    for entry in crate::plugins::host::catalog_entries_for(settings) {
-        let _ = catalog.add(entry);
+    if let Some(host) = host {
+        for entry in crate::plugins::host::catalog_entries_in(host, settings) {
+            let _ = catalog.add(entry);
+        }
     }
     catalog
 }
@@ -265,33 +275,43 @@ mod tests {
     /// 插件重构第 7 步：事件目录 = 本体的 `game.*` + 内置插件 `[[events]]` 登记的；两个插件不登记同一种事；插件关着时它的事
     /// 还认得、只说为什么。以前在游戏中心（`game_library::games`，ADR 069 第 4 期删了），挪来时去掉了“`game.state` 里不列”那半
     /// （`game.state` 随游戏中心删了），目录的摘要（`summary`）照旧查。
+    ///
+    /// 第 4 步 8d-2b：英雄联盟搬上插件桥，旧插件表空了。登记的事改从走插件桥的内置插件的 0.2 清单读，目录照启动后那样经插件桥的
+    /// 宿主合并（[`event_catalog_in`]，宿主里装着所有内置插件、不启动）。关着时的原因以前写“英雄联盟插件关着”，现在是插件桥那一套的
+    /// “「英雄联盟」插件关着”（多了书名号）。
     #[test]
     fn the_event_catalog_merges_what_plugins_register() {
         use kotone_core::catalog::EventCatalog;
         use kotone_core::settings::Settings;
-        let registered: Vec<(String, String)> = crate::plugins::plugins::registry()
+        let host = crate::automation::bundled::tests::builtin_host();
+        let builtin_ids: Vec<String> = crate::plugins::host::builtin::BUILTINS
             .iter()
-            .flat_map(|p| {
-                let m = p.manifest();
-                m.events
-                    .iter()
-                    .map(|e| (m.id.clone(), e.kind.clone()))
+            .map(|b| kotone_plugin::Manifest::from_toml(b.manifest).unwrap().id)
+            .collect();
+        let registered: Vec<(String, String)> = crate::plugins::host::builtin::BUILTINS
+            .iter()
+            .flat_map(|b| {
+                let m = kotone_plugin::Manifest::from_toml(b.manifest).unwrap();
+                kotone_plugin::host::catalog_entries(&m, true)
+                    .into_iter()
+                    .map(|e| (m.id.clone(), e.spec.kind))
                     .collect::<Vec<_>>()
             })
             .collect();
-        assert!(!registered.is_empty(), "英雄联盟插件登记了自己的事");
+        assert!(
+            registered.iter().any(|(p, _)| p == "lol"),
+            "英雄联盟插件登记了自己的事"
+        );
         let generic = EventCatalog::generic().entries().len();
-        let on = event_catalog(&Settings::default());
+        let on = event_catalog_in(&Settings::default(), Some(host));
         // 只数本体和内置插件的（别的测试可能同时往插件表里放了第三方插件）
         let builtin = on
             .entries()
             .iter()
             .filter(|e| {
-                e.plugin.as_ref().map_or(true, |(id, _)| {
-                    crate::plugins::plugins::registry()
-                        .iter()
-                        .any(|p| &p.manifest().id == id)
-                })
+                e.plugin
+                    .as_ref()
+                    .map_or(true, |(id, _)| builtin_ids.contains(id))
             })
             .count();
         assert_eq!(builtin, generic + registered.len(), "插件之间重名了");
@@ -304,10 +324,10 @@ mod tests {
         let (lol, lol_kind) = registered.iter().find(|(p, _)| p == "lol").unwrap();
         let mut off = Settings::default();
         off.plugins.entry(lol.clone()).or_default().enabled = Some(false);
-        let closed = event_catalog(&off);
+        let closed = event_catalog_in(&off, Some(host));
         assert!(closed.knows(lol_kind));
         let reason = closed.get(lol_kind).unwrap().off.clone().unwrap();
-        assert!(reason.contains("英雄联盟插件关着"), "{reason}");
+        assert!(reason.contains("「英雄联盟」插件关着"), "{reason}");
         let summary = closed.summary();
         let group = summary
             .as_array()
@@ -316,7 +336,10 @@ mod tests {
             .find(|g| g["adapter"] == "lol")
             .unwrap();
         assert_eq!(group["events"], json!([]));
-        assert!(group["off"].as_str().unwrap().contains("英雄联盟插件关着"));
+        assert!(group["off"]
+            .as_str()
+            .unwrap()
+            .contains("「英雄联盟」插件关着"));
         assert!(!summary.to_string().contains(lol_kind.as_str()));
     }
 

@@ -393,7 +393,8 @@ test("mini chat: a popped card shows recent turns, keeps its place on update, ne
   await expect(turns.nth(1).getByTestId("push-cell")).toHaveText(["可选", "首选", "可刷新"]);
   const card = turns.nth(3);
   await expect(card.getByTestId("push-title")).toHaveText("开局战绩");
-  await expect(card.locator('[data-testid="plugin-card"][data-uri="ui://kotone/lol/match"]')).toBeVisible();
+  // 以前对话里记着的旧地址：第 4 步 8d-2b 起英雄联盟走插件桥，照插件的 OLD_PAGES 改成现在的
+  await expect(card.locator('[data-testid="plugin-card"][data-uri="ui://lol/match"]')).toBeVisible();
   // 紧凑样子：没有每一轮上面的小头像和名字、没有页脚
   await expect(mini.getByTestId("kotone-avatar")).toHaveCount(0);
   await expect(mini.getByTestId("agent-turn-footer")).toHaveCount(0);

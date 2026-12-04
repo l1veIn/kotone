@@ -20,11 +20,10 @@
 //!   用只读的 `lol.shout_text` 拿几行、程序自己 `chat()` 发（同一个入口）。清单里没有 `[[commands]]` 了。
 //!
 //! 插件的代码只经自己的宿主接口（[`host::Host`]）用宿主；进程和命令行（[`system`]）、OP.GG 的 MCP 客户端
-//! （[`stats::opgg_client`]）、日志（[`log`]）、日期都在插件自己的 src/ 里（第 4 步 8d-1，ADR 068）。还在旧插件表里的那一层
-//! （旧契约 `kotone_plugin_api::Plugin` 的实现、包旧宿主）在 [`legacy`]，8d-2b 上插件桥时删。
+//! （[`stats::opgg_client`]）、日志（[`log`]）、日期都在插件自己的 src/ 里（第 4 步 8d-1，ADR 068）。
 //!
-//! 第 4 步 8d-2a（ADR 068 英雄联盟上桥第 2 份）：0.2 清单（[`MANIFEST`]，`plugin.toml`）和插件桥入口（[`plugin`]，[`server`]）
-//! 写好了，外壳 8d-2b 才接；在那之前 Kotone 照旧用旧清单（[`manifest`]，`src/legacy/plugin-0.1.toml`）和旧插件表。
+//! 第 4 步 8d-2b（ADR 068 英雄联盟上桥第 3 份）：只走插件桥——0.2 清单（[`MANIFEST`]，`plugin.toml`）和插件桥入口（[`plugin`]，
+//! 外壳用 [`server_switched`] 交进玩家现在的数据开关）；旧插件表那一层（旧清单、旧契约的实现）删了，插件只依赖 `kotone-plugin`。
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -36,19 +35,22 @@ pub mod control;
 mod event_catalog_tests;
 /// 插件用到的宿主（插件自己的接口，第 4 步 8d-1）。
 pub mod host;
-/// 还在旧插件表里的那一层（8d-2b 删）。
-mod legacy;
 /// 插件的日志（第 4 步 8d-1）。
 pub mod log;
 /// 局内的事报给总线前过的一道（总线每个来源每秒 20 件，ADR 068 第 8a 期）。
 pub mod pacer;
 pub mod pages;
-/// 插件桥上跑的那一份（第 4 步 8d-2a；外壳 8d-2b 才接）。
+/// 插件桥上跑的那一份（第 4 步 8d-2a 写好，8d-2b 外壳接上）。
 pub mod plugin;
 mod pushes;
 /// 测试用：对局中的提醒一份一份地看、过 [`pacer::Pacer`]（外壳的总线回放，ADR 068 第 8a 期）。
 #[cfg(any(test, feature = "test-support"))]
 pub mod replay;
+/// 测试用：插件自己算的本地日期（外壳的测试拿它和 Kotone 给 DeepSeek 的日期对拍，第 4 步 8d-2b 从插件搬过去）。
+#[cfg(feature = "test-support")]
+pub fn local_date_for_test(ms: i64) -> String {
+    watcher::auto_cards::today::local_date(ms)
+}
 pub mod stats;
 mod stats_tools;
 /// 找客户端的进程、读它的命令行（第 4 步 8d-1 从 kotone-platform-windows 搬来）。
@@ -63,7 +65,6 @@ mod watcher;
 
 pub use chat::SOURCE_CHAT;
 pub use control::SOURCE_CONTROL;
-pub use legacy::manifest;
 pub use plugin::{server, server_switched, server_with, Processes, Switch};
 pub use stats_tools::{SOURCE_OPGG, SOURCE_STATS};
 pub use watcher::{loading_event, SOURCE_CLIENT};
@@ -71,7 +72,7 @@ pub use watcher::{loading_event, SOURCE_CLIENT};
 /// 插件 id（清单的 `id`；外壳那边的升级、测试照它，本体不写游戏 id）。
 pub const ID: &str = "lol";
 
-/// 0.2 清单（插件桥那一份读它；外壳 8d-2b 起照它装）。
+/// 0.2 清单（插件桥那一份读它；外壳照它装）。
 pub const MANIFEST: &str = include_str!("../plugin.toml");
 
 /// 给她的玩法说明（清单 0.1 的 `[agent]`，0.2 起是技能 `skills/lol/SKILL.md`）。
@@ -83,14 +84,16 @@ pub const MESSAGES: &[(&str, &str)] = &[("en", include_str!("../messages/bridge/
 /// 插件管的游戏（游戏配置 id）。
 pub const GAMES: &[&str] = &["lol"];
 
-/// 学过做法的项目（清单 0.1 的 `[[references]]`，0.2 清单里没有这一节：外壳 8d-2b 照它在插件页列出来）。（名字，地址）
+/// 学过做法的项目（清单 0.1 的 `[[references]]`，0.2 清单里没有这一节：外壳照它在插件信息里列出来）。（名字，地址）
 pub const REFERENCES: &[(&str, &str)] = &[
     ("LeagueAkari", "https://github.com/LeagueAkari/LeagueAkari"),
     ("aramhex", "https://github.com/czgreat/aramhex"),
 ];
 
-/// 旧插件表的页面地址 → 0.2 的（外壳 8d-2b 升级时照它改玩家存的卡片、侧栏、自动化里写的地址；照 CS2 / 原神）。旧的设置页
-/// （`ui://kotone/lol/settings`）不在里面：0.2 起插件的设置照清单 `[settings]` 画，操作客户端的偏好在首页里。
+/// 旧插件表的页面地址 → 0.2 的（外壳照它改她 `ui.open` 的、热键里记着的、以前对话里卡片记着的地址；照 CS2 / 原神）。旧的设置页
+/// （`ui://kotone/lol/settings`，[`pages::PAGE_SETTINGS`]）不在这里：它不是 App，0.2 起插件的设置照清单 `[settings]` 画在插件页的
+/// “设置”里。App 里“去设置”的链接、她 `ui.open` 它、热键打开它都是同一个地址，宿主认得（`ui://kotone/<插件>/settings`）、
+/// 打开插件页的设置（第 4 步 8d-2b 审查：以前落到首页）。
 pub const OLD_PAGES: &[(&str, &str)] = &[
     ("ui://kotone/lol/home", "ui://lol/home"),
     ("ui://kotone/lol/match", "ui://lol/match"),
@@ -111,57 +114,70 @@ pub const OLD_PAGES: &[(&str, &str)] = &[
     ("ui://kotone/lol/enemy-build", "ui://lol/cards/enemy-build"),
 ];
 
-/// 自带的自动化（`automations/*.luau`；旧插件表里经 `Plugin::automations` 交给宿主，[`legacy`]）。
+/// 自带的自动化（`automations/*.luau`；外壳的内置插件表交给插件桥的宿主，文件名带后缀，和别的内置插件一样——宿主只认
+/// `.luau` 的文件；第 4 步 8d-2b 以前旧插件表交的是不带后缀的文件名）。
 pub const AUTOMATIONS: &[(&str, &str)] = &[
     (
-        "game-end-cheer",
+        "game-end-cheer.luau",
         include_str!("../automations/game-end-cheer.luau"),
     ),
     (
-        "scout-on-loading",
+        "scout-on-loading.luau",
         include_str!("../automations/scout-on-loading.luau"),
     ),
     // ADR 068 第 8b-1 期：对局中的六条推送换成的自带自动化（插件只报事实，说法在这几个文件里）
-    ("enemy-ult", include_str!("../automations/enemy-ult.luau")),
-    ("enemy-item", include_str!("../automations/enemy-item.luau")),
     (
-        "spell-ready",
+        "enemy-ult.luau",
+        include_str!("../automations/enemy-ult.luau"),
+    ),
+    (
+        "enemy-item.luau",
+        include_str!("../automations/enemy-item.luau"),
+    ),
+    (
+        "spell-ready.luau",
         include_str!("../automations/spell-ready.luau"),
     ),
-    ("objective", include_str!("../automations/objective.luau")),
     (
-        "enemies-down",
+        "objective.luau",
+        include_str!("../automations/objective.luau"),
+    ),
+    (
+        "enemies-down.luau",
         include_str!("../automations/enemies-down.luau"),
     ),
-    ("my-death", include_str!("../automations/my-death.luau")),
-    // ADR 068 第 8b-2 期：五条卡片推送换成的自带自动化（卡片只带 {kind, key}，页面用 lol.card 取数据；三选一的卡片带事实）
-    ("opening", include_str!("../automations/opening.luau")),
-    ("summary", include_str!("../automations/summary.luau")),
-    ("today", include_str!("../automations/today.luau")),
     (
-        "champ-select",
+        "my-death.luau",
+        include_str!("../automations/my-death.luau"),
+    ),
+    // ADR 068 第 8b-2 期：五条卡片推送换成的自带自动化（卡片只带 {kind, key}，页面用 lol.card 取数据；三选一的卡片带事实）
+    ("opening.luau", include_str!("../automations/opening.luau")),
+    ("summary.luau", include_str!("../automations/summary.luau")),
+    ("today.luau", include_str!("../automations/today.luau")),
+    (
+        "champ-select.luau",
         include_str!("../automations/champ-select.luau"),
     ),
     (
-        "augment-pick",
+        "augment-pick.luau",
         include_str!("../automations/augment-pick.luau"),
     ),
     // ADR 068 第 8b-3 期：四条一键喊话（以前清单 `[[commands]]` 的热键预设）换成的自带自动化：热键触发，lol.shout_text 拿几行、
     // chat() 发到队伍聊天。实例 id（`lol.<文件名>`）和以前命令的完整名一样，外壳升级时把绑在旧命令上的键改绑过来
     (
-        "shout-enemy-flash",
+        "shout-enemy-flash.luau",
         include_str!("../automations/shout-enemy-flash.luau"),
     ),
     (
-        "shout-enemy-records",
+        "shout-enemy-records.luau",
         include_str!("../automations/shout-enemy-records.luau"),
     ),
     (
-        "shout-ally-records",
+        "shout-ally-records.luau",
         include_str!("../automations/shout-ally-records.luau"),
     ),
     (
-        "shout-premade",
+        "shout-premade.luau",
         include_str!("../automations/shout-premade.luau"),
     ),
 ];
@@ -218,44 +234,62 @@ impl LolPlugin {
     }
 }
 
+/// 测试用：0.2 清单里登记的一种事（字段是 JSON Schema 的 `properties`、要的数据开关）。以前各处测试查旧清单的 `events`
+/// （`data`、`needs`），第 4 步 8d-2b 旧清单删了，改查这个（同样两样）。
+#[cfg(test)]
+pub(crate) struct EventSpec {
+    pub data: serde_json::Map<String, serde_json::Value>,
+    pub needs: Vec<String>,
+}
+
+/// 测试用：0.2 清单里登记的 `kind`（没登记是 None）。
+#[cfg(test)]
+pub(crate) fn event_spec(kind: &str) -> Option<EventSpec> {
+    let m = plugin::manifest();
+    let e = m.events.iter().find(|e| e.name == kind)?;
+    Some(EventSpec {
+        data: e.schema["properties"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        needs: e.needs.clone(),
+    })
+}
+
+/// 测试用：旧地址（`ui://kotone/lol/<页面>`）在 0.2 清单里是哪个页面或卡片的地址（照 [`OLD_PAGES`]；清单里有才给）。
+#[cfg(test)]
+pub(crate) fn moved_page(old: &str) -> Option<&'static str> {
+    let new = OLD_PAGES.iter().find(|(o, _)| *o == old)?.1;
+    plugin::manifest().ui_uris().contains(&new).then_some(new)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
 
     use super::*;
 
+    /// 0.2 清单（第 4 步 8d-2b 起唯一的一份；以前这里查旧清单 `src/legacy/plugin-0.1.toml`，随旧插件表那一层删了，同样几样改查
+    /// 0.2 清单）：id、“读客户端数据”默认开带风险、“在客户端里发聊天”默认开带风险（选人阶段经客户端发的方法在
+    /// `plugin/tests.rs` 查）；四条一键喊话是自带的自动化（ADR 068 第 8b-3 期，以前清单 `[[commands]]` 的热键预设，0.2 清单没有
+    /// 这一节）。
     #[test]
     fn manifest_and_tools_agree() {
-        let m = manifest();
+        let m = plugin::manifest();
         assert_eq!(m.id, "lol");
         assert_eq!(m.id, ID);
-        assert_eq!(m.games, ["lol"]);
-        assert_eq!(m.adapter.as_deref(), Some("lol"));
-        assert!(m
-            .source(SOURCE_CLIENT)
-            .is_some_and(|s| s.enabled_by_default && !s.risk.is_empty()));
-        m.check_tools(&legacy::tool_specs()).unwrap();
-        // 发到游戏（ADR 041 第 2 期）：只登记客户端，不登记游戏本身（对局里照旧是本体按键）；要“读客户端数据”和
-        // “在客户端里发聊天”；后者默认开、带风险提示
-        assert_eq!(m.send_to_game.len(), 1);
-        let chat = &m.send_to_game[0];
-        assert_eq!(chat.game, "lol");
-        assert!(chat.covers(crate::client::CLIENT_PROCESS));
-        assert!(!chat.covers(crate::client::GAME_PROCESS));
-        assert_eq!(chat.needs, [SOURCE_CLIENT, SOURCE_CHAT]);
-        assert!(m
-            .source(SOURCE_CHAT)
+        assert_eq!(GAMES, ["lol"]);
+        let source = |id: &str| m.sources.iter().find(|s| s.id == id);
+        assert!(source(SOURCE_CLIENT).is_some_and(|s| s.enabled_by_default && !s.risk.is_empty()));
+        assert!(source(SOURCE_CHAT)
             .is_some_and(|s| s.enabled_by_default && s.risk.contains("issues/480")));
-        assert!(
-            m.agent.rule.starts_with("- 英雄联盟") && m.agent.rule.ends_with("不发玩家名）。\n")
-        );
-        // 一键喊话（ADR 041 第 3 期的四条预设；ADR 068 第 8b-3 期起是自带的自动化，清单里没有 `[[commands]]` 了）：文件名就是以前
-        // 命令的 id，名字照旧；按一下（热键触发、不听），用只读的 lol.shout_text 拿以前同样参数的几行、chat() 发队伍频道
-        assert!(m.commands.is_empty(), "[[commands]] 删了（ADR 063 / 068）");
+        // 一键喊话（ADR 041 第 3 期的四条预设；ADR 068 第 8b-3 期起是自带的自动化）：文件名就是以前命令的 id，名字照旧；按一下
+        // （热键触发、不听），用只读的 lol.shout_text 拿以前同样参数的几行、chat() 发队伍频道
         let presets: Vec<(&str, String, String, String)> = AUTOMATIONS
             .iter()
-            .filter(|(stem, _)| stem.starts_with("shout-"))
-            .map(|(stem, text)| {
+            .filter(|(file, _)| file.starts_with("shout-"))
+            .map(|(file, text)| {
+                let stem = file.strip_suffix(".luau").unwrap();
                 let quoted = |prefix: &str| -> String {
                     let at = text
                         .find(prefix)
@@ -279,7 +313,7 @@ mod tests {
                     "tool(\"{}\", {{ what = \"{what}\", side = \"{side}\" }})",
                     tools::TOOL_SHOUT_TEXT
                 )));
-                (*stem, quoted("\nname = \""), what, side)
+                (stem, quoted("\nname = \""), what, side)
             })
             .collect();
         let s = |v: &str| v.to_string();
@@ -302,31 +336,19 @@ mod tests {
                 ("shout-premade", s("喊开黑情况"), s("premade"), s("all")),
             ]
         );
-        assert!(
-            !m.agent.rule.contains('\\'),
-            "TOML 的续行没吃掉：{}",
-            m.agent.rule
-        );
     }
 
     /// 风险和许可（ADR 043 D8）：Riot 关于海克斯胜率的规定照原文写在“用网上的统计”的风险里；许可证要求的署名、
     /// 答应过 OP.GG 的用法、图片的出处、Riot 的声明都在 `[[notices]]` 里。
     #[test]
     fn risks_and_notices_cover_what_we_promised() {
-        let m = manifest();
+        let m = plugin::manifest();
+        let risk = |id: &str| m.sources.iter().find(|s| s.id == id).unwrap().risk.clone();
         let riot_rule = "“Products cannot display win rates for Augments or Arena Mode items. \
                          This applies to all websites, applications and overlays.”";
-        assert!(m.source(SOURCE_STATS).unwrap().risk.contains(riot_rule));
-        assert!(m
-            .source(SOURCE_CONTROL)
-            .unwrap()
-            .risk
-            .contains("LeagueAkari/issues/523"));
-        assert!(m
-            .source(SOURCE_OPGG)
-            .unwrap()
-            .risk
-            .contains("opgg-mcp/issues/26"));
+        assert!(risk(SOURCE_STATS).contains(riot_rule));
+        assert!(risk(SOURCE_CONTROL).contains("LeagueAkari/issues/523"));
+        assert!(risk(SOURCE_OPGG).contains("opgg-mcp/issues/26"));
         let ids: Vec<&str> = m.notices.iter().map(|n| n.id.as_str()).collect();
         assert_eq!(ids, ["aramhex-data", "opgg", "images", "riot"]);
         assert!(m.notices[0].body.contains("CC BY-NC 4.0"));
@@ -344,15 +366,11 @@ mod tests {
             serde_json::from_str(include_str!("../messages/zh-CN.json")).unwrap();
         let en: serde_json::Map<String, Value> =
             serde_json::from_str(include_str!("../messages/en.json")).unwrap();
-        let m = manifest();
+        let m = plugin::manifest();
         let mut expect = vec![
             ("plugin_lol_name".to_string(), m.name.clone()),
             ("plugin_lol_description".to_string(), m.description.clone()),
         ];
-        // 热键预设（`[[commands]]`）第 4 步 8b-3 删了（ADR 068：四条一键喊话成了自带的自动化，名字在 .luau 的说明里），文案也不留
-        assert!(m.commands.is_empty(), "热键预设删了");
-        // 内置推送（ADR 043 D4）第 4 步 8b 删光了（ADR 068“推送怎么拆”）：插件页「设置 → 推送」没有英雄联盟，文案也不留
-        assert!(m.pushes.is_empty(), "推送都删了");
         for s in &m.sources {
             expect.push((format!("plugin_lol_source_{}_name", s.id), s.name.clone()));
             expect.push((

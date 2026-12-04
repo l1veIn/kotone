@@ -127,25 +127,20 @@ fn bridge_plugins_depend_only_on_the_bridge() {
         bridged.iter().any(|(dir, _)| dir == "interpreter"),
         "同传走插件桥"
     );
+    // 第 4 步 8d-2b：英雄联盟也走插件桥（8d-2a 到 2b 之间它还带着旧入口，这里给过它过渡的例外，8d-2b 删了）
+    assert!(
+        bridged.iter().any(|(dir, _)| dir == "lol"),
+        "英雄联盟走插件桥"
+    );
     for (dir, deps) in bridged {
-        let transition = BRIDGE_TRANSITION
-            .iter()
-            .find(|(name, _)| *name == dir)
-            .map_or(&[][..], |(_, deps)| *deps);
         for dep in deps {
             assert!(
-                dep == BRIDGE || !dep.starts_with("kotone-") || transition.contains(&dep.as_str()),
+                dep == BRIDGE || !dep.starts_with("kotone-"),
                 "插件 {dir} 走插件桥，却依赖了本体的 {dep}：只能依赖 {BRIDGE}"
             );
         }
     }
 }
-
-/// 过渡（第 4 步 8d-2a，ADR 068 英雄联盟上桥第 2 份）：英雄联盟写好了插件桥的入口，外壳 8d-2b 才切过来，这之间旧插件表的入口
-/// （`plugins/lol/src/legacy.rs`）还在，所以还依赖旧契约、`kotone-core`、`kotone-mcp`（开发用）。只认这几个，8d-2b 删旧入口时
-/// 删掉这条（不许加别的插件、别的依赖）。
-const BRIDGE_TRANSITION: &[(&str, &[&str])] =
-    &[("lol", &["kotone-plugin-api", "kotone-core", "kotone-mcp"])];
 
 /// 只依赖插件契约的插件（2026-11-27）：ADR 043 D1“插件要用本体的东西……只能经过宿主（`Host`）”。别的插件还直接用着
 /// `kotone-core`（日志、设置说明、语音输入的编排器……，ADR 038 D6 允许），这几个只依赖 `kotone-plugin-api`，不许倒回去

@@ -161,6 +161,15 @@ pub static REWORDED_IN_068_4A: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// 第 4 步 8d-2b（ADR 068）审查：英雄联盟搬上插件桥，插件桥的页面、卡片不给外部宿主（工具结果不带 `_meta.ui.resourceUri`），
+/// `ui.open` 的说明不再说“插件的页面列在每个工具的 resourceUri 里”，例子换成清单里的新地址（旧地址照旧能开，落到新地址）。
+/// （工具，现在的一段，以前的一段）：和 [`REWORDED_IN_069_4`] 一样，四个出口的快照测试照它还原回去再比。
+pub static REWORDED_IN_068_8D: &[(&str, &str, &str)] = &[(
+    "ui.open",
+    "Plugin pages (e.g. ui://lol/match this match, ui://lol/player a player's match history with params {puuid} or {riotId: \"name#tag\"}, ui://lol/game one game with params {gameId}; the older ui://kotone/<plugin>/<page> addresses still open the page they moved to) open in the right sidebar",
+    "Plugin pages (ui://kotone/<plugin>/<page>, listed with each plugin tool as _meta.ui.resourceUri; e.g. ui://kotone/lol/match this match, ui://kotone/lol/player a player's match history with params {puuid} or {riotId: \"name#tag\"}, ui://kotone/lol/game one game with params {gameId}) open in the right sidebar",
+)];
+
 /// [`REWORDED_IN_069_4`] 那一期 `automation.save` 的 `on.event` 参数说明：（现在的，以前的）。
 pub static ON_EVENT_069_4: (&str, &str) = (
     "游戏事件类型（各插件在清单里登记的），或某个插件的前缀如 lol.*",

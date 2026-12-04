@@ -154,13 +154,10 @@ pub fn retire_builtins(app: &AppHandle) {
         .read()
         .unwrap()
         .clone();
-    let events = crate::foundation::bus::event_catalog(&settings);
-    let bundles = bundled::builtin_bundles(crate::plugins::plugins::registry(), &settings, &events);
+    // 第 4 步 8d-2b：英雄联盟搬上了插件桥，这时插件桥的宿主还没起来——从内置插件表编进来的清单和文件读（和宿主交的同一份）
+    let bundles = bundled::builtin_bridge_bundles(&settings);
     let on_a_hotkey = |id: &str| bound_to_a_hotkey(&settings, id);
-    let plugins: Vec<&str> = crate::plugins::plugins::registry()
-        .iter()
-        .map(|p| p.manifest().id.as_str())
-        .collect();
+    let plugins: Vec<&str> = bundles.iter().map(|b| b.plugin.as_str()).collect();
     let context = RetireContext {
         bundles: &bundles,
         plugins: &plugins,
@@ -1065,7 +1062,10 @@ fn prepare(
     }
     // 插件带的自动化自己按键、点鼠标：第三方要玩家确认过（ADR 067 第 3 期）
     grants::input_allowed(table, program, source)?;
-    let players_voice = program::players_voice(kotone_own, hotkey.is_some());
+    let players_voice = program::players_voice(
+        kotone_own && grants::speaks_as_player(program),
+        hotkey.is_some(),
+    );
     let target = run_target(source, players_voice, foreground, |process| {
         crate::foundation::computer::input_allowed(program, process)
     })?;

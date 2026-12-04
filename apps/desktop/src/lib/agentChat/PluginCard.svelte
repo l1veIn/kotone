@@ -12,14 +12,15 @@
   //
   // 走插件桥的插件的卡片（ADR 066 第 1 期：`ui://<插件 id>/…`，不在 pluginUi.ts 的静态表里）：聊天里是 inline 的 MCP App，
   // 点头上一行在右侧栏打开 fullscreen；**悬浮窗（游戏里看到的就是它）里不放 iframe**，只显示卡片的摘要（`summary`）。
-  // 还在静态表里的内置插件卡片照旧（英雄联盟的开局战绩在小窗里有专门的样子），ADR 068 迁它们时一起换。
+  // 例外：英雄联盟的“这局”（开局战绩、她查的这局）在小窗里有专门的样子（放 App，`kotoneSurface: "floating"`）；第 4 步 8d-2b 英雄联盟
+  // 搬上插件桥以后照旧，新旧地址都认（`isMatchPage`）。
   // 迁过去的内置插件，以前对话里记着的旧地址（`ui://kotone/game-voice/said`）照插件给的 `bridge.oldPages` 换成现在的卡片（数据一样）。
   // 卡片的页面拿不到（插件关着、卸了、页面打不开）：退回显示存下的摘要（头上一行照旧是卡片的名字），不留一块“打不开”。
   // 没有摘要（以前的推送卡片有的是空的）又是插件关着：写一句“「CS2」插件关着”（第 4 步 7b 审查）。
   import { getContext } from "svelte";
   import { Maximize2 } from "@lucide/svelte";
   import { m } from "$lib/paraglide/messages.js";
-  import { PAGE_MATCH } from "$plugins/lol/ui/types";
+  import { isMatchPage } from "$plugins/lol/ui/types";
   import type { ToolDisplay } from "../agent";
   import { listPlugins, pluginEnabled, pluginsStore } from "../plugins";
   import { settingsStore } from "../stores/ui";
@@ -43,15 +44,18 @@
   const moved = $derived(movedPage(display.ui.uri, $pluginsStore));
   const uri = $derived(moved?.uri ?? display.ui.uri);
   const owner = $derived(moved?.plugin ?? plugin);
-  const floatingMatch = $derived(inFloating && uri === PAGE_MATCH);
+  const floatingMatch = $derived(!!inFloating && isMatchPage(uri));
   const found = $derived(viewOf(uri));
   /** 走插件桥的插件的卡片（不在静态表里的 `ui://<插件>/…`）。 */
   const bridged = $derived(!found && isBridgeAppUri(uri));
   const bridgedTitle = $derived(title || bridgeAppTitle(uri, $pluginsStore) || "");
   // 卡片的名字、插件关没关要插件清单：悬浮窗不读它（设置窗口启动时读），她调工具的结果卡片没带名字时在这里读一次（7b 审查：
   // 悬浮窗里 cs2.state 的卡片头上一行是空的）
+  // 以前对话里记着的旧地址（`ui://kotone/<插件>/…`）要插件清单里的 `bridge.oldPages` 才认得出（第 4 步 8d-2b：英雄联盟的旧地址
+  // 不在静态表里了，悬浮窗里的开局战绩没读清单时一张也不显示）：认不出又没读过时也读一次
+  const unresolved = $derived(!found && !bridged && display.ui.uri.startsWith("ui://kotone/"));
   $effect(() => {
-    if (bridged && !title && !listAsked && !$pluginsStore.length) {
+    if (((bridged && !title) || unresolved) && !listAsked && !$pluginsStore.length) {
       listAsked = true;
       void listPlugins().catch(() => {});
     }
@@ -78,15 +82,15 @@
 </script>
 
 {#if bridged}
-  <div class="my-1.5 max-w-[34rem] overflow-hidden rounded-xl border border-hairline bg-card/60" data-testid="plugin-card" data-uri={uri}
-    data-app="true" data-bridge="true">
+  <div class={`my-1.5 max-w-[34rem] overflow-hidden ${floatingMatch ? "" : "rounded-xl border border-hairline bg-card/60"}`}
+    class:floating-match={floatingMatch} data-testid="plugin-card" data-uri={uri} data-app="true" data-bridge="true">
     <button type="button" class="flex h-8 w-full items-center gap-2 border-b border-hairline px-3 text-left text-xs text-muted-foreground hover:text-foreground"
       data-testid="plugin-card-open" onclick={open}>
       <span class="min-w-0 flex-1 truncate font-medium text-foreground/85">{bridgedTitle}</span>
       <span class="shrink-0">{m.chat_plugin_card_open()}</span>
       <Maximize2 class="size-3 shrink-0" />
     </button>
-    {#if inFloating}
+    {#if inFloating && !floatingMatch}
       <!-- 悬浮窗、游戏里：只有一句摘要，不放 iframe（ADR 066） -->
       {#if summary}
         <p class="summary m-0 px-3 py-2 text-[13px] text-foreground/85" data-testid="plugin-card-summary">{summary}</p>

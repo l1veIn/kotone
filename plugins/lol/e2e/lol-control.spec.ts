@@ -1,5 +1,6 @@
 // 英雄联盟插件的“操作客户端”（ADR 038 第 3.5 步，照 LeagueAkari）：数据开关默认关，风险提示写着 LeagueAkari #523；
-// 开了以后能设自动接受对局、自动选 / 禁英雄（排好顺序、锁不锁定、等几秒），写进设置 plugins.lol.settings。
+// 开了以后能设自动接受对局、自动选 / 禁英雄（排好顺序、锁不锁定、等几秒）。第 4 步 8d-2b 起偏好经插件的 lol.control_get /
+// lol.control_set 读写（存插件数据目录的 control.json，以前写进设置 plugins.lol.settings）：这里照 lol.control_get 看存了什么。
 // 浏览器预览的英雄列表来自 apps/desktop/src/lib/ipc/lolStatsMock.ts。由 apps/desktop 的 Playwright 一起跑（plugins 项目）。
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { join } from "node:path";
@@ -39,11 +40,15 @@ interface LolSettings {
   };
 }
 
+/** 数据开关照设置 plugins.lol.sources，偏好照插件的 lol.control_get（8d-2b 起）。 */
 async function lolConfig(page: Page): Promise<LolSettings> {
   const settings = (await page.evaluate("import('/src/lib/ipc.ts').then((ipc) => ipc.getSettings())")) as {
     plugins?: Record<string, LolSettings>;
   };
-  return settings.plugins?.lol ?? {};
+  const prefs = (await page.evaluate(
+    "import('/src/lib/plugins.ts').then((p) => p.pluginCall('lol', 'lol.control_get')).then((r) => r.structuredContent)",
+  )) as LolSettings["settings"];
+  return { sources: settings.plugins?.lol?.sources, settings: prefs };
 }
 
 // 风险提示（LeagueAkari #523）不在开关下面，在插件的“风险和许可”弹窗里（ADR 043 D8，e2e/plugin-risk.spec.ts）
@@ -68,7 +73,7 @@ test("操作客户端 is off by default; the preferences only open when it is on
   await expect(pluginPage.getByTestId("lol-control-note")).toContainText("LeagueAkari");
 });
 
-test("auto-accept, an ordered pick list with lock-in, and a ban list are written to plugins.lol.settings", async ({ page }, testInfo) => {
+test("auto-accept, an ordered pick list with lock-in, and a ban list are saved through lol.control_set", async ({ page }, testInfo) => {
   const pluginPage = await open(page);
   await pluginPage.getByTestId("plugin-lol-source-control").click();
   await expect(pluginPage.getByTestId("lol-control")).toBeVisible();
@@ -129,6 +134,28 @@ test("auto-accept, an ordered pick list with lock-in, and a ban list are written
 
   await page.getByTestId("plugin-lol-control-section").scrollIntoViewIfNeeded();
   await screenshot(page, { path: shot(testInfo, "lol-control-settings"), fullPage: true });
+});
+
+// 8d-2b 审查：插件关着时插件不在，lol.control_get 拿不到存着的偏好——这一节只写“插件关着”，不当成默认值显示全关、也不让改
+// （不然一改就把存着的盖掉）；插件再打开，照存着的显示。
+test("with the plugin off the client-control section says so instead of showing defaults", async ({ page }) => {
+  const pluginPage = await open(page);
+  await pluginPage.getByTestId("plugin-lol-source-control").click();
+  await pluginPage.getByTestId("lol-control-auto-accept").click();
+  await expect.poll(async () => (await lolConfig(page)).settings?.autoAccept).toBe(true);
+
+  await page.evaluate("import('/src/lib/plugins.ts').then((p) => p.setPluginEnabled('lol', false))");
+  const section = page.getByTestId("plugin-lol-control-section");
+  await expect(section.getByTestId("lol-control-plugin-off")).toBeVisible();
+  await expect(section.getByTestId("lol-control-plugin-off")).toContainText("插件关着");
+  await expect(section.getByTestId("lol-control")).toHaveCount(0);
+  await expect(section.getByTestId("lol-control-auto-accept")).toHaveCount(0);
+  await expect(section.getByTestId("lol-control-off")).toHaveCount(0);
+
+  await page.evaluate("import('/src/lib/plugins.ts').then((p) => p.setPluginEnabled('lol', true))");
+  await expect(section.getByTestId("lol-control")).toBeVisible();
+  await expect(section.getByTestId("lol-control-auto-accept")).toHaveAttribute("aria-checked", "true");
+  await expect(section.getByTestId("lol-control-plugin-off")).toHaveCount(0);
 });
 
 // 在客户端里发聊天（ADR 041 第 2 期）：选英雄、房间里经客户端的聊天接口发，不按键。默认开（只在有人要发时发），

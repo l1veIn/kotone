@@ -8,6 +8,11 @@
 //! 集成测试（`tests/`）里，不在 `src/`：本体的代码里不写插件登记的事件名（`kotone-plugin-api` 的 `tests/event_boundaries.rs`）。
 //! 局内数据用插件 `test-support` 特性给的那一份；`deaths`、`game_event`、`mayhem_with_dead` 照插件测试里的写法抄过来（插件那边
 //! 还在用 `deaths`、`mayhem_with_dead`）。
+//!
+//! 第 4 步 8d-2b：英雄联盟搬上插件桥，旧清单（`kotone_plugin_lol::manifest()`）和旧插件表的事件目录
+//! （`kotone_plugin_api::event_catalog`）删了。事件目录改照启动以后那样拼：本体的加上插件桥的宿主照 0.2 清单登记的
+//! （[`lol_events`]，`kotone_plugin::host::catalog_entries`；插件关着时宿主标“「英雄联盟」插件关着”，以前旧插件表写“英雄联盟插件
+//! 关着”）。回放的事件不带对局 id（`in_match`）：插件桥上的插件报的事件和以前旧插件表报到总线的一样，不带对局 id（8d-2a 交接）。
 
 use std::collections::HashMap;
 
@@ -16,15 +21,28 @@ use serde_json::{json, Map, Value};
 use kotone_core::bus::Event;
 use kotone_core::catalog::{Caller, EventCatalog};
 use kotone_core::settings::Settings;
-use kotone_plugin_api::event_catalog;
 use kotone_plugin_lol::client::events::{death_events, new_events, MyDeaths, Roster};
 use kotone_plugin_lol::client::live::{parse_all_game_data, tests as l, LiveGame, LivePlayer};
-use kotone_plugin_lol::manifest;
 use kotone_script::bundled::{parse, PluginBundle};
 use kotone_script::library::{trigger_hints, AutomationDraft, AutomationLibrary, CreatedBy};
 use kotone_script::triggers::{
     trigger_matches, validate_trigger, Armed, EventTrigger, TriggerNotes, Triggers,
 };
+
+/// 合并后的事件目录（照启动以后：本体的加上插件桥的宿主照英雄联盟的 0.2 清单登记的；插件关着时照宿主
+/// `plugins::host::catalog_entries_in` 标着）。
+fn lol_events(settings: &Settings) -> EventCatalog {
+    let manifest = kotone_plugin::Manifest::from_toml(kotone_plugin_lol::MANIFEST).unwrap();
+    let on = settings.plugin_enabled(&manifest.id, true);
+    let mut catalog = EventCatalog::generic();
+    for mut entry in kotone_plugin::host::catalog_entries(&manifest, true) {
+        if !on {
+            entry.off = Some(format!("「{}」插件关着", manifest.name));
+        }
+        catalog.add(entry).unwrap();
+    }
+    catalog
+}
 
 /// 比前后两份局内数据报的阵亡、复活（[`death_events`]，每个人第一次看到时的样子按 `before`）。
 fn deaths(before: &Value, after: &Value) -> Vec<(&'static str, Map<String, Value>, f64)> {
@@ -49,7 +67,6 @@ fn deaths(before: &Value, after: &Value) -> Vec<(&'static str, Map<String, Value
 fn game_event(n: usize, (kind, data, time): (&'static str, Map<String, Value>, f64)) -> Event {
     Event::new(kind, Caller::plugin("lol"))
         .in_game("lol")
-        .in_match("lol-1")
         .at(n as u64)
         .at_game_time(Some(time))
         .with_data(data)
@@ -121,7 +138,6 @@ fn old_automations_with_lol_triggers_still_load_and_fire() {
     let (_, kind, data, time) = new_events(&v, &game, 0).remove(0);
     let event = Event::new(kind, Caller::plugin("lol"))
         .in_game("lol")
-        .in_match("lol-1")
         .at(1)
         .at_game_time(Some(time))
         .with_data(data);
@@ -201,7 +217,7 @@ fn old_automations_with_lol_triggers_still_load_and_fire() {
     // 插件关着时改个名字再保存：照常保存（不报废），提醒里说清楚
     let mut closed = Settings::default();
     closed.plugins.entry("lol".into()).or_default().enabled = Some(false);
-    let events = event_catalog([manifest()], &closed);
+    let events = lol_events(&closed);
     let first = list.iter().find(|a| a.id == "auto-1").unwrap();
     let draft = AutomationDraft {
         id: Some(first.id.clone()),
@@ -218,7 +234,8 @@ fn old_automations_with_lol_triggers_still_load_and_fire() {
     assert_eq!(saved.on, first.on);
     assert_eq!(
         events.notes(saved.on.as_ref().unwrap().as_event().unwrap()),
-        ["英雄联盟插件关着，这个触发不会发生；到「插件」里打开以后照常触发"]
+        // 8d-2b：插件桥的宿主写插件名带书名号（以前旧插件表写“英雄联盟插件关着”）
+        ["「英雄联盟」插件关着，这个触发不会发生；到「插件」里打开以后照常触发"]
     );
     // 重新打开也还在
     let reopened = AutomationLibrary::open(path).unwrap();
@@ -250,7 +267,7 @@ fn the_last_ally_down_trigger_fires_once() {
         "match": {"team": "ally", "meAlive": true, "alliesAlive": 1}, "cooldownSeconds": 60
     }))
     .unwrap();
-    let catalog = event_catalog([manifest()], &Settings::default());
+    let catalog = lol_events(&Settings::default());
     let trigger = validate_trigger(&trigger, &catalog).unwrap();
     assert!(catalog.notes(&trigger).is_empty());
     // 我（佛耶戈）还活着，队友四个同一份数据里倒下，对面也死了一个
@@ -315,7 +332,7 @@ fn the_last_ally_down_trigger_fires_once() {
 /// 触发，保存时也没有提醒。
 #[test]
 fn a_condition_left_in_the_program_spends_the_once_per_match() {
-    let catalog = event_catalog([manifest()], &Settings::default());
+    let catalog = lol_events(&Settings::default());
     let about = &catalog.get("lol.death").unwrap().spec.data["alliesAlive"];
     assert!(
         about.contains("“队友都倒了、只剩我”= match {team: ally, alliesAlive: 1, meAlive: true}"),
@@ -388,12 +405,19 @@ fn a_condition_left_in_the_program_spends_the_once_per_match() {
 /// 英雄联盟插件带的自动化（`plugins/lol/automations/*.luau`，ADR 067 第 5 期）照插件桥的规矩读成一份交给自动化库的插件（和外壳
 /// `automation::bundled::builtin_bundles` 同一套：`bundled::parse` 读、按合并后的事件目录查触发）。`off` = 插件关着。
 fn lol_bundle(settings: &Settings) -> PluginBundle {
-    let events = event_catalog([manifest()], settings);
+    let events = lol_events(settings);
+    // 热键触发的（8b-3 的四条一键喊话）：8d-2b 起 0.2 清单照规矩声明了热键资源（以前旧插件表的清单没有，当声明过）
+    let manifest = kotone_plugin::Manifest::from_toml(kotone_plugin_lol::MANIFEST).unwrap();
+    let hotkey = manifest
+        .resources
+        .iter()
+        .any(|r| r.kind == kotone_plugin::manifest::ResourceKind::Hotkey);
+    assert!(hotkey);
     let automations = kotone_plugin_lol::AUTOMATIONS
         .iter()
-        .map(|(stem, text)| {
-            // 热键触发的（8b-3 的四条一键喊话）：和外壳 `load_builtin` 一样当声明过热键资源（旧插件表的清单没有 `[[resources]]`）
-            let mut bundled = parse("lol", stem, text, true).unwrap();
+        .map(|(file, text)| {
+            let stem = file.strip_suffix(".luau").unwrap();
+            let mut bundled = parse("lol", stem, text, hotkey).unwrap();
             if let Some(on) = &bundled.on {
                 bundled.on = Some(
                     validate_trigger(on.as_event().unwrap(), &events)
@@ -442,9 +466,10 @@ fn the_builtin_game_end_automation_fits_the_registered_event() {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    // 8d-2b 起编进来的文件名带 `.luau`（和交给插件桥宿主的一样）
     let stems: Vec<&str> = kotone_plugin_lol::AUTOMATIONS
         .iter()
-        .map(|(stem, _)| *stem)
+        .map(|(file, _)| file.strip_suffix(".luau").unwrap())
         .collect();
     // 第 4 步 8b-1 起还带对局中的六条、8b-2 起还带卡片那五条（以前的推送，ADR 068）、8b-3 起还带四条一键喊话（以前的热键预设）
     assert_eq!(
@@ -511,7 +536,7 @@ fn the_builtin_game_end_automation_fits_the_registered_event() {
     let a = library.get(ID).unwrap();
     let on = a.on.clone().unwrap().as_event().unwrap().clone();
     assert!(on.enabled, "只在特别的局才叫她：默认开（ADR 050）");
-    let events = event_catalog([manifest()], &Settings::default());
+    let events = lol_events(&Settings::default());
     assert_eq!(validate_trigger(&on, &events).unwrap(), on);
     assert!(events.notes(&on).is_empty(), "{:?}", events.notes(&on));
     assert!(trigger_hints(&a, &events).is_empty());
@@ -572,7 +597,7 @@ fn the_lol_scout_template_is_installed_switched_off_and_valid() {
     );
     let uses = a.action.uses();
     assert!(!uses.window && uses.asks && !uses.speaks, "{uses:?}");
-    let events = event_catalog([manifest()], &Settings::default());
+    let events = lol_events(&Settings::default());
     assert_eq!(validate_trigger(&on, &events).unwrap(), on);
     let mut armed_on = on.clone();
     armed_on.enabled = true;
@@ -815,7 +840,7 @@ fn edited_old_lol_builtins_stay_the_players_and_the_plugin_ones_start_off() {
 fn the_recorded_match_fires_the_same_automations_through_the_bus() {
     use kotone_core::bus::{Bus, Filter};
 
-    let catalog = std::sync::Arc::new(event_catalog([manifest()], &Settings::default()));
+    let catalog = std::sync::Arc::new(lol_events(&Settings::default()));
     // ADR 057 第 2 期：英雄联盟的事都给外部 Agent（`event.read` 读得到）
     assert!(catalog
         .entries()
@@ -1054,7 +1079,7 @@ fn the_068_events_come_in_frames_and_pass_the_bus() {
     assert_eq!(once.len(), soon.len(), "{soon:?}");
 
     // 经总线：一轮一条新总线（隔开限流的那一秒，和上面的回放一样），总线查 Schema
-    let catalog = std::sync::Arc::new(event_catalog([manifest()], &Settings::default()));
+    let catalog = std::sync::Arc::new(lol_events(&Settings::default()));
     let frames: Vec<replay::Frame> = mayhem.into_iter().chain(rift).collect();
     // 每件事：（要紧的程度，类型，游戏时间，第几帧）
     let all: Vec<(u8, String, f64, usize)> = frames

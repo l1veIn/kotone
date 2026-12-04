@@ -73,6 +73,39 @@ pub(crate) fn events(host: &PluginHost, settings: &Settings) -> EventCatalog {
     catalog
 }
 
+/// 照启动时那样装上所有走插件桥的内置插件（清单 + 进程内，不启动）和它们自带的自动化：一个测试进程一份（第 4 步 8d-2b 英雄
+/// 联盟搬上插件桥，它的自动化测试以前从旧插件表读，现在都从这里拿）。插件一个都不起，不碰真的客户端。
+pub(crate) fn builtin_host() -> &'static PluginHost {
+    static HOST: std::sync::OnceLock<(tempfile::TempDir, PluginHost)> = std::sync::OnceLock::new();
+    &HOST
+        .get_or_init(|| {
+            let home = tempfile::tempdir().unwrap();
+            let host = PluginHost::with_runtime(
+                HostConfig::new(home.path(), "0.2.0-test"),
+                Arc::new(NoServices),
+                Arc::new(Bus::default()),
+                tauri::async_runtime::handle().inner().clone(),
+            );
+            for (manifest, launch) in crate::plugins::host::builtin::launches() {
+                host.add(manifest, launch).unwrap();
+            }
+            for (id, files) in crate::plugins::host::builtin::automations() {
+                host.embed_automations(&id, files).unwrap();
+            }
+            (home, host)
+        })
+        .1
+}
+
+/// [`builtin_host`] 里内置插件带的自动化（照启动时那样读，能不能跑照给的权限表），事件目录是本体的加上宿主里插件登记的。
+pub(crate) fn builtin_bundles_for(
+    settings: &Settings,
+    table: &kotone_core::permissions::Table,
+) -> Vec<super::PluginBundle> {
+    let host = builtin_host();
+    super::bundles_with(host, settings, &events(host, settings), table)
+}
+
 pub(crate) fn sync(library: &AutomationLibrary, host: &PluginHost, settings: &Settings) {
     let bundles = bundles_in(host, settings, &events(host, settings));
     library.set_bundles(bundles).unwrap();
@@ -547,18 +580,36 @@ fn refreshes_do_not_overwrite_each_other() {
     tauri::async_runtime::block_on(host.shutdown());
 }
 
-/// 审查第 8 条：宿主不在时（还没起来、已经关了）的那次刷新只换旧插件表里内置插件那部分（英雄联盟带的两条），宿主里的插件
-/// （这里是 hello）照上一次交的留着：它的实例不从列表里消失。宿主回来以后照常整份换。
+/// 审查第 8 条：宿主不在时（还没起来、已经关了）的那次刷新只换旧插件表里内置插件那部分，宿主里的插件（这里是 hello）照上一次交的
+/// 留着：它的实例不从列表里消失。宿主回来以后照常整份换。
+///
+/// 第 4 步 8d-2b：英雄联盟搬上插件桥，旧插件表空了（068 收尾连这条路一起删）。这条路还在，这里换成一个旧插件表样子的替身
+/// （`builtin_tests::sample`，id 也叫 lol、带一条“这局完了”触发的自动化；以前用真的英雄联盟带的“打完一局夸一句”，现在叫
+/// “英雄联盟这局打得特别好或特别差时她说几句”，它已经在插件桥的宿主里）。
 #[test]
 fn a_refresh_without_the_host_keeps_the_hosts_plugins() {
     let home = tempfile::tempdir().unwrap();
     let host = host_with_hello(home.path(), &hello_dir(), true);
     let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
     let settings = Settings::default();
-    let registry = crate::plugins::plugins::registry();
+    let cheer = "--[[kotone
+id = \"game-end-cheer\"
+name = \"示例\"
+default_enabled = true
+                 on = { event = [\"lol.done\"], game = \"lol\" }
+]]
+ask(\"x\")
+";
+    let sample = crate::automation::builtin_tests::sample(vec![(
+        "game-end-cheer".into(),
+        cheer.to_string(),
+    )]);
+    let registry = std::slice::from_ref(&sample);
+    let sample_events =
+        crate::automation::builtin_tests::events(kotone_plugin_api::Plugin::manifest(&*sample));
     let events = |s: &Settings| {
         let mut catalog = events(&host, s);
-        for entry in crate::foundation::bus::event_catalog(s).entries() {
+        for entry in sample_events.entries() {
             let _ = catalog.add(entry.clone());
         }
         catalog

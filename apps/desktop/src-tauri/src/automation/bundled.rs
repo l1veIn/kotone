@@ -125,37 +125,11 @@ pub(crate) fn bundles_with(
         if files.is_empty() {
             continue;
         }
-        // 用热键触发的要在清单里声明热键资源（和 `plugin validate` 一样）
-        let hotkey_declared = manifest
-            .resources
-            .iter()
-            .any(|r| r.kind == kotone_plugin::manifest::ResourceKind::Hotkey);
-        let mut automations = Vec::new();
-        for file in files
-            .into_iter()
-            .take(kotone_script::bundled::MAX_PER_PLUGIN)
-        {
-            let parsed = file
-                .text
-                .and_then(|text| parse(&id, &file.stem, &text, hotkey_declared))
-                .and_then(|mut bundled| {
-                    if let Some(on) = &bundled.on {
-                        bundled.on = Some(kotone_script::triggers::validate_on(
-                            on,
-                            events,
-                            &kotone_script::when::LuauConditions::default(),
-                        )?);
-                    }
-                    Ok(bundled)
-                });
-            match parsed {
-                Ok(bundled) => automations.push(bundled),
-                Err(why) => kotone_core::log::log(&format!(
-                    "插件 {id} 带的自动化 automations/{}.luau 没读进来：{why}",
-                    file.stem
-                )),
-            }
-        }
+        let automations = read_files(
+            &manifest,
+            files.into_iter().map(|file| (file.stem, file.text)),
+            events,
+        );
         out.push(PluginBundle {
             plugin: id.clone(),
             name: manifest.name.clone(),
@@ -165,6 +139,97 @@ pub(crate) fn bundles_with(
         });
     }
     out
+}
+
+/// 一个插件带的自动化文件（（文件名，文字或读不了的原因））照插件桥那一套读：说明块、触发按事件目录查；用热键触发的要在清单里
+/// 声明热键资源（和 `plugin validate` 一样）。读不进来的那一条跳过、写日志。最多 [`kotone_script::bundled::MAX_PER_PLUGIN`] 条。
+fn read_files(
+    manifest: &kotone_plugin::Manifest,
+    files: impl IntoIterator<Item = (String, Result<String, String>)>,
+    events: &EventCatalog,
+) -> Vec<kotone_script::bundled::Bundled> {
+    let id = &manifest.id;
+    let hotkey_declared = manifest
+        .resources
+        .iter()
+        .any(|r| r.kind == kotone_plugin::manifest::ResourceKind::Hotkey);
+    let mut automations = Vec::new();
+    for (stem, text) in files
+        .into_iter()
+        .take(kotone_script::bundled::MAX_PER_PLUGIN)
+    {
+        let parsed = text
+            .and_then(|text| parse(id, &stem, &text, hotkey_declared))
+            .and_then(|mut bundled| {
+                if let Some(on) = &bundled.on {
+                    bundled.on = Some(kotone_script::triggers::validate_on(
+                        on,
+                        events,
+                        &kotone_script::when::LuauConditions::default(),
+                    )?);
+                }
+                Ok(bundled)
+            });
+        match parsed {
+            Ok(bundled) => automations.push(bundled),
+            Err(why) => kotone_core::log::log(&format!(
+                "插件 {id} 带的自动化 automations/{stem}.luau 没读进来：{why}"
+            )),
+        }
+    }
+    automations
+}
+
+/// 走插件桥的内置插件带的自动化，不经宿主（[`crate::plugins::host::builtin::BUILTINS`] 编进来的清单和文件，和启动后宿主交的
+/// 同一份）：启动早期宿主还没起来时用——[`super::retire_builtins`] 把以前本体内置的英雄联盟那两条搬到插件实例上（第 4 步 8d-2b
+/// 英雄联盟搬上插件桥以前从旧插件表拿，[`builtin_bundles`]）。触发按“本体的事件 + 这些插件清单登记的事件”查（[`bridge_events`]）。
+/// 插件关着的标“插件关着”（[`Blocked::PluginOff`]）；它们是 Kotone 自己带的，不用等玩家点“好”。只读，不写权限表。
+pub(crate) fn builtin_bridge_bundles(settings: &Settings) -> Vec<PluginBundle> {
+    let events = bridge_events(settings);
+    crate::plugins::host::builtin::BUILTINS
+        .iter()
+        .filter(|b| !b.automations.is_empty())
+        .filter_map(|b| {
+            let manifest = kotone_plugin::Manifest::from_toml(b.manifest).ok()?;
+            let automations = read_files(
+                &manifest,
+                // 编进来的文件名带 `.luau`（和交给宿主的同一份，[`PluginHost::embed_automations`]）
+                b.automations.iter().map(|(file, text)| {
+                    let stem = file.strip_suffix(".luau").unwrap_or(file);
+                    (stem.to_string(), Ok(text.to_string()))
+                }),
+                &events,
+            );
+            let on = settings.plugin_enabled(&manifest.id, b.enabled_by_default);
+            Some(PluginBundle {
+                plugin: manifest.id.clone(),
+                name: manifest.name.clone(),
+                version: manifest.version.clone(),
+                blocked: (!on).then(|| Blocked::PluginOff.code().to_string()),
+                automations,
+            })
+        })
+        .collect()
+}
+
+/// 本体的事件加上走插件桥的内置插件清单登记的事件（不经宿主，[`builtin_bridge_bundles`] 用；插件关着、要的数据开关关着的
+/// 标着，和宿主那份一样照 [`crate::plugins::host::event_off`]）。
+pub(crate) fn bridge_events(settings: &Settings) -> EventCatalog {
+    let mut catalog = crate::foundation::bus::event_catalog(settings);
+    for b in crate::plugins::host::builtin::BUILTINS {
+        let Ok(manifest) = kotone_plugin::Manifest::from_toml(b.manifest) else {
+            continue;
+        };
+        let on = settings.plugin_enabled(&manifest.id, b.enabled_by_default);
+        for mut entry in kotone_plugin::host::catalog_entries(&manifest, true) {
+            if catalog.knows(&entry.spec.kind) {
+                continue;
+            }
+            entry.off = crate::plugins::host::event_off(&manifest, on, settings, &entry.spec.needs);
+            let _ = catalog.add(entry);
+        }
+    }
+    catalog
 }
 
 /// 清单里声明的工具（ADR 067“内置的照清单里声明的”）：它自己 `[[tools]]` 里的，加上 `requires` / `uses` 里那些插件的
@@ -236,9 +301,9 @@ pub(crate) fn load_builtin(
 ) -> Result<kotone_script::bundled::Bundled, String> {
     let id = &manifest.id;
     let own = format!("{}.", manifest.event_scope());
-    // 热键触发（ADR 063）：插件桥的清单要在 `[[resources]]` 里声明热键资源，旧插件表的清单没有这一段——这里的都是 Kotone 自己
-    // 编进来的插件（第 4 步 8b-3：英雄联盟的四条一键喊话），当声明过；上插件桥时（8d）清单里照规矩补上
-    let bundled = parse(id, stem, text, true).and_then(|mut bundled| {
+    // 热键触发（ADR 063）：插件桥的清单要在 `[[resources]]` 里声明热键资源，旧插件表的清单没有这一段，不认热键触发。第 4 步
+    // 8b-3 到 8d-2b 之间英雄联盟的四条一键喊话在这里当声明过；8d-2b 英雄联盟搬上插件桥、清单里照规矩声明了，这个例外删了
+    let bundled = parse(id, stem, text, false).and_then(|mut bundled| {
         // 状态条件触发（ADR 075 第 3 期）：读的时候已经查过（命名空间的名字、条件）
         let Some(on) = bundled.on.as_ref().and_then(|on| on.as_event()) else {
             return Ok(bundled);
