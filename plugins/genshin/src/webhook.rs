@@ -105,11 +105,20 @@ fn new_token() -> Result<String, String> {
 
 /// 先试记下的端口，被占了换一个系统给的（并记下）。
 pub async fn bind(dir: &Path) -> Result<(TcpListener, Endpoint), String> {
+    bind_with(dir, |port| TcpListener::bind(("127.0.0.1", port))).await
+}
+
+/// [`bind`]，在 127.0.0.1 的某个端口上开接收端用 `listen`（测试给的能把占着的端口确定地交过来）。
+async fn bind_with<F, Fut>(dir: &Path, mut listen: F) -> Result<(TcpListener, Endpoint), String>
+where
+    F: FnMut(u16) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<TcpListener>>,
+{
     let mut endpoint = Endpoint::load_or_create(dir)?;
-    match TcpListener::bind(("127.0.0.1", endpoint.port)).await {
+    match listen(endpoint.port).await {
         Ok(listener) => Ok((listener, endpoint)),
         Err(_) => {
-            let listener = TcpListener::bind(("127.0.0.1", 0))
+            let listener = listen(0)
                 .await
                 .map_err(|e| format!("开不了本机的接收端：{e}"))?;
             endpoint.port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -362,6 +371,66 @@ mod tests {
         .unwrap();
         let b = Endpoint::load_or_create(dir.path()).unwrap();
         assert_ne!(b.token, "x");
+    }
+
+    /// 记下的端口被占了（这里测试自己占着）：换一个系统给的端口，记进 webhook.json，令牌不变（BetterGI 里填的地址只差端口，
+    /// 插件页说没指向 Kotone，再点一次“一键填好”）。
+    #[tokio::test]
+    async fn a_taken_port_is_replaced_and_saved_with_the_same_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let taken = held.local_addr().unwrap().port();
+        let token = "0123456789abcdef0123456789abcdef".to_string();
+        Endpoint {
+            port: taken,
+            token: token.clone(),
+        }
+        .save(dir.path())
+        .unwrap();
+        let (listener, endpoint) = bind(dir.path()).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert_ne!(port, taken, "换了端口");
+        assert_eq!(endpoint.port, port, "报的是真绑的");
+        assert_eq!(endpoint.token, token, "令牌没变");
+        assert_eq!(
+            Endpoint::load_or_create(dir.path()).unwrap(),
+            endpoint,
+            "文件里是新端口"
+        );
+        drop(held);
+    }
+
+    /// 记下的端口能用：沿用它，文件不改（重启 Kotone 后 BetterGI 里填好的地址照旧能用）。“放掉再绑”在真端口上有竞争（放掉的
+    /// 一瞬间别的进程可能占走），所以这里让 `bind` 用的 `listen` 把测试先绑好的那个端口直接交过去：确定地查“先试存下的端口、
+    /// 成了就用它”。
+    #[tokio::test]
+    async fn the_saved_port_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Endpoint::load_or_create(dir.path()).unwrap();
+        let ready = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let saved = Endpoint {
+            port: ready.local_addr().unwrap().port(),
+            ..first
+        };
+        saved.save(dir.path()).unwrap();
+        let file = std::fs::read_to_string(dir.path().join("webhook.json")).unwrap();
+        let mut ready = Some(ready);
+        let mut tried = Vec::new();
+        let (listener, endpoint) = bind_with(dir.path(), |port| {
+            tried.push(port);
+            let handed = ready.take().filter(|_| port == saved.port);
+            async move { handed.ok_or_else(|| std::io::Error::other("不是存下的端口")) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(tried, [saved.port], "只试了存下的端口");
+        assert_eq!(endpoint, saved, "端口和令牌都沿用");
+        assert_eq!(listener.local_addr().unwrap().port(), saved.port);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("webhook.json")).unwrap(),
+            file,
+            "文件不改"
+        );
     }
 
     #[test]

@@ -138,7 +138,7 @@ pub fn server_ticking(system: Arc<dyn System>, tick: std::time::Duration) -> Plu
         .on_settings_changed(move |bridge, _changed| {
             let g = changed.clone();
             async move {
-                g.forget();
+                g.forget().await;
                 g.step(&bridge).await
             }
         })

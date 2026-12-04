@@ -119,6 +119,8 @@ pub struct Genshin {
     setting: Mutex<Option<String>>,
     /// 上一次找 BetterGI（[`Genshin::locate`]）。
     located: Mutex<Option<Remembered>>,
+    /// 一次只找一个（[`Genshin::locate`]）：同时来的等前一个找完、用它记住的结果。
+    locating: tokio::sync::Mutex<()>,
     /// 有人在看到这一刻（Unix 毫秒）：调工具往后推 [`WATCH`]。
     watched_until: AtomicU64,
     /// BetterGI 的配置里状态表要的那几项：config.json 的修改时间变了才重读。
@@ -145,6 +147,7 @@ impl Genshin {
             tick,
             setting: Mutex::new(None),
             located: Mutex::new(None),
+            locating: tokio::sync::Mutex::new(()),
             watched_until: AtomicU64::new(0),
             config: Mutex::new(None),
             tracker: Mutex::new(None),
@@ -219,8 +222,10 @@ impl Genshin {
         now_ms() < self.watched_until.load(Ordering::SeqCst)
     }
 
-    /// 改了设置：忘掉记住的设置和找到的 BetterGI，下次重读、重新找。
-    pub fn forget(&self) {
+    /// 改了设置：忘掉记住的设置和找到的 BetterGI，下次重读、重新找。正在找的（[`Genshin::locate`]）先等它找完再忘：不然
+    /// 它找完会把照旧设置找到的写回去，下一眼当成刚找过、不再找。
+    pub async fn forget(&self) {
+        let _one_at_a_time = self.locating.lock().await;
         *self.setting.lock().unwrap() = None;
         *self.located.lock().unwrap() = None;
         *self.config.lock().unwrap() = None;
@@ -246,7 +251,11 @@ impl Genshin {
 
     /// 找 BetterGI（照设置 `path`，空 = 自己找）：记住上一次的结果。改了设置马上重新找（[`Genshin::forget`]）；找到了隔
     /// [`RELOCATE`] 再找一次；没找到时后台越隔越久（[`Remembered::wait`]），调工具的隔 [`TOOL_RETRY`] 就再找。
+    ///
+    /// 一次只找一个：改了设置时，设置改了的那一眼和后台的一眼会同时到，都看见“没记住”，以前各找一遍（找要看各盘、开始菜单，
+    /// 不便宜）；现在后到的等先到的找完，用它记住的。
     async fn locate(&self, bridge: &Bridge, why: Why) -> Located {
+        let _one_at_a_time = self.locating.lock().await;
         let setting = self.setting(bridge).await;
         let remembered = self.located.lock().unwrap().clone();
         if let Some(r) = remembered.as_ref().filter(|r| r.setting == setting) {

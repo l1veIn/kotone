@@ -18,12 +18,17 @@ use serde_json::{json, Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// 假的这台电脑：BetterGI 开没开着由测试说；找 BetterGI 照真的找（设置里填的临时目录），数着找了几次、看了几次进程。
+/// `slow` 开着时每次找都要 [`SLOW_LOCATE`]（像满负载时那样慢）。
 #[derive(Default)]
 struct FakeSystem {
     running: AtomicBool,
     locates: AtomicUsize,
     snapshots: AtomicUsize,
+    slow: AtomicBool,
 }
+
+/// 慢的时候找一次要多久：比测试里后台的一眼（20 毫秒）长好几倍，找的时候后台一定又看了几眼。
+const SLOW_LOCATE: Duration = Duration::from_millis(100);
 
 impl System for FakeSystem {
     fn bettergi_running(&self) -> bool {
@@ -36,6 +41,9 @@ impl System for FakeSystem {
         setting: &str,
     ) -> Result<(genshin::bgi::Install, genshin::install::Found), Vec<String>> {
         self.locates.fetch_add(1, Ordering::SeqCst);
+        if self.slow.load(Ordering::SeqCst) {
+            std::thread::sleep(SLOW_LOCATE);
+        }
         genshin::install::locate(setting)
     }
 }
@@ -82,6 +90,7 @@ struct Rig {
 }
 
 /// 装上插件：BetterGI 在 `path`（设置里填的），接收端的地址事先写进数据目录（系统给的空闲端口，不占默认端口）。
+/// 等后台第一眼做完（开了接收端、报了数据源状态）才回，`port` 是插件真绑的端口。
 async fn rig_with(path: Option<&str>, fake: Fake) -> Rig {
     rig_ticking(path, fake, genshin::genshin::TICK).await
 }
@@ -92,13 +101,13 @@ async fn rig_ticking(path: Option<&str>, fake: Fake, tick: Duration) -> Rig {
     let dir = fake_install(tmp.path());
     let data = tmp.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    let port = {
+    let hint = {
         let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         probe.local_addr().unwrap().port()
     };
     std::fs::write(
         data.join("webhook.json"),
-        json!({"port": port, "token": TOKEN}).to_string(),
+        json!({"port": hint, "token": TOKEN}).to_string(),
     )
     .unwrap();
     let system = Arc::new(FakeSystem::default());
@@ -119,6 +128,17 @@ async fn rig_ticking(path: Option<&str>, fake: Fake, tick: Duration) -> Rig {
     )
     .await
     .expect("原神插件装得上");
+    // 上面事先写的端口只是“先试这个”：测试放掉它到插件去绑之间，别的进程（满负载时别的测试的连接、同一批测试里另一个插件）
+    // 可能先占了，插件就照它的规矩换一个系统给的端口、记进 webhook.json。所以等后台第一眼报了数据源状态（同一眼里先开接收端、
+    // 再报，找没找到 BetterGI 都报），再照 webhook.json 拿插件真绑的端口。
+    eventually("后台第一眼报了数据源状态", || {
+        host.sources().contains_key(genshin::SOURCE)
+    })
+    .await;
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(data.join("webhook.json")).unwrap()).unwrap();
+    assert_eq!(saved["token"], TOKEN, "令牌没换");
+    let port = u16::try_from(saved["port"].as_u64().unwrap()).unwrap();
     Rig {
         _tmp: tmp,
         dir,
@@ -1019,7 +1039,9 @@ async fn the_background_does_not_keep_searching_when_nothing_runs() {
     .await;
     assert!(rig.system.snapshots.load(Ordering::SeqCst) >= 2);
     assert_eq!(rig.system.locates.load(Ordering::SeqCst), 1);
-    // 改了设置：马上重新找，之后照旧记住
+    // 改了设置：马上重新找，之后照旧记住。找得慢（满负载时）也只找一遍：找的时候后台又看了几眼，以前它们也看见“没记住”、
+    // 各找一遍（完整验收里挂过 3 对 2）
+    rig.system.slow.store(true, Ordering::SeqCst);
     let mut values = Map::new();
     values.insert("path".into(), json!(rig.dir.display().to_string()));
     rig.host
@@ -1031,6 +1053,37 @@ async fn the_background_does_not_keep_searching_when_nothing_runs() {
     .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(rig.system.locates.load(Ordering::SeqCst), 2);
+}
+
+/// 正在找（找得慢）的时候玩家又改了设置，值和刚才一样：找完以后照样重新找一遍（以前正在找的找完会把结果写回去，改设置那一眼
+/// 当成刚找过、不再找）。
+#[tokio::test]
+async fn changing_the_settings_while_searching_searches_again() {
+    let rig = rig().await;
+    assert_eq!(rig.system.locates.load(Ordering::SeqCst), 1);
+    rig.system.slow.store(true, Ordering::SeqCst);
+    let same = || {
+        let mut values = Map::new();
+        values.insert("path".into(), json!(rig.dir.display().to_string()));
+        values
+    };
+    rig.host
+        .set_settings(same(), std::collections::BTreeMap::new())
+        .await;
+    // 第二次找开始了（还要找 SLOW_LOCATE 那么久）：这时再改一次，值不变
+    eventually("开始重新找", || {
+        rig.system.locates.load(Ordering::SeqCst) == 2
+    })
+    .await;
+    rig.host
+        .set_settings(same(), std::collections::BTreeMap::new())
+        .await;
+    eventually("改了设置又找一遍", || {
+        rig.system.locates.load(Ordering::SeqCst) == 3
+    })
+    .await;
+    tokio::time::sleep(SLOW_LOCATE * 3).await;
+    assert_eq!(rig.system.locates.load(Ordering::SeqCst), 3, "之后照旧记住");
 }
 
 /// 找不到 BetterGI 时也不每一眼都找（越隔越久，至少 5 分钟）；调工具的，刚找过（不到 30 秒）也不再找。
