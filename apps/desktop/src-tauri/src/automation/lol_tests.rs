@@ -45,13 +45,13 @@ use kotone_script::{
 };
 use serde_json::{json, Map, Value};
 
-const LOL: &str = kotone_plugin_lol::ID;
+pub(super) const LOL: &str = kotone_plugin_lol::ID;
 /// 英雄联盟的事件名（本体不写插件的事件名，`kotone-plugin-api` 的 `event_boundaries` 查；照插件 id 拼）。
 fn kind(name: &str) -> String {
     format!("{LOL}.{name}")
 }
-const ULT: &str = "enemy-ult";
-const ITEM: &str = "enemy-item";
+pub(super) const ULT: &str = "enemy-ult";
+pub(super) const ITEM: &str = "enemy-item";
 const SPELL: &str = "spell-ready";
 const OBJECTIVE: &str = "objective";
 const DOWN: &str = "enemies-down";
@@ -109,7 +109,7 @@ fn urgency_of(priority: &str) -> u8 {
     }
 }
 
-fn instance(name: &str) -> String {
+pub(super) fn instance(name: &str) -> String {
     format!("{LOL}.{name}")
 }
 
@@ -158,7 +158,7 @@ fn program(automation: &Automation) -> String {
 
 /// 记下来的一样输出：（程序里第几毫秒，什么）。
 #[derive(Debug, Clone, PartialEq)]
-enum Out {
+pub(super) enum Out {
     Card(u64, Box<Card>),
     Said(u64, String, u8, u64, bool),
     Danmaku(u64, String),
@@ -167,7 +167,7 @@ enum Out {
 }
 
 #[derive(Default)]
-struct LolHost {
+pub(super) struct LolHost {
     clock: Mutex<u64>,
     out: Mutex<Vec<Out>>,
     live: Mutex<Live>,
@@ -189,7 +189,7 @@ struct Live {
 
 impl LolHost {
     /// 这件事触发它的话跑一次（参数 = 实例现在的值 + 事件的全部字段）；回记下的输出。这一局照事件（`gameId`、游戏时间）。
-    fn on(automation: &Automation, event: &Event) -> Option<Vec<Out>> {
+    pub(super) fn on(automation: &Automation, event: &Event) -> Option<Vec<Out>> {
         Self::on_with(automation, event, |_| {}).map(|(out, _)| out)
     }
 

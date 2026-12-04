@@ -510,6 +510,50 @@ fn the_prompt_says_which_automations_need_the_game_and_how_programs_notify() {
     }
 }
 
+/// 第 4 步 8f（伙伴提示纪律，开工说明“ADR 073 配置目录”那一条；ADR 067 实例的规矩）：玩家口头调手感时，插件带的自动化能靠参数
+/// 调到的优先 `config.set` 调参数，不另抄一份去改源码；参数调不到才先问玩家再复制。主会话和后台都有（写、改自动化是后台做的）；
+/// 和 ADR 073 那条（先 `output.recent`、再 `config.search`、`config.set`）放在一起。
+///
+/// 8f 审查改了说法，照实际能做的写：配置目录里插件带的自动化只有参数、没有开关项（`kotone-script` 的 `bundled::config_entries`），
+/// `config.set` 关不了一条自动化；主会话手上（`SERVICE_MAIN`）没有能关自动化的工具，后台有 `automation.delete`，插件带的只会关掉、
+/// 不会删（`automation.delete` 的说明）。所以“整条不要了”是请玩家在「自动化」页关，或者交给后台。玩家明确要复制一份改源码的照做，
+/// 先提醒复制以后不再跟着插件更新、原来那条会关掉（ADR 067“实例”一节）。和英雄联盟技能说法一致由外壳的
+/// `automation::config::tests::the_prompt_and_the_lol_skill_agree_on_tuning_by_params` 查（这里不依赖插件）。
+#[test]
+fn the_prompt_tunes_bundled_automations_by_params_not_by_copying() {
+    let prompt = system_prompt(&PromptContext {
+        automations: &[],
+        workspace: None,
+        capabilities: "",
+        plugin_rules: "",
+    });
+    let child = crate::prompt::child_prompt("琴音", "玩家嫌出装提醒太吵", &[], false);
+    for text in [&prompt, &child] {
+        let recent = text.find("先用 output.recent").expect("073 那条");
+        let rule = text.find("玩家口头调手感").expect("提示纪律");
+        assert!(recent < rule, "先查最近的输出、查配置，再是这条");
+        for needed in [
+            "太吵、太多、只要对面的",
+            "插件带的自动化",
+            "优先用 config.set 调那条的参数，不要另抄一份自动化",
+            "不再跟着插件更新",
+            // 整条不要了：照实际能做的（config.set 关不了；主会话没有关的工具；后台的 automation.delete 只会关掉插件带的）
+            "请玩家在「自动化」页关掉那条",
+            "交给后台用 automation.delete 关",
+            "插件带的只会关掉、不会删",
+            "主会话没有能关自动化的工具，config.set 也关不了",
+            "参数调不到的，先跟玩家说清楚，玩家同意了再复制一份来改",
+            // 玩家明确要复制的照做，先提醒一句（ADR 067）
+            "玩家明确要复制一份、改源码的就照做，先提醒一句复制以后不再跟着插件更新、原来那条会关掉",
+        ] {
+            assert!(text.contains(needed), "{needed}");
+        }
+        // 8f 审查：不再说“用 config.set 调参数或关掉它”（config.set 关不了），也不说“他同意了”
+        assert!(!text.contains("的参数或关掉它"));
+        assert!(!text.contains("他同意了"));
+    }
+}
+
 #[tokio::test]
 async fn both_entries_share_one_tool_list_and_ask_only_works_by_voice() {
     let f = fixture(Policy::default(), Answer::Deny);

@@ -14,6 +14,13 @@
 //! ADR 067 原文那条替身，默认只报关键装备、只报对面；换成真的以后，测试里改成“非默认值”的那几处跟着换成另一个值，改的意思不变）。
 //! 只剩一条 11 个参数的替身（`lol.many`，英雄联盟没有那么多参数的自动化），触发是本体自己的通用事件 `game.match_started`（本体
 //! 源码里不写插件登记的事件名，边界测试 `kotone-plugin-api/tests/event_boundaries.rs`；这些测试只查、改、撤销参数，从不触发它）。
+//!
+//! 第 4 步 8f：ADR 073“推送太吵了”那条端到端换成真的英雄联盟（[`item_alerts_too_noisy_end_to_end_with_the_real_lol`]）：事件是
+//! 英雄联盟插件自己判断出来的（`test-support` 的 `replay`：录的那一把海斗、拼的一局峡谷，和插件主循环同一个 `Alerts::step`），
+//! 它带的“出装提醒”“对面大招好了”是真的程序、真的脚本引擎跑（[`super::super::lol_tests`] 的假宿主），说的那句排真的说话队列、
+//! 一行字、弹幕由测试照外壳 `cards::post_card` 的规则手记进最近的输出（测试拿不到 `AppHandle`）；她那几步（`output.recent` → `config.search` → `config.set`）照 073 那几期一样直接调同一份逻辑。
+//! `hello` 不再代替英雄联盟：它只管英雄联盟没有的东西（文字设置、`secret`、跑着的插件收到“设置改了”）。`kotone-core` 的
+//! `tests/config_tools.rs` 不带任何插件替身（`crates/` 不依赖插件），只测目录的通用逻辑。
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -310,10 +317,10 @@ fn keys(fields: &[Value]) -> Vec<&str> {
     fields.iter().map(|f| f["key"].as_str().unwrap()).collect()
 }
 
-/// ADR 073“怎么验收”端到端完整版：最近 5 分钟 5 条 `lol.enemy-item` 提醒 → `output.recent` 5 条带来源 → `config.search` 同时
-/// 命中 `kotone.output.speech.*`、`plugin.<id>.*`（hello 代替英雄联盟）、`automation.lol.*` → `config.set` 改两项（插件的一项、
-/// 自动化的一项）→ 插件收到 `settings_changed`、实例下一次跑就用新的参数 → `config.diff` 只显示这两项 → `config.revert` 以后完全
-/// 恢复（插件的设置、实例的参数都不再存，插件又收到一次）。
+/// ADR 073 第 3 期：同一次 `config.set` 改跑着的插件的一项设置（hello 的语气：英雄联盟没有文字设置，这里也不启动英雄联盟）和插件带的
+/// 自动化的一项参数 → 插件收到 `settings_changed`、实例下一次跑就用新的参数 → `config.diff` 只显示这两项 → `config.revert` 以后
+/// 完全恢复（插件的设置、实例的参数都不再存，插件又收到一次）。第 4 步 8f 以前这条兼做“推送太吵了”的端到端、hello 代替英雄联盟的
+/// 设置；8f 起那条换成真的英雄联盟（[`item_alerts_too_noisy_end_to_end_with_the_real_lol`]），这里断言一条没改。
 #[test]
 fn pushes_too_often_end_to_end_with_plugins_and_automations() {
     let rig = Rig::new();
@@ -341,7 +348,7 @@ fn pushes_too_often_end_to_end_with_plugins_and_automations() {
         .iter()
         .all(|r| r["from"] == "automation:lol.enemy-item"));
 
-    // 2. 一次查同时命中三个命名空间（“语气”是给 hello 的设置的词：它代替英雄联盟的设置）
+    // 2. 一次查同时命中三个命名空间（“语气”是给 hello 的设置的词）
     let settings = rig.settings();
     let found = ops::search(&registry, &settings, "合并 推送 装备 语气", None, false);
     let hit = keys(&found.fields);
@@ -430,6 +437,360 @@ fn pushes_too_often_end_to_end_with_plugins_and_automations() {
             .is_empty()
     );
     assert_eq!(history.read().len(), 4);
+    rig.shutdown();
+}
+
+// ---------------------------------------------------------------- 第 4 步 8f：“推送太吵了”用真的英雄联盟
+
+/// 英雄联盟插件自己判断出来的“有人出了关键装备 / 成装”“有人升级了”（`test-support` 的 `replay`：录的那一把海斗、拼的一局峡谷，
+/// 每一份局内数据过一次插件主循环用的 `Alerts::step`），照插件桥交给总线的样子做成事件。事件名照插件 id 拼（本体源码不写插件
+/// 登记的事件名）。
+fn lol_events() -> Vec<kotone_core::bus::Event> {
+    use super::super::lol_tests::LOL;
+    use kotone_plugin_lol::replay;
+    let wanted = [format!("{LOL}.item"), format!("{LOL}.level")];
+    replay::recorded_mayhem()
+        .into_iter()
+        .chain(replay::rift_story())
+        .flat_map(|frame| frame.events)
+        .filter(|fact| wanted.iter().any(|w| w == fact.0))
+        .map(|fact| {
+            crate::plugins::plugins::game_event_of(LOL, LOL, fact.0, fact.1, Some(fact.2), 1)
+        })
+        .collect()
+}
+
+/// 一轮：英雄联盟带的 `automations` 那几条照实例现在的参数收 `events`（真的程序、真的脚本引擎，[`LolHost`]）；说的那句排一个真的
+/// 说话队列（它自己记进最近的输出，和外壳一样）。一行字、弹幕不经外壳的投递（`cards::post_card`、`deliver`，要 `AppHandle`，测试
+/// 拿不到），由这里照 `post_card` 的规则手记：没有页面、没有 key 的卡片记成一行字，有的记成卡片，摘要用卡片的 `summary`，都记
+/// “发出去了”；弹幕记成弹幕。回最近的输出，和每条自动化每件事的输出（没触发的不列）。
+///
+/// [`LolHost`]: super::super::lol_tests::LolHost
+fn play(
+    rig: &Rig,
+    automations: &[&str],
+    events: &[kotone_core::bus::Event],
+) -> (
+    SharedOutputs,
+    Vec<(String, usize, Vec<super::super::lol_tests::Out>)>,
+) {
+    use super::super::lol_tests::{instance, LolHost, Out, LOL};
+    use crate::foundation::output::deliver::{automation_source, By};
+    use crate::foundation::output::speech::fakes::PlayingSpeaker;
+    use crate::foundation::output::speech::SpeechRuntime;
+    use kotone_core::output::SpeechQueueConfig;
+    use kotone_core::speech::{SpeechOutput, SpeechRequest};
+
+    let outputs = SharedOutputs::default();
+    // 一句一句等它念完（不同时排，不合并）：合并窗口设成 0，省得每句白等 300 毫秒（这条查的是参数，合并另有测试）
+    let runtime = SpeechRuntime::with_outputs(
+        SpeechQueueConfig {
+            merge_window: Duration::ZERO,
+            ..SpeechQueueConfig::default()
+        },
+        outputs.clone(),
+    );
+    let speaker = Arc::new(PlayingSpeaker::default());
+    speaker.release();
+    let mut runs = Vec::new();
+    for name in automations {
+        let auto = rig.library.get(&instance(name)).expect("记成了实例");
+        let caller = Caller::automation(auto.id.clone(), Author::Plugin { id: LOL.into() });
+        for (n, event) in events.iter().enumerate() {
+            let Some(out) = LolHost::on(&auto, event) else {
+                continue;
+            };
+            for o in &out {
+                match o {
+                    Out::Said(_, text, urgency, expires, fallback) => {
+                        let say = kotone_script::Say {
+                            text: text.clone(),
+                            urgency: *urgency,
+                            expires: Duration::from_secs(*expires),
+                            fallback: *fallback,
+                        };
+                        let offer = By::say(caller.clone(), automation_source(&auto.name), &say)
+                            .offer(text.clone(), true);
+                        let speaker: Arc<dyn SpeechOutput> = speaker.clone();
+                        let request = SpeechRequest {
+                            text: text.clone(),
+                            voice_id: None,
+                            volume: 80,
+                            rate: 0,
+                        };
+                        let said = tauri::async_runtime::block_on(runtime.say(
+                            offer,
+                            speaker,
+                            request,
+                            |_| {},
+                        ));
+                        assert_eq!(said.result, Ok(()), "{text}");
+                    }
+                    Out::Card(_, card) => outputs.record(
+                        Instant::now(),
+                        if card.ui.is_none() && card.key.is_none() {
+                            OutputKind::Line
+                        } else {
+                            OutputKind::Card
+                        },
+                        caller.clone(),
+                        &card.summary,
+                        OutputStatus::Delivered,
+                    ),
+                    Out::Danmaku(_, text) => outputs.record(
+                        Instant::now(),
+                        OutputKind::Danmaku,
+                        caller.clone(),
+                        text,
+                        OutputStatus::Delivered,
+                    ),
+                    Out::Asked(..) => panic!("{name} 不叫她"),
+                }
+            }
+            runs.push((name.to_string(), n, out));
+        }
+    }
+    (outputs, runs)
+}
+
+/// 最近的输出里每个来源几条（`output.recent` 的 `bySource`）。
+fn by_source(outputs: &SharedOutputs) -> BTreeMap<String, u64> {
+    report(outputs, Instant::now(), Some(5), None)["bySource"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["from"].as_str().unwrap().to_string(),
+                s["count"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// ADR 073“怎么验收”的端到端，第 4 步 8f 换成真的英雄联盟（ADR 068 英雄联盟那一期补上；`kotone-core` 那份不带插件替身）：
+///
+/// 1. 一局里英雄联盟插件报的出装、升级事件，它带的“出装提醒”“对面大招好了”照默认参数说了、显示了一堆；
+/// 2. 玩家说“出装提醒太吵了” → 她查 `output.recent`：最近说话的是英雄联盟带的“出装提醒”（`automation:lol.enemy-item`），
+///    还有“对面大招好了”；
+/// 3. `config.search` 照来源查那条的参数（带 `description`），玩家的话也查得到；同一次查同时命中 `kotone.output.speech.*`、
+///    `plugin.lol.*`（英雄联盟真的那一项设置）、`automation.lol.*`；
+/// 4. `config.set` 改两项（只报关键装备、只报对面），回执写着是哪条（“把「出装提醒」的范围 「every」 → 「key」；……”）；
+/// 5. 同样的事件再来一遍：出装提醒少说了（只剩对面的关键装备和重伤，一件一件和改之前一样），对面大招好了一条没少；
+/// 6. `config.diff` 只有这两项、带原因；`config.revert` 以后再来一遍，和最开始一模一样。
+#[test]
+fn item_alerts_too_noisy_end_to_end_with_the_real_lol() {
+    use super::super::lol_tests::{Out, ITEM, ULT};
+    let rig = Rig::new();
+    let registry = rig.catalog();
+    let history = rig.history();
+    let events = lol_events();
+    let kind_of = |n: usize| events[n].data["kind"].as_str().unwrap_or("").to_string();
+    let enemy = |n: usize| events[n].data["team"] == "enemy";
+
+    // 1. 默认参数（每件成装、双方都报、说 + 一行）
+    let (outputs, before) = play(&rig, &[ITEM, ULT], &events);
+    let from_item = format!("automation:{}", ENEMY_ITEM);
+    let from_ult = "automation:lol.enemy-ult".to_string();
+    let counts = by_source(&outputs);
+    let items_before = counts[&from_item];
+    assert!(counts[&from_ult] > 0, "{counts:?}");
+    assert!(
+        items_before > counts[&from_ult],
+        "出装提醒说得最多：{counts:?}"
+    );
+    let total: u64 = counts.values().sum();
+    assert!(
+        (total as usize) < kotone_core::output::recent::DEFAULT_CAPACITY,
+        "最近的输出一条没被挤掉：{total}"
+    );
+
+    // 2. 她查最近 5 分钟：照来源筛出“出装提醒”的，说的、一行字都在，来源是英雄联盟带的那条
+    let recent = report(&outputs, Instant::now(), Some(5), Some(&from_item));
+    let rows = recent["outputs"].as_array().unwrap();
+    assert_eq!(rows.len() as u64, items_before);
+    assert!(rows.iter().all(|r| r["from"] == from_item.as_str()
+        && r["caller"]["kind"] == "automation"
+        && r["caller"]["author"] == json!({"kind": "plugin", "id": "lol"})));
+    assert!(rows.iter().any(|r| r["kind"] == "say"), "{recent}");
+    assert!(rows.iter().any(|r| r["kind"] == "line"), "{recent}");
+    assert!(rows.iter().all(|r| r["status"] == "delivered"), "{recent}");
+
+    // 3. 照来源查那条的参数：三个，都带说明、能改；玩家的话（“出装 提醒”）也查得到；一次查同时命中三个命名空间
+    let settings = rig.settings();
+    let own = ops::search(
+        &registry,
+        &settings,
+        "",
+        Some("automation.lol.enemy-item"),
+        false,
+    );
+    assert_eq!(
+        keys(&own.fields),
+        [SCOPE, WHOSE, "automation.lol.enemy-item.delivery"]
+    );
+    for f in &own.fields {
+        assert!(!f["description"].as_str().unwrap().trim().is_empty(), "{f}");
+        assert_eq!(f["settable"], true, "{f}");
+        assert_eq!(f["page"], "自动化 → 英雄联盟 → 出装提醒", "{f}");
+    }
+    let scope = own.fields.iter().find(|f| f["key"] == SCOPE).unwrap();
+    assert_eq!(scope["value"], "every");
+    assert!(scope["description"].as_str().unwrap().contains("key"));
+    let said = ops::search(&registry, &settings, "出装 提醒", None, false);
+    let hit = keys(&said.fields);
+    assert!(hit.contains(&SCOPE) && hit.contains(&WHOSE), "{hit:?}");
+    let all = ops::search(&registry, &settings, "合并 装备 三选一", None, false);
+    let hit = keys(&all.fields);
+    for want in [MERGE, WATCH, SCOPE] {
+        assert!(hit.contains(&want), "{want}: {hit:?}");
+    }
+
+    // 4. 改两项：只报关键装备、只报对面
+    let her = Caller::companion();
+    let reason = "玩家说出装提醒太吵了，只要对面的关键装备";
+    let changed = ops::set(
+        &registry,
+        &rig,
+        &history,
+        &her,
+        &[
+            SetChange {
+                key: SCOPE.into(),
+                value: json!("key"),
+            },
+            SetChange {
+                key: WHOSE.into(),
+                value: json!("enemy"),
+            },
+        ],
+        reason,
+    )
+    .unwrap();
+    assert!(
+        changed.summary.contains("出装提醒")
+            && changed.summary.contains("范围")
+            && changed.summary.contains("「key」"),
+        "{}",
+        changed.summary
+    );
+    assert_eq!(
+        changed.summary,
+        "把「出装提醒」的范围 「every」 → 「key」；把「出装提醒」的报谁 「all」 → 「enemy」"
+    );
+    assert_eq!(changed.changed.len(), 2);
+    let id = changed.change_id.clone().unwrap();
+
+    // 5. 同样的事件再来一遍：出装提醒少说了，留下的正好是对面的关键装备、重伤（每件的输出和改之前一样）；对面大招好了没变
+    let (outputs, after) = play(&rig, &[ITEM, ULT], &events);
+    let counts = by_source(&outputs);
+    let items_after = counts.get(&from_item).copied().unwrap_or(0);
+    assert!(
+        0 < items_after && items_after < items_before,
+        "{items_after} / {items_before}"
+    );
+    let item_runs = |runs: &[(String, usize, Vec<Out>)]| -> Vec<(usize, Vec<Out>)> {
+        runs.iter()
+            .filter(|(name, _, out)| name == ITEM && !out.is_empty())
+            .map(|(_, n, out)| (*n, out.clone()))
+            .collect()
+    };
+    let kept: Vec<(usize, Vec<Out>)> = item_runs(&before)
+        .into_iter()
+        .filter(|(n, _)| enemy(*n) && kind_of(*n) != "completed")
+        .collect();
+    assert!(!kept.is_empty());
+    assert_eq!(item_runs(&after), kept);
+    let ult = |runs: &[(String, usize, Vec<Out>)]| -> Vec<(usize, Vec<Out>)> {
+        runs.iter()
+            .filter(|(name, _, _)| name == ULT)
+            .map(|(_, n, out)| (*n, out.clone()))
+            .collect()
+    };
+    assert_eq!(ult(&after), ult(&before), "对面大招好了没动");
+    assert_eq!(
+        counts[&from_ult],
+        by_source(&play(&rig, &[ULT], &events).0)[&from_ult]
+    );
+
+    // 6. 偏离默认的只有这两项，带原因；撤销以后再来一遍和最开始一模一样
+    let diffed = ops::diff(&registry, &rig.settings(), &history, None);
+    let fields = diffed["fields"].as_array().unwrap();
+    assert_eq!(keys(fields), [SCOPE, WHOSE]);
+    assert!(fields.iter().all(|f| f["lastChange"]["reason"] == reason));
+    ops::revert(
+        &registry,
+        &rig,
+        &history,
+        &Caller::Player,
+        &RevertTarget::Change(id),
+        None,
+    )
+    .unwrap();
+    assert!(rig.library.changed_params().is_empty());
+    let (outputs, again) = play(&rig, &[ITEM, ULT], &events);
+    assert_eq!(again, before);
+    assert_eq!(by_source(&outputs)[&from_item], items_before);
+    assert!(
+        ops::diff(&registry, &rig.settings(), &history, None)["fields"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    rig.shutdown();
+}
+
+/// 第 4 步 8f 伙伴提示纪律：她的提示词（主会话、后台）和英雄联盟的技能说“太吵了怎么办”是同一个说法——优先 `config.set` 调插件
+/// 带的那条的参数，不要另抄一份自动化；整条不要了请玩家在「自动化」页关，或者交给后台用 `automation.delete` 关（插件带的只会关掉、
+/// 不会删）；玩家明确要复制一份改源码的照做，先提醒复制以后不再跟着插件更新、原来那条会关掉（`kotone-agent` 不依赖插件，两边对照
+/// 放在这里）。技能里写的那条参数真的在目录里。
+///
+/// 8f 审查：以前两边都写“用 config.set 调那条的参数或关掉它”，做不到——目录里插件带的自动化只有参数、没有开关项
+/// （`kotone_script::bundled::config_entries`），主会话也没有能关自动化的工具，只有后台的 `automation.delete`（插件带的只会关掉）；
+/// 改成照实际能做的写，这里截的原文跟着换，另外查“玩家明确要复制照做”那半句（ADR 067“实例”：一改源码就复制成普通自动化，原实例关掉）。
+#[test]
+fn the_prompt_and_the_lol_skill_agree_on_tuning_by_params() {
+    let prompt = kotone_agent::prompt::system_prompt(&kotone_agent::prompt::PromptContext {
+        automations: &[],
+        workspace: None,
+        capabilities: "",
+        plugin_rules: "",
+    });
+    let child = kotone_agent::prompt::child_prompt("琴音", "调出装提醒", &[], false);
+    let (_, skill) = kotone_plugin_lol::SKILLS[0];
+    // 技能里工具名带反引号，提示词里不带：去掉再比
+    let skill = skill.replace('`', "");
+    // 同一句话的头和尾：“优先用 config.set 调（自带的）那条的参数，不要另抄一份自动化”
+    let said = |text: &str| -> Option<String> {
+        let at = text.find("优先用 config.set 调")?;
+        Some(text[at..].chars().take(40).collect())
+    };
+    for (who, text) in [("主会话", &prompt), ("后台", &child), ("技能", &skill)] {
+        let line = said(text).unwrap_or_else(|| panic!("{who}：没有“优先用 config.set 调”"));
+        assert!(
+            line.contains("那条的参数，不要另抄一份自动化"),
+            "{who}：{line}"
+        );
+        for same in [
+            // 整条不要了：照实际能做的
+            "请玩家在「自动化」页关掉那条",
+            "交给后台用 automation.delete 关",
+            "插件带的只会关掉、不会删",
+            // 玩家明确要复制的照做，先提醒一句
+            "玩家明确要复制一份、改源码的就照做，先提醒一句复制以后不再跟着插件更新、原来那条会关掉",
+        ] {
+            assert!(text.contains(same), "{who}：{same}");
+        }
+        assert!(!text.contains("的参数或关掉它"), "{who}：config.set 关不了");
+        assert!(text.contains("太吵"), "{who}");
+    }
+    // 技能里举的“出装提醒”那几个参数真的在目录里
+    let rig = Rig::new();
+    let registry = rig.catalog();
+    for key in [SCOPE, WHOSE, "automation.lol.enemy-item.delivery", WATCH] {
+        assert!(registry.get(key).is_some(), "{key}");
+    }
+    assert!(skill.contains("automation.lol.<自动化>.*") && skill.contains("plugin.lol.*"));
     rig.shutdown();
 }
 

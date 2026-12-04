@@ -890,7 +890,7 @@ fn commit(
     let Err(Failure { why, stuck }) = saved else {
         return Ok(Outcome {
             change_id: Some(change_id),
-            summary: summary(&changed),
+            summary: summary_in(registry, &changed),
             changed,
             unchanged,
             reverts,
@@ -944,7 +944,7 @@ fn commit(
     let names: Vec<&str> = changed.iter().map(|item| item.label.as_str()).collect();
     Ok(Outcome {
         change_id,
-        summary: summary(&changed),
+        summary: summary_in(registry, &changed),
         unchanged,
         reverts,
         paths: left
@@ -1182,7 +1182,7 @@ pub fn recorded(registry: &Registry, history: &History, change_id: &str) -> Opti
         .collect();
     Some(Recorded {
         caller: first.caller.clone(),
-        summary: summary(&items),
+        summary: summary_in(registry, &items),
         reason: first.reason.clone(),
         items,
     })
@@ -1192,19 +1192,43 @@ pub fn recorded(registry: &Registry, history: &History, change_id: &str) -> Opti
 
 /// 回执的一句话：“把低紧急度提醒合并等待 300 → 800 毫秒”，几项用“；”连起来。
 /// 名字以字母、数字开头的（“DeepSeek 内容审核”）和“把”之间空一格。选项写名字（“上扬”），不写 id（`rise`）。
+/// 不知道目录（只有这几项）时用它；改的、撤销的回执用 [`summary_in`]（插件带的自动化的参数带上是哪条）。
 pub fn summary(items: &[Item]) -> String {
+    summary_with(items, |_| None)
+}
+
+/// 同 [`summary`]，照目录写：插件带的自动化的参数前面带上是哪条自动化（目录里那一项的位置“自动化 → 英雄联盟 → 出装提醒”的
+/// 最后一段）——“把「出装提醒」的范围 「every」 → 「key」”（第 4 步 8f 审查：只写“把范围……”看不出改的是哪条）。
+pub fn summary_in(registry: &Registry, items: &[Item]) -> String {
+    summary_with(items, |key| automation_name(registry.get(key)?))
+}
+
+/// 插件带的自动化的名字：目录里那一项位置的最后一段（别的命名空间、没有位置的是 None）。
+fn automation_name(entry: &Entry) -> Option<String> {
+    if entry.namespace() != Namespace::Automation {
+        return None;
+    }
+    let name = entry.page.as_deref()?.rsplit('→').next()?.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+fn summary_with(items: &[Item], automation: impl Fn(&str) -> Option<String>) -> String {
     items
         .iter()
         .map(|item| {
             let unit = unit_of(&item.key);
-            let gap = if item.label.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+            let label = match automation(&item.key) {
+                Some(name) => format!("「{name}」的{}", item.label),
+                None => item.label.clone(),
+            };
+            let gap = if label.starts_with(|c: char| c.is_ascii_alphanumeric()) {
                 " "
             } else {
                 ""
             };
             format!(
                 "把{gap}{} {} → {}{unit}",
-                item.label,
+                label,
                 option_text(&item.key, &item.before),
                 option_text(&item.key, &item.after)
             )

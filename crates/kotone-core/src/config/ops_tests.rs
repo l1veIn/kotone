@@ -606,6 +606,55 @@ fn summaries_read_like_a_sentence() {
     );
 }
 
+/// 第 4 步 8f 审查：插件带的自动化的参数，回执带上是哪条（目录里那一项位置的最后一段）——“把「装备提醒」的范围 「every」 →
+/// 「key」”；插件的设置、Kotone 自己的照旧；没有位置的自动化参数照旧只写参数名。
+#[test]
+fn receipts_name_the_automation_of_a_param() {
+    let mut scope = spec("automation.demo.alerts.scope", FieldKind::Enum);
+    scope.label = "范围".into();
+    let mut tone = spec("plugin.demo.tone", FieldKind::String);
+    tone.label = "语气".into();
+    let mut bare = spec("automation.demo.bare.level", FieldKind::Number);
+    bare.label = "等级".into();
+    let registry = registry::with_foundation(vec![
+        Entry::automation(
+            "demo.alerts",
+            scope,
+            Some("自动化 → 示例 → 装备提醒".into()),
+        ),
+        Entry::plugin("demo", tone, Some("插件 → 示例 → 设置".into())),
+        Entry::automation("demo.bare", bare, None),
+    ]);
+    let item = |key: &str, label: &str, before: Value, after: Value| Item {
+        key: key.into(),
+        label: label.into(),
+        before,
+        after,
+    };
+    let items = [
+        item(
+            "automation.demo.alerts.scope",
+            "范围",
+            json!("every"),
+            json!("key"),
+        ),
+        item("plugin.demo.tone", "语气", json!("随意"), json!("正式")),
+        item("automation.demo.bare.level", "等级", json!(1), json!(2)),
+        item(
+            "kotone.browser.enabled",
+            "内置浏览器",
+            json!(true),
+            json!(false),
+        ),
+    ];
+    assert_eq!(
+        summary_in(&registry, &items),
+        "把「装备提醒」的范围 「every」 → 「key」；把语气 「随意」 → 「正式」；把等级 1 → 2；把内置浏览器 开 → 关"
+    );
+    // 不看目录的那一种照旧
+    assert_eq!(summary(&items[..1]), "把范围 「every」 → 「key」");
+}
+
 /// 能经 `config.set` / `config.revert` 直接改的键整张锁住（审查后从黑名单改成白名单，待玩家定）：新加的设置默认不在里面，要放进来
 /// 得改 `foundation::AGENT_SETTABLE` 和这张表。
 #[test]
