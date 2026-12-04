@@ -146,5 +146,7 @@
   "进房间或排队时（今天打过才有），聊天里放一张今天的状态的卡片：今天几胜几负、现在几连胜 / 连败、今天输了 2 局以上的英雄；三连胜 / 三连败以上、或打了 3 局以上胜多负少 / 负多胜少时，卡片上带一句预置的话。一天一张，打完一局回到房间时原地更新；不给她（一天里一直在变）。不想要就关掉。": "In the lobby or in queue (only if you've played today) a card with today's status goes into the chat: today's wins and losses, the current win or loss streak, and champions you lost 2 or more games on today; with three or more wins or losses in a row, or more wins than losses (or the reverse) over 3 or more games, the card carries a preset line. One card a day, updated in place when you're back in the lobby after a game; not given to her (it keeps changing during the day). Turn it off if you don't want it.",
   "今天打了几局以上才放": "Only after this many games today",
   "今天打了这么多局以上才放卡片。以前是 1（今天打过就放）。": "Only show the card after this many games today. It used to be 1 (any game today).",
-  "自带的四条一键喊话（喊对面闪现、对面战绩、我方战绩、开黑情况）用热键触发：按一下，把几行发到队伍聊天": "Triggers the four plugin-bundled quick-shout automations (enemy Flash, enemy records, our records, premades) with hotkeys: press once to send a few lines to team chat"
+  "自带的四条一键喊话（喊对面闪现、对面战绩、我方战绩、开黑情况）用热键触发：按一下，把几行发到队伍聊天": "Triggers the four plugin-bundled quick-shout automations (enemy Flash, enemy records, our records, premades) with hotkeys: press once to send a few lines to team chat",
+  "小地图": "Minimap",
+  "英雄联盟对局里悬浮窗、弹幕和标注让开右下角的小地图": "In League of Legends matches, the floating window, danmaku and annotations keep clear of the minimap in the bottom-right corner"
 }

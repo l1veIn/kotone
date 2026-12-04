@@ -3,7 +3,7 @@
 
   export const TABS = ["home", "match", "player", "champion", "tier"] as const;
   export type TabId = (typeof TABS)[number];
-  export type PageId = TabId | "game" | "champ-select" | "augment-ocr" | "today" | "augment-pick" | "enemy-build";
+  export type PageId = TabId | "game" | "champ-select" | "augment-ocr" | "today" | "augment-pick" | "enemy-build" | "control";
 
   export const tabLabel: Record<TabId, () => string> = {
     home: () => m.plugin_lol_page_home(),

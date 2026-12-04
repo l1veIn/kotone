@@ -25,6 +25,9 @@ pub trait Host: Send + Sync {
     /// 数据源现在能不能用（`[[sources]]` 的 id；不能用时带原因，给伙伴和插件页看，免得她编战绩；ADR 068）。插件桥那一份报给
     /// 宿主（`source.status`，变了才报）；旧插件表没有这一项，什么都不做。
     fn source_status(&self, _source: &str, _available: bool, _reason: Option<&str>) {}
+    /// 整块覆盖插件自己的状态表（ADR 075 的 `state.put`，命名空间 `lol`；第 4 步 8d-3）：插件桥那一份按先后发给宿主（和事件、
+    /// 数据源状态同一个队）；别的什么都不做。
+    fn state_put(&self, _value: Value) {}
     /// 插件里的某个数据开关（清单 `[[sources]]` 的 id）开着没有（插件关着时也是关）。
     fn source_enabled(&self, source: &str) -> bool;
     /// Kotone 的版本（告诉 OP.GG 是哪个应用在用它的接口）。

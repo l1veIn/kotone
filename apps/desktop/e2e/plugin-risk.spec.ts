@@ -156,7 +156,9 @@ test("after it was seen, 风险和许可 in the plugin's 设置 opens it; the se
   }
   await expect(settings).not.toContainText("封号");
   await expect(settings).not.toContainText("用户协议");
-  await expect(settings.getByTestId("lol-control-off")).not.toContainText("风险");
+  // 操作客户端那一节（第 4 步 8d-3 起只剩去插件页 ui://lol/control 的一行；那一页上“关着”的那句由 plugins/lol/e2e/lol-control.spec.ts 查）
+  await expect(settings.getByTestId("plugin-lol-control-section")).toBeVisible();
+  await expect(settings.getByTestId("plugin-lol-control-section")).not.toContainText("风险");
 
   const link = page.getByTestId("plugin-risk-link");
   await expect(link).toHaveText("风险和许可");

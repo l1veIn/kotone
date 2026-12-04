@@ -1,6 +1,6 @@
 // dev:web（浏览器预览、Playwright）里英雄联盟插件走插件桥的那一部分（第 4 步 8d-2b 起）：插件页要的 `bridge`（翻译、0.2 清单的页面和
 // 卡片、工具的显示名、旧地址 → 现在的，和桌面端 `builtin::describe` 一样）、页面 / 卡片用打包里的哪一页（和插件 src/app.rs 的
-// `bundle_page` 一样）、清单声明的设置表单（“三选一时看画面”）、“操作客户端”的偏好（`lol.control_get` / `lol.control_set`，预览里
+// `bundle_page` 一样；8d-3 起多了操作客户端的页面 `ui://lol/control`）、清单声明的设置表单（“三选一时看画面”）、“操作客户端”的偏好（`lol.control_get` / `lol.control_set`，预览里
 // 存在这个模块里，和真的一样不在设置 `plugins.lol.settings`）。工具的示例数据还在 apps/desktop/src/lib/ipc/pluginsMock.ts
 // （lolMock.ts、lolStatsMock.ts），页面本身由 vite.config.ts 的 mcpAppsDevServer 给（plugins/lol/app/dist）。
 import en from "../messages/bridge/en.json";
@@ -11,6 +11,7 @@ export const LOL_ID = "lol";
 // i18n-ignore-start：插件 crate 自己的字（0.2 清单里的中文就是键，英文在 messages/bridge/en.json），到设置表单为止
 const PAGES: [string, string][] = [
   ["home", "主页"], ["match", "这局"], ["player", "战绩"], ["game", "单局详情"], ["champion", "英雄"], ["tier", "强度榜"],
+  ["control", "操作客户端"],
 ];
 const CARDS: [string, string][] = [
   ["opening", "加载时双方战绩"], ["summary", "这局总结"], ["today", "今天的状态"], ["champ-select", "选英雄"],
@@ -85,13 +86,23 @@ function tidy(raw: Record<string, unknown>): Record<string, unknown> {
   return { autoAccept: raw.autoAccept === true, acceptDelaySeconds: num(raw.acceptDelaySeconds, 8), pick: select(raw.pick), ban: select(raw.ban) };
 }
 
-/** `lol.control_get` / `lol.control_set`（只给页面，不要数据开关）；别的工具回 null。 */
-export function lolControlCall(tool: string, args: Record<string, unknown>): PluginToolResult | null {
+/** `lol.control_get` / `lol.control_set`（只给页面，不要数据开关）；别的工具回 null。`lol.control_get` 和真的一样带上两个数据开关
+ * 现在开没开（`on`：“操作客户端”“读客户端数据”，第 4 步 8d-3 的页面照它显示）。 */
+export async function lolControlCall(
+  tool: string,
+  args: Record<string, unknown>,
+  on: { control: boolean; client: boolean },
+): Promise<PluginToolResult | null> {
   if (tool === "lol.control_get") {
-    const now = tidy(control);
+    // 测试：插件读不到存着的偏好（还没起来、出错了）时页面怎么显示
+    if ((globalThis as { __kotoneLolControlFails?: boolean }).__kotoneLolControlFails) throw new Error("lol.control_get");
+    const now = { ...tidy(control), controlOn: on.control, clientOn: on.client };
     return { content: JSON.stringify(now), structuredContent: now };
   }
   if (tool !== "lol.control_set") return null;
+  // 测试：插件回得慢（页面连点时一个一个排着发，第 4 步 8d-3 审查）
+  const slow = (globalThis as { __kotoneLolControlSlowMs?: number }).__kotoneLolControlSlowMs;
+  if (slow) await new Promise((done) => setTimeout(done, slow));
   const unknown = Object.keys(args).find((key) => !KEYS.includes(key));
   if (unknown) throw new Error(`lol.control_set: ${unknown}`);
   Object.assign(control, args);

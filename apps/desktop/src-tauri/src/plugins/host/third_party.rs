@@ -1622,7 +1622,8 @@ mod tests {
         assert!(!tp::trusted_in(&json!({"trusted": ""}), ""));
     }
 
-    /// 写错的配置也是一张卡片（说清哪里不对），不连、没有工具；第三方插件不能提供发到游戏的发法（ADR 041 D7，单向门）。
+    /// 写错的配置也是一张卡片（说清哪里不对），不连、没有工具。（第三方插件不能提供发到游戏的发法，ADR 041 D7：第 4 步 8d-3 起旧清单
+    /// 没有这一项了，选人阶段经客户端发的窗口方法只给内置插件，由 kotone-plugin 的 `client_windows_only_on_built_in_champ_select_tool_methods` 管。）
     #[test]
     fn a_broken_entry_is_a_plugin_that_explains_itself() {
         let server = Server::attach(
@@ -1661,13 +1662,15 @@ mod tests {
         assert_eq!(m.notices[0].title, "数据来源");
         assert_eq!(m.notices[0].links, ["https://example.com/farm"]);
         assert!(!bridged.manifest_stale());
+        // 以前这里还查三种配置合成的清单都没有发到游戏的发法（`send_to_game` 空）：第 4 步 8d-3 旧清单里这个字段连同老的
+        // `[[send_to_game]]` 一起删了（ADR 068），谁都登记不了，不用再查；合成照旧不出错
         for spec in [
             Err("要写 command".to_string()),
             ServerSpec::parse(&json!({"command": "npx", "args": ["-y", "x"]})),
             ServerSpec::parse(&json!({"url": "https://example.com/mcp"})),
         ] {
             let m = manifest("srv", &spec);
-            assert!(m.send_to_game.is_empty(), "{m:?}");
+            assert_eq!(m.id, "srv", "{m:?}");
         }
     }
 }

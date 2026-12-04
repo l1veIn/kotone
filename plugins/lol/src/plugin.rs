@@ -155,7 +155,13 @@ impl Bridged {
                 let value = chat_send_tool(&self.plugin, host.as_ref(), &args, cancel).await;
                 Ok(ToolOutput::json(value))
             }
-            TOOL_CONTROL_GET => Ok(ToolOutput::json(host.control_prefs())),
+            TOOL_CONTROL_GET => {
+                // 页面照两个数据开关显示（“操作客户端”关着时只写关着、给“去设置”，照 8d-2b 的规矩）
+                let mut prefs = host.control_prefs();
+                prefs["controlOn"] = json!(host.source_enabled(crate::SOURCE_CONTROL));
+                prefs["clientOn"] = json!(host.source_enabled(crate::SOURCE_CLIENT));
+                Ok(ToolOutput::json(prefs))
+            }
             TOOL_CONTROL_SET => host
                 .set_control_prefs(&args)
                 .map(ToolOutput::json)
@@ -314,7 +320,7 @@ pub(crate) struct BridgeHost {
     switch: Switch,
     processes: Arc<dyn Processes>,
     cache: Arc<Mutex<Cache>>,
-    /// 按先后发给宿主的（事件、数据源状态、日志）。
+    /// 按先后发给宿主的（事件、数据源状态、日志、状态表）。
     outgoing: mpsc::UnboundedSender<Outgoing>,
 }
 
@@ -327,6 +333,8 @@ enum Outgoing {
         reason: Option<String>,
     },
     Log(String),
+    /// 状态表的一整份（ADR 075 `state.put`，第 4 步 8d-3）。
+    State(Value),
 }
 
 /// 发队里的一样（桥断了：日志写回 stderr，别的不发）。
@@ -361,6 +369,11 @@ async fn send_out(bridge: &Bridge, item: Outgoing) {
             }
         }
         Outgoing::Log(message) => bridge.log(LogLevel::Info, message).await,
+        Outgoing::State(value) => {
+            if let Err(e) = bridge.state_put(value).await {
+                log::log(&format!("lol: 状态表没写进去：{}", e.message));
+            }
+        }
     }
 }
 
@@ -634,6 +647,15 @@ impl Host for BridgeHost {
             available: now.0,
             reason: now.1,
         });
+    }
+    /// 状态表（ADR 075）：和事件、数据源状态同一个队，按先后发（读不到客户端时报的“不可用”让宿主清空，之后的整份照样排在它后面）。
+    /// 写一份快照（不是空的）时忘掉记着的“不可用”（第 4 步 8d-3 审查）：表里有东西以后再报“不可用”一定发出去、宿主一定清空，
+    /// 不会因为原因和上次一样被“变了才报”吞掉、留下旧的对局。
+    fn state_put(&self, value: Value) {
+        if value.as_object().is_some_and(|o| !o.is_empty()) {
+            self.cache().sources.retain(|_, (available, _)| *available);
+        }
+        let _ = self.outgoing.send(Outgoing::State(value));
     }
     /// 一键喊话（`lol.shout`）：经 Kotone 唯一的发话入口（桥的 `game_chat.send`，只在副作用标了 `input` 的工具调用里放行）。
     fn send_to_game(

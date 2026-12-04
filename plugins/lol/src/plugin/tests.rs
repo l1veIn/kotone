@@ -73,6 +73,8 @@ struct Running {
     chat: Arc<AtomicBool>,
     /// 英雄联盟客户端开没开（假的这台电脑）。
     client_running: Arc<AtomicBool>,
+    /// 状态表手动走拍时的那一头（[`Setup::manual_ticks`]）。
+    ticks: Option<crate::testing::StateTicks>,
 }
 
 /// 装插件前可以改的：数据开关（默认 [`switch`]）、客户端开没开（默认开着）、装之前就当作连上了的假客户端、取素材等多久。
@@ -81,6 +83,10 @@ struct Setup {
     running: bool,
     connected: Option<Lcu>,
     asset_wait: Duration,
+    /// 局内接口连这个（本机的假接口）；None = 照常（测试里不连）。
+    live: Option<crate::client::Live>,
+    /// 状态表手动走拍（不按真的 1 秒）。
+    manual_ticks: bool,
 }
 
 impl Default for Setup {
@@ -90,6 +96,8 @@ impl Default for Setup {
             running: true,
             connected: None,
             asset_wait: ASSET_WAIT,
+            live: None,
+            manual_ticks: false,
         }
     }
 }
@@ -100,10 +108,14 @@ impl Running {
     }
 
     async fn start_with(fake: Fake, setup: Setup) -> Self {
-        let plugin = Arc::new(LolPlugin::new());
+        let plugin = Arc::new(match setup.live {
+            Some(live) => LolPlugin::with_live(live),
+            None => LolPlugin::new(),
+        });
         if let Some(lcu) = setup.connected {
             crate::watcher::connect_for_test(&plugin, PID, lcu);
         }
+        let ticks = setup.manual_ticks.then(|| plugin.manual_state_ticks());
         let chat = Arc::new(AtomicBool::new(true));
         let client_running = Arc::new(AtomicBool::new(setup.running));
         let (server, bridged) = wired_parts(
@@ -124,6 +136,7 @@ impl Running {
             bridged,
             chat,
             client_running,
+            ticks,
         }
     }
 
@@ -954,6 +967,11 @@ async fn old_settings_migrate_and_land_in_the_right_places() {
     assert_eq!(control["autoAccept"], true);
     assert_eq!(control["acceptDelaySeconds"], 8);
     assert_eq!(control["pick"]["champions"], json!([157]));
+    // 8d-3：页面照两个数据开关显示（这里“操作客户端”“读客户端数据”都开着）；开关不存进 control.json
+    assert_eq!(
+        (&control["controlOn"], &control["clientOn"]),
+        (&json!(true), &json!(true))
+    );
     let set = fake
         .call_tool(
             TOOL_CONTROL_SET,
@@ -1276,7 +1294,7 @@ async fn the_client_control_is_off_by_default() {
             crate::SOURCE_CONTROL => control_on,
             other => defaults(other),
         });
-        let _running = Running::start_with(
+        let running = Running::start_with(
             fake,
             Setup {
                 switch: Some(switch),
@@ -1285,6 +1303,16 @@ async fn the_client_control_is_off_by_default() {
             },
         )
         .await;
+        // 页面（8d-3 的 ui://lol/control）照 lol.control_get 里的开关显示关着
+        let got = running
+            .fake
+            .call_tool(TOOL_CONTROL_GET, json!({}))
+            .await
+            .unwrap()
+            .structured
+            .unwrap();
+        assert_eq!(got["controlOn"], control_on);
+        assert_eq!(got["autoAccept"], true);
         let accepted = || {
             posts(&seen)
                 .iter()
@@ -1368,4 +1396,128 @@ async fn the_client_source_says_why_it_is_unavailable() {
         "{:?}",
         status(&unreachable)
     );
+}
+
+/// 状态表经插件桥（ADR 075，第 4 步 8d-3）：对局中每秒整块写一份 `lol`（宿主照清单 `[state]` 的 Schema 收下）；客户端关了，
+/// 插件先报“读客户端数据”不可用、宿主清空，之后不再写（不在清空以后写回旧的）。本机的假客户端和假局内接口。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_state_table_goes_through_the_bridge_and_is_cleared_with_the_client() {
+    let client = crate::testing::serve(Arc::new(|path: &str| {
+        (path == crate::client::http::paths::PHASE).then(|| json!("InProgress"))
+    }))
+    .await;
+    let live = crate::testing::serve(Arc::new(|path: &str| {
+        (path == "/liveclientdata/allgamedata").then(|| {
+            let mut raw = crate::client::live::tests::sample_json();
+            raw["activePlayer"]["currentGold"] = json!(3050.5);
+            raw
+        })
+    }))
+    .await;
+    let running = Running::start_with(
+        builtin("state-table"),
+        Setup {
+            connected: Some(Lcu::with_base(&client, TOKEN)),
+            live: Some(crate::client::Live::with_base(&live).unwrap()),
+            ..Setup::default()
+        },
+    )
+    .await;
+    let state = || running.fake.state();
+    assert!(
+        wait_until(Duration::from_secs(5), || state()
+            .is_some_and(|s| s["phase"] == "in_match"))
+        .await,
+        "{:?}",
+        state()
+    );
+    let written = state().unwrap();
+    assert_eq!(written["me"]["gold"], 3050);
+    assert_eq!(written["game_time"], 754);
+    // 客户端关了：报不可用、宿主清空；之后不再写
+    running.client_running.store(false, Ordering::SeqCst);
+    assert!(
+        wait_until(Duration::from_secs(5), || running
+            .fake
+            .sources()
+            .get(crate::SOURCE_CLIENT)
+            .is_some_and(|(ok, _)| !ok))
+        .await
+    );
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(state(), None, "清空以后没有写回旧的");
+}
+
+/// 第 4 步 8d-3 审查（b）：读不到阶段（连着两轮）报不可用、宿主清空；重连以后阶段一直读不到、原因和上次一样（插件桥“变了才报”
+/// 不再报，宿主不再清空）——状态表也一直是空的：这次连接没读到过阶段就不写（以前刚连上就写一份 `{"phase":"menu"}`，一直留着）。
+/// 本机的假客户端、假局内接口；状态表手动走拍。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reconnect_whose_phase_never_reads_leaves_the_table_empty() {
+    let fail = Arc::new(AtomicBool::new(false));
+    let failing = fail.clone();
+    let client = crate::testing::serve(Arc::new(move |path: &str| {
+        (path == crate::client::http::paths::PHASE && !failing.load(Ordering::SeqCst))
+            .then(|| json!("InProgress"))
+    }))
+    .await;
+    // 局内接口和客户端一起断（对局中局内接口还通的不报不可用，审查 5）
+    let gone = fail.clone();
+    let live = crate::testing::serve(Arc::new(move |path: &str| {
+        (path == "/liveclientdata/allgamedata" && !gone.load(Ordering::SeqCst))
+            .then(crate::client::live::tests::sample_json)
+    }))
+    .await;
+    let running = Running::start_with(
+        builtin("state-reconnect"),
+        Setup {
+            connected: Some(Lcu::with_base(&client, TOKEN)),
+            live: Some(crate::client::Live::with_base(&live).unwrap()),
+            manual_ticks: true,
+            ..Setup::default()
+        },
+    )
+    .await;
+    let ticks = running.ticks.as_ref().unwrap();
+    let state = || running.fake.state();
+    let status = || running.fake.sources().get(crate::SOURCE_CLIENT).cloned();
+    // 对局中写一份
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            ticks.tick();
+            state().is_some_and(|s| s["phase"] == "in_match")
+        })
+        .await,
+        "{:?}",
+        state()
+    );
+    // 阶段读不到了，局内接口也不通
+    fail.store(true, Ordering::SeqCst);
+    assert!(
+        wait_until(Duration::from_secs(10), || status()
+            .is_some_and(|(ok, _)| !ok))
+        .await,
+        "{:?}",
+        status()
+    );
+    let (_, reason) = status().unwrap();
+    assert!(state().is_none(), "报了不可用，宿主清空：{:?}", state());
+
+    // 重连（和 `ensure_client` 一样从头记），阶段一直读不到、原因一样
+    crate::watcher::connect_for_test(&running.plugin, PID, Lcu::with_base(&client, TOKEN));
+    for _ in 0..3 {
+        ticks.tick();
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(state().is_none(), "没读到阶段不写：{:?}", state());
+    // 连着两轮读不到：又报一次同样的“不可用”，插件桥“变了才报”不发，宿主不清空——表照样是空的
+    assert!(
+        wait_until(Duration::from_secs(10), || crate::watcher::phase_failures(
+            &running.plugin
+        ) >= 2)
+        .await
+    );
+    assert_eq!(status(), Some((false, reason)), "原因一样");
+    ticks.tick();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(state().is_none(), "表一直是空的：{:?}", state());
 }

@@ -318,7 +318,7 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
 async function lolCall(tool: string, args: Record<string, unknown>): Promise<PluginToolResult | null> {
   const spec = TOOLS.lol.find((t) => t.name === tool);
   if (!spec) return null;
-  const own = lolControlCall(tool, args);
+  const own = await lolControlCall(tool, args, { control: !(await sourceOff("control")), client: !(await sourceOff("client")) });
   if (own) return own;
   for (const needs of spec.needs) {
     if (await sourceOff(needs)) {

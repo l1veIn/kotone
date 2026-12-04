@@ -174,8 +174,9 @@ test("show_if, required, numbers and the 'more' fold", async ({ page }) => {
 });
 
 // 以前这里查“还在老宿主里的内置插件没有表单、设置照旧”（最后一个是英雄联盟）。第 4 步 8d-2b 英雄联盟也搬上插件桥，老宿主里一个
-// 内置插件都没有了：改查它搬过来以后——表单照清单画（“三选一时看画面”），外壳手画的那一节（“操作客户端”的偏好）照旧接在下面。
-test("the last built-in plugin to move (League of Legends) gets the manifest's form; its hand-drawn section stays below", async ({ page }) => {
+// 内置插件都没有了：改查它搬过来以后——表单照清单画（“三选一时看画面”），“操作客户端”那一节照旧接在下面（8d-3 起偏好搬进插件
+// 自己的 App 页 ui://lol/control，这一节只剩去那一页的一行，plugins/lol/e2e/lol-control.spec.ts 查）。
+test("the last built-in plugin to move (League of Legends) gets the manifest's form; its client-control entry stays below", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/#/settings?onboarding=never");
   await page.getByTestId("settings-nav-plugins").click();

@@ -1,8 +1,6 @@
-// 英雄联盟插件页面的数据（照 MCP Apps 的 structuredContent）：和后端 plugins/lol/src/pages.rs 一一对应。
-export const PAGE_LOL_HOME = "ui://kotone/lol/home";
-export const PAGE_MATCH = "ui://kotone/lol/match";
-export const PAGE_PLAYER = "ui://kotone/lol/player";
-export const PAGE_GAME = "ui://kotone/lol/game";
+// 英雄联盟插件页面的数据（照 MCP Apps 的 structuredContent）：和后端 plugins/lol/src/pages.rs 一一对应。浏览器预览的示例数据
+// （apps/desktop/src/lib/ipc/lolMock.ts、lolStatsMock.ts）用这些类型。第 4 步 8d-3 起旧的页面、卡片地址常量删了（页面、卡片都在插件
+// 自己的 App 里，旧地址照插件的 OLD_PAGES 改过来），只留外壳还认“这局”要的几个（[`isMatchPage`]，8e 收）。
 
 /**
  * 图（ADR 039 D6，调研 G0.1）：数据里只有 id 和客户端的资源路径（`icon`、`profileIcon`、`crest`、`championIcon`，
@@ -115,37 +113,19 @@ export function statusText(content: unknown): string {
 }
 
 // ---------- 第 3 步：网上的统计（和后端 plugins/lol/src/stats_tools.rs 一一对应） ----------
-export const PAGE_CHAMPION = "ui://kotone/lol/champion";
-export const PAGE_TIER = "ui://kotone/lol/tier";
-/** 只在推送里出现的两张卡片（ADR 043 D7，和后端 plugins/lol/src/pushes.rs 一致）：选英雄（原来的选英雄覆盖层）、
- * 问要不要下载海克斯三选一要的本地文字识别模型。 */
-export const PAGE_CHAMP_SELECT = "ui://kotone/lol/champ-select";
-export const PAGE_AUGMENT_OCR = "ui://kotone/lol/augment-ocr";
-/** 海斗三选一的卡片（ADR 043 D7 的 2026-11-26 晚修订）、你阵亡时对面的装备（B 轮），和后端 plugins/lol/src/pushes.rs 一致。 */
-export const PAGE_AUGMENT_PICK = "ui://kotone/lol/augment-pick";
-export const PAGE_ENEMY_BUILD = "ui://kotone/lol/enemy-build";
-/** 自带的自动化“我阵亡时看对面装备”放的卡片的地址（第 4 步 8b-1，ADR 068 `ui://<插件>/cards/…`）：8d 以前由 [`PAGE_ENEMY_BUILD`] 接住。 */
-export const CARD_ENEMY_BUILD = "ui://lol/cards/enemy-build";
-/** 卡片那五条自带的自动化放的卡片的地址（第 4 步 8b-2）：8d 以前由旧页面接住。四张大卡片只带 `{kind, key}`，旧页面用 `lol.card`
- * 取数据；三选一、问要不要下载的卡片带着整份数据。 */
-export const CARD_OPENING = "ui://lol/cards/opening";
-export const CARD_SUMMARY = "ui://lol/cards/summary";
-export const CARD_TODAY = "ui://lol/cards/today";
-export const CARD_CHAMP_SELECT = "ui://lol/cards/champ-select";
-export const CARD_AUGMENT_PICK = "ui://lol/cards/augment-pick";
-export const CARD_AUGMENT_OCR = "ui://lol/cards/augment-ocr";
-/** 0.2 清单里的地址（第 4 步 8d-2b 起英雄联盟走插件桥，页面、卡片都在插件自己的命名空间 `ui://lol/…`；旧地址照插件的
- * `OLD_PAGES`（`bridge.oldPages`）改过来）：插件页先开的两页、她调 `lol.scout` 的结果卡片。 */
+/** “这局”的几个地址（外壳的三处特判：悬浮窗里开局战绩的样子、点它打开插件页的「这局」）：旧地址（以前对话里的卡片记着的）、
+ * 0.2 清单里的整页、她调 `lol.scout` 的结果卡片、自带的自动化放的开局战绩卡片（8d-2b 起新旧地址都认，旧地址那一支 8e 收）。 */
+const PAGE_MATCH = "ui://kotone/lol/match";
+const CARD_OPENING = "ui://lol/cards/opening";
+/** 0.2 清单里的地址（第 4 步 8d-2b 起英雄联盟走插件桥，页面、卡片都在插件自己的命名空间 `ui://lol/…`）：插件页先开的两页、
+ * 操作客户端（8d-3：以前外壳在设置里手画的一节，现在是 App 的一页）、她调 `lol.scout` 的结果卡片。 */
 export const BRIDGE_HOME = "ui://lol/home";
 export const BRIDGE_MATCH = "ui://lol/match";
-export const CARD_MATCH = "ui://lol/cards/match";
-/** 是不是“这局”（外壳的三处特判：悬浮窗里开局战绩的样子、点它打开插件页的「这局」）：旧地址、新的整页、她调 `lol.scout` 的结果卡片、
- * 自带的自动化放的开局战绩卡片都算（8d-2b 到 8d-3 新旧地址都认）。 */
+export const BRIDGE_CONTROL = "ui://lol/control";
+const CARD_MATCH = "ui://lol/cards/match";
 export function isMatchPage(uri: string | null | undefined): boolean {
   return uri === PAGE_MATCH || uri === BRIDGE_MATCH || uri === CARD_MATCH || uri === CARD_OPENING;
 }
-/** 只在推送里出现：进房间或排队时的“今天的状态”（ADR 043 B 轮，和后端 plugins/lol/src/pages.rs 的 PAGE_TODAY 一致）。 */
-export const PAGE_TODAY = "ui://kotone/lol/today";
 
 /** 统计里的英雄（没有英文 id）。 */
 export interface StatChampion { id: number; label: string; short: string }

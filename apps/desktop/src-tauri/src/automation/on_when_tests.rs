@@ -1,10 +1,11 @@
 //! 状态条件触发（`on.when`）桌面这一段的测试（ADR 075 第 3 期审查）：线程循环的一轮（[`WhenLoop`]：对表、换订阅、到点）、
 //! 保存时记初始状态（[`Shared::saved_at`]）、对局切换、`ask()` 计数、安排之前那几道（[`super::super::when_action`]：第三方
 //! 插件的实例没授权不跑、要你确认的不跑、执行记录带 when）、程序里 `state(...)` 的权限（[`program_state`]），和一条经插件桥
-//! （进程内传输）由 `hello` 每秒 `state.put` 驱动的端到端。
+//! （进程内传输）由 `hello` 每秒 `state.put` 驱动的端到端，和一条真的英雄联盟插件（第 4 步 8d-3）每秒写状态表驱动的端到端。
 //!
 //! 命名空间 `farm`、`pond`、`lol-helper` 是测试里编的插件（`farm` 代替英雄联盟的 1Hz 快照，见 kotone-script 的
-//! `tests/on_when.rs`）；不写任何插件登记的事件名。
+//! `tests/on_when.rs`）；不写任何插件登记的事件名。英雄联盟那一条的命名空间、游戏 id 从插件 crate 拿（`kotone_plugin_lol::ID`、
+//! `GAMES`），条件里的字段照它清单 `[state]` 写的。
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -607,6 +608,160 @@ fn hello_greeting_every_second_drives_an_on_when() {
     assert_eq!(
         *fired.lock().unwrap(),
         [(3, third.id.clone(), "greetings >= 3".to_string())]
+    );
+    tauri::async_runtime::block_on(host.shutdown());
+}
+
+/// 第 3 条（端到端，第 4 步 8d-3）：真的英雄联盟插件进程内装上，连本机的假客户端（对局中）和假局内接口，每一拍照清单 `[state]`
+/// 整块写一份状态表；局内接口里的金币一拍一拍涨（2500 → 2800 → 3100 → 3400），伙伴存的 `on.when`（`me.gold >= 3000`）
+/// 在涨到 3100 那一帧触发一次，之后再涨、再写两份都不再触发。不连真的客户端、不找真的进程。状态表的拍子由测试手动走
+/// （8d-3 审查：以前按真的 1 秒等，满负载下会偶尔挂；1 秒的节拍在插件里用暂停的时钟测）。
+#[test]
+fn the_lol_plugin_state_table_drives_an_on_when() {
+    use kotone_plugin::host::{HostConfig, Launch, NoServices, PluginHost};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// 假的进程表：客户端开着（pid 随便给），对局进程不在（不起海克斯三选一的截图）。
+    struct Client;
+    impl kotone_plugin_lol::Processes for Client {
+        fn ids(&self, exe: &str) -> Vec<u32> {
+            if exe == kotone_plugin_lol::client::CLIENT_PROCESS {
+                vec![4242]
+            } else {
+                Vec::new()
+            }
+        }
+        fn command_line(&self, _: u32) -> Option<String> {
+            None
+        }
+    }
+
+    let plugin = kotone_plugin_lol::ID;
+    let gold = Arc::new(AtomicU64::new(2500));
+    let ticks: Arc<std::sync::Mutex<Option<kotone_plugin_lol::testing::StateTicks>>> =
+        Arc::default();
+    let handed = ticks.clone();
+    let (client, live) = tauri::async_runtime::block_on({
+        let gold = gold.clone();
+        async move {
+            let client = kotone_plugin_lol::testing::serve(Arc::new(|path: &str| {
+                (path == kotone_plugin_lol::client::http::paths::PHASE).then(|| json!("InProgress"))
+            }))
+            .await;
+            let live = kotone_plugin_lol::testing::serve(Arc::new(move |path: &str| {
+                (path == "/liveclientdata/allgamedata").then(|| {
+                    let mut raw = kotone_plugin_lol::client::live::tests::sample_json();
+                    raw["activePlayer"]["currentGold"] = json!(gold.load(Ordering::SeqCst));
+                    raw
+                })
+            }))
+            .await;
+            (client, live)
+        }
+    });
+    let home = tempfile::tempdir().unwrap();
+    let host = PluginHost::with_runtime(
+        HostConfig::new(home.path(), "0.2.0-test"),
+        Arc::new(NoServices),
+        Arc::new(kotone_core::bus::Bus::default()),
+        tauri::async_runtime::handle().inner().clone(),
+    );
+    host.add(
+        kotone_plugin::Manifest::from_toml(kotone_plugin_lol::MANIFEST).unwrap(),
+        Launch::in_process(move || {
+            let (server, ticks) = kotone_plugin_lol::testing::server_for_test(
+                Arc::new(Client),
+                kotone_plugin_lol::plugin::default_switch(),
+                &client,
+                &live,
+            );
+            *handed.lock().unwrap() = Some(ticks);
+            server
+        }),
+    )
+    .unwrap();
+    tauri::async_runtime::block_on(host.ensure_started(plugin)).unwrap();
+    let ticks = ticks.lock().unwrap().take().expect("插件起来了");
+    let store = host.state_store().clone();
+    let gold_now = || {
+        store
+            .get(plugin, None)
+            .unwrap()
+            .and_then(|s| s["me"]["gold"].as_u64())
+    };
+    // 盯客户端那一轮读到阶段以前，这一拍不写：一直走拍，等写进第一份
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while gold_now() != Some(2500) {
+        assert!(
+            Instant::now() < deadline,
+            "插件没写状态表：{:?}",
+            store.get(plugin, None)
+        );
+        ticks.tick();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let library = Library::new();
+    let mut shared = Shared::new();
+    let mut each = WhenLoop::new("test");
+    let started = Instant::now();
+    let now = || started.elapsed().as_millis() as u64;
+    let games = GamePlugins::new([(
+        plugin.to_string(),
+        kotone_plugin_lol::GAMES
+            .iter()
+            .map(|g| g.to_string())
+            .collect(),
+    )]);
+    let rich = library.save(
+        "金币到 3000",
+        "say(\"钱够了\")",
+        json!({"state": plugin, "when": "me.gold >= 3000"}),
+    );
+    assert!(shared.saved_at(&rich, &store, now()).is_empty());
+    assert!(each
+        .refresh(&mut shared, &store, library.library.list(), games, now())
+        .is_empty());
+    let mut fired = Vec::new();
+    for target in [2800u64, 3100, 3400] {
+        gold.store(target, Ordering::SeqCst);
+        // 走一拍，插件写一份（游戏时间不变也照写；状态表没变的不送帧）：一直收到写进这个金币数的那一帧
+        ticks.tick();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let frame = each.recv_timeout(Duration::from_secs(3));
+            for fire in each.turn(&mut shared, &store, frame, now()) {
+                fired.push((target, fire.automation, fire.cause.when));
+            }
+            if gold_now() == Some(target) {
+                // 写进这个数的那一帧可能还在路上：等一会儿收掉，触发记在这个金币数上
+                std::thread::sleep(Duration::from_millis(300));
+                for fire in each.turn(&mut shared, &store, None, now()) {
+                    fired.push((target, fire.automation, fire.cause.when));
+                }
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "金币没涨到 {target}：{:?}",
+                gold_now()
+            );
+        }
+    }
+    // 涨到 3400 以后再走两拍（两份快照）：不再触发
+    for _ in 0..2 {
+        ticks.tick();
+        let calm = Instant::now() + Duration::from_millis(1000);
+        while Instant::now() < calm {
+            let frame = each.recv_timeout(Duration::from_millis(250));
+            for fire in each.turn(&mut shared, &store, frame, now()) {
+                fired.push((0, fire.automation, fire.cause.when));
+            }
+        }
+    }
+    assert_eq!(
+        fired,
+        [(3100, rich.id.clone(), "me.gold >= 3000".to_string())]
     );
     tauri::async_runtime::block_on(host.shutdown());
 }

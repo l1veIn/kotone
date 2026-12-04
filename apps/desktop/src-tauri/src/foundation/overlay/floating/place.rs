@@ -296,6 +296,74 @@ mod tests {
         );
     }
 
+    /// 英雄联盟插件清单声明的小地图（ADR 074，第 4 步 8d-3）：宿主交给覆盖层的默认避让区（`plugins::host::avoid_zones` 合的
+    /// 就是这一份）里有它——只给 lol、按游戏窗口算；英雄联盟在前台时贴右下角的悬浮窗让到它上面，别的游戏在前台时不算它。
+    #[test]
+    fn the_lol_minimap_from_the_manifest_moves_the_floating_window() {
+        use kotone_core::overlay::model::{OverlayConfig, Space};
+        let defaults = crate::automation::bundled::tests::builtin_host().avoid_zones();
+        let (game, zone) = defaults
+            .iter()
+            .find(|(_, z)| z.id == "lol.minimap")
+            .expect("英雄联盟清单里的小地图");
+        assert_eq!(game.as_deref(), Some("lol"));
+        assert_eq!(zone.space, Space::Game);
+        assert_eq!(zone.rect, [0.82, 0.72, 1.0, 1.0]);
+        assert_eq!(zone.label, "小地图");
+
+        // 玩家没设避让区；英雄联盟无边框全屏占满 3840 × 2160 那块屏
+        let config = OverlayConfig::default();
+        let screen = Rect {
+            left: 0,
+            top: 0,
+            right: 3840,
+            bottom: 2160,
+        };
+        let size = (540, 140);
+        let place = |avoid: &[Rect]| {
+            position(
+                None,
+                BIG,
+                size,
+                BubbleCorner::BottomRight,
+                (24, 24),
+                18,
+                avoid,
+            )
+        };
+        let rects = layout::avoid_rects(
+            &config.zones_with_defaults(Some("lol"), &defaults),
+            screen,
+            Some(screen),
+        );
+        assert_eq!(rects.len(), 1, "{rects:?}");
+        let minimap = rects[0];
+        assert_eq!((minimap.right, minimap.bottom), (3840, 2160));
+        assert!(
+            near(minimap.left, 3149) && near(minimap.top, 1555),
+            "{minimap:?}"
+        );
+        let stepped = place(&rects);
+        assert_eq!(stepped.bottom, minimap.top - 18, "让到小地图上面");
+        assert_eq!(stepped.right, BIG.right - 24);
+        assert!(
+            !(stepped.left < minimap.right
+                && minimap.left < stepped.right
+                && stepped.top < minimap.bottom
+                && minimap.top < stepped.bottom)
+        );
+
+        // CS2 在前台：英雄联盟的小地图不算，照旧贴角
+        let cs2 = layout::avoid_rects(
+            &config.zones_with_defaults(Some("cs2"), &defaults),
+            screen,
+            Some(screen),
+        );
+        assert!(cs2.is_empty(), "{cs2:?}");
+        assert_eq!(place(&cs2), place(&[]));
+        assert_eq!(place(&[]).bottom, BIG.bottom - 24);
+    }
+
     /// 挡鼠标的几块：聊天小窗（高）+ 右下角的头像，150% 缩放；头像上面那一条不在里面（点得到下面的游戏）；出了窗口的裁掉，
     /// 空的、坏的不要；一块都没有就是整个窗口。
     #[test]

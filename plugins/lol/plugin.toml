@@ -183,12 +183,12 @@ visible_to = []
 input_schema = { type = "object", required = ["text"], properties = { text = { type = "string", description = "要发的话（几行用换行连好）" }, lines = { type = "array", items = { type = "string" }, description = "一行一行的" }, channel = { type = "string", description = "频道：team（自己这边，默认）/ all（两边）" }, send = { type = "boolean", description = "发出去（Kotone 的入口总是 true）" }, deadlineMs = { type = "integer", minimum = 0, description = "离这一次的截止还有多少毫秒" } } }
 
 # “操作客户端”的偏好（自动接受、自动选 / 禁的顺序；以前在外壳画的设置页里，嵌套的字段放不进 [settings]）：存插件数据目录的
-# control.json。只给页面（8d-3 的设置页 ui://lol/control 用；以前存在插件设置里，8d-2b 升级时搬过来）。改的那个副作用标记
+# control.json。只给页面（8d-3 起插件自己的页面 ui://lol/control 用；以前存在插件设置里，8d-2b 升级时搬过来）。改的那个副作用标记
 # writes-settings（动本机：改的是玩家的偏好，和以前在设置页里存一样）
 [[tools]]
 name = "lol.control_get"
 title = "看操作客户端的偏好"
-description = "操作客户端的偏好：autoAccept（自动接受对局）、acceptDelaySeconds（接受前等几秒，0–8）、pick / ban（自动选 / 禁：enabled、champions（英雄 id，按顺序）、lockIn（选了就锁定）、delaySeconds（轮到自己以后等几秒，0–20））。"
+description = "操作客户端的偏好：autoAccept（自动接受对局）、acceptDelaySeconds（接受前等几秒，0–8）、pick / ban（自动选 / 禁：enabled、champions（英雄 id，按顺序）、lockIn（选了就锁定）、delaySeconds（轮到自己以后等几秒，0–20））；还有两个数据开关现在开没开（页面照它们显示）：controlOn（“操作客户端”）、clientOn（“读客户端数据”）。"
 effect = "read"
 visible_to = ["page"]
 input_schema = { type = "object", additionalProperties = false, properties = {} }
@@ -401,9 +401,69 @@ id = "shout"
 label = "一键喊话"
 description = "自带的四条一键喊话（喊对面闪现、对面战绩、我方战绩、开黑情况）用热键触发：按一下，把几行发到队伍聊天"
 
+# 小地图（ADR 074 覆盖层的避让区，第 4 步 8d-3）：英雄联盟对局里悬浮窗、弹幕、标注自动让开右下角的小地图（游戏窗口客户区的比例
+# [左, 上, 右, 下]）。玩家在覆盖层设置里改过同一个 id 的，照玩家的
+[[resources]]
+kind = "screen_region"
+id = "minimap"
+label = "小地图"
+description = "英雄联盟对局里悬浮窗、弹幕和标注让开右下角的小地图"
+game = "lol"
+space = "game"
+rect = [0.82, 0.72, 1.0, 1.0]
+
+# ---------------------------------------------------------------- 状态表（ADR 075，第 4 步 8d-3）
+# 插件每秒整块写一份（state.put，命名空间 lol；事件照旧 2 秒判断一次）：自动化的 on.when（例如 me.gold >= 3000）和程序里的
+# state("lol.me.gold") 读它。不在对局里只有 phase（选人、加载、结算带 game_id）；读不到客户端时宿主清空，插件或“读客户端数据”
+# 关了写一份空的。不带玩家名（只有英雄、队伍、分路、数值）。字段和 src/watcher/state_table.rs 一一对应，不许多出没写说明的字段。
+# players[].spells[].ready_at 只有玩家报过交技能（lol.spell 记下的）才有：局内接口没有冷却
+[state.schema]
+type = "object"
+additionalProperties = false
+
+[state.schema.properties.phase]
+type = "string"
+enum = ["menu", "queue", "pre_match", "loading", "in_match", "post_match"]
+description = "现在在哪：menu（客户端里没在排队）/ queue（排队、找到对局）/ pre_match（选英雄）/ loading（加载）/ in_match（对局中，有游戏时间了）/ post_match（结算）"
+
+[state.schema.properties.game_id]
+type = "integer"
+description = "这局的编号（选英雄、加载、对局中、结算时才有；不知道时 0，和 lol.* 事件里的 game_id 一样）"
+
+[state.schema.properties.mode]
+type = "string"
+description = "游戏模式（局内接口的 gameMode：CLASSIC 峡谷、ARAM 大乱斗、KIWI 海克斯大乱斗、CHERRY 斗魂竞技场……；对局中才有）"
+
+[state.schema.properties.game_time]
+type = "integer"
+description = "游戏时间（秒，取整；对局中才有）"
+
+[state.schema.properties.score]
+type = "object"
+description = "击杀数（对局中才有）"
+additionalProperties = false
+properties = { ally = { type = "integer", description = "我方的击杀数" }, enemy = { type = "integer", description = "对面的击杀数" } }
+
+[state.schema.properties.alive]
+type = "object"
+description = "活着几个（对局中才有）"
+additionalProperties = false
+properties = { ally = { type = "integer", description = "我方活着几个" }, enemy = { type = "integer", description = "对面活着几个" } }
+
+[state.schema.properties.me]
+type = "object"
+description = "你自己这一刻（对局中、局内接口认得你时才有；观战时没有）"
+additionalProperties = false
+properties = { alive = { type = "boolean", description = "活着" }, gold = { type = "integer", description = "身上的金币（枚，取整）" }, level = { type = "integer", description = "等级" }, champion = { type = "string", description = "你的英雄（简称，例如“艾瑞莉娅”）" }, kills = { type = "integer", description = "击杀" }, deaths = { type = "integer", description = "死亡" }, assists = { type = "integer", description = "助攻" }, cs = { type = "integer", description = "补刀数" }, respawn_seconds = { type = "integer", description = "还要几秒复活（活着是 0）" }, health = { type = "integer", description = "现在的生命值（取整）" }, max_health = { type = "integer", description = "生命值上限（取整）" } }
+
+[state.schema.properties.players]
+type = "array"
+description = "这局每个人（我方在前、对面在后；不带玩家名）"
+items = { type = "object", additionalProperties = false, properties = { champion = { type = "string", description = "英雄（简称）" }, alias = { type = "string", description = "英雄的英文 id（例如 Irelia）" }, team = { type = "string", enum = ["ally", "enemy"], description = "ally 我方 / enemy 对面" }, me = { type = "boolean", description = "是不是你" }, bot = { type = "boolean", description = "是不是电脑" }, level = { type = "integer", description = "等级" }, kills = { type = "integer", description = "击杀" }, deaths = { type = "integer", description = "死亡" }, assists = { type = "integer", description = "助攻" }, cs = { type = "integer", description = "补刀数" }, alive = { type = "boolean", description = "活着" }, respawn_seconds = { type = "integer", description = "还要几秒复活（活着是 0）" }, position = { type = "string", description = "分路：TOP / JUNGLE / MIDDLE / BOTTOM / UTILITY（大乱斗这类没有分路时空）" }, spells = { type = "array", description = "两个召唤师技能", items = { type = "object", additionalProperties = false, properties = { key = { type = "string", description = "不随语言变的 id（例如 SummonerFlash；认不出是空的）" }, name = { type = "string", description = "名字（随客户端语言，例如“闪现”）" }, ready_at = { type = "integer", description = "记着的交了以后冷却好的游戏时间（秒；没记着、已经好了时没有）。只有玩家报过交技能（lol.spell 记下的）才有：局内接口没有冷却" } } } }, items = { type = "array", description = "身上的装备（空格不列）", items = { type = "object", additionalProperties = false, properties = { id = { type = "integer", description = "装备 id" }, name = { type = "string", description = "装备名字" } } } } } }
+
 # ---------------------------------------------------------------- 页面和卡片（ADR 039 D5 / 066：MCP App，app/ 打出的同一个页面，按地址插标记）
 # 页面的地址第 4 步 8d 换成插件自己的命名空间（以前 ui://kotone/lol/*，外壳照插件导出的 OLD_PAGES 改过来，8d-2b 接）。
-# 以前的“设置”页不搬：watch_augments 照下面的 [settings] 画，“操作客户端”的偏好 8d-3 做成插件自己的页面
+# 以前的“设置”页不搬：watch_augments 照下面的 [settings] 画，“操作客户端”的偏好 8d-3 做成插件自己的页面 ui://lol/control
 [[pages]]
 uri = "ui://lol/home"
 title = "主页"
@@ -432,6 +492,13 @@ needs = ["stats"]
 uri = "ui://lol/tier"
 title = "强度榜"
 needs = ["stats"]
+
+# 操作客户端（第 4 步 8d-3：以前外壳在设置页里手画的那一节）：自动接受对局、自动选 / 禁英雄的偏好，读写走只给页面的
+# lol.control_get / lol.control_set（插件数据目录的 control.json）。不要数据开关：“操作客户端”关着时也打得开（写着关着、给“去设置”），
+# 照 CS2 首页。插件页的“设置”里有一行链接到这里
+[[pages]]
+uri = "ui://lol/control"
+title = "操作客户端"
 
 # 自带的自动化放的卡片（第 4 步 8b：以前推送的卡片；卡片上只带 {kind, key}，页面用 lol.card 取数据，三选一的卡片带事实）
 [[cards]]

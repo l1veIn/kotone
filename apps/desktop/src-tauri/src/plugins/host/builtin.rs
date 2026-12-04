@@ -65,6 +65,10 @@ pub struct Builtin {
     /// 计数（ADR 075“按插件清单的 games 认”）都照它。新清单只有 `[activation] on_game` 写游戏，不是按游戏启动的（原神
     /// `always`，第 4 步 5a）在这里补上；按游戏启动的那几个游戏也算（合成时并进来）。
     pub games: &'static [&'static str],
+    /// 清单登记的事件在事件目录里挂在 [`Self::games`] 上（第 4 步 8d-3）：不按游戏启动（`activation = "always"`）的插件的事件
+    /// 宿主照清单挂不上游戏，她看到的事件目录里写成“所有认得的游戏”。英雄联盟以前（老插件表）挂在 lol 上，搬上桥以后照旧
+    /// （8d-2b 审查发现丢了）。别的插件现在的样子不动（CS2 按游戏启动，宿主本来就挂在 cs2 上；原神现在不挂），所以一个个开。
+    pub events_in_games: bool,
     /// 学过做法的开源项目（名字，地址）：插件信息里的“参考”（ADR 049 D7）。0.2 清单没有这一节，搬上桥以前老清单的
     /// `[[references]]` 由插件 crate 给，外壳照列进合成的老清单（第 4 步 8d-2b 加的：英雄联盟的 LeagueAkari、aramhex）。
     pub references: &'static [(&'static str, &'static str)],
@@ -166,6 +170,7 @@ pub const BUILTINS: &[Builtin] = &[
         needs: kotone_plugin_lol::tools::TOOL_NEEDS,
         // 以前的老清单 games = ["lol"]（新清单 `activation = "always"`，不按游戏启动）
         games: kotone_plugin_lol::GAMES,
+        events_in_games: true,
         references: kotone_plugin_lol::REFERENCES,
     },
     // CS2（ADR 036 D9 / 047 第 3 期 / 068，第 4 步 7a 从老插件表搬上来）：收 CS2 官方游戏状态接口的数据，事件、状态表和自带的
@@ -201,6 +206,7 @@ pub const BUILTINS: &[Builtin] = &[
         ],
         // 以前的老清单 games = ["cs2"]
         games: kotone_plugin_cs2::GAMES,
+        events_in_games: false,
         references: &[],
     },
     Builtin {
@@ -240,6 +246,7 @@ pub const BUILTINS: &[Builtin] = &[
         old_pages: &[],
         needs: &[],
         games: &[],
+        events_in_games: false,
         references: &[],
     },
     // 语音输入（ADR 070）：文字处理和识别记录（以前本体的 postprocess.* / history.*），自带“语音输入”那条自动化（第 2 期）
@@ -287,6 +294,7 @@ pub const BUILTINS: &[Builtin] = &[
         old_pages: &[],
         needs: &[],
         games: &[],
+        events_in_games: false,
         references: &[],
     },
     // 游戏语音（ADR 020 / 068，第 4 步 3b 从老插件表搬上来）：虚拟麦克风 VB-CABLE、转发、入口 game_voice.say 的方法
@@ -324,6 +332,7 @@ pub const BUILTINS: &[Builtin] = &[
         old_pages: kotone_plugin_game_voice::OLD_PAGES,
         needs: &[],
         games: &[],
+        events_in_games: false,
         references: &[],
     },
     // 网易云音乐（ADR 034 / 038 / 068，第 4 步 4a 从老插件表搬上来）：她的 music.player（以前叫 music）、音乐页的 music.*、
@@ -368,6 +377,7 @@ pub const BUILTINS: &[Builtin] = &[
         old_pages: kotone_plugin_music::OLD_PAGES,
         needs: &[],
         games: &[],
+        events_in_games: false,
         references: &[],
     },
     // 原神（ADR 047 第 3 期 / 068，第 4 步 5a 从老插件表搬上来）：驱动玩家装的 BetterGI，事件和自带的“BetterGI 任务进度”
@@ -426,6 +436,7 @@ pub const BUILTINS: &[Builtin] = &[
         // 以前的老清单 games = ["genshin"]：插件信息“对应原神”、自动化页按原神分组、原神退出时复位它的状态表、ask() 按局计数
         // （5a 审查：搬上桥时丢了）
         games: kotone_plugin_genshin::GAMES,
+        events_in_games: false,
         references: &[],
     },
     // 同传（ADR 021 / 038 / 071，第 4 步 6a 从老插件表搬上来）：听某几个程序的声音、玩家的麦克风（每句发“听到一句”的事件）；
@@ -478,6 +489,7 @@ pub const BUILTINS: &[Builtin] = &[
         old_pages: kotone_plugin_interpreter::OLD_PAGES,
         needs: &[],
         games: &[],
+        events_in_games: false,
         references: &[],
     },
 ];
@@ -683,6 +695,14 @@ pub fn legacy_secret(key: &str) -> Option<&'static str> {
             .find(|(name, _)| kotone_plugin::host::secret_entry(plugin, name) == key)
             .map(|(_, old)| *old)
     })
+}
+
+/// 走插件桥的内置插件登记的事件在事件目录里挂在哪些游戏上（[`Builtin::events_in_games`] 开着的给 [`Builtin::games`]，别的
+/// 照宿主给的不动：空）。
+pub fn event_games(plugin: &str) -> &'static [&'static str] {
+    find(plugin)
+        .filter(|b| b.events_in_games)
+        .map_or(&[], |b| b.games)
 }
 
 /// 这个插件是不是走插件桥的内置插件；是的话给它那一行。

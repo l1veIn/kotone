@@ -1399,3 +1399,28 @@ pub(crate) fn value_fits(field: &FieldSpec, value: &Value) -> Result<(), String>
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::valid_window;
+
+    /// 窗口写成程序名（第 4 步 8d-3 从 kotone-core 搬过来：那边旧的 `[[send_to_game]]` 和它的测试删了，规矩只剩这一份）。
+    #[test]
+    fn windows_are_written_as_exe_names() {
+        assert!(valid_window("LeagueClientUx.exe"));
+        assert!(valid_window("League of Legends.exe"));
+        for bad in [
+            "",
+            ".exe",
+            "LeagueClientUx",
+            r"C:\Riot\LeagueClientUx.exe",
+            "a/b.exe",
+            "*.exe",
+            " LeagueClientUx.exe",
+        ] {
+            assert!(!valid_window(bad), "{bad}");
+        }
+        assert!(valid_window(&format!("{}.exe", "a".repeat(60))));
+        assert!(!valid_window(&format!("{}.exe", "a".repeat(61))));
+    }
+}

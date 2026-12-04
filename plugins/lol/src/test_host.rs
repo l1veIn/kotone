@@ -8,13 +8,12 @@ use std::time::Duration;
 
 use crate::host::{BoxFuture, Host};
 use serde_json::{json, Map, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::client::Lcu;
 
 pub(crate) struct RecordingHost {
     /// 关着的数据开关（清单 `[[sources]]` 的 id，例如 `stats`）。
-    off: HashSet<String>,
+    off: Mutex<HashSet<String>>,
     pub(crate) events: Mutex<Vec<(String, Map<String, Value>)>>,
     /// 先后：`event:<kind>`。
     pub(crate) order: Mutex<Vec<String>>,
@@ -25,6 +24,10 @@ pub(crate) struct RecordingHost {
     /// 假的客户端进程：设了时问 `LeagueClientUx.exe` 回这个 pid（走整轮 `tick` 的测试用；命令行不给，连的客户端由测试直接放进
     /// 插件的状态里，不会连到真客户端）。
     pub(crate) client_pid: Mutex<Option<u32>>,
+    /// 写过的状态表（什么时候、整份；第 4 步 8d-3）。
+    pub(crate) states: Mutex<Vec<(std::time::Instant, Value)>>,
+    /// 报过的数据源状态（数据开关、可不可用、原因；每次都记，不去重：去重是插件桥那一份做的）。
+    pub(crate) sources: Mutex<Vec<(String, bool, Option<String>)>>,
 }
 
 /// 测试宿主的目录编号（同一个测试进程里各不相同）。
@@ -34,7 +37,7 @@ impl RecordingHost {
     pub(crate) fn new(off: &[&str]) -> Arc<Self> {
         let n = NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Arc::new(Self {
-            off: off.iter().map(|s| s.to_string()).collect(),
+            off: Mutex::new(off.iter().map(|s| s.to_string()).collect()),
             dir: std::env::temp_dir().join(format!(
                 "kotone-lol-recording-host-{}-{n}",
                 std::process::id()
@@ -43,18 +46,22 @@ impl RecordingHost {
             events: Mutex::default(),
             order: Mutex::default(),
             client_pid: Mutex::default(),
+            states: Mutex::default(),
+            sources: Mutex::default(),
         })
     }
 
     /// 和 `other` 同一个插件目录的新宿主（重启 Kotone 以后：存下的卡片还在）。
     pub(crate) fn sharing(other: &RecordingHost, off: &[&str]) -> Arc<Self> {
         Arc::new(Self {
-            off: off.iter().map(|s| s.to_string()).collect(),
+            off: Mutex::new(off.iter().map(|s| s.to_string()).collect()),
             dir: other.dir.clone(),
             owns_dir: false,
             events: Mutex::default(),
             order: Mutex::default(),
             client_pid: Mutex::default(),
+            states: Mutex::default(),
+            sources: Mutex::default(),
         })
     }
 
@@ -65,6 +72,26 @@ impl RecordingHost {
     pub(crate) fn order(&self) -> Vec<String> {
         self.order.lock().unwrap().clone()
     }
+
+    /// 关掉一个数据开关（测试中途关）。
+    pub(crate) fn turn_off(&self, source: &str) {
+        self.off.lock().unwrap().insert(source.to_string());
+    }
+
+    pub(crate) fn states(&self) -> Vec<(std::time::Instant, Value)> {
+        self.states.lock().unwrap().clone()
+    }
+
+    /// 报过的“读客户端数据”不可用的原因（按先后）。
+    pub(crate) fn client_unavailable(&self) -> Vec<String> {
+        self.sources
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(source, ok, _)| source == crate::SOURCE_CLIENT && !ok)
+            .map(|(_, _, reason)| reason.clone().unwrap_or_default())
+            .collect()
+    }
 }
 
 impl Host for RecordingHost {
@@ -72,7 +99,7 @@ impl Host for RecordingHost {
         true
     }
     fn source_enabled(&self, source: &str) -> bool {
-        !self.off.contains(source)
+        !self.off.lock().unwrap().contains(source)
     }
     fn settings(&self) -> Value {
         json!({})
@@ -91,6 +118,19 @@ impl Host for RecordingHost {
     }
     fn process_command_line(&self, _pid: u32) -> Option<String> {
         None
+    }
+    fn source_status(&self, source: &str, available: bool, reason: Option<&str>) {
+        self.sources.lock().unwrap().push((
+            source.to_string(),
+            available,
+            reason.map(str::to_string),
+        ));
+    }
+    fn state_put(&self, value: Value) {
+        self.states
+            .lock()
+            .unwrap()
+            .push((std::time::Instant::now(), value));
     }
     fn game_event(
         &self,
@@ -113,41 +153,10 @@ impl Drop for RecordingHost {
     }
 }
 
-/// 本机客户端：`routes` 是路径（带查询串）→ 回的 JSON。
+/// 本机客户端：`routes` 是路径（带查询串）→ 回的 JSON（8d-3 起用 [`crate::testing::serve`]，那边按路径现算）。
 pub(crate) async fn serve(routes: HashMap<String, Value>) -> Lcu {
-    let routes = Arc::new(routes);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
-            let routes = routes.clone();
-            tokio::spawn(async move {
-                let mut buf = Vec::new();
-                let mut chunk = [0u8; 4096];
-                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                    match socket.read(&mut chunk).await {
-                        Ok(0) | Err(_) => return,
-                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
-                    }
-                }
-                let head = String::from_utf8_lossy(&buf).to_string();
-                let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
-                let (code, value) = match routes.get(&path) {
-                    Some(v) => (200, v.clone()),
-                    None => (404, json!({"message": "not found"})),
-                };
-                let data = value.to_string();
-                let head = format!(
-                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    data.len()
-                );
-                let _ = socket.write_all(head.as_bytes()).await;
-                let _ = socket.write_all(data.as_bytes()).await;
-                let _ = socket.shutdown().await;
-            });
-        }
-    });
-    Lcu::with_base(&format!("http://127.0.0.1:{port}"), "tok")
+    let base = crate::testing::serve(Arc::new(move |path: &str| routes.get(path).cloned())).await;
+    Lcu::with_base(&base, "tok")
 }
 
 /// 等到 `done` 成立（最多 5 秒）。

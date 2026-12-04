@@ -16,8 +16,9 @@ max = 60
 tags = ["资源", "提醒", "语音"]
 ]]
 -- 规则（可以改）：args 是英雄联盟插件报的“峡谷资源快刷了”：哪种（objective）、几点刷（spawn_at，游戏时间，秒）、还有几秒
--- （seconds_left，最多 60）、这局的编号（game_id）、这局第几件（seq）。等到还剩 lead_seconds 秒时说：等完用 lol.match 看一眼
--- 还是不是这一局、现在几点（暂停过的照现在的游戏时间再等），这局结束了就不说；一行字和她说的话在下面照这些拼，想换说法就改这里。
+-- （seconds_left，最多 60）、这局的编号（game_id）、这局第几件（seq）。等到还剩 lead_seconds 秒时说：等完看一眼插件的状态表
+-- （state("lol")，插件每秒写一份：phase、game_id、game_time）还是不是这一局、现在几点（暂停过的照现在的游戏时间再等），这局
+-- 结束了就不说；一行字和她说的话在下面照这些拼，想换说法就改这里。
 local NAMES = { dragon = "小龙", elder = "远古龙", grubs = "虚空巢虫", herald = "峡谷先锋", baron = "大龙" }
 local name = NAMES[args.objective]
 if name == nil then
@@ -34,11 +35,11 @@ while left > lead do
   end
   looks = looks + 1
   wait((left - lead) * 1000)
-  local now = tool("lol.match")
-  if now == nil or now.status ~= "ok" or now.gameId ~= args.game_id then
+  local now = state("lol")
+  if now == nil or now.phase ~= "in_match" or now.game_id ~= args.game_id then
     return
   end
-  left = spawn - (now.gameTime or 0)
+  left = spawn - (now.game_time or 0)
   if left <= 0 then
     return
   end

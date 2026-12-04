@@ -198,7 +198,7 @@ impl Lcu {
     }
 
     /// 测试用：连本机的假客户端（http，不是 https）。
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn with_base(base: &str, token: &str) -> Self {
         let credentials = base64::engine::general_purpose::STANDARD.encode(format!("riot:{token}"));
         Self {

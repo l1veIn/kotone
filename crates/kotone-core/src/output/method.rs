@@ -3,7 +3,7 @@
 //!
 //! | 入口 | 方法 |
 //! |---|---|
-//! | `game_chat.send` | 插件经桥登记的按键数据（清单 `keys`，或者写在插件状态表里、按游戏给的 `keys_in_state`：游戏库给每个游戏和“没对上游戏时”的那一份，ADR 069 第 2 期）、插件的工具；英雄联盟插件的客户端接口（选人阶段，清单 `[[send_to_game]]`） |
+//! | `game_chat.send` | 插件经桥登记的按键数据（清单 `keys`，或者写在插件状态表里、按游戏给的 `keys_in_state`：游戏库给每个游戏和“没对上游戏时”的那一份，ADR 069 第 2 期）、插件的工具（英雄联盟插件选人阶段经客户端的聊天接口发的，是清单 `[[methods]]` 里登记了窗口的那种，第 4 步 8c） |
 //! | `game_chat.read` | `screen`：截前台、游戏数据里有聊天区就只识别那块（以前的 `companion.read_chat`） |
 //! | `game_voice.say` | 插件经桥登记的工具（清单 `[[methods]]`）：内置的游戏语音插件的 `game-voice.say`，第三方插件也能登记 |
 //!
@@ -215,13 +215,6 @@ impl Method {
             source: Source::GameLibrary,
             ..Self::plugin_keys(plugin, name, keys)
         }
-    }
-
-    /// 发到游戏聊天：插件清单 `[[send_to_game]]` 登记的游戏客户端的聊天接口（选人阶段；id 是 `插件/client`）。
-    pub fn chat_client(plugin: &str, game: &str) -> Self {
-        Self::plugin(GAME_CHAT_SEND, plugin, "client")
-            .for_games(&[game])
-            .in_scene(Scene::ChampSelect)
     }
 
     pub fn for_games(mut self, games: &[&str]) -> Self {
@@ -512,7 +505,14 @@ mod tests {
             Method::library_keys("game-library", "chat:dota2", keys("Enter")).for_games(&["dota2"]),
         )
         .unwrap();
-        t.register(Method::chat_client("lol", "lol")).unwrap();
+        // 英雄联盟插件选人阶段经客户端发的（清单 `[[methods]] lol.chat_client`；第 4 步 8d-3 以前这里是老插件表
+        // `[[send_to_game]]` 的 `lol/client`，同一件事）
+        t.register(
+            Method::plugin(GAME_CHAT_SEND, "lol", "chat_client")
+                .for_games(&["lol"])
+                .in_scene(Scene::ChampSelect),
+        )
+        .unwrap();
         t.register(Method::plugin_tool(
             GAME_VOICE_SAY,
             "game-voice",
@@ -547,7 +547,7 @@ mod tests {
         // 选人阶段的英雄联盟：插件的客户端接口在前，游戏库的默认按键垫底（玩家自己的语音输入在插件关着时照旧按键）
         assert_eq!(
             ids(t.candidates(GAME_CHAT_SEND, Some("lol"), Some(Scene::ChampSelect), any)),
-            ["lol/client", DEFAULT]
+            ["lol/chat_client", DEFAULT]
         );
         // 对局中：没有插件的方法；游戏库里这个游戏自己的一份先于“哪个都行”的默认
         assert_eq!(
@@ -641,7 +641,7 @@ mod tests {
         };
         assert_eq!(
             pick(&choices, "lol", Scene::ChampSelect).as_deref(),
-            Some("lol/client")
+            Some("lol/chat_client")
         );
         assert_eq!(
             pick(&choices, "dota2", Scene::InGame).as_deref(),
@@ -658,7 +658,7 @@ mod tests {
         );
         assert_eq!(
             pick(&choices, "lol", Scene::ChampSelect).as_deref(),
-            Some("lol/client")
+            Some("lol/chat_client")
         );
         // 选的在这里用不了（给英雄联盟选了别的游戏的方法 / 没有的方法）：照先后
         choices
@@ -667,7 +667,7 @@ mod tests {
             .insert(GAME_CHAT_SEND.into(), DOTA.into());
         assert_eq!(
             pick(&choices, "lol", Scene::ChampSelect).as_deref(),
-            Some("lol/client")
+            Some("lol/chat_client")
         );
         // 没有能用的：None
         assert!(t

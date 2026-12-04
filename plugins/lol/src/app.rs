@@ -7,7 +7,7 @@
 //! - 做成 App 的页面（0.2 清单的 `[[pages]]` / `[[cards]]`，`ui://lol/…`；旧插件表时的地址列在 [`APP_PAGES`]，外壳照
 //!   [`crate::OLD_PAGES`] 改过来）：这局、战绩、单局详情、英雄、强度榜，每一页都能单独打开（聊天卡片、
 //!   推送的卡片、`ui.open`、外部宿主的 `resources/read`），打开以后在 App 里自己导航；还有几张只在推送里出现的卡片
-//!   （ADR 043 D7）：选英雄（原来的选英雄覆盖层）、问要不要下载本地文字识别模型、进房间时的今天的状态（B 轮）、海斗三选一、你阵亡时对面的装备（B 轮）。设置页是宿主的 Svelte 页面，不是 App。宿主的 `ui/index.ts`（`app: true`）和浏览器预览的模拟（`pluginsMock.ts`）要和这里一致，
+//!   （ADR 043 D7）：选英雄（原来的选英雄覆盖层）、问要不要下载本地文字识别模型、进房间时的今天的状态（B 轮）、海斗三选一、你阵亡时对面的装备（B 轮）。插件的设置是宿主照清单画的（不是 App）；以前设置里外壳手画的“操作客户端”一节 8d-3 起是 App 的一页（`ui://lol/control`）。宿主的 `ui/index.ts`（`app: true`）和浏览器预览的模拟（`pluginsMock.ts`）要和这里一致，
 //!   桌面端的测试 `plugins::host::apps::tests::app_pages_agree_with_the_frontend` 管着。
 //! - 每一页要的数据开关照清单 `pages` 的 `needs`（这局、战绩、单局详情要“读客户端数据”，英雄、强度榜要
 //!   “用网上的统计”），宿主读资源前查（`plugins/host/apps.rs` 的 `read`）。
@@ -74,6 +74,8 @@ pub fn bundle_page(uri: &str) -> Option<&'static str> {
         "today",
         "augment-pick",
         "enemy-build",
+        // 操作客户端（第 4 步 8d-3：以前外壳在设置里手画的一节）
+        "control",
     ];
     let rest = uri.strip_prefix("ui://lol/")?;
     let name = match rest.strip_prefix("cards/") {
@@ -140,10 +142,11 @@ mod tests {
             let (a, b) = (old.rsplit('/').next(), new.rsplit('/').next());
             assert_eq!(a, b, "{old} → {new}");
         }
+        // 不要数据开关的：首页、操作客户端（8d-3：“操作客户端”关着时也打得开，写着关着、给“去设置”，照 CS2 首页）
         for page in &m.pages {
             assert_eq!(
                 page.needs.is_empty(),
-                page.uri == "ui://lol/home",
+                ["ui://lol/home", "ui://lol/control"].contains(&page.uri.as_str()),
                 "{}",
                 page.uri
             );

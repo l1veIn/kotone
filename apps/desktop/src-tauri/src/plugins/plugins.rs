@@ -1804,6 +1804,7 @@ visible_to = ["page"]
             old_pages: &[],
             needs: &[],
             games: &[],
+            events_in_games: false,
             references: &[],
         }];
         let audiences = Audiences::of(&builtins);

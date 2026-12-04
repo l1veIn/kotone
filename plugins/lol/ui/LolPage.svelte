@@ -4,7 +4,7 @@
   // 手动打开插件从召唤师主页开始。数据开关影响各页的数据，插件总开关关闭时显示插件的开关和数据开关。
   // 第 4 步 8d-2b 起英雄联盟走插件桥：页面是 0.2 清单里的（`ui://lol/home`、`ui://lol/match`，宿主按 iframe 绑定这个插件）。还不交给
   // 宿主通用的插件页（BridgePluginPage：清单里六个页面会多出一排切换，和 App 自己的顶栏重复），8d-3 收；悬浮窗里点开局战绩打开
-  // 「这局」时新旧地址都认。
+  // 「这局」时新旧地址都认。8d-3：设置里那一行、她 `ui.open` 打开操作客户端（`ui://lol/control`，插件自己的 App 页）时从那一页开始。
   import McpAppFrame from "$lib/components/plugins/McpAppFrame.svelte";
   import SettingsPage from "$lib/components/settings/SettingsPage.svelte";
   import SettingsSection from "$lib/components/settings/SettingsSection.svelte";
@@ -14,7 +14,7 @@
   import { settingsUri, type PluginPageProps } from "$lib/pluginUi";
   import { settingsStore } from "$lib/stores/ui";
   import { m } from "$lib/paraglide/messages.js";
-  import { BRIDGE_HOME, BRIDGE_MATCH, isMatchPage } from "./types";
+  import { BRIDGE_CONTROL, BRIDGE_HOME, BRIDGE_MATCH, isMatchPage } from "./types";
 
   let { plugin, open, openSettings }: PluginPageProps = $props();
   const start = $derived.by(() => {
@@ -22,6 +22,8 @@
     if (typeof open?.params.uri === "string" && isMatchPage(open.params.uri)) {
       return sourceEnabled($settingsStore, plugin.manifest, "client") ? BRIDGE_MATCH : null;
     }
+    // 不要数据开关：“操作客户端”关着时那一页自己写关着、给“去设置”
+    if (open?.params.uri === BRIDGE_CONTROL) return BRIDGE_CONTROL;
     return BRIDGE_HOME;
   });
 

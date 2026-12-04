@@ -54,6 +54,8 @@ mod identity_tests;
 mod profile_background;
 /// 一键喊话（ADR 041 第 3 期，`lol.shout`；第 4 步 8b-3 起自带的自动化用只读的 `lol.shout_text`）。
 mod shout;
+/// 状态表（ADR 075，第 4 步 8d-3）：每秒 `state.put` 一份 `lol`。
+mod state_table;
 
 /// 自带的一键喊话自动化给 `lol.shout_text` 的参数认不认（`lib.rs` 的测试用）。
 #[cfg(test)]
@@ -61,10 +63,20 @@ pub(crate) fn shout_args_ok(args: &Value) -> bool {
     shout::Shout::parse(args).is_ok()
 }
 
-/// 测试用（插件桥那一份的测试，第 4 步 8d-2a）：当作已经连上了这个客户端（进程号 `pid`，假的本机客户端 `lcu`）。
-#[cfg(test)]
+/// 测试用（插件桥那一份的测试，第 4 步 8d-2a；8d-3 起 [`crate::testing`] 也用）：当作已经连上了这个客户端（进程号 `pid`，假的
+/// 本机客户端 `lcu`）。
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn connect_for_test(plugin: &LolPlugin, pid: u32, lcu: Lcu) {
-    plugin.state().client = Some(Client { pid, lcu, me: None });
+    // 和连上客户端时（`ensure_client`）一样：从头记，这次连接还没读到阶段
+    let mut s = plugin.state();
+    *s = State::default();
+    s.client = Some(Client { pid, lcu, me: None });
+}
+
+/// 测试用（插件桥那一份的测试，第 4 步 8d-3 审查）：连着几轮读不到阶段了。
+#[cfg(test)]
+pub(crate) fn phase_failures(plugin: &LolPlugin) -> u8 {
+    plugin.state().phase_failures
 }
 
 /// 结算后多久还没拿到这局的结果就不再等（和自动卡片“这局总结”一样，调研 G29）。
@@ -72,6 +84,9 @@ const RESULT_WAIT_MS: i64 = 60_000;
 
 /// 客户端开着时多久看一次阶段；没开时多久看一次进程。
 const POLL: Duration = Duration::from_secs(2);
+/// 连着几轮读不到阶段才报“读客户端数据”不可用（第 4 步 8d-3 审查：一次闪断就报，宿主清空状态表、`on.when` 全部复位，重连以后同一个
+/// 条件会再提醒一遍）。客户端进程没了照旧马上报。
+const PHASE_FAILURES: u8 = 2;
 const IDLE_POLL: Duration = Duration::from_secs(5);
 /// 每人看几局（她的字、战绩卡片、这局页面都是“近 20 局”；向客户端要的是同一段最近 50 局，见 [`paths::matches`]）。
 const HISTORY_GAMES: usize = 20;
@@ -142,6 +157,8 @@ pub(crate) struct State {
     loading_data: bool,
     current: Option<Match>,
     tracker: SpellTracker,
+    /// 连着几轮读不到阶段了（读到一次就从 0 记；到 [`PHASE_FAILURES`] 报不可用）。
+    phase_failures: u8,
     /// 上一轮的通用阶段（[`events::generic_phase`]）：进加载界面报 `lol.loading` 只报一次。
     generic: &'static str,
     /// 局内接口里已经报过的最大 `EventID`（第一次连上时取当时最新的，之前的不补）。
@@ -204,9 +221,12 @@ impl LolPlugin {
         self.state.lock().unwrap()
     }
 
-    /// 启动时：开始盯客户端（不阻塞启动）。海克斯三选一自己一个循环（卡片在屏幕上时每秒看一次画面，ADR 043 D7）。
+    /// 启动时：开始盯客户端（不阻塞启动）。海克斯三选一自己一个循环（卡片在屏幕上时每秒看一次画面，ADR 043 D7），状态表也是
+    /// （每秒一份，[`state_table`]）。
     pub(crate) fn watch(self: Arc<Self>, host: Arc<dyn Host>) {
         self.clone().watch_augment_picks(host.clone());
+        // 状态表自己一个 1 秒的循环（ADR 075）；下面盯客户端、判断事件的照旧 2 秒一轮
+        self.clone().watch_state(host.clone());
         let task_host = host.clone();
         host.spawn(Box::pin(async move {
             // 插件桥断了（插件被关掉）就停
@@ -259,28 +279,31 @@ impl LolPlugin {
             self.reset_all(host.as_ref());
             return false;
         }
-        // 读不到客户端时报“读客户端数据”不可用、带原因，读到了报回可用（插件桥那一份报给宿主，变了才报；ADR 068）
-        let unavailable = |reason: &str| host.source_status(SOURCE_CLIENT, false, Some(reason));
+        // 读不到客户端时报“读客户端数据”不可用、带原因（[`Self::client_unavailable`]），读到了报回可用（插件桥那一份报给宿主，
+        // 变了才报；ADR 068）
         let Some(pid) = client_pid(host.as_ref()) else {
-            unavailable(CLIENT_NOT_RUNNING);
+            // 整个清掉（连着的客户端也放掉）以后再报
             self.reset_all(host.as_ref());
+            self.client_unavailable(host.as_ref(), CLIENT_NOT_RUNNING);
             return false;
         };
         let Some(lcu) = self.ensure_client(host.as_ref(), pid) else {
-            unavailable(CLIENT_NO_AUTH);
+            self.client_unavailable(host.as_ref(), CLIENT_NO_AUTH);
             return false;
         };
         let phase = match lcu.get(paths::PHASE).await {
-            Ok(Value::String(phase)) => phase,
-            Ok(_) => String::new(),
-            Err(error) => {
-                // 客户端重启了（端口变了）：下一轮重新读命令行
-                log::log(&format!("lol: 读对局阶段失败：{error}"));
-                unavailable(&format!("{CLIENT_NO_REPLY}（{error}）"));
-                self.state().client = None;
-                return true;
+            Ok(phase) => {
+                self.state().phase_failures = 0;
+                phase.as_str().unwrap_or_default().to_string()
             }
+            Err(error) => match self.phase_unreadable(host.as_ref(), &error).await {
+                // 对局中、局内接口还通：照上一轮的阶段接着走（局内的事照报）
+                Some(previous) => previous,
+                None => return true,
+            },
         };
+        // 先报可用、再记下阶段：状态表只在这次连接读到过阶段以后写（[`state_table`]），所以写过一份以后宿主那边一定是“可用”，
+        // 之后的“不可用”不会被“变了才报”吞掉
         host.source_status(SOURCE_CLIENT, true, None);
         let previous = std::mem::replace(&mut self.state().phase, phase.clone());
         // 上一轮一下子太多、排着没发的局内事件先发（`crate::pacer`）
@@ -299,7 +322,7 @@ impl LolPlugin {
             if let Ok(session) = lcu.get(paths::SESSION).await {
                 self.on_session(&lcu, &session).await;
             }
-            live = poll_live().await;
+            live = self.poll_live().await;
             if let Some((raw, game)) = &live {
                 // 局内接口的 isBot：客户端没标的电脑在这里补上（ADR 043 D9）
                 self.mark_live_bots(game);
@@ -320,6 +343,35 @@ impl LolPlugin {
         self.update_pushes(host, &lcu, &phase, live.as_ref().map(|(_, game)| game))
             .await;
         true
+    }
+
+    /// 报“读客户端数据”不可用：先放掉连着的客户端、记下状态表空了，再报（拿着状态的锁做完这几样）。宿主收到“不可用”清空状态表；
+    /// 状态表那个循环（[`state_table`]）只在连着客户端时写、写时也拿着这把锁，所以它的最后一份一定排在“不可用”前面，不会在清空
+    /// 以后又写回旧的（第 4 步 8d-3）。
+    fn client_unavailable(&self, host: &dyn Host, reason: &str) {
+        let mut s = self.state();
+        s.client = None;
+        self.table_written
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        host.source_status(SOURCE_CLIENT, false, Some(reason));
+    }
+
+    /// 这一轮读不到阶段：连着 [`PHASE_FAILURES`] 轮才报不可用（放掉客户端，下一轮重新读命令行：客户端可能重启了、端口变了）；
+    /// 对局中局内接口还通的不报，回上一轮的阶段接着走。别的回 None（这一轮到此为止）。
+    async fn phase_unreadable(&self, host: &dyn Host, error: &LolError) -> Option<String> {
+        log::log(&format!("lol: 读对局阶段失败：{error}"));
+        let (failures, previous) = {
+            let mut s = self.state();
+            s.phase_failures = s.phase_failures.saturating_add(1);
+            (s.phase_failures, s.phase.clone())
+        };
+        if in_game_phase(&previous) && self.poll_live().await.is_some() {
+            return Some(previous);
+        }
+        if failures >= PHASE_FAILURES {
+            self.client_unavailable(host, &format!("{CLIENT_NO_REPLY}（{error}）"));
+        }
+        None
     }
 
     /// 现在的通用阶段（`InProgress` 要局内接口有游戏时间才算“对局中”，之前是“加载”）：进加载界面报一次 `lol.loading`。
@@ -700,11 +752,21 @@ fn client_pid(host: &dyn Host) -> Option<u32> {
         .copied()
 }
 
-/// 局内接口这一轮的数据（连不上、还在加载时 None）。
-async fn poll_live() -> Option<(Value, LiveGame)> {
-    let raw = live_client().ok()?.all_game_data().await.ok()?;
-    let game = live::parse_all_game_data(&raw)?;
-    Some((raw, game))
+impl LolPlugin {
+    /// 局内接口（测试换成的假接口，或者照常的那一个）。
+    fn live_api(&self) -> Result<&Live, String> {
+        match &self.live {
+            Some(live) => Ok(live),
+            None => live_client(),
+        }
+    }
+
+    /// 局内接口这一轮的数据（连不上、还在加载时 None）。
+    async fn poll_live(&self) -> Option<(Value, LiveGame)> {
+        let raw = self.live_api().ok()?.all_game_data().await.ok()?;
+        let game = live::parse_all_game_data(&raw)?;
+        Some((raw, game))
+    }
 }
 
 async fn prefetch(state: Arc<Mutex<State>>, lcu: Lcu, game_id: i64, puuids: Vec<String>) {
@@ -847,7 +909,7 @@ impl LolPlugin {
 
     /// 局内数据；不在对局里时 Err(给模型的结果)。
     async fn live_game(&self, host: &dyn Host) -> Result<LiveGame, Value> {
-        let live = live_client().map_err(|e| status("error", e))?;
+        let live = self.live_api().map_err(|e| status("error", e))?;
         match live.all_game_data().await {
             Ok(v) => live::parse_all_game_data(&v).ok_or_else(loading),
             Err(LolError::Unavailable) => Err(self.not_in_game(host)),
@@ -1624,5 +1686,91 @@ mod tests {
         host: &'a dyn Host,
     ) -> crate::host::BoxFuture<'a, Result<Asset, AssetError>> {
         Box::pin(plugin.fetch_asset(host, "lol-game-data/assets/v1/champion-icons/1.png"))
+    }
+
+    /// 第 4 步 8d-3 审查 5：连着 2 轮读不到阶段才报“读客户端数据”不可用（一次闪断不报：宿主不清空状态表、`on.when` 不复位），中间
+    /// 读到一次就从头记；对局中局内接口还通的，读不到阶段也不报、照上一轮的阶段走（局内接口也不通了才报）；客户端进程没了马上报。
+    /// 本机的假客户端和假局内接口，一轮一轮走整轮 `tick`（不靠真时间）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_client_is_unavailable_after_two_failed_reads_but_not_while_the_game_answers() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use crate::test_host::RecordingHost;
+
+        let phase = Arc::new(Mutex::new("Lobby"));
+        let fail = Arc::new(AtomicBool::new(false));
+        let (now, failing) = (phase.clone(), fail.clone());
+        let client = crate::testing::serve(Arc::new(move |path: &str| {
+            (path == paths::PHASE && !failing.load(Ordering::SeqCst))
+                .then(|| json!(*now.lock().unwrap()))
+        }))
+        .await;
+        let live_up = Arc::new(AtomicBool::new(false));
+        let up = live_up.clone();
+        let live = crate::testing::serve(Arc::new(move |path: &str| {
+            (path == "/liveclientdata/allgamedata" && up.load(Ordering::SeqCst))
+                .then(crate::client::live::tests::sample_json)
+        }))
+        .await;
+        let plugin = LolPlugin::with_live(Live::with_base(&live).unwrap());
+        let host = RecordingHost::new(&[crate::SOURCE_STATS]);
+        *host.client_pid.lock().unwrap() = Some(7);
+        let dyn_host: Arc<dyn Host> = host.clone();
+        let connect = || connect_for_test(&plugin, 7, Lcu::with_base(&client, "tok"));
+        let connected = || plugin.state().client.is_some();
+
+        // 读得到：可用；读不到一次：不报，客户端还连着；连着第二次：报不可用（带原因），放掉客户端
+        connect();
+        assert!(plugin.tick(&dyn_host).await);
+        fail.store(true, Ordering::SeqCst);
+        assert!(plugin.tick(&dyn_host).await);
+        assert!(host.client_unavailable().is_empty(), "一次闪断不报");
+        assert!(connected());
+        assert_eq!(plugin.state().phase, "Lobby", "照上一轮的阶段");
+        assert!(plugin.tick(&dyn_host).await);
+        let reasons = host.client_unavailable();
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(reasons[0].starts_with(CLIENT_NO_REPLY), "{reasons:?}");
+        assert!(!connected());
+
+        // 读不到、读到、读不到：中间读到一次就从头记，不报
+        connect();
+        fail.store(false, Ordering::SeqCst);
+        for failing in [false, true, false, true] {
+            fail.store(failing, Ordering::SeqCst);
+            assert!(plugin.tick(&dyn_host).await);
+        }
+        assert_eq!(host.client_unavailable().len(), 1, "闪断不连着不报");
+        assert!(connected());
+
+        // 对局中、局内接口还通：读不到阶段几轮都不报，照上一轮的阶段（对局中）走；局内接口也不通了才报
+        connect();
+        fail.store(false, Ordering::SeqCst);
+        *phase.lock().unwrap() = "InProgress";
+        live_up.store(true, Ordering::SeqCst);
+        assert!(plugin.tick(&dyn_host).await);
+        fail.store(true, Ordering::SeqCst);
+        for _ in 0..3 {
+            assert!(plugin.tick(&dyn_host).await);
+        }
+        assert_eq!(host.client_unavailable().len(), 1, "局内接口还通");
+        assert!(connected());
+        assert_eq!(plugin.state().phase, "InProgress");
+        live_up.store(false, Ordering::SeqCst);
+        assert!(plugin.tick(&dyn_host).await);
+        assert_eq!(host.client_unavailable().len(), 2);
+        assert!(!connected());
+
+        // 客户端进程没了：马上报（不等第二轮）
+        connect();
+        fail.store(false, Ordering::SeqCst);
+        assert!(plugin.tick(&dyn_host).await);
+        *host.client_pid.lock().unwrap() = None;
+        assert!(!plugin.tick(&dyn_host).await);
+        assert_eq!(
+            host.client_unavailable().last().map(String::as_str),
+            Some(CLIENT_NOT_RUNNING)
+        );
+        assert_eq!(host.client_unavailable().len(), 3);
     }
 }

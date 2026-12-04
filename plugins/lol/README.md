@@ -39,7 +39,7 @@
 
 ## 发到游戏（`src/chat.rs`）
 
-清单 `[[send_to_game]]` 登记 `LeagueClientUx.exe`：前台（语音输入：开始收音的那个窗口）是英雄联盟客户端时，本体的“发到游戏”入口把整理好的几行交给这个插件，不拿输入锁、不等修饰键、不切窗口。对局里（`League of Legends.exe` 在前台）不归这里，本体照游戏配置按键（英雄联盟的 Enter / Shift+Enter、行间 65 毫秒）。
+清单 `[[methods]] lol.chat_client` 登记窗口 `LeagueClientUx.exe`（第 4 步 8c 的窗口方法；以前是旧插件表的 `[[send_to_game]]`，8d-3 删了）：前台（语音输入：开始收音的那个窗口）是英雄联盟客户端时，本体的“发到游戏”入口经插件桥回调 `lol.chat_send`，把整理好的几行交给这个插件（宿主照入口回调的规矩拿输入锁、有硬上限），不按键、不等修饰键、不切窗口。对局里（`League of Legends.exe` 在前台）不归这里，本体照游戏配置按键（英雄联盟的 Enter / Shift+Enter、行间 65 毫秒）。
 
 - **阶段**（发的时候现读 `/lol-gameflow/v1/gameflow-phase`）：`ChampSelect` → 选英雄的聊天；`Lobby` / `Matchmaking` / `ReadyCheck` → 房间的聊天；对局里、结算、客户端首页 → 不发，说清楚为什么（结算的聊天这一期不做）。
 - **会话**：`GET /lol-chat/v1/conversations`，选英雄认 `type == "championSelect"` 而且 id 里有 `lol-champ-select` 的，房间认 `type == "customGame"`；id 里有 `/`、`?`、`#` 的不拼进路径。每次发都现查，不缓存。

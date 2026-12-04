@@ -145,7 +145,7 @@ impl Rig {
         route: SendRoute,
         fail_on: Option<usize>,
     ) -> Self {
-        Self::build(active, fg, route, fail_on, Vec::new())
+        Self::build(active, fg, route, fail_on)
     }
 
     fn build(
@@ -153,7 +153,6 @@ impl Rig {
         fg: Option<ForegroundInfo>,
         route: SendRoute,
         fail_on: Option<usize>,
-        providers: Vec<Arc<dyn ChatProvider>>,
     ) -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
         let screen = Arc::new(Screen {
@@ -188,8 +187,7 @@ impl Rig {
         .with_targets(games)
         .with_running(move || running.clone())
         .with_clock(clock.clone())
-        .with_note(|_, _| {})
-        .with_providers(providers);
+        .with_note(|_, _| {});
         Self {
             chat,
             clock,
@@ -890,333 +888,24 @@ fn two_speakers_at_the_same_time_never_interleave() {
     assert!(log == a_then_b || log == b_then_a, "交错了：{log:?}");
 }
 
-// ---------- 插件的发法（D3，第 2 期） ----------
+// ---------- 客户端的窗口 ----------
+//
+// 以前这里是老插件表 `[[send_to_game]]` 的发法（`ChatProvider`，D3 第 2 期）的测试：第 4 步 8d-3 那一套删了（英雄联盟 8d-2b 起
+// 经插件桥登记的窗口方法发，ADR 068），同样的规矩由下面“插件桥登记了窗口的选人阶段方法（第 4 步 8c）”那几条管：
+// - 客户端在前台交给插件、一个键不按、回执 `client`、走通用发法时没有 `plugin` → `a_registered_client_window_goes_to_the_plugin_method`；
+// - 看开始收音的窗口（窗口没了看前台）、游戏窗口和 Kotone 自己不归插件、只打进聊天框做不到 →
+//   `the_window_where_talking_started_decides_and_kotone_is_not_the_client`；
+// - 开关关着替玩家发言的不发、玩家照旧按键 → `a_switched_off_window_method_refuses_speakers_but_the_player_types`；
+// - 失败了不退回按键、发了一部分 / 一行没发照实说 → `a_window_method_failure_is_final_and_the_player_s_choice_still_counts`、
+//   `window_methods_get_the_deadline_and_report_partial_sends`、`window_method_failures_carry_the_old_client_codes`；
+// - 交给插件的频道已经算好、取消了不问插件 → `the_channel_handed_to_the_window_method_is_already_worked_out`、
+//   `cancelled_before_the_window_method_is_asked_sends_nothing`（照旧的两条改成窗口方法）；
+// - 玩家的选择 → `the_player_s_choice_picks_the_method_and_a_failure_is_not_retried_another_way`（改成窗口方法）。
+// “不拿输入锁、不等修饰键”那一条：不等修饰键（修饰键一直按着也照发、`waited_ms` 为 0）搬进
+// `a_registered_client_window_goes_to_the_plugin_method`（8d-3 审查）；不拿输入锁的那半没有对应的：窗口方法经插件桥回调，宿主照
+// ADR 065 的入口回调拿锁（`game_chat.send` 先拿输入锁、3 秒硬上限），规矩本来就变了（8c 定的），不补。
 
 const CLIENT: &str = "LeagueClientUx.exe";
-
-/// 假的“英雄联盟客户端”发法：登记客户端窗口，记下收到的每一次，按设好的结果回（不设 = 全发了）。
-struct FakeClient {
-    spec: SendToGameSpec,
-    off: Mutex<Option<String>>,
-    reply: Mutex<Option<Result<ChatSent, ChatStop>>>,
-    got: Mutex<Vec<ChatSend>>,
-}
-
-impl ChatProvider for FakeClient {
-    fn plugin(&self) -> &str {
-        "lol"
-    }
-    fn spec(&self) -> &SendToGameSpec {
-        &self.spec
-    }
-    fn off(&self) -> Option<String> {
-        self.off.lock().unwrap().clone()
-    }
-    fn send(&self, request: ChatSend) -> Result<ChatSent, ChatStop> {
-        let (lines, channel) = (request.lines.len(), request.channel.clone());
-        self.got.lock().unwrap().push(request);
-        self.reply.lock().unwrap().clone().unwrap_or(Ok(ChatSent {
-            channel,
-            channel_name: "选英雄的聊天".into(),
-            sent_lines: lines,
-            stopped: None,
-        }))
-    }
-}
-
-fn client_rig(fg: Option<ForegroundInfo>) -> (Rig, Arc<FakeClient>) {
-    let client = Arc::new(FakeClient {
-        spec: SendToGameSpec {
-            game: "lol".into(),
-            windows: vec![CLIENT.into()],
-            needs: vec!["client".into(), "chat".into()],
-        },
-        off: Mutex::new(None),
-        reply: Mutex::new(None),
-        got: Mutex::new(Vec::new()),
-    });
-    let rig = Rig::build(
-        Some("lol"),
-        fg,
-        SendRoute::Keys,
-        None,
-        vec![client.clone() as Arc<dyn ChatProvider>],
-    );
-    (rig, client)
-}
-
-fn asked(client: &FakeClient) -> usize {
-    client.got.lock().unwrap().len()
-}
-
-#[test]
-fn the_client_window_goes_to_the_plugin_and_no_key_is_pressed() {
-    let (rig, client) = client_rig(fg(CLIENT));
-    let out = rig
-        .chat
-        .send(ask("亚索 5/0/2\n劫 0/4/1", Caller::companion()))
-        .unwrap();
-    assert!(rig.events().is_empty(), "一个键都没按：{:?}", rig.events());
-    assert_eq!(out.route, SendRoute::Client);
-    assert_eq!(out.plugin.as_deref(), Some("lol"));
-    assert_eq!(
-        (out.game.as_str(), out.game_name.as_str()),
-        ("lol", "League of Legends")
-    );
-    assert_eq!(
-        (out.channel.as_str(), out.channel_name.as_str()),
-        ("team", "选英雄的聊天")
-    );
-    assert!(out.sent && out.sent_lines == 2 && out.stopped.is_none());
-    let got = client.got.lock().unwrap();
-    assert_eq!(got.len(), 1, "交给插件一次");
-    assert_eq!(got[0].lines, ["亚索 5/0/2", "劫 0/4/1"], "宿主整理好的行");
-    assert_eq!(
-        (got[0].game.as_str(), got[0].channel.as_str()),
-        ("lol", "team")
-    );
-    let json = out.to_json();
-    assert_eq!(json["route"], "client");
-    assert_eq!(json["plugin"], "lol");
-    assert_eq!(json["sentLines"], 2);
-    // 走通用发法时没有 plugin 字段（只加不改）
-    let (rig, _) = client_rig(fg(LOL));
-    assert!(rig
-        .chat
-        .send(ask("gg", Caller::companion()))
-        .unwrap()
-        .to_json()
-        .get("plugin")
-        .is_none());
-}
-
-#[test]
-fn the_plugin_takes_no_lock_waits_for_no_modifier_and_switches_no_window() {
-    let (rig, client) = client_rig(fg(LOL));
-    // 开始收音的窗口是客户端（现在前台已经是游戏）
-    rig.screen.windows.lock().unwrap().push(ForegroundInfo {
-        window: TargetWindow(42),
-        process: Some(CLIENT.into()),
-        own_process: false,
-    });
-    rig.screen.always_down.store(true, Ordering::SeqCst);
-    let lock = rig.chat.lock().clone();
-    let (held, release) = (
-        Arc::new(std::sync::Barrier::new(2)),
-        Arc::new(AtomicBool::new(false)),
-    );
-    let holder = {
-        let (held, release) = (held.clone(), release.clone());
-        std::thread::spawn(move || {
-            let _guard = lock
-                .acquire_for(InputHolder::new(
-                    Caller::companion(),
-                    InputUse::GameAct { actions: 1 },
-                ))
-                .unwrap();
-            held.wait();
-            while !release.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        })
-    };
-    held.wait();
-    let mut request = ask("我们打龙", Caller::Player);
-    request.restore = Some(RestoreFocus {
-        window: TargetWindow(42),
-        settle: Duration::from_millis(30),
-    });
-    let deadline = rig.clock.now() + Duration::from_millis(100);
-    request.deadline = Some(deadline);
-    let out = rig.chat.send(request);
-    release.store(true, Ordering::SeqCst);
-    holder.join().unwrap();
-    let out = out.unwrap();
-    assert_eq!(out.route, SendRoute::Client, "锁被占着、修饰键按着也照发");
-    assert!(
-        rig.events().is_empty(),
-        "没切窗口、没按键：{:?}",
-        rig.events()
-    );
-    assert!(rig.clock.slept().is_empty(), "没等修饰键、没等切窗口");
-    assert_eq!(out.waited_ms, 0);
-    assert_eq!(client.got.lock().unwrap()[0].deadline, deadline);
-}
-
-#[test]
-fn the_window_where_the_player_started_talking_decides() {
-    // 开始收音在游戏里、发的时候前台是客户端：照旧按键发回游戏（插件不管）
-    let (rig, client) = client_rig(fg(CLIENT));
-    rig.screen.windows.lock().unwrap().push(ForegroundInfo {
-        window: TargetWindow(42),
-        process: Some(LOL.into()),
-        own_process: false,
-    });
-    let mut request = ask("gg", Caller::Player);
-    request.restore = Some(RestoreFocus {
-        window: TargetWindow(42),
-        settle: Duration::ZERO,
-    });
-    let out = rig.chat.send(request).unwrap();
-    assert_eq!(out.route, SendRoute::Keys);
-    assert_eq!(rig.events(), ["restore:42", "Enter|gg|Enter"]);
-    assert_eq!(asked(&client), 0);
-    // 开始收音的窗口没了：看现在的前台
-    let (rig, client) = client_rig(fg(CLIENT));
-    let mut request = ask("gg", Caller::Player);
-    request.restore = Some(RestoreFocus {
-        window: TargetWindow(77),
-        settle: Duration::ZERO,
-    });
-    assert_eq!(rig.chat.send(request).unwrap().route, SendRoute::Client);
-    assert_eq!(asked(&client), 1);
-}
-
-#[test]
-fn the_game_window_and_kotone_itself_are_not_the_plugins() {
-    let (rig, client) = client_rig(fg(LOL));
-    let out = rig.chat.send(ask("一\n二", Caller::companion())).unwrap();
-    assert_eq!(out.route, SendRoute::Keys, "对局里照旧是通用发法");
-    assert_eq!(rig.events(), ["Enter|一|Enter", "Enter|二|Enter"]);
-    assert_eq!(asked(&client), 0);
-    let own = Some(ForegroundInfo {
-        window: TargetWindow(1),
-        process: Some(CLIENT.into()),
-        own_process: true,
-    });
-    let (rig, client) = client_rig(own);
-    let err = rig.chat.send(ask("gg", Caller::companion())).unwrap_err();
-    assert!(matches!(err, ChatFailure::OwnWindow), "{err:?}");
-    assert_eq!(asked(&client), 0);
-}
-
-#[test]
-fn a_switched_off_plugin_refuses_speaking_for_the_player_but_the_player_types() {
-    let (rig, client) = client_rig(fg(CLIENT));
-    *client.off.lock().unwrap() = Some("英雄联盟插件的「在客户端里发聊天」关着".into());
-    for speaker in [
-        Caller::companion(),
-        Caller::tool_service(),
-        Caller::automation("a-1", Author::Player),
-    ] {
-        let err = rig.chat.send(ask("gg", speaker)).unwrap_err();
-        assert!(matches!(err, ChatFailure::ProviderOff { .. }), "{err:?}");
-        assert_eq!(err.code(), "providerOff");
-        assert_eq!(
-            err.to_string(),
-            "前台是 LeagueClientUx.exe，英雄联盟插件的「在客户端里发聊天」关着，这次没替你发：打开它，或者切到游戏里再让我替你发言"
-        );
-    }
-    assert!(rig.events().is_empty(), "替玩家发言的不往客户端里按键");
-    assert_eq!(asked(&client), 0);
-    // 玩家自己的语音输入：前台是什么窗就往哪发（照旧按键）
-    let out = rig.chat.send(ask("gg", Caller::Player)).unwrap();
-    assert_eq!(out.route, SendRoute::Keys);
-    assert_eq!(rig.events(), ["Enter|gg|Enter"]);
-    assert_eq!(asked(&client), 0);
-}
-
-#[test]
-fn a_plugin_failure_is_final_and_never_falls_back_to_keys() {
-    let (rig, client) = client_rig(fg(CLIENT));
-    *client.reply.lock().unwrap() = Some(Err(ChatStop::new(
-        StopCode::ClientNoReply,
-        "客户端没在期限内回话：这句可能已经发出去了，先看一眼聊天，别再发一遍",
-    )));
-    let err = rig
-        .chat
-        .send(ask("gg", Caller::tool_service()))
-        .unwrap_err();
-    assert!(matches!(err, ChatFailure::Provider(_)), "{err:?}");
-    assert_eq!(err.code(), "clientNoReply");
-    assert!(err.to_string().contains("可能已经发出去了"), "{err}");
-    assert!(rig.events().is_empty(), "不退回按键");
-    assert_eq!(asked(&client), 1, "只问一次，不重试");
-
-    // 发了一部分：照实说
-    *client.reply.lock().unwrap() = Some(Ok(ChatSent {
-        channel: "team".into(),
-        channel_name: "选英雄的聊天".into(),
-        sent_lines: 1,
-        stopped: Some(ChatStop::new(
-            StopCode::ClientRejected,
-            "客户端没收下第二行",
-        )),
-    }));
-    let out = rig
-        .chat
-        .send(ask("一\n二", Caller::tool_service()))
-        .unwrap();
-    assert!(!out.sent);
-    assert_eq!(out.sent_lines, 1);
-    let json = out.to_json();
-    assert_eq!(json["sent"], false);
-    assert_eq!(json["stopped"]["code"], "clientRejected");
-    assert_eq!(
-        json["stopped"]["message"],
-        "后面 1 行没发：客户端没收下第二行"
-    );
-
-    // Ok 却一行都没发：当作没发
-    *client.reply.lock().unwrap() = Some(Ok(ChatSent {
-        channel: "team".into(),
-        channel_name: "选英雄的聊天".into(),
-        sent_lines: 0,
-        stopped: None,
-    }));
-    let err = rig
-        .chat
-        .send(ask("gg", Caller::tool_service()))
-        .unwrap_err();
-    assert_eq!(err.code(), "clientRejected");
-    assert!(rig.events().is_empty());
-}
-
-#[test]
-fn only_typing_into_the_chat_box_is_refused_where_the_plugin_sends() {
-    let (rig, client) = client_rig(fg(CLIENT));
-    let mut request = ask("先别发", Caller::companion());
-    request.send = false;
-    let err = rig.chat.send(request).unwrap_err();
-    assert!(matches!(err, ChatFailure::NoDraftHere), "{err:?}");
-    assert_eq!(err.code(), "noDraftHere");
-    assert!(!err.is_invalid_arguments(), "不是参数写错了，是这里做不到");
-    assert!(rig.events().is_empty());
-    assert_eq!(asked(&client), 0);
-}
-
-#[test]
-fn the_channel_handed_to_the_plugin_is_already_worked_out() {
-    let (rig, client) = client_rig(fg(CLIENT));
-    let send = |channel: Option<ChannelPick>| {
-        let mut request = ask("gg", Caller::Player);
-        request.channel = channel;
-        let out = rig.chat.send(request).unwrap();
-        let got = client.got.lock().unwrap().last().unwrap().channel.clone();
-        (got, out.channel_fell_back)
-    };
-    assert_eq!(
-        send(None),
-        ("team".to_string(), false),
-        "缺省 = 英雄联盟的默认频道"
-    );
-    assert_eq!(send(all(None)), ("all".to_string(), false));
-    assert_eq!(send(all(Some("lol"))), ("all".to_string(), false));
-    // 语音输入记的是 Dota 2 的“所有人”：在英雄联盟里退回默认频道
-    assert_eq!(send(all(Some("dota2"))), ("team".to_string(), true));
-    let lol = sample_lol();
-    assert_eq!(requested_channel(&lol, None), ("team".to_string(), false));
-}
-
-#[test]
-fn cancelled_before_the_plugin_is_asked_sends_nothing() {
-    let (rig, client) = client_rig(fg(CLIENT));
-    let request = ask("gg", Caller::Player);
-    request.cancel.cancel();
-    let err = rig.chat.send(request).unwrap_err();
-    assert!(matches!(err, ChatFailure::Cancelled), "{err:?}");
-    assert_eq!(asked(&client), 0);
-}
 
 /// ADR 060 第 2 期：发到一半输入锁被收回（“停下”，从别的线程）——正在打的那一行打完（收回等它），锁才交给下一个人，
 /// 下一个人的按键不和这一行交错；后面的行不发、事后也不补，回执写“被收回”。（审查后补：以前这一行不在锁的这一次里，
@@ -1288,55 +977,40 @@ fn a_revoked_lock_stops_the_remaining_lines_without_resending() {
 
 // ---------- 入口和方法（ADR 061 第 4 期） ----------
 
-/// 插件的发法登记成 `game_chat.send` 的方法（英雄联盟、选人阶段），和内置的按键、控制台通道在同一份登记里。
-#[test]
-fn the_plugin_s_client_is_registered_as_a_method() {
-    let (rig, _) = client_rig(fg(CLIENT));
-    let ids: Vec<&str> = rig
-        .chat
-        .methods()
-        .all()
-        .iter()
-        .map(|m| m.id.as_str())
-        .collect();
-    assert_eq!(ids, [method::SCREEN, "lol/client"]);
-    let client = rig
-        .chat
-        .methods()
-        .get(method::GAME_CHAT_SEND, "lol/client")
-        .unwrap();
-    assert_eq!(client.scene, Some(Scene::ChampSelect));
-    assert_eq!(client.games, ["lol"]);
-}
+// 以前这里查老的客户端发法登记成方法（`lol/client`）；窗口方法在现在的登记里由
+// `a_registered_client_window_goes_to_the_plugin_method` 最后一段查（第 4 步 8d-3 删了老的那一套）。
 
 /// 玩家给英雄联盟选了按键（只有数据）：客户端在前台时也不交给插件，照按键发；插件的方法选中时失败了只回执失败、不换成按键。
 #[test]
 fn the_player_s_choice_picks_the_method_and_a_failure_is_not_retried_another_way() {
-    // 缺省：插件的方法；它失败了只回执失败，一个键都不按
-    let (rig, client) = client_rig(fg(CLIENT));
-    *client.reply.lock().unwrap() =
-        Some(Err(ChatStop::new(StopCode::ClientRejected, "客户端说不行")));
+    // 缺省：插件的方法；它失败了只回执失败，一个键都不按（第 4 步 8d-3 起是窗口方法，以前是老插件表的客户端发法）
+    let callback = callback_replying(Err(MethodFailure::Refused {
+        code: StopCode::ClientRejected.as_str().into(),
+        message: "客户端说不行".into(),
+    }));
+    let (rig, _) = window_rig(fg(CLIENT), vec![farm_client()], callback.clone());
     let failure = rig.chat.send(ask("gg", Caller::Player)).unwrap_err();
     assert_eq!(failure.code(), "clientRejected");
-    assert_eq!(asked(&client), 1);
+    assert_eq!(callback.calls.lock().unwrap().len(), 1);
     assert!(rig.events().is_empty(), "没换成按键：{:?}", rig.events());
 
     // 玩家给英雄联盟选了按键（游戏库里英雄联盟那一份）：不交给插件，照按键发
-    let (rig, client) = client_rig(fg(CLIENT));
+    let callback = callback_replying(client_sent());
+    let (rig, _) = window_rig(fg(CLIENT), vec![farm_client()], callback.clone());
     rig.choose("lol", LOL_KEYS);
     let out = rig.chat.send(ask("gg", Caller::Player)).unwrap();
     assert_eq!(out.route, SendRoute::Keys);
-    assert_eq!(asked(&client), 0);
+    assert!(callback.calls.lock().unwrap().is_empty());
     assert_eq!(rig.events(), ["Enter|gg|Enter"]);
 
     // 选了一个这里用不了的方法：照先后（插件的方法）
-    let (rig, client) = client_rig(fg(CLIENT));
+    let (rig, _) = window_rig(fg(CLIENT), vec![farm_client()], callback.clone());
     rig.choose("lol", "nope");
     assert_eq!(
         rig.chat.send(ask("gg", Caller::Player)).unwrap().route,
         SendRoute::Client
     );
-    assert_eq!(asked(&client), 1);
+    assert_eq!(callback.calls.lock().unwrap().len(), 1);
 }
 
 /// 声明了控制台通道的游戏：缺省挑 `console`，这一行走得通就走它（不按键）；走不通就筛掉、挑按键（注入器拿到的游戏配置不带
@@ -1603,24 +1277,25 @@ fn bridge_methods_stay_out_of_champ_select_and_unscoped_ones_do_not_take_over() 
             structured: None,
         })),
     });
-    // 选人阶段：插件桥登记了给英雄联盟选人阶段的工具方法，照旧走老的客户端发法
+    // 选人阶段：插件桥登记了给英雄联盟选人阶段、没登记窗口的工具方法，到不了选人阶段那条路，不回调（第 4 步 8d-3 以前这里还查
+    // 照旧走老的客户端发法 `lol/client`：老的那一套删了，登记了窗口的选人阶段方法由 8c 那几条管）
     let champ = Method::plugin_tool(method::GAME_CHAT_SEND, "farm", "farm.send_chat")
         .for_games(&["lol"])
         .in_scene(Scene::ChampSelect);
     let methods = Arc::new(Mutex::new(vec![champ]));
-    let (rig, client) = client_rig(fg(CLIENT));
-    let rig = live_methods(rig, methods.clone());
+    let rig = live_methods(Rig::new(Some("lol"), fg(CLIENT)), methods.clone());
     let rig = Rig {
         chat: rig.chat.with_method_callback(callback.clone()),
         ..rig
     };
-    let out = rig.chat.send(ask("gg", Caller::companion())).unwrap();
-    assert_eq!(out.route, SendRoute::Client);
-    assert_eq!(asked(&client), 1);
+    // 前台是客户端、没有登记它窗口的方法：照“前台不是游戏”拒绝（`notAGame`），一个键不按（8d-3 审查：以前这里 `let _ =`）
+    let error = rig.chat.send(ask("gg", Caller::companion())).unwrap_err();
+    assert_eq!(error.code(), "notAGame", "{error}");
+    assert!(error.to_string().contains(CLIENT), "{error}");
+    assert!(rig.events().is_empty(), "一个键都没按：{:?}", rig.events());
     assert!(callback.calls.lock().unwrap().is_empty());
-    // 插件桥的选人阶段方法不进现在的登记（老的客户端发法 `lol/client` 照旧在）
+    // 插件桥的没登记窗口的选人阶段方法不进现在的登记
     let current = rig.chat.current_methods();
-    assert!(current.get(method::GAME_CHAT_SEND, "lol/client").is_some());
     assert!(current.all().iter().all(|m| m.plugin_id() != Some("farm")));
     // 对局中：没写游戏的插件工具方法不接管，照旧按键（内置默认在前）
     *methods.lock().unwrap() = vec![Method::plugin_tool(
@@ -1866,11 +1541,16 @@ fn window_rig(
 fn a_registered_client_window_goes_to_the_plugin_method() {
     let callback = callback_replying(client_sent());
     let (rig, _) = window_rig(fg(CLIENT), vec![farm_client()], callback.clone());
+    // 修饰键一直按着也照发、不等（README / tool-service 的承诺：交给插件的不等修饰键；8d-3 审查从删掉的老发法测试搬来）
+    rig.screen.always_down.store(true, Ordering::SeqCst);
     let out = rig
         .chat
         .send(ask("亚索 5/0/2\n劫 0/4/1", Caller::companion()))
         .unwrap();
     assert!(rig.events().is_empty(), "一个键都没按：{:?}", rig.events());
+    assert!(rig.clock.slept().is_empty(), "没等修饰键");
+    assert_eq!(out.waited_ms, 0);
+    rig.screen.always_down.store(false, Ordering::SeqCst);
     assert_eq!(out.route, SendRoute::Client);
     assert_eq!(out.to_json()["route"], "client");
     assert_eq!(out.plugin.as_deref(), Some("farm"));
@@ -1901,10 +1581,11 @@ fn a_registered_client_window_goes_to_the_plugin_method() {
             .route,
         SendRoute::Client
     );
-    // 对局里（前台是游戏）照旧按键，不经这个方法
+    // 对局里（前台是游戏）照旧按键，不经这个方法；走通用发法时没有 plugin 字段（只加不改）
     *rig.screen.fg.lock().unwrap() = fg(LOL);
     let out = rig.chat.send(ask("gg", Caller::companion())).unwrap();
     assert_eq!(out.route, SendRoute::Keys);
+    assert!(out.to_json().get("plugin").is_none());
     assert_eq!(rig.events(), ["Enter|gg|Enter"]);
     assert_eq!(callback.calls.lock().unwrap().len(), 2);
     // 选人阶段的方法在现在的登记里（选人阶段挑得到它）
@@ -1991,6 +1672,15 @@ fn the_window_where_talking_started_decides_and_kotone_is_not_the_client() {
     assert_eq!(rig.chat.send(request).unwrap().route, SendRoute::Client);
     assert!(rig.events().is_empty(), "没切窗口、没按键");
     assert_eq!(callback.calls.lock().unwrap().len(), 1);
+    // 开始收音的窗口没了：看现在的前台（客户端）
+    let (rig, _) = window_rig(fg(CLIENT), vec![farm_client()], callback.clone());
+    let mut request = ask("gg", Caller::Player);
+    request.restore = Some(RestoreFocus {
+        window: TargetWindow(77),
+        settle: Duration::ZERO,
+    });
+    assert_eq!(rig.chat.send(request).unwrap().route, SendRoute::Client);
+    assert_eq!(callback.calls.lock().unwrap().len(), 2);
     // Kotone 自己的窗口
     let own = Some(ForegroundInfo {
         window: TargetWindow(1),
@@ -2000,14 +1690,58 @@ fn the_window_where_talking_started_decides_and_kotone_is_not_the_client() {
     let (rig, _) = window_rig(own, vec![farm_client()], callback.clone());
     let err = rig.chat.send(ask("gg", Caller::companion())).unwrap_err();
     assert!(matches!(err, ChatFailure::OwnWindow), "{err:?}");
-    assert_eq!(callback.calls.lock().unwrap().len(), 1);
-    // 只打进聊天框
+    assert_eq!(callback.calls.lock().unwrap().len(), 2);
+    // 只打进聊天框：不是参数写错了，是这里做不到
     let (rig, _) = window_rig(fg(CLIENT), vec![farm_client()], callback.clone());
     let mut request = ask("gg", Caller::companion());
     request.send = false;
     let err = rig.chat.send(request).unwrap_err();
     assert_eq!(err.code(), "noDraftHere");
-    assert_eq!(callback.calls.lock().unwrap().len(), 1);
+    assert!(!err.is_invalid_arguments());
+    assert!(rig.events().is_empty());
+    assert_eq!(callback.calls.lock().unwrap().len(), 2);
+}
+
+/// 交给窗口方法的频道已经算好（第 4 步 8d-3 从老的客户端发法那一条改过来）：缺省是英雄联盟的默认频道；语音输入记的是别的游戏的
+/// 频道时退回默认。
+#[test]
+fn the_channel_handed_to_the_window_method_is_already_worked_out() {
+    let callback = callback_replying(client_sent());
+    let (rig, _) = window_rig(fg(CLIENT), vec![farm_client()], callback.clone());
+    let send = |channel: Option<ChannelPick>| {
+        let mut request = ask("gg", Caller::Player);
+        request.channel = channel;
+        let out = rig.chat.send(request).unwrap();
+        let calls = callback.calls.lock().unwrap();
+        let got = calls.last().unwrap().args["channel"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        (got, out.channel_fell_back)
+    };
+    assert_eq!(
+        send(None),
+        ("team".to_string(), false),
+        "缺省 = 英雄联盟的默认频道"
+    );
+    assert_eq!(send(all(None)), ("all".to_string(), false));
+    assert_eq!(send(all(Some("lol"))), ("all".to_string(), false));
+    // 语音输入记的是 Dota 2 的“所有人”：在英雄联盟里退回默认频道
+    assert_eq!(send(all(Some("dota2"))), ("team".to_string(), true));
+    let lol = sample_lol();
+    assert_eq!(requested_channel(&lol, None), ("team".to_string(), false));
+}
+
+/// 调用方在交给窗口方法之前取消了：不问插件（第 4 步 8d-3 从老的客户端发法那一条改过来）。
+#[test]
+fn cancelled_before_the_window_method_is_asked_sends_nothing() {
+    let callback = callback_replying(client_sent());
+    let (rig, _) = window_rig(fg(CLIENT), vec![farm_client()], callback.clone());
+    let request = ask("gg", Caller::Player);
+    request.cancel.cancel();
+    let err = rig.chat.send(request).unwrap_err();
+    assert!(matches!(err, ChatFailure::Cancelled), "{err:?}");
+    assert!(callback.calls.lock().unwrap().is_empty());
 }
 
 /// 插件方法失败只回执，不退回按键；插件桥没登记了（插件撤了方法）就不归它；玩家给英雄联盟选了按键数据时不经它。到点收回的
@@ -2034,22 +1768,7 @@ fn a_window_method_failure_is_final_and_the_player_s_choice_still_counts() {
     assert_eq!(callback.calls.lock().unwrap().len(), 1);
 }
 
-/// 旧的 `[[send_to_game]]`（英雄联盟 8d 才换）先并存：两个都认同一个窗口时，先登记的老发法挑中（不回调插件桥）。
-#[test]
-fn the_old_client_provider_still_works_beside_window_methods() {
-    let callback = callback_replying(client_sent());
-    let (rig, client) = client_rig(fg(CLIENT));
-    let rig = live_methods(rig, Arc::new(Mutex::new(vec![farm_client()])));
-    let rig = Rig {
-        chat: rig.chat.with_method_callback(callback.clone()),
-        ..rig
-    };
-    let out = rig.chat.send(ask("gg", Caller::companion())).unwrap();
-    assert_eq!(out.route, SendRoute::Client);
-    assert_eq!(out.plugin.as_deref(), Some("lol"));
-    assert_eq!(asked(&client), 1);
-    assert!(callback.calls.lock().unwrap().is_empty());
-}
+// 以前这里查旧的 `[[send_to_game]]` 和窗口方法并存时先挑老的：第 4 步 8d-3 老的那一套删了，没有并存了。
 
 // ---------- 第 4 步 8c 评审：窗口方法的回执和以前的客户端发法一样 ----------
 

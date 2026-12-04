@@ -58,6 +58,9 @@ pub mod system;
 /// 测试用的宿主和本机客户端（走真实流程的测试，ADR 068 第 8a 期审查后）。
 #[cfg(test)]
 mod test_host;
+/// 测试用（第 4 步 8d-3）：本机的假接口、连着它的插件（插件自己的测试、外壳的状态表端到端）。
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 pub mod tools;
 /// 设置升级到 0.2 清单的第 1 版（第 4 步 8d-2a）。
 pub mod upgrade;
@@ -226,11 +229,36 @@ pub struct LolPlugin {
     pushes: Arc<Mutex<pushes::PushState>>,
     /// 操作客户端（自动接受、自动选 / 禁）做过什么。
     control: Mutex<control::ControlState>,
+    /// 局内接口换成这个（测试用本机的假接口，[`plugin::server_for_test`]）；None = 照常（`KOTONE_LOL_LIVE` 或游戏的 2999 端口）。
+    live: Option<client::Live>,
+    /// 状态表里现在有一份快照（写过、还没清空；第 4 步 8d-3 审查）：拿着状态的锁改（[`watcher::state_table`]）。数据开关关了、
+    /// 客户端放掉了而宿主没清空时，状态表那个循环照它补写一份空的，不留旧的对局。
+    table_written: std::sync::atomic::AtomicBool,
+    /// 测试用：状态表手动一拍一拍地走（[`testing::StateTicks`]），不按真的 1 秒。
+    #[cfg(any(test, feature = "test-support"))]
+    manual_ticks: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<()>>>,
 }
 
 impl LolPlugin {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 测试用：局内接口连 `live`（本机的假接口）。
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn with_live(live: client::Live) -> Self {
+        Self {
+            live: Some(live),
+            ..Self::default()
+        }
+    }
+
+    /// 测试用：状态表不按真的 1 秒走，测试每调一次 [`testing::StateTicks::tick`] 走一拍（要在插件起来以前调）。
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn manual_state_ticks(&self) -> testing::StateTicks {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        *self.manual_ticks.lock().unwrap() = Some(rx);
+        testing::StateTicks(tx)
     }
 }
 

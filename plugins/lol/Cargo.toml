@@ -47,6 +47,8 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# 状态表的节拍在暂停的时钟上测（第 4 步 8d-3 审查：不靠真时间；照 kotone-agent）
+tokio = { workspace = true, features = ["test-util"] }
 # 插件桥的测试宿主（kotone-plugin 的 testing 特性，不带本体）：src/plugin/tests.rs 用它跑 0.2 清单和插件桥入口
 kotone-plugin = { workspace = true, features = ["testing"] }
 # OP.GG 的测试服务器（`stats/test_server.rs`，照抄 kotone-mcp 的 `testing`：rmcp 的服务端，回复走 SSE）。第 4 步 8d-2b 起不用

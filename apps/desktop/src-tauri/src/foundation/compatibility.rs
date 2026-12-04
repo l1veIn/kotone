@@ -123,13 +123,22 @@ fn notify_elevation_needed(app: &AppHandle, reason: &'static str) {
 /// 这个程序的窗口是不是要提示的游戏的：标了 `needs_elevated_input` 的游戏的进程，或者插件登记了要往里打字的窗口（英雄联盟客户端）。
 fn is_game_window(process: &str) -> bool {
     needs_elevated_input(&games(), process)
-        || crate::plugins::plugins::registry().iter().any(|plugin| {
-            plugin
-                .manifest()
-                .send_to_game
-                .iter()
-                .any(|spec| spec.covers(process))
-        })
+        || method_windows()
+            .iter()
+            .any(|w| w.eq_ignore_ascii_case(process))
+}
+
+/// 内置插件清单 `[[methods]]` 登记的窗口（选人阶段经客户端发聊天的那种，第 4 步 8c）。以前看老插件表清单的
+/// `[[send_to_game]]`；8d-2b 英雄联盟搬上插件桥以后老插件表里没人登记了，这里一直是空的（客户端被拦时不提示），8d-3 改看这里。
+fn method_windows() -> &'static [String] {
+    static WINDOWS: OnceLock<Vec<String>> = OnceLock::new();
+    WINDOWS.get_or_init(|| {
+        crate::plugins::host::builtin::BUILTINS
+            .iter()
+            .filter_map(|b| kotone_plugin::Manifest::from_toml(b.manifest).ok())
+            .flat_map(|m| m.methods.into_iter().flat_map(|method| method.windows))
+            .collect()
+    })
 }
 
 /// 打字 / 按键被拦下时说一次；Kotone 不是管理员身份时，每 2 秒看一次前面是不是管理员身份的游戏，看到了说一次就停。
@@ -211,6 +220,18 @@ mod tests {
             exclusive_fullscreen: fullscreen,
             chat_region: None,
         }
+    }
+
+    /// 英雄联盟客户端（插件清单 `[[methods]]` 登记的窗口）被拦时照旧提示（第 4 步 8d-3：8d-2b 以后漏了）；别的程序不算。
+    #[test]
+    fn the_lol_client_window_is_still_a_game_window() {
+        assert!(method_windows()
+            .iter()
+            .any(|w| w.eq_ignore_ascii_case(kotone_plugin_lol::client::CLIENT_PROCESS)));
+        assert!(is_game_window(
+            &kotone_plugin_lol::client::CLIENT_PROCESS.to_ascii_lowercase()
+        ));
+        assert!(!is_game_window("notepad.exe"));
     }
 
     /// ADR 069 第 2 期：哪个游戏要提权提示、独占全屏保护照游戏库数据上的标记，地基这里不写游戏。游戏库自带的游戏都标着（和

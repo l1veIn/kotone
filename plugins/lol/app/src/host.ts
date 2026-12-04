@@ -30,7 +30,13 @@ export const TOOL_SOURCE = "kotone_lol_source";
 /** 四张大卡片的数据（只给页面，ADR 068 第 8a 期）：自带的自动化放的卡片只带 `{kind, key}`，页面拿它取。 */
 export const TOOL_CARD = "kotone_lol_card";
 
-/** 插件的设置页（宿主的页面：数据开关、风险提示、操作客户端的偏好）。 */
+/** 操作客户端的偏好（只给页面，第 4 步 8d-2b；8d-3 起由插件自己的页面 `ui://lol/control` 读写）、英雄列表（排顺序时搜着加）。 */
+export const TOOL_CONTROL_GET = "kotone_lol_control_get";
+export const TOOL_CONTROL_SET = "kotone_lol_control_set";
+export const TOOL_CHAMPIONS = "kotone_lol_champions";
+
+/** 插件的设置（宿主的页面：清单画的表单、自带的自动化、数据开关）。走插件桥的内置插件的设置都是这个样子的地址
+ * （`ui://kotone/<插件>/settings`），宿主认得、打开插件页的设置（第 4 步 8d-2b）。 */
 export const PAGE_SETTINGS = "ui://kotone/lol/settings";
 
 /** 插件给资源时插的那一行（`plugins/lol/src/app.rs`）：这个 HTML 显示哪一页。 */

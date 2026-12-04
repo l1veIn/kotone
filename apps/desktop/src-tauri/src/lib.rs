@@ -287,7 +287,7 @@ pub fn run() {
             );
             // 方法登记（ADR 061 第 4 期）：三个入口共用那一份；插件桥新宿主里的方法每次挑时现取，挑中工具方法就回调
             // 插件（ADR 065 第 3 期）。前台是插件登记的窗口时交给插件（ADR 041 D3：英雄联盟客户端，选英雄、房间里不按键）：
-            // 第 4 步 8d-2b 起是英雄联盟经桥登记的窗口方法（8c），以前老插件表的发法（`with_providers`）删了
+            // 第 4 步 8d-2b 起是英雄联盟经桥登记的窗口方法（8c），以前老插件表的发法（`with_providers`）8d-2b 不接了、8d-3 连入口那一头一起删了
             let game_chat = Arc::new(
                 game_chat
                     .with_methods(foundation::output::methods::table().clone())

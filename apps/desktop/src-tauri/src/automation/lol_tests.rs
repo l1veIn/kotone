@@ -96,7 +96,7 @@ const DIFFERENT: &[(&str, &str)] = &[
     ),
     (
         OBJECTIVE,
-        "等到提前量那一刻用 lol.match 看一眼：这局结束了就不说；暂停过的照现在的游戏时间再等（以前推送按游戏时间判断，本来就对）",
+        "等到提前量那一刻看一眼英雄联盟插件的状态表（第 4 步 8d-3 起；以前用 lol.match）：这局结束了就不说；暂停过的照现在的游戏时间再等（以前推送按游戏时间判断，本来就对）",
     ),
 ];
 
@@ -173,17 +173,17 @@ struct LolHost {
     live: Mutex<Live>,
 }
 
-/// 假的这一局（程序里 `tool("lol.match")` 拿到的：这局的编号、现在的游戏时间）。
+/// 假的这一局（程序里 `state("lol")` 读到的：阶段、这局的编号、现在的游戏时间；第 4 步 8d-3 以前“资源刷新提醒”调 `lol.match`）。
 #[derive(Debug, Clone, Default)]
 struct Live {
     game_id: i64,
     /// 触发那一刻的游戏时间。
     start: f64,
-    /// 程序跑到第几毫秒时这局结束了（之后 `lol.match` 说不在对局里）。
+    /// 程序跑到第几毫秒时这局结束了（之后状态表的阶段是结算）。
     ends_at_ms: Option<u64>,
     /// 程序跑到第几毫秒时暂停了多久（毫秒）：游戏时间少走这么多。
     paused: Option<(u64, u64)>,
-    /// 程序调了几次 `lol.match`。
+    /// 程序看了几次状态表（`state("lol")`）。
     looks: usize,
 }
 
@@ -302,29 +302,29 @@ impl ScriptHost for LolHost {
             .push(Out::Asked(at, text.to_string()));
         Ok(true)
     }
-    /// 只有 `lol.match`（可信、只读，程序拿到结构化数据）：这局的编号、现在的游戏时间（取整），这局结束了说不在对局里。
+    /// 这几条自动化不调工具（“资源刷新提醒”第 4 步 8d-3 起改读状态表，以前调 `lol.match`）。
     fn tool(&self, name: &str, _: &Value) -> Result<ToolReply, String> {
-        if name != format!("{LOL}.match") {
-            return Err(format!("不调 {name}"));
+        Err(format!("不调 {name}"))
+    }
+    /// 英雄联盟插件的状态表（每秒一份，ADR 075；字段照插件清单 `[state]`）：对局中是阶段、这局的编号、现在的游戏时间（取整），
+    /// 这局结束了阶段是结算。别的命名空间没有。
+    fn state(&self, path: &str) -> Result<Value, String> {
+        if path != LOL {
+            return Ok(Value::Null);
         }
         let now = self.now();
         let mut live = self.live.lock().unwrap();
         live.looks += 1;
         if live.ends_at_ms.is_some_and(|end| now >= end) {
-            return Ok(ToolReply::Value(
-                json!({"status": "not_in_game", "reason": "not_in_game"}),
-            ));
+            return Ok(json!({"phase": "post_match", "game_id": live.game_id}));
         }
         let paused = live
             .paused
             .map_or(0, |(at, ms)| if now > at { (now - at).min(ms) } else { 0 });
         let time = live.start + (now - paused) as f64 / 1000.0;
-        Ok(ToolReply::Value(
-            json!({"status": "ok", "gameId": live.game_id, "gameTime": time.max(0.0).round() as i64}),
-        ))
-    }
-    fn state(&self, _: &str) -> Result<Value, String> {
-        Ok(Value::Null)
+        Ok(
+            json!({"phase": "in_match", "game_id": live.game_id, "game_time": time.max(0.0).round() as i64}),
+        )
     }
 }
 
@@ -1002,8 +1002,8 @@ fn objective_lead_seconds_moves_when_she_says_it() {
     );
 }
 
-/// 8b-1 审查：等提前量的时候这局结束了（`lol.match` 说不在对局里，或者换了一局）——什么都不说、不显示；暂停过的照现在的游戏
-/// 时间再等（暂停 20 秒，晚 20 秒说，说的还是几点刷）。
+/// 8b-1 审查：等提前量的时候这局结束了（状态表说结算了，或者换了一局；8d-3 以前是 `lol.match` 说不在对局里）——什么都不说、
+/// 不显示；暂停过的照现在的游戏时间再等（暂停 20 秒，晚 20 秒说，说的还是几点刷）。
 #[test]
 fn objective_says_nothing_when_the_game_ends_during_the_wait() {
     let rig = rig();
@@ -1097,12 +1097,12 @@ fn nothing_when_the_automation_or_the_plugin_is_off() {
 }
 
 /// 真的宿主那边：英雄联盟带的自动化能说话、显示一行、放卡片、出弹幕（第二档默认开）；六条都安排得上、都不绑游戏窗口（英雄联盟
-/// 不在前台、玩家切出去时照样说；程序里单写一个 `key` 会被当成按键函数，变量名避开了）；“资源刷新提醒”调的 `lol.match` 不用确认
+/// 不在前台、玩家切出去时照样说；程序里单写一个 `key` 会被当成按键函数，变量名避开了）；“资源刷新提醒”读的状态表（`state("lol")`，算调了 `state.get`；8d-3 以前调 `lol.match`）不用确认
 /// （只读、英雄联盟自己的工具）。
 #[test]
 fn the_real_rules_let_them_speak_and_none_binds_the_game_window() {
     let rig = rig();
-    // 照启动时那样给权限表记英雄联盟那一行（Kotone 自己带的、它的工具）：程序里调工具（“资源刷新提醒”看一眼 lol.match）照存着的表判
+    // 照启动时那样给权限表记英雄联盟那一行（Kotone 自己带的、它的工具）：程序里调工具（“资源刷新提醒”看一眼状态表，`state.get`）照存着的表判
     // （8d-2b 起读插件桥宿主里的插件时记，`rig()` 里读过了）
     for name in SIX.into_iter().chain(FIVE) {
         let auto = rig.auto(name);

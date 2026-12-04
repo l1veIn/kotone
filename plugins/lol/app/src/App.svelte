@@ -4,6 +4,7 @@
   // 英雄页。在 Kotone 的插件页里和在 Claude 这类宿主里都是同一套导航（插件的设置是宿主的页面）。
   // 显示方式（inline 聊天卡片 / fullscreen 插件页）跟着宿主上下文变（docs/design/lol-app.md 第一节 2）。
   // 选英雄、文字识别模型、今天的状态、海克斯三选一、对面的装备这几页只在推送的卡片里出现（ADR 043 D7、B 轮），不在顶栏的分页里。
+  // 操作客户端（`ui://lol/control`，第 4 步 8d-3）也不在分页里：插件设置里那一行、她 `ui.open` 打开它。
   import { onMount } from "svelte";
   import { TABS, type PageId } from "./components/TopBar.svelte";
   import { connect, currentPage, displayOf, type DisplayMode, type Session } from "./host";
@@ -11,6 +12,7 @@
   import AugmentOcr from "./pages/AugmentOcr.svelte";
   import AugmentPick from "./pages/AugmentPick.svelte";
   import ChampSelect from "./pages/ChampSelect.svelte";
+  import Control from "./pages/Control.svelte";
   import Champion from "./pages/Champion.svelte";
   import EnemyBuild from "./pages/EnemyBuild.svelte";
   import Game from "./pages/Game.svelte";
@@ -29,7 +31,7 @@
     key: number;
   }
 
-  const PAGES: PageId[] = [...TABS, "game", "champ-select", "augment-ocr", "today", "augment-pick", "enemy-build"];
+  const PAGES: PageId[] = [...TABS, "game", "champ-select", "augment-ocr", "today", "augment-pick", "enemy-build", "control"];
   const first = currentPage();
 
   let session = $state<Session | null>(null);
@@ -93,6 +95,8 @@
       <AugmentPick {session} {initial} {display} />
     {:else if view.page === "enemy-build"}
       <EnemyBuild {session} {initial} {display} />
+    {:else if view.page === "control"}
+      <Control {session} {display} onTab={tab} />
     {:else if view.page === "today"}
       <Today {session} {initial} {display} onTab={tab} />
     {:else}
