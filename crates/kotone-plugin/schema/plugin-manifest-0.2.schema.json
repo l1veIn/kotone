@@ -136,6 +136,17 @@
         }
       ]
     },
+    "ui": {
+      "description": "页面用的东西（第 4 步 8c）：`assets = true` 时页面的图片等素材经桥向插件要（`ui://<id>/assets/<路径>`）。\n**只认 Kotone 自己带的插件**（第三方写了 `plugin validate` 报错，Kotone 也不认）。",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Ui"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "sources": {
       "description": "数据开关（各带风险说明）。",
       "type": "array",
@@ -473,6 +484,20 @@
             "string",
             "null"
           ]
+        },
+        "windows": {
+          "description": "只给 `game_chat.send` 的选人阶段工具方法（`scene = \"champSelect\"` + `tool`，第 4 步 8c）：游戏客户端的窗口\n（进程名，例如 `LeagueClientUx.exe`）。前台是这些窗口时，替玩家发言经这个方法发（插件经客户端接口发，不按键）；\n**只认 Kotone 自己带的插件**。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "needs": {
+          "description": "和 `windows` 一起用：发的时候要哪些数据开关（`[[sources]]` 的 id）开着。插件或这些开关关着时，前台是 `windows`\n里的窗口：她、自动化、外部 Agent 替玩家发言回“开关关着”（不往那个窗口里按键），玩家自己的语音输入照旧按键。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false,
@@ -1104,6 +1129,17 @@
       "required": [
         "uri"
       ]
+    },
+    "Ui": {
+      "description": "页面用的东西（第 4 步 8c）。",
+      "type": "object",
+      "properties": {
+        "assets": {
+          "description": "页面要的素材（图片）经桥向插件要：页面里写 `assets/<路径>`，Kotone 经 MCP `resources/read` 读\n`ui://<插件 id>/assets/<路径>`（插件回 blob）。路径、扩展名、大小有上限（只认 png、jpg、jpeg、webp、gif、svg，最多 8 MiB）。只认 Kotone 自己带的插件。",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
     },
     "Source": {
       "description": "一个数据开关（各带风险说明，放进插件的“风险和许可”弹窗）。",

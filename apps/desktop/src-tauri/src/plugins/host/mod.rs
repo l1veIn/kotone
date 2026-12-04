@@ -223,6 +223,29 @@ impl Services for DesktopServices {
             })
     }
 
+    /// 模型、语音包共用的那一个下载名额正被占着（`kotone/ocr.download_local` 回“忙”，第 4 步 8c 评审）。
+    fn model_download_busy(&self) -> bool {
+        kotone_stt::download::is_active()
+    }
+
+    /// `kotone/ocr.download_local`（第 4 步 8c，只给内置插件，桥那边先拦了）：和老宿主的 `download_local_ocr` 同一份
+    /// （[`super::plugins::download_local_ocr_task`]）。模型的下载不能中途取消：插件停了宿主就不等了，这一个模型照常在后台下完
+    /// （和在「设置 → 模型」里点了下载一样）。
+    fn download_local_ocr(
+        &self,
+        plugin: &str,
+        cancel: CancellationToken,
+    ) -> BoxFuture<Result<(), String>> {
+        let task =
+            tauri::async_runtime::spawn(super::plugins::download_local_ocr_task(&self.app, plugin));
+        Box::pin(async move {
+            tokio::select! {
+                done = task => done.map_err(|e| format!("下载任务异常：{e}"))?,
+                () = cancel.cancelled() => Err("插件停了，不等了（模型照常在后台下完）".into()),
+            }
+        })
+    }
+
     fn secret_get(&self, key: &str) -> Result<Option<String>, String> {
         secret_get_in(&kotone_ai::secrets::KeyringSecretStore, key)
     }
@@ -769,11 +792,15 @@ pub(crate) fn methods_with(
         .collect()
 }
 
-/// [`methods`] 的筛法：去掉写了选人阶段的。
+/// [`methods`] 的筛法：写了选人阶段的只留登记了窗口的（`windows`，第 4 步 8c：前台是那些窗口时经它发；只认 Kotone 自己带的
+/// 插件，宿主已经筛过）。
 fn live_only(methods: Vec<Method>) -> Vec<Method> {
     methods
         .into_iter()
-        .filter(|m| m.scene != Some(kotone_core::output::method::Scene::ChampSelect))
+        .filter(|m| {
+            m.scene != Some(kotone_core::output::method::Scene::ChampSelect)
+                || !m.windows.is_empty()
+        })
         .collect()
 }
 
@@ -1173,6 +1200,182 @@ mod tests {
             methods().is_empty(),
             "测试里没有起全局宿主；内置的游戏库（ADR 069 第 1 期）也没有方法"
         );
+    }
+
+    /// 第 4 步 8c：选人阶段的方法登记了客户端窗口（`windows`，只认 Kotone 自己带的插件）的留下（前台是那些窗口时经它发）；
+    /// 没登记窗口的照旧去掉（上面那条不变）。
+    #[test]
+    fn champ_select_methods_with_client_windows_are_kept() {
+        use kotone_core::output::method::{Scene, GAME_CHAT_SEND};
+        let champ = Method::plugin_tool(GAME_CHAT_SEND, "farm", "farm.send")
+            .for_games(&["lol"])
+            .in_scene(Scene::ChampSelect);
+        let kept = live_only(vec![
+            champ.clone(),
+            champ.clone().in_windows(&["FarmClient.exe"]),
+        ]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].windows, ["FarmClient.exe"]);
+    }
+
+    /// 第 4 步 8c 的端到端：前台是内置插件登记的客户端窗口 → `GameChat::send` 经外壳的 [`EntryCallback`] 交给宿主回调插件的
+    /// 选人阶段方法（插件经客户端发，不按键）；回执是 `client`，频道照插件说的。对局里（前台是游戏）不经它。
+    #[test]
+    fn game_chat_send_reaches_a_client_window_method() {
+        use kotone_core::inject::SendRoute;
+        use kotone_core::inject::{FocusBackend, ForegroundInfo, TargetWindow};
+        use kotone_core::input_lock::InputLock;
+        use kotone_core::output::game_chat::{ChatRequest, GameChat, SendToGame};
+        use kotone_plugin::host::NoServices;
+        use kotone_plugin::sdk::{PluginServer, ToolOutput};
+
+        const EXT: &str = r#"
+manifest_version = 2
+kotone = ">=0.2"
+bridge_api = 1
+id = "ext"
+name = "扩展测试"
+version = "0.1.0"
+activation = "on_demand"
+
+[[tools]]
+name = "ext.chat_send"
+description = "经客户端发"
+effect = "game"
+visible_to = []
+
+[[methods]]
+name = "ext.client"
+entry = "game_chat.send"
+games = ["farmsim"]
+scene = "champSelect"
+tool = "ext.chat_send"
+windows = ["FarmClient.exe"]
+"#;
+        static SENT: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+        static DEADLINES: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+        fn server() -> PluginServer {
+            PluginServer::from_toml(EXT).unwrap().tool(
+                "ext.chat_send",
+                |_ctx, args: Value| async move {
+                    SENT.lock().unwrap().push(args["lines"].clone());
+                    DEADLINES.lock().unwrap().push(args["deadlineMs"].clone());
+                    // 第 4 步 8c 评审：没发成照以前客户端发法的原因种类回（SDK 的写法：一行都没发、`stopped` 写原因）
+                    if args["lines"][0] == "拒" {
+                        return Ok(ToolOutput::json(json!({
+                            "sentLines": 0,
+                            "stopped": {"code": "noChatHere", "message": "不在选人里，这次没发"},
+                        })));
+                    }
+                    Ok(ToolOutput::json(json!({"channelName": "选人的聊天"})))
+                },
+            )
+        }
+        struct Front(Mutex<&'static str>);
+        impl FocusBackend for Front {
+            fn foreground_window(&self) -> Option<TargetWindow> {
+                Some(TargetWindow(1))
+            }
+            fn restore(&self, _target: TargetWindow) -> bool {
+                true
+            }
+            fn foreground_process_name(&self) -> Option<String> {
+                Some(self.0.lock().unwrap().to_string())
+            }
+            fn foreground_info(&self) -> Option<ForegroundInfo> {
+                Some(ForegroundInfo {
+                    window: TargetWindow(1),
+                    process: self.foreground_process_name(),
+                    own_process: false,
+                })
+            }
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let host = PluginHost::with_runtime(
+            HostConfig::new(home.path(), "0.2.0-test"),
+            Arc::new(NoServices),
+            Arc::new(kotone_core::bus::Bus::default()),
+            tauri::async_runtime::handle().inner().clone(),
+        );
+        host.add(
+            Manifest::from_toml(EXT).unwrap(),
+            Launch::in_process(server),
+        )
+        .unwrap();
+        // 和入口同一把输入锁（宿主回调 `game_chat.send` 的方法时整段拿着它）；发键是假的，插件经客户端发，一下都不该按
+        #[derive(Default)]
+        struct NoKeys(Mutex<usize>);
+        impl kotone_core::computer::input::Inject for NoKeys {
+            fn send(
+                &self,
+                _input: &kotone_core::computer::input::Input,
+            ) -> Result<(), kotone_core::inject::InjectError> {
+                *self.0.lock().unwrap() += 1;
+                Ok(())
+            }
+            fn key_known(&self, _keys: &str) -> bool {
+                true
+            }
+        }
+        let lock = InputLock::new();
+        let keys = Arc::new(NoKeys::default());
+        host.set_input(InputPorts {
+            lock: lock.clone(),
+            inject: keys.clone(),
+            foreground: Arc::new(|| None),
+            send_window: Arc::new(|| Box::new(()) as Box<dyn std::any::Any + Send>),
+        });
+        let game = kotone_core::output::game_chat::ChatTarget::plain(
+            "farmsim",
+            "Farm Sim",
+            &["FarmSim.exe"],
+        );
+        let front = Arc::new(Front(Mutex::new("FarmClient.exe")));
+        let live = host.clone();
+        let chat = GameChat::new(
+            Arc::new(kotone_core::inject::StubInjector),
+            front.clone(),
+            lock,
+            Arc::new(std::sync::RwLock::new(
+                kotone_core::settings::Settings::default(),
+            )),
+        )
+        .with_targets(move || vec![game.clone()])
+        .with_note(|_, _| {})
+        .with_live_methods(move || live_only(live.methods()))
+        .with_method_callback(Arc::new(EntryCallback::for_host(host.clone())));
+
+        let out = chat
+            .send(ChatRequest::new("gg\nwp", Caller::companion()))
+            .unwrap();
+        assert_eq!(out.route, SendRoute::Client);
+        assert_eq!(out.plugin.as_deref(), Some("ext"));
+        assert_eq!(out.game, "farmsim");
+        assert_eq!(out.channel_name, "选人的聊天");
+        assert!(out.sent && out.sent_lines == 2, "{out:?}");
+        assert_eq!(*SENT.lock().unwrap(), [json!(["gg", "wp"])]);
+        assert_eq!(*keys.0.lock().unwrap(), 0, "一个键都没按");
+        // 对局里：不经它（照这个游戏的按键数据发，发键是假的），插件没被调
+        *front.0.lock().unwrap() = "FarmSim.exe";
+        let out = chat
+            .send(ChatRequest::new("gl", Caller::companion()))
+            .unwrap();
+        assert_eq!(out.route, SendRoute::Keys);
+        assert_eq!(SENT.lock().unwrap().len(), 1);
+        // 第 4 步 8c 评审：插件拿到离截止还有多少毫秒（宿主按持锁上限 3 秒收过）；没发成的回执和以前客户端发法一样
+        let left = DEADLINES.lock().unwrap()[0]
+            .as_u64()
+            .expect("带着 deadlineMs");
+        assert!(left > 0 && left <= 3000, "{left}");
+        *front.0.lock().unwrap() = "FarmClient.exe";
+        let err = chat
+            .send(ChatRequest::new("拒", Caller::companion()))
+            .unwrap_err();
+        assert_eq!(err.code(), "noChatHere");
+        assert_eq!(err.to_string(), "不在选人里，这次没发");
+        assert_eq!(*keys.0.lock().unwrap(), 0, "没发成也不按键");
+        tauri::async_runtime::block_on(host.shutdown());
     }
 
     /// 065 第 5 期审查：第三方插件（新宿主里不是进程内的）就算 0.2 清单里声明了 `game_chat.send` 的方法，也不排进方法表；

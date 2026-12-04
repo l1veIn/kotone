@@ -170,6 +170,8 @@ entry = "game_chat.send"
 games = ["farmsim"]
 scene = "champSelect"
 tool = "farm.send_chat"
+windows = ["FarmClient.exe"]  # 可选，只给 Kotone 自己带的插件：游戏客户端的窗口，前台是它时经这个方法发（见下面“选人阶段”）
+needs = ["cloud"]             # 可选，和 windows 一起写：发的时候要哪些数据开关开着
 ```
 
 - `entry` 只有三个：`game_chat.send`（发到游戏聊天）、`game_chat.read`（读游戏聊天）、`game_voice.say`（说到游戏语音里）。
@@ -185,7 +187,12 @@ tool = "farm.send_chat"
 - 按键数据由 Kotone 照着按：认游戏、认窗口照游戏库（地基没有自己的按键数据，原则 6）。
 - 同一个入口有几个方法时：玩家给这个游戏选过的 > 专门插件 > 游戏库 > 内置默认（`game_chat.send` 没有内置默认：游戏库那份 `*` 就是）。**选中的方法失败只回执，不换下一个重发。**
 - 你的方法在插件装着、开着的时候就登记着（按需启动、等游戏的插件还没起来也算，被挑中时再起）；玩家把插件关了、插件停了、出错了，方法撤掉，Kotone 照先后挑别的。
-- **场景**：现在 Kotone 只放出 `scene = "inGame"` 和没写场景的方法，发游戏聊天时按“对局中”挑；写了 `champSelect` 的方法**暂时不登记**（选人阶段照旧走 Kotone 原来的英雄联盟客户端发法），等英雄联盟插件迁到桥上（ADR 068）时再放开。
+- **场景**：发游戏聊天时前台是游戏就按“对局中”挑（`scene = "inGame"` 和没写场景的方法）。写了 `champSelect` 的方法只有登记了客户端窗口（`windows`）的才登记（见下一条）；没写 `windows` 的选人阶段方法**暂时不登记**（选人阶段照旧走 Kotone 原来的英雄联盟客户端发法，英雄联盟插件迁到桥上时（ADR 068）一起换）。
+- **选人阶段经游戏客户端发**（第 4 步 8c 加的，只加不改）：`windows = ["<进程名>.exe", …]`（游戏客户端的窗口；以 `.exe` 结尾、最多 64 个字、不带路径，不分大小写）只能写在 `entry = "game_chat.send"`、`scene = "champSelect"`、给一个工具（`tool`）的方法上，**只给 Kotone 自己带的插件**（第三方插件写了 `plugin validate` 报错，Kotone 也不认：前台是这些窗口时替玩家发言整个交给它）。`needs = [...]` 只和 `windows` 一起写，是 `[[sources]]` 里的数据开关。Kotone 发游戏聊天时先看语音输入开始收音的那个窗口（窗口没了看现在的前台）：它的进程在某个方法的 `windows` 里——
+  - 插件开着、`needs` 都开着、这个游戏选人阶段挑出来的就是它（玩家给这个游戏选了按键数据时照按键发）→ 回调这个工具（和别的工具方法一样，见 [6](#6-入口回调)：拿输入锁、3 秒硬上限）；插件经客户端接口发，不按键。回执的 `route` 是 `client`（和以前的客户端发法一样）；只打进聊天框（`send = false`）回 `noDraftHere`；失败只回执，不退回按键。回执的原因和以前的客户端发法同一组（`stopped.code`：`noChatHere`、`noSuchChannel`、`clientUnavailable`、`clientRejected`、`clientNoReply`、`timeUp`、`cancelled`，外部 Agent 认这些值）：没发成时回 `isError: true` 并在 `structuredContent.code` 写其中一个（话写在结果里），或者（Rust SDK 的写法，`ToolError` 带不了结构化内容）正常回 `{ "sentLines": 0, "stopped": { "code": "…", "message": "…" } }`；发了几行停在半路的写 `sentLines` 和 `stopped`；不认的 `code` 当插件方法失败（`methodFailed`）。到 3 秒硬上限、玩家按“停下”被收回的回 `clientNoReply`（“可能已经发出去了，先看一眼聊天，别再发一遍”：你可能已经交给客户端了）；调用方自己取消的照旧回 `cancelled`。参数里多一个 `deadlineMs`（离这一次的截止还有多少毫秒，宿主拿到输入锁、回调你那一刻已经按 3 秒上限收过）：不够你发完一次的就别开始，回 `timeUp`（第 4 步 8c 审查加的，只加字段）。
+  - 几个方法登记了同一个窗口时先挑用得了的（登记的先后）；方法给几个游戏时，挑其中正开着的那个（都没开着是第一个）。
+  - 插件被关了、停了、出错了，或者 `needs` 里有开关关着（玩家给这个游戏选了别的发法、选人阶段挑得出来的不算：照玩家选的发，和以前的客户端发法一样）→ 她、自动化、外部 Agent 替玩家发言回 `providerOff`（“前台是 FarmClient.exe，农场插件的“读云端存档”关着，这次没替你发……”），不往那个窗口里按键；**玩家自己的语音输入照旧按键**（前台是什么窗就往哪发）。
+  - Kotone 自己的窗口不归谁。
 - 工具类方法怎么被回调见 [6](#6-入口回调)。
 - **玩家选的频道、切频道**（ADR 070 第 2 期，只给 `game_chat.send`）：`channel_in_state = "<状态的键>"`——状态表里这一项是 `{ "<游戏 id>": "<频道 id>" }`（`[state]` 的 schema 里要有这个属性），自动化程序里写 `chat(text, {channel = "chosen"})` 的照它发（不写频道的、她、外部 Agent 不跟，照旧是默认频道）；`channel_next = "<工具>"`——切到下一个频道的工具（在 `[[tools]]` 里，参数 `{game}`），Kotone 的 `game_chat.channel_next`（只给自动化程序，例如语音输入的“切换频道”）照前台的游戏挑出来的那个方法调它。写在别的入口上、状态里没有那一项、工具没声明的，`plugin validate` 报 ✗。
 
@@ -260,6 +267,20 @@ uri = "ui://farm/mini"
 ```
 
 - 每个页面都是一个 MCP App 资源（HTML，`text/html;profile=mcp-app`），由你的服务器提供（`resources/list` 列出来、`resources/read` 按地址给）。同一个资源可以既是整页也是卡片。
+- **页面素材**（第 4 步 8c 加的，只加不改；**只给 Kotone 自己带的插件**，第三方插件写了 `plugin validate` 报错，Kotone 也不认——第三方的图片放进 HTML 里，或者用下面 `csp.resourceDomains` 声明的网址）：清单写
+
+  ```toml
+  [ui]
+  assets = true
+  ```
+
+  页面里用相对地址 `assets/<路径>`（例如 `<img src="assets/champion/Ahri.png">`），Kotone 的回环代理经 MCP `resources/read` 向你要 `ui://<你的 id>/assets/<路径>`，你回一个 `blob`（base64）内容、`mimeType` 照扩展名。Rust SDK 用 `PluginServer::assets(|bridge, path| async move { … })` 注册（回 `None` = 没有这个素材），SDK 和宿主两边都照同一份规矩查：
+  - 路径 1–256 个字，用 `/` 分段，每段非空、不是 `.` / `..`，只有字母、数字和 `._-`（`..`、绝对路径、反斜杠、`?`、`%` 都过不了，不会交到你手里）；
+  - 扩展名只认 `png`、`jpg`、`jpeg`、`webp`、`gif`、`svg`（不分大小写），类型照扩展名（`image/png`、`image/jpeg`、`image/webp`、`image/gif`、`image/svg+xml`），你回的 `mimeType` 和它对不上当没有；
+  - 内容要和扩展名对得上（第 4 步 8c 审查加的）：`png`、`jpg` / `jpeg`、`webp`、`gif` 看文件头；`svg` 要是 svg，里面不能有脚本（`<script`、`javascript:`、`on…=` 事件属性、`<foreignObject>` / `<iframe>` / `<embed>` / `<object>`），也不能引用外面的东西（`href` / `xlink:href`、`url(…)` 只能指向本文件里的 `#…`，不能有 `@import`、`<!ENTITY`；`xmlns` 名字空间不算引用）。对不上当没有；
+  - 一个素材最多 8 MiB（8 388 608 字节），大了当没有；
+  - 插件被玩家关了不读；按需启动的先起。素材照 `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox` 和 `nosniff` 给页面（svg 里的脚本不跑）。
+  - 页面、卡片、侧栏的地址不能放在 `ui://<id>/assets/` 下面（`plugin validate` 报错）；写了 `[ui] assets = true` 却没注册处理函数（或者反过来）SDK 起不来。
 - 卡片发出去时必带一句 `summary`。悬浮窗和游戏里只显示这句话，不放页面。
 - 怎么显示（ADR 066 第 1 期）：插件页里是整页（`displayMode: "fullscreen"`）；聊天里的卡片是 `inline`，点开在右侧栏是 `fullscreen`；悬浮窗（游戏里看到的就是它）里只有卡片名和 `summary`，不起页面。
 - 页面要连外网，在资源的 `csp.connectDomains` 里声明，没声明的拦掉（照 MCP Apps：从 `default-src 'none'` 开始，`connect-src` 只放行声明的地址）。外网的图片同样在 `csp.resourceDomains` 里声明（例如网易云的封面 `https://*.music.126.net`）；Rust SDK 用 `PluginServer::app_with_ui(uri, html, json!({"csp": {...}}))` 把它写进资源的 `_meta.ui`。注意 `resourceDomains` 照 MCP Apps 是“静态资源”的来源：Kotone 拼 CSP 时它同时放开 `script-src`、`style-src`、`img-src`、`font-src`、`media-src`（`apps_proxy.rs` 的 `app_csp`），声明的域名上的脚本也能在页面里跑——只写你信得过、确实要用的域名。
@@ -439,7 +460,7 @@ to = ["ripe"]                 # changed：只在变成这些值之一时发；�
 | 类 | 桥提供 | 规矩 |
 |---|---|---|
 | 1 | 发事件、更新状态 | 只能发清单里登记过的事件（按 Schema 校验）；状态只能写自己的命名空间（见 5.1） |
-| 1 | 读“听和看” | `screen.ocr`（截前台窗口的一块、识别文字）、本地 OCR 的状态（`ocr.local`）。`screen.ocr`、`ocr.local` 按权限表的“只读”查；插件被玩家关了就拒绝。“听”（`kotone/listen.start`：录某几个程序的声音或者玩家的麦克风，一句一句给原文、语种、哪个程序 / 麦克风，地基切句、识别）第 4 步 6a 随同传插件（ADR 071）加的，**这一版只给 Kotone 自己带的插件**，要声明扬声器 / 麦克风；插件停了、崩了、被关了就停，不存录音。在能力目录里是地基的 `hearing.listen_app`（听程序，伙伴也直接用）和 `hearing.listen_mic`（听麦克风，只给插件）（第 4 步 6c 登记）；关卡见下面 `kotone/listen.start` 那一行；开始前看识别能不能用是 `kotone/listen.status` |
+| 1 | 读“听和看” | `screen.ocr`（截前台窗口的一块、识别文字）、本地 OCR 的状态（`ocr.local`）；下载推荐的本地 OCR 模型（`ocr.download_local`，第 4 步 8c，**只给 Kotone 自己带的插件**，见 5.2 那一行）。`screen.ocr`、`ocr.local` 按权限表的“只读”查；插件被玩家关了就拒绝。“听”（`kotone/listen.start`：录某几个程序的声音或者玩家的麦克风，一句一句给原文、语种、哪个程序 / 麦克风，地基切句、识别）第 4 步 6a 随同传插件（ADR 071）加的，**这一版只给 Kotone 自己带的插件**，要声明扬声器 / 麦克风；插件停了、崩了、被关了就停，不存录音。在能力目录里是地基的 `hearing.listen_app`（听程序，伙伴也直接用）和 `hearing.listen_mic`（听麦克风，只给插件）（第 4 步 6c 登记）；关卡见下面 `kotone/listen.start` 那一行；开始前看识别能不能用是 `kotone/listen.status` |
 | 2 | 注册方法 | 清单 `[[methods]]`，见 [6](#6-入口回调)：入口回调这一次调用期间借按键、打字、等待、检查前台（`input.*`） |
 | 3 | 共享资源 | 清单 `[[resources]]`；没声明的拿不到（每一种给什么见 [3.6](#36-resources-共享资源)） |
 | 服务 | 凭据 | `secret.get` / `secret.set`：只能读写自己那份（Windows 凭据管理器，条目名 `plugin:<id>:<名字>`，和 Kotone 自己的条目永远不撞），永远不进日志和诊断 |
@@ -523,6 +544,7 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 | `kotone/input.foreground` | `token` | `{ "process": "League of Legends.exe" \| null, "isKotone": false }`；只在入口回调里 |
 | `kotone/screen.ocr` | `process`（只截这个进程的窗口，前台不是它就不截）、`region`（客户区比例 `[x, y, w, h]`）、可选 `localOnly`（固定用本地模型） | `{ "texts": [{ "text": "…", "rect": [x, y, w, h] }] }` |
 | `kotone/ocr.local` | `{}` | `{ "state": "ready", "model": "…", "name": "…" }`；或 `"missing"`（再带推荐的 `model`、`name`、`bytes`，玩家在 Kotone 里下）；或 `"failed"`（带 `reason`） |
+| `kotone/ocr.download_local` | `{}` | 下完以后的状态（同 `ocr.local`，一般是 `{ "state": "ready", … }`；本来就装好了直接回）。下的是 `ocr.local` 推荐的那个模型，和「设置 → 模型 → 文字识别」的下载同一套（同一时间只下一个模型、逐文件校验、进度显示在 Kotone 的界面上），**不改**玩家选的文字识别。第 4 步 8c（英雄联盟上桥：海斗三选一卡片上玩家点“下载”）加的，**只给 Kotone 自己带的插件**：下的是 Kotone 自己的模型（一百多 MB，进 Kotone 的模型目录，不是你自己的目录；占“同一时间只下一个模型”的名额、花玩家的磁盘），第三方回 `denied`——要下东西用 `kotone/download` 下进自己的 `data/` / `cache/`。插件被玩家关了回 `denied`；再照权限表判一次：请求照能力目录里 `models.download` 那一条组（和伙伴下载模型同一份），插件进程这一期没有自己的一行，只看她那一行的模式——只读模式下回 `denied`（第 4 步 8c 审查加的）。别的模型正在下载（同一时间只下一个）回 `busy`，不排队等，过一会儿再点（本来就装好了的照样直接回）。没下成回 `unavailable`（原因写着）。不要求在工具调用里（一个模型要下几分钟：玩家点了以后在你自己的后台任务里等，要显示“正在下载”自己记着）；你停了、崩了宿主就不再等（模型的下载不能中途取消，照常下完）。只在玩家点了“下载”时调 |
 | `kotone/listen.start` | `source`（`speaker` 听程序的声音 / `mic` 听玩家的麦克风）、`apps`（`speaker` 要 1 到 8 个进程名，例如 `Discord.exe`，不带路径，每个最多 64 个字；`mic` 不写）、可选 `language`（说的大概是什么语言，最多 16 个字：现在的识别自动判语种，收下、不用） | `{ "session": "…", "source": "speaker", "apps": ["Discord.exe"], "notRunning": [], "recognizer": "…", "online": false }`；之后每听到一句发 `notifications/kotone/heard`。录音、切句（VAD）、识别都是地基的（识别照地基的规则挑：玩家选的识别听得懂外语就用它，否则本地 SenseVoice）；`online = true` 时每句发给在线识别、计费（算这个插件的）。`apps` 里开始时没在运行的写在 `notRunning`（不听，后来开的也不听），都没在运行时回 `unavailable`；要听的程序后来都退出了，宿主收掉这一路、发 `listen_ended`。关卡按顺序：**这一版只给 Kotone 自己带的插件**（第三方回 `denied`）；只在工具调用里（你自己的后台里回 `denied`）；正在进行的调用里要有工具的副作用标了这一路的标记——听程序 `listens-to-game-audio`、听麦克风 `listens-to-microphone`，没有回 `denied`（谁调那个工具，权限表已经照这个标记判过一次：伙伴调时照她那一行，只读模式下就到不了这里）；要在清单里声明扬声器（`speaker`）/ 麦克风（`microphone`），没声明回 `not_declared`；插件被玩家关了回 `denied`；最后照权限表判一次：请求照能力目录里 `hearing.listen_app` / `hearing.listen_mic` 那一条组（影响分级对外、副作用同上，和伙伴直接调 `hearing.listen_app` 同一份），插件进程这一期没有自己的一行，只看她那一行的模式——只读模式下回 `denied`（“当前是只读模式”），别的模式放行，她那一行按工具的规则不管插件（第 4 步 6c；以前这里按“只读、没有副作用”判，只读模式也放行）；一个插件同时最多 4 路。麦克风那一路让着呼叫、说话键：玩家按着呼叫键 / 说话键、在通话里、自动化在“听一句”时这几句不收。谁在听显示在悬浮窗上（写明哪个插件在听麦克风 / 哪几个程序，ADR 056）。你停了、崩了、被关了，宿主把你开的全停掉；只在内存里处理，不存录音。只给内置插件是第 4 步 6a 随同传加的（录玩家的麦克风、别的程序的声音是隐私，第三方给不给待玩家定）；工具上的标记和 `elevated.run`、`game_chat.send` 一样（询问规则调那个工具时已经照它判过）。开了不读的上限（没人读的一路过一会儿停）这一版在插件里做（同传自己的），开放给第三方以前宿主要自己加 |
 | `kotone/listen.stop` | `session` | `{}`；只能停自己开的（别人的回 `not_yours`），随时都行 |
 | `kotone/listen.status` | 无 | `{ "ready": true, "recognizer": "…", "online": false }` 或 `{ "ready": false, "reason": "…" }`：现在开始听的话用哪个识别（照 `kotone/listen.start` 同一套规则挑），用不了时 `reason` 是给人看的一句（例如本地识别没下载）。只读、不录音、随时都行（第 4 步 6c 加的，给同传首页开始前写明）；和 `listen.start` 一样**这一版只给 Kotone 自己带的插件**，第三方回 `denied` |
@@ -575,6 +597,7 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 | -32058 | `unavailable` | Kotone 这边做不了（下载失败、窗口打不开、凭据库读不了） |
 | -32059 | `denied` | 不让做：权限表不允许（包括入口回调里按键：玩家禁止了这个游戏里的自动化输入）、插件被玩家关了、还没开放（第三方插件问玩家）、已经有一个问题在等回答 |
 | -32060 | `stale` | 这条连接已经作废（插件停了、崩了以后还在路上的请求） |
+| -32061 | `busy` | 忙：同一时间只能做一件的那件事正在做（`ocr.download_local`：别的模型正在下载），等一会儿再试。第 4 步 8c 审查加的 |
 
 **工具调用**：照 MCP 的 `tools/call`。Kotone 发请求时带 `progressToken`：你每发一次 `notifications/progress`，这次调用的时限从那时起再算 10 秒，总上限 60 秒；超时 Kotone 发 `notifications/cancelled`。
 
@@ -605,7 +628,7 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 
   | 入口 | 参数 | 回什么 |
   |---|---|---|
-  | `game_chat.send` | `{ "text": "整理好的几行，\n 隔开", "lines": ["…"], "channel": "team", "send": true }`（`channel` 是频道 id；`send = false` 是只打进聊天框不发） | 成功就行；只发了一部分时 `structuredContent` 写 `{ "sentLines": 1 }`。没做成回 `isError: true`，那句话就是回执 |
+  | `game_chat.send` | `{ "text": "整理好的几行，\n 隔开", "lines": ["…"], "channel": "team", "send": true }`（`channel` 是频道 id；`send = false` 是只打进聊天框不发）；登记了客户端窗口（`windows`）的选人阶段方法多一个 `deadlineMs`（离截止还有多少毫秒，第 4 步 8c 审查） | 成功就行；只发了一部分时 `structuredContent` 写 `{ "sentLines": 1 }`。登记了客户端窗口（`windows`）的选人阶段方法还可以写实际的频道 `channel`、`channelName`（例如 `"选英雄的聊天"`，最多 64 个字；第 4 步 8c）、停在半路的原因 `stopped: {code, message}`，没做成时 `structuredContent.code` 写原因的种类（见 [3.5](#35-methods-入口方法) 那一条）。没做成回 `isError: true`，那句话就是回执 |
   | `game_chat.read` | `{}` | `structuredContent` 写 `{ "lines": ["…"] }`（聊天里的字；Kotone 当别人写的、不可信的数据交出去） |
   | `game_voice.say` | `{ "text": "…" }` | 成功就行 |
 

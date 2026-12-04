@@ -95,6 +95,10 @@ pub struct Manifest {
     /// 侧栏底部的小页面（ADR 066）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar: Option<Sidebar>,
+    /// 页面用的东西（第 4 步 8c）：`assets = true` 时页面的图片等素材经桥向插件要（`ui://<id>/assets/<路径>`）。
+    /// **只认 Kotone 自己带的插件**（第三方写了 `plugin validate` 报错，Kotone 也不认）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui: Option<Ui>,
 
     /// 数据开关（各带风险说明）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -349,6 +353,15 @@ pub struct Method {
     /// 地基的 `game_chat.channel_next`（语音输入的“切换频道”）照现在的游戏挑出这个方法、调它。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_next: Option<String>,
+    /// 只给 `game_chat.send` 的选人阶段工具方法（`scene = "champSelect"` + `tool`，第 4 步 8c）：游戏客户端的窗口
+    /// （进程名，例如 `LeagueClientUx.exe`）。前台是这些窗口时，替玩家发言经这个方法发（插件经客户端接口发，不按键）；
+    /// **只认 Kotone 自己带的插件**。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<String>,
+    /// 和 `windows` 一起用：发的时候要哪些数据开关（`[[sources]]` 的 id）开着。插件或这些开关关着时，前台是 `windows`
+    /// 里的窗口：她、自动化、外部 Agent 替玩家发言回“开关关着”（不往那个窗口里按键），玩家自己的语音输入照旧按键。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
 }
 
 /// `keys_in_state` 那一项里“没对上游戏时的默认”用的键。
@@ -633,6 +646,16 @@ pub struct Card {
 pub struct Sidebar {
     /// MCP App 资源的地址 `ui://<插件 id>/<路径>`。
     pub uri: String,
+}
+
+/// 页面用的东西（第 4 步 8c）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Ui {
+    /// 页面要的素材（图片）经桥向插件要：页面里写 `assets/<路径>`，Kotone 经 MCP `resources/read` 读
+    /// `ui://<插件 id>/assets/<路径>`（插件回 blob）。路径、扩展名、大小有上限（只认 png、jpg、jpeg、webp、gif、svg，最多 8 MiB）。只认 Kotone 自己带的插件。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub assets: bool,
 }
 
 /// 设置：Kotone 照这些字段画表单，存进 `plugins.<id>.settings`（`secret` 进凭据库）。

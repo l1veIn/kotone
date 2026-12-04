@@ -139,6 +139,14 @@ pub mod method {
     pub const SCREEN_OCR: &str = "kotone/screen.ocr";
     /// 本地文字识别能不能用：`{}` → [`super::LocalOcr`]。
     pub const OCR_LOCAL: &str = "kotone/ocr.local";
+    /// 下载 [`OCR_LOCAL`] 推荐的本地文字识别模型、等它下完：`{}` → [`super::LocalOcr`]（下完以后的，一般是 `ready`；本来就装好了
+    /// 直接回）。第 4 步 8c（英雄联盟上桥：海斗三选一卡片上玩家点“下载”）加的，**只给 Kotone 自己带的插件**（第三方回 `denied`：
+    /// 下的是 Kotone 的模型，进 Kotone 的模型目录、占“同一时间只下一个模型”的名额；第三方要下东西用 [`DOWNLOAD`] 下进自己的
+    /// 目录）；插件被玩家关了、权限表不让（照能力目录里 `models.download` 那一条判：只读模式下不让）回 `denied`；别的模型正在
+    /// 下载回 `busy`（不排队等）；没下成回 `unavailable`（原因写着）。不要求在工具调用里（下一个模型要几分钟）；下的进度
+    /// 照常显示在 Kotone 的界面上，插件这边只等结果（要显示“正在下载”自己记着）。插件停了、崩了，宿主不再等（模型的下载不能中途取消，照常下完）。**不改**
+    /// 玩家选的文字识别。
+    pub const OCR_DOWNLOAD_LOCAL: &str = "kotone/ocr.download_local";
     /// 入口回调里借的原语：按一个键（按一下 / 按下 / 松开）：[`super::InputKeyParams`] → `{}`。
     pub const INPUT_KEY: &str = "kotone/input.key";
     /// 入口回调里借的原语：打字：[`super::InputTypeParams`] → `{}`。
@@ -1105,10 +1113,13 @@ pub enum ErrorKind {
     Denied,
     /// 这个连接已经作废（插件停了、崩了以后还在路上的请求）。
     Stale,
+    /// 忙：同一时间只能做一件的事正在做（第 4 步 8c 起：别的模型正在下载，`kotone/ocr.download_local`）。等它做完再试，不用
+    /// 跟玩家说“不让”。
+    Busy,
 }
 
 impl ErrorKind {
-    pub const ALL: [ErrorKind; 12] = [
+    pub const ALL: [ErrorKind; 13] = [
         ErrorKind::InvalidParams,
         ErrorKind::MethodNotFound,
         ErrorKind::NotDeclared,
@@ -1121,6 +1132,7 @@ impl ErrorKind {
         ErrorKind::Unavailable,
         ErrorKind::Denied,
         ErrorKind::Stale,
+        ErrorKind::Busy,
     ];
 
     /// JSON-RPC 错误码。
@@ -1138,6 +1150,7 @@ impl ErrorKind {
             ErrorKind::Unavailable => -32058,
             ErrorKind::Denied => -32059,
             ErrorKind::Stale => -32060,
+            ErrorKind::Busy => -32061,
         }
     }
 
@@ -1156,6 +1169,7 @@ impl ErrorKind {
             ErrorKind::Unavailable => "unavailable",
             ErrorKind::Denied => "denied",
             ErrorKind::Stale => "stale",
+            ErrorKind::Busy => "busy",
         }
     }
 

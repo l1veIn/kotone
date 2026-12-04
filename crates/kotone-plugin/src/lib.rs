@@ -33,6 +33,7 @@
 //!
 //! **默认特性和 `testing` 不依赖 `kotone-core`**（锚点文件夹规矩 2：插件只依赖插件桥）：`tests/boundaries.rs` 锁住。
 
+pub mod assets;
 pub mod bridge;
 pub mod bundle;
 #[cfg(any(feature = "host", feature = "testing"))]
@@ -56,7 +57,7 @@ pub use manifest::{
     Activation, ActivationMode, ActivationTable, Audience, Card, ChatChannel, Compare, Declares,
     Effect, Entry, Event, FieldGroup, FieldKind, FieldSpec, I18n, KeySequence, Manifest, Method,
     Notice, Page, ReadError, Resource, ResourceKind, Scene, Settings, SettingsLogin, SettingsTest,
-    ShowIf, Sidebar, Signal, Source, Space, Start, State, Tool, Watch,
+    ShowIf, Sidebar, Signal, Source, Space, Start, State, Tool, Ui, Watch,
 };
 pub use validate::{check_fields, Problem, Rules, Severity};
 

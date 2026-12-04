@@ -116,6 +116,22 @@ pub enum StopCode {
 }
 
 impl StopCode {
+    /// 全部的值（[`Self::from_code`] 照这一份认）。
+    pub const ALL: [StopCode; 7] = [
+        Self::NoChatHere,
+        Self::NoSuchChannel,
+        Self::ClientUnavailable,
+        Self::ClientRejected,
+        Self::ClientNoReply,
+        Self::TimeUp,
+        Self::Cancelled,
+    ];
+
+    /// `noChatHere` 这样的值 → 种类；不认的回 None（插件桥的方法回的 `code`，第 4 步 8c 评审）。
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.as_str() == code)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::NoChatHere => "noChatHere",

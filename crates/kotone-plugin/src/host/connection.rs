@@ -721,6 +721,43 @@ impl BridgeHandler {
         })
     }
 
+    /// 下载推荐的本地文字识别模型（`kotone/ocr.download_local`，第 4 步 8c）：**只给 Kotone 自己带的插件**——下的是 Kotone 自己
+    /// 的模型（一百多 MB，进 Kotone 的模型目录、不是插件自己的目录，占全局“同一时间只下一个模型”的名额），第三方插件要下东西用
+    /// `kotone/download` 下进自己的目录；插件被玩家关了也不下。不要求在工具调用里（玩家在页面上点了“下载”，插件在后台等它下完，
+    /// 下的时候 Kotone 的界面照常显示进度）。下完回现在的 [`bridge::LocalOcr`]，没下成回 `unavailable`（原因写着）。
+    async fn download_local_ocr(&self) -> Result<CustomResult, ErrorData> {
+        if !self.managed.launch.builtin() {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "下载本地文字识别模型这一版只给 Kotone 自己带的插件（下进 Kotone 的模型目录、占模型下载的名额）；要下东西用 kotone/download 下进自己的目录",
+            ));
+        }
+        // 插件开着、权限表让（第 4 步 8c 评审：照能力目录里 `models.download` 那一条判，和她下载模型同一个判断——只读模式下不让）
+        self.may_read(kotone_core::catalog::host::foundation::TOOL_MODELS_DOWNLOAD)?;
+        let services = &self.shared.services;
+        // 下好了的直接回；别的模型正在下（共用一个名额）回“忙”，不排队等（等多久说不准，插件自己决定过一会儿再点）
+        if !matches!(
+            services.local_ocr(self.id()),
+            bridge::LocalOcr::Ready { .. }
+        ) && services.model_download_busy()
+        {
+            return Err(bridge_error(
+                ErrorKind::Busy,
+                "现在有别的模型正在下载（同一时间只下一个）：等它下完再试",
+            ));
+        }
+        services
+            .download_local_ocr(self.id(), self.ct.child_token())
+            .await
+            .map_err(|why| {
+                bridge_error(
+                    ErrorKind::Unavailable,
+                    format!("本地文字识别模型没下成：{why}"),
+                )
+            })?;
+        reply(self.shared.services.local_ocr(self.id()))
+    }
+
     /// 用当前角色的声音合成：**只在入口回调里能用**（ADR 065 / 061）：带着 `game_voice.say` 的方法这一次回调的令牌才放行，
     /// 别的时候（没令牌、令牌作废了、别的入口）一律拒绝，免得插件拿她的声音绕过说话队列。
     async fn synthesize(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
@@ -1352,6 +1389,7 @@ impl BridgeHandler {
                 self.may_read("ocr.local")?;
                 reply(services.local_ocr(self.id()))
             }
+            method::OCR_DOWNLOAD_LOCAL => self.download_local_ocr().await,
             other => Err(bridge_error(
                 ErrorKind::MethodNotFound,
                 format!("插件桥没有方法 {other}"),
@@ -1731,6 +1769,53 @@ impl Connection {
             text: text.to_string(),
             meta: first.get("_meta").cloned(),
         })
+    }
+
+    /// 读一个二进制资源（页面素材 `ui://<id>/assets/…`，第 4 步 8c）：回 (插件说的类型, 内容)。插件回的不是 `blob`、base64 解不开、
+    /// 比 `max_bytes` 大都算错（大的在解开以前就拦）。
+    pub(crate) async fn read_blob(
+        &self,
+        uri: &str,
+        limits: &Limits,
+        max_bytes: usize,
+    ) -> Result<(Option<String>, Vec<u8>), CallError> {
+        let params: rmcp::model::ReadResourceRequestParams =
+            serde_json::from_value(json!({ "uri": uri }))
+                .map_err(|e| CallError::Failed(e.to_string()))?;
+        let read = tokio::time::timeout(limits.tool_timeout, self.peer.read_resource(params))
+            .await
+            .map_err(|_| CallError::Timeout(limits.tool_timeout))?
+            .map_err(|e| match e {
+                ServiceError::McpError(data) => CallError::Failed(data.message.to_string()),
+                ServiceError::TransportClosed => CallError::Failed("插件断开了".into()),
+                other => CallError::Failed(other.to_string()),
+            })?;
+        let raw = serde_json::to_value(read).unwrap_or_default();
+        let first = raw
+            .pointer("/contents/0")
+            .ok_or_else(|| CallError::Failed(format!("插件没给资源 {uri} 的内容")))?;
+        let blob = first
+            .get("blob")
+            .and_then(Value::as_str)
+            .ok_or_else(|| CallError::Failed(format!("资源 {uri} 不是二进制内容（blob）")))?;
+        if blob.len() > max_bytes.div_ceil(3) * 4 {
+            return Err(CallError::Failed(format!(
+                "资源 {uri} 超过 {max_bytes} 字节"
+            )));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(blob)
+            .map_err(|e| CallError::Failed(format!("资源 {uri} 的 blob 解不开：{e}")))?;
+        if bytes.len() > max_bytes {
+            return Err(CallError::Failed(format!(
+                "资源 {uri} 超过 {max_bytes} 字节"
+            )));
+        }
+        let mime = first
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        Ok((mime, bytes))
     }
 
     /// 宿主调插件的请求（`kotone/settings.migrate`）：回的结果，或者为什么没回（插件不认、出错、超时、断了）。

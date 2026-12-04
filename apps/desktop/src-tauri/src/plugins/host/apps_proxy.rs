@@ -41,7 +41,7 @@ const SANDBOX_CSP: &str =
 frame-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'";
 
 /// 素材响应自己的 CSP：图片（含 SVG）被直接打开时也跑不了脚本、连不了外面（素材那边的建议）。
-const ASSET_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+pub(crate) const ASSET_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
 /// 一个插件的 App 从哪来（桌面端是 `apps::PluginSource`，测试里是假的）。
 pub trait Source: Send + Sync + 'static {

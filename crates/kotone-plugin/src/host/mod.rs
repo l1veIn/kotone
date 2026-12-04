@@ -458,6 +458,22 @@ pub trait Services: Send + Sync + 'static {
             reason: "这里没有本地文字识别".into(),
         }
     }
+    /// 下载 [`crate::bridge::LocalOcr::Missing`] 里推荐的本地文字识别模型（`kotone/ocr.download_local`，第 4 步 8c；只给内置插件，
+    /// 桥那边先拦了）：和「设置 → 模型 → 文字识别」的下载同一套（同一时间只下一个模型、逐文件校验、进度照常给 Kotone 的界面），
+    /// **不改**全局的文字识别选择。下完（或者本来就装好了）回 Ok；`cancel` 取消了（插件停了、崩了）就不用再等。
+    /// 现在有没有模型正在下载（模型、语音包共用一个下载名额）：`kotone/ocr.download_local` 先看一眼，正在下的回“忙”
+    /// （[`crate::bridge::ErrorKind::Busy`]），不排队等别的下载。
+    fn model_download_busy(&self) -> bool {
+        false
+    }
+    fn download_local_ocr(
+        &self,
+        plugin: &str,
+        cancel: CancellationToken,
+    ) -> BoxFuture<Result<(), String>> {
+        let _ = (plugin, cancel);
+        Box::pin(async { Err("这里不能下载文字识别模型".to_string()) })
+    }
     /// 读一条凭据（`key` 已经是 [`secret_entry`] 拼好的 `plugin:<插件 id>:<名字>`）。
     fn secret_get(&self, key: &str) -> Result<Option<String>, String> {
         let _ = key;
@@ -1666,10 +1682,9 @@ impl PluginHost {
         // 玩家在插件页关了的不起
         let always: Vec<Arc<Managed>> = self
             .shared
-            .lock_plugins()
-            .values()
+            .plugins()
+            .into_iter()
             .filter(|m| m.start == Start::Always && self.shared.services.plugin_enabled(m.id()))
-            .cloned()
             .collect();
         for managed in always {
             let shared = self.shared.clone();
@@ -1761,10 +1776,12 @@ impl PluginHost {
     /// 超过 128 字的不要，最多 4096 个。
     pub async fn hotwords(&self, game: &str, allow: impl Fn(&str) -> bool) -> Vec<String> {
         let services = &self.shared.services;
+        // 先在登记表的锁里抄一份，锁外再问外壳（`plugin_enabled`、`allow`）：外壳的回调会回来读宿主（例如
+        // `host.builtin(id)`），拿着锁问会自己等自己（第 4 步 8c 评审）
         let asks: Vec<String> = self
             .shared
-            .lock_plugins()
-            .values()
+            .plugins()
+            .into_iter()
             .filter(|m| services.plugin_enabled(m.id()) && allow(m.id()))
             .filter(|m| m.life().status == Status::Running)
             .filter_map(|m| m.manifest.hotwords.as_ref().map(|h| h.tool.clone()))
@@ -1831,6 +1848,55 @@ impl PluginHost {
         conn.read_resource(uri, &self.shared.config.limits).await
     }
 
+    /// 读一个插件的页面素材（`ui://<插件>/assets/<path>`，第 4 步 8c）：**只给 Kotone 自己带的、清单写了 `[ui] assets = true`
+    /// 的插件**，插件被玩家关了不读。路径、扩展名照 [`crate::assets`] 查（`..`、绝对路径、不认的扩展名先拦掉，不问插件）；插件回的
+    /// 类型要和扩展名对得上，最多 [`crate::assets::MAX_ASSET_BYTES`]。和读页面一样，按需启动的先起。
+    pub async fn read_asset(
+        &self,
+        plugin: &str,
+        path: &str,
+    ) -> Result<crate::assets::Asset, CallError> {
+        let managed = self
+            .shared
+            .get(plugin)
+            .ok_or_else(|| CallError::Failed(format!("没有插件 {plugin}")))?;
+        if !managed.launch.builtin() {
+            return Err(CallError::Failed(format!(
+                "插件 {plugin} 不是 Kotone 自己带的：页面素材经桥读只给内置插件"
+            )));
+        }
+        if !managed.manifest.ui.as_ref().is_some_and(|ui| ui.assets) {
+            return Err(CallError::Failed(format!(
+                "插件 {plugin} 的清单没写 [ui] assets = true"
+            )));
+        }
+        if !self.shared.services.plugin_enabled(plugin) {
+            return Err(CallError::Failed(format!("插件 {plugin} 被玩家关了")));
+        }
+        let mime = crate::assets::check_path(path).map_err(CallError::Failed)?;
+        let uri = crate::assets::asset_uri(plugin, path);
+        let conn = self.shared.clone().ready(&managed).await?;
+        let (given, bytes) = conn
+            .read_blob(
+                &uri,
+                &self.shared.config.limits,
+                crate::assets::MAX_ASSET_BYTES,
+            )
+            .await?;
+        if given.as_deref().is_some_and(|g| g != mime) {
+            return Err(CallError::Failed(format!(
+                "素材 {uri} 的类型是 {}，扩展名说是 {mime}",
+                given.unwrap_or_default()
+            )));
+        }
+        crate::assets::check_content(mime, &bytes)
+            .map_err(|why| CallError::Failed(format!("素材 {uri}：{why}")))?;
+        Ok(crate::assets::Asset {
+            mime_type: mime.to_string(),
+            bytes,
+        })
+    }
+
     /// 玩家点了“重启”：清掉崩溃记录，停掉现在的（如果有），重新起。
     pub async fn restart(&self, id: &str) -> Result<(), String> {
         let managed = self
@@ -1872,7 +1938,8 @@ impl PluginHost {
     pub fn stop_methods(&self, reason: &str) -> MethodsStopped {
         let callbacks = self.cancel_callbacks();
         // 问玩家的卡片都收起来（它在碰玩家）
-        for managed in self.shared.lock_plugins().values() {
+        let plugins = self.shared.plugins();
+        for managed in &plugins {
             if let Some(ask) = managed
                 .asking
                 .lock()
@@ -1882,10 +1949,9 @@ impl PluginHost {
                 ask.cancel();
             }
         }
-        let running: Vec<Arc<Connection>> = self
-            .shared
-            .lock_plugins()
-            .values()
+        // 锁外问外壳（`player_started`）：见 [`Shared::plugins`]
+        let running: Vec<Arc<Connection>> = plugins
+            .iter()
             .filter(|m| !self.shared.services.player_started(m.id()))
             // 没接桥的第三方（只给工具）不认桥的通知
             .filter(|m| !m.tools_only)
@@ -2157,6 +2223,12 @@ impl Shared {
 
     fn get(&self, id: &str) -> Option<Arc<Managed>> {
         self.lock_plugins().get(id).cloned()
+    }
+
+    /// 登记表现在的一份（按 id 排）。要问外壳（[`Services`]）或者调外面给的回调的，先拿这一份、放开锁再问：外壳的回调会回来
+    /// 读宿主（`manifest`、`builtin`……又拿这把锁），拿着锁问会自己等自己（第 4 步 8c 评审）。
+    pub(crate) fn plugins(&self) -> Vec<Arc<Managed>> {
+        self.lock_plugins().values().cloned().collect()
     }
 
     fn owner_of(&self, tool: &str) -> Option<Arc<Managed>> {

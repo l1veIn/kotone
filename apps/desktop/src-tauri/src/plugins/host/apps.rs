@@ -179,6 +179,42 @@ impl super::apps_proxy::Source for RemoteSource {
     }
 }
 
+/// 经插件桥读内置插件的一个页面素材：插件开着（和读页面同一个判断）、清单写了 `[ui] assets = true`；路径、扩展名、类型、大小
+/// 由插件桥的宿主照 `kotone_plugin::assets` 查（只认 png / jpg / jpeg / webp / gif / svg，最多 8 MiB）。读不到的写进日志，回
+/// None（代理回 404）。
+pub async fn read_builtin_asset(app: &AppHandle, id: &str, path: &str) -> Option<Asset> {
+    let adapter = super::builtin::adapters()
+        .iter()
+        .find(|p| p.manifest().id == id)?;
+    if !enabled(&settings(app), adapter.manifest()) {
+        return None;
+    }
+    asset_from_host(super::host()?, id, path).await
+}
+
+/// [`read_builtin_asset`] 里经插件桥那一段（开关已经看过）：清单写了 `[ui] assets = true` 才向插件要。单独拿出来，测试能拿
+/// 一个真宿主走一遍“回环代理 → 插件桥 → 插件”。
+pub async fn asset_from_host(
+    host: &kotone_plugin::host::PluginHost,
+    id: &str,
+    path: &str,
+) -> Option<Asset> {
+    // 没写 `[ui] assets` 的插件没有素材（和以前一样回 404，不记日志）
+    if !host.manifest(id)?.ui.is_some_and(|ui| ui.assets) {
+        return None;
+    }
+    match host.read_asset(id, path).await {
+        Ok(asset) => Some(Asset {
+            mime_type: asset.mime_type,
+            bytes: asset.bytes,
+        }),
+        Err(e) => {
+            kotone_core::log::log(&format!("插件 {id} 的素材 {path} 没读到：{e}"));
+            None
+        }
+    }
+}
+
 /// 走插件桥的内置插件（ADR 069 第 4 期起，例如游戏库的「游戏库」页）的 MCP App：地址是它清单里的整页 `[[pages]]`、卡片
 /// `[[cards]]`、左侧栏底部的小页面 `[sidebar]`（`ui://<插件>/…`，[`kotone_plugin::Manifest::ui_uris`]），归属照清单认。
 /// （第 4 步 4b 以前只认整页：卡片、侧栏小页面在桌面端打不开，卡片退回摘要。）
@@ -260,7 +296,7 @@ pub async fn read_builtin(
     })
 }
 
-/// 回环代理里一个走插件桥的内置插件的 App 从哪来（每次经插件桥读；没有素材，页面是一个文件）。
+/// 回环代理里一个走插件桥的内置插件的 App 从哪来（每次经插件桥读；清单写了 `[ui] assets = true` 的，素材也经插件桥读）。
 pub struct BuiltinSource {
     app: AppHandle,
     id: String,
@@ -285,14 +321,36 @@ impl super::apps_proxy::Source for BuiltinSource {
         Box::pin(async move { read_builtin(&app, &id, None, Some(&page)).await })
     }
 
-    fn asset(&self, _path: String) -> BoxFuture<'static, Option<Asset>> {
-        Box::pin(async { None })
+    /// 页面素材（第 4 步 8c）：回环代理已经照 `valid_asset_path` 查过路径；这里经插件桥向插件要（`ui://<id>/assets/<路径>`，
+    /// [`read_builtin_asset`]）。
+    fn asset(&self, path: String) -> BoxFuture<'static, Option<Asset>> {
+        let (app, id) = (self.app.clone(), self.id.clone());
+        Box::pin(async move { read_builtin_asset(&app, &id, &path).await })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 向回环代理发一个 GET（不连外网）：回状态码、小写的响应头、正文。
+    async fn get(origin: &str, path: &str) -> (u16, String, Vec<u8>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let host = origin.trim_start_matches("http://");
+        let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
+        let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply).await.unwrap();
+        let split = reply.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&reply[..split]).to_string();
+        let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (
+            status,
+            head.to_ascii_lowercase(),
+            reply[split + 4..].to_vec(),
+        )
+    }
 
     const LOL_CLIENT_APPS: [&str; 3] = [
         "ui://kotone/lol/match",
@@ -665,6 +723,45 @@ mod tests {
     }
 
     /// 回环代理的 `/assets/lol/<路径>` 走到英雄联盟插件的素材层（`Plugin::asset` → `fetch_asset`）：
+    /// 第 4 步 8c：走插件桥的内置插件的素材，回环代理照 `kotone_plugin_api::valid_asset_path` 先查路径，插件桥的宿主再照
+    /// `kotone_plugin::assets::valid_path` 查一遍（插件标准那个 crate 不依赖别的 kotone crate，抄了一份）：两份规矩一样。
+    #[test]
+    fn the_proxy_and_the_bridge_agree_on_asset_paths() {
+        let mut paths: Vec<String> = [
+            "a.png",
+            "champ/Ahri.webp",
+            "x_y-z.1.svg",
+            "",
+            "..",
+            ".",
+            "../a.png",
+            "a/../b.png",
+            "./a.png",
+            "/a.png",
+            "a//b.png",
+            "a/",
+            "C:/a.png",
+            "a\\b.png",
+            "a b.png",
+            "a.png?x",
+            "%2e%2e/a.png",
+            "图.png",
+            "a\u{0}.png",
+        ]
+        .iter()
+        .map(|p| p.to_string())
+        .collect();
+        paths.push(format!("{}.png", "a".repeat(252)));
+        paths.push(format!("{}.png", "a".repeat(253)));
+        for path in &paths {
+            assert_eq!(
+                kotone_plugin_api::valid_asset_path(path),
+                kotone_plugin::assets::valid_path(path),
+                "{path:?}"
+            );
+        }
+    }
+
     /// 客户端没开时问 CommunityDragon（这里是本机的假服务器，`KOTONE_LOL_CDRAGON`，不连真网），
     /// 第二次走磁盘缓存；三个前缀以外的路径插件不放行，假服务器也没被问到。
     #[tokio::test]
@@ -720,24 +817,6 @@ mod tests {
                 let (plugin, host) = (self.0.clone(), self.1.clone());
                 Box::pin(async move { plugin.asset(host, &path).await })
             }
-        }
-
-        async fn get(origin: &str, path: &str) -> (u16, String, Vec<u8>) {
-            let host = origin.trim_start_matches("http://");
-            let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
-            let request =
-                format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
-            stream.write_all(request.as_bytes()).await.unwrap();
-            let mut reply = Vec::new();
-            stream.read_to_end(&mut reply).await.unwrap();
-            let split = reply.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-            let head = String::from_utf8_lossy(&reply[..split]).to_string();
-            let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
-            (
-                status,
-                head.to_ascii_lowercase(),
-                reply[split + 4..].to_vec(),
-            )
         }
 
         // 本机的假 CommunityDragon：只有阿狸的头像（一段 PNG 文件头，不是拳头的图）
@@ -819,5 +898,115 @@ mod tests {
         .await;
         assert_eq!(status, 404);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 第 4 步 8c 评审：内置插件页面的素材经“回环代理 → 插件桥 → 插件”读得到（png、svg），带素材的 CSP 和 nosniff；越界的
+    /// 路径、不认的扩展名、内容和扩展名对不上的（png 里是网页、svg 引用外面的东西）都是 404。外壳的测试造不出 AppHandle，
+    /// 来源用和 [`BuiltinSource`] 同一段经桥读法（[`asset_from_host`]）；插件开关那一段在 [`read_builtin_asset`] 里。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn built_in_page_assets_come_through_the_proxy_and_the_bridge() {
+        use kotone_plugin::host::{HostConfig, Launch, NoServices, PluginHost};
+        use kotone_plugin::sdk::PluginServer;
+
+        const PICS: &str = r#"
+manifest_version = 2
+kotone = ">=0.2"
+bridge_api = 1
+id = "pics"
+name = "图片测试"
+version = "0.1.0"
+activation = "on_demand"
+
+[[pages]]
+uri = "ui://pics/main"
+title = "图片"
+
+[ui]
+assets = true
+"#;
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfake";
+        const SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect fill="#C89B3C"/></svg>"##;
+        fn server() -> PluginServer {
+            PluginServer::from_toml(PICS)
+                .unwrap()
+                .app("ui://pics/main", "<p>图片</p>")
+                .assets(|_bridge, path: String| async move {
+                    let bytes: &[u8] = match path.as_str() {
+                        "logo.png" | "fake.svg" => PNG,
+                        "icons/crest.svg" => SVG,
+                        "fake.png" => b"<html><script>alert(1)</script></html>",
+                        "far.svg" => b"<svg><image href=\"https://example.com/x.png\"/></svg>",
+                        _ => return None,
+                    };
+                    kotone_plugin::assets::Asset::for_path(&path, bytes.to_vec())
+                })
+        }
+
+        /// 和 `BuiltinSource` 一样经插件桥要素材（少了读设置里的插件开关：这里插件一直开着）。
+        struct PicsSource(PluginHost);
+        impl crate::plugins::host::apps_proxy::Source for PicsSource {
+            fn plugin(&self) -> &str {
+                "pics"
+            }
+            fn resource(&self, _: &str) -> BoxFuture<'static, Result<Resource, String>> {
+                Box::pin(async { Err("这个测试只取素材".into()) })
+            }
+            fn asset(&self, path: String) -> BoxFuture<'static, Option<Asset>> {
+                let host = self.0.clone();
+                Box::pin(async move { asset_from_host(&host, "pics", &path).await })
+            }
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let host = PluginHost::with_runtime(
+            HostConfig::new(home.path(), "0.2.0-test"),
+            Arc::new(NoServices),
+            Arc::new(kotone_core::bus::Bus::default()),
+            tokio::runtime::Handle::current(),
+        );
+        host.add(
+            kotone_plugin::Manifest::from_toml(PICS).unwrap(),
+            Launch::in_process(server),
+        )
+        .unwrap();
+        let proxy =
+            crate::plugins::host::apps_proxy::Proxy::start(Arc::new(PicsSource(host.clone())))
+                .await
+                .unwrap();
+        let base = proxy
+            .sandbox_url("main")
+            .strip_prefix(&proxy.origin())
+            .unwrap()
+            .replace("/sandbox/pics/main", "/assets/pics/");
+        let csp = crate::plugins::host::apps_proxy::ASSET_CSP.to_ascii_lowercase();
+
+        for (path, mime, body) in [
+            ("logo.png", "image/png", PNG),
+            ("icons/crest.svg", "image/svg+xml", SVG),
+        ] {
+            let (status, head, got) = get(&proxy.origin(), &format!("{base}{path}")).await;
+            assert_eq!(status, 200, "{path}: {head}");
+            assert!(head.contains(&format!("content-type: {mime}")), "{head}");
+            assert!(
+                head.contains(&format!("content-security-policy: {csp}")),
+                "{head}"
+            );
+            assert!(head.contains("x-content-type-options: nosniff"), "{head}");
+            assert_eq!(got, body, "{path}");
+        }
+        for refused in [
+            "fake.png",
+            "fake.svg",
+            "far.svg",
+            "none.png",
+            "logo.html",
+            "../logo.png",
+            "icons/../logo.png",
+            "%2e%2e/logo.png",
+        ] {
+            let (status, head, _) = get(&proxy.origin(), &format!("{base}{refused}")).await;
+            assert_eq!(status, 404, "{refused}: {head}");
+        }
+        host.shutdown().await;
     }
 }

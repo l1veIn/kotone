@@ -1837,3 +1837,221 @@ async fn listen_status_follows_the_real_host() {
     assert_eq!(out, json!({"error": "denied"}), "{out}");
     host.close().await;
 }
+
+// ---------- 第 4 步 8c：页面素材、下载本地文字识别模型 ----------
+
+const PICTURES: &str = r#"
+manifest_version = 2
+kotone = ">=0.2"
+bridge_api = 1
+id = "pictures"
+name = "图片"
+version = "0.1.0"
+activation = "on_demand"
+
+[[tools]]
+name = "pictures.download_ocr"
+description = "下本地文字识别模型，把结果或错误交回去"
+effect = "local"
+visible_to = ["automation"]
+
+[[pages]]
+uri = "ui://pictures/main"
+title = "图片"
+
+[ui]
+assets = true
+"#;
+
+/// 插件被问到的素材路径（看不合规矩的有没有交到插件手里）。
+static ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// 一段 png 文件头开头的“图片”（内容要和扩展名对得上）。
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfake";
+
+/// 素材：`a.png` 三个字节；`big.png` 超过上限；`lie.png` 说自己是 svg；别的没有。
+fn pictures_server(manifest: &str) -> PluginServer {
+    PluginServer::from_toml(manifest)
+        .unwrap()
+        .app("ui://pictures/main", "<p>图片</p>")
+        .tool("pictures.download_ocr", download_ocr)
+        .assets(|_bridge, path: String| async move {
+            ASKED.lock().unwrap().push(path.clone());
+            match path.as_str() {
+                "a.png" | "icons/b.png" => Some(kotone_plugin::assets::Asset {
+                    mime_type: "image/png".into(),
+                    bytes: PNG.to_vec(),
+                }),
+                // 扩展名、类型都说是 png，内容是网页；svg 里有脚本（第 4 步 8c 评审：内容也要对得上）
+                "fake.png" => Some(kotone_plugin::assets::Asset {
+                    mime_type: "image/png".into(),
+                    bytes: b"<html><script>alert(1)</script></html>".to_vec(),
+                }),
+                "evil.svg" => Some(kotone_plugin::assets::Asset {
+                    mime_type: "image/svg+xml".into(),
+                    bytes: b"<svg onload=alert(1)/>".to_vec(),
+                }),
+                "big.png" => Some(kotone_plugin::assets::Asset {
+                    mime_type: "image/png".into(),
+                    bytes: vec![0; kotone_plugin::assets::MAX_ASSET_BYTES + 1],
+                }),
+                "lie.png" => Some(kotone_plugin::assets::Asset {
+                    mime_type: "image/svg+xml".into(),
+                    bytes: b"<svg/>".to_vec(),
+                }),
+                _ => None,
+            }
+        })
+}
+
+fn builtin() -> Fake {
+    Fake {
+        builtin: true,
+        ..Fake::default()
+    }
+}
+
+/// 素材经桥读（`ui://<id>/assets/<路径>` 回 blob）；`..`、绝对路径、不认的扩展名不交给插件；超大的、类型和扩展名对不上的、
+/// 没有的读不到；第三方插件（假宿主按第三方装）读不了，也写不了 `[ui] assets`。
+#[tokio::test]
+async fn assets_come_through_the_bridge_within_the_rules() {
+    let host = FakeHost::start_with(pictures_server(PICTURES), builtin())
+        .await
+        .unwrap();
+    let asset = host.read_asset("a.png").await.unwrap();
+    assert_eq!(asset.mime_type, "image/png");
+    assert_eq!(asset.bytes, PNG);
+    assert_eq!(host.read_asset("icons/b.png").await.unwrap().bytes, PNG);
+    ASKED.lock().unwrap().clear();
+    for bad in [
+        "../a.png",
+        "icons/../a.png",
+        "/a.png",
+        "C:/a.png",
+        "a\\b.png",
+        "a.html",
+        "a.js",
+        "a",
+    ] {
+        assert!(host.read_asset(bad).await.is_err(), "{bad}");
+    }
+    assert!(ASKED.lock().unwrap().is_empty(), "不合规矩的路径不交给插件");
+    for refused in ["big.png", "lie.png", "none.png", "fake.png", "evil.svg"] {
+        assert!(host.read_asset(refused).await.is_err(), "{refused}");
+    }
+    // SDK 那一边也照规矩：不合规矩的地址直接回“没有这个资源”，不问处理函数
+    assert!(host
+        .read_resource("ui://pictures/assets/../main")
+        .await
+        .is_err());
+    host.close().await;
+    // 第三方：清单写了 [ui] assets 装不上；没写的读不了素材
+    let refused = FakeHost::start_with(pictures_server(PICTURES), Fake::default()).await;
+    assert!(refused.is_err_and(|e| e.contains("ui.assets")));
+}
+
+/// 清单的 `[ui] assets` 和注册的处理函数要对得上（SDK 起不来的写法）。
+#[tokio::test]
+async fn assets_need_both_the_manifest_and_the_handler() {
+    let without_handler = PluginServer::from_toml(PICTURES)
+        .unwrap()
+        .app("ui://pictures/main", "<p>图片</p>")
+        .tool("pictures.download_ocr", |_ctx: Context, _args| async move {
+            Ok(ToolOutput::text("不用"))
+        });
+    let err = without_handler.check().unwrap_err();
+    assert!(err.0.contains("PluginServer::assets"), "{err}");
+    let undeclared = pictures_server(&PICTURES.replace("assets = true", "assets = false"));
+    let err = undeclared.check().unwrap_err();
+    assert!(err.0.contains("[ui] assets"), "{err}");
+    let inside = pictures_server(PICTURES).resource("ui://pictures/assets/x.png", "image/png", "x");
+    let err = inside.check().unwrap_err();
+    assert!(err.0.contains("素材的地方"), "{err}");
+}
+
+/// 下载本地文字识别模型（`kotone/ocr.download_local`）：只给内置插件，第三方回 denied；插件被关了回 denied；下好了回 ready，
+/// 没下成回 unavailable、原因写着。
+#[tokio::test]
+async fn the_local_ocr_download_is_for_built_in_plugins_only() {
+    let manifest = PICTURES.replace("\n[ui]\nassets = true\n", "\n");
+    // 这份清单没有素材（第三方也装得上）：不注册素材的处理函数
+    let server = || {
+        PluginServer::from_toml(&manifest)
+            .unwrap()
+            .app("ui://pictures/main", "<p>图片</p>")
+            .tool("pictures.download_ocr", download_ocr)
+    };
+    // 下好了
+    let host = FakeHost::start_with(
+        server(),
+        Fake {
+            local_ocr_download: Ok(()),
+            download_delay: Duration::from_millis(50),
+            ..builtin()
+        },
+    )
+    .await
+    .unwrap();
+    let out = host
+        .call_tool("pictures.download_ocr", json!({}))
+        .await
+        .unwrap()
+        .structured
+        .unwrap();
+    assert_eq!(out["ok"]["state"], "ready", "{out}");
+    assert_eq!(host.ocr_downloads(), 1);
+    host.close().await;
+    // 没下成：原因写着
+    let host = FakeHost::start_with(
+        server(),
+        Fake {
+            local_ocr_download: Err("磁盘满了".into()),
+            ..builtin()
+        },
+    )
+    .await
+    .unwrap();
+    let out = host
+        .call_tool("pictures.download_ocr", json!({}))
+        .await
+        .unwrap()
+        .structured
+        .unwrap();
+    assert_eq!(out["error"], "unavailable", "{out}");
+    assert!(
+        out["message"].as_str().unwrap().contains("磁盘满了"),
+        "{out}"
+    );
+    host.close().await;
+    // 插件被关了、第三方：denied，不下
+    for fake in [
+        Fake {
+            plugin_off: true,
+            local_ocr_download: Ok(()),
+            ..builtin()
+        },
+        Fake {
+            local_ocr_download: Ok(()),
+            ..Fake::default()
+        },
+    ] {
+        let host = FakeHost::start_with(server(), fake).await.unwrap();
+        let out = host
+            .call_tool("pictures.download_ocr", json!({}))
+            .await
+            .unwrap()
+            .structured
+            .unwrap();
+        assert_eq!(out["error"], "denied", "{out}");
+        assert_eq!(host.ocr_downloads(), 0);
+        host.close().await;
+    }
+}
+
+async fn download_ocr(ctx: Context, _args: Value) -> Result<ToolOutput, ToolError> {
+    Ok(ToolOutput::json(
+        match ctx.bridge().download_local_ocr().await {
+            Ok(state) => json!({"ok": state}),
+            Err(e) => json!({"error": e.kind.map(|k| k.name()), "message": e.message}),
+        },
+    ))
+}

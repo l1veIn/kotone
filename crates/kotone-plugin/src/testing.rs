@@ -149,7 +149,8 @@ pub struct Fake {
     pub download_delay: Duration,
     /// 玩家把这个插件关了（读“听和看”一律回 `denied`，和 Kotone 一样）。默认开着。
     pub plugin_off: bool,
-    /// 权限表不让这个插件读“听和看”（`kotone/listen.start`；回 `denied`、带这句原因）。默认让。
+    /// 权限表不让这个插件读“听和看”（`kotone/listen.start`）、下载模型（`kotone/ocr.download_local`）：回 `denied`、带这句
+    /// 原因。默认让。
     pub read_denied: Option<String>,
     /// 开始听时说用的哪个识别（`kotone/listen.start` 回的 `recognizer`、`online`）。默认本地的 `sensevoice`。
     pub recognizer: (String, bool),
@@ -160,6 +161,12 @@ pub struct Fake {
     /// `listens-to-microphone`；Kotone 里是 `Services::tool_listens`，外壳的内置插件表写着）。`kotone/listen.start` 和 Kotone
     /// 一样只在正在调的工具里有一个标了这一路时放行。默认空（什么都不放行）。
     pub listen_tools: Vec<(String, bridge::ListenSource)>,
+    /// 下载本地文字识别模型（`kotone/ocr.download_local`，第 4 步 8c，只给内置插件）回什么：`Ok(())` = 下好了（回
+    /// `ready`，模型 `fake-ocr`），`Err(原因)` = 没下成（回 `unavailable`、带这句原因）。先等 [`Fake::download_delay`]。
+    /// 默认 `Err("假宿主不下载文字识别模型")`。插件要下了几次在 [`FakeHost::ocr_downloads`]。
+    pub local_ocr_download: Result<(), String>,
+    /// 别的模型正在下载（`kotone/ocr.download_local` 回 `busy`，不下）。默认没有。
+    pub model_download_busy: bool,
 }
 
 impl Default for Fake {
@@ -194,6 +201,8 @@ impl Default for Fake {
             recognizer: ("sensevoice".into(), false),
             recognizer_missing: None,
             listen_tools: Vec::new(),
+            local_ocr_download: Err("假宿主不下载文字识别模型".into()),
+            model_download_busy: false,
         }
     }
 }
@@ -297,6 +306,8 @@ struct Recorded {
     elevated: Vec<(String, String)>,
     /// 工具调用里插件报的进度（`notifications/progress` 的 message，先后顺序）。
     progress: Vec<String>,
+    /// 插件要下本地文字识别模型的次数（`ocr.download_local`，被拒的不算）。
+    ocr_downloads: usize,
     /// 正在进行的入口回调（不先拿锁的可以同时有好几个）。
     callbacks: Vec<Callback>,
     /// 那一把假输入锁现在在哪一次回调手里（令牌）。
@@ -1085,6 +1096,41 @@ impl FakeClient {
             method::OCR_LOCAL => reply(LocalOcr::Failed {
                 reason: "假宿主没有本地文字识别".into(),
             }),
+            // 下载本地文字识别模型（第 4 步 8c）：和 Kotone 一样只给内置插件、插件开着；不用在工具调用里
+            method::OCR_DOWNLOAD_LOCAL => {
+                if !fake.builtin {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "下载本地文字识别模型这一版只给 Kotone 自己带的插件",
+                    ));
+                }
+                if fake.plugin_off {
+                    return Err(refuse(ErrorKind::Denied, "插件被玩家关了"));
+                }
+                if let Some(why) = &fake.read_denied {
+                    return Err(refuse(ErrorKind::Denied, why));
+                }
+                if fake.model_download_busy {
+                    return Err(refuse(
+                        ErrorKind::Busy,
+                        "现在有别的模型正在下载（同一时间只下一个）：等它下完再试",
+                    ));
+                }
+                self.shared.lock().ocr_downloads += 1;
+                if !fake.download_delay.is_zero() {
+                    tokio::time::sleep(fake.download_delay).await;
+                }
+                match &fake.local_ocr_download {
+                    Ok(()) => reply(LocalOcr::Ready {
+                        model: "fake-ocr".into(),
+                        name: "假的本地识别".into(),
+                    }),
+                    Err(why) => Err(refuse(
+                        ErrorKind::Unavailable,
+                        format!("本地文字识别模型没下成：{why}"),
+                    )),
+                }
+            }
             method::COMPANION_AUDIBLE => {
                 self.needs(ResourceKind::Speaker, "伙伴在不在出声（共用扬声器）")?;
                 let now = self.shared.lock().companion_audible;
@@ -1859,6 +1905,49 @@ impl FakeHost {
         })
     }
 
+    /// 读插件的一个页面素材（`ui://<id>/assets/<path>`，第 4 步 8c），照 Kotone 的规矩：插件要是内置的（[`Fake::builtin`]）、
+    /// 清单写了 `[ui] assets = true`；路径、扩展名照 [`crate::assets`] 查过才问插件；回的要是 blob、类型和扩展名对得上、最多
+    /// [`crate::assets::MAX_ASSET_BYTES`]。
+    pub async fn read_asset(&self, path: &str) -> Result<crate::assets::Asset, String> {
+        if !self.shared.fake.builtin {
+            return Err("页面素材经桥读只给 Kotone 自己带的插件".into());
+        }
+        if !self.shared.manifest.ui.as_ref().is_some_and(|ui| ui.assets) {
+            return Err("清单没写 [ui] assets = true".into());
+        }
+        let mime = crate::assets::check_path(path)?;
+        let uri = crate::assets::asset_uri(&self.shared.manifest.id, path);
+        let params: rmcp::model::ReadResourceRequestParams =
+            serde_json::from_value(json!({ "uri": uri })).map_err(|e| e.to_string())?;
+        let read = self
+            .peer
+            .read_resource(params)
+            .await
+            .map_err(|e| e.to_string())?;
+        let raw = serde_json::to_value(read).unwrap_or_default();
+        let first = raw
+            .pointer("/contents/0")
+            .ok_or_else(|| format!("插件没给资源 {uri} 的内容"))?;
+        let blob = first
+            .get("blob")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("资源 {uri} 不是二进制内容（blob）"))?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(blob)
+            .map_err(|e| format!("资源 {uri} 的 blob 解不开：{e}"))?;
+        if bytes.len() > crate::assets::MAX_ASSET_BYTES {
+            return Err(format!("资源 {uri} 太大"));
+        }
+        if first.get("mimeType").and_then(Value::as_str) != Some(mime) {
+            return Err(format!("资源 {uri} 的类型和扩展名对不上"));
+        }
+        crate::assets::check_content(mime, &bytes).map_err(|why| format!("资源 {uri}：{why}"))?;
+        Ok(crate::assets::Asset {
+            mime_type: mime.to_string(),
+            bytes,
+        })
+    }
+
     /// 发“停下”（`notifications/kotone/stop`）。
     pub async fn stop(&self, reason: &str) {
         let note = CustomNotification::new(
@@ -2077,6 +2166,11 @@ impl FakeHost {
     /// 插件要以管理员身份运行的程序（`kotone/elevated.run`：自己目录里的相对路径、参数），先后顺序。
     pub fn elevated(&self) -> Vec<(String, String)> {
         self.shared.lock().elevated.clone()
+    }
+
+    /// 插件要下本地文字识别模型的次数（`kotone/ocr.download_local`；被拒的不算）。
+    pub fn ocr_downloads(&self) -> usize {
+        self.shared.lock().ocr_downloads
     }
 
     /// 工具调用里插件报的进度（`Context::progress` / `progress_of` 的 message，先后顺序）。

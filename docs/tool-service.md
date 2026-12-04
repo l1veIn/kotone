@@ -386,11 +386,11 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 
 **发到游戏的结果**（`game_chat.send`；以前的 `companion.type` 也是这个样子）。只加不改（单向门）：
 
-- `route`：这次走了哪条路。`keys` = 开聊天框 → 打字 → 发送键（游戏配置里的键）；`console` = Source 2 控制台通道；`client` = 游戏客户端自己的聊天接口，不按键（英雄联盟客户端在前台时，选英雄、房间里经英雄联盟插件发，几行连成一条消息）。
+- `route`：这次走了哪条路。`keys` = 开聊天框 → 打字 → 发送键（游戏配置里的键）；`console` = Source 2 控制台通道；`client` = 游戏客户端自己的聊天接口，不按键（英雄联盟客户端在前台时，选英雄、房间里经英雄联盟插件发，几行连成一条消息；第 4 步 8c 起 Kotone 自己带的插件也可以经插件桥登记这样的方法——清单 `[[methods]]` 的 `windows`，见 `docs/plugin-standard.md` 3.5——回执一样是 `client`）；`method` = 交给插件登记的工具方法（插件桥的入口回调）。
 - `plugin`：走了游戏插件提供的发法时是那个插件的 id（例如 `lol`）；本体的通用发法没有这个字段。
 - `channel` / `channelName`：实际的频道。客户端的聊天里：选英雄、房间只有自己这边看得到（`team`，`channelName` 是“选英雄的聊天”“房间的聊天”）；自定义对局两边都看得到（`all`）。要的频道和这里不一样就不发。
 - `receipt`：按键的“只证明本机按键已执行，不证明服务器已收到”；客户端的“只证明客户端收下了，不证明队友已经看到”。
-- 一行都没发 → 工具返回错误（话里说原因和下一步）；发了一部分 → `sent: false`、`stopped: {code, message}`。原因代码（`stopped.code`、进程日志）：第 1 期的 `emptyText` / `tooManyLines` / `lineTooLong` / `multiLineWithoutSend` / `noForeground` / `ownWindow` / `desktop` / `notAGame` / `noSuchChannel` / `modifiersHeld` / `foregroundChanged` / `busy` / `timeUp` / `cancelled` / `inputBlocked` / `needsElevation` / `injectFailed`，第 2 期加 `noChatHere`（这里现在没有能发的聊天：不在房间或选英雄里、聊天还没连上、在对局里、在结算）、`clientUnavailable`（连不上游戏客户端）、`clientRejected`（客户端回了错误，没发）、`clientNoReply`（客户端没在期限内回话：**可能已经发出去了**，不要重发）、`providerOff`（前台是插件登记的窗口，但插件或它要的开关关着：替玩家发言的不往那个窗口里按键）、`noDraftHere`（这里经客户端发，没法 `send: false` 只打进聊天框）；ADR 060 加 `revoked`（输入锁被收回，例如“停下”）、`timedOutRevoked`（这条发言拿着键盘比上限久，超时被收回）：后面的行不发，没发的不补。
+- 一行都没发 → 工具返回错误（话里说原因和下一步）；发了一部分 → `sent: false`、`stopped: {code, message}`。原因代码（`stopped.code`、进程日志）：第 1 期的 `emptyText` / `tooManyLines` / `lineTooLong` / `multiLineWithoutSend` / `noForeground` / `ownWindow` / `desktop` / `notAGame` / `noSuchChannel` / `modifiersHeld` / `foregroundChanged` / `busy` / `timeUp` / `cancelled` / `inputBlocked` / `needsElevation` / `injectFailed`，第 2 期加 `noChatHere`（这里现在没有能发的聊天：不在房间或选英雄里、聊天还没连上、在对局里、在结算）、`clientUnavailable`（连不上游戏客户端）、`clientRejected`（客户端回了错误，没发）、`clientNoReply`（客户端没在期限内回话：**可能已经发出去了**，不要重发）、`providerOff`（前台是插件登记的窗口——旧的 `[[send_to_game]]`，或第 4 步 8c 起插件桥方法的 `windows`——但插件或它要的开关关着：替玩家发言的不往那个窗口里按键）、`noDraftHere`（这里经客户端发，没法 `send: false` 只打进聊天框）。第 4 步 8c 起经插件桥窗口方法发的（`route: client`）回同一组值：插件说的 `noChatHere` / `clientUnavailable` / `clientRejected` / `clientNoReply` 等照原样回，插件方法到点、被“停下”收回的回 `clientNoReply`（插件可能已经交给客户端了，不要重发）；ADR 060 加 `revoked`（输入锁被收回，例如“停下”）、`timedOutRevoked`（这条发言拿着键盘比上限久，超时被收回）：后面的行不发，没发的不补。
 - 客户端的发法不重试、失败也不退回按键；只有插件关着时，玩家自己的语音输入才照旧按键。
 - 不写执行记录、结果里没有 `runId`（2026-11-27 起，玩家：替他发的字不是自动化；她发了什么在那段聊天里她的工具调用上看）。以前 `game_chat.send` 的结果带 `runId`、`automation.runs` 里有 `kind: "chat"` 的记录；旧记录 Kotone 打开记录文件时去掉。这是“只加不改”里唯一去掉的字段：它指向的记录已经不存在了。
 

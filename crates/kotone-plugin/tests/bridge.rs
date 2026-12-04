@@ -2581,6 +2581,13 @@ async fn hotwords_come_from_running_plugins_only(transport: Transport) {
         ["farmsim的词", "补刀"]
     );
     assert_eq!(rig.host.hotwords("*", |_| true).await, ["*的词", "补刀"]);
+    // 外壳的 `allow` 会回来读宿主（真外壳问 `host.builtin(id)`）：宿主不能拿着登记表的锁调它（第 4 步 8c 评审）
+    assert_eq!(
+        rig.host
+            .hotwords("farmsim", |id| rig.host.builtin(id).is_some())
+            .await,
+        ["farmsim的词", "补刀"]
+    );
     assert!(
         rig.host
             .hotwords("farmsim", |id| id != test_plugin::ID)
@@ -3735,3 +3742,47 @@ async fn lockless_callbacks_extend_on_progress(transport: Transport) {
     rig.close().await;
 }
 both!(lockless_callbacks_extend_on_progress);
+
+/// 下载本地文字识别模型（`kotone/ocr.download_local`，第 4 步 8c）只给 Kotone 自己带的插件：第三方（独立进程）回 denied、不问
+/// 外壳；内置的过了关卡交给外壳（这里的外壳不能下载：回 unavailable、原因写着）。
+async fn local_ocr_download_is_for_built_in_plugins(transport: Transport) {
+    let rig = rig(transport);
+    let out = rig
+        .call(
+            "raw",
+            json!({"method": kotone_plugin::bridge::method::OCR_DOWNLOAD_LOCAL, "params": {}}),
+        )
+        .await;
+    match transport {
+        Transport::Stdio => {
+            assert_eq!(error_of(&out), Some("denied"), "{out}");
+            assert!(out["message"]
+                .as_str()
+                .unwrap()
+                .contains("只给 Kotone 自己带的插件"));
+        }
+        Transport::InProcess => {
+            assert_eq!(error_of(&out), Some("unavailable"), "{out}");
+            assert!(
+                out["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("这里不能下载文字识别模型"),
+                "{out}"
+            );
+            // 插件被玩家关了：不下
+            *rig.services.plugin_off.lock().unwrap() = true;
+            let out = rig
+                .call_in(
+                    test_plugin::ID,
+                    "raw",
+                    json!({"method": kotone_plugin::bridge::method::OCR_DOWNLOAD_LOCAL, "params": {}}),
+                )
+                .await;
+            assert_eq!(error_of(&out), Some("denied"), "{out}");
+            assert!(out["message"].as_str().unwrap().contains("关了"), "{out}");
+        }
+    }
+    rig.close().await;
+}
+both!(local_ocr_download_is_for_built_in_plugins);

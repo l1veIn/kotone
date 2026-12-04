@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::manifest::{
     Compare, Entry, Event, FieldGroup, FieldKind, FieldSpec, Manifest, Method, Resource,
-    ResourceKind, Start, Tool,
+    ResourceKind, Scene, Start, Tool,
 };
 use crate::naming::{self, valid_game_id, valid_key};
 use crate::schema_check::check_object_schema;
@@ -131,12 +131,12 @@ impl Manifest {
         self.check_tools(&mut out);
         self.check_events(rules, &sources, &mut out);
         self.check_state(&mut out);
-        self.check_methods(*rules, &mut out);
+        self.check_methods(*rules, &sources, &mut out);
         self.check_hotwords(&mut out);
         self.check_resources(&mut out);
         self.check_activation(&mut out);
         self.check_dependencies(&mut out);
-        self.check_ui(&sources, &mut out);
+        self.check_ui(rules, &sources, &mut out);
         self.check_settings(&mut out);
         self.check_sources_and_notices(&mut out);
         self.check_declares(&mut out);
@@ -347,7 +347,7 @@ impl Manifest {
         }
     }
 
-    fn check_methods(&self, rules: Rules, out: &mut Out) {
+    fn check_methods(&self, rules: Rules, sources: &BTreeSet<&str>, out: &mut Out) {
         let mut seen = BTreeSet::new();
         for (i, method) in self.methods.iter().enumerate() {
             let at = format!("methods[{i}]");
@@ -358,6 +358,14 @@ impl Manifest {
                 );
             }
             self.check_method(method, &at, out);
+            self.check_windows(method, sources, &at, out);
+            // 选人阶段经客户端发的窗口（第 4 步 8c）也只给 Kotone 自己带的插件：前台是登记的窗口时替玩家发言整个交给它
+            if !rules.builtin && !method.windows.is_empty() {
+                out.error(
+                    format!("{at}.windows"),
+                    "windows（选人阶段经游戏客户端发）只给 Kotone 自己带的插件用",
+                );
+            }
             // 两样只给 Kotone 自己带的插件（ADR 069 第 2 期下半审查）：状态表里的按键数据（`keys_in_state`，含“没对上游戏时”的
             // `*`，等于接管所有没有专门插件的游戏）和控制台通道（往游戏目录写 cfg 文件）。第三方插件写了不让装
             if !rules.builtin {
@@ -490,6 +498,45 @@ impl Manifest {
         }
     }
 
+    /// 选人阶段方法的窗口和它要的数据开关（第 4 步 8c）：`windows` 只能写在 `game_chat.send` 的 `scene = "champSelect"` +
+    /// `tool` 方法上；`needs` 只和 `windows` 一起写（插件或这些开关关着时前台是这些窗口就不替玩家发）。
+    fn check_windows(&self, method: &Method, sources: &BTreeSet<&str>, at: &str, out: &mut Out) {
+        if method.windows.is_empty() {
+            if !method.needs.is_empty() {
+                out.error(
+                    format!("{at}.needs"),
+                    "needs 只和 windows 一起写（前台是这些窗口时要哪些数据开关开着）",
+                );
+            }
+            return;
+        }
+        if method.entry != Entry::GameChatSend
+            || method.scene != Some(Scene::ChampSelect)
+            || method.tool.is_none()
+        {
+            out.error(
+                format!("{at}.windows"),
+                "windows 只能写在 entry = \"game_chat.send\"、scene = \"champSelect\"、给一个工具（tool）的方法上",
+            );
+        }
+        let mut seen = BTreeSet::new();
+        for (j, window) in method.windows.iter().enumerate() {
+            if !valid_window(window) {
+                out.error(
+                    format!("{at}.windows[{j}]"),
+                    format!("窗口“{window}”要写进程名（例如 LeagueClientUx.exe）：以 .exe 结尾，最多 64 个字，不带路径"),
+                );
+            }
+            if !seen.insert(window.to_ascii_lowercase()) {
+                out.error(
+                    format!("{at}.windows[{j}]"),
+                    format!("窗口 {window} 写了两次"),
+                );
+            }
+        }
+        check_needs(&method.needs, sources, &format!("{at}.needs"), out);
+    }
+
     fn check_hotwords(&self, out: &mut Out) {
         let Some(hotwords) = &self.hotwords else {
             return;
@@ -573,7 +620,25 @@ impl Manifest {
         }
     }
 
-    fn check_ui(&self, sources: &BTreeSet<&str>, out: &mut Out) {
+    fn check_ui(&self, rules: &Rules, sources: &BTreeSet<&str>, out: &mut Out) {
+        // 素材（第 4 步 8c）：只认 Kotone 自己带的插件；页面的地址不能落在素材的 `assets/` 下面
+        if self.ui.as_ref().is_some_and(|ui| ui.assets) {
+            if !rules.builtin {
+                out.error(
+                    "ui.assets",
+                    "页面素材经桥读（[ui] assets）只给 Kotone 自己带的插件用：第三方插件的图片放进页面里，或者在资源的 csp.resourceDomains 里声明网址",
+                );
+            }
+            let assets = format!("ui://{}/{}", self.id, crate::assets::ASSETS_DIR);
+            for uri in self.ui_uris() {
+                if uri.starts_with(&assets) {
+                    out.error(
+                        "ui.assets",
+                        format!("页面 {uri} 在素材的地方（{assets}…）：换个地址"),
+                    );
+                }
+            }
+        }
         let mut pages = BTreeSet::new();
         for (i, page) in self.pages.iter().enumerate() {
             let at = format!("pages[{i}]");
@@ -1005,6 +1070,16 @@ fn check_needs(needs: &[String], sources: &BTreeSet<&str>, at: &str, out: &mut O
             out.error(at, format!("数据开关 {need} 不在 [[sources]] 里"));
         }
     }
+}
+
+/// 窗口的进程名（选人阶段方法的 `windows`）：以 `.exe` 结尾、最多 64 个字、不带路径（和旧的 `[[send_to_game]]` 同一条规矩）。
+pub fn valid_window(name: &str) -> bool {
+    name.trim() == name
+        && name.len() > 4
+        && name.chars().count() <= 64
+        && name.to_ascii_lowercase().ends_with(".exe")
+        && !name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        && !name.chars().any(char::is_control)
 }
 
 fn check_games(games: &[String], at: &str, out: &mut Out) {

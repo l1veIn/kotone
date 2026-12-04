@@ -97,6 +97,12 @@ pub struct Method {
     /// 只给 `game_chat.send`（清单 `[[methods]]` 的 `channel_next`）：切到下一个频道的工具（这个插件 `[[tools]]` 里的全名，参数
     /// `{game}`）。地基的 `game_chat.channel_next` 照现在的游戏挑出方法、调它，本体不写插件名。
     pub channel_next: Option<String>,
+    /// 只给 `game_chat.send` 的选人阶段工具方法（清单 `[[methods]]` 的 `windows`，第 4 步 8c）：游戏客户端的窗口（进程名）。
+    /// 替玩家发言时前台（语音输入开始收音的那个窗口）是这些窗口，就经这个方法发（插件经客户端接口发，不按键）。
+    pub windows: Vec<String>,
+    /// 这个方法现在用不了的原因（插件被关了、它要的数据开关关着；第 4 步 8c，只有带 `windows` 的方法才这样登记着）。
+    /// 挑方法时不算它（[`MethodTable::candidates`]）；前台是它的窗口时：替玩家发言的回“开关关着”，玩家自己的语音输入照旧按键。
+    pub off: Option<String>,
 }
 
 /// 插件给的按键数据（清单 `[[methods]]` 的 `keys`，或者插件状态表里按游戏给的 `keys_in_state`）：发一行聊天的按键顺序，地基
@@ -173,6 +179,8 @@ impl Method {
             keys: None,
             chosen_channel: None,
             channel_next: None,
+            windows: Vec::new(),
+            off: None,
         }
     }
 
@@ -224,6 +232,17 @@ impl Method {
     pub fn in_scene(mut self, scene: Scene) -> Self {
         self.scene = Some(scene);
         self
+    }
+
+    /// 选人阶段经客户端发的窗口（进程名）。
+    pub fn in_windows(mut self, windows: &[&str]) -> Self {
+        self.windows = windows.iter().map(|w| w.to_string()).collect();
+        self
+    }
+
+    /// 这个程序（进程名，不分大小写）是不是这个方法登记的窗口。
+    pub fn covers_window(&self, process: &str) -> bool {
+        self.windows.iter().any(|w| w.eq_ignore_ascii_case(process))
     }
 
     /// 给不给这个入口、这个游戏、这个场景用。`game` / `scene` 是 None（入口不知道）时：只给“哪个游戏 / 场景都行”的方法。
@@ -323,7 +342,7 @@ impl MethodTable {
     }
 
     /// 这个入口、游戏、场景能用的方法，按先后排（专门插件 > 游戏库 > 内置默认；同一档里具体的在前，再按登记先后）。
-    /// `usable` 再筛一道（例如控制台通道要游戏配置声明了才算）。
+    /// 现在用不了的（[`Method::off`]）不算。`usable` 再筛一道（例如控制台通道要游戏配置声明了才算）。
     pub fn candidates(
         &self,
         entry: &str,
@@ -334,7 +353,7 @@ impl MethodTable {
         let mut found: Vec<&Method> = self
             .methods
             .iter()
-            .filter(|m| m.applies(entry, game, scene) && usable(m))
+            .filter(|m| m.off.is_none() && m.applies(entry, game, scene) && usable(m))
             .collect();
         // sort_by_key 是稳定的：同样先后的照登记顺序
         found.sort_by_key(|m| m.order());
@@ -420,6 +439,10 @@ pub enum MethodFailure {
     NotRunning(String),
     /// 插件的工具说失败了，或者别的（连接断了）。
     Failed(String),
+    /// 插件的工具说没做成，并在 `structuredContent.code` 里写了原因的种类（第 4 步 8c 评审：宿主只给登记了窗口的选人阶段方法
+    /// 带这个，值和以前客户端发法的 `stopped.code` 同一组，入口照它回 `ChatFailure::Provider`）。对外的 [`Self::code`] 和
+    /// [`Self::Failed`] 一样是 `methodFailed`，话是插件给的。
+    Refused { code: String, message: String },
 }
 
 /// 回执里的那句话（ADR 065：“插件方法超时”）。
@@ -432,7 +455,7 @@ impl MethodFailure {
             Self::Stopped => "methodStopped",
             Self::Busy(_) => "busy",
             Self::NotRunning(_) => "methodNotRunning",
-            Self::Failed(_) => "methodFailed",
+            Self::Failed(_) | Self::Refused { .. } => "methodFailed",
         }
     }
 }
@@ -444,6 +467,7 @@ impl std::fmt::Display for MethodFailure {
             Self::Stopped => f.write_str("插件方法被停下了（按着的键已经松开，没做完的不补）"),
             Self::Busy(busy) => write!(f, "{busy}"),
             Self::NotRunning(why) | Self::Failed(why) => f.write_str(why),
+            Self::Refused { message, .. } => f.write_str(message),
         }
     }
 }

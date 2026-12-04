@@ -1194,3 +1194,142 @@ fn changed_watches_want_from_and_to_in_the_event() {
     );
     assert!(!problems.iter().any(Problem::is_error), "{problems:#?}");
 }
+
+/// 选人阶段经客户端发的方法（第 4 步 8c）：`windows` 只能写在 `game_chat.send` 的 `scene = "champSelect"` + `tool` 方法上、
+/// 只给 Kotone 自己带的插件；`needs` 只和 `windows` 一起写、要是声明了的数据开关；窗口要写进程名。
+#[test]
+fn client_windows_only_on_built_in_champ_select_tool_methods() {
+    const SEND: &str = r#"
+[[tools]]
+name = "farm.send_chat"
+description = "经客户端发"
+effect = "game"
+visible_to = []
+
+[[sources]]
+id = "client"
+name = "读客户端"
+description = "连本机客户端"
+"#;
+    let method = |extra: &str| {
+        with(&format!(
+            "{SEND}
+[[methods]]
+name = \"farm.chat_client\"
+entry = \"game_chat.send\"
+games = [\"farmsim\"]
+{extra}"
+        ))
+    };
+    let ok = method(
+        "scene = \"champSelect\"\ntool = \"farm.send_chat\"\nwindows = [\"FarmClient.exe\"]\nneeds = [\"client\"]\n",
+    );
+    let parsed = parse(&ok);
+    assert_eq!(parsed.methods[0].windows, ["FarmClient.exe"]);
+    assert_eq!(parsed.methods[0].needs, ["client"]);
+    let builtin = Rules { builtin: true };
+    let problems = parsed.validate(&builtin);
+    assert!(problems.is_empty(), "{problems:#?}");
+    // 不写就没有（老清单不变）
+    let plain = parse(&method(
+        "scene = \"champSelect\"\ntool = \"farm.send_chat\"\n",
+    ));
+    assert!(plain.methods[0].windows.is_empty() && plain.methods[0].needs.is_empty());
+    assert!(plain.validate(&builtin).is_empty());
+    // 第三方插件写了不让装
+    rejects(&ok, "methods[0].windows");
+    // 不是选人阶段、没写场景、不是工具、不是发聊天
+    for wrong in [
+        "scene = \"inGame\"\ntool = \"farm.send_chat\"\nwindows = [\"FarmClient.exe\"]\n",
+        "tool = \"farm.send_chat\"\nwindows = [\"FarmClient.exe\"]\n",
+        "scene = \"champSelect\"\nkeys = { open = \"Enter\", send = \"Enter\" }\nwindows = [\"FarmClient.exe\"]\n",
+    ] {
+        rejects_with(&method(wrong), "methods[0].windows", builtin);
+    }
+    rejects_with(
+        &with(&format!(
+            "{SEND}
+[[methods]]
+name = \"farm.voice\"
+entry = \"game_voice.say\"
+scene = \"champSelect\"
+tool = \"farm.send_chat\"
+windows = [\"FarmClient.exe\"]
+"
+        )),
+        "methods[0].windows",
+        builtin,
+    );
+    // 窗口要写进程名
+    for bad in [
+        "FarmClient",
+        "C:/Games/FarmClient.exe",
+        "..\\FarmClient.exe",
+        " FarmClient.exe",
+        ".exe",
+        "a*.exe",
+    ] {
+        rejects_with(
+            &method(&format!(
+                "scene = \"champSelect\"\ntool = \"farm.send_chat\"\nwindows = [{}]\n",
+                toml_string(bad)
+            )),
+            "methods[0].windows[0]",
+            builtin,
+        );
+    }
+    let long = format!("{}.exe", "a".repeat(61));
+    rejects_with(
+        &method(&format!(
+            "scene = \"champSelect\"\ntool = \"farm.send_chat\"\nwindows = [\"{long}\"]\n"
+        )),
+        "methods[0].windows[0]",
+        builtin,
+    );
+    rejects_with(
+        &method("scene = \"champSelect\"\ntool = \"farm.send_chat\"\nwindows = [\"A.exe\", \"a.EXE\"]\n"),
+        "methods[0].windows[1]",
+        builtin,
+    );
+    // needs：只和 windows 一起写、要是声明了的数据开关
+    rejects_with(
+        &method("scene = \"champSelect\"\ntool = \"farm.send_chat\"\nneeds = [\"client\"]\n"),
+        "methods[0].needs",
+        builtin,
+    );
+    rejects_with(
+        &method("scene = \"champSelect\"\ntool = \"farm.send_chat\"\nwindows = [\"FarmClient.exe\"]\nneeds = [\"cloud\"]\n"),
+        "methods[0].needs",
+        builtin,
+    );
+}
+
+/// TOML 里的一个基本字符串（测试用：反斜杠、引号转义）。
+fn toml_string(text: &str) -> String {
+    format!("{:?}", text)
+}
+
+/// 页面素材经桥读（第 4 步 8c，`[ui] assets = true`）：只认 Kotone 自己带的插件（第三方写了不让装）；页面不能放在素材的地方；
+/// 不写照旧。
+#[test]
+fn ui_assets_only_for_built_in_plugins() {
+    const PAGE: &str = "[[pages]]\nuri = \"ui://farm/main\"\ntitle = \"农场\"\n";
+    let ok = with(&format!("{PAGE}\n[ui]\nassets = true\n"));
+    let parsed = parse(&ok);
+    assert!(parsed.ui.as_ref().is_some_and(|ui| ui.assets));
+    let builtin = Rules { builtin: true };
+    assert!(parsed.validate(&builtin).is_empty());
+    rejects(&ok, "ui.assets");
+    // 写了 false、不写：没有素材，第三方也没问题
+    assert!(parse(&with(&format!("{PAGE}\n[ui]\nassets = false\n")))
+        .validate(&Rules::default())
+        .is_empty());
+    assert!(parse(&with(PAGE)).ui.is_none());
+    // 页面落在 ui://farm/assets/ 下面
+    rejects_with(
+        &with("[[pages]]\nuri = \"ui://farm/assets/main\"\ntitle = \"x\"\n\n[ui]\nassets = true\n"),
+        "ui.assets",
+        builtin,
+    );
+    unreadable(&with("[ui]\nassets = true\nfonts = true\n"), "fonts");
+}

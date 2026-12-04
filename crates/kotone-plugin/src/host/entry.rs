@@ -42,7 +42,7 @@ use kotone_core::output::method::{
     GAME_VOICE_SAY,
 };
 use kotone_core::overlay::{AvoidZone, Space as OverlaySpace};
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::connection::EntryTiming;
@@ -387,7 +387,34 @@ pub(crate) fn method_of(plugin: &str, method: &crate::manifest::Method) -> Metho
             ManifestScene::InGame => Scene::InGame,
         });
     }
+    // 选人阶段经客户端发的窗口（第 4 步 8c；只认 Kotone 自己带的插件，宿主的 `methods` 里筛）
+    out.windows = method.windows.clone();
     out
+}
+
+/// 选人阶段经客户端发的方法（`windows`）要的数据开关（清单方法的 `needs`）有没有关着的：有就是原因（“英雄联盟插件的“读客户端
+/// 数据”关着”，和以前 `[[send_to_game]]` 的同一句）。
+fn window_needs_off(
+    services: &dyn super::Services,
+    manifest: &crate::Manifest,
+    method: &Method,
+) -> Option<String> {
+    let declared = manifest
+        .methods
+        .iter()
+        .find(|m| method_of(&manifest.id, m).id == method.id)?;
+    declared
+        .needs
+        .iter()
+        .find(|source| !services.source_enabled(&manifest.id, source))
+        .map(|source| {
+            let name = manifest
+                .sources
+                .iter()
+                .find(|s| &s.id == source)
+                .map_or(source.as_str(), |s| s.name.as_str());
+            format!("{}插件的“{name}”关着", manifest.name)
+        })
 }
 
 /// `keys_in_state` 的方法：插件状态表里那一项（`{ "<游戏 id>": 按键数据, "*": 默认 }`）每个游戏一个方法，id 是
@@ -463,12 +490,38 @@ impl PluginHost {
     ///
     /// Kotone 自己带的、声明了游戏信号的插件（游戏库，ADR 069；和地基读认得的游戏是同一个认法）给的按键数据记成
     /// [`Source::GameLibrary`]：排在专门插件后面，回执里不写插件（和以前本体的按键发法一样）。
+    ///
+    /// 选人阶段经客户端发的方法（清单 `windows`，第 4 步 8c）只认 Kotone 自己带的插件（第三方的不带窗口）；它们在插件被关了、
+    /// 停了、出错了、要的数据开关（`needs`）关着时**照样登记，带着用不了的原因**（[`Method::off`]：挑方法时不算它；前台是它的
+    /// 窗口时入口照“开关关着”的规矩回）。
     pub fn methods(&self) -> Vec<Method> {
         let services = &self.shared.services;
         let state = &self.shared.state;
-        self.shared
-            .lock_plugins()
-            .values()
+        // 先抄一份再看开关：外壳的 `source_enabled` 会回来读宿主的清单（再拿这把锁），拿着锁问它会卡死
+        let plugins: Vec<Arc<super::Managed>> = self.shared.plugins();
+        let mut off_windows = Vec::new();
+        for m in plugins.iter().filter(|m| m.launch.builtin()) {
+            let off = if !services.plugin_enabled(m.id()) {
+                Some(format!("{}插件关着", m.manifest.name))
+            } else if matches!(m.life().status, Status::Stopped | Status::Error) {
+                Some(format!("{}插件没在运行", m.manifest.name))
+            } else {
+                None
+            };
+            let Some(off) = off else { continue };
+            off_windows.extend(
+                m.manifest
+                    .methods
+                    .iter()
+                    .filter(|method| !method.windows.is_empty())
+                    .map(|method| Method {
+                        off: Some(off.clone()),
+                        ..method_of(m.id(), method)
+                    }),
+            );
+        }
+        let mut live: Vec<Method> = plugins
+            .iter()
             .filter(|m| services.plugin_enabled(m.id()))
             .filter(|m| !matches!(m.life().status, Status::Stopped | Status::Error))
             .flat_map(|m| {
@@ -515,9 +568,20 @@ impl PluginHost {
                             method
                         }
                     })
+                    // 选人阶段经客户端发的窗口只认 Kotone 自己带的插件；要的数据开关关着时带上原因
+                    .map(|mut method| {
+                        if !m.launch.builtin() {
+                            method.windows.clear();
+                        } else if !method.windows.is_empty() {
+                            method.off = window_needs_off(services.as_ref(), &m.manifest, &method);
+                        }
+                        method
+                    })
                     .collect::<Vec<_>>()
             })
-            .collect()
+            .collect();
+        live.append(&mut off_windows);
+        live
     }
 
     /// 这个插件在清单里声明的共享资源（没声明的拿不到）。
@@ -532,9 +596,10 @@ impl PluginHost {
     /// `插件.资源 id`。被玩家关了的插件不算；清单没声明的插件一块都没有。
     pub fn avoid_zones(&self) -> Vec<(Option<String>, AvoidZone)> {
         let services = &self.shared.services;
+        // 锁外问外壳（`plugin_enabled`）：见 `Shared::plugins`
         self.shared
-            .lock_plugins()
-            .values()
+            .plugins()
+            .into_iter()
             .filter(|m| services.plugin_enabled(m.id()))
             .flat_map(|m| {
                 m.manifest
@@ -562,6 +627,7 @@ impl PluginHost {
     /// 持锁硬上限 [`super::Limits::method_hold`]；`game_voice.say`、`game_chat.read` 不先拿锁，时限按工具调用的算，借按键、
     /// 打字那一刻才拿锁（[`Borrow`]）。插件的结果就是回执；失败只回执，不换下一个方法。
     pub async fn call_method(&self, call: MethodCall) -> Result<MethodReply, MethodFailure> {
+        let asked = Instant::now();
         let not_running = |why: String| MethodFailure::NotRunning(why);
         let (Some(plugin), Some(tool)) = (call.method.plugin_id(), call.method.tool.as_deref())
         else {
@@ -784,11 +850,12 @@ impl PluginHost {
             Overdue,
         }
         let started = Instant::now();
+        let args = hold_deadline(call.args.clone(), whole, asked, limits.method_hold);
         // 收回、停下、时限（[`EntryTiming`]）任何一个先到，连接那边就给插件发 `notifications/cancelled`
         let ended = match conn
             .call_tool_until(
                 tool,
-                call.args.clone(),
+                args,
                 json!({ ENTRY_META: meta }),
                 &done,
                 &stop,
@@ -844,13 +911,11 @@ impl PluginHost {
         let outcome = match (revoked, ended) {
             (Some(RevokeReason::TimedOut), _) => Err(MethodFailure::TimedOut),
             (Some(RevokeReason::Revoked), _) => Err(MethodFailure::Stopped),
-            (None, Ended::Called(Ok(outcome))) if outcome.is_error => {
-                Err(MethodFailure::Failed(if outcome.text.is_empty() {
-                    "插件说没做成".into()
-                } else {
-                    outcome.text
-                }))
-            }
+            (None, Ended::Called(Ok(outcome))) if outcome.is_error => Err(tool_failure(
+                outcome.text,
+                outcome.structured.as_ref(),
+                !call.method.windows.is_empty(),
+            )),
             (None, Ended::Called(Ok(outcome))) => Ok(MethodReply {
                 text: outcome.text,
                 structured: outcome.structured,
@@ -942,5 +1007,95 @@ mod channel_tests {
         assert!(out
             .iter()
             .all(|m| m.channel_next.as_deref() == Some("farm.channel.next")));
+    }
+}
+
+/// 插件的工具说没做成（`isError`）→ 入口回调的失败。登记了窗口的选人阶段方法（第 4 步 8c 评审）：`structuredContent.code` 带上
+/// 原因的种类（[`MethodFailure::Refused`]，入口照以前客户端发法的 `stopped.code` 回）；别的方法、没写 `code` 的照旧。
+fn tool_failure(text: String, structured: Option<&Value>, window_method: bool) -> MethodFailure {
+    let message = if text.is_empty() {
+        "插件说没做成".to_string()
+    } else {
+        text
+    };
+    let code = structured
+        .filter(|_| window_method)
+        .and_then(|s| s.get("code"))
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty() && c.len() <= 64)
+        .map(str::to_string);
+    match code {
+        Some(code) => MethodFailure::Refused { code, message },
+        None => MethodFailure::Failed(message),
+    }
+}
+
+/// 整段拿着输入锁的入口（`game_chat.send`）：参数里的 `deadlineMs`（入口交出来时离截止还有多少毫秒）照拿到锁、回调插件这一刻
+/// 再收一次——扣掉排锁花的时间，不超过持锁上限 [`super::Limits::method_hold`]（第 4 步 8c 评审：插件照它判断“来不及就不开始”）。
+/// 别的入口、没带 `deadlineMs` 的原样交出去。
+fn hold_deadline(mut args: Value, whole: bool, asked: Instant, hold: Duration) -> Value {
+    if !whole {
+        return args;
+    }
+    if let Some(given) = args.get("deadlineMs").and_then(Value::as_u64) {
+        let waited = asked.elapsed().as_millis() as u64;
+        let left = given.saturating_sub(waited).min(hold.as_millis() as u64);
+        args["deadlineMs"] = Value::from(left);
+    }
+    args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 第 4 步 8c 评审：窗口方法 `isError` 时 `structuredContent.code` 带着原因的种类；别的方法、没写的照旧；`deadlineMs` 照
+    /// 排锁花的时间、持锁上限收一次。
+    #[test]
+    fn window_method_failures_keep_their_code_and_the_deadline_is_clamped() {
+        let coded = json!({"code": "clientNoReply"});
+        assert_eq!(
+            tool_failure("可能已经发出去了".into(), Some(&coded), true),
+            MethodFailure::Refused {
+                code: "clientNoReply".into(),
+                message: "可能已经发出去了".into()
+            }
+        );
+        assert_eq!(
+            tool_failure("没发".into(), Some(&coded), false),
+            MethodFailure::Failed("没发".into())
+        );
+        assert_eq!(
+            tool_failure(String::new(), None, true),
+            MethodFailure::Failed("插件说没做成".into())
+        );
+        assert_eq!(
+            tool_failure("x".into(), Some(&json!({"code": ""})), true),
+            MethodFailure::Failed("x".into())
+        );
+
+        let hold = Duration::from_secs(3);
+        let now = Instant::now();
+        let args = |ms: u64| json!({"lines": ["gg"], "deadlineMs": ms});
+        assert_eq!(
+            hold_deadline(args(10_000), true, now, hold)["deadlineMs"],
+            3000
+        );
+        let left = hold_deadline(args(2000), true, now, hold)["deadlineMs"]
+            .as_u64()
+            .unwrap();
+        assert!((1900..=2000).contains(&left), "{left}");
+        // 排锁花掉的时间扣掉
+        let asked = Instant::now() - Duration::from_millis(1500);
+        let left = hold_deadline(args(2000), true, asked, hold)["deadlineMs"]
+            .as_u64()
+            .unwrap();
+        assert!(left <= 500, "{left}");
+        // 别的入口、没带的原样
+        assert_eq!(hold_deadline(args(10_000), false, now, hold), args(10_000));
+        assert_eq!(
+            hold_deadline(json!({"lines": []}), true, now, hold),
+            json!({"lines": []})
+        );
     }
 }

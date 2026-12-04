@@ -56,6 +56,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 
+use crate::assets::{self, Asset};
 use crate::bridge::{
     self, method, notification, BridgeError, CompanionAudible, DesktopOpenParams, Dirs,
     DownloadParams, DownloadResult, ElevatedRunParams, ElevatedRunResult, ElevatedTicket,
@@ -137,6 +138,7 @@ type HeardHook = Arc<dyn Fn(Bridge, bridge::Heard) -> BoxFuture<()> + Send + Syn
 type ListenEndedHook = Arc<dyn Fn(Bridge, bridge::ListenEnded) -> BoxFuture<()> + Send + Sync>;
 type MigrateHook =
     Arc<dyn Fn(Bridge, MigrateParams) -> BoxFuture<Result<Value, String>> + Send + Sync>;
+type AssetsHook = Arc<dyn Fn(Bridge, String) -> BoxFuture<Option<Asset>> + Send + Sync>;
 
 /// 宿主说要迁设置时，`on_start` 最多等迁完多久（宿主那边等插件回也是这么久：工具的默认时限）。
 const MIGRATE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -211,6 +213,7 @@ struct Inner {
     on_migrate: Option<MigrateHook>,
     on_heard: Option<HeardHook>,
     on_listen_ended: Option<ListenEndedHook>,
+    assets: Option<AssetsHook>,
     /// 听到的句子排队交给 `on_heard` 的那一个任务（第一句到时起）：一句一句照先后跑钩子，不占着收消息的循环（钩子里调桥要等回话）。
     heard_queue: Mutex<Option<tokio::sync::mpsc::UnboundedSender<(Bridge, Listened)>>>,
     /// 迁完了（或者宿主说不用迁）：`on_start` 等它。
@@ -231,6 +234,7 @@ pub struct PluginServer {
     on_migrate: Option<MigrateHook>,
     on_heard: Option<HeardHook>,
     on_listen_ended: Option<ListenEndedHook>,
+    assets: Option<AssetsHook>,
 }
 
 impl PluginServer {
@@ -245,6 +249,7 @@ impl PluginServer {
             on_migrate: None,
             on_heard: None,
             on_listen_ended: None,
+            assets: None,
         }
     }
 
@@ -303,6 +308,21 @@ impl PluginServer {
                 meta: None,
             },
         );
+        self
+    }
+
+    /// 页面的素材（第 4 步 8c，清单 `[ui] assets = true`，只认 Kotone 自己带的插件）：宿主经 `resources/read` 要
+    /// `ui://<id>/assets/<路径>` 时调它，参数是路径（SDK 已经照 [`crate::assets`] 查过写法和扩展名：不认的不会交给你）；回
+    /// `None` = 没有这个素材。回的东西 SDK 再查一遍（类型照扩展名定、最多 [`assets::MAX_ASSET_BYTES`]），不合规矩的当没有。
+    /// 页面里写相对地址 `assets/<路径>` 就行（Kotone 的回环代理照它转过来）。
+    pub fn assets<F, Fut>(mut self, handler: F) -> Self
+    where
+        F: Fn(Bridge, String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Option<Asset>> + Send + 'static,
+    {
+        self.assets = Some(Arc::new(move |bridge, path| {
+            Box::pin(handler(bridge, path))
+        }));
         self
     }
 
@@ -412,6 +432,31 @@ impl PluginServer {
                 "资源 {stray} 不在自己的命名空间里（要以 {own} 开头）"
             )));
         }
+        // 素材（第 4 步 8c）：清单 `[ui] assets` 和注册的处理函数要对得上；注册的资源不能落在素材的地方
+        let declared = self.manifest.ui.as_ref().is_some_and(|ui| ui.assets);
+        match (declared, self.assets.is_some()) {
+            (true, false) => return Err(SdkError(
+                "清单里写了 [ui] assets = true，但没有注册素材的处理函数（PluginServer::assets）"
+                    .into(),
+            )),
+            (false, true) => {
+                return Err(SdkError(
+                    "注册了素材的处理函数（PluginServer::assets），清单里要写 [ui] assets = true"
+                        .into(),
+                ))
+            }
+            _ => {}
+        }
+        if let Some(inside) = self
+            .resources
+            .keys()
+            .find(|uri| assets::path_of(&self.manifest.id, uri).is_some())
+        {
+            return Err(SdkError(format!(
+                "资源 {inside} 在素材的地方（{own}{}…），换个地址",
+                assets::ASSETS_DIR
+            )));
+        }
         Ok(())
     }
 
@@ -426,6 +471,7 @@ impl PluginServer {
             on_migrate: self.on_migrate,
             on_heard: self.on_heard,
             on_listen_ended: self.on_listen_ended,
+            assets: self.assets,
             heard_queue: Mutex::new(None),
             migrated: tokio::sync::watch::channel(false).0,
             exit,
@@ -472,6 +518,35 @@ impl Handler {
             peer,
             inner: self.0.clone(),
         }
+    }
+
+    /// 一个素材（`ui://<id>/assets/<路径>`，第 4 步 8c）：路径照规矩查过才交给插件的处理函数；回的东西再查一遍（类型照扩展名、
+    /// 大小有上限），过了就回 blob（base64）。没有、不合规矩都回“没有这个资源”。
+    async fn read_asset(
+        &self,
+        uri: &str,
+        path: &str,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        let not_found = || ErrorData::resource_not_found(uri.to_string(), None);
+        let Some(handler) = self.0.assets.clone() else {
+            return Err(not_found());
+        };
+        let mime = assets::check_path(path).map_err(|_| not_found())?;
+        let asset = handler(self.bridge(context.peer.clone()), path.to_string())
+            .await
+            .ok_or_else(not_found)?;
+        if asset.mime_type != mime || asset.bytes.len() > assets::MAX_ASSET_BYTES {
+            return Err(not_found());
+        }
+        // 内容和扩展名对不上（例如 png 里其实是网页、svg 里有脚本）：不交出去
+        assets::check_content(mime, &asset.bytes).map_err(|_| not_found())?;
+        let blob = base64::engine::general_purpose::STANDARD.encode(&asset.bytes);
+        let result: ReadResourceResult = serde_json::from_value(json!({
+            "contents": [{"uri": uri, "mimeType": mime, "blob": blob}]
+        }))
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        Ok(result.into())
     }
 }
 
@@ -641,8 +716,11 @@ impl ServerHandler for Handler {
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
+        if let Some(path) = assets::path_of(&self.0.manifest.id, &request.uri) {
+            return self.read_asset(&request.uri, path, context).await;
+        }
         let (mime_type, text, meta) = if request.uri == MANIFEST_URI {
             (
                 "application/json".to_string(),
@@ -1566,6 +1644,13 @@ impl Bridge {
     /// 本地文字识别能不能用（不加载模型，循环里看也行）。
     pub async fn local_ocr(&self) -> Result<bridge::LocalOcr, BridgeError> {
         self.call(method::OCR_LOCAL, json!({})).await
+    }
+
+    /// 下载 [`Bridge::local_ocr`] 推荐的本地文字识别模型、等它下完（`kotone/ocr.download_local`，第 4 步 8c）：回下完以后的状态。
+    /// **只给 Kotone 自己带的插件**（第三方回 `denied`）；只读模式下回 `denied`，别的模型正在下载回 `busy`（过一会儿再试）。只在
+    /// 玩家点了“下载”时调，要几分钟，放在后台任务里等。
+    pub async fn download_local_ocr(&self) -> Result<bridge::LocalOcr, BridgeError> {
+        self.call(method::OCR_DOWNLOAD_LOCAL, json!({})).await
     }
 
     /// 问玩家一个选择题（MCP 的 `elicitation/create`，宿主映射到“问玩家”）。`choices` 空 = “可以 / 不要”。

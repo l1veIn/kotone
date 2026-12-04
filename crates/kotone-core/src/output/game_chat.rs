@@ -493,13 +493,14 @@ impl GameChat {
         &self.methods
     }
 
-    /// 现在的方法登记：登记时给的那一份，加上插件桥现在登记着的（同 id 的以先登记的为准）。插件桥的只放对局中和没写场景的：
-    /// 选人阶段在 ADR 068 迁英雄联盟以前只认老的客户端发法（065 第 3 期审查）。
+    /// 现在的方法登记：登记时给的那一份，加上插件桥现在登记着的（同 id 的以先登记的为准）。插件桥的选人阶段方法只放登记了
+    /// 窗口的（`windows`，第 4 步 8c：前台是那些窗口时经它发，[`Self::window_method_for`]）；没登记窗口的选人阶段方法到不了
+    /// 选人阶段那条路，不放（065 第 3 期审查：不挤掉老的客户端发法）。
     pub fn current_methods(&self) -> MethodTable {
         self.methods.clone().with(
             self.live_methods()
                 .into_iter()
-                .filter(|m| m.scene != Some(Scene::ChampSelect)),
+                .filter(|m| m.scene != Some(Scene::ChampSelect) || !m.windows.is_empty()),
         )
     }
 
@@ -518,14 +519,17 @@ impl GameChat {
     /// 挑 `game_chat.send` 的方法（玩家给这个游戏选过的 > 专门插件 > 游戏库 > 内置默认）。
     fn pick_method(&self, game: &str, scene: Scene) -> Option<Method> {
         let choices = self.settings.read().unwrap().game_methods.clone();
-        // 选人阶段（交给插件的客户端发法那条路）只看登记时给的那一份和游戏库的按键数据（玩家给这个游戏选了按键时照按键发）：
-        // 别的插件桥的方法 068 以前不进选人阶段
+        // 选人阶段（交给插件的客户端发法那条路）只看登记时给的那一份、游戏库的按键数据（玩家给这个游戏选了按键时照按键发）和
+        // 插件桥登记了窗口的选人阶段方法（第 4 步 8c）：别的插件桥的方法不进选人阶段
         let table = match scene {
-            Scene::ChampSelect => self.methods.clone().with(
-                self.live_methods()
-                    .into_iter()
-                    .filter(|m| m.source == method::Source::GameLibrary),
-            ),
+            Scene::ChampSelect => {
+                self.methods
+                    .clone()
+                    .with(self.live_methods().into_iter().filter(|m| {
+                        m.source == method::Source::GameLibrary
+                            || (m.scene == Some(Scene::ChampSelect) && !m.windows.is_empty())
+                    }))
+            }
             Scene::InGame => self.current_methods(),
         };
         table
@@ -639,16 +643,25 @@ impl GameChat {
             .min(INPUT_LOCK_WAIT);
         let plugin = picked.plugin_id().map(str::to_string);
         let id = picked.id.clone();
+        let windows = picked.windows.clone();
+        let mut args = json!({
+            "text": lines.join("\n"),
+            "lines": lines,
+            "channel": channel,
+            "send": request.send,
+        });
+        // 登记了窗口的选人阶段方法多给 `deadlineMs`（第 4 步 8c 评审，只加字段）：离这一次的截止还有多少毫秒（宿主拿到输入锁、
+        // 回调插件那一刻再按持锁上限收一次）；插件照它判断“来不及就不开始”（以前客户端发法的规矩）。别的工具方法的参数不变
+        if !windows.is_empty() {
+            args["deadlineMs"] = json!(deadline
+                .saturating_duration_since(self.clock.now())
+                .as_millis() as u64);
+        }
         let result = callback.call(MethodCall {
             method: picked,
             caller: request.caller.clone(),
             game: Some(game.id.clone()),
-            args: json!({
-                "text": lines.join("\n"),
-                "lines": lines,
-                "channel": channel,
-                "send": request.send,
-            }),
+            args,
             wait_until: Instant::now() + lock_wait,
             cancel: request.cancel.clone(),
         });
@@ -667,20 +680,55 @@ impl GameChat {
                 ..Default::default()
             },
         );
+        // 经客户端发的（登记了窗口的选人阶段方法，第 4 步 8c）：回执和以前的客户端发法一样（`client`、同一组 `stopped.code`）
+        let client = !windows.is_empty();
         let reply = result.map_err(|failure| match failure {
             // 调用方自己取消的：和别的发法一样回“已取消”
             MethodFailure::Stopped if request.cancel.is_cancelled() => ChatFailure::Cancelled,
+            failure if client => window_failure(failure),
             failure => ChatFailure::Method(failure),
         })?;
         // 插件可以说只发了几行（`structuredContent.sentLines`）；没说就是全发了
-        let sent_lines = reply
-            .structured
-            .as_ref()
+        let structured = reply.structured.as_ref();
+        let sent_lines = structured
             .and_then(|s| s.get("sentLines"))
             .and_then(Value::as_u64)
             .map_or(lines.len(), |n| (n as usize).min(lines.len()));
+        // 经客户端发的停在半路：插件在 `structuredContent.stopped` 里写 `{code, message}`（和以前客户端发法的 `stopped` 一样）；
+        // 一行都没发成的不算发了（以前的规矩：`Ok` 至少发了一行）
+        let stopped = structured
+            .filter(|_| client)
+            .and_then(|s| s.get("stopped"))
+            .and_then(|s| {
+                let code = StopCode::from_code(s.get("code")?.as_str()?)?;
+                let message = s.get("message").and_then(Value::as_str).unwrap_or_default();
+                Some(ChatStop::new(
+                    code,
+                    message.chars().take(200).collect::<String>(),
+                ))
+            });
+        if client && sent_lines == 0 {
+            return Err(ChatFailure::Provider(stopped.unwrap_or_else(|| {
+                ChatStop::new(StopCode::ClientRejected, "客户端说一行都没发出去，这次没发")
+            })));
+        }
+        // 实际的频道由客户端定，插件在 `structuredContent` 里写 `channel` / `channelName`（没写照上面算的）
+        let text_of = |key: &str| {
+            structured
+                .filter(|_| client)
+                .and_then(|s| s.get(key))
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+                .map(|v| v.chars().take(64).collect::<String>())
+        };
+        let channel = text_of("channel").unwrap_or(channel);
+        let channel_name = text_of("channelName").unwrap_or(channel_name);
         Ok(ChatOutcome {
-            route: SendRoute::Method,
+            route: if client {
+                SendRoute::Client
+            } else {
+                SendRoute::Method
+            },
             plugin,
             game: game.id.clone(),
             game_name: game.name.clone(),
@@ -689,8 +737,8 @@ impl GameChat {
             channel_fell_back,
             lines: lines.to_vec(),
             sent_lines,
-            sent: sent_lines == lines.len(),
-            stopped: None,
+            sent: sent_lines == lines.len() && stopped.is_none(),
+            stopped: stopped.map(ChatFailure::Provider),
             waited_ms: 0,
         })
     }
@@ -856,6 +904,100 @@ impl GameChat {
             .map(|p| (p, process))
     }
 
+    /// 这次的话归不归插件桥登记了窗口的选人阶段方法（第 4 步 8c）：和 [`Self::provider_for`] 一样看语音输入开始收音的那个窗口
+    /// （窗口没了就看现在的前台），它的程序在某个方法的 `windows` 里 → (那个方法, 程序名)。现在用不了的（[`Method::off`]）
+    /// 也算（前台是它的窗口时要照“开关关着”回）。Kotone 自己的窗口不归谁。
+    fn window_method_for(&self, request: &ChatRequest) -> Option<(Method, String)> {
+        let found: Vec<Method> = (self.live)()
+            .into_iter()
+            .filter(|m| {
+                m.entry == method::GAME_CHAT_SEND
+                    && m.scene == Some(Scene::ChampSelect)
+                    && m.tool.is_some()
+                    && !m.windows.is_empty()
+            })
+            .collect();
+        if found.is_empty() {
+            return None;
+        }
+        let info = request
+            .restore
+            .and_then(|r| self.focus.window_info(r.window))
+            .or_else(|| self.focus.foreground_info())?;
+        if info.own_process {
+            return None;
+        }
+        let process = info.process?;
+        // 几个方法登记了同一个窗口：先挑现在用得了的（登记的先后），都用不了才拿第一个说为什么
+        let covering = || found.iter().filter(|m| m.covers_window(&process));
+        let picked = covering()
+            .find(|m| m.off.is_none())
+            .or_else(|| covering().next())?
+            .clone();
+        Some((picked, process))
+    }
+
+    /// 窗口方法给哪个游戏（第 4 步 8c 评审）：它的 `games` 里正开着的那个（总线上看到开了的，[`Self::games`]），都没开着时
+    /// 是第一个。
+    fn window_game(&self, found: &Method) -> Option<String> {
+        let (_, running) = self.games();
+        found
+            .games
+            .iter()
+            .find(|g| running.iter().any(|r| r == *g))
+            .or_else(|| found.games.first())
+            .cloned()
+    }
+
+    /// 经登记了窗口的选人阶段方法发（第 4 步 8c）：插件开着、开关开着、这个游戏选人阶段挑出来的就是它 → 交给插件桥回调
+    /// （和别的工具方法一样，[`Self::call_tool_method`]），插件的结果就是最终结果，不退回按键；插件或它要的开关关着 → 替玩家
+    /// 发言的回 [`ChatFailure::ProviderOff`]，玩家自己的语音输入照旧往下走（按键）。挑出来的不是它（玩家给这个游戏选了别的）
+    /// 也照旧往下走。返回 None = 往下走。
+    fn send_via_window_method(
+        &self,
+        request: &ChatRequest,
+        lines: &[String],
+        deadline: Instant,
+    ) -> Option<Result<ChatOutcome, ChatFailure>> {
+        let (found, process) = self.window_method_for(request)?;
+        let game_id = self.window_game(&found)?;
+        if let Some(why) = found.off.clone() {
+            // 和以前的客户端发法一样（`provider.off()` 只在挑中它时才看）：玩家给这个游戏选了别的发法、选人阶段挑得出来 → 不归它，
+            // 照旧往下走
+            let choices = self.settings.read().unwrap().game_methods.clone();
+            let chosen = choices
+                .get(&game_id)
+                .and_then(|by_entry| by_entry.get(method::GAME_CHAT_SEND))
+                .filter(|id| **id != found.id);
+            if chosen.is_some_and(|id| {
+                self.pick_method(&game_id, Scene::ChampSelect)
+                    .is_some_and(|picked| &picked.id == id)
+            }) {
+                return None;
+            }
+            // 替玩家发言的：不往插件登记的窗口里按键（客户端里按 Enter 可能点到有焦点的按钮）；玩家自己的语音输入：照旧按键
+            return (!request.picks_as().is_player())
+                .then_some(Err(ChatFailure::ProviderOff { process, why }));
+        }
+        let picked = self.pick_method(&game_id, Scene::ChampSelect)?;
+        if picked.id != found.id || picked.source != found.source {
+            return None;
+        }
+        if !request.send {
+            return Some(Err(ChatFailure::NoDraftHere));
+        }
+        let game = (self.games)()
+            .into_iter()
+            .find(|g| g.id == game_id)
+            .map(|g| chat_game(&g))
+            .unwrap_or_else(|| ChatGame {
+                id: game_id.clone(),
+                name: game_id.clone(),
+                process_names: Vec::new(),
+            });
+        Some(self.call_tool_method(picked, &game, request, lines, deadline))
+    }
+
     /// 交给插件的发法：不拿锁、不等修饰键、不切窗口（不按键）。插件的结果就是最终结果，不退回按键（D6、ADR 032）。
     fn send_via_provider(
         &self,
@@ -935,6 +1077,27 @@ impl GameChat {
     }
 }
 
+/// 登记了窗口的选人阶段方法没做成 → 和以前的客户端发法一样的回执（第 4 步 8c 评审；外部 Agent 认 `stopped.code`，单向门）：
+/// 插件在 `structuredContent.code` 里写了认得的种类（[`StopCode`]）的照它回 [`ChatFailure::Provider`]；到点、被“停下”收回的
+/// 说可能已经发出去了（`clientNoReply`：插件可能已经交给客户端了，不重发）；别的照旧是插件方法的失败。
+fn window_failure(failure: MethodFailure) -> ChatFailure {
+    match failure {
+        MethodFailure::Refused { code, message } => match StopCode::from_code(&code) {
+            Some(code) => ChatFailure::Provider(ChatStop::new(code, message)),
+            None => ChatFailure::Method(MethodFailure::Failed(message)),
+        },
+        MethodFailure::TimedOut => ChatFailure::Provider(ChatStop::new(
+            StopCode::ClientNoReply,
+            "没在期限内发完：这句可能已经发出去了，先看一眼聊天，别再发一遍",
+        )),
+        MethodFailure::Stopped => ChatFailure::Provider(ChatStop::new(
+            StopCode::ClientNoReply,
+            "发到一半被停下了：这句可能已经发出去了，先看一眼聊天，别再发一遍",
+        )),
+        other => ChatFailure::Method(other),
+    }
+}
+
 impl SendToGame for GameChat {
     /// 发出去了（按了发送键、至少一行到了）就告诉 [`GameChat::with_on_sent`] 给的那一位（桌面端：放「设置 → 声音」的发送音效，
     /// ADR 070 第 2 期：谁发的都响）。只打进聊天框、一行都没发的不算。
@@ -974,6 +1137,11 @@ impl GameChat {
                 // 玩家自己的语音输入：照旧按键（玩家拍板过“前台是什么窗就往哪发”）
                 Some(_) => {}
             }
+        }
+
+        // 插件桥登记了窗口的选人阶段方法（第 4 步 8c）：前台是它的窗口、挑中的是它 → 交给插件桥回调；开关关着照上面的规矩
+        if let Some(result) = self.send_via_window_method(&request, &lines, deadline) {
+            return result;
         }
 
         // 插件桥登记的工具方法（入口回调，ADR 065 第 3 期）：挑中了就交给宿主拿锁、回调插件，不走下面的按键

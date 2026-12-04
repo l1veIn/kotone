@@ -350,32 +350,9 @@ impl Host for DesktopHost {
         ocr_engines::local_status(&self.app)
     }
 
-    /// 下载推荐的本地文字识别模型：和「设置 → 模型 → 文字识别」的下载同一套（`model_catalog::download`：同一时间只下
-    /// 一个、逐文件校验、进度照常发 `kotone://download`），**不改**全局的文字识别选择。已经有能用的就什么都不做。
+    /// 下载推荐的本地文字识别模型（[`download_local_ocr_task`]）。
     fn download_local_ocr(&self) -> BoxFuture<'static, Result<(), String>> {
-        let app = self.app.clone();
-        let plugin = self.id.clone();
-        Box::pin(async move {
-            let model = match ocr_engines::local_status(&app) {
-                kotone_plugin_api::LocalOcr::Ready { .. } => return Ok(()),
-                kotone_plugin_api::LocalOcr::Missing { model, .. } => model,
-                kotone_plugin_api::LocalOcr::Failed { reason } => return Err(reason),
-            };
-            kotone_core::log::log(&format!(
-                "插件 {plugin} 要下载本地文字识别模型 {model}（玩家点了下载）"
-            ));
-            let result = model_catalog::download(
-                &app,
-                kotone_core::model_catalog::ModelCategory::Ocr,
-                &model,
-            )
-            .await;
-            kotone_core::log::log(&match &result {
-                Ok(()) => format!("本地文字识别模型 {model} 下好了"),
-                Err(e) => format!("本地文字识别模型 {model} 没下成：{e}"),
-            });
-            result
-        })
+        download_local_ocr_task(&self.app, &self.id)
     }
 
     fn emit(&self, event: &str, payload: Value) {
@@ -587,6 +564,35 @@ impl Host for DesktopHost {
 }
 
 // ---------- 宿主服务的实现：老宿主（DesktopHost）和插件桥的新宿主（`plugins::host`）共用 ----------
+
+/// 下载推荐的本地文字识别模型：和「设置 → 模型 → 文字识别」的下载同一套（`model_catalog::download`：同一时间只下
+/// 一个、逐文件校验、进度照常发 `kotone://download`），**不改**全局的文字识别选择。已经有能用的就什么都不做。老宿主的
+/// `Host::download_local_ocr` 和插件桥的宿主服务 `kotone/ocr.download_local`（第 4 步 8c，`plugins::host`）共用这一份。
+pub(crate) fn download_local_ocr_task(
+    app: &AppHandle,
+    plugin: &str,
+) -> BoxFuture<'static, Result<(), String>> {
+    let app = app.clone();
+    let plugin = plugin.to_string();
+    Box::pin(async move {
+        let model = match ocr_engines::local_status(&app) {
+            kotone_plugin_api::LocalOcr::Ready { .. } => return Ok(()),
+            kotone_plugin_api::LocalOcr::Missing { model, .. } => model,
+            kotone_plugin_api::LocalOcr::Failed { reason } => return Err(reason),
+        };
+        kotone_core::log::log(&format!(
+            "插件 {plugin} 要下载本地文字识别模型 {model}（玩家点了下载）"
+        ));
+        let result =
+            model_catalog::download(&app, kotone_core::model_catalog::ModelCategory::Ocr, &model)
+                .await;
+        kotone_core::log::log(&match &result {
+            Ok(()) => format!("本地文字识别模型 {model} 下好了"),
+            Err(e) => format!("本地文字识别模型 {model} 没下成：{e}"),
+        });
+        result
+    })
+}
 
 /// 截前台窗口（要是 `process` 的）的一块区域、识别文字：在后台线程里用低于正常的优先级跑（照 aramhex：不用最低，
 /// 低配机器上会饿死）。在线识别的费用记给插件 `plugin`（ADR 067）。
