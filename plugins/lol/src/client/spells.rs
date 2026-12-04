@@ -71,8 +71,8 @@ impl SpellTracker {
     pub fn clear(&mut self, alias: Option<&str>, spell: Option<&str>) -> usize {
         let before = self.uses.len();
         self.uses.retain(|u| {
-            let hit = alias.map_or(true, |a| u.alias.eq_ignore_ascii_case(a))
-                && spell.map_or(true, |s| u.spell == s);
+            let hit = alias.is_none_or(|a| u.alias.eq_ignore_ascii_case(a))
+                && spell.is_none_or(|s| u.spell == s);
             !hit
         });
         before - self.uses.len()

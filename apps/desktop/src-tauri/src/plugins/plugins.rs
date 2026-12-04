@@ -285,12 +285,14 @@ impl Host for DesktopHost {
         tauri::async_runtime::spawn(task);
     }
 
+    // 只有英雄联盟用这两个（找客户端进程、读它的命令行）。第 4 步 8d-1 起那两段平台代码搬进了插件（`kotone_plugin_lol::system`，
+    // 和 kotone-platform-windows 的对拍在 `plugins/lol.rs` 的测试里），这里调插件的，外壳测试的替身照旧管得到；8d-2b 连旧插件表一起删
     fn process_ids(&self, exe: &str) -> Vec<u32> {
-        kotone_platform_windows::app_audio::pids_by_name(exe)
+        kotone_plugin_lol::system::pids_by_name(exe)
     }
 
     fn process_command_line(&self, pid: u32) -> Option<String> {
-        kotone_platform_windows::process_cmdline::command_line(pid)
+        kotone_plugin_lol::system::command_line(pid)
     }
 
     fn game_event(

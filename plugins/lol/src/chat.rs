@@ -17,8 +17,10 @@
 
 use std::time::{Duration, Instant};
 
-use kotone_core::log;
-use kotone_plugin_api::{ChatSend, ChatSent, ChatStop, Host, StopCode};
+use kotone_plugin_api::{ChatSend, ChatSent, ChatStop, StopCode};
+
+use crate::host::Host;
+use crate::log;
 use serde_json::{json, Value};
 
 use crate::client::http::paths as lcu_paths;

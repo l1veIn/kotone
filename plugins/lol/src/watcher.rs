@@ -6,8 +6,8 @@
 //! - `lol.match` / `lol.spell` 读局内接口（马上返回）；召唤师技能是玩家说了才记，这局结束清掉；
 //! - 端口和令牌从 `LeagueClientUx.exe` 的命令行读（不用管理员）；令牌不进日志。
 //! - 插件或它的“读客户端数据”开关（`plugins.lol.sources.client`）关着时什么都不读（D5）。
-//! - 游戏中心（ADR 036）的 `lol` 适配器：客户端开着时由这里报阶段（客户端阶段 + 局内接口有没有数据），
-//!   对局里每 2 秒把局内接口的新事件（龙、塔、团灭……）报给游戏中心；阵亡、复活、等级、装备是比前后两份局内数据
+//! - 事件（以前经游戏中心 ADR 036，ADR 069 第 4 期起直接上总线）：进加载界面报一次 `lol.loading`（客户端阶段 + 局内接口有没有数据），
+//!   对局里每 2 秒把局内接口的新事件（龙、塔、团灭……）报成 `lol.*`；阵亡、复活、等级、装备是比前后两份局内数据
 //!   得出的，和对局中的提醒在同一处报（`pushes/alerts.rs`，ADR 046 D7）。
 //! - 测试用（不开游戏，`scripts/manual-e2e/lol_tools_real.py`）：`KOTONE_LOL_LCU=<端口>:<令牌>` 不找客户端进程、
 //!   直接连 127.0.0.1 的这个端口；`KOTONE_LOL_LIVE=<地址>` 换掉局内接口的地址（只认本机）；
@@ -17,8 +17,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use kotone_core::log;
-use kotone_plugin_api::{Host, Observation, Phase, ToolResult};
+use crate::host::{Host, ToolResult};
+use crate::log;
 use serde_json::{json, Map, Value};
 
 use crate::client::assets::{Asset, AssetError, Assets, CommunityDragon, Offline, Origin};
@@ -73,7 +73,7 @@ const HISTORY_GAMES: usize = 20;
 const CONCURRENCY: usize = 2;
 /// 她问的时候还没查完，最多等多久。
 const SCOUT_WAIT: Duration = Duration::from_secs(12);
-/// 英雄联盟的游戏配置 id（游戏中心里的 `game`）。
+/// 英雄联盟的游戏配置 id（报事件时的 `game`）。
 const LOL: &str = "lol";
 /// “读客户端数据”开关（plugin.toml 的 sources）。
 pub const SOURCE_CLIENT: &str = "client";
@@ -128,8 +128,6 @@ pub(crate) struct State {
     loading_data: bool,
     current: Option<Match>,
     tracker: SpellTracker,
-    /// 已经向游戏中心认领了英雄联盟的阶段（客户端开着）。
-    claimed: bool,
     /// 上一轮的通用阶段（[`events::generic_phase`]）：进加载界面报 `lol.loading` 只报一次。
     generic: &'static str,
     /// 局内接口里已经报过的最大 `EventID`（第一次连上时取当时最新的，之前的不补）。
@@ -144,6 +142,8 @@ fn live_client() -> Result<&'static Live, String> {
     static LIVE: OnceLock<Option<Live>> = OnceLock::new();
     LIVE.get_or_init(|| {
         let base = match std::env::var("KOTONE_LOL_LIVE") {
+            // 插件自己的测试里不连真的局内接口（玩家可能正在这台电脑上打游戏）
+            Err(_) if cfg!(test) => return None,
             Err(_) => LIVE_BASE.to_string(),
             Ok(value) => {
                 let base = loopback_base(&value);
@@ -204,27 +204,11 @@ impl LolPlugin {
 
     fn reset_all(&self, host: &dyn Host) {
         self.reset_pushes(host);
-        let claimed = {
-            let mut s = self.state();
-            if s.client.is_some() {
-                log::log("lol: 英雄联盟客户端关了");
-            }
-            let claimed = s.claimed;
-            *s = State::default();
-            claimed
-        };
-        if claimed {
-            // 交回给游戏中心的进程那一路
-            host.game_observe(
-                LOL,
-                Observation {
-                    phase: Phase::Stopped,
-                    source: "lol/client".into(),
-                    ..Observation::default()
-                },
-            );
-            host.game_claim(LOL, false);
+        let mut s = self.state();
+        if s.client.is_some() {
+            log::log("lol: 英雄联盟客户端关了");
         }
+        *s = State::default();
     }
 
     /// 连上客户端（进程换了就重新读命令行）。
@@ -317,44 +301,22 @@ impl LolPlugin {
         true
     }
 
-    /// 报给游戏中心（以前）：现在的阶段（`InProgress` 要局内接口有游戏时间才算“对局中”，之前是“加载”）和几项状态。
+    /// 现在的通用阶段（`InProgress` 要局内接口有游戏时间才算“对局中”，之前是“加载”）：进加载界面报一次 `lol.loading`。
+    /// 以前还把阶段和几项状态报给游戏中心（`game_observe` / `game_claim`），游戏中心早就不收了（宿主那边是空的），8d-1 删掉。
     fn report_phase(&self, host: &dyn Host, native: &str, live: Option<&LiveGame>) {
         let ready = live.is_some_and(|g| g.time > 0.0);
         let generic = events::generic_phase(native, ready);
-        let phase: Phase = serde_json::from_value(json!(generic)).unwrap_or(Phase::Menu);
-        let mut attrs = Map::new();
-        let loading;
-        {
+        let loading = {
             let mut s = self.state();
-            s.claimed = true;
             let previous = std::mem::replace(&mut s.generic, generic);
-            loading = loading_event(previous, generic, s.current.as_ref().map(|m| m.game_id));
-            if let Some(m) = s.current.as_ref().filter(|_| in_game_phase(native)) {
-                attrs.insert("lol.gameId".into(), json!(m.game_id));
-                attrs.insert("lol.queueId".into(), json!(m.queue_id));
-                attrs.insert("lol.mode".into(), json!(m.mode));
-            }
-        }
-        if let Some(game) = live {
-            attrs.insert("lol.gameTime".into(), json!(game.time.round()));
-            attrs.insert("lol.mode".into(), json!(game.mode));
-        }
+            loading_event(previous, generic, s.current.as_ref().map(|m| m.game_id))
+        };
         if let Some((_, data)) = loading {
             host.game_event(LOL, "lol.loading", "lol/client", data, None);
         }
-        host.game_claim(LOL, true);
-        host.game_observe(
-            LOL,
-            Observation {
-                phase,
-                native_phase: native.to_string(),
-                attrs,
-                source: "lol/client".into(),
-            },
-        );
     }
 
-    /// 局内接口事件列表里的新事报给游戏中心。第一次连上时只记下起点，之前的不补。阵亡、复活不在这里
+    /// 局内接口事件列表里的新事报成 `lol.*` 事件。第一次连上时只记下起点，之前的不补。阵亡、复活不在这里
     /// （[`crate::pushes`] 的对局中的提醒那一处报，ADR 046 D7）。
     fn push_live_events(&self, host: &Arc<dyn Host>, raw: &Value, game: &LiveGame) {
         let after = *self
@@ -1515,6 +1477,60 @@ pub fn loading_event(
 mod tests {
     use super::*;
 
+    /// `lol.loading` 走整轮 `tick`（8d-1 审查后补）：客户端阶段一轮一轮变（大厅 → 选人 → 进游戏 → 加载中 → 结算 → 大厅 →
+    /// 下一局），只在进加载的那一轮报一次，带这局编号；一直在加载、结算、回大厅都不再报，下一局再报一次。客户端是本机的假客户端
+    /// （每一轮换一个回不同阶段的），局内接口在插件的测试里不连（[`live_client`]），所以进游戏后一直算“加载”。
+    #[tokio::test]
+    async fn loading_is_reported_once_per_match_through_whole_ticks() {
+        use crate::test_host::{serve, RecordingHost};
+
+        let host = RecordingHost::new(&[crate::SOURCE_STATS]);
+        *host.client_pid.lock().unwrap() = Some(7);
+        let dyn_host: Arc<dyn Host> = host.clone();
+        let plugin = LolPlugin::new();
+        let rounds = [
+            ("Lobby", 0, 0),
+            ("ChampSelect", 0, 0),
+            ("GameStart", 42, 1),
+            ("InProgress", 42, 1),
+            ("InProgress", 42, 1),
+            ("EndOfGame", 42, 1),
+            ("Lobby", 42, 1),
+            ("InProgress", 43, 2),
+            ("InProgress", 43, 2),
+        ];
+        for (phase, game_id, expected) in rounds {
+            let lcu = serve(HashMap::from([
+                (paths::PHASE.to_string(), json!(phase)),
+                (
+                    paths::SESSION.to_string(),
+                    json!({"gameData": {"gameId": game_id, "queue": {"id": 420, "gameMode": "CLASSIC"},
+                           "teamOne": [], "teamTwo": []}}),
+                ),
+            ]))
+            .await;
+            plugin.state().client = Some(Client {
+                pid: 7,
+                lcu,
+                me: None,
+            });
+            assert!(plugin.tick(&dyn_host).await, "{phase}");
+            let loading: Vec<_> = host
+                .events()
+                .into_iter()
+                .filter(|(kind, _)| kind == "lol.loading")
+                .collect();
+            assert_eq!(loading.len(), expected, "{phase} {game_id}：{loading:?}");
+        }
+        let ids: Vec<_> = host
+            .events()
+            .into_iter()
+            .filter(|(kind, _)| kind == "lol.loading")
+            .map(|(_, data)| data.get("gameId").cloned())
+            .collect();
+        assert_eq!(ids, vec![Some(json!(42)), Some(json!(43))]);
+    }
+
     /// ADR 068 推送表 ✚ `lol.loading`（ADR 069 第 4 期）：从别的阶段进加载报一次，带这局编号；一直在加载、对局中一时
     /// 没有游戏时间、别的阶段都不报。
     #[test]
@@ -1585,7 +1601,7 @@ mod tests {
     fn fetch_asset_is_send<'a>(
         plugin: &'a LolPlugin,
         host: &'a dyn Host,
-    ) -> kotone_plugin_api::BoxFuture<'a, Result<Asset, AssetError>> {
+    ) -> crate::host::BoxFuture<'a, Result<Asset, AssetError>> {
         Box::pin(plugin.fetch_asset(host, "lol-game-data/assets/v1/champion-icons/1.png"))
     }
 }

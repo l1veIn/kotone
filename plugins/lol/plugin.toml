@@ -12,7 +12,7 @@ enabled_by_default = true
 [[sources]]
 id = "client"
 name = "读客户端数据"
-description = "读英雄联盟客户端和对局里的本地接口（只读，不改任何东西）：查这局玩家的战绩、记对面交的召唤师技能；游戏中心靠它知道选英雄、加载、对局中这些阶段和局内的事。"
+description = "读英雄联盟客户端和对局里的本地接口（只读，不改任何东西）：查这局玩家的战绩、记对面交的召唤师技能；选英雄、进加载、对局里发生的事（阵亡、龙、塔……）也靠它报出来，插件自带的自动化（卡片、提醒、她说的话）用的就是这些。"
 enabled_by_default = true
 risk = "国服用这类功能可能违反腾讯的用户协议，LeagueAkari 等工具有封号、禁言的报告；Riot 也限制第三方的技能冷却计时。用不用由你决定。"
 
@@ -153,7 +153,7 @@ needs = ["client", "chat"]
 # - 8b-1：对局中的六条提醒（关键等级、出成装了、技能转好了、资源快刷了、对面阵亡、你阵亡时）→ lol.level、lol.item、
 #   lol.spell_ready、lol.objective_soon、lol.enemies_down、lol.my_death 和同名的六条自带自动化。
 
-# 游戏中心的事（ADR 036 D4）：lol 适配器报给游戏中心的局内事件，自动化按它们触发、保存时按这里校验，
+# 局内的事（ADR 036 D4 起；游戏中心 ADR 069 第 4 期删了，事件直接上总线）：插件报的局内事件，自动化按它们触发、保存时按这里校验，
 # game.state 和自动化编辑里的选择也从这里来。都来自局内接口（事件列表和玩家列表），要“读客户端数据”开着。
 # label 是界面上的名字（messages 里 plugin_lol_event_<名字> 要和它一致）；data 是事件数据的字段和说明（camelCase）。
 # 插件只报得出这里登记过的（tests::every_emitted_event_is_registered 查）。

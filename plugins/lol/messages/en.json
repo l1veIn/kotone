@@ -2,7 +2,7 @@
   "plugin_lol_name": "League of Legends",
   "plugin_lol_description": "This match's 10 players' history, anyone's match history, the summoner spells the enemy used; champion strength, counters, builds and ARAM Mayhem augments",
   "plugin_lol_source_client_name": "Read client data",
-  "plugin_lol_source_client_desc": "Reads League of Legends' local client and in-game APIs (read-only, nothing is changed) to look up the history of this match's players and track the summoner spells the enemy used; the game center uses it to know about champion select, loading, in-game phases and what happens in the game.",
+  "plugin_lol_source_client_desc": "Reads League of Legends' local client and in-game APIs (read-only, nothing is changed) to look up the history of this match's players and track the summoner spells the enemy used; champion select, loading and what happens in the game (deaths, dragons, towers…) are also reported through it, and the plugin's built-in automations (cards, alerts, what she says) run on them.",
   "plugin_lol_source_client_risk": "On the Chinese (Tencent) servers this kind of feature may break Tencent's user agreement; tools like LeagueAkari have reports of bans and chat mutes, and Riot restricts third-party cooldown timers. Whether to use it is your call.",
   "plugin_lol_tab_settings": "Settings",
   "plugin_lol_settings_intro": "{companion} needs the switches below to read this match's data. Changes apply right away; {companion}'s tool list follows from the next conversation.",

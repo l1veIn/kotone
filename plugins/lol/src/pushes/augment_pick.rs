@@ -43,8 +43,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kotone_core::log;
-use kotone_plugin_api::{Host, LocalOcr, ScreenText, ToolResult};
+use crate::host::{Host, LocalOcr, ScreenText, ToolResult};
+use crate::log;
 use serde_json::{json, Map, Value};
 
 use super::rules::{self, CardVerdict, Verdict};
@@ -1627,9 +1627,6 @@ pub(crate) mod tests {
     }
 
     impl Host for FakeHost {
-        fn plugin(&self) -> &str {
-            "lol"
-        }
         fn enabled(&self) -> bool {
             true
         }
@@ -1649,7 +1646,7 @@ pub(crate) mod tests {
         fn data_dir(&self) -> std::path::PathBuf {
             std::path::PathBuf::new()
         }
-        fn spawn(&self, task: kotone_plugin_api::BoxFuture<'static, ()>) {
+        fn spawn(&self, task: crate::host::BoxFuture<'static, ()>) {
             tokio::spawn(task);
         }
         fn process_ids(&self, _exe: &str) -> Vec<u32> {
@@ -1658,8 +1655,6 @@ pub(crate) mod tests {
         fn process_command_line(&self, _pid: u32) -> Option<String> {
             None
         }
-        fn game_observe(&self, _game: &str, _observation: kotone_plugin_api::Observation) {}
-        fn game_claim(&self, _game: &str, _claimed: bool) {}
         fn game_event(
             &self,
             _game: &str,
@@ -1673,7 +1668,7 @@ pub(crate) mod tests {
         fn local_ocr(&self) -> LocalOcr {
             self.ocr.lock().unwrap().clone()
         }
-        fn download_local_ocr(&self) -> kotone_plugin_api::BoxFuture<'static, Result<(), String>> {
+        fn download_local_ocr(&self) -> crate::host::BoxFuture<'static, Result<(), String>> {
             *self.ocr.lock().unwrap() = LocalOcr::Ready {
                 model: "ppocrv5-ch-mobile".into(),
                 name: "PP-OCRv5 mobile".into(),

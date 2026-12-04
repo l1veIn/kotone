@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
-use kotone_core::log;
+use crate::log;
 use serde_json::{json, Value};
 
 /// 快照留最近几天。

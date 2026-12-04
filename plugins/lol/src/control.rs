@@ -214,8 +214,8 @@ pub fn should_accept(ready_check: &Value) -> bool {
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use kotone_core::log;
-use kotone_plugin_api::{Host, ToolResult};
+use crate::host::{Host, ToolResult};
+use crate::log;
 
 use crate::client::Lcu;
 use crate::LolPlugin;

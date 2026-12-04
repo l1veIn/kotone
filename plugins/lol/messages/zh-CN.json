@@ -2,7 +2,7 @@
   "plugin_lol_name": "英雄联盟",
   "plugin_lol_description": "这局 10 个人的战绩、任何人的战绩、记对面交的召唤师技能；英雄的强度、克制、出装和海斗海克斯",
   "plugin_lol_source_client_name": "读客户端数据",
-  "plugin_lol_source_client_desc": "读英雄联盟客户端和对局里的本地接口（只读，不改任何东西）：查这局玩家的战绩、记对面交的召唤师技能；游戏中心靠它知道选英雄、加载、对局中这些阶段和局内的事。",
+  "plugin_lol_source_client_desc": "读英雄联盟客户端和对局里的本地接口（只读，不改任何东西）：查这局玩家的战绩、记对面交的召唤师技能；选英雄、进加载、对局里发生的事（阵亡、龙、塔……）也靠它报出来，插件自带的自动化（卡片、提醒、她说的话）用的就是这些。",
   "plugin_lol_source_client_risk": "国服用这类功能可能违反腾讯的用户协议，LeagueAkari 等工具有封号、禁言的报告；Riot 也限制第三方的技能冷却计时。用不用由你决定。",
   "plugin_lol_tab_settings": "设置",
   "plugin_lol_settings_intro": "{companion}读这局的数据要用到下面的开关。改了马上生效，{companion}的工具清单从下一段对话起跟着变。",

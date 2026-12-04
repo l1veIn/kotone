@@ -208,7 +208,7 @@ pub struct BuildOption {
 }
 
 fn build_options(s: Option<&str>) -> Vec<BuildOption> {
-    if s.map_or(true, |s| s == "-1") {
+    if s.is_none_or(|s| s == "-1") {
         return Vec::new();
     }
     records(s, &['#'])
@@ -296,7 +296,7 @@ pub fn parse_runes(v: &Value) -> Vec<RunePage> {
     let primary = text(&p, "rune_top_details")
         .or_else(|| text(&p, "top_details"))
         .or_else(|| text(&p, "rune_details"));
-    if primary.map_or(true, |s| s == "-1") {
+    if primary.is_none_or(|s| s == "-1") {
         return Vec::new();
     }
     records(primary, &['#'])

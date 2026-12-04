@@ -825,4 +825,34 @@ mod tests {
             .notes
             .is_empty());
     }
+
+    /// 对拍（第 4 步 8d-1）：英雄联盟插件自己找进程、读命令行（`kotone_plugin_lol::system`，从 kotone-platform-windows 搬过去的）
+    /// 和外壳这边原来那两段给的一样（看的是跑着测试的这个程序自己，不碰英雄联盟的客户端）。
+    #[cfg(windows)]
+    #[test]
+    fn the_plugin_sees_processes_like_the_shell() {
+        let exe = std::env::current_exe().unwrap();
+        let name = exe.file_name().unwrap().to_string_lossy().to_string();
+        let ours = kotone_plugin_lol::system::pids_by_name(&name);
+        assert!(ours.contains(&std::process::id()), "{name}");
+        assert_eq!(
+            ours,
+            kotone_platform_windows::app_audio::pids_by_name(&name)
+        );
+        assert_eq!(
+            kotone_plugin_lol::system::pids_by_name("kotone-no-such-process.exe"),
+            kotone_platform_windows::app_audio::pids_by_name("kotone-no-such-process.exe")
+        );
+        let pid = std::process::id();
+        let line = kotone_plugin_lol::system::command_line(pid);
+        assert!(line.is_some());
+        assert_eq!(
+            line,
+            kotone_platform_windows::process_cmdline::command_line(pid)
+        );
+        assert_eq!(
+            kotone_plugin_lol::system::command_line(u32::MAX),
+            kotone_platform_windows::process_cmdline::command_line(u32::MAX)
+        );
+    }
 }

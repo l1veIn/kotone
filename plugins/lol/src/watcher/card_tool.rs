@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use kotone_plugin_api::{Host, ToolResult};
+use crate::host::{Host, ToolResult};
 use serde_json::{json, Value};
 
 use super::{auto_cards, status};
@@ -67,7 +67,7 @@ impl LolPlugin {
                 let wanted = game_id_of(key);
                 let view = self
                     .match_view(data.as_deref())
-                    .filter(|v| wanted.map_or(true, |id| id == v.game_id));
+                    .filter(|v| wanted.is_none_or(|id| id == v.game_id));
                 let Some(view) = view else {
                     // 不是现在这局：最近几局留着的
                     let kept = wanted.and_then(|id| self.state().cards.opening(id));

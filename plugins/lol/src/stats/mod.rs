@@ -11,6 +11,8 @@
 pub mod aramhex;
 pub mod nicknames;
 pub mod opgg;
+/// 连 OP.GG 官方 MCP 的客户端（第 4 步 8d-1 起插件自己的，官方 rmcp）。
+pub mod opgg_client;
 pub mod qq101;
 pub mod statics;
 
@@ -46,7 +48,7 @@ pub struct Stats {
     http: reqwest::Client,
     dir: PathBuf,
     /// OP.GG 的 MCP 连接：第一次调用时连上，之后的调用复用同一个会话；断了下次再连。
-    opgg: tokio::sync::Mutex<Option<Arc<kotone_mcp::McpClient>>>,
+    opgg: tokio::sync::Mutex<Option<Arc<opgg_client::McpClient>>>,
     /// 同时最多 [`OPGG_CONCURRENCY`] 个 OP.GG 请求（握手也算一个）；多的排队等。
     opgg_slots: tokio::sync::Semaphore,
     opgg_endpoint: String,
@@ -431,7 +433,7 @@ impl Stats {
         }
     }
 
-    /// 调一次 OP.GG 的工具（经 `kotone-mcp`，复用会话）。会话没了、连接断了，就丢掉这个连接，下次重新连。
+    /// 调一次 OP.GG 的工具（经插件自己的 [`opgg_client`]，复用会话）。会话没了、连接断了，就丢掉这个连接，下次重新连。
     /// 同时最多 [`OPGG_CONCURRENCY`] 个（第三个等前面的完了再发）。
     async fn opgg_call(
         &self,
@@ -451,7 +453,7 @@ impl Stats {
                 _ => {
                     let config = opgg::config(&self.opgg_endpoint, version);
                     let client = Arc::new(
-                        kotone_mcp::McpClient::connect(&config)
+                        opgg_client::McpClient::connect(&config)
                             .await
                             .map_err(|e| opgg::describe(&e))?,
                     );

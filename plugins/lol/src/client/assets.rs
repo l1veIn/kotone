@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use kotone_plugin_api::BoxFuture;
+use crate::host::BoxFuture;
 use sha2::{Digest, Sha256};
 
 use crate::client::http::{loopback_base, Lcu};
@@ -499,7 +499,7 @@ impl Assets {
             .modified()
             .ok()
             .and_then(|at| SystemTime::now().duration_since(at).ok())
-            .map_or(true, |age| age < self.max_age);
+            .is_none_or(|age| age < self.max_age);
         self.with_index(|index| index.touch(name, meta.len()));
         // 重启以后也知道谁最近用过（不行就算了）
         if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&file) {

@@ -7,8 +7,8 @@ use super::{encode, status, str_arg};
 use crate::client::history::{parse_match_list, GameRecord};
 use crate::client::http::paths;
 use crate::client::Lcu;
+use crate::host::{Host, ToolResult};
 use crate::{pages, LolPlugin};
-use kotone_plugin_api::{Host, ToolResult};
 use serde_json::{json, Value};
 
 impl LolPlugin {

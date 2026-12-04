@@ -33,7 +33,7 @@ pub(crate) mod rules;
 
 use std::sync::Arc;
 
-use kotone_plugin_api::Host;
+use crate::host::Host;
 
 use crate::client::live::LiveGame;
 use crate::client::Lcu;

@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
-use kotone_plugin_api::BoxFuture;
+use crate::host::BoxFuture;
 use serde_json::Value;
 
 use crate::client::assets::{normalize, CDRAGON};
@@ -237,7 +237,7 @@ impl Abilities {
             .modified()
             .ok()
             .and_then(|at| SystemTime::now().duration_since(at).ok())
-            .map_or(true, |age| age < MAX_AGE);
+            .is_none_or(|age| age < MAX_AGE);
         Some((list, fresh))
     }
 }

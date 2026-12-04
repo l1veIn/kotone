@@ -16,7 +16,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use kotone_plugin_api::Host;
+use crate::host::Host;
 
 use crate::client::events::{self, Roster};
 use crate::client::live::LiveGame;

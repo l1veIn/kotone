@@ -29,14 +29,15 @@ pub(crate) fn lobby_phase(phase: &str) -> bool {
     matches!(phase, "Lobby" | "Matchmaking" | "ReadyCheck")
 }
 
-/// 某个时刻（Unix 毫秒）是本地时间的哪一天：`2026-11-26`。用 kotone-core 已有的本地日期（`chrono::Local`，
-/// 给 DeepSeek 的日期提示也是它：`2026-11-26,星期四`），取逗号前面那段。
+/// 某个时刻（Unix 毫秒）是本地时间的哪一天：`2026-11-26`（`chrono::Local`）。和 Kotone 给 DeepSeek 的日期提示同一个算法
+/// （`kotone_core::agent::reminder_date` 逗号前面那段，下面的测试对上；第 4 步 8d-1 起插件自己算）。负数当 0。
 pub(crate) fn local_date(ms: i64) -> String {
-    kotone_core::agent::reminder_date(ms.max(0) as u64)
-        .split(',')
-        .next()
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_millis_opt(ms.max(0))
+        .single()
+        .map(|t| t.format("%Y-%m-%d").to_string())
         .unwrap_or_default()
-        .to_string()
 }
 
 /// 战绩列表里每一局的 id（重开局、自定义也在里面）：结算后等这局出现在战绩里用。
@@ -206,6 +207,24 @@ pub(crate) fn today_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 插件自己算的本地日期和 Kotone 给 DeepSeek 的日期提示（逗号前面那段）一样（8d-1 以前直接用它的）。8d-2b 插件不再依赖
+    /// kotone-core 时这条搬到外壳。
+    #[test]
+    fn local_date_matches_the_core_date() {
+        for ms in [
+            0,
+            1,
+            1_764_086_400_000,
+            1_764_115_199_999,
+            1_764_115_200_000,
+            1_800_000_000_000,
+        ] {
+            let core = kotone_core::agent::reminder_date(ms as u64);
+            assert_eq!(local_date(ms), core.split(',').next().unwrap(), "{ms}");
+        }
+        assert_eq!(local_date(-5), local_date(0));
+    }
 
     /// 北京时间（UTC+8）的日期：测试不依赖这台电脑的时区。
     fn beijing(ms: i64) -> String {

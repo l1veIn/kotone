@@ -1,16 +1,21 @@
 [package]
 name = "kotone-plugin-lol"
 version = "0.1.0"
-description = "Kotone 英雄联盟插件（ADR 035 / 038）：客户端和局内的本机接口（LCU、Live Client Data）、战绩、召唤师技能计时、游戏中心的 lol 适配器"
+description = "Kotone 英雄联盟插件（ADR 035 / 038）：客户端和局内的本机接口（LCU、Live Client Data）、战绩、召唤师技能计时；把选英雄、加载、对局里的事报成 lol.* 事件（插件自带的自动化用）"
 edition = "2021"
-rust-version = "1.77.2"
+# rmcp 3.11 的最低 Rust 版本（第 4 步 8d-1 起直接用 rmcp）
+rust-version = "1.88"
 
-# 插件只依赖插件契约、kotone-core 的纯数据类型、MCP 客户端和自己的第三方库（ADR 038 D6），不碰 Tauri。
+# 插件只依赖插件契约和自己的第三方库（ADR 038 D6），不碰 Tauri。第 4 步 8d-1（ADR 068）：进程、OP.GG 的 MCP 客户端、日期、日志都搬进了
+# 插件自己的 src/（`system.rs`、`stats/opgg_client.rs`、`log.rs`），插件代码只经自己的 `host::Host` 用宿主。
 [dependencies]
+# 旧契约：除了 `legacy.rs`（旧插件表的入口、包旧宿主），非测试代码里还直接用它的几样类型——`chat.rs` 的
+# ChatSend / ChatSent / ChatStop / StopCode（经它重导出，其实是 kotone-core 的）、`app.rs` 的 Csp / Resource、`tools.rs` 的
+# ToolSpec / Visibility、`lib.rs` 的 Manifest。8d-2a 换成插件自己的（旧的只留在 `legacy.rs` 里换过去），8d-2b 删 `legacy.rs` 时删掉
 kotone-plugin-api.workspace = true
+# 非测试代码里只剩 `legacy.rs` 把日志接到 Kotone 的日志文件；测试里 event_catalog_tests（事件目录）、两条对拍（总线上限、本地日期）
+# 还用它。8d-2b 删 `legacy.rs`、这几条测试搬到外壳或换掉时删掉
 kotone-core.workspace = true
-# OP.GG 官方 MCP 经本体的 MCP 客户端（MCP 方案 4.7；协议客户端库，插件可以依赖，ADR 038 D6）
-kotone-mcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -19,9 +24,35 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 base64 = "0.22"
 # aramhex-data 的文件按 latest.json 里的 SHA-256 校验（版本已在工作区锁文件里）
 sha2 = "0.10"
+# 本地日期（今天的状态按本地的哪一天算；和 kotone-core 给 DeepSeek 的日期同一个算法，版本已在工作区锁文件里）
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# OP.GG 官方 MCP（Streamable HTTP）：直接用官方 rmcp，和 kotone-mcp / kotone-plugin 锁同一个补丁版本，只开客户端（第 4 步 8d-1）
+rmcp = { version = "=3.11.0", default-features = false, features = [
+    "client",
+    "transport-streamable-http-client-reqwest",
+    "reqwest-tls-no-provider",
+] }
+# rmcp 的 HTTP 客户端是 reqwest 0.13（上面连本机接口的是 0.12，所以换个名字）；和 kotone-mcp 一样加密用 ring，不引入 aws-lc
+reqwest-mcp = { package = "reqwest", version = "0.13", default-features = false, features = [
+    "rustls-no-provider",
+    "http2",
+    "charset",
+    "system-proxy",
+] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+
+# 找英雄联盟客户端的进程、读它的命令行（端口和令牌，ADR 035）：以前问宿主（kotone-platform-windows），8d-1 起在 `system.rs`
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+    "Wdk_System_Threading",
+] }
 
 [dev-dependencies]
-# OP.GG 的单测：本地的 Streamable HTTP 测试服务器
+# OP.GG 的测试服务器（kotone-mcp 的 `testing`，rmcp 的服务端，回复走 SSE）和对拍（旧的 kotone-mcp 客户端和插件自己的客户端比结果，
+# `stats::opgg_client::tests`）。8d-2b 插件不再依赖本体时换成插件自己的测试服务器、对拍删掉
 kotone-mcp = { workspace = true, features = ["test-support"] }
 
 [features]

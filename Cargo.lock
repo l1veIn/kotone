@@ -2898,14 +2898,19 @@ name = "kotone-plugin-lol"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "kotone-core",
  "kotone-mcp",
  "kotone-plugin-api",
  "reqwest 0.12.28",
+ "reqwest 0.13.4",
+ "rmcp",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "windows 0.61.3",
 ]
 
 [[package]]

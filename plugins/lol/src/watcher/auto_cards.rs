@@ -22,8 +22,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kotone_core::log;
-use kotone_plugin_api::Host;
+use crate::host::Host;
+use crate::log;
 use serde_json::{json, Map, Value};
 
 use super::MatchView;
@@ -983,7 +983,7 @@ pub(crate) mod tests {
         use std::sync::Arc;
         use std::time::Instant;
 
-        use kotone_plugin_api::Host;
+        use crate::host::Host;
         use serde_json::{json, Value};
 
         use super::super::cheer;
@@ -1225,7 +1225,7 @@ pub(crate) mod tests {
                 .card_tool(&again, &json!({"kind": "summary", "key": id.to_string()}))
                 .await;
             assert_eq!(by_text.structured_content.unwrap(), data);
-            let reason = |result: kotone_plugin_api::ToolResult| {
+            let reason = |result: crate::host::ToolResult| {
                 result.structured_content.unwrap()["reason"].clone()
             };
             assert_eq!(
@@ -1317,7 +1317,7 @@ pub(crate) mod tests {
             assert_eq!(card.structured_content.unwrap(), original, "存下的那一刻");
             // 存下的没了
             std::fs::remove_dir_all(fake.data_dir().join("cards")).unwrap();
-            let reason = |result: kotone_plugin_api::ToolResult| {
+            let reason = |result: crate::host::ToolResult| {
                 result.structured_content.unwrap()["reason"].clone()
             };
             assert_eq!(

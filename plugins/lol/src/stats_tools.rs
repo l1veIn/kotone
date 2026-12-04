@@ -9,7 +9,7 @@
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kotone_plugin_api::{Host, ToolResult};
+use crate::host::{Host, ToolResult};
 use serde_json::{json, Value};
 
 use crate::client::abilities::{self, Abilities};
@@ -340,7 +340,7 @@ impl LolPlugin {
             if let Ok(list) = self.stats_for(host).tier_list(lane).await {
                 if let Some(row) = list.value.1.iter().find(|r| r.champion_id == id) {
                     let pick = row.pick_rate.unwrap_or(0.0);
-                    if best.map_or(true, |(_, p)| pick > p) {
+                    if best.is_none_or(|(_, p)| pick > p) {
                         best = Some((lane, pick));
                     }
                 }
@@ -809,9 +809,6 @@ mod tests {
     }
 
     impl Host for SettingsHost {
-        fn plugin(&self) -> &str {
-            "lol"
-        }
         fn enabled(&self) -> bool {
             true
         }
@@ -832,15 +829,13 @@ mod tests {
         fn data_dir(&self) -> std::path::PathBuf {
             std::path::PathBuf::new()
         }
-        fn spawn(&self, _task: kotone_plugin_api::BoxFuture<'static, ()>) {}
+        fn spawn(&self, _task: crate::host::BoxFuture<'static, ()>) {}
         fn process_ids(&self, _exe: &str) -> Vec<u32> {
             Vec::new()
         }
         fn process_command_line(&self, _pid: u32) -> Option<String> {
             None
         }
-        fn game_observe(&self, _game: &str, _observation: kotone_plugin_api::Observation) {}
-        fn game_claim(&self, _game: &str, _claimed: bool) {}
         fn game_event(
             &self,
             _game: &str,

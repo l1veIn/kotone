@@ -8,8 +8,8 @@
 
 use serde_json::{json, Value};
 
-use kotone_core::log;
-use kotone_plugin_api::{Host, ToolResult};
+use crate::host::{Host, ToolResult};
+use crate::log;
 
 use super::{champ_select, draft, MAYHEM_QUEUE};
 use crate::client::http::paths;

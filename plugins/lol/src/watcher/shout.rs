@@ -17,7 +17,7 @@
 //!
 //! 叫人只用英雄（选英雄时还没选的用分路、几楼），**不发玩家名**（排位选英雄时名字可能是藏着的）。
 
-use kotone_plugin_api::{Host, ToolResult};
+use crate::host::{Host, ToolResult};
 use serde_json::{json, Value};
 
 use crate::client::clock;
@@ -682,9 +682,6 @@ mod tests {
     }
 
     impl Host for FakeHost {
-        fn plugin(&self) -> &str {
-            "lol"
-        }
         fn enabled(&self) -> bool {
             true
         }
@@ -697,15 +694,13 @@ mod tests {
         fn data_dir(&self) -> std::path::PathBuf {
             std::path::PathBuf::new()
         }
-        fn spawn(&self, _task: kotone_plugin_api::BoxFuture<'static, ()>) {}
+        fn spawn(&self, _task: crate::host::BoxFuture<'static, ()>) {}
         fn process_ids(&self, _exe: &str) -> Vec<u32> {
             Vec::new()
         }
         fn process_command_line(&self, _pid: u32) -> Option<String> {
             None
         }
-        fn game_observe(&self, _game: &str, _observation: kotone_plugin_api::Observation) {}
-        fn game_claim(&self, _game: &str, _claimed: bool) {}
         fn game_event(
             &self,
             _game: &str,
@@ -719,7 +714,7 @@ mod tests {
             &self,
             text: &str,
             channel: Option<&str>,
-        ) -> kotone_plugin_api::BoxFuture<'static, Result<Value, String>> {
+        ) -> crate::host::BoxFuture<'static, Result<Value, String>> {
             self.sent
                 .lock()
                 .unwrap()

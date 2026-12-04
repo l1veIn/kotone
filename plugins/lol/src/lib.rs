@@ -1,6 +1,6 @@
 //! 英雄联盟插件（ADR 035、036、038）：像 LeagueAkari 那样查这局 10 个人的战绩、记对面的召唤师技能；
-//! 带游戏中心的 `lol` 适配器（对局阶段、局内的事）。插件只说“是什么”（数字、出处），谁是突破口这类评价归她
-//! （ADR 043 D2）。
+//! 把选英雄、进加载、对局里的事报成 `lol.*` 事件（游戏中心 ADR 069 第 4 期删了，事件直接上总线，插件自带的自动化用）。
+//! 插件只说“是什么”（数字、出处），谁是突破口这类评价归她（ADR 043 D2）。
 //!
 //! - [`client`]：数据开关“读客户端数据”（`client`）背后的东西：本机的客户端接口（LCU）和局内接口，
 //!   战绩、技能计时，都是纯函数加一个只连 127.0.0.1 的 HTTP 客户端；
@@ -9,7 +9,7 @@
 //! - [`stats`]：数据开关“用网上的统计”（`stats`）背后的东西：腾讯 101、aramhex-data、外号和名字表，
 //!   以及 OP.GG（`opgg`，默认开，按需请求、最多 2 个并发）；工具在 `stats_tools.rs`，页面上每块数据一个来源标签
 //!   （ADR 043 D8，`lol.source` 记住玩家换的来源）；
-//! - [`watcher`]：后台每 2 秒看一次客户端（进加载界面就查战绩、往游戏中心报阶段和局内的事），以及工具的实现；
+//! - [`watcher`]：后台每 2 秒看一次客户端（进加载界面就查战绩、报 `lol.loading` 和局内的事），以及工具的实现；
 //! - [`pushes`]：选英雄、海克斯三选一、对局中的提醒报的事（ADR 043 D7，原来的两个覆盖层；第 4 步 8b 起推送都删了，卡片、说的话在
 //!   自带的自动化 `automations/*.luau` 里；开局战绩、这局总结、今天的状态的事实在 `watcher/auto_cards.rs`）；
 //! - [`app`]：做成 MCP App 的页面（`app/` 里独立的 HTML，ADR 039 D5），Kotone 和外部宿主显示同一份；
@@ -19,14 +19,13 @@
 //!   发话入口（`Host::send_to_game`），她用它；第 4 步 8b-3 起四条热键预设是自带的自动化（`automations/shout-*.luau`，热键触发），
 //!   用只读的 `lol.shout_text` 拿几行、程序自己 `chat()` 发（同一个入口）。清单里没有 `[[commands]]` 了。
 //!
-//! 只依赖插件契约（`kotone-plugin-api`）和 `kotone-core` 的纯数据类型；进程、游戏中心、设置都由宿主给。
+//! 插件的代码只经自己的宿主接口（[`host::Host`]）用宿主；进程和命令行（[`system`]）、OP.GG 的 MCP 客户端
+//! （[`stats::opgg_client`]）、日志（[`log`]）、日期都在插件自己的 src/ 里（第 4 步 8d-1，ADR 068）。还在旧插件表里的那一层
+//! （旧契约 `kotone_plugin_api::Plugin` 的实现、包旧宿主）在 [`legacy`]，8d-2b 上插件桥时删。
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use kotone_plugin_api::{
-    BoxFuture, ChatSend, ChatSent, ChatStop, Host, Manifest, Plugin, Resource, ToolResult, ToolSpec,
-};
-use serde_json::Value;
+use kotone_plugin_api::Manifest;
 
 pub mod app;
 pub mod chat;
@@ -34,6 +33,12 @@ pub mod client;
 pub mod control;
 #[cfg(test)]
 mod event_catalog_tests;
+/// 插件用到的宿主（插件自己的接口，第 4 步 8d-1）。
+pub mod host;
+/// 还在旧插件表里的那一层（8d-2b 删）。
+mod legacy;
+/// 插件的日志（第 4 步 8d-1）。
+pub mod log;
 /// 局内的事报给总线前过的一道（总线每个来源每秒 20 件，ADR 068 第 8a 期）。
 pub mod pacer;
 pub mod pages;
@@ -43,6 +48,8 @@ mod pushes;
 pub mod replay;
 pub mod stats;
 mod stats_tools;
+/// 找客户端的进程、读它的命令行（第 4 步 8d-1 从 kotone-platform-windows 搬来）。
+pub mod system;
 /// 测试用的宿主和本机客户端（走真实流程的测试，ADR 068 第 8a 期审查后）。
 #[cfg(test)]
 mod test_host;
@@ -57,7 +64,7 @@ pub use watcher::{loading_event, SOURCE_CLIENT};
 /// 插件 id（清单的 `id`；外壳那边的升级、测试照它，本体不写游戏 id）。
 pub const ID: &str = "lol";
 
-/// 自带的自动化（`automations/*.luau`，[`Plugin::automations`]）。
+/// 自带的自动化（`automations/*.luau`；旧插件表里经 `Plugin::automations` 交给宿主，[`legacy`]）。
 pub const AUTOMATIONS: &[(&str, &str)] = &[
     (
         "game-end-cheer",
@@ -172,65 +179,10 @@ impl LolPlugin {
     }
 }
 
-impl Plugin for LolPlugin {
-    fn manifest(&self) -> &Manifest {
-        manifest()
-    }
-
-    fn tools(&self) -> Vec<ToolSpec> {
-        tools::specs()
-    }
-
-    fn call<'a>(
-        &'a self,
-        host: Arc<dyn Host>,
-        tool: &'a str,
-        arguments: &'a Value,
-    ) -> BoxFuture<'a, Result<ToolResult, String>> {
-        Box::pin(async move { self.tool(&host, tool, arguments).await })
-    }
-
-    fn start(self: Arc<Self>, host: Arc<dyn Host>) {
-        self.watch(host);
-    }
-
-    fn resource(&self, uri: &str) -> Option<Resource> {
-        app::resource(uri)
-    }
-
-    /// 自带的自动化（ADR 067 第 5 期）：进加载界面播报突破口（默认关）、这局打得特别好或特别差时她说几句（默认开）。以前一条写在
-    /// 本体里、一条写在清单 `[[automations]]`，现在都在 `automations/`，宿主记成实例。
-    fn automations(&self) -> &'static [(&'static str, &'static str)] {
-        AUTOMATIONS
-    }
-
-    /// 页面要的图（ADR 039 D6）：素材层 [`client::assets`]（缓存 → 客户端 → CommunityDragon），只放行三个前缀下的图片。
-    fn asset<'a>(
-        &'a self,
-        host: Arc<dyn Host>,
-        path: &'a str,
-    ) -> BoxFuture<'a, Option<kotone_plugin_api::Asset>> {
-        Box::pin(async move {
-            let asset = self.fetch_asset(host.as_ref(), path).await.ok()?;
-            Some(kotone_plugin_api::Asset {
-                mime_type: asset.mime.into(),
-                bytes: asset.bytes,
-            })
-        })
-    }
-
-    /// 发到游戏（ADR 041 D3）：客户端在前台时（选英雄、房间里）经客户端的聊天接口发（[`chat`]）。
-    fn send_to_game<'a>(
-        &'a self,
-        host: Arc<dyn Host>,
-        request: &'a ChatSend,
-    ) -> BoxFuture<'a, Result<ChatSent, ChatStop>> {
-        Box::pin(async move { self.send_chat(host.as_ref(), request).await })
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+
     use super::*;
 
     #[test]

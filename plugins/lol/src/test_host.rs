@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use kotone_plugin_api::{BoxFuture, Host};
+use crate::host::{BoxFuture, Host};
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -22,6 +22,9 @@ pub(crate) struct RecordingHost {
     dir: std::path::PathBuf,
     /// 用完删不删目录（[`RecordingHost::sharing`] 的不删：目录是别人的）。
     owns_dir: bool,
+    /// 假的客户端进程：设了时问 `LeagueClientUx.exe` 回这个 pid（走整轮 `tick` 的测试用；命令行不给，连的客户端由测试直接放进
+    /// 插件的状态里，不会连到真客户端）。
+    pub(crate) client_pid: Mutex<Option<u32>>,
 }
 
 /// 测试宿主的目录编号（同一个测试进程里各不相同）。
@@ -39,6 +42,7 @@ impl RecordingHost {
             owns_dir: true,
             events: Mutex::default(),
             order: Mutex::default(),
+            client_pid: Mutex::default(),
         })
     }
 
@@ -50,6 +54,7 @@ impl RecordingHost {
             owns_dir: false,
             events: Mutex::default(),
             order: Mutex::default(),
+            client_pid: Mutex::default(),
         })
     }
 
@@ -63,9 +68,6 @@ impl RecordingHost {
 }
 
 impl Host for RecordingHost {
-    fn plugin(&self) -> &str {
-        "lol"
-    }
     fn enabled(&self) -> bool {
         true
     }
@@ -81,14 +83,15 @@ impl Host for RecordingHost {
     fn spawn(&self, task: BoxFuture<'static, ()>) {
         tokio::spawn(task);
     }
-    fn process_ids(&self, _exe: &str) -> Vec<u32> {
-        Vec::new()
+    fn process_ids(&self, exe: &str) -> Vec<u32> {
+        match *self.client_pid.lock().unwrap() {
+            Some(pid) if exe == crate::client::CLIENT_PROCESS => vec![pid],
+            _ => Vec::new(),
+        }
     }
     fn process_command_line(&self, _pid: u32) -> Option<String> {
         None
     }
-    fn game_observe(&self, _game: &str, _observation: kotone_plugin_api::Observation) {}
-    fn game_claim(&self, _game: &str, _claimed: bool) {}
     fn game_event(
         &self,
         _game: &str,

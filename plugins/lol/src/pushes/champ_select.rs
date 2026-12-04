@@ -22,8 +22,8 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use kotone_core::log;
-use kotone_plugin_api::Host;
+use crate::host::Host;
+use crate::log;
 use serde_json::{json, Value};
 
 use super::{comp, draft, rules, MAYHEM_QUEUE, SOURCE_CLIENT_DATA, SOURCE_OPGG, SOURCE_QQ101};
@@ -442,8 +442,8 @@ impl LolPlugin {
                 .map(|c| c.short().to_string())
                 .unwrap_or_else(|| format!("英雄 {id}"))
         });
-        if facts["team"].as_array().map_or(true, Vec::is_empty)
-            && facts["bench"].as_array().map_or(true, Vec::is_empty)
+        if facts["team"].as_array().is_none_or(Vec::is_empty)
+            && facts["bench"].as_array().is_none_or(Vec::is_empty)
         {
             return;
         }
@@ -1094,9 +1094,6 @@ pub(crate) mod tests {
     }
 
     impl Host for SwitchHost {
-        fn plugin(&self) -> &str {
-            "lol"
-        }
         fn enabled(&self) -> bool {
             true
         }
@@ -1113,15 +1110,13 @@ pub(crate) mod tests {
         fn data_dir(&self) -> std::path::PathBuf {
             std::env::temp_dir().join("kotone-lol-cs-test")
         }
-        fn spawn(&self, _task: kotone_plugin_api::BoxFuture<'static, ()>) {}
+        fn spawn(&self, _task: crate::host::BoxFuture<'static, ()>) {}
         fn process_ids(&self, _exe: &str) -> Vec<u32> {
             Vec::new()
         }
         fn process_command_line(&self, _pid: u32) -> Option<String> {
             None
         }
-        fn game_observe(&self, _game: &str, _observation: kotone_plugin_api::Observation) {}
-        fn game_claim(&self, _game: &str, _claimed: bool) {}
         fn game_event(
             &self,
             _game: &str,

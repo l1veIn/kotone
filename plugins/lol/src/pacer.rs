@@ -1,5 +1,5 @@
 //! 报给总线的局内事件先过这一道（ADR 068 第 8a 期）：总线每个来源每秒最多收 [`RATE_LIMIT`] 件，多的直接丢掉
-//! （`kotone_core::bus`）。局内的事是每 2 秒一份一起出来的，大团战那一份可能一下子几十件：十个人的阵亡、我阵亡了、
+//! （Kotone 的总线；插件桥也是这个数，`kotone_plugin::bridge::EVENTS_PER_SECOND`）。局内的事是每 2 秒一份一起出来的，大团战那一份可能一下子几十件：十个人的阵亡、我阵亡了、
 //! 首杀 / 多杀 / 团灭、双方升级、谁都在复活前买装备……（第 8a 期起 `lol.level` 对面每级都报、`lol.item` 双方都报，最坏一份
 //! 约 50 件：阵亡 10 + 我阵亡 / 复活 2 + 对面又倒了人 1 + 局内接口的事 3 + 技能转好 10 + 资源快刷 3 + 等级 10 + 装备 10 上下）。
 //!
@@ -15,8 +15,10 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use kotone_core::bus::RATE_LIMIT;
 use serde_json::{Map, Value};
+
+/// 总线每个来源每秒最多收几件（Kotone 的总线和插件桥一样，第 4 步 8d-1 起插件自己记这个数，下面的测试和总线的对上）。
+pub const RATE_LIMIT: usize = 20;
 
 /// 一个窗口里最多发几件（总线的上限减二）。
 pub const BUDGET: usize = RATE_LIMIT - 2;
@@ -78,7 +80,7 @@ impl Pacer {
         }
         while self.queue.len() > QUEUE_MAX {
             if let Some(dropped) = self.queue.pop_back() {
-                kotone_core::log::log(&format!(
+                crate::log::log(&format!(
                     "lol: 排着要报的事太多（{QUEUE_MAX} 件以上），丢了最不要紧的一件 {}",
                     dropped.kind
                 ));
@@ -111,6 +113,13 @@ impl Pacer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 插件记的上限和 Kotone 总线的一样（8d-1 起插件不再读 kotone-core 的；8d-2a 换成和插件桥的
+    /// `kotone_plugin::bridge::EVENTS_PER_SECOND` 比，那个数宿主的测试已经和总线的锁在一起）。
+    #[test]
+    fn rate_limit_matches_the_bus() {
+        assert_eq!(RATE_LIMIT, kotone_core::bus::RATE_LIMIT);
+    }
 
     fn some(kind: &'static str, n: usize, from: f64) -> Vec<Paced> {
         (0..n)

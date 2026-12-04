@@ -6,13 +6,13 @@
 //! 真的限住了）、磁盘缓存 24 小时、`client_app` 写 `kotone`、页面上放 OP.GG 的标志和链接（App 的来源标签）、
 //! 她用的时候说出处。
 //!
-//! 协议：MCP Streamable HTTP，经本体的 MCP 客户端 `kotone-mcp`（MCP 方案 4.7：OP.GG 是第一个用户）。
+//! 协议：MCP Streamable HTTP，经插件自己的 MCP 客户端 [`super::opgg_client`]（官方 rmcp；第 4 步 8d-1 以前经本体的 `kotone-mcp`）。
 //! 第一次调用时握手一次（`initialize` → `notifications/initialized`），之后的调用复用这个会话，一次调用一个请求。
 //! 返回的是文字（一种紧凑的类声明，不是 JSON），原样给页面和她。
 
 use std::time::Duration;
 
-use kotone_mcp::{McpError, ServerConfig, ToolCallResult};
+use super::opgg_client::{status_text, McpError, ServerConfig, ToolCallResult};
 use serde_json::{json, Value};
 
 pub const ENDPOINT: &str = "https://mcp-api.op.gg/mcp";
@@ -159,10 +159,10 @@ pub fn result_text(result: &ToolCallResult) -> Result<String, String> {
 /// 连接 / 协议出错时的说法（和以前手写连接时一样）。
 pub fn describe(error: &McpError) -> String {
     match error {
-        McpError::Http(status) => format!("OP.GG 返回 {}", kotone_mcp::status_text(*status)),
+        McpError::Http(status) => format!("OP.GG 返回 {}", status_text(*status)),
         McpError::Server { message, .. } => format!("OP.GG：{message}"),
         McpError::Protocol(_) => "OP.GG 返回的不是 JSON-RPC".into(),
-        McpError::Connect(m) | McpError::Config(m) | McpError::Spawn(m) => {
+        McpError::Connect(m) | McpError::Config(m) => {
             format!("连不上 OP.GG：{m}")
         }
         McpError::Timeout { after, .. } => {
