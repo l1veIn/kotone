@@ -50,6 +50,8 @@ export function bundledInstance(file: string, plugin: { id: string; name: string
   const pick = (p: Record<string, unknown>, keys: string[]) => Object.fromEntries(keys.filter((k) => p[k] !== undefined).map((k) => [k, p[k]]));
   const enabled = change.enabled ?? header.default_enabled === true;
   const on = header.on as { event?: string[] } | undefined;
+  // 热键触发（ADR 063 `hotkey = { press = "tap" | "hold", default_key = "…" }`）：照后端 `InstanceView.hotkey` 的样子
+  const hotkey = header.hotkey as { press?: string; default_key?: string } | undefined;
   return {
     ...base,
     id: `${plugin.id}.${id}`,
@@ -63,6 +65,7 @@ export function bundledInstance(file: string, plugin: { id: string; name: string
       ...base.instance,
       plugin: plugin.id, pluginName: plugin.name, automation: id, pluginVersion: plugin.version,
       enabled, defaultEnabled: header.default_enabled === true,
+      ...(hotkey ? { hotkey: { press: hotkey.press ?? "tap", ...(hotkey.default_key ? { defaultKey: hotkey.default_key } : {}) } } : {}),
       fields: params.map((p) => ({ key: `automation.${plugin.id}.${id}.${p.id}`, kind: p.type, label: p.label, description: p.description ?? "",
         ...pick(p, ["options", "min", "max", "default"]), required: false, common: true })),
       values: Object.fromEntries(params.map((p) => [p.id, p.default])),

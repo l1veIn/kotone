@@ -2139,6 +2139,8 @@ mod genshin_tests;
 #[cfg(test)]
 mod interpreter_tests;
 #[cfg(test)]
+mod lol_shout_tests;
+#[cfg(test)]
 mod lol_tests;
 #[cfg(test)]
 mod match_recap_tests;

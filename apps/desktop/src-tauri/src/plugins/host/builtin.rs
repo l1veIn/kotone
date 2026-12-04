@@ -77,6 +77,8 @@ pub type AfterInstances =
 const AFTER_INSTANCES: &[AfterInstances] = &[
     // 语音输入：0.1 / rc 的说话键和另外四个键搬过来（ADR 072，第 4 步 2c）
     crate::plugins::voice_input::move_old_hotkeys,
+    // 英雄联盟（还在旧插件表里）：绑在以前四条一键喊话命令上的键改绑到同名的自带自动化（ADR 072，第 4 步 8b-3）
+    crate::plugins::lol::move_shout_hotkeys,
 ];
 
 /// 插件带的自动化记成实例以后（`automation::bundled::refresh`）：挨个调内置插件登记的 [`AfterInstances`]，合起来返回不要绑新装

@@ -146,6 +146,11 @@
         "key": "Ctrl+1",
         "label": "看小地图",
         "say": "看看小地图"
+      },
+      {
+        "command": "lol.shout-enemy-flash",
+        "key": "F7",
+        "when": "game:lol"
       }
     ],
     "holdMs": 300

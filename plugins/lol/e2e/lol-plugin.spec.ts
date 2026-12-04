@@ -125,6 +125,30 @@ test("the eleven old pushes are bundled automations in the plugin's settings, on
   await screenshot(page, { path: shot(testInfo, "lol-eleven-automations") });
 });
 
+// 第 4 步 8b-3（ADR 068）：四条一键喊话（以前清单 [[commands]] 的热键预设）成了自带的自动化，和那十一条列在一起、默认开、名字照旧；
+// 热键触发（按一下），没有默认键——绑键在「设置 → 热键」（`apps/desktop/e2e/hotkeys-page.spec.ts`）。
+const SHOUTS = ["shout-enemy-flash", "shout-enemy-records", "shout-ally-records", "shout-premade"];
+
+test("the four one-key shouts are bundled automations in the plugin's settings, on by default, triggered by a key", async ({ page }, testInfo) => {
+  const seed = [...ELEVEN, ...SHOUTS].map((id) => bundledInstance(luau(testInfo, id), { id: "lol", name: "英雄联盟", version: "0.2.0" }));
+  await page.addInitScript((items) => { (window as unknown as Record<string, unknown>).__kotonePluginAutomationSeed = items; }, seed);
+  await open(page);
+  await openPlugin(page, "lol");
+  await page.getByTestId("plugin-settings-button").click();
+  const names = ["喊对面闪现", "喊对面战绩", "喊我方战绩", "喊开黑情况"];
+  for (const [i, id] of SHOUTS.entries()) {
+    const { header } = readHeader(luau(testInfo, id));
+    expect(header.name).toBe(names[i]);
+    expect(header.hotkey).toEqual({ press: "tap" });
+    const row = page.locator(`[data-testid="plugin-automation"][data-automation-id="lol.${id}"]`);
+    await expect(row.getByTestId("plugin-automation-name")).toHaveText(names[i]);
+    await expect(row).toHaveAttribute("data-enabled", "true");
+    await expect(row.getByTestId("plugin-automation-toggle")).toBeChecked();
+  }
+  await expect(page.locator('[data-testid="plugin-automation"][data-plugin="lol"]')).toHaveCount(ELEVEN.length + SHOUTS.length);
+  await screenshot(page, { path: shot(testInfo, "lol-shout-automations") });
+});
+
 test("海斗三选一 looks at the screen by default; the switch in the plugin's settings writes plugins.lol.settings.watchAugments", async ({ page }) => {
   await open(page);
   await openPlugin(page, "lol");

@@ -30,7 +30,8 @@ pub(crate) fn saved_hotkey_state(
 }
 
 /// 运行一条自动化的热键：照它的程序里调的工具现在的样子（`automation::ToolRules`，和「自动化」页、运行前那一道是同一份）——
-/// 插件 / 数据开关关着的算 `Off`（不登记、不占键；插件带的自动化插件关着、跑不了、这一条关着的也是）；调不了的算 `Blocked`；要在「自动化」页允许、还没允许的算
+/// 插件关着的算 `Off`（不登记、不占键；插件带的自动化插件关着、跑不了、这一条关着的也是）；插件开着、它要的数据开关关着的和调不了的
+/// 算 `Blocked`（不登记，写原因：要打开哪个）；要在「自动化」页允许、还没允许的算
 /// `NeedsAllow`（不登记，键照常给游戏，写去「自动化」页允许）。都能调的 `Ready`。
 fn automation_state(
     settings: &Settings,
@@ -61,7 +62,24 @@ pub(super) fn automation_state_in(rules: &ToolRules, automation: &Automation) ->
             (tool, state)
         })
         .collect();
-    if states.iter().any(|(_, s)| matches!(s, ToolState::Off(_))) {
+    // 插件关着：不登记、不占键（插件打开就回来）。插件开着、只是它要的数据开关关着（例如英雄联盟的“读客户端数据”）：不登记，
+    // 写要打开哪个（和以前的调工具热键一样，`hotkey_bind::state`；8b-3 审查）
+    let off: Vec<(&String, &String)> = states
+        .iter()
+        .filter_map(|(tool, s)| match s {
+            ToolState::Off(reason) => Some((tool, reason)),
+            _ => None,
+        })
+        .collect();
+    if let Some((tool, reason)) = off.first() {
+        if off.iter().all(|(tool, _)| {
+            crate::foundation::hotkey_bind::sources_off(&rules.settings, tool).is_some()
+        }) {
+            return CustomState::Blocked(format!(
+                "自动化「{}」调用 {tool} 调不了：{reason}",
+                automation.name
+            ));
+        }
         return CustomState::Off;
     }
     if let Some((tool, ToolState::Blocked(reason))) = states

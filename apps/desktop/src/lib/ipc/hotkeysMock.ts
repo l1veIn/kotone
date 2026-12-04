@@ -172,8 +172,6 @@ function entry(id: string, key: string, source: KeySource, label: string, page: 
 export interface HotkeySources {
   settings: Settings;
   profiles: MockGame[];
-  /** 英雄联盟插件（一键喊话的四条预设）：开没开、“读客户端数据”开没开。 */
-  lol?: { id: string; name: string; enabled: boolean; client: boolean };
 }
 
 type MirrorKey = "automationStopHotkey";
@@ -232,35 +230,15 @@ function extraRows(settings: Settings, c: (typeof COMMANDS)[number], plugin?: { 
   });
 }
 
-/** 英雄联盟登记的一键喊话（同 plugins/lol/plugin.toml 的 [[commands]]，ADR 041 第 3 期）：调 lol.shout，不带默认键，键存在热键表里。 */
-const LOL_PRESETS: { command: string; name: string; description: string }[] = [
-  { command: "lol.shout-enemy-flash", name: "喊对面闪现", description: "把对面谁的闪现没好、几点好（你报过的）和谁没带闪发到队伍聊天" },
-  { command: "lol.shout-enemy-records", name: "喊对面战绩", description: "把对面每个人的段位、近 20 局胜负、KDA、连胜连败发到队伍聊天（一人一行）" },
-  { command: "lol.shout-ally-records", name: "喊我方战绩", description: "把我方每个人的段位、近 20 局胜负、KDA、连胜连败发到队伍聊天（一人一行）" },
-  { command: "lol.shout-premade", name: "喊开黑情况", description: "把两边谁和谁开黑发到队伍聊天" },
-];
+// 英雄联盟的一键喊话（以前插件登记的四条预设，ADR 041 第 3 期）第 4 步 8b-3 成了英雄联盟自带的自动化（ADR 068）：没有单独的行了，
+// 绑了键的是自己加的“运行自动化”那一行（后端升级时把绑在旧命令上的键改绑过来）。
 
-function presetOf(id: string) {
-  return LOL_PRESETS.find((p) => p.command === id);
-}
-
-/** 同后端 `hotkey_table::tool_command`：照 lol.shout 能不能按（插件关着不登记；“读客户端数据”关着写原因）。 */
-function presetRow(settings: Settings, p: (typeof LOL_PRESETS)[number], lol: NonNullable<HotkeySources["lol"]>): KeyUse {
-  const key = (settings.hotkeys?.bindings ?? []).find((b) => b.command === p.command)?.key ?? "";
-  return entry(p.command, key, "plugin", p.name, PAGE, "hotkeys.bindings", {
-    command: p.command, statusId: p.command, action: "tool", detail: p.description,
-    owner: lol.id, ownerName: lol.name, enabled: lol.enabled,
-    ...(lol.enabled && !lol.client ? { blocked: `要先在左侧栏「插件 → ${lol.name}」打开“读客户端数据”` } : {}),
-  });
-}
-
-function bindings({ settings, lol }: HotkeySources): KeyUse[] {
+function bindings({ settings }: HotkeySources): KeyUse[] {
   const out: KeyUse[] = [];
   for (const c of COMMANDS.filter((c) => c.command.startsWith("kotone."))) {
     out.push(commandRow(settings, c), ...extraRows(settings, c));
   }
   out.push(entry("escape", "Escape", "fixed", "Esc", "", "", { detail: "取消这次录音；她操作游戏时让她停下", fixed: true }));
-  if (lol) for (const p of LOL_PRESETS) out.push(presetRow(settings, p, lol));
   // 自己加的（第 3 期，后端 `hotkey_custom`）：在热键表里，每条一行，行 id 是 `custom.<id>`
   for (const b of customEntries(settings)) out.push(customRow(settings, b));
   return out;
@@ -291,6 +269,33 @@ const LEGACY_TOOLS: Record<string, "run" | "ask"> = { "game_chat.send": "run", "
 
 type CustomState = { state: "ready" } | { state: "blocked"; reason: string };
 
+/** 预览里认得的、要插件的数据开关的工具（同后端 `hotkey_bind::sources_off`：插件清单里工具的 needs）。 */
+const SOURCE_TOOLS: Record<string, { plugin: string; pluginName: string; source: string; sourceName: string }> = {
+  "lol.shout_text": { plugin: "lol", pluginName: "英雄联盟", source: "client", sourceName: "读客户端数据" },
+};
+
+/** 预览里插件带的自动化（`window.__kotonePluginAutomationSeed`，后端 `automation_get` 的样子）：id → 名字和程序。 */
+function seededInstance(id: string): { name: string; source: string } | undefined {
+  if (typeof window === "undefined") return undefined;
+  const seed = (window as unknown as { __kotonePluginAutomationSeed?: { id: string; name: string; action?: { source?: string } }[] })
+    .__kotonePluginAutomationSeed;
+  const hit = Array.isArray(seed) ? seed.find((a) => a.id === id) : undefined;
+  return hit ? { name: hit.name, source: hit.action?.source ?? "" } : undefined;
+}
+
+/** 同后端 `automation::hotkeys::automation_state_in`：运行的自动化调的工具要的数据开关关着（插件开着）就按不了，写要打开哪个。 */
+function automationSourcesOff(settings: Settings, id: string): string | null {
+  const auto = seededInstance(id);
+  if (!auto) return null;
+  for (const [tool, need] of Object.entries(SOURCE_TOOLS)) {
+    if (!auto.source.includes(`tool("${tool}"`)) continue;
+    const plugin = settings.plugins?.[need.plugin];
+    if (plugin?.enabled === false || plugin?.sources?.[need.source] !== false) continue;
+    return `自动化「${auto.name}」调用 ${tool} 调不了：要先在左侧栏「插件 → ${need.pluginName}」打开“${need.sourceName}”`;
+  }
+  return null;
+}
+
 /** 同后端 `hotkey_bind::state`：叫她带一句话总能按；运行自动化照 automation.run 的规则；以前加的调工具照那个工具的。 */
 function customState(settings: Settings, b: HotkeyBinding): CustomState {
   const kind = customKind(b);
@@ -303,6 +308,8 @@ function customState(settings: Settings, b: HotkeyBinding): CustomState {
   if (rule === "ask" || (rule !== "allow" && known === "ask")) {
     return { state: "blocked", reason: `用户设置为每次询问（${tool}）：热键上没法每次问，去「设置 → 权限」里改成允许` };
   }
+  const off = kind === "automation" ? automationSourcesOff(settings, String(b.automation).trim()) : null;
+  if (off) return { state: "blocked", reason: off };
   return { state: "ready" };
 }
 
@@ -332,15 +339,6 @@ export function customStatus(settings: Settings): NamedHotkeyStatus[] {
       const error = st.state === "blocked" ? st.reason : null;
       return { id: `custom.${b.id}`, key: error ? null : String(b.key), error };
     });
-}
-
-/** 绑了键的英雄联盟预设（同后端：登记 id 是命令名，随应用登记；插件关着不登记，按不了的写原因）。 */
-export function presetStatus(src: HotkeySources): NamedHotkeyStatus[] {
-  const lol = src.lol;
-  if (!lol?.enabled) return [];
-  return LOL_PRESETS.map((p) => presetRow(src.settings, p, lol))
-    .filter((row) => row.key)
-    .map((row) => ({ id: row.id, key: row.blocked ? null : row.key, error: row.blocked ?? null }));
 }
 
 /** 呼叫键的第 2 个键起（同后端：登记 id `<旧 id>~<n>`，随语音识别登记）。 */
@@ -477,7 +475,6 @@ export function setHotkey(src: HotkeySources, id: string, key: string): void {
   const isQuick = id.startsWith("custom.") || /^quick-message-\d+$/.test(id);
   const [base, nth] = splitNth(id);
   const command = commandOf(base);
-  const preset = presetOf(id);
   // 第 2 个键起（ADR 054）：改那一条，清空 = 删掉；有几个时清掉第一个只删它自己
   if (command && (nth >= 2 || (!trimmed && commandBindings(src.settings, command.command).length > 1))) {
     const target = commandBindings(src.settings, command.command)[nth - 1];
@@ -493,7 +490,7 @@ export function setHotkey(src: HotkeySources, id: string, key: string): void {
     setMirror(src.settings, command.field, String(first?.key ?? ""));
     return;
   }
-  if (!isQuick && !command && !preset) throw new Error(id === "escape" ? "Esc 是固定的，不能改" : `「${id}」在这里改不了`);
+  if (!isQuick && !command) throw new Error(id === "escape" ? "Esc 是固定的，不能改" : `「${id}」在这里改不了`);
   // i18n-ignore-end
   if (trimmed) {
     const conflict = checkHotkey(src, trimmed, id).conflicts[0];
@@ -506,9 +503,9 @@ export function setHotkey(src: HotkeySources, id: string, key: string): void {
     custom.key = trimmed;
     return;
   }
-  // 插件的预设没有旧字段，键只在热键表里
-  if (command) setMirror(settings, command.field, trimmed);
-  const name = command?.command ?? preset!.command;
+  if (!command) return;
+  setMirror(settings, command.field, trimmed);
+  const name = command.command;
   // 第一条：改它的键（方式、什么时候管用留着），没有就加
   const all = settings.hotkeys?.bindings ?? [];
   const first = all.find((b) => b.command === name);

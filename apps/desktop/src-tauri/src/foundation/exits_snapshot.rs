@@ -1977,6 +1977,39 @@ fn as_before_068_8b(mut current: Value) -> Value {
     current
 }
 
+/// 第 4 步 8b-3（ADR 068）有意的变化：英雄联盟多了只读工具 `lol.shout_text`（一键喊话要喊的几行，只看不发；四条一键喊话成了
+/// 自带的自动化，程序里用它拿几行、自己 `chat()` 发）。她的清单里有（和 `lol.shout` 一样 `visibility = ["model"]`，不给页面）、
+/// 可信、没有副作用、在后台用得上；外部 Agent 的列表里同样；程序里调得了（存下的、临时的都是 Ready）。查是这个样子再拿掉。
+/// `lol.shout` 本身不变（照旧有 `input` 副作用、程序里调不了）。
+fn as_before_068_8b3(mut current: Value) -> Value {
+    const TEXT: &str = "lol.shout_text";
+    let companion = current["companion"].as_array_mut().unwrap();
+    let at = position(companion, TEXT);
+    let mine = companion.remove(at);
+    assert_eq!(mine["source"], "Plugin { plugin: \"lol\" }", "{mine}");
+    assert_eq!(mine["sideEffects"], json!([]), "{mine}");
+    assert_eq!(mine["untrusted"], false, "{mine}");
+    assert_eq!(mine["background"], true, "{mine}");
+    assert_eq!(mine["group"], "game", "{mine}");
+    assert_eq!(mine["parameters"]["required"], json!(["what"]), "{mine}");
+    let external = current["external"].as_array_mut().unwrap();
+    let at = position(external, TEXT);
+    let theirs = external.remove(at);
+    assert_eq!(
+        theirs["_meta"],
+        json!({"ui": {"visibility": ["model"]}}),
+        "{theirs}"
+    );
+    assert_eq!(theirs["plugin"], "lol");
+    assert_eq!(theirs["untrustedResult"], false);
+    assert_eq!(theirs["sideEffects"], json!([]));
+    assert_eq!(theirs["dataEgress"], "none");
+    let programs = current["automation"].as_object_mut().unwrap();
+    let text = programs.remove(TEXT).expect("程序里查得到 lol.shout_text");
+    assert_eq!(text, json!({"adhoc": "Ready", "saved": "Ready"}));
+    current
+}
+
 #[test]
 fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let settings = Settings::default();
@@ -1984,7 +2017,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
-    let current = as_before_068_8a(as_before_068_8b(current));
+    let current = as_before_068_8a(as_before_068_8b(as_before_068_8b3(current)));
     let current = as_before_068_4a(
         as_before_068_6a(
             as_before_068_6b(

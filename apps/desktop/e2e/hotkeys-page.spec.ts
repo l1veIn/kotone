@@ -3,7 +3,9 @@
 // （照 kotone_core::hotkey_table / hotkey_table_cmd.rs 写）；真正的规矩在 Rust 里有单元测试。
 import { expect, test, type Page } from "@playwright/test";
 import { openSettingsTab } from "./nav";
+import { fileURLToPath } from "node:url";
 import { screenshot } from "./screenshot.cjs";
+import { bundledInstance } from "./bundledInstance.cjs";
 
 const mockSettings = (page: Page) => page.evaluate(async () => (await import("/src/lib/ipc/browserMock.ts")).getSettings());
 
@@ -66,9 +68,10 @@ test("设置 → 热键 lists every hotkey with its source and edits them in pla
   await addCustom(page, { key: "F8", say: "集合打小龙" });
   await openSettingsTab(page, "hotkeys");
   const list = page.getByTestId("hotkeys-page");
-  // 本体 2 + Esc + 英雄联盟的一键喊话 4（ADR 041 第 3 期）+ 自己加的 1（语音输入的 5 个随 ADR 056 删掉了；
-  // “启动 / 停止本地语音识别”随 ADR 063 第 2 期删掉了）
-  await expect(list.locator("[data-testid^='hotkeys-row-']")).toHaveCount(8);
+  // 本体 2 + Esc + 自己加的 1（语音输入的 5 个随 ADR 056 删掉了；“启动 / 停止本地语音识别”随 ADR 063 第 2 期删掉了；
+  // 英雄联盟的一键喊话 4 行随第 4 步 8b-3 删掉了：成了英雄联盟自带的自动化，绑键是“运行自动化”）
+  await expect(list.locator("[data-testid^='hotkeys-row-']")).toHaveCount(4);
+  await expect(page.locator("[data-testid^='hotkeys-row-lol.']")).toHaveCount(0);
   const expectRow = async (id: string, name: string, source: string, key: string) => {
     await expect(page.getByTestId(`hotkeys-row-${id}`), id).toContainText(name);
     await expect(page.getByTestId(`hotkeys-source-${id}`), id).toHaveText(source);
@@ -118,8 +121,6 @@ test("设置 → 热键 lists every hotkey with its source and edits them in pla
   await expect(page.getByTestId("hotkeys-row-kotone.stop")).toBeVisible();
   await search.fill("自己加的");
   await expect(list.locator("[data-testid^='hotkeys-row-']")).toHaveCount(1);
-  await search.fill("英雄联盟");
-  await expect(list.locator("[data-testid^='hotkeys-row-']")).toHaveCount(4);
   await search.fill("没有这个键");
   await expect(list.locator("[data-testid^='hotkeys-row-']")).toHaveCount(0);
   await expect(page.getByTestId("hotkeys-empty")).toContainText("没有和“没有这个键”对得上的热键");
@@ -130,40 +131,67 @@ test("设置 → 热键 lists every hotkey with its source and edits them in pla
   await expect(page.getByTestId("advanced-nav-hotkeys")).toHaveAttribute("aria-current", "page");
 });
 
-// ADR 041 第 3 期：英雄联盟在 [[commands]] 登记的四条一键喊话（调 lol.shout，发队伍频道）列在表里、没有默认键；
-// 录一个键就存进热键表（`{key, command}`）、随应用登记；“读客户端数据”关着时写要打开它、不登记。
-test("英雄联盟的一键喊话：四行列在表里、没设键，录一个键就生效", async ({ page }, testInfo) => {
+// ADR 041 第 3 期的四条一键喊话（以前英雄联盟在 [[commands]] 登记的预设，各占一行）第 4 步 8b-3 成了英雄联盟自带的自动化（ADR 068）：
+// 表里没有它们的行了；“加一个热键 → 运行一条自动化”的选择里有这四条，选了照说明里写的“按一下”；以前绑过的键升级时改绑到同名的
+// 自动化（后端 `plugins::lol::move_shout_hotkeys`），在表里是“运行自动化「喊对面闪现」”那一行、照旧能按、按名字搜得到；
+// “读客户端数据”关着时那一行写要打开它（后端 `automation::hotkeys::automation_state_in`，8b-3 审查）。
+const SHOUTS: [string, string][] = [
+  ["shout-enemy-flash", "喊对面闪现"],
+  ["shout-enemy-records", "喊对面战绩"],
+  ["shout-ally-records", "喊我方战绩"],
+  ["shout-premade", "喊开黑情况"],
+];
+
+test("英雄联盟的一键喊话是自带的自动化：没有单独的行，绑过的键是运行自动化那一行", async ({ page }, testInfo) => {
+  const seed = SHOUTS.map(([id]) => bundledInstance(fileURLToPath(new URL(`../../../plugins/lol/automations/${id}.luau`, import.meta.url)),
+    { id: "lol", name: "英雄联盟", version: "0.2.0" }));
+  await page.addInitScript((items) => { (window as unknown as Record<string, unknown>).__kotonePluginAutomationSeed = items; }, seed);
   await page.goto("/#/settings?onboarding=never");
+  // 升级以后的样子：以前绑在“喊对面闪现”上的 Alt+F1（只在英雄联盟里）成了运行同名自动化、按一下
+  await patchMock(page, { hotkeys: { bindings: [
+    { key: "Ctrl+Backquote", command: "kotone.call" },
+    { key: "Alt+F1", automation: "lol.shout-enemy-flash", press: "tap", when: "game:lol", id: "lol-1" },
+  ] } });
   await openSettingsTab(page, "hotkeys");
-  const presets = [
-    ["lol.shout-enemy-flash", "喊对面闪现"],
-    ["lol.shout-enemy-records", "喊对面战绩"],
-    ["lol.shout-ally-records", "喊我方战绩"],
-    ["lol.shout-premade", "喊开黑情况"],
-  ];
-  for (const [id, name] of presets) {
-    await expect(page.getByTestId(`hotkeys-row-${id}`), id).toContainText(name);
-    await expect(page.getByTestId(`hotkeys-source-${id}`), id).toHaveText("英雄联盟");
-    await expect(page.getByTestId(`hotkey-input-${id}`), id).toHaveValue("");
-    await expect(page.getByTestId(`hotkeys-reset-${id}`), "没有默认键").toHaveCount(0);
-  }
+  await expect(page.locator("[data-testid^='hotkeys-row-lol.']")).toHaveCount(0);
+  const moved = page.getByTestId("hotkeys-row-custom.lol-1");
+  await expect(moved).toContainText("运行自动化「喊对面闪现」");
+  await expect(page.getByTestId("hotkeys-source-custom.lol-1")).toHaveText("自己加的");
+  await expect(page.getByTestId("hotkey-input-custom.lol-1")).toHaveValue("Alt+F1");
+  await expect(page.getByTestId("hotkeys-blocked-custom.lol-1")).toHaveCount(0);
+  await screenshot(moved, { path: testInfo.outputPath("lol-shout-moved-row.png"), animations: "disabled" });
+  // 按名字搜得到搬过来的那一行
   const list = page.getByTestId("hotkeys-page");
-  await page.getByTestId("hotkeys-search").fill("英雄联盟");
-  await expect(list.locator("[data-testid^='hotkeys-row-']")).toHaveCount(4);
+  await page.getByTestId("hotkeys-search").fill("喊对面闪现");
+  await expect(list.locator("[data-testid^='hotkeys-row-']")).toHaveCount(1);
+  await expect(moved).toBeVisible();
   await page.getByTestId("hotkeys-search").fill("");
 
-  const flash = page.getByTestId("hotkey-input-lol.shout-enemy-flash");
-  await flash.fill("Alt+F1");
-  await flash.press("Enter");
-  await expect(page.getByTestId("hotkey-status-lol.shout-enemy-flash")).toHaveText("当前生效：Alt+F1");
-  expect((await mockSettings(page)).hotkeys.bindings).toContainEqual({ key: "Alt+F1", command: "lol.shout-enemy-flash" });
-  await screenshot(page.getByTestId("hotkeys-row-lol.shout-enemy-flash"), { path: testInfo.outputPath("lol-shout-row.png"), animations: "disabled" });
-
-  // “读客户端数据”关着：工具不在，写要打开哪个开关，不登记
+  // “读客户端数据”关着：喊话要它（lol.shout_text），这一行写要打开它、不登记（和以前预设那一行一样）
   await patchMock(page, { plugins: { lol: { sources: { client: false } } } });
   await openSettingsTab(page, "hotkeys");
-  await expect(page.getByTestId("hotkeys-blocked-lol.shout-enemy-flash")).toContainText("“读客户端数据”");
-  await expect(page.getByTestId("hotkey-status-lol.shout-enemy-flash")).not.toContainText("当前生效");
+  await expect(page.getByTestId("hotkeys-blocked-custom.lol-1")).toContainText("“读客户端数据”");
+  await expect(page.getByTestId("hotkeys-blocked-custom.lol-1")).toContainText("「喊对面闪现」");
+  await expect(page.getByTestId("hotkey-status-custom.lol-1")).not.toContainText("当前生效");
+  await screenshot(page.getByTestId("hotkeys-row-custom.lol-1"), { path: testInfo.outputPath("lol-shout-client-off.png"), animations: "disabled" });
+  await patchMock(page, { plugins: { lol: { sources: { client: true } } } });
+  await openSettingsTab(page, "hotkeys");
+  await expect(page.getByTestId("hotkeys-blocked-custom.lol-1")).toHaveCount(0);
+
+  // 加一个：运行一条自动化的选择里有这四条，选了照说明是“按一下”
+  await page.getByTestId("hotkeys-add").click();
+  const form = page.getByTestId("custom-hotkey-form");
+  await page.getByTestId("custom-kind-automation").click();
+  await page.getByTestId("custom-press-hold").click();
+  await page.getByTestId("custom-automation").click();
+  for (const [, name] of SHOUTS) await expect(page.getByRole("option", { name, exact: true })).toBeVisible();
+  await page.getByRole("option", { name: "喊我方战绩", exact: true }).click();
+  await expect(page.getByTestId("custom-press-tap")).toHaveAttribute("aria-checked", "true");
+  await page.getByTestId("custom-key").fill("Alt+F2");
+  await page.getByTestId("custom-save").click();
+  await expect(form).toHaveCount(0);
+  const bindings = (await mockSettings(page)).hotkeys.bindings as Record<string, unknown>[];
+  expect(bindings.find((b) => b.automation === "lol.shout-ally-records")).toMatchObject({ key: "Alt+F2", press: "tap" });
 });
 
 test("conflicts are marked red, including a game's chat key and Esc", async ({ page }, testInfo) => {

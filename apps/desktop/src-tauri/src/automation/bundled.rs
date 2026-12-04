@@ -236,7 +236,9 @@ pub(crate) fn load_builtin(
 ) -> Result<kotone_script::bundled::Bundled, String> {
     let id = &manifest.id;
     let own = format!("{}.", manifest.event_scope());
-    let bundled = parse(id, stem, text, false).and_then(|mut bundled| {
+    // 热键触发（ADR 063）：插件桥的清单要在 `[[resources]]` 里声明热键资源，旧插件表的清单没有这一段——这里的都是 Kotone 自己
+    // 编进来的插件（第 4 步 8b-3：英雄联盟的四条一键喊话），当声明过；上插件桥时（8d）清单里照规矩补上
+    let bundled = parse(id, stem, text, true).and_then(|mut bundled| {
         // 状态条件触发（ADR 075 第 3 期）：读的时候已经查过（命名空间的名字、条件）
         let Some(on) = bundled.on.as_ref().and_then(|on| on.as_event()) else {
             return Ok(bundled);

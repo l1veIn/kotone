@@ -26,6 +26,8 @@
 //! 第 4 步 6a 同传搬上插件桥，她多了“听”的六个、一个新的副作用标记 `listens-to-microphone`（默认直接做，和听程序的声音一样）：
 //! 169 格是新的，每一格和同样样子的老工具那一格一样（[`added_in_068_6a`]）。
 //! 第 4 步 8a 英雄联盟多了只读工具 `lol.card`（审查后只给插件的页面，和 `lol.history` 一样）：表里没有它的格子（[`added_in_068_8a`]）。
+//! 第 4 步 8b-3 英雄联盟多了只读工具 `lol.shout_text`（一键喊话要喊的几行，只看不发，四条一键喊话自动化用它）：60 格是新的，每一格
+//! 和同样只读、可信、没有副作用的 `lol.match` 那一格一样（[`added_in_068_8b3`]）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -892,6 +894,15 @@ fn added_in_068_8a(key: &str) {
     }
 }
 
+/// 第 4 步 8b-3（ADR 068）英雄联盟多的只读工具 `lol.shout_text`（一键喊话要喊的几行，只看不发）：她、后台的事、热键、程序、
+/// 「自动化」页每一格都和 `lol.match`（同一个插件、只读、可信、没有副作用）同一格一样（原因里有工具名的换掉）。不是它的格子返回 None。
+fn added_in_068_8b3(new: &BTreeMap<String, String>, key: &str) -> Option<String> {
+    const TEXT: &str = "lol.shout_text";
+    let rest = key.strip_prefix(&format!("/tools/{TEXT}/"))?;
+    new.get(&format!("/tools/lol.match/{rest}"))
+        .map(|decision| decision.replace("lol.match", TEXT))
+}
+
 /// 拿来比的那个老工具同一格现在的决定；老工具 ADR 069 第 4 期删了（[`REMOVED_IN_069_4`]）的，照快照里它那一格。
 fn like_cell(
     old: &BTreeMap<String, String>,
@@ -1079,8 +1090,14 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     let (mut resend, mut channel_next) = (0, 0);
     let mut game_voice = 0;
     let mut interpreter_6a = BTreeMap::<String, usize>::new();
+    let mut shout_text = 0;
     for key in new.keys().filter(|k| !old.contains_key(*k)) {
         added_in_068_8a(key);
+        if let Some(like) = added_in_068_8b3(&new, key) {
+            assert_eq!(new[key], like, "{key}：和 lol.match 那一格一样");
+            shout_text += 1;
+            continue;
+        }
         if let Some(like) = added_in_068_6b(&old, key) {
             assert_eq!(new[key], like, "{key}：第 4 步 6b 写明的样子");
             card_added += 1;
@@ -1218,6 +1235,10 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     );
     // 第 4 步 3b：game_voice.say 6 种权限设置 × 10 格（她、后台、热键两格、程序三格、「自动化」页三格）；默认她先问
     assert_eq!(game_voice, 60, "第 4 步 3b 的 game_voice.say");
+    // 第 4 步 8b-3：lol.shout_text 6 种权限设置 × 10 格（她、后台、热键两格、程序三格、「自动化」页三格）；默认都直接做
+    assert_eq!(shout_text, 60, "第 4 步 8b-3 的 lol.shout_text");
+    assert_eq!(new["/tools/lol.shout_text/default/companion"], "allow");
+    assert_eq!(new["/tools/lol.shout_text/default/saved"], "run");
     // 第 4 步 8a：lol.card 只给页面，一格都没有（上面每个新格子都查过）；只给页面的 lol.history 一直也没有
     assert!(!new
         .keys()

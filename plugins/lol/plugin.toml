@@ -141,36 +141,9 @@ game = "lol"
 windows = ["LeagueClientUx.exe"]
 needs = ["client", "chat"]
 
-# 一键喊话（ADR 041 第 3 期，照 LeagueAkari 的“游戏内发送”预设）：能绑热键的命令（ADR 040 D1 的第二种：调自己的工具、
-# 带固定参数）。热键表里列出来、不带默认键（D4），玩家在「设置 → 热键」录键；按下时宿主照 lol.shout 的权限调它，
-# lol.shout 现生成几行、经本体唯一的发话入口发（插件不按键）。界面上的名字在 messages 里（plugin_lol_command_<id>_name）。
-[[commands]]
-id = "shout-enemy-flash"
-name = "喊对面闪现"
-description = "把对面谁的闪现没好、几点好（你报过的）和谁没带闪发到队伍聊天"
-tool = "lol.shout"
-args = { what = "flash", side = "enemy", channel = "team" }
-
-[[commands]]
-id = "shout-enemy-records"
-name = "喊对面战绩"
-description = "把对面每个人的段位、近 20 局胜负、KDA、连胜连败发到队伍聊天（一人一行）"
-tool = "lol.shout"
-args = { what = "records", side = "enemy", channel = "team" }
-
-[[commands]]
-id = "shout-ally-records"
-name = "喊我方战绩"
-description = "把我方每个人的段位、近 20 局胜负、KDA、连胜连败发到队伍聊天（一人一行）"
-tool = "lol.shout"
-args = { what = "records", side = "ally", channel = "team" }
-
-[[commands]]
-id = "shout-premade"
-name = "喊开黑情况"
-description = "把两边谁和谁开黑发到队伍聊天"
-tool = "lol.shout"
-args = { what = "premade", side = "all", channel = "team" }
+# 一键喊话（ADR 041 第 3 期，照 LeagueAkari 的“游戏内发送”预设）：以前是清单 [[commands]] 里四条能绑热键的命令（调 lol.shout）。
+# 第 4 步 8b-3（ADR 063 / 068）删了：成了自带的自动化 automations/shout-*.luau（文件名就是以前命令的 id，热键触发；lol.shout_text
+# 拿几行、程序自己 chat() 发到队伍聊天）。绑过的键升级时改绑到同名的自动化（外壳 plugins/lol.rs 的 move_shout_hotkeys）。
 
 # 推送（ADR 043 D3、D4 的 [[pushes]]）第 4 步 8b 全删了（ADR 068“推送怎么拆”）：插件只报下面的事件，卡片、说法在插件自带的自动化
 # automations/*.luau 里（文件名和以前的推送 id 一样；默认开，玩家能关、能调参数，在「自动化」页）。

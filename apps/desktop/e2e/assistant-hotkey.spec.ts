@@ -65,13 +65,13 @@ test("one capture owner receives input when another hotkey row tries to record",
   await page.goto("/#/settings?onboarding=never");
   await openSettingsTab(page, "hotkeys");
   // （以前拿语音输入的文字处理开关 / 切换流程两个热键试，随 ADR 056 删掉了，换成停下热键和启动 / 停止本地语音识别热键；后者又随
-  // ADR 063 第 2 期删掉了，换成英雄联盟的一键喊话“喊对面闪现”）
+  // ADR 063 第 2 期删掉了，换成英雄联盟的一键喊话“喊对面闪现”；它又随第 4 步 8b-3 成了自带的自动化、没有单独的行了，换成呼叫键）
   await page.getByTestId("hotkey-capture-kotone.stop").click();
-  await page.getByTestId("hotkey-capture-lol.shout-enemy-flash").click();
+  await page.getByTestId("hotkey-capture-kotone.call").click();
   await expect(page.getByText("已有热键录入进行中，请先完成或按 Esc 取消", { exact: true })).toBeVisible();
   await page.keyboard.press("F9");
   await expect(page.getByTestId("hotkey-input-kotone.stop")).toHaveValue("F9");
-  await expect(page.getByTestId("hotkey-input-lol.shout-enemy-flash")).toHaveValue("");
+  await expect(page.getByTestId("hotkey-input-kotone.call")).toHaveValue("Ctrl+Backquote");
 });
 
 test("aborting while the native capture starts waits for cleanup before accepting a new owner", async ({ page }) => {

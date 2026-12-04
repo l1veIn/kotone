@@ -188,11 +188,11 @@ impl Rig {
             &crate::foundation::bus::event_catalog(&settings),
         );
         let lol: &mut PluginBundle = builtin.iter_mut().find(|b| b.plugin == "lol").unwrap();
-        // 第 4 步 8b-2：卡片那五条推送也成了自带的自动化（ADR 068“推送怎么拆”），八条变十三条
+        // 第 4 步 8b-2：卡片那五条推送也成了自带的自动化（ADR 068“推送怎么拆”），八条变十三条；8b-3：四条一键喊话也是，十七条
         assert_eq!(
             lol.automations.len(),
-            13,
-            "英雄联盟现在带的十三条都读进来了"
+            17,
+            "英雄联盟现在带的十七条都读进来了"
         );
         let enemy_item = lol
             .automations

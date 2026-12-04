@@ -392,7 +392,8 @@ fn lol_bundle(settings: &Settings) -> PluginBundle {
     let automations = kotone_plugin_lol::AUTOMATIONS
         .iter()
         .map(|(stem, text)| {
-            let mut bundled = parse("lol", stem, text, false).unwrap();
+            // 热键触发的（8b-3 的四条一键喊话）：和外壳 `load_builtin` 一样当声明过热键资源（旧插件表的清单没有 `[[resources]]`）
+            let mut bundled = parse("lol", stem, text, true).unwrap();
             if let Some(on) = &bundled.on {
                 bundled.on = Some(
                     validate_trigger(on.as_event().unwrap(), &events)
@@ -445,7 +446,7 @@ fn the_builtin_game_end_automation_fits_the_registered_event() {
         .iter()
         .map(|(stem, _)| *stem)
         .collect();
-    // 第 4 步 8b-1 起还带对局中的六条、8b-2 起还带卡片那五条（以前的推送，ADR 068）
+    // 第 4 步 8b-1 起还带对局中的六条、8b-2 起还带卡片那五条（以前的推送，ADR 068）、8b-3 起还带四条一键喊话（以前的热键预设）
     assert_eq!(
         stems,
         [
@@ -461,7 +462,11 @@ fn the_builtin_game_end_automation_fits_the_registered_event() {
             "summary",
             "today",
             "champ-select",
-            "augment-pick"
+            "augment-pick",
+            "shout-enemy-flash",
+            "shout-enemy-records",
+            "shout-ally-records",
+            "shout-premade"
         ]
     );
     // 插件关着：目录里照样有这件事（标着不会发生），照样装

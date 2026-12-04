@@ -162,7 +162,7 @@ pub(crate) fn move_old_hotkeys(app: &AppHandle, library: &AutomationLibrary) -> 
     crate::foundation::hotkey_bind::remember_upgrade_notes_once(&moved.notes);
     if let Some(saved) = &moved.saved {
         let _ = app.emit("kotone://settings-changed", saved);
-        register_again(app, &state);
+        register_again(app, &state, "语音输入");
     }
     moved.no_default
 }
@@ -201,7 +201,8 @@ pub(crate) fn migrated_confirmations(
 
 /// 热键表直接在设置事务里换了（不走补丁那条路：要去掉插件设置里的旧字段）：照存好的重新登记一遍（和“听”就绪变了时一样，拿着
 /// “听”的配置锁）。自己加的（运行自动化）随应用登记的那部分由 `automation::bundled::refresh` 最后的 `hotkeys_follow` 跟上。
-fn register_again(app: &AppHandle, state: &crate::SharedState) {
+/// `plugin`：搬的是哪个插件的键（只写进日志；英雄联盟的一键喊话也用它，`plugins::lol::move_shout_hotkeys`）。
+pub(crate) fn register_again(app: &AppHandle, state: &crate::SharedState, plugin: &str) {
     let (Some(hearing), Some(hotkeys)) = (
         app.try_state::<crate::foundation::hearing::HearingManager>(),
         app.try_state::<crate::foundation::hotkey::HotkeyManager>(),
@@ -212,7 +213,7 @@ fn register_again(app: &AppHandle, state: &crate::SharedState) {
     let settings = state.settings.read().unwrap().clone();
     if let Err(e) = hotkeys.register_with_settings(app, &settings) {
         kotone_core::log::log(&format!(
-            "升级（ADR 072）：搬完语音输入的键，重新登记热键失败：{e}"
+            "升级（ADR 072）：搬完{plugin}的键，重新登记热键失败：{e}"
         ));
     }
     let _ = app.emit(

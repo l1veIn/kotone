@@ -36,7 +36,7 @@ import type {
 import { modelsDirPathError } from "./contracts";
 import type { BrowserAction, BrowserBounds, BrowserExtension, BrowserState, BrowserTab } from "../browser";
 import {
-  addHotkey as addHotkeyInMock, checkHotkey as checkHotkeyInMock, customStatus, extraStatus, hotkeyTable, presetStatus,
+  addHotkey as addHotkeyInMock, checkHotkey as checkHotkeyInMock, customStatus, extraStatus, hotkeyTable,
   removeCustom, saveCustom, setHotkey as setHotkeyInMock, setHotkeyOptions as setHotkeyOptionsInMock, type HotkeySources,
   type MockGame,
 } from "./hotkeysMock";
@@ -657,8 +657,6 @@ export async function getHotkeyStatus(): Promise<HotkeyStatus> {
         },
         // 自己加的每条用自己的 id 登记，接在后面（同后端：`custom.<id>`；要确认、按不了的不登记，写原因）
         ...customStatus(mock.settings),
-        // 插件登记的调工具的命令（英雄联盟的一键喊话）：登记 id 是命令名
-        ...presetStatus(hotkeySources()),
         // 呼叫键的第 2 个键起（ADR 054）：登记 id `<旧 id>~<n>`，随识别登记
         ...extraStatus(hotkeySources(), registered),
       ],
@@ -722,10 +720,6 @@ function hotkeySources(): HotkeySources {
   return {
     settings: mock.settings,
     profiles: mock.profiles,
-    lol: {
-      id: "lol", name: "英雄联盟", enabled: mock.settings.plugins?.lol?.enabled ?? true,
-      client: mock.settings.plugins?.lol?.sources?.client ?? true,
-    },
   };
 }
 

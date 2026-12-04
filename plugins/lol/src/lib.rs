@@ -16,7 +16,8 @@
 //! - [`chat`]：发到游戏（ADR 041 D3，数据开关“在客户端里发聊天” `chat`）：客户端在前台时（选英雄、房间里）经客户端的
 //!   聊天接口发，不按键；
 //! - 一键喊话（ADR 041 第 3 期，`watcher/shout.rs`）：`lol.shout` 现生成几行（对面闪现、战绩、开黑），经宿主交给本体唯一的
-//!   发话入口（`Host::send_to_game`）；清单 `[[commands]]` 登记四条热键预设调它。
+//!   发话入口（`Host::send_to_game`），她用它；第 4 步 8b-3 起四条热键预设是自带的自动化（`automations/shout-*.luau`，热键触发），
+//!   用只读的 `lol.shout_text` 拿几行、程序自己 `chat()` 发（同一个入口）。清单里没有 `[[commands]]` 了。
 //!
 //! 只依赖插件契约（`kotone-plugin-api`）和 `kotone-core` 的纯数据类型；进程、游戏中心、设置都由宿主给。
 
@@ -90,6 +91,24 @@ pub const AUTOMATIONS: &[(&str, &str)] = &[
     (
         "augment-pick",
         include_str!("../automations/augment-pick.luau"),
+    ),
+    // ADR 068 第 8b-3 期：四条一键喊话（以前清单 `[[commands]]` 的热键预设）换成的自带自动化：热键触发，lol.shout_text 拿几行、
+    // chat() 发到队伍聊天。实例 id（`lol.<文件名>`）和以前命令的完整名一样，外壳升级时把绑在旧命令上的键改绑过来
+    (
+        "shout-enemy-flash",
+        include_str!("../automations/shout-enemy-flash.luau"),
+    ),
+    (
+        "shout-enemy-records",
+        include_str!("../automations/shout-enemy-records.luau"),
+    ),
+    (
+        "shout-ally-records",
+        include_str!("../automations/shout-ally-records.luau"),
+    ),
+    (
+        "shout-premade",
+        include_str!("../automations/shout-premade.luau"),
     ),
 ];
 
@@ -239,34 +258,57 @@ mod tests {
         assert!(
             m.agent.rule.starts_with("- 英雄联盟") && m.agent.rule.ends_with("不发玩家名）。\n")
         );
-        // 一键喊话（ADR 041 第 3 期）：四条预设都调 lol.shout、发队伍频道、不听（清单里没有键这个字段）
-        let presets: Vec<(&str, &str, &str)> = m
-            .commands
+        // 一键喊话（ADR 041 第 3 期的四条预设；ADR 068 第 8b-3 期起是自带的自动化，清单里没有 `[[commands]]` 了）：文件名就是以前
+        // 命令的 id，名字照旧；按一下（热键触发、不听），用只读的 lol.shout_text 拿以前同样参数的几行、chat() 发队伍频道
+        assert!(m.commands.is_empty(), "[[commands]] 删了（ADR 063 / 068）");
+        let presets: Vec<(&str, String, String, String)> = AUTOMATIONS
             .iter()
-            .map(|c| {
-                let args = c.args.as_ref().unwrap();
-                assert_eq!(c.tool.as_deref(), Some(tools::TOOL_SHOUT), "{}", c.id);
-                assert_eq!(args["channel"], "team", "{}", c.id);
-                assert!(!c.listens, "{}", c.id);
+            .filter(|(stem, _)| stem.starts_with("shout-"))
+            .map(|(stem, text)| {
+                let quoted = |prefix: &str| -> String {
+                    let at = text
+                        .find(prefix)
+                        .unwrap_or_else(|| panic!("{stem}: {prefix}"));
+                    let rest = &text[at + prefix.len()..];
+                    rest[..rest.find('"').unwrap()].to_string()
+                };
+                assert!(text.contains("\nhotkey = { press = \"tap\" }\n"), "{stem}");
+                assert!(text.contains("\ndefault_enabled = true\n"), "{stem}");
+                assert!(text.contains("{ channel = \"team\""), "{stem}");
                 assert!(
-                    watcher::shout_args_ok(args),
-                    "{} 的参数 lol.shout 认不得",
-                    c.id
+                    !text.contains("lol.shout\""),
+                    "{stem} 不调会打字的 lol.shout"
                 );
-                (
-                    c.name.as_str(),
-                    args["what"].as_str().unwrap(),
-                    args["side"].as_str().unwrap(),
-                )
+                let (what, side) = (quoted("what = \""), quoted("side = \""));
+                assert!(
+                    watcher::shout_args_ok(&serde_json::json!({"what": what, "side": side})),
+                    "{stem} 的参数 lol.shout_text 认不得"
+                );
+                assert!(text.contains(&format!(
+                    "tool(\"{}\", {{ what = \"{what}\", side = \"{side}\" }})",
+                    tools::TOOL_SHOUT_TEXT
+                )));
+                (*stem, quoted("\nname = \""), what, side)
             })
             .collect();
+        let s = |v: &str| v.to_string();
         assert_eq!(
             presets,
             [
-                ("喊对面闪现", "flash", "enemy"),
-                ("喊对面战绩", "records", "enemy"),
-                ("喊我方战绩", "records", "ally"),
-                ("喊开黑情况", "premade", "all"),
+                ("shout-enemy-flash", s("喊对面闪现"), s("flash"), s("enemy")),
+                (
+                    "shout-enemy-records",
+                    s("喊对面战绩"),
+                    s("records"),
+                    s("enemy")
+                ),
+                (
+                    "shout-ally-records",
+                    s("喊我方战绩"),
+                    s("records"),
+                    s("ally")
+                ),
+                ("shout-premade", s("喊开黑情况"), s("premade"), s("all")),
             ]
         );
         assert!(
@@ -316,12 +358,8 @@ mod tests {
             ("plugin_lol_name".to_string(), m.name.clone()),
             ("plugin_lol_description".to_string(), m.description.clone()),
         ];
-        for c in &m.commands {
-            expect.push((
-                format!("plugin_lol_command_{}_name", c.id.replace('-', "_")),
-                c.name.clone(),
-            ));
-        }
+        // 热键预设（`[[commands]]`）第 4 步 8b-3 删了（ADR 068：四条一键喊话成了自带的自动化，名字在 .luau 的说明里），文案也不留
+        assert!(m.commands.is_empty(), "热键预设删了");
         // 内置推送（ADR 043 D4）第 4 步 8b 删光了（ADR 068“推送怎么拆”）：插件页「设置 → 推送」没有英雄联盟，文案也不留
         assert!(m.pushes.is_empty(), "推送都删了");
         for s in &m.sources {
@@ -359,6 +397,10 @@ mod tests {
             assert!(
                 !key.starts_with("plugin_lol_push_"),
                 "推送的文案删了：{key}"
+            );
+            assert!(
+                !key.starts_with("plugin_lol_command_"),
+                "热键预设的文案删了：{key}"
             );
             assert!(en.contains_key(key), "en 缺 {key}");
         }

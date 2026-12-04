@@ -1,10 +1,12 @@
 //! 一键喊话（ADR 041 第 3 期）：`lol.shout` 按这局已经有的数据现生成几行字（不调 AI、不现查），经宿主交给本体
 //! **唯一的发话入口**（[`Host::send_to_game`]）。插件只生成内容，不按键：选英雄、房间里入口交回给这个插件的客户端
 //! 聊天接口（[`crate::chat`]），对局里是本体的通用按键发法（游戏配置里英雄联盟的聊天键和时序）。
+//! `lol.shout_text`（第 4 步 8b-3，ADR 068）：同样的几行，只读、不发——四条预设变成了插件自带的自动化
+//! （`automations/shout-*.luau`，热键触发），程序拿到几行以后用自己的 `chat()` 发（同一个入口）。
 //!
 //! 照 LeagueAkari 的“游戏内发送”学做法（`dev` 分支 `src/main/shards/in-game-send/`：预设按下时从这局已经读好的数据
 //! 现生成几行再发，`preset-controller.ts`；说的是我方 / 对面 / 全部这些人的情况，不是频道；发的那一步按阶段选路，
-//! `send-executor.ts`），只学做法、不抄代码（ADR 039 D5）。四条预设登记在 `plugin.toml` 的 `[[commands]]`。
+//! `send-executor.ts`），只学做法、不抄代码（ADR 039 D5）。
 //!
 //! - `flash`（喊对面闪现）：英雄联盟的接口里**没有**冷却，只有玩家报过的（`lol.spell` 记在 [`SpellTracker`]，这局结束清掉）：
 //!   每个还没好的一行“亚索 闪 14:32好”（和 `lol.spell` 的 `chat` 同一个写法），再加一行“对面没带闪：阿狸”（局内接口里
@@ -353,6 +355,29 @@ impl LolPlugin {
             object.insert("text".into(), json!(format!("发了：{joined}")));
         }
         Ok(ToolResult::content(sent))
+    }
+
+    /// `lol.shout_text`（第 4 步 8b-3）：和 `lol.shout` 同一套生成几行，只交回、不发（自带的一键喊话自动化用程序自己的
+    /// `chat()` 发）。没东西可喊的说为什么（Err，程序照“没成”告诉玩家）。只认 `what`、`side`（频道归发的那一步）。
+    pub(super) async fn shout_text_tool(
+        &self,
+        host: &dyn Host,
+        arguments: &Value,
+    ) -> Result<ToolResult, String> {
+        let mut only = serde_json::Map::new();
+        for field in ["what", "side"] {
+            if let Some(value) = arguments.get(field) {
+                only.insert(field.into(), value.clone());
+            }
+        }
+        let shout = Shout::parse(&Value::Object(only))?;
+        let lines = self.shout_lines(host, &shout).await?;
+        let text = lines.join(" / ");
+        Ok(ToolResult::content(json!({
+            "status": "ok",
+            "lines": lines,
+            "text": text,
+        })))
     }
 
     async fn shout_lines(&self, host: &dyn Host, shout: &Shout) -> Result<Vec<String>, String> {
@@ -821,5 +846,125 @@ mod tests {
         assert_eq!(err, "英雄联盟没开：这次没发");
         assert!(off.sent.lock().unwrap().is_empty());
         assert_eq!(host.sent.lock().unwrap().len(), 1);
+    }
+
+    /// 第 4 步 8b-3（ADR 068）：`lol.shout_text` 交回和 `lol.shout` 同样的几行（同一份数据、同样的参数），一个字都不交给入口；
+    /// 频道这类发的那一步的参数不认（只看 what、side）；没东西可喊、读客户端数据关着、不在对局里都算没成（Err），原因和
+    /// `lol.shout` 一样。
+    #[tokio::test]
+    async fn the_text_tool_hands_back_the_same_lines_and_never_sends() {
+        use crate::tools::TOOL_SHOUT_TEXT;
+        let good: Vec<Value> = (0..10)
+            .map(|i| h::game(i, 420, 39, i % 3 != 0, (8, 3, 10), 30000))
+            .collect();
+        let bad: Vec<Value> = (0..10)
+            .map(|i| h::game(i, 420, 39, i >= 5, (2, 9, 4), 12000))
+            .collect();
+        let plugin = LolPlugin::new();
+        {
+            let mut s = plugin.state();
+            let member = |puuid: &str, team: u8, party: i64| super::super::Member {
+                puuid: puuid.into(),
+                champion_id: 39,
+                team,
+                party: Some(party),
+                ..Default::default()
+            };
+            let history = |games: &[Value]| PlayerHistory {
+                riot_id: "别人的名字#1".into(),
+                privacy: "PUBLIC".into(),
+                games: parse_match_list(&h::list(games.to_vec())),
+                ..PlayerHistory::default()
+            };
+            s.current = Some(super::super::Match {
+                queue_id: 420,
+                mode: "CLASSIC".into(),
+                members: vec![
+                    member("a", 1, 1),
+                    member("b", 1, 1),
+                    member("c", 2, 7),
+                    member("d", 2, 7),
+                ],
+                histories: [
+                    ("a".to_string(), history(&good)),
+                    ("b".to_string(), history(&good)),
+                    ("c".to_string(), history(&good)),
+                    ("d".to_string(), history(&bad)),
+                ]
+                .into_iter()
+                .collect(),
+                started: true,
+                ..Default::default()
+            });
+            s.stage = Some((MatchPhase::InGame, 0));
+        }
+        let host = Arc::new(FakeHost::default());
+        let dyn_host: Arc<dyn Host> = host.clone();
+        for (what, side) in [
+            ("records", "enemy"),
+            ("records", "ally"),
+            ("premade", "all"),
+        ] {
+            let preview = plugin
+                .tool(
+                    &dyn_host,
+                    TOOL_SHOUT,
+                    &json!({"what": what, "side": side, "preview": true}),
+                )
+                .await
+                .unwrap();
+            let text = plugin
+                .tool(
+                    &dyn_host,
+                    TOOL_SHOUT_TEXT,
+                    &json!({"what": what, "side": side, "channel": "all"}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(text.content["status"], "ok");
+            assert_eq!(
+                text.content["lines"], preview.content["lines"],
+                "{what} {side}"
+            );
+            let lines: Vec<&str> = text.content["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l.as_str().unwrap())
+                .collect();
+            assert!(!lines.is_empty());
+            assert_eq!(text.content["text"], lines.join(" / "));
+            for line in &lines {
+                assert!(!line.contains("别人的名字"), "不写玩家名：{line}");
+            }
+        }
+        assert!(host.sent.lock().unwrap().is_empty(), "只看、不发");
+        // 没成：参数不对、读客户端数据关着、不在对局里——原因和 lol.shout 的一样
+        assert!(plugin
+            .tool(&dyn_host, TOOL_SHOUT_TEXT, &json!({"what": "jungle"}))
+            .await
+            .is_err());
+        let off = Arc::new(FakeHost {
+            client_off: true,
+            ..FakeHost::default()
+        });
+        let off_host: Arc<dyn Host> = off.clone();
+        let records = json!({"what": "records", "side": "enemy"});
+        let err = plugin
+            .tool(&off_host, TOOL_SHOUT_TEXT, &records)
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("读客户端数据") && err.contains("没发"),
+            "{err}"
+        );
+        plugin.state().current = None;
+        let err = plugin
+            .tool(&dyn_host, TOOL_SHOUT_TEXT, &records)
+            .await
+            .unwrap_err();
+        assert_eq!(err, "英雄联盟没开：这次没发");
+        assert!(host.sent.lock().unwrap().is_empty());
+        assert!(off.sent.lock().unwrap().is_empty());
     }
 }

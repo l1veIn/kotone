@@ -1380,28 +1380,44 @@ mod tests {
             .any(|(id, _, _, gate)| id == "assistant~2" && *gate == KeyGate::AnyGame));
     }
 
-    /// 英雄联盟的一键喊话预设（ADR 041 第 3 期）：绑了键就登记、不用听（“听”没就绪也能按、不只看不吞），登记 id 是命令名。
+    /// 英雄联盟的一键喊话（ADR 041 第 3 期的预设）第 4 步 8b-3 成了自带的自动化（ADR 068）：搬过来的那一条是“运行自动化、
+    /// 按一下”，和别的运行自动化一样随应用登记（`custom.<id>`）、不用听（“听”没就绪也能按），不进提示。旧命令名的条目
+    /// （还没搬的）不再登记：插件不登记 `[[commands]]` 了，按了也没东西可调。
     #[test]
-    fn lol_shout_presets_register_with_the_app() {
+    fn lol_shout_automations_register_with_the_app() {
         let mut settings = kotone_core::settings::Settings::default();
-        settings.set_binding("lol.shout-enemy-flash", "F19");
+        settings
+            .hotkeys
+            .bindings
+            .push(kotone_core::hotkey_bindings::Binding(serde_json::json!({
+                "key": "F19", "automation": "lol.shout-enemy-flash", "press": "tap", "id": "s1"
+            })));
+        settings
+            .hotkeys
+            .bindings
+            .push(kotone_core::hotkey_bindings::Binding::command(
+                "F20",
+                "lol.shout-premade",
+            ));
         settings.sync_hotkey_mirrors();
         let plan = plan_from(&settings);
         let shout = plan
             .iter()
-            .find(|p| p.id == "lol.shout-enemy-flash")
+            .find(|p| p.id == "custom.s1")
             .expect("绑了键就登记");
         assert!(shout.error.is_none(), "{:?}", shout.error);
         assert!(shout.always && shout.hint.is_none());
-        assert!(app_entries(&plan)
-            .iter()
-            .any(|e| e.id == "lol.shout-enemy-flash"));
-        assert!(!runtime_entries(&plan)
-            .iter()
-            .any(|e| e.id == "lol.shout-enemy-flash"));
+        let app = app_entries(&plan);
+        let entry = app.iter().find(|e| e.id == "custom.s1").unwrap();
+        assert_eq!(entry.mode, HotkeyMode::Toggle, "按一下");
+        assert!(!runtime_entries(&plan).iter().any(|e| e.id == "custom.s1"));
         assert!(hint_entries(&plan)
             .iter()
-            .all(|(id, _, _)| !id.contains("lol.")));
+            .all(|(id, _, _)| !id.contains("lol.") && id != "custom.s1"));
+        assert!(
+            plan.iter().all(|p| p.id != "lol.shout-premade"),
+            "旧命令名不再登记"
+        );
     }
 
     /// 热键一直登记着（ADR 056）：本地模型没加载时登记的也是同一套键——要听的（呼叫键、快捷指令）进具名热键并标上

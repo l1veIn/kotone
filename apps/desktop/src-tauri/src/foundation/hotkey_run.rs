@@ -195,8 +195,9 @@ fn start_automation(
     ))
 }
 
-/// 按下了插件登记的调工具的命令（`<插件>.<命令>`，英雄联盟的“喊对面闪现”，ADR 041 第 3 期）：和自己加的“调一个工具”
-/// 同一条路（照这个工具现在的权限再判一次、不叠加、成了弹幕一行、没成说原因）。不是这种命令返回 false。
+/// 按下了插件登记的调工具的命令（`<插件>.<命令>`，ADR 041 第 3 期，清单 `[[commands]]`）：和自己加的“调一个工具”
+/// 同一条路（照这个工具现在的权限再判一次、不叠加、成了弹幕一行、没成说原因）。不是这种命令返回 false。第 4 步 8b-3 起没有
+/// 插件登记这种命令了（英雄联盟的四条一键喊话成了自带的自动化，ADR 068）；通用的这一路留到 `[[commands]]` 整个删掉的那一期。
 pub(crate) fn press_command(app: &AppHandle, command: &str) -> bool {
     let Some((name, binding)) = super::hotkey_bind::tool_command(command) else {
         return false;

@@ -559,32 +559,43 @@ mod tests {
         assert_eq!(title_of(""), "");
     }
 
-    /// 英雄联盟的四条预设（ADR 041 第 3 期）当成“调一个工具”看：默认能按（和 game_chat.send 一样的副作用）；
-    /// “读客户端数据”关着说要打开它；插件关着不登记；权限里设成每次问 / 禁止的不能按。语音输入的命令不是调工具的。
+    /// 英雄联盟的四条预设（ADR 041 第 3 期）第 4 步 8b-3 成了自带的自动化（ADR 068）：插件不再登记 `[[commands]]`，以前的命令名
+    /// 认不得了（绑在上面的键升级时改绑到同名实例，`plugins::lol::move_shout_hotkeys`）；程序里拿几行的 `lol.shout_text` 能调
+    /// （只读，照权限直接跑），会打字的 `lol.shout` 照旧调不了。插件关着、“读客户端数据”关着时 lol.shout_text 和以前的预设一样
+    /// 说清原因。语音输入的命令不是调工具的。
     #[test]
-    fn lol_shout_presets_follow_the_tool() {
-        let (name, preset) =
-            tool_command("lol.shout-enemy-flash").expect("英雄联盟登记了喊对面闪现");
-        assert_eq!(name, "喊对面闪现");
-        assert_eq!(preset.tool(), Some("lol.shout"));
-        assert_eq!(preset.args().unwrap()["what"], "flash");
-        assert!(preset.id().is_none() && preset.0.get("confirmed").is_none());
-        for id in ["shout-enemy-records", "shout-ally-records", "shout-premade"] {
-            assert!(tool_command(&format!("lol.{id}")).is_some(), "{id}");
+    fn lol_shout_presets_are_automations_now() {
+        for id in [
+            "shout-enemy-flash",
+            "shout-enemy-records",
+            "shout-ally-records",
+            "shout-premade",
+        ] {
+            assert!(tool_command(&format!("lol.{id}")).is_none(), "{id}");
         }
         for not_tool in ["game-voice.nope", "kotone.call", "lol.nope", "nope"] {
             assert!(tool_command(not_tool).is_none(), "{not_tool}");
         }
-        let state_now = |s: &Settings| state(s, &catalog(s), &preset);
         let mut settings = Settings::default();
-        assert_eq!(state_now(&settings), CustomState::Ready);
-        let mut with_preset = settings.clone();
-        with_preset
-            .hotkeys
+        let mut old = settings.clone();
+        old.hotkeys
             .bindings
             .push(Binding::command("F7", "lol.shout-enemy-flash"));
-        assert!(has_tool_bindings(&with_preset), "权限、开关变了要重新登记");
-
+        assert!(!has_tool_bindings(&old), "旧命令不再是调工具");
+        let catalog_now = |s: &Settings| catalog(s);
+        assert_eq!(
+            program_kind(&settings, &catalog_now(&settings), "lol.shout_text"),
+            ToolInProgram::Runs
+        );
+        assert_eq!(
+            program_kind(&settings, &catalog_now(&settings), "lol.shout"),
+            ToolInProgram::Refused
+        );
+        let text = Binding(serde_json::json!({
+            "key": "F7", "tool": "lol.shout_text", "args": {"what": "flash", "side": "enemy"}
+        }));
+        let state_now = |s: &Settings| state(s, &catalog(s), &text);
+        assert_eq!(state_now(&settings), CustomState::Ready);
         let lol = settings.plugins.entry("lol".into()).or_default();
         lol.sources.insert("client".into(), false);
         assert!(matches!(
@@ -595,19 +606,6 @@ mod tests {
         lol.sources.clear();
         lol.enabled = Some(false);
         assert_eq!(state_now(&settings), CustomState::Off);
-        settings.plugins.clear();
-        settings
-            .agent
-            .permissions
-            .rules
-            .insert("lol.shout".into(), kotone_core::agent::Rule::Ask);
-        assert!(matches!(state_now(&settings), CustomState::NeedsConfirm(_)));
-        settings
-            .agent
-            .permissions
-            .rules
-            .insert("lol.shout".into(), kotone_core::agent::Rule::Deny);
-        assert!(matches!(state_now(&settings), CustomState::Blocked(r) if r.contains("权限")));
     }
 
     /// ADR 063 第 2 期：以前的“调一个工具”热键升级时只有程序里能调的变成自动化——工具目录里有、能绑、`program_callable` 过得了

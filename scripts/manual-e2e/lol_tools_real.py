@@ -49,16 +49,22 @@ C1-C7 (only with --chat-front and never with --while-playing: they need the fake
    C7 send:false: refused ("没法只打进聊天框"), no POST, no key;
    C8 (with --chat-front and without --chat-only, real model): game_chat.send allowed for this turn only, "把对面谁是
       突破口发到聊天里" -> she sends, ONE POST, no key.
-S. One-key shout (ADR 041 phase 3: `lol.shout` + the four presets in the plugin's [[commands]]), always, no OS input,
-   nothing reaches the player's windows (the parts that would type need a game in front and are not run here):
-   S1 `hotkeys.status`: the four presets are rows of the hotkey table (plugin lol, action tool, no key);
+S. One-key shout (ADR 041 phase 3: `lol.shout`; step 4 8b-3: the four presets are LoL's bundled automations
+   `lol.shout-*`, hotkey-triggered, `lol.shout_text` + `chat()`), always, no OS input, nothing reaches the player's
+   windows (the parts that would type need a game in front and are not run here):
+   S1 `hotkeys.status`: the four old preset rows are gone (no `[[commands]]` any more);
    S2 `lol.shout {what: flash, preview: true}`: nothing recorded -> not sent, says how to record (or only "没带闪");
-      after `lol.spell` 丽桑卓 the first line is exactly lol.spell's `chat` line;
+      after `lol.spell` 丽桑卓 the first line is exactly lol.spell's `chat` line; `lol.shout_text` gives the same lines
+      and sends nothing;
    S3 records (enemy) and premade previews: one line per enemy starting "对面 ", no player name from the recording;
    S4 (only with a terminal / Explorer / VS Code in front, never --while-playing) a real send (no preview): refused by
       the entry ("请先切到游戏"), the fake client got no message;
-   S5 binding F19 to 喊对面闪现 over settings.update: lol.shout is denied in this test's permissions -> the key is not
-      registered and the reason names the permission; the binding is removed again.
+   S5 `lol.shout` is denied in this home's config from the first start, so the upgrade check turns all four bundled
+      shout automations off (8b-3 review: with them on, an agent's `automation.run` would send without going through
+      that rule): 喊对面闪现 reads as off, an agent's `automation.run` of it is refused ("关着") and nothing reaches the
+      fake client; binding F19 to it (tap) over settings.update gives a "run an automation" row that is not enabled
+      (not registered); the binding is removed again. Nothing is pressed. NOT covered (待玩家定): with the shouts on,
+      denying `game_chat.send` in her row does not stop her `automation.run` of a shout (the plugin's row decides).
 `--chat-only` skips T1-T6 / P2 / P3 (no DeepSeek key needed) and runs S and C only.
 Not covered here: the player's own voice input in the client (needs a microphone or VB-CABLE), a real client.
 usage: python -X utf8 -I scripts/manual-e2e/lol_tools_real.py [--probe DIR] [--gamedata DIR] [--while-playing]
@@ -756,9 +762,8 @@ def shout_part():
     bt.wait_until(lambda: "个人的战绩查完了" in open(log, encoding="utf-8", errors="replace").read(), 60, 1)
     st = hotkey_status()
     rows = {b.get("id"): b for b in st.get("bindings") or []}
-    check("S1: the four LoL shout presets are rows of the hotkey table (plugin lol, calls a tool, no key)",
-          all(rows.get(p, {}).get("owner") == "lol" and rows[p].get("action") == "tool" and not rows[p].get("key")
-              for p in PRESETS), json.dumps([rows.get(p) for p in PRESETS], ensure_ascii=False)[:300])
+    check("S1: the four old LoL shout preset rows are gone (they are LoL's bundled automations now)",
+          all(p not in rows for p in PRESETS), json.dumps([rows.get(p) for p in PRESETS], ensure_ascii=False)[:300])
 
     bt.call("lol.spell", {"clear": True})
     ok, out = shout({"what": "flash", "preview": True})
@@ -772,6 +777,13 @@ def shout_part():
     check("S2: after lol.spell 丽桑卓 the first line is lol.spell's chat line",
           ok and spell.get("chat") and lines and lines[0] == spell["chat"],
           f"spell {json.dumps(spell, ensure_ascii=False)[:120]}; shout {json.dumps(out, ensure_ascii=False)[:200]}")
+    before = len(POSTS)
+    try:
+        text = (bt.call("lol.shout_text", {"what": "flash", "side": "enemy"}) or {}).get("content") or {}
+    except Exception as e:  # noqa: BLE001
+        text = {"error": str(e)}
+    check("S2: lol.shout_text gives the same lines and sends nothing",
+          text.get("lines") == lines and len(POSTS) == before, json.dumps(text, ensure_ascii=False)[:200])
 
     names = player_names()
     ok, out = shout({"what": "records", "side": "enemy", "preview": True})
@@ -798,17 +810,33 @@ def shout_part():
               not ok and "请先切到游戏" in str(out), f"front {process}: {str(out)[:200]}")
         check("S4: the fake client got no message", len(POSTS) == before, str(POSTS[before:])[:200])
 
+    try:
+        got = (bt.call("automation.get", {"id": PRESETS[0]}) or {}).get("content") or {}
+    except Exception as e:  # noqa: BLE001
+        got = {"error": str(e)}
+    check("S5: lol.shout was denied from the first start -> 喊对面闪现 is off after the upgrade check",
+          (got.get("instance") or {}).get("enabled") is False, json.dumps(got, ensure_ascii=False)[:300])
+    before = len(POSTS)
+    try:
+        ran = {"ok": bt.call("automation.run", {"id": PRESETS[0]})}
+    except Exception as e:  # noqa: BLE001
+        ran = {"error": str(e)}
+    check("S5: an agent's automation.run of 喊对面闪现 does not go through (it is off) and sends nothing",
+          "关着" in json.dumps(ran, ensure_ascii=False) and len(POSTS) == before,
+          json.dumps(ran, ensure_ascii=False)[:300])
+
     with open(os.path.join(bt.HOME, "config.json"), encoding="utf-8") as f:
         saved = ((json.load(f).get("hotkeys") or {}).get("bindings")) or []
-    bt.call("settings.update", {"patch": {"hotkeys": {"bindings": saved + [{"key": "F19", "command": PRESETS[0]}]}}})
-    named = None
+    shout_key = {"key": "F19", "automation": PRESETS[0], "press": "tap", "id": "s5"}
+    bt.call("settings.update", {"patch": {"hotkeys": {"bindings": saved + [shout_key]}}})
+    row = None
     for _ in range(20):
-        named = next((n for n in hotkey_status().get("named") or [] if n.get("id") == PRESETS[0]), None)
-        if named:
+        row = next((b for b in hotkey_status().get("bindings") or [] if b.get("id") == "custom.s5"), None)
+        if row:
             break
         time.sleep(0.25)
-    check("S5: F19 on 喊对面闪现 is not registered while lol.shout is denied, and says so",
-          named and not named.get("key") and "禁止" in (named.get("error") or ""), json.dumps(named, ensure_ascii=False))
+    check("S5: F19 on the (off) automation 喊对面闪现 is a 'run an automation' row that is not enabled",
+          row and row.get("action") == "automation" and row.get("enabled") is False, json.dumps(row, ensure_ascii=False))
     bt.call("settings.update", {"patch": {"hotkeys": {"bindings": saved}}})
 
 

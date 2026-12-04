@@ -34,7 +34,7 @@ use crate::client::{in_game_phase, GameData, Lcu, LcuAuth, Live, LolError};
 use crate::pages;
 use crate::tools::{
     TOOL_CHAMPION, TOOL_CHAMPIONS, TOOL_CLIENT, TOOL_GAME, TOOL_HISTORY, TOOL_MATCH, TOOL_PLAYER,
-    TOOL_SCOUT, TOOL_SHOUT, TOOL_SOURCE, TOOL_SPELL, TOOL_TIER,
+    TOOL_SCOUT, TOOL_SHOUT, TOOL_SHOUT_TEXT, TOOL_SOURCE, TOOL_SPELL, TOOL_TIER,
 };
 use crate::LolPlugin;
 
@@ -52,10 +52,10 @@ mod history_page;
 #[cfg(test)]
 mod identity_tests;
 mod profile_background;
-/// 一键喊话（ADR 041 第 3 期，`lol.shout`）。
+/// 一键喊话（ADR 041 第 3 期，`lol.shout`；第 4 步 8b-3 起自带的自动化用只读的 `lol.shout_text`）。
 mod shout;
 
-/// 清单里预设命令的参数 `lol.shout` 认不认（`lib.rs` 的清单测试用）。
+/// 自带的一键喊话自动化给 `lol.shout_text` 的参数认不认（`lib.rs` 的测试用）。
 #[cfg(test)]
 pub(crate) fn shout_args_ok(args: &Value) -> bool {
     shout::Shout::parse(args).is_ok()
@@ -873,7 +873,7 @@ impl LolPlugin {
         }
     }
 
-    /// `lol.match` / `lol.spell` / `lol.scout` / `lol.shout`……。结果只有给她的那份（页面在第 2 步加）。
+    /// `lol.match` / `lol.spell` / `lol.scout` / `lol.shout` / `lol.shout_text`……。结果只有给她的那份（页面在第 2 步加）。
     pub(crate) async fn tool(
         &self,
         host: &Arc<dyn Host>,
@@ -899,14 +899,17 @@ impl LolPlugin {
         }
         if !enabled(host.as_ref()) {
             let off = "英雄联盟插件的“读客户端数据”已关闭（插件 → 英雄联盟 里可以打开）";
-            if name == TOOL_SHOUT {
-                // 喊话没喊出去就是没成（热键那边照“没成”告诉玩家）
+            if name == TOOL_SHOUT || name == TOOL_SHOUT_TEXT {
+                // 喊话没喊出去就是没成（自带的一键喊话自动化照“没成”告诉玩家）
                 return Err(format!("{off}：这次没发"));
             }
             return Ok(ToolResult::content(status("disabled", off)));
         }
         if name == TOOL_SHOUT {
             return self.shout_tool(host.as_ref(), arguments).await;
+        }
+        if name == TOOL_SHOUT_TEXT {
+            return self.shout_text_tool(host.as_ref(), arguments).await;
         }
         Ok(match name {
             TOOL_MATCH => self.match_tool(host.as_ref()).await,
