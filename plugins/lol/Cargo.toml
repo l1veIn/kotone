@@ -9,6 +9,9 @@ rust-version = "1.88"
 # 插件只依赖插件契约和自己的第三方库（ADR 038 D6），不碰 Tauri。第 4 步 8d-1（ADR 068）：进程、OP.GG 的 MCP 客户端、日期、日志都搬进了
 # 插件自己的 src/（`system.rs`、`stats/opgg_client.rs`、`log.rs`），插件代码只经自己的 `host::Host` 用宿主。
 [dependencies]
+# 插件桥（ADR 065 / 068，第 4 步 8d-2a）：0.2 清单（plugin.toml）和插件桥入口（src/plugin.rs，外壳 8d-2b 才接）。8d-2b 删掉旧契约
+# 以后插件只依赖它（`kotone-plugin-api` 的 `tests/boundaries.rs` 锁着；8d-2a 到 2b 之间那条测试给英雄联盟留了过渡的例外）
+kotone-plugin.workspace = true
 # 旧契约：除了 `legacy.rs`（旧插件表的入口、包旧宿主），非测试代码里还直接用它的几样类型——`chat.rs` 的
 # ChatSend / ChatSent / ChatStop / StopCode（经它重导出，其实是 kotone-core 的）、`app.rs` 的 Csp / Resource、`tools.rs` 的
 # ToolSpec / Visibility、`lib.rs` 的 Manifest。8d-2a 换成插件自己的（旧的只留在 `legacy.rs` 里换过去），8d-2b 删 `legacy.rs` 时删掉
@@ -51,6 +54,8 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# 插件桥的测试宿主（kotone-plugin 的 testing 特性，不带本体）：src/plugin/tests.rs 用它跑 0.2 清单和插件桥入口
+kotone-plugin = { workspace = true, features = ["testing"] }
 # OP.GG 的测试服务器（kotone-mcp 的 `testing`，rmcp 的服务端，回复走 SSE）和对拍（旧的 kotone-mcp 客户端和插件自己的客户端比结果，
 # `stats::opgg_client::tests`）。8d-2b 插件不再依赖本体时换成插件自己的测试服务器、对拍删掉
 kotone-mcp = { workspace = true, features = ["test-support"] }

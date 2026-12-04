@@ -2,7 +2,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use kotone_plugin_api::CancelToken;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::*;

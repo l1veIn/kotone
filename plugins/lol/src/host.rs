@@ -1,6 +1,6 @@
 //! 插件用到的宿主（第 4 步 8d-1，ADR 068）：插件自己的一个小接口，只有英雄联盟真用到的那几样。插件的代码只经它用宿主——
-//! 现在由旧插件表的那一层（[`crate::legacy`]，包着旧契约 `kotone_plugin_api::Host`）实现，8d-2a 起插件桥那一份也实现它，8d-2b
-//! 删掉旧的那一层；测试里的假宿主也实现它（不连真客户端、不起真进程快照）。
+//! 现在由旧插件表的那一层（[`crate::legacy`]，包着旧契约 `kotone_plugin_api::Host`）实现，8d-2a 起插件桥那一份也实现它
+//! （[`crate::plugin`] 的 `BridgeHost`），8d-2b 删掉旧的那一层；测试里的假宿主也实现它（不连真客户端、不起真进程快照）。
 //!
 //! 工具结果、截图识别的一行字、本地文字识别的状态也是插件自己的类型（和旧契约里的同样子，旧那一层换过去）。
 
@@ -17,6 +17,14 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub trait Host: Send + Sync {
     /// 插件开着没有。
     fn enabled(&self) -> bool;
+    /// 宿主已经不要这个插件了（插件桥断了：插件被关掉、Kotone 退出）：后台循环到这里就停（第 4 步 8d-2a；旧插件表的插件跟着
+    /// Kotone 一起停，一直是 false）。
+    fn closed(&self) -> bool {
+        false
+    }
+    /// 数据源现在能不能用（`[[sources]]` 的 id；不能用时带原因，给伙伴和插件页看，免得她编战绩；ADR 068）。插件桥那一份报给
+    /// 宿主（`source.status`，变了才报）；旧插件表没有这一项，什么都不做。
+    fn source_status(&self, _source: &str, _available: bool, _reason: Option<&str>) {}
     /// 插件里的某个数据开关（清单 `[[sources]]` 的 id）开着没有（插件关着时也是关）。
     fn source_enabled(&self, source: &str) -> bool;
     /// Kotone 的版本（告诉 OP.GG 是哪个应用在用它的接口）。

@@ -14,10 +14,14 @@
 //!
 //! 规矩：截止时间前一定返回；**只发一次、不重试**（ADR 032、原则 4：客户端没回话时话可能已经发出去了）；
 //! 发之前来不及就不发；日志不记文字。
+//!
+//! 两层壳（第 4 步 8d-2a）：共用的是 [`send`]（经客户端接口发）和 [`LolPlugin::send_chat`]（看开关、拿连接）；旧插件表的
+//! `Plugin::send_to_game`（[`crate::legacy`]，8d-2b 删）和插件桥的方法工具 `lol.chat_send`（[`chat_send_tool`]，清单
+//! `[[methods]] lol.chat_client`）各包一层。请求、结果、停在哪的类型是插件自己的（和以前旧契约里的同样子）。
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-use kotone_plugin_api::{ChatSend, ChatSent, ChatStop, StopCode};
 
 use crate::host::Host;
 use crate::log;
@@ -34,6 +38,116 @@ pub const SOURCE_CHAT: &str = "chat";
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// 离截止不到这么多就不读、不发（照第 1 期“开始之前估计来不及就不开始”）。
 const MIN_LEFT: Duration = Duration::from_millis(300);
+
+/// 一次发送：几行（连成一条发）、频道（`team` / `all`）、截止时间、取消。
+#[derive(Debug, Clone)]
+pub struct ChatSend {
+    pub game: String,
+    pub lines: Vec<String>,
+    pub channel: String,
+    pub deadline: Instant,
+    pub cancel: CancelToken,
+}
+
+/// 发成了：实际发到的频道、给人看的名字、发了几行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatSent {
+    /// `team` / `all`
+    pub channel: String,
+    /// “选英雄的聊天”“房间的聊天”
+    pub channel_name: String,
+    pub sent_lines: usize,
+    /// 只发了一部分时：为什么（经客户端发是一次发完，总是 None）
+    pub stopped: Option<ChatStop>,
+}
+
+/// 没发的原因：`code` 给记录和 Kotone（和以前的客户端发法同一组值），`message` 给玩家和她看（怎么了、下一步）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatStop {
+    pub code: StopCode,
+    pub message: String,
+}
+
+impl std::fmt::Display for ChatStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl ChatStop {
+    pub fn new(code: StopCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+/// 停在哪（Kotone 的发话入口认这些值，`structuredContent.stopped.code`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopCode {
+    /// 现在这里没有能发的聊天
+    NoChatHere,
+    /// 这里没有要的频道
+    NoSuchChannel,
+    /// 连不上游戏客户端
+    ClientUnavailable,
+    /// 客户端回了错误，没发
+    ClientRejected,
+    /// 客户端在期限内没回话：可能已经发出去了
+    ClientNoReply,
+    /// 来不及在截止时间前发
+    TimeUp,
+    /// 取消了
+    Cancelled,
+}
+
+impl StopCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoChatHere => "noChatHere",
+            Self::NoSuchChannel => "noSuchChannel",
+            Self::ClientUnavailable => "clientUnavailable",
+            Self::ClientRejected => "clientRejected",
+            Self::ClientNoReply => "clientNoReply",
+            Self::TimeUp => "timeUp",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// 取消：自己这一份（[`CancelToken::cancel`]），或者跟着外面的（旧插件表的取消、插件桥这一次工具调用的取消，[`CancelToken::follow`]）。
+#[derive(Clone, Default)]
+pub struct CancelToken {
+    cancelled: Arc<AtomicBool>,
+    outer: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+impl std::fmt::Debug for CancelToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CancelToken")
+            .field("cancelled", &self.is_cancelled())
+            .finish()
+    }
+}
+
+impl CancelToken {
+    /// 跟着外面的取消（`outer` 现问）。
+    pub fn follow(outer: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            cancelled: Arc::default(),
+            outer: Some(Arc::new(outer)),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst) || self.outer.as_ref().is_some_and(|outer| outer())
+    }
+}
 
 pub mod paths {
     pub const CONVERSATIONS: &str = "/lol-chat/v1/conversations";
@@ -284,6 +398,67 @@ impl LolPlugin {
         });
         result
     }
+}
+
+/// `lol.chat_send` 没带 `deadlineMs` 时最多用多久（Kotone 的入口总会带；照入口拿着输入锁的上限 3 秒）。
+pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(3);
+
+/// 插件桥的方法工具 `lol.chat_send`（清单 `[[methods]] lol.chat_client`，第 4 步 8c 的窗口方法）：参数照 Kotone 的发话入口
+/// （`lines`，没有时把 `text` 按换行拆；`channel` 默认 `team`；`deadlineMs` 离截止还有多少毫秒），发完回 `{sentLines, channel,
+/// channelName}`；没发成回 `{sentLines: 0, stopped: {code, message}}`（入口照它告诉玩家，一行都没发成的不算发了）。
+pub(crate) async fn chat_send_tool(
+    plugin: &LolPlugin,
+    host: &dyn Host,
+    arguments: &Value,
+    cancel: CancelToken,
+) -> Value {
+    let mut lines: Vec<String> = arguments["lines"]
+        .as_array()
+        .map(|lines| {
+            lines
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if lines.is_empty() {
+        lines = arguments["text"]
+            .as_str()
+            .unwrap_or("")
+            .lines()
+            .map(str::to_string)
+            .collect();
+    }
+    lines.retain(|line| !line.trim().is_empty());
+    let within = arguments["deadlineMs"]
+        .as_u64()
+        .map_or(DEFAULT_DEADLINE, Duration::from_millis);
+    let request = ChatSend {
+        game: crate::ID.to_string(),
+        lines,
+        channel: arguments["channel"].as_str().unwrap_or("team").to_string(),
+        deadline: Instant::now() + within,
+        cancel,
+    };
+    if request.lines.is_empty() {
+        return stopped(&ChatStop::new(
+            StopCode::NoChatHere,
+            "没有要发的话，这次没发",
+        ));
+    }
+    match plugin.send_chat(host, &request).await {
+        Ok(sent) => json!({
+            "sentLines": sent.sent_lines,
+            "channel": sent.channel,
+            "channelName": sent.channel_name,
+        }),
+        Err(stop) => stopped(&stop),
+    }
+}
+
+fn stopped(stop: &ChatStop) -> Value {
+    json!({"sentLines": 0, "stopped": {"code": stop.code.as_str(), "message": stop.message}})
 }
 
 #[cfg(test)]

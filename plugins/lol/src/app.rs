@@ -2,7 +2,7 @@
 //! `vite-plugin-singlefile` 打成一个文件，`build.rs` 编进来），不再编进宿主的 Svelte。Kotone（回环代理里的沙盒
 //! iframe）和 Claude 这类外部宿主（`kotone.exe mcp` 的 `resources/read`）显示的是同一份。
 //!
-//! - 几个页面共用一个打包：[`resource`] 在 `<head>` 里插一行 `<meta name="kotone:page" content="<页面>">`，
+//! - 几个页面共用一个打包：[`app_page`] / [`bridge_page`] 在 `<head>` 里插一行 `<meta name="kotone:page" content="<页面>">`，
 //!   App 启动时按它选页面。
 //! - 做成 App 的页面列在 [`APP_PAGES`]：这局、战绩、单局详情、英雄、强度榜，每一页都能单独打开（聊天卡片、
 //!   推送的卡片、`ui.open`、外部宿主的 `resources/read`），打开以后在 App 里自己导航；还有几张只在推送里出现的卡片
@@ -15,7 +15,7 @@
 //!   给），取不到、或者在别的宿主里，用 CommunityDragon（[`CDRAGON`]，写进资源的 CSP 声明）。五页的图都是这两处来的，
 //!   CSP 一样。
 
-use kotone_plugin_api::{Csp, Resource};
+use serde_json::{json, Value};
 
 use crate::pages::{PAGE_GAME, PAGE_HOME, PAGE_MATCH, PAGE_PLAYER, PAGE_TODAY};
 use crate::pushes::{PAGE_AUGMENT_OCR, PAGE_AUGMENT_PICK, PAGE_CHAMP_SELECT, PAGE_ENEMY_BUILD};
@@ -25,9 +25,12 @@ include!(concat!(env!("OUT_DIR"), "/app_bundle.rs"));
 
 /// App 还没打包时的占位页（`cargo test`、CI 的 Rust 检查不依赖前端构建）。打好了时用不到。
 #[allow(dead_code)]
-const PLACEHOLDER: &str = "<!doctype html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"light dark\"><title>英雄联盟</title></head>\n<body style=\"font: 14px system-ui, sans-serif; padding: 16px\"><p>英雄联盟 App 还没构建：在仓库里跑 <code>pnpm -C apps/desktop build:apps</code>，再重新编译 Kotone。</p><p>The League of Legends app has not been built yet: run <code>pnpm -C apps/desktop build:apps</code> and rebuild Kotone.</p></body></html>\n";
+const PLACEHOLDER: &str = "<!doctype html>
+<html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"light dark\"><title>英雄联盟</title></head>
+<body style=\"font: 14px system-ui, sans-serif; padding: 16px\"><p>英雄联盟 App 还没构建：在仓库里跑 <code>pnpm -C apps/desktop build:apps</code>，再重新编译 Kotone。</p><p>The League of Legends app has not been built yet: run <code>pnpm -C apps/desktop build:apps</code> and rebuild Kotone.</p></body></html>
+";
 
-/// 做成 MCP App 的页面（清单 `pages` 里的地址，照清单的顺序）。
+/// 做成 MCP App 的页面（旧清单 `pages` 里的地址，照清单的顺序；旧插件表用，8d-2b 删）。
 pub const APP_PAGES: &[&str] = &[
     PAGE_HOME,
     PAGE_MATCH,
@@ -45,21 +48,68 @@ pub const APP_PAGES: &[&str] = &[
 /// CommunityDragon：客户端资源的公开镜像（英雄头像、图标），客户端没开或在别的宿主里时用。
 pub const CDRAGON: &str = "https://raw.communitydragon.org";
 
-/// 这个页面的 MCP App 资源；不是 App 的页面给 `None`。
-pub fn resource(uri: &str) -> Option<Resource> {
+/// 打包里的一页：选哪一页（`<meta name="kotone:page">` 的值）和整页的 HTML。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppPage {
+    pub uri: String,
+    /// 打包里的页面名（`match`、`champ-select`……）。
+    pub page: String,
+    pub html: String,
+}
+
+/// 旧地址（[`APP_PAGES`]，`ui://kotone/lol/<页面>`）的 App；不是 App 的页面给 `None`。旧插件表那一层用（[`crate::legacy`]）。
+pub fn app_page(uri: &str) -> Option<AppPage> {
     if !APP_PAGES.contains(&uri) {
         return None;
     }
     let page = uri.rsplit('/').next()?;
-    Some(
-        Resource::app(uri, with_page(BUNDLE, page))
-            .csp(Csp {
-                resource_domains: vec![CDRAGON.to_string()],
-                ..Csp::default()
-            })
-            // 页面自己画底色和边（在 Kotone 的插件页里是整块内容区）
-            .prefers_border(false),
-    )
+    Some(AppPage {
+        uri: uri.to_string(),
+        page: page.to_string(),
+        html: with_page(BUNDLE, page),
+    })
+}
+
+/// 0.2 清单里的一个页面 / 卡片（`ui://lol/<页面>`、`ui://lol/cards/<卡片>`）用打包里的哪一页：整页同名；卡片里自带的自动化放的
+/// 两种照以前（开局战绩 → 这局，这局总结 → 单局详情），别的同名（结果卡片 `cards/match` → 这局……）。不认得的给 None。
+pub fn bundle_page(uri: &str) -> Option<&'static str> {
+    const PAGES: &[&str] = &[
+        "home",
+        "match",
+        "player",
+        "game",
+        "champion",
+        "tier",
+        "champ-select",
+        "augment-ocr",
+        "today",
+        "augment-pick",
+        "enemy-build",
+    ];
+    let rest = uri.strip_prefix("ui://lol/")?;
+    let name = match rest.strip_prefix("cards/") {
+        Some("opening") => "match",
+        Some("summary") => "game",
+        Some(card) => card,
+        None => rest,
+    };
+    PAGES.iter().copied().find(|p| *p == name)
+}
+
+/// 0.2 清单里的页面、卡片的 App（插件桥注册它们，[`crate::plugin`]）：同一个打包，按地址插标记。
+pub fn bridge_page(uri: &str) -> Option<AppPage> {
+    let page = bundle_page(uri)?;
+    Some(AppPage {
+        uri: uri.to_string(),
+        page: page.to_string(),
+        html: with_page(BUNDLE, page),
+    })
+}
+
+/// 页面的 `_meta.ui`（MCP Apps）：图从 CommunityDragon 取（写进 CSP 声明；Kotone 里走回环代理 / 素材通道，宿主自己加），页面
+/// 自己画底色和边（在 Kotone 的插件页里是整块内容区）。
+pub fn ui_meta() -> Value {
+    json!({"csp": {"resourceDomains": [CDRAGON]}, "prefersBorder": false})
 }
 
 /// 在 `<head>` 后面插一行 `<meta name="kotone:page" content="<page>">`（没有 `<head>` 就插在最前面）。
@@ -113,7 +163,7 @@ mod tests {
             (PAGE_AUGMENT_PICK, "augment-pick"),
             (PAGE_ENEMY_BUILD, "enemy-build"),
         ] {
-            let r = resource(uri).expect("是 App");
+            let r = crate::legacy::app_resource(uri).expect("是 App");
             crate::manifest().check_resource(&r).unwrap();
             // 图：Kotone 里走回环代理（宿主自己加），别的宿主里直接用 CommunityDragon
             assert_eq!(r.ui.csp.resource_domains, [CDRAGON]);
@@ -134,7 +184,7 @@ mod tests {
             "ui://kotone/lol/augment-scores",
             "ui://kotone/lol/nope",
         ] {
-            assert!(resource(uri).is_none(), "{uri}");
+            assert!(crate::legacy::app_resource(uri).is_none(), "{uri}");
         }
     }
 

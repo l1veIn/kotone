@@ -179,6 +179,53 @@ fn every_emitted_event_is_registered() {
             }
         }
     }
+    // 0.2 清单（第 4 步 8d-2a 审查后）：这 11 种也逐件过 JSON Schema（局内接口的 8 种、比前后两份报的阵亡和我复活了、进加载
+    // 界面——带对局编号的和不带的）
+    let loading = [
+        crate::loading_event("pre_match", "loading", Some(42)).unwrap(),
+        crate::loading_event("", "loading", None).unwrap(),
+    ];
+    let mut validated: Vec<&str> = Vec::new();
+    for (kind, data) in live
+        .iter()
+        .map(|(_, kind, data, _)| (*kind, data))
+        .chain(compared.iter().map(|(kind, data)| (*kind, data)))
+        .chain(loading.iter().map(|(kind, data)| (*kind, data)))
+    {
+        let event = crate::plugin::manifest()
+            .events
+            .iter()
+            .find(|e| e.name == kind)
+            .unwrap_or_else(|| panic!("0.2 清单里没有 {kind}"));
+        kotone_plugin::json_schema::validate(&event.schema, &Value::Object(data.clone()))
+            .unwrap_or_else(|e| {
+                panic!(
+                    "{kind} 的样例不合 0.2 清单的 schema：{e}
+{data:?}"
+                )
+            });
+        if !validated.contains(&kind) {
+            validated.push(kind);
+        }
+    }
+    validated.sort();
+    assert_eq!(
+        validated,
+        [
+            "lol.ace",
+            "lol.baron_kill",
+            "lol.death",
+            "lol.dragon_kill",
+            "lol.first_blood",
+            "lol.herald_kill",
+            "lol.inhib_killed",
+            "lol.loading",
+            "lol.multikill",
+            "lol.my_death",
+            "lol.my_respawn",
+            "lol.turret_killed",
+        ]
+    );
 
     // 源码：client/events.rs 里的 lol.* 都是事件；game_event 的类型要么是登记过的字面量，要么是上面那个 kind
     let mut seen = Vec::new();
@@ -453,6 +500,38 @@ fn the_068_events_state_registered_facts() {
         for phrase in ["对面", "我方", "，", "。", "好了", "刷新"] {
             assert!(!text.contains(phrase), "{kind} 里有拼好的说法：{text}");
         }
+    }
+    // 0.2 清单（第 4 步 8d-2a）：每个样例都过这件事的 JSON Schema；Schema 里的字段和旧清单的 `data` 一样
+    let bridge = crate::plugin::manifest();
+    for (kind, data) in &emitted {
+        let event = bridge
+            .events
+            .iter()
+            .find(|e| e.name == *kind)
+            .unwrap_or_else(|| panic!("0.2 清单里没有 {kind}"));
+        kotone_plugin::json_schema::validate(&event.schema, &Value::Object(data.clone()))
+            .unwrap_or_else(|e| {
+                panic!(
+                    "{kind} 的样例不合 0.2 清单的 schema：{e}
+{data:?}"
+                )
+            });
+    }
+    for old in &manifest().events {
+        let event = bridge
+            .events
+            .iter()
+            .find(|e| e.name == old.kind)
+            .unwrap_or_else(|| panic!("0.2 清单里没有 {}", old.kind));
+        let mut fields: Vec<&String> = event.schema["properties"]
+            .as_object()
+            .map(|p| p.keys().collect())
+            .unwrap_or_default();
+        let mut before: Vec<&String> = old.data.keys().collect();
+        fields.sort();
+        before.sort();
+        assert_eq!(fields, before, "{} 的字段", old.kind);
+        assert_eq!(event.label, old.label, "{}", old.kind);
     }
 }
 

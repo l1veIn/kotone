@@ -1309,11 +1309,10 @@ pub(crate) mod tests {
         let result = plugin.import_tool(&on, &json!({})).await;
         assert_eq!(result.content["status"], "not_in_client");
         // 卡片上带着开关：关着时按钮写为什么
-        let spec = crate::tools::specs()
-            .into_iter()
-            .find(|s| s.name == crate::tools::TOOL_IMPORT)
-            .unwrap();
-        assert_eq!(spec.needs, ["client", "control"]);
+        assert_eq!(
+            crate::tools::needs(crate::tools::TOOL_IMPORT),
+            ["client", "control"]
+        );
     }
 
     /// 真数据核对（要连网，连不上时用 `--example stats_probe` 留在 `target/lol-stats-probe/` 的缓存）：腾讯的海斗英雄榜

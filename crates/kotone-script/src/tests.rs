@@ -802,13 +802,10 @@ fn plugin_bundled() -> Vec<(String, crate::bundled::Bundled)> {
         let Ok(files) = std::fs::read_dir(dir.join("automations")) else {
             continue;
         };
-        // 清单里声明了热键资源的插件（语音输入，ADR 070 第 2 期）：它带的自动化能用热键触发（自动化这一块不依赖插件桥，照文字认）。
-        // 还在旧插件表里的英雄联盟（第 4 步 8b-3 的四条一键喊话）：旧清单没有 `[[resources]]`，外壳读它时当声明过
-        // （`automation::bundled::load_builtin`）；8d 上插件桥时清单补上，这里的例外跟着删
-        const OLD_TABLE: &[&str] = &["lol"];
-        let hotkey_declared = OLD_TABLE.contains(&plugin.as_str())
-            || std::fs::read_to_string(dir.join("plugin.toml"))
-                .is_ok_and(|t| t.contains("kind = \"hotkey\""));
+        // 清单里声明了热键资源的插件（语音输入，ADR 070 第 2 期；英雄联盟第 4 步 8d-2a 起的 0.2 清单，四条一键喊话）：它带的自动化
+        // 能用热键触发（自动化这一块不依赖插件桥，照文字认）
+        let hotkey_declared = std::fs::read_to_string(dir.join("plugin.toml"))
+            .is_ok_and(|t| t.contains("kind = \"hotkey\""));
         for file in files {
             let path = file.unwrap().path();
             if path.extension().is_some_and(|e| e == "luau") {

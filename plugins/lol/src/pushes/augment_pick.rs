@@ -671,7 +671,7 @@ impl LolPlugin {
     pub(crate) fn watch_augment_picks(self: Arc<Self>, host: Arc<dyn Host>) {
         let task_host = host.clone();
         host.spawn(Box::pin(async move {
-            loop {
+            while !task_host.closed() {
                 let wait = self.pick_tick(&task_host).await;
                 tokio::time::sleep(wait).await;
             }

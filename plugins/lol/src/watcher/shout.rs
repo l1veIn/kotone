@@ -373,11 +373,17 @@ impl LolPlugin {
         let shout = Shout::parse(&Value::Object(only))?;
         let lines = self.shout_lines(host, &shout).await?;
         let text = lines.join(" / ");
-        Ok(ToolResult::content(json!({
+        // 结构化的结果和给她的一样（自带的喊话自动化读 `lines`）：插件桥上给程序的是结构化的那份（第 4 步 8d-2a）
+        let result = json!({
             "status": "ok",
             "lines": lines,
             "text": text,
-        })))
+        });
+        Ok(ToolResult {
+            content: result.clone(),
+            structured_content: Some(result),
+            ui: None,
+        })
     }
 
     async fn shout_lines(&self, host: &dyn Host, shout: &Shout) -> Result<Vec<String>, String> {
@@ -917,6 +923,8 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(text.content["status"], "ok");
+            // 给程序的结构化结果和给她的一样（插件桥上程序拿的是结构化的那份，第 4 步 8d-2a）
+            assert_eq!(text.structured_content.as_ref(), Some(&text.content));
             assert_eq!(
                 text.content["lines"], preview.content["lines"],
                 "{what} {side}"

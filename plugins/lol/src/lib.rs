@@ -22,10 +22,11 @@
 //! 插件的代码只经自己的宿主接口（[`host::Host`]）用宿主；进程和命令行（[`system`]）、OP.GG 的 MCP 客户端
 //! （[`stats::opgg_client`]）、日志（[`log`]）、日期都在插件自己的 src/ 里（第 4 步 8d-1，ADR 068）。还在旧插件表里的那一层
 //! （旧契约 `kotone_plugin_api::Plugin` 的实现、包旧宿主）在 [`legacy`]，8d-2b 上插件桥时删。
+//!
+//! 第 4 步 8d-2a（ADR 068 英雄联盟上桥第 2 份）：0.2 清单（[`MANIFEST`]，`plugin.toml`）和插件桥入口（[`plugin`]，[`server`]）
+//! 写好了，外壳 8d-2b 才接；在那之前 Kotone 照旧用旧清单（[`manifest`]，`src/legacy/plugin-0.1.toml`）和旧插件表。
 
 use std::sync::{Arc, Mutex, OnceLock};
-
-use kotone_plugin_api::Manifest;
 
 pub mod app;
 pub mod chat;
@@ -42,6 +43,8 @@ pub mod log;
 /// 局内的事报给总线前过的一道（总线每个来源每秒 20 件，ADR 068 第 8a 期）。
 pub mod pacer;
 pub mod pages;
+/// 插件桥上跑的那一份（第 4 步 8d-2a；外壳 8d-2b 才接）。
+pub mod plugin;
 mod pushes;
 /// 测试用：对局中的提醒一份一份地看、过 [`pacer::Pacer`]（外壳的总线回放，ADR 068 第 8a 期）。
 #[cfg(any(test, feature = "test-support"))]
@@ -54,15 +57,59 @@ pub mod system;
 #[cfg(test)]
 mod test_host;
 pub mod tools;
+/// 设置升级到 0.2 清单的第 1 版（第 4 步 8d-2a）。
+pub mod upgrade;
 mod watcher;
 
 pub use chat::SOURCE_CHAT;
 pub use control::SOURCE_CONTROL;
+pub use legacy::manifest;
+pub use plugin::{server, server_switched, server_with, Processes, Switch};
 pub use stats_tools::{SOURCE_OPGG, SOURCE_STATS};
 pub use watcher::{loading_event, SOURCE_CLIENT};
 
 /// 插件 id（清单的 `id`；外壳那边的升级、测试照它，本体不写游戏 id）。
 pub const ID: &str = "lol";
+
+/// 0.2 清单（插件桥那一份读它；外壳 8d-2b 起照它装）。
+pub const MANIFEST: &str = include_str!("../plugin.toml");
+
+/// 给她的玩法说明（清单 0.1 的 `[agent]`，0.2 起是技能 `skills/lol/SKILL.md`）。
+pub const SKILLS: &[(&str, &str)] = &[("lol", include_str!("../skills/lol/SKILL.md"))];
+
+/// 清单、自带的自动化里给玩家看的字的翻译（中文原文 → 译文，照 CS2 / 原神；页面上的字在 `messages/<语言>.json`，前端用）。
+pub const MESSAGES: &[(&str, &str)] = &[("en", include_str!("../messages/bridge/en.json"))];
+
+/// 插件管的游戏（游戏配置 id）。
+pub const GAMES: &[&str] = &["lol"];
+
+/// 学过做法的项目（清单 0.1 的 `[[references]]`，0.2 清单里没有这一节：外壳 8d-2b 照它在插件页列出来）。（名字，地址）
+pub const REFERENCES: &[(&str, &str)] = &[
+    ("LeagueAkari", "https://github.com/LeagueAkari/LeagueAkari"),
+    ("aramhex", "https://github.com/czgreat/aramhex"),
+];
+
+/// 旧插件表的页面地址 → 0.2 的（外壳 8d-2b 升级时照它改玩家存的卡片、侧栏、自动化里写的地址；照 CS2 / 原神）。旧的设置页
+/// （`ui://kotone/lol/settings`）不在里面：0.2 起插件的设置照清单 `[settings]` 画，操作客户端的偏好在首页里。
+pub const OLD_PAGES: &[(&str, &str)] = &[
+    ("ui://kotone/lol/home", "ui://lol/home"),
+    ("ui://kotone/lol/match", "ui://lol/match"),
+    ("ui://kotone/lol/player", "ui://lol/player"),
+    ("ui://kotone/lol/game", "ui://lol/game"),
+    ("ui://kotone/lol/champion", "ui://lol/champion"),
+    ("ui://kotone/lol/tier", "ui://lol/tier"),
+    (
+        "ui://kotone/lol/champ-select",
+        "ui://lol/cards/champ-select",
+    ),
+    (
+        "ui://kotone/lol/augment-pick",
+        "ui://lol/cards/augment-pick",
+    ),
+    ("ui://kotone/lol/augment-ocr", "ui://lol/cards/augment-ocr"),
+    ("ui://kotone/lol/today", "ui://lol/cards/today"),
+    ("ui://kotone/lol/enemy-build", "ui://lol/cards/enemy-build"),
+];
 
 /// 自带的自动化（`automations/*.luau`；旧插件表里经 `Plugin::automations` 交给宿主，[`legacy`]）。
 pub const AUTOMATIONS: &[(&str, &str)] = &[
@@ -151,14 +198,6 @@ pub const WIDENED_EVENTS: &[Widened] = &[
     },
 ];
 
-/// 清单（`plugin.toml`）。
-pub fn manifest() -> &'static Manifest {
-    static MANIFEST: OnceLock<Manifest> = OnceLock::new();
-    MANIFEST.get_or_init(|| {
-        Manifest::parse(include_str!("../plugin.toml")).expect("plugins/lol/plugin.toml")
-    })
-}
-
 /// 英雄联盟插件。状态（连着的客户端、这局的人和战绩、技能记录）都在内存里，这局结束清掉技能记录。
 #[derive(Default)]
 pub struct LolPlugin {
@@ -195,7 +234,7 @@ mod tests {
         assert!(m
             .source(SOURCE_CLIENT)
             .is_some_and(|s| s.enabled_by_default && !s.risk.is_empty()));
-        m.check_tools(&tools::specs()).unwrap();
+        m.check_tools(&legacy::tool_specs()).unwrap();
         // 发到游戏（ADR 041 第 2 期）：只登记客户端，不登记游戏本身（对局里照旧是本体按键）；要“读客户端数据”和
         // “在客户端里发聊天”；后者默认开、带风险提示
         assert_eq!(m.send_to_game.len(), 1);

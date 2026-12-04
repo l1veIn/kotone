@@ -61,6 +61,12 @@ pub(crate) fn shout_args_ok(args: &Value) -> bool {
     shout::Shout::parse(args).is_ok()
 }
 
+/// 测试用（插件桥那一份的测试，第 4 步 8d-2a）：当作已经连上了这个客户端（进程号 `pid`，假的本机客户端 `lcu`）。
+#[cfg(test)]
+pub(crate) fn connect_for_test(plugin: &LolPlugin, pid: u32, lcu: Lcu) {
+    plugin.state().client = Some(Client { pid, lcu, me: None });
+}
+
 /// 结算后多久还没拿到这局的结果就不再等（和自动卡片“这局总结”一样，调研 G29）。
 const RESULT_WAIT_MS: i64 = 60_000;
 
@@ -77,6 +83,14 @@ const SCOUT_WAIT: Duration = Duration::from_secs(12);
 const LOL: &str = "lol";
 /// “读客户端数据”开关（plugin.toml 的 sources）。
 pub const SOURCE_CLIENT: &str = "client";
+
+/// “读客户端数据”不可用的原因：客户端没开。
+pub(crate) const CLIENT_NOT_RUNNING: &str = "英雄联盟客户端没开";
+/// “读客户端数据”不可用的原因：找到了客户端，读不到它的连接信息。
+pub(crate) const CLIENT_NO_AUTH: &str =
+    "读不到英雄联盟客户端的连接信息（端口和令牌）：客户端刚开的话等几秒";
+/// “读客户端数据”不可用的原因：连不上客户端的本机接口。
+pub(crate) const CLIENT_NO_REPLY: &str = "连不上英雄联盟客户端的本机接口";
 
 struct Client {
     pid: u32,
@@ -195,7 +209,8 @@ impl LolPlugin {
         self.clone().watch_augment_picks(host.clone());
         let task_host = host.clone();
         host.spawn(Box::pin(async move {
-            loop {
+            // 插件桥断了（插件被关掉）就停
+            while !task_host.closed() {
                 let open = self.tick(&task_host).await;
                 tokio::time::sleep(if open { POLL } else { IDLE_POLL }).await;
             }
@@ -244,11 +259,15 @@ impl LolPlugin {
             self.reset_all(host.as_ref());
             return false;
         }
+        // 读不到客户端时报“读客户端数据”不可用、带原因，读到了报回可用（插件桥那一份报给宿主，变了才报；ADR 068）
+        let unavailable = |reason: &str| host.source_status(SOURCE_CLIENT, false, Some(reason));
         let Some(pid) = client_pid(host.as_ref()) else {
+            unavailable(CLIENT_NOT_RUNNING);
             self.reset_all(host.as_ref());
             return false;
         };
         let Some(lcu) = self.ensure_client(host.as_ref(), pid) else {
+            unavailable(CLIENT_NO_AUTH);
             return false;
         };
         let phase = match lcu.get(paths::PHASE).await {
@@ -257,10 +276,12 @@ impl LolPlugin {
             Err(error) => {
                 // 客户端重启了（端口变了）：下一轮重新读命令行
                 log::log(&format!("lol: 读对局阶段失败：{error}"));
+                unavailable(&format!("{CLIENT_NO_REPLY}（{error}）"));
                 self.state().client = None;
                 return true;
             }
         };
+        host.source_status(SOURCE_CLIENT, true, None);
         let previous = std::mem::replace(&mut self.state().phase, phase.clone());
         // 上一轮一下子太多、排着没发的局内事件先发（`crate::pacer`）
         self.emit_paced(host, Vec::new());
