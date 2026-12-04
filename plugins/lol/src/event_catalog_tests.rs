@@ -2,7 +2,7 @@
 //! - 插件报的每种事（以前经游戏中心，现在直接上总线）都在 `plugin.toml` 的 `[[events]]` 里，登记的每种也真的会报（原则 15、16）；
 //! - 界面上的名字（messages）和清单一致；
 //! - 旧的自动化（配置里存着 `lol.*` 触发）照样读得进来、照样触发；插件关着时保存照常，只是说清楚不会发生（原则 19、21）：
-//!   这几条要用自动化库（`kotone-script`），插件不依赖它（`kotone-plugin-api` 的 `tests/boundaries.rs`），ADR 067 第 1 期审查后
+//!   这几条要用自动化库（`kotone-script`），插件不依赖它（`kotone-plugin` 的 `tests/plugin_boundaries.rs`），ADR 067 第 1 期审查后
 //!   原样搬进外壳的测试（`apps/desktop/src-tauri/tests/lol_automations.rs`）。
 //!
 //! 第 4 步 8d-2b：旧清单随旧插件表那一层删了，“登记了”改看 0.2 清单的 `[[events]]`（字段是 JSON Schema 的 `properties`）；

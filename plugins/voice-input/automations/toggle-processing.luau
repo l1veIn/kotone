@@ -15,14 +15,15 @@ local function clip(text)
   return s
 end
 -- 规则（可以改）：读“语音输入”现在的参数（config.search），反过来写回去（config.set：记进变更历史，聊天里出一张能撤销的回执）。
-local key = "automation.voice-input.talk.process"
-local found = tool("config.search", { scope = key })
+-- 变量别叫 key：程序里单写一个 key 会被当成按键函数（要绑游戏窗口）
+local param_key = "automation.voice-input.talk.process"
+local found = tool("config.search", { scope = param_key })
 local now = true
 if found ~= nil and found.fields ~= nil and found.fields[1] ~= nil and found.fields[1].value ~= nil then
   now = found.fields[1].value
 end
 local r, why = tool("config.set", {
-  changes = { { key = key, value = not now } },
+  changes = { { key = param_key, value = not now } },
   reason = "按了“开关文字处理”",
 })
 if r == nil then

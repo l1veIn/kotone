@@ -1,11 +1,11 @@
 //! 游戏事件的登记只有一种方式（插件重构第 7 步；ADR 036 D4、ADR 038 D3 第 10 条；软件哲学原则 15、16）：
-//! 本体只登记任何游戏都有的 `game.*`；游戏专用的事由带适配器的插件在 `plugins/<id>/plugin.toml` 的 `[[events]]`
+//! 本体只登记任何游戏都有的 `game.*`；游戏专用的事由插件在 `plugins/<id>/plugin.toml` 的 `[[events]]`
 //! 里登记。所以插件登记的事件名在本体的代码里一个都不出现——本体的校验、`game.state`、界面里的选择都从合并后的
 //! 目录来，不另写一份名单。
+//!
+//! 068 收尾从老插件契约 `kotone-plugin-api` 的 `tests/` 搬来（那个 crate 要删），和 `no_game_ids.rs`（游戏的东西不进本体）放一起。
 
 use std::path::{Path, PathBuf};
-
-use kotone_plugin_api::Manifest;
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -14,9 +14,9 @@ fn repo() -> PathBuf {
         .unwrap()
 }
 
-/// 每个插件清单（`plugins/*/plugin.toml`）登记的事件：（事件名要以什么开头，登记的事件名）。老清单照
-/// `kotone-plugin-api` 的解析（带适配器的以适配器 id 开头，没有适配器的以插件 id 开头）；插件桥的清单（`manifest_version = 2`，
-/// 第 4 步起迁过来的插件，ADR 068 / 069，第一个是游戏库）照 TOML 读 `id` 和 `[[events]]` 的 `name`（以插件 id 开头）。
+/// 每个插件清单（`plugins/*/plugin.toml`）登记的事件：（事件名要以什么开头，登记的事件名）。清单都是插件标准 0.2
+/// （`manifest_version = 2`，第 4 步把插件全搬上了插件桥，ADR 068），照 TOML 读 `id` 和 `[[events]]` 的 `name`（以插件 id 开头）。
+/// 以前还有一支照老插件契约的 `Manifest` 读老清单（带适配器的以适配器 id 开头），老清单没有了，068 收尾删了那一支。
 fn plugin_events() -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(repo().join("plugins")).unwrap() {
@@ -28,26 +28,24 @@ fn plugin_events() -> Vec<(String, Vec<String>)> {
         let table: toml::Table = text
             .parse()
             .unwrap_or_else(|e| panic!("{}：{e}", file.display()));
-        if table.get("manifest_version").and_then(|v| v.as_integer()) == Some(2) {
-            let id = table["id"].as_str().unwrap().to_string();
-            let kinds = table
-                .get("events")
-                .and_then(|e| e.as_array())
-                .map(|events| {
-                    events
-                        .iter()
-                        .map(|e| e["name"].as_str().unwrap().to_string())
-                        .collect()
-                })
-                .unwrap_or_default();
-            out.push((id, kinds));
-            continue;
-        }
-        let m = Manifest::parse(&text).unwrap_or_else(|e| panic!("{}：{e}", file.display()));
-        out.push((
-            m.event_scope().to_string(),
-            m.events.iter().map(|e| e.kind.clone()).collect(),
-        ));
+        assert_eq!(
+            table.get("manifest_version").and_then(|v| v.as_integer()),
+            Some(2),
+            "{} 不是插件标准 0.2 的清单",
+            file.display()
+        );
+        let id = table["id"].as_str().unwrap().to_string();
+        let kinds = table
+            .get("events")
+            .and_then(|e| e.as_array())
+            .map(|events| {
+                events
+                    .iter()
+                    .map(|e| e["name"].as_str().unwrap().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.push((id, kinds));
     }
     out
 }
@@ -142,7 +140,7 @@ fn every_plugin_event_name_is_unique_and_under_its_scope() {
         .any(|(scope, kinds)| scope == "game-library" && !kinds.is_empty()));
     for (scope, kinds) in all {
         for kind in kinds {
-            // 带适配器的以适配器 id 开头，没有适配器的（语音输入）、走插件桥的以插件 id 开头
+            // 以插件 id 开头
             assert!(kind.starts_with(&format!("{scope}.")), "{kind}");
             assert!(seen.insert(kind.clone()), "两个插件都登记了 {kind}");
         }

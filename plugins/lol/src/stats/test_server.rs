@@ -1,6 +1,6 @@
 //! 仅测试用：进程内的 Streamable HTTP 测试服务器，用 rmcp 自己的服务端（有会话，回复走 SSE，和 OP.GG 的服务器一样），给
-//! OP.GG 客户端的测试（`stats::opgg_client`、`stats`）用。第 4 步 8d-2b 插件不再依赖本体的 crate（`kotone-plugin-api` 的
-//! `tests/boundaries.rs` 锁着，开发依赖也算），照抄 `crates/kotone-mcp/src/testing.rs`（同一个仓库、同一个许可）。
+//! OP.GG 客户端的测试（`stats::opgg_client`、`stats`）用。第 4 步 8d-2b 插件不再依赖本体的 crate（`kotone-plugin` 的
+//! `tests/plugin_boundaries.rs` 锁着，开发依赖也算），照抄 `crates/kotone-mcp/src/testing.rs`（同一个仓库、同一个许可）。
 //! 工具和资源用协议原样的 JSON 给，工具怎么回由测试写；服务器记下收到了什么（几个 POST、握手几次、`clientInfo`、每次调用的参数……），
 //! 测试拿来核对会话复用这类行为。
 #![allow(dead_code)]

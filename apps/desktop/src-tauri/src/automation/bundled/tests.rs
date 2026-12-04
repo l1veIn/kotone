@@ -678,3 +678,110 @@ fn hellos_instance_matches_the_ui_sample() {
     );
     tauri::async_runtime::block_on(host.shutdown());
 }
+
+/// 用到游戏窗口的内置插件自带自动化：（插件，自动化，为什么）。不在这里的都不用游戏窗口——只放卡片、说话、调工具，游戏不在前台、
+/// 玩家切出去时照样跑（[`kotone_script::library::ProgramUses`]：用到窗口的安排时要前台是允许自动化输入的游戏）。
+const USES_THE_GAME_WINDOW: &[(&str, &str, &str)] = &[
+    (
+        "lol",
+        "shout-ally-records",
+        "喊我方战绩：chat() 发到游戏的队伍聊天",
+    ),
+    (
+        "lol",
+        "shout-enemy-flash",
+        "喊对面闪现：chat() 发到游戏的队伍聊天",
+    ),
+    (
+        "lol",
+        "shout-enemy-records",
+        "喊对面战绩：chat() 发到游戏的队伍聊天",
+    ),
+    (
+        "lol",
+        "shout-premade",
+        "喊开黑情况：chat() 发到游戏的队伍聊天",
+    ),
+    (
+        "voice-input",
+        "talk",
+        "语音输入：听一句、处理完 chat() 发到游戏聊天",
+    ),
+    (
+        "voice-input",
+        "resend-last",
+        "重发最近一条：chat() 把上一句再发到游戏聊天",
+    ),
+];
+
+/// 自己往游戏里按键、打字、点鼠标的内置插件自带自动化（[`kotone_script::library::presses_keys`]，插件带的要玩家确认这一条）：
+/// （插件，自动化，为什么）。现在一条都没有——发到游戏聊天走 `chat()`，不算自己按键。
+const PRESSES_KEYS: &[(&str, &str, &str)] = &[];
+
+/// 每个内置插件自带的自动化（各插件的 `AUTOMATIONS`，照启动时交给宿主的那份，读法照插件标准）用不用游戏窗口、自己按不按键，
+/// 和上面两张写死的名单一样。程序里单写一个 `key`（例如局部变量 `local key = …`、`{ key = key }`）会被当成按键函数，自动化就
+/// 绑了游戏窗口、权限说明里写成“自己按键”：网易云的登录卡片两条（7a 发现）、语音输入的“开关文字处理”（9a 审查发现）都踩过，
+/// 变量改了名（`card_key`、`param_key`）。插件文件夹里的 `automations/*.luau` 也都在这份里（新加的一条漏编进来也会挂）。
+#[test]
+fn every_bundled_automation_uses_the_window_and_presses_keys_only_as_listed() {
+    use kotone_script::library::{presses_keys, ProgramUses};
+    let embedded = crate::plugins::host::builtin::automations();
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for (plugin, files) in &embedded {
+        for (file, text) in files.iter() {
+            let stem = file.strip_suffix(".luau").unwrap();
+            let bundled = kotone_script::bundled::parse(plugin, stem, text, true)
+                .unwrap_or_else(|e| panic!("{plugin}/{file}：{e}"));
+            let uses = ProgramUses::of(&bundled.body);
+            let listed = |list: &[(&str, &str, &str)]| {
+                list.iter()
+                    .any(|(p, a, why)| *p == plugin && *a == stem && !why.is_empty())
+            };
+            assert_eq!(
+                uses.window,
+                listed(USES_THE_GAME_WINDOW),
+                "{plugin}/{stem} 用不用游戏窗口和名单不一样"
+            );
+            if uses.window {
+                assert!(
+                    ProgramUses::window_only_for_chat(&bundled.body),
+                    "{plugin}/{stem} 用到窗口的只有 chat()"
+                );
+            }
+            assert_eq!(
+                presses_keys(&bundled.body),
+                listed(PRESSES_KEYS),
+                "{plugin}/{stem} 自己按不按键和名单不一样"
+            );
+            seen.push((plugin.clone(), stem.to_string()));
+        }
+    }
+    // 名单里的每一项都真有这条自动化
+    for (plugin, stem, _) in USES_THE_GAME_WINDOW.iter().chain(PRESSES_KEYS) {
+        assert!(
+            seen.iter().any(|(p, s)| p == plugin && s == stem),
+            "名单里的 {plugin}/{stem} 没有"
+        );
+    }
+    // 插件文件夹里的 automations/*.luau 都编进来了（插件 id 就是文件夹名）
+    let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../plugins");
+    let mut on_disk = Vec::new();
+    for entry in std::fs::read_dir(&plugins).unwrap() {
+        let dir = entry.unwrap().path();
+        let Ok(files) = std::fs::read_dir(dir.join("automations")) else {
+            continue;
+        };
+        let plugin = dir.file_name().unwrap().to_string_lossy().into_owned();
+        for file in files {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|e| e == "luau") {
+                let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+                on_disk.push((plugin.clone(), stem));
+            }
+        }
+    }
+    on_disk.sort();
+    seen.sort();
+    assert!(on_disk.len() >= 30, "{on_disk:?}");
+    assert_eq!(seen, on_disk, "编进来的和插件文件夹里的不一样");
+}

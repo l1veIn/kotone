@@ -725,6 +725,21 @@ test("web search lists its sources under the tool card", async ({ page }) => {
   await expect(sources.nth(1)).toHaveText("https://example.com/b");
 });
 
+test("listening to a program and stopping it read as two different tool cards", async ({ page }) => {
+  await openChat(page);
+  await page.evaluate(async (T) => {
+    const t = window.agentTest;
+    await t.event("c-old", { kind: "appended", message: { role: "assistant", text: "", toolCalls: [
+      { id: "call-listen", name: "hearing.listen_app", arguments: '{"app":"Discord.exe"}' },
+      { id: "call-unlisten", name: "hearing.listen_app", arguments: '{"stop":true}' },
+    ], atMs: T + 1000 } });
+  }, T);
+  await expect(page.locator('[data-tool-id="call-listen"]')).toContainText("听某个程序");
+  const stop = page.locator('[data-tool-id="call-unlisten"]');
+  await expect(stop).toContainText("不听了");
+  await expect(stop).not.toContainText("听某个程序");
+});
+
 test("local recognition not started: the chat says so, and the call button starts it before listening", async ({ page }, testInfo) => {
   await openChat(page, { empty: true, asr: "local-stopped" });
   await expect(page.getByTestId("chat-local-asr")).toContainText("本地语音识别 · 未启动");

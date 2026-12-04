@@ -1316,7 +1316,7 @@ mod tests {
 
     /// ADR 057“怎么验收”：一局里英雄联盟插件报的“买了装备”（宿主 `DesktopHost::game_event` → [`game_event_of`]）发到总线上，
     /// 外部 Agent 的 `event.read {"types": ["lol.*"]}` 读得到（工具服务挂在同一条总线上，对外事件流是它上面的筛子）。事件名从
-    /// 合并后的事件目录里找（本体的代码里不写插件登记的事件名，kotone-plugin-api 的 tests/event_boundaries.rs）。以前经游戏中心
+    /// 合并后的事件目录里找（本体的代码里不写插件登记的事件名，kotone-core 的 tests/event_boundaries.rs）。以前经游戏中心
     /// （`games::push`，ADR 069 第 4 期删了）：事件不再带“这一局”（`match`），游戏中心合成的 `game.*` 也没有了。
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn external_agents_read_the_lol_item_event() {

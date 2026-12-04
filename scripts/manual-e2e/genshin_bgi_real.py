@@ -14,8 +14,9 @@ R4. POST dragon.start / dragon.end (BetterGI's webhook JSON, with a fake screens
 R5. genshin.status: the run is succeeded, by Kotone, with the right name; the card the plugin's bundled automation
     “BetterGI 任务进度” posts (ui://genshin/cards/run, ADR 068; it replaced the old push “BetterGI 的运行”) is in a
     conversation file (one card, same key = the run, updated in place to succeeded);
-R6. the event genshin.run_finished ran an automation (on {event genshin.run_finished, game genshin}). The game hub only takes
-    events for a running game (ADR 036), so a renamed PING.EXE plays “YuanShen.exe” for this part (not the game);
+R6. the event genshin.run_finished ran an automation (on {event genshin.run_finished, game genshin}). The plugin reports its
+    events on Genshin whether or not the game runs (BetterGI starts it itself); the game hub that only took events for a
+    running game is gone (ADR 069 phase 4), so no stand-in “YuanShen.exe” any more;
 R7. with 原神's row in the permission table set to no “允许自动化输入” (permissions.json games.genshin.automationInput,
     ADR 059 phase 3; the old profiles/genshin.json is gone since ADR 069), genshin.run refuses (not_allowed) and nothing
     starts. Kotone keeps the table in memory, so this part quits Kotone, edits the file and starts it again;
@@ -232,27 +233,18 @@ def main():
                                           "action": {"kind": "program", "source": "return args.name"},
                                           "on": {"event": ["genshin.run_finished"], "game": "genshin", "enabled": True}})
         auto_id = (saved.get("content") or saved).get("id") if isinstance(saved, dict) else None
-        # 游戏中心只收在跑的游戏的事（ADR 036）：BetterGI 跑一条龙时原神开着。这里用一个改了名的 PING.EXE 充当
-        # “原神在跑”（照 recap_real.py 的做法；不是游戏、不碰游戏），ping 一会儿自己结束
+        # 插件的事报在原神上，不管原神开没开（一条龙由 BetterGI 自己开原神）；以前的游戏中心只收在跑的游戏的事，要一个改了名的
+        # PING.EXE 充当“原神在跑”，ADR 069 第 4 期删了游戏中心，不用了
         def fired():
             result = call("automation.runs", {})
             runs = (result.get("content") or result).get("runs", [])
             return [r for r in runs if r.get("automationId") == auto_id or (r.get("action") or {}).get("name") == "原神跑完了"]
 
-        fake_game = os.path.join(WORK, "YuanShen.exe")
-        shutil.copy(os.path.join(os.environ["SystemRoot"], "System32", "PING.EXE"), fake_game)
-        game = subprocess.Popen([fake_game, "-n", "90", "127.0.0.1"], stdout=subprocess.DEVNULL)
-        try:
-            playing = wait_until(lambda: any(p.get("game") == "genshin" for p in
-                                             ((call("game.state", {}).get("content") or call("game.state", {})).get("playing") or [])), 30)
-            check("R6: the game hub sees “Genshin” running (a renamed PING.EXE)", playing)
-            post(url, {"event": "dragon.start", "result": 0, "message": "一条龙启动"})
-            post(url, {"event": "dragon.end", "result": 0, "message": "又跑完了"})
-            fired_runs = wait_until(fired, 20) or []
-            check("R6: genshin.run_finished ran the automation", fired_runs,
-                  json.dumps(fired_runs[:1], ensure_ascii=False)[:300] + f" log: {log_lines('game: genshin')}")
-        finally:
-            game.kill()
+        post(url, {"event": "dragon.start", "result": 0, "message": "一条龙启动"})
+        post(url, {"event": "dragon.end", "result": 0, "message": "又跑完了"})
+        fired_runs = wait_until(fired, 20) or []
+        check("R6: genshin.run_finished ran the automation", fired_runs,
+              json.dumps(fired_runs[:1], ensure_ascii=False)[:300] + f" log: {log_lines('game: genshin')}")
 
         # 「设置 → 权限」里原神那一行关掉“允许自动化输入”：Kotone 把权限表记在内存里，先退出、改文件、再起
         quit_app(app)

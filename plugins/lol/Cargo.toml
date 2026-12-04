@@ -10,7 +10,7 @@ rust-version = "1.88"
 # 插件自己的 src/（`system.rs`、`stats/opgg_client.rs`、`log.rs`），插件代码只经自己的 `host::Host` 用宿主。
 [dependencies]
 # 插件桥（ADR 065 / 068）：0.2 清单（plugin.toml）和插件桥入口（src/plugin.rs）。第 4 步 8d-2b 删掉旧契约以后插件只依赖它
-# （`kotone-plugin-api` 的 `tests/boundaries.rs` 锁着）
+# （`kotone-plugin` 的 `tests/plugin_boundaries.rs` 锁着）
 kotone-plugin.workspace = true
 serde.workspace = true
 serde_json.workspace = true

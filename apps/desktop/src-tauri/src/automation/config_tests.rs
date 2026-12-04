@@ -13,7 +13,7 @@
 //! 旧插件表读，8d-2b 起从插件桥的宿主读；8b-1 以前这里挂的是
 //! ADR 067 原文那条替身，默认只报关键装备、只报对面；换成真的以后，测试里改成“非默认值”的那几处跟着换成另一个值，改的意思不变）。
 //! 只剩一条 11 个参数的替身（`lol.many`，英雄联盟没有那么多参数的自动化），触发是本体自己的通用事件 `game.match_started`（本体
-//! 源码里不写插件登记的事件名，边界测试 `kotone-plugin-api/tests/event_boundaries.rs`；这些测试只查、改、撤销参数，从不触发它）。
+//! 源码里不写插件登记的事件名，边界测试 `kotone-core/tests/event_boundaries.rs`；这些测试只查、改、撤销参数，从不触发它）。
 //!
 //! 第 4 步 8f：ADR 073“推送太吵了”那条端到端换成真的英雄联盟（[`item_alerts_too_noisy_end_to_end_with_the_real_lol`]）：事件是
 //! 英雄联盟插件自己判断出来的（`test-support` 的 `replay`：录的那一把海斗、拼的一局峡谷，和插件主循环同一个 `Alerts::step`），

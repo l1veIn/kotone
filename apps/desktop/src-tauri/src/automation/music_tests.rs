@@ -444,6 +444,29 @@ fn no_login_needed_card_when_the_automation_or_the_plugin_is_off() {
     tauri::async_runtime::block_on(host.shutdown());
 }
 
+/// 网易云自带的自动化（登录过期提醒、要登录提醒）都不绑游戏窗口：只放卡片，游戏不在前台、玩家切出去时照样放，“▶ 运行”不先倒数。
+/// 以前程序里写的是 `local key = …`、`key = key`，单写的 `key` 被当成按键函数，这两条绑了游戏窗口（第 4 步 7a 发现；068 收尾
+/// 照 CS2 的先例把变量改名 `card_key`）。卡片的 key 不变（上面几条测试锁着）。
+#[test]
+fn the_music_automations_never_bind_the_game_window() {
+    let home = tempfile::tempdir().unwrap();
+    let host = host(home.path());
+    let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
+    assert!(music::AUTOMATIONS.len() >= 2);
+    for (file, _) in music::AUTOMATIONS {
+        let name = file.strip_suffix(".luau").unwrap();
+        let auto = synced(&library, &host, &Settings::default(), name);
+        let source = program(&auto);
+        let uses = kotone_script::library::ProgramUses::of(&source);
+        assert!(!uses.window, "{name} 不绑游戏窗口");
+        assert!(uses.speaks && !uses.asks, "{name} 只放卡片");
+        assert!(!super::needs_countdown(&auto), "{name} 运行前不倒数");
+        let listed = super::automation_json(&auto, false);
+        assert_eq!(listed["usesWindow"], json!(false), "{name}：{listed}");
+    }
+    tauri::async_runtime::block_on(host.shutdown());
+}
+
 /// 第 4 步 4b：插件页「设置」上的“登录”那一条看状态表里的 `loggedIn`（清单 `[settings.login] state`）——登着时不显示，没登录、
 /// 还不知道（状态表里还没有）时显示。
 #[test]

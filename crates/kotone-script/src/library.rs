@@ -4372,7 +4372,7 @@ end",
     }
 
     /// 一个“示例”游戏的事件目录：`demo.death` 带 team、champion、alliesAlive、meAlive（本体的代码里不写插件登记的事件名，
-    /// kotone-plugin-api 的 tests/event_boundaries.rs）。
+    /// kotone-core 的 tests/event_boundaries.rs）。
     fn death_catalog() -> EventCatalog {
         let mut catalog = EventCatalog::generic();
         catalog

@@ -12,7 +12,8 @@ local at = args.needed_at
 if at == nil then
   return
 end
-local key = string.format("needed:%d", at)
+-- 变量别叫 key：程序里单写一个 key 会被当成按键函数（要绑游戏窗口）
+local card_key = string.format("needed:%d", at)
 -- 卡片的一行字最多 40 个字（悬浮窗、游戏里看到的就是它）：昵称太长的，多出来的换成“…”
 local function clip(text)
   local s = string.gsub(tostring(text or ""), "%s+", " ")
@@ -25,13 +26,13 @@ end
 if args.nickname ~= nil then
   card{
     summary = clip("网易云音乐登录好了：" .. tostring(args.nickname)),
-    key = key,
+    key = card_key,
     ui = { uri = "ui://music/cards/login", data = { stage = "done", nickname = args.nickname } },
   }
 else
   card{
     summary = "她要放歌，网易云还没登录：点卡片上的“登录网易云音乐”，用 App 扫码",
-    key = key,
+    key = card_key,
     ui = { uri = "ui://music/cards/login", data = { stage = "needed" } },
   }
 end

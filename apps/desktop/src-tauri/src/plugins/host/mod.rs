@@ -1029,7 +1029,7 @@ mod tests {
     /// 搬回外壳）：宿主里的（[`catalog_entries_in`]）和不经宿主的（`automation::bundled::bridge_events`）一样——全开着时不标；
     /// 插件关着标“「英雄联盟」插件关着”；插件开着、它要的数据开关关着标那个开关（英雄联盟的 `client`、CS2 的 `gsi`），不要那个
     /// 开关的事不标；只有本体的目录一种 `lol.*` 都不认得。事件名都从两个插件的清单里取，本体源码里不写插件的事件名
-    /// （`kotone-plugin-api` 的 `event_boundaries`）。
+    /// （`kotone-core` 的 `event_boundaries`）。
     #[test]
     fn the_host_catalog_follows_the_plugin_switches() {
         use kotone_core::catalog::EventCatalog;

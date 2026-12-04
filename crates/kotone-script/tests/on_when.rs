@@ -2,7 +2,7 @@
 //! 分流语音 / 卡片 + 一条伙伴新写的 `on.when` 自动化（存款超 3000 提醒），全部按预期触发。
 //!
 //! ADR 原文写的是英雄联盟的 1Hz 快照和它的出装事件。英雄联盟还没走插件桥（第 4 步重写），本体源码也不能写插件登记的事件名
-//! （kotone-plugin-api 的 event_boundaries 测试），所以这里用一个测试插件 `farm` 自己的命名空间、`[state]` Schema 和事件
+//! （kotone-core 的 event_boundaries 测试），所以这里用一个测试插件 `farm` 自己的命名空间、`[state]` Schema 和事件
 //! `farm.harvested` 代替：它是第三方插件（不是 Kotone 自己带的），顺带走一遍“不可信命名空间给程序的那一份”（字换成 nil、只留
 //! Schema 声明过的键）。
 //!

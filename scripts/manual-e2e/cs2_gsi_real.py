@@ -17,8 +17,10 @@ Checks:
 K1 the cfg is in the fake dir: our marker, uri http://127.0.0.1:<port>/ with port != 23730 (23730 was taken), a
    32-hex token, the data sections (provider, map, round, player_*, bomb, phase_countdowns); the plugin's data dir
    (<KOTONE_HOME>/plugins/cs2/data/gsi.json, since 7a; it used to be plugins.cs2.settings) has the same port and token;
-K2 a POST with a wrong token gets 403 and changes nothing (game.state has no cs2 yet);
-K3 game.state: cs2 in menu after the menu post, pre_match in warmup, in_match during the rounds, post_match at the end;
+K2 a POST with a wrong token gets 403 and changes nothing (the plugin's state is still not connected);
+K3 the plugin's namespace `cs2` in the shared world state table (state.get, ADR 075; the game hub and game.state it
+   used to read were removed in ADR 069 phase 4): connected, phase menu after the menu post, warmup in warmup, live during
+   the rounds, gameover at the end;
 K4 the cs2.* events in kotone.log (round_started, bomb_planted, bomb_exploded, round_ended with winner T / won true /
    reason bomb, halftime, match_point ours, match_ended win 13 : 10 with my K/D/A);
 K5 what the plugin's bundled automations put in the conversation (since 7a they replaced the five pushes; cards and
@@ -29,7 +31,8 @@ K5 what the plugin's bundled automations put in the conversation (since 7a they 
 K6 cs2.state mid-match (status ok, 荒漠迷城, score, round) and after the end (result 赢了); cs2.rounds lists 23 rounds;
 K7 settings.update write_cfg false → the cfg is deleted; true → written again (the plugin only touches its own file;
    the setting is plugins.cs2.settings.write_cfg since 7a, the old writeCfg was migrated);
-K8 no posts for 35 s → cs2 leaves the hub (cs2.exe is not running here).
+K8 no posts for 35 s → the plugin's state says not connected (30 s without data counts as gone; it used to be "cs2
+   leaves the game hub", the hub is gone).
 usage: python -X utf8 -I -B scripts/manual-e2e/cs2_gsi_real.py [--exe PATH]
    build first: cargo build -p kotone-tauri  (no web UI needed: everything is checked through the tool service,
    kotone.log and the conversation files)
@@ -146,17 +149,24 @@ def post(port, body):
         return e.code
 
 
+def read_cs2_state():
+    """state.get {namespace: cs2} as it came back: (the value or None, the whole answer for the report)."""
+    got = body(tools_call("state.get", {"namespace": "cs2"}) or {})
+    value = got.get("value")
+    return (value if isinstance(value, dict) else None), got
+
+
 def cs2_state():
-    state = tools_call("game.state") or {}
-    games = state.get("games") or state.get("playing") or []
-    if isinstance(games, dict):
-        games = list(games.values())
-    return next((g for g in games if isinstance(g, dict) and g.get("game") == "cs2"), None), state
+    """The plugin's namespace `cs2` in the shared world state table (state.get, ADR 075): connected, phase, score, ...
+    ({} when it cannot be read)."""
+    value, _ = read_cs2_state()
+    return value or {}
 
 
 def cs2_phase():
-    game, _ = cs2_state()
-    return (game or {}).get("phase")
+    """The phase CS2 reports (menu / warmup / live / intermission / gameover); None while not connected."""
+    state = cs2_state()
+    return state.get("phase") if state.get("connected") is True else None
 
 
 def log_events():
@@ -306,19 +316,22 @@ def main():
         code = post(port, payload("0" * 32))
         check("K2 a wrong token gets 403", code == 403, str(code))
         time.sleep(2.5)
-        check("K2 … and changes nothing", cs2_phase() in (None, "stopped"), str(cs2_phase()))
+        # state.get 读不出来时 cs2_state() 是 {}，“没变”就空过了：先要读得出来、而且就是“没连上”
+        value, got = read_cs2_state()
+        check("K2 … and changes nothing (state.get reads {\"connected\": false})", value == {"connected": False},
+              json.dumps(got, ensure_ascii=False)[:200])
 
         # K3 menu / warmup
         post(port, payload(token))
         check("K3 menu", wait_until(lambda: cs2_phase() == "menu", 10), str(cs2_phase()))
         post(port, payload(token, phase="warmup", round_phase="warmup"))
-        check("K3 warmup = pre_match", wait_until(lambda: cs2_phase() == "pre_match", 10), str(cs2_phase()))
+        check("K3 warmup", wait_until(lambda: cs2_phase() == "warmup", 10), str(cs2_phase()))
 
         # round 1: plant, 10 s left, explode, T wins (I am T)
         post(port, payload(token, phase="live", round_phase="freezetime"))
         time.sleep(0.5)
         post(port, payload(token, phase="live", round_phase="live"))
-        check("K3 live = in_match", wait_until(lambda: cs2_phase() == "in_match", 10), str(cs2_phase()))
+        check("K3 live", wait_until(lambda: cs2_phase() == "live", 10), str(cs2_phase()))
         time.sleep(1)
         planted_at = time.time()
         post(port, payload(token, phase="live", round_phase="live", bomb="planted", stats=(1, 0, 0, 0)))
@@ -373,7 +386,7 @@ def main():
         post(port, payload(token, phase="live", round_phase="live", ct=ct, t=t, team="CT", stats=(15, 9, 3, 3)))
         post(port, payload(token, phase="gameover", round_phase="over", win="CT", ct=13, t=10, team="CT",
                            stats=(16, 9, 3, 4)))
-        check("K3 gameover = post_match", wait_until(lambda: cs2_phase() == "post_match", 10), str(cs2_phase()))
+        check("K3 gameover", wait_until(lambda: cs2_phase() == "gameover", 10), str(cs2_phase()))
         time.sleep(2)
 
         # K4 events
@@ -432,8 +445,9 @@ def main():
         check("K7 write_cfg true → written again, same port and token", again and again[1:] == (port, token))
 
         # K8 stale
-        left = wait_until(lambda: cs2_phase() in (None, "stopped"), 50, 2)
-        check("K8 no posts for 30 s → cs2 handed back (stopped)", left, str(cs2_phase()))
+        left = wait_until(lambda: cs2_state().get("connected") is False, 50, 2)
+        check("K8 no posts for 30 s → the plugin's state says not connected", left,
+              json.dumps(cs2_state(), ensure_ascii=False)[:200])
     finally:
         if holder:
             holder.close()

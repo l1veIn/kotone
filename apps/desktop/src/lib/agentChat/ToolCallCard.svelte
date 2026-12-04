@@ -8,7 +8,7 @@
   import { Check, ChevronRight, Circle, CircleAlert, LoaderCircle, ShieldAlert, Wrench, Zap } from "@lucide/svelte";
   import { Button } from "$lib/components/ui/button";
   import { m } from "$lib/paraglide/messages.js";
-  import { toolLabel, type AgentAsk, type Answer } from "../agent";
+  import { toolCallLabel, type AgentAsk, type Answer } from "../agent";
   import type { ToolView } from "./timeline";
   import { formatToolJson, toolPresentation } from "./toolPresentation";
   import { changedLocations, openLocation } from "../stores/navigation";
@@ -30,7 +30,7 @@
   let answering = $state<Answer | null>(null);
   let answerError = $state("");
   const presentation = $derived(toolPresentation(tool.status, runActive));
-  const title = $derived(pluginToolLabel(tool.call.name) ?? toolLabel(tool.call.name));
+  const title = $derived(pluginToolLabel(tool.call.name) ?? toolCallLabel(tool.call.name, tool.call.arguments));
   const saved = $derived(tool.call.name.startsWith("saved."));
   /** 发到游戏聊天（game_chat.send，英雄联盟一键喊话 lol.shout 也走这个入口）：折叠时那一行就写发的字
    * （2026-11-27 玩家：“要，直接显示发的字”）。game_chat.send 取参数的 text；lol.shout 的字是插件现生成的，取结果里的第一行

@@ -537,6 +537,12 @@ impl LolPlugin {
     /// 进房间或排队：报 `lol.lobby`（ADR 068 第 8a 期；读的是本机客户端的接口）。读我自己的战绩（和战绩页同一段）；刚打完一局时
     /// 等它出现在战绩里（每 5 秒看一次，最多 60 秒，到了照样用读到的报）。今天还没打过照报（`games = 0`，自带的自动化不放卡片）。
     fn today_card(&self, host: &Arc<dyn Host>) {
+        self.today_card_at(host, crate::pushes::now_ms);
+    }
+
+    /// [`Self::today_card`]，“今天”照 `now` 算（测试给固定时间，068 收尾：以前测试用真时间，00:00–00:02 跑会把 2 分钟前那局
+    /// 算成昨天）。
+    fn today_card_at(&self, host: &Arc<dyn Host>, now: fn() -> i64) {
         let (lcu, me, ended) = {
             let s = self.state();
             let Some(c) = s.client.as_ref() else { return };
@@ -585,10 +591,10 @@ impl LolPlugin {
                 }
                 tokio::time::sleep(SUMMARY_RETRY).await;
             };
-            let date = today::local_date(crate::pushes::now_ms());
+            let date = today::local_date(now());
             // 这一刻今天的状态存下来（同一天再回到房间换成新的；过了几天打开老对话里的卡片照样是那天的，ADR 066 快照）
             if let Some(card) = today_card_data(&list, &date, today::local_date, data.as_deref()) {
-                store.save("today", &date, &card, crate::pushes::now_ms());
+                store.save("today", &date, &card, now());
             }
             task_host.game_event(
                 super::LOL,
@@ -1005,16 +1011,26 @@ pub(crate) mod tests {
             plugin
         }
 
+        /// 固定的“现在”：本机时区 2026-12-05 中午（068 收尾：以前用真时间，00:00–00:02 跑时 2 分钟前那局算成昨天，测试挂）。
+        fn noon() -> i64 {
+            use chrono::TimeZone;
+            chrono::Local
+                .with_ymd_and_hms(2026, 12, 5, 12, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis()
+        }
+
         /// 进房间：读战绩、报 `lol.lobby`（今天两局一胜一负），只报这一件（8b-2 起推送删了，卡片在自带的自动化里）。
         #[tokio::test]
         async fn the_lobby_is_reported() {
-            let now = crate::pushes::now_ms();
+            let now = noon();
             let list = match_list(&[(3, now - 60_000, 157, false), (2, now - 120_000, 157, true)]);
             let routes = HashMap::from([(paths::matches("me"), list)]);
             let plugin = plugin_with(serve(routes.clone()).await);
             let fake = RecordingHost::new(&[]);
             let host: Arc<dyn Host> = fake.clone();
-            plugin.today_card(&host);
+            plugin.today_card_at(&host, noon);
             until(|| !fake.events().is_empty()).await;
             let events = fake.events();
             assert_eq!(events.len(), 1);
@@ -1022,6 +1038,7 @@ pub(crate) mod tests {
             assert_eq!(events[0].1["games"], 2);
             assert_eq!(events[0].1["wins"], 1);
             assert_eq!(events[0].1["streak"], -1);
+            assert_eq!(events[0].1["date"], "2026-12-05", "今天照给的时间算");
             assert_eq!(fake.order(), ["event:lol.lobby"]);
             // 8b-2 审查后（ADR 066 快照）：这一刻今天的状态存下了，重启以后（新的插件、客户端没开）按日期照样取得到
             let date = events[0].1["date"].as_str().unwrap().to_string();

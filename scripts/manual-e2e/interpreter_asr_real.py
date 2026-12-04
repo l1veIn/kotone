@@ -12,8 +12,9 @@ B. Local SenseVoice player (models.dir = target/interp-asr-real/models-sv, a cop
        (private bytes of kotone.exe before / after);
    (d) a call (the chat page's call button, clicked through the WebView2 DevTools port) while 同传 decodes the
        teammate's sentence: both results come, one copy in memory; prints vad→text of the call alone vs. during 同传;
-   (c) after “停止本地语音识别” (hearing.unload) 同传 stops too (nothing heard afterwards, memory back, not listening)
-       and its background conversation gets a note.
+   (c) after “停止本地语音识别” (hearing.unload) 同传 stops too (nothing heard afterwards, memory back, nobody listening in
+       kotone.state's hearing.listening — it used to ask the plugin's interpreter.status, which pages cannot call since
+       step 4 phase 6c) and its background conversation gets a note.
 Before the fix (2026-11-25, commit 62557aaf) the four checks failed — that was the reproduction; after the fix
 (ADR 039 实施记录“同传用本体的识别”) they pass.
 
@@ -465,13 +466,15 @@ def phase_local():
         call("hearing.unload", timeout_ms=30_000)
         wait_until(lambda: call("hearing.status").get("phase") == "unloaded", 30, "local model unloaded")
         stopped = settled_mb(pid)
-        listening = invoke("plugin_call", {"plugin": "interpreter", "tool": "interpreter.status", "arguments": {}})
-        listening = ((listening.get("ok") or {}).get("content") or {}).get("listening")
+        # 谁还在听：地基“听”自己的状态（kotone.state 的 hearing.listening）。以前调同传插件的 interpreter.status，第 4 步 6c 起
+        # 页面拿不到它，这里的听也不是同传插件开的（是她的后台用 hearing.listen_app 开的）
+        listening = [l for l in ((call("kotone.state").get("hearing") or {}).get("listening") or [])
+                     if l.get("by") in ("companion", "plugin")]
         seen = len(heard_sentences(main_id))
         start = teammate_speaks()
         heard = wait_until(lambda: heard_after(main_id, seen, start), 30)
         info(f"after 停止本地语音识别: phase stopped, private {stopped:.0f} MB ({stopped - idle:+.0f} vs idle), "
-             f"interpreter.status listening={listening}, {seen} sentences before, then heard={heard}")
+             f"kotone.state hearing.listening={listening}, {seen} sentences before, then heard={heard}")
         notes = [m.get("text", "") for m in (invoke("agent_subagent_messages",
                  {"conversationId": main_id, "name": "interpreter"}).get("ok") or {}).get("messages", [])
                  if m.get("role") == "user" and m.get("source") == "listen"]

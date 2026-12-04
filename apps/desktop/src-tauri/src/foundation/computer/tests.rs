@@ -678,8 +678,8 @@ fn only_one_place_parses_actions_and_one_place_sends_keys_and_mouse() {
             if path.extension().is_none_or(|e| e != "rs") {
                 continue;
             }
-            // 插件契约的边界测试把这些名字当字符串列出来（禁止插件直接按键），不是调用
-            if rel == "crates/kotone-plugin-api/tests/boundaries.rs" {
+            // 插件的边界测试把这些名字当字符串列出来（禁止插件直接按键），不是调用
+            if rel == "crates/kotone-plugin/tests/plugin_boundaries.rs" {
                 continue;
             }
             files += 1;

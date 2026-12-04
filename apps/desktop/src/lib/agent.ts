@@ -577,8 +577,8 @@ const toolLabels: Record<string, string> = {
   "agent.stop": m.chat_tool_label_agent_stop(),
   // 听某个程序（第 4 步 6c：以前她自己的“开始听”并进地基的 hearing.listen_app，存下来的旧对话读的时候改成新名字）
   "hearing.listen_app": m.chat_tool_label_hearing_listen_app(),
-  // 以前的“不听了”（第 4 步 6c 删了，现在是 hearing.listen_app 带 stop）、同传显示一句的旧工具（6c 删了）：名字留着，存下来的
-  // 旧对话里的调用照样显示中文名
+  // 以前的“不听了”（第 4 步 6c 删了，现在是 hearing.listen_app 带 stop，卡片上也写“不听了”，见 toolCallLabel）、同传显示一句的
+  // 旧工具（6c 删了）：名字留着，存下来的旧对话里的调用照样显示中文名
   "voice.listen.stop": m.chat_tool_label_voice_listen_stop(),
   "interpreter.show": m.chat_tool_label_interpreter_show(),
   "ask": m.chat_tool_label_ask(),
@@ -592,6 +592,16 @@ const toolLabels: Record<string, string> = {
 export function toolLabel(name: string): string {
   if (name.startsWith("saved.")) return m.chat_tool_label_saved();
   return toolLabels[name] ?? name;
+}
+/** 聊天里一次工具调用的名字：同一个工具按参数说法不同的另说——hearing.listen_app 带 stop = true 是停掉她在听的，写“不听了”
+ * （第 4 步 6c 记的，068 收尾）；参数读不出来（截断的 JSON）照工具名。 */
+export function toolCallLabel(name: string, args: string | undefined): string {
+  if (name === "hearing.listen_app") {
+    try {
+      if ((JSON.parse(args || "{}") as { stop?: unknown }).stop === true) return m.chat_tool_label_voice_listen_stop();
+    } catch { /* 照工具名 */ }
+  }
+  return toolLabel(name);
 }
 /** 工具分组的中文名（agent_tools 的 group；没有的显示原名）。 */
 export const toolGroupLabels: Record<string, string> = {

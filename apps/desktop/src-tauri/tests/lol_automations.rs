@@ -4,8 +4,8 @@
 //! 触发同样的自动化。
 //!
 //! ADR 067 第 1 期审查后从英雄联盟插件的 `event_catalog_tests.rs` 原样搬来（测试名和断言不变）：这几条要用自动化库
-//! （`kotone-script`），插件不依赖它（`kotone-plugin-api` 的 `tests/boundaries.rs`），外壳本来就同时依赖插件和自动化。放在外壳的
-//! 集成测试（`tests/`）里，不在 `src/`：本体的代码里不写插件登记的事件名（`kotone-plugin-api` 的 `tests/event_boundaries.rs`）。
+//! （`kotone-script`），插件不依赖它（`kotone-plugin` 的 `tests/plugin_boundaries.rs`），外壳本来就同时依赖插件和自动化。放在外壳的
+//! 集成测试（`tests/`）里，不在 `src/`：本体的代码里不写插件登记的事件名（`kotone-core` 的 `tests/event_boundaries.rs`）。
 //! 局内数据用插件 `test-support` 特性给的那一份；`deaths`、`game_event`、`mayhem_with_dead` 照插件测试里的写法抄过来（插件那边
 //! 还在用 `deaths`、`mayhem_with_dead`）。
 //!

@@ -127,7 +127,7 @@ CI 里不能为了快砍掉的检查（2026-11-25 给 CI 提速时定的；它�
 
 | 检查 | 在哪跑 | 为什么留 |
 | --- | --- | --- |
-| `crates/kotone-plugin-api/tests/boundaries.rs`、`event_boundaries.rs` | Rust test | 守插件边界：插件只依赖契约和允许的库、不碰全局钩子、不自己按键（只经“发到游戏”入口），游戏专用的事件名只在插件清单里登记。扫文件，毫秒级 |
+| `crates/kotone-plugin/tests/plugin_boundaries.rs`、`crates/kotone-core/tests/event_boundaries.rs` | Rust test | 守插件边界：插件只依赖插件桥 `kotone-plugin`、`crates/` 不依赖插件（依赖插件的只有外壳）、插件不碰全局钩子、不自己按键（只经“发到游戏”入口），游戏专用的事件名只在插件清单里登记。扫文件，毫秒级 |
 | `apps/desktop/e2e/terminology.spec.ts` | Frontend（Playwright） | 文案都在 messages 里、中英参数一致、“不说”一栏的词不出现。几秒 |
 | 配置迁移测试（如 `kotone-core` 的 `new_capabilities_never_write_values_old_versions_cannot_read`、热键表从旧字段迁移、旧字段搬进插件） | Rust test | 配置格式是单向门，见上面“配置兼容”。毫秒级 |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Rust lint | 拦过新工具链的弃用 API |
