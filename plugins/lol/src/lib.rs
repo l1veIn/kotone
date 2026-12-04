@@ -10,7 +10,8 @@
 //!   以及 OP.GG（`opgg`，默认开，按需请求、最多 2 个并发）；工具在 `stats_tools.rs`，页面上每块数据一个来源标签
 //!   （ADR 043 D8，`lol.source` 记住玩家换的来源）；
 //! - [`watcher`]：后台每 2 秒看一次客户端（进加载界面就查战绩、往游戏中心报阶段和局内的事），以及工具的实现；
-//! - [`pushes`]：选英雄卡片、海克斯三选一两条推送（ADR 043 D7，原来的两个覆盖层；开局战绩、这局总结在 `watcher/auto_cards.rs`）；
+//! - [`pushes`]：选英雄、海克斯三选一、对局中的提醒报的事（ADR 043 D7，原来的两个覆盖层；第 4 步 8b 起推送都删了，卡片、说的话在
+//!   自带的自动化 `automations/*.luau` 里；开局战绩、这局总结、今天的状态的事实在 `watcher/auto_cards.rs`）；
 //! - [`app`]：做成 MCP App 的页面（`app/` 里独立的 HTML，ADR 039 D5），Kotone 和外部宿主显示同一份；
 //! - [`chat`]：发到游戏（ADR 041 D3，数据开关“在客户端里发聊天” `chat`）：客户端在前台时（选英雄、房间里）经客户端的
 //!   聊天接口发，不按键；
@@ -78,6 +79,18 @@ pub const AUTOMATIONS: &[(&str, &str)] = &[
         include_str!("../automations/enemies-down.luau"),
     ),
     ("my-death", include_str!("../automations/my-death.luau")),
+    // ADR 068 第 8b-2 期：五条卡片推送换成的自带自动化（卡片只带 {kind, key}，页面用 lol.card 取数据；三选一的卡片带事实）
+    ("opening", include_str!("../automations/opening.luau")),
+    ("summary", include_str!("../automations/summary.luau")),
+    ("today", include_str!("../automations/today.luau")),
+    (
+        "champ-select",
+        include_str!("../automations/champ-select.luau"),
+    ),
+    (
+        "augment-pick",
+        include_str!("../automations/augment-pick.luau"),
+    ),
 ];
 
 /// 8a 起报得更多的两种事件（ADR 068 第 8a 期）。第 4 步 8b-1 升级时给订阅它们的玩家自动化记一笔（外壳的
@@ -126,7 +139,9 @@ pub struct LolPlugin {
     state: Arc<Mutex<watcher::State>>,
     /// 网上的统计（第一次用时按宿主给的目录建）。
     stats: OnceLock<stats::Stats>,
-    /// 选英雄卡片、海克斯三选一两条推送现在的样子（ADR 043 D7）。
+    /// 四张大卡片的快照（第一次用时按宿主给的目录建，`watcher/card_store.rs`）。
+    cards: OnceLock<Arc<watcher::card_store::CardStore>>,
+    /// 选英雄、海克斯三选一现在的样子（ADR 043 D7；第 4 步 8b-2 起只报事件，ADR 068）。
     pushes: Arc<Mutex<pushes::PushState>>,
     /// 操作客户端（自动接受、自动选 / 禁）做过什么。
     control: Mutex<control::ControlState>,
@@ -307,13 +322,8 @@ mod tests {
                 c.name.clone(),
             ));
         }
-        // 内置推送（ADR 043 D4）：插件页「设置 → 推送」照这几条画
-        for p in &m.pushes {
-            let id = p.id.replace('-', "_");
-            expect.push((format!("plugin_lol_push_{id}_title"), p.title.clone()));
-            expect.push((format!("plugin_lol_push_{id}_when"), p.when.clone()));
-            expect.push((format!("plugin_lol_push_{id}_what"), p.what.clone()));
-        }
+        // 内置推送（ADR 043 D4）第 4 步 8b 删光了（ADR 068“推送怎么拆”）：插件页「设置 → 推送」没有英雄联盟，文案也不留
+        assert!(m.pushes.is_empty(), "推送都删了");
         for s in &m.sources {
             expect.push((format!("plugin_lol_source_{}_name", s.id), s.name.clone()));
             expect.push((
@@ -345,6 +355,10 @@ mod tests {
             assert!(
                 key.starts_with("plugin_lol_"),
                 "插件的文案要以 plugin_lol_ 开头：{key}"
+            );
+            assert!(
+                !key.starts_with("plugin_lol_push_"),
+                "推送的文案删了：{key}"
             );
             assert!(en.contains_key(key), "en 缺 {key}");
         }

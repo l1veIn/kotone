@@ -3,8 +3,8 @@
 //! 见 [`crate::client::http::paths::matches`]），
 //! 只说事实（D2）：今天几局、几胜几负、现在几连胜 / 连败、今天输了 2 局以上的英雄、各个模式几局。
 //!
-//! - **哪一天**：按每局的开局时间（`gameCreation`）、本地时间 0 点分界；推送的 key 是 `today:<本地日期>`，
-//!   一天一张，打完一局回到房间时同一张原地更新。
+//! - **哪一天**：按每局的开局时间（`gameCreation`）、本地时间 0 点分界；自带的自动化“今日胜负”放的卡片 key 是
+//!   `today:<本地日期>`（`lol.lobby` 的 `date`），一天一张，打完一局回到房间时同一张原地更新。
 //! - **算哪些局**：和战绩页一样（[`crate::client::history::parse_match_list`]）：只算匹配到的对局，自定义、训练、
 //!   重开局不算。
 //! - **连胜连败**：只数今天的，从最近一局往前数到第一局不一样的；跨过 0 点的不接着数（这张卡片说的是今天）。
@@ -19,15 +19,12 @@ use crate::client::history::{self, GameRecord};
 use crate::client::GameData;
 use crate::pages;
 
-/// 清单 `[[pushes]]` 里这条推送的 id、卡片的名字。
-pub(crate) const PUSH_TODAY: &str = "today";
-pub(crate) const TITLE_TODAY: &str = "今天的状态";
 /// 今天输了几局以上的英雄写出来（固定的规则，同样的战绩永远得到同样的结果）。
 pub(crate) const LOST_AT_LEAST: usize = 2;
 /// 客户端给的至少这么多局、全是今天的时，卡片写“只看了最近 N 局”（N 是客户端给的局数；给得少的多半是这个人总共就打了这么多）。
 pub(crate) const CAPPED_FROM: usize = 20;
 
-/// 客户端的这几个阶段算“在房间里或排队”：从别的阶段进来时推一次今天的状态。
+/// 客户端的这几个阶段算“在房间里或排队”：从别的阶段进来时报一次今天的状态。
 pub(crate) fn lobby_phase(phase: &str) -> bool {
     matches!(phase, "Lobby" | "Matchmaking" | "ReadyCheck")
 }

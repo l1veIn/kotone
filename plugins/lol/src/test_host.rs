@@ -1,37 +1,56 @@
-//! 测试用的宿主和本机客户端（ADR 068 第 8a 期审查后：卡片类推送、选英雄的事件走真实流程的测试）：宿主记下推了什么、报了什么、
-//! 先后顺序，推送开关可以一条条关；`spawn` 真的跑（`tokio::spawn`）。本机客户端是本机的一个 HTTP 端口，按路径（带查询串）回固定
-//! 的 JSON，没有的路径回 404。
+//! 测试用的宿主和本机客户端（ADR 068 第 8a 期审查后：开局战绩、这局总结、今天的状态、选英雄的事件走真实流程的测试）：宿主记下
+//! 报了什么、先后顺序，数据开关可以一个个关（第 4 步 8b-2 起推送删了，以前关的是推送开关）；`spawn` 真的跑（`tokio::spawn`）。
+//! 本机客户端是本机的一个 HTTP 端口，按路径（带查询串）回固定的 JSON，没有的路径回 404。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use kotone_plugin_api::{BoxFuture, Host, Push, PushOutcome};
+use kotone_plugin_api::{BoxFuture, Host};
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::client::Lcu;
 
-#[derive(Default)]
 pub(crate) struct RecordingHost {
-    /// 关着的推送（清单 `[[pushes]]` 的 id）。
+    /// 关着的数据开关（清单 `[[sources]]` 的 id，例如 `stats`）。
     off: HashSet<String>,
-    pub(crate) pushes: Mutex<Vec<Push>>,
     pub(crate) events: Mutex<Vec<(String, Map<String, Value>)>>,
-    /// 先后：`push:<trigger>`、`event:<kind>`。
+    /// 先后：`event:<kind>`。
     pub(crate) order: Mutex<Vec<String>>,
+    /// 插件自己的目录（卡片的快照存在这里）：每个宿主一个，用完删掉；[`RecordingHost::sharing`] 的和别的宿主同一个（像重启以后）。
+    dir: std::path::PathBuf,
+    /// 用完删不删目录（[`RecordingHost::sharing`] 的不删：目录是别人的）。
+    owns_dir: bool,
 }
+
+/// 测试宿主的目录编号（同一个测试进程里各不相同）。
+static NEXT_DIR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 impl RecordingHost {
     pub(crate) fn new(off: &[&str]) -> Arc<Self> {
+        let n = NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Arc::new(Self {
             off: off.iter().map(|s| s.to_string()).collect(),
-            ..Self::default()
+            dir: std::env::temp_dir().join(format!(
+                "kotone-lol-recording-host-{}-{n}",
+                std::process::id()
+            )),
+            owns_dir: true,
+            events: Mutex::default(),
+            order: Mutex::default(),
         })
     }
 
-    pub(crate) fn pushes(&self) -> Vec<Push> {
-        self.pushes.lock().unwrap().clone()
+    /// 和 `other` 同一个插件目录的新宿主（重启 Kotone 以后：存下的卡片还在）。
+    pub(crate) fn sharing(other: &RecordingHost, off: &[&str]) -> Arc<Self> {
+        Arc::new(Self {
+            off: off.iter().map(|s| s.to_string()).collect(),
+            dir: other.dir.clone(),
+            owns_dir: false,
+            events: Mutex::default(),
+            order: Mutex::default(),
+        })
     }
 
     pub(crate) fn events(&self) -> Vec<(String, Map<String, Value>)> {
@@ -50,14 +69,14 @@ impl Host for RecordingHost {
     fn enabled(&self) -> bool {
         true
     }
-    fn source_enabled(&self, _source: &str) -> bool {
-        true
+    fn source_enabled(&self, source: &str) -> bool {
+        !self.off.contains(source)
     }
     fn settings(&self) -> Value {
         json!({})
     }
     fn data_dir(&self) -> std::path::PathBuf {
-        std::env::temp_dir().join("kotone-lol-recording-host")
+        self.dir.clone()
     }
     fn spawn(&self, task: BoxFuture<'static, ()>) {
         tokio::spawn(task);
@@ -81,20 +100,13 @@ impl Host for RecordingHost {
         self.order.lock().unwrap().push(format!("event:{kind}"));
         self.events.lock().unwrap().push((kind.to_string(), data));
     }
-    fn push(&self, push: Push) -> Result<PushOutcome, String> {
-        push.check(crate::manifest())?;
-        if self.off.contains(&push.trigger) {
-            return Ok(PushOutcome::Off);
+}
+
+impl Drop for RecordingHost {
+    fn drop(&mut self) {
+        if self.owns_dir {
+            let _ = std::fs::remove_dir_all(&self.dir);
         }
-        self.order
-            .lock()
-            .unwrap()
-            .push(format!("push:{}", push.trigger));
-        self.pushes.lock().unwrap().push(push);
-        Ok(PushOutcome::Posted)
-    }
-    fn push_enabled(&self, trigger: &str) -> bool {
-        !self.off.contains(trigger)
     }
 }
 

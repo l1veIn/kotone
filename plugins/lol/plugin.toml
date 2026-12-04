@@ -172,55 +172,13 @@ description = "把两边谁和谁开黑发到队伍聊天"
 tool = "lol.shout"
 args = { what = "premade", side = "all", channel = "team" }
 
-# 内置推送（ADR 043 D3、D4）：插件页「设置 → 推送」里每条一个开关（宿主画、宿主执行），内容不能改。插件经 Host::push 推，
-# trigger 是这里的 id；同一个 key 再推一次就是更新。界面上的名字、时机、做什么在 messages 里（plugin_lol_push_<id>_title / _when / _what）。
-[[pushes]]
-id = "opening"
-title = "开局战绩"
-when = "进加载、10 个人的战绩查完（最多等 20 秒）"
-what = "发一张双方战绩的卡片，给她留一句很短的说明"
-forms = ["card"]
-needs = ["client"]
-
-[[pushes]]
-id = "summary"
-title = "这局总结"
-when = "结算、拿到这局的结果"
-what = "发一张这局总结的卡片（单局详情；海斗、斗魂竞技场还列出对面每个人的海克斯；卡片上带一句预置的话，如“C麻了”），给她留一句很短的说明（带上卡片上那句）"
-forms = ["card"]
-needs = ["client"]
-
-# 进房间或排队时（ADR 043 B 轮第 3 条）：只用自己的战绩，只说事实；不给她留话（一天里一直在变，留一句很快就过时了）。
-# 卡片上那句预置的话（ADR 050 第 5 条）按今天的连胜连败、胜负分档，按日期和局数挑；也不写进给她的话
-[[pushes]]
-id = "today"
-title = "今天的状态"
-when = "进房间或排队时（今天打过才有）"
-what = "发一张卡片：今天几胜几负、现在几连胜 / 连败、今天输了 2 局以上的英雄；三连胜 / 三连败以上、或打了 3 局以上胜多负少 / 负多胜少时，卡片上带一句预置的话；一天一张，打完一局回到房间时原地更新"
-forms = ["card"]
-needs = ["client"]
-
-# 原来的两个覆盖层（ADR 043 D7）：选英雄时的胜率、海斗三选一的海克斯评分，改成推送
-[[pushes]]
-id = "champ-select"
-title = "选英雄"
-when = "选英雄时，开始和每次换英雄、重随"
-what = "发一张卡片：峡谷是每个人这个位置的强度，预选后可以禁的、阵容的数、轮到你时你的英雄池、锁定后的对线，和你这个英雄的符文、出装、加点、召唤师技能（能一键导入）；海斗是我方 5 人的评级和胜率、备选席里比你现在高的、你这个英雄最好的海克斯和出装；同一次选英雄原地更新，结束时给她留一句很短的说明"
-forms = ["card"]
-needs = ["client", "stats"]
-
-[[pushes]]
-id = "augment-pick"
-title = "海克斯三选一"
-when = "海斗对局里三选一（有时是四选一）出现、每次刷新"
-what = "发一张卡片，三张（四选一时四张）从左到右各一个判断：首选 / 可选 / 可刷新（照 AramHex 的规则），刷新了原地更新；卡片刚出现、最好的那张变了时她说一句“选第二个”。要用本地文字识别：没装时问一句要不要下载，用不了时一行说清楚原因"
-forms = ["card", "voice", "line"]
-priority = "high"
-needs = ["stats"]
-
-# 对局中的六条提醒（关键等级、出成装了、技能转好了、资源快刷了、对面阵亡、你阵亡时）ADR 068 第 8b-1 期起不是推送了：插件只报
-# 下面的事件（lol.level、lol.item、lol.spell_ready、lol.objective_soon、lol.enemies_down、lol.my_death），说法在插件自带的自动化
-# automations/*.luau 里（文件名和以前的推送 id 一样；默认开，玩家能关、能调参数）
+# 推送（ADR 043 D3、D4 的 [[pushes]]）第 4 步 8b 全删了（ADR 068“推送怎么拆”）：插件只报下面的事件，卡片、说法在插件自带的自动化
+# automations/*.luau 里（文件名和以前的推送 id 一样；默认开，玩家能关、能调参数，在「自动化」页）。
+# - 8b-2：开局战绩、这局总结、今天的状态、选英雄、海克斯三选一 → lol.scouted、lol.game_end、lol.lobby、lol.champ_select、
+#   lol.augment_offer 和自带的“加载时双方战绩”“这局总结”“今日胜负”“选英雄时强度和出装”“海斗三选一”（四张大卡片只带
+#   {kind, key}，页面用 lol.card 取数据）。海克斯三选一看不看画面是插件设置 watchAugments（默认开）。
+# - 8b-1：对局中的六条提醒（关键等级、出成装了、技能转好了、资源快刷了、对面阵亡、你阵亡时）→ lol.level、lol.item、
+#   lol.spell_ready、lol.objective_soon、lol.enemies_down、lol.my_death 和同名的六条自带自动化。
 
 # 游戏中心的事（ADR 036 D4）：lol 适配器报给游戏中心的局内事件，自动化按它们触发、保存时按这里校验，
 # game.state 和自动化编辑里的选择也从这里来。都来自局内接口（事件列表和玩家列表），要“读客户端数据”开着。
@@ -418,8 +376,8 @@ needs = ["client"]
 starts_match = true
 data.gameId = "这局的编号（客户端的 gameId；还没读到时不给）"
 
-# 这局 10 个人的战绩查完了（ADR 068 第 8a 期）：进加载以后查得到的人都查完、或进加载 20 秒还没查完时报一件，和发“开局战绩”同一时刻
-# （这条推送关着也报）。自定义、训练、观战、Kotone 开着时已经开打了的不报。卡片的数据用 lol.card（kind = opening）取
+# 这局 10 个人的战绩查完了（ADR 068 第 8a 期）：进加载以后查得到的人都查完、或进加载 20 秒还没查完时报一件（以前发“开局战绩”
+# 的时刻）。自定义、训练、观战、Kotone 开着时已经开打了的不报。自带的“加载时双方战绩”放卡片，卡片的数据用 lol.card（kind = opening）取
 [[events]]
 type = "lol.scouted"
 label = "这局的战绩查完了"
@@ -432,8 +390,9 @@ data.mode = "模式（“海克斯大乱斗”“单双排”……）"
 data.randomPick = "是不是随机英雄的模式（这时英雄玩没玩过不说明什么，firstTime、mainChampion 都是 false）"
 data.players = "10 个人（没有玩家名）：team（ally / enemy）、me、championId、champion（英雄短名）、position、party（开黑分组，同一边同一个数的是一起排的；没有时 null）、hidden（隐藏了身份）、pending（还在查）、rank（单双排段位，如“黄金 2”，没定级、没查到时 null）；查到了战绩的还有 games、wins（最近几局、赢几局）、streak（正数连胜、负数连败）、champGames、champWins（这个英雄几局、赢几局）、firstTime（这个英雄最近没玩过：最近 5 局以上、这个英雄 0 局）、mainChampion（常玩：这个英雄 5 局以上）"
 
-# 这局结算了（ADR 050 第 6 条）：结算、拿到这局的结果时报一件，和发“这局总结”同一时刻、同一份数据（这条推送关着也报）。
-# 自定义、训练、观战、重开局不报（和这局总结一样）；60 秒还拿不到结果也不报。只放事实，评价归她（自动化里 ask()）
+# 这局结算了（ADR 050 第 6 条）：结算、拿到这局的结果时报一件（以前发“这局总结”的时刻）。自定义、训练、观战、重开局不报；
+# 60 秒还拿不到结果、详情里找不到自己也不报。只放事实：自带的“这局总结”放卡片（卡片上那句预置的话照 lastCheer 的规矩挑），评价归她
+# （自动化里 ask()）
 [[events]]
 type = "lol.game_end"
 label = "这局结算了"
@@ -452,8 +411,8 @@ data.todayLossStreak = "算上这局，今天现在几连败（不是连败是 0
 data.gameId = "这局的编号（卡片的页面用它取这局总结的数据：lol.card 的 kind = summary）"
 data.lastCheer = "上一局按同一条规矩挑的那句预置的话：{tier（档：penta / carry / win / lost_top / loss……）, index（第几句，从 0 数）}；这局之前没有时 null。规矩：档按这局的事实从上往下第一条对得上的（五杀；赢了、伤害全队第一、KDA 5 以上；赢了；输了、伤害全队第一；输了），第几句 = gameId 对这一档的句数取模，和 lastCheer 同一档同一句时换下一句"
 
-# 进房间或排队（ADR 068 第 8a 期）：从别的阶段进来时（打完一局回来、刚连上客户端）读一次自己今天的战绩，读到了报一件，和发“今天的状态”
-# 同一时刻（这条推送关着也报；今天还没打过也报，games = 0）。卡片的数据用 lol.card（kind = today）取
+# 进房间或排队（ADR 068 第 8a 期）：从别的阶段进来时（打完一局回来、刚连上客户端）读一次自己今天的战绩，读到了报一件（以前发“今天的
+# 状态”的时刻；今天还没打过也报，games = 0）。自带的“今日胜负”放卡片，卡片的数据用 lol.card（kind = today）取
 [[events]]
 type = "lol.lobby"
 label = "进房间了"
@@ -465,9 +424,10 @@ data.losses = "今天输了几局"
 data.streak = "现在几连胜（正）/ 几连败（负）"
 data.capped = "客户端给的最近几局全是今天的（今天可能还有更早的，games 是少算的）"
 
-# 选英雄（ADR 068 第 8a 期）：本机客户端的选人接口给的事实（推送关着也报）——这一次选英雄第一次有人选了英雄（started）、之后事实
-# 变了（changed：重随、换英雄、别人选了、备选席变了）、选英雄结束了（ended）。同一次选英雄一个 key。网上的数据（胜率、评级、强度）
-# 只在卡片要的时候取（推送开着，或者卡片的页面用 lol.card 取过），取过了才带上，没取过是 null
+# 选英雄（ADR 068 第 8a 期）：本机客户端的选人接口给的事实——这一次选英雄第一次有人选了英雄（started）、之后事实变了（changed：
+# 重随、换英雄、别人选了、备选席变了）、选英雄结束了（ended）。同一次选英雄一个 key。网上的数据（胜率、评级、强度）在“用网上的统计”
+# 开着时每一轮算卡片时取（8b-2 起；以前是推送开着时），算出来了才带上，没有时 null。自带的“选英雄时强度和出装”放卡片，卡片的数据用
+# lol.card（kind = champ_select）取
 [[events]]
 type = "lol.champ_select"
 label = "选英雄"
@@ -476,13 +436,16 @@ data.key = "这一次选英雄的 key（champ-select:<对局编号>）"
 data.state = "started（开始）/ changed（变了）/ ended（结束了）"
 data.mode = "mayhem（海克斯大乱斗）/ rift（别的模式）"
 data.queueId = "队列（客户端的 queueId）"
-data.team = "我方选了英雄的人：championId、champion（英雄短名）、position（选人接口给的分路，小写；没有时空）、me，和卡片上的数（没取过时 null）：winRate（胜率，0–1）、grade（海斗的评级 S–D）、lane（峡谷的分路名）、tier（峡谷的强度 T0–T5）"
+data.team = "我方选了英雄的人：championId、champion（英雄短名）、position（选人接口给的分路，小写；没有时空）、me，和卡片上的数（没算出来时 null）：winRate（胜率，0–1）、grade（海斗的评级 S–D）、lane（峡谷的分路名）、tier（峡谷的强度 T0–T5）"
 data.bench = "备选席的英雄 id（大乱斗、海斗）"
 data.intoGame = "结束时：是不是进了游戏（false = 被秒退、回到房间）；别的时候不给"
+data.hasCard = "有没有卡片数据（“用网上的统计”关着、一项数据都没有时 false：没有卡片可放）；从没有到有也报一件 changed"
+data.seq = "这一次选英雄的第几件（从 1 数）：自带的自动化放进卡片数据，卡片原地更新时页面才知道要重取"
 
-# 海克斯三选一（ADR 068 第 8a 期）：和“海克斯三选一”推送同一时刻——认出了一次三选一（offered）、变了（changed：同一次刷新了、
-# 认出的变了，key 不变）、选好了（done）；本地文字识别模型没装、问要不要下载（ocr_missing，这次启动一次）；用不了（ocr_failed，
-# 每局一次）。截屏识别成本高：8a 时只在这条推送开着时报（关着时不截屏识别），8b 换成设置 watch_augments
+# 海克斯三选一（ADR 068 第 8a 期）：认出了一次三选一（offered）、变了（changed：同一次刷新了、认出的变了，key 不变）、选好了（done）；
+# 本地文字识别模型没装、问要不要下载（ocr_missing，这次启动一次）；用不了（ocr_failed，每局一次）。截屏识别成本高：只在插件设置
+# watchAugments 开着（默认开，8b-2 起；以前是这条推送开着）、“用网上的统计”开着时截屏识别。自带的“海斗三选一”放卡片（卡片的数据
+# 照这些字段原样拼）、说“选第几个”
 [[events]]
 type = "lol.augment_offer"
 label = "海克斯三选一"
@@ -491,11 +454,16 @@ data.key = "这一次三选一的 key（同一次刷新、选好都一样）；o
 data.gameId = "这局的编号"
 data.state = "offered / changed / done / ocr_missing / ocr_failed"
 data.championId = "我的英雄 id"
+data.champion = "我的英雄（短名字，如“艾瑞莉娅”）"
 data.count = "几张（3 或 4）"
 data.slots = "从左到右每张：{id, name, rarity, icon, grade, verdict（best 首选 / ok 可选 / reroll 可刷新 / noData 没数据）, few（样本偏少）}，没认出的是 {unread: true}"
 data.best = "首选是第几张（从 0 数；没有时是空的）"
 data.weak = "是不是都不好（可以刷新）"
+data.source = "评分数据的来源（aramhex：aramhex-data）"
 data.patch = "数据的版本"
+data.previousBest = "changed：上一张的首选是第几张（从 0 数；没有时是空的）"
+data.previousWeak = "changed：上一张是不是都不好"
+data.seq = "offered / changed：这局第几件（从 1 数，换一局从头数）：自带的自动化照它在几种说法里轮着挑"
 data.model = "ocr_missing：推荐下载的本地模型"
 data.sizeMb = "ocr_missing：约多少 MB"
 data.reason = "ocr_failed：no_model（没装、玩家说了不用下载）/ download_failed（没下成）/ fullscreen（游戏是独占全屏）/ failed（识别出错）"

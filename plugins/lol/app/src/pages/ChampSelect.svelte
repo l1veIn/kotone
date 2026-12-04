@@ -39,11 +39,12 @@
   // 要窄的时候也看得清（悬浮窗的小窗约 360 px）：一人一行，列固定宽；备选宽的时候两个一行，窄的时候一个一行。
   // 只学 AramHex 标什么，视觉是“记分纸”（docs/design/lol-app.md），不抄代码。
   import { onMount } from "svelte";
+  import CardFallback from "../components/CardFallback.svelte";
   import ChampIcon from "../components/ChampIcon.svelte";
   import SourceTag from "../components/SourceTag.svelte";
   import Draft from "./champ-select/Draft.svelte";
   import Mine from "./champ-select/Mine.svelte";
-  import type { DisplayMode, Session, ToolResult } from "../host";
+  import { viaCard, type DisplayMode, type Session, type ToolResult } from "../host";
   import { m } from "../i18n.svelte";
 
   let {
@@ -58,6 +59,8 @@
 
   let panel = $state<ChampSelectData | null>(null);
   let loaded = $state(false);
+  /** 自带的自动化放的卡片取不到数据时：卡片上那一行字（[`viaCard`]）。 */
+  let fallback = $state("");
   const full = $derived(display !== "inline");
   /** 认得的来源；不认得的（旧数据）按腾讯 101 显示。 */
   const SOURCES: SourceId[] = ["client", "qq101", "opgg", "aramhex"];
@@ -69,10 +72,22 @@
     if (result && isChampSelect(result.structuredContent)) panel = result.structuredContent;
   }
 
+  // 自带的自动化“选英雄时强度和出装”放的卡片只带 {kind, key}（第 4 步 8b-2）：用 lol.card 取这一次选英雄的数据。重随、换英雄时
+  // 自动化原地更新卡片（数据里的 rev 是第几件，每次都不一样），宿主再推一次，跟着重取；另外没结束时每 2 秒再取一次兜底（网上的
+  // 数据晚一点才到时事实没变、没有新的一件），取不到不停，结束了才停，看不见时不取（8b-2 审查后）
   onMount(() => {
-    session.onResult(show);
-    if (initial) void initial.then(show);
+    const shown = viaCard(session, show, {
+      missing: (summary) => {
+        loaded = true;
+        fallback = summary;
+      },
+      everyMs: 2000,
+      over: (result) => isChampSelect(result.structuredContent) && result.structuredContent.ended === true,
+    });
+    session.onResult(shown);
+    if (initial) void initial.then((result) => (result ? shown(result) : show(null)));
     else loaded = true;
+    return () => shown.stop();
   });
 
   const rate = (value: number | null | undefined) =>
@@ -137,6 +152,8 @@
       {#if panel.mine}<Mine mine={panel.mine} control={panel.control === true} ended={panel.ended === true} {session} />{/if}
       <Draft comp={panel.comp} onLink={session.openLink} />
     </div>
+  {:else if fallback}
+    <CardFallback text={fallback} inline={!full} />
   {:else if loaded}
     {#if full}
       <div class="empty-state" data-testid="lol-app-status"><p>{m.plugin_lol_champ_select_empty()}</p></div>

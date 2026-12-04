@@ -1,12 +1,12 @@
-//! 推送卡片上那句预置的话（ADR 050 第 5 条：“预置为主，她补长的”）。插件按固定规则从预置的句子里挑一句短的放在
+//! 卡片上那句预置的话（ADR 050 第 5 条：“预置为主，她补长的”）。插件按固定规则从预置的句子里挑一句短的放在
 //! 卡片上（ADR 043 D2 的“固定规则 + 固定说法”，插件分内的事）；打得特别好或特别差时她再说几句，那是自动化里的
 //! `ask()`（`lol.game_end`，插件带的自动化 `automations/game-end-cheer.luau`）。
 //!
 //! - **句子在 messages 里**（中英文各一套，跟角色无关）：每档一条 `plugin_lol_cheer_<档>`，几句用 `|` 隔开。页面按
-//!   数据里的 `cheer: {tier, index}` 用界面的语言取；给她的那句说明用中文那套（`summary_note`）。两种语言每档句数一样。
+//!   数据里的 `cheer: {tier, index}` 用界面的语言取；自带的自动化“这局总结”里抄了一份中文那套（写进给她的那句；外壳的回放测试对照两边一样）。两种语言每档句数一样。
 //! - **这局总结**按这局的事实分档（[`game_tier`]）：五杀 → 赢了、伤害全队第一、KDA ≥ [`CARRY_KDA`] → 赢了 →
 //!   输了但伤害全队第一 → 输了。按对局 id 取模挑；同一档连着两局时不挑上一局那句（[`pick_game`]，上一局挑的记在
-//!   插件状态里，不落盘）。
+//!   插件状态里，不落盘；`lol.game_end` 的 `lastCheer` 带着它，自动化照同一条规矩挑得出同一句）。
 //! - **今天的状态**按今天的连胜 / 连败和胜负分档（[`today_tier`]），按日期和局数挑（[`pick_today`]）：没打新的一局时
 //!   挑出来的一样，卡片内容不变（宿主当成“没变”）。打平、只打了一两局没有这句。
 //! - 只说她的口气，不评判队友、不嘲讽、不劝玩家休息、不说教；输了只安慰（ADR 050 第 5 条）。
@@ -392,5 +392,63 @@ mod tests {
         assert_eq!(MyGame::of(&old, "me").unwrap().penta, None);
         assert!(MyGame::of(&page, "someone").is_none());
         assert!(MyGame::of(&page, "").is_none());
+    }
+
+    /// 自带的自动化里那张表（`local LINES = { 档 = { "第一句", … }, … }`）：档 → 几句。
+    fn luau_lines(source: &str) -> std::collections::BTreeMap<String, Vec<String>> {
+        let start = source.find("local LINES = {").expect("有 LINES 表");
+        let body = &source[start..];
+        let end = body
+            .find(
+                "
+}",
+            )
+            .expect("表的结尾");
+        body[..end]
+            .lines()
+            .skip(1)
+            .filter_map(|line| {
+                let (name, rest) = line.trim().split_once(" = {")?;
+                let lines = rest
+                    .split('"')
+                    .skip(1)
+                    .step_by(2)
+                    .map(str::to_string)
+                    .collect();
+                Some((name.to_string(), lines))
+            })
+            .collect()
+    }
+
+    /// 第 4 步 8b-2 审查后：自带的“这局总结”（卡片上那句）和“打完一局夸一句”（照同一条规矩自己挑一遍，不等卡片先放出来）两条
+    /// 自动化里的表，和 messages/zh-CN.json 的 `plugin_lol_cheer_*` 逐档一模一样（插件给页面的那句、两条自动化挑的是同一句）。
+    #[test]
+    fn the_automations_lines_match_the_messages() {
+        let zh = catalog(include_str!("../../../messages/zh-CN.json"));
+        let game_tiers = [
+            Tier::Penta,
+            Tier::Carry,
+            Tier::Win,
+            Tier::LostTop,
+            Tier::Loss,
+        ];
+        for (name, source) in [
+            ("summary", include_str!("../../../automations/summary.luau")),
+            (
+                "game-end-cheer",
+                include_str!("../../../automations/game-end-cheer.luau"),
+            ),
+        ] {
+            let table = luau_lines(source);
+            assert_eq!(table.len(), game_tiers.len(), "{name}：{table:?}");
+            for tier in game_tiers {
+                assert_eq!(
+                    table.get(tier.id()),
+                    Some(&lines_in(&zh, tier)),
+                    "{name} 的 {} 档",
+                    tier.id()
+                );
+            }
+        }
     }
 }

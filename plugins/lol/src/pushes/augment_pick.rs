@@ -1,5 +1,7 @@
 //! 海克斯三选一 / 四选一（ADR 043 D7，2026-11-26 晚修订：推一张卡片，识别范围收窄；2026-11-27 修订：认四选一，语音说
-//! “选第几个”）：清单 `[[pushes]]` 的 `augment-pick`。
+//! “选第几个”）。第 4 步 8b-2 起不是推送了（ADR 068“推送怎么拆”）：插件报 `lol.augment_offer`（offered / changed / done /
+//! ocr_missing / ocr_failed，[`offer_data`]），卡片、说的话、用不了时那一行在自带的自动化“海斗三选一”里；看不看画面照插件设置
+//! `watchAugments`（[`super::watch_augments`]，默认开）。
 //!
 //! - **看画面**：海斗对局里只截卡片**名字所在的那一横条**（[`NAME_STRIP`]，照 AramHex 的标题位置，见下）识别文字
 //!   （宿主的 `screen_text`，**固定用本地文字识别**，和全局的识别设置无关），认出海克斯的名字（aramhex-data 的海克斯名），
@@ -7,18 +9,18 @@
 //!   没认出的那几格在该在的地方同一行有字，才算出现了三选一 / 四选一；别的（左下角聊天框里队友打的海克斯名、卡片说明里
 //!   提到的名字）一律不算。按这局自己英雄的 英雄 × 海克斯 胜率、照 AramHex 的规则（[`rules::evaluate`]）给每张一个判断。
 //!   卡片在屏幕上时每秒看一次（本地识别一次 0.1–0.3 秒），不在时每 2 秒。
-//! - **一张卡片 + 语音**（玩家：“不需要单独给海克斯做一个UI，就直接推卡片就行啊，就像战绩一样推送，卡片上写清楚三个海克斯
-//!   推荐程度就行”）：卡片（页面 `ui://kotone/lol/augment-pick`）从左到右三格或四格（和游戏里一样）：图标、名字、评级、
-//!   首选 / 可选 / 可刷新 / 没数据（认不出的那张写“没认出”），来源标签 aramhex-data。一次三选一一个 key：刷新了哪张卡片
-//!   就原地换哪一格（同一个 key 再推，宿主原地更新；三张、四张之间变了也是同一次里变了）；她在卡片刚出现时说一次
-//!   （玩家 2026-11-27：“语音也需要改成，选第一个、选第二个、选第三个、选第四个”——三张时也按第几个说，几个说法轮着用），
-//!   刷新后最好的那张变了才再说（说法跟着结论走：结论没变，说法就没变，宿主不再说）。都不好时说“都一般，可以刷新”。
-//!   同样的画面连着看到两次才推（刷新的动画里只认出一部分时不推，免得说错）。卡片没了 [`CARD_GONE`]：卡片标上“选好了”，
-//!   `push_done`（聊天里的记录留着）；之后再出三选一是新的一次（新的 key）。
-//! - **本地识别用不了时**：一个本地模型都没装、玩家也没说过“不用”——推一张卡片问要不要下载（页面
-//!   `ui://kotone/lol/augment-ocr`，下载 / 不用；海斗选英雄时就问，进了游戏点不了）；下载走本体的模型下载，不改全局的
-//!   文字识别选择。用不了（没有模型又说了不用、下载失败、游戏是独占全屏、识别出错）时推一行说清楚原因，**每局最多一次**；
-//!   游戏不在前台不算用不了（不截，等它回到前台）。
+//! - **卡片的事实 + 说的话**（玩家：“不需要单独给海克斯做一个UI，就直接推卡片就行啊，就像战绩一样推送，卡片上写清楚三个海克斯
+//!   推荐程度就行”）：事件里带卡片的数据（[`View::card`]：从左到右三格或四格（和游戏里一样）：图标、名字、评级、首选 / 可选 /
+//!   可刷新 / 没数据（认不出的那张写“没认出”），来源标签 aramhex-data），自带的自动化原样放进卡片（页面
+//!   `ui://lol/cards/augment-pick`，界面对到 `ui://kotone/lol/augment-pick`）。一次三选一一个 key：刷新了哪张卡片就原地换哪一格
+//!   （changed，同一个 key；三张、四张之间变了也是同一次里变了），changed 带上一张的首选、是不是都不好（`previousBest` /
+//!   `previousWeak`：自动化照它只在结论变了时再说）。说法（玩家 2026-11-27：“语音也需要改成，选第一个、选第二个、选第三个、
+//!   选第四个”）在自动化里，照 `seq`（这局第几件）轮着用。同样的画面连着看到两次才报（刷新的动画里只认出一部分时不报，免得
+//!   说错）。卡片没了 [`CARD_GONE`]：报 done（带最后那张，标上“选好了”）；之后再出三选一是新的一次（新的 key）。
+//! - **本地识别用不了时**：一个本地模型都没装、玩家也没说过“不用”——报 ocr_missing（自带的自动化放一张问要不要下载的卡片，页面
+//!   `ui://lol/cards/augment-ocr`，下载 / 不用；海斗选英雄时就报，进了游戏点不了；卡片上的按钮调 `lol.augment_ocr`）；下载走本体的
+//!   模型下载，不改全局的文字识别选择。用不了（没有模型又说了不用、下载失败、游戏是独占全屏、识别出错）时报 ocr_failed（带原因），
+//!   **每局最多一次**；游戏不在前台不算用不了（不截，等它回到前台）。
 //!
 //! **识别的位置和怎么认几张**照 [AramHex](https://github.com/czgreat/aramhex)（MIT，Copyright (c) 2026 czgreat；读的是
 //! `main` 分支 `ffb784a`，2026-11-26），许可证全文在 `licenses/aramhex-MIT.txt`：
@@ -42,14 +44,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kotone_core::log;
-use kotone_plugin_api::{
-    Host, LocalOcr, Push, PushCard, PushCell, PushLine, PushOutcome, PushTone, ScreenText,
-    ToolResult,
-};
+use kotone_plugin_api::{Host, LocalOcr, ScreenText, ToolResult};
 use serde_json::{json, Map, Value};
 
 use super::rules::{self, CardVerdict, Verdict};
-use super::{now_ms, PushState, PAGE_AUGMENT_OCR, PAGE_AUGMENT_PICK, PUSH_AUGMENT_PICK};
+use super::{now_ms, watch_augments, PushState, PAGE_AUGMENT_OCR};
 use crate::client::GameData;
 use crate::stats::aramhex;
 use crate::LolPlugin;
@@ -74,9 +73,6 @@ const FIT: f64 = 0.2;
 const NEAR: f64 = 0.25;
 /// 横向中点差不到这么多（画面宽度的比例）算同一张卡片上的（AramHex 是 0.08 个窗口高度，16:9 约 0.045）。
 const SAME_CARD: f64 = 0.04;
-/// 卡片的名字（三选一 / 四选一）。
-pub(crate) const PICK_CARD_TITLE: &str = "海克斯三选一";
-pub(crate) const PICK_CARD_TITLE_FOUR: &str = "海克斯四选一";
 /// 卡片在屏幕上时多久看一次（本地识别一次约 0.1–0.3 秒）。
 pub(crate) const CARD_POLL: Duration = Duration::from_secs(1);
 /// 没有卡片时多久看一次（卡片出来以后最多晚这么久认出来）；不在海斗对局里时也这么久看一眼。
@@ -89,12 +85,6 @@ const LIVE_STALE: Duration = Duration::from_secs(8);
 const FULLSCREEN_FRAMES: u32 = 3;
 /// 插件设置里记“不用下载”的那一项（`plugins.lol.settings.augmentOcrDeclined`）。
 pub(crate) const SETTING_DECLINED: &str = "augmentOcrDeclined";
-/// 问要不要下载的卡片：一个固定的 key（问过一次，内容没变时宿主什么都不做）。
-const OCR_CARD_KEY: &str = "augment-ocr";
-/// 那张卡片的名字。
-pub(crate) const OCR_CARD_TITLE: &str = "文字识别模型";
-/// 第几个（她说的话里的位置，从左数；三选一、四选一一样说）。
-const ORDINALS: [&str; 4] = ["第一个", "第二个", "第三个", "第四个"];
 
 // ---------- 认卡片 ----------
 
@@ -345,24 +335,6 @@ impl View {
             })
             .collect()
     }
-
-    /// 她说的那句（几个说法，宿主轮着用）：首选是从左数第几个（三张、四张都这样说）；都不好时说可以刷新。一张有数据的
-    /// 都没有时不说。说法只跟结论走（首选在第几个、是不是都不好），不提一共几张：刷新以后结论没变，说法就一样，宿主不再说
-    /// （三张、四张之间认变了也一样）。
-    pub fn voice(&self) -> Vec<String> {
-        let Some(best) = self.best else {
-            return Vec::new();
-        };
-        let nth = ORDINALS[best.min(ORDINALS.len() - 1)];
-        if self.weak {
-            vec![
-                "都一般，可以刷新".to_string(),
-                format!("这几张都不太好，刷新吧，不然选{nth}"),
-            ]
-        } else {
-            vec![format!("选{nth}"), format!("{nth}最好"), format!("拿{nth}")]
-        }
-    }
 }
 
 /// 画面上认出来的三选一 / 四选一（[`offer_of`] 的规矩）。
@@ -388,7 +360,7 @@ pub enum Frame {
 pub enum Step {
     /// 推（新的一次三选一，或者同一次里变了）。
     Push { key: String, view: View },
-    /// 这一次三选一结束了（卡片没了、这局结束了）：卡片标上“选好了”（最后推出去的样子），`push_done`。
+    /// 这一次三选一结束了（卡片没了、这局结束了）：报 done（最后报出去的样子，标上“选好了”）。
     Done { key: String, last: View },
 }
 
@@ -507,7 +479,7 @@ pub fn trouble(error: &str) -> Trouble {
     }
 }
 
-/// 用不了时那一行的第二格（第一格是“海克斯评分用不了”）。
+/// 用不了的原因（`lol.augment_offer` ocr_failed 的 `reason`，[`reason_code`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
     /// 没装本地模型，玩家说了不用下载。
@@ -518,33 +490,6 @@ pub enum Reason {
     Fullscreen,
     /// 识别出错。
     Failed,
-}
-
-impl Reason {
-    fn text(self) -> &'static str {
-        match self {
-            Reason::NoModel => "没有本地文字识别模型",
-            Reason::DownloadFailed => "识别模型没下成",
-            Reason::Fullscreen => "游戏要改成无边框",
-            Reason::Failed => "文字识别出错",
-        }
-    }
-
-    /// 那一行：两格，第一格“不好”的颜色。
-    pub fn line(self) -> PushLine {
-        PushLine {
-            cells: vec![
-                PushCell {
-                    text: "海克斯评分用不了".into(),
-                    tone: Some(PushTone::Bad),
-                },
-                PushCell {
-                    text: self.text().into(),
-                    tone: None,
-                },
-            ],
-        }
-    }
 }
 
 /// 问要不要下载的那张卡片走到哪了。
@@ -576,19 +521,32 @@ pub(crate) struct PickState {
     tracker: Tracker,
     /// 本地识别确认过能用（识别时发现模型没了就清掉，重新看）。
     ready: bool,
-    /// 这次启动推过“要不要下载”的卡片了（卡片在聊天里，不再推）。
+    /// 这次启动报过 ocr_missing 了（问要不要下载的卡片在聊天里，不再报）。
     asked: bool,
     download: Download,
-    /// 推过“用不了”那一行的对局。
+    /// 报过 ocr_failed 的对局。
     reason_for: Option<i64>,
     /// 连着截到纯色画面几次了。
     black: u32,
     /// 识别出错已经记过日志（这次启动）。
     logged: bool,
-    /// 最后推出去的那张三选一卡片（key、数据、说法）：结束时标上“选好了”再推一次（说法不变，她不会再说）。
-    last_card: Option<(String, Value, Vec<String>)>,
-    /// 最后推出去的那张卡片是哪一局的（`lol.augment_offer` 的 `gameId`）。
+    /// 最后报出去的那张三选一卡片（key、数据）：结束时标上“选好了”报 done。
+    last_card: Option<(String, Value)>,
+    /// 最后报出去的那张卡片是哪一局的（`lol.augment_offer` 的 `gameId`）。
     last_game: i64,
+    /// 这局报到第几件 offered / changed 了（对局 id，件数）：事件的 `seq`，自带的自动化照它轮换说法（8b-1 审查的做法）。
+    seq: (i64, u64),
+}
+
+impl PickState {
+    /// 这局下一件 offered / changed 的 `seq`（从 1 数，换一局从头数）。
+    fn next_seq(&mut self, game: i64) -> u64 {
+        if self.seq.0 != game {
+            self.seq = (game, 0);
+        }
+        self.seq.1 += 1;
+        self.seq.1
+    }
 }
 
 /// 问要不要下载的那张卡片的数据（页面 `ui://kotone/lol/augment-ocr`）：`state` = ask / downloading / ready / failed /
@@ -609,73 +567,33 @@ fn declined(host: &dyn Host) -> bool {
     host.settings()[SETTING_DECLINED].as_bool() == Some(true)
 }
 
-fn pushed(what: &str, result: Result<PushOutcome, String>) -> bool {
-    match result {
-        Ok(PushOutcome::Posted | PushOutcome::Updated | PushOutcome::Unchanged) => true,
-        Ok(PushOutcome::Off) => false,
-        Err(e) => {
-            log::log(&format!("lol: 推送「{what}」发不出去：{e}"));
-            false
-        }
-    }
-}
-
-/// 三选一的卡片（同一个 key 再推就是原地更新）：四格时卡片叫“海克斯四选一”。
-pub(crate) fn pick_push(key: String, card: Value, voice: Vec<String>) -> Push {
-    let title = if card["count"] == 4 {
-        PICK_CARD_TITLE_FOUR
-    } else {
-        PICK_CARD_TITLE
-    };
-    Push {
-        trigger: PUSH_AUGMENT_PICK.into(),
-        key,
-        card: Some(PushCard {
-            title: title.into(),
-            uri: PAGE_AUGMENT_PICK.into(),
-            params: Value::Null,
-            data: card,
-        }),
-        voice,
-        ..Push::default()
-    }
-}
-
-/// 问要不要下载的那张卡片（同一个 key 再推就是更新）。
-pub(crate) fn ocr_push(card: Value) -> Push {
-    Push {
-        trigger: PUSH_AUGMENT_PICK.into(),
-        key: OCR_CARD_KEY.into(),
-        card: Some(PushCard {
-            title: OCR_CARD_TITLE.into(),
-            uri: PAGE_AUGMENT_OCR.into(),
-            params: Value::Null,
-            data: card,
-        }),
-        ..Push::default()
-    }
-}
-
-/// 用不了时那一行（这局一条）。
-pub(crate) fn reason_push(game: i64, reason: Reason) -> Push {
-    Push {
-        trigger: PUSH_AUGMENT_PICK.into(),
-        key: format!("augment-off:{game}"),
-        line: Some(reason.line()),
-        ..Push::default()
-    }
-}
-
 /// `lol.augment_offer` 的数据（ADR 068 第 8a 期）：三选一的那几个状态（offered / changed / done）带这一次的 key 和卡片上的
-/// 事实（我的英雄、几张、每张的判断、首选第几张、是不是都不好、数据的版本）。
-pub(crate) fn offer_data(key: &str, game: i64, state: &str, card: &Value) -> Map<String, Value> {
+/// 事实（我的英雄、几张、每张的判断、首选第几张、是不是都不好、数据的版本）。第 4 步 8b-2 补上自带的自动化放卡片、说话要的：
+/// 我的英雄的短名 `champion`、来源 `source`（卡片数据照这些原样拼得回来）；changed 带上一张的首选、是不是都不好
+/// （`previous`：`previousBest` / `previousWeak`，结论变了才再说）；offered / changed 带 `seq`（这局第几件，轮换说法）。
+pub(crate) fn offer_data(
+    key: &str,
+    game: i64,
+    state: &str,
+    card: &Value,
+    previous: Option<&Value>,
+    seq: Option<u64>,
+) -> Map<String, Value> {
     let mut data = Map::new();
     data.insert("key".into(), json!(key));
     data.insert("gameId".into(), json!(game));
     data.insert("state".into(), json!(state));
     data.insert("championId".into(), card["champion"]["id"].clone());
-    for field in ["count", "slots", "best", "weak", "patch"] {
+    data.insert("champion".into(), card["champion"]["short"].clone());
+    for field in ["count", "slots", "best", "weak", "source", "patch"] {
         data.insert(field.into(), card[field].clone());
+    }
+    if let Some(previous) = previous {
+        data.insert("previousBest".into(), previous["best"].clone());
+        data.insert("previousWeak".into(), previous["weak"].clone());
+    }
+    if let Some(seq) = seq {
+        data.insert("seq".into(), json!(seq));
     }
     data
 }
@@ -695,13 +613,8 @@ fn offer_event(host: &dyn Host, data: Map<String, Value>) {
     host.game_event("lol", "lol.augment_offer", "lol/augment", data, None);
 }
 
-/// 推 / 更新问要不要下载的那张卡片。
-fn push_ocr_card(host: &dyn Host, card: Value) -> bool {
-    pushed(OCR_CARD_TITLE, host.push(ocr_push(card)))
-}
-
 impl PickState {
-    /// 这局要不要推“用不了”那一行（每局最多一次）：要的话记下。
+    /// 这局要不要报 ocr_failed（每局最多一次）：要的话记下。
     fn reason_due(&mut self, game: i64) -> bool {
         if self.reason_for == Some(game) {
             return false;
@@ -741,19 +654,16 @@ impl LolPlugin {
         }
     }
 
-    /// 这一次三选一结束了：卡片标上“选好了”（同一个 key、说法不变），`push_done`。
+    /// 这一次三选一结束了：报 done（同一个 key，最后那张标上“选好了”）。
     fn finish_pick(&self, host: &dyn Host, key: &str) {
         let (last, game) = {
             let mut p = self.pushes.lock().unwrap();
             (p.pick.last_card.take(), p.pick.last_game)
         };
-        if let Some((last_key, mut card, voice)) = last.filter(|(k, _, _)| k == key) {
+        if let Some((last_key, mut card)) = last.filter(|(k, _)| k == key) {
             card["ended"] = json!(true);
-            let data = offer_data(&last_key, game, "done", &card);
-            pushed(PICK_CARD_TITLE, host.push(pick_push(last_key, card, voice)));
-            offer_event(host, data);
+            offer_event(host, offer_data(&last_key, game, "done", &card, None, None));
         }
-        host.push_done(PUSH_AUGMENT_PICK, key);
     }
 
     /// 三选一的循环（`watch` 里开，一直跑）：海斗对局里卡片在屏幕上时每秒看一次画面，不在时每 2 秒；不在海斗对局里时
@@ -782,8 +692,8 @@ impl LolPlugin {
             }
             p.pick.live.clone()
         };
-        let Some(live) = live.filter(|_| host.push_enabled(PUSH_AUGMENT_PICK)) else {
-            // 不在海斗对局里（或者这条推送关着）：开着的那一行收起，不截图
+        let Some(live) = live.filter(|_| watch_augments(host.as_ref())) else {
+            // 不在海斗对局里（或者“看海克斯三选一”关着）：开着的那一次收起（报 done），不截图
             let step = self.pushes.lock().unwrap().pick.tracker.close();
             if let Some(Step::Done { key, .. }) = step {
                 self.finish_pick(host.as_ref(), &key);
@@ -825,18 +735,32 @@ impl LolPlugin {
                     };
                     let card =
                         view.card(hex, self.loaded_data().as_deref(), champion.clone(), false);
-                    let voice = view.voice();
-                    // 同一次（同一个 key）再推是变了（ADR 068 第 8a 期 `lol.augment_offer` 的 changed）
-                    let changed = {
+                    // 同一次（同一个 key）再报是变了（ADR 068 第 8a 期 `lol.augment_offer` 的 changed），带上一张
+                    let (previous, seq) = {
                         let mut p = self.pushes.lock().unwrap();
-                        let changed = p.pick.last_card.as_ref().is_some_and(|(k, _, _)| *k == key);
-                        p.pick.last_card = Some((key.clone(), card.clone(), voice.clone()));
+                        let previous = p
+                            .pick
+                            .last_card
+                            .take()
+                            .filter(|(k, _)| *k == key)
+                            .map(|(_, card)| card);
+                        p.pick.last_card = Some((key.clone(), card.clone()));
                         p.pick.last_game = live.game_id;
-                        changed
+                        (previous, p.pick.next_seq(live.game_id))
                     };
-                    let state = if changed { "changed" } else { "offered" };
-                    let data = offer_data(&key, live.game_id, state, &card);
-                    pushed(PICK_CARD_TITLE, host.push(pick_push(key, card, voice)));
+                    let state = if previous.is_some() {
+                        "changed"
+                    } else {
+                        "offered"
+                    };
+                    let data = offer_data(
+                        &key,
+                        live.game_id,
+                        state,
+                        &card,
+                        previous.as_ref(),
+                        Some(seq),
+                    );
                     offer_event(host.as_ref(), data);
                 }
                 Step::Done { key, .. } => self.finish_pick(host.as_ref(), &key),
@@ -863,7 +787,7 @@ impl LolPlugin {
         Some((view, hex, json!({"id": hero.id, "short": hero.short()})))
     }
 
-    /// 本地识别能不能用；不能用时照情况问一句要不要下载、或者推一行原因（每局最多一次）。
+    /// 本地识别能不能用；不能用时照情况报 ocr_missing（问一句要不要下载）、或者 ocr_failed（原因，每局最多一次）。
     fn local_ocr_ready(&self, host: &Arc<dyn Host>, game: i64) -> bool {
         if self.pushes.lock().unwrap().pick.ready {
             return true;
@@ -895,7 +819,7 @@ impl LolPlugin {
         }
     }
 
-    /// 截图识别没成：游戏不在前台不算；独占全屏连着几次、识别出错时推一行原因（每局最多一次）。
+    /// 截图识别没成：游戏不在前台不算；独占全屏连着几次、识别出错时报 ocr_failed（每局最多一次）。
     fn screen_failed(&self, host: &dyn Host, game: i64, error: &str) {
         let reason = {
             let mut p = self.pushes.lock().unwrap();
@@ -925,12 +849,11 @@ impl LolPlugin {
         }
     }
 
-    /// 用不了：推一行原因（这局推过就不再推）。
+    /// 用不了：报 ocr_failed（带原因；这局报过就不再报）。
     fn reason_line(&self, host: &dyn Host, game: i64, reason: Reason) {
         if !self.pushes.lock().unwrap().pick.reason_due(game) {
             return;
         }
-        pushed("海克斯三选一", host.push(reason_push(game, reason)));
         let mut data = Map::new();
         data.insert("gameId".into(), json!(game));
         data.insert("state".into(), json!("ocr_failed"));
@@ -938,7 +861,8 @@ impl LolPlugin {
         offer_event(host, data);
     }
 
-    /// 一个本地模型都没装、玩家没说过不用、这次启动还没问过：推一张卡片问要不要下载（海斗选英雄时、进了海斗对局时）。
+    /// 一个本地模型都没装、玩家没说过不用、这次启动还没问过、“看海克斯三选一”开着：报 ocr_missing（自带的自动化放一张卡片问要不要
+    /// 下载；海斗选英雄时、进了海斗对局时）。
     pub(crate) fn ask_for_local_ocr(&self, host: &dyn Host) {
         {
             let p = self.pushes.lock().unwrap();
@@ -946,25 +870,23 @@ impl LolPlugin {
                 return;
             }
         }
-        if !host.push_enabled(PUSH_AUGMENT_PICK) || declined(host) {
+        if !watch_augments(host) || declined(host) {
             return;
         }
         let LocalOcr::Missing { name, bytes, .. } = host.local_ocr() else {
             return;
         };
         let card = ocr_card("ask", &name, bytes, None);
-        if push_ocr_card(host, card.clone()) {
-            self.pushes.lock().unwrap().pick.asked = true;
-            let mut data = Map::new();
-            data.insert("state".into(), json!("ocr_missing"));
-            data.insert("model".into(), card["model"].clone());
-            data.insert("sizeMb".into(), card["sizeMb"].clone());
-            offer_event(host, data);
-        }
+        self.pushes.lock().unwrap().pick.asked = true;
+        let mut data = Map::new();
+        data.insert("state".into(), json!("ocr_missing"));
+        data.insert("model".into(), card["model"].clone());
+        data.insert("sizeMb".into(), card["sizeMb"].clone());
+        offer_event(host, data);
     }
 
-    /// `lol.augment_ocr`（只给页面）：那张卡片上的按钮。`action`：download 下载推荐的本地模型（在后台下，下完更新卡片）、
-    /// decline 不用（记进插件设置，以后不再问）、status 现在怎样。返回卡片的数据。
+    /// `lol.augment_ocr`（只给页面）：问要不要下载的那张卡片上的按钮。`action`：download 下载推荐的本地模型（在后台下；页面接着用
+    /// status 看，8b-2 起插件不再推卡片的更新）、decline 不用（记进插件设置，以后不再问）、status 现在怎样。返回卡片的数据。
     pub(crate) async fn augment_ocr_tool(
         &self,
         host: &Arc<dyn Host>,
@@ -978,7 +900,6 @@ impl LolPlugin {
                 if let Err(e) = host.update_settings(Value::Object(patch)) {
                     log::log(&format!("lol: 记不下“不用下载识别模型”：{e}"));
                 }
-                push_ocr_card(host.as_ref(), json!({"state": "declined"}));
             }
             _ => {}
         }
@@ -1011,12 +932,11 @@ impl LolPlugin {
     }
 }
 
-/// 在后台下推荐的本地模型（已经在下就什么都不做）：卡片先改成“正在下载”，下完改成“下好了”或“没下成”。
+/// 在后台下推荐的本地模型（已经在下就什么都不做）：状态先是“正在下载”，下完是“下好了”或“没下成”（页面用 status 看）。
 fn start_download(pushes: Arc<Mutex<PushState>>, host: Arc<dyn Host>) {
-    let (name, bytes) = match host.local_ocr() {
-        LocalOcr::Missing { name, bytes, .. } => (name, bytes),
-        _ => return,
-    };
+    if !matches!(host.local_ocr(), LocalOcr::Missing { .. }) {
+        return;
+    }
     {
         let mut p = pushes.lock().unwrap();
         if p.pick.download == Download::Running {
@@ -1024,26 +944,20 @@ fn start_download(pushes: Arc<Mutex<PushState>>, host: Arc<dyn Host>) {
         }
         p.pick.download = Download::Running;
     }
-    push_ocr_card(host.as_ref(), ocr_card("downloading", &name, bytes, None));
     let task_host = host.clone();
     host.spawn(Box::pin(async move {
         let result = task_host.download_local_ocr().await;
-        let card = {
-            let mut p = pushes.lock().unwrap();
-            match result {
-                Ok(()) => {
-                    p.pick.download = Download::Done;
-                    p.pick.ready = false;
-                    ocr_card("ready", &name, 0, None)
-                }
-                Err(e) => {
-                    log::log(&format!("lol: 本地文字识别模型没下成：{e}"));
-                    p.pick.download = Download::Failed(e.clone());
-                    ocr_card("failed", &name, bytes, Some(&e))
-                }
+        let mut p = pushes.lock().unwrap();
+        match result {
+            Ok(()) => {
+                p.pick.download = Download::Done;
+                p.pick.ready = false;
             }
-        };
-        push_ocr_card(task_host.as_ref(), card);
+            Err(e) => {
+                log::log(&format!("lol: 本地文字识别模型没下成：{e}"));
+                p.pick.download = Download::Failed(e);
+            }
+        }
     }));
 }
 
@@ -1130,12 +1044,8 @@ pub(crate) mod tests {
         assert_eq!(view.best, Some(2));
         assert!(!view.weak);
         assert_eq!(view.cells(), ["可选", "可刷新", "首选"]);
-        // 玩家 2026-11-27：“选第一个、选第二个、选第三个、选第四个”——三张时也按第几个说，不说左边 / 中间 / 右边
-        assert_eq!(view.voice(), ["选第三个", "第三个最好", "拿第三个"]);
-        for v in view.voice() {
-            assert!(v.chars().count() <= Push::VOICE_MAX, "{v}");
-            assert!(!["左", "中间", "右"].iter().any(|w| v.contains(w)), "{v}");
-        }
+        // 玩家 2026-11-27：“选第一个、选第二个、选第三个、选第四个”——说法在自带的自动化里照 best、weak 拼（8b-2 审查后删了只剩
+        // 测试用的 `View::voice`；外壳 automation/lol_tests.rs 对照自动化说的：按第几个说、不说左边 / 中间 / 右边）
     }
 
     /// 玩家 2026-11-27：“现在的海斗有时候会是四选一”。四个名字同一行、以中线对称等距排开：四格，从左到右；首选在第几个就说
@@ -1152,7 +1062,6 @@ pub(crate) mod tests {
         // 终极九头蛇 +7.8 首选；鼓声暴起 低音轰鸣 +6.6 低不到 2 个点：可选；弹跳蜜蜂、冰川之心比平均低：可刷新
         assert_eq!(view.cells(), ["可刷新", "首选", "可选", "可刷新"]);
         assert_eq!(view.best, Some(1));
-        assert_eq!(view.voice(), ["选第二个", "第二个最好", "拿第二个"]);
         // 首选在最右边：第四个
         let right = view_of(
             &ocr4(["弹跳蜜蜂", "冰川之心", "终极九头蛇", "珠光护手"]),
@@ -1161,7 +1070,6 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(right.best, Some(3));
-        assert_eq!(right.voice()[0], "选第四个");
         // 四张里有一张没认出（新海克斯、名字被挡住）：哪一张都行，那一格写“没认出”，别的位置不乱
         for missing in 0..4 {
             let mut names = ["弹跳蜜蜂", "终极九头蛇", "鼓声暴起 低音轰鸣", "冰川之心"];
@@ -1303,14 +1211,7 @@ pub(crate) mod tests {
             !text.contains("winRate") && !text.contains("delta"),
             "卡片上不放胜率：{text}"
         );
-        assert_eq!(
-            pick_push("k".into(), card, view.voice())
-                .card
-                .unwrap()
-                .title,
-            "海克斯三选一"
-        );
-        // 四选一：四格（一共几格写在 count 里），卡片叫“海克斯四选一”
+        // 四选一：四格（一共几格写在 count 里）
         let four = view_of(
             &ocr4(["弹跳蜜蜂", "终极九头蛇", "？？", "冰川之心"]),
             &d,
@@ -1332,13 +1233,6 @@ pub(crate) mod tests {
             .unwrap()
             .ends_with("Hydra_small.png"));
         assert_eq!(card["best"], 1);
-        assert_eq!(
-            pick_push("k".into(), card, four.voice())
-                .card
-                .unwrap()
-                .title,
-            "海克斯四选一"
-        );
     }
 
     #[test]
@@ -1433,14 +1327,7 @@ pub(crate) mod tests {
         let view = view_of(&lines, &d, 39).unwrap();
         assert_eq!(view.best, Some(1));
         assert!(view.weak);
-        // “都一般，可以刷新”不说位置；“刷新吧，不然选第几个”按第几个说，也不说一共几张（三张、四张一样）
-        assert_eq!(
-            view.voice(),
-            ["都一般，可以刷新", "这几张都不太好，刷新吧，不然选第二个"]
-        );
-        for v in view.voice() {
-            assert!(v.chars().count() <= Push::VOICE_MAX, "{v}");
-        }
+        // “都一般，可以刷新”不说位置；“刷新吧，不然选第几个”按第几个说（自带的自动化照 best、weak 拼，外壳 lol_tests 对照）
         // 四张都不好（四选一的最后一个是首选）：一样的说法
         let four = view_of(
             &ocr4(["冰川之心", "看不清", "糊了的字", "弹跳蜜蜂"]),
@@ -1449,7 +1336,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(four.weak);
-        assert_eq!(four.voice()[1], "这几张都不太好，刷新吧，不然选第四个");
+        assert_eq!(four.best, Some(3));
         // 一张有数据的都没有：不说
         let none = View {
             slots: vec![Some(Verdict::NoData), Some(Verdict::NoData), None],
@@ -1457,13 +1344,14 @@ pub(crate) mod tests {
             best: None,
             weak: false,
         };
-        assert!(none.voice().is_empty());
+        assert!(none.best.is_none(), "没有首选：自带的自动化不说");
         assert_eq!(none.cells()[0], "没数据");
     }
 
-    /// 宿主的规矩（`agent/cards.rs`）：同一个 key 再推一次，说法变了才开口。
-    fn says(previous: Option<&[String]>, next: &[String]) -> bool {
-        !next.is_empty() && previous.is_none_or(|p| p != next)
+    /// 以前宿主的规矩（`agent/cards.rs`：同一个 key 再推一次，说法变了才开口），8b-2 起是自带的自动化的：有首选，首选或都不好
+    /// 和上一张不一样才开口（`(best, weak)`）。
+    fn says(previous: Option<&(Option<usize>, bool)>, next: &(Option<usize>, bool)) -> bool {
+        next.0.is_some() && previous.is_none_or(|p| p != next)
     }
 
     /// ADR 043 D7 的一次三选一，一帧一帧（中间夹着聊天框里的海克斯名，一律不算）：出现 → 卡片 + 语音；刷新了一张、首选没变
@@ -1476,7 +1364,9 @@ pub(crate) mod tests {
         // 第 s 秒（从 -10 秒起都行：前面先看两帧聊天）
         let at = |s: f64| t0 + Duration::from_secs_f64(s + 10.0);
         let mut tracker = Tracker::default();
-        let mut pushes: Vec<(String, Vec<&str>, Vec<String>)> = Vec::new();
+        // （key，每格，（首选，都不好））
+        type Pushed<'a> = (String, Vec<&'a str>, (Option<usize>, bool));
+        let mut pushes: Vec<Pushed> = Vec::new();
         let mut done: Vec<String> = Vec::new();
         let frame_of = |lines: Option<Vec<ScreenText>>| match lines {
             None => Frame::Unknown,
@@ -1491,7 +1381,9 @@ pub(crate) mod tests {
                 let s: f64 = $s;
                 for step in $tracker.frame(frame_of($lines), at(s), (s * 1000.0) as i64, 9100001) {
                     match step {
-                        Step::Push { key, view } => pushes.push((key, view.cells(), view.voice())),
+                        Step::Push { key, view } => {
+                            pushes.push((key, view.cells(), (view.best, view.weak)))
+                        }
                         Step::Done { key, .. } => done.push(key),
                     }
                 }
@@ -1557,7 +1449,7 @@ pub(crate) mod tests {
         run!(&mut tracker, Some(r3.clone()), 9.0);
         assert_eq!(pushes.len(), 4);
         assert_eq!(pushes[3].0, key);
-        assert_eq!(pushes[3].2[0], "选第一个");
+        assert_eq!(pushes[3].2, (Some(0), false), "选第一个");
         assert!(says(Some(&pushes[2].2), &pushes[3].2), "首选变了：说");
         // 认成了四张（三张、四张之间变了）：还是这一次，同一个 key 原地换成四格；首选还是第一个 → 说法一样，不说
         let four = ocr4(["珠光护手", "鼓声暴起", "冰川之心", "弹跳蜜蜂"]);
@@ -1597,31 +1489,42 @@ pub(crate) mod tests {
         }
     }
 
-    /// 清单（ADR 043 D4、D7 的 2026-11-26 晚修订）：三选一是卡片 + 语音（还有“用不了”时的一行），要紧、要“用网上的统计”；
-    /// 不再一直留在悬浮窗里（`until_done` 去掉了：卡片在聊天小窗里）。选英雄只有卡片、要客户端和统计。
+    /// 第 4 步 8b-2：`lol.augment_offer` 报的字段都在清单里登记过；卡片的数据（以前推送的卡片，页面照它画）由事件原样拼得回来
+    /// （自带的自动化照这样放卡片）：我的英雄 `{id, short}`、几张、每张、首选、是不是都不好、来源、版本、结束了没有。
     #[test]
-    fn the_manifest_declares_both_pushes() {
-        use kotone_plugin_api::{PushForm, PushPriority};
-        let pick = crate::manifest().push_spec(PUSH_AUGMENT_PICK).unwrap();
-        assert!(!pick.until_done);
-        assert_eq!(pick.priority, PushPriority::High);
-        assert_eq!(
-            pick.forms,
-            [PushForm::Card, PushForm::Voice, PushForm::Line]
-        );
-        assert_eq!(pick.needs, ["stats"]);
-        assert!(crate::manifest().page(PAGE_AUGMENT_PICK).is_some());
-        let select = crate::manifest()
-            .push_spec(super::super::PUSH_CHAMP_SELECT)
-            .unwrap();
-        assert_eq!(select.forms, [PushForm::Card]);
-        assert!(select.needs.contains(&"client".to_string()));
-        assert!(!select.until_done);
+    fn the_offer_event_carries_the_card_and_is_registered_in_the_manifest() {
+        let d = dataset();
+        let view = view_of(&ocr("鼓声暴起 低音轰鸣", "弹跳蜜蜂", "终极九头蛇"), &d, 39).unwrap();
+        let card = view.card(&d, None, json!({"id": 39, "short": "艾瑞莉娅"}), false);
+        let previous = json!({"best": 0, "weak": true});
+        let data = offer_data("augment:7:2", 7, "changed", &card, Some(&previous), Some(3));
+        let rebuilt = json!({
+            "champion": {"id": data["championId"], "short": data["champion"]},
+            "count": data["count"], "slots": data["slots"], "best": data["best"], "weak": data["weak"],
+            "source": data["source"], "patch": data["patch"], "ended": data["state"] == "done",
+        });
+        assert_eq!(rebuilt, card);
+        assert_eq!(data["previousBest"], 0);
+        assert_eq!(data["previousWeak"], true);
+        assert_eq!(data["seq"], 3);
+        let offered = offer_data("augment:7:2", 7, "offered", &card, None, Some(1));
+        assert!(!offered.contains_key("previousBest") && !offered.contains_key("previousWeak"));
+        let spec = crate::manifest()
+            .events
+            .iter()
+            .find(|e| e.kind == "lol.augment_offer")
+            .expect("lol.augment_offer 登记了");
+        for field in data.keys() {
+            assert!(spec.data.contains_key(field), "data.{field} 没登记");
+        }
+        for field in ["model", "sizeMb", "reason"] {
+            assert!(spec.data.contains_key(field), "data.{field} 没登记");
+        }
     }
 
-    /// 推出去的卡片：清单声明过的样子，宿主的检查过得去；结束时同一个 key、同样的说法、标上 ended。
+    /// 这一次结束了：报 done，同一个 key，最后那张的事实标上“选好了”；不是这一次的 key 不报。
     #[tokio::test]
-    async fn the_pick_card_is_pushed_and_marked_ended() {
+    async fn the_pick_is_marked_ended_with_the_last_card() {
         let plugin = LolPlugin::new();
         let fake = FakeHost::new(LocalOcr::Ready {
             model: "m".into(),
@@ -1630,19 +1533,26 @@ pub(crate) mod tests {
         let d = dataset();
         let view = view_of(&ocr("鼓声暴起 低音轰鸣", "弹跳蜜蜂", "终极九头蛇"), &d, 39).unwrap();
         let card = view.card(&d, None, json!({"id": 39, "short": "艾瑞莉娅"}), false);
-        let push = pick_push("augment:1:2".into(), card.clone(), view.voice());
-        fake.push(push.clone()).unwrap();
-        plugin.pushes.lock().unwrap().pick.last_card =
-            Some(("augment:1:2".into(), card, view.voice()));
+        {
+            let mut p = plugin.pushes.lock().unwrap();
+            p.pick.last_card = Some(("augment:1:2".into(), card.clone()));
+            p.pick.last_game = 1;
+        }
+        plugin.finish_pick(fake.as_ref(), "augment:9:9");
+        assert!(fake.events().is_empty(), "不是这一次");
+        plugin.pushes.lock().unwrap().pick.last_card = Some(("augment:1:2".into(), card.clone()));
         plugin.finish_pick(fake.as_ref(), "augment:1:2");
-        let pushed = fake.pushed();
-        assert_eq!(pushed.len(), 2);
-        assert_eq!(pushed[1].key, pushed[0].key);
-        assert_eq!(pushed[1].voice, pushed[0].voice, "说法不变：她不会再说");
-        assert_eq!(pushed[1].card.as_ref().unwrap().data["ended"], true);
-        assert_eq!(pushed[1].card.as_ref().unwrap().uri, PAGE_AUGMENT_PICK);
-        assert!(pushed[1].line.is_none());
-        assert_eq!(*fake.done.lock().unwrap(), ["augment:1:2"]);
+        let events = fake.events();
+        assert_eq!(events.len(), 1);
+        let done = &events[0].1;
+        assert_eq!(done["state"], "done");
+        assert_eq!(done["key"], "augment:1:2");
+        assert_eq!(done["slots"], card["slots"]);
+        assert_eq!(done["best"], card["best"]);
+        assert!(!done.contains_key("seq"), "done 不说话，不带 seq");
+        // 收起以后再结束一次：什么都不报
+        plugin.finish_pick(fake.as_ref(), "augment:1:2");
+        assert_eq!(fake.events().len(), 1);
     }
 
     #[test]
@@ -1663,30 +1573,29 @@ pub(crate) mod tests {
         );
         assert_eq!(trouble("没有装好的本地文字识别模型"), Trouble::NoModel);
         assert_eq!(trouble("文字识别失败：onnx"), Trouble::Failed);
-        for reason in [
+        // 用不了的原因 → 事件里的 reason（自带的自动化照它写那一行）
+        let codes: Vec<&str> = [
             Reason::NoModel,
             Reason::DownloadFailed,
             Reason::Fullscreen,
             Reason::Failed,
-        ] {
-            let line = reason.line();
-            assert_eq!(line.cells.len(), 2);
-            assert!(line
-                .cells
-                .iter()
-                .all(|c| c.text.chars().count() <= PushCell::MAX_CHARS));
-        }
+        ]
+        .into_iter()
+        .map(reason_code)
+        .collect();
+        assert_eq!(
+            codes,
+            ["no_model", "download_failed", "fullscreen", "failed"]
+        );
     }
 
-    /// 只记推送和插件设置的假宿主（本地识别的状态、下载结果由测试给）。
+    /// 只记报的事和插件设置的假宿主（本地识别的状态、下载结果由测试给；`stats` 是“用网上的统计”开没开）。
     struct FakeHost {
         ocr: Mutex<LocalOcr>,
         settings: Mutex<Value>,
-        pushes: Mutex<Vec<Push>>,
-        done: Mutex<Vec<String>>,
         /// 报的游戏事件（类型，数据）。
         events: Mutex<Vec<(String, Map<String, Value>)>>,
-        enabled: bool,
+        stats: bool,
     }
 
     impl FakeHost {
@@ -1694,14 +1603,18 @@ pub(crate) mod tests {
             Arc::new(Self {
                 ocr: Mutex::new(ocr),
                 settings: Mutex::new(json!({})),
-                pushes: Mutex::new(Vec::new()),
-                done: Mutex::new(Vec::new()),
                 events: Mutex::new(Vec::new()),
-                enabled: true,
+                stats: true,
             })
         }
-        fn pushed(&self) -> Vec<Push> {
-            self.pushes.lock().unwrap().clone()
+        fn events(&self) -> Vec<(String, Map<String, Value>)> {
+            self.events.lock().unwrap().clone()
+        }
+        fn states(&self) -> Vec<String> {
+            self.events()
+                .iter()
+                .map(|(_, d)| d["state"].as_str().unwrap().to_string())
+                .collect()
         }
     }
 
@@ -1720,8 +1633,8 @@ pub(crate) mod tests {
         fn enabled(&self) -> bool {
             true
         }
-        fn source_enabled(&self, _source: &str) -> bool {
-            true
+        fn source_enabled(&self, source: &str) -> bool {
+            source != crate::SOURCE_STATS || self.stats
         }
         fn settings(&self) -> Value {
             self.settings.lock().unwrap().clone()
@@ -1757,17 +1670,6 @@ pub(crate) mod tests {
         ) {
             self.events.lock().unwrap().push((kind.to_string(), data));
         }
-        fn push(&self, push: Push) -> Result<PushOutcome, String> {
-            push.check(crate::manifest())?;
-            self.pushes.lock().unwrap().push(push);
-            Ok(PushOutcome::Posted)
-        }
-        fn push_enabled(&self, _trigger: &str) -> bool {
-            self.enabled
-        }
-        fn push_done(&self, _trigger: &str, key: &str) {
-            self.done.lock().unwrap().push(key.to_string());
-        }
         fn local_ocr(&self) -> LocalOcr {
             self.ocr.lock().unwrap().clone()
         }
@@ -1780,51 +1682,45 @@ pub(crate) mod tests {
         }
     }
 
-    /// 没有本地模型：第一次问一句（卡片，问过不再问）；玩家点“不用”记进插件设置，以后每局推一行原因、每局最多一次；
-    /// 点“下载”卡片先变“正在下载”，下完变“下好了”，之后就能看画面了。
+    /// 没有本地模型：第一次报 ocr_missing（问要不要下载，问过不再问）；玩家点“不用”记进插件设置，以后每局报一件 ocr_failed、
+    /// 每局最多一次。
     #[tokio::test]
     async fn no_local_model_asks_once_then_explains_once_per_game() {
         let plugin = LolPlugin::new();
         let fake = FakeHost::new(missing());
         let host: Arc<dyn Host> = fake.clone();
-        // 第一次：问要不要下载（卡片，约 21 MB）
+        // 第一次：问要不要下载（约 21 MB）
         assert!(!plugin.local_ocr_ready(&host, 1));
         assert!(!plugin.local_ocr_ready(&host, 1));
-        let asked = fake.pushed();
+        let asked = fake.events();
         assert_eq!(asked.len(), 1, "问过不再问");
-        let card = asked[0].card.as_ref().unwrap();
-        assert_eq!(asked[0].key, OCR_CARD_KEY);
-        assert_eq!(card.uri, PAGE_AUGMENT_OCR);
-        assert_eq!(card.data["state"], "ask");
-        assert_eq!(card.data["sizeMb"], 21);
-        // 玩家点了“不用”：记进插件设置，卡片改成“不用了”
+        assert_eq!(asked[0].0, "lol.augment_offer");
+        assert_eq!(asked[0].1["state"], "ocr_missing");
+        assert_eq!(asked[0].1["sizeMb"], 21);
+        assert_eq!(asked[0].1["model"], "PP-OCRv5 mobile 中英日（本地，CPU）");
+        // 玩家点了“不用”：记进插件设置，卡片（页面拿工具的结果画）改成“不用了”
         let result = plugin
             .augment_ocr_tool(&host, &json!({"action": "decline"}))
             .await;
         assert_eq!(fake.settings()[SETTING_DECLINED], true);
         assert_eq!(result.structured_content.unwrap()["state"], "declined");
-        assert_eq!(
-            fake.pushed()[1].card.as_ref().unwrap().data["state"],
-            "declined"
-        );
-        // 以后：每局一行原因（这局一次，下一局再一次）
+        // 以后：每局一件 ocr_failed（这局一次，下一局再一次）
         for game in [1, 1, 2, 2] {
             assert!(!plugin.local_ocr_ready(&host, game));
         }
-        let lines: Vec<Push> = fake.pushed().into_iter().skip(2).collect();
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].key, "augment-off:1");
-        assert_eq!(lines[1].key, "augment-off:2");
-        let cells = &lines[0].line.as_ref().unwrap().cells;
-        assert_eq!(cells[0].text, "海克斯评分用不了");
-        assert_eq!(cells[1].text, "没有本地文字识别模型");
-        assert!(lines[0].card.is_none() && lines[0].voice.is_empty());
+        let failed: Vec<Map<String, Value>> =
+            fake.events().into_iter().skip(1).map(|(_, d)| d).collect();
+        assert_eq!(failed.len(), 2);
+        assert_eq!(failed[0]["state"], "ocr_failed");
+        assert_eq!(failed[0]["reason"], "no_model");
+        assert_eq!(failed[0]["gameId"], 1);
+        assert_eq!(failed[1]["gameId"], 2);
     }
 
-    /// ADR 068 第 8a 期：三选一的事和推送同一时刻——问要不要下载时一件 ocr_missing（问过不再报），用不了时每局一件 ocr_failed
-    /// （带原因），选好了一件 done（带最后那张卡片的事实，同一个 key）。
+    /// ADR 068 第 8a 期：三选一的事——问要不要下载时一件 ocr_missing（问过不再报），用不了时每局一件 ocr_failed（带原因），
+    /// 选好了一件 done（带最后那张卡片的事实，同一个 key）。
     #[tokio::test]
-    async fn augment_events_follow_the_pushes() {
+    async fn augment_events_follow_the_offer() {
         let plugin = LolPlugin::new();
         let fake = FakeHost::new(missing());
         let host: Arc<dyn Host> = fake.clone();
@@ -1834,42 +1730,70 @@ pub(crate) mod tests {
         for game in [1, 1, 2] {
             assert!(!plugin.local_ocr_ready(&host, game));
         }
-        let events = fake.events.lock().unwrap().clone();
-        let states: Vec<&str> = events
-            .iter()
-            .map(|(_, d)| d["state"].as_str().unwrap())
-            .collect();
-        assert_eq!(states, ["ocr_missing", "ocr_failed", "ocr_failed"]);
+        let events = fake.events();
+        assert_eq!(fake.states(), ["ocr_missing", "ocr_failed", "ocr_failed"]);
         assert!(events.iter().all(|(k, _)| k == "lol.augment_offer"));
         assert_eq!(events[0].1["sizeMb"], 21);
         assert_eq!(events[1].1["reason"], "no_model");
         assert_eq!(events[2].1["gameId"], 2);
-        assert_eq!(
-            fake.pushed().len(),
-            1 + 2,
-            "一张问下载的卡片、两行原因：和事件一一对应"
-        );
         // 选好了：带最后那张卡片的事实
         let d = dataset();
         let view = view_of(&ocr("鼓声暴起 低音轰鸣", "弹跳蜜蜂", "终极九头蛇"), &d, 39).unwrap();
         let card = view.card(&d, None, json!({"id": 39, "short": "艾瑞莉娅"}), false);
         {
             let mut p = plugin.pushes.lock().unwrap();
-            p.pick.last_card = Some(("augment:7:2".into(), card.clone(), view.voice()));
+            p.pick.last_card = Some(("augment:7:2".into(), card.clone()));
             p.pick.last_game = 7;
         }
         plugin.finish_pick(host.as_ref(), "augment:7:2");
-        let events = fake.events.lock().unwrap().clone();
+        let events = fake.events();
         let done = &events.last().unwrap().1;
         assert_eq!(done["state"], "done");
         assert_eq!(done["key"], "augment:7:2");
         assert_eq!(done["gameId"], 7);
         assert_eq!(done["championId"], 39);
+        assert_eq!(done["champion"], "艾瑞莉娅");
         assert_eq!(done["slots"], card["slots"]);
         assert_eq!(done["best"], card["best"]);
-        assert_eq!(fake.pushed().last().unwrap().key, "augment:7:2");
     }
 
+    /// 第 4 步 8b-2：“看海克斯三选一”（`watchAugments`）关着、或者“用网上的统计”关着——不问要不要下载、不截屏（没有模型也不报
+    /// 用不了）；没写（默认）、写 true 时照常。
+    #[tokio::test]
+    async fn watch_augments_off_means_no_screen_and_no_question() {
+        for (settings, stats, watching) in [
+            (json!({}), true, true),
+            (json!({"watchAugments": true}), true, true),
+            (json!({"watchAugments": false}), true, false),
+            (json!({}), false, false),
+        ] {
+            let plugin = Arc::new(LolPlugin::new());
+            let fake = Arc::new(FakeHost {
+                ocr: Mutex::new(missing()),
+                settings: Mutex::new(settings.clone()),
+                events: Mutex::new(Vec::new()),
+                stats,
+            });
+            let host: Arc<dyn Host> = fake.clone();
+            assert_eq!(super::super::watch_augments(host.as_ref()), watching);
+            plugin.ask_for_local_ocr(host.as_ref());
+            // 在海斗对局里的一轮
+            plugin.pushes.lock().unwrap().pick.live = Some(LiveMayhem {
+                game_id: 3,
+                alias: "Irelia".into(),
+                at: Instant::now(),
+            });
+            plugin.pick_tick(&host).await;
+            let states = fake.states();
+            if watching {
+                assert_eq!(states, ["ocr_missing"], "{settings} {stats}");
+            } else {
+                assert!(states.is_empty(), "{settings} {stats}：{states:?}");
+            }
+        }
+    }
+
+    /// 下载按钮：工具马上返回（在后台下），状态先“正在下载”，下完“下好了”（页面用 status 看）；不再问、不报原因，能看画面了。
     #[tokio::test]
     async fn the_download_button_downloads_without_asking_again() {
         let plugin = LolPlugin::new();
@@ -1879,22 +1803,26 @@ pub(crate) mod tests {
         let result = plugin
             .augment_ocr_tool(&host, &json!({"action": "download"}))
             .await;
-        // 工具马上返回（在后台下）；卡片先“正在下载”，下完“下好了”
         let state = result.structured_content.unwrap()["state"].clone();
         assert!(state == "downloading" || state == "ready", "{state}");
+        let mut seen = vec![state];
         for _ in 0..50 {
-            if fake.pushed().len() >= 3 {
+            let now = plugin
+                .augment_ocr_tool(&host, &json!({"action": "status"}))
+                .await
+                .structured_content
+                .unwrap()["state"]
+                .clone();
+            if seen.last() != Some(&now) {
+                seen.push(now.clone());
+            }
+            if now == "ready" {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let states: Vec<Value> = fake
-            .pushed()
-            .iter()
-            .map(|p| p.card.as_ref().unwrap().data["state"].clone())
-            .collect();
-        assert_eq!(states, ["ask", "downloading", "ready"]);
+        assert_eq!(seen.last().unwrap(), "ready", "{seen:?}");
         assert!(plugin.local_ocr_ready(&host, 1), "下好了：能看画面了");
-        assert_eq!(fake.pushed().len(), 3, "不再问、不推原因");
+        assert_eq!(fake.states(), ["ocr_missing"], "不再问、不报原因");
     }
 }

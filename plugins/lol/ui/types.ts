@@ -126,6 +126,14 @@ export const PAGE_AUGMENT_PICK = "ui://kotone/lol/augment-pick";
 export const PAGE_ENEMY_BUILD = "ui://kotone/lol/enemy-build";
 /** 自带的自动化“我阵亡时看对面装备”放的卡片的地址（第 4 步 8b-1，ADR 068 `ui://<插件>/cards/…`）：8d 以前由 [`PAGE_ENEMY_BUILD`] 接住。 */
 export const CARD_ENEMY_BUILD = "ui://lol/cards/enemy-build";
+/** 卡片那五条自带的自动化放的卡片的地址（第 4 步 8b-2）：8d 以前由旧页面接住。四张大卡片只带 `{kind, key}`，旧页面用 `lol.card`
+ * 取数据；三选一、问要不要下载的卡片带着整份数据。 */
+export const CARD_OPENING = "ui://lol/cards/opening";
+export const CARD_SUMMARY = "ui://lol/cards/summary";
+export const CARD_TODAY = "ui://lol/cards/today";
+export const CARD_CHAMP_SELECT = "ui://lol/cards/champ-select";
+export const CARD_AUGMENT_PICK = "ui://lol/cards/augment-pick";
+export const CARD_AUGMENT_OCR = "ui://lol/cards/augment-ocr";
 /** 只在推送里出现：进房间或排队时的“今天的状态”（ADR 043 B 轮，和后端 plugins/lol/src/pages.rs 的 PAGE_TODAY 一致）。 */
 export const PAGE_TODAY = "ui://kotone/lol/today";
 

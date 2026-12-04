@@ -3,11 +3,12 @@
   // inline 是聊天卡片“开局战绩”（她调 `lol.scout` 时、自动卡片；是那一刻的快照，不自己更新）。
   // 点一个人看他的战绩；结算后点“看这局详情”打开单局详情。
   import { onMount } from "svelte";
+  import CardFallback from "../components/CardFallback.svelte";
   import Footer from "../components/Footer.svelte";
   import Icon from "../components/Icon.svelte";
   import StateBlock from "../components/StateBlock.svelte";
   import TopBar, { type PageId } from "../components/TopBar.svelte";
-  import { PAGE_SETTINGS, resultStatus, TOOL_SCOUT, type DisplayMode, type Session, type ToolResult } from "../host";
+  import { PAGE_SETTINGS, resultStatus, TOOL_SCOUT, viaCard, type DisplayMode, type Session, type ToolResult } from "../host";
   import { stateView, type ToolState } from "../status";
   import { m } from "../i18n.svelte";
   import { isMatchData, type MatchData, type MatchPlayer } from "../types";
@@ -38,6 +39,8 @@
   let error = $state("");
   let loading = $state(false);
   let loaded = $state(false);
+  /** 自带的自动化放的卡片取不到数据时：卡片上那一行字（[`viaCard`]）。 */
+  let fallback = $state("");
   let now = $state(Date.now());
 
   const full = $derived(display !== "inline");
@@ -71,10 +74,20 @@
     }
   }
 
+  // 自带的自动化“加载时双方战绩”放的卡片只带 {kind, key}（第 4 步 8b-2）：用 lol.card 取这局的数据
   onMount(() => {
-    session.onResult(show);
-    if (initial) void initial.then((result) => (result ? show(result) : load(true)));
+    const shown = viaCard(session, show, {
+      missing: (summary, result, e) => {
+        loaded = true;
+        if (summary) fallback = summary;
+        else if (result) show(result);
+        else error = e instanceof Error ? e.message : String(e);
+      },
+    });
+    session.onResult(shown);
+    if (initial) void initial.then((result) => (result ? shown(result) : load(true)));
     else void load();
+    return () => shown.stop();
   });
 
   // 全屏时自己更新：在对局里每 5 秒，不在对局里每 10 秒（客户端开了、进了下一局都会自己出来）。卡片是快照，不更新。
@@ -154,7 +167,9 @@
       {#if error}
         <p class="banner danger" role="alert"><Icon name="alert" />{m.plugin_lol_match_failed({ error })}<button type="button" class="btn" onclick={() => void load()}>{m.plugin_lol_retry()}</button></p>
       {/if}
-      {#if match}
+      {#if !match && fallback}
+        <CardFallback text={fallback} />
+      {:else if match}
         {#if status}<p class="banner" data-testid="lol-app-status-banner" title={status.text}><Icon name="info" />{stateView(status).text}</p>{/if}
         <MatchFull {match} onPlayer={openPlayer} onGame={(id) => onGame(id, true)} onMine={() => onPlayer("")} />
       {:else if status}
@@ -176,6 +191,8 @@
   <div class="app" data-testid="lol-app-match" data-phase={phase ?? ""}>
     {#if match}
       <MatchCard {match} {canOpen} {floating} onOpen={() => void session.requestDisplayMode("fullscreen")} onLink={session.openLink} />
+    {:else if fallback}
+      <CardFallback text={fallback} inline />
     {:else if error}
       <p class="card-line danger" role="alert">{m.plugin_lol_match_failed({ error })}</p>
     {:else if status}

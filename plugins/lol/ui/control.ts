@@ -54,6 +54,12 @@ export function controlPrefs(settings: Settings | null | undefined): ControlPref
   };
 }
 
+/** 海斗三选一时看不看画面（`plugins.lol.settings.watchAugments`，ADR 068 第 8b-2 期；没写时开）。 */
+export function watchAugments(settings: Settings | null | undefined): boolean {
+  const raw = (settings?.plugins?.lol?.settings ?? {}) as Record<string, unknown>;
+  return raw.watchAugments !== false;
+}
+
 /** 存一部分偏好（对象按字段合并，数组整个替换）。 */
 export async function saveControl(patch: Record<string, unknown>): Promise<void> {
   settingsStore.set(await updateSettings({ plugins: { lol: { settings: patch } } }));

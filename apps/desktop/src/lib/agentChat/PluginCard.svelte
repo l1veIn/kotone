@@ -112,9 +112,14 @@
       <span class="shrink-0">{m.chat_plugin_card_open()}</span>
       <Maximize2 class="size-3 shrink-0" />
     </button>
-    <div data-testid="plugin-card-body">
+    {#if appFailed && summary}
+      <!-- 页面拿不到（8b-2 审查后和走插件桥的一样）：存下的摘要 -->
+      <p class="summary m-0 px-3 py-2 text-[13px] text-foreground/85" data-testid="plugin-card-summary" data-fallback="true">{summary}</p>
+    {/if}
+    <div data-testid="plugin-card-body" hidden={appFailed && !!summary}>
       <PluginView {uri} {params} data={display.structuredContent ?? null} compact onFullscreen={open}
-        onOpen={(next, nextParams) => (onOpen ? onOpen(next) : openPluginPage(next, nextParams ?? {}, null))} />
+        onOpen={(next, nextParams) => (onOpen ? onOpen(next) : openPluginPage(next, nextParams ?? {}, null))}
+        onPhase={(phase) => (appFailed = phase === "failed")} />
     </div>
   </div>
 {:else if found?.view.card}

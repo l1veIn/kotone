@@ -15,7 +15,8 @@
   // 文字识别模型（`ui://kotone/lol/augment-ocr`，ADR 043 D7）：海斗三选一固定用本地文字识别（和全局的识别设置无关）；
   // 一个本地模型都没装时，插件推这张卡片问一句“要下载吗”。下载 / 不用都是只给页面的工具 `lol.augment_ocr`：
   // 下载在后台，走本体的模型下载，不改「设置 → 模型 → 文字识别」里的选择；不用记进插件设置，以后不再问。
-  // 卡片的后续（正在下载、下好了、没下成）插件会原地更新推过来；点按钮时工具也马上回一份。
+  // 点按钮时工具马上回一份；正在下载时这里每 2 秒问一次 status（第 4 步 8b-2 起推送删了，卡片是自带的自动化“海斗三选一”放的，
+  // 插件不再原地更新这张卡片），下好了、没下成就停。
   import { onMount } from "svelte";
   import type { DisplayMode, Session, ToolResult } from "../host";
   import { m } from "../i18n.svelte";
@@ -55,10 +56,28 @@
     }
   }
 
+  /** 卡片里存的是放的那一刻（“要下载吗”“正在下”）：打开时先问一次现在的样子，免得停在旧按钮上（下好了、不用了、没下成；8b-2 审查后）。 */
+  function opened(result: ToolResult) {
+    show(result);
+    if (card?.state === "ask" || card?.state === "downloading") {
+      void session.call(TOOL_AUGMENT_OCR, { action: "status" }).then(show, () => {});
+    }
+  }
+
   onMount(() => {
     session.onResult(show);
-    if (initial) void initial.then((result) => (result ? show(result) : call("status")));
+    if (initial) void initial.then((result) => (result ? opened(result) : call("status")));
     else void call("status");
+  });
+
+  // 正在下载：每 2 秒问一次（下好了、没下成、换了页就停）
+  $effect(() => {
+    if (card?.state !== "downloading") return;
+    const timer = setInterval(() => {
+      if (busy) return;
+      session.call(TOOL_AUGMENT_OCR, { action: "status" }).then(show, () => {});
+    }, 2000);
+    return () => clearInterval(timer);
   });
 
   const size = $derived(String(card?.sizeMb ?? ""));

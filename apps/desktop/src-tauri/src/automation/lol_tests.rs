@@ -19,6 +19,16 @@
 //!   （ADR 068：合并交给说话队列；队列只会用“；”把几句连起来，拼不出以前那句）。这些样例在 [`MERGED`] 的规矩下单独查（以前那一行
 //!   里的每个人、每件装备正好在新的一行里出现一次），说话队列真的把同一帧的几句并成一句另有一条查。
 //! - [`KNOWN`] 里的样例、[`DIFFERENT`] 里不按样例说的几处。
+//!
+//! 第 4 步 8b-2（英雄联盟第 2 小期的后一半）：剩下的五条卡片推送（开局战绩、这局总结、今天的状态、选英雄、海克斯三选一）也删了，
+//! 成了插件报的事件（8a）和它自带的五条自动化（[`FIVE`]）。事件是 8b-2 冻结的那一份（`068-events-8b2.json`，同一批输入、同样的
+//! 样例名），对照的还是 8a 冻结的推送：卡片的 key、给不给她、她说的话（以前的说法之一，以前宿主说过的才说）、一行字照以前的一字不差；
+//! 卡片的一行字以前没有或者比 40 个字长的，期望值是这里手写的（[`card_summaries`]），和以前那句的不同写在 [`CARD_DIFFERENT`]。
+//! 四张大卡片只带 `{kind, key}`（页面用 `lol.card` 取数据，数据和以前一样由插件的测试查），三选一的卡片数据照以前的。
+//!
+//! 8b-2 审查后：四张大卡片的数据还带卡片的一行字（`summary`：页面取不到时显示它）、选英雄和今日胜负带 `rev`（每次原地更新数据都
+//! 不一样，宿主才再推给页面）；选英雄没有卡片数据（`hasCard` false）时不放卡片、不告诉她；“打完一局夸一句”照同一张表自己挑卡片上
+//! 那句，不等这局总结先跑（[`game_end_cheer_names_the_summary_cards_line_whatever_runs_first`]）。
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -48,6 +58,15 @@ const DOWN: &str = "enemies-down";
 const DEATH: &str = "my-death";
 /// 对局中的六条（以前推送的 id = 现在自动化的文件名）。
 const SIX: [&str; 6] = [ULT, ITEM, SPELL, OBJECTIVE, DOWN, DEATH];
+const OPENING: &str = "opening";
+const SUMMARY: &str = "summary";
+const TODAY: &str = "today";
+const CHAMP_SELECT: &str = "champ-select";
+const AUGMENT: &str = "augment-pick";
+/// 卡片那五条（第 8b-2 期；以前推送的 id = 现在自动化的文件名）。
+const FIVE: [&str; 5] = [OPENING, SUMMARY, TODAY, CHAMP_SELECT, AUGMENT];
+/// 打完一局夸一句（插件带的，叫她）。
+const CHEER: &str = "game-end-cheer";
 /// 你阵亡时那张卡片的页面（8b 起的地址；旧的“对面的装备”页面接住，8d 换成插件的 MCP App）。
 const DEATH_CARD: &str = "ui://lol/cards/enemy-build";
 
@@ -148,6 +167,8 @@ enum Out {
     Card(u64, Box<Card>),
     Said(u64, String, u8, u64, bool),
     Danmaku(u64, String),
+    /// 叫她（`ask`）：交给她的那句。
+    Asked(u64, String),
 }
 
 #[derive(Default)]
@@ -278,8 +299,13 @@ impl ScriptHost for LolHost {
             .push(Out::Card(at, Box::new(card.clone())));
         Ok(())
     }
-    fn ask(&self, _: &str) -> Result<bool, String> {
-        Err("不叫她".into())
+    fn ask(&self, text: &str) -> Result<bool, String> {
+        let at = self.now();
+        self.out
+            .lock()
+            .unwrap()
+            .push(Out::Asked(at, text.to_string()));
+        Ok(true)
     }
     /// 只有 `lol.match`（可信、只读，程序拿到结构化数据）：这局的编号、现在的游戏时间（取整），这局结束了说不在对局里。
     fn tool(&self, name: &str, _: &Value) -> Result<ToolReply, String> {
@@ -344,6 +370,15 @@ fn danmakus(out: &[Out]) -> Vec<String> {
     out.iter()
         .filter_map(|o| match o {
             Out::Danmaku(_, text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn asked(out: &[Out]) -> Vec<String> {
+    out.iter()
+        .filter_map(|o| match o {
+            Out::Asked(_, text) => Some(text.clone()),
             _ => None,
         })
         .collect()
@@ -478,11 +513,12 @@ fn known(case: &str, frame: f64, trigger: &str) -> bool {
 
 // ---------------------------------------------------------------- 回放
 
-/// 验收：六条都是英雄联盟带的、默认开（和以前的推送一样），都读进来了；以前的推送一条不剩（清单里没有它们了）。
+/// 验收：六条（8b-2 起加上卡片那五条，一共十一条）都是英雄联盟带的、默认开（和以前的推送一样），都读进来了；以前的推送一条不剩
+/// （清单里没有它们了，8b-2 起清单里一条推送都没有）。
 #[test]
 fn the_six_in_game_automations_are_bundled_and_on_by_default() {
     let rig = rig();
-    for name in SIX {
+    for name in SIX.into_iter().chain(FIVE) {
         let listed = super::automation_json(&rig.auto(name), false);
         assert_eq!(listed["instance"]["plugin"], LOL);
         assert_eq!(listed["instance"]["enabled"], true, "{name} 默认开");
@@ -492,12 +528,18 @@ fn the_six_in_game_automations_are_bundled_and_on_by_default() {
         .iter()
         .find(|p| p.manifest().id == LOL)
         .unwrap();
-    for name in SIX {
+    for name in SIX.into_iter().chain(FIVE) {
         assert!(
             lol.manifest().push_spec(name).is_none(),
             "{name} 的推送删了"
         );
     }
+    assert!(lol.manifest().pushes.is_empty(), "8b-2 起推送都删了");
+    assert_eq!(
+        kotone_plugin_lol::AUTOMATIONS.len(),
+        13,
+        "十一条加以前的两条"
+    );
 }
 
 /// 验收：冻结的事件喂给六条自动化，一人一件的样例逐字产生以前推送的一行字、以前的说法之一（多要紧、5 秒过时照以前；过时改弹幕）、
@@ -1040,10 +1082,11 @@ fn enemies_down_min_count_moves_the_threshold() {
 #[test]
 fn nothing_when_the_automation_or_the_plugin_is_off() {
     let rig = rig();
-    let events = frozen_events();
+    let mut events = frozen_events();
+    events.extend(card_events());
     let mut off = Settings::default();
     off.plugins.entry(LOL.into()).or_default().enabled = Some(false);
-    for name in SIX {
+    for name in SIX.into_iter().chain(FIVE) {
         let plugin_off = synced(&rig.library, &off, name);
         let listed = super::automation_json(&plugin_off, false);
         assert_eq!(listed["instance"]["blocked"], "pluginOff", "{listed}");
@@ -1069,7 +1112,7 @@ fn the_real_rules_let_them_speak_and_none_binds_the_game_window() {
     let rig = rig();
     // 照启动时那样给权限表记英雄联盟那一行（Kotone 自己带的、它的工具）：程序里调工具（“资源刷新提醒”看一眼 lol.match）照存着的表判
     super::bundled::note_builtin_rows(crate::plugins::plugins::registry());
-    for name in SIX {
+    for name in SIX.into_iter().chain(FIVE) {
         let auto = rig.auto(name);
         let caller = Caller::automation(auto.id.clone(), Author::Plugin { id: LOL.into() });
         for output in [
@@ -1394,4 +1437,625 @@ async fn same_frame_lines_are_merged_into_one_by_the_speech_queue() {
         texts.sort();
         assert_eq!(parts, texts, "{name} {case} {at}：{}", spoken[0]);
     }
+}
+
+// ---------------------------------------------------------------- 卡片那五条（第 4 步 8b-2）
+
+/// 和以前不一样、不按样例说的几处（哪一条，怎么不一样）：报告里逐条列，玩家定要不要找回来。
+const CARD_DIFFERENT: &[(&str, &str)] = &[
+    (
+        OPENING,
+        "卡片的标题以前是“开局战绩”，现在是自动化的名字“加载时双方战绩”；给她的那句以前最多 160 个字（模式、我方、开黑都写），现在是卡片的一行字、最多 40 个字（模式不写，放不下时先省我方、开黑、隐藏了身份，再省对面的人）；以前推送的卡片自带整份数据，现在卡片只带 key，页面打开时取插件存下的那一刻（最近 30 天、最多 200 张），更早的只显示卡片上那一行字（四张大卡片都这样）",
+    ),
+    (
+        SUMMARY,
+        "给她的那句以前最多 160 个字（带模式、时长），现在是卡片的一行字、最多 40 个字（放不下时先省模式和时长）；找不到自己的那局（详情里没有我）以前也推一张“这局结束了”，现在插件不报“这局结算了”，没有卡片；和自带的“打完一局夸一句”同一件事触发，谁先跑不一定（以前推送总在前）：8b-2 审查后“夸一句”照同一张表、同一条规矩自己挑卡片上那句写给她，不靠卡片先放出来；以前推送的卡片自带整份数据，现在卡片只带 key，页面打开时取插件存下的那一刻（最近 30 天、最多 200 张），更早的只显示卡片上那一行字（四张大卡片都这样）",
+    ),
+    (
+        TODAY,
+        "以前的卡片没有一行字、带“要提醒”（挪到聊天最下面、悬浮窗弹一次）；现在有一行字（今天几胜几负、几连胜连败），同一个 key 原地更新，不挪、不弹；卡片的标题以前是“今天的状态”，现在是“今日胜负”；以前推送的卡片自带整份数据，现在卡片只带 key，页面打开时取插件存下的那一刻（最近 30 天、最多 200 张），更早的只显示卡片上那一行字（四张大卡片都这样）",
+    ),
+    (
+        CHAMP_SELECT,
+        "开始、变了时以前的卡片没有一行字，现在有（你用什么英雄和它的数）；结束时给她的那句以前带全部队友，现在最多 40 个字（放不下时不写队友）；被秒退时以前只把卡片标成结束了，现在一行字写“没进游戏”；网上的数据以前只在这条推送开着时取，现在“用网上的统计”开着就取（自动化关着也取，待玩家定）；“用网上的统计”关着、一项数据都没有时以前不推，现在也不放卡片、不告诉她（8b-2 审查后，事件的 hasCard）；以前推送的卡片自带整份数据，现在卡片只带 key，页面打开时取插件存下的那一刻（最近 30 天、最多 200 张），更早的只显示卡片上那一行字（四张大卡片都这样）",
+    ),
+    (
+        AUGMENT,
+        "卡片的标题以前是“海克斯三选一 / 四选一”，现在是“海斗三选一”；以前的卡片没有一行字，现在有（第几个最好、叫什么）；评级是空的那张，卡片数据里以前写 null，现在没有这一项；问要不要下载的卡片以前点了按钮后由插件推送更新（正在下、下好了、没下成、不用了），现在由卡片的页面自己问下载的进度；“用不了”那一行以前第一格是红的、key 一局一个，现在没颜色、没有 key（一局本来就只报一次）；截屏识别以前只在这条推送开着时做，现在只看插件设置“三选一时看画面”，自动化“海斗三选一”关着时插件照样截屏识别（待玩家定）",
+    ),
+];
+
+/// 冻结的卡片那五条的事件（8b-2，`068-events-8b2.json`）：客户端的事，没有游戏时间（`frame` 记 0）。
+fn card_events() -> Vec<Frozen> {
+    fixture("068-events-8b2.json")["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| Frozen {
+            case: e["case"].as_str().unwrap().to_string(),
+            frame: 0.0,
+            event: crate::plugins::plugins::game_event_of(
+                LOL,
+                LOL,
+                e["kind"].as_str().unwrap(),
+                e["data"].as_object().unwrap().clone(),
+                None,
+                1,
+            ),
+        })
+        .collect()
+}
+
+/// 冻结的卡片那五条推送：（样例，推送，多要紧）。
+fn card_pushes(trigger: &str) -> Vec<(String, Value, String)> {
+    fixture("068-pushes-before.json")["pushes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["push"]["trigger"] == trigger)
+        .map(|e| {
+            (
+                e["case"].as_str().unwrap().to_string(),
+                e["push"].clone(),
+                e["priority"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// 卡片的一行字（手写的期望值：以前没有一行字，或者以前给她的那句比 40 个字长）：（样例，一行字）。
+fn card_summaries() -> BTreeMap<&'static str, &'static str> {
+    BTreeMap::from([
+        (
+            "opening-ten-players",
+            "对面：寒冰 5 连败，金克丝 3 连胜。隐藏了身份：对面 1 人。还在查 1 人",
+        ),
+        (
+            "opening-crowded",
+            "对面：名字很长的英雄5 5 连败，名字很长的英雄6 5 连败。还在查 1 人",
+        ),
+        (
+            "summary-carry",
+            "赢了，寒冰 12/3/20，伤害全队第一。卡片上写了：“伤害第一，稳稳的”",
+        ),
+        (
+            "summary-carry-next-game",
+            "这局赢了。你用寒冰 12/3/20，伤害全队第一。卡片上写了：“大腿，抱紧了”",
+        ),
+        (
+            "summary-loss",
+            "这局输了。你用寒冰 12/3/20，伤害全队第二。卡片上写了：“这把就当热身”",
+        ),
+        ("today-two-losses", "今天 0 胜 2 负，现在 2 连败"),
+        ("today-one-more-win", "今天 1 胜 2 负"),
+        ("today-capped", "今天至少 20 局，10 胜 10 负"),
+        (
+            "champ-select-mayhem-started",
+            "选英雄（海斗）：你用英雄8（海斗胜率 51.5%，评级 B）",
+        ),
+        (
+            "champ-select-mayhem-rerolled",
+            "选英雄（海斗）：你用英雄1（海斗胜率 55.0%，评级 S）",
+        ),
+        (
+            "champ-select-mayhem-ended-into-game",
+            "选英雄结束了（海斗）：你用英雄1（海斗胜率 55.0%，评级 S）",
+        ),
+        (
+            "champ-select-ended-back-to-lobby",
+            "选英雄结束了（海斗），没进游戏",
+        ),
+        (
+            "champ-select-rift-started",
+            "选英雄（峡谷）：你用英雄39（上路，强度 T0），队友 英雄157、英雄64",
+        ),
+        (
+            "champ-select-rift-ended-into-game",
+            "选英雄结束了（峡谷）：你用英雄39（上路，强度 T0）",
+        ),
+        ("augment-offered", "第三个最好：终极九头蛇"),
+        ("augment-refreshed-same-best", "第三个最好：终极九头蛇"),
+        ("augment-refreshed-two-cells", "第三个最好：珠光护手"),
+        ("augment-refreshed-new-best", "第一个最好：珠光护手"),
+        ("augment-four", "第一个最好：珠光护手"),
+        ("augment-done", "第一个最好：珠光护手"),
+        ("augment-all-weak", "都一般，可以刷新，不然选第二个"),
+        (
+            "augment-ocr-ask",
+            "海克斯评分要用本地文字识别模型（约 16 MB），要下载吗",
+        ),
+    ])
+}
+
+/// 以前推送的卡片数据去掉写着 null 的项（程序里的 nil 不进表：自动化放的卡片数据里没有这一项，[`CARD_DIFFERENT`]）。
+fn without_nulls(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(_, v)| !v.is_null())
+                .map(|(k, v)| (k.clone(), without_nulls(v)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(without_nulls).collect()),
+        other => other.clone(),
+    }
+}
+
+/// 四张大卡片的页面地址（新地址，旧页面接住，卡片只带 `{kind, key}`）和 `lol.card` 的 kind。
+fn big_card(trigger: &str) -> Option<(&'static str, &'static str)> {
+    match trigger {
+        OPENING => Some(("ui://lol/cards/opening", "opening")),
+        SUMMARY => Some(("ui://lol/cards/summary", "summary")),
+        TODAY => Some(("ui://lol/cards/today", "today")),
+        CHAMP_SELECT => Some(("ui://lol/cards/champ-select", "champ_select")),
+        _ => None,
+    }
+}
+
+/// 验收：冻结的事件喂给卡片那五条自动化，以前推送过的样例逐条对上——卡片的 key 照旧（同一局 / 同一天 / 同一次选英雄 / 同一次三选一
+/// 一张，原地更新）、给不给她照旧（开局战绩、这局总结、选英雄结束进了游戏的给）、一行字是手写的那句（最多 40 个字，以前给她的那句
+/// 放得下的部分；以前推送的一行照旧一字不差）、四张大卡片只带 `{kind, key}`（新地址）、三选一的卡片数据和以前一样、她说的话是以前的
+/// 说法之一（以前宿主说过的才说：一次三选一的卡片刚出现、首选 / 都不好变了），多要紧照以前、5 秒过时。以前推了却没有事件的几个
+/// （这局总结找不到自己；问要不要下载那张卡片点了按钮以后）没有输出；没有多出来的。同样的再来一遍：同样的输出。
+#[test]
+fn the_card_automations_show_what_the_old_pushes_showed() {
+    let rig = rig();
+    let events = card_events();
+    let expected = card_summaries();
+    let mut checked = 0;
+    for name in FIVE {
+        let auto = rig.auto(name);
+        let runs = replay(&auto, &events);
+        let old = card_pushes(name);
+        let with_event: Vec<&(String, Value, String)> = old
+            .iter()
+            .filter(|(case, _, _)| events.iter().any(|e| e.case == *case))
+            .collect();
+        assert_eq!(
+            runs.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+            with_event
+                .iter()
+                .map(|(c, _, _)| c.as_str())
+                .collect::<Vec<_>>(),
+            "{name}：样例一件对一件"
+        );
+        // 以前宿主说过的：同一个 key 第一次推、或者说法变了
+        let mut last_voice: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut old_spoke = BTreeMap::new();
+        for (case, push, _) in &old {
+            let voice = voices(push);
+            let key = push["key"].as_str().unwrap().to_string();
+            old_spoke.insert(
+                case.clone(),
+                !voice.is_empty() && last_voice.get(&key) != Some(&voice),
+            );
+            if !voice.is_empty() {
+                last_voice.insert(key, voice);
+            }
+        }
+        for ((case, _, event, out), (old_case, push, priority)) in runs.iter().zip(&with_event) {
+            assert_eq!(case, old_case);
+            checked += 1;
+            // 再来一遍一样
+            assert_eq!(LolHost::on(&auto, event).unwrap(), *out, "{case}");
+            if push.get("line").is_some() {
+                assert_eq!(lines(out), vec![(0, joined(push))], "{case}");
+                assert!(cards(out).is_empty() && said(out).is_empty(), "{case}");
+                continue;
+            }
+            assert!(lines(out).is_empty(), "{case}");
+            let shown = cards(out);
+            assert_eq!(shown.len(), 1, "{case}");
+            let card = &shown[0];
+            assert_eq!(card.key.as_deref(), push["key"].as_str(), "{case}");
+            assert_eq!(
+                card.tell_her,
+                push["tellHer"].as_bool().unwrap_or(false),
+                "{case}"
+            );
+            assert_eq!(
+                card.summary,
+                expected[case.as_str()],
+                "{case}（以前给她的：{}）",
+                push["summary"]
+            );
+            assert!(card.summary.chars().count() <= 40, "{case}");
+            let ui = card.ui.as_ref().unwrap();
+            let old_card = &push["card"];
+            match big_card(name) {
+                Some((uri, kind)) => {
+                    assert_eq!(ui.uri, uri, "{case}");
+                    let key = card.key.as_deref().unwrap();
+                    let key = key.split_once(':').map_or(key, |(_, k)| k);
+                    let data_key = match &ui.data["key"] {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    // 8b-2 审查后：还带卡片的一行字（页面取不到时显示），今日胜负带今天几局、选英雄带第几件（rev）
+                    let mut want =
+                        json!({"kind": kind, "key": ui.data["key"], "summary": card.summary});
+                    match name {
+                        TODAY => want["rev"] = event.data["games"].clone(),
+                        CHAMP_SELECT => want["rev"] = event.data["seq"].clone(),
+                        _ => {}
+                    }
+                    assert_eq!(ui.data, want, "{case}");
+                    if name == CHAMP_SELECT {
+                        assert_eq!(Some(data_key.as_str()), card.key.as_deref(), "{case}");
+                    } else {
+                        assert_eq!(data_key, key, "{case}");
+                    }
+                }
+                None => {
+                    let page = old_card["uri"]
+                        .as_str()
+                        .unwrap()
+                        .rsplit('/')
+                        .next()
+                        .unwrap();
+                    assert_eq!(ui.uri, format!("ui://lol/cards/{page}"), "{case}");
+                    assert_eq!(ui.data, without_nulls(&old_card["data"]), "{case}");
+                }
+            }
+            let spoken = said(out);
+            if old_spoke[case] {
+                assert_eq!(spoken.len(), 1, "{case}");
+                let (_, text, urgency, expires, _) = &spoken[0];
+                assert!(voices(push).contains(text), "{case}：{text}");
+                assert_eq!(*urgency, urgency_of(priority), "{case}");
+                assert_eq!(*expires, 5, "{case}");
+            } else {
+                assert!(spoken.is_empty(), "{case}：以前没说");
+            }
+            assert!(danmakus(out).is_empty(), "{case}");
+        }
+    }
+    assert_eq!(checked, events.len(), "每件都对上了一条以前的推送");
+    assert_eq!(
+        expected.len(),
+        checked - 4,
+        "手写的一行字都用上了（用不了的那四行照以前）"
+    );
+    for (name, why) in CARD_DIFFERENT {
+        assert!(FIVE.contains(name) && !why.is_empty());
+    }
+}
+
+/// 卡片那五条的参数：不告诉她（开局战绩、这局总结、选英雄结束时）——卡片照放，只是不给她；今天打了几局以上才放——没到不放；
+/// 三选一不说——卡片照放，不说话。
+#[test]
+fn card_automation_params_change_what_they_do() {
+    let rig = rig();
+    let events = card_events();
+    let event_of = |case: &str| {
+        events
+            .iter()
+            .find(|f| f.case == case)
+            .unwrap_or_else(|| panic!("{case}"))
+            .event
+            .clone()
+    };
+    for (name, case) in [
+        (OPENING, "opening-ten-players"),
+        (SUMMARY, "summary-carry"),
+        (CHAMP_SELECT, "champ-select-mayhem-ended-into-game"),
+    ] {
+        let event = event_of(case);
+        let on = cards(&LolHost::on(&rig.auto(name), &event).unwrap());
+        assert!(on[0].tell_her, "{name} 默认告诉她");
+        let quiet =
+            cards(&LolHost::on(&rig.with(name, json!({"tell_her": false})), &event).unwrap());
+        assert_eq!(quiet.len(), 1, "{name}");
+        assert!(!quiet[0].tell_her, "{name}");
+        assert_eq!(quiet[0].summary, on[0].summary, "{name}");
+    }
+    let picky = rig.with(TODAY, json!({"min_games": 3}));
+    assert!(
+        LolHost::on(&picky, &event_of("today-two-losses"))
+            .unwrap()
+            .is_empty(),
+        "2 局不到 3 局"
+    );
+    assert_eq!(
+        cards(&LolHost::on(&picky, &event_of("today-one-more-win")).unwrap()).len(),
+        1
+    );
+    let event = event_of("augment-offered");
+    let spoken = LolHost::on(&rig.auto(AUGMENT), &event).unwrap();
+    assert_eq!(said(&spoken).len(), 1);
+    let silent = LolHost::on(&rig.with(AUGMENT, json!({"speak": false})), &event).unwrap();
+    assert!(said(&silent).is_empty());
+    assert_eq!(cards(&silent), cards(&spoken), "卡片照放");
+}
+
+/// 三选一她说的话照插件给的 `seq`（这局第几件）轮着挑：都是以前的说法之一，挨着的两件不一样。
+#[test]
+fn augment_pick_rotates_its_ways_by_the_seq() {
+    let rig = rig();
+    let events = card_events();
+    let auto = rig.auto(AUGMENT);
+    let old = card_pushes(AUGMENT);
+    for case in ["augment-offered", "augment-all-weak"] {
+        let event = events
+            .iter()
+            .find(|f| f.case == case)
+            .unwrap()
+            .event
+            .clone();
+        let ways = voices(&old.iter().find(|p| p.0 == case).unwrap().1);
+        let texts: Vec<String> = (1..=4)
+            .map(|seq| {
+                let mut e = event.clone();
+                e.data["seq"] = json!(seq);
+                said(&LolHost::on(&auto, &e).unwrap())[0].1.clone()
+            })
+            .collect();
+        assert!(texts.iter().all(|t| ways.contains(t)), "{case}：{texts:?}");
+        assert_ne!(texts[0], texts[1], "{case}");
+    }
+}
+
+/// 8b-2 审查后：选英雄没有卡片数据（“用网上的统计”关着、一项数据都没有，事件的 `hasCard` 是 false）时，开始、变了、结束都不放
+/// 卡片、不告诉她（以前的推送要“用网上的统计”开着）。
+#[test]
+fn champ_select_without_card_data_puts_out_nothing() {
+    let rig = rig();
+    let auto = rig.auto(CHAMP_SELECT);
+    let events = card_events();
+    let mut checked = 0;
+    for f in events
+        .iter()
+        .filter(|f| f.event.kind == kind("champ_select"))
+    {
+        let mut e = f.event.clone();
+        assert_eq!(e.data["hasCard"], true, "{}：冻结的都有卡片数据", f.case);
+        assert!(
+            !cards(&LolHost::on(&auto, &e).unwrap()).is_empty(),
+            "{}",
+            f.case
+        );
+        e.data["hasCard"] = json!(false);
+        assert_eq!(LolHost::on(&auto, &e).unwrap(), Vec::new(), "{}", f.case);
+        checked += 1;
+    }
+    assert_eq!(checked, 6);
+}
+
+/// 8b-2 审查后：“打完一局夸一句”和“这局总结”同一件事触发、谁先跑不一定。夸一句照同一张表、同一条规矩自己挑卡片上那句写进
+/// 交给她的话里，不靠卡片先放出来：两种先后跑出来一样，她拿到的那句就是这局总结卡片上引的那句。只在特别好（赢了、伤害第一）或
+/// 特别差（今天三连败）的局叫她。
+#[test]
+fn game_end_cheer_names_the_summary_cards_line_whatever_runs_first() {
+    let rig = rig();
+    let summary = rig.auto(SUMMARY);
+    let cheer = rig.auto(CHEER);
+    let events = card_events();
+    let mut asked_lines = Vec::new();
+    for f in events.iter().filter(|f| f.event.kind == kind("game_end")) {
+        for loss_streak in [None, Some(3)] {
+            let mut e = f.event.clone();
+            if let Some(n) = loss_streak {
+                e.data["todayLossStreak"] = json!(n);
+            }
+            let card_first = (
+                LolHost::on(&summary, &e).unwrap(),
+                LolHost::on(&cheer, &e).unwrap(),
+            );
+            let cheer_first = {
+                let c = LolHost::on(&cheer, &e).unwrap();
+                (LolHost::on(&summary, &e).unwrap(), c)
+            };
+            assert_eq!(card_first, cheer_first, "{}", f.case);
+            let (card_out, cheer_out) = card_first;
+            let text = cards(&card_out)[0].summary.clone();
+            let quoted = text
+                .rsplit_once('“')
+                .and_then(|(_, rest)| rest.split_once('”'))
+                .map(|(line, _)| line.to_string())
+                .unwrap_or_else(|| panic!("{}：卡片上没引那句：{text}", f.case));
+            let great = e.data["win"] == true && e.data["damageRank"] == 1;
+            let prompts = asked(&cheer_out);
+            if great || loss_streak.is_some() {
+                assert_eq!(prompts.len(), 1, "{}", f.case);
+                assert!(
+                    prompts[0].contains(&format!("“{quoted}”")),
+                    "{}：{}",
+                    f.case,
+                    prompts[0]
+                );
+                asked_lines.push(quoted);
+            } else {
+                assert!(prompts.is_empty(), "{}：普通的局不叫她", f.case);
+            }
+        }
+    }
+    assert!(asked_lines.len() >= 4, "{asked_lines:?}");
+}
+
+/// 开局战绩：英雄名短的几局（冻结的两份名字长，走不到这些），一行字照规矩拼——我方的、开黑（“开黑：我方 锤石 + 璐璐”）、
+/// “这个英雄最近没玩过 / 这个英雄 N 局”、谁都没事可说时的兜底那句、一个人的名字就超过 40 个字时用“…”截断。8b-2 删了的插件
+/// 测试以前查的，照样查在自动化的输出上：没有玩家名（事件里本来就没有，这里塞一个看自动化也不往外写）、没有“突破口”（判断人是她的事）。
+#[test]
+fn opening_lines_with_short_names_reach_every_rule() {
+    let rig = rig();
+    let auto = rig.auto(OPENING);
+    let player = |team: &str, me: bool, champion: &str, extra: Value| {
+        let mut p = json!({
+            "team": team, "me": me, "championId": 1, "champion": champion, "position": "",
+            "party": null, "hidden": false, "pending": false, "rank": null,
+            "games": 5, "wins": 3, "streak": 1, "champGames": 0, "champWins": 0,
+            "firstTime": false, "mainChampion": false, "gameName": "路人甲", "riotId": "路人甲#1",
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        p
+    };
+    let scouted = |players: Vec<Value>, hidden: i64, pending: i64| {
+        let mut data = Map::new();
+        data.insert("gameId".into(), json!(9_300_001));
+        data.insert("queueId".into(), json!(2400));
+        data.insert("pending".into(), json!(pending));
+        data.insert("hidden".into(), json!(hidden));
+        data.insert("mode".into(), json!("海克斯大乱斗"));
+        data.insert("randomPick".into(), json!(false));
+        data.insert("players".into(), Value::Array(players));
+        crate::plugins::plugins::game_event_of(LOL, LOL, &kind("scouted"), data, None, 1)
+    };
+    let long = "名字特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别长的英雄";
+    let long_line = format!("对面：{long} 5 连胜");
+    let clipped: String = long_line.chars().take(39).chain(['…']).collect();
+    let cases: Vec<(&str, Event, String)> = vec![
+        (
+            "我方、开黑、这个英雄最近没玩过",
+            scouted(
+                vec![
+                    player("ally", true, "亚索", json!({"firstTime": true})),
+                    player("ally", false, "锤石", json!({"party": 3})),
+                    player("ally", false, "璐璐", json!({"party": 3})),
+                    player("enemy", false, "盖伦", json!({})),
+                ],
+                0,
+                0,
+            ),
+            "我方：亚索 这个英雄最近没玩过。开黑：我方 锤石 + 璐璐".into(),
+        ),
+        (
+            "对面常玩、对面开黑",
+            scouted(
+                vec![
+                    player("ally", true, "亚索", json!({})),
+                    player(
+                        "enemy",
+                        false,
+                        "盲僧",
+                        json!({"party": 2, "mainChampion": true, "champGames": 12}),
+                    ),
+                    player("enemy", false, "劫", json!({"party": 2})),
+                ],
+                0,
+                0,
+            ),
+            "对面：盲僧 这个英雄 12 局。开黑：对面 盲僧 + 劫".into(),
+        ),
+        (
+            "谁都没事可说",
+            scouted(
+                vec![
+                    player("ally", true, "亚索", json!({})),
+                    player("enemy", false, "盖伦", json!({})),
+                ],
+                0,
+                0,
+            ),
+            "双方战绩查完了（海克斯大乱斗）".into(),
+        ),
+        (
+            "一个人就放不下",
+            scouted(
+                vec![
+                    player("ally", true, "亚索", json!({})),
+                    player("enemy", false, long, json!({"streak": 5})),
+                ],
+                0,
+                0,
+            ),
+            clipped,
+        ),
+    ];
+    for (case, event, want) in cases {
+        let out = LolHost::on(&auto, &event).unwrap();
+        let shown = cards(&out);
+        assert_eq!(shown.len(), 1, "{case}");
+        let text = &shown[0].summary;
+        assert_eq!(text, &want, "{case}");
+        assert!(text.chars().count() <= 40, "{case}");
+        assert!(
+            !text.contains("路人甲") && !text.contains('#'),
+            "{case}：没有玩家名"
+        );
+        assert!(!text.contains("突破口"), "{case}");
+        assert_eq!(shown[0].key.as_deref(), Some("opening:9300001"));
+    }
+    // 冻结的两份也一样：没有玩家名、没有“突破口”
+    for f in card_events()
+        .iter()
+        .filter(|f| f.event.kind == kind("scouted"))
+    {
+        let text = cards(&LolHost::on(&auto, &f.event).unwrap())[0]
+            .summary
+            .clone();
+        assert!(
+            !text.contains("突破口") && !text.contains('#'),
+            "{}：{text}",
+            f.case
+        );
+    }
+}
+
+/// 三选一她说的话（8b-2 审查后插件里只剩测试用的说法删了，规矩查在自动化说的话上）：玩家 2026-11-27“选第一个、选第二个、选第三个、
+/// 选第四个”——三张、四张都按从左数第几个说，不说左边 / 中间 / 右边，不提一共几张；都不好时“都一般，可以刷新”或者“刷新吧，不然选
+/// 第几个”；没有首选不说；每句都短（不超过以前推送说的话的上限）。
+#[test]
+fn augment_pick_says_which_one_by_number() {
+    let rig = rig();
+    let auto = rig.auto(AUGMENT);
+    let base = card_events()
+        .into_iter()
+        .find(|f| f.case == "augment-offered")
+        .unwrap()
+        .event;
+    const NTH: [&str; 4] = ["第一个", "第二个", "第三个", "第四个"];
+    let ways_of = |best: Option<usize>, weak: bool, count: usize| -> Vec<String> {
+        let mut seen = Vec::new();
+        for seq in 1..=4 {
+            let mut e = base.clone();
+            e.data["best"] = best.map_or(Value::Null, |b| json!(b));
+            e.data["weak"] = json!(weak);
+            e.data["count"] = json!(count);
+            e.data["seq"] = json!(seq);
+            for (_, text, _, _, _) in said(&LolHost::on(&auto, &e).unwrap()) {
+                if !seen.contains(&text) {
+                    seen.push(text);
+                }
+            }
+        }
+        seen.sort();
+        seen
+    };
+    for count in [3, 4] {
+        for (best, nth) in NTH.iter().enumerate().take(count) {
+            let mut want = vec![format!("选{nth}"), format!("{nth}最好"), format!("拿{nth}")];
+            want.sort();
+            assert_eq!(
+                ways_of(Some(best), false, count),
+                want,
+                "{count} 张、第 {best}"
+            );
+            let mut weak = vec![
+                "都一般，可以刷新".to_string(),
+                format!("这几张都不太好，刷新吧，不然选{nth}"),
+            ];
+            weak.sort();
+            assert_eq!(ways_of(Some(best), true, count), weak, "{count} 张都不好");
+            for text in ways_of(Some(best), false, count).into_iter().chain(ways_of(
+                Some(best),
+                true,
+                count,
+            )) {
+                assert!(
+                    text.chars().count() <= kotone_plugin_api::Push::VOICE_MAX,
+                    "{text}"
+                );
+                assert!(
+                    !["左", "中间", "右", "三张", "四张"]
+                        .iter()
+                        .any(|w| text.contains(w)),
+                    "{text}"
+                );
+            }
+        }
+    }
+    assert!(ways_of(None, false, 3).is_empty(), "没有首选不说");
+    assert!(ways_of(None, true, 3).is_empty(), "没有首选不说");
 }

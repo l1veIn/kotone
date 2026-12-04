@@ -357,7 +357,7 @@ fn the_068_events_state_registered_facts() {
     for (state, into) in [("started", None), ("changed", None), ("ended", Some(true))] {
         emitted.push((
             "lol.champ_select",
-            champ_select::champ_select_data("champ-select:1", state, &facts, Some(&panel), into),
+            champ_select::champ_select_data("champ-select:1", state, &facts, Some(&panel), into, 1),
         ));
     }
     let d = ap::dataset();
@@ -368,10 +368,15 @@ fn the_068_events_state_registered_facts() {
     )
     .unwrap();
     let card = view.card(&d, None, json!({"id": 39, "short": "艾瑞莉娅"}), false);
-    for state in ["offered", "changed", "done"] {
+    // 第 8b-2 期：changed 带上一张的首选（previousBest、previousWeak），offered / changed 带这局第几件（seq）
+    for (state, previous, seq) in [
+        ("offered", None, Some(1)),
+        ("changed", Some(&card), Some(2)),
+        ("done", None, None),
+    ] {
         emitted.push((
             "lol.augment_offer",
-            augment_pick::offer_data("augment:1:2", 1, state, &card),
+            augment_pick::offer_data("augment:1:2", 1, state, &card, previous, seq),
         ));
     }
     let mut missing = Map::new();

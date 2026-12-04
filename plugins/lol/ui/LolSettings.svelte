@@ -9,9 +9,16 @@
   import { pluginName } from "$lib/plugins";
   import type { PluginPageProps } from "$lib/pluginUi";
   import { m } from "$lib/paraglide/messages.js";
+  import ToggleField from "$lib/components/settings/ToggleField.svelte";
+  import { errText, settingsStore, toast } from "$lib/stores/ui";
   import ControlSettings from "./ControlSettings.svelte";
+  import { saveControl, watchAugments } from "./control";
 
   let { plugin }: PluginPageProps = $props();
+  const watching = $derived(watchAugments($settingsStore));
+  async function saveWatch(on: boolean) {
+    try { await saveControl({ watchAugments: on }); } catch (error) { toast(false, m.system_plugins_save_failed({ error: errText(error) })); }
+  }
 </script>
 
 <SettingsPage title={pluginName(plugin.manifest)} description={m.plugin_lol_settings_intro({ companion: $companionName })} testid="plugin-lol-settings-page">
@@ -25,5 +32,13 @@
       <p class="mt-1 mb-0 text-xs leading-relaxed text-muted-foreground">{m.plugin_lol_control_intro()}</p>
     </div>
     <ControlSettings {plugin} />
+  </section>
+  <!-- 海斗三选一看不看画面（ADR 068 第 8b-2 期：以前跟着“海克斯三选一”推送的开关，推送删了换成这个设置；卡片、说的话在自带的自动化里） -->
+  <section class="min-w-0 space-y-2.5" data-testid="plugin-lol-augments-section">
+    <h2 class="m-0 px-1 text-sm font-semibold text-foreground">{m.plugin_lol_augments_title()}</h2>
+    <div class="rounded-2xl border border-hairline bg-card/70 px-4 py-4">
+      <ToggleField checked={watching} label={m.plugin_lol_watch_augments()} desc={m.plugin_lol_watch_augments_desc()}
+        testid="lol-watch-augments" onchange={(v) => void saveWatch(v)} />
+    </div>
   </section>
 </SettingsPage>

@@ -445,7 +445,7 @@ fn the_builtin_game_end_automation_fits_the_registered_event() {
         .iter()
         .map(|(stem, _)| *stem)
         .collect();
-    // 第 4 步 8b-1 起还带对局中的六条（以前的推送，ADR 068）
+    // 第 4 步 8b-1 起还带对局中的六条、8b-2 起还带卡片那五条（以前的推送，ADR 068）
     assert_eq!(
         stems,
         [
@@ -456,7 +456,12 @@ fn the_builtin_game_end_automation_fits_the_registered_event() {
             "spell-ready",
             "objective",
             "enemies-down",
-            "my-death"
+            "my-death",
+            "opening",
+            "summary",
+            "today",
+            "champ-select",
+            "augment-pick"
         ]
     );
     // 插件关着：目录里照样有这件事（标着不会发生），照样装

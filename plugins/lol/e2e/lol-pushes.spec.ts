@@ -24,7 +24,7 @@ const shot = (testInfo: TestInfo, name: string) => join(testInfo.project.testDir
 
 interface Bridge {
   /** 页面调过的插件工具（mockIPC 的 plugin_call）。 */
-  calls: { plugin: string; tool: string }[];
+  calls: { plugin: string; tool: string; args: Record<string, unknown> }[];
   push(event: unknown): Promise<void>;
   /** 选英雄卡片那条 Notice：`me` 是我现在的英雄（重随以后换了），`ended` 选英雄结束了。 */
   select(me?: string, ended?: boolean): unknown;
@@ -80,7 +80,7 @@ async function open(page: Page, options: { ocr?: boolean; width?: number } = {})
       conversations: [{ id: "c-1", title: conversation.title, createdAtMs: conversation.createdAtMs, updatedAtMs: conversation.updatedAtMs, messageCount: conversation.messages.length }],
     };
     const bridge = {
-      calls: [] as { plugin: string; tool: string }[],
+      calls: [] as { plugin: string; tool: string; args: Record<string, unknown> }[],
       async push(event: unknown) {
         await emit("kotone://push", event);
       },
@@ -91,7 +91,10 @@ async function open(page: Page, options: { ocr?: boolean; width?: number } = {})
     mockWindows("settings");
     mockIPC(async (command, args) => {
       const a = (args ?? {}) as Record<string, never>;
-      if (command === "plugin_call") bridge.calls.push({ plugin: (a as { plugin: string }).plugin, tool: (a as { tool: string }).tool });
+      if (command === "plugin_call") {
+        const call = a as unknown as { plugin: string; tool: string; arguments?: Record<string, unknown> };
+        bridge.calls.push({ plugin: call.plugin, tool: call.tool, args: structuredClone(call.arguments ?? {}) });
+      }
       switch (command) {
         case "agent_state": return structuredClone({ ...state, permissions: { mode: "default", rules: {} } });
         case "agent_conversation": return structuredClone(conversation);
@@ -226,8 +229,12 @@ test("no local text recognition model: a card asks to download it (about 21 MB);
   await expect(root).toContainText("不会改你在「设置 → 模型 → 文字识别」里的选择");
   await screenshot(page, { path: shot(testInfo, "chat-augment-ocr-ask") });
   await app.getByTestId("lol-augment-ocr-download").click();
+  // 8b-2 审查后：卡片打开时先问一次现在的样子（免得停在旧按钮上），再是点的“下载”
   await expect.poll(async () => (await page.evaluate(() => window.lolPushTest.calls)).filter((c) => c.tool === "lol.augment_ocr"))
-    .toEqual([{ plugin: "lol", tool: "lol.augment_ocr" }]);
+    .toEqual([
+      { plugin: "lol", tool: "lol.augment_ocr", args: { action: "status" } },
+      { plugin: "lol", tool: "lol.augment_ocr", args: { action: "download" } },
+    ]);
   // 预览里马上算下好了（真的是在后台下，插件下完再原地更新这张卡片）
   await expect(root).toHaveAttribute("data-state", "ready");
   await expect(root).toContainText("下好了");

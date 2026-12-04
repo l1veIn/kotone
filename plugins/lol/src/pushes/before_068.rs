@@ -1,32 +1,37 @@
-//! 第 8a 期（ADR 068 英雄联盟第 1 小期）冻结的“之前”：每条推送现在产生的 Push（trigger、key、说法、一行字每格和颜色、
-//! 卡片的页面和数据、给她的那句、清单里的多要紧），导出到 `tests/fixtures/068-pushes-before.json`。8b 把推送换成自带的
-//! 自动化时照它逐字比（同样的话、同样的一行字、同样的卡片）。
+//! 第 8a 期（ADR 068 英雄联盟第 1 小期）冻结的“之前”：每条推送当时产生的 Push（trigger、key、说法、一行字每格和颜色、
+//! 卡片的页面和数据、给她的那句、清单里的多要紧），在 `tests/fixtures/068-pushes-before.json`。8b 把推送换成自带的自动化时
+//! 照它逐字比（同样的话、同样的一行字、同样的卡片）。
 //!
-//! - 文件只在改之前生成过一次（`KOTONE_WRITE_068_PUSHES=1`，文件不存在时才写），**不重新生成**：8a 加事件时推送一个字都
-//!   不能变，这条测试锁着。
+//! - 那份文件只在改之前生成过一次，**不重新生成**。第 4 步 8b-2 推送全删了，生成它的代码（推送的构造）一起删了；文件留着作历史
+//!   依据：外壳的 `automation/lol_tests.rs` 拿它当期望值（以前推了什么），这里拿它对照卡片的数据（[`the_card_data_matches_the_frozen_pushes`]）。
 //! - 用的是现成的回放夹具和测试样例：对局里的六条照 `testdata/mayhem-20261126.json`（录的一整把海斗）和 `alerts/tests.rs`
 //!   拼的峡谷；开局战绩、这局总结、今天的状态照 `watcher/auto_cards.rs` 测试里的样例；选英雄照 `champ_select.rs` 的样例；
 //!   海克斯三选一照 `augment_pick.rs` 的样例（夹具里没有的“用不了”“问要不要下载”照它的函数补上，每种原因一条）。
-//! - ADR 068 表里的 11 条推送每条都至少一个样例（[`EVERY_PUSH`]）。
-//! - 第 8b-1 期：对局中的六条推送删了（[`IN_GAME_PUSHES`]），同一批输入报的事件冻结在 `tests/fixtures/068-events-8b.json`
-//!   （[`event_snapshot`]，`KOTONE_WRITE_068_EVENTS=1`、文件不存在时才写，同样不重新生成），外壳拿它喂自带的自动化。
+//! - 第 8b-1 期：对局中的六条推送删了，同一批输入报的事件冻结在 `tests/fixtures/068-events-8b.json`（[`event_snapshot`]，
+//!   `KOTONE_WRITE_068_EVENTS=1`、文件不存在时才写，同样不重新生成），外壳拿它喂自带的自动化。
+//! - 第 8b-2 期：剩下的五条卡片推送删了，同一批输入（同样的样例名、同样的顺序）报的事件冻结在 `tests/fixtures/068-events-8b2.json`
+//!   （[`card_event_snapshot`]，`KOTONE_WRITE_068_CARD_EVENTS=1`、文件不存在时才写，不重新生成，也不动 8b-1 那份）；卡片页面用
+//!   `lol.card` 取到的数据和以前推送的卡片数据一样（[`the_card_data_matches_the_frozen_pushes`]）。
 
 use std::path::Path;
 
-use kotone_plugin_api::Push;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use super::alerts::tests as a;
 use super::alerts::{Alerts, Out};
 use super::augment_pick::{self, tests as ap, Reason};
 use super::champ_select::{self, tests as cs};
+use super::MAYHEM_QUEUE;
 use crate::client::live::{LiveGame, LiveItem};
 use crate::client::spells::SpellUse;
-use crate::watcher::auto_cards::{self, tests as ac};
+use crate::watcher::auto_cards::{self, cheer, tests as ac};
 
+/// 第 8a 期冻结的推送（以前推了什么；生成它的代码 8b-2 删了，文件不重新生成）。
 const SNAPSHOT: &str = "tests/fixtures/068-pushes-before.json";
 /// 第 8b-1 期冻结的对局中的事件（[`event_snapshot`]）：外壳的 `automation/lol_tests.rs` 拿它喂自带的六条自动化，和上面那份推送逐字比。
 const EVENTS_SNAPSHOT: &str = "tests/fixtures/068-events-8b.json";
+/// 第 8b-2 期冻结的卡片那五条的事件（[`card_event_snapshot`]）：外壳拿它喂自带的五条自动化，和推送那份逐字比。
+const CARD_EVENTS_SNAPSHOT: &str = "tests/fixtures/068-events-8b2.json";
 
 /// 对局中那六条推送换成的自带自动化要的事件（第 8b-1 期）。
 pub(crate) const IN_GAME_EVENTS: [&str; 6] = [
@@ -38,17 +43,16 @@ pub(crate) const IN_GAME_EVENTS: [&str; 6] = [
     "lol.my_death",
 ];
 
-/// 对局中的六条推送（第 8b-1 期删了，换成同名的自带自动化；冻结的样例由外壳的 `automation/lol_tests.rs` 照事件快照回放、逐字比）。
-pub(crate) const IN_GAME_PUSHES: [&str; 6] = [
-    "enemy-ult",
-    "enemy-item",
-    "spell-ready",
-    "objective",
-    "enemies-down",
-    "my-death",
+/// 卡片那五条推送换成的自带自动化要的事件（第 8b-2 期）。
+pub(crate) const CARD_EVENTS: [&str; 5] = [
+    "lol.scouted",
+    "lol.game_end",
+    "lol.lobby",
+    "lol.champ_select",
+    "lol.augment_offer",
 ];
 
-/// ADR 068 推送表里英雄联盟的 11 条（清单 `[[pushes]]` 的 id）。
+/// ADR 068 推送表里英雄联盟的 11 条（清单 `[[pushes]]` 以前的 id）：冻结的推送里每条都有样例。
 pub(crate) const EVERY_PUSH: [&str; 11] = [
     "opening",
     "summary",
@@ -63,18 +67,18 @@ pub(crate) const EVERY_PUSH: [&str; 11] = [
     "my-death",
 ];
 
-/// 一条推送在快照里的样子：哪个样例、游戏时间（对局里的才有）、推送本身（照 serde 的样子）、清单里这条多要紧。
-fn entry(case: &str, at: Option<f64>, push: &Push) -> Value {
-    let priority = crate::manifest()
-        .push_spec(&push.trigger)
-        .map(|s| json!(s.priority))
-        .unwrap_or(Value::Null);
-    json!({
-        "case": case,
-        "at": at,
-        "push": serde_json::to_value(push).unwrap(),
-        "priority": priority,
-    })
+/// 卡片那五条（第 8b-2 期删了，换成同名的自带自动化）。
+pub(crate) const CARD_PUSHES: [&str; 5] = [
+    "opening",
+    "summary",
+    "today",
+    "champ-select",
+    "augment-pick",
+];
+
+/// 一件客户端的事（不是局内的，没有游戏时间）在快照里的样子：样例（和推送那份的样例名一样）、事件、数据。
+fn client_event(case: &str, kind: &str, data: Map<String, Value>) -> Value {
+    json!({"case": case, "kind": kind, "data": data})
 }
 
 /// 对局里一份一份地看（[`Alerts::step`]），报的事（自带的六条对局中的自动化要的那几种，[`IN_GAME_EVENTS`]）记进 `events`。
@@ -394,10 +398,9 @@ fn in_game(events: &mut Vec<Value>) {
     replay(events, "rift-enemies-down", 7, None, &down, None, &[]);
 }
 
-/// 开局战绩、这局总结、今天的状态（`watcher/auto_cards.rs` 测试里的样例）。
-fn cards(out: &mut Vec<Value>) {
+/// 开局战绩的两份样例（十个人、开黑、隐藏了身份、还在查；十个人都有事可说的）：`(样例, 这局)`。
+fn openings() -> Vec<(&'static str, crate::watcher::MatchView)> {
     use crate::client::text::Identity;
-    // 开局战绩：十个人、开黑、隐藏了身份、还在查
     let mut players = vec![
         ac::player(
             "伊泽瑞尔",
@@ -461,11 +464,6 @@ fn cards(out: &mut Vec<Value>) {
     players[9].history = None;
     players[8].history = None;
     players[8].identity = Identity::Hidden;
-    out.push(entry(
-        "opening-ten-players",
-        None,
-        &ac::opening_for(players),
-    ));
     let streak = [false, false, false, false, false];
     let crowded: Vec<_> = (0..10)
         .map(|i| {
@@ -482,18 +480,42 @@ fn cards(out: &mut Vec<Value>) {
             p
         })
         .collect();
-    out.push(entry("opening-crowded", None, &ac::opening_for(crowded)));
-    // 这局总结：赢了伤害第一（C 麻了）、输了、录的详情里找不到自己；连着两局同一档不挑同一句
-    let (won, line) = auto_cards::summary_push(42, ac::page(50_000, true), "me", None);
-    out.push(entry("summary-carry", None, &won));
-    let last = line.map(|l| (l.tier, l.index));
-    let (again, _) = auto_cards::summary_push(43, ac::page(50_000, true), "me", last);
-    out.push(entry("summary-carry-next-game", None, &again));
-    let (lost, _) = auto_cards::summary_push(44, ac::page(10_000, false), "me", None);
-    out.push(entry("summary-loss", None, &lost));
-    let (unknown, _) = auto_cards::summary_push(45, ac::page(1, true), "someone", None);
-    out.push(entry("summary-without-me", None, &unknown));
-    // 今天的状态：两连败、又赢一局、20 局全是今天的
+    vec![
+        ("opening-ten-players", ac::view(players)),
+        ("opening-crowded", ac::view(crowded)),
+    ]
+}
+
+/// 这局总结的一份样例：样例、这局的 gameId、单局详情的页面数据、我、上一局挑的那句。
+type SummaryCase = (
+    &'static str,
+    i64,
+    Value,
+    &'static str,
+    Option<(cheer::Tier, usize)>,
+);
+
+/// 这局总结的样例。以前推送的 key 是 `summary:<gameId>`、挑句子按这个 gameId，页面数据里的 `gameId` 都是 42（测试样例的详情）；
+/// 8b-2 起 `lol.game_end` 的 `gameId` 就是页面数据的，所以报事件时页面数据里的 `gameId` 换成这局的。
+fn summaries() -> Vec<SummaryCase> {
+    let first =
+        auto_cards::pick_cheer(&ac::page(50_000, true), "me", 42, None).map(|l| (l.tier, l.index));
+    vec![
+        ("summary-carry", 42, ac::page(50_000, true), "me", None),
+        (
+            "summary-carry-next-game",
+            43,
+            ac::page(50_000, true),
+            "me",
+            first,
+        ),
+        ("summary-loss", 44, ac::page(10_000, false), "me", None),
+        ("summary-without-me", 45, ac::page(1, true), "someone", None),
+    ]
+}
+
+/// 今天的状态的样例（两连败、又赢一局、20 局全是今天的）：`(样例, 我的战绩)`，日期都是 2026-11-26（UTC）。
+fn todays() -> Vec<(&'static str, Value)> {
     let day = 86_400_000;
     let list = ac::match_list(&[
         (3, day + 7_200_000, 157, false),
@@ -508,46 +530,37 @@ fn cards(out: &mut Vec<Value>) {
     let busy: Vec<(i64, i64, i64, bool)> = (0..20)
         .map(|i| (100 - i, day + 3_000_000 - i * 60_000, 22, i % 2 == 0))
         .collect();
-    for (case, list) in [
+    vec![
         ("today-two-losses", list),
         ("today-one-more-win", more),
         ("today-capped", ac::match_list(&busy)),
-    ] {
-        let push = auto_cards::today_push(&list, "2026-11-26", ac::utc, None).unwrap();
-        out.push(entry(case, None, &push));
-    }
+    ]
 }
 
-/// 选英雄（`champ_select.rs` 测试里的样例）：海斗出现、重随、结束（进了游戏给她一句）；峡谷；被秒退（不给她）。
-fn champ_select(out: &mut Vec<Value>) {
+/// 选英雄的一份样例：样例、key、到哪一步、事实、卡片数据、进没进游戏。
+type ChampSelectCase = (
+    &'static str,
+    String,
+    &'static str,
+    Value,
+    Value,
+    Option<bool>,
+);
+
+/// 选英雄的样例（`champ_select.rs` 测试里的）：海斗出现、重随、结束（进了游戏）、被秒退回到房间；峡谷出现、结束。
+fn champ_selects() -> Vec<ChampSelectCase> {
     let table = cs::mayhem_table();
     let key = "champ-select:9100001".to_string();
-    let (team, bench) = champ_select::seats(&cs::session(8, &[8, 2, 15, 19, 20], &[6, 12]));
+    let first_session = cs::session(8, &[8, 2, 15, 19, 20], &[6, 12]);
+    let (team, bench) = champ_select::seats(&first_session);
     let first = champ_select::mayhem_panel(&team, &bench, &table, cs::name);
-    out.push(entry(
-        "champ-select-mayhem-started",
-        None,
-        &champ_select::card_push(key.clone(), first, String::new()),
-    ));
-    let (team, bench) = champ_select::seats(&cs::session(1, &[1, 2, 15, 19, 20], &[6, 12, 8]));
-    let mut rerolled = champ_select::mayhem_panel(&team, &bench, &table, cs::name);
-    out.push(entry(
-        "champ-select-mayhem-rerolled",
-        None,
-        &champ_select::card_push(key.clone(), rerolled.clone(), String::new()),
-    ));
-    rerolled["ended"] = json!(true);
-    let note = champ_select::ended_note(&rerolled);
-    out.push(entry(
-        "champ-select-mayhem-ended-into-game",
-        None,
-        &champ_select::card_push(key, rerolled.clone(), note),
-    ));
-    out.push(entry(
-        "champ-select-ended-back-to-lobby",
-        None,
-        &champ_select::card_push("champ-select:t5".into(), rerolled, String::new()),
-    ));
+    let rerolled_session = cs::session(1, &[1, 2, 15, 19, 20], &[6, 12, 8]);
+    let (team, bench) = champ_select::seats(&rerolled_session);
+    let rerolled = champ_select::mayhem_panel(&team, &bench, &table, cs::name);
+    let mut ended = rerolled.clone();
+    ended["ended"] = json!(true);
+    let mayhem =
+        |session: &Value| champ_select::champ_select_facts(session, MAYHEM_QUEUE, cs::name);
     let session = json!({
         "localPlayerCellId": 1,
         "myTeam": [
@@ -569,30 +582,114 @@ fn champ_select(out: &mut Vec<Value>) {
         counters: Vec::new(),
         rank_change: None,
     };
-    let mut rift = champ_select::rift_panel(
+    let rift = champ_select::rift_panel(
         &team,
         &[Some(row(157, "T1", 0.51)), Some(row(39, "T0", 0.53)), None],
         cs::name,
     );
-    out.push(entry(
-        "champ-select-rift-started",
-        None,
-        &champ_select::card_push("champ-select:77".into(), rift.clone(), String::new()),
-    ));
-    rift["ended"] = json!(true);
-    let note = champ_select::ended_note(&rift);
-    out.push(entry(
-        "champ-select-rift-ended-into-game",
-        None,
-        &champ_select::card_push("champ-select:77".into(), rift, note),
-    ));
+    let mut rift_ended = rift.clone();
+    rift_ended["ended"] = json!(true);
+    let rift_facts = champ_select::champ_select_facts(&session, 420, cs::name);
+    vec![
+        (
+            "champ-select-mayhem-started",
+            key.clone(),
+            "started",
+            mayhem(&first_session),
+            first,
+            None,
+        ),
+        (
+            "champ-select-mayhem-rerolled",
+            key.clone(),
+            "changed",
+            mayhem(&rerolled_session),
+            rerolled,
+            None,
+        ),
+        (
+            "champ-select-mayhem-ended-into-game",
+            key,
+            "ended",
+            mayhem(&rerolled_session),
+            ended.clone(),
+            Some(true),
+        ),
+        (
+            "champ-select-ended-back-to-lobby",
+            "champ-select:t5".into(),
+            "ended",
+            mayhem(&rerolled_session),
+            ended,
+            Some(false),
+        ),
+        (
+            "champ-select-rift-started",
+            "champ-select:77".into(),
+            "started",
+            rift_facts.clone(),
+            rift,
+            None,
+        ),
+        (
+            "champ-select-rift-ended-into-game",
+            "champ-select:77".into(),
+            "ended",
+            rift_facts,
+            rift_ended,
+            Some(true),
+        ),
+    ]
 }
 
-/// 海克斯三选一（`augment_pick.rs` 测试里的样例）：出现、刷新（首选没变 / 变了）、四选一、都不好、选好了；问要不要下载
-/// （没装、正在下、下好了、没下成、不用了）；用不了的四种原因。
+/// 开局战绩、这局总结、今天的状态、选英雄、海克斯三选一（和推送那份同样的样例、同样的顺序）报的事件（[`CARD_EVENTS`]）。
+/// 以前推了却没有事件的样例：这局总结找不到自己（不报 `lol.game_end`）；问要不要下载那张卡片点了按钮以后的四种样子（正在下、
+/// 下好了、没下成、不用了：8b-2 起是页面拿按钮的结果自己画，不是事件）。
+fn cards(out: &mut Vec<Value>) {
+    for (case, view) in openings() {
+        out.push(client_event(
+            case,
+            "lol.scouted",
+            auto_cards::scouted_data(&view),
+        ));
+    }
+    for (case, game_id, mut page, me, last) in summaries() {
+        page["gameId"] = json!(game_id);
+        if let Some(g) = cheer::MyGame::of(&page, me) {
+            out.push(client_event(
+                case,
+                "lol.game_end",
+                auto_cards::game_end_data(&page, &g, None, last),
+            ));
+        }
+    }
+    for (case, list) in todays() {
+        out.push(client_event(
+            case,
+            "lol.lobby",
+            auto_cards::lobby_data(&list, "2026-11-26", ac::utc),
+        ));
+    }
+    // 同一次选英雄的第几件（8b-2 审查后加的 `seq`）
+    let mut seqs: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    for (case, key, state, facts, panel, into_game) in champ_selects() {
+        let seq = seqs.entry(key.clone()).or_default();
+        *seq += 1;
+        out.push(client_event(
+            case,
+            "lol.champ_select",
+            champ_select::champ_select_data(&key, state, &facts, Some(&panel), into_game, *seq),
+        ));
+    }
+    augments(out);
+}
+
+/// 海克斯三选一（`augment_pick.rs` 测试里的样例）：出现、刷新（首选没变 / 变了）、四选一、选好了、都不好；没装识别模型（问要不要
+/// 下载）；用不了的四种原因。
 fn augments(out: &mut Vec<Value>) {
     let d = ap::dataset();
     let champion = json!({"id": 39, "short": "艾瑞莉娅"});
+    let game = 9100001;
     let key = "augment:9100001:1000".to_string();
     let views = [
         (
@@ -616,20 +713,26 @@ fn augments(out: &mut Vec<Value>) {
             ap::ocr4(["珠光护手", "鼓声暴起", "冰川之心", "弹跳蜜蜂"]),
         ),
     ];
-    let mut last = None;
+    let mut last: Option<Value> = None;
+    let mut seq = 0;
     for (case, lines) in views {
         let view = augment_pick::view_of(&lines, &d, 39).unwrap();
         let card = view.card(&d, None, champion.clone(), false);
-        let push = augment_pick::pick_push(key.clone(), card.clone(), view.voice());
-        out.push(entry(case, None, &push));
-        last = Some((card, view.voice()));
+        seq += 1;
+        let state = if last.is_some() { "changed" } else { "offered" };
+        out.push(client_event(
+            case,
+            "lol.augment_offer",
+            augment_pick::offer_data(&key, game, state, &card, last.as_ref(), Some(seq)),
+        ));
+        last = Some(card);
     }
-    let (mut card, voice) = last.unwrap();
+    let mut card = last.unwrap();
     card["ended"] = json!(true);
-    out.push(entry(
+    out.push(client_event(
         "augment-done",
-        None,
-        &augment_pick::pick_push(key, card, voice),
+        "lol.augment_offer",
+        augment_pick::offer_data(&key, game, "done", &card, None, None),
     ));
     let weak = vec![
         ap::line("冰川之心", 0.26, 0.395),
@@ -637,59 +740,50 @@ fn augments(out: &mut Vec<Value>) {
         ap::line("看不清的字", 0.65, 0.395),
     ];
     let view = augment_pick::view_of(&weak, &d, 39).unwrap();
-    out.push(entry(
+    seq += 1;
+    out.push(client_event(
         "augment-all-weak",
-        None,
-        &augment_pick::pick_push(
-            "augment:9100001:5000".into(),
-            view.card(&d, None, champion.clone(), false),
-            view.voice(),
+        "lol.augment_offer",
+        augment_pick::offer_data(
+            "augment:9100001:5000",
+            game,
+            "offered",
+            &view.card(&d, None, champion.clone(), false),
+            None,
+            Some(seq),
         ),
     ));
-    for (case, card) in [
-        (
-            "augment-ocr-ask",
-            augment_pick::ocr_card("ask", "PP-OCRv5 移动版", 16_400_000, None),
-        ),
-        (
-            "augment-ocr-downloading",
-            augment_pick::ocr_card("downloading", "PP-OCRv5 移动版", 16_400_000, None),
-        ),
-        (
-            "augment-ocr-ready",
-            augment_pick::ocr_card("ready", "PP-OCRv5 移动版", 0, None),
-        ),
-        (
-            "augment-ocr-failed",
-            augment_pick::ocr_card("failed", "PP-OCRv5 移动版", 16_400_000, Some("网络断了")),
-        ),
-        ("augment-ocr-declined", json!({"state": "declined"})),
-    ] {
-        out.push(entry(case, None, &augment_pick::ocr_push(card)));
-    }
+    let ask = augment_pick::ocr_card("ask", "PP-OCRv5 移动版", 16_400_000, None);
+    let mut missing = Map::new();
+    missing.insert("state".into(), json!("ocr_missing"));
+    missing.insert("model".into(), ask["model"].clone());
+    missing.insert("sizeMb".into(), ask["sizeMb"].clone());
+    out.push(client_event(
+        "augment-ocr-ask",
+        "lol.augment_offer",
+        missing,
+    ));
     for (case, reason) in [
         ("augment-off-no-model", Reason::NoModel),
         ("augment-off-download-failed", Reason::DownloadFailed),
         ("augment-off-fullscreen", Reason::Fullscreen),
         ("augment-off-failed", Reason::Failed),
     ] {
-        out.push(entry(
-            case,
-            None,
-            &augment_pick::reason_push(9100001, reason),
-        ));
+        let mut data = Map::new();
+        data.insert("gameId".into(), json!(game));
+        data.insert("state".into(), json!("ocr_failed"));
+        data.insert("reason".into(), json!(augment_pick::reason_code(reason)));
+        out.push(client_event(case, "lol.augment_offer", data));
     }
 }
 
-/// 现在的代码跑出来的全部样例（顺序固定）。
-pub(crate) fn snapshot() -> Value {
-    let mut out = Vec::new();
-    cards(&mut out);
-    champ_select(&mut out);
-    augments(&mut out);
+/// 卡片那五条的样例报的事件（[`cards`]）：`{case, kind, data}`。
+pub(crate) fn card_event_snapshot() -> Value {
+    let mut events = Vec::new();
+    cards(&mut events);
     json!({
-        "note": "ADR 068 第 8a 期冻结的“之前”：每条英雄联盟推送现在产生的 Push（plugins/lol/src/pushes/before_068.rs 生成，只生成一次，不重新生成）。8b 换成自带的自动化时照它逐字比。",
-        "pushes": out,
+        "note": "ADR 068 第 8b-2 期冻结的卡片那五条的事件：和 068-pushes-before.json 里开局战绩、这局总结、今天的状态、选英雄、海克斯三选一同样的样例（plugins/lol/src/pushes/before_068.rs 的 cards，只生成一次，不重新生成）。外壳 automation/lol_tests.rs 拿它喂自带的自动化，和推送的那份逐字比。",
+        "events": events,
     })
 }
 
@@ -766,60 +860,109 @@ fn the_in_game_events_match_the_frozen_8b_snapshot() {
     }
 }
 
-/// 冻结的那一份（文件不存在、又设了 `KOTONE_WRITE_068_PUSHES=1` 时先写一份）。
-fn frozen() -> Value {
+/// 冻结的推送（以前推了什么）。
+fn frozen_pushes() -> Vec<Value> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
-    if !path.exists() && std::env::var("KOTONE_WRITE_068_PUSHES").as_deref() == Ok("1") {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        // 一条推送一行（比整份缩进的小得多，哪条变了一眼看得出）
-        let now = snapshot();
-        let rows: Vec<String> = now["pushes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| format!("    {}", serde_json::to_string(e).unwrap()))
-            .collect();
-        let text = format!(
-            "{{\n  \"note\": {},\n  \"pushes\": [\n{}\n  ]\n}}\n",
-            serde_json::to_string(&now["note"]).unwrap(),
-            rows.join(",\n")
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("读不到 {}：{e}", path.display()));
+    let all: Value = serde_json::from_str(&text).unwrap();
+    all["pushes"].as_array().unwrap().clone()
+}
+
+/// 冻结的卡片那五条的事件（文件不存在、又设了 `KOTONE_WRITE_068_CARD_EVENTS=1` 时先写一份）。
+fn frozen_card_events() -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(CARD_EVENTS_SNAPSHOT);
+    if !path.exists() && std::env::var("KOTONE_WRITE_068_CARD_EVENTS").as_deref() == Ok("1") {
+        let now = card_event_snapshot();
+        write_rows(
+            &path,
+            &now["note"],
+            "events",
+            now["events"].as_array().unwrap(),
         );
-        std::fs::write(&path, text).unwrap();
     }
     let text =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("读不到 {}：{e}", path.display()));
     serde_json::from_str(&text).unwrap()
 }
 
-/// 现在的代码推出来的和冻结的“之前”一模一样（一条一条比，差在哪一条说清楚）；ADR 068 表里 11 条推送都有样例。8b-1 起对局中
-/// 的六条推送删了（[`IN_GAME_PUSHES`]，ADR 068“推送怎么拆”：说法归自带的自动化），这里只比剩下的五条；那六条冻结的样例由外壳的
-/// `automation/lol_tests.rs` 照事件快照喂自带的自动化逐字比。
+/// 卡片那五条的事件和第 8b-2 期冻结的一模一样（自带的自动化照它们放卡片、说话）；五种都有；冻结的推送里那五条的样例，除了写明
+/// 的几个（[`cards`]），都有事件。
 #[test]
-fn the_pushes_match_the_frozen_068_snapshot() {
-    let before = frozen();
-    // 照写进文件再读回来的样子比（小数读回来可能差最后一位，两边走同一条路）
-    let now: Value = serde_json::from_str(&serde_json::to_string(&snapshot()).unwrap()).unwrap();
-    let all = before["pushes"].as_array().unwrap();
-    let kept: Vec<Value> = all
-        .iter()
-        .filter(|e| !IN_GAME_PUSHES.contains(&e["push"]["trigger"].as_str().unwrap()))
-        .cloned()
-        .collect();
-    let old = &kept;
-    let new = now["pushes"].as_array().unwrap();
+fn the_card_events_match_the_frozen_8b2_snapshot() {
+    let before = frozen_card_events();
+    let now: Value =
+        serde_json::from_str(&serde_json::to_string(&card_event_snapshot()).unwrap()).unwrap();
+    let old = before["events"].as_array().unwrap();
+    let new = now["events"].as_array().unwrap();
     for (i, (o, n)) in old.iter().zip(new).enumerate() {
-        assert_eq!(n, o, "第 {i} 条（{}）和冻结的不一样", o["case"]);
+        assert_eq!(n, o, "第 {i} 件（{}）和冻结的不一样", o["case"]);
     }
-    assert_eq!(new.len(), old.len(), "条数变了");
-    for trigger in EVERY_PUSH {
-        assert!(
-            all.iter().any(|e| e["push"]["trigger"] == trigger),
-            "{trigger} 没有样例"
+    assert_eq!(new.len(), old.len(), "件数变了");
+    for kind in CARD_EVENTS {
+        assert!(old.iter().any(|e| e["kind"] == kind), "{kind} 没有样例");
+    }
+    let without_event = [
+        "summary-without-me",
+        "augment-ocr-downloading",
+        "augment-ocr-ready",
+        "augment-ocr-failed",
+        "augment-ocr-declined",
+    ];
+    for push in frozen_pushes() {
+        let case = push["case"].as_str().unwrap();
+        if !CARD_PUSHES.contains(&push["push"]["trigger"].as_str().unwrap()) {
+            continue;
+        }
+        assert_eq!(
+            old.iter().any(|e| e["case"] == case),
+            !without_event.contains(&case),
+            "{case}"
         );
     }
+}
+
+/// 冻结的推送里 ADR 068 表的 11 条都有样例（8b-1、8b-2 拿它当期望值）。
+#[test]
+fn the_frozen_pushes_cover_every_old_push() {
+    let all = frozen_pushes();
     let triggers: std::collections::BTreeSet<&str> = all
         .iter()
         .map(|e| e["push"]["trigger"].as_str().unwrap())
         .collect();
-    assert_eq!(triggers.len(), EVERY_PUSH.len(), "{triggers:?}");
+    assert_eq!(triggers, EVERY_PUSH.into_iter().collect());
+}
+
+/// 第 8b-2 期：卡片的页面按 `{kind, key}` 用 `lol.card` 取到的数据，和以前推送的卡片数据一模一样（旧页面照它画，所以新地址的卡片
+/// 和以前看起来一样）：开局战绩（“这局”页面数据）、这局总结（单局详情 + 刚结束 + 插件挑的那句）、今天的状态、选英雄（插件算好
+/// 留着的）。海克斯三选一的卡片数据由自动化照事件原样放（外壳的回放查）。
+#[test]
+fn the_card_data_matches_the_frozen_pushes() {
+    let pushes = frozen_pushes();
+    let old = |case: &str| -> Value {
+        pushes
+            .iter()
+            .find(|p| p["case"] == case)
+            .unwrap_or_else(|| panic!("{case}"))["push"]["card"]["data"]
+            .clone()
+    };
+    let round = |v: Value| -> Value { serde_json::from_str(&v.to_string()).unwrap() };
+    for (case, view) in openings() {
+        assert_eq!(round(ac::opening_page(&view)), old(case), "{case}");
+    }
+    for (case, game_id, page, me, last) in summaries() {
+        let cheer = auto_cards::pick_cheer(&page, me, game_id, last).map(|l| l.page());
+        assert_eq!(
+            round(auto_cards::summary_page(page, cheer)),
+            old(case),
+            "{case}"
+        );
+    }
+    for (case, list) in todays() {
+        let data = auto_cards::today_card_data(&list, "2026-11-26", ac::utc, None).unwrap();
+        assert_eq!(round(data), old(case), "{case}");
+    }
+    for (case, _, _, _, panel, _) in champ_selects() {
+        assert_eq!(round(panel), old(case), "{case}");
+    }
 }

@@ -97,17 +97,20 @@ test("a settings location 插件 → 英雄联盟 opens the plugin page", async 
 });
 
 // 第 4 步 8b-1（ADR 068）：对局中的六个推送（关键等级、出成装了、技能转好了、资源快刷了、对面阵亡、你阵亡时）删了，成了自带的
-// 自动化，列在插件「设置」的“这个插件带的自动化”里、默认开；推送那一栏没有它们了（剩下的五个推送 8b-2 再拆）。
+// 自动化，列在插件「设置」的“这个插件带的自动化”里、默认开。8b-2：剩下的五个推送（开局战绩、这局总结、今天的状态、选英雄、海克斯
+// 三选一）也成了自带的自动化，推送那一栏整个没有了；三选一看不看画面成了英雄联盟设置里的一个开关（watchAugments，默认开）。
 const IN_GAME = ["enemy-ult", "enemy-item", "spell-ready", "objective", "enemies-down", "my-death"];
+const CARDS = ["opening", "summary", "today", "champ-select", "augment-pick"];
+const ELEVEN = [...IN_GAME, ...CARDS];
 const luau = (testInfo: TestInfo, id: string) => join(testInfo.project.testDir, "lol", "automations", `${id}.luau`);
 
-test("the six in-game alerts are bundled automations in the plugin's settings, on by default, no longer pushes", async ({ page }, testInfo) => {
-  const seed = IN_GAME.map((id) => bundledInstance(luau(testInfo, id), { id: "lol", name: "英雄联盟", version: "0.2.0" }));
+test("the eleven old pushes are bundled automations in the plugin's settings, on by default, and there is no push section", async ({ page }, testInfo) => {
+  const seed = ELEVEN.map((id) => bundledInstance(luau(testInfo, id), { id: "lol", name: "英雄联盟", version: "0.2.0" }));
   await page.addInitScript((items) => { (window as unknown as Record<string, unknown>).__kotonePluginAutomationSeed = items; }, seed);
   await open(page);
   await openPlugin(page, "lol");
   await page.getByTestId("plugin-settings-button").click();
-  for (const id of IN_GAME) {
+  for (const id of ELEVEN) {
     const row = page.locator(`[data-testid="plugin-automation"][data-automation-id="lol.${id}"]`);
     await expect(row).toHaveAttribute("data-plugin", "lol");
     await expect(row.getByTestId("plugin-automation-name")).toHaveText(readHeader(luau(testInfo, id)).header.name as string);
@@ -115,6 +118,25 @@ test("the six in-game alerts are bundled automations in the plugin's settings, o
     await expect(row.getByTestId("plugin-automation-toggle")).toBeChecked();
     await expect(page.getByTestId(`plugin-lol-push-${id}-row`)).toHaveCount(0);
   }
-  // 还没拆的推送照旧在推送那一栏
-  await expect(page.getByTestId("plugin-lol-push-opening-row")).toBeVisible();
+  await expect(page.locator('[data-testid="plugin-automation"][data-plugin="lol"]')).toHaveCount(ELEVEN.length);
+  // 推送那一栏整个没有了
+  await expect(page.getByTestId("plugin-lol-pushes")).toHaveCount(0);
+  await expect(page.locator('[data-testid$="-row"][data-testid^="plugin-lol-push-"]')).toHaveCount(0);
+  await screenshot(page, { path: shot(testInfo, "lol-eleven-automations") });
+});
+
+test("海斗三选一 looks at the screen by default; the switch in the plugin's settings writes plugins.lol.settings.watchAugments", async ({ page }) => {
+  await open(page);
+  await openPlugin(page, "lol");
+  await page.getByTestId("plugin-settings-button").click();
+  const watch = page.getByTestId("lol-watch-augments");
+  await watch.scrollIntoViewIfNeeded();
+  await expect(watch).toBeChecked();
+  await watch.click();
+  await expect(watch).not.toBeChecked();
+  const stored = () => page.evaluate("import('/src/lib/ipc.ts').then((ipc) => ipc.getSettings()).then((s) => s.plugins?.lol?.settings?.watchAugments ?? null)");
+  await expect.poll(stored).toBe(false);
+  await watch.click();
+  await expect(watch).toBeChecked();
+  await expect.poll(stored).toBe(true);
 });

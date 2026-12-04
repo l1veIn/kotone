@@ -188,7 +188,12 @@ impl Rig {
             &crate::foundation::bus::event_catalog(&settings),
         );
         let lol: &mut PluginBundle = builtin.iter_mut().find(|b| b.plugin == "lol").unwrap();
-        assert_eq!(lol.automations.len(), 8, "英雄联盟现在带的八条都读进来了");
+        // 第 4 步 8b-2：卡片那五条推送也成了自带的自动化（ADR 068“推送怎么拆”），八条变十三条
+        assert_eq!(
+            lol.automations.len(),
+            13,
+            "英雄联盟现在带的十三条都读进来了"
+        );
         let enemy_item = lol
             .automations
             .iter()
@@ -342,8 +347,8 @@ fn pushes_too_often_end_to_end_with_plugins_and_automations() {
     assert_eq!(tone["page"], "插件 → 你好 → 设置");
     assert_eq!(
         ops::search(&registry, &settings, "", Some("automation.lol"), false).total,
-        8,
-        "英雄联盟带的参数：对面大招好了 3 个、出装提醒 3 个、资源刷新提醒 1 个、对面倒了一片 1 个"
+        13,
+        "英雄联盟带的参数：对面大招好了 3 个、出装提醒 3 个、资源刷新提醒 1 个、对面倒了一片 1 个；8b-2 起加上加载时双方战绩、这局总结、         选英雄时强度和出装的“告诉她”，今日胜负的“几局以上才放”，海斗三选一的“说选第几个”各 1 个"
     );
 
     // 3. 改两项

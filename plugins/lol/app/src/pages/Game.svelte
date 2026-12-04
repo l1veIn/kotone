@@ -17,10 +17,11 @@
   import Items from "../components/Items.svelte";
   import Perks from "../components/Perks.svelte";
   import Spells from "../components/Spells.svelte";
+  import CardFallback from "../components/CardFallback.svelte";
   import StateBlock from "../components/StateBlock.svelte";
   import TopBar, { tabLabel, type PageId } from "../components/TopBar.svelte";
   import { cheerLine, duration, kdaOf, kdaTone, num, one, ratio, splitRiotId, when } from "../format";
-  import { resultStatus, TOOL_GAME, type DisplayMode, type Session, type ToolResult } from "../host";
+  import { resultStatus, TOOL_GAME, viaCard, type DisplayMode, type Session, type ToolResult } from "../host";
   import { m } from "../i18n.svelte";
   import type { ToolState } from "../status";
   import { isGameData, type GameData, type GamePlayer, type GameTeam } from "../types";
@@ -51,6 +52,8 @@
   let game = $state<GameData | null>(null);
   let status = $state<ToolState | null>(null);
   let error = $state("");
+  /** 自带的自动化放的卡片取不到数据时：卡片上那一行字（[`viaCard`]）。 */
+  let fallback = $state("");
   let loading = $state(false);
   let gameId = 0;
 
@@ -84,10 +87,19 @@
     }
   }
 
+  // 自带的自动化“这局总结”放的卡片只带 {kind, key}（第 4 步 8b-2）：用 lol.card 取这局总结的数据（带“刚结束”和那句预置的话）
   onMount(() => {
-    session.onResult(show);
-    if (initial) void initial.then((result) => (result ? show(result) : load(true)));
+    const shown = viaCard(session, show, {
+      missing: (summary, result, e) => {
+        if (summary) fallback = summary;
+        else if (result) show(result);
+        else error = e instanceof Error ? e.message : String(e);
+      },
+    });
+    session.onResult(shown);
+    if (initial) void initial.then((result) => (result ? shown(result) : load(true)));
     else void load();
+    return () => shown.stop();
   });
 
   const players = $derived(game?.teams.flatMap((t) => t.players) ?? []);
@@ -137,7 +149,7 @@
         <button type="button" class="back" data-testid="lol-game-back" onclick={onBack}><Icon name="back" />{tabLabel[parentTab]()}</button>
       {/if}
       {#if error}<p class="banner danger" role="alert"><Icon name="alert" />{m.plugin_lol_failed({ error })}</p>{/if}
-      {#if status && !game}<StateBlock state={status} />{/if}
+      {#if fallback && !game}<CardFallback text={fallback} />{:else if status && !game}<StateBlock state={status} />{/if}
       {#if game}
         <header class="title" data-testid="lol-game-title">
           {#if justEnded}<span class="tag-ink" data-testid="lol-game-just-ended">{m.plugin_lol_just_ended()}</span>{/if}
@@ -261,6 +273,8 @@
         </div>
       {/if}
       <Footer card sources={[{ id: "client" }]} onLink={session.openLink} />
+    {:else if fallback}
+      <CardFallback text={fallback} inline />
     {:else if error}
       <p class="card-line danger" role="alert">{m.plugin_lol_failed({ error })}</p>
     {:else if status}

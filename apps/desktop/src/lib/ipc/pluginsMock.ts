@@ -37,9 +37,12 @@ export { interpreterHeard } from "$plugins/interpreter/ui/mock";
 import {
   MUSIC_CSP, MUSIC_PAGES, musicBridge, musicCall, musicManifest, musicSettingsForm, musicTools, musicTurnedOff,
 } from "$plugins/music/ui/mock";
-import { findSamplePlayer, sampleGame, sampleHistory, sampleMatch, samplePlayer, type SamplePhase } from "./lolMock";
 import {
-  findSampleChampion, sampleChampionList, sampleChampionMayhem, sampleChampionRift, sampleTierMayhem, sampleTierRift,
+  findSamplePlayer, sampleGame, sampleHistory, sampleMatch, samplePlayer, sampleSummary, sampleToday, type SamplePhase,
+} from "./lolMock";
+import {
+  findSampleChampion, sampleChampionList, sampleChampionMayhem, sampleChampionRift, sampleChampSelect, sampleTierMayhem,
+  sampleTierRift,
 } from "./lolStatsMock";
 import {
   PAGE_AUGMENT_OCR, PAGE_AUGMENT_PICK, PAGE_CHAMP_SELECT, PAGE_CHAMPION, PAGE_ENEMY_BUILD, PAGE_GAME, PAGE_LOL_HOME, PAGE_MATCH,
@@ -122,24 +125,8 @@ const lol: PluginManifest = {
     body: (lolZh as Record<string, string>)[`plugin_lol_notice_${id.replace(/-/g, "_")}_body`],
     links,
   })),
-  // 内置推送（plugin.toml 的 [[pushes]]，ADR 043 D4）：名字、时机、做什么用插件的文案
-  pushes: ([
-    ["opening", ["card"], "normal", ["client"]],
-    ["summary", ["card"], "normal", ["client"]],
-    ["today", ["card"], "normal", ["client"]],
-    ["champ-select", ["card"], "normal", ["client", "stats"]],
-    ["augment-pick", ["card", "voice", "line"], "high", ["stats"]],
-    // 对局中的六条提醒第 4 步 8b-1 成了自带的自动化（plugins/lol/automations/*.luau），不是推送了
-  ] as [string, ("card" | "line" | "voice")[], "high" | "normal" | "low", string[]][]).map(([id, forms, priority, needs]) => ({
-    id,
-    title: (lolZh as Record<string, string>)[`plugin_lol_push_${id.replace(/-/g, "_")}_title`],
-    when: (lolZh as Record<string, string>)[`plugin_lol_push_${id.replace(/-/g, "_")}_when`],
-    what: (lolZh as Record<string, string>)[`plugin_lol_push_${id.replace(/-/g, "_")}_what`],
-    forms,
-    priority,
-    enabledByDefault: true,
-    needs,
-  })),
+  // 内置推送（ADR 043 D4）第 4 步 8b 删光了：对局中的六条（8b-1）、卡片那五条（8b-2）都成了自带的自动化（plugins/lol/automations/*.luau）
+  pushes: [],
   // 游戏中心的事（plugin.toml 的 [[events]]）：名字用插件的文案；都要“读客户端数据”；带 team 的能选哪一边
   events: ([
     ["first_blood", true], ["dragon_kill", true], ["herald_kill", true], ["baron_kill", true], ["turret_killed", true],
@@ -170,6 +157,8 @@ const TOOLS: Record<string, MockTool[]> = {
     // 来源标签换来源（ADR 043 D8）：只给页面，写 plugins.lol.settings.sourceFor
     { name: "lol.source", needs: [], visibility: ["app"], page: null },
     { name: "lol.augment_ocr", needs: ["stats"], visibility: ["app"], page: PAGE_AUGMENT_OCR },
+    // 四张大卡片的数据（ADR 068 第 8a 期，只给页面）：自带的自动化放的卡片只带 {kind, key}，旧页面用它取（8b-2）
+    { name: "lol.card", needs: ["client"], visibility: ["app"], page: null },
     // 选人卡片上的一键导入（ADR 043 B 轮）：只给页面，要“操作客户端”（默认关）
     { name: "lol.import", needs: ["client", "control"], visibility: ["app"], page: null },
   ],
@@ -240,9 +229,11 @@ export async function listPlugins(): Promise<PluginInfo[]> {
     const sources = Object.fromEntries(manifest.sources.map((s) => [s.id, enabled && (config.sources?.[s.id] ?? s.enabledByDefault)]));
     const bridged = BRIDGED[manifest.id];
     const bridge = bridged ? { bridge: structuredClone(bridged.bridge) } : {};
+    // 第 4 步 8b 起没有插件带推送了（宿主画的“推送”一节 8d 才删）：测试用 window.__kotonePluginPushes[<插件>] 放几条，看那一节照旧能用
+    const seededPushes = (globalThis as { __kotonePluginPushes?: Record<string, PluginManifest["pushes"]> }).__kotonePluginPushes?.[manifest.id];
     return {
       ...bridge,
-      manifest: structuredClone(manifest),
+      manifest: seededPushes ? { ...structuredClone(manifest), pushes: structuredClone(seededPushes) } : structuredClone(manifest),
       // 「插件信息」里宿主统一填的（和桌面端 plugins::builtin_about 一样）
       about: {
         author: "Kotone",
@@ -340,11 +331,28 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
     case "lol.champions":
       return { content: { status: "ok" }, structuredContent: { champions: sampleChampionList() }, ui: { uri: "ui://kotone/lol/settings" } };
     case "lol.augment_ocr": {
-      // 预览里不真的下载：点“下载”马上算下好了，点“不用”记下（和真的一样回卡片的数据）
+      // 预览里不真的下载：点“下载”马上算下好了，点“不用”记下（和真的一样回卡片的数据）；问现在的样子时测试可以用
+      // window.__kotoneLolOcrState 换（看卡片打开时先问一次，8b-2 审查后）
       const action = typeof args.action === "string" ? args.action : "status";
-      const state = action === "download" ? "ready" : action === "decline" ? "declined" : "ask";
+      const now = (globalThis as { __kotoneLolOcrState?: string }).__kotoneLolOcrState ?? "ask";
+      const state = action === "download" ? "ready" : action === "decline" ? "declined" : now;
       const card = state === "declined" ? { state } : { state, model: "PP-OCRv5 mobile", sizeMb: state === "ask" ? 21 : 0 };
       return { content: { status: "ok", text: state }, structuredContent: card, ui: { uri: PAGE_AUGMENT_OCR } };
+    }
+    case "lol.card": {
+      // 预览里没有客户端：按 kind 给示例数据（和以前推送的卡片数据同一种）；测试可以用 window.__kotoneLolCards["<kind>:<key>"]
+      // 换成自己的一份（看原地更新时页面再取），写成 null 是插件说取不到（存下的那一刻也没了：页面显示卡片上那一行字）
+      const kind = String(args.kind ?? "");
+      const key = args.key === undefined || args.key === null ? "" : String(args.key);
+      const seeded = (globalThis as { __kotoneLolCards?: Record<string, unknown> }).__kotoneLolCards?.[`${kind}:${key}`];
+      const data = seeded !== undefined ? seeded
+        : kind === "opening" ? sampleMatch("loading")
+        : kind === "summary" ? sampleSummary(Number(key) || undefined)
+        : kind === "today" ? sampleToday(5, key || undefined)
+        : kind === "champ_select" ? sampleChampSelect()
+        : null;
+      if (!data) return { content: { status: "not_found", text: kind }, structuredContent: { status: "not_found", reason: seeded === null ? "not_kept" : "no_card" } };
+      return { content: { status: "ok", kind, key }, structuredContent: data };
     }
     case "lol.import": {
       // 预览里没有客户端：照真的回答写了什么（符文页新建、出装方案写好、召唤师技能换好）

@@ -87,17 +87,24 @@ test("a built-in plugin's info: Kotone as author, its folder in the repo, MIT, K
   await expect(dialog.getByTestId("plugin-info-standard")).toHaveCount(0);
   await expect(dialog.getByTestId("plugin-info-id")).toHaveText("插件 id：lol");
 
-  // 它能做什么：游戏（名字从游戏配置来）、工具 / 页面 / 事件 / 推送的数字，点开看名字
+  // 它能做什么：游戏（名字从游戏配置来）、工具 / 页面 / 事件的数字，点开看名字
   await expect(dialog.getByTestId("plugin-info-games")).toHaveText("游戏：League of Legends");
-  for (const key of ["tools", "pages", "events", "pushes"]) {
+  for (const key of ["tools", "pages", "events"]) {
     const group = dialog.getByTestId(`plugin-info-${key}`);
     await expect(group).toBeVisible();
     expect(Number(await group.getAttribute("data-count"))).toBeGreaterThan(0);
   }
-  const pushes = dialog.getByTestId("plugin-info-pushes");
-  await expect(pushes.getByTestId("plugin-info-pushes-item").first()).toBeHidden();
-  await pushes.locator("summary").click();
-  await expect(pushes.getByTestId("plugin-info-pushes-item").first()).toBeVisible();
+  // 第 4 步 8b-2（ADR 068“推送改成自带的自动化”）：英雄联盟清单里一条推送都没有了，没有的那样不显示（这个弹窗“只显示现在有的”），
+  // 所以没有“推送”这一组。自带的自动化这个弹窗不列（ADR 067 / 068 只说列在插件页「设置」的“这个插件带的自动化”和「自动化」页，
+  // 那里由 lol-plugin.spec.ts 查）；要不要在这里也列一组是待玩家定
+  await expect(dialog.getByTestId("plugin-info-pushes")).toHaveCount(0);
+  // 点开看名字（以前点的是推送那一组，换成事件那一组：英雄联盟的事件名照清单的中文写，数字和名字一样多）
+  const events = dialog.getByTestId("plugin-info-events");
+  await expect(events.getByTestId("plugin-info-events-item").first()).toBeHidden();
+  await events.locator("summary").click();
+  await expect(events.getByTestId("plugin-info-events-item").first()).toBeVisible();
+  await expect(events.getByTestId("plugin-info-events-item").first()).toHaveText("一血");
+  await expect(events.getByTestId("plugin-info-events-item")).toHaveCount(Number(await events.getAttribute("data-count")));
   await screenshot(dialog, { path: testInfo.outputPath("lol-info.png") });
 
   // 链接用系统浏览器打开

@@ -205,7 +205,7 @@ source 是来源。存在插件设置里，下次打开页面、她查的时候�
         .app_only(),
         ToolSpec::new(
             TOOL_CARD,
-            "四张大卡片的页面按 key 取自己的数据（只读，只给页面：插件带的自动化放卡片时只给 {kind, key}，卡片的页面调它）：kind = opening 开局战绩（key 是对局编号，lol.scouted 的 gameId；最近几局的留着，晚点打开也取得到）、summary 这局总结（key 是对局编号，lol.game_end 的 gameId）、today 今天的状态（key 是日期 YYYY-MM-DD，不写是今天）、champ_select 选英雄（key 是 lol.champ_select 的 key，不写是现在这一次；网上的数据这时才取）。结果的结构化数据就是卡片的数据；取不到时是 {status, reason}。开局战绩、这局总结里有别人的玩家名（不可信），今天的状态、选英雄里没有。",
+            "四张大卡片的页面按 key 取自己的数据（只读，只给页面：插件带的自动化放卡片时只给 {kind, key}，卡片的页面调它）：kind = opening 开局战绩（key 是对局编号，lol.scouted 的 gameId）、summary 这局总结（key 是对局编号，lol.game_end 的 gameId）、today 今天的状态（key 是日期 YYYY-MM-DD，不写是今天）、champ_select 选英雄（key 是 lol.champ_select 的 key，不写是现在这一次；网上的数据在“用网上的统计”开着时选英雄的每一轮就取了）。插件报那几件事时把卡片那一刻的数据存下（最近 30 天、最多 200 张），先给存下的，没有再现算。结果的结构化数据就是卡片的数据；取不到时是 {status, reason}。开局战绩、这局总结里有别人的玩家名（不可信），今天的状态、选英雄里没有。",
             json!({"type": "object", "additionalProperties": false, "required": ["kind"], "properties": {
                 "kind": {"enum": ["opening", "summary", "today", "champ_select"]},
                 "key": {"type": ["string", "integer"], "maxLength": 40, "description": "哪一张：对局编号、日期或选英雄的 key"}

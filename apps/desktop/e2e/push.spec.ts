@@ -414,6 +414,16 @@ test("交互 has no master switch any more: only 推送时弹出小窗 (in 悬�
   expect(patches).toContainEqual({ agent: { autoCards: { enabled: true, popup: false } } });
 });
 
+// 第 4 步 8b-2（ADR 068“推送怎么拆”）：英雄联盟的推送都成了自带的自动化，没有插件带推送了；宿主画的“推送”一节 8d 才删，这里给
+// 英雄联盟放两条以前的推送（window.__kotonePluginPushes，只在这个测试里）看那一节照旧能用。真的英雄联盟设置里没有“推送”一节，
+// lol-plugin.spec 查。
+const SEEDED_PUSHES = [
+  { id: "opening", title: "开局战绩", when: "进加载、10 个人的战绩查完（最多等 20 秒）", what: "发一张双方战绩的卡片，给她留一句很短的说明",
+    forms: ["card"], priority: "normal", enabledByDefault: true, needs: ["client"] },
+  { id: "summary", title: "这局总结", when: "结算、拿到这局的结果", what: "发一张这局总结的卡片",
+    forms: ["card"], priority: "normal", enabledByDefault: true, needs: ["client"] },
+];
+
 test("the plugin page lists its pushes under 设置 → 推送, one switch each, and the switch writes plugins.lol.pushes", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.route("**/__push-plugin-test", (route) => route.fulfill({
@@ -421,11 +431,12 @@ test("the plugin page lists its pushes under 设置 → 推送, one switch each,
   }));
   await page.goto("/__push-plugin-test#/settings?onboarding=never");
   // 旧配置：“自动卡片”总开关关着 → 带卡片的推送算关，直到玩家动了那一条（浏览器预览，不模拟 IPC）
-  await page.evaluate(async () => {
+  await page.evaluate(async (pushes) => {
+    Object.assign(window, { __kotonePluginPushes: { lol: pushes } });
     const browser = await import("/src/lib/ipc/browserMock.ts");
     await browser.updateSettings({ agent: { autoCards: { enabled: false, popup: true } } });
     await import("/src/main.ts");
-  });
+  }, SEEDED_PUSHES);
   await expect(page.getByTestId("app-sidebar")).toBeVisible();
   const pluginPage = await openPlugin(page, "lol");
   await pluginPage.getByTestId("plugin-settings-button").click();

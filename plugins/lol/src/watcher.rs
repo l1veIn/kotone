@@ -38,9 +38,12 @@ use crate::tools::{
 };
 use crate::LolPlugin;
 
-/// 卡片推送（ADR 039 D3、ADR 043）：进加载推“开局战绩”，结算推“这局总结”。
+/// 开局战绩、这局总结、今天的状态（ADR 039 D3、ADR 043）：第 4 步 8b-2 起插件只报事件（`lol.scouted`、`lol.game_end`、`lol.lobby`），
+/// 卡片是自带的自动化放的（ADR 068）。
 pub(crate) mod auto_cards;
-/// `lol.card`：四张大卡片的数据，只给自动化和页面（ADR 068 第 8a 期）。
+/// 四张大卡片的快照：报那几件事时存下卡片那一刻的数据，`lol.card` 先读它（第 4 步 8b-2 审查后，ADR 066）。
+pub(crate) mod card_store;
+/// `lol.card`：四张大卡片的数据，只给页面（ADR 068 第 8a 期）。
 mod card_tool;
 /// 选人阶段的“这局”（调研 G1）。
 mod champ_select;
@@ -131,7 +134,7 @@ pub(crate) struct State {
     generic: &'static str,
     /// 局内接口里已经报过的最大 `EventID`（第一次连上时取当时最新的，之前的不补）。
     live_seen: Option<i64>,
-    /// 推送过哪局的哪种卡片（[`auto_cards`]）。
+    /// 报过哪局的哪件事（[`auto_cards`]）。
     cards: auto_cards::CardState,
     /// “这局”页面的阶段和进这个阶段的时间（Unix 毫秒）。
     stage: Option<(pages::MatchPhase, i64)>,
@@ -304,11 +307,11 @@ impl LolPlugin {
             s.live_seen = None;
         }
         self.report_phase(host.as_ref(), &phase, live.as_ref().map(|(_, game)| game));
-        // 卡片推送（ADR 039 D3、ADR 043）：进加载查完战绩推“开局战绩”，结算推“这局总结”
+        // 进加载查完战绩报 lol.scouted，结算报 lol.game_end（卡片是自带的自动化放的，ADR 068）
         let live_ready = live.as_ref().is_some_and(|(_, game)| game.time > 0.0);
         self.update_stage(&phase, live_ready);
         self.auto_cards(host, &previous, &phase, live_ready);
-        // 推送：选英雄卡片、海斗三选一（ADR 043 D7，原来的两个覆盖层）
+        // 选英雄、海斗三选一（ADR 043 D7，原来的两个覆盖层）：报 lol.champ_select、lol.augment_offer（卡片是自带的自动化放的，ADR 068）
         self.update_pushes(host, &lcu, &phase, live.as_ref().map(|(_, game)| game))
             .await;
         true
@@ -1291,6 +1294,13 @@ impl LolPlugin {
     /// 已经读好的客户端游戏资料（没读时 None，不去读）。
     pub(crate) fn loaded_data(&self) -> Option<Arc<GameData>> {
         self.state().data.clone()
+    }
+
+    /// 四张大卡片的快照（[`card_store`]，在插件目录的 `cards/` 下）。
+    pub(crate) fn card_store(&self, host: &dyn Host) -> Arc<card_store::CardStore> {
+        self.cards
+            .get_or_init(|| Arc::new(card_store::CardStore::new(host.data_dir().join("cards"))))
+            .clone()
     }
 
     /// 连着的客户端（没开时给她的话）。

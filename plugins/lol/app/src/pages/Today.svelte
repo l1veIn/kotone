@@ -7,11 +7,12 @@
   // 头部下面一行是插件挑的一句预置的话（`cheer`，ADR 050 第 5 条：连胜连败、胜负差得开时才有）。
   import { onMount } from "svelte";
   import ChampIcon from "../components/ChampIcon.svelte";
+  import CardFallback from "../components/CardFallback.svelte";
   import Footer from "../components/Footer.svelte";
   import Icon from "../components/Icon.svelte";
   import Recent from "../components/Recent.svelte";
   import type { PageId } from "../components/TopBar.svelte";
-  import type { DisplayMode, Session, ToolResult } from "../host";
+  import { viaCard, type DisplayMode, type Session, type ToolResult } from "../host";
   import { cheerLine } from "../format";
   import { m } from "../i18n.svelte";
   import { isTodayData, type TodayData } from "../types";
@@ -30,6 +31,8 @@
 
   let today = $state<TodayData | null>(null);
   let loaded = $state(false);
+  /** 自带的自动化放的卡片取不到数据时：卡片上那一行字（[`viaCard`]）。 */
+  let fallback = $state("");
   const full = $derived(display !== "inline");
   const canOpen = $derived(!!session.context?.availableDisplayModes?.includes("fullscreen"));
 
@@ -38,10 +41,28 @@
     if (result && isTodayData(result.structuredContent)) today = result.structuredContent;
   }
 
+  /** 本机的今天（YYYY-MM-DD，和插件的 lol.lobby 的 date 一样按本地时间）。 */
+  function localDate(): string {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  // 自带的自动化“今日胜负”放的卡片只带 {kind, key}（第 4 步 8b-2）：用 lol.card 取这一天的数据。打完一局回到房间时自动化原地
+  // 更新卡片（数据里的 rev 是今天几局），宿主再推一次，跟着重取；另外是今天的卡片时每分钟再取一次兜底，取不到不停，过了今天才停，
+  // 看不见时不取（8b-2 审查后）
   onMount(() => {
-    session.onResult(show);
-    if (initial) void initial.then(show);
+    const shown = viaCard(session, show, {
+      missing: (summary) => {
+        loaded = true;
+        fallback = summary;
+      },
+      everyMs: 60_000,
+      over: (result) => isTodayData(result.structuredContent) && result.structuredContent.date !== localDate(),
+    });
+    session.onResult(shown);
+    if (initial) void initial.then((result) => (result ? shown(result) : show(null)));
     else loaded = true;
+    return () => shown.stop();
   });
 
   /** `2026-11-26` → “11 月 26 日”。 */
@@ -102,6 +123,8 @@
       {/if}
       <Footer card sources={[{ id: "client" }]} extra={today.capped ? m.plugin_lol_today_capped({ count: today.limit }) : ""} onLink={session.openLink} />
     </div>
+  {:else if fallback}
+    <CardFallback text={fallback} inline={!full} />
   {:else if loaded}
     {#if full}
       <div class="empty-state" data-testid="lol-app-status"><p>{m.plugin_lol_today_empty()}</p></div>
